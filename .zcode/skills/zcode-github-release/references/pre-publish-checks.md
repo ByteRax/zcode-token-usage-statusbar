@@ -85,9 +85,10 @@ done
 
 ## 重启要求
 ```bash
-git diff --name-only PREV_TAG..TARGET -- inject-main.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
+git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs domain-stats-pump.cjs domain-resmon.cjs domain-enhance.cjs domain-quota-detail.cjs domain-settings.cjs domain-sysmon.cjs domain-supporters.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
 ```
 
 无输出：不例行追加重启声明；确需写「无需重启」时，按 [install-release.md §8](../../../../docs/rules/install-release.md) 核实实际加载路径。
 
 - 只改热文件时，对显式关闭热重载的用户同样要在相关条目补重启句，不能写「无需重启」。
+- 有输出时心里分两档：inject-main.cjs、main-supervisor.cjs、account-*.cjs 与安装链文件是真冷（所有人都要重启）；只出现热换子模块与 domain-*.cjs 时，运行中的版本已带热换／监督核的用户零重启，旧版本用户仍要重启——重启句照写。

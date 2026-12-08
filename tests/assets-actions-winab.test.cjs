@@ -187,3 +187,51 @@ test("W7 tightenName 的全部输出在 path.win32.join 下不越出暂存目录
     assert.strictEqual(stagedPath, STAGING_DIR + "\\" + out, "票据 path 的拼接形状: " + JSON.stringify(raw));
   }
 });
+
+/* 每日巡检 WDA-119：引用路径写进票据时的分隔符方言。数据层 locator 给的是跨平台规范形（数据分册 §7.3：统一
+ * 正斜杠、盘符大写），主进程赎回却按本平台的 path 实现校验「规范化后与自身逐字相同」（动作分册 §4）——
+ * path.win32.normalize 把正斜杠折成反斜杠，票据里的规范形过不了这道门。扩展进程是票据的生产方，由它在写票据
+ * 前把分隔符换成本平台的原生形态；除此之外一个字符都不动，形状的其余规则仍由主进程去拒。 */
+test("W8 ticketPathForm 的平台形态：win32 把正斜杠换成反斜杠，别的形态与别的平台原样", () => {
+  withPlatform("win32", () => {
+    assert.strictEqual(M.ticketPathForm("C:/Users/w/notes.txt"), "C:\\Users\\w\\notes.txt");
+    assert.strictEqual(M.ticketPathForm("C:\\Users\\w\\notes.txt"), "C:\\Users\\w\\notes.txt", "已是原生形态：原样");
+    assert.strictEqual(M.ticketPathForm("C:/Users/w/a b/中文.md"), "C:\\Users\\w\\a b\\中文.md", "空格与中文原样");
+    assert.strictEqual(M.ticketPathForm("c:/users/w/notes.txt"), "c:\\users\\w\\notes.txt", "不做大小写归一（留给主进程）");
+    // 只认「盘符 + 正斜杠」、只动分隔符：备用数据流的冒号原样留给主进程去拒（分隔符照换）；不是盘符形态的输入一个字符都不碰
+    assert.strictEqual(M.ticketPathForm("C:/Users/w/notes.txt:hidden"), "C:\\Users\\w\\notes.txt:hidden");
+    assert.strictEqual(M.ticketPathForm("//server/share/x.txt"), "//server/share/x.txt", "UNC：原样（主进程照拒）");
+    assert.strictEqual(M.ticketPathForm("//?/C:/data/x.txt"), "//?/C:/data/x.txt", "设备命名空间：原样（主进程照拒）");
+    assert.strictEqual(M.ticketPathForm("/data/x.txt"), "/data/x.txt", "根相对 / POSIX 绝对路径：原样");
+    assert.strictEqual(M.ticketPathForm("C:notes.txt"), "C:notes.txt", "盘符相对：原样（主进程照拒）");
+  });
+  for (const plat of ["darwin", "linux"]) {
+    withPlatform(plat, () => {
+      assert.strictEqual(M.ticketPathForm("/Users/w/notes.txt"), "/Users/w/notes.txt", plat + "：原样");
+      assert.strictEqual(M.ticketPathForm("C:/Users/w/notes.txt"), "C:/Users/w/notes.txt", plat + "：不碰别的形态");
+    });
+  }
+  assert.strictEqual(M.ticketPathForm(undefined), undefined, "非字符串原样（调用方的前置校验负责）");
+});
+
+test("W9 跨层缝（每日巡检 WDA-119）：数据层的 win 规范形经 ticketPathForm 后满足主进程的形状门", () => {
+  // 主进程 assetsPathCheck（inject-main.cjs）的第一道形状门：pathImpl.normalize(p) !== p 即 invalid_path。
+  // 两层各自都有测试钉着自己的形态，此前中间这条缝零覆盖——Windows 上引用类动作整类被拒就是这么漏过去的。
+  withPlatform("win32", () => {
+    for (const canonical of ["C:/users/w/notes.txt", "C:/Users/w/.zcode/v2/sessions/a b.md", "C:/data/x.txt"]) {
+      const ticket = M.ticketPathForm(canonical);
+      assert.strictEqual(path.win32.normalize(ticket), ticket, "path.win32 规范化后与自身逐字相同: " + canonical);
+      assert.ok(/^[A-Za-z]:[\\/]/.test(ticket), "盘符 + 分隔符: " + canonical);
+      assert.strictEqual(ticket.slice(2).indexOf(":"), -1, "盘符之后没有冒号: " + canonical);
+      assert.strictEqual(ticket.toLowerCase().replace(/\\/g, "/"), canonical.toLowerCase(), "只动了分隔符，指向同一个文件");
+    }
+    // 对照：规范形原样过不了这道门（这正是缺陷；下面这行不是实现断言，是给改动的人留的「为什么」）
+    assert.notStrictEqual(path.win32.normalize("C:/users/w/notes.txt"), "C:/users/w/notes.txt");
+    // 反向缝：转换后的形态仍被主进程拒掉的输入，转换前后都拒（fail-closed 不变）
+    for (const bad of ["C:/Users/w/notes.txt:hidden", "//server/share/x.txt", "//?/C:/data/x.txt", "/data/x.txt"]) {
+      const ticket = M.ticketPathForm(bad);
+      const passesShape = path.win32.normalize(ticket) === ticket && /^[A-Za-z]:[\\/]/.test(ticket) && ticket.slice(2).indexOf(":") < 0;
+      assert.strictEqual(passesShape, false, "不该过形状门的输入: " + bad);
+    }
+  });
+});

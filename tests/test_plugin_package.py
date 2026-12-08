@@ -90,6 +90,31 @@ class PluginPackageTests(unittest.TestCase):
                                if dep not in runtime_files)
             self.assertEqual(sorted(missing), [], label)
 
+    def test_main_domain_files_are_registered_everywhere(self):
+        # 主进程业务域（inject-main.cjs 的 MAIN_DOMAINS）不经 require 加载，而是监督核按 ready 清单编译：
+        # 域文件与监督核必须在重启契约（LOADER_TRACKED）、分发清单（FILES）与重启标记清单（COLD_FILES）里，
+        # 插件副本逐字节一致，且不得同时进旧式热换清单 HOT_MAIN_MODULES（两套机制各加载一份会双注册）
+        text = (ROOT / "inject-main.cjs").read_text(encoding="utf-8")
+        block = re.search(r"const MAIN_DOMAINS = \[(.*?)\n\];", text, re.S)
+        self.assertTrue(block, "找不到 MAIN_DOMAINS 登记")
+        domain_files = sorted(set(re.findall(r'"((?:domain-[a-z0-9-]+)\.cjs)"', block.group(1))))
+        self.assertTrue(domain_files, "MAIN_DOMAINS 里没有域文件")
+        tracked = re.search(r"const LOADER_TRACKED = \[([^\]]*)\]", text).group(1)
+        hot = re.search(r"HOT_MAIN_MODULES\s*=\s*\[([^\]]*)\]", text).group(1)
+        self.assertIn('require("./main-supervisor.cjs")', text)
+        spec = importlib.util.spec_from_file_location("plugin_domain_registry_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync_mod)
+        for name in domain_files + ["main-supervisor.cjs"]:
+            self.assertIn('"%s"' % name, tracked, "不在 LOADER_TRACKED：" + name)
+            self.assertNotIn('"%s"' % name, hot, "不得进旧式热换清单：" + name)
+            self.assertIn(name, sync_mod.FILES)
+            self.assertIn(name, sync_mod.COLD_FILES)
+            self.assertEqual((ROOT / name).read_bytes(), (PLUGIN / name).read_bytes(), name)
+        for runtime_files in (sync_mod.STANDALONE_RUNTIME_FILES, sync_mod.PLUGIN_RUNTIME_FILES):
+            for name in domain_files + ["main-supervisor.cjs"]:
+                self.assertIn(name, runtime_files)
+
     def test_standalone_runtime_files_cover_finalize_toolchain(self):
         # issue #163：待替换包的手动收尾命令（install --finalize）只依赖运行目录内的
         # 这套脚本；独立安装链的运行清单缺任一个，clone 被删/移动后失败提示里的命令
@@ -159,7 +184,9 @@ class PluginPackageTests(unittest.TestCase):
         # 替代覆盖 = 05-pet-companion-{core,runtime,stage} 与 overlay-pet-companion-* 测试系列）
         # 87 = 86 + 05-session-assets-menu.js（会话资源中心右键入口，specs/session-assets-invoke.md §3）
         # 88 = 87（fork/main 基线，含 session-assets P2 菜单分片） + 05-contact-support-assets.js（联系与支持弹窗内嵌二维码资产，specs/contact-support.md）
-        self.assertEqual(len(parts), 88)
+        # 89 = 88 + 05-market-nav.js（左栏「市场行情」入口，渲染端注入 nav-primary-slot-item 之后）
+        # 90 = 89 + 05-diag-perf.js（watcher+perf 批，v673 e7ad8a7b 经 fork/main 合入）
+        self.assertEqual(len(parts), 90)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -568,6 +595,24 @@ class AntiReworkContractTests(unittest.TestCase):
             self.assertEqual(build_mod.main(["--check"], root=tmp_root), 1)
             self.assertEqual(build_mod.main([], root=tmp_root), 0)
             self.assertEqual(build_mod.main(["--check"], root=tmp_root), 0)
+
+    def test_build_overlay_rejects_unfoldable_version_ledger(self):
+        # 每日巡检 WDA-118：台账折叠正则不中时原先静默跳过，产物带着多行台账出仓、VERSION 声明失去
+        # 同行台账注释，直到发版前的代际检查才红（#759 在台账块末尾留了一行合并冲突标记）。
+        build_spec = importlib.util.spec_from_file_location("build_overlay_guard_test", ROOT / "scripts" / "build_overlay.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            src_dir = Path(tmp)
+            part = src_dir / "06-instance.js"
+            part.write_text('/* VERSION 台账：\n * v1 old\n * → v2 new\n */\nvar VERSION = "v2";\n', encoding="utf-8")
+            assembled, _ = build_mod.assemble_bytes(src_dir)
+            self.assertIn('var VERSION = "v2";   //v1 old → v2 new', assembled.decode("utf-8"))
+            for label, junk in (("合并冲突标记", ">>>>>>> origin/main\n"), ("空行", "\n"), ("不带星号的行", "plain text\n")):
+                with self.subTest(junk=label):
+                    part.write_text('/* VERSION 台账：\n * v1 old\n' + junk + ' */\nvar VERSION = "v2";\n', encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "折叠未生效"):
+                        build_mod.assemble_bytes(src_dir)
 
     def test_overlay_own_layer_modals_have_boot_cleanup_and_exemption_symmetry(self):
         # 根因（v317 / v334 / v342）：新增全屏弹层/遮罩若漏挂 00 启动自清选择器、isOwnOverlay()、

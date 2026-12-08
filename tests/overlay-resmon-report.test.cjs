@@ -249,11 +249,121 @@ test('报告：画面跳动 / 左栏 / 遮罩自检 / 自身回调 / 风暴期�
   }));
   const text = ctx.zuRcReportText();
   assert.ok(text.indexOf('宿主版本：4.1.2') >= 0, 'host version line');
-  assert.ok(text.indexOf('画面跳动') >= 0 && text.indexOf('跟随输出 1') >= 0 && text.indexOf('最大 240ms') >= 0, 'jump line');
-  assert.ok(text.indexOf('左栏') >= 0 && text.indexOf('重排 2 次') >= 0 && text.indexOf('滚动跳变 1 次') >= 0, 'nav line');
+  assert.ok(text.indexOf('画面跳动') >= 0 && text.indexOf('跟随输出 1') >= 0 && text.indexOf('最大 240px') >= 0, 'jump line (px, not ms)');
+  assert.ok(text.indexOf('左栏') >= 0 && text.indexOf('重排 2 次') >= 0 && text.indexOf('滚动跳变 1 次') >= 0 && text.indexOf('最大 64px') >= 0, 'nav line (px, not ms)');
   assert.ok(text.indexOf('遮罩项自检') >= 0 && text.indexOf('自动停用') >= 0, 'mask self-check line');
   assert.ok(text.indexOf('插件自身回调') >= 0 && text.indexOf('throttledFlush×1') >= 0, 'self callback line');
   assert.ok(text.indexOf('连续卡顿风暴期') >= 0 && text.indexOf('进入 2 次') >= 0, 'storm line');
+  assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
+test('报告：长帧构成四类（v0.4.6 归因可信化）——本插件/无脚本帧/第三方前3与 self 差值', () => {
+  const base = fullWorld();
+  const lafDetail = [
+    /* 本插件帧：最贵脚本 = zusage-overlay.js 注入；self 环里 BASE-1000 结束的 60ms 回调落在帧窗内 */
+    { t: BASE - 1000, ms: 200, styleMs: 5, src: 'flush', lag: 12, scripts: [{ n: 'zusage-overlay.js', ms: 180, inv: 'timer' }], fn: 'throttledFlush', type: 'timer', preMs: 10, renderMs: 5 },
+    /* 无脚本帧：renderMs 80 ≥ 50% → 样式/布局 */
+    { t: BASE - 2000, ms: 120, styleMs: 80, src: 'scroll', lag: 3, scripts: [], fn: null, type: null, preMs: null, renderMs: 80 },
+    /* 无脚本帧：renderMs 读不到 → 脚本之外 */
+    { t: BASE - 2500, ms: 110, styleMs: 0, src: 'other', lag: -1, scripts: [], fn: null, type: null, preMs: null, renderMs: null },
+    /* 第三方 ×2：同一函数名聚合 */
+    { t: BASE - 3000, ms: 150, styleMs: 10, src: 'other', lag: -1, scripts: [{ n: 'vendor.js', ms: 140, inv: 'user-callback' }], fn: 'vendorTick', type: 'user-callback', preMs: 5, renderMs: 5 },
+    { t: BASE - 3100, ms: 120, styleMs: 8, src: 'other', lag: -1, scripts: [{ n: 'vendor.js', ms: 110, inv: 'user-callback' }], fn: 'vendorTick', type: 'user-callback', preMs: 4, renderMs: 6 },
+  ];
+  const { ctx } = makeWorld(fullWorld({
+    perf: Object.assign({}, base.perf, {
+      laf: Object.assign({}, base.perf.laf, { detail: lafDetail }),
+      self: { count: 1, max: 60, detail: [{ t: BASE - 1000, ms: 60, fn: 'throttledFlush' }] },
+    }),
+  }));
+  const text = ctx.zuRcReportText();
+  assert.ok(text.indexOf('[长帧构成') >= 0, 'section present');
+  assert.ok(text.indexOf('本插件（最贵脚本 = zusage-overlay.js 注入）：1/5 帧') >= 0, 'plugin class counted');
+  const selfLine = text.split('\n').find((l) => l.indexOf('其中自身回调') >= 0) || '';
+  assert.ok(selfLine.indexOf('其中自身回调 60ms') >= 0, 'self 60ms attributed to the plugin frame');
+  assert.ok(selfLine.indexOf('回调之后同一任务里的其它工作 140ms') >= 0, 'remainder 200-60=140ms shown');
+  assert.ok(text.indexOf('无脚本帧：2/5 帧') >= 0 && text.indexOf('样式/布局 1') >= 0 && text.indexOf('脚本之外的任务 1') >= 0, 'no-script split');
+  assert.ok(text.indexOf('第三方（按最贵脚本函数名/来源，前 3）：2/5 帧') >= 0, 'third-party counted');
+  assert.ok(text.indexOf('vendorTick × 2') >= 0, 'third-party aggregated by fn');
+  assert.ok(text.indexOf('源码地址可能未生效') < 0, 'no sourceURL warning when own source seen');
+  assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
+test('报告：长帧构成能力缺失/self 观测关闭/补页全无耗时的诚实口径', () => {
+  const base = fullWorld();
+  /* 宿主不支持 LoAF：显「不支持」，不说成「近期没有长帧」 */
+  const w1 = fullWorld({ perf: Object.assign({}, base.perf, { laf: Object.assign({}, base.perf.laf, { supported: false, detail: [] }) }) });
+  const t1 = makeWorld(w1).ctx.zuRcReportText();
+  assert.ok(t1.indexOf('宿主不支持 LoAF，无长帧明细可归因') >= 0, 'LoAF unsupported wording');
+  assert.ok(t1.indexOf('暂无 ≥100ms 长帧明细') < 0, 'no misleading no-sample wording');
+  /* self 观测关闭（snap.self=null）：不把未采集填成 0ms/全额 */
+  const lafDetail = [{ t: BASE - 1000, ms: 200, styleMs: 5, src: 'flush', lag: 12, scripts: [{ n: 'zusage-overlay.js', ms: 180, inv: 'timer' }], fn: 'throttledFlush', type: 'timer', preMs: 10, renderMs: 5 }];
+  const w2 = fullWorld({ perf: Object.assign({}, base.perf, { laf: Object.assign({}, base.perf.laf, { detail: lafDetail }), self: null }) });
+  const t2 = makeWorld(w2).ctx.zuRcReportText();
+  assert.ok(t2.indexOf('自身回调未采集（self 观测关闭）') >= 0, 'self-off honest wording');
+  assert.ok(t2.indexOf('其中自身回调 0ms') < 0, 'no fabricated 0ms');
+  /* 补页聚合桶内全部条目无耗时：总耗时显「—」不假 0 */
+  const olderNoMs = [{ t: BASE - 1000, ok: true, rowsBefore: 10, rowsAfter: 20, trigger: 'scroll' }];
+  const w3 = fullWorld({ perf: Object.assign({}, base.perf, { older: { detected: 1, wrapped: 1, events: olderNoMs } }) });
+  const t3 = makeWorld(w3).ctx.zuRcReportText();
+  const aggLine = t3.split('\n').find((l) => l.indexOf('滚动触发 × 1') >= 0) || '';
+  assert.ok(aggLine.indexOf('总耗时 — · 中位 — · 最长 —') >= 0, 'no-ms bucket shows em dashes, not 0ms');
+  assert.ok(!/undefined|NaN/.test(t1) && !/undefined|NaN/.test(t2) && !/undefined|NaN/.test(t3), 'no undefined/NaN leakage');
+});
+
+test('报告：一份报告共享同一份观测快照——明细环 fp 去重不再让后读段饿死', () => {
+  /* 真实 zuPerfSnapshot 的明细环按 fp 去重（zuPerfDetailOut）：同一份报告里第二次取快照 laf/self
+   * detail 已为 []。快照若段段现取，「长帧构成」「自身回调名」会假 0——这里用有状态桩复现该形状，
+   * 钉住「报告入口冻结一份快照、段间复用」的实现。 */
+  const base = fullWorld();
+  const rich = Object.assign({}, base.perf, {
+    laf: Object.assign({}, base.perf.laf, {
+      detail: [{ t: BASE - 1000, ms: 150, styleMs: 10, src: 'other', lag: -1, scripts: [{ n: 'vendor.js', ms: 140, inv: 'user-callback' }], fn: 'vendorTick', type: 'user-callback', preMs: 5, renderMs: 5 }],
+    }),
+    self: { count: 1, max: 60, detail: [{ t: BASE - 2000, ms: 60, fn: 'throttledFlush' }] },
+  });
+  const poor = Object.assign({}, rich, {
+    laf: Object.assign({}, rich.laf, { detail: [] }),
+    self: { count: 0, max: 0, detail: [] },
+  });
+  let calls = 0;
+  const { ctx } = makeWorld(fullWorld({}));
+  ctx.zuPerfSnapshot = () => { calls += 1; return calls === 1 ? rich : poor; };
+  const text = ctx.zuRcReportText();
+  assert.equal(calls, 1, 'one snapshot per report (sections reuse it)');
+  assert.ok(text.indexOf('vendorTick × 1') >= 0, 'frame-mix section sees details from the shared snapshot');
+  assert.ok(text.indexOf('暂无 ≥100ms 长帧明细') < 0, 'no starvation message in full report');
+  assert.ok(text.indexOf('throttledFlush×1') >= 0, 'self callback section sees details too');
+  assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
+test('报告：长帧构成源码地址未生效提示与空明细降级', () => {
+  const base = fullWorld();
+  const onlyVendor = [{ t: BASE - 1000, ms: 130, styleMs: 1, src: 'other', lag: -1, scripts: [{ n: 'vendor.js', ms: 120, inv: 'user-callback' }], fn: 'vt', type: 'user-callback', preMs: 8, renderMs: 2 }];
+  const w1 = fullWorld({ perf: Object.assign({}, base.perf, { laf: Object.assign({}, base.perf.laf, { detail: onlyVendor }) }) });
+  const t1 = makeWorld(w1).ctx.zuRcReportText();
+  assert.ok(t1.indexOf('源码地址可能未生效') >= 0, 'sourceURL warning when no own source in details');
+  const w2 = fullWorld({ perf: Object.assign({}, base.perf, { laf: Object.assign({}, base.perf.laf, { detail: [] }) }) });
+  const t2 = makeWorld(w2).ctx.zuRcReportText();
+  assert.ok(t2.indexOf('暂无 ≥100ms 长帧明细') >= 0, 'empty ring degrades honestly');
+  assert.ok(!/undefined|NaN/.test(t1) && !/undefined|NaN/.test(t2), 'no undefined/NaN leakage');
+});
+
+test('报告：补页按触发方式三类聚合（v0.4.6）——下界口径与常规中位数', () => {
+  const base = fullWorld();
+  const olderEvents = [
+    { t: BASE - 1000, ms: 300, ok: true, rowsBefore: 100, rowsAfter: 160, trigger: 'scroll' },
+    { t: BASE - 2000, ms: 500, ok: true, rowsBefore: 160, rowsAfter: 200, trigger: 'scroll' },
+    { t: BASE - 3000, ms: 200, ok: true, rowsBefore: 300, rowsAfter: 310, trigger: 'initial' },
+    { t: BASE - 4000, ms: 100, ok: false, rowsBefore: 310, rowsAfter: 312, trigger: 'unknown' },
+    { t: BASE - 5000, px: 240, prepend: 1 },   /* 差分推断：无耗时无行数，不进聚合 */
+  ];
+  const { ctx } = makeWorld(fullWorld({ perf: Object.assign({}, base.perf, { older: { detected: 1, wrapped: 1, events: olderEvents } }) }));
+  const text = ctx.zuRcReportText();
+  assert.ok(text.indexOf('按触发方式（明细环只留最近 5 条，本段为下界）：') >= 0, 'lower-bound note');
+  assert.ok(text.indexOf('滚动触发 × 2 · 行数 100 · 总耗时 800ms · 中位 400ms · 最长 500ms') >= 0, 'scroll class aggregate (median of 300/500 = 400)');
+  assert.ok(text.indexOf('初始加载 × 1 · 行数 10') >= 0, 'initial class aggregate');
+  assert.ok(text.indexOf('其它/未知触发 × 1') >= 0 && text.indexOf('未结算 1') >= 0, 'other class with unsettled count');
   assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
 });
 
@@ -323,6 +433,11 @@ test('脱敏：路径 / URL / 密钥占位符替换，正常文本保留', () =>
   assert.equal((out.match(/\[路径已脱敏\]/g) || []).length, 3, 'path placeholders x3');
   assert.equal((out.match(/\[URL已脱敏\]/g) || []).length, 3, 'url placeholders x3');
   assert.ok(out.indexOf('key=[凭据已脱敏]') >= 0 && out.indexOf('Bearer [凭据已脱敏]') >= 0, 'credential placeholders');
+  // v671：哨兵零泄漏钉真实 zuRcScrub 行为（原 test_static_ratchet 的同名「门禁」正则与输入全在
+  // 测试内自造、不触产品代码；#770 已改 getSummary 源码契约，本钉补 zuRcScrub 行为面）
+  const SENT = 'sk-zusage-sentinel-91c7a4f02b6d';
+  const scrubbed = scrub(`Authorization: Bearer ${SENT} failed at https://user:${SENT}@api.example.com/x?token=${SENT} in /Users/bob/${SENT}.log`);
+  assert.ok(scrubbed.indexOf(SENT) < 0, 'sentinel never survives zuRcScrub');
   const keep = scrub('帧 P95 18ms（30 秒窗）；P50 16ms；n=1800');
   assert.equal(keep, '帧 P95 18ms（30 秒窗）；P50 16ms；n=1800', 'normal text untouched');
 });
@@ -364,6 +479,7 @@ test('迁移预览：逐字段映射含钳制 / 最近档 / 配对修正 / 退�
     collectSec: 7,
     scrollDiagOn: false,
     throttleOn: true,
+    stormGuardOn: true,
     timerDiagOn: true,
     badgeText: true,
     badgeMode: 'simple',
@@ -380,6 +496,7 @@ test('迁移预览：逐字段映射含钳制 / 最近档 / 配对修正 / 退�
   assert.ok(html.indexOf('7 → 5（最近档）') >= 0, 'collectSec nearest step 1/3/5/10/30');
   assert.ok(html.indexOf('observations.scroll') >= 0, 'scrollDiagOn target');
   assert.ok(html.indexOf('patches.throttle') >= 0 && html.indexOf('observations.timer') >= 0, 'patch/T1 targets listed');
+  assert.ok(html.indexOf('patches.stormGuard') >= 0, 'stormGuardOn（上游 v0.4.6 新增键）导入为关，不当未知键丢弃');
   assert.ok(html.indexOf('badMs≤warnMs，已修正为 warnMs+1=41') >= 0, 'badMs pair fix');
   assert.ok(html.indexOf('永不写回') >= 0, 'read-only promise shown');
   assert.ok(html.indexOf('角标') >= 0 && html.indexOf('更新器') >= 0, 'badge/updater skip notes');

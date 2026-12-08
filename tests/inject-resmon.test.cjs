@@ -8,17 +8,23 @@ const realSysmon = require("../sysmon-client.cjs");
 const { sliceInject } = require("./helpers/overlay-extract.cjs");
 const nodeFs = require("node:fs");
 
-/* 资源中心主进程冷文件接线单测：
+/* 资源中心主进程接线单测（resmon-* 实现在 domain-resmon.cjs，sysmon 订阅链在 domain-sysmon.cjs，Fastfetch 接线仍在内核）：
  *  - V2 多窗需求合并（unionRc 并集覆盖「最后加入窗口」残留）与按窗协商下发（proto!==2 剥 v2）；
  *  - resmon-* pluginRequest 动作：入参逐字段校验（非法零副作用）、诊断日志（脱敏/轮转/预算与保留
  *    清理六条纪律）、报告落盘固定文件名、外部 lagfix 只读检测（未知项 null）、lagfix settings 只读迁移；
  *  - serve 常驻子进程 track/untrack 接线；sweep/destroy 钩子对协商记录的同步清理。
  * fs 一律为内存替身：不写真实磁盘，夹具直接控制 size/mtime/符号链接。 */
 
-const BIG_SLICE = sliceInject("function pushSysmonTo(wc, frame) {", "\n/* ---------- v202 更新日志");
-const SWEEP_SLICE = sliceInject("let sysmonPruned = false;", "if (sysmonPruned) sysmonSyncSubscribed();", { includeEnd: true });
-const DESTROY_SLICE = sliceInject("windowQuotaSelections.delete(wc.id);", "if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();", { includeEnd: true });
-const SERVE_SLICE = sliceInject("function startResident() {", "function killResidentForUpgrade()");
+/* 资源中心诊断的实现已迁入 resmon 域（domain-resmon.cjs），系统状态订阅链已迁入 sysmon 域（domain-sysmon.cjs）：
+ * 两个域文件正文（跳过绑定行与状态声明）前后拼在一起——沙箱直接驱动两个域的实现；中间补上内核的路径脱敏
+ * resmonScrubPaths（留在引导层，resmon 域经依赖取用——日志 / 报告的脱敏与符号链接判定都靠它）。 */
+const BIG_SLICE = sliceInject("function pushSysmonTo(wc, frame) {", "\nmodule.exports = { id:", { file: "domain-sysmon.cjs" })
+  + "\n" + sliceInject("const RESMON_PATH_RE = ", "/* ---------- Fastfetch 硬件传感器增强 IPC")
+  + "\n" + sliceInject("const RESMON_LOG_BUDGETS = [20, 50, 100, 200];", "\nmodule.exports = { id:", { file: "domain-resmon.cjs" });
+/* 窗口清理两条（兜底清扫 / 窗口销毁）在 sysmon 域：只要这两个函数，沙箱自己给状态表与同步桩 */
+const CLEANUP_SLICE = sliceInject("function forgetSysmonWindow(wcId) {", "\nfunction invalidateSysmonGroup(", { file: "domain-sysmon.cjs" });
+/* startResident 实现在常驻查询泵域（domain-stats-pump.cjs）：切片尾是它后面的统一查询入口注释 */
+const SERVE_SLICE = sliceInject("function startResident() {", "\n/* 统一查询入口：resident", { file: "domain-stats-pump.cjs" });
 /* 跨分片计量钩子切片（review 04 m-1：rcRelay 抛错不得波及既有链路） */
 function sliceFile(rel, startMark, endMark, keep) {
   const src = nodeFs.readFileSync(pathModule.join(__dirname, "..", rel), "utf8");
@@ -162,7 +168,7 @@ function makeMemFs() {
   return api;
 }
 
-/* ---------- 沙箱工厂（参照 inject-sysmon.test.cjs；sysmonRcProto 声明在切片外，由沙箱注入） ---------- */
+/* ---------- 沙箱工厂（参照 inject-sysmon.test.cjs；sysmon 域的状态表与依赖由沙箱注入） ---------- */
 function stubClient(opts) {
   return {
     opts,
@@ -183,6 +189,12 @@ function makeSandbox(opts = {}) {
     sysmonSubs: new Map(), sysmonConfigs: new Map(), sysmonPaths: new Map(),
     sysmonAdmittedPaths: [], sysmonClient: null, sysmonSubMeta: null, sysmonRcProto: new Map(),
     loadedHashes: {}, HERE: "/rt", fs: fsImpl, path: pathModule,
+    originalFs: opts.originalFs || null,   // resmon 域经绑定拿到的名字：Electron 原生 fs（沙箱按用例注入；普通 Node 下为 null）
+    sysmonClientNow: () => sb.sysmonClient,   // 采样器实例归 sysmon 域：resmon 域经内核的同步视图现读
+    /* sysmon 域经绑定拿到的名字 */
+    hostDbFile: () => "/rt/db.sqlite", fastfetchManagerNow: () => null, hiddenNow: () => false,
+    sysmonClientModule: () => sb.require("./sysmon-client.cjs"), forgetModuleHash: (name) => { delete sb.loadedHashes[name]; },
+    scope: { releaseChild() {} },   // 代际作用域（取消探针后出册）：切片单测里不跟踪子进程
     Buffer, JSON, Date: opts.Date || Date, Math, Object, Array, Map, Set, Promise, Number, String, Boolean, Error, RegExp,
     setTimeout, clearTimeout,
     process: Object.assign({ platform: "darwin", resourcesPath: "/fake/Resources", pid: 4321 }, opts.process),
@@ -301,28 +313,27 @@ test("unsubscribe and window teardown clear the negotiation record", () => {
   assert.equal(sb.sysmonRcProto.has(1), false, "退订同步清理协商记录");
 });
 
-test("maybeSpawn sweep drops the negotiation record of dead windows", () => {
+test("dead-window sweep drops the negotiation record of dead windows", () => {
   const sb = {
     sysmonSubs: new Map([[1, true], [2, true]]),
     sysmonConfigs: new Map(), sysmonPaths: new Map(),
     sysmonRcProto: new Map([[1, 2], [2, 1]]),
-    liveIds: new Set([2]),
     sysmonSyncSubscribed: () => { },
   };
-  vm.runInNewContext(SWEEP_SLICE, sb);
+  vm.runInNewContext(CLEANUP_SLICE, sb);
+  sb.pruneSysmonWindows(new Set([2]));
   assert.equal(sb.sysmonRcProto.has(1), false);
   assert.equal(sb.sysmonRcProto.get(2), 1, "存活窗口的协商记录保留");
 });
 
-test("destroyed hook drops the negotiation record", () => {
+test("window teardown drops the negotiation record", () => {
   const sb = {
-    wc: { id: 3 },
-    windowQuotaSelections: new Map([[3, {}]]),
     sysmonSubs: new Map([[3, true]]), sysmonConfigs: new Map([[3, {}]]), sysmonPaths: new Map([[3, []]]),
     sysmonRcProto: new Map([[3, 2]]),
     sysmonSyncSubscribed: () => { },
   };
-  vm.runInNewContext(DESTROY_SLICE, sb);
+  vm.runInNewContext(CLEANUP_SLICE, sb);
+  sb.forgetSysmonWindow(3);
   assert.equal(sb.sysmonRcProto.has(3), false);
 });
 
@@ -881,7 +892,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
   const proc = { pid: 4242, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const spawnCalls = [];
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, residentRestartTimer: 0, residentIdleTimer: 0,
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -903,7 +914,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
 test("serve track wiring is a zero-overhead passthrough without the relay", () => {
   const proc = { pid: 7, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, residentRestartTimer: 0, residentIdleTimer: 0,
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -1181,7 +1192,7 @@ test("puller metering hook: throwing rcRelay rx keeps bounded read intact (m-1)"
 test("serve track/untrack throwing relay keeps resident lifecycle intact (m-1)", () => {
   const proc = { pid: 9, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, residentRestartTimer: 0, residentIdleTimer: 0,
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -1238,4 +1249,31 @@ test("resmon-lagfix-scan：全程零同步 fs 调用，检测结果与同步版�
   assert.deepEqual([r.ok, r.installed, r.pending, r.optout, r.asarMarked], [true, true, false, true, true],
     "四信号取值：registry 命中 / 运行件在场 / optout 在场 / asar 标记命中");
   assert.deepEqual(syncCalls, [], "零同步 fs：lstat/read 一律走 promises");
+});
+
+test("log rotation: readdir failure degrades max-scan, 100 full slots keep newest archive instead of dropping (v0.4.6)", async () => {
+  const fsImpl = makeMemFs();
+  const realReaddir = fsImpl.readdirSync;
+  let readdirBroken = true;
+  fsImpl.readdirSync = (p, opts) => {
+    if (readdirBroken) { const e = new Error("EMFILE"); e.code = "EMFILE"; throw e; }
+    return realReaddir(p, opts);
+  };
+  const { sb, deliveries, fs } = makeSandbox({ fs: fsImpl });
+  const day = localDay(sb);
+  /* 耗尽防御路径的可达构造：readdir 瞬时失败（EMFILE）让 max 扫描退化为 0，候选位从当前文件起步，
+   * .jsonl～.99 共 100 个候选位全部满载占用 → 上游 v0.4.6 口径＝不再轮转、继续写最新一代，绝不丢样本。
+   * readdir 恢复后下一批照常轮出新序号（游标已推进到最新一代）。 */
+  fsImpl.addDir("/rt/resmon-log");
+  fsImpl.addFile("/rt/resmon-log/resmon-" + day + ".jsonl", { size: 5 * 1024 * 1024, data: "base\n" });
+  for (let i = 1; i <= 99; i++) fsImpl.addFile("/rt/resmon-log/resmon-" + day + ".jsonl." + i, { size: 5 * 1024 * 1024, data: "archive" + i + "\n" });
+  await enableLog(sb);
+  await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["safe"] }, makeWc(1));
+  assert.equal(deliveries.at(-1).result.ok, true);
+  assert.equal(deliveries.at(-1).result.written, 1, "样本照常计入 written，不进 dropped");
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.99", "utf8"), "archive99\nsafe\n", "序号耗尽不再轮转，最新一代归档照写");
+  readdirBroken = false;
+  await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["second"] }, makeWc(1));
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.100", "utf8"), "second\n", "readdir 恢复后下一批照常轮出新序号");
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.99", "utf8"), "archive99\nsafe\n", "已写档案不再被改");
 });

@@ -357,6 +357,7 @@ function zuPerfApplyOpts(next) {
   var s = zuPerfS;
   if (!s) return;
   var secChanged = next.collectSec !== s.opts.collectSec;
+  var jumpWasOn = !!(s.opts.observations && s.opts.observations.jump);
   s.opts = next;
   if (secChanged && s.collectTimer) {
     try { clearTimeout(s.collectTimer); } catch (e) { }
@@ -364,6 +365,9 @@ function zuPerfApplyOpts(next) {
   }
   zuPerfKeydownGate();
   zuPerfJumpInputListeners(!!next.observations.jump);   /* v0.4.6：画面跳动归因的四个输入监听随开关装卸 */
+  /* v0.4.6：关再开「画面跳动归因」时一并清「最近一次成功补页」的时刻——重新开启后 500ms 内的
+   * 跳动不因旧时刻被误归为「紧跟补页」。统计与明细环不清（会话内累计口径不变）。 */
+  if (!jumpWasOn && !!(next.observations && next.observations.jump) && s.jump) s.jump.lastLoadOlderOkAt = 0;
   if (s.collectTimer) zuPerfSyncMoTargets();  /* 首拍之前 opts 即最终态，无需提前挂 */
   if (!zuPerfRafHandle) zuPerfRafKick();      /* 配置变化（如 performance 指标打开）后重查退避 */
 }

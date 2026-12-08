@@ -211,25 +211,31 @@ test('四格 tooltip 显示 ¥ 费用行、模型明细费用与可点来源脚�
   const tips = h.tips();
   // 本轮（tips[0]，v215 卡）：核心摘要估价 kvitem 费用 + 模型明细表格（v253 改项目卡式四列表，行式 rt-models 退役）
   assert.match(tips[0], costKv('¥3\\.55'));
-  assert.match(tips[0], /zu-pj-mhead[^]*?模型明细[^]*?zu-stat-table/);
-  assert.match(tips[0], /<td class="zu-c-name zu-pj-mname zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<div class="zu-md-sub" title="120\.5 t\/s · ¥3\.55">120\.5 t\/s · ¥3\.55<\/div><\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">5800(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">2<\/td><td class="zu-c-spd" data-l="平均速度">120\.5 t\/s<\/td><td class="zu-c-cost" data-l="费用">¥3\.55<\/td>/);
+  assert.match(tips[0], /zu-mrank[^]*?zu-mr-row[^]*?zu-mr-l2/);
+  assert.match(tips[0], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<\/span><span class="zu-mr-val" title="\d+">5800<\/span>/);
+  assert.match(tips[0], /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · 120\.5 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥3\.55<\/span><svg class="tip-fxq"/);
   assert.doesNotMatch(tips[0], /rt-models/);
   assert.doesNotMatch(tips[0], /价格来源/);   // 底部来源脚注已移除（信息收进气泡）
   // 会话累计（tips[1]，v215 卡）：KPI 费用 + 模型表格行费用
   assert.match(tips[1], /zu-stat-tip--session/);
   assert.match(tips[1], costKv('¥7\\.10'));
-  assert.match(tips[1], /<thead><tr><th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>Token 用量 ↓<\/th><th class="zu-c-req"[^>]*>请求次数<\/th><th class="zu-c-spd"[^>]*>平均速度<\/th><th class="zu-c-cost"[^>]*>预估费用<\/th><\/tr><\/thead>/);
-  assert.match(tips[1], /<td class="zu-c-name zu-pj-mname zu-model-fit" title="GLM-5\.3">GLM-5\.3<div class="zu-md-sub" title="88\.8 t\/s · ¥2\.84">88\.8 t\/s · ¥2\.84<\/div><\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">3<\/td><td class="zu-c-spd" data-l="平均速度">88\.8 t\/s<\/td><td class="zu-c-cost" data-l="费用">¥2\.84<\/td>/);
-  assert.match(tips[1], /<td class="zu-c-name zu-pj-mname zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<div class="zu-md-sub" title="60\.2 t\/s · ¥4\.26">60\.2 t\/s · ¥4\.26<\/div><\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">2000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">1<\/td><td class="zu-c-spd" data-l="平均速度">60\.2 t\/s<\/td><td class="zu-c-cost" data-l="费用">¥4\.26<\/td>/);
+  assert.match(tips[1], /class="zu-mr-title">模型排行<span class="zu-mr-count"> · 2 个模型<\/span>/);
+  assert.doesNotMatch(tips[1], /<thead|data-l="/, '排行无表头无字段名');
+  assert.match(tips[1], /<span class="zu-mr-name zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<\/span><span class="zu-mr-val" title="2000">2000<\/span>/);
+  assert.match(tips[1], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3">GLM-5\.3<\/span><span class="zu-mr-val" title="1000">1000<\/span>/);
+  assert.match(tips[1], /1 次请求 · 60\.2 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥4\.26<\/span>/);
+  assert.match(tips[1], /3 次请求 · 88\.8 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥2\.84<\/span>/);
   // 今日合计（tips[2]，v301 三行 KPI 卡）：输入列缓存副行 + 费用 KPI + 模型明细表格（v253）
   assert.match(tips[2], /缓存命中率/);
   assert.match(tips[2], costKv('¥14\\.20'));
-  assert.match(tips[2], /zu-pj-mhead[^]*?模型明细[^]*?zu-stat-table/);
-  assert.match(tips[2], /<td class="zu-c-name zu-pj-mname zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<div class="zu-md-sub" title="130\.4 t\/s · ¥14\.20">130\.4 t\/s · ¥14\.20<\/div><\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">9\.8万(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">40<\/td><td class="zu-c-spd" data-l="平均速度">130\.4 t\/s<\/td><td class="zu-c-cost" data-l="费用">¥14\.20<\/td>/);
+  assert.match(tips[2], /zu-mrank[^]*?zu-mr-row/);
+  assert.match(tips[2], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<\/span><span class="zu-mr-val" title="\d+">9\.8万<\/span>/);
+  assert.match(tips[2], /40 次请求 · 130\.4 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥14\.20<\/span>/);
   assert.doesNotMatch(tips[2], /价格来源/);
   // 项目累计（tips[3]，v214 统计卡）
   assert.match(tips[3], /zu-stat-tip--project" data-zu-w="760" data-key="sid_main:/);   // v303 根类并入统计卡家族
-  assert.match(tips[3], /<td class="zu-c-name zu-pj-mname zu-model-fit" title="GLM-5\.3">GLM-5\.3<div class="zu-md-sub" title="77\.7 t\/s · ¥21\.30">77\.7 t\/s · ¥21\.30<\/div><\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">3000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">8<\/td><td class="zu-c-spd" data-l="平均速度">77\.7 t\/s<\/td><td class="zu-c-cost" data-l="费用">¥21\.30<\/td>/);
+  assert.match(tips[3], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3">GLM-5\.3<\/span><span class="zu-mr-val" title="3000">3000<\/span>/);
+  assert.match(tips[3], /8 次请求 · 77\.7 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥21\.30<\/span>/);
   // 子代理格（tips[5]，v217）：__tip 置空——汇总/费用迁入统一浮层（.zu-sub-pop），不走通用 tooltip
   assert.equal(tips[5], null);
 });
@@ -245,14 +251,23 @@ test('v253 本轮/今日模型明细表：多模型按 Token 用量降序渲染�
   h.window.__zusageUpdate(p);
   const tips = h.tips();
   // 今日：渲染重排后 9.8万 行在前、3000 行在后；缺价模型费用 "—"
-  assert.match(tips[2], /¥14\.20<\/td><\/tr><tr(?:\s[^>]*)?><td class="zu-c-name zu-pj-mname zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">3000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">5<\/td><td class="zu-c-spd" data-l="平均速度">—<\/td><td class="zu-c-cost" data-l="费用">—<\/td><\/tr>/);
+  // v670：重排后 9.8万 在前；缺价模型省费用段（不显 —，也不显假 0），占比仍在
+  const idxA = tips[2].indexOf('title="GLM-5\.3-FlashX"'), idxB = tips[2].indexOf('title="claude-opus-5-5"');
+  assert.ok(idxA > -1 && idxB > -1 && idxA < idxB, 'Token 降序：9.8万 行在前');
+  assert.match(tips[2], /<span class="zu-mr-name zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<\/span><span class="zu-mr-val" title="3000">3000<\/span>/);
+  assert.match(tips[2], /<div class="zu-mr-l2"><span class="zu-mr-l">5 次请求 · —<\/span><span class="zu-mr-r"><span>\d+%<\/span><\/span><\/div>/, '缺价只省费用段，占比仍在');
   // 本轮：升序输入（1800 在前、4000 在后）渲染为降序（4000 行先），各自费用 — / ¥3.55；无 avg_tps 显 —
-  assert.match(tips[0], /<td class="zu-c-name zu-pj-mname zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">4000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">1<\/td><td class="zu-c-spd" data-l="平均速度">—<\/td><td class="zu-c-cost" data-l="费用">—<\/td><\/tr><tr(?:\s[^>]*)?><td class="zu-c-name zu-pj-mname zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<div class="zu-md-sub" title="¥3\.55">¥3\.55<\/div><\/td><td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1800(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td><td class="zu-c-req" data-l="请求次数">1<\/td><td class="zu-c-spd" data-l="平均速度">—<\/td><td class="zu-c-cost" data-l="费用">¥3\.55<\/td><\/tr>/);
+  const idx0A = tips[0].indexOf('title="claude-opus-5-5"'), idx0B = tips[0].indexOf('title="GLM-5\.3-FlashX"');
+  assert.ok(idx0A > -1 && idx0B > -1 && idx0A < idx0B, '本轮降序：4000 行先');
+  assert.match(tips[0], /<span class="zu-mr-name zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<\/span><span class="zu-mr-val" title="4000">4000<\/span>/);
+  assert.match(tips[0], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<\/span><span class="zu-mr-val" title="1800">1800<\/span>/);
+  assert.match(tips[0], /<div class="zu-mr-l2"><span class="zu-mr-l">1 次请求 · —<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥3\.55<\/span>/);
   // 空数组：模型明细表整块不渲染（含表格骨架也不出）；v638 分析壳空态承接（暂无模型明细）
   p.today.models = [];
   h.window.__zusageUpdate(p);
   const emptyToday = h.tips()[2].replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.doesNotMatch(emptyToday, /zu-stat-table|zu-pj-mhead/);
+  /* v661 扩展区表格复用 zu-stat-table 基类——空表断言改钉模型表独有类 */
+assert.doesNotMatch(emptyToday, /zu-mrank|zu-mr-row/);   // v670 空态钉排行容器独有类
   assert.match(emptyToday, /暂无模型明细/);
 });
 
@@ -324,7 +339,7 @@ test('旧快照（无 cost_usd/fx 字段）不显费用行，不显假 0', () =>
   // v253 review：today.models 未注入（旧快照形态）→ 今日模型明细表整块不渲染（空态守卫；
   // v638 分析壳以「暂无模型明细」空态承接，不渲染表格骨架；内联 style 含选择器文本先剥）
   const staleToday = h.tips()[2].replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.doesNotMatch(staleToday, /zu-stat-table|zu-pj-mhead/);
+assert.doesNotMatch(staleToday, /zu-mrank|zu-mr-row/);
   assert.match(staleToday, /暂无模型明细/);
 });
 
@@ -337,17 +352,16 @@ test('⚙ 开关关闭（zusage3.cost=0）后四格均无费用行与脚注', ()
     assert.doesNotMatch(t, /预估费用<\/b>/);   // rt-row 费用行全部不渲染
     assert.doesNotMatch(t, /价格来源 models\.dev/);
   }
-  assert.doesNotMatch(h.tips()[3], /预估费用/);   // 项目卡 KPI 格与表格费用列整体不渲染
-  assert.match(h.tips()[3], /<th[^>]*>[^<]*<\/th><\/tr><\/thead>/);   // 表头收为三列（项目明细表四类，不含模型表）
-  // v253/v375 review：本轮/今日模型表头精确锚定（费用关=模型/用量/请求/平均速度 四列，
-  // 含 </thead> 收尾），且行内无费用 td（表头/行门控对称，双向锁死）
-  assert.match(h.tips()[0], /<thead><tr><th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>Token 用量 ↓<\/th><th class="zu-c-req"[^>]*>请求次数<\/th><th class="zu-c-spd"[^>]*>平均速度<\/th><\/tr><\/thead>/);
-  assert.match(h.tips()[2], /<thead><tr><th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>Token 用量 ↓<\/th><th class="zu-c-req"[^>]*>请求次数<\/th><th class="zu-c-spd"[^>]*>平均速度<\/th><\/tr><\/thead>/);
-  assert.doesNotMatch(h.tips()[0], /<td>¥/);
-  assert.doesNotMatch(h.tips()[2], /<td>¥/);
-  // 会话累计模型明细表同走 statModelsTable 门控（曾为内联四列表漏门控，费用列常驻）
+  assert.doesNotMatch(h.tips()[3], /预估费用/);   // 项目卡 KPI 格与模型排行费用段整体不渲染
+  assert.doesNotMatch(h.tips()[3].replace(/<style>[\s\S]*?<\/style>/g, ''), /tip-fxq/);   // 行内费用说明图标随费用关一并消失
+  // v670：模型明细为排行列表，无表头；费用关=行内费用段与费用排序选项整体不渲染
+  assert.match(h.tips()[0], /class="zu-mr-title">模型排行/);
+  assert.doesNotMatch(h.tips()[0].replace(/<style>[\s\S]*?<\/style>/g, ''), /<thead|<option value="cost"|tip-fxq/);
+  assert.match(h.tips()[0], /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · 120\.5 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><\/span><\/div>/, '费用关：右侧只剩占比');
+  assert.doesNotMatch(h.tips()[2], /<option value="cost"/);
+  // 会话累计同门控（曾为内联四列表漏门控，费用列常驻——历史回归锚）
   assert.doesNotMatch(h.tips()[1], /预估费用/);
-  assert.match(h.tips()[1], /<thead><tr><th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>Token 用量 ↓<\/th><th class="zu-c-req"[^>]*>请求次数<\/th><th class="zu-c-spd"[^>]*>平均速度<\/th><\/tr><\/thead>/);
+  assert.doesNotMatch(h.tips()[1].replace(/<style>[\s\S]*?<\/style>/g, ''), /<option value="cost"|tip-fxq/);
   assert.doesNotMatch(h.tips()[1], /<td>¥/);
 });
 

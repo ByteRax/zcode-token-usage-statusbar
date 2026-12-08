@@ -262,7 +262,7 @@ const GOLD_FORMS = {
     'var(--color-hover,#e5e5e5)',
     'var(--color-hover,rgba(0,0,0,.06))',
     'var(--color-hover,rgba(128,128,128,.12))',
-    'var(--color-hover,rgba(128,128,128,.18))',
+    // .18 写法随 v670 模型表排行段（旧 R 块整行占比条回退）退役——排行条底用 .12 一致写法
     'var(--color-hover,rgba(128,128,128,.2))',
     'var(--color-hover,rgba(255,255,255,.03))',
 'var(--color-hover,rgba(255,255,255,.035))',
@@ -283,6 +283,7 @@ const GOLD_FORMS = {
     'var(--color-foreground,#ccc)',
     'var(--color-foreground,#e2e2e2)',
     'var(--color-foreground,#e6e9ef)',
+    'var(--color-foreground,#eaeaea)',   // v662 行情芯片浅色标记（上游 v661 带入，随批登记）
     'var(--color-foreground,#e9edf4)',
     'var(--color-foreground,#eef2f8)',
     'var(--color-foreground,#f1f2f3)',

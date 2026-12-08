@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { after } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+const mainRuntime = require('./helpers/main-runtime-fixture.cjs');   // 主进程业务域夹具：turn-text 等域经真实监督核装配
 /* 夹具真实加载账号管家引擎（见 harness 的 require 桩），引擎在加载期按环境变量缓存 HOME 与数据目录：
  * 指到临时目录，测试不碰开发者真实的 ~/.zcode——退出接线会写 last-switch.json，启用态的加载期对账
  * 会读 setting.json、建数据目录。必须在第一个 harness 建立之前设置，整个文件共用。
@@ -60,19 +61,22 @@ function harness(initialCfg, { primary = true } = {}) {
   const consoleErrors = [];   // loader 的 console.error（LOG）：诊断行在这里可断言
   const sandbox = vm.createContext({ __dirname: FIXTURE, console: { error: (...a) => { consoleErrors.push(a.map(String).join(" ")); } },
     Buffer,   // 主进程全局（turn-text 子进程输出按 Buffer 收集后统一解码）
+    module: { exports: {} },   // 内核测试接缝（__zusageTest）的挂点
     process: { uptime: () => 1, platform: process.platform, resourcesPath: FIXTURE, execPath: process.execPath },
     setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; }, clearTimeout: n => timers.delete(n),
     setInterval: (fn, ms) => { const intervalId = ++id; intervals.push({ fn, ms, id: intervalId }); return intervalId; },
     clearInterval: n => { const i = intervals.findIndex(t => t.id === n); if (i >= 0) intervals.splice(i, 1); },
     require(name) {
       if (name === 'fs') return {
-        readFileSync: p => p.endsWith('config.json') ? JSON.stringify(cfg) : p.endsWith('overlay.js') ? (reads++, overlay) : '',
+        readFileSync: p => p.endsWith('config.json') ? JSON.stringify(cfg) : p.endsWith('overlay.js') ? (reads++, overlay)
+          : mainRuntime.isRuntimeModule(p) ? mainRuntime.readRuntimeModule(p) : '',
         statSync: p => ({ mtimeMs: p.endsWith('overlay.js') ? mtime : 1 }), existsSync: () => false,
         watch: () => ({ on() {}, close() {} }), writeFileSync() {},
       };
       if (name === 'child_process') return { spawn: spawnRecording, execFile() {} };
       if (name === 'electron') return { app, webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter() };
       if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
+      if (name === './main-supervisor.cjs') return mainRuntime.supervisor();   // 主进程代际监督核（真实模块，只依赖 node 内建）
       if (name === './account-core.cjs' || name === './account-quota.cjs') return require(path.join(__dirname, '..', name));   // 账号管家引擎（真实加载：顶层无 Electron 依赖、keychain 读取惰性）
       if (name === './account-remote.cjs') { remoteLoads++; return require(path.join(__dirname, '..', name)); }   // 远控桥懒加载计数（issue #638 主实例门）
       return require(name);
@@ -80,6 +84,8 @@ function harness(initialCfg, { primary = true } = {}) {
   });
   vm.runInContext(source, sandbox);
   const evalCode = s => vm.runInContext(s, sandbox);
+  const api = sandbox.module.exports.__zusageTest;
+  const ps = () => api.statsState();   // 泵内状态（实现在 stats-pump 域）：经内核测试接缝读
   const runTimer = ms => { const entry = [...timers].find(([, t]) => t.ms === ms); assert.ok(entry, 'timer ' + ms); timers.delete(entry[0]); entry[1].fn(); };
   /* 常驻泵启动/重启也挂 15000ms 超时哨兵：取最新的那一个，正好是刚入队查询的守护计时器 */
   const runLastTimer = ms => {
@@ -89,7 +95,7 @@ function harness(initialCfg, { primary = true } = {}) {
     entry[1].fn();
   };
   const timersAt = ms => [...timers.values()].filter(t => t.ms === ms).length;
-  return { timers, intervals, procs, windows, wc, app, injected, deliveries, queue, evalCode, runTimer, runLastTimer, timersAt,
+  return { timers, intervals, procs, windows, wc, app, injected, deliveries, queue, evalCode, runTimer, runLastTimer, timersAt, api, ps,
     setCfg: c => { cfg = c; evalCode('cfgCache = null'); },
     setOverlay: (s, m) => { overlay = s; mtime = m; }, reads: () => reads,
     remoteLoads: () => remoteLoads,
@@ -158,7 +164,7 @@ test('hotreload stats before reading and accepts source only after syntax valida
 test('resident child error and subsequent close settle once and back off only once', async () => {
   const h = harness(); await flush(); const p = h.procs[0];
   p.emit('error', new Error('ENOENT')); p.emit('close', 1);
-  assert.equal(h.evalCode('busy'), false); assert.equal(h.evalCode('pyFail'), 1);
+  assert.equal(h.ps().busy, false); assert.equal(h.ps().pyFail, 1);
   assert.equal([...h.timers.values()].filter(t => t.ms === 1000).length, 1);
   assert.equal([...h.timers.values()].filter(t => t.ms === 15000).length, 0);
 });
@@ -166,26 +172,26 @@ test('resident child error and subsequent close settle once and back off only on
 test('resident stdin error settles pending request without unhandled EPIPE', async () => {
   const h = harness(); await flush(); const p = h.procs[0];
   p.stdin.emit('error', new Error('EPIPE')); p.emit('close', 1);
-  assert.equal(h.evalCode('busy'), false); assert.equal(h.evalCode('pyFail'), 1);
+  assert.equal(h.ps().busy, false); assert.equal(h.ps().pyFail, 1);
   assert.equal([...h.timers.values()].filter(t => t.ms === 15000).length, 0);
 });
 
 test('resident timeout cannot later release a newer query or deliver stale output', async () => {
   const h = harness(); await flush(); const old = h.procs[0];
-  h.runTimer(15000); assert.equal(h.evalCode('busy'), false); h.runTimer(0);
+  h.runTimer(15000); assert.equal(h.ps().busy, false); h.runTimer(0);
   h.evalCode('runQuery({ sids: ["sid_next"], scopes: [] })'); const current = h.procs[1];
   old.emit('close', 0); old.stdout.emit('data', '{"recent":[]}\n');
-  assert.equal(h.evalCode('busy'), true); assert.equal(h.evalCode('pyRes.proc') === current, true);
-  current.stdout.emit('data', '{"recent":[]}\n'); assert.equal(h.evalCode('busy'), false);
+  assert.equal(h.ps().busy, true); assert.equal(h.ps().pyRes.proc === current, true);
+  current.stdout.emit('data', '{"recent":[]}\n'); assert.equal(h.ps().busy, false);
 });
 
 test('idle/config-off/no-window/quit stop resident and never schedule unconditional restarts', async () => {
   for (const mode of ['idle', 'config', 'window', 'quit', 'armed-quit']) {
     const h = harness(); await flush(); const p = h.procs[0];
     p.stdout.emit('data', '{"recent":[]}\n');
-    if (mode === 'idle') h.runTimer(h.evalCode('RESIDENT_IDLE_MS'));   // 120s 空闲阈值
+    if (mode === 'idle') h.runTimer(h.ps().residentIdleMs);   // 120s 空闲阈值
     if (mode === 'config') { h.setCfg({ resident: false, hot_reload: false }); h.intervals.find(t => t.ms === 5000).fn(); }
-    if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.evalCode('lastStamp'), 0); }
+    if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.ps().lastStamp, 0); }
     if (mode === 'quit' || mode === 'armed-quit') {
       // pending zip 60s 兜底轮询必须随退出注销；quota 段另有恒在的 60s
       // 兜底（dispose 由模块内部处理），只能按数量差断言。pending zip 轮询仅 darwin
@@ -205,20 +211,24 @@ test('idle/config-off/no-window/quit stop resident and never schedule unconditio
         process.platform === 'darwin' ? before - 1 : before, mode);
     }
     p.emit('close', 0);
-    assert.equal(h.evalCode('pyRes'), null, mode); assert.equal(p.kills, 1, mode);
+    /* 退出两种模式：常驻泵整域随监督核释放，泵内状态不再可读（内核转发一律回 undefined）——断言域已不在用；
+     * 其余模式域仍在用，断言常驻槽已清。kill 恰好一次说明停泵走的是 stopResident（先清槽再 kill）。 */
+    if (mode === 'quit' || mode === 'armed-quit') assert.equal(h.evalCode('mainRuntime.ready("stats-pump")'), false, mode);
+    else assert.equal(h.ps().pyRes, null, mode);
+    assert.equal(p.kills, 1, mode);
     assert.equal([...h.timers.values()].filter(t => t.ms === 0).length, 0, mode);
   }
 });
 
 test('one-shot error/close and timeout share single settlement, preserving remote polling', async () => {
   const h = harness(); await flush(); h.evalCode('stopResident()'); h.setCfg({ resident: false });
-  h.evalCode('lastHadRemote = true; runQuery({ sids: ["remote_sid"], scopes: [] })'); const p = h.procs.at(-1);
+  h.api.statsSet({ lastHadRemote: true }); h.evalCode('runQuery({ sids: ["remote_sid"], scopes: [] })'); const p = h.procs.at(-1);
   assert.equal(p.request, undefined);
-  p.emit('error', new Error('ENOENT')); h.evalCode('busy = true'); p.emit('close', 1);
-  assert.equal(h.evalCode('busy'), true);
+  p.emit('error', new Error('ENOENT')); h.api.statsSet({ busy: true }); p.emit('close', 1);
+  assert.equal(h.ps().busy, true);
   assert.equal([...h.timers.values()].filter(t => t.ms === 3000).length, 1);
-  h.evalCode('busy = false; runQuery({ sids: ["remote_sid"], scopes: [] })'); h.runTimer(15000);
-  assert.equal(h.evalCode('busy'), false);
+  h.api.statsSet({ busy: false }); h.evalCode('runQuery({ sids: ["remote_sid"], scopes: [] })'); h.runTimer(15000);
+  assert.equal(h.ps().busy, false);
 });
 
 test('page wants reads are serialized and successful reads clear their timeout', async () => {
@@ -232,8 +242,8 @@ test('resident synchronous and callback stdin failures release busy immediately'
     const h = harness(); await flush(); const p = h.procs[0];
     p.stdout.emit('data', '{"recent":[]}\n');
     p[mode] = new Error('EPIPE'); h.evalCode('runQuery({ sids: ["next_sid"], scopes: [] })');
-    assert.equal(h.evalCode('busy'), false);
-    p.emit('close', 1); assert.equal(h.evalCode('pyFail'), 1);
+    assert.equal(h.ps().busy, false);
+    p.emit('close', 1); assert.equal(h.ps().pyFail, 1);
     assert.equal([...h.timers.values()].filter(t => t.ms === 15000).length, 0);
   }
 });
@@ -244,10 +254,10 @@ test('three early resident failures fall back to one-shot without another reside
     const p = h.procs.at(-1); p.emit('error', new Error('ENOENT')); p.emit('close', 1);
     if (i < 2) h.runTimer(i === 0 ? 1000 : 2000);
   }
-  assert.equal(h.evalCode('pyFail'), 3);
+  assert.equal(h.ps().pyFail, 3);
   h.evalCode('runQuery({ sids: ["fallback_sid"], scopes: [] })');
   assert.equal(h.procs.length, 4); assert.equal(h.procs[3].request, undefined);
-  h.procs[3].emit('close', 0); assert.equal(h.evalCode('busy'), false);
+  h.procs[3].emit('close', 0); assert.equal(h.ps().busy, false);
 });
 
 /* v75：确定性历史行的数据库富文本 —— overlay 每 2s 把 {action:'turn-text'} 推进页面
@@ -500,9 +510,9 @@ test('hot tick interval defaults to 5s; explicit hot_reload keeps the 2s dev cad
 test('first main window warm-starts resident python and idle reclaims it', async () => {
   const h = harness();
   assert.equal(h.procs.length, 1, 'warm-up spawns the resident at module load (hook path)');
-  assert.equal(h.evalCode('busy'), false, 'warm-up does not occupy the query slot');
-  h.runTimer(h.evalCode('RESIDENT_IDLE_MS'));
-  assert.equal(h.evalCode('pyRes'), null);
+  assert.equal(h.ps().busy, false, 'warm-up does not occupy the query slot');
+  h.runTimer(h.ps().residentIdleMs);
+  assert.equal(h.ps().pyRes, null);
   assert.equal(h.procs[0].kills, 1, 'warm-up resident reclaimed by the 120s idle guard');
 });
 
@@ -549,7 +559,7 @@ test('snapshot since: omitted blocks are refilled and the pushed frame equals a 
   assert.deepEqual(refilled, fullAgain, '回填后的推送帧与全量帧深度相等（规则 27 已把未变 rev 折成 _ref）');
   // 回填只发生在推送前：lastGoodPayload 存的也是完整帧（need-full-snapshot 补推不缺块）。
   // vm 夹具返回的是另一重对象，JSON 往返归一到测试侧再比。
-  const last = JSON.parse(JSON.stringify(h.evalCode('lastGoodPayload')));
+  const last = JSON.parse(JSON.stringify(h.ps().lastGoodPayload));
   assert.deepEqual(last.speed_history, FULL_FRAME().speed_history);
   assert.equal(last.speed_history_rev, 'R1');
 });
@@ -611,7 +621,7 @@ test('snapshot since: old python (no rev fields) keeps request lines byte-identi
   // remote_evidence：启动首拉（模块加载的 maybeSpawn）已按「无远端证据」落为 false
   assert.deepEqual(first, { ...oldFrame, scope_bindings: {}, remote_evidence: false });
   assert.deepEqual(second, first, '旧 Python 帧原样透传，无回填改写');
-  assert.equal(h.evalCode('revCache'), null);
+  assert.equal(h.ps().revCache, null);
 });
 
 test('snapshot since: changed request set does not reuse the cache', async () => {
@@ -633,7 +643,7 @@ test('snapshot since: an omitted block whose rev differs from the cache is not r
   assert.equal(pushed.speed_history, undefined, 'rev 不一致的省略块不回填');
   // rev 一致的块照常回填：填充后规则 27 把未变 rev 折成 _ref——这个 _ref 本身就是「发生过回填」的证据
   assert.deepEqual(pushed.speed_days, { _ref: 'unchanged', rev: 'D1' }, 'rev 一致的块照常回填');
-  const cache = JSON.parse(JSON.stringify(h.evalCode('revCache')));
+  const cache = JSON.parse(JSON.stringify(h.ps().revCache));
   assert.equal(cache.blocks.speed_history, undefined, 'rev 不一致的块本轮不进缓存');
   assert.equal(cache.blocks.speed_days.rev, 'D1');
   h.evalCode(REQ);

@@ -2,7 +2,7 @@
 /* v635 市场行情设置分区：05-market-settings 分片 VM 行为锁 ——
  * 分区渲染与排序（data 组、资源与性能中心之后）；控件 → patch 映射（逐源 market_providers、枚举与
  * 30–120 范围）；未准入源禁用且不发写入；三种提示（扩展未运行 / 需重启 / 文件损坏）；推送消费与
- * 热重载后重取；文案全过 L()（中英）；无凭据输入框；远控页不显示；恢复默认行内二次确认。
+ * 热重载后重取；文案全过 L()（中英）；金十凭据只写不读（v669 内联粘贴/保存/清除）；远控页不显示；恢复默认行内二次确认。
  * 00/06/09 分片按冻结接口打桩；跨 realm 对象先 JSON 往返再 deepEqual。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -53,13 +53,23 @@ function mkPanel(opts = {}) {
   const resetArm = elStub({ attrs: { 'data-zu-mkt-act': 'reset-arm' } });
   const resetGo = elStub({ attrs: { 'data-zu-mkt-act': 'reset-confirm' }, hidden: true });
   const resetNo = elStub({ attrs: { 'data-zu-mkt-act': 'reset-cancel' }, hidden: true });
+  const jin10Tok = elStub({ cls: 'zu-mkt-tok', attrs: { 'data-zu-mkt-tok': '1' } });
+  const jin10Save = elStub({ attrs: { 'data-zu-mkt-act': 'jin10-save' } });
+  const jin10Clear = elStub({ attrs: { 'data-zu-mkt-act': 'jin10-clear' } });
+  const jin10Apply = elStub({ attrs: { 'data-zu-mkt-act': 'jin10-apply' } });
+  const credState = elStub({ attrs: { 'data-zu-mkt-cred': '1' }, hidden: true });
   const qs = {
     '.zu-mkt-status': status,
     '.zu-mkt-corrupt': corrupt,
     '.zu-mkt-note': note,
+    '.zu-mkt-tok': jin10Tok,
     '[data-zu-mkt-act="reset-arm"]': resetArm,
     '[data-zu-mkt-act="reset-confirm"]': resetGo,
-    '[data-zu-mkt-act="reset-cancel"]': resetNo
+    '[data-zu-mkt-act="reset-cancel"]': resetNo,
+    '[data-zu-mkt-act="jin10-save"]': jin10Save,
+    '[data-zu-mkt-act="jin10-clear"]': jin10Clear,
+    '[data-zu-mkt-act="jin10-apply"]': jin10Apply,
+    '[data-zu-mkt-cred]': credState
   };
   root.querySelector = (sel) => {
     const m = /^\[data-zu-mkt-bad="([a-z0-9]+)"\]$/.exec(String(sel));
@@ -70,8 +80,11 @@ function mkPanel(opts = {}) {
   resetArm.closest = actClosest(resetArm);
   resetGo.closest = actClosest(resetGo);
   resetNo.closest = actClosest(resetNo);
+  jin10Save.closest = actClosest(jin10Save);
+  jin10Clear.closest = actClosest(jin10Clear);
+  jin10Apply.closest = actClosest(jin10Apply);
   const boolBoxes = {};
-  ['market_enabled', 'market_nav_enabled', 'market_chip_enabled', 'market_mcp_enabled'].forEach((k) => {
+  ['market_enabled', 'market_nav_enabled', 'market_chip_enabled'].forEach((k) => {
     boolBoxes[k] = elStub({ cls: 'zu-mkt-b', attrs: { 'data-zu-mkt': k }, closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
   });
   const srcBoxes = {};
@@ -82,12 +95,12 @@ function mkPanel(opts = {}) {
   const color = elStub({ cls: 'zu-mkt-sel zu-mkt-color', value: 'cn', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
   const num = elStub({ cls: 'zu-mkt-num', value: '', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
   const routes = elStub({ cls: 'zu-mkt-routes', value: '', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
-  self.els = Object.assign({ root, status, corrupt, note, badges, mode, color, num, routes, resetArm, resetGo, resetNo }, boolBoxes, srcBoxes);
+  self.els = Object.assign({ root, status, corrupt, note, badges, mode, color, num, routes, resetArm, resetGo, resetNo, jin10Tok, jin10Save, jin10Clear, jin10Apply, credState }, boolBoxes, srcBoxes);
   self.root = root;
   self.panel = elStub({});
   self.panel.querySelector = (sel) => (sel === '.zu-mkt' ? root : null);
   self.panel.querySelectorAll = (sel) => {
-    if (sel === '.zu-mkt-b') return ['market_enabled', 'market_nav_enabled', 'market_chip_enabled', 'market_mcp_enabled'].map((k) => boolBoxes[k]);
+    if (sel === '.zu-mkt-b') return ['market_enabled', 'market_nav_enabled', 'market_chip_enabled'].map((k) => boolBoxes[k]);
     if (sel === '.zu-mkt-src') return ['sina', 'tencent', 'eastmoney', 'jin10'].map((id) => srcBoxes[id]);
     if (sel === '.zu-mkt-mode') return [mode];
     if (sel === '.zu-mkt-color') return [color];
@@ -159,7 +172,6 @@ function defaultConfig() {
     market_color_mode: 'intl', market_refresh_base_seconds: 45,
     market_providers: { sina: { enabled: true }, tencent: { enabled: false }, eastmoney: { enabled: false }, jin10: { enabled: false } },
     market_routes: { chip: ['sina'] }, market_watchlist: { version: 1, items: [], highFreq: [], groups: {} },
-    market_mcp_enabled: false
   };
 }
 
@@ -188,7 +200,7 @@ test('分区渲染：状态行/损坏行/反馈行/全部控件/高级折叠/恢
   assert.ok(h.includes('class="zu-mkt"') && h.includes('zu-mkt-status'), '根与状态行');
   assert.ok(h.includes('zu-mkt-corrupt'), '损坏提示行');
   assert.ok(h.includes('zu-mkt-note'), '操作反馈行');
-  ['market_enabled', 'market_nav_enabled', 'market_chip_enabled', 'market_mcp_enabled'].forEach((k) => {
+  ['market_enabled', 'market_nav_enabled', 'market_chip_enabled'].forEach((k) => {
     assert.ok(h.includes('data-zu-mkt="' + k + '"'), '开关 ' + k);
   });
   ['sina', 'tencent', 'eastmoney', 'jin10'].forEach((id) => {
@@ -208,8 +220,6 @@ test('控件 → patch 映射：布尔/芯片样式/配色/间隔范围/逐源 p
   const E = mkPanel().els;
   E.market_enabled.checked = true;
   assert.equal(ctx.zuMktSettingsChange(E.market_enabled), true);
-  E.market_mcp_enabled.checked = true;
-  ctx.zuMktSettingsChange(E.market_mcp_enabled);
   E.mode.value = 'compact';
   ctx.zuMktSettingsChange(E.mode);
   E.mode.value = 'bogus';
@@ -235,21 +245,20 @@ test('控件 → patch 映射：布尔/芯片样式/配色/间隔范围/逐源 p
 
   const patches = calls.requests.filter((r) => r.action === 'market-config-set').map((r) => r.extra.patch);
   assert.deepEqual(j(patches[0]), { market_enabled: true });
-  assert.deepEqual(j(patches[1]), { market_mcp_enabled: true });
-  assert.deepEqual(j(patches[2]), { market_chip_mode: 'compact' });
+  assert.deepEqual(j(patches[1]), { market_chip_mode: 'compact' });
   assert.equal(patches.filter((p) => p && p.market_chip_mode === 'bogus').length, 0, '非法枚举不写入');
-  assert.deepEqual(j(patches[3]), { market_color_mode: 'intl' });
-  assert.deepEqual(j(patches[4]), { market_refresh_base_seconds: 45 });
-  assert.deepEqual(j(patches[5]), { market_refresh_base_seconds: 30 }, '低于下限钳到 30');
-  assert.deepEqual(j(patches[6]), { market_refresh_base_seconds: 120 }, '高于上限钳到 120');
+  assert.deepEqual(j(patches[2]), { market_color_mode: 'intl' });
+  assert.deepEqual(j(patches[3]), { market_refresh_base_seconds: 45 });
+  assert.deepEqual(j(patches[4]), { market_refresh_base_seconds: 30 }, '低于下限钳到 30');
+  assert.deepEqual(j(patches[5]), { market_refresh_base_seconds: 120 }, '高于上限钳到 120');
   const numWrites = patches.filter((p) => p && p.market_refresh_base_seconds !== undefined).length;
   assert.equal(numWrites, 3, '非数字不写入');
-  assert.deepEqual(j(patches[7]), { market_providers: { sina: { enabled: true } } }, '逐源补丁只带被点的源');
-  assert.deepEqual(j(patches[8]), { market_routes: { chip: ['sina', 'tencent'] } });
+  assert.deepEqual(j(patches[6]), { market_providers: { sina: { enabled: true } } }, '逐源补丁只带被点的源');
+  assert.deepEqual(j(patches[7]), { market_routes: { chip: ['sina', 'tencent'] } });
   const routeWrites = patches.filter((p) => p && p.market_routes !== undefined).length;
   assert.equal(routeWrites, 2, '非法 JSON 不写入（合法 1 次 + 留空 1 次）');
-  assert.deepEqual(j(patches[9]), { market_routes: {} }, '留空恢复空表');
-  // v658 detail 档：四档下拉的合法枚举照写
+  assert.deepEqual(j(patches[8]), { market_routes: {} }, '留空恢复空表');
+  // v661 detail 档：四档下拉的合法枚举照写
   E.mode.value = 'detail';
   ctx.zuMktSettingsChange(E.mode);
   const patches2 = calls.requests.filter((r) => r.action === 'market-config-set').map((r) => r.extra.patch);
@@ -292,7 +301,7 @@ test('三种提示：扩展未运行 / 旧主进程需重启（写入同样被�
   });
   b.ctx.zuMktSettingsSync(B.panel);
   assert.equal(B.els.status.textContent.indexOf('行情扩展未运行'), 0, 'statusAlive=false → 未运行');
-  // ①b v658 三态自诊断：挂载失败原因随 get 回执到达 → 文件缺失 / 启动失败分开说；总开关关 → 已停用
+  // ①b v661 三态自诊断：挂载失败原因随 get 回执到达 → 文件缺失 / 启动失败分开说；总开关关 → 已停用
   const A2 = mkPanel();
   const a2 = mkctx({
     docSections: A2.docSections,
@@ -400,16 +409,19 @@ test('文案全过 L()：英文界面输出英文分区与状态文案', () => {
   assert.ok(!P.els.status.textContent.includes('模块'), '中文状态词不出现');
 });
 
-test('无凭据输入框：只有已设置/未设置展示与行情视图指引', () => {
+test('金十凭据只写不读：有密码框但从不回填凭据值（只出已设置/未设置），不读凭据文件', () => {
   const { ctx } = mkctx({});
   const h = ctx.zuMktSettingsHtml();
-  assert.ok(!h.includes('type="password"') && !h.includes('type="token"'), '无凭据输入控件');
+  assert.ok(h.includes('type="password"'), 'v669：有「粘贴 Token」密码框（样式同行情扩展）');
   assert.ok(!h.includes('credential.json'), '不读凭据文件');
+  assert.ok(!h.includes('market-credential-request.json'), '请求文件名不进面板 HTML');
   const P = mkPanel();
   const st = defaultStatus();
   st.credentialSet = false;
   ctx.state.marketSettings = { config: defaultConfig(), status: st, statusAt: 1, at: 1 };
+  P.els.jin10Tok.value = 'tok-draft';
   ctx.zuMktSettingsSync(P.panel);
+  assert.equal(P.els.jin10Tok.value, 'tok-draft', '同步从不回填/清掉草稿（输入框无回读通道）');
   assert.ok(P.els.status.textContent.includes('未设置'), 'Token 未设置如实显示');
   st.credentialSet = true;
   ctx.zuMktSettingsSync(P.panel);
@@ -552,4 +564,95 @@ test('推送带来的状态文件 pid 变了（扩展进程死而复生）：旧
   ctx.state.marketSettings = { config: defaultConfig(), status: Object.assign({}, st, { pid: 2222, generation: 5 }), statusAt: 3, at: 3 };
   ctx.zuMktOnPush();
   assert.equal(ctx.zuMktAlive, true, 'pid 没变：保留判定');
+});
+/* ---------- v669 金十行内凭据（粘贴 Token＋保存＋清除，样式同行情扩展）与生效准入徽标 ---------- */
+
+test('金十行内凭据：保存走 market-credential-write（长度校验、成功清空输入、失败保留草稿）、清除走 clear、申请是纯外链；旧主进程给「需重启」', () => {
+  const ms = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
+  // 长度校验：<8 不发请求，行内报错
+  const A = mkPanel();
+  const a = mkctx({ docSections: A.docSections, marketSettings: ms });
+  A.els.jin10Tok.value = 'short';
+  assert.equal(a.ctx.zuMktSettingsClick(A.els.jin10Save), true);
+  assert.equal(a.calls.requests.filter((r) => r.action === 'market-credential-write').length, 0, '长度不足不发请求');
+  assert.match(A.els.note.textContent, /8–256/, '行内报长度错');
+  // 保存：载荷 {action:'set', token}；成功回执清空输入并给行内反馈；凭据原文只进这一个请求
+  const B = mkPanel();
+  const extUrls = [];
+  const b = mkctx({
+    docSections: B.docSections, marketSettings: ms,
+    window: { zcode: { openExternal: (u) => extUrls.push(u) } },
+    reply: (action, extra) => {
+      if (action !== 'market-credential-write') return { ok: false, error: 'unexpected' };
+      b.lastCred = extra;
+      return { ok: true };
+    }
+  });
+  B.els.jin10Tok.value = '  tok-1234567890\n';   // 粘贴常带首尾空白：trim 后再发
+  assert.equal(b.ctx.zuMktSettingsClick(B.els.jin10Save), true);
+  assert.deepEqual(j(b.lastCred), { credential: { action: 'set', token: 'tok-1234567890' } }, '凭据只经请求载荷，不进配置补丁');
+  assert.equal(B.els.jin10Tok.value, '', '成功后清空输入（只写不读）');
+  assert.match(B.els.note.textContent, /已保存金十 Token/, '成功反馈内联');
+  // 失败：草稿保留可改了重试
+  const C = mkPanel();
+  const c = mkctx({
+    docSections: C.docSections, marketSettings: ms,
+    reply: (action) => (action === 'market-credential-write' ? { ok: false, error: 'credential credential-store-failed' } : { ok: false, error: 'unexpected' })
+  });
+  C.els.jin10Tok.value = 'tok-1234567890';
+  c.ctx.zuMktSettingsClick(C.els.jin10Save);
+  assert.equal(C.els.jin10Tok.value, 'tok-1234567890', '失败保留草稿');
+  assert.match(C.els.note.textContent, /保存失败/, '失败反馈内联');
+  // 清除：载荷 {action:'clear'}
+  const D = mkPanel();
+  const d = mkctx({
+    docSections: D.docSections, marketSettings: ms,
+    reply: (action, extra) => { d.lastCred = extra; return { ok: true }; }
+  });
+  assert.equal(d.ctx.zuMktSettingsClick(D.els.jin10Clear), true);
+  assert.deepEqual(j(d.lastCred), { credential: { action: 'clear' } });
+  assert.match(D.els.note.textContent, /已清除金十 Token/);
+  // 旧主进程（动作不存在）：给「需重启」，同样不发写入
+  const E = mkPanel();
+  const e2 = mkctx({
+    docSections: E.docSections, marketSettings: ms,
+    reply: () => ({ ok: false, error: 'unknown action: market-credential-write' })
+  });
+  E.els.jin10Tok.value = 'tok-1234567890';
+  e2.ctx.zuMktSettingsClick(E.els.jin10Save);
+  assert.match(E.els.note.textContent, /需要重启 ZCode/, '旧主进程给需重启提示');
+  assert.equal(e2.ctx.zuMktNeedRestart, true);
+  // 申请入口：纯外链
+  const F = mkPanel();
+  const f = mkctx({ marketSettings: ms, window: { zcode: { openExternal: (u) => extUrls.push(u) } } });
+  assert.equal(f.ctx.zuMktSettingsClick(F.els.jin10Apply), true);
+  assert.deepEqual(extUrls, ['https://mcp.jin10.com/app/']);
+});
+
+test('金十徽标照实说：生效准入 BLOCKED（未设 Token）显「未设置 Token」、其余源仍「未准入」；凭据输入框不被同步回填（只写不读）', () => {
+  const ms = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
+  const P = mkPanel();
+  P.els.jin10Tok.value = 'tok-draft-should-survive-sync';
+  const { ctx } = mkctx({ docSections: P.docSections, marketSettings: ms });
+  ctx.zuMktSettingsSync(P.panel);
+  assert.equal(P.els.jin10Tok.value, 'tok-draft-should-survive-sync', '草稿不被推送回填清掉（只写不读）');
+  assert.equal(P.els.badges.jin10.hidden, false);
+  assert.equal(P.els.badges.jin10.textContent, '未设置 Token', '金十的未准入=没填 Token，照实说');
+  assert.equal(P.els.badges.eastmoney.textContent, '未准入', '其余源维持「未准入」');
+  // 凭据状态字（扩展视图同款）：随状态文件 credentialSet 三态
+  const msFalse = { config: defaultConfig(), status: Object.assign(defaultStatus(), { credentialSet: false }), statusAt: 1, at: 1 };
+  const P2 = mkPanel();
+  const c2 = mkctx({ docSections: P2.docSections, marketSettings: msFalse });
+  c2.ctx.zuMktSettingsSync(P2.panel);
+  assert.equal(P2.els.credState.hidden, false);
+  assert.equal(P2.els.credState.textContent, '未设置', '未设置照实说');
+  assert.equal(P2.els.credState.classList.contains('zu-mkt-cred-ok'), false, '未设置不着成功色');
+  assert.equal(P.els.credState.hidden, false);
+  assert.equal(P.els.credState.textContent, '已设置 ✓', '已设置带勾（输入框只写不读，状态在这里可见）');
+  assert.equal(P.els.credState.classList.contains('zu-mkt-cred-ok'), true, '已设置着成功色');
+  // 状态文件不在（扩展未运行）：状态未知 → 隐藏
+  const P3 = mkPanel();
+  const c3 = mkctx({ docSections: P3.docSections, marketSettings: { config: defaultConfig(), status: null, statusAt: null, at: 1 } });
+  c3.ctx.zuMktSettingsSync(P3.panel);
+  assert.equal(P3.els.credState.hidden, true, '状态未知不瞎说');
 });

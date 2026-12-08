@@ -251,6 +251,7 @@ class BaselineRatchetTests(_FixtureMixin, unittest.TestCase):
 
     def test_strict_checks_have_no_exemptions_and_over_goal_files_are_named(self):
         for base in ({"violations": {"link_target_missing": {self.ROOT_DOC: 1}}}, {"violations": {"size_budget": {self.RULE: 1}}},
+                     {"violations": {"bare_test_entry": {self.ROOT_DOC: 1}}},
                      {"max_bytes": {self.ROOT_DOC: 0}}, {"violations": {"no_such_check": {self.ROOT_DOC: 1}}},
                      {"violations": {"volatile_fact": {self.ROOT_DOC: 0}}}, {"violations": {"volatile_fact": {self.ROOT_DOC: True}}}, []):
             code, out, err, _ = self._run({self.ROOT_DOC: "# 根\n"}, base)
@@ -463,6 +464,38 @@ class SkillFrontmatterTests(_FixtureMixin, unittest.TestCase):
     def test_block_description_is_recognized(self):
         self.assertEqual("", cad.skill_description("x", "---\nname: s\ndescription: >-\n  第一行\n  第二行\n---\n")[:0])
         self.assertTrue(cad.skill_description("x", "---\nname: s\ndescription: >-\n  第一行\n  第二行\n---\n"))
+
+
+class TestEntryTests(_FixtureMixin, unittest.TestCase):
+    """一键检查命令不得以裸命令（不点名模式）出现在指令层与子代理定义里：无参等于完整检查，写成要跑的命令
+    就是「改一点就全量」的旧默认。同一行点名了模式的说明性引用放行。"""
+    ROOT_DOC = "AGENTS.md"
+    SKILL = ".zcode/skills/s/SKILL.md"
+    AGENT = ".zcode/agents/review-runner.md"
+
+    def _scan(self, files):
+        self.write(files)
+        return [(v["file"], v["line"]) for v in _checks(cad.check_test_entry(str(self.tmp)), "bare_test_entry")]
+
+    def test_bare_command_is_reported_in_every_instruction_kind_with_its_line(self):
+        self.assertEqual([(self.ROOT_DOC, 3), (self.SKILL, 1), (self.AGENT, 1)], self._scan({
+            self.ROOT_DOC: "# 根\n\n- 改完跑 `python3 -B scripts/check_all.py`。\n",
+            self.SKILL: "收口前运行 scripts/check_all.py 全套。\n",
+            self.AGENT: "- 跑 `scripts/check_all.py` 时看退出码。\n",
+            "docs/rules/tests.md": "# 测试\n\n旧默认已撤。\n"}))
+
+    def test_a_line_that_names_a_mode_passes(self):
+        for body in ("改完跑 `python3 -B scripts/check_all.py --dev`。", "收口用 `--gate`：一键检查统一从 `scripts/check_all.py` 出。",
+                     "夜间 CI 跑 check_all.py --full --fresh。", "先 `check_all.py --plan --phase dev` 看它选什么。",
+                     "`check_all.py --quick` 只做预检。", "跑 `scripts/check_all.py`（`--dev`、`--gate` 或旧模式）时看退出码。"):
+            self.assertEqual([], self._scan({self.ROOT_DOC: "# 根\n\n" + body + "\n"}), body)
+
+    def test_mentions_without_the_command_are_not_reported(self):
+        for body in ("约定由 check_all 预检机械执行。", "改 `scripts/check_conventions.py`。", "`scripts/release_tool.py` 负责发版。"):
+            self.assertEqual([], self._scan({self.ROOT_DOC: "# 根\n\n" + body + "\n"}), body)
+
+    def test_the_repository_names_a_mode_on_every_mention(self):
+        self.assertEqual([], _checks(cad.run_all(str(ROOT)), "bare_test_entry"))
 
 
 if __name__ == "__main__":

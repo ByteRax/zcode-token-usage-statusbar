@@ -18,7 +18,7 @@ function mktCreateLifecycle(deps) {
   var disposed = false;
   // market_watchlist / market_chip_instrument：挂载层经 applyConfig 下发的自选与芯片配置；
   // 引擎在手动刷新转发时解析（D19），服务层不读配置文件
-  var cfg = { enabled: false, mcpEnabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };
+  var cfg = { enabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };   /* v669/ADR D34：MCP 第二道门移除，mcpEnabled 不再存在 */
   var diag = { invalidConfigKeys: 0 };
   var instanceId = mktCrypto.randomUUID();
   var generation = 0;
@@ -32,6 +32,9 @@ function mktCreateLifecycle(deps) {
   var electionEpoch = 0; // 选举代次：停用 / 关总开关 / dispose 时 +1，让在途选举作废（不落「模块已关却还在当 owner」的僵尸）
   var wanted = false;    // 调用方当前是否仍要引擎运行（activate 置真、deactivate / 关总开关置假）：作废的在途选举收尾后据此决定是否重新参选
   var pendingToken = null;
+  var credentialMemo = null;   // 最近一次 setCredential 的 {id, value}：owner 未就位期间暂存，新 service 实例创建时补投。
+  // 单槽前提：登记表当前唯一 needsCredential 源是 jin10（01-admission.cjs），生产只有这一个 profile；
+  // 未来若加第二个 needsCredential 源，这里必须升格为按 profileId 的 Map，否则重建补投会丢非最后档。
   var peerMisses = 0;
   var eventSubs = new Set();
   var timers = new Map();
@@ -116,6 +119,9 @@ function mktCreateLifecycle(deps) {
       onEvent: function (evt) { if (service === fresh) deliverEvent(evt); } });
     service = fresh;
     try { service.enable(); } catch (e) { /* 服务自身降级 */ }
+    if (credentialMemo) {   // 新实例补投最近凭据（setCredential 在 owner 未就位期间落的 memo）
+      try { service.setCredential(credentialMemo.id, credentialMemo.value); } catch (e) { /* 吞错：登记门按缺凭据降级 */ }
+    }
   }
 
   // ---- owner 自证（§5.4）----
@@ -256,7 +262,6 @@ function mktCreateLifecycle(deps) {
         now: now,
         instanceId: instanceId,
         getGeneration: function () { return generation; },
-        isMcpEnabled: function () { return !!cfg.mcpEnabled; },
         onAccept: gatewayAcceptGate,
       });
       fresh.__endpoint = endpointPath();
@@ -419,16 +424,12 @@ function mktCreateLifecycle(deps) {
 
   function applyConfig(patch) {
     if (disposed || !patch || typeof patch !== "object") return;
-    var next = { enabled: cfg.enabled, mcpEnabled: cfg.mcpEnabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
+    var next = { enabled: cfg.enabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
       market_watchlist: cfg.market_watchlist, market_chip_instrument: cfg.market_chip_instrument };
     if (mktGwHasOwn(cfg, "market_provider_consents")) next.market_provider_consents = cfg.market_provider_consents; // 从未下发过 = 键不存在 = 两道门（D27 兼容语义）
     if (mktGwHasOwn(patch, "enabled")) {
       if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
       else { next.enabled = false; diag.invalidConfigKeys++; } // 总开关非法按关闭（总纲 §4.4）
-    }
-    if (mktGwHasOwn(patch, "mcpEnabled")) {
-      if (typeof patch.mcpEnabled === "boolean") next.mcpEnabled = patch.mcpEnabled;
-      else { next.mcpEnabled = false; diag.invalidConfigKeys++; }
     }
     if (mktGwHasOwn(patch, "providers")) {
       if (patch.providers && typeof patch.providers === "object" && !Array.isArray(patch.providers)) next.providers = patch.providers;
@@ -683,7 +684,15 @@ function mktCreateLifecycle(deps) {
   }
 
   function setCredential(profileId, value) {
-    if (state.role !== "owner" || !service) return; // peer：no-op（凭据不出本进程也不外发）
+    // 凭据备忘录（2026-12-07 修复）：挂载层 boot 是「先 setCredential 再 activate」的顺序，owner 未就位时
+    // 直接丢会让 needsCredential 源（金十）整个不在册（日历恒 no approved provider，状态文件 credentialSet
+    // 还照写 true 掩盖）。记下最近一次值，owner 侧每个新 service 实例创建时补投——owner 失而复得重建
+    // service 的路径同样靠它。凭据不出本进程、不落盘，peer 仍不外发。
+    credentialMemo = { id: profileId == null ? "" : String(profileId), value: value == null ? null : value };
+    // 直投门只看 service 在不在（bindGateway 先建 service 后落账 owner 的窗口内来的新值也要进本次实例，
+    // 否则挂载侧 pushedCredential 同值短路会把它丢到下次重建才生效）；凭据不出本进程：peer 不外发，
+    // bind 后竞选失败的残留实例同样只进本地（上游请求仍被 upstreamAllowed 挡住）。
+    if (!service) return;
     try { service.setCredential(profileId, value); } catch (e) { /* 吞错 */ }
   }
 

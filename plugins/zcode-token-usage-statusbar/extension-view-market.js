@@ -125,6 +125,9 @@
     .mkt-link:hover { text-decoration: underline; }
     .mkt-link-dead { color: var(--mkt-muted); overflow-wrap: anywhere; }
     .mini-pill { font-size: 0.9em; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--mkt-border); background: var(--mkt-card2); color: var(--mkt-muted); white-space: nowrap; }
+    .mini-pill.mkt-up { color: var(--mkt-rise); }
+    .mini-pill.mkt-down { color: var(--mkt-fall); }
+    .mkt-imminent { background: var(--mkt-card2); border-radius: 6px; padding: 5px 6px; margin: 0 -6px; }
     .mkt-input {
       flex: 1 1 140px; height: 26px; padding: 0 8px; border-radius: 7px; min-width: 0;
       border: 1px solid var(--mkt-border); background: var(--mkt-bg); color: var(--mkt-fg);
@@ -248,11 +251,15 @@
           "reason_no-range-source": "已启用的分时源不覆盖该周期（4h 深度窗仅腾讯的 A 股指数）",
           "reason_ohlc-unsupported": "当前数据源不支持日K（指数日线仅腾讯 / 新浪覆盖，黄金与外汇没有日线源）",
           sumHead: "文字摘要：", sumFirst: "首", sumLast: "末", sumHigh: "最高", sumLow: "最低",
+          sumPrev: "昨收", sumChange: "区间涨跌",
+          affect_bullish: "利多", affect_bearish: "利空",
+          nextBigFmt: "下一重磅 @T（@R）", relMin: "@M 分钟后", relHour: "@H 小时后",
           sumClose: "收", sumVol: "量", barsUnit: "根", kOpen: "开", kHigh: "高", kLow: "低", kClose: "收", kVol: "量",
           reorderConflict: "排序有变化，已刷新，请重试",
           noChart: "暂无分时数据", chartMiniEmpty: "暂无分时数据",
           range: "范围", today: "今天", tomorrow: "明天", week: "本周", importance: "重要性", all: "全部",
           keyword: "关键词", keywordPh: "筛选关键词…", calEmpty: "所选范围内暂无事件（这是数据，不是错误）",
+          calLoading: "日历加载中…", newsLoading: "快讯加载中…", cached: "缓存数据",
           actual: "公布", forecast: "预期", previous: "前值", status_scheduled: "待公布", status_awaiting: "等待数据",
           status_released: "已公布", status_revised: "已修订",
           newsEmpty: "暂无快讯（这是数据，不是错误）", newsSearchPh: "在已加载内容里过滤…",
@@ -266,9 +273,8 @@
           chipEventsNote: "events / rotate 在本阶段按宿主能力降级为固定模式", pickInstr: "先选择品种",
           setColor: "涨跌色", colorCn: "红涨绿跌（中）", colorIntl: "绿涨红跌（国际）", colorD: "健康状态色（正常/警告/错误）不随涨跌模式交换。",
           setRefresh: "芯片刷新间隔（秒）", setRefreshD: "30–120，其余 TTL 按倍数派生。",
-          setProviders: "数据源", provBlocked: "未通过准入审核，开关不生效", provOn: "已启用", provOff: "未启用",
+          setProviders: "数据源", provBlocked: "未通过准入审核，开关不生效", provNoToken: "未设置 Token：在下方填好并保存后可开启", provOn: "已启用", provOff: "未启用",
           admissionApproved: "已准入", admissionBlocked: "BLOCKED（未准入）",
-          setMcp: "只读 MCP（market_mcp）", setMcpD: "第二道门。还需按发布说明手动启用插件目录 .mcp.json 并重启。",
           setCredential: "金十 Token（存在插件自己的私密文件里）", credPh: "粘贴 Token（8–256 字符）", credSave: "保存", credClear: "清除",
           credSet: "已设置", credUnset: "未设置", credLen: "长度需在 8–256 字符",
           setReset: "恢复默认设置", resetConfirm: "我确认清除行情配置（不含凭据）",
@@ -318,11 +324,15 @@
           "reason_no-range-source": "Enabled intraday sources do not cover this range (the 4h depth window is Tencent, A-share indices only)",
           "reason_ohlc-unsupported": "Daily K is not available from current sources (index daily bars via Tencent/Sina only; none for metals or FX)",
           sumHead: "Text summary: ", sumFirst: "first", sumLast: "last", sumHigh: "high", sumLow: "low",
+          sumPrev: "prev close", sumChange: "window change",
+          affect_bullish: "Bullish", affect_bearish: "Bearish",
+          nextBigFmt: "Next @T (@R)", relMin: "in @Mm", relHour: "in @Hh",
           sumClose: "close", sumVol: "vol", barsUnit: "bars", kOpen: "O", kHigh: "H", kLow: "L", kClose: "C", kVol: "vol",
           reorderConflict: "The order changed elsewhere; refreshed — please try again",
           noChart: "No intraday data", chartMiniEmpty: "No intraday data",
           range: "Range", today: "Today", tomorrow: "Tomorrow", week: "Week", importance: "Importance", all: "All",
           keyword: "Keyword", keywordPh: "Filter keyword…", calEmpty: "No events in range (this is data, not an error)",
+          calLoading: "Loading calendar…", newsLoading: "Loading news…", cached: "Cached data",
           actual: "Actual", forecast: "Forecast", previous: "Previous", status_scheduled: "Scheduled", status_awaiting: "Awaiting",
           status_released: "Released", status_revised: "Revised",
           newsEmpty: "No news yet (this is data, not an error)", newsSearchPh: "Filter loaded items…",
@@ -337,9 +347,8 @@
           chipEventsNote: "events / rotate fall back to fixed in this release", pickInstr: "Pick an instrument first",
           setColor: "Rise/fall colors", colorCn: "Red up (CN)", colorIntl: "Green up (Intl)", colorD: "Health colors (ok/warn/error) never swap with the rise/fall mode.",
           setRefresh: "Chip refresh (seconds)", setRefreshD: "30–120; other TTLs derive from it.",
-          setProviders: "Data sources", provBlocked: "Not admitted; the switch has no effect", provOn: "Enabled", provOff: "Disabled",
+          setProviders: "Data sources", provBlocked: "Not admitted; the switch has no effect", provNoToken: "Token not set: paste and save below to enable", provOn: "Enabled", provOff: "Disabled",
           admissionApproved: "Approved", admissionBlocked: "BLOCKED",
-          setMcp: "Read-only MCP (market_mcp)", setMcpD: "Second gate. You must also enable .mcp.json in the plugin folder manually and restart, per release notes.",
           setCredential: "Jin10 token (kept in the plugin's private file)", credPh: "Paste token (8–256 chars)", credSave: "Save", credClear: "Clear",
           credSet: "Saved", credUnset: "Not set", credLen: "Length must be 8–256",
           setReset: "Reset settings", resetConfirm: "I confirm clearing market settings (credentials kept)",
@@ -393,6 +402,26 @@
         return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
       }
       function dirClass(v) { return v > 0 ? " mkt-up" : v < 0 ? " mkt-down" : ""; }
+      /* 「下一重磅」：未来最近一条 ★≥3 且未公布的事件（视图按刷新节奏重渲，不另起定时器） */
+      function nextBigEvent(evs) {
+        var best = null;
+        (Array.isArray(evs) ? evs : []).forEach(function (ev) {
+          if (!ev || (ev.status !== "scheduled" && ev.status !== "awaiting")) return;
+          if (typeof ev.importance !== "number" || ev.importance < 3) return;
+          if (typeof ev.scheduledAt !== "number" || !isFinite(ev.scheduledAt) || ev.scheduledAt <= Date.now()) return;
+          if (!best || ev.scheduledAt < best.scheduledAt) best = ev;
+        });
+        return best;
+      }
+      function nextBigText(nb) {
+        return t("nextBigFmt")
+          .replace("@T", fmtTime(nb.scheduledAt))
+          .replace("@R", fmtRel(nb.scheduledAt - Date.now()));
+      }
+      function fmtRel(ms) {
+        var m = Math.max(1, Math.round(ms / 60000));
+        return m < 60 ? t("relMin").replace("@M", String(m)) : t("relHour").replace("@H", String(Math.round(m / 60)));
+      }
       function errText(err) {
         if (!err) return "";
         var code = err.code || "unknown";
@@ -490,13 +519,23 @@
         if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (typeof ctx.clearRect === "function") ctx.clearRect(0, 0, w, h);
         if (!pts.length) return; // 没有数据就什么都不画（空态由调用方渲染文字）
+        var prevClose = (typeof opts.prevClose === "number" && isFinite(opts.prevClose)) ? opts.prevClose : null;
         var lo = Infinity, hi = -Infinity;
         pts.forEach(function (p) { if (p.price < lo) lo = p.price; if (p.price > hi) hi = p.price; });
+        // 昨收参与定标：基准线画得出来，涨跌相对昨收的语义才和摘要一致（昨收离得远时图会被压扁，是诚实缩放）
+        if (prevClose != null) { if (prevClose < lo) lo = prevClose; if (prevClose > hi) hi = prevClose; }
         if (hi === lo) { hi += 1; lo -= 1; }
-        var padX = 4, padY = 6;
+        // 右侧留价签位：字号/字族按正文计算样式折算（0.85em），不写死字面量
+        var fs = 10, fontFamily = "sans-serif";
+        try {
+          var bstyle = getComputedStyle(document.body);
+          fs = parseFloat(bstyle.fontSize) * 0.85 || 10;
+          fontFamily = bstyle.fontFamily || "sans-serif";
+        } catch (e) { /* 沙箱外按 10 绘 */ }
+        var padL = 4, padR = 46, padY = 6;
         var t0 = pts[0].timestamp, t1 = pts[pts.length - 1].timestamp;
         var span = (t1 - t0) || 1;
-        function X(p) { return padX + ((p.timestamp - t0) / span) * (w - 2 * padX); }
+        function X(p) { return padL + ((p.timestamp - t0) / span) * (w - padL - padR); }
         function Y(p) { return padY + (1 - (p.price - lo) / (hi - lo)) * (h - 2 * padY); }
         var med = medianInterval(pts);
         var maxGap = med > 0 ? med * 3 : Infinity; // 断线判据：相邻点间隔明显大于常规间隔
@@ -518,6 +557,60 @@
           }
         }
         if (ctx.stroke) ctx.stroke();
+        // 昨收基准虚线（相对昨收的涨跌语义锚点；取色走语义变量）
+        if (prevClose != null) {
+          var muted = cssVar("--mkt-muted");
+          if (muted) ctx.strokeStyle = muted;
+          if (ctx.setLineDash) ctx.setLineDash([4, 3]);
+          if (ctx.beginPath) {
+            ctx.beginPath();
+            ctx.moveTo(padL, Y(prevClose));
+            ctx.lineTo(w - padR, Y(prevClose));
+            ctx.stroke();
+          }
+          if (ctx.setLineDash) ctx.setLineDash([]);
+        }
+        // 区间最高/最低点标注：小圆点 + 价格（高低各一处，取首次到达点；颜色走涨跌语义变量）
+        var hiPt = pts[0], loPt = pts[0];
+        for (var k = 1; k < pts.length; k++) {
+          if (pts[k].price > hiPt.price) hiPt = pts[k];
+          if (pts[k].price < loPt.price) loPt = pts[k];
+        }
+        var rise = cssVar("--mkt-rise"), fall = cssVar("--mkt-fall");
+        function mark(pt, color, above) {
+          if (!color) return;
+          var x = X(pt), y = Y(pt);
+          ctx.fillStyle = color;
+          if (ctx.beginPath && ctx.arc) {
+            ctx.beginPath();
+            ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
+            ctx.fill();
+          }
+          if (typeof ctx.fillText === "function") {
+            ctx.fillStyle = color;
+            ctx.font = fs + "px " + fontFamily;
+            var ty = above ? y - 4 : y + fs + 2;
+            if (ty < fs) ty = y + fs + 2;
+            if (ty > h - 2) ty = y - 4;
+            ctx.fillText(fmtNum(pt.price), Math.min(x, w - padR - 34), ty);
+          }
+        }
+        mark(hiPt, rise, true);
+        mark(loPt, fall, false);
+        // 最新价签：挂在曲线末端、随最新一点移动（宽价格按实测宽左移钳制）；相对昨收着色（无昨收用主题色）
+        var last = pts[pts.length - 1];
+        var tagBg = prevClose != null ? (last.price >= prevClose ? rise : fall) : col;
+        if (tagBg && typeof ctx.fillText === "function" && typeof ctx.measureText === "function") {
+          var label = fmtNum(last.price);
+          ctx.font = fs + "px " + fontFamily;
+          var tw = ctx.measureText(label).width;
+          var tx = w - Math.max(padR, tw + 8), ty = Y(last.price) - fs / 2 - 2;   // 宽价格（5 位指数）按实测宽钳制，不越右缘
+          ty = Math.max(2, Math.min(h - fs - 2, ty));
+          ctx.fillStyle = tagBg;
+          if (typeof ctx.fillRect === "function") ctx.fillRect(tx - 2, ty - 2, tw + 6, fs + 5);
+          ctx.fillStyle = cssVar("--mkt-on-accent");
+          ctx.fillText(label, tx + 1, ty + fs - 1);
+        }
       }
       // 图表卡片：canvas + 十字线（悬停）+ 文字摘要（键盘等价）
       function chartCard(points, opts) {
@@ -540,7 +633,7 @@
         var xlabel = el("div", "mkt-xlabel");
         box.appendChild(xhair); box.appendChild(xlabel);
         card.appendChild(box);
-        drawChart(canvas, pts, opts);
+        drawChart(canvas, pts, { prevClose: (typeof opts.prevClose === "number" && isFinite(opts.prevClose)) ? opts.prevClose : null, mini: opts.mini, width: opts.width, height: opts.height });
         if (!opts.mini && typeof box.addEventListener === "function") {
           box.addEventListener("mousemove", function (ev) {
             var rect = null;
@@ -562,7 +655,7 @@
             xlabel.style.display = "none";
           });
         }
-        // 键盘用户的等价文字摘要：首 / 末 / 最高 / 最低
+        // 键盘用户的等价文字摘要：首 / 末 / 最高 / 最低（+ 昨收 / 区间涨跌，与图上基准线同口径）
         var hi = pts[0], lo = pts[0];
         pts.forEach(function (p) { if (p.price > hi.price) hi = p; if (p.price < lo.price) lo = p; });
         var sum = el("div", "mkt-sum", t("sumHead") +
@@ -570,7 +663,13 @@
           " · " + t("sumLast") + " " + fmtNum(pts[pts.length - 1].price) +
           " · " + t("sumHigh") + " " + fmtNum(hi.price) +
           " · " + t("sumLow") + " " + fmtNum(lo.price) +
+          (typeof opts.prevClose === "number" && isFinite(opts.prevClose) ? " · " + t("sumPrev") + " " + fmtNum(opts.prevClose) : "") +
           " (" + pts.length + " pts)");
+        if (pts.length >= 1 && typeof pts[0].price === "number" && pts[0].price !== 0) {
+          var winChg = (pts[pts.length - 1].price / pts[0].price - 1) * 100;
+          sum.appendChild(document.createTextNode(" · " + t("sumChange") + " "));
+          sum.appendChild(el("span", winChg > 0 ? "mkt-up" : winChg < 0 ? "mkt-down" : "", fmtPct(winChg)));
+        }
         card.appendChild(sum);
         return card;
       }
@@ -743,7 +842,48 @@
             !(d.data.ohlc && Array.isArray(d.data.ohlc.bars) && d.data.ohlc.bars.length)) {
           S.quotesOhlc = false;
         }
+        // v680 会话缓存：正常质量的快照落 localStorage（带 error 的降级帧与带 pending 的半帧不落——
+        // 半份数据标「缓存」会误导；下次打开先绘缓存秒开，真快照回来原样替换）
+        if (d && d.data && !d.error && !(Array.isArray(d.data.pending) && d.data.pending.length)) cacheWrite(section, d);
         render();
+      }
+
+      /* ---------- v680 会话缓存：重开/切节先绘上次数据（节首「缓存数据 · HH:MM」小标），秒开不等网 ----------
+       * 行情是时敏数据：只缓存 30 分钟内的正常质量快照，过期宁可走 loading 也不误导；总量 128KB 帽，
+       * 超帽整体放弃本次写入（下次成功快照通常更小，自然恢复）。localStorage 缺席（沙箱/禁写）整链静默退出。 */
+      var CACHE_KEY = "zusage3.mktViewCache";
+      var CACHE_MAX_AGE_MS = 30 * 60 * 1000;
+      var CACHE_MAX_BYTES = 128 * 1024;
+      function cacheStore() {
+        try { return window.localStorage || null; } catch (e) { return null; }
+      }
+      function cacheRead(sec) {
+        var store = cacheStore();
+        if (!store) return null;
+        try {
+          var box = JSON.parse(store.getItem(CACHE_KEY) || "{}") || {};
+          var hit = box[sec];
+          if (!hit || !hit.data || typeof hit.at !== "number") return null;
+          if (Date.now() - hit.at > CACHE_MAX_AGE_MS) return null;
+          return hit;
+        } catch (e2) { return null; }
+      }
+      function cacheWrite(sec, snap) {
+        var store = cacheStore();
+        if (!store) return;
+        try {
+          var box = {};
+          try { box = JSON.parse(store.getItem(CACHE_KEY) || "{}") || {}; } catch (e0) { }
+          box[sec] = { data: snap.data, at: Date.now() };
+          var s = JSON.stringify(box);
+          if (s.length > CACHE_MAX_BYTES) return;
+          store.setItem(CACHE_KEY, s);
+        } catch (e1) { }
+      }
+      function cacheSeed(sec) {
+        if (S.snaps[sec]) return;   // 已有真快照/错误态不覆盖
+        var hit = cacheRead(sec);
+        if (hit) S.snaps[sec] = { data: hit.data, cachedAt: hit.at };
       }
 
       // 单飞：同一时刻至多一个在途快照；在途期间的通知合并成读完后的一次
@@ -910,9 +1050,12 @@
 
       /* ---------- 分节渲染 ---------- */
       function renderSection(root, sec) {
-        if (S.module === null) { root.appendChild(loadingCard()); return; }
-        if (S.module.enabled === false) { renderDisabled(root); return; }
+        var s0 = S.snaps[sec];
+        // v680：缓存首绘不依赖 module（boot 时真快照未到、module 还是 null），缓存体只吃 data
+        if (S.module === null && !(s0 && s0.cachedAt && s0.data)) { root.appendChild(loadingCard()); return; }
+        if (S.module && S.module.enabled === false) { renderDisabled(root); return; }
         var s = S.snaps[sec];
+        if (s && s.cachedAt) root.appendChild(el("div", "mkt-note-line", t("cached") + " · " + fmtTime(s.cachedAt)));
         var err = snapError(s);
         if (err && err.code === "disabled") { renderDisabled(root); return; }
         if (S.sources && S.sources.approved === 0) root.appendChild(noSourceBanner());
@@ -963,24 +1106,44 @@
           ec.appendChild(el("div", "empty", t("err_unavailable")));
           left.appendChild(ec);
         }
-        // 图：只画拿到的真实点；没有 chart 或没有点 → 空态卡，不画假图
+        // 图：只画拿到的真实点；没有 chart 或没有点 → 空态卡，不画假图。
+        // 昨收从总览资产报价里对同 instrumentId 取（引擎 quote 带 previousClose），画基准虚线。
         var chart = data.chart;
+        var chartPrev = null;
+        if (chart && chart.instrumentId) {
+          for (var ci = 0; ci < assets.length; ci++) {
+            var aq = assets[ci] && assets[ci].quote;
+            if (assets[ci].instrumentId === chart.instrumentId && aq && typeof aq.previousClose === "number" && isFinite(aq.previousClose)) {
+              chartPrev = aq.previousClose;
+              break;
+            }
+          }
+        }
         left.appendChild(chartCard(chart ? chart.points : [], {
           title: (chart && (chart.name || chart.instrumentId) ? (chart.name || chart.instrumentId) + " · " : "") + t("chart"),
           meta: chart && chart.source && chart.source.providerId ? t("srcPrefix") + " " + chart.source.providerId : "",
+          prevClose: chartPrev,
           mini: false
         }));
         // 右栏：事件 + 快讯（只读摘要；完整操作在各自分节）
         var evc = el("div", "card");
-        evc.appendChild(el("div", "card-h", t("events")));
         var evs = Array.isArray(data.events) ? data.events : [];
-        if (!evs.length) evc.appendChild(el("div", "empty", t("calEmpty")));
+        var evHead = el("div", "card-h");
+        evHead.appendChild(el("span", null, t("events")));
+        var ovNb = nextBigEvent(evs);
+        if (ovNb) evHead.appendChild(el("span", "mkt-num", nextBigText(ovNb)));
+        evc.appendChild(evHead);
+        // v678 懒加载占位：慢腿（日历/快讯）超预算未回时 data.pending 标记，显「加载中」而非「暂无」
+        // ——「暂无」是数据结论，此刻还没有下结论的依据；结算后扩展唤重投，缓存秒回补齐。
+        var calPending = Array.isArray(data.pending) && data.pending.indexOf("calendar") >= 0;
+        var newsPending = Array.isArray(data.pending) && data.pending.indexOf("news") >= 0;
+        if (!evs.length) evc.appendChild(el("div", "empty", calPending ? t("calLoading") : t("calEmpty")));
         evs.slice(0, 6).forEach(function (ev) { evc.appendChild(calRow(ev, true)); });
         right.appendChild(evc);
         var nwc = el("div", "card");
         nwc.appendChild(el("div", "card-h", t("newsT")));
         var nws = Array.isArray(data.news) ? data.news : [];
-        if (!nws.length) nwc.appendChild(el("div", "empty", t("newsEmpty")));
+        if (!nws.length) nwc.appendChild(el("div", "empty", newsPending ? t("newsLoading") : t("newsEmpty")));
         nws.slice(0, 6).forEach(function (n) {
           var r = el("div", "row");
           var l = el("div", "row-l");
@@ -1159,7 +1322,8 @@
         var pts = intr && Array.isArray(intr.points) ? intr.points : [];
         var ch = chartCard(pts, {
           title: t("intraday") + " · " + (intr && intr.range ? intr.range : S.quotesRange),
-          meta: intr && intr.source && intr.source.providerId ? t("srcPrefix") + " " + intr.source.providerId : ""
+          meta: intr && intr.source && intr.source.providerId ? t("srcPrefix") + " " + intr.source.providerId : "",
+          prevClose: typeof q.previousClose === "number" && isFinite(q.previousClose) ? q.previousClose : null
         });
         // 周期已随 market_snapshot 的 range 参数下发；引擎若回了别的窗口，仍按返回值如实标注，不假装已切换
         if (pts.length && intr.range && intr.range !== S.quotesRange) {
@@ -1169,13 +1333,21 @@
       }
 
       function calRow(ev, compact) {
-        var r = el("div", "row");
+        // 临近公布高亮：未来 30 分钟内待公布的事件（参考实现同语义；刷新节奏重渲，无需定时器）
+        var immin = (ev.status === "scheduled" || ev.status === "awaiting") &&
+          typeof ev.scheduledAt === "number" && isFinite(ev.scheduledAt) &&
+          ev.scheduledAt > Date.now() && ev.scheduledAt - Date.now() <= 30 * 60 * 1000;
+        var r = el("div", "row" + (immin ? " mkt-imminent" : ""));
         var l = el("div", "row-l");
         l.appendChild(el("span", "mkt-num", fmtTime(ev.scheduledAt)));
         if (typeof ev.importance === "number" && ev.importance > 0) {
           var stars = "";
           for (var i = 0; i < Math.min(5, ev.importance); i++) stars += "★";
           l.appendChild(el("span", "mkt-q-warn", stars));
+        }
+        if (ev.affect === "bullish" || ev.affect === "bearish") {
+          l.appendChild(el("span", "mini-pill" + (ev.affect === "bullish" ? " mkt-up" : " mkt-down"),
+            t(ev.affect === "bullish" ? "affect_bullish" : "affect_bearish")));
         }
         var titleBox = el("div", null);
         titleBox.appendChild(el("div", "row-t", ev.title || ""));
@@ -1195,7 +1367,12 @@
 
       function renderCalendar(root, data) {
         var card = el("div", "card");
-        card.appendChild(el("div", "card-h", t("calendar")));
+        var evs = Array.isArray(data.events) ? data.events : [];
+        var head = el("div", "card-h");
+        head.appendChild(el("span", null, t("calendar")));
+        var nb = nextBigEvent(evs);
+        if (nb) head.appendChild(el("span", "mkt-num", nextBigText(nb)));
+        card.appendChild(head);
         // 范围
         var rangeRow = el("div", "row");
         rangeRow.appendChild(el("span", "mkt-set-k", t("range")));
@@ -1229,8 +1406,7 @@
         kw.onchange = function () { S.calKeyword = String(kw.value || "").slice(0, 32); void refresh(); };
         kwRow.appendChild(kw);
         card.appendChild(kwRow);
-        // 事件列表
-        var evs = Array.isArray(data.events) ? data.events : [];
+        // 事件列表（evs 已在头部取过：下一重磅倒计时与列表同源）
         if (!evs.length) card.appendChild(el("div", "empty", t("calEmpty")));
         evs.forEach(function (ev) { card.appendChild(calRow(ev, false)); });
         root.appendChild(card);
@@ -1470,8 +1646,13 @@
             var label = SOURCE_NAMES[p.id] || p.id;
             var b = el("button", "mkt-btn" + (p.enabled ? " on" : ""), label + (p.enabled ? " · " + t("provOn") : ""));
             if (p.admission !== "APPROVED") {
-              disableWithReason(b, t("provBlocked"));
-              wrap.appendChild(el("span", "mini-pill mkt-q-err", t("admissionBlocked")));
+              if (p.needsCredential === true) {   // 金十：生效准入随凭据——禁用原因照实说「未设置 Token」，别让人以为被拒绝准入
+                disableWithReason(b, t("provNoToken"));
+                wrap.appendChild(el("span", "mini-pill mkt-q-err", t("credUnset")));
+              } else {
+                disableWithReason(b, t("provBlocked"));
+                wrap.appendChild(el("span", "mini-pill mkt-q-err", t("admissionBlocked")));
+              }
             } else {
               b.onclick = function () {
                 S.providerToggles[p.id] = !providerEnabled(providers, S.providerToggles, p.id);
@@ -1482,12 +1663,6 @@
             wrap.appendChild(b);
             ctl.appendChild(wrap);
           });
-        }));
-        // MCP 第二道门
-        card.appendChild(setChipRow(t("setMcp"), t("setMcpD"), function (ctl) {
-          var b = el("button", "mkt-btn" + (vals.market_mcp_enabled ? " on" : ""), vals.market_mcp_enabled ? "ON" : "OFF");
-          b.onclick = function () { void doAction("mcp.set_enabled", { enabled: !vals.market_mcp_enabled }); };
-          ctl.appendChild(b);
         }));
         // 凭据（只写不读；只显示 已设置/未设置）
         card.appendChild(setChipRow(t("setCredential"), t("credSet") + ": " + (cred.hasKey ? "✓" : "—"), function (ctl) {
@@ -1512,7 +1687,7 @@
           };
           syncSave(true);
           save.onclick = async function () {
-            var tok = S.credDraft;
+            var tok = (S.credDraft || "").replace(/^\s+|\s+$/g, "");
             S.credDraft = "";
             await doAction("credential.set", { token: tok });
             pw.value = ""; syncSave(false);
@@ -1640,6 +1815,7 @@
 
       /* ---------- 主渲染 ---------- */
       function render() {
+        cacheSeed(S.page === "main" ? S.active : S.page);   // v680：无真快照先绘会话缓存（有则空操作）
         var notes = $("mktNotes"); clear(notes);
         var content = $("mktContent"); clear(content);
         var zh = isZh(S.locale);
@@ -1708,6 +1884,8 @@
       }
       bindTabs();
       bindHeader();
+      cacheSeed(S.page === "main" ? S.active : S.page);   // v680：桥握手前先绘会话缓存，秒开不等握手
+      render();
       window.zcode.ready().then(function () {
         applyTheme(window.zcode.hostContext);
         window.zcode.subscribe(function (ctx) { applyTheme(ctx); render(); });

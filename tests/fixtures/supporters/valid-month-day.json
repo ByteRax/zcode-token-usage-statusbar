@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "revision": 7,
+  "updatedAt": "2026-12-08T10:00:00Z",
+  "supporters": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000d1",
+      "anonymous": false,
+      "name": "星辰",
+      "month": "2026-12-08"
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000d2",
+      "anonymous": false,
+      "name": "月粒度",
+      "month": "2026-11"
+    }
+  ]
+}

@@ -31,7 +31,7 @@
  *   node scripts/resmon_live_accept.cjs [--port 9229] [--out <目录>] [--only id1,id2] [--skip id1,id2] [--max-ms 600000] [--allow-esc] [--focus-emulation]
  * --allow-esc：只在无头夹具里用——让「关浮层」走真实 Escape 键。真实 ZCode 窗口上不要加：宿主把会话生成中的
  *   Escape 当作停止当前运行，会把正在跑脚本的那一轮对话掐断（默认不发任何按键，关浮层走插件 API 与外点）。
- * --allow-patches：允许 P-patches 场景经开发旁路把 13 个宿主补丁逐个装上再卸下。未验收的补丁不要装进用户正在用的
+ * --allow-patches：允许 P-patches 场景经开发旁路把 14 个宿主补丁逐个装上再卸下。未验收的补丁不要装进用户正在用的
  *   会话——这个开关只给隔离第二实例 / 无头夹具用；要在用户正在用的主窗口上跑，须维护者当场授权，且收尾顺序是
  *   先关补丁、等同步拍把包装卸下，再撤旁路。
  *
@@ -466,8 +466,8 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
   };
   const ALL_ON = { cpu: true, memory: true, storage: true, network: true, diskIo: true, gpu: true, temperature: true, battery: true, processes: true, uptime: true, performance: true };
   const METRIC_IDS = Object.keys(ALL_ON);
-  const PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill"];
-  const EXP_KEYS = ["pace", "cv", "quiet", "backfill"];
+  const PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill", "stormGuard"];
+  const EXP_KEYS = ["pace", "cv", "quiet", "backfill", "stormGuard"];   /* v570 起五项实验 */
   const tipVisible = "!!(document.querySelector('.zu-rc-tip') && document.querySelector('.zu-rc-tip').getBoundingClientRect().width > 0)";
   async function ensureTop(ms) {
     if (!(await waitFor("!!document.querySelector('.zu-rc-root')", ms || 8000))) throw new Error("顶栏未在限时内挂载");
@@ -952,7 +952,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
        显示「未验证」、不会真的安装（验收门），所以这一步在用户真实窗口上是安全的；已验收宿主上请保持点的是
        未登记项（mask：ZCode 4.0.0 的消息层没有遮罩，未纳入验收表） */
     const pw = await flipPatch("mask");
-    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 13 && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/13 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + pw.note });
+    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 14 && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/14 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + pw.note });
   };
   S["S31-experimental"] = async () => {
     const on = await ev("(function(){var b=document.querySelector('.zusage-panel .zu-settings-body');if(b)b.scrollTop=b.scrollHeight*0.9;return true;})()");
@@ -962,7 +962,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     for (const k of EXP_KEYS) found[k] = await ev("!!document.querySelector('" + SEC + " [data-zu-rc-patch=\"" + k + "\"]')");
     const allFound = EXP_KEYS.every((k) => found[k]);
     const pw = await flipPatch("pace");
-    rec("S31-experimental", "31 设置 · 四项实验性优化及恢复", allFound && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "实验开关 " + JSON.stringify(found) + "（滚动=" + on + "）；" + pw.note });
+    rec("S31-experimental", "31 设置 · 五项实验性优化及恢复", allFound && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "实验开关 " + JSON.stringify(found) + "（滚动=" + on + "）；" + pw.note });
   };
   S["S32-maintenance"] = async () => {
     const sel = await rcTab("maintenance");
@@ -1133,7 +1133,10 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
       map[id] = on;
       await ev("(function (p) { var r = window.__zusageRc.setCfg(p); if (!r || !r.ok) throw new Error('setCfg ' + JSON.stringify(r && r.errors)); return true; })({ protectionMode: 'custom', patches: " + JSON.stringify(map) + ", customPatchSnapshot: " + JSON.stringify(map) + " })");
     };
-    const NONE_ACTIVE = "!/\"appliedState\":\"(applied|deferred|conflict|unverified|hostReplaced|selfDisabled)\"/.test(JSON.stringify(window.__zusageRc.patches()))";
+    /* 「全 off」只断言本场景的 14 个补丁键：T1（timer）由 cfg.observe.observations.internal 驱动、
+     * 不经补丁开关，旁路会话且 internal 开着时它合法地停在 applied（2026-12-08 4.2.0 活窗实证——
+     * 全表扫描会让基线与收尾永远等不到全 off，macOS 旧例只是当年 internal 恰好关着）。 */
+    const NONE_ACTIVE = "(function(){var a=window.__zusageRc.patches();var K=" + JSON.stringify(PATCH_KEYS) + ";for(var i=0;i<a.length;i++){if(K.indexOf(a[i].patchId)>=0&&a[i].appliedState!==\"off\")return false;}return true;})()";
     await patchOne(PATCH_KEYS[0], false);   // 先落 custom 模式（全关基线）
     /* 基线必须先稳定到全 off 再逐项开：跑前用户的配置里补丁可能已配置开启（状态停在 unverified），
        不等这一拍就去读「离开 off」会立刻读到遗留值（2026-11-30 主窗口上 throttle 被误记成 unverified） */
@@ -1156,7 +1159,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     await ev("delete window.__zuPatchDevBypass; true");
     await waitFor(NONE_ACTIVE, 6000, 150);
     const restored = await ev("JSON.stringify(window.__zusageRc.patches())");
-    const anyApplied = /"appliedState":"applied"/.test(restored);
+    const anyApplied = (function () { try { const arr = JSON.parse(restored); const K = JSON.parse(JSON.stringify(PATCH_KEYS)); return arr.some((p) => K.indexOf(p.patchId) >= 0 && p.appliedState === "applied"); } catch (e) { return true; } })();   // 只看本场景 14 键（timer 由观测开关驱动，见 NONE_ACTIVE 注）
     const allSeen = out.every((s) => s.indexOf("=缺条目") < 0);
     /* 每一项开启后都必须读到非 off 的状态：读到 off 说明总开关是关的或没等到同步拍，不能算通过 */
     const anyOff = out.some((s) => /=off\b/.test(s));

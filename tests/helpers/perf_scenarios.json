@@ -1,0 +1,97 @@
+{
+  "notice": "Synthetic, no real user data. Shared hand-computed expectations for Python and Node metric tests.",
+  "t0_ms": 1766000000000,
+  "hour_ms": 3600000,
+  "sessions": {
+    "a": "sess_main_a", "b": "sess_main_b", "hist": "sess_hist_null_source", "aux": "sess_aux",
+    "ttft": "sess_ttft", "retry": "sess_retry", "goal": "sess_goal", "scale": "sess_scale",
+    "c1": "sess_subagent_c1", "c2": "sess_subagent_c2", "cover": "sess_cover", "reason": "sess_reason"
+  },
+  "base_hour": {"a": 0, "b": 5, "hist": 6, "aux": 7, "ttft": 8, "retry": 9, "cover": 10, "reason": 11, "goal": 12, "scale": 20},
+  "turns": {
+    "weighted": "turn_weighted", "parallel": "turn_parallel", "mixed": "turn_mixed", "live": "turn_live",
+    "reliability": "turn_rel"
+  },
+  "weighted": {
+    "requests": [
+      {"out": 1000, "ms": 10000, "eligible": true},
+      {"out": 1000, "ms": 2000, "eligible": true},
+      {"out": 300, "ms": null, "eligible": false}
+    ],
+    "expected": {"tps": 166.66666666666666, "eligible": 2, "total": 3, "excluded_by_reason": {"missing_generation_window": 1}}
+  },
+  "parallel": {
+    "wall_ms": [0, 20000],
+    "spans": [
+      {"id": "p1", "category": "generation", "start": 0, "end": 15000},
+      {"id": "p2", "category": "generation", "start": 5000, "end": 20000}
+    ],
+    "expected": {"wall": 20000, "working": 30000, "active": 20000, "overlap": 10000, "concurrency": 1.5, "peak": 2,
+                 "exclusive": {"generation": 10000, "overlap": 10000}, "unknown": 0}
+  },
+  "mixed": {
+    "wall_ms": [0, 15000],
+    "spans": [
+      {"id": "m1", "category": "generation", "start": 0, "end": 8000},
+      {"id": "tl-m1", "category": "tool", "start": 5000, "end": 12000}
+    ],
+    "expected": {"wall": 15000, "working": 15000, "active": 12000, "overlap": 3000, "concurrency": 1.0, "peak": 2,
+                 "exclusive": {"generation": 5000, "tool": 4000, "overlap": 3000, "unknown": 3000}}
+  },
+  "reliability": {
+    "from_db": {"completed": 8, "failed": 1, "cancelled": 1},
+    "expected": {"denominator": 10, "success": 0.8, "failure": 0.1, "cancel": 0.1}
+  },
+  "reliability_with_live": {
+    "completed": 8, "failed": 1, "cancelled": 1, "running": 1, "unknown": 1,
+    "expected": {"denominator": 10, "success": 0.8, "failure": 0.1, "cancel": 0.1, "excluded": 2}
+  },
+  "nearest_rank": [
+    {"samples": [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], "n": 10,
+     "expected": {"p10": 10, "p50": 50, "p90": 90, "p95": 100, "p99": 100}},
+    {"samples": [1, 2, 3, 4], "n": 4, "expected": {"p50": 2, "p75": 3, "p90": 4, "p95": 4}},
+    {"samples": [7], "n": 1, "expected": {"p50": 7, "p90": 7}},
+    {"samples": [], "n": 0, "expected": {"p50": null, "p90": null}}
+  ],
+  "ttft_gradient": {
+    "session": "sess_ttft", "n": 30, "first_ms": 1000, "step_ms": 100,
+    "expected": {"p50": 2400, "p90": 3600, "p95": null, "p95_reason": "insufficient_samples"}
+  },
+  "cover_rules": {
+    "covered": {"session": "sess_cover", "model": "Model-Reason-Cover", "window_from": "first_token"},
+    "uncovered": {"session": "sess_reason", "model": "Model-Reason", "window_from": "start"}
+  },
+  "legacy_golden": {
+    "session_a": {"avg_tps": 116.5, "last": {"tps": 122.0, "duration_ms": 5000, "ttft_ms": 900}, "rated_requests": 6,
+                  "speed_segs0": 166.66666666666666},
+    "usage_v1_window": {"since_ms": 11000, "until_ms": 15001, "requests": 2, "rated_requests": 2, "aggregate_tps": 166.7},
+    "null_source_session": {"avg_tps_if_null_counts_as_main": 166.7, "avg_tps_if_null_dropped": 500.0}
+  },
+  "valid_event": {
+    "schema_version": 1, "source_key": "synthetic-source-a", "stream_id": "s1", "epoch": 1, "seq": 1,
+    "event_id": "e1", "kind": "request.finished", "ts_ms": 12000, "observed_at_ms": 12000, "accuracy": "derived",
+    "replay": false, "scope": {"session_id": "demo-s", "turn_id": "demo-t", "request_id": "demo-r"},
+    "payload": {"output_tokens": 1000, "generation_ms": 2000, "method": "derived_token_window", "outcome": "completed"}
+  },
+  "invalid_events": [
+    {"description": "raw prompt forbidden",
+     "event": {"schema_version": 1, "source_key": "synthetic-source-a", "stream_id": "s1", "epoch": 1, "seq": 1,
+               "event_id": "e1", "kind": "request.finished", "ts_ms": 12000, "observed_at_ms": 12000,
+               "accuracy": "derived", "replay": false,
+               "scope": {"session_id": "demo-s", "turn_id": "demo-t", "request_id": "demo-r"},
+               "payload": {"prompt": "synthetic"}}},
+    {"description": "negative sequence",
+     "event": {"schema_version": 1, "source_key": "synthetic-source-a", "stream_id": "s1", "epoch": 1, "seq": -1,
+               "event_id": "e1", "kind": "request.finished", "ts_ms": 12000, "observed_at_ms": 12000,
+               "accuracy": "derived", "replay": false,
+               "scope": {"session_id": "demo-s", "turn_id": "demo-t", "request_id": "demo-r"},
+               "payload": {"output_tokens": 1000, "generation_ms": 2000, "method": "derived_token_window",
+                           "outcome": "completed"}}},
+    {"description": "unknown kind",
+     "event": {"schema_version": 1, "source_key": "synthetic-source-a", "stream_id": "s1", "epoch": 1, "seq": 1,
+               "event_id": "e1", "kind": "fake.kind", "ts_ms": 12000, "observed_at_ms": 12000, "accuracy": "derived",
+               "replay": false, "scope": {"session_id": "demo-s", "turn_id": "demo-t", "request_id": "demo-r"},
+               "payload": {"output_tokens": 1000, "generation_ms": 2000, "method": "derived_token_window",
+                           "outcome": "completed"}}}
+  ]
+}

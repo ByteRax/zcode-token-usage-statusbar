@@ -407,6 +407,11 @@
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
       if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
         ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
+      var sj = panel.querySelector(".zu-heal-second-jump");   // v684：勾选态由主进程推送的 healSecondJumpEnabled 决定
+      if (sj) { sj.checked = state.healSecondJumpEnabled === true; sj.disabled = !state.healSecondJumpSupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
+      var sjStatus = panel.querySelector(".zu-heal-second-jump-status");
+      if (sjStatus) sjStatus.textContent = !state.healSecondJumpSupported
+        ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
       if (panel.querySelector(".zu-pico-enable")) {
         /* issue #549：打开设置页即强制重探一次（单飞+缓存内的 force 通道）——瞬时读失败
            曾把 supported 永久打成 false 且无自愈入口（R1 审查 A-MIN5）。 */
@@ -1346,6 +1351,9 @@
           '<p class="zu-cs-hint">' + mm.hint + '</p></article>';
       }
       bodyHtml += '</div></div>' +
+        /* v685 名单互切入口（specs/supporters.md）：内容底部、上边框分隔的单行按钮，单层切换到名单弹窗；
+         * 移动远控页不渲染（与底栏入口同门，TEST-MATRIX IPC02） */
+        ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<div class="zu-cs-supnav"><button type="button" class="zu-cs-supnav-btn">' + L("查看支持者名单", "View supporters") + ' ›</button></div>') +
         '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>';
 
       var gen = 0;                                  /* 弹窗代际：主题换装/清理时递增，旧回调一律丢弃 */
@@ -1470,8 +1478,367 @@
         }
       };
       for (var ri = 0; ri < ZU_CS_META.length; ri++) renderQr(ov.querySelector('[data-zu-cs-box="' + ZU_CS_META[ri].type + '"]'), ZU_CS_META[ri].type);
+      /* v685 名单互切：入口只读（不读名单、不发请求）；v701 起名单无查询态，互切只重开视图（supLastGood 秒开） */
+      var supnavBtn = ov.querySelector(".zu-cs-supnav-btn");
+      if (supnavBtn) supnavBtn.addEventListener("click", function () { openSupportersModal(); });
       var closeBtn = ov.querySelector(".zu-mp-close");
       if (closeBtn && closeBtn.focus) closeBtn.focus();   /* 打开时聚焦可见关闭按钮 */
+      return ov;
+    }
+    /* v685 支持者名单弹窗：设置底栏「鸣谢与支持」入口（specs/supporters.md），复用 openMpShell 壳的
+     * 只读公开名单视图（九态：loading/ready/empty/refreshing/stale/error/offline 有缓存与无缓存/
+     * unavailable）。数据只经 supporters-get 单向按需读取；渲染端对回包全字段运行时类型防御，
+     * 坏形立即按错误处理；名单内容一律 textContent（绝不把动态数据喂 innerHTML，innerHTML 仅限
+     * 静态骨架与 zuIcon 图标）。排序只用可公开字段：month 降序、null 月最后、同月按 id 字符串升序。
+     * 生命周期令牌 = requestSeq（请求代际：清理/重发递增、回执先经回调表摘除）× ov.isConnected，
+     * 迟到 IPC 一律丢弃；本地 12s 兜底超时（unref）。
+     * v701 方案 A+ 紧凑改版（2026-12-08 设计定稿）：名单即主体——头部压缩为「标题行+一行次级感谢
+     * 文案」，五列自适应网格最多完整三行、超出仅名单区独立滚动（@container 按名单实际宽度降列，
+     * 样式见 06 分片）；旧「折叠 9 条/展开/31+ 搜索筛选分页」机制随滚动视图整体移除（长名单滚动即
+     * 达），链路查询态 supChainState 随之删除，⇄ 二维码弹窗保持单层互切（重开零查询态）。语言切换
+     * 随面板重建、无持久化；主题切换保持重渲、零新请求。 */
+    /* v698 上一次有效快照（会话级内存，跨弹窗开关保留、重启即清）：打开名单先渲它（refreshing 态）
+     * 再后台更新——消除「每次打开都在读取名单」的空窗（用户 2026-12-08 体验反馈）。 */
+    var supLastGood = null;
+    function openSupportersModal() {
+      /* 重复打开：no-op，聚焦当前弹窗 */
+      if (mpModal && mpModal.classList && mpModal.classList.contains("zu-sup-ov")) {
+        var againSup = mpModal.querySelector(".zu-mp-close");
+        if (againSup && againSup.focus) againSup.focus();
+        return mpModal;
+      }
+      var triggerEl = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (panel.querySelector(".zu-settings-supporters") || panel.querySelector(".zu-settings-contact") || null);
+      var capable = false;
+      try { capable = !!(window && window.__zusagePluginState && window.__zusagePluginState.supporters === true); } catch (eSupCap) { }
+      var TITLE = L("鸣谢与支持", "Supporters");
+      var requestSeq = 0;          /* 请求代际：清理/重发递增，旧回执作废（迟到达丢弃的唯一令牌） */
+      var liveRequestId = "";      /* 在途 pluginRequest id：清理时从回调表摘除（照 mpAsk cancel 手法） */
+      var inflight = false;
+      var supView = {
+        data: null,                /* 校验通过的快照 {schemaVersion,revision,updatedAt,supporters:[...]} */
+        updatedAt: "", checkedAt: "", stale: false,
+        refreshing: false,         /* 刷新本地态：保持旧布局，仅状态行提示 */
+        kind: capable ? "loading" : "unavailable"   /* loading|ready|error|offlinenodata|unavailable；empty 为派生形态 */
+      };
+      var bodyHtml = '<div class="zu-sup-body">' +
+        /* v701 方案 A+ 头部：标题行（壳 title+心形）下仅一行左对齐次级感谢文案；大心 Hero、
+         * 「因为有你们」副标题删除（2026-12-08 设计定稿 §4） */
+        '<p class="zu-sup-sub">' + L("感谢每一份支持，让开源持续发生。", "Thank you for keeping open source going.") + '</p>' +
+        '<div class="zu-sup-rule" aria-hidden="true"></div>' +
+        /* 工具栏单行：左名单标题，右真实人数 + 刷新（v701 Tooltip 改「刷新支持者名单」） */
+        '<div class="zu-sup-listhead"><strong>' + L("支持者名单", "Supporters list") + '</strong><span class="zu-sup-metarow"><span class="zu-sup-count" hidden></span>' +
+        '<button type="button" class="zu-sup-refresh" aria-label="' + L("刷新支持者名单", "Refresh supporters") + '" title="' + L("刷新支持者名单", "Refresh supporters") + '">' + zuIcon("refresh", 14) + '</button></span></div>' +
+        '<p class="zu-sup-status" role="status" aria-live="polite" hidden></p>' +
+        /* v701：Grid 与滚动容器拆分——外层 .zu-sup-scroll 只在超过三行时滚（overscroll 不外传后方页面），
+         * 内层 .zu-sup-grid 五列自适应，列数按名单实际宽度 @container 降列（CSS 见 06 分片） */
+        '<div class="zu-sup-scroll"><div class="zu-sup-grid" hidden></div></div>' +
+        '<div class="zu-sup-statebox" role="status" aria-live="polite" hidden></div>' +
+        /* v701 底栏单行：左声明右支持按钮；「支持不分多少」感谢句删除（顶部已致谢，设计 §9） */
+        '<div class="zu-sup-foot"><small class="zu-sup-foot-note">' + L("排名不分先后 · 支持自愿，不影响任何功能", "No ranking · Voluntary support never affects features") + '</small>' +
+        '<button type="button" class="zu-sup-cta">' + zuIcon("heart", 14) + L("支持项目", "Support the project") + '</button></div>' +
+        '</div>';
+      var ov = openMpShell(TITLE, bodyHtml);
+      ov.classList.add("zu-sup-ov");   /* openMpShell 写死 className，弹窗专属样式靠此后加类生效（v342 同款） */
+      /* 标题行心形（specs §1「标题行：心形线性 icon」；壳 title 是纯文本，后处理注入不改壳签名；v701 放大到 18px） */
+      var supTitleEl = ov.querySelector(".zu-mp-title");
+      if (supTitleEl && typeof supTitleEl.insertBefore === "function") {   /* 切片 DOM 桩无 insertBefore：图标是纯视觉，缺守卫会全红 */
+        var supTitleIco = document.createElement("span");
+        supTitleIco.setAttribute("aria-hidden", "true");
+        supTitleIco.innerHTML = typeof zuIcon === "function" ? zuIcon("heart", 18) : "";
+        supTitleEl.insertBefore(supTitleIco, supTitleEl.firstChild);
+      }
+      var countEl = ov.querySelector(".zu-sup-count");
+      var refreshBtn = ov.querySelector(".zu-sup-refresh");
+      var statusEl = ov.querySelector(".zu-sup-status");
+      var gridEl = ov.querySelector(".zu-sup-grid");
+      var stateEl = ov.querySelector(".zu-sup-statebox");
+      var SUP_AV_LIGHT = [["#e4eee9", "#4e7b69"], ["#eee9f6", "#7863a0"], ["#e6edf5", "#547ba2"], ["#f3e9dc", "#906b42"]];
+      var SUP_AV_DARK = [["#30443d", "#a2c9b7"], ["#3b354c", "#c0b1df"], ["#344151", "#a8c6e5"], ["#4b3d2e", "#e1bf94"]];
+      var supSegmenter = null;
+      function supDatePart(s) {
+        var m = /^\s*(\d{4}-\d{2}-\d{2})/.exec(String(s == null ? "" : s));
+        return m ? m[1] : String(s == null ? "" : s);
+      }
+      function supRows() { return supView.data && Array.isArray(supView.data.supporters) ? supView.data.supporters : []; }
+      function supDisplayName(r) { return (r.anonymous || !r.name) ? L("匿名支持者", "Anonymous supporter") : r.name; }
+      function supSorted() {
+        return supRows().slice().sort(function (a, b) {   /* 只用可公开字段：month 降序、null 最后、同月 id 升序 */
+          if (a.month === b.month) return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+          if (!a.month) return 1;
+          if (!b.month) return -1;
+          return a.month < b.month ? 1 : -1;
+        });
+      }
+      function supAvPair(id) {   /* id 十六进制串求和 mod 4，按当前主题取低饱和双主题对 */
+        var s = 0, str = String(id == null ? "" : id);
+        for (var i = 0; i < str.length; i++) {
+          var v = parseInt(str.charAt(i), 16);
+          if (!isNaN(v)) s += v;
+        }
+        return (ov.classList.contains("zu-light") ? SUP_AV_LIGHT : SUP_AV_DARK)[s % 4];
+      }
+      function supFirstGrapheme(name) {   /* 具名首字：有 Intl.Segmenter 按字素簇，否则码点位 */
+        var s = String(name == null ? "" : name);
+        if (!s) return "";
+        try {
+          if (typeof Intl !== "undefined" && Intl.Segmenter) {
+            if (!supSegmenter) supSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+            var it = supSegmenter.segment(s)[Symbol.iterator].next();
+            if (it && !it.done && it.value && it.value.segment) return it.value.segment;
+          }
+        } catch (eSupSeg) { }
+        return Array.from(s)[0] || "";
+      }
+      function supPersonEl(r) {   /* 名单内容一律 textContent：href/点击/跳转一律无（div 非按钮） */
+        var p = document.createElement("div");
+        p.className = "zu-sup-person";
+        var av = document.createElement("span");
+        av.className = "zu-sup-avatar";
+        av.setAttribute("aria-hidden", "true");
+        var pair = supAvPair(r.id);
+        if (av.style && av.style.setProperty) { av.style.setProperty("--zu-sup-av-bg", pair[0]); av.style.setProperty("--zu-sup-av-fg", pair[1]); }
+        if (r.anonymous) av.innerHTML = zuIcon("heart", 14);
+        else av.textContent = supFirstGrapheme(r.name);
+        if (r.avatar && typeof document.createElement === "function") {   /* v690 授权头像：域/渲染端双白名单后属性赋值，绝不进 innerHTML；加载失败露出首字 */
+          var pic = document.createElement("img");
+          pic.className = "zu-sup-avatar-img";
+          pic.alt = "";
+          pic.draggable = false;
+          pic.referrerPolicy = "no-referrer";
+          pic.addEventListener("error", function () {
+            if (av.contains(pic)) av.removeChild(pic);   /* contains：生产与切片桩（parentElement 链）都成立 */
+          });
+          pic.src = r.avatar;
+          if (av.style && av.style.position !== undefined) av.style.position = "relative";
+          av.appendChild(pic);
+        }
+        var tx = document.createElement("span");
+        tx.className = "zu-sup-text";
+        var nm = document.createElement("span");
+        nm.className = "zu-sup-name";
+        var dn = supDisplayName(r);
+        nm.textContent = dn;
+        nm.title = dn + (r.month ? " · " + String(r.month).replace(/-/g, ".") : "");   /* v701：悬停 Tooltip=完整昵称+支持日期（设计 §6.5） */
+        tx.appendChild(nm);
+        if (r.month) {
+          var mo = document.createElement("span");
+          mo.className = "zu-sup-month";
+          mo.textContent = String(r.month).replace(/-/g, ".");   /* v691：YYYY-MM-DD → 2026.12.08 */
+          tx.appendChild(mo);
+        }
+        p.appendChild(av);
+        p.appendChild(tx);
+        return p;
+      }
+      function supStateStrong(txt) { var el = document.createElement("strong"); el.textContent = txt; stateEl.appendChild(el); }
+      function supStateDesc(txt) { var el = document.createElement("span"); el.textContent = txt; stateEl.appendChild(el); }
+      function supStateIcon(name) { var w = document.createElement("span"); w.setAttribute("aria-hidden", "true"); w.innerHTML = zuIcon(name, 22); stateEl.appendChild(w); }
+      function supStateBtn(cls, txt, fn) { var b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = txt; b.addEventListener("click", fn); stateEl.appendChild(b); }
+      function supFillStatebox(mode) {   /* "loading"|"empty"|"error"|"offline"|"unavailable"（v701 起 no_match 随搜索移除） */
+        while (stateEl.children.length) stateEl.removeChild(stateEl.children[0]);
+        if (mode === "loading") { supStateStrong(L("正在读取名单…", "Loading supporters…")); return; }
+        if (mode === "empty") { supStateIcon("heart"); supStateStrong(L("暂无公开支持者名单", "No public supporters yet")); supStateDesc(L("感谢每一份心意。", "Thank you for every bit of support.")); return; }
+        if (mode === "error") {
+          supStateIcon("warning"); supStateStrong(L("暂时无法获取名单", "Unable to load supporters")); supStateDesc(L("请稍后重试。", "Please try again later."));
+          supStateBtn("zu-sup-retry", L("重试", "Retry"), function () { if (!ov.isConnected) return; startSupFetch(true); });
+          return;
+        }
+        if (mode === "offline") { supStateIcon("warning"); supStateStrong(L("当前离线，无法获取名单", "Offline · cannot load supporters")); supStateDesc(L("离线策略已禁止网络请求。", "Network requests are disabled by policy.")); return; }
+        if (mode === "unavailable") { supStateIcon("warning"); supStateStrong(L("当前版本暂不支持获取名单", "Supporters are unavailable in this version")); supStateDesc(L("二维码仍可正常使用。", "QR codes remain available.")); return; }
+      }
+      function renderSupAll() {
+        var n = supRows().length;
+        refreshBtn.disabled = supView.kind === "unavailable" || inflight;
+        refreshBtn.classList.toggle("zu-sup-spin", inflight);   /* v701：刷新中轻量旋转（prefers-reduced-motion 下 CSS 关闭） */
+        /* 状态行 */
+        if (supView.kind === "ready" && supView.refreshing) {
+          statusEl.hidden = false;
+          statusEl.classList.remove("zu-sup-status-warn");
+          statusEl.textContent = L("正在刷新，保留已有名单…", "Refreshing · keeping the current list…");
+        } else if (supView.kind === "ready" && supView.stale) {
+          /* 「更新于」日期行已按用户指定移除（2026-12-08）：仅在离线缓存/刷新中时状态行才出现 */
+          statusEl.hidden = false;
+          statusEl.classList.add("zu-sup-status-warn");
+          statusEl.textContent = L("离线缓存 · 最近检查 ", "Cached offline · last checked ") + supDatePart(supView.checkedAt);
+        } else {
+          statusEl.hidden = true;
+          statusEl.textContent = "";
+        }
+        /* 人数：人数=快照总数；REFRESHING 保持旧布局照常显示（specs §3）；loading/错误系不显示 */
+        if (supView.kind === "ready") {
+          countEl.hidden = false;
+          countEl.textContent = n === 0 ? L("共 0 位支持者", "0 supporters") : (n === 1 ? L("共 1 位支持者", "1 supporter") : L("共 " + n + " 位支持者", n + " supporters"));
+        } else {
+          countEl.hidden = true;
+          countEl.textContent = "";
+        }
+        /* 主区：网格 or 状态盒（互斥）。v701：全量渲染进独立滚动区，最多完整三行、超出仅名单区滚 */
+        var gridOn = supView.kind === "ready" && n > 0;
+        stateEl.hidden = gridOn;
+        gridEl.hidden = !gridOn;
+        if (gridOn) {
+          var list = supSorted();
+          while (gridEl.children.length) gridEl.removeChild(gridEl.children[0]);
+          for (var i = 0; i < list.length; i++) gridEl.appendChild(supPersonEl(list[i]));
+        } else {
+          while (gridEl.children.length) gridEl.removeChild(gridEl.children[0]);
+          supFillStatebox(supView.kind === "ready" ? "empty"
+            : supView.kind === "loading" ? "loading"
+              : supView.kind === "error" ? "error"
+                : supView.kind === "offlinenodata" ? "offline" : "unavailable");
+        }
+      }
+      /* 回包防御：坏形立即按错误处理（绝不渲染未校验数据） */
+      function supValidSnapshot(d) {
+        if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+        if (typeof d.schemaVersion !== "number" || !isFinite(d.schemaVersion) || d.schemaVersion < 1) return null;
+        if (typeof d.revision !== "number" || !isFinite(d.revision) || d.revision < 0) return null;
+        if (typeof d.updatedAt !== "string" || !d.updatedAt) return null;
+        if (!Array.isArray(d.supporters)) return null;
+        var rows = [];
+        for (var i = 0; i < d.supporters.length; i++) {
+          var r = d.supporters[i];
+          if (!r || typeof r !== "object" || Array.isArray(r)) return null;
+          if (typeof r.id !== "string" || !r.id) return null;
+          /* 匿名行契约 name===null（domain 校验器同语义）：具名行必须非空字符串——
+           * 两形态都严判，匿名行带名字或具名行缺名字整包按坏形拒绝（v685 集成审查修复） */
+          if (r.anonymous === true) { if (r.name !== null || r.month !== null) return null; }
+          else if (typeof r.name !== "string" || !r.name) return null;
+          if (r.month !== null && (typeof r.month !== "string" || !/^\d{4}-\d{2}(-\d{2})?$/.test(r.month))) return null;
+          /* 头像 URL（v690）：只认数据分支 assets/ 的 .webp（与域同前缀规则，渲染端兜底）；其余一律按无头像 */
+          var av = (typeof r.avatar === "string" &&
+            /^https:\/\/raw\.githubusercontent\.com\/ByteRax\/zcode-token-usage-statusbar\/supporters-data\/assets\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/.test(r.avatar)) ? r.avatar : null;
+          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month, avatar: av });
+        }
+        return { schemaVersion: d.schemaVersion, revision: d.revision, updatedAt: d.updatedAt, supporters: rows };
+      }
+      function supApply(result) {
+        var res = (result && typeof result === "object") ? result : null;
+        var snap = res ? supValidSnapshot(res.data) : null;
+        supView.refreshing = false;
+        if (res && res.ok === true) {
+          if (!snap) { supView.kind = "error"; supView.data = null; supView.stale = false; renderSupAll(); return; }
+          supView.data = snap;
+          supView.updatedAt = snap.updatedAt;
+          supView.checkedAt = typeof res.checkedAt === "string" && res.checkedAt ? res.checkedAt : snap.updatedAt;
+          supView.stale = res.stale === true || res.status === "stale";
+          supView.kind = "ready";
+          supLastGood = { data: supView.data, updatedAt: supView.updatedAt, checkedAt: supView.checkedAt, stale: supView.stale };   /* v698：留作下次打开的即时底图 */
+          renderSupAll();
+          return;
+        }
+        var st = res ? String(res.status || "error") : "error";
+        if (st === "offline_disabled") {
+          if (snap) {   /* 离线但有缓存：按 STALE 式展示 */
+            supView.data = snap;
+            supView.updatedAt = snap.updatedAt;
+            supView.checkedAt = typeof res.checkedAt === "string" && res.checkedAt ? res.checkedAt : snap.updatedAt;
+            supView.stale = true;
+            supView.kind = "ready";
+          } else {
+            supView.kind = "offlinenodata";
+            supView.data = null;
+            supView.stale = false;
+          }
+        } else if (st === "unavailable") {
+          supView.kind = "unavailable";
+          supView.data = null;
+          supView.stale = false;
+        } else if (snap) {
+          /* 失败（error/timeout/rate_limited）但回包带可用缓存：按 STALE 式收编保留名单（specs §3
+           * STALE「保留数据」；v685 对抗审查 A8-P1 修复——刷新失败/节流不得把可见名单打成错误态） */
+          supView.data = snap;
+          supView.updatedAt = snap.updatedAt;
+          supView.checkedAt = typeof res.checkedAt === "string" && res.checkedAt ? res.checkedAt : snap.updatedAt;
+          supView.stale = true;
+          supView.kind = "ready";
+        } else {   /* 无任何可用数据：error / timeout / 未知一律错误视图（unpublished 同视图：诚实「暂时无法获取」） */
+          supView.kind = "error";
+        }
+        renderSupAll();
+      }
+      function startSupFetch(force) {
+        if (!capable || inflight) return;
+        if (typeof pluginRequest !== "function") return;
+        var hadData = supView.kind === "ready" && supRows().length > 0;
+        if (hadData) supView.refreshing = true;   /* REFRESHING：保持旧布局，仅状态行提示 */
+        else supView.kind = "loading";
+        inflight = true;
+        renderSupAll();
+        requestSeq++;
+        var mySeq = requestSeq, settled = false;
+        var timer = setTimeout(function () {   /* 本地 12s 兜底：超时按 reason:"timeout" 处理 */
+          if (settled || mySeq !== requestSeq || !ov.isConnected) return;
+          supSettle({ ok: false, status: "error", reason: "timeout", data: null });
+        }, 12000);
+        if (timer && typeof timer.unref === "function") timer.unref();
+        function supSettle(result) {
+          if (settled || mySeq !== requestSeq) return;   /* 迟到回执闸：requestSeq×settled×isConnected（回执先经回调表摘除，双保险） */
+          settled = true;
+          inflight = false;
+          clearTimeout(timer);
+          if (liveRequestId && typeof pluginRequestCallbacks !== "undefined") { delete pluginRequestCallbacks[liveRequestId]; }
+          liveRequestId = "";
+          supApply(result);
+        }
+        liveRequestId = pluginRequest("supporters-get", { force: force === true }, supSettle);
+      }
+      /* Tab 焦点循环（捕获相）：v701 起名单视图无输入控件（搜索/筛选随紧凑化移除），圈焦只含按钮 */
+      var supTrap = function (e) {
+        if (e.key !== "Tab") return;
+        var nodes = ov.querySelectorAll("button");
+        var els = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (el.hidden) continue;
+          if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) continue;
+          els.push(el);
+        }
+        if (!els.length) return;
+        var active = document.activeElement;
+        var inside = active && ov.contains ? ov.contains(active) : false;
+        if (e.shiftKey && (active === els[0] || !inside)) { e.preventDefault(); els[els.length - 1].focus(); }
+        else if (!e.shiftKey && (active === els[els.length - 1] || !inside)) { e.preventDefault(); els[0].focus(); }
+      };
+      document.addEventListener("keydown", supTrap, true);
+      /* 清理：走 mpWaiters（cleanupMpModal 关壳时统一回调）；requestSeq++ 作废迟到回执并从回调表摘除。
+       * v701：链路查询态已随搜索/分页删除，任何关闭路径（Esc/✕/遮罩/切往二维码）都只做资源回收与还焦。 */
+      function supCleanup() {
+        var idx = mpWaiters.indexOf(supCleanup);
+        if (idx >= 0) mpWaiters.splice(idx, 1);
+        requestSeq++;
+        if (liveRequestId && typeof pluginRequestCallbacks !== "undefined") { delete pluginRequestCallbacks[liveRequestId]; liveRequestId = ""; }
+        document.removeEventListener("keydown", supTrap, true);
+        var focusTarget = triggerEl;
+        if (!focusTarget || focusTarget.isConnected === false) focusTarget = panel.querySelector(".zu-settings-supporters") || panel.querySelector(".zu-settings-contact");
+        if (focusTarget && focusTarget.focus && focusTarget.isConnected !== false) { try { focusTarget.focus(); } catch (eSupFocus) { } }
+      }
+      mpWaiters.push(supCleanup);
+      /* 主题换装：包装 mpModalThemeSync——保持当前视图重渲，零网络（头像双主题色随 zu-light 换挡） */
+      var prevSupThemeSync = mpModalThemeSync;
+      mpModalThemeSync = function (lite) {
+        if (prevSupThemeSync) prevSupThemeSync(lite);
+        if (!ov.isConnected) return;
+        renderSupAll();
+      };
+      refreshBtn.addEventListener("click", function () { if (refreshBtn.disabled) return; startSupFetch(true); });
+      ov.querySelector(".zu-sup-cta").addEventListener("click", function () {
+        openContactSupportModal();   /* 单层切换：openMpShell 入口自带 cleanupMpModal（v701 起无链路查询态可存） */
+      });
+      if (capable) {
+        /* v698：有上次有效快照就先渲它（保持旧名单 + 「正在刷新」提示），回包后原位更新——
+         * 首次打开（无快照）仍走 loading→回包，跨重启由域磁盘缓存兜底（24h 内毫秒级回）。 */
+        if (supLastGood && supView.kind === "loading") {
+          supView.data = supLastGood.data;
+          supView.updatedAt = supLastGood.updatedAt;
+          supView.checkedAt = supLastGood.checkedAt;
+          supView.stale = supLastGood.stale;
+          supView.kind = "ready";
+        }
+        startSupFetch(false);   /* startSupFetch 内 hadData 判定 ready+有行 → refreshing=true（保持旧布局） */
+      } else renderSupAll();
+      var closeSupBtn = ov.querySelector(".zu-mp-close");
+      if (closeSupBtn && closeSupBtn.focus) closeSupBtn.focus();   /* 打开聚焦可见关闭按钮，无别的元素抢焦点 */
       return ov;
     }
     /* 模型选择弹窗：勾选（已添加默认不选/新模型默认全选）、搜索、快捷批选，确认后
@@ -2331,7 +2698,7 @@
       if (saveBox) saveBox.checked = ep.saveHistory !== false;
       epSavedRevision = ep.revision; epCleanVersion = epEditVersion; epConflict = false;
       epSavedFormJson = JSON.stringify(epForm());
-      epModelRequest++; panel.querySelector(".zu-ep-model-list").textContent = "";
+      epModelRequest++; epModelListReset();
       if (ep.mode === "custom" && ep.source === "host") epApplyModelCache(epForm());
       panel.querySelector(".zu-ep-reload").hidden = true;
       panel.querySelector(".zu-ep-status").textContent = "";
@@ -2413,13 +2780,122 @@
       return old;
     }
     function epApplyModelCache(form) {
-      var list = panel.querySelector(".zu-ep-model-list");
-      list.textContent = "";   // 目标变化先清空旧列表，避免残留上一个供应商的模型
+      var list = epModelListReset();   // 目标变化先清空旧列表，避免残留上一个供应商的模型
       var key = JSON.stringify([form.source, form.providerId, form.baseUrl, form.protocol]);
       var hit = epModelCache[key];
       if (!hit || Date.now() - hit.at > 600000) return false;
-      hit.models.forEach(function (id) { var option = document.createElement("option"); option.value = id; list.appendChild(option); });
+      hit.models.forEach(function (id) { list.appendChild(epModelItem(id)); });
       panel.querySelector(".zu-ep-model-status").textContent = L("模型列表（缓存）· 正在自动更新。", "Model list (cached); auto-refreshing.");
+      return true;
+    }
+    /* v704 增强模型候选下拉：原生 datalist 弹窗是 Chromium 管理的浏览器级 popup、不随
+     * .zu-settings-body 滚动重定位（滚动即脱节），改为 row 内 absolute 自绘浮层——处于滚动流内
+     * 天然跟随，零定位 JS/零滚动监听。交互对齐原生习惯：聚焦/点击/输入弹出并按输入子串过滤，
+     * ↑↓ 环绕高亮 + Enter 选中，Esc（菜单开着才 stopPropagation）/外点（document 捕获
+     * pointerdown，open 挂 close 摘）/focusout 关闭；选中经合成 input 事件走既有脏状态与测试区
+     * 失效链，手输能力不变。VM 切片纪律：面板桩可能缺 setAttribute/addEventListener，逐点守卫。 */
+    var epModelMenu = { open: false, index: -1, outside: null, supp: false };
+    function epModelItem(id) {
+      var item = document.createElement("button");
+      item.type = "button"; item.className = "zu-ep-model-item"; item.tabIndex = -1;   // 项不走 Tab 序（↑↓ 导航），Tab 离开输入框经 focusout 关菜单
+      if (item.setAttribute) { item.setAttribute("role", "option"); item.setAttribute("aria-selected", "false"); }
+      item.dataset.value = id; item.textContent = id;
+      return item;
+    }
+    function epModelMenuOutsideOff() {
+      if (epModelMenu.outside && typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("pointerdown", epModelMenu.outside, true);
+      epModelMenu.outside = null;
+    }
+    function epModelListReset() {
+      epModelMenu.open = false; epModelMenu.index = -1; epModelMenuOutsideOff();
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (list) { list.textContent = ""; list.hidden = true; }
+      var input = panel.querySelector(".zu-ep-model");
+      if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+      return list;
+    }
+    function epModelMenuClose() {
+      if (!epModelMenu.open) return;
+      epModelMenu.open = false; epModelMenu.index = -1; epModelMenu.supp = false;   // 关闭一并清回声抑制，杜绝跨开关残留
+      epModelMenuOutsideOff();
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (list) list.hidden = true;
+      var input = panel.querySelector(".zu-ep-model");
+      if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+    }
+    function epModelMenuVisible(list) {
+      var out = [];
+      for (var i = 0; i < list.children.length; i++) if (!list.children[i].hidden) out.push(list.children[i]);
+      return out;
+    }
+    function epModelMenuHighlight(items) {
+      for (var i = 0; i < items.length; i++) {
+        var on = i === epModelMenu.index;
+        if (items[i].classList && items[i].classList.toggle) items[i].classList.toggle("zu-ep-model-cur", on);
+        if (items[i].setAttribute) items[i].setAttribute("aria-selected", on ? "true" : "false");
+      }
+      var cur = items[epModelMenu.index];
+      if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });   // 长列表环绕时高亮项保持可见
+    }
+    function epModelMenuSync(input) {
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (!list) return 0;
+      var q = input.value.trim().toLowerCase(), vis = 0;
+      for (var i = 0; i < list.children.length; i++) {
+        var hit = !q || list.children[i].textContent.toLowerCase().indexOf(q) >= 0;
+        list.children[i].hidden = !hit;
+        if (hit) vis++;
+      }
+      return vis;
+    }
+    function epModelMenuOpen() {
+      var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
+      if (!input || !list || !list.children.length) { epModelMenuClose(); return; }
+      if (!epModelMenuSync(input)) { epModelMenuClose(); return; }
+      if (epModelMenu.open) return;
+      epModelMenu.open = true; epModelMenu.index = -1;
+      epModelMenuHighlight(epModelMenuVisible(list));   // 重开全灭旧高亮：过滤/Esc 循环后残影行不再带 cur/aria-selected
+      list.hidden = false;
+      if (input.setAttribute) input.setAttribute("aria-expanded", "true");
+      if (typeof document !== "undefined" && document.addEventListener) {
+        epModelMenu.outside = function (e) {
+          if (typeof inactive === "function" && inactive()) { epModelMenuOutsideOff(); return; }   // 实例已销毁（热重载换代）自摘，不留 document 级残留
+          var t = e && e.target; if (!t || !(t.closest && t.closest(".zu-ep-model-row"))) epModelMenuClose();
+        };
+        document.addEventListener("pointerdown", epModelMenu.outside, true);
+      }
+    }
+    function epModelMenuPick(id) {
+      var input = panel.querySelector(".zu-ep-model");
+      epModelMenuClose();
+      if (!input || typeof id !== "string" || !id || input.value === id) return;
+      input.value = id;
+      epModelMenu.supp = true;   // 选中后的回声 input 不重开菜单（贴近原生：选中即收起，再输入才重现）
+      input.dispatchEvent(new Event("input", { bubbles: true }));   // 走既有脏状态/测试区失效链（panel input 委托）
+      /* 不再 input.focus()：候选 pointerdown 已 preventDefault、键盘路径焦点本就在输入框，
+       * 这里再 focus 会在焦点偶发不在输入框时触发 focusin 把刚收起的菜单重新弹开（真机实证） */
+    }
+    function epModelMenuKey(e) {
+      var input = e.target;
+      if (!input || !input.classList || !input.classList.contains("zu-ep-model")) return false;
+      if (e.isComposing || e.keyCode === 229) return true;   // IME 组合态不抢键（01 分片 onKeydown 同口径）
+      if (e.key === "Escape") { if (epModelMenu.open) { epModelMenuClose(); e.stopPropagation(); } return true; }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return true;
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (!list) return true;
+      if (e.key === "Enter") {
+        if (epModelMenu.open && epModelMenu.index >= 0) {
+          var items = epModelMenuVisible(list), it = items[epModelMenu.index], id = it && (it.dataset && it.dataset.value || it.getAttribute && it.getAttribute("data-value"));
+          if (id) { e.preventDefault(); epModelMenuPick(id); }
+        }
+        return true;
+      }
+      e.preventDefault();
+      epModelMenuOpen();
+      var items = epModelMenuVisible(list);
+      if (!epModelMenu.open || !items.length) return true;
+      epModelMenu.index = epModelMenu.index < 0 ? (e.key === "ArrowDown" ? 0 : items.length - 1) : (epModelMenu.index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      epModelMenuHighlight(items);
       return true;
     }
     function epModelsErrorText(result) {
@@ -2437,8 +2913,8 @@
         if (inactive() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) || serial !== epModelRequest || version !== epEditVersion) return;
         var list = panel.querySelector(".zu-ep-model-list");
         if (result && result.ok && Array.isArray(result.models)) {
-          list.textContent = "";
-          result.models.forEach(function (id) { var option = document.createElement("option"); option.value = id; list.appendChild(option); });
+          epModelListReset();
+          result.models.forEach(function (id) { list.appendChild(epModelItem(id)); });
           epModelCache[JSON.stringify([f.source, f.providerId, f.baseUrl, f.protocol])] = { models: result.models.slice(0, 200), at: Date.now() };
         }
         done && done(result);
@@ -2591,12 +3067,29 @@
        * 已用百分比，所以规则都朝「尽量等已用高」排，兜底那条只保证卡不作废。 */
       if (!cfg) return L("开启后，在下方设置何时自动用掉重置卡。", "Once on, set below when a reset card is used automatically.");
       var used = cfg.min_used_percent, exp = cfg.max_card_expire_min, cd = cfg.cooldown_min;
-      var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 时立即自动用掉最早到期的重置卡", ", the earliest-expiring card is used right away");
-      var s2 = L("；手头有 ", ". While a card expires within ") + exp + L(" 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉", " min, it is also used when the window has 3 min left and 1% is used");   /* 收割与兜底同样受 1% 门槛约束（引擎 evaluateAutoReset） */
-      var tail = s1 + s2 + L("；卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。", "; a card within 30 min of expiry is used once 1% is used (any one of these triggers).");
+      var tail = "";
+      if (cfg.expire_gate_mode === "and") {
+        if (exp <= 30) {
+          tail = L("卡剩不到 30 分钟且已用 ≥ 1% 时会自动保底用掉（远期卡绝对不动；你设的「卡到期少于 ", "Cards under 30 min of expiry (≥ 1% used) are automatically saved so they don't go to waste (far-off cards stay safe; your ") + exp + L(" 分」已被 30 分钟保底线覆盖）。", " min limit is covered by the 30 min safety floor).");
+        } else {
+          tail = L("只动 ", "Only touches cards expiring within ") + exp + L(" 分钟内要过期的卡（远期卡不动）：已用 ", " min (far-off cards stay safe): uses right away at ") + used + L("% 时立刻用掉，或本窗口只剩 3 分钟（已用 ≥ 1%）时用掉；卡剩不到 30 分钟（已用 ≥ 1%）也会保底用掉。", "% quota or with 3 min left in the window (≥ 1% used); cards under 30 min (≥ 1% used) are also saved.");
+        }
+      } else {
+        var s1 = L("当 5 小时额度已用 ", "When the 5-hour quota is ") + used + "%" + L(" 时立即自动用掉最早到期的重置卡", ", the earliest-expiring card is used right away");
+        var s2 = L("；手头有 ", ". While a card expires within ") + exp + L(" 分钟内要过期的卡时，本窗口只剩 3 分钟且已用 1% 以上也会用掉", " min, it is also used when the window has 3 min left and 1% is used");   /* 收割与兜底同样受 1% 门槛约束（引擎 evaluateAutoReset） */
+        tail = s1 + s2 + L("；卡只剩不到 30 分钟且已用 1% 以上时同样用掉（任一满足即触发）。", "; a card within 30 min of expiry is used once 1% is used (any one of these triggers).");
+      }
       if (Number.isFinite(cd) && cd > 0) tail += L("用完后 ", " After use it waits ") + cd + L(" 分钟内不再重复用；", " min before using another; ");
       else tail += L("用完后冷却期内不再重复用；", " No repeat use during the cooldown; ");
       return tail + L("连续出错会自动暂停。", "repeated failures pause this automatically.");
+    }
+    function arcGetOp() {
+      var sel = panel.querySelector("select.zu-arc-op");
+      return sel && sel.value === "or" ? "or" : "and";
+    }
+    function arcSetOp(mode) {
+      var sel = panel.querySelector("select.zu-arc-op");
+      if (sel) sel.value = mode === "or" ? "or" : "and";
     }
     function syncArcDesc() {
       var node = panel.querySelector(".zu-arc-desc");
@@ -2627,6 +3120,7 @@
           return;
         }
       }
+      cfg.expire_gate_mode = arcGetOp();
       node.textContent = arcDescText(cfg);
     }
     function syncAutoResetBlock() {
@@ -2643,6 +3137,7 @@
           var ai = arcParams.querySelector('.zu-arc-num[data-arc-key="' + ak + '"]');
           if (ai && document.activeElement !== ai && !(state.arcDirty && state.arcDirty[ak])) ai.value = view.cfg[ak];
         }
+        if (!(state.arcDirty && state.arcDirty.expire_gate_mode)) arcSetOp(view.cfg.expire_gate_mode === "or" ? "or" : "and");
       }
       var ast = panel.querySelector(".zu-arc-status-head");   // v613：状态内联在分区标题行后
       if (ast) {
@@ -2657,7 +3152,8 @@
       return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
     }
     function arcEventLabel(k, x) {
-      var map = { hit: L("判定命中", "Hit"), ok: L("核销成功", "Card used"),
+      /* v679 ext=ZCode 客户端自己核销了 5 小时卡（宿主 autoplay；非本引擎），引擎在观察到 lastUsedAt 前进时记 */
+      var map = { hit: L("判定命中", "Hit"), ok: L("核销成功", "Card used"), ext: L("ZCode 已自动用卡", "Auto-used by ZCode"),
         veto: L("复核否决", "Vetoed"), fail: L("失败", "Failed"), freeze: L("已冻结", "Frozen"), thaw: L("已解冻", "Thawed") };
       if (map[k]) return map[k];
       return arcEsc(k);   // v619 降噪后事件只剩使用前后与异常；未知 kind 原样转义
@@ -2741,7 +3237,8 @@
         /* v619：时间到秒；核销成功行附重置前（bf）/重置后（af）剩余百分比，其余行仍 p% + 说明 */
         var wLabel = e2.w === "week" ? L("周额度 ", "weekly quota ") : L("5 小时额度 ", "5-hour quota ");   // v633：说明标注额度窗口（缺省按 5 小时：本功能 reset_type 只用 FIVE_HOUR）
         var det = (e2.p === null || e2.p === undefined ? "" : wLabel + arcEsc(e2.p) + "%");
-        if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
+        if (e2.k === "ext") det = L("ZCode 客户端自己用的，非本插件", "Used by the ZCode app itself, not this plugin");   // v679：宿主核销行——引擎只记事件种类与目标卡，人话在这里出
+        else if (e2.bf !== undefined && e2.bf !== null) det += (det ? " · " : "") + L("剩余 ", "remaining ") + arcEsc(e2.bf) + "%" + (e2.af !== undefined && e2.af !== null ? " → " + arcEsc(e2.af) + "%" : "");
         else if (e2.x) det += (det ? " " : "") + arcEsc(e2.x);
         if (e2.via && ARC_VIA[e2.via]) det += (det ? " · " : "") + L(ARC_VIA[e2.via][0], ARC_VIA[e2.via][1]);   // 命中了哪条规则（旧条目无 via：原样不显）
         var evCell = arcEventLabel(e2.k, e2.x);   // v633：事件附目标卡（卡片数据无卡号，按到期时间指认）
@@ -2784,6 +3281,8 @@
         return true;
       }
       var seeded = Object.assign({}, prev, { enabled: applied.enabled, cfg: cfg });   // frozen / 冷却 / 记录等引擎侧字段原样保留
+      cfg.expire_gate_mode = (applied.expire_gate_mode === "or" || applied.expire_gate_mode === "and")
+        ? applied.expire_gate_mode : (prev.cfg && prev.cfg.expire_gate_mode === "or" ? "or" : "and");
       if (paramSave) seeded.configError = "";   // 参数保存五键全量写且过校验：阈值 / 试运行两类 configError 已消除；只拨开关保留（v625 语义）
       lastQuotaAll = Object.assign({}, base, { autoReset: seeded });   // 不可变替换：绝不原地改共享帧对象
       return true;
@@ -2802,6 +3301,7 @@
         }
         patch[k] = v;
       }
+      patch.expire_gate_mode = arcGetOp();
       arcFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));
       pluginRequest("auto-reset-card", { patch: patch }, function (result) {
         if (inactive()) return;
@@ -3154,6 +3654,7 @@
         panel.querySelectorAll(".zu-ep-host-card").forEach(function (card) { card.setAttribute("aria-pressed", card === epCard ? "true" : "false"); var mark = card.querySelector(".zu-ep-host-check"); if (mark) mark.hidden = card !== epCard; });
         return;
       }
+      if (e.target.classList && e.target.classList.contains("zu-ep-model")) { epModelMenuOpen(); return; }   // v704：焦点中再点击输入框，重开/重过滤候选列表
       var epAction = e.target.closest && e.target.closest(".zu-ep-save,.zu-ep-hosts,.zu-ep-models,.zu-ep-remove,.zu-ep-reload");
       if (epAction) {
         var epStatus = panel.querySelector(".zu-ep-status"), ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
@@ -3354,6 +3855,11 @@
       }
       if (e.target.closest && e.target.closest(".zu-settings-contact")) {
         openContactSupportModal();
+        return;
+      }
+      /* v685 鸣谢与支持（specs/supporters.md）：委托只开名单弹窗，零直接请求（能力帧在弹窗内部判定） */
+      if (e.target.closest && e.target.closest(".zu-settings-supporters")) {
+        openSupportersModal();
         return;
       }
       if (e.target.closest && e.target.closest(".zu-settings-feedback")) {
@@ -3593,12 +4099,57 @@
       hideTip(true, "gear-open");   // 移向齿轮的路上可能触发过条目 tooltip，开面板时一并收掉
       if (typeof hideUpdNoteTip === "function") hideUpdNoteTip();   // v413：悬停日志卡与面板互斥
       var activeNav = panel.querySelector('.zu-navitem[aria-current="page"]');
-      if (activeNav && activeNav.focus) activeNav.focus();
-      else {
-        var closeBtn = panel.querySelector(".zu-settings-close");
-        if (closeBtn && closeBtn.focus) closeBtn.focus();
-      }
+      var closeBtn = panel.querySelector(".zu-settings-close");
+      if (activeNav && activeNav.focus) activeNav.focus();   // v671：恢复基线语义（768 号 PR 重写时误删，键盘开 ⚙ 焦点留在面板外、面板内 Esc 失效；670 号批未覆盖）
+      else if (closeBtn && closeBtn.focus) closeBtn.focus();
+      if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
       return true;
+    }
+    var __perfDiagOwner = "pd" + Math.floor(Math.random() * 1e9);   /* v670：本实例的体检属主令牌（dispose 只取消自己武装的采样） */
+    function syncPerfDiagRow() {   /* v670：设置面板「性能体检」行——武装/复制/状态显示 */
+      if (typeof __perfDiag === "undefined" || !__perfDiag || !panel.querySelector) return;
+      try {
+        var pdRow = panel.querySelector("[data-zu-perf-diag]");
+        var pdStat = pdRow && pdRow.querySelector ? pdRow.querySelector("[data-zu-perf-stat]") : null;
+        if (!pdRow) {
+          var hostCard = panel.querySelector('section[data-sec="general"] .zu-settings-card') || panel;
+          pdRow = document.createElement("div");
+          pdRow.setAttribute("data-zu-perf-diag", "1");
+          pdRow.className = "zu-update-actions";
+          pdRow.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 0 2px;";
+          var pdArmBtn = document.createElement("button");
+          pdArmBtn.type = "button";
+          pdArmBtn.textContent = L("武装 10s 性能体检", "Arm 10s perf checkup");
+          var pdCopyBtn = document.createElement("button");
+          pdCopyBtn.type = "button";
+          pdCopyBtn.textContent = L("复制体检摘要", "Copy perf summary");
+          pdStat = document.createElement("span");
+          pdStat.setAttribute("data-zu-perf-stat", "1");
+          pdStat.className = "pnote";
+          pdStat.style.margin = "0";
+          pdArmBtn.addEventListener("click", function () {
+            __perfDiag.arm(__perfDiagOwner);   /* v670：记属主令牌 */
+            pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
+          });
+          pdCopyBtn.addEventListener("click", function () {   /* v670：copySummary 对异步 writeText 回 Promise，两头都接、拒绝如实报未复制 */
+            var pdDone = function (v) { pdStat.textContent = v ? L("已复制脱敏摘要", "Summary copied") : L("尚无体检数据", "No result yet"); };
+            var pdRv = __perfDiag.copySummary();
+            if (pdRv && typeof pdRv.then === "function") pdRv.then(pdDone, function () { pdDone(false); });
+            else pdDone(pdRv);
+          });
+          pdRow.appendChild(pdArmBtn);
+          pdRow.appendChild(pdCopyBtn);
+          pdRow.appendChild(pdStat);
+          hostCard.appendChild(pdRow);
+        }
+        if (pdStat && __perfDiag.getState) {
+          var st = __perfDiag.getState();
+          var res = __perfDiag.getResult ? __perfDiag.getResult() : null;
+          if (st.running) pdStat.textContent = L("正在后台采样 10s…", "Sampling 10s in background…");
+          else if (st.armed) pdStat.textContent = L("已武装：关闭设置切回对话自动采样 10s", "Armed: close settings to sample 10s");
+          else if (res) pdStat.textContent = L("最近体检：", "Last checkup: ") + (res.verdict === "nodata" ? L("无数据（窗口无帧）", "no data (no frames)") : res.verdict) + " (P95 " + res.p95Ms + "ms)";   /* v670：无帧样本如实显示 */
+        }
+      } catch (ePd) { }
     }
     gear.__zuOpenSettings = openSettings;   /* v566：供外层分片（如 05-resmon-tooltip）走统一入口直达分区，不误 ack 待重启红点 */
     /* v413：待重启红点时悬停/聚焦 ⚙ 弹更新日志卡（壳与收放是 01 分片文档级单例）。
@@ -3609,6 +4160,21 @@
     gear.addEventListener("mouseleave", onGearUpdLeave);
     gear.addEventListener("blur", onGearUpdLeave);
     gear.addEventListener("keydown", function (e) { if (e.key === "Escape" && typeof hideUpdNoteTip === "function") hideUpdNoteTip(); });
+    /* v704 增强模型候选下拉事件（菜单实现在 epModelsErrorText 上方 v704 注记处）：focusin/点击
+     * 弹出、keydown 导航、候选 pointerdown 选中（preventDefault 防焦点转移，Windows Chromium 的
+     * button mousedown 夺焦会让 click 前的 blur 先关菜单，preventDefault 后两平台同稳）、focusout
+     * 关闭；外点关闭随 open 挂/摘（epModelMenuOutsideOff）。 */
+    panel.addEventListener("focusin", function (e) { if (e.target && e.target.classList && e.target.classList.contains("zu-ep-model")) epModelMenuOpen(); });
+    panel.addEventListener("keydown", function (e) { epModelMenuKey(e); });
+    panel.addEventListener("pointerdown", function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var item = t.closest(".zu-ep-model-item");
+      if (!item) return;
+      e.preventDefault();
+      epModelMenuPick(item.dataset && item.dataset.value || item.getAttribute && item.getAttribute("data-value") || "");
+    });
+    panel.addEventListener("focusout", function (e) { if (e.target && e.target.classList && e.target.classList.contains("zu-ep-model")) epModelMenuClose(); });
     panel.addEventListener("input", function (e) {
       var field = e.target;
       if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
@@ -3628,7 +4194,13 @@
         }
         if (field.classList.contains("zu-ep-search")) {
           var q = field.value.toLowerCase(); panel.querySelectorAll(".zu-ep-host-card").forEach(function (card) { card.hidden = card.textContent.toLowerCase().indexOf(q) < 0; });
-        } else { epEditVersion++; epSyncDirtyStatus(); epRender(); }
+        } else {
+          epEditVersion++; epSyncDirtyStatus(); epRender();
+          if (field.classList.contains("zu-ep-model")) {   // v704：选中回声消费 supp 抑制一次重开；正常输入照常弹出/过滤
+            if (epModelMenu.supp) epModelMenu.supp = false;
+            else epModelMenuOpen();
+          }
+        }
       }
     });
     panel.addEventListener("change", function (e) {
@@ -3672,7 +4244,7 @@
         else { epTest.status = ""; epTestRender(); }   // 清掉过期提示（如错误/校验文案），不带入新模式
         if (t2.classList.contains("zu-ep-source") || t2.classList.contains("zu-ep-protocol")) {
           panel.querySelector(".zu-ep-model").value = "";
-          panel.querySelector(".zu-ep-model-list").textContent = "";
+          epModelListReset();
         }
         if (t2.classList.contains("zu-ep-preset")) {
           var found = null;
@@ -4074,6 +4646,23 @@
         });
         return;
       }
+      if (t2.classList.contains("zu-heal-second-jump")) {
+        /* v684：乐观更新，真值以主进程写 config.json 的 heal_second_jump_enabled 后回推为准。旧主进程
+           不认识这个动作：勾选框已置灰，这里兜底不发并回显真值 */
+        if (!state.healSecondJumpSupported) { syncUpdate(); return; }
+        var requestedSj = t2.checked;
+        var previousSj = state.healSecondJumpEnabled === true;
+        state.healSecondJumpEnabled = requestedSj;
+        showSettingsFeedback(false, true);
+        pluginRequest("heal-second-jump", requestedSj, function (result) {
+          if (inactive()) return;
+          if (result.ok) { showSettingsFeedback(false, false); return; }
+          state.healSecondJumpEnabled = previousSj;
+          syncUpdate();   // 回显逻辑在 syncUpdate（勾选态随 state.healSecondJumpEnabled），与广播路径同一条
+          showSettingsFeedback(true);
+        });
+        return;
+      }
       if (t2.classList.contains("zu-pico-enable")) {
         /* issue #549：乐观关闭/开启自定义项目图标；真值以主进程写 project-icons.json 后的
            __zusageProjectIcons 广播为准（渲染端 store 订阅即刷勾选态）。旧主进程（未重启）
@@ -4205,7 +4794,7 @@
         });
         return;
       }
-      if (t2.classList.contains("zu-arc-num") && t2.getAttribute("data-arc-key")) {
+      if ((t2.classList.contains("zu-arc-num") || t2.classList.contains("zu-arc-op")) && t2.getAttribute("data-arc-key")) {
         if (!state.arcDirty || typeof state.arcDirty !== "object") state.arcDirty = {};
         state.arcDirty[t2.getAttribute("data-arc-key")] = true;   // 编辑中不回填（syncAutoResetBlock 跳过）
         syncArcDesc();   // v620：说明随输入实时变
@@ -4353,6 +4942,7 @@
         state.lang = t2.value;
         persist();
         buildPanel();   // 面板自身文案随语言重建（含 radio 勾选态）
+        if (typeof syncPerfDiagRow === "function") syncPerfDiagRow();
         rebuildExcBubble();
         renderAll(true);   // 条面单位与 tooltip 文案随语言刷新（含各实例面板文案重建）
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));

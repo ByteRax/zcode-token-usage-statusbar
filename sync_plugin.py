@@ -30,6 +30,7 @@ FILES = [
     "patch_install.py",
     "install_monitor.py",
     "inject-main.cjs",
+    "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs",   # 主进程监督核（冷文件）与业务域文件（Git 状态、富文本查询、更新日志、统计详情、项目图标、行情设置、常驻查询泵、资源中心诊断、增强提示词、额度消耗明细、设置开关、系统状态采样、鸣谢名单）
     "account-core.cjs", "account-quota.cjs",   # 账号管家引擎（vendored，冷文件：变更需重启客户端）
     "account-remote.cjs",   # 远控身份桥（移动端远程控制，冷文件：变更需重启客户端）
     "plugin-updater.cjs",
@@ -48,6 +49,12 @@ FILES = [
     "overlay.js", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
     "pending_zip_patch.py", "resmon_tool.py",
 ]
+
+# 历史已退役运行文件清单（升级清理参考，严禁与 FILES / PLUGIN_ONLY_FILES 重叠）
+OBSOLETE_RUNTIME_FILES = (
+    "finalize_if_closed.py",
+    "mobile_relay_patch.py",
+)
 
 # 仅存在于插件目录内、随 Release ZIP 一起分发的文件
 PLUGIN_ONLY_FILES = (
@@ -99,6 +106,8 @@ COLD_FILES = (
     "sysmon-client.cjs",
     "python-runtime.cjs",
     "pet-library.cjs",
+    # 监督核是真冷文件；域文件与热主模块同款：同步时照常记重启标记，新 loader 确认加载后才销账
+    "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs",
 )
 # - 关闭热重载时同样只能重启生效的热文件（overlay_install.py 的 hot_reload:false 分支与
 #   plugin-updater.cjs recordRestart 的条件分支同款）
@@ -280,6 +289,12 @@ def main(check_only=False, verify_manifests=False):
 
 
 if __name__ == "__main__":
+    # 命令行输出钉 UTF-8（hooks/usage_mcp/token_rate 同款）：默认代码页下中文输出是 GBK 字节，
+    # 按 UTF-8 解码管道输出的调用方（check_all、测试）读线程直接 UnicodeDecodeError，
+    # subprocess 的 stdout/stderr 整个变 None。
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
     argv = sys.argv[1:]
     unknown = [a for a in argv if a not in ("--check", "--verify-manifests")]
     if unknown:

@@ -228,6 +228,90 @@ test("[MC-LC-02] 已有存活 owner 时第二个成为 peer（不 bind、不写�
   }
 });
 
+// 凭据备忘录（2026-12-07）：挂载层 boot 是「先 setCredential 再 activate」，owner 未就位时不得丢——
+// 丢了 needsCredential 源（金十）整个不在册，calendar.economic 恒 no approved provider。
+// 观察点用桩 service 的调用记录（真实登记门语义由 market-service.test.cjs 侧钉住）。
+function lastSvcCalls() {
+  const S = gw.internals.lastService();
+  return S ? S.calls : [];
+}
+
+test("[MC-LC-33] setCredential 先于 activate：owner 就位后备忘录补投到 service", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc33");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    L.setCredential("jin10", "sk-lc33-test");   // 故意压着 boot 顺序：此刻还没有 service
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const hit = lastSvcCalls().find((c) => c[0] === "setCredential" && c[1] === "jin10" && c[2] === "<set>");
+    assert.ok(hit, "owner 就位后应把备忘录里的凭据补投给 service");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-34] setCredential 在停用窗口调用：再激活后新 service 实例同样补投", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc34");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    L.deactivate();
+    L.setCredential("jin10", "sk-lc34-test");   // 停用窗口：无 service 可投，只能靠备忘录
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const fresh = gw.internals.lastService();
+    assert.ok(fresh && fresh.enabled, "再激活应创建并启用新 service 实例");
+    const hit = fresh.calls.find((c) => c[0] === "setCredential" && c[1] === "jin10" && c[2] === "<set>");
+    assert.ok(hit, "新实例创建时应拿到备忘录凭据");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-35] setCredential 清空（null）经备忘录补投：新实例收到清空指令（出册语义）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc35");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    L.setCredential("jin10", "sk-lc35-a");
+    L.setCredential("jin10", null);   // 清空也走备忘录：重建后凭据必须是「无」
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const clears = lastSvcCalls().filter((c) => c[0] === "setCredential" && c[1] === "jin10" && c[2] === null);
+    assert.ok(clears.length >= 1, "备忘录的 null 值应补投给 service（凭据清空→needsCredential 源出册）");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-36] owner 在位换值后再重建：补投的是最新值而非旧值", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lc36");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    L.setCredential("jin10", "sk-lc36-a");   // owner 在位：直投 service1 + memo 同步更新
+    L.setCredential("jin10", null);          // 后值清空：memo 必须被覆盖成 null
+    L.deactivate();
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const fresh = gw.internals.lastService();
+    assert.ok(fresh && fresh.enabled, "再激活应创建并启用新 service 实例");
+    const jin10Calls = fresh.calls.filter((c) => c[0] === "setCredential" && c[1] === "jin10");
+    assert.ok(jin10Calls.length >= 1, "重建实例应收到备忘录补投");
+    assert.equal(jin10Calls[jin10Calls.length - 1][2], null, "补投的是 memo 最新值（null），不得回退成旧字符串");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("[MC-LC-03] stale 端点文件按六步清理后成为 owner，代际 +1", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("lc03");
   const mdir = marketDirOf(dir);
@@ -630,9 +714,9 @@ test("[MC-LC-16] probe：owner 委托 service.probe(源, 能力)；模块关闭 
   }
 });
 
-test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false 重新拒绝、刷新间隔 0 钳到 30、非法值按关闭", { timeout: 15000, skip: POSIX_ONLY }, async () => {
-  // 回归：core 的 mktIsOwn 是「查表取值」；当布尔用时 { mcpEnabled:false } / { enabled:false } 被当成
-  // 「没这个键」而静默忽略——模块关不掉、MCP 门关不上。桩装载器的 mktIsOwn 已与 core 同语义。
+test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：刷新间隔 0 钳到 30、非法值按关闭（mcpEnabled 已随第二道门移除，ADR D34）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  // 回归：core 的 mktIsOwn 是「查表取值」；当布尔用时 { enabled:false } 被当成
+  // 「没这个键」而静默忽略——模块关不掉。桩装载器的 mktIsOwn 已与 core 同语义。
   const dir = tmpdir("lc17");
   gw.stubs.serviceScript = { query: scriptQueryResult() };
   const L = makeLifecycle(dir);
@@ -643,20 +727,6 @@ test("[MC-LC-17] applyConfig 的 false / 0 值补丁不被忽略：MCP 门 false
     const svc = gw.lastService();
     const cfgSeen = () => lastCalls(svc, "applyConfig").slice(-1)[0][1];
     const token = fs.readFileSync(path.join(marketDirOf(dir), "auth"), "utf8").trim();
-    const mcpQuery = async () => {
-      const c = gw.exports.connectGateway(endpointOf(dir), { auth: token, role: "mcp", instanceId: "lc17", timeoutMs: 3000 });
-      const r = await c.request({ id: "m", generation: L.state().generation, action: "query", query: { capability: "quote.latest" } });
-      c.close();
-      return r.error ? r.error.code : null;
-    };
-    assert.strictEqual(await mcpQuery(), "disabled", "默认第二道门关闭");
-    L.applyConfig({ mcpEnabled: true });
-    assert.strictEqual(await mcpQuery(), null, "显式 true 打开");
-    L.applyConfig({ mcpEnabled: false });            // 值为 false 的补丁
-    assert.strictEqual(cfgSeen().mcpEnabled, false);
-    assert.strictEqual(await mcpQuery(), "disabled", "显式 false 必须重新关上");
-    L.applyConfig({ mcpEnabled: "yes" });            // 非法值按关闭
-    assert.strictEqual(cfgSeen().mcpEnabled, false);
     L.applyConfig({ refreshBaseSeconds: 0 });        // 值为 0 的补丁：钳位到下限，不是忽略
     assert.strictEqual(cfgSeen().refreshBaseSeconds, 30);
     L.applyConfig({ refreshBaseSeconds: 9999 });

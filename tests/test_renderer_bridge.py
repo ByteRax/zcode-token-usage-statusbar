@@ -27,6 +27,7 @@ try:
 except OSError:
     HOST_ACCESSIBLE = False
 PANE_ANCHORS = {
+    '4.2.0': b'"data-testid":XS(fWe,e),"data-session-id":t??`draft`,',
     '3.19.0': b'"data-testid":cw(gWe,e),"data-session-id":t??`draft`,',
     '3.18.2': b'"data-testid":aC(YVe,e),"data-session-id":t??`draft`,',
     '3.18.1': b'"data-testid":DS(EHe,e),"data-session-id":t??`draft`,',
@@ -38,6 +39,19 @@ PANE_ANCHORS = {
     '3.16.1': b'"data-testid":vb(VRe,e),"data-session-id":t??`draft`,',
     '3.15.3': b'"data-testid":Oa(Mr,e),"data-session-id":t??`draft`,',
 }
+
+
+def pane_stub_prefix():
+    """SessionPane 夹具的自由名桩，函数名与前缀名从 PANE_ANCHORS 现取：各版本 data-testid 的
+    混淆名随登记条目变化，手抄名单漏掉新版本（4.2.0 的 XS/fWe）即 ReferenceError。"""
+    fns, prefixes = set(), set()
+    for anchor in PANE_ANCHORS.values():
+        for fn, prefix in re.findall(rb'"data-testid":(\w+)\((\w+),e\)', anchor):
+            fns.add(fn.decode())
+            prefixes.add(prefix.decode())
+    return ('const vb=()=>"pane",'
+            + ','.join(f'{name}=vb' for name in sorted(fns) if name != 'vb')
+            + ',' + ','.join(f'{name}=null' for name in sorted(prefixes)) + ';\n')
 
 
 def mini_for(target):
@@ -314,7 +328,7 @@ assert.equal(next['data-zusage-pane-id'],'pane-2');
                     patched = bridge.transform_module(module, 'patch')
                 text = patched.decode().replace('export function', 'function')
                 text = text.replace('export{ ' + target['names']['registry'] + ' };', '')
-                fixture = 'const vb=()=>"pane", cw=vb, Oa=vb, hb=vb, Sb=vb, Gb=vb, Fx=vb, iC=vb, DS=vb, aC=vb, VRe=null, Mr=null, WRe=null, aBe=null, hVe=null, GVe=null, EHe=null, YVe=null, gWe=null;\n' + text + assertions
+                fixture = pane_stub_prefix() + text + assertions
                 script = self.root / f'{target["version"]}-props.cjs'
                 script.write_text('const vm=require("node:vm");vm.runInNewContext(' +
                                   json.dumps(fixture) + ',{assert:require("node:assert/strict")});')

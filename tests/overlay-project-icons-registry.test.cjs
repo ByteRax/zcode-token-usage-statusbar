@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-const { readOverlayPart, readInjectSource } = require('./helpers/overlay-extract.cjs');
+const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 /* issue #549 登记库：
  * - 分片数据卫生：key kebab 唯一、emoji 无控制符、tag/属性白名单、P0 必备键在库；
@@ -12,7 +12,7 @@ const { readOverlayPart, readInjectSource } = require('./helpers/overlay-extract
  * - 查找/搜索/校验/字形构建行为（emoji textContent、lucide createElementNS、非法值 null）。 */
 
 const SRC = readOverlayPart('05-project-icons-registry.js');
-const INJECT = readInjectSource();
+const INJECT = readOverlaySource('domain-project-icons.cjs');   // 主进程校验集随存储实现迁进了主进程业务域
 
 function evalRegistry(sandboxExtra) {
   const sandbox = Object.assign({

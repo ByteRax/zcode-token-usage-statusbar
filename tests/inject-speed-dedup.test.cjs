@@ -12,6 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
+const mainRuntime = require("./helpers/main-runtime-fixture.cjs");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
 const FX = process.platform === "win32" ? path.resolve(path.sep, "fixture") : "/fixture";
@@ -60,7 +61,7 @@ function harness(opts = {}) {
   const wins = new Map();
   const mockFs = {
     readFileSync: (p) => String(p).endsWith("config.json") ? JSON.stringify(cfg)
-      : String(p).endsWith("overlay.js") ? overlay : "",
+      : String(p).endsWith("overlay.js") ? overlay : mainRuntime.isRuntimeModule(p) ? mainRuntime.readRuntimeModule(p) : "",
     statSync: (p) => {
       const file = String(p);
       if (file.endsWith("overlay.js")) return { mtimeMs: overlayMtime, size: 1 };
@@ -134,6 +135,7 @@ function harness(opts = {}) {
             credentialsChanged() {}, dispose() {}, refresh: () => false, refreshSource: () => false, pokeReset: () => 0 };
         },
       };
+      if (name === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：常驻查询泵等域经它装配
       return {};   // 其余热模块（relay / sysmon / engine-patch / release / storage / model-puller）：装配失败按既有降级路径
     },
   });
@@ -407,7 +409,7 @@ test("rule 28: a wants read issued while an injection is in flight is discarded 
   /* 补拍定时器只有一个（后到的排程覆盖先到的）：那一拍若按限频顺延过，就取顺延后的那个。
    * 常驻 Python 的空闲停机定时器不是补拍——按常量排除（RESIDENT_IDLE_MS 随 snapshot-revision-delta.md（git 历史）
    * 调整过，写死 30s 会让这里误取停机定时器当成补拍） */
-  const idleMs = h.evalCode('RESIDENT_IDLE_MS');
+  const idleMs = h.api.statsState().residentIdleMs;   // 常驻查询泵域内的常量（实现在 domain-stats-pump.cjs）
   /* 常驻空闲保留时长按规格钉区间（snapshot-revision-delta.md（git 历史） §2：30s → 120s，冷启动 ~1.5–2s 不该落在
    * 读回答间隙之后）：不得回退到 30s，也不得无限占驻 */
   assert.ok(idleMs >= 120000 && idleMs <= 600000, "resident idle retention stays in the [120s, 10min] spec band, got " + idleMs);
@@ -662,10 +664,10 @@ test("rule 28: hot tick and heartbeat pause while every window is hidden unless 
   hot.fn(); await flush();
   assert.equal(h.injected.some((s) => s.includes("window.revision=2;")), false, "隐藏时热更节拍不重注入（mtime 轮询暂停）");
   /* 常驻 Python 的启停守卫不受暂停影响 */
-  assert.notEqual(h.evalCode("pyRes"), null);
+  assert.notEqual(h.api.statsState().pyRes, null);
   h.setCfg({ resident: false });
   hot.fn();
-  assert.equal(h.evalCode("pyRes"), null, "隐藏态下 resident:false 仍被即时回收");
+  assert.equal(h.api.statsState().pyRes, null, "隐藏态下 resident:false 仍被即时回收");
   h.setCfg({ resident: true });
   /* 恢复可见：立即补一拍（热更 + 心跳） */
   wc.flags.visible = true;
@@ -700,11 +702,11 @@ test("rule 28: db events are throttled by the previous frame cost (300 / 800 / 1
   /* 按 onDbEvent 新增的定时器计数，不看整张表：夹具里还有别的 300ms 定时器（泵的限频补拉、注入完成后的 wants
    * 补拍），它们与去抖无关。原断言「全表恰一个 300ms」是这同一性质的近似写法。 */
   assert.deepEqual(added("db.sqlite"), [], "突发内后到事件不顺延、不叠加（节流而非尾随去抖）");
-  assert.ok(h.evalCode("debounceTimer"), "那一个节流定时器仍在排程中");
+  assert.ok(h.api.statsState().timers.db, "那一个节流定时器仍在排程中");
   assert.deepEqual(added("other.sqlite"), [], "非本库文件忽略");
   /* 触发排程中的那一个节流定时器（按 id 不按档位：泵自己的限频补拉也是 300ms），并让由此发出的帧立即结算 */
   const fireDebounce = async () => {
-    const id = h.evalCode("debounceTimer");
+    const id = h.api.statsState().timers.db;   // db 事件节流定时器的句柄（泵域内经作用域门控的定时器）
     assert.ok(id, "a db-event timer is pending");
     const timer = h.timers.get(id);
     assert.ok(timer, "the pending db-event timer is registered");
@@ -712,22 +714,22 @@ test("rule 28: db events are throttled by the previous frame cost (300 / 800 / 1
     timer.fn();
     await flush();
     await h.settle(1);
-    assert.equal(h.evalCode("debounceTimer"), 0, "触发后不留悬空定时器");
+    assert.equal(h.api.statsState().timers.db, 0, "触发后不留悬空定时器");
   };
   h.bumpDb(); h.advance(5000);                               // 越过限频与冷却，让对账真的发查询
   const lines0 = h.lines.length;
   await fireDebounce();
   assert.equal(h.lines.length, lines0 + 1, "突发首事件起 300ms 必对账");
-  h.evalCode("lastQueryMs = 500");
+  h.api.statsSet({ lastQueryMs: 500 });
   assert.deepEqual(added("db.sqlite"), [800], "500ms 帧 → 800ms 档");
   await fireDebounce();
-  h.evalCode("lastQueryMs = 800");
+  h.api.statsSet({ lastQueryMs: 800 });
   assert.deepEqual(added("db.sqlite"), [1500], "≥800ms 帧 → 1500ms 档");
   await fireDebounce();
-  h.evalCode("lastQueryMs = 15000");
+  h.api.statsSet({ lastQueryMs: 15000 });
   assert.deepEqual(added("db.sqlite"), [1500], "封顶 1500ms");
   await fireDebounce();
-  h.evalCode("lastQueryMs = 0");
+  h.api.statsSet({ lastQueryMs: 0 });
   assert.deepEqual(added("db.sqlite"), [300], "无耗时数据回到 300ms");
   await fireDebounce();
   /* 端到端：真实慢帧之后事件触发间隔落在 1500 档，且对账仍受规则 16 冷却 */
@@ -736,7 +738,7 @@ test("rule 28: db events are throttled by the previous frame cost (300 / 800 / 1
   h.bumpDb();
   assert.deepEqual(added("db.sqlite"), [1500], "6s 慢帧 → 1500ms 档");
   h.advance(1500);                                          // 节流档位走完，对账发起
-  const cooldownId = h.evalCode("debounceTimer");
+  const cooldownId = h.api.statsState().timers.db;
   h.timers.get(cooldownId).fn(); h.timers.delete(cooldownId); await flush();
   const cooldown = h.timerDelays().filter((ms) => ms > 4000 && ms < 5000);
   assert.equal(cooldown.length, 1, "1500ms 后的对账撞上冷却（剩 ~4.5s）→ 顺延而不是硬发");

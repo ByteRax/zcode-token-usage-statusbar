@@ -53,10 +53,14 @@ if str(PLUGIN_ROOT) not in sys.path:
 from runtime_lock import (
     bounded_mkstemp,
     bounded_tempdir,
+    domain_groups,
     file_lock,
     fixed_drives,
     managed_entry_path,
     real_home as _rt_real_home,
+    process_alive,
+    publish_domain_ready,
+    read_gen_evidence,
     reconcile_python_path,
     stable_managed_python,
     sudo_user as _rt_sudo_user,
@@ -67,6 +71,7 @@ from runtime_lock import (
 # test_plugin_package 按此不变量守护）
 RUNTIME_FILES = [
     "inject-main.cjs",
+    "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs",
     "account-core.cjs", "account-quota.cjs", "account-remote.cjs",
     "mobile-relay.cjs",
     "overlay.js",
@@ -802,6 +807,72 @@ def sync_runtime(runtime, target_asar=None):
         return result
 
 
+# 引导层自己的两个文件：它们变了，当前进程里跑的就不再是磁盘上这套登记，「当前进程支持什么」无从谈起
+BOOTSTRAP_FILES = ("inject-main.cjs", "main-supervisor.cjs")
+
+
+def _publish_domain_manifests(runtime, changed):
+    """可信同步写完运行文件后，为这次动到的业务域发布就绪清单（.main-gen/ready/<组>.json），让运行中的
+    主进程在同一个进程里换代。返回 {组: 事务号或没发的原因}，只写 stderr，不进 sync 的返回报告。
+    以下条件全部成立才发：这次没有换引导层（BOOTSTRAP_FILES 不在 changed 里）、热更没有被显式关闭、
+    运行中的监督核确实登记了这个组且文件集与磁盘引导层一致——「当前进程支持什么」只认监督核自己落盘的
+    证据，不拿磁盘上的新引导层冒称。发布失败不抛：文件已全部写入而没有清单，监督核不会加载半组，
+    重启标记照常保留，重启后按规范路径装配。"""
+    outcome = {}
+    registry = domain_groups(runtime)
+    touched = sorted(group for group, files in (registry or {}).items() if set(files) & set(changed))
+    if not touched:
+        return outcome
+    bootstrap_changed = bool(set(BOOTSTRAP_FILES) & set(changed))
+    hot_off = (load_runtime_config(runtime) or {}).get("hot_reload") is False
+    evidence = read_gen_evidence(runtime)
+    identity = evidence.get("identity") if isinstance(evidence, dict) else None
+    pid = identity.get("pid") if isinstance(identity, dict) else None
+    live = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and process_alive(pid)
+    withheld = {}   # 没发清单的组按原因聚合：引导层换代时十来个组各刷一行没有意义
+    for group in touched:
+        files = list(registry[group])
+        if bootstrap_changed:
+            why = "引导层已变化，当前进程不是这套登记"
+        elif hot_off:
+            why = "热更已显式关闭"
+        elif not live:
+            why = "没有运行中的主进程监督核"
+        else:
+            running = ((evidence.get("groups") or {}).get(group) or {}).get("files") or []
+            if sorted(item.get("name") for item in running) != sorted(files):
+                why = "运行中的引导层登记的组文件集与磁盘上的不同"
+            else:
+                try:
+                    transaction = publish_domain_ready(runtime, group, files, source="deploy")["transactionId"]
+                except (OSError, ValueError) as exc:
+                    why = "就绪清单没有写成（{}）".format(exc)
+                else:
+                    outcome[group] = transaction
+                    print(f"[zusage-plugin] 业务域 {group}：已发布就绪清单（{transaction}），主进程在同一个进程里换代",
+                          file=sys.stderr)
+                    continue
+        outcome[group] = why
+        withheld.setdefault(why, []).append(group)
+    for why, groups in withheld.items():
+        print(f"[zusage-plugin] 业务域 {'、'.join(groups)}：没有发布就绪清单（{why}），重启后生效", file=sys.stderr)
+    return outcome
+
+
+def _remove_main_gen(runtime):
+    """卸载时清掉主进程业务域的代际缓存（<运行目录>/.main-gen：就绪清单、快照、证据、部署来源账）——
+    都是插件自己生成、可重建的缓存，不碰 config.json 与用户数据。只处理运行目录下这一棵：根是符号链接
+    就只摘链接、不跟随；清不掉只提示，不让卸载失败。"""
+    root = Path(runtime) / ".main-gen"
+    try:
+        if root.is_symlink():
+            root.unlink()
+        elif root.is_dir():
+            shutil.rmtree(root)
+    except OSError as exc:
+        print(f"[zusage-plugin] 业务域缓存 .main-gen 没能清掉（{exc}），可手动删除", file=sys.stderr)
+
+
 def _sync_runtime_locked(runtime, verify=lambda: None):
     """可信 hash 持续保护手改；无基线迁移用 mtime，旧插件不能回滚新版。"""
     version = plugin_version()
@@ -894,7 +965,7 @@ def _sync_runtime_locked(runtime, verify=lambda: None):
     result = {"changed": changed, "skipped": skipped, "preserved": preserved,
               "version": version, "plugin_root": plugin_root, "hashes": hashes,
               "restartRecorded": True}
-    cold_files = {"inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"}
+    cold_files = {"inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"}
 
     if (load_runtime_config(runtime) or {}).get("hot_reload") is False:
         cold_files.update(("overlay.js", "zusage.py", "mobile-relay.cjs", "fastfetch-manager.cjs"))
@@ -928,6 +999,7 @@ def _sync_runtime_locked(runtime, verify=lambda: None):
         _atomic_write(record_path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     if journal_path.exists():
         journal_path.unlink()
+    _publish_domain_manifests(runtime, changed)
     return result
 
 
@@ -1604,6 +1676,29 @@ def _injection_blocked(pi):
 LAST_DIAG = None   # 最近一次 run_hook 的兼容性诊断；session-start.py 读走记入 plugin-session-start.json
 
 
+def _sync_launchd_watcher(runtime, pi, *, enabled=True):
+    """Best-effort cross-platform app.asar watcher sync (macOS launchd / Linux systemd / Windows schtasks)."""
+    if not (sys.platform == "darwin" or sys.platform.startswith("linux") or sys.platform == "win32"):
+        return
+    if (os.environ.get("ZUSAGE_PLUGIN_RUNTIME") or os.environ.get("ZUSAGE_PLUGIN_ASAR")) and not os.environ.get("RAXBOX_LAUNCHD_HOME"):
+        return
+    try:
+        if enabled:
+            if optout_marker(runtime).exists():
+                return
+            if hasattr(pi, "ensure_asar_watcher"):
+                pi.ensure_asar_watcher(asar_path=pi.ASAR, runtime_path=runtime, quiet=True)
+            elif hasattr(pi, "ensure_launchd_watcher") and sys.platform == "darwin":
+                pi.ensure_launchd_watcher(asar_path=pi.ASAR, runtime_path=runtime, quiet=True)
+        else:
+            if hasattr(pi, "remove_asar_watcher"):
+                pi.remove_asar_watcher(runtime_path=runtime, quiet=True)
+            elif hasattr(pi, "remove_launchd_watcher") and sys.platform == "darwin":
+                pi.remove_launchd_watcher(quiet=True)
+    except Exception:
+        pass
+
+
 def run_hook():
     """SessionStart hook 主体：返回 hook 协议 JSON dict。任何异常都转成合法输出，
     绝不影响会话；patch_install 的人类可读输出重定向到 stderr，保证 stdout 纯 JSON。"""
@@ -1640,6 +1735,7 @@ def run_hook():
             if optout_marker(runtime).exists():
                 return out
             save_runtime_config(runtime, pi)
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             _revive_orphan_pending(pi)
             LAST_DIAG["bridge"] = "present"
             LAST_DIAG["mobileRelay"] = "present"
@@ -1691,6 +1787,7 @@ def run_hook():
             return out  # 本机没有可定位的桌面客户端（远程会话等），静默
         save_runtime_config(runtime, pi)
         if st:
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             bridge, mobile = ensure_archive_patches(pi, snapshot=snapshot)
             if bridge.get("status") != "pending" and mobile.get("status") != "pending":
                 _revive_orphan_pending(pi)
@@ -1722,6 +1819,7 @@ def run_hook():
             ok = _install_overlay(runtime, pi)
         if ok:
             _clear_asar_cache(runtime)
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             bridge = ensure_renderer_bridge(pi, quiet_monitor=True)
             clear_markers(runtime)
             LAST_DIAG["bridge"] = bridge.get("status")
@@ -2144,6 +2242,33 @@ def doctor(runtime, pi):
                     f"插件 v{host.get('pluginVersion')}，注入 {host.get('injected')}，桥 {host.get('bridge')}")
         else:
             add("OK", "会话启动记录", "还没有（插件装好后第一次会话启动才写）")
+        # 主进程业务域：只读监督核自己落盘的证据（.main-gen/evidence.json）。旧引导层、也从没落过证据的
+        # 运行目录不出这一行；证据还在但进程已退出时只陈述上次运行的情况，不按现状报警
+        evidence = read_gen_evidence(runtime)
+        if isinstance(evidence, dict) or domain_groups(runtime):
+            if not isinstance(evidence, dict):
+                add("OK", "主进程业务域", "运行目录的引导层带主进程监督核，但还没有它落盘的证据（更新后尚未完全重启）")
+            else:
+                groups = evidence.get("groups") if isinstance(evidence.get("groups"), dict) else {}
+                rows = {name: row for name, row in groups.items() if isinstance(row, dict)}
+                identity = evidence.get("identity") if isinstance(evidence.get("identity"), dict) else {}
+                pid = identity.get("pid")
+                running = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and process_alive(pid)
+                idle = sorted(name for name, row in rows.items() if row.get("state") == "ACTIVE")
+                if not running:
+                    add("OK", "主进程业务域", f"上次运行留下的证据（PID {pid} 已退出）；{len(idle)} 组当时在用")
+                else:
+                    broken = [name for name, row in rows.items() if row.get("state") != "ACTIVE"]
+                    if broken:
+                        detail = "；".join(f"{name} {rows[name].get('state')}：{str(rows[name].get('reason') or (rows[name].get('pending') or {}).get('reason') or '没有给出原因')[:120]}"
+                                          for name in broken)
+                        add("WARN", "主进程业务域", f"监督核在运行（PID {pid}）；{len(idle)} 组在用；{detail}"[:600],
+                            restart + "，让停用的业务域按规范路径重新装配", rank=3)
+                    else:
+                        ready = runtime / ".main-gen" / "ready"
+                        waiting = len([name for name in os.listdir(ready) if name.endswith(".json")]) if ready.is_dir() else 0
+                        add("OK", "主进程业务域", f"监督核在运行（PID {pid}）；{len(idle)} 组全部在用"
+                            + (f"；{waiting} 份就绪清单待核对（窗口全部隐藏或热更关闭时监督核不核对）" if waiting else ""))
         # 开发部署备份积压（zusage-doctor.md（git 历史） 检查项「开发部署备份」）：中性行，不计统计、
         # 不进建议动作；只有开发机会装着仓库检出的机器才有 deploy_hot.py，普通 Release 安装没有
         backups = _doctor_dev_backups(runtime)
@@ -2261,6 +2386,33 @@ def doctor(runtime, pi):
             add("WARN", "解释器探针", f"{detail}：探针未通过",
                 "版本过低/缺 sqlite3 时换用可用解释器；偶发超时可重跑本命令")
 
+    def watcher():
+        state, err = _doctor_json(runtime / "asar-watch-state.json")
+        if err:
+            add("WARN", "自愈状态", f"asar-watch-state.json {err}")
+        elif state and state.get("failed"):
+            add("WARN", "自愈状态", "上次后台自愈重打包失败（已退避防空转）",
+                "检查 ZCode 目录写权限或重跑 /install-overlay")
+        elif state and state.get("pending"):
+            add("OK", "自愈状态", "已排定待替换包，完全退出 ZCode 后自动收尾")
+        else:
+            add("OK", "自愈状态", "正常（无待处理失败）")
+
+        registered = False
+        if sys.platform == "darwin" and hasattr(pi, "launchd_watcher_alive"):
+            alive = pi.launchd_watcher_alive()   # v670 审查修复：doctor 查任务实存，工件在场但已 unload 不再假报已就绪
+            registered = bool(alive) if alive is not None else pi.launchd_plist_path().is_file()
+        elif sys.platform.startswith("linux") and hasattr(pi, "systemd_watcher_alive"):
+            alive = pi.systemd_watcher_alive()
+            u_path, _, _ = pi.systemd_unit_paths(pi.ASAR, system_scope=False)
+            s_path, _, _ = pi.systemd_unit_paths(pi.ASAR, system_scope=True)
+            registered = bool(alive) if alive is not None else (u_path.is_file() or s_path.is_file())
+        elif sys.platform == "win32" and hasattr(pi, "schtasks_task_exists"):
+            alive = pi.schtasks_task_exists()
+            registered = bool(alive) if alive is not None else (runtime / "asar-watcher-task.sha256").is_file()
+        add("OK", "自愈监听", "已就绪" if registered else "未注册（可用 install.py --watch 或 /install-overlay 启用）")
+        add("OK", "性能体检", "如遇界面卡顿，可打开状态条 ⚙ 设置面板点击「武装 10s 性能体检」并复制脱敏摘要")
+
     lines.append(f"zcode-token-usage-statusbar 体检（只读）  {time.strftime('%Y-%m-%d %H:%M:%S')}")
     section("运行环境", environment)
     section("Python 运行时", python_runtime)
@@ -2270,6 +2422,7 @@ def doctor(runtime, pi):
     section("运行目录", runtime_state)
     section("更新", updates)
     section("原生链路", native_link)
+    section("后台自愈与性能", watcher)
     lines.extend(("", f"体检结果: OK {counts['OK']} / WARN {counts['WARN']} / FAIL {counts['FAIL']}"))
     if ranked:
         ranked.sort(key=lambda pair: pair[0])
@@ -2312,6 +2465,7 @@ def main():
         _clear_asar_cache(runtime)
         ok = _install_overlay(runtime, pi)
         if ok:
+            _sync_launchd_watcher(runtime, pi, enabled=True)
             bridge = ensure_renderer_bridge(pi)
             if bridge.get("status") == "pending":
                 print("客户端运行中，逐问速率行补丁已排定：完全退出 ZCode 后自动完成替换。")
@@ -2324,7 +2478,9 @@ def main():
         chown_runtime_to_user(runtime)
     elif cmd == "remove":
         _clear_asar_cache(runtime)
+        _remove_main_gen(runtime)   # 业务域代际缓存：卸载后不再有待激活的清单
         ok = pi.remove()
+        _sync_launchd_watcher(runtime, pi, enabled=False)
         if ok:
             remove_renderer_bridge(pi)
         if ok and not write_marker(optout_marker(runtime)):

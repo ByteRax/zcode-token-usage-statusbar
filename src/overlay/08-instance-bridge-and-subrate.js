@@ -925,16 +925,19 @@
         liveTextCur = view.text;
         if (!liveEl) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
         var liveCell = liveEl.closest ? liveEl.closest(".it") : null;
-        if (phase !== livePhaseCur) {
-          /* 相位切换（思考↔工具↔正文↔完成）：只重写本格（图标 + 面同拍换），格元素、焦点、
-           * tooltip 锚点与折叠属性原地保留——此前每次相位切换都整条 render（重建 .zu-main、
-           * 重启呼吸灯/红点动画并触发窄宽探针重测）。找不到格元素（VM 字符串回放夹具）
-           * 时回退整条渲染。 */
+        /* v683：并行子代理角标个数进相位签名（zuSpeedPhaseSig，07 分片；typeof 守卫与 zuSpDispPick
+         * 同款——VM 夹具可只桩 zuSpeedFaceHtml、不带 07 渲染助手）——同相位下个数 2→3/3→2 也整格重写换角标 */
+        var phaseSig = typeof zuSpeedPhaseSig === "function" ? zuSpeedPhaseSig(view) : phase;
+        if (phaseSig !== livePhaseCur) {
+          /* 相位切换（思考↔工具↔正文↔完成；v683 起同相位的并行子代理个数变化也算）：只重写本格
+           * （图标 + 面同拍换），格元素、焦点、tooltip 锚点与折叠属性原地保留——此前每次相位切换都
+           * 整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽探针重测）。找不到格元素
+           * （VM 字符串回放夹具）时回退整条渲染。 */
           if (!liveCell) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
-          liveCell.innerHTML = zuSpeedIconHtml(phase) +
+          liveCell.innerHTML = zuSpeedIconHtml(phase, typeof zuSpeedSubCnt === "function" ? zuSpeedSubCnt(view) : 0) +
             '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
           liveEl = liveCell.querySelector(".zu-live");
-          livePhaseCur = phase;
+          livePhaseCur = phaseSig;
           liveEl.__zuSpLabel = null;
         } else {
         /* v326 机制延续：原地更新写「数值 + dim 单位」零空格 item 结构（textContent 会把结构
@@ -1423,7 +1426,8 @@
           liveStatsCur = null;
           speedTipSess = ""; speedChartHover = -1; speedTipRebuild = null;
           speedSel.range = "recent"; speedSel.period = "recent"; speedSel.dim = "time"; speedSel.focus = "";
-          projTipKey = ""; projTipPj = null; projTipList = null;
+          projTipKey = ""; projTipPj = null;   /* v674.2：恢复被 v674.1 误删的换绑定清理（该行原为三合一行，projTipList 已退役不再恢复；删除时未核对同行邻居——回归由 overlay-mobile-context「A 切 B 清项目明细归属键」钉住） */
+
           if (tipStats) hideTip(true, "escape");
           if (subPanel) subPopClose(false, "mobile-binding");
           restoreTpsChip();
@@ -1524,7 +1528,7 @@
         enhanceQuotaChip();
         enhanceModelPuller();
         enhanceGitChip();
-        syncMarketChip();     /* v658：行情芯片对账（载荷随 marketSettings 帧到达，锚点重建后兜回） */
+        syncMarketChip();     /* v661：行情芯片对账（载荷随 marketSettings 帧到达，锚点重建后兜回） */
         enhancePromptBtn();   /* v344：增强按钮 compact 数据点 reapply（compact 只藏条面，工具行 chip 照常） */
         syncTpsChip();   /* v177：恢复 v146 短路内调用——2976478 挪到公共尾部后短路 return 到不了，
                           * 泵推送的最坏 600ms 延迟落在速率 chip 上且与 git chip 不对称 */
@@ -1613,7 +1617,7 @@
       enhanceQuotaChip();   // v96：额度 chip 数据点 reapply
       enhanceModelPuller();   // v132：宿主设置页「拉取模型」按钮 reapply
       enhanceGitChip();     // v96：同点对账 Git chip（开关/会话切换/scope 变化在此收敛）
-      syncMarketChip();     // v658：行情芯片数据点对账（同上）
+      syncMarketChip();     // v661：行情芯片数据点对账（同上）
       enhancePromptBtn();   // v344：增强按钮数据点 reapply（开关显隐/锚点变化/相位外观在此收敛）
       syncTpsChip();        // v155：速率 chip 数据点 reapply（compact 短路与空壳直通两路都经此）
       if (typeof syncSysmonChip === "function") syncSysmonChip();     // v356：系统状态 chip 数据点 reapply（typeof 守卫兼容切片沙箱）
@@ -1708,8 +1712,10 @@
             var zuMode = mw >= zuIdeal - 32 ? "full" : mw >= 440 ? "compact" : mw >= 360 ? "narrow" : "tiny";
             if (statRoot.getAttribute("data-zu-mode") !== zuMode) {
               statRoot.setAttribute("data-zu-mode", zuMode);
-              /* 档位变化重跑 fit：重建路径 fitModelNames 在模式生效前按旧帽量测过缩 */
-              if ((zuMode === "narrow" || zuMode === "tiny") && typeof fitModelNames === "function") fitModelNames(tip);
+              /* 档位变化一律重跑 fit：首帧 fitModelNames 在模式属性还没写时量过宽度，
+               * 那时首列吃的是变体 100px 帽，模型名被一路缩到 10px 并写成行内 !important；
+               * 之后档位放宽（full 首列 32%）却只有降到 narrow/tiny 才重量，字号就一直小着 */
+              if (typeof fitModelNames === "function") fitModelNames(tip);
             }
           }
         }

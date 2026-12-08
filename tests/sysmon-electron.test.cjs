@@ -120,16 +120,21 @@ test("cpu:electron 首拍 loading、次拍归一化 CPU 不重复除核数；四
     const mem1 = client.samples()["memory:electron"];
     assert.ok(mem1 && mem1.state === "ok", "同拍采集器共享同一次 metrics");
     EL.metricsGen++;
-    await sleep(40);
+    await sleep(300);   /* 窗口至少拉开到几百毫秒：测试只能拿打包时刻之差当 Δt，采集器内部用的是开拍时的单调钟，
+                         * 40ms 窗口下几毫秒的错位就超出两成（负载下实测偏 21%） */
     client.refreshNow();
     const s2 = await waitSample(client, "cpu:electron", s1.sampledAt);
     assert.equal(s2.state, "ok");
     assert.equal(EL.app.calls(), 2, "两拍共两次（同拍窗口内不重复调用）");
+    assert.equal(s2.values.counted, 3, "三个进程都有基线、都进了差分");
     const dtSec = (s2.sampledAt - s1.sampledAt) / 1000;
     const cores = os.cpus().length || 1;
     const expected = 10 / (dtSec * cores) * 100;   // ΣΔcumulativeCPUUsage = 6+4+0 = 10 秒
-    assert.ok(Math.abs(s2.value - expected) <= expected * 0.2,
-      "归一化 " + s2.value + " 应≈" + Math.round(expected) + "（ΣΔ秒÷(Δt×核数)，若重复除核会差核数倍）");
+    /* 这条断言守的是「除过一次核数」：漏除会高 cores 倍、重复除会低到 1/cores。两倍带宽足以把它们都挡在外面，
+     * 又不被 Δt 的毫秒级错位误伤——不去卡两成精度，那不是这条用例能证明的东西 */
+    const ratio = s2.value / expected;
+    assert.ok(ratio >= 0.5 && ratio <= 2,
+      "归一化 " + s2.value + " 应与 " + Math.round(expected) + " 同一量级（ΣΔ秒÷(Δt×核数)）；漏除核数会高 " + cores + " 倍、重复除会低到 1/" + cores);
     assert.equal(s2.values.procs, 3);
     assert.ok(s2.values.evP95Ms === null || (typeof s2.values.evP95Ms === "number" && isFinite(s2.values.evP95Ms)), "evP95Ms 有限数或 null");
     assert.ok(s2.values.evMaxMs === null || (typeof s2.values.evMaxMs === "number" && isFinite(s2.values.evMaxMs)), "evMaxMs 有限数或 null");
@@ -253,6 +258,54 @@ test("storage:electron 受控扫描：父子去重、符号链接不计、权限
     assert.equal(byId["userData-Cache"].bytes, 5, "符号链接不计");
     assert.equal(byId["userData-GPUCache"].quality, "partial");
     assert.equal(byId["crashDumps"].bytes, 3);
+  } finally { client.dispose(); elReset(); }
+});
+
+/* 文件身份键：Stats.ino 是 Number，NTFS 的文件引用号常超过 2^53（Windows 实测 146085512913584585），
+ * Number() 之后相邻几个文件会落到同一个值。原先直接拿 (dev, ino) 当键，不同的文件被当成硬链接并掉。 */
+test("storage:electron 文件身份键：ino 超过 2^53 的相邻文件不能被并成硬链接；真硬链接仍只计一次", async () => {
+  const tree = new Map();
+  treeDir(tree, null, "/lg");
+  const base = 146085512913584585n;
+  const asNumber = (big) => Number(big);   // base、base+1n、base+2n 的 Number() 是同一个值
+  assert.equal(asNumber(base), asNumber(base + 1n), "前提：夹具的三个 ino 在 Number 口径下无法区分");
+  treeFile(tree, "/lg", "a.log", 10, { ino: asNumber(base), inoBig: base });
+  treeFile(tree, "/lg", "b.log", 7, { ino: asNumber(base + 1n), inoBig: base + 1n });
+  treeFile(tree, "/lg", "hard.dat", 3, { ino: asNumber(base + 2n), inoBig: base + 1n });   // 与 b.log 同一个文件（硬链接）
+  const plain = fakeFs(tree);
+  EL.scanFs = Object.assign({}, plain, {
+    async lstat(p, opts) {
+      if (!(opts && opts.bigint)) return plain.lstat(p);
+      const n = tree.get(p) || null;
+      if (!n) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+      return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false, size: BigInt(n.size), dev: 2n, ino: n.inoBig };
+    },
+  });
+  EL.app = fakeApp([[proc(1, "Browser", Date.now() - 1000, 0, 0, 1)]], EL_PATHS);
+  const client = await runKeys(["storage:electron"]);
+  try {
+    const s = await waitSample(client, "storage:electron");
+    assert.equal(s.state, "ok");
+    assert.equal(s.value, 10 + 7, "a.log 与 b.log 是不同文件（各计一次）；hard.dat 与 b.log 是同一个文件（硬链接只计一次）");
+    const byId = {};
+    for (const row of s.detail.dirs) byId[row.id] = row;
+    assert.equal(byId["logs"].bytes, 17);
+  } finally { client.dispose(); elReset(); }
+});
+
+test("storage:electron 精确身份取不到时不做去重：ino 不是安全整数、又没有 bigint stat 可用 → 各文件都计", async () => {
+  const tree = new Map();
+  treeDir(tree, null, "/lg");
+  const unsafe = 146085512913584580;   // 不安全整数；夹具 fs 不认 bigint 选项
+  treeFile(tree, "/lg", "a.log", 10, { ino: unsafe });
+  treeFile(tree, "/lg", "b.log", 7, { ino: unsafe });
+  EL.app = fakeApp([[proc(1, "Browser", Date.now() - 1000, 0, 0, 1)]], EL_PATHS);
+  EL.scanFs = fakeFs(tree);
+  const client = await runKeys(["storage:electron"]);
+  try {
+    const s = await waitSample(client, "storage:electron");
+    assert.equal(s.state, "ok");
+    assert.equal(s.value, 17, "分不清是不是同一个文件时宁可多算，不把可能不同的文件并掉");
   } finally { client.dispose(); elReset(); }
 });
 
@@ -1064,7 +1117,9 @@ test("cpu / memory / processes:electron 按 ZCode 进程树统计：Electron 取
     assert.equal(mem1.values.procs, 4);
     assert.equal(mem1.values.treeProcs, 2);
     assert.equal(mem1.coverage, "process-tree");
-    await sleep(250);   /* 各采集器并行启动、各自取 now：几十毫秒的窗口下毫秒级偏差会超出下面的 5% 容差，先把窗口拉开 */
+    await sleep(1000);   /* 各采集器并行启动、各自取 now：测试只能拿打包时刻（sampledAt）之差当窗口，采集器内部用的却是开拍时的单调钟。
+                         * 负载下两者差几十毫秒，窗口越短相对误差越大（250ms 窗口实测让下面 5% 那一档偶发翻车）。
+                         * 窗口拉到 1 秒，5% 那一档改卡同一拍内两行的比值——各行共用同一个内部窗口，不依赖外部时钟 */
     const s2 = await nextTick(client, "cpu:electron", s1);
     assert.equal(s2.state, "ok");
     const dtSec = (s2.sampledAt - s1.sampledAt) / 1000, cores = os.cpus().length || 1;
@@ -1081,7 +1136,10 @@ test("cpu / memory / processes:electron 按 ZCode 进程树统计：Electron 取
     assert.equal(byPid.get(101).service, null, "Electron 行没有服务名就是 null（不被 ps 的名字覆盖）");
     assert.equal(byPid.get(102).rss, 30000 * 1024);
     assert.equal(byPid.get(102).ageSec, null, "非 Electron 行没有创建时刻");
-    assert.ok(Math.abs(byPid.get(102).cpu - 2 / (dtSec * cores) * 100) <= 0.05 * (2 / (dtSec * cores) * 100), "非 Electron 行的 CPU 是本拍窗口差分的归一化百分比：" + byPid.get(102).cpu);
+    /* 非 Electron 行（ps 差分 2.0 秒）与 Electron 行（累计差 6 秒）同一拍、同一个内部窗口：比值恒为 1:3，
+     * 不拿 sampledAt 重建的窗口去卡绝对值（窗口对不上时比值仍然成立；窗口对得上时它等价于原来的 5% 绝对断言） */
+    assert.ok(Math.abs(byPid.get(102).cpu * 3 - byPid.get(100).cpu) <= 0.05 * byPid.get(100).cpu,
+      "非 Electron 行与 Electron 行的 CPU 同窗口归一化，ps 2 秒对累计 6 秒应为 1:3：" + byPid.get(102).cpu + " vs " + byPid.get(100).cpu);
     /* Electron 行与进程树其余行同一口径：都是本拍窗口差分（累计 10→16 = 6 秒），不拿 percentCPUUsage（夹具里是 0）混口径 */
     const eCpu = 6 / (dtSec * cores) * 100;
     assert.ok(Math.abs(byPid.get(100).cpu - eCpu) <= 0.1 * eCpu, "Electron 行的 CPU 也是窗口差分：" + byPid.get(100).cpu + " 应≈" + Math.round(eCpu));

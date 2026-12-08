@@ -45,6 +45,19 @@ test('no overflow does not show the fade cue', () => {
   const r = scroll(400, 400, 0, 920, true);
   assert.equal(r.classes['zu-settings-more'], false);
 });
+test('syncSettingsScroll invokes sysmonWantRecalc even without .zu-settings-body (merged panel scroll listener)', () => {
+  let recalcCalls = 0;
+  const panelWithBody = {
+    offsetWidth: 920,
+    querySelector: (s) => (s === '.zu-settings-body' ? { scrollHeight: 800, clientHeight: 400, scrollTop: 10 } : null),
+    classList: { contains: () => false, toggle: () => {} },
+  };
+  vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel: panelWithBody, sysmonWantRecalc: () => { recalcCalls++; } });
+  assert.equal(recalcCalls, 1, '有滚动容器时触发一次 sysmonWantRecalc');
+  const panelEmpty = { offsetWidth: 920, querySelector: () => null, classList: { contains: () => false, toggle: () => {} } };
+  vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel: panelEmpty, sysmonWantRecalc: () => { recalcCalls++; } });
+  assert.equal(recalcCalls, 2, '缺失 .zu-settings-body 早退前仍触发 sysmonWantRecalc（与原独立 panel scroll 监听语义一致）');
+});
 test('v563 removes the persistent footer scroll-text button DOM and click handler', () => {
   assert.equal(source.includes('class="zu-settings-scroll"'), false, '不再渲染常驻滚动文案按钮');
   assert.equal(source.includes('e.target.closest(".zu-settings-scroll")'), false, '不再绑定滚动按钮点击处理');
@@ -616,10 +629,12 @@ test('restart-notice wiring stays three-way bound and the main-process contract 
   assert.ok(source.includes('querySelector(".zu-restart-notice")'));  // 回显
   assert.ok(source.includes('contains("zu-restart-notice")'));        // change 委托
   const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域（主进程业务域）
   assert.match(im, /restartNotice: readCfgCached\(\)\.restart_notice !== false/);   // 推送真值方向（缺省开）
   assert.ok(im.includes('req.action === "restart-notice" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
-  assert.ok(im.includes('updateConfig(HERE, { restart_notice: enabled }'));         // 写入键名与 Python 侧一致
-  assert.match(im, /cfgCache = null;\s*\n\s*broadcastPluginState\(\);\s*\n\s*deliverPluginRequest\(wc, requestId, \{ ok: true \}\);/);   // 写后置缓存并广播回推
+  assert.ok(im.includes('domainInvoke("settings", method, args)'), '分发经稳定路由到达 settings 域');
+  assert.ok(settings.includes('updateConfig(HERE, { restart_notice: enabled }'));   // 写入键名与 Python 侧一致
+  assert.match(settings, /invalidateCfgCache\(\);\s*\n\s*broadcastPluginState\(\);\s*\n\s*deliverPluginRequest\(wc, requestId, \{ ok: true \}\);/);   // 写后失效内核的配置缓存并广播回推
 });
 
 test('update badge dots follow fingerprints, the seen marker and the notice switch (v172)', () => {
@@ -1387,7 +1402,7 @@ test('mobile mode hides desktop-only sections and general rows that depend on th
   for (const sec of ['resmon', 'mascot']) {
     assert.match(html, new RegExp('<section class="zu-settings-section" data-sec="' + sec + '" hidden>'), sec + ' section body is hidden with a single attribute');
   }
-  assert.doesNotMatch(html, /class="zu-task-bg-badge"|class="zu-smooth-caret-cfg"|class="zu-pico-enable"|class="zu-insights-entry"/,
+  assert.doesNotMatch(html, /class="zu-task-bg-badge"|class="zu-smooth-caret-cfg"|class="zu-pico-enable"|class="zu-insights-entry"|class="zu-heal-second-jump"/,
     'desktop-host-only general rows are not rendered on the mobile page');
   assert.match(html, /data-k="subRate"/, 'unrelated rows stay available');
   assert.equal(context.activeSettingsSec(), 'general', 'a visible remembered section stays active');
@@ -1704,7 +1719,7 @@ test('v652 contact-support modal source contract: single view, inline assets, no
   assert.equal(fnSource.indexOf('开源不易'), -1, '致谢区文案已按用户拍板移除');
   const dom = readOverlayPart('06-instance-dom-and-styles.js');
   assert.match(dom, /"\.zu-cs-img\{display:block;width:100%;height:100%;object-fit:contain\}"/, '二维码正方形 contain 不变形（06 分片样式）');
-  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0}'), '桌面 520px 弹窗 + 20px 内边距');
+  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}'), '桌面 520px 弹窗 + 20px 内边距（v697：高度帽按视口留边，壳是 content-box，帽连内边距与边框一起扣）');
   assert.ok(dom.includes('@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}'), '窄可用宽度单列');
   assert.equal(dom.indexOf('.zu-cs-enlarged'), -1, '放大态样式已移除');
   assert.equal(dom.indexOf('zu-cs-notice'), -1, '致谢区样式已移除');
@@ -3537,7 +3552,75 @@ test('insights entry wiring stays three-way bound and the main-process contract 
   assert.match(im, /function insightsEntryEnabled\(\) \{ return readCfgCached\(\)\.insights_entry_enabled !== false; \}/);   // 真值方向（缺省开）
   assert.match(im, /resetBadgeEnabled: resetBadgeEnabled\(\), insightsEntryEnabled: insightsEntryEnabled\(\),/);            // 随插件状态推送
   assert.ok(im.includes('req.action === "insights-entry" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
-  assert.ok(im.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));                // 写入键名与扩展进程读取的一致
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
+  assert.ok(settings.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));           // 写入键名与扩展进程读取的一致
+});
+
+/* v684：⚙「通用」→「更新后自动重启以装载状态栏」开关（默认关，显式 true 才开；旧主进程置灰）。 */
+function healSecondJumpToggle(p, checked) {
+  const box = p.get('.zu-heal-second-jump'); box.checked = checked;
+  box.classList.contains = name => name === 'zu-heal-second-jump';
+  p.api.change({ target: box });
+}
+
+test('heal second jump toggle defaults off, consumes booleans only, and a legacy main process disables it', () => {
+  for (const value of [undefined, null, 'true', 1, [], {}]) {
+    const h = relaySettingsHarness({ healSecondJumpEnabled: value }), p = h.panel();
+    assert.equal(h.context.state.healSecondJumpEnabled, false, '非布尔按关：' + JSON.stringify(value));
+    assert.equal(h.context.state.healSecondJumpSupported, false, '非布尔视为旧主进程：' + JSON.stringify(value));
+    assert.equal(p.get('.zu-heal-second-jump').checked, false);
+    assert.equal(p.get('.zu-heal-second-jump').disabled, true);
+  }
+  for (const lang of ['zh', 'en']) {
+    const h = relaySettingsHarness({}, lang), p = h.panel();
+    assert.match(p.get('.zu-heal-second-jump-status').textContent, lang === 'zh' ? /完全退出并重启.*升级/ : /quit ZCode completely.*upgrade/);
+    healSecondJumpToggle(p, true);
+    assert.equal(h.context.window.__zusagePluginRequests.length, 0, '旧主进程不认识这个动作：置灰期间点击不入队');
+    assert.equal(h.context.state.healSecondJumpEnabled, false, '乐观更新也不发生');
+  }
+  // 广播里没有布尔字段时保持关；带上显式 true 后立刻可用，勾选态跟随真值
+  const h = relaySettingsHarness({}), p = h.panel();
+  h.broadcast({ rateLine: true });
+  assert.equal(p.get('.zu-heal-second-jump').disabled, true);
+  assert.equal(p.get('.zu-heal-second-jump').checked, false);
+  h.broadcast({ rateLine: true, healSecondJumpEnabled: true });
+  assert.equal(h.context.state.healSecondJumpSupported, true);
+  assert.equal(p.get('.zu-heal-second-jump').disabled, false);
+  assert.equal(p.get('.zu-heal-second-jump').checked, true);
+  assert.equal(p.get('.zu-heal-second-jump-status').textContent, '');
+});
+
+test('heal second jump toggle saves through heal-second-jump with an optimistic update, rolls back on failure and stays desktop-only', () => {
+  const h = relaySettingsHarness({ healSecondJumpEnabled: true }), p = h.panel();
+  assert.equal(p.get('.zu-heal-second-jump').disabled, false);
+  assert.equal(p.get('.zu-heal-second-jump').checked, true);
+  healSecondJumpToggle(p, false);
+  const req = h.context.window.__zusagePluginRequests.at(-1);
+  assert.deepEqual([req.action, req.enabled], ['heal-second-jump', false]);
+  assert.equal(h.context.state.healSecondJumpEnabled, false, '乐观更新');
+  h.receipt(false);
+  assert.equal(h.context.state.healSecondJumpEnabled, true, '写失败回退到点击前的真值');
+  assert.equal(p.get('.zu-heal-second-jump').checked, true, '回退后勾选框回显真值');
+  healSecondJumpToggle(p, false);
+  h.receipt(true);
+  assert.equal(h.context.state.healSecondJumpEnabled, false, '成功保持乐观值');
+  h.broadcast({ healSecondJumpEnabled: true, rateLine: true });
+  assert.equal(h.context.state.healSecondJumpEnabled, true, '广播覆盖本地状态');
+  // 远控页面（mobileMode）没有桌面主进程：不渲染这一行
+  const mobile = relaySettingsHarness({ healSecondJumpEnabled: true }, 'zh', { mobileMode: true }).panel();
+  assert.doesNotMatch(mobile.el.innerHTML, /zu-heal-second-jump/);
+});
+
+test('heal second jump wiring stays three-way bound and the main-process contract holds', () => {
+  assert.ok(source.includes('class="zu-heal-second-jump"'));             // 渲染
+  assert.ok(source.includes('querySelector(".zu-heal-second-jump")'));   // 回显
+  assert.ok(source.includes('contains("zu-heal-second-jump")'));         // change 委托
+  const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+  assert.match(im, /function healSecondJumpEnabled\(\) \{ return readCfgCached\(\)\.heal_second_jump_enabled === true; \}/);   // 真值方向（缺省关）
+  assert.ok(im.includes('healSecondJumpEnabled: healSecondJumpEnabled(),'));            // 随插件状态推送
+  assert.ok(im.includes('req.action === "heal-second-jump" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
+  assert.ok(settings.includes('updateConfig(HERE, { heal_second_jump_enabled: enabled }'));          // 写入键名与 Python 消费方读取的一致
 });
 
 test('close button keeps an ::after hit area larger than its own box (reworking the head must not drop it)', () => {
@@ -3608,5 +3691,63 @@ test('session assets toggle wiring stays three-way bound and the main-process co
   assert.ok(source.includes('contains("zu-sa-enable")'));         // change 委托
   const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
   assert.match(im, /req\.action === "session-assets" && typeof req\.enabled === "boolean"/);   // 分发
-  assert.match(im, /session_assets_enabled: enabled/);                                            // 写键
+  const settings = fs.readFileSync(path.join(__dirname, '..', 'domain-settings.cjs'), 'utf8');   // 开关的写侧实现在 settings 域
+  assert.match(settings, /session_assets_enabled: enabled/);                                      // 写键
+});
+
+/* ---------- v685 鸣谢与支持底栏入口（specs/supporters.md）：contact 后、feedback 前，委托只开名单弹窗 ---------- */
+test('v685 supporters button sits between contact and feedback with bilingual copy', () => {
+  const buildSource = getNamedSlice('barOrderHelpers') + '\n' +
+    extract('    function settingRow(', '    function syncSettingsScroll() {');
+  const body = { scrollTop: 0 };
+  const context = {
+    slot: 0,
+    panel: {
+      innerHTML: '',
+      querySelector: () => body, querySelectorAll: () => [],
+    },
+    state: { lang: 'zh', show: {}, ctxOv: '' },
+    L: (zh, en) => context.state.lang === 'en' ? en : zh,
+    syncUpdate: () => {}, syncSettingsScroll: () => {},
+  };
+  vm.runInNewContext(buildSource + '\nbuildPanel();', context);
+  const html = context.panel.innerHTML;
+  assert.match(html, /class="zu-settings-supporters">[\s\S]*?鸣谢与支持<\/button>/, '底栏按钮双语（zh）');
+  assert.ok(html.indexOf('class="zu-settings-contact"') < html.indexOf('zu-settings-supporters'), 'contact 之后');
+  assert.ok(html.indexOf('zu-settings-supporters') < html.indexOf('class="zu-settings-feedback"'), 'feedback 之前');
+  context.state.lang = 'en';
+  vm.runInNewContext('buildPanel();', context);
+  assert.match(context.panel.innerHTML, /class="zu-settings-supporters">[\s\S]*?Supporters<\/button>/, '底栏按钮双语（en）');
+});
+test('v685 supporters click delegate: branch order contact → supporters → feedback, opens only the list modal, zero direct requests', () => {
+  const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
+  const iContact = clickSource.indexOf('.zu-settings-contact');
+  const iSup = clickSource.indexOf('.zu-settings-supporters');
+  const iFeedback = clickSource.indexOf('.zu-settings-feedback');
+  assert.ok(iContact >= 0, 'contact 分支存在');
+  assert.ok(iSup > iContact, 'supporters 分支插在 contact 之后');
+  assert.ok(iFeedback > iSup, 'supporters 分支插在 feedback 之前');
+  assert.match(clickSource.slice(iSup, iFeedback), /openSupportersModal\(\)/, '命中即开名单弹窗');
+  let handler;
+  let supOpens = 0, contactOpens = 0, pluginCalls = 0;
+  const context = {
+    panel: {
+      addEventListener: (_, fn) => { handler = fn; },
+      classList: { remove: () => {} },
+      querySelector: () => ({ scrollTop: 0 }),
+    },
+    window: {},   // 能力帧缺省桩：委托层零请求，能力判定在弹窗内部
+    openContactSupportModal: () => { contactOpens++; },
+    openSupportersModal: () => { supOpens++; },
+    syncSettingsScroll: () => {},
+    pluginRequest: () => { pluginCalls++; },
+  };
+  vm.runInNewContext(clickSource, context);
+  handler({ target: { closest: sel => sel === '.zu-settings-supporters' ? {} : null } });
+  assert.equal(supOpens, 1);
+  assert.equal(contactOpens, 0, '一次点击只开名单弹窗');
+  assert.equal(pluginCalls, 0, '委托分支零请求');
+  handler({ target: { closest: sel => sel === '.zu-settings-contact' ? {} : null } });
+  assert.equal(contactOpens, 1, 'contact 分支不受影响');
+  assert.equal(supOpens, 1);
 });

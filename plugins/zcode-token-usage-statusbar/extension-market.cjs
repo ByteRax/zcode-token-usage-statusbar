@@ -26,12 +26,15 @@ const DRAFT_MAX_CHARS = 4000;      // 宿主 workbench.startDraft 的 text 上�
 const WATCH_MAX = 50;              // 自选上限；高频最多 12（总纲 §6）
 const HIGH_FREQ_MAX = 12;
 const SNAPSHOT_SECTIONS = ["overview", "watchlist", "quotes", "calendar", "news", "settings", "diagnostics"];
-const CHIP_MODES = ["fixed", "compact", "detail", "hidden"];   // v658：detail=标准文案追加当日高低（放不下自动回落标准）
+const CHIP_MODES = ["fixed", "compact", "detail", "hidden"];   // v661：detail=标准文案追加当日高低（放不下自动回落标准）
 const COLOR_MODES = ["cn", "intl"];
 const PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
 /* 准入状态镜像（数据契约 §6）：与 market-engine.cjs 导出的 PROVIDER_ADMISSION 同源。模块关闭时不 require 引擎，
  * 设置页靠这份镜像显示；引擎已加载后以引擎导出为准。两处一致性由 MC-PROD-05 锁定。 */
-const ADMISSION = Object.freeze({ sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" });
+const ADMISSION = Object.freeze({ sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "APPROVED" });   /* 2026-12-07 金十改用户自备 Token 模式准入（登记表 needsCredential 同步）；未设 Token 时 admissionOf 按生效准入降回 BLOCKED */
+/* needsCredential 镜像（与登记表 01-admission.cjs 的 needsCredential 字段同源）：引擎表读不到时（假引擎/未加载）
+ * 生效准入判定照常生效，与生产一致。 */
+const NEEDS_CREDENTIAL = Object.freeze({ jin10: true });
 const ROUTE_CAPABILITIES = ["quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "instrument.search"];
 /* 视图 demand 只发引擎可排程能力（ADR D28，2026-12-06）：与 src/market/services/05-facade.cjs 的
@@ -68,10 +71,10 @@ const OVERVIEW_IDS = [
 /* 芯片 / 草稿用的显示名投影（与数据契约 §2 资产目录同源的展示层摘录；短名 ≤4 汉字）。
  * 未列出的品种从 instrumentId 末段派生 symbol，不猜中文名。 */
 const ASSET_LABELS = {
-  "commodity:spot:XAUUSD": { zh: "现货黄金", short: "黄金", symbol: "XAUUSD", decimals: 2 },
-  "commodity:spot:XAGUSD": { zh: "现货白银", short: "白银", symbol: "XAGUSD", decimals: 2 },
-  "commodity:spot:XPTUSD": { zh: "现货铂金", short: "铂金", symbol: "XPTUSD", decimals: 2 },
-  "commodity:spot:XPDUSD": { zh: "现货钯金", short: "钯金", symbol: "XPDUSD", decimals: 2 },
+  "commodity:spot:XAUUSD": { zh: "现货黄金", short: "金", symbol: "XAUUSD", decimals: 2 },   // v671 芯片短名对齐参考样式（金 3,669.70 ▲0.25%）；银/铂/钯随批单字
+  "commodity:spot:XAGUSD": { zh: "现货白银", short: "银", symbol: "XAGUSD", decimals: 2 },
+  "commodity:spot:XPTUSD": { zh: "现货铂金", short: "铂", symbol: "XPTUSD", decimals: 2 },
+  "commodity:spot:XPDUSD": { zh: "现货钯金", short: "钯", symbol: "XPDUSD", decimals: 2 },
   "futures:NYMEX:CL:continuous": { zh: "WTI原油", short: "原油", symbol: "CL", decimals: 2 },
   "futures:ICE:BRN:continuous": { zh: "布伦特原油", short: "布油", symbol: "BRN", decimals: 2 },
   "fx:USD:JPY": { zh: "美元/日元", short: "美日", symbol: "USDJPY", decimals: 2 },
@@ -117,15 +120,21 @@ function instrumentName(entry, locale) {
 const MARKET_CONFIG_FILE = "market-config.json";
 const MARKET_STATUS_FILE = "market-status.json";
 const MARKET_LOCK_FILE = "market-config.json.lock";
+/* v669 面板「金十 Token」写路径（设置面板分册 §2.4 修订）：⚙ 面板 → 主进程 market-credential-write →
+ * 本请求文件（0600，原子写）→ 本挂载模块消费（凭据落盘事务仍全部在扩展侧，D26/D07′ 不变）→ ack 文件回执
+ * → 主进程有界等待后回面板。Token 只在请求文件里短暂存在（消费即删），不进配置、状态、日志。 */
+const MARKET_CRED_REQ_FILE = "market-credential-request.json";
+const MARKET_CRED_ACK_FILE = "market-credential-ack.json";
+const MARKET_CRED_REQ_TTL_MS = 10 * 60 * 1000;   // 请求文件 TTL：超龄（扩展长时间不在）按过期丢弃，明文 Token 不无限期滞留、不迟到生效
 const MARKET_CONFIG_VERSION = 1;
 const MARKET_STATUS_THROTTLE_MS = 1000;   // 状态文件节流下限（规格 §2.3：≥1 秒）
 const CONFIG_POLL_MS = 10000;             // 配置文件轮询兜底周期（规格 §2.5，照 ext-open-request 的 10 秒）
-/* settings.update 只放行这 11 个已知键：凭据键 market_jin10_token 不在其中（凭据走凭据文件，
- * 绝不进配置文件），未知键整体拒绝。 */
+/* settings.update 只放行这 10 个已知键：凭据键 market_jin10_token 不在其中（凭据走凭据文件，
+ * 绝不进配置文件），未知键整体拒绝；market_mcp_enabled 已随 MCP 第二道门移除（ADR D34）。 */
 const MARKET_CONFIG_KEYS = [
   "market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_instrument",
   "market_chip_mode", "market_watchlist", "market_providers", "market_routes",
-  "market_refresh_base_seconds", "market_color_mode", "market_mcp_enabled",
+  "market_refresh_base_seconds", "market_color_mode",
 ];
 
 function defaultRuntimeDir() {
@@ -405,7 +414,9 @@ function normalizeMarketConfig(values) {
 
   const providers = (() => {
     const dflt = {};
-    for (const id of PROVIDER_IDS) dflt[id] = { enabled: false };   // 四源默认全关：已准入的源也要用户显式启用才发请求（准入本身用户不能覆盖）
+    /* 2026-12-07 维护者决定「已准入的数据源默认开启」：三个 APPROVED 源默认开，金十仍默认关
+     * （凭用户自备 Token，设好 Token 后显式开启一次）。文件显式值覆盖默认，与主进程桥归一口径同款。 */
+    for (const id of PROVIDER_IDS) dflt[id] = { enabled: id !== "jin10" };
     const v = raw.market_providers;
     if (v === undefined || v === null || v === "") return dflt;
     try {
@@ -444,7 +455,6 @@ function normalizeMarketConfig(values) {
     }
   })();
 
-  const mcpEnabled = boolKey("market_mcp_enabled", false);
 
   // market_provider_consents（ADR D27，2026-12-06 新增）：逐源同意记录 {"<源id>":{admission,at}}，只记录
   // 「用户在哪个准入状态下显式开启了该源」；不是授权本身（授权仍是受审登记表），由两个写入方在启用源的
@@ -487,7 +497,6 @@ function normalizeMarketConfig(values) {
       market_routes: routes,
       market_refresh_base_seconds: refreshBase,
       market_color_mode: colorMode,
-      market_mcp_enabled: mcpEnabled,
     },
     diagnostics,
   };
@@ -562,7 +571,7 @@ function buildChipText(opts) {
       const name = zh ? label.short.slice(0, 4) : label.symbol.slice(0, 6);
       const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";
       text = `${name} ${p}${pct ? " " + pct : ""}${staleMark}`;
-      /* v658 detail 档：标准文案追加当日高低；40 字符预算放不下（长名称/长价格）就整体回落标准段——
+      /* v661 detail 档：标准文案追加当日高低；40 字符预算放不下（长名称/长价格）就整体回落标准段——
        * 不做中间态截断（截出来的「低3,63」比没有更难看，规格 §4.5 的裁剪顺序在 detail 档改为整段取舍） */
       if (mode === "detail" && !staleMark) {
         const hi = q.high === null || q.high === undefined ? "" : formatPrice(q.high, label.decimals);
@@ -883,7 +892,13 @@ function createMarketMount(ctx, deps) {
   function admissionOf(id) {
     const list = engine.mod && Array.isArray(engine.mod.PROVIDER_ADMISSION) ? engine.mod.PROVIDER_ADMISSION : null;
     const hit = list ? list.find((e) => e && e.id === id) : null;
-    return hit && (hit.admission === "APPROVED" || hit.admission === "BLOCKED") ? hit.admission : (ADMISSION[id] || "BLOCKED");
+    const adm = hit && (hit.admission === "APPROVED" || hit.admission === "BLOCKED") ? hit.admission : (ADMISSION[id] || "BLOCKED");
+    /* 金十（needsCredential）的生效准入 = 表 APPROVED × Token 已设置（2026-12-07 用户自备 Token 模式）：
+     * 未设 Token 按 BLOCKED 呈现（开关禁用、徽标「未设置 Token」、登记第三道门也过不去），设好即恢复。
+     * needsCredential 以引擎表为准，表读不到时退 NEEDS_CREDENTIAL 镜像（假引擎/未加载同口径）。 */
+    const needsCred = hit ? hit.needsCredential === true : NEEDS_CREDENTIAL[id] === true;
+    if (adm === "APPROVED" && needsCred && !credentialHas) return "BLOCKED";
+    return adm;
   }
   /* D29：行情页 ranges[].supported 的源登记行（镜像覆盖 × 当前配置启用 × 当前准入状态），喂给 quoteRangesFor。 */
   function intradayRows() {
@@ -917,7 +932,6 @@ function createMarketMount(ctx, deps) {
       providers: cfg.market_providers,
       routes: cfg.market_routes,
       refreshBaseSeconds: cfg.market_refresh_base_seconds,
-      mcpEnabled: cfg.market_mcp_enabled,
       // D19（架构分册 §4.2 refresh 行）：自选与芯片品种随完整配置下发——不接线则 watchlist 手动刷新
       // 恒空转 []、chip 刷新恒默认黄金（服务层不读配置文件，由 lifecycle 携带）
       market_watchlist: cfg.market_watchlist,
@@ -1056,6 +1070,64 @@ function createMarketMount(ctx, deps) {
     }
   }
 
+  /* ---- v669 面板凭据请求文件消费：⚙ 面板 → 主进程写 market-credential-request.json（0600）→
+   * 这里消费（校验/落盘事务/引擎下发全部复用视图 credential.set|clear 同一条内部路径）→ 先强制落一拍
+   * 状态文件（面板拿 ack 时 credentialSet 已是新值）→ 写 ack → 删请求。
+   * 按 id 去重（watcher 补发与轮询空拍都会重放同一文件）；消费即刻删请求文件。三类非净化处理：
+   * 损坏/缺 id（内容不可信）→ 直接删、无回执；合法形状但 ts 超 TTL → 回 expired、不动凭据
+   * （宿主长时间停机时滞留的明文 Token 到点即弃，不会「面板报失败、事后静默生效」）；
+   * 合法 id 但形状非法 → 回 invalid-input。出口只经状态文件 credentialSet 布尔与 ack 的 ok/error 码，
+   * 原文不进任何日志与投影。 ---- */
+  let lastCredReqId = null;
+  function processCredentialRequestFile() {
+    if (deactivated || zeroPatch) return;
+    const reqPath = path.join(runtimeDir, MARKET_CRED_REQ_FILE);
+    let raw = null;
+    try { raw = fs.readFileSync(reqPath, "utf8"); } catch { return; }   // 无文件：静默
+    let req = null;
+    try { req = JSON.parse(raw); } catch { }
+    if (!req || typeof req !== "object" || typeof req.id !== "string" || !req.id) {
+      try { fs.unlinkSync(reqPath); } catch { /* ignore */ }   // 损坏/缺 id：内容不可信，直接删（无 id 可回执）
+      return;
+    }
+    if (req.id === lastCredReqId) return;
+    lastCredReqId = req.id;
+    let outcome;
+    const shapedSet = req.action === "set" && typeof req.token === "string" && req.token.length >= 8 && req.token.length <= 256 && credPath;
+    const shapedClear = req.action === "clear" && credPath;
+    const expired = !(typeof req.ts === "number" && Number.isFinite(req.ts)) || (Date.now() - req.ts > MARKET_CRED_REQ_TTL_MS);   // 主进程写的请求恒带 ts；缺/超龄都按过期（fail-closed，防伪造滞留生效）
+    if (!shapedSet && !shapedClear) {
+      diag("credential_request_invalid");
+      outcome = { id: req.id, ok: false, error: "invalid-input" };
+    } else if (expired) {
+      diag("credential_request_expired");
+      outcome = { id: req.id, ok: false, error: "expired" };
+    } else if (shapedSet) {
+      try {
+        writeCredentialToDisk(req.token);
+        credentialValue = req.token;
+        credentialHas = true;
+        syncCredentialToEngine();
+        outcome = { id: req.id, ok: true };
+      } catch (e) {
+        outcome = { id: req.id, ok: false, error: (e && e.code) || "credential-store-failed" };
+      }
+    } else {
+      try {
+        clearCredentialFromDisk();
+        credentialValue = null;
+        credentialHas = false;
+        syncCredentialToEngine();
+        outcome = { id: req.id, ok: true };
+      } catch (e) {
+        outcome = { id: req.id, ok: false, error: (e && e.code) || "credential-store-failed" };
+      }
+    }
+    writeStatusFile(true);   // 先强制落一拍状态文件：ack 到面板时 credentialSet 已是新值，不靠节流尾随写自愈
+    try { atomicWriteText(runtimeDir, MARKET_CRED_ACK_FILE, JSON.stringify(outcome)); } catch { /* ack 写失败：主进程按超时报 */ }
+    try { fs.unlinkSync(reqPath); } catch { /* ignore */ }
+  }
+
   /* ---- 配置应用（唯一入口）：插槽可见性 → 引擎启动 / 软停 → 芯片重订 → MCP 门 → 通知 + 状态文件。
    * 视图动作的锁内写盘与文件监听两条路都汇到这里；appliedCfgKey 让监听路径对同内容去重。 ---- */
   function applyConfigObject(next) {
@@ -1070,9 +1142,6 @@ function createMarketMount(ctx, deps) {
     if (engine.active && prev.market_chip_instrument !== cfg.market_chip_instrument) {
       subscribeChipDemand();
       void pullChipOnce();
-    }
-    if (prev.market_mcp_enabled !== cfg.market_mcp_enabled && cfg.market_enabled) {
-      void startEngineIfNeeded("mcp");   // 触发器之一（任务与分册 §7.2）
     }
     scheduleNotify();
     writeStatusFile(false);
@@ -1143,6 +1212,7 @@ function createMarketMount(ctx, deps) {
   function onSharedRuntimeEvent(filename) {
     if (deactivated) return;
     if (!filename || filename === MARKET_CONFIG_FILE) scheduleConfigReload();
+    if (!filename || filename === MARKET_CRED_REQ_FILE) processCredentialRequestFile();   // v669 面板凭据请求：随共享监听即时消费；空 filename（轮询空拍）也查一遍
   }
   function ensureConfigWatcher() {
     if (configWatcher || deactivated || zeroPatch || sharedRuntimeEvents) return;   // Zero-Patch 零足迹；有共享事件源时监听由宿主持有
@@ -1150,6 +1220,7 @@ function createMarketMount(ctx, deps) {
       fs.mkdirSync(runtimeDir, { recursive: true });
       const w = fs.watch(runtimeDir, (_eventType, filename) => {
         if (!filename || filename === MARKET_CONFIG_FILE) scheduleConfigReload();
+        if (!filename || filename === MARKET_CRED_REQ_FILE) processCredentialRequestFile();
       });
       w.on("error", () => {
         // 报 error 后 watcher 不再派发事件：关掉，留给轮询重建（防 error → 重建 → error 忙循环）
@@ -1166,6 +1237,7 @@ function createMarketMount(ctx, deps) {
   function pollConfigFile() {
     if (deactivated) return;
     ensureConfigWatcher();
+    processCredentialRequestFile();   // 轮询拍兜底（Windows 漏事件 / watch 建立前落盘的请求）
     fs.stat(configPath, (err, st) => {
       if (deactivated) return;
       const mtime = err || !st ? -1 : st.mtimeMs;
@@ -1281,7 +1353,7 @@ function createMarketMount(ctx, deps) {
       try { engine.L.deactivate(); } catch (e) { diag("engine_deactivate_failed"); }
     }
     engine.active = false;
-    lastChipBuilt = null;   // v658 芯片退回隐藏：载荷随状态文件清空，浮层自绘摘除
+    lastChipBuilt = null;   // v661 芯片退回隐藏：载荷随状态文件清空，浮层自绘摘除
     writeStatusFile(false);
   }
   function subscribeChipDemand() {
@@ -1360,6 +1432,12 @@ function createMarketMount(ctx, deps) {
     lastProjections.chipResult = result;   // 只留最近一份（供过期标记与重绘）
     const stale = Boolean(result.error);
     const built = buildChipText({ mode: cfg.market_chip_mode, locale, instrumentId: cfg.market_chip_instrument, result, stale });
+    /* hidden 档 buildChipText 回 null：清载荷落盘一次即止（审查修复：原实现对 null 解引用，
+     * 每个拉取拍抛 TypeError 被 catch 吃成 chip_query_failed，且事件路连带跳过 scheduleNotify） */
+    if (!built) {
+      if (lastChipBuilt) { lastChipBuilt = null; writeStatusFile(false); }
+      return;
+    }
     /* 同内容不重写状态文件（tick 之间价格/时间未变时零写放大） */
     if (lastChipBuilt && lastChipBuilt.text === built.text && lastChipBuilt.tooltip === built.tooltip) return;
     lastChipBuilt = built;
@@ -1413,6 +1491,32 @@ function createMarketMount(ctx, deps) {
   /* ---- 分节投影（specs/market-ui.md §8 页面侧最小契约；≤512KB；绝不含凭据 / 请求头 / URL 查询串）----
    * 每个投影都带 module / sources / prefs / locale 全局字段：页面据 module.enabled 决定渲染启用入口，
    * sources.approved===0 显示「无已准入数据源」横幅（按登记表算，用户不能覆盖）。 */
+  /* v678 总览慢腿预算：calendar/news 超时先以 {res:null, pending:true} 放行（页面对应块显「加载中」）。
+   * 被让位的查询在引擎 SingleFlight 里继续跑完并落 L2/last-good；结算后唤一次 scheduleNotify，
+   * 打开中的视图收到通知即重投——二刷命中缓存，日历/快讯补齐（scheduleNotify 即上方通知合并单飞）。 */
+  const OVERVIEW_SLOW_BUDGET_MS = 1500;
+  const overviewBudgetTimers = new Set();   // 在途预算定时器：deactivate 随停用清零（停用后零定时器不变量）
+  function withSlowBudget(queryPromise) {
+    let settledResult = null;   // 非 null=腿已结算（race 输赢以此为准：秒回腿的到点回调不得再挂补齐通知）
+    const done = queryPromise.then(
+      (res) => { settledResult = { res, pending: false }; return settledResult; },
+      (e) => { settledResult = { res: { data: null, error: { code: (e && e.code) || "unavailable" } }, pending: false }; return settledResult; });
+    return Promise.race([
+      done,
+      new Promise((resolve) => {
+        const t = setTimeout(() => {
+          overviewBudgetTimers.delete(t);
+          if (settledResult) { resolve(settledResult); return; }   // 晚一拍的微任务：按已结算放行，不占位不唤
+          resolve({ res: null, pending: true });
+          /* 只在慢腿成功落袋时唤重投：失败不唤（页面对应块保持「加载中」，等下一次自然刷新或手动刷新
+           * 给真实错误）——否则金十持续失败时每 1.5 秒一轮「查询→超时→通知」打环。 */
+          void done.then((out) => { if (out && out.res && out.res.data != null) scheduleNotify(); }, () => { });
+        }, OVERVIEW_SLOW_BUDGET_MS);
+        overviewBudgetTimers.add(t);
+        if (t && typeof t.unref === "function") t.unref();
+      }),
+    ]);
+  }
   function capProjection(obj) {
     let s;
     try { s = JSON.stringify(obj); } catch { s = "{}"; }
@@ -1488,17 +1592,20 @@ function createMarketMount(ctx, deps) {
             market_enabled: cfg.market_enabled, market_nav_enabled: cfg.market_nav_enabled,
             market_chip_enabled: cfg.market_chip_enabled, market_chip_instrument: cfg.market_chip_instrument,
             market_chip_mode: cfg.market_chip_mode, market_refresh_base_seconds: cfg.market_refresh_base_seconds,
-            market_color_mode: cfg.market_color_mode, market_mcp_enabled: cfg.market_mcp_enabled,
+            market_color_mode: cfg.market_color_mode,
           },
           credential: { hasKey: credentialHas },   // 凭据只出 hasKey（总纲 §5.4）
           providers: PROVIDER_IDS.map((id) => {
             const enabled = cfg.market_providers[id].enabled;
             const admission = admissionOf(id);
-            // D27：已启用但 consent 记录缺失/与当前登记不符 → 引擎不登记（fail-closed），标「需重新确认」，
-            // 用户重新开启一次即刷新记录恢复；BLOCKED 源的「未准入」由 admission 字段承载，不重复标
+            // D27（2026-12-07 修订）：已准入源「缺记录」随默认开启放行，只有「记录与当前登记不符」才标
+            // 「需重新确认」（旧记录的源被改判 BLOCKED 又恢复 APPROVED 等），用户重新开启一次即刷新记录；
+            // BLOCKED 源的「未准入」由 admission 字段承载，不重复标
             const rec = cfg.market_provider_consents[id];
-            const reconfirm = enabled && admission === "APPROVED" && (!rec || rec.admission !== admission) ? true : undefined;
-            return { id, enabled, admission, ...(reconfirm ? { reconfirm: true } : {}) };
+            const reconfirm = enabled && admission === "APPROVED" && rec && rec.admission !== admission ? true : undefined;
+            return { id, enabled, admission,
+              ...(NEEDS_CREDENTIAL[id] === true ? { needsCredential: true } : {}),   // 视图据此把禁用原因说成「未设置 Token」而不是「未通过准入」
+              ...(reconfirm ? { reconfirm: true } : {}) };
           }),
           limits: { watchMax: WATCH_MAX, highFreqMax: HIGH_FREQ_MAX, draftMaxChars: DRAFT_MAX_CHARS },
         },
@@ -1531,12 +1638,20 @@ function createMarketMount(ctx, deps) {
       // 固定 4–6 资产报价 + 首资产分时 + 今日日历 + 最新快讯（并行）。
       // D18（分册 §4.1）：四区块独立降级不连坐——报价整批失败只落到每张资产卡（MC-EXT-16/17 的逐项信封
       // 拆开保留），error+data 并存时保留数据；不再「整节返回 error 连坐清空事件/快讯」。
-      const [batchRes, chartRes, calRes, newsRes] = await Promise.all([
+      // v678 总览懒加载：报价与分时是本节核心照旧等齐；日历/快讯是慢腿（金十日历冷查可达秒级，缓存
+      // 6 小时/5 分钟），超预算先带 pending 占位回投影，不拖整节首帧——引擎 SingleFlight 会把被让位的
+      // 查询继续跑完并落 L2/last-good，结算后 scheduleNotify 唤打开中的视图重投一次，二刷走缓存秒回。
+      const [batchRes, chartRes, calSlow, newsSlow] = await Promise.all([
         queryEngine({ capability: "quote.batch", params: { instrumentIds: OVERVIEW_IDS } }),
         queryEngine({ capability: "chart.intraday", instrumentId: OVERVIEW_IDS[0], params: { range: "1d" } }),
-        queryEngine({ capability: "calendar.economic", params: { range: "today" } }),
-        queryEngine({ capability: "news.feed", params: { limit: 20 } }),
+        withSlowBudget(queryEngine({ capability: "calendar.economic", params: { range: "today" } })),
+        withSlowBudget(queryEngine({ capability: "news.feed", params: { limit: 20 } })),
       ]);
+      const pendingBlocks = [];
+      if (calSlow && calSlow.pending) pendingBlocks.push("calendar");
+      if (newsSlow && newsSlow.pending) pendingBlocks.push("news");
+      const calRes = calSlow ? calSlow.res : null;
+      const newsRes = newsSlow ? newsSlow.res : null;
       const batchOk = Boolean(batchRes && Array.isArray(batchRes.data));
       const chart = unwrapChartResult(chartRes && chartRes.data);   // P1-01：解包 {instrumentId, range, points}
       const calEvents = calRes && Array.isArray(calRes.data) ? calRes.data : [];
@@ -1562,6 +1677,7 @@ function createMarketMount(ctx, deps) {
           } : null,
           events: calEvents,
           news: newsItems,
+          ...(pendingBlocks.length ? { pending: pendingBlocks } : {}),
         },
       }, batchRes && batchRes.error && batchRes.quality ? { quality: batchRes.quality } : {}));
       lastProjections.overview = proj;
@@ -1932,11 +2048,6 @@ function createMarketMount(ctx, deps) {
           return { ok: true, data: res };
         } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
       }
-      case "mcp.set_enabled": {
-        if (typeof a.enabled !== "boolean") return { ok: false, error: { code: "invalid-input" } };
-        const r = await updateConfigFromAction((c) => { c.market_mcp_enabled = a.enabled; });
-        return r.ok ? { ok: true, data: { enabled: a.enabled } } : { ok: false, error: r.error };
-      }
       default:
         return { ok: false, error: { code: "invalid-input" } };
     }
@@ -2025,6 +2136,7 @@ function createMarketMount(ctx, deps) {
       credentialValue = cred;
       credentialHas = Boolean(cred);
       pushedCredential = { has: credentialHas, value: cred };
+      processCredentialRequestFile();   // 宿主停机期间落下的面板凭据请求：激活即消费（按 id 去重，不会重复写）
 
       // 视图桥：2 工具 + 1 资源（总纲 §4.3）；页面文件由 UI 角色提供，这里只定义接口
       disposables.push(ctx.views.register("market", {
@@ -2122,7 +2234,7 @@ function createMarketMount(ctx, deps) {
       }
 
       // 激活事务结束后：已启用且存在需求（芯片 / MCP 门 / 恢复的自选）时异步启动引擎（不占激活预算）
-      if (cfg.market_enabled && (cfg.market_chip_enabled || cfg.market_mcp_enabled || cfg.market_watchlist.items.length)) {
+      if (cfg.market_enabled && (cfg.market_chip_enabled || cfg.market_watchlist.items.length)) {
         void startEngineIfNeeded("boot");
       }
     } catch (e) {
@@ -2145,6 +2257,8 @@ function createMarketMount(ctx, deps) {
     try {
       if (engine.chipTimer) { clearTimeout(engine.chipTimer); engine.chipTimer = null; }
     } catch { /* ignore */ }
+    for (const t of overviewBudgetTimers) { try { clearTimeout(t); } catch { /* ignore */ } }
+    overviewBudgetTimers.clear();   // v678：总览慢腿预算定时器随停用清零（停用后零定时器不变量）
     try {
       if (engine.chipDemand && typeof engine.chipDemand.unsubscribe === "function") engine.chipDemand.unsubscribe();
     } catch { /* ignore */ }
@@ -2182,6 +2296,7 @@ function createMarketMount(ctx, deps) {
     refreshChipNow: pullChipOnce,
     debugTimers: () => (engine.notifyTimer ? 1 : 0) + (engine.chipTimer ? 1 : 0) + (engine.renewTimer ? 1 : 0),
     debugReloadConfig: reloadConfigFromDisk,   // 测试接缝：手动跑一次「读盘 → 内容比对 → 应用」
+    debugProcessCredentialRequest: processCredentialRequestFile,   // 测试接缝：手动消费一次面板凭据请求文件（watcher 时序不进用例）
   };
 }
 

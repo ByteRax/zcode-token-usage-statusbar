@@ -82,9 +82,10 @@
 | 自选 删除/置顶/分组 | 自选行 | `watch.remove` / `watch.pin` / `watch.group {instrumentId, group≤32}`；分组存进自选 JSON 的 `groups`（`{资产id: 名称}`），随配置持久化，投影按 `items[i].group` 带出，删除自选项时一并删除（独立审查 C-02：此前回执成功但不落盘） | 数据缺行时整行不渲染（不放假按钮）；不在自选 / 非字符串：`invalid-input` |
 | 行情 周期 Tab 1h/4h/1d | 行情页 | 切换 `range` 重拉分时 | 该范围 `ranges[i].supported=false`：`当前数据源不支持该周期（原因）` / `Not supported by current sources (reason)`；整体能力缺失同因禁用三枚。**supported 由能力矩阵推导**（2026-12-06 V3.1，ADR D29：投影按 provider 声明与资产覆盖算，不再恒 true） |
 | 行情 日K | 行情页 | 「日K」切换：带 `ohlc:true` 重拉快照，渲染 OHLC 蜡烛/柱（canvas，与分时同一图表策略：缺口断线、无数据空态不画假图、hover/键盘读文字摘要 开高低收量）；再点回分时 | `ohlcReason` 存在（能力缺失/不可路由）：`当前数据源不支持日K（原因）` 禁用入口（2026-12-06 V3.1，V31-14：数据侧 2026-12-05 已答，此处为视图消费；volume 缺失显示 `—` 不伪造） |
-| 图表 canvas | 行情页 + 总览迷你图 | 只画真实 `IntradayPoint`；相邻点间隔 > 该序列常规间隔 3 倍即**断线**；悬停十字线与价格/时间；键盘用户读文字摘要（首/末/最高/最低） | 无数据：空态文字，不画坐标轴不画假点 |
+| 图表 canvas | 行情页 + 总览主图 | 只画真实 `IntradayPoint`；相邻点间隔 > 该序列常规间隔 3 倍即**断线**；悬停十字线与价格/时间；键盘用户读文字摘要（首/末/最高/最低，行情页与总览主图另有 昨收/区间涨跌）。昨收可取到（报价 `previousClose`）时画**昨收基准虚线**（昨收参与定标）、图上标区间最高/最低点、右缘画随最新价移动的**价签**（相对昨收着色）；取色全部走涨跌/语义变量，字号按正文计算样式折算 | 无数据：空态文字，不画坐标轴不画假点；昨收缺失：不画基准线、摘要不显昨收 |
 | 日历 范围/重要性/关键词 | 日历页 | `calendar.filter {range, minImportance, keyword}` 后重拉 | 模块关闭：`行情模块未启用` |
-| 日历 星级/前值/预期/公布值 | 事件行 | 只展示；缺失显示 `—` | — |
+| 日历 下一重磅 | 日历页头 + 总览事件卡头 | 未来最近一条 ★≥3 且未公布的事件：`下一重磅 HH:MM（N 分钟/小时后）`，按刷新节奏重渲（不另起定时器） | 没有符合条件的事件：不显示 |
+| 日历 星级/前值/预期/公布值 | 事件行 | 只展示；缺失显示 `—`；金十 `affect_txt` 归一成方向码后显**利多/利空** pill（涨跌语义色）；未来 30 分钟内待公布的事件行**临近高亮** | — |
 | 快讯 搜索 | 快讯页 | `news.search {keyword}`；A 未实现远程搜索时按钮禁用：`远程搜索未开放，当前只在已加载内容里过滤` / `Remote search unavailable; filtering loaded items only` | 关键词为空禁用 |
 | 快讯 加载更多 | 快讯页 | `news.more {cursor}` | `hasMore=false` 或无游标：`没有更多了` / `No more items` |
 | 快讯 AI 解读草稿 | 快讯行 | `draft.create {kind:"news", id}` 先回 `confirm_required` + `copyText` → 快讯卡末尾出现提示行「新建草稿会替换输入框里尚未发送的内容」和两个按钮：「复制解读文本」（写剪贴板）、「仍然新建草稿」（带 `confirm:true` 再调）；`startDraft` 失败的回执同样带 `copyText` → 提示行只剩「复制解读文本」 | 无数据不渲染；**绝不自动发送**；用户点「仍然新建草稿」之前不碰输入框（分册 §3.7 / §4.7）；确认请求在途时「仍然新建草稿」置灰；待确认的快讯被本地过滤掉时提示行隐藏（状态保留，清掉过滤词后恢复） |
@@ -93,8 +94,7 @@
 | 设置 涨跌色 | 设置页 | `settings.update {values:{market_color_mode}}`（cn/intl），即时反映到页面根 `data-colormode` | — |
 | 设置 刷新间隔 | 设置页 | `settings.update {values:{market_refresh_base_seconds}}`（30–120，输入即时 clamp） | — |
 | 设置 数据源开关 | 设置页 | `settings.update {values:{market_providers}}`：JSON 文本 `{"<源 id>":{"enabled":布尔}}`，四源全量（与 `market-config.json` 默认值同构）。底数 = 设置快照 `providers` 的逐源 `enabled`（`values` 不带这个键），叠加已点出去、快照还没回来的开关，只翻当前这一个——连点两个源不会把前一个冲掉。**不写扁平的 `{"<源 id>":true}`**：挂载层只认逐源 `enabled`，结构不符的条目被逐条忽略，纯扁平写入的结果等同全关（2026-12-05 实机：点了不生效；MC-VIEW-20 / MC-VIEW-21 / MC-VIEW-22 / MC-EXT-14 锁定）。恢复默认成功后清掉还没被快照追上的点击意图；旁边恒显准入状态（BLOCKED 的源开关禁用：`该数据源未通过准入审核，启用开关不生效` / `Provider not admitted; the switch has no effect`） | — |
-| 设置 MCP 开关 | 设置页 | `mcp.set_enabled {enabled}`；旁注：还需按发布说明手动启用 `.mcp.json` 并重启 | — |
-| 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}`；旁注「Token 存在插件自己的私密文件里」（状态条设置面板不提供输入框，只显示已设置 / 未设置，D07′） | 输入 <8 或 >256 字符禁用：`长度需在 8–256 字符` / `Length must be 8–256` |
+| 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}`；旁注「Token 存在插件自己的私密文件里」（状态条设置面板自 2026-12-07 起也有同款输入框，两处同一份凭据，ADR D33） | 输入 <8 或 >256 字符禁用：`长度需在 8–256 字符` / `Length must be 8–256` |
 | 恢复默认 | 设置页 | `settings.reset {confirm:true}`；**先勾选确认框**，未勾选时按钮禁用：`确认后才会清除行情配置（不含凭据）` | 未确认 |
 | 清除缓存 | 设置页 | `cache.clear {}`；勾选「同时清除保底数据」→ `{confirm:true}` | 未确认复选时只清 L2（按引擎语义），勾选后才带 confirm |
 | 诊断「测试连接」 | 诊断页 | `probe {providerId, capability}`（用户显式触发，有界） | 模块关闭 / 该源 BLOCKED：`数据源未准入` / `Provider not admitted` |
@@ -175,7 +175,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
 `quality.{status,freshness}`、`locale`、`prefs.colorMode`。分节数据形状（页面消费口径，如与挂载模块
 实现冲突以实现为准并回改本表）：
 
-- `overview.data`：`{ assets:[{instrumentId,name,symbol,quote|null,quality,source|null,error|null}]（`quote` 是报价对象本身：挂载层已拆开引擎 `quote.batch` 的逐项信封，单项失败进 `error`；`watchlist.data.items[]` 同）, chart:{instrumentId,name,points,range,quality,source}|null, events:[CalendarEvent], news:[NewsItem] }`。自选超过 32 个时分批查询，每个品种的 `quality` / `source` / 整批错误取自己所在的那一批；整批失败时该批的每个品种都带整批的错误码，不再一律「暂无可用数据」（MC-EXT-16 / MC-EXT-17）。
+- `overview.data`：`{ assets:[{instrumentId,name,symbol,quote|null,quality,source|null,error|null}]（`quote` 是报价对象本身：挂载层已拆开引擎 `quote.batch` 的逐项信封，单项失败进 `error`；`watchlist.data.items[]` 同）, chart:{instrumentId,name,points,range,quality,source}|null, events:[CalendarEvent], news:[NewsItem], pending?:["calendar"|"news"]（v678 懒加载：慢腿超 1.5s 预算先回占位，块空且在 pending 里显「加载中」；引擎结算成功后唤重投补齐，失败不唤） }`。自选超过 32 个时分批查询，每个品种的 `quality` / `source` / 整批错误取自己所在的那一批；整批失败时该批的每个品种都带整批的错误码，不再一律「暂无可用数据」（MC-EXT-16 / MC-EXT-17）。
 - `watchlist.data`：`{ items:[{…asset, pinned, group}], catalog:[{instrumentId,name,symbol}], limits:{max,highFreq} }`
 - `quotes.data`：`{ instrument, quote|null, ranges:[{range:"1h"|"4h"|"1d", supported, reason?}], intraday:{range,points,quality,source}|null, ohlc:{interval:"1d",bars:[{timestamp,tradingDate?,open,high,low,close,volume}],quality,source}|null, ohlcReason?:string }`（2026-12-06 V3.1 增补，ADR D29：`ranges[].supported` 由引擎能力矩阵推导——挂载层不再恒 `supported:true`；`ohlc` 仅在快照入参带 `ohlc:true` 时返回，`bars` 为空且能力缺失时 `ohlc:null` + `ohlcReason`（「当前数据源不支持日K」类原因），页面据此禁用「日K」入口并给原因；`volume` 缺失为 `null` 不伪造；日线 `timestamp` 是交易日 UTC 零点。**bar 不带 per-bar `tradingDate` 字段**（2026-12-06 Round-1 审查 P1 修订：旧增补行宣称 `tradingDate?` 是规格漂移——引擎只在信封 `timing.tradingDate` 提供，引擎与投影都不逐根填充）；页面显示日期一律按 timestamp 的 **UTC 日历日**取（UTC 零点所属 UTC 日期 = 交易日，与本地时区无关——用本地时区 getter 会在 UTC 以西时区倒退一天））
 - `calendar.data`：`{ range, events:[CalendarEvent] }`；`news.data`：`{ items, cursor|null, hasMore }`

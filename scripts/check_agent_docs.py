@@ -6,7 +6,8 @@
     2. 不写易变事实（版本号、issue/PR 号、提交哈希、日期、结构计数），这些由代码与 git 历史表达；
     3. 提到的路径、链接、锚头必须解析得到；
     4. 每份规则文件都能从 AGENTS.md 到达，同一句话不在两处重复；
-    5. 技能 frontmatter 完整，描述有长度上限（描述进每次会话的技能清单）。
+    5. 技能 frontmatter 完整，描述有长度上限（描述进每次会话的技能清单）；
+    6. 提到一键检查命令的行必须点名模式（`--dev` / `--gate` / `--full --fresh` …）：无参等于完整检查，裸命令不再作普通默认。
 
 用法：
     python3 -B scripts/check_agent_docs.py              # 违规逐条打印；退出码 1 表示有新增违规
@@ -372,6 +373,30 @@ def check_skill_frontmatter(root):
     return out
 
 
+# ---------------------------------------------------------------- 8. 测试入口
+# 提到一键检查命令（scripts/check_all.py）的行必须点名模式：无参调用等于完整检查，把它写成要跑的命令就是
+# 「改一点就全量」的旧默认。说明性引用不拦——同一行点名了任何一个模式即可。
+ENTRY_COMMAND = re.compile(r"check_all\.py")
+ENTRY_MODES = ("--dev", "--gate", "--full", "--quick", "--changed", "--plan", "--phase", "--list", "--guard")
+
+
+def agent_definition_files(root):
+    """`.zcode/agents/*.md`（子代理定义）的相对路径，顺序稳定；只有测试入口检查扫它们。"""
+    return [rel for rel in sorted(tracked_files(root))
+            if rel.startswith(".zcode/agents/") and rel.endswith(".md") and os.path.isfile(os.path.join(root, rel))]
+
+
+def check_test_entry(root):
+    out = []
+    for rel in [rel for rel, _ in instruction_files(root)] + agent_definition_files(root):
+        for n, line in enumerate(text_of(root, rel).split("\n"), 1):
+            if ENTRY_COMMAND.search(line) and not any(mode in line for mode in ENTRY_MODES):
+                out.append(violation("bare_test_entry", rel, n,
+                                     "提到一键检查却没有点名模式：迭代写 `check_all.py --dev`、收口 `--gate`、"
+                                     "发版与夜间 `--full --fresh`"))
+    return out
+
+
 GROUPS = {
     "size": check_size_budgets,
     "volatile": check_volatile_facts,
@@ -380,6 +405,7 @@ GROUPS = {
     "reach": check_reachability,
     "dup": check_duplicates,
     "frontmatter": check_skill_frontmatter,
+    "entry": check_test_entry,
 }
 # 每个检查组会报出的违规名；--only 只扫选中的组，没扫到的组在基线里的条目原样保留、不参与对账
 GROUP_CHECKS = {
@@ -390,12 +416,14 @@ GROUP_CHECKS = {
     "reach": ("rule_unreachable", "skill_file_unreferenced"),
     "dup": ("duplicate_sentence", "duplicate_block"),
     "frontmatter": ("skill_frontmatter",),
+    "entry": ("bare_test_entry",),
 }
 ALL_CHECKS = tuple(c for names in GROUP_CHECKS.values() for c in names)
 # 基线不得豁免的检查：这些违规改起来便宜（修一个路径、一句描述、一处引用），没有「存量太大」的理由
 # （size_budget 只约束 --update-baseline；--write-baseline 可以显式放宽某个文件的上限并留痕）
 STRICT_CHECKS = ("size_budget", "link_target_missing", "link_anchor_missing", "path_token_missing", "path_glob_empty",
-                 "rule_unreachable", "skill_file_unreferenced", "skill_frontmatter", "skill_description_budget")
+                 "rule_unreachable", "skill_file_unreferenced", "skill_frontmatter", "skill_description_budget",
+                 "bare_test_entry")
 
 
 # ---------------------------------------------------------------- 棘轮：基线只降不升

@@ -15,6 +15,16 @@
   var ZU_RC_TIP_TREND = "cpu";     /* 趋势指标选择 */
   var ZU_RC_TIP_FILTER = "all";    /* 诊断场景筛选 */
   var ZU_RC_TIP_EVTKEY = "";       /* 展开的事件（k@t 稳定键，刷新不丢） */
+  var ZU_RC_TIP_DIAG_SNAP = null;  /* 诊断列表浏览冻结快照（数组；非空时列表固定在该快照上，后台新事件不顶移视图） */
+  var ZU_RC_TIP_DIAG_SNAP_TOTAL = 0; /* 冻结时刻的累计事件总数（events.length + dropped），跨 200 条环溢出计数仍准确 */
+  var ZU_RC_TIP_DIAG_LAST = null;  /* 最近一次实际渲染进诊断 DOM 的事件列表（仅在 innerHTML 落地后提交，滚动/展开瞬间锁它） */
+  var ZU_RC_TIP_DIAG_LAST_TOTAL = 0;
+  var ZU_RC_TIP_DIAG_STAGE = null; /* 待提交的诊断快照（render 未中止且写入 DOM 后才提交给 LAST，防 focusField 中止导致 LAST 领先 DOM） */
+  var ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
+  var ZU_RC_TIP_DIAG_MANUAL = false; /* 用户手动点击暂停（滚回顶部不自动解冻，须点恢复/查看最新） */
+  var ZU_RC_TIP_DIAG_SCROLL_PIN = false; /* 用户已向下滚动诊断列表（scrollTop > ZU_RC_DIAG_SCROLL_PX） */
+  var ZU_RC_TIP_DIAG_PRESS_AT = 0; /* 诊断列表体 pointerdown 时间戳（防按压/点击瞬间被 1s 心跳重建吞掉） */
+  var ZU_RC_DIAG_SCROLL_PX = 4;    /* 诊断列表偏离顶部的判定阈值（px） */
   var ZU_RC_TIP_SORT = "cpu";      /* 进程明细排序：cpu / memory / type */
   var ZU_RC_TIP_CLOSE_T = 0;       /* 关闭排程句柄 */
   var ZU_RC_TIP_WIRED = false;     /* document 级监听与 store 订阅是否已挂 */
@@ -88,6 +98,19 @@
     ".zu-rc-ev .zu-rc-emeta{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8b8b8b))}" +
     ".zu-rc-ev .zu-rc-evv{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
     ".zu-rc-evd{padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;margin:4px 0 8px;background:var(--zu-ui-c-surface,var(--color-card,#222));font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));line-height:1.55}" +
+    ".zu-rc-body.zu-rc-body-diag{padding-top:0}" +
+    ".zu-rc-diag-head{position:sticky;top:-1px;z-index:2;margin:0 -13px 6px;padding:13px 13px 7px;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717));border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))}" +
+    ".zu-rc-diag-head .zu-rc-sec{margin:0;flex-wrap:nowrap}" +
+    ".zu-rc-diag-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+    ".zu-rc-diag-btn{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex:none;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;border-radius:5px;padding:3px 7px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 3px);font-weight:500;cursor:pointer;font-family:inherit}" +
+    ".zu-rc-diag-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
+    ".zu-rc-diag-btn[aria-pressed=\"true\"]{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(255,255,255,.24)))}" +
+    ".zu-rc-diag-bar{display:flex;align-items:center;gap:6px;min-height:calc(var(--ui-font-size,14px) + 10px);margin-top:5px}" +
+    ".zu-rc-diag-bar .zu-rc-note{margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+    ".zu-rc-diag-bar .zu-rc-rb{flex:none;padding:1px 7px}" +
+    ".zu-rc-diag-bar .zu-rc-rb[hidden]{display:none}" +
+    ".zu-rc-diag-bar .zu-rc-rb .zu-rc-ico{width:11px;height:11px}" +
+    ".zu-rc-diag-btn:focus-visible,.zu-rc-diag-bar .zu-rc-rb:focus-visible,.zu-rc-ev:focus-visible{outline:1.5px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
     ".zu-rc-rb{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
     ".zu-rc-green{color:#40bd83}.zu-rc-yellow{color:#e5b94e}.zu-rc-red{color:#ed6666}" +
     ".zu-rc-blue{color:#82aaff}.zu-rc-purple{color:#c0a2ed}.zu-rc-dim{color:#8b8b8b}.zu-rc-muted{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e2e2e2))}" +
@@ -918,11 +941,161 @@
       '<span class="zu-rc-note" style="margin:0">' + zuRcEsc(L("证据质量：相关性 / ", "Evidence quality: correlation / ")) + zuRcEsc(q) +
       zuRcEsc(L(" · 不能自动归责", " · cannot attribute blame automatically")) + "</span>";
   }
+  /* 诊断列表浏览冻结管理：下滚 / 展开详情 / 手动暂停 / 选字时锁住当前屏幕快照，避免顶部新事件不断下推视图 */
+  function zuRcTipDiagLiveTotal(liveAll) {
+    var dropped = typeof zuRcStoreEventDropped === "function" ? zuRcStoreEventDropped() : 0;
+    return (Array.isArray(liveAll) ? liveAll.length : 0) + (typeof dropped === "number" && dropped > 0 ? dropped : 0);
+  }
+  function zuRcTipDiagIsHeld() {
+    return !!(ZU_RC_TIP_DIAG_SNAP || ZU_RC_TIP_DIAG_SCROLL_PIN || ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY);
+  }
+  function zuRcTipDiagFreeze() {
+    if (ZU_RC_TIP_DIAG_SNAP) return;
+    if (Array.isArray(ZU_RC_TIP_DIAG_LAST)) {
+      ZU_RC_TIP_DIAG_SNAP = ZU_RC_TIP_DIAG_LAST;
+      ZU_RC_TIP_DIAG_SNAP_TOTAL = ZU_RC_TIP_DIAG_LAST_TOTAL;
+    } else {
+      var liveAll = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+      ZU_RC_TIP_DIAG_SNAP = liveAll;
+      ZU_RC_TIP_DIAG_SNAP_TOTAL = zuRcTipDiagLiveTotal(liveAll);
+    }
+  }
+  function zuRcTipDiagRelease() {
+    ZU_RC_TIP_DIAG_SNAP = null;
+    ZU_RC_TIP_DIAG_SNAP_TOTAL = 0;
+  }
+  function zuRcTipDiagReset() {
+    ZU_RC_TIP_DIAG_SNAP = null;
+    ZU_RC_TIP_DIAG_SNAP_TOTAL = 0;
+    ZU_RC_TIP_DIAG_LAST = null;
+    ZU_RC_TIP_DIAG_LAST_TOTAL = 0;
+    ZU_RC_TIP_DIAG_STAGE = null;
+    ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
+    ZU_RC_TIP_DIAG_MANUAL = false;
+    ZU_RC_TIP_DIAG_SCROLL_PIN = false;
+    ZU_RC_TIP_DIAG_PRESS_AT = 0;
+  }
+  function zuRcTipDiagPending() {
+    if (!ZU_RC_TIP_DIAG_SNAP) return { count: 0, total: 0, overflow: false };
+    var liveAll = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+    var delta = Math.max(0, zuRcTipDiagLiveTotal(liveAll) - ZU_RC_TIP_DIAG_SNAP_TOTAL);
+    if (!delta) return { count: 0, total: 0, overflow: false };
+    if (ZU_RC_TIP_FILTER === "all") return { count: delta, total: delta, overflow: false };
+    var overflow = delta > liveAll.length;
+    var start = overflow ? 0 : liveAll.length - delta;
+    var matched = 0, i;
+    for (i = start; i < liveAll.length; i++) {
+      if (liveAll[i] && liveAll[i].k === ZU_RC_TIP_FILTER) matched++;
+    }
+    return { count: matched, total: delta, overflow: overflow };
+  }
+  function zuRcTipDiagBarState() {
+    var held = zuRcTipDiagIsHeld();
+    var pend = held ? zuRcTipDiagPending() : { count: 0, total: 0, overflow: false };
+    var pauseTxt = held ? L("恢复", "Resume") : L("暂停", "Pause");
+    var pauseTitle = held ? L("恢复实时刷新并回到顶部", "Resume live updates and jump to top") : L("暂停列表自动刷新", "Pause automatic list updates");
+    var infoTxt, infoCls, resumeTxt;
+    if (!held) {
+      infoTxt = L("本窗口 · 匿名会话 · 本地样本", "this window · anonymized sessions · local samples");
+      infoCls = "zu-rc-note";
+      resumeTxt = L("回到顶部", "Top");
+    } else if (pend.count > 0) {
+      var nTxt = pend.overflow ? (pend.count + "+") : String(pend.count);
+      infoTxt = L("已暂停刷新 · +" + nTxt + " 条新事件", "Paused · +" + nTxt + " new");
+      infoCls = "zu-rc-note zu-rc-blue";
+      resumeTxt = L("查看最新", "Latest");
+    } else if (ZU_RC_TIP_DIAG_MANUAL) {
+      infoTxt = L("已手动暂停刷新", "Updates paused");
+      infoCls = "zu-rc-note zu-rc-blue";
+      resumeTxt = ZU_RC_TIP_DIAG_SCROLL_PIN ? L("回到顶部", "Top") : L("恢复实时", "Resume");
+    } else {
+      infoTxt = L("浏览中已暂停刷新", "Paused while browsing");
+      infoCls = "zu-rc-note zu-rc-blue";
+      resumeTxt = ZU_RC_TIP_DIAG_SCROLL_PIN ? L("回到顶部", "Top") : L("恢复实时", "Resume");
+    }
+    return {
+      held: held,
+      pending: pend,
+      pauseTxt: pauseTxt,
+      pauseTitle: pauseTitle,
+      infoTxt: infoTxt,
+      infoCls: infoCls,
+      resumeTxt: resumeTxt,
+      showUpIcon: !!(held && (ZU_RC_TIP_DIAG_SCROLL_PIN || pend.count > 0))
+    };
+  }
+  function zuRcTipDiagSyncBar() {
+    if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN || ZU_RC_TIP_TAB !== "diagnostics") return;
+    var st = zuRcTipDiagBarState();
+    var pBtn = ZU_RC_TIP.querySelector("[data-zu-rc-diag-pause]");
+    var infoEl = ZU_RC_TIP.querySelector("[data-zu-rc-diag-info]");
+    var rBtn = ZU_RC_TIP.querySelector("[data-zu-rc-diag-resume]");
+    var changed = false;
+    /* innerHTML 对比依赖 zuRcIcon 确定性序列化（属性顺序固定、无动态属性），减少无变化写入 */
+    if (pBtn) {
+      var pressed = st.held ? "true" : "false";
+      var pHtml = zuRcEsc(st.pauseTxt);
+      if (pBtn.getAttribute("aria-pressed") !== pressed) { pBtn.setAttribute("aria-pressed", pressed); changed = true; }
+      if (pBtn.getAttribute("title") !== st.pauseTitle) { pBtn.setAttribute("title", st.pauseTitle); changed = true; }
+      if (pBtn.innerHTML !== pHtml) { pBtn.innerHTML = pHtml; changed = true; }
+    }
+    if (infoEl) {
+      var iHtml = zuRcEsc(st.infoTxt);
+      if (infoEl.className !== st.infoCls) { infoEl.className = st.infoCls; changed = true; }
+      if (infoEl.innerHTML !== iHtml) { infoEl.innerHTML = iHtml; changed = true; }
+    }
+    if (rBtn) {
+      var wasHidden = rBtn.hasAttribute("hidden");
+      var wantHidden = !st.held;
+      var rHtml = (st.showUpIcon ? zuRcIcon("up") : "") + zuRcEsc(st.resumeTxt);
+      if (wasHidden !== wantHidden) {
+        if (wantHidden) rBtn.setAttribute("hidden", "");
+        else rBtn.removeAttribute("hidden");
+        changed = true;
+      }
+      if (rBtn.style) rBtn.style.display = wantHidden ? "none" : "";
+      if (rBtn.innerHTML !== rHtml) { rBtn.innerHTML = rHtml; changed = true; }
+    }
+    if (changed) ZU_RC_TIP.__zuTipSig = "";
+  }
+  function zuRcTipDiagResumeLive() {
+    ZU_RC_TIP_DIAG_MANUAL = false;
+    ZU_RC_TIP_DIAG_SCROLL_PIN = false;
+    ZU_RC_TIP_DIAG_PRESS_AT = 0;
+    ZU_RC_TIP_EVTKEY = "";
+    zuRcTipDiagRelease();
+    if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
+    zuRcTipRender(true, true);
+  }
+  function zuRcTipHasSelection(body) {
+    try {
+      var sel = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed || !String(sel).length) return false;
+      var an = sel.anchorNode, fn = sel.focusNode;
+      return !!(body && body.contains && ((an && body.contains(an)) || (fn && body.contains(fn))));
+    } catch (e) { return false; }
+  }
+  function zuRcTipFindEvtBtn(root, key) {
+    if (!root || !key) return null;
+    var all = root.querySelectorAll("[data-zu-rc-event]"), i;
+    for (i = 0; i < all.length; i++) {
+      if (all[i].getAttribute("data-zu-rc-event") === key) return all[i];
+    }
+    return null;
+  }
   function zuRcTipDiag() {
-    var events = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
-    if (ZU_RC_TIP_FILTER !== "all") events = events.filter(function (e) { return e.k === ZU_RC_TIP_FILTER; });
+    var all;
+    if (ZU_RC_TIP_DIAG_SNAP) {
+      all = ZU_RC_TIP_DIAG_SNAP;
+      ZU_RC_TIP_DIAG_STAGE = null;
+      ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
+    } else {
+      all = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+      ZU_RC_TIP_DIAG_STAGE = all;
+      ZU_RC_TIP_DIAG_STAGE_TOTAL = zuRcTipDiagLiveTotal(all);
+    }
+    var events = ZU_RC_TIP_FILTER !== "all" ? all.filter(function (e) { return e.k === ZU_RC_TIP_FILTER; }) : all;
     var kinds = [], i;
-    var all = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
     for (i = 0; i < all.length; i++) if (kinds.indexOf(all[i].k) < 0) kinds.push(all[i].k);
     var opts = '<option value="all"' + (ZU_RC_TIP_FILTER === "all" ? " selected" : "") + ">" + zuRcEsc(L("全部场景", "All scenarios")) + "</option>" +
       kinds.map(function (k) { return '<option value="' + zuRcEsc(k) + '"' + (ZU_RC_TIP_FILTER === k ? " selected" : "") + ">" + zuRcEsc(zuRcTipEvtName(k)) + "</option>"; }).join("");
@@ -944,8 +1117,16 @@
           (open ? '<div class="zu-rc-evd">' + zuRcTipEvtDetail(e) + "</div>" : "");
       }).join("");
     }
-    return zuRcTipSec(zuRcEsc(L("性能事件时间线", "Performance event timeline")), '<select class="zu-rc-sel" data-zu-rc-diagfilter aria-label="' + zuRcEsc(L("场景筛选", "Filter scenarios")) + '">' + opts + "</select>") +
-      '<div class="zu-rc-note" style="margin:0 0 6px">' + zuRcEsc(L("本窗口 · 匿名会话 · 本地样本", "this window · anonymized sessions · local samples")) + "</div>" +
+    var bar = zuRcTipDiagBarState();
+    var ctrl = '<button type="button" class="zu-rc-diag-btn" data-zu-rc-diag-pause aria-pressed="' + (bar.held ? "true" : "false") + '" title="' + zuRcEsc(bar.pauseTitle) + '">' + zuRcEsc(bar.pauseTxt) + "</button>" +
+      '<select class="zu-rc-sel" data-zu-rc-diagfilter aria-label="' + zuRcEsc(L("场景筛选", "Filter scenarios")) + '">' + opts + "</select>";
+    var head = '<div class="zu-rc-diag-head" data-zu-rc-diag-head>' +
+      zuRcTipSec('<span class="zu-rc-diag-title">' + zuRcEsc(L("性能事件时间线", "Performance event timeline")) + "</span>", ctrl) +
+      '<div class="zu-rc-diag-bar">' +
+      '<span class="' + bar.infoCls + '" data-zu-rc-diag-info aria-live="polite">' + zuRcEsc(bar.infoTxt) + "</span>" +
+      '<button type="button" class="zu-rc-rb" data-zu-rc-diag-resume' + (bar.held ? "" : ' hidden style="display:none"') + ">" +
+      (bar.showUpIcon ? zuRcIcon("up") : "") + zuRcEsc(bar.resumeTxt) + "</button></div></div>";
+    return head +
       rows +
       zuRcTipSec(zuRcEsc(L("诊断边界", "Diagnosis boundary"))) +
       zuRcTipInfo(zuRcEsc(L("稳定浏览器组排除回前台 3 秒和同窗口切换后 30 秒候选；P95 仍是 30 秒窗口，可能包含更早尖峰。第三方定时器归因默认关闭。展开的时间差仅陈述相关性，不自动归责。", "Stable browser buckets exclude refocus within 3s and same-window switches within 30s; P95 still uses a 30s window and may contain earlier spikes. Third-party timer attribution is off by default. Time deltas describe correlation only, never blame.")));
@@ -1001,8 +1182,35 @@
       '<button type="button" class="zu-rc-ib" data-zu-rc-close aria-label="' + zuRcEsc(L("关闭", "Close")) + '" title="' + zuRcEsc(L("关闭", "Close")) + '">' + zuRcIcon("x") + "</button>" +
       "</div>" +
       '<div class="zu-rc-tabs" role="tablist" aria-label="' + zuRcEsc(L("资源详情", "Resource details")) + '">' + tabsHtml + "</div>" +
-      '<div class="zu-rc-body">' + zuRcTipBodyHtml() + "</div>" +
-      '<div class="zu-rc-foot"><span>' + zuRcEsc(foot) + "</span><span>·</span><span>" + zuRcEsc(zuRcTipQuality()) + '</span><button type="button" data-zu-rc-report>' + zuRcEsc(L("诊断报告", "Diagnostics report")) + " " + zuRcIcon("right") + "</button></div>";
+      '<div class="zu-rc-body' + (ZU_RC_TIP_TAB === "diagnostics" ? " zu-rc-body-diag" : "") + '">' + zuRcTipBodyHtml() + "</div>" +
+      '<div class="zu-rc-foot"><span data-zu-rc-foot-meta>' + zuRcEsc(foot) + '</span><span>·</span><span data-zu-rc-foot-qual>' + zuRcEsc(zuRcTipQuality()) + '</span><button type="button" data-zu-rc-report>' + zuRcEsc(L("诊断报告", "Diagnostics report")) + " " + zuRcIcon("right") + "</button></div>";
+  }
+  function zuRcTipSyncChrome() {
+    if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN) return;
+    var st = zuRcTipStatus();
+    var stEl = ZU_RC_TIP.querySelector(".zu-rc-status");
+    var changed = false;
+    if (stEl) {
+      var stCls = "zu-rc-status " + st.c;
+      var stHtml = '<i class="zu-rc-dot"></i>' + zuRcEsc(st.w);
+      if (stEl.className !== stCls) { stEl.className = stCls; changed = true; }
+      if (stEl.innerHTML !== stHtml) { stEl.innerHTML = stHtml; changed = true; }
+    }
+    var staleNow = st.w === L("数据过期", "Data stale"), age = staleNow ? zuRcTipLastAge() : null;
+    var foot = age != null
+      ? L("最后样本 ", "last sample ") + zuRcTipAge(age) + L(" 前", " ago")
+      : L("本地", "Local") + " · " + Math.round(zuRcCfg().intervalMs / 1000) + "s / " + Math.round(zuRcCfg().diskIntervalMs / 1000) + "s";
+    var fMeta = ZU_RC_TIP.querySelector("[data-zu-rc-foot-meta]");
+    if (fMeta) {
+      var fmHtml = zuRcEsc(foot);
+      if (fMeta.innerHTML !== fmHtml) { fMeta.innerHTML = fmHtml; changed = true; }
+    }
+    var fQual = ZU_RC_TIP.querySelector("[data-zu-rc-foot-qual]");
+    if (fQual) {
+      var fqHtml = zuRcEsc(zuRcTipQuality());
+      if (fQual.innerHTML !== fqHtml) { fQual.innerHTML = fqHtml; changed = true; }
+    }
+    if (changed) ZU_RC_TIP.__zuTipSig = "";
   }
   function zuRcTipLight() {
     var lite = false;
@@ -1018,6 +1226,7 @@
    *   （失焦后下一次刷新再落）；焦点在按钮这类控件上时照常重建——否则鼠标点过一次页签，数据就再也不刷新。
    * 重建后把焦点还给同一个控件（按 data-zu-rc-* 键归位），键盘用户不丢焦点。 */
   var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-retry",
+    "data-zu-rc-diag-pause", "data-zu-rc-diag-resume",
     "data-zu-rc-ff-setup", "data-zu-rc-ff-test",
     "data-zu-rc-report", "data-zu-rc-settings", "data-zu-rc-close", "data-zu-rc-trendmetric", "data-zu-rc-diagfilter", "data-zu-rc-sort"];
   function zuRcTipFocusKeyOf(el) {
@@ -1027,18 +1236,30 @@
     }
     return null;
   }
+  function zuRcTipFocusEl(el) {
+    if (!el || typeof el.focus !== "function") return;
+    try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) { } }
+  }
   function zuRcTipFocusRestore(key) {
     if (!key || !ZU_RC_TIP) return;
     /* 键名取自固定白名单，可直接拼选择器；键值逐个比对，不拼进选择器（事件行的键含任意字符） */
     var all = ZU_RC_TIP.querySelectorAll("[" + key.k + "]"), i;
     for (i = 0; i < all.length; i++) {
-      if (all[i].getAttribute(key.k) === key.v) { try { all[i].focus(); } catch (e) { } return; }
+      if (all[i].getAttribute(key.k) === key.v) {
+        if (all[i].hasAttribute && all[i].hasAttribute("hidden")) {
+          var fb = ZU_RC_TIP.querySelector("[data-zu-rc-diag-pause]");
+          if (fb) zuRcTipFocusEl(fb);
+          return;
+        }
+        zuRcTipFocusEl(all[i]);
+        return;
+      }
     }
   }
-  function zuRcTipRender(reset, user) {
+  function zuRcTipRender(reset, user, anchorEvtKey) {
     if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN) return;
-    var body = ZU_RC_TIP.querySelector(".zu-rc-body");
-    var scroll = reset ? 0 : (body ? body.scrollTop : 0);
+    var bodyEl = ZU_RC_TIP.querySelector(".zu-rc-body");
+    var scroll = reset ? 0 : (bodyEl ? (bodyEl.scrollTop || 0) : 0);
     var active = null, focusInside = false, focusKey = null, focusField = false;
     try { active = ZU_RC_TIP.ownerDocument.activeElement; } catch (e) { active = null; }
     if (active && ZU_RC_TIP.contains && ZU_RC_TIP.contains(active)) {
@@ -1047,14 +1268,81 @@
       var atag = String(active.tagName || "").toUpperCase();
       focusField = atag === "SELECT" || atag === "INPUT" || atag === "TEXTAREA" || active.isContentEditable === true;
     }
+    var isDiag = ZU_RC_TIP_TAB === "diagnostics";
+    var sameDiagDom = isDiag && ZU_RC_TIP.__zuTipTab === "diagnostics" && !!bodyEl && !!bodyEl.querySelector("[data-zu-rc-diag-head]");
+    if (isDiag) {
+      if (reset) {
+        ZU_RC_TIP_DIAG_SCROLL_PIN = false;
+        if (!ZU_RC_TIP_DIAG_MANUAL && !ZU_RC_TIP_EVTKEY) zuRcTipDiagRelease();
+      } else if (sameDiagDom) {
+        ZU_RC_TIP_DIAG_SCROLL_PIN = scroll > ZU_RC_DIAG_SCROLL_PX;
+        var selecting = !user && zuRcTipHasSelection(bodyEl);
+        var pressing = !user && !!(ZU_RC_TIP_DIAG_PRESS_AT && (Date.now() - ZU_RC_TIP_DIAG_PRESS_AT < 1500));
+        if (ZU_RC_TIP_DIAG_SCROLL_PIN || ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY || selecting) {
+          zuRcTipDiagFreeze();
+        } else if (!pressing) {
+          zuRcTipDiagRelease();
+        }
+        /* 浏览冻结或点击按压期间：后台刷新只原地更新状态条与头脚，绝不销毁 .zu-rc-body */
+        if (!user && (zuRcTipDiagIsHeld() || selecting || pressing)) {
+          var curTabs = zuRcTipTabs();
+          var domTabs = ZU_RC_TIP.querySelectorAll('[role="tab"]');
+          if (domTabs.length === curTabs.length) {
+            zuRcTipDiagSyncBar();
+            zuRcTipSyncChrome();
+            zuRcTipLight();
+            return;
+          }
+        }
+      }
+    }
+    var anchorOffset = null;
+    if (isDiag && !reset && anchorEvtKey && bodyEl) {
+      var oldAnchor = zuRcTipFindEvtBtn(bodyEl, anchorEvtKey);
+      if (oldAnchor) {
+        try { anchorOffset = oldAnchor.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top; } catch (eA1) { anchorOffset = null; }
+      }
+    }
+    ZU_RC_TIP_DIAG_STAGE = null;
+    ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
     var html = zuRcTipShellHtml();
     ZU_RC_TIP.__zuTipSig = ZU_RC_TIP.__zuTipSig || "";
-    if (html === ZU_RC_TIP.__zuTipSig) { zuRcTipLight(); return; }   /* 内容签名不变不重建 */
-    if (focusInside && !user && focusField) return;   /* 后台刷新不冲表单控件 */
+    if (html === ZU_RC_TIP.__zuTipSig) {
+      if (isDiag && ZU_RC_TIP_DIAG_STAGE) {
+        ZU_RC_TIP_DIAG_LAST = ZU_RC_TIP_DIAG_STAGE;
+        ZU_RC_TIP_DIAG_LAST_TOTAL = ZU_RC_TIP_DIAG_STAGE_TOTAL;
+      }
+      ZU_RC_TIP_DIAG_STAGE = null;
+      ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
+      zuRcTipLight();
+      return;
+    }   /* 内容签名不变不重建 */
+    if (focusInside && !user && focusField) {
+      /* 中止写入 DOM：丢弃暂存快照，确保 LAST 始终与屏幕上实际 DOM 严格一致（M1） */
+      ZU_RC_TIP_DIAG_STAGE = null;
+      ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
+      return;
+    }   /* 后台刷新不冲表单控件 */
     ZU_RC_TIP.innerHTML = html;
     ZU_RC_TIP.__zuTipSig = html;
+    ZU_RC_TIP.__zuTipTab = ZU_RC_TIP_TAB;
+    if (isDiag && ZU_RC_TIP_DIAG_STAGE) {
+      ZU_RC_TIP_DIAG_LAST = ZU_RC_TIP_DIAG_STAGE;
+      ZU_RC_TIP_DIAG_LAST_TOTAL = ZU_RC_TIP_DIAG_STAGE_TOTAL;
+    }
+    ZU_RC_TIP_DIAG_STAGE = null;
+    ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
     var nb = ZU_RC_TIP.querySelector(".zu-rc-body");
     if (nb && scroll) { try { nb.scrollTop = scroll; } catch (e) { } }
+    if (nb && anchorOffset !== null && anchorEvtKey) {
+      var newAnchor = zuRcTipFindEvtBtn(nb, anchorEvtKey);
+      if (newAnchor) {
+        try {
+          var delta = (newAnchor.getBoundingClientRect().top - nb.getBoundingClientRect().top) - anchorOffset;
+          if (delta) nb.scrollTop = Math.max(0, (nb.scrollTop || 0) + delta);
+        } catch (eA2) { }
+      }
+    }
     if (focusKey) zuRcTipFocusRestore(focusKey);
     zuRcTipLight();
     zuRcTipPlace();
@@ -1085,6 +1373,8 @@
     ZU_RC_TIP.addEventListener("mouseleave", zuRcTipOnLeave);
     ZU_RC_TIP.addEventListener("click", zuRcTipOnTap);
     ZU_RC_TIP.addEventListener("change", zuRcTipOnChange);
+    ZU_RC_TIP.addEventListener("scroll", zuRcTipOnScroll, { capture: true, passive: true });
+    ZU_RC_TIP.addEventListener("pointerdown", zuRcTipOnTipDown, true);
     return ZU_RC_TIP;
   }
   function zuRcTipWire() {
@@ -1144,6 +1434,7 @@
     ZU_RC_TIP_TAB = tab || zuRcTipDefaultTab();
     var tabs = zuRcTipTabs();
     if (!tabs.some(function (t) { return t[0] === ZU_RC_TIP_TAB; })) ZU_RC_TIP_TAB = "overview";
+    if (!wasOpen || prevTab !== ZU_RC_TIP_TAB) zuRcTipDiagReset();
     clearTimeout(ZU_RC_TIP_CLOSE_T);
     ZU_RC_TIP_CLOSE_T = 0;
     ZU_RC_TIP_OPEN = true;
@@ -1178,6 +1469,7 @@
     ZU_RC_TIP_HOVER = false;
     ZU_RC_TIP_ANCHOR = null;
     ZU_RC_TIP_EVTKEY = "";
+    zuRcTipDiagReset();
     if (ZU_RC_TIP) ZU_RC_TIP.style.display = "none";
   }
   function zuRcTipIsOpen() { return !!ZU_RC_TIP_OPEN; }
@@ -1194,13 +1486,49 @@
     ZU_RC_TIP_HOVER = false;
     ZU_RC_TIP_ANCHOR = null;
     ZU_RC_TIP_EVTKEY = "";
+    zuRcTipDiagReset();
     if (ZU_RC_TIP) {
       ZU_RC_TIP.removeEventListener("mouseenter", zuRcTipOnEnter);
       ZU_RC_TIP.removeEventListener("mouseleave", zuRcTipOnLeave);
       ZU_RC_TIP.removeEventListener("click", zuRcTipOnTap);
       ZU_RC_TIP.removeEventListener("change", zuRcTipOnChange);
+      ZU_RC_TIP.removeEventListener("scroll", zuRcTipOnScroll, true);
+      ZU_RC_TIP.removeEventListener("pointerdown", zuRcTipOnTipDown, true);
       try { ZU_RC_TIP.remove(); } catch (e) { }
       ZU_RC_TIP = null;
+    }
+  }
+  function zuRcTipOnScroll(e) {
+    if (!ZU_RC_TIP_OPEN || stale() || ZU_RC_TIP_TAB !== "diagnostics") return;
+    var t = e && e.target;
+    if (!t || !t.classList || !t.classList.contains("zu-rc-body")) return;
+    var top = t.scrollTop || 0;
+    if (top > ZU_RC_DIAG_SCROLL_PX) {
+      ZU_RC_TIP_DIAG_SCROLL_PIN = true;
+      zuRcTipDiagFreeze();
+      zuRcTipDiagSyncBar();
+      return;
+    }
+    var wasPin = ZU_RC_TIP_DIAG_SCROLL_PIN;
+    ZU_RC_TIP_DIAG_SCROLL_PIN = false;
+    if (wasPin && !ZU_RC_TIP_DIAG_MANUAL && !ZU_RC_TIP_EVTKEY) {
+      var pend = zuRcTipDiagPending();
+      zuRcTipDiagRelease();
+      if (pend.total > 0) {
+        if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
+        zuRcTipRender(false, false);
+      } else {
+        zuRcTipDiagSyncBar();
+      }
+    } else if (wasPin) {
+      zuRcTipDiagSyncBar();
+    }
+  }
+  function zuRcTipOnTipDown(e) {
+    if (!ZU_RC_TIP_OPEN || stale() || ZU_RC_TIP_TAB !== "diagnostics") return;
+    var t = e && e.target;
+    if (t && t.closest && t.closest(".zu-rc-body") && !t.closest("[data-zu-rc-diag-head]")) {
+      ZU_RC_TIP_DIAG_PRESS_AT = Date.now();
     }
   }
   function zuRcTipOnEnter() { clearTimeout(ZU_RC_TIP_CLOSE_T); ZU_RC_TIP_CLOSE_T = 0; }   /* 进入浮层保活 */
@@ -1277,13 +1605,15 @@
   /* ---------- 交互委托：交互响应同步落地（不用 rAF 合并关键路径） ---------- */
   function zuRcTipOnTap(e) {
     if (stale() || !ZU_RC_TIP_OPEN) return;
-    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-retry],[data-zu-rc-ff-setup],[data-zu-rc-ff-test],[data-zu-rc-period]") : null;
+    ZU_RC_TIP_DIAG_PRESS_AT = 0;
+    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-diag-pause],[data-zu-rc-diag-resume],[data-zu-rc-retry],[data-zu-rc-ff-setup],[data-zu-rc-ff-test],[data-zu-rc-period]") : null;
     if (!el) return;
     var d = el.getAttribute("data-zu-rc-tab");
     if (d) {
       ZU_RC_TIP_TAB = d;
       ZU_RC_TIP_METRIC = "";
       ZU_RC_TIP_EVTKEY = "";
+      zuRcTipDiagReset();
       zuRcTipRender(true, true);   /* Tab 切换才重置滚动；用户动作（鼠标点页签时按钮已拿到焦点） */
       /* 按 Tab 懒订阅（总规格 §4.2）：切 Tab 即重发 rc（force——00 分片的签名不含 rc 块，非 force 会被去重挡掉；
        * 主进程 rcRcSig 未变时 syncExtras 是空操作，重复发送只付一条消息） */
@@ -1308,10 +1638,34 @@
       else if (typeof pluginRequest === "function") { try { pluginRequest("resmon-fastfetch-test", {}); } catch (eFt2) { } }
       return;
     }
+    if (el.hasAttribute("data-zu-rc-diag-pause")) {
+      if (zuRcTipDiagIsHeld()) {
+        zuRcTipDiagResumeLive();
+      } else {
+        ZU_RC_TIP_DIAG_MANUAL = true;
+        zuRcTipDiagFreeze();
+        zuRcTipDiagSyncBar();
+      }
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-diag-resume")) {
+      zuRcTipDiagResumeLive();
+      return;
+    }
     if (el.hasAttribute("data-zu-rc-event")) {
       var key = el.getAttribute("data-zu-rc-event");
-      ZU_RC_TIP_EVTKEY = ZU_RC_TIP_EVTKEY === key ? "" : key;
-      zuRcTipRender(false, true);
+      var nextKey = ZU_RC_TIP_EVTKEY === key ? "" : key;
+      ZU_RC_TIP_EVTKEY = nextKey;
+      if (nextKey) {
+        zuRcTipDiagFreeze();
+      } else {
+        var curBody = ZU_RC_TIP ? ZU_RC_TIP.querySelector(".zu-rc-body") : null;
+        var curScroll = curBody ? (curBody.scrollTop || 0) : 0;
+        ZU_RC_TIP_DIAG_SCROLL_PIN = curScroll > ZU_RC_DIAG_SCROLL_PX;
+        if (!ZU_RC_TIP_DIAG_MANUAL && !ZU_RC_TIP_DIAG_SCROLL_PIN) zuRcTipDiagRelease();
+      }
+      if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
+      zuRcTipRender(false, true, key);
       return;
     }
     if (el.hasAttribute("data-zu-rc-retry")) {
@@ -1339,7 +1693,10 @@
     if (el.hasAttribute("data-zu-rc-diagfilter")) {
       ZU_RC_TIP_FILTER = el.value || "all";
       ZU_RC_TIP_EVTKEY = "";
-      zuRcTipRender(false, true);
+      ZU_RC_TIP_DIAG_SCROLL_PIN = false;
+      if (!ZU_RC_TIP_DIAG_MANUAL) zuRcTipDiagRelease();
+      if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
+      zuRcTipRender(true, true);
       return;
     }
     if (el.hasAttribute("data-zu-rc-sort")) {

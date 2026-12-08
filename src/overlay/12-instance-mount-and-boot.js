@@ -544,7 +544,7 @@
       enhanceQuotaChip();   // v96：额度 chip DOM 对账点（按钮重建/前插节点被挤走后兜回）
       enhanceModelPuller();   // v132：宿主设置页按钮 DOM 对账点（进设置页/React 重建后兜回，幂等）
       enhanceGitChip();     // v96：同点对账（React 重建工具行后重挂/位置兜回/紧凑态切换）
-      syncMarketChip();     // v658：行情芯片 DOM 对账点（工具行 React 重建后兜回，幂等）
+      syncMarketChip();     // v661：行情芯片 DOM 对账点（工具行 React 重建后兜回，幂等）
       enhancePromptBtn();   // v344：增强按钮 DOM 对账点（React 重建工具行/位置挤走后兜回）
       syncTpsChip();        // v146：速率 chip DOM 对账点（React 重建工具行/位置挤走后兜回；非精简主题内部门控摘除）
       if (typeof zuRcTick === "function") zuRcTick();     // v500：资源中心顶栏对账拍（内部 250ms 节流 + 24px 迟滞；typeof 守卫兼容切片沙箱）
@@ -1498,6 +1498,7 @@
         try { zuSettingsCoord.deactivate(settingsOwnerId); } catch (eDeact) { }
       }
       if (typeof epTestStop === "function") epTestStop();
+      if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancelIfOwner) { try { __perfDiag.cancelIfOwner(typeof __perfDiagOwner !== "undefined" ? __perfDiagOwner : undefined); } catch (e) { } }   /* v670：只取消本实例武装的采样，不掐别人 */
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
@@ -1553,6 +1554,7 @@
       }
       restoreEnhanceBtn(true);   // v344：摘除增强按钮（清相位与定时器，不留孤儿节点）；v344.3：dispose 中断在途增强请求
       restoreTpsChip();   // v146：摘除精简模式速率 chip（含在显 tooltip）
+      restoreMarketChip();   // v661：摘掉行情芯片（含在显详情卡；pane 回收时防卡悬挂）
       restoreGitChip();   // v96：摘掉本 pane 的 Git chip（含在显 tooltip）
       restoreSysmonChip();   // v356：摘掉本 pane 的系统状态 chip（含在显 tooltip）
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356 review：dispose 后 chip 早退分支不触发重算，须无条件补发（末实例销毁即停采样）
@@ -1738,6 +1740,8 @@
     try { if (typeof zuProjRunBoot === "function") zuProjRunBoot(); } catch (e) { }
     /* v563：侧栏「归档管理」快捷按钮是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuArchBoot === "function") zuArchBoot(); } catch (e) { }
+    /* 左栏「市场行情」入口是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuMktNavBoot === "function") zuMktNavBoot(); } catch (e) { }
     /* v603：套餐限额恢复自动续跑是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；
      * 默认关（zusage3.autoResume 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuQarBoot === "function") zuQarBoot(); } catch (e) { }
@@ -1797,6 +1801,8 @@
       } catch (e) { FATAL.statsWakeErr = String(e); }
     }, 300);
   }
-/* 产物末尾以 `})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
+/* 产物末尾以 `//# sourceURL=zusage-overlay.js
+})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
  * 需要访问闭包内 state 与 renderAll；12 是最后一个分片，必须保留该收尾。 */
+//# sourceURL=zusage-overlay.js
 })();

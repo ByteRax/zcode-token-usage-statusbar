@@ -44,7 +44,7 @@ for (const lang of ['zh', 'en']) {
     const view = speedView({ complete: false, runningTool: agentTool, characterRate: null, observedMs: 0 }, null, fresh);
     assert.equal(view.text, 'Agent' + est + '45.2 t/s');
     assert.equal(view.phase, 'tool');
-    assert.equal(view.cls, 'dim');
+    assert.equal(view.cls, 'warm', 'v672 子代理面取 t/s 档位色：45.16 落 40–70 一般档');
   });
 
   test(`${lang}: multiple running agents get ×N suffix with the summed rate`, () => {

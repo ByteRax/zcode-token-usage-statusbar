@@ -135,12 +135,11 @@ function mktGwParseRequest(line) {
 }
 
 // ---- 角色权限矩阵（架构分册 §6.2） ----
-// → null（允许）| { code, message }；mcp 关闭（market_mcp_enabled=false）时查询回 disabled（总纲 §9.4 门 2）
-function mktGwCheckPermission(role, action, query, isMcpEnabled) {
+// → null（允许）| { code, message }；2026-12-07 起 MCP 不再设第二道门（ADR D34）：行情模块启用即提供只读行情工具
+function mktGwCheckPermission(role, action, query) {
   if (action === "health") return null;
   if (action !== "query" || !mktGwIsPlainObject(query)) return { code: "invalid_data", message: "bad request" };
   if (role === "mcp") {
-    if (isMcpEnabled === false) return { code: "disabled", message: "market mcp is disabled" };
     var cap = typeof query.capability === "string" ? query.capability : "";
     if (cap.length === 0 || !mktIsOwn(MKT_GW_MCP_CAPABILITIES, cap)) {
       return { code: "unsupported", message: "capability not allowed for role mcp" };

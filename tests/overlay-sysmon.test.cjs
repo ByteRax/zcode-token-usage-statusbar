@@ -619,17 +619,19 @@ test('源码契约：条面格门控/远程排除/原地刷新/窄宽钩子/订�
 });
 
 test('inject-main sysmon 订阅链：want 记账/配置透传/非法 projectPath 拒绝', () => {
-  const inject = fs.readFileSync(path.join(root, 'inject-main.cjs'), 'utf8');
-  const a = inject.indexOf('function handleSysmonRequest(req, wc) {');
-  const b = inject.indexOf('/* ---------- v202 更新日志', a);
+  // 订阅链的实现在 domain-sysmon.cjs（主进程业务域）：从校验器那行切到模块导出之前（内核只剩同名路由）
+  const domain = fs.readFileSync(path.join(root, 'domain-sysmon.cjs'), 'utf8');
+  const a = domain.indexOf('const sysmonValidPath = ');
+  const b = domain.indexOf('\nmodule.exports = { id:', a);
   assert.ok(a >= 0 && b > a, 'handleSysmonRequest 切片锚点');
-  const seg = inject.slice(a, b);
+  const seg = domain.slice(a, b);
   const subs = new Map();
   const calls = { apply: [], sub: [], delivered: [] };
   const ctx = {
     sysmonSubs: subs,
     sysmonConfigs: new Map(),
     sysmonPaths: new Map(),
+    sysmonRcProto: new Map(),
     sysmonClient: { applyConfig: (c, p) => calls.apply.push([c, p]), setSubscribed: (w) => calls.sub.push(w) },
     gitPathOk: (p) => p === '/ok',
     path: { isAbsolute: (p) => p === '/ok' },

@@ -253,7 +253,7 @@ test('open: one shared-shell modal, two themed art cards, close button focused, 
   assert.ok(ctx.themeDark && imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artDark || i.src === ctx.ZU_CS_QR_ASSETS.support.artDark), '深色主题取 artDark');
   const boxes = ov.querySelectorAll('[data-zu-cs-box]');
   assert.equal(boxes.length, 2, '两张二维码容器');
-  assert.equal(ov.querySelectorAll('button').length, 1, '单视图：唯一按钮=壳关闭钮（无放大/保存/查看标准码）');
+  assert.equal(ov.querySelectorAll('button').length, 2, '单视图：唯一卡片动作按钮=壳关闭钮 + 一枚名单导航按钮（v685，无放大/保存/查看标准码）');
   assert.equal(ctx.__doc.activeElement.classList.contains('zu-mp-close'), true, '打开聚焦可见关闭按钮');
   assert.equal(ov.querySelector('.zu-mp-title').textContent, '联系与支持');
   assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '联系与支持');
@@ -383,4 +383,39 @@ test('light theme open picks artLight assets', () => {
   const ov = ctx.open();
   const imgs = imgsOf(ctx, '.zu-cs-ov');
   assert.ok(imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artLight || i.src === ctx.ZU_CS_QR_ASSETS.support.artLight));
+});
+
+/* ---------- v685 名单互切导航行（specs/supporters.md）：单视图唯一放宽 = +一枚名单导航按钮 ---------- */
+test('v685 supnav row: one nav button at the bottom above the live region; click single-layer switches to the list modal without any request', () => {
+  const ctx = mkEnv();
+  let reqs = 0;
+  ctx.pluginRequest = () => { reqs++; return ''; };   // 计数桩：二维码弹窗零名单请求
+  const ov = ctx.open();
+  const nav = ov.querySelector('.zu-cs-supnav');
+  assert.ok(nav && nav.querySelector('.zu-cs-supnav-btn'), '导航行 + 按钮存在');
+  assert.equal(nav.querySelectorAll('button').length, 1, '导航行只有一枚按钮');
+  assert.match(nav.querySelector('.zu-cs-supnav-btn').textContent, /查看支持者名单/);
+  const kids = nav.parentElement.children;
+  assert.equal(kids[kids.indexOf(nav) + 1].classList.contains('zu-cs-live'), true, '导航行紧邻 live region 之前（内容底部）');
+  nav.querySelector('.zu-cs-supnav-btn').click();
+  assert.equal(reqs, 0, '二维码弹窗不读名单、不发请求');
+  assert.ok(ctx.mpModal.classList.contains('zu-sup-ov'), '单层切换到名单弹窗');
+  assert.equal(ctx.__doc.body.querySelectorAll('.zu-mp-ov').length, 1, '同一时刻只有一层弹窗');
+  /* 能力帧缺省桩（mkEnv window 无 supporters）：名单弹窗直接 UNAVAILABLE 视图 */
+  assert.match(ctx.mpModal.querySelector('.zu-sup-statebox').textContent, /当前版本暂不支持获取名单/);
+  assert.ok(ctx.mpModal.querySelector('.zu-cs-supnav') === null, '名单弹窗无二维码导航行（单向入口在二维码侧）');
+});
+
+/* v697（每日巡检 WDA-131）：短视口的内滚落在 .zu-cs-overview 自己身上——纵向 flex 子项缺省 min-height:auto 不收缩，
+ * 两张艺术码卡与导航行会画出圆角框外（名单视图内滚容器 v699 起是 .zu-sup-scroll（.zu-sup-body 不再纵滚），二维码视图此前没有对应规则）。壳的 76vh 只约束
+ * 内容盒，单补内滚会让原先装得下的高度（隔离 Chromium 实测 800×500）多出一条滚动条，所以高度帽一并改成按视口留边。
+ * 源码契约钉；像素表现由真实渲染验收。 */
+test('contact-support overview is its own scroll container on short viewports (v697 source lock)', () => {
+  const css = readOverlayPart('06-instance-dom-and-styles.js');
+  const scroll = '".zu-cs-overview{min-height:0;overflow-y:auto}"';   // 连引号一起找：台账行里提到同一段文字不算
+  assert.ok(css.includes(scroll), '内滚规则缺失：短视口下内容画出圆角框外');
+  assert.ok(css.includes('".zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}"'),
+    '壳的高度帽须按视口留边（壳是 content-box：100vh − 上下各 16px − 40px 内边距 − 2px 边框）：沿用 76vh 会让装得下的高度也出滚动条');
+  const later = css.slice(css.indexOf(scroll) + scroll.length);
+  assert.ok(!/\.zu-cs-overview\s*\{[^}]*overflow/.test(later), '后续规则不得改写 .zu-cs-overview 的 overflow');
 });

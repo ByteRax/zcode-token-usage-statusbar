@@ -106,8 +106,23 @@ class ForbidRuleTests(TreeCase):
                 hits = [v for v in self.run_only(rid) if v["id"] == rid]
                 self.assertEqual(len(hits), 1, "违规样本没有被抓到：%s" % hits)
                 self.assertEqual((hits[0]["file"], hits[0]["line"]), (rel, 1))
+            self.put(rel, good + "\n")
+            self.assertEqual([v for v in self.run_only(rid) if v["id"] == rid], [], "干净样本被误报")
+
+    def test_python3_as_a_fallback_literal_is_forbidden(self):
+        # `const PY = process.env.X || 'python3'` 再 execFileSync(PY, …)：字面量不紧挨调用，CV-77 原样式抓不到。
+        # Windows 上没有 python3 别名，这类夹具要么整块静默跳过（零覆盖），要么直接 ENOENT 红。
+        rel = "tests/x.test.cjs"
+        for bad in ("const PY = process.env.ZUSAGE_PYTHON || 'python3';",
+                    'const PYTHON = process.env.ZU_PYTHON || "python3";'):
+            with self.subTest(bad=bad):
+                self.put(rel, bad + "\n")
+                self.assertEqual(len(self.run_only("CV-77")), 1, "兜底值写死 python3 必须被抓到")
+        for good in ('const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");',
+                     "const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');"):
+            with self.subTest(good=good):
                 self.put(rel, good + "\n")
-                self.assertEqual([v for v in self.run_only(rid) if v["id"] == rid], [], "干净样本被误报")
+                self.assertEqual(self.run_only("CV-77"), [], "平台回退链不得误报")
 
     def test_comments_are_stripped_before_matching_when_the_rule_says_so(self):
         rule = next(r for r in cc.RULES if r["id"] == "CV-01")
@@ -323,6 +338,21 @@ class RepoFactRuleTests(TreeCase):
         self.assertEqual(self.run_only("CV-64"), [])
         self.put(base + ".claude-plugin/plugin.json", json.dumps({"name": "zcode-token-usage-statusbar", "version": "1.0.1"}))
         self.assertEqual([h["detail"] for h in self.run_only("CV-64")], ["版本不一致：1.0.0、1.0.1"])
+
+    def test_plugin_mirrors_match_root_bytes(self):
+        # CV-85：sync_plugin.FILES 的根文件与 plugins/ 镜像必须字节一致——只动根文件不跑
+        # sync_plugin 的 PR 会把镜像漂移带进 main（#807 只改根 patch_install.py 漏同步镜像实证）。
+        # FILES 里另一项 b.py 不落盘：根文件缺失归 sync_plugin --check 的「根文件缺失」管，这里不误报。
+        self.put("sync_plugin.py", MINI_SYNC_PLUGIN)
+        self.put("a.py", "x = 1\n")
+        self.put("plugins/zcode-token-usage-statusbar/a.py", "x = 1\n")
+        self.assertEqual(self.run_only("CV-85"), [])
+        self.put("a.py", "x = 2\n")   # 根文件先行改动、镜像没跟上＝#807 的形态
+        hits = self.run_only("CV-85")
+        self.assertEqual([(h["id"], h["file"]) for h in hits], [("CV-85", "plugins/zcode-token-usage-statusbar/a.py")])
+        self.assertIn("跑 python3 sync_plugin.py", hits[0]["detail"])
+        (self.root / "plugins/zcode-token-usage-statusbar/a.py").unlink()   # 镜像缺失同样是漂移
+        self.assertEqual([h["detail"] for h in self.run_only("CV-85")], ["插件镜像缺失（根文件 a.py 在册）：跑 python3 sync_plugin.py"])
 
 
 PET_DEPS = """      deps: (() => {

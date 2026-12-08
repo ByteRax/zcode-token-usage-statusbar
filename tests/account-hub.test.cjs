@@ -258,10 +258,11 @@ function mainFixture(t) {
     setTimeout: (fn, ms) => { const handle = { unref() { unrefed++; } }; timers.set(handle, { fn, ms }); return handle; },
     clearTimeout: (handle) => timers.delete(handle),
     /* 文件尾部的真实退出接线会碰到的 loader 级状态：最小替身，只记录先后顺序 */
-    shuttingDown: false, mobileDiscovery: 0, mobileTarget: null, mobileRelay: null, retryTimer: 0, debounceTimer: 0,
-    wakePending: false, pendingZipDebounce: 0, pendingZipWatcher: null, pendingZipTimer: null, dbWatcher: null,
+    shuttingDown: false, mobileDiscovery: 0, mobileTarget: null, mobileRelay: null,
+    pendingZipDebounce: 0, pendingZipWatcher: null, pendingZipTimer: null,
     gitWatchTimer: 0, gitWatchers: new Map(),
-    stopResident: () => { order.push("stop-resident"); }, disposeQuotaSubsystem() {},
+    /* 主进程业务域（含常驻查询泵）在退出时由监督核一并释放，常驻进程在泵域的 dispose 里停：这里只记录先后顺序 */
+    mainRuntime: { shutdown: () => { order.push("stop-resident"); } }, disposeQuotaSubsystem() {},
     /* setAccountHubConfig 用到的 loader 级符号：HERE 是运行目录，pythonArgv 是解释器参数 */
     HERE: __dirname, pythonArgv: () => ({ exe: "python", pre: [], source: "fixture", epoch: 0 }),
     /* 配置写入走 plugin-updater.updateConfig：这里只记录补丁内容，参数校验用例据此判断被拒的值有没有落盘 */

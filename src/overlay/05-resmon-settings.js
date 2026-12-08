@@ -25,7 +25,7 @@ var ZU_RC_INT_FIELDS = [
   ["batteryIntervalMs", 10, 600, "电池", "Battery", "无电池设备标记不适用。", "Marked not applicable without a battery."],
   ["procNetIntervalMs", 10, 60, "应用网络", "App network", "ZCode 进程树的收发字节；每次采样本身约 5 秒，下限 10 秒。", "Network bytes of the ZCode process tree; one sample itself takes ~5 s, so 10 s is the floor."]
 ];
-/* 13 项补丁（9 常规 + 4 实验）；文案四要素：做什么 / 不做什么 / 代价 / 生效状态（尾缀 + 动态状态） */
+/* 14 项补丁（9 常规 + 5 实验，v570 起含 stormGuard）；文案四要素：做什么 / 不做什么 / 代价 / 生效状态（尾缀 + 动态状态） */
 var ZU_RC_PATCHES = [
   ["throttle", false, "渲染通知合并", "Render-notice coalescing",
     "仅合并经过验证的渲染通知，尾随必达；可能增加文字显示延迟。参考窗口见基础通知窗口，未在本机验证收益。", "Coalesces verified render notifications only, trailing delivery guaranteed; may add text-display latency. Reference window follows the base notice window; benefit not verified locally."],
@@ -808,7 +808,7 @@ function zuRcSetMaintHtml(c) {
     }) +
     zuRcSetRow({
       name: L("宿主 / 上游参考", "Host / upstream reference"),
-      desc: L("上游 lagfix v0.4.5（参考提交 520b224f，只读移植参考，未在本机验证）。", "Upstream lagfix v0.4.5 (commit 520b224f, read-only porting reference, not verified locally)."),
+      desc: L("上游 lagfix v0.4.6（参考提交 520b224f 基线 + 16d1254b 增量，只读移植参考，未在本机验证）。", "Upstream lagfix v0.4.6 (baseline 520b224f + delta 16d1254b, read-only porting reference, not verified locally)."),
       /* 闭合标签在 zuRcSetEsc 之外：写进实参会被转义成正文（夹具截图里徽标显示成字面 v?</span>，2026-11-29 用例矩阵核对发现） */
       ctrl: '<span class="zu-rc-pill">' + zuRcSetEsc("v" + ((typeof state !== "undefined" && state && state.pluginUpdate && state.pluginUpdate.version) || "?")) + "</span>"
     }) +

@@ -21,7 +21,7 @@ var PC4_CFG_DEFAULTS = {
   sleep: { autoDoze: true, dreamMode: "normal", defaultPose: "random" },
   appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
   environment: {
-    dayNight: true,
+    dayNight: false,
     weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
   },
   interaction: {

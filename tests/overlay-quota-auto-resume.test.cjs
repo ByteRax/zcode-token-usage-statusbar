@@ -29,11 +29,13 @@ function futureBannerText(minAhead) {
 /* ---------- 极简 DOM 桩（回链字段不可枚举，防差分炸弹） ---------- */
 const SEL_RE = /^\[([a-zA-Z-]+)(?:="([^"]*)")?\]$/;
 function matchSel(el, sel) {
-  const m = SEL_RE.exec(sel);
-  if (!m) return false;
-  const v = el.getAttribute(m[1]);
-  if (m[2] === undefined) return v != null && v !== '';
-  return v === m[2];
+  return String(sel).split(',').some((s) => {
+    const m = SEL_RE.exec(s.trim());
+    if (!m) return false;
+    const v = el.getAttribute(m[1]);
+    if (m[2] === undefined) return v != null && v !== '';
+    return v === m[2];
+  });
 }
 function makeEl(name) {
   const el = {
@@ -116,7 +118,7 @@ function buildSession(opts) {
   if (opts.sid !== null) pane.setAttribute('data-session-id', opts.sid || 'session_aaa');
   const region = makeEl('region');
   const banner = makeEl('banner');
-  banner.setAttribute('data-testid', 'v4-session-quota-banner');
+  banner.setAttribute('data-testid', opts.bannerTestid || 'v4-session-quota-banner');
   banner.textContent = opts.bannerText || BANNER_TEXT;
   const card = makeEl('card');
   const input = makeEl('input');
@@ -2667,4 +2669,83 @@ test('早发×跨会话（2026-12-06 真机场景）：核销后不在场的多�
   assert.ok(sb.zuQarLastFire.session_goal > 0 && sb.zuQarLastFire.session_goal2 > 0);
   assert.equal(sb.zuQarEntries.length, 0);
   assert.equal(w.main.getAttribute('data-session-id'), 'session_cur');
+});
+
+/* ---------- v700：ZCode 4.2 限额横幅改版适配 + 早发豁免空闲门 ---------- */
+const BANNER_42_TEXT = '套餐额度已耗尽，可加购、升级或等待重置。';
+
+test('v700 4.2 横幅：conversation-credits-buy 锚点武装，文案无时刻按额度源 fiveHour 窗口兜底（秒/毫秒自适应）', () => {
+  const winResetSec = Math.floor(Date.now() / 1000) + 90 * 60;   // 额度源窗口给秒（真机形态）
+  const sess = buildSession({ bannerTestid: 'conversation-credits-buy', bannerText: BANNER_42_TEXT });
+  const sb = makeSandbox(sess);
+  sb.state.data.quota = { sources: { bigmodel: { status: 'ok', stale: false, windows: winOf(100, winResetSec) } } };
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  assert.equal(sb.zuQarEntries.length, 1, '4.2 锚点 + quota 窗口兜底 → 武装');
+  assert.equal(sb.zuQarEntries[0].sid, 'session_aaa');
+  assert.equal(sb.zuQarEntries[0].resetAt, winResetSec * 1000, '兜底时刻=窗口 resetsAt（秒折毫秒）');
+});
+
+test('v700 4.2 横幅 fail-closed：额度数据缺席 / 源非 ok / stale / 窗口无 resetsAt 都不武装；旧文案仍优先', () => {
+  const mk = (quota) => {
+    const s = buildSession({ bannerTestid: 'conversation-credits-buy', bannerText: BANNER_42_TEXT });
+    const sb = makeSandbox(s);
+    if (quota) sb.state.data.quota = quota;
+    sb.localStorage.setItem('zusage3.autoResume', '1');
+    sb.zuQarBoot();
+    return sb;
+  };
+  assert.equal(mk(null).zuQarEntries.length, 0, '无 quota 数据不武装');
+  assert.equal(mk({ sources: {} }).zuQarEntries.length, 0, '无任何源不武装');
+  assert.equal(mk({ sources: { bigmodel: { status: 'error', windows: winOf(0, 123) } } }).zuQarEntries.length, 0, '源非 ok 不兜底');
+  assert.equal(mk({ sources: { bigmodel: { status: 'ok', stale: true, windows: winOf(0, 123) } } }).zuQarEntries.length, 0, 'stale 源不兜底');
+  assert.equal(mk({ sources: { bigmodel: { status: 'ok', windows: winOf(0, null) } } }).zuQarEntries.length, 0, '窗口无 resetsAt（刚核销形态）不兜底');
+  assert.equal(mk({ sources: { a: { status: 'ok', windows: winOf(100, 1796725493000) }, b: { status: 'ok', windows: winOf(60, 1796725493000 + 1800000) } } }).zuQarEntries.length, 0, '多源窗口分歧超匹配带不兜底');
+  const multi = mk({ sources: { a: { status: 'ok', windows: winOf(100, 1796725493000) }, b: { status: 'ok', windows: winOf(60, 1796725493000 + 60000) } } });
+  assert.equal(multi.zuQarEntries.length, 1, '多源窗口同带收敛照常兜底');
+  assert.equal(multi.zuQarEntries[0].resetAt, 1796725493000, '收敛取同带的窗口时刻');
+  // 旧文案（带时刻）在场时优先文本解析，即便 quota 窗口是另一值
+  const s4 = buildSession();
+  const sb4 = makeSandbox(s4);
+  sb4.state.data.quota = { sources: { bigmodel: { status: 'ok', windows: winOf(100, 999999) } } };
+  sb4.localStorage.setItem('zusage3.autoResume', '1');
+  sb4.zuQarBoot();
+  assert.equal(sb4.zuQarEntries.length, 1);
+  assert.equal(sb4.zuQarEntries[0].resetAt, new Date(2026, 11, 4, 15, 0, 38).getTime(), '旧横幅文本时刻优先于 quota 兜底');
+});
+
+test('v700 早发豁免空闲门：用户在场（刚有输入）早发仍切会话发送；到点路径照旧 wait', async () => {
+  const w = buildWorld();
+  const sb = makeSandbox(w.cur);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.ZU_QR_SETTLE_MS = 10;
+  sb.ZU_QR_RESTORE_MS = 10;
+  const R = Date.now() + 90 * 1000;   // 未到点：只能走早发
+  const list = [{ sid: 'session_goal', reset_at: R, at: Date.now() - 3600000 }];
+  sb.state.data = { quota_interrupted: list, quota: { sources: { bigmodel: { status: 'ok', windows: winOf(100, R) } } } };   // 撞限同窗：先进见证表（带外认恢复的前提）
+  sb.zuQarBoot();
+  sb.zuQarProcess(Date.now());   // 对账武装 + 记见证
+  assert.equal(sb.zuQarEntries.length, 1);
+  sb.zuQarEntries[0].recordedAt = EARLY_AGO(sb);   // 中断已满 5 分钟
+  // 用户在场：刚敲过键盘（不拨 idle）——旧实现这里恒 wait，早发永远轮不到切换
+  assert.ok(Date.now() - sb.zuQarLastInput < sb.ZU_QR_IDLE_MS, '前置：用户在场');
+  sb.state.data = { quota_interrupted: list, quota: { sources: { bigmodel: { status: 'ok', windows: winOf(4, R + 7200000) } } } };   // 恢复后新窗（带外）+ 低用量
+  sb.zuQarProcess(Date.now());
+  assert.ok(await until(() => w.switched.length >= 1, 2000), '早发豁免空闲门：用户在场也切过去，实际：' + JSON.stringify(w.switched));
+  assert.ok(await until(() => sb.zuQarLastFire.session_goal > 0, 2000), '发送成功');
+  assert.ok(await until(() => w.main.getAttribute('data-session-id') === 'session_cur', 2000), '发完切回原会话');
+  assert.deepEqual(w.goal.input.api.setCalls, [RESUME_TEXT]);
+  // 对照：到点路径（复用同一沙箱构造新条目）用户在场仍 wait，不切
+  const w2 = buildWorld();
+  const sb2 = makeSandbox(w2.cur);
+  sb2.localStorage.setItem('zusage3.autoResume', '1');
+  const R2 = Date.now() - 5 * 60000;   // 已过重置时刻（到点窗口）
+  sb2.state.data = { quota_interrupted: [{ sid: 'session_goal', reset_at: R2, at: Date.now() - 3600000 }] };
+  sb2.zuQarBoot();
+  sb2.zuQarProcess(Date.now());   // 对账武装（不在场条目）
+  assert.equal(sb2.zuQarEntries.length, 1);
+  sb2.zuQarEntries[0].nextTryAt = Date.now() - 1000;   // 到点且过了重试间隔
+  assert.ok(Date.now() - sb2.zuQarLastInput < sb2.ZU_QR_IDLE_MS, '前置：用户在场');
+  sb2.zuQarProcess(Date.now());
+  assert.equal(w2.switched.length, 0, '到点路径用户在场仍不抢视图');
 });

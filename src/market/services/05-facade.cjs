@@ -19,11 +19,13 @@ function mktCreateService(deps) {
   const admissionTable = d.admission === undefined ? MARKET_PROVIDER_ADMISSION : (Array.isArray(d.admission) ? d.admission : []);
   const transportRef = d.transport || null;
 
-  /* ---------- ADR D27（V3.1 E06）：逐源同意记录第三道门（登记装配的单一执行点） ----------
-   * cfg.market_provider_consents 存在（键在）即进入三道门：记录存在且 admission 等于该源**当前**登记状态
-   * 才登记；记录缺失或不匹配 → 不登记（等同未启用，fail-closed），准入状态变化后旧 enabled:true 不再联网。
+  /* ---------- ADR D27（V3.1 E06；2026-12-07 修订）：逐源同意记录第三道门（登记装配的单一执行点） ----------
+   * cfg.market_provider_consents 存在（键在）即进入三道门：有记录时 admission 必须等于该源**当前**登记状态
+   * 才登记（准入状态变化后旧记录不再联网，fail-closed）；**记录缺失**的 APPROVED 源放行——2026-12-07
+   * 维护者决定「已准入的数据源默认开启」，默认启用不经显式开关、没有记录，不能再当未同意挡掉；
+   * 显式开关仍照旧写记录。BLOCKED 源缺记录照旧挡（本就被第一道门拦）。
    * cfg 不带 consents 键 → 旧行为（登记 × 启用两道门，旧调用方/测试兼容；生产链 applyConfig 必带）。
-   * 登记表归服务所有：两处装配点都传过滤后的准入表；BLOCKED 源本就被第一道门挡住，用户不能覆盖。 */
+   * 登记表归服务所有：两处装配点都传过滤后的准入表。 */
   let consentMap = null;             // null = 调用方没带 consents 键（两道门）；对象 = 三道门生效
   function consentsInto(cfg) {
     if (cfg == null || mktIsOwn(cfg, "market_provider_consents") === undefined) { consentMap = null; return; }
@@ -33,7 +35,8 @@ function mktCreateService(deps) {
   function consentAllows(rec) {
     if (consentMap === null) return true;                       // 两道门（兼容）
     const recCfg = mktIsOwn(consentMap, rec.id);
-    return !!(recCfg && typeof recCfg === "object" && recCfg.admission === rec.admission);
+    if (!recCfg || typeof recCfg !== "object") return rec.admission === "APPROVED";   // 缺记录：已准入源默认开启放行；BLOCKED 照挡
+    return recCfg.admission === rec.admission;                  // 有记录：必须与当前登记状态一致（含「曾经 enabled 后被改判」的恢复路径）
   }
   function consentedAdmissionTable() {
     if (consentMap === null) return admissionTable;
@@ -64,7 +67,19 @@ function mktCreateService(deps) {
   const initialConfig = d.config == null ? {} : d.config;
   consentsInto(initialConfig);   // 先吸收同意记录：登记表装配就要过第三道门（ADR D27）
   lastConsentSig = consentSignature();
-  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: consentedAdmissionTable() });
+  /* needsCredential 源（金十）的凭据门：登记装配时没有可用凭据就不登记（2026-12-07 用户自备 Token 模式）；
+   * setCredential 变更凭据档后按指纹变化重建登记表（见 rebuildRegistry / setCredential）。 */
+  function credentialPresent(profile) {
+    const v = credentials.has(profile) ? credentials.get(profile) : null;
+    return typeof v === "string" && v.length > 0;
+  }
+  function credentialSignature() {
+    const parts = [];
+    for (const rec of admissionTable) parts.push(rec && rec.needsCredential === true ? (credentialPresent(rec.id) ? "1" : "0") : ".");
+    return parts.join("");
+  }
+  let lastCredSig = credentialSignature();
+  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: consentedAdmissionTable(), credentialGet: credentialPresent });
   configProvidersInto(initialConfig);
 
   const cache = mktCreateCache({ now });
@@ -1093,22 +1108,25 @@ function mktCreateService(deps) {
   }
 
   /* 登记表随配置即刻重建（此前 routeOverride 只写不读，运行期改 market_routes 要等下次启动才生效）：
-   * 登记表是 routes 与「准入 × 启用」的唯一载体，所以路由顺序或任一源的启用状态变了都重建。
-   * 生产链上引擎不注入 registry（10-engine.cjs 的 ensureServices 交 config + admission），重建走的就是这里；
-   * 注入了 registry 的夹具不重建——那是调用方自己的替身。 */
+   * 登记表是 routes 与「准入 × 启用（× 凭据）」的唯一载体，所以路由顺序、任一源的启用状态或
+   * needsCredential 源的凭据在场与否变了都重建。生产链上引擎不注入 registry（10-engine.cjs 的
+   * ensureServices 交 config + admission），重建走的就是这里；注入了 registry 的夹具不重建——那是调用方自己的替身。 */
   function rebuildRegistry(prevRoutes, prevEnabled) {
     if (d.registry) return;
     const sig = consentSignature();
     const consentChanged = sig !== lastConsentSig;   // consent 门结果变了：登记表必须重建（ADR D27）
     lastConsentSig = sig;
-    if (!consentChanged && routeOverride === prevRoutes) {
+    const credSig = credentialSignature();
+    const credChanged = credSig !== lastCredSig;     // needsCredential 源的凭据在场与否变了：同样必须重建
+    lastCredSig = credSig;
+    if (!consentChanged && !credChanged && routeOverride === prevRoutes) {
       let sameEnabled = true;
       for (const rec of admissionTable) {
         if (rec && (prevEnabled[rec.id] === true) !== (enabledSet[rec.id] === true)) { sameEnabled = false; break; }
       }
       if (sameEnabled) return;
     }
-    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: consentedAdmissionTable() });
+    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: consentedAdmissionTable(), credentialGet: credentialPresent });
   }
 
   function setCredential(profileId, value) {
@@ -1117,6 +1135,9 @@ function mktCreateService(deps) {
     credentials.set(p, value == null ? null : String(value));
     bumpEpoch(p);                    // 只 fence 该凭据档；不重置本地预算
     breaker.resumeProfile(p);        // auth 冻结与 quota 暂停随凭据变更解除
+    /* needsCredential 源（金十）凭据在场与否可能翻转：触发登记表重建（启用中的金十没 Token 不在册，
+     * 设好 Token 立即入册；清掉 Token 反向出册）。没变化的重建会被 rebuildRegistry 的指纹判等挡掉。 */
+    try { rebuildRegistry(routeOverride, Object.assign({}, enabledSet)); } catch { /* 重建失败保旧表 */ }
     emitSystem("auth", null);
   }
 
@@ -1219,8 +1240,9 @@ function mktCreateService(deps) {
         usage: { day: u.day, counts: u.counts },
       });
     }
-    /* ADR D27：被 consent 门拦下但仍处启用态的 APPROVED 源——登记表里没有，health 补一条脱敏条目
-     * （consentOk:false），设置/诊断层据此提示「准入状态已变化，需重新确认」。 */
+    /* ADR D27 + D32：APPROVED ∧ enabled 但未登记的源——登记表里没有，health 补一条脱敏条目。
+     * gateReason 区分拦它的那道门：needsCredential 源缺凭据（金十未设 Token）→ "credential"（用户该做的是
+     * 填 Token，重新开关无效）；consent 记录不符 → "consent"（重新开启一次即恢复）。 */
     const registeredIds = Object.create(null);
     for (const p of registry.providers) registeredIds[p.id] = true;
     for (const rec of admissionTable) {
@@ -1232,6 +1254,7 @@ function mktCreateService(deps) {
         admission: rec.admission,
         enabled: true,
         consentOk: false,
+        gateReason: rec.needsCredential === true && !credentialPresent(rec.id) ? "credential" : "consent",
         circuit: { state: "closed", openUntil: null, halfOpenProbe: false },
         budget: { used: u.used, limit: null, day: u.day },
         usage: { day: u.day, counts: {} },

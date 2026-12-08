@@ -84,6 +84,7 @@
       state.quotaEnabled = false; state.resetBadge = false; state.quotaSources = [];
     }
     if (s && typeof s.insightsEntryEnabled === "boolean") { state.insightsEntryEnabled = s.insightsEntryEnabled; state.insightsEntrySupported = true; }   // v504：旧主进程不推该字段，勾选框保持置灰
+    if (s && typeof s.healSecondJumpEnabled === "boolean") { state.healSecondJumpEnabled = s.healSecondJumpEnabled; state.healSecondJumpSupported = true; }   // v684：同上，更新后自动第二跳开关随帧合并
     if (s && s.sessionAssets && typeof s.sessionAssets.enabled === "boolean") state.sessionAssets = s.sessionAssets;   // v660：同上，资源中心开关随帧合并
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
       state.enhanceEnabled = false;
@@ -1376,7 +1377,7 @@
     rstTip.style.display = "none";
     rstTipFor = null;
   }
-  /* ---------- v658 行情芯片详情卡（.zusage-mkt-tip）：浮层自绘、自管生命周期 ----------
+  /* ---------- v661 行情芯片详情卡（.zusage-mkt-tip）：浮层自绘、自管生命周期 ----------
    * 宿主插槽 tooltip（Radix）遇任意 scroll 事件即收；流式输出期间 v4-timeline ~120ms 连续
    * 自动滚动，悬停气泡秒死（2026-12-07 真机 CDP 实证：OPEN → 5ms scroll → 165ms CLOSE，
    * 指针未离触发器、触发器零 DOM 变动；流式停止时对照气泡稳定存活）。芯片载荷由行情扩展
@@ -1388,6 +1389,7 @@
   mktTip.style.maxWidth = "min(420px,calc(100vw - 24px))";
   mktTip.style.display = "none";
   document.body.appendChild(mktTip);
+  window.__zusageMktTipBootSeq = (window.__zusageMktTipBootSeq || 0) + 1;   // 每次引导递增：11 分片据此识别热重注入后幸存节点上的死监听并按代重挂
   var mktTipFor = null;
   var MKT_HIDE_DELAY_MS = 220;
   var mktHideTimer = 0;
@@ -1395,8 +1397,10 @@
     if (typeof stale === "function" && stale()) { hideMktTip(); return; }
     if (!el || !el.isConnected || !el.__zuM) { hideMktTip(); return; }
     var chip = el.__zuM;
-    var line = mktTip.firstChild;
-    if (!line || line.nodeType !== 1) {
+    /* 重建判定用 querySelector 而非 firstChild：卡体首子节点是 <style>（nodeType===1），
+     * firstChild 判定会让重建分支永不走、行情文本写进样式标签（样式摧毁＋内容冻结在首帧） */
+    var line = mktTip.querySelector(".mkt-line");
+    if (!line) {
       mktTip.innerHTML = '<style>.zusage-mkt-tip .mkt-line{white-space:pre-line;font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 2px);line-height:1.7;overflow-wrap:anywhere}</style><div class="mkt-line"></div>';
       line = mktTip.querySelector(".mkt-line");
     }
@@ -2692,6 +2696,7 @@
     if (tpsTipFor && !tpsTipFor.isConnected) hideTpsTip();   // v146：速率 chip 随宿主重建 detach 的兜底收起
     if (subTipFor && !subTipFor.isConnected) hideSubTip();   // v176：行内速率 chip 随宿主重建 detach 的兜底收起
     if (ctxBkdTipFor && !ctxBkdTipFor.isConnected && !ctxBkdHovered) hideCtxBkdTip();   // v487：上下文弹层关闭卸载时的兜底收起
+    if (mktTipFor && !mktTipFor.isConnected) hideMktTip();   // v661：行情芯片随宿主重建 detach 的兜底收起（同 rst/tps）
     /* 速率行 tooltip 同归健康链：锚点被移除或文本被改写（不再是速率行）即收起。观察态只有容器里有新增节点
      * 才扫描，这个判断若只挂在扫描末尾，锚点失效而又没有新增节点时浮层会一直悬挂（基线 500ms 内收起）。 */
     if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
@@ -2732,7 +2737,7 @@
     }
   }
   var zuTipHealthTimer = 0;
-  function zuTipAnyOpen() { return !!(rateTipFor || quotaTipFor || rstTipFor || tpsTipFor || subTipFor || ctxBkdTipFor); }
+  function zuTipAnyOpen() { return !!(rateTipFor || quotaTipFor || rstTipFor || tpsTipFor || subTipFor || ctxBkdTipFor || mktTipFor); }
   function zuTipHealthArm() {   // 有浮层打开期间每 500ms 一次 detach 健康检查；全关即停，cleanupRateTip 清理
     if (zuTipHealthTimer || stale() || !zuTipAnyOpen()) return;
     zuTipHealthTimer = setTimeout(zuTipHealthTick, 500);
@@ -2786,6 +2791,8 @@
     enhanceTip.remove();   // v344：增强按钮 tooltip 同链清理（dispose 不留 body 孤儿浮层）
     hideUpdNoteTip();
     updNoteTip.remove();   // v413：齿轮悬停更新日志卡同链清理（dispose/热更不留 body 孤儿浮层）
+    hideMktTip();
+    mktTip.remove();   // v663：行情芯片详情卡同链清理（v661 建卡时漏了这一环，dispose 后留 1 个 body 孤儿浮层）
     spdHoverPortalHide();
     spdHoverPortal.remove();   // v280：柱 hover Portal 同链清理（dispose/热更不留孤儿浮层）
     spdLegendTipHide();
@@ -3183,7 +3190,8 @@
    * 仅打开期挂载的 resize/ResizeObserver（rAF 合并，RO 仅刷断点/渐隐）与顶部标题栏安全区探测、
    * 宿主授权临时让位及热更/卸载全量清理。
    * 顶层零 DOM 副作用：首次打开桌面设置窗时才创建遮罩节点。 */
-  var ZU_SET_CHILD_MODAL_SEL = ".zu-arc-logdlg,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zusage-enhance-full";
+  /* v704 追加 .zu-ep-model-list：增强模型候选下拉开着时面板 Esc 让位（只关菜单不关面板），关闭时不可见不占用 */
+  var ZU_SET_CHILD_MODAL_SEL = ".zu-arc-logdlg,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zusage-enhance-full,.zu-ep-model-list";
   var ZU_SET_OWN_DIALOG_SEL = ".zu-arc-logdlg,.zusage-panel,.zu-settings-backdrop,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zusage-enhance-full,#zu-ah-panel";
   var zuSettingsCoord = (function () {
     var active = null;

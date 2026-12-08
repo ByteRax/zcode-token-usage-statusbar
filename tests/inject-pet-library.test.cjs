@@ -255,7 +255,7 @@ test('pet library: pushPluginState carries petLibrary:true only while the module
       wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } },
       isMainWindowState: () => true, isLocalHostPage: () => true,
       readCfgCached: () => ({}), pythonArgv: () => ({ exe: 'python3', pre: [], source: 'stub', epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
-      suggestEnabled: () => true, insightsEntryEnabled: () => true,
+      suggestEnabled: () => true, insightsEntryEnabled: () => true, healSecondJumpEnabled: () => false,
       enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }),
       enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: '0000000000000000', grantCount: 0 }),
       mobileEnabled: () => false, quotaClient: null, enginePatcher: null,
@@ -298,7 +298,8 @@ test('pet library: pollPluginRequests routes pet-lib-/pet-config- prefixes witho
     fileURLToPath: require('url').fileURLToPath, webContents: { getAllWebContents: () => [wc] },
     isMainWindowState: () => true,
     handlePetLibraryRequest: (r) => { petRouted.push(r); return Promise.resolve(); },
-    handleQuotaDetailRequest: (r) => { quotaRouted.push(r); return Promise.resolve(); },
+    domainActionRoute: (action) => (action.indexOf("quota-detail-") === 0 ? ["quota-detail-", "quota-detail", {}, {}] : null),   // 域动作改走登记表：桩与内核同形
+    domainInvoke: (group, method, args) => { quotaRouted.push(args[0]); return Promise.resolve(); },
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });

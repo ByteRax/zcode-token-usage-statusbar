@@ -10,6 +10,7 @@
 退出码 0 但缺汇总 / 0 用例 / 被看门狗终止一律不判绿。
 """
 import contextlib
+import fnmatch
 import io
 import itertools
 import json
@@ -619,6 +620,24 @@ class CheckAllShardAndLocateTests(unittest.TestCase):
         self.assertTrue(all(not any("junit" in part for part in step[2]) for step in split),
                         "逐文件模式下每一步就是一个文件，不需要 junit")
 
+    def test_junit_probe_sends_the_report_to_stdout_and_leaves_no_file_behind(self):
+        # os.devnull 在 Windows 上是裸名 nul：当「文件目标」交给 Node 的 junit 报告器时，它按字面文件名
+        # 在 cwd 里落一个 nul 文件（Windows 上普通路径删不掉）。探针的输出本来就由 capture_output 接住。
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = list(argv)
+            seen["cwd"] = kwargs.get("cwd")
+            return subprocess.CompletedProcess(list(argv), 0, b"<testsuites/>", b"")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check_all.subprocess, "run", side_effect=fake_run):
+                self.assertTrue(check_all._probe_junit("node", tmp))
+            self.assertEqual([entry.name for entry in Path(tmp).iterdir()], [], "探针文件用完即删，也不留别的文件")
+        self.assertEqual(seen["cwd"], tmp)
+        self.assertEqual(" ".join(seen["argv"]),
+                         "node --test --test-reporter=junit --test-reporter-destination=stdout junit-probe.test.cjs")
+
     # ---- 失败定位 ----
 
     def test_parse_junit_aggregates_failures_per_file(self):
@@ -769,6 +788,19 @@ class CheckAllShardAndLocateTests(unittest.TestCase):
             self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), base, "执行语义变了（版本标签升级）旧记录自然失效")
         with mock.patch.object(check_all.platform, "python_version", return_value="0.0.0"):
             self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), base)
+
+    def test_reuse_key_covers_the_utf8_mode_and_the_local_timezone(self):
+        # 同一棵树在 PYTHONUTF8 / 时区不同的环境里，子进程解码与「今天」的口径都不同：两边的通过结果不互相顶替
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PYTHONUTF8", None)   # 宿主与 CI 都会注入 PYTHONUTF8=1：先钉住「没设」这一侧
+            plain = check_all._reuse_key("d" * 64, "v22.0.0")
+            self.assertEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "同一环境键稳定")
+            os.environ["PYTHONUTF8"] = "1"
+            self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "PYTHONUTF8 不同不共用记录")
+        with mock.patch.object(check_all.time, "tzname", ("Fake/Zone", "Fake/Zone_Dst")):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("PYTHONUTF8", None)
+                self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "时区不同不共用记录")
 
     def _results_dir(self):
         results = self._tmp() / "results"
@@ -1142,8 +1174,9 @@ class _HandlerLeakGuard:
         return value
 
 
-class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
-    maxDiff = None
+class _MainFixture:
+    """main() 用例的外部接缝夹具（进程、锁、指纹、结果库全部打桩）。做成混入类而不是 TestCase：别的测试模块
+    （test_check_dev_gate）经 MRO 复用它，不必继承 CheckAllMainTests——继承了会让那边的用例被收集两遍。"""
     def setUp(self):
         # 两个目录都要在打桩之前建好：TemporaryDirectory() 内部也走 tempfile.mkdtemp，打桩之后再建的
         # 临时目录全都会变成同一个（工作目录），--quick 收尾清理时连测试自己的文件一起删掉
@@ -1163,6 +1196,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.locks = [_FakeLock(), _FakeLock()]   # 机器级锁、common-dir 锁各一把
         self.lock_mock = self._patch("_acquire_heavy_lock", return_value=list(self.locks))
         self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
+        # 锁前命中复用时核对「那次通过之后纯文档改没改」走全量指纹：钉成固定值，个别用例按需改它的返回
+        self.full_mock = self._patch("_full_fingerprint",
+                                     return_value={"ok": True, "digest": "f" * 64, "head_sha": "c" * 40})
         self._patch("_probe_node", return_value=(True, "v0.0.0"))
         self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
         self.live = self._patch("live_window_listening", return_value=False)   # 开发机上常有正在运行的 ZCode：用例不依赖真机
@@ -1179,6 +1215,24 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=self.results_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # anchor 与账本也是共享接缝：不桩的话，跑到 finish() 且 verdict 是 FULL_PASS/GATE_PASS/FAILED 的用例
+        # 会往真实机器账本写合成行（2026-12-08 P0 取证实测：共享账本里 2035 条 c*40 头的合成行即源于此漏桩）
+        self.anchor_path = Path(self._scratch.name) / "anchor.json"
+        self.ledger_path = Path(self._scratch.name) / "ledger.jsonl"
+        patcher = mock.patch.object(check_all._runtime, "anchor_path", return_value=self.anchor_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(check_all._runtime, "ledger_path", return_value=self.ledger_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # 环境摘要也要钉住：否则 anchor 有效性会随用例进程的 Node 探测结果漂移
+        patcher = mock.patch.object(check_all, "_environment_digest", return_value="e" * 64)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
+    maxDiff = None
 
     def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
         """quick_outputs：预检各命令的 (退出码, 输出)，按启动顺序取；缺省全过。
@@ -1328,6 +1382,41 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(len(records), 1, "全量通过应入库一条")
         self.assertEqual(records[0]["report"]["dirty_paths"], ["src/pet/00-pet.cjs"])
 
+    def test_full_pass_writes_a_v2_anchor_and_an_identity_bound_ledger_row(self):
+        # AQE 2.0：真实全量通过要落 v2 anchor（环境摘要+发现集绑定）与 v2 账本行（候选身份绑定、锁下编序）。
+        # 夹具把 anchor/ledger 路径与环境摘要都钉在本用例的临时目录里，绝不碰真实共享文件
+        self._patch("_uncommitted_paths", return_value=[])
+        target = Path(self._scratch.name) / "anchor-run.json"
+        code, out, calls, started, _ = self._run(["--full", "--fresh", "--report-json", str(target)],
+                                                 test_outputs=dict(GREEN))
+        self.assertEqual(code, 0, out)
+        anchor = json.loads(self.anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(anchor["schema"], check_all.ANCHOR_SCHEMA)
+        self.assertEqual(anchor["head_sha"], "c" * 40, "head 来自夹具指纹")
+        self.assertEqual(anchor["kind"], "full")
+        self.assertEqual(anchor["environment"]["digest"], "e" * 64, "环境摘要来自（钉住的）环境摘要函数")
+        self.assertGreater(anchor["discovery"]["node"], 0, "发现集必须非零才配作 anchor")
+        self.assertGreater(anchor["discovery"]["python"], 0)
+        self.assertTrue(anchor["dirty_paths"] is not None and isinstance(anchor["dirty_paths"], list))
+        rows = [json.loads(line) for line in self.ledger_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 1, out)
+        row = rows[0]
+        self.assertEqual(row["v"], check_all.LEDGER_ROW_VERSION)
+        self.assertEqual((row["verdict"], row["head_sha"]), ("FULL_PASS", "c" * 40))
+        self.assertEqual(row["env_hash"], "e" * 64)
+        self.assertGreaterEqual(row["seq"], 1, "seq 由受锁追加器分配")
+        self.assertIn("base_sha", row, "候选身份绑定：基线提交入账")
+
+    def test_failed_full_run_writes_ledger_but_never_an_anchor(self):
+        # 失败的真实全量也入账本（统计要全貌），但 anchor 只从通过里出——红树绝不能成为计划基线
+        red = {"node-test": (1, "# tests 2\n# pass 1\n# fail 1\n# skipped 0\n# cancelled 0\n"),
+               "python-test": (0, "Ran 1 test in 0.001s\n\nOK\n")}
+        code, out, _, _, _ = self._run(["--full", "--fresh"], test_outputs=red)
+        self.assertEqual(code, 1, out)
+        self.assertFalse(self.anchor_path.exists(), "失败的全量不写 anchor")
+        rows = [json.loads(line) for line in self.ledger_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["verdict"] for r in rows], ["FAILED"], "失败终局如实入账本")
+
     def test_conflicting_or_invalid_arguments_are_usage_errors(self):
         def forbidden(*_args, **_kwargs):
             raise AssertionError("参数非法时不应启动任何子进程")
@@ -1413,7 +1502,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
-        self.assertEqual(len(check_all.SYNTAX_TARGETS), 9)
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 23)
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
@@ -1628,9 +1717,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_stale_worktree_invalidates_an_otherwise_green_run(self):
         # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证
-        # 三次取指纹：拿锁前的复用快路径、拿锁后（预检已跑完）、测试后（前两次相同才说明复用与作废判定看的是同一棵树）
-        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
-                                          {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
+        # 四次取指纹：预检前（也是拿锁前的复用快路径）、预检后、拿锁后、测试后（相邻两次相同才说明每一段验证的是同一棵树）
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}, {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}, {"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
                                           {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         code, out, _, _, _ = self._run([], test_outputs=GREEN)
         self.assertEqual(code, 1)
@@ -1651,8 +1739,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((report["verdict"], report["fingerprint_pre"], report["fingerprint_post"]), ("FULL_PASS", None, None))
         self.assertTrue(any(note.startswith("取不到工作树指纹") for note in report["resources"]["degraded"]), report["resources"])
         self.assertEqual(report["resources"]["watchdog"], "degraded")
-        # 拿锁前的复用快路径与拿锁后（预检已跑完）各取一次；取不到时测试后不再取（没有可比的前值）
-        self.assertEqual(self.snapshot_mock.call_count, 2)
+        # 预检前（也是拿锁前的复用快路径）、预检后与拿锁后各取一次；取不到时测试后不再取（没有可比的前值）
+        self.assertEqual(self.snapshot_mock.call_count, 3)
 
     def test_lock_timeout_is_blocked_and_runs_nothing(self):
         # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑。
@@ -1822,9 +1910,14 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     # ---- --changed 选测模式 ----
 
     def test_changed_runs_only_the_selected_tests_and_never_claims_full(self):
-        jobs = check_all._runtime.compute_safe_jobs(requested=None)["jobs"]
-        with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
-            code, out, calls, started, _ = self._run(["--changed", "--base", "fork/main"], test_outputs=GREEN)
+        # 并发预算随探测到的资源变（CI 下可用内存 < 3072 MB 强制 1）：期望值与 _run 内部各算一次，两次采样之间
+        # 可用内存跨过阈值就会错位——2026-12-07 macOS arm64 runner 可用内存 3064 MB 贴着阈值，一次得 1 一次得 2
+        # （每日巡检 WDA-126）。整个用例把资源探测钉成常量：期望值与被测代码看到同一份资源。
+        with mock.patch.object(check_all._runtime, "detect_cpu_available", return_value=(4, "mock")), \
+             mock.patch.object(check_all._runtime, "detect_ram_available_mb", return_value=(32768, "mock")):
+            jobs = check_all._runtime.compute_safe_jobs(requested=None)["jobs"]
+            with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
+                code, out, calls, started, _ = self._run(["--changed", "--base", "fork/main"], test_outputs=GREEN)
         self.assertEqual((code, started), (0, ["node-test", "python-test"]))
         node_cmd, = [c for c in calls if "--test" in c]
         self.assertEqual(node_cmd[1:], ["--test", f"--test-concurrency={jobs}", "--test-reporter=tap", "tests/js-scan.test.cjs"])
@@ -2110,10 +2203,11 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def _reuse_key(self):
         return check_all._reuse_key("d" * 64, "v0.0.0")   # 夹具里的内容指纹与 Node 版本
 
-    def _store_pass(self, run_id="old-run", age=0.0):
+    def _store_pass(self, run_id="old-run", age=0.0, **extra):
         report = {"schema_version": 1, "run_id": run_id, "verdict": "FULL_PASS", "complete": True, "total_seconds": 12.5,
                   "suites": [{"name": "node --test", "failed_names": ["old-fail"]}],
                   "resources": {"node_version": "v0.0.0", "degraded": []}}
+        report.update(extra)
         check_all._store_reusable(self._reuse_key(), report, now=time.time() - age)
 
     def _main(self, argv, popen):
@@ -2193,20 +2287,87 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
         self.assertNotIn("复用", out)
         self.assertIn("[结果] FULL PASS · run-id=", out)
-        self.assertEqual(self.snapshot_mock.call_count, 2, "--fresh 下拿锁前不再看结果库：只取前后两次指纹")
+        self.assertEqual(self.snapshot_mock.call_count, 4, "--fresh 下拿锁前不看结果库：预检前后、拿锁后、测试后各一次")
 
     def test_stale_record_or_a_selected_run_is_not_reused(self):
         self._store_pass(age=check_all.REUSE_TTL_S + 1)
         code, out, _, started, _ = self._run([], test_outputs=GREEN)
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]), "过期的记录不复用")
-        self.assertEqual(self.snapshot_mock.call_count, 3, "拿锁前一次（想复用）+ 前后各一次")
+        self.assertEqual(self.snapshot_mock.call_count, 4, "预检前一次（也是想复用的那一次）+ 预检后、拿锁后、测试后")
         self._store_pass()
         with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
             code, out, _, started, _ = self._run(["--changed"], test_outputs=GREEN)
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]))
         self.assertIn("[结果] CHANGED PASS", out)
         self.assertNotIn("复用", out)
-        self.assertEqual(self.snapshot_mock.call_count, 5, "选测不尝试复用：这一轮只取前后两次指纹")
+        self.assertEqual(self.snapshot_mock.call_count, 8, "选测不尝试复用：这一轮取计划前、预检后、拿锁后、测试后四次")
+
+    def test_lock_free_reuse_returns_at_once_when_nothing_changed_since_the_pass(self):
+        # 入库记录带全量指纹、现在的全量指纹与它一致：那次通过之后连纯文档都没动过，照旧什么都不做
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_mkdtemp_bounded", side_effect=AssertionError("命中复用时不建工作目录"))
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertNotIn("纯文档有改动", out)
+        self.lock_mock.assert_not_called()
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["executed"], report["reused"]), ("FULL_PASS", False, True),
+                         "复用报告顶层带 reused: true（机器可读，不必去 reused_from 里找）")
+
+    def test_lock_free_reuse_still_runs_the_preflight_when_only_docs_changed(self):
+        # 纯文档不进内容指纹，却是预检的扫描对象：那次通过之后只改了文档，锁前命中不能直接早退
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_full_fingerprint", return_value={"ok": True, "digest": "e" * 64, "head_sha": "c" * 40})
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, started), (0, []), "测试结果仍复用：一个测试进程都不起")
+        self.assertTrue(calls, "预检照跑")
+        self.assertFalse(any("--test" in call for call in calls))
+        self.assertEqual(self.lock_mock.call_count, 1, "预检过了才拿锁，拿锁后的第二次查找命中")
+        self.assertIn("纯文档有改动", out)
+        self.assertIn("复用 run-id=old-run", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["executed"], report["reused"]), ("FULL_PASS", False, True))
+        self.assertTrue(report["preflight"]["ran"], "报告如实记下这次跑过的预检步骤")
+
+    def test_a_docs_change_that_breaks_a_precheck_is_not_covered_by_reuse(self):
+        # 文档改动让预检变红：复用的 FULL_PASS 盖不住它，结论是预检失败、锁都不请求
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_full_fingerprint", return_value={"ok": True, "digest": "e" * 64, "head_sha": "c" * 40})
+        self.lock_mock.side_effect = AssertionError("预检失败后不应再请求锁")
+        code, out, calls, started, _ = self._run([], quick_outputs=[(1, "SyntaxError: boom\n")], test_outputs={})
+        self.assertEqual((code, started), (1, []))
+        self.assertIn("[结果] FAILED（预检未通过）", out)
+        self.assertNotIn("复用 run-id=old-run", out)
+
+    def test_unavailable_full_fingerprint_means_docs_may_have_changed(self):
+        # 取不到全量指纹就不知道文档动没动：按「动过」处理（跑预检），不拿不确定的事实早退
+        self._store_pass(fingerprint_full_post="f" * 64)
+        self._patch("_full_fingerprint", return_value={"ok": False, "digest": None, "error": "git_file_list_failed"})
+        target = Path(self._scratch.name) / "report.json"
+        code, out, calls, started, _ = self._run(["--report-json", str(target)], test_outputs={})
+        self.assertEqual((code, started), (0, []))
+        self.assertTrue(calls, "预检照跑")
+        self.assertEqual(self.lock_mock.call_count, 1)
+
+    def test_a_record_stored_without_a_usable_full_fingerprint_runs_the_preflight(self):
+        # 入库那一刻取不到全量指纹（记成 None）：命中复用时不知道文档动没动，按「动过」处理。
+        # 键在而值为 None 与「升级前的记录没有这个键」要分开：后者才沿用旧的快路径
+        self._store_pass(fingerprint_full_post=None)
+        code, out, calls, started, _ = self._run([], test_outputs={})
+        self.assertEqual((code, started), (0, []), "测试结果仍复用：一个测试进程都不起")
+        self.assertTrue(calls, "预检照跑")
+        self.assertEqual(self.lock_mock.call_count, 1)
+        self.assertIn("纯文档有改动", out)
+
+    def test_records_without_a_full_fingerprint_keep_the_old_fast_path(self):
+        # 升级前入库的记录没有全量指纹：沿用旧行为（30 分钟内自然过期），不当成「文档动过」
+        self._store_pass()
+        self._patch("_full_fingerprint", side_effect=AssertionError("没有全量指纹的记录不去取全量指纹"))
+        code, out, calls, started, _ = self._run([], test_outputs={})
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertIn("复用 run-id=old-run", out)
 
     def test_reuse_is_rechecked_once_the_lock_is_acquired(self):
         # 拿锁之前没有可复用的结果；等锁期间别的检查把同一棵树跑绿并入库——拿到锁后再看一次就命中，一个进程都不起
@@ -2219,7 +2380,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertFalse(any("--test" in call for call in calls), "命中复用：一个测试进程都不起（预检在锁前已跑完）")
         self.assertIn("复用 run-id=peer-run", out)
         self.assertEqual([lock.released for lock in self.locks], [1, 1], "命中复用也要放掉刚拿到的两把锁")
-        self.assertEqual(self.snapshot_mock.call_count, 2)
+        self.assertEqual(self.snapshot_mock.call_count, 3, "预检前、预检后、拿锁后（测试没跑，不再取）")
 
     def test_reuse_requires_the_same_live_suite_scope(self):
         # 调试口在听时缺省摘掉两个真机几何套件。复用要求两次的范围一样：摘过套件的结果不能顶替
@@ -2266,7 +2427,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
             with self.subTest(label=label):
                 self.assertFalse(self.results_dir.exists(), f"{label}：不入库")
         # 测试期间树被改过：结果作废，同样不入库
-        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 2 + [
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40}] * 3 + [
             {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
         shutil.rmtree(self.results_dir, ignore_errors=True)
         code, *_ = self._run([], test_outputs=GREEN)
@@ -2284,7 +2445,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
             code, *_ = self._run(["--report-json", str(target)], test_outputs=GREEN)
         self.assertEqual(code, 0)
         real = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((real["reused"], real["executed"]), (False, True), "真跑的报告顶层 reused: false")
         record = json.loads(next(self.results_dir.glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(record["report"]["fingerprint_full_post"], "f" * 64, "入库记录带全量指纹，供锁前复用核对纯文档是否改过")
         self.assertGreater(real["total_seconds"], 0.0)
         self.assertEqual((record["report"]["total_seconds"], record["report"]["resources"]["watchdog"],
                           record["report"]["resources"]["degraded"]),
@@ -2922,6 +3085,50 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIsNotNone(match, err)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(match.group(1)), 0)
+
+
+class CheckAllCiWorkflowContractTests(unittest.TestCase):
+    """ci.yml 失败产物上传 glob 必须覆盖 check_all 在单/多分片模式下产出的全部日志名（WDA-139）。"""
+
+    @staticmethod
+    def _upload_log_globs():
+        text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        marker = "Upload test logs (on failure)"
+        start = text.find(marker)
+        if start < 0:
+            raise AssertionError("ci.yml 缺少 Upload test logs 步骤")
+        section = text[start:]
+        path_match = re.search(r"path:\s*\|\n((?:\s+\S.*\n)+)", section)
+        if not path_match:
+            raise AssertionError("ci.yml 缺少 Upload test logs 的 path 块")
+        globs = []
+        for raw in path_match.group(1).splitlines():
+            line = raw.strip()
+            if line and "zusage-check-*/" in line:
+                globs.append(line.split("zusage-check-*/", 1)[1])
+        return globs
+
+    def test_ci_upload_artifact_globs_cover_sharded_test_logs(self):
+        globs = self._upload_log_globs()
+        self.assertTrue(globs, "ci.yml 应声明至少一条 zusage-check-* 日志上传路径")
+        py_files = [ROOT / "tests" / f"test_dummy_{i}.py" for i in range(4)]
+        node_files = [ROOT / "tests" / f"dummy-{i}.test.cjs" for i in range(2)]
+        stems = set()
+        for py_jobs in (1, 2, 3):
+            for _cat, _label, _cmd, stem in check_all.test_commands(
+                    "node", node_files=node_files, python_files=py_files, python_jobs=py_jobs):
+                stems.add(stem)
+        for _cat, _label, _cmd, stem in check_all.test_commands(
+                "node", node_files=node_files, python_files=None):
+            stems.add(stem)
+        for _cat, _label, _cmd, stem in check_all.test_commands(
+                "node", node_files=node_files, python_files=py_files, concurrency_flag=False):
+            stems.add(stem)
+        self.assertIn("python-test-01", stems)
+        self.assertIn("python-test-02", stems)
+        missing = [f"{stem}.log" for stem in sorted(stems)
+                   if not any(fnmatch.fnmatch(f"{stem}.log", pat) for pat in globs)]
+        self.assertEqual(missing, [], f"ci.yml 上传 glob {globs!r} 漏掉了日志：{missing!r}")
 
 
 if __name__ == "__main__":

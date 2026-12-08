@@ -47,18 +47,16 @@
 | 键 | 类型 / 默认 | 说明 |
 |---|---|---|
 | `market_enabled` | boolean / `false` | 总开关；关闭时引擎同步停止、取消全部在途、排程与订阅，保留自选与偏好 |
-| `market_nav_enabled` | boolean / `true` | 侧栏启动页「市场行情」入口 |
+| `market_nav_enabled` | boolean / `true` | 「市场行情」入口：左侧主导航（渲染端注入，锚 nav-primary-slot-item）＋侧边面板启动页「扩展」分区（清单声明） |
 | `market_chip_enabled` | boolean / `true` | 输入框行情芯片 |
 | `market_chip_instrument` | string / `"commodity:spot:XAUUSD"` | 芯片品种（须在资产目录内） |
-| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `detail` / `hidden`（v658：detail=标准文案＋当日高低，放不下自动回落 fixed） |
+| `market_chip_mode` | string / `"fixed"` | `fixed` / `compact` / `detail` / `hidden`（v661：detail=标准文案＋当日高低，放不下自动回落 fixed） |
 | `market_color_mode` | string / `"cn"` | `cn` 红涨绿跌，`intl` 绿涨红跌 |
 | `market_refresh_base_seconds` | number / `30` | 芯片刷新间隔，30–120 |
-| `market_providers` | object / 四源全 `{"enabled":false}` | `{"<源id>":{"enabled":布尔}}`，源 id 只认 `sina / tencent / eastmoney / jin10`；**没有**准入字段 |
+| `market_providers` | object / 已准入三源默认 `{"enabled":true}`、金十默认 `false`（2026-12-07 维护者决定「已准入的数据源默认开启」，ADR D32；文件显式值覆盖默认，手动关过的不动） | `{"<源id>":{"enabled":布尔}}`，源 id 只认 `sina / tencent / eastmoney / jin10`；**没有**准入字段 |
 | `market_routes` | object / `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
 | `market_watchlist` | object / `{"version":1,"items":[],"highFreq":[],"groups":{},"revision":0}` | 最多 50 条，高频最多 12 条；只含偏好；`revision` 随每次自选变更递增（ADR D25 乐观并发控制，缺省 0） |
-| `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
 | `market_provider_consents` | object / `{}` | **逐源同意记录**（2026-12-06 新增，ADR D27）：`{"<源id>":{"admission":"APPROVED","at":<epochMs>}}`；不是授权本身，只记录「用户在哪个准入状态下显式开启了该源」 |
-| `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
 
 - 读取与归一（fail-closed，沿用扩展 `normalizeMarketConfig` 现有规则）：
   - 文件不存在、或解析出来不是对象 → 全默认（等价 `{"version":1}`）；
@@ -135,8 +133,9 @@
   - OS keychain 评估记录：宿主未提供扩展可用的 keychain API 证据（架构分册 §10 U1 只证明过宿主
     `settings.*` 通道，D07′ 已弃用该通道），维持「插件自管 0600 文件 + 上述 fail-closed 加固」；未来拿到
     宿主安全存储能力再迁移（ADR 记录，不阻塞本版）。
-- 状态条设置面板**不提供 Token 输入框**：只显示「已设置 / 未设置」（读状态文件 `credentialSet`），
-  并说明在行情视图的设置页里填写。
+- 状态条设置面板（2026-12-07 起）与行情视图设置页**都提供 Token 输入框**（同一份凭据，只写不读、
+  不会回显）；面板侧写路径见 §3 的 `market-credential-write`（ADR D33）。两边状态都读状态文件
+  `credentialSet`，保持一致。
 
 ### 2.5 扩展侧消费
 
@@ -178,12 +177,13 @@
     通用写面不得成为绕过 revision 维护的旁路（Round-1 复现：伪造 revision=9999 可通过 CAS）。非法结构
     按键级归一规则回默认（revision 同样 current+1）。`market-config-reset` 是显式重置语义，
     revision 随归一化缺省归零；
-- **consent 门（ADR D27，V3.1 E06）**：引擎登记一个源发真实请求的第三道门——「登记表 APPROVED ∧ 用户
-  `enabled:true` ∧ 同意记录存在且 `admission` 字段等于该源**当前**登记状态」。准入状态变化（如 BLOCKED→
-  APPROVED）后旧 `enabled:true` 因记录不符**不再联网**（fail-closed）：设置页该源标「准入状态已变化，
-  需重新确认」，用户重新开启一次即刷新记录恢复；BLOCKED 的源无论如何都不登记（第一道门不变，用户不能
-  覆盖）。主进程桥与扩展两个写入方都按同一规则维护记录。未发版无存量用户：现有开发环境里已开启的源
-  在升级后需重新开启一次，规格如实记入升级说明。
+- **consent 门（ADR D27，V3.1 E06；2026-12-07 修订）**：引擎登记一个源发真实请求的第三道门——「登记表
+  APPROVED ∧ 用户 `enabled:true` ∧（无记录 **或** 同意记录 `admission` 等于该源**当前**登记状态）」。
+  **记录缺失的 APPROVED 源放行**——已准入源自 2026-12-07 起默认开启，默认启用不经显式开关、没有记录；
+  显式开启照旧写记录。**有记录但不符**（准入状态变化，如 APPROVED→BLOCKED→APPROVED 的旧记录）仍
+  fail-closed 不联网：设置页该源标「准入状态已变化，需重新确认」，用户重新开启一次即刷新记录恢复；
+  BLOCKED 的源无论如何都不登记（第一道门不变，用户不能覆盖）。主进程桥与扩展两个写入方都按同一规则
+  维护记录。未发版无存量用户：现有开发环境里已开启的源在升级后需重新开启一次，规格如实记入升级说明。
 - 推送：主进程监听运行目录，`market-config.json` 或 `market-status.json` 变化时读文件，向浮层推
   `{marketSettings:{config, status, statusAt, at}}`（走现有推送通道）。面板靠它跟进别处（视图设置页）的
   改动，不需要自己轮询。通道固定为 `pushPluginState`（`__zusagePluginUpdate` 插件状态通道，与 `quotaDetail` /
@@ -216,21 +216,22 @@
 | 输入框行情芯片开关 + 内容档位（极简＝compact 只价格 / 标准＝fixed 价格＋涨跌幅 / 详情＝detail 加高低 / 隐藏） | `market_chip_enabled` + `market_chip_mode` |
 | 涨跌配色：红涨绿跌（中）/ 绿涨红跌（国际） | `market_color_mode` |
 | 芯片刷新间隔（秒，30–120） | `market_refresh_base_seconds` |
-| 四个数据源开关（未准入的禁用并标「未准入」） | `market_providers`（逐源 `enabled`，见 market-ui 分册 §3 的合并规则） |
-| AI 查行情（只读 MCP）第二道门开关 | `market_mcp_enabled` |
+| 四个数据源开关（生效准入非 APPROVED 的禁用：普通源标「未准入」，金十未设 Token 标「未设置 Token」——生效准入随凭据，2026-12-07） | `market_providers`（逐源 `enabled`，见 market-ui 分册 §3 的合并规则） |
+| 金十行内凭据（样式同行情扩展设置页）：密码框「粘贴 Token（8–256 字符）」＋「保存」＋「清除」（只写不读；保存成功清空输入、失败保留草稿；<8 或 >256 行内报错不发请求） | `market-credential-write`（ADR D33：主进程校验后落 0600 请求文件，行情扩展执行凭据落盘事务并回 ack，主进程有界等待 5 秒回执；凭据不进配置，旧主进程动作不存在 → 「需重启」提示） |
+| 金十行内「如何申请 Token ↗」（`openExternal` 开 https://mcp.jin10.com/app/ ，无桥 `window.open` 兜底） | 不写配置：纯外链 |
 | 「高级」折叠：路由顺序 JSON 文本框（保存时由主进程校验为对象） | `market_routes` |
 | 「恢复默认（行情设置）」带确认 | `market-config-reset` |
 
-**说明行**：芯片品种、自选品种在行情视图里改；金十 Token 在行情视图的设置页里填（本分区只显示
-已设置 / 未设置）。
+**说明行**：芯片品种、自选品种在行情视图里改；金十 Token 此处填写（只写不读），与行情视图的设置页是
+同一份凭据，状态以状态文件 `credentialSet` 为唯一事实源（面板徽标与视图 ✓ 两边一致）。
 
 **数据获取**：面板打开 / 分区激活时请求一次 `market-config-get`，之后靠 §3 推送跟进；热重载后不依赖
 内存里的旧值（重新 get）。
 
 ## 5. 行情视图里的设置页（保留）
 
-- 动作名与参数不变（`settings.update` / `settings.reset` / `chip.set` / `credential.set|clear` /
-  `mcp.set_enabled`，仍按 `values` 传补丁），由扩展落到 `market-config.json`；
+- 动作名与参数（`settings.update` / `settings.reset` / `chip.set` / `credential.set|clear`，
+  仍按 `values` 传补丁；`mcp.set_enabled` 已随第二道门删除，ADR D34），由扩展落到 `market-config.json`；
 - 凭据提示文案改为「存在插件自己的私密文件里」；
 - Zero-Patch 模式（没有状态条，asar 未注入）下，它仍是行情设置的唯一入口——扩展与视图不依赖注入链。
 

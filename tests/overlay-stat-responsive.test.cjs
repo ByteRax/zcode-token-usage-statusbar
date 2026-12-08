@@ -213,6 +213,30 @@ test('v412 模式映射与幂等：理想宽 540 时 540→full 500→compact 43
     assert.equal(writes, 1, '同宽第二次不重写 DOM');
     assert.equal(attr, 'full');
   }
+  // 档位变化一律重跑 fit（含升到 full）：首帧 fitModelNames 量宽度时模式属性还没写，
+  // 首列吃的是变体 100px 帽，模型名被缩到 10px 并写成行内 !important；只在降窄档时重量
+  // 会让字号一直小着（2026-12-07 用户报告）
+  {
+    let fits = 0, attr = null;
+    const statRoot = {
+      getBoundingClientRect: () => ({ width: 540 }),
+      getAttribute: k => (k === 'data-zu-w' ? 540 : attr),
+      setAttribute: (_, v) => { attr = v; },
+    };
+    const tip = {
+      __zuSpeedSize: null, __zuModelFitWidth: 1280, __zuAlignLeft: false,
+      style: { display: 'block', top: '' },
+      querySelector: sel => sel === '.zu-stat-tip[data-zu-w]' ? statRoot : null,
+      getBoundingClientRect: () => ({ width: 728, height: 300, left: 0, top: 0 }),
+    };
+    const ctx = vm.createContext({
+      tip, innerWidth: 1280, innerHeight: 900,
+      spdFitTip: () => {}, fitModelNames: () => { fits++; },
+    });
+    vm.runInContext(src + '\npositionTip({ getBoundingClientRect: () => ({ left: 0, width: 40, top: 0 }) }, true);', ctx);
+    assert.equal(attr, 'full');
+    assert.equal(fits, 1, '升到 full 也重跑 fit（首帧按旧帽量过）');
+  }
   // 隐藏态（display none）与零宽：不写模式（保持现值，不误降档）
   {
     let writes = 0;
@@ -236,31 +260,28 @@ test('v412 模式映射与幂等：理想宽 540 时 540→full 500→compact 43
   }
 });
 
-test('v412 模型明细三模式 DOM 支撑：副行常驻+段值取舍、data-l 字段名、zu-c-* 列类、表头列类', () => {
+test('v670 模型排行 DOM：三层行结构、身份色、占比条；narrow/tiny 规则改排行辅助行与项目表', () => {
   const tip = renderStat(turnFixture(), 'turn');
-  // 首行模型有速度有费用：副行两段；次行无速度无费用：无副行节点
-  assert.match(tip, /<div class="zu-md-sub" title="66\.6 t\/s · \$0\.50">66\.6 t\/s · \$0\.50<\/div>/);
-  assert.doesNotMatch(tip, /glm-small<div class="zu-md-sub"/, '全缺省不产副行节点');
-  assert.match(tip, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="glm-big">glm-big<div class="zu-md-sub"/);
-  assert.match(tip, /<td class="zu-c-tok" data-l="Token 用量"(?: title="占总量 \d+%")?><span class="zu-tok-value">1000(?:<span class="zu-tok-share">占总量 \d+%<\/span>)?<\/span><\/td>/);   // 可带占比文字
-  assert.match(tip, /<td class="zu-c-req" data-l="请求次数">1<\/td>/);
-  assert.match(tip, /<th class="zu-c-name">模型<\/th><th class="zu-c-tok"[^>]*>/);   // v534 §5 表头带排序属性
-  assert.match(tip, /<th class="zu-c-spd"[^>]*>平均速度<\/th><th class="zu-c-cost"[^>]*>预估费用<\/th>/);
-  // 费用开关关：副行只剩速度段，费用列不渲染
+  // 排行行：名称+主指标 / 3px 身份色占比条 / 辅助行（速度·费用），无表头无 data-l
+  assert.match(tip, /<div class="zu-mr-row[^"]*"[^>]*data-zu-rank-src="turn"><div class="zu-mr-l1"><i class="zu-mr-dot zu-chart-color-\d"><\/i><span class="zu-mr-name zu-model-fit" title="glm-big">glm-big<\/span><span class="zu-mr-val" title="\d+">1000<\/span><\/div>/);
+  assert.match(tip, /<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill zu-chart-color-\d" style="width:\d+%"><\/i><\/div>/);
+  assert.match(tip, /<div class="zu-mr-l2"><span class="zu-mr-l">1 次请求 · 66\.6 t\/s<\/span>/);
+  assert.doesNotMatch(tip, /data-l=|<thead/, '排行无字段名无表头');
+  assert.match(tip, /zu-md-sub/, '项目明细表行仍带副行常驻 HTML（窄档费用承接）');
+  // 费用开关关：行内费用段与费用排序选项不渲染
   const noCost = renderStat(turnFixture(), 'turn', { cost: 0 });
-  assert.match(noCost, /<div class="zu-md-sub" title="66\.6 t\/s">66\.6 t\/s<\/div>/);
-  // 模式 CSS：narrow 隐速度/费用列并显示副行；tiny 表格卡片化
+  assert.doesNotMatch(noCost.replace(/<style>[\s\S]*?<\/style>/g, ''), /<option value="cost"|tip-fxq/);
+  // 模式 CSS：narrow 费用列隐藏只指向项目表；tiny 表格卡片化同；排行辅助行窄档换行
   const style = styleOf(tip);
-  assert.match(style, /\[data-zu-mode="narrow"\] \.zu-c-spd,:is\([^)]*\)\[data-zu-mode="narrow"\] \.zu-c-cost\{display:none!important\}/);
-  assert.match(style, /\[data-zu-mode="tiny"\] \.zu-stat-table thead,:is\([^)]*\)\[data-zu-mode="tiny"\] table\.zu-pj-table thead\{display:none!important\}/);
-  // v412.1 级联修复：tiny 高特异性形态（tbody 中缀 + td.zu-c-* 加类）压过变体帽/列定义
-  assert.match(style, /\[data-zu-mode="tiny"\] \.zu-turn-models \.zu-stat-table tbody td\.zu-c-spd,:is\([^)]*\)\[data-zu-mode="tiny"\][^{]*\.zu-c-cost\{display:none!important\}/);
-  assert.match(style, /\[data-zu-mode="tiny"\] \.zu-turn-models \.zu-stat-table tbody td:first-child,[^{]*table\.zu-pj-table tbody td:first-child\{display:block!important;max-width:none!important\}/);
-  assert.match(style, /\[data-zu-mode="tiny"\] \.zu-stat-table thead,:is\([^)]*\)\[data-zu-mode="tiny"\] table\.zu-pj-table thead\{display:none!important\}/);
+  assert.match(style, /\[data-zu-mode="narrow"\] table\.zu-pj-table td\.zu-c-cost\{display:none!important\}/);
+  assert.doesNotMatch(style, /\[data-zu-mode="narrow"\] \.zu-c-spd,/, '模型表速度列规则随模型表退役');
+  assert.match(style, /\[data-zu-mode="tiny"\] table\.zu-pj-table thead\{display:none!important\}/);
+  assert.match(style, /\[data-zu-mode="tiny"\] table\.zu-pj-table tbody td\.zu-c-cost\{display:none!important\}/);
+  assert.match(style, /\[data-zu-mode="tiny"\] table\.zu-pj-table tbody td:first-child\{display:block!important;max-width:none!important\}/);
+  assert.match(style, /\[data-zu-mode="narrow"\] \.zu-mr-l2,(\[data-zu-mode="tiny"\])?[^\{]*\.zu-mr-l2\{flex-wrap:wrap;row-gap:1px\}/, '排行辅助行窄档自然换行');
   assert.match(style, /td\[data-l\]::before\{content:attr\(data-l\)/);
   assert.match(style, /@media \(max-width:375px\)\{/, '视口兜底档存在');
 });
-
 test('v638 核心键值 title 完整值兜底：insKvItem 标签剥除+实体还原；&lt;¥0.01 不双重转义（statKpi 同链保留）', () => {
   const tip = renderStat(turnFixture(), 'turn');
   /* 总用量主数值走 .zu-ins-tval（单位不拆分）；键值组逐项带 plain→title 完整值兜底 */
@@ -311,15 +332,19 @@ test('v412 narrow/tiny 降列规则：旧 KPI 链不变；v638 对 zu-ins-core/�
    * @media 兜底与模式属性双路径同构 */
   assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-core,\1?\[data-zu-mode="tiny"\] \.zu-ins-core\{grid-template-columns:minmax\(0,1fr\)!important;row-gap:4px!important\}/);
   assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ins-tval,\1?\[data-zu-mode="tiny"\] \.zu-ins-tval\{max-width:none!important\}/);
-  assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="tiny"\] \.zu-ins-kv,\1?\[data-zu-mode="tiny"\] \.zu-ins-gkv\{column-gap:10px!important\}/);
-  assert.ok(style.includes('@media (max-width:375px){.zu-stat-tip--turn .zu-ins-core{grid-template-columns:minmax(0,1fr)!important;row-gap:4px!important}}'), '视口兜底：zu-ins-core 纵排');
+  /* v661 扩展区表格化：zu-ins-gkv 选择器退役，tiny 列距规则只剩核心键值组 */
+assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="tiny"\] \.zu-ins-kv\{column-gap:10px!important\}/);
+  /* v662 防守（变异 M5）：扩展区瓦片栅格 narrow/tiny 档必须降 2 列 */
+  assert.match(style, /(\.zu-stat-tip--turn|:is\([^)]*\))\[data-zu-mode="narrow"\] \.zu-ext-grid,\1?\[data-zu-mode="tiny"\] \.zu-ext-grid\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)!important\}/);
+  assert.ok(style.includes('@media (max-width:375px){.zu-stat-tip--turn .zu-ins-core{grid-template-columns:minmax(0,1fr)!important;row-gap:4px!important}'), '视口兜底：zu-ins-core 纵排（v661.2 媒体段尾部追加瓦片栅格 2 列降级）');
   // @media 兜底段：四卡作用域、KPI 两列、表格卡片化
   const media = style.slice(style.indexOf('@media'));
   assert.ok(media.includes('@media (max-width:375px){'), '兜底断点 375');
   assert.ok(/:is\(\.zu-stat-tip--turn,\.zu-stat-tip--session,\.zu-stat-tip--today,\.zu-stat-tip--project\) \.zu-turn-kpis\.zu-turn-kpis\{grid-template-columns:repeat\(2,1fr\)/.test(media), '兜底 KPI 两列（双类特异体）');
   assert.ok(/\.zu-md-sub\{display:block!important\}/.test(media), '兜底副行显示');
-  assert.ok(/\.zu-stat-table thead,/.test(media) && /table\.zu-pj-table thead\{display:none!important\}/.test(media), '兜底表头收起');
-  assert.ok(/tbody td\.zu-c-spd,/.test(media) && /tbody td\.zu-c-cost\{display:none!important\}/.test(media), '兜底速度/费用列隐藏');
-  assert.ok(/tbody td:first-child,/.test(media) && /\{display:block!important;max-width:none!important\}/.test(media), '兜底首列帽解除');
+  assert.ok(/table\.zu-pj-table thead\{display:none!important\}/.test(media), '兜底项目表表头收起');
+  assert.ok(/table\.zu-pj-table tbody td\.zu-c-cost\{display:none!important\}/.test(media), '兜底项目表费用列隐藏');
+  assert.ok(/table\.zu-pj-table tbody td:first-child\{display:block!important;max-width:none!important\}/.test(media), '兜底首列帽解除');
+  assert.ok(media.includes('.zu-mr-l2{flex-wrap:wrap;row-gap:1px}'), '兜底排行辅助行换行');
   assert.ok(media.includes('td[data-l]::before'), '兜底卡片化字段名');
 });

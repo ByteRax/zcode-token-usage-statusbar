@@ -2,11 +2,15 @@ name: Fastfetch Native & Consistency
 
 on:
   schedule:
-    - cron: '0 20 * * *' # 北京时间次日 04:00
+    - cron: '15 20 * * *' # 北京时间次日 04:15
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: fastfetch-native-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   consistency:
@@ -42,10 +46,6 @@ jobs:
             os: windows-11-arm
             is_win: true
             extra_args: ""
-          - name: macos-intel
-            os: macos-15-intel
-            is_win: false
-            extra_args: ""
           # 注意：GitHub 托管的 macOS arm64 runner（macos-15）当前可能因平台容量受限排队后被取消
           # （The job was not acquired by Runner of type hosted even after multiple attempts），
           # 该情形属 NOT_RUN（此处刻意不加 continue-on-error），请使用 `gh run rerun --failed` 重跑。
@@ -63,7 +63,7 @@ jobs:
           node-version: "22"
 
       # 端到端用例在本平台用官方资产夹具走真实管理器 → 真实 sysmon → inject-main 切片 → 真实二进制；
-      # Linux 温度恒走 hwmon，该文件在 Linux 自行跳过；四个原生格的目标在清单里都已启用。
+      # Linux 温度恒走 hwmon，该文件在 Linux 自行跳过；三个原生格的目标在清单里都已启用。
       - name: Run Fastfetch & sysmon unit + end-to-end tests
         shell: bash
         run: node --test tests/fastfetch-manager.test.cjs tests/sysmon-fastfetch.test.cjs tests/inject-fastfetch.test.cjs tests/fastfetch-e2e.test.cjs

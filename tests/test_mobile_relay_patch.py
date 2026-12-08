@@ -508,6 +508,50 @@ class ArchiveCliTests(ArchiveFixture):
         self.assertIn("Remote login bridge patch: " + UNPATCHED, self.run_command(path, "check"))
         self.assert_no_pending()
 
+    def _supplement_installer(self, target):
+        inst = load_module("supplement_wda135_installer", ROOT / "patch_install.py")
+        inst.client_running = lambda: False
+        inst.set_target(target)
+        inst.set_runtime(self.runtime)
+        return inst
+
+    def test_check_and_supplement_preserve_remote_login_hook_without_ping_pong(self):
+        """WDA-135：完整 install() 已注入中继+getLogin 身份桥后，check 必须两边均报 patched，
+        supplement_patches() 必须判 present 且零改动（绝不能剥掉身份桥并反复排 pending）。"""
+        path = self.archive(body=LOGIN_BODY + HOST_TAIL)
+        self.run_command(path, "install")
+        expected = self.with_loader(marked_entry() + LOGIN_MARKED_ANCHOR + HOST_TAIL)
+        self.assert_archive(path, expected)
+        check_out = self.run_command(path, "check")
+        self.assertIn("Mobile relay patch: patched", check_out)
+        self.assertIn("Remote login bridge patch: patched", check_out)
+        before_bytes = path.read_bytes()
+        inst = self._supplement_installer(path)
+        report = inst.supplement_patches()
+        self.assertEqual(report["relay"]["status"], "present")
+        self.assertEqual(report["archive"]["status"], "present")
+        self.assertEqual(path.read_bytes(), before_bytes)
+        self.assert_no_pending()
+
+    def test_supplement_applies_both_hooks_and_degrades_gracefully_when_login_anchor_missing(self):
+        """WDA-135 边界：①仅有 loader 且含 getLogin 锚点时 supplement 同步补齐双钩子；
+        ②宿主 getLogin 锚点漂移缺失时，supplement 仍照常补齐中继钩子而不整包跳过。"""
+        with_login = self.archive("with-login.asar", body=self.with_loader(LOGIN_BODY + HOST_TAIL))
+        no_login = self.archive("no-login.asar", body=self.with_loader(SYNTHETIC_BODY + HOST_TAIL))
+        for target, expect_body in (
+            (with_login, self.with_loader(marked_entry() + LOGIN_MARKED_ANCHOR + HOST_TAIL)),
+            (no_login, self.with_loader(marked_entry() + HOST_TAIL)),
+        ):
+            with self.subTest(target=target.name):
+                inst = self._supplement_installer(target)
+                report = inst.supplement_patches()
+                self.assertEqual(report["relay"]["status"], "patched")
+                self.assert_archive(target, expect_body)
+                # 再次 supplement 必须幂等 present
+                again = inst.supplement_patches()
+                self.assertEqual(again["relay"]["status"], "present")
+                self.assertEqual(again["archive"]["status"], "present")
+
 
 if __name__ == "__main__":
     unittest.main()

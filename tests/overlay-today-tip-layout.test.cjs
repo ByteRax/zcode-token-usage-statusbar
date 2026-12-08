@@ -60,7 +60,8 @@ const ruleBodies = style => style.replace(/^<style>/, '').replace(/<\/style>$/, 
 const seg = (s, a, b) => { const i = s.indexOf(a); const j = i >= 0 ? s.indexOf(b) : -1; return s.slice(i, j >= 0 ? j : undefined); };
 const coreOf = s => seg(s, '<div class="zu-ins-core"', '<div class="zu-ins-meta"');
 const metaOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ins-ext"');
-const extOf = s => seg(s, '<div class="zu-ins-ext"', '<div class="zu-ana"');
+/* v661.3 扩展区移除：extOf 退化为 meta→ana 区间（仅供 doesNotMatch 断言） */
+const extOf = s => seg(s, '<div class="zu-ins-meta"', '<div class="zu-ana"');
 
 test('v301 today tip: 600 wide auto-height scoped style, today-specific rules, per-rule hygiene', () => {
   const style = (render(todayFixture()).match(/<style>[\s\S]*?<\/style>/) || [''])[0];
@@ -110,37 +111,37 @@ test('v638 today tip: shortened labels keep full names; usage group keeps >0 gat
   assert.equal((core.match(/zu-kpi-ico/g) || []).length, 0, '核心摘要不再带 KPI 图标');
   assert.match(core, /<span title="平均输出速度">均速<\/span>/);
   assert.match(core, /<span title="预估费用">估价<\/span>/);
+  /* v661.4 扩展区常驻瓦片：用量指标恢复展示（cache_write >0 门控保留） */
   const ext = extOf(raw);
-  assert.match(ext, /<span class="zu-ins-k">缓存读取<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="613000000">613000000<\/span>/);
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">613000000<\/div><\/div>/);
   assert.doesNotMatch(ext, /缓存写入/, 'cache_write 0 不渲染（>0 门控）');
   const withWrite = noStyle(render(todayFixture({ cache_write: 500000 })));
-  assert.match(extOf(withWrite), /<span class="zu-ins-k">缓存写入<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="500000">500000<\/span>/, '缓存写入 >0 才显');
-  assert.match(ext, /<span class="zu-ins-k">已上报思考<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="300000">300000<\/span>/);
-  assert.match(ext, /非思考输出（按上报）<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="744300">744300<\/span>/, 'output>=reasoning 才显（1044300-300000）');
-  assert.match(ext, /平均 Token\/请求<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="425532">425532<\/span>/, '620000000/1457 取整');
+  assert.match(extOf(withWrite), /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">缓存写入<\/div><div class="zu-ext-tv">500000<\/div><\/div>/, '缓存写入 >0 才显');
+  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">300000<\/div><\/div>/);
+  assert.match(ext, /非思考输出（按上报）<\/div><div class="zu-ext-tv">744300<\/div><\/div>/, 'output>=reasoning 才显（1044300-300000）');
+  assert.match(ext, /平均 Token\/次<\/div><div class="zu-ext-tv">425532<\/div><\/div>/, '620000000/1457 取整');
 });
 
 test('v638 today tip: perf group keeps titles, request group tools/retries, mhead sort filler', () => {
   const raw = noStyle(render(todayFixture()));
-  const ext = extOf(raw);
-  // VM 桩 sec/secLong 直出：锁定接线（真实 s/m/h 换算由 v300.2 切片验证覆盖）
-  assert.match(ext, /<span class="zu-ins-k">平均耗时<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="8700">8700<\/span>/);
-  assert.match(ext, /<span class="zu-ins-k">平均首字延迟<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="2100">2100<\/span>/);
-  assert.match(ext, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="12301150">12301150<\/span>/, '累计请求耗时=Σ生成耗时（口径 title 沿用）');
-  assert.match(ext, /百分位与分布/, '今日卡性能组带「在详情查看」指引行');
-  // 工具调用/重试迁扩展区请求组（>0 才显）
-  assert.match(ext, /<span class="zu-ins-k">工具调用<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="1127">1127<\/span>/);
-  assert.match(ext, /<span class="zu-ins-k">重试<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="7">7<\/span>/);
-  // 表头右侧恒为排序兜底文案（工具注记已迁扩展区，不再抢占）
-  const mhead = raw.slice(raw.indexOf('zu-pj-mhead'), raw.indexOf('zu-turn-models'));
-  assert.match(mhead, /按用量排序/);
-  // 均无时请求组整组省略（>0 门控），兜底文案不受影响
+  const ext0 = extOf(raw);
+  // VM 桩 sec/secLong 直出：锁定接线；口径 title 移瓦片根（v661.4）
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">平均耗时<\/div><div class="zu-ext-tv">8700<\/div><\/div>/);
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">平均首字延迟<\/div><div class="zu-ext-tv">2100<\/div><\/div>/);
+  assert.match(ext0, /title="各请求耗时之和，并行请求不等于实际经过时间"[^>]*><div class="zu-ext-tl">累计请求耗时<\/div><div class="zu-ext-tv">12301150<\/div><\/div>/, '累计请求耗时=Σ生成耗时（口径 title 在瓦片根）');
+  assert.match(ext0, /百分位与分布/, '今日卡「在详情查看」指引瓦片');
+  // 工具调用/重试瓦片（>0 才显）
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">1127<\/div><\/div>/);
+  assert.match(ext0, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">7<\/div><\/div>/);
+  // 分析壳头部整行不渲染（单页签 + 排序兜底文案已删）；标题文字也已删
+  assert.doesNotMatch(raw, /zu-ana-head|按用量排序|data-zu-sortfiller/, '头部整行不渲染、无排序兜底文案');
+  assert.doesNotMatch(raw, /模型分析|模型明细/, '不含标题文字');
+  // 均无时请求组整组省略（>0 门控）
   const noTools = noStyle(render(todayFixture({ tool_calls: 0, retries: 0 })));
-  assert.doesNotMatch(extOf(noTools), /<div class="zu-ins-ghead">请求<\/div>/, '请求组无行则整组省略');
-  assert.match(noTools, /按用量排序/);
+  assert.doesNotMatch(extOf(noTools), /工具调用|重试/, '请求组无行则整组省略');
   const oldSnap = noStyle(render(todayFixture({ tool_calls: undefined })));
-  assert.match(extOf(oldSnap), /<span class="zu-ins-k">重试<\/span>/, '旧快照缺 tool_calls 只显重试段');
-  assert.doesNotMatch(extOf(oldSnap), /<span class="zu-ins-k">工具调用<\/span>/);
+  assert.match(extOf(oldSnap), /<div class="zu-ext-tl">重试</, '旧快照缺 tool_calls 只显重试瓦片');
+  assert.doesNotMatch(extOf(oldSnap), /<div class="zu-ext-tl">工具调用</);
   assert.match(raw, /2026-11-08 00:49:45 — 2026-11-08 22:36:40/, '秒级时间范围');
 });
 
@@ -149,12 +150,12 @@ test('v638 today tip: honest degradation for missing aggregates, empty models, r
     avg_duration_ms: undefined, avg_ttft_ms: undefined, avg_tps: undefined, duration_ms: undefined,
   })));
   const perf = extOf(bare);
-  assert.doesNotMatch(perf, /<span class="zu-ins-k">平均耗时|<span class="zu-ins-k">平均首字延迟|累计请求耗时/, '耗时字段缺失=行不渲染不伪造');
-  assert.match(perf, /百分位与分布/, '指引行仍在');
+  assert.doesNotMatch(perf, /<div class="zu-ext-tl">平均耗时|<div class="zu-ext-tl">平均首字延迟|累计请求耗时/, '耗时字段缺失=行不渲染不伪造');
+  assert.match(perf, /百分位与分布/, '指引瓦片仍在');
   assert.match(metaOf(bare), /109 个活跃会话/, '规模段不随耗时降级');
   assert.match(coreOf(bare), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="—">—<\/span>/, '速度缺失显 —');
   const noModels = noStyle(render(todayFixture({ models: [] })));
-  assert.doesNotMatch(noModels, /zu-pj-mhead|zu-turn-models|zu-stat-table/, '无模型不渲染空表');
+  assert.doesNotMatch(noModels, /zu-mrank|zu-mr-row/, '无模型不渲染空排行');
   assert.match(noModels, /暂无模型明细/, '空态由分析壳占位说明承载');
   const noData = noStyle(render(todayFixture({ sessions: 0 })));
   assert.match(metaOf(noData), /<span class="zu-ins-mp">0 个活跃会话<\/span>/, '0 会话=真实计数非伪造');
@@ -166,25 +167,25 @@ test('v638 today tip: first open is detail-only analysis with zero chart DOM (T2
     const body = noStyle(render(todayFixture(), 'zh', 1, density));
     assert.doesNotMatch(body, /<canvas/, 'T22: 首次打开零 canvas（' + (density || 'standard') + '）');
     assert.doesNotMatch(body, /zu-chart-section/, 'rank/trend 未选时不挂 chart 分片');
-    assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 1, '夹具无图表能力时仅明细一个 tab');
+    assert.equal((body.match(/data-zu-ana-view=/g) || []).length, 0, '夹具无图表能力：单页签按钮不渲染（死按钮）');
   }
 });
 
 test('v301 today tip: cost gating collapses fee; EN locale stable', () => {
   const off = noStyle(render(todayFixture(), 'zh', 0));
-  assert.doesNotMatch(off, /预估费用|估价|每请求均价|计价覆盖/, '费用关：估价项/费用组/费用列一并消失');
-  assert.doesNotMatch(off, /<div class="zu-ins-ghead">费用<\/div>/, '费用组整组隐藏');
+  assert.doesNotMatch(off, /预估费用|估价|平均费用\/次|计价覆盖/, '费用关：估价项/费用组/费用列一并消失');
+  assert.doesNotMatch(off, /平均费用\/次/, '费用组整组隐藏');
   assert.doesNotMatch(off, /tip-fxq/);
   assert.match(coreOf(off), /title="平均输出速度">均速</, '速度格仍在');
-  // 开关开（默认夹具）：费用组含每请求均价 + 计价覆盖指引（非 turn 卡）
+  // 费用瓦片 + 计价覆盖指引（非 turn 卡）
   const on = extOf(noStyle(render(todayFixture())));
-  assert.match(on, /<div class="zu-ins-ghead">费用<\/div>[\s\S]*?<span class="zu-ins-k">每请求均价<\/span>/);
+  assert.match(on, /<div class="zu-ext-tl">平均费用\/次</);
   assert.match(on, /计价覆盖/);
   const en = noStyle(render(todayFixture(), 'en'));
   assert.match(en, /Today/);
   assert.match(en, /All sessions today/);
-  assert.match(en, /<span class="zu-ins-k">Avg time<\/span>/);
-  assert.match(en, /<span class="zu-ins-k">Avg TTFT<\/span>/, 'v534 §3 改名（59fc8b78 缩写）');
+  assert.match(en, /<div class="zu-ext-tl">Avg time</);
+  assert.match(en, /<div class="zu-ext-tl">Avg TTFT</, 'v534 §3 改名（59fc8b78 缩写）');
   assert.match(en, /109 active sessions/, 'v534 §2 改名活跃会话');
   assert.match(en, /<span title="Avg output rate">Rate<\/span>/);   // v302.2 改名（小写 o，非旧 Output rate）
   assert.match(en, /cache hit 99%/);
@@ -197,7 +198,7 @@ test('review fix: explicit zeros degrade honestly (today avg_tps 0 → —, dura
   const zeroDur = noStyle(render(todayFixture({ avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0 })));
   const perf = extOf(zeroDur);
   assert.doesNotMatch(perf, /平均耗时|平均首字延迟|累计请求耗时/, 'all-zero durations collapse the perf rows (undefined-only coverage before)');
-  assert.match(perf, /百分位与分布/, 'today 性能组保留指引行');
+  assert.match(perf, /zu-ext-see/, 'today 性能指引瓦片照常');
   // 旧远端快照缺轮数/会话数：整段省略（!= null 门控同语义，不伪造 0 也不伪造 —）
   const oldRemote = noStyle(render(todayFixture({ turns: undefined, sessions: undefined })));
   const meta = metaOf(oldRemote);

@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
+const mainRuntime = require("./helpers/main-runtime-fixture.cjs");
 const source = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
 const A = "remote:ssh:a:22:u:/p", B = "remote:ssh:b:22:u:/p";
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -21,10 +22,10 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
   let now = 100000, id = 0, cfgStamp = 1, settingStamp = 1, dbStamp = 1;
   const timers = new Map(), intervals = [], procs = [], lines = [], windows = [], ipc = new EventEmitter();
   let cfg = { activity_min_ms: 300, remote: { poll_ms: 1000 }, ...config };
-  let dbWatch = null;   // 规则 28：db 目录 fs.watch 的回调（装载时 watchDb 第一个建档）
+  let dbWatch = null;   // 规则 28：db 目录 fs.watch 的回调（常驻查询泵域装配时 watchDb 建档；按目录认，别的域也建 watch）
   class Clock extends Date { static now() { return now; } }
   const mockFs = {
-    readFileSync: file => String(file).endsWith("config.json") ? JSON.stringify(cfg) : "{}",
+    readFileSync: file => String(file).endsWith("config.json") ? JSON.stringify(cfg) : mainRuntime.isRuntimeModule(file) ? mainRuntime.readRuntimeModule(file) : "{}",
     statSync: raw => {
       const file = norm(raw);
       if (file === "/fixture/runtime/config.json") return { mtimeMs: cfgStamp, size: 1 };
@@ -37,7 +38,12 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
       }
       throw Object.assign(new Error("ENOENT: " + file), { code: "ENOENT" });
     },
-    existsSync: () => false, watch: (dir, cb) => { if (!dbWatch && typeof cb === "function") dbWatch = cb; return { on() {} }; }, writeFileSync() {},
+    existsSync: () => false,
+    watch: (dir, b, c) => {
+      const cb = [b, c].find((x) => typeof x === "function");
+      if (!dbWatch && norm(dir) === norm(desktopHome) + "/.zcode/cli/db" && cb) dbWatch = cb;
+      return { on() {} };
+    }, writeFileSync() {},
   };
   const sandbox = {
     __dirname: path.join(FX, "runtime"), console: { error() {} }, Date: Clock,
@@ -45,9 +51,10 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
     process: { resourcesPath: path.join(FX, "resources"), execPath: process.execPath, uptime: () => 1,
       env: { ZCODE_DESKTOP_HOME_DIR: desktopHome } }, module: { exports: {} },
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
-    clearTimeout: id => timers.delete(id), setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+    clearTimeout: id => timers.delete(id), setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval() {},
     require(name) {
       if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
+      if (name === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：常驻查询泵等域经它装配
       if (name === "fs") return mockFs;
       if (["path", "url", "crypto"].includes(name)) return require(name);
       if (name === "electron") return { app: { getPath: () => path.join(FX, "home"), on() {} }, webContents: { getAllWebContents: () => windows }, ipcMain: ipc };
@@ -437,14 +444,14 @@ for (const [label, payload] of [["error", { error: "locked" }], ["null", null], 
     // Configuration can change while the remote query is in flight.
     f.setCfg({ remote: { auto: false, enabled: false, poll_ms: 1000 } });
     f.respond(payload);
-    assert.equal(f.api.remoteSids.size, 0); assert.equal(f.api.pendingSids.size, 0);
+    assert.equal(f.api.remoteSids().size, 0); assert.equal(f.api.pendingSids().size, 0);
     await f.advance(31000); const count = f.lines.length;
     f.api.maybeSpawn(); await flush();
     if (f.lines.length > count) f.respond(payload); // one config-change probe is allowed
     const afterProbe = f.lines.length;
     await f.advance(31000); f.api.maybeSpawn(); await flush();
     assert.equal(f.lines.length, afterProbe);
-    assert.equal(f.api.remoteSids.size, 0); assert.equal(f.api.pendingSids.size, 0);
+    assert.equal(f.api.remoteSids().size, 0); assert.equal(f.api.pendingSids().size, 0);
   });
 }
 test("concurrent maybeSpawn collects only once", async () => {

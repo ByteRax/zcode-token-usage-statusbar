@@ -108,7 +108,7 @@ class El {
   get offsetHeight() { return 300; }
   contains(el) { for (let x = el; x; x = x.parent) { if (x === this) return true; } return false; }
   click() { this.fire('click', { target: this }); }
-  focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }   /* 与浏览器一致：focus() 更新 activeElement */
+  focus(opts) { this._lastFocusOpts = opts; if (this.ownerDocument) this.ownerDocument.activeElement = this; }   /* 与浏览器一致：focus() 更新 activeElement，记录 preventScroll 等选项 */
   closest(sel) { for (let x = this; x; x = x.parent) { if (matchAny(x, sel)) return x; } return null; }
   querySelector(sel) { const all = this.querySelectorAll(sel); return all.length ? all[0] : null; }
   querySelectorAll(sel) {
@@ -1536,3 +1536,321 @@ test('v559 系统 Tab 温度引导：未安装按钮只跳设置滚动聚焦、�
   tip.fire('click', { target: testBtn });
   assert.ok(ctx.requests.some((r) => r[0] === 'resmon-fastfetch-test'), '重新检测发 resmon-fastfetch-test');
 });
+
+/* ---------- 诊断列表滚动冻结 / 吸顶控制头 / 原地增量更新 / 焦点防抢滚（v703） ---------- */
+test('诊断时间线滚动浏览冻结（AC1/AC2/AC4）：下滚锁住当前已渲染快照、后台刷新不重建 body 且原地更新新事件数、回顶自动恢复', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'collect' } });
+    c.zuRcStoreEventPush({ t: NOW - 40000, k: 'laf', w: 'win123', v: { ms: 65 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'longtask', w: 'win123', v: { ms: 72 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const b1 = body(ctx);
+  assert.ok(b1.classList.contains('zu-rc-body-diag'), '诊断页 body 带 zu-rc-body-diag 类便于吸顶头贴顶');
+  assert.ok(b1.querySelector('[data-zu-rc-diag-head]'), '吸顶控制头存在');
+  assert.equal(b1.querySelectorAll('[data-zu-rc-event]').length, 3, '初始渲染 3 条事件');
+  /* AC2：新事件 E4 先入 store 但尚未渲染到 DOM，此时用户开始向下滚动 */
+  ctx.zuRcStoreEventPush({ t: NOW - 20000, k: 'laf', w: 'win123', v: { ms: 99 }, q: 'measured' });
+  b1.scrollTop = 120;
+  tip.fire('scroll', { target: b1 });
+  assert.equal(body(ctx), b1, '触发滚动冻结不重建 body');
+  /* 随后再到达 2 条新事件，并触发 1s 心跳与 store 刷新 */
+  ctx.zuRcStoreEventPush({ t: NOW - 15000, k: 'task', w: 'win123', v: { ms: 55 }, q: 'measured', ctx: { name: 'ipc' } });
+  ctx.zuRcStoreEventPush({ t: NOW - 10000, k: 'laf', w: 'win123', v: { ms: 120 }, q: 'measured' });
+  ctx.flush(1000);
+  ctx.zuRcStoreNotify('frame');
+  /* AC1：body 节点未销毁重建、scrollTop 保留、列表行仍停留在滚动前已渲染的 3 条，未被新事件下推 */
+  assert.equal(body(ctx), b1, '冻结态后台刷新不重写 body DOM');
+  assert.equal(b1.scrollTop, 120, 'scrollTop 不被扰动');
+  const keys = b1.querySelectorAll('[data-zu-rc-event]').map((el) => el.getAttribute('data-zu-rc-event'));
+  assert.deepEqual(keys, ['longtask@' + (NOW - 30000), 'laf@' + (NOW - 40000), 'task@' + (NOW - 50000)],
+    '冻结锁住滚动前已渲染的 3 条（连同尚未渲染的 E4 一并计入待查看）');
+  const info = b1.querySelector('[data-zu-rc-diag-info]');
+  assert.ok(info && info.innerHTML.includes('+3 条新事件'), '状态条原地更新待查看新事件数（含未渲染的 E4）：' + (info && info.innerHTML));
+  const resumeBtn = b1.querySelector('[data-zu-rc-diag-resume]');
+  assert.ok(resumeBtn && !resumeBtn.hasAttribute('hidden'), '冻结态显示一键恢复/回顶按钮');
+  /* AC4：滚回顶部（scrollTop=0）自动解除冻结并拉入全部 6 条事件 */
+  b1.scrollTop = 0;
+  tip.fire('scroll', { target: b1 });
+  const b2 = body(ctx);
+  assert.equal(b2.querySelectorAll('[data-zu-rc-event]').length, 6, '滚回顶部自动解冻并渲染全部新事件');
+  assert.ok(b2.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('本窗口 · 匿名会话 · 本地样本'), '恢复默认副注');
+  assert.equal(b2.querySelector('[data-zu-rc-diag-resume]').hasAttribute('hidden'), true, '实时态隐藏恢复按钮');
+  ctx.zuRcTipDispose();
+});
+
+test('诊断时间线未发 scroll 事件仅靠 scrollTop>4（后台拍兜底）同样冻结且不重建 body', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 20000, k: 'task', w: 'win123', v: { ms: 40 }, q: 'measured', ctx: { name: 'track' } });
+  });
+  open(ctx, 'diagnostics', '', true);
+  const b1 = body(ctx);
+  b1.scrollTop = 90;   /* 直接设置 scrollTop 而不派发 scroll 事件 */
+  ctx.zuRcStoreEventPush({ t: NOW - 10000, k: 'laf', w: 'win123', v: { ms: 88 }, q: 'measured' });
+  ctx.zuRcTipRefresh();
+  assert.equal(body(ctx), b1, '后台刷新检测到 scrollTop>4 即冻结且不销毁 body');
+  assert.equal(b1.querySelectorAll('[data-zu-rc-event]').length, 2, '新事件不插入当前列表');
+  assert.ok(b1.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+1 条新事件'), '状态条原地标 +1');
+  ctx.zuRcTipDispose();
+});
+
+test('诊断时间线展开详情即冻结（AC5）、焦点恢复传 preventScroll（AC7）、收起回顶自动恢复实时', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 80 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 20000, k: 'task', w: 'win123', v: { ms: 45 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctx, 'diagnostics', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  /* 顶部（scrollTop=0）展开一条事件：此时即便 store 已有一条未渲染的新事件也不应跳入 */
+  ctx.zuRcStoreEventPush({ t: NOW - 15000, k: 'longtask', w: 'win123', v: { ms: 90 }, q: 'measured' });
+  const rowBtn = body(ctx).querySelector('[data-zu-rc-event="laf@' + (NOW - 30000) + '"]');
+  rowBtn.focus();
+  tip.fire('click', { target: rowBtn });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 2, '展开瞬间锁住已渲染的 2 条，不把正点的条目顶走');
+  assert.ok(ctx.document.activeElement && ctx.document.activeElement._lastFocusOpts && ctx.document.activeElement._lastFocusOpts.preventScroll === true,
+    '焦点恢复带 preventScroll: true，不劫持滚动位置');
+  /* 展开期间又到新事件 + 心跳刷新：body 不重建、详情保留、计数递增 */
+  const bExp = body(ctx);
+  ctx.zuRcStoreEventPush({ t: NOW - 10000, k: 'laf', w: 'win123', v: { ms: 110 }, q: 'measured' });
+  ctx.flush(1000);
+  assert.equal(body(ctx), bExp, '展开查看期间后台刷新不重建 body');
+  assert.ok(bExp.innerHTML.includes('证据质量：相关性 /'), '展开详情稳定在场');
+  assert.ok(bExp.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+2 条新事件'), '计数包含未渲染+新到共 2 条');
+  /* 再点收起（此时 scrollTop=0 且未手动暂停）：自动解冻并显示全部 4 条 */
+  tip.fire('click', { target: bExp.querySelector('[data-zu-rc-event="laf@' + (NOW - 30000) + '"]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 4, '顶部收起详情后恢复实时，拉入 4 条');
+  ctx.zuRcTipDispose();
+});
+
+test('诊断时间线手动暂停/恢复（AC6）、一键回到顶部、场景筛选（AC8）、环溢出计数（AC3）', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 40000, k: 'laf', w: 'win123', v: { ms: 70 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'task', w: 'win123', v: { ms: 30 }, q: 'measured', ctx: { name: 'collect' } });
+  });
+  open(ctx, 'diagnostics', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  /* 手动点击暂停：scrollTop=0 滚回顶部也不自动解冻 */
+  const pauseBtn = body(ctx).querySelector('[data-zu-rc-diag-pause]');
+  assert.ok(pauseBtn && pauseBtn.getAttribute('aria-pressed') === 'false', '初始未暂停');
+  tip.fire('click', { target: pauseBtn });
+  const bPaused = body(ctx);
+  assert.equal(bPaused.querySelector('[data-zu-rc-diag-pause]').getAttribute('aria-pressed'), 'true', '手动暂停后 aria-pressed=true');
+  /* 推送 205 条事件触发 200 条环形队列溢出（AC3） */
+  for (let i = 0; i < 205; i++) {
+    ctx.zuRcStoreEventPush({ t: NOW - 25000 + i * 10, k: i % 5 === 0 ? 'laf' : 'task', w: 'win123', v: { ms: 55 }, q: 'measured' });
+  }
+  ctx.flush(1000);
+  assert.equal(body(ctx), bPaused, '环溢出期间冻结 body 不销毁');
+  assert.equal(bPaused.querySelectorAll('[data-zu-rc-event]').length, 2, '环溢出后用户正在看的原始 2 条仍完整保留');
+  assert.ok(bPaused.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+205 条新事件'), '环溢出后待查看计数仍精确为 +205');
+  /* 手动暂停时切换场景筛选（AC8）：保留冻结快照并按新场景过滤 */
+  const sel = bPaused.querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'laf';
+  tip.fire('change', { target: sel });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 1, '手动暂停下切筛选仍作用于冻结快照（仅 1 条旧 laf）');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+40+ 条新事件'),
+    '环溢出切筛选后精确报下界 +40+（200 条残环里 i=5..204 共 40 条 laf）：' + body(ctx).querySelector('[data-zu-rc-diag-info]').innerHTML);
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diag-resume]').innerHTML.includes('<svg'), '待查看新事件时恢复按钮带向上箭头图标');
+  /* 手动暂停下先下滚（立起 SCROLL_PIN）再滚回顶部（真走 wasPin=true 分支）：仍不误解冻 */
+  const bManScroll = body(ctx);
+  bManScroll.scrollTop = 120;
+  tip.fire('scroll', { target: bManScroll });
+  bManScroll.scrollTop = 0;
+  tip.fire('scroll', { target: bManScroll });
+  assert.equal(body(ctx), bManScroll, '手动暂停回顶不重建 body');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 1, '手动暂停回顶（wasPin=true）不误解冻');
+  /* 点击一键恢复/查看最新（AC6）：解除手动暂停、回顶、拉入最新事件；焦点在隐藏后的恢复按钮时回落到暂停按钮 */
+  const resBtn = body(ctx).querySelector('[data-zu-rc-diag-resume]');
+  resBtn.focus();
+  tip.fire('click', { target: resBtn });
+  assert.equal(body(ctx).querySelector('[data-zu-rc-diag-pause]').getAttribute('aria-pressed'), 'false', '恢复实时后按钮复位');
+  assert.equal(ctx.document.activeElement, body(ctx).querySelector('[data-zu-rc-diag-pause]'), '隐藏后的恢复按钮焦点安全回落到暂停按钮');
+  assert.ok(body(ctx).querySelectorAll('[data-zu-rc-event]').length >= 30, '恢复实时后拉入新到达的 laf 事件');
+  ctx.zuRcTipDispose();
+});
+
+test('对抗审查回归（M1/m1/pressing/anchorOffset/0新事件回顶）：focusField 中止不污染 LAST、选字冻结一键真恢复、按压防吞、展开行锚定补偿', () => {
+  /* M1：焦点在筛选下拉框内 → 后台心跳带新事件但被 focusField 中止 → 紧接着下滚，冻结必须锁到 DOM 上原有 2 条 */
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 40000, k: 'laf', w: 'win123', v: { ms: 70 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'task', w: 'win123', v: { ms: 30 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctx, 'diagnostics', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const b0 = body(ctx);
+  const sel = b0.querySelector('[data-zu-rc-diagfilter]');
+  sel.focus();
+  ctx.zuRcStoreEventPush({ t: NOW - 20000, k: 'longtask', w: 'win123', v: { ms: 90 }, q: 'measured' });
+  ctx.flush(1000);   /* focusField 守卫中止写 DOM：DOM 仍是 2 条，STAGE 必须被丢弃、LAST 保持 2 条 */
+  assert.equal(body(ctx), b0, 'focusField 中止不重建 body');
+  assert.equal(b0.querySelectorAll('[data-zu-rc-event]').length, 2, 'DOM 仍只有 2 条');
+  b0.scrollTop = 100;
+  tip.fire('scroll', { target: b0 });
+  assert.ok(b0.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+1 条新事件'),
+    'M1：中止后下滚冻结锁住真实 DOM 的 2 条，未渲染的 1 条如实计为 +1：' + b0.querySelector('[data-zu-rc-diag-info]').innerHTML);
+  /* 展开其中一行：应只渲染冻结的 2 条，不得把未渲染的第 3 条突入顶部 */
+  ctx.document.activeElement = null;
+  tip.fire('click', { target: b0.querySelector('[data-zu-rc-event="laf@' + (NOW - 40000) + '"]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 2, 'M1：冻结态展开行不突入未渲染事件');
+  ctx.zuRcTipDispose();
+
+  /* 0 新事件回顶（pend.total===0）：原地恢复默认副注，不重建 body */
+  const ctx0 = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+  });
+  open(ctx0, 'diagnostics', '', true);
+  const tip0 = ctx0.document.querySelector('.zu-rc-tip');
+  const bZero = body(ctx0);
+  bZero.scrollTop = 80;
+  tip0.fire('scroll', { target: bZero });
+  assert.ok(bZero.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('浏览中已暂停刷新'), '下滚 0 新事件显示浏览中已暂停');
+  bZero.scrollTop = 0;
+  tip0.fire('scroll', { target: bZero });
+  assert.equal(body(ctx0), bZero, '0 新事件回顶原地恢复不销毁 body');
+  assert.ok(bZero.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('本窗口 · 匿名会话 · 本地样本'), '恢复默认副注');
+  assert.equal(bZero.querySelector('[data-zu-rc-diag-resume]').hasAttribute('hidden'), true, '恢复按钮隐藏');
+  assert.equal(bZero.querySelector('[data-zu-rc-diag-info]').getAttribute('aria-live'), 'polite', '状态条带 aria-live=polite');
+  ctx0.zuRcTipDispose();
+
+  /* m1：顶部选字单独触发冻结 → 点「恢复」按钮一步真正恢复（不反转为手动暂停） */
+  const ctxSel = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 75 }, q: 'measured' });
+  });
+  open(ctxSel, 'diagnostics', '', true);
+  const tipSel = ctxSel.document.querySelector('.zu-rc-tip');
+  const bSel = body(ctxSel);
+  const rowInBody = bSel.querySelector('[data-zu-rc-event]');
+  let selActive = true;
+  ctxSel.window.getSelection = () => (selActive
+    ? { isCollapsed: false, anchorNode: rowInBody, focusNode: rowInBody, toString: () => '75ms' }
+    : { isCollapsed: true, anchorNode: null, focusNode: null, toString: () => '' });
+  ctxSel.zuRcStoreEventPush({ t: NOW - 10000, k: 'task', w: 'win123', v: { ms: 40 }, q: 'measured' });
+  ctxSel.flush(1000);
+  assert.equal(body(ctxSel), bSel, '选字期间心跳不销毁 body');
+  assert.equal(bSel.querySelector('[data-zu-rc-diag-pause]').getAttribute('aria-pressed'), 'true', '选字冻结同步按钮为恢复态');
+  selActive = false;
+  tipSel.fire('click', { target: bSel.querySelector('[data-zu-rc-diag-pause]') });
+  assert.equal(body(ctxSel).querySelector('[data-zu-rc-diag-pause]').getAttribute('aria-pressed'), 'false', 'm1：选字冻结态点恢复一次即恢复实时，不反向进入手动暂停');
+  assert.equal(body(ctxSel).querySelectorAll('[data-zu-rc-event]').length, 2, '恢复后拉入 2 条事件');
+  ctxSel.zuRcTipDispose();
+
+  /* pressing：列表体 pointerdown 后 1500ms 内心跳不销毁 body（防点击被吞），click 后清按压窗 */
+  const ctxPr = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 70 }, q: 'measured' });
+  });
+  open(ctxPr, 'diagnostics', '', true);
+  const tipPr = ctxPr.document.querySelector('.zu-rc-tip');
+  const bPr = body(ctxPr);
+  const targetRow = bPr.querySelector('[data-zu-rc-event]');
+  tipPr.fire('pointerdown', { target: targetRow });
+  ctxPr.zuRcStoreEventPush({ t: NOW - 10000, k: 'task', w: 'win123', v: { ms: 50 }, q: 'measured' });
+  ctxPr.flush(1000);
+  assert.equal(body(ctxPr), bPr, 'pointerdown 按压窗内后台心跳不销毁 body');
+  ctxPr.zuRcTipDispose();
+
+  /* anchorOffset 补偿：展开上方行后点击下方行（上方详情收起导致下方行上移 70px），scrollTop 补偿 -70px 保持点击行视觉原位 */
+  const ctxAn = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 40000, k: 'laf', w: 'win123', v: { ms: 70 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'task', w: 'win123', v: { ms: 50 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctxAn, 'diagnostics', '', true);
+  const tipAn = ctxAn.document.querySelector('.zu-rc-tip');
+  /* 先展开上方的 task（最新在最上） */
+  const upperKey = 'task@' + (NOW - 30000);
+  const lowerKey = 'laf@' + (NOW - 40000);
+  tipAn.fire('click', { target: body(ctxAn).querySelector('[data-zu-rc-event="' + upperKey + '"]') });
+  const bBefore = body(ctxAn);
+  bBefore.scrollTop = 180;
+  /* 模拟几何：旧树中 body top=100、lower 行因上方展开而落在 top=240（偏移 140）；
+   * 新树中上方收起后，以 scrollTop=180 渲染时 lower 行落到 top=170（偏移 70，delta=-70） */
+  bBefore._rect = { top: 100, bottom: 500, left: 0, right: 450, width: 450, height: 400 };
+  const lowerBtnBefore = bBefore.querySelector('[data-zu-rc-event="' + lowerKey + '"]');
+  lowerBtnBefore._rect = { top: 240, bottom: 280, left: 0, right: 450, width: 450, height: 40 };
+  const origInnerSet = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(tipAn), 'innerHTML').set;
+  Object.defineProperty(tipAn, 'innerHTML', {
+    configurable: true,
+    get() { return Object.getOwnPropertyDescriptor(Object.getPrototypeOf(tipAn), 'innerHTML').get.call(this); },
+    set(v) {
+      origInnerSet.call(this, v);
+      const nb = this.querySelector('.zu-rc-body');
+      if (nb) {
+        nb._rect = { top: 100, bottom: 500, left: 0, right: 450, width: 450, height: 400 };
+        const lb = nb.querySelector('[data-zu-rc-event="' + lowerKey + '"]');
+        if (lb) lb._rect = { top: 170, bottom: 210, left: 0, right: 450, width: 450, height: 40 };
+      }
+    }
+  });
+  tipAn.fire('click', { target: lowerBtnBefore });
+  assert.equal(body(ctxAn).scrollTop, 110, 'anchorOffset 补偿 scrollTop（180 + (70 - 140) = 110），点击行视觉不跳动');
+  ctxAn.zuRcTipDispose();
+});
+
+test('诊断时间线筛选下按场景精确统计新事件 + 非手动冻结切筛选释放快照（AC8）+ 切 Tab/关闭/dispose 清理（AC9）+ 英文文案', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 40000, k: 'laf', w: 'win123', v: { ms: 70 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'task', w: 'win123', v: { ms: 30 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctx, 'diagnostics', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  /* 先筛选到 laf，再下滚冻结 */
+  const sel = body(ctx).querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'laf';
+  tip.fire('change', { target: sel });
+  const b1 = body(ctx);
+  b1.scrollTop = 80;
+  tip.fire('scroll', { target: b1 });
+  /* 推送 2 条 task + 1 条 laf：只应显示 +1 条匹配新事件 */
+  ctx.zuRcStoreEventPush({ t: NOW - 20000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured' });
+  ctx.zuRcStoreEventPush({ t: NOW - 19000, k: 'task', w: 'win123', v: { ms: 25 }, q: 'measured' });
+  ctx.zuRcStoreEventPush({ t: NOW - 18000, k: 'laf', w: 'win123', v: { ms: 90 }, q: 'measured' });
+  ctx.flush(1000);
+  assert.ok(b1.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+1 条新事件'), '筛选 laf 时仅计入匹配的 1 条新事件');
+  /* 非手动冻结下切换筛选回 all：释放冻结快照并回到顶部渲染全部 5 条 */
+  const sel2 = b1.querySelector('[data-zu-rc-diagfilter]');
+  sel2.value = 'all';
+  tip.fire('change', { target: sel2 });
+  assert.equal(body(ctx).scrollTop, 0, '切筛选回到顶部');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 5, '非手动冻结切筛选释放快照');
+  /* 下滚冻结后再点图钉 📌：冻结列表与滚动位置保留 */
+  const bPin = body(ctx);
+  bPin.scrollTop = 140;
+  tip.fire('scroll', { target: bPin });
+  ctx.zuRcStoreEventPush({ t: NOW - 12000, k: 'laf', w: 'win123', v: { ms: 95 }, q: 'measured' });
+  tip.fire('click', { target: tip.querySelector('[data-zu-rc-pin]') });
+  assert.equal(body(ctx).scrollTop, 140, '点图钉保留滚动位置');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 5, '点图钉不丢失冻结快照');
+  /* 切到其他 Tab 再切回诊断：冻结状态清零，渲染最新 6 条（AC9） */
+  tip.fire('click', { target: tip.querySelector('[data-zu-rc-tab="overview"]') });
+  tip.fire('click', { target: tip.querySelector('[data-zu-rc-tab="diagnostics"]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 6, '切 Tab 清冻结，切回看到最新 6 条');
+  /* 英文文案检查 */
+  ctx.state.lang = 'en';
+  ctx.zuRcTipRender(true, true);
+  const bEn = body(ctx);
+  assert.ok(bEn.querySelector('[data-zu-rc-diag-pause]').innerHTML.includes('Pause'), 'en Pause button');
+  bEn.scrollTop = 80;
+  tip.fire('scroll', { target: bEn });
+  ctx.zuRcStoreEventPush({ t: NOW - 5000, k: 'laf', w: 'win123', v: { ms: 85 }, q: 'measured' });
+  ctx.flush(1000);
+  assert.ok(bEn.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+1 new'), 'en pending count');
+  assert.ok(bEn.querySelector('[data-zu-rc-diag-resume]').innerHTML.includes('Latest'), 'en resume button');
+  /* dispose 清监听与状态 */
+  assert.equal((tip.listeners.get('scroll') || []).length, 1, 'scroll 监听在挂');
+  assert.equal((tip.listeners.get('pointerdown') || []).length, 1, 'pointerdown 监听在挂');
+  ctx.zuRcTipDispose();
+  assert.equal((tip.listeners.get('scroll') || []).length, 0, 'dispose 清 scroll 监听');
+  assert.equal((tip.listeners.get('pointerdown') || []).length, 0, 'dispose 清 pointerdown 监听');
+});
+

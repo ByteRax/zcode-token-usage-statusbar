@@ -186,15 +186,16 @@
       if (lite && !has) el.setAttribute("data-zusage-light", "1");
       else if (!lite && has) el.removeAttribute("data-zusage-light");
     }
-    /* ---------- v658 行情芯片（.zu-mkt-chip）：浮层自绘，不再走宿主 composer.status 插槽 ----------
+    /* ---------- v661 行情芯片（.zu-mkt-chip）：浮层自绘，不再走宿主 composer.status 插槽 ----------
      * 载荷=market-status.json 的 chip 字段（扩展 buildChipText 产物：text/tooltip/mode），随
      * marketSettings 帧到达（state.marketSettings.status.chip）。宿主插槽 tooltip 被 Radix 的
      * 全局滚动关闭秒杀（流式输出期间时间线 ~120ms 连续滚动，真机 CDP 实证），故芯片本体与
      * 悬停详情卡（01 分片 showMktTip）都由浮层自管生命周期。点击=宿主 open-market 命令同效
      * （requestHostAction open-ext-view viewId=market，主桥与扩展宿主白名单已放行）。
-     * 挂载面=工具行 trailing 容器（重置卡/增强按钮同区），位置兜回=模型选择触发按钮之前；
-     * 开关关闭 / hidden 模式 / 无载荷 / 找不到锚点 → 摘除。 */
-    var ZU_MKT_ANCHOR_SEL = '[data-testid="chat-model-select-trigger"]';
+     * 挂载面=工具行 trailing 容器（重置卡/增强按钮同区），位置=额度重置卡之前（用户规格
+     * 2026-12-07；重置卡缺席回落模型选择触发按钮之前）；跨实例单飞：容器里已有节点一律认领、
+     * 多余枚删除（双浮层实例曾各插一枚致重复）；开关关闭 / hidden 模式 / 无载荷 / 无锚点 → 摘除。 */
+    var ZU_MKT_ANCHOR_FALLBACK = '[data-testid="chat-model-select-trigger"]';
     var mktChipEl = null;
     var ZU_MKT_ICON = typeof zuIcon === "function" ? zuIcon("activity", 14) : "";   // lucide activity（图标工厂统一供货，与清单 composer.status 条目 icon 同源）
     function mktChipPayload() {
@@ -207,27 +208,64 @@
     function syncMarketChip() {
       if (inactive()) { restoreMarketChip(); return; }
       var chip = mktChipPayload();
-      var anchor = null;
-      try { anchor = document.querySelector(ZU_MKT_ANCHOR_SEL); } catch (e) { }
-      var host = anchor && anchor.parentElement ? anchor.parentElement : null;   // trailing 容器
+      var host = null, anchor = null;
+      try {
+        var rst = document.querySelector(".zu-ctxrst");
+        if (rst && rst.parentElement) { host = rst.parentElement; anchor = rst; }
+      } catch (e) { }
+      if (!host) {
+        try {
+          var ms = document.querySelector(ZU_MKT_ANCHOR_FALLBACK);
+          if (ms && ms.parentElement) { host = ms.parentElement; anchor = ms; }
+        } catch (e2) { }
+      }
       if (!chip || !host) { restoreMarketChip(); return; }
-      if (!mktChipEl || !mktChipEl.isConnected) {
+      var nodes = null;
+      try { nodes = host.querySelectorAll(":scope > .zu-mkt-chip"); } catch (e3) { }
+      if (nodes && nodes.length) {
+        for (var d = nodes.length - 1; d >= 1; d--) { if (mktTipFor === nodes[d]) hideMktTip(); nodes[d].remove(); }   // 多余枚删除
+        mktChipEl = nodes[0];   // 认领既有节点（跨实例单飞）
+      } else if (!mktChipEl || !mktChipEl.isConnected) {
         mktChipEl = document.createElement("span");
         mktChipEl.className = "zu-mkt-chip";
         mktChipEl.tabIndex = 0;
+        host.insertBefore(mktChipEl, anchor);
+      }
+      /* 监听按引导代际挂：热重注入后幸存/认领的节点带着旧代监听（旧代 stale() 早返＝死监听），
+       * 代际不一致就补挂当代监听（旧死监听无害留存）；新建节点标记未设，同样走这里挂首轮。 */
+      if (mktChipEl.__zuMktBootSeq !== window.__zusageMktTipBootSeq) {
+        mktChipEl.__zuMktBootSeq = window.__zusageMktTipBootSeq;
         mktChipEl.addEventListener("keydown", function (e) { if (e.key === "Escape") hideMktTip(); });   // 键盘可达契约（同重置卡）
         mktChipEl.addEventListener("mouseenter", function () { cancelMktHide(); var elT = this; zuChipHoverArm(elT, function () { showMktTip(elT); }); });   // 悬停门槛：路过不弹
         mktChipEl.addEventListener("mouseleave", function () { zuChipHoverDisarm(mktChipEl); scheduleMktHide(); });   // 延迟收起：给指针移入详情卡留窗口
-        mktChipEl.addEventListener("focus", function () { showMktTip(this); });
+        mktChipEl.addEventListener("focus", function () { cancelMktHide(); showMktTip(this); });
         mktChipEl.addEventListener("blur", function () { try { if (mktTip && mktTip.matches && mktTip.matches(":hover")) return; } catch (eH) { } hideMktTip(); });
-        mktChipEl.addEventListener("click", function () { hideMktTip(); requestHostAction("nativeContext", "open-ext-view", { viewId: "market" }); });
-        host.insertBefore(mktChipEl, anchor);
+        mktChipEl.addEventListener("click", function () {
+          if (typeof stale === "function" && stale()) return;   // 旧代死监听自卫：热重注入叠代后点一次入队 N+1 个 open-ext-view
+          hideMktTip();
+          /* v682 直开优先（05 分片左栏入口同款）：fiber 上溯宿主 onOpenTab 毫秒级出容器，
+           * 文件链固定成本约 2s；找不到宿主入口才回退行情芯片原通道（文件链兜底）。 */
+          if (typeof zuMktNavOpenDirect === "function" && zuMktNavOpenDirect()) return;
+          requestHostAction("nativeContext", "open-ext-view", { viewId: "market" });
+        });
       }
-      if (mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
+      if (anchor && mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
       var sig = chip.text;
       if (mktChipEl.__zuSig !== sig) {
         mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
-        mktChipEl.querySelector(".zu-mkt-chip-t").textContent = chip.text;   // 扩展文案纯文本直写
+        var tEl = mktChipEl.querySelector(".zu-mkt-chip-t");
+        /* v671 涨跌幅前加实心三角 ▲/▼ 表达方向并取代正负号（参考 jin10-market 芯片样式，用户规格
+         * 2026-12-07；同批曾做涨跌着色，真机验收后应用户要求移除——方向只靠三角，不靠颜色）：
+         * 首个带符号百分比段=formatPct 产物（±x.xx%；价格与高低段无 %，不会误命中），
+         * 无符号 0.00% 不加三角原样；compact/错误形态无百分比段整段纯文本直写 */
+        var pm = chip.text.match(/[+\-]?\d[\d,]*(?:\.\d+)?%/);
+        if (pm && pm.index > 0) {
+          var pctPrefix = pm[0].charAt(0) === "-" ? "▼" : pm[0].charAt(0) === "+" ? "▲" : "";
+          var shown = pctPrefix ? pctPrefix + pm[0].slice(1) : pm[0];
+          tEl.appendChild(document.createTextNode(chip.text.slice(0, pm.index) + shown + chip.text.slice(pm.index + pm[0].length)));
+        } else {
+          tEl.textContent = chip.text;   // 扩展文案纯文本直写
+        }
         mktChipEl.__zuSig = sig;
       }
       mktChipEl.setAttribute("aria-label", L("行情：", "Market: ") + chip.text);

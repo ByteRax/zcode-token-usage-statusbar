@@ -6,6 +6,7 @@ const path = require("path");
 const vm = require("vm");
 const crypto = require("crypto");
 const { pathToFileURL } = require("url");
+const mainRuntime = require("./helpers/main-runtime-fixture.cjs");
 // v258：主进程子模块热替换循环（G3）。整源码 vm 装配 + 六模块桩，经 __zusageTest
 // 接缝驱动 hotReloadMainModules：mtime 检测 / 语法预检跳过 / busy 顺延 / dispose+重建
 // 依赖联动 / 失败模块不销账（fail-closed）/ loadedHashes._hotLoadedAt / acknowledgeRestart /
@@ -41,10 +42,11 @@ function harness(runtimeCfg) {
     __dirname: "/fixture/runtime", console: { error: () => {} },
     process: { resourcesPath: resources, execPath: process.execPath, uptime: () => 1, platform: "darwin", env: {} },
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); return delay; },
-    setTimeout: () => 1, clearTimeout: () => {},
+    setTimeout: () => 1, clearTimeout: () => {}, clearInterval: () => {},
     module: { exports: {} },
     require: (id) => {
       if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
+      if (id === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：更新日志等域照常装配
       if (id === "path") return path;
       if (id === "fs") return {
         statSync: (file) => {
@@ -52,7 +54,9 @@ function harness(runtimeCfg) {
           if (!(String(file) in mtimes) && !(base in mtimes)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
           return { mtimeMs: mtimes[String(file)] ?? mtimes[base] ?? 1 };
         },
+        lstatSync: () => ({ isFile: () => true, isDirectory: () => false }),   // 监督核核对域文件的规范路径
         readFileSync: (file) => {
+          if (mainRuntime.isRuntimeModule(file)) return mainRuntime.readRuntimeModule(file);
           if (String(file) in contents) return contents[String(file)];
           if (path.basename(String(file)) === "setting.json") return "{}";
           throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
@@ -211,6 +215,7 @@ test("updater group defers while an update is in flight and swaps once idle", as
   assert.equal(h.seam.hotModuleState().mtimes["plugin-updater.cjs"], 1000);
   h.state.updaterBusy = false;
   assert.equal(await h.seam.hotReloadMainModules(), true);
+  assert.equal(h.counters.updater, 2);
   assert.equal(h.counters.updater, 2);
   assert.equal(h.counters.notes, 2);                   // updater 组变更联动重建 notes
   assert.equal(h.seam.hotModuleState().mtimes["plugin-updater.cjs"], 2000);

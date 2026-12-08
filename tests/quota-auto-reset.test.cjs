@@ -27,15 +27,16 @@ async function waitFor(fn) {
   return false;
 }
 
-const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };   // v634：边界用例显式给值——不再搭默认值的便车（v656 起默认 95/720）
+const BOUNDARY_CFG = { enabled: true, min_used_percent: 98, max_card_expire_min: 120, expire_gate_mode: "or", cooldown_min: 10, high_water_poll_sec: 60 };   // 边界用例显式给值（or 模式）——不再搭默认值的便车
 const MIN = 60 * 1000;
 /* ---------- 纯函数：normalizeAutoResetCfg ---------- */
 test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, threshold fail-closed", () => {
   for (const raw of [undefined, null]) {
     const c = Q.normalizeAutoResetCfg(raw);
     assert.equal(c.enabled, false);
-    assert.equal(c.minUsedPercent, 95, "v656：默认 95（主动核销门槛）");
-    assert.equal(c.maxCardExpireMin, 720, "v656：默认 720（卡进入到期前 12 小时开始盯盘）");
+    assert.equal(c.minUsedPercent, 98, "默认 98（主动核销门槛）");
+    assert.equal(c.maxCardExpireMin, 30, "默认 30（卡进入到期前 30 分钟）");
+    assert.equal(c.expireGateMode, "and", "默认且（and）模式，不动远期卡");
     assert.equal(c.cooldownMin, 10);
     assert.equal(c.highWaterPollSec, 60);
     assert.equal(c.thresholdsValid, true);
@@ -44,7 +45,7 @@ test("auto-reset cfg: missing/disabled defaults, strict enabled, clamps, thresho
   assert.equal(Q.normalizeAutoResetCfg({ enabled: "yes" }).enabled, false);   // 仅 === true
   /* 配置对象在场但缺键（存量 config.json 只写过 enabled 的形状）：缺的键回落到新默认，不是旧默认 */
   const partial = Q.normalizeAutoResetCfg({ enabled: true });
-  assert.deepEqual([partial.minUsedPercent, partial.maxCardExpireMin, partial.cooldownMin, partial.highWaterPollSec], [95, 720, 10, 60], "缺键回落 95/720/10/60");
+  assert.deepEqual([partial.minUsedPercent, partial.maxCardExpireMin, partial.cooldownMin, partial.highWaterPollSec], [98, 30, 10, 60], "缺键回落 98/30/10/60");
   assert.equal(partial.thresholdsValid, true);
   const good = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 80, min_reset_remain_min: 60, max_card_expire_min: 45, cooldown_min: 5, high_water_poll_sec: 120 });
   assert.equal(good.enabled, true);
@@ -284,7 +285,7 @@ test("auto-reset high water: near the used threshold, the window end, or card ex
   assert.equal(hw(50, [{ expireAt: T0 + 40 * MIN }], FAR), 0, "卡剩 40 分：未到兜底前 10 分钟");
   assert.equal(hw(50, [{ expireAt: T0 + 40 * MIN - 1 }], FAR), 60000);
   assert.equal(hw(50, [{ expireAt: T0 + 29 * MIN }], FAR), 60000);
-  const narrow = Q.normalizeAutoResetCfg({ enabled: true, max_card_expire_min: 5 });   // 已用额度缺省 95
+  const narrow = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 95, max_card_expire_min: 5, expire_gate_mode: "or" });
   assert.equal(Q.autoHighWaterPollMs(narrow, T0, 50, [{ expireAt: T0 + 29 * MIN }], false, false, FAR), 60000,
     "「卡到期少于」填 5 分钟：兜底前照样快查（否则兜底窗口可能整段落在套餐窗的稳态节拍里）");
   /* 实参必须给足 7 个：少传时 FAR 会落到 blocked 形参（真值）恒返 0——断言会因「被拦」而绿，测不到目标条件 */
@@ -292,7 +293,7 @@ test("auto-reset high water: near the used threshold, the window end, or card ex
   assert.equal(Q.autoHighWaterPollMs(narrow, T0, 99, [{ expireAt: T0 + 400 * MIN }], false, false, FAR), 60000,
     "CONTROL：同一张远期卡、已用接近阈值（99 ≥ 95−8）照样快查——证明上面的 0 来自目标条件而非被拦");
   /* v656 ④ 已用额度调到 50 后高水位带随之下移（阈值 − 8） */
-  const low = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 50, max_card_expire_min: 120 });
+  const low = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 50, max_card_expire_min: 120, expire_gate_mode: "or" });
   assert.equal(Q.autoHighWaterPollMs(low, T0, 41, [{ expireAt: T0 + 400 * MIN }], false, false, FAR), 0);
   assert.equal(Q.autoHighWaterPollMs(low, T0, 42, [{ expireAt: T0 + 400 * MIN }], false, false, FAR), 60000);
   /* ⑤ 间隔取值与封顶 */
@@ -351,7 +352,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsIn
   const clock = { t: T0 };
   const calls = [];
   const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0, useCalls: 0, credsSwapped: false, swapCredsAtQuotaCall: 0,
-    resetsIn: quotaResetsInMs };   // v656：5 小时窗口的 nextResetTime 距 T0 的毫秒数（默认 3 小时；末尾收割用例要拨到窗口末尾）
+    resetsIn: quotaResetsInMs, quotaStatus: 200, resetStatus: 200 };   // v656：resetsIn=窗口 nextResetTime 距 T0 毫秒数（默认 3 小时）；quotaStatus=外部重置同步用例把额度源打进错误态用
   const credsObj = {   // 单例：密文稳定（随机 IV 若每次重建，凭据指纹逐次漂移，reset 结算恒早退）
     "oauth:bigmodel:access_token": encryptValue("oauth.tok"),
     "oauth:zai:access_token": encryptValue("zai.oauth.tok"),
@@ -383,11 +384,11 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsIn
         const first = nth === 1;
         calls.push({ kind: "quota", url });
         const pct = !first && state.recheckPercent != null ? state.recheckPercent : state.quotaPercent;
-        return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => quotaBody(pct, T0 + state.resetsIn) });
+        return Promise.resolve({ status: state.quotaStatus, headers: { get: () => null }, text: async () => quotaBody(pct, T0 + state.resetsIn) });
       }
       if (url.indexOf("/api/v1/coding-plan/reset/status") >= 0) {
         calls.push({ kind: "status", url });
-        return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => resetStatusBody(state.cardMin, state.usedSec) });
+        return Promise.resolve({ status: state.resetStatus, headers: { get: () => null }, text: async () => resetStatusBody(state.cardMin, state.usedSec) });
       }
       if (url.indexOf("/api/v1/coding-plan/reset/use") >= 0) {
         calls.push({ kind: "use", url, method: init.method, headers: init.headers, body: init.body });
@@ -744,15 +745,15 @@ test("auto-reset v656: the fixed numbers in the settings copy equal the engine c
   assert.ok(inputAt > 0, "已用额度输入框在场");
   assert.ok(s06.slice(inputAt, inputAt + 60).includes('min="50" max="100"'), "输入框 min=50 max=100");
   assert.ok(/var ARC_RANGES = \{ min_used_percent: \[50, 100\], max_card_expire_min: \[1, 43200\], cooldown_min: \[1, 300\], high_water_poll_sec: \[30, 600\] \};/.test(s09), "界面校验表");
-  assert.ok(/AUTO_RESET_CARD_KEYS = \{[^}]*min_used_percent: \[50, 100\]/.test(rd("inject-main.cjs")), "主进程白名单（冷文件）");
+  assert.ok(/AUTO_RESET_CARD_KEYS = \{[^}]*min_used_percent: \[50, 100\]/.test(rd("domain-settings.cjs")), "主进程白名单（settings 域；域文件的健康检查另锁同一组数）");
   /* 默认值：引擎 / 示例配置 / 用户文档 */
   const d = Q.normalizeAutoResetCfg(null);
-  assert.deepEqual([d.minUsedPercent, d.maxCardExpireMin, d.cooldownMin, d.highWaterPollSec], [95, 720, 10, 60]);
+  assert.deepEqual([d.minUsedPercent, d.maxCardExpireMin, d.expireGateMode, d.cooldownMin, d.highWaterPollSec], [98, 30, "and", 10, 60]);
   assert.deepEqual(JSON.parse(rd("config.example.json")).auto_reset_card,
-    { enabled: false, min_used_percent: 95, max_card_expire_min: 720, cooldown_min: 10, high_water_poll_sec: 60 });
+    { enabled: false, min_used_percent: 98, max_card_expire_min: 30, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 60 });
   const sec = /\n## 自动使用 5 小时重置卡\n([\s\S]*?)(?=\n## |$)/.exec(rd("docs/user-guide.md"));   // 文档该节（到下一个二级标题为止）
   assert.ok(sec, "用户文档有该节");
-  assert.ok(/默认 95%/.test(sec[1]) && /默认 720 分钟/.test(sec[1]), "用户文档写明默认 95 / 720");
+  assert.ok(/默认 98%/.test(sec[1]) && /默认 30 分钟/.test(sec[1]) && /默认`且`/.test(sec[1]), "用户文档写明默认 98 / 且 / 30");
 });
 
 /* ---------- 保活：焦点 pane 离开 BigModel（2026-12-04 真机实证的缺口） ---------- */
@@ -805,5 +806,227 @@ test("auto-reset integration: credential changed between decision and POST vetoe
   h.client.tick();
   assert.ok(await waitFor(() => h.calls.filter((c) => c.kind === "use").length >= 1));
   assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset expire_gate_mode=and: gates used rule by card expiry, preserves deadline, skips far high-water poll", () => {
+  const andCfg = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 95, max_card_expire_min: 120, expire_gate_mode: "and", cooldown_min: 10, high_water_poll_sec: 60 });
+  assert.equal(andCfg.expireGateMode, "and");
+  assert.equal(andCfg.thresholdsValid, true);
+
+  // 非法值 fail-closed
+  const badCfg = Q.normalizeAutoResetCfg({ enabled: true, min_used_percent: 95, max_card_expire_min: 120, expire_gate_mode: "xor" });
+  assert.equal(badCfg.thresholdsValid, false);
+
+  // 远期卡（30 天后到期）即使已用 100% 也不触发
+  const farCards = [{ expireAt: T0 + 30 * 24 * HOUR }];
+  const farRes = Q.evaluateAutoReset({
+    cfg: andCfg, nowMs: T0, quotaOn: true, resetOn: true,
+    quota: quotaAt(100, T0 + 2 * HOUR),
+    reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: farCards, lastUsedAt: 0 },
+    guard: { cooldownUntil: 0, frozen: false, inFlight: false },
+  });
+  assert.equal(farRes.ok, false);
+  assert.equal(farRes.reason, "below_percent");
+
+  // 进 120 分钟门限内且 >= 95% 立即触发 used
+  const nearCards = [{ expireAt: T0 + 90 * MIN }];
+  const nearRes = Q.evaluateAutoReset({
+    cfg: andCfg, nowMs: T0, quotaOn: true, resetOn: true,
+    quota: quotaAt(95, T0 + 2 * HOUR),
+    reset: { status: "ok", stale: false, isTeam: false, hasOauthJwt: true, cards: nearCards, lastUsedAt: 0 },
+    guard: { cooldownUntil: 0, frozen: false, inFlight: false },
+  });
+  assert.equal(nearRes.ok, true);
+  assert.equal(nearRes.decision.via, "used");
+
+  // 提频：远期卡即使 90%（>= 95 - 8）在 and 模式下也不提前快查；进门限后才快查
+  assert.equal(Q.autoHighWaterPollMs(andCfg, T0, 90, farCards, false, false, T0 + 2 * HOUR), 0);
+  assert.equal(Q.autoHighWaterPollMs(andCfg, T0, 90, nearCards, false, false, T0 + 2 * HOUR), 60000);
+});
+
+/* ---------- 外部重置同步（12-07 用户报告：宿主自己核销 5 小时卡后，两张 chip 各按各的节拍滞后）----------
+ * 引擎决策层全程不触发（percent 30 远低于阈值），纯验展示一致性：任一条链先观察到重置证据，
+ * 另一条按需唤醒；只唤 ok 态；同一事件至多一唤。请求计数全部用绝对值（成功块会把刷新落袋，增量会漏）。 */
+test("auto-reset external sync: a window restart seen by the quota source wakes the reset chain", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();   // 等结算尾（seen 记账）落定
+  assert.equal(qc(), 1); assert.equal(sc(), 2, "首见 resetsAt 只记账不唤醒（两族各一次）");
+  /* 外部翻窗（宿主核销或自然滚动）：窗口端点前跳 6 小时；reset 链在额度源下次结算前已刷新过 */
+  h.state.resetsIn = 9 * HOUR;
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 4), "reset 链 2 分钟 TTL 到期常规刷新");
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 6));
+  assert.equal(qc(), 1, "额度源 5 分钟 TTL 未到：不拉");
+  h.clock.t += 1 * MIN;   // T0+5min：额度源 TTL 到期
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 2));
+  assert.ok(await waitFor(() => sc() >= 7), "翻窗证据唤醒 reset 链：额外一次 status（仅 bigmodel，zai 未到期）");
+  await flush(); await flush();
+  assert.equal(qc(), 2); assert.equal(sc(), 7); assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: a new lastUsedAt seen by the reset chain wakes the quota source", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();
+  /* 外部核销发生在额度源上次结算（T0）之后 30 秒：reset 链 2 分钟 TTL 到期观察到时，额度源数据早于事件 */
+  h.state.usedSec = Math.round((T0 + 30 * 1000) / 1000);
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 4), "reset 链常规刷新（两族）");
+  assert.ok(await waitFor(() => qc() >= 2), "lastUsedAt 新值唤醒额度源（不等 5 分钟 TTL）");
+  await flush(); await flush();
+  assert.equal(qc(), 2); assert.equal(sc(), 4, "唤醒不连带 reset 链重复拉（在途守卫）");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: server clock lag cannot suppress the wake (local observation order gates)", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();
+  /* used_at 是服务端时间：读数早于额度源上次结算（服务端钟滞后的形状）时，跨钟直接比会漏唤。
+   * 新鲜度门两端都用本地观察序（额度数据是否早于 reset 链这次观察）——钟差不漏唤，
+   * 代价只是额度恰已新鲜时多一次幂等拉取（12-07 真机形状下额度链已新鲜，白拉一次不会显错数）。 */
+  h.state.usedSec = Math.round((T0 - 30 * 1000) / 1000);
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 4));
+  assert.ok(await waitFor(() => qc() >= 2), "reset 链观察到事件即唤醒，服务端钟差不抑制");
+  await flush(); await flush();
+  assert.equal(qc(), 2);
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: a chain in error/backoff is never woken (poke discipline)", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();
+  /* 第一次外部核销把额度源拖进错误退避（唤醒本身也只拿到 500）；等它失败落定、退避阶梯爬到长档，
+   * 再来第二次外部核销——reset 链观察到新 lastUsedAt 时额度源已是错误态：事件不得越过退避语义。 */
+  h.state.quotaStatus = 500;
+  h.state.usedSec = Math.round((T0 + 30 * 1000) / 1000);
+  h.clock.t += 2 * MIN; h.client.tick();   // reset 观察到核销 → 唤醒 → 额度源尝试即 500（T0+2min，退避 30s）
+  assert.ok(await waitFor(() => qc() >= 2 && sc() >= 4));
+  await flush(); await flush();
+  h.clock.t += 1 * MIN; h.client.tick();   // T0+3min：额度源退避到期常规重试，仍 500（退避升到 2 分钟）
+  assert.ok(await waitFor(() => qc() >= 3));
+  await flush(); await flush();
+  h.state.usedSec = Math.round((T0 + 150 * 1000) / 1000);   // 第二次外部核销（新 lastUsedAt）
+  h.clock.t += 1 * MIN; h.client.tick();   // T0+4min：reset 链到期观察到；额度源退避未到（T0+5min）不常规重试
+  assert.ok(await waitFor(() => sc() >= 6));
+  await flush(); await flush();
+  assert.equal(qc(), 3, "错误态的额度源不被新事件唤醒（退避语义保留；ok 门拦截）");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: server clock slightly ahead — the same lastUsedAt never wakes twice", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();
+  /* 服务端时钟略超前：used_at 落在本地「未来」。seen 记账把同一 lastUsedAt 值钉死为一次事件——
+   * 否则额度源 fetchedAt 永远追不上它，reset 链每拍都会重复唤醒（稳态每 2 分钟多一次请求）。 */
+  h.state.usedSec = Math.round((T0 + 3 * MIN) / 1000);
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 2 && sc() >= 4));
+  await flush(); await flush();
+  h.clock.t += 2 * MIN; h.client.tick();   // reset 链下一拍：同一 lastUsedAt 不得再唤
+  assert.ok(await waitFor(() => sc() >= 6));
+  await flush(); await flush();
+  assert.equal(qc(), 2, "同一 lastUsedAt 只唤醒一次（seen 记账挡时钟偏斜重复唤）");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: a resetsAt jump within the slack does not wake the reset chain", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();
+  /* 30 秒前跳 < 60 秒裕量（AUTO_RESTART_SLACK_MS）：服务端秒级抖动不算翻窗，钉住裕量语义 */
+  h.state.resetsIn = 3 * HOUR + 30 * 1000;
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 4));
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 6));
+  h.clock.t += 1 * MIN; h.client.tick();   // 额度源结算带上 30 秒前跳的 resetsAt
+  assert.ok(await waitFor(() => qc() >= 2));
+  await flush(); await flush();
+  assert.equal(qc(), 2);
+  assert.equal(sc(), 6, "裕量内前跳不唤醒 reset 链");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: the reset chain in error/backoff is never woken by a window restart", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  await flush(); await flush();
+  /* 镜像额度源方向的退避用例：reset 链按 30s→2min→10min 退避爬梯期间，额度源观察到翻窗——
+   * 事件不得越过 reset 链的退避语义（ok 门拦截），只多各次到期重试本身 */
+  h.state.resetStatus = 500;
+  h.state.resetsIn = 9 * HOUR;
+  h.clock.t += 2 * MIN; h.client.tick();      // reset 链到期尝试 → 500（退避 30 秒）
+  assert.ok(await waitFor(() => sc() >= 4));
+  await flush(); await flush();
+  h.clock.t += 30 * 1000; h.client.tick();    // T0+2.5min：退避到期再试 → 500（退避升 2 分钟）
+  assert.ok(await waitFor(() => sc() >= 6));
+  await flush(); await flush();
+  h.clock.t += 2 * MIN; h.client.tick();      // T0+4.5min：第三试 → 500（退避 10 分钟）
+  assert.ok(await waitFor(() => sc() >= 8));
+  await flush(); await flush();
+  h.clock.t += 30 * 1000; h.client.tick();    // T0+5min：额度源 TTL 到期结算（带翻窗）；reset 链退避未到
+  assert.ok(await waitFor(() => qc() >= 2));
+  await flush(); await flush();
+  assert.equal(qc(), 2);
+  assert.equal(sc(), 8, "错误退避中的 reset 链不被翻窗事件唤醒（ok 门拦截）");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset external sync: still syncs chips while the config is broken (runs before the configError early-return)", async () => {
+  /* min_used_percent=7 低于下限 50 → 阈值损坏 fail-closed：核销判定暂停，但 chip 一致性照常 */
+  const h = makeAutoClient({ cfgObj: { enabled: true, min_used_percent: 7, max_card_expire_min: 120, expire_gate_mode: "or", cooldown_min: 10, high_water_poll_sec: 60 }, quotaPercent: 30, cardMin: 90 });
+  const qc = () => h.calls.filter((c) => c.kind === "quota").length;
+  const sc = () => h.calls.filter((c) => c.kind === "status").length;
+  h.client.tick();
+  assert.ok(await waitFor(() => qc() >= 1 && sc() >= 2));
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastDecision && h.client.view().autoReset.lastDecision.reason === "config_error"));
+  await flush(); await flush();
+  h.state.resetsIn = 9 * HOUR;
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 4));
+  h.clock.t += 2 * MIN; h.client.tick();
+  assert.ok(await waitFor(() => sc() >= 6));
+  h.clock.t += 1 * MIN; h.client.tick();   // 额度源结算带翻窗：sync 在 configError 早退之前，照常唤醒 reset 链
+  assert.ok(await waitFor(() => qc() >= 2));
+  assert.ok(await waitFor(() => sc() >= 7), "配置损坏期间外部重置同步照常（chip 一致性与核销判定解耦）");
+  await flush(); await flush();
+  assert.equal(qc(), 2); assert.equal(sc(), 7);
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
   fs.rmSync(h.dir, { recursive: true, force: true });
 });

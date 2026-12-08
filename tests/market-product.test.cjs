@@ -83,8 +83,8 @@ test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 �
   assert.ok(Object.isFrozen(adm));
   assert.deepStrictEqual(adm.map((r) => r.id).sort(), SOURCE_IDS);
   assert.ok(adm.every((r) => Object.isFrozen(r)), "每一项也冻结");
-  assert.deepStrictEqual(Object.fromEntries(adm.map((r) => [r.id, r.admission])), { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" },
-    "准入快照如实反映登记表：三源已准入（维护者决定），金十未准入");
+  assert.deepStrictEqual(Object.fromEntries(adm.map((r) => [r.id, r.admission])), { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "APPROVED" },
+    "准入快照如实反映登记表：四源全准入（2026-12-07 金十改用户自备 Token 模式，needsCredential 挡未设 Token 的源）");
   for (const r of adm) {
     if (r.admission === "APPROVED") {
       assert.match(String(r.approvedAt), /^\d{4}-\d{2}-\d{2}$/, r.id + "：批准带日期");
@@ -94,6 +94,8 @@ test("[MC-PROD-01] 产物导出：五个键、整体冻结、准入快照是 4 �
       assert.strictEqual(r.approvedAt, null, r.id + "：未准入的源没有批准日期");
     }
   }
+  const jin10Rec = adm.find((r) => r.id === "jin10");
+  assert.strictEqual(jin10Rec.needsCredential, true, "金十带 needsCredential：登记门按凭据在场与否放行");
 });
 
 test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，不启用任何数据源时查询与探测全部拒绝、零上游请求", { timeout: 15000, skip: POSIX_ONLY }, async () => {
@@ -174,7 +176,7 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
   }
 });
 
-test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单与第二道门约束；停用后不可达", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查询透传；mcp 角色受能力白名单约束（第二道门已删，ADR D34）；停用后不可达", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   const dir = tmpdir("gateway");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -210,12 +212,7 @@ test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查�
     assert.strictEqual(qr.result.error.code, "unavailable");
     assert.strictEqual(qr.result.data, null);
 
-    // mcp 角色：第二道门默认关闭 → disabled
-    const mcpOff = await connect({ auth: token, role: "mcp", instanceId: "prod-mcp" })
-      .request({ id: "m0", generation: desc.generation, action: "query", query: { capability: "quote.latest", instrumentId: XAU } });
-    assert.strictEqual(mcpOff.error.code, "disabled");
-    // 打开第二道门（仅引擎侧；宿主侧 .mcp.json 仍是 enabled:false）→ 能力白名单生效
-    L.applyConfig({ mcpEnabled: true });
+    // mcp 角色：能力白名单生效（2026-12-07 起 MCP 不再设第二道门，ADR D34）
     const mcpDenied = await connect({ auth: token, role: "mcp", instanceId: "prod-mcp" })
       .request({ id: "m1", generation: desc.generation, action: "query", query: { capability: "instrument.detail", keyword: "x" } });
     assert.strictEqual(mcpDenied.error.code, "unsupported", "不在白名单的能力对 mcp 角色拒绝");
@@ -223,10 +220,6 @@ test("[MC-PROD-03] 真实网关：错 token 拒绝；peer 握手 / 健康 / 查�
       .request({ id: "m2", generation: desc.generation, action: "query", query: { capability: "quote.latest", instrumentId: XAU }, leaseMs: 60000 });
     assert.strictEqual(mcpOk.error, null);
     assert.strictEqual(mcpOk.result.error.code, "unavailable", "白名单内的能力放行到服务层；没有已登记的源 → unavailable");
-    L.applyConfig({ mcpEnabled: false });
-    const mcpOffAgain = await connect({ auth: token, role: "mcp", instanceId: "prod-mcp" })
-      .request({ id: "m3", generation: desc.generation, action: "query", query: { capability: "quote.latest", instrumentId: XAU } });
-    assert.strictEqual(mcpOffAgain.error.code, "disabled");
     // mcp 角色照样能看健康
     const mcpHealth = await connect({ auth: token, role: "mcp", instanceId: "prod-mcp" })
       .request({ id: "mh", generation: desc.generation, action: "health" });
@@ -307,7 +300,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
   const baselineSockets = sockets();
   const baselineTimers = timers();
-  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const h = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: false }, jin10: { enabled: false } } } });   // 显式全关：本用例锁「启用模块但不启用任何数据源 → 零上游请求」；已准入源默认开的口径在 MC-EXT-02/47 锁
   const mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });   // 不注入 deps.marketEngine → 惰性 require 真实产物
   try {
     await mount.activate();
@@ -326,7 +319,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     const admissionOf = (list) => Object.fromEntries(list.map((p) => [p.id, p.admission]));
     assert.deepStrictEqual(admissionOf(settings.data.providers), { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" }, "设置页逐源给出准入状态（引擎已加载：以引擎导出为准）");
     assert.strictEqual(settings.sources.approved, 3, "已准入的源按登记表数：三个");
-    assert.ok(settings.data.providers.every((p) => p.enabled === false), "数据源默认全关：准入不等于启用");
+    assert.ok(settings.data.providers.every((p) => p.enabled === false), "数据源显式全关：准入不等于启用（默认开的口径见 MC-EXT-02/47）");
     // 模块关闭、引擎没加载时，设置页读的是挂载层里的准入镜像——必须与产物导出的登记表一致（第三处准入状态）
     const off = createCtx({ marketConfig: { market_enabled: false } });
     let mirror = null;
@@ -336,8 +329,8 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
       mirror = await off.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
       mountOff.deactivate();
     } finally { off.cleanup(); }
-    assert.deepStrictEqual(admissionOf(mirror.data.providers), admissionOf(require(PRODUCT).PROVIDER_ADMISSION),
-      "挂载层镜像与产物导出的准入快照一致（模块关闭时设置页靠镜像）");
+    assert.deepStrictEqual(admissionOf(mirror.data.providers), { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "BLOCKED" },
+      "挂载层镜像（生效准入）：三源 APPROVED；金十未设 Token 降 BLOCKED（needsCredential 门槛；产物登记表是 APPROVED，差=凭据门）");
     assert.strictEqual(mirror.sources.approved, 3);
     const overview = await run("overview");
     assert.strictEqual(overview.error.code, "unavailable", "没有启用任何数据源：总览显式 unavailable，不造数据");
@@ -364,8 +357,19 @@ test("[MC-PROD-05] 挂载层 + 真实引擎：启用 → owner 且文件落在�
     await idle();
     assert.strictEqual(descriptorState(), "released");
     assert.strictEqual((await run("overview")).error.code, "disabled");
-    const chip = h.slotUpdates.filter((s) => s.itemId === "market-chip").slice(-1)[0];
-    assert.ok(chip && chip.patch.visible === false, "总开关关闭：芯片条目隐藏");
+    /* v661 起芯片不再走 composer.status 插槽（宿主 Radix tooltip 遇 scroll 即收，改浮层自绘）：载荷随 market-status.json
+     * 的 chip 字段下发，总开关关闭时由 stopEngineSoft 清空（置空链本身的断言在 tests/extension-market.test.cjs）。
+     * 真实引擎链上钉两件事：插槽全程零写入、关闭后状态文件里没有芯片载荷。
+     * 每日巡检 WDA-125：这里原断言「插槽 patch.visible === false」是 v661 之前的契约，Linux / macOS CI 红了没人看见——
+     * 本用例在 Windows 上整例跳过。 */
+    assert.deepStrictEqual(h.slotUpdates.filter((s) => s.itemId === "market-chip"), [], "v661：芯片不走插槽，插槽零写入");
+    /* stopEngineSoft 里的 writeStatusFile 受 1 秒节流：尾随写最迟一个节流窗口之后才落盘，等到载荷清空为止 */
+    let statusChip;
+    for (const deadline = Date.now() + 4000; ; await wait(50)) {
+      statusChip = (h.readStatusFile() || {}).chip;
+      if (statusChip === null || Date.now() > deadline) break;
+    }
+    assert.strictEqual(statusChip, null, "总开关关闭：状态文件的芯片载荷清空，浮层自绘据此摘除");
   } finally {
     mount.deactivate();
     await idle();

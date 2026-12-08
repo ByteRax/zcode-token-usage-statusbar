@@ -1,5 +1,5 @@
 'use strict';
-/* v658 行情芯片浮层自绘：接线契约锁 ——
+/* v661 行情芯片浮层自绘：接线契约锁 ——
  * 宿主插槽 tooltip（Radix）遇任意 scroll 事件即全局关闭，流式输出期间聊天时间线 ~120ms
  * 连续自动滚动，悬停气泡秒死（2026-12-07 真机 CDP 探针定案，详见 specs/market-architecture.md
  * §4.5.1）。芯片通道改为：扩展把 buildChipText 产物随 market-status.json 的 chip 字段落盘 →
@@ -34,7 +34,9 @@ test('[MKT-CHIP-1] 扩展侧：载荷随状态文件下发，插槽零写入，�
 });
 
 test('[MKT-CHIP-2] 主桥与扩展宿主：open-ext-view 白名单放行 market', () => {
-  assert.match(injectMain, /req\.viewId === "market" \? "market"/, 'inject-main open-ext-view 白名单含 market');
+  // open-ext-view 的实现随行情桥进了 market-settings 域（v669 同段）：白名单断言读域文件
+  const marketDomain = fs.readFileSync(path.join(__dirname, '..', 'domain-market-settings.cjs'), 'utf8');
+  assert.match(marketDomain, /req\.viewId === "market" \? "market"/, 'market-settings 域 open-ext-view 白名单含 market');
   assert.match(extMain, /req\.viewId === "market" \? "market"/, 'extension-main processOpenRequestFile 白名单含 market');
   assert.match(extMain, /ctx\.views\.open\("market", "app"\)/, '扩展宿主打开 market 视图');
 });
@@ -42,11 +44,19 @@ test('[MKT-CHIP-2] 主桥与扩展宿主：open-ext-view 白名单放行 market'
 test('[MKT-CHIP-3] 浮层芯片：挂载/兜回/摘除与点击通道', () => {
   assert.match(S11, /function syncMarketChip\(\)/, 'syncMarketChip 存在');
   assert.match(S11, /function restoreMarketChip\(\)/, 'restoreMarketChip 存在');
+  assert.match(S11, /if \(!chip \|\| !host\) \{ restoreMarketChip\(\); return; \}/, '摘除路径：无载荷/无锚点 → restoreMarketChip');
+  assert.match(S11, /if \(inactive\(\)\) \{ restoreMarketChip\(\); return; \}/, '摘除路径：实例停用 → restoreMarketChip');
   assert.match(S11, /state\.marketSettings && state\.marketSettings\.status/, '载荷读 marketSettings.status.chip 链');
   assert.match(S11, /st\.chip && typeof st\.chip === "object"/, 'chip 形状门');
   assert.match(S11, /'\[data-testid="chat-model-select-trigger"\]'/, '锚点=模型选择触发按钮（trailing 容器）');
   assert.match(S11, /host\.insertBefore\(mktChipEl, anchor\)/, '位置兜回：模型选择按钮之前');
-  assert.match(S11, /querySelector\("\.zu-mkt-chip-t"\)\.textContent = chip\.text/, '扩展文案 textContent 直写（纯文本不过 innerHTML）');
+  // v671 方向三角：涨跌幅前 ▲/▼ 取代正负号（曾按用户先用需求做着色，真机验收后应用户要求移除——方向只靠三角不靠颜色）
+  assert.match(S11, /querySelector\("\.zu-mkt-chip-t"\)/, '文本容器仍经 querySelector 直写');
+  assert.match(S11, /var pm = chip\.text\.match\(\/\[\+\\-\]/, '涨跌幅段=首个带符号百分比（formatPct 产物形状）');
+  assert.match(S11, /var pctPrefix = pm\[0\]\.charAt\(0\) === "-" \? "▼" : pm\[0\]\.charAt\(0\) === "\+" \? "▲" : "";/, '三角随符号：跌=实心下三角、涨=实心上三角、0.00% 无三角');
+  assert.match(S11, /pctPrefix \? pctPrefix \+ pm\[0\]\.slice\(1\) : pm\[0\]/, '三角取代正负号');
+  assert.doesNotMatch(S11, /zu-mkt-up|zu-mkt-down|data-zu-mkt-cm/, '着色整批移除（方向只靠三角不靠颜色）');
+  assert.match(S11, /tEl\.textContent = chip\.text;/, '无百分比段（compact/错误形态）整段纯文本直写');
   assert.match(S11, /requestHostAction\("nativeContext", "open-ext-view", \{ viewId: "market" \}\)/, '点击=open-ext-view market（open-market 命令同效）');
   assert.match(S11, /zuChipHoverArm\(elT, function \(\) \{ showMktTip\(elT\); \}\)/, '悬停门槛：路过不弹');
   // 三个既有对账点全部接线（数据点 ×2 + DOM 对账 ×1）
@@ -71,6 +81,8 @@ test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随�
   assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
-  assert.match(S06, /var VERSION = "v670";/, 'VERSION 随批次顺延');
+  assert.doesNotMatch(S06, /\.zu-mkt-chip \.zu-mkt-up|\.zu-mkt-chip \.zu-mkt-down|data-zu-mkt-cm/, '着色 CSS 整批移除（方向只靠三角）');
+  assert.match(S06, /var VERSION = "v707";/, 'VERSION 随批次顺延（v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批，v674 行情芯片方向三角＋资产短名单字，v675/v676 模型排行两批，v684 并行子代理个数角标，v686 鸣谢与支持批，v696 速度格并行数角标削顶修复，v697 联系与支持弹窗短视口内滚，限额恢复自动续跑 4.2 适配＋早发豁免空闲门 v700，v701 资源与性能中心 v0.4.6 同步收尾，v702 鸣谢弹窗方案 A+ 紧凑改版，v702 名单新鲜度 TTL 24h→5min，v704 增强模型候选列表跟随滚动，v705 宠物 dock 重映射瞬移修复，v706 诊断列表浏览冻结与吸顶控制头，v707 叠塔上限 5→100＋自由停放全权参与叠塔）');
   assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
+  assert.match(SRC, /行情芯片方向三角/, 'v674 台账行在案');
 });

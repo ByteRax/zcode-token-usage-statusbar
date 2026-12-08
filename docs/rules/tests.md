@@ -1,5 +1,5 @@
 # 测试与实机验证方法
-测试统一从 `python3 -B scripts/check_all.py` 跑（`--changed` 按变更保守选测，`--plan` 只读预览选测计划，`--list` 列命令）；真实宿主 CLI 沙箱测试见 [tests/README.md](../../tests/README.md)。本文件只写方法论与替身/夹具陷阱；能机械判定的写法约定（如解释器解析、固定 sleep）由 `scripts/check_conventions.py` 机械执行（check_all 预检内）。基础纪律：失败→定位根因→修复→重测；不得在红测上宣布完成；修不了如实报告。
+测试统一从 `python3 -B scripts/check_all.py` 跑：迭代 `--dev`、收口 `--gate`、发版 `--full --fresh`，`--plan --phase` 预览，口径见 `specs/dev-loop-speed.md`；真实宿主 CLI 沙箱测试见 [tests/README.md](../../tests/README.md)。本文件只写方法论与替身/夹具陷阱；能机械判定的写法约定（如解释器解析、固定 sleep）由 `scripts/check_conventions.py` 机械执行（check_all 预检内）。基础纪律：失败→定位根因→修复→重测；不得在红测上宣布完成；修不了如实报告。
 
 ## 1. 运行约定
 - 夹具清洗 env 要透传 `ELECTRON_RUN_AS_NODE`，否则替身以客户端身份启动后静默退出、用例假红。
@@ -16,6 +16,7 @@
 - 等异步效果不许用固定 `sleep`（满载并跑是竞窗、偶发假红）：一律「条件成立即返回、至多数秒、小步轮询」的有界等待，helper 放文件头；存量固定 sleep 假红时按同款改造，不放宽断言。
 - 满载下全量结论不作数；可跑的判据＝无失控/残留孤儿进程＋负载趋势下降＋代表性文件时长试点正常。等待/重试脚本每次采样要顺带记当前占用最高的几个进程（只记数字不定病因）；失控进程先取出生时刻对齐时间线再清。
 - 无人值守批跑收尾清点现场：自起进程族与临时目录清零后在交付里注明。
+- 主进程业务域的测试入口见 [main-process-domains.md](../../specs/main-process-domains.md) §6。整份加载内核的旧夹具必须接监督核（真实 `main-supervisor.cjs`、域源码读取、沙箱 `clearInterval`／`lstatSync`），否则域停用、依赖域启动副作用的断言会红；切片沙箱自带 `opTimeout` 会掩盖域绑定行漏解构，只有内核级集成能抓。
 
 ## 2. 隔离接缝与替身陷阱
 - VM 切片测试：切片桩要捕获 sandbox；依赖源（stages 等）与预注入状态在切片前拼接好；切片区间不得引用区间外变量。

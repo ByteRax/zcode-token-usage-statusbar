@@ -94,7 +94,7 @@ harness 退出 stdin EOF 自清理），拉**真实当前会话**（数据库最
   模式并丢弃在途真实帧——确定性夹具基线不被污染；
 - `liveWait` 步骤在挂卡状态下每 2s 收帧（如 8s 实时观察），验证状态条随会话更新；
 - 环境：`ZU_ZUSAGE`（默认运行目录 `~/.zcode/zcode-token-usage-statusbar/zusage.py`）、
-  `ZU_PYTHON`（默认 `python3`）。serve 拉起的价表同步线程随进程退出；
+  `ZU_PYTHON`（默认 `ZUSAGE_TEST_PYTHON`，再按平台取 `python` / `python3`）。serve 拉起的价表同步线程随进程退出；
 - 当前会话轮数不足时 V2 卡呈真实稀疏形态（非回归；边界场景仍由夹具链覆盖）。
 
 ### 5. 夹具纪律

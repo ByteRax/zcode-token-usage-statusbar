@@ -915,6 +915,11 @@
     sessionAssets: (window.__zusagePluginState && window.__zusagePluginState.sessionAssets
       && typeof window.__zusagePluginState.sessionAssets.enabled === "boolean") ? window.__zusagePluginState.sessionAssets : null,
     insightsEntrySupported: !!(window.__zusagePluginState && typeof window.__zusagePluginState.insightsEntryEnabled === "boolean"),
+    /* v684 更新后自动第二跳开关：真值在 config.json 的 heal_second_jump_enabled（主进程随插件状态推送
+       healSecondJumpEnabled）；缺省关闭，显式 true 才开启。旧主进程（冷文件未重启）不推这个字段——
+       healSecondJumpSupported 为假，⚙ 面板把勾选框置灰并提示重启（同上下文洞察入口开关） */
+    healSecondJumpEnabled: !!(window.__zusagePluginState && window.__zusagePluginState.healSecondJumpEnabled === true),
+    healSecondJumpSupported: !!(window.__zusagePluginState && typeof window.__zusagePluginState.healSecondJumpEnabled === "boolean"),
     /* v344 增强提示词按钮开关：真值在 config.json 的 enhance_enabled（主进程动作入口
        fail-closed 校验，并随插件状态推送 enhanceEnabled）；缺省开启，仅显式 false 关闭 */
     enhanceEnabled: !(window.__zusagePluginState && window.__zusagePluginState.enhanceEnabled === false),

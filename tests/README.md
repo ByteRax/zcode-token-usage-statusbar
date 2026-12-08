@@ -9,14 +9,13 @@
 在仓库根目录运行，无第三方依赖，不操作真实插件库存：
 
 ```bash
-node --test tests/*.test.cjs
-python3 -B -m unittest discover -s tests -p 'test_*.py'
-node --check overlay.js
+python3 -B scripts/check_all.py --dev   # 日常迭代：预检 + 按风险选出的必要范围
+python3 -B scripts/check_all.py --gate  # 提交/合并前的门禁
 node --check inject-main.cjs
 python3 sync_plugin.py --check
 ```
 
-手机回归在内存或临时目录用当前源码构建，仓库根不留油猴产物（两份脚本随正式 Release 作为资产分发，发版时由 `release_tool.py publish` 自动构建并上传）。`python3 scripts/check_all.py` 会按当前源码在临时目录构建两份脚本、做语法检查并跑一次只读 `--check`，不需要单独运行构建器的 `--check`。一键检查的各模式（`--quick`、`--changed` 保守选测、`--plan`、`--profile`、`--report-json`）、跨 worktree 互斥锁与退出码约定见 `scripts/check_all.py` 的模块说明。
+手机回归在内存或临时目录用当前源码构建，仓库根不留油猴产物（两份脚本随正式 Release 作为资产分发，发版时由 `release_tool.py publish` 自动构建并上传）。`python3 scripts/check_all.py` 会按当前源码在临时目录构建两份脚本、做语法检查并跑一次只读 `--check`，不需要单独运行构建器的 `--check`。一键检查的各模式（`--dev`、`--gate`、`--full --fresh`、`--quick`、`--changed`、`--plan --phase`、`--profile`、`--report-json`）、跨 worktree 互斥锁与退出码约定见 `scripts/check_all.py` 的模块说明。
 
 覆盖自动更新默认开启、缺失字段/配置的默认行为、显式关闭跨重启保持、损坏/非布尔配置禁止自动执行、开启时按限频规则检测/安装、1 小时限频（独立固定毫秒边界）与跨重启保持、手动检测不安装、手动更新、错误与重试、禁用插件保护、固定动作与本地窗口信任边界、版本比较、原子同步、手改保护和旧会话防回滚。
 另覆盖逐问速率行：`--current` 守卫（本会话提问时刻按会话记录，多窗口交替提问互不误吞；纯问答轮输出为空）、思考口径（分子 = output 已含思考不另加、含思考段窗口 = completed−started，据 raw_usage_json 裁决）、加权速率/首字/段数峰值/会话累计口径、⚙ 面板开关（`answer_rate_line` 关→不注入指令仍写状态、缺省/损坏/显式 true→开启）、hook 输出严格 JSON（`test_token_rate.py`）。
@@ -84,6 +83,17 @@ python3 -B tests/speed-slot-live-probe.py --watch 60   # 真实对话进行时�
 在装了本插件的 ZCode 桌面端所在机器上运行（macOS / Windows / Linux，只需 Python 3.8+，不需要 Node）。脚本经宿主的 CDP 调试口（`inject-main.cjs` 启动时强制补开 9229）把 `tests/speed-slot-live-probe.js` 送进渲染进程，对当前页面的第一条状态条逐档、逐状态面量速度格与邻格的矩形，量完原样还原；页面里有精简样式的速率 chip（`.zu-tsb`）时另量它的三档（精简样式下状态条隐藏、可能没有速度格，此时只量 chip）。只读，不改任何文件、不写入数据。判据：同一档位里全部状态面的速度格宽度只有一个值、邻格位置只有一个值、数值不越界（亚像素），界面字号 14px 时再核对目标区间；退出码 0 通过 / 1 有异常 / 2 连不上或页面里没有状态条。用于真实 ZCode 布局与 Windows 校准，不属于默认回归。
 
 `--watch N` 是持续观察模式：在 ZCode 窗口可见、对话正在进行时运行，页面侧脚本（`tests/speed-slot-live-watch.js`）每 100ms 读一次每条状态条的速度格，按与速度格自身宽度无关的布局签名归组，报告同组宽度是否恒定、数值是否越界、格面切换序列与各态停留时长下界、同可用宽度下的档位来回次数。只读，到时自停并清掉定时器（Python 一侧被中断时页面侧最多再跑到 N 秒上限后自停）；只观察调试口列出的第一个页面目标，多窗口时是其中一个窗口里的全部状态条。退出码 0 通过（采到可量样本、格面发生过变化、无异常）/ 1 异常 / 2 连不上或观察中断 / 3 观察期间没有可量样本或格面从未变化（例如窗口隐藏、会话空闲），3 不算通过。判定函数的隔离回归在 `tests/test_speed_slot_live_probe.py`。
+
+## 浮层打开延迟基准（RaxBox Performance）
+
+```bash
+node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 10000 --hover-delay 0   --json /tmp/v3.json
+node tests/perf-hud-bench.cjs --mode hud --runs 60 --idle-ms 10000 --json /tmp/hud.json   # 性能 HUD 实现后
+```
+
+同一条真实数据链：合成库（`tests/helpers/perf_fixture.py`）→ 真实 `zusage.py json` 快照 → 隔离 Chromium 里的真实 `overlay.js`。量悬停门槛之外的渲染延迟（DOM 可见与其后首帧，P50 / P95）、页面节点数、开合 50 次前后的监听数与堆、空闲段的定时器回调与脚本、布局耗时。悬停门槛与渲染分开记，先预热再取样。数字只作同机多轮对比，不作预算判定：量的是隔离页面，没有宿主、主进程域与常驻 Python，延迟不含光栅化与合成。没有 Chromium 的机器上退出码 2。`--smoke` 只跑一次打开，供默认回归里的冒烟用例（`tests/perf-hud-bench.test.cjs`）确认工具没坏；它不断言任何延迟数字。基线数字与口径见 [基线记录](../docs/performance/raxbox-performance-baseline.md)，预算见[性能域规格](../specs/raxbox-performance.md)。
+
+合成库夹具的冻结事实、手算期望值与旧出口 golden 在 `tests/test_perf_fixture.py`。
 
 ## 设置面板交互
 

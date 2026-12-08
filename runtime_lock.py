@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 _MKSTEMP_ATTEMPTS = 16
+_BINARY = getattr(os, "O_BINARY", 0)   # Windows 上 CRT 文本／二进制模式的开关；POSIX 没有这个标志位（取 0）
 
 
 def bounded_mkstemp(prefix, dir=None, suffix=""):
@@ -26,12 +27,15 @@ def bounded_mkstemp(prefix, dir=None, suffix=""):
     Windows 的 2^31-1，等于无限挂起（issue #360）；新形态（3.13.13+ 与 3.14.4+）
     自限 TMP_MAX=20 不再挂起、受保护目录上最终仍原样抛 PermissionError，但仍有
     20 次无谓重试且行为跨版本不一致。os.open 的单次失败是快错：只有
-    FileExistsError（随机名碰撞）才换名重试，至多 _MKSTEMP_ATTEMPTS 次。"""
+    FileExistsError（随机名碰撞）才换名重试，至多 _MKSTEMP_ATTEMPTS 次。
+    返回的 fd 与 tempfile.mkstemp 一样是二进制的：Windows 上 os.open 缺省走 CRT
+    文本模式，裸 os.write 会把每个 LF 翻成 CRLF，经它落盘的 UTF-16（schtasks
+    任务 XML）从第一个换行起错位。"""
     directory = os.fspath(dir) if dir is not None else tempfile.gettempdir()
     for _ in range(_MKSTEMP_ATTEMPTS):
         name = os.path.join(directory, prefix + os.urandom(8).hex() + suffix)
         try:
-            return os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), name
+            return os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | _BINARY, 0o600), name
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "No usable temporary file name found")
@@ -790,6 +794,151 @@ def ack_restart(runtime, loaded):
                 return {"ok": True, "cleared": False}
         _unlink_retrying(marker)   # 同标记替换：Windows 上并发读者会让 unlink 被拒
     return {"ok": True, "cleared": True}
+
+
+# ---------- 主进程业务域的代际协议（main-supervisor.cjs 头注释）----------
+# 业务域文件（domain-<组>.cjs）由引导层里的监督核按代际装配。部署方把一组文件全部写完后，最后原子发布
+# <运行目录>/.main-gen/ready/<组>.json；监督核在下一拍核对清单摘要与规范路径字节、验证候选、排水、
+# 切换、验证、提交，提交之后才销重启标记。没有清单的覆盖不热加载（如实记「待重启」）。
+GEN_DIR_NAME = ".main-gen"
+GEN_GROUP_RE = re.compile(r"[a-z][a-z0-9-]*")
+GEN_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.cjs")
+GEN_TX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+GEN_SOURCES = ("deploy", "rollback", "dev")
+_GEN_ENTRY_RE = re.compile(r'\{\s*id:\s*"([a-z][a-z0-9-]*)"\s*,\s*files:\s*\[([^\]]*)\]')
+
+
+def process_alive(pid):
+    """进程 pid 是否还在（只判存在，不判身份）。Windows 没有信号 0 可发：OpenProcess + Wait 查询。"""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        SYNCHRONIZE = 0x00100000
+        STILL_ACTIVE = 259
+        # 进程退出后只要还有句柄开着（调用方自己的 subprocess.Popen 就持有一个），进程对象仍在，
+        # 只看 OpenProcess 成功会把已退出的进程报成存活。首选带 SYNCHRONIZE 打开再等一次——已终止
+        # 的进程对象是触发态，WaitForSingleObject 立即返回 WAIT_OBJECT_0；err 5（进程不归当前用户/
+        # 受保护进程）退回只读权限用退出码判：不是 STILL_ACTIVE 就是已经退出。两条路都判不出的按旧
+        # 语义「宁可信其在」。（SYNCHRONIZE=0x00100000；曾误写 0x00200000——access mask 保留位、
+        # 任何进程都批不下来，Wait 主路径整体不可达而行为碰巧由回退路兜对，被审查真机对照抓出。）
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
+        if handle:
+            try:
+                kernel32.WaitForSingleObject.restype = ctypes.c_uint32   # DWORD
+                kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                # 0=WAIT_OBJECT_0（已终止）判不在；WAIT_TIMEOUT/WAIT_FAILED 都按在处理
+                return kernel32.WaitForSingleObject(handle, 0) != 0
+            finally:
+                kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                kernel32.CloseHandle(handle)
+        if ctypes.get_last_error() != 5:   # 不是拒绝访问：进程对象不在
+            return False
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 5   # ERROR_ACCESS_DENIED：进程在，只是不归当前用户
+        try:
+            code = ctypes.c_uint32()
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True   # 判不出（宁可信其在）
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True   # 存在但不归当前用户（EPERM）：进程在
+    return True
+
+
+def domain_groups(runtime):
+    """运行目录引导层（inject-main.cjs 的 MAIN_DOMAINS）登记的主进程业务域：{组: [文件, …]}。
+    引导层没有主进程监督核（H1 之前的版本，或读不到源码）返回 None：此时域文件只是惰性文件。"""
+    try:
+        source = (Path(runtime) / "inject-main.cjs").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    start = source.find("const MAIN_DOMAINS = [")
+    if start < 0:
+        return None
+    end = source.find("\n];", start)
+    if end < 0:
+        return None
+    groups = {}
+    for group, body in _GEN_ENTRY_RE.findall(source[start:end]):
+        files = [name for name in re.findall(r'"([^"]+)"', body) if GEN_FILE_RE.fullmatch(name)]
+        if files:
+            groups[group] = files
+    return groups or None
+
+
+def read_gen_evidence(runtime):
+    """监督核落盘的代际证据（.main-gen/evidence.json）；文件缺失或不是 JSON 对象返回 None。"""
+    try:
+        data = json.loads((Path(runtime) / GEN_DIR_NAME / "evidence.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _gen_epoch(evidence, group):
+    try:
+        epoch = evidence["groups"][group]["epoch"]
+    except (TypeError, KeyError):
+        return None
+    return epoch if isinstance(epoch, int) and not isinstance(epoch, bool) and epoch > 0 else None
+
+
+def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=None, source="deploy"):
+    """把一组业务域文件作为一次事务发布：原子写 <运行目录>/.main-gen/ready/<组>.json，返回清单。
+    调用方保证组内文件此刻已全部写完——清单列的是运行目录现有字节的摘要，监督核据此拒绝半组。
+    epoch 必须严格大于该组已生效的值：缺省取「现在（毫秒）」与「证据里的值 + 1」里较大的那个。"""
+    runtime = Path(runtime)
+    if not GEN_GROUP_RE.fullmatch(group or ""):
+        raise ValueError("domain group name is invalid")
+    names = list(files)
+    if not names or len(set(names)) != len(names) or not all(GEN_FILE_RE.fullmatch(n) for n in names):
+        raise ValueError("domain file list is invalid")
+    if source not in GEN_SOURCES:
+        raise ValueError("domain manifest source is unsupported")
+    entries = []
+    for name in names:
+        target = runtime / name
+        if target.is_symlink() or not target.is_file():
+            raise FileNotFoundError(errno.ENOENT, "domain file is not a regular file", str(target))
+        entries.append({"name": name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
+    if epoch is None:
+        epoch = max(int(time.time() * 1000), (_gen_epoch(read_gen_evidence(runtime), group) or 0) + 1)
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 1:
+        raise ValueError("domain manifest epoch must be a positive integer")
+    if transaction_id is None:
+        transaction_id = "gen-" + time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
+    if not GEN_TX_RE.fullmatch(transaction_id):
+        raise ValueError("domain transaction id is invalid")
+    manifest = {"schema": 1, "group": group, "transactionId": transaction_id, "epoch": epoch,
+                "source": source, "files": entries}
+    ready = runtime / GEN_DIR_NAME / "ready"
+    ready.mkdir(parents=True, exist_ok=True)
+    target = ready / (group + ".json")
+    fd, name = bounded_mkstemp(prefix=group + ".", suffix=".tmp", dir=ready)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = None
+            json.dump(manifest, stream, ensure_ascii=False)
+            stream.write("\n")
+        _replace_retrying(name, target)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        _discard_tmp(name)
+    return manifest
 
 
 def main():

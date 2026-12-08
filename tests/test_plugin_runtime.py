@@ -347,8 +347,9 @@ class PluginRuntimeTests(unittest.TestCase):
             elif destination.name == notice.MARKER:
                 marker = json.loads(source.read_text(encoding="utf-8"))
                 # quota-client.cjs（v95）、model-puller.cjs（v129，主进程 require）、python-runtime.cjs
-                # （统一解析器热模块）与 account-remote.cjs（远控身份桥）同属需完全重启的冷文件
-                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"})
+                # （统一解析器热模块）与 account-remote.cjs（远控身份桥）同属需完全重启的冷文件；
+                # main-supervisor.cjs（主进程监督核）与 domain-git.cjs（业务域，重启标记口径同热主模块）同列
+                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"})
 
                 self.assertFalse(any((self.runtime / name).exists() for name in installer.RUNTIME_FILES))
             elif destination.name == "plugin-runtime-pending.json":
@@ -529,6 +530,26 @@ class PluginRuntimeTests(unittest.TestCase):
                 self.run_main("remove")
             self.assertEqual(exit_code2.exception.code, 0)
             bridge.remove_deployed.assert_called_once_with(patch_install.ASAR)
+
+    def test_remove_clears_the_main_process_generation_cache(self):
+        # 卸载清掉主进程业务域的代际缓存（就绪清单、快照、证据）：卸载后不再有待激活的清单；用户配置不动
+        self.runtime.mkdir()
+        cache = self.runtime / ".main-gen" / "git" / "boot-1"
+        cache.mkdir(parents=True)
+        self.write_file(cache / "domain-git.cjs", b"x")
+        self.write_file(self.runtime / ".main-gen" / "evidence.json", b"{}")
+        self.write_file(self.runtime / ".main-gen" / "deploy-origin.json", b"{}")
+        self.write_file(self.runtime / "config.json", b"{}")
+        bridge = mock.Mock()
+        patch_install = self.patch_install_stub()
+        patch_install.remove.return_value = True
+        with mock.patch.dict(sys.modules, {"renderer_bridge": bridge}), \
+                mock.patch.object(installer, "resolve_paths", return_value=(self.runtime, patch_install)):
+            with self.assertRaises(SystemExit) as exit_code:
+                self.run_main("remove")
+        self.assertEqual(exit_code.exception.code, 0)
+        self.assertFalse((self.runtime / ".main-gen").exists())
+        self.assertTrue((self.runtime / "config.json").exists(), "不删 config / 用户数据")
 
     def test_renderer_bridge_failure_never_breaks_install_or_hook(self):
         bridge = mock.Mock()
@@ -1278,23 +1299,28 @@ print(json.dumps(m.sync_runtime(runtime)), flush=True)
     def test_same_source_mtime_sync_reloads_actual_loader_overlay_and_python(self):
         self.write_file(self.plugin / "overlay.js", b"globalThis.overlayRevision = 1;")
         self.write_file(self.plugin / "zusage.py", b"# revision 1\n")
+        # 常驻查询泵域给真字节：loader 从同步后的运行目录装配它（其余域文件仍是夹具占位，装配失败即停用，不影响本用例）
+        self.write_file(self.plugin / "domain-stats-pump.cjs", (INSTALLER_PATH.parents[2] / "domain-stats-pump.cjs").read_bytes())
         self.sync()
         script = r'''
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert/strict");
-const runtime = process.argv[1], source = fs.readFileSync(process.argv[2], "utf8");
-const intervals = [], windows = [], injected = []; let killed = 0;
-const sandbox = { __dirname: runtime, console: { error() {} },
+const runtime = process.argv[1], source = fs.readFileSync(process.argv[2], "utf8"), root = path.dirname(process.argv[2]);
+const intervals = [], windows = [], injected = []; let killed = 0, spawned = 0;
+/* 常驻 Python 替身：经泵域的 startResident() 由 spawn 桩交出；热更拍发现 zusage.py 变了就 kill 它 */
+const resident = { on() {}, stdout: { on() {} }, stderr: { on() {} }, stdin: { on() {}, writable: true }, kill: () => killed++ };
+const sandbox = { __dirname: runtime, console: { error() {} }, module: { exports: {} },
   process: { uptime: () => 1, platform: process.platform, resourcesPath: runtime, execPath: process.execPath },
-  setInterval: (fn, ms) => intervals.push({ fn, ms }), setTimeout: () => 1, clearTimeout() {},
+  setInterval: (fn, ms) => intervals.push({ fn, ms }), setTimeout: () => 1, clearTimeout() {}, clearInterval() {},
   require(id) {
     if (id === "fs") return Object.assign({}, fs, { watch: () => ({ on() {} }) });
     if (["path", "url", "crypto"].includes(id)) return require(id);
-    if (id === "child_process") return { execFile: (a,b,c,cb) => cb(null), spawn() { throw Error("unexpected spawn"); } };
+    if (id === "child_process") return { execFile: (a,b,c,cb) => cb(null), spawn() { spawned++; return resident; } };
     if (id === "electron") return { app: { getPath: () => runtime, on() {} }, webContents: { getAllWebContents: () => windows }, ipcMain: { on() {} } };
     if (id === "./plugin-updater.cjs") return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
-    if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(path.dirname(process.argv[2]), id));   // 账号管家引擎（真实加载）
+    if (id === "./main-supervisor.cjs") return require(path.join(root, id));   // 主进程代际监督核（真实模块）：常驻查询泵经它装配
+    if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(root, id));   // 账号管家引擎（真实加载）
     throw Error(id);
-  }, onKill: () => killed++ };
+  } };
 vm.createContext(sandbox); vm.runInContext(source, sandbox);
 const hot = intervals.find(i => i.ms === 5000); assert.ok(hot);
 windows.push({ getType: () => "window", isDestroyed: () => false,
@@ -1302,13 +1328,15 @@ windows.push({ getType: () => "window", isDestroyed: () => false,
   executeJavaScript: async src => { injected.push(src); }, on() {}, isLoading: () => false });
 hot.fn();   // 先挂窗口再跑第一拍：规则 28下没有可见窗口的热更拍整体暂停，
             // 不会记 zusage.py 的 mtime 基线；常驻 Python 只在有窗口时才会启动，无窗口先跑一拍不是真实状态
-vm.runInContext("pyRes = {proc: {kill: onKill}, finish: function(){pyRes = null}}", sandbox);
+vm.runInContext("startResident()", sandbox);   // 预热常驻 Python（替身）：实现在常驻查询泵域，内核留的是同名转发
+assert.equal(spawned, 1, "resident python was not warmed up through the pump domain");
 process.stdout.write("ready\n");
 process.stdin.once("data", async () => {
   try {
     hot.fn(); await new Promise(resolve => setImmediate(resolve));
     assert.ok(injected.some(src => src.includes("globalThis.overlayRevision = 2;") && src.includes("__zusageDispose")), "actual loader did not re-inject changed overlay after cleanup");
     assert.equal(killed, 1, "actual loader did not restart changed resident Python");
+    assert.equal(spawned, 1, "resident python was respawned outside the hot tick");
     console.log(JSON.stringify({ overlayReloaded: true, pythonRestarted: true }));
   } catch (e) { console.error(e); process.exitCode = 1; }
   process.stdin.pause();

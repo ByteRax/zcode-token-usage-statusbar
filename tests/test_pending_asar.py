@@ -422,6 +422,34 @@ class PendingAsarTests(unittest.TestCase):
         self.assertFalse(orphan.exists())
         self.assertFalse(garbage.exists())
 
+    @unittest.skipIf(os.name != "nt", "盘符同盘守卫仅适用于 Windows")
+    def test_publish_external_pending_drive_guard_normalizes_case_and_relative_paths(self):
+        """WDA-141：publish_external_pending 同盘守卫必须归一化盘符大小写与相对路径，
+        同时继续拦截真实跨盘 stage（WinError 17）。"""
+        # 1) 小写同盘符：绝不能被大小写比较误拒为跨盘（包体无效时应落进校验错误而非跨盘错误）
+        stage = self.root / ".zusage-case.stage"
+        stage.write_bytes(b"not an asar")
+        lower_stage = str(stage)[0].lower() + str(stage)[1:]
+        with self.assertRaises(self.pi.PendingTmpError) as lower_err:
+            self.pi.publish_external_pending(lower_stage)
+        self.assertNotIn("同盘", str(lower_err.exception))
+        # 2) 同盘相对路径：resolve 后与 TMP 同盘，绝不能因相对路径 drive=='' 误拒
+        rel_stage = self.root / ".zusage-rel.stage"
+        rel_stage.write_bytes(b"not an asar")
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(str(self.root))
+            with self.assertRaises(self.pi.PendingTmpError) as rel_err:
+                self.pi.publish_external_pending(rel_stage.name)
+            self.assertNotIn("同盘", str(rel_err.exception))
+        finally:
+            os.chdir(prev_cwd)
+        # 3) 真实跨盘路径：必须 fail-fast 报同盘错误
+        other_drive = "Z:" if self.pi.TMP.resolve().drive.upper() != "Z:" else "Y:"
+        with self.assertRaises(self.pi.PendingTmpError) as cross_err:
+            self.pi.publish_external_pending(other_drive + "\\cross-drive.stage")
+        self.assertIn("同盘", str(cross_err.exception))
+
     def test_sweep_never_touches_pending_pair_even_when_stale(self):
         """glob 误放宽到无 .stage 后缀时最危险的误删面是在途 pending 对：
         sidecar app.asar.zusage.tmp.json 无 .stage 后缀、真实场景会老化超阈值
@@ -941,6 +969,19 @@ class ProtectedTargetTests(unittest.TestCase):
             os.write(fd, b"payload")
             os.close(fd)
             self.assertEqual(Path(name).read_bytes(), b"payload")
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+    def test_bounded_mkstemp_fd_is_binary(self):
+        # 与 tempfile.mkstemp 同约定的另一半：返回的 fd 是二进制的。Windows 上 os.open 不带
+        # O_BINARY 是 CRT 文本模式，裸 os.write 会把每个 LF 翻成 CRLF——经它落盘的 UTF-16
+        # 从第一个换行起错位（schtasks /XML 报 (1,41)）。载荷覆盖 LF、CRLF、Ctrl-Z 与 UTF-16LE 的换行。
+        payload = b"a\nb\r\nc\x1ad>\x00\n\x00<"
+        fd, name = self.pi.bounded_mkstemp(prefix=".zusage-bin.", dir=self.runtime)
+        try:
+            os.write(fd, payload)
+            os.close(fd)
+            self.assertEqual(Path(name).read_bytes(), payload)
         finally:
             Path(name).unlink(missing_ok=True)
 

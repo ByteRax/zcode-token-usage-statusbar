@@ -6,8 +6,8 @@ const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/over
 /* v638 统计卡密度（specs/stat-inspector-3.md §2/§3，取代 usage-detail-export-density §3 的旧四行 KPI 断言）：
  * 枚举不变 compact|standard|detail，非法/缺键回 standard；切片数 compact 3 / standard 基准（项目模型 6、
  * 项目表 5）/ detail 8。compact=元信息只规模段（无缓存/思考段、无范围说明段）+ 构成条与占比收起 +
- * 扩展区 hidden + 分析区恒明细；standard=元信息全段、扩展区默认收起；detail=扩展区默认展开
- * （statExtIsOpen：detail=true，缓存写入/「百分位与分布」入扩展区，turn 卡无 percentiles 指引）。
+ * 扩展区常驻瓦片栅格（v662 无折叠）+ 分析区恒明细；standard=元信息全段（缓存写入/
+ * 「百分位与分布」入扩展区瓦片，turn 卡无 percentiles 指引）。
  * 估价键值随 state.cost 门控（费用关同款：关则核心键值与扩展区费用组整组消失，与密度无关）。
  * 卡内零查询（T22：任何密度概览都不发 usage-detail-chart；趋势按需挂载在分析壳）。 */
 
@@ -87,7 +87,7 @@ const projFixture = () => baseData('standard', {
   },
 });
 
-const modelRows = tip => (tip.match(/<tr><td class="zu-c-name zu-pj-mname zu-model-fit"/g) || []).length;
+const modelRows = tip => (tip.match(/class="zu-mr-row/g) || []).length;   // v670 排行行
 const extHiddenOf = kind => new RegExp('<div class="zu-ins-ext" id="zu-ins-ext-' + kind + '" hidden>');
 
 test('v638 compact：元信息只规模段、扩展区 hidden、构成条/占比/范围说明收起；核心与分析区明细保留', () => {
@@ -96,8 +96,8 @@ test('v638 compact：元信息只规模段、扩展区 hidden、构成条/占比
   /* 核心摘要 + 元信息行 + 扩展区（hidden）+ 分析壳四段骨架齐全 */
   assert.match(raw, /<div class="zu-ins-core">/, '核心摘要保留');
   assert.match(raw, /<div class="zu-ins-meta">/, '元信息行保留');
-  assert.match(raw, extHiddenOf('turn'), '扩展区渲染但 hidden（可经「更多统计」展开）');
-  assert.match(raw, /zu-ins-more/, '「更多统计」入口保留');
+  assert.match(raw, /<div class="zu-ins-ext">/, '扩展区常驻（v661.4 无折叠）');
+  assert.doesNotMatch(raw, /zu-ins-more/, '「更多统计」按钮不回归');
   /* 元信息只规模段：无缓存/思考段、无范围说明次级段 */
   assert.doesNotMatch(raw, /zu-ins-hit|缓存命中率/, '缓存段收起');
   assert.doesNotMatch(raw, /含思考/, '思考段收起');
@@ -108,7 +108,7 @@ test('v638 compact：元信息只规模段、扩展区 hidden、构成条/占比
   assert.doesNotMatch(raw, /zu-comp-bar|zu-tok-share|title="占总量/, '构成条与占比文字收起');
   /* 详情入口与分析区明细（compact 恒明细、零图表） */
   assert.match(raw, /zu-detail-btn/, '详情入口保留');
-  assert.match(raw, /zu-ana-tab on" data-zu-ana-view="detail"/, '分析区恒明细');
+  assert.doesNotMatch(raw, /zu-ana-tab/, 'compact 恒明细：单页签不渲染死按钮');
   const sess = noStyle(tipOf(ctx, baseData(), 'session'));
   assert.doesNotMatch(sess, /zu-ins-scope|所属项目/, '会话卡范围说明收起');
   assert.match(sess, /次请求/, '会话卡规模段保留');
@@ -118,15 +118,15 @@ test('v638 compact：项目卡模型明细前 3（展开按钮=「展开已加�
   const ctx = mkCtx('compact');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   assert.equal(modelRows(tip), 3, '模型表默认前 3');
-  assert.match(tip, /展开已加载 12 项/, '展开按钮阈值随切片数（D03：不声称已加载总数）');
-  assert.match(tip, extHiddenOf('project'), '项目卡扩展区 hidden');
+  assert.match(tip, /查看全部 12 个模型/, '展开按钮阈值随切片数（v670 排行文案）');
+  assert.match(tip, /<div class="zu-ins-ext">/, '项目卡扩展区常驻');
   /* 非法值（残留 garbage）回 standard：切片 6、元信息全段、扩展区默认收起 */
   const bad = mkCtx('garbage');
   const rawBad = noStyle(tipOf(bad, baseData(), 'turn'));
   assert.match(rawBad, /zu-ins-hit/, '非法值回 standard：元信息缓存段在');
   const projBad = noStyle(tipOf(bad, projFixture(), 'project'));
   assert.equal(modelRows(projBad), 6, '非法值回 standard：项目模型表前 6');
-  assert.match(projBad, extHiddenOf('project'), '非法值回 standard：扩展区默认收起');
+  assert.match(projBad, /<div class="zu-ins-ext">/, '非法值回 standard：扩展区常驻');
 });
 
 test('v638 standard：元信息全段、扩展区默认收起、项目模型表前 6、分析区恒明细零查询', () => {
@@ -135,10 +135,10 @@ test('v638 standard：元信息全段、扩展区默认收起、项目模型表�
   assert.match(raw, /zu-ins-hit/, '元信息缓存段在');
   assert.match(raw, /含思考/, '元信息思考段在');
   assert.match(raw, /zu-ins-scope|所属会话/, '范围说明次级段在');
-  assert.match(raw, extHiddenOf('turn'), '扩展区默认收起（standard 非 detail）');
+  assert.match(raw, /<div class="zu-ins-ext">/, 'standard 档扩展区常驻');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   assert.equal(modelRows(tip), 6, 'standard 项目模型表前 6');
-  assert.match(tip, /zu-ana-tab on" data-zu-ana-view="detail"/, '首次打开恒明细');
+  assert.doesNotMatch(tip, /zu-ana-tab/, '无图表能力恒明细：单页签不渲染死按钮');
   assert.doesNotMatch(tip, /zu-chart-section/, 'T22：概览不挂图表壳');
   assert.equal(ctx.window.__zusagePluginRequests.length, 0, '卡内零查询');
 });
@@ -148,18 +148,18 @@ test('v638 detail：明细前 8 + 扩展区默认展开（缓存写入、「百�
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   assert.equal(modelRows(tip), 8, 'detail 项目模型表前 8');
   const sess = noStyle(tipOf(ctx, baseData(), 'session'));
-  assert.match(sess, /<div class="zu-ins-ext" id="zu-ins-ext-session">/, '扩展区默认展开（无 hidden）');
-  assert.match(sess, /aria-expanded="true"[^>]*>更多统计/, '「更多统计」aria-expanded=true');
-  assert.match(sess, /缓存写入<\/span><span class="zu-ins-v" title="20">20</, '扩展区·用量组含缓存写入（cache_write>0）');
-  assert.match(sess, /data-zu-detailview="percentiles"/, '扩展区「百分位与分布」链接');
-  assert.match(sess, /data-zu-detailview="cost"/, '扩展区「计价覆盖」链接');
+  assert.match(sess, /<div class="zu-ins-ext">/, '扩展区常驻（无 hidden）');
+  assert.doesNotMatch(sess, /zu-ins-more/, '无「更多统计」按钮');
+  assert.match(sess, /缓存写入<\/div><div class="zu-ext-tv">20</, '扩展区·用量瓦片含缓存写入（cache_write>0）');
+  assert.match(sess, /data-zu-detailview="percentiles"/, '「百分位与分布」指引瓦片');
+  assert.match(sess, /data-zu-detailview="cost"/, '「计价覆盖」指引瓦片');
   const today = noStyle(tipOf(ctx, baseData(), 'today'));
-  assert.match(today, /<div class="zu-ins-ext" id="zu-ins-ext-today">/, '今日卡扩展区默认展开');
-  assert.match(today, /缓存写入<\/span><span class="zu-ins-v" title="40">40</, '今日卡缓存写入入扩展区用量组');
-  assert.match(today, /data-zu-detailview="percentiles"/, '今日卡「百分位与分布」链接');
+  assert.match(today, /<div class="zu-ins-ext">/, '今日卡扩展区常驻');
+  assert.match(today, /缓存写入<\/div><div class="zu-ext-tv">40</, '今日卡缓存写入入用量瓦片');
+  assert.match(today, /data-zu-detailview="percentiles"/, '今日卡「百分位与分布」指引瓦片');
   const turn = noStyle(tipOf(ctx, baseData(), 'turn'));
   assert.doesNotMatch(turn, /data-zu-detailview/, 'turn scope 无 percentiles/计价覆盖指引（不支持）');
-  assert.match(turn, /平均耗时/, 'turn 扩展区性能组数值行保留（>0 门控）');
+  assert.match(turn, /平均耗时/, 'turn 性能瓦片照常（>0 门控）');
   /* 卡内零查询（spec §3.4：重查询字段给「在详情查看」指引；按需查询只在趋势视图挂载后） */
   assert.equal(ctx.window.__zusagePluginRequests.length, 0, '插件请求通道零新增');
   const src07 = readOverlayPart('07-instance-render-and-tips.js');
@@ -235,7 +235,7 @@ test('detail 档今日卡 input=0 且 cache_write>0：元信息无孤立前置�
   dZeroIn.today.cache_write = 40;
   const zeroHtml = tipOf(ctx, dZeroIn, 'today');
   assert.doesNotMatch(zeroHtml, /<div class="zu-ins-meta"><i class="zu-turn-sep"/, '元信息行首无孤立分隔符（input=0 缓存段整体省略）');
-  assert.match(zeroHtml, /缓存写入<\/span><span class="zu-ins-v" title="40">40</, '缓存写入照常入扩展区用量组（不伪造 0、不丢真实值）');
+  assert.match(zeroHtml, /缓存写入<\/div><div class="zu-ext-tv">40</, '缓存写入照常入用量瓦片（不伪造 0、不丢真实值）');
   const withInHtml = tipOf(ctx, baseData(), 'today');
   assert.match(withInHtml, /缓存命中率 83%<\/span><i class="zu-turn-sep">·<\/i>/, 'input>0 时缓存段照常拼接 · 分隔符');
 });
@@ -246,15 +246,15 @@ test('估价键值与扩展区费用组随 state.cost 门控（费用关同款�
     const ctx = mkCtx(mode, { state: { cost: 0 } });
     const raw = tipOf(ctx, baseData(), 'turn');
     assert.doesNotMatch(raw, /title="预估费用"/, mode + ' 费用关：核心无估价键值');
-    assert.doesNotMatch(raw, /每请求均价|zu-ins-ghead">费用</, mode + ' 费用关：扩展区费用组整组不存在');
+    assert.doesNotMatch(raw, /平均费用\/次/, mode + ' 费用关：扩展区费用组整组不存在');
     const proj = tipOf(ctx, projFixture(), 'project');
     assert.doesNotMatch(proj, /zu-c-cost/, mode + ' 费用关：明细表费用列不渲染');
-    assert.match(proj, /zu-ins-ghead">用量</, mode + ' 费用关：用量组仍在');
+    assert.match(proj, /缓存读取/, mode + ' 费用关：用量瓦片仍在');
   }
   /* 费用开：估价键值在核心键值组（含 compact；§3 核心摘要=输入/输出/均速/估价，关则移除并重排） */
   const compactOn = tipOf(mkCtx('compact'), baseData(), 'turn');
   assert.match(compactOn, /title="预估费用"/, 'compact 费用开：估价键值随 cost 门控照常渲染');
   const standardOn = tipOf(mkCtx('standard'), baseData(), 'turn');
   assert.match(standardOn, /title="预估费用"/, 'standard 费用开：估价键值在');
-  assert.match(standardOn, /zu-ins-ghead">费用</, 'standard 费用开：扩展区费用组在');
+  assert.match(standardOn, /平均费用\/次/, 'standard 费用开：费用瓦片在');
 });

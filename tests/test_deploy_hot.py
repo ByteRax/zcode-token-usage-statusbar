@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """scripts/deploy_hot.py 的行为测试：全部在临时目录里用替身完成，不碰真实运行目录、不起取证进程。
+主进程业务域（H4）：整组写入 → 发布就绪清单 → 等监督核证据；证据用 _read_gen_evidence 的替身按盘上真实清单构造。
 
 契约见 specs/dev-loop-speed.md「选择性部署」：相同跳过、领先拒写、写前比对不一致就停、
 语法检查失败运行文件不动且不留备份、只读目标判受阻、替换被拒有界重试后如实报告、--node 接进语法
 预检、冷文件拒收、没有 --reason 不部署。
 """
 import contextlib
+import hashlib
 import io
+import json
 import os
 import shutil
 import stat
@@ -221,7 +224,8 @@ class DeployHotResidentPidsTests(unittest.TestCase):
             dummy.wait(timeout=10)
 
 
-class DeployHotMainTests(unittest.TestCase):
+class DeployHotHarness:
+    """临时工作树 + 临时运行目录 + 替身注入的 main() 入口（不起取证进程、不碰真实运行目录）。"""
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -232,12 +236,20 @@ class DeployHotMainTests(unittest.TestCase):
         self.work_patch.start()
         self.addCleanup(self.work_patch.stop)
 
-    def _main(self, argv, evidence=None, pids=None, check=_ok_check, baselines=None, run_dir=None):
+    def _main(self, argv, evidence=None, pids=None, check=_ok_check, baselines=None, run_dir=None,
+              alive=None, read=None):
         out, err = io.StringIO(), io.StringIO()
         injected = {}
         if check is not None:
             injected["check"] = check   # check=None：用脚本自己的语法预检（核对 --node 是否接到了它上面）
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        if alive is not None:
+            injected["alive"] = alive   # 业务域证据里的进程是否还在（缺省真查进程表）
+        patch = mock.patch.object(deploy_hot, "_read_gen_evidence", read) if read is not None else None
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            if patch:
+                stack.enter_context(patch)
             code = deploy_hot.main(
                 list(argv), run_dir=run_dir or self.run,
                 baseline_of=lambda name: (baselines or {}).get(name, []),
@@ -245,6 +257,8 @@ class DeployHotMainTests(unittest.TestCase):
                 pids=pids or (lambda: None), **injected)
         return code, out.getvalue()
 
+
+class DeployHotMainTests(DeployHotHarness, unittest.TestCase):   # 夹具在前：TestCase 自己的空 setUp 会盖住后面的
     def test_node_flag_reaches_the_syntax_check(self):
         # --node 必须接到默认的语法预检上。Windows 开发机没有 node 时落到默认值，每个 .js/.cjs 都以
         # 「node --check 没跑成」失败，只有 .py 部署得了（2026-11-28 实测的混合态）
@@ -656,33 +670,59 @@ class DeployHotReparsePointSkipTests(unittest.TestCase):
         self.assertEqual(doomed, [], "符号链接跳过不跟随")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeployHotUniverseTests(DeployHotMainTests):
-    """v658 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
+    """v661 机械化防线：台账驱动的部署全集（分类完整性）、未登记告警、依赖闭包自检。"""
 
     def test_ledger_code_files_all_classified(self):
         """sync_plugin 台账里每个顶层代码文件必须恰好落入一个部署类别或 NONDEPLOY——
         新文件进了台账却没分类时，本用例红（逼出分类决定，杜绝「清单知道、部署不知道」）。"""
         ledger = set(deploy_hot._LEDGER_FILES) | set(deploy_hot._LEDGER_PLUGIN_ONLY)
-        buckets = (set(deploy_hot.HOT_FILES) | set(deploy_hot.COLD_FILES) | set(deploy_hot.SYNC_ONLY_FILES)
+        buckets = (set(deploy_hot.HOT_FILES) | set(deploy_hot.COLD_FILES) | set(deploy_hot.DOMAIN_FILES)
+                   | set(deploy_hot.SYNC_ONLY_FILES)
                    | set(deploy_hot.PLUGIN_COLD_FILES) | set(deploy_hot.PLUGIN_VIEW_FILES) | set(deploy_hot.NONDEPLOY_FILES))
         top_level_code = {n for n in ledger if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
         self.assertTrue(top_level_code <= buckets, "未分类的台账文件: " + ", ".join(sorted(top_level_code - buckets)))
+        # 关键成员落位抽查（⊆ 断言因 NONDEPLOY 为余集而对「有无分类」恒真，此处钉实质归类）
+        self.assertIn("overlay.js", deploy_hot.HOT_FILES)
+        self.assertIn("inject-main.cjs", deploy_hot.COLD_FILES)
+        self.assertIn("main-supervisor.cjs", deploy_hot.COLD_FILES, "监督核是冷文件")
+        self.assertIn("domain-git.cjs", deploy_hot.DOMAIN_FILES, "业务域可热部署，不再落可信同步")
+        self.assertNotIn("domain-git.cjs", deploy_hot.SYNC_ONLY_FILES)
+        self.assertIn("runtime_lock.py", deploy_hot.SYNC_ONLY_FILES)
+        # 台账里的每个 domain-*.cjs 都在业务域类别里（新抽的域自动获得同样的部署通道）
+        self.assertEqual({n for n in ledger if n.startswith("domain-")}, set(deploy_hot.DOMAIN_FILES))
+        self.assertIn("README.md", deploy_hot.NONDEPLOY_FILES)
+        self.assertIn(".zcode-plugin/plugin.json", deploy_hot.NONDEPLOY_FILES)
         # 类别互斥：一个文件只属于一个类别
         overlap = ((set(deploy_hot.HOT_FILES) & set(deploy_hot.COLD_FILES))
                    | (set(deploy_hot.HOT_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
                    | (set(deploy_hot.COLD_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
                    | (set(deploy_hot.HOT_FILES) & set(deploy_hot.PLUGIN_COLD_FILES))
                    | (set(deploy_hot.COLD_FILES) & set(deploy_hot.PLUGIN_COLD_FILES))
-                   | (set(deploy_hot.PLUGIN_COLD_FILES) & set(deploy_hot.PLUGIN_VIEW_FILES)))
+                   | (set(deploy_hot.PLUGIN_COLD_FILES) & set(deploy_hot.PLUGIN_VIEW_FILES))
+                   | (set(deploy_hot.DOMAIN_FILES) & set(deploy_hot.HOT_FILES))
+                   | (set(deploy_hot.DOMAIN_FILES) & set(deploy_hot.COLD_FILES))
+                   | (set(deploy_hot.DOMAIN_FILES) & set(deploy_hot.SYNC_ONLY_FILES))
+                   | (set(deploy_hot.DOMAIN_FILES) & set(deploy_hot.PLUGIN_COLD_FILES))
+                   | (set(deploy_hot.DOMAIN_FILES) & set(deploy_hot.PLUGIN_VIEW_FILES)))
         self.assertEqual(overlap, set())
         # 台账里的行情三件与扩展宿主必须落在插件面类别（本事故的根治锚点）
         for name in ("extension-main.cjs", "extension-market.cjs", "market-engine.cjs"):
             self.assertIn(name, deploy_hot.PLUGIN_COLD_FILES)
         self.assertIn("extension-view-market.js", deploy_hot.PLUGIN_VIEW_FILES)
+        # 插件面独有的代码文件必须显式表态：进部署面（PLUGIN_COLD / PLUGIN_VIEW），或进下面这份「有意只留在
+        # 插件目录、不部署」的名单。NONDEPLOY 是余集——没表态的新文件会静默落进去，既不告警也不进任何部署计划，
+        # 按路径拉起的 worker 型文件更没有闭包审计兜底；上面几条成员抽查只钉已知成员，拦不住下一个新文件
+        # （每日巡检 W2-1：本用例的 docstring 承诺「没分类就红」，此前对未表态的新文件并不成立）
+        intentional_nondeploy_code = {"overlay_install.py", "plugin_auto_update.py", "restart_notice.py"}
+        plugin_only_code = {n for n in set(deploy_hot._LEDGER_PLUGIN_ONLY)
+                            if "/" not in n and n.endswith((".cjs", ".js", ".py"))}
+        unspoken = (plugin_only_code - set(deploy_hot.PLUGIN_COLD_FILES) - set(deploy_hot.PLUGIN_VIEW_FILES)
+                    - intentional_nondeploy_code)
+        self.assertEqual(unspoken, set(),
+                         "插件面独有代码文件没有显式表态（部署面 / 有意不部署）: " + ", ".join(sorted(unspoken)))
+        self.assertEqual(intentional_nondeploy_code - plugin_only_code, set(),
+                         "「有意不部署」名单里有文件已不在台账，从名单删掉它")
 
     def test_source_rel_maps_plugin_only_names(self):
         self.assertEqual(deploy_hot.source_rel("overlay.js"), "overlay.js")
@@ -772,3 +812,826 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertEqual(code, 1, out)
         self.assertIn("可信同步", out)
         self.assertEqual((self.run / name).read_bytes(), BASE, "可信同步类文件不写")
+
+    def test_audit_skips_dot_prefixed_backups(self):
+        """审查 M1：.pre-* 备份是留证不是部署面——旧备份引用已删模块不得把目录染红。"""
+        _write(self.run, "quota-client.cjs", b'require("./model-puller.cjs");\n')
+        _write(self.run, "model-puller.cjs", b"module.exports = 1;\n")
+        _write(self.run, ".pre-issue-1-20261101-120000-model-puller.cjs", b'require("./market-client.cjs");\n')
+        self.assertEqual(deploy_hot.audit_runtime_closure(self.run), [])
+
+    def test_dry_run_closure_preview_uses_planned_bytes(self):
+        """审查 M2：dry-run 把「计划部署后的字节」代入审计——运行目录旧 hub 不含新 require、
+        依赖件缺席时，盘上字节查不出来（假绿灯），预演字节才现形；且不写入任何文件。"""
+        plugin_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        _write(plugin_dir, "extension-main.cjs", b'const m = require("./extension-market.cjs");\n')
+        _write(self.run, "extension-main.cjs", b"console.log('old hub');\n")   # 旧字节无该 require
+        rel = deploy_hot.source_rel("extension-main.cjs")
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("extension-market.cjs", out)
+        self.assertEqual((self.run / "extension-main.cjs").read_bytes(), b"console.log('old hub');\n", "dry-run 不写盘")
+        _write(self.run, "extension-market.cjs", b"module.exports = 1;\n")   # 对照：依赖补齐后转绿
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 0, out)
+
+    def test_dry_run_hub_with_missing_dep_together_passes(self):
+        """审查二轮 MAJOR-1：hub＋挂载件同批部署、依赖件缺席于盘——overrides 豁免按裸名命中，预演放行。"""
+        plugin_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        _write(plugin_dir, "extension-main.cjs", b'const m = require("./extension-market.cjs");\n')
+        _write(plugin_dir, "extension-market.cjs", b"module.exports = 1;\n")
+        _write(self.run, "extension-main.cjs", b"console.log('old hub');\n")   # 依赖件不在运行目录
+        rel = deploy_hot.source_rel("extension-main.cjs")
+        code, out = self._main(["--dry-run", "--files", "extension-main.cjs", "extension-market.cjs"],
+                               baselines={rel: [b"console.log('old hub');\n"]})
+        self.assertEqual(code, 0, out)
+
+    def test_required_py_imports_guard_scope(self):
+        """审查 m-2：守卫只算 try 的 body；handler／orelse／finally 体均未守卫。
+        except*（3.11+ TryStar）由实现分支守卫，低版本 ast 无法表达、不在本夹具。"""
+        src = (
+            "import os\n"
+            "try:\n"
+            "    import aa_guarded\n"
+            "except ImportError:\n"
+            "    import dd_handler\n"   # handler 体不守卫：异常路径里的 ImportError 照样外传
+            "    pass\n"
+            "else:\n"
+            "    import bb_else\n"
+            "finally:\n"
+            "    import cc_fin\n"
+        )
+        names = deploy_hot.required_py_imports(src)
+        self.assertIn("os", names)
+        self.assertNotIn("aa_guarded", names)
+        self.assertIn("dd_handler", names)
+        self.assertIn("bb_else", names)
+        self.assertIn("cc_fin", names)
+
+    def test_new_file_deploy_gets_world_readable_mode(self):
+        """审查 m-5：新建文件走 mkstemp（0600），落盘应对齐分发副本的 0644（按当前 umask 修）。
+        Windows 没有 POSIX 权限位：mode 只跟随只读属性，0600 与 0644 落盘同为「可写」——那里能钉的是
+        部署件不带只读属性（os.chmod(0o644) 的全部效果），精确位只在 POSIX 上断言。"""
+        view_dir = self.work / "plugins" / deploy_hot.PLUGIN_NAME
+        view_dir.mkdir(parents=True, exist_ok=True)
+        _write(view_dir, "extension-view-market.js", b"view body\n")
+        code, out = self._main(["--reason", "mkt", "--wait", "0", "--files", "extension-view-market.js"],
+                               baselines={})
+        self.assertEqual(code, 0, out)
+        target = self.run / "extension-view-market.js"
+        if os.name == "nt":
+            st = target.stat()
+            self.assertTrue(st.st_mode & stat.S_IWRITE, "Windows：部署件须可写")
+            self.assertFalse(st.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY, "Windows：部署件不带只读属性")
+            return
+        probe = os.umask(0o022)
+        os.umask(probe)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644 & ~probe)
+
+    def test_audit_flag_conflicts_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--reason", "x"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--files", "overlay.js"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--prune-backups"])
+        with self.assertRaises(SystemExit):
+            self._main(["--audit", "--dry-run"])   # 四轮 MINOR-2：互斥臂随实现同步补全
+
+
+# 运行目录引导层登记的业务域：git 单文件组；duo 双文件组（两份真实台账文件，用来验整组规则）
+BOOTSTRAP = (
+    "const LOADER_TRACKED = [\"inject-main.cjs\"];\n"
+    "const MAIN_DOMAINS = [\n"
+    "  { id: \"git\", files: [\"domain-git.cjs\"], services: [\"LOG\"], deps: { execFile } },\n"
+    "  { id: \"duo\", files: [\"domain-turn-text.cjs\", \"domain-release-notes.cjs\"], deps: { HERE } },\n"
+    "];\n"
+)
+DUO_A, DUO_B = "domain-turn-text.cjs", "domain-release-notes.cjs"
+IDLE = {"timeouts": 0, "intervals": 0, "watchers": 0, "children": 0, "listeners": 0, "abortControllers": 0, "disposers": 0, "operations": 0}
+
+
+def _group_row(name, digest, generation=1, transaction_id="boot-4242-x"):
+    return {"state": "ACTIVE", "generation": generation, "transactionId": transaction_id, "source": "boot",
+            "digest": digest, "files": [{"name": name, "sha256": digest, "size": len(digest)}],
+            "resources": dict(IDLE), "pending": None, "lastOutcome": None, "epoch": 0}
+
+
+def _group_row_files(names, generation=1, transaction_id="boot-4242-x"):
+    """多文件组的证据行：files 按登记顺序列出全组。"""
+    files = [{"name": name, "sha256": "boot-" + name, "size": 0} for name in names]
+    return {"state": "ACTIVE", "generation": generation, "transactionId": transaction_id, "source": "boot",
+            "digest": "boot-digest", "files": files, "resources": dict(IDLE), "pending": None, "lastOutcome": None, "epoch": 0}
+
+
+def _evidence(groups, pid=4242, instance="inst-1"):
+    """监督核落盘证据的最小形状（main-supervisor.cjs evidence()）。"""
+    return {"schema": 1, "abi": 1, "runtimeInstanceId": instance, "identity": {"pid": pid, "startedAt": 7},
+            "state": "ACTIVE", "reload": {"allowed": True}, "groups": groups}
+
+
+class DeployHotDomainPlanTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.work, self.run = Path(self._tmp.name) / "work", Path(self._tmp.name) / "run"
+        self.work.mkdir()
+        self.run.mkdir()
+        self.registry = {"git": ["domain-git.cjs"], "duo": [DUO_A, DUO_B]}
+
+    def _plan(self, names, registry="default"):
+        steps = deploy_hot.make_plan(names, self.work, self.run, lambda name: [BASE],
+                                     self.registry if registry == "default" else registry)
+        return {step["name"]: step for step in steps}
+
+    def test_a_domain_file_is_deployable_and_knows_its_group(self):
+        _write(self.work, "domain-git.cjs", NEW)
+        _write(self.run, "domain-git.cjs", BASE)
+        step = self._plan(["domain-git.cjs"])["domain-git.cjs"]
+        self.assertEqual((step["action"], step["group"], step.get("auto", False)), ("deploy", "git", False))
+        self.assertEqual(sorted(p.name for p in self.run.iterdir()), ["domain-git.cjs"], "规划不写盘")
+
+    def test_a_sibling_that_differs_is_pulled_into_the_closure(self):
+        _write(self.work, DUO_A, NEW)
+        _write(self.run, DUO_A, BASE)
+        _write(self.work, DUO_B, b"console.log('b new');\n")
+        _write(self.run, DUO_B, BASE)
+        steps = self._plan([DUO_A])
+        self.assertEqual(steps[DUO_A]["action"], "deploy")
+        self.assertEqual((steps[DUO_B]["action"], steps[DUO_B]["auto"], steps[DUO_B]["group"]), ("deploy", True, "duo"))
+        self.assertNotIn("closure", steps[DUO_A])
+        self.assertIn("（同组补齐）", deploy_hot.describe(steps[DUO_B]))
+
+    def test_an_identical_sibling_is_listed_but_not_deployed(self):
+        _write(self.work, DUO_A, NEW)
+        _write(self.run, DUO_A, BASE)
+        _write(self.work, DUO_B, BASE)
+        _write(self.run, DUO_B, BASE)
+        steps = self._plan([DUO_A])
+        self.assertEqual(steps[DUO_B]["action"], "same")
+        self.assertNotIn("closure", steps[DUO_A])
+
+    def test_a_protected_missing_or_unregistered_sibling_blocks_the_whole_group(self):
+        _write(self.work, DUO_A, NEW)
+        _write(self.run, DUO_A, BASE)
+        for label, work_bytes, run_bytes in (("受保护", b"console.log('new');\n", FOREIGN),
+                                              ("缺失", None, BASE)):
+            if work_bytes is not None:
+                _write(self.work, DUO_B, work_bytes)
+            else:
+                (self.work / DUO_B).unlink(missing_ok=True)
+            _write(self.run, DUO_B, run_bytes)
+            steps = self._plan([DUO_A])
+            self.assertEqual(steps[DUO_A]["action"], "deploy", label)
+            self.assertEqual(steps[DUO_A]["closure"], [DUO_B], label)
+            self.assertIn("闭包不全", deploy_hot.describe(steps[DUO_A]))
+            self.assertIn(DUO_B, deploy_hot.describe(steps[DUO_A]))
+        # 登记在引导层里、却不在分发台账的文件：同样让整组不部署
+        _write(self.work, DUO_B, NEW)
+        _write(self.run, DUO_B, BASE)
+        steps = self._plan([DUO_A], registry={"duo": [DUO_A, "domain-not-in-ledger.cjs"]})
+        self.assertEqual(steps["domain-not-in-ledger.cjs"]["action"], "not-in-ledger")
+        self.assertIn("不在分发台账", deploy_hot.describe(steps["domain-not-in-ledger.cjs"]))
+        self.assertEqual(steps[DUO_A]["closure"], ["domain-not-in-ledger.cjs"])
+
+    def test_a_bootstrap_without_a_supervisor_leaves_domain_files_undeployed(self):
+        _write(self.work, "domain-git.cjs", NEW)
+        _write(self.run, "domain-git.cjs", BASE)
+        step = self._plan(["domain-git.cjs"], registry=None)["domain-git.cjs"]
+        self.assertEqual(step["action"], "unsupported")
+        self.assertIn("没有主进程监督核", deploy_hot.describe(step))
+        step = self._plan(["domain-git.cjs"], registry={"git": ["domain-git.cjs"]})  # 引导层没登记 duo 的文件
+        other = deploy_hot.make_plan([DUO_A], self.work, self.run, lambda name: [], {"git": ["domain-git.cjs"]})[0]
+        self.assertEqual(other["action"], "unregistered")
+        self.assertIn("没有登记它所在的业务域", deploy_hot.describe(other))
+
+    def test_cold_and_synced_files_cannot_ride_the_domain_channel(self):
+        _write(self.work, "domain-git.cjs", NEW)
+        _write(self.run, "domain-git.cjs", BASE)
+        steps = deploy_hot.make_plan(["domain-git.cjs"], self.work, self.run, lambda name: [BASE],
+                                     {"git": ["domain-git.cjs", "inject-main.cjs", "runtime_lock.py"]})
+        by_name = {step["name"]: step for step in steps}
+        self.assertEqual((by_name["inject-main.cjs"]["action"], by_name["runtime_lock.py"]["action"]), ("cold", "synced"))
+        self.assertEqual(by_name["domain-git.cjs"]["closure"], ["inject-main.cjs", "runtime_lock.py"])
+
+
+class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
+    """业务域部署全流程：整组写入 → 发布就绪清单 → 等监督核证据；没有运行中的监督核时不发布清单。"""
+
+    def setUp(self):
+        super().setUp()
+        _write(self.run, "inject-main.cjs", BOOTSTRAP.encode("utf-8"))
+
+    def seed(self, *names):
+        """工作树 NEW、运行目录 BASE；返回甄别用的基线表 {文件: [BASE]}（运行目录字节等于基线才可部署）。"""
+        for name in names:
+            _write(self.work, name, NEW)
+            _write(self.run, name, BASE)
+        return {name: [BASE] for name in names}
+
+    def runtime_bytes(self, name):
+        return (self.run / name).read_bytes()
+
+    def evidence_before(self, groups=None):
+        return _evidence(groups if groups is not None else {"git": _group_row("domain-git.cjs", "boot-digest")})
+
+    def reader(self, before, outcome="ACTIVE", live_pid=4242, seen=None):
+        """_read_gen_evidence 的替身：第一次给「部署前」证据，之后按盘上真实清单构造「部署后」证据。
+        outcome=None 表示监督核一直没记到这次事务（等不到证据）。"""
+        calls = []
+
+        def read(run_dir):
+            calls.append(1)
+            if len(calls) == 1 or before is None:
+                return before
+            ready = Path(run_dir) / ".main-gen" / "ready"
+            manifests = sorted(ready.glob("*.json")) if ready.is_dir() else []
+            if not manifests or outcome is None:
+                return before
+            groups = dict(before["groups"])
+            for path in manifests:
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                digest = deploy_hot.manifest_digest(manifest)
+                files = [dict(item, size=0) for item in manifest["files"]]
+                if outcome == "ACTIVE":
+                    groups[manifest["group"]] = dict(_group_row("", digest, 2, manifest["transactionId"]), files=files)
+                    groups[manifest["group"]]["lastOutcome"] = {"state": "ACTIVE", "transactionId": manifest["transactionId"],
+                                                                "reason": "", "oldResources": dict(IDLE)}
+                else:
+                    groups[manifest["group"]] = _group_row("boot-digest", "boot-digest", 1, "boot-4242-x")
+                    groups[manifest["group"]]["lastOutcome"] = {"state": outcome, "transactionId": manifest["transactionId"],
+                                                                "reason": "健康检查未通过：probe", "oldResources": None}
+            return _evidence(groups, pid=live_pid)
+        if seen is not None:
+            seen.append(calls)
+        return read
+
+    def ready_manifests(self):
+        ready = self.run / ".main-gen" / "ready"
+        return sorted(p.name for p in ready.iterdir()) if ready.is_dir() else []
+
+    def test_domain_file_is_deployed_then_published_then_reported_hot_loaded_in_the_same_pid(self):
+        baselines = self.seed("domain-git.cjs")
+        seen = []
+        report_path = Path(self._tmp.name) / "report.json"
+        code, out = self._main(["--reason", "h4", "--wait", "5", "--files", "domain-git.cjs", "--report-json", str(report_path)],
+                               baselines=baselines, read=self.reader(self.evidence_before(), seen=seen), alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), NEW)
+        self.assertEqual(self.ready_manifests(), ["git.json"], "文件写完后才发布这一组的清单")
+        manifest = json.loads((self.run / ".main-gen" / "ready" / "git.json").read_text(encoding="utf-8"))
+        self.assertEqual([(item["name"], item["sha256"]) for item in manifest["files"]],
+                         [("domain-git.cjs", hashlib.sha256(NEW).hexdigest())], "清单列的是运行目录现有字节的摘要")
+        self.assertEqual(manifest["source"], "dev")
+        self.assertIn("已部署  domain-git.cjs", out)
+        self.assertRegex(out, r"主进程域 git：已热加载为第 2 代（事务 gen-\d{8}-\d{6}-[0-9a-f]{6}，同 PID 4242，用时 \d+ms）")
+        self.assertLess(out.index("已部署  domain-git.cjs"), out.index("已热加载为第 2 代"))
+        self.assertNotIn("主进程模块 domain-git.cjs", out, "域文件有自己的证据，不落「按行为验证」那一档")
+        self.assertIn("收尾：全部完成", out)
+        self.assertEqual(sorted(p.name for p in self.run.glob(".pre-h4-*")), sorted(p.name for p in self.run.glob(".pre-h4-*")))
+        self.assertEqual(len(list(self.run.glob(".pre-h4-*-domain-git.cjs"))), 1, "域文件照常备份")
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["schema_version"], "deploy-hot-report/1")
+        self.assertTrue(report["supervisor_live"])
+        self.assertEqual(report["bootstrap_domains"], {"git": ["domain-git.cjs"], "duo": [DUO_A, DUO_B]})
+        row = report["domains"][0]
+        self.assertEqual(row["schema_version"], "main-hot-evidence/1")
+        self.assertEqual(row["result"], "HOT_LOADED")
+        self.assertEqual((row["pid_before"], row["pid_after"], row["boot_identity_equal"]), (4242, 4242, True))
+        self.assertEqual((row["active_generation_before"], row["active_generation_after"]), (1, 2))
+        self.assertEqual(row["deployed_digest"], row["active_digest"])
+        self.assertEqual((row["closure_verified"], row["health_verified"]), (True, True))
+        self.assertEqual(row["behavior_probe"]["result"], "PASS")
+        self.assertIsNone(row["document_epoch_equal"])
+        self.assertEqual(row["resource_counts"]["old_generation_remaining"], IDLE)
+        self.assertEqual(row["marker_ack"]["result"], "NONE")
+        self.assertIsInstance(row["ready_to_active_ms"], int)
+        self.assertTrue(row["limitations"])
+        self.assertEqual(report["files"], [{"name": "domain-git.cjs", "action": "deploy", "group": "git", "auto": False,
+                                            "closure": None, "origin": None, "state": "ok"}])
+        self.assertEqual((report["failed"], report["blocked"], report["exit_code"]), ([], [], 0))
+        self.assertGreaterEqual(len(seen[0]), 2, "部署前读一次证据判活，发布后再读证据等结论")
+
+    def test_no_running_supervisor_deploys_files_but_publishes_no_manifest(self):
+        baselines = self.seed("domain-git.cjs")
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                               read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), NEW)
+        self.assertEqual(self.ready_manifests(), [], "没有监督核：不发清单")
+        self.assertFalse((self.run / ".main-gen" / "evidence.json").exists(), "也不伪造监督核证据")
+        self.assertIn("没有运行中的主进程监督核，不发布就绪清单", out)
+        self.assertIn("ZCode 启动时装配", out)
+        self.assertNotIn("已热加载", out)
+        # 证据还在、但写它的进程已经不在：同样按「没有运行中的监督核」处理
+        _write(self.run, "domain-git.cjs", BASE)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                               read=lambda run_dir: self.evidence_before(), alive=lambda pid: False)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ready_manifests(), [])
+
+    def test_a_rejected_candidate_fails_the_run_and_says_why(self):
+        baselines = self.seed("domain-git.cjs")
+        for outcome in ("REJECTED", "ROLLED_BACK", "DEFERRED_BUSY", "WAITING_FILES"):
+            with self.subTest(outcome=outcome):
+                _write(self.run, "domain-git.cjs", BASE)
+                report_path = Path(self._tmp.name) / "report.json"
+                code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs", "--report-json", str(report_path)],
+                                       baselines=baselines, read=self.reader(self.evidence_before(), outcome=outcome), alive=lambda pid: True)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"主进程域 git：没有热加载（{outcome}：", out)
+                self.assertIn("旧代继续服务", out)
+                self.assertIn("失败 1，受阻 0", out)
+                row = json.loads(report_path.read_text(encoding="utf-8"))["domains"][0]
+                self.assertEqual(row["result"], outcome)
+                self.assertEqual(row["behavior_probe"]["result"], "FAIL" if outcome in ("REJECTED", "ROLLED_BACK") else "NOT_RUN")
+                self.assertEqual(row["active_generation_after"], 1)
+
+    def test_missing_evidence_is_a_failure_unless_the_caller_opted_out_of_waiting(self):
+        baselines = self.seed("domain-git.cjs")
+        code, out = self._main(["--reason", "h4", "--wait", "1", "--files", "domain-git.cjs"], baselines=baselines,
+                               read=self.reader(self.evidence_before(), outcome=None), alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertIn("等了 1 秒没有取到监督核对这次事务的结论", out)
+        self.assertIn("按失败计", out)
+        self.assertEqual(self.ready_manifests(), ["git.json"], "清单已发布：监督核在之后的节拍还会核对它")
+        _write(self.run, "domain-git.cjs", BASE)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                               read=self.reader(self.evidence_before(), outcome=None), alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("没有等证据（--wait 0）", out)
+
+    def test_a_group_is_published_only_after_every_file_landed(self):
+        baselines = self.seed(DUO_A, DUO_B)
+        broken = lambda path, name, node="node": (False, "SyntaxError: boom") if name == DUO_B else (True, "")   # noqa: E731
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A, DUO_B], baselines=baselines, check=broken,
+                               read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})), alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.runtime_bytes(DUO_A), NEW, "先写的文件照常落地")
+        self.assertEqual(self.runtime_bytes(DUO_B), BASE)
+        self.assertEqual(self.ready_manifests(), [], "有文件没写成功：不发布清单，半组不会被加载")
+        self.assertIn(f"主进程域 duo：{DUO_B} 没有写成功，没有发布就绪清单", out)
+        # 对照：两个都写成功才发布，清单列全组两份文件
+        _write(self.run, DUO_A, BASE)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A, DUO_B], baselines=baselines,
+                               read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})), alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        manifest = json.loads((self.run / ".main-gen" / "ready" / "duo.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["name"] for item in manifest["files"]], [DUO_A, DUO_B], "按引导层登记顺序列全组")
+
+    def test_a_blocked_closure_deploys_nothing_of_the_group(self):
+        self.seed(DUO_A)
+        _write(self.work, DUO_B, b"console.log('new b');\n")
+        _write(self.run, DUO_B, FOREIGN)   # 兄弟文件被别人热修过：受保护
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A],
+                               baselines={DUO_A: [BASE]}, read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})),
+                               alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失或未登记，整组不部署", out)
+        self.assertEqual((self.run / DUO_A).read_bytes(), BASE)
+        self.assertEqual((self.run / DUO_B).read_bytes(), FOREIGN)
+        self.assertFalse((self.run / ".main-gen").exists())
+        self.assertNotIn("plugin-runtime.lock", [p.name for p in self.run.iterdir()], "没有域文件要写就不取同步锁")
+
+    def test_named_sibling_completes_the_closure_automatically(self):
+        baselines = self.seed(DUO_A, DUO_B)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A], baselines=baselines,
+                               read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})), alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.runtime_bytes(DUO_B), self.runtime_bytes(DUO_A)), (NEW, NEW))
+        self.assertIn("待部署  " + DUO_B + "（同组补齐）", out)
+        self.assertEqual(self.ready_manifests(), ["duo.json"])
+
+    def test_an_identical_sibling_is_still_listed_in_the_manifest(self):
+        # 监督核要求清单列出全组登记文件：没变的兄弟文件不重写，但必须在清单里（按引导层登记顺序）
+        _write(self.work, DUO_A, NEW)
+        _write(self.run, DUO_A, BASE)
+        _write(self.work, DUO_B, BASE)
+        _write(self.run, DUO_B, BASE)
+        before = os.stat(self.run / DUO_B)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A], baselines={DUO_A: [BASE]},
+                               read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})), alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("相同    " + DUO_B + "（同组补齐）", out)
+        manifest = json.loads((self.run / ".main-gen" / "ready" / "duo.json").read_text(encoding="utf-8"))
+        self.assertEqual([(item["name"], item["sha256"]) for item in manifest["files"]],
+                         [(DUO_A, hashlib.sha256(NEW).hexdigest()), (DUO_B, hashlib.sha256(BASE).hexdigest())])
+        after = os.stat(self.run / DUO_B)
+        self.assertEqual((after.st_mtime_ns, after.st_ino), (before.st_mtime_ns, before.st_ino), "没变的兄弟文件不重写")
+        self.assertEqual(list(self.run.glob(".pre-h4-*-" + DUO_B)), [], "也不留备份")
+
+    def test_a_running_bootstrap_with_another_group_file_set_gets_no_manifest(self):
+        baselines = self.seed(DUO_A, DUO_B)
+        before = self.evidence_before({"duo": _group_row(DUO_A, "boot-digest")})   # 运行中的引导层：duo 只登记 DUO_A
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A], baselines=baselines, read=lambda run_dir: before,
+                               alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.runtime_bytes(DUO_A), NEW)
+        self.assertEqual(self.ready_manifests(), [], "清单发出去也会被当前进程拒掉：不发布")
+        self.assertIn("运行中的引导层登记的组文件集与磁盘上的不同", out)
+        self.assertIn("完全重启后生效", out)
+
+    def test_a_busy_sync_lock_means_nothing_is_written(self):
+        baselines = self.seed("domain-git.cjs")
+        busy = mock.patch.object(deploy_hot, "file_lock", side_effect=deploy_hot.FileLockBusy("runtime lock is busy"))
+        with busy:
+            code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                                   read=lambda run_dir: self.evidence_before(), alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), BASE)
+        self.assertIn("正被整包可信同步占用", out)
+        self.assertIn("这次没有写入任何文件", out)
+
+    def test_lock_is_released_before_waiting_for_evidence(self):
+        baselines = self.seed("domain-git.cjs")
+        reads = []
+        inner = self.reader(self.evidence_before())
+
+        def read(run_dir):
+            reads.append(1)
+            if len(reads) > 1:   # 第一次是部署前判活（本来就在取锁之前）；之后是等证据
+                # 同步锁此刻必须能被别的写入方立刻拿到：等证据（最长 90 秒）不能挡住整包可信同步
+                with deploy_hot.file_lock(Path(run_dir) / "plugin-runtime.lock", timeout=0.0):
+                    pass
+            return inner(run_dir)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                               read=read, alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(reads), 2)
+
+    def test_dry_run_writes_nothing_in_the_runtime_directory(self):
+        baselines = self.seed("domain-git.cjs")
+        report_path = Path(self._tmp.name) / "report.json"
+        code, out = self._main(["--dry-run", "--files", "domain-git.cjs", "--report-json", str(report_path)],
+                               baselines=baselines, read=lambda run_dir: self.evidence_before(), alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("待部署  domain-git.cjs", out)
+        self.assertIn("运行中的监督核 PID 4242：写完后发布就绪清单并等证据", out)
+        self.assertFalse((self.run / ".main-gen").exists())
+        self.assertNotIn("plugin-runtime.lock", [p.name for p in self.run.iterdir()], "dry-run 不取锁")
+        self.assertEqual(sorted(p.name for p in self.run.iterdir()), ["domain-git.cjs", "inject-main.cjs"])
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(report["domains"], [])
+        self.assertEqual(report["files"][0]["action"], "deploy")
+
+    def test_audit_reports_a_registered_domain_file_that_is_missing(self):
+        code, out = self._main(["--audit"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("业务域 git 登记的文件缺失或不是常规文件（整组不可装配）", out)
+        self.assertIn("domain-git.cjs", out)
+        for name in ("domain-git.cjs", DUO_A, DUO_B):
+            _write(self.run, name, BASE)
+        code, out = self._main(["--audit"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("闭包自检：通过", out)
+
+    def test_an_unsupported_bootstrap_is_reported_and_blocks_only_named_domain_files(self):
+        (self.run / "inject-main.cjs").unlink()
+        baselines = self.seed("overlay.js", "domain-git.cjs")
+        code, out = self._main(["--reason", "h4", "--wait", "0"], baselines=baselines)
+        self.assertEqual(code, 0, out)
+        self.assertIn("引导层不支持 domain-git.cjs", out)
+        self.assertEqual(self.runtime_bytes("overlay.js"), NEW)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), BASE)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines)
+        self.assertEqual(code, 1, out)
+        self.assertIn("引导层不支持 domain-git.cjs", out)
+
+    def test_a_file_deployed_from_this_work_tree_can_be_deployed_again_without_a_baseline(self):
+        # 改完再部署是常态：运行目录里是本工作目录上次经本工具写进去的字节时，不必先提交成基线
+        _write(self.work, "domain-git.cjs", NEW)
+        _write(self.run, "domain-git.cjs", BASE)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"],
+                               baselines={"domain-git.cjs": [BASE]}, read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        ledger = deploy_hot.read_origin(self.run)
+        self.assertEqual(ledger, {str(self.work): {"at": mock.ANY, "files": {
+            "domain-git.cjs": {"sha256": hashlib.sha256(NEW).hexdigest(), "transaction": None, "at": mock.ANY}}}})
+        _write(self.work, "domain-git.cjs", b"console.log('third');\n")
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"],
+                               baselines={}, read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("待部署  domain-git.cjs（运行目录里是本工作目录上次经本工具部署的字节，可覆盖）", out)
+        self.assertEqual((self.run / "domain-git.cjs").read_bytes(), b"console.log('third');\n")
+        self.assertEqual(sorted(q.name for q in (self.run / ".main-gen").iterdir()), ["deploy-origin.json"], "协议目录里只有来源账")
+
+    def test_bytes_from_another_work_tree_a_sync_or_a_hand_edit_stay_protected(self):
+        cases = (("手工热修或整包同步写进去的", None), ("别的工作目录经本工具部署的", "/elsewhere/other-worktree"))
+        for label, other_tree in cases:
+            with self.subTest(label=label):
+                _write(self.work, "domain-git.cjs", NEW)
+                _write(self.run, "domain-git.cjs", BASE)
+                ledger = self.run / ".main-gen" / "deploy-origin.json"
+                if ledger.exists():
+                    ledger.unlink()
+                code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"],
+                                       baselines={"domain-git.cjs": [BASE]}, read=lambda run_dir: None, alive=lambda pid: True)
+                self.assertEqual(code, 0, out)
+                _write(self.run, "domain-git.cjs", FOREIGN)
+                if other_tree:
+                    deploy_hot.record_origin(self.run, other_tree, {"domain-git.cjs": hashlib.sha256(FOREIGN).hexdigest()}, "tx-o")
+                _write(self.work, "domain-git.cjs", b"console.log('next');\n")
+                code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"],
+                                       baselines={}, read=lambda run_dir: None, alive=lambda pid: True)
+                self.assertEqual(code, 1, out)
+                self.assertIn("受保护  domain-git.cjs", out)
+                self.assertNotIn("可覆盖", out)
+                self.assertEqual((self.run / "domain-git.cjs").read_bytes(), FOREIGN, "不是本工作目录写的字节：不动")
+
+    def test_a_sibling_deployed_from_this_work_tree_completes_the_closure(self):
+        previous = b"console.log('b2');\n"
+        _write(self.work, DUO_A, b"console.log('a3');\n")
+        _write(self.run, DUO_A, BASE)
+        _write(self.work, DUO_B, b"console.log('b3');\n")
+        _write(self.run, DUO_B, previous)   # 上次从本工作目录部署的（不是任何基线）
+        deploy_hot.record_origin(self.run, self.work, {DUO_B: hashlib.sha256(previous).hexdigest()}, "tx-b2")
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A],
+                               baselines={DUO_A: [BASE]}, read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run / DUO_B).read_bytes(), b"console.log('b3');\n")
+        self.assertIn(f"待部署  {DUO_B}（同组补齐）（运行目录里是本工作目录上次经本工具部署的字节，可覆盖）", out)
+
+    def test_a_ledger_entry_of_another_work_tree_alone_does_not_make_bytes_ours(self):
+        # 账里只有别的工作目录的条目、且它记的正是运行目录现在的字节：对本次（另一个工作目录）仍然受保护
+        _write(self.work, "domain-git.cjs", NEW)
+        _write(self.run, "domain-git.cjs", FOREIGN)
+        deploy_hot.record_origin(self.run, "/elsewhere/other-worktree", {"domain-git.cjs": hashlib.sha256(FOREIGN).hexdigest()}, "tx-o")
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"],
+                               baselines={}, read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertIn("受保护  domain-git.cjs", out)
+        self.assertEqual((self.run / "domain-git.cjs").read_bytes(), FOREIGN)
+        self.assertEqual(deploy_hot.own_deployments(deploy_hot.read_origin(self.run), self.work), {})
+
+    def test_a_file_that_failed_to_land_is_not_recorded_as_ours(self):
+        # 兄弟文件在写入前被别处改写（race）：它没落地，账里不能记它——否则下次会把别人写的字节当成自己的覆盖掉
+        _write(self.work, DUO_A, b"console.log('a2');\n")
+        _write(self.run, DUO_A, BASE)
+        _write(self.work, DUO_B, b"console.log('b2');\n")
+        _write(self.run, DUO_B, BASE)
+
+        def racing_check(path, name, node="node"):
+            if name == DUO_B:
+                _write(self.run, DUO_B, FOREIGN)   # 甄别之后、写入之前，别处改写了运行文件
+            return True, ""
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", DUO_A, DUO_B], check=racing_check,
+                               baselines={DUO_A: [BASE], DUO_B: [BASE]}, read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"失败    {DUO_B}：运行文件在甄别之后被别处改写", out)
+        self.assertEqual(sorted(deploy_hot.read_origin(self.run)[str(self.work)]["files"]), [DUO_A], "只记真正落地的文件")
+        code, out = self._main(["--dry-run", "--files", DUO_A, DUO_B], baselines={})
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"受保护  {DUO_B}：", out, "没落地的字节不进账：别处写的仍按来源保护")
+        self.assertEqual((self.run / DUO_B).read_bytes(), FOREIGN)
+
+    def test_a_ledger_failure_is_reported_and_does_not_fail_the_deploy(self):
+        baselines = self.seed("domain-git.cjs")
+        with mock.patch.object(deploy_hot, "record_origin", side_effect=OSError("disk full")):
+            code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                                   read=lambda run_dir: None, alive=lambda pid: True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("部署来源账没有写成（disk full）", out)
+        self.assertEqual((self.run / "domain-git.cjs").read_bytes(), NEW)
+
+
+    def test_domain_backups_are_recognized_by_the_pruner(self):
+        self.assertEqual(deploy_hot.parse_backup_name(".pre-h4-20261207-120000-domain-git.cjs"),
+                         ("domain-git.cjs", "20261207-120000"))
+        self.assertIn("domain-git.cjs", deploy_hot.backup_targets())
+
+
+# 端到端夹具：在真 node 进程里跑真实的 main-supervisor.cjs（真 fs、真定时器、真证据文件），
+# 每 200ms tick 一次模拟热更节拍；看到 <运行目录>/stop 就收尾退出
+SUPERVISOR_HARNESS = r"""
+"use strict";
+const { createMainRuntime } = require(process.argv[2]);
+const here = process.argv[3], fs = require("fs");
+const rt = createMainRuntime({
+  here, fs, compile: (text, name) => new Function("module", "exports", "__dirname", "__filename", "require", "__zusageBind",
+    text + "\n//# sourceURL=" + name),
+  services: { LOG() {} }, identity: () => ({ pid: process.pid, startedAt: 1 }),
+  groups: [{ id: "git", files: ["domain-git.cjs"], services: ["LOG"], drainMs: 200 }],
+});
+rt.boot();
+const timer = setInterval(() => {
+  if (fs.existsSync(require("path").join(here, "stop"))) { clearInterval(timer); rt.shutdown(); return; }
+  rt.tick();
+}, 200);
+"""
+E2E_BOOTSTRAP = ('const MAIN_DOMAINS = [\n  { id: "git", files: ["domain-git.cjs"], services: ["LOG"], deps: {} },\n];\n').encode("utf-8")
+
+
+def _e2e_domain(cap, healthy=True):
+    return ('"use strict";\nconst { LOG } = __zusageBind(module);\nconst CAP = %d;\n'
+            'function parse(n) { return Math.min(n, CAP); }\n'
+            'module.exports = { id: "git", abi: 1, dependencies: [], stateVersion: 1,\n'
+            '  create() { return { activate(scope) {}, health() { return { ok: %s }; }, api: { parse } }; } };\n'
+            % (cap, "true" if healthy else "false")).encode("utf-8")
+
+
+@unittest.skipUnless(shutil.which("node"), "需要 node")
+class DeployHotDomainSupervisorE2ETests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.work, self.run = Path(self._tmp.name) / "work", Path(self._tmp.name) / "runtime"
+        self.work.mkdir()
+        self.run.mkdir()
+        patcher = mock.patch.object(deploy_hot, "ROOT", self.work)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        _write(self.run, "inject-main.cjs", E2E_BOOTSTRAP)
+        _write(self.run, "domain-git.cjs", _e2e_domain(60))
+        script = _write(Path(self._tmp.name), "supervisor-harness.cjs", SUPERVISOR_HARNESS.encode("utf-8"))
+        self.proc = subprocess.Popen(["node", str(script), str(ROOT / "main-supervisor.cjs"), str(self.run)],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     creationflags=deploy_hot._NO_WINDOW)
+        self.addCleanup(self._stop)
+        self.evidence_path = self.run / ".main-gen" / "evidence.json"
+        deadline = time.time() + 20
+        while not self.evidence_path.is_file() and time.time() < deadline and self.proc.poll() is None:
+            time.sleep(0.05)
+        self.assertTrue(self.evidence_path.is_file(), "监督核没有落盘证据：" + self._stderr())
+
+    def _stop(self):
+        try:
+            if self.proc.poll() is None:
+                _write(self.run, "stop", b"")
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=10)
+        finally:
+            for stream in (self.proc.stdout, self.proc.stderr):
+                stream.close()
+
+    def _stderr(self):
+        return "" if self.proc.poll() is None else (self.proc.stderr.read() or b"").decode("utf-8", "replace")
+
+    def deploy(self, data, *extra):
+        _write(self.work, "domain-git.cjs", data)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = deploy_hot.main(["--reason", "e2e", "--wait", "15", "--files", "domain-git.cjs", *extra],
+                                   run_dir=self.run, baseline_of=lambda name: [_e2e_domain(60)], check=_ok_check,
+                                   evidence=lambda node, port: (False, "e2e 不取证渲染端"), pids=lambda: None)
+        return code, out.getvalue()
+
+    def test_a_domain_file_is_hot_loaded_by_the_real_supervisor_in_the_same_process(self):
+        before = json.loads(self.evidence_path.read_text(encoding="utf-8"))
+        self.assertEqual((before["groups"]["git"]["generation"], before["groups"]["git"]["state"]), (1, "ACTIVE"))
+        report_path = Path(self._tmp.name) / "report.json"
+        code, out = self.deploy(_e2e_domain(61), "--report-json", str(report_path))
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"主进程域 git：已热加载为第 2 代（事务 gen-\S+，同 PID %d，用时 \d+ms）" % self.proc.pid)
+        after = json.loads(self.evidence_path.read_text(encoding="utf-8"))
+        git = after["groups"]["git"]
+        self.assertEqual((git["generation"], git["state"], git["source"]), (2, "ACTIVE", "dev"))
+        self.assertEqual(after["runtimeInstanceId"], before["runtimeInstanceId"], "同一个监督核实例：没有重启")
+        self.assertEqual(after["identity"], before["identity"])
+        self.assertEqual(git["lastOutcome"]["oldResources"], IDLE, "旧代资源全部回收")
+        self.assertEqual(git["resources"], IDLE, "新代在用资源从零起")
+        self.assertFalse((self.run / ".main-gen" / "ready" / "git.json").exists(), "清单提交后消费掉")
+        snapshot = self.run / ".main-gen" / "git" / git["transactionId"]
+        self.assertEqual((snapshot / "domain-git.cjs").read_bytes(), _e2e_domain(61), "提交的代留有快照")
+        row = json.loads(report_path.read_text(encoding="utf-8"))["domains"][0]
+        self.assertEqual(row["result"], "HOT_LOADED")
+        self.assertEqual((row["pid_before"], row["pid_after"], row["boot_identity_equal"]), (self.proc.pid, self.proc.pid, True))
+        self.assertEqual(row["deployed_digest"], row["active_digest"])
+        self.assertEqual(row["deployed_digest"], git["digest"], "发布侧算的摘要与监督核一致")
+        self.assertTrue(row["closure_verified"] and row["health_verified"])
+
+    def test_a_candidate_failing_its_health_probe_is_rolled_back_and_reported_as_not_loaded(self):
+        code, out = self.deploy(_e2e_domain(61, healthy=False))
+        self.assertEqual(code, 1, out)
+        self.assertIn("主进程域 git：没有热加载（ROLLED_BACK：健康检查未通过", out)
+        after = json.loads(self.evidence_path.read_text(encoding="utf-8"))
+        self.assertEqual((after["groups"]["git"]["generation"], after["groups"]["git"]["state"]), (1, "ACTIVE"))
+        self.assertEqual(after["groups"]["git"]["lastOutcome"]["state"], "ROLLED_BACK")
+        self.assertIn("健康检查未通过", after["groups"]["git"]["lastOutcome"]["reason"], "原因取自监督核自己的结论")
+        # 被回退的这次部署留在盘上，但进程用的是第 1 代：再部署一份好的，代际号继续往前走
+        code, out = self.deploy(_e2e_domain(62))
+        self.assertEqual(code, 0, out)
+        # 健康检查在切换之后才做：被回退的候选已经领了第 2 代，号不复用，修好的这份是第 3 代
+        self.assertIn("已热加载为第 3 代", out)
+        self.assertEqual(json.loads(self.evidence_path.read_text(encoding="utf-8"))["groups"]["git"]["generation"], 3)
+
+
+class DeployHotDomainHelpersTests(unittest.TestCase):
+    def test_domain_outcome_matches_the_transaction(self):
+        row = {"state": "ACTIVE", "transactionId": "tx-1", "pending": None, "lastOutcome": None}
+        self.assertEqual(deploy_hot.domain_outcome({"groups": {"git": row}}, "git", "tx-1"), "ACTIVE")
+        self.assertIsNone(deploy_hot.domain_outcome({"groups": {"git": row}}, "git", "tx-2"))
+        rejected = {"state": "ACTIVE", "transactionId": "boot", "pending": None,
+                    "lastOutcome": {"state": "REJECTED", "transactionId": "tx-2"}}
+        self.assertEqual(deploy_hot.domain_outcome({"groups": {"git": rejected}}, "git", "tx-2"), "REJECTED")
+        waiting = {"state": "WAITING_FILES", "transactionId": "boot", "pending": {"state": "WAITING_FILES", "transactionId": "tx-3"},
+                   "lastOutcome": None}
+        self.assertEqual(deploy_hot.domain_outcome({"groups": {"git": waiting}}, "git", "tx-3"), "WAITING_FILES")
+        draining = {"state": "DRAINING", "transactionId": "tx-4", "pending": None, "lastOutcome": None}
+        self.assertIsNone(deploy_hot.domain_outcome({"groups": {"git": draining}}, "git", "tx-4"), "瞬态不算结论")
+        for bad in (None, {}, {"groups": {}}, {"groups": {"git": "x"}}, [1]):
+            self.assertIsNone(deploy_hot.domain_outcome(bad, "git", "tx-1"))
+
+    def test_manifest_digest_follows_the_supervisor_algorithm(self):
+        manifest = {"files": [{"name": "a.cjs", "sha256": "1" * 64}, {"name": "b.cjs", "sha256": "2" * 64}]}
+        joined = "a.cjs\0" + "1" * 64 + "\n" + "b.cjs\0" + "2" * 64
+        self.assertEqual(deploy_hot.manifest_digest(manifest), hashlib.sha256(joined.encode("utf-8")).hexdigest())
+        self.assertIsNone(deploy_hot.manifest_digest(None))
+
+    def test_git_baselines_never_flashes_a_console_window(self):
+        # 受保护甄别会起 git（本脚本常由会话或钩子在无控制台的环境里调用）：每一次子进程都带 CREATE_NO_WINDOW
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get("creationflags"))
+            return mock.Mock(stdout=b"abc" if "show" in cmd else b"0" * 40 + b"\n", returncode=0)
+
+        with mock.patch.object(deploy_hot.subprocess, "run", side_effect=fake_run):
+            versions = deploy_hot.git_baselines("overlay.js", repo="D:/nowhere")
+        self.assertEqual(len(seen), 5, "rev-parse、merge-base 与三次 show")
+        self.assertEqual(set(seen), {deploy_hot._NO_WINDOW})
+        self.assertEqual(versions, [b"abc"] * 3, "HEAD、远端 main 与 merge-base 三份字节")
+
+    def test_process_alive(self):
+        self.assertTrue(deploy_hot.process_alive(os.getpid()))
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertFalse(deploy_hot.process_alive(child.pid))
+
+    def test_live_supervisor_needs_evidence_with_a_live_pid(self):
+        self.assertIsNone(deploy_hot.live_supervisor(Path(sys.argv[0]).parent / "nowhere"))
+        with mock.patch.object(deploy_hot, "_read_gen_evidence", return_value=None):
+            self.assertIsNone(deploy_hot.live_supervisor(Path(".")))
+        dead = {"identity": {"pid": 1}}
+        with mock.patch.object(deploy_hot, "_read_gen_evidence", return_value=dead):
+            self.assertIsNone(deploy_hot.live_supervisor(Path("."), alive=lambda pid: False))
+            self.assertEqual(deploy_hot.live_supervisor(Path("."), alive=lambda pid: True), dead)
+        for identity in (None, {"pid": 0}, {"pid": True}, {"pid": "12"}):
+            with mock.patch.object(deploy_hot, "_read_gen_evidence", return_value={"identity": identity}):
+                self.assertIsNone(deploy_hot.live_supervisor(Path("."), alive=lambda pid: True), identity)
+
+    def test_origin_ledger_keeps_the_latest_bytes_per_file_and_a_bounded_number_of_work_trees(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name) / "runtime"
+        run.mkdir()
+        self.assertEqual(deploy_hot.read_origin(run), {}, "没有账")
+        (run / ".main-gen").mkdir()
+        _write(run, ".main-gen/deploy-origin.json", b"[1, 2]")
+        self.assertEqual(deploy_hot.read_origin(run), {}, "不是对象：不采信")
+        _write(run, ".main-gen/deploy-origin.json", b"{ not json")
+        self.assertEqual(deploy_hot.read_origin(run), {})
+        first_tree = Path(tmp.name) / "first"
+        first = deploy_hot.record_origin(run, first_tree, {"domain-git.cjs": "a" * 64}, "tx-1", now=100)
+        self.assertEqual(first, {str(first_tree): {"at": 100, "files": {
+            "domain-git.cjs": {"sha256": "a" * 64, "transaction": "tx-1", "at": 100}}}})
+        self.assertEqual(deploy_hot.read_origin(run), first)
+        deploy_hot.record_origin(run, first_tree, {"domain-git.cjs": "b" * 64, "domain-x.cjs": "c" * 64}, "tx-2", now=200)
+        row = deploy_hot.read_origin(run)[str(first_tree)]
+        self.assertEqual((row["at"], sorted(row["files"])), (200, ["domain-git.cjs", "domain-x.cjs"]))
+        self.assertEqual(row["files"]["domain-git.cjs"], {"sha256": "b" * 64, "transaction": "tx-2", "at": 200}, "同一文件只留最新")
+        for index in range(deploy_hot.ORIGIN_MAX_WORK_DIRS + 1):   # 超出上限：最久没部署的工作目录先丢
+            deploy_hot.record_origin(run, Path(tmp.name) / f"w{index}", {"domain-git.cjs": "d" * 64}, "tx", now=300 + index)
+        ledger = deploy_hot.read_origin(run)
+        self.assertEqual(len(ledger), deploy_hot.ORIGIN_MAX_WORK_DIRS)
+        # 连第一次那棵共 10 棵：最久没部署的两棵（first=200、w0=300）先丢
+        self.assertEqual(sorted(ledger), sorted(str(Path(tmp.name) / f"w{index}") for index in range(1, deploy_hot.ORIGIN_MAX_WORK_DIRS + 1)))
+        self.assertEqual(sorted(q.name for q in (run / ".main-gen").iterdir()), ["deploy-origin.json"], "原子写不留临时文件")
+        self.assertEqual(deploy_hot.own_deployments(ledger, Path(tmp.name) / "w1"),
+                         ledger[str(Path(tmp.name) / "w1")]["files"])
+        for bad in (None, {}, {"/nowhere": "x"}, {"/nowhere": {"files": "x"}}):
+            self.assertEqual(deploy_hot.own_deployments(bad, Path(tmp.name) / "w1"), {})
+        only_other = {"/elsewhere/tree": {"at": 9, "files": {"domain-git.cjs": {"sha256": "e" * 64}}}}
+        self.assertEqual(deploy_hot.own_deployments(only_other, Path(tmp.name) / "w1"), {}, "账里只有别的工作目录：不是自己的")
+        digest = hashlib.sha256(b"bytes").hexdigest()
+        self.assertTrue(deploy_hot.deployed_from_here("domain-git.cjs", b"bytes", {"domain-git.cjs": {"sha256": digest}}))
+        self.assertFalse(deploy_hot.deployed_from_here("domain-git.cjs", b"bytes", {"domain-git.cjs": {"sha256": "0" * 64}}))
+        self.assertFalse(deploy_hot.deployed_from_here("domain-git.cjs", None, {"domain-git.cjs": {"sha256": digest}}))
+        self.assertFalse(deploy_hot.deployed_from_here("domain-git.cjs", b"bytes", {"domain-git.cjs": "x"}))
+        self.assertFalse(deploy_hot.deployed_from_here("domain-git.cjs", b"bytes", {}))
+        self.assertIsNone(deploy_hot.origin_sha256(None))
+
+
+    def test_marker_state(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        self.assertEqual(deploy_hot.marker_state(run, ["a.cjs"]), ("NONE", []))
+        marker = _write(run, deploy_hot.RESTART_MARKER, b"{ not json")
+        self.assertEqual(deploy_hot.marker_state(run, ["a.cjs"]), ("UNREADABLE", []))
+        marker.write_text(json.dumps({"hashes": {"a.cjs": "d", "inject-main.cjs": "e"}}), encoding="utf-8")
+        self.assertEqual(deploy_hot.marker_state(run, ["a.cjs"]), ("PENDING", ["inject-main.cjs"]))
+        self.assertEqual(deploy_hot.marker_state(run, ["b.cjs"]), ("CLEARED", ["a.cjs", "inject-main.cjs"]))
+        marker.write_text(json.dumps({"state": "pending-install", "installation": {}}), encoding="utf-8")
+        self.assertEqual(deploy_hot.marker_state(run, ["a.cjs"]), ("LEGACY", []))
+
+
+if __name__ == "__main__":
+    unittest.main()

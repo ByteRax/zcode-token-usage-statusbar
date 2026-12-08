@@ -16,7 +16,7 @@ const cp = require('node:child_process');
 const { pathToFileURL } = require('url');
 const { sliceInject } = require('./helpers/overlay-extract.cjs');
 
-const PY = process.env.PYTHON_E2E || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const ROOT = path.resolve(__dirname, '..');
 /* 宿主页夹具：窗口 URL 与 resourcesPath 必须同盘、带盘符（同 tests/inject-quota-detail.test.cjs 的 FX 写法，
  * tests/test_fixture_portability.py 守护：不手写无盘符的 file:///…） */
@@ -32,8 +32,8 @@ const TIMINGS_FILE = path.join(ROOT_TMP, 'timings.json');
 const avail = cp.spawnSync(PY, ['-c', 'import sqlite3; print("ok")'], { encoding: 'utf8', timeout: 15000 });
 const PY_OK = avail.status === 0;
 
-const UD_CONSTANTS = sliceInject('const USAGE_DETAIL_KEYS', '\nconst QUOTA_DETAIL_BOOT_AT');
-const UD_HANDLERS = sliceInject('const USAGE_DETAIL_SID_RE', '\n/* 移动端推送开关');
+/* 实现在 domain-usage-detail.cjs（主进程业务域）：一段切片取全部常量、在途表、窗口清理与两个处理器 */
+const UD_SOURCE = sliceInject('const USAGE_DETAIL_KEYS', '\nmodule.exports = {', { file: 'domain-usage-detail.cjs' });
 const REMOTE_IDENTITY_RE = /^remote:(?:ssh|wsl|docker|server):/;
 
 const STUB_BIG = path.join(ROOT_TMP, 'stub_big.py');
@@ -67,7 +67,9 @@ function mkEnv({ dbPath, hostEnv, zusage } = {}) {
       if (p) { pending.delete(id); p({ id, result }); }
     },
     spawn: (exe, args, opts) => {
-      const env = Object.assign({}, process.env, { HOME: ROOT_TMP, PYTHONUTF8: '1' },
+      /* HOME 与 USERPROFILE 一并指向夹具：Windows 的 Path.home() 只认后者，只设 HOME 时子进程仍会读到
+       * 真实用户目录下的插件配置（用量库已由 ZCODE_SESSION_DB_PATH 钉死） */
+      const env = Object.assign({}, process.env, { HOME: ROOT_TMP, USERPROFILE: ROOT_TMP, PYTHONUTF8: '1' },
         dbPath ? { ZCODE_SESSION_DB_PATH: dbPath } : {}, hostEnv || {});
       const child = cp.spawn(exe, args, Object.assign({}, opts, { env }));
       spawned.push(child);
@@ -80,7 +82,7 @@ function mkEnv({ dbPath, hostEnv, zusage } = {}) {
     console,
   };
   vm.createContext(sandbox);
-  vm.runInContext(UD_CONSTANTS + '\n' + UD_HANDLERS, sandbox);
+  vm.runInContext(UD_SOURCE, sandbox);
   const target = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
   const send = (req, label) => new Promise((resolve) => {
     const t0 = Date.now();

@@ -1,5 +1,5 @@
 "use strict";
-// v613 自动使用重置卡·主进程写动作回归：setAutoResetCardPrefs 切片直跑——
+// v613 自动使用重置卡·主进程写动作回归：setAutoResetCardPrefs 切片直跑（实现在 domain-settings.cjs，主进程业务域）——
 // 键白名单丢弃未知键 / 非法值整包拒绝 / updateConfig 顶层 changes 整键替换（merge 是一层合并，删不掉旧键） / 广播+tick+回执。
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -9,7 +9,7 @@ const path = require("path");
 const vm = require("vm");
 const { spawnSync } = require("child_process");
 
-const SRC = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
+const SRC = fs.readFileSync(path.join(__dirname, "..", "domain-settings.cjs"), "utf8");
 const FROM = "const AUTO_RESET_CARD_KEYS = {";
 const TO = "/* 侧边栏「上下文洞察」入口开关";
 const at = SRC.indexOf(FROM);
@@ -19,7 +19,7 @@ const slice = SRC.slice(at, end);
 assert.ok(slice.includes("async function setAutoResetCardPrefs"), "处理器在切片内");
 
 function run(patch, cur, opts = {}) {
-  const calls = { updates: [], broadcasts: 0, ticks: 0, replies: [], logs: [] };
+  const calls = { updates: [], broadcasts: 0, ticks: 0, invalidations: 0, replies: [], logs: [] };
   /* 解释器经统一解析器 pythonArgv()（切片外的 loader 级函数，与其余 updateConfig 调用点同款）；
    * 配置里的 python_path 不再被本处理器直接读取——夹具的配置缓存里故意不给它 */
   const pyArgv = (opts.cfg && opts.cfg.pythonArgv) || { exe: (opts.cfg && opts.cfg.python_path) || "py3", pre: [], source: "stub", epoch: 0 };
@@ -28,17 +28,14 @@ function run(patch, cur, opts = {}) {
     LOG: (...a) => calls.logs.push(a.join(" ")),
     readCfgCached: () => ({ auto_reset_card: cur ? JSON.parse(JSON.stringify(cur)) : undefined }),
     pythonArgv: () => JSON.parse(JSON.stringify(pyArgv)),
-    require: (p) => {
-      assert.equal(p, "./plugin-updater.cjs");
-      return { updateConfig: async (runtime, changes, py, defaults, merge) => {
-        calls.updates.push({ changes, py, merge });
-        if (opts.writer) return opts.writer(runtime, changes, py, defaults, merge);   // 真实落盘用例：接 runtime_lock.py
-      } };
-    },
+    pluginUpdaterModule: () => ({ updateConfig: async (runtime, changes, py, defaults, merge) => {   // 配置事务模块（热模块）：域每次取当前的
+      calls.updates.push({ changes, py, merge });
+      if (opts.writer) return opts.writer(runtime, changes, py, defaults, merge);   // 真实落盘用例：接 runtime_lock.py
+    } }),
     broadcastPluginState: () => { calls.broadcasts++; },
-    quotaClient: { tick: () => { calls.ticks++; } },
+    quotaClientNow: () => ({ tick: () => { calls.ticks++; } }),   // 额度客户端归内核持有：域每次现读
     deliverPluginRequest: (wc, requestId, result) => calls.replies.push(result),
-    cfgCache: "sentinel",
+    invalidateCfgCache: () => { calls.invalidations++; },   // 内核的配置缓存失效（写后的双保险）
     HERE: opts.here || "/runtime",
     Object, Number, Array, JSON,
     setTimeout, clearTimeout,
@@ -54,7 +51,7 @@ test("valid patch merges onto existing config via updateConfig whole-key replace
   assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].py)), { exe: "py3", pre: [], source: "stub", epoch: 0 },
     "解释器取自统一解析器 pythonArgv()（与其余 updateConfig 调用点同款）");
   assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].changes)), { auto_reset_card: { enabled: true, min_used_percent: 95 } });
-  assert.deepEqual([calls.broadcasts, calls.ticks], [1, 1]);
+  assert.deepEqual([calls.broadcasts, calls.ticks, calls.invalidations], [1, 1, 1], "写后广播、让额度客户端重评、显式失效内核的配置缓存各一次");
   assert.deepEqual(JSON.parse(JSON.stringify(calls.replies)), [{ ok: true, applied: { enabled: true, min_used_percent: 95 } }]);
 });
 
@@ -65,6 +62,7 @@ test("invalid value rejects the whole patch without writing", async () => {
     await done();
     assert.equal(calls.updates.length, 0, JSON.stringify(bad) + " 应拒绝");
     assert.equal(calls.replies[0].ok, false);
+    assert.equal(calls.invalidations, 0, "没写就不失效缓存");
   }
 });
 
@@ -96,7 +94,7 @@ test("v623: names inherited from Object.prototype are not whitelist keys (constr
 
 test("v656: min_used_percent floor is 50 — 50 accepted; 49 / 10 / 1 / 0 rejected whole", async () => {
   // 已用额度是「已用达到即核销」的门槛：旧规则下放宽过的 1~49 照搬会在已用个位数时把卡烧掉。
-  // 四层同值：这里锁主进程白名单（冷文件）；界面校验表 / 输入框 min / 引擎归一化各有自己的用例与同值锁
+  // 四层同值：这里锁主进程白名单（settings 域）；界面校验表 / 输入框 min / 引擎归一化各有自己的用例与同值锁
   //（tests/quota-auto-reset.test.cjs 的「fixed numbers / four layers」用例）。
   const ok = run({ min_used_percent: 50 }, {});
   await ok.done();
@@ -166,7 +164,9 @@ test("v656: the save reaches disk as a whole-key replacement — through the rea
   // 而 runtime_lock.update_config 的 merge 是一层合并（磁盘上已有的子键全部保留）——旧键永远删不掉，
   // 存量 dry_run:true 的用户点多少次「保存」都恢复不了。上面的用例只记录传参（updateConfig 是桩），
   // 这里不桩：经真实 `runtime_lock.py --update-config` 写临时目录，再读回磁盘核对。
-  const PY = process.env.ZUSAGE_TEST_PYTHON || "python3";
+  // 解释器跟随环境（同 tests/plugin-updater.test.cjs 先例）：Windows 上没有 python3 别名，写死会让这条真实落盘回归在
+  // Windows 开发机与 CI 的 windows 腿上静默跳过（每日巡检 W4-3）
+  const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
   const probe = spawnSync(PY, ["-c", "import sys; sys.exit(0)"], { encoding: "utf8", windowsHide: true });
   if (probe.error || probe.status !== 0) { t.skip("本机没有可用的 " + PY + "，真实落盘用例跳过"); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-prefs-"));
@@ -232,4 +232,16 @@ test("dispatch chain wires the action (whitelist contract)", () => {
   assert.ok(dispatch.includes('req.action === "auto-reset-card"'), "pollPluginRequests 白名单含 auto-reset-card");
   assert.ok(dispatch.includes("setAutoResetCardPrefs"), "分发调用处理器");
   assert.ok(dispatch.includes("setAutoResetCardPrefs(req.patch, wc, req.requestId)"), "回执必须传 req.requestId（裸 requestId 在轮询作用域不存在，实测无回执挂死等待确认）");
+});
+
+test("expire_gate_mode accepts or/and and rejects invalid values", async () => {
+  const okAnd = run({ expire_gate_mode: "and", min_used_percent: 95 });
+  await okAnd.done();
+  assert.equal(okAnd.calls.replies[0].ok, true);
+  assert.equal(okAnd.calls.updates[0].changes.auto_reset_card.expire_gate_mode, "and");
+
+  const badMode = run({ expire_gate_mode: "xor", min_used_percent: 95 });
+  await badMode.done();
+  assert.equal(badMode.calls.replies[0].ok, false);
+  assert.equal(badMode.calls.updates.length, 0);
 });

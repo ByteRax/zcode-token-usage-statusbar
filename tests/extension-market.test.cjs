@@ -97,7 +97,7 @@ test("[MC-EXT-01] 默认关闭：注册视图与命令、双条目隐藏、零�
     const launcher = h.slotUpdates.find((s) => s.itemId === "market");
     assert.equal(launcher.patch.visible, false, "launcher 条目 visible:false");
     assert.equal(h.slotUpdates.find((s) => s.itemId === "market-chip"), undefined,
-      "v658 芯片不走插槽（载荷随状态文件下发，清单声明保留但不写）");
+      "v661 芯片不走插槽（载荷随状态文件下发，清单声明保留但不写）");
     assert.equal(spy.required, 0, "激活全程未 require 引擎（零外网的守门事实）");
     assert.deepEqual(h.workbenchCalls.startDraft, []);
     handle.dispose();
@@ -139,11 +139,10 @@ test("[MC-EXT-02] 经设置启用：引擎 activate + applyConfig 收归一配�
     const cfg = fake.calls.applyConfig[fake.calls.applyConfig.length - 1];
     assert.equal(cfg.enabled, true);
     assert.deepEqual(cfg.providers, {
-      sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: false }, jin10: { enabled: false },
-    });
+      sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: false },
+    }, "归一默认：已准入三源默认开（2026-12-07），金十默认关");
     assert.deepEqual(cfg.routes, {});
     assert.equal(cfg.refreshBaseSeconds, 30);
-    assert.equal(cfg.mcpEnabled, false);
     const chipDemand = fake.calls.subscribe.find((d) => d.subscriberId === "market:chip");
     assert.ok(chipDemand, "芯片需求已订阅");
     assert.deepEqual(chipDemand.ids, [XAU]);
@@ -173,7 +172,7 @@ test("[MC-EXT-03] 配置归一：未知键忽略、坏 JSON 回默认并记诊�
   assert.equal(c.market_chip_mode, "fixed");
   assert.equal(c.market_color_mode, "cn");
   assert.deepEqual(c.market_watchlist, { version: 1, items: [], highFreq: [], groups: {}, revision: 0 });
-  assert.equal(c.market_providers.sina.enabled, false);
+  assert.equal(c.market_providers.sina.enabled, true, "归一默认：已准入源默认开（2026-12-07）；顶层结构不符的 market_providers 也按默认开");
   assert.deepEqual(c.market_routes, { "quote.latest": ["sina"] }, "未知能力键忽略、值非法的能力丢弃");
   assert.equal(c.market_refresh_base_seconds, 30);
   assert.equal("market_jin10_token" in c, false, "凭据键不进配置对象");
@@ -194,7 +193,7 @@ test("[MC-EXT-03] 配置归一：未知键忽略、坏 JSON 回默认并记诊�
   assert.equal(norm3.cfg.market_refresh_base_seconds, 120);
   assert.equal(norm3.cfg.market_chip_mode, "fixed");
   assert.ok(norm3.diagnostics.some((d) => d.key === "market_chip_mode" && d.issue === "downgraded-fixed"));
-  assert.equal(normalizeMarketConfig({ market_chip_mode: "detail" }).cfg.market_chip_mode, "detail", "v658 detail 档合法");
+  assert.equal(normalizeMarketConfig({ market_chip_mode: "detail" }).cfg.market_chip_mode, "detail", "v661 detail 档合法");
   // 对象键双形态兼容（规格 §2.1 兼容期）：JSON 字符串与原生对象都认
   const normStr = normalizeMarketConfig({ market_providers: '{"sina":{"enabled":true}}', market_watchlist: '{"version":1,"items":["commodity:spot:XAGUSD"],"highFreq":[],"groups":{}}' });
   assert.equal(normStr.cfg.market_providers.sina.enabled, true);
@@ -215,7 +214,8 @@ test("[MC-EXT-18] market-config.json 读取与写回：缺失全默认、version
     assert.equal(missing.corrupt, false);
     assert.equal(missing.config.market_enabled, false);
     assert.equal(missing.config.market_nav_enabled, true);
-    assert.equal(missing.config.market_providers.sina.enabled, false);
+    assert.equal(missing.config.market_providers.sina.enabled, true, "缺失全默认：已准入源默认开（2026-12-07）");
+    assert.equal(missing.config.market_providers.jin10.enabled, false, "金十仍默认关（needsCredential，自备 Token）");
     assert.equal(missing.config.version, 1);
     // version 缺失或不是 1：整份按默认
     fs.writeFileSync(path.join(dir, "market-config.json"), JSON.stringify({ market_enabled: true }), "utf8");
@@ -313,6 +313,7 @@ test("[MC-EXT-20] market-status.json：形状、credentialSet 只有布尔、节
     const dl2 = d0 + 4000;
     while (statusFileOf(h).module.enabled !== false && Date.now() < dl2) await wait(50);
     assert.equal(statusFileOf(h).module.enabled, false, "关闭状态落进状态文件");
+    assert.equal(statusFileOf(h).chip, null, "总开关关闭 → chip 载荷一并清空（stopEngineSoft 置空链）");
     assert.ok(Date.now() - d0 < 3500, "关闭写入在节流窗口内完成，不无限拖延");
     mount.deactivate();
   } finally {
@@ -374,7 +375,7 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
     result: RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.4, open: 1, high: 2, low: 3, previousClose: 5 }), stale: true });
   assert.ok(staleChip.text.includes("(旧)"));
   assert.ok(staleChip.tooltip.includes("已过期"));
-  // v658 detail 档：标准文案＋当日高低；40 放不下整段回落（不做中间态截断）
+  // v661 detail 档：标准文案＋当日高低；40 放不下整段回落（不做中间态截断）
   const detChip = buildChipText({ mode: "detail", locale: "zh-CN", instrumentId: XAU,
     result: RESULT({ instrumentId: XAU, price: 2391.5, changePercent: 0.42, open: 1, high: 2394.8, low: 2380.2, previousClose: 5 }) });
   assert.ok(detChip.text.includes("高2,394.80") && detChip.text.includes("低2,380.20"), "detail 档含高低段: " + detChip.text);
@@ -391,14 +392,16 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   assert.ok(ext.tooltip.length <= 200, "极端输入下 tooltip ≤200: " + ext.tooltip.length);
   // 入参归一纯函数的边界
   assert.equal(validateSnapshotInput("quotes", {}), "invalid-input");
-  // v658：芯片载荷随状态文件下发（插槽零写入）；停用 → 状态文件删除、载荷随之消失
+  // v661：芯片载荷随状态文件下发（插槽零写入）；停用 → 状态文件删除、载荷随之消失
   const h = createCtx({ marketConfig: { market_enabled: true } });
   const fake = createFakeEngine();
   try {
     const mount = await mountEnabled(h, fake);
     await mount.refreshChipNow();   // pullChipOnce → updateChipFromResult → writeStatusFile
-    await wait(1100);               // 状态文件 ≥1s 节流：等尾随写把 chip 载荷落盘
-    const st = h.readStatusFile();
+    /* 状态文件 ≥1s 节流：有界轮询等尾随写把 chip 载荷落盘（固定 sleep 满载余量不足，tests.md 惯例） */
+    const dlA = Date.now() + 4000;
+    let st = h.readStatusFile();
+    while ((!st || !st.chip) && Date.now() < dlA) { await wait(50); st = h.readStatusFile(); }
     assert.ok(st && st.chip && typeof st.chip.text === "string" && st.chip.text.length <= 40, "chip 载荷随状态文件落盘且 text ≤40");
     assert.ok(typeof st.chip.tooltip === "string" && st.chip.tooltip.length <= 200, "tooltip ≤200");
     assert.equal(st.chip.mode, "fixed");
@@ -409,13 +412,37 @@ test("[MC-EXT-04] 芯片文案：40/200 截断（中英）、错误与过期变�
   } finally {
     h.cleanup();
   }
+  // hidden 档：buildChipText 回 null → 清一次载荷即止、无 chip_query_failed 误报；
+  // 切回 fixed 后一次拉取回现（审查 MAJOR-1：原实现对 null 解引用，每拍 TypeError）
+  const hHid = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mountHid = await mountEnabled(hHid, createFakeEngine());
+    await mountHid.refreshChipNow();   // fixed 先建 lastChipBuilt
+    const actH = (input) => hHid.registeredViews.market.tools.market_action.run(input);
+    assert.equal((await actH({ action: "settings.update", values: { market_chip_mode: "hidden" } })).ok, true);
+    const d0 = Date.now();
+    while ((hHid.readStatusFile() || {}).chip !== null && Date.now() - d0 < 4000) await wait(50);
+    assert.equal((hHid.readStatusFile() || {}).chip, null, "hidden 档载荷清空");
+    await mountHid.refreshChipNow();   // hidden 下再拉：原实现此处 TypeError
+    assert.equal((mountHid.exportDiagnostics().counts.chip_query_failed || 0), 0, "hidden 拉取不再误报查询失败");
+    assert.equal((await actH({ action: "settings.update", values: { market_chip_mode: "fixed" } })).ok, true);
+    await mountHid.refreshChipNow();
+    const dlH = Date.now() + 4000;
+    while (!(hHid.readStatusFile() || {}).chip && Date.now() - dlH < 4000) await wait(50);
+    assert.ok((hHid.readStatusFile() || {}).chip, "切回 fixed 载荷回现");
+    mountHid.deactivate();
+  } finally {
+    hHid.cleanup();
+  }
   // 芯片开关关闭：载荷缺席（插槽同样零写入）
   const hOff = createCtx({ marketConfig: { market_enabled: true, market_chip_enabled: false } });
   try {
     const mountOff = await mountEnabled(hOff, createFakeEngine());
     await mountOff.refreshChipNow();
-    await wait(1100);
-    const stOff = hOff.readStatusFile();
+    const dlB = Date.now() + 4000;
+    let stOff = hOff.readStatusFile();
+    while (Date.now() < dlB && (!stOff || stOff.updatedAt === undefined)) { await wait(50); stOff = hOff.readStatusFile(); }   // 等关开关后的首次状态写
+    stOff = hOff.readStatusFile();
     assert.ok(!stOff || stOff.chip == null, "关芯片开关 → chip 载荷缺席");
     assert.equal(hOff.slotUpdates.filter((u) => u.itemId === "market-chip").length, 0, "关芯片开关也不写插槽");
     mountOff.deactivate();
@@ -464,7 +491,7 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
     const settings = await run({ section: "settings" });
     assert.equal(settings.data.credential.hasKey, true);
     assert.equal(settings.module.enabled, true, "投影携带 module 全局字段");
-    assert.equal(settings.sources.approved, 3, "按登记表：新浪 / 腾讯 / 东财已准入、金十未准入 → approved=3（桩引擎不带准入快照，读的是挂载层镜像）");
+    assert.equal(settings.sources.approved, 4, "按登记表：四源全 APPROVED（2026-12-07 金十自备 Token 模式准入）→ approved=4（桩引擎不带准入快照，读的是挂载层镜像；本用例已设凭据，金十生效准入为 APPROVED）");
     assert.ok(!JSON.stringify(settings).includes(TOKEN), "settings 投影不含 token");
     // 超大响应裁剪到 ≤512KB
     const big = createFakeEngine({ respond: (q) => {
@@ -494,7 +521,7 @@ test("[MC-EXT-05] market_snapshot 入参校验（非法不触引擎）、投影�
   }
 });
 
-test("[MC-EXT-06] 18 个动作：白名单校验与正常路径", async () => {
+test("[MC-EXT-06] 17 个动作：白名单校验与正常路径（mcp.set_enabled 已删，ADR D34）", async () => {
   const h = createCtx({ marketConfig: { market_enabled: true } });
   const fake = createFakeEngine();
   try {
@@ -597,11 +624,6 @@ test("[MC-EXT-06] 18 个动作：白名单校验与正常路径", async () => {
     assert.equal((await act({ action: "probe", providerId: "jin10", capability: "quote.latest" })).ok, true);
     assert.equal((await act({ action: "probe", providerId: "jin10", capability: "quote.latest" })).error.code, "rate_limit");
     assert.equal((await act({ action: "probe", providerId: "jin10", capability: "bogus.cap" })).error.code, "invalid-input");
-
-    // mcp.set_enabled
-    assert.equal((await act({ action: "mcp.set_enabled", enabled: "yes" })).error.code, "invalid-input");
-    assert.equal((await act({ action: "mcp.set_enabled", enabled: true })).ok, true);
-    assert.equal(h.readConfigFile().market_mcp_enabled, true);
 
     // settings.reset（最后执行：整份默认 → fence 引擎，后续不再依赖引擎；不动凭据）
     assert.equal((await act({ action: "settings.reset" })).error.code, "invalid-input");
@@ -1102,8 +1124,8 @@ test("[MC-EXT-14] 经设置启用数据源：逐源 enabled 下发引擎 applyCo
       { id: "sina", enabled: false, admission: "APPROVED" },
       { id: "tencent", enabled: true, admission: "APPROVED" },
       { id: "eastmoney", enabled: false, admission: "APPROVED" },
-      { id: "jin10", enabled: true, admission: "BLOCKED" },
-    ], "设置快照按归一后的逐源 enabled 回显");
+      { id: "jin10", enabled: true, admission: "BLOCKED", needsCredential: true },
+    ], "设置快照按归一后的逐源 enabled 回显（金十带 needsCredential：视图据此把禁用原因说成「未设置 Token」）");
     mount.deactivate();
   } finally {
     h.cleanup();
@@ -1905,7 +1927,8 @@ test("[MC-EXT-38] D27 E 侧：归一化 market_provider_consents（白名单源�
   assert.deepEqual(normEmpty.cfg.market_provider_consents, {}, "缺省 {}");
 
   // 动作路径：settings.update 把 sina false→true → 同一次写事务里 consent 记录取挂载层镜像的当前登记状态
-  const h = createCtx({ marketConfig: { market_enabled: true } });
+  //（sina 显式给 false：已准入源默认开后，false→true 的翻转要在显式关过的前提下发生）
+  const h = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: false } } } });
   const fake = createFakeEngine();
   let mount = null;
   try {
@@ -1950,11 +1973,11 @@ test("[MC-EXT-39] D27 E 侧：settings 投影 providers[] 带 consent 复核状�
     const byId = {};
     for (const p of snap.data.providers) byId[p.id] = p;
     assert.equal(byId.sina.enabled, true);
-    assert.equal(byId.sina.reconfirm, true, "enabled 但无 consent 记录 → 需重新确认");
+    assert.equal(byId.sina.reconfirm, undefined, "记录缺失的已准入源随默认开启放行（2026-12-07 修订），不再标复核");
     assert.equal(byId.tencent.reconfirm, true, "记录 admission 不匹配当前登记 → 需重新确认");
     assert.equal(byId.eastmoney.reconfirm, undefined, "未启用的源不需要复核");
     assert.equal(byId.eastmoney.admission, "APPROVED");
-    assert.equal(byId.jin10.admission, "BLOCKED", "准入镜像照常显示（BLOCKED 的开关本来就禁用）");
+    assert.equal(byId.jin10.admission, "BLOCKED", "金十生效准入随凭据：未设 Token 按 BLOCKED 显示（开关禁用）");
     mount.deactivate();
   } finally {
     h.cleanup();
@@ -2440,20 +2463,31 @@ test("[MC-EXT-46] D29 能力感知 ranges：supported 由「已准入 ∧ 已启
   }
 });
 
-test("[MC-EXT-47] D29 E 侧接线：quotes 投影 ranges 按配置启用的源推导（默认全关 → 三枚全禁用带原因；只启用 sina → 黄金全 true、恒指全 false 对照）", async () => {
+test("[MC-EXT-47] D29 E 侧接线：quotes 投影 ranges 按配置启用的源推导（显式全关 → 三枚全禁用带原因；默认 → 已准入源默认开黄金全 true；只启用 sina → 恒指全 false 对照）", async () => {
   const fake = withBase(null);
-  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const h = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: false }, jin10: { enabled: false } } } });
   try {
     const mount = await mountEnabled(h, fake);
     const run = (input) => h.registeredViews.market.tools.market_snapshot.run(input);
     const off = await run({ section: "quotes", params: { instrumentId: XAU } });
-    assert.deepEqual(off.data.ranges.map((r) => r.supported), [false, false, false], "四源默认全关：没有已启用的分时源");
+    assert.deepEqual(off.data.ranges.map((r) => r.supported), [false, false, false], "显式全关：没有已启用的分时源");
     assert.ok(off.data.ranges.every((r) => r.reason === "no-intraday-source"));
     mount.deactivate();
   } finally {
     h.cleanup();
   }
-  const h2 = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: true } } } });
+  // 默认（不写 market_providers）：已准入源默认开（2026-12-07）→ sina/tencent 在册，黄金三枚 supported
+  const hDef = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const mountDef = await mountEnabled(hDef, fake);
+    const runDef = (input) => hDef.registeredViews.market.tools.market_snapshot.run(input);
+    const def = await runDef({ section: "quotes", params: { instrumentId: XAU } });
+    assert.deepEqual(def.data.ranges.map((r) => r.supported), [true, true, true], "默认开：黄金三枚 supported");
+    mountDef.deactivate();
+  } finally {
+    hDef.cleanup();
+  }
+  const h2 = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: true }, tencent: { enabled: false } } } });
   try {
     const mount2 = await mountEnabled(h2, fake);
     const run2 = (input) => h2.registeredViews.market.tools.market_snapshot.run(input);
@@ -2540,4 +2574,136 @@ test("[MC-EXT-49] 镜像棘轮：harness 假引擎 subscribe 的可排程清单 
   const harness = requirePlugin("./helpers/extension-market-harness.cjs");
   assert.deepEqual(harness.SVC_SCHEDULABLE, real,
     "harness 假引擎清单漂移：与 src/market/services/05-facade.cjs 的 SVC_SCHEDULABLE 两处同步（ADR D28 镜像纪律）");
+});
+
+/* ---------- v669 面板「金十 Token」写路径：凭据请求文件消费（消费/ack/去重/无效形态） ---------- */
+
+test("[MC-EXT-48] v669 凭据请求文件：set 落 0600 凭据并回 ack（请求文件随即删除、状态文件 credentialSet 翻 true、引擎拿到 Token）；clear 反向；无效形态回 invalid-input；同 id 去重", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true, market_providers: { sina: { enabled: false }, tencent: { enabled: false }, eastmoney: { enabled: false } } } });
+  const fake = createFakeEngine();
+  const fs = require("node:fs");
+  const path = require("node:path");
+  try {
+    const mount = await mountEnabled(h, fake);
+    const reqPath = path.join(h.runtimeDir, "market-credential-request.json");
+    const ackPath = path.join(h.runtimeDir, "market-credential-ack.json");
+    const credPath = path.join(h.ctx.extension.dataPath, "market", "credential.json");
+    const writeReq = (body) => fs.writeFileSync(reqPath, JSON.stringify(body), "utf8");
+    // set：凭据落盘（0600）+ ack ok + 请求文件删 + 状态文件 credentialSet:true + 引擎 setCredential 收到
+    writeReq({ id: "cred-1", action: "set", token: "tok-1234567890", ts: Date.now() });   // 主进程写的请求恒带 ts；缺 ts 视为伪造按过期拒
+    mount.debugProcessCredentialRequest();
+    assert.equal(fs.existsSync(reqPath), false, "请求文件消费即删（Token 不在盘上过夜）");
+    assert.equal(fs.existsSync(credPath), true, "凭据落插件私密文件");
+    if (process.platform !== "win32") assert.equal((fs.statSync(credPath).mode & 0o777) & 0o077, 0, "凭据文件对组/他人无位（0600 族）");
+    const ack = JSON.parse(fs.readFileSync(ackPath, "utf8"));
+    assert.deepEqual(ack, { id: "cred-1", ok: true }, "ack 按 id 回 ok");
+    // 状态文件有 ≥1s 节流：等节流窗内的尾随写把 credentialSet 带出来（面板/视图同源）
+    let st = null;
+    for (let i = 0; i < 40; i++) {
+      await flush(); await wait(50);
+      st = JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-status.json"), "utf8"));
+      if (st.credentialSet === true) break;
+    }
+    assert.equal(st.credentialSet, true, "状态文件 credentialSet 翻 true（面板/视图同源）");
+    assert.deepEqual(fake.calls.setCredential[fake.calls.setCredential.length - 1], { profileId: "jin10", has: true, length: 14 }, "引擎立即拿到新 Token（假引擎只记 has/length，不留原文）");
+    // 同 id 重放：去重不重复执行（ack/凭据不再变化）
+    writeReq({ id: "cred-1", action: "set", token: "tok-9999999999" });
+    mount.debugProcessCredentialRequest();
+    assert.equal(JSON.parse(fs.readFileSync(ackPath, "utf8")).id, "cred-1", "同 id 去重：ack 未被改写");
+    assert.equal(fs.readFileSync(credPath, "utf8").includes("tok-9999999999"), false, "同 id 去重：凭据未被覆盖");
+    fs.unlinkSync(ackPath);
+    // 无效形态：ack invalid-input，凭据保持原值
+    writeReq({ id: "cred-2", action: "set", token: "short" });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(JSON.parse(fs.readFileSync(ackPath, "utf8")), { id: "cred-2", ok: false, error: "invalid-input" });
+    assert.equal(fs.existsSync(reqPath), false, "无效请求同样消费即删");
+    for (let i = 0; i < 40; i++) { await flush(); await wait(50); if (JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-status.json"), "utf8")).credentialSet === true) break; }
+    assert.equal(JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-status.json"), "utf8")).credentialSet, true, "无效请求不改凭据状态");
+    fs.unlinkSync(ackPath);
+    // 过期请求（宿主长时间停机后滞留的明文 Token）：回 expired、凭据与状态都不动、请求文件照样删
+    writeReq({ id: "cred-2e", action: "set", token: "tok-expired-9999", ts: Date.now() - 11 * 60 * 1000 });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(JSON.parse(fs.readFileSync(ackPath, "utf8")), { id: "cred-2e", ok: false, error: "expired" }, "超 TTL 回 expired");
+    assert.equal(fs.readFileSync(credPath, "utf8").includes("tok-expired-9999"), false, "过期 Token 不落盘");
+    fs.unlinkSync(ackPath);
+    // clear：凭据删除、ack ok、状态翻回 false
+    writeReq({ id: "cred-3", action: "clear", ts: Date.now() });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(JSON.parse(fs.readFileSync(ackPath, "utf8")), { id: "cred-3", ok: true });
+    assert.equal(fs.existsSync(credPath), false, "凭据文件已删");
+    let stCleared = false;
+    for (let i = 0; i < 40; i++) { await flush(); await wait(50); if (JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-status.json"), "utf8")).credentialSet === false) { stCleared = true; break; } }
+    assert.equal(stCleared, true, "清除后状态文件 credentialSet 翻回 false");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+
+test("[MC-EXT-24] v678 总览懒加载：慢腿（日历）超预算先带 pending 占位回投影，报价/分时不被拖死", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    let releaseCal = () => {};
+    const gate = new Promise((resolve) => { releaseCal = resolve; });
+    const events = [{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }];
+    const fake = createFakeEngine({ respond: (q) => {
+      if (q.capability === "calendar.economic") return gate.then(() => RESULT(events));
+      if (q.capability === "quote.batch") return RESULT((q.params.instrumentIds || []).map((id) => ({ instrumentId: id, quote: QUOTE(id, 2391.5), error: null })));
+      if (q.capability === "chart.intraday") return RESULT({ instrumentId: q.instrumentId, range: "1d", points: [{ timestamp: 1700000000000, price: 2390.5, volume: 1 }] });
+      if (q.capability === "news.feed") return RESULT({ items: [{ id: "n1", providerId: "jin10", publishedAt: 1700000000000, title: "t", summary: "s", url: "https://example.com/a", importance: 3, tags: [] }], hasMore: true, cursor: "em-1-abcdef" });
+      return RESULT(null, { error: { code: "unavailable" } });
+    } });
+    const mount = await mountEnabled(h, fake);
+    const run = () => h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    const t0 = Date.now();
+    const s = await run();
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 2000, `预算 1500ms 到点即回投影（实际 ${elapsed}ms），整节不被慢腿拖死（慢查询没结算就等不到头）`);
+    assert.ok(Array.isArray(s.data.assets) && s.data.assets.length > 0 && s.data.assets[0].quote, "报价照常回");
+    assert.ok(s.data.chart && Array.isArray(s.data.chart.points), "分时照常回");
+    assert.deepEqual(s.data.events, [], "慢腿未回：事件空数组");
+    assert.deepEqual(s.data.pending, ["calendar"], "pending 只标日历（快讯默认应答快，不标）");
+    releaseCal();
+    await flush();
+    const s2 = await run();
+    assert.equal(s2.data.events.length, 1, "结算后再查：事件补齐（引擎侧缓存后秒回）");
+    assert.equal(s2.data.pending, undefined, "补齐后无 pending 字段");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-25] v678 慢腿结算：成功落袋唤一次通知（打开中的视图重投补齐），失败不唤防打环", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const events = [{ id: "ev1", title: "美国CPI", importance: 3, scheduledAt: 1700000000000, status: "scheduled" }];
+    let settle = () => {};
+    const fake = createFakeEngine({ respond: (q) => {
+      if (q.capability === "calendar.economic") return new Promise((resolve) => { settle = resolve; });
+      if (q.capability === "quote.batch") return RESULT((q.params.instrumentIds || []).map((id) => ({ instrumentId: id, quote: QUOTE(id, 2391.5), error: null })));
+      if (q.capability === "chart.intraday") return RESULT({ instrumentId: q.instrumentId, range: "1d", points: [{ timestamp: 1700000000000, price: 2390.5, volume: 1 }] });
+      if (q.capability === "news.feed") return RESULT({ items: [{ id: "n1", providerId: "jin10", publishedAt: 1700000000000, title: "t", summary: "s", url: "https://example.com/a", importance: 3, tags: [] }], hasMore: true, cursor: "em-1-abcdef" });
+      return RESULT(null, { error: { code: "unavailable" } });
+    } });
+    const mount = await mountEnabled(h, fake);
+    const view = makeViewStub("v1");
+    h.registeredViews.market.onDidOpen(view);
+    await flush();
+    await wait(20);
+    const run = () => h.registeredViews.market.tools.market_snapshot.run({ section: "overview" });
+    await run();   // 第一投：日历挂起 → 预算到点 pending 占位
+    const before = view.notifyCount;
+    settle(RESULT(null, { error: { code: "unavailable" } }));   // 失败落袋
+    await wait(150);
+    assert.equal(view.notifyCount, before, "失败落袋不唤通知（防 1.5s 打环）");
+    await run();   // 第二投：又挂起
+    settle(RESULT(events));   // 成功落袋
+    await wait(150);
+    assert.equal(view.notifyCount, before + 1, "成功落袋唤一次通知，打开中的视图重投补齐");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
 });

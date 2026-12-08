@@ -103,7 +103,15 @@ def assemble_bytes(src_dir=SRC_DIR):
             raise ValueError(f"分片非 UTF-8: {part.name}: {exc}") from None
         texts_by_name[part.name] = text
         if "/* VERSION 台账" in text:
-            text = _fold_version_ledger(text)
+            folded = _fold_version_ledger(text)
+            if folded == text:
+                # 折叠正则不中时不能静默放行：产物会带着多行台账出仓，VERSION 声明失去同行台账注释，
+                # 发版前的代际检查才红（2026-12-07 #759 在台账块末尾留了一行合并冲突标记，每日巡检 WDA-118）
+                raise ValueError(
+                    f"{part.name} 的 VERSION 台账折叠未生效：台账行与 var VERSION 声明之间夹了不匹配的行"
+                    "（常见于合并冲突标记残留）"
+                )
+            text = folded
             data = text.encode("utf-8")
         chunks.append(data)
     # 若包含完整 00..12 生产分片集，校验外层 IIFE 与 spawnInstance 闭包锚点完好
