@@ -80,3 +80,29 @@ test('connect/sleep 从 ui_visual_accept 可复用（不另造 CDP 库的证据�
   assert.equal(typeof ua.sleep, 'function');
   assert.equal(typeof accept.main, 'function');
 });
+
+test('合同校验先行：缺冻结锚/零场景的合同在浏览器启动前拒绝（对抗审查 2026-12-08 修复钉）', async () => {
+  const os = require('node:os');
+  const base = JSON.parse(fs.readFileSync(CONTRACT_PATH, 'utf8'));
+  base.target = path.join(ROOT, contract.target);   // 绝对路径（合同目录解析兜底也指向真文件）
+
+  const noFrozen = JSON.parse(JSON.stringify(base));
+  delete noFrozen.target_sha256;
+  const p1 = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aqe-c-')), 'c.json');
+  fs.writeFileSync(p1, JSON.stringify(noFrozen));
+  const out1 = fs.mkdtempSync(path.join(os.tmpdir(), 'aqe-o-'));
+  const code1 = await accept.main(['--contract', p1, '--out', out1]);
+  assert.equal(code1, 1, '缺 target_sha256：FAIL 退出码 1');
+  const r1 = JSON.parse(fs.readFileSync(path.join(out1, 'summary.json'), 'utf8'));
+  assert.equal(r1.reason, 'contract_not_frozen');
+
+  const empty = JSON.parse(JSON.stringify(base));
+  empty.scenarios = [];
+  const p2 = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aqe-c-')), 'c.json');
+  fs.writeFileSync(p2, JSON.stringify(empty));
+  const out2 = fs.mkdtempSync(path.join(os.tmpdir(), 'aqe-o-'));
+  const code2 = await accept.main(['--contract', p2, '--out', out2]);
+  assert.equal(code2, 1, '零场景：FAIL 退出码 1（零像素不得假过）');
+  const r2 = JSON.parse(fs.readFileSync(path.join(out2, 'summary.json'), 'utf8'));
+  assert.equal(r2.reason, 'contract_empty_scenarios');
+});
