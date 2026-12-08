@@ -16,7 +16,7 @@
 
 **Release A（本 PR）**：原生扩展进程内的唯一行情引擎 + 本地网关；原生视图 `market`（总览 / 自选 / 行情 /
 日历 / 快讯 / 设置 / 诊断）；`sidePane.launcher` 入口一条；`composer.status` 芯片一条；可选只读 MCP
-`market_mcp.py`（7 个工具，默认关）；「新建 AI 解读草稿」。
+`market_mcp.py`（7 个工具，默认关）。（2026-12-07 修订：「新建 AI 解读草稿」已整体移除。）
 
 **不在本 PR**：交易时钟、预警、全球市场扩展源、可选 Overlay 增强、宠物联动
 （以上属 Release B，A 的门禁通过后另开 PR）；自定义协议 / 远控 / WorkBuddy / 移动端 / 独立安装（Release C
@@ -77,7 +77,7 @@ Release B 保持未实现、入口不展示。
 | `src/market/lifecycle/` | owner 选举、描述符与认证材料、引擎装配、停用 1 秒内的同步 fence、命令行自检 | 02 Host/Gateway |
 | `plugins/zcode-token-usage-statusbar/market-engine.cjs` | 拼接产物（由 `scripts/build_market.py` 从 `src/market/` 生成） | 主 Agent |
 | `plugins/zcode-token-usage-statusbar/extension-main.cjs` | 只加一小段挂钩：激活事务内惰性 `require` 并调用挂载模块，失败吞掉 | 02 + 06 |
-| `plugins/zcode-token-usage-statusbar/extension-market.cjs` | 挂载模块：视图 / 插槽 / 命令 / 配置归一 / 凭据 / 芯片文案 / 草稿 / MCP 开关；导出 `createMarketMount(ctx, deps)` | 02 + 06 |
+| `plugins/zcode-token-usage-statusbar/extension-market.cjs` | 挂载模块：视图 / 插槽 / 命令 / 配置归一 / 凭据 / 芯片文案 / MCP 开关；导出 `createMarketMount(ctx, deps)` | 02 + 06 |
 | `plugins/zcode-token-usage-statusbar/extension-view-market.js` | 原生视图页面（内容是自包含 HTML） | 05 UI |
 | `plugins/zcode-token-usage-statusbar/market_mcp.py` | 可选只读 MCP（标准库，stdio） | 06 Integration |
 | `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs`、`tests/test_market_mcp.py` | 离线回归 | 07 + 08 |
@@ -187,9 +187,9 @@ connectGateway(endpoint, { auth, role, instanceId, timeoutMs }) → { hello, req
 | `market_action` | `{ action, …args }`，动作白名单见下 | `{ ok, error?, data? }` |
 | 资源 `ui://market/state` | 无 | 与 `market_snapshot("overview")` 同形的投影，≤ 512KB |
 
-动作白名单（17 个，与架构分册 §4.2 一致；`mcp.set_enabled` 已随第二道门删除，ADR D34）：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group`
+动作白名单（16 个，与架构分册 §4.2 一致；`mcp.set_enabled` 已随第二道门删除（ADR D34）、`draft.create` 已于 2026-12-07 随 AI 解读移除）：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group`
 `chip.set` `refresh` `settings.update` `credential.set` `credential.clear` `cache.clear` `settings.reset`
-`news.more` `news.search` `calendar.filter` `draft.create` `probe`。
+`news.more` `news.search` `calendar.filter` `probe`。
 
 引擎有更新时扩展调 `view.notify("ui://market/state")`，页面单飞重拉。投影只含归一化后的字段：
 不含原始上游响应、不含凭据、不含请求头或 URL 查询串。
@@ -247,9 +247,8 @@ D07′ 起，配置不再走宿主 `userConfig`；文件 / 锁 / 状态文件 / 
 6. 网关只允许本用户、带正确认证材料与协议版本的调用方；不监听 `0.0.0.0`，不提供文件路径、命令执行、
   URL 转发；认证材料不给视图。
 7. 新闻与快讯是不可信文本：渲染一律 `textContent`，链接只允许白名单域的 `https`，没有链接就禁用跳转。
-   不用 `innerHTML` 写入未转义内容，不加载远程脚本或 CDN。AI 解读只在用户点击并确认后**新建**草稿，
-   ≤ 4000 字符，不自动发送；宿主的草稿接口会替换输入框里尚未发送的内容（4.1.2 实机），所以确认之前不碰输入框，
-   并始终留「复制解读文本」这个不动输入框的出口（分册 `specs/market-architecture.md` §3.7 / §4.7）。
+   不用 `innerHTML` 写入未转义内容，不加载远程脚本或 CDN。（2026-12-07 起 AI 解读草稿已移除；
+   宿主草稿接口「会替换输入框未发送内容」的行为记录保留在架构分册 §3.7 / §10 U5。）
 8. 第三方数据只在授权允许的范围内本地展示；不持久化行情载荷（A），不进 usage 数据库，没有遥测。
 
 ## 6. 预算与限额
@@ -272,7 +271,6 @@ D07′ 起，配置不再走宿主 `userConfig`；文件 / 锁 / 状态文件 / 
 | 网关 | 握手 ≤ 4KB、请求 ≤ 16KB、应答 ≤ 2MB、并发连接 ≤ 8、空闲 5 秒 |
 | 视图投影 | ≤ 512KB |
 | 芯片 | `text` ≤ 40，`tooltip` ≤ 200 |
-| AI 草稿 | ≤ 4000 字符 |
 | MCP `market_news` | 每页 ≤ 50 条 |
 
 TTL 默认值（数据源准入记录里的条款更严时从其值）：
@@ -322,7 +320,7 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | `MC-PROD` | 真实产物集成（零桩）：导出形状、不启用数据源时的 fail-closed、准入快照与挂载层镜像一致、真套接字网关、命令行退出码、挂载层 + 真实引擎 | G01 G03 G06 G08 G10 G14 G15 G19 |
 | `MC-GW` | 握手、权限、帧上限、代际、快拒绝 | G03 G10 |
 | `MC-LC` | owner 选举、崩溃恢复、停用 1 秒、资源回收 | G03 G06 |
-| `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、草稿、激活零外网 | G01 G04 G11 G14 G15 |
+| `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、激活零外网 | G01 G04 G11 G14 G15 |
 | `MC-VIEW` | 六页状态与操作、不可信文本渲染、零假按钮 | G12 G13 |
 | `MC-MCP` | 7 个只读工具、`.mcp.json` 门 + 行情总开关（第二道门已删，ADR D34）、无 owner 不采集 | G14 |
 | `MC-REL` | 分发清单、旧解包器契约、升级与回滚 | G19 G26 |

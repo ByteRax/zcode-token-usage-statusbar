@@ -155,6 +155,13 @@
     .mkt-note { position: absolute; left: -9999px; top: 0; }
     details > summary { cursor: pointer; list-style: none; }
     details > summary::-webkit-details-marker { display: none; }
+    /* 快讯行：details 包整行，summary 即行本身（点整行原生展开、键盘可达）；摘要是行外全宽块——
+       此前 details 塞在右侧控件区里，展开的摘要文本把 flex-wrap 的行挤成竖排全宽（真机截图乱态根因） */
+    details.mkt-news { border-bottom: 1px solid var(--mkt-border); }
+    details.mkt-news > summary.row { border-bottom: none; border-radius: 6px; }
+    details.mkt-news > summary.row:hover { background: var(--mkt-scrim); }
+    details.mkt-news > .mkt-news-body { padding: 0 0 5px; }
+    details.mkt-news[open] .mkt-news-ind { color: var(--mkt-fg); }
   </style>
 </head>
 <body>
@@ -199,7 +206,7 @@
         calRange: "today", calImportance: 0, calKeyword: "",
         newsExtra: [], newsCursor: null, newsHasMore: false, newsFilter: "",
         watchSearch: "", confirmReset: false, confirmCacheKeepGood: false, credDraft: "",
-        draftCopy: null, draftConfirm: null, draftBusy: false, toastTimer: null, disSeq: 0
+        toastTimer: null, disSeq: 0
       };
 
       /* ---------- 小工具 ---------- */
@@ -265,8 +272,6 @@
           newsEmpty: "暂无快讯（这是数据，不是错误）", newsSearchPh: "在已加载内容里过滤…",
           more: "加载更多", noMore: "没有更多了", remoteSearchOff: "远程搜索未开放，当前只在已加载内容里过滤",
           newsReset: "游标已失效，已回到最新一页",
-          draft: "AI 解读", draftCopy: "复制解读文本", copied: "已复制", draftFail: "草稿创建失败，文本已备好可复制",
-          draftWarn: "新建草稿会替换输入框里尚未发送的内容", draftGo: "仍然新建草稿", draftDone: "草稿已放入输入框，编辑后再发送",
           srcPrefix: "来源", origLink: "原文", filterBtn: "过滤", rangeHint: "引擎当前返回的是 @R 窗口",
           setEnabled: "总开关（启用即联网）", setEnabledD: "开启后引擎按需求采集；关闭立即停采并保留自选与偏好。",
           setChip: "状态条芯片", chipMode: "模式", chipInstr: "品种", chipFixed: "固定", chipCompact: "紧凑", chipHidden: "隐藏",
@@ -295,7 +300,6 @@
           errKept: "网络异常，已保留上次数据",
           err_invalid_data: "数据校验未通过", err_stale: "仅有过期数据", err_budget: "本地日预算已用尽",
           err_cancelled: "已取消", err_unavailable: "暂无可用数据", err_invalid_input: "请求参数无效",
-          err_confirm_required: "需要先确认：新建草稿会替换输入框里尚未发送的内容",
           refreshDisabled: "行情模块未启用，先在设置里开启", refreshDisabledNoSrc: "没有已准入的数据源，刷新不会发起请求",
           quality: "质量", freshness: "新鲜度", marketUnknown: "A 阶段没有交易时钟：休市不按故障显示",
           gen: "代际", at: "数据时间"
@@ -338,9 +342,6 @@
           newsEmpty: "No news yet (this is data, not an error)", newsSearchPh: "Filter loaded items…",
           more: "Load more", noMore: "No more items", remoteSearchOff: "Remote search unavailable; filtering loaded items only",
           newsReset: "Cursor expired; back to the latest page",
-          draft: "AI note", draftCopy: "Copy draft text", copied: "Copied", draftFail: "Draft failed; text ready to copy",
-          draftWarn: "Creating the draft replaces the unsent text in the composer", draftGo: "Create draft anyway",
-          draftDone: "Draft placed in the composer — edit, then send",
           srcPrefix: "Source", origLink: "link", filterBtn: "Filter", rangeHint: "Engine currently returns the @R window",
           setEnabled: "Master switch (enables network)", setEnabledD: "When on, the engine collects on demand; off stops everything and keeps your watchlist and preferences.",
           setChip: "Status chip", chipMode: "Mode", chipInstr: "Instrument", chipFixed: "Fixed", chipCompact: "Compact", chipHidden: "Hidden",
@@ -369,7 +370,6 @@
           errKept: "Network problem; last good data kept",
           err_invalid_data: "Data validation failed", err_stale: "Only stale data available", err_budget: "Local daily budget used up",
           err_cancelled: "Cancelled", err_unavailable: "No data available", err_invalid_input: "Invalid input",
-          err_confirm_required: "Needs confirmation: creating the draft replaces unsent text in the composer",
           refreshDisabled: "Module is off; enable it in Settings", refreshDisabledNoSrc: "No approved source; refresh would send nothing",
           quality: "Quality", freshness: "Freshness", marketUnknown: "No trading clock in Release A: market hours are never an error",
           gen: "Gen", at: "As of"
@@ -1434,13 +1434,10 @@
           return !q || ((n.title || "") + " " + (n.summary || "")).toLowerCase().indexOf(q) >= 0;
         });
         if (!shown.length) card.appendChild(el("div", "empty", t("newsEmpty")));
-        var draftBtn = null;
         shown.forEach(function (n) {
-          var r = el("div", "row");
           var l = el("div", "row-l");
           l.appendChild(el("span", "mkt-num", fmtDateTime(n.publishedAt)));
           l.appendChild(trustedTitle(n));
-          r.appendChild(l);
           var side = el("div", "mkt-set-ctl");
           if (n.providerId) side.appendChild(el("span", "mini-pill", SOURCE_NAMES[n.providerId] || n.providerId));
           if (typeof n.importance === "number" && n.importance > 0) {
@@ -1448,79 +1445,24 @@
             for (var i = 0; i < Math.min(5, n.importance); i++) stars += "★";
             side.appendChild(el("span", "mini-pill", stars));
           }
+          // 有摘要：details 包整行，summary 即行本身——点整行任意处原生展开（键盘 Tab+Enter 同样可达）；
+          // 摘要是行外全宽块，不进右侧控件区。标题里的白名单链接是 summary 内交互元素，Chrome 点它不触发展开
           if (n.summary && !q) {
-            var d = el("details");
-            var s = el("summary", "mini-pill", t("newsT"));
+            var d = el("details", "mkt-news");
+            var s = el("summary", "row");
+            side.appendChild(el("span", "mini-pill mkt-news-ind", t("newsT")));   // 可展开指示，展开态高亮
+            s.appendChild(l);
+            s.appendChild(side);
             d.appendChild(s);
-            d.appendChild(el("div", "mkt-note-line", n.summary));
-            side.appendChild(d);
+            d.appendChild(el("div", "mkt-note-line mkt-news-body", n.summary));
+            card.appendChild(d);
+            return;
           }
-          var db = el("button", "mkt-btn", t("draft"));
-          db.onclick = async function () {
-            db.disabled = true;
-            // 第一次不带 confirm：宿主的 startDraft 会替换输入框里尚未发送的内容（分册 §3.7），插件读不到输入框，
-            // 所以先只拿文本，由下面的提示行让用户在「复制」与「仍然新建」之间选；后者才带 confirm 再提交
-            var res = await doAction("draft.create", { kind: "news", id: n.id });
-            if (res && !res.ok) {
-              if (res.copyText) {
-                S.draftCopy = String(res.copyText);
-                S.draftConfirm = res.error && res.error.code === "confirm_required" ? { kind: "news", id: n.id } : null;
-                if (!S.draftConfirm) showToast(t("draftFail"));
-                render();
-              } else showToast((res.error && errText(res.error)) || t("opFail"));
-            } else if (res && res.ok) {
-              S.draftConfirm = null; S.draftCopy = null; render();
-            }
-          };
-          side.appendChild(db);
+          var r = el("div", "row");
+          r.appendChild(l);
           r.appendChild(side);
           card.appendChild(r);
         });
-        // 待确认的那条快讯被本地过滤掉时提示行一并隐藏（状态保留，清掉过滤词后恢复）；只剩「复制」的降级形态不受过滤影响
-        var confirmShown = !S.draftConfirm || shown.some(function (n) { return n && n.id === S.draftConfirm.id; });
-        if (S.draftCopy && confirmShown) {
-          var cr = el("div", "row");
-          var copyDraft = function () {
-            var done = function () { showToast(t("copied")); };
-            try {
-              if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(S.draftCopy).then(done, done);
-              } else done();
-            } catch (e) { done(); }
-          };
-          var cb;
-          if (S.draftConfirm) {
-            // 确认行：提示文案是固定字符串（不拼上游内容），两个出口——复制不动输入框；仍然新建才带 confirm
-            cr.appendChild(el("span", "mkt-note-line", t("draftWarn")));
-            var go = el("button", "mkt-btn on", t("draftGo"));
-            go.disabled = !!S.draftBusy;   // 在途状态记在页面状态里：重渲染之后的新按钮同样置灰
-            go.onclick = async function () {
-              if (S.draftBusy || !S.draftConfirm) return;   // 双击 / 连点只提交一次
-              var target = S.draftConfirm;
-              S.draftBusy = true; go.disabled = true;
-              var res = await doAction("draft.create", { kind: target.kind, id: target.id, confirm: true });
-              S.draftBusy = false;
-              var mine = S.draftConfirm === target;   // 在途期间用户可能已为另一条快讯发起了新的确认：回执只清理自己那一条
-              if (res && res.ok) {
-                if (mine) { S.draftConfirm = null; S.draftCopy = null; }
-                showToast(t("draftDone"));
-              } else {
-                if (mine) S.draftConfirm = null;   // 新建失败：文本留着，行里只剩「复制」
-                // 不是自己那一条时，提示行里是另一条的文本：不说「文本已备好」，只报错误
-                showToast(res && res.copyText && mine ? t("draftFail") : ((res && res.error && errText(res.error)) || t("opFail")));
-              }
-              render();
-            };
-            cr.appendChild(go);
-            cb = el("button", "mkt-btn", t("draftCopy"));
-            cb.onclick = function () { copyDraft(); S.draftConfirm = null; render(); };
-          } else {
-            cb = el("button", "mkt-btn on", t("draftCopy"));
-            cb.onclick = copyDraft;
-          }
-          cr.appendChild(cb);
-          card.appendChild(cr);
-        }
         // 加载更多
         var moreRow = el("div", "row");
         var more = el("button", "mkt-btn", S.newsHasMore ? t("more") : t("noMore"));
