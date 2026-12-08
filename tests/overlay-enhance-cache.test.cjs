@@ -48,7 +48,8 @@ test('model list cache restores per target and expires after ten minutes', () =>
   assert.equal(h.api.models(form), false);
   h.api.cache().models[JSON.stringify([form.source, form.providerId, form.baseUrl, form.protocol])] = { models: ['m1', 'm2'], at: h.context.Date.now() };
   assert.equal(h.api.models(form), true);
-  assert.deepEqual(h.els['.zu-ep-model-list'].children.map(o => o.value), ['m1', 'm2']);
+  assert.deepEqual(h.els['.zu-ep-model-list'].children.map(o => o.dataset.value), ['m1', 'm2']);
+  assert.equal(h.els['.zu-ep-model-list'].hidden, true, 'v703 self-drawn dropdown stays hidden until opened');
   assert.match(h.els['.zu-ep-model-status'].textContent, /缓存/);
   h.advance(600001);
   assert.equal(h.api.models(form), false, 'stale model cache is ignored');

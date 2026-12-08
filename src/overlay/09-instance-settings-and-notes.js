@@ -2698,7 +2698,7 @@
       if (saveBox) saveBox.checked = ep.saveHistory !== false;
       epSavedRevision = ep.revision; epCleanVersion = epEditVersion; epConflict = false;
       epSavedFormJson = JSON.stringify(epForm());
-      epModelRequest++; panel.querySelector(".zu-ep-model-list").textContent = "";
+      epModelRequest++; epModelListReset();
       if (ep.mode === "custom" && ep.source === "host") epApplyModelCache(epForm());
       panel.querySelector(".zu-ep-reload").hidden = true;
       panel.querySelector(".zu-ep-status").textContent = "";
@@ -2780,13 +2780,122 @@
       return old;
     }
     function epApplyModelCache(form) {
-      var list = panel.querySelector(".zu-ep-model-list");
-      list.textContent = "";   // 目标变化先清空旧列表，避免残留上一个供应商的模型
+      var list = epModelListReset();   // 目标变化先清空旧列表，避免残留上一个供应商的模型
       var key = JSON.stringify([form.source, form.providerId, form.baseUrl, form.protocol]);
       var hit = epModelCache[key];
       if (!hit || Date.now() - hit.at > 600000) return false;
-      hit.models.forEach(function (id) { var option = document.createElement("option"); option.value = id; list.appendChild(option); });
+      hit.models.forEach(function (id) { list.appendChild(epModelItem(id)); });
       panel.querySelector(".zu-ep-model-status").textContent = L("模型列表（缓存）· 正在自动更新。", "Model list (cached); auto-refreshing.");
+      return true;
+    }
+    /* v704 增强模型候选下拉：原生 datalist 弹窗是 Chromium 管理的浏览器级 popup、不随
+     * .zu-settings-body 滚动重定位（滚动即脱节），改为 row 内 absolute 自绘浮层——处于滚动流内
+     * 天然跟随，零定位 JS/零滚动监听。交互对齐原生习惯：聚焦/点击/输入弹出并按输入子串过滤，
+     * ↑↓ 环绕高亮 + Enter 选中，Esc（菜单开着才 stopPropagation）/外点（document 捕获
+     * pointerdown，open 挂 close 摘）/focusout 关闭；选中经合成 input 事件走既有脏状态与测试区
+     * 失效链，手输能力不变。VM 切片纪律：面板桩可能缺 setAttribute/addEventListener，逐点守卫。 */
+    var epModelMenu = { open: false, index: -1, outside: null, supp: false };
+    function epModelItem(id) {
+      var item = document.createElement("button");
+      item.type = "button"; item.className = "zu-ep-model-item"; item.tabIndex = -1;   // 项不走 Tab 序（↑↓ 导航），Tab 离开输入框经 focusout 关菜单
+      if (item.setAttribute) { item.setAttribute("role", "option"); item.setAttribute("aria-selected", "false"); }
+      item.dataset.value = id; item.textContent = id;
+      return item;
+    }
+    function epModelMenuOutsideOff() {
+      if (epModelMenu.outside && typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("pointerdown", epModelMenu.outside, true);
+      epModelMenu.outside = null;
+    }
+    function epModelListReset() {
+      epModelMenu.open = false; epModelMenu.index = -1; epModelMenuOutsideOff();
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (list) { list.textContent = ""; list.hidden = true; }
+      var input = panel.querySelector(".zu-ep-model");
+      if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+      return list;
+    }
+    function epModelMenuClose() {
+      if (!epModelMenu.open) return;
+      epModelMenu.open = false; epModelMenu.index = -1; epModelMenu.supp = false;   // 关闭一并清回声抑制，杜绝跨开关残留
+      epModelMenuOutsideOff();
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (list) list.hidden = true;
+      var input = panel.querySelector(".zu-ep-model");
+      if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+    }
+    function epModelMenuVisible(list) {
+      var out = [];
+      for (var i = 0; i < list.children.length; i++) if (!list.children[i].hidden) out.push(list.children[i]);
+      return out;
+    }
+    function epModelMenuHighlight(items) {
+      for (var i = 0; i < items.length; i++) {
+        var on = i === epModelMenu.index;
+        if (items[i].classList && items[i].classList.toggle) items[i].classList.toggle("zu-ep-model-cur", on);
+        if (items[i].setAttribute) items[i].setAttribute("aria-selected", on ? "true" : "false");
+      }
+      var cur = items[epModelMenu.index];
+      if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });   // 长列表环绕时高亮项保持可见
+    }
+    function epModelMenuSync(input) {
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (!list) return 0;
+      var q = input.value.trim().toLowerCase(), vis = 0;
+      for (var i = 0; i < list.children.length; i++) {
+        var hit = !q || list.children[i].textContent.toLowerCase().indexOf(q) >= 0;
+        list.children[i].hidden = !hit;
+        if (hit) vis++;
+      }
+      return vis;
+    }
+    function epModelMenuOpen() {
+      var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
+      if (!input || !list || !list.children.length) { epModelMenuClose(); return; }
+      if (!epModelMenuSync(input)) { epModelMenuClose(); return; }
+      if (epModelMenu.open) return;
+      epModelMenu.open = true; epModelMenu.index = -1;
+      epModelMenuHighlight(epModelMenuVisible(list));   // 重开全灭旧高亮：过滤/Esc 循环后残影行不再带 cur/aria-selected
+      list.hidden = false;
+      if (input.setAttribute) input.setAttribute("aria-expanded", "true");
+      if (typeof document !== "undefined" && document.addEventListener) {
+        epModelMenu.outside = function (e) {
+          if (typeof inactive === "function" && inactive()) { epModelMenuOutsideOff(); return; }   // 实例已销毁（热重载换代）自摘，不留 document 级残留
+          var t = e && e.target; if (!t || !(t.closest && t.closest(".zu-ep-model-row"))) epModelMenuClose();
+        };
+        document.addEventListener("pointerdown", epModelMenu.outside, true);
+      }
+    }
+    function epModelMenuPick(id) {
+      var input = panel.querySelector(".zu-ep-model");
+      epModelMenuClose();
+      if (!input || typeof id !== "string" || !id || input.value === id) return;
+      input.value = id;
+      epModelMenu.supp = true;   // 选中后的回声 input 不重开菜单（贴近原生：选中即收起，再输入才重现）
+      input.dispatchEvent(new Event("input", { bubbles: true }));   // 走既有脏状态/测试区失效链（panel input 委托）
+      /* 不再 input.focus()：候选 pointerdown 已 preventDefault、键盘路径焦点本就在输入框，
+       * 这里再 focus 会在焦点偶发不在输入框时触发 focusin 把刚收起的菜单重新弹开（真机实证） */
+    }
+    function epModelMenuKey(e) {
+      var input = e.target;
+      if (!input || !input.classList || !input.classList.contains("zu-ep-model")) return false;
+      if (e.isComposing || e.keyCode === 229) return true;   // IME 组合态不抢键（01 分片 onKeydown 同口径）
+      if (e.key === "Escape") { if (epModelMenu.open) { epModelMenuClose(); e.stopPropagation(); } return true; }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return true;
+      var list = panel.querySelector(".zu-ep-model-list");
+      if (!list) return true;
+      if (e.key === "Enter") {
+        if (epModelMenu.open && epModelMenu.index >= 0) {
+          var items = epModelMenuVisible(list), it = items[epModelMenu.index], id = it && (it.dataset && it.dataset.value || it.getAttribute && it.getAttribute("data-value"));
+          if (id) { e.preventDefault(); epModelMenuPick(id); }
+        }
+        return true;
+      }
+      e.preventDefault();
+      epModelMenuOpen();
+      var items = epModelMenuVisible(list);
+      if (!epModelMenu.open || !items.length) return true;
+      epModelMenu.index = epModelMenu.index < 0 ? (e.key === "ArrowDown" ? 0 : items.length - 1) : (epModelMenu.index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      epModelMenuHighlight(items);
       return true;
     }
     function epModelsErrorText(result) {
@@ -2804,8 +2913,8 @@
         if (inactive() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) || serial !== epModelRequest || version !== epEditVersion) return;
         var list = panel.querySelector(".zu-ep-model-list");
         if (result && result.ok && Array.isArray(result.models)) {
-          list.textContent = "";
-          result.models.forEach(function (id) { var option = document.createElement("option"); option.value = id; list.appendChild(option); });
+          epModelListReset();
+          result.models.forEach(function (id) { list.appendChild(epModelItem(id)); });
           epModelCache[JSON.stringify([f.source, f.providerId, f.baseUrl, f.protocol])] = { models: result.models.slice(0, 200), at: Date.now() };
         }
         done && done(result);
@@ -3545,6 +3654,7 @@
         panel.querySelectorAll(".zu-ep-host-card").forEach(function (card) { card.setAttribute("aria-pressed", card === epCard ? "true" : "false"); var mark = card.querySelector(".zu-ep-host-check"); if (mark) mark.hidden = card !== epCard; });
         return;
       }
+      if (e.target.classList && e.target.classList.contains("zu-ep-model")) { epModelMenuOpen(); return; }   // v704：焦点中再点击输入框，重开/重过滤候选列表
       var epAction = e.target.closest && e.target.closest(".zu-ep-save,.zu-ep-hosts,.zu-ep-models,.zu-ep-remove,.zu-ep-reload");
       if (epAction) {
         var epStatus = panel.querySelector(".zu-ep-status"), ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
@@ -4050,6 +4160,21 @@
     gear.addEventListener("mouseleave", onGearUpdLeave);
     gear.addEventListener("blur", onGearUpdLeave);
     gear.addEventListener("keydown", function (e) { if (e.key === "Escape" && typeof hideUpdNoteTip === "function") hideUpdNoteTip(); });
+    /* v704 增强模型候选下拉事件（菜单实现在 epModelsErrorText 上方 v704 注记处）：focusin/点击
+     * 弹出、keydown 导航、候选 pointerdown 选中（preventDefault 防焦点转移，Windows Chromium 的
+     * button mousedown 夺焦会让 click 前的 blur 先关菜单，preventDefault 后两平台同稳）、focusout
+     * 关闭；外点关闭随 open 挂/摘（epModelMenuOutsideOff）。 */
+    panel.addEventListener("focusin", function (e) { if (e.target && e.target.classList && e.target.classList.contains("zu-ep-model")) epModelMenuOpen(); });
+    panel.addEventListener("keydown", function (e) { epModelMenuKey(e); });
+    panel.addEventListener("pointerdown", function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var item = t.closest(".zu-ep-model-item");
+      if (!item) return;
+      e.preventDefault();
+      epModelMenuPick(item.dataset && item.dataset.value || item.getAttribute && item.getAttribute("data-value") || "");
+    });
+    panel.addEventListener("focusout", function (e) { if (e.target && e.target.classList && e.target.classList.contains("zu-ep-model")) epModelMenuClose(); });
     panel.addEventListener("input", function (e) {
       var field = e.target;
       if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
@@ -4069,7 +4194,13 @@
         }
         if (field.classList.contains("zu-ep-search")) {
           var q = field.value.toLowerCase(); panel.querySelectorAll(".zu-ep-host-card").forEach(function (card) { card.hidden = card.textContent.toLowerCase().indexOf(q) < 0; });
-        } else { epEditVersion++; epSyncDirtyStatus(); epRender(); }
+        } else {
+          epEditVersion++; epSyncDirtyStatus(); epRender();
+          if (field.classList.contains("zu-ep-model")) {   // v704：选中回声消费 supp 抑制一次重开；正常输入照常弹出/过滤
+            if (epModelMenu.supp) epModelMenu.supp = false;
+            else epModelMenuOpen();
+          }
+        }
       }
     });
     panel.addEventListener("change", function (e) {
@@ -4113,7 +4244,7 @@
         else { epTest.status = ""; epTestRender(); }   // 清掉过期提示（如错误/校验文案），不带入新模式
         if (t2.classList.contains("zu-ep-source") || t2.classList.contains("zu-ep-protocol")) {
           panel.querySelector(".zu-ep-model").value = "";
-          panel.querySelector(".zu-ep-model-list").textContent = "";
+          epModelListReset();
         }
         if (t2.classList.contains("zu-ep-preset")) {
           var found = null;
