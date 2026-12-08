@@ -103,8 +103,8 @@ function makeEnv(opts = {}) {
     setFailRename: (v) => { env.failRename = v; },
     setCache: (validatedAtAgeMs, checkedAtAgeMs, dataText, etag) => {
       files.set(CACHE_FILE, JSON.stringify({ schemaVersion: 1, data: JSON.parse(dataText || fixture("valid-three.json")),
-        etag: etag === undefined ? '"seed-etag"' : etag, checkedAt: iso(Date.now() - (checkedAtAgeMs === undefined ? 3600e3 : checkedAtAgeMs)),
-        validatedAt: iso(Date.now() - (validatedAtAgeMs === undefined ? 3600e3 : validatedAtAgeMs)) }));
+        etag: etag === undefined ? '"seed-etag"' : etag, checkedAt: iso(Date.now() - (checkedAtAgeMs === undefined ? 60e3 : checkedAtAgeMs)),
+        validatedAt: iso(Date.now() - (validatedAtAgeMs === undefined ? 60e3 : validatedAtAgeMs)) }));
     },
     offline: () => { sandbox.netOnline = () => false; },
   };
@@ -240,7 +240,7 @@ test("IPC shapes: 404 maps to unpublished; with a fresh cache the failure answer
   assert.deepEqual(env.deliveries[0].shape, { ok: false, status: "error", data: null, reason: "unpublished" }, "无缓存失败");
 
   env = makeEnv();
-  env.setCache(3600e3, 3600e3);
+  env.setCache(60e3, 60e3);
   w = env.wire({ requestId: "nf2", force: true });
   w.req.deliver(404, {}, "");
   await w.done;
@@ -256,7 +256,7 @@ test("IPC shapes: redirects are refused without following (reason http), with an
   assert.equal(env.httpsRequests.length, 1, "绝不跟随重定向：只有第一跳");
 
   env = makeEnv();
-  env.setCache(3600e3, 3600e3);
+  env.setCache(60e3, 60e3);
   w = env.wire({ requestId: "rd2", force: true });
   w.req.deliver(301, { location: "https://evil.example/x" }, "");
   await w.done;
@@ -330,12 +330,12 @@ test("IPC shapes: offline never touches the network; fresh cache is shown, expir
 });
 
 /* ---------- TTL / 节流 / single-flight ---------- */
-test("TTL: a cache validated within 24h answers with zero network; force or expiry goes to the wire", async () => {
+test("TTL: a cache validated within 5min answers with zero network; force or expiry goes to the wire", async () => {
   const env = makeEnv();
-  env.setCache(3600e3, 3600e3);
+  env.setCache(60e3, 60e3);
   await env.send({ action: "supporters-get", requestId: "t1" });
   assert.deepEqual(env.deliveries[0].shape, { ok: true, status: "ready", data: JSON.parse(fixture("valid-three.json")), checkedAt: env.deliveries[0].shape.checkedAt, source: "cache", stale: false });
-  assert.equal(env.httpsRequests.length, 0, "24h 内零网络");
+  assert.equal(env.httpsRequests.length, 0, "5min 内零网络");
 
   let w = env.wire({ requestId: "t2", force: true });
   assert.equal(env.httpsRequests.length, 1, "force 绕过 TTL");
@@ -352,12 +352,12 @@ test("TTL: a cache validated within 24h answers with zero network; force or expi
   assert.equal(env.deliveries[2].shape.data.revision, 2, "换代整体替换（rev1 → rev2）");
 });
 
-test("TTL expiry: past 24h a non-force request goes to the wire", async () => {
+test("TTL expiry: past 5min a non-force request goes to the wire", async () => {
   const env2 = makeEnv();
   env2.files.set(CACHE_FILE, JSON.stringify({ schemaVersion: 1, data: JSON.parse(fixture("valid-three.json")),
     etag: '"seed-etag"', checkedAt: iso(Date.now() - 25 * 3600e3), validatedAt: iso(Date.now() - 25 * 3600e3) }));
   const w = env2.wire({ requestId: "t4" });
-  assert.equal(env2.httpsRequests.length, 1, "validatedAt 过 24h：非 force 也发请求");
+  assert.equal(env2.httpsRequests.length, 1, "validatedAt 过 5min：非 force 也发请求");
   assert.equal(w.req.headers["If-None-Match"], '"seed-etag"', "带缓存的请求带 If-None-Match");
   w.req.deliver(200, { etag: '"seed-etag"' }, fixture("valid-name-48.json"));
   await w.done;
@@ -469,7 +469,7 @@ test("cache atomicity: a failing rename keeps the old file, cleans the tmp and s
 
 test("cache display window: stale fallback needs checkedAt within 7 days", async () => {
   const env = makeEnv();
-  env.setCache(25 * 3600e3, 2 * 24 * 3600e3);   // validatedAt 过 24h：非 force 也发请求；checkedAt 2 天：失败可回 stale
+  env.setCache(25 * 3600e3, 2 * 24 * 3600e3);   // validatedAt 过 5min：非 force 也发请求；checkedAt 2 天：失败可回 stale
   let w = env.wire({ requestId: "d1" });
   w.req.deliver(500, {}, "");
   await w.done;

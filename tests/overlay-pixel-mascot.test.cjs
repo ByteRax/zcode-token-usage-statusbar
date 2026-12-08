@@ -360,6 +360,51 @@ test('status capsules lift only their own stage and restore it safely', () => {
   assert.match(h.ctx.ZU_MASCOT_STYLE, /data-polite="hide"\] \.zu-mascot-actor[^}]*pointer-events:none/);
 });
 
+test('dock remap follows structural changes only and refuses large jumps', () => {
+  const h = createHarness();
+  let buttons;
+  const mkBtn = (l, r) => ({ getClientRects: () => [{}], getBoundingClientRect: () => ({ left: l, right: r, width: r - l, height: 32 }) });
+  const row = { getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 476, bottom: 524, height: 48 }), querySelectorAll: () => buttons };
+  const scope = { querySelector: () => row };
+  const host = { closest: sel => sel === '[data-testid="v4-composer"]' ? scope : null, getBoundingClientRect: () => ({ top: 524, left: 500, right: 1000 }) };
+  const pet = { x: 125, y: 0, w: 72, userPlaced: false, stackedOn: null, el: { style: {} } };
+  const rec = { host, stage: { style: {}, clientWidth: 500 }, actors: [pet] };
+  // 首见：比例映射进胶囊区 [86,144]，位移 ≤24px 照搬
+  buttons = [mkBtn(600, 660), mkBtn(670, 730)];
+  h.ctx.zuMascotAdjustStage(rec, 1000);
+  const docked = pet.x;
+  assert.ok(Math.abs(docked - 104.5) < 2, 'first observation docks the pet proportionally, got ' + docked);
+  assert.equal(rec.dockN, 2);
+  // 内容性变宽（右缘 +30，计数/左缘不变）：只记账，宠物不动（旧门右缘 >8px 会瞬移——用户实报的弹飞）
+  buttons = [mkBtn(600, 660), mkBtn(670, 760)];
+  h.ctx.zuMascotAdjustStage(rec, 2100);
+  assert.equal(pet.x, docked, 'content width growth does not move the pet');
+  assert.equal(rec.dockRight, Math.ceil(760 - 500 - 14), 'width is still booked');
+  // 同结构重复观察：记账分支不得改写计数（写错会诱发下一拍有界微挪）
+  h.ctx.zuMascotAdjustStage(rec, 3200);
+  assert.equal(pet.x, docked, 'repeated observation with unchanged structure keeps the pet still');
+  // 结构性变化（胶囊 2→1）：照搬
+  buttons = [mkBtn(600, 660)];
+  h.ctx.zuMascotAdjustStage(rec, 4300);
+  assert.equal(pet.x, 86, 'button count change re-docks the pet');
+  assert.equal(pet.homeX, 86);
+  assert.equal(rec.dockN, 1);
+  // 结构性变化但需大位移（>24px）：宁可不搬，拒绝瞬移
+  buttons = [mkBtn(600, 660), mkBtn(900, 1000)];
+  h.ctx.zuMascotAdjustStage(rec, 5400);
+  assert.equal(pet.x, 86, 'a remap larger than 24px is refused');
+  assert.equal(rec.dockN, 2, 'dock state still follows the structure');
+  // 胶囊闪变消失重现（dockLeft 复位但 dockSeen 保留）：重现后的重映射同样受位移上限约束
+  pet.x = 380;   // 宠物已自行走远（等价 userPlaced 前的漫游位）
+  buttons = [];
+  h.ctx.zuMascotAdjustStage(rec, 6500);
+  assert.equal(rec.dockLeft, null, 'vanishing capsules reset the dock');
+  buttons = [mkBtn(600, 660), mkBtn(670, 730)];
+  h.ctx.zuMascotAdjustStage(rec, 7600);
+  assert.equal(pet.x, 380, 're-appearing capsules do not yank a far-away pet into the dock');
+  assert.equal(rec.dockN, 2, 'dock state follows the re-appeared structure');
+});
+
 test('queue raises the side floors while status capsules keep their own higher floor', () => {
   const h = createHarness();
   let queueVisible = true, queueTop = 470;

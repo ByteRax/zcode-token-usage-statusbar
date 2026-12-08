@@ -4,12 +4,14 @@ const vm = require('node:vm');
 
 const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
-/* v685 鸣谢与支持名单弹窗行为套件（specs/supporters.md 契约）：真 openMpShell/cleanupMpModal/
- * openSupportersModal/openContactSupportModal 切片直跑，DOM 桩带轻量 HTML 解析与逗号复合选择器
- * （名单视图 tabTrap 用 "button, input, select"）。pluginRequest 桩受控回执，能力帧
- * window.__zusagePluginState.supporters 可切换。重点打击面：九态渲染、展开/筛选/分页边界、
- * 链路状态（sup⇄contact 单层互切保留查询态）、gen×requestSeq×isConnected 迟到回包作废、
- * textContent 纪律（名单内容绝不喂 innerHTML）。 */
+/* v685 鸣谢与支持名单弹窗行为套件（specs/supporters.md 契约；v701 方案 A+ 紧凑改版随批重写）：
+ * 真 openMpShell/cleanupMpModal/openSupportersModal/openContactSupportModal 切片直跑，DOM 桩带
+ * 轻量 HTML 解析与逗号复合选择器。pluginRequest 桩受控回执，能力帧
+ * window.__zusagePluginState.supporters 可切换。重点打击面：八态渲染、紧凑骨架（无 Hero/无搜索/
+ * 无分页）、全量渲染与三行滚动结构、五列网格 CSS 契约、sup⇄contact 单层互切、
+ * gen×requestSeq×isConnected 迟到回包作废、textContent 纪律（名单内容绝不喂 innerHTML）。
+ * v701 退役用例（折叠 9/10、30/31+ 搜索/筛选/分页、no_match、链路查询态）：机制随 A+ 移除，
+ * 对应行为由「全量渲染 + 滚动」用例与源码契约钉接管。 */
 
 const shellSource = sliceOverlay('    /* 通用弹窗壳：body 级遮罩', '    /* v652 联系与支持弹窗：', { file: 'src/overlay/09-instance-settings-and-notes.js' });
 const csSource = sliceOverlay('    /* v652 联系与支持弹窗：', '    /* v685 支持者名单弹窗：', { file: 'src/overlay/09-instance-settings-and-notes.js' });
@@ -335,20 +337,36 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 3 位支持者');
   assert.ok(ov.querySelector('.zu-sup-status').hidden === true, '「更新于」日期行已移除（2026-12-08 用户指定）');
   assert.equal(ov.querySelector('.zu-sup-refresh').disabled, false);
-  /* 骨架齐备 */
+  /* 骨架齐备（v701 方案 A+：紧凑头 + 单行工具栏 + 滚动名单 + 单行底栏） */
   assert.ok(ov.querySelector('.zu-sup-body'), '内容区');
-  assert.ok(ov.querySelector('.zu-sup-gratitude strong'), '感谢块');
+  assert.match(ov.querySelector('.zu-sup-sub').textContent, /感谢每一份支持，让开源持续发生。/, '一行次级感谢文案');
   assert.ok(ov.querySelector('.zu-sup-rule'), '分隔');
   assert.match(ov.querySelector('.zu-sup-listhead strong').textContent, /支持者名单/);
   assert.ok(ov.querySelector('.zu-sup-foot .zu-sup-foot-note'), '底部排名与免责小字');
-  assert.ok(ov.querySelector('.zu-sup-foot .zu-sup-foot-line'), '底部感谢副行');
-  assert.ok(ov.querySelector('.zu-sup-hero-ico svg'), 'hero 居中大心（2026-12-08 用户结构稿）');
-  assert.match(ov.querySelector('.zu-sup-hero-sub').textContent, /因为有你们，开源之路不再孤单。/, 'hero 副行（用户指定）');
-  assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-grid\{display:flex;flex-wrap:wrap;justify-content:space-around/,
-    '网格 space-around（2026-12-08 用户指定对齐）');
-  assert.match(readOverlayPart('06-instance-dom-and-styles.js'), /\.zu-sup-avatar-img\{position:absolute;inset:0;.*?object-fit:cover\}/,
-    '头像 img 圆形覆盖样式');
-  assert.match(ov.querySelector('.zu-sup-cta').textContent, /我也想支持项目/);
+  assert.equal(ov.querySelector('.zu-sup-foot .zu-sup-foot-note').textContent, '排名不分先后 · 支持自愿，不影响任何功能', '声明按设计定稿文案');
+  assert.equal(ov.querySelector('.zu-sup-refresh').getAttribute('title'), '刷新支持者名单', '刷新 Tooltip（设计 §5）');
+  assert.equal(ov.querySelector('.zu-sup-refresh').getAttribute('aria-label'), '刷新支持者名单');
+  assert.match(supSource, /zuIcon\("heart", 18\)/, '标题行心形线性 icon（v701 放大 18px 注入；切片 DOM 桩无 insertBefore，DOM 断言不可用）');
+  assert.ok(ov.querySelector('.zu-sup-scroll .zu-sup-grid'), 'Grid 在滚动容器内（v701 拆分结构）');
+  const s06 = readOverlayPart('06-instance-dom-and-styles.js');
+  assert.match(s06, /\.zu-sup-grid\{display:grid;grid-template-columns:repeat\(var\(--sup-cols\),minmax\(0,1fr\)\);grid-auto-rows:var\(--sup-row\)/,
+    '五列 Grid（v701：repeat(var(--sup-cols)) + 固定行高）');
+  assert.match(s06, /\.zu-sup-scroll\{[^}]*max-height:calc\(var\(--sup-row\)\*3 \+ var\(--sup-rowgap\)\*2\)/,
+    '滚动区最多三行整高（3×78+2×14）');
+  assert.match(s06, /\.zu-sup-scroll\{[^}]*overscroll-behavior:contain/, '滚动不外传后方页面');
+  assert.match(s06, /\.zu-sup-ov \.zu-mp-modal\{box-sizing:border-box;[^}]*max-height:calc\(100vh - 32px\);max-height:calc\(100dvh - 32px\)/,
+    '壳钉 border-box + 帽=视口-32（UI-R P1-1：两种宿主 box-sizing 口径行为归一）');
+  assert.doesNotMatch(s06, /\.zu-sup-scroll\{[^}]*container-type/, '滚动容器不写 container-type（@container 命中的是壳；UI-R P3-1）');
+  assert.match(s06, /@container \(max-width:467px\)\{\.zu-sup-scroll\{--sup-cols:4\}\}/, '容器查询降列（设计表 §8）');
+  assert.match(s06, /@media \(max-width:541px\)\{\.zu-sup-scroll\{--sup-cols:4\}\}/, '旧宿主视口回落带');
+  assert.match(s06, /@media \(max-width:254px\)\{\.zu-sup-scroll\{--sup-cols:1\}\}/, '1 列回落带（UI-R P3-2 off-by-one）');
+  assert.match(s06, /\.zu-sup-avatar-img\{position:absolute;inset:0;.*?object-fit:cover\}/, '头像 img 圆形覆盖样式');
+  assert.match(s06, /\.zu-sup-person:hover \.zu-sup-avatar\{transform:scale\(1\.05\)\}/, '悬停 1.05 轻放大（transform 不重排）');
+  assert.match(s06, /@keyframes zuSupSpin\{to\{transform:rotate\(360deg\)\}\}/, '刷新旋转键帧');
+  assert.match(s06, /@media \(prefers-reduced-motion:reduce\)\{.{0,160}\.zu-sup-refresh\.zu-sup-spin svg\{animation:none!important\}\}/, 'reduced-motion 关旋转');
+  assert.doesNotMatch(supSource, /zu-sup-gratitude|zu-sup-hero|zu-sup-foot-line|zu-sup-filter|zu-sup-pager|zu-sup-more|zu-sup-search|zu-sup-year/,
+    'v701 退役结构零残留（Hero/搜索/分页/展开）');
+  assert.match(ov.querySelector('.zu-sup-cta').textContent, /支持项目/);
 });
 
 test('capability frame missing: UNAVAILABLE statebox copy, zero requests, refresh disabled even when clicked', () => {
@@ -375,7 +393,7 @@ test('reopen while open: no-op, no second request, focus lands on close', () => 
   assert.equal(ctx.__doc.activeElement.classList.contains('zu-mp-close'), true);
 });
 
-/* ---------- 九态渲染 ---------- */
+/* ---------- 八态渲染 ---------- */
 test('empty: heart statebox + 共 0 位支持者, no updated-date row', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
@@ -389,23 +407,25 @@ test('empty: heart statebox + 共 0 位支持者, no updated-date row', () => {
   assert.equal(ov.querySelector('.zu-sup-grid').hidden, true);
 });
 
-test('refreshing: keeps old list, disables refresh, no duplicate in-flight, reply updates grid', () => {
+test('refreshing: keeps old list, disables refresh, no duplicate in-flight, spin class follows in-flight, reply updates grid', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
   deliver(ctx, okPayload(mkRows(10)));
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 9, '折叠 9 条');
+  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 10, '全量渲染（无折叠）');
   ov.querySelector('.zu-sup-refresh').click();
   assert.equal(ctx.__reqs.length, 2);
   assert.equal(ctx.__reqs[1].extra && ctx.__reqs[1].extra.force === true, true, '刷新发 force:true');
   assert.match(ov.querySelector('.zu-sup-status').textContent, /正在刷新，保留已有名单…/);
   assert.equal(ov.querySelector('.zu-sup-refresh').disabled, true);
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 9, '旧名单保持');
+  assert.equal(ov.querySelector('.zu-sup-refresh').classList.contains('zu-sup-spin'), true, '刷新中旋转类（v701）');
+  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 10, '旧名单保持（不清空头像）');
   ov.querySelector('.zu-sup-refresh').click();   // 在途再点：不重复发
   assert.equal(ctx.__reqs.length, 2, '在途不重复发');
   deliver(ctx, okPayload(mkRows(12)));
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 9, '回包后恢复折叠视图（新数据）');
+  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 12, '回包后全量更新（新数据）');
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 12 位支持者');
   assert.equal(ov.querySelector('.zu-sup-refresh').disabled, false);
+  assert.equal(ov.querySelector('.zu-sup-refresh').classList.contains('zu-sup-spin'), false, '回包停转');
   assert.ok(ov.querySelector('.zu-sup-status').hidden === true, '回包后无「更新于」日期行');
 });
 
@@ -507,123 +527,36 @@ test('local 12s fallback timeout lands in the error view; retry restarts with fo
   assert.equal(ov.querySelectorAll('.zu-sup-person').length, 2);
 });
 
-/* ---------- 列表规则：折叠/展开/分页/筛选/排序 ---------- */
-function expandAndReply(ctx, n) {
+/* ---------- v701 全量渲染与滚动结构（折叠/展开/分页/筛选/搜索已随 A+ 退役） ---------- */
+function openAndReply(ctx, n) {
   const ov = ctx.open();
   deliver(ctx, okPayload(mkRows(n)));
   return ov;
 }
-test('boundaries 9/10: collapsed shows 9; ten rows give 查看全部 10 位, expand all and collapse back', () => {
-  const ctx9 = mkEnv();
-  const ov9 = expandAndReply(ctx9, 9);
-  assert.equal(ov9.querySelectorAll('.zu-sup-person').length, 9);
-  assert.equal(ov9.querySelector('.zu-sup-more').hidden, true, '≤9 无展开按钮');
-  const ctx = mkEnv();
-  const ov = expandAndReply(ctx, 10);
-  const more = ov.querySelector('.zu-sup-more');
-  assert.equal(more.hidden, false);
-  assert.equal(more.getAttribute('aria-expanded'), 'false');
-  assert.equal(more.textContent, '查看全部 10 位');
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 9);
-  more.click();
-  assert.equal(more.getAttribute('aria-expanded'), 'true');
-  assert.equal(more.textContent, '收起名单');
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 10, '≤30 展开全显');
-  assert.equal(ov.querySelector('.zu-sup-filter').hidden, true, '≤30 无筛选行');
-  assert.equal(ov.querySelector('.zu-sup-pager').hidden, true, '≤30 无分页');
-  more.click();
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 9, '收起回 9 条');
-  assert.equal(ov.querySelector('.zu-sup-more').textContent, '查看全部 10 位');
+test('v701 full render at every size: 1/5/6/11/15/16/50/100 rows all present, grid inside the scroll wrapper', () => {
+  for (const n of [1, 5, 6, 11, 15, 16, 50, 100]) {
+    const ctx = mkEnv();
+    const ov = openAndReply(ctx, n);
+    const grid = ov.querySelector('.zu-sup-grid');
+    assert.equal(grid.hidden, false, n + ' 人显示网格');
+    assert.equal(ov.querySelectorAll('.zu-sup-person').length, n, n + ' 人全量渲染（无 9 条折叠、无分页截断）');
+    assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 ' + n + ' 位支持者');
+    assert.ok(grid.parentElement.classList.contains('zu-sup-scroll'), '网格在滚动容器内');
+    assert.ok(ov.querySelector('.zu-sup-more') === null, '无展开按钮');
+    assert.ok(ov.querySelector('.zu-sup-pager') === null, '无分页');
+    assert.ok(ov.querySelector('.zu-sup-filter') === null, '无搜索/筛选行');
+  }
 });
 
-test('boundaries 1/30/31: single entry copy, 30 all-shown, 31 gains filter+pager with 24/page', () => {
-  const ctx1 = mkEnv();
-  const ov1 = expandAndReply(ctx1, 1);
-  assert.equal(ov1.querySelector('.zu-sup-count').textContent, '共 1 位支持者');
-  assert.equal(ov1.querySelectorAll('.zu-sup-person').length, 1);
-  assert.equal(ov1.querySelector('.zu-sup-more').hidden, true);
-  const ctx30 = mkEnv();
-  const ov30 = expandAndReply(ctx30, 30);
-  ov30.querySelector('.zu-sup-more').click();
-  assert.equal(ov30.querySelectorAll('.zu-sup-person').length, 30, '30 全显');
-  assert.equal(ov30.querySelector('.zu-sup-filter').hidden, true);
+test('v701 compact states: empty/one-row stay compact, statebox outside the scroll wrapper', () => {
   const ctx = mkEnv();
-  const ov = expandAndReply(ctx, 31);
-  ov.querySelector('.zu-sup-more').click();
-  assert.equal(ov.querySelector('.zu-sup-filter').hidden, false, '>30 展开给筛选行');
-  const search = ov.querySelector('.zu-sup-search');
-  const yearSel = ov.querySelector('.zu-sup-year');
-  assert.equal(search.getAttribute('aria-label'), '搜索昵称');
-  assert.equal(search.getAttribute('placeholder'), '搜索昵称');
-  assert.equal(yearSel.getAttribute('aria-label'), '按年份筛选');
-  const opts = yearSel.children.map((o) => o.textContent);
-  assert.deepEqual(opts, ['全部年份', '2025', '2024', '2023'], '年份选项降序 + 全部年份');
-  const pager = ov.querySelector('.zu-sup-pager');
-  assert.equal(pager.hidden, false);
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 24, '每页 24');
-  assert.equal(ov.querySelector('.zu-sup-pages').textContent, '1 / 2');
-  assert.equal(ov.querySelector('.zu-sup-prev').disabled, true);
-  ov.querySelector('.zu-sup-next').click();
-  assert.equal(ov.querySelector('.zu-sup-pages').textContent, '2 / 2');
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 7, '第二页 7 条');
-  assert.equal(ov.querySelector('.zu-sup-next').disabled, true);
-  ov.querySelector('.zu-sup-prev').click();
-  assert.equal(ov.querySelector('.zu-sup-pages').textContent, '1 / 2');
-  /* 展开重置页码：翻到第 2 页 → 收起 → 展开 回第 1 页 */
-  ov.querySelector('.zu-sup-next').click();
-  ov.querySelector('.zu-sup-more').click();   // 收起
-  ov.querySelector('.zu-sup-more').click();   // 再展开
-  assert.equal(ov.querySelector('.zu-sup-pages').textContent, '1 / 2', '展开/收起重置页码');
-});
-
-test('year filter and search combine; page resets to 0 on filter/search', () => {
-  const ctx = mkEnv();
-  const ov = expandAndReply(ctx, 31);
-  ov.querySelector('.zu-sup-more').click();
-  const search = ov.querySelector('.zu-sup-search');
-  search.value = '匿名';
-  search.dispatch('input');
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 1, '匿名行按展示名参与搜索');
-  search.value = '';
-  search.dispatch('input');   // 清搜索再做年份子步骤（否则查询与年份交集恒空）
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 24, '清搜索回全量第一页');
-  ov.querySelector('.zu-sup-next').click();   // page=1
-  const yearSel = ov.querySelector('.zu-sup-year');
-  yearSel.value = '2024';
-  yearSel.dispatch('change');
-  assert.equal(ov.querySelector('.zu-sup-pages').textContent, '1 / 1', '筛选重置页码');
-  const expected2024 = mkRows(31).filter((r) => r.month === '2024-06').length;
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, expected2024, '匿名行无年份被年份筛掉');
-  assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 31 位支持者', '总人数不随筛选变化');
-  search.value = 'alice';
-  search.dispatch('input');
-  const aliceTotal = mkRows(31).filter((r) => !r.anonymous && r.name.toLocaleLowerCase().indexOf('alice') >= 0 && r.month === '2024-06').length;
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, aliceTotal, '搜索按 displayName includes + 年份叠加');
-  search.value = 'alice';
-  search.dispatch('input');   // 同值不重渲不发
-  assert.equal(ctx.__reqs.length, 1);
-});
-
-test('no_match (expanded >30, filtered to zero): statebox + 清除筛选 restores and focuses search; total count untouched', () => {
-  const ctx = mkEnv();
-  const ov = expandAndReply(ctx, 31);
-  ov.querySelector('.zu-sup-more').click();
-  const search = ov.querySelector('.zu-sup-search');
-  search.value = 'zzz-no-such-name';
-  search.dispatch('input');
+  const ov = openAndReply(ctx, 0);
   assert.equal(ov.querySelector('.zu-sup-grid').hidden, true);
-  const box = ov.querySelector('.zu-sup-statebox');
-  assert.match(box.textContent, /没有匹配的支持者/);
-  const clear = box.querySelector('.zu-sup-clear');
-  assert.ok(clear, '清除筛选按钮');
-  assert.equal(clear.textContent, '清除筛选');
-  assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 31 位支持者', '不改变总人数');
-  clear.click();
-  assert.equal(ov.querySelector('.zu-sup-grid').hidden, false, '回默认视图');
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 24, '展开全量第一页');
-  assert.equal(search.value, '', 'query 已清');
-  assert.equal(ov.querySelector('.zu-sup-year').value, '', 'year 已清');
-  assert.equal(ctx.__doc.activeElement, search, '聚焦搜索框');
+  assert.equal(ov.querySelector('.zu-sup-statebox').hidden, false, '空态走紧凑状态盒');
+  assert.equal(ov.querySelector('.zu-sup-statebox').parentElement.classList.contains('zu-sup-body'), true, '状态盒不在滚动容器内');
+  const ctx1 = mkEnv();
+  const ov1 = openAndReply(ctx1, 1);
+  assert.equal(ov1.querySelectorAll('.zu-sup-person').length, 1, '1 人一行，无占位空行');
 });
 
 test('sort: month desc, null month last, same month by id asc — and DOM order follows', () => {
@@ -661,7 +594,7 @@ test('person cells: anonymous heart avatar, named first grapheme, month format, 
   assert.ok(anon.querySelector('.zu-sup-month') === null, '匿名行不显示月份（契约双 null）');
   assert.equal(named.querySelector('.zu-sup-avatar').textContent, 'B', '具名取首字');
   assert.equal(named.querySelector('.zu-sup-name').textContent, 'ByteRan');
-  assert.equal(named.querySelector('.zu-sup-name').title, 'ByteRan', 'title=全名');
+  assert.equal(named.querySelector('.zu-sup-name').title, 'ByteRan · 2024.02', 'title=全名+支持日期（v701 设计 §6.5）');
   assert.equal(named.querySelector('.zu-sup-month').textContent, '2024.02', 'YYYY.MM');
   assert.equal(emoji.querySelector('.zu-sup-avatar').textContent, '🌟', '字素簇首字（Intl.Segmenter）');
   const av = named.querySelector('.zu-sup-avatar');
@@ -678,7 +611,7 @@ test('xss: hostile name stays textContent, never parsed into DOM', () => {
   assert.equal(grid.querySelectorAll('b').length, 0, '无 b 节点');
   const name = ov.querySelector('.zu-sup-name');
   assert.equal(name.textContent, evil, '原样文本');
-  assert.equal(name.title, evil);
+  assert.equal(name.title, evil + ' · 2025.01', 'title 走属性赋值（不解析标记）+ 日期后缀');
   const av = ov.querySelector('.zu-sup-avatar');
   assert.equal(av.children.length, 0, '具名头像为纯文本首字（不解析标记）');
   assert.equal(av.textContent, '<', '首字符取自 name 且走 textContent（安全）');
@@ -722,14 +655,10 @@ test('late reply after close: no mutation, no throw; stale callback after reopen
   assert.equal(ov2.querySelectorAll('.zu-sup-person').length, 3);
 });
 
-test('theme flip: re-render keeps expanded/query state with zero new requests and flips avatar palette', () => {
+test('theme flip: full re-render with zero new requests and flips avatar palette (v701: no query state to keep)', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
-  deliver(ctx, okPayload(mkRows(31)));
-  ov.querySelector('.zu-sup-more').click();
-  const search = ov.querySelector('.zu-sup-search');
-  search.value = 'alice-';
-  search.dispatch('input');
+  deliver(ctx, okPayload(mkRows(12)));
   const beforeCount = ov.querySelectorAll('.zu-sup-person').length;
   const avBefore = ov.querySelector('.zu-sup-avatar').style['--zu-sup-av-bg'];
   const reqCount = ctx.__reqs.length;
@@ -737,19 +666,17 @@ test('theme flip: re-render keeps expanded/query state with zero new requests an
   ctx.mpModalThemeSync(true);   // 宿主语义：lite=true=浅色（壳 toggle("zu-light", lite)）
   assert.ok(ov.classList.contains('zu-light'), '壳 zu-light 同步');
   assert.equal(ctx.__reqs.length, reqCount, '主题重渲零新请求');
-  assert.equal(search.value, 'alice-', '查询态保持');
-  assert.equal(ov.querySelector('.zu-sup-more').getAttribute('aria-expanded'), 'true', '展开态保持');
-  assert.equal(ov.querySelectorAll('.zu-sup-person').length, beforeCount, '过滤结果一致');
+  assert.equal(ov.querySelectorAll('.zu-sup-person').length, beforeCount, '名单照常全量渲染');
+  assert.equal(ov.querySelector('.zu-sup-count').textContent, '共 12 位支持者', '人数保持');
   assert.notEqual(ov.querySelector('.zu-sup-avatar').style['--zu-sup-av-bg'], avBefore, '头像双主题换挡');
 });
 
-test('tab trap covers input and select (button, input, select)', () => {
+test('tab trap covers buttons (v701: no input/select in the list view)', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
-  deliver(ctx, okPayload(mkRows(31)));
-  ov.querySelector('.zu-sup-more').click();
+  deliver(ctx, okPayload(mkRows(6)));
   const trap = ctx.__doc.keydownCaps[1];   // 第二个捕获监听 = sup tabTrap
-  assert.match(supSource, /querySelectorAll\("button, input, select"\)/, 'trap 选择器必须含 input/select（名单视图有输入框与下拉）');
+  assert.match(supSource, /querySelectorAll\("button"\)/, 'trap 选择器只含按钮（名单视图无输入控件）');
   const tab = (shift) => ({ key: 'Tab', prevented: false, preventDefault() { this.prevented = true; }, shiftKey: !!shift, stopPropagation() {} });
   const close = ov.querySelector('.zu-mp-close');
   const cta = ov.querySelector('.zu-sup-cta');
@@ -771,15 +698,12 @@ test('tab trap covers input and select (button, input, select)', () => {
   assert.equal(ctx.__doc.activeElement, close, '弹窗外焦点拉回循环集合');
 });
 
-/* ---------- 链路状态：sup ⇄ contact 单层互切 ---------- */
-test('chain: sup → contact (CTA) keeps query state; contact → sup (restore) re-requests non-force and restores; closing the chain resets', () => {
+/* ---------- 单层互切（v701：无链路查询态，重开即当前数据态） ---------- */
+test('chain: sup → contact (CTA) → sup re-requests non-force and renders fresh; closing resets to a plain reopen', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
-  deliver(ctx, okPayload(mkRows(31)));
-  ov.querySelector('.zu-sup-more').click();
-  ov.querySelector('.zu-sup-next').click();   // page=1
-  assert.equal(ov.querySelector('.zu-sup-pages').textContent, '2 / 2');
-  ov.querySelector('.zu-sup-cta').click();   // 我也想支持项目 → 单层切往二维码弹窗
+  deliver(ctx, okPayload(mkRows(6)));
+  ov.querySelector('.zu-sup-cta').click();   // 支持项目 → 单层切往二维码弹窗
   assert.ok(ctx.mpModal.classList.contains('zu-cs-ov'), '单层切换：当前是二维码弹窗');
   assert.equal(ctx.__doc.body.querySelectorAll('.zu-mp-ov').length, 1, '同一时刻只有一层弹窗');
   const supnav = ctx.mpModal.querySelector('.zu-cs-supnav-btn');
@@ -787,21 +711,18 @@ test('chain: sup → contact (CTA) keeps query state; contact → sup (restore) 
   supnav.click();
   const ov2 = ctx.mpModal;
   assert.ok(ov2.classList.contains('zu-sup-ov'), '导航回名单弹窗');
-  assert.equal(ctx.__reqs.length, 2, 'restore 重新发非 force 请求');
-  assert.equal(ctx.__reqs[1].extra && ctx.__reqs[1].extra.force === false, true, 'restore 重发非 force');
-  deliver(ctx, okPayload(mkRows(31)));
-  assert.equal(ov2.querySelector('.zu-sup-more').getAttribute('aria-expanded'), 'true', '展开态恢复');
-  assert.equal(ov2.querySelector('.zu-sup-pages').textContent, '2 / 2', '页码恢复');
-  assert.ok(ov2.querySelector('.zu-sup-filter').hidden === false, '筛选行恢复');
-  /* 整条链路关闭 → 重开默认折叠 */
+  assert.equal(ctx.__reqs.length, 2, '回名单重发非 force 请求');
+  assert.equal(ctx.__reqs[1].extra && ctx.__reqs[1].extra.force === false, true, '重发非 force');
+  deliver(ctx, okPayload(mkRows(6)));
+  assert.equal(ov2.querySelectorAll('.zu-sup-person').length, 6, '全量渲染（无查询态可恢复也无残留）');
+  /* 整条链路关闭 → 重开即普通打开 */
   closeByEsc(ctx);
   assert.equal(ctx.mpModal, null);
   const ov3 = ctx.open();
   assert.equal(ctx.__reqs.length, 3);
-  deliver(ctx, okPayload(mkRows(31)));
-  assert.equal(ov3.querySelector('.zu-sup-more').getAttribute('aria-expanded'), 'false', '链路关闭后重开默认折叠');
-  assert.equal(ov3.querySelector('.zu-sup-filter').hidden, true, '查询态不复活');
-  assert.equal(ov3.querySelector('.zu-sup-pager').hidden, true);
+  deliver(ctx, okPayload(mkRows(6)));
+  assert.equal(ov3.querySelectorAll('.zu-sup-person').length, 6, '重开照常渲染');
+  assert.ok(ov3.querySelector('.zu-sup-filter') === null, '查询态结构不复活');
 });
 
 test('CTA and supnav: both directions are single-layer switches and never send supporters requests from the contact modal', () => {
@@ -816,24 +737,24 @@ test('CTA and supnav: both directions are single-layer switches and never send s
   assert.equal(ctx.mpModal.querySelectorAll('[data-zu-cs-box]').length, 2);
   ctx.mpModal.querySelector('.zu-cs-supnav-btn').click();
   assert.ok(ctx.mpModal.classList.contains('zu-sup-ov'), '回切名单');
-  assert.equal(ctx.__reqs.length, reqsAfterSup + 1, '回切重新请求（restore 路径）');
+  assert.equal(ctx.__reqs.length, reqsAfterSup + 1, '回切重新请求（普通打开路径）');
 });
 
-test('english locale: count/status/expand/error copy is bilingual inline', () => {
+test('english locale: title/sub/count/status/refresh/error copy is bilingual inline', () => {
   const ctx = mkEnv({ lang: 'en' });
   const ov = ctx.open();
   assert.match(ov.querySelector('.zu-mp-title').textContent, /^Supporters$/);
+  assert.match(ov.querySelector('.zu-sup-sub').textContent, /keeping open source going/, '头部感谢文案');
+  assert.equal(ov.querySelector('.zu-sup-refresh').getAttribute('title'), 'Refresh supporters');
   deliver(ctx, okPayload(mkRows(3)));
   assert.equal(ov.querySelector('.zu-sup-count').textContent, '3 supporters');
   assert.ok(ov.querySelector('.zu-sup-status').hidden === true, 'no updated-date row');
-  assert.match(ov.querySelector('.zu-sup-hero-sub').textContent, /never lonely/);
   ov.querySelector('.zu-sup-refresh').click();
   assert.match(ov.querySelector('.zu-sup-status').textContent, /Refreshing · keeping the current list…/);
   deliver(ctx, okPayload(mkRows(10)));
-  const more = ov.querySelector('.zu-sup-more');
-  assert.equal(more.textContent, 'View all 10 supporters');
-  more.click();
-  assert.equal(more.textContent, 'Collapse list');
+  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 10, 'full render, no expand button');
+  assert.equal(ov.querySelector('.zu-sup-foot .zu-sup-foot-note').textContent, 'No ranking · Voluntary support never affects features');
+  assert.match(ov.querySelector('.zu-sup-cta').textContent, /Support the project/);
   ov.querySelector('.zu-sup-refresh').click();
   deliver(ctx, { ok: false, status: 'error', reason: 'x', data: null });
   const box = ov.querySelector('.zu-sup-statebox');

@@ -10,6 +10,7 @@
 退出码 0 但缺汇总 / 0 用例 / 被看门狗终止一律不判绿。
 """
 import contextlib
+import fnmatch
 import io
 import itertools
 import json
@@ -3084,6 +3085,50 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIsNotNone(match, err)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(match.group(1)), 0)
+
+
+class CheckAllCiWorkflowContractTests(unittest.TestCase):
+    """ci.yml 失败产物上传 glob 必须覆盖 check_all 在单/多分片模式下产出的全部日志名（WDA-139）。"""
+
+    @staticmethod
+    def _upload_log_globs():
+        text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        marker = "Upload test logs (on failure)"
+        start = text.find(marker)
+        if start < 0:
+            raise AssertionError("ci.yml 缺少 Upload test logs 步骤")
+        section = text[start:]
+        path_match = re.search(r"path:\s*\|\n((?:\s+\S.*\n)+)", section)
+        if not path_match:
+            raise AssertionError("ci.yml 缺少 Upload test logs 的 path 块")
+        globs = []
+        for raw in path_match.group(1).splitlines():
+            line = raw.strip()
+            if line and "zusage-check-*/" in line:
+                globs.append(line.split("zusage-check-*/", 1)[1])
+        return globs
+
+    def test_ci_upload_artifact_globs_cover_sharded_test_logs(self):
+        globs = self._upload_log_globs()
+        self.assertTrue(globs, "ci.yml 应声明至少一条 zusage-check-* 日志上传路径")
+        py_files = [ROOT / "tests" / f"test_dummy_{i}.py" for i in range(4)]
+        node_files = [ROOT / "tests" / f"dummy-{i}.test.cjs" for i in range(2)]
+        stems = set()
+        for py_jobs in (1, 2, 3):
+            for _cat, _label, _cmd, stem in check_all.test_commands(
+                    "node", node_files=node_files, python_files=py_files, python_jobs=py_jobs):
+                stems.add(stem)
+        for _cat, _label, _cmd, stem in check_all.test_commands(
+                "node", node_files=node_files, python_files=None):
+            stems.add(stem)
+        for _cat, _label, _cmd, stem in check_all.test_commands(
+                "node", node_files=node_files, python_files=py_files, concurrency_flag=False):
+            stems.add(stem)
+        self.assertIn("python-test-01", stems)
+        self.assertIn("python-test-02", stems)
+        missing = [f"{stem}.log" for stem in sorted(stems)
+                   if not any(fnmatch.fnmatch(f"{stem}.log", pat) for pat in globs)]
+        self.assertEqual(missing, [], f"ci.yml 上传 glob {globs!r} 漏掉了日志：{missing!r}")
 
 
 if __name__ == "__main__":

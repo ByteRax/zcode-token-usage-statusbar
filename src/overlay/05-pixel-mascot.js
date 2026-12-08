@@ -1020,7 +1020,7 @@
       var rr = row.getBoundingClientRect(), floorTop = hr.top - queueLift;
       var rowStyle = typeof getComputedStyle === "function" ? getComputedStyle(row) : null;
       var rowVisible = !rowStyle || (rowStyle.visibility !== "hidden" && rowStyle.display !== "none" && rowStyle.opacity !== "0");
-      var buttons = row.querySelectorAll('[data-status-capsule]'), visible = false, minLeft = Infinity, maxRight = -Infinity;
+      var buttons = row.querySelectorAll('[data-status-capsule]'), visible = false, minLeft = Infinity, maxRight = -Infinity, dockN = 0;
       for (var j = 0; rowVisible && j < buttons.length; j++) {
         var b = buttons[j];
         if (!b.getClientRects || !b.getClientRects().length) continue;
@@ -1028,7 +1028,8 @@
         if (bs && (bs.visibility === "hidden" || bs.display === "none" || bs.opacity === "0")) continue;
         var br = b.getBoundingClientRect();
         if (br.width > 0 && br.height > 0 && br.right > hr.left && br.left < hr.right) {
-          visible = true; minLeft = Math.min(minLeft, Math.max(hr.left, br.left)); maxRight = Math.max(maxRight, Math.min(hr.right, br.right));
+          visible = true; dockN++;
+          minLeft = Math.min(minLeft, Math.max(hr.left, br.left)); maxRight = Math.max(maxRight, Math.min(hr.right, br.right));
         }
       }
       if (visible && rr.height > 0 && rr.top < floorTop && rr.bottom > floorTop - 56) {
@@ -1068,7 +1069,17 @@
     }
     rec.targetLeft = targetLeft; rec.targetRight = targetRight;
     if (liftChanged && rec.habSyncGround) rec.habSyncGround();   // v571 摆件随新地面落位（数据就绪后）
-    if (targetLeft !== null && (rec.dockLeft == null || Math.abs(rec.dockLeft - targetLeft) > 8 || Math.abs(rec.dockRight - targetRight) > 8)) {
+    /* v705 dock 重映射只认结构性变化（可见胶囊增减 / 行左缘移动 >8px / 新舞台首见自举），且除首见外
+     * 单只演员位移 >24px 不搬：ZCode 4.2 会话胶囊宽度随内容抖动（处理中/文件变更计数）、胶囊还会短瞬
+     * 消失重现（活体 11 秒采样 0↔161px 闪变实证），旧门（右缘 >8px ＋ dockLeft 复位后首见无条件重映射）
+     * 在会话期间频繁触发，把非 userPlaced 宠物按全舞台比例瞬间拉进胶囊区——甩抛拖住宠物时 AdjustStage
+     * 冻结、松手「落地」一刻结算累计位移，表现即「落地向右弹飞，片刻后回到原位」（2026-12-09 用户实报，
+     * 真机 CDP 复现实证）。dockSeen 只在舞台重建时归零：胶囊闪变重现不算新舞台，重映射一律受位移上限
+     * 约束；内容性宽度抖动只记账不搬宠物。 */
+    var firstDock = !rec.dockSeen;
+    var structureChanged = !!rec.dockSeen && (rec.dockN !== dockN ||
+      (rec.dockLeft != null && Math.abs(rec.dockLeft - targetLeft) > 8));
+    if (targetLeft !== null && (firstDock || structureChanged)) {
       var stageWidth = rec.stage.clientWidth;
       if (stageWidth > 0) {
         for (var k = 0; k < rec.actors.length; k++) {
@@ -1077,14 +1088,18 @@
           var fullMax = Math.max(0, stageWidth - 36 - a.w);
           var from = Math.max(0, Math.min(fullMax, targetLeft));
           var to = Math.max(from, Math.min(fullMax, targetRight - a.w));
-          a.x = from + (fullMax ? Math.max(0, Math.min(1, a.x / fullMax)) : 0) * (to - from);
+          var nx2 = from + (fullMax ? Math.max(0, Math.min(1, a.x / fullMax)) : 0) * (to - from);
+          if (!firstDock && Math.abs(nx2 - a.x) > 24) continue;   // 大位移宁可不动：瞬移即用户实报的「弹飞」
+          a.x = nx2;
           a.homeX = a.x;
           a.el.style.transform = "translate3d(" + Math.round(a.x) + "px," + a.y + "px,0)";
         }
       }
-      rec.dockLeft = targetLeft; rec.dockRight = targetRight;
+      rec.dockLeft = targetLeft; rec.dockRight = targetRight; rec.dockN = dockN; rec.dockSeen = true;
     } else if (targetLeft === null) {
-      rec.dockLeft = rec.dockRight = null;
+      rec.dockLeft = rec.dockRight = null; rec.dockN = 0;   // dockSeen 保留：胶囊闪变重现不算新舞台
+    } else {
+      rec.dockRight = targetRight; rec.dockN = dockN;   // 内容性抖动只记账
     }
     rec.liftHidden = hidden;
     if (g) g.stageW = rec.stage.clientWidth;   // 物理环按此消费舞台宽度，免每帧 clientWidth 强制布局
@@ -2309,6 +2324,7 @@
     }
     rec.actors = [];
     rec.targetLeft = rec.targetRight = rec.dockLeft = rec.dockRight = null;
+    rec.dockSeen = false; rec.dockN = 0;   // v705 重铺＝新演员集新自举（与 dock 重映射注释的「舞台重建」口径一致）
     rec.liftCheckAt = 0;
     zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走环境层画布，dispose 让下一拍换宿主重建
     rec.stage.innerHTML = "";

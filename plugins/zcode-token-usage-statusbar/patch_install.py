@@ -702,7 +702,12 @@ def _relay_check_status(entry, package):
         updated = transform_mobile_entry(entry, "apply", package=package)
     except RelayPatchError as error:
         return False, L(f"无法检查（{error}）", f"unavailable ({error})")
-    if updated == entry:
+    try:
+        # 完整 install() 会在中继钩子之上再加 getLogin 身份桥；两态都算中继补丁已就绪（WDA-135）。
+        expected = transform_remote_login_entry(updated, "apply")
+    except RelayPatchError:
+        expected = updated
+    if entry in (updated, expected):
         return True, L("已注入", "patched")
     if _STASH_MARKER in entry or _UPLINK_MARKER in entry or _UPLINK_GENERATION_MARKER in entry:
         return False, L("可升级或补齐", "can be upgraded or completed")
@@ -1593,9 +1598,11 @@ def publish_external_pending(stage, source=None, operation="install"):
     stage 必须与运行目录同盘（发布是 os.replace 改名，跨盘 WinError 17 无法重试；
     issue #783：外部调用者把 stage 放在别盘时此处 fail-fast 报因，不再落 WinError 17）。"""
     stage = Path(stage)
-    if stage.drive != TMP.drive:
+    stage_drive = Path(os.path.abspath(str(stage))).drive
+    tmp_drive = Path(os.path.abspath(str(TMP))).drive
+    if os.path.normcase(stage_drive) != os.path.normcase(tmp_drive):
         raise PendingTmpError(
-            f"stage 必须与运行目录同盘（{TMP.drive}），当前在 {stage.drive or '(无盘符)'}："
+            f"stage 必须与目标目录同盘（{tmp_drive}），当前在 {stage_drive or '(无盘符)'}："
             "发布是 os.replace 改名，跨盘无法完成（WinError 17）。请先把 stage 移到同盘再调用。")
     source = source if source is not None else source_fingerprint(ASAR)
     with _target_lock():
@@ -1914,6 +1921,11 @@ def supplement_patches(plan_bridge=None, *, snapshot=None):
                 modify.update(bridge_modify)
             try:
                 relay_entry = transform_mobile_entry(entry, "apply", package=package)
+                try:
+                    # 与 _install() 同序组合 getLogin 身份桥，防补装剥掉已装身份桥触发 pending 乒乓（WDA-135）。
+                    relay_entry = transform_remote_login_entry(relay_entry, "apply")
+                except RelayPatchError:
+                    pass
                 if relay_entry == entry:
                     report["relay"] = {"status": "present"}
                 else:

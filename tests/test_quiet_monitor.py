@@ -957,6 +957,123 @@ class QuietMonitorTests(unittest.TestCase):
             plain = module("quiet_noflag_test", ROOT / "install_monitor.py")
         self.assertFalse(plain.QUIET)
 
+    @staticmethod
+    def _query_process_image(kernel32, handle):
+        """Windows：查询句柄对应的可执行映像路径；进程已退出或查询失败返回 None。"""
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_uint(len(buf))
+        fn = kernel32.QueryFullProcessImageNameW
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint)]
+        fn.restype = ctypes.c_int
+        if not fn(ctypes.c_void_p(handle), 0, buf, ctypes.byref(size)):
+            return None
+        return buf.value
+
+    @staticmethod
+    def _get_process_exit_code(kernel32, handle):
+        code = ctypes.c_uint(0)
+        fn = kernel32.GetExitCodeProcess
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+        fn.restype = ctypes.c_int
+        if not fn(ctypes.c_void_p(handle), ctypes.byref(code)):
+            return None
+        return code.value
+
+    def _verify_wmi_monitor_exit(self, pid, interpreter, log_path, *, kernel32=None,
+                                 query_image=None, get_exit_code=None,
+                                 wait_ms=30000, log_timeout=5.0):
+        """验证 WMI 脱离拉起的 quiet 监控真正执行并干净退出（WDA-140）。
+
+        Win32_Process.Create 是异步的：无 pending 包的 pythonw 往往在 powershell 回传 PID
+        前就已跑完退出，OpenProcess(pid) 因而返回 NULL（或更糟，并发下 PID 被无关进程复用）。
+        因此：①句柄可开时先核对映像路径防误杀复用 PID、只对确认的 pythonw 等待与查退出码；
+        ②无论句柄是否赶上存活窗，均以 install-monitor.log 里的 [<pid>] 记录作正面执行证据。
+        """
+        if kernel32 is None:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if query_image is None:
+            query_image = lambda h: self._query_process_image(kernel32, h)
+        if get_exit_code is None:
+            get_exit_code = lambda h: self._get_process_exit_code(kernel32, h)
+        open_fn = kernel32.OpenProcess
+        if hasattr(open_fn, "restype"):
+            open_fn.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+            open_fn.restype = ctypes.c_void_p
+        # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
+        handle = open_fn(0x00101001, False, pid)
+        if handle:
+            try:
+                image = query_image(handle)
+                same_image = (image is not None and
+                              os.path.normcase(os.path.abspath(image))
+                              == os.path.normcase(os.path.abspath(interpreter)))
+                if image is None or same_image:
+                    wait_fn = kernel32.WaitForSingleObject
+                    if hasattr(wait_fn, "argtypes"):
+                        wait_fn.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                        wait_fn.restype = ctypes.c_uint
+                    if wait_fn(ctypes.c_void_p(handle), wait_ms) != 0:   # WAIT_OBJECT_0
+                        if same_image:
+                            term_fn = kernel32.TerminateProcess
+                            if hasattr(term_fn, "argtypes"):
+                                term_fn.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                                term_fn.restype = ctypes.c_int
+                            term_fn(ctypes.c_void_p(handle), 1)
+                        self.fail("监控未在 30s 内干净退出")
+                    exit_code = get_exit_code(handle)
+                    if exit_code is not None:
+                        self.assertEqual(exit_code, 0, f"监控非零退出：exit_code={exit_code}")
+            finally:
+                close_fn = kernel32.CloseHandle
+                if hasattr(close_fn, "argtypes"):
+                    close_fn.argtypes = [ctypes.c_void_p]
+                    close_fn.restype = ctypes.c_int
+                close_fn(ctypes.c_void_p(handle))
+        marker = f"[{pid}] no relaunch request"
+        deadline = time.monotonic() + log_timeout
+        content = ""
+        while True:
+            if log_path.exists():
+                content = log_path.read_text(encoding="utf-8", errors="replace")
+                if marker in content:
+                    return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        self.fail(f"监控日志未出现预期退出记录 {marker!r}（log_exists={log_path.exists()}, tail={content[-200:]!r}）")
+
+    def test_wmi_monitor_verifier_accepts_fast_exit_proven_by_monitor_log(self):
+        # WDA-140 回归：子监控在 powershell 回传 PID 前已干净退出（OpenProcess 返回 NULL），
+        # 只要 install-monitor.log 留下同 PID 的退出记录即判通过，不再误红。
+        log_path = self.runtime / "install-monitor.log"
+        log_path.write_text("2026-12-08 22:00:00 [4321] no relaunch request (finalize without in-app restart)\n",
+                            encoding="utf-8")
+        fake_k32 = mock.Mock()
+        fake_k32.OpenProcess.return_value = 0
+        self._verify_wmi_monitor_exit(4321, r"C:\Py\pythonw.exe", log_path,
+                                      kernel32=fake_k32, log_timeout=0.2)
+        fake_k32.WaitForSingleObject.assert_not_called()
+        fake_k32.TerminateProcess.assert_not_called()
+        # 反证：日志缺失该 PID 记录时仍必须失败，不能对无效/崩溃拉起假绿
+        with self.assertRaises(AssertionError):
+            self._verify_wmi_monitor_exit(9999, r"C:\Py\pythonw.exe", log_path,
+                                          kernel32=fake_k32, log_timeout=0.05)
+
+    def test_wmi_monitor_verifier_never_terminates_reused_unrelated_pid(self):
+        # WDA-140 回归：并发下旧 PID 被无关进程复用时，绝不能等待或 TerminateProcess 误杀它。
+        log_path = self.runtime / "install-monitor.log"
+        log_path.write_text("2026-12-08 22:00:00 [4321] no relaunch request (finalize without in-app restart)\n",
+                            encoding="utf-8")
+        fake_k32 = mock.Mock()
+        fake_k32.OpenProcess.return_value = 99
+        self._verify_wmi_monitor_exit(4321, r"C:\Py\pythonw.exe", log_path,
+                                      kernel32=fake_k32,
+                                      query_image=lambda _h: r"C:\Windows\System32\notepad.exe",
+                                      log_timeout=0.2)
+        fake_k32.WaitForSingleObject.assert_not_called()
+        fake_k32.TerminateProcess.assert_not_called()
+        fake_k32.CloseHandle.assert_called_once()
+
     @unittest.skipIf(os.name != "nt", "WMI 实机拉起仅在 Windows 验证")
     def test_windows_wmi_spawn_real_monitor_exits_cleanly(self):
         # 行为级实机验证：真实 WMI 创建 pythonw 监控（无待收尾包 → quiet_finalize
@@ -967,18 +1084,7 @@ class QuietMonitorTests(unittest.TestCase):
         pid = self.patch._spawn_via_wmi(
             [interpreter, str(ROOT / "install_monitor.py"), "0", str(self.asar), str(self.runtime), "--quiet"])
         self.assertIsNotNone(pid)
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = ctypes.c_void_p
-        handle = kernel32.OpenProcess(0x00100001, False, pid)   # SYNCHRONIZE | PROCESS_TERMINATE
-        self.assertTrue(handle, "WMI 返回的 PID 不可等待")
-        try:
-            kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-            if kernel32.WaitForSingleObject(handle, 30000) != 0:   # WAIT_OBJECT_0
-                # 监控不在测试进程树内（父进程 WmiPrvSE）：超时先终止再失败，不留孤儿
-                kernel32.TerminateProcess(ctypes.c_void_p(handle), 1)
-                self.fail("监控未在 30s 内干净退出")
-        finally:
-            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        self._verify_wmi_monitor_exit(pid, interpreter, self.runtime / "install-monitor.log")
 
     def test_oserror_retry_stops_at_one_day_deadline(self):
         self.pending()

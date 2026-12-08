@@ -407,7 +407,7 @@ test('v685 supnav row: one nav button at the bottom above the live region; click
 });
 
 /* v697（每日巡检 WDA-131）：短视口的内滚落在 .zu-cs-overview 自己身上——纵向 flex 子项缺省 min-height:auto 不收缩，
- * 两张艺术码卡与导航行会画出圆角框外（名单视图靠 .zu-sup-body 内滚，二维码视图此前没有对应规则）。壳的 76vh 只约束
+ * 两张艺术码卡与导航行会画出圆角框外（名单视图内滚容器 v699 起是 .zu-sup-scroll（.zu-sup-body 不再纵滚），二维码视图此前没有对应规则）。壳的 76vh 只约束
  * 内容盒，单补内滚会让原先装得下的高度（隔离 Chromium 实测 800×500）多出一条滚动条，所以高度帽一并改成按视口留边。
  * 源码契约钉；像素表现由真实渲染验收。 */
 test('contact-support overview is its own scroll container on short viewports (v697 source lock)', () => {

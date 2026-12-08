@@ -553,8 +553,11 @@
      * → v698 名单秒开（用户体验反馈）：supLastGood 会话级内存缓存——打开先渲上一次有效名单（「正在刷新」提示）再后台更新，消除反复开关的 loading 空窗；首开仍 loading（跨重启由域磁盘缓存兜底）
      * → v700 限额恢复自动续跑 4.2 适配 + 早发豁免空闲门（2026-12-08 用户实报「重置 5 小时额度后没触发自动续跑，是不是 4.2 失效了」；号段让渡：并行在途的 RaxBox HUD v41 本地集成构建 raxbox-hud-v41-integ 未提交、等用户本地验收，已占 v699 落到运行目录，本批顺延取 v700，HUD 线落库时按合入顺序原则重排）：ZCode 4.2 把限额横幅从 v4-session-quota-banner 换成 conversation-credits 系列且文案不再带重置时刻（真机 DOM 实证），前台武装路径整条失活、只剩 db 对账路径，而它自动切会话前的「用户空闲 30 秒」门与「用户盯着横幅等续跑」主场景互斥（真机：15:43 撞限、15:47 手动重置，早发一直 wait，16:03 用户点宿主「续期」后条目被对账撤下，全程零发送）——横幅锚点扩 conversation-credits-buy（region 上溯与 sid 校验不变，非会话区自然不武装）、文案解析不出时刻按额度源 fiveHour 窗口兜底（撞限时刻窗口 resetsAt 恰为限额重置时刻；数据缺席/源非 ok/stale/无 resetsAt 仍不武装，fail-closed 口径不变；旧文本时刻优先）；早发路径豁免空闲门（维护者拍板：重置已发生+开关已开=授权尽快续跑，发完照旧切回），到点路径照旧等空闲。回归：tests/overlay-quota-auto-resume.test.cjs 三案（4.2 武装+秒毫秒自适应 / 兜底 fail-closed 五态+旧文案优先 / 早发豁免+到点对照）。编 v700：原编 v699，与未落库的 HUD v41 集成构建撞号让渡，按并行在途占用顺延
      * → v701 资源与性能中心 v0.4.6 同步收尾（上游基线补记 16d1254b）：报告新增「长帧构成」段（≥100ms 长帧明细环按本插件/无脚本帧/第三方前 3 归类并排，self 环按帧窗归并给出「回调之后同一任务里的其它工作」差值，明细无注入来源时提示源码地址可能未生效）与补页按触发方式三类聚合（滚动/初始/其它：行数求和、总耗时/常规中位数/最长，差分推断条目不进聚合，下界口径如实标注）；修 jump.max 与 nav.maxPx 被当毫秒显示成「240ms/64ms」的量纲错误（位移是像素，新增 px 格式化，钉死错误单位的测试随改）；关再开「画面跳动归因」清最近一次成功补页时刻（重开后 500ms 内的跳动不再被旧时刻误归为紧跟补页）；主进程日志轮转候选位耗尽（readdir 瞬时失败退化 max 扫描等防御路径）从「丢弃本批」改为上游同款「继续写最新一代归档」，样本绝不丢、每进程只告警一次；维护页「宿主/上游参考」文案、注册表与补丁分片头注释、THIRD_PARTY_NOTICES 的上游基线一并补记 v0.4.5=520b224f 与 v0.4.6=16d1254b；验收脚本 PATCH_KEYS 补 stormGuard 成 14 项。「节流窗口」报告段按架构分歧不移植：本实现风暴期下限实时计算不落样本环，无按窗口分组的载体（上游对持久日志样本做）。真机验收与 4.2.0 登记已随本批落地（登记表条目、证据注释与镜像钉测试同批）
+     * → v702 鸣谢弹窗方案 A+ 紧凑改版（2026-12-08 设计定稿；v701 号段与主线在途批撞号并档）：名单即主体——紧凑头/五列 Grid 三行滚动/底栏单行/壳 border-box 钉死，详见本分支 faa60d25 提交与 specs §1；同批并入名单新鲜度 TTL 24h→5min（用户指定）：domain-supporters REVALIDATE_MS 24h→5min——validatedAt 5min 内非 force 零网络、过期打开名单自动重验（手动刷新仍即时 force）；304 重启 TTL 语义不变，7 天离线展示窗不变；specs §2 同步，域测试年龄 1h→1min 适配（27/27 绿）。渲染端零逻辑改动，仅台账/版本号。编 v702：紧随 v701 本分支顺延
+     * → v704 增强模型候选列表跟随滚动（2026-12-09 用户实报截图「下拉列表弹出后滚动设置页，列表不跟随输入框」）：原生 datalist 的建议弹窗是 Chromium 管理的浏览器级 popup（视口一次定位），设置面板 .zu-settings-body 滚动时不重定位——列表悬空脱节；改为 row 内 absolute 自绘浮层：.zu-ep-model-list 从 datalist 元素换 span role=listbox（absolute top:100% 锚 .zu-ep-model-row relative，处于滚动流内天然跟随，零定位 JS/零滚动监听），候选项 button.zu-ep-model-item role=option（dataset.value 承载模型 ID）；注意 [hidden]{display:none} 显式钉（列表 display:flex 特异性会吞掉 UA hidden 样式）与列表项按钮特异性（.zu-settings .zu-ep-model-row button / .zu-settings .zu-ep button 两组 0,3,1 规则会命中列表项，item 规则用 0,4,0 压过）；交互对齐原生习惯——聚焦/点击/输入时弹出并按输入子串过滤（大小写不敏感）、↑↓ 环绕高亮 + Enter 选中、Esc（菜单开着才 stopPropagation）/外点（document 捕获 pointerdown，open 挂 close 摘）/focusout 关闭，列表项选中走 pointerdown+preventDefault（Windows Chromium button mousedown 夺焦会先 blur 关菜单吞掉 click，preventDefault 后两平台同稳）再合成 input 事件走既有脏状态与测试区失效链，自由手输能力不变；列表 max-height 246px 内滚 + overscroll-behavior:contain（滚到边不带动面板）+ 主题 Token 双回退链；09 分片填充点 option→button、三处清空统一 epModelListReset（hidden/aria-expanded/外点监听一并复位）。回归：tests/overlay-enhance-cache.test.cjs 断言改 dataset.value 并加 hidden 复位钉。主进程、inject-main、Python 零改动。编 v704：原编 v703，推送前发现运行目录在途批已占 v703（并行会话未落库部署），按并行在途占用顺延取 v704
+     * → v705 宠物 dock 重映射瞬移修复（2026-12-09 用户实报「甩抛落地向右弹飞再回原位」；v703 被运行目录合并件标记占用，跳号顺延）：AdjustStage 的 dock 重映射旧门含「右缘漂移 >8px」，而 ZCode 4.2 会话胶囊宽度随内容抖动（处理中/文件变更计数）且短瞬消失重现（活体 11 秒采样 0↔161px 闪变实证，dockLeft 复位后首见即无条件重映射），把非 userPlaced 宠物按全舞台比例瞬间拉进胶囊区；甩抛拖住宠物时 AdjustStage 冻结、松手「落地」一刻结算累计位移＝「向右弹飞」，胶囊缩回＝「回到原位」，静止松开握持短累计小故不触发。修法：门改结构性变化（可见胶囊计数变化 / 行左缘移动 >8px / 首见），内容性宽度抖动只记账不搬宠物；另加单只演员位移 >24px 不搬的下限（大位移宁可不动，瞬移即用户实报的弹飞）。回归：tests/overlay-pixel-mascot.test.cjs 新增回归用例（首见自举/内容变宽不搬/同结构重复观察不动/结构变化照搬/大位移拒搬/闪变重现不拽）；重铺舞台随 dock 状态一并归零自举旗（新演员集＝新自举）。编 v705：原编 v704，v703 让位运行目录合并件标记、v704 已被增强模型候选下拉批（#829）占用，按合入顺序顺延
      */
-    var VERSION = "v701";
+    var VERSION = "v705";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1537,7 +1540,7 @@
       ".zu-settings .zu-ep-row,.zu-settings .zu-ep-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.zu-settings .zu-ep-footer{position:sticky;bottom:-20px;z-index:2;border-top:1px solid var(--zu-ui-c-border,var(--color-border,#666));padding:12px clamp(16px,2vw,28px) 14px;margin:8px calc(clamp(16px,2vw,28px) * -1) -20px;background:var(--zu-ui-c-surface,var(--color-card,#13161e));box-shadow:0 -10px 14px -12px rgba(0,0,0,.45)}.zu-settings .zu-ep-footer .zu-ep-status{flex:1;min-width:120px;overflow-wrap:anywhere}" +
       ".zu-settings .zu-ep button{font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;border-radius:7px;min-height:36px;padding:6px 12px;white-space:nowrap}.zu-settings .zu-ep-secondary{border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit}.zu-settings .zu-ep-primary{border:1px solid var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));background:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111))}" +
       ".zu-settings .zu-ep button:hover:not(:disabled){filter:brightness(1.08)}.zu-settings .zu-ep button:disabled{opacity:.5;cursor:default}.zu-settings .zu-ep-host-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px;max-height:260px;overflow:auto}.zu-settings .zu-ep-host-grid button{text-align:left;min-width:0;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;display:grid;gap:4px}.zu-settings .zu-ep-host-grid button[aria-pressed=true]{border-color:var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-border,#888)));background:var(--color-secondary,var(--color-card,transparent))}" +
-      ".zu-settings .zu-ep-model-row{display:flex;align-items:stretch;gap:8px;min-width:0}.zu-settings .zu-ep-model-row input{flex:1;min-width:0}.zu-settings .zu-ep-model-row button{flex:0 0 auto}.zu-settings .zu-ep-host-status:empty,.zu-settings .zu-ep-model-status:empty{display:none}.zu-settings .zu-ep-model-status{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));overflow-wrap:anywhere}.zu-settings .zu-ep-test-status.zu-ep-test-err{color:var(--color-error,#e5534b)}" +
+      ".zu-settings .zu-ep-model-row{position:relative;display:flex;align-items:stretch;gap:8px;min-width:0}.zu-settings .zu-ep-model-row input{flex:1;min-width:0}.zu-settings .zu-ep-model-row button{flex:0 0 auto}.zu-settings .zu-ep-host-status:empty,.zu-settings .zu-ep-model-status:empty{display:none}.zu-settings .zu-ep-model-status{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));overflow-wrap:anywhere}.zu-settings .zu-ep-test-status.zu-ep-test-err{color:var(--color-error,#e5534b)}.zu-settings .zu-ep-model-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3;display:flex;flex-direction:column;gap:2px;max-height:246px;overflow-y:auto;overscroll-behavior:contain;padding:4px;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));box-shadow:var(--zu-ui-sh-panel,0 10px 30px rgba(0,0,0,.35));scrollbar-width:thin}.zu-settings .zu-ep-model-list[hidden]{display:none}.zu-settings .zu-ep-model-list::-webkit-scrollbar{width:8px}.zu-settings .zu-ep-model-list::-webkit-scrollbar-thumb{background:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));border-radius:999px}.zu-settings .zu-ep-model-row .zu-ep-model-item{display:block;width:100%;min-height:0;flex:0 0 auto;margin:0;padding:6px 9px;border:0;border-radius:6px;background:none;color:var(--zu-ui-c-text,var(--color-foreground,#fff));font:inherit;font-size:var(--ui-font-size,14px);text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer;filter:none}.zu-settings .zu-ep-model-row .zu-ep-model-item[hidden]{display:none}.zu-settings .zu-ep-model-row .zu-ep-model-item:hover,.zu-settings .zu-ep-model-row .zu-ep-model-item.zu-ep-model-cur{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
       ".zu-settings .zu-ep-allow{display:flex;align-items:flex-start;gap:10px;padding:0;margin:0}.zu-settings .zu-ep-allow>input{order:0;flex:0 0 28px;margin:2px 0 0}.zu-settings .zu-ep-allow span{flex:1;min-width:0;display:grid;gap:4px}.zu-settings .zu-ep-allow em{font-style:normal;font-weight:400;max-width:none;width:100%;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-warning{padding:8px 10px;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#b99445));border-radius:6px;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-remove{border:0;background:transparent;color:inherit}.zu-settings .zu-ep-hosts{min-height:32px;padding:4px 10px}.zu-settings .zu-ep select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#888)));outline-offset:2px}" +
       /* v521 会话上下文卡与授权对话框（prompt-enhance.md（git 历史）「会话上下文」）：子控件网格随流换行，
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
@@ -2031,75 +2034,88 @@
       ".zu-cs-ov button:focus-visible,.zu-sup-ov button:focus-visible,.zu-sup-ov input:focus-visible,.zu-sup-ov select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:2px}" +
       "@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-ov .zu-mp-modal{padding:16px}.zu-cs-qrbox{margin-left:auto;margin-right:auto;width:min(196px,100%)}}" +
       /* v685 鸣谢与支持名单弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/supporters.md）——
-       * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）、
-       * ≤460px 两列/≤340px 单列；壳基座 520px 宽/76vh max-height/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
-      ".zu-sup-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;container-type:inline-size}" +
-      /* 标题心形（09 注入的 span）：宿主页面样式 reset 会把弹层内 svg 置 display:block（QA lab 宿主页无此
-       * 规则，2026-12-08 真机实报）——span 必须 atomic inline-level 才与标题文本同行；间距/基线/暖金
-       * 色全部收拢到本规则，09 不再写内联样式。 */
+       * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）。
+       * v701 方案 A+ 紧凑改版（2026-12-08 设计定稿）：名单即主体——头部压缩为标题行+一行感谢文案，
+       * 五列网格固定行高、最多完整三行，超出仅名单区独立滚动；body 整体不再纵滚，头/工具栏/底栏常驻。
+       * 壳基座 520px 宽/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
+      ".zu-sup-ov .zu-mp-modal{box-sizing:border-box;width:min(520px,calc(100vw - 32px));padding:16px 20px 12px;gap:0;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);container-type:inline-size}" +
+      /* box-sizing 钉 border-box：宽「520 含边框」（specs §1）与高度帽在两种宿主 reset 口径下行为
+       * 归一——帽=视口-32 即含内边距/边框的可见总高（上下各留 16px），不随宿主 box-sizing 漂移
+       * （v697 在真机测得壳受 content-box 约束，本弹窗显式钉死不再依赖该假设；100dvh 不支持时
+       * 回落上一行 100vh）。
+       * 标题行 16px/600+18px 心形（行高 1.4 收头部总高）；标题心形（09 注入的 span）atomic inline
+       * （v688：宿主 svg:block reset 会拆行，间距/基线/暖金色收拢到本规则）。 */
+      ".zu-sup-ov .zu-mp-title{font-size:calc(var(--ui-font-size,14px) + 2px);line-height:1.4}" +
+      ".zu-sup-ov .zu-mp-head{flex:0 0 auto}" +
       ".zu-sup-ov .zu-mp-title>span{display:inline-flex;align-items:center;vertical-align:-2px;margin-right:6px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      /* 显隐压过 UA：.zu-sup-filter/.zu-sup-pager/.zu-sup-more/.zu-sup-grid 的 display:flex/grid 类规则
-       * 会盖掉 [hidden] 的 UA display:none（.zu-cs-overview[hidden] 同款先例）——缺这条，折叠态
-       * 搜索框与分页钮在真渲染下常显（2026-12-07 真机渲染验收抓到，vm 测试看不到计算样式） */
-      ".zu-sup-ov [hidden]{display:none!important}" +   /* 宽度对齐 .zu-cs-ov（-32px）；inline-size 容器：网格断点按弹窗实测宽度走 @container（宿主 Chromium 130 支持），旧宿主回落下方 @media */
-      ".zu-sup-body{overflow:auto;min-height:0;display:flex;flex-direction:column}" +
-      /* hero（2026-12-08 用户结构稿）：居中大心 + 居中大字；宿主 svg:block reset 在此正好块级居中 */
-      ".zu-sup-gratitude{display:flex;flex-direction:column;align-items:center;gap:10px;padding:4px 0 16px;text-align:center}" +
-      ".zu-sup-gratitude .zu-sup-hero-ico svg{display:block;width:30px;height:30px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-sup-gratitude strong{display:block;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:650;line-height:1.45}" +
-      ".zu-sup-gratitude .zu-sup-hero-sub{margin:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6}" +
+      /* 显隐压过 UA：.zu-sup-grid 的 display:grid 类规则会盖掉 [hidden] 的 UA display:none
+       * （.zu-cs-overview[hidden] 同款先例；v687 真机渲染验收抓到，vm 测试看不到计算样式） */
+      ".zu-sup-ov [hidden]{display:none!important}" +
+      /* v701：高度压力全在名单滚动区——body 其余子项固定不缩，滚动区可缩（低视口先缩名单） */
+      ".zu-sup-body{min-height:0;display:flex;flex-direction:column}" +
+      ".zu-sup-sub,.zu-sup-rule,.zu-sup-listhead,.zu-sup-status,.zu-sup-statebox,.zu-sup-foot{flex:0 0 auto}" +
+      ".zu-sup-sub{margin:8px 0 12px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}" +
       ".zu-sup-rule{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
-      ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:12px 0 10px}" +
+      ".zu-sup-listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:28px;padding:10px 0 6px}" +
       ".zu-sup-listhead strong{font-size:calc(var(--ui-font-size,14px) - 1px)}" +
       ".zu-sup-metarow{display:flex;align-items:center;gap:8px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
       ".zu-sup-refresh{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer;border:1px solid transparent;background:none;flex:0 0 auto}" +
       ".zu-sup-refresh:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-sup-refresh:disabled{opacity:.5;cursor:default}" +
       ".zu-sup-refresh svg{width:14px;height:14px}" +
-      ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 10px;line-height:1.5}" +
+      ".zu-sup-refresh.zu-sup-spin svg{animation:zuSupSpin .8s linear infinite}" +   /* v701：刷新中轻量旋转；reduced-motion 下方整体关闭 */
+      "@keyframes zuSupSpin{to{transform:rotate(360deg)}}" +
+      ".zu-sup-status{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));margin:0 0 8px;line-height:1.5}" +
       ".zu-sup-status-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-sup-grid{display:flex;flex-wrap:wrap;justify-content:space-around;align-items:flex-start;gap:20px 8px;margin:3px 0 6px}.zu-sup-person{flex:0 1 30%;min-width:118px}" +
-      /* 竖排卡（2026-12-08 用户结构稿）：头像上/名/月居中列；avatar 提到 52px */
-      ".zu-sup-person{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0;text-align:center;padding:2px 0}" +
-      ".zu-sup-avatar{position:relative;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg)}" +
+      /* v701 核心：@container 断点即设计表 §8（≥468→5 列 / 372–467→4 / 276–371→3 / 180–275→2 /
+        * <180→1，取上沿写 max-width），命中的容器=壳 .zu-sup-ov .zu-mp-modal（inline-size 容器，
+        * 其内容盒宽=名单可用宽；容器查询不命中自身，滚动容器上的 container-type 是死声明故不写）；
+        * 名单滚动条 8px 占内容宽（478-8=470≥468 仍 5 列）。滚动区 max-height=三行整高
+        * （3×78+2×14），不足三行时随内容收缩、弹窗高度自适应；overscroll-behavior:contain
+        * 防滚动传递到后方设置页。 */
+      ".zu-sup-scroll{--sup-cols:5;--sup-row:78px;--sup-rowgap:14px;min-height:0;flex:0 1 auto;max-height:calc(var(--sup-row)*3 + var(--sup-rowgap)*2);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;margin:0}" +
+      ".zu-sup-scroll::-webkit-scrollbar{width:8px}" +
+      ".zu-sup-scroll::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px}" +
+      ".zu-sup-grid{display:grid;grid-template-columns:repeat(var(--sup-cols),minmax(0,1fr));grid-auto-rows:var(--sup-row);column-gap:12px;row-gap:var(--sup-rowgap);min-width:0}" +
+      /* 单元=无边框轻量网格：40 头像 +6 名 16 +2 日期 14 = 78px 行高（设计 §6.3）；最后一行不居中 */
+      ".zu-sup-person{display:flex;flex-direction:column;align-items:center;min-width:0;text-align:center}" +
+      ".zu-sup-avatar{position:relative;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg);transition:transform .15s}" +
+      ".zu-sup-person:hover .zu-sup-avatar{transform:scale(1.05)}" +   /* 悬停轻放大：纯 transform 不重排；单元不可点击，不加 pointer 光标 */
       ".zu-sup-avatar svg{width:20px;height:20px}" +
       ".zu-sup-avatar-img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover}" +
       ".zu-sup-text{min-width:0;max-width:100%}" +
-      ".zu-sup-name{display:block;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:500;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
-      ".zu-sup-month{display:block;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-variant-numeric:tabular-nums}" +
-      ".zu-sup-more{display:flex;align-items:center;justify-content:center;width:100%;min-height:29px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);border:1px solid transparent;border-radius:6px;cursor:pointer;background:none}" +
-      ".zu-sup-more:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-sup-filter{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}" +
-      ".zu-sup-filter input,.zu-sup-filter select{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:6px;padding:6px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);min-height:31px;min-width:0}" +
-      ".zu-sup-filter input{flex:1 1 110px}" +
-      ".zu-sup-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin:10px 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
-      ".zu-sup-pg{display:inline-flex;align-items:center;justify-content:center;min-height:29px;padding:3px 10px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
-      ".zu-sup-pg:disabled{opacity:.5;cursor:default}" +
-      ".zu-sup-statebox{text-align:center;padding:22px 10px 26px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.65;font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      ".zu-sup-name{display:block;margin-top:6px;font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
+      ".zu-sup-month{display:block;margin-top:2px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.25;font-variant-numeric:tabular-nums}" +
+      ".zu-sup-statebox{text-align:center;padding:16px 10px 18px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.65;font-size:calc(var(--ui-font-size,14px) - 1px)}" +
       ".zu-sup-statebox svg{display:block;margin:0 auto;width:22px;height:22px;color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
       ".zu-sup-statebox strong{display:block;margin:5px 0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-sup-retry{margin-top:10px;display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
       ".zu-sup-retry:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
-      /* foot（2026-12-08 用户结构稿）：居中列——副行 / 排名与免责小字 / 胶囊 CTA */
-      ".zu-sup-foot{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0 2px;margin-top:auto;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));text-align:center}" +
-      ".zu-sup-foot .zu-sup-foot-line{margin:0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.6}" +
-      ".zu-sup-foot .zu-sup-foot-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.6}" +
-      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 12%,transparent);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid transparent;border-radius:999px;padding:9px 20px;min-height:34px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer}" +
+      /* v701 底栏单行：左声明（可自然换行，不隐藏）+ 右支持按钮（低饱和强调底、7px 小圆角，非胶囊）；
+       * v702 用户实拍反馈：分割线离内容太贴——脚线上下各留 12px 呼吸（对齐标题区 16px 的节奏） */
+      ".zu-sup-foot{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding:12px 0 2px;margin-top:12px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
+      ".zu-sup-foot .zu-sup-foot-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.6;min-width:0}" +
+      ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:0 0 auto;background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 12%,transparent);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid transparent;border-radius:7px;padding:4px 12px;min-height:30px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 2px);cursor:pointer}" +
       ".zu-sup-cta:hover{background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 20%,transparent)}" +
       /* 二维码弹窗底部的名单互切入口行（v685）：单层互切（名单弹窗内另有对应回入口） */
       ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:15px;padding-top:9px;display:flex;justify-content:center}" +
       ".zu-cs-supnav-btn{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));background:none;border:1px solid transparent;border-radius:6px;cursor:pointer}" +
       ".zu-cs-supnav-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      "@media (max-width:460px){.zu-sup-person{flex-basis:44%}.zu-sup-ov .zu-mp-modal{padding:16px}.zu-sup-cta{width:100%}}" +
-      "@media (max-width:340px){.zu-sup-person{flex-basis:86%}}" +
-      /* 网格断点按弹窗实测宽度（specs §1「按可用内容宽度实际测量」）：@container 命中 461–549px 视口带
-       * （弹窗 <460px 但视口媒体查询够不着的区间）；支持的宿主由后者覆盖 @media 的列数，旧宿主回落 @media。 */
-      "@container (max-width:460px){.zu-sup-person{flex-basis:44%}}" +
-      "@container (max-width:340px){.zu-sup-person{flex-basis:86%}}" +
+      /* v701 响应式：旧宿主（无 @container）按视口近似降列（弹窗=100vw-32、内容=弹窗-42 再扣滚动条），
+       * 现代宿主由下方 @container 同名变量按名单实际宽度精确覆盖（后置规则胜出）。 */
+      "@media (max-width:541px){.zu-sup-scroll{--sup-cols:4}}" +
+      "@media (max-width:445px){.zu-sup-scroll{--sup-cols:3}}" +
+      "@media (max-width:349px){.zu-sup-scroll{--sup-cols:2}}" +
+      "@media (max-width:254px){.zu-sup-scroll{--sup-cols:1}}" +
+      "@container (max-width:467px){.zu-sup-scroll{--sup-cols:4}}" +
+      "@container (max-width:371px){.zu-sup-scroll{--sup-cols:3}}" +
+      "@container (max-width:275px){.zu-sup-scroll{--sup-cols:2}}" +
+      "@container (max-width:179px){.zu-sup-scroll{--sup-cols:1}}" +
+      "@media (max-width:460px){.zu-sup-ov .zu-mp-modal{padding:16px 14px 12px}.zu-sup-cta{flex-basis:100%}}" +   /* 极窄：按钮独立成行，声明完整保留 */
       /* 浅色宿主 --color-warning(#ca8a04)/回退 #e0ae76 在近白底上对比 1.8–2.9:1 不达 AA：
        * 浅色系 warn 强调统一加深为 #946200（白底 ≈5.5:1，v411 浅色加深先例同款）。 */
       ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn,.zu-sup-ov.zu-light .zu-mp-title>span{color:#946200}" +
-      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}.zu-sup-avatar{transition:none!important}.zu-sup-refresh.zu-sup-spin svg{animation:none!important}}" +
       /* 子代理明细面板（v49）：点击条目弹出的固定面板（与设置面板同机制，互斥打开）；
        * 面板不随鼠标消失，绕开悬停+tab 的全部几何问题。 */
       ".zu-sub{cursor:pointer}" +
@@ -3494,7 +3510,7 @@
       '<div class="zu-ep-manual-panel" hidden><label class="zu-ep-field">' + L("供应商／预设", "Provider / preset") + '<select class="zu-ep-preset"><option value="">' + L("自定义配置", "Custom") + '</option>' + ZU_EP_PRESETS.map(function (g) { return '<optgroup label="' + g.group + '">' + g.items.map(function (it) { return '<option value="' + it[0] + '">' + it[1] + '</option>'; }).join("") + '</optgroup>'; }).join("") + '</select></label>' +
       '<label class="zu-ep-field">Base URL<input class="zu-ep-url" type="url" autocomplete="off"></label><label class="zu-ep-field">' + L("API 协议", "API protocol") + '<select class="zu-ep-protocol"><option value="openai-chat-completions">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic-messages">Anthropic Messages</option></select></label>' +
       '<label class="zu-ep-field">API Key<input class="zu-ep-key" type="password" autocomplete="off" placeholder="' + L("留空保留已保存的 Key", "Leave blank to keep saved key") + '"></label><div class="zu-ep-row"><small class="zu-ep-key-state"></small><button type="button" class="zu-ep-remove zu-ep-secondary">' + L("移除已保存的 Key", "Remove saved key") + '</button></div><small>' + L("Key 以本地明文文件保存，并受文件权限保护。", "The key is stored locally in plaintext, protected by file permissions.") + '</small></div>' +
-      '<div class="zu-ep-warning" role="status" hidden></div><label class="zu-ep-field">' + L("增强模型", "Enhancement model") + '<span class="zu-ep-model-row"><input class="zu-ep-model" type="text" list="zu-ep-model-options" autocomplete="off" placeholder="' + L("输入或选择模型 ID", "Enter or select a model ID") + '"><button type="button" class="zu-ep-models zu-ep-secondary">' + L("拉取模型", "Fetch models") + '</button></span></label><datalist id="zu-ep-model-options" class="zu-ep-model-list"></datalist><div class="zu-ep-model-status" role="status" aria-live="polite"></div></div>' +
+      '<div class="zu-ep-warning" role="status" hidden></div><label class="zu-ep-field">' + L("增强模型", "Enhancement model") + '<span class="zu-ep-model-row"><input class="zu-ep-model" type="text" role="combobox" autocomplete="off" aria-expanded="false" aria-controls="zu-ep-model-listbox" aria-autocomplete="list" placeholder="' + L("输入或选择模型 ID", "Enter or select a model ID") + '"><button type="button" class="zu-ep-models zu-ep-secondary">' + L("拉取模型", "Fetch models") + '</button><span class="zu-ep-model-list" id="zu-ep-model-listbox" role="listbox" hidden></span></span></label><div class="zu-ep-model-status" role="status" aria-live="polite"></div></div>' +
       '<label class="zu-ep-allow"><input type="checkbox" class="zu-ep-allow-downgrade"><span>' + L("所选供应商模型报错不可用时，自动选用其它可用的模型完成增强", "Automatically use another available model when the selected one fails") + '<em>' + L("勾选：所选模型在供应商处报错不可用时，自动改用其它可用的模型完成增强。取消勾选：严格使用当前所选模型，该模型不可用时就报错。", "When checked, another available model is used if the selected one fails. When unchecked, only the selected model is used and failures are reported.") + '</em></span></label>' +
       '<label class="zu-ep-allow"><input type="checkbox" class="zu-ep-save-history"><span>' + L("在本机保存增强历史", "Save enhancement history on this machine") + '<em>' + L("默认开启。开启后，增强成功的原始与增强文本会保存在本机增强历史文件中（最多 100 条、30 天），可随时删除或清空；关闭或不支持落盘的平台（Windows）上仅本次运行内存可用、重启清空，此前已保存的历史文件会保留，重新开启后可在历史面板清空。开启「携带近期会话上下文」后，增强后的文本可能包含近期会话中的信息，同样受本开关控制。不含任何密钥。", "On by default. When on, the original and enhanced texts of successful enhancements are stored in the local history file (up to 100 records, 30 days) and can be deleted or cleared anytime; when off, or on platforms without on-disk support (Windows), they stay in memory only for this run, and previously saved history files are kept (re-enable to clear them from the history panel). With context enhancement on, the enhanced text may carry information from recent conversation turns and is governed by this same switch. Never contains keys.") + '</em></span></label>' +
       '<div class="zu-ep-test"><strong>' + L("测试区域", "Test enhancement") + '</strong><p>' + L("自定义模式测试当前表单（无需保存）；跟随当前会话时使用会话模型。测试会发送草稿，可能消耗额度或产生费用。测试仅发送测试草稿，不读取会话历史。", "Custom mode tests the current form without saving; session mode uses the session model. Testing sends the draft and may use quota or incur charges. Tests send only the test draft; conversation history is never read.") + '</p><div class="zu-ep-test-grid"><label class="zu-ep-test-input">' + L("待增强的草稿提示词", "Draft prompt") + '<textarea class="zu-ep-test-draft" placeholder="' + L("输入需要增强的提示词…", "Enter a prompt to enhance…") + '"></textarea></label><div class="zu-ep-test-output"><span>' + L("增强结果", "Enhanced result") + '</span><pre class="zu-ep-test-result" aria-live="polite"></pre><small class="zu-ep-test-empty">' + L("增强后的提示词将在这里显示", "The enhanced prompt will appear here") + '</small></div></div><div class="zu-ep-test-actions"><span class="zu-ep-test-status" role="status" aria-live="polite"></span><button type="button" class="zu-ep-test-cancel zu-ep-secondary" hidden>' + L("取消测试", "Cancel test") + '</button><button type="button" class="zu-ep-test-run zu-ep-secondary">✦ ' + L("增强提示词", "Enhance prompt") + '</button></div></div>' +
