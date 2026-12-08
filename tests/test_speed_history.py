@@ -900,7 +900,7 @@ class SpeedHistoryRevTests(unittest.TestCase):
         self.add_usage("a", "t1")
         zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
         for name in ("_AGG_CACHE", "_AGG_WM", "_SPEED_CACHE", "_SPEED_WM", "_DAYS_CACHE", "_DAYS_WM",
-                     "_PROJ_CACHE", "_PROJ_WM", "_REV_MEM"):
+                     "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV", "_SPEED_META", "_REV_MEM"):
             getattr(zusage, name).clear()
 
     def add_usage(self, rid, tid):
@@ -993,7 +993,7 @@ class SpeedDaysRevTests(unittest.TestCase):
         self.add_usage("a", "t1")
         zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
         for name in ("_AGG_CACHE", "_AGG_WM", "_SPEED_CACHE", "_SPEED_WM", "_DAYS_CACHE", "_DAYS_WM",
-                     "_PROJ_CACHE", "_PROJ_WM", "_REV_MEM"):
+                     "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV", "_SPEED_META", "_REV_MEM"):
             getattr(zusage, name).clear()
 
     def add_usage(self, rid, tid):

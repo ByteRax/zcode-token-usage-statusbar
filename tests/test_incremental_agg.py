@@ -102,15 +102,15 @@ class IncrementalAggTests(unittest.TestCase):
         self.db_path = os.path.join(self.tmp.name, "db.sqlite")
         self.con = _make_db(self.db_path)
         self.addCleanup(self.con.close)
-        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM",
-                     "_SPEED_CACHE", "_SPEED_WM", "_DAYS_CACHE", "_DAYS_WM",
+        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                     "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM",
                      "_INCR_STATES"):
             getattr(zusage, name).clear()
         zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
 
     def _clear_outer_caches(self):
-        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM",
-                     "_SPEED_CACHE", "_SPEED_WM", "_DAYS_CACHE", "_DAYS_WM"):
+        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                     "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM"):
             getattr(zusage, name).clear()
 
     def _snapshot_all(self, now_ms, anchor_ms=None):

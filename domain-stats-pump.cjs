@@ -26,6 +26,11 @@ const {
   },
 } = __zusageBind(module);
 
+function visibility() {
+  try { return __zusageBind(module).deps.visibility || {}; }
+  catch (e) { return {}; }
+}
+
 /* ---------- 排新工作的定时器（经作用域门控）----------
  * 本域有五只「排新工作」的定时器：补拉（retry）、db 事件节流（db）、常驻重启（restart）、常驻空闲回收（idle）、
  * watcher 重挂（watch）。它们一律经 armSlot 排在作用域的门控定时器上并统一记到期时刻，原因是排水：监督核换代事务
@@ -103,11 +108,33 @@ function revMergeInto(payload, reqKey, sinceSent) {
  * 间隔，但仍受规则 16 的慢帧冷却约束（冷却期内保留请求，由到点的 scheduleRetry 补拍）；查询在途
  * 或正在收集 wants 时忽略——那一帧本来就会推。返回是否受理（回执给渲染端）。 */
 let wakePending = false;
+let desktopDirty = false;
+function desktopHidden() {
+  try { return typeof visibility().windowActivity === "function" && visibility().windowActivity() === "hidden"; }
+  catch (e) { return false; }
+}
 function requestStatsWake() {
   if (isShuttingDown() || busy || collectingWants || wakePending) return false;
+  if (hasWindows() && desktopHidden()) { desktopDirty = true; cancelSlot(slotRetry); return false; }
   wakePending = true;
   maybeSpawn();
   return true;
+}
+function visibilityChanged() {
+  if (hasWindows() && desktopHidden()) {
+    if (slotRetry.due || slotDb.due || slotRestart.due) desktopDirty = true;
+    cancelSlot(slotRetry);
+    cancelSlot(slotRestart);
+    if (slotIdle.due || slotIdle.timer) return;
+    armResidentIdle();
+    return;
+  }
+  cancelSlot(slotIdle);
+  if (!desktopDirty && lastStamp && dbStamp() !== lastStamp) desktopDirty = true;
+  if (!desktopDirty || busy || collectingWants) return;
+  desktopDirty = false;
+  wakePending = true;
+  maybeSpawn();
 }
 
 function dbStamp() {
@@ -232,11 +259,13 @@ function collectDiag() {
   let idx = 0;
   for (const wc of webContents.getAllWebContents()) {
     if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
+    if (desktopHidden()) return;
     const file = path.join(HERE, "diag-" + idx + ".json");
     idx++;
     /* 只读宿主本地页（与 pushOnce / pollPluginRequests 同口径）：外部页面既没有 __zusageDiag，
      * 也不能把它返回的任意内容落盘。文件序号仍按窗口顺序编，不受跳过影响。 */
     if (!isLocalHostPage(wc)) continue;
+    if (typeof visibility().windowHidden === "function" && visibility().windowHidden(wc)) continue;
     wc.executeJavaScript("JSON.stringify(window.__zusageDiag||null)", true)
       .then((s) => {
         if (s && s !== "null") {
@@ -301,8 +330,9 @@ function stopResident(restart = false) {
  * 周期上界钉在 2 分钟（空闲零 CPU；serve 侧 _SERVE_IDLE_S=60s 先行重建连接）。不设配置键。 */
 const RESIDENT_IDLE_MS = 120000;
 function armResidentIdle() {
+  if (slotIdle.due || slotIdle.timer) return;
   cancelSlot(slotIdle);
-  if (pyRes) armSlot(slotIdle, RESIDENT_IDLE_MS);
+  if (pyRes && hasWindows() && desktopHidden()) armSlot(slotIdle, RESIDENT_IDLE_MS);
 }
 function startResident() {
   if (pyRes || draining || disposed || !residentAllowed()) return;
@@ -328,18 +358,27 @@ function startResident() {
     state.waiters = [];
     pending.forEach((w) => w(null));
     if (state.intentional) {
-      if (state.restart && residentAllowed()) armSlot(slotRestart, 0);
+      if (state.restart && residentAllowed()) {
+        if (desktopHidden()) desktopDirty = true;
+        else armSlot(slotRestart, 0);
+      }
       return;
     }
     if (Date.now() - state.born < 30000) {
       pyFail++;
       if (pyFail >= 3) { LOG("resident unstable (3 early exits), fallback to one-shot spawn"); return; }
-      if (residentAllowed()) armSlot(slotRestart, pyBackoff);
+      if (residentAllowed()) {
+        if (desktopHidden()) desktopDirty = true;
+        else armSlot(slotRestart, pyBackoff);
+      }
       pyBackoff = Math.min(pyBackoff * 2, 30000);
     } else {
       pyFail = 0;
       pyBackoff = 1000;
-      if (residentAllowed()) armSlot(slotRestart, 0);
+      if (residentAllowed()) {
+        if (desktopHidden()) desktopDirty = true;
+        else armSlot(slotRestart, 0);
+      }
     }
   };
   const fail = (e) => {
@@ -379,6 +418,7 @@ function killResidentForUpgrade() { stopResident(true); }
 /* 统一查询入口：resident 可用走 JSON 行协议（scopes 路由请求），否则一次性 spawn。
  * 每笔请求只结算一次；error 载荷转 pendingSids 由远端重试链兜底。 */
 function runQuery(request) {
+  if (hasWindows() && desktopHidden()) { desktopDirty = true; cancelSlot(slotRetry); return; }
   busy = true;
   const startedAt = Date.now();
   let settled = false;
@@ -419,6 +459,7 @@ function runQuery(request) {
     }
     if (!isShuttingDown() && lastHadRemote && hasWindows()) scheduleRetry(remotePollMs());
     armResidentIdle();
+    if (desktopDirty && !desktopHidden() && hasWindows()) armSlot(slotRetry, 300);
     checkIdle();   // 排水等待：在途查询已结算
   };
   /* since 只附在常驻请求行上；legacySpawn 一次性
@@ -498,6 +539,7 @@ function legacySpawn(line, done) {
 /* 触发式拉取：db 有新写入（mtime 变化）才 spawn 查询；限频不满足时安排补拉，
  * 保证限频窗口结束后最后一笔写入的数据一定被取到。 */
 function scheduleRetry(ms) {
+  if (desktopHidden()) { desktopDirty = true; cancelSlot(slotRetry); return; }
   armSlot(slotRetry, ms);
 }
 function maybeSpawn() {
@@ -512,6 +554,12 @@ function maybeSpawn() {
     lastStamp = 0;
     wakePending = false;      // 规则 22/28：无窗时丢弃未消费的唤醒请求
     invalidateWants();
+    return;
+  }
+  if (desktopHidden()) {
+    if (slotRetry.due || slotDb.due || slotRestart.due) desktopDirty = true;
+    cancelSlot(slotRetry);
+    cancelSlot(slotRestart);
     return;
   }
   if (busy || collectingWants) { scheduleRetry(300); return; }
@@ -550,6 +598,12 @@ function maybeSpawn() {
     ? Promise.resolve(wantsCache.get(wc.id))
     : withTimeout(Promise.resolve().then(() => wc.executeJavaScript(readWantsJs, true)).catch(() => ""), 1000)))
     .then((vals) => {
+      if (desktopHidden()) {
+        invalidateWants();
+        desktopDirty = true;
+        cancelSlot(slotRetry);
+        return;
+      }
       if (!wantsFresh) {   // 规则 28：真实求值的结果进缓存；读失败的空串不缓存（下一拍重读）
         let kept = false;
         for (let i = 0; i < wcs.length; i++) {
@@ -560,6 +614,7 @@ function maybeSpawn() {
         if (kept) wantsCacheAt = Date.now();   // 有窗口被丢弃时它没有缓存项，下一拍 wantsFresh 不成立、重新求值
       }
       if (isShuttingDown() || !hasWindows()) { stopResident(); return; }
+      if (desktopHidden()) { desktopDirty = true; cancelSlot(slotRetry); return; }
       /* 汇总全部窗口的全部 pane 会话（去重）：request.sids 无 identity、
        * request.scopes 带 workspaceIdentity（远端路由键）；add 的去重按 (sid, identity) 对。 */
       const request = { sids: [], scopes: [] };
@@ -676,6 +731,7 @@ function fireDbEvent() {
 function onDbEvent(ev, f) {
   const base = path.basename(dbFile()) || "db.sqlite";
   if (f && !String(f).startsWith(base)) return;
+  if (desktopHidden()) desktopDirty = true;
   if (slotDb.due) return;   // 本突发已排程：不顺延（见上）
   armSlot(slotDb, dbEventDelayMs());
 }
@@ -758,7 +814,7 @@ function noteStatsError(payload) {
 /* ---------- 测试接缝与跨代交接 ---------- */
 function state() {   // 内核测试接缝（__zusageTest.statsState）经稳定路由取：在途标记、去重键、远端表、常驻进程句柄与排程中的定时器
   return { busy, collectingWants, wakePending, pushCount, diagBootPending, pyRes, pyFail, pyBackoff, lastGoodPayload, statsError, statsStopIntentional,
-    lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, wantsCacheAt, revCache,
+    lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, wantsCacheAt, revCache, desktopDirty,
     remoteSids, pendingSids, targetByIdentity, dbWatcher, draining, disposed, residentIdleMs: RESIDENT_IDLE_MS,
     pending: { retry: !!slotRetry.due, db: !!slotDb.due, restart: !!slotRestart.due, idle: !!slotIdle.due, watch: !!slotWatch.due },
     timers: { db: slotDb.timer, retry: slotRetry.timer, restart: slotRestart.timer, idle: slotIdle.timer, watch: slotWatch.timer } };
@@ -795,6 +851,7 @@ module.exports = { id: "stats-pump", abi: 1, dependencies: [], stateVersion: 1,
       exportState() {   // 交给下一代（监督核只在上下两代 stateVersion 相同时才转交）
         return { stateVersion: 1, lastGoodPayload, lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs,
           lastDoneAt, wantsCacheAt, pushCount, diagBootPending, pyFail, pyBackoff, wakePending, revCache, statsError,
+        desktopDirty: desktopDirty || !!slotRetry.due || !!slotDb.due || !!slotRestart.due,
           remoteSids, pendingSids, targetByIdentity };
       },
       importState(prev) {   // 与 exportState 同形态（同一进程里上一代的原对象）；Map 原地清填，保持对外句柄不变
@@ -802,14 +859,17 @@ module.exports = { id: "stats-pump", abi: 1, dependencies: [], stateVersion: 1,
         lastSourceStamp = prev.lastSourceStamp; lastHadRemote = prev.lastHadRemote; lastSpawn = prev.lastSpawn; lastQueryMs = prev.lastQueryMs;
         lastDoneAt = prev.lastDoneAt; wantsCacheAt = prev.wantsCacheAt; pushCount = prev.pushCount; diagBootPending = prev.diagBootPending;
         pyFail = prev.pyFail; pyBackoff = prev.pyBackoff; wakePending = prev.wakePending; revCache = prev.revCache; statsError = prev.statsError;
+        desktopDirty = !!prev.desktopDirty;
         for (const [mine, theirs] of [[remoteSids, prev.remoteSids], [pendingSids, prev.pendingSids], [targetByIdentity, prev.targetByIdentity]]) {
           mine.clear();
           if (theirs && typeof theirs.forEach === "function") theirs.forEach((v, k) => mine.set(k, v));
         }
       },
-      replay() {   // 换代后：有窗口就恢复常驻进程预热（旧代的随代回收了），并尽快对账一帧——旧代排水期欠下的补拉由这里顶上
-        if (!pyRes && residentAllowed()) startResident();
-        armSlot(slotRetry, 300);
+      replay() {   // 换代后：可见窗口才恢复预热与补拍；隐藏只保留欠账，不重新起进程
+        if (!desktopHidden()) {
+          if (!pyRes && residentAllowed()) startResident();
+          armSlot(slotRetry, 300);
+        }
       },
       dispose() {
         disposed = true;
@@ -819,6 +879,7 @@ module.exports = { id: "stats-pump", abi: 1, dependencies: [], stateVersion: 1,
       },
       api: { maybeSpawn, scheduleRetry, requestStatsWake, startResident, stopResident, residentAllowed, killResidentForUpgrade, runQuery,
         handlePayload, collectDiag, collectDiagIfPending, checkScriptMtime, onWindowsGone, fireDbEvent, onDbEvent, watchDb,
+        visibilityChanged,
         isRemoteSid, lastGoodPayload: () => lastGoodPayload, remoteSids: () => remoteSids, pendingSids: () => pendingSids,
         targetByIdentity: () => targetByIdentity, state, testSet },
     };

@@ -185,11 +185,15 @@ test('resident timeout cannot later release a newer query or deliver stale outpu
   current.stdout.emit('data', '{"recent":[]}\n'); assert.equal(h.ps().busy, false);
 });
 
-test('idle/config-off/no-window/quit stop resident and never schedule unconditional restarts', async () => {
+test('hidden-idle/config-off/no-window/quit stop resident and never schedule unconditional restarts', async () => {
   for (const mode of ['idle', 'config', 'window', 'quit', 'armed-quit']) {
     const h = harness(); await flush(); const p = h.procs[0];
     p.stdout.emit('data', '{"recent":[]}\n');
-    if (mode === 'idle') h.runTimer(h.ps().residentIdleMs);   // 120s 空闲阈值
+    if (mode === 'idle') {
+      h.evalCode('windowActivity = () => "hidden"');
+      h.api.hotTickBody();
+      h.runTimer(h.ps().residentIdleMs);
+    }
     if (mode === 'config') { h.setCfg({ resident: false, hot_reload: false }); h.intervals.find(t => t.ms === 5000).fn(); }
     if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.ps().lastStamp, 0); }
     if (mode === 'quit' || mode === 'armed-quit') {
@@ -504,13 +508,14 @@ test('hot tick interval defaults to 5s; explicit hot_reload keeps the 2s dev cad
   assert.ok(dev.intervals.find(t => t.ms === 2000), 'hot_reload:true registers the 2s dev tick');
 });
 
-/* v14 收编回归：首个主窗出现即预热常驻 python（与其后 ≤1s 的 wants-eval 重叠），无查询时
- * 由 120s 空闲自停回收（snapshot-revision-delta.md（git 历史） §2：30s→120s，冷启动 ~2.1s 不该
- * 落在每个读回答间隙后）——空闲零进程契约不变。 */
-test('first main window warm-starts resident python and idle reclaims it', async () => {
+/* 有可见窗口时不再按 120s 空闲杀进程；全部隐藏仍有有界回收，末窗沿用原有即时清理。 */
+test('first main window warm-starts resident python; visible stays resident and hidden idle reclaims it', async () => {
   const h = harness();
   assert.equal(h.procs.length, 1, 'warm-up spawns the resident at module load (hook path)');
   assert.equal(h.ps().busy, false, 'warm-up does not occupy the query slot');
+  assert.equal(h.ps().timers.idle, 0, 'visible window has no idle-kill slot');
+  h.evalCode('windowActivity = () => "hidden"');
+  h.api.hotTickBody();
   h.runTimer(h.ps().residentIdleMs);
   assert.equal(h.ps().pyRes, null);
   assert.equal(h.procs[0].kills, 1, 'warm-up resident reclaimed by the 120s idle guard');

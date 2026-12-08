@@ -246,6 +246,8 @@
 
 基准工具不进测试发现集，数字只作同机多轮对比；`tests/perf-hud-bench.test.cjs` 只冒烟确认它还能跑通、报告字段齐全。经典卡的基线数字与固定环境记在 `docs/performance/raxbox-performance-baseline.md`。
 
+**Issue #816 数据层入口**：`python3 -B tests/perf-snapshot-bench.py --scale 100000 --samples 20 --output <json>` 测同一合成库的冷、热、活跃写、30 秒恢复、5 分钟到期重建和 serve 首帧；`--mode sql` 独立计 SQL（含 cursor trace），`--mode memory` 独立测 tracemalloc 与瞬时 RSS 观测峰值，不与计时混跑。默认每场景独立模块和连接，写入由另一真实连接提交；P50/P95 用最近秩，冷帧不足 20 次标 exploratory。基线与候选用相同 seed、环境、参数和 fixture hash，记录 SHA、工作树 hash、原始样本、配置和价表 hash。该入口不进全量测试发现；`tests/test_perf_snapshot_bench.py` 仅用 scale 200 做冒烟。跨机器或跨 Python/SQLite 的数字不可直接比较。
+
 ## 15. 降级与阻塞清单（如实，不冒充）
 
 | 情形 | 行为 |

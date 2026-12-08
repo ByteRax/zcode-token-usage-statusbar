@@ -293,6 +293,9 @@ function isMainWindowState(wc) {
  * 随主进程生灭，不落盘。 */
 const REV_FIELDS = ["speed_history", "all_projects", "speed_days"];
 const sentRevByWc = new Map();
+const hiddenWindows = new Set();
+const pushGenerationByWc = new Map();
+const restorePushByWc = new Map();
 function applyRevDedup(wcId, obj) {
   const sent = sentRevByWc.get(wcId);
   const next = {};
@@ -314,8 +317,11 @@ function applyRevDedup(wcId, obj) {
   else sentRevByWc.delete(wcId);
 }
 
-function pushOnce(wc, payload) {
+function pushOnce(wc, payload, onSettled) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc) || !payload || typeof payload !== "object") return;
+  const generation = (pushGenerationByWc.get(wc.id) || 0) + 1;
+  pushGenerationByWc.set(wc.id, generation);
+  if (windowHidden(wc)) { hiddenWindows.add(wc.id); return; }
   /* isLocalHostPage：用量快照是数据出口，与 pollPluginRequests 的信任边界同口径——
    * 主窗导航到外部页面后不再注入/推送（外部页不可读取本机用量与插件状态）。 */
   /* 按窗口注入 mine（本窗口焦点会话 id，可为空串 = 该窗口当前无会话）：
@@ -328,11 +334,31 @@ function pushOnce(wc, payload) {
     /* 未收集过按“可能有远端”处理（保守 fail-closed）；收集后无任何远端证据才是 false。 */
     remote_evidence: remoteEvidence.get(wc.id) !== false,
   });
-  applyRevDedup(wc.id, obj);   // 规则 27：只改上面这份浅拷贝
+  applyRevDedup(wc.id, obj);   // 可见性门之后登记：隐藏跳过不消费 rev
   /* U+2028/2029 转义：JSON.stringify 会输出裸字符，放进 executeJavaScript 字符串字面量
    * 有语法风险（zusage.py 侧 ensure_ascii 的同款考量；会话标题可能含任意文本） */
   const js = `window.__zusageUpdate && window.__zusageUpdate(${JSON.stringify(obj).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029")})`;
-  wc.executeJavaScript(js, true).catch(() => { });
+  /* 恢复推送若被页面拒绝，保留 hiddenWindows 欠账；下一窗口事件/热节拍清 rev 后重试全帧。 */
+  wc.executeJavaScript(js, true).then(() => {
+    if (!webContents.getAllWebContents().includes(wc)) return;
+    if (onSettled) onSettled(true);
+    if (pushGenerationByWc.get(wc.id) !== generation) return;
+    if (windowHidden(wc)) hiddenWindows.add(wc.id); else hiddenWindows.delete(wc.id);
+  }).catch(() => {
+    if (!webContents.getAllWebContents().includes(wc)) return;
+    if (onSettled) onSettled(false);
+  });
+}
+
+function pushWindowRestore(wc, payload) {
+  const generation = (restorePushByWc.get(wc.id) || 0) + 1;
+  restorePushByWc.set(wc.id, generation);
+  hiddenWindows.add(wc.id);
+  pushOnce(wc, payload, (succeeded) => {
+    if (restorePushByWc.get(wc.id) !== generation) return;
+    if (succeeded && !windowHidden(wc)) hiddenWindows.delete(wc.id);
+    else hiddenWindows.add(wc.id);
+  });
 }
 
 /* 规则 22 / 28：渲染端切回可见（300ms 槽）经插件请求通道请求立即补拉一帧。不等 activity_min_ms
@@ -365,6 +391,17 @@ function windowActivity() {   // "focused"（有窗口聚焦）| "visible"（全
   }
   return visible ? "visible" : "hidden";
 }
+function windowHidden(wc) {
+  const win = hostWindowOf(wc);
+  if (!win) return false;
+  try { return !win.isVisible() || win.isMinimized(); }
+  catch (e) { return false; }
+}
+function invalidateWindowPush(wcId) {
+  hiddenWindows.delete(wcId);
+  pushGenerationByWc.delete(wcId);
+  restorePushByWc.delete(wcId);
+}
 const PLUGIN_POLL_VISIBLE_MS = 5000;
 let pluginPolledAt = 0;
 /* 插件请求通道是否到拍：定时器拓扑不变（仍是 1s 节拍、回调仍是 pollPluginRequests），任务回调按
@@ -391,12 +428,28 @@ function syncMainCadence(event) {
   const next = windowActivity();
   const wasPaused = mainPausedNow;
   mainPausedNow = next === "hidden";
+  pumpSync("visibilityChanged");
   /* 规则 29：系统状态采样器在全部窗口隐藏时放宽到 max(intervalMs, 30000)，恢复可见立即补采一拍 */
   sysmonSync("setHidden", mainPausedNow);
-  if (mainPausedNow || !event) return;
+  if (mainPausedNow) return;
+  for (const wc of webContents.getAllWebContents()) {
+    if (isMainWindowState(wc) && !wc.isDestroyed() && isLocalHostPage(wc) && windowHidden(wc)) hiddenWindows.add(wc.id);
+  }
+  for (const wc of webContents.getAllWebContents()) restoreHiddenWindow(wc);
+  if (!event) return;
   pluginPolledAt = 0;
   pollPluginRequests();
-  if (wasPaused) { hotTickBody(); maybeSpawn(); }
+  if (wasPaused) { hotTickBody(true); maybeSpawn(); }
+}
+function restoreHiddenWindow(wc) {
+  if (!hiddenWindows.has(wc.id) || windowHidden(wc) || !isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;
+  sentRevByWc.delete(wc.id);
+  const pumpState = pumpSync("state");
+  const warm = Object.assign({}, quotaPushBase(), { stats_error: pumpState && pumpState.statsError || undefined });
+  if (quotaClient && quotaDataEnabled()) {
+    try { warm.quota = quotaClient.view(); } catch (e) { LOG("quota view failed during window restore:", e && e.message); }
+  }
+  pushWindowRestore(wc, warm);
 }
 function onHostWindowActivity() {
   if (shuttingDown) return;
@@ -408,7 +461,7 @@ function hookHostWindowActivity(wc) {
   try {
     const win = hostWindowOf(wc);
     if (!win || typeof win.on !== "function") return;   // 窗口句柄尚未就绪：injectOverlay / 下一拍再试
-    for (const ev of ["show", "restore", "focus"]) win.on(ev, onHostWindowActivity);
+    for (const ev of ["show", "restore", "focus", "hide", "minimize"]) win.on(ev, onHostWindowActivity);
     activityHooked.add(wc.id);
   } catch (e) { }
 }
@@ -757,6 +810,9 @@ function pruneDeadWindows(liveIds) {
   try { sysmonSync("pruneWindows", liveIds); } catch (e) { }   // v356：兜底清订阅（destroyed 常规路径之外），实现在 sysmon 域；域不在用时没有订阅可清
   /* 规则 27/28：已销毁窗口的 rev 记录与 wants 缓存一并修剪（destroyed 回调漏注册时兜底），防长进程内无界累积 */
   for (const id of sentRevByWc.keys()) if (!liveIds.has(id)) sentRevByWc.delete(id);
+  for (const id of hiddenWindows) if (!liveIds.has(id)) hiddenWindows.delete(id);
+  for (const id of pushGenerationByWc.keys()) if (!liveIds.has(id)) pushGenerationByWc.delete(id);
+  for (const id of restorePushByWc.keys()) if (!liveIds.has(id)) restorePushByWc.delete(id);
   for (const id of wantsCache.keys()) if (!liveIds.has(id)) wantsCache.delete(id);
   for (const id of wantsGen.keys()) if (!liveIds.has(id)) wantsGen.delete(id);
 }
@@ -839,9 +895,10 @@ function consumeAsarSwapRequest() {
   }
 }
 function hotTickBody() {
+  const recovered = arguments[0] === true;
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
-  syncMainCadence(false);                    // 规则 28：窗口状态对账（窗口事件丢失时的恢复哨兵）
+  if (!recovered) syncMainCadence(false);    // 恢复直接执行本拍，不递归进入窗口对账
   if (cfg && typeof assetsFrameRefresh === "function") assetsFrameRefresh(cfg);   // 会话资源中心能力帧刷新点（specs/session-assets-invoke.md §2.3）：早于下面的热更门控，不受其暂停
   consumeAsarSwapRequest();   // v684：asar 换名请求早于热更门控消费，不受规则 28 的隐藏暂停影响（会话启动窗口必须能换）
   /* 规则 28：全部窗口隐藏且 hot_reload !== true（开发档不受影响）时暂停 mtime 轮询与 .cjs 热换；
@@ -3928,6 +3985,10 @@ const MAIN_DOMAINS = [
       REV_FIELDS, WANTS_REUSE_MS, REMOTE_IDENTITY_RE, activeSid, windowWorkspaces, windowTasks, scopeBindings, remoteEvidence, wantsCache, wantsGen, invalidateWants, pruneDeadWindows, remotePollMs,
       wantsGenAll: () => wantsGenAll, isShuttingDown: () => shuttingDown, quotaDataEnabled, quotaPushBase, syncQuotaProviders,
       quotaClientNow: () => quotaClient, mobileRelayNow: () => mobileRelay, petLibraryNow: () => petLibrary,
+      visibility: {
+        windowActivity: () => (typeof windowActivity === "function" ? windowActivity() : "focused"),
+        windowHidden,
+      },
       enginePatchStatus: () => (typeof enginePatcher !== "undefined" && enginePatcher ? enginePatcher.status() : null) } },
   { id: "resmon", files: ["domain-resmon.cjs"], services: ["LOG", "fs", "path", "execFile", "app", "BrowserWindow", "originalFs"], drainMs: 3000, drainTimeout: "defer",   // 资源中心诊断：排水等已受理的请求回完（探针一次可达数十秒，超时推迟换代、不杀探针）
     deps: { HERE, deliverPluginRequest, isMainWindowState, isLocalHostPage, resmonScrubPaths, sysmonClientNow: () => sysmonSync("clientNow") || null } },
@@ -4018,6 +4079,7 @@ function injectOverlay(wc, reload = false) {
   /* 规则 27：首注入 / 重注入 = 渲染端全局缓存换代，rev 记录作废，下一帧必为全量（下方暖推即全量）。
    * 规则 28：页面可能是重载后的新文档，wants 缓存作废；窗口句柄此刻必已就绪，补挂可见性事件。 */
   sentRevByWc.delete(wc.id);
+  invalidateWindowPush(wc.id);
   invalidateWants(wc.id);
   hookHostWindowActivity(wc);
   const cleanup = '(function(){if(window.__zusageDispose)window.__zusageDispose();else{document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc").forEach(function(e){e.remove()});if(window.__zusageRateCleanup)window.__zusageRateCleanup()}window.__zusageOverlay=false;})();\n';
@@ -4035,8 +4097,11 @@ function injectOverlay(wc, reload = false) {
      * （空壳 + quota），否则统计持续失败期间新注入的页面永远等不到额度。 */
     const warmBase = pumpSync("lastGoodPayload");   // 最近成功快照在常驻查询泵域里；泵域停用时没有快照，只要额度开着仍推空壳 + quota
     if (warmBase || (quotaClient && quotaEnabled())) {
-      const warm = (quotaClient && quotaEnabled())
-        ? Object.assign({}, quotaPushBase(), { quota: quotaClient.view() }) : warmBase;
+      let warm = warmBase;
+      if (quotaClient && quotaEnabled()) {
+        try { warm = Object.assign({}, quotaPushBase(), { quota: quotaClient.view() }); }
+        catch (e) { warm = quotaPushBase(); }
+      }
       pushOnce(wc, warm);
     }
     /* 规则 26：首份 diag 还没落盘（首帧早于注入）时，渲染端既已就绪就立即补探一次 */
@@ -4058,6 +4123,7 @@ const hook = (wc) => {
   wc.on("destroyed", () => {
     /* 规则 27/28：随窗口销毁释放本窗的 rev 记录、wants 缓存与窗口事件挂载标记 */
     sentRevByWc.delete(wc.id);
+    invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     activityHooked.delete(wc.id);
     activeSid.delete(wc.id);
@@ -4080,13 +4146,14 @@ const hook = (wc) => {
     if (mobileTarget && mobileTarget.wc === wc) { mobileDiscovery++; revokeMobileTarget(); }
     /* 规则 27/28：主文档即将换新（渲染端全局缓存随之清空）——rev 记录与 wants 缓存先行作废 */
     sentRevByWc.delete(wc.id);
+    invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     windowQuotaSelections.set(wc.id, { panes: {} });
     syncQuotaProviders();
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
    * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
-  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWants(wc.id); });
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); });
   hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，

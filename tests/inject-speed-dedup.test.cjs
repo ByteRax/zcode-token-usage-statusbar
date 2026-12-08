@@ -648,7 +648,7 @@ test("rule 28: pollPluginRequests runs every tick while focused, every 5s while 
   assert.equal(h.evalCode("windowActivity()"), "focused");
 });
 
-test("rule 28: hot tick and heartbeat pause while every window is hidden unless hot_reload === true; the resident guard keeps running", async () => {
+test("rule 28: hot reload may refresh hidden pages, but stats heartbeat stays paused; the resident guard keeps running", async () => {
   const h = harness(); await flush(); await h.settle(200);
   const wc = h.windows[0];
   const hot = intervalOf(h, 5000), heartbeat = intervalOf(h, 30000);
@@ -675,7 +675,7 @@ test("rule 28: hot tick and heartbeat pause while every window is hidden unless 
   assert.equal(h.evalCode("mainPausedNow"), false);
   assert.equal(h.injected.some((s) => s.includes("window.revision=2;")), true, "恢复可见立即执行一拍热更");
   assert.equal(h.lines.length, lines0 + 1, "恢复可见立即补一拍心跳查询");
-  /* 开发档 hot_reload === true：隐藏不影响 */
+  /* 开发档允许页面热更，但统计心跳仍遵守全隐藏零查询 */
   const dev = harness({ cfg: { hot_reload: true } }); await flush(); await dev.settle(200);
   const dwc = dev.windows[0];
   dwc.flags.visible = false;
@@ -685,7 +685,7 @@ test("rule 28: hot tick and heartbeat pause while every window is hidden unless 
   const dl = dev.lines.length;
   dev.bumpDb(); dev.advance(100000);
   intervalOf(dev, 30000).fn(); await flush();
-  assert.equal(dev.lines.length, dl + 1, "hot_reload === true：隐藏态心跳照常");
+  assert.equal(dev.lines.length, dl, "hot_reload === true：隐藏态统计心跳仍暂停");
 });
 
 test("rule 28: db events are throttled by the previous frame cost (300 / 800 / 1500ms) and a burst never postpones the check", async () => {

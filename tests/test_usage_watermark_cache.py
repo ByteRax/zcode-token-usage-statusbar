@@ -38,8 +38,10 @@ create table part (session_id text, data text, time_created integer, time_update
 
 
 def _clear_caches():
-    for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_SPEED_CACHE", "_SPEED_WM",
-                 "_SESS_CACHE", "_SESS_WM", "_TASK_CACHE", "_TASK_AT"):
+    for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                 "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META",
+                 "_SESS_CACHE", "_SESS_WM", "_SESS_REV", "_DAYS_CACHE", "_DAYS_WM",
+                 "_INCR_STATES", "_TASK_CACHE", "_TASK_AT"):
         getattr(zusage, name).clear()
 
 
@@ -123,20 +125,15 @@ class WatermarkCacheTests(unittest.TestCase):
         self.assertEqual(zusage._cached_agg("k", zusage._WmFn(fn, self.con)), 2, "兜底：超过 _WM_MAX_AGE_MS 必重算")
 
     def test_within_ttl_hits_never_query_the_watermark(self):
-        """TTL 内命中不得查水位（不碰库）：四条缓存（agg / project / speed_history / session）各验一次——名副其实的『TTL 内行为不变』。"""
+        """旧 TTL/水位缓存 TTL 内不查水位；可信 revision 缓存先同步，不再额外查旧水位。"""
         calls = []
         fn = lambda: calls.append(1) or len(calls)
-        dbkey = zusage._db_cache_key(self.con)
-        pkey = ("proj", "/w/p", False)
         zusage._cached_agg("k", zusage._WmFn(fn, self.con))
-        zusage._cached_project(dbkey, pkey, fn, self.con)
         zusage._speed_history_cached(self.con, "s1")
         zusage._cached_session(self.con, "s1", "usage", lambda: "sess")
-        self.add_row()
         boom = mock.patch.object(zusage, "_usage_watermark", side_effect=AssertionError("TTL 内不得查水位"))
         with boom:
             self.assertEqual(zusage._cached_agg("k", zusage._WmFn(fn, self.con)), 1)
-            self.assertEqual(zusage._cached_project(dbkey, pkey, fn, self.con), 2)
             zusage._speed_history_cached(self.con, "s1")
             self.assertEqual(zusage._cached_session(self.con, "s1", "usage", lambda: "other"), "sess")
 
@@ -290,8 +287,8 @@ class WatermarkCacheTests(unittest.TestCase):
         self.assertEqual(zusage.session_usage(a, "s1")["requests"], 1)
         self.assertEqual(zusage.session_usage(b, "s1")["requests"], 3, "另一个库不得命中前一个库的缓存")
 
-    def test_session_cache_watermark_is_taken_before_compute(self):
-        """fn() 期间并发写入：存下的水位须是计算前的（偏旧→下次重算），否则新行被永久漏算。"""
+    def test_session_cache_write_during_compute_is_not_cached(self):
+        """fn() 期间并发写入：本次旧结果不登记缓存，下一次必须重算。"""
         dbkey = zusage._db_cache_key(self.con)
         full = (dbkey, "s1", "usage")
         calls = []
@@ -303,7 +300,7 @@ class WatermarkCacheTests(unittest.TestCase):
             return len(calls)
 
         self.assertEqual(zusage._cached_session(self.con, "s1", "usage", fn), 1)
-        self.expire(zusage._SESS_CACHE, full, zusage._AGG_TTL_MS + 1)
+        self.assertNotIn(full, zusage._SESS_CACHE, "计算中写入的本次结果不得登记")
         self.assertEqual(zusage._cached_session(self.con, "s1", "usage", fn), 2, "水位偏旧：必须重算")
 
     def test_session_cache_overflow_clears_watermarks_too(self):
@@ -760,7 +757,8 @@ class WatermarkCacheTests(unittest.TestCase):
                 self.add_row()
                 with mock.patch.object(zusage.time, "time", return_value=self.FROZEN):
                     call()
-                self.assertEqual(len(calls), 1, "%s：TTL 内（差 1ms）即使水位已变也命中（TTL 内行为不变）" % kind)
+                self.assertEqual(len(calls), 2 if kind == "project" else 1,
+                                 "%s：可信 revision 先同步；无 revision 的 TTL 内仍命中" % kind)
 
     def test_max_age_boundary_is_inclusive_for_all_three_caches(self):
         """水位未变时：存活满 _WM_MAX_AGE_MS 恰好即兜底重算（`>=`），差 1ms 仍复用。"""

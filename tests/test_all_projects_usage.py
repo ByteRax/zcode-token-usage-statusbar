@@ -348,7 +348,7 @@ class AllProjectsCacheTests(FixtureBase):
         self.assertEqual(zusage._all_projects_usage(fcon)["total"], 100)
         self.assertIn(full, zusage._PROJ_CACHE)
         self.usage(fcon, "r2", "m1", turn="t2", total=200)
-        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 100, "TTL 内命中旧值")
+        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 300, "可信 revision 先于 TTL，立即反映新行")
         ts, val = zusage._PROJ_CACHE[full]
         zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
         self.assertEqual(zusage._all_projects_usage(fcon)["total"], 300, "TTL 过期重算")
