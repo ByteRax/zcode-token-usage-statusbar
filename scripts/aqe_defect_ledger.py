@@ -135,6 +135,8 @@ def reverify_plan(data, fixed_domain, all_domains):
     non_terminal = {"OPEN", "FIXED", "BLOCKED"}
     dirty, unscoped = {}, []
     for item in data["defects"]:
+        if not isinstance(item, dict):
+            continue   # 非 dict 行由 gate_check 报 INTEGRITY_VIOLATION；复验计划只求不裸栈
         domain = item.get("domain") or ""
         if item.get("status") in non_terminal:
             if domain in domains:

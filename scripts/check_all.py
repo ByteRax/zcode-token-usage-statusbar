@@ -2195,8 +2195,10 @@ def _fast_gate_enablement(plan):
     # 目标分支并行推进校验（Q02b MAJOR-4）：即便裸 --gate 未显式传 --target-ref，也核对默认目标分支
     # 是否已是 HEAD 的祖先；若目标分支领先于 HEAD（有并行合入尚未合入当前候选），拒绝签 scoped
     target_ok = _target_ref_is_head_ancestor(plan.get("target_ref") or "refs/remotes/fork/main")
-    if target_ok is False:
-        out["reasons"].append("target_branch_advanced")
+    if target_ok is not True:
+        # R1 审查 MINOR-1：None（ref 解析不了 / git 抖动）与 False（确认领先）同样不得签 scoped——
+        # 「证明不了目标分支未推进」按 fail-closed 处理，与 _anchor_base 的姿势一致
+        out["reasons"].append("target_branch_unverified" if target_ok is None else "target_branch_advanced")
         return out
     # cohort 匹配：依赖组与风险上限由政策文件点名；不在册的组按未验证处理
     groups = set(plan.get("dependency_groups") or (plan.get("dev") or {}).get("dependency_groups") or ())

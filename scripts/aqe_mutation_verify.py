@@ -119,26 +119,35 @@ def pattern_in(text, pattern):
 
 
 def run_guard(cmd, cwd, timeout):
-    """带 bounded timeout 的守卫执行；start_new_session + 进程组清理，不留孤儿。"""
+    """带 bounded timeout 的守卫执行；POSIX 用 start_new_session + 进程组清理不留孤儿；
+    Windows 无进程组，退化为进程级 terminate/kill（R1 审查 MINOR-4：不再裸栈 AttributeError）。"""
     start = time.monotonic()
+    use_pg = hasattr(os, "killpg")
+    popen_kwargs = {"start_new_session": True} if use_pg else {}
     proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, encoding="utf-8", errors="replace", start_new_session=True)
+                            text=True, encoding="utf-8", errors="replace", **popen_kwargs)
     timed_out = False
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            proc.kill()
+        if use_pg:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+        else:
+            proc.terminate()
         try:
             out, err = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            if use_pg:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            else:
+                proc.kill()
             out, err = proc.communicate()
     duration_ms = int((time.monotonic() - start) * 1000)
     return (None if timed_out else proc.returncode), out or "", err or "", timed_out, duration_ms

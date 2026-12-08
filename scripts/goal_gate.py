@@ -553,31 +553,51 @@ def _tokens_contain_ordered(tokens, pattern):
 def audit_remote_command(argv, dispatch_authorized=False):
     """远端命令审计（ADVISORY）：拒绝 workflow run / run rerun / run watch / pr checks --watch；
     对 actions/dispatches、actions/runs/*/rerun|rerun-failed-jobs|cancel 等远端写端点（显式
-    -X/--method 非 GET 或 gh api 带 -f/-F/--field/--raw-field/--input 隐式 POST）只有在批文通过
-    remote_action == DISPATCH_ONCE 时才放行。返回 (ok, violations)。ENFORCEMENT=ADVISORY。"""
+    -X/--method 非 GET——含 gh/pflag 的附着式短标志 -XPOST、-x=POST——或 gh api 带
+    -f/-F/--field/--raw-field/--input 隐式 POST）以及 graphql 端点的 mutation 写入
+    （gh api graphql 恒为 POST），只有在批文通过 remote_action == DISPATCH_ONCE 时才放行。
+    返回 (ok, violations)。ENFORCEMENT=ADVISORY。"""
     tokens = [str(token) for token in (argv or [])]
     violations = []
     for pattern in FORBIDDEN_REMOTE_SUBCOMMANDS:
         if _tokens_contain_ordered(tokens, pattern):
             violations.append("forbidden_subcommand:" + " ".join(pattern))
+
+    def _method_of(token):
+        """显式方法：分离式 -X POST（调用方处理）、--method=/--request=、附着式 -XPOST/-x=POST。"""
+        if token.startswith(("--method=", "--request=")):
+            return token.split("=", 1)[1].upper()
+        for prefix in ("-X", "-x"):
+            if token.startswith(prefix) and len(token) > len(prefix):
+                return token[len(prefix):].lstrip("=").upper()
+        return None
+
+    is_graphql = any(token == "graphql" or "/graphql" in token for token in tokens)
     is_write_actions_target = any(
         ("dispatches" in token)
         or ("/actions/runs/" in token and any(act in token for act in ("/rerun", "/rerun-failed-jobs", "/cancel")))
         for token in tokens
     )
-    if is_write_actions_target and not dispatch_authorized:
+    if not dispatch_authorized and (is_write_actions_target or is_graphql):
         explicit_method = None
         has_implicit_post_flag = False
         for i, token in enumerate(tokens):
             if token in ("-X", "--request", "-x", "--method") and i + 1 < len(tokens):
                 explicit_method = tokens[i + 1].upper()
-            elif token.startswith(("--method=", "--request=")):
-                explicit_method = token.split("=", 1)[1].upper()
-            elif token in ("-f", "-F", "--field", "--raw-field", "--input") \
-                    or token.startswith(("-f", "-F", "--field=", "--raw-field=", "--input=")) and len(token) > 2:
+                continue
+            attached = _method_of(token)
+            if attached is not None:
+                explicit_method = attached
+                continue
+            if token in ("-f", "-F", "--field", "--raw-field", "--input") \
+                    or token.startswith(("-f", "-F", "--field=", "--raw-field=", "--input=")):
                 has_implicit_post_flag = True
+        graphql_mutation = is_graphql and any("mutation" in token.lower() for token in tokens)
         if explicit_method in ("POST", "PUT", "DELETE", "PATCH"):
             violations.append(f"write_api:{explicit_method}")
+        elif graphql_mutation:
+            # graphql 恒为 POST：query 正文出现 mutation 即写入面（比泛化隐式 POST 更精确的归因）
+            violations.append("write_api:GRAPHQL_MUTATION")
         elif explicit_method is None and has_implicit_post_flag:
             violations.append("write_api:IMPLICIT_POST")
     return (not violations), violations

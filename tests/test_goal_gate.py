@@ -933,6 +933,27 @@ class AdversarialAuditRegressionTests(unittest.TestCase):
         ok_get, _ = goal_gate.audit_remote_command(["gh", "api", "repos/o/r/actions/runs/123/rerun", "-X", "GET"])
         self.assertTrue(ok_get, "显式只读 GET 不误伤")
 
+    def test_audit_remote_command_blocks_attached_short_flag_and_graphql_mutation(self):
+        # R1 审查 MAJOR-1：gh/pflag 接受附着式短标志，graphql mutation 是另一种写入面
+        ok1, v1 = goal_gate.audit_remote_command(
+            ["gh", "api", "-XPOST", "repos/o/r/actions/workflows/ci.yml/dispatches"])
+        self.assertFalse(ok1, "附着式 -XPOST ≡ -X POST：必须拦截")
+        self.assertIn("write_api:POST", v1)
+        ok2, v2 = goal_gate.audit_remote_command(
+            ["gh", "api", "-x=POST", "repos/o/r/actions/runs/7/rerun"])
+        self.assertFalse(ok2, "附着式 -x=POST 必须拦截")
+        self.assertIn("write_api:POST", v2)
+        ok3, v3 = goal_gate.audit_remote_command(
+            ["gh", "api", "graphql", "-f",
+             "query=mutation { rerunWorkflowRunAttempt(input: {id: \"1\"}) { success } }"])
+        self.assertFalse(ok3, "graphql 恒为 POST，query 含 mutation ＝写入面：必须拦截")
+        self.assertIn("write_api:GRAPHQL_MUTATION", v3)
+        ok4, v4 = goal_gate.audit_remote_command(["gh", "api", "graphql", "-f", "query=query { viewer { login } }"])
+        self.assertFalse(ok4, "graphql 只读 query 仍带隐式 POST 字段：保守拦 IMPLICIT_POST")
+        self.assertIn("write_api:IMPLICIT_POST", v4)
+        ok5, _ = goal_gate.audit_remote_command(["gh", "api", "graphql"])
+        self.assertTrue(ok5, "裸 graphql 端点无字段无 mutation：不虚构违规")
+
 
 class PlanSmokeTests(unittest.TestCase):
     def test_real_plan_is_read_only_and_writes_payload(self):

@@ -458,6 +458,16 @@ class ShadowMissRunTests(base._MainFixture, base._HandlerLeakGuard, unittest.Tes
         self.assertFalse(out["scoped_allowed"], "目标分支并行推进未合入时必须拒绝 scoped")
         self.assertIn("target_branch_advanced", out["reasons"])
 
+        # R1 审查 MINOR-1：目标分支解析不了（None）＝证明不了未推进，同样 fail-closed
+        with mock.patch.object(check_all, "_fast_gate_config", return_value=cfg), \
+             mock.patch.object(check_all, "_fast_gate_proof_ok", return_value=(True, [])), \
+             mock.patch.object(check_all, "_fast_gate_breaker_active", return_value=None), \
+             mock.patch.object(check_all, "_ledger_integrity_ok", return_value=True), \
+             mock.patch.object(check_all, "_target_ref_is_head_ancestor", return_value=None):
+            out2 = check_all._fast_gate_enablement(_plan())
+        self.assertFalse(out2["scoped_allowed"], "目标分支祖先状态未知时同样拒绝 scoped")
+        self.assertIn("target_branch_unverified", out2["reasons"])
+
         # Q02b MAJOR-5：生产侧影子行必须检测预检层漏测（preflight_missed）
         plan = _plan(dev=dict(_plan()["dev"], required_quick_ids=[]))
         preflight_fail_report = {
