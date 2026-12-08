@@ -90,7 +90,7 @@ const MKT_DAILY_BUDGET = {
   jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },
 };
 
-/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图与 MCP 暂不消费）。 */
+/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图暂不消费（原注的 MCP 消费方已移除））。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
@@ -541,8 +541,7 @@ const MKT_DEFAULT_WATCHLIST = MKT_INSTRUMENTS.filter((ins) => ins.defaultWatch =
 const MKT_DEFAULT_CHIP_INSTRUMENT = "commodity:spot:XAUUSD";
 
 /* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。
-   keyword 省略或为空 = 不过滤，列出目录（仍受 market 与 limit 约束）——自选页「添加资产」的目录与
-   MCP market_list_instruments 都这样取全表。 */
+   keyword 省略或为空 = 不过滤，列出目录（仍受 market 与 limit 约束）——自选页「添加资产」的目录这样取全表（MCP market_list_instruments 已随服务移除）。 */
 function mktSearchInstruments(keyword, market, limit) {
   const kw = String(keyword == null ? "" : keyword).trim().toLowerCase();
   const cap = limit == null ? 20 : limit;
@@ -3052,7 +3051,7 @@ function mktCreateBudget(opts) {
  *   setInterval（D15）；disable()/dispose() 同步清空待触发定时器。
  * - 需求租约：demand.expiresAt 过期即回收；unsubscribe 立即回收；订阅数 ≤64。
  * - 优先级：priority=0（前台）先于 1（后台）；并发闸内交替放行避免后台饥饿。
- * - 并发闸：全局 4、单源 2，覆盖 UI / MCP / 手动刷新。
+ * - 并发闸：全局 4、单源 2，覆盖 UI / 手动刷新（MCP 消费方已移除）。
  * - 降频：hidden 暂停；background TTL×4；同一资产连续 3 次刷新 providerTimestamp 无前进
  *   → 间隔 ×2，上限 15min，恢复前进立即还原。
  * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。 */
@@ -5242,7 +5241,7 @@ function mktGwParseRequest(line) {
 }
 
 // ---- 角色权限矩阵（架构分册 §6.2） ----
-// → null（允许）| { code, message }；2026-12-07 起 MCP 不再设第二道门（ADR D34）：行情模块启用即提供只读行情工具
+// → null（允许）| { code, message }；历史注：2026-12-07 起 MCP 不再设第二道门（ADR D34）；MCP 服务已整体移除，mcp 角色仅余网关协议面（现无客户端）
 function mktGwCheckPermission(role, action, query) {
   if (action === "health") return null;
   if (action !== "query" || !mktGwIsPlainObject(query)) return { code: "invalid_data", message: "bad request" };
@@ -5922,8 +5921,8 @@ function mktMarketDirOf(dataPath) {
 }
 
 // POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限，取客户端里最严的一个：macOS 上 Node 可到 104，
-// 但 MCP 服务是 Python，CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long（实测 103 可连）→ 取 103；
-// Linux sun_path 108 取 107。
+// 但 MCP 客户端曾是 Python（CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long，实测 103 可连）→ 取 103；
+// MCP 服务已移除，103 保留不放宽——网关 bind/connect 同走此限；Linux sun_path 108 取 107。
 function mktSocketPathMaxBytes() {
   return process.platform === "darwin" ? 103 : 107;
 }
@@ -6003,7 +6002,7 @@ function mktWriteAuthFileSync(dir, token) {
   }
 }
 
-// 认证材料：randomBytes(32) 十六进制（§5.1）；peer 与 mcp 同读此文件（§7.2）
+// 认证材料：randomBytes(32) 十六进制（§5.1）；peer 同读此文件（§7.2；MCP 服务已移除）
 function mktReadAuthFile(dir) {
   try {
     var t = String(mktFs.readFileSync(mktPath.join(dir, MKT_AUTH_FILE), "utf8")).trim();

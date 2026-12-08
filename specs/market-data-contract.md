@@ -27,9 +27,9 @@
 | `chart.intraday` | A | `range:enum("1h","4h","1d")`、`points?:int[60,480]` | 分时价格序列，**不是 K 线**（D09）；`1d` 指当日分时，真实日 K 见下行 `chart.ohlc` |
 | `chart.sparkline` | A | `range:enum("1h","4h","1d")`、`buckets:int[12,120]` | 由**同一数据源**的 `chart.intraday` 结果降采样，无独立源链、不跨源拼接（D09）；缓存与 last-good 里存完整的分时点，降采样只在出口 |
 | `calendar.economic` | A | `range:enum("today","tomorrow","week")`、`minImportance?:int[1,5]`、`keyword?:string[0,32]` | 仅金十声明；空结果见 §8 合法空 |
-| `news.feed` | A | `cursor?:opaque[0,64]`、`limit?:int[1,50]` | 游标绑定 provider（§8）；MCP `market_news` 每页 ≤ 50（总纲 §6）。`limit` 生效：东财按 `limit` 取页（上游 `pageSize=limit`，2026-12-05 实测 5 / 20 / 50 条各如数，游标是本页末条）；服务层兜底——源多给了才裁，裁过即 `hasMore:false`、不记游标、警告 `limit-trimmed`（MC-SVC-48） |
+| `news.feed` | A | `cursor?:opaque[0,64]`、`limit?:int[1,50]` | 游标绑定 provider（§8）（历史注：MCP `market_news` 曾取每页 ≤ 50，总纲 §6；服务已移除）。`limit` 生效：东财按 `limit` 取页（上游 `pageSize=limit`，2026-12-05 实测 5 / 20 / 50 条各如数，游标是本页末条）；服务层兜底——源多给了才裁，裁过即 `hasMore:false`、不记游标、警告 `limit-trimmed`（MC-SVC-48） |
 | `news.search` | A | `keyword:string[1,32]`、`range?:enum("24h","week")`、`cursor?` | 仅金十声明；未实现搜索时按 PRODUCT 标「仅本地缓存」。`range` 是本地过滤（金十 `search_flash` 没有时间参数）：按 `publishedAt` 相对抓取时刻过滤，没有发布时间的条目保留 |
-| `chart.ohlc` | A·**数据侧**（2026-12-05 起引擎可答；视图与 MCP 暂不消费） | `limit?:int[1,320]`（缺省 120） | 日线，`interval` 恒 `1d`、`adjustment` 恒 `none`（只有指数）；腾讯为主（A 股 / 港股 / 美股指数），新浪为辅（A 股指数）；两家都不给的品种（黄金、外汇、日经等）→ `unavailable` 零请求；不参与调度，按需查询；缓存 10 分钟、键含 `limit`、独立缓存桶（32 条，不挤占分时）；序列守卫同分时（末根交易日距今超过 16 个自然日 → `invalid_data/stale-time`，末根在未来 → `future-time`，不当活数据给出去）；上游多给的行只留末尾 `limit` 根 |
+| `chart.ohlc` | A·**数据侧**（2026-12-05 起引擎可答；视图暂不消费，2026-12-09 修订：MCP 消费方已移除） | `limit?:int[1,320]`（缺省 120） | 日线，`interval` 恒 `1d`、`adjustment` 恒 `none`（只有指数）；腾讯为主（A 股 / 港股 / 美股指数），新浪为辅（A 股指数）；两家都不给的品种（黄金、外汇、日经等）→ `unavailable` 零请求；不参与调度，按需查询；缓存 10 分钟、键含 `limit`、独立缓存桶（32 条，不挤占分时）；序列守卫同分时（末根交易日距今超过 16 个自然日 → `invalid_data/stale-time`，末根在未来 → `future-time`，不当活数据给出去）；上游多给的行只留末尾 `limit` 根 |
 | `calendar.trading` | **B（仅冻结意图）** | B 阶段另冻 | 交易时钟须经验证节假日 / 午休 / DST |
 | `macro.series` `fundamental.snapshot` `stream.quote` | 更晚 | 不冻结 | 仅保留枚举位 |
 
@@ -130,7 +130,7 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 非有限的点在引擎出口组装处丢弃（`NaN`/`Infinity` 不进 `points`）；全无合法点的序列按 `invalid_data`
 失败处理（不交付空壳序列冒充成功）。时间升序去重与「假时间不归一」沿用 OHLCBar 同款纪律。
 
-### OHLCBar（数据侧已实现：指数日线，2026-12-05；界面与 MCP 属 B）
+### OHLCBar（数据侧已实现：指数日线，2026-12-05；界面属 B，2026-12-09 修订：MCP 消费方已移除）
 `{timestamp, open, high, low, close, volume, adjustment, interval, session}`。A 阶段数据侧的取值约定：`timestamp` = 交易日的 UTC 零点（只表示日期，不是交易时刻；`tradingDate` 由服务层按市场时区另算）；`interval` 恒 `1d`、`session` 恒 `regular`、`adjustment` 恒 `none`（指数无复权，请求不带 qfq）；`volume` 单位：A 股 = 股（腾讯是手，×100，与新浪同日逐根核对一致）、港股 = 港元成交额、美股 = 股；任一价格缺失或非有限数的行丢弃，升序去重；假日期（如 `2026-02-30`）丢弃——`Date.UTC` 会把它悄悄滚成别的日子；成交量为负 → `null`（不是真数据）。`providerTimestamp` = 末根交易日的 UTC 零点（只表示日期；只来自上游时间字段，不拿取数时刻冒充），`freshness` 恒 `live`——序列已死（末根距今超过 16 个自然日）在提供方就被 `stale-time` 拒掉，走回退或 last-good。腾讯行序是 `[日期, 开, 收, 高, 低, 量]`（第 2 位是收盘）。`adjustment`
 （`none|front|back`）必填——腾讯日K默认 qfq、金十未知，混用即错。不伪造 OHLC/volume；按时序排序去重，
 不跨缺口连线，不跨 provider 无证明拼接；没有对应范围 → `unavailable` 或 `partial`。

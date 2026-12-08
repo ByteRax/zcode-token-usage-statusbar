@@ -17,13 +17,14 @@
 **Release A（本 PR）**：原生扩展进程内的唯一行情引擎 + 本地网关；原生视图 `market`（总览 / 自选 / 行情 /
 日历 / 快讯 / 设置 / 诊断）；`sidePane.launcher` 入口一条；`composer.status` 芯片一条；可选只读 MCP
 `market_mcp.py`（7 个工具，默认关）。（2026-12-07 修订：「新建 AI 解读草稿」已整体移除。）
+（2026-12-09 修订：`market_mcp.py` 与 `.mcp.json` 的 `market` server 已整体删除。）
 
 **不在本 PR**：交易时钟、预警、全球市场扩展源、可选 Overlay 增强、宠物联动
 （以上属 Release B，A 的门禁通过后另开 PR）；自定义协议 / 远控 / WorkBuddy / 移动端 / 独立安装（Release C
 与其它宿主，只保留契约，不装模块）。不改宿主 `app.asar`，不改 `inject-main.cjs`、`overlay.js` 与
 `src/overlay/*`，不改 `usage_mcp.py` 的现有工具契约。
 （2026-12-06 修订，V3.1 批次）：`chart.ohlc` 自 2026-12-05 起引擎数据侧已答（指数日线，契约分册 §3）；
-其**视图消费与能力感知投影**并入 V3.1 批次交付（P04，V31-14），MCP 消费仍属 B。交易时钟与预警的
+其**视图消费与能力感知投影**并入 V3.1 批次交付（P04，V31-14），MCP 消费仍属 B（2026-12-09 修订：MCP 服务已删除，消费方不复存在）。交易时钟与预警的
 V3.1 处置：交易时钟维持 `marketStatus=unknown` 诚实口径（无授权日历源，ADR D27 同源约束），预警属
 Release B 保持未实现、入口不展示。
 
@@ -42,8 +43,8 @@ Release B 保持未实现、入口不展示。
 | D07′ | 配置不走宿主 `userConfig`：落运行目录 `market-config.json`（原生 JSON 类型），状态落 `market-status.json`，凭据落扩展数据目录 `market/credential.json`（0600）；状态条设置面板新增「市场行情」分区。完整契约 [specs/market-settings-panel.md](market-settings-panel.md)（2026-12-05 取代 D07） | 原 D07（宿主 `userConfig` + `settings.get/update/clear`）：维护者要求设置放进插件自己的状态条设置面板（「类似资源与性能中心」），而面板在渲染端、与行情扩展不同进程，宿主设置通道无法双向连通，只能落运行目录文件 |
 | D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖。**2026-12-05 修订**：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED（数据契约 §6.0） | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
 | D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
-| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema）。**2026-12-07 修订（ADR D34）：引擎侧 `market_mcp_enabled` 第二道门已删除**，只读工具由 `.mcp.json` 门与行情总开关控制 |
-| D11 | `market-engine.cjs`、`extension-market.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
+| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁。`enabled` 字段的语义只在 4.0+ 宿主上成立；旧宿主若忽略它，后果只是多起一个 `market_mcp.py` 进程（第二道门默认 false，不采集、不联网） | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema）。**2026-12-07 修订（ADR D34）：引擎侧 `market_mcp_enabled` 第二道门已删除**，只读工具由 `.mcp.json` 门与行情总开关控制。**2026-12-09 修订：`market` server 与 `market_mcp.py` 已整体删除，本决策随之作废** |
+| D11 | `market-engine.cjs`、`extension-market.cjs`、`extension-view-market.js`（`market_mcp.py` 已于 2026-12-09 删除）按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
 | D12 | `extension-view-market.js` 对 UI 一致性棘轮**零新增指纹**：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表用 canvas，不写内联 SVG，`z-index` < 1000 | 重新生成棘轮基线（每次变更都要独立审查，且会放宽门禁） |
 | D13 | A 不自建代理；宿主代理与 CA 设置若能经宿主能力读到就用于传输，读不到则直连并在诊断页写明；SSRF 守卫不放松 | 忽略宿主代理（契约要求尊重） |
 | D14 | Mock 只存在于测试：生产代码没有 mock 数据源，也不读环境变量开关；命令行只有离线 `--selftest` 与经网关的 `--health` | 保留 `JIN10_MOCK` 环境变量（mock 可能被当成真实数据） |
@@ -79,8 +80,8 @@ Release B 保持未实现、入口不展示。
 | `plugins/zcode-token-usage-statusbar/extension-main.cjs` | 只加一小段挂钩：激活事务内惰性 `require` 并调用挂载模块，失败吞掉 | 02 + 06 |
 | `plugins/zcode-token-usage-statusbar/extension-market.cjs` | 挂载模块：视图 / 插槽 / 命令 / 配置归一 / 凭据 / 芯片文案 / MCP 开关；导出 `createMarketMount(ctx, deps)` | 02 + 06 |
 | `plugins/zcode-token-usage-statusbar/extension-view-market.js` | 原生视图页面（内容是自包含 HTML） | 05 UI |
-| `plugins/zcode-token-usage-statusbar/market_mcp.py` | 可选只读 MCP（标准库，stdio） | 06 Integration |
-| `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs`、`tests/test_market_mcp.py` | 离线回归 | 07 + 08 |
+| `plugins/zcode-token-usage-statusbar/market_mcp.py` | 已删除（2026-12-09） | 06 Integration |
+| `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs`（`tests/test_market_mcp.py` 已删除） | 离线回归 | 07 + 08 |
 | `specs/market-*.md` | 本组规格 | 01 + 主 Agent |
 
 共享入口、两份 manifest、`.mcp.json`、分发清单与生成产物只由主 Agent 串行整合。
@@ -258,7 +259,7 @@ D07′ 起，配置不再走宿主 `userConfig`；文件 / 锁 / 状态文件 / 
 | 候选数据源上限 | 3 |
 | 单次查询总 deadline | 10 000 ms（含排队与解析） |
 | 单请求超时 | min(5 000 ms, 剩余预算) |
-| 并发 | 全局 4，单源 2（含 UI / MCP / 手动刷新） |
+| 并发 | 全局 4，单源 2（含 UI / 手动刷新；2026-12-09 修订：MCP 消费方已移除） |
 | 最大响应体 | 2 MB；各源 manifest 更严者从其值 |
 | 内存行情载荷 | ≤ 5 MB（L2 + last-good 合计，按序列化字节数记账） |
 | L2 条目 | 报价 128 个品种、分时 32 个品种、日 K 32 条（按「品种 × limit」计，2026-12-05 起独立桶）、日历 4 份、快讯 4 页（每页 ≤ 200 条） |
@@ -271,7 +272,7 @@ D07′ 起，配置不再走宿主 `userConfig`；文件 / 锁 / 状态文件 / 
 | 网关 | 握手 ≤ 4KB、请求 ≤ 16KB、应答 ≤ 2MB、并发连接 ≤ 8、空闲 5 秒 |
 | 视图投影 | ≤ 512KB |
 | 芯片 | `text` ≤ 40，`tooltip` ≤ 200 |
-| MCP `market_news` | 每页 ≤ 50 条 |
+| MCP `market_news` | 每页 ≤ 50 条（2026-12-09 修订：MCP 服务已删除；限值现仅约束网关 mcp 协议角色） |
 
 TTL 默认值（数据源准入记录里的条款更严时从其值）：
 
@@ -322,13 +323,13 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | `MC-LC` | owner 选举、崩溃恢复、停用 1 秒、资源回收 | G03 G06 |
 | `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、激活零外网 | G01 G04 G11 G14 G15 |
 | `MC-VIEW` | 六页状态与操作、不可信文本渲染、零假按钮 | G12 G13 |
-| `MC-MCP` | 7 个只读工具、`.mcp.json` 门 + 行情总开关（第二道门已删，ADR D34）、无 owner 不采集 | G14 |
+| `MC-MCP` | 7 个只读工具、`.mcp.json` 门 + 行情总开关（第二道门已删，ADR D34）、无 owner 不采集（2026-12-09 修订：套件 tests/test_market_mcp.py 已删，本行覆盖随之退役） | G14 |
 | `MC-REL` | 分发清单、旧解包器契约、升级与回滚 | G19 G26 |
 | `MC-E2E` | 隔离实例真机 | G01 G03 G11 G13 G15 G20 |
 
 ## 9. 分发、升级、回滚
 
-- 四个新增的插件目录文件：`market-engine.cjs`（生成）、`extension-market.cjs`、`extension-view-market.js`、`market_mcp.py`。
+- 四个新增的插件目录文件：`market-engine.cjs`（生成）、`extension-market.cjs`、`extension-view-market.js`、`market_mcp.py`（2026-12-09 修订：`market_mcp.py` 已整体删除，现存三个）。
 - 登记点（以真实代码为准，改动后跑 `python3 sync_plugin.py --check` 与 `--verify-manifests`）：
   `sync_plugin.py` 的 `PLUGIN_ONLY_FILES` 与 `_BUNDLE_BUILDERS`、`release_unpack.py` 的 `PLUGIN_FILES`、
   两份 `plugin.json` 的 `packageLayout.files`（有序数组）、`overlay_install.py` 的 `NATIVE_VIEW_ENTRIES`、
@@ -347,7 +348,7 @@ TTL 默认值（数据源准入记录里的条款更严时从其值）：
 | 数据源准入 | **部分放开（维护者决定）** | 新浪 / 腾讯 / 东财已 APPROVED，没有供应方书面许可；金十仍 BLOCKED。记录见 `specs/market-data-contract.md` §6.0 |
 | 真实数据验收（G16） | **部分完成** | 2026-12-05 在本机实验引擎上做过真实数据验证（新浪、腾讯两个真实源，跨商品 / 外汇 / 港股 / A 股；记录在 PR #682 正文「真实数据验证」）。按验收表逐条做的等价回退证明、以及真实宿主里的显示，都还没有做 |
 | 三平台真机（G20）、24 小时运行（G18）、Windows 多 Goal 性能（G17） | 未做 | 本机只有 macOS ARM64 |
-| 宿主实机项 U1–U6 | 部分（2026-12-04，macOS ARM64 隔离实例） | U1 敏感设置写入、U2 socket 实听、U4 双实例竞争、U5 草稿行为已做（U5 查出宿主会替换输入框，已改为先确认再新建）；U3 图标白名单、U6 MCP 手动启用（需要真实会话，隔离实例没有模型）未做；逐项见 `specs/market-architecture.md` §10 |
+| 宿主实机项 U1–U6 | 部分（2026-12-04，macOS ARM64 隔离实例） | U1 敏感设置写入、U2 socket 实听、U4 双实例竞争、U5 草稿行为已做（U5 查出宿主会替换输入框，已改为先确认再新建）；U3 图标白名单未做；U6 MCP 手动启用（需要真实会话，隔离实例没有模型）未做——2026-12-09 修订：U6 随 market MCP 删除作废；逐项见 `specs/market-architecture.md` §10 |
 | 远端 CI（G27） | 未做 | 仓库规则：不主动触发；PR 也不自动触发 CI |
 
 ## 11. 第三方与许可

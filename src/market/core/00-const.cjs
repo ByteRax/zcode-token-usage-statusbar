@@ -90,7 +90,7 @@ const MKT_DAILY_BUDGET = {
   jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },
 };
 
-/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图与 MCP 暂不消费）。 */
+/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图暂不消费（原注的 MCP 消费方已移除））。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",

@@ -43,7 +43,7 @@ SOURCES = (*SYNC_FILES, "overlay_install.py", "plugin_auto_update.py",
            "hooks/prompt-submit.py", "commands/context.md", "commands/usage.md", "commands/install-overlay.md",
            "commands/uninstall-overlay.md", "commands/zusage-doctor.md", "commands/resource-monitor.md",
            "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
-           "extension-market.cjs", "extension-view-market.js", "market-engine.cjs", "market_mcp.py",
+           "extension-market.cjs", "extension-view-market.js", "market-engine.cjs",
            "assets_query.py", "extension-assets.cjs", "extension-view-assets.js",
            "skills/zcode-token-usage/SKILL.md")
 NAMES = tuple(sorted(("LICENSE", "marketplace.json", *(PREFIX + p for p in SOURCES))))

@@ -72,7 +72,7 @@ SYNC_ONLY_FILES = tuple(n for n in _LEDGER_FILES if n not in HOT_FILES and n not
 # 插件缓存面（extension host 从插件目录加载）：激活期 require / 惰性 require / Python worker，
 # 部署后需完全重启（扩展宿主重新激活）才生效
 PLUGIN_COLD_FILES = ("extension-main.cjs", "extension-assets.cjs", "extension-market.cjs", "market-engine.cjs",
-                     "assets_query.py", "market_mcp.py")
+                     "assets_query.py")
 # 插件沙箱视图页：宿主按纯文本读取本文件作为页面内容，node --check 不适用
 PLUGIN_VIEW_FILES = ("extension-view-assets.js", "extension-view-context.js", "extension-view-insights.js",
                      "extension-view-market.js")

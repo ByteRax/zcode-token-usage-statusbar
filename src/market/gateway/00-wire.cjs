@@ -135,7 +135,7 @@ function mktGwParseRequest(line) {
 }
 
 // ---- 角色权限矩阵（架构分册 §6.2） ----
-// → null（允许）| { code, message }；2026-12-07 起 MCP 不再设第二道门（ADR D34）：行情模块启用即提供只读行情工具
+// → null（允许）| { code, message }；历史注：2026-12-07 起 MCP 不再设第二道门（ADR D34）；MCP 服务已整体移除，mcp 角色仅余网关协议面（现无客户端）
 function mktGwCheckPermission(role, action, query) {
   if (action === "health") return null;
   if (action !== "query" || !mktGwIsPlainObject(query)) return { code: "invalid_data", message: "bad request" };

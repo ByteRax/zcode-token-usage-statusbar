@@ -97,8 +97,7 @@ const MKT_DEFAULT_WATCHLIST = MKT_INSTRUMENTS.filter((ins) => ins.defaultWatch =
 const MKT_DEFAULT_CHIP_INSTRUMENT = "commodity:spot:XAUUSD";
 
 /* instrument.search 的本地检索：keyword 命中 symbol / 中文名 / 英文名 / id（大小写不敏感）。
-   keyword 省略或为空 = 不过滤，列出目录（仍受 market 与 limit 约束）——自选页「添加资产」的目录与
-   MCP market_list_instruments 都这样取全表。 */
+   keyword 省略或为空 = 不过滤，列出目录（仍受 market 与 limit 约束）——自选页「添加资产」的目录这样取全表（MCP market_list_instruments 已随服务移除）。 */
 function mktSearchInstruments(keyword, market, limit) {
   const kw = String(keyword == null ? "" : keyword).trim().toLowerCase();
   const cap = limit == null ? 20 : limit;

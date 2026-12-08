@@ -572,9 +572,8 @@ class ZeroPatchDoctorTests(IsolatedTestCase):
             self.assertIn(step, usage, "解释器回退链与 hooks 同款")
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual(servers["zusage"]["args"], ["${ZCODE_PLUGIN_ROOT}/usage_mcp.py"])
-        # 市场行情的第二个 MCP 服务：默认关闭（宿主侧第一道门），与 usage_mcp.py 各自启动各自的脚本
-        self.assertIs(servers["market"]["enabled"], False)
-        self.assertEqual(servers["market"]["args"], ["${ZCODE_PLUGIN_ROOT}/market_mcp.py"])
+        # 市场行情的第二个 MCP 服务已于 2026-12-09 整体删除，.mcp.json 只剩 zusage。
+        self.assertNotIn("market", servers)
 
 
 class ZeroPatchMcpTests(IsolatedTestCase):

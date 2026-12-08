@@ -39,8 +39,8 @@ function mktMarketDirOf(dataPath) {
 }
 
 // POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限，取客户端里最严的一个：macOS 上 Node 可到 104，
-// 但 MCP 服务是 Python，CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long（实测 103 可连）→ 取 103；
-// Linux sun_path 108 取 107。
+// 但 MCP 客户端曾是 Python（CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long，实测 103 可连）→ 取 103；
+// MCP 服务已移除，103 保留不放宽——网关 bind/connect 同走此限；Linux sun_path 108 取 107。
 function mktSocketPathMaxBytes() {
   return process.platform === "darwin" ? 103 : 107;
 }
@@ -120,7 +120,7 @@ function mktWriteAuthFileSync(dir, token) {
   }
 }
 
-// 认证材料：randomBytes(32) 十六进制（§5.1）；peer 与 mcp 同读此文件（§7.2）
+// 认证材料：randomBytes(32) 十六进制（§5.1）；peer 同读此文件（§7.2；MCP 服务已移除）
 function mktReadAuthFile(dir) {
   try {
     var t = String(mktFs.readFileSync(mktPath.join(dir, MKT_AUTH_FILE), "utf8")).trim();

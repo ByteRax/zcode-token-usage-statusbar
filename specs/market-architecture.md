@@ -51,7 +51,7 @@
   - **历史（原 D07，已被上面取代）**：配置与凭据走宿主 `userConfig` + `settings.*`，凭据键 `sensitive:true`。备选：运行目录 `config.json` + `quota-secrets.json`——那是主进程链接缝，扩展进程不应读宿主凭据文件；直接读 secrets 文件——同上且越权。证据：§1 表 #4；jin10 参考的 `api_key` 漏标 `sensitive`（反例）。代价：凭据对共进程内其它扩展理论可读（`pub:` §7.3 已声明该边界），凭据不出扩展进程内存、不进日志 / 投影 / 导出。
 - **D08 四源全部 BLOCKED（含金十）**（2026-12-05 修订：维护者决定新浪 / 腾讯 / 东财 APPROVED——没有供应方书面许可；金十仍 BLOCKED，数据契约 §6.0）。备选：金十「有条件通过」——条款正文未归档（LICENSE 之外另有数据权利声明），MCP `tools/list` 真实语义未用合法账号验证。证据：工作包 DATA_CONTRACT §准入（代码 MIT ≠ 数据权利）、REVIEW.md R07；`repo:` 旧草案 §9 亦未过门禁。代价：A 的 G16（≥2 真实源）当时保持阻塞（2026-12-05 三源准入后改为「部分完成」，见总纲 §10），模块默认无任何真实请求。
 - **D09 分时 = `IntradayPoint` 价格序列，spark 由同一源分时降采样**。备选：现价填 OHLC（伪造，工作包 R05 否决）；跨源拼接（无等价性证明）。证据：工作包 DATA_CONTRACT「不伪造 OHLC/volume」。代价：A 无真 K 线，图表页标注「分时」。
-- **D10 MCP 第二 server `market`，`enabled:false`，双门禁**。备选：动态注册——宿主无此通道（§1 表 #7）；并入 `usage_mcp.py`——改现有契约且默认注册；始终起进程在工具内报错——模块关时仍有进程与模型 schema（违背 G14）。证据：mcp.ts:217、session.ts:51–55（`enabled===false` 即 disabled，不起进程）。代价：见 §9.3（手动启用的运维成本）。**2026-12-07 修订（ADR D34）：引擎侧 `market_mcp_enabled` 第二道门已删除**，只读工具由 `.mcp.json` 门与行情总开关控制。
+- **D10 MCP 第二 server `market`，`enabled:false`，双门禁**。备选：动态注册——宿主无此通道（§1 表 #7）；并入 `usage_mcp.py`——改现有契约且默认注册；始终起进程在工具内报错——模块关时仍有进程与模型 schema（违背 G14）。证据：mcp.ts:217、session.ts:51–55（`enabled===false` 即 disabled，不起进程）。代价：见 §9.3（手动启用的运维成本）。**2026-12-07 修订（ADR D34）：引擎侧 `market_mcp_enabled` 第二道门已删除**，只读工具由 `.mcp.json` 门与行情总开关控制。**2026-12-09 修订：`market` server 与 `market_mcp.py` 已整体删除，本决策随之作废。**
 - **D11 三件产物按 extension-main.cjs 先例登记为「插件目录直跑的扩展模块」**。备选：进 `FILES`/`COLD_FILES`——独立安装转发（同 D03）或被主进程热换链误报热更；扩展宿主不重读清单、Node 不卸载模块，更新生效路径 = 「重新加载扩展」或重启（`pub:` §12.1 计划重启）。证据：extension-main.cjs 顶层先例；D03 同源。代价：更新不即时生效，需写进发布说明。
 - **D12 UI 棘轮零新增指纹**。备选：重生成基线——每次基线变更需独立审查且放宽门禁（repo specs/ui-design-system.md §7）。证据：`repo:` scripts/check_ui_consistency.py 扫描面含扩展两页；现有两视图零新增指纹先例。代价：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表 canvas、无内联 SVG、`z-index`<1000。
 - **D13 不自建代理；用宿主注入的网络环境**。备选：忽略宿主代理——违反总纲 §5.5。证据：`pub:` §12.1/H3——宿主监管器每次启动扩展进程前把设置页代理 / NoProxy / CA 翻译进 env 并 `http.setGlobalProxyFromEnv()`（Electron 44 Node 24.21 提供），自定义 CA 经 `NODE_EXTRA_CA_CERTS` 生效；扩展进程 `fetch`/`http(s)` 默认走该通道。代价：读不到显式代理状态（能力表无），诊断页只能写「跟随宿主网络设置」；SSRF 守卫（公网地址、逐跳重验）不因代理放松。
@@ -394,8 +394,8 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 
 - **行为**：`startEngine()` 在端点预算判定（§3.8 第 3 步）之前先判平台，`process.platform === "win32"` 时直接落
   `role:"none" / status:"failed" / reason:"platform-unsupported"`，与第 3 步同样的零足迹：不建 `market/` 目录、不参选、
-  不监听、不写任何文件、不发任何请求。诊断页 `notes` 可见原因；设置页与自选列表照常；`market_mcp.py` 读不到描述符，
-  按既有的 `no_owner` 报错。
+  不监听、不写任何文件、不发任何请求。诊断页 `notes` 可见原因；设置页与自选列表照常（2026-12-09 修订：
+  `market_mcp.py` 已整体删除，本段涉 MCP 的读描述符行为随之消失）。
 - **为什么不启用**：Release A 的选举、stale 清理与 owner 自证全部建立在「端点是一个 socket 文件」上（`lstat` 的
   socket 类型、`ino` 自守、改名 + 占位目录的退场序列）。Windows 没有这三样：端点是具名管道，close 即消失、没有
   stale 文件，也没有 inode，§5.3.3 / §5.4 的自证必须换成「向自己的端点握手、核对应答 `instanceId`」，而三条自证路径
@@ -408,10 +408,11 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
      后来者 `EADDRINUSE`；没有 stale 清理分支。
   2. 自证改为异步握手：周期 + 每批上游请求前 + accept 前，校验应答 `instanceId` === 自己；`verifyOwnershipSync` 的
      全部调用点都要改。
-  3. `market_mcp.py` 的管道客户端要带读超时：没有超时的话 owner 停摆时，单线程的 stdio 循环会无限挂起。
+  3. ~~`market_mcp.py` 的管道客户端要带读超时~~（2026-12-09 修订：`market_mcp.py` 已整体删除，本项作废）。
   4. 实机证明：pipe ACL 与跨 elevation 的可达性；`ENOENT` 判「无监听」的语义；握手自证替代 inode 的可靠性。
 - **测试**：`MC-LC` / `MC-GW` / `MC-PROD` 与 `tests/test_market_mcp.py` 只在 POSIX 上运行，Windows 上显式跳过并写明
-  原因（不是静默通过）；`MC-PROD-W1` 只在 Windows 上运行，锁定「引擎不启动、零足迹」。
+  原因（不是静默通过）；`MC-PROD-W1` 只在 Windows 上运行，锁定「引擎不启动、零足迹」（2026-12-09 修订：
+  `tests/test_market_mcp.py` 已随 MCP 服务删除，其余不变）。
 
 ### 5.9 只能实机证明的点
 
@@ -551,13 +552,13 @@ peer ──(config off / deactivate)─────────────► n
 
 ### 9.2 用户要做的步骤（发布说明原文素材）
 
-1. 手动把**插件安装目录**里的 `.mcp.json` 中 `"market": { … "enabled": false }` 改为 `true`。宿主当前没有 per-server 的设置页开关（能力表与公开文档均无此能力），这是唯一的宿主侧启用方式。
+1. 手动把**插件安装目录**里的 `.mcp.json` 中 `"market": { … "enabled": false }` 改为 `true`。宿主当前没有 per-server 的设置页开关（能力表与公开文档均无此能力），这是唯一的宿主侧启用方式。（2026-12-09 修订：`market` server 已整体删除，本节流程作废。）
 3. 完全重启 ZCode（或至少新开会话）。`market_quote` 等 7 个只读工具出现；旧会话不出现、也不消失——schema 随会话固化。
 4. 关闭：`.mcp.json` 关回 false，或行情总开关关闭。`.mcp.json` 关回 false 后旧会话的 schema 残留属宿主已知行为，工具调用会收到 `disabled` 错误或 `no_owner`（引擎关时），不会采集。
 
 ### 9.3 插件更新会还原 `.mcp.json`
 
-宿主更新重物化插件目录（`plugin-updater.cjs` 覆盖包文件）→ `enabled:false` 被还原，需重新执行 §9.2 步骤 2。此成本在 README 与 Release 说明明示（MC-REL 文档断言）。`ZCODE_PLUGIN_DATA` 注入（§9.1）意味着 `market_mcp.py` **不需要**任何清单 env 配置即可拿到 dataPath（描述符 / auth 的读取路径）。
+宿主更新重物化插件目录（`plugin-updater.cjs` 覆盖包文件）→ `enabled:false` 被还原，需重新执行 §9.2 步骤 2。此成本在 README 与 Release 说明明示（MC-REL 文档断言）。`ZCODE_PLUGIN_DATA` 注入（§9.1）意味着 `market_mcp.py` **不需要**任何清单 env 配置即可拿到 dataPath（描述符 / auth 的读取路径）。（2026-12-09 修订：本节随 `market` server 删除而作废；`plugin-updater.cjs` 只覆盖不删除，用户插件目录里残留的旧 `market_mcp.py` 是无注册入口的惰性文件。）
 
 ### 9.4 门禁关系（2026-12-07 修订，ADR D34：引擎侧第二道门已移除）
 
@@ -567,7 +568,9 @@ peer ──(config off / deactivate)─────────────► n
 | true | 关 | 进程起、工具出现在 schema，但调用返回 `no_owner`，**永不触发采集** |
 | true | 开 | 正常服务（只读、只查已登记源；`market_mcp_enabled` 键已删除，旧配置文件里的存量键被读取方忽略、写回原样保留） |
 
-### 9.5 未实测项
+>（2026-12-09 修订：`market` server 与 `market_mcp.py` 已整体删除，本表与 §9.5 随之作废；网关 mcp 角色仅余协议面。）
+
+### 9.5 未实测项（2026-12-09 修订：U6 随 market MCP 删除作废）
 
 见 §10 U6：宿主 4.1.2 上 `enabled:false` 的实际行为、旧会话 schema 残留、`zcode-python` + `${ZCODE_PLUGIN_ROOT}` 对第二个 server 的解析。
 
@@ -582,7 +585,7 @@ peer ──(config off / deactivate)─────────────► n
 | U3 | API 版本 / 图标白名单 / 插槽边界 | 观察 launcher 条目与芯片图标是否宿主白名单渲染（非通用插件图标）；芯片 text/tooltip 极端数据（超长名称）下不抛诊断错 | 图标正常；诊断无 `invalid-input` 计数；40/200 截断生效 | 图标回退 → 换白名单内名字（D12 不放宽）；边界抛错 → 修拼装规则 |
 | U4 | 双实例 owner 竞争 | 两个隔离实例同 HOME 数据目录（同一 `<dataPath>`）各启用模块 → 读两实例诊断的 `owner` 状态 → 杀掉 owner 实例 → 观察 peer 接管 | 任意时刻恰一个 `owner`；接管后描述符 `generation+1`、`instanceId` 更新；胜者 bind 前无需删任何存活 socket（日志无 unlink 存活记录）；失去方 30s 自证触发同步停止 | 出现双 owner 或接管失败 → D04 降级评估 loopback+CSPRNG（需新 ADR） |
 | U5 | startDraft 行为 | 输入框先打一段未发送文本 → 视图对一条快讯点「AI 解读」→ 点「仍然新建草稿」→ 检查新草稿内容 / 已有草稿与输入框 → 构造 >4000 文本再点 | 点「AI 解读」后输入框不变、出现替换提示与「复制 / 仍然新建」两个出口；点「仍然新建草稿」后新草稿预填 §4.7 文本（≤4000）、未发送、未新建会话；超长被截断带 `[已截断]`；失败时页面出现「复制」按钮 | 行为不符 → 以实机为准修 §4.7 并同步总纲与 UI 分册 |
-| U6 | MCP 手动启用（ADR D34 后单门） | 按 §9.2 启用 `.mcp.json` → 新会话确认 7 工具 → 关行情总开关再调 `market_quote` | 新会话 7 工具出现；旧会话不出现；总开关关 → `no_owner`；全程无采集请求（诊断计数为 0） | 4.1.2 行为与文档不符 → 以实机为准修 §9 并与总纲对齐 |
+| U6 | MCP 手动启用（ADR D34 后单门） | 按 §9.2 启用 `.mcp.json` → 新会话确认 7 工具 → 关行情总开关再调 `market_quote` | 新会话 7 工具出现；旧会话不出现；总开关关 → `no_owner`；全程无采集请求（诊断计数为 0）（2026-12-09 修订：本项作废——market MCP 已删除） | 4.1.2 行为与文档不符 → 以实机为准修 §9 并与总纲对齐 |
 
 **U5 实机结论（ZCode 4.1.2 · macOS ARM64 · 隔离实例，2026-12-04；快讯用实验副本里的固定夹具，真实数据源未准入）**
 
@@ -614,7 +617,7 @@ peer ──(config off / deactivate)─────────────► n
 | 关闭总开关 | `disable()` fence（§7.3）：0 上游请求、0 排程、0 订阅；launcher 条目 `visible:false`、芯片不设 `text`；`open-market` 命令仍可用（总纲 §4.5）；自选与偏好保留在运行目录 `market-config.json`（D07′） |
 | 回滚版本 | 常规 revert PR（不 reset main）；旧版本无行情代码即无采集；新版本写下的 `<dataPath>/market/` 文件对旧版本是惰性残留，不构成行为 |
 | 卸载 | 清 `<dataPath>/market/` 下 `owner.json`、`auth`、凭据 `credential.json`、端点文件 `gw.sock` / `m.s`（仅当无监听者，§5.4 保证）与本地计数；不动 `dataPath` 其它文件；运行目录 `market-config.json` / `market-status.json` 不在卸载清单里，残留无害（重装读回，D07′） |
-| 热更边界（D11） | `market-engine.cjs` / `market_mcp.py` / `extension-view-market.js` 更新后：扩展宿主下次启动生效；发布说明写明「更新后请『重新加载扩展』或重启 ZCode」 |
+| 热更边界（D11） | `market-engine.cjs` / `extension-view-market.js` 更新后：扩展宿主下次启动生效；发布说明写明「更新后请『重新加载扩展』或重启 ZCode」（2026-12-09 修订：`market_mcp.py` 已整体删除） |
 
 ## 12. 与总纲的偏差申报（无冲突，仅提示）
 
