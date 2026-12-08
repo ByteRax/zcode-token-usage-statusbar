@@ -1969,11 +1969,19 @@ def _fast_gate_proof_ok(cfg):
     want_digest = cfg.get("proof_sha256")
     if not isinstance(proof_rel, str) or not proof_rel or not isinstance(want_digest, str) or len(want_digest) != 64:
         return False, ["proof_registration_incomplete"]
-    if os.path.isabs(proof_rel) or ".." in Path(proof_rel).parts:
-        # 仓库相对钉死（审查员 A 2026-12-08 MINOR）：证据必须随仓库可审计——指向仓库外任意文件
-        # 的「政策」等于没有锚
+    rel_path = Path(proof_rel)
+    if (os.path.isabs(proof_rel) or rel_path.is_absolute() or rel_path.anchor
+            or proof_rel.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", proof_rel)
+            or ".." in rel_path.parts):
+        # 仓库相对钉死（审查员 A 2026-12-08 MINOR + WDA-143 Python 3.13 Windows ntpath.isabs 语义变化）：
+        # 证据必须随仓库可审计——POSIX 绝对路径、Windows 盘符/无盘符根路径、UNC 与 .. 逃逸均拒绝。
         return False, ["proof_path_outside_repo"]
-    proof_path = ROOT / proof_rel
+    try:
+        root_resolved = ROOT.resolve()
+        proof_path = (ROOT / rel_path).resolve()
+        proof_path.relative_to(root_resolved)
+    except (OSError, ValueError):
+        return False, ["proof_path_outside_repo"]
     try:
         raw = proof_path.read_bytes()
     except OSError:
