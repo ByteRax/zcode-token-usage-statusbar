@@ -304,6 +304,20 @@ test('文件内登记表：ZCode 4.1.2 登记同 4.0.0 七项（2026-12-03 真�
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
 });
 
+test('文件内登记表：ZCode 4.2.0 登记同 4.0.0 七项（2026-12-08 Windows 活窗真机验收），均衡集合恰为这七项', () => {
+  /* 验收成果的锁定：改这份登记必须重新走真机验收；
+   * mask 在 4.2.0 真实会话上 computed mask-image 为 none（4.1.2 同判）不登记，bigSession 永不进均衡。 */
+  const { sb, f } = loadRegistry();
+  sb.window.__zusagePluginState = { hostVersion: '4.2.0' };
+  const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
+  assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.2.0 的均衡集合');
+  assert.equal(f.balancedAvailable(), true, '4.2.0 上均衡可选');
+  assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
+  assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
+  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
+  for (const id of ['bigSession', 'mask', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+});
+
 test('登记表守卫：所有版本条目的 id 都是真实补丁 id（防手改拼错静默失效）', () => {
   /* VERIFIED_HOSTS 是手工维护的数据表：拼错一个 id 会在 balancedAvailable 仍为真时静默少一项
    * 保护（如 throttle→throttl）。这里静态解析分片源码，逐条对照真实补丁 id 全集。 */

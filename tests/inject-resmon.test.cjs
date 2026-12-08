@@ -1250,3 +1250,30 @@ test("resmon-lagfix-scan：全程零同步 fs 调用，检测结果与同步版�
     "四信号取值：registry 命中 / 运行件在场 / optout 在场 / asar 标记命中");
   assert.deepEqual(syncCalls, [], "零同步 fs：lstat/read 一律走 promises");
 });
+
+test("log rotation: readdir failure degrades max-scan, 100 full slots keep newest archive instead of dropping (v0.4.6)", async () => {
+  const fsImpl = makeMemFs();
+  const realReaddir = fsImpl.readdirSync;
+  let readdirBroken = true;
+  fsImpl.readdirSync = (p, opts) => {
+    if (readdirBroken) { const e = new Error("EMFILE"); e.code = "EMFILE"; throw e; }
+    return realReaddir(p, opts);
+  };
+  const { sb, deliveries, fs } = makeSandbox({ fs: fsImpl });
+  const day = localDay(sb);
+  /* 耗尽防御路径的可达构造：readdir 瞬时失败（EMFILE）让 max 扫描退化为 0，候选位从当前文件起步，
+   * .jsonl～.99 共 100 个候选位全部满载占用 → 上游 v0.4.6 口径＝不再轮转、继续写最新一代，绝不丢样本。
+   * readdir 恢复后下一批照常轮出新序号（游标已推进到最新一代）。 */
+  fsImpl.addDir("/rt/resmon-log");
+  fsImpl.addFile("/rt/resmon-log/resmon-" + day + ".jsonl", { size: 5 * 1024 * 1024, data: "base\n" });
+  for (let i = 1; i <= 99; i++) fsImpl.addFile("/rt/resmon-log/resmon-" + day + ".jsonl." + i, { size: 5 * 1024 * 1024, data: "archive" + i + "\n" });
+  await enableLog(sb);
+  await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["safe"] }, makeWc(1));
+  assert.equal(deliveries.at(-1).result.ok, true);
+  assert.equal(deliveries.at(-1).result.written, 1, "样本照常计入 written，不进 dropped");
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.99", "utf8"), "archive99\nsafe\n", "序号耗尽不再轮转，最新一代归档照写");
+  readdirBroken = false;
+  await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["second"] }, makeWc(1));
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.100", "utf8"), "second\n", "readdir 恢复后下一批照常轮出新序号");
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.99", "utf8"), "archive99\nsafe\n", "已写档案不再被改");
+});

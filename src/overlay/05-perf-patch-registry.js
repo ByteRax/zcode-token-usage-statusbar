@@ -1,7 +1,7 @@
 /* src/overlay/05-perf-patch-registry.js —— 宿主补丁注册表：身份校验、单层保证、写回复核与只还原自有引用的还原纪律。
  * 冻结接口 resource-center-interfaces.md（git 历史） §B.6；安装/还原/共存骨架按分域规格
  * perf-patches.md（git 历史）
- * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
+ * （上游参考 ck-ys/zcode-lagfix @ 520b224＝v0.4.5 与 v0.4.6＝16d1254b，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
  * 核心不变量：
  *   ① 身份校验不过 → unverified，绝不写目标；写回后读回复核，失败即回滚（绝不半包装）。
  *   ② 每目标每方法至多一层：本注册表已登记的 wrapped 复用；外来/未知包装 → conflict fail-closed。
@@ -28,6 +28,14 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * mask-image 为 none（v0.4.6 自检同判，补丁自动停用）。细粒度时序地板未逐项重测，与 4.0.0
    * 同代码路径、单元测试钉住。 */
   "4.1.2": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  /* 2026-12-08 真机验收通过（ZCode 4.2.0 / Windows 10.0.26300 x64，用户主窗口活体验收，维护者当场授权）。
+   * 同七项：P-patches 旁路逐项装/卸链 PASS（装得上：单项开 9 applied、依赖项正确 deferred(needs-throttle)、
+   * 卸得净：基线与收尾全 off、无残留 applied、配置逐字节恢复、零控制台错误，accept-live-r2）；空闲 A/B
+   * 交替 3×20s 帧 P95 开侧逐轮不劣于关侧（off 49.9/49.9/33.4 vs on 49.9/33.4/33.4）、P50 恒 16.7ms、
+   * 长任务数同量级（ab-420.json，每轮「开」侧七项全 applied）。mask 不登记：真实会话消息层 computed
+   * mask-image 为 none（4.1.2 同判，v0.4.6 自检同口径，补丁自动停用）。验收脚本两处断言圈定到本场景
+   * 14 键（timer=T1 由观测开关驱动，不经补丁开关）为本次活窗实证补的 QA 修复。 */
+  "4.2.0": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>

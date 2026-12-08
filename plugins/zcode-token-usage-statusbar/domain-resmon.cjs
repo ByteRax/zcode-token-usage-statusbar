@@ -83,6 +83,8 @@ function resmonLogMaxSeq(dir, day) {
 function resmonLogTarget(dir, day, pendingBytes) {
   const s = resmonLogState;
   let seq = s.day === day ? s.seq : resmonLogMaxSeq(dir, day);
+  let keepPath = null;   // 候选里最新的一代常规文件（超限）：序号耗尽时不再轮转，继续写它（v0.4.6 上游同语义）
+  let keepSeq = 0;
   for (let i = 0; i < 100; i++) {
     const name = "resmon-" + day + ".jsonl" + (seq > 0 ? "." + seq : "");
     const fp = path.join(dir, name);
@@ -90,7 +92,13 @@ function resmonLogTarget(dir, day, pendingBytes) {
     if (st && !(st.isFile() && !st.isSymbolicLink() && typeof st.size === "number")) { seq++; continue; }   // 目标位被符号链接/目录占据：跳过该序号，绝不跟随
     const size = st ? st.size : 0;
     if (!st || size + pendingBytes <= RESMON_LOG_ROTATE_BYTES) { s.day = day; s.seq = seq; s.activePath = fp; return fp; }
+    keepPath = fp; keepSeq = seq;
     seq++;
+  }
+  if (keepPath) {   // 上游口径：继续写当前文件（最新一代归档超限也照写），不丢样本；每进程只告警一次
+    resmonWarnOnce("log-rotate", new Error("rotation slots exhausted; keeping current archive"));
+    s.day = day; s.seq = keepSeq; s.activePath = keepPath;
+    return keepPath;
   }
   return null;
 }
