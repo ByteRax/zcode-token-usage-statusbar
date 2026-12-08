@@ -18,8 +18,8 @@ class Issue816CacheTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="issue816-cache-")
         self.addCleanup(self.tmp.cleanup)
-        for name in ("_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV", "_SESS_CACHE", "_SESS_WM",
-                     "_SESS_REV", "_COMPACT_CACHE", "_SPEED_CACHE",
+        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                     "_SESS_CACHE", "_SESS_WM", "_SESS_REV", "_COMPACT_CACHE", "_SPEED_CACHE",
                      "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM", "_INCR_STATES"):
             getattr(zusage, name).clear()
             self.addCleanup(getattr(zusage, name).clear)
@@ -666,6 +666,363 @@ class Issue816CacheTests(unittest.TestCase):
             self.assertEqual(incremental, fallback)
         finally:
             zusage._SPEED_HISTORY_MAX_TURNS = limit
+
+    def test_speed_value_metadata_multi_session_order_hits_watermark_cache(self):
+        # 会话按完成时间先后为 z -> a -> m（与字母序不同）：TTL 后水位与元数据未变必须命中缓存。
+        for sid, ct in (("z_first", 1000), ("a_second", 2000), ("m_third", 3000)):
+            self.session(sid)
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+                   values (?,?,'t1','main_turn','account:test','GLM-5.3','completed',?,?,?,60,30,90)""",
+                ("r-" + sid, sid, ct - 500, ct - 300, ct))
+        self.con.commit()
+        now = 1_000_000.0
+        with mock.patch.object(zusage.time, "time", return_value=now):
+            first = zusage._speed_history_cached(self.con)
+        self.assertEqual(first["sids"], ["z_first", "a_second", "m_third"])
+        with mock.patch.object(zusage.time, "time", return_value=now + 2.5), \
+                mock.patch.object(zusage, "_speed_history",
+                                  side_effect=AssertionError("多会话未变时不得因排序失配重算")):
+            second = zusage._speed_history_cached(self.con)
+        self.assertIs(second, first)
+
+    def test_active_write_speed_history_incremental_avoids_full_rebuild(self):
+        self.session("s1")
+        self.session("s2", project="p2", directory="/two")
+        for idx, (sid, tid, ct) in enumerate((("s1", "t1", 2000), ("s2", "t2", 3000))):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,computed_total_tokens)
+                   values (?,?,?,'main_turn','account:test','GLM-5.3','completed',?,?,?,1000,400,60,30,90)""",
+                ("base-%d" % idx, sid, tid, ct - 1000, ct - 600, ct))
+        self.con.commit()
+        now = 1_000_000.0
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+                mock.patch.object(zusage, "_remote_setup", return_value=None):
+            with mock.patch.object(zusage.time, "time", return_value=now):
+                zusage.snapshot("s1", serve_con=self.con, include_speed_history=True,
+                                include_all_projects=True, include_speed_days=True)
+            # 追加一个全新轮 + 已有轮第 2 条请求
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,computed_total_tokens)
+                   values ('new-1','s1','t-new','main_turn','account:test','GLM-5.3','completed',
+                           3500,3700,4500,1000,200,80,40,120)""")
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,computed_total_tokens)
+                   values ('ext-1','s2','t2','main_turn','account:test','GLM-5.3','completed',
+                           4600,4800,5600,1000,200,70,50,120)""")
+            self.con.commit()
+            with mock.patch.object(zusage.time, "time", return_value=now + 2.5), \
+                    mock.patch.object(zusage._IncrState, "_speed_window",
+                                      side_effect=AssertionError("普通追加写不得触发 speed_history 全表窗口重建")):
+                actual = zusage.snapshot("s1", serve_con=self.con, include_speed_history=True,
+                                         include_all_projects=True, include_speed_days=True)
+            for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                         "_SESS_CACHE", "_SESS_WM", "_SESS_REV", "_SPEED_CACHE", "_SPEED_WM",
+                         "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM"):
+                getattr(zusage, name).clear()
+            with mock.patch.object(zusage.time, "time", return_value=now + 2.5), \
+                    mock.patch.object(zusage, "_incr_get", return_value=None):
+                expected = zusage.snapshot("s1", serve_con=self.con, include_speed_history=True,
+                                           include_all_projects=True, include_speed_days=True)
+        for field in ("speed_history", "all_projects", "speed_days"):
+            self.assertEqual(actual[field], expected[field])
+        self.assertEqual(actual["session"]["speed_segs"], expected["session"]["speed_segs"])
+        self.assertEqual(actual["session"]["total"], expected["session"]["total"])
+
+    def test_covers_incremental_agg_avoids_rescan_and_rebuilds_on_flip(self):
+        self.session("s1")
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+        for i in range(4):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,reasoning_tokens,computed_total_tokens)
+                   values (?,'s1',?,'main_turn','prov-cov','m1','completed',?,?,?,8000,3000,10,500,?,510)""",
+                ("c%d" % i, "t%d" % i, 10000 + i * 10000, 13000 + i * 10000, 18000 + i * 10000, 100 + 50 * i))
+        self.con.commit()
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        self.assertTrue(st.covers_agg_valid)
+        self.assertFalse(st.covers.covers("prov-cov", "m1"))
+
+        # 非思考行追加：复用 covers_agg，不得回查全表 covers SQL
+        self.usage("plain-1", "s1")
+        with mock.patch.object(zusage, "_query_first_token_cover_rules",
+                               side_effect=AssertionError("delta 不得重扫 covers 全表")):
+            st_same = zusage._incr_get(self.con)
+        self.assertIs(st_same, st)
+
+        # 第 5 条思考行把斜率翻成 covers=True：增量充分统计量立即识别并触发重建
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,reasoning_tokens,computed_total_tokens)
+               values ('c4','s1','t4','main_turn','prov-cov','m1','completed',
+                       50000,53000,58000,8000,3000,10,500,300,510)""")
+        self.con.commit()
+        st_flipped = zusage._incr_get(self.con)
+        self.assertIsNot(st_flipped, st)
+        self.assertTrue(st_flipped.covers.covers("prov-cov", "m1"))
+
+        # 手工清 _COVERS_CACHE 时回退 SQL 且将 covers_agg_valid 置 False，不信任失步聚合
+        st_flipped._ensure_unified(self.con)
+        self.assertTrue(st_flipped.covers_agg_valid)
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+        self.usage("plain-2", "s1")
+        self.assertIs(zusage._incr_get(self.con), st_flipped)
+        self.assertFalse(st_flipped.covers_agg_valid)
+
+    def test_unified_cold_scan_single_pass_and_midstream_atomicity(self):
+        self.con.executescript("""
+            create table if not exists turn_usage (
+                session_id text, turn_id text, status text,
+                model_request_count integer, model_retry_count integer,
+                tool_call_count integer, tool_error_count integer,
+                input_tokens integer, output_tokens integer, reasoning_tokens integer,
+                cache_read_input_tokens integer, cache_creation_input_tokens integer,
+                computed_total_tokens integer, duration_ms integer, time_to_first_token_ms integer
+            );
+            create table if not exists tool_usage (
+                session_id text, tool_name text, status text, duration_ms integer
+            );
+            create table if not exists part (
+                session_id text, data text, time_created integer, time_updated integer
+            );
+        """)
+        self.session("s1")
+        self.session("sub1", parent="s1")
+        self.con.execute(
+            "insert into tool_usage (session_id, tool_name, status, duration_ms) values ('s1','Read','completed',12)")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,computed_total_tokens,context_exceeded)
+               values ('m1','s1','t1','main_turn','account:test','GLM-5.3','completed',
+                       1000,1400,2400,1400,400,100,50,150,0)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,computed_total_tokens,context_exceeded)
+               values ('e1','s1','t2','main_turn','account:test','GLM-5.3','error',
+                       3000,null,3100,100,null,0,0,0,1)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,computed_total_tokens,context_exceeded)
+               values ('subr1','sub1','ts1','subagent','account:test','GLM-5.3','completed',
+                       2500,2700,3200,700,200,40,20,60,0)""")
+        self.con.commit()
+
+        # 中途失败不得发布任何 ready 块
+        st = zusage._incr_get(self.con)
+        orig_exec = self.con.execute
+
+        class BoomCursor:
+            def __init__(self, cur):
+                self._cur = cur
+                self.closed = False
+                self._n = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if self._n >= 1:
+                    raise sqlite3.OperationalError("boom unified")
+                self._n += 1
+                return next(self._cur)
+
+            def close(self):
+                self.closed = True
+                self._cur.close()
+
+        created = []
+
+        class Proxy:
+            def execute(self, sql, params=()):
+                cur = orig_exec(sql, params)
+                if "from model_usage where rowid <= ?" in sql:
+                    bc = BoomCursor(cur)
+                    created.append(bc)
+                    return bc
+                return cur
+
+        with self.assertRaises(sqlite3.OperationalError):
+            st._ensure_unified(Proxy(), need_speed_history=True, need_speed_days=True)
+        self.assertEqual(st.ready, set())
+        self.assertEqual(len(created), 1)
+        self.assertTrue(created[0].closed)
+
+        # 正常冷建：单遍扫描后与关闭增量的全量路径逐字段一致
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+                    mock.patch.object(zusage, "_remote_setup", return_value=None):
+                actual = zusage.snapshot("s1", serve_con=self.con, include_speed_history=True,
+                                         include_all_projects=True, include_speed_days=True,
+                                         include_compactions=True)
+        finally:
+            self.con.set_trace_callback(None)
+        payload_scans = [s for s in stmts if "rowid, id, session_id" in " ".join(s.split()).lower()]
+        self.assertEqual(len(payload_scans), 1, "冷建只允许一遍 model_usage 全表流式扫描")
+        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                     "_SESS_CACHE", "_SESS_WM", "_SESS_REV", "_COMPACT_CACHE",
+                     "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM"):
+            getattr(zusage, name).clear()
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+                mock.patch.object(zusage, "_remote_setup", return_value=None), \
+                mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage.snapshot("s1", serve_con=self.con, include_speed_history=True,
+                                       include_all_projects=True, include_speed_days=True,
+                                       include_compactions=True)
+        for key in ("session", "today", "all_projects", "speed_history", "speed_days", "recent"):
+            self.assertEqual(actual[key], expected[key])
+        self.assertIsNone(actual["local_error"])
+        self.assertEqual(actual.get("compactions"), expected.get("compactions"))
+
+    def test_speed_segments_reuses_sh_turns_and_null_turn_falls_back(self):
+        self.session("s1")
+        self.session("s_null")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('r1','s1','t1','main_turn','account:test','Model-A','completed',1000,1500,2500,60,100,160)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('r2','s1','t1','main_turn','account:test','Model-B','completed',2600,2800,3800,60,100,160)""")
+        # NULL turn 同 output_tokens 不同模型：必须回退 SQL 以维持 completed_at desc 平局序
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('n1','s_null',null,'main_turn','account:test','Model-Old','completed',1000,1500,2500,60,100,160)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('n2','s_null',null,'main_turn','account:test','Model-New','completed',3000,3500,4500,60,100,160)""")
+        self.con.commit()
+
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con, need_speed_history=True)
+        covers = st.covers
+        # 非 NULL 轮：复用 sh_turns，0 条 model_usage SQL
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            segs = zusage._speed_segments(self.con, "s1", covers)
+        finally:
+            self.con.set_trace_callback(None)
+        self.assertFalse(any("from model_usage" in s.lower() and "group by turn_id" in s.lower() for s in stmts))
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected_s1 = zusage._speed_segments(self.con, "s1", covers)
+            expected_null = zusage._speed_segments(self.con, "s_null", covers)
+        self.assertEqual(segs, expected_s1)
+        self.assertEqual(segs[0]["m"], "Model-A")
+        # NULL 轮：回退 SQL，与 oracle 一致取 Model-New
+        segs_null = zusage._speed_segments(self.con, "s_null", covers)
+        self.assertEqual(segs_null, expected_null)
+        self.assertEqual(segs_null[0]["m"], "Model-New")
+
+    def test_compactions_skips_sql_when_no_compact_rows_and_tracks_new_compact(self):
+        self.session("s1")
+        self.usage("r1", "s1")
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        self.assertNotIn("s1", st.ap_compact_sids)
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            self.assertIsNone(zusage._session_compactions(self.con, ["s1"]))
+        finally:
+            self.con.set_trace_callback(None)
+        self.assertFalse(any("query_source='compact'" in s for s in stmts),
+                         "无 compact 行的会话不得扫描 model_usage")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,completed_at,input_tokens,output_tokens)
+               values ('c1','s1','tc1','compact','account:test','GLM-5.3','completed',2500,2600,0,42)""")
+        self.con.commit()
+        after = zusage._session_compactions(self.con, ["s1"])
+        self.assertEqual(after["s1"][0]["out"], 42)
+        self.assertIn("s1", st.ap_compact_sids)
+
+    def test_last_turn_merged_query_matches_fallback_across_modes(self):
+        self.con.executescript("""
+            create table if not exists turn_usage (
+                session_id text, turn_id text, status text,
+                model_request_count integer, model_retry_count integer,
+                tool_call_count integer, tool_error_count integer,
+                input_tokens integer, output_tokens integer, reasoning_tokens integer,
+                cache_read_input_tokens integer, cache_creation_input_tokens integer,
+                computed_total_tokens integer, duration_ms integer, time_to_first_token_ms integer
+            );
+            create table if not exists tool_usage (
+                session_id text, tool_name text, status text, duration_ms integer
+            );
+            create table if not exists part (
+                session_id text, data text, time_created integer, time_updated integer
+            );
+        """)
+        self.session("s1")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,reasoning_tokens,cache_read_input_tokens,
+               cache_creation_input_tokens,computed_total_tokens)
+               values ('r1','s1','t1','main_turn','account:test','GLM-5.3','completed',
+                       1000,1300,2300,1300,300,100,50,10,20,5,175)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,reasoning_tokens,cache_read_input_tokens,
+               cache_creation_input_tokens,computed_total_tokens)
+               values ('r2','s1','t1','main_turn','account:test','glm-5.3','completed',
+                       2400,2800,4800,2400,400,200,80,0,30,10,320)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,reasoning_tokens,cache_read_input_tokens,
+               cache_creation_input_tokens,computed_total_tokens)
+               values ('r3','s1','t1','compact','account:test','Model-Aux','completed',
+                       4900,5000,5500,600,100,40,15,0,0,0,55)""")
+        self.con.commit()
+
+        def fallback_snapshot():
+            real_exec = self.con.execute
+
+            class DriftProxy:
+                def execute(self, sql, params=()):
+                    if "select query_source, model_id, provider_id" in sql:
+                        raise sqlite3.OperationalError("force fallback path")
+                    return real_exec(sql, params)
+
+                def __getattr__(self, name):
+                    return getattr(self.con, name)
+
+            return zusage._session_snapshot(DriftProxy(), "s1", {"context_window": 200000})
+
+        # 1. 无 turn_usage 行（fallback 口径）
+        merged_no_tu = zusage._session_snapshot(self.con, "s1", {"context_window": 200000})
+        fb_no_tu = fallback_snapshot()
+        self.assertEqual(merged_no_tu["last_turn"], fb_no_tu["last_turn"])
+        self.assertEqual(merged_no_tu["last_turn"]["tools_source"], "fallback")
+
+        # 2. 有 turn_usage 行（turn_usage 口径）
+        self.con.execute(
+            "insert into turn_usage values ('s1','t1','completed',3,1,4,0,340,145,10,50,15,550,4300,350)")
+        self.con.commit()
+        merged_tu = zusage._session_snapshot(self.con, "s1", {"context_window": 200000})
+        fb_tu = fallback_snapshot()
+        self.assertEqual(merged_tu["last_turn"], fb_tu["last_turn"])
+        self.assertEqual(merged_tu["last_turn"]["tools_source"], "turn_usage")
 
 
 if __name__ == "__main__":

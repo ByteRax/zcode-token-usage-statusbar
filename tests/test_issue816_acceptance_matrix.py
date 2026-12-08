@@ -169,6 +169,7 @@ class Data02FrameIsolationTests(MatrixBase):
         self.snapshot("s")
         self.con.close()
         self.con = self.new_connection(self.db)
+        self.addCleanup(self.con.close)
         self.assertEqual(self.snapshot("s")["session"]["total"], 100)
 
         scopes = []
