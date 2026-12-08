@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": 10,
-  "updatedAt": "2026-12-08T02:18:16Z",
+  "revision": 11,
+  "updatedAt": "2026-12-08T04:41:41Z",
   "supporters": [
     {
       "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
@@ -30,6 +30,13 @@
       "name": "阳",
       "month": "2026-12-08",
       "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yang.webp"
+    },
+    {
+      "id": "d08ff6ee-26e3-424d-9e92-5ee1c5ba4cc6",
+      "anonymous": false,
+      "name": "L",
+      "month": "2026-12-08",
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/l.webp"
     }
   ]
 }
