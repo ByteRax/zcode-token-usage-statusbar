@@ -193,20 +193,50 @@ def _mcp_lock_path():
 
 def _pid_alive(pid):
     """探活。Windows 上 os.kill(pid, 0) 的语义是「无条件终止」而不是空信号探测，
-    必须走 OpenProcess；POSIX 的 EPERM=存在但非我所有，也视作存活。"""
+    必须走 OpenProcess + 等待查询——已退出但句柄未关的进程对象仍能被 OpenProcess 打开，
+    单看句柄非零会把死进程报成存活（每日巡检 WDA-144）。与安装链 runtime_lock.process_alive
+    同一口径（两处各自自包含：本文件随插件分发、不带 runtime_lock；对照测试钉同口径）。
+    POSIX 的 EPERM=存在但非我所有，也视作存活；Windows 的 ERROR_ACCESS_DENIED(5) 对称处理。"""
     if not isinstance(pid, int) or pid <= 0:
         return False
     if os.name == "nt":
+        # 只收紧 Windows 分支（POSIX 分支原样不动）：bool 不是进程号；超出 DWORD 的 pid 会被
+        # c_uint32 静默截断成另一个进程（2**32+X 探到 X，实测把自己的 pid 报成存活）
+        if isinstance(pid, bool) or pid > 0xFFFFFFFF:
+            return False
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32
-            handle = kernel32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
-            if not handle:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            SYNCHRONIZE = 0x00100000
+            STILL_ACTIVE = 259
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
+            if handle:
+                try:
+                    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+                    # 0=WAIT_OBJECT_0（已终止）判不在；WAIT_TIMEOUT / WAIT_FAILED 都按存活
+                    return kernel32.WaitForSingleObject(handle, 0) != 0
+                finally:
+                    kernel32.CloseHandle(handle)
+            if ctypes.get_last_error() != 5:
                 return False
-            kernel32.CloseHandle(handle)
-            return True
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return ctypes.get_last_error() == 5   # ERROR_ACCESS_DENIED：存在但非当前用户
+            try:
+                code = ctypes.c_uint32()
+                kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return True   # 判不出：宁可信其在
+                return code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
         except Exception:  # noqa: BLE001
-            return False
+            return False   # 探不出按「不在」保守处理：看护线程至多不自退，不影响查询服务
     try:
         os.kill(pid, 0)
         return True
@@ -342,12 +372,15 @@ def enforce_single_instance():
     """进程启动时调用一次：收掉 ps 可见的同父旧实例 → 接班写锁 → 起看护线程。
     父进程已不在（getppid≤1，孤儿化）时直接跳过——见段首前提注释。任何失败只写
     stderr，绝不影响查询服务。"""
-    if os.getppid() <= 1:
-        return
-    _terminate_same_parent_peers()
-    _write_lock(_mcp_lock_path())
-    threading.Thread(target=_watch_supersession, daemon=True,
-                     name="zusage-mcp-takeover-watch").start()
+    try:
+        if os.getppid() <= 1:
+            return
+        _terminate_same_parent_peers()
+        _write_lock(_mcp_lock_path())
+        threading.Thread(target=_watch_supersession, daemon=True,
+                         name="zusage-mcp-takeover-watch").start()
+    except Exception as e:  # noqa: BLE001
+        print(f"[zusage] mcp takeover skipped: {e}", file=sys.stderr)
 
 
 def _spawn_via_wmi(cmd):
