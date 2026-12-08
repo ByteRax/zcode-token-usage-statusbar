@@ -42,10 +42,11 @@ PROOF_SCHEMA = "raxbox.aqe.fast-gate-proof/1"
 # 未映射路径本来就会被 unmapped_path 阻塞成 full，测不出选测闭包的漏洞；变异应被 full 抓到，
 # 若 scoped 也能抓到＝闭包健全；若 scoped 抓不到＝假放行样本（该 cohort 必须收缩或熔断）。
 MUTATIONS = (
-    ("src/pet/00-pet.cjs", "export", "exprot", "pet 源码词法破坏（fam_pet 选集应抓到）"),
-    ("src/pet/00-pet.cjs", "function", "fucntion", "pet 源码第二形态"),
-    ("src/market/00-market-core.cjs", "export", "exprot", "市场源码词法破坏（fam_market 选集应抓到）"),
-    ("src/overlay/01-utilities.js", "function", "fucntion", "浮层工具分片词法破坏（fam_overlay 选集应抓到）"),
+    ("src/pet/00-parse.cjs", "export", "exprot", "pet 解析层词法破坏（fam_pet 选集应抓到）"),
+    ("src/market/core/00-const.cjs", "MKT_PROTOCOL_VERSION = 1", "MKT_PROTOCOL_VERSION = 1.1",
+     "市场常量值漂移（fam_market 选集应抓到）"),
+    ("src/overlay/01-git-and-doc-tooltips.js", "function", "fucntion", "浮层分片词法破坏（fam_overlay 选集应抓到）"),
+    ("src/quota/00-constants-and-crypto.cjs", "use strict", "use strictx", "额度核心词法破坏（fam_quota 选集应抓到）"),
 )
 
 
