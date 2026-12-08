@@ -69,7 +69,7 @@ function createCtx(opts = {}) {
   const registeredCommands = {};
   const registrationDisposables = [];   // 每个注册句柄记录是否被 dispose
   const track = () => { const d = { disposed: false, dispose() { this.disposed = true; } }; registrationDisposables.push(d); return d; };
-  const workbenchCalls = { visibleSessions: 0, startDraft: [], draftError: opts.draftError || null };
+  const workbenchCalls = { visibleSessions: 0 };
   const ctx = {
     extension: { id: "zcode-token-usage-statusbar", version: "1.5.30",
       path: pluginDir || path.resolve(__dirname, "..", "..", "plugins", "zcode-token-usage-statusbar"), dataPath },
@@ -89,10 +89,6 @@ function createCtx(opts = {}) {
     workbench: {
       async visibleSessions() { workbenchCalls.visibleSessions += 1; return []; },
       onDidChange() { return { dispose() {} }; },
-      async startDraft(input) {
-        workbenchCalls.startDraft.push(input && input.text);
-        if (workbenchCalls.draftError) { const e = new Error("no window"); e.code = workbenchCalls.draftError; throw e; }
-      },
     },
     settings: {
       async get() { return { values: Object.assign({}, store.values) }; },
