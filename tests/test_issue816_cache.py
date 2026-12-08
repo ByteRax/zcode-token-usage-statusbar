@@ -272,6 +272,47 @@ class Issue816CacheTests(unittest.TestCase):
                 st.sync(self.con)
         self.assertEqual((st.ap_sess_rate, st.ap_sess_main), before)
 
+    def test_sync_failure_does_not_mutate_raw_cost_groups(self):
+        self.session("s1")
+        self.usage("r1", "s1")
+        st = zusage._incr_get(self.con)
+        st.get_all_projects(self.con)
+        st.get_speed_history(self.con)
+        before = copy.deepcopy(st.ap_sess_raw_groups)
+        self.usage("r2", "s1")
+        real = zusage._IncrState._apply_speed_history
+
+        def fail(state, delta):
+            real(state, delta)
+            raise sqlite3.Error("injected after all_projects")
+
+        with mock.patch.object(zusage._IncrState, "_apply_speed_history", autospec=True, side_effect=fail):
+            with self.assertRaises(sqlite3.Error):
+                st.sync(self.con)
+        self.assertEqual(st.ap_sess_raw_groups, before)
+
+    def test_project_reuse_ignores_sessions_without_completed_rows(self):
+        self.session("s1")
+        self.session("empty")
+        self.usage("r1", "s1")
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage._project_usage(self.con, "s1", with_models=True)
+        st = zusage._incr_get(self.con)
+        st._ensure_all_projects(self.con)
+        with mock.patch.object(zusage, "_turn_rate", side_effect=AssertionError("old scan used")):
+            self.assertEqual(zusage._project_usage(self.con, "s1", with_models=True), expected)
+
+    def test_project_reuse_without_completed_rows_preserves_zero_shape(self):
+        self.session("s1")
+        self.usage("r1", "s1", status="error")
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage._project_usage(self.con, "s1", with_models=True)
+        self.assertEqual(expected["sessions"], 0)
+        st = zusage._incr_get(self.con)
+        st._ensure_all_projects(self.con)
+        with mock.patch.object(zusage, "_turn_rate", side_effect=AssertionError("old scan used")):
+            self.assertEqual(zusage._project_usage(self.con, "s1", with_models=True), expected)
+
     def test_trusted_revision_is_checked_before_ttl(self):
         self.session("s1")
         self.usage("r1", "s1")
@@ -410,6 +451,16 @@ class Issue816CacheTests(unittest.TestCase):
         with mock.patch.object(zusage, "_usage_watermark", side_effect=AssertionError("must use revision")):
             self.assertEqual(zusage._project_usage(self.con, "s1")["total"], 100)
         self.assertIn(key, zusage._PROJ_REV)
+
+    def test_project_cache_hit_skips_all_reuse_compute(self):
+        self.session("s1")
+        self.usage("r1", "s1")
+        expected = zusage._project_usage(self.con, "s1", with_models=True)
+        st = zusage._INCR_STATES[zusage._db_cache_key(self.con)]
+        st.ready.discard("all_projects")
+        with mock.patch.object(zusage._IncrState, "get_all_projects",
+                               side_effect=AssertionError("cache hit recomputed all_projects")):
+            self.assertEqual(zusage._project_usage(self.con, "s1", with_models=True), expected)
 
     def test_all_projects_metadata_change_invalidates_old_and_new_keys(self):
         self.session("a", project="pa", directory="/a")

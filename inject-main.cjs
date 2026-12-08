@@ -393,6 +393,11 @@ function windowHidden(wc) {
   try { return !win.isVisible() || win.isMinimized(); }
   catch (e) { return false; }
 }
+function invalidateWindowPush(wcId) {
+  hiddenWindows.delete(wcId);
+  pushGenerationByWc.delete(wcId);
+  restorePushByWc.delete(wcId);
+}
 const PLUGIN_POLL_VISIBLE_MS = 5000;
 let pluginPolledAt = 0;
 /* 插件请求通道是否到拍：定时器拓扑不变（仍是 1s 节拍、回调仍是 pollPluginRequests），任务回调按
@@ -430,7 +435,7 @@ function syncMainCadence(event) {
   if (!event) return;
   pluginPolledAt = 0;
   pollPluginRequests();
-  if (wasPaused) hotTickBody(true);
+  if (wasPaused) { hotTickBody(true); maybeSpawn(); }
 }
 function restoreHiddenWindow(wc) {
   if (!hiddenWindows.has(wc.id) || windowHidden(wc) || !isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;
@@ -803,6 +808,7 @@ function pruneDeadWindows(liveIds) {
   for (const id of sentRevByWc.keys()) if (!liveIds.has(id)) sentRevByWc.delete(id);
   for (const id of hiddenWindows) if (!liveIds.has(id)) hiddenWindows.delete(id);
   for (const id of pushGenerationByWc.keys()) if (!liveIds.has(id)) pushGenerationByWc.delete(id);
+  for (const id of restorePushByWc.keys()) if (!liveIds.has(id)) restorePushByWc.delete(id);
   for (const id of wantsCache.keys()) if (!liveIds.has(id)) wantsCache.delete(id);
   for (const id of wantsGen.keys()) if (!liveIds.has(id)) wantsGen.delete(id);
 }
@@ -884,7 +890,8 @@ function consumeAsarSwapRequest() {
     finish({ version: 1, id: String((req && req.id) || ""), ok: false, why: String((e && e.message) || e).slice(0, 200) });
   }
 }
-function hotTickBody(recovered = false) {
+function hotTickBody() {
+  const recovered = arguments[0] === true;
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
   if (!recovered) syncMainCadence(false);    // 恢复直接执行本拍，不递归进入窗口对账
@@ -4068,7 +4075,7 @@ function injectOverlay(wc, reload = false) {
   /* 规则 27：首注入 / 重注入 = 渲染端全局缓存换代，rev 记录作废，下一帧必为全量（下方暖推即全量）。
    * 规则 28：页面可能是重载后的新文档，wants 缓存作废；窗口句柄此刻必已就绪，补挂可见性事件。 */
   sentRevByWc.delete(wc.id);
-  hiddenWindows.delete(wc.id);
+  invalidateWindowPush(wc.id);
   invalidateWants(wc.id);
   hookHostWindowActivity(wc);
   const cleanup = '(function(){if(window.__zusageDispose)window.__zusageDispose();else{document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc").forEach(function(e){e.remove()});if(window.__zusageRateCleanup)window.__zusageRateCleanup()}window.__zusageOverlay=false;})();\n';
@@ -4112,8 +4119,7 @@ const hook = (wc) => {
   wc.on("destroyed", () => {
     /* 规则 27/28：随窗口销毁释放本窗的 rev 记录、wants 缓存与窗口事件挂载标记 */
     sentRevByWc.delete(wc.id);
-    hiddenWindows.delete(wc.id);
-    pushGenerationByWc.delete(wc.id);
+    invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     activityHooked.delete(wc.id);
     activeSid.delete(wc.id);
@@ -4136,15 +4142,14 @@ const hook = (wc) => {
     if (mobileTarget && mobileTarget.wc === wc) { mobileDiscovery++; revokeMobileTarget(); }
     /* 规则 27/28：主文档即将换新（渲染端全局缓存随之清空）——rev 记录与 wants 缓存先行作废 */
     sentRevByWc.delete(wc.id);
-    hiddenWindows.delete(wc.id);
-    pushGenerationByWc.delete(wc.id);
+    invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     windowQuotaSelections.set(wc.id, { panes: {} });
     syncQuotaProviders();
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
    * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
-  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); hiddenWindows.delete(wc.id); pushGenerationByWc.delete(wc.id); invalidateWants(wc.id); });
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); });
   hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，

@@ -217,6 +217,7 @@ test('pet library: a main-frame navigation cancels this window\'s in-flight pet 
     wc: { id: 42, on: (name, fn) => { assert.equal(name, 'did-start-navigation'); handler = fn; } },
     petLibrary: { cancelByWc: (id) => cancelled.push(id) },
     mobileTarget: null, mobileDiscovery: 0, revokeMobileTarget() {}, sentRevByWc: new Map(), invalidateWants() {},
+    invalidateWindowPush() {},
     windowQuotaSelections: new Map(), syncQuotaProviders() {},
   });
   handler({}, 'file:///next', false, true);    // 主帧整页导航 → 作废
@@ -228,6 +229,7 @@ test('pet library: a main-frame navigation cancels this window\'s in-flight pet 
   vm.runInNewContext(SOURCE.slice(start, end) + '\nvoid 0;', {
     wc: { id: 43, on: (name, fn) => { handler2 = fn; } },
     mobileTarget: null, sentRevByWc: new Map(), invalidateWants() {}, windowQuotaSelections: new Map(), syncQuotaProviders() {},
+    invalidateWindowPush() {},
   });
   assert.doesNotThrow(() => handler2({}, 'file:///next', false, true));
 });

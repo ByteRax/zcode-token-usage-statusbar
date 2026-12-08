@@ -235,6 +235,33 @@ test("PUMP-05: an older push acknowledgement cannot clear a failed restore debt"
   assert.equal(h.evalCode("hiddenWindows.has(__wc.id)"), false);
 });
 
+test("PUMP-05: every document lifecycle boundary invalidates a pending restore acknowledgement", async () => {
+  for (const event of ["did-start-navigation", "did-navigate", "destroyed", "re-injection", "dead-window-sweep"]) {
+    const h = harness();
+    await flush(); await h.settle();
+    const wc = h.wcs[0];
+    const realExec = wc.executeJavaScript;
+    let rejectRestore;
+    wc.executeJavaScript = (script) => script.startsWith(UPDATE)
+      ? new Promise((resolve, reject) => { rejectRestore = () => reject(new Error("stale restore")); })
+      : realExec(script);
+    h.api.handlePayload(revFrame("r1", "one"));
+    wc.flags.visible = false;
+    h.api.handlePayload(revFrame("r2", "two"));
+    wc.flags.visible = true;
+    wc.win.emit("show");
+    await flush();
+    assert.equal(h.evalCode("restorePushByWc.has(__wc.id)"), true);
+    if (event === "did-start-navigation") wc.emit(event, {}, HOST_URL, false, true);
+    else if (event === "re-injection") h.evalCode("injectOverlay(__wc, true)");
+    else if (event === "dead-window-sweep") h.evalCode("pruneDeadWindows(new Set())");
+    else wc.emit(event);
+    assert.equal(h.evalCode("restorePushByWc.has(__wc.id)"), false, event);
+    rejectRestore(); await flush();
+    assert.equal(h.evalCode("hiddenWindows.has(__wc.id)"), false, event + " ignores the old rejection");
+  }
+});
+
 test("PUMP-01: stable hidden windows issue no wants/query/push/diag; DB fanout and quota stay independent", async () => {
   const h = harness();
   await flush(); await h.settle();

@@ -1737,7 +1737,8 @@ class _IncrState:
                     shadow.ap_sess_groups[dirty_sid] = {key: value.copy()
                                                        for key, value in self.ap_sess_groups[dirty_sid].items()}
                 if self.ap_sess_raw_groups is not None and dirty_sid in self.ap_sess_raw_groups:
-                    shadow.ap_sess_raw_groups[dirty_sid] = self.ap_sess_raw_groups[dirty_sid].copy()
+                    shadow.ap_sess_raw_groups[dirty_sid] = {key: value.copy()
+                                                           for key, value in self.ap_sess_raw_groups[dirty_sid].items()}
                 if self.ap_sess_mnames is not None and dirty_sid in self.ap_sess_mnames:
                     shadow.ap_sess_mnames[dirty_sid] = self.ap_sess_mnames[dirty_sid].copy()
                 if self.sh_turns is not None:
@@ -2915,16 +2916,13 @@ def _project_usage(con, sid, with_models=False):
             return None
         st = _incr_get(con)
         try:
-            if "all_projects" not in st.ready:
-                raise KeyError("all_projects")
-            missing = [sid for sid in all_ids if sid not in st.ap_sess_agg]
-            if missing:
-                raise KeyError("missing session aggregate")
-            aggs = [st.ap_sess_agg[sid] for sid in all_ids]
+            st._ensure_all_projects(con)
+            completed_ids = [sid for sid in all_ids if sid in st.ap_sess_agg]
+            aggs = [st.ap_sess_agg[sid] for sid in completed_ids]
             groups = {}
             names = {}
             rate_out = rate_ms = 0
-            for sid in all_ids:
+            for sid in completed_ids:
                 for key, value in st.ap_sess_groups[sid].items():
                     acc = groups.setdefault(key, [0] * 6)
                     for i in range(6):
@@ -2946,14 +2944,14 @@ def _project_usage(con, sid, with_models=False):
             models = [{"model": names[key], "requests": models_acc[key][0], "total": models_acc[key][1]}
                       for key in sorted(models_acc)]
             _attach_model_tps(models, {
-                key: [sum(st.ap_sess_rate.get(sid, {}).get(key, [0, 0])[0] for sid in all_ids),
-                      sum(st.ap_sess_rate.get(sid, {}).get(key, [0, 0])[1] for sid in all_ids)]
+                key: [sum(st.ap_sess_rate.get(sid, {}).get(key, [0, 0])[0] for sid in completed_ids),
+                      sum(st.ap_sess_rate.get(sid, {}).get(key, [0, 0])[1] for sid in completed_ids)]
                 for key in models_acc})
             proj_cost = None
             if _pricing is not None:
                 try:
                     project_raw = {}
-                    for sid in all_ids:
+                    for sid in completed_ids:
                         for key, value in st.ap_sess_raw_groups[sid].items():
                             acc = project_raw.setdefault(key, [0, 0, 0, 0])
                             for i in range(4):
