@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": 8,
-  "updatedAt": "2026-12-07T19:50:30Z",
+  "revision": 9,
+  "updatedAt": "2026-12-08T02:03:00Z",
   "supporters": [
     {
       "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
@@ -16,6 +16,13 @@
       "name": "梁舜尧",
       "month": "2026-12-08",
       "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/liangshunyao.webp"
+    },
+    {
+      "id": "d41f98cf-d761-4e95-a8be-5aa3b32231ca",
+      "anonymous": false,
+      "name": "云轻轻飘过",
+      "month": "2026-12-08",
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yunqq.webp"
     }
   ]
 }
