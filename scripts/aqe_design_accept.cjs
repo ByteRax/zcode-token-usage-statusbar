@@ -159,6 +159,14 @@ async function waitForEndpoint(port, tries = 60) {
   return false;
 }
 
+function writeFailure(outDir, reason) {
+  /* 合同层拒绝的统一落盘（浏览器未启动也要留机器可读证据）。 */
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify({ result: 'FAIL', reason }, null, 1));
+  } catch (e) { /* 目录不可写时以退出码为准 */ }
+}
+
 async function main(argv) {
   const opt = { out: path.join(os.tmpdir(), 'aqe-design-' + Date.now()) };
   for (let i = 0; i < argv.length; i++) {
@@ -169,7 +177,18 @@ async function main(argv) {
     else { console.error('未知参数：' + argv[i]); return 2; }
   }
   if (!opt.contract) { console.error('用法: --contract <json> [--actual <html>] [--out <目录>] [--calibrate]'); return 2; }
+  // 合同校验先行（fail-fast，不启动任何浏览器）：缺冻结锚/空场景的合同一律拒绝（对抗审查 2026-12-08）
   const contract = JSON.parse(fs.readFileSync(opt.contract, 'utf8'));
+  if (!contract.target_sha256) {
+    console.log('CONTRACT-NOT-FROZEN 合同缺 target_sha256：没有防漂移锚，拒绝验收（先冻结合同再验收）');
+    writeFailure(opt.out, 'contract_not_frozen');
+    return 1;
+  }
+  if (!(contract.scenarios || []).length) {
+    console.log('CONTRACT-EMPTY-SCENARIOS 合同没有任何场景：零像素也能「通过」是合同弱化——拒绝验收');
+    writeFailure(opt.out, 'contract_empty_scenarios');
+    return 1;
+  }
   // 合同的 target 允许两种形状：仓库相对路径（优先，按 scripts/.. 解析）或合同同目录相对路径
   const repoRoot = path.resolve(__dirname, '..');
   const fromRepo = path.resolve(repoRoot, contract.target);
@@ -198,7 +217,7 @@ async function main(argv) {
                    scenarios: [], geometry: [], interaction: [], errors: 0 };
   let exit = 0;
   try {
-    if (frozen && targetSha !== frozen) {
+    if (targetSha !== frozen) {
       console.log(`FROZEN-TARGET-MISMATCH 目标 HTML 与合同固化哈希不一致（${targetSha.slice(0, 12)} ≠ ${frozen.slice(0, 12)}）：拒绝验收，先走合同新版本流程`);
       report.result = 'FAIL'; report.reason = 'frozen_target_mismatch';
       fs.writeFileSync(path.join(opt.out, 'summary.json'), JSON.stringify(report, null, 1));
@@ -279,4 +298,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(e && e.stack || e); process.exit(2); });
-module.exports = { sha256, geometryCheck, interactionCheck, main };
+module.exports = { sha256, geometryCheck, interactionCheck, main, writeFailure };

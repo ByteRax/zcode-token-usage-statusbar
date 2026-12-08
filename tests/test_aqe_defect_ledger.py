@@ -81,6 +81,23 @@ class DefectLedgerTests(unittest.TestCase):
                    "--root-cause", "same cause", "--by", "impl")
         self.assertNotEqual(code, 0, "根因没变又没新证据：不许再试一次")
 
+    def test_fixer_cannot_block_own_fixed_defect_past_verification(self):
+        # 对抗审查 2026-12-08（MAJOR）：FIXED→BLOCKED 实质是推翻修复，修复人不得自行操作绕过复验
+        self._add()
+        self._fix(by="impl")
+        code = run(self.tmp.name, "block", "--id", "AQE-D1", "--reason", "wontfix really", "--by", "impl")
+        self.assertNotEqual(code, 0, "修复人自关（block）必须被拒绝")
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["defects"][0]["status"], "FIXED", "被拒的 block 不得改状态")
+        # 他人 block 合法（独立判定）
+        self.assertEqual(run(self.tmp.name, "block", "--id", "AQE-D1", "--reason", "upstream blocked",
+                             "--by", "reviewer"), 0)
+
+    def test_block_from_open_is_allowed_for_any_reporter(self):
+        self._add(by="qa")
+        self.assertEqual(run(self.tmp.name, "block", "--id", "AQE-D1", "--reason", "env unavailable",
+                             "--by", "qa"), 0, "OPEN→BLOCKED 是申报被阻塞，不受独立性限制")
+
     def test_blocked_requires_reason_and_terminal_states_reject_fix(self):
         self._add()
         code = run(self.tmp.name, "block", "--id", "AQE-D1", "--reason", "upstream blocked", "--by", "qa")

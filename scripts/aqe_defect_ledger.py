@@ -153,6 +153,11 @@ def _main(argv=None):
     elif args.cmd == "block":
         item = find(data, args.id)
         _require(args.reason, "reason")
+        # 独立性（对抗审查 2026-12-08）：FIXED→BLOCKED 实质是「推翻修复」，不得由修复人自己操作——
+        # 那等于实现者绕过独立验收关闭缺陷（QA-07）。OPEN→BLOCKED（申报被阻塞）不受此限。
+        if item["status"] == "FIXED" and args.by == item.get("fixer"):
+            raise LedgerError(f"[账本] {args.id} 处于 FIXED：修复人不得自行把它转 BLOCKED 绕过复验，"
+                              "由独立验收人判定（verify 通过/失败或他人 block）")
         item.update(status="BLOCKED", blocked_reason=args.reason, blocked_by=args.by, updated_at=time.time())
     elif args.cmd == "list":
         rows = [item for item in data["defects"] if args.status is None or item["status"] == args.status]

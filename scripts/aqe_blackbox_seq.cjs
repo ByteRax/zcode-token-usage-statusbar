@@ -7,11 +7,13 @@
  * 最短复现（截至失败步），有界执行（--steps 上限 + --seconds 超时），零残留（Chrome 用完即杀、profile 即删）。
  *
  * 动作池（可按目标扩展，须是用户可达的操作）：
- *   click <selector> · hover <selector> · key <k> · reload · resize <w> <h>
- * 不变量（--invariant 或内置默认）：
+ *   click <selector> · key <k> · reload · resize <w> <h>
+ * 不变量（每步之后检查）：
  *   errors:0                 console 错误数不再增长
- *   present:<selector>       元素仍存在且可见
+ *   --expect <selector>      元素必须始终存在且可见（可多次给出；对抗审查 2026-12-08 补——
+ *                            只查 console+aria 会漏「点了没反应」类缺陷）
  *   aria-consistency         [aria-expanded] 与受控区可见性一致（fixture 形状）
+ * 截断如实报：预算内没跑完计划＝UNVERIFIED 退出码 2（不是 PASS；对抗审查发现截断曾被当通过）
  *
  * 用法:
  *   node scripts/aqe_blackbox_seq.cjs --url <file-or-http-url> --seed 20261208 --steps 40 \
@@ -66,8 +68,19 @@ async function evaluateState(c) {
   })()`);
 }
 
+async function missingExpect(c, selectors) {
+  /* --expect 存在性不变量：点名元素必须始终存在且可见（「点了没反应」类缺陷的兜底探针）。 */
+  const gone = [];
+  for (const sel of selectors || []) {
+    const ok = await c.evalIn(`(function(){ var t = document.querySelector(${JSON.stringify(sel)});
+      if (!t) return false; var b = t.getBoundingClientRect(); return b.width > 0 && b.height > 0; })()`);
+    if (!ok) gone.push(sel);
+  }
+  return gone;
+}
+
 async function main(argv) {
-  const opt = { seed: 20261208, steps: 40, out: path.join(os.tmpdir(), 'aqe-seq-' + Date.now()), actions: [] };
+  const opt = { seed: 20261208, steps: 40, out: path.join(os.tmpdir(), 'aqe-seq-' + Date.now()), actions: [], expect: [] };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--url') opt.url = argv[++i];
     else if (argv[i] === '--seed') opt.seed = Number(argv[++i]);
@@ -76,9 +89,10 @@ async function main(argv) {
     else if (argv[i] === '--out') opt.out = argv[++i];
     else if (argv[i] === '--click') opt.actions.push({ kind: 'click', selector: argv[++i] });
     else if (argv[i] === '--key') opt.actions.push({ kind: 'key', key: argv[++i] });
+    else if (argv[i] === '--expect') opt.expect.push(argv[++i]);
     else { console.error('未知参数：' + argv[i]); return 2; }
   }
-  if (!opt.url) { console.error('用法: --url <url> [--seed n] [--steps n] --click <sel>… [--key k]… [--out <目录>]'); return 2; }
+  if (!opt.url) { console.error('用法: --url <url> [--seed n] [--steps n] --click <sel>… [--key k]… [--expect <sel>]… [--out <目录>]'); return 2; }
   if (!opt.actions.length) {
     opt.actions = [{ kind: 'click', selector: '#toggle' }, { kind: 'click', selector: '.setting-row' }];
   }
@@ -108,8 +122,13 @@ async function main(argv) {
     await c.send('Page.navigate', { url: opt.url });
     await c.evalIn(`new Promise((res) => { if (document.readyState === 'complete') res(1); else addEventListener('load', () => res(1)); })`);
     const deadline = Date.now() + (opt.seconds ? opt.seconds * 1000 : 120000);
+    let truncated = false;
     for (let i = 0; i < plan.length; i++) {
-      if (Date.now() > deadline) { record.results.push({ step: i, note: 'deadline（有界停止，如实记）' }); break; }
+      if (Date.now() > deadline) {
+        truncated = true;   // 预算内没跑完＝UNVERIFIED（对抗审查 2026-12-08：截断曾被当 PASS）
+        record.results.push({ step: i, note: 'deadline（有界停止，剩余步骤未执行，不算通过）' });
+        break;
+      }
       const act = plan[i];
       try {
         if (act.kind === 'reload') {
@@ -135,9 +154,10 @@ async function main(argv) {
         }
         await ua.sleep(60);
         const state = JSON.parse((await evaluateState(c)) || '{}');
-        const bad = { errorsGrew: errors > 0, inconsistent: state.inconsistent || [] };
-        record.results.push({ step: i, action: act, errors, inconsistent: bad.inconsistent });
-        if (bad.errorsGrew || bad.inconsistent.length) {
+        const bad = { errorsGrew: errors > 0, inconsistent: state.inconsistent || [],
+                      missing: await missingExpect(c, opt.expect) };
+        record.results.push({ step: i, action: act, errors, inconsistent: bad.inconsistent, missing: bad.missing });
+        if (bad.errorsGrew || bad.inconsistent.length || bad.missing.length) {
           record.ok = false;
           record.failedAt = i;
           record.failure = bad;
@@ -150,6 +170,7 @@ async function main(argv) {
         break;
       }
     }
+    record.truncated = truncated;
     c.close();
   } catch (e) {
     record.ok = false;
@@ -160,11 +181,12 @@ async function main(argv) {
     await ua.sleep(300);
     try { fs.rmSync(profile, { recursive: true, force: true }); } catch (e) { /* 无妨 */ }
   }
-  const out = path.join(opt.out, record.ok ? 'seq-record.json' : 'seq-failure.json');
+  const out = path.join(opt.out, record.ok && !record.truncated ? 'seq-record.json' : 'seq-failure.json');
   fs.writeFileSync(out, JSON.stringify(record, null, 1));
   if (!record.ok && exit !== 2) exit = 1;
+  if (record.ok && record.truncated) exit = 2;   // 截断＝UNVERIFIED（不是 PASS）
   const shortest = record.failedAt == null ? plan.length : record.failedAt + 1;
-  console.log(`SEQ ${record.ok ? 'PASS' : 'FAIL'} seed=${opt.seed} steps=${plan.length} shortest_repro=${shortest} -> ${out}`);
+  console.log(`SEQ ${record.ok && !record.truncated ? 'PASS' : record.ok ? 'UNVERIFIED(截断)' : 'FAIL'} seed=${opt.seed} steps=${plan.length} shortest_repro=${shortest} -> ${out}`);
   return exit;
 }
 
