@@ -68,6 +68,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1549,16 +1550,60 @@ def _uncommitted_paths(head_sha):
 
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
-ANCHOR_SCHEMA = 1
+# AQE 2.0 anchor v2：v1 只有分支/提交/未提交路径；v2 增加环境摘要、发现集规模与时刻绑定，
+# 读取侧多五道校验（时限/时钟回退/环境一致/发现集非零/累计预算）——任一不过就退回 fork/main 兜底。
+# 历史语义不弱化：anchor 读不出/不可信依旧只是「没有计划基线可用」，绝不是失败。
+ANCHOR_SCHEMA = 2
+ANCHOR_MAX_AGE_S = 24 * 3600.0   # anchor 有效期（提案值：影子实测校准前保持保守）
+ANCHOR_CLOCK_SKEW_S = 60.0       # anchor 时刻落在「未来」超过这个值＝时钟回退过，时刻不可信
+ANCHOR_MAX_CANDIDATES = 20       # 一个 anchor 至多作多少个不同候选的计划基线（累计预算，提案值）
+LEDGER_ROW_VERSION = 2           # v2 行带候选身份绑定（base/anchor/环境摘要/序号）；v1 行只作统计
 
 
 def _current_branch():
-    """当前分支名；detached HEAD、git 异常时返回 None（anchor 分支对不上就不可信）。"""
+    """当前分支名；detached HEAD、git 异常时返回 None（anchor 分支对不上就不可信）。
+    _git_run 返回原始字节流：这里必须解码成 str——anchor 记录要走 json.dumps，v1 曾因 bytes
+    静默序列化失败从未真正落盘（2026-12-08 AQE P1 实测发现），mock 单测测不出这类接缝。"""
     code, out, _ = _impact._git_run(ROOT, ["rev-parse", "--abbrev-ref", "HEAD"])
     if code != 0:
         return None
-    name = out.strip()
+    name = (out.decode("utf-8", "replace") if isinstance(out, (bytes, bytearray)) else str(out)).strip()
     return name if name and name != "HEAD" else None
+
+
+_NODE_VERSION_CACHE = {}
+
+
+def _probe_node_version_cached(node="node"):
+    """进程内 memoize 的 Node 版本探测：anchor 环境校验在每次计划都会跑，不能每次都起子进程。"""
+    key = str(node)
+    if key not in _NODE_VERSION_CACHE:
+        try:
+            _NODE_VERSION_CACHE[key] = _probe_node(node)[1] or None
+        except Exception:   # 探测自身的意外失败按「取不到」参与摘要，与复用键的语义一致
+            _NODE_VERSION_CACHE[key] = None
+    return _NODE_VERSION_CACHE[key]
+
+
+def _environment_snapshot(node_version=None):
+    """anchor 的环境快照（spec ANCHOR-03）：平台/架构/Python/SQLite/时区/UTF-8 模式/Node 版本。
+    node_version 传 None 时现场探测（memoize）。不写任何密钥与环境变量正文——只有版本与模式名。"""
+    if node_version is None:
+        node_version = _probe_node_version_cached()
+    return {
+        "platform": f"{sys.platform}/{platform.machine()}",
+        "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
+        "node": node_version or "",
+        "tz": time.tzname,
+        "utf8": os.environ.get("PYTHONUTF8", ""),
+    }
+
+
+def _environment_digest(snapshot=None):
+    """环境快照的 sha256。anchor 只对自己的环境有效：摘要不一致就失效，不跨环境冒充。"""
+    snapshot = snapshot if snapshot is not None else _environment_snapshot()
+    return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _store_anchor(record):
@@ -1583,60 +1628,123 @@ def _anchor_record():
         return None
     sha = record.get("head_sha")
     dirty = record.get("dirty_paths")
+    env = record.get("environment")
+    discovery = record.get("discovery")
     if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
         return None
     if not isinstance(dirty, list) or not all(isinstance(path, str) for path in dirty):
         return None
+    if not isinstance(env, dict) or not isinstance(env.get("digest"), str) or not env["digest"]:
+        return None
+    if not isinstance(discovery, dict):
+        return None
+    node_n, py_n = discovery.get("node"), discovery.get("python")
+    if not isinstance(node_n, int) or isinstance(node_n, bool) or not isinstance(py_n, int) or isinstance(py_n, bool) \
+            or node_n <= 0 or py_n <= 0:
+        return None   # 零测试/缺分片的「全量」没有完整发现集，不能作 anchor（spec ANCHOR-01）
+    at = record.get("at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
+        return None
     return record
 
 
+def _anchor_budget_exhausted(record):
+    """累计预算（spec ANCHOR-06）：账本里以这个 anchor 为计划基线的不同候选数是否超了上限。
+    只数 v2 行（v1 行没有绑定字段数不了），按候选身份（head_sha+树指纹）去重。
+    账本读不了/字段不全按「没超」处理：预算是收益护栏不是正确性护栏，正确性由分支/祖先/覆盖
+    三验与累计闭包重算把守；超预算的后果只是退回 fork/main 基线走完整检查。"""
+    try:
+        lines = _runtime.ledger_path(ROOT).read_text(encoding="utf-8").splitlines()[-LEDGER_STATS_MAX_LINES:]
+    except OSError:
+        return False
+    seen = set()
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("v") != LEDGER_ROW_VERSION:
+            continue
+        if row.get("anchor_run_id") != record.get("run_id"):
+            continue
+        identity = (row.get("head_sha"), row.get("fingerprint"))
+        if identity not in seen:
+            seen.add(identity)
+            if len(seen) >= ANCHOR_MAX_CANDIDATES:
+                return True
+    return False
+
+
 def _anchor_base():
-    """anchor 可用作选测基线时的候选：分支对得上当前分支、提交仍是 HEAD 祖先。
-    覆盖检查要拿计划比对，由 _plan 做（与绿基线同一条 _green_base_covers_tree 路）。"""
+    """anchor 可用作选测基线时的候选：v2 的七道校验全过才返回——schema/字段形状（_anchor_record）、
+    时限与时钟回退（at 必须落在 [now-24h, now+60s] 内）、环境摘要一致（Node/Python/SQLite/时区/
+    UTF-8/平台）、累计预算未超、分支对得上当前分支、提交仍是 HEAD 祖先。覆盖检查要拿计划比对，
+    由 _plan 做（与绿基线同一条 _green_base_covers_tree 路）。任一道不过都返回 None：退回
+    fork/main 基线走完整检查，绝不降级放行。"""
     record = _anchor_record()
     if record is None:
         return None
+    now = time.time()
+    age = now - float(record["at"])
+    if age < -ANCHOR_CLOCK_SKEW_S:
+        return None   # 时钟回退：anchor 的时刻在「未来」，时限没法算（spec ANCHOR-03）
+    if age > ANCHOR_MAX_AGE_S:
+        return None   # 过了有效期：隔夜的全量不再当计划基线（提案值，影子实测校准）
+    if record["environment"].get("digest") != _environment_digest():
+        return None   # 环境变了：本地 macOS 的全量不证明别的 Node/Python/时区下的任何事
+    if _anchor_budget_exhausted(record):
+        return None   # 累计预算用完：这个 anchor 之后的累计变化面已经太大，重新全量更便宜也更可信
     branch = _current_branch()
     if not branch or record.get("branch") != branch:
         return None
     code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", record["head_sha"], "HEAD"])
     if code != 0:
         return None
-    return {"head_sha": record["head_sha"], "dirty_paths": record["dirty_paths"]}
+    return {"head_sha": record["head_sha"], "dirty_paths": record["dirty_paths"], "run_id": record.get("run_id")}
 
 
 def _ledger_append(entry):
     """累计账本追加一行：真实执行（非复用）的完整检查终局都记，通过与否都记——统计要的是
-    「这台机器最近真见过多少完整验证」，不是只挑好的。写不进就放弃，不影响检查本身。"""
+    「这台机器最近真见过多少完整验证」，不是只挑好的。v2 行带候选身份绑定（seq 在锁下分配，
+    见 check_runtime.append_ledger_row）；锁拿不到或写不进就放弃，不影响检查本身（既有契约：
+    账本缺席只少统计，绝不是失败）。"""
+    row = dict(entry)
+    row.setdefault("v", LEDGER_ROW_VERSION)
     try:
-        path = _runtime.ledger_path(ROOT)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-    except (OSError, ValueError, TypeError):
-        pass
+        return _runtime.append_ledger_row(_runtime.ledger_path(ROOT), row)
+    except (OSError, ValueError, TypeError, _runtime.LockError):
+        return None   # 锁超时/不可用也按「账本缺席」处理：统计少一行，检查不失败
 
 
 LEDGER_STATS_MAX_LINES = 2000   # 统计只看最近这么多行：账本是 appending 的，全量读没有意义
 
 
 def _ledger_stats():
+    """统计尾部账本并如实报告卫生状况：v2_rows＝带候选身份的新格式行；legacy_rows＝旧格式行
+    （含测试夹具历史上漏进共享账本的合成行——只计数不清理，账本可整体丢弃重建）；
+    torn_lines＝解析不了的残行（部分写入/损坏）。键只增不改：旧消费方的字段语义不变。"""
+    torn = 0
     try:
         lines = _runtime.ledger_path(ROOT).read_text(encoding="utf-8").splitlines()
     except OSError:
-        return {"total": 0, "passes": 0, "gate_passes": 0, "last_pass_at": None}
+        return {"total": 0, "passes": 0, "gate_passes": 0, "last_pass_at": None,
+                "v2_rows": 0, "legacy_rows": 0, "torn_lines": 0}
     entries = []
     for line in lines[-LEDGER_STATS_MAX_LINES:]:
         try:
             item = json.loads(line)
         except ValueError:
+            torn += 1
             continue
         if isinstance(item, dict):
             entries.append(item)
     passes = [e for e in entries if e.get("verdict") in ("FULL_PASS", "GATE_PASS")]
     gate_passes = [e for e in passes if e.get("kind") == "gate"]
     last_pass = max((float(e["at"]) for e in passes if isinstance(e.get("at"), (int, float))), default=None)
-    return {"total": len(entries), "passes": len(passes), "gate_passes": len(gate_passes), "last_pass_at": last_pass}
+    return {"total": len(entries), "passes": len(passes), "gate_passes": len(gate_passes), "last_pass_at": last_pass,
+            "v2_rows": sum(1 for e in entries if e.get("v") == LEDGER_ROW_VERSION),
+            "legacy_rows": sum(1 for e in entries if e.get("v") != LEDGER_ROW_VERSION),
+            "torn_lines": torn}
 
 
 def _green_records():
@@ -1720,6 +1828,7 @@ def _plan(base_ref, partial=False, trust_green=True):
             plan = _impact.plan_impact(ROOT, base_ref=anchor["head_sha"], **extra)
             if _green_base_covers_tree(plan, anchor["dirty_paths"]):
                 plan["base_source"] = "trusted_anchor"
+                plan["anchor_run_id"] = anchor.get("run_id")   # 账本累计预算按 anchor 身份计数（AQE 2.0）
                 return plan
         if trust_green:
             for green in _green_bases():
@@ -2144,16 +2253,33 @@ def main(argv=None, popen=subprocess.Popen):
             stored = dict(report, verdict="FULL_PASS", issued_as="gate") if report["verdict"] == "GATE_PASS" else report
             _store_reusable(_reuse_key(report["fingerprint_post"], report["resources"]["node_version"]), stored)
             if report.get("dirty_paths") is not None:
-                _store_anchor({"schema": ANCHOR_SCHEMA, "branch": _current_branch(), "head_sha": report["head_sha"],
-                               "dirty_paths": report["dirty_paths"], "fingerprint": report["fingerprint_post"],
-                               "run_id": report.get("run_id"), "at": time.time(), "kind": requested})
+                # anchor v2：完整通过（complete）+ 完整发现集（两套测试都非零）才配作可信基线；
+                # 取消/缺分片/零测试的「全量」在 verdict 层已经签不出 FULL_PASS，这里再验一次边界（spec ANCHOR-01）
+                discovery = report.get("discovered") or {}
+                node_n = discovery.get("node") if isinstance(discovery.get("node"), int) else 0
+                py_n = discovery.get("python") if isinstance(discovery.get("python"), int) else 0
+                if report.get("complete") is True and node_n > 0 and py_n > 0:
+                    env = _environment_snapshot(report["resources"].get("node_version"))
+                    _store_anchor({"schema": ANCHOR_SCHEMA, "branch": _current_branch(), "head_sha": report["head_sha"],
+                                   "dirty_paths": report["dirty_paths"], "fingerprint": report["fingerprint_post"],
+                                   "run_id": report.get("run_id"), "at": time.time(), "kind": requested,
+                                   "environment": {"snapshot": env, "digest": _environment_digest(env)},
+                                   "discovery": {"node": node_n, "python": py_n,
+                                                 "skipped_live_suites": list(report.get("skipped_live_suites") or [])},
+                                   "full_fingerprint": report.get("fingerprint_full_post")})
         if effective == "full" and report.get("verdict") in ("FULL_PASS", "GATE_PASS", "FAILED") \
                 and report.get("executed") is not False:
-            # 累计账本：真实执行的完整检查终局都记（复用的不算执行）。写不进只少一行统计，不影响检查本身。
+            # 累计账本：真实执行的完整检查终局都记（复用的不算执行）。v2 行带候选身份绑定：
+            # 基线来源与 anchor 身份（累计预算按它计数）、环境摘要、工作树名。写不进只少一行统计，不影响检查本身。
+            selection = report.get("selection") or {}
             _ledger_append({"at": time.time(), "run_id": report.get("run_id"), "kind": requested,
                             "verdict": report.get("verdict"), "risk_level": report.get("risk_level"),
                             "fingerprint": report.get("fingerprint_post"), "head_sha": report.get("head_sha"),
-                            "total_seconds": report.get("total_seconds")})
+                            "total_seconds": report.get("total_seconds"),
+                            "base_sha": report.get("base_sha"), "base_source": selection.get("base_source"),
+                            "anchor_run_id": selection.get("anchor_run_id"),
+                            "env_hash": _environment_digest(report["resources"].get("node_version")),
+                            "worktree": report.get("worktree")})
             report["ledger"] = _ledger_stats()
             print("[账本] 本机累计 {total} 次完整检查（通过 {passes}，其中门禁 {gate_passes}）".format(**report["ledger"]))
         if report_path is not None:
@@ -2293,6 +2419,8 @@ def main(argv=None, popen=subprocess.Popen):
                     # 基线取自绿全量时记录来源（plan 原生没有这个键，只在命中时存在）；浮层族细化
                     # （scripts/check_deps.py）：被排除的文件与细化依据；计划里没有这两个键时按「没细化」记
                     **({"base_source": plan["base_source"]} if plan.get("base_source") else {}),
+                    # 基线取自可信 anchor 时带上 anchor 身份：账本的累计预算按它计数（AQE 2.0）
+                    **({"anchor_run_id": plan["anchor_run_id"]} if plan.get("anchor_run_id") else {}),
                     "refined_out_node": plan.get("refined_out_node") or [], "refine": plan.get("refine")}
                 report["base_sha"], report["head_sha"] = plan["base_sha"], plan["head_sha"]
                 print(_plan_summary(plan))
