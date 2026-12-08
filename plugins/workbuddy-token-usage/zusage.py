@@ -2061,7 +2061,7 @@ class _IncrState:
             sa = s_agg.get(sid)
             if sa is None:
                 sa = s_agg[sid] = [set(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None]
-            sa[0].add(r[3] or "")
+            sa[0].add(r[3])
             sa[1] += 1
             inp = r[8] or 0
             outp = r[9] or 0
@@ -2758,7 +2758,7 @@ def session_usage(con, sid):
     # 规则 13：按 (库身份, sid) 缓存——本函数在长会话上每帧被多份快照重复调用。
     def run():
         st = _incr_get(con)
-        if st is not None:
+        if st is not None and "all_projects" in st.ready:
             try:
                 agg = st.ap_sess_agg[sid]
                 if agg[1]:
@@ -4276,6 +4276,8 @@ def _session_models_cost(con, sid, per_model=None):
     if per_model is not None:
         st = _incr_get(con)
         try:
+            if st is None or "all_projects" not in st.ready:
+                raise KeyError("incremental aggregate not ready")
             groups = st.ap_sess_groups[sid]
             names = st.ap_sess_mnames[sid]
             models_acc = {}
@@ -5345,6 +5347,8 @@ def _session_snapshot(con, sid, cfg):
     def _sess_rate():
         st = _incr_get(con)
         try:
+            if st is None or "all_projects" not in st.ready:
+                raise KeyError("incremental aggregate not ready")
             per_model = st.ap_sess_rate[sid]
             return {"tps": _rated_tps(sum(value[0] for value in per_model.values()),
                                       sum(value[1] for value in per_model.values())),
@@ -5367,6 +5371,8 @@ def _session_snapshot(con, sid, cfg):
     def _sess_av():
         st = _incr_get(con)
         try:
+            if st is None or "all_projects" not in st.ready:
+                raise KeyError("incremental aggregate not ready")
             value = st.ap_sess_main[sid]
             return (value[2] / value[3] if value[3] else None,
                     value[4] / value[5] if value[5] else None, value[1])

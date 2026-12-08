@@ -186,13 +186,63 @@ class Issue816CacheTests(unittest.TestCase):
         self.usage("r1", "s1")
         self.con.execute("update model_usage set turn_id=null where id='r1'")
         self.con.commit()
-        expected = zusage.session_usage(self.con, "s1")
+        zusage._INCR_STATES.clear()
+        with mock.patch.object(zusage, "_cached_session", side_effect=lambda con, sid, kind, fn: fn()):
+            expected = zusage.session_usage(self.con, "s1")
+            zusage._INCR_STATES.clear()
+        zusage._SESS_CACHE.clear()
         st = zusage._incr_get(self.con)
         st._ensure_all_projects(self.con)
-        self.assertEqual(st.ap_sess_agg["s1"][0], {""})
-        session_turns = len({turn if turn else None for turn in st.ap_sess_agg["s1"][0]} - {None})
-        self.assertEqual(session_turns, 0)
+        self.assertEqual(zusage.session_usage(self.con, "s1"), expected)
         self.assertEqual(expected["turns"], 0)
+
+    def test_incremental_null_and_empty_turns_match_distinct_sql(self):
+        self.session("s1")
+        for rid, turn in (("r1", None), ("r2", "t0")):
+            self.usage(rid, "s1")
+            self.con.execute("update model_usage set turn_id=? where id=?", (turn, rid))
+        self.con.commit()
+        zusage._INCR_STATES.clear()
+        with mock.patch.object(zusage, "_cached_session", side_effect=lambda con, sid, kind, fn: fn()):
+            expected = zusage.session_usage(self.con, "s1")
+            self.assertEqual(expected["turns"], 1)
+            zusage._INCR_STATES.clear()
+        st = zusage._incr_get(self.con)
+        st._ensure_all_projects(self.con)
+        zusage._SESS_CACHE.clear()
+        self.assertEqual(zusage.session_usage(self.con, "s1"), expected)
+        for rid, turn in (("r3", "t1"), ("r4", ""), ("r5", None)):
+            self.usage(rid, "s1")
+            self.con.execute("update model_usage set turn_id=? where id=?", (turn, rid))
+            self.con.commit()
+            with mock.patch.object(zusage, "_cached_session", side_effect=lambda con, sid, kind, fn: fn()):
+                expected = zusage.session_usage(self.con, "s1")
+            zusage._SESS_CACHE.clear()
+            self.assertEqual(zusage.session_usage(self.con, "s1"), expected)
+
+    def test_failed_all_projects_build_cannot_publish_partial_session(self):
+        self.session("a")
+        self.session("b")
+        self.usage("a1", "a")
+        self.usage("b1", "b")
+        st = zusage._incr_get(self.con)
+        real = zusage._IncrState._apply_all_projects
+
+        def fail(state, delta):
+            real(state, [next(delta)])
+            raise sqlite3.OperationalError("injected after first session")
+
+        with mock.patch.object(zusage._IncrState, "_apply_all_projects", autospec=True, side_effect=fail):
+            with self.assertRaises(sqlite3.OperationalError):
+                st._ensure_all_projects(self.con)
+        with mock.patch.object(zusage._IncrState, "_apply_all_projects",
+                               side_effect=AssertionError("partial state must not be reused")):
+            self.assertEqual(zusage.session_usage(self.con, "a")["total"], 100)
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage._session_snapshot(self.con, "a", {"context_window": 200000})
+        for cache in (zusage._SESS_CACHE, zusage._SESS_WM, zusage._SESS_REV):
+            cache.clear()
+        self.assertEqual(zusage._session_snapshot(self.con, "a", {"context_window": 200000}), expected)
 
     def test_reused_project_matches_sql_group_order_and_provider_rates(self):
         self.session("s1")

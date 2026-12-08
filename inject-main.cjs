@@ -340,10 +340,14 @@ function pushOnce(wc, payload, onSettled) {
   const js = `window.__zusageUpdate && window.__zusageUpdate(${JSON.stringify(obj).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029")})`;
   /* 恢复推送若被页面拒绝，保留 hiddenWindows 欠账；下一窗口事件/热节拍清 rev 后重试全帧。 */
   wc.executeJavaScript(js, true).then(() => {
+    if (!webContents.getAllWebContents().includes(wc)) return;
     if (onSettled) onSettled(true);
     if (pushGenerationByWc.get(wc.id) !== generation) return;
     if (windowHidden(wc)) hiddenWindows.add(wc.id); else hiddenWindows.delete(wc.id);
-  }).catch(() => { if (onSettled) onSettled(false); });
+  }).catch(() => {
+    if (!webContents.getAllWebContents().includes(wc)) return;
+    if (onSettled) onSettled(false);
+  });
 }
 
 function pushWindowRestore(wc, payload) {

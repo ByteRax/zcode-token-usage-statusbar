@@ -139,6 +139,17 @@ function harness({ windows = 1, legacyVisibility = false, quotaThrows = false } 
     timers,
     intervals,
     flush,
+    replaceWindow(oldWc) {
+      oldWc.emit("destroyed");
+      const replacement = new EventEmitter();
+      Object.setPrototypeOf(replacement, Object.getPrototypeOf(oldWc));
+      Object.assign(replacement, oldWc, { pushes: [] });
+      wcs[0] = replacement;
+      wins.set(replacement.id, oldWc.win);
+      app.emit("web-contents-created", {}, replacement);
+      sandbox.__wc = replacement;
+      return replacement;
+    },
     counts: () => ({ relayPumps, petEvents, quotaTicks }),
     wantsReads: () => api ? sandbox.webContents : null,
     evalCode: (code) => vm.runInContext(code, sandbox),
@@ -260,6 +271,39 @@ test("PUMP-05: every document lifecycle boundary invalidates a pending restore a
     rejectRestore(); await flush();
     assert.equal(h.evalCode("hiddenWindows.has(__wc.id)"), false, event + " ignores the old rejection");
   }
+});
+
+test("PUMP-06: a restored old WebContents cannot clear the same-id replacement's debt", async () => {
+  const h = harness();
+  await flush(); await h.settle();
+  const oldWc = h.wcs[0];
+  const pending = [];
+  const realExec = oldWc.executeJavaScript;
+  oldWc.executeJavaScript = (script) => {
+    if (!script.startsWith(UPDATE)) return realExec(script);
+    let settle;
+    const promise = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    pending.push(settle);
+    return promise;
+  };
+  oldWc.flags.visible = false;
+  h.api.handlePayload(revFrame("old", "old"));
+  oldWc.flags.visible = true;
+  oldWc.win.emit("show");
+  await flush();
+  const oldRestore = pending[pending.length - 1];
+  const wc = h.replaceWindow(oldWc);
+  wc.flags.visible = false;
+  h.api.handlePayload(revFrame("new", "new"));
+  wc.flags.visible = true;
+  wc.win.emit("show");
+  await flush();
+  assert.equal(h.evalCode("hiddenWindows.has(__wc.id)"), true);
+  oldRestore.resolve(null); await flush();
+  assert.equal(h.evalCode("hiddenWindows.has(__wc.id)"), true, "old success preserves replacement debt");
+  pending[pending.length - 1].reject(new Error("replacement restore failed"));
+  await flush();
+  assert.equal(h.evalCode("hiddenWindows.has(__wc.id)"), true);
 });
 
 test("PUMP-01: stable hidden windows issue no wants/query/push/diag; DB fanout and quota stay independent", async () => {
