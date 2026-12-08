@@ -19,7 +19,7 @@
  *
  * 缓存语义： supporters-cache.json（HERE 同目录），形状 {schemaVersion, data, etag, checkedAt,
  * validatedAt}；读时懒加载（首次请求才读）、容错（损坏按无缓存）且读后重新校验；写用 tmp+renameSync
- * 原子替换，失败清 tmp 只 LOG 不抛。validatedAt 24h 内且非 force 直接答缓存（零网络）；checkedAt 超
+ * 原子替换，失败清 tmp 只 LOG 不抛。validatedAt 5min 内且非 force 直接答缓存（零网络）；checkedAt 超
  * 7 天的缓存不再展示（按无可用缓存处理）。显式重试距上次失败尝试 <10s → rate_limited（retryAfterMs
  * 为剩余毫秒）；429 的 Retry-After 秒数钳 [0,300000]ms 记 retryNotBefore，期间 force 也回 rate_limited。
  * 离线（netOnline false）不发请求：offline_disabled，≤7 天缓存照常展示。失败但有 ≤7 天缓存回 stale
@@ -41,7 +41,7 @@ const URL_FROZEN = { protocol: "https:", host: "raw.githubusercontent.com", path
 const ACTION = "supporters-get";
 const MAX_BODY_BYTES = 256 * 1024;   // 响应体先限长再解析；缓存文件同限
 const FETCH_BUDGET_MS = 5000;        // 单请求含响应体读取的全程预算
-const REVALIDATE_MS = 24 * 60 * 60 * 1000;    // validatedAt 24h 内零网络
+const REVALIDATE_MS = 5 * 60 * 1000;          // validatedAt 5min 内零网络（v702 用户指定：24h→5min，名单发布后几分钟内自动可见）
 const SHOW_MS = 7 * 24 * 60 * 60 * 1000;      // checkedAt 超 7 天的缓存不再展示
 const RETRY_GAP_MS = 10 * 1000;      // 距上次失败尝试的最小间隔
 const RETRY_AFTER_MAX_MS = 5 * 60 * 1000;     // 429 Retry-After 的钳制上限

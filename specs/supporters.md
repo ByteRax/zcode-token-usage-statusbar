@@ -19,7 +19,7 @@ JSON Schema 2020-12 版本见工作包 `contracts/supporters.schema.json`；语�
 - `avatar`（v690，可选键）：授权肖像头像，仅接受本数据分支 `assets/` 同域同径的 `.webp`（http/异域/穿越/查询串/匿名带头像一律整份拒绝）；缺失＝未授权头像（旧数据与旧版本完全兼容）。转码：`manage_supporters.py add/edit --avatar` 自动居中裁方→128×128→webp q65（Squoosh 同款 libwebp 编码器）。
 - 解析层拒绝：非法 JSON/UTF-8、重复键（`object_pairs_hook` 逐层查重）、NaN/Infinity 常量、超 256KiB。未知根键/行键（含 `__proto__` 这类原型键）按键集合精确相等拒绝。
 - 版本链：新 revision 必须 > 旧 revision；同 revision 内容必须语义相同（解析后逐键相等）；revision 递增时 updatedAt 不得早于旧值；每次发布是完整快照替换——删除条目即撤回，回滚=用上次合法内容（排除已撤回数据）发布更高 revision，禁止降 revision 或 force push 冒充擦除。
-- 客户端缓存策略：fresh TTL 24h（未到期零网络）；最后一次成功验证后最长 7 天可离线展示并标「离线缓存 · 最近检查 …」；超 7 天不再展示人名，转入 ERROR 语义重试；304 只刷新检查时间、不改名单 updatedAt；时钟回拨/未来缓存时间 >5min 视为需重新校验。
+- 客户端缓存策略：fresh TTL 5 分钟（v702 用户指定，原 24h；未到期零网络，到期后打开名单自动重验，手动刷新仍即时 force）；最后一次成功验证后最长 7 天可离线展示并标「离线缓存 · 最近检查 …」；超 7 天不再展示人名，转入 ERROR 语义重试；304 只刷新检查时间、不改名单 updatedAt；时钟回拨/未来缓存时间 >5min 视为需重新校验。
 
 ## 3. 主进程域（domain-supporters.cjs）
 

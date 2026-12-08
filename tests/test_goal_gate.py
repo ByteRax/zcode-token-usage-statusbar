@@ -936,7 +936,16 @@ class AdversarialAuditRegressionTests(unittest.TestCase):
 
 class PlanSmokeTests(unittest.TestCase):
     def test_real_plan_is_read_only_and_writes_payload(self):
-        # 真实只读冒烟：对本仓库（当前 worktree）跑 plan；不拿锁、不跑测试、不写仓库
+        # 真实只读冒烟：对本仓库（当前 worktree）跑 plan；不拿锁、不跑测试、不写仓库。
+        # WDA-142：屏蔽远端分支保护网络探测（RemoteResolutionTests 已单独覆盖 gh api 契约），
+        # 避免单测发起真实 GitHub API 请求或在离线环境白等 15s 超时。
+        real_run = goal_gate.run
+
+        def local_only_run(cmd, cwd, timeout=900):
+            if cmd and cmd[0] == "gh":
+                raise AssertionError(f"PlanSmokeTests 不应发起真实 gh 外网调用：{cmd!r}")
+            return real_run(cmd, cwd, timeout=timeout)
+
         with tempfile.TemporaryDirectory() as tmp:
             contract = Path(tmp) / "contract.json"
             contract.write_text(json.dumps({"schema": "raxbox.aqe.goal/1",
@@ -945,13 +954,16 @@ class PlanSmokeTests(unittest.TestCase):
                                                               "live_user_runtime_write": False},
                                             "required_checks": ["code-gate"]}), encoding="utf-8")
             out_dir = Path(tmp) / "ev"
-            code = goal_gate.main(["plan", "--contract", str(contract), "--base", "HEAD",
-                                   "--repo", str(ROOT), "--out", str(out_dir)])
+            with mock.patch.object(goal_gate, "run", side_effect=local_only_run), \
+                 mock.patch.object(goal_gate, "resolve_remote",
+                                   return_value=("UNKNOWN", {"reason": "smoke_offline_stub"})):
+                code = goal_gate.main(["plan", "--contract", str(contract), "--base", "HEAD",
+                                       "--repo", str(ROOT), "--out", str(out_dir)])
             self.assertEqual(code, 0)
             payload = json.loads((out_dir / "plan.json").read_text(encoding="utf-8"))
             self.assertEqual(payload["schema"], goal_gate.PLAN_SCHEMA)
             self.assertEqual(payload["candidate"]["commit"], goal_gate.rev_parse(ROOT, "HEAD"))
-            self.assertIn(payload["remote"]["requirement"], ("NOT_REQUIRED", "REQUIRED", "UNKNOWN"))
+            self.assertEqual(payload["remote"]["requirement"], "UNKNOWN")
             self.assertIn(payload["risk_level"], goal_gate.RISK_LEVELS, "计划风险落在 L0–L4")
             for key in ("source_closure_hash", "test_hash", "fixture_hash", "contract_hash",
                         "environment_hash", "build_closure_hash", "tool_policy_hash"):
