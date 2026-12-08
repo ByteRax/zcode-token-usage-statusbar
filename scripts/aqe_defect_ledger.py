@@ -15,10 +15,18 @@
 
 用法：
   python3 -B scripts/aqe_defect_ledger.py --ledger <json> add --id AQE-D1 --severity P2 --scenario ... --by <人>
+                                           [--contract-id REQ-x] [--domain settings]
   python3 -B scripts/aqe_defect_ledger.py --ledger <json> fix  --id AQE-D1 --commit <sha> --regression <test> --by <人>
   python3 -B scripts/aqe_defect_ledger.py --ledger <json> verify --id AQE-D1 --by <独立验收人> --evidence <路径>
   python3 -B scripts/aqe_defect_ledger.py --ledger <json> block --id AQE-D1 --reason ... --by <人>
   python3 -B scripts/aqe_defect_ledger.py --ledger <json> list [--status OPEN]
+  python3 -B scripts/aqe_defect_ledger.py --ledger <json> gate-check [--allow-p3-deferred]
+  python3 -B scripts/aqe_defect_ledger.py --ledger <json> reverify-plan --fixed-domain <域> --all-domains <d1,d2>
+
+gate-check（QA-07：不许带病宣布 COMPLETE）退出码：
+  0 GATE_OK      全部缺陷已由独立 QA VERIFIED 且账本完整性/独立性核对通过
+  1 GATE_BLOCKED 存在 OPEN / FIXED（自报修复未复验）/ BLOCKED 缺陷（--allow-p3-deferred 可授权 P3 延期）
+  2 INTEGRITY_VIOLATION  VERIFIED 记录缺 verified_by/verify_evidence，或验收人=登记人/修复人（账本被篡改）
 """
 import argparse
 import json
@@ -36,9 +44,12 @@ class LedgerError(SystemExit):
     pass
 
 
-def load(path):
+def load(path, must_exist=False):
+    p = Path(path)
+    if must_exist and not p.exists():
+        raise LedgerError(f"[账本] 账本文件不存在（{p}）：gate-check/reverify-plan 拒绝缺失账本放行（fail-closed）")
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"schema": LEDGER_SCHEMA, "defects": []}
     except ValueError as exc:
@@ -69,6 +80,79 @@ def _require(value, name):
     return value
 
 
+def gate_check(data, allow_p3_deferred=False):
+    """QA-07：不许带病宣布 COMPLETE。完整性/独立性（exit 2）优先于阻塞（exit 1）。"""
+    blocking, integrity, deferred = [], [], []
+    for item in data["defects"]:
+        if not isinstance(item, dict):
+            integrity.append(({"id": "<non-dict>"}, "缺陷条目不是对象：账本损坏"))
+            continue
+        status, severity = item.get("status"), item.get("severity")
+        if status in ("OPEN", "FIXED", "BLOCKED"):
+            if allow_p3_deferred and severity == "P3" and status != "FIXED":
+                deferred.append(item)
+            else:
+                blocking.append(item)
+        elif status == "VERIFIED":
+            who, evidence = item.get("verified_by"), item.get("verify_evidence")
+            if not who or not evidence:
+                integrity.append((item, "VERIFIED 缺 verified_by/verify_evidence：账本被篡改或绕过 verify 手写（QA-07）"))
+            elif who in (item.get("reported_by"), item.get("fixer")):
+                integrity.append((item, f"verified_by={who} 与登记人/修复人相同：自签复验（QA-07/RED-04）"))
+        else:
+            integrity.append((item, f"未知或缺失状态 status={status!r}：账本损坏或篡改（fail-closed）"))
+    for item, why in integrity:
+        print(f"[GATE] INTEGRITY_VIOLATION {item['id']}: {why}")
+    if integrity:
+        print(f"[GATE] INTEGRITY_VIOLATION：{len(integrity)} 条 VERIFIED 记录未通过独立性与完整性核对")
+        return 2
+    for item in blocking:
+        if item["status"] == "OPEN":
+            why = "OPEN：未经独立 QA 复验关闭"
+        elif item["status"] == "FIXED":
+            why = "FIXED：实现者自报修复未复验，不算通过（QA-07）"
+        else:
+            why = f"BLOCKED：{item.get('blocked_reason') or '（无原因记录）'}"
+        print(f"[GATE] BLOCK {item['id']} [{item.get('severity')}] {item['status']}: {why}")
+    for item in deferred:
+        print(f"[GATE] P3_DEFERRED {item['id']}: 用户授权延期（--allow-p3-deferred，spec 05「任何延期必须明确授权」）")
+    if blocking:
+        print(f"[GATE] GATE_BLOCKED：{len(blocking)} 条缺陷阻塞 COMPLETE")
+        return 1
+    print("[GATE] GATE_OK：无未复验/阻塞缺陷，账本完整性与独立验收全部通过")
+    return 0
+
+
+def reverify_plan(data, fixed_domain, all_domains):
+    """QA-06：修复某域缺陷后，只复验失效证据（修复域 + 仍有未关闭缺陷的域），保留其余域的有效证据。"""
+    if not fixed_domain:
+        raise LedgerError("[复验计划] --fixed-domain 必填")
+    if not all_domains:
+        raise LedgerError("[复验计划] --all-domains 必填（逗号分隔的域名列表）")
+    domains = [d.strip() for d in all_domains.split(",") if d.strip()]
+    if fixed_domain not in domains:
+        raise LedgerError(f"[复验计划] fixed-domain（{fixed_domain}）不在 --all-domains（{all_domains}）里")
+    non_terminal = {"OPEN", "FIXED", "BLOCKED"}
+    dirty, unscoped = {}, []
+    for item in data["defects"]:
+        domain = item.get("domain") or ""
+        if item.get("status") in non_terminal:
+            if domain in domains:
+                dirty.setdefault(domain, []).append(item["id"])
+            else:
+                unscoped.append(f"{item['id']}@{domain or '(无域)'}")
+    reverify = [fixed_domain] + [d for d in domains if d != fixed_domain and d in dirty]
+    preserved = [d for d in domains if d not in reverify]
+    reasons = {fixed_domain: "修复所在域：fix 使该域证据失效，必须重新复验"}
+    for d in reverify[1:]:
+        reasons[d] = f"该域存在未关闭缺陷（{','.join(dirty[d])}）：其证据不能当作已验状态"
+    plan = {"schema": "raxbox.aqe.reverify-plan/1", "fixed_domain": fixed_domain,
+            "reverify": reverify, "preserved": preserved, "reasons": reasons, "unscoped_open": unscoped}
+    print(json.dumps(plan, ensure_ascii=False, indent=1, sort_keys=True))
+    print(f"[复验计划] 需复验 {len(reverify)} 域（{','.join(reverify)}）；证据保留 {len(preserved)} 域（{','.join(preserved) or '-'}）")
+    return 0
+
+
 def main(argv=None):
     try:
         return _main(argv)
@@ -80,6 +164,10 @@ def main(argv=None):
 def _main(argv=None):
     ap = argparse.ArgumentParser(description="AQE defect ledger (OPEN/FIXED/VERIFIED/BLOCKED, no self-verification)")
     ap.add_argument("--ledger", required=True)
+    # 域参数同时挂在主解析器与 reverify-plan 子解析器（子命令前置写法也收）；
+    # 子解析器 default=SUPPRESS 保证「前置给值」不被覆盖。
+    ap.add_argument("--fixed-domain", dest="fixed_domain", default=None)
+    ap.add_argument("--all-domains", dest="all_domains", default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_add = sub.add_parser("add")
@@ -91,6 +179,8 @@ def _main(argv=None):
     p_add.add_argument("--repro", required=True, dest="repro")
     p_add.add_argument("--candidate", default="")
     p_add.add_argument("--evidence", default="")
+    p_add.add_argument("--contract-id", default="", dest="contract_id", help="合同/需求 ID（可留空）")
+    p_add.add_argument("--domain", default="", help="责任域（供 reverify-plan 域scoped 复验）")
     p_add.add_argument("--by", required=True)
 
     p_fix = sub.add_parser("fix")
@@ -114,8 +204,16 @@ def _main(argv=None):
     p_lst = sub.add_parser("list")
     p_lst.add_argument("--status", default=None)
 
+    p_gate = sub.add_parser("gate-check", help="QA-07：全部缺陷已独立 VERIFIED 且账本完整才允许 COMPLETE")
+    p_gate.add_argument("--allow-p3-deferred", action="store_true", dest="allow_p3_deferred",
+                        help="用户明确授权 P3 延期：OPEN/BLOCKED 的 P3 不阻塞（FIXED 仍须复验）")
+
+    p_rv = sub.add_parser("reverify-plan", help="QA-06：修复某域后计算需复验与可保留证据的域")
+    p_rv.add_argument("--fixed-domain", dest="fixed_domain", default=argparse.SUPPRESS)
+    p_rv.add_argument("--all-domains", dest="all_domains", default=argparse.SUPPRESS)
+
     args = ap.parse_args(argv)
-    data = load(args.ledger)
+    data = load(args.ledger, must_exist=(args.cmd in ("gate-check", "reverify-plan")))
     if args.cmd == "add":
         if any(item.get("id") == args.id for item in data["defects"]):
             raise LedgerError(f"[账本] 缺陷 ID 重复：{args.id}")
@@ -123,6 +221,7 @@ def _main(argv=None):
             "id": args.id, "severity": args.severity, "scenario": args.scenario,
             "expected": args.expected, "actual": args.actual, "repro": args.repro,
             "candidate": args.candidate, "evidence": args.evidence,
+            "contract_id": args.contract_id, "domain": args.domain,
             "status": "OPEN", "reported_by": args.by, "repairs": [], "fix_commit": None,
             "regression": None, "verified_by": None, "verify_evidence": None,
             "blocked_reason": None, "opened_at": time.time(), "updated_at": time.time()})
@@ -167,6 +266,10 @@ def _main(argv=None):
         print(f"共 {len(rows)} 条（账本 {len(data['defects'])} 条）")
         save(args.ledger, data)
         return 0
+    elif args.cmd == "gate-check":
+        return gate_check(data, allow_p3_deferred=bool(getattr(args, "allow_p3_deferred", False)))
+    elif args.cmd == "reverify-plan":
+        return reverify_plan(data, getattr(args, "fixed_domain", None), getattr(args, "all_domains", None))
     save(args.ledger, data)
     item = data["defects"][-1] if args.cmd == "add" else find(data, args.id)
     print(f"[账本] {item['id']} → {item['status']}")
