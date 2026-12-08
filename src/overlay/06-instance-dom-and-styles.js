@@ -556,8 +556,9 @@
      * → v702 鸣谢弹窗方案 A+ 紧凑改版（2026-12-08 设计定稿；v701 号段与主线在途批撞号并档）：名单即主体——紧凑头/五列 Grid 三行滚动/底栏单行/壳 border-box 钉死，详见本分支 faa60d25 提交与 specs §1；同批并入名单新鲜度 TTL 24h→5min（用户指定）：domain-supporters REVALIDATE_MS 24h→5min——validatedAt 5min 内非 force 零网络、过期打开名单自动重验（手动刷新仍即时 force）；304 重启 TTL 语义不变，7 天离线展示窗不变；specs §2 同步，域测试年龄 1h→1min 适配（27/27 绿）。渲染端零逻辑改动，仅台账/版本号。编 v702：紧随 v701 本分支顺延
      * → v704 增强模型候选列表跟随滚动（2026-12-09 用户实报截图「下拉列表弹出后滚动设置页，列表不跟随输入框」）：原生 datalist 的建议弹窗是 Chromium 管理的浏览器级 popup（视口一次定位），设置面板 .zu-settings-body 滚动时不重定位——列表悬空脱节；改为 row 内 absolute 自绘浮层：.zu-ep-model-list 从 datalist 元素换 span role=listbox（absolute top:100% 锚 .zu-ep-model-row relative，处于滚动流内天然跟随，零定位 JS/零滚动监听），候选项 button.zu-ep-model-item role=option（dataset.value 承载模型 ID）；注意 [hidden]{display:none} 显式钉（列表 display:flex 特异性会吞掉 UA hidden 样式）与列表项按钮特异性（.zu-settings .zu-ep-model-row button / .zu-settings .zu-ep button 两组 0,3,1 规则会命中列表项，item 规则用 0,4,0 压过）；交互对齐原生习惯——聚焦/点击/输入时弹出并按输入子串过滤（大小写不敏感）、↑↓ 环绕高亮 + Enter 选中、Esc（菜单开着才 stopPropagation）/外点（document 捕获 pointerdown，open 挂 close 摘）/focusout 关闭，列表项选中走 pointerdown+preventDefault（Windows Chromium button mousedown 夺焦会先 blur 关菜单吞掉 click，preventDefault 后两平台同稳）再合成 input 事件走既有脏状态与测试区失效链，自由手输能力不变；列表 max-height 246px 内滚 + overscroll-behavior:contain（滚到边不带动面板）+ 主题 Token 双回退链；09 分片填充点 option→button、三处清空统一 epModelListReset（hidden/aria-expanded/外点监听一并复位）。回归：tests/overlay-enhance-cache.test.cjs 断言改 dataset.value 并加 hidden 复位钉。主进程、inject-main、Python 零改动。编 v704：原编 v703，推送前发现运行目录在途批已占 v703（并行会话未落库部署），按并行在途占用顺延取 v704
      * → v705 宠物 dock 重映射瞬移修复（2026-12-09 用户实报「甩抛落地向右弹飞再回原位」；v703 被运行目录合并件标记占用，跳号顺延）：AdjustStage 的 dock 重映射旧门含「右缘漂移 >8px」，而 ZCode 4.2 会话胶囊宽度随内容抖动（处理中/文件变更计数）且短瞬消失重现（活体 11 秒采样 0↔161px 闪变实证，dockLeft 复位后首见即无条件重映射），把非 userPlaced 宠物按全舞台比例瞬间拉进胶囊区；甩抛拖住宠物时 AdjustStage 冻结、松手「落地」一刻结算累计位移＝「向右弹飞」，胶囊缩回＝「回到原位」，静止松开握持短累计小故不触发。修法：门改结构性变化（可见胶囊计数变化 / 行左缘移动 >8px / 首见），内容性宽度抖动只记账不搬宠物；另加单只演员位移 >24px 不搬的下限（大位移宁可不动，瞬移即用户实报的弹飞）。回归：tests/overlay-pixel-mascot.test.cjs 新增回归用例（首见自举/内容变宽不搬/同结构重复观察不动/结构变化照搬/大位移拒搬/闪变重现不拽）；重铺舞台随 dock 状态一并归零自举旗（新演员集＝新自举）。编 v705：原编 v704，v703 让位运行目录合并件标记、v704 已被增强模型候选下拉批（#829）占用，按合入顺序顺延
+     * → v706 资源与性能监控诊断列表浏览冻结与吸顶控制头（2026-12-09 用户实报滚动查看诊断时间线时新数据不断把条目向下顶走无法具体查看；原编 v703，因并行批占 v704/v705 按合入顺序顺延取 v706）：05-resmon-tooltip 诊断 Tab 在向下滚动（scrollTop>4）、展开事件详情、选中文本或手动点击暂停时锁定当前已渲染事件快照（LAST 仅在写入 DOM 后提交，保留 200 条环溢出前的阅读条目），后台 1s 心跳与 store 刷新只原地更新吸顶状态条的新事件增量计数（按当前场景精确统计且跨环溢出不丢数，带 aria-live=polite）与头脚状态，不再销毁重建 .zu-rc-body（不中断滚动条拖拽、选字与点击）；滚回顶部且无展开/手动暂停时自动恢复实时，吸顶头（top:-1px 消分数 DPI 透缝）新增手动「暂停/恢复」与一键「查看最新/回到顶部」按钮（高度随字号刻度恒定零跳动，Token 全包装兼容深浅主题）；焦点恢复改用 focus({preventScroll:true}) 防抢滚且隐藏按钮焦点安全回落，点击切换展开项时锚定点击行视觉偏移；切 Tab/关闭/dispose 清理快照与监听；06-instance-dom-and-styles 将重复的 panel scroll 监听合并进 syncSettingsScroll 以严守 CV-03 监听预算。回归：tests/overlay-resmon-tooltip.test.cjs 新增 6 组浏览冻结/展开冻结/手动暂停/环溢出/筛选计数/对抗修复用例，tests/overlay-settings.test.cjs 补 syncSettingsScroll 触发 sysmonWantRecalc 用例
      */
-    var VERSION = "v705";
+    var VERSION = "v706";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3719,6 +3720,7 @@
       syncSettingsScroll();
     }
     function syncSettingsScroll() {
+      if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // 合并自原重复的 panel scroll 监听（满足 CV-03 监听预算，签名去重幂等）
       var scrollBox = panel.querySelector(".zu-settings-body");
       if (!scrollBox) return;
       /* v566 三档导航断点：按面板实测宽切换，仅变化时写类名。
@@ -3810,7 +3812,6 @@
       if (typeof __perfDiag !== "undefined" && __perfDiag && typeof __perfDiag.onChatView === "function") { try { __perfDiag.onChatView(); } catch (ePdClose) { } }   /* v670：设置页关闭后若已武装则起 10s 体检 */
     }
     panel.addEventListener("scroll", syncSettingsScroll, true);
-    panel.addEventListener("scroll", function () { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); }, true);
     panel.addEventListener("keydown", function (e) {
       if (!e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (typeof zuSettingsCoord === "object" && zuSettingsCoord) {
