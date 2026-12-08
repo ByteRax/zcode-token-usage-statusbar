@@ -31,8 +31,19 @@
  * {percent:0, resetsAt:null}，恢复使用后换成约 5 小时后的新窗——按重置时刻匹配窗口的早发确认恒「无匹配」，
  * 中断会话干等到原始重置时刻（2026-12-06 真机：核销成功、四个中断会话无一续跑）。开关开着时每拍把各源
  * 当前的窗口记进见证表 zuQarSeen（落 localStorage，重注入后读回），早发确认对「见证过同窗窗口」的源认
- * 「窗口被撤 / 整窗前移且已用 ≤90%」；没见证过的源照旧不计。 */
-  var ZU_QR_BANNER_SEL = '[data-testid="v4-session-quota-banner"]';
+ * 「窗口被撤 / 整窗前移且已用 ≤90%」；没见证过的源照旧不计。
+ * v700 ZCode 4.2 限额横幅改版适配 + 早发豁免空闲门：4.2 把前台限额横幅从 data-testid="v4-session-quota-banner"
+ * 换成 conversation-credits 系列（真机 2026-12-08 实证：横幅本体无 testid，只有「立即购买/已购记录」按钮带
+ * conversation-credits-buy / -history），文案也不再带「限额将在 … 重置」时刻——旧选择器扫不到，前台武装路径
+ * 整条失活，只剩 db 对账路径，而它自动切会话前的「用户空闲 30 秒」门与「用户盯着横幅等续跑」的主场景互斥
+ * （同日真机：15:43 撞限、15:47 手动重置 5 小时额度，早发一直 wait，16:03 用户自己点宿主「续期」后
+ * 会话脱离 quota_interrupted 清单、挂起条目被对账撤下——功能从头到尾没发过一条「继续」）。修复：
+ * 横幅锚点扩为「旧 testid 或 conversation-credits-buy 按钮」（region 上溯与 sid 校验不变——按钮若出现在
+ * 非会话区，自然找不到 composer 而不武装）；锚文本解析不出重置时刻时按额度源 fiveHour 窗口兜底（撞限
+ * 时刻窗口的 resetsAt 恰为限额重置时刻，与错误正文同一句时刻；额度数据缺席/无 ok 且未 stale 的源仍不
+ * 武装，fail-closed 口径不变）。早发路径豁免空闲门（维护者拍板 2026-12-08）：重置已发生+开关已开=
+ * 明确授权尽快续跑，发完照旧切回原会话；到点路径照旧等用户空闲。 */
+  var ZU_QR_BANNER_SEL = '[data-testid="v4-session-quota-banner"], [data-testid="conversation-credits-buy"]';
   var ZU_QR_INPUT_SEL = '[data-testid="v4-composer-input"]';
   var ZU_QR_STOP_SEL = '[data-testid="v4-stop"]';
   var ZU_QR_SEND_SEL = '[data-testid="v4-composer-send"]';
@@ -95,6 +106,28 @@
     if (!m) return 0;
     var t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
     return isFinite(t.getTime()) ? t.getTime() : 0;
+  }
+  /* v700：4.2 横幅不带重置时刻——按额度源 fiveHour 窗口兜底。撞限时刻窗口的 resetsAt 就是限额
+   * 重置时刻（与宿主错误正文同一句时刻）。多源口径 fail-closed：全部 ok 且未 stale 的 fiveHour
+   * 窗口必须收敛在同一匹配带内才采信（别家账号先恢复不代表本会话套餐已恢复，同 zuQarQuotaRecovered
+   * 的 AND 信任方向）；分歧或没有可用源一律返回 0（不武装）。 */
+  function zuQarQuotaWinResetAt() {
+    try {
+      var sources = state && state.data && state.data.quota ? state.data.quota.sources : null;
+      if (!sources || typeof sources !== "object") return 0;
+      var chosen = 0;
+      for (var id in sources) {
+        if (!Object.prototype.hasOwnProperty.call(sources, id)) continue;
+        var sv = sources[id];
+        if (!sv || (sv.status && sv.status !== "ok") || sv.stale) continue;
+        var rAt = zuQarWinAt(sv.windows && sv.windows.fiveHour);
+        if (!rAt) continue;
+        if (chosen && Math.abs(rAt - chosen) > ZU_QR_WIN_MATCH_MS) return 0;   // 多源分歧：不采信
+        if (!chosen) chosen = rAt;
+      }
+      return chosen;
+    } catch (e) { }
+    return 0;
   }
   /* 横幅 → 会话区：向上爬（≤8 层）找第一个包含 composer 输入框的祖先；找不到返回 null。
    * 每层只 querySelector 一次，region 即该层——横幅与输入卡同区的浅层包装，不外扩到整个窗格。 */
@@ -296,7 +329,7 @@
   }
   /* 自动切会话：点侧栏会话项把中断会话换到前台，会话区挂出后走同一条发送链。返回 started（已点，等下一次
    * 对账）/ wait（用户在场或另一窗口在处理，暂不切）/ no（够不着：侧栏无此项、点击抛错、次数用尽）。 */
-  function zuQarNavigate(entry, now) {
+  function zuQarNavigate(entry, now, forEarly) {
     if (entry.navAt) {
       if (now - entry.navAt < ZU_QR_NAV_WAIT_MS) { zuQarSettle(); return "started"; }   // 在途：按唤醒间隔续拍等会话区挂出，不重复点击
       entry.navAt = 0;
@@ -313,7 +346,7 @@
     }
     var item = zuQarItem(entry.sid);
     if (!item) return "no";
-    if (now - zuQarLastInput < ZU_QR_IDLE_MS) return "wait";   // 用户在场：不抢视图
+    if (!forEarly && now - zuQarLastInput < ZU_QR_IDLE_MS) return "wait";   // 用户在场：不抢视图（v627）；早发豁免（v700 维护者拍板：重置后尽快续跑，发完照旧切回）
     if ((entry.navN || 0) >= ZU_QR_MAX_NAV) return "no";
     if (!zuQarClaim(entry.sid, now)) return "wait";
     entry.navN = (entry.navN || 0) + 1;
@@ -337,7 +370,7 @@
       if (region && entry.navAt && now - entry.navAt < ZU_QR_NAV_WAIT_MS && !zuQarReady(region)) { zuQarSettle(); return false; }
       return true;   // 纯横幅条目查不到会话区：交给 zuQarAttempt 按「丢弃」处理
     }
-    if (zuQarNavigate(entry, now) !== "no") return false;
+    if (zuQarNavigate(entry, now, forEarly) !== "no") return false;
     if (forEarly) {
       entry.earlyAttempts = (entry.earlyAttempts || 0) + 1;
       zuQarDefer(entry, now, entry.earlyAttempts < ZU_QR_MAX_ATTEMPTS, true);
@@ -753,6 +786,7 @@
       var sid = zuQarSidOf(region);
       if (!sid) continue;   // fail-closed：无法核对会话身份不武装
       var resetAt = zuQarParseReset(list[i].textContent);
+      if (!resetAt) resetAt = zuQarQuotaWinResetAt();   // v700：4.2 横幅无重置时刻，按额度源窗口兜底
       if (!resetAt) continue;
       seen.push(sid);
       var hit = null;
