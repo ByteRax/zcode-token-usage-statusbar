@@ -1,0 +1,86 @@
+{
+  "schema": "raxbox.aqe.visual-contract/1",
+  "fixture_only": true,
+  "purpose": "Reference target for isolated visual and interaction QA, not a production RaxBox feature or approved redesign",
+  "target": "tests/fixtures/aqe-design/pilot-target.html",
+  "reference_authority": "HTML and geometry contract; package PNGs are same-host illustrative targets, re-render in matching environment",
+  "scenarios": [
+    {
+      "id": "AQE-PILOT-DARK",
+      "viewport": [
+        460,
+        340
+      ],
+      "dpr": 1,
+      "theme": "dark",
+      "open": true,
+      "image": "design/reference/dark-460.png"
+    },
+    {
+      "id": "AQE-PILOT-LIGHT",
+      "viewport": [
+        460,
+        340
+      ],
+      "dpr": 1,
+      "theme": "light",
+      "open": true,
+      "image": "design/reference/light-460.png"
+    },
+    {
+      "id": "AQE-PILOT-NARROW",
+      "viewport": [
+        320,
+        340
+      ],
+      "dpr": 1,
+      "theme": "dark",
+      "open": true,
+      "image": "design/reference/dark-320.png"
+    }
+  ],
+  "geometry": {
+    "card_width_css_px": "min(viewport.width,460)-24",
+    "card_padding_css_px": 14,
+    "card_border_radius_css_px": 10,
+    "row_min_height_css_px": 38,
+    "required_row_ids": [
+      "row-weather",
+      "row-scope",
+      "row-refresh"
+    ],
+    "required_row_count": 3,
+    "tolerance_css_px": 1,
+    "no_horizontal_overflow": true,
+    "visible_nonzero_rects": true
+  },
+  "interaction": [
+    {
+      "id": "preview-toggle",
+      "selector": "#toggle",
+      "action": "click",
+      "initial": {
+        "aria-expanded": "true",
+        "preview_visible": true
+      },
+      "after": {
+        "aria-expanded": "false",
+        "preview_visible": false
+      },
+      "second_click": {
+        "aria-expanded": "true",
+        "preview_visible": true
+      }
+    }
+  ],
+  "fixed_inputs": {
+    "weather": "小雨",
+    "scope": "局部",
+    "refresh": "手动",
+    "network": "none",
+    "animations": "none"
+  },
+  "approved_masks": [],
+  "notes": "Do not use this fixture screenshot as proof of Electron or a real product feature. The CSS contract is authoritative within the fixture. Freeze the target before injecting drift. 仓库内冻结副本：target SHA-256 固化在本文件，改动 target 必须先走合同新版本流程（独立 QA 重冻结）。",
+  "target_sha256": "93850dafab76f23b0354aec373c142ce1a2e94ea8bd2e866e84fce03e370b75d"
+}

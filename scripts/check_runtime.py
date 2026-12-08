@@ -696,6 +696,63 @@ def ledger_path(root):
     return parent / (name + ".jsonl")
 
 
+def fast_gate_shadow_path(root):
+    # type: (Any) -> Path
+    """Fast Gate shadow-comparison ledger (JSON Lines); same identity key as
+    `machine_lock_path`. One row per executed full gate: what the scoped
+    selection WOULD have covered vs what the full run actually caught. The
+    enablement proof aggregates these rows. Per-user temp dir, never inside
+    the source tree."""
+    parent, name = _per_user_repo_name(root, "fastshadow")
+    return parent / (name + ".jsonl")
+
+
+def fast_gate_breaker_path(root):
+    # type: (Any) -> Path
+    """Fast Gate circuit-breaker state file (JSON); same identity key.
+    Present = scoped gate signing is suspended until the file is removed by
+    an explicit re-certification. Absent = no breaker."""
+    parent, name = _per_user_repo_name(root, "fastbreaker")
+    return parent / (name + ".json")
+
+
+def append_ledger_row(path, row, timeout_s=5.0):
+    # type: (Any, Dict[str, Any], float) -> int
+    """Append one ledger row under the ledger's own lock; return its 1-based
+    sequence number (line ordinal, assigned while holding the lock).
+
+    Concurrency contract (AQE 2.0 spec 03): rows from different candidates
+    must never interleave half-written — the count-then-append pair happens
+    under one exclusive lock, and the lock file itself is never unlinked
+    (same HeavyRunLock discipline as the heavy check). Lock timeout raises
+    LockTimeoutError (RuntimeError family), IO failure raises OSError; the
+    caller (check_all._ledger_append) catches both and decides whether that
+    is fatal — for the heavy check it is not: the ledger feeds statistics
+    and anchor budget, not the verdict.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = HeavyRunLock(Path(str(path) + ".lock"), timeout_s=timeout_s,
+                        owner_meta={"mode": "ledger-append"})
+    lock.acquire()
+    try:
+        seq = 1
+        try:
+            with path.open("rb") as fh:
+                for _ in fh:
+                    seq += 1
+        except OSError:
+            seq = 1   # 读不了旧内容（首次写/权限抖动）：从 1 重新编序，不阻塞追加
+        row = dict(row)
+        row["seq"] = seq
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+            fh.flush()
+    finally:
+        lock.release()
+    return seq
+
+
 def resume_suspended_process(h_process, pid):
     # type: (Any, int) -> Tuple[bool, str]
     """Resume a child started with CREATE_SUSPENDED (Windows only).

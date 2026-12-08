@@ -1214,6 +1214,20 @@ class _MainFixture:
         patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=self.results_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # anchor 与账本也是共享接缝：不桩的话，跑到 finish() 且 verdict 是 FULL_PASS/GATE_PASS/FAILED 的用例
+        # 会往真实机器账本写合成行（2026-12-08 P0 取证实测：共享账本里 2035 条 c*40 头的合成行即源于此漏桩）
+        self.anchor_path = Path(self._scratch.name) / "anchor.json"
+        self.ledger_path = Path(self._scratch.name) / "ledger.jsonl"
+        patcher = mock.patch.object(check_all._runtime, "anchor_path", return_value=self.anchor_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(check_all._runtime, "ledger_path", return_value=self.ledger_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # 环境摘要也要钉住：否则 anchor 有效性会随用例进程的 Node 探测结果漂移
+        patcher = mock.patch.object(check_all, "_environment_digest", return_value="e" * 64)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
 
 class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
@@ -1366,6 +1380,41 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         records = [json.loads(path.read_text(encoding="utf-8")) for path in self.results_dir.glob("*.json")]
         self.assertEqual(len(records), 1, "全量通过应入库一条")
         self.assertEqual(records[0]["report"]["dirty_paths"], ["src/pet/00-pet.cjs"])
+
+    def test_full_pass_writes_a_v2_anchor_and_an_identity_bound_ledger_row(self):
+        # AQE 2.0：真实全量通过要落 v2 anchor（环境摘要+发现集绑定）与 v2 账本行（候选身份绑定、锁下编序）。
+        # 夹具把 anchor/ledger 路径与环境摘要都钉在本用例的临时目录里，绝不碰真实共享文件
+        self._patch("_uncommitted_paths", return_value=[])
+        target = Path(self._scratch.name) / "anchor-run.json"
+        code, out, calls, started, _ = self._run(["--full", "--fresh", "--report-json", str(target)],
+                                                 test_outputs=dict(GREEN))
+        self.assertEqual(code, 0, out)
+        anchor = json.loads(self.anchor_path.read_text(encoding="utf-8"))
+        self.assertEqual(anchor["schema"], check_all.ANCHOR_SCHEMA)
+        self.assertEqual(anchor["head_sha"], "c" * 40, "head 来自夹具指纹")
+        self.assertEqual(anchor["kind"], "full")
+        self.assertEqual(anchor["environment"]["digest"], "e" * 64, "环境摘要来自（钉住的）环境摘要函数")
+        self.assertGreater(anchor["discovery"]["node"], 0, "发现集必须非零才配作 anchor")
+        self.assertGreater(anchor["discovery"]["python"], 0)
+        self.assertTrue(anchor["dirty_paths"] is not None and isinstance(anchor["dirty_paths"], list))
+        rows = [json.loads(line) for line in self.ledger_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 1, out)
+        row = rows[0]
+        self.assertEqual(row["v"], check_all.LEDGER_ROW_VERSION)
+        self.assertEqual((row["verdict"], row["head_sha"]), ("FULL_PASS", "c" * 40))
+        self.assertEqual(row["env_hash"], "e" * 64)
+        self.assertGreaterEqual(row["seq"], 1, "seq 由受锁追加器分配")
+        self.assertIn("base_sha", row, "候选身份绑定：基线提交入账")
+
+    def test_failed_full_run_writes_ledger_but_never_an_anchor(self):
+        # 失败的真实全量也入账本（统计要全貌），但 anchor 只从通过里出——红树绝不能成为计划基线
+        red = {"node-test": (1, "# tests 2\n# pass 1\n# fail 1\n# skipped 0\n# cancelled 0\n"),
+               "python-test": (0, "Ran 1 test in 0.001s\n\nOK\n")}
+        code, out, _, _, _ = self._run(["--full", "--fresh"], test_outputs=red)
+        self.assertEqual(code, 1, out)
+        self.assertFalse(self.anchor_path.exists(), "失败的全量不写 anchor")
+        rows = [json.loads(line) for line in self.ledger_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["verdict"] for r in rows], ["FAILED"], "失败终局如实入账本")
 
     def test_conflicting_or_invalid_arguments_are_usage_errors(self):
         def forbidden(*_args, **_kwargs):
