@@ -45,6 +45,19 @@ test('no overflow does not show the fade cue', () => {
   const r = scroll(400, 400, 0, 920, true);
   assert.equal(r.classes['zu-settings-more'], false);
 });
+test('syncSettingsScroll invokes sysmonWantRecalc even without .zu-settings-body (merged panel scroll listener)', () => {
+  let recalcCalls = 0;
+  const panelWithBody = {
+    offsetWidth: 920,
+    querySelector: (s) => (s === '.zu-settings-body' ? { scrollHeight: 800, clientHeight: 400, scrollTop: 10 } : null),
+    classList: { contains: () => false, toggle: () => {} },
+  };
+  vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel: panelWithBody, sysmonWantRecalc: () => { recalcCalls++; } });
+  assert.equal(recalcCalls, 1, '有滚动容器时触发一次 sysmonWantRecalc');
+  const panelEmpty = { offsetWidth: 920, querySelector: () => null, classList: { contains: () => false, toggle: () => {} } };
+  vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel: panelEmpty, sysmonWantRecalc: () => { recalcCalls++; } });
+  assert.equal(recalcCalls, 2, '缺失 .zu-settings-body 早退前仍触发 sysmonWantRecalc（与原独立 panel scroll 监听语义一致）');
+});
 test('v563 removes the persistent footer scroll-text button DOM and click handler', () => {
   assert.equal(source.includes('class="zu-settings-scroll"'), false, '不再渲染常驻滚动文案按钮');
   assert.equal(source.includes('e.target.closest(".zu-settings-scroll")'), false, '不再绑定滚动按钮点击处理');
