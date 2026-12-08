@@ -1816,6 +1816,7 @@ class _IncrState:
             if self.last_rowid > 0 and (anchor_id is None or anchor_id != self.last_rowid_id):
                 return False
             if not (self.covers_agg_valid and _COVERS_CACHE["ts"] > 0.0
+                    and time.monotonic() - _COVERS_CACHE["ts"] < _COVERS_TTL_S
                     and _COVERS_CACHE.get("wm") == (self.dbkey, max_rid)
                     and _COVERS_CACHE.get("rules") == self.covers):
                 covers = _provider_first_token_cover_rules(con, wm=(self.dbkey, max_rid))
@@ -1841,6 +1842,7 @@ class _IncrState:
         new_covers_agg = None
         if (self.covers_agg_valid and self.covers_agg is not None
                 and _COVERS_CACHE["ts"] > 0.0
+                and time.monotonic() - _COVERS_CACHE["ts"] < _COVERS_TTL_S
                 and _COVERS_CACHE.get("wm") == (self.dbkey, self.last_rowid)
                 and _COVERS_CACHE.get("rules") == self.covers):
             new_covers_agg = self.covers_agg.copy()

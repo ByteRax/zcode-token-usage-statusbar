@@ -1142,6 +1142,7 @@ test("[stats-pump/PUMP-10] hidden db work survives a hot swap and resumes once w
   await pumpAsk(h, wc);
   residents(h)[0].stdout.emit("data", pumpLine(3));
   await h.flush();
+  h.api.statsSet({ lastQueryMs: 0, lastDoneAt: 0 });
   h.state.hidden = true;
   h.setConfig(JSON.stringify({ hot_reload: true }));
   h.api.hotTickBody();
@@ -1171,7 +1172,7 @@ test("[stats-pump/PUMP-10] a due remote retry survives hidden cancellation and r
   const proc = residents(h)[0];
   proc.stdout.emit("data", pumpLine(3));
   await h.flush();
-  h.api.statsSet({ lastHadRemote: true });
+  h.api.statsSet({ lastHadRemote: true, lastQueryMs: 0, lastDoneAt: 0 });
   wc.wants = JSON.stringify({ s: ["sid_a"], w: {}, p: {} });
   h.api.statsState().pendingSids.set(JSON.stringify(["sid_a", ""]), Date.now() - 1);
   h.sandbox.scheduleRetry(1000);

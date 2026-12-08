@@ -1023,6 +1023,201 @@ class Issue816CacheTests(unittest.TestCase):
         fb_tu = fallback_snapshot()
         self.assertEqual(merged_tu["last_turn"], fb_tu["last_turn"])
         self.assertEqual(merged_tu["last_turn"]["tools_source"], "turn_usage")
+        # compact 行不得混入 main_turn 均值（仅 r1=1300 与 r2=2400 -> avg 1850，混入 r3=600 会变 1433）
+        self.assertEqual(merged_tu["last_turn"]["avg_duration_ms"], 1850)
+        self.assertEqual(merged_tu["last_turn"]["avg_ttft_ms"], 350)
+
+        # 3. 子代理会话：is_child=True 的 last_turn 测速须纳入 subagent 行且与回退一致
+        self.session("sess_subagent_child", parent="s1")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,reasoning_tokens,cache_read_input_tokens,
+               cache_creation_input_tokens,computed_total_tokens)
+               values ('sub-r1','sess_subagent_child','ts1','subagent','account:test','GLM-5.3','completed',
+                       1000,1200,2200,1200,200,50,100,0,0,0,150)""")
+        self.con.commit()
+        snap_sub = zusage._session_snapshot(self.con, "sess_subagent_child", {"context_window": 200000})
+        self.assertEqual(snap_sub["last"]["tps"], 100.0)
+
+    def test_speed_delta_cutoff_tie_nonnull_and_null_turn_trigger_fallback(self):
+        orig_limit = zusage._SPEED_HISTORY_MAX_TURNS
+        zusage._SPEED_HISTORY_MAX_TURNS = 2
+        self.addCleanup(setattr, zusage, "_SPEED_HISTORY_MAX_TURNS", orig_limit)
+        for sid in ("a_new", "a_null", "m1", "m2", "z0"):
+            self.session(sid)
+        # 构造截断态（3 轮 > limit=2）：Top-2 为 m1(200000), m2(200000)，z0(100000) 被裁剪
+        for rid, sid, tid, ct, outp in (
+                ("r-z0", "z0", "t0", 100000, 10),
+                ("r-m1", "m1", "t1", 200000, 20),
+                ("r-m2", "m2", "t2", 200000, 30)):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+                   values (?,?,?,'main_turn','account:test','GLM-5.3','completed',?,?,?,60,?,100)""",
+                (rid, sid, tid, ct - 1000, ct - 500, ct, outp))
+        self.con.commit()
+        zusage._speed_history(self.con)
+        st = zusage._INCR_STATES[zusage._db_cache_key(self.con)]
+        self.assertTrue(st.sh_truncated)
+
+        # 1. 非 NULL 新轮恰等于 cutoff_ct=200000 且字典序在 m2 前：必须触发 _speed_window 回退并对拍 SQL
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('r-anew','a_new','t_new','main_turn','account:test','GLM-5.3','completed',
+                       199000,199500,200000,60,40,100)""")
+        self.con.commit()
+        with mock.patch.object(zusage._IncrState, "_speed_window",
+                               wraps=zusage._IncrState._speed_window, autospec=True) as sw:
+            actual_nonnull = zusage._speed_history(self.con)
+            self.assertGreaterEqual(sw.call_count, 1, "delta_max_ct == cutoff_ct 必须回退 _speed_window")
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(actual_nonnull, zusage._speed_history(self.con))
+
+        # 2. NULL turn_id 轮恰等于 cutoff_ct=200000 且字典序在 m1 前：必须触发回退并对拍 SQL
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('r-anull','a_null',null,'main_turn','account:test','GLM-5.3','completed',
+                       199000,199500,200000,60,50,110)""")
+        self.con.commit()
+        with mock.patch.object(zusage._IncrState, "_speed_window",
+                               wraps=zusage._IncrState._speed_window, autospec=True) as sw:
+            actual_null = zusage._speed_history(self.con)
+            self.assertGreaterEqual(sw.call_count, 1, "NULL turn rebuilt.t == cutoff_ct 必须回退 _speed_window")
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(actual_null, zusage._speed_history(self.con))
+
+    def test_get_speed_segments_truncated_strict_cutoff_and_covers_mismatch(self):
+        orig_sh = zusage._SPEED_HISTORY_MAX_TURNS
+        orig_segs = zusage._SPEED_SEGS_MAX
+        zusage._SPEED_HISTORY_MAX_TURNS = 3
+        zusage._SPEED_SEGS_MAX = 2
+        self.addCleanup(setattr, zusage, "_SPEED_HISTORY_MAX_TURNS", orig_sh)
+        self.addCleanup(setattr, zusage, "_SPEED_SEGS_MAX", orig_segs)
+        self.session("s1")
+        self.session("s2")
+        # 全局 4 轮 > limit=3：s1 有 1 轮严格高于 cutoff(300000)，1 轮恰等于 cutoff(200000)，
+        # 另一轮 s1(t_a, 200000) 或 s2 占满截断线；仅靠严格高于 cutoff 不足 2 轮，必须返回 None 回退 SQL。
+        for rid, sid, tid, ct, outp in (
+                ("k1", "s1", "t_top", 300000, 100),
+                ("k2", "s1", "t_b", 200000, 80),
+                ("k3", "s1", "t_a", 200000, 60),
+                ("k4", "s2", "t_s2", 200000, 70)):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+                   values (?,?,?,'main_turn','account:test','GLM-5.3','completed',?,?,?,60,?,100)""",
+                (rid, sid, tid, ct - 1000, ct - 500, ct, outp))
+        self.con.commit()
+        zusage._speed_history(self.con)
+        st = zusage._INCR_STATES[zusage._db_cache_key(self.con)]
+        self.assertTrue(st.sh_truncated)
+        self.assertIsNone(st.get_speed_segments("s1", st.covers),
+                          "截断态下只有 1 轮严格高于 cutoff、另 1 轮恰在 cutoff 上时不得从 sh_turns 强行作答")
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected_trunc = zusage._speed_segments(self.con, "s1", st.covers)
+        self.assertEqual(zusage._speed_segments(self.con, "s1", st.covers), expected_trunc)
+
+        # covers 不匹配时 get_speed_segments 必须拒答（返回 None）并回退 SQL 按调用方 covers 计算
+        zusage._SPEED_HISTORY_MAX_TURNS = orig_sh
+        zusage._SPEED_SEGS_MAX = orig_segs
+        zusage._INCR_STATES.clear()
+        zusage._SESS_CACHE.clear()
+        zusage._SESS_REV.clear()
+        self.session("s_cov")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('cov1','s_cov','tc1','main_turn','prov-p','claude-opus-5-5','completed',
+                       1000,6000,11000,60,500,560)""")
+        self.con.commit()
+        st2 = zusage._incr_get(self.con)
+        st2._ensure_unified(self.con, need_speed_history=True)
+        alt_covers = frozenset({"prov-p"})
+        self.assertIsNone(st2.get_speed_segments("s_cov", alt_covers),
+                          "covers 与 st.covers 不一致时必须返回 None")
+        got_alt = zusage._speed_segments(self.con, "s_cov", alt_covers)
+        got_base = zusage._speed_segments(self.con, "s_cov", st2.covers)
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(got_alt, zusage._speed_segments(self.con, "s_cov", alt_covers))
+        self.assertNotEqual(got_alt[0]["v"], got_base[0]["v"])
+
+    def test_unified_cold_scan_filters_null_ct_turns_and_caps_null_turn_500(self):
+        self.session("s_nullct")
+        self.session("s_null500")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('nc1','s_nullct','only_null_ct','main_turn','account:test','GLM-5.3','completed',
+                       1000,1500,null,60,10,70)""")
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('ok1','s_nullct','ok','main_turn','account:test','GLM-5.3','completed',
+                       2000,2500,3500,60,30,90)""")
+        for idx in range(505):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+                   values (?,'s_null500',null,'main_turn','account:test','GLM-5.3','completed',?,?,?,60,?,100)""",
+                ("n500-%03d" % idx, 10000 + idx * 10, 10000 + idx * 10 + 200,
+                 10000 + idx * 10 + 1000, idx + 1))
+        self.con.commit()
+
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con, need_speed_history=True)
+        self.assertNotIn(("s_nullct", "only_null_ct"), st.sh_turns,
+                         "全 NULL completed_at 轮不得留在 sh_turns")
+        self.assertIn(("s_nullct", "only_null_ct"), st.sh_all_turn_keys,
+                      "全 NULL completed_at 轮须留在 sh_all_turn_keys 以支持后续前缀重载")
+        self.assertEqual(st.sh_turns[("s_null500", None)]["n"], 500,
+                         "单遍冷建对 >500 行 NULL turn 必须重载维持 500 行上限")
+        actual = zusage._speed_history(self.con)
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(actual, zusage._speed_history(self.con))
+
+        # 随后给 only_null_ct 追加有效 completed_at 行：须找回前面的 NULL 前缀行
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+               values ('nc2','s_nullct','only_null_ct','main_turn','account:test','GLM-5.3','completed',
+                       4000,4500,5500,60,40,100)""")
+        self.con.commit()
+        after = zusage._speed_history(self.con)
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(after, zusage._speed_history(self.con))
+        self.assertEqual(st.sh_turns[("s_nullct", "only_null_ct")]["n"], 2)
+        self.assertEqual(st.sh_turns[("s_nullct", "only_null_ct")]["tout"], 50)
+
+    def test_covers_cache_ttl_expiry_rechecks_sql_on_equal_watermark(self):
+        self.session("s1")
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+        for i in range(6):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,reasoning_tokens,computed_total_tokens)
+                   values (?,'s1',?,'main_turn','prov-ttl','m1','completed',?,?,?,8000,3000,10,500,?,510)""",
+                ("ttl%d" % i, "t%d" % i, 10000 + i * 10000, 13000 + i * 10000, 18000 + i * 10000, 100 + 50 * i))
+        self.con.commit()
+        mono = [1000.0]
+        with mock.patch.object(zusage.time, "monotonic", side_effect=lambda: mono[0]):
+            st = zusage._incr_get(self.con)
+            st._ensure_unified(self.con)
+            self.assertTrue(st.covers.covers("prov-ttl", "m1"))
+            # 原地 UPDATE 把斜率翻成 False（rowid/count 不变），超过 _COVERS_TTL_S 后等水位 sync 须复核
+            for i in range(6):
+                r = 100 + 50 * i
+                self.con.execute(
+                    "update model_usage set time_to_first_token_ms=? where id=?",
+                    (20 * r, "ttl%d" % i))
+            self.con.commit()
+            mono[0] += zusage._COVERS_TTL_S + 1.0
+            st_after = zusage._incr_get(self.con)
+        self.assertIsNot(st_after, st)
+        self.assertFalse(st_after.covers.covers("prov-ttl", "m1"))
 
 
 if __name__ == "__main__":
