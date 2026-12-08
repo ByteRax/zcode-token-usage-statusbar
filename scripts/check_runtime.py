@@ -696,6 +696,26 @@ def ledger_path(root):
     return parent / (name + ".jsonl")
 
 
+def fast_gate_shadow_path(root):
+    # type: (Any) -> Path
+    """Fast Gate shadow-comparison ledger (JSON Lines); same identity key as
+    `machine_lock_path`. One row per executed full gate: what the scoped
+    selection WOULD have covered vs what the full run actually caught. The
+    enablement proof aggregates these rows. Per-user temp dir, never inside
+    the source tree."""
+    parent, name = _per_user_repo_name(root, "fastshadow")
+    return parent / (name + ".jsonl")
+
+
+def fast_gate_breaker_path(root):
+    # type: (Any) -> Path
+    """Fast Gate circuit-breaker state file (JSON); same identity key.
+    Present = scoped gate signing is suspended until the file is removed by
+    an explicit re-certification. Absent = no breaker."""
+    parent, name = _per_user_repo_name(root, "fastbreaker")
+    return parent / (name + ".json")
+
+
 def append_ledger_row(path, row, timeout_s=5.0):
     # type: (Any, Dict[str, Any], float) -> int
     """Append one ledger row under the ledger's own lock; return its 1-based

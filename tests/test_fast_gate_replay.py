@@ -1,0 +1,91 @@
+# -*- coding: utf-8 -*-
+"""fast_gate_replay 的纯逻辑单元测试（聚合归因、候选筛选、失败提取）。
+不驱动真实的完整检查——那是 P6 试点批次的事（有独立时间预算），这里只钉判定逻辑。"""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests.helpers.py_test_support import load_module  # noqa: E402
+
+replay = load_module("fast_gate_replay_under_test", ROOT / "scripts" / "fast_gate_replay.py")
+
+
+def _row(**over):
+    row = {"head_sha": "c" * 40, "changed_paths": ["src/pet/00-pet.cjs"], "risk_level": "L1",
+           "candidate_kind": "commit", "scoped_node": ["tests/a.test.cjs"], "scoped_python": [],
+           "failed_files": [], "verdict": "GATE_PASS"}
+    row.update(over)
+    return row
+
+
+class AggregateTests(unittest.TestCase):
+    def test_clean_replay_has_zero_false_passes(self):
+        rows = [_row(), _row(head_sha="d" * 40, candidate_kind="mutation", failed_files=["tests/a.test.cjs"])]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual((stats["candidates"], stats["false_passes"]), (2, 0),
+                         "scoped 选集内的失败不算假放行")
+        self.assertEqual((stats["low_risk"], stats["adversarial"]), (2, 1))
+
+    def test_new_failure_outside_scoped_is_a_false_pass(self):
+        rows = [_row(failed_files=["tests/UNRELATED.test.cjs"], verdict="FAILED")]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual(stats["false_passes"], 1, "scoped 选集外的新增失败＝假放行样本")
+
+    def test_preexisting_failures_never_count_as_false_passes(self):
+        rows = [_row(failed_files=["tests/known-env-red.test.cjs"], verdict="FAILED")]
+        stats = replay.aggregate(rows, base_failed={"tests/known-env-red.test.cjs"})
+        self.assertEqual(stats["false_passes"], 0, "基线就红的文件不算候选新增（FAST-06 双树归因）")
+
+    def test_same_candidate_replayed_twice_counts_once(self):
+        rows = [_row(), _row()]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual(stats["candidates"], 1, "同提交同改动集只算一个候选")
+
+    def test_budget_and_localization_gates(self):
+        stats = replay.aggregate([], base_failed=set(), out_of_budget=True, base_locatable=False)
+        self.assertEqual((stats["out_of_budget"], stats["base_locatable"]), (True, False),
+                         "预算耗尽/定位不了都要如实带出，由阈值判定兜住")
+
+
+class FailedFilesTests(unittest.TestCase):
+    def test_unlocalizable_failures_are_honest(self):
+        files, locatable = replay.failed_files({"suites": [{"ok": False, "failed_files": None}]})
+        self.assertEqual((files, locatable), (set(), False))
+        files2, locatable2 = replay.failed_files(
+            {"suites": [{"ok": False, "failed_files": [{"file": "a.test.cjs", "failures": 1}]},
+                        {"ok": True, "failed_files": []}]})
+        self.assertEqual((files2, locatable2), ({"a.test.cjs"}, True))
+
+
+class HistoryCandidateFilterTests(unittest.TestCase):
+    def test_docs_only_commits_are_skipped_and_others_kept(self):
+        # 用假 git 输出驱动筛选逻辑：纯 .md 提交跳过，源码提交保留
+        calls = {"diff": 0}
+
+        def fake_run(cmd, cwd, timeout=1800):
+            sub = cmd[3:4]   # git -C <repo> <subcommand> …
+            if sub == ["rev-list"]:
+                return 0, "aaaa\nbbbb\n", ""
+            if sub == ["diff"]:
+                calls["diff"] += 1
+                if calls["diff"] == 1:   # aaaa：纯文档
+                    return 0, "M\tdocs/x.md\nM\tREADME.md\n", ""
+                return 0, "M\tsrc/pet/00-pet.cjs\n", ""   # bbbb：源码
+            if sub == ["rev-parse"]:
+                return 0, "p1\n" if "aaaa^" in cmd else "p2\n", ""
+            raise AssertionError(cmd)
+
+        orig = replay.run
+        replay.run = fake_run
+        try:
+            pairs = replay.history_candidates(Path("/tmp/nowhere"), "HEAD", 5)
+        finally:
+            replay.run = orig
+        self.assertEqual([sha[:4] for sha, _ in pairs], ["bbbb"], "纯文档提交不作回放候选")
+
+
+if __name__ == "__main__":
+    unittest.main()

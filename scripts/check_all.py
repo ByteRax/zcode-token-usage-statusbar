@@ -1920,6 +1920,190 @@ def _fast_gate_shadow(plan):
             "reasons": closing + [f"fast_gate_disabled:{FAST_GATE_MODE}"]}
 
 
+# ---- AQE 2.0 Fast Gate：仓库政策层（cohort 配置 + 影子证据 + 熔断器）----
+# 原则（specs 03）：局部门禁不是覆盖率猜测，是「可信全量基线 + 可解释变更闭包」上的推导；
+# 影子证据不足就保持 shadow；任何一环缺失一律退回完整检查（fail-closed），绝不因快车道失败
+# 弱化既有全量门禁。FAST_GATE_MODE 常量仍是缺省行为（shadow）：真正的启用开关是仓库跟踪的
+# scripts/fast_gate_cohorts.json（缺席＝shadow，与「未经影子验证不得启用」的硬约束一致）。
+FAST_GATE_COHORT_SCHEMA = "zusage-fast-gate-cohorts/1"
+FAST_GATE_PROOF_SCHEMA = "raxbox.aqe.fast-gate-proof/1"
+FAST_GATE_PROOF_MIN_CANDIDATES = 30     # 提案值（policy.json），影子实测校准前保持
+FAST_GATE_PROOF_MIN_LOW_RISK = 20
+FAST_GATE_PROOF_MIN_ADVERSARIAL = 10
+FAST_GATE_PROOF_MAX_FALSE_PASSES = 0
+FAST_GATE_PROOF_MAX_AGE_S = 30 * 86400.0   # 影子证据自身的时限：过期的证据不能持续为启用背书
+
+
+def _fast_gate_config():
+    """读仓库政策文件 scripts/fast_gate_cohorts.json；缺席、schema 不认、字段坏、JSON 坏一律返回
+    None（＝保持 shadow）。mode 必须显式是 "enabled" 才可能启用；"shadow" 是明确书写的保守态。"""
+    path = ROOT / "scripts" / "fast_gate_cohorts.json"
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cfg, dict) or cfg.get("schema") != FAST_GATE_COHORT_SCHEMA:
+        return None
+    if cfg.get("mode") not in ("shadow", "enabled"):
+        return None
+    cohorts = cfg.get("cohorts")
+    if not isinstance(cohorts, list) or not all(isinstance(item, dict) for item in cohorts):
+        return None
+    return cfg
+
+
+def _fast_gate_proof_ok(cfg):
+    """影子证据核验（spec 03「影子验证与启用」）：证据文件存在、摘要与政策文件里登记的一致
+    （防止单独篡改证据）、阈值达标（≥30 候选/≥20 低风险/≥10 对抗/0 假放行）、证据未过期。
+    任何一环对不上都 False——启用门槛不足就保持 shadow（BLOCKED_FAST_GATE 是合法交付态）。"""
+    if not isinstance(cfg, dict):
+        return False, ["proof_config_incomplete"]
+    reasons = []
+    proof_rel = cfg.get("proof_path")
+    want_digest = cfg.get("proof_sha256")
+    if not isinstance(proof_rel, str) or not proof_rel or not isinstance(want_digest, str) or len(want_digest) != 64:
+        return False, ["proof_registration_incomplete"]
+    proof_path = Path(proof_rel)
+    if not proof_path.is_absolute():
+        proof_path = ROOT / proof_path
+    try:
+        raw = proof_path.read_bytes()
+    except OSError:
+        return False, ["proof_file_unreadable"]
+    if hashlib.sha256(raw).hexdigest() != want_digest:
+        return False, ["proof_digest_mismatch"]
+    try:
+        proof = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False, ["proof_file_corrupt"]
+    if not isinstance(proof, dict) or proof.get("schema") != FAST_GATE_PROOF_SCHEMA:
+        return False, ["proof_schema_unknown"]
+    candidates = proof.get("candidates")
+    low = proof.get("low_risk")
+    adv = proof.get("adversarial")
+    misses = proof.get("false_passes")
+    if not isinstance(candidates, int) or isinstance(candidates, bool) or candidates < FAST_GATE_PROOF_MIN_CANDIDATES:
+        reasons.append(f"proof_candidates:{candidates}")
+    if not isinstance(low, int) or isinstance(low, bool) or low < FAST_GATE_PROOF_MIN_LOW_RISK:
+        reasons.append(f"proof_low_risk:{low}")
+    if not isinstance(adv, int) or isinstance(adv, bool) or adv < FAST_GATE_PROOF_MIN_ADVERSARIAL:
+        reasons.append(f"proof_adversarial:{adv}")
+    if not isinstance(misses, int) or isinstance(misses, bool) or misses > FAST_GATE_PROOF_MAX_FALSE_PASSES:
+        reasons.append(f"proof_false_passes:{misses}")
+    at = proof.get("generated_at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool) \
+            or not (0 <= time.time() - float(at) <= FAST_GATE_PROOF_MAX_AGE_S):
+        reasons.append("proof_stale_or_bad_time")
+    return (not reasons), reasons
+
+
+def _fast_gate_breaker_active():
+    """熔断器（spec 03「漏测熔断」）：状态文件在＝scoped 停签，直到有人按再认证流程删掉它。
+    内容损坏也按「在」处理：安全状态宁可保守。"""
+    try:
+        state = json.loads(_runtime.fast_gate_breaker_path(ROOT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else {"reason": "corrupt_breaker_state"}
+
+
+def _fast_gate_enablement(plan):
+    """快车道综合判定：资格（闭包完整、风险 ≤ L2）→ anchor/账本绑定 → 仓库 cohort 匹配 →
+    影子证据 → 熔断器。全过才 scoped_allowed=True；否则带全量原因退回完整检查。
+    返回 dict 恒含 mode/enabled/eligible/reasons（报告契约），scoped_allowed 与 cohort 仅在可签时为真。"""
+    shadow = _fast_gate_shadow(plan)
+    closing = [item for item in shadow["reasons"] if not item.startswith("fast_gate_disabled:")]
+    cfg = _fast_gate_config()
+    out = {"mode": FAST_GATE_MODE, "enabled": False, "eligible": not closing,
+           "reasons": list(shadow["reasons"]), "scoped_allowed": False}
+    if not cfg:
+        return out   # 没有仓库政策文件：保持 shadow（缺省态，不算异常）
+    out["mode"] = cfg.get("mode", FAST_GATE_MODE)
+    if cfg.get("mode") != "enabled":
+        out["reasons"].append("cohort_mode_shadow")
+        return out
+    out["enabled"] = True
+    out["reasons"] = [item for item in out["reasons"] if not item.startswith("fast_gate_disabled:")]
+    if closing:
+        out["reasons"].append("plan_not_eligible")
+        return out
+    # 累计账本绑定：scoped 只能签在「可信 anchor 为计划基线」的候选上——没有 anchor 就没有
+    # 累计闭包可言，退回完整检查（spec 03 快车道资格 2）
+    if plan.get("base_source") != "trusted_anchor" or not plan.get("anchor_run_id"):
+        out["reasons"].append("no_valid_anchor")
+        return out
+    # cohort 匹配：依赖组与风险上限由政策文件点名；不在册的组按未验证处理
+    groups = set(plan.get("dependency_groups") or (plan.get("dev") or {}).get("dependency_groups") or ())
+    allowed = False
+    for cohort in cfg.get("cohorts") or []:
+        names = cohort.get("dependency_groups")
+        max_risk = cohort.get("max_risk")
+        if not isinstance(names, list) or max_risk not in RISK_LEVELS:
+            continue
+        if not groups or not groups.issubset(set(names)):
+            continue
+        if RISK_LEVELS.index(_plan_risk(plan)) > RISK_LEVELS.index(max_risk):
+            out["reasons"].append(f"cohort_risk_cap:{max_risk}")
+            continue
+        allowed = True
+        out["cohort"] = {"dependency_groups": sorted(groups), "max_risk": max_risk}
+        break
+    if not allowed:
+        out["reasons"].append("cohort_mismatch")
+        return out
+    proof_ok, proof_reasons = _fast_gate_proof_ok(cfg)
+    if not proof_ok:
+        out["reasons"].extend(proof_reasons)
+        return out
+    breaker = _fast_gate_breaker_active()
+    if breaker is not None:
+        out["reasons"].append("circuit_breaker:" + str(breaker.get("reason", "unknown"))[:80])
+        return out
+    out["scoped_allowed"] = True
+    return out
+
+
+def _fast_gate_scoped_files(plan):
+    """scoped 执行的测试文件集（Node, Python）：闭包完整时的必要定向子集。"""
+    dev = plan.get("dev") or {}
+    return list(dev.get("selected_node_files") or ()), list(dev.get("selected_python_files") or ())
+
+
+def _fast_gate_shadow_row(plan, report):
+    """影子对照行：这次完整检查真实抓到的失败文件 vs 快车道选集本会覆盖的文件。
+    失败定位不了（failed_files 缺）时如实记 can_localize=false——定位不了的影子行不构成
+    「无假放行」的证据。行由 fast_gate_replay/goal_gate 聚合成启用证据。"""
+    scoped_node, scoped_py = _fast_gate_scoped_files(plan)
+    scoped = set(scoped_node) | set(scoped_py)
+    failed, locatable = [], True
+    for suite in report.get("suites") or ():
+        ff = suite.get("failed_files")
+        if ff is None:
+            if suite.get("ok") is False:
+                locatable = False   # 有失败但定位不到文件：不猜
+            continue
+        failed.extend(item.get("file") for item in ff if item.get("file"))
+    missed = sorted({f for f in failed if f not in scoped})
+    return {"v": LEDGER_ROW_VERSION, "at": time.time(), "run_id": report.get("run_id"),
+            "kind": "gate-shadow", "head_sha": report.get("head_sha"), "base_sha": report.get("base_sha"),
+            "base_source": (report.get("selection") or {}).get("base_source"),
+            "anchor_run_id": (report.get("selection") or {}).get("anchor_run_id"),
+            "risk_level": report.get("risk_level"),
+            "verdict": report.get("verdict"),
+            "changed_paths": sorted(item.get("path") for item in plan.get("changed_files") or [] if item.get("path")),
+            "scoped_node": scoped_node, "scoped_python": scoped_py,
+            "failed_files": sorted(set(failed)), "scoped_missed": missed,
+            "can_localize": locatable}
+
+
+def _fast_gate_append_shadow(row):
+    """影子对照行追加（受锁、编序）。写不进只少一行影子证据，不影响检查本身。"""
+    try:
+        return _runtime.append_ledger_row(_runtime.fast_gate_shadow_path(ROOT), row)
+    except (OSError, ValueError, TypeError, _runtime.LockError):
+        return None
+
+
 def _plan_phase(args, report_path, run_id):
     """--plan --phase dev|gate：按新策略的口径只读解释这次会跑什么、会得到什么结论。不建临时目录、
     不起子进程、不拿锁（与不带 --phase 的 --plan 一样）。"""
@@ -1961,17 +2145,29 @@ def _plan_phase(args, report_path, run_id):
         payload = None
     else:
         plan = _plan(args.base, trust_green=False)
-        shadow = _fast_gate_shadow(plan)
+        shadow = _fast_gate_enablement(plan)
         lines = [_plan_summary(plan), f"[阶段] gate · 风险 {_plan_risk(plan)}"]
         if plan.get("decision") == "NO_CHANGES":
             lines.append("[结论] NO_CHANGES：没有可门禁的改动，不签 GATE_PASS（退出码 5）；--base 要指向真正的目标基线")
             expected = {"verdict": "NO_CHANGES", "exit_code": FULL_REQUIRED_EXIT, "full": False, "reasons": ["no_changes"]}
         else:
             closing = [item for item in shadow["reasons"] if not item.startswith("fast_gate_disabled:")]
-            lines.append("[快车道] 影子判定：具备资格（快车道未启用，仍是影子）" if not closing else
-                         "[快车道] 影子判定：不具备资格（" + "；".join(closing[:3]) + "）")
-            lines.append("[执行] 完整检查（保守：尚无可信 anchor 与累计账本，不走局部门禁）→ 通过签 GATE_PASS")
-            expected = {"verdict": "GATE_PASS", "exit_code": 0, "full": True, "reasons": closing}
+            if shadow.get("scoped_allowed") is True:
+                scope = _fast_gate_scoped_files(plan)
+                lines.append(f"[快车道] scoped 将签发（cohort={shadow.get('cohort', {}).get('dependency_groups')}）："
+                             f"Node {len(scope[0])}/{len(plan.get('discovered_node_files') or ())} · "
+                             f"Python {len(scope[1])}/{len(plan.get('discovered_python_files') or ())}")
+                lines.append("[执行] 只跑 cohort 选集与按需预检 → 通过签 SCOPED_GATE_PASS（不是 FULL_PASS）")
+                expected = {"verdict": "SCOPED_GATE_PASS", "exit_code": 0, "full": False, "reasons": []}
+            elif shadow.get("enabled") is True:
+                lines.append("[快车道] 已启用但本次不可签（" + "；".join(closing[:3]) + "）→ 退回完整检查")
+                lines.append("[执行] 完整检查 → 通过签 GATE_PASS")
+                expected = {"verdict": "GATE_PASS", "exit_code": 0, "full": True, "reasons": closing}
+            else:
+                lines.append("[快车道] 影子判定：具备资格（快车道未启用，仍是影子）" if not closing else
+                             "[快车道] 影子判定：不具备资格（" + "；".join(closing[:3]) + "）")
+                lines.append("[执行] 完整检查（保守：尚无可信 anchor 与累计账本，不走局部门禁）→ 通过签 GATE_PASS")
+                expected = {"verdict": "GATE_PASS", "exit_code": 0, "full": True, "reasons": closing}
         payload = shadow
     print("\n".join(lines))
     if report_path is not None:
@@ -2280,6 +2476,25 @@ def main(argv=None, popen=subprocess.Popen):
                             "anchor_run_id": selection.get("anchor_run_id"),
                             "env_hash": _environment_digest(report["resources"].get("node_version")),
                             "worktree": report.get("worktree")})
+        elif scoped_gate and report.get("verdict") in ("SCOPED_GATE_PASS", "FAILED") \
+                and report.get("executed") is not False:
+            # 快车道 scoped 终局也入账本（kind 区分）：候选要计入 anchor 的累计预算——
+            # 「20 个候选」数的是拿 anchor 当基线跑过的门禁，不全是全量
+            selection = report.get("selection") or {}
+            _ledger_append({"at": time.time(), "run_id": report.get("run_id"), "kind": "gate-scoped",
+                            "verdict": report.get("verdict"), "risk_level": report.get("risk_level"),
+                            "fingerprint": report.get("fingerprint_post"), "head_sha": report.get("head_sha"),
+                            "total_seconds": report.get("total_seconds"),
+                            "base_sha": report.get("base_sha"), "base_source": selection.get("base_source"),
+                            "anchor_run_id": selection.get("anchor_run_id"),
+                            "env_hash": _environment_digest(report["resources"].get("node_version")),
+                            "worktree": report.get("worktree")})
+        if args.gate and effective == "full" and report.get("executed") is not False \
+                and (report.get("gate") or {}).get("fast_gate", {}).get("eligible") is True \
+                and report.get("verdict") in ("GATE_PASS", "FAILED"):
+            # 影子对照（FAST-04）：具备资格的候选走了完整检查，把「scoped 本会选什么 vs 全量真抓到什么」
+            # 落成行，供聚合出启用证据。复用的不算执行（那次没有新的失败集可比）
+            _fast_gate_append_shadow(_fast_gate_shadow_row(plan, report))
             report["ledger"] = _ledger_stats()
             print("[账本] 本机累计 {total} 次完整检查（通过 {passes}，其中门禁 {gate_passes}）".format(**report["ledger"]))
         if report_path is not None:
@@ -2298,6 +2513,7 @@ def main(argv=None, popen=subprocess.Popen):
     plan = None
     effective = requested
     requirements = []   # --dev 签不了 DEV_PASS 的原因（空表＝可以签）
+    scoped_gate = False   # --gate 快车道 scoped 签发（仅 enablement 全过时为真；verdict 另签 SCOPED_GATE_PASS）
     replans = 0
     chain = {"replans": 0}   # 快照链：{检查点: 指纹，取不到是 None} 外加 replans（重算次数）
     stale_at = None     # 快照链断在哪一段；没断就是 None
@@ -2429,11 +2645,22 @@ def main(argv=None, popen=subprocess.Popen):
                     report["selection"].update(risk_level=_plan_risk(plan), dev=plan.get("dev") or {})
                     requirements = _dev_requirements(plan) if args.dev else []
                 if args.gate:
-                    report["gate"] = {"via": "full", "fast_gate": _fast_gate_shadow(plan)}
-                    closing = [item for item in report["gate"]["fast_gate"]["reasons"] if not item.startswith("fast_gate_disabled:")]
+                    fast = _fast_gate_enablement(plan)
+                    scoped_gate = bool(fast.get("scoped_allowed")) \
+                        and plan.get("decision") == "CHANGED" \
+                        and any(_fast_gate_scoped_files(plan))
+                    report["gate"] = {"via": "scoped" if scoped_gate else "full", "fast_gate": fast}
+                    closing = [item for item in fast["reasons"] if not item.startswith("fast_gate_disabled:")]
                     print(f"[阶段] gate · 风险 {_plan_risk(plan)}")
-                    print("[快车道] 影子判定：" + ("具备资格" if not closing else "不具备资格（" + "；".join(closing[:3]) + "）")
-                          + "；快车道未启用，本次走完整检查")
+                    if scoped_gate:
+                        scope = _fast_gate_scoped_files(plan)
+                        print(f"[快车道] scoped 签发（cohort={fast.get('cohort', {}).get('dependency_groups')}，"
+                              f"anchor {(plan.get('base_sha') or '')[:8]}）：Node {len(scope[0])}/"
+                              f"{len(plan.get('discovered_node_files') or ())} · Python {len(scope[1])}/"
+                              f"{len(plan.get('discovered_python_files') or ())}")
+                    else:
+                        print("[快车道] 影子判定：" + ("具备资格" if not closing else "不具备资格（" + "；".join(closing[:3]) + "）")
+                              + "；快车道未启用，本次走完整检查")
                 elif args.dev:
                     print(f"[风险] {_plan_risk(plan)}")
                 if plan["decision"] == "NO_CHANGES":
@@ -2450,7 +2677,9 @@ def main(argv=None, popen=subprocess.Popen):
                 if args.dev:
                     effective = "docs_only" if plan["decision"] == "DOCS_ONLY" else "dev"
                 elif args.gate:
-                    effective = "full"   # 快车道启用之前 gate 一律完整检查；选集只用于影子判定
+                    # scoped_gate=True 时走 dev 的选集执行机器（按需预检+定向测试），verdict 另签
+                    # SCOPED_GATE_PASS；否则快车道未启用，gate 一律完整检查（选集只用于影子判定）
+                    effective = "dev" if scoped_gate else "full"
                 if plan["decision"] == "FULL_FALLBACK" and not args.dev:
                     print(f"[范围] 选测无法确定覆盖面，按完整检查执行：{plan['fallback_reason']}")
                 planned()
@@ -2477,7 +2706,7 @@ def main(argv=None, popen=subprocess.Popen):
             every = all_quick_steps(args.node, work_dir / USERSCRIPT_DIR, args.base)
             # 按需预检：计划没有任何阻塞项、闭包信得过，才敢只跑规则点名的预检（规则点名了注册表不认识的步骤时
             # 走完整预检，并如实说出去；签不了 DEV_PASS 的原因另记在 _dev_requirements 里）
-            quick_ids, unknown = _scoped_quick(plan) if args.dev else (None, [])
+            quick_ids, unknown = _scoped_quick(plan) if (args.dev or scoped_gate) else (None, [])
             if unknown:
                 print(f"[预检范围] 规则点名的预检步骤不在注册表里：{'、'.join(unknown)}；按完整预检执行，结论不会是 DEV_PASS")
             reasons = select_quick_steps(quick_ids, every) if quick_ids is not None else {}
@@ -2564,18 +2793,18 @@ def main(argv=None, popen=subprocess.Popen):
             return finish(0)
 
         def planned_selection():
-            """选测模式下计划选中的文件 (Node, Python)：--changed 取旧字段；--dev 取必要定向子集（旧字段在
-            回退时仍是全量发现集，--dev 绝不拿它当执行范围）。"""
+            """选测模式下计划选中的文件 (Node, Python)：--changed 取旧字段；--dev 与快车道 scoped 取必要
+            定向子集（旧字段在回退时仍是全量发现集，绝不拿它当执行范围）。"""
             if plan is None:
                 return [], []
-            if args.dev:
+            if args.dev or scoped_gate:
                 dev = plan.get("dev") or {}
                 return list(dev.get("selected_node_files") or ()), list(dev.get("selected_python_files") or ())
             return list(plan["selected_node_files"]), list(plan["selected_python_files"])
 
         # --dev 没有任何已证明的定向测试可跑（比如改动全是高风险入口、或基线不可信）：预检通过也不算通过，
         # 不拿锁、不起测试进程，直接如实报 FULL_REQUIRED
-        dev_selection = planned_selection() if args.dev else None
+        dev_selection = planned_selection() if (args.dev or scoped_gate) else None
         if args.dev and not any(dev_selection):
             report.update(complete=True, verdict="FULL_REQUIRED", full_required_reasons=requirements)
             why = requirements[0]["reason"] if requirements else "没有已证明的定向测试"
@@ -2795,6 +3024,10 @@ def main(argv=None, popen=subprocess.Popen):
         elif args.dev:
             # --dev 永远不签 FULL_PASS：签不了 DEV_PASS（有阻塞项或风险高于 L2）就是 FULL_REQUIRED
             report["verdict"] = "FULL_REQUIRED" if requirements else "DEV_PASS"
+        elif scoped_gate:
+            # 快车道 scoped 通过：只对「可信 anchor → 本候选的累计闭包 + cohort 点名的定向选集」有效，
+            # 绝不是 FULL_PASS，也不进全量复用库、不产 anchor（局部门禁不能递归生成新全量基线）
+            report["verdict"] = "SCOPED_GATE_PASS"
         elif args.gate:
             report["verdict"] = "GATE_PASS"
         else:
@@ -2814,6 +3047,11 @@ def main(argv=None, popen=subprocess.Popen):
         elif report["verdict"] == "DEV_PASS":
             print(f"[结果] DEV PASS（只验证了选中的测试：Node {report['selected']['node']}、"
                   f"Python {report['selected']['python']}；不是全量通过，不是合并证据）· run-id={run_id}")
+        elif report["verdict"] == "SCOPED_GATE_PASS":
+            fast = (report.get("gate") or {}).get("fast_gate") or {}
+            cohort = fast.get("cohort") or {}
+            print(f"[结果] SCOPED GATE PASS（快车道局部签发：仅对可信 anchor→本候选的累计闭包与 cohort "
+                  f"{cohort.get('dependency_groups')} 的选集有效；不是全量通过，不是 FULL_PASS，不进全量复用库）· run-id={run_id}")
         elif report["verdict"] == "GATE_PASS":
             closing = [item for item in report["gate"]["fast_gate"]["reasons"] if not item.startswith("fast_gate_disabled:")]
             print(f"[结果] GATE PASS（经完整检查：全量发现、全部预检；快车道影子："
@@ -2838,7 +3076,8 @@ def main(argv=None, popen=subprocess.Popen):
                   + "；结论以上面这一行为准，偶发转绿的也照常披露")
         print(f"[证据] 日志目录 {work_dir}" + (f" · JSON 报告 {report_path}" if report_path is not None else ""))
         summary = {"FULL_PASS": "全部通过", "CHANGED_PASS": "选测通过（非全量）", "DEV_PASS": "定向通过（非全量）",
-                   "GATE_PASS": "门禁通过（经完整检查）", "FULL_REQUIRED": "定向子集通过，仍需完整验证",
+                   "GATE_PASS": "门禁通过（经完整检查）", "SCOPED_GATE_PASS": "快车道局部签发（非全量）",
+                   "FULL_REQUIRED": "定向子集通过，仍需完整验证",
                    "STALE": "结果作废"}.get(report["verdict"], "有失败")
         print(f"{summary}，总用时 {_minutes(_monotonic() - exec_began)}")
         if report["verdict"] == "FAILED":
