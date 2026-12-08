@@ -88,6 +88,7 @@
   "tests/test_deploy_hot.py",
   "tests/test_fast_gate.py",
   "tests/test_fixture_portability.py",
+  "tests/test_goal_gate.py",
   "tests/test_hooks_startup_perf.py",
   "tests/test_impact_rules_contract.py",
   "tests/test_launchd_watcher.py",

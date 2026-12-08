@@ -11,7 +11,9 @@ scoped 签发（SCOPED_GATE_PASS 绝不冒充全量）、影子对照行。
 - 熔断器状态文件在（哪怕内容损坏）＝scoped 停签（FAST-05）。
 - 删掉政策文件即回到完整检查（FAST-07 回滚）。
 """
+import contextlib
 import hashlib
+import io
 import json
 import sys
 import tempfile
@@ -29,7 +31,8 @@ import test_check_all as base  # noqa: E402  复用它的进程替身、假锁�
 check_all = base.check_all
 
 PROOF = {"schema": check_all.FAST_GATE_PROOF_SCHEMA, "candidates": 30, "low_risk": 20,
-         "adversarial": 10, "false_passes": 0, "generated_at": time.time()}
+         "adversarial": 10, "false_passes": 0, "generated_at": time.time(),
+         "thresholds_met": True, "out_of_budget": False, "base_locatable": True, "preflight_risk": []}
 
 
 def _write_proof(directory, proof=None):
@@ -73,8 +76,14 @@ class FastGateEnablementTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # 账本完整性与目标分支祖先状态缺省钉成通过：单测不得受宿主机共享账本或远端 fork/main 推进影响
+        for name in ("_ledger_integrity_ok", "_target_ref_is_head_ancestor"):
+            patcher = mock.patch.object(check_all, name, return_value=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def _enable(self, plan=None, cfg="USE_DEFAULT", proof_ok=(True, []), breaker=None, cohorts=None):
+    def _enable(self, plan=None, cfg="USE_DEFAULT", proof_ok=(True, []), breaker=None, cohorts=None,
+                ledger_ok=True):
         plan = plan if plan is not None else _plan()
         if cfg == "USE_DEFAULT":
             cfg = _cfg(self.tmp.name, cohorts=cohorts)
@@ -82,6 +91,7 @@ class FastGateEnablementTests(unittest.TestCase):
             mock.patch.object(check_all, "_fast_gate_config", return_value=cfg),
             mock.patch.object(check_all, "_fast_gate_proof_ok", return_value=proof_ok),
             mock.patch.object(check_all, "_fast_gate_breaker_active", return_value=breaker),
+            mock.patch.object(check_all, "_ledger_integrity_ok", return_value=ledger_ok),
         ]
         for patcher in patches:
             patcher.start()
@@ -148,6 +158,13 @@ class FastGateEnablementTests(unittest.TestCase):
         self.assertTrue(any(r.startswith("circuit_breaker:") for r in out["reasons"]))
         out2 = self._enable(breaker={"reason": "corrupt_breaker_state"})
         self.assertFalse(out2["scoped_allowed"], "损坏的熔断状态也按「在」处理")
+
+    def test_corrupt_ledger_blocks_scoped_fail_closed(self):
+        # spec ANCHOR-06：累计账本损坏＝scoped 的累计闭包没了计数依据，fail-closed 退回完整检查
+        out = self._enable(ledger_ok=False)
+        self.assertFalse(out["scoped_allowed"])
+        self.assertIn("ledger_corrupt", out["reasons"])
+        self.assertTrue(out["enabled"], "只是账本坏了：启用态不变，退回的是完整检查而非 shadow")
 
     def test_corrupt_breaker_file_blocks_via_real_reader(self):
         # 变异审查 2026-12-08 MAJOR-2：损坏分支必须走真函数验证——mock 替身让真函数体从未执行。
@@ -263,10 +280,13 @@ class ScopedGateRunTests(base._MainFixture, base._HandlerLeakGuard, unittest.Tes
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(check_all._runtime, "fast_gate_shadow_path",
-                                    return_value=Path(self._scratch.name) / "shadow.jsonl")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for obj, attr, val in (
+            (check_all._runtime, "fast_gate_shadow_path", Path(self._scratch.name) / "shadow.jsonl"),
+            (check_all, "_target_ref_is_head_ancestor", True),
+        ):
+            patcher = mock.patch.object(obj, attr, return_value=val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     _run = base.CheckAllMainTests._run
 
@@ -340,10 +360,13 @@ class ShadowMissRunTests(base._MainFixture, base._HandlerLeakGuard, unittest.Tes
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(check_all._runtime, "fast_gate_shadow_path",
-                                    return_value=Path(self._scratch.name) / "shadow.jsonl")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for obj, attr, val in (
+            (check_all._runtime, "fast_gate_shadow_path", Path(self._scratch.name) / "shadow.jsonl"),
+            (check_all, "_target_ref_is_head_ancestor", True),
+        ):
+            patcher = mock.patch.object(obj, attr, return_value=val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     _run = base.CheckAllMainTests._run
 
@@ -360,6 +383,108 @@ class ShadowMissRunTests(base._MainFixture, base._HandlerLeakGuard, unittest.Tes
         rows = [json.loads(line) for line in shadow.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["verdict"], rows[0]["scoped_missed"]), ("FAILED", ["tests/UNRELATED.test.cjs"]))
+
+    def test_scoped_miss_on_an_eligible_enabled_gate_trips_the_breaker(self):
+        # FAST-05：政策已启用、候选有资格（但 cohort 不匹配→scoped 没签），完整检查在 scoped 选集外
+        # 抓到可定位的失败＝闭包有洞 → 自动熔断；熔断在=scoped 停签退回完整检查；显式再认证后恢复
+        cfg = _cfg(self._scratch.name, cohorts=[{"dependency_groups": ["fam_pet"], "max_risk": "L2"}])
+        breaker = Path(self._scratch.name) / "breaker.json"
+        breaker_patcher = mock.patch.object(check_all._runtime, "fast_gate_breaker_path", return_value=breaker)
+        breaker_patcher.start()
+        self.addCleanup(breaker_patcher.stop)
+        mismatch = _plan(dependency_groups=["fam_quota"],
+                         dev=dict(_plan()["dev"], dependency_groups=["fam_quota"]))
+        self._patch("_plan", return_value=mismatch)
+        self._patch("_fast_gate_config", return_value=cfg)
+        self._patch("_fast_gate_proof_ok", return_value=(True, []))
+        self._patch("_failed_files", side_effect=lambda is_node, *a, **k:
+                    ([{"file": "tests/UNRELATED.test.cjs", "failures": 1}] if is_node else []))
+        red = {"node-test": (1, "# tests 2\n# pass 1\n# fail 1\n# skipped 0\n# cancelled 0\n"),
+               "python-test": (0, "Ran 1 test in 0.001s\n\nOK\n")}
+        code, out, _, _, _ = self._run(["--gate", "--base", "fork/main"], test_outputs=red)
+        self.assertEqual(code, 1, out)
+        self.assertIn("[熔断]", out)
+        self.assertTrue(breaker.exists(), "漏测样本必须落成熔断状态")
+        state = json.loads(breaker.read_text(encoding="utf-8"))
+        self.assertEqual((state["schema"], state["reason"]),
+                         (check_all.FAST_GATE_BREAKER_SCHEMA, "scoped_missed_regression"))
+        self.assertEqual(state["details"]["missed"], ["tests/UNRELATED.test.cjs"])
+        # 熔断在：下一次 gate（有资格、cohort 匹配）也退回完整检查，绝不 scoped
+        self._patch("_plan", return_value=_plan())
+        code2, out2, _, started2, _ = self._run(["--gate", "--base", "fork/main"], test_outputs=dict(base.GREEN))
+        self.assertEqual((code2, sorted(started2)), (0, ["node-test", "python-test"]), out2)
+        self.assertIn("GATE PASS（经完整检查", out2)
+
+    def test_clear_breaker_flag_is_a_standalone_maintenance_action(self):
+        # 显式再认证：删熔断状态文件恢复 scoped 资格（幂等）；与任何检查模式互斥（用法错误 2）
+        self._patch("_install_terminate_handlers")
+        breaker = Path(self._scratch.name) / "breaker.json"
+        with mock.patch.object(check_all._runtime, "fast_gate_breaker_path", return_value=breaker):
+            breaker.write_text(json.dumps({"schema": "zusage-fast-gate-breaker/1", "reason": "x"}), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(check_all.main(["--clear-fast-gate-breaker"]), 0)
+            self.assertFalse(breaker.exists(), "再认证删除熔断状态文件")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(check_all.main(["--clear-fast-gate-breaker"]), 0, "文件已不在：幂等成功")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                code = check_all.main(["--clear-fast-gate-breaker", "--gate"])
+            except SystemExit as exc:   # argparse 自身的退出路径也要认
+                code = exc.code
+            self.assertEqual(code, 2)
+            self.assertIn("只能单独使用", err.getvalue())
+
+    def test_q02b_audit_proof_alignment_target_advance_and_preflight_breaker(self):
+        # Q02b MAJOR-3：proof 的 thresholds_met/out_of_budget/base_locatable/preflight_risk 必须全部在执法点核验
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check_all, "ROOT", Path(tmp)):
+            for field, bad_val, expect in (
+                ("thresholds_met", False, "proof_thresholds_not_met"),
+                ("out_of_budget", True, "proof_out_of_budget"),
+                ("base_locatable", False, "proof_base_unlocatable"),
+                ("preflight_risk", [{"head_sha": "a" * 40, "failed_steps": ["sync_plugin"]}], "proof_preflight_risk:1"),
+            ):
+                bad_proof = dict(PROOF, **{field: bad_val})
+                rel, sha = _write_proof(tmp, bad_proof)
+                cfg = {"schema": check_all.FAST_GATE_COHORT_SCHEMA, "mode": "enabled", "cohorts": [],
+                       "proof_path": rel, "proof_sha256": sha}
+                ok, reasons = check_all._fast_gate_proof_ok(cfg)
+                self.assertFalse(ok, f"{field}={bad_val} 必须被 enablement 拒绝")
+                self.assertIn(expect, reasons)
+
+        # Q02b MAJOR-4：目标分支并行领先 HEAD 时裸 --gate 也要拦截 scoped
+        cfg = _cfg(self._scratch.name)
+        with mock.patch.object(check_all, "_fast_gate_config", return_value=cfg), \
+             mock.patch.object(check_all, "_fast_gate_proof_ok", return_value=(True, [])), \
+             mock.patch.object(check_all, "_fast_gate_breaker_active", return_value=None), \
+             mock.patch.object(check_all, "_ledger_integrity_ok", return_value=True), \
+             mock.patch.object(check_all, "_target_ref_is_head_ancestor", return_value=False):
+            out = check_all._fast_gate_enablement(_plan())
+        self.assertFalse(out["scoped_allowed"], "目标分支并行推进未合入时必须拒绝 scoped")
+        self.assertIn("target_branch_advanced", out["reasons"])
+
+        # R1 审查 MINOR-1：目标分支解析不了（None）＝证明不了未推进，同样 fail-closed
+        with mock.patch.object(check_all, "_fast_gate_config", return_value=cfg), \
+             mock.patch.object(check_all, "_fast_gate_proof_ok", return_value=(True, [])), \
+             mock.patch.object(check_all, "_fast_gate_breaker_active", return_value=None), \
+             mock.patch.object(check_all, "_ledger_integrity_ok", return_value=True), \
+             mock.patch.object(check_all, "_target_ref_is_head_ancestor", return_value=None):
+            out2 = check_all._fast_gate_enablement(_plan())
+        self.assertFalse(out2["scoped_allowed"], "目标分支祖先状态未知时同样拒绝 scoped")
+        self.assertIn("target_branch_unverified", out2["reasons"])
+
+        # Q02b MAJOR-5：生产侧影子行必须检测预检层漏测（preflight_missed）
+        plan = _plan(dev=dict(_plan()["dev"], required_quick_ids=[]))
+        preflight_fail_report = {
+            "run_id": "pre-1", "head_sha": "c" * 40, "base_sha": "b" * 40,
+            "verdict": "FAILED", "failure_stage": "preflight", "risk_level": "L1",
+            "selection": {"base_source": "trusted_anchor", "anchor_run_id": "anchor-run-1"},
+            "steps": [{"id": "ui_lab_build", "exit_code": 1}],
+            "suites": [],
+        }
+        row = check_all._fast_gate_shadow_row(plan, preflight_fail_report)
+        self.assertEqual(row["preflight_missed"], ["ui_lab_build"], "不在 scoped 预检闭包内的预检失败必须记 preflight_missed")
 
 
 if __name__ == "__main__":
