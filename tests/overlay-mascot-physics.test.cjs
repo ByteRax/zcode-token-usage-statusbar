@@ -673,3 +673,171 @@ test('rAF scheduler: arms on dynamic bodies, writes positions single-point, diag
   assert.equal(diag().physActive, 0, 'hidden zeroes diag physActive');
   h.ctx.zuMascotDispose();
 });
+
+/* ---------- v670 叠塔上限 100＋自由停放全权参与叠塔 ---------- */
+
+const DEMO_PKG2 = {
+  key: 'local-demo2', provider: 'local', id: 'demo2', displayName: 'Demo Pet 2',
+  format: 2, atlas: { sha256: 'c'.repeat(64) }, manifest: { sha256: 'd'.repeat(64) },
+};
+
+function freeHarness(h, extra) {
+  h.opts.interaction = Object.assign({ physicsPreset: 'bouncy', slingshot: true, collide: true, freeThrow: false, freeGravity: false }, extra || {});
+}
+
+function freePair(h) {
+  const frec = h.ctx.zuMascotFreeRec;
+  const base = frec.actors.find((a) => a.entry && a.entry.key === 'local-demo');
+  const rider = frec.actors.find((a) => a.entry && a.entry.key === 'local-demo2');
+  return { frec, base, rider };
+}
+
+function freeListeners(h, frec, actor) {
+  // 双 sprite 夹具：window 指针监听按演员注册序一一对应，listeners() 的 find 只回第一个，会拿错人
+  const idx = frec.actors.indexOf(actor);
+  const moves = h.winListeners.filter((e) => e.type === 'pointermove');
+  const ups = h.winListeners.filter((e) => e.type === 'pointerup');
+  return {
+    down: actor.el._listeners.find((e) => e.type === 'pointerdown').fn,
+    move: moves[idx].fn,
+    up: ups[idx].fn,
+  };
+}
+
+test('tower cap: 100 tiers is the ceiling and the traversal guards survive a 100-deep chain', () => {
+  const h = createHarness({ roster: { g: 1 } });
+  const { rec } = boot(h);
+  const mk = (i) => ({ el: makeEl('DIV'), kind: 'clawd', w: 72, boxH: 56, x: 0, y: 0, stackedOn: null, dragging: false, flying: false, id: i });
+  const chain = Array.from({ length: 99 }, (_, i) => mk(i));
+  for (let i = 1; i < 99; i++) chain[i].stackedOn = chain[i - 1];
+  assert.equal(h.ctx.zuMascotStackDepth(chain[98]), 99, 'depth walks the full 99-deep chain');
+  const extra = mk(99);
+  chain.push(extra);
+  assert.equal(h.ctx.zuMascotFindStackTarget(chain, extra), chain[98], 'the 100th pet can join a 99-tier tower');
+  extra.stackedOn = chain[98];
+  assert.equal(h.ctx.zuMascotStackDepth(extra), 100, 'a 100-tier tower sits at the cap');
+  const over = mk(100);
+  chain.push(over);
+  assert.equal(h.ctx.zuMascotFindStackTarget(chain, over), null, '101st pet cannot join a 100-tier tower');
+  assert.ok(rec.actors.length >= 1);
+  h.ctx.zuMascotDispose();
+});
+
+test('free stack: dropping near a tower head stacks without saving; dropping far above just parks', () => {
+  const h = createHarness({
+    roster: {}, packages: [DEMO_PKG, DEMO_PKG2],
+    config: { enabledCustomIds: ['local-demo', 'local-demo2'], placement: 'free', freePositions: {} },
+    winW: 640, winH: 480, mascotEnabled: 1,
+  });
+  freeHarness(h);
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const { frec, base, rider } = freePair(h);
+  assert.ok(base && rider, 'both sprite pets mount on the free stage');
+  base.x = 100; base.y = 300;   // 塔基摆进合法停放带（sprite boxH≈107，窗口底 73px 内是区底弹缘）
+  const landY = base.y - h.ctx.zuMascotStepH(base, rider);
+  const { down, move, up } = freeListeners(h, frec, rider);
+  // 贴近塔顶松手：塔顶落点上方 20px（< 48 邻近门）→ 上塔，不落盘
+  const startX = rider.x, startY = rider.y;
+  down({ button: 0, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });
+  move({ clientX: 110 - startX, clientY: landY - 20 - startY });
+  up({ clientX: 110 - startX, clientY: landY - 20 - startY });
+  assert.equal(rider.stackedOn, base, 'near-head drop stacks onto the tower');
+  assert.equal(rider.x, 100, 'rider centered on the base');
+  assert.equal(rider.y, landY, 'rider sits at the tower head');
+  assert.equal(h.setConfigCalls.length, 0, 'stacking never writes freePositions');
+  h.ctx.zuMascotRenderStage(frec);
+  assert.equal(rider.x, 100, 'tower sync keeps the rider centered');
+  assert.equal(rider.y, landY, 'tower sync keeps the rider at the head');
+  // 悬在塔顶上方 100px 松手：不吸塔，照常按停放落盘
+  rider.stackedOn = null;
+  down({ button: 0, pointerId: 2, clientX: 0, clientY: 0, preventDefault() {} });
+  move({ clientX: 110 - rider.x, clientY: landY - 100 - rider.y });
+  up({ clientX: 110 - rider.x, clientY: landY - 100 - rider.y });
+  assert.equal(rider.stackedOn, null, 'a drop far above the head never snaps onto the tower');
+  assert.equal(h.setConfigCalls.length, 1, 'plain park still saves freePositions once');
+  h.ctx.zuMascotDispose();
+});
+
+test('free stack: a downward throw lands on the tower head and never commits a position', () => {
+  const h = createHarness({
+    roster: {}, packages: [DEMO_PKG, DEMO_PKG2],
+    config: { enabledCustomIds: ['local-demo', 'local-demo2'], placement: 'free', freePositions: {} },
+    winW: 640, winH: 480, mascotEnabled: 1,
+  });
+  freeHarness(h, { freeThrow: true });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const { frec, base, rider } = freePair(h);
+  base.x = 100; base.y = 300;
+  rider.x = 110; rider.y = 150;   // 塔头正上方起甩：样本纯竖直（vx≈0），落点在窗口底钳位缘之上
+  const { down, move, up } = freeListeners(h, frec, rider);
+  down({ button: 0, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });
+  for (let i = 1; i <= 4; i++) { h.setNow(1000 + i * 16); move({ clientX: 0, clientY: i * 40 }); }
+  up({ clientX: 0, clientY: 160 });
+  assert.equal(rider.flying, true, 'freeThrow launch');
+  assert.ok(rider.vy > 0, 'thrown downward');
+  let now = h.getNow();
+  for (let i = 0; i < 400 && rider.flying; i++) {
+    now += 16;
+    h.ctx.zuMascotStepPhysics(frec.actors, 640, now, 1, frec);
+  }
+  assert.equal(rider.flying, false, 'flight ends on the tower head');
+  assert.equal(rider.stackedOn, base, 'downward throw stacks onto the tower');
+  assert.equal(rider.y, base.y - h.ctx.zuMascotStepH(base, rider), 'rider rests at the tower head');
+  assert.equal(h.setConfigCalls.length, 0, 'tower landing never commits freePositions');
+  h.ctx.zuMascotDispose();
+});
+
+test('free stack: parked pets are static obstacles (a flyby bounces off, the parked pet never moves)', () => {
+  const h = createHarness({
+    roster: {}, packages: [DEMO_PKG, DEMO_PKG2],
+    config: { enabledCustomIds: ['local-demo', 'local-demo2'], placement: 'free', freePositions: {} },
+    winW: 640, winH: 480, mascotEnabled: 1,
+  });
+  freeHarness(h, { freeThrow: true });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const { frec, base, rider } = freePair(h);
+  base.x = 200; base.y = 200;
+  const baseX = base.x, baseY = base.y;
+  rider.y = 200;   // 与塔基同带：纯水平甩过塔基（窗口样本 y 恒定 → vy=0，绝不触发下落上塔门）
+  const dir = rider.x < base.x ? 1 : -1;
+  const { down, move, up } = freeListeners(h, frec, rider);
+  down({ button: 0, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });
+  for (let i = 1; i <= 4; i++) { h.setNow(1000 + i * 16); move({ clientX: dir * (30 + i * 25), clientY: 0 }); }
+  up({ clientX: dir * 130, clientY: 0 });
+  assert.equal(rider.flying, true, 'horizontal throw');
+  assert.equal(rider.vy, 0, 'no vertical component');
+  let now = h.getNow();
+  for (let i = 0; i < 400 && rider.flying; i++) {
+    now += 16;
+    h.ctx.zuMascotStepPhysics(frec.actors, 640, now, 1, frec);
+  }
+  assert.equal(rider.flying, false, 'flyby settles');
+  assert.equal(base.x, baseX, 'parked pet is never pushed by collisions');
+  assert.equal(base.y, baseY, 'parked pet is never pushed by collisions');
+  assert.equal(rider.stackedOn, null, 'a horizontal flyby (vy never positive) does not stack');
+  h.ctx.zuMascotDispose();
+});
+
+test('free stack: pulling the base away hands the column to the rider and renormalizes fx/fy', () => {
+  const h = createHarness({
+    roster: {}, packages: [DEMO_PKG, DEMO_PKG2],
+    config: { enabledCustomIds: ['local-demo', 'local-demo2'], placement: 'free', freePositions: {} },
+    winW: 640, winH: 480, mascotEnabled: 1,
+  });
+  freeHarness(h);
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const { frec, base, rider } = freePair(h);
+  base.x = 100; base.y = 300;
+  rider.stackedOn = base;
+  rider.x = 100; rider.y = base.y - h.ctx.zuMascotStepH(base, rider);
+  h.ctx.zuMascotCollapseTowerOnDetach(frec.actors, base, frec);
+  assert.equal(rider.stackedOn, null, 'rider becomes the new base');
+  assert.ok(Number.isFinite(rider.fx) && rider.fx >= 0 && rider.fx <= 1, 'fx renormalized');
+  assert.ok(Number.isFinite(rider.fy) && rider.fy >= 0 && rider.fy <= 1, 'fy renormalized');
+  assert.equal(rider.x, Math.round((rider.fx * Math.max(1, (640 - rider.w)))) , 'fx maps back to the clamped x');
+  h.ctx.zuMascotDispose();
+});
