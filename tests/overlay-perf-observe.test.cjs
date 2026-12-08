@@ -1836,3 +1836,27 @@ test('风暴期（v0.4.6 实验）：10 秒内 ≥6 帧 ≥100ms 进入、<3 退
   env.sandbox.zuPatchStormWanted = () => false;
   assert.equal(env.snap().storm, null, '关闭为 null');
 });
+
+test('jump 关再开清「最近一次成功补页」时刻（v0.4.6）：重开后补页窗内的跳动不再误归 loadOlder', () => {
+  const env = makeEnv();
+  boot(env);
+  const tl = env.tl;
+  /* 成功补页一次 → jump.lastLoadOlderOkAt = now（旧实现里关再开不清，500ms 窗跨过重开时刻仍生效） */
+  env.sandbox.zuPerfOlderWrapped({ ok: true, t: env.nowFn() });
+  /* 关 jump：观测仍活着（frame 在），走 zuPerfApplyOpts */
+  env.setCfg({ observe: true, observations: { frame: true, longtask: false, laf: false, lafCtx: false, dom: false, scroll: false, input: false, session: false, older: false, switch: false, pane: false, browser: false, internal: false, jump: false, timer: false, anchor: false } });
+  env.sandbox.zuPerfSync();
+  env.advance(60);
+  /* 再开 jump */
+  env.setCfg({ observe: true, observations: {} });
+  env.sandbox.zuPerfSync();
+  /* 重开后仍在旧 500ms 窗内的跳动：时刻已被清 → 不误归 loadOlder */
+  tl.scrollTop = 100;
+  env.dispatchDoc('scroll', { target: tl });   /* 重开后首拍只重建基线 */
+  tl.scrollTop = 300;
+  env.dispatchDoc('scroll', { target: tl });
+  const s = env.snap();
+  assert.equal(s.jump.n, 1, '记一次跳动');
+  assert.equal(s.jump.loadOlder, 0, '旧补页时刻已被清 → 不归 loadOlder');
+  assert.equal(s.jump.other, 1, '归 other');
+});

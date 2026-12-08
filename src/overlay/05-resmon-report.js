@@ -48,6 +48,7 @@ var ZU_RC_MIG_RULES = [
   { k: "turnContentVisOn", st: "off", dst: "patches.cv", zh: "长回合渲染减负（实验）" },
   { k: "panelQuietOn", st: "off", dst: "patches.quiet", zh: "面板进一步合并（实验）" },
   { k: "switchBackfillPageOn", st: "off", dst: "patches.backfill", zh: "切换后大页补页（实验）" },
+  { k: "stormGuardOn", st: "off", dst: "patches.stormGuard", zh: "连续卡顿时放慢刷新（实验，上游 v0.4.6 新增键）" },
   { k: "timerDiagOn", st: "off", dst: "observations.timer", zh: "第三方定时器归因（T1 实验）" },
   { k: "badgeText", st: "skip", zh: "旧固定角标文本（并入新 UI，不迁移独立角标）" },
   { k: "badgeMode", st: "skip", zh: "旧固定角标模式（并入新 UI，不迁移独立角标）" },
@@ -82,7 +83,17 @@ function zuRcRepAge(ms) {
 }
 
 function zuRcRepMsOr(v, na) { return zuRcRepIsN(v) ? zuRcFmtMs(v) : na; }
+function zuRcRepPxOr(v, na) { return zuRcRepIsN(v) ? zuRcFmtInt(Math.round(v)) + "px" : na; }   // 位移量纲是像素不是毫秒（v0.4.6 报告段修正）
 function zuRcRepIntOr(v, na) { return zuRcRepIsN(v) ? zuRcFmtInt(Math.round(v)) : na; }
+/* 常规中位数（v0.4.6 口径）：偶数条取中间两值的平均，不是 nearest-rank 上中位。 */
+function zuRcRepMedian(a) {
+  if (!Array.isArray(a) || !a.length) return null;
+  var s = a.slice().sort(function (x, y) { return x - y; });
+  var m = s.length >> 1;
+  return (s.length % 2) ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function zuRcRepPct(part, total) { return (zuRcRepIsN(part) && zuRcRepIsN(total) && total > 0) ? Math.round((part / total) * 100) + "%" : "—"; }
 
 function zuRcRepReason(reason) {
   if (reason === null || reason === undefined || reason === "") return "";
@@ -117,7 +128,13 @@ function zuRcScrub(text) {
 
 /* ---------------------------------------------------------------- 报告文本 */
 
+/* 一份报告共享同一份观测快照：zuPerfSnapshot 的明细环按 fp 去重（zuPerfDetailOut），段段现取会让
+ * 第二个及之后的消费段拿到空明细（长帧构成/自身回调名等「假 0」）——报告入口置一次起点，
+ * zuRcRepPerfSnap 在本份内只算一次并复用（含 sessions/jump 等既有段的同源饥饿）。 */
+var ZU_RC_REP_SNAP_ONCE = undefined;
+
 function zuRcReportText() {
+  ZU_RC_REP_SNAP_ONCE = null;   // 本份报告起点：其后首次取快照算出并冻结到报告结束
   var out = [];
   out.push(L("资源与性能中心 · 本地诊断报告", "Resource & Performance Center · local diagnostic report"));
   out.push(L("生成时间 ", "generated at ") + zuRcRepClock() +
@@ -126,6 +143,7 @@ function zuRcReportText() {
   zuRcRepTry(out, function () { zuRcRepEnv(out); });
   zuRcRepTry(out, function () { zuRcRepMetrics(out); });
   zuRcRepTry(out, function () { zuRcRepFrame(out); });
+  zuRcRepTry(out, function () { zuRcRepFrameMix(out); });
   zuRcRepTry(out, function () { zuRcRepScrollDom(out); });
   zuRcRepTry(out, function () { zuRcRepSessions(out); });
   zuRcRepTry(out, function () { zuRcRepTasks(out); });
@@ -135,10 +153,20 @@ function zuRcReportText() {
   zuRcRepTry(out, function () { zuRcRepEvents(out); });
   zuRcRepTry(out, function () { zuRcRepOverhead(out); });
   zuRcRepTry(out, function () { zuRcRepLimits(out); });
+  ZU_RC_REP_SNAP_ONCE = undefined;   // 报告结束解除冻结，报告外的单段调用行为不变
   return zuRcScrub(out.join("\n"));
 }
 
 function zuRcRepPerfSnap() {
+  if (ZU_RC_REP_SNAP_ONCE !== undefined) {
+    if (ZU_RC_REP_SNAP_ONCE === null) {
+      var s0 = null;
+      try { if (typeof zuPerfSnapshot === "function") s0 = zuPerfSnapshot(); } catch (e) { s0 = null; }
+      if (!s0 && typeof zuRcStorePerf === "function") { try { s0 = zuRcStorePerf(); } catch (e2) { s0 = null; } }
+      ZU_RC_REP_SNAP_ONCE = (s0 && typeof s0 === "object") ? s0 : null;
+    }
+    return ZU_RC_REP_SNAP_ONCE;
+  }
   var snap = null;
   try { if (typeof zuPerfSnapshot === "function") snap = zuPerfSnapshot(); } catch (e) { snap = null; }
   if (!snap && typeof zuRcStorePerf === "function") { try { snap = zuRcStorePerf(); } catch (e2) { snap = null; } }
@@ -386,6 +414,103 @@ function zuRcRepScrollDom(out) {
     : L("宿主不支持（performance.memory 缺失）。", "unsupported (performance.memory missing).")));
 }
 
+/* 段 4b：长帧构成（v0.4.6 归因可信化）——基于 ≥100ms 长帧明细环（最近 N 条，本段为下界）。
+ * 四类并排：本插件（最贵脚本来自 zusage-overlay.js 注入；其中落在帧时间范围内的自身回调按 self
+ * 环计入，差值即「回调之后同一任务里的其它工作」）/ 无脚本帧（按 renderMs 占比 ≥50% 拆「样式/
+ * 布局」与「脚本之外」）/ 第三方（按最贵脚本函数名或来源聚合前 3）。明细里从未出现注入脚本身份
+ * 时如实提示「源码地址可能未生效」——此时本插件帧会被计入第三方，不下假结论。 */
+function zuRcRepFrameMix(out) {
+  zuRcRepSec(out, L("长帧构成（≥100ms 长帧明细环，下界）", "long-frame mix (≥100ms detail ring, lower bound)"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var laf = snap.laf && typeof snap.laf === "object" ? snap.laf : null;
+  if (snap.observations && !snap.observations.laf) { out.push(L("未采集（LoAF 观测关闭）。", "not collected (LoAF observation off).")); return; }
+  if (laf && laf.supported === false) { out.push(L("宿主不支持 LoAF，无长帧明细可归因。", "host lacks LoAF support; no long-frame details to attribute.")); return; }
+  /* 生产快照的 detail 是 zuPerfDetailOut 的数组切片；对象带 items 的旧形状只作兜底 */
+  var det = (laf && Array.isArray(laf.detail)) ? laf.detail
+    : (laf && laf.detail && Array.isArray(laf.detail.items)) ? laf.detail.items : [];
+  if (!det.length) { out.push(L("暂无 ≥100ms 长帧明细（近期没有长帧）。", "no ≥100ms long-frame details yet (no long frames recently).")); return; }
+  var plugin = [], noScript = [], third = [], sawOwnSrc = false;
+  function topOf(it) { var sc = Array.isArray(it.scripts) && it.scripts.length ? it.scripts[0] : null; return (sc && typeof sc.n === "string") ? sc.n : ""; }
+  for (var i = 0; i < det.length; i++) {
+    var it = det[i] || {};
+    var scripts = Array.isArray(it.scripts) ? it.scripts : [];
+    if (!scripts.length) noScript.push(it);
+    else if (topOf(it) === "zusage-overlay.js") plugin.push(it);
+    else third.push(it);
+    for (var w = 0; w < scripts.length; w++) if (scripts[w] && scripts[w].n === "zusage-overlay.js") { sawOwnSrc = true; break; }
+  }
+  function sumMs(list) { var t = 0; for (var k = 0; k < list.length; k++) if (zuRcRepIsN(list[k].ms)) t += list[k].ms; return t; }
+  var n = det.length, totalMs = sumMs(det);
+  /* self 环：t 是回调结束的墙钟，与长帧明细的 t（帧结束墙钟）同源——落在 [帧起点, 帧结束+5ms]
+   * 的回调耗时计入该帧；每条 self 只归属一帧，不重复计入。 */
+  var selfRaw = snap.self && snap.self.detail ? snap.self.detail : null;
+  var selfItems = Array.isArray(selfRaw) ? selfRaw : (selfRaw && Array.isArray(selfRaw.items)) ? selfRaw.items : [];
+  var selfUsed = {};
+  function selfMsIn(fr) {
+    if (!zuRcRepIsN(fr.t) || !zuRcRepIsN(fr.ms)) return 0;
+    var lo = fr.t - fr.ms, sum = 0;
+    for (var k = 0; k < selfItems.length; k++) {
+      if (selfUsed[k]) continue;
+      var st = selfItems[k] || {};
+      if (!zuRcRepIsN(st.t) || !zuRcRepIsN(st.ms)) continue;
+      if (st.t >= lo && st.t <= fr.t + 5) { sum += st.ms; selfUsed[k] = 1; }
+    }
+    return sum;
+  }
+  if (plugin.length) {
+    var plugMs = sumMs(plugin);
+    out.push(L("本插件（最贵脚本 = zusage-overlay.js 注入）：", "own plugin (top script = zusage-overlay.js injection): ") +
+      plugin.length + "/" + n + L(" 帧 · 总时长 ", " frames · total ") + zuRcFmtMs(Math.round(plugMs)) +
+      L(" · 占比 ", " · share ") + zuRcRepPct(plugMs, totalMs));
+    if (snap.self === null || snap.self === undefined) {
+      out.push(L("  自身回调未采集（self 观测关闭），「回调之后其它工作」差值不计。", "  own callbacks not collected (self observation off); remainder not computed."));
+    } else {
+      var selfSum = 0;
+      for (var p = 0; p < plugin.length; p++) selfSum += selfMsIn(plugin[p]);
+      out.push(L("  其中自身回调 ", "  own callbacks ") + zuRcFmtMs(Math.round(selfSum)) +
+        L(" · 回调之后同一任务里的其它工作 ", " · other work in the same task after callbacks ") + zuRcFmtMs(Math.round(Math.max(0, plugMs - selfSum))));
+    }
+  } else {
+    out.push(L("本插件：无（没有最贵脚本来自 zusage-overlay.js 的长帧）。", "own plugin: none (no long frame whose top script is the zusage-overlay.js injection)."));
+  }
+  if (noScript.length) {
+    var styleN = 0;
+    for (var q = 0; q < noScript.length; q++) {
+      if (zuRcRepIsN(noScript[q].renderMs) && zuRcRepIsN(noScript[q].ms) && noScript[q].renderMs * 2 >= noScript[q].ms) styleN++;
+    }
+    out.push(L("无脚本帧：", "no-script frames: ") + noScript.length + "/" + n +
+      L(" 帧 · 样式/布局 ", " frames · style/layout ") + styleN +
+      L(" · 脚本之外的任务 ", " · tasks beyond scripts ") + (noScript.length - styleN) +
+      L("（renderMs 占比 ≥50% 归样式/布局，读不到 renderMs 归脚本之外）", " (renderMs share ≥50% counts as style/layout; unreadable renderMs counts as beyond scripts)"));
+  } else {
+    out.push(L("无脚本帧：无。", "no-script frames: none."));
+  }
+  if (third.length) {
+    var byKey = {};
+    for (var t = 0; t < third.length; t++) {
+      var it3 = third[t] || {};
+      var key = (typeof it3.fn === "string" && it3.fn) ? it3.fn : (topOf(it3) || L("来源未知", "unknown source"));
+      key = String(key).slice(0, 48);
+      if (!byKey[key]) byKey[key] = { n: 0, ms: 0 };
+      byKey[key].n++;
+      if (zuRcRepIsN(it3.ms)) byKey[key].ms += it3.ms;
+    }
+    var keys = Object.keys(byKey).sort(function (a, b) { return byKey[b].n - byKey[a].n || byKey[b].ms - byKey[a].ms; });
+    out.push(L("第三方（按最贵脚本函数名/来源，前 3）：", "third-party (by top script fn/source, top 3): ") +
+      third.length + "/" + n + L(" 帧 · 总时长 ", " frames · total ") + zuRcFmtMs(Math.round(sumMs(third))) +
+      L(" · 占比 ", " · share ") + zuRcRepPct(sumMs(third), totalMs));
+    for (var k3 = 0; k3 < keys.length && k3 < 3; k3++) {
+      out.push("  " + keys[k3] + " × " + byKey[keys[k3]].n + L(" · 总时长 ", " · total ") + zuRcFmtMs(Math.round(byKey[keys[k3]].ms)));
+    }
+  } else {
+    out.push(L("第三方：无。", "third-party: none."));
+  }
+  if (!sawOwnSrc) out.push(L("注：明细里没有出现 zusage-overlay.js 脚本来源——注入源码地址可能未生效，本插件的长帧会被计入第三方。",
+    "note: no zusage-overlay.js script source in details — the injected sourceURL may not be in effect; own long frames would be counted as third-party."));
+}
+
 /* 段 5：多会话 / 补页 / 切换 / 侧栏 / 回前台 / 浏览器 */
 function zuRcRepSessions(out) {
   zuRcRepSec(out, L("多会话 / 补页 / 切换 / 侧栏 / 回前台 / 浏览器", "sessions / loadOlder / switches / pane / refocus / browser"));
@@ -428,6 +553,36 @@ function zuRcRepSessions(out) {
           : L("，行数未知（store 形状失配）", ", rows unknown (store shape mismatch)")) +
         (last.ok === false ? L(" · 未正常结算", " · not settled") : "") +
         (last.trigger && typeof last.trigger === "string" ? L(" · 触发 ", " · trigger ") + last.trigger : ""));
+    }
+    /* v0.4.6：按触发方式三类聚合（滚动 / 初始 / 其它）。明细环只留最近 N 条，密集爆发会丢记录，
+     * 本段为下界，不回退成 0。行数 = rowsAfter−rowsBefore 求和（负值不计）；耗时只算有 ms 的条目；
+     * 差分推断条目（prepend:1，无耗时无行数）不进聚合。中位为常规中位数。 */
+    var agg = { scroll: { n: 0, rows: 0, ms: [], bad: 0 }, initial: { n: 0, rows: 0, ms: [], bad: 0 }, other: { n: 0, rows: 0, ms: [], bad: 0 } };
+    for (var oi = 0; oi < old.length; oi++) {
+      var oe = old[oi] || {};
+      if (oe.prepend === 1 && !zuRcRepIsN(oe.ms)) continue;
+      var oc = agg[oe.trigger === "scroll" ? "scroll" : oe.trigger === "initial" ? "initial" : "other"];
+      oc.n++;
+      if (oe.ok === false) oc.bad++;
+      if (zuRcRepIsN(oe.rowsBefore) && zuRcRepIsN(oe.rowsAfter) && oe.rowsAfter > oe.rowsBefore) oc.rows += (oe.rowsAfter - oe.rowsBefore);
+      if (zuRcRepIsN(oe.ms)) oc.ms.push(oe.ms);
+    }
+    var aggRows = [], aggNames = [["scroll", L("滚动触发", "scroll-triggered")], ["initial", L("初始加载", "initial load")], ["other", L("其它/未知触发", "other/unknown trigger")]];
+    for (var ai = 0; ai < aggNames.length; ai++) {
+      var ac = agg[aggNames[ai][0]];
+      if (!ac.n) continue;
+      var total = null;
+      if (ac.ms.length) { total = 0; for (var mi = 0; mi < ac.ms.length; mi++) total += ac.ms[mi]; }   // 全部无耗时→null 显「—」，不假 0
+      aggRows.push("  " + aggNames[ai][1] + " × " + ac.n +
+        L(" · 行数 ", " · rows ") + zuRcFmtInt(ac.rows) +
+        L(" · 总耗时 ", " · total ") + zuRcRepMsOr(total, "—") +
+        L(" · 中位 ", " · median ") + zuRcRepMsOr(zuRcRepMedian(ac.ms), "—") +
+        L(" · 最长 ", " · max ") + zuRcRepMsOr(ac.ms.length ? Math.max.apply(null, ac.ms) : null, "—") +
+        (ac.bad ? L(" · 未结算 ", " · unsettled ") + ac.bad : ""));
+    }
+    if (aggRows.length) {
+      out.push(L("  按触发方式（明细环只留最近 " + old.length + " 条，本段为下界）：", "  by trigger (ring keeps last " + old.length + "; lower bound):"));
+      for (var ri = 0; ri < aggRows.length; ri++) out.push(aggRows[ri]);
     }
   } else {
     out.push(L("历史补页：未采集（近期无调用或未包装）。", "loadOlder: not collected (no recent calls)."));
@@ -520,7 +675,7 @@ function zuRcRepJumpNav(out) {
   var jp = snap.jump;
   if (jp && typeof jp === "object") {
     out.push(L("画面跳动（相邻 scroll 位移 ≥120px 且前 200ms 无输入）：", "visual jumps (adjacent scroll ≥120px, no input in prior 200ms): ") +
-      L("共 ", "total ") + zuRcRepIntOr(jp.n, "0") + L(" 次 · 最大 ", " · max ") + zuRcRepMsOr(jp.max, L("无样本", "n/a")) +
+      L("共 ", "total ") + zuRcRepIntOr(jp.n, "0") + L(" 次 · 最大 ", " · max ") + zuRcRepPxOr(jp.max, L("无样本", "n/a")) +
       L(" · 跟随输出 ", " · follow ") + zuRcRepIntOr(jp.follow, "0") +
       L(" / 紧跟补页 ", " / loadOlder ") + zuRcRepIntOr(jp.loadOlder, "0") +
       L(" / 回到底部 ", " / bottom ") + zuRcRepIntOr(jp.bottom, "0") +
@@ -533,7 +688,7 @@ function zuRcRepJumpNav(out) {
   if (nv && typeof nv === "object") {
     out.push(L("左栏（只读顺序与滚动位置，不读标题/项目名）：", "sidebar (order & scroll position only, no titles/project names): ") +
       L("重排 ", "reorder ") + zuRcRepIntOr(nv.reorder, "0") + L(" 次 · 最少 ", " · min moved ") + zuRcRepIntOr(nv.moved, "0") +
-      L(" 条换位 · 滚动跳变 ", " · scroll jumps ") + zuRcRepIntOr(nv.scrollJump, "0") + L(" 次 · 最大 ", " · max ") + zuRcRepMsOr(nv.maxPx, L("无样本", "n/a")));
+      L(" 条换位 · 滚动跳变 ", " · scroll jumps ") + zuRcRepIntOr(nv.scrollJump, "0") + L(" 次 · 最大 ", " · max ") + zuRcRepPxOr(nv.maxPx, L("无样本", "n/a")));
   } else {
     out.push(L("左栏：未采集（开关关闭）。", "sidebar: not collected (switch off)."));
   }
