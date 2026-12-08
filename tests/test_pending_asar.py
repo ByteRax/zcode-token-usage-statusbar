@@ -944,6 +944,19 @@ class ProtectedTargetTests(unittest.TestCase):
         finally:
             Path(name).unlink(missing_ok=True)
 
+    def test_bounded_mkstemp_fd_is_binary(self):
+        # 与 tempfile.mkstemp 同约定的另一半：返回的 fd 是二进制的。Windows 上 os.open 不带
+        # O_BINARY 是 CRT 文本模式，裸 os.write 会把每个 LF 翻成 CRLF——经它落盘的 UTF-16
+        # 从第一个换行起错位（schtasks /XML 报 (1,41)）。载荷覆盖 LF、CRLF、Ctrl-Z 与 UTF-16LE 的换行。
+        payload = b"a\nb\r\nc\x1ad>\x00\n\x00<"
+        fd, name = self.pi.bounded_mkstemp(prefix=".zusage-bin.", dir=self.runtime)
+        try:
+            os.write(fd, payload)
+            os.close(fd)
+            self.assertEqual(Path(name).read_bytes(), payload)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
     def test_bounded_mkstemp_permission_error_is_single_attempt(self):
         # PermissionError 必须第一次就原样抛出（Windows ACL 快错），绝不换名重试
         # ——重试正是 issue #360 的挂起机制。

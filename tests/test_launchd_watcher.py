@@ -330,6 +330,35 @@ class LaunchdWatcherTests(unittest.TestCase):
                 self.asar, self.runtime, python_exe=py_dir / "python.exe", quiet=True))
             self.assertEqual(m_run.call_count, 2)   # 第二次 ensure 因任务探得不存在而重装
 
+    def test_schtasks_xml_file_is_byte_exact_utf16(self):
+        # /XML 实参文件必须是逐字节的 UTF-16。其余 schtasks 用例把 subprocess.run 整个换掉，
+        # 看不到落盘字节：Windows 上文本模式的临时 fd 会把 UTF-16LE 的换行 0A 00 写成 0D 0A 00，
+        # 从声明后的第一个换行起整篇错位，任务计划程序报「不正确的文档语法」并落到 /SC 回退分支。
+        py_dir = self.root / "PywXml"
+        py_dir.mkdir()
+        console_py = py_dir / "python.exe"
+        console_py.write_bytes(b"MZ-console")
+        real_pyw = py_dir / "pythonw.exe"
+        real_pyw.write_bytes(b"MZ-windowless")
+        handed = {}
+
+        def fake_run(argv, **kwargs):
+            if "/XML" in argv:
+                handed["path"] = argv[argv.index("/XML") + 1]
+                handed["bytes"] = Path(handed["path"]).read_bytes()   # 调用当刻读回：finally 里会删掉临时文件
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=fake_run) as m_run:
+            self.assertTrue(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=console_py, quiet=True))
+        self.assertEqual(m_run.call_count, 1)
+        _, xml_text, _, _ = self.pi._prepare_schtasks_spec(
+            asar_path=self.asar, runtime_path=self.runtime, python_exe=console_py)
+        self.assertTrue(handed["bytes"].startswith(b"\xff\xfe"), "UTF-16LE 带 BOM")
+        self.assertEqual(handed["bytes"], xml_text.encode("utf-16"), "交给 schtasks 的文件与要注册的 XML 逐字节一致")
+        self.assertEqual(handed["bytes"].decode("utf-16"), xml_text)
+
     def test_windows_pending_file_lock_and_null_stdio_safety(self):
         # Simulate Windows pythonw.exe (stdout/stderr is None) + locked app.asar leaving TMP staged
         def stage_tmp_and_print():
