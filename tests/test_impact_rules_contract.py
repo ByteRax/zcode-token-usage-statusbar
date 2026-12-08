@@ -316,6 +316,8 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertEqual(plan["decision"], "CHANGED")
         self.assertEqual(plan["selected_node_files"], ["tests/js-scan.test.cjs"])
         self.assertEqual(plan["selected_python_files"], ["tests/test_fixture_portability.py"])
+        # R2 审查 MINOR：单测试改动必须带 single_test 依赖组（fast gate cohort 匹配依赖它）
+        self.assertIn("single_test", plan["dependency_groups"])
 
     def test_single_test_statusbar_rate_links_ui_lab_hidden_dependency(self):
         (self.repo / "tests/test_statusbar_rate.py").write_text("# edited\n", encoding="utf-8")
@@ -390,6 +392,7 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertEqual(plan["selected_python_files"],
                          ["tests/test_brand_new.py", "tests/test_fixture_portability.py", "tests/test_test_file_layout.py"])
         self.assertEqual(plan["selected_node_files"], [])
+        self.assertIn("single_test", plan["dependency_groups"], "Python 单测试改动同样入册 single_test 依赖组")
 
     def test_name_status_parser_keeps_rename_and_copy_pairs(self):
         # R/C 各占两个路径（old, new）；漏掉 C 会让后续 token 流错位，rename 与普通路径全被读歪

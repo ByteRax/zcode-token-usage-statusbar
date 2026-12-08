@@ -464,5 +464,30 @@ class FastGate05BreakerCycleTests(AnchorRepoCase):
                                  "状态文件损坏：保守按「在」处理，熔断绝不因损坏而失效")
 
 
+class TargetRefAncestorRealExecTests(AnchorRepoCase):
+    """R2 审查 F1：_target_ref_is_head_ancestor 函数体的真仓库执行覆盖。
+
+    此前该函数的全部调用点（enablement / 相关单测）都 mock 了它，函数体里的
+    --end-of-options 解析、SHA 形状校验与 None 语义从未真实执行过——
+    变异 return True 可存活。这里用真 git 图把三个分支各钉一次。"""
+
+    def test_ancestor_true_advanced_false_missing_none(self):
+        # C0 = fork/main（HEAD 祖先）→ True
+        self.assertIs(check_all._target_ref_is_head_ancestor("refs/remotes/fork/main"), True)
+        # HEAD 前进两个提交，fork/main 仍指 C0：仍是祖先 → True
+        _commit(self.repo, "a.py", "value = 2\n", "c1")
+        _commit(self.repo, "docs/note.md", "# note v2\n", "c2")
+        self.assertIs(check_all._target_ref_is_head_ancestor("refs/remotes/fork/main"), True)
+        # 目标分支被推进到 HEAD 之后（并行落库未合入）→ False
+        _git(self.repo, "checkout", "--quiet", "--detach")
+        advanced = _commit(self.repo, "a.py", "value = 3\n", "parallel advance")
+        _git(self.repo, "checkout", "--quiet", "feat/x")
+        _git(self.repo, "update-ref", "refs/remotes/fork/main", advanced)
+        self.assertIs(check_all._target_ref_is_head_ancestor("refs/remotes/fork/main"), False)
+        # ref 缺失 → None（解析不了就不冒充结论，由 enablement fail-closed）
+        _git(self.repo, "update-ref", "-d", "refs/remotes/fork/main")
+        self.assertIsNone(check_all._target_ref_is_head_ancestor("refs/remotes/fork/main"))
+
+
 if __name__ == "__main__":
     unittest.main()

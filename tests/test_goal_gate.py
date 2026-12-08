@@ -955,6 +955,26 @@ class AdversarialAuditRegressionTests(unittest.TestCase):
         self.assertTrue(ok5, "裸 graphql 端点无字段无 mutation：不虚构违规")
 
 
+    def test_head_sha_mismatch_report_is_signed_stale_never_pass(self):
+        # R2 审查 F2：gate 报告的 head_sha 与当前候选身份不符 → STALE（绝不签 PASS）
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir, plan_payload = _stage(tmp)
+
+            def fake_run(cmd, cwd, timeout=1800):
+                if "--report-json" in cmd:
+                    Path(cmd[cmd.index("--report-json") + 1]).write_text(
+                        json.dumps(_report(head_sha="d" * 40)), encoding="utf-8")
+                return 0, "", ""
+
+            with mock.patch.object(goal_gate, "run", side_effect=fake_run), \
+                 mock.patch.object(goal_gate, "candidate_identity", return_value=plan_payload["candidate"]), \
+                 mock.patch.object(goal_gate, "sha256_file", return_value="e" * 64):
+                code = goal_gate.main(["verify", "--evidence", str(out_dir), "--repo", tmp])
+            self.assertEqual(code, 1, "head_sha 不符＝陈旧证据，退出码非零")
+            stored = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+            self.assertEqual(stored[0]["verdict"], "STALE", "报告 head_sha 与候选不符：STALE 而非 PASS")
+
+
 class PlanSmokeTests(unittest.TestCase):
     def test_real_plan_is_read_only_and_writes_payload(self):
         # 真实只读冒烟：对本仓库（当前 worktree）跑 plan；不拿锁、不跑测试、不写仓库。
