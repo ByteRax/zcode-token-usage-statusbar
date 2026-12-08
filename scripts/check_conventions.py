@@ -132,7 +132,7 @@ RULES = [
 # ast / 仓库事实类检查：id → 函数(ctx) -> [violation]
 CUSTOM_IDS = ["CV-40", "CV-41", "CV-42", "CV-43", "CV-44", "CV-45", "CV-60", "CV-61", "CV-62", "CV-63", "CV-64",
                  "CV-65", "CV-66", "CV-67", "CV-68", "CV-69", "CV-71", "CV-72", "CV-73", "CV-74", "CV-75",
-                 "CV-79", "CV-80", "CV-81", "CV-82"]
+                 "CV-79", "CV-80", "CV-81", "CV-82", "CV-85"]
 CUSTOM_TITLES = {
     "CV-40": "全部 Python 文件过 3.8 语法级解析（运行要求 Python 3.8+）",
     "CV-41": "分发清单内的 Python 文件只依赖标准库与本地模块（用户不必另装包）",
@@ -159,6 +159,7 @@ CUSTOM_TITLES = {
     "CV-80": "pill 主题夹具对 USERPROFILE 的赋值必须带 win32 分支保护（Windows 上覆写它，Chrome 会拒绝远程调试，整文件假红）",
     "CV-81": "进程内跑 zusage.serve()／main([\"serve\"]) 的测试模块必须把 token_pricing.start_refresh 打成空操作（否则真请求 models.dev 并写 pricing-cache.json）",
     "CV-82": "读 overlay.js／inject-main.cjs 又手写 indexOf/slice 切片的测试文件数只许减少：新测试用 tests/helpers/overlay-extract.cjs",
+    "CV-85": "分发清单根文件与 plugins/ 镜像字节一致：只动根文件不跑 sync_plugin 会把镜像漂移带进 main（#807 教训）",
 }
 # 函数规则替代了哪些指令文档条款（审计台账里的声明编号）；正则规则的同一信息在各自的 origin 字段里
 CUSTOM_ORIGINS = {
@@ -187,6 +188,7 @@ CUSTOM_ORIGINS = {
     "CV-80": ["rule-tests-12-22"],
     "CV-81": ["rule-tests-12-41"],
     "CV-82": ["rule-tests-12-52"],
+    "CV-85": ["rule-install-release-8-53"],
 }
 RENAME_SUSPECT_RE = re.compile(r"const RENAME_SUSPECT\s*=\s*/(.+?)/;")
 PET_DEPS_START_RE = re.compile(r"deps:\s*\(\(\)\s*=>\s*\{")
@@ -621,6 +623,30 @@ def check_rename_suspect_sync(ctx):
     return out
 
 
+def check_plugin_mirror_sync(ctx):
+    """CV-85：分发清单（sync_plugin.FILES）的根文件必须与 plugins/ 镜像字节一致——只动根文件、
+    不跑 sync_plugin 的 PR 会把镜像漂移带进 main（#807 实证：issue #783 同盘守卫漏同步镜像，
+    #810 补同步收口）。sync_plugin --check 在预检是按需项，本检查挂在约定检查（QUICK_ALWAYS）
+    上，--quick 与全量门都会拦。根文件缺失归 sync_plugin --check 的「根文件缺失」管，这里跳过；
+    清单之间的自洽由 CV-63 兜。"""
+    files = (load_sync_plugin(ctx) or {}).get("FILES") or ()
+    out = []
+    for name in files:
+        if not isinstance(name, str):
+            continue
+        src = ctx.root / name
+        if not src.is_file():
+            continue
+        dst = ctx.root / PLUGIN_PREFIX / name
+        if not dst.is_file():
+            out.append(violation(ctx, "CV-85", PLUGIN_PREFIX + name, 0, CUSTOM_TITLES["CV-85"],
+                                 "插件镜像缺失（根文件 %s 在册）：跑 python3 sync_plugin.py" % name))
+        elif src.read_bytes() != dst.read_bytes():
+            out.append(violation(ctx, "CV-85", PLUGIN_PREFIX + name, 0, CUSTOM_TITLES["CV-85"],
+                                 "与根文件 %s 字节不一致：跑 python3 sync_plugin.py" % name))
+    return out
+
+
 def check_pet_deps_chat_channel(ctx):
     title = CUSTOM_TITLES["CV-69"]
     src = ctx.js("inject-main.cjs")
@@ -842,7 +868,8 @@ CUSTOMS = {"CV-40": check_py38_syntax, "CV-41": check_stdlib_only, "CV-42": chec
            "CV-68": check_rename_suspect_sync, "CV-69": check_pet_deps_chat_channel, "CV-71": check_md_anchors,
            "CV-72": check_quota_snapshot_only, "CV-73": check_quota_adapter_audit, "CV-74": check_quota_version_branch, "CV-75": check_md_link_targets,
            "CV-79": check_settings_guard_selector, "CV-80": check_pill_theme_userprofile_guard,
-           "CV-81": check_serve_tests_stub_pricing, "CV-82": check_hand_sliced_artifact_readers}
+           "CV-81": check_serve_tests_stub_pricing, "CV-82": check_hand_sliced_artifact_readers,
+           "CV-85": check_plugin_mirror_sync}
 
 
 def all_rule_ids():
