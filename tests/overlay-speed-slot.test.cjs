@@ -240,7 +240,7 @@ test('v683 并行子代理个数角标：条面格图标右上角（不占文本
   /* CSS 镜像锁（M7/M8 同款）：原文双锁 + 全文唯一，降级/改写/追加覆盖即红 */
   assert.equal((source.match(/\.zu-si-cnt\{/g) || []).length, 1, '.zu-si-cnt 规则全文唯一（追加覆盖即红）');
   assert.ok(source.includes('".zusage-root .it.zu-speed .zu-siw{position:relative;display:inline-flex;flex:0 0 auto}"'), '角标包裹层原文锁');
-  assert.ok(source.includes('".zusage-root .it.zu-speed .zu-si-cnt{position:absolute;top:-4px;right:-6px;font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}"'), '角标原文锁：绝对定位 + 令牌字号（裸字号/改偏移即红）');
+  assert.ok(source.includes('".zusage-root .it.zu-speed .zu-si-cnt{position:absolute;top:0;right:-6px;font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}"'), '角标原文锁：绝对定位 + 令牌字号（裸字号/改偏移即红）');
   assert.ok(source.includes('".zu-tsb .zu-sp-sup{font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;vertical-align:baseline;position:relative;top:-4px}"'), 'chip 上标原文锁：令牌字号 + relative 上移不扩行框');
 });
 
