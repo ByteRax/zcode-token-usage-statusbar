@@ -40,7 +40,8 @@ create table part (session_id text, data text, time_created integer, time_update
 def _clear_caches():
     for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
                  "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META",
-                 "_SESS_CACHE", "_SESS_WM", "_TASK_CACHE", "_TASK_AT"):
+                 "_SESS_CACHE", "_SESS_WM", "_SESS_REV", "_DAYS_CACHE", "_DAYS_WM",
+                 "_INCR_STATES", "_TASK_CACHE", "_TASK_AT"):
         getattr(zusage, name).clear()
 
 
@@ -286,8 +287,8 @@ class WatermarkCacheTests(unittest.TestCase):
         self.assertEqual(zusage.session_usage(a, "s1")["requests"], 1)
         self.assertEqual(zusage.session_usage(b, "s1")["requests"], 3, "另一个库不得命中前一个库的缓存")
 
-    def test_session_cache_watermark_is_taken_before_compute(self):
-        """fn() 期间并发写入：存下的水位须是计算前的（偏旧→下次重算），否则新行被永久漏算。"""
+    def test_session_cache_write_during_compute_is_not_cached(self):
+        """fn() 期间并发写入：本次旧结果不登记缓存，下一次必须重算。"""
         dbkey = zusage._db_cache_key(self.con)
         full = (dbkey, "s1", "usage")
         calls = []
@@ -299,7 +300,7 @@ class WatermarkCacheTests(unittest.TestCase):
             return len(calls)
 
         self.assertEqual(zusage._cached_session(self.con, "s1", "usage", fn), 1)
-        self.expire(zusage._SESS_CACHE, full, zusage._AGG_TTL_MS + 1)
+        self.assertNotIn(full, zusage._SESS_CACHE, "计算中写入的本次结果不得登记")
         self.assertEqual(zusage._cached_session(self.con, "s1", "usage", fn), 2, "水位偏旧：必须重算")
 
     def test_session_cache_overflow_clears_watermarks_too(self):

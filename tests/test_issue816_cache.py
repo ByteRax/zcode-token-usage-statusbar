@@ -493,6 +493,39 @@ class Issue816CacheTests(unittest.TestCase):
         finally:
             zusage._FRAME_CONTEXT.reset(token)
 
+    def test_raced_cache_recomputes_in_an_independent_frame(self):
+        self.session("s1")
+        self.usage("r1", "s1")
+        self.usage("r2", "s1")
+        zusage._incr_get(self.con)
+        dbkey = zusage._db_cache_key(self.con)
+        writer = sqlite3.connect(self.db)
+        self.addCleanup(writer.close)
+        try:
+            token = zusage._FRAME_CONTEXT.set([self.con, dbkey, zusage._FRAME_UNSET, {}])
+
+            def raced_compute():
+                writer.execute(
+                    """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                       started_at,first_token_at,completed_at,input_tokens,output_tokens,computed_total_tokens)
+                       values ('r3','s1','r3','main_turn','p','m','completed',1000,1500,2000,60,30,100)""")
+                writer.commit()
+                return {"total": 200}
+
+            self.assertEqual(zusage._cached_session(
+                self.con, "s1", "usage", raced_compute)["total"], 200)
+            full = (dbkey, "s1", "usage")
+            self.assertNotIn(full, zusage._SESS_CACHE)
+            self.assertNotIn(full, zusage._SESS_REV)
+            self.assertGreater(zusage._INCR_STATES[dbkey].sess_rev["s1"], 0)
+            zusage._FRAME_CONTEXT.reset(token)
+            token = zusage._FRAME_CONTEXT.set([self.con, dbkey, zusage._FRAME_UNSET, {}])
+            self.assertEqual(zusage._cached_session(
+                self.con, "s1", "usage", lambda: {"total": 300})["total"], 300)
+            zusage._FRAME_CONTEXT.reset(token)
+        finally:
+            zusage._FRAME_CONTEXT.set(None)
+
     def test_project_signature_is_stable_value_data(self):
         self.session("s1")
         self.usage("r1", "s1")
@@ -563,7 +596,7 @@ class Issue816CacheTests(unittest.TestCase):
                 mock.patch.object(zusage._IncrState, "sync", autospec=True,
                                   side_effect=lambda state, con: real(state, con)) as sync:
             zusage.snapshot("s1", include_compactions=True)
-            self.assertLessEqual(sync.call_count, 6, "普通帧内一次同步；各缓存计算后最多一次一致性复核")
+            self.assertLessEqual(sync.call_count, 7, "普通帧内一次同步；最近轮新增计算后各自最多一次一致性复核")
         self.assertIsNone(zusage._FRAME_CONTEXT.get())
 
     def test_compaction_cache_returns_independent_records(self):

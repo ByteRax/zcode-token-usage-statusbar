@@ -89,6 +89,31 @@ class MatrixBase(unittest.TestCase):
 
 
 class Data02FrameIsolationTests(MatrixBase):
+    def test_data_01_frame_reuses_watermark_and_project_membership(self):
+        self.session("main")
+        self.session("child", parent="main")
+        self.usage("row", "child")
+        scope = [self.con, zusage._FRAME_UNSET, zusage._FRAME_UNSET, {}]
+        token = zusage._FRAME_CONTEXT.set(scope)
+        self.addCleanup(zusage._FRAME_CONTEXT.reset, token)
+        real = self.con.execute
+        calls = []
+
+        class Connection:
+            def execute(self, *args):
+                calls.append(args[0])
+                return real(*args)
+
+        con = Connection()
+        scope[0] = con
+        first = zusage._usage_watermark(con)
+        self.assertEqual(zusage._usage_watermark(con), first)
+        first_members = zusage._project_members(con, "p1", "/one")
+        self.assertEqual(zusage._project_members(con, "p1", "/one"), first_members)
+        self.assertEqual(len(calls), 4, "水位 1 次；主会话 1 次；子会话重复键各 1 次")
+        zusage._project_members(con, "p1", "/one", fresh=True)
+        self.assertEqual(len(calls), 6, "fresh 必须重查主、子会话，不能复用帧结果")
+
     def test_data_02_nested_frame_restores_outer_scope_and_cleans_on_error(self):
         self.session("s")
         self.usage("r", "s")
@@ -554,6 +579,133 @@ class Cache05IdentityAndFreshnessTests(MatrixBase):
             second_value = zusage._speed_history_cached(self.con)
             second_rev = zusage._rev_of("speed_history", second_value)
         self.assertNotEqual(first_rev, second_rev)
+
+
+class Data03TurnReuseTests(Cache05IdentityAndFreshnessTests):
+    def test_data_03_turn_update_pricing_and_max_age_match_uncached(self):
+        pricing = self.isolated_pricing()
+        self.session("s", title="old")
+        self.usage("r", "s", turn="t", started=1000, completed=2000,
+                   model="acceptance-model", provider="acceptance-provider")
+        self.con.execute("alter table turn_usage add column time_updated integer")
+        self.con.execute(
+            "insert into turn_usage values ('s','t','completed',1,0,0,0,60,30,0,0,0,100,1000,500,1000)")
+        self.con.commit()
+        now = 1_000_000.0
+        self.write_pricing(pricing, 1)
+        with mock.patch.object(zusage.time, "time", return_value=now):
+            first = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+            first_segments = zusage._speed_segments(self.con, "s")
+            cached = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(cached, first)
+        self.con.execute("update turn_usage set output_tokens=90,computed_total_tokens=150,time_updated=2000 where session_id='s'")
+        self.con.commit()
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        actual = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(actual["last_turn"], expected["last_turn"], "轮表原地更新必须立即可见")
+        self.write_pricing(pricing, 2)
+        self.assertEqual(zusage._session_snapshot(
+            self.con, "s", {"context_window": 200000})["last_turn"]["cost_usd"],
+                         expected["last_turn"]["cost_usd"] * 2)
+        self.assertEqual(zusage._speed_segments(self.con, "s")[0]["c"], first_segments[0]["c"] * 2)
+        self.update_session("update session set title='new' where id='s'")
+        self.assertEqual(zusage._session_snapshot(
+            self.con, "s", {"context_window": 200000})["title"], "new")
+        for key, (stamp, value) in list(zusage._SESS_CACHE.items()):
+            if "last_turn:" in key[2] or "speed_segs:" in key[2]:
+                zusage._SESS_CACHE[key] = (stamp - zusage._WM_MAX_AGE_MS - 1, value)
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(zusage._session_snapshot(
+            self.con, "s", {"context_window": 200000})["last_turn"], expected["last_turn"],
+                         "20 秒兜底必须重算最近轮")
+
+    def test_data_03_turn_reuse_stays_bounded_and_returns_independent_values(self):
+        self.session("s")
+        self.usage("r", "s", turn="t")
+        now = 1_000_000.0
+        with mock.patch.object(zusage.time, "time", return_value=now):
+            for index in range(40):
+                zusage._turn_state_version(self.con, "s", turn_id="t" if index % 2 == 0 else None)
+                zusage._speed_segments(self.con, "s")
+            self.assertLessEqual(len(zusage._SESS_CACHE), 34)
+        first = zusage._speed_segments(self.con, "s")
+        first[0]["v"] = -1
+        self.assertNotEqual(zusage._speed_segments(self.con, "s")[0]["v"], -1)
+
+    def test_data_03_turn_schema_without_update_time_uses_uncached_path(self):
+        self.session("s")
+        self.usage("r", "s", turn="t")
+        calls = []
+        original = zusage._turn_rate
+
+        def counted(rows, covers, per_model=None):
+            calls.append(1)
+            return original(rows, covers, per_model)
+
+        with mock.patch.object(zusage, "_turn_rate", side_effect=counted):
+            self.con.execute(
+                "insert into turn_usage values ('s','t','completed',1,0,0,0,60,30,0,0,0,100,1000,500)")
+            self.con.commit()
+            zusage._SESS_CACHE.clear()
+            zusage._SESS_REV.clear()
+            zusage._SESS_WM.clear()
+            zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+            self.con.execute("update turn_usage set output_tokens=90,computed_total_tokens=150")
+            self.con.commit()
+            updated = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+            zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(len(calls), 4, "会话均速可跨帧复用；最近轮无内容版本时每帧实时计算")
+        self.assertEqual(updated["last_turn"]["output"], 90)
+        self.assertFalse(any(key[2].startswith("last_turn:") for key in zusage._SESS_CACHE))
+
+    def test_data_03_speed_segments_key_uses_actual_covers(self):
+        self.session("s")
+        self.usage("r", "s", turn="t", started=1000, completed=11000,
+                   model="claude-opus-5-5", provider="provider-p")
+        empty = zusage._speed_segments(self.con, "s", frozenset())
+        covered = zusage._speed_segments(self.con, "s", frozenset({"provider-p"}))
+        with mock.patch.object(zusage, "_cached_session", side_effect=lambda con, sid, kind, fn: fn()):
+            self.assertEqual(covered, zusage._speed_segments(
+                self.con, "s", frozenset({"provider-p"})))
+            self.assertEqual(empty, zusage._speed_segments(self.con, "s", frozenset()))
+        self.assertNotEqual(empty, covered)
+
+    def test_data_03_last_turn_nested_models_are_independent(self):
+        pricing = self.isolated_pricing()
+        self.session("s")
+        self.usage("r", "s", turn="t", model="acceptance-model", provider="acceptance-provider")
+        self.con.execute("alter table turn_usage add column time_updated integer")
+        self.con.execute(
+            "insert into turn_usage values ('s','t','completed',1,0,0,0,60,30,0,0,0,100,1000,500,2000)")
+        self.con.commit()
+        self.write_pricing(pricing, 1)
+        first = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        expected = copy.deepcopy(first["last_turn"])
+        first["last_turn"]["models"][0]["model"] = "POISONED"
+        first["last_turn"]["models"][0]["rates"]["input"] = -1
+        first["last_turn"]["models"].append({"requests": 999999})
+        second = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(second["last_turn"], expected)
+
+    def test_data_03_same_timestamp_turn_update_uses_uncached_path(self):
+        self.session("s")
+        self.usage("r", "s", turn="t")
+        self.con.execute("alter table turn_usage add column time_updated integer")
+        self.con.execute(
+            "insert into turn_usage values ('s','t','completed',1,0,0,0,60,30,0,0,0,100,1000,500,1000)")
+        self.con.commit()
+        first = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(first["last_turn"]["output"], 30)
+        self.con.execute(
+            "update turn_usage set output_tokens=90,computed_total_tokens=150 where session_id='s' and turn_id='t'")
+        self.con.commit()
+        second = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            expected = zusage._session_snapshot(self.con, "s", {"context_window": 200000})
+        self.assertEqual(second["last_turn"], expected["last_turn"])
+        self.assertEqual(second["last_turn"]["output"], 90)
 
 
 if __name__ == "__main__":

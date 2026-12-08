@@ -1369,13 +1369,21 @@ _AGG_WM = {}
 
 def _usage_watermark(con):
     """(库身份, max(rowid))；取不到（内存库/列漂移/桩连接）返回 None。"""
+    scope = _FRAME_CONTEXT.get()
+    cache_key = ("watermark", "max")
+    if scope is not None and scope[0] is con and cache_key in scope[3]:
+        return scope[3][cache_key]
     try:
         dbkey = _db_cache_key(con)
         if dbkey is None:
-            return None
-        return (dbkey, con.execute("select max(rowid) from model_usage").fetchone()[0])
+            result = None
+        else:
+            result = (dbkey, con.execute("select max(rowid) from model_usage").fetchone()[0])
     except Exception:
-        return None
+        result = None
+    if scope is not None and scope[0] is con:
+        scope[3][cache_key] = result
+    return result
 
 
 def _wm_alive(wm_store, key, hit, con, now):
@@ -2316,7 +2324,7 @@ class _IncrState:
     # ---- 5. speed_history ----
     def _speed_delta_safe(self, con, delta, max_rid):
         """只有不会重选 Top-N 窗口时才复用已保留的轮次；否则回完整窗口重建。"""
-        if any(r[3] is None for r in delta):
+        if any(r[3] is None or r[20] is None for r in delta):
             return False
         incoming = {(r[2], r[3]) for r in delta
                     if r[6] == "completed" and (r[7] is None or r[7] == "main_turn")
@@ -2353,6 +2361,7 @@ class _IncrState:
     def _ensure_speed_history(self, con):
         if "speed_history" in self.ready:
             return
+        self.sh_turns = None
         windows, self.sh_truncated = self._speed_window(con, self.last_rowid)
         windows = list(windows)
         self.sh_turns = {
@@ -2758,6 +2767,7 @@ def _cached_session(con, sid, kind, fn):
     full = (dbkey, sid, kind)
     hit = _SESS_CACHE.get(full)
     st = _incr_get(con)
+    scope = _FRAME_CONTEXT.get()
     rev = ((st.epoch, st.sess_rev.get(sid, 0))
            if st is not None and st.sess_rev_complete else None)
     if hit is not None:
@@ -2767,6 +2777,10 @@ def _cached_session(con, sid, kind, fn):
             return hit[1]
         if rev is None and _wm_alive(_SESS_WM, full, hit, con, now):
             return hit[1]
+        if rev is not None and full not in _SESS_REV:
+            _SESS_CACHE.pop(full, None)
+            _SESS_WM.pop(full, None)
+            _SESS_REV.pop(full, None)
     wm = _usage_watermark(con)   # 先于 fn()：期间新写入只让存下的水位偏旧→下次重算（安全方向）
     val = fn()
     if rev is not None:
@@ -2774,8 +2788,11 @@ def _cached_session(con, sid, kind, fn):
         after_rev = ((after_st.epoch, after_st.sess_rev.get(sid, 0))
                      if after_st is not None and after_st.sess_rev_complete else None)
         if after_rev != rev:
-            rev = None
-            wm = None
+            # fn() 基于旧 revision 计算。不能把结果认证成新 revision，也不能让 TTL 复用它。
+            _SESS_CACHE.pop(full, None)
+            _SESS_WM.pop(full, None)
+            _SESS_REV.pop(full, None)
+            return val
     if len(_SESS_CACHE) > 32:
         _SESS_CACHE.clear()   # 保险防膨胀：清空只损失缓存，不损正确性
         _SESS_WM.clear()
@@ -2885,6 +2902,8 @@ def _project_members(con, project_id, pkey, fresh=False):
               "signature": (tuple(tuple(row) for row in rows),
                             tuple((child, tuple(sorted(parents)))
                                   for child, parents in sorted(parent_to_mains.items())))}
+    if scope is not None and scope[0] is con:
+        scope[3][cache_key] = result
     return result
 
 
@@ -4498,6 +4517,22 @@ def _models_cost_from_rows(rows, per_model=None):
     return models, total
 
 
+def _turn_state_version(con, sid, covers=frozenset(), turn_id=None):
+    st = _incr_get(con)
+    if st is None or not st.sess_rev_complete:
+        return None
+    if turn_id:
+        # 宿主不保证 time_updated 随内容更新；无法证明内容版本时保持原实时计算。
+        return None
+    try:
+        cover_key = (tuple(sorted(covers.by_model.items())),
+                     tuple(sorted(covers.by_provider)), tuple(sorted(covers.heterogeneous)))
+    except AttributeError:
+        cover_key = tuple(sorted(covers))
+    return (st.epoch, st.sess_rev.get(sid, 0),
+            _speed_pricing_gen(), cover_key)
+
+
 def _scope_models_cost(con, where, args, per_model=None):
     """按范围（本轮/今日/子代理）产出 (models 明细, 费用总额)，结构与 _session_models_cost 一致。
     v202：本轮/今日/子代理 tooltip 的模型明细块与费用行共用这一条分组查询。
@@ -5337,82 +5372,88 @@ def _speed_segments(con, sid, covers=frozenset()):
     i/o=轮内已完成行输入/输出合计、n=轮内已完成请求数、c=轮预估费用 USD（价表模块
     缺失或计价失败省略字段）。t 为轮内最后完成时间毫秒；先取最近 3×10 个轮窗口再取
     行，无效轮顺延补位，按轮完成时间升序返回。"""
-    windows = con.execute(
-        """select turn_id, max(completed_at) from model_usage
-           where session_id=? and status='completed'
-             and (query_source is null or query_source='main_turn')
-           group by turn_id order by 2 desc, turn_id limit ?""",
-        (sid, _SPEED_SEGS_MAX * 3),
-    ).fetchall()
-    if not windows:
-        return []
-    ids = [w[0] for w in windows if w[0] is not None]
-    groups = {}
-    if ids:
-        marks = ",".join("?" * len(ids))
-        for row in con.execute(
-            f"""select turn_id, output_tokens, input_tokens, cache_read_input_tokens,
-                       cache_creation_input_tokens, first_token_at, completed_at, started_at,
-                       reasoning_tokens, model_id, provider_id
-                from model_usage where session_id=? and status='completed'
-                  and (query_source is null or query_source='main_turn') and turn_id in ({marks})""",
-            (sid, *ids),
-        ):
-            groups.setdefault(row["turn_id"], []).append(row)
-    if any(w[0] is None for w in windows):
-        # turn_id 缺失的旧行归并为一组（SQLite group by 同样把 NULL 归为一类）
-        for row in con.execute(
-            """select turn_id, output_tokens, input_tokens, cache_read_input_tokens,
-                      cache_creation_input_tokens, first_token_at, completed_at, started_at,
-                      reasoning_tokens, model_id, provider_id
-               from model_usage where session_id=? and status='completed'
-                 and (query_source is null or query_source='main_turn') and turn_id is null
-               order by completed_at desc, rowid desc limit 500""",
-            (sid,),
-        ):
-            groups.setdefault(None, []).append(row)   # 防御上限 500 行（取最近）：turn_id 缺失的存量超长会话截断聚合（n/i/o 为截断内合计，t 仍为全组最后完成）
-    out = []
-    for tid, _ in windows:
-        rows = groups.get(tid)
-        if not rows:
-            continue
-        valid_out = valid_ms = 0
-        best_out, best_model = -1.0, ""
-        tin = tout = 0
-        cost_groups = {}
-        for row in rows:
-            tokens = row["output_tokens"] or 0
-            tin += row["input_tokens"] or 0
-            tout += tokens
-            key = (row["model_id"] or "", row["provider_id"] or "")
-            acc = cost_groups.setdefault(key, [0, 0, 0, 0])
-            acc[0] += row["input_tokens"] or 0
-            acc[1] += tokens
-            acc[2] += row["cache_read_input_tokens"] or 0
-            acc[3] += row["cache_creation_input_tokens"] or 0
-            gen_ms = _row_gen_ms(row, covers)
-            if tokens > 0 and gen_ms and _TPS_MIN_GEN_MS <= gen_ms < _TPS_MAX_GEN_MS:
-                valid_out += tokens
-                valid_ms += gen_ms
-                if tokens > best_out:
-                    best_out, best_model = tokens, row["model_id"] or ""
-        if not valid_ms:
-            continue
-        seg = {"v": valid_out / (valid_ms / 1000), "t": max(r["completed_at"] or 0 for r in rows)}
-        if best_model:
-            seg["m"] = best_model
-        seg["i"], seg["o"], seg["n"] = tin, tout, len(rows)
-        if _pricing is not None:
-            try:
-                seg["c"] = _pricing.merge_model_costs(
-                    [(k[0], k[1], g[0], g[1], g[2], g[3]) for k, g in cost_groups.items()])[0]
-            except Exception:
-                pass   # 计价失败省略费用字段，不拖垮快照（同 _scope_cost 口径）
-        out.append(seg)
-        if len(out) >= _SPEED_SEGS_MAX:
-            break
-    out.reverse()
-    return out
+    def compute():
+        windows = con.execute(
+            """select turn_id, max(completed_at) from model_usage
+               where session_id=? and status='completed'
+                 and (query_source is null or query_source='main_turn')
+               group by turn_id order by 2 desc, turn_id limit ?""",
+            (sid, _SPEED_SEGS_MAX * 3),
+        ).fetchall()
+        if not windows:
+            return []
+        ids = [w[0] for w in windows if w[0] is not None]
+        groups = {}
+        if ids:
+            marks = ",".join("?" * len(ids))
+            for row in con.execute(
+                f"""select turn_id, output_tokens, input_tokens, cache_read_input_tokens,
+                           cache_creation_input_tokens, first_token_at, completed_at, started_at,
+                           reasoning_tokens, model_id, provider_id
+                    from model_usage where session_id=? and status='completed'
+                      and (query_source is null or query_source='main_turn') and turn_id in ({marks})""",
+                (sid, *ids),
+            ):
+                groups.setdefault(row["turn_id"], []).append(row)
+        if any(w[0] is None for w in windows):
+            for row in con.execute(
+                """select turn_id, output_tokens, input_tokens, cache_read_input_tokens,
+                          cache_creation_input_tokens, first_token_at, completed_at, started_at,
+                          reasoning_tokens, model_id, provider_id
+                   from model_usage where session_id=? and status='completed'
+                     and (query_source is null or query_source='main_turn') and turn_id is null
+                   order by completed_at desc, rowid desc limit 500""",
+                (sid,),
+            ):
+                groups.setdefault(None, []).append(row)
+        out = []
+        for tid, _ in windows:
+            rows = groups.get(tid)
+            if not rows:
+                continue
+            valid_out = valid_ms = 0
+            best_out, best_model = -1.0, ""
+            tin = tout = 0
+            cost_groups = {}
+            for row in rows:
+                tokens = row["output_tokens"] or 0
+                tin += row["input_tokens"] or 0
+                tout += tokens
+                key = (row["model_id"] or "", row["provider_id"] or "")
+                acc = cost_groups.setdefault(key, [0, 0, 0, 0])
+                acc[0] += row["input_tokens"] or 0
+                acc[1] += tokens
+                acc[2] += row["cache_read_input_tokens"] or 0
+                acc[3] += row["cache_creation_input_tokens"] or 0
+                gen_ms = _row_gen_ms(row, covers)
+                if tokens > 0 and gen_ms and _TPS_MIN_GEN_MS <= gen_ms < _TPS_MAX_GEN_MS:
+                    valid_out += tokens
+                    valid_ms += gen_ms
+                    if tokens > best_out:
+                        best_out, best_model = tokens, row["model_id"] or ""
+            if not valid_ms:
+                continue
+            seg = {"v": valid_out / (valid_ms / 1000), "t": max(r["completed_at"] or 0 for r in rows)}
+            if best_model:
+                seg["m"] = best_model
+            seg["i"], seg["o"], seg["n"] = tin, tout, len(rows)
+            if _pricing is not None:
+                try:
+                    seg["c"] = _pricing.merge_model_costs(
+                        [(k[0], k[1], g[0], g[1], g[2], g[3]) for k, g in cost_groups.items()])[0]
+                except Exception:
+                    pass
+            out.append(seg)
+            if len(out) >= _SPEED_SEGS_MAX:
+                break
+        out.reverse()
+        return out
+
+    rev = _turn_state_version(con, sid, covers)
+    if rev is None:
+        return compute()
+    value = _cached_session(con, sid, "speed_segs:" + repr(rev), compute)
+    return [dict(segment) for segment in value]
 
 
 def _session_snapshot(con, sid, cfg):
@@ -5483,12 +5524,14 @@ def _session_snapshot(con, sid, cfg):
     sess_av = _cached_session(con, sid, "sess_av", _sess_av)
     # 本轮数据源 = turn_usage 表的每轮完整聚合（v30 起，替代从 model_usage 手工按轮求和）：
     # 自带请求/重试/工具/工具错误计数与 reasoning 拆分，一轮一行。
-    lt = {"requests": 0, "retries": 0, "tool_calls": 0, "tool_errors": 0, "input": 0,
-          "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
-          "total": 0, "duration_ms": 0, "ttft_ms": 0, "avg_duration_ms": 0, "avg_ttft_ms": 0,
-          "started": 0, "ended": 0,
-          "tps": 0, "rated_output": 0, "unrated_output": 0, "gen_ms": 0}
-    if last and last["turn_id"]:
+    def last_turn():
+        lt = {"requests": 0, "retries": 0, "tool_calls": 0, "tool_errors": 0, "input": 0,
+              "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
+              "total": 0, "duration_ms": 0, "ttft_ms": 0, "avg_duration_ms": 0, "avg_ttft_ms": 0,
+              "started": 0, "ended": 0,
+              "tps": 0, "rated_output": 0, "unrated_output": 0, "gen_ms": 0}
+        if not last or not last["turn_id"]:
+            return lt
         t = con.execute(
             """select coalesce(model_request_count,0), coalesce(model_retry_count,0),
                       coalesce(tool_call_count,0), coalesce(tool_error_count,0),
@@ -5563,6 +5606,13 @@ def _session_snapshot(con, sid, cfg):
             lt["cost_usd"] = turn_cost
         if turn_models:
             lt["models"] = turn_models   # v202：本轮 tooltip 模型明细块（与项目累计同构）
+        return lt
+
+    rev = _turn_state_version(con, sid, covers, last["turn_id"] if last else None)
+    if rev is None:
+        lt = last_turn()
+    else:
+        lt = copy.deepcopy(_cached_session(con, sid, "last_turn:" + repr(rev), last_turn))
     lr = (latest_at,)
     active = bool(lr and lr[0] and int(time.time() * 1000) - lr[0] < SESSION_TIMEOUT_MS)
     rate = _last_valid_rate(con, sid, last, covers, is_child=is_child)

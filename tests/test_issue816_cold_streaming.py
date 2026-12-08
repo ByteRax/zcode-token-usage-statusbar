@@ -452,6 +452,45 @@ class ColdStreamingTests(unittest.TestCase):
         with mock.patch.object(zusage, "_incr_get", return_value=None):
             self.assertEqual(actual, zusage._speed_history(self.con))
 
+    def test_cold02_new_turns_preserve_delta_time_order(self):
+        original_limit = zusage._SPEED_HISTORY_MAX_TURNS
+        zusage._SPEED_HISTORY_MAX_TURNS = 2
+        self.addCleanup(setattr, zusage, "_SPEED_HISTORY_MAX_TURNS", original_limit)
+        for sid in ("a", "b", "c"):
+            self._session(sid)
+        self._many([self._row("a", "a", "a", 100000, outp=10)])
+        zusage._speed_history(self.con)
+        writer = sqlite3.connect(self.db_path)
+        try:
+            self._many([
+                self._row("b", "b", "b", 300000, outp=20),
+                self._row("c", "c", "c", 200000, outp=30),
+            ], con=writer)
+        finally:
+            writer.close()
+        actual = zusage._speed_history(self.con)
+        self.assertEqual([(turn["t"], turn["o"]) for turn in actual["turns"]],
+                         [(200000, 30), (100000, 20)])
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(actual, zusage._speed_history(self.con))
+
+    def test_cold02_repeated_ready_rebuild_reloads_selected_turn(self):
+        original_limit = zusage._SPEED_HISTORY_MAX_TURNS
+        zusage._SPEED_HISTORY_MAX_TURNS = 2
+        self.addCleanup(setattr, zusage, "_SPEED_HISTORY_MAX_TURNS", original_limit)
+        self._session("s")
+        self._many([
+            self._row("old-a", "s", "old", 100000, outp=10),
+            self._row("other", "s", "other", 200000, outp=20),
+        ])
+        zusage._speed_history(self.con)
+        state = zusage._INCR_STATES[zusage._db_cache_key(self.con)]
+        state.sh_turns[("s", "old")] = state.sh_turns[("s", "old")].copy()
+        state.sh_turns[("s", "old")]["n"] = 0
+        state.ready.discard("speed_history")
+        state._ensure_speed_history(self.con)
+        self.assertEqual(state.sh_turns[("s", "old")]["n"], 1)
+
     def test_cold02_incremental_null_turn_delta_respects_500_cap(self):
         original_limit = zusage._SPEED_HISTORY_MAX_TURNS
         zusage._SPEED_HISTORY_MAX_TURNS = 8
