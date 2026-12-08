@@ -271,7 +271,7 @@ def main(argv=None):
     base_failed, base_locatable = set(), True
     if afford_full():
         base_sha_full = (rev_parse(wt, "HEAD") or args.base)
-        report, wall, kept = gate_full(wt, None, out_dir)
+        report, wall, kept = gate_full(wt, out_dir)
         base_failed, base_locatable = failed_files(report)
         collect("base", str(args.base)[:10], base_sha_full, "(root)", None, report, 0.0, wall, kept)
         print(f"[基线] 既有失败 {len(base_failed)} 个文件（locatable={base_locatable}）")
@@ -287,7 +287,7 @@ def main(argv=None):
         if plan_payload is None:
             print(f"[commit {sha[:10]}] 计划失败：{err}")
             continue
-        report, full_wall, kept = gate_full(wt, parent, out_dir)
+        report, full_wall, kept = gate_full(wt, out_dir)
         collect("commit", sha[:10], sha, parent, plan_payload, report, plan_wall, full_wall, kept)
 
     # 2) 对抗变异（candidate = 基线 + 脏改动；checkout --force 本身就会还原上一轮的脏改动）
@@ -309,7 +309,7 @@ def main(argv=None):
         if plan_payload is None:
             print(f"[mutation {rel}] 计划失败：{err}")
             continue
-        report, full_wall, kept = gate_full(wt, args.base, out_dir)
+        report, full_wall, kept = gate_full(wt, out_dir)
         collect("mutation", f"{rel}: {note}", rev_parse(wt, "HEAD") or "(dirty)", args.base,
                 plan_payload, report, plan_wall, full_wall, kept)
         applied += 1
@@ -348,7 +348,7 @@ def main(argv=None):
         if plan_payload is None:
             print(f"[{kind} {rel}] 计划失败：{err}")
             continue
-        report, full_wall, kept = gate_full(wt, args.base, out_dir)
+        report, full_wall, kept = gate_full(wt, out_dir)
         collect(kind, rel, rev_parse(wt, "HEAD") or "(dirty)", args.base,
                 plan_payload, report, plan_wall, full_wall, kept)
         l1_done += 1
