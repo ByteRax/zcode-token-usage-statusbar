@@ -406,11 +406,11 @@ test('v685 supnav row: one nav button at the bottom above the live region; click
   assert.ok(ctx.mpModal.querySelector('.zu-cs-supnav') === null, '名单弹窗无二维码导航行（单向入口在二维码侧）');
 });
 
-/* v695（每日巡检 WDA-131）：短视口的内滚落在 .zu-cs-overview 自己身上——纵向 flex 子项缺省 min-height:auto 不收缩，
+/* v697（每日巡检 WDA-131）：短视口的内滚落在 .zu-cs-overview 自己身上——纵向 flex 子项缺省 min-height:auto 不收缩，
  * 两张艺术码卡与导航行会画出圆角框外（名单视图靠 .zu-sup-body 内滚，二维码视图此前没有对应规则）。壳的 76vh 只约束
  * 内容盒，单补内滚会让原先装得下的高度（隔离 Chromium 实测 800×500）多出一条滚动条，所以高度帽一并改成按视口留边。
  * 源码契约钉；像素表现由真实渲染验收。 */
-test('contact-support overview is its own scroll container on short viewports (v695 source lock)', () => {
+test('contact-support overview is its own scroll container on short viewports (v697 source lock)', () => {
   const css = readOverlayPart('06-instance-dom-and-styles.js');
   const scroll = '".zu-cs-overview{min-height:0;overflow-y:auto}"';   // 连引号一起找：台账行里提到同一段文字不算
   assert.ok(css.includes(scroll), '内滚规则缺失：短视口下内容画出圆角框外');

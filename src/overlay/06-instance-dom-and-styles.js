@@ -548,9 +548,10 @@
      * → v692 宠物终态标签泡自动退场：状态标签（已完成/已出错/已取消）自带 10 秒 TTL——宿主终态后相位恒 success、引擎又先置 idle 吞掉后续快照沿，常驻标签泡永无收口一直挂在宠物头顶；运行中标签保持常驻，有界 flavor 泡到期归 flavor 自己的 TTL，常驻 work 台词泡承接终态标签也进 TTL（chatty 档主路径）
      * → v693 month 时区宽容窗（用户实报）：UTC 基准让东八区维护者当天录不进本地当天——带日形态比较放宽 24h（防伪造仍是有界：最多允许本地「今天」）；域/CLI 同步＋fixture 2 份
      * → v694 项目行运行圈改宿主同款弧线（2026-12-08 用户实报「没有转动的动画」并附宿主转圈参考件）：活体探针实证 v578 的 1.5px border 圆弧环 transform 确实在动（键帧注册、playState running、宿主动画能力正常、活体页隐藏探针三采样值转动），但 12px 面积＋单缺口细边环的旋转肉眼不可辨——按参考件改与宿主会话行转圈完全同款：ZU_ICONS 新增 loaderCircle（lucide loader-circle，体内 stroke-width 2 覆盖＝12px 实效 ≈1px 与宿主 16px×1.5 等重，grip/chat 先例），05 分片 zuProjRunBuild 改 innerHTML=zuIcon("loaderCircle",12)（固定工厂产物无用户输入，05-market-nav 同款；typeof zuIcon 守卫＝pet-center 沙箱先例；裸 <svg 不新增，工厂是全部线性图标唯一 <svg 出口的棘轮契约保持），.zu-proj-run>svg 显式 display:block/100% 定宽高（v688 svg reset 教训）；旋转动画引用宿主自家 @keyframes spin（参考件 animate-spin 的动画源，真机 CSSOM 实证注册且活跃、与宿主改动同进退），zuProjRunSpin 键帧与 prefers-reduced-motion 守卫退役（宿主 animate-spin 无守卫，守卫会复现「圈停宿主转」异貌）；颜色改 color: Token 链喂 currentColor（Token→宿主变量→字面量回退链字符串不变）。回归：tests/overlay-project-running-spinner.test.cjs 源码契约钉（spin 键帧引用、旧键帧与守卫零残留、00 注册 loaderCircle、05 zuIcon 调用、svg display:block 钉）；四处 VERSION 钉随批顺延 v694（overlay-notes 两处/market-chip/subagent-row/substat，subagent-row 与 substat 读构建产物须 rebuild）＋task-background-running 的 loaderCircle 摘除钉改复辟钉。inject-main、快照协议、Python 零改动。编 v694：原编 v691/v692/v693 三度被并行批（#795/#796/#797）抢先落库，按合入顺序顺延
-     * → v695 联系与支持弹窗短视口内滚（每日巡检 WDA-131，上轮记录 W9-1；2026-12-08）：壳 .zu-mp-modal 的 max-height:76vh 只约束内容盒（content-box），内容高过它时先溢进下内边距、再画出圆角框外——隔离 Chromium 实测 800×400 两张艺术码卡的说明与「查看支持者名单」行落在壳外 72px（#786 加 supnav 行后更易触发；v652 注释与 specs/contact-support.md 写的「短屏靠壳 max-height 内滚」在实现里并不成立）。只给 .zu-cs-overview 加内滚不够：壳仍按 76vh 截，800×500 这种原先装得下的高度会多出一条滚动条、二维码底部被裁约 17px（实测）；所以高度帽一并改成 calc(100vh - 74px)——按视口留 16px 上下边，壳是 content-box，帽要连 40px 内边距与 2px 边框一起扣（只减 32px 时壳会比视口高出 10px，实测 800×400 顶部到 −12.5px）；内容装得下时与原先一样不滚，装不下才由 .zu-cs-overview{min-height:0;overflow-y:auto} 内滚（.zu-sup-body 同款做法）；宽度断点、卡片与颜色规则零改动。回归：tests/overlay-contact-support.test.cjs 源码契约钉（高度帽与内滚规则在位、后续规则不改写 overflow）；四处 VERSION 钉随批顺延 v695（overlay-notes/market-chip/subagent-row/substat，后两者读构建产物须 rebuild）。
+     * → v696 速度格并行数角标削顶修复（2026-12-08 用户实报截图「子上面的数量，超出顶部被裁剪了」）：v683 的 .zu-si-cnt top:-4px 在真机削顶 2px（根因与修法见上方 v683 注释块内的 v696 注记；无头 Chrome 按产物原样 CSS 量矩形复测：旧值两档字号均精确复现 badgeTop 1<cellTop 3 的 2px 削顶、新值 badgeTop 5=内容盒顶 0 削顶；当年 v683 夹具放行疑因图标按 16px 固定尺寸假设）；.zu-si-cnt CSS 原文锁随改（tests/overlay-speed-slot）。编 v696：原编 v686（基线 514c86ab=v685 之后下一个空位），推送前 fork/main 已落 v686 鸣谢与支持批与 v687~v694 各线，v695 在途（性能 P1 与 #805），按合入顺序顺延取 v696
+     * → v697 联系与支持弹窗短视口内滚（每日巡检 WDA-131，上轮记录 W9-1；2026-12-08）：壳 .zu-mp-modal 的 max-height:76vh 只约束内容盒（content-box），内容高过它时先溢进下内边距、再画出圆角框外——隔离 Chromium 实测 800×400 两张艺术码卡的说明与「查看支持者名单」行落在壳外 72px（#786 加 supnav 行后更易触发；v652 注释与 specs/contact-support.md 写的「短屏靠壳 max-height 内滚」在实现里并不成立）。只给 .zu-cs-overview 加内滚不够：壳仍按 76vh 截，800×500 这种原先装得下的高度会多出一条滚动条、二维码底部被裁约 17px（实测）；所以高度帽一并改成 calc(100vh - 74px)——按视口留 16px 上下边，壳是 content-box，帽要连 40px 内边距与 2px 边框一起扣（只减 32px 时壳会比视口高出 10px，实测 800×400 顶部到 −12.5px）；内容装得下时与原先一样不滚，装不下才由 .zu-cs-overview{min-height:0;overflow-y:auto} 内滚（.zu-sup-body 同款做法）；宽度断点、卡片与颜色规则零改动。回归：tests/overlay-contact-support.test.cjs 源码契约钉（高度帽与内滚规则在位、后续规则不改写 overflow）；四处 VERSION 钉随批顺延 v697（overlay-notes/market-chip/subagent-row/substat，后两者读构建产物须 rebuild）。编 v697：原编 v695，#808 先落库取 v696，按合入顺序顺延
      */
-    var VERSION = "v695";
+    var VERSION = "v697";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -869,9 +870,9 @@
        * 条面格挂在图标右上角（.zu-siw 相对包裹、.zu-si-cnt 绝对定位，07 分片 zuSpeedIconHtml 出）——
        * 不占格面文本宽度（v485 五字符带单位预算仅 3.5px），窄档与药丸紧张档去标签去单位也去不掉它；
        * 精简 chip（.zu-tsb，无图标）用面内上标 .zu-sp-sup（<sup> 语义、字号走令牌 calc、relative 上移
-       * 不扩行框）。角标继承当前色不新增裸色。 */
+       * 不扩行框）。角标继承当前色不新增裸色。v696（用户实报截图「子上面的数量，超出顶部被裁剪了」）：top:-4px 是按无头夹具定的（图标按 16px 固定尺寸假设，该组合恰不削），真机基础 .ico 是字号令牌 14px、.it 纵向内距只有 2px（padding:2px 7px），角标顶恰出格子盒 2px 被 .it.zu-speed 的 overflow:hidden（v477 兜底）与 .zu-main 的 overflow-y:hidden 双层削顶；top:0 顶对齐图标顶（基线对齐下图标顶=.zu-live 最高点），任何档位/缩放都在裁剪盒内，上标观感保留（角标整体仍高于「子」帽线约 6px）；chip 面内上标 .zu-sp-sup 的 -4px 是行内相对上移、仍在行框内，不动 */
       ".zusage-root .it.zu-speed .zu-siw{position:relative;display:inline-flex;flex:0 0 auto}" +
-      ".zusage-root .it.zu-speed .zu-si-cnt{position:absolute;top:-4px;right:-6px;font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}" +
+      ".zusage-root .it.zu-speed .zu-si-cnt{position:absolute;top:0;right:-6px;font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}" +
       ".zu-tsb .zu-sp-sup{font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;vertical-align:baseline;position:relative;top:-4px}" +
       /* v461 子代理面「子·X」（用户规格）：间隔点在标签末尾、与数值贴紧——负外边距抵消 .zu-live 的 gap:5px
        * （.zu-live 的 gap 只此一处定义、各档位都是 5px；改 gap 时这里一起动）。子代理面（glue）由 07 分片加 zu-sp-glue */
@@ -1999,10 +2000,10 @@
       ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".zu-rc-tip .zu-rc-ff-srow{padding-left:10px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
       /* v652 联系与支持弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/contact-support.md）——单视图双卡、
-       * 196px 艺术码；≤460px 视口单列、短屏靠壳 max-height 内滚（v695：壳的高度帽改按视口留边，内滚容器是
+       * 196px 艺术码；≤460px 视口单列、短屏靠壳 max-height 内滚（v697：壳的高度帽改按视口留边，内滚容器是
        * .zu-cs-overview）；颜色全走语义 Token
        * （c-success/c-warning 两条强调色形态已在 GOLD_FORMS 登记）。 */
-      /* v695：壳的 76vh 只约束内容盒（content-box），内容高过它时先溢进下内边距、再画出圆角框外（隔离 Chromium 实测
+      /* v697：壳的 76vh 只约束内容盒（content-box），内容高过它时先溢进下内边距、再画出圆角框外（隔离 Chromium 实测
        * 800×400：卡片说明与导航行落在壳外 72px）；高度帽改按视口留 16px 上下边——壳是 content-box，帽要连 40px 内边距
        * 与 2px 边框一起扣（100vh − 32 − 42），内容装得下时与原先一样不滚 */
       ".zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}" +
