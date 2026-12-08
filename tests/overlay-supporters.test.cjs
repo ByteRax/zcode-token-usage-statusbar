@@ -919,3 +919,33 @@ test('month with day renders YYYY.MM.DD (v691 user request)', () => {
   const months = [...ov.querySelectorAll('.zu-sup-month')].map((m) => m.textContent);
   assert.deepEqual(months, ['2025.12.08', '2025.01'], '带日显示 YYYY.MM.DD、只月保持 YYYY.MM');
 });
+
+
+test('v698: reopening renders the last good list instantly with a refreshing hint, then updates in place', () => {
+  const ctx = mkEnv();
+  const ov1 = ctx.open();
+  deliver(ctx, okPayload(mkRows(3)));
+  assert.equal(ov1.querySelectorAll('.zu-sup-person').length, 3);
+  ctx.cleanupMpModal();
+  assert.ok(!ctx.mpModal, '首弹窗已关');
+  // 第二次打开：无需回包即应有上次名单（v698 stale-while-revalidate）
+  const ov2 = ctx.open();
+  const personsBefore = ov2.querySelectorAll('.zu-sup-person').length;
+  assert.equal(personsBefore, 3, '打开瞬间即渲染上次名单（无 loading 空窗）');
+  assert.ok(ov2.querySelector('.zu-sup-status').textContent.indexOf('正在刷新') >= 0, '状态行提示刷新中');
+  assert.equal((ov2.querySelector('.zu-sup-count')||{}).textContent, '共 3 位支持者', '人数照常显示');
+  // 回包新数据原位更新
+  deliver(ctx, okPayload(mkRows(5)));
+  assert.equal(ov2.querySelectorAll('.zu-sup-person').length, 5, '回包后原位更新');
+  assert.ok(ov2.querySelector('.zu-sup-status').textContent.indexOf('正在刷新') < 0, '刷新提示消失');
+});
+
+test('v698: first-ever open still goes through loading (no last good yet)', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  const statebox = ov.querySelector('.zu-sup-statebox');
+  assert.equal(statebox.hidden, false, '首开无缓存走 loading 提示');
+  assert.match(statebox.textContent, /正在读取名单/);
+  deliver(ctx, okPayload(mkRows(2)));
+  assert.equal(ov.querySelectorAll('.zu-sup-person').length, 2);
+});
