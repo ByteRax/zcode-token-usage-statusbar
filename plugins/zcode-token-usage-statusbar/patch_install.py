@@ -1589,8 +1589,14 @@ def publish_external_pending(stage, source=None, operation="install"):
     就地替换被拒后转存）。与 prepare_tmp 同一套校验与 journal 语义；stage 一经移交，
     成功转存或失败清理都由本函数负责，调用方不再管理该文件。已有 pending 的
     operation 为 remove 时拒绝：自动补桥绝不覆盖用户的显式卸载意图——调用方的
-    锁外快照（pending_operation）存在 TOCTOU，以锁内判定为准（issue #67 二审）。"""
+    锁外快照（pending_operation）存在 TOCTOU，以锁内判定为准（issue #67 二审）。
+    stage 必须与运行目录同盘（发布是 os.replace 改名，跨盘 WinError 17 无法重试；
+    issue #783：外部调用者把 stage 放在别盘时此处 fail-fast 报因，不再落 WinError 17）。"""
     stage = Path(stage)
+    if stage.drive != TMP.drive:
+        raise PendingTmpError(
+            f"stage 必须与运行目录同盘（{TMP.drive}），当前在 {stage.drive or '(无盘符)'}："
+            "发布是 os.replace 改名，跨盘无法完成（WinError 17）。请先把 stage 移到同盘再调用。")
     source = source if source is not None else source_fingerprint(ASAR)
     with _target_lock():
         _sweep_stale_stages(TMP.parent)
