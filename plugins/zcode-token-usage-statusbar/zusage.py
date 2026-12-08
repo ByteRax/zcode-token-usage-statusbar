@@ -2322,8 +2322,11 @@ class _IncrState:
                     if r[6] == "completed" and (r[7] is None or r[7] == "main_turn")
                     and r[20] is not None}
         if len(self.sh_turns) < _SPEED_HISTORY_MAX_TURNS:
-            self.sh_truncated = self._speed_window(con, max_rid)[1]
-            return len(self.sh_turns) + len(incoming) <= _SPEED_HISTORY_MAX_TURNS + 64
+            old_window = self._speed_window(con, self.last_rowid)
+            new_window = self._speed_window(con, max_rid)
+            self.sh_truncated = new_window[1]
+            return (old_window == new_window
+                    and len(self.sh_turns) + len(incoming) <= _SPEED_HISTORY_MAX_TURNS + 64)
         if any(key not in self.sh_turns for key in incoming):
             return False
         old_window = self._speed_window(con, self.last_rowid)
@@ -2352,7 +2355,14 @@ class _IncrState:
             return
         windows, self.sh_truncated = self._speed_window(con, self.last_rowid)
         windows = list(windows)
-        self.sh_turns = {}
+        self.sh_turns = {
+            (sid, tid): {
+                "s": sid, "t": ct or 0, "b": None,
+                "valid_out": 0, "valid_ms": 0, "tin": 0, "tout": 0, "n": 0,
+                "models": {}, "cost_groups": {}, "_c": None,
+            }
+            for sid, tid, ct in windows
+        }
         if windows:
             def rows():
                 groups, null_pairs = {}, []
@@ -2403,19 +2413,17 @@ class _IncrState:
             if qs is not None and qs != "main_turn":
                 continue
             ct = r[20]
-            if ct is None:
-                continue
             sid = r[2]
             tid = r[3]
             key = (sid, tid)
             t = turns.get(key)
             if t is None:
                 t = turns[key] = {
-                    "s": sid, "t": ct, "b": None,
+                    "s": sid, "t": ct or 0, "b": None,
                     "valid_out": 0, "valid_ms": 0, "tin": 0, "tout": 0, "n": 0,
                     "models": {}, "cost_groups": {}, "_c": None,
                 }
-            elif ct > t["t"]:
+            elif ct and ct > t["t"]:
                 t["t"] = ct
             t["_c"] = None
             tokens = r[9] or 0

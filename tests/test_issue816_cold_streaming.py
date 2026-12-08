@@ -111,15 +111,16 @@ class ColdStreamingTests(unittest.TestCase):
             "insert into session (id,title,parent_id,project_id,directory) values (?,?,?,?,?)",
             (sid, sid, parent, project, directory))
 
-    def _many(self, rows):
-        self.con.executemany(
+    def _many(self, rows, con=None):
+        con = con or self.con
+        con.executemany(
             """insert into model_usage (
                 id,session_id,turn_id,model_id,provider_id,status,query_source,
                 input_tokens,output_tokens,reasoning_tokens,cache_read_input_tokens,
                 cache_creation_input_tokens,computed_total_tokens,tool_call_count,retry_count,
                 duration_ms,time_to_first_token_ms,started_at,first_token_at,completed_at
             ) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
-        self.con.commit()
+        con.commit()
 
     def _row(self, uid, sid, tid, ct, outp=100, inp=60, qs="main_turn", rowid=None):
         started = ct - 1000 if ct is not None else None
@@ -411,6 +412,43 @@ class ColdStreamingTests(unittest.TestCase):
         self._many([self._row("nullct-2", "s", "nullct-2", None)])
         actual = zusage._speed_history(self.con)
         self.assertTrue(actual["truncated"])
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(actual, zusage._speed_history(self.con))
+
+    def test_cold02_null_completed_prefix_rebuilds_new_turn(self):
+        original_limit = zusage._SPEED_HISTORY_MAX_TURNS
+        zusage._SPEED_HISTORY_MAX_TURNS = 2
+        self.addCleanup(setattr, zusage, "_SPEED_HISTORY_MAX_TURNS", original_limit)
+        self._session("s")
+        self._many([self._row("prefix", "s", "target", None, outp=10)])
+        self.assertEqual(zusage._speed_history(self.con)["turns"], [])
+        writer = sqlite3.connect(self.db_path)
+        try:
+            self._many([self._row("valid", "s", "target", 400000, outp=40)], con=writer)
+        finally:
+            writer.close()
+        actual = zusage._speed_history(self.con)
+        self.assertEqual([(turn["n"], turn["o"]) for turn in actual["turns"]], [(2, 50)])
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self.assertEqual(actual, zusage._speed_history(self.con))
+
+    def test_cold02_null_completed_reentry_preserves_tie_order(self):
+        original_limit = zusage._SPEED_HISTORY_MAX_TURNS
+        zusage._SPEED_HISTORY_MAX_TURNS = 2
+        self.addCleanup(setattr, zusage, "_SPEED_HISTORY_MAX_TURNS", original_limit)
+        self._session("s")
+        self._many([
+            self._row("prefix", "s", "old-null", None, outp=10),
+            self._row("newer", "s", "newer", 200000, outp=20),
+        ])
+        zusage._speed_history(self.con)
+        writer = sqlite3.connect(self.db_path)
+        try:
+            self._many([self._row("valid", "s", "old-null", 200000, outp=30)], con=writer)
+        finally:
+            writer.close()
+        actual = zusage._speed_history(self.con)
+        self.assertEqual([(turn["n"], turn["o"]) for turn in actual["turns"]], [(1, 20), (2, 40)])
         with mock.patch.object(zusage, "_incr_get", return_value=None):
             self.assertEqual(actual, zusage._speed_history(self.con))
 
