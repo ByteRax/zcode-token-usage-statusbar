@@ -1706,7 +1706,7 @@ test('v652 contact-support modal source contract: single view, inline assets, no
   assert.equal(fnSource.indexOf('开源不易'), -1, '致谢区文案已按用户拍板移除');
   const dom = readOverlayPart('06-instance-dom-and-styles.js');
   assert.match(dom, /"\.zu-cs-img\{display:block;width:100%;height:100%;object-fit:contain\}"/, '二维码正方形 contain 不变形（06 分片样式）');
-  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0}'), '桌面 520px 弹窗 + 20px 内边距');
+  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}'), '桌面 520px 弹窗 + 20px 内边距（v697：高度帽按视口留边，壳是 content-box，帽连内边距与边框一起扣）');
   assert.ok(dom.includes('@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}'), '窄可用宽度单列');
   assert.equal(dom.indexOf('.zu-cs-enlarged'), -1, '放大态样式已移除');
   assert.equal(dom.indexOf('zu-cs-notice'), -1, '致谢区样式已移除');
