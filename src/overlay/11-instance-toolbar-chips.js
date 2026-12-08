@@ -328,7 +328,8 @@
         var dsv = typeof zuSpDispPick === "function" ? zuSpDispPick(sv, Date.now()) : sv;
         if (dsv) {
           liveKindCur = "live";
-          livePhaseCur = sv.phase || "";
+          /* v713：签名值域随 zuSpeedPhaseSig（图标类型#个数）同源，compact→full 切换不再因旧相位值域必然失配 */
+          livePhaseCur = typeof zuSpeedPhaseSig === "function" ? zuSpeedPhaseSig(dsv) : (dsv && dsv.phase) || "";
           return { kind: "live", sv: sv, face: dsv };
         }
       } else if (typeof zuSpDispPick === "function") zuSpDispPick(null, Date.now());   // 无实时视图即清展示缓存

@@ -562,8 +562,9 @@
      * → v710 资源中心 Tooltip 按下保活（原 v502，2026-11-30 未上树线归位重放）：指针在 tip 内按下到松开之间后台刷新不重建——重建会把按下的那个按钮换掉，mouseup 落在新节点上、与 mousedown 目标没有共同祖先，click 不派发，这一下点击就被吞掉（应用页的运行时长每秒变一次，等于每秒重建一次，按住 40ms 的窗口里正好落了一次）。压下的刷新在松开/取消后的下一拍补上（setTimeout 排在紧随 mouseup 的 click 之后）；用户动作触发的重建不受此限；按下超过 10 秒按已松开处理（mouseup 丢失时不至于永久停刷新）。与 v706 诊断列表按压保护并存：本批是全 tip 范围的通用门（pointerdown/pointerup/pointercancel 三监听），v706 的 ZU_RC_TIP_DIAG_PRESS_AT 仍负责诊断页签滚动钉住与选择保护的精细化。回归锁 tests/overlay-resmon-tooltip.test.cjs。
      * → v711 Usage Inspector 3.1 增量优化（Issue #815 + 最终确认布局）：核心五指标与无边框 Magpie 模型排行保持不变；缓存命中率升格常驻扩展区第 1 瓦片（+4px/700，统一 statCacheEval 严格区分有效/真实0/未知/不适用/非法，按 raw ratio 四档着色并在 ZU_TOKENS.cache 登记双主题色，WCAG 对比度全宿主主题 ≥4.5:1，不触碰速度十档），缓存读取紧邻第 2 瓦片，输入缓存构成条三档密度均可见且按连续 raw 比例同档着色；元信息行改左侧原子活动摘要（representedMetricIds 去重工具/重试/错误，zusage.py 零新增 SQL 派生可选全范围 provider_count/provider_unknown，无完整源项诚实 DEFERRED）与右侧完整 24h 秒精度时间范围（无竖线无时间范围标签、逆序/非法显不可用并记诊断、禁 Date.now() 补填），移除目标四卡底部 .zu-stat-time 页脚（速度/工具等非目标卡零波及）；所属范围说明迁入可访问范围按钮与轻弹层（独立于放大镜详情入口，Esc 先收子弹层）；三档密度彻底解耦能力门控（仅改排版间距与模型 3/6/8、项目 3/5/8 切片），分析区收敛为「模型排行/趋势分析」与全部项目「项目排行/模型排行/趋势分析」（移除重复明细|排行子 Tab，本地视图解耦图表能力，趋势不可用展示静态真实原因，保存偏好与运行时回退分离，迁移幂等）；根治 E03 分析页签与图表 chips 按钮 pointerdown 只记槽不提交却被 click 误吞的点击失效缺陷，同步更新设置页密度说明与 specs/stat-inspector-3.md §10。编 v711：原编 v703，执行中 v704~v710 被并行批按合入顺序占用（含 #834 已先合入 Inspector 真机点击死修复与 statTipWidth 分档，本批吸收其形态并去掉重复实现），按合入顺序顺延
      * → v712 缓存命中率展示裁决「展示实际」（用户对 v711 实机 <100% 形态反馈「展示实际，不要这种的」）：statCacheEval 触界/跨档场景不再用 <N% 约等形态（<1%/<100%/<90%/<70%/<40% 整族退役），一律改两位小数实际值——浮点归一（Math.round(pct*1e10)）后走 4 位十进制整数路径向下截断（floor 浮点往返本身有损，69.99→69.98 实测），pct<0.005 极端极小值向上取整到 0.01%（仍 very-low 不跨档）；hover title 精确比率与原始值不变；G02 向量/渲染级断言与 spec §10.2 同步
+     * → v713 速度格运行状态图标语义化＋数量基线排列（2026-12-09 用户规格「子代理扳手图标语义不准确、角标拥挤、缺视觉层次」；RaxBox 视觉规格「三、最终确认的视觉规格」九态图）：①图标出口 zuSpeedIconHtml 改收整个展示视图、新增纯函数 zuSpeedIconKind 从 kind/phase/toolName 派生图标类型（subagent=单机器人 bot、并行 ≥2=错位叠层双机器人 bots、kind=tool 且 toolName=Agent（子代理暂无有效速度的合成态，08 synthesizeBackgroundStats 既有结构）也用单机器人、toolgroup=层叠、skill=代码、thinking=动效脑、普通工具=扳手、其余沿用 v77 相位映射）——层叠/代码路径与 02 分片 tooltip 左卡 icoPaths 同源（分片自包含不跨片引用）；机器人=lucide bot 同族 24 盒线性头形（圆角头+天线+双目点），叠层 0.78 缩比、组内 stroke-width 2.44 补偿保 1.9 视觉线宽。②数量与速度分离：v683 图标角标（.zu-siw/.zu-si-cnt 绝对定位）与 chip 上标（.zu-sp-sup）整体拆除，并行数量改走标签槽 .zu-sp-cnt（正常基线、tabular-nums、dim 低强调；图标↔数量 -2px 抵 gap 成 3px、数量↔速度 5px；药丸/紧张档 gap 3px 归零外边距），v696 削顶类问题随出盒定位消失；数量进标签槽后自动继承窄档/药丸紧张档「有数值去标签、roomy 回显」既有响应式合同。③条面/药丸子代理面去「子」/「子·」前缀（单子=图标+数值+单位；数量兜底保留「子」标识不伪造 0）；单位按 v485 口径放得下就带（无数量面 ≤6 字符、带数量面 ≤5 字符——1286.5+数量+单位超 6.6em，先让单位）；单位贴紧改留 3px（抵 5px gap 取 -2px）。④精简 chip 保留「子」语义：单子沿用「子·」/「子」贴紧、多子改基线「子×N」（上标退役）。⑤签名 zuSpeedPhaseSig 从「phase#个数」改「图标类型#个数」（livePhaseCur/liveIconCur 与实际渲染图标同源，12 分片 liveIconKind 测试缝值域扩充）——普通工具↔单子代理↔多子代理、Agent↔Skill↔工具组、个数增减全部走既有整格重写链换图标；zuSpDispPick/状态机/聚合口径/TPS_BANDS/tooltip 零改动。回归：tests/overlay-speed-slot.test.cjs 面模型/签名/图标出口/CSS 锁全量随改＋新增 5 个用例扩展覆盖，tests/overlay-update-live-scope、tests/overlay-bridge liveIconKind 随改。编 v713：原编 v712，推送前 fork/main 已落 v712（#841 缓存命中率展示裁决），按合入顺序顺延。
      */
-    var VERSION = "v712";
+    var VERSION = "v713";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -593,7 +594,7 @@
       gitChipCache = null, gitRefreshPath = "", gitRefreshRequestId = "",   // Git chip 节点与刷新状态
       gitLevel = "", gitAvailSig = "", gitAvailVal = 0, gitWidthCache = null,   // v383 Git chip 工具栏四级响应：持久等级（摘除重建不丢迟滞态）/avail 几何签名缓存/候选宽缓存
       liveTextCur = "", liveStatsCur = null, liveKindCur = "fallback", liveEl = null,   // v72：合并「生成速度」用
-      livePhaseCur = "", liveIconCur = "bolt",   // v77：当前 chip 阶段与图标（think=思考动效/bolt=闪电）——相位切换需整条重渲染
+      livePhaseCur = "", liveIconCur = "bolt",   // v77：当前 chip 阶段与图标；v713 值域=zuSpeedIconKind（think/wrench/bot/bots/layers/code/bolt）——图标或相位切换需整格重渲染
       tpsChipCache = null, lastView = null,   // v146：精简模式工具行速率 chip 与最近一次 render 会话视图（chip tooltip 摘要数据源）
       speedChartHover = -1, speedTipSess = "", speedTipRebuild = null,   // v232 速度柱状图：悬停段下标（-1=最新段）/归属会话守卫/tip 重建闭包
       speedSel = { range: "recent", period: "recent", dim: "time",
@@ -878,21 +879,24 @@
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-val:empty{display:none}" +
       ":is(.zusage-root .it.zu-speed,.zu-tsb)>.zu-live>.zu-sp-val{flex:0 0 auto;white-space:nowrap;text-align:left}" +
       ":is(.zusage-root .it.zu-speed,.zu-tsb)>.zu-live>.zu-sp-unit{flex:0 0 auto}" +
-      /* v683 并行子代理个数角标（用户规格「多个子代理的速度是叠加的，用户看起来会以为是一个的速度」）：
-       * 条面格挂在图标右上角（.zu-siw 相对包裹、.zu-si-cnt 绝对定位，07 分片 zuSpeedIconHtml 出）——
-       * 不占格面文本宽度（v485 五字符带单位预算仅 3.5px），窄档与药丸紧张档去标签去单位也去不掉它；
-       * 精简 chip（.zu-tsb，无图标）用面内上标 .zu-sp-sup（<sup> 语义、字号走令牌 calc、relative 上移
-       * 不扩行框）。角标继承当前色不新增裸色。v696（用户实报截图「子上面的数量，超出顶部被裁剪了」）：top:-4px 是按无头夹具定的（图标按 16px 固定尺寸假设，该组合恰不削），真机基础 .ico 是字号令牌 14px、.it 纵向内距只有 2px（padding:2px 7px），角标顶恰出格子盒 2px 被 .it.zu-speed 的 overflow:hidden（v477 兜底）与 .zu-main 的 overflow-y:hidden 双层削顶；top:0 顶对齐图标顶（基线对齐下图标顶=.zu-live 最高点），任何档位/缩放都在裁剪盒内，上标观感保留（角标整体仍高于「子」帽线约 6px）；chip 面内上标 .zu-sp-sup 的 -4px 是行内相对上移、仍在行框内，不动 */
-      ".zusage-root .it.zu-speed .zu-siw{position:relative;display:inline-flex;flex:0 0 auto}" +
-      ".zusage-root .it.zu-speed .zu-si-cnt{position:absolute;top:0;right:-6px;font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}" +
-      ".zu-tsb .zu-sp-sup{font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1;font-weight:600;font-variant-numeric:tabular-nums;vertical-align:baseline;position:relative;top:-4px}" +
-      /* v461 子代理面「子·X」（用户规格）：间隔点在标签末尾、与数值贴紧——负外边距抵消 .zu-live 的 gap:5px
-       * （.zu-live 的 gap 只此一处定义、各档位都是 5px；改 gap 时这里一起动）。子代理面（glue）由 07 分片加 zu-sp-glue */
+      /* v713 运行状态语义化图标与数量基线排列（用户规格「图标语义准确、数量与速度分离」）：
+       * 图标由 07 zuSpeedIconKind 从结构化字段派生（单/叠层机器人、扳手、层叠、代码、脑、闪电），
+       * 并行数量不再是图标角标（v683 的 .zu-siw/.zu-si-cnt 绝对定位拆除）也不做上标（v683 的
+       * .zu-sp-sup 拆除），改走标签槽 .zu-sp-cnt——正常基线、等宽数字、低强调（dim 由 07 分片
+       * 挂类），与速度不粘连；图标↔数量 3px（-2px 抵 5px gap；药丸中等/紧张档与默认条紧张档
+       * gap 本就 3px，归零外边距）、数量↔速度 5px（gap）。数量进标签槽后自然继承既有响应式合同：窄档/药丸紧张档「有数值去
+       * 标签」=先去单位再去数量（§5 空间顺序），极窄档仅剩数值；全称 ×N 仍在 aria/data-zu-full。
+       * v696 的角标削顶随出盒定位拆除一并消失。 */
+      ".zusage-root .it.zu-speed>.zu-live>.zu-sp-cnt{font-variant-numeric:tabular-nums;margin-left:-2px}" +
+      ".zusage-root.zu-pill.zu-speed-mid .it.zu-speed>.zu-live>.zu-sp-cnt,.zusage-root.zu-pill.zu-speed-tight .it.zu-speed>.zu-live>.zu-sp-cnt,.zusage-root.zu-tight .it.zu-speed>.zu-live>.zu-sp-cnt{margin-left:0}" +
+      /* v461 子代理面「子·X」标签与数值贴紧——v713 起仅精简 chip 的单子代理面使用（条面已去标签）；
+       * 负外边距抵消 .zu-live 的 gap:5px（.zu-live 的 gap 只此一处定义、各档位都是 5px；改 gap 时这里一起动） */
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-label.zu-sp-glue,.zu-tsb>.zu-live>.zu-sp-label.zu-sp-glue{margin-right:-5px}" +
-      /* v485 子代理面单位贴紧（用户规格「展示得下的时候不要隐藏 t/s」）：与标签 glue 同款负外边距抵消 gap；
-       * 药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量——五字符面带单位裁尾（宽裕 -3.5px、中等 -6.5px），
-       * 药丸上隐藏单位、维持 v461 面（仅紧张档有既有隐藏规则，中等/宽裕档由此条隐藏）。 */
-      ".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-5px}" +
+      /* v485 子代理面单位贴紧（用户规格「展示得下的时候不要隐藏 t/s」）；v713（用户规格「数值与单位留
+       * 3px 间距」）：抵消量 5px→2px、留 3px 间距——条面无数量面腾出旧标签位
+       * （≤6 字符带单位）、带数量面 ≤5 字符带单位；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量
+       * ——五字符面带单位裁尾（宽裕 -3.5px、中等 -6.5px），药丸上隐藏单位。 */
+      ".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-2px}" +
       ".zusage-root.zu-pill .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue{display:none}" +
       /* v478：窄档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面）——只有状态词、没有数值的面
        * （后台智能体合成的「正在派发」、工具未开跑的「正在执行」等）无条件去标签会剩图标+全空

@@ -925,16 +925,17 @@
         liveTextCur = view.text;
         if (!liveEl) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
         var liveCell = liveEl.closest ? liveEl.closest(".it") : null;
-        /* v683：并行子代理角标个数进相位签名（zuSpeedPhaseSig，07 分片；typeof 守卫与 zuSpDispPick
-         * 同款——VM 夹具可只桩 zuSpeedFaceHtml、不带 07 渲染助手）——同相位下个数 2→3/3→2 也整格重写换角标 */
+        /* v683：并行子代理个数进签名；v713：图标类型进签名（zuSpeedPhaseSig/zuSpeedIconKind，07 分片；
+         * typeof 守卫与 zuSpDispPick 同款——VM 夹具可只桩 zuSpeedFaceHtml、不带 07 渲染助手）——
+         * 同相位下个数 2→3/3→2 与普通工具↔单子代理↔多子代理等图标切换都整格重写 */
         var phaseSig = typeof zuSpeedPhaseSig === "function" ? zuSpeedPhaseSig(view) : phase;
         if (phaseSig !== livePhaseCur) {
-          /* 相位切换（思考↔工具↔正文↔完成；v683 起同相位的并行子代理个数变化也算）：只重写本格
-           * （图标 + 面同拍换），格元素、焦点、tooltip 锚点与折叠属性原地保留——此前每次相位切换都
-           * 整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽探针重测）。找不到格元素
-           * （VM 字符串回放夹具）时回退整条渲染。 */
+          /* 相位切换（思考↔工具↔正文↔完成；v683 起同相位的并行子代理个数变化、v713 起运行状态
+           * 图标类型变化也算）：只重写本格（图标 + 面同拍换），格元素、焦点、tooltip 锚点与折叠属性
+           * 原地保留——此前每次相位切换都整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽
+           * 探针重测）。找不到格元素（VM 字符串回放夹具）时回退整条渲染。 */
           if (!liveCell) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
-          liveCell.innerHTML = zuSpeedIconHtml(phase, typeof zuSpeedSubCnt === "function" ? zuSpeedSubCnt(view) : 0) +
+          liveCell.innerHTML = zuSpeedIconHtml(view) +
             '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
           liveEl = liveCell.querySelector(".zu-live");
           livePhaseCur = phaseSig;
@@ -956,7 +957,8 @@
           }
         }
         }
-        liveIconCur = phase === "thinking" ? "think" : phase === "tool" ? "tool" : phase ? "generate" : "bolt";
+        liveIconCur = typeof zuSpeedIconKind === "function" ? zuSpeedIconKind(view)   // v713：与实际渲染图标同源（值域 think/wrench/bot/bots/layers/code/bolt）
+          : phase === "thinking" ? "think" : phase === "tool" ? "wrench" : "bolt";
         zuSpeedCellSync(liveCell, view.text, rview && rview.text);
         var cls = "zu-live " + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "");
         if (liveEl.className !== cls) liveEl.className = cls;
