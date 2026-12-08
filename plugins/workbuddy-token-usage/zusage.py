@@ -7791,7 +7791,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 ids.insert(0, fs)
         force_set = set(force_sids)
         full_n = len(force_sids) + 3
-        if con is not None and ids:
+        if con is not None and ids and getattr(con, "row_factory", None) is sqlite3.Row:
             frame_scope = _FRAME_CONTEXT.get()
             if frame_scope is not None and frame_scope[0] is con:
                 srows_cache = frame_scope[3].setdefault("session_rows", {})
@@ -7802,7 +7802,8 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                             part = need_srows[off:off + 500]
                             qm = ",".join("?" * len(part))
                             for sr in con.execute(f"select * from session where id in ({qm})", part):
-                                srows_cache[sr["id"]] = sr
+                                if isinstance(sr, sqlite3.Row):
+                                    srows_cache[sr["id"]] = sr
                         for sid in need_srows:
                             srows_cache.setdefault(sid, None)
                     except (sqlite3.Error, TypeError, KeyError, IndexError):
@@ -7818,13 +7819,15 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                             part = full_sids[off:off + 500]
                             qm = ",".join("?" * len(part))
                             has_ch |= {r[0] for r in con.execute(
-                                f"select distinct parent_id from session where parent_id in ({qm})", part)}
+                                f"select distinct parent_id from session where parent_id in ({qm})", part)
+                                if r}
                         frame_scope[3]["has_children"] = has_ch
                         frame_scope[3]["has_children_checked"] = set(full_sids)
-                    except (sqlite3.Error, TypeError):
+                    except (sqlite3.Error, TypeError, KeyError, IndexError):
                         pass
                     try:
                         tmap = {sid: [] for sid in full_sids}
+                        valid_tmap = True
                         for off in range(0, len(full_sids), 500):
                             part = full_sids[off:off + 500]
                             qm = ",".join("?" * len(part))
@@ -7835,9 +7838,15 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                                     group by session_id, tool_name order by count(*) desc, tool_name""",
                                 part,
                             ):
+                                if len(tr) < 5 or tr[0] not in tmap:
+                                    valid_tmap = False
+                                    break
                                 tmap[tr[0]].append(tr[1:])
-                        frame_scope[3]["tool_rows"] = tmap
-                    except (sqlite3.Error, TypeError):
+                            if not valid_tmap:
+                                break
+                        if valid_tmap:
+                            frame_scope[3]["tool_rows"] = tmap
+                    except (sqlite3.Error, TypeError, KeyError, IndexError):
                         pass
         base = local_snapshot(latest_sid) if latest_sid else _empty_snapshot("", cfg)
         # recent 池瘦身（v8）：状态条只渲染 1 个会话，完整快照只给兜底候选
