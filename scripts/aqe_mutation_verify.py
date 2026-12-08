@@ -50,16 +50,29 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 SPEC_SCHEMA = "raxbox.aqe.mutations/1"
 REPORT_SCHEMA = "raxbox.aqe.mutation-report/1"
 DEFAULT_CRASH_PATTERNS = ["SyntaxError", "IndentationError", "ImportError", "ReferenceError"]
 GUARD_OUTPUT_TAIL = 800
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 class SpecError(Exception):
     """用法/spec/安全护栏错误 → 退出码 2。"""
+
+
+def _is_within(child, parent, strict=False):
+    """child 是否位于 parent 内（strict=True 排除相等；跨平台大小写归一、跨盘符安全）。"""
+    c = os.path.normcase(os.path.realpath(str(child)))
+    p = os.path.normcase(os.path.realpath(str(parent)))
+    if strict and c == p:
+        return False
+    try:
+        return os.path.commonpath([c, p]) == p
+    except ValueError:
+        return False
 
 
 def sha256_bytes(data):
@@ -99,9 +112,16 @@ def validate_spec(spec):
         seen.add(m["id"])
         if m["old"] == m["new"]:
             raise SpecError(f"{m['id']}: old/new 相同，不是变异")
-        fp = Path(m["file"])
-        if fp.is_absolute() or ".." in fp.parts:
-            raise SpecError(f"{m['id']}: file 必须是 target-root 内的相对路径（拒绝 {m['file']}）")
+        raw_file = m["file"]
+        if not isinstance(raw_file, str):
+            raise SpecError(f"{m['id']}: file 必须是字符串路径")
+        fp = Path(raw_file)
+        win_p = PureWindowsPath(raw_file)
+        posix_p = PurePosixPath(raw_file)
+        if (fp.is_absolute() or bool(fp.anchor) or bool(win_p.drive) or bool(win_p.root)
+                or posix_p.is_absolute() or raw_file.startswith(("/", "\\"))
+                or ".." in fp.parts or ".." in win_p.parts or ".." in posix_p.parts):
+            raise SpecError(f"{m['id']}: file 必须是 target-root 内的相对路径（拒绝 {raw_file}）")
         if not isinstance(m["guard_cmd"], list) or not all(isinstance(x, str) for x in m["guard_cmd"]):
             raise SpecError(f"{m['id']}: guard_cmd 必须是字符串数组")
         if "timeout" in m and (not isinstance(m["timeout"], (int, float)) or m["timeout"] <= 0):
@@ -123,7 +143,7 @@ def run_guard(cmd, cwd, timeout):
     Windows 无进程组，退化为进程级 terminate/kill（R1 审查 MINOR-4：不再裸栈 AttributeError）。"""
     start = time.monotonic()
     use_pg = hasattr(os, "killpg")
-    popen_kwargs = {"start_new_session": True} if use_pg else {}
+    popen_kwargs = {"start_new_session": True} if use_pg else {"creationflags": _NO_WINDOW}
     proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", **popen_kwargs)
     timed_out = False
@@ -160,7 +180,8 @@ def is_main_worktree(root):
 
     def git(*a):
         try:
-            return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, timeout=15)
+            return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,
+                                  timeout=15, creationflags=_NO_WINDOW)
         except Exception:
             return None
 
@@ -182,7 +203,8 @@ def is_main_worktree(root):
         toplevel = Path(top_out.stdout.strip()).resolve()
         common_parent = common.resolve().parent
         # 主检出的顶层等于 common_dir.parent；无论 target-root 是顶层还是其任意子目录一律拒绝（对抗审查 Q04 M2）
-        if toplevel == common_parent and (root == toplevel or str(root).startswith(str(toplevel) + os.sep)):
+        if (os.path.normcase(str(toplevel)) == os.path.normcase(str(common_parent))
+                and _is_within(root, toplevel)):
             return True
         return False
     except OSError:
@@ -195,7 +217,7 @@ def resolve_run_root(target_root, mode, isolated_dir):
     if not root.is_dir():
         raise SpecError(f"--target-root 不是目录：{root}")
     if mode == "in-place":
-        if root in (Path("/"), Path.home().resolve()):
+        if root == root.parent or os.path.normcase(str(root)) == os.path.normcase(str(Path.home().resolve())):
             raise SpecError(f"拒绝 in-place：target-root 是受保护路径（{root}）")
         if is_main_worktree(root):
             raise SpecError(
@@ -206,7 +228,7 @@ def resolve_run_root(target_root, mode, isolated_dir):
     parent = None
     if isolated_dir:
         parent = Path(isolated_dir).resolve()
-        if str(parent) == str(root) or str(parent).startswith(str(root) + os.sep):
+        if _is_within(parent, root):
             raise SpecError(f"拒绝：--isolated-dir 不能在 target-root 内（自我嵌套）：{parent}")
         parent.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.TemporaryDirectory(prefix="aqe-mut-", dir=str(parent) if parent else None)
@@ -229,7 +251,7 @@ def classify_mutation(m, run_root, default_timeout):
     # 1) 未修改基线必须先通过（缓存在调用方，这里假定已通过）
     f = run_root / m["file"]
     resolved = f.resolve()
-    if not str(resolved).startswith(str(run_root.resolve()) + os.sep):
+    if not _is_within(resolved, run_root, strict=True):
         result.update(status="NOT_RUN", detail=f"file 越出 target-root：{m['file']}")
         return result
     if not f.is_file():

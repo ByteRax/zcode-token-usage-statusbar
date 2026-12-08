@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """fast_gate_replay 的纯逻辑单元测试（聚合归因、候选筛选、失败提取、L1 池注入与 cohort 归因）。
 不驱动真实的完整检查——那是 P6 试点批次的事（有独立时间预算），这里只钉判定逻辑。"""
+import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -12,6 +14,21 @@ if str(ROOT) not in sys.path:
 from tests.helpers.py_test_support import load_module  # noqa: E402
 
 replay = load_module("fast_gate_replay_under_test", ROOT / "scripts" / "fast_gate_replay.py")
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _node_like_exe():
+    """语法检查用可执行：PATH 上的 node，其次 Windows 本机 ZCode.exe（配合 ELECTRON_RUN_AS_NODE=1）。"""
+    node = shutil.which("node")
+    if node:
+        return Path(node)
+    if sys.platform == "win32":
+        for root in (Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ZCode",
+                     Path(r"D:\Program Files\ZCode")):
+            exe = root / "ZCode.exe"
+            if exe.is_file():
+                return exe
+    return None
 
 
 def _row(**over):
@@ -180,8 +197,14 @@ class L1PoolTests(unittest.TestCase):
                 _json.loads(target.read_text(encoding="utf-8"))
             else:
                 import subprocess as sp
-                proc = sp.run(["node", "--check", str(target)], stdin=sp.DEVNULL, capture_output=True)
-                self.assertEqual(proc.returncode, 0, f"{rel} 变异后不是合法 JS")
+                node_exe = _node_like_exe()
+                if node_exe is None:
+                    self.skipTest("需要 Node（或 ZCode.exe 当 node）校验 JS 语法")
+                proc = sp.run([str(node_exe), "--check", str(target)], stdin=sp.DEVNULL,
+                              capture_output=True, env=dict(os.environ, ELECTRON_RUN_AS_NODE="1"),
+                              creationflags=_NO_WINDOW)
+                self.assertEqual(proc.returncode, 0,
+                                 f"{rel} 变异后不是合法 JS: {proc.stderr.decode('utf-8', 'replace')}")
 
 
 class CohortAttributionTests(unittest.TestCase):
