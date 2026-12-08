@@ -209,13 +209,19 @@ class FastGateProofTests(unittest.TestCase):
         self.assertIn("proof_file_unreadable", reasons2)
 
     def test_absolute_or_escaping_proof_path_is_rejected(self):
-        # 审查员 A MINOR：政策把证据指到仓库外＝没有可审计的锚
-        ok, reasons = check_all._fast_gate_proof_ok(self._cfg_with(proof_path="/tmp/evil-proof.json"))
-        self.assertFalse(ok)
-        self.assertIn("proof_path_outside_repo", reasons)
-        ok2, reasons2 = check_all._fast_gate_proof_ok(self._cfg_with(proof_path="../../evil-proof.json"))
-        self.assertFalse(ok2)
-        self.assertIn("proof_path_outside_repo", reasons2)
+        # 审查员 A MINOR + WDA-143：政策把证据指到仓库外＝没有可审计的锚；覆盖 Python 3.13 Windows 上
+        # ntpath.isabs("/tmp/...") 返回 False 的无盘符根路径、Windows 盘符相对路径与 UNC 路径。
+        for bad in ("/tmp/evil-proof.json", "\\evil-proof.json", "\\\\server\\share\\evil.json",
+                    "C:\\evil-proof.json", "C:evil-proof.json", "../../evil-proof.json"):
+            with self.subTest(proof_path=bad):
+                ok, reasons = check_all._fast_gate_proof_ok(self._cfg_with(proof_path=bad))
+                self.assertFalse(ok)
+                self.assertIn("proof_path_outside_repo", reasons)
+        # 模拟 Python 3.13 Windows（os.path.isabs("/tmp/...") == False）：守卫不得依赖 os.path.isabs
+        with mock.patch.object(check_all.os.path, "isabs", return_value=False):
+            ok_py313, reasons_py313 = check_all._fast_gate_proof_ok(self._cfg_with(proof_path="/tmp/evil-proof.json"))
+        self.assertFalse(ok_py313)
+        self.assertIn("proof_path_outside_repo", reasons_py313)
 
     def test_thresholds_and_freshness_are_enforced(self):
         stale = dict(PROOF, generated_at=time.time() - check_all.FAST_GATE_PROOF_MAX_AGE_S - 3600)
