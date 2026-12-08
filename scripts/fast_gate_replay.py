@@ -168,8 +168,15 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
     complete = dev.get("complete") is True and not dev.get("blockers")
     scoped_node = sorted(dev.get("selected_node_files") or ()) if complete else []
     scoped_py = sorted(dev.get("selected_python_files") or ()) if complete else []
+    scoped_quick = sorted(dev.get("required_quick_ids") or ())
     failed, locatable = failed_files(full_report)
     scoped = set(scoped_node) | set(scoped_py)
+    # 预检层失败（如构建一致性 sync_plugin）：full 的预检是完整 34 项；scoped 门禁只跑规则点名
+    # 的子集——失败步骤在不在 scoped 预检集里，决定这类候选在快车道上会不会被抓到（2026-12-08
+    # 回放实测：源码变异全部被 sync_plugin 秒抓——这正是「生成物必须一致」政策要抓的东西）
+    failed_steps = sorted({s.get("id") for s in (full_report or {}).get("steps") or []
+                           if s.get("exit_code") not in (0, None) and s.get("id")})
+    stage = (full_report or {}).get("failure_stage")
     # 资格按候选自己（历史版本）的影子判定记：只有「有资格走 scoped」的候选，其 scoped_missed
     # 才构成假放行样本——没资格的候选 gate 本来就跑完整检查，不存在快车道放行这回事
     eligible = complete and fg.get("eligible") is True
@@ -181,7 +188,13 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
             "decision": plan.get("decision"),
             "eligible_plan": eligible,
             "changed_paths": sorted(item.get("path") for item in plan.get("changed_files") or [] if item.get("path")),
-            "scoped_node": scoped_node, "scoped_python": scoped_py,
+            "scoped_node": scoped_node, "scoped_python": scoped_py, "scoped_quick": scoped_quick,
+            "failure_stage": stage,
+            "failed_steps": failed_steps,
+            "preflight_caught": bool(stage == "preflight" and failed_steps),
+            "preflight_covered_by_scoped": bool(stage == "preflight"
+                                                and failed_steps
+                                                and set(failed_steps).issubset(set(scoped_quick))),
             "failed_files": sorted(failed), "scoped_missed": sorted(f for f in failed if f not in scoped),
             "can_localize": locatable,
             "discovered": (full_report or {}).get("discovered"),
@@ -199,6 +212,7 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
       没咬合的变异是无效变异（与测试纪律「启动即崩不算击杀」同款），单列入 invalid。
     - 候选按 (head_sha, changed_paths) 去重。"""
     seen, false_passes, low_risk, adversarial, invalid_mutations = set(), 0, 0, 0, 0
+    preflight_risk = []
     for row in enriched:
         if row.get("candidate_kind") == "base":
             continue
@@ -214,7 +228,13 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
         if not locatable or row.get("verdict") is None:
             continue   # 没有可信发现集的行：只占去重号，不进任何质量分母
         is_adversarial_kind = row.get("candidate_kind") in ("mutation", "mutation-l1")
-        if is_adversarial_kind and row.get("verdict") == "FAILED" and new_failed:
+        # 「full 真抓到」的两种形态：测试层（新增失败文件）与预检层（构建一致性等，2026-12-08 回放
+        # 实测源码变异全部被 sync_plugin 秒抓）。预检层还要求失败步骤 ⊆ scoped 预检集——否则快车道
+        # 上这个变异可能漏网（记 preflight_risk，启用前必须把该步骤纳入 cohort 的 required_quick）
+        if row.get("preflight_caught") and not row.get("preflight_covered_by_scoped") \
+                and row.get("eligible_plan") is True:
+            preflight_risk.append(row)
+        if is_adversarial_kind and row.get("verdict") == "FAILED" and (new_failed or row.get("preflight_caught")):
             adversarial += 1
         elif is_adversarial_kind:
             invalid_mutations += 1   # 变异没被抓到（full 通过）＝无效变异，如实单列
@@ -222,6 +242,8 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
             low_risk += 1   # 低风险池只收非对抗候选：两池互斥，不能靠堆 --l1 同时喂饱
     return {"candidates": len(seen), "low_risk": low_risk, "adversarial": adversarial,
             "invalid_mutations": invalid_mutations, "false_passes": false_passes,
+            "preflight_risk": [{"head_sha": r.get("head_sha"), "failed_steps": r.get("failed_steps")}
+                               for r in preflight_risk],
             "out_of_budget": out_of_budget, "base_locatable": base_locatable}
 
 
