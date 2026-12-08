@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
 
@@ -639,6 +639,84 @@ function tsbFaceProbe(faces) {
 const SPEED_SLOT_PROBE_SRC = inFitEnv(speedSlotProbe);
 const LIVE_GEO_SRC = inFitEnv(liveGeo);
 
+/* ---------- 残留浏览器自愈清扫 ---------- */
+/* t.after 的清理只在测试进程正常走完生命周期才执行；进程被硬杀（门禁超时强杀/整批取消）时
+ * headless Chrome 会成批泄漏并长期烧 CPU（12-08 实证：一次硬杀留下 27 个主进程挂了近一天，
+ * 每个 Helper 各烧 ~0.1 核）。夹具被加载时兜底清一遍。判据只认「必死无疑」的实例，
+ * 绝不误伤并行在跑的活实例（node --test 每文件一个进程，本夹具会同时被多个 worker 加载）：
+ *   - 浏览器主进程（无 --type= 旗标，Helper 随主进程退）的 --user-data-dir 指向 zusage-pill-test-*
+ *     临时目录，且父进程已死（孤儿被 launchd/init 收养，ppid≤1）或存活已超 SWEEP_STALE_MS
+ *     （活用例的浏览器寿命以秒计——全仓最长的 bench 段超时 140s，30 分钟不可能是活实例）；
+ *   - 临时目录按 mtime 超龄才删（目录 mtime 只在建目录时落定，活实例不会超龄）。
+ * 只发 SIGTERM（12-08 的 27 个一轮全清）；3s 后对同批 pid 里仍活着且命令行仍匹配的补 SIGKILL
+ * （重查命令行防 pid 复用误伤）。win32 没有 ps，跳过进程清扫；任何一步失败都静默吞掉——
+ * 这是卫生措施，绝不能反过来弄红任何用例。 */
+const SWEEP_PREFIX = 'zusage-pill-test-';
+const SWEEP_STALE_MS = 30 * 60 * 1000;
+
+/* ps 文本 → 候选行。命令行必须经 --user-data-dir= 挂到 zusage-pill-test-* 目录上（裸提 prefix 的
+ * shell/测试进程不算），且无 --type=（只清主进程）。 */
+function parsePillChromeRows(psOut) {
+  const rows = [];
+  for (const line of String(psOut).split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+    if (!m) continue;
+    const command = m[4];
+    const dirArg = command.split('--user-data-dir=')[1];
+    if (!dirArg || !dirArg.split(/\s/)[0].includes(SWEEP_PREFIX)) continue;
+    if (/--type(?:=|\s)/.test(command)) continue;
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), etime: m[3], command });
+  }
+  return rows;
+}
+
+/* etime（[[dd-]hh:]mm:ss，macOS/linux procps 同形）→ 毫秒 */
+function etimeToMs(etime) {
+  const [days, clock] = etime.includes('-') ? etime.split('-') : ['0', etime];
+  const [ss, mm, hh = 0] = clock.split(':').map(Number).reverse();
+  return (Number(days) * 24 + hh) * 3600000 + mm * 60000 + ss * 1000;
+}
+
+function isStalePillChrome(row) {
+  return row.ppid <= 1 || etimeToMs(row.etime) >= SWEEP_STALE_MS;
+}
+
+const psArgs = ['-axww', '-o', 'pid=,ppid=,etime=,command='];
+function sweepStaleBrowsers() {
+  if (process.platform === 'win32') return 0;
+  let stale;
+  try { stale = parsePillChromeRows(execFileSync('ps', psArgs, { encoding: 'utf8' })).filter(isStalePillChrome); }
+  catch { return 0; }
+  const kill = (pid, sig) => { try { process.kill(pid, sig); } catch {} };
+  for (const { pid } of stale) kill(pid, 'SIGTERM');
+  if (stale.length) {
+    const pids = new Set(stale.map(r => r.pid));
+    setTimeout(() => {
+      try {
+        for (const { pid } of parsePillChromeRows(execFileSync('ps', psArgs, { encoding: 'utf8' }))) {
+          if (pids.has(pid)) kill(pid, 'SIGKILL');
+        }
+      } catch {}
+    }, 3000).unref();
+  }
+  return stale.length;
+}
+
+function sweepStaleDirs() {
+  let names;
+  try { names = fs.readdirSync(os.tmpdir()); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith(SWEEP_PREFIX)) continue;
+    const dir = path.join(os.tmpdir(), name);
+    try {
+      if (Date.now() - fs.statSync(dir).mtimeMs < SWEEP_STALE_MS) continue;
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {}
+  }
+}
+
+try { sweepStaleDirs(); sweepStaleBrowsers(); } catch {}
+
 module.exports = {
   skipReason,
   overlay,
@@ -666,4 +744,11 @@ module.exports = {
   zuCanonPx,
   tsbGeo,
   tsbFaceProbe,
+  SWEEP_PREFIX,
+  SWEEP_STALE_MS,
+  parsePillChromeRows,
+  etimeToMs,
+  isStalePillChrome,
+  sweepStaleBrowsers,
+  sweepStaleDirs,
 };
