@@ -2616,7 +2616,13 @@ class _IncrState:
                 m["providers"] = prov_n[m["model"]]
         _attach_model_tps(models, self.today_per_model)
         models.sort(key=lambda m: -m["total"])
-        return {"cost": total_cost, "models": models, "tps": rate}
+        # 供应商统计（usage-inspector 3.1）：今日范围去重非空 provider 数 + 未知标记，
+        # 从上方 raw_groups（已取回内存的 (model, provider) 分组）派生，不新增 SQL；
+        # 价表缺失/计价失败的早退 dict 保持旧形状（省键，与非增量 _today_detail 同门控）。
+        today_prov_n, today_prov_unknown = _scope_provider_stats(raw_groups)
+        return {"cost": total_cost, "models": models, "tps": rate,
+                "provider_count": today_prov_n,
+                **({"provider_unknown": True} if today_prov_unknown else {})}
 
     # ---- 4. all_projects ----
     def _ensure_all_projects(self, con):
@@ -2854,6 +2860,9 @@ class _IncrState:
                     gacc_g[i] += ga[i]
                 greq[m_key] = greq.get(m_key, 0) + ga[4]
                 gtot[m_key] = gtot.get(m_key, 0) + ga[5]
+        # 供应商统计（usage-inspector 3.1）：增量孪生同款口径——ggroups 的 (model, provider)
+        # 分组键派生去重非空 provider 数 + 未知标记，不新增 SQL、与价表无关恒产出
+        ap_prov_n, ap_prov_unknown = _scope_provider_stats(ggroups)
 
         def canon_groups(gg, names):
             return [(names[ml], prov, v[0], v[1], v[2], v[3]) for (ml, prov), v in gg.items()]
@@ -2933,6 +2942,9 @@ class _IncrState:
             "duration_ms": dur_sum,
             "avg_tps": round(self.ap_rate_out / (self.ap_rate_ms / 1000), 1) if self.ap_rate_ms else 0,
             "models": gmodels,
+            # 供应商统计（usage-inspector 3.1）：与全量 _all_projects_usage 同款键位
+            "provider_count": ap_prov_n,
+            **({"provider_unknown": True} if ap_prov_unknown else {}),
             "cost_usd": g_cost,
             "projects": projects[:_ALLPROJ_MAX_PROJECTS],
         }
@@ -3868,6 +3880,10 @@ def _project_usage(con, sid, with_models=False):
                 except Exception:
                     proj_cost = None
             models.sort(key=lambda m: -m["total"])
+            # 供应商统计（Usage Inspector 3.1 v711）：增量分支与 SQL fallback 同口径恒下发——
+            # 从已取回内存的 ap_sess_raw_groups 键 (model, provider) 派生，零新增 SQL
+            proj_groups = [kv for sid2 in completed_ids for kv in st.ap_sess_raw_groups.get(sid2, {})]
+            proj_prov_n, proj_prov_unknown = _scope_provider_stats(proj_groups)
             return {
                 "sessions": len(aggs), "turns": turns, "requests": requests,
                 "input": totals[0], "output": totals[1], "reasoning": totals[2],
@@ -3881,6 +3897,8 @@ def _project_usage(con, sid, with_models=False):
                 "avg_tps": round(rate_out / (rate_ms / 1000), 1) if rate_ms else 0,
                 "name": pname, "project_id": prow[0], "directory": prow[1] or "",
                 "models": models, "cost_usd": proj_cost,
+                "provider_count": proj_prov_n,
+                **({"provider_unknown": True} if proj_prov_unknown else {}),
             }
         except (AttributeError, KeyError, TypeError):
             pass
@@ -3966,6 +3984,10 @@ def _project_usage(con, sid, with_models=False):
         models = [{"model": model_names[k], "requests": v[0], "total": v[1]}
                   for k, v in models_acc.items()]
         _attach_model_tps(models, proj_per_model)
+        # 供应商统计（usage-inspector 3.1）：项目范围去重非空 provider 数 + 未知标记，
+        # 从 raw_groups（各分片已取回内存的 (model, provider) 分组）派生，不新增 SQL；
+        # raw_groups 与 with_models/价表无关恒产出，provider_count 恒下发（轻量行浅拷贝自动保留）。
+        proj_prov_n, proj_prov_unknown = _scope_provider_stats(raw_groups)
         if _pricing is not None:
             try:
                 canon_groups = [(model_names[(m or "").lower()], prov, inp, out, cr, cw)
@@ -3999,6 +4021,10 @@ def _project_usage(con, sid, with_models=False):
             "name": pname,
             "project_id": prow[0], "directory": prow[1] or "",
             "models": models,
+            # 供应商统计（usage-inspector 3.1）：项目范围去重非空 provider 数；
+            # unknown 仅在存在空/NULL provider 分组时下发 True，全部有值省键
+            "provider_count": proj_prov_n,
+            **({"provider_unknown": True} if proj_prov_unknown else {}),
             # None（价表模块缺失）→ JSON null，消费端按缺字段口径隐藏
             "cost_usd": proj_cost,
         }
@@ -4137,6 +4163,9 @@ def _all_projects_usage(con):
                 gacc_g[i] += r[4 + i]
             greq[m_key] = greq.get(m_key, 0) + r[3]
             gtot[m_key] = gtot.get(m_key, 0) + r[8]
+        # 供应商统计（usage-inspector 3.1）：全项目范围去重非空 provider 数 + 未知标记，
+        # 从 ggroups 的 (model, provider) 分组键派生（已取回内存，不新增 SQL、与价表无关恒产出）
+        ap_prov_n, ap_prov_unknown = _scope_provider_stats(ggroups)
         # 平均输出速度（全局）：Σ有效输出 ÷ Σ有效生成窗口，_project_usage 同源口径
         covers = _provider_first_token_cover_rules(con)
         rate_rows = con.execute(
@@ -4226,6 +4255,10 @@ def _all_projects_usage(con):
             "duration_ms": dur_sum,
             "avg_tps": round(tr["rated_output"] / (tr["gen_ms"] / 1000), 1) if tr["gen_ms"] else 0,
             "models": gmodels,
+            # 供应商统计（usage-inspector 3.1）：全项目范围去重非空 provider 数；
+            # unknown 仅在存在空/NULL provider 分组时下发 True，全部有值省键
+            "provider_count": ap_prov_n,
+            **({"provider_unknown": True} if ap_prov_unknown else {}),
             "cost_usd": g_cost,
             "projects": projects[:_ALLPROJ_MAX_PROJECTS],
         }
@@ -5176,11 +5209,13 @@ def _model_cost_groups(con, where, args):
     return [(r[0] or "", r[1] or "", r[2], r[3], r[4], r[5]) for r in rows]
 
 
-def _session_models_cost(con, sid, per_model=None):
+def _session_models_cost(con, sid, per_model=None, prov_out=None):
     """模型明细 + 会话预估费用（v202）：单条 GROUP BY 查询同时产出计数/总量/费用。
     返回 (models 列表（按 total 降序，价表模块可用时带 cost_usd）, 会话总费用或 None)。
     价表模块缺失（旧运行目录未部署 token_pricing.py）时退回 v163 结构、总费用 None。
-    per_model（小写模型键 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。"""
+    per_model（小写模型键 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。
+    prov_out（dict）可选旁路：把范围级供应商统计写进 prov_out["count"]/["unknown"]
+    （返回元组保持二元组不动，旧解包方不受影响）。"""
     if per_model is not None:
         st = _incr_get(con)
         try:
@@ -5199,6 +5234,9 @@ def _session_models_cost(con, sid, per_model=None):
                       for key, value in sorted(models_acc.items())]
             _attach_model_tps(models, per_model)
             if _pricing is None:
+                # 价表缺失降级：groups 键 (model, provider) 仍恒在——与慢路径同口径写 prov_out
+                if prov_out is not None:
+                    prov_out["count"], prov_out["unknown"] = _scope_provider_stats(groups)
                 models.sort(key=lambda m: -m["total"])
                 return models, None
             raw_groups = st.ap_sess_raw_groups[sid]
@@ -5209,6 +5247,8 @@ def _session_models_cost(con, sid, per_model=None):
             for model, prov, *_ in costs:
                 prov_of.setdefault(model, prov)
             prov_n = _provider_counts(costs)
+            if prov_out is not None:
+                prov_out["count"], prov_out["unknown"] = _scope_provider_stats(costs)
             for model in models:
                 model["cost_usd"] = per.get(model["model"], 0.0)
                 model["rates"] = _model_rates(model["model"], prov_of.get(model["model"], "")).get("rates")
@@ -5234,6 +5274,8 @@ def _session_models_cost(con, sid, per_model=None):
         a[0] += r[2]
         a[1] += r[3]
         raw_groups.append((raw_m, r[1] or "", r[4], r[5], r[6], r[7]))
+    if prov_out is not None:
+        prov_out["count"], prov_out["unknown"] = _scope_provider_stats(raw_groups)
     models = [{"model": model_names[k], "requests": v[0], "total": v[1]} for k, v in models_acc.items()]
     _attach_model_tps(models, per_model)
     if _pricing is None:
@@ -5281,12 +5323,32 @@ def _provider_counts(groups):
     return {k: len(v) for k, v in provs.items()}
 
 
-def _models_cost_from_rows(rows, per_model=None):
+def _scope_provider_stats(groups):
+    """范围级供应商统计（usage-inspector 3.1）：整个范围的 distinct 非空 provider
+    数与是否存在未知/未归属 provider，返回 (provider_count, has_unknown)。
+    groups: (model, provider, ...) 迭代（字典键 (model, provider) 同构）——沿用各链
+    已取回内存的分组行派生，不新增 SQL。与 _provider_counts（每模型 providers 数）
+    同源不同口径：count 绝不是各模型 providers 相加，空串/NULL 不计入 count，
+    仅以 has_unknown 单独说明（下发端只把 True 写成可选 provider_unknown 键）。"""
+    provs = set()
+    unknown = False
+    for g in groups:
+        p = (g[1] or "").strip()
+        if p:
+            provs.add(p)
+        else:
+            unknown = True
+    return len(provs), unknown
+
+
+def _models_cost_from_rows(rows, per_model=None, prov_out=None):
     """_scope_models_cost 的纯后处理半（WP5.2 拆分）：
     输入已取回的分组行 (model_id, provider_id, count, Σtotal, Σin, Σout, Σcache_read,
     Σcache_creation)，产出 (models 明细, 费用总额)。行序即模型明细插入序（models.sort
     稳定，同 total 平局保持行序）——批查询按分组键升序给行，与原单会话 GROUP BY 的
-    行序一致，见 _sub_models_cost_rows。计价失败返回 (None, None)，与拆分前逐字一致。"""
+    行序一致，见 _sub_models_cost_rows。计价失败返回 (None, None)，与拆分前逐字一致。
+    prov_out（dict）可选旁路：计价成功后把范围级供应商统计写进 prov_out["count"]/
+    ["unknown"]（返回元组保持二元组不动，旧解包方不受影响）。"""
     models_acc = {}
     model_names = {}
     raw_groups = []
@@ -5304,6 +5366,8 @@ def _models_cost_from_rows(rows, per_model=None):
         total, per = _pricing.merge_model_costs(groups)
     except Exception:
         return None, None
+    if prov_out is not None:
+        prov_out["count"], prov_out["unknown"] = _scope_provider_stats(groups)
     prov_of = {}
     for model, prov, *_ in groups:
         prov_of.setdefault(model, prov)
@@ -5335,10 +5399,12 @@ def _turn_state_version(con, sid, covers=frozenset(), turn_id=None):
             _speed_pricing_gen(), cover_key)
 
 
-def _scope_models_cost(con, where, args, per_model=None):
+def _scope_models_cost(con, where, args, per_model=None, prov_out=None):
     """按范围（本轮/今日/子代理）产出 (models 明细, 费用总额)，结构与 _session_models_cost 一致。
     v202：本轮/今日/子代理 tooltip 的模型明细块与费用行共用这一条分组查询。
     per_model（小写模型键 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。
+    prov_out（dict）可选旁路：同 _models_cost_from_rows——价表缺失/查询失败早退不写，
+    消费端按 prov_out 未填充省键（与旧行为一致）。
     WP5.2：拆出纯后处理 _models_cost_from_rows 供 sub.list 批查询复用，本函数行为不变。"""
     if _pricing is None:
         return None, None
@@ -5352,7 +5418,7 @@ def _scope_models_cost(con, where, args, per_model=None):
         ).fetchall()
     except Exception:
         return None, None
-    return _models_cost_from_rows(rows, per_model)
+    return _models_cost_from_rows(rows, per_model, prov_out)
 
 
 def _scope_cost(con, where, args):
@@ -6468,6 +6534,7 @@ def _session_snapshot(con, sid, cfg):
             lt["avg_ttft_ms"] = round((ttft_sum / ttft_n) if ttft_n else 0)
             turn_per_model = {}
             lt.update(_turn_rate(rate_rows, covers, turn_per_model))
+            turn_prov = {}
             if _pricing is not None:
                 grouped = [
                     (mk[0], mk[1], acc[0], acc[1], acc[2], acc[3], acc[4], acc[5])
@@ -6477,9 +6544,17 @@ def _session_snapshot(con, sid, cfg):
                                         kv[0][1] is not None, kv[0][1] or ""),
                     )
                 ]
-                turn_models, turn_cost = _models_cost_from_rows(grouped, turn_per_model)
+                turn_models, turn_cost = _models_cost_from_rows(grouped, turn_per_model, turn_prov)
             else:
                 turn_models, turn_cost = None, None
+            # 供应商统计（Usage Inspector 3.1 v711）：本轮去重非空 provider 数 + 未知标记。
+            # prov_out 只在分组行组装且计价成功时填充（价表缺失/失败省键，同 models/cost 门控）。
+            # 数据轮（turn_id 真值）的 _turn_state_version 恒 None → last_turn 恒实时计算、
+            # 不进 "last_turn:" 缓存（缓存只存空轮 dict），本键每次随轮数据现算、无陈旧面。
+            if "count" in turn_prov:
+                lt["provider_count"] = turn_prov["count"]
+                if turn_prov.get("unknown"):
+                    lt["provider_unknown"] = True
             if turn_cost is not None:
                 lt["cost_usd"] = turn_cost
             if turn_models:
@@ -6543,9 +6618,17 @@ def _session_snapshot(con, sid, cfg):
                  and {lt_src_cond}""",
             (sid, tid),
         ).fetchall(), covers, turn_per_model))
-        # v202 本轮预估费用：按轮内 model_usage 行（turn_usage 无模型维度）计价
+        # v202 本轮预估费用（列漂移降级路径，review F4）：turn_rows 不可用时退回原
+        # _scope_models_cost 兜底（无 query_source 依赖可成功）；models/cost_usd/
+        # provider 统计与主路径同门控，prov_out 同口径填充。
+        turn_prov = {}
         turn_models, turn_cost = _scope_models_cost(
-            con, "session_id=? and turn_id=?", (sid, tid), turn_per_model)
+            con, "session_id=? and turn_id=?", (sid, tid), turn_per_model,
+            prov_out=turn_prov)
+        if "count" in turn_prov:
+            lt["provider_count"] = turn_prov["count"]
+            if turn_prov.get("unknown"):
+                lt["provider_unknown"] = True
         if turn_cost is not None:
             lt["cost_usd"] = turn_cost
         if turn_models:
@@ -6710,7 +6793,8 @@ def _session_snapshot(con, sid, cfg):
     # 模型明细（v163，v164 起全量不截断）：按模型分组的 completed 用量，tooltip
     # 「会话累计/项目累计」列出；轻量行不带（_light_snapshot 无此键，与 tools 瘦身同款）。
     # v202 起同一条 GROUP BY (model_id, provider_id) 查询顺带产出预估费用。
-    models, sess_cost = _session_models_cost(con, sid, sess_rate["per_model"])
+    sess_prov = {}
+    models, sess_cost = _session_models_cost(con, sid, sess_rate["per_model"], prov_out=sess_prov)
     return {
         "sid": sid,
         "title": (srow["title"] if srow is not None else "") or "",
@@ -6739,6 +6823,11 @@ def _session_snapshot(con, sid, cfg):
         "sub": sub,
         "tools": tools,
         "models": models,
+        # 供应商统计（usage-inspector 3.1）：本会话范围去重非空 provider 数（空串/NULL
+        # 不计入）；unknown 仅在存在空/NULL provider 分组时下发 True，全部有值省键。
+        # raw_groups 价表缺失也在（与 cost_usd 不同门控），prov_out 恒填充。
+        **({"provider_count": sess_prov["count"]} if "count" in sess_prov else {}),
+        **({"provider_unknown": True} if sess_prov.get("unknown") else {}),
         "last_turn": lt,
         "last": {
             "duration_ms": last["duration_ms"] if last else 0,
@@ -7694,6 +7783,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 if st is not None and start_ms == st.today_start_ms and end_ms == st.today_end_ms:
                     return st.get_today_detail(con)
                 per_model = {}
+                today_prov = {}
                 try:
                     rate = _turn_rate(con.execute(
                         """select output_tokens, first_token_at, completed_at, started_at, reasoning_tokens, model_id, provider_id
@@ -7704,8 +7794,16 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 except Exception:
                     rate = 0
                 models, cost = _scope_models_cost(
-                    con, "completed_at between ? and ?", (start_ms, end_ms), per_model)
-                return {"cost": cost, "models": models if models else [], "tps": rate}
+                    con, "completed_at between ? and ?", (start_ms, end_ms), per_model,
+                    prov_out=today_prov)
+                out = {"cost": cost, "models": models if models else [], "tps": rate}
+                # 供应商统计（usage-inspector 3.1）：prov_out 只在分组查询实际执行并
+                # 计价成功时填充——与增量 get_today_detail 同门控（早退省键）。
+                if "count" in today_prov:
+                    out["provider_count"] = today_prov["count"]
+                    if today_prov.get("unknown"):
+                        out["provider_unknown"] = True
+                return out
             try:
                 today_detail = _cached_agg(("todaydetail", start_ms), _WmFn(_today_detail, con)) if con else None
             except Exception:
@@ -7932,6 +8030,12 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 # v202 预估费用+模型明细（可选增强字段；价表模块缺失时省略）
                 **({"cost_usd": today_cost} if today_cost is not None else {}),
                 **({"models": today_detail["models"]} if today_detail and today_detail["models"] else {}),
+                # 供应商统计（usage-inspector 3.1）：今日去重非空 provider 数 + 未知标记，
+                # 随 today_detail 透传（明细早退/失败省键，不伪造 0）
+                **({"provider_count": today_detail["provider_count"]}
+                   if today_detail and "provider_count" in today_detail else {}),
+                **({"provider_unknown": True}
+                   if today_detail and today_detail.get("provider_unknown") else {}),
             },
             # 远端数据源（v12）：显示远端会话时 overlay 按其 remote_target 取对应主机的今日值；
             # dict 键=目标键。remote_error 保留首个错误（旧字段），remote_errors 按目标细分。

@@ -3024,7 +3024,7 @@
           '<label><input type="radio" class="zu-density-choice" name="zu-density-' + (panel.id || "p") + '" value="compact"' + (state.density === "compact" ? " checked" : "") + '><span>' + L("紧凑", "Compact") + '</span></label>' +
           '<label><input type="radio" class="zu-density-choice" name="zu-density-' + (panel.id || "p") + '" value="standard"' + (state.density !== "compact" && state.density !== "detail" ? " checked" : "") + '><span>' + L("标准", "Standard") + '</span></label>' +
           '<label><input type="radio" class="zu-density-choice" name="zu-density-' + (panel.id || "p") + '" value="detail"' + (state.density === "detail" ? " checked" : "") + '><span>' + L("详细", "Detailed") + '</span></label></div>' +
-          '<div class="pnote">' + L("紧凑：隐藏规模/耗时行与输入输出副行，明细默认前 3。详细：明细默认前 8、输入副行增显缓存写入，并在规模行下加「趋势 · 分布」详情直跳链接。切换即时生效。", "Compact hides the scale/timing rows and input/output sub-lines, with 3 detail rows by default. Detailed shows 8 rows, adds cache-write to the input sub-line and a Trend · Distribution jump under the scale row. Applies immediately.") + '</div>';
+          '<div class="pnote">' + L("仅调整排版间距与默认可见行数（紧凑：前 3；标准：模型前 6、项目前 5；详细：前 8），不隐藏缓存命中率、构成条或分析页签。切换即时生效。", "Adjusts spacing and default visible rows only (Compact: 3; Standard: 6 models / 5 projects; Detailed: 8). Cache hit rate, composition bars, and analysis tabs stay visible across all densities. Applies immediately.") + '</div>';
         var anchor = sec.querySelector(".zu-just-block");
         if (anchor && anchor.insertAdjacentHTML) anchor.insertAdjacentHTML("afterend", block);
         else if (sec.insertAdjacentHTML) sec.insertAdjacentHTML("afterbegin", block);

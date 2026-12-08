@@ -1670,6 +1670,7 @@
         return;
       }
       if (!force && mouseInBar) { tipStats.lastHide = "blocked:" + (cause || "?"); return; }
+      if (typeof statScopeEsc === "function") statScopeEsc(true);
       if (typeof statChartClose === "function") statChartClose();
       spdHoverPortalHide();   /* v281：Portal 随 tooltip 收起，不留孤儿浮层 */
       spdLegendTipHide();     /* v282：档位说明浮层同链收起 */
@@ -2260,6 +2261,7 @@
      * preventDefault/stopPropagation——不吞宿主对 Escape 的语义。 */
     function tipGlobalEsc(e) {
       if (inactive() || !e || e.key !== "Escape") return;
+      if (typeof statScopeEsc === "function" && statScopeEsc()) return;
       if (tipFor) { hideTip(true, "escape"); return; }
       if (spdLegendTip.style.display === "block") { spdLegendTipHide(); return; }
       if (tpsTipFor) { hideTpsTip(); return; }

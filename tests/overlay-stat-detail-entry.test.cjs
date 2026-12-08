@@ -205,11 +205,12 @@ test('R4-1 入口远端仲裁：身份读不到时，只有本窗明确无远端
   assert.equal(dis.window.__zusageUsageDetail.opens[0][1].remote, true, '禁用态入口打开时 scope.remote=true');
 });
 
-test('R4-1 分布直跳链接：远端 pane 同步 aria-disabled；点击把 view 经 open 第 4 参透传；趋势直跳迁分析壳 trend tab（v638）', () => {
+test('R4-1 分布直跳链接：远端 pane 同步 aria-disabled；点击把 view 经 open 第 4 参透传；趋势=分析壳 trend tab（v638/v711 §10.5）', () => {
   /* v638：旧 statTrendLinks（trend+percentiles 双链接）退役——趋势入口=分析壳
    * data-zu-ana-view="trend" tab；分布=扩展区 data-zu-detailview="percentiles" 链接
-   * （走同一 statDetailOpen 通道）。切片注入 statChartAvailable 桩让 trend tab 可达。 */
-  const mk = (getScope, data) => mkCtx({ state: { density: 'detail', data: data || {} }, ctx: c => { c.api = { getScope }; c.statChartAvailable = () => true; } });
+   * （走同一 statDetailOpen 通道）。v711：图表能力经 window.__zusagePluginState.usageChart
+   * 声明（statChartUnavailableReason 读它），本地视图与能力解耦、trend tab 才受能力门控。 */
+  const mk = (getScope, data) => mkCtx({ state: { density: 'detail', data: data || {} }, ctx: c => { c.api = { getScope }; c.window.__zusagePluginState = { usageChart: true }; } });
   const links = (tip) => tip.match(/data-zu-detailview="percentiles"[^>]*/g) || [];
   const local = tipOf(mk(() => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }), { remote_evidence: false }), baseData(), 'today');
   assert.equal(links(local).length, 1, 'detail 档今日卡扩展区渲染 percentiles 链接');

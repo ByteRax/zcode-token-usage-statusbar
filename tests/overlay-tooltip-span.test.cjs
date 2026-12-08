@@ -132,20 +132,25 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   assert.match(strip(zh), /6700\s*Token 总用量/);
   assert.match(zh, /title="预估费用">估价</);
   assert.match(strip(zh), /估价\s*\$12\.50/);
-  // v638 缓存命中率/含思考迁元信息行（zu-ins-hit 徽标沿用），输入/输出为核心键值
-  assert.match(zh, /zu-ins-hit">缓存83%</);
+  // v711 §10.2：命中率=扩展区第 1 瓦片（5000/6000→83% good）、思考=用量瓦片；元信息行不再承载
+  assert.match(zh, /<div class="zu-ext-tv zu-cache-good" data-zu-cache-state="valid" data-zu-cache-band="good">83%<\/div>/);
+  assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-ins-hit|含思考/, '旧元信息缓存/思考段不回归');
   assert.match(strip(zh), /输入\s*6000/);
   assert.match(strip(zh), /输出\s*700/);
-  assert.match(strip(zh), /含思考 200/);
+  assert.match(zh, /<div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">200</);
   // v638 缓存写入迁扩展区·用量瓦片（不再占核心键值行）
   assert.match(zh, /zu-ins-ext[\s\S]*缓存写入/);
-  // v638 规模段迁元信息行：请求/轮/会话；工具/重试迁扩展区·请求组
+  // v711 §10.3：规模段=活动摘要（请求/轮/会话）；工具/重试=活动摘要原子项（扩展区去重）
   assert.match(strip(zh), /45 次请求·12 轮请求·3 个会话/);
-  assert.match(zh, /工具调用[\s\S]*重试/, '工具/重试注记瓦片在扩展区');
+  assert.match(zh, /<span class="zu-ins-mp">9 次工具</, '工具在活动摘要');
+  assert.match(zh, /<span class="zu-ins-mp zu-ins-act-retry">2 次重试</, '重试在活动摘要');
+  assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /<div class="zu-ext-tl">工具调用|<div class="zu-ext-tl">重试</, '扩展区去重');
   assert.equal((zh.match(/zu-pj-tabs/g) || []).length, 1, 'v331 范围 Tab 仅头部一份');
-  // v670 模型排行（2 模型 ≤6 全显，无展开按钮）；项目明细表（pj-table）仍为表格
-  assert.match(zh, /zu-pj-table/, '项目明细表仍是表格');
-  assert.match(zh, /class="zu-mr-title">模型排行<span class="zu-mr-count"> · 2 个模型/);
+  // v711 §10.5：当前项目=模型排行列表（2 模型 ≤6 全显，无展开按钮）；本夹具无图表能力：
+  // 页签收敛为单标题+静态不可用说明（不放假 Tab），计数随 headRight 不渲染
+  assert.match(zh, /<span class="zu-mr-title">模型排行<\/span><span class="zu-mr-tools">/);
+  assert.match(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /<span class="zu-ana-single-title">模型排行<\/span>/, '缺省视图=模型排行单标题（本地视图解耦图表能力）');
+  assert.match(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /data-zu-trend-unavail=/, '趋势不可用=静态真实原因说明');
   const projectRows = modelRows(zh);
   assert.deepEqual(projectRows.map(row => ['name', 'tok', 'req', 'spd', 'cost'].map(key => modelCell(row, key))), [
     ['GLM-5.3', '6000', '40', '66.6 t/s', '$12.00'],
@@ -158,7 +163,8 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   assert.match(en, /zu-pj-title">Project total</);
   assert.match(en, /aria-selected="true"[^>]*>Current</);   // v331 双范围 Tab 英文同链
   assert.match(strip(en), /6700\s*Total tokens/);
-  assert.match(strip(en), /incl\. reasoning 200/);
+  // v711：思考=扩展区用量瓦片（EN 标签，取代旧「incl. reasoning」元信息段）
+  assert.match(en, /<div class="zu-ext-tl">Reported reasoning<\/div><div class="zu-ext-tv">200</);
   // v638 规模段迁元信息行（en 同链）
   assert.match(strip(en), /45 requests·12 turns·3 sessions/);
   assert.doesNotMatch(en.replace(/<style>[\s\S]*?<\/style>/g, ''), /Show all/);   // N<=6 无展开按钮（英文同链）
@@ -202,13 +208,14 @@ test('v246 turn/today cards lead with total tokens and the tools table dims sub-
   const strip = s => s.replace(/<[^>]+>/g, '');
   const turn = render(data).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--turn"'));
   assert.match(strip(turn), /752\s*Token 总用量/, '本轮核心摘要以总用量主数值打头（v638）');
-  // v299.1→v638：命中率徽标迁元信息行（zu-ins-hit），今日卡维持「缓存命中率」文案不变
-  assert.match(turn, /zu-ins-hit">缓存83%</, '本轮命中率徽标随元信息行（v299.1 无空格间距由 margin 提供）');
+  // v711 §10.2：命中率=扩展区第 1 瓦片（250/300→83% good），元信息行不再带徽标
+  assert.match(turn, /<div class="zu-ext-tv zu-cache-good" data-zu-cache-state="valid" data-zu-cache-band="good">83%<\/div>/, '本轮命中率瓦片 83%（good）');
+  assert.doesNotMatch(turn.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-ins-hit/, '旧命中率徽标不回归');
   // v638 规模段迁元信息行：请求次数仍为规模段首格（夹具无 models/tools_source 段省略）
   assert.match(strip(turn), /2 次请求/);
   const today = render(data).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--today"'));
   assert.match(strip(today), /900\s*Token 总用量/, '今日核心摘要以总用量主数值打头（v638）');
-  assert.match(today, /缓存命中率 75%/, '今日命中率=输入格 dsub 副行（v301 三行 KPI 同本轮形态）');
+  assert.match(today, /<div class="zu-ext-tv zu-cache-good" data-zu-cache-state="valid" data-zu-cache-band="good">75%<\/div>/, '今日命中率=扩展区第 1 瓦片（450/600=75% good，§10.2）');
   const tools = render(data, 'zh', null, { tools: true }).find(tip => tip.includes('zu-stat-tip--tools'));
   assert.match(tools, /<td class="dim0">&lt;0\.1s<\/td>/, '工具表 <50ms 显「<0.1s」并弱化');
   // v304：≥50ms 耗时走 secLong（桩直出）+ title 保留完整秒数

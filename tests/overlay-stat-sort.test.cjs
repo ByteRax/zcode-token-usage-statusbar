@@ -155,12 +155,13 @@ test('用户规格（2026-12-07）：「按用量排序」行删除——不再�
   tip = tipOf(ctx, baseData(), 'session');
   assert.doesNotMatch(tip, /data-zu-sortfiller|按 请求/, '排序后也不出状态文案');
   assert.deepEqual(namesOf(tip), ['zzz-small', 'aaa-mid', 'mmm-big'], '排序仍生效（行序变化）');
-  /* v638：工具注记在扩展区请求组，不受本改动影响 */
+  /* v638：工具注记不受本改动影响；v711 §10.3：注记=活动摘要原子项，扩展区去重 */
   const dNote = baseData();
   dNote.session.tool_calls = 2;
   const tipNote = tipOf(ctx, dNote, 'session');
   assert.doesNotMatch(tipNote, /data-zu-sortfiller/, '有注记时也不出兜底文案');
-  assert.match(tipNote, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '工具注记在扩展区请求瓦片');
+  assert.match(tipNote, /<span class="zu-ins-mp">2 次工具</, '工具注记在活动摘要');
+  assert.doesNotMatch(tipNote, /<div class="zu-ext-tl">工具调用</, '扩展区同义指标去重');
 });
 
 
@@ -370,5 +371,5 @@ test('用户规格（2026-12-07）：三卡、英文与注记在场时都不再�
   for (const variant of ['turn', 'session', 'today']) {
     assert.doesNotMatch(tipOf(ctxNote, dNote, variant), /data-zu-sortfiller/, variant + ' 注记在场也不出兜底文案');
   }
-  assert.match(tipOf(ctxNote, dNote, 'session'), /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '工具注记在扩展区请求瓦片');
+  assert.match(tipOf(ctxNote, dNote, 'session'), /<span class="zu-ins-mp">2 次工具</, '工具注记在活动摘要（v711 §10.3）');
 });

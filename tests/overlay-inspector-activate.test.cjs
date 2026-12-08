@@ -12,7 +12,10 @@ const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
  * 历来 CDP 合成验收因此长期测不出。对齐 statDetailActivate/statChartActivate 模板：
  * 动作在 pointerdown 执行；click 只吞「同身份 <1s」重放；槽位比 identity 字符串
  * （视图切换整条重建 tip、按钮节点换新，比节点引用必失配）；键盘/测试合成的
- * __zuSyntheticClick 豁免重放吞噬——手势中断悬挂槽位后键盘首次按压即直达。 */
+ * __zuSyntheticClick 豁免重放吞噬——手势中断悬挂槽位后键盘首次按压即直达。
+ * v711 适配：载体视图名 rank→models（分析区收敛，specs/stat-inspector-3.md §10.5）；
+ * 沙箱补 statScopeActivate/statScopeKeydown 桩（范围说明弹层并入同一委托）与
+ * statAnaPrevBodyH/statChartAvailable（v709 高度采样与 v711 trend 门控的新依赖）。 */
 
 const SLICE = sliceOverlay(
   '    var lastInspectorId = "", lastInspectorDownAt = 0;',
@@ -35,13 +38,18 @@ function mkHarness() {
       querySelectorAll() { return []; },
     },
     main: { querySelectorAll() { return []; } },
-    state: { data: { session: {}, last_turn: {}, today: {}, context_window: 0 } },
     tipFor: null,
     hideTip(...a) { calls.push(['hideTip'].concat(a)); },
     render() { calls.push(['render']); },
     projTipRebuildNow() { calls.push(['projTip']); },
     statAnaPrefSave(kind, patch) { calls.push(['pref', kind, patch && patch.view]); },
     statExtOpen: {},
+    /* v711：范围说明弹层并入同一委托，本文件只测分析页签路径，桩放行 */
+    statScopeActivate() { return false; },
+    statScopeKeydown() { return false; },
+    statAnaPrevBodyH: 0,
+    statChartAvailable() { return false; },
+    state: { data: { session: {}, last_turn: {}, today: {}, context_window: 0 } },
   });
   vm.runInContext(SLICE, ctx);
   return { ctx, calls, ext };
@@ -63,10 +71,10 @@ function node(attrs, up) {
 }
 
 /* 「本轮」卡分析壳里的排行 tab：btn → [data-zu-ana-kind=turn] → .zu-stat-tip--turn */
-function rankTabInTurnCard() {
+function rankTabInTurnCard() {   /* v711：载体视图名 rank→models（分析区收敛后旧名不再合法），行为锁不变 */
   const turnTip = node({});
   const ana = node({ 'data-zu-ana-kind': 'turn' }, { '.zu-stat-tip--turn': turnTip });
-  return node({ 'data-zu-ana-view': 'rank' }, { '[data-zu-ana-kind]': ana });
+  return node({ 'data-zu-ana-view': 'models' }, { '[data-zu-ana-kind]': ana });
 }
 function ev(type, target, extra) {
   return Object.assign({ type, button: 0, target, stopPropagation() {}, preventDefault() {} }, extra);
@@ -78,7 +86,7 @@ test('真实鼠标点击（pointerdown→click）切换分析视图恰好一次'
   const btn = rankTabInTurnCard();
   assert.equal(h.ctx.statInspectorActivate(ev('pointerdown', btn)), true, 'pointerdown 命中即认领');
   assert.equal(h.ctx.statInspectorActivate(ev('click', btn)), true, 'click 被认领（重放吞噬）');
-  assert.deepEqual(prefs(h), [['pref', 'turn', 'rank']], '真实点击必须到达动作——v642.4 槽位吞掉真实 click 即本用例红');
+  assert.deepEqual(prefs(h), [['pref', 'turn', 'models']], '真实点击必须到达动作——v642.4 槽位吞掉真实 click 即本用例红');
   assert.equal(h.calls.filter((c) => c[0] === 'render').length, 1, '整条重渲染恰好一次');
 });
 
@@ -88,7 +96,7 @@ test('真实鼠标点击（pointerdown→click）切换分析视图恰好一次'
 test('合成 el.click()（无 pointerdown 前置）照常直达动作', () => {
   const h = mkHarness();
   assert.equal(h.ctx.statInspectorActivate(ev('click', rankTabInTurnCard())), true);
-  assert.deepEqual(prefs(h), [['pref', 'turn', 'rank']], 'v642.4 保障的合成点击通道不回退');
+  assert.deepEqual(prefs(h), [['pref', 'turn', 'models']], 'v642.4 保障的合成点击通道不回退');
 });
 
 test('手势中断（pointerdown 后无 click）悬挂槽位不吞键盘激活', () => {
@@ -97,7 +105,7 @@ test('手势中断（pointerdown 后无 click）悬挂槽位不吞键盘激活',
   h.ctx.statInspectorActivate(ev('pointerdown', btn));
   h.calls.length = 0;
   h.ctx.statInspectorKeydown({ key: 'Enter', target: btn, preventDefault() {}, stopPropagation() {} });
-  assert.deepEqual(prefs(h), [['pref', 'turn', 'rank']], '键盘合成 click（__zuSyntheticClick）豁免重放吞噬');
+  assert.deepEqual(prefs(h), [['pref', 'turn', 'models']], '键盘合成 click（__zuSyntheticClick）豁免重放吞噬');
 });
 
 test('同身份 click 超过 1s 窗口不再视为重放，动作照常执行', () => {
@@ -107,7 +115,7 @@ test('同身份 click 超过 1s 窗口不再视为重放，动作照常执行', 
   h.calls.length = 0;
   now += 1500;
   h.ctx.statInspectorActivate(ev('click', btn));
-  assert.deepEqual(prefs(h), [['pref', 'turn', 'rank']], '超窗清槽放行');
+  assert.deepEqual(prefs(h), [['pref', 'turn', 'models']], '超窗清槽放行');
 });
 
 test('非主键 pointerdown 不执行动作也不占槽', () => {

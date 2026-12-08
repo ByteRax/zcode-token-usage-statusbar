@@ -518,16 +518,17 @@ function clickMoreKind(h, kind) {   // 指定 data-kind 的展开按钮（proj=�
   return { rowsEl, btn };
 }
 
-test('v638 默认当前项目：头部双 Tab、元信息缓存命中段、无项目明细', () => {
+test('v703 默认当前项目：头部双 Tab、命中率=扩展区第 1 瓦片、无项目明细', () => {
   const h = harness(); setup(h);
   withAllProjects(h, allProjectsFixture());
   const html = h.drawProjectTip().replace(/<style>[\s\S]*?<\/style>/g, '');
   assert.match(html, /aria-selected="true"[^>]*>当前项目</);
   assert.match(html, /aria-selected="false"[^>]*>全部项目</);
   assert.match(html, /zu-pj-pname/, '当前项目模式拼项目名');
-  /* v638：输入格缓存原值副行退役——命中率进元信息段（原值进扩展区·用量组） */
-  assert.match(html, /zu-ins-hit">缓存80%/, '元信息缓存命中段=当前项目 cache_read/input（40000/50000）');
-  assert.match(html, /缓存读取<\/div><div class="zu-ext-tv">4万</, '缓存原值在扩展区用量瓦片');
+  /* v703 §10.2：命中率升格扩展区第 1 瓦片（当前项目 cache_read/input=40000/50000→80% good） */
+  assert.match(html, /<div class="zu-ext-tv zu-cache-good" data-zu-cache-state="valid" data-zu-cache-band="good">80%<\/div>/, '命中率瓦片=当前项目 80%（good 档）');
+  assert.doesNotMatch(html, /zu-ins-hit/, '旧元信息缓存段不回归');
+  assert.match(html, /缓存读取<\/div><div class="zu-ext-tv">4万</, '缓存原值在第 2 瓦片');
   assert.doesNotMatch(html, /data-zu-pj-projects/, '当前项目模式无项目明细');
   assert.doesNotMatch(html, /zu-pj-div/, 'v638 分隔线已随整卡重构移除');
 });
@@ -552,29 +553,34 @@ test('v638 切全部项目：核心/元信息/扩展区切全局口径、Project
   assert.match(bare, /Token 总用量/);
   assert.match(bare, /77\.3</, '均速键值=avg_tps');
   assert.match(bare, /¥117\.15/, '估价=cost_usd 16.5 × fx 7.1');
-  // 元信息行：缓存命中段（原值进扩展区）+ 规模段（含项目桶数）
-  assert.match(bare, /zu-ins-hit">缓存97%/);
-  assert.match(bare, /含思考 349/);
+  // 元信息行（v703 §10.2/§10.3）：命中率/思考迁扩展区瓦片；规模段=活动摘要（含项目桶数）
+  assert.match(bare, /<div class="zu-ext-tv zu-cache-high" data-zu-cache-state="valid" data-zu-cache-band="high">97%<\/div>/, '命中率瓦片=全局口径 97%（high）');
+  assert.doesNotMatch(bare, /zu-ins-hit|含思考/, '旧元信息缓存/思考段不回归');
+  assert.match(bare, /<div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">349</, '思考=用量瓦片');
   assert.match(bare, /556 次请求/);
   assert.match(bare, /222 轮请求/);
   assert.match(bare, /103 个会话/);
   assert.match(bare, /3 个项目桶/);
-  assert.match(bare, /缓存读取<\/div><div class="zu-ext-tv">9\.7万</, '缓存原值在扩展区用量瓦片');
-  // 分析壳：Projects/Models/Trend 三入口（v709 归位线中文化「项目/模型/趋势」，英文侧不变），Projects（项目明细）为默认视图
-  assert.match(bare, /data-zu-ana-view="projects" aria-selected="true">项目</);
-  assert.match(bare, /data-zu-ana-view="models"/);
-  assert.match(bare, /data-zu-ana-view="trend"/);
-  assert.doesNotMatch(bare, /模型明细/, 'Projects 视图不含模型明细表（Models 入口才渲染）');
+  assert.match(bare, /缓存读取<\/div><div class="zu-ext-tv">9\.7万</, '缓存原值在第 2 瓦片');
+  // 分析壳（v711 §10.5）：项目排行/模型排行/趋势分析三页签，项目排行为默认视图
+  assert.match(bare, /data-zu-ana-view="projects" role="tab" aria-selected="true">项目排行</);
+  assert.match(bare, /data-zu-ana-view="models"[^>]*>模型排行</);
+  assert.match(bare, /data-zu-ana-view="trend"[^>]*>趋势分析</);
+  assert.doesNotMatch(bare, /zu-ana-subtabs|modelrank/, '旧重复明细|排行子 Tab 不回归');
+  assert.doesNotMatch(bare, /模型明细/, '项目排行视图不含模型明细表（模型排行入口才渲染）');
   // 项目明细表首列 th 专锁 + 未归属条目本地化 + XSS 转义
   assert.match(bare, /<th[^>]*>项目明细<\/th>/, 'v331 首列 th 专锁：分区名并入项目表表头（独立标题行不得回归）');
   assert.match(bare, /未归属项目/);
   assert.doesNotMatch(bare, /<img src=x/, '项目名必须转义');
   assert.match(bare, /&lt;img src=x/);
-  // 工具/重试注记瓦片（原标题右侧注记退役）
-  assert.match(bare, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">689</);
-  assert.match(bare, /<div class="zu-ext-tl">重试</);
-  // 时间范围页脚（全局起止）
-  assert.match(bare, /zu-stat-time/);
+  // v703 §10.3：工具/重试=活动摘要原子项，扩展区自动去重（原标题右侧注记退役）
+  assert.match(bare, /<span class="zu-ins-mp">689 次工具</);
+  assert.match(bare, /<span class="zu-ins-mp zu-ins-act-retry">123 次重试</);
+  assert.doesNotMatch(bare, /<div class="zu-ext-tl">工具调用</);
+  assert.doesNotMatch(bare, /<div class="zu-ext-tl">重试</);
+  // v703 §10.3：目标四卡 .zu-stat-time 页脚退出，时间在元信息行右侧 <time>
+  assert.doesNotMatch(bare, /zu-stat-time/);
+  assert.match(bare, /<time class="zu-ins-range-time"/);
   // v445：项目行首列副行承载费用——narrow/tiny 收起费用列时数据不丢（此前只有模型行有副行）
   assert.match(bare, /title="\/w\/proj-a">proj-a<div class="zu-md-sub" title="¥88\.75">¥88\.75<\/div><\/td>/, 'v445：项目行带费用副行');
   assert.match(bare, /未归属项目<div class="zu-md-sub"/, 'v445：0 费用是有效金额，副行照常');

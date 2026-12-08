@@ -82,11 +82,13 @@ WB_SESSION_KEYS = frozenset({
     "tools", "code", "ctx_exc", "sub",
 })
 # zcode today（snapshot() 内联构造；本夹具 _pricing 在场且今日有完成行 →
-# cost_usd/models 两个条件键都在场；无价表模块/无今日行时它们按实现省略）
+# cost_usd/models/provider_count 三个条件键都在场；v711 新增零 SQL 可选键 provider_count，
+# 仅在存在空/NULL 供应商时另附 provider_unknown；无价表模块/无今日行时它们按实现省略）
 ZCODE_TODAY_KEYS = frozenset({
     "requests", "input", "output", "cache_read", "total", "reasoning", "retries",
     "cache_write", "started", "last_at", "turns", "avg_duration_ms", "avg_ttft_ms",
     "avg_tps", "sessions", "duration_ms", "tool_calls", "cost_usd", "models",
+    "provider_count",
 })
 
 # 钉死的判定日（_day_start 打桩目标）：夹具时间戳全部落在这一天内，与墙钟无关
@@ -477,7 +479,7 @@ class Gate3FrameRatchetTests(_Gate3Base):
         self.assertEqual(wb_only, {"new_sessions", "credits", "first_at", "ctx_max",
                                    "cost_partial", "cost_unknown", "tool_errors"})
         self.assertEqual(zc_only, {"turns", "avg_duration_ms", "avg_ttft_ms", "avg_tps",
-                                   "duration_ms"})
+                                   "duration_ms", "provider_count"})
 
 
 if __name__ == "__main__":
