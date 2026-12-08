@@ -1035,6 +1035,8 @@ test('dispose 断言 document 监听表清空（M3）；年龄心跳定时器一
   ctx.document.body.appendChild(anchor);
   ctx.zuRcTipShow(anchor, 'overview', '', true);
   assert.equal((ctx.document.listeners.get('pointerdown') || []).length, 1, '外点监听在挂');
+  assert.equal((ctx.document.listeners.get('pointerup') || []).length, 1, '松开监听在挂（v502 按下保活的收尾）');
+  assert.equal((ctx.document.listeners.get('pointercancel') || []).length, 1, '取消监听在挂');
   assert.equal((ctx.document.listeners.get('keydown') || []).length, 1, 'Esc 监听在挂');
   /* 年龄心跳是 1s 自续约的 setTimeout（不是 setInterval：轮播分片的「零新增 interval」源码契约覆盖本区段） */
   const heart = () => [...ctx.timers.entries()].filter(([, t]) => t.ms === 1000);
@@ -1043,6 +1045,8 @@ test('dispose 断言 document 监听表清空（M3）；年龄心跳定时器一
   const [beatId, beat] = heart()[0];
   ctx.zuRcTipDispose();
   assert.equal((ctx.document.listeners.get('pointerdown') || []).length, 0, 'dispose 清 pointerdown');
+  assert.equal((ctx.document.listeners.get('pointerup') || []).length, 0, 'dispose 清 pointerup');
+  assert.equal((ctx.document.listeners.get('pointercancel') || []).length, 0, 'dispose 清 pointercancel');
   assert.equal((ctx.document.listeners.get('keydown') || []).length, 0, 'dispose 清 keydown');
   assert.equal(heart().length, 0, 'dispose 清年龄心跳');
   ctx.timers.delete(beatId); beat.fn();   /* 浏览器语义：已出队的残留回调执行——不再触碰已摘节点，也不续约 */
@@ -1854,3 +1858,109 @@ test('诊断时间线筛选下按场景精确统计新事件 + 非手动冻结�
   assert.equal((tip.listeners.get('pointerdown') || []).length, 0, 'dispose 清 pointerdown 监听');
 });
 
+/* ---------- v502 按下保活：tip 内按下到松开之间后台刷新不重建（specs/resource-center-ui.md §G） ---------- */
+/* 2026-11-30 夹具全量 S20 偶发红：真实点击按住 40ms 的窗口里正好落了一次后台重渲染（「应用」页的运行时长每秒变一次，
+ * 等于每秒整体重建一次），按下的页签按钮被换掉、mouseup 落在新节点上，click 不派发，页签切不过去。
+ * 无头夹具对照试验：按住 1200ms 时 4 次里 1 次——松开时按下的按钮已不在文档、click 事件 0 次。 */
+const elFrame = (v, seq) => { const s = v2Samples(); s['cpu:electron'] = smpl({ unit: 'percent', value: v, values: { procs: 7, evP95Ms: 6.8 } }); return { ts: NOW, v2: { v: 2, gen: 1, seq, s, caps: {} } }; };
+const relTimers = (ctx) => [...ctx.timers.entries()].filter(([, t]) => t.ms === 0);
+
+test('按下保活（v502）：tip 内按下到松开之间，帧 / store 通知 / 心跳都不重建；松开后的下一拍才补上', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'electron', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  /* 对照：没在按下时，同一帧照常重建 */
+  const b1 = body(ctx);
+  ctx.zuRcStoreOnFrame(elFrame(55, 2));
+  assert.notEqual(body(ctx), b1, '没按下：帧到了照常重建');
+  assert.ok(body(ctx).innerHTML.indexOf('55%') >= 0, '对照帧的新值已渲染');
+  /* 按下：记下时刻，压住后台刷新 */
+  const tab = tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]');
+  ctx.document.fire('pointerdown', { target: tab });
+  assert.ok(ctx.ZU_RC_TIP_PRESS > 0, 'tip 内按下记下时刻');
+  assert.equal(ctx.zuRcTipIsOpen(), true, 'tip 内按下不关');
+  const b2 = body(ctx);
+  ctx.zuRcStoreOnFrame(elFrame(61, 3));   /* 帧到了：store 同步通知订阅者 */
+  ctx.zuRcStoreNotify('frame');
+  ctx.zuRcTipRefresh();                   /* 心跳走的同一入口 */
+  assert.equal(body(ctx), b2, '按住期间后台刷新不重建');
+  assert.ok(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]') === tab, '按下的页签按钮没被换掉');
+  assert.ok(body(ctx).innerHTML.indexOf('61%') < 0, '压下的刷新没有漏出来');
+  assert.equal(relTimers(ctx).length, 0, '按住期间不排补刷新');
+  /* 松开：补刷新排到下一拍（click 紧随 mouseup，这一拍必须排在它后面），不是就地重建 */
+  ctx.document.fire('pointerup', { target: tab });
+  assert.equal(ctx.ZU_RC_TIP_PRESS, 0, '松开即清按下标记');
+  assert.equal(body(ctx), b2, '松开当下不就地重建');
+  assert.equal(relTimers(ctx).length, 1, '补刷新排在下一拍');
+  ctx.flush(0);
+  assert.notEqual(body(ctx), b2, '下一拍补上');
+  assert.ok(body(ctx).innerHTML.indexOf('61%') >= 0, '压下的新值落地');
+  assert.equal(relTimers(ctx).length, 0, '补刷新句柄结算即清');
+  /* 没压下过刷新的松开：不排补刷新 */
+  ctx.document.fire('pointerdown', { target: body(ctx) });
+  ctx.document.fire('pointerup', { target: body(ctx) });
+  assert.equal(relTimers(ctx).length, 0, '没有压下的刷新就不排补刷新');
+});
+
+test('按下保活（v502）：真实点击的顺序（pointerdown → 压下的刷新 → pointerup → click）页签切得过去，补刷新成为空操作', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'electron', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const tab = tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]');
+  ctx.document.fire('pointerdown', { target: tab });
+  ctx.zuRcStoreOnFrame(elFrame(44, 2));                     /* 按住期间来帧 */
+  assert.ok(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]') === tab, 'click 派发前按下的按钮还在');
+  ctx.document.fire('pointerup', { target: tab });
+  assert.ok(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]') === tab, '松开当下不就地重建：click 派发前按钮没被换掉');
+  tip.fire('click', { target: tab });                       /* 紧随 mouseup 的 click：落在同一个按钮上（委托在壳根） */
+  assert.equal(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]').getAttribute('aria-selected'), 'true', '页签切过去了');
+  const b = body(ctx);
+  ctx.flush(0);                                             /* 排在 click 之后的补刷新：签名未变，空操作 */
+  assert.equal(body(ctx), b, '补刷新不重复重建');
+  assert.equal(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="plugin"]').getAttribute('aria-selected'), 'true', '补刷新不改页签');
+});
+
+test('按下保活（v502）：用户动作照常重建；pointercancel 同样收尾；按下超 10 秒按已松开处理', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = open(ctx, 'electron', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  ctx.document.fire('pointerdown', { target: body(ctx) });
+  const b1 = body(ctx);
+  ctx.zuRcTipShow(anchor, 'overview', '', true);            /* API 切页签 = 用户动作 */
+  assert.notEqual(body(ctx), b1, '按住期间用户动作照常重建');
+  assert.equal(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="overview"]').getAttribute('aria-selected'), 'true');
+  ctx.zuRcTipShow(anchor, 'electron', '', true);
+  /* pointercancel：与松开同样清按下标记 */
+  ctx.document.fire('pointerdown', { target: body(ctx) });
+  assert.ok(ctx.ZU_RC_TIP_PRESS > 0);
+  ctx.document.fire('pointercancel', { target: body(ctx) });
+  assert.equal(ctx.ZU_RC_TIP_PRESS, 0, 'pointercancel 清按下标记');
+  /* 按下超过 10 秒：mouseup 丢失也不永久停刷新 */
+  ctx.ZU_RC_TIP_PRESS = Date.now() - 11000;
+  const b2 = body(ctx);
+  ctx.zuRcStoreOnFrame(elFrame(72, 3));
+  assert.notEqual(body(ctx), b2, '超时后后台刷新照常重建');
+});
+
+test('按下保活（v502）：关闭 / dispose 清掉排队的补刷新', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = open(ctx, 'electron', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const pressFrameRelease = (v) => {
+    ctx.document.fire('pointerdown', { target: tip.querySelector('.zu-rc-body') });
+    ctx.zuRcStoreOnFrame(elFrame(v, v));
+    ctx.document.fire('pointerup', { target: tip.querySelector('.zu-rc-body') });
+  };
+  pressFrameRelease(63);
+  assert.equal(relTimers(ctx).length, 1, '补刷新在队');
+  ctx.zuRcTipHideNow();
+  assert.equal(relTimers(ctx).length, 0, '关闭清补刷新');
+  assert.equal(ctx.ZU_RC_TIP_DEFER, false, '关闭清压下标记');
+  ctx.zuRcTipShow(anchor, 'electron', '', true);
+  pressFrameRelease(64);
+  assert.equal(relTimers(ctx).length, 1, '重新打开后补刷新照常排队');
+  ctx.zuRcTipDispose();
+  assert.equal(relTimers(ctx).length, 0, 'dispose 清补刷新');
+  ctx.zuRcTipDispose();   /* 重复 dispose 无副作用 */
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0);
+});
