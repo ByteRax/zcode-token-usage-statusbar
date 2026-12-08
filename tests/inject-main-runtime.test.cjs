@@ -1081,8 +1081,8 @@ test("[stats-pump] an in-flight query drains before the swap and is answered onc
   fireTimer(h, s.timers.retry);
   await h.flush();
   assert.deepEqual([h.api.statsState().pending.retry, h.spawned.length], [false, 2], "补拍按去重短路");
-  assert.deepEqual(h.group("stats-pump").resources, { timeouts: 1, intervals: 0, watchers: 1, children: 1, listeners: 0, abortControllers: 0, disposers: 0, operations: 0 },
-    "在用代只剩：空闲回收定时器 + db 监听 + 常驻进程");
+  assert.deepEqual(h.group("stats-pump").resources, { timeouts: 0, intervals: 0, watchers: 1, children: 1, listeners: 0, abortControllers: 0, disposers: 0, operations: 0 },
+    "有可见窗口的在用代只剩 db 监听 + 常驻进程，不再挂 120s 空闲回收定时器");
   // 旧代进程迟到的输出不推送；全量补推走新代的基线
   old.stdout.emit("data", pumpLine(99));
   old.emit("close", 0);
@@ -1134,6 +1134,57 @@ test("[stats-pump] a candidate failing its health probe rolls back: the old gene
   old.stdout.emit("data", pumpLine(6));
   await h.flush();
   assert.deepEqual(frames(wc).map((f) => f.today.requests), [3, 4, 6]);
+});
+
+test("[stats-pump/PUMP-10] hidden db work survives a hot swap and resumes once without another write", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  await pumpAsk(h, wc);
+  residents(h)[0].stdout.emit("data", pumpLine(3));
+  await h.flush();
+  h.state.hidden = true;
+  h.setConfig(JSON.stringify({ hot_reload: true }));
+  h.api.hotTickBody();
+  h.sandbox.onDbEvent("change", "db.sqlite-wal");
+  assert.equal(h.api.statsState().desktopDirty, true, "fixture anchor: hidden DB work is owed");
+  fireTimer(h, h.api.statsState().timers.db);
+  await h.flush();
+  assert.equal(residents(h)[0].lines.length, 1);
+  h.deployGroup("stats-pump", { [PUMP_FILE]: PUMP2 });
+  h.api.mainRuntimeTick();
+  const after = await h.settleGroup("stats-pump");
+  assert.equal(after.generation, 2);
+  assert.equal(h.api.statsState().pending.retry, false, "hidden replay preserves the debt without polling");
+  h.state.hidden = false;
+  h.api.hotTickBody();
+  await h.flush();
+  assert.ok(h.api.statsState().lastWants, "restoration consumes the pre-swap dirty reconciliation");
+  assert.equal(h.api.statsState().desktopDirty, false);
+  residents(h)[1].stdout.emit("data", pumpLine(4));
+  await h.flush();
+});
+
+test("[stats-pump/PUMP-10] a due remote retry survives hidden cancellation and resumes after show", async (t) => {
+  const h = harness(t);
+  const wc = h.addWindow();
+  await pumpAsk(h, wc);
+  const proc = residents(h)[0];
+  proc.stdout.emit("data", pumpLine(3));
+  await h.flush();
+  h.api.statsSet({ lastHadRemote: true });
+  wc.wants = JSON.stringify({ s: ["sid_a"], w: {}, p: {} });
+  h.api.statsState().pendingSids.set(JSON.stringify(["sid_a", ""]), Date.now() - 1);
+  h.sandbox.scheduleRetry(1000);
+  assert.equal(h.api.statsState().pending.retry, true);
+  h.state.hidden = true;
+  h.api.syncMainCadence();
+  assert.equal(h.api.statsState().pending.retry, false);
+  h.state.hidden = false;
+  h.api.syncMainCadence();
+  await h.flush();
+  assert.equal(proc.lines.length, 2, "no DB write is needed to restore a remote retry");
+  proc.stdout.emit("data", pumpLine(4));
+  await h.flush();
 });
 
 test("[stats-pump] a query that outlives the drain deadline defers the swap without being killed: the old generation keeps serving and the swap lands on a later tick", async (t) => {

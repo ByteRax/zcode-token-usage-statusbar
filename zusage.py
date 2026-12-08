@@ -21,6 +21,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+import contextvars
+import copy
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -1420,6 +1422,9 @@ def _cached_agg(key, fn):
 
 _PROJ_CACHE = {}
 _PROJ_WM = {}
+_PROJ_REV = {}
+_FRAME_UNSET = object()
+_FRAME_CONTEXT = contextvars.ContextVar("zusage_snapshot_frame", default=None)
 
 
 def _db_cache_key(con):
@@ -1427,6 +1432,9 @@ def _db_cache_key(con):
     被替换）键随 stat 变化；内存库（:memory:，测试夹具）返回 None 不做跨调用缓存。
     sqlite3.Connection 不支持弱引用，连接级缓存不可行；按文件身份跨连接共享是安全的
     （同一文件即同一数据库，TTL 2s 约束陈旧度）。"""
+    scope = _FRAME_CONTEXT.get()
+    if scope is not None and scope[0] is con and scope[1] is not _FRAME_UNSET:
+        return scope[1]
     try:
         for row in con.execute("pragma database_list").fetchall():
             if row[1] == "main":
@@ -1444,7 +1452,10 @@ def _db_cache_key(con):
         st = os.stat(path)
     except OSError:
         return None
-    return (path, st.st_dev, st.st_ino)
+    key = (path, st.st_dev, st.st_ino)
+    if scope is not None and scope[0] is con:
+        scope[1] = key
+    return key
 
 
 def _cached_project(dbkey, key, fn, con=None):
@@ -1456,21 +1467,36 @@ def _cached_project(dbkey, key, fn, con=None):
     now = int(time.time() * 1000)
     full = (dbkey, key)
     hit = _PROJ_CACHE.get(full)
-    if hit:
-        if now - hit[0] < _AGG_TTL_MS:
+    st = _incr_get(con) if con is not None else None
+    rev = _project_rev_token(st, con, key) if st is not None else None
+    if hit is not None:
+        if rev is None and now - hit[0] < _AGG_TTL_MS:
             return hit[1]
-        if _wm_alive(_PROJ_WM, full, hit, con, now):   # 流式期间 model_usage 恒定：水位未变续用（见 _WM_MAX_AGE_MS）
+        if rev is not None and _PROJ_REV.get(full) == rev and now - hit[0] < _WM_MAX_AGE_MS:
+            return hit[1]
+        if rev is None and _wm_alive(_PROJ_WM, full, hit, con, now):
             return hit[1]
     wm = _usage_watermark(con) if con is not None else None
     val = fn()
+    if rev is not None:
+        after_st = _incr_get(con, force_sync=True)
+        after_rev = _project_rev_token(after_st, con, key, fresh=True)
+        if after_rev != rev:
+            rev = None
+            wm = None
     if len(_PROJ_CACHE) > 64:
         _PROJ_CACHE.clear()   # 保险防膨胀：清空只损失缓存，不损正确性
         _PROJ_WM.clear()
+        _PROJ_REV.clear()
     _PROJ_CACHE[full] = (now, val)
     if wm is None:
         _PROJ_WM.pop(full, None)
     else:
         _PROJ_WM[full] = wm
+    if rev is None:
+        _PROJ_REV.pop(full, None)
+    else:
+        _PROJ_REV[full] = rev
     return val
 
 
@@ -1540,6 +1566,7 @@ def _with_rev(field, val, since_rev=None):
 
 _SESS_CACHE = {}
 _SESS_WM = {}
+_SESS_REV = {}
 
 
 # ---------- 进程内增量聚合引擎 ----------
@@ -1549,6 +1576,8 @@ _SESS_WM = {}
 _INCR_STATES = {}
 _INCR_REBUILD_MS = 5 * 60 * 1000
 _INCR_MAX_STATES = 4
+_INCR_MAX_SESS_REVS = 4096
+_INCR_EPOCH = 0
 _INCR_DELTA_COLS = (
     "rowid, id, session_id, turn_id, model_id, provider_id, status, query_source, "
     "input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, "
@@ -1564,15 +1593,27 @@ class _IncrState:
         "scan_map", "provfbk",
         "today_agg", "today_rate_out", "today_rate_ms", "today_per_model",
         "today_models", "today_mnames",
-        "ap_sess_agg", "ap_sess_groups", "ap_sess_mnames",
+        "ap_sess_agg", "ap_sess_groups", "ap_sess_raw_groups", "ap_sess_mnames",
         "ap_rate_out", "ap_rate_ms", "ap_per_model",
+        "ap_sess_rate", "ap_sess_main",
         "sh_turns", "sh_truncated",
         "sd_days", "sd_truncated", "sd_start_ms", "sd_start_date", "sd_today_date",
-        "sd_bounds",
+        "sd_bounds", "epoch", "sync_seq", "sess_rev", "sess_rev_complete",
+        "unknown_membership",
     )
 
     def __init__(self, dbkey, now_ms, last_rowid, last_rowid_id, row_count,
                  today_start_ms, today_end_ms, today_date, covers):
+        global _INCR_EPOCH
+        _INCR_EPOCH += 1
+        self.epoch = _INCR_EPOCH
+        self.sync_seq = 0
+        self.sess_rev = {}
+        self.sess_rev_complete = True
+        self.unknown_membership = False
+        if row_count:
+            self.sess_rev_complete = False
+            self.unknown_membership = True
         self.dbkey = dbkey
         self.built_at = now_ms
         self.last_rowid = last_rowid
@@ -1593,10 +1634,13 @@ class _IncrState:
         self.today_mnames = None
         self.ap_sess_agg = None
         self.ap_sess_groups = None
+        self.ap_sess_raw_groups = None
         self.ap_sess_mnames = None
         self.ap_rate_out = 0
         self.ap_rate_ms = 0
         self.ap_per_model = None
+        self.ap_sess_rate = None
+        self.ap_sess_main = None
         self.sh_turns = None
         self.sh_truncated = False
         self.sd_days = None
@@ -1663,21 +1707,117 @@ class _IncrState:
         if self.row_count + len(delta) != cnt:
             return False
         if delta:
-            if "scan" in self.ready:
-                self._apply_scan(delta)
-            if "provfbk" in self.ready:
-                self._apply_provfbk(delta)
-            if "today" in self.ready:
-                self._apply_today(delta)
-            if "all_projects" in self.ready:
-                self._apply_all_projects(delta)
-            if "speed_history" in self.ready:
-                self._apply_speed_history(delta)
-            if "speed_days" in self.ready:
-                self._apply_speed_days(delta)
-            self.last_rowid_id = delta[-1][1]
+            # 只复制本批次会修改的嵌套节点；大历史键保持共享，异常不会污染已发布状态。
+            shadow = copy.copy(self)
+            for name in ("ready", "sess_rev", "scan_map", "today_per_model",
+                         "today_models", "today_mnames", "ap_sess_groups", "ap_sess_raw_groups",
+                         "ap_sess_rate", "ap_sess_main",
+                         "ap_sess_mnames", "ap_per_model", "sh_turns", "sd_days"):
+                value = getattr(self, name)
+                if value is not None:
+                    setattr(shadow, name, value.copy())
+            for name in ("today_per_model", "today_models", "ap_per_model"):
+                value = getattr(self, name)
+                if value is not None:
+                    setattr(shadow, name, {key: stats.copy() for key, stats in value.items()})
+            if self.today_agg is not None:
+                shadow.today_agg = [value.copy() if isinstance(value, set) else value
+                                    for value in self.today_agg]
+            if self.ap_sess_agg is not None:
+                shadow.ap_sess_agg = {sid: [value.copy() if isinstance(value, set) else value
+                                           for value in agg]
+                                      for sid, agg in self.ap_sess_agg.items()}
+            for dirty_sid in {r[2] for r in delta}:
+                if self.ap_sess_rate is not None and dirty_sid in self.ap_sess_rate:
+                    shadow.ap_sess_rate[dirty_sid] = {key: value.copy()
+                                                     for key, value in self.ap_sess_rate[dirty_sid].items()}
+                if self.ap_sess_main is not None and dirty_sid in self.ap_sess_main:
+                    shadow.ap_sess_main[dirty_sid] = self.ap_sess_main[dirty_sid].copy()
+                if self.ap_sess_groups is not None and dirty_sid in self.ap_sess_groups:
+                    shadow.ap_sess_groups[dirty_sid] = {key: value.copy()
+                                                       for key, value in self.ap_sess_groups[dirty_sid].items()}
+                if self.ap_sess_raw_groups is not None and dirty_sid in self.ap_sess_raw_groups:
+                    shadow.ap_sess_raw_groups[dirty_sid] = self.ap_sess_raw_groups[dirty_sid].copy()
+                if self.ap_sess_mnames is not None and dirty_sid in self.ap_sess_mnames:
+                    shadow.ap_sess_mnames[dirty_sid] = self.ap_sess_mnames[dirty_sid].copy()
+                if self.sh_turns is not None:
+                    for key in ((dirty_sid, r[3]) for r in delta):
+                        value = self.sh_turns.get(key)
+                        if value is not None:
+                            cloned = value.copy()
+                            cloned["models"] = {model: stats.copy()
+                                                for model, stats in value["models"].items()}
+                            cloned["cost_groups"] = {model: stats.copy()
+                                                     for model, stats in value["cost_groups"].items()}
+                            shadow.sh_turns[key] = cloned
+            if self.sd_days is not None:
+                cloned_days = set()
+                for row in delta:
+                    if row[20] is None:
+                        continue
+                    index = bisect_right(self.sd_bounds, row[20]) - 1
+                    value = self.sd_days.get(index)
+                    if value is not None and index not in cloned_days:
+                        cloned = value.copy()
+                        cloned[3] = value[3].copy()
+                        cloned[4] = {model: stats[:3] + [stats[3].copy()] + stats[4:]
+                                     for model, stats in value[4].items()}
+                        shadow.sd_days[index] = cloned
+                        cloned_days.add(index)
+            if "scan" in shadow.ready:
+                shadow._apply_scan(delta)
+            if "provfbk" in shadow.ready:
+                shadow._apply_provfbk(delta)
+            if "today" in shadow.ready:
+                shadow._apply_today(delta)
+            if "all_projects" in shadow.ready:
+                shadow._apply_all_projects(delta)
+            if "speed_history" in shadow.ready:
+                unseen = {key for key in {(r[2], r[3]) for r in delta}
+                          if key[1] is not None and key not in shadow.sh_turns}
+                for sid, tid in sorted(unseen):
+                    history = con.execute(
+                        f"""select {_INCR_DELTA_COLS} from model_usage
+                            where rowid <= ? and session_id=? and turn_id=? and status='completed'
+                              and (query_source is null or query_source='main_turn')""",
+                        (self.last_rowid, sid, tid))
+                    try:
+                        shadow._apply_speed_history(history)
+                    finally:
+                        history.close()
+                shadow._apply_speed_history(delta)
+            if "speed_days" in shadow.ready:
+                shadow._apply_speed_days(delta)
+            shadow.sync_seq += 1
+            dirty_sids = {r[2] for r in delta}
+            if len(dirty_sids) > 500:
+                shadow.unknown_membership = True
+            elif dirty_sids:
+                qm = ",".join("?" * len(dirty_sids))
+                known = {r[0] for r in con.execute(
+                    f"select id from session where id in ({qm})", tuple(dirty_sids))}
+                if known != dirty_sids:
+                    shadow.unknown_membership = True
+            if len(shadow.sess_rev.keys() | dirty_sids) > _INCR_MAX_SESS_REVS:
+                shadow.sess_rev_complete = False
+                shadow.unknown_membership = True
+            else:
+                for sid in dirty_sids:
+                    shadow.sess_rev[sid] = shadow.sync_seq
+                shadow.sess_rev_complete = True
+            shadow.last_rowid_id = delta[-1][1]
+            for name in self.__slots__:
+                if name not in ("last_rowid", "row_count", "epoch"):
+                    setattr(self, name, getattr(shadow, name))
         self.last_rowid = max_rid
         self.row_count = cnt
+        if not self.sess_rev_complete and delta and len(self.sess_rev) <= _INCR_MAX_SESS_REVS:
+            touched = {r[0] for r in con.execute("select distinct session_id from model_usage")}
+            if len(touched) <= _INCR_MAX_SESS_REVS:
+                for sid in touched:
+                    self.sess_rev.setdefault(sid, 0)
+                self.sess_rev_complete = True
+            self.unknown_membership = False
         return True
 
     # ---- 1. scan ----
@@ -1885,23 +2025,32 @@ class _IncrState:
     def _ensure_all_projects(self, con):
         if "all_projects" in self.ready:
             return
-        rows = con.execute(
-            f"select {_INCR_DELTA_COLS} from model_usage where rowid <= ? and status='completed'",
-            (self.last_rowid,),
-        ).fetchall()
         self.ap_sess_agg = {}
         self.ap_sess_groups = {}
+        self.ap_sess_raw_groups = {}
         self.ap_sess_mnames = {}
         self.ap_rate_out = 0
         self.ap_rate_ms = 0
         self.ap_per_model = {}
-        self._apply_all_projects(rows)
-        self.ready.add("all_projects")
+        self.ap_sess_rate = {}
+        self.ap_sess_main = {}
+        rows = con.execute(
+            f"select {_INCR_DELTA_COLS} from model_usage where rowid <= ? and status='completed'",
+            (self.last_rowid,),
+        )
+        try:
+            self._apply_all_projects(rows)
+            self.ready.add("all_projects")
+        finally:
+            rows.close()
 
     def _apply_all_projects(self, delta):
         s_agg = self.ap_sess_agg
         s_grp = self.ap_sess_groups
+        s_raw = self.ap_sess_raw_groups
         s_mn = self.ap_sess_mnames
+        s_rate = self.ap_sess_rate
+        s_main = self.ap_sess_main
         pm = self.ap_per_model
         covers = self.covers
         for r in delta:
@@ -1949,6 +2098,16 @@ class _IncrState:
             mn = s_mn.setdefault(sid, {})
             mn[m_key] = _canon_model_name(mn.get(m_key), raw_m)
             sg = s_grp.setdefault(sid, {})
+            raw = s_raw.setdefault(sid, {})
+            raw_key = (raw_m, prov)
+            if raw_key not in raw:
+                raw = {key: raw.get(key) or [0, 0, 0, 0] for key in sorted(list(raw) + [raw_key])}
+                s_raw[sid] = raw
+            raw_acc = raw[raw_key]
+            raw_acc[0] += inp
+            raw_acc[1] += outp
+            raw_acc[2] += cr
+            raw_acc[3] += cw
             ga = sg.get((m_key, prov))
             if ga is None:
                 ga = sg[(m_key, prov)] = [0, 0, 0, 0, 0, 0]
@@ -1961,11 +2120,24 @@ class _IncrState:
 
             qs = r[7]
             if qs is None or qs == "main_turn":
+                ma = s_main.setdefault(sid, [0, 0, 0, 0, 0, 0])
+                ma[0] += 1
+                ma[1] += dur
+                if dur > 0:
+                    ma[2] += dur
+                    ma[3] += 1
+                if ttft > 0:
+                    ma[4] += ttft
+                    ma[5] += 1
                 gen_ms = _row_gen_ms({
                     "first_token_at": r[19], "completed_at": ct, "started_at": st,
                     "reasoning_tokens": reas, "model_id": raw_m, "provider_id": prov,
                 }, covers)
                 if outp > 0 and gen_ms and _TPS_MIN_GEN_MS <= gen_ms < _TPS_MAX_GEN_MS:
+                    ra = s_rate.setdefault(sid, {})
+                    racc = ra.setdefault(m_key, [0, 0])
+                    racc[0] += outp
+                    racc[1] += gen_ms
                     self.ap_rate_out += outp
                     self.ap_rate_ms += gen_ms
                     pa = pm.get(m_key)
@@ -2010,7 +2182,7 @@ class _IncrState:
             key = key_of(sid)[0]
             a = agg.setdefault(key, [0] * 16 + [None, None])
             a[0] += 1
-            a[1] += len(sa[0])
+            a[1] += len({turn or "" for turn in sa[0]})
             for i in range(2, 16):
                 a[i] += sa[i - 1]
             if sa[15] is not None and (a[16] is None or sa[15] < a[16]):
@@ -2147,34 +2319,42 @@ class _IncrState:
         self.sh_truncated = window_n > _SPEED_HISTORY_MAX_TURNS
         self.sh_turns = {}
         if windows:
-            groups, null_pairs = {}, []
-            for sid, tid, _ in windows:
-                if tid is None:
-                    null_pairs.append(sid)
-                groups.setdefault(sid, set()).add(tid)
-            rows_all = []
-            for sid, tids in groups.items():
-                real = [t for t in tids if t is not None]
-                for i in range(0, len(real), 400):
-                    part = real[i:i + 400]
-                    qm = ",".join("?" * len(part))
-                    rows_all.extend(con.execute(
+            def rows():
+                groups, null_pairs = {}, []
+                for sid, tid, _ in windows:
+                    if tid is None:
+                        null_pairs.append(sid)
+                    groups.setdefault(sid, set()).add(tid)
+                for sid, tids in groups.items():
+                    real = [t for t in tids if t is not None]
+                    for i in range(0, len(real), 400):
+                        part = real[i:i + 400]
+                        qm = ",".join("?" * len(part))
+                        cur = con.execute(
+                            f"""select {_INCR_DELTA_COLS} from model_usage
+                                where rowid <= ? and session_id=? and status='completed'
+                                  and (query_source is null or query_source='main_turn')
+                                  and turn_id in ({qm})""",
+                            (self.last_rowid, sid, *part))
+                        try:
+                            for row in cur:
+                                yield row
+                        finally:
+                            cur.close()
+                for sid in dict.fromkeys(null_pairs):
+                    cur = con.execute(
                         f"""select {_INCR_DELTA_COLS} from model_usage
                             where rowid <= ? and session_id=? and status='completed'
                               and (query_source is null or query_source='main_turn')
-                              and turn_id in ({qm})""",
-                        (self.last_rowid, sid, *part),
-                    ).fetchall())
-            for sid in dict.fromkeys(null_pairs):
-                rows_all.extend(con.execute(
-                    f"""select {_INCR_DELTA_COLS} from model_usage
-                        where rowid <= ? and session_id=? and status='completed'
-                          and (query_source is null or query_source='main_turn')
-                          and turn_id is null
-                        order by completed_at desc, rowid desc limit 500""",
-                    (self.last_rowid, sid),
-                ).fetchall())
-            self._apply_speed_history(rows_all, trim=False)
+                              and turn_id is null
+                            order by completed_at desc, rowid desc limit 500""",
+                        (self.last_rowid, sid))
+                    try:
+                        for row in cur:
+                            yield row
+                    finally:
+                        cur.close()
+            self._apply_speed_history(rows(), trim=False)
         self.ready.add("speed_history")
 
     def _apply_speed_history(self, delta, trim=True):
@@ -2459,16 +2639,25 @@ def _probe_state(con):
     return max_rid, cnt, (row[2] if row else None)
 
 
-def _incr_get(con):
+def _incr_get(con, force_sync=False):
     """获取并同步当前数据库对应的进程内增量状态；内存库/桩连接/列漂移返回 None 退回原全量路径。"""
     if con is None:
         return None
+    scope = _FRAME_CONTEXT.get()
+    if not force_sync and scope is not None and scope[0] is con and scope[2] is not _FRAME_UNSET:
+        return scope[2]
     dbkey = _db_cache_key(con)
     if dbkey is None:
+        if scope is not None and scope[0] is con:
+            scope[2] = None
         return None
+    if scope is not None and scope[0] is con:
+        scope[1] = dbkey
     try:
         st = _INCR_STATES.get(dbkey)
         if st is not None and st.sync(con):
+            if scope is not None and scope[0] is con:
+                scope[2] = st
             return st
         cols = {r[1] for r in con.execute("pragma table_info(model_usage)").fetchall()}
         if not _INCR_REQ_COLS.issubset(cols):
@@ -2481,6 +2670,12 @@ def _incr_get(con):
             _epoch_ms(day), _epoch_ms(day + timedelta(days=1)), day.date(),
             _provider_first_token_cover_rules(con, wm=(dbkey, max_rid)),
         )
+        if st.row_count:
+            touched = {r[0] for r in con.execute("select distinct session_id from model_usage")}
+            if len(touched) <= _INCR_MAX_SESS_REVS:
+                st.sess_rev = {sid: 0 for sid in touched}
+                st.sess_rev_complete = True
+                st.unknown_membership = False
         if len(_INCR_STATES) > _INCR_MAX_STATES:
             _INCR_STATES.clear()
         _INCR_STATES[dbkey] = st
@@ -2488,6 +2683,10 @@ def _incr_get(con):
     except (sqlite3.Error, AttributeError, TypeError):
         _INCR_STATES.pop(dbkey, None)
         return None
+    finally:
+        if not force_sync and scope is not None and scope[0] is con:
+            cached = locals().get("st")
+            scope[2] = cached if cached is not None and _INCR_STATES.get(dbkey) is cached else None
 
 
 def _cached_session(con, sid, kind, fn):
@@ -2501,21 +2700,38 @@ def _cached_session(con, sid, kind, fn):
     now = int(time.time() * 1000)
     full = (dbkey, sid, kind)
     hit = _SESS_CACHE.get(full)
-    if hit:
-        if now - hit[0] < _AGG_TTL_MS:
+    st = _incr_get(con)
+    rev = ((st.epoch, st.sess_rev.get(sid, 0))
+           if st is not None and st.sess_rev_complete else None)
+    if hit is not None:
+        if rev is None and now - hit[0] < _AGG_TTL_MS:
             return hit[1]
-        if _wm_alive(_SESS_WM, full, hit, con, now):
+        if rev is not None and _SESS_REV.get(full) == rev and now - hit[0] < _WM_MAX_AGE_MS:
+            return hit[1]
+        if rev is None and _wm_alive(_SESS_WM, full, hit, con, now):
             return hit[1]
     wm = _usage_watermark(con)   # 先于 fn()：期间新写入只让存下的水位偏旧→下次重算（安全方向）
     val = fn()
+    if rev is not None:
+        after_st = _incr_get(con, force_sync=True)
+        after_rev = ((after_st.epoch, after_st.sess_rev.get(sid, 0))
+                     if after_st is not None and after_st.sess_rev_complete else None)
+        if after_rev != rev:
+            rev = None
+            wm = None
     if len(_SESS_CACHE) > 32:
         _SESS_CACHE.clear()   # 保险防膨胀：清空只损失缓存，不损正确性
         _SESS_WM.clear()
+        _SESS_REV.clear()
     _SESS_CACHE[full] = (now, val)
     if wm is None:
         _SESS_WM.pop(full, None)
     else:
         _SESS_WM[full] = wm
+    if rev is None:
+        _SESS_REV.pop(full, None)
+    else:
+        _SESS_REV[full] = rev
     return val
 
 
@@ -2540,6 +2756,22 @@ def session_usage(con, sid):
     # 不能用 max(input_tokens)：会话压缩后 input 骤降，峰值永远不回落（v28 修复）。
     # 规则 13：按 (库身份, sid) 缓存——本函数在长会话上每帧被多份快照重复调用。
     def run():
+        st = _incr_get(con)
+        if st is not None:
+            try:
+                agg = st.ap_sess_agg[sid]
+                if agg[1]:
+                    last_input = con.execute(
+                        """select input_tokens from model_usage where session_id=? and status='completed'
+                           order by completed_at desc, id desc limit 1""", (sid,)).fetchone()
+                    return {
+                        "requests": agg[1], "input": agg[2], "output": agg[3], "reasoning": agg[4],
+                        "cache_read": agg[5], "cache_write": agg[6], "total": agg[7], "tool_calls": agg[8],
+                        "last_request_input": last_input[0] if last_input else 0,
+                        "turns": len({turn for turn in agg[0] if turn is not None}), "retries": agg[9],
+                    }
+            except (KeyError, TypeError, sqlite3.Error):
+                pass
         r = con.execute(
             """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
                       coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
@@ -2564,6 +2796,62 @@ def _norm_path_key(d):
     """目录归一化键：正反斜杠统一、去尾分隔、小写（Windows 不区分大小写，宿主 slug 亦
     小写化）。空串=缺失/根目录（issue #248 聚合过滤锚点，与 v229 项目名共用归一前段）。"""
     return (d or "").replace("\\", "/").rstrip("/").lower()
+
+
+def _project_members(con, project_id, pkey, fresh=False):
+    """单项目缓存的真实成员及反向依赖：主会话 + 一层子会话，不猜目录归属。"""
+    scope = _FRAME_CONTEXT.get()
+    cache_key = ("members", project_id, pkey)
+    if not fresh and scope is not None and scope[0] is con and cache_key in scope[3]:
+        return scope[3][cache_key]
+    rows = con.execute(
+        """select id, directory from session where project_id=?
+           and parent_id is null and substr(id,1,?)!='sess_subagent'""",
+        (project_id, _SUB_PREFIX_LEN)).fetchall()
+    mains = [r[0] for r in rows if not pkey or _norm_path_key(r[1]) == pkey]
+    members = set(mains)
+    parent_to_mains = {}
+    for i in range(0, len(mains), 500):
+        part = mains[i:i + 500]
+        qm = ",".join("?" * len(part))
+        for row in con.execute(f"select id, parent_id from session where parent_id in ({qm})", part):
+            members.add(row[0])
+            parent_to_mains.setdefault(row[0], set()).add(row[1])
+    sid_to_keys = {sid: {(project_id, pkey), (project_id, "")} for sid in members}
+    for child, parents in parent_to_mains.items():
+        sid_to_keys[child] = set()
+        for parent in parents:
+            sid_to_keys[child].update(sid_to_keys.get(parent, set()))
+    result = {"mains": set(mains), "members": members, "sid_to_keys": sid_to_keys,
+              "signature": (tuple(tuple(row) for row in rows),
+                            tuple((child, tuple(sorted(parents)))
+                                  for child, parents in sorted(parent_to_mains.items())))}
+    if scope is not None and scope[0] is con:
+        scope[3][cache_key] = result
+    return result
+
+
+def _project_rev_token(st, con, key, fresh=False):
+    if st is None:
+        return None
+    if key == _ALLPROJ_CACHE_KEY:
+        scope = _FRAME_CONTEXT.get()
+        if not fresh and scope is not None and scope[0] is con and "session_meta" in scope[3]:
+            metadata = scope[3]["session_meta"]
+        else:
+            metadata = tuple(con.execute(
+                "select id,project_id,directory,parent_id from session order by rowid"))
+            if scope is not None and scope[0] is con:
+                scope[3]["session_meta"] = metadata
+        return (st.epoch, st.sync_seq, metadata)
+    members = _project_members(con, key[0], key[1], fresh=fresh)
+    revision = 0
+    for sid in members["members"]:
+        changed = st.sess_rev.get(sid)
+        if changed is None:
+            return (st.epoch, st.sync_seq, "untrusted-membership")
+        revision = max(revision, changed)
+    return (st.epoch, revision, members["signature"])
 
 
 def _canon_model_name(existing, candidate):
@@ -2625,6 +2913,83 @@ def _project_usage(con, sid, with_models=False):
                 f"select id from session where parent_id in ({qm})", part)]
         if not all_ids:
             return None
+        st = _incr_get(con)
+        try:
+            if "all_projects" not in st.ready:
+                raise KeyError("all_projects")
+            missing = [sid for sid in all_ids if sid not in st.ap_sess_agg]
+            if missing:
+                raise KeyError("missing session aggregate")
+            aggs = [st.ap_sess_agg[sid] for sid in all_ids]
+            groups = {}
+            names = {}
+            rate_out = rate_ms = 0
+            for sid in all_ids:
+                for key, value in st.ap_sess_groups[sid].items():
+                    acc = groups.setdefault(key, [0] * 6)
+                    for i in range(6):
+                        acc[i] += value[i]
+                for key, name in st.ap_sess_mnames[sid].items():
+                    names[key] = _canon_model_name(names.get(key), name)
+                rate_out += sum(item[0] for item in st.ap_sess_rate.get(sid, {}).values())
+                rate_ms += sum(item[1] for item in st.ap_sess_rate.get(sid, {}).values())
+            turns = sum(len({turn or "" for turn in value[0]}) for value in aggs)
+            requests = sum(value[1] for value in aggs)
+            totals = [sum(value[index] for value in aggs) for index in range(2, 15)]
+            started_values = [value[15] for value in aggs if value[15] is not None]
+            last_values = [value[16] for value in aggs if value[16] is not None]
+            models_acc = {}
+            for (m_key, _provider), value in groups.items():
+                acc = models_acc.setdefault(m_key, [0, 0])
+                acc[0] += value[4]
+                acc[1] += value[5]
+            models = [{"model": names[key], "requests": models_acc[key][0], "total": models_acc[key][1]}
+                      for key in sorted(models_acc)]
+            _attach_model_tps(models, {
+                key: [sum(st.ap_sess_rate.get(sid, {}).get(key, [0, 0])[0] for sid in all_ids),
+                      sum(st.ap_sess_rate.get(sid, {}).get(key, [0, 0])[1] for sid in all_ids)]
+                for key in models_acc})
+            proj_cost = None
+            if _pricing is not None:
+                try:
+                    project_raw = {}
+                    for sid in all_ids:
+                        for key, value in st.ap_sess_raw_groups[sid].items():
+                            acc = project_raw.setdefault(key, [0, 0, 0, 0])
+                            for i in range(4):
+                                acc[i] += value[i]
+                    canon_groups = [
+                        (names[(model or "").lower()], provider) + tuple(project_raw[(model, provider)])
+                        for model, provider in sorted(project_raw)]
+                    proj_cost, per_cost = _pricing.merge_model_costs(canon_groups)
+                    prov_of = {}
+                    for model, prov, *_ in canon_groups:
+                        prov_of.setdefault(model, prov)
+                    prov_n = _provider_counts(canon_groups)
+                    for model in models:
+                        model["cost_usd"] = per_cost.get(model["model"], 0.0)
+                        model["rates"] = _model_rates(model["model"], prov_of.get(model["model"], "")).get("rates")
+                        if prov_n.get(model["model"], 0) > 1:
+                            model["providers"] = prov_n[model["model"]]
+                except Exception:
+                    proj_cost = None
+            models.sort(key=lambda m: -m["total"])
+            return {
+                "sessions": len(aggs), "turns": turns, "requests": requests,
+                "input": totals[0], "output": totals[1], "reasoning": totals[2],
+                "cache_read": totals[3], "cache_write": totals[4], "total": totals[5],
+                "tool_calls": totals[6], "retries": totals[7],
+                "started": min(started_values) if started_values else 0,
+                "last_at": max(last_values) if last_values else 0,
+                "avg_duration_ms": round(totals[9] / totals[10]) if totals[10] else 0,
+                "avg_ttft_ms": round(totals[11] / totals[12]) if totals[12] else 0,
+                "duration_ms": totals[8],
+                "avg_tps": round(rate_out / (rate_ms / 1000), 1) if rate_ms else 0,
+                "name": pname, "project_id": prow[0], "directory": prow[1] or "",
+                "models": models, "cost_usd": proj_cost,
+            }
+        except (AttributeError, KeyError, TypeError):
+            pass
         sessions = turns = requests = input_t = output_t = reasoning = 0
         cache_read = cache_write = total = tool_calls = retries = 0
         started = last_at = None
@@ -3149,7 +3514,7 @@ def _worktree_facts_safe(con, sids):
         return None
 
 
-def _session_compactions(con, sids):
+def _session_compactions_uncached(con, sids):
     """v421：会话压缩边界表（快照顶层 compactions，{sid: [{ts,b,a,cr,cw,out,dur,alt}]}）——
     宿主时间线「上下文已压缩」分隔线统计标注的数据源。model_usage 的 query_source='compact'
     行=宿主压缩总结请求，成功一次即时间线上一条 success 分隔线，按 started_at 序与 DOM 里
@@ -3206,6 +3571,45 @@ def _session_compactions(con, sids):
             recs.append(rec)
         out[sid] = recs
     return out or None
+
+
+_COMPACT_CACHE = {}
+
+
+def _session_compactions(con, sids):
+    out = {}
+    missing = []
+    revisions = {}
+    dbkey = _db_cache_key(con)
+    st = _incr_get(con) if dbkey is not None else None
+    for sid in sids:
+        key = (dbkey, sid)
+        rev = ((st.epoch, st.sess_rev.get(sid, 0))
+               if st is not None and st.sess_rev_complete else None)
+        revisions[sid] = rev
+        hit = _COMPACT_CACHE.get(key)
+        if (dbkey is not None and rev is not None and hit is not None
+                and hit[0] == rev and int(time.time() * 1000) - hit[1] < _WM_MAX_AGE_MS):
+            if hit[2]:
+                out[sid] = hit[2]
+        else:
+            missing.append(sid)
+    for sid, value in (_session_compactions_uncached(con, missing) or {}).items():
+        out[sid] = value
+    after_st = _incr_get(con, force_sync=True) if dbkey is not None else None
+    if dbkey is not None and after_st is not None:
+        for sid in missing:
+            rev = revisions[sid]
+            after_rev = ((after_st.epoch, after_st.sess_rev.get(sid, 0))
+                         if rev is not None and after_st.sess_rev_complete else None)
+            if after_rev != rev:
+                continue
+            if len(_COMPACT_CACHE) >= 64:
+                _COMPACT_CACHE.clear()
+            _COMPACT_CACHE[(dbkey, sid)] = (
+                after_rev, int(time.time() * 1000), out.get(sid))
+    return ({sid: [dict(rec) for rec in records] for sid, records in out.items()}
+            if out else None)
 
 
 def _session_compactions_safe(con, sids):
@@ -3823,15 +4227,31 @@ def render_session_detail(con, prefix):
     return "\n".join(lines)
 
 
-def _session_start_ms(con, sid, srow=None):
+_SESSION_START_UNSET = object()
+
+
+def _session_time_and_exc(con, sid, full):
+    exc_sql = (", coalesce(max(case when context_exceeded=1 then coalesce(completed_at,started_at) end),0)"
+               if full else "")
+    row = con.execute(
+        """select min(case when status='completed' then started_at end),
+                  max(case when status='completed' then completed_at end),
+                  max(completed_at)"""
+                  + exc_sql + " from model_usage where session_id=?", (sid,)).fetchone()
+    return row[0], row[1], row[2], (row[3] if full else 0)
+
+
+def _session_start_ms(con, sid, srow=None, started=_SESSION_START_UNSET):
     """会话起点：首个已完成请求的 started_at；无请求（纯新建/纯问答）回退会话创建时间。
     供悬浮条「会话累计」tooltip 的起始时间展示用。"""
-    r = con.execute(
-        "select min(started_at) from model_usage where session_id=? and status='completed'",
-        (sid,),
-    ).fetchone()
-    if r and r[0]:
-        return int(r[0])
+    if started is _SESSION_START_UNSET:
+        r = con.execute(
+            "select min(started_at) from model_usage where session_id=? and status='completed'",
+            (sid,),
+        ).fetchone()
+        started = r[0] if r else None
+    if started:
+        return int(started)
     if srow is None:
         srow = con.execute("select time_created from session where id=?", (sid,)).fetchone()
     return int(srow["time_created"]) if srow and srow["time_created"] else 0
@@ -3855,6 +4275,39 @@ def _session_models_cost(con, sid, per_model=None):
     返回 (models 列表（按 total 降序，价表模块可用时带 cost_usd）, 会话总费用或 None)。
     价表模块缺失（旧运行目录未部署 token_pricing.py）时退回 v163 结构、总费用 None。
     per_model（小写模型键 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。"""
+    if per_model is not None:
+        st = _incr_get(con)
+        try:
+            groups = st.ap_sess_groups[sid]
+            names = st.ap_sess_mnames[sid]
+            models_acc = {}
+            for (key, _provider), value in groups.items():
+                acc = models_acc.setdefault(key, [0, 0])
+                acc[0] += value[4]
+                acc[1] += value[5]
+            models = [{"model": names[key], "requests": value[0], "total": value[1]}
+                      for key, value in sorted(models_acc.items())]
+            _attach_model_tps(models, per_model)
+            if _pricing is None:
+                models.sort(key=lambda m: -m["total"])
+                return models, None
+            raw_groups = st.ap_sess_raw_groups[sid]
+            costs = [(names[(model or "").lower()], provider) + tuple(raw_groups[(model, provider)])
+                     for model, provider in raw_groups]
+            total, per = _pricing.merge_model_costs(costs)
+            prov_of = {}
+            for model, prov, *_ in costs:
+                prov_of.setdefault(model, prov)
+            prov_n = _provider_counts(costs)
+            for model in models:
+                model["cost_usd"] = per.get(model["model"], 0.0)
+                model["rates"] = _model_rates(model["model"], prov_of.get(model["model"], "")).get("rates")
+                if prov_n.get(model["model"], 0) > 1:
+                    model["providers"] = prov_n[model["model"]]
+            models.sort(key=lambda m: -m["total"])
+            return models, total
+        except (AttributeError, KeyError, TypeError):
+            pass
     models_acc = {}
     model_names = {}
     raw_groups = []
@@ -3997,7 +4450,8 @@ def _light_snapshot(con, sid, cfg):
         "select title, summary_additions, summary_deletions, summary_files, parent_id, time_created from session where id=?",
         (sid,),
     ).fetchone()
-    lr = con.execute("select max(completed_at) from model_usage where session_id=?", (sid,)).fetchone()
+    started_ms, completed_at, latest_at, _ = _session_time_and_exc(con, sid, False)
+    lr = (latest_at,)
     now_ms = int(time.time() * 1000)
     return {
         "sid": sid,
@@ -4010,7 +4464,7 @@ def _light_snapshot(con, sid, cfg):
         # v202 预估费用（可选增强字段，旧快照消费端按缺字段容错；模块缺失时省略）
         **({"cost_usd": _scope_cost(con, "session_id=?", (sid,))} if _pricing is not None else {}),
         "updated": (_ts(lr[0]).strftime("%H:%M:%S") if lr[0] else ""),
-        "started": _session_start_ms(con, sid, srow),
+        "started": _session_start_ms(con, sid, srow, started_ms),
         "avg_tps": 0,
         "speed_segs": [],
         "sub": {"requests": 0, "total": 0, "input": 0, "output": 0, "cache_read": 0,
@@ -4023,9 +4477,7 @@ def _light_snapshot(con, sid, cfg):
                  "files": (srow["summary_files"] if srow is not None else None)},
         "ctx_exc": 0,
         "context_window": cfg["context_window"], "context_auto": False,
-        "last_at": con.execute(
-            "select max(completed_at) from model_usage where session_id=? and status='completed'", (sid,),
-        ).fetchone()[0] or 0,
+        "last_at": completed_at or 0,
         "is_sub": _is_sub_sid(sid),
         "sub_kind": _sub_kind_of(sid),   # 工作流支持：agent/workflow/空串，消费端按缺省容错
         "parent": (srow["parent_id"] if srow is not None else None),
@@ -4877,6 +5329,7 @@ def _session_snapshot(con, sid, cfg):
     if not is_child and isinstance(sid, str) and sid.startswith(("sess_subagent_", "sess_dwf-")):
         is_child = True
     u = session_usage(con, sid)
+    started_ms, completed_at, latest_at, context_exceeded_at = _session_time_and_exc(con, sid, True)
     last = con.execute(
         """select coalesce(duration_ms,0) as duration_ms, coalesce(time_to_first_token_ms,0), completed_at, turn_id, model_id,
                   output_tokens, first_token_at, started_at, reasoning_tokens, provider_id
@@ -4892,6 +5345,14 @@ def _session_snapshot(con, sid, cfg):
     # 最近一段退到 tooltip）；与子代理 rate_avg 同构。
     # 规则 13：全会话 fetchall + 逐行窗口运算，长会话每帧数万次——按 (库身份, sid) 缓存。
     def _sess_rate():
+        st = _incr_get(con)
+        try:
+            per_model = st.ap_sess_rate[sid]
+            return {"tps": _rated_tps(sum(value[0] for value in per_model.values()),
+                                      sum(value[1] for value in per_model.values())),
+                    "per_model": per_model}
+        except (AttributeError, KeyError, TypeError):
+            pass
         per_model = {}
         tr = _turn_rate(con.execute(
             """select output_tokens, first_token_at, completed_at, started_at, reasoning_tokens, model_id, provider_id
@@ -4905,14 +5366,21 @@ def _session_snapshot(con, sid, cfg):
     # v300 会话级耗时聚合（会话累计 tooltip 三行 KPI 第二行）：对全会话已完成 main_turn
     # 请求求平均耗时/平均首字延迟（>0 样本过滤，同 v211 本轮口径）；总耗时 = Σ生成耗时
     # （真实生成时间，非墙钟跨度）。旧快照/缺字段时消费端按 >0 门控整行收起。
-    sess_av = _cached_session(con, sid, "sess_av", lambda: con.execute(
-        """select avg(case when duration_ms > 0 then duration_ms end),
-                  avg(case when time_to_first_token_ms > 0 then time_to_first_token_ms end),
-                  coalesce(sum(duration_ms),0)
-           from model_usage where session_id=? and status='completed'
-             and (query_source is null or query_source='main_turn')""",
-        (sid,),
-    ).fetchone())
+    def _sess_av():
+        st = _incr_get(con)
+        try:
+            value = st.ap_sess_main[sid]
+            return (value[2] / value[3] if value[3] else None,
+                    value[4] / value[5] if value[5] else None, value[1])
+        except (AttributeError, KeyError, TypeError):
+            pass
+        return con.execute(
+            """select avg(case when duration_ms > 0 then duration_ms end),
+                      avg(case when time_to_first_token_ms > 0 then time_to_first_token_ms end),
+                      coalesce(sum(duration_ms),0)
+               from model_usage where session_id=? and status='completed'
+                 and (query_source is null or query_source='main_turn')""", (sid,)).fetchone()
+    sess_av = _cached_session(con, sid, "sess_av", _sess_av)
     # 本轮数据源 = turn_usage 表的每轮完整聚合（v30 起，替代从 model_usage 手工按轮求和）：
     # 自带请求/重试/工具/工具错误计数与 reasoning 拆分，一轮一行。
     lt = {"requests": 0, "retries": 0, "tool_calls": 0, "tool_errors": 0, "input": 0,
@@ -4995,7 +5463,7 @@ def _session_snapshot(con, sid, cfg):
             lt["cost_usd"] = turn_cost
         if turn_models:
             lt["models"] = turn_models   # v202：本轮 tooltip 模型明细块（与项目累计同构）
-    lr = con.execute("select max(completed_at) from model_usage where session_id=?", (sid,)).fetchone()
+    lr = (latest_at,)
     active = bool(lr and lr[0] and int(time.time() * 1000) - lr[0] < SESSION_TIMEOUT_MS)
     rate = _last_valid_rate(con, sid, last, covers, is_child=is_child)
     sub_rows = con.execute(
@@ -5154,7 +5622,7 @@ def _session_snapshot(con, sid, cfg):
         # v202 预估费用（USD 原值，展示层乘快照 fx 汇率；模块缺失时字段省略）
         **({"cost_usd": sess_cost} if sess_cost is not None else {}),
         "updated": (_ts(lr[0]).strftime("%H:%M:%S") if lr and lr[0] else ""),
-        "started": _session_start_ms(con, sid, srow),
+        "started": _session_start_ms(con, sid, srow, started_ms),
         "avg_tps": sess_avg,
         # v300 会话级耗时（会话累计 tooltip 第二行）：口径见上方 sess_av 注释
         "avg_duration_ms": round(sess_av[0] or 0),
@@ -5185,16 +5653,10 @@ def _session_snapshot(con, sid, cfg):
         },
         # 最近一次"上下文超限被拒"的时刻（该请求 status=error，不会进 completed 统计）；
         # 晚于最近成功请求 = 仍处于超限状态，进度条亮红告警
-        "ctx_exc": con.execute(
-            """select coalesce(max(coalesce(completed_at, started_at)),0)
-               from model_usage where session_id=? and context_exceeded=1""",
-            (sid,),
-        ).fetchone()[0],
+        "ctx_exc": context_exceeded_at,
         "context_window": cfg["context_window"],
         "context_auto": False,
-        "last_at": con.execute(
-            "select max(completed_at) from model_usage where session_id=? and status='completed'", (sid,),
-        ).fetchone()[0] or 0,
+        "last_at": completed_at or 0,
         "is_sub": _is_sub_sid(sid),
         "sub_kind": _sub_kind_of(sid),   # 工作流支持：agent/workflow/空串，消费端按缺省容错
         "parent": (srow["parent_id"] if srow is not None else None),
@@ -6061,6 +6523,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     json/远端子查询）时输出与旧实现逐字节一致。
     连接所有权归调用方：serve 模式下查询期出错会就地 close（调用方下次探活重建），
     finally 不重复关闭。"""
+    con = serve_con
+    owns_con = serve_con is None
+    local_error = None
     cfg = load_config()
     # 价表配置要在宿主分流之前：WorkBuddy 分支会提前 return，放后面会让它的快照
     # 读不到 pricing-cache.json（汇率与运行时更新的牌价都落在这个文件里）。
@@ -6084,12 +6549,11 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 scopes.append((sid, ident))
         force_sid = ",".join([str(force_sid)] + [s for s, _ in scopes])
         routes = {}
-    con = serve_con
-    owns_con = serve_con is None
-    local_error = None
+    frame_token = _FRAME_CONTEXT.set([con, _FRAME_UNSET, _FRAME_UNSET, {}])
     try:
         if owns_con:
             con = connect()
+            _FRAME_CONTEXT.get()[0] = con
     except (sqlite3.Error, RuntimeError) as exc:
         # RuntimeError：注册表缺内置条目的 fail-closed（生产不可达），帧内降级同
         # sqlite3.Error（S04 收口 S02 R3 前瞻加固）。
@@ -6348,6 +6812,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     finally:
         if con is not None and owns_con:
             con.close()
+        _FRAME_CONTEXT.reset(frame_token)
 
 
 # ---------- WorkBuddy 数据源（会话级上下文 + 正文逐请求用量） ----------

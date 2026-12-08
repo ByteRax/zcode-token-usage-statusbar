@@ -537,6 +537,7 @@
         "tests/inject-fastfetch.test.cjs",
         "tests/inject-git-multi.test.cjs",
         "tests/inject-git-status.test.cjs",
+        "tests/inject-hidden-pump.test.cjs",
         "tests/inject-main-gen-stress.test.cjs",
         "tests/inject-main-lifecycle.test.cjs",
         "tests/inject-main-runtime.test.cjs",

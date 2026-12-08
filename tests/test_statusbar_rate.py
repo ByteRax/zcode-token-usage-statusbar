@@ -270,6 +270,33 @@ class StatusbarRateTests(unittest.TestCase):
                 self.assertEqual((snap["started"], snap["last_at"]), (1000, 5000))
                 self.assertEqual(snap["requests"], 1)
 
+    def test_only_failed_session_falls_back_to_created_time(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        con.execute("insert into session (id,title,time_created) values ('s','t',500)")
+        self._insert_row(con, "error", "GLM-5.3", 6000, 9000, 100)
+        con.execute("update model_usage set status='error' where id='error'")
+        for fn in (zusage._session_snapshot, zusage._light_snapshot):
+            with self.subTest(snapshot=fn.__name__):
+                snap = fn(con, "s", {"context_window": 200000})
+                self.assertEqual(snap["started"], 500)
+                self.assertEqual(snap["last_at"], 0)
+
+    def test_older_error_does_not_move_latest_completion_backwards(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        con.execute("insert into session (id,title,time_created) values ('s','t',500)")
+        self._insert_row(con, "r1", "GLM-5.3", 1000, 5000, 100, first_token_at=2000)
+        self._insert_row(con, "error", "GLM-5.3", 2000, 3000, 100)
+        con.execute("update model_usage set status='error' where id='error'")
+        for fn in (zusage._session_snapshot, zusage._light_snapshot):
+            with self.subTest(snapshot=fn.__name__):
+                self.assertEqual(fn(con, "s", {"context_window": 200000})["last_at"], 5000)
+
     def test_snapshot_force_sid_deep_in_pool_gets_full_snapshot(self):
         """上游 issue #22（xhwxt PR #24/#27 同源）：force 会话若本来就排在最近池里（插入被
         跳过、原位保留在池内第 len(force)+3 位之后），按池内位置分层会把它误降级成轻量行
