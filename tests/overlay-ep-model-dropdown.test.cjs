@@ -18,6 +18,14 @@ test('datalist is fully retired from the enhance model field', () => {
   assert.doesNotMatch(logic, /zu-ep-model-options/, 'no stale datalist id in the logic shard');
 });
 
+test('dropdown width matches the input, not the whole row', () => {
+  assert.match(dom, /<span class="zu-ep-model-inputwrap"><input class="zu-ep-model"/, 'wrapper wraps the input only');
+  assert.match(dom, /zu-ep-model-listbox" role="listbox" hidden><\/span><\/span><button/, 'listbox lives inside the wrapper, button stays outside');
+  assert.match(dom, /\.zu-settings \.zu-ep-model-inputwrap\{position:relative;flex:1;min-width:0\}/, 'wrapper is the positioning anchor and inherits the input flex slot');
+  assert.match(dom, /\.zu-settings \.zu-ep-model-inputwrap input\{display:block;width:100%/, 'input fills the wrapper');
+  assert.doesNotMatch(dom, /\.zu-settings \.zu-ep-model-row input\{flex:1/, 'old row-level input flex rule is gone');
+});
+
 test('dropdown is an absolute layer anchored inside the scroll flow', () => {
   assert.match(dom, /\.zu-settings \.zu-ep-model-row\{position:relative;/, 'row is the positioning anchor');
   assert.match(dom, /\.zu-settings \.zu-ep-model-list\{position:absolute;top:calc\(100% \+ 4px\)/, 'list opens under the input inside .zu-settings-body, so it follows scrolling');
