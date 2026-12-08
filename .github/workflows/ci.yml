@@ -40,18 +40,26 @@ jobs:
             os: ubuntu-latest
             python: "3.13"
             node: "26"
+            node_jobs: 3
+            python_jobs: 3
           - label: macos-arm64
             os: macos-latest
             python: "3.13"
             node: "26"
+            node_jobs: 2
+            python_jobs: 2
           - label: macos-x64
             os: macos-15-intel
             python: "3.13"
             node: "26"
+            node_jobs: 1
+            python_jobs: 2
           - label: windows-x64
             os: windows-latest
             python: "3.13"
             node: "26"
+            node_jobs: 1
+            python_jobs: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -69,7 +77,7 @@ jobs:
       - name: check_all
         # CI 显式 --full --fresh：完整检查、不复用（runner 是临时环境本无复用可言，但按契约写明，
         # 防止将来给缺省模式加缓存语义时 CI 悄悄变成「复用即通过」）
-        run: python -B scripts/check_all.py --full --fresh
+        run: python -B scripts/check_all.py --full --fresh --jobs ${{ matrix.node_jobs }} --python-jobs ${{ matrix.python_jobs }}
         env:
           # 与宿主给工具 shell 注入的环境对齐：中文输出走 UTF-8 管道（英文 Windows 的 cp1252 管道会让
           # sync_plugin.py 的中文汇总 UnicodeEncodeError；check_all 自身已处理，子进程没有）
