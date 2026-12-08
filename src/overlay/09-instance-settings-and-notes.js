@@ -1496,6 +1496,9 @@
      * 时恢复并重发非 force 请求（TTL 由主进程缓存决定是否真联网）；链路整条关闭即清空，重开默认
      * 折叠。语言切换随面板重建、无持久化；主题切换保持查询态重渲、零新请求。 */
     var supChainState = null;
+    /* v698 上一次有效快照（会话级内存，跨弹窗开关保留、重启即清）：打开名单先渲它（refreshing 态）
+     * 再后台更新——消除「每次打开都在读取名单」的空窗（用户 2026-12-08 体验反馈）。 */
+    var supLastGood = null;
     function openSupportersModal(opts) {
       var restore = !!(opts && opts.restore === true && supChainState);
       /* 重复打开：no-op，聚焦当前弹窗 */
@@ -1823,6 +1826,7 @@
           supView.checkedAt = typeof res.checkedAt === "string" && res.checkedAt ? res.checkedAt : snap.updatedAt;
           supView.stale = res.stale === true || res.status === "stale";
           supView.kind = "ready";
+          supLastGood = { data: supView.data, updatedAt: supView.updatedAt, checkedAt: supView.checkedAt, stale: supView.stale };   /* v698：留作下次打开的即时底图 */
           renderSupAll();
           return;
         }
@@ -1956,8 +1960,18 @@
         switchToContact = true;   /* 单层切换：openMpShell 入口自带 cleanupMpModal，先走 supCleanup 存链路态 */
         openContactSupportModal();
       });
-      if (capable) startSupFetch(false);   /* 能力帧缺失：UNAVAILABLE 视图，零请求零 unknown-action */
-      else renderSupAll();
+      if (capable) {
+        /* v698：有上次有效快照就先渲它（保持旧名单 + 「正在刷新」提示），回包后原位更新——
+         * 首次打开（无快照）仍走 loading→回包，跨重启由域磁盘缓存兜底（24h 内毫秒级回）。 */
+        if (supLastGood && supView.kind === "loading") {
+          supView.data = supLastGood.data;
+          supView.updatedAt = supLastGood.updatedAt;
+          supView.checkedAt = supLastGood.checkedAt;
+          supView.stale = supLastGood.stale;
+          supView.kind = "ready";
+        }
+        startSupFetch(false);   /* startSupFetch 内 hadData 判定 ready+有行 → refreshing=true（保持旧布局） */
+      } else renderSupAll();
       var closeSupBtn = ov.querySelector(".zu-mp-close");
       if (closeSupBtn && closeSupBtn.focus) closeSupBtn.focus();   /* 打开聚焦可见关闭按钮，无别的元素抢焦点 */
       return ov;
