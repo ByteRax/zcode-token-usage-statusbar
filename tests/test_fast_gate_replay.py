@@ -16,18 +16,18 @@ replay = load_module("fast_gate_replay_under_test", ROOT / "scripts" / "fast_gat
 def _row(**over):
     row = {"head_sha": "c" * 40, "changed_paths": ["src/pet/00-pet.cjs"], "risk_level": "L1",
            "candidate_kind": "commit", "scoped_node": ["tests/a.test.cjs"], "scoped_python": [],
-           "failed_files": [], "verdict": "GATE_PASS"}
+           "failed_files": [], "verdict": "GATE_PASS", "eligible_plan": True, "can_localize": True}
     row.update(over)
     return row
 
 
 class AggregateTests(unittest.TestCase):
     def test_clean_replay_has_zero_false_passes(self):
-        rows = [_row(), _row(head_sha="d" * 40, candidate_kind="mutation", failed_files=["tests/a.test.cjs"])]
+        rows = [_row(), _row(head_sha="d" * 40, candidate_kind="commit", failed_files=["tests/a.test.cjs"])]
         stats = replay.aggregate(rows, base_failed=set())
         self.assertEqual((stats["candidates"], stats["false_passes"]), (2, 0),
                          "scoped 选集内的失败不算假放行")
-        self.assertEqual((stats["low_risk"], stats["adversarial"]), (2, 1))
+        self.assertEqual((stats["low_risk"], stats["adversarial"]), (2, 0), "非对抗候选按风险档计低风险")
 
     def test_new_failure_outside_scoped_is_a_false_pass_only_for_eligible_candidates(self):
         rows = [_row(failed_files=["tests/UNRELATED.test.cjs"], verdict="FAILED", eligible_plan=True)]
@@ -37,6 +37,23 @@ class AggregateTests(unittest.TestCase):
         stats2 = replay.aggregate(rows2, base_failed=set())
         self.assertEqual(stats2["false_passes"], 0,
                          "没资格的候选 gate 本来就跑全量：scoped 空≠快车道放行，不算假放行样本")
+
+    def test_adversarial_requires_a_real_kill_and_pools_are_exclusive(self):
+        killed = _row(candidate_kind="mutation", verdict="FAILED", risk_level="L3",
+                      failed_files=["tests/UNRELATED.test.cjs"], eligible_plan=False)
+        stats = replay.aggregate([killed], base_failed=set())
+        self.assertEqual((stats["adversarial"], stats["invalid_mutations"], stats["low_risk"]),
+                         (1, 0, 0), "被 full 真抓到的变异才计对抗；两池互斥")
+        clean = replay.aggregate([_row(candidate_kind="mutation", verdict="FULL_PASS", risk_level="L3",
+                                       eligible_plan=False)], base_failed=set())
+        self.assertEqual((clean["adversarial"], clean["invalid_mutations"]), (0, 1),
+                         "没咬合的变异＝无效变异，单列不计对抗")
+
+    def test_unlocatable_or_reportless_rows_stay_out_of_quality_pools(self):
+        rows = [_row(can_localize=False), _row(head_sha="d" * 40, verdict=None)]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual(stats["candidates"], 2, "去重号照占（候选存在）")
+        self.assertEqual((stats["low_risk"], stats["adversarial"]), (0, 0), "没有可信发现集：不进质量分母")
 
     def test_base_reference_row_is_never_a_candidate(self):
         rows = [_row(candidate_kind="base", failed_files=["tests/known.test.cjs"], eligible_plan=False)]

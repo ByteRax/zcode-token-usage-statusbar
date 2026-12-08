@@ -117,11 +117,11 @@ def gate_plan(wt, base_ref, out_dir):
     return payload, wall, None
 
 
-def gate_full(wt, base_ref, out_dir):
-    """完整检查（对照金标准）：候选树自己的 check_all --full --fresh。返回 (report 或 None, 秒, 错误)。"""
+def gate_full(wt, out_dir):
+    """完整检查（对照金标准）：候选树自己的 check_all --full --fresh。
+    注意 --full 不接受 --base：全量=完整发现集，与选测基线无关（2026-12-08 首轮回放实测：
+    带 --base 全部 exit 2 参数错误）。返回 (report 或 None, 秒, 错误)。"""
     argv = [sys.executable, "-B", "scripts/check_all.py", "--full", "--fresh"]
-    if base_ref:
-        argv += ["--base", base_ref]
     report_path = Path(out_dir) / f"full-{int(time.time() * 1000)}.json"
     began = time.monotonic()
     code, _, err = run(argv + ["--report-json", str(report_path)], cwd=wt, timeout=1800)
@@ -190,13 +190,15 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
 
 
 def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
-    """聚合增强行 → proof 统计。
+    """聚合增强行 → proof 统计（对抗审查 2026-12-08 收紧后的口径）。
 
-    - 基线参照行（candidate_kind=base）不是候选：不计入任何分母（零差异不算覆盖证据）。
-    - 假放行样本只对「有资格走 scoped」的候选成立：不合格候选 gate 本来就跑完整检查。
-    - 假放行＝候选新增失败（扣除基线既有失败）落在 scoped 选集外。
-    - 候选按 (head_sha, changed_paths) 去重——同一提交被两轮回放命中只算一个候选。"""
-    seen, false_passes, low_risk, adversarial = set(), 0, 0, 0
+    - 基线参照行不是候选；full 无报告/失败定位不了（can_localize=False）的行不作数——
+      没有可信的完整发现集就没有对照可言，宁可少计不可虚计。
+    - 假放行样本只对「有资格走 scoped」的候选成立，且要求失败可定位。
+    - 对抗候选必须「真被 full 抓到」（verdict=FAILED 且有候选新增失败）才计入——
+      没咬合的变异是无效变异（与测试纪律「启动即崩不算击杀」同款），单列入 invalid。
+    - 候选按 (head_sha, changed_paths) 去重。"""
+    seen, false_passes, low_risk, adversarial, invalid_mutations = set(), 0, 0, 0, 0
     for row in enriched:
         if row.get("candidate_kind") == "base":
             continue
@@ -206,14 +208,21 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
         seen.add(key)
         scoped = set(row.get("scoped_node") or []) | set(row.get("scoped_python") or [])
         new_failed = {f for f in row.get("failed_files") or [] if f not in base_failed}
-        if row.get("eligible_plan") is True and any(f not in scoped for f in new_failed):
+        locatable = row.get("can_localize") is True
+        if row.get("eligible_plan") is True and locatable and any(f not in scoped for f in new_failed):
             false_passes += 1
-        if row.get("risk_level") in ("L0", "L1", "L2"):
-            low_risk += 1
-        if row.get("candidate_kind") in ("mutation", "mutation-l1"):
+        if not locatable or row.get("verdict") is None:
+            continue   # 没有可信发现集的行：只占去重号，不进任何质量分母
+        is_adversarial_kind = row.get("candidate_kind") in ("mutation", "mutation-l1")
+        if is_adversarial_kind and row.get("verdict") == "FAILED" and new_failed:
             adversarial += 1
+        elif is_adversarial_kind:
+            invalid_mutations += 1   # 变异没被抓到（full 通过）＝无效变异，如实单列
+        if row.get("risk_level") in ("L0", "L1", "L2") and not is_adversarial_kind:
+            low_risk += 1   # 低风险池只收非对抗候选：两池互斥，不能靠堆 --l1 同时喂饱
     return {"candidates": len(seen), "low_risk": low_risk, "adversarial": adversarial,
-            "false_passes": false_passes, "out_of_budget": out_of_budget, "base_locatable": base_locatable}
+            "invalid_mutations": invalid_mutations, "false_passes": false_passes,
+            "out_of_budget": out_of_budget, "base_locatable": base_locatable}
 
 
 def main(argv=None):
@@ -241,10 +250,15 @@ def main(argv=None):
         return not out_of_budget
 
     def collect(kind, label, head_sha, base_sha, plan_payload, full_report, plan_wall, full_wall, kept):
-        """从候选自己的两份报告构造影子行并就地增强（candidate_kind/label）。"""
+        """从候选自己的两份报告构造影子行并就地增强（candidate_kind/label）。
+        full 没跑出报告的候选不入证据行（没有完整发现集就没有对照可言）——如实打印后跳过。"""
         walls["plan"].append(plan_wall)
         walls["full"].append(full_wall)
-        row = build_shadow_row(plan_payload or {}, full_report or {}, head_sha, base_sha)
+        if full_report is None:
+            print(f"[{kind} {label}] plan={plan_wall:.1f}s full={full_wall:.0f}s ⚠ full 未产出报告——本候选不入证据"
+                  + (f"（{kept}）" if kept else ""))
+            return
+        row = build_shadow_row(plan_payload or {}, full_report, head_sha, base_sha)
         row["candidate_kind"] = kind
         row["candidate_label"] = label
         enriched.append(row)
@@ -362,7 +376,8 @@ def main(argv=None):
     proof_path.write_bytes(proof_bytes)
     print(f"[证据] {proof_path} · sha256={hashlib.sha256(proof_bytes).hexdigest()}")
     print(f"[明细] {rows_path}（{len(enriched)} 行）")
-    print(f"[结论] 候选 {proof['candidates']}（低风险 {low_risk}、对抗 {adversarial}）、假放行 {false_passes} → "
+    print(f"[结论] 候选 {proof['candidates']}（低风险 {proof['low_risk']}、对抗 {proof['adversarial']}"
+          f"、无效变异 {proof['invalid_mutations']}）、假放行 {proof['false_passes']} → "
           + ("阈值达标（启用仍需仓库政策文件与明确授权，另行决定）" if ok else "未达启用门槛：保持 shadow / BLOCKED_FAST_GATE"))
     return 0 if enriched else 1
 
