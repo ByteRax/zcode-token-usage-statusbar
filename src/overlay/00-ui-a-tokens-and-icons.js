@@ -60,6 +60,14 @@ var ZU_TOKENS = {
     "env-wind": "#9db8a2",
     "env-leaf": "#8fae7e"
   },
+  /* Usage Inspector 3.1 缓存命中率四档语义色（WCAG 2.1 四宿主主题实测 ≥4.5:1；纯常量表，
+   * 宿主无对应语义变量，不虚构 --color-* 映射，同 scene 族不进 zuUiDecl）。 */
+  cache: {
+    high: { light: "#166534", dark: "#40d19a" },
+    good: { light: "#806000", dark: "#d9ce76" },
+    low: { light: "#985209", dark: "#f1b35c" },
+    vlow: { light: "#a62b25", dark: "#ed8b81" }
+  },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {
     "fs-2xs": "var(--text-ui-2xs,calc(var(--ui-font-size,14px) - 5px))",

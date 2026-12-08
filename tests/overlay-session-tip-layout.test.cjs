@@ -3,11 +3,12 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v638「会话累计」tooltip Inspector 3.0 结构回归：
+/* v638「会话累计」tooltip Inspector 3.0 结构回归（v711 3.1 增量 supersede specs/stat-inspector-3.md §10）：
  * 核心摘要（zu-ins-core 总量+输入/输出/均速/估价键值+构成条）→ 元信息行（zu-ins-meta
- * 缓存/思考/请求·对话轮·模型规模段/所属项目范围说明+更多统计）→ 扩展区（zu-ins-ext
- * 用量/性能/费用/请求四组，含会话卡专属代码变更行）→ 分析壳（zu-ana，首开仅明细）→
- * 页脚。v300 旧三行 KPI 卡退役；「缺失显 — 不伪造 0」与费用门控契约原样保留。 */
+ * 左侧活动摘要 + 右侧完整时间，§10.3）→ 扩展区（zu-ins-ext，缓存命中率恒第 1 瓦片、
+ * 缓存读取第 2，§10.2；会话卡专属代码变更行保留）→ 分析壳（zu-ana，缺省模型排行，§10.5）。
+ * 所属项目范围说明迁头部 .zu-scope-btn/.zu-scope-pop（§10.4）；目标四卡 .zu-stat-time 页脚退出。
+ * v300 旧三行 KPI 卡退役；「缺失显 — 不伪造 0」与费用门控契约原样保留。 */
 
 // v350：html() 引用 00 分片模块级助手（zuBarSortItems/ZU_BAR_KEYS/ZU_BAR_TITLES），
 // VM 切片须前置拼入定义区，否则 ReferenceError（62 例回归根因的统一修法）
@@ -93,9 +94,9 @@ test('v638 session tip: core summary order and session-level values with meta sc
   assert.match(core, /<span class="zu-ins-v(?: zu-turn-l[12])?" title="425000000">425000000<\/span>/);
   assert.match(core, /<span class="zu-ins-v(?: zu-turn-l[12])?" title="590000">590000<\/span>/);
   assert.match(core, /<span class="zu-ins-v(?: zu-turn-l[12])?" title="144\.1 t\/s"><b class="ok">144\.1<\/b>/, '会话均 avg_tps 档色');
-  // 构成条门控不变：缓存 98%、思考 20%（120000/590000）
-  assert.match(core, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:98%"><\/div>/);
-  assert.match(core, /<div class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:20%"><\/div>/);
+  // 构成条门控不变（v711 连续 raw 宽度 + 同档语义色）：缓存 98%→high、思考 20.339%（120000/590000）
+  assert.match(core, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true"><span class="zu-comp-fill zu-cache-high" style="width:98%">/);
+  assert.match(core, /<div class="zu-comp-bar zu-comp-think" aria-hidden="true"><span class="zu-comp-fill" style="width:20\.339%">/);
   // 元信息规模段（§2 会话=请求·对话轮·模型）且按序
   const meta = metaOf(raw);
   const seq = ['17 次请求', '628 轮对话', '1 个模型'].map(k => meta.indexOf(k));
@@ -103,8 +104,9 @@ test('v638 session tip: core summary order and session-level values with meta sc
   assert.match(meta, /<span class="zu-ins-mp">17 次请求<\/span>/);
   assert.match(meta, /<span class="zu-ins-mp">628 轮对话<\/span>/, '对话轮数（distinct turn_id）进元信息段');
   assert.match(meta, /<span class="zu-ins-mp">1 个模型<\/span>/);
-  // 所属项目会话数（被替换的跨范围值）由元信息行次级段承载
-  assert.match(meta, /<span class="zu-ins-scope">所属项目 3 个会话<\/span>/);
+  // v711 §10.3：右侧完整时间在元信息行；§10.4：所属项目会话数迁头部范围弹层
+  assert.match(meta, /<time class="zu-ins-range-time"[\s\S]*?2026-11-08 20:42:28[\s\S]*?2026-11-08 20:46:14/, '右侧完整时间（tabular-nums 可选中）');
+  assert.match(raw, /<div class="zu-scope-pop" id="zu-scope-pop-session" data-zu-scope-pop="session" role="status" aria-live="polite" hidden>所属项目 3 个会话<\/div>/);
 });
 
 test('v638 session tip: shortened labels keep full names in title; ext groups carry full labels', () => {
@@ -123,22 +125,28 @@ test('v638 session tip: shortened labels keep full names in title; ext groups ca
   assert.match(ext, /百分位与分布/, '「在详情查看」指引瓦片保留');
   assert.match(ext, /title="各请求耗时之和，并行请求不等于实际经过时间"[^>]*><div class="zu-ext-tl">累计请求耗时</, '累计耗时口径 title 移瓦片根');
   // 门控防守（变异 M1）：零值/缺失字段不出瓦片，不显假 0
+  // v711 §10.2 例外：缓存命中率/缓存读取为固定第 1/2 瓦片，真实 0 照实显 0（不隐藏不伪造）
   const zeroUsage = noStyle(render(sessionFixture({
     cache_read: 0, cache_write: 0, reasoning: 0, avg_duration_ms: 0, avg_ttft_ms: 0, duration_ms: 0, retries: 0,
   })));
   const zeroExt = extOf(zeroUsage);
-  assert.doesNotMatch(zeroExt, /缓存读取|缓存写入|已上报思考|平均耗时|平均首字延迟|累计请求耗时|重试/, '零值字段不出瓦片');
+  assert.match(zeroExt, /<div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">0<\/div>/, '缓存读取=固定第 2 瓦片，真实 0 显 0');
+  assert.match(zeroExt, /data-zu-cache-state="valid" data-zu-cache-band="very-low">0%<\/div>/, '命中率 0%=真实 0（vlow 档）');
+  assert.doesNotMatch(zeroExt, /缓存写入|已上报思考|平均耗时|平均首字延迟|累计请求耗时|<div class="zu-ext-tl">重试</, '其余零值字段不出瓦片');
 });
 
-test('v638 session tip: cache pct moves to meta hit segment, reasoning to meta + ext', () => {
+test('v711 session tip: cache pct = ext tile 1 (98%→high), reasoning to ext; meta carries neither', () => {
   const raw = noStyle(render(sessionFixture()));
   const meta = metaOf(raw);
-  // 缓存命中改元信息段（输入标签行内联徽标退役）
-  assert.match(meta, /<span class="zu-ins-mp zu-ins-hit">缓存98%<\/span>/);
-  assert.match(meta, /<span class="zu-ins-mp">含思考 120000<\/span>/);
-  // 核心键值不再带徽标；命中原值进扩展区用量组
+  // v711 §10.2：命中率升格扩展区第 1 瓦片（取代 v638 元信息 zu-ins-hit 段）；思考=用量瓦片
+  assert.doesNotMatch(meta, /zu-ins-hit|含思考|缓存命中率/, '元信息行不再承载缓存/思考段');
+  const ext = extOf(raw);
+  assert.match(ext, /<div class="zu-ins-ext"><div class="zu-ext-grid"><div class="zu-ext-tile zu-ext-hit" tabindex="0" title="缓存命中率 98%（缓存读取 416500000 \/ 输入 425000000；低于预期不必然表示故障）"/, '第 1 瓦片（口径文案=分子分母同集合）');
+  assert.match(ext, /<div class="zu-ext-tv zu-cache-high" data-zu-cache-state="valid" data-zu-cache-band="high">98%<\/div>/, '98%→high 档语义色');
+  assert.match(ext, /<div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">416500000<\/div>/, '命中原值=第 2 瓦片');
+  assert.match(ext, /<div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">120000<\/div>/, '思考=用量瓦片');
+  // 核心键值不再带徽标
   assert.doesNotMatch(coreOf(raw), /zu-ins-hit|class="hit"/, '核心键值无徽标');
-  assert.match(extOf(raw), /缓存读取/, '命中原值进用量瓦片');
 });
 
 test('v300 session tip: avg output speed banded (session avg, not last turn)', () => {
@@ -146,12 +154,15 @@ test('v300 session tip: avg output speed banded (session avg, not last turn)', (
   assert.match(coreOf(raw), /<span title="平均输出速度">均速<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="144\.1 t\/s"><b class="ok">144\.1<\/b> <small>t\/s<\/small><\/span>/);
 });
 
-test('v638 session tip: request group rows (tools/retries/code changes), models honest, timing degradation', () => {
+test('v711 session tip: tools/retries in activity summary (ext dedup), code changes, models honest, timing degradation', () => {
   const raw = noStyle(render(sessionFixture()));
+  const meta = metaOf(raw);
   const ext = extOf(raw);
-  // 工具调用/重试瓦片（>0 才显）；错误缺键不渲染
-  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">16<\/div><\/div>/);
-  assert.match(ext, /<div class="zu-ext-tile"(?: title="[^"]*")?><div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">1<\/div><\/div>/);
+  // v711 §10.3：工具/重试=活动摘要原子项；已呈现后扩展区自动去重；错误缺键不渲染
+  assert.match(meta, /<span class="zu-ins-mp">16 次工具<\/span>/, '工具在活动摘要（>0 才显）');
+  assert.match(meta, /<span class="zu-ins-mp zu-ins-act-retry">1 次重试<\/span>/, '重试在活动摘要（>0 才显）');
+  assert.doesNotMatch(ext, /<div class="zu-ext-tl">工具调用</, '扩展区去重：工具瓦片不重复');
+  assert.doesNotMatch(ext, /<div class="zu-ext-tl">重试</, '扩展区去重：重试瓦片不重复');
   assert.doesNotMatch(ext, /<div class="zu-ext-tl">错误</, '缺键不渲染错误瓦片');
   // 代码变更瓦片（会话卡专属）：d.code 有值才进请求组，无值整块省略
   assert.doesNotMatch(ext, /代码变更/, '无 d.code 不渲染');
@@ -196,7 +207,8 @@ test('v300 session tip: cost gating collapses fee everywhere; locale stable', ()
   assert.match(en, /Session total/);
   assert.match(en, /<span title="Avg output rate">Rate<\/span>/, '缩短标签 title 承载完整名');
   assert.match(en, /<span title="Estimated cost">Est\.<\/span>/);
-  assert.match(en, /cache 98%/, 'en 文案带尾随空格');
+  // v711：en 命中率文案随瓦片（取代旧元信息「cache 98% 」尾随空格徽标）
+  assert.match(en, /<div class="zu-ext-tl">Cache hit rate<\/div><div class="zu-ext-tv zu-cache-high" data-zu-cache-state="valid" data-zu-cache-band="high">98%<\/div>/, 'en 命中率瓦片');
 });
 
 test('review fix: explicit zeros degrade honestly (session avg_tps 0 → —, duration 0 → perf rows collapse)', () => {

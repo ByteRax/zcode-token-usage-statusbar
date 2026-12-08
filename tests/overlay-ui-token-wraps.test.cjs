@@ -224,7 +224,8 @@ const GOLD_FORMS = {
   ],
   'c-success': [
     'var(--color-success,#40bd83)',
-    'var(--color-success,#4ade80)',
+    // v703：#4ade80 写法随旧 `.zu-ins-hit` 单档 hitLight 退役（Usage Inspector 3.1 四档语义色
+    // 登记于 ZU_TOKENS.cache，不再借用 c-success；specs/stat-inspector-3.md §10.2）。
     'var(--color-success,#3ccf9a)',   // 联系与支持弹窗（06 v652）：联系卡图标强调色 = 主题绿（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
     'var(--color-success,inherit)',
   ],
@@ -276,7 +277,8 @@ const GOLD_FORMS = {
   ],
   'c-text': [
     'var(--color-foreground,#0a0a0a)',
-    'var(--color-foreground,#f8f8f8)',
+    // v703：#f8f8f8 写法随旧 `.zu-ins-hit` 单档 hitLight（缓存命中段浅色覆盖）退役——
+    // 命中率四档语义色改走 ZU_TOKENS.cache 双主题常量（specs/stat-inspector-3.md §10.2）。
     'var(--color-foreground,#171717)',
     'var(--color-foreground,#1c212b)',
     'var(--color-foreground,#c6cdd9)',

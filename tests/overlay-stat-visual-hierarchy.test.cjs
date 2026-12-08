@@ -4,13 +4,14 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 统计卡视觉层级契约（specs/stat-inspector-3.md §3/§4 取代 stat-tooltip-visual-hierarchy §2/§3：
+/* 统计卡视觉层级契约（specs/stat-inspector-3.md §3/§4 取代 stat-tooltip-visual-hierarchy §2/§3；
+ * v711 §10.2 缓存命中率四档语义色取代旧 .zu-ins-hit 单档 color-mix）：
  * 旧四行 KPI 语义组 zu-krow-total/scale/timing/efficiency 退役 → Inspector 四段结构
- * .zu-ins-core/.zu-ins-meta/.zu-ana（v661.3 起无 zu-ins-ext）；statGroupCore 仅四卡注入（tools 逐字节不变）、
+ * .zu-ins-core/.zu-ins-meta/.zu-ins-ext/.zu-ana；statGroupCore 仅四卡注入（tools 逐字节不变）、
  * statResponsiveCore 源切片指纹不变（不依赖 git 历史：浅克隆与源码包里取不到基线提交）、
  * v638 字号阶梯（.zu-ins-tval +9 / .zu-ins-v +2 / .zu-ins-k −2 / .zu-ins-kvsub −3 等，
  * 全部 calc(var(--ui-font-size,14px)±N) 形态、颜色只在 Token 回退位）、
- * 缓存命中段（.zu-ins-hit）浅色 color-mix（Token 包装、双挂载形态）、
+ * 缓存命中率四档语义色（ZU_TOKENS.cache 登记常量、文本/构成条填充同源、.zu-light 双挂载）、
  * 明细表表头/行/悬停/full 首列规则限定四卡作用域、v638 新块规则锚定卡变体（tools/速度卡零波及）。 */
 
 /* statResponsiveCore 源切片（07 分片 `function statResponsiveCore() {` 到 `function statHead(` 之前）
@@ -216,10 +217,11 @@ test('v533 tools 变体样式串与 v530 基线逐字节相同、不含 statGrou
   assert.doesNotMatch(style, /color-mix/);
   assert.doesNotMatch(style, /data-zu-mode/);
   assert.doesNotMatch(style, /max-width:32%|max-width:35%/);
-  /* 四卡样式串则必须带 statGroupCore 注入物（v638 起新结构类 + 浅色派生色） */
+  /* 四卡样式串则必须带 statGroupCore 注入物（v638 起新结构类；v711 §10.2 四档语义色取代旧 color-mix 派生色） */
   const turn = styleOf(renderStat(turnFixture(), 'turn'));
   assert.match(turn, /zu-ins-core/);
-  assert.match(turn, /color-mix\(in srgb/);
+  assert.match(turn, /\.zu-cache-high\{color:var\(--zu-cache-high-d,/);
+  assert.doesNotMatch(turn, /color-mix/);
 });
 
 test('v533 statResponsiveCore 源切片指纹不变；statCompactStyle 只在挂载点一处引用 statGroupCore（DEC-02）', { timeout: 30000 }, () => {
@@ -249,7 +251,7 @@ test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯�
     ['\\.zu-ins-k', -2, '键值标签'],
     ['\\.zu-ext-tl', -2, '瓦片标签'],
     ['\\.zu-ana-tab', -2, '分析分段'],
-    ['\\.zu-ana-subtab', -2, '模型视图子分段'],
+    ['\\.zu-ana-unavail', -2, '趋势不可用说明（v711 §10.5 取代旧 zu-ana-subtab 子分段）'],
     ['\\.zu-ins-kvsub', -3, '键值副行'],
     ['\\.zu-ins-meta', -3, '元信息行'],
   ];
@@ -287,21 +289,44 @@ test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯�
   assert.ok(th && fsDelta(th.body) === -2, '表头 -2 规则');
 });
 
-test('v638 缓存命中段浅色规则：Token 包装 color-mix、四卡与 .zu-light 双形态、.zu-ins-hit 单路径（§4、DEC-01）', { timeout: 20000 }, () => {
-  const mix = 'color-mix(in srgb, var(--zu-ui-c-success,var(--color-success,#4ade80)) 49%, var(--zu-ui-c-text,var(--color-foreground,#f8f8f8)))';
+test('v711 缓存命中率四档语义色：登记常量深/浅双挂载、文本与构成条填充同源、中性 muted（§10.2 取代旧 .zu-ins-hit 单档 color-mix）', { timeout: 20000 }, () => {
+  /* 四档色=ZU_TOKENS.cache 登记常量（本切片 vm 无 ZU_TOKENS → 规则走 --zu-cache-*-d/-l 回退位）：
+   * high ≥.9 / good ≥.7 / low ≥.4 / vlow <.4；无效/缺失走 .zu-cache-muted 中性，不伪造档位 */
+  const BANDS = [
+    ['high', '#40d19a', '#166534'],
+    ['good', '#d9ce76', '#806000'],
+    ['low', '#f1b35c', '#985209'],
+    ['vlow', '#ed8b81', '#a62b25'],
+  ];
   for (const v of VARIANTS) {
-    const rs = rules(styleOf(renderStat(fixtureFor(v), v)));
-    /* 深色基础规则：成功色 Token、600 字重 */
-    const deep = rs.find(r => r.list.length === 1 && r.list[0] === '.zu-stat-tip--' + v + ' .zu-ins-hit');
-    assert.ok(deep, v + ' 缺 .zu-ins-hit 深色规则');
-    assert.equal(deep.body, 'font-weight:600!important;color:var(--zu-ui-c-success,var(--color-success,#4ade80))!important', v + ' 深色命中规则体');
-    /* 浅色双挂载形态：49% color-mix 派生色（Token 包装） */
-    for (const form of ['.zusage-tip-root.zu-light:has(.zu-stat-tip--' + v + ')', '.zusage-tip-root:has(.zu-stat-tip--' + v + '.zu-light)']) {
-      const sel = form + ' .zu-stat-tip--' + v + ' .zu-ins-hit';
-      const r = rs.find(r => r.list.includes(sel));
-      assert.ok(r, v + ' 缺浅色命中规则: ' + sel);
-      assert.equal(r.body, 'color:' + mix + '!important', 'color-mix 须为 Token 包装派生色');
+    const style = styleOf(renderStat(fixtureFor(v), v));
+    const rs = rules(style);
+    for (const [band, dark, light] of BANDS) {
+      /* 深色基础：命中率文本色 + 构成条填充同档同源 */
+      const deep = rs.find(r => r.list.length === 1 && r.list[0] === '.zu-stat-tip--' + v + ' .zu-cache-' + band);
+      assert.ok(deep, v + ' 缺 .zu-cache-' + band + ' 深色规则');
+      assert.equal(deep.body, 'color:var(--zu-cache-' + band + '-d,' + dark + ')!important', v + ' 深色 ' + band + ' 文本规则体');
+      const fill = rs.find(r => r.list.length === 1 && r.list[0] === '.zu-stat-tip--' + v + ' .zu-comp-fill.zu-cache-' + band);
+      assert.ok(fill, v + ' 缺构成条 ' + band + ' 档填充规则');
+      assert.equal(fill.body, 'background:var(--zu-cache-' + band + '-d,' + dark + ')!important', v + ' 构成条 ' + band + ' 深色填充体');
+      /* 浅色双挂载：两种 :has 形态、-l 登记常量，文本与填充成对 */
+      for (const form of ['.zusage-tip-root.zu-light:has(.zu-stat-tip--' + v + ')', '.zusage-tip-root:has(.zu-stat-tip--' + v + '.zu-light)']) {
+        const sel = form + ' .zu-stat-tip--' + v + ' .zu-cache-' + band;
+        const r = rs.find(x => x.list.includes(sel));
+        assert.ok(r, v + ' 缺浅色 ' + band + ' 规则: ' + sel);
+        assert.equal(r.body, 'color:var(--zu-cache-' + band + '-l,' + light + ')!important', '浅色须为登记常量（' + band + '）');
+        const selFill = form + ' .zu-stat-tip--' + v + ' .zu-comp-fill.zu-cache-' + band;
+        const rFill = rs.find(x => x.list.includes(selFill));
+        assert.ok(rFill, v + ' 缺浅色构成条 ' + band + ' 规则: ' + selFill);
+        assert.equal(rFill.body, 'background:var(--zu-cache-' + band + '-l,' + light + ')!important');
+      }
     }
+    /* 无效/缺失=中性 muted（Token 回退位，不虚构宿主变量、不显档位色） */
+    const muted = rs.find(r => r.list.length === 1 && r.list[0] === '.zu-stat-tip--' + v + ' .zu-cache-muted');
+    assert.ok(muted, v + ' 缺 .zu-cache-muted 中性规则');
+    assert.equal(muted.body, 'color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important', v + ' muted 中性规则体');
+    /* 旧单档 .zu-ins-hit 与 color-mix 派生色不回归 */
+    assert.doesNotMatch(style, /zu-ins-hit|color-mix/, v + ' 旧 .zu-ins-hit/color-mix 不回归');
   }
 });
 

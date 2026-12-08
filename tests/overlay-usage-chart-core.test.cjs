@@ -240,32 +240,43 @@ test('v638 分析壳视图门控：明细零画布、rank/trend 挂分片、远�
   assert.match(plot, /<canvas class="zu-chart-svg"/);
   assert.doesNotMatch(empty, /<canvas class="zu-chart-svg"/);
   assert.doesNotMatch(unavailable, /<canvas class="zu-chart-svg"/);
-  /* v638：statChartShell 退役 → statAnalysisShell（明细默认视图零画布；chart 分片仅在
-   * rank/trend 视图进 DOM；远端/移动端/无能力只有明细单 tab）——T22 同源断言 */
+  /* v638 建 statAnalysisShell；v711 §10.5：页签收敛「模型排行/趋势分析」（rank/modelrank 并入本地
+   * models 视图、与图表能力解耦），仅 trend 受 statChartUnavailableReason 门控——T22 同源断言 */
   const shellWindow = {};   // 宿主域持有引用：stub 读宿主闭包而非 VM 全局（realm 陷阱）
+  let shellReason = null;   // 能力桩对齐生产判定链：statAnalysisShell 读 statChartUnavailableReason()
   const shellCtx = vm.createContext({ window: shellWindow, mobileMode: false, statDetailRemoteNow: () => false,
-    statChartAvailable: () => !!(shellWindow.__zusagePluginState && shellWindow.__zusagePluginState.usageChart === true),
+    statChartUnavailableReason: () => shellReason,
     statAnaKind: k => k, zuDensity: () => 'standard', L: zh => zh, ttEsc: s => s, escAttr: s => s, statAnaPrevBodyH: 0 });   // v709：loading 占位 min-height 读前一视图高度，切片沙箱给无前视图默认
   vm.runInContext(part('    function statAnalysisShell(kind, view, detailHtml, headRightHtml, entries) {', '    /* v202 本轮/今日 tooltip 的模型明细块'), shellCtx);   // v661.4 瓦片函数移至 statAnalysisShell 之前，边界锚后移
   const shellOf = (view, entries) => shellCtx.statAnalysisShell('turn', view, '<table class="t"></table>', '', entries);
-  assert.match(shellOf('detail'), /class="zu-ana-detail"/, '明细视图=调用方明细块');
-  assert.doesNotMatch(shellOf('detail'), /zu-chart-section|<canvas/, '明细视图零图表分片零画布（T22）');
-  assert.doesNotMatch(shellOf('detail'), /data-zu-ana-view="rank"/, '无图表能力只有明细单 tab');
-  shellWindow.__zusagePluginState = { usageChart: true };
-  assert.match(shellOf('detail'), /data-zu-ana-view="rank"/, '有能力显三 tab');
-  assert.doesNotMatch(shellOf('detail'), /zu-chart-section/, '有能力但明细视图仍零图表分片');
+  /* 无图表能力：本地视图=单标题模型排行 + 静态不可用说明（不放假 Tab、零图表分片） */
+  shellReason = { code: 'old_bridge', text: '趋势暂不可用（主桥未声明图表能力）' };
+  assert.match(shellOf('models'), /class="zu-ana-detail"/, '本地视图=调用方明细块');
+  assert.match(shellOf('models'), /zu-ana-single-title">模型排行/, '无能力=单标题（不渲染假 Tab）');
+  assert.match(shellOf('models'), /data-zu-trend-unavail="old_bridge"/, '趋势不可用=静态真实原因');
+  assert.doesNotMatch(shellOf('models'), /zu-chart-section|<canvas|data-zu-ana-view=/, '零图表分片零假按钮（T22）');
+  /* 有能力：本地视图照旧（零查询），两语义页签（模型排行/趋势分析），无 rank/modelrank 旧页签 */
+  shellReason = null;
+  const local = shellOf('models');
+  assert.match(local, /class="zu-ana-detail"/, '本地视图仍走明细容器');
+  assert.doesNotMatch(local, /zu-chart-section/, '本地视图零图表分片（解耦图表能力）');
+  assert.match(local, /data-zu-ana-view="models" role="tab" aria-selected="true"/, '模型排行页签选中');
+  assert.match(local, /data-zu-ana-view="trend"/, '趋势分析页签在');
+  assert.doesNotMatch(local, /data-zu-ana-view="rank"|zu-ana-subtabs|modelrank/, '旧 rank/modelrank 页签不回归');
   const trend = shellOf('trend');
   assert.match(trend, /zu-chart-section[^"]*" data-zu-chart-kind="turn"/, '趋势视图挂 chart 分片');
   assert.doesNotMatch(trend, /<canvas/, '加载态无画布');
-  assert.match(shellOf('rank'), /zu-ana--rankpane/, '排行视图挂 rankpane 修饰类');
   const allShell = shellCtx.statAnalysisShell('project', 'projects', '<table class="t"></table>', '',
-    [['projects', 'Projects'], ['models', 'Models'], ['trend', 'Trend']]);
+    [['projects', '项目排行'], ['models', '模型排行'], ['trend', '趋势分析']]);
   assert.match(allShell, /data-zu-ana-view="projects"/) ;
-  assert.doesNotMatch(allShell, /zu-chart-section/, '全部项目默认 Projects 零图表分片');
+  assert.doesNotMatch(allShell, /zu-chart-section/, '全部项目默认项目排行零图表分片');
+  /* 远端/移动端：不挂图表、不装假 Tab（静态不可用说明承接） */
   shellCtx.statDetailRemoteNow = () => true;
+  shellReason = { code: 'remote', text: '远程会话暂不支持趋势' };
   assert.doesNotMatch(shellOf('trend'), /zu-chart-section/, '远端不挂图表');
-  assert.doesNotMatch(shellOf('detail'), /data-zu-ana-view="rank"/, '远端只有明细单 tab');
+  assert.match(shellOf('models'), /data-zu-trend-unavail="remote"/, '远端本地视图照常+静态说明');
   shellCtx.mobileMode = true;
+  shellReason = { code: 'mobile', text: '移动端远控暂不支持趋势' };
   assert.doesNotMatch(shellOf('trend'), /zu-chart-section/, '移动端不挂载图表');
 });
 test('身份缺失的排行不伪装成可筛选项', () => {

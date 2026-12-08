@@ -560,8 +560,9 @@
      * → v707 叠塔上限 5→100＋自由停放全权参与叠塔（用户规格「改为最大 100；自由停放的也支持叠塔物理、找塔、当塔」；原编 v670 基于 #755 基线长期在途，2026-12-09 由后继会话代收口合并，v669/v670 已被主线占用按合入顺序现编 v707——v658/v660/v661 已随 #755 上树，运行目录手术件已见 v662~v669（v666 合并线/v667 收缩重锚/v668 展开向上生长/v669 统计卡内滚帽））：①ZU_MASCOT_MAX_TOWER 5→100，叠塔链遍历的三处防御帽（StackDepth/IsDescendant/FindTopOfColumn 的 guard<10）同步改常量 ZU_MASCOT_TOWER_GUARD=128——旧帽会把百层塔的深度判定截断在 10 层；高塔摇晃摆幅按 min(d,9) 封顶（线性放大到百层会甩鞭）、骑者 zIndex 封顶 29（深塔不盖住拖拽层 30）；实际可叠层数仍受在场演员数约束（名册/positions 帽 16，一只演员一塔位，100 是上限常量不是生成数量）。②自由停放接入叠塔全链：FindStackTarget 撤销 free 双向排除（不再「既不找塔也不当塔」），composer 同地面过滤在 free 舞台天然恒真（GroundY 恒 0），改由竖直邻近门把关——悬在塔顶落点上方 48px 之外不吸塔，贴近塔顶松手即上塔；拖拽收尾（EndDrag）free 分支先找塔，上塔不写 freePositions（位置随塔，旧停放位留待下次铺开复位）、取消出口照旧不上塔不落盘；有界飞行子步加「下落途中找塔」（vy>0 且到达塔顶落点即叠上，与 composer 同口径，上塔即 flightSave=false）；SyncTowerPositions 增加 free 塔基分支（保持停放位不吸附队列地面，骑者照常粘支撑＋摇晃＋层级）；RenderStage free 分支从「只渲染」改为先塔身对账再渲染（maxTowerDepth 传真值，猫的彩虹极光在高塔正常触发）；抽底补位对 free 新塔基原位接管并重归一 fx/fy（不落盘）；互撞把停放中的 free 演员判静止障碍（用户摆位不被推走，飞行体照常弹）；FreeReset 铺开即拆塔；缩窗/宿主重挂重钳位跳过塔身（防把骑者拽回旧停放位）。③顺带修复：PhysTick 原从不步进自由舞台（FreeRec 不在 zuMascotStages，rAF 环只扫 composer 舞台与预览）——freeThrow 起飞后在生产环境无步进环，演员悬停冻结到任一取消出口才落定；现 PhysTick 幂等纳入 FreeRec（有界飞行、下落上塔、互撞由此驱动；PhysPending/AnyDragging 本就扫 frec，ArmPhys 静止门不空转）。测试：overlay-mascot-physics 增百层塔高、free 拖拽上塔/不当塔边界、free 飞行上塔、塔基不动被弹、抽底重归一五组。
      * → v708 增强模型下拉宽度对齐输入框（2026-12-09 用户实报截图「下拉面板比输入框宽」）：浮层锚从整行 .zu-ep-model-row 改为新增的 .zu-ep-model-inputwrap（只包输入框，relative＋flex:1 继承原 input 伸缩位），left/right:0 相对 wrap 即与输入框同宽，不再盖到「拉取模型」按钮右缘；@480 断点 flex-basis:160px 同步挪到 wrap；row 自身 relative 保留无害。回归：tests/overlay-ep-model-dropdown.test.cjs 钉 wrap 锚定。编 v708：紧随 v707 顺延
      * → v710 资源中心 Tooltip 按下保活（原 v502，2026-11-30 未上树线归位重放）：指针在 tip 内按下到松开之间后台刷新不重建——重建会把按下的那个按钮换掉，mouseup 落在新节点上、与 mousedown 目标没有共同祖先，click 不派发，这一下点击就被吞掉（应用页的运行时长每秒变一次，等于每秒重建一次，按住 40ms 的窗口里正好落了一次）。压下的刷新在松开/取消后的下一拍补上（setTimeout 排在紧随 mouseup 的 click 之后）；用户动作触发的重建不受此限；按下超过 10 秒按已松开处理（mouseup 丢失时不至于永久停刷新）。与 v706 诊断列表按压保护并存：本批是全 tip 范围的通用门（pointerdown/pointerup/pointercancel 三监听），v706 的 ZU_RC_TIP_DIAG_PRESS_AT 仍负责诊断页签滚动钉住与选择保护的精细化。回归锁 tests/overlay-resmon-tooltip.test.cjs。
+     * → v711 Usage Inspector 3.1 增量优化（Issue #815 + 最终确认布局）：核心五指标与无边框 Magpie 模型排行保持不变；缓存命中率升格常驻扩展区第 1 瓦片（+4px/700，统一 statCacheEval 严格区分有效/真实0/未知/不适用/非法，按 raw ratio 四档着色并在 ZU_TOKENS.cache 登记双主题色，WCAG 对比度全宿主主题 ≥4.5:1，不触碰速度十档），缓存读取紧邻第 2 瓦片，输入缓存构成条三档密度均可见且按连续 raw 比例同档着色；元信息行改左侧原子活动摘要（representedMetricIds 去重工具/重试/错误，zusage.py 零新增 SQL 派生可选全范围 provider_count/provider_unknown，无完整源项诚实 DEFERRED）与右侧完整 24h 秒精度时间范围（无竖线无时间范围标签、逆序/非法显不可用并记诊断、禁 Date.now() 补填），移除目标四卡底部 .zu-stat-time 页脚（速度/工具等非目标卡零波及）；所属范围说明迁入可访问范围按钮与轻弹层（独立于放大镜详情入口，Esc 先收子弹层）；三档密度彻底解耦能力门控（仅改排版间距与模型 3/6/8、项目 3/5/8 切片），分析区收敛为「模型排行/趋势分析」与全部项目「项目排行/模型排行/趋势分析」（移除重复明细|排行子 Tab，本地视图解耦图表能力，趋势不可用展示静态真实原因，保存偏好与运行时回退分离，迁移幂等）；根治 E03 分析页签与图表 chips 按钮 pointerdown 只记槽不提交却被 click 误吞的点击失效缺陷，同步更新设置页密度说明与 specs/stat-inspector-3.md §10。编 v711：原编 v703，执行中 v704~v710 被并行批按合入顺序占用（含 #834 已先合入 Inspector 真机点击死修复与 statTipWidth 分档，本批吸收其形态并去掉重复实现），按合入顺序顺延
      */
-    var VERSION = "v710";
+    var VERSION = "v711";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -4224,7 +4225,8 @@
         if (fsBtn && fsBtn.focus) fsBtn.focus();
         return;
       }
-      /* v641：图表选中态先于档位说明/费用/关卡（02 规格 Esc 分层：子浮层→选中态→固定/主浮层） */
+      /* v703：范围说明轻弹层优先收起（不关闭主统计卡）；v641：图表选中态次之 */
+      if (typeof statScopeEsc === "function" && statScopeEsc()) return;
       if (typeof statChartEscSelect === "function" && statChartEscSelect()) return;
       if (spdLegendTip.style.display === "block") { spdLegendTipHide(); return; }
       if (fxTip.style.display === "block") { hideFxTip(); return; }

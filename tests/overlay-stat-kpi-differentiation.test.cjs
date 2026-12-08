@@ -9,7 +9,11 @@ const { sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs
  * v638 Usage Inspector 3.0：
  * 规模行三格/范围说明/耗时行/工具注记分别迁元信息行规模段、zu-ins-scope 次级段、
  * 扩展区性能组与请求组；估价迁核心摘要键值（fxqIcon 随行）；趋势/分布直跳迁分析壳
- * 趋势入口与扩展区百分位链接。字段集合、口径、门控、缺失显 — 不伪造 0 不变。 */
+ * 趋势入口与扩展区百分位链接。字段集合、口径、门控、缺失显 — 不伪造 0 不变。
+ * v711 Usage Inspector 3.1（specs/stat-inspector-3.md §10，显式 supersede 相冲突条款）：
+ * 范围说明再迁头部 .zu-scope-btn/.zu-scope-pop（取代 zu-ins-scope 次级段，§10.4）；
+ * 工具/重试/错误改活动摘要原子项、扩展区去重（§10.3）；构成条改 .zu-comp-fill 连续
+ * raw 宽度 + 四档语义色（取代旧单档 success 色，§10.2，真实 0 画 0% 在轨）。 */
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
 const { getNamedSlice } = require('./helpers/overlay-extract.cjs');
@@ -126,22 +130,25 @@ test('v638 §2 会话/今日/项目元信息规模段（活跃会话 != null 门
   assert.match(proj, /zu-ins-mp">2 个会话/);
 });
 
-test('v638 §2 范围说明并入元信息行：本轮两片段、会话一片段、今日/项目无', () => {
+test('v711 §10.4 范围说明迁头部可访问按钮+轻弹层：本轮两片段、会话一片段、独立于放大镜详情入口', () => {
   const raw = noStyle(renderCard(withProject(baseData()), 'turn').tip);
-  assert.match(raw, /zu-ins-scope">所属会话累计 3 轮<i class="zu-turn-sep">·<\/i>所属项目 2 个会话<\/span>/, '范围说明在元信息行次级段');
-  assert.match(raw, /所属项目 2 个会话/);
+  /* 范围说明在 .zu-scope-btn/.zu-scope-pop（头部、独立于 .zu-detail-btn），不再占元信息行次级段 */
+  assert.match(raw, /<button type="button" class="zu-scope-btn" data-zu-scope-toggle="turn" aria-expanded="false" aria-controls="zu-scope-pop-turn" title="所属会话累计 3 轮 · 所属项目 2 个会话">最近完成轮次<\/button>/, '范围按钮=状态徽标文字，title=完整说明');
+  assert.match(raw, /<div class="zu-scope-pop" id="zu-scope-pop-turn" data-zu-scope-pop="turn" role="status" aria-live="polite" hidden>所属会话累计 3 轮 · 所属项目 2 个会话<\/div>/, '弹层文本=两片段 · 连接（默认收起）');
+  assert.doesNotMatch(raw, /zu-ins-scope/, '旧元信息行范围次级段不回归');
+  assert.match(raw, /zu-detail-btn/, '放大镜详情入口保留（不被范围说明劫持）');
   const noProj = baseData();
   noProj.session.project = undefined;
   const bareTip = noStyle(renderCard(noProj, 'turn').tip);
   assert.match(bareTip, /所属会话累计 3 轮/, '轮数片段仍在');
   assert.doesNotMatch(bareTip, /所属项目/, '项目缺失时片段省略不伪造');
   const sessTip = noStyle(renderCard(withProject(baseData()), 'session').tip);
-  assert.match(sessTip, /zu-ins-scope">所属项目 2 个会话<\/span>/, '会话卡只有项目片段');
+  assert.match(sessTip, /data-zu-scope-pop="session" role="status" aria-live="polite" hidden>所属项目 2 个会话</, '会话卡只有项目片段');
   assert.doesNotMatch(sessTip, /所属会话累计/, '会话卡不重复轮数说明');
   const todayTip = noStyle(renderCard(baseData(), 'today').tip);
-  assert.doesNotMatch(todayTip, /zu-ins-scope/, '今日卡无范围说明');
+  assert.match(todayTip, /data-zu-scope-pop="today" role="status" aria-live="polite" hidden>本地今日自然日内全部已完成请求合计</, '今日卡弹层=本地自然日说明');
   const projTip = noStyle(renderCard(withProject(baseData()), 'project').tip);
-  assert.doesNotMatch(projTip, /zu-ins-scope/, '项目卡无范围说明');
+  assert.doesNotMatch(projTip, /zu-scope-btn/, '项目卡范围=头部双 Tab，无范围说明按钮');
 });
 
 test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
@@ -166,37 +173,46 @@ test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
   assert.match(enTip, /Sum of per-request durations/, '口径 title 在瓦片根');
 });
 
-test('v638 §3 工具/重试注记迁扩展区请求组（三卡；本轮卡仅重试/错误，工具调用在规模段）', () => {
+test('v711 §10.3 工具/重试/错误=活动摘要原子项，扩展区同义指标去重（representedMetricIds）', () => {
   const sessData = baseData();
   sessData.session.tool_calls = 2;
+  sessData.session.retries = 3;
   const withBlock = noStyle(renderCard(sessData, 'session').tip);
-  assert.match(withBlock, /<div class="zu-ext-tl">工具调用<\/div><div class="zu-ext-tv">2</, '注记在扩展区请求瓦片（>0 才显示）');
-  /* 用户规格（2026-12-07）：「按用量排序」行删除，注记在扩展区不受影响 */
+  /* 活动摘要承载（数字+单位不可拆原子项；重试带语义类，>0 才显示） */
+  assert.match(withBlock, /zu-ins-mp">2 次工具</, '工具在活动摘要');
+  assert.match(withBlock, /zu-ins-mp zu-ins-act-retry">3 次重试</, '重试在活动摘要');
+  /* 同义指标已由活动摘要呈现 → 扩展区自动去重（不重复瓦片） */
+  assert.doesNotMatch(withBlock, /<div class="zu-ext-tl">工具调用</, '扩展区不再重复工具调用瓦片');
+  assert.doesNotMatch(withBlock, /<div class="zu-ext-tl">重试</, '扩展区不再重复重试瓦片');
+  /* 用户规格（2026-12-07）：「按用量排序」行删除，注记在活动摘要不受影响 */
   assert.doesNotMatch(withBlock, /data-zu-sortfiller|按用量排序/, '不再渲染排序兜底文案');
   const bare = JSON.parse(JSON.stringify(sessData));
   bare.session.models = undefined;
   const noBlock = noStyle(renderCard(bare, 'session').tip);
   assert.doesNotMatch(noBlock, /zu-pj-mhead/);
-  assert.match(noBlock, /<div class="zu-ext-tl">工具调用</, '无模型块时注记瓦片仍在');
+  assert.match(noBlock, /zu-ins-mp">2 次工具</, '无模型块时活动摘要工具项仍在');
   const turnTip = noStyle(renderCard(baseData(), 'turn').tip);
-  assert.match(turnTip, /<div class="zu-ext-tl">重试</, '本轮卡重试瓦片');
-  assert.doesNotMatch(turnTip, /工具调用/, '本轮卡扩展区不含工具调用段（0 不显，规模段才承载）');
+  assert.match(turnTip, /zu-ins-mp">0 次工具</, 'turn_usage 来源下真实 0 显 0');
+  assert.match(turnTip, /zu-ins-mp zu-ins-act-retry">1 次重试</, '本轮卡重试在活动摘要');
+  assert.doesNotMatch(turnTip, /<div class="zu-ext-tl">重试</, '扩展区去重：重试瓦片不回归');
+  assert.doesNotMatch(turnTip, /工具调用/, '本轮卡扩展区不含工具调用段（0 不显，活动摘要才承载）');
   const turnNoBlock = JSON.parse(JSON.stringify(baseData()));
   turnNoBlock.last_turn.models = undefined;
   const turnBare = noStyle(renderCard(turnNoBlock, 'turn').tip);
-  assert.doesNotMatch(turnBare, /工具调用/, '本轮卡无模型块时扩展区仍只有重试/错误');
-  assert.match(turnBare, /<div class="zu-ext-tl">重试</);
+  assert.doesNotMatch(turnBare, /工具调用/, '本轮卡无模型块时扩展区仍无工具段');
+  assert.match(turnBare, /zu-ins-mp zu-ins-act-retry">1 次重试</);
   const todayNoBlock = JSON.parse(JSON.stringify(baseData()));
   todayNoBlock.today.models = undefined;
   todayNoBlock.today.retries = 7;
   const todayBare = noStyle(renderCard(todayNoBlock, 'today').tip);
-  assert.match(todayBare, /<div class="zu-ext-tl">重试<\/div><div class="zu-ext-tv">7</, '今日卡重试瓦片独立');
+  assert.match(todayBare, /zu-ins-mp zu-ins-act-retry">7 次重试</, '今日卡重试独立入活动摘要');
+  assert.doesNotMatch(todayBare, /<div class="zu-ext-tl">重试</, '今日卡扩展区去重');
 });
 
-test('v534 §4 构成条四条门控逐条反例；通过时输出 width 样式与 Token 包装色类', () => {
+test('v711 §10.2 构成条：.zu-comp-fill 连续 raw 宽度 + 四档语义色；四条门控反例继续有效', () => {
   const good = noStyle(renderCard(baseData(), 'turn').tip);
-  assert.match(good, /class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:90%"/, 'cache_read/input=90%');
-  assert.match(good, /class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:30%"/, 'reasoning/output=30%');
+  assert.match(good, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true"><span class="zu-comp-fill zu-cache-high" style="width:90%">/, 'cache_read/input=90%（raw 连续宽度 + high 档色）');
+  assert.match(good, /<div class="zu-comp-bar zu-comp-think" aria-hidden="true"><span class="zu-comp-fill" style="width:30%">/, 'reasoning/output=30%（连续比例）');
   const cases = [
     ['分母 0', { input: 0, cache_read: 100 }],
     ['分子缺失', { input: 1000, cache_read: undefined }],
@@ -211,23 +227,29 @@ test('v534 §4 构成条四条门控逐条反例；通过时输出 width 样式�
   const thinkNeg = noStyle(renderCard(baseData({ last_turn: { output: 200, reasoning: -1 } }), 'turn').tip);
   assert.doesNotMatch(thinkNeg, /zu-comp-bar zu-comp-think/, '负思考分子不画条');
   const style = renderCard(baseData(), 'turn').tip.match(/<style>[\s\S]*?<\/style>/)[0];
-  assert.match(style, /\.zu-comp-bar\.zu-comp-cache\{background:var\(--zu-ui-c-success,var\(--color-success,#4ade80\)\)!important/);
-  assert.match(style, /\.zu-comp-bar\.zu-comp-think\{background:var\(--zu-ui-c-tooltip-tag-text,var\(--color-tooltip-tag-foreground,#a6a6a6\)\)!important/);
+  /* 四档语义色取代旧单档 success 色：深/浅双挂载（本夹具 vm 无 ZU_TOKENS → 常量回退位） */
+  assert.match(style, /\.zu-comp-fill\.zu-cache-high\{background:var\(--zu-cache-high-d,#40d19a\)!important\}/, 'high 档深色');
+  assert.match(style, /\.zu-cache-high\{color:var\(--zu-cache-high-d,#40d19a\)!important\}/, '命中率文本同档');
+  assert.match(style, /\.zusage-tip-root\.zu-light:has\(\.zu-stat-tip--turn\) \.zu-stat-tip--turn \.zu-comp-fill\.zu-cache-high,\.zusage-tip-root:has\(\.zu-stat-tip--turn\.zu-light\) \.zu-stat-tip--turn \.zu-comp-fill\.zu-cache-high\{background:var\(--zu-cache-high-l,#166534\)!important\}/, '浅色双挂载（两种 :has 形态并联）');
+  assert.match(style, /\.zu-comp-bar\.zu-comp-think \.zu-comp-fill\{background:var\(--zu-ui-c-tooltip-tag-text,var\(--color-tooltip-tag-foreground,#a6a6a6\)\)!important\}/, '思考条保持中性色');
+  assert.doesNotMatch(style, /zu-comp-cache\{background:var\(--zu-ui-c-success/, '旧单档 success 色不回归');
 });
 
-test('构成条零值与四舍五入为 0% 不输出占位节点，缺失与真实 0 仍保持各自语义', () => {
-  /* cache_read=0 / reasoning=0：不画 0% 构成条（避免白占 4px 高度），但缓存 0% 文本徽标仍按真实 0 显示 */
+test('v711 §10.2 构成条零值语义：真实 0 画 0% 在轨、微小值连续宽度不吞、缺失不画条', () => {
+  /* cache_read=0（input>0）是真实 0：画 width:0% 在轨 + vlow 档；命中率瓦片显 0%（缺失≠0 语义不变） */
   const zeroTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 0, output: 200, reasoning: 0 } }), 'turn').tip);
-  assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-cache/, 'cache_read=0 不画缓存条');
-  assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-think/, 'reasoning=0 不画思考条');
-  assert.match(zeroTip, /zu-ins-hit">缓存0%</, '真实 0 仍显缓存0%（元信息缓存段，缺失≠0）');
-  /* 四舍五入后为 0%（<0.5%）同样不画条；>=0.5% 进位为 1% 正常画条 */
+  assert.match(zeroTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0%">/, '真实 0 画 0% 在轨条（vlow 档）');
+  assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-think/, 'reasoning=0 不画思考条（有效性与 >0 门控不变）');
+  assert.match(zeroTip, /data-zu-cache-state="valid" data-zu-cache-band="very-low">0%<\/div>/, '命中率瓦片真实 0 显 0%（缺失显 — 不变）');
+  /* 微小值按连续 raw 宽度呈现（不再按四舍五入 0% 吞条）；命中率文本不把正值舍成 0% */
   const tinyTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 4, output: 300, reasoning: 1 } }), 'turn').tip);
-  assert.doesNotMatch(tinyTip, /zu-comp-bar zu-comp-cache/, '4/1000 四舍五入为 0% 不画缓存条');
-  assert.doesNotMatch(tinyTip, /zu-comp-bar zu-comp-think/, '1/300 四舍五入为 0% 不画思考条');
+  assert.match(tinyTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0\.4%">/, '4/1000 连续宽度 0.4%（不按舍入 0% 吞）');
+  assert.match(tinyTip, /<span class="zu-comp-fill" style="width:0\.3333%">/, '1/300 连续宽度 0.3333%');
+  assert.match(tinyTip, /data-zu-cache-band="very-low">&lt;1%<\/div>/, '命中率文本显 <1%（不把正值舍成 0%）');
   const onePctTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 5, output: 200, reasoning: 1 } }), 'turn').tip);
-  assert.match(onePctTip, /class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:1%"/, '5/1000→1% 正常画条');
-  assert.match(onePctTip, /class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:1%"/, '1/200→1% 正常画条');
+  assert.match(onePctTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0\.5%">/, '5/1000 连续宽度 0.5%');
+  assert.match(onePctTip, /<span class="zu-comp-fill" style="width:0\.5%">/, '1/200 连续宽度 0.5%');
+  assert.match(onePctTip, /data-zu-cache-band="very-low">1%<\/div>/, '命中率文本 1%（band 比较不跨档）');
   /* 缺失（null/undefined）行为不变：不画条 */
   const { ctx } = renderCard(baseData(), 'turn');
   assert.equal(ctx.statCompBar(null, 1000, 'cache'), '', 'null 仍返回空串');

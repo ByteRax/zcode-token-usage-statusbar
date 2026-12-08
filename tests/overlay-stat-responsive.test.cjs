@@ -121,7 +121,8 @@ test('v638 趋势宽档：分析面 rank/trend/modelrank 时 turn 680 / session 
     assert.match(tip, /zu-chart-section zu-ana--trendpane/, variant + ' 趋势视图挂图表壳');
     assert.equal(lastRenderRequests.length, 0, variant + ' 挂壳零查询（显式查询在挂载回调）');
   }
-  /* 全部项目 modelrank 二态同享趋势宽档 */
+  /* v711 §10.5：旧 modelrank 偏好幂等归一为本地 models 视图（排行解耦图表能力）。
+   * 宽度沿 #834 的「有图表能力恒趋势宽档」（data-zu-w 不随视图变），内容仍为本地排行明细 */
   const allTip = renderStat(projData(), 'project', {}, {
     pre: seed => {
       seed.localStorage = { getItem: () => JSON.stringify({ all_projects: { view: 'modelrank' } }), setItem() { } };
@@ -133,8 +134,10 @@ test('v638 趋势宽档：分析面 rank/trend/modelrank 时 turn 680 / session 
       c.state.data = { all_projects: { projects_total: 2, total: 100, input: 60, output: 40, cache_read: 10, requests: 2, turns: 1, sessions: 1, projects: [{ name: 'p1', directory: '/tmp/p1', total: 100, input: 60, output: 40, cache_read: 10, requests: 2, turns: 1, sessions: 1, models: [] }] } };
     },
   });
-  assert.match(styleOf(allTip), /width:min\(900px,calc\(100vw - 16px\)\)!important;max-width:min\(900px/, 'modelrank 趋势宽档 900');
-  assert.match(allTip, /zu-chart-section zu-ana--rankpane/, 'modelrank 挂排行窗格');
+  assert.match(styleOf(allTip), /width:min\(900px,calc\(100vw - 16px\)\)!important;max-width:min\(900px/, '有图表能力恒趋势宽档 900（#834 宽度策略，宽度不随视图变）');
+  assert.match(allTip, /data-zu-ana-view="models" role="tab" aria-selected="true">模型排行/, '归一视图=模型排行页签');
+  assert.match(allTip, /<div class="zu-ana-detail">/, '本地视图渲染明细容器（零查询）');
+  assert.doesNotMatch(noStyle(allTip), /zu-chart-section|zu-ana--rankpane/, '本地视图不挂图表窗格');
   /* 不再有「有图表能力一律 900」：能力可用但无已存偏好（或视图=明细/项目）时恒概览宽 */
   /* v661 宽度与视图解耦（用户实报三视图切换窗体宽度来回跳）：有图表能力恒趋势宽档，
    * 明细/无偏好视图不再回概览档——data-zu-w 恒定，切换不重定位 */

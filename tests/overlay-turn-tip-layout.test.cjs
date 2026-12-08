@@ -3,12 +3,13 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v638「本轮」tooltip Inspector 3.0 结构回归：
- * 卡内六段——statHead 标题行 → zu-ins-core 核心摘要（总量主数值+输入/输出/均速/估价
- * 键值组+构成条）→ zu-ins-meta 元信息行（缓存/思考/规模段/范围说明）→
- * zu-ana 分析壳（首开仅明细，
- * 零图表 DOM）→ zu-stat-time 页脚。v299 旧四行 KPI 卡与 11 枚图标契约退役；
- * 「缺失显 — 不伪造 0」、tools_source 门控、费用开关、密度门控原样保留。 */
+/* v638「本轮」tooltip Inspector 3.0 结构回归（v711 3.1 增量 supersede specs/stat-inspector-3.md §10）：
+ * 卡内结构——statHead 标题行（范围说明=.zu-scope-btn/.zu-scope-pop，§10.4）→ zu-ins-core
+ * 核心摘要（总量主数值+输入/输出/均速/估价键值组+构成条）→ zu-ins-meta 元信息行（左侧
+ * 原子活动摘要+右侧完整时间，§10.3）→ zu-ins-ext 扩展区（缓存命中率恒第 1 瓦片，§10.2）→
+ * zu-ana 分析壳（缺省模型排行单标题，§10.5，零图表 DOM）。v711 目标四卡 .zu-stat-time 页脚退出。
+ * v299 旧四行 KPI 卡与 11 枚图标契约退役；「缺失显 — 不伪造 0」、tools_source 门控、
+ * 费用开关、密度解耦（§10.1）原样保留。 */
 
 // v350：html() 引用 00 分片模块级助手（zuBarSortItems/ZU_BAR_KEYS/ZU_BAR_TITLES），
 // VM 切片须前置拼入定义区，否则 ReferenceError（62 例回归根因的统一修法）
@@ -97,28 +98,28 @@ test('v638 turn tip: core summary = total headline + input/output/rate/cost kv i
   assert.match(core, /<div class="zu-ins-tval">4601400<\/div><div class="zu-ins-tlabel">Token 总用量<\/div>/);
   assert.match(core, /<span class="zu-ins-k"><span class="zu-kpi-label">输入<\/span><\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="4593200">4593200<\/span>/);
   assert.match(core, /<span class="zu-ins-k">输出<\/span><span class="zu-ins-v(?: zu-turn-l[12])?" title="8172">8172<\/span>/);
-  // 构成条（statCompBar 门控不变）：缓存条 100%、思考条 4%（300/8172）
-  assert.match(core, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:100%"><\/div>/);
-  assert.match(core, /<div class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:4%"><\/div>/);
+  // 构成条（v711 连续 raw 宽度 + 同档语义色，statCacheEval 门控不变）：缓存条 100%、思考条 3.6711%（300/8172）
+  assert.match(core, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true"><span class="zu-comp-fill zu-cache-high" style="width:100%">/);
+  assert.match(core, /<div class="zu-comp-bar zu-comp-think" aria-hidden="true"><span class="zu-comp-fill" style="width:3\.6711%">/);
 });
 
-test('v638 turn tip: meta row carries hit/reasoning segments, scale trio, scope note, more button', () => {
+test('v711 turn tip: meta = activity summary + right-side full time; scope note in head pop (§10.3/§10.4)', () => {
   const raw = noStyle(render(fixture()));
   const meta = metaOf(raw);
-  // 缓存命中改元信息段（v299.1 输入格内联徽标与「缓存命中」长文案退役）
-  assert.match(meta, /<span class="zu-ins-mp zu-ins-hit">缓存100%<\/span>/);
-  assert.doesNotMatch(meta, /缓存命中/);
-  // 含思考段（原值 300 进扩展区·用量组，用例 4 钉扩展值）
-  assert.match(meta, /<span class="zu-ins-mp">含思考 300<\/span>/);
-  // 规模段（§2 本轮=请求·模型·工具）
+  // v711 §10.2：命中率/思考不再进元信息行（命中率=扩展区第 1 瓦片，思考=用量瓦片）
+  assert.doesNotMatch(meta, /zu-ins-hit|缓存命中|含思考/, '元信息行无缓存/思考段');
+  // 规模段（§2 本轮=请求·模型·工具）为原子活动项
   assert.match(meta, /<span class="zu-ins-mp">17 次请求<\/span>/);
   assert.match(meta, /<span class="zu-ins-mp">1 个模型<\/span>/);
   assert.match(meta, /<span class="zu-ins-mp">16 次工具<\/span>/);
-  // 被替换的跨范围值进元信息行次级段（有值才显示对应片段）
-  assert.match(meta, /<span class="zu-ins-scope">所属会话累计 628 轮<\/span>/);
+  // §10.3：右侧完整时间（YYYY-MM-DD HH:mm:ss — …；无「时间范围」标签、无 │、tabular-nums 可选中）
+  assert.match(meta, /<time class="zu-ins-range-time" aria-label="统计时间范围：2026-11-08 20:42:28 至 2026-11-08 20:46:14" title="2026-11-08 20:42:28 — 2026-11-08 20:46:14"><span class="zu-ins-te">2026-11-08 20:42:28<\/span> — <span class="zu-ins-te">2026-11-08 20:46:14<\/span><\/time>/);
+  assert.doesNotMatch(meta, /时间范围标签/, '无「时间范围」可见标签');
+  // §10.4：所属会话轮数迁头部范围弹层（有值才显示对应片段）
+  assert.match(raw, /<div class="zu-scope-pop" id="zu-scope-pop-turn" data-zu-scope-pop="turn" role="status" aria-live="polite" hidden>所属会话累计 628 轮<\/div>/);
   assert.doesNotMatch(meta, /所属项目/, '项目缺失时片段省略');
   const withProj = noStyle(render(fixture({}, { sessions: 24 })));
-  assert.match(withProj, /所属项目 24 个会话/, '项目会话数可用时真实显示');
+  assert.match(withProj, /data-zu-scope-pop="turn" role="status" aria-live="polite" hidden>所属会话累计 628 轮 · 所属项目 24 个会话<\/div>/, '项目会话数可用时真实显示');
   // v661.3：「更多统计」开关已整体移除
   assert.doesNotMatch(meta, /zu-ins-more|更多统计/);
 });
@@ -146,21 +147,21 @@ test('v299 turn tip: speed value banded by TPS_BANDS, plain text emphasis only',
   assert.doesNotMatch(raw, /zu-speed-bandtag/, '不使用速度胶囊');
 });
 
-test('v534 turn tip: tool calls gated by tools_source in meta segment and request group', () => {
+test('v711 turn tip: tools gated by tools_source in activity summary (ext dedup); ana head = single title', () => {
   const raw = noStyle(render(fixture()));
-  // 元信息规模段第三格：tools_source="turn_usage" 才显数值（真实 0 显 0）
+  // 活动摘要第三项：tools_source="turn_usage" 才显数值（真实 0 显 0）
   assert.match(metaOf(raw), /<span class="zu-ins-mp">16 次工具<\/span>/);
   const zero = noStyle(render(fixture({ tool_calls: 0, retries: 0, tool_errors: 0 })));
   assert.match(metaOf(zero), /<span class="zu-ins-mp">0 次工具<\/span>/, 'turn_usage + 真实 0 显 0');
-  // 扩展区请求组：工具调用/重试/错误均 >0 才显 → 全 0 时整组省略（不显空盒）
-  assert.doesNotMatch(extOf(zero), /工具调用|重试|错误/, '请求瓦片 >0 门控（全 0 省略）');
-  // 回退帧（tools_source!=="turn_usage"）：规模段与请求组都不显工具数值
+  // 扩展区去重：活动摘要已呈现 → 不再出工具/重试/错误瓦片（不显空盒）
+  assert.doesNotMatch(extOf(zero), /工具调用|<div class="zu-ext-tl">重试|<div class="zu-ext-tl">错误/, '请求瓦片去重（活动摘要承载）');
+  // 回退帧（tools_source!=="turn_usage"）：活动摘要与扩展区都不显工具数值
   const fb = noStyle(render(fixture({ tools_source: 'fallback' })));
   assert.doesNotMatch(metaOf(fb), /次工具/, '回退帧不显工具数值');
   assert.doesNotMatch(extOf(fb), /工具调用/);
-  // 分析壳头部整行不渲染（单页签 + 排序兜底文案已删）；标题文字也已删；旧 scale 行容器不回归
-  assert.doesNotMatch(raw, /zu-ana-head|按用量排序|data-zu-sortfiller/, '头部整行不渲染、无排序兜底文案');
-  assert.doesNotMatch(raw, /模型分析|模型明细/, '不含标题文字');
+  // v711 §10.5：分析壳头部=单标题「模型排行」（本地视图解耦图表能力）；无排序兜底文案
+  assert.match(raw, /<div class="zu-ana-head"><span class="zu-ana-single-title">模型排行<\/span>/, '分析壳单标题头部');
+  assert.doesNotMatch(raw, /按用量排序|data-zu-sortfiller/, '无排序兜底文案');
   assert.doesNotMatch(raw, /zu-stat-scale/, '旧 scale 行容器不回归');
 });
 
@@ -219,18 +220,19 @@ test('v638 turn tip: full value preserved in title fallback (per-value shrink bu
   assert.match(mid, /<div class="zu-ins-tval">1234567890<\/div>/);
 });
 
-test('v638 turn tip: compact shows scale-only meta with collapsed ext; detail expands ext', () => {
+test('v711 turn tip: density only changes spacing — hit tile/comp bar in compact too; ext always present (§10.1)', () => {
   const cmp = noStyle(render(fixture(), 'zh', 1, 'compact'));
   const meta = metaOf(cmp);
   assert.match(meta, /17 次请求/);
   assert.match(meta, /1 个模型/);
   assert.match(meta, /16 次工具/);
-  assert.doesNotMatch(meta, /缓存|含思考|所属会话/, 'compact 元信息只规模段（缓存/思考/范围说明不渲染）');
-  assert.match(cmp, /<div class="zu-ins-ext">/, 'v661.4 扩展区常驻（compact 亦显，无折叠）');
-  assert.doesNotMatch(cmp, /zu-comp-bar/, '构成条 compact 不画');
+  assert.doesNotMatch(meta, /缓存命中率|含思考|所属会话/, '元信息行=活动摘要（缓存/思考/范围说明不在其中）');
+  assert.match(cmp, /<div class="zu-ins-ext"><div class="zu-ext-grid"><div class="zu-ext-tile zu-ext-hit"/, 'compact 亦显命中率第 1 瓦片（§10.2）');
+  assert.match(cmp, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true"><span class="zu-comp-fill zu-cache-high" style="width:100%">/, '构成条 compact 照画（§10.1 密度解耦）');
+  assert.match(cmp, /data-zu-density="compact"/, '密度根属性');
   const det = noStyle(render(fixture(), 'zh', 1, 'detail'));
   assert.match(det, /<div class="zu-ins-ext">/, 'detail 档常驻');
-  /* v661 默认展开：standard 缺省即开（此前默认收起），仅显式收起才关 */
+  assert.match(det, /data-zu-density="detail"/, 'detail 根属性');
   const std = noStyle(render(fixture(), 'zh', 1, ''));
   assert.match(std, /<div class="zu-ins-ext">/, 'standard 档常驻');
 });
@@ -251,9 +253,10 @@ test('v299 turn tip: english locale', () => {
   const en = render(fixture(), 'en');
   assert.match(en, /Latest turn/);
   assert.match(en, /Total tokens/);
-  assert.match(en, /cache 100%/);   // 元信息段内联短文案（en 键带尾随空格）
-  // 工具段 EN 标签 Tool calls（规模段+扩展区），耗时行新标签迁扩展区
-  assert.match(en, /Tool calls/, '工具瓦片 EN 标签');
+  // v711：en 命中率=扩展区瓦片（取代旧元信息「cache 100% 」尾随空格短文案）
+  assert.match(en, /<div class="zu-ext-tl">Cache hit rate<\/div><div class="zu-ext-tv zu-cache-high" data-zu-cache-state="valid" data-zu-cache-band="high">100%<\/div>/);
+  // 工具=活动摘要 EN 原子项；耗时行新标签迁扩展区
+  assert.match(en, /16 tool calls/, '工具 EN 活动项');
   assert.match(en, /Avg TTFT/);
   assert.match(en, /Total req\. time/);
   assert.doesNotMatch(en, /tools 16 calls/, '旧注记文案不回归');

@@ -3,11 +3,12 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-/* v638 统计卡密度（specs/stat-inspector-3.md §2/§3，取代 usage-detail-export-density §3 的旧四行 KPI 断言）：
- * 枚举不变 compact|standard|detail，非法/缺键回 standard；切片数 compact 3 / standard 基准（项目模型 6、
- * 项目表 5）/ detail 8。compact=元信息只规模段（无缓存/思考段、无范围说明段）+ 构成条与占比收起 +
- * 扩展区常驻瓦片栅格（v662 无折叠）+ 分析区恒明细；standard=元信息全段（缓存写入/
- * 「百分位与分布」入扩展区瓦片，turn 卡无 percentiles 指引）。
+/* v711 统计卡密度（specs/stat-inspector-3.md §10，supersede v638 §2 compact 隐藏缓存/构成条/Tab 条款）：
+ * 枚举不变 compact|standard|detail，非法/缺键回 standard；密度只改排版间距与默认可见行数
+ * （模型排行前 3/6/8、项目明细前 3/5/8），根节点携带 data-zu-density。三档能力一致：
+ * 缓存命中率恒为扩展区第 1 瓦片（.zu-ext-hit，statCacheEval 四档语义色）、缓存读取第 2 瓦片、
+ * 输入缓存构成条（.zu-comp-bar 连续 raw 宽度）与分析页签（模型排行/趋势分析）三档均可见可用。
+ * 元信息行=左侧原子活动摘要 + 右侧完整时间（§10.3）；范围说明迁头部 .zu-scope-btn/.zu-scope-pop（§10.4）。
  * 估价键值随 state.cost 门控（费用关同款：关则核心键值与扩展区费用组整组消失，与密度无关）。
  * 卡内零查询（T22：任何密度概览都不发 usage-detail-chart；趋势按需挂载在分析壳）。 */
 
@@ -88,57 +89,72 @@ const projFixture = () => baseData('standard', {
 });
 
 const modelRows = tip => (tip.match(/class="zu-mr-row/g) || []).length;   // v670 排行行
-const extHiddenOf = kind => new RegExp('<div class="zu-ins-ext" id="zu-ins-ext-' + kind + '" hidden>');
 
-test('v638 compact：元信息只规模段、扩展区 hidden、构成条/占比/范围说明收起；核心与分析区明细保留', () => {
+test('v711 compact：密度只改排版与切片——扩展区常驻、构成条/页签在、元信息=活动摘要+右侧完整时间（§10.1–10.5）', () => {
   const ctx = mkCtx('compact');
   const raw = noStyle(tipOf(ctx, baseData(), 'turn'));
-  /* 核心摘要 + 元信息行 + 扩展区（hidden）+ 分析壳四段骨架齐全 */
+  /* 核心摘要 + 元信息行 + 扩展区 + 分析壳四段骨架齐全；密度只体现在根属性 */
   assert.match(raw, /<div class="zu-ins-core">/, '核心摘要保留');
-  assert.match(raw, /<div class="zu-ins-meta">/, '元信息行保留');
-  assert.match(raw, /<div class="zu-ins-ext">/, '扩展区常驻（v661.4 无折叠）');
+  assert.match(raw, /<div class="zu-ins-meta"><div class="zu-ins-activity">/, '元信息行=左侧活动摘要');
+  assert.match(raw, /<div class="zu-ins-ext"><div class="zu-ext-grid"><div class="zu-ext-tile zu-ext-hit"/, '扩展区第 1 瓦片=缓存命中率（三档均显，§10.2）');
+  assert.match(raw, /data-zu-density="compact"/, '密度属性在根节点');
   assert.doesNotMatch(raw, /zu-ins-more/, '「更多统计」按钮不回归');
-  /* 元信息只规模段：无缓存/思考段、无范围说明次级段 */
-  assert.doesNotMatch(raw, /zu-ins-hit|缓存命中率/, '缓存段收起');
-  assert.doesNotMatch(raw, /含思考/, '思考段收起');
-  assert.doesNotMatch(raw, /zu-ins-scope|所属会话/, '范围说明次级段收起');
-  assert.match(raw, /次请求/, '规模段·请求保留');
-  assert.match(raw, /次工具/, '规模段·工具保留（tools_source 门控）');
-  /* 构成条与占比收起；占比条 compact 常驻隐藏（statCompBar/statTokCell 密度门控） */
-  assert.doesNotMatch(raw, /zu-comp-bar|zu-tok-share|title="占总量/, '构成条与占比文字收起');
-  /* 详情入口与分析区明细（compact 恒明细、零图表） */
-  assert.match(raw, /zu-detail-btn/, '详情入口保留');
-  assert.doesNotMatch(raw, /zu-ana-tab/, 'compact 恒明细：单页签不渲染死按钮');
+  /* 元信息行：活动摘要（请求/工具）+ 右侧完整时间；旧缓存段/思考段/范围说明段已迁出（§10.2/§10.3/§10.4） */
+  assert.match(raw, /<div class="zu-ins-activity">.*次请求/, '活动摘要·请求保留');
+  assert.match(raw, /次工具/, '活动摘要·工具保留（tools_source 门控）');
+  assert.match(raw, /<time class="zu-ins-range-time"/, '右侧完整时间（§10.3）');
+  assert.doesNotMatch(raw, /zu-ins-hit|zu-ins-scope|含思考/, '旧缓存段/范围说明/思考段不再回元信息行');
+  /* 构成条三档均可见：连续 raw 宽度 + 同档语义色（cache 900/1000=90% high；think 60/200=30%） */
+  assert.match(raw, /<div class="zu-comp-bar zu-comp-cache" aria-hidden="true"><span class="zu-comp-fill zu-cache-high" style="width:90%">/, '缓存构成条在（§10.2）');
+  assert.match(raw, /zu-comp-think[\s\S]{0,80}style="width:30%"/, '思考构成条在');
+  /* 范围说明迁头部可访问按钮+轻弹层（§10.4），独立于放大镜详情入口 */
+  assert.match(raw, /<button type="button" class="zu-scope-btn" data-zu-scope-toggle="turn"[^>]*>最近完成轮次<\/button>/, '范围说明按钮在头部');
+  assert.match(raw, /<div class="zu-scope-pop" id="zu-scope-pop-turn" data-zu-scope-pop="turn" role="status" aria-live="polite" hidden>所属会话累计 3 轮</, '范围说明轻弹层（默认收起）');
+  assert.match(raw, /zu-detail-btn/, '放大镜详情入口保留（独立于范围按钮）');
+  /* 分析区默认本地视图=模型排行（解耦图表能力，零查询）；本夹具无图表能力时趋势以
+   * 静态真实原因展示、不放假 Tab（§10.5）；有图表能力的三页签形态由 usage-chart-core 守护 */
+  assert.match(raw, /<span class="zu-ana-single-title">模型排行<\/span>/, '缺省视图=模型排行（§10.5）');
+  assert.match(raw, /data-zu-trend-unavail="old_bridge" title="趋势暂不可用（主桥未声明图表能力）"/, '趋势不可用=静态真实原因，不假装按钮');
+  assert.match(raw, /<div class="zu-ana-detail"><div class="zu-mrank">/, '本地视图渲染排行明细');
   const sess = noStyle(tipOf(ctx, baseData(), 'session'));
-  assert.doesNotMatch(sess, /zu-ins-scope|所属项目/, '会话卡范围说明收起');
-  assert.match(sess, /次请求/, '会话卡规模段保留');
+  assert.match(sess, /class="zu-scope-btn"[^>]*>当前会话</, '会话卡范围按钮');
+  assert.match(sess, /当前会话累计统计/, '会话卡范围弹层文本');
+  assert.match(sess, /次请求/, '会话卡活动摘要保留');
 });
 
-test('v638 compact：项目卡模型明细前 3（展开按钮=「展开已加载 N 项」）；非法密度值回 standard', () => {
+test('v711 compact：项目卡模型排行前 3（展开按钮=「查看全部 N 个模型」）；非法密度值回 standard', () => {
   const ctx = mkCtx('compact');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
-  assert.equal(modelRows(tip), 3, '模型表默认前 3');
+  assert.equal(modelRows(tip), 3, '模型排行默认前 3');
   assert.match(tip, /查看全部 12 个模型/, '展开按钮阈值随切片数（v670 排行文案）');
-  assert.match(tip, /<div class="zu-ins-ext">/, '项目卡扩展区常驻');
-  /* 非法值（残留 garbage）回 standard：切片 6、元信息全段、扩展区默认收起 */
+  assert.match(tip, /<div class="zu-ins-ext"><div class="zu-ext-grid"><div class="zu-ext-tile zu-ext-hit"/, '项目卡扩展区第 1 瓦片=缓存命中率');
+  /* 非法值（残留 garbage）回 standard：切片 6、根属性=standard；瓦片与页签能力三档一致（§10.1） */
   const bad = mkCtx('garbage');
   const rawBad = noStyle(tipOf(bad, baseData(), 'turn'));
-  assert.match(rawBad, /zu-ins-hit/, '非法值回 standard：元信息缓存段在');
+  assert.match(rawBad, /data-zu-density="standard"/, '非法值回 standard：根属性');
+  assert.match(rawBad, /zu-ext-hit/, '非法值回 standard：缓存命中率瓦片在');
+  assert.match(rawBad, /zu-ana-single-title|data-zu-ana-view="models"/, '非法值回 standard：分析区照常（本夹具=单标题模型排行）');
   const projBad = noStyle(tipOf(bad, projFixture(), 'project'));
-  assert.equal(modelRows(projBad), 6, '非法值回 standard：项目模型表前 6');
+  assert.equal(modelRows(projBad), 6, '非法值回 standard：项目模型排行前 6');
   assert.match(projBad, /<div class="zu-ins-ext">/, '非法值回 standard：扩展区常驻');
 });
 
-test('v638 standard：元信息全段、扩展区默认收起、项目模型表前 6、分析区恒明细零查询', () => {
+test('v711 standard：命中率/缓存读取/思考=扩展区瓦片、范围说明在头部、项目排行前 6、页签在、零查询', () => {
   const ctx = mkCtx('standard');
   const raw = noStyle(tipOf(ctx, baseData(), 'turn'));
-  assert.match(raw, /zu-ins-hit/, '元信息缓存段在');
-  assert.match(raw, /含思考/, '元信息思考段在');
-  assert.match(raw, /zu-ins-scope|所属会话/, '范围说明次级段在');
+  /* 缓存命中率=扩展区第 1 瓦片（900/1000=90%→high 档），缓存读取紧邻第 2（§10.2） */
+  assert.match(raw, /<div class="zu-ext-tile zu-ext-hit" tabindex="0" title="缓存命中率 90%（缓存读取 900 \/ 输入 1000；低于预期不必然表示故障）"/, '第 1 瓦片口径文案（分子分母同集合）');
+  assert.match(raw, /<div class="zu-ext-tv zu-cache-high" data-zu-cache-state="valid" data-zu-cache-band="high">90%<\/div>/, '四档语义色与带');
+  assert.match(raw, /zu-ext-hit[\s\S]{0,400}?<div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">900<\/div>/, '第 2 瓦片=缓存读取（独立原始值）');
+  assert.match(raw, /<div class="zu-ext-tl">已上报思考<\/div><div class="zu-ext-tv">60<\/div>/, '思考段=扩展区用量瓦片');
   assert.match(raw, /<div class="zu-ins-ext">/, 'standard 档扩展区常驻');
+  /* 范围说明在头部弹层，不再回元信息行（§10.4） */
+  assert.match(raw, /class="zu-scope-btn" data-zu-scope-toggle="turn"/, '范围说明按钮在');
+  assert.doesNotMatch(raw, /zu-ins-scope/, '旧元信息行范围说明次级段不回归');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
-  assert.equal(modelRows(tip), 6, 'standard 项目模型表前 6');
-  assert.doesNotMatch(tip, /zu-ana-tab/, '无图表能力恒明细：单页签不渲染死按钮');
+  assert.equal(modelRows(tip), 6, 'standard 项目模型排行前 6');
+  assert.match(tip, /<span class="zu-ana-single-title">模型排行<\/span>/, '缺省视图=模型排行（三档一致，§10.5）');
+  assert.match(tip, /data-zu-trend-unavail="old_bridge"/, '趋势不可用=静态真实原因（本夹具无图表能力）');
   assert.doesNotMatch(tip, /zu-chart-section/, 'T22：概览不挂图表壳');
   assert.equal(ctx.window.__zusagePluginRequests.length, 0, '卡内零查询');
 });
@@ -212,32 +228,41 @@ test('v535 设置页：密度控件注入显示分区（三选一、回填、幂
   assert.match(src09, /zu-density-choice[\s\S]{0,220}setDensity\(t2\.value\); if \(state\.data\) render\(state\.data\)/, 'change 分支=setDensity+render');
 });
 
-test('compact 档四卡元信息均无缓存命中段；standard 与 detail 保留（zu-ins-hit）', () => {
-  const ctxC = mkCtx('compact');
-  for (const v of ['turn', 'session', 'today', 'project']) {
-    const html = tipOf(ctxC, projFixture(), v);
-    assert.doesNotMatch(html, /zu-ins-hit|缓存命中率/, v + ' compact 档元信息无缓存命中段');
-  }
-  for (const mode of ['standard', 'detail']) {
-    const ctxM = mkCtx(mode);
+test('v711 三档密度×四卡：命中率恒为扩展区第 1 瓦片、缓存读取第 2（§10.2 取代旧 compact 隐藏/standard-detail 元信息保留锁）', () => {
+  /* projFixture 各卡 raw ratio：turn 900/1000=90%→high；session 300/400=75%→good；
+   * today 2500/3000≈83%→good；project 200/600≈33%→very-low（<0.4） */
+  const BAND = { turn: 'high', session: 'good', today: 'good', project: 'very-low' };
+  for (const mode of ['compact', 'standard', 'detail']) {
+    const ctx = mkCtx(mode);
     for (const v of ['turn', 'session', 'today', 'project']) {
-      assert.match(tipOf(ctxM, projFixture(), v), /zu-ins-hit/, v + ' ' + mode + ' 档保留缓存命中段');
+      const html = tipOf(ctx, projFixture(), v);
+      assert.match(html, /<div class="zu-ins-ext"><div class="zu-ext-grid"><div class="zu-ext-tile zu-ext-hit"/, v + ' ' + mode + ' 第 1 瓦片=缓存命中率');
+      assert.match(html, new RegExp('data-zu-cache-state="valid" data-zu-cache-band="' + BAND[v] + '"'), v + ' ' + mode + ' 四档语义带=' + BAND[v]);
+      assert.match(html, /<div class="zu-ext-tl">缓存读取<\/div><div class="zu-ext-tv">/, v + ' ' + mode + ' 第 2 瓦片=缓存读取');
+      assert.doesNotMatch(html, /zu-ins-hit/, v + ' ' + mode + ' 旧元信息缓存段不回归');
     }
-    assert.match(tipOf(ctxM, projFixture(), 'today'), /缓存命中率/, 'today ' + mode + ' 档保留命中率文字');
+    assert.match(tipOf(ctx, projFixture(), 'turn'), /缓存命中率 90%（缓存读取 900 \/ 输入 1000/, mode + ' 命中率口径文案（分子分母同集合）');
   }
 });
 
-test('detail 档今日卡 input=0 且 cache_write>0：元信息无孤立前置分隔符，缓存写入入扩展区用量组', () => {
+test('v711 detail 档今日卡 input=0 且 cache_write>0：命中率显不适用（中性无带），缓存写入照常入用量瓦片', () => {
   const ctx = mkCtx('detail');
   const dZeroIn = baseData();
   dZeroIn.today.input = 0;
   dZeroIn.today.cache_read = 0;
   dZeroIn.today.cache_write = 40;
   const zeroHtml = tipOf(ctx, dZeroIn, 'today');
-  assert.doesNotMatch(zeroHtml, /<div class="zu-ins-meta"><i class="zu-turn-sep"/, '元信息行首无孤立分隔符（input=0 缓存段整体省略）');
+  /* input=0：命中率不适用→中性 —（不伪造 0、不出四档带）；元信息行首=活动摘要，无孤立分隔符 */
+  assert.match(zeroHtml, /data-zu-cache-state="not_applicable"[^>]*>—<\/div>/, '命中率不适用显 —');
+  assert.doesNotMatch(zeroHtml, /data-zu-cache-band=/, '不适用无四档带（中性色）');
+  assert.doesNotMatch(zeroHtml, /<div class="zu-ins-meta"><i class="zu-turn-sep"/, '元信息行首无孤立前置分隔符');
+  assert.match(zeroHtml, /<div class="zu-ins-meta"><div class="zu-ins-activity">/, '元信息行首=活动摘要');
   assert.match(zeroHtml, /缓存写入<\/div><div class="zu-ext-tv">40</, '缓存写入照常入用量瓦片（不伪造 0、不丢真实值）');
+  assert.doesNotMatch(zeroHtml, /zu-comp-cache/, 'input=0 无缓存构成条（不适用不出轨）');
   const withInHtml = tipOf(ctx, baseData(), 'today');
-  assert.match(withInHtml, /缓存命中率 83%<\/span><i class="zu-turn-sep">·<\/i>/, 'input>0 时缓存段照常拼接 · 分隔符');
+  /* input>0：2500/3000≈83.33%→good 档；构成条用连续 raw 宽度，不用格式化百分比反推（§10.2） */
+  assert.match(withInHtml, /<div class="zu-ext-tv zu-cache-good" data-zu-cache-state="valid" data-zu-cache-band="good">83%<\/div>/, '命中率 83% 四档 good');
+  assert.match(withInHtml, /<span class="zu-comp-fill zu-cache-good" style="width:83\.3333%">/, '构成条连续 raw 宽度');
 });
 
 test('估价键值与扩展区费用组随 state.cost 门控（费用关同款），与密度无关', () => {

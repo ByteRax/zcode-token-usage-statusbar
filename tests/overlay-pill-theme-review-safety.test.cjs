@@ -207,7 +207,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     }
     const selected = await b.evaluate(`(() => {
       const tip = document.querySelector('.zusage-tip-root');
-      const el = tip.querySelector('.rt-models .rt-row span') || tip.querySelector('.zu-stat-v') || tip.querySelector('.zu-stat-time span');
+      /* v711 §10.3：目标四卡 .zu-stat-time 页脚退出——选区锚改 Inspector 键值/右侧完整时间节点 */
+      const el = tip.querySelector('.rt-models .rt-row span') || tip.querySelector('.zu-ins-v') || tip.querySelector('.zu-ins-range-time');
       const range = document.createRange(); range.selectNodeContents(el);
       const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
       return selection.toString();
