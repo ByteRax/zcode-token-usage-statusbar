@@ -224,21 +224,25 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
 
   const actors = stage.children.filter((ch) => ch.className.includes('zu-mascot-actor'));
   assert.equal(actors.length, 7);
-  // Simulate 5-tier stack via internal helper
+  // v670 起上限 100 层：6 层塔全数可叠；封顶用 100 层链式夹具验证（第 101 只被拒）
   const fakeActors = Array.from({ length: 6 }, (_, i) => ({
     id: i, kind: i === 1 ? 'cat' : 'clawd', w: 72, x: i * 100, y: 0, stackedOn: null, dragging: false,
   }));
   for (let i = 1; i < 6; i++) {
     fakeActors[i].x = 0;
     const t = h.ctx.zuMascotFindStackTarget(fakeActors, fakeActors[i]);
-    if (i < 5) {
-      assert.ok(t, `tier ${i + 1} should stack on tower`);
-      fakeActors[i].stackedOn = t;
-    } else {
-      assert.equal(t, null, '6th pet should not stack beyond 5-tier tower limit');
-    }
+    assert.ok(t, `tier ${i + 1} should stack on tower`);
+    fakeActors[i].stackedOn = t;
   }
-  assert.equal(h.ctx.zuMascotStackDepth(fakeActors[4]), 5, 'max tower depth should be 5');
+  assert.equal(h.ctx.zuMascotStackDepth(fakeActors[5]), 6, 'six tiers all stack under the 100 cap');
+  const tallChain = Array.from({ length: 100 }, (_, i) => ({
+    id: i, kind: 'clawd', w: 72, x: 0, y: 0, stackedOn: null, dragging: false,
+  }));
+  for (let i = 1; i < 100; i++) tallChain[i].stackedOn = tallChain[i - 1];
+  assert.equal(h.ctx.zuMascotStackDepth(tallChain[99]), 100, 'a 100-tier tower sits at the cap');
+  const extra = { id: 100, kind: 'clawd', w: 72, x: 0, y: 0, stackedOn: null, dragging: false };
+  tallChain.push(extra);
+  assert.equal(h.ctx.zuMascotFindStackTarget(tallChain, extra), null, '101st pet must not stack beyond the 100-tier tower');
   assert.ok(h.ctx.zuMascotBuildLayers('clawd', 'angry', 0, {}).length > 0, 'angry pose builds layers');
   assert.ok(h.ctx.zuMascotBuildLayers('clawd', 'slashPlan', 0, {}).length > 0, 'slashPlan pose builds layers');
   assert.ok(h.ctx.zuMascotBuildLayers('clawd', 'slashLearnBulb', 0, {}).length > 0, 'slashLearnBulb pose builds layers');

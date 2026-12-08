@@ -13,8 +13,9 @@
 基线红树照旧签不出 anchor（check_all 侧已保证）。
 
 用法：
-  python3 -B scripts/fast_gate_replay.py --base HEAD --commits 8 --mutations 4 \
+  python3 -B scripts/fast_gate_replay.py --base HEAD --commits 8 --mutations 4 --l1 30 \
       --worktree /tmp/aqe-replay-wt --out /path/to/evidence-dir
+  # 回放当前未提交的脏树（不要求先提交）：--source-tree <当前工作树路径>
 
 纪律：
 - 只动 --worktree 指定的回放工作树（不存在则创建，detached HEAD）；绝不碰当前工作树与用户运行目录。
@@ -25,6 +26,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -38,6 +40,72 @@ check_all = load_module("fast_gate_replay_check_all", ROOT / "scripts" / "check_
 check_runtime = load_module("fast_gate_replay_check_runtime", ROOT / "scripts" / "check_runtime.py")
 
 PROOF_SCHEMA = "raxbox.aqe.fast-gate-proof/1"
+# 合成 L1 候选池（FAST-04 扩池）：规则已映射、闭包可证明的低风险面。每项
+# (文件, 良性改动, 对抗改动)；改动是 ("append", 模板)（追加进文件尾）或
+# ("replace", 旧串, 新串)（就地替换，旧串必须真实存在于文件里，否则该候选被跳过并如实打印），
+# None 表示该文件做不了这一类（extra-packs.json 逐字锁：任何字节变化都会红，良性跳过；
+# sync_token_pricing.py 没有直接消费它的测试，对抗跳过——硬凑的「不咬合变异」只会虚增 invalid）。
+# 良性候选应全绿（scoped 也绿）；对抗候选必须被 scoped 选集内的测试干净击杀（定位到文件、
+# can_localize=True、0 假放行）——这正是快车道闭包健全性的直接证据。
+# Python 测试的对抗注入是规范的 unittest 用例（不是顶层 assert False：那会炸掉整个模块导入，
+# 失败归因不到文件）；Node 测试追加一个必红的 test()（两样 test/assert 在这些文件头部都已导入）。
+_L1_BENIGN_PY = "# aqe replay benign touch {tag}\n"
+_L1_BENIGN_NODE = "// aqe replay benign touch {tag}\n"
+_L1_ADVERSARIAL_PY = ("\n\nclass _AqeReplayAdversarial(unittest.TestCase):\n"
+                      "    def test_injected_failure(self):\n"
+                      "        self.fail('aqe adversarial mutation {tag}')\n")
+_L1_ADVERSARIAL_NODE = ("\ntest('aqe adversarial mutation {tag}', () => {{ assert.fail('aqe adversarial'); }});\n")
+L1_POOL = (
+    ("tests/test_model_load.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_check_deps.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_deploy_hot.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_impact_rules_contract.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_aqe_defect_ledger.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_fast_gate_replay.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_goal_gate.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/test_fast_gate.py", ("append", _L1_BENIGN_PY), ("append", _L1_ADVERSARIAL_PY)),
+    ("tests/aqe-blackbox-seq.test.cjs", ("append", _L1_BENIGN_NODE), ("append", _L1_ADVERSARIAL_NODE)),
+    ("tests/aqe-design-accept.test.cjs", ("append", _L1_BENIGN_NODE), ("append", _L1_ADVERSARIAL_NODE)),
+    ("tests/ui-visual-diff.test.cjs", ("append", _L1_BENIGN_NODE), ("append", _L1_ADVERSARIAL_NODE)),
+    ("tests/js-scan.test.cjs", ("append", _L1_BENIGN_NODE), ("append", _L1_ADVERSARIAL_NODE)),
+    ("scripts/deploy_hot.py", ("append", _L1_BENIGN_PY),
+     ("replace", 'COLD_FILES = ("inject-main.cjs", "main-supervisor.cjs"',
+      'COLD_FILES = ("inject-main.cjs!", "main-supervisor.cjs"')),
+    ("scripts/model_load.py", ("append", _L1_BENIGN_PY),
+     ("replace", "CONCURRENT_MIN_REQUESTS = 5", "CONCURRENT_MIN_REQUESTS = 6")),
+    ("scripts/ui_visual_accept.cjs", ("append", _L1_BENIGN_NODE),
+     ("replace", "const NOISE_MAX_DELTA = 3;", "const NOISE_MAX_DELTA = 4;")),
+    ("scripts/sync_token_pricing.py", ("append", _L1_BENIGN_PY), None),
+    ("docs/rotator-packs/extra-packs.json", None,
+     ("replace", '"format": 1,', '"format": 2,')),
+)
+
+
+def apply_l1_mutation(base_dir, rel, op, tag):
+    """把一个 L1 池改动落到回放工作树。返回 False 表示锚串缺失/文件缺席（如实跳过，不硬凑）。
+    Python 测试文件追加对抗类时插在 `if __name__ == "__main__":` 之前，保持仓库布局哨兵成立。"""
+    target = Path(base_dir) / rel
+    if not target.exists():
+        return False
+    text = target.read_text(encoding="utf-8")
+    if op is None:
+        return False
+    if op[0] == "append":
+        snippet = op[1].format(tag=tag)
+        main_guard = '\nif __name__ == "__main__":'
+        if rel.endswith(".py") and "unittest.TestCase" in snippet and main_guard in text:
+            idx = text.rfind(main_guard)
+            target.write_text(text[:idx] + snippet + text[idx:], encoding="utf-8")
+        else:
+            target.write_text(text + snippet, encoding="utf-8")
+        return True
+    old, new = op[1], op[2]
+    if old not in text:
+        return False
+    target.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return True
+
+
 # 对抗变异表（FAST-04 的「注入故障」）：(文件, 旧串, 新串, 说明)。投在规则已映射的源码路径上——
 # 未映射路径本来就会被 unmapped_path 阻塞成 full，测不出选测闭包的漏洞；变异应被 full 抓到，
 # 若 scoped 也能抓到＝闭包健全；若 scoped 抓不到＝假放行样本（该 cohort 必须收缩或熔断）。
@@ -180,6 +248,11 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
     # 资格按候选自己（历史版本）的影子判定记：只有「有资格走 scoped」的候选，其 scoped_missed
     # 才构成假放行样本——没资格的候选 gate 本来就跑完整检查，不存在快车道放行这回事
     eligible = complete and fg.get("eligible") is True
+    # cohort 归因（FAST-04）：候选落在哪些依赖组、启用时哪些 cohort 真会给它签 scoped。
+    # 证据聚合按 cohort 看覆盖：某一组只出现在 cohorts_tested、从不出现在 eligible_cohorts
+    # ＝政策没在册，启用前必须先补 cohort 登记
+    groups = sorted({*(dev.get("dependency_groups") or []), *(plan.get("dependency_groups") or [])})
+    cohort = fg.get("cohort") if (fg.get("scoped_allowed") is True and isinstance(fg.get("cohort"), dict)) else None
     return {"kind": "gate-shadow", "generator": "fast_gate_replay/1",
             "at": time.time(), "head_sha": head_sha, "base_sha": base_sha,
             "base_source": plan.get("base_source"),
@@ -187,6 +260,8 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
             "verdict": (full_report or {}).get("verdict"),
             "decision": plan.get("decision"),
             "eligible_plan": eligible,
+            "cohorts_tested": groups,
+            "eligible_cohorts": sorted(cohort.get("dependency_groups") or []) if cohort else [],
             "changed_paths": sorted(item.get("path") for item in plan.get("changed_files") or [] if item.get("path")),
             "scoped_node": scoped_node, "scoped_python": scoped_py, "scoped_quick": scoped_quick,
             "failure_stage": stage,
@@ -214,16 +289,30 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True, f
       没咬合的变异是无效变异，单列入 invalid。
     - 候选按 candidate_id（每候选一行一 ID）去重；缺 ID 的旧行退回 (head_sha, changed_paths)。"""
     seen, false_passes, low_risk, adversarial, invalid_mutations = set(), 0, 0, 0, 0
+    synthetic_candidates, real_candidates = 0, 0
     preflight_risk = []
     flake_hits = []
+    cohorts_tested, eligible_cohorts = set(), set()
     for row in enriched:
         if row.get("candidate_kind") == "base":
             continue
+        cohorts_tested.update(row.get("cohorts_tested") or ())
+        eligible_cohorts.update(row.get("eligible_cohorts") or ())
         cid = row.get("candidate_id")
-        key = cid if cid else (row.get("head_sha"), tuple(row.get("changed_paths") or ()))
+        kind = row.get("candidate_kind")
+        paths_key = tuple(row.get("changed_paths") or ())
+        # Q02b MAJOR-6 防刷行：合成候选按 (kind, changed_paths) 去重——禁止同一测试文件反复轮转凑满 30/20/10
+        if kind in ("l1", "mutation-l1") and paths_key:
+            key = ("synthetic", kind, paths_key)
+        else:
+            key = cid if cid else (row.get("head_sha"), paths_key)
         if key in seen:
             continue
         seen.add(key)
+        if kind in ("l1", "mutation-l1"):
+            synthetic_candidates += 1
+        else:
+            real_candidates += 1
         scoped = set(row.get("scoped_node") or []) | set(row.get("scoped_python") or [])
         new_failed = {f for f in row.get("failed_files") or [] if f not in base_failed}
         flaked = {f for f in new_failed if f in flake_files}
@@ -253,19 +342,76 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True, f
         if row.get("risk_level") in ("L0", "L1", "L2") and not is_adversarial_kind:
             low_risk += 1   # 低风险池只收非对抗候选：两池互斥，不能靠堆 --l1 同时喂饱
     return {"candidates": len(seen), "low_risk": low_risk, "adversarial": adversarial,
+            "synthetic_candidates": synthetic_candidates, "real_candidates": real_candidates,
             "invalid_mutations": invalid_mutations, "false_passes": false_passes,
+            "cohorts_tested": sorted(cohorts_tested), "eligible_cohorts": sorted(eligible_cohorts),
             "preflight_risk": [{"head_sha": r.get("head_sha"), "failed_steps": r.get("failed_steps")}
                                for r in preflight_risk],
             "flake_attributed": flake_hits,
             "out_of_budget": out_of_budget, "base_locatable": base_locatable}
 
 
+def mirror_source_tree(wt, source):
+    """把 --source-tree 的工作树内容（含未跟踪/脏改动）镜像进回放工作树：复制文件、删除多余文件，
+    跳过 `.git`（含目录及 linked worktree 的 `.git` 指针文件！）和 `.worktrees`。
+    严禁覆盖回放工作树自身的 `.git`——否则后续 snapshot_commit 会误提交到 source 分支上！"""
+    src = Path(source).resolve()
+    if not src.is_dir():
+        raise SystemExit(f"[回放] --source-tree 不是目录：{src}")
+    dst = Path(wt).resolve()
+    if src == dst:
+        raise SystemExit(f"[回放] --source-tree 不能等于 --worktree：{src}")
+    src_files = {}
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames[:] = [d for d in dirnames if d not in (".git", ".worktrees")]
+        for name in filenames:
+            if name == ".git":
+                continue   # linked worktree 的 .git 是文件！绝不能拷进回放工作树覆盖其 gitdir 指针
+            path = Path(dirpath) / name
+            src_files[path.relative_to(src).as_posix()] = path
+    copied = 0
+    for rel, path in sorted(src_files.items()):
+        if rel == ".git" or rel.startswith(".git/"):
+            continue
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        copied += 1
+    for dirpath, dirnames, filenames in os.walk(dst):
+        dirnames[:] = [d for d in dirnames if d not in (".git", ".worktrees")]
+        for name in filenames:
+            if name == ".git":
+                continue
+            path = Path(dirpath) / name
+            rel = path.relative_to(dst).as_posix()
+            if rel not in src_files:
+                path.unlink()
+    return copied
+
+
+def snapshot_commit(wt, base, label):
+    """把回放工作树当前内容做成临时提交（复用 --base 的树当父提交），返回提交 SHA。"""
+    git(wt, "add", "-A")
+    code, _, err = git(wt, "-c", "user.name=aqe-replay", "-c", "user.email=aqe-replay@example.invalid",
+                       "commit", "-m", f"aqe replay snapshot: {label}")
+    if code != 0:
+        raise SystemExit(f"[回放] --source-tree 临时提交失败：{err.strip()[:300]}")
+    sha = rev_parse(wt, "HEAD")
+    if not sha:
+        raise SystemExit("[回放] --source-tree 临时提交后拿不到 HEAD")
+    return sha
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Fast Gate shadow replay driver (no enablement, no remote calls)")
     ap.add_argument("--base", default="HEAD", help="候选来源与变异基线（默认 HEAD）")
+    ap.add_argument("--source-tree", default=None,
+                    help="回放一棵未提交的脏树：把该工作树内容镜像进回放工作树做成临时提交当基线"
+                         "（用于回放还没落到任何提交的新规则/新脚本）")
     ap.add_argument("--commits", type=int, default=6, help="回放的真实历史候选数")
     ap.add_argument("--mutations", type=int, default=2, help="注入的对抗变异候选数（源码）")
-    ap.add_argument("--l1", type=int, default=0, help="合成低风险候选数（一半良性一半测试内对抗）")
+    ap.add_argument("--l1", type=int, default=0,
+                    help="合成低风险候选数（约 2/3 良性 + 1/3 测试内对抗；--l1 30 可独立喂饱启用阈值）")
     ap.add_argument("--flaky", default="", help="已知负载 flaky 文件（逗号分隔；须有第三树隔离复跑归因证据）")
     ap.add_argument("--worktree", required=True, help="回放工作树（只动这一个）")
     ap.add_argument("--out", required=True, help="证据输出目录（应在仓库外）")
@@ -275,6 +421,12 @@ def main(argv=None):
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     wt = ensure_worktree(args.worktree, args.base)
+    effective_base = args.base
+    if args.source_tree:
+        checkout(wt, args.base)
+        copied = mirror_source_tree(wt, args.source_tree)
+        effective_base = snapshot_commit(wt, args.base, f"source-tree {Path(args.source_tree).name}")
+        print(f"[基线] --source-tree 镜像 {copied} 个文件 → 临时提交 {effective_base[:10]}（收尾时丢弃）")
     enriched, walls = [], {"plan": [], "full": []}
     budget_deadline = time.monotonic() + args.max_full_minutes * 60.0
     out_of_budget = False
@@ -307,19 +459,19 @@ def main(argv=None):
               + (f" 失败报告留档 {kept}" if kept else ""))
 
     # 0) 干净基线的既有失败集（双树归因的参照）：只跑一次
-    checkout(wt, args.base)
+    checkout(wt, effective_base)
     base_failed, base_locatable = set(), True
     if afford_full():
-        base_sha_full = (rev_parse(wt, "HEAD") or args.base)
+        base_sha_full = (rev_parse(wt, "HEAD") or effective_base)
         report, wall, kept = gate_full(wt, out_dir)
         base_failed, base_locatable = failed_files(report)
-        collect("base", str(args.base)[:10], base_sha_full, "(root)", None, report, 0.0, wall, kept)
+        collect("base", str(effective_base)[:10], base_sha_full, "(root)", None, report, 0.0, wall, kept)
         print(f"[基线] 既有失败 {len(base_failed)} 个文件（locatable={base_locatable}）")
     else:
         print("[基线] 时间预算不足：跳过基线参照，归因不可靠——本轮不产出证明性证据")
 
     # 1) 真实历史候选
-    for sha, parent in history_candidates(wt, args.base, args.commits):
+    for sha, parent in history_candidates(wt, effective_base, args.commits):
         if not afford_full():
             break
         checkout(wt, sha)
@@ -335,7 +487,7 @@ def main(argv=None):
     for rel, old, new, note in MUTATIONS:
         if applied >= args.mutations or not afford_full():
             break
-        checkout(wt, args.base)
+        checkout(wt, effective_base)
         target = Path(wt) / rel
         if not target.exists():
             print(f"[mutation] 跳过（文件不存在）：{rel}")
@@ -345,55 +497,46 @@ def main(argv=None):
             print(f"[mutation] 跳过（锚串不存在）：{rel}")
             continue
         target.write_text(text.replace(old, new, 1), encoding="utf-8")
-        plan_payload, plan_wall, err = gate_plan(wt, args.base, out_dir)
+        plan_payload, plan_wall, err = gate_plan(wt, effective_base, out_dir)
         if plan_payload is None:
             print(f"[mutation {rel}] 计划失败：{err}")
             continue
         report, full_wall, kept = gate_full(wt, out_dir)
-        collect("mutation", f"{rel}: {note}", rev_parse(wt, "HEAD") or "(dirty)", args.base,
+        collect("mutation", f"{rel}: {note}", rev_parse(wt, "HEAD") or "(dirty)", effective_base,
                 plan_payload, report, plan_wall, full_wall, kept)
         applied += 1
 
     # 3) 合成低风险候选（spec 06：历史不够时用新隔离候选，报告代表性不足）。
     #    真实历史几乎全是 L3（规则表只有单测试/纯文档两档低风险）——合格 cohort 的健全性要靠
-    #    这一类补足：良性=在测试文件追加注释（full 应全绿，scoped 也绿）；对抗=把断言改必红
-    #    （full 抓到、且失败文件必在 scoped 选集内——scoped 闭包健全性的直接证据）。
-    l1_pool = [
-        ("tests/test_model_load.py", "# aqe replay benign touch {i}\n",
-         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
-        ("tests/test_check_deps.py", "# aqe replay benign touch {i}\n",
-         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
-        ("tests/test_deploy_hot.py", "# aqe replay benign touch {i}\n",
-         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
-        ("tests/test_impact_rules_contract.py", "# aqe replay benign touch {i}\n",
-         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
-    ]
+    #    这一类补足：良性=追加注释或无行为常数（full 应全绿，scoped 也绿）；对抗=规范注入的必红
+    #    用例或被专属测试钉死的常数（full 抓到、失败文件必在 scoped 选集内——闭包健全性直接证据）。
+    #    节奏 2 良性 : 1 对抗（--l1 30 → 20 良性 + 10 对抗，恰好喂饱启用阈值）；某文件做不了
+    #    当前那一类时落到另一类（不硬凑：凑出来的不咬合变异只会虚增 invalid_mutations）。
     l1_done = 0
     idx = 0
     while l1_done < args.l1 and afford_full():
-        rel, benign, adversarial = l1_pool[idx % len(l1_pool)]
+        rel, benign, adversarial = L1_POOL[idx % len(L1_POOL)]
         idx += 1
-        kind = "l1" if l1_done % 2 == 0 else "mutation-l1"   # 交替：一半良性一半对抗
-        checkout(wt, args.base)
-        target = Path(wt) / rel
-        if not target.exists():
-            print(f"[l1] 跳过（文件不存在）：{rel}")
+        want_adversarial = l1_done % 3 == 2   # 每 3 个里第 3 个是对抗
+        kind = "mutation-l1" if want_adversarial else "l1"
+        op = adversarial if want_adversarial else benign
+        if op is None:   # 该文件做不了这一类：落到另一类，kind 如实跟随
+            kind = "l1" if want_adversarial else "mutation-l1"
+            op = benign if want_adversarial else adversarial
+        checkout(wt, effective_base)
+        if not apply_l1_mutation(wt, rel, op, tag=idx):
+            print(f"[{kind}] 跳过（{'锚串不存在' if op and op[0] == 'replace' else '文件不存在或无此类改动'}）：{rel}")
             continue
-        text = target.read_text(encoding="utf-8")
-        if kind == "l1":
-            target.write_text(text + benign.format(i=idx), encoding="utf-8")
-        else:
-            target.write_text(text + adversarial.format(i=idx), encoding="utf-8")
-        plan_payload, plan_wall, err = gate_plan(wt, args.base, out_dir)
+        plan_payload, plan_wall, err = gate_plan(wt, effective_base, out_dir)
         if plan_payload is None:
             print(f"[{kind} {rel}] 计划失败：{err}")
             continue
         report, full_wall, kept = gate_full(wt, out_dir)
-        collect(kind, rel, rev_parse(wt, "HEAD") or "(dirty)", args.base,
+        collect(kind, f"{rel}#{idx}", rev_parse(wt, "HEAD") or "(dirty)", effective_base,
                 plan_payload, report, plan_wall, full_wall, kept)
         l1_done += 1
 
-    checkout(wt, args.base)   # 收尾：回到干净基线
+    checkout(wt, args.base)   # 收尾：回到干净基线（--source-tree 的临时提交就此丢弃）
     # 3) 聚合：假放行＝scoped_missed 非空且失败为候选新增（不在基线既有失败集里）
     flake_files = {f.strip() for f in args.flaky.split(",") if f.strip()}
     stats = aggregate(enriched, base_failed, out_of_budget=out_of_budget, base_locatable=base_locatable,

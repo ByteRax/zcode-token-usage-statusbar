@@ -679,6 +679,7 @@ def plan_impact(root, base_ref=None, rules_path=None, partial=False):
                 if is_delete_or_rename and "tests/test_test_file_layout.py" in discovered_py:
                     selected_py.add("tests/test_test_file_layout.py")
                 matched_rule_ids.add("fam_single_test")
+                dep_groups.add("single_test")   # 单测试改动也是一个依赖组：cohort 政策按组点名（AQE 2.0 FAST-02）
                 note({"path": p, "rule": "fam_single_test", "reason": "单 Node 测试改动 + 可移植性哨兵"})
             else:
                 if p in discovered_py:
@@ -697,6 +698,7 @@ def plan_impact(root, base_ref=None, rules_path=None, partial=False):
                 if is_delete_or_rename and "tests/test_fixture_portability.py" in discovered_py:
                     selected_py.add("tests/test_fixture_portability.py")
                 matched_rule_ids.add("fam_single_test")
+                dep_groups.add("single_test")   # 与 Node 侧同组：单测试改动在 cohort 政策里是一个可点名的组
                 note({"path": p, "rule": "fam_single_test", "reason": "单 Python 测试改动 + 布局哨兵"})
 
             # 单测试特例联动（如 test_statusbar_rate.py -> ui_lab_build）

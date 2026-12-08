@@ -598,6 +598,7 @@
         "tests/test_deploy_hot.py",
         "tests/test_fast_gate.py",
         "tests/test_fixture_portability.py",
+        "tests/test_goal_gate.py",
         "tests/test_hooks_startup_perf.py",
         "tests/test_impact_rules_contract.py",
         "tests/test_launchd_watcher.py",
@@ -864,6 +865,7 @@
     },
     {
       "id": "fam_readme_contract",
+      "risk": "L1",
       "dependency_group": "readme_contract",
       "source_globs": [
         "README.md",
@@ -903,6 +905,7 @@
     },
     {
       "id": "fam_rotator_extra_packs",
+      "risk": "L1",
       "dependency_group": "rotator_packs",
       "source_globs": [
         "docs/rotator-packs/**"
@@ -917,6 +920,7 @@
     },
     {
       "id": "fam_promo_icon",
+      "risk": "L1",
       "dependency_group": "promo_icon",
       "source_globs": [
         "docs/promo/icon.webp"
@@ -1000,6 +1004,7 @@
     },
     {
       "id": "fam_single_script_deploy_hot",
+      "risk": "L1",
       "dependency_group": "script_deploy_hot",
       "source_globs": [
         "scripts/deploy_hot.py",
@@ -1015,6 +1020,7 @@
     },
     {
       "id": "fam_single_script_model_load",
+      "risk": "L1",
       "dependency_group": "script_model_load",
       "source_globs": [
         "scripts/model_load.py"
@@ -1022,27 +1028,33 @@
       "required_quick": [],
       "node_patterns": [],
       "python_patterns": [
-        "tests/test_model_load.py"
+        "tests/test_model_load.py",
+        "tests/test_ro_db_uri.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "模型负载判据脚本"
+      "reason": "模型负载判据脚本（含只读 URI 契约扫描消费者）"
     },
     {
       "id": "fam_single_script_ui_visual",
+      "risk": "L1",
       "dependency_group": "script_ui_visual",
       "source_globs": [
         "scripts/ui_visual_accept.cjs"
       ],
       "required_quick": [],
       "node_patterns": [
-        "tests/ui-visual-diff.test.cjs"
+        "tests/ui-visual-diff.test.cjs",
+        "tests/aqe-design-accept.test.cjs"
       ],
-      "python_patterns": [],
+      "python_patterns": [
+        "tests/test_ui_lab_build.py"
+      ],
       "allow_empty_patterns": [],
-      "reason": "无头浏览器视觉回归脚本"
+      "reason": "无头浏览器视觉回归脚本（含 AQE 设计验收复用者与 UI Lab 存在性断言）"
     },
     {
       "id": "fam_single_script_sync_pricing",
+      "risk": "L1",
       "dependency_group": "script_sync_pricing",
       "source_globs": [
         "scripts/sync_token_pricing.py"
@@ -1054,6 +1066,47 @@
       ],
       "allow_empty_patterns": [],
       "reason": "单价表同步脚本"
+    },
+    {
+      "id": "fam_aqe_tools",
+      "risk": "L2",
+      "dependency_group": "aqe_tools",
+      "source_globs": [
+        "scripts/aqe_design_accept.cjs",
+        "scripts/aqe_blackbox_seq.cjs",
+        "scripts/aqe_defect_ledger.py",
+        "tests/fixtures/aqe-design/**"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/aqe-design-accept.test.cjs",
+        "tests/aqe-blackbox-seq.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_aqe_defect_ledger.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "AQE 2.0 验收/序列/缺陷台账工具与设计夹具：测试工具自身，不碰插件运行链"
+    },
+    {
+      "id": "fam_aqe_gate",
+      "risk": "L3",
+      "dependency_group": "aqe_gate",
+      "source_globs": [
+        "scripts/goal_gate.py",
+        "scripts/fast_gate_replay.py",
+        "scripts/aqe_mutation_verify.py"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_goal_gate.py",
+        "tests/test_fast_gate_replay.py",
+        "tests/test_fast_gate.py",
+        "tests/test_aqe_mutation_verify.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "门禁编排、影子回放与定向变异裁决器：裁决证据工具按 L3 完整保护"
     },
     {
       "id": "fam_agent_docs",

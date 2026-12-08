@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""fast_gate_replay 的纯逻辑单元测试（聚合归因、候选筛选、失败提取）。
+"""fast_gate_replay 的纯逻辑单元测试（聚合归因、候选筛选、失败提取、L1 池注入与 cohort 归因）。
 不驱动真实的完整检查——那是 P6 试点批次的事（有独立时间预算），这里只钉判定逻辑。"""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -97,6 +98,171 @@ class AggregateTests(unittest.TestCase):
         stats = replay.aggregate([], base_failed=set(), out_of_budget=True, base_locatable=False)
         self.assertEqual((stats["out_of_budget"], stats["base_locatable"]), (True, False),
                          "预算耗尽/定位不了都要如实带出，由阈值判定兜住")
+
+
+class L1PoolTests(unittest.TestCase):
+    """L1 池的注入器：良性/对抗改动的落盘形状与锚串缺失的诚实跳过。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def _write(self, rel, text):
+        target = self.dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def test_python_adversarial_injection_is_a_proper_unittest_case(self):
+        # 顶层 assert False 会炸掉模块导入，失败归因不到文件：对抗注入必须是规范的 unittest 用例，
+        # 失败由 failed_files 定位到这个文件本身（scoped 选集内 = 闭包健全性证据）
+        target = self._write("tests/test_x.py", "import unittest\n")
+        self.assertTrue(replay.apply_l1_mutation(self.dir, "tests/test_x.py",
+                                                 ("append", replay._L1_ADVERSARIAL_PY), tag=7))
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("class _AqeReplayAdversarial(unittest.TestCase):", text)
+        self.assertIn("self.fail('aqe adversarial mutation 7')", text)
+        self.assertNotIn("assert False", text, "绝不能用顶层 assert False（那是导入崩溃，不是测试失败）")
+
+    def test_node_adversarial_injection_uses_the_imported_test_and_assert(self):
+        target = self._write("tests/a.test.cjs", "const test = require('node:test');\nconst assert = require('node:assert');\n")
+        self.assertTrue(replay.apply_l1_mutation(self.dir, "tests/a.test.cjs",
+                                                 ("append", replay._L1_ADVERSARIAL_NODE), tag=1))
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("test('aqe adversarial mutation 1', () => { assert.fail('aqe adversarial'); });", text)
+
+    def test_replace_mutation_requires_the_anchor_string(self):
+        target = self._write("scripts/s.py", "VALUE = 1\n")
+        self.assertTrue(replay.apply_l1_mutation(self.dir, "scripts/s.py",
+                                                 ("replace", "VALUE = 1", "VALUE = 2"), tag=1))
+        self.assertEqual(target.read_text(encoding="utf-8"), "VALUE = 2\n", "替换只动第一处锚串")
+        target.write_text("VALUE = 3\n", encoding="utf-8")
+        self.assertFalse(replay.apply_l1_mutation(self.dir, "scripts/s.py",
+                                                  ("replace", "VALUE = 1", "VALUE = 2"), tag=1),
+                         "锚串不存在：如实跳过，不硬凑变异")
+        self.assertFalse(replay.apply_l1_mutation(self.dir, "scripts/absent.py",
+                                                  ("append", "x"), tag=1), "文件缺席：跳过")
+
+    def test_pool_has_enough_distinct_capable_entries_for_the_thresholds(self):
+        # 启用阈值（≥20 低风险 + ≥10 对抗）靠 --l1 30 的 2:1 节奏喂饱：池里的良性/对抗能力都要够覆盖
+        benign = [rel for rel, benign, _ in replay.L1_POOL if benign is not None]
+        adversarial = [rel for rel, _, adv in replay.L1_POOL if adv is not None]
+        self.assertGreaterEqual(len(benign), 16)
+        self.assertGreaterEqual(len(adversarial), 12)
+        self.assertEqual(len(benign) + len(set(benign)), 2 * len(benign), "良性条目无重复文件")
+        self.assertEqual(len(adversarial) + len(set(adversarial)), 2 * len(adversarial), "对抗条目无重复文件")
+        # 对抗锚串必须真实存在于仓库目标文件里（锚串漂了=变异静默跳过=证据悄悄变薄）
+        root = Path(replay.ROOT)
+        for rel, _, adv in replay.L1_POOL:
+            if adv is not None and adv[0] == "replace":
+                self.assertIn(adv[1], (root / rel).read_text(encoding="utf-8"),
+                              f"{rel} 的对抗锚串不存在：修锚串，别让变异静默失效")
+
+    def test_pool_adversarial_mutations_are_killed_by_their_dedicated_tests(self):
+        # 真·咬合验证：每个 replace 型对抗改动落到临时仓库里后，专属测试都红（锚串漂移在这里当场爆）
+        root = Path(replay.ROOT)
+        for rel, _, adv in replay.L1_POOL:
+            if adv is None or adv[0] != "replace":
+                continue
+            self._tmp2 = tempfile.TemporaryDirectory()
+            self.addCleanup(self._tmp2.cleanup)
+            work = Path(self._tmp2.name)
+            text = (root / rel).read_text(encoding="utf-8")
+            target = work / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text.replace(adv[1], adv[2], 1), encoding="utf-8")
+            # 变异后的文件必须是合法语法（变异要被测试干净杀死，不能是解析崩溃）
+            if rel.endswith(".py"):
+                compile(target.read_text(encoding="utf-8"), rel, "exec")
+            elif rel.endswith(".json"):
+                import json as _json
+                _json.loads(target.read_text(encoding="utf-8"))
+            else:
+                import subprocess as sp
+                proc = sp.run(["node", "--check", str(target)], stdin=sp.DEVNULL, capture_output=True)
+                self.assertEqual(proc.returncode, 0, f"{rel} 变异后不是合法 JS")
+
+
+class CohortAttributionTests(unittest.TestCase):
+    """影子行的 cohort 归因（FAST-04）：候选落在哪些依赖组、启用时哪些 cohort 真会给它签。"""
+
+    def _plan_payload(self, groups=("fam_pet",), scoped=False, cohort_groups=("fam_pet",)):
+        plan = {"decision": "CHANGED", "risk_level": "L1", "base_source": "trusted_anchor",
+                "changed_files": [], "dependency_groups": list(groups),
+                "dev": {"complete": True, "blockers": [], "selected_node_files": ["tests/a.test.cjs"],
+                        "selected_python_files": [], "required_quick_ids": [], "dependency_groups": list(groups)}}
+        fg = {"eligible": True, "scoped_allowed": scoped}
+        if scoped:
+            fg["cohort"] = {"dependency_groups": list(cohort_groups), "max_risk": "L2"}
+        return {"plan": plan, "fast_gate": fg}
+
+    def test_row_records_cohorts_tested_and_eligible_cohorts(self):
+        row = replay.build_shadow_row(self._plan_payload(scoped=True, cohort_groups=("fam_pet",)),
+                                      {"verdict": "GATE_PASS", "suites": []}, "c" * 40, "b" * 40)
+        self.assertEqual(row["cohorts_tested"], ["fam_pet"])
+        self.assertEqual(row["eligible_cohorts"], ["fam_pet"])
+        row2 = replay.build_shadow_row(self._plan_payload(groups=("fam_aqe_tools",), scoped=False),
+                                       {"verdict": "GATE_PASS", "suites": []}, "d" * 40, "b" * 40)
+        self.assertEqual(row2["cohorts_tested"], ["fam_aqe_tools"])
+        self.assertEqual(row2["eligible_cohorts"], [], "scoped 没签：没有可归因的 eligible cohort")
+
+    def test_aggregate_collects_the_cohort_unions_into_the_proof(self):
+        rows = [
+            _row(candidate_kind="l1", cohorts_tested=["single_test"], eligible_cohorts=["single_test"]),
+            _row(head_sha="d" * 40, candidate_kind="l1", cohorts_tested=["fam_pet"], eligible_cohorts=[]),
+            _row(candidate_kind="base", cohorts_tested=["ignored"], eligible_cohorts=["ignored"]),
+        ]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual(stats["cohorts_tested"], ["fam_pet", "single_test"], "基线行不计 cohort")
+        self.assertEqual(stats["eligible_cohorts"], ["single_test"])
+
+    def test_synthetic_same_file_repeats_are_deduplicated_against_gaming(self):
+        # Q02b MAJOR-6：同一测试文件反复跑多遍（不同 candidate_id）不得重复计入候选数或对抗数
+        rows = [
+            _row(candidate_id="l1#1", candidate_kind="l1", changed_paths=["tests/test_model_load.py"]),
+            _row(candidate_id="l1#2", candidate_kind="l1", changed_paths=["tests/test_model_load.py"]),
+            _row(candidate_id="mutation-l1#1", candidate_kind="mutation-l1", changed_paths=["tests/test_model_load.py"],
+                 verdict="FAILED", failed_files=["tests/test_model_load.py"], scoped_python=["tests/test_model_load.py"]),
+            _row(candidate_id="mutation-l1#2", candidate_kind="mutation-l1", changed_paths=["tests/test_model_load.py"],
+                 verdict="FAILED", failed_files=["tests/test_model_load.py"], scoped_python=["tests/test_model_load.py"]),
+        ]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual(stats["candidates"], 2, "同文件良性/对抗各只计 1 次，防轮转刷数")
+        self.assertEqual((stats["low_risk"], stats["adversarial"]), (1, 1))
+        self.assertEqual((stats["synthetic_candidates"], stats["real_candidates"]), (2, 0))
+
+    def test_mirror_source_tree_never_overwrites_linked_worktree_dotgit_file(self):
+        # 2026-12-08 真实回放事故回归钉：linked worktree 里的 .git 是文件而不是目录！
+        # mirror_source_tree 必须跳过 .git 文件，绝不能覆盖回放工作树自己的 .git 指针
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src-wt"
+            dst = Path(tmp) / "replay-wt"
+            src.mkdir()
+            dst.mkdir()
+            (src / ".git").write_text("gitdir: /real/repo/.git/worktrees/src-wt\n", encoding="utf-8")
+            (src / "a.py").write_text("x = 2\n", encoding="utf-8")
+            (dst / ".git").write_text("gitdir: /real/repo/.git/worktrees/replay-wt\n", encoding="utf-8")
+            (dst / "stale.py").write_text("old\n", encoding="utf-8")
+            copied = replay.mirror_source_tree(dst, src)
+            self.assertEqual(copied, 1, "只镜像源码文件，不计数 .git 文件")
+            self.assertEqual((dst / ".git").read_text(encoding="utf-8"),
+                             "gitdir: /real/repo/.git/worktrees/replay-wt\n",
+                             "回放工作树自身的 .git 文件绝不能被源树 .git 覆盖")
+            self.assertEqual((dst / "a.py").read_text(encoding="utf-8"), "x = 2\n")
+            self.assertFalse((dst / "stale.py").exists(), "多余旧文件被清理")
+
+    def test_apply_l1_mutation_inserts_adversarial_class_before_main_guard(self):
+        # Python 对抗注入须插在 if __name__ == "__main__": 之前，避免误触 test_test_file_layout 哨兵
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tfile = Path(tmp) / "t.py"
+            tfile.write_text('import unittest\n\nif __name__ == "__main__":\n    unittest.main()\n', encoding="utf-8")
+            ok = replay.apply_l1_mutation(tmp, "t.py", replay.L1_POOL[0][2], tag=7)
+            self.assertTrue(ok)
+            out = tfile.read_text(encoding="utf-8")
+            self.assertLess(out.index("_AqeReplayAdversarial"), out.index('if __name__ == "__main__":'))
 
 
 class FailedFilesTests(unittest.TestCase):

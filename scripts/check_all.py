@@ -1385,6 +1385,9 @@ def _parse(argv):
                         help="只配合 --plan：按 dev 或 gate 的口径只读解释这次会跑什么、会得到什么结论")
     parser.add_argument("--base", default=None,
                         help="配合 --changed/--plan/--dev/--gate：基线 ref（缺省 refs/remotes/fork/main，不自动 fetch）")
+    parser.add_argument("--target-ref", default=None,
+                        help="配合 --plan/--dev/--gate：显式目标分支 ref。anchor 基线要额外过「目标分支没跑在 "
+                             "HEAD 前面」的并行落库校验（ANCHOR-02），过不了就退回该 ref 本身走完整检查")
     parser.add_argument("--list", action="store_true", help="只列出要跑的命令（不起子进程、不建目录）")
     parser.add_argument("--profile", action="store_true", help="输出预检逐步耗时与最慢测试排行（不改变执行范围与判定）")
     parser.add_argument("--allow-live", action="store_true",
@@ -1402,6 +1405,8 @@ def _parse(argv):
                         help="普通检查的整体超时秒数，monotonic 计时，不含等锁（默认 1200；0 表示不限）")
     parser.add_argument("--lock-timeout", type=_non_negative_float, default=DEFAULT_LOCK_TIMEOUT_S,
                         help="完整/选测检查等待跨 worktree 互斥锁的上限秒数（默认 600；0 表示占用即阻塞）")
+    parser.add_argument("--clear-fast-gate-breaker", action="store_true",
+                        help="显式再认证：删快车道熔断状态文件，恢复 scoped 签发资格（FAST-05；只能单独使用）")
     return parser.parse_args(argv)
 
 
@@ -1420,6 +1425,22 @@ def _validate_args(args):
     # --gate 固定的是目标基线：拿 HEAD 当基线会得到「零改动」的假象
     if args.gate and args.base is not None and args.base.strip().upper() == "HEAD":
         return "--gate 的 --base 必须是目标基线（fork/main 或提交 SHA），不能用 HEAD"
+    if args.clear_fast_gate_breaker:
+        # 独立的维护动作：与任何检查模式互斥，避免「清熔断」和「跑检查」在一次调用里语义打架
+        others = [name for name, on in (("--full", args.full), ("--quick", args.quick), ("--changed", args.changed),
+                                        ("--plan", args.plan), ("--dev", args.dev), ("--gate", args.gate),
+                                        ("--list", args.list)) if on]
+        if others:
+            return f"--clear-fast-gate-breaker 只能单独使用（不能与 {' 与 '.join(others)} 同用）"
+        if args.target_ref is not None:
+            return "--clear-fast-gate-breaker 只能单独使用（不能与 --target-ref 同用）"
+    if args.target_ref is not None:
+        if not args.target_ref or args.target_ref.startswith("-") or args.target_ref.strip().upper() == "HEAD":
+            return "--target-ref 必须是目标分支 ref 或提交 SHA，不能用 HEAD 或选项样式的值"
+        if not (args.plan or args.dev or args.gate):
+            return "--target-ref 只配合 --plan / --dev / --gate 使用"
+        if args.base is not None:
+            return "--target-ref 与 --base 不能同用：候选基线来源只能有一个"
     helpers = [name for name, on in (("--baseline", args.baseline), ("--rerun-failed", args.rerun_failed),
                                       ("--write-timings", args.write_timings)) if on]
     if helpers and (args.quick or args.plan or args.list):
@@ -1586,8 +1607,10 @@ def _probe_node_version_cached(node="node"):
 
 
 def _environment_snapshot(node_version=None):
-    """anchor 的环境快照（spec ANCHOR-03）：平台/架构/Python/SQLite/时区/UTF-8 模式/Node 版本。
-    node_version 传 None 时现场探测（memoize）。不写任何密钥与环境变量正文——只有版本与模式名。"""
+    """anchor 的环境快照（spec ANCHOR-03）：平台/架构/Python/SQLite/时区/UTF-8 模式/Node 版本，
+    以及策略摘要（ANCHOR-01：选测规则/影响引擎/依赖归类器的 SHA-256——anchor 对着旧政策作出的
+    全量，不能给新政策下的候选当基线）。node_version 传 None 时现场探测（memoize）。
+    不写任何密钥与环境变量正文——只有版本与模式名。"""
     if node_version is None:
         node_version = _probe_node_version_cached()
     return {
@@ -1597,24 +1620,48 @@ def _environment_snapshot(node_version=None):
         "node": node_version or "",
         "tz": time.tzname,
         "utf8": os.environ.get("PYTHONUTF8", ""),
+        "policy_digest": _policy_rules_digest(),
     }
 
 
+# 进策略摘要的文件（spec ANCHOR-01）：改规则表、影响引擎或依赖归类器＝选测政策本身变了
+_POLICY_FILES = ("scripts/check_impact.py", "scripts/check_impact_rules.json", "scripts/check_deps.py")
+
+
+def _policy_rules_digest():
+    """选测政策绑定摘要：SHA-256 覆盖影响引擎、规则表与依赖归类器（含文件名分隔，防拼接歧义）。
+    任一读不了 fail-closed 返回空串——空摘要与任何已记录的摘要都不相等，anchor 校验必然失败。"""
+    digest = hashlib.sha256()
+    try:
+        for rel in _POLICY_FILES:
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update((ROOT / rel).read_bytes())
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
 def _environment_digest(snapshot=None):
-    """环境快照的 sha256。anchor 只对自己的环境有效：摘要不一致就失效，不跨环境冒充。"""
-    snapshot = snapshot if snapshot is not None else _environment_snapshot()
+    """环境快照的 sha256。anchor 只对自己的环境有效：摘要不一致就失效，不跨环境冒充。
+    snapshot 传 str（如 goal_gate 传 Node 版本号）时按该版本构建快照再哈希——与 anchor 落盘的
+    环境摘要同一口径（v2 曾把裸字符串直接哈希，账本 env_hash 与 anchor 环境摘要在同一 Node 下
+    对不上）；dict 原样哈希；None/其余类型现场构建快照。"""
+    if isinstance(snapshot, str):
+        snapshot = _environment_snapshot(snapshot)
+    elif not isinstance(snapshot, dict):
+        snapshot = _environment_snapshot()
     return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _store_anchor(record):
     """可信 anchor：真实（非复用）全量/门禁通过时的工作树快照——分支、提交、当时覆盖的未提交路径。
-    多 worktree 共享（common-dir 身份键），是 --dev/--gate 计划基线可以信任的本地记录：
-    分支对得上、提交是 HEAD 祖先、当时的未提交路径仍被现在的改动覆盖，三者都验过才用。任何写不进、
-    读不出的问题都静默放过——anchor 缺席只是退回 fork/main 基线，不值得让检查失败。"""
+    多 worktree 共享（common-dir 身份键），原子落盘（Q02b m3：防跨 worktree 并发半写）；
+    任何写不进、读不出的问题都静默放过——anchor 缺席只是退回 fork/main 基线，不值得让检查失败。"""
     try:
         path = _runtime.anchor_path(ROOT)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        _write_json_atomic(path, record)
     except (OSError, ValueError, TypeError):
         pass
 
@@ -1681,15 +1728,51 @@ def _anchor_budget_exhausted(record):
     return False
 
 
-def _anchor_base():
+def _ledger_integrity_ok():
+    """累计账本完整性（spec ANCHOR-06）：文件缺席＝新机器，没有损坏可言；读不了、残行（JSON 解析
+    失败的半行＝写入被截断或被篡改）、非 dict 行、v2 行 seq 缺失/非严格递增＝账本本身不可信。
+    anchor 的累计预算与 scoped 的累计闭包全部建立在账本上，账本坏了就 fail-closed：anchor 不作
+    基线、scoped 不签发，宁可退回完整检查。legacy v1 行没有 seq 字段：只计数不校验（历史合成行
+    不是损坏，账本可整体丢弃重建）。"""
+    path = _runtime.ledger_path(ROOT)
+    try:
+        if not path.exists():
+            return True
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    last_seq = 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return False   # 残行：追加被截断，账本内容不再可信
+        if not isinstance(row, dict):
+            return False
+        if row.get("v") != LEDGER_ROW_VERSION:
+            continue   # legacy 行没有 seq：不校验（v1 语义本就没有编序）
+        seq = row.get("seq")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq <= last_seq:
+            return False   # v2 行 seq 必须严格递增（锁下编序契约）；缺失/重复/回退都算损坏
+        last_seq = seq
+    return True
+
+
+def _anchor_base(target_ref=None):
     """anchor 可用作选测基线时的候选：v2 的七道校验全过才返回——schema/字段形状（_anchor_record）、
-    时限与时钟回退（at 必须落在 [now-24h, now+60s] 内）、环境摘要一致（Node/Python/SQLite/时区/
-    UTF-8/平台）、累计预算未超、分支对得上当前分支、提交仍是 HEAD 祖先。覆盖检查要拿计划比对，
-    由 _plan 做（与绿基线同一条 _green_base_covers_tree 路）。任一道不过都返回 None：退回
-    fork/main 基线走完整检查，绝不降级放行。"""
+    账本完整（ANCHOR-06）、时限与时钟回退（at 必须落在 [now-24h, now+60s] 内）、环境摘要一致
+    （Node/Python/SQLite/时区/UTF-8/平台/策略摘要）、累计预算未超、分支对得上当前分支、提交仍是
+    HEAD 祖先。target_ref（spec ANCHOR-02，--target-ref / goal_gate 传入）额外验证目标分支没有
+    跑到 HEAD 前面：目标分支上有并行落库的提交还没合进候选时，anchor 覆盖的累计闭包不含它们，
+    不能给候选当基线（返回 None 退回 target_ref 全量）。target_ref=None 时不发任何额外 git 调用
+    （旧调用方的行为与观测到的命令序列逐一不变）。覆盖检查要拿计划比对，由 _plan 做（与绿基线
+    同一条 _green_base_covers_tree 路）。任一道不过都返回 None：退回目标分支/fork/main 基线走
+    完整检查，绝不降级放行。"""
     record = _anchor_record()
     if record is None:
         return None
+    if not _ledger_integrity_ok():
+        return None   # 账本损坏（spec ANCHOR-06）：累计预算没了计数依据，fail-closed 不作基线
     now = time.time()
     age = now - float(record["at"])
     if age < -ANCHOR_CLOCK_SKEW_S:
@@ -1697,7 +1780,7 @@ def _anchor_base():
     if age > ANCHOR_MAX_AGE_S:
         return None   # 过了有效期：隔夜的全量不再当计划基线（提案值，影子实测校准）
     if record["environment"].get("digest") != _environment_digest():
-        return None   # 环境变了：本地 macOS 的全量不证明别的 Node/Python/时区下的任何事
+        return None   # 环境/政策变了（快照绑定 policy_digest，spec ANCHOR-01/03）：不跨环境冒充
     if _anchor_budget_exhausted(record):
         return None   # 累计预算用完：这个 anchor 之后的累计变化面已经太大，重新全量更便宜也更可信
     branch = _current_branch()
@@ -1706,7 +1789,19 @@ def _anchor_base():
     code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", record["head_sha"], "HEAD"])
     if code != 0:
         return None
-    return {"head_sha": record["head_sha"], "dirty_paths": record["dirty_paths"], "run_id": record.get("run_id")}
+    out = {"head_sha": record["head_sha"], "dirty_paths": record["dirty_paths"], "run_id": record.get("run_id")}
+    if target_ref is not None:
+        code, ref_out, _ = _impact._git_run(ROOT, ["rev-parse", "--verify", "--end-of-options",
+                                                   f"{target_ref}^{{commit}}"])
+        if code != 0:
+            return None   # 目标分支解析不了：没法定义「没跑在 HEAD 前面」，保守不作基线
+        target_sha = (ref_out.decode("ascii", "replace") if isinstance(ref_out, (bytes, bytearray))
+                      else str(ref_out)).strip()
+        code, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", target_sha, "HEAD"])
+        if code != 0:
+            return None   # 目标分支已领先 HEAD（并行落库未合入）：anchor 的累计闭包不含这些提交
+        out["target_ref"], out["target_sha"] = target_ref, target_sha
+    return out
 
 
 def _ledger_append(entry):
@@ -1815,7 +1910,7 @@ def _green_base_covers_tree(plan, dirty_paths):
     return all(path in changed for path in dirty_paths)
 
 
-def _plan(base_ref, partial=False, trust_green=True):
+def _plan(base_ref, partial=False, trust_green=True, target_ref=None):
     """选测计划。没给 --base 时先以「最近一次绿全量」的提交为基线：只选它之后的改动，长命分支不必每次都背上
     上次全量之前的旧改动。由新到旧逐条试，覆盖不了现在这棵树的那条不作数、顺延下一条；一条都没有时退回
     fork/main。计划多一个 base_source 字段（last_green_full）说明基线取自哪里。
@@ -1824,18 +1919,26 @@ def _plan(base_ref, partial=False, trust_green=True):
     「别的会话/别的工作树/更旧的提交」这三类漂移。trust_green=False（--dev / --gate / --plan --phase）在
     anchor 不可用后恒以目标分支 refs/remotes/fork/main 兜底（只读本地已有的引用，不自动 fetch），不看
     「最近一次绿全量」——那类记录没有分支与锚定约束，机器状态一变计划就漂。
+    target_ref（spec ANCHOR-02，--target-ref）：显式目标分支。给了它，anchor 还要过「目标分支没有跑到
+    HEAD 前面」这道并行落库校验，过不了就退回 target_ref 本身当基线走完整检查——anchor 覆盖的累计闭包
+    不含目标分支上未合入的提交。缺省 None 时行为与旧签名逐一相同（不发额外 git 调用）。
     partial=True 是新策略（--dev）用的部分选集：被 FULL_FALLBACK 挡住的改动，按规则本来要跑的测试留在计划的
     dev 子字典里（见 check_impact.plan_impact）。旧模式的调用形状不变。"""
     extra = {"partial": True} if partial else {}
     if base_ref is None:
         # 可信 anchor 优先（真实通过 + 分支/祖先/覆盖三验，见 _store_anchor）；绿基线次之（只属旧模式）。
-        anchor = _anchor_base()
+        anchor = _anchor_base(target_ref) if target_ref is not None else _anchor_base()
         if anchor is not None:
             plan = _impact.plan_impact(ROOT, base_ref=anchor["head_sha"], **extra)
             if _green_base_covers_tree(plan, anchor["dirty_paths"]):
                 plan["base_source"] = "trusted_anchor"
                 plan["anchor_run_id"] = anchor.get("run_id")   # 账本累计预算按 anchor 身份计数（AQE 2.0）
+                if anchor.get("target_sha"):
+                    plan["target_ref"], plan["target_sha"] = anchor["target_ref"], anchor["target_sha"]
                 return plan
+        if target_ref is not None:
+            # anchor 不可信（含目标分支并行落库/变基）：退回目标分支本身当基线走完整检查（fail-closed）
+            return _impact.plan_impact(ROOT, base_ref=target_ref, **extra)
         if trust_green:
             for green in _green_bases():
                 plan = _impact.plan_impact(ROOT, base_ref=green["head_sha"], **extra)
@@ -2010,6 +2113,15 @@ def _fast_gate_proof_ok(cfg):
     if not isinstance(at, (int, float)) or isinstance(at, bool) \
             or not (0 <= time.time() - float(at) <= FAST_GATE_PROOF_MAX_AGE_S):
         reasons.append("proof_stale_or_bad_time")
+    # 对抗审查 Q02b MAJOR-3：enablement 执法点必须与 replay 口径完全对齐，绝不放行被生成器自己判不达标的 proof
+    if proof.get("thresholds_met") is not True:
+        reasons.append("proof_thresholds_not_met")
+    if proof.get("out_of_budget") is True:
+        reasons.append("proof_out_of_budget")
+    if proof.get("base_locatable") is False:
+        reasons.append("proof_base_unlocatable")
+    if proof.get("preflight_risk"):
+        reasons.append(f"proof_preflight_risk:{len(proof['preflight_risk'])}")
     return (not reasons), reasons
 
 
@@ -2032,6 +2144,33 @@ def _fast_gate_breaker_active():
     return state if isinstance(state, dict) else {"reason": "corrupt_breaker_state"}
 
 
+FAST_GATE_BREAKER_SCHEMA = "zusage-fast-gate-breaker/1"
+
+
+def _fast_gate_trip_breaker(reason, details=None):
+    """熔断写入（FAST-05）：scoped 停签，直到显式再认证（--clear-fast-gate-breaker 删状态文件）。
+    原子写（同目录临时文件 + os.replace），读方要么看到旧的「无/上一份」要么看到完整新状态。
+    写失败返回 False——熔断没写成＝scoped 还在签，这是必须大声说出去的事，调用方负责提示。"""
+    try:
+        _write_json_atomic(_runtime.fast_gate_breaker_path(ROOT), {
+            "schema": FAST_GATE_BREAKER_SCHEMA, "reason": str(reason)[:120],
+            "at": time.time(), "details": details or {}})
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _fast_gate_clear_breaker():
+    """显式再认证（FAST-05 的另一半）：删熔断状态文件恢复 scoped 资格。幂等：文件本就不在也算成功。"""
+    try:
+        _runtime.fast_gate_breaker_path(ROOT).unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def _fast_gate_enablement(plan):
     """快车道综合判定：资格（闭包完整、风险 ≤ L2）→ anchor/账本绑定 → 仓库 cohort 匹配 →
     影子证据 → 熔断器。全过才 scoped_allowed=True；否则带全量原因退回完整检查。
@@ -2052,10 +2191,22 @@ def _fast_gate_enablement(plan):
     if closing:
         out["reasons"].append("plan_not_eligible")
         return out
+    if not _ledger_integrity_ok():
+        # 累计账本损坏（spec ANCHOR-06）：scoped 的累计闭包建立在账本上，fail-closed 退回完整检查
+        out["reasons"].append("ledger_corrupt")
+        return out
     # 累计账本绑定：scoped 只能签在「可信 anchor 为计划基线」的候选上——没有 anchor 就没有
     # 累计闭包可言，退回完整检查（spec 03 快车道资格 2）
     if plan.get("base_source") != "trusted_anchor" or not plan.get("anchor_run_id"):
         out["reasons"].append("no_valid_anchor")
+        return out
+    # 目标分支并行推进校验（Q02b MAJOR-4）：即便裸 --gate 未显式传 --target-ref，也核对默认目标分支
+    # 是否已是 HEAD 的祖先；若目标分支领先于 HEAD（有并行合入尚未合入当前候选），拒绝签 scoped
+    target_ok = _target_ref_is_head_ancestor(plan.get("target_ref") or "refs/remotes/fork/main")
+    if target_ok is not True:
+        # R1 审查 MINOR-1：None（ref 解析不了 / git 抖动）与 False（确认领先）同样不得签 scoped——
+        # 「证明不了目标分支未推进」按 fail-closed 处理，与 _anchor_base 的姿势一致
+        out["reasons"].append("target_branch_unverified" if target_ok is None else "target_branch_advanced")
         return out
     # cohort 匹配：依赖组与风险上限由政策文件点名；不在册的组按未验证处理
     groups = set(plan.get("dependency_groups") or (plan.get("dev") or {}).get("dependency_groups") or ())
@@ -2094,12 +2245,27 @@ def _fast_gate_scoped_files(plan):
     return list(dev.get("selected_node_files") or ()), list(dev.get("selected_python_files") or ())
 
 
+def _target_ref_is_head_ancestor(target_ref="refs/remotes/fork/main"):
+    """核对目标分支是否已是当前 HEAD 的祖先（Q02b MAJOR-4：裸 --gate 未传 --target-ref 时
+    也要挡住目标分支并行推进未合入的候选，不能跳过并行合入变更直接签 scoped）。
+    目标分支引用不存在或 git 不可用时返回 None（交由上层按是否明确要求处理）。"""
+    code, raw_sha, _ = _impact._git_run(ROOT, ["rev-parse", "--verify", "--end-of-options", f"{target_ref}^{{commit}}"])
+    if code != 0:
+        return None
+    target_sha = (raw_sha.decode("ascii", "replace") if isinstance(raw_sha, (bytes, bytearray)) else str(raw_sha)).strip()
+    if not _SHA_RE.fullmatch(target_sha):
+        return None
+    anc, _, _ = _impact._git_run(ROOT, ["merge-base", "--is-ancestor", target_sha, "HEAD"])
+    return anc == 0
+
+
 def _fast_gate_shadow_row(plan, report):
-    """影子对照行：这次完整检查真实抓到的失败文件 vs 快车道选集本会覆盖的文件。
+    """影子对照行：这次完整检查真实抓到的失败（测试文件 + 预检步骤）vs 快车道选集本会覆盖的范围。
     失败定位不了（failed_files 缺）时如实记 can_localize=false——定位不了的影子行不构成
-    「无假放行」的证据。行由 fast_gate_replay/goal_gate 聚合成启用证据。"""
+    「无假放行」的证据；预检层失败且失败步骤不在 scoped 预检闭包内记 preflight_missed（Q02b MAJOR-5）。"""
     scoped_node, scoped_py = _fast_gate_scoped_files(plan)
     scoped = set(scoped_node) | set(scoped_py)
+    scoped_quick = sorted((plan.get("dev") or {}).get("required_quick_ids") or ())
     failed, locatable = [], True
     for suite in report.get("suites") or ():
         ff = suite.get("failed_files")
@@ -2109,6 +2275,14 @@ def _fast_gate_shadow_row(plan, report):
             continue
         failed.extend(item.get("file") for item in ff if item.get("file"))
     missed = sorted({f for f in failed if f not in scoped})
+    stage = report.get("failure_stage")
+    failed_steps = sorted({s.get("id") for s in report.get("steps") or ()
+                           if s.get("exit_code") not in (0, None) and s.get("id")})
+    preflight_missed = []
+    if stage == "preflight" and failed_steps:
+        every = all_quick_steps("node", "<tmp>")
+        covered_steps = set(select_quick_steps(scoped_quick, every))
+        preflight_missed = sorted(step for step in failed_steps if step not in covered_steps)
     return {"v": LEDGER_ROW_VERSION, "at": time.time(), "run_id": report.get("run_id"),
             "kind": "gate-shadow", "head_sha": report.get("head_sha"), "base_sha": report.get("base_sha"),
             "base_source": (report.get("selection") or {}).get("base_source"),
@@ -2116,7 +2290,8 @@ def _fast_gate_shadow_row(plan, report):
             "risk_level": report.get("risk_level"),
             "verdict": report.get("verdict"),
             "changed_paths": sorted(item.get("path") for item in plan.get("changed_files") or [] if item.get("path")),
-            "scoped_node": scoped_node, "scoped_python": scoped_py,
+            "scoped_node": scoped_node, "scoped_python": scoped_py, "scoped_quick": scoped_quick,
+            "failure_stage": stage, "failed_steps": failed_steps, "preflight_missed": preflight_missed,
             "failed_files": sorted(set(failed)), "scoped_missed": missed,
             "can_localize": locatable}
 
@@ -2132,8 +2307,9 @@ def _fast_gate_append_shadow(row):
 def _plan_phase(args, report_path, run_id):
     """--plan --phase dev|gate：按新策略的口径只读解释这次会跑什么、会得到什么结论。不建临时目录、
     不起子进程、不拿锁（与不带 --phase 的 --plan 一样）。"""
+    target = {"target_ref": args.target_ref} if getattr(args, "target_ref", None) else {}
     if args.phase == "dev":
-        plan = _plan(args.base, partial=True, trust_green=False)
+        plan = _plan(args.base, partial=True, trust_green=False, **target)
         expected = _dev_expectation(plan)
         lines = [_plan_summary(plan), f"[阶段] dev · 风险 {expected['risk_level']}"]
         tests = expected["tests"]
@@ -2169,7 +2345,7 @@ def _plan_phase(args, report_path, run_id):
         expected["preflight"] = preflight
         payload = None
     else:
-        plan = _plan(args.base, trust_green=False)
+        plan = _plan(args.base, trust_green=False, **target)
         shadow = _fast_gate_enablement(plan)
         lines = [_plan_summary(plan), f"[阶段] gate · 风险 {_plan_risk(plan)}"]
         if plan.get("decision") == "NO_CHANGES":
@@ -2329,6 +2505,12 @@ def main(argv=None, popen=subprocess.Popen):
         if baseline is None:
             print(f"参数错误：--baseline 读不了，或不是本脚本 --report-json 写出的报告：{args.baseline}", file=sys.stderr)
             return 2
+    if args.clear_fast_gate_breaker:
+        # 独立维护动作：显式再认证。删掉熔断状态文件即恢复 scoped 资格（幂等），不做任何检查
+        ok = _fast_gate_clear_breaker()
+        print("[熔断] 快车道熔断状态已清除，scoped 资格恢复（请确认再认证流程已完成）" if ok
+              else "[熔断] 快车道熔断状态文件删不掉（权限问题），scoped 维持停签", file=sys.stderr if not ok else sys.stdout)
+        return 0 if ok else 1
 
     began = _monotonic()
     run_id = f"{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
@@ -2481,13 +2663,22 @@ def main(argv=None, popen=subprocess.Popen):
                 py_n = discovery.get("python") if isinstance(discovery.get("python"), int) else 0
                 if report.get("complete") is True and node_n > 0 and py_n > 0:
                     env = _environment_snapshot(report["resources"].get("node_version"))
-                    _store_anchor({"schema": ANCHOR_SCHEMA, "branch": _current_branch(), "head_sha": report["head_sha"],
-                                   "dirty_paths": report["dirty_paths"], "fingerprint": report["fingerprint_post"],
-                                   "run_id": report.get("run_id"), "at": time.time(), "kind": requested,
-                                   "environment": {"snapshot": env, "digest": _environment_digest(env)},
-                                   "discovery": {"node": node_n, "python": py_n,
-                                                 "skipped_live_suites": list(report.get("skipped_live_suites") or [])},
-                                   "full_fingerprint": report.get("fingerprint_full_post")})
+                    anchor_record = {"schema": ANCHOR_SCHEMA, "branch": _current_branch(), "head_sha": report["head_sha"],
+                                     "dirty_paths": report["dirty_paths"], "fingerprint": report["fingerprint_post"],
+                                     "run_id": report.get("run_id"), "at": time.time(), "kind": requested,
+                                     "environment": {"snapshot": env, "digest": _environment_digest(env)},
+                                     "discovery": {"node": node_n, "python": py_n,
+                                                   "skipped_live_suites": list(report.get("skipped_live_suites") or [])},
+                                     "full_fingerprint": report.get("fingerprint_full_post")}
+                    if args.target_ref:
+                        # 目标分支绑定（spec ANCHOR-02）：anchor 落盘当时的 target_ref 与解析出的 SHA，
+                        # 供事后审计；读取侧的并行落库校验始终以调用时传入的 ref 现场解析为准
+                        anchor_record["target_ref"] = args.target_ref
+                        code_t, out_t, _ = _impact._git_run(
+                            ROOT, ["rev-parse", "--verify", "--end-of-options", f"{args.target_ref}^{{commit}}"])
+                        if code_t == 0:
+                            anchor_record["target_sha"] = decode_output(out_t).strip()
+                    _store_anchor(anchor_record)
         if effective == "full" and report.get("verdict") in ("FULL_PASS", "GATE_PASS", "FAILED") \
                 and report.get("executed") is not False:
             # 累计账本：真实执行的完整检查终局都记（复用的不算执行）。v2 行带候选身份绑定：
@@ -2519,7 +2710,26 @@ def main(argv=None, popen=subprocess.Popen):
                 and report.get("verdict") in ("GATE_PASS", "FAILED"):
             # 影子对照（FAST-04）：具备资格的候选走了完整检查，把「scoped 本会选什么 vs 全量真抓到什么」
             # 落成行，供聚合出启用证据。复用的不算执行（那次没有新的失败集可比）
-            _fast_gate_append_shadow(_fast_gate_shadow_row(plan, report))
+            shadow_row = _fast_gate_shadow_row(plan, report)
+            _fast_gate_append_shadow(shadow_row)
+            fast_info = report["gate"]["fast_gate"]
+            has_test_miss = bool(shadow_row["scoped_missed"] and shadow_row["can_localize"])
+            has_preflight_miss = bool(shadow_row.get("preflight_missed"))
+            if (has_test_miss or has_preflight_miss) and fast_info.get("mode") == "enabled":
+                # 漏测熔断（FAST-05 + Q02b MAJOR-5）：测试层或预检层在 scoped 选集外抓到失败＝闭包有洞
+                missed_items = shadow_row["scoped_missed"] + [f"preflight:{s}" for s in shadow_row.get("preflight_missed") or ()]
+                trip_reason = "scoped_missed_preflight" if (has_preflight_miss and not has_test_miss) else "scoped_missed_regression"
+                tripped = _fast_gate_trip_breaker(trip_reason, {
+                    "run_id": report.get("run_id"), "missed": shadow_row["scoped_missed"],
+                    "preflight_missed": shadow_row.get("preflight_missed") or [],
+                    "cohort": fast_info.get("cohort") or {}})
+                if not tripped:
+                    fast_info["breaker_write_failed"] = True
+                print("[熔断] 完整检查在 scoped 范围外抓到失败（"
+                      + "、".join(missed_items[:3])
+                      + ("…" if len(missed_items) > 3 else "")
+                      + "）：快车道已自动熔断停签，--clear-fast-gate-breaker 显式再认证后恢复"
+                      + ("" if tripped else "；⚠ 熔断状态文件写不进，请立即人工核查"))
             report["ledger"] = _ledger_stats()
             print("[账本] 本机累计 {total} 次完整检查（通过 {passes}，其中门禁 {gate_passes}）".format(**report["ledger"]))
         if report_path is not None:
@@ -2648,10 +2858,11 @@ def main(argv=None, popen=subprocess.Popen):
                 marks["plan"] += _monotonic() - mark
 
             if needs_plan:
+                target = {"target_ref": args.target_ref} if args.target_ref else {}
                 if args.dev:
-                    plan = _plan(args.base, partial=True, trust_green=False)
+                    plan = _plan(args.base, partial=True, trust_green=False, **target)
                 elif args.gate:
-                    plan = _plan(args.base, trust_green=False)
+                    plan = _plan(args.base, trust_green=False, **target)
                 else:
                     plan = _plan(args.base)   # 旧模式：调用形状不变（没给 --base 时照旧先看「最近一次绿全量」）
                 report["selection"] = {**{key: plan[key] for key in (

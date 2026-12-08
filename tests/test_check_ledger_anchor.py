@@ -33,10 +33,12 @@ GOOD_RECORD = {"schema": check_all.ANCHOR_SCHEMA, "branch": "feat/x", "head_sha"
 
 
 def _patch_env(case):
-    """环境摘要钉成固定值：anchor 的环境校验在用例里恒等。"""
+    """环境摘要钉成固定值：anchor 的环境校验在用例里恒等。patcher 挂在 case 上，
+    个别用例（真摘要函数的契约测试）可临时 stop/start。"""
     patcher = mock.patch.object(check_all, "_environment_digest", return_value=ENV_DIGEST)
     patcher.start()
     case.addCleanup(patcher.stop)
+    case._env_digest_patcher = patcher
 
 
 class AnchorLedgerPathTests(unittest.TestCase):
@@ -59,6 +61,12 @@ class AnchorTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "anchor.json"
         patcher = mock.patch.object(check_all._runtime, "anchor_path", return_value=self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # 账本路径也要钉住：_anchor_base 现在先过账本完整性（spec ANCHOR-06），不桩的话用例会读到
+        # 宿主机共享账本——上面有没有历史残行纯属机器运气，单测不能依赖它
+        self.ledger = Path(self.tmp.name) / "ledger.jsonl"
+        patcher = mock.patch.object(check_all._runtime, "ledger_path", return_value=self.ledger)
         patcher.start()
         self.addCleanup(patcher.stop)
         _patch_env(self)
@@ -118,6 +126,26 @@ class AnchorTests(unittest.TestCase):
         with mock.patch.object(check_all._impact, "_git_run", return_value=(128, "", "err")):
             self.assertIsNone(check_all._anchor_base(), "git 异常按不可用处理")
 
+    def test_corrupt_ledger_fails_the_anchor_closed(self):
+        # spec ANCHOR-06：账本损坏（残行/非 dict 行/v2 行 seq 回退）＝累计预算没了计数依据，
+        # anchor fail-closed 不作基线；账本缺席（新机器）与 legacy v1 行（没有 seq）都不是损坏
+        check_all._store_anchor(GOOD_RECORD)
+        self.assertTrue(check_all._ledger_integrity_ok(), "账本缺席＝新机器，不算损坏")
+        for label, payload in (
+                ("残行", '{"v": 2, "seq": 1}\nnot-json\n'),
+                ("非 dict 行", '{"v": 2, "seq": 1}\n[1, 2]\n'),
+                ("seq 回退", '{"v": 2, "seq": 5}\n{"v": 2, "seq": 4}\n'),
+                ("seq 重复", '{"v": 2, "seq": 3}\n{"v": 2, "seq": 3}\n'),
+                ("v2 行缺 seq", '{"v": 2, "anchor_run_id": "r1"}\n')):
+            with self.subTest(label=label):
+                self.ledger.write_text(payload, encoding="utf-8")
+                self.assertFalse(check_all._ledger_integrity_ok(), label)
+                self.assertIsNone(check_all._anchor_base(), f"账本损坏（{label}）时 anchor 不作基线")
+        self.ledger.write_text('{"v": 1, "verdict": "FULL_PASS"}\n{"v": 2, "seq": 7}\n', encoding="utf-8")
+        self.assertTrue(check_all._ledger_integrity_ok(), "legacy v1 行没有 seq：只计数不校验，不是损坏")
+        with mock.patch.object(check_all._impact, "_git_run", side_effect=self._git):
+            self.assertIsNotNone(check_all._anchor_base(), "legacy 行不误杀 anchor")
+
     def test_current_branch_decodes_git_bytes_output(self):
         # 回归钉（AQE P1 实测）：_git_run 生产返回原始 bytes——分支名必须解码成 str，否则 anchor 记录
         # 的 json 序列化失败被 _store_anchor 静默吞掉，v1 anchor 在真实运行中从未落盘（mock 替身返回
@@ -143,6 +171,73 @@ class AnchorTests(unittest.TestCase):
         # 环境摘要不一致（Node/Python/时区变了）
         check_all._store_anchor(dict(GOOD_RECORD, environment={"snapshot": {"node": "v99"}, "digest": "f" * 64}))
         self.assertIsNone(check_all._anchor_base(), "环境不同的 anchor 不跨环境冒充")
+
+    def test_environment_digest_binds_policy_and_accepts_the_str_shape(self):
+        # spec ANCHOR-01/03：真实快照把 policy_digest 绑进环境摘要——选测规则变了＝摘要变了＝旧 anchor
+        # 失效；同规则下 goal_gate 传 str（Node 版本）与传快照 dict 必须得到同一个摘要（v2 曾把裸
+        # 字符串直接哈希，两处口径对不上）。临时停掉 setUp 的环境摘要 mock，验的是真函数
+        patcher = self._env_digest_patcher
+        patcher.stop()
+        try:
+            with mock.patch.object(check_all, "_policy_rules_digest", return_value="d" * 64), \
+                    mock.patch.object(check_all, "_probe_node_version_cached", return_value="v0"):
+                snap = check_all._environment_snapshot("v0")
+                self.assertEqual(snap["policy_digest"], "d" * 64)
+                digest_a = check_all._environment_digest(snap)
+                self.assertEqual(check_all._environment_digest("v0"), digest_a,
+                                 "str 形状（goal_gate 传 Node 版本）与快照 dict 同一口径")
+                with mock.patch.object(check_all, "_policy_rules_digest", return_value="e" * 64):
+                    self.assertNotEqual(check_all._environment_digest("v0"), digest_a,
+                                        "政策摘要变了＝环境摘要变了＝旧 anchor 不再可信")
+                self.assertEqual(check_all._environment_digest(), check_all._environment_digest(snap),
+                                 "None 现场构建快照，与显式快照一致")
+        finally:
+            patcher.start()
+
+    def test_target_ref_verifies_the_target_branch_has_not_advanced(self):
+        # spec ANCHOR-02：目标分支领先 HEAD（并行落库未合入）时 anchor 不能给候选当基线
+        check_all._store_anchor(GOOD_RECORD)
+
+        def git_same(root, args):
+            if args[:2] == ["rev-parse", "--abbrev-ref"]:
+                return 0, "feat/x\n", ""
+            if args[:2] == ["merge-base", "--is-ancestor"]:
+                return 0, "", ""
+            if args[:2] == ["rev-parse", "--verify"]:
+                return 0, "t" * 40 + "\n", ""
+            raise AssertionError("意外 git 调用：" + str(args))
+
+        with mock.patch.object(check_all._impact, "_git_run", side_effect=git_same):
+            out = check_all._anchor_base("refs/remotes/fork/main")
+            self.assertEqual((out["target_ref"], out["target_sha"]),
+                             ("refs/remotes/fork/main", "t" * 40), "目标分支没领先：anchor 带 target 信息")
+
+        calls = {"ancestor": 0}
+
+        def git_advanced(root, args):
+            if args[:2] == ["rev-parse", "--abbrev-ref"]:
+                return 0, "feat/x\n", ""
+            if args[:2] == ["merge-base", "--is-ancestor"]:
+                calls["ancestor"] += 1
+                return (0, "", "") if calls["ancestor"] == 1 else (1, "", "")   # 第二次＝target vs HEAD
+            if args[:2] == ["rev-parse", "--verify"]:
+                return 0, "t" * 40 + "\n", ""
+            raise AssertionError("意外 git 调用：" + str(args))
+
+        with mock.patch.object(check_all._impact, "_git_run", side_effect=git_advanced):
+            self.assertIsNone(check_all._anchor_base("refs/remotes/fork/main"),
+                              "目标分支已领先 HEAD：anchor 的累计闭包不含并行落库的提交")
+
+        def git_unresolvable(root, args):
+            if args[:2] == ["rev-parse", "--abbrev-ref"]:
+                return 0, "feat/x\n", ""
+            if args[:2] == ["merge-base", "--is-ancestor"]:
+                return 0, "", ""
+            return 1, "", ""   # rev-parse --verify 失败：目标分支解析不了
+
+        with mock.patch.object(check_all._impact, "_git_run", side_effect=git_unresolvable):
+            self.assertIsNone(check_all._anchor_base("refs/heads/gone"),
+                              "目标分支解析不了：没法定义「没跑在 HEAD 前面」，保守不作基线")
 
     def test_budget_exhaustion_comes_from_identity_bound_ledger_rows(self):
         ledger = Path(self.tmp.name) / "ledger.jsonl"

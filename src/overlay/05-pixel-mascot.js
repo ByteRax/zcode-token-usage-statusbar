@@ -1,7 +1,8 @@
   /* ---------- 像素伙伴 ----------
    * 统一 Canvas 像素栅格渲染（对齐 obsidian-prism 像素风 + 参考 0DNANCY/agy-claude-style 互动与礼貌避让）：
    * 支持自由单宠配置（Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）与 4 快捷预设，
-   * 支持 5 层叠叠乐（含抽底补位与塔顶摇晃）、抛掷物理惯性、迷你蟹翻越、白龙喷火/激光点剧场、斜杠命令反应、
+   * 支持叠叠乐（v670 起上限 100 层、自由停放同权参与：找塔/当塔/随塔/下落上塔，含抽底补位与塔顶摇晃）、
+   * 抛掷物理惯性、迷你蟹翻越、白龙喷火/激光点剧场、斜杠命令反应、
    * Gemini 猫彩虹极光、11 款昼夜像素摆件（含呼吸微光光晕）与减弱动态效果适配。
    * PC4 Beta：睡眠权威移交 ZU_PC4_RUNTIME（ZU_MASCOT_PC4_API.setSleepPhase
    * 投影，X06 删除 60s 自动打盹）；手动睡眠意图经 requestSleepIntent 上报（拖拽=显式唤醒并标注）；总拍经
@@ -14,7 +15,8 @@
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
   var ZU_MASCOT_PX = 3;
   var ZU_MASCOT_MINI_PX = 2;
-  var ZU_MASCOT_MAX_TOWER = 5;
+  var ZU_MASCOT_MAX_TOWER = 100;
+  var ZU_MASCOT_TOWER_GUARD = 128;   // 叠塔链遍历防御帽（脏数据成环时截断；≥ MAX_TOWER，与 16 名册帽间留余量）
   var ZU_MASCOT_TICK_MS = 100;
   var ZU_MASCOT_GEO_RECHECK_MS = 1000;   // 舞台几何缓存兜底对账间隔（v587 调度预算）
   var ZU_MASCOT_PHYS_MIN_STEP_MS = 33;   // 物理步进预算：运动中至多 30 步/秒（拖拽中豁免保持每帧）
@@ -751,7 +753,7 @@
 
   function zuMascotStackDepth(actor) {
     var d = 1, cur = actor, guard = 0;
-    while (cur && cur.stackedOn && guard++ < 10) {
+    while (cur && cur.stackedOn && guard++ < ZU_MASCOT_TOWER_GUARD) {
       d++;
       cur = cur.stackedOn;
     }
@@ -760,7 +762,7 @@
 
   function zuMascotIsDescendant(candidate, ancestor) {
     var cur = candidate, guard = 0;
-    while (cur && cur.stackedOn && guard++ < 10) {
+    while (cur && cur.stackedOn && guard++ < ZU_MASCOT_TOWER_GUARD) {
       if (cur.stackedOn === ancestor) return true;
       cur = cur.stackedOn;
     }
@@ -769,7 +771,7 @@
 
   function zuMascotFindTopOfColumn(actors, base) {
     var top = base, changed = true, guard = 0;
-    while (changed && guard++ < 10) {
+    while (changed && guard++ < ZU_MASCOT_TOWER_GUARD) {
       changed = false;
       for (var i = 0; i < actors.length; i++) {
         if (actors[i].stackedOn === top && !actors[i].dragging) {
@@ -839,19 +841,21 @@
   }
 
   function zuMascotFindStackTarget(actors, actor, rec) {
-    // 自由停放不做叠塔物理：free actor 既不找塔也不当塔。
-    if (actor && actor.placement === "free") return null;
+    // v670 起自由停放同样参与叠塔：free actor 既找塔也当塔。composer 维持「同地面」过滤；
+    // free 舞台无地面概念（GroundY 恒 0），改由竖直邻近门把关——悬在塔顶上方 48px 以上不吸塔，
+    // 贴近塔顶（或更低处）松手/落下才算叠。
     var cx = actor.x + actor.w / 2, groundY = zuMascotGroundY(rec, actor);
     var best = null, bestDist = 38;
     for (var i = 0; i < actors.length; i++) {
       var o = actors[i];
-      if (o === actor || o.dragging || o.flying || o.placement === "free" || zuMascotIsDescendant(o, actor) ||
+      if (o === actor || o.dragging || o.flying || zuMascotIsDescendant(o, actor) ||
           zuMascotGroundY(rec, o) !== groundY) continue;
       var ocx = o.x + o.w / 2;
       var dist = Math.abs(ocx - cx);
       if (dist < bestDist) {
         var top = zuMascotFindTopOfColumn(actors, o);
         if (top !== actor && !top.dragging && zuMascotStackDepth(top) < ZU_MASCOT_MAX_TOWER) {
+          if (rec && rec.isFree && actor.y < top.y - zuMascotStepH(top, actor) - 48) continue;
           best = top;
           bestDist = dist;
         }
@@ -871,7 +875,18 @@
         a.stackedOn = under;
         a.squashUntil = now + 420;
         if (!under) {
-          a.y = zuMascotGroundY(rec, a);
+          if (rec && rec.isFree) {
+            // v670 自由停放：失去塔基的新塔基原位接管（钳进安全边界），fx/fy 重归一但不落盘——
+            // 用户下次拖动它才按自由停放规则提交位置。
+            var fbC = zuMascotFreeBounds(rec, a);
+            a.x = Math.max(fbC.x0, Math.min(fbC.x1, a.x));
+            a.y = Math.max(fbC.y0, Math.min(fbC.y1, a.y));
+            var bwC = Math.max(1, fbC.x1 - fbC.x0), bhC = Math.max(1, fbC.y1 - fbC.y0);
+            a.fx = (a.x - fbC.x0) / bwC;
+            a.fy = (a.y - fbC.y0) / bhC;
+          } else {
+            a.y = zuMascotGroundY(rec, a);
+          }
           a.el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
           a.el.style.transform = "translate3d(" + a.x + "px," + a.y + "px,0)";
         }
@@ -897,11 +912,15 @@
         var b = a.stackedOn;
         a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(b.x + (b.w - a.w) / 2)));
         a.y = b.y - zuMascotStepH(b, a);
-        var sway = (!reduced && d >= 3) ? Math.round(Math.sin(zuMascotTickIdx * 0.42 + d) * (d - 1) * 1.4 * 10) / 10 : 0;
+        // 高塔摇晃封顶：摆幅按 min(d,9) 计，百层塔不放大成甩鞭（v670）
+        var sway = (!reduced && d >= 3) ? Math.round(Math.sin(zuMascotTickIdx * 0.42 + d) * (Math.min(d, 9) - 1) * 1.4 * 10) / 10 : 0;
         a.el.style.transform = sway
           ? "translate3d(" + a.x + "px," + a.y + "px,0) rotate(" + sway + "deg)"
           : "translate3d(" + a.x + "px," + a.y + "px,0)";
-        a.el.style.zIndex = String(2 + d * 2);
+        a.el.style.zIndex = String(Math.min(29, 2 + d * 2));   // 封顶低于拖拽层 30，深塔不盖住被拖演员
+      } else if (rec && rec.isFree) {
+        // 自由停放塔基保持停放位（无队列地面概念），只归位层级（v670）
+        a.el.style.zIndex = "1";
       } else {
         var groundY = zuMascotGroundY(rec, a);
         if (a.y !== groundY) {
@@ -1243,13 +1262,26 @@
       }
       actor.homeX = actor.x;
       if (rec.isFree) {
-        // 自由停放不做叠塔与抛掷（§9.5）：落点即当前位置（已在安全边界内钳位），每次拖拽至多一次配置写入；
-        // 被 blur/pointercancel/lostpointercapture/hidden/dispose 取消时不落盘。
-        actor.stackedOn = null;
-        actor.squashUntil = now + 450;
-        el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
-        el.style.transform = "translate3d(" + Math.round(actor.x) + "px," + Math.round(actor.y) + "px,0)";
-        if (!cancelled) zuMascotFreeSave(rec, actor);
+        // 自由停放（v670 起支持叠塔）：贴近塔顶松手即上塔（不落盘，位置随塔走）；否则落点即当前
+        // 位置（已在安全边界内钳位），每次拖拽至多一次配置写入；被
+        // blur/pointercancel/lostpointercapture/hidden/dispose 取消时不落盘也不上塔。
+        var stackT = !cancelled ? zuMascotFindStackTarget(rec.actors, actor, rec) : null;
+        if (stackT) {
+          zuMascotStopThinkingMove(stackT);
+          var fbS = zuMascotFreeBounds(rec, actor);
+          actor.stackedOn = stackT;
+          actor.x = Math.max(fbS.x0, Math.min(fbS.x1, Math.round(stackT.x + (stackT.w - actor.w) / 2)));
+          actor.y = stackT.y - zuMascotStepH(stackT, actor);
+          actor.squashUntil = now + 450;
+          el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+          el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+        } else {
+          actor.stackedOn = null;
+          actor.squashUntil = now + 450;
+          el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+          el.style.transform = "translate3d(" + Math.round(actor.x) + "px," + Math.round(actor.y) + "px,0)";
+          if (!cancelled) zuMascotFreeSave(rec, actor);
+        }
       } else {
         var target = zuMascotFindStackTarget(rec.actors, actor, rec);
         if (target) {
@@ -1733,7 +1765,10 @@
         zuMascotFreePopulate(zuMascotFreeRec);
       } else if (hostChanged) {
         for (var hi = 0; hi < zuMascotFreeRec.actors.length; hi++) {
-          if (!zuMascotFreeRec.actors[hi].dragging) zuMascotFreeApplyPos(zuMascotFreeRec, zuMascotFreeRec.actors[hi]);
+          // 塔身演员不重钳（v670）：位置由支撑对账，重钳会把骑者拽回旧停放位
+          if (!zuMascotFreeRec.actors[hi].dragging && !zuMascotFreeRec.actors[hi].stackedOn) {
+            zuMascotFreeApplyPos(zuMascotFreeRec, zuMascotFreeRec.actors[hi]);
+          }
         }
       }
       return zuMascotFreeRec;
@@ -1788,6 +1823,7 @@
         var ra = rec.actors[ri];
         if (!ra || ra.dragging) continue;
         ra.userPlaced = false;
+        ra.stackedOn = null;   // 重置铺开即拆塔（v670）：全部演员回默认槽位
         zuMascotFreePlace(rec, ra, ri, total);
         if (ra.adapter && typeof zuPetLookInvalidateRect === "function") zuPetLookInvalidateRect(ra.adapter);
       }
@@ -1800,6 +1836,7 @@
       for (var i = 0; i < rec.actors.length; i++) {
         if (rec.actors[i].dragging) continue;
         if (rec.actors[i].flying) continue;   // 飞行体位置由物理步按最新 WinSize 钳制，FreeApplyPos 会双写/闪跳（D §1）
+        if (rec.actors[i].stackedOn) continue;   // 塔身演员由支撑对账（v670），不按停放位重钳
         if (rec.actors[i].adapter) zuMascotSyncSpriteBox(rec, rec.actors[i]);
         zuMascotFreeApplyPos(rec, rec.actors[i]);
       }
@@ -3079,6 +3116,7 @@
         var travelF = Math.hypot(a.vx, a.vy) * sc;
         var nF = Math.min(8, Math.max(1, Math.ceil(travelF / 12)));
         var reg = { x0: fb.x0, y0: fb.y0, x1: Math.max(fb.x0, fb.x1), y1: Math.max(fb.y0, fb.y1) };
+        var landedTower = false;
         for (var sf = 0; sf < nF; sf++) {
           var subF = sc / nF;
           a.x += a.vx * subF;
@@ -3092,7 +3130,30 @@
             if (fb.hr.top - boxH >= reg.y0) { a.y = fb.hr.top - boxH; if (a.vy > 0) a.vy = 0; }
             else { a.y = Math.min(reg.y1, fb.hr.bottom); if (a.vy < 0) a.vy = 0; }
           }
+          if (a.vy > 0 && rec.actors.length > 1) {
+            // v670 下落途中找塔：与 composer 同口径（下落且到达塔顶落点即叠上）；上塔不落盘
+            var tf = zuMascotFindStackTarget(rec.actors, a, rec);
+            rec.dbg += " | tf=" + (tf ? tf.kind : "null");
+            if (tf && a.y >= tf.y - zuMascotStepH(tf, a)) {
+              var impactF = Math.abs(a.vy) * (1000 / 16.6);
+              a.flying = false;
+              a.vx = 0; a.vy = 0; a.rot = 0;
+              a.flightStart = 0; a.flightQuietMs = 0;
+              a.flightSave = false;
+              zuMascotStopThinkingMove(tf);
+              a.stackedOn = tf;
+              a.x = Math.max(reg.x0, Math.min(reg.x1, Math.round(tf.x + (tf.w - a.w) / 2)));
+              a.y = tf.y - zuMascotStepH(tf, a);
+              a.squashUntil = now + 450;
+              zuMascotSquashStart(a, impactF, preset, now);
+              a.el.style.transition = "transform 120ms cubic-bezier(.3,0,.7,1)";
+              a.el.style.transform = "translate3d(" + a.x + "px," + a.y + "px,0)";
+              landedTower = true;
+              break;
+            }
+          }
         }
+        if (landedTower) continue;
         var speedPx = Math.hypot(a.vx, a.vy) * (1000 / 16.6);
         if (speedPx < 25) a.flightQuietMs = (a.flightQuietMs || 0) + sc * 16.6;
         else a.flightQuietMs = 0;
@@ -3166,7 +3227,8 @@
         for (var bi = 0; bi < actors.length; bi++) {
           var ba = actors[bi];
           if (!ba || ba.dragging) continue;   // 拖拽中 actor 由指针权威，不参与
-          var statik = ba.asleep || zuMascotPhysManualAsleep(ba) || rec.menuYield;   // 睡眠/菜单 actor=静止障碍
+          var statik = ba.asleep || zuMascotPhysManualAsleep(ba) || rec.menuYield ||
+            (rec.isFree && !ba.flying);   // 睡眠/菜单 actor=静止障碍；v670 自由停放：停放中的演员同为静止障碍（用户摆位不被互撞推走）
           var bid = ba.physId || bi;
           byId[bid] = ba;
           bodies.push({
@@ -3262,6 +3324,12 @@
         if (rec && rec.stage && zuMascotStepPhysics(rec.actors, zuMascotStageW(rec), now, sc, rec)) keep = true;
         active += zuMascotPhysDynamicCount(rec);
       });
+    }
+    if (zuMascotIsEnabled() && zuMascotFreeRec && zuMascotFreeRec.stage) {
+      // v670 自由停放入物理环：有界飞行/下落上塔/互撞由此驱动（此前 frec 从不进 PhysTick，
+      // freeThrow 起飞后无步进环，演员悬停冻结到任一取消出口才落定）
+      if (zuMascotStepPhysics(zuMascotFreeRec.actors, Math.max(320, zuMascotWinSize().w), now, sc, zuMascotFreeRec)) keep = true;
+      active += zuMascotPhysDynamicCount(zuMascotFreeRec);
     }
     if (zuMascotPreviewRec && zuMascotPreviewRec.stage) {
       if (zuMascotStepPhysics(zuMascotPreviewRec.actors, zuMascotStageW(zuMascotPreviewRec), now, sc)) keep = true;
@@ -3648,10 +3716,12 @@
     zuMascotEnvFxSync(rec, reduced, liftHidden || (rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide"));
     var sw = rec.stage.clientWidth || 320;
     if (rec.isFree) {
-      // 自由停放：不做叠塔物理与队列地面，只做渲染（钳位已在 FreeTick/拖拽路径完成）
+      // 自由停放（v670 起支持叠塔）：先按支撑对账塔身（塔基保持停放位，无队列地面），再逐演员渲染；
+      // 其余钳位已在 FreeTick/拖拽路径完成
+      var freeMaxDepth = zuMascotSyncTowerPositions(rec.actors, sw, reduced, rec);
       var freePose2 = rec.taskPose !== "success" && rec.taskPose !== "error" ? rec.taskPose : "";
       for (var f2 = 0; f2 < rec.actors.length; f2++) {
-        zuMascotRenderActor(rec, rec.actors[f2], freePose2, now, 1, reduced);
+        zuMascotRenderActor(rec, rec.actors[f2], freePose2, now, freeMaxDepth, reduced);
       }
       return;
     }
