@@ -30,6 +30,9 @@
   var ZU_RC_TIP_WIRED = false;     /* document 级监听与 store 订阅是否已挂 */
   var ZU_RC_TIP_SUB = false;       /* store 订阅在挂（与 ZU_RC_TIP_WIRED 配对，防跨代际重复订阅） */
   var ZU_RC_TIP_AGE_T = 0;         /* 停留期间年龄走动的 1s 心跳（仅打开期间存在；dispose/关闭即清） */
+  var ZU_RC_TIP_PRESS = 0;         /* 指针在 tip 内按下的时刻（ms；0＝没在按）：按下到松开之间后台刷新不重建（v502） */
+  var ZU_RC_TIP_DEFER = false;     /* 按下期间被压下的后台刷新：松开后的下一拍补上 */
+  var ZU_RC_TIP_REL_T = 0;         /* 松开后补刷新的 setTimeout 句柄（关闭 / dispose 即清） */
   var ZU_RC_TIP_STYLE = ".zu-rc-tip{display:none;flex-direction:column;box-sizing:border-box;width:450px;max-width:calc(100vw - 16px);max-height:calc(100vh - 54px);padding:0;overflow:hidden;white-space:normal;line-height:1.5;-webkit-app-region:no-drag}" +
     ".zu-rc-tip .zu-rc-ico{width:14px;height:14px;flex:none}" +   /* 基础尺寸兜底：SVG 只有 viewBox 没有宽高，漏配上下文规则的图标会被撑满整行（v501 插件页实报） */
     ".zu-rc-tip .zu-rc-rowic{display:flex;align-items:center;gap:5px;min-width:0}" +
@@ -1224,7 +1227,12 @@
    *   七轮都没测到真实点击）。
    * - 后台刷新（年龄心跳 / store 通知）只在焦点落在表单控件上时冻结，免得冲掉正开着的下拉框或正在输入的内容
    *   （失焦后下一次刷新再落）；焦点在按钮这类控件上时照常重建——否则鼠标点过一次页签，数据就再也不刷新。
-   * 重建后把焦点还给同一个控件（按 data-zu-rc-* 键归位），键盘用户不丢焦点。 */
+   * 重建后把焦点还给同一个控件（按 data-zu-rc-* 键归位），键盘用户不丢焦点。
+   * 按下保活（v502，规格 resource-center-ui.md §G「按下期间不重建」）：指针在 tip 内按下到松开之间，后台刷新不重建——
+   * 重建会把按下的那个按钮换掉，mouseup 落在新节点上、与 mousedown 的目标没有共同祖先，click 不派发，这一下点击
+   * 就被吞掉（2026-11-30 夹具全量 S20 偶发红：应用页的运行时长每秒变一次，等于每秒重建一次，按住 40ms 的窗口里
+   * 正好落了一次）。压下的刷新在松开 / 取消后的下一拍补上（setTimeout 排在紧随 mouseup 的 click 之后）；用户动作
+   * 触发的重建不受此限。按下超过 10 秒按已松开处理：mouseup 丢失时不至于永久停刷新。 */
   var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-retry",
     "data-zu-rc-diag-pause", "data-zu-rc-diag-resume",
     "data-zu-rc-ff-setup", "data-zu-rc-ff-test",
@@ -1323,6 +1331,7 @@
       ZU_RC_TIP_DIAG_STAGE_TOTAL = 0;
       return;
     }   /* 后台刷新不冲表单控件 */
+    if (!user && ZU_RC_TIP_PRESS && Date.now() - ZU_RC_TIP_PRESS < 10000) { ZU_RC_TIP_DEFER = true; return; }   /* v710（原 v502）按下期间不换掉按下的节点：重建会把按下的按钮换掉，mouseup 落在新节点上、与 mousedown 目标无共同祖先，click 不派发——这一下点击就被吞掉；压下的刷新在松开/取消后的下一拍补上，按下超 10s 按已松开处理 */
     ZU_RC_TIP.innerHTML = html;
     ZU_RC_TIP.__zuTipSig = html;
     ZU_RC_TIP.__zuTipTab = ZU_RC_TIP_TAB;
@@ -1381,6 +1390,8 @@
     if (ZU_RC_TIP_WIRED) return;
     ZU_RC_TIP_WIRED = true;
     document.addEventListener("pointerdown", zuRcTipOnDown, true);
+    document.addEventListener("pointerup", zuRcTipOnUp, true);
+    document.addEventListener("pointercancel", zuRcTipOnUp, true);
     document.addEventListener("keydown", zuRcTipOnKey, true);
     if (typeof zuRcStoreSubscribe === "function") {
       zuRcStoreSubscribe(zuRcTipRefresh);
@@ -1391,6 +1402,8 @@
     if (!ZU_RC_TIP_WIRED) return;
     ZU_RC_TIP_WIRED = false;
     document.removeEventListener("pointerdown", zuRcTipOnDown, true);
+    document.removeEventListener("pointerup", zuRcTipOnUp, true);
+    document.removeEventListener("pointercancel", zuRcTipOnUp, true);
     document.removeEventListener("keydown", zuRcTipOnKey, true);
     if (ZU_RC_TIP_SUB && typeof zuRcStoreUnsubscribe === "function") { try { zuRcStoreUnsubscribe(zuRcTipRefresh); } catch (e) { } }
     ZU_RC_TIP_SUB = false;
@@ -1462,6 +1475,10 @@
     zuRcTipAgeStop();
     clearTimeout(ZU_RC_TIP_CLOSE_T);
     ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_PRESS = 0;
+    ZU_RC_TIP_DEFER = false;
+    clearTimeout(ZU_RC_TIP_REL_T);
+    ZU_RC_TIP_REL_T = 0;
     ZU_RC_TIP_OPEN = false;
     /* MAJOR-1：关闭即收回放宽（details 回落）——GPU/温度/电池/进程等采集器不用等下一个无关重算 */
     try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr2) { }
@@ -1481,6 +1498,10 @@
     zuRcTipAgeStop();
     clearTimeout(ZU_RC_TIP_CLOSE_T);
     ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_PRESS = 0;
+    ZU_RC_TIP_DEFER = false;
+    clearTimeout(ZU_RC_TIP_REL_T);
+    ZU_RC_TIP_REL_T = 0;
     ZU_RC_TIP_OPEN = false;
     ZU_RC_TIP_PIN = false;
     ZU_RC_TIP_HOVER = false;
@@ -1541,9 +1562,16 @@
   function zuRcTipOnDown(e) {
     if (!ZU_RC_TIP_OPEN || stale()) return;
     var t = e && e.target;
-    if (ZU_RC_TIP.contains && t && ZU_RC_TIP.contains(t)) return;
+    if (ZU_RC_TIP.contains && t && ZU_RC_TIP.contains(t)) { ZU_RC_TIP_PRESS = Date.now(); return; }
     if (t && t.closest && t.closest(".zu-rc-root,.zu-rc-menu")) return;   /* 顶栏锚点/菜单上的点击由顶栏协议处理 */
     zuRcTipHideNow();
+  }
+  /* 松开 / 取消：按下期间压下的后台刷新在下一拍补上——用 setTimeout 而不是就地重建，click 紧随 mouseup 派发 */
+  function zuRcTipOnUp() {
+    ZU_RC_TIP_PRESS = 0;
+    if (!ZU_RC_TIP_DEFER) return;
+    ZU_RC_TIP_DEFER = false;
+    ZU_RC_TIP_REL_T = setTimeout(function () { ZU_RC_TIP_REL_T = 0; zuRcTipRender(false); }, 0);
   }
   function zuRcTipOnKey(e) {
     if (!ZU_RC_TIP_OPEN || stale()) return;
