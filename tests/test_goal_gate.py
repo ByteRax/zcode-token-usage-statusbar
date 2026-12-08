@@ -125,6 +125,33 @@ class VerifyReuseTests(unittest.TestCase):
             self.assertEqual(stored[-1]["verdict"], "REUSED_VALID")
             self.assertEqual(stored[-1]["reused_from"], "a" * 64, "REUSED_VALID 必须带来源（evidence 契约）")
 
+    def test_same_tree_with_changed_dirty_content_must_not_reuse(self):
+        # 对抗审查 2026-12-08 R1（MAJOR）：同 HEAD 下改未提交源码——tree 不变但 content_hash 变了；
+        # 只比 tree 会直接复用旧 PASS、绕过 check_all 的指纹/快照链整体防护。必须真跑。
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir, plan_payload = self._stage(tmp)
+            evidence = [{"schema": goal_gate.EVIDENCE_SCHEMA, "check_id": "code-gate", "kind": "code",
+                         "verdict": "PASS", "observed_at": "2026-12-08T00:00:00+0800",
+                         "candidate": plan_payload["candidate"], "input_key": plan_payload["input_key"],
+                         "report": "gate-report.json", "report_sha256": "a" * 64, "duration_ms": 1,
+                         "authority": "check_all"}]
+            (out_dir / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+            now_identity = dict(plan_payload["candidate"], content_hash="different0" + "0" * 56,
+                                dirty_paths=["scripts/new_change.py"])
+            gate_report = _report()
+            (out_dir / "gate-report.json").write_text(json.dumps(gate_report), encoding="utf-8")
+            ran = []
+            argv = ["verify", "--evidence", str(out_dir), "--repo", tmp]
+            with mock.patch.object(goal_gate, "run", side_effect=lambda *a, **k: (ran.append(a), 0, "", "")[1:]), \
+                 mock.patch.object(goal_gate, "candidate_identity", return_value=now_identity), \
+                 mock.patch.object(goal_gate, "sha256_file", return_value="d" * 64):
+                code = goal_gate.main(argv)
+            self.assertEqual(code, 0)
+            self.assertTrue(ran, "content_hash 变了必须真跑 check_all（不能只比 tree）")
+            stored = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+            self.assertEqual(stored[0]["candidate"]["content_hash"], now_identity["content_hash"],
+                             "证据替换成新候选身份（不混证据）")
+
     def test_changed_candidate_replans_and_verifies(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir, plan_payload = self._stage(tmp, candidate_tree="t-old")

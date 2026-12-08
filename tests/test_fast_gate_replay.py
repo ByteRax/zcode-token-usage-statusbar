@@ -38,16 +38,39 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual(stats2["false_passes"], 0,
                          "没资格的候选 gate 本来就跑全量：scoped 空≠快车道放行，不算假放行样本")
 
-    def test_adversarial_requires_a_real_kill_and_pools_are_exclusive(self):
-        killed = _row(candidate_kind="mutation", verdict="FAILED", risk_level="L3",
-                      failed_files=["tests/UNRELATED.test.cjs"], eligible_plan=False)
+    def test_adversarial_requires_eligibility_a_real_kill_and_pools_are_exclusive(self):
+        # 审查员 A R2（MAJOR）：对抗阈值是「快车道对抗」证据——只有有资格走 scoped 的候选被 full
+        # 抓到才计数；L3/无资格候选恒走完整检查，计入会系统性虚高
+        killed = _row(candidate_kind="mutation-l1", verdict="FAILED",
+                      failed_files=["tests/a.test.cjs"], eligible_plan=True)
         stats = replay.aggregate([killed], base_failed=set())
         self.assertEqual((stats["adversarial"], stats["invalid_mutations"], stats["low_risk"]),
-                         (1, 0, 0), "被 full 真抓到的变异才计对抗；两池互斥")
+                         (1, 0, 0), "合格候选被 full 真抓到＝对抗；两池互斥")
+        l3 = replay.aggregate([_row(candidate_kind="mutation", verdict="FAILED", risk_level="L3",
+                                    failed_files=["tests/UNRELATED.test.cjs"], eligible_plan=False)], base_failed=set())
+        self.assertEqual((l3["adversarial"], l3["invalid_mutations"]), (0, 1),
+                         "无资格候选的击杀不计对抗（那是 FAST-02 完整拒绝的证据，另有意义但不进此阈值）")
         clean = replay.aggregate([_row(candidate_kind="mutation", verdict="FULL_PASS", risk_level="L3",
                                        eligible_plan=False)], base_failed=set())
         self.assertEqual((clean["adversarial"], clean["invalid_mutations"]), (0, 1),
                          "没咬合的变异＝无效变异，单列不计对抗")
+
+    def test_uncovered_preflight_kill_becomes_preflight_risk_not_adversarial(self):
+        # 审查员 A R2：预检击杀但 scoped 预检集不覆盖＝快车道必漏——进 preflight_risk 并使 proof
+        # 不达标；被覆盖的预检击杀才算对抗
+        covered = _row(candidate_kind="mutation", verdict="FAILED", risk_level="L1", eligible_plan=True,
+                       scoped_quick=["sync_plugin"], failed_steps=["sync_plugin"],
+                       preflight_caught=True, preflight_covered_by_scoped=True)
+        s1 = replay.aggregate([covered], base_failed=set())
+        self.assertEqual((s1["adversarial"], s1["preflight_risk"]), (1, []),
+                         "scoped 预检集覆盖的预检击杀＝有效对抗")
+        uncovered = _row(candidate_kind="mutation", verdict="FAILED", risk_level="L1", eligible_plan=True,
+                         scoped_quick=["agent_docs"], failed_steps=["sync_plugin"],
+                         preflight_caught=True, preflight_covered_by_scoped=False)
+        s2 = replay.aggregate([uncovered], base_failed=set())
+        self.assertEqual((s2["adversarial"], len(s2["preflight_risk"])), (0, 1),
+                         "scoped 必漏的预检击杀进 preflight_risk（启用即漏，proof 判不达标）")
+        self.assertFalse(replay.check_all is None)
 
     def test_unlocatable_or_reportless_rows_stay_out_of_quality_pools(self):
         rows = [_row(can_localize=False), _row(head_sha="d" * 40, verdict=None)]

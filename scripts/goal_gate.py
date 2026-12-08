@@ -295,8 +295,10 @@ def cmd_verify(args):
     prior = next((item for item in evidence
                   if item.get("check_id") == "code-gate" and item.get("candidate", {}).get("content_hash")
                   == plan_payload.get("candidate", {}).get("content_hash")), None)
+    # 复用键必须对到「现在的树+未提交内容」：content_hash=tree+dirty 摘要——只比 tree 会漏掉
+    # 同 HEAD 下改未提交源码的情形（对抗审查 2026-12-08 R1：那会绕过 check_all 的指纹/快照链整体防护）
     if prior is not None and prior.get("verdict") in ("PASS", "REUSED_VALID") and not args.force \
-            and prior.get("candidate", {}).get("tree") == identity_now.get("tree"):
+            and prior.get("candidate", {}).get("content_hash") == identity_now.get("content_hash"):
         print(f"[验证] 候选身份未变且已有有效证据（{prior['observed_at']}）：复用，不重复执行（EXEC-08）")
         if prior["verdict"] == "PASS":
             prior["verdict"] = "REUSED_VALID"

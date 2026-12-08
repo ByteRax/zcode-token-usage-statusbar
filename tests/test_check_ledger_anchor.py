@@ -86,6 +86,14 @@ class AnchorTests(unittest.TestCase):
         self.assertIsNone(check_all._anchor_record(), "发现集不是整数不作候选")
         self.path.write_text(json.dumps(dict(GOOD_RECORD, at="yesterday")), encoding="utf-8")
         self.assertIsNone(check_all._anchor_record(), "时刻不是数字不作候选")
+        self.path.write_text('{"schema": %d, "branch": "b", "head_sha": "%s", "dirty_paths": [], '
+                             '"at": NaN, "environment": {"digest": "%s"}, "discovery": {"node": 1, "python": 1}}'
+                             % (check_all.ANCHOR_SCHEMA, "a" * 40, ENV_DIGEST), encoding="utf-8")
+        self.assertIsNone(check_all._anchor_record(),
+                          "at=NaN（json 默认容忍）不作候选：NaN 让时限比较恒 False=永不过期（审查员 A）")
+        self.path.write_text(json.dumps(dict(GOOD_RECORD, run_id=None)), encoding="utf-8")
+        self.assertIsNone(check_all._anchor_record(),
+                          "run_id 形状不对不作候选：累计预算按它绑定计数（审查员 A）")
 
     def test_usable_requires_same_branch_and_ancestor(self):
         check_all._store_anchor(GOOD_RECORD)

@@ -37,7 +37,7 @@ def _write_proof(directory, proof=None):
     path = Path(directory) / "fast-gate-proof.json"
     raw = json.dumps(proof, ensure_ascii=False, sort_keys=True).encode("utf-8")
     path.write_bytes(raw)
-    return str(path), hashlib.sha256(raw).hexdigest()
+    return "fast-gate-proof.json", hashlib.sha256(raw).hexdigest()   # 政策钉仓库相对路径（审查员 A MINOR）
 
 
 def _cfg(directory, mode="enabled", cohorts=None, proof=None):
@@ -151,11 +151,15 @@ class FastGateEnablementTests(unittest.TestCase):
 
 
 class FastGateProofTests(unittest.TestCase):
-    """_fast_gate_proof_ok 对真实文件的核验：登记摘要、阈值、时限。"""
+    """_fast_gate_proof_ok 对真实文件的核验：登记摘要、阈值、时限、仓库相对路径。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # proof_path 只认仓库相对路径（审查员 A MINOR）：把 ROOT 桩到临时目录，证据文件放「仓库内」
+        patcher = mock.patch.object(check_all, "ROOT", Path(self.tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _cfg_with(self, proof=None, digest=None, proof_path=None):
         rel, sha = _write_proof(self.tmp.name, proof)
@@ -169,7 +173,8 @@ class FastGateProofTests(unittest.TestCase):
 
     def test_tampered_proof_fails_digest(self):
         cfg = self._cfg_with()
-        Path(cfg["proof_path"]).write_text('{"schema": "...", "candidates": 999}', encoding="utf-8")
+        (Path(self.tmp.name) / "fast-gate-proof.json").write_text('{"schema": "...", "candidates": 999}',
+                                                                  encoding="utf-8")
         ok, reasons = check_all._fast_gate_proof_ok(cfg)
         self.assertFalse(ok)
         self.assertIn("proof_digest_mismatch", reasons)
@@ -178,9 +183,18 @@ class FastGateProofTests(unittest.TestCase):
         ok, reasons = check_all._fast_gate_proof_ok({"schema": "x", "mode": "enabled", "cohorts": []})
         self.assertFalse(ok)
         self.assertIn("proof_registration_incomplete", reasons)
-        ok2, reasons2 = check_all._fast_gate_proof_ok(self._cfg_with(proof_path=str(Path(self.tmp.name) / "nope.json")))
+        ok2, reasons2 = check_all._fast_gate_proof_ok(self._cfg_with(proof_path="missing-proof.json"))
         self.assertFalse(ok2)
         self.assertIn("proof_file_unreadable", reasons2)
+
+    def test_absolute_or_escaping_proof_path_is_rejected(self):
+        # 审查员 A MINOR：政策把证据指到仓库外＝没有可审计的锚
+        ok, reasons = check_all._fast_gate_proof_ok(self._cfg_with(proof_path="/tmp/evil-proof.json"))
+        self.assertFalse(ok)
+        self.assertIn("proof_path_outside_repo", reasons)
+        ok2, reasons2 = check_all._fast_gate_proof_ok(self._cfg_with(proof_path="../../evil-proof.json"))
+        self.assertFalse(ok2)
+        self.assertIn("proof_path_outside_repo", reasons2)
 
     def test_thresholds_and_freshness_are_enforced(self):
         stale = dict(PROOF, generated_at=time.time() - check_all.FAST_GATE_PROOF_MAX_AGE_S - 3600)
@@ -233,6 +247,7 @@ class ScopedGateRunTests(base._MainFixture, base._HandlerLeakGuard, unittest.Tes
         cfg = _cfg(self._scratch.name)
         self._patch("_plan", return_value=_plan())
         self._patch("_fast_gate_config", return_value=cfg)
+        self._patch("_fast_gate_proof_ok", return_value=(True, []))   # proof 核验另有专属单测：E2E 只测启用流
         target = Path(self._scratch.name) / "scoped.json"
         code, out, calls, started, _ = self._run(["--gate", "--base", "fork/main", "--report-json", str(target)],
                                                  test_outputs=dict(base.GREEN))
@@ -262,6 +277,7 @@ class ScopedGateRunTests(base._MainFixture, base._HandlerLeakGuard, unittest.Tes
         self.addCleanup(patcher.stop)
         self._patch("_plan", return_value=_plan())
         self._patch("_fast_gate_config", return_value=cfg)
+        self._patch("_fast_gate_proof_ok", return_value=(True, []))
         target = Path(self._scratch.name) / "full-again.json"
         code, out, calls, started, _ = self._run(["--gate", "--base", "fork/main", "--report-json", str(target)],
                                                  test_outputs=dict(base.GREEN))

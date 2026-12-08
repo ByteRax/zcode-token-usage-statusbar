@@ -242,10 +242,14 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True, f
         if row.get("preflight_caught") and not row.get("preflight_covered_by_scoped") \
                 and row.get("eligible_plan") is True:
             preflight_risk.append(row)
-        if is_adversarial_kind and row.get("verdict") == "FAILED" and (new_failed or row.get("preflight_caught")):
+        # 对抗计数的资格（审查员 A 2026-12-08 R2，MAJOR）：只有「有资格走 scoped」的候选被 full 抓到
+        # 才构成快车道对抗证据——L3/无资格候选本来就恒走完整检查，把它们计入 ≥10 阈值会系统性虚高；
+        # 预检层击杀还必须被 scoped 预检覆盖（preflight_covered_by_scoped），否则就是 scoped 必漏
+        if is_adversarial_kind and row.get("eligible_plan") is True and row.get("verdict") == "FAILED" \
+                and (new_failed or (row.get("preflight_caught") and row.get("preflight_covered_by_scoped"))):
             adversarial += 1
         elif is_adversarial_kind:
-            invalid_mutations += 1   # 变异没被抓到（full 通过）＝无效变异，如实单列
+            invalid_mutations += 1   # 没咬合/无资格/预检未覆盖的变异不计对抗，如实单列
         if row.get("risk_level") in ("L0", "L1", "L2") and not is_adversarial_kind:
             low_risk += 1   # 低风险池只收非对抗候选：两池互斥，不能靠堆 --l1 同时喂饱
     return {"candidates": len(seen), "low_risk": low_risk, "adversarial": adversarial,
@@ -403,6 +407,7 @@ def main(argv=None):
           and proof["low_risk"] >= check_all.FAST_GATE_PROOF_MIN_LOW_RISK
           and proof["adversarial"] >= check_all.FAST_GATE_PROOF_MIN_ADVERSARIAL
           and proof["false_passes"] <= check_all.FAST_GATE_PROOF_MAX_FALSE_PASSES
+          and not proof["preflight_risk"]   # 有 scoped 必漏的预检击杀＝启用即漏，直接不达标（审查员 A R2）
           and not out_of_budget and base_locatable)
     proof["thresholds_met"] = bool(ok)
     rows_path = out_dir / "shadow-rows.jsonl"

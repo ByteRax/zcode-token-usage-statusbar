@@ -1643,18 +1643,24 @@ def _anchor_record():
             or node_n <= 0 or py_n <= 0:
         return None   # 零测试/缺分片的「全量」没有完整发现集，不能作 anchor（spec ANCHOR-01）
     at = record.get("at")
-    if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
+    # NaN 守卫（审查员 A 2026-12-08）：json 默认接受 NaN，age=NaN 时两个时限比较恒 False
+    # → at:NaN 的 anchor 永不过期（_green_records 同类检查早挡了 NaN，这里补齐）
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0 or at != at:
         return None
+    run_id = record.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return None   # 累计预算按 run_id 绑定计数：形状不对的 run_id 不可作锚
     return record
 
 
 def _anchor_budget_exhausted(record):
     """累计预算（spec ANCHOR-06）：账本里以这个 anchor 为计划基线的不同候选数是否超了上限。
-    只数 v2 行（v1 行没有绑定字段数不了），按候选身份（head_sha+树指纹）去重。
+    只数 v2 行（v1 行没有绑定字段数不了），按候选身份（head_sha+树指纹）去重；读全量账本
+    不截尾（审查员 A 2026-12-08：只读尾 2000 行可被狂跑 --full 刷行挤出台账清零预算）。
     账本读不了/字段不全按「没超」处理：预算是收益护栏不是正确性护栏，正确性由分支/祖先/覆盖
     三验与累计闭包重算把守；超预算的后果只是退回 fork/main 基线走完整检查。"""
     try:
-        lines = _runtime.ledger_path(ROOT).read_text(encoding="utf-8").splitlines()[-LEDGER_STATS_MAX_LINES:]
+        lines = _runtime.ledger_path(ROOT).read_text(encoding="utf-8").splitlines()
     except OSError:
         return False
     seen = set()
@@ -1963,9 +1969,11 @@ def _fast_gate_proof_ok(cfg):
     want_digest = cfg.get("proof_sha256")
     if not isinstance(proof_rel, str) or not proof_rel or not isinstance(want_digest, str) or len(want_digest) != 64:
         return False, ["proof_registration_incomplete"]
-    proof_path = Path(proof_rel)
-    if not proof_path.is_absolute():
-        proof_path = ROOT / proof_path
+    if os.path.isabs(proof_rel) or ".." in Path(proof_rel).parts:
+        # 仓库相对钉死（审查员 A 2026-12-08 MINOR）：证据必须随仓库可审计——指向仓库外任意文件
+        # 的「政策」等于没有锚
+        return False, ["proof_path_outside_repo"]
+    proof_path = ROOT / proof_rel
     try:
         raw = proof_path.read_bytes()
     except OSError:
