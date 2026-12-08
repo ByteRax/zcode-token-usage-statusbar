@@ -339,6 +339,21 @@ class RepoFactRuleTests(TreeCase):
         self.put(base + ".claude-plugin/plugin.json", json.dumps({"name": "zcode-token-usage-statusbar", "version": "1.0.1"}))
         self.assertEqual([h["detail"] for h in self.run_only("CV-64")], ["版本不一致：1.0.0、1.0.1"])
 
+    def test_plugin_mirrors_match_root_bytes(self):
+        # CV-85：sync_plugin.FILES 的根文件与 plugins/ 镜像必须字节一致——只动根文件不跑
+        # sync_plugin 的 PR 会把镜像漂移带进 main（#807 只改根 patch_install.py 漏同步镜像实证）。
+        # FILES 里另一项 b.py 不落盘：根文件缺失归 sync_plugin --check 的「根文件缺失」管，这里不误报。
+        self.put("sync_plugin.py", MINI_SYNC_PLUGIN)
+        self.put("a.py", "x = 1\n")
+        self.put("plugins/zcode-token-usage-statusbar/a.py", "x = 1\n")
+        self.assertEqual(self.run_only("CV-85"), [])
+        self.put("a.py", "x = 2\n")   # 根文件先行改动、镜像没跟上＝#807 的形态
+        hits = self.run_only("CV-85")
+        self.assertEqual([(h["id"], h["file"]) for h in hits], [("CV-85", "plugins/zcode-token-usage-statusbar/a.py")])
+        self.assertIn("跑 python3 sync_plugin.py", hits[0]["detail"])
+        (self.root / "plugins/zcode-token-usage-statusbar/a.py").unlink()   # 镜像缺失同样是漂移
+        self.assertEqual([h["detail"] for h in self.run_only("CV-85")], ["插件镜像缺失（根文件 a.py 在册）：跑 python3 sync_plugin.py"])
+
 
 PET_DEPS = """      deps: (() => {
         const d = {
