@@ -693,7 +693,9 @@ function sweepStaleBrowsers() {
     const pids = new Set(stale.map(r => r.pid));
     setTimeout(() => {
       try {
-        for (const { pid } of parsePillChromeRows(execFileSync('ps', psArgs, { encoding: 'utf8' }))) {
+        /* 补刀前重过一遍完整判据（不只重查命令行）：3s 内 pid 复用且新进程恰好也挂 prefix
+         * 时，只有仍满足孤儿/超龄的才补 SIGKILL。 */
+        for (const { pid } of parsePillChromeRows(execFileSync('ps', psArgs, { encoding: 'utf8' })).filter(isStalePillChrome)) {
           if (pids.has(pid)) kill(pid, 'SIGKILL');
         }
       } catch {}

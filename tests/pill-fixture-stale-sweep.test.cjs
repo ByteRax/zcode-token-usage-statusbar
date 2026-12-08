@@ -8,7 +8,11 @@ const path = require('node:path');
 const fx = require('./helpers/pill-theme-fixture.cjs');
 
 const psArgs = ['-axww', '-o', 'pid=,ppid=,etime=,command='];
+/* ps 不可用（无 ps 或不认 -axww/-o etime=）时与夹具同口径降级：夹具本体静默吞错，进程相关用例整体跳过 */
+const psUsable = (() => { try { execFileSync('ps', psArgs, { encoding: 'utf8' }); return true; } catch { return false; } })();
+const psSkip = process.platform === 'win32' || !psUsable ? 'win32 无 ps / ps 不可用，与夹具同口径降级' : false;
 const psRows = () => fx.parsePillChromeRows(execFileSync('ps', psArgs, { encoding: 'utf8' }));
+const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test('parsePillChromeRows 只认挂在 zusage-pill-test 目录上的浏览器主进程', () => {
   const psOut = [
@@ -55,35 +59,87 @@ test('sweepStaleDirs 删超龄目录、留新鲜目录', () => {
   }
 });
 
-test('sweepStaleBrowsers 端到端：孤儿实例被真杀掉', { timeout: 20000, skip: process.platform === 'win32' ? 'win32 无 ps' : false }, async () => {
+test('sweepStaleBrowsers 端到端：孤儿实例被真杀掉', { timeout: 30000, skip: psSkip }, async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-pill-test-sweeptest-'));
-  /* 伪造实例：经 sh 后台化后随 sh 退出被收养成孤儿（ppid≤1），命令行带匹配的 --user-data-dir。
+  /* 伪造实例：子壳里后台化后随壳退出被收养成孤儿（ppid≤1），$! 落盘 pidfile 拿确定性 pid；
+   * ps 行再按该 pid 精确匹配（并行批跑时其它 pill 文件加载触发的模块级清扫与本用例同判据）。
    * 必须用脚本文件不能 -e——node 会把 -e 之后的未知旗标当坏选项秒退，假进程就活不到被清扫。
    * 刻意不用真 Chrome——本用例验证的是清扫器的发现与击杀链路。 */
   const fakeScript = path.join(temp, 'fake.js');
+  const pidFile = path.join(temp, 'fake.pid');
   fs.writeFileSync(fakeScript, 'setInterval(() => {}, 1e9);\n');
   spawn('sh', ['-c',
-    `${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} --user-data-dir=${JSON.stringify(path.join(temp, 'profile'))} >/dev/null 2>&1 &`],
+    `( ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} --user-data-dir=${JSON.stringify(path.join(temp, 'profile'))} >/dev/null 2>&1 & echo $! >${JSON.stringify(pidFile)} ) & wait`],
     { stdio: 'ignore' });
-  let row;
+  let row, fakePid = 0;
   try {
-    for (let i = 0; i < 100 && !row; i++) {   // 等 sh 退出、节点被收养（ppid≤1）且 ps 可见
+    for (let i = 0; i < 100 && !row; i++) {   // 等壳退出、节点被收养（ppid≤1）且 ps 可见
       await fx.delay(50);
-      row = psRows().find(r => r.command.includes('zusage-pill-test-sweeptest') && r.ppid <= 1);
+      if (!fakePid) { try { fakePid = Number(fs.readFileSync(pidFile, 'utf8').trim()) || 0; } catch {} }
+      row = psRows().find(r => r.command.includes('zusage-pill-test-sweeptest') && r.ppid <= 1 && (!fakePid || r.pid === fakePid));
     }
-    assert.ok(row, '伪造孤儿实例没有被 ps 看到');
-
-    const killed = fx.sweepStaleBrowsers();
-    assert.ok(killed >= 1, '清扫必须至少命中伪造孤儿');
-
-    let alive = true;
-    for (let i = 0; i < 100 && alive; i++) {
-      await fx.delay(50);
-      alive = (() => { try { process.kill(row.pid, 0); return true; } catch { return false; } })();
+    /* 并行批跑下假孤儿可能被其它 worker 的模块级清扫抢先收走——那同样是清扫链路真实生效的
+     * 证据；清扫器真坏掉时（同克隆内所有 worker 共用同一份实现）谁也收不走，本用例仍会红。 */
+    const preKilled = !row && fakePid > 0 && !isAlive(fakePid);
+    assert.ok(row || preKilled, `伪造孤儿实例没有被 ps 看到且仍存活（pid=${fakePid || '未知'}）`);
+    if (row) {
+      fx.sweepStaleBrowsers();
+      let alive = isAlive(row.pid);
+      for (let i = 0; i < 100 && alive; i++) { await fx.delay(50); alive = isAlive(row.pid); }
+      assert.ok(!alive, '孤儿实例必须在清扫（自己或并行 worker 的模块清扫）后退出');
     }
-    assert.ok(!alive, '孤儿实例必须在 SIGTERM 后退出');
   } finally {
-    if (row) { try { process.kill(row.pid, 'SIGKILL'); } catch {} }
+    if (fakePid && isAlive(fakePid)) { try { process.kill(fakePid, 'SIGKILL'); } catch {} }
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('SIGKILL 补刀前必须重过完整判据（命令行与陈旧性缺一不可）', { timeout: 25000, skip: process.platform === 'win32' ? 'win32 无 sh/ps' : false }, async () => {
+  /* 用 PATH 注入的假 ps 驱动两相实验，每相第 1 次扫描都给「孤儿、带 prefix、etime 年轻」的
+   * stale 行（真实 pid 作靶，SIGTERM 真发/真记账），第 2 次（3s 补刀轮）给同 pid 的两类复用行：
+   *   相 A：无 prefix 的无辜行——杀「按 stale pid 集合直接补 SIGKILL」（连命令行都不重查）；
+   *   相 B：带 prefix 但活父＋年轻的行——parse 认、陈旧判据不认——杀「只重查命令行、
+   *          不重查陈旧性」的中间形态（R1-A MINOR / R1-B 缺口 f）。
+   * 间谍 process.kill 记账：正确实现两相都只许 SIGTERM，多出一条 SIGKILL 即被杀。 */
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-pill-sweeptest-fakeps-'));
+  const fakeScript = path.join(temp, 'fake.js');
+  fs.writeFileSync(fakeScript, 'setInterval(() => {}, 1e9);\n');
+  const dummy = spawn(process.execPath, [fakeScript], { stdio: 'ignore' });   // 给伪行一个真实 pid 作靶
+  const counter = path.join(temp, 'n');
+  const staleRow = `  ${dummy.pid}     1       00:01 node ${fakeScript} --user-data-dir=${path.join(temp, 'zusage-pill-test-fakeps')}`;
+  const reuseRows = [
+    ['pid 复用成无 prefix 的无辜进程', `  ${dummy.pid}     1       00:01 node ${fakeScript} --user-data-dir=${path.join(temp, 'innocent-reused')}`],
+    ['pid 复用成带 prefix 的活实例（活父+年轻）', `  ${dummy.pid}  ${process.pid}       00:01 node ${fakeScript} --user-data-dir=${path.join(temp, 'zusage-pill-test-fakeps')}`],
+  ];
+  const psScript = path.join(temp, 'ps');
+  fs.writeFileSync(psScript,
+    `#!/bin/sh\nn=$(cat ${JSON.stringify(counter)} 2>/dev/null || echo 0); n=$((n+1)); echo "$n" >${JSON.stringify(counter)}\n` +
+    `if [ "$n" = 1 ]; then echo ${JSON.stringify(staleRow)}; else cat ${JSON.stringify(path.join(temp, 'row2'))}; fi\n`);
+  fs.chmodSync(psScript, 0o755);
+  const savedPath = process.env.PATH;
+  const origKill = process.kill;
+  const calls = [];
+  try {
+    for (const [label, reuseRow] of reuseRows) {
+      fs.writeFileSync(counter, '0');
+      fs.writeFileSync(path.join(temp, 'row2'), reuseRow + '\n');
+      calls.length = 0;
+      process.env.PATH = temp + path.delimiter + savedPath;
+      process.kill = function (pid, sig) { calls.push([pid, sig]); return origKill.call(process, pid, sig); };
+      let killed;
+      try {
+        killed = fx.sweepStaleBrowsers();
+        await fx.delay(3600);   // 等 3s 补刀窗口过去（假 ps 第 2 次被调即补刀轮）
+      } finally {
+        process.kill = origKill;
+        process.env.PATH = savedPath;
+      }
+      assert.equal(killed, 1, `${label}：第一轮扫描必须命中伪行（ps 替换未生效或判据坏了）`);
+      const sigs = calls.filter(([pid]) => pid === dummy.pid).map(([, sig]) => sig);
+      assert.deepEqual(sigs, ['SIGTERM'], `${label}：补刀必须重过完整判据只发 SIGTERM，实际发了：${sigs.join(',') || '无'}`);
+    }
+  } finally {
+    try { dummy.kill('SIGKILL'); } catch {}
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
