@@ -527,8 +527,8 @@ class CheckAllParseTests(unittest.TestCase):
         self.assertEqual(sorted(ordered), sorted(files), "重排只改顺序，不改集合")
         for name in check_all._SLOW_NODE_PRIORITY:
             self.assertIn(name, files, f"优先表里的 {name} 必须是真实存在的测试文件")
-        # 优先表按实测耗时从长到短：pill-theme 一族拆分后最长的两个浏览器夹具排最前
-        self.assertEqual(ordered[:2], ["tests/overlay-pill-theme-compact-interactions.test.cjs",
+        # 优先表按实测耗时从长到短：inject-main-runtime 与 pill-theme 最长夹具排最前
+        self.assertEqual(ordered[:2], ["tests/inject-main-runtime.test.cjs",
                                        "tests/overlay-pill-theme-compact-settle.test.cjs"])
         rest = ordered[len(check_all._SLOW_NODE_PRIORITY):]
         self.assertEqual(rest, sorted(rest), "其余文件维持字典序")

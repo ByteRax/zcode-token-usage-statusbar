@@ -109,14 +109,18 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
     """验证 CPU/RAM/cgroup 探测与 compute_safe_jobs 的并发预算规则。"""
 
     def test_compute_safe_jobs_local_default_formula_and_schema(self):
-        """本地默认应为 min(6, max(1, cpu//2 - 1), ram_cap)，返回字段齐全且类型合法。"""
+        """本地默认应为 min(8, max(1, cpu // 2), ram_cap)，返回字段齐全且类型合法。"""
         cases = [
-            (16, 32768, 6, 8),   # cpu//2-1=7 -> 受默认上限 6 限制，hard_cap=8
-            (14, 32768, 6, 8),   # cpu//2-1=6 -> 恰到默认上限
-            (12, 32768, 5, 8),   # cpu//2-1=5
-            (10, 32768, 4, 8),   # cpu//2-1=4 -> 10 核及以下与旧上限 4 的结果相同
-            (6, 32768, 2, 5),    # cpu//2-1=2 -> 低于 6，hard_cap=5
-            (2, 32768, 1, 1),    # cpu//2-1=0 -> 兜底 1
+            (18, 32768, 8, 8),   # 18//2=9 -> 受默认上限 8 限制，hard_cap=8
+            (16, 32768, 8, 8),   # 16//2=8 -> 恰到默认上限，hard_cap=8
+            (14, 32768, 7, 8),   # 14//2=7（配合 Python 5 片共 12 核，留 2 核）
+            (12, 32768, 6, 8),   # 12//2=6
+            (10, 32768, 5, 8),   # 10//2=5
+            (8, 32768, 4, 7),    # 8//2=4
+            (6, 32768, 3, 5),    # 6//2=3，hard_cap=5
+            (3, 32768, 1, 2),    # 3//2=1，hard_cap=2
+            (2, 32768, 1, 1),    # 2//2=1，hard_cap=1
+            (1, 32768, 1, 1),    # 1//2=0 -> 兜底 1，hard_cap=1
             (16, 3072, 2, 2),    # ram_cap=3072//1536=2 -> 压低默认与硬上限
         ]
         for cpu, ram_mb, exp_jobs, exp_hard in cases:
@@ -176,7 +180,7 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
              mock.patch.object(check_runtime, "detect_ram_available_mb", return_value=(None, "unavailable")), \
              mock.patch.object(check_runtime, "_env_says_ci", return_value=False):
             plan = check_runtime.compute_safe_jobs()
-        self.assertEqual(plan["jobs"], 5)   # min(6, max(1, 12//2 - 1)) = 5
+        self.assertEqual(plan["jobs"], 6)   # min(8, max(1, 12 // 2)) = 6
         self.assertEqual(plan["hard_cap"], 8)
         self.assertIsNone(plan["ram_available_mb"])
         self.assertEqual(plan["ram_source"], "unavailable")
@@ -214,14 +218,16 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_runtime.compute_safe_jobs(requested=bad)
 
-    def test_compute_python_jobs_default_leaves_two_cores_and_caps_at_four(self):
-        """缺省分片数 = clamp(cpu - node_jobs - 2, 1, 4)：给交互留 2 核，再多核也不超过 4 片。"""
+    def test_compute_python_jobs_default_leaves_two_cores_and_caps_at_six(self):
+        """缺省分片数 = clamp(cpu - node_jobs - 2, 1, 6)：给交互留 2 核，再多核也不超过 6 片。"""
         cases = [
-            (14, 12846, 6, 4),   # 14-6-2=6 -> 封顶 4
+            (18, 16384, 8, 6),   # 18-8-2=8 -> 封顶 6
+            (14, 12846, 8, 4),   # 14-8-2=4
+            (14, 12846, 6, 6),   # 14-6-2=6 -> 恰到 6 片上限
             (8, 8192, 4, 2),     # 8-4-2=2
             (7, 8192, 5, 1),     # 7-5-2=0 -> 兜底 1
             (4, 7000, 3, 1),     # 4-3-2=-1 -> 兜底 1
-            (32, None, 6, 4),    # 内存未知：不设内存上限，仍受 4 片封顶
+            (32, None, 6, 6),    # 内存未知：不设内存上限，仍受 6 片封顶
         ]
         for cpu, ram_mb, node_jobs, expected in cases:
             with self.subTest(cpu=cpu, ram_mb=ram_mb, node_jobs=node_jobs):
@@ -238,15 +244,15 @@ class ResourceDetectionAndBudgetTests(unittest.TestCase):
         self.assertEqual(check_runtime.compute_python_jobs(14, 512, 6)["jobs"], 1)
         self.assertIn("ram_cap=2", check_runtime.compute_python_jobs(14, 2048, 6)["reason"])
 
-    def test_compute_python_jobs_requested_clamped_to_four_and_rejects_invalid(self):
-        """显式 --python-jobs 只在 1~4 内生效（超出钳制并注明）；非正整数、布尔与非整数按用法错误拒绝。"""
+    def test_compute_python_jobs_requested_clamped_to_six_and_rejects_invalid(self):
+        """显式 --python-jobs 只在 1~6 内生效（超出钳制并注明）；非正整数、布尔与非整数按用法错误拒绝。"""
         within = check_runtime.compute_python_jobs(14, 12846, 6, requested=2)
         self.assertEqual((within["jobs"], within["clamped"]), (2, False))
         clamped = check_runtime.compute_python_jobs(14, 12846, 6, requested=9)
-        self.assertEqual((clamped["jobs"], clamped["clamped"], clamped["recommended"]), (4, True, 4))
+        self.assertEqual((clamped["jobs"], clamped["clamped"], clamped["recommended"]), (6, True, 6))
         self.assertIn("clamped", clamped["reason"])
-        # 显式值不再被缺省公式压低（小机器上仍可按需多开，上限 4）
-        self.assertEqual(check_runtime.compute_python_jobs(4, 7000, 3, requested=3)["jobs"], 3)
+        # 显式值不再被缺省公式压低（小机器上仍可按需多开，上限 6）
+        self.assertEqual(check_runtime.compute_python_jobs(4, 7000, 3, requested=5)["jobs"], 5)
         for bad in (0, -1, True, False, 2.0, "2", [2]):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):

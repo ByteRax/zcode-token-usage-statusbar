@@ -251,6 +251,18 @@ class AstRuleTests(TreeCase):
     def test_system_path_probes_must_be_guarded(self):
         self.mini({"a.py": "def find():\n    p = Path('/Applications/ZCode.app/Contents/Resources/app.asar')\n    return p.is_file()\n"})
         self.assertEqual([h["id"] for h in self.run_only("CV-44")], ["CV-44"])
+        # 含换页符 \x0c 与 Unicode 行分隔符 \u2028 时行号切分不得错位漏报；非 UTF-8 编码声明文件在 CV-40 后也不得发生列偏移漏报
+        self.put("a.py", "hdr = 'a" + chr(12) + "b\u2028c'\ndef find():\n    p = Path('/Applications/ZCode.app')\n    return p.is_file()\n")
+        self.assertEqual([h["id"] for h in self.run_only("CV-44")], ["CV-44"])
+        (self.root / "a.py").write_bytes(
+            ("# -*- coding: gbk -*-\ndef find():\n    p = Path('/Applications/ZCode.app')\n    _ = '中文'; return p.is_file()\n").encode("gbk")
+        )
+        self.assertEqual([h["id"] for h in cc.run_all(str(self.root), only=["CV-40", "CV-44"])[0]], ["CV-44"])
+        (self.root / "a.py").write_bytes(b"\xef\xbb\xbfimport requests\n")
+        self.assertEqual(
+            [h["id"] for h in cc.run_all(str(self.root), only=["CV-40", "CV-41"])[0]],
+            [h["id"] for h in self.run_only("CV-41")],
+        )
         self.put("a.py", "def find():\n    p = Path('/Applications/ZCode.app/Contents/Resources/app.asar')\n    try:\n        return p.is_file()\n    except (OSError, PermissionError):\n        return False\n")
         self.assertEqual(self.run_only("CV-44"), [])
         self.put("a.py", "def find(pi):\n    return _safe_is_file(pi.ASAR)\n")

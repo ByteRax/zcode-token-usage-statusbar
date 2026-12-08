@@ -415,22 +415,23 @@ def without_live_suites(node_files, allow_live):
 
 _SLOW_NODE_PRIORITY = (
     # 实证长尾文件优先调度（LPT）：让最重文件从第 0 秒起跑，集合与覆盖率完全不变。
-    # 顺序是 2026-12-06 逐文件单跑的墙钟（pill-theme 一族取拆分后的实测）。pill-theme 一族原是一个约 200 秒的
-    # 单文件（全量的关键路径），已按顶层用例拆成九个，现在最长的也只要半分钟左右；排序对总用时的影响已经很小，
-    # 留着它只求长尾别落在最后。实测按它排序单跑 Node 不会让那几个等文件事件的用例变红
-    "tests/overlay-pill-theme-compact-interactions.test.cjs",
+    # 顺序按 JUnit 实测文件耗时从长到短排列（inject-main-runtime 与 pill-theme 九兄弟排最前）。
+    "tests/inject-main-runtime.test.cjs",
     "tests/overlay-pill-theme-compact-settle.test.cjs",
+    "tests/overlay-pill-theme-compact-interactions.test.cjs",
     "tests/overlay-pill-theme-compact-speed-slot.test.cjs",
-    "tests/overlay-pill-theme-review-safety.test.cjs",
     "tests/fastfetch-manager.test.cjs",
+    "tests/overlay-pill-theme-review-safety.test.cjs",
     "tests/overlay-pill-theme.test.cjs",
     "tests/overlay-pill-theme-speed-slot.test.cjs",
+    "tests/overlay-pill-theme-speed-slot-narrow.test.cjs",
+    "tests/overlay-pill-theme-regressions-misc.test.cjs",
     "tests/extension-market.test.cjs",
-    "tests/market-lifecycle.test.cjs",
-    "tests/pet-store.test.cjs",
-    "tests/inject-project-icons.test.cjs",
     "tests/inject-market-settings.test.cjs",
+    "tests/pet-store.test.cjs",
     "tests/overlay-usage-detail-dialog.test.cjs",
+    "tests/inject-project-icons.test.cjs",
+    "tests/market-lifecycle.test.cjs",
     "tests/quota-client.test.cjs",
     "tests/fastfetch-e2e.test.cjs",
     "tests/pet-service.test.cjs",
@@ -1394,7 +1395,7 @@ def _parse(argv):
                         help="调试口 9229 在听时也跑真机几何套件（缺省摘掉：它们会连上正在运行的 ZCode 并改它的视口）")
     parser.add_argument("--jobs", type=_positive_int, default=None, help="Node 测试文件并发数（正整数，仍受机器安全上限约束）")
     parser.add_argument("--python-jobs", type=_positive_int, default=None,
-                        help="Python 测试分片数（1~4 的正整数；缺省按可用 CPU 推导）")
+                        help="Python 测试分片数（1~6 的正整数；缺省按可用 CPU 推导）")
     parser.add_argument("--report-json", default=None, help="原子写出结构化 JSON 报告到该路径（拒绝覆盖仓库已跟踪文件）")
     parser.add_argument("--node", default="node", help="Node 可执行文件，默认 node")
     parser.add_argument("--mem-mb", type=_positive_int, default=WATCH_DEFAULT_MB,
