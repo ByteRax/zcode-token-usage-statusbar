@@ -688,7 +688,6 @@
         "src/market/**",
         "plugins/zcode-token-usage-statusbar/market-engine.cjs",
         "plugins/zcode-token-usage-statusbar/extension-market.cjs",
-        "plugins/zcode-token-usage-statusbar/market_mcp.py",
         "scripts/build_market.py"
       ],
       "required_quick": [
@@ -705,12 +704,11 @@
         "tests/extension-market.test.cjs"
       ],
       "python_patterns": [
-        "tests/test_market_mcp.py",
         "tests/test_plugin_package.py",
         "tests/test_release_tool.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "市场行情引擎六层分片与插件目录内的生成物、原生扩展挂载与默认关闭的 MCP 服务（行情视图页面归 fam_extension；跨层符号改动必跑 market-product）"
+      "reason": "市场行情引擎六层分片与插件目录内的生成物、原生扩展挂载（行情视图页面归 fam_extension；跨层符号改动必跑 market-product）"
     },
     {
       "id": "fam_engine_patch",

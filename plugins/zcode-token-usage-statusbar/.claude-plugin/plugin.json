@@ -176,7 +176,6 @@
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",
       "plugins/zcode-token-usage-statusbar/market-engine.cjs",
-      "plugins/zcode-token-usage-statusbar/market_mcp.py",
       "plugins/zcode-token-usage-statusbar/assets_query.py",
       "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
       "plugins/zcode-token-usage-statusbar/extension-view-assets.js",

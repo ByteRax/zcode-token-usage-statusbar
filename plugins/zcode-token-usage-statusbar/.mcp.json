@@ -7,14 +7,6 @@
         "${ZCODE_PLUGIN_ROOT}/usage_mcp.py"
       ],
       "enabled": true
-    },
-    "market": {
-      "type": "stdio",
-      "command": "zcode-python",
-      "args": [
-        "${ZCODE_PLUGIN_ROOT}/market_mcp.py"
-      ],
-      "enabled": false
     }
   }
 }

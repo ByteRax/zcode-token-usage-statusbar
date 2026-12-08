@@ -4,12 +4,12 @@
 ## 1. 不变的边界
 - **准入 fail-closed**：数据源能否使用只看 `src/market/providers/01-admission.cjs` 的登记表；`BLOCKED` 的源不注册、不路由、不发请求，用户配置不能覆盖。没有已登记的源时任何查询都是 `unavailable`——这是预期，不是缺陷。
 - **产物只在插件目录**：`market-engine.cjs` 由 `scripts/build_market.py` 生成，登记在 `sync_plugin.py` 的 `PLUGIN_ONLY_FILES`；不进 `FILES`、不进运行目录、不走 `deploy_hot.py`。改分片必须先重建再跑测试（`tests/market-product.test.cjs` 打的是构建产物）。
-- **默认关闭、零足迹**：`market_enabled` 缺省 `false`；关闭时不 `require` 引擎、不建目录、不监听、不联网。MCP 只看 `.mcp.json` 的 `market.enabled` 与总开关（第二道门删，ADR D34）。
+- **默认关闭、零足迹**：`market_enabled` 缺省 `false`；关闭时不 `require` 引擎、不建目录、不监听、不联网。行情 MCP 已整体移除（第二道门此前已删，ADR D34）。
 - **owner 唯一**：同一数据目录同一时刻只有一个 owner（本机套接字 listen 的原子性裁决）；peer 只读代理、不采集。
 - **准入证据照实写**：证据条目的 `kind` 没有校验；批准不是供应方许可时，证据与规格都写「维护者决定」，不写「已授权」。
 
 ## 2. 陷阱
-- **套接字路径长度上限的阈值按 CPython 取，不按 Node 实测取**：MCP 服务是 Python，CPython 对 ≥104 直接报 `AF_UNIX path too long`。
+- **套接字路径长度上限的阈值按 CPython 取，不按 Node 实测取**：CPython 对 ≥104 直接报 `AF_UNIX path too long`，引擎网关绑定同受此限。
 - **回归用例不要依赖修复才加的旋钮**：把被修的文件整体退回修复前，用例也必须变红。
 - **提供方夹具按真实交易时段铺**（`aShareM5Bars()`）：不要为了过守卫把数据铺成连续 26.7 小时。
 - **实机判断视图可见要按外壳在主页面里的几何**：确认新建草稿成功后宿主会收起侧栏视图（frame 还活着但不可见），不能拿「frame 里有 `mktDiag`」当可见。

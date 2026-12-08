@@ -59,7 +59,6 @@
     "test_legacy_mcp_dedupe.py": 38.9,
     "test_main_gen_protocol.py": 23.1,
     "test_main_gen_sync.py": 127.3,
-    "test_market_mcp.py": 1148.8,
     "test_mcp_monitor_revive.py": 191.3,
     "test_mobile_relay_install.py": 2168.6,
     "test_mobile_relay_patch.py": 4354.9,

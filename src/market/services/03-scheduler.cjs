@@ -3,7 +3,7 @@
  *   setInterval（D15）；disable()/dispose() 同步清空待触发定时器。
  * - 需求租约：demand.expiresAt 过期即回收；unsubscribe 立即回收；订阅数 ≤64。
  * - 优先级：priority=0（前台）先于 1（后台）；并发闸内交替放行避免后台饥饿。
- * - 并发闸：全局 4、单源 2，覆盖 UI / MCP / 手动刷新。
+ * - 并发闸：全局 4、单源 2，覆盖 UI / 手动刷新（MCP 消费方已移除）。
  * - 降频：hidden 暂停；background TTL×4；同一资产连续 3 次刷新 providerTimestamp 无前进
  *   → 间隔 ×2，上限 15min，恢复前进立即还原。
  * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。 */

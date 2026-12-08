@@ -415,7 +415,7 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | PROD-06 | 真机缺陷回归（零桩）：真实服务发出的事件经 `L.onEvent` 送达且带选举代际；不带关键字的 `instrument.search` 列出目录全表 37 项、零上游请求；挂载层自选快照的 `catalog` 是全表 | G06 G12 |
 | PROD-07 | 自选目录名称是字符串且随快照语言取值（中文「现货黄金」/ 英文「Spot Gold」）——引擎的 `name` 是 `{zh,en}`，原样交给页面会显示成 `[object Object]` | G12 |
 | PROD-08 | 端点路径超长（挂载层 + 真实引擎）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=endpoint-too-long`；数据分节按错误降级、自选不造数据 | G06 G10 |
-| PROD-W1 | Windows 上行情引擎不启动（挂载层 + 真实引擎；只在 Windows 上运行）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=platform-unsupported`；数据分节按错误降级、自选不造数据。其余 `MC-LC` / `MC-GW` / `MC-PROD` 与 `tests/test_market_mcp.py` 只在 POSIX 上运行，Windows 上显式跳过并写原因（架构分册 §5.8） | G06 G10 |
+| PROD-W1 | Windows 上行情引擎不启动（挂载层 + 真实引擎；只在 Windows 上运行）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=platform-unsupported`；数据分节按错误降级、自选不造数据。其余 `MC-LC` / `MC-GW` / `MC-PROD` 只在 POSIX 上运行，Windows 上显式跳过并写原因（架构分册 §5.8）（2026-12-09 修订：`tests/test_market_mcp.py` 已随 MCP 服务删除） | G06 G10 |
 
 ### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
 

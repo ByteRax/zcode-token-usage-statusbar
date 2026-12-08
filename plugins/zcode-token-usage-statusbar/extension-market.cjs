@@ -1219,7 +1219,7 @@ function createMarketMount(ctx, deps) {
     try { atomicWriteText(runtimeDir, MARKET_STATUS_FILE, JSON.stringify(buildStatusFile())); } catch { diag("status_write_failed"); }
   }
 
-  /* ---- 引擎启动（异步，不占激活预算）。触发器：chip / view / mcp / demand / boot / config ---- */
+  /* ---- 引擎启动（异步，不占激活预算）。触发器：chip / view / demand / boot / config（历史注：mcp 触发已随 MCP 服务移除） ---- */
   async function startEngineIfNeeded(trigger) {
     if (!cfg.market_enabled || deactivated) return;
     engine.startTriggers.add(trigger);
