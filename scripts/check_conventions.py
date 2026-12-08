@@ -16,12 +16,16 @@ usage: check_conventions.py [--root DIR] [--only ID[,ID…]] [--list] [--report 
 """
 import argparse
 import ast
+import codecs
+import functools
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import sysconfig
+import tokenize
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -209,8 +213,8 @@ TEXT_ENCODING_BASELINE = 21
 DISTRIBUTED_NAMES = ("FILES", "STANDALONE_RUNTIME_FILES", "PLUGIN_RUNTIME_FILES", "PLUGIN_ONLY_FILES", "COLD_FILES", "RELEASE_PLUGIN_FILES")
 
 
-def glob_match(rel, pattern):
-    """路径 glob：* 不跨目录，** 跨目录。"""
+@functools.lru_cache(maxsize=None)
+def _compile_glob(pattern):
     rx = "^"
     i = 0
     while i < len(pattern):
@@ -227,7 +231,17 @@ def glob_match(rel, pattern):
         else:
             rx += re.escape(ch)
             i += 1
-    return re.match(rx + "$", rel) is not None
+    return re.compile(rx + "$")
+
+
+@functools.lru_cache(maxsize=None)
+def _compile_rule_rx(pattern):
+    return re.compile(pattern, re.M)
+
+
+def glob_match(rel, pattern):
+    """路径 glob：* 不跨目录，** 跨目录。"""
+    return _compile_glob(pattern).match(rel) is not None
 
 
 def strip_js_comments(src):
@@ -245,7 +259,7 @@ class Ctx(object):
             for fn in sorted(fns):
                 self.files.append(os.path.relpath(os.path.join(dp, fn), str(self.root)).replace(os.sep, "/"))
         self.files.sort()
-        self._raw, self._stripped = {}, {}
+        self._raw, self._stripped, self._matched, self._ast = {}, {}, {}, {}
         self.notes = []
 
     def read(self, rel):
@@ -266,7 +280,19 @@ class Ctx(object):
         return self.js(rel) if stripped else self.read(rel)
 
     def matching(self, globs):
-        return [rel for rel in self.files if any(glob_match(rel, g) for g in globs)]
+        key = tuple(globs)
+        if key not in self._matched:
+            compiled = [_compile_glob(g) for g in key]
+            self._matched[key] = tuple(rel for rel in self.files if any(rx.match(rel) for rx in compiled))
+        return self._matched[key]
+
+    def py_ast(self, rel):
+        if rel not in self._ast:
+            try:
+                self._ast[rel] = ast.parse(self.read(rel))
+            except SyntaxError:
+                self._ast[rel] = None
+        return self._ast[rel]
 
 
 def line_of(text, pos):
@@ -279,11 +305,13 @@ def violation(ctx, rule_id, rel, line, title, detail=""):
 
 def eval_regex_rule(rule, ctx):
     out, total = [], 0
+    rx = _compile_rule_rx(rule["pattern"])
+    exc = [_compile_glob(g) for g in rule.get("except", ())]
     for rel in ctx.matching(rule["globs"]):
-        if any(glob_match(rel, g) for g in rule.get("except", ())):
+        if exc and any(e.match(rel) for e in exc):
             continue
         text = ctx.text(rel, rule.get("strip_comments", False))
-        for m in re.finditer(rule["pattern"], text, re.M):
+        for m in rx.finditer(text):
             total += 1
             if rule["kind"] == "forbid":
                 out.append(violation(ctx, rule["id"], rel, line_of(text, m.start()), rule["title"], m.group(0)[:80]))
@@ -307,12 +335,10 @@ def eval_json_fences(rule, ctx):
 
 def iter_py(ctx, globs):
     for rel in ctx.matching(globs):
-        src = ctx.read(rel)
-        try:
-            tree = ast.parse(src)
-        except SyntaxError:
+        tree = ctx.py_ast(rel)
+        if tree is None:
             continue
-        yield rel, src, tree
+        yield rel, ctx.read(rel), tree
 
 
 def check_py38_syntax(ctx):
@@ -320,7 +346,19 @@ def check_py38_syntax(ctx):
     for rel in ctx.matching(["**/*.py"]):
         try:
             with open(str(ctx.root / rel), "rb") as fh:
-                ast.parse(fh.read(), filename=rel, feature_version=(3, 8))
+                raw = fh.read()
+            tree = ast.parse(raw, filename=rel, feature_version=(3, 8))
+            if not raw.startswith(b"\xef\xbb\xbf"):
+                if raw.isascii():
+                    ctx._ast.setdefault(rel, tree)
+                else:
+                    try:
+                        raw.decode("utf-8")
+                        enc = codecs.lookup(tokenize.detect_encoding(io.BytesIO(raw).readline)[0]).name
+                    except (UnicodeDecodeError, LookupError, SyntaxError):
+                        enc = None
+                    if enc == "utf-8":
+                        ctx._ast.setdefault(rel, tree)
         except SyntaxError as exc:
             out.append(violation(ctx, "CV-40", rel, exc.lineno or 0, CUSTOM_TITLES["CV-40"], str(exc.msg)[:80]))
         except (OSError, ValueError):
@@ -397,9 +435,8 @@ def check_stdlib_only(ctx):
     local |= {os.path.basename(rel)[:-3] for rel in ctx.files if rel.endswith(".py") and rel.startswith("plugins/")}
     out = []
     for rel in distributed_py(ctx):
-        try:
-            tree = ast.parse(ctx.read(rel))
-        except SyntaxError:
+        tree = ctx.py_ast(rel)
+        if tree is None:
             continue
         ext = sorted(m for m in imported_top_levels(tree) if m not in std and m not in local)
         if ext:
@@ -409,7 +446,13 @@ def check_stdlib_only(ctx):
 
 def check_test_sibling_import(ctx):
     out = []
-    for rel, src, tree in iter_py(ctx, ["tests/test_*.py"]):
+    for rel in ctx.matching(["tests/test_*.py"]):
+        src = ctx.read(rel)
+        if "test_" not in src or "import" not in src:
+            continue
+        tree = ctx.py_ast(rel)
+        if tree is None:
+            continue
         for n in ast.walk(tree):
             if isinstance(n, ast.ImportFrom) and n.module and re.match(r"test_\w+", n.module):
                 out.append(violation(ctx, "CV-42", rel, n.lineno, CUSTOM_TITLES["CV-42"], "from %s import …" % n.module))
@@ -444,11 +487,16 @@ def check_safe_system_probe(ctx):
     out = []
     for rel in distributed_py(ctx):
         src = ctx.read(rel)
-        try:
-            tree = ast.parse(src)
-        except SyntaxError:
+        if "/Applications" not in src:
             continue
+        tree = ctx.py_ast(rel)
+        if tree is None:
+            continue
+        lines = src.split("\n")
         for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+            end_ln = getattr(fn, "end_lineno", None) or len(lines)
+            if not any("/Applications" in ln for ln in lines[max(0, fn.lineno - 1):end_ln]):
+                continue
             seg = ast.get_source_segment(src, fn) or ""
             if "/Applications" not in seg:
                 continue
@@ -466,7 +514,13 @@ def check_safe_system_probe(ctx):
 
 def check_subprocess_text_encoding(ctx):
     out = []
-    for rel, src, tree in iter_py(ctx, ["tests/**/*.py"]):
+    for rel in ctx.matching(["tests/**/*.py"]):
+        src = ctx.read(rel)
+        if "text" not in src:
+            continue
+        tree = ctx.py_ast(rel)
+        if tree is None:
+            continue
         for n in ast.walk(tree):
             if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("run", "Popen", "check_output", "call", "check_call")):
                 continue

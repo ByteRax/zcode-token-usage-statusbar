@@ -1,6 +1,6 @@
 name: Tests
 
-# 仓库测试：按 AGENTS.md §6 的一键脚本 scripts/check_all.py 每天及手动运行完整回归。
+# 仓库测试：按一键脚本 scripts/check_all.py 定义的三平台完整回归工作流（当前已禁用：去除了每日定时触发并在 job 级设 if: false，避免消耗 runner 分钟与阻塞开发流）。
 # 覆盖边界（不能把 CI 当成全门禁）：
 # - 三个平台只覆盖「仓库测试套件」：Linux x64 / Windows x64 / macOS arm64。
 #   最新 ZCode 已不支持 macOS Intel，不再调度 macOS x64。真机 Electron 验收与性能（A11）不在这里。
@@ -8,17 +8,15 @@ name: Tests
 #   发布链不在这里跑，仍由人工 / 隔离实例门禁承担；按环境跳过的用例由 check_all.py 汇总报告。
 # - Pillow 只装在 CI 与开发环境（图集 QA 用例的真实解码），不是最终用户的运行依赖。
 # - Node 取 26：本仓测试依赖新版 node:test 行为（Node 22 上 main 基线即 162 例红），插件运行时用的是
-#   ZCode 自带 Node，与此无关。Python 兼容目标 3.8（AGENTS.md §1）不在矩阵里：GitHub 的 3.8 构建自带的 SQLite
+#   ZCode 自带 Node，与此无关。Python 兼容目标 3.8 不在矩阵里：GitHub 的 3.8 构建自带的 SQLite
 #   太旧（不认 SQL 数字下划线分隔符），两条既有用例会报错，3.8 档以开发机全量结果为证据。
 # - 现状说明（2026-12-02 首次在 main 上试跑；2026-12-03 平台基线修复批）：此前 Windows / Linux 上
 #   main 自身即有既有失败，已按逐腿取证修复：浏览器夹具启动预算与 Linux 沙箱旗标、fastfetch A05
 #   路径长度（runner 深 HOME）、quota cfg stamp 补 birthtime（Linux inode 复用）、性能基线 CI 宽档、
 #   图标 store 夹具定时器钳制、N3 时区分离断言；Windows account-hub 一组（ACL 域）由 PR #646 处理。
 #   本工作流如实反映，不以「已知失败白名单」放行；新增失败请对照 main 同提交的结果归因。
-#   三平台回绿的最终实证以每天 04:00 定时全矩阵为准。
+#   本工作流当前默认禁用；确需三平台实证须先获用户同意，临时解除 if: false 后再手动触发。
 on:
-  schedule:
-    - cron: '0 20 * * *' # 北京时间次日 04:00
   workflow_dispatch:
 
 permissions: read-all
@@ -29,6 +27,7 @@ concurrency:
 
 jobs:
   check_all:
+    if: false
     name: check_all (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

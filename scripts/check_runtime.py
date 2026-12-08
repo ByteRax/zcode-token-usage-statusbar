@@ -384,7 +384,7 @@ def compute_safe_jobs(requested=None, is_ci=None):
     """Compute a safe parallel-job budget for heavy check runs.
 
     ram_cap = max(1, ram_available_mb // 1536) when RAM is known (never
-    invented when unknown). Local default: min(6, max(1, cpu//2 - 1),
+    invented when unknown). Local default: min(8, max(1, cpu // 2),
     ram_cap). CI default: min(4, max(1, cpu-1), ram_cap), forced to 1 when
     available RAM < 3072 MB. hard_cap = min(8, max(1, cpu-1), ram_cap).
     An explicit positive `requested` is clamped to hard_cap; anything else
@@ -419,10 +419,9 @@ def compute_safe_jobs(requested=None, is_ci=None):
             rec = 1
             ram_forced_one = True
     else:
-        # 本地缺省上限 6（2026-12-06 起由 4 提上来）：14 核为 6、12 核为 5、10 核及以下不变；CI 不变。
-        # 这只是 Node 运行器自己的并发：Python 分片（compute_python_jobs）另算，两套并行期间
-        # 忙进程可到 10 个（14 核机器上约一分半）。嫌机器卡就用 --jobs / --python-jobs 调低
-        rec = _cap_by_ram(min(6, max(1, cpu_avail // 2 - 1)))
+        # 本地缺省上限 8：取 cpu//2 给 Node，配合 compute_python_jobs 留 2 核给桌面交互
+        # （16 核 Node 8 + Py 6、14 核 Node 7 + Py 5、12 核 Node 6 + Py 4）。嫌机器卡就用 --jobs / --python-jobs 调低
+        rec = _cap_by_ram(min(8, max(1, cpu_avail // 2)))
 
     hard_cap = _cap_by_ram(min(8, max(1, cpu_avail - 1)))
 
@@ -438,10 +437,10 @@ def compute_safe_jobs(requested=None, is_ci=None):
         clamped = False
         if ram_cap is not None:
             reason = "%s default: min(%d, cpu-derived, ram_cap=%d)" % (
-                "ci" if is_ci else "local", 4 if is_ci else 6, ram_cap)
+                "ci" if is_ci else "local", 4 if is_ci else 8, ram_cap)
         else:
             reason = "%s default: min(%d, cpu-derived) [ram unknown]" % (
-                "ci" if is_ci else "local", 4 if is_ci else 6)
+                "ci" if is_ci else "local", 4 if is_ci else 8)
         if ram_forced_one:
             reason += "; ram<3072MB forced jobs=1"
 
@@ -458,7 +457,7 @@ def compute_safe_jobs(requested=None, is_ci=None):
     }
 
 
-PYTHON_JOBS_MAX = 4
+PYTHON_JOBS_MAX = 6
 
 
 def compute_python_jobs(cpu_available, ram_available_mb, node_jobs, requested=None):
@@ -467,7 +466,7 @@ def compute_python_jobs(cpu_available, ram_available_mb, node_jobs, requested=No
     Node runner).
 
     Default: clamp(cpu_available - node_jobs - 2, 1, PYTHON_JOBS_MAX) — two
-    cores stay free for interactive use, and more than 4 shards buys nothing
+    cores stay free for interactive use, and more than 6 shards buys nothing
     because the slowest single file bounds a shard. When RAM is known the
     default is also capped by max(1, ram_available_mb // 1024). An explicit
     positive `requested` is clamped to PYTHON_JOBS_MAX; anything else raises
