@@ -2395,11 +2395,16 @@
       var pct = ratio * 100;
       var rounded = Math.round(pct);
       var display;
-      if (ratio > 0 && rounded === 0) display = "<1%";
-      else if (ratio < 1 && rounded === 100) display = "<100%";
-      else if (statCacheBandOf(rounded / 100) !== band) {
-        var d2 = pct.toFixed(2);
-        display = statCacheBandOf(parseFloat(d2) / 100) !== band ? ("<" + rounded + "%") : (d2 + "%");
+      if ((ratio > 0 && rounded === 0) || (ratio < 1 && rounded === 100) ||
+          statCacheBandOf(rounded / 100) !== band) {
+        /* v712（用户裁决「展示实际」）：正值不显 0、非满值不显 100、进位不跨档——
+         * 一律改用两位小数实际值（向下截断：d2 ∈ [档下界, pct]，永不跨档）；
+         * pct<0.005 的极端极小值向上取整到 0.01%（仍 very-low 不跨）。
+         * hover title 恒有精确比率与两个原始数值。 */
+        var p2 = Math.round(pct * 1e10) / 1e10;   // 浮点归一：3999/10000*100 在 IEEE754 里是 39.9899…，先恢复数学真值
+        var scaled = Math.round(p2 * 10000);      // 4 位十进制整数（整数路径截断，floor 浮点往返本身有损：69.99→69.98 实测）
+        var d2 = Math.floor(scaled / 100) / 100;
+        display = (d2 > 0 ? d2 : Math.ceil(scaled / 100) / 100).toFixed(2) + "%";
       }
       else display = rounded + "%";
       return { state: "valid", ratio: ratio, display: display, band: band, cls: CACHE_BAND_META[band].cls, reason: null };

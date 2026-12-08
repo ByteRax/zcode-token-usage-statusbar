@@ -245,7 +245,7 @@ test('v711 §10.2 构成条零值语义：真实 0 画 0% 在轨、微小值连�
   const tinyTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 4, output: 300, reasoning: 1 } }), 'turn').tip);
   assert.match(tinyTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0\.4%">/, '4/1000 连续宽度 0.4%（不按舍入 0% 吞）');
   assert.match(tinyTip, /<span class="zu-comp-fill" style="width:0\.3333%">/, '1/300 连续宽度 0.3333%');
-  assert.match(tinyTip, /data-zu-cache-band="very-low">&lt;1%<\/div>/, '命中率文本显 <1%（不把正值舍成 0%）');
+  assert.match(tinyTip, /data-zu-cache-band="very-low">0\.40%<\/div>/, '命中率文本显 0.40%（v712 展示实际：两位截断不把正值舍成 0%，也不用 <1%）');
   const onePctTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 5, output: 200, reasoning: 1 } }), 'turn').tip);
   assert.match(onePctTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0\.5%">/, '5/1000 连续宽度 0.5%');
   assert.match(onePctTip, /<span class="zu-comp-fill" style="width:0\.5%">/, '1/200 连续宽度 0.5%');

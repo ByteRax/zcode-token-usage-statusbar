@@ -1,5 +1,6 @@
 'use strict';
 /* tests/overlay-usage-inspector-31.test.cjs —— Usage Inspector 3.1 全新契约测试（A08b 独占文件）。
+ * v712：缓存命中率展示裁决「展示实际」——跨档/触界场景一律两位小数实际值（向下截断），不再用 <N% 约等形态。
  * 覆盖 contracts/contract.json + 05_ACCEPTANCE.md G01–G12 必测矩阵：
  *   G01 三密度×五范围一致性（差异仅 data-zu-density 与模型 3/6/8、项目 3/5/8 切片）
  *   G02 statCacheEval 全 18 契约向量 + 近边界/NaN/Infinity + 构成条连续 raw 宽度 + 第 2 瓦片独立
@@ -268,11 +269,11 @@ test('G02 statCacheEval：契约 18 向量 + 近边界/NaN/Infinity 的 state/ba
     ['100', 50, 'invalid', null, '—'],
     [100, '0', 'invalid', null, '—'],
     /* 任务追加近边界与非数字 + A10-R1 超近阈值 ±0.005pp 不跨档 */
-    [10000, 1, 'valid', 'very-low', '<1%'],
-    [10000, 9999, 'valid', 'high', '<100%'],
-    [100000, 89999, 'valid', 'good', '<90%'],
-    [100000, 69999, 'valid', 'low', '<70%'],
-    [100000, 39999, 'valid', 'very-low', '<40%'],
+    [10000, 1, 'valid', 'very-low', '0.01%'],
+    [10000, 9999, 'valid', 'high', '99.99%'],
+    [100000, 89999, 'valid', 'good', '89.99%'],
+    [100000, 69999, 'valid', 'low', '69.99%'],
+    [100000, 39999, 'valid', 'very-low', '39.99%'],
     [NaN, 0, 'invalid', null, '—'],
     [10000, NaN, 'invalid', null, '—'],
     [Infinity, 0, 'invalid', null, '—'],
@@ -316,7 +317,7 @@ test('G02 渲染级：命中率不可算时第 2 瓦片缓存读取仍独立呈�
   const sbxRaw = mkSandbox({ fmt: v => (v >= 10000 ? (v / 10000).toFixed(2) + '万' : String(v)) });
   const extRaw = extOf(tipOf(sbxRaw, dRaw, 'today'));
   assert.match(extRaw, /title="缓存命中率 89\.999%（缓存读取 89999 \/ 输入 100000/, 'hover title 保留精确比率与两原始数值');
-  assert.match(extRaw, /&lt;90%/, '超近阈值显示 <90% 不跨档');
+  assert.match(extRaw, /89\.99%/, '超近阈值显示两位实际值 89.99% 不跨档（v712 展示实际）');
   const d2 = baseData();
   d2.today.input = null; d2.today.cache_read = null;
   assert.match(extOf(tipOf(sbx, d2, 'today')), /缓存读取<\/div><div class="zu-ext-tv">—</, '未知读取显 —');
