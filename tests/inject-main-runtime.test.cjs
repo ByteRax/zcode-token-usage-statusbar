@@ -40,7 +40,7 @@ test("[H16/H40] a deployed git domain swap takes effect in the same process: new
   const intervalsBefore = h.intervals.length;
   const firstWatch = h.repoWatches();
   assert.equal(firstWatch.length, 2, "工作区 + 仓库元数据目录各一个 watcher");
-  assert.equal(firstWatch[0].opts.recursive, true, "macOS/Windows 工作区递归监听");
+  assert.equal(firstWatch[0].opts.recursive, process.platform !== "linux", "工作区监听：macOS/Windows 递归，Linux 非递归（domain-git.cjs gitWatchOne 的平台门）");
   const pushCountBefore = wc.pushes.length;
   assert.ok(wc.pushes.some((js) => js.includes('"ahead":1')), "换代前：状态已推送");
 

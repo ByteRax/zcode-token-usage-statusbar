@@ -479,7 +479,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertFalse(plist.exists())
             self.assertFalse(self.pi.launchd_watcher_status(home_dir=self.home))
 
-    @unittest.skipUnless(os.name == "posix", "launchd 安装在非 POSIX 平台门下本就不启用，隔离断言只在 POSIX 有意义（v670 随批顺修 #769 用例的 Windows ERROR）")
+    @unittest.skipUnless(sys.platform == "darwin", "launchctl 隔离断言只对 macOS 有意义：Linux 上 install_launchd_watcher 不带 home_dir 时按平台门直接返回 False（v670 的 POSIX 门过宽，四平台 CI 首跑即红）")
     def test_redirected_home_or_no_monitor_never_calls_real_launchctl(self):
         with mock.patch.dict(os.environ, {"HOME": str(self.home), "ZUSAGE_NO_MONITOR": "1"}), \
              mock.patch.object(self.pi.subprocess, "run", side_effect=AssertionError("must not call launchctl in isolated test home")):
@@ -500,7 +500,7 @@ class LaunchdWatcherTests(unittest.TestCase):
                                                 log_path=self.runtime / "w.log"))
             m_install.assert_not_called()
 
-    @unittest.skipUnless(os.name == "posix", "launchctl argv 序列断言只在 POSIX 有意义（Windows 无 launchctl）")
+    @unittest.skipUnless(sys.platform == "darwin", "launchctl argv 序列与注册失败回收只在 macOS 执行（Linux 无 launchctl，注册段按平台跳过、恒返回 True）")
     def test_launchd_registration_failure_leaves_no_plist_behind(self):
         """v671：bootstrap 与 legacy load 全败时回收 plist（RunAtLoad 不再于下次登录静默激活），
         并钉 launchctl argv 序列（原桩只喂 returncode，参数写错也全绿）。"""
@@ -659,7 +659,11 @@ class LaunchdWatcherTests(unittest.TestCase):
         不能指向用户可写的 RUNTIME/patch_install.py（用户改写该文件即用户→root 提权）。"""
         staged_base = self.root / "stage-base2"
         (self.runtime / "patch_install.py").write_text("# v671 watch entry\n", encoding="utf-8")
+        # 系统级判定还要求 asar 不在「用户家目录」之下：CI 把 TMPDIR 设在 HOME 里（runner.temp），
+        # 夹具的 asar 就落在真实 HOME 下被判成用户级，所以把用户家目录钉到 asar 之外。
         with mock.patch.object(self.pi.os, "geteuid", return_value=0), \
+             mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": ""}), \
+             mock.patch.object(self.pi, "_launchd_home", return_value=self.root / "elsewhere-home"), \
              mock.patch.object(self.pi, "_ensure_root_owned_dir", return_value=True), \
              mock.patch.object(self.pi, "SYSTEM_WATCH_SCRIPT_DIR", staged_base):
             path_file, svc_file, is_sys, path_txt, svc_txt = self.pi._prepare_systemd_spec(
