@@ -202,26 +202,34 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
             "plan_report_sha256": None, "full_report_verdict": (full_report or {}).get("verdict")}
 
 
-def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
+def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True, flake_files=()):
     """聚合增强行 → proof 统计（对抗审查 2026-12-08 收紧后的口径）。
 
     - 基线参照行不是候选；full 无报告/失败定位不了（can_localize=False）的行不作数——
       没有可信的完整发现集就没有对照可言，宁可少计不可虚计。
     - 假放行样本只对「有资格走 scoped」的候选成立，且要求失败可定位。
-    - 对抗候选必须「真被 full 抓到」（verdict=FAILED 且有候选新增失败）才计入——
-      没咬合的变异是无效变异（与测试纪律「启动即崩不算击杀」同款），单列入 invalid。
-    - 候选按 (head_sha, changed_paths) 去重。"""
+    - flake_files：已做第三树隔离复跑归因的已知负载 flaky 文件（隔离必绿满载必红）——
+      回放背靠背满载会触发它们冒充候选回归（2026-12-08 实测 extension-phase1），扣除并留痕。
+    - 对抗候选必须「真被 full 抓到」（测试层新增失败或预检层击杀）才计入——
+      没咬合的变异是无效变异，单列入 invalid。
+    - 候选按 candidate_id（每候选一行一 ID）去重；缺 ID 的旧行退回 (head_sha, changed_paths)。"""
     seen, false_passes, low_risk, adversarial, invalid_mutations = set(), 0, 0, 0, 0
     preflight_risk = []
+    flake_hits = []
     for row in enriched:
         if row.get("candidate_kind") == "base":
             continue
-        key = (row.get("head_sha"), tuple(row.get("changed_paths") or ()))
+        cid = row.get("candidate_id")
+        key = cid if cid else (row.get("head_sha"), tuple(row.get("changed_paths") or ()))
         if key in seen:
             continue
         seen.add(key)
         scoped = set(row.get("scoped_node") or []) | set(row.get("scoped_python") or [])
         new_failed = {f for f in row.get("failed_files") or [] if f not in base_failed}
+        flaked = {f for f in new_failed if f in flake_files}
+        if flaked:
+            flake_hits.append({"candidate": row.get("candidate_label") or cid, "files": sorted(flaked)})
+            new_failed -= flaked
         locatable = row.get("can_localize") is True
         if row.get("eligible_plan") is True and locatable and any(f not in scoped for f in new_failed):
             false_passes += 1
@@ -244,6 +252,7 @@ def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
             "invalid_mutations": invalid_mutations, "false_passes": false_passes,
             "preflight_risk": [{"head_sha": r.get("head_sha"), "failed_steps": r.get("failed_steps")}
                                for r in preflight_risk],
+            "flake_attributed": flake_hits,
             "out_of_budget": out_of_budget, "base_locatable": base_locatable}
 
 
@@ -253,6 +262,7 @@ def main(argv=None):
     ap.add_argument("--commits", type=int, default=6, help="回放的真实历史候选数")
     ap.add_argument("--mutations", type=int, default=2, help="注入的对抗变异候选数（源码）")
     ap.add_argument("--l1", type=int, default=0, help="合成低风险候选数（一半良性一半测试内对抗）")
+    ap.add_argument("--flaky", default="", help="已知负载 flaky 文件（逗号分隔；须有第三树隔离复跑归因证据）")
     ap.add_argument("--worktree", required=True, help="回放工作树（只动这一个）")
     ap.add_argument("--out", required=True, help="证据输出目录（应在仓库外）")
     ap.add_argument("--max-full-minutes", type=float, default=75.0,
@@ -271,8 +281,10 @@ def main(argv=None):
             out_of_budget = True
         return not out_of_budget
 
+    seq = [0]
+
     def collect(kind, label, head_sha, base_sha, plan_payload, full_report, plan_wall, full_wall, kept):
-        """从候选自己的两份报告构造影子行并就地增强（candidate_kind/label）。
+        """从候选自己的两份报告构造影子行并就地增强（candidate_kind/label/candidate_id）。
         full 没跑出报告的候选不入证据行（没有完整发现集就没有对照可言）——如实打印后跳过。"""
         walls["plan"].append(plan_wall)
         walls["full"].append(full_wall)
@@ -280,9 +292,11 @@ def main(argv=None):
             print(f"[{kind} {label}] plan={plan_wall:.1f}s full={full_wall:.0f}s ⚠ full 未产出报告——本候选不入证据"
                   + (f"（{kept}）" if kept else ""))
             return
+        seq[0] += 1
         row = build_shadow_row(plan_payload or {}, full_report, head_sha, base_sha)
         row["candidate_kind"] = kind
         row["candidate_label"] = label
+        row["candidate_id"] = f"{kind}#{seq[0]}"   # 每次回放=一个独立候选：去重按 ID，不按路径（脏候选同路径不同内容）
         enriched.append(row)
         print(f"[{kind} {label}] plan={plan_wall:.1f}s full={full_wall:.0f}s verdict={row['verdict']}"
               + (f" missed={row['scoped_missed']}" if row["scoped_missed"] else "")
@@ -377,7 +391,9 @@ def main(argv=None):
 
     checkout(wt, args.base)   # 收尾：回到干净基线
     # 3) 聚合：假放行＝scoped_missed 非空且失败为候选新增（不在基线既有失败集里）
-    stats = aggregate(enriched, base_failed, out_of_budget=out_of_budget, base_locatable=base_locatable)
+    flake_files = {f.strip() for f in args.flaky.split(",") if f.strip()}
+    stats = aggregate(enriched, base_failed, out_of_budget=out_of_budget, base_locatable=base_locatable,
+                      flake_files=flake_files)
     proof = {"schema": PROOF_SCHEMA, "generated_at": time.time(),
              "generator": "fast_gate_replay/1", "base_ref": args.base,
              "base_failed_files": sorted(base_failed), **stats,
