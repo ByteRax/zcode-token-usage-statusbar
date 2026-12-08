@@ -1727,6 +1727,11 @@
        * 不会因盒形变化被甩出去（外面是 iframe 静默区，甩出去就回不来了）。
        * 只有首次弹出才按条目重新锚定（悬空 8px）。 */
       var top = (keepTop && tip.style.top) ? parseFloat(tip.style.top) : 0;
+      /* v665：keepTop 期间卡体明显收缩（切回矮视图/收起扩展区）→ 放弃保持、按锚点
+       * 重新贴回——否则矮卡悬在旧 top 处、底边离锚点格一大截（用户实报「从趋势切回
+       * 明细时明细悬浮在空中」）。阈值 32px 与响应式模式容差一致，数据刷新的微缩不抖；
+       * 增长场景由下方钳底边逻辑兜底。 */
+      if (keepTop && top >= 8 && tip.__zuLastH && tr.height < tip.__zuLastH - 32) top = 0;
       if (!isFinite(top) || top < 8) top = Math.max(8, ar.top - tr.height - 8);
       /* v214：展开/数据变化后高度增长时钳底边（keepTop 只保顶边会越出窗口） */
       if (top + tr.height > innerHeight - 8) top = Math.max(8, innerHeight - tr.height - 8);
@@ -1743,6 +1748,7 @@
       }
       tip.style.left = Math.round(left) + "px";
       tip.style.top = Math.round(top) + "px";
+      tip.__zuLastH = tr.height;   /* v665：记录本帧卡高，供下帧收缩重锚判定 */
     }
     /* 实时速度 chip tooltip 的懒构建补建（updateLive 未悬停时不再每拍构建，见其注释）：
      * drawTip 读取 __tip 之前调用，保证打开/聚焦瞬间内容与此刻的 view 一致。 */

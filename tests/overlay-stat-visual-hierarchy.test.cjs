@@ -174,7 +174,7 @@ test('v638 全部项目：项目桶入元信息规模段、Projects/Models/Trend
   assert.match(noStyle(trio), /个项目桶/, '项目数量入规模段（未归属经 projects_total 明示）');
   assert.deepEqual(noStyle(trio).match(/data-zu-ana-view="(\w+)"/g) || [], ['data-zu-ana-view="projects"', 'data-zu-ana-view="models"', 'data-zu-ana-view="trend"'], '三入口齐备');
   assert.match(noStyle(trio), /zu-ana-tab on" data-zu-ana-view="projects"/, '默认 Projects（项目明细，零查询）');
-  assert.match(styleOf(trio), /width:min\(760px,calc\(100vw - 16px\)\)/, 'projects 视图=概览宽（不拉趋势宽档）');
+  assert.match(styleOf(trio), /width:min\(900px,calc\(100vw - 16px\)\)/, 'v661 宽度与视图解耦：有图表能力恒趋势宽档（切换不跳宽）');
   /* 费用关：核心估价键值消失、扩展区费用组整组不存在、明细表费用列不渲染——无空盒空列 */
   const duo = noStyle(renderStat(projectFixture(), 'project', { cost: 0 }, chartableAllCtx));
   assert.doesNotMatch(duo, /title="预估费用"/, '费用关：核心无估价键值');

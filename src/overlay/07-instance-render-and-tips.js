@@ -1061,10 +1061,20 @@
     /* ---------- v638 Inspector 交互----------
      * 分析视图切换=存偏好（只存卡类×视图，无身份）→ 整条重渲染 + 按 data-zu-key 重找格
      * + force 重绘（项目卡走 projTipRebuildNow 既有轻路径）；chart 分片只在 rank/trend
-     * 视图进 DOM，首次打开概览零图表查询（T22）。委托挂 tip 根，pointerdown 先行 +
-     * click 幂等沿用 statDetailActivate 模板；焦点在切换后归还同视图按钮。
-     * v661.4：「更多统计」开关与折叠移除（无 more 分支），本委托只剩分析视图切换。 */
-    var lastInspectorButton = null, lastInspectorDownAt = 0;
+     * 视图进 DOM，首次打开概览零图表查询（T22）。委托挂 tip 根；焦点在切换后归还同视图按钮。
+     * v709（2026-12-07「统计卡 Inspector 七批」线归位，编 v709）：动作在 pointerdown 执行、
+     * click 只吞「同身份 <1s」重放（v659 真机点击死修复，原线描述见下）＋切换前量取分析体
+     * 高度供 loading 占位沿用（v663）。「更多统计」按钮已随扩展区重构移除，more 分支不复存在。
+     * v659 原文：v642.4 只搬来 statChartActivate 的「同位 <1s 重放吞噬」却没搬模板本体——
+     * 动作在 pointerdown 执行。真实鼠标序列 pointerdown（记槽即返回）→ click（同位 <1s 被
+     * 当重放吞掉）永远到不了动作，tab 真机全死；合成 el.click() 无 pointerdown 前置反而能通，
+     * 历来 CDP 合成验收因此测不出。槽位比 identity 字符串而非节点引用（视图切换整条重建
+     * tip、按钮节点换新）；键盘/测试合成的 __zuSyntheticClick 豁免吞噬。回归锁
+     * tests/overlay-inspector-activate.test.cjs。
+     * v663 原文：切换视图前记录当前分析体高度——loading 占位以此作 min-height，
+     * 来回切 tab 时卡高不塌陷（数据到位后内容自然接管）。清零语义=无前视图不设 min。 */
+    var lastInspectorId = "", lastInspectorDownAt = 0;
+    var statAnaPrevBodyH = 0;
     function statInspectorActivate(e) {
       var el = e.target && e.target.closest && e.target.closest("[data-zu-ana-view]");
       if (!el) return false;
@@ -1072,16 +1082,14 @@
       e.stopPropagation();
       if (e.preventDefault) e.preventDefault();
       var identity = "view:" + el.getAttribute("data-zu-ana-view");
-      if (e.type === "pointerdown") { lastInspectorButton = el; lastInspectorDownAt = Date.now(); return true; }
-      /* v642.4（真机冒烟抓到 v642.2 的 P0 回归）：此前「槽位非空即吞」把无 pointerdown
-       * 前置的普通 click（含键盘合成、合成 el.click()）也吞掉了——真机全键死。对齐
-       * statChartActivate 模板：仅「同按钮且 <1s 的 click」视为 pointerdown 已处理过的
-       * 幂等重放吞掉；其余（另一按钮、超时、无前置）一律清槽放行——悬挂槽位就此消除 */
-      if (lastInspectorButton === el && Date.now() - lastInspectorDownAt < 1000) {
-        lastInspectorButton = null;
+      /* v659（真机点击死修复，2026-12-07 用户实报；v709 归位，模板描述见函数头注）：
+       * 动作在 pointerdown 执行，click 只吞「同身份 <1s」重放；槽位比 identity 字符串；
+       * 键盘/测试合成的 __zuSyntheticClick 豁免吞噬。 */
+      if (e.type === "pointerdown") { lastInspectorId = identity; lastInspectorDownAt = Date.now(); }
+      else if (!e.__zuSyntheticClick && lastInspectorId === identity && Date.now() - lastInspectorDownAt < 1000) {
+        lastInspectorId = "";
         return true;
-      }
-      lastInspectorButton = null;
+      } else lastInspectorId = "";
       var focused = typeof document !== "undefined" && document.activeElement === el;
       var view = el.getAttribute("data-zu-ana-view");
       var cardKind = (function () {
@@ -1098,6 +1106,8 @@
       var valid = cardKind === "all_projects" ? ["projects", "models", "trend", "modelrank"] : ["detail", "rank", "trend"];
       if (valid.indexOf(view) < 0) return true;
       statAnaPrefSave(cardKind === "all_projects" ? "project" : cardKind, { view: view });
+      var prevBody = tip && tip.querySelector ? tip.querySelector(".zu-ana-detail,.zu-chart-section") : null;
+      statAnaPrevBodyH = prevBody && prevBody.getBoundingClientRect ? prevBody.getBoundingClientRect().height : 0;
       if (cardKind === "project" && view !== "modelrank" && view !== "trend" && view !== "rank") {
         /* 明细类视图：chart 分片退出 DOM，走项目卡轻重编 */
         projTipRebuildNow();
@@ -1632,7 +1642,7 @@
           statModelRank(v.models, srcModels, v.total, v.models_total)
         : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>');
       var anaEntries = all
-        ? [["projects", L("Projects", "Projects")], ["models", L("Models", "Models")], ["trend", L("Trend", "Trend")]]
+        ? [["projects", L("项目", "Projects")], ["models", L("模型", "Models")], ["trend", L("趋势", "Trend")]]
         : null;
       var anaDetailHtml = (all && anaView === "projects") ? projBlock : modelsDetailHtml;
       /* v303 根类并入统计卡家族：statCompactStyle("project") :has 作用域（450 宽/
@@ -1718,10 +1728,16 @@
      * modelrank 视图用趋势宽档。不再「有图表能力一律 900」。tools 卡不在响应式范围。 */
     var STAT_TIP_W = { turn: 540, session: 600, today: 600, project: 760, tools: 450 };
     var STAT_TIP_W_TREND = { turn: 680, session: 760, today: 820, project: 900 };
+    /* v661 宽度与视图解耦（2026-12-07 用户实报：三视图切换窗体宽度来回跳、位置随之重定位）：
+     * 有图表能力的桌面环境四卡恒用趋势宽档——它是宽档的存在理由（图表控件最多），
+     * 明细/排行跟着变宽表格更舒展；宽度恒定后 data-zu-w 不随视图变，positionTip 不再
+     * 因切换重定位，宽度与位置双稳。mobile/无图表能力（含远端）恒明细视图不存在切换，
+     * 仍用概览档；tools 不入响应式。高度不锁：明细/排行与趋势的高度差=图表内容本身
+     * （与「更多统计」展开同类的内容驱动变化）；若验收仍要求三视图同高再议 min-height。 */
     function statTipWidth(kind) {
       if (kind === "tools") return STAT_TIP_W.tools;
-      var view = statAnaView(kind);
-      if (view === "rank" || view === "trend" || view === "modelrank") return STAT_TIP_W_TREND[kind] || STAT_TIP_W[kind] || 450;
+      if (typeof mobileMode !== "undefined" && mobileMode) return STAT_TIP_W[kind] || 450;
+      if (typeof statChartAvailable === "function" && statChartAvailable()) return STAT_TIP_W_TREND[kind] || STAT_TIP_W[kind] || 450;
       return STAT_TIP_W[kind] || 450;
     }
     /* v412 四卡共享响应式核心：模式规则（data-zu-mode 由 08 positionTip 按卡根实测宽
@@ -1829,13 +1845,15 @@
         V + ' .zu-chart-section{margin:12px 0;padding:10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)));border-radius:10px;min-width:0}' +
         V + ' .zu-chart-freshness{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
         V + ' .zu-chart-refresh{flex:none;font:inherit;color:inherit;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)));border:0;border-radius:5px;padding:4px 7px;cursor:pointer}' +
-        V + ' .zu-chart-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}' +
-        V + ' .zu-chart-choices{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
-        V + ' .zu-chart-choices button{appearance:none;border:0;border-radius:6px;background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font:inherit;padding:4px 7px;cursor:pointer}' +
+        /* v664：控件行不混行——换行只发生在组与组之间（组内 nowrap 不断行），按钮缩字号收内距 */
+        V + ' .zu-chart-controls{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:10px}' +
+        V + ' .zu-chart-choices{display:inline-flex;flex-wrap:nowrap;flex:none;gap:1px;padding:1px;border-radius:8px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
+        V + ' .zu-chart-choices button{appearance:none;border:0;border-radius:6px;background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);padding:3px 6px;cursor:pointer;white-space:nowrap}' +
         V + ' .zu-chart-choices button[aria-pressed="true"]{background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));box-shadow:0 1px 3px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.1)))}' +
         V + ' .zu-chart-choices button:disabled{opacity:.5;cursor:not-allowed}' +
         V + ' .zu-chart-choices button[data-zu-chart-mode]{display:inline-flex;align-items:center;justify-content:center}' +
-        V + ' .zu-chart-split{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}' +
+        V + ' .zu-chart-metric-ext{font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);padding:2px 4px;cursor:pointer}' +   /* v664 与按钮同字号 */
+        V + ' .zu-chart-split{display:inline-flex;align-items:center;flex-wrap:nowrap;flex:none;gap:5px;min-width:0}' +
         V + ' .zu-chart-split-label{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
         V + ' .zu-chart-section button:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}' +
         V + ' .zu-chart-body{display:grid;grid-template-columns:minmax(0,3fr) minmax(150px,2fr);gap:14px;align-items:start}' +
@@ -2175,7 +2193,8 @@
     }
     /* v375 模型明细「平均速度」单元格值：快照逐模型 avg_tps（Σ有效输出÷Σ有效窗口，与
      * 同卡 KPI 同口径），toFixed(1) + t/s；非 number/非有限/≤0 显 —（不显假 0、不冒用范围级
-     * avg_tps）。返回纯文本（ttEsc 由调用方套），单元格不用 tpsBand 色块。 */
+     * avg_tps）。返回纯文本（ttEsc 由调用方套）；v660 起调用方按 tpsBand 十档包 span
+     * 取色（与速度 chip 同一档位表），本函数仍只出文本。 */
     function modelTpsText(m1) {
       var v = m1 && m1.avg_tps;
       return (typeof v === "number" && isFinite(v) && v > 0) ? v.toFixed(1) + " t/s" : "—";
@@ -2286,7 +2305,9 @@
           '>' + ttEsc(tb[1]) + '</button>';
       }).join("");
       /* 体与 tab 同门控（chartable）：远端/移动端/无能力即使误传 trend 视图也回明细块 */
-      var body = isChartView ? '<div class="zu-chart-section zu-ana--' + (view === "trend" ? "trendpane" : "rankpane") + '" data-zu-chart-kind="' + escAttr(kind) + '" aria-live="polite">' +
+      /* v663：loading 占位沿用切换前分析体高度（56–720px 钳制），tab 来回切换高度平滑 */
+      var loadMin = statAnaPrevBodyH > 40 ? ' style="min-height:' + Math.max(56, Math.min(Math.round(statAnaPrevBodyH), 720)) + 'px"' : "";
+      var body = isChartView ? '<div class="zu-chart-section zu-ana--' + (view === "trend" ? "trendpane" : "rankpane") + '"' + loadMin + ' data-zu-chart-kind="' + escAttr(kind) + '" aria-live="polite">' +
         ttEsc(L("正在加载图表…", "Loading chart…")) + '</div>' :
         '<div class="zu-ana-detail">' + detailHtml + '</div>';
       /* 用户规格（2026-12-07）：分析壳头部不渲染标题文字（原「模型分析」/「资源分析」），
