@@ -1533,7 +1533,7 @@ test('⑬ running phases keep distinct generating, thinking and tool icons after
   const h = harness();
   const store = driveStreaming(h);   // 正文流式：运行期=动效脑
   const inst = instanceOf(h);
-  assert.equal(inst.liveIconKind(), 'generate');
+  assert.equal(inst.liveIconKind(), 'bolt', 'v713：图标值域与 zuSpeedIconKind 同源（正文流估算=闪电）');
   // 思考开始：本轮最后一个活动行变为 reasoning（思考文本流式输出，正文行仍在窗口内）
   h.clock.now = 2000;
   store.set(snap(3, [header('running'), text('abcdef'),
@@ -1541,16 +1541,16 @@ test('⑬ running phases keep distinct generating, thinking and tool icons after
   assert.equal(inst.statsFor('pt1').phase, 'thinking');
   assert.equal(inst.liveIconKind(), 'think');   // 相位切换触发整条重渲染：动效脑保持
   assert.match(inst.liveEl().textContent, /^\d+(\.\d+)?t\/s$/);   // 思考文本也在流式：估算速度照常（v326 两 item 拼接无空格）
-  // 工具执行期同样保持动效脑（v77.1：运行期一律脑图标）
+  // 工具执行期：普通工具=扳手（v713 值域随 zuSpeedIconKind）
   store.set(snap(4, [header('running'), text('abcdef'),
     { rowId: 6, turnId: 't1', productTurnId: 'pt1', kind: 'toolCall', toolName: 'Read', inputText: '', status: 'running', startedAt: Date.now() }]));
-  assert.equal(inst.liveIconKind(), 'tool');
+  assert.equal(inst.liveIconKind(), 'wrench');
   assert.match(inst.liveEl().textContent, /^读取\d/);   // v151 计时去中点 + v152 读取中（用户规格）
   // 思考结束回正文流式（reasoning 移出窗口，正文行继续增长）：仍为动效脑
   h.clock.now = 3000;
   store.set(snap(5, [header('running'), text('abcdefghij')]));
   assert.equal(inst.statsFor('pt1').phase, 'writing');
-  assert.equal(inst.liveIconKind(), 'generate');
+  assert.equal(inst.liveIconKind(), 'bolt');
   // 轮次完成：无相位，图标回落到 bolt（真实 tok/s 档位视图）
   store.set(snap(6, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdefghij')]));
   assert.equal(inst.liveIconKind(), 'bolt');
