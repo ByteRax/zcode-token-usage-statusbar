@@ -291,4 +291,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(e && e.stack || e); process.exit(2); });
-module.exports = { decodePng, encodePng, diffImages, classify, NOISE_MAX_DELTA, DYNAMIC_SELECTORS, mapDiff, defaultChrome, CHROME_MAC };
+module.exports = { decodePng, encodePng, diffImages, classify, NOISE_MAX_DELTA, DYNAMIC_SELECTORS, mapDiff, defaultChrome, CHROME_MAC, connect, sleep };
