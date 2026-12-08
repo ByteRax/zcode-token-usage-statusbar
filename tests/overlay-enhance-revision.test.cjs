@@ -21,6 +21,7 @@ function harness() {
     epRender: () => calls.push('render'),
     epLoadHosts: force => calls.push(['load', force]),
     epApplyModelCache: () => false,
+    epModelListReset: () => fields['.zu-ep-model-list'],   // v704 下拉复位随批补桩（同 epApplyModelCache 先例）
     epForm: () => ({ mode: fields['.zu-ep-mode'].value, source: fields['.zu-ep-source'].value, providerId: fields['.zu-ep-host'].value, baseUrl: fields['.zu-ep-url'].value, protocol: fields['.zu-ep-protocol'].value, model: fields['.zu-ep-model'].value }),
     Number, JSON,
   };
