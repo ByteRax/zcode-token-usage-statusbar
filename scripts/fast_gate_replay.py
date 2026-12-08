@@ -60,6 +60,11 @@ def git(repo, *args, timeout=180):
     return run(["git", "-C", str(repo)] + list(args), cwd=repo, timeout=timeout)
 
 
+def rev_parse(repo, ref):
+    code, out, _ = git(repo, "rev-parse", ref)
+    return out.strip() if code == 0 else None
+
+
 def ensure_worktree(path, base):
     """回放工作树：不存在则从本仓库建（detached）；存在则照用（内容由 checkout 负责对齐）。"""
     path = Path(path).resolve()
@@ -98,23 +103,23 @@ def history_candidates(wt, base, limit):
 
 
 def gate_plan(wt, base_ref, out_dir):
-    """候选的 scoped 计划（只读、便宜）。返回 (plan dict 或 None, 秒, 错误)。报告落在 out_dir 随用随删。"""
+    """候选的 scoped 计划（只读、便宜）。跑候选树自己的 check_all（历史版本）——真实回放。
+    返回 (payload 或 None, 秒, 错误)。"""
     report_path = Path(out_dir) / f"plan-{int(time.time() * 1000)}.json"
     began = time.monotonic()
-    code, _, err = run([sys.executable, "-B", str(ROOT / "scripts" / "check_all.py"),
+    code, _, err = run([sys.executable, "-B", "scripts/check_all.py",
                         "--plan", "--phase", "gate", "--base", base_ref, "--report-json", str(report_path)], cwd=wt)
     wall = time.monotonic() - began
     if code != 0:
         return None, wall, err.strip()[:200]
     payload = json.loads(report_path.read_text(encoding="utf-8"))
-    plan = payload.get("plan")
     report_path.unlink(missing_ok=True)
-    return plan, wall, None
+    return payload, wall, None
 
 
 def gate_full(wt, base_ref, out_dir):
-    """完整检查（对照金标准）。返回 (report dict 或 None, 秒, 错误)。"""
-    argv = [sys.executable, "-B", str(ROOT / "scripts" / "check_all.py"), "--full", "--fresh"]
+    """完整检查（对照金标准）：候选树自己的 check_all --full --fresh。返回 (report 或 None, 秒, 错误)。"""
+    argv = [sys.executable, "-B", "scripts/check_all.py", "--full", "--fresh"]
     if base_ref:
         argv += ["--base", base_ref]
     report_path = Path(out_dir) / f"full-{int(time.time() * 1000)}.json"
@@ -150,41 +155,62 @@ def failed_files(report):
     return files, locatable
 
 
-def latest_shadow_row(since_ts):
-    """共享影子账本里 at > since_ts 的最新 gate-shadow 行（完整检查由机器锁串行，尾行即本次的）。"""
-    path = check_runtime.fast_gate_shadow_path(ROOT)
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
-    best = None
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("kind") == "gate-shadow" and row.get("at", 0) > since_ts:
-            if best is None or row.get("at", 0) > best.get("at", 0):
-                best = row
-    return best
+def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
+    """从候选自身的 plan/full 报告 JSON 构造影子对照行。
+
+    关键设计：候选跑的是它自己那棵树里的 check_all（历史版本）——真实回放不依赖「新版才有的
+    影子账本写入」；本工具自己从两份报告算对照并落自己的证据文件，不污染共享影子账本
+    （那是生产 gate 运行写的地方，回放行混进去会算进启用证据）。"""
+    plan = plan_payload.get("plan") or {}
+    dev = plan.get("dev") or {}
+    fg = plan_payload.get("fast_gate") or {}
+    # scoped 选集：闭包完整时用 dev 子字典（必要定向子集）；否则该候选本来就不具备快车道资格
+    complete = dev.get("complete") is True and not dev.get("blockers")
+    scoped_node = sorted(dev.get("selected_node_files") or ()) if complete else []
+    scoped_py = sorted(dev.get("selected_python_files") or ()) if complete else []
+    failed, locatable = failed_files(full_report)
+    scoped = set(scoped_node) | set(scoped_py)
+    # 资格按候选自己（历史版本）的影子判定记：只有「有资格走 scoped」的候选，其 scoped_missed
+    # 才构成假放行样本——没资格的候选 gate 本来就跑完整检查，不存在快车道放行这回事
+    eligible = complete and fg.get("eligible") is True
+    return {"kind": "gate-shadow", "generator": "fast_gate_replay/1",
+            "at": time.time(), "head_sha": head_sha, "base_sha": base_sha,
+            "base_source": plan.get("base_source"),
+            "risk_level": plan.get("risk_level"),
+            "verdict": (full_report or {}).get("verdict"),
+            "decision": plan.get("decision"),
+            "eligible_plan": eligible,
+            "changed_paths": sorted(item.get("path") for item in plan.get("changed_files") or [] if item.get("path")),
+            "scoped_node": scoped_node, "scoped_python": scoped_py,
+            "failed_files": sorted(failed), "scoped_missed": sorted(f for f in failed if f not in scoped),
+            "can_localize": locatable,
+            "discovered": (full_report or {}).get("discovered"),
+            "selected": (full_report or {}).get("selected"),
+            "plan_report_sha256": None, "full_report_verdict": (full_report or {}).get("verdict")}
 
 
 def aggregate(enriched, base_failed, out_of_budget=False, base_locatable=True):
-    """聚合增强行 → proof 统计。假放行＝scoped 选集外的候选新增失败（基线既有失败已扣除）。
-    候选按 (head_sha, changed_paths) 去重——同一提交被两轮回放命中只算一个候选。"""
+    """聚合增强行 → proof 统计。
+
+    - 基线参照行（candidate_kind=base）不是候选：不计入任何分母（零差异不算覆盖证据）。
+    - 假放行样本只对「有资格走 scoped」的候选成立：不合格候选 gate 本来就跑完整检查。
+    - 假放行＝候选新增失败（扣除基线既有失败）落在 scoped 选集外。
+    - 候选按 (head_sha, changed_paths) 去重——同一提交被两轮回放命中只算一个候选。"""
     seen, false_passes, low_risk, adversarial = set(), 0, 0, 0
     for row in enriched:
+        if row.get("candidate_kind") == "base":
+            continue
         key = (row.get("head_sha"), tuple(row.get("changed_paths") or ()))
         if key in seen:
             continue
         seen.add(key)
         scoped = set(row.get("scoped_node") or []) | set(row.get("scoped_python") or [])
         new_failed = {f for f in row.get("failed_files") or [] if f not in base_failed}
-        if any(f not in scoped for f in new_failed):
+        if row.get("eligible_plan") is True and any(f not in scoped for f in new_failed):
             false_passes += 1
-        if row.get("risk_level") in ("L0", "L1"):
+        if row.get("risk_level") in ("L0", "L1", "L2"):
             low_risk += 1
-        if row.get("candidate_kind") == "mutation":
+        if row.get("candidate_kind") in ("mutation", "mutation-l1"):
             adversarial += 1
     return {"candidates": len(seen), "low_risk": low_risk, "adversarial": adversarial,
             "false_passes": false_passes, "out_of_budget": out_of_budget, "base_locatable": base_locatable}
@@ -194,7 +220,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Fast Gate shadow replay driver (no enablement, no remote calls)")
     ap.add_argument("--base", default="HEAD", help="候选来源与变异基线（默认 HEAD）")
     ap.add_argument("--commits", type=int, default=6, help="回放的真实历史候选数")
-    ap.add_argument("--mutations", type=int, default=2, help="注入的对抗变异候选数")
+    ap.add_argument("--mutations", type=int, default=2, help="注入的对抗变异候选数（源码）")
+    ap.add_argument("--l1", type=int, default=0, help="合成低风险候选数（一半良性一半测试内对抗）")
     ap.add_argument("--worktree", required=True, help="回放工作树（只动这一个）")
     ap.add_argument("--out", required=True, help="证据输出目录（应在仓库外）")
     ap.add_argument("--max-full-minutes", type=float, default=75.0,
@@ -213,31 +240,26 @@ def main(argv=None):
             out_of_budget = True
         return not out_of_budget
 
-    def collect(kind, label, since_ts, plan_wall, full_wall, report):
-        row = latest_shadow_row(since_ts)
+    def collect(kind, label, head_sha, base_sha, plan_payload, full_report, plan_wall, full_wall, kept):
+        """从候选自己的两份报告构造影子行并就地增强（candidate_kind/label）。"""
         walls["plan"].append(plan_wall)
         walls["full"].append(full_wall)
-        if row is not None:
-            row = dict(row, candidate_kind=kind, candidate_label=label)
-            enriched.append(row)
-        kept = report if isinstance(report, str) else None
-        verdict = "?"
-        if row is not None:
-            verdict = row.get("verdict")
-        elif report is not None and not isinstance(report, str):
-            verdict = report.get("verdict")
-        print(f"[{kind} {label}] plan={plan_wall:.1f}s full={full_wall:.0f}s verdict={verdict}"
-              + (f" scoped_missed={row.get('scoped_missed')}" if row and row.get("scoped_missed") else "")
+        row = build_shadow_row(plan_payload or {}, full_report or {}, head_sha, base_sha)
+        row["candidate_kind"] = kind
+        row["candidate_label"] = label
+        enriched.append(row)
+        print(f"[{kind} {label}] plan={plan_wall:.1f}s full={full_wall:.0f}s verdict={row['verdict']}"
+              + (f" missed={row['scoped_missed']}" if row["scoped_missed"] else "")
               + (f" 失败报告留档 {kept}" if kept else ""))
 
     # 0) 干净基线的既有失败集（双树归因的参照）：只跑一次
     checkout(wt, args.base)
     base_failed, base_locatable = set(), True
     if afford_full():
-        since = time.time()
+        base_sha_full = (rev_parse(wt, "HEAD") or args.base)
         report, wall, kept = gate_full(wt, None, out_dir)
         base_failed, base_locatable = failed_files(report)
-        collect("base", args.base[:10], since, 0.0, wall, kept or report)
+        collect("base", str(args.base)[:10], base_sha_full, "(root)", None, report, 0.0, wall, kept)
         print(f"[基线] 既有失败 {len(base_failed)} 个文件（locatable={base_locatable}）")
     else:
         print("[基线] 时间预算不足：跳过基线参照，归因不可靠——本轮不产出证明性证据")
@@ -247,13 +269,12 @@ def main(argv=None):
         if not afford_full():
             break
         checkout(wt, sha)
-        plan, plan_wall, err = gate_plan(wt, parent, out_dir)
-        if plan is None:
+        plan_payload, plan_wall, err = gate_plan(wt, parent, out_dir)
+        if plan_payload is None:
             print(f"[commit {sha[:10]}] 计划失败：{err}")
             continue
-        since = time.time()
         report, full_wall, kept = gate_full(wt, parent, out_dir)
-        collect("commit", sha[:10], since, plan_wall, full_wall, kept or report)
+        collect("commit", sha[:10], sha, parent, plan_payload, report, plan_wall, full_wall, kept)
 
     # 2) 对抗变异（candidate = 基线 + 脏改动；checkout --force 本身就会还原上一轮的脏改动）
     applied = 0
@@ -270,15 +291,53 @@ def main(argv=None):
             print(f"[mutation] 跳过（锚串不存在）：{rel}")
             continue
         target.write_text(text.replace(old, new, 1), encoding="utf-8")
-        plan, plan_wall, err = gate_plan(wt, args.base, out_dir)
-        if plan is None:
+        plan_payload, plan_wall, err = gate_plan(wt, args.base, out_dir)
+        if plan_payload is None:
             print(f"[mutation {rel}] 计划失败：{err}")
             continue
-        since = time.time()
         report, full_wall, kept = gate_full(wt, args.base, out_dir)
-        collect("mutation", f"{rel}:{note}", since, plan_wall, full_wall, kept or report)
+        collect("mutation", f"{rel}: {note}", rev_parse(wt, "HEAD") or "(dirty)", args.base,
+                plan_payload, report, plan_wall, full_wall, kept)
         applied += 1
-        assert target.read_text(encoding="utf-8") == text or True   # 还原由下一轮 checkout 完成；变异体只在脏树存活
+
+    # 3) 合成低风险候选（spec 06：历史不够时用新隔离候选，报告代表性不足）。
+    #    真实历史几乎全是 L3（规则表只有单测试/纯文档两档低风险）——合格 cohort 的健全性要靠
+    #    这一类补足：良性=在测试文件追加注释（full 应全绿，scoped 也绿）；对抗=把断言改必红
+    #    （full 抓到、且失败文件必在 scoped 选集内——scoped 闭包健全性的直接证据）。
+    l1_pool = [
+        ("tests/test_model_load.py", "# aqe replay benign touch {i}\n",
+         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
+        ("tests/test_check_deps.py", "# aqe replay benign touch {i}\n",
+         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
+        ("tests/test_deploy_hot.py", "# aqe replay benign touch {i}\n",
+         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
+        ("tests/test_impact_rules_contract.py", "# aqe replay benign touch {i}\n",
+         "assert True\nassert False  # aqe replay adversarial mutation {i}\n"),
+    ]
+    l1_done = 0
+    idx = 0
+    while l1_done < args.l1 and afford_full():
+        rel, benign, adversarial = l1_pool[idx % len(l1_pool)]
+        idx += 1
+        kind = "l1" if l1_done % 2 == 0 else "mutation-l1"   # 交替：一半良性一半对抗
+        checkout(wt, args.base)
+        target = Path(wt) / rel
+        if not target.exists():
+            print(f"[l1] 跳过（文件不存在）：{rel}")
+            continue
+        text = target.read_text(encoding="utf-8")
+        if kind == "l1":
+            target.write_text(text + benign.format(i=idx), encoding="utf-8")
+        else:
+            target.write_text(text + adversarial.format(i=idx), encoding="utf-8")
+        plan_payload, plan_wall, err = gate_plan(wt, args.base, out_dir)
+        if plan_payload is None:
+            print(f"[{kind} {rel}] 计划失败：{err}")
+            continue
+        report, full_wall, kept = gate_full(wt, args.base, out_dir)
+        collect(kind, rel, rev_parse(wt, "HEAD") or "(dirty)", args.base,
+                plan_payload, report, plan_wall, full_wall, kept)
+        l1_done += 1
 
     checkout(wt, args.base)   # 收尾：回到干净基线
     # 3) 聚合：假放行＝scoped_missed 非空且失败为候选新增（不在基线既有失败集里）

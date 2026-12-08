@@ -29,13 +29,22 @@ class AggregateTests(unittest.TestCase):
                          "scoped 选集内的失败不算假放行")
         self.assertEqual((stats["low_risk"], stats["adversarial"]), (2, 1))
 
-    def test_new_failure_outside_scoped_is_a_false_pass(self):
-        rows = [_row(failed_files=["tests/UNRELATED.test.cjs"], verdict="FAILED")]
+    def test_new_failure_outside_scoped_is_a_false_pass_only_for_eligible_candidates(self):
+        rows = [_row(failed_files=["tests/UNRELATED.test.cjs"], verdict="FAILED", eligible_plan=True)]
         stats = replay.aggregate(rows, base_failed=set())
-        self.assertEqual(stats["false_passes"], 1, "scoped 选集外的新增失败＝假放行样本")
+        self.assertEqual(stats["false_passes"], 1, "有资格走 scoped 的候选：选集外新增失败＝假放行样本")
+        rows2 = [_row(failed_files=["tests/UNRELATED.test.cjs"], verdict="FAILED", eligible_plan=False)]
+        stats2 = replay.aggregate(rows2, base_failed=set())
+        self.assertEqual(stats2["false_passes"], 0,
+                         "没资格的候选 gate 本来就跑全量：scoped 空≠快车道放行，不算假放行样本")
+
+    def test_base_reference_row_is_never_a_candidate(self):
+        rows = [_row(candidate_kind="base", failed_files=["tests/known.test.cjs"], eligible_plan=False)]
+        stats = replay.aggregate(rows, base_failed=set())
+        self.assertEqual(stats["candidates"], 0, "基线参照是零差异树：不进候选分母（不是覆盖证据）")
 
     def test_preexisting_failures_never_count_as_false_passes(self):
-        rows = [_row(failed_files=["tests/known-env-red.test.cjs"], verdict="FAILED")]
+        rows = [_row(failed_files=["tests/known-env-red.test.cjs"], verdict="FAILED", eligible_plan=True)]
         stats = replay.aggregate(rows, base_failed={"tests/known-env-red.test.cjs"})
         self.assertEqual(stats["false_passes"], 0, "基线就红的文件不算候选新增（FAST-06 双树归因）")
 
