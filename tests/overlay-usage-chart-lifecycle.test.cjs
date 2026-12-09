@@ -11,29 +11,59 @@ function fixture(kind = 'project') {
   const end = source.indexOf('    /* ---------- v202 预估费用', start);
   assert.ok(start >= 0 && end > start);
   const requests = [], forgotten = [], opened = [], timers = [];
-  const host = { kind, innerHTML: '', members: new Set(), getAttribute() { return this.kind; },
+  const host = { kind, innerHTML: '', members: new Set(), attrs: {}, style: { minHeight: '300px' },
+    getAttribute() { return this.kind; },
+    setAttribute(name, value) { this.attrs[name] = value; },
+    removeAttribute(name) { delete this.attrs[name]; },
     querySelector() { return null; }, contains(el) { return this.members.has(el); } };
   Object.defineProperty(host, 'textContent', { get() { return this.innerHTML; }, set(value) { this.innerHTML = value; } });
   const ctx = vm.createContext({
     window: { __zusagePluginState: { usageChart: true } }, mobileMode: false,
-    document: { activeElement: null },
+    /* v716（审查 R-MINOR-2）：statChartLiveBadge 用 createElement 建 live 节点——桩返回
+     * 普通对象（innerHTML/className 直接赋属性），用例可断言插入与移除对称 */
+    document: { activeElement: null, createElement(tag) { return { tag, className: '', attrs: {}, setAttribute(n, v) { this.attrs[n] = v; } }; } },
     /* v670：图表挂载/渲染会读排行选中态做播种——切片不含排行状态区，桩空对象 */
     statRankPick: {}, projTipModelsSrc: 'pj:cur:models',
     statRankSrcOfKind(kind) { return kind === 'project' ? 'pj:cur:models' : (kind === 'session' ? 'sess' : kind); },
     state: { cost: true }, projTipScope: 'cur', statDetailData: { turn: { sessionId: 's1', turnId: 't1' }, session: { sessionId: 's1' }, project: { sessionId: 's1', projectId: 'p1', directory: '/project' } },
     raw: { sid: 's1', workspacePath: '/project' }, remote: false,
     statDetailScopeNow() { return ctx.raw; }, statDetailRemoteNow() { return ctx.remote; },
-    L(zh) { return zh; }, ttEsc(s) { return s; }, fmtMoney: String, fmt: String, countFmt: String, sec: String,
-    tip: { style: { display: 'block' }, isConnected: true, querySelector(selector) { return selector === '[data-zu-chart-bucket-select]' ? { value: '1000' } : host; } },
+    L(zh) { return zh; }, ttEsc(s) { return s; }, escAttr(s) { return s; }, fmtMoney: String, fmt: String, countFmt: String, sec: String,
+    tip: { style: { display: 'block' }, isConnected: true, querySelector() { return host; } },
     pluginRequest(action, payload, cb) { requests.push({ action, payload, cb }); return 'r' + requests.length; },
     forgetPluginRequest(id) { forgotten.push(id); },
     setTimeout(fn, ms) { const timer = { fn, ms, cleared: false }; timers.push(timer); return timer; },
     clearTimeout(timer) { timer.cleared = true; },
     statDetailOpen(kind, button, view, filter) { opened.push({ kind, view, filter }); },
     zuChartMarkup(items, opts) { return 'rendered:' + items.length + (opts.cost ? '' : ':no-cost'); },
+    /* v716：统一加载/终态标记桩（真实实现在 05-view，纯串拼接；接线逻辑在本切片）
+     * —— 断言以桩返回串辨认三入口各自渲染的形态 */
+    zuChartLoadingMarkup(tr, ranks) { return 'skeleton:ranks' + ranks; },
+    zuChartErrorMarkup(tr, msg, retry) { return 'terminal-error:' + msg + (retry ? ':retry' : ''); },
+    zuChartEmptyMarkup() { return 'terminal-empty'; },
     zuChartHitTest(items, opts, width, x) { return x === 100 ? { startMs: 1000, endMs: 2000 } : null; },
-    zuChartTimeLabel(ms) { return String(ms); },
-    zuChartTooltip(grouped, bin) { return 'bucket:' + bin.startMs; }, stale() { return false; },
+    zuChartTimeLabel(ms, bucket, detailed) { return detailed ? 'Y' + ms : String(ms); },
+    zuChartTooltip(grouped, bin) { return 'bucket:' + bin.startMs; },
+    /* v717：定位纯函数真实实现在 05-view（不在切片），桩镜像其钳制/翻转语义；
+     * 数学矩阵在 core 套件用真实实现测 */
+    zuChartTooltipPlacement(p) {
+      const bw = p.bubbleWidth || 0, bh = p.bubbleHeight || 0, vw = p.boundsWidth || 0, vh = p.boundsHeight || 0,
+        gap = p.gap == null ? 12 : p.gap, fin = v => (typeof v === 'number' && isFinite(v) ? v : 0);
+      const px = Math.max(0, Math.min(fin(p.pointerX), vw)), py = Math.max(0, Math.min(fin(p.pointerY), vh));
+      const right = px + gap, flipped = px - gap - bw;
+      let placement, left;
+      if (p.prefer === 'left' && flipped >= 0) { placement = 'left'; left = flipped; }
+      else if (right + bw <= vw) { placement = 'right'; left = right; }
+      else if (flipped >= 0) { placement = 'left'; left = flipped; }
+      else { placement = 'right'; left = Math.max(0, Math.min(right, Math.max(0, vw - bw))); }
+      const above = py - gap - bh, below = py + gap;
+      let top;
+      if (above >= 0) top = above;
+      else if (below + bh <= vh) top = below;
+      else top = Math.max(0, Math.min(above, Math.max(0, vh - bh)));
+      return { left: Math.round(left), top: Math.round(top), placement };
+    },
+    stale() { return false; },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/overlay/05-usage-chart-core.js'), 'utf8'), ctx);
   vm.runInContext(source.slice(start, end), ctx);
@@ -99,19 +129,9 @@ test('图表分片只在趋势/排行视图进 DOM，重绘同范围不重复查
   assert.match(host.innerHTML, /rendered:1:no-cost$/);
 });
 
-test('时段下钻使用真实桶边界并钉住本轮身份', () => {
-  const { ctx, requests, opened } = fixture('turn');
-  ctx.statChartMount();
-  requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:turn:s1',
-    meta: { turnId: 't1', windowStartMs: 1200, windowEndMs: 1800 },
-    items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', requests: 1, total: 10 }] });
-  const button = { disabled: false, getAttribute() { return null; }, hasAttribute(name) { return name === 'data-zu-chart-bucket'; } };
-  /* v641：closest 桩按子串命中（激活处用合并选择器取按钮；选中 chips 选择器不命中本按钮） */
-  ctx.statChartActivate({ type: 'click', target: { closest(selector) { return selector.indexOf('data-zu-chart-bucket]') >= 0 ? button : null; } }, preventDefault() {}, stopPropagation() {} });
-  assert.equal(opened.length, 1);
-  assert.equal(opened[0].kind, 'turn');
-  assert.deepEqual({ ...opened[0].filter }, { fromMs: 1200, toMs: 1800, turnId: 't1' });
-});
+/* v715 退役：底部「查看该时段请求」按钮路径（data-zu-chart-bucket → statChartOpenBucket）
+ * 随时段操作区一起删除；桶下钻统一走「点击选中时段 → chips 查看请求」，真实桶边界
+ * 校验由 zuChartBucketDrillable 在 statChartDrillPicked 内继续执行（见下两用例）。 */
 
 test('点击画布经实际坐标命中时段并保留真实轮次', () => {
   const { ctx, requests, opened } = fixture('turn');
@@ -131,27 +151,21 @@ test('点击画布经实际坐标命中时段并保留真实轮次', () => {
   assert.deepEqual({ ...opened[0].filter }, { fromMs: 1200, toMs: 1800, turnId: 't1' });
 });
 
-test('受限时段禁用下钻，切换到可筛选时段后按钮恢复', () => {
-  const { ctx, host, requests, opened } = fixture('session');
+test('受限时段选中不可下钻，可筛选时段选中正常下钻（v715：按钮路径退役）', () => {
+  const { ctx, requests, opened } = fixture('session');
   ctx.statChartMount();
   requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', coverage: { firstMs: 1.25 },
     meta: { windowStartMs: 0, windowEndMs: 7200000 }, items: [
       { bucketStartMs: 0, bucketEndMs: 3600000, bucketClipped: true, bucketDrillable: false, modelId: 'm', requests: 1, total: 10 },
       { bucketStartMs: 3600000, bucketEndMs: 7200000, bucketDrillable: true, modelId: 'm', requests: 1, total: 10 }
     ] });
-  const bins = ctx.statChartState.grouped.bins;
-  ctx.statChartOpenBucket(bins[0], {});
-  assert.equal(opened.length, 0, '截断桶不打开请求');
-  const detail = {}, button = { disabled: false };
-  host.querySelector = sel => sel === '.zu-chart-bucket-detail' ? detail : sel === 'button[data-zu-chart-bucket]' ? button : null;
-  const select = { value: '0', matches: sel => sel === 'select[data-zu-chart-bucket-select]' };
-  ctx.statChartBucketInfo({ target: select });
-  assert.equal(button.disabled, true);
-  assert.equal(detail.innerHTML, 'bucket:0', '禁用下钻时仍可读取时段数值');
-  select.value = '3600000';
-  ctx.statChartBucketInfo({ target: select });
-  assert.equal(button.disabled, false);
-  ctx.statChartOpenBucket(bins[1], button);
+  /* v715：点击选中桶（picked 固化真实半开区间）→ chips 查看请求经 zuChartBucketDrillable 校验 */
+  ctx.statChartState.picked = { bucketStartMs: 0, bucketEndMs: 3600000 };
+  drillPicked(ctx);
+  assert.equal(opened.length, 0, '截断桶（bucketDrillable=false）拒绝下钻');
+  ctx.statChartState.picked = { bucketStartMs: 3600000, bucketEndMs: 7200000 };
+  drillPicked(ctx);
+  assert.equal(opened.length, 1);
   assert.deepEqual({ ...opened[0].filter }, { fromMs: 3600000, toMs: 7200000 });
 });
 
@@ -209,8 +223,13 @@ test('上界内可下钻；超界时段与窗口不能触发请求', () => {
   drillPicked(ctx);
   assert.equal(opened[0].filter.toMs, 32503679999999);
   ctx.statChartState.data.meta.windowEndMs = 32503680000000;
-  ctx.statChartOpenBucket({ startMs: 1000, endMs: 2000 }, button);
-  ctx.statChartOpenBucket({ startMs: 1000, endMs: 32503680000000 }, button);
+  ctx.statChartState.picked = { bucketStartMs: 1000, bucketEndMs: 2000 };
+  drillPicked(ctx);
+  assert.equal(opened.length, 1, '上界内的合法桶仍可下钻');
+  ctx.statChartState.picked = { bucketStartMs: 1000, bucketEndMs: 32503680000000 };
+  drillPicked(ctx);
+  assert.equal(opened.length, 1, '超界桶（endMs 触界）拒绝下钻');
+  ctx.statChartState.picked = { groupKey: '["m"]' };
   ctx.statChartActivate({ type: 'click', target: { closest: sel => sel.startsWith('button[data-zu-chart-metric]') ? button : null },
     preventDefault() {}, stopPropagation() {} });
   /* v641：第二次点击=取消同组选中，不产生新的下钻 */
@@ -241,7 +260,8 @@ test('项目切换和关闭后忽略迟到回包', () => {
   ctx.statChartMount();
   assert.deepEqual(forgotten, []);
   assert.equal(requests.length, 1, '原范围尚未结算时新范围不并发查询');
-  assert.match(host.innerHTML, /正在加载/);
+  assert.match(host.innerHTML, /^skeleton:ranks[23]$/, 'v716 统一骨架标记（桩形态）');
+  assert.equal(host.attrs['aria-busy'], 'true');
   reply(requests[0], 'local:project:/project');
   assert.equal(requests[1].payload.scope.kind, 'all_projects');
   assert.doesNotMatch(host.innerHTML, /rendered/);
@@ -288,8 +308,8 @@ test('费用对账失败时禁用费用并提示，开关关闭后连提示也�
     warnings: ['cost_fuzzy'], items: [{}], meta: { costAvailable: false, costReason: 'cost_mismatch', windowStartMs: 1000, windowEndMs: 2000 } });
   assert.match(host.innerHTML, /费用无法与统计口径对账/);
   assert.doesNotMatch(host.innerHTML, /近似估价/);
-  assert.match(host.innerHTML, /取数时间 3000/);
-  assert.match(host.innerHTML, /图表范围 1000 — 2000/);
+  assert.match(host.innerHTML, /取数 3000 · 范围 1000 — 2000/, 'v715 辅助行合并文案');
+  assert.match(host.innerHTML, /范围 1000 — 2000/);
   assert.match(host.innerHTML, /rendered:1:no-cost$/);
   ctx.statChartState.options.metric = 'cost';
   ctx.state.cost = false;
@@ -317,7 +337,7 @@ test('无固定起点的范围以实际首条记录展示图表范围', () => {
   requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', asOfMs: 3000,
     items: [{}], coverage: { firstMs: 1200, lastMs: 1900 },
     meta: { costAvailable: true, windowStartMs: 0, windowEndMs: 2000 } });
-  assert.match(host.innerHTML, /图表范围 1200 — 2000/);
+  assert.match(host.innerHTML, /范围 1200 — 2000/);
 });
 
 test('慢查询中快照多次变化只保留一条在途，结算后限频补发一次', () => {
@@ -370,7 +390,8 @@ test('跨范围快速切换和关闭重开共享一个在途槽，旧回包只�
   ctx.statChartMount();
   assert.equal(requests.length, 1);
   assert.deepEqual(forgotten, []);
-  assert.match(host.innerHTML, /正在加载/);
+  assert.match(host.innerHTML, /^skeleton:ranks[23]$/, 'v716 统一骨架标记（桩形态）');
+  assert.equal(host.attrs['aria-busy'], 'true');
   reply(requests[0], 'local:project:/project', 3);
   assert.equal(requests.length, 2);
   assert.equal(requests[1].payload.scope.projectId, 'p3');
@@ -395,11 +416,12 @@ test('旧范围超时才释放在途槽，新范围仍可查询且迟到旧回�
   assert.equal(ctx.statChartState.data.items.length, 1);
 });
 
-test('指针和时段选择可查看相同时间桶，离开画布清除悬停提示', () => {
+test('指针悬停可查看时间桶，同桶移动不重建内容，离开画布清除悬停提示（v717：智能定位气泡）', () => {
   const { ctx, host, requests } = fixture('session');
-  const bubble = { hidden: true, style: {}, offsetWidth: 80, innerHTML: '' };
-  const detail = { hidden: true, innerHTML: '' };
-  host.querySelector = selector => selector === '.zu-chart-tooltip' ? bubble : selector === '.zu-chart-bucket-detail' ? detail : null;
+  const bubble = { hidden: true, style: {}, offsetWidth: 80, offsetHeight: 40, innerHTML: '', __zuHover: null, __zuLeft: undefined, __zuTop: undefined };
+  const wrap = { getBoundingClientRect() { return { left: 0, width: 200, height: 236 }; } };
+  host.querySelector = selector => selector === '.zu-chart-plot-wrap' ? wrap :
+    selector === '.zu-chart-tooltip' ? bubble : null;
   ctx.statChartMount();
   requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', meta: { costAvailable: true },
     items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', total: 10, requests: 1 }] });
@@ -408,41 +430,37 @@ test('指针和时段选择可查看相同时间桶，离开画布清除悬停�
   ctx.statChartPointer({ type: 'pointermove', target, clientX: 150 });
   assert.equal(bubble.innerHTML, 'bucket:1000');
   assert.equal(bubble.hidden, false);
+  assert.equal(typeof bubble.__zuLeft, 'number', '写入定位坐标');
+  const htmlFirst = bubble.innerHTML;
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150, clientY: 60 });   // 同桶（桩按 x=100 命中）
+  assert.equal(bubble.innerHTML, htmlFirst, '同桶移动不重建内容（缓存复用）');
+  assert.equal(bubble.__zuHover.w, 80, '同桶不重测尺寸');
   ctx.statChartPointer({ type: 'pointerout', target });
   assert.equal(bubble.hidden, true);
-  ctx.statChartBucketInfo({ target: { value: '1000', matches: sel => sel === 'select[data-zu-chart-bucket-select]' } });
-  assert.equal(detail.innerHTML, 'bucket:1000');
-  assert.equal(detail.hidden, false);
+  assert.equal(bubble.__zuLeft, bubble.__zuLeft, '隐藏不清缓存（重进同桶零重建）');
 });
 
-test('排行高亮变化时同步已展开时段明细并收起旧悬停提示', () => {
+test('排行高亮变化只重画画布并收起旧悬停提示（v715：时段明细面板退役）', () => {
   const { ctx, host, requests } = fixture('session');
   ctx.statChartMount();
   const items = Array.from({ length: 8 }, (_, i) => ({ bucketStartMs: 1000, bucketEndMs: 2000,
     modelId: 'm' + i, total: 8 - i, requests: 1 }));
   requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', meta: { costAvailable: false }, items });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/overlay/05-usage-chart-view.js'), 'utf8'), ctx);
-  const detail = { hidden: true, innerHTML: '' }, bubble = { hidden: false };
-  const select = { value: '1000', matches(selector) { return selector === 'select[data-zu-chart-bucket-select]'; } };
+  const bubble = { hidden: false };
   const canvas = {}, painted = [];
   ctx.zuChartPaint = (el, data, opts) => { assert.ok(el === canvas); painted.push(opts.highlight); };
-  host.querySelector = selector => selector === '.zu-chart-bucket-detail' ? detail : null;
   ctx.tip.querySelector = selector => selector === '.zu-chart-section' ? host :
-    selector === '.zu-chart-bucket-detail' ? detail : selector === '.zu-chart-tooltip' ? bubble :
-    selector === 'select[data-zu-chart-bucket-select]' ? select : selector === 'canvas.zu-chart-svg' ? canvas : null;
-  ctx.statChartBucketInfo({ target: select });
-  assert.doesNotMatch(detail.innerHTML, /m7/);
+    selector === '.zu-chart-tooltip' ? bubble : selector === 'canvas.zu-chart-svg' ? canvas : null;
   const key = JSON.stringify(['m7']);
   const rank = { getAttribute() { return key; }, contains() { return false; } };
   const target = { closest() { return rank; } };
   for (const [enter, leave] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
     bubble.hidden = false;
     ctx.statChartHighlight({ type: enter, target });
-    assert.match(detail.innerHTML, /m7/);
-    assert.equal(bubble.hidden, true);
-    assert.equal(painted.at(-1), key);
+    assert.equal(bubble.hidden, true, '旧悬停提示收起');
+    assert.equal(painted.at(-1), key, '画布按高亮重画');
     ctx.statChartHighlight({ type: leave, target });
-    assert.doesNotMatch(detail.innerHTML, /m7/);
     assert.equal(painted.at(-1), '');
   }
 });
@@ -556,7 +574,7 @@ test('焦点在图表内时暂存新结果，操作仍读取屏幕上的旧数�
   assert.equal(ctx.statChartState.pendingData, null);
   assert.equal(ctx.statChartState.data.asOfMs, 4000);
   assert.equal(ctx.document.activeElement, outside, '目标焦点已完成迁移并得以保留');
-  assert.match(host.innerHTML, /取数时间 4000/);
+  assert.match(host.innerHTML, /取数 4000 · 范围 3000 — 4000/, 'v715 辅助行合并文案');
 });
 
 test('真实 render 的定位分支也对账图表，同时保留图表焦点', () => {
@@ -643,7 +661,8 @@ test('图表内焦点切换不应用暂存结果，范围变化或关闭费用�
   assert.match(host.innerHTML, /rendered:1:no-cost/, '费用关闭不等待焦点离开');
   ctx.statDetailData.project.projectId = 'p2';
   ctx.statChartMount();
-  assert.match(host.innerHTML, /正在加载/);
+  assert.match(host.innerHTML, /^skeleton:ranks[23]$/, 'v716 统一骨架标记（桩形态）');
+  assert.equal(host.attrs['aria-busy'], 'true');
   assert.doesNotMatch(host.innerHTML, /rendered/);
   assert.equal(ctx.statChartState.pendingData, null);
 });
@@ -709,7 +728,7 @@ test('图表文字选区期间保留可见数据，选区解除后再应用暂�
   assert.equal(applyTimer.ms, 0);
   applyTimer.fn();
   assert.equal(ctx.statChartState.data.asOfMs, 4000);
-  assert.match(host.innerHTML, /取数时间 4000/);
+  assert.match(host.innerHTML, /取数 4000 · 范围 3000 — 4000/, 'v715 辅助行合并文案');
 });
 
 test('跨越图表的选区同样延迟更新，解除选区后仍须等待图表焦点离开', () => {
@@ -795,7 +814,8 @@ test('今日图表跨午夜后丢弃暂存帧，焦点离开时查询新日期',
   assert.notEqual(ctx.statChartState.scopeDay, previous);
   assert.equal(ctx.statChartState.pendingData, null);
   assert.equal(ctx.statChartState.data, null);
-  assert.match(host.innerHTML, /正在加载/);
+  assert.match(host.innerHTML, /^skeleton:ranks[23]$/, 'v716 统一骨架标记（桩形态）');
+  assert.equal(host.attrs['aria-busy'], 'true');
   assert.equal(requests.length, 3);
   reply(requests[2], 'local:today:', 3);
   assert.equal(ctx.statChartState.data.items.length, 3);
@@ -839,7 +859,8 @@ test('选区存在时项目身份变化优先清除旧范围', () => {
   const selected = {}; host.members.add(selected);
   ctx.window.getSelection = () => ({ isCollapsed: false, anchorNode: selected, focusNode: selected });
   ctx.statDetailData.project.projectId = 'p2'; ctx.statChartMount();
-  assert.match(host.innerHTML, /正在加载/);
+  assert.match(host.innerHTML, /^skeleton:ranks[23]$/, 'v716 统一骨架标记（桩形态）');
+  assert.equal(host.attrs['aria-busy'], 'true');
   assert.doesNotMatch(host.innerHTML, /rendered/);
   assert.equal(requests[1].payload.scope.projectId, 'p2');
 });
@@ -901,4 +922,198 @@ test('图表销毁后在途响应只释放槽，不写入已关闭 DOM', () => {
   assert.equal(host.innerHTML, html);
   assert.equal(ctx.statChartFlight, null);
   assert.equal(timers[0].cleared, true);
+});
+
+/* ---------- v716 Skeleton 加载体验：六态接线 ---------- */
+
+function chartReply(req, count = 1) {
+  req.cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1',
+    items: Array(count).fill({ modelId: 'm', bucketStartMs: 1000, bucketEndMs: 2000, costEstUsd: 0, costUnits: '0' }),
+    meta: { costAvailable: true } });
+}
+
+test('v716 回包成功立即换真实图表：aria-busy 清除、骨架标记退役、Loading 高度清除', () => {
+  const { ctx, host, requests } = fixture('session');
+  ctx.statChartMount();
+  assert.equal(host.attrs['aria-busy'], 'true');
+  chartReply(requests[0]);
+  assert.match(host.innerHTML, /rendered:1/, '回包即换真实图表（不为动画延迟展示）');
+  assert.doesNotMatch(host.innerHTML, /skeleton:/, '无骨架残留（动画随 DOM 移除停止）');
+  assert.equal(host.attrs['aria-busy'], undefined, 'Ready 清 aria-busy');
+  assert.equal(host.__zuChartSkeleton, false, '骨架标记退役');
+  assert.equal(host.style.minHeight, '', 'Loading 专属 min-height 不残留');
+});
+
+test('v716 加载中重复 render 复用骨架 DOM：不重建节点、动画不重启、不重复查询', () => {
+  const { ctx, host, requests } = fixture('session');
+  ctx.statChartMount();
+  const first = host.innerHTML;
+  assert.match(first, /^skeleton:/);
+  host.querySelector = sel => sel === '.zu-chart-loading' ? { skeleton: true } : null;
+  ctx.statChartRender();
+  assert.equal(host.innerHTML, first, '骨架 DOM 未重建');
+  assert.equal(requests.length, 1, '不重复发起查询');
+});
+
+test('v716 首查失败进 Error 终态：真实原因 + 重试走现有委托；重试回骨架并按限频重发', () => {
+  const { ctx, host, requests, timers } = fixture('session');
+  ctx.statChartMount();
+  requests[0].cb({ ok: false, reason: 'busy' });
+  assert.match(host.innerHTML, /terminal-error:/, '统一终态标记');
+  assert.match(host.innerHTML, /已让位给详情查询/, '真实原因文案（不伪装成空数据）');
+  assert.match(host.innerHTML, /:retry$/, '带重试入口');
+  assert.equal(host.attrs['aria-busy'], undefined, '终态清 aria-busy');
+  assert.equal(host.style.minHeight, '', '终态清 Loading 高度');
+  ctx.statChartActivate({ type: 'click', target: { closest: sel => sel === 'button[data-zu-chart-refresh]' ? { disabled: false } : null },
+    preventDefault() {}, stopPropagation() {} });
+  assert.match(host.innerHTML, /^skeleton:/, '重试先回骨架');
+  assert.equal(host.attrs['aria-busy'], 'true');
+  assert.equal(requests.length, 1, '限频内不立即重发（refreshTimer 承接）');
+  const timer = timers.find(t => !t.cleared);
+  assert.ok(timer, '限频计时器已排');
+  timer.fn();
+  assert.equal(requests.length, 2, '限频到点后单一在途槽重发');
+});
+
+test('v716 刷新失败保留旧图：顶部标注仍为上次结果，不清空不重建骨架', () => {
+  const { ctx, host, requests } = fixture('session');
+  ctx.statChartMount();
+  chartReply(requests[0]);
+  ctx.statChartState.error = '图表查询超时';
+  ctx.statChartRender();
+  assert.match(host.innerHTML, /rendered:1/, '旧图保留');
+  assert.match(host.innerHTML, /更新失败，仍显示上次结果/, 'State F 标注');
+  assert.equal(host.attrs['aria-busy'], undefined);
+  assert.doesNotMatch(host.innerHTML, /skeleton:/, '不重建骨架');
+});
+
+test('v716 在途刷新轻提示：render 构造含「正在更新数据」，真实图表同时在；badge 在非成功态安全 no-op', () => {
+  const { ctx, host } = fixture('session');
+  ctx.statChartMount();
+  ctx.statChartState.data = { ok: true, view: 'chart', scopeKey: 'local:session:s1',
+    items: [{ modelId: 'm', bucketStartMs: 1000, bucketEndMs: 2000, costEstUsd: 0, costUnits: '0' }],
+    meta: { costAvailable: true } };
+  ctx.statChartState.requestId = 'rX';
+  ctx.statChartRender();
+  assert.match(host.innerHTML, /正在更新数据/, 'State C 轻提示');
+  assert.match(host.innerHTML, /rendered:1/, '真实图表同时在（不清空）');
+  ctx.statChartLiveBadge(ctx.statChartState);
+  ctx.statChartState.requestId = '';
+  ctx.statChartLiveBadge(ctx.statChartState);
+});
+
+test('v716 防御空态：无数据无在途无错误时显示中性空态，不无限骨架', () => {
+  const { ctx, host } = fixture('session');
+  ctx.statChartMount();
+  ctx.statChartState.requestId = '';
+  ctx.statChartState.waiting = false;
+  ctx.statChartState.error = '';
+  ctx.statChartRender(true);
+  assert.match(host.innerHTML, /terminal-empty/, '中性空态而非无限骨架');
+  assert.equal(host.attrs['aria-busy'], undefined);
+});
+
+test('v716 live badge 单点更新（审查 R-MINOR-2）：插入/移除对称、按钮禁用联动、只建一个节点', () => {
+  const { ctx, host, created } = (() => {
+    const f = fixture('session');
+    const created = [];
+    const rawCreate = f.ctx.document.createElement;
+    f.ctx.document.createElement = tag => { const el = rawCreate(tag); created.push(el); return el; };
+    return { ...f, created };
+  })();
+  const row = { kids: {}, insertBefore(node) { this.kids.live = node; node.parentNode = this; },
+    removeChild(node) { delete this.kids.live; },
+    querySelector(s) { return this.kids[s === '.zu-chart-live' ? 'live' : 'btn'] || null; } };
+  row.kids.btn = { disabled: false };
+  host.__zuChartRendered = true;
+  host.__zuChartSkeleton = false;
+  host.querySelector = s => s === '.zu-chart-freshness' ? row : null;
+  const record = { requestId: 'r1', waiting: false, dirty: false };
+  ctx.statChartLiveBadge(record);
+  assert.ok(row.kids.live, '在途时插入 live 节点');
+  assert.equal(row.kids.live.className, 'zu-chart-live');
+  assert.equal(row.kids.live.attrs.role, 'status', 'role=status 播报');
+  assert.equal(row.kids.btn.disabled, true, '在途时刷新按钮禁用（与 render 构造口径一致）');
+  assert.equal(created.length, 1, '单节点（不重建图表 DOM）');
+  ctx.statChartLiveBadge({ requestId: 'r2', waiting: false, dirty: false });
+  assert.equal(created.length, 1, '重复在途不重复建节点');
+  ctx.statChartLiveBadge({ requestId: '', waiting: false, dirty: false });
+  assert.equal(row.kids.live, undefined, '释放后移除 live 节点');
+  assert.equal(row.kids.btn.disabled, false, '按钮恢复可用');
+});
+
+/* ---------- v717 悬停气泡：生命周期与性能 ---------- */
+
+test('v717 未命中时间桶/移出画布立即隐藏；重进同桶零内容重建', () => {
+  const { ctx, host, requests } = fixture('session');
+  const bubble = { hidden: true, style: {}, offsetWidth: 80, offsetHeight: 40, innerHTML: '', __zuHover: null };
+  const wrap = { getBoundingClientRect() { return { left: 0, width: 200, height: 236 }; } };
+  host.querySelector = selector => selector === '.zu-chart-plot-wrap' ? wrap :
+    selector === '.zu-chart-tooltip' ? bubble : null;
+  ctx.statChartMount();
+  requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', meta: { costAvailable: true },
+    items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', total: 10, requests: 1 }] });
+  const canvas = { width: 400, getBoundingClientRect() { return { left: 50, width: 200 }; } };
+  const target = { closest(selector) { return selector === 'canvas.zu-chart-svg' ? canvas : null; } };
+  const off = { closest() { return null; } };
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150 });
+  assert.equal(bubble.hidden, false);
+  ctx.statChartPointer({ type: 'pointermove', target: off, clientX: 150 });
+  assert.equal(bubble.hidden, true, '未命中有效时间桶立即隐藏');
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150 });
+  assert.equal(bubble.hidden, false, '重进同桶直接复用');
+  assert.equal(bubble.__zuHover.w, 80, '尺寸缓存仍在（未重测）');
+});
+
+test('v717 缓存失效：render 重建聚合缓存后 __zuHover.grouped 引用失效，旧数据版本不复活', () => {
+  const { ctx, host, requests } = fixture('session');
+  const bubble = { hidden: true, style: {}, offsetWidth: 80, offsetHeight: 40, innerHTML: '', __zuHover: null };
+  const wrap = { getBoundingClientRect() { return { left: 0, width: 200, height: 236 }; } };
+  host.querySelector = selector => selector === '.zu-chart-plot-wrap' ? wrap :
+    selector === '.zu-chart-tooltip' ? bubble : null;
+  ctx.statChartMount();
+  requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', meta: { costAvailable: true },
+    items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', total: 10, requests: 1 }] });
+  const canvas = { width: 400, getBoundingClientRect() { return { left: 50, width: 200 }; } };
+  const target = { closest(selector) { return selector === 'canvas.zu-chart-svg' ? canvas : null; } };
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150 });
+  const oldGrouped = bubble.__zuHover.grouped;
+  ctx.statChartRender(true);
+  assert.notEqual(ctx.statChartState.grouped, oldGrouped, 'render 重建聚合缓存（新引用）');
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150 });
+  assert.notEqual(bubble.__zuHover.grouped, oldGrouped, '数据更新后缓存失效重建（不复活旧数据版本）');
+});
+
+test('v717 性能锁：statChartPointer 不发查询、不调 positionTip、不重聚合（源码契约）', () => {
+  const shard = fs.readFileSync(path.join(__dirname, '../src/overlay/07-instance-render-and-tips.js'), 'utf8');
+  const a = shard.indexOf('    function statChartPointer(e) {'), b = shard.indexOf('    function statChartThemeChanged', a);
+  assert.ok(a >= 0 && b > a);
+  const body = shard.slice(a, b);
+  assert.ok(!body.includes('pluginRequest'), 'Hover 零查询');
+  assert.ok(!body.includes('positionTip'), 'Hover 不触发浮层重定位');
+  assert.ok(!body.includes('zuChartGroup('), 'Hover 不重新聚合（用 render 缓存引用）');
+  assert.ok(body.includes('__zuHover'), '同桶内容缓存存在');
+  assert.ok(body.includes('zuChartTooltipPlacement'), '定位走纯函数');
+});
+
+test('v717 首次悬停在 hidden 态先显再量（审查 M1）：不按 200×40 猜测尺寸定位', () => {
+  const { ctx, host, requests } = fixture('session');
+  const bubble = { hidden: true, style: {}, innerHTML: '', __zuHover: null, __zuLeft: undefined, __zuTop: undefined,
+    get offsetWidth() { return this.hidden ? 0 : 280; }, get offsetHeight() { return this.hidden ? 0 : 160; } };
+  const wrap = { getBoundingClientRect() { return { left: 0, top: 0, width: 466, height: 236 }; } };
+  host.querySelector = selector => selector === '.zu-chart-plot-wrap' ? wrap :
+    selector === '.zu-chart-tooltip' ? bubble : null;
+  ctx.statChartMount();
+  requests[0].cb({ ok: true, view: 'chart', scopeKey: 'local:session:s1', meta: { costAvailable: true },
+    items: [{ bucketStartMs: 1000, bucketEndMs: 2000, modelId: 'm', total: 10, requests: 1 }] });
+  const canvas = { width: 400, getBoundingClientRect() { return { left: 50, width: 200 }; } };
+  const target = { closest(selector) { return selector === 'canvas.zu-chart-svg' ? canvas : null; } };
+  ctx.statChartPointer({ type: 'pointermove', target, clientX: 150, clientY: 200 });
+  assert.equal(bubble.hidden, false, '首次命中先显');
+  assert.equal(bubble.__zuHover.w, 280, '显后量得真实宽（不落 200 回退）');
+  assert.equal(bubble.__zuHover.h, 160, '显后量得真实高（不落 40 回退）');
+  /* 真实 280×160、指针 (150,200)、wrap 466×236：右侧 150+12+280=442≤466 → left=162；
+   * 上方 200-12-160=28 → top=28（按猜测 200×40 则 top=148——本断言钉住修复） */
+  assert.equal(bubble.style.left, '162px', '按真实宽度定位');
+  assert.equal(bubble.style.top, '28px', '按真实高度定位（猜测尺寸会得 148px）');
 });

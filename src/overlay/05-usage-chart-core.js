@@ -21,6 +21,32 @@
       zuChartValidMs(bin.endMs) && bin.endMs > bin.startMs;
   }
 
+  /* v715 Nice Scale 纵轴：步长取 1/2/2.5/5×10ⁿ，目标 4–6 个易读刻度（生产调用恒
+   * targetTicks=5；n 允许 2..8 供未来调用方伸缩，此时刻度数可越出 4–6），坐标恒从 0 起
+   * （柱/折/刻度/网格共用同一 {min,max}，见 zuChartPaint）。metric 现无用（六指标均为
+   * 可加量纲），保留在签名里供未来比率类轴单独取整。刻度清洗走相对精度（toPrecision(12)，
+   * 2.5 步长浮点尾差与极小峰值都干净）；紧凑刻度文本只用于轴，不进排行/Tooltip/详情
+   * （那些走各自的 format 函数）。 */
+  function zuChartNiceScale(peak, metric, targetTicks) {
+    peak = typeof peak === "number" && isFinite(peak) && peak > 0 ? peak : 0;
+    var n = typeof targetTicks === "number" && isFinite(targetTicks) ?
+      Math.max(2, Math.min(8, Math.round(targetTicks))) : 5;
+    if (!(peak > 0)) return { min: 0, max: 0, step: 1, ticks: [0] };
+    var raw = peak / n;
+    var mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+    var norm = raw / mag, step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+    step *= mag;
+    var max = Math.ceil(peak / step - 1e-9) * step;
+    if (!isFinite(max)) { max = peak; step = peak / n; }   /* R-M2：近 MAX_VALUE 时 ceil*step 溢出，退回峰值本身 */
+    /* 容差界取半步（浮点累加可能落在 max 下方一点点）；界本身溢出就钳回 max；
+     * 32 长度帽兜底任何病态吸收（R-M2 复核：MAX*(1+1e-9)=Infinity 曾让守卫恒真）。 */
+    var bound = max + step / 2;
+    if (!isFinite(bound)) bound = max;
+    var ticks = [];
+    for (var v = 0; v <= bound && ticks.length < 32; v += step) ticks.push(+(v.toPrecision(12)));
+    return { min: 0, max: max, step: step, ticks: ticks };
+  }
+
   /* 费用使用后端核验的十进制整数单位；字符串避免 JSON 安全整数上限。 */
   function zuChartCostValue(units) {
     if (typeof units !== "bigint") return null;
@@ -61,49 +87,33 @@
 
   /* 统计图纯计算：按身份重组同一批时间桶，保留速度和延迟的分子分母。 */
   function zuChartGroup(items, split, metric) {
-    /* v642：拆分加 source（后端 sourceKey，NULL=unknown）；
-     * 指标加 input/output/cache_read/cache_write/reasoning/bare_input（独立 known 标志，
-     * 不复用 tokensKnown/costKnown）与 cache_hit（比率，非可加）。输出列后端暂无独立
-     * 已知标志，沿用 total 语义（tokensKnown）。 */
+    /* v642 曾加 source 拆分与 7 个扩展指标；v715 紧凑化收掉「更多指标」入口后
+     * 图表只保留 6 个快捷指标，旧偏好里的扩展指标名过不了白名单=安全回退。 */
     if (!Array.isArray(items) || ["model", "modelAt", "provider", "agent", "source"].indexOf(split) < 0 ||
-        ["tokens", "cost", "calls", "speed", "ttft", "traffic",
-         "input", "output", "cache_read", "cache_write", "reasoning", "bare_input", "cache_hit"].indexOf(metric) < 0) return null;
+        ["tokens", "cost", "calls", "speed", "ttft", "traffic"].indexOf(metric) < 0) return null;
     var groups = Object.create(null), bins = Object.create(null), all = [];
     function number(v) { return typeof v === "number" && isFinite(v) ? v : 0; }
+    /* input/cacheRead 仍被排行辅助行的缓存命中率消费；v715 起 known 标志只留
+     * tokensKnown/cacheKnown/costKnown（扩展指标的独立标志随指标一起退役）。 */
     function accum(a, row, costUnits) {
       a.total += number(row.total); a.requests += number(row.requests);
       a.input += number(row.input); a.cacheRead += number(row.cacheRead);
-      a.output += number(row.output);
-      a.cacheWrite += number(row.cacheWrite); a.reasoning += number(row.reasoning);
       if (row.tokensKnown === false) a.tokensKnown = false;
       if (row.cacheKnown === false) a.cacheKnown = false;
-      if (row.inputKnown === false) a.inputKnown = false;
-      if (row.cacheReadKnown === false) a.cacheReadKnown = false;
-      if (row.cacheWriteKnown === false) a.cacheWriteKnown = false;
-      if (row.reasoningKnown === false) a.reasoningKnown = false;
       a.ratedOutput += number(row.ratedOutput); a.ratedGenMs += number(row.ratedGenMs);
       a.ttftSumMs += number(row.ttftSumMs); a.ttftSamples += number(row.ttftSamples);
       if (costUnits === null) a.costKnown = false;
       else a.costUnits = a.costUnits === null ? costUnits : a.costUnits + costUnits;
     }
-    function blank() { return { total: 0, requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
+    function blank() { return { total: 0, requests: 0, input: 0, cacheRead: 0,
       ratedOutput: 0, ratedGenMs: 0, ttftSumMs: 0, ttftSamples: 0, cost: 0, costUnits: null,
-      costKnown: true, tokensKnown: true, cacheKnown: true,
-      inputKnown: true, cacheReadKnown: true, cacheWriteKnown: true, reasoningKnown: true }; }
+      costKnown: true, tokensKnown: true, cacheKnown: true }; }
     function val(a) {
       if (metric === "tokens") return a.tokensKnown ? a.total : null;
       if (metric === "calls") return a.requests;
       if (metric === "cost") return a.costKnown ? zuChartCostValue(a.costUnits) : null;
       if (metric === "speed") return a.ratedGenMs > 0 ? a.ratedOutput * 1000 / a.ratedGenMs : null;
       if (metric === "ttft") return a.ttftSamples > 0 ? a.ttftSumMs / a.ttftSamples : null;
-      if (metric === "input") return a.inputKnown ? a.input : null;
-      if (metric === "output") return a.tokensKnown ? a.output : null;
-      if (metric === "cache_read") return a.cacheReadKnown ? a.cacheRead : null;
-      if (metric === "cache_write") return a.cacheWriteKnown ? a.cacheWrite : null;
-      if (metric === "reasoning") return a.reasoningKnown ? a.reasoning : null;
-      if (metric === "bare_input") return (a.inputKnown && a.cacheReadKnown && a.cacheWriteKnown &&
-        a.input - a.cacheRead - a.cacheWrite >= 0) ? a.input - a.cacheRead - a.cacheWrite : null;
-      if (metric === "cache_hit") return (a.cacheReadKnown && a.inputKnown && a.input > 0) ? a.cacheRead / a.input : null;
       return null;
     }
     items.forEach(function (row) {
@@ -142,9 +152,7 @@
       if (metric === "cost") return a.costUnits > b.costUnits ? -1 : a.costUnits < b.costUnits ? 1 : a.key.localeCompare(b.key);
       return b.value - a.value || a.key.localeCompare(b.key);
     });
-    var additive = metric === "tokens" || metric === "calls" || metric === "cost" ||
-      metric === "input" || metric === "output" || metric === "cache_read" ||
-      metric === "cache_write" || metric === "reasoning" || metric === "bare_input";
+    var additive = metric === "tokens" || metric === "calls" || metric === "cost";
     var sum = null;
     if (additive && all.every(function (a) { return a.value != null; })) {
       if (metric === "cost" && typeof BigInt === "function") {
@@ -163,4 +171,18 @@
       Object.keys(b.parts).forEach(function (k) { b.values[k] = val(b.parts[k]); });
     });
     return { groups: all, bins: axis, additive: additive, total: sum };
+  }
+
+  /* v716 Skeleton 加载体验：六态视觉状态推导（loading/refreshing/ready/empty/
+   * error/refresh-error），只读 record 既有字段（data/error/requestId/waiting/dirty），
+   * 不引入第二套状态系统。dirty=指纹变化/手动重试后的限频等待（schedule 置位、
+   * start 清零），属在途意图——等待重查期间显示骨架而非伪装空态（规格 §12.1）。
+   * empty 是防御态——正常流里无数据时总有在途/等待/错误三者之一；「查询成功但
+   * groups 为空」由 zuChartMarkup 的「暂无数据」分支承载。 */
+  function zuChartVisualState(record) {
+    record = record || {};
+    var inFlight = !!record.requestId || !!record.waiting || !!record.dirty;
+    if (record.error) return record.data ? "refresh-error" : "error";
+    if (record.data) return inFlight ? "refreshing" : "ready";
+    return inFlight ? "loading" : "empty";
   }

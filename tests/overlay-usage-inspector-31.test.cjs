@@ -114,6 +114,8 @@ function mkSandbox(opts) {
     zuBarSpeedView: () => null, zuIcoThinking: () => '<svg/>',
     lastView: { last: { tps: 0 } }, speedChartHover: -1, speedTipSess: '', speedTipRebuild: null,
     FXQ_ICON: '<svg class="tip-fxq"></svg>', zuIcon: n => '<svg data-ico="' + n + '"></svg>',
+    /* v716：趋势视图骨架走统一标记（05-view 真实实现不在本切片），桩同 lifecycle 套件 */
+    zuChartLoadingMarkup: (tr, ranks) => 'skeleton:ranks' + ranks,
     pickedSid: 's1', REMOTE_IDENTITY_RE: /@ssh:/,
     api: { getScope: opts.apiScope || (() => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' })) },
     localStorage: ls, document: doc,
