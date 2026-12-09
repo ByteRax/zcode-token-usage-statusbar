@@ -730,6 +730,22 @@ print(json.dumps(operations))
         self.assertIn("补丁已排定", result["systemMessage"])
         sync_watcher.assert_called_once_with(self.runtime, self.pi, enabled=True)
 
+    def test_session_start_arms_update_watcher_whenever_an_install_is_staged(self):
+        # 「排定即注册」不以「本次会话能收尾」为前提：受保护目录（无提权写不了，判据 waiting 为 False）
+        # 与客户端已退出（waiting 为 None）两种状态下同样注册，和手动安装、独立链同一判据。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace():
+            self.main("install")   # 先在可写状态下排定
+        for protected, running in ((True, True), (False, False)):
+            with self.subTest(protected=protected, running=running), \
+                    mock.patch.object(self.pi, "client_running", return_value=running), \
+                    mock.patch.object(self.pi, "target_writable", return_value=not protected), \
+                    self._occupied_asar_replace(), \
+                    mock.patch.object(self.installer, "_sync_launchd_watcher") as sync_watcher:
+                self.hook()
+            self.assertEqual(self.pi.pending_operation(), "install")
+            sync_watcher.assert_called_once_with(self.runtime, self.pi, enabled=True)
+
     def test_session_start_leaves_watcher_alone_when_nothing_is_staged(self):
         os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
         with mock.patch.object(self.installer, "_install_overlay", return_value=False), \
