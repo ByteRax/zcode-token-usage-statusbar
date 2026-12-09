@@ -54,7 +54,12 @@ function modelCell(row, name) {
   if (name === 'name') m = row.match(/zu-mr-name zu-model-fit" title="[^"]*">([^<]*)</);
   else if (name === 'tok') m = row.match(/zu-mr-val" title="[^"]*">([^<]*)</);
   else if (name === 'req') m = row.match(/zu-mr-l">([\d.,万亿]+) 次请求/);
-  else if (name === 'spd') m = row.match(/次请求 · ([^<]+)</);
+  /* v719b（#849）：排行辅助行 t/s 数值带档位色 <b class="档位类">66.6</b> t/s（与均速 KPI 同形态）；
+   * 无速率时仍是 modelTpsText 的「—」纯文本。提取值统一成「数值 t/s」。 */
+  else if (name === 'spd') {
+    const band = row.match(/次请求 · <b class="[^"]*">([^<]+)<\/b> t\/s/);
+    m = band ? [, band[1] + ' t/s'] : row.match(/次请求 · ([^<]+)</);
+  }
   else if (name === 'cost') {
     if (/tip-fxq/.test(row)) m = row.match(/zu-turn-sep">·<\/i><span>([^<]+)<\/span><svg/);
     else m = [''];
