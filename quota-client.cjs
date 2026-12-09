@@ -4282,17 +4282,50 @@ function createQuotaClient(opts) {
     lastDecision: null, lastResult: null, log: [], pendingOk: null,
     seenResetsAt: 0, seenUsedAt: 0,   // 外部重置同步的观察锚（只前进；热换随实例清零，首见重学）
     cfgEnabled: false, reopenArmed: false };   // v623：开关翻转解冻的边沿状态（cfgEnabled=上一拍是否开启；reopenArmed=关过待解冻）
-  const ARC_LOG_CAP = 30;
-  /* v613 记录日志（设置弹框排查用）：内存环 30 条，仅事件种类/当时 percent/短说明——无凭据、无幂等键、
+  const ARC_LOG_CAP = 100;
+  /* v613 记录日志（设置弹框排查用）：本地环 100 条，仅事件种类/当时 percent/短说明——无凭据、无幂等键、
    * 无服务端 id（同 view 隐私边界）；v619 降噪：只记使用前后与异常（命中/成功/复核凭据否决/失败/冻结解冻），
    * 三条件未达的节拍跳过不记（每拍都跳会刷屏，用户实拍 30 条全是「已用未达阈值」）。
-   * 返回条目引用：核销成功行随后就地补 bf（重置前剩余），首次新鲜结算再补 af（重置后剩余）。 */
+   * 返回条目引用：核销成功行随后就地补 bf（重置前剩余），首次新鲜结算再补 af（重置后剩余）。
+   * 落盘：环存 runtimeDir/arc-log.json（与 config.json 同目录），重启/热换后记录延续——每次记事件同步
+   * 整环写回（tmp+rename 原子换、0600；调用点全是小时级事件，同步写免去丢尾与异步测试不确定性），
+   * 任何失败静默吞掉：持久化只是排查增强，绝不影响核销主链；装配时读回播种（形状不对的条目剔除、
+   * 截尾到上限，fail-open）；无 runtimeDir（切片沙箱/旧装配）退化为纯内存，缺目录只是少历史不碍功能。 */
+  const arcLogPath = o.runtimeDir ? o.runtimeDir + "/arc-log.json" : "";
+  function arcLogLoadEntry(e) {   // 读回逐条过滤：文件可能被手改/截断，形状越界直接丢弃
+    if (!e || typeof e !== "object" || !Number.isFinite(e.at) || typeof e.k !== "string") return null;
+    const out = { at: e.at, k: e.k.slice(0, 24), p: Number.isFinite(e.p) ? e.p : null,
+      x: typeof e.x === "string" ? e.x.slice(0, 80) : "" };
+    let n = 0;
+    for (const ek of Object.keys(e)) {   // 附加键（via/ce/w/bf/af…）照写入侧回灌：字符串截 80、数字须有限，其余丢弃
+      if (ek in out || n >= 8) continue;
+      const v = e[ek];
+      if (typeof v === "string") { out[ek] = v.slice(0, 80); n += 1; }
+      else if (typeof v === "number" && Number.isFinite(v)) { out[ek] = v; n += 1; }
+    }
+    return out;
+  }
+  function arcPersist() {
+    if (!arcLogPath) return;
+    try {
+      const tmp = arcLogPath + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(autoSt.log), { mode: 0o600 });
+      fs.renameSync(tmp, arcLogPath);
+    } catch (e) { }
+  }
+  if (arcLogPath) {   // 启动读回：损坏/缺失按空环
+    try {
+      const raw = JSON.parse(fs.readFileSync(arcLogPath, "utf8"));
+      if (Array.isArray(raw)) autoSt.log = raw.map(arcLogLoadEntry).filter(Boolean).slice(-ARC_LOG_CAP);
+    } catch (e) { }
+  }
   function arcLog(kind, percent, detail, extra) {
     const e = { at: now(), k: String(kind).slice(0, 24), p: typeof percent === "number" && Number.isFinite(percent) ? percent : null,
       x: String(detail || "").slice(0, 80) };
     if (extra && typeof extra === "object") for (const ek of Object.keys(extra)) e[ek] = extra[ek];   // v633：目标卡到期时间 ce / 额度窗口 w
     autoSt.log.push(e);
     if (autoSt.log.length > ARC_LOG_CAP) autoSt.log.splice(0, autoSt.log.length - ARC_LOG_CAP);
+    arcPersist();
     return e;
   }
   function autoRestoreFill(value) {   // v619：核销成功后首次新鲜 bigmodel 结算，把重置后剩余百分比补进成功行
@@ -4302,6 +4335,7 @@ function createQuotaClient(opts) {
     if (pct === null) return;
     e.af = 100 - pct;
     autoSt.pendingOk = null;
+    arcPersist();   // af 同为 push 后就地补：补完再落盘，磁盘始终镜像内存环
   }
   function autoRawCfg() {   // v621：配置损坏时的回填用——5 个数值键的原始值白名单（无凭据无关字段）
     const p = o.runtimeDir ? o.runtimeDir + "/config.json" : "";
@@ -4502,7 +4536,7 @@ function createQuotaClient(opts) {
       tick();
       log("quota auto-reset: 5h reset card used");
         autoSt.pendingOk = arcLog("ok", decision && decision.percent, "", { ce: now() + ((decision && decision.cardRemainMs) || 0), w: "5h", via: decision && decision.via });
-        if (autoSt.pendingOk && decision && typeof decision.percent === "number") autoSt.pendingOk.bf = 100 - decision.percent;   // 重置前剩余
+        if (autoSt.pendingOk && decision && typeof decision.percent === "number") { autoSt.pendingOk.bf = 100 - decision.percent; arcPersist(); }   // 重置前剩余（push 后就地补，补完再落盘）
     } catch (e) {
       if (autoSt.disposed) return;
       const cls = classifyAutoUseFailure(e);
