@@ -340,6 +340,86 @@ class DoctorTests(unittest.TestCase):
             "1. 安装已排定：完全退出 ZCode（从托盘退出，只关窗口不算）让收尾监控完成替换，"
             "再重新打开；不需要重跑安装"], report)
 
+    def watcher_probes(self, stack, registered):
+        """三平台存活探针统一替身：Windows 夹具不读真机计划任务，结论与运行平台无关。"""
+        for name in ("schtasks_task_exists", "launchd_watcher_alive", "systemd_watcher_alive"):
+            stack.enter_context(mock.patch.object(PLUGIN_ASAR, name, return_value=registered))
+
+    def stage(self, operation):
+        """用仓库正本排定一个待收尾包（与 test_pending_install_wants_a_full_quit 同款）。"""
+        REPO_ASAR.set_target(self.asar)
+        REPO_ASAR.set_runtime(self.runtime)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(REPO_ASAR, "syntax_check", return_value=True))
+            stack.enter_context(mock.patch.object(REPO_ASAR, "launch_monitor", return_value=None))
+            entry = self.injected_entry if operation == "install" else b"console.log('official');"
+            REPO_ASAR.prepare_tmp({"/" + REPO_ASAR.ENTRY: entry}, operation=operation)
+        patcher = mock.patch.object(PLUGIN_ASAR, "monitor_instance_lock",
+                                    side_effect=lambda: contextlib.nullcontext(True))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_watcher_line_reports_ready_when_the_platform_probe_finds_it(self):
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=True)
+            report, _ = self.run_doctor()
+        self.assertLine(report, "OK", "自愈监听", "已就绪")
+
+    def test_unregistered_watcher_line_names_the_session_start_fallback(self):
+        # issue #847：插件用户没有 install.py（源码检出的独立链才有），「可用 install.py --watch」是死指引；
+        # 未注册本身不是故障（SessionStart 安装链每次会话都会补），保持 OK 级、不进建议动作。
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertIn("下次会话启动会自动补注册", line)
+        self.assertIn("运行 /install-overlay 立即注册", line)
+        self.assertNotIn("install.py", line)
+        self.assertEqual(self.actions(report), [], report)
+
+    def test_unregistered_watcher_line_while_install_is_staged(self):
+        # 旧版本排定的待收尾包没有当场注册监听：这一行要说清由谁、何时补上，而不是只给「可启用」。
+        make_asar(self.asar, files={"out/main/index.js": b"console.log('official');",
+                                    "package.json": self.host_package})
+        self.stage("install")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertIn("下次会话启动会自动补注册", line)
+        self.assertNotIn("状态条装上后", line)
+        self.assertEqual(len(self.actions(report)), 1, report)   # 仍只有「安装已排定」那一条
+        self.assertRegex(self.actions(report)[0], r"^1\. 安装已排定")
+
+    def test_unregistered_watcher_line_before_anything_is_installed(self):
+        make_asar(self.asar, files={"out/main/index.js": b"console.log('official');",
+                                    "package.json": self.host_package})
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertIn("状态条装上后每次会话启动也会自动补注册", line)
+        self.assertEqual(self.actions(report), ["1. 运行 /install-overlay；新建或恢复会话也会自动安装"], report)
+
+    def test_unregistered_watcher_line_while_removal_is_staged(self):
+        # 卸载进行中不该劝人去装回来：监听是卸载自己注销的，属预期。
+        self.stage("remove")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertIn("卸载待收尾，属预期", line)
+        self.assertNotIn("/install-overlay", line)
+
+    def test_unregistered_watcher_line_under_optout(self):
+        (self.runtime / ".plugin-overlay-optout").write_text("", encoding="utf-8")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertIn("已豁免自动安装，属预期", line)
+        self.assertNotIn("/install-overlay", line)
+
     def test_disabled_plugin_and_missing_record_are_fatal(self):
         self.config.write_text(json.dumps({"plugins": {"enabledPlugins": {ID: False}}}), encoding="utf-8")
         report, _ = self.run_doctor()

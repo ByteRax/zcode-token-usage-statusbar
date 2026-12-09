@@ -8,6 +8,9 @@ CLI 用法（/install-overlay 与 /uninstall-overlay 背后就是它）：
   python3 overlay_install.py check     # 查看注入状态、运行时目录与开关
   python3 overlay_install.py doctor    # 只读体检：安装登记、注入、待替换、运行目录与更新，给出修法
 
+install / remove 的退出码：0 当场完成；3（EXIT_PENDING）待收尾——有效的待替换包已排定并保留，
+等客户端完全退出后收尾，属预期而不是失败；1 才是失败。
+
 hook 用法：hooks/session-start.py 调 run_hook()，stdout 只输出 hook 协议 JSON。
 
 与仓库根 install.py 的关系：根目录文件是正本，本插件目录里的运行时文件是
@@ -93,6 +96,11 @@ RUNTIME_FILES = [
     "token_rate.py", "renderer_bridge.py", "token_pricing.py",
     "pending_zip_patch.py", "resmon_tool.py",
 ]
+
+# install/remove 的专用退出码：本次操作没有当场完成，但有效的待替换包已排定并保留（等客户端
+# 完全退出后收尾）。与 1（真失败）分开，脚本调用方不必解析输出文本（issue #847）。不用 2：
+# 解释器找不到脚本文件时同样退出 2，调用方分不清。
+EXIT_PENDING = 3
 
 
 def sudo_user():
@@ -1374,6 +1382,18 @@ def _pending_install_waiting(pi):
         return None
 
 
+def _staged_operation(pi, operation):
+    """指定操作的有效待收尾包是否已排定（sidecar 合法、来源戳与当前 app.asar 一致）。
+    排定 = 操作已受理、只等客户端退出，不是安装器故障：install 据此当场注册系统级自愈监听
+    （issue #847：此前要等收尾后的首次会话启动才注册），两个方向都据此给待收尾专用退出码。
+    任何异常都按未排定处理。"""
+    try:
+        pi.pending_tmp(operation)
+        return True
+    except Exception:
+        return False
+
+
 def _revive_orphan_pending(pi):
     """孤儿待收尾包自愈（issue #228，与 patch_install.revive_orphan_pending 同源）：
     合法 pending + 实例锁空闲 + 目标可写时补拉静默监控接管收尾。"""
@@ -1840,6 +1860,9 @@ def run_hook():
         compat_tail = ""
         if unsupported:
             compat_tail = "\n" + _compat_notice_line(runtime, host_version, undetermined=undetermined)
+        if _staged_operation(pi, "install"):
+            # 自动安装已排定（只等客户端退出）：自愈监听此刻就注册，与手动安装同一时机（issue #847）
+            _sync_launchd_watcher(runtime, pi, enabled=True)
         waiting = _pending_install_waiting(pi)
         if waiting:
             # issue #185：「所有窗口」常被理解成「关掉窗口即退出」，Windows 客户端
@@ -2410,7 +2433,18 @@ def doctor(runtime, pi):
         elif sys.platform == "win32" and hasattr(pi, "schtasks_task_exists"):
             alive = pi.schtasks_task_exists()
             registered = bool(alive) if alive is not None else (runtime / "asar-watcher-task.sha256").is_file()
-        add("OK", "自愈监听", "已就绪" if registered else "未注册（可用 install.py --watch 或 /install-overlay 启用）")
+        if registered:
+            detail = "已就绪"
+        elif optout_marker(runtime).exists():
+            detail = "未注册（已豁免自动安装，属预期）"
+        elif pi.pending_operation() == "remove":
+            detail = "未注册（卸载待收尾，属预期）"
+        elif facts.get("staged") or facts.get("injected"):
+            # 安装器当场注册（issue #847）；旧版本排定的待收尾包与已注入的安装由 SessionStart 安装链补
+            detail = "未注册（下次会话启动会自动补注册，也可运行 /install-overlay 立即注册）"
+        else:
+            detail = "未注册（可运行 /install-overlay 注册；状态条装上后每次会话启动也会自动补注册）"
+        add("OK", "自愈监听", detail)
         add("OK", "性能体检", "如遇界面卡顿，可打开状态条 ⚙ 设置面板点击「武装 10s 性能体检」并复制脱敏摘要")
 
     lines.append(f"zcode-token-usage-statusbar 体检（只读）  {time.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -2464,8 +2498,12 @@ def main():
         clear_markers(runtime)  # 主动安装 = 重新参与提示逻辑
         _clear_asar_cache(runtime)
         ok = _install_overlay(runtime, pi)
-        if ok:
+        staged = not ok and _staged_operation(pi, cmd)
+        if ok or staged:
+            # 当场装上或已排定待收尾都算安装已受理：自愈监听此刻就注册，不等收尾后的首次
+            # 会话启动（issue #847）；独立链 install.py 同样不看收尾结果。
             _sync_launchd_watcher(runtime, pi, enabled=True)
+        if ok:
             bridge = ensure_renderer_bridge(pi)
             if bridge.get("status") == "pending":
                 print("客户端运行中，逐问速率行补丁已排定：完全退出 ZCode 后自动完成替换。")
@@ -2480,6 +2518,7 @@ def main():
         _clear_asar_cache(runtime)
         _remove_main_gen(runtime)   # 业务域代际缓存：卸载后不再有待激活的清单
         ok = pi.remove()
+        staged = not ok and _staged_operation(pi, cmd)
         _sync_launchd_watcher(runtime, pi, enabled=False)
         if ok:
             remove_renderer_bridge(pi)
@@ -2496,7 +2535,7 @@ def main():
         with contextlib.redirect_stdout(sys.stdout):
             pi.check()
         return
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if ok else EXIT_PENDING if staged else 1)
 
 
 if __name__ == "__main__":

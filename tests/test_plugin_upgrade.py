@@ -503,7 +503,7 @@ class PluginUpgradeTests(unittest.TestCase):
             real_replace(source, destination)
         with mock.patch.object(self.pi.os, "replace", side_effect=occupied):
             code, _, _ = self.main("install")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, self.installer.EXIT_PENDING)   # 待收尾不是失败（issue #847）
         marker_path = self.runtime / self.notice.MARKER
         before = marker_path.read_bytes()
         self.assertNotIn("publishedAt", json.loads(before))
@@ -607,7 +607,7 @@ print(json.dumps(operations))
                         self.notice.record_restart(self.runtime, {"state": "pending-install", "installation": {
                             "asar": str(self.asar), "entryHash": hashlib.sha256(entry).hexdigest()}})
                     with mock.patch.object(self.pi.os, "replace", side_effect=occupied):
-                        self.assertEqual(self.main(operation)[0], 1)
+                        self.assertEqual(self.main(operation)[0], self.installer.EXIT_PENDING)
                     before = marker_path.read_bytes()
                     self.assertNotIn("publishedAt", json.loads(before))
                     self.run_monitor_process(backend)
@@ -632,7 +632,7 @@ print(json.dumps(operations))
             with self.subTest(backend=backend):
                 self.write_asar(self.asar)
                 with mock.patch.object(self.pi.os, "replace", side_effect=occupied):
-                    self.assertEqual(self.main("install")[0], 1)
+                    self.assertEqual(self.main("install")[0], self.installer.EXIT_PENDING)
                 marker_path = self.runtime / self.notice.MARKER
                 intent = json.loads(marker_path.read_text())["installation"]
                 for name in ("inject-main.cjs", "plugin-storage.cjs"):
@@ -663,9 +663,69 @@ print(json.dumps(operations))
                                                   if name != acknowledged_name})
                 self.assertTrue(self.ack_process(backend, dict(partial["hashes"], _loadedAt=start))["cleared"])
                 self.assertFalse(marker_path.exists())
-                self.assertEqual(self.hook()[0], {"suppressOutput": True})
+        self.assertEqual(self.hook()[0], {"suppressOutput": True})
 
-    def test_failed_publication_keeps_intent_without_claiming_installed(self):
+    def _occupied_asar_replace(self):
+        """让目标 app.asar 的替换失败（运行中的客户端占用归档），其余 os.replace 照常。"""
+        real_replace = os.replace
+        def occupied(source, destination):
+            if Path(destination) == self.asar:
+                raise PermissionError("occupied")
+            real_replace(source, destination)
+        return mock.patch.object(self.pi.os, "replace", side_effect=occupied)
+
+    def test_staged_install_arms_update_watcher_and_exits_pending(self):
+        # issue #847：全新安装在 Windows 上几乎必然走待收尾（客户端正占用 app.asar）。排定即算
+        # 安装已受理——系统级自愈监听当场注册，不再等收尾后的首次会话启动；退出码与真失败分开，
+        # 脚本调用方不必解析人类可读文本。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with mock.patch.object(self.installer, "_sync_launchd_watcher") as sync_watcher, \
+                self._occupied_asar_replace():
+            code, _, _ = self.main("install")
+        self.assertEqual(self.pi.pending_operation(), "install")
+        self.assertEqual(self.installer.EXIT_PENDING, 3)   # 安装技能与命令文档按这个数字判读
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        sync_watcher.assert_called_once_with(self.runtime, self.pi, enabled=True)
+
+    def test_staged_removal_exits_pending_too(self):
+        # 同一判据对两个方向一致：卸载待收尾同样是「有效待替换包已排定」，不是安装器故障。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        self.write_asar(self.asar, entry=self.body + self.pi.INJECT_LINE.encode())
+        with self._occupied_asar_replace():
+            code, output, _ = self.main("remove")
+        self.assertEqual(self.pi.pending_operation(), "remove")
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        self.assertIn("待替换文件保留", output)
+
+    def test_failed_install_without_staged_package_keeps_failure_exit_and_no_watcher(self):
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with mock.patch.object(self.installer, "_install_overlay", return_value=False), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher") as sync_watcher:
+            code, _, _ = self.main("install")
+        self.assertIsNone(self.pi.pending_operation())
+        self.assertEqual(code, 1)
+        sync_watcher.assert_not_called()
+
+    def test_session_start_arms_update_watcher_while_install_is_staged(self):
+        # issue #847 的另一条路径：SessionStart 自动安装排定后同样当场注册（多数用户不手动跑安装器）。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace():
+            with mock.patch.object(self.installer, "_sync_launchd_watcher") as sync_watcher:
+                result, _ = self.hook()
+        self.assertEqual(self.pi.pending_operation(), "install")
+        self.assertIn("补丁已排定", result["systemMessage"])
+        sync_watcher.assert_called_once_with(self.runtime, self.pi, enabled=True)
+
+    def test_session_start_leaves_watcher_alone_when_nothing_is_staged(self):
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with mock.patch.object(self.installer, "_install_overlay", return_value=False), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher") as sync_watcher:
+            result, _ = self.hook()
+        self.assertIsNone(self.pi.pending_operation())
+        self.assertIn("自动安装未完成", result["systemMessage"])
+        sync_watcher.assert_not_called()
+
+    def test_published_asar_record_failure_is_conservative_not_retried(self):
         os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
         real_replace = os.replace
         before = self.asar.read_bytes()
