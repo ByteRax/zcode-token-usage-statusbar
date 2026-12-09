@@ -69,7 +69,7 @@ try {
 "$PY" "$INSTALL_PATH/overlay_install.py" install
 ```
 
-   可写目标上，安装当场成功或进入待收尾（pending：安装已排定、等客户端退出）时，安装器都会同步注册系统级零驻留 `app.asar` 更新自愈监听（macOS `~/Library/LaunchAgents/com.raxbox.asar-watcher.plist`、Linux `systemd` `raxbox-asar-watcher`、Windows 计划任务 `RaxBoxAsarWatcher`），在客户端升级覆盖 `app.asar` 后自动补回注入；体检若显示监听未注册，下次会话启动会自动补注册，不需要为此重装。
+   可写目标上，安装当场成功或进入待收尾（pending：安装已排定、等客户端退出）时，安装器都会同步注册系统级零驻留 `app.asar` 更新自愈监听（macOS `~/Library/LaunchAgents/com.raxbox.asar-watcher.plist`、Linux `systemd` `raxbox-asar-watcher`、Windows 计划任务 `RaxBoxAsarWatcher`），在客户端升级覆盖 `app.asar` 后自动补回注入；体检若显示监听未注册，安装已排定或已注入时下次会话启动会自动补注册，不需要为此重装。
 
 3. **异常边界**：
    - 禁止直接改写 `app.asar`、禁止手改或手删系统监听单元/计划任务绕过安装器、禁止自动 `sudo`/提权、禁止运行从网络下载的任意脚本。

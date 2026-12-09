@@ -13,6 +13,7 @@ description: 从本机 ZCode 桌面客户端卸载悬浮用量状态条（重启
 
 - 成功（含"当前 asar 未注入"）：告知用户「重启 ZCode 后浮层消失」。卸载会同时移除系统后台 `app.asar` 更新自愈监听并写入豁免标记，SessionStart hook 此后不再提示、也不再自动安装。
 - 待收尾（退出码 `3`，输出「替换失败」并说明待替换文件保留）：属预期而不是失败；让用户完全退出 ZCode 后重跑同一条命令。
+- 失败（其余非零退出码）：把安装器输出原样转述，不宣称已卸载；权限不足时按安装器给出的命令重跑。
 - 若用户只是暂时不想看到提示（不想卸载浮层）：改为创建豁免标记即可，不要执行 remove：
   `mkdir -p ~/.zcode/zcode-token-usage-statusbar && touch ~/.zcode/zcode-token-usage-statusbar/.plugin-overlay-optout`
   说明：删除该文件可恢复提示。
