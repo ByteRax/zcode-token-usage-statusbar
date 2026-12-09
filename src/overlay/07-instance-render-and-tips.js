@@ -2997,10 +2997,63 @@
       return '<svg class="zu-kpi-ico" viewBox="0 0 24 24" width="' + s + '" height="' + s + '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         (KPI_ICON_PATHS[name] || "") + '</svg>';
     }
-    /* v97：live chip（生成速度）的 tooltip 内容——子代理速率是渲染端实时状态（不在泵
-     * 快照里），html() 整条渲染与 updateLive 原地改字两条路径都要能生成，抽出共用。
-     * 运行中的每个子代理一行（…sid4 · 估 X t/s），并行 ≥2 个时先给合计行。 */
+    /* ---------- RaxBox Performance 2.0 · HUD V4 实例装配 ----------
+     * HUD 是速度格 tooltip 的内容：07 的两条产出路径（html() 整条渲染的数据库回退分支、updateLive 每拍的
+     * buildLiveTip）在 HUD 模式下改产出 HUD 串（"\x01" 前缀的结构化 HTML），经典卡的构造原样保留——
+     * 经典模式与 HUD 里的「经典速度卡」入口都走它。hudSt 是本实例的 HUD 运行态（05-perf-hud-core），
+     * 实例一级声明、随实例销毁；对 05 分片的调用一律 typeof 守卫（VM 切片沙箱可只装 07/08）。
+     * 输入只取实例闭包里已有的真实视图（桥的真实视图、tracker 状态、本窗格会话行、子代理槽位），不做新观测。 */
+    var hudSt = (typeof zuHudState === "function") ? zuHudState() : null;
+    function zuHudWant() {
+      return !!hudSt && typeof zuHudOn === "function" && zuHudOn() && !hudSt.classicHold;
+    }
+    function zuHudInput(speedView, live) {
+      var sess = (lastView && lastView.session) || {}, lt = (lastView && lastView.last_turn) || {}, h = bridge.handle;
+      var input = { now: Date.now(), speedView: speedView || null, stats: liveStatsCur || null, live: !!live,
+        sess: sess, lt: lt, sid: String(sess.sid || pickedSid || ""),
+        subSlots: subRate.slots, subList: (lastSub && lastSub.list) || [],
+        c2t: h ? h.charsPerToken : 0, turnKey: bridge.turnId || "",
+        remote: !!sess.remote,
+        stale: !!(sess.remote && (sess.remote_stale || sess.remote_error || sess.remote_missing)),
+        sameTurn: !!(bridge.turnId && lt && lt.turn_id && lt.turn_id === bridge.turnId),
+        /* 请求级明细只在 HUD 真开着（或即将打开）时才去问主进程：关着时不发请求 */
+        enrichWant: !!(typeof tip !== "undefined" && tip && tip.style && tip.style.display === "block" && typeof tipSig !== "undefined" &&
+          String(tipSig).indexOf("zu-perf-hud") > 0) ||
+          !!(typeof tpsTip !== "undefined" && tpsTip && tpsTip.style.display === "block" && typeof tpsTip.__zuTipSig === "string" &&
+            tpsTip.__zuTipSig.indexOf("zu-perf-hud") > 0),
+        fmt: { time: zuSpTime, num: zuSpNum, tok: fmt, count: countFmt },
+        centerAvail: typeof openSettings === "function" };   /* V4.1：「性能洞察 ›」入口要开设置中心，设置中心在实例闭包里 */
+      return input;
+    }
+    function zuHudBuild(speedView, live, pinned) {
+      if (!hudSt || typeof zuHudModel !== "function" || typeof zuHudHtml !== "function") return null;
+      var input = zuHudInput(speedView, live);
+      if (typeof zuHudSessionSwitched === "function") zuHudSessionSwitched(input.sid);   // 窗格换了会话：固定着的 HUD 收起；之后照常为新会话装配
+      if (typeof zuHudPrepare === "function") zuHudPrepare(hudSt, input);
+      input.pinned = arguments.length > 2 ? !!pinned : !!tip.__zuHudPinned;
+      hudSt.model = zuHudModel(input);
+      /* V4.1：悬停联动会改内容高度，联动后立刻重定位（底边仍钉在速度格上方），不等下一拍。精简 chip 的浮层
+       * （11）装模型后把它换成贴 chip 的那个——谁的浮层在显示，就以谁为准 */
+      hudSt.reposition = function () { if (typeof tipFor !== "undefined" && tipFor && typeof positionTip === "function") positionTip(tipFor, false); };
+      return zuHudHtml(hudSt.model);
+    }
     function buildLiveTip(speedView) {
+      /* HUD 模式下速度格的 tooltip 内容是性能 HUD；HUD 判不了（返回 null）或正在显示「经典速度卡」时落回经典 */
+      if (typeof zuHudWant === "function" && zuHudWant()) {
+        var hudLive = zuHudBuild(speedView, true);
+        if (hudLive) return "\x01" + hudLive;
+      }
+      return buildLiveTipLegacy(speedView);
+    }
+    function zuHudDbTip(legacyTip) {
+      /* 数据库回退分支（未亲历完成的会话）：HUD 模式换成 HUD，经典串留作「经典速度卡」入口的内容 */
+      if (typeof zuHudWant !== "function" || !zuHudWant()) return legacyTip;
+      var hudDb = zuHudBuild(null, false);
+      if (!hudDb) return legacyTip;
+      hudSt.classicTip = legacyTip;
+      return "\x01" + hudDb;
+    }
+    function buildLiveTipLegacy(speedView) {
       /* v215 速度统计卡 live 态：scope=生成中估算；主读数=状态词/估算值（speedView.cls
        * 档位色）；sub=最近一轮真实值。保留子代理槽位明细与两侧口径说明（各自真实口径）。
        * v232：快照带 speed_segs 时右列改画「最近 17 段」柱状图（最近一段由最新柱承载，
@@ -3432,7 +3485,7 @@
         it(zuSpeedIconHtml(null) +
           '<span class="zu-live ' + (chipBand ? chipBand.cls : "dim") + '">' +
           zuSpeedFaceHtml({ kind: "real", db: true, speedValue: chipTps > 0 ? chipTps : null }) + '</span>',
-          speedTipRebuild(speedChartHover, v2sel), "zu-speed", zuSpeedCellAttrs(chipTps > 0 ? L("最近一段 ", "Latest segment ") + fbText : ""));
+          zuHudDbTip(speedTipRebuild(speedChartHover, v2sel)), "zu-speed", zuSpeedCellAttrs(chipTps > 0 ? L("最近一段 ", "Latest segment ") + fbText : ""));
       } else {
         liveKindCur = "none";
         livePhaseCur = "";

@@ -1,0 +1,1015 @@
+# -*- coding: utf-8 -*-
+"""RaxBox Performance P2 查询层：requests／history／trace／models、游标与隔离降级。
+
+对账基准（P2 接口冻结 §1/§2/§4/§5/§8/§10，specs/raxbox-performance.md §5/§6）：
+- 指标纯函数与聚合的手算期望直接对 tests/helpers/perf_scenarios.json 断言（A04 桩区块与
+  合并后的 A04 真实现都必须满足同一批用例）；
+- T10 严格 reader：新操作只走 default_context + open_context（无普通连接回退）、坏库、
+  忙锁（busy_timeout + 整体重试一次）、缺必需列 UNSUPPORTED、参数绑定（注入串无效）；
+- T12 隔离：双 HOME 双库同 session id 不串、游标跨源不互认、逐层未知键与未知枚举拒绝；
+- T14 降级：WorkBuddy 四操作 UNSUPPORTED、未知宿主、远端身份、单文件远端逐字节相同。
+
+全部合成数据；子进程用最小环境与临时 HOME，不读个人配置、不联网。
+运行：python3 -B -m unittest tests.test_perf_ops
+"""
+import io
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from tests.helpers import perf_fixture as fx  # noqa: E402
+from tests.helpers.py_test_support import load_module  # noqa: E402
+
+zusage = load_module("perf_ops_zusage", REPO / "zusage.py")
+
+T0 = fx.T0
+
+
+class EnvCase(unittest.TestCase):
+    """临时目录 + 进程内库路径隔离（zusage.DB_PATH 模块量 + env 双钉，退出恢复）。"""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="perf-ops-"))
+        self.home = Path(tempfile.mkdtemp(prefix="perf-ops-home-"))
+        self._saved_dbpath = None
+        self.addCleanup(lambda: os.environ.pop("ZCODE_SESSION_DB_PATH", None))
+        self.addCleanup(lambda: os.environ.pop("ZUSAGE_WORKBUDDY_DB", None))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(str(self.dir), ignore_errors=True)
+        shutil.rmtree(str(self.home), ignore_errors=True)
+
+    def use_db(self, variant):
+        db = fx.build(self.dir / variant.replace(":", "-"), variant)
+        self._saved_dbpath = zusage.DB_PATH
+        zusage.DB_PATH = db
+        os.environ["ZCODE_SESSION_DB_PATH"] = str(db)
+        self.addCleanup(setattr, zusage, "DB_PATH", self._saved_dbpath)
+        return db
+
+    def ctx(self, host="zcode"):
+        return zusage.default_context(host)
+
+    def query(self, op, body, host="zcode"):
+        return zusage._perf_query(op, self.ctx(host), body)
+
+    def run_cli(self, db, *args):
+        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
+        env.update(ZCODE_SESSION_DB_PATH=str(db), HOME=str(self.home), USERPROFILE=str(self.home))
+        out = subprocess.run([sys.executable, "-B", str(REPO / "zusage.py"), *args], capture_output=True,
+                             encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=120)
+        return out
+
+
+class PerfPureMetricTests(unittest.TestCase):
+    """指标纯函数（A04 桩区块）对 perf_scenarios.json 的手算期望；合并后同一批断言
+    继续钉住 A04 的真实现（P2 冻结 §3：同名同语义）。"""
+
+    def test_weighted_tps_matches_scenario(self):
+        case = fx.scenarios()["weighted"]
+        rows = [{"eligible": r["eligible"],
+                 "output_tokens": r["out"] if r["eligible"] else r["out"],
+                 "gen_ms": r["ms"],
+                 "ineligible_reason": None if r["eligible"] else "missing_generation_window"}
+                for r in case["requests"]]
+        got = zusage._perf_weighted_tps(rows)
+        want = case["expected"]
+        self.assertEqual(got["value"], want["tps"], "Σ输出×1000÷Σ窗口（不是各条 tps 的平均）")
+        self.assertEqual(got["eligible"], want["eligible"])
+        self.assertEqual(got["total"], want["total"])
+        self.assertEqual(got["excluded_by_reason"], want["excluded_by_reason"])
+        self.assertEqual((got["unit"], got["n"], got["accuracy"], got["reason"]),
+                         ("tok/s", 2, "derived", None))
+
+    def test_weighted_tps_empty_is_unavailable_not_zero(self):
+        got = zusage._perf_weighted_tps([{"eligible": False, "output_tokens": 300, "gen_ms": None,
+                                          "ineligible_reason": "missing_generation_window"}])
+        self.assertIsNone(got["value"])
+        self.assertEqual(got["accuracy"], "unavailable")
+        self.assertEqual(got["reason"], "no_samples")
+
+    def test_reliability_matches_scenarios(self):
+        sc = fx.scenarios()
+        got = zusage._perf_reliability({"completed": 8, "error": 1, "cancelled": 1})
+        want = sc["reliability"]["expected"]
+        self.assertEqual((got["denominator"], got["success"], got["failure"], got["cancel"]),
+                         (want["denominator"], want["success"], want["failure"], want["cancel"]))
+        got = zusage._perf_reliability(dict(sc["reliability_with_live"],
+                                            completed=8, error=1, cancelled=1))
+        want = sc["reliability_with_live"]["expected"]
+        self.assertEqual((got["denominator"], got["success"], got["excluded"],
+                          got["excluded_by_reason"]),
+                         (want["denominator"], want["success"], want["excluded"],
+                          {"running": 1, "unknown": 1}))
+        empty = zusage._perf_reliability({"completed": 0, "error": 0, "cancelled": 0,
+                                          "running": 2, "unknown": 1})
+        self.assertEqual((empty["denominator"], empty["success"], empty["accuracy"],
+                          empty["reason"]), (0, None, "unavailable", "no_known_terminal"))
+        self.assertIsNone(got["attempts"], "本宿主只有逻辑请求，attempts 恒 null")
+
+    def test_percentiles_match_nearest_rank_scenarios(self):
+        for case in fx.scenarios()["nearest_rank"]:
+            pcts = zusage._perf_percentiles(sorted(case["samples"]),
+                                            gates={k: 0 for k in ("p10", "p50", "p90", "p95", "p99")})
+            for key, want in case["expected"].items():
+                if key in pcts:
+                    self.assertEqual(pcts[key]["value"], want, (case["samples"], key))
+            self.assertEqual(sorted(pcts), ["p10", "p50", "p90", "p95", "p99"])
+        # 缺省门槛：p95 需 ≥100、p99 需 ≥500（§2.3）
+        small = zusage._perf_percentiles(list(range(30)))
+        self.assertIsNone(small["p95"]["value"])
+        self.assertEqual(small["p95"]["reason"], "insufficient_samples")
+        self.assertEqual(small["p50"]["value"], 14, "最近秩 ceil(30·0.5)=15 → 第 15 个（0 起第 14）")
+        empty = zusage._perf_percentiles([])
+        self.assertEqual((empty["p50"]["value"], empty["p50"]["reason"], empty["p50"]["n"]),
+                         (None, "no_samples", 0))
+
+    def test_metric_shape(self):
+        m = zusage._perf_metric(12.5, "tok/s", "derived_token_window", 3, "derived")
+        self.assertEqual(m, {"value": 12.5, "unit": "tok/s", "method": "derived_token_window",
+                             "n": 3, "accuracy": "derived", "reason": None})
+
+
+class PerfRequestsTests(EnvCase):
+    """requests（P2 冻结 §2.1/§4）：排序、翻页、窗口钉定、条目字段组、coverage。"""
+
+    def test_full_page_sorted_and_envelope_shape(self):
+        self.use_db("full")
+        env = self.query("requests", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        self.assertEqual([k for k in env], ["v", "ok", "op", "query_id", "source_key",
+                                            "capability", "coverage", "data", "next_cursor",
+                                            "as_of_ms"])
+        self.assertIsNone(env["query_id"])
+        self.assertEqual([i["id"] for i in env["data"]["items"]],
+                         ["w1", "w2", "w3", "p1", "p2", "m1", "live1"], "(started_at, id) 升序")
+        self.assertIsNone(env["next_cursor"])
+        cov = env["coverage"]
+        self.assertEqual((cov["eligible"], cov["total"], cov["truncated"], cov["partial"]), (6, 7, False, False))
+        self.assertEqual(cov["excluded_by_reason"], {"missing_generation_window": 1})
+        self.assertEqual(cov["from_ms"], fx.at("a") + 11000)
+        self.assertEqual(cov["to_ms"], fx.at("a", 3) + 5000)
+        # 首页缺 until：钉在 as_of 并回写 data.window
+        self.assertEqual(env["data"]["window"]["until_ms"], env["as_of_ms"])
+        self.assertIsNone(env["data"]["window"]["since_ms"])
+
+    def test_item_fields_match_latest_request_group_plus_extras(self):
+        self.use_db("full")
+        env = self.query("requests", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        item = next(i for i in env["data"]["items"] if i["id"] == "w2")
+        self.assertEqual(item, {
+            "id": "w2", "session_id": fx.SID["a"], "turn_id": "turn_weighted", "is_child": False,
+            "source": "main", "started_at": fx.at("a") + 12000,
+            "completed_at": fx.at("a") + 15000, "first_token_at": fx.at("a") + 13000,
+            "status": "completed", "provider_id": fx.PROVIDER, "model_id": fx.FAST,
+            "output_tokens": 1000, "input_tokens": 2000, "reasoning_tokens": 0,
+            "ttft_ms": 1000, "e2e_ms": 3000, "gen_ms": 2000, "window_from": "first_token",
+            "eligible": True, "ineligible_reason": None, "tps": 500.0,
+            "method": "derived_token_window", "accuracy": "derived",
+            "retry_count": 0, "error_type": None})
+        w3 = next(i for i in env["data"]["items"] if i["id"] == "w3")
+        self.assertEqual((w3["eligible"], w3["tps"], w3["method"], w3["first_token_at"]),
+                         (False, None, "unavailable", None))
+
+    def test_three_pages_cover_all_rows_exactly_once(self):
+        self.use_db("full")
+        body = {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "limit": 3}
+        seen = []
+        env = self.query("requests", dict(body))
+        pinned_until = env["data"]["window"]["until_ms"]
+        while True:
+            self.assertTrue(env["ok"], env)
+            seen.extend(i["id"] for i in env["data"]["items"])
+            self.assertLessEqual(len(env["data"]["items"]), 3)
+            self.assertEqual(env["coverage"]["truncated"], env["next_cursor"] is not None)
+            if env["next_cursor"] is None:
+                break
+            self.assertEqual(env["data"]["window"]["until_ms"], pinned_until,
+                             "翻页窗口钉在首页")
+            env = self.query("requests", dict(body, cursor=env["next_cursor"]))
+        self.assertEqual(seen, ["w1", "w2", "w3", "p1", "p2", "m1", "live1"], "三页翻页不重不漏")
+
+    def test_sort_is_stable_on_same_started_at_by_id(self):
+        db = self.use_db("full")
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        st = fx.at("a", 4)
+        for rid in ("zeta", "alpha"):
+            rw.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                       " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                       " completed_at, output_tokens) values (?, 'lr-'||?, ?, 'turn_t4',"
+                       " 'main_turn', ?, ?, 'completed', ?, ?, ?, 100)",
+                       (rid, rid, fx.SID["a"], fx.PROVIDER, fx.FAST, st, st + 100, st + 1100))
+        rw.commit()
+        env = self.query("requests", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                      "window": {"since_ms": st - 1, "until_ms": st + 60000}})
+        self.assertEqual([i["id"] for i in env["data"]["items"]], ["alpha", "zeta"],
+                         "同毫秒请求按次级 id 升序，翻页不丢行")
+
+    def test_new_completion_outside_pinned_window_does_not_disturb_paging(self):
+        db = self.use_db("full")
+        body = {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "limit": 3}
+        page1 = self.query("requests", dict(body))
+        pinned_until = page1["data"]["window"]["until_ms"]
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        rw.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                   " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                   " completed_at, output_tokens) values ('new1', 'lr-new1', ?, 'turn_new',"
+                   " 'main_turn', ?, ?, 'completed', ?, ?, ?, 100)",
+                   (fx.SID["a"], fx.PROVIDER, fx.FAST, pinned_until + 5000,
+                    pinned_until + 5100, pinned_until + 6000))
+        rw.commit()
+        page2 = self.query("requests", dict(body, cursor=page1["next_cursor"]))
+        self.assertTrue(page2["ok"], page2)
+        self.assertEqual([i["id"] for i in page2["data"]["items"]], ["p1", "p2", "m1"],
+                         "翻页期间新完成、起点在钉定窗口外的请求不会插进结果集")
+
+    def test_row_change_inside_window_expires_cursor(self):
+        db = self.use_db("full")
+        body = {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "limit": 3}
+        page1 = self.query("requests", dict(body))
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        # 翻页前改一行（删除窗口内的行）→ rev＝(COUNT, MAX(completed_at)) 变化 → 过期
+        rw.execute("delete from model_usage where id = 'w1'")
+        rw.commit()
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("requests", dict(body, cursor=page1["next_cursor"]))
+        exc = caught.exception
+        self.assertEqual((exc.code, exc.reason), ("INVALID_REQUEST", "cursor_expired"))
+
+    def test_caps_advertises_p2_ops(self):
+        """caps 的 ops 清单如实广告 P2 查询操作（部署验证抓到：models/trace 可用但 caps 只报 P1 两 op）。"""
+        self.use_db("full")
+        caps = zusage._perf_caps(self.ctx(None))
+        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models"])
+
+    def test_history_and_models_reject_cursor(self):
+        """history／models 不分页（§2.2／§2.3）：带 cursor 一律 INVALID_REQUEST（不静默
+        忽略，也不因作用域缺名崩溃——修复批复审抓过 NameError 退出 1 的形状）。"""
+        self.use_db("full")
+        body = {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "limit": 3}
+        page1 = self.query("requests", dict(body))
+        for op in ("history", "models"):
+            with self.assertRaises(zusage.PerfFailure) as caught:
+                self.query(op, {"scope": {"kind": "all"}, "cursor": page1["next_cursor"]})
+            exc = caught.exception
+            self.assertEqual((exc.code, exc.reason), ("INVALID_REQUEST", None),
+                             "%s 带游标：拒收但不带 reason（reason 只属游标族错误）" % op)
+            self.assertIn("cursor is not valid", exc.message)
+        # 不带 cursor 的同请求照常（回归面）
+        self.query("history", {"scope": {"kind": "all"}})
+        self.query("models", {"scope": {"kind": "all"}})
+        # A08 F4：游标 at 的未来上界——改成远未来的游标拒（cursor_expired），5 分钟偏差内照常
+        page2_body = dict(body, cursor=page1["next_cursor"])
+        self.query("requests", page2_body)
+        import base64 as b64mod
+        raw = b64mod.urlsafe_b64decode(page1["next_cursor"] + "==")
+        payload = json.loads(raw)
+        payload["at"] += 3600_000   # 未来 1 小时
+        forged = b64mod.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("requests", dict(body, cursor=forged))
+        self.assertEqual(caught.exception.code, "INVALID_REQUEST")
+
+    def test_filters_models_sources_status(self):
+        self.use_db("full")
+        env = self.query("requests", {"filter": {"models": [[fx.PROVIDER, fx.FAST]]},
+                                      "scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                      "limit": 1000})
+        self.assertEqual({i["model_id"] for i in env["data"]["items"]}, {fx.FAST})
+        env = self.query("requests", {"filter": {"sources": ["aux"]}})
+        self.assertEqual(sorted(i["id"] for i in env["data"]["items"]), ["x1", "x2"],
+                         "aux＝父会话上非 main_turn 来源（session_title/compact）")
+        self.assertTrue(all(i["source"] == "aux" for i in env["data"]["items"]))
+        env = self.query("requests", {"filter": {"sources": ["sub"]}})
+        self.assertEqual({i["id"] for i in env["data"]["items"]}, {"c1_0", "c1_1", "c2_0", "c2_1"})
+        self.assertTrue(all(i["is_child"] for i in env["data"]["items"]))
+        env = self.query("requests", {"filter": {"status": ["cancelled"]}})
+        self.assertEqual([i["id"] for i in env["data"]["items"]], ["r9"])
+        env = self.query("requests", {"filter": {"models": [["p'", "or 1=1 --"]]}})
+        self.assertEqual(env["data"]["items"], [], "带引号的模型 id 经参数绑定按字面量匹配，注入无效")
+
+    def test_scope_kinds_turn_and_project(self):
+        self.use_db("full")
+        env = self.query("requests", {"scope": {"kind": "turn", "session_id": fx.SID["a"],
+                                                "turn_id": "turn_parallel"}})
+        self.assertEqual([i["id"] for i in env["data"]["items"]], ["p1", "p2"])
+        env = self.query("requests", {"scope": {"kind": "project", "project_id": "proj-synthetic"},
+                                      "filter": {"sources": ["aux"]}})
+        self.assertEqual(sorted(i["id"] for i in env["data"]["items"]), ["x1", "x2"])
+
+    def test_limit_and_tz_clamped(self):
+        self.use_db("full")
+        env = self.query("requests", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                      "limit": 0})
+        self.assertEqual(len(env["data"]["items"]), 1, "limit 钳到 1")
+        env = self.query("requests", {"scope": {"kind": "all"}, "limit": 9999})
+        self.assertLessEqual(len(env["data"]["items"]), 1000, "limit 钳到 1000")
+        # 缺省 filter.sources＝全部三类：不带筛选也能看到 aux 行（x1/x2）
+        ids = [i["id"] for i in env["data"]["items"]]
+        self.assertIn("x1", ids)
+        self.assertIn("x2", ids)
+        self.assertTrue(all(i["source"] in ("main", "sub", "aux") for i in env["data"]["items"]))
+
+
+class PerfHistoryTests(EnvCase):
+    """history（P2 冻结 §2.2）：本地日分桶、升序、aggregates_only、扫描上限。"""
+
+    def test_buckets_ascending_with_hand_computed_sums(self):
+        self.use_db("full")
+        env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        buckets = env["data"]["buckets"]
+        self.assertEqual([(b["day"], b["window_from"], b["source"]) for b in buckets],
+                         [("2025-12-17", None, "main"), ("2025-12-17", "first_token", "main")],
+                         "桶键 (day, provider_id, model_id, window_from, source) 升序（null 归空串排最前）")
+        main = buckets[1]
+        self.assertEqual(main["requests"], 6)
+        self.assertEqual((main["completed"], main["error"], main["cancelled"]), (6, 0, 0))
+        self.assertEqual(main["eligible"], 6)
+        self.assertEqual(main["output_tokens"], 6300, "只累加 eligible 行")
+        self.assertEqual(main["gen_ms"], 54100)
+        self.assertEqual(main["weighted_tps"]["value"], 6300 * 1000.0 / 54100)
+        self.assertEqual(main["ttft"], {"n": 3, "sum_ms": 2900}, "ttft 只统计 >0 的首字值")
+        self.assertEqual(main["retries"], {"with_retries": 0, "known": 6})
+        self.assertEqual(main["from_ms"] + zusage._PERF_DAY_MS, main["until_ms"])
+        wtps = main["weighted_tps"]
+        self.assertEqual(sorted(wtps), ["accuracy", "method", "n", "unit", "value"],
+                         "aggregates_only：日级不输出分位与 reason（§2.2 的形状）")
+        self.assertEqual((wtps["method"], wtps["accuracy"]), ("derived_token_window", "derived"))
+        self.assertEqual(env["data"]["aggregates_only"], True)
+        self.assertIsNone(env["next_cursor"])
+        self.assertEqual(env["coverage"]["truncated"], False)
+
+    def test_day_boundary_follows_tz_offset(self):
+        self.use_db("full")
+        env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                     "tz_offset_min": 600})
+        buckets = env["data"]["buckets"]
+        self.assertTrue(all(b["day"] == "2025-12-18" for b in buckets),
+                        "T0=2025-12-17T21:33Z 在 UTC+10h 已是次日")
+        self.assertEqual(env["data"]["tz_offset_min"], 600)
+        self.assertEqual(buckets[0]["from_ms"],
+                         ((T0 + 600 * 60000) // 86400000) * 86400000 - 600 * 60000,
+                         "from_ms/until_ms 是本地日的 epoch 界")
+        env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                     "tz_offset_min": -840})
+        self.assertTrue(all(b["day"] == "2025-12-17" for b in env["data"]["buckets"]))
+
+    def test_two_days_two_buckets_with_hand_split_rows(self):
+        db = self.use_db("full")
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        for i, age in enumerate((1, 2)):
+            st = T0 - age * 86400000
+            rw.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                       " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                       " completed_at, output_tokens) values ('old%d', 'lr-old%d', ?, 'turn_old',"
+                       " 'main_turn', ?, ?, 'completed', ?, ?, ?, 100)" % (i, i),
+                       (fx.SID["a"], fx.PROVIDER, fx.FAST, st, st + 100, st + 1100))
+        rw.commit()
+        env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        days = [b["day"] for b in env["data"]["buckets"]]
+        self.assertEqual(len(set(days)), 3, "三个本地日各成一桶")
+        self.assertEqual(days, sorted(days), "桶按日升序")
+        old = [b for b in env["data"]["buckets"] if b["day"] == days[0]][0]
+        self.assertEqual((old["requests"], old["eligible"], old["output_tokens"]), (1, 1, 100))
+
+    def test_scan_cap_sets_truncated(self):
+        self.use_db("scale:20050")
+        env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["scale"]}})
+        self.assertTrue(env["coverage"]["truncated"], "扫描触顶 20000 行")
+        self.assertEqual(env["coverage"]["total"], 20000)
+        self.assertLessEqual(sum(b["requests"] for b in env["data"]["buckets"]), 20000)
+
+
+class PerfModelsTests(EnvCase):
+    """models（P2 冻结 §2.3）：可比组聚合、分位门槛、可靠性、retry_ratio、组上限。"""
+
+    def test_ttft_gradient_group_matches_scenario(self):
+        self.use_db("full")
+        env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["ttft"]}})
+        self.assertEqual(len(env["data"]["groups"]), 1)
+        g = env["data"]["groups"][0]
+        self.assertEqual((g["provider_id"], g["model_id"], g["window_from"], g["source"]),
+                         (fx.PROVIDER, fx.FAST, "first_token", "main"))
+        self.assertEqual(g["n"], 30)
+        self.assertEqual(g["tps"]["weighted"]["value"], 100.0)
+        self.assertEqual((g["tps"]["p10"]["value"], g["tps"]["p50"]["value"], g["tps"]["p90"]["value"]),
+                         (100.0, 100.0, 100.0))
+        self.assertEqual((g["tps"]["p95"]["value"], g["tps"]["p99"]["value"]), (None, None))
+        self.assertEqual(g["tps"]["p95"]["reason"], "insufficient_samples")
+        # perf_scenarios.json 的 ttft_gradient：p50 2400、p90 3600、p95 不足门槛
+        want = fx.scenarios()["ttft_gradient"]["expected"]
+        self.assertEqual(g["ttft_ms"]["p50"]["value"], want["p50"])
+        self.assertEqual(g["ttft_ms"]["p90"]["value"], want["p90"])
+        self.assertIsNone(g["ttft_ms"]["p95"]["value"])
+        self.assertEqual(g["ttft_ms"]["p95"]["reason"], want["p95_reason"])
+        self.assertTrue(all(m["unit"] == "ms" for m in g["ttft_ms"].values()))
+        self.assertTrue(all(m["unit"] == "tok/s" for m in g["tps"].values()))
+        self.assertEqual(g["reliability"]["success"], 1.0)
+        self.assertEqual((g["retry_ratio"]["value"], g["retry_ratio"]["unit"],
+                          g["retry_ratio"]["known"], g["retry_ratio"]["with_retries"],
+                          g["retry_ratio"]["unknown"], g["retry_ratio"]["reason"]),
+                         (0.0, "ratio", 30, 0, 0, None))
+
+    def test_reliability_and_e2e_use_all_terminal_rows(self):
+        self.use_db("full")
+        env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["b"]}})
+        g = next(g for g in env["data"]["groups"] if g["window_from"] == "first_token")
+        want = fx.scenarios()["reliability"]["expected"]
+        self.assertEqual((g["reliability"]["success"], g["reliability"]["failure"],
+                          g["reliability"]["cancel"]),
+                         (want["success"], want["failure"], want["cancel"]),
+                         "可靠性按组内全部终态行（8 成功/1 失败/1 取消），取消不计失败")
+        self.assertEqual(g["n"], 8, "r8 无输出、r9 取消：不进 eligible")
+        self.assertEqual(g["coverage"]["excluded_by_reason"], {"no_output": 1, "not_completed": 1})
+        # e2e 取全部终态行：r0..r7=11000、r8=5000、r9=3000 → 最近秩 P50=11000
+        self.assertEqual(g["e2e_ms"]["p50"]["value"], 11000)
+        self.assertIsNone(g["tps"]["p50"]["value"], "eligible 只有 8 个：p50 门槛 n≥10 不足")
+        self.assertEqual(g["tps"]["p50"]["reason"], "insufficient_samples")
+
+    def test_small_group_insufficient_gates(self):
+        self.use_db("full")
+        env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        g = next(g for g in env["data"]["groups"] if g["window_from"] == "first_token")
+        self.assertEqual(g["n"], 6)
+        self.assertEqual(g["tps"]["p50"]["reason"], "insufficient_samples", "p50 需 n≥10")
+        self.assertIsNone(g["tps"]["p50"]["value"])
+        self.assertEqual(g["tps"]["weighted"]["value"], 6300 * 1000.0 / 54100,
+                         "加权不受分位门槛限制")
+        self.assertEqual(g["ttft_ms"]["p50"]["reason"], "insufficient_samples")
+
+    def test_mixed_variant_two_model_groups_sorted(self):
+        self.use_db("mixed")
+        env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["mix"]}})
+        groups = env["data"]["groups"]
+        self.assertEqual([g["model_id"] for g in groups], sorted(g["model_id"] for g in groups))
+        by_model = {g["model_id"]: g for g in groups}
+        # Mix-A：10 条 eligible（mx1..5、mx10..14，tps=100+2.5i）；Mix-B：4 条（mx6..9）
+        a, b = by_model[fx.MIX_A], by_model[fx.MIX_B]
+        self.assertEqual((a["n"], b["n"]), (10, 4))
+        self.assertEqual(a["tps"]["p50"]["value"], sorted(
+            [100.0 + 2.5 * i for i in (1, 2, 3, 4, 5, 10, 11, 12, 13, 14)])[4],
+            "最近秩 P50＝第 ceil(10·0.5)=5 个（未取整的原始 tps）")
+        self.assertEqual(b["tps"]["p50"]["reason"], "insufficient_samples")
+
+    def test_group_cap_sixty_four(self):
+        db = self.use_db("empty")
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        rw.execute("insert into session (id, project_id, slug, directory, title, version,"
+                   " time_created, time_updated) values ('sess_groups', 'p', 'sess-groups',"
+                   " '/d', 't', 'v', ?, ?)", (T0, T0 + 1000))
+        st = T0
+        for i in range(66):
+            rw.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                       " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                       " completed_at, output_tokens) values ('g%02d', 'lr-g%02d', 'sess_groups',"
+                       " 'turn_g', 'main_turn', 'p', 'm%02d', 'completed', ?, ?, ?, 100)"
+                       % (i, i, i), (st + i, st + i + 1, st + 1000 + i))
+        rw.commit()
+        env = self.query("models", {"scope": {"kind": "session", "session_id": "sess_groups"}})
+        self.assertEqual(len(env["data"]["groups"]), 64, "组数上限 64，只留排序后的前 64 组")
+        self.assertTrue(env["data"]["truncated"])
+        self.assertEqual([g["model_id"] for g in env["data"]["groups"]],
+                         ["m%02d" % i for i in range(64)])
+
+
+class PerfTraceTests(EnvCase):
+    """trace（P2 冻结 §2.4）：跨度形状、容器、排除词表、clipped、翻页、降级。"""
+
+    def span_index(self, env):
+        return {s["id"]: s for s in env["data"]["spans"]}
+
+    def test_full_trace_spans_containers_and_sorting(self):
+        db = self.use_db("full")
+        env = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        idx = self.span_index(env)
+        self.assertEqual(len(env["data"]["spans"]), 18, "9 请求跨度 + 3 轮容器 + 4 工具 + 2 子代理")
+        self.assertEqual(sorted(s["kind"] for s in env["data"]["spans"]),
+                         sorted(["agent"] * 2 + ["request"] * 9 + ["tool"] * 4 + ["turn"] * 3))
+        # 请求的双叶子跨度：waiting 仅当首字晚于开始；generation 挂 §2.1 条目
+        w1w = idx["req:w1:waiting"]
+        self.assertEqual((w1w["category"], w1w["leaf"], w1w["start"], w1w["end"],
+                          w1w["parent_id"], w1w["tool_class"]),
+                         ("waiting", True, fx.at("a"), fx.at("a") + 1000, "turn:turn_weighted", None))
+        w1g = idx["req:w1:generation"]
+        self.assertEqual((w1g["start"], w1g["end"]), (fx.at("a") + 1000, fx.at("a") + 11000))
+        self.assertEqual(w1g["request"]["id"], "w1")
+        self.assertEqual(w1g["request"]["tps"], 100.0)
+        self.assertNotIn("request", w1w, "request 字段只挂在 generation 跨度上")
+        # 首字即开始的行没有 waiting 跨度（p1/p2/m1）
+        self.assertNotIn("req:p1:waiting", idx)
+        # 轮容器 leaf:false；turn_live 没有轮表行 → 不造容器，其请求与工具 parent 为 null
+        self.assertFalse(idx["turn:turn_mixed"]["leaf"])
+        self.assertEqual(idx["turn:turn_mixed"]["status"], "completed")
+        self.assertIsNone(idx["req:live1:waiting"]["parent_id"])
+        self.assertIsNone(idx["tool:tl-live"]["parent_id"])
+        # 工具跨度：未完成的行 end:null、partial
+        live = idx["tool:tl-live"]
+        self.assertIsNone(live["end"])
+        self.assertEqual(live["tool_class"], "file")
+        self.assertEqual(env["coverage"]["excluded_by_reason"]["missing_endpoint"], 1)
+        self.assertTrue(env["coverage"]["partial"])
+        # 子代理容器：起止＝该子会话请求行的最早开始／最晚完成；带 child_session_id
+        c1 = idx["agent:" + fx.SID["c1"]]
+        self.assertEqual((c1["start"], c1["end"]),
+                         (fx.at("a", 1) + 1000, fx.at("a", 1) + 1000 + 5000 + 4800))
+        self.assertEqual(c1["child_session_id"], fx.SID["c1"])
+        self.assertFalse(c1["leaf"])
+        self.assertNotIn("child_session_id", w1g)
+        # 排序 (start, id) 升序；start 为 null 的跨度（无行的子代理）垫底
+        starts = [s["start"] for s in env["data"]["spans"]]
+        self.assertEqual(starts, sorted(starts, key=lambda v: (v is not None, v or 0)))
+        # 无行子代理才有 null 起点：造一个（子会话没有请求行）
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        rw.execute("insert into session (id, project_id, slug, directory, title, version,"
+                   " time_created, time_updated, parent_id) values ('sess_empty_kid', 'p',"
+                   " 'sess-empty-kid', '/d', 't', 'v', ?, ?, ?)", (T0, T0 + 1000, fx.SID["a"]))
+        rw.commit()
+        env2 = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        self.assertIsNone(env2["data"]["spans"][-1]["start"], "null 起点排最后")
+        self.assertEqual(env2["data"]["spans"][-1]["child_session_id"], "sess_empty_kid")
+        self.assertTrue(env2["coverage"]["partial"])
+        self.assertEqual(env2["data"]["root"]["session_id"], fx.SID["a"])
+        self.assertEqual(env2["data"]["root"]["started_at"], fx.at("a"))
+
+    def test_trace_window_filters_and_clips(self):
+        self.use_db("full")
+        base = fx.at("a", 2)
+        env = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                   "window": {"since_ms": base - 3600000, "until_ms": base + 3600000}})
+        ids = {s["id"] for s in env["data"]["spans"]}
+        self.assertIn("req:m1:generation", ids)
+        self.assertIn("turn:turn_mixed", ids)
+        self.assertIn("tool:tl-m1", ids)
+        self.assertNotIn("turn:turn_weighted", ids, "整段在窗口外的轮容器进 excluded_by_reason")
+        self.assertEqual(env["coverage"]["excluded_by_reason"]["outside_wall"] > 0, True)
+        # 跨窗界的行不漏：p2 的生成窗口起点恰在 since 上（hour1 起点 = since）
+        base1 = fx.at("a", 1)
+        env2 = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                    "window": {"since_ms": base1 + 1, "until_ms": base1 + 600000}})
+        idx = self.span_index(env2)
+        p2g = idx["req:p2:generation"]
+        self.assertEqual((p2g["start"], p2g["clipped"]), (base1 + 5000, False))
+        env3 = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                    "window": {"since_ms": base1 + 6000, "until_ms": base1 + 600000}})
+        p1g = self.span_index(env3)["req:p1:generation"]
+        self.assertTrue(p1g["clipped"], "跨度部分越出下界 → clipped:true（P3 按窗口裁剪）")
+        self.assertEqual(env3["coverage"]["excluded_by_reason"]["outside_wall"] >= 1, True)
+
+    def test_trace_paging_covers_all_spans(self):
+        self.use_db("full")
+        body = {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "limit": 5}
+        seen = []
+        env = self.query("trace", dict(body))
+        while True:
+            self.assertTrue(env["ok"], env)
+            seen.extend(s["id"] for s in env["data"]["spans"])
+            if env["next_cursor"] is None:
+                break
+            env = self.query("trace", dict(body, cursor=env["next_cursor"]))
+        self.assertEqual(len(seen), 18, "分页不重不漏")
+        self.assertEqual(len(seen), len(set(seen)))
+
+    def test_trace_without_turn_table_degrades(self):
+        db = self.use_db("full")
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        rw.execute("drop table turn_usage")
+        rw.commit()
+        env = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+        kinds = {s["kind"] for s in env["data"]["spans"]}
+        self.assertEqual(kinds, {"request", "tool", "agent"},
+                         "轮表缺 → 不出轮容器；请求与工具（含子代理容器）照常")
+        self.assertTrue(all(s["parent_id"] is None for s in env["data"]["spans"]),
+                         "没有轮容器可挂，parent 一律 null")
+        self.assertTrue(env["coverage"]["partial"])
+
+    def test_trace_exclusion_vocabulary(self):
+        db = self.use_db("full")
+        rw = sqlite3.connect(str(db))
+        self.addCleanup(rw.close)
+        st = fx.at("a", 4)
+        rows = [
+            ("neg1", st, st - 1, "negative"),        # completed < started → inverted
+            ("nan1", st, None, "missing"),           # 未完成 → 缺端点（工具行照常进 spans）
+        ]
+        for rid, s, c, _tag in rows:
+            rw.execute("insert into tool_usage (id, session_id, turn_id, tool_call_id, tool_name,"
+                       " status, started_at, completed_at) values (?, ?, 'turn_x', 'tc-'||?,"
+                       " 'Bash', 'completed', ?, ?)", (rid, fx.SID["a"], rid, s, c))
+        rw.execute("insert into tool_usage (id, session_id, turn_id, tool_call_id, tool_name,"
+                   " status, started_at, completed_at) values ('sentinel', ?, 'turn_x',"
+                   " 'tc-sentinel', 'Bash', 'running', -1, -1)", (fx.SID["a"],))
+        rw.commit()
+        env = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                   "window": {"since_ms": st - 1000, "until_ms": st + 60000}})
+        cov = env["coverage"]["excluded_by_reason"]
+        self.assertEqual(cov["inverted_span"], 1, "end<start 不进 spans")
+        self.assertEqual(cov["negative_span"], 1, "-1 哨兵不进 spans")
+        self.assertEqual(cov["missing_endpoint"], 2, "未完成工具 end:null 计缺端点但照常进 spans")
+        idx = self.span_index(env)
+        self.assertIn("tool:nan1", idx)
+        self.assertIsNone(idx["tool:nan1"]["end"])
+        self.assertNotIn("tool:sentinel", idx)
+        self.assertNotIn("tool:neg1", idx)
+        self.assertTrue(env["coverage"]["partial"])
+
+    def test_trace_requires_session_scope(self):
+        self.use_db("full")
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("trace", {"scope": {"kind": "all"}})
+        self.assertEqual(caught.exception.code, "INVALID_REQUEST")
+
+    def test_trace_tool_class_filter(self):
+        self.use_db("full")
+        env = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                   "filter": {"tool_classes": ["terminal"]}})
+        tools = [s for s in env["data"]["spans"] if s["kind"] == "tool"]
+        self.assertTrue(tools)
+        self.assertTrue(all(s["tool_class"] == "terminal" for s in tools))
+        self.assertNotIn("tool:tl-live", {s["id"] for s in tools}, "Read 行被类别筛掉")
+
+
+class PerfCursorValidationTests(EnvCase):
+    """游标校验（P2 冻结 §4 的顺序）与跨源不互认（§8）。"""
+
+    def page1(self, body=None):
+        body = dict({"scope": {"kind": "session", "session_id": fx.SID["a"]}, "limit": 2}, **(body or {}))
+        env = self.query("requests", body)
+        self.assertTrue(env["ok"], env)
+        return env, body
+
+    def test_garbage_cursor_is_cursor_invalid(self):
+        self.use_db("full")
+        for token in ("!!!not-base64!!!", "YWJj", ""):
+            if token == "":
+                continue
+            with self.subTest(token=token):
+                with self.assertRaises(zusage.PerfFailure) as caught:
+                    self.query("requests", {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                            "cursor": token})
+                exc = caught.exception
+                self.assertEqual((exc.code, exc.reason), ("INVALID_REQUEST", "cursor_invalid"))
+
+    def test_op_and_tz_and_filter_mismatch_is_scope_mismatch(self):
+        self.use_db("full")
+        env, body = self.page1()
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("trace", dict({"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                                      "limit": 2}, cursor=env["next_cursor"]))
+        self.assertEqual(caught.exception.reason, "cursor_scope_mismatch", "op 不一致")
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("requests", dict(body, cursor=env["next_cursor"], tz_offset_min=60))
+        self.assertEqual(caught.exception.reason, "cursor_scope_mismatch", "tz 不一致")
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("requests", {"scope": body["scope"], "limit": 2,
+                                    "filter": {"sources": ["main"]},
+                                    "cursor": env["next_cursor"]})
+        self.assertEqual(caught.exception.reason, "cursor_scope_mismatch", "filter 不一致")
+
+    def test_old_cursor_is_expired_by_age(self):
+        self.use_db("full")
+        env, body = self.page1()
+        token = env["next_cursor"]
+        pad = "=" * (-len(token) % 4)
+        payload = json.loads(__import__("base64").urlsafe_b64decode(token + pad))
+        payload["at"] -= zusage._PERF_CURSOR_TTL_MS + 1
+        aged = __import__("base64").urlsafe_b64encode(
+            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).decode().rstrip("=")
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("requests", dict(body, cursor=aged))
+        self.assertEqual((caught.exception.code, caught.exception.reason),
+                         ("INVALID_REQUEST", "cursor_expired"), "年龄 >30 分钟")
+
+    def test_tool_session_scope_mismatch_between_sources(self):
+        db_a = self.use_db("full")
+        env, body = self.page1()
+        dir_b = self.dir / "second-home"
+        db_b = fx.build(dir_b, "full")
+        saved = zusage.DB_PATH
+        zusage.DB_PATH = db_b
+        os.environ["ZCODE_SESSION_DB_PATH"] = str(db_b)
+        try:
+            # 同一个 session id、不同的库文件：source_key 不同 → 游标不互认，结果互不影响
+            env_b = self.query("requests", body)
+            self.assertTrue(env_b["ok"])
+            self.assertNotEqual(env["source_key"], env_b["source_key"], "两个数据源身份不同")
+            self.assertEqual([i["id"] for i in env_b["data"]["items"]],
+                             [i["id"] for i in env["data"]["items"]], "同 id 数据互不串")
+            with self.assertRaises(zusage.PerfFailure) as caught:
+                self.query("requests", dict(body, cursor=env["next_cursor"]))
+            self.assertEqual((caught.exception.code, caught.exception.reason),
+                             ("INVALID_REQUEST", "cursor_scope_mismatch"), "A 库的游标查 B 库被拒")
+        finally:
+            zusage.DB_PATH = saved
+            os.environ["ZCODE_SESSION_DB_PATH"] = str(db_a)
+        # 回到 A 库：游标仍然有效（不因访问过 B 库而失效）
+        env2 = self.query("requests", dict(body, cursor=env["next_cursor"]))
+        self.assertTrue(env2["ok"])
+
+
+class PerfOptionValidationTests(EnvCase):
+    """逐层白名单与未知枚举（P2 冻结 §1；未知键/未知值一律 INVALID_REQUEST）。"""
+
+    def test_unknown_keys_rejected_at_every_layer(self):
+        self.use_db("full")
+        cases = [
+            {"bogus": 1},
+            {"scope": {"kind": "session", "session_id": fx.SID["a"], "bogus": 1}},
+            {"filter": {"bogus": 1}},
+            {"window": {"since_ms": 0, "bogus": 1}},
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                with self.assertRaises(zusage.PerfFailure) as caught:
+                    self.query("requests", body)
+                self.assertEqual(caught.exception.code, "INVALID_REQUEST")
+
+    def test_unknown_enum_values_rejected(self):
+        self.use_db("full")
+        cases = [
+            {"scope": {"kind": "galaxy"}},
+            {"filter": {"sources": ["bogus"]}},
+            {"filter": {"status": ["running"]}},
+            {"filter": {"tool_classes": ["magic"]}},
+            {"filter": {"models": [["p"]]}},
+            {"filter": {"models": [["p", 3]]}},
+            {"scope": {"kind": "session"}},
+            {"scope": {"kind": "session", "session_id": fx.SID["a"], "turn_id": "t"}},
+            {"scope": {"kind": "all", "session_id": fx.SID["a"]}},
+            {"scope": {"kind": "session", "session_id": "remote:ssh:x"}},
+            {"scope": {"kind": "session", "session_id": "sess_a b"}},
+            {"scope": {"kind": "turn", "session_id": fx.SID["a"], "turn_id": "bad id!"}},
+            {"window": {"since_ms": 5, "until_ms": 5}},
+            {"window": {"since_ms": "5"}},
+            {"limit": True},
+            {"query_id": "bad id"},
+            {"schema_version": 2},
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                with self.assertRaises(zusage.PerfFailure) as caught:
+                    self.query("requests", body)
+                self.assertEqual(caught.exception.code, "INVALID_REQUEST", body)
+        # 合法形状不误伤
+        ok = self.query("requests", {"scope": {"kind": "turn", "session_id": fx.SID["a"],
+                                               "turn_id": "turn_a:b.c@d-e"},
+                                     "filter": {"tool_classes": ["file", "other"],
+                                                "status": ["completed", "error"]},
+                                     "query_id": "q-1:2", "schema_version": 1})
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["query_id"], "q-1:2")
+
+
+class PerfStrictReaderTests(EnvCase):
+    """T10：无普通连接回退、坏库、忙锁、缺列、参数绑定。"""
+
+    def test_new_ops_never_fall_back_to_legacy_open_ro(self):
+        db = self.use_db("full")
+
+        def _boom(*args, **kwargs):
+            raise AssertionError("新操作不得走带回退的 legacy _open_ro")
+
+        saved = zusage._open_ro
+        zusage._open_ro = _boom
+        try:
+            for op in ("requests", "history", "trace", "models"):
+                env = self.query(op, {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
+                self.assertTrue(env["ok"], (op, env))
+        finally:
+            zusage._open_ro = saved
+        self.assertIsInstance(db.read_bytes()[:4], bytes)
+
+    def test_busy_lock_retries_once_then_source_unavailable(self):
+        db = self.use_db("full")
+        calls = {"n": 0}
+        real_query = zusage._perf_query
+
+        def flaky(op, context, body):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real_query(op, context, body)
+
+        zusage._perf_query = flaky
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = zusage._perf_cli(["requests", json.dumps(
+                    {"scope": {"kind": "session", "session_id": fx.SID["a"]}})])
+        finally:
+            zusage._perf_query = real_query
+        self.assertEqual((code, calls["n"]), (0, 2), "忙锁整体重试一次")
+        self.assertTrue(json.loads(out.getvalue())["ok"])
+
+        def always(op, context, body):
+            raise sqlite3.OperationalError("database is locked")
+
+        zusage._perf_query = always
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = zusage._perf_cli(["requests", "{}"])
+        finally:
+            zusage._perf_query = real_query
+        self.assertEqual(code, 2)
+        envelope = json.loads(out.getvalue())
+        self.assertEqual(envelope["error"]["code"], "SOURCE_UNAVAILABLE")
+
+    def test_real_exclusive_lock_fails_closed_quickly(self):
+        """真实忙锁：WAL 下读写不互斥，先切回 rollback 日志再 BEGIN EXCLUSIVE，读连接
+        才会被挡；busy_timeout 缩到 30ms 验证「等一轮 + 整体重试一次」后回
+        SOURCE_UNAVAILABLE 而不是挂死或回落普通连接。"""
+        db = self.use_db("full")
+        holder = sqlite3.connect(str(db), timeout=0.1)
+        self.addCleanup(holder.close)
+        holder.execute("PRAGMA journal_mode=DELETE")
+        holder.execute("BEGIN EXCLUSIVE")
+        saved = zusage._PERF_BUSY_TIMEOUT_MS
+        zusage._PERF_BUSY_TIMEOUT_MS = 30
+        try:
+            started = time.time()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = zusage._perf_cli(["requests", json.dumps(
+                    {"scope": {"kind": "session", "session_id": fx.SID["a"]}})])
+            elapsed = time.time() - started
+        finally:
+            zusage._PERF_BUSY_TIMEOUT_MS = saved
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())["error"]["code"], "SOURCE_UNAVAILABLE")
+        self.assertLess(elapsed, 10, "忙锁在 busy_timeout×2 内失败，不挂死")
+
+    def test_missing_required_column_is_unsupported(self):
+        def rebuild_without(gone):
+            db = fx.build(self.dir / ("nocol-%s" % (gone or "table")), "full")
+            con = sqlite3.connect(str(db))
+            if gone is not None:
+                keep = [r[1] for r in con.execute("PRAGMA table_info(model_usage)") if r[1] != gone]
+                con.execute("create table model_usage_new as select %s from model_usage" % ", ".join(keep))
+                con.execute("drop table model_usage")
+                con.execute("alter table model_usage_new rename to model_usage")
+            else:
+                con.execute("drop table model_usage")
+            con.commit()
+            con.close()
+            return db
+
+        def use_db_path(db):
+            self._saved_dbpath = getattr(self, "_saved_dbpath", None) or zusage.DB_PATH
+            zusage.DB_PATH = db
+            os.environ["ZCODE_SESSION_DB_PATH"] = str(db)
+            self.addCleanup(setattr, zusage, "DB_PATH", self._saved_dbpath)
+
+        def cli_code(args):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = zusage._perf_cli(list(args))
+            return code, json.loads(out.getvalue())
+
+        for gone in ("first_token_at", "started_at", "completed_at", "model_id", "reasoning_tokens"):
+            with self.subTest(missing=gone):
+                use_db_path(rebuild_without(gone))
+                code, envelope = cli_code(["requests", "{}"])
+                self.assertEqual((code, envelope["error"]["code"]), (2, "UNSUPPORTED"))
+        use_db_path(rebuild_without(None))
+        for op in ("requests", "history", "trace", "models"):
+            with self.subTest(op=op):
+                code, envelope = cli_code([op, "{}"])
+                self.assertEqual((code, envelope["error"]["code"]), (2, "SOURCE_UNAVAILABLE"),
+                                 "整表缺失在严格 reader 的探测就过不去")
+
+    def test_legacy_schema_degrades_optional_columns(self):
+        self.use_db("legacy_schema")
+        env = self.query("requests", {"scope": {"kind": "session", "session_id": fx.SID["hist"]}})
+        self.assertTrue(env["ok"], env)
+        items = {i["id"]: i for i in env["data"]["items"]}
+        self.assertEqual(set(items), {"h1", "h2"}, "NULL 来源的历史主请求也算 main")
+        self.assertIsNone(items["h1"]["error_type"], "error_type 列缺席 → null")
+        self.assertEqual(items["h1"]["source"], "main")
+        self.assertEqual(env["coverage"]["eligible"], 2)
+
+    def test_quoted_session_id_cannot_inject(self):
+        self.use_db("full")
+        for sid in ("sess_a' or '1'='1", 'sess_a"; drop table model_usage --'):
+            with self.subTest(sid=sid):
+                with self.assertRaises(zusage.PerfFailure) as caught:
+                    self.query("requests", {"scope": {"kind": "session", "session_id": sid}})
+                self.assertEqual(caught.exception.code, "INVALID_REQUEST")
+        self.assertTrue(self.query("requests", {"scope": {"kind": "all"}})["ok"],
+                        "库完好：注入串没有产生任何副作用")
+
+
+class PerfHostDegradationTests(EnvCase):
+    """T14：WorkBuddy、未知宿主、远端身份、单文件远端。"""
+
+    def _make_wb(self):
+        wb_db = self.dir / "wb" / "wb.db"
+        wb_db.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(wb_db))
+        con.execute("create table session_usage (session_id text, used integer, size integer, updated_at integer)")
+        con.execute("insert into session_usage values ('s1', 1, 2, 3)")
+        con.commit()
+        con.close()
+        os.environ["ZUSAGE_WORKBUDDY_DB"] = str(wb_db)
+        return wb_db
+
+    def test_workbuddy_new_ops_unsupported(self):
+        self._make_wb()
+        for op in ("requests", "history", "trace", "models"):
+            with self.subTest(op=op):
+                with self.assertRaises(zusage.PerfFailure) as caught:
+                    self.query(op, {}, host="workbuddy")
+                exc = caught.exception
+                self.assertEqual(exc.code, "UNSUPPORTED")
+                self.assertIn("approximate", exc.message.lower())
+
+    def test_remote_identity_rejected_by_whitelist_shape(self):
+        self.use_db("full")
+        with self.assertRaises(zusage.PerfFailure) as caught:
+            self.query("requests", {"scope": {"kind": "session", "session_id": "remote:ssh:old:1"}})
+        self.assertEqual(caught.exception.code, "INVALID_REQUEST",
+                         "Python 侧对带远端身份的 id 回 INVALID_REQUEST（白名单形状不过）")
+
+    def test_unknown_host_fails_closed_in_cli(self):
+        db = fx.build(self.dir / "full", "full")
+        out = self.run_cli(db, "perf", "requests", "{}", "--host", "bogus")
+        self.assertEqual(out.returncode, 2)
+        self.assertEqual(json.loads(out.stdout)["error"]["code"], "UNSUPPORTED_HOST")
+
+    def test_error_reason_key_only_on_new_ops(self):
+        db = fx.build(self.dir / "full", "full")
+        out = self.run_cli(db, "perf", "requests", json.dumps({"bogus": 1}))
+        envelope = json.loads(out.stdout)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("reason", envelope["error"], "新操作的 INVALID_REQUEST 带 reason 键")
+        self.assertIsNone(envelope["error"]["reason"])
+        out = self.run_cli(db, "perf", "requests", json.dumps({"cursor": "!!!"}))
+        self.assertEqual(json.loads(out.stdout)["error"]["reason"], "cursor_invalid")
+        out = self.run_cli(db, "perf", "caps", json.dumps({"bogus": 1}))
+        envelope = json.loads(out.stdout)
+        self.assertEqual(out.returncode, 2)
+        self.assertNotIn("reason", envelope["error"], "caps 的错误形状一个字节不变")
+        out = self.run_cli(db, "perf", "snapshot", json.dumps({"bogus": 1}))
+        self.assertNotIn("reason", json.loads(out.stdout)["error"])
+
+    def test_single_file_remote_outputs_are_byte_identical(self):
+        """把 zusage.py 单独拷到没有 usage_stats.py 的临时目录：caps 与四个新操作的输出与
+        伴随模块在场时逐字节相同（内联兜底 _row_gen_ms；time 钉死让 as_of 可比）。
+        对账会话不含首块落章反例（sess_cover/sess_reason 依赖 covers 规则，远端无伴随模块
+        时按无证据降级，属预期差异）。"""
+        db = fx.build(self.dir / "solo", "full")
+        solo_dir = self.dir / "solo-pkg"
+        solo_dir.mkdir()
+        (solo_dir / "zusage.py").write_bytes((REPO / "zusage.py").read_bytes())
+        driver = solo_dir / "driver.py"
+        driver.write_text(
+            "import sys, time\n"
+            "zpath, mode = sys.argv[1], sys.argv[2]\n"
+            "if mode == 'with':\n"
+            "    sys.path.insert(0, __import__('os').path.dirname(__import__('os').path.abspath(zpath)))\n"
+            "time.time = lambda: 1766000000.0\n"
+            "sys.argv = [zpath] + sys.argv[3:]\n"
+            "exec(compile(open(zpath, 'rb').read(), zpath, 'exec'),"
+            " {'__name__': '__main__', '__file__': zpath})\n")
+        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
+        env.update(ZCODE_SESSION_DB_PATH=str(db), HOME=str(self.home), USERPROFILE=str(self.home),
+                   PYTHONUTF8="1")
+        cases = [
+            ["perf", "caps"],
+            ["perf", "requests", json.dumps({"scope": {"kind": "session", "session_id": fx.SID["a"]}})],
+            ["perf", "history", json.dumps({"scope": {"kind": "session", "session_id": fx.SID["ttft"]}})],
+            ["perf", "models", json.dumps({"scope": {"kind": "session", "session_id": fx.SID["ttft"]}})],
+            ["perf", "trace", json.dumps({"scope": {"kind": "session", "session_id": fx.SID["a"]}})],
+        ]
+        for args in cases:
+            with self.subTest(args=args[1]):
+                with_run = subprocess.run([sys.executable, "-B", str(driver), str(REPO / "zusage.py"),
+                                           "with", *args], capture_output=True, encoding="utf-8",
+                                          env=env, timeout=120, cwd=str(solo_dir))
+                solo_run = subprocess.run([sys.executable, "-B", str(driver), str(solo_dir / "zusage.py"),
+                                           "solo", *args], capture_output=True, encoding="utf-8",
+                                          env=env, timeout=120, cwd=str(solo_dir))
+                self.assertEqual(with_run.returncode, 0, with_run.stderr[-400:])
+                self.assertEqual(solo_run.returncode, 0, solo_run.stderr[-400:])
+                self.assertEqual(solo_run.stdout, with_run.stdout, "逐字节相同")
+
+
+if __name__ == "__main__":
+    unittest.main()

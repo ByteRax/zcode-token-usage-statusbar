@@ -77,7 +77,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -2918,6 +2918,7 @@ function setHealSecondJumpEnabled(enabled, wc, requestId) { return settingsRoute
 const DOMAIN_ACTION_PREFIXES = [
   ["quota-detail-", "quota-detail", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],
   ["supporters-", "supporters", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],   // 前缀不与白名单动作重叠：supporters-get 是固定 action，supporters-<其它> 进域后按 invalid_request 拒
+  ["perf-", "performance", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],   // HUD 性能快照：perf-snapshot 之外的前缀动作进域按 unsupported/unknown_action 裁决
 ];
 function domainActionRoute(action) {
   for (const entry of DOMAIN_ACTION_PREFIXES) if (action.indexOf(entry[0]) === 0) return entry;
@@ -4009,6 +4010,8 @@ const MAIN_DOMAINS = [
     deps: { deliverPluginRequest, isMainWindowState, isLocalHostPage, webContents, hostDbFile: () => dbFile(),
       fastfetchManagerNow: () => fastfetchManager, hiddenNow: () => mainPausedNow,
       sysmonClientModule: () => require("./sysmon-client.cjs"), forgetModuleHash: (name) => { delete loadedHashes[name]; } } },
+  { id: "performance", files: ["domain-performance.cjs"], services: ["spawn"], drainMs: 3000,   // HUD 性能快照（perf- 前缀动作，接口冻结 §2）：一次性只读查询，排水等它跑完，超时则推迟换代
+    deps: { ZUSAGE, REMOTE_IDENTITY_RE, pythonArgv, deliverPluginRequest } },
 ];
 function domainInvoke(groupId, method, args) {   // 稳定路由：监督核缺席按不可用处理（返回拒绝的 Promise，不抛同步错）
   return mainRuntime ? mainRuntime.invoke(groupId, method, args)
@@ -4135,7 +4138,8 @@ const hook = (wc) => {
     if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v554：本窗在途的宠物安装任务与计划令牌随窗终止
     if (typeof domainInvokeNow === "function") domainInvokeNow("quota-detail", "forgetWindow", [wc.id]).catch(() => { });   // 套餐额度明细：本窗在途的只读查询随窗终止，实现在 quota-detail 域；清理不等换代事务
     if (typeof domainInvokeNow === "function") domainInvokeNow("usage-detail", "forgetWindow", [wc.id]).catch(() => { });   // 统计详情（Issue #574）：本窗在途的只读查询随窗终止，实现在 usage-detail 域；清理不等换代事务
-    if (typeof domainInvokeNow === "function") domainInvokeNow("sysmon", "forgetWindow", [wc.id]).catch(() => { });   // v356：窗口销毁摘订阅，末窗关闭即停采样（实现在 sysmon 域）；清理不等换代事务
+    if (typeof domainInvokeNow === "function") domainInvokeNow("sysmon", "forgetWindow", [wc.id]).catch(() => { });   // v356：窗口销毁摘订阅
+    if (typeof domainInvokeNow === "function") domainInvokeNow("performance", "forgetWindow", [wc.id]).catch(() => { });   // RaxBox Performance：本窗在途 perf 查询随窗终止（A08 F1：P1 起漏接，drain 语义同 usage-detail）；清理不等换代事务
     invalidateMobileTarget(wc.id);
     syncQuotaProviders();
     if (!hasWindows()) pumpSync("onWindowsGone");   // 末窗关闭：撤补拉定时器、清去重键、停常驻进程（实现在常驻查询泵域）

@@ -28,7 +28,7 @@ MAX_RATIO = 1000
 SEMVER = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 PLUGIN_FILES = (
     "usage_mcp.py", "zusage.py", "patch_install.py", "install_monitor.py",
-    "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js",
+    "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "domain-performance.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js",
 
     "plugin-release.cjs", "release_unpack.py", "overlay_install.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
     "pending_zip_patch.py", "resmon_tool.py",
@@ -36,7 +36,7 @@ PLUGIN_FILES = (
     ".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", "hooks/hooks.json",
     "hooks/session-start.py", "hooks/prompt-submit.py", "commands/context.md", "commands/usage.md",
     "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
-    "extension-market.cjs", "extension-view-market.js", "market-engine.cjs",
+    "extension-market.cjs", "extension-view-market.js", "extension-view-perf.js", "market-engine.cjs",
     "assets_query.py", "extension-assets.cjs", "extension-view-assets.js",
     "commands/install-overlay.md", "commands/uninstall-overlay.md",
     "commands/zusage-doctor.md", "commands/resource-monitor.md",

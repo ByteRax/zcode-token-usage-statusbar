@@ -1,0 +1,320 @@
+/* RaxBox Performance 2.0 · P2 ADR-P03：实时投影生产接线。
+ * 从真实会话 store 快照流派生性能事件喂给 ZUsagePerfProjection（05-perf-projection-core，
+ * 姊妹归约器的同构 wire——状态不共用、代码不 import）。生命周期按需挂载：bind 只登记
+ * （WeakSet，不持强引用、零订阅，无消费者可被 GC）；acquire 引用计数 0→1 才对 store 裸
+ * 订阅（不经 subscribeStore 的合并批定时器——派生是同步轻量差分）并建投影与旁路 tap
+ * tracker；release 归 0 即退订并 dispose。store 的 state 为 null（wrap 层 inactive 信号）
+ * 时自回收。P2 无界面消费者时全程零订阅零成本（HUD 曲线仍走自己的采样环；第一个消费者
+ * 是 P3 固定面板）。wire 只产生 store 里有证据的 10 种事件：请求级（request.*）与
+ * heartbeat 无实时证据，不发。
+ * 隐私：事件只含计数与身份；工具只发 P1 冻结的类别（terminal/file/search/skill/other，
+ * 按工具名精确映射——turn-stats 的 groupClassify 返回的是 chip 分组 explore/terminal/
+ * defer 且未导出，perf 事件类别用 P1 白名单表）；不发正文/文件名/命令参数。
+ * 顶层零副作用；经 globalThis.ZUsagePerfProjectionWire 暴露（消费方 08 分片一行 bind）。 */
+(function () {
+  var coreApi = null;      // 延迟解析：本分片先于 core 加载时也无碍
+  var bound = typeof WeakSet === "function" ? new WeakSet() : null;
+  var boundCount = 0;
+  var refCounts = typeof Map === "function" ? new Map() : null;   // store → 消费者计数（挂载期持有强引用）
+  var records = [];
+
+  function api() {
+    if (coreApi == null) {
+      try { coreApi = globalThis.ZUsagePerfProjection || null; } catch (e) { coreApi = null; }
+    }
+    return coreApi;
+  }
+
+  /* 工具类别（P1 perf 冻结的白名单映射，按工具名精确匹配；其余一律 other）。 */
+  var TOOL_CLASS_NAMES = {
+    Bash: "terminal", bash: "terminal", shell: "terminal", Shell: "terminal", PowerShell: "terminal",
+    powershell: "terminal", cmd: "terminal", Terminal: "terminal", execute_command: "terminal", run_terminal_cmd: "terminal",
+    Read: "file", read: "file", Edit: "file", edit: "file", Write: "file", write: "file", MultiEdit: "file",
+    NotebookEdit: "file", Create: "file", Delete: "file", Move: "file", apply_patch: "file",
+    str_replace_editor: "file", view: "file", create_file: "file",
+    Grep: "search", grep: "search", Glob: "search", glob: "search", LS: "search", ListDir: "search",
+    list_dir: "search", WebSearch: "search", WebFetch: "search", ToolSearch: "search", search_files: "search",
+    find_file: "search", file_search: "search", web_search: "search",
+    Skill: "skill", skill: "skill", load_skill: "skill",
+  };
+  function toolClassOf(name) {
+    return TOOL_CLASS_NAMES[name] || "other";
+  }
+  function turnKeyOf(row) {
+    if (!row) return null;
+    return (typeof row.productTurnId === "string" && row.productTurnId) ||
+      (typeof row.turnId === "string" ? row.turnId : null);
+  }
+  var TOOL_RUNNING = { inputStreaming: 1, pendingApproval: 1, running: 1 };
+  var OUTCOMES = { completedSuccess: "complete", completedInterrupted: "cancel", failed: "fail" };
+
+  function usableStore(store) {
+    return !!store && typeof store.getState === "function" && typeof store.subscribe === "function";
+  }
+
+  /* 单 store 的挂载记录：投影 + 旁路 tracker + 上帧差分缓存。换代（logEpoch 变化）不发
+   * 事件——投影按信封 epoch 自切换（wire 的数字 epoch 是 logEpoch 的单调序号，信封要求
+   * 非负整数而宿主 logEpoch 是不透明字符串）；本地缓存全清。 */
+  function mount(store) {
+    var C = api();
+    var TS = globalThis.ZUsageTurnStats || null;
+    if (!C || !TS || typeof TS.createTracker !== "function") return null;
+    var projection = C.createProjection();
+    var tapTracker = TS.createTracker();
+    var lastLogEpoch = null;
+    var epochSeq = -1;
+    var prevChars = Object.create(null);    // turn key → 已见最大 totalCharacters（首见即基线，只记亲历增量）
+    var started = Object.create(null);      // turn key → 已发 turn.started
+    var completed = Object.create(null);    // turn key → 已发 turn.finished
+    var toolRun = Object.create(null);      // turn key → { rowId: { cls, n } }（运行中的工具行，行滑出即视为离开）
+    var agentRun = Object.create(null);     // turn key → { childSessionId: { n } }
+    var approvalPend = Object.create(null); // turn key → { rowId: { n } }
+    var toolSeq = Object.create(null);      // turn key → { rowId: 转移序号 }（单调，跨重入递增——同 id 去重与水位对齐的前提）
+    var agentSeq = Object.create(null);     // turn key → { childSessionId: 转移序号 }
+    var pendSeq = Object.create(null);      // turn key → { rowId: 转移序号 }
+    var compactSeen = Object.create(null);  // turn key → 已发 context.compacted
+    var nextSeq = Object.create(null);      // turn key → 分支内单调 seq（信封要求，core 去重兜重复派生）
+    var off = null;
+    var dead = false;
+
+    function emit(view, key, sid, epoch, kind, payload, stableId, accuracy) {
+      var now = Date.now();
+      projection.ingest({
+        schema_version: 1, source_key: "overlay:" + sid, stream_id: key,
+        epoch: epoch, seq: nextSeq[key] = (typeof nextSeq[key] === "number" ? nextSeq[key] : -1) + 1,
+        event_id: stableId, kind: kind, ts_ms: now, observed_at_ms: now,
+        accuracy: accuracy, replay: view.observedLive === false,
+        scope: { session_id: sid, turn_id: key, request_id: null },
+        payload: payload,
+      });
+    }
+
+    function turnFacts(key, sid, epoch, rows) {
+      var view = null;
+      try { view = tapTracker.get(key); } catch (e) { return; }
+      if (!view) return;
+      if (completed[key]) return;   // 终态粘滞从源头做起：终态轮不再派生任何事件（seq 计数与水位保持对齐）
+      var replay = view.observedLive === false;
+      if (view.complete !== true && !started[key]) {
+        started[key] = 1;
+        emit(view, key, sid, epoch, "turn.started", {}, "t:" + key + ":start", "reported");
+      }
+      var total = typeof view.totalCharacters === "number" ? view.totalCharacters : 0;
+      var prev = typeof prevChars[key] === "number" ? prevChars[key] : null;
+      if (prev == null) {
+        prevChars[key] = total;   // 首见即基线：绑定前的存量不算亲历增量（估算投影只记观测到的增长）
+      } else if (total > prev) {
+        /* 口径与 S05 wire 同源：totalCharacters 含工具行入参文本（tracker 的速率分子同源），
+         * 这里只取其计数，正文与入参内容不出 wire。 */
+        var activity = view.phase === "thinking" && view.kinds &&
+          typeof view.kinds.indexOf === "function" && view.kinds.indexOf("reasoning") >= 0
+          ? "thinking" : "generation";
+        emit(view, key, sid, epoch, "stream.sample",
+             { charsDelta: total - prev, activity: activity }, "d:" + key + ":" + total, "estimated");
+        prevChars[key] = total;   // 只上移（收缩回涨按 seq 水位自然被 core 拒，同 S05 已知降级）
+      }
+      /* 工具行差分（原始行是唯一的多行证据源：tracker 视图只透出最后一个活动行）。
+       * 事件 id 带行级转移序号（toolSeq 单调、跨「完成→再 running」重入递增）：同一行的
+       * 多段运行是多个事实，各配各的 id；started/finished 是两条事件，后缀 :end 区分——
+       * 共用 id 会让 core 把结束当重复拒掉，水位失配出假 gap。 */
+      var run = {};
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        if (r && r.kind === "toolCall" && TOOL_RUNNING[r.status]) run[r.rowId] = toolClassOf(r.toolName);
+      }
+      var prevRun = toolRun[key];
+      var rowId;
+      if (prevRun) {
+        for (rowId in prevRun) {
+          if (!Object.prototype.hasOwnProperty.call(run, rowId)) {
+            emit(view, key, sid, epoch, "tool.finished", { toolClass: prevRun[rowId].cls },
+                 "w:" + key + ":" + rowId + ":" + prevRun[rowId].n + ":end", "reported");
+          }
+        }
+      }
+      for (rowId in run) {
+        if (!prevRun || !Object.prototype.hasOwnProperty.call(prevRun, rowId)) {
+          if (!toolSeq[key]) toolSeq[key] = {};
+          toolSeq[key][rowId] = (toolSeq[key][rowId] || 0) + 1;
+          run[rowId] = { cls: run[rowId], n: toolSeq[key][rowId] };
+          emit(view, key, sid, epoch, "tool.started", { toolClass: run[rowId].cls },
+               "w:" + key + ":" + rowId + ":" + run[rowId].n, "reported");
+        } else {
+          run[rowId] = prevRun[rowId];
+        }
+      }
+      toolRun[key] = run;
+      /* 子代理差分（tracker 视图透出全部 running 行的 childSessionId），序号语义同工具行。 */
+      var subs = {};
+      for (var s = 0; s < view.runningSubagents.length; s++) subs[view.runningSubagents[s].childSessionId] = 1;
+      var prevSubs = agentRun[key];
+      var childId;
+      if (prevSubs) {
+        for (childId in prevSubs) {
+          if (!Object.prototype.hasOwnProperty.call(subs, childId)) {
+            emit(view, key, sid, epoch, "agent.finished", { childSessionId: childId },
+                 "a:" + key + ":" + childId + ":" + prevSubs[childId].n + ":end", "reported");
+          }
+        }
+      }
+      for (childId in subs) {
+        if (!prevSubs || !Object.prototype.hasOwnProperty.call(prevSubs, childId)) {
+          if (!agentSeq[key]) agentSeq[key] = {};
+          agentSeq[key][childId] = (agentSeq[key][childId] || 0) + 1;
+          subs[childId] = { n: agentSeq[key][childId] };
+          emit(view, key, sid, epoch, "agent.spawned", { childSessionId: childId },
+               "a:" + key + ":" + childId + ":" + subs[childId].n, "reported");
+        } else {
+          subs[childId] = prevSubs[childId];
+        }
+      }
+      agentRun[key] = subs;
+      /* 审批差分：行进入/离开 pendingApproval，序号语义同工具行。行滑出窗口与真正解除不可
+       * 分辨，按离开记 resolved（有界记账——否则未决审批的跨度要挂到终态才有界）。 */
+      var pend = {};
+      for (var p = 0; p < rows.length; p++) {
+        var pr = rows[p];
+        if (pr && pr.kind === "toolCall" && pr.status === "pendingApproval") pend[pr.rowId] = 1;
+      }
+      var prevPend = approvalPend[key];
+      if (prevPend) {
+        for (rowId in prevPend) {
+          if (!Object.prototype.hasOwnProperty.call(pend, rowId)) {
+            emit(view, key, sid, epoch, "approval.resolved", {}, "p:" + key + ":" + rowId + ":" + prevPend[rowId].n + ":end", "reported");
+          }
+        }
+      }
+      for (rowId in pend) {
+        if (!prevPend || !Object.prototype.hasOwnProperty.call(prevPend, rowId)) {
+          if (!pendSeq[key]) pendSeq[key] = {};
+          pendSeq[key][rowId] = (pendSeq[key][rowId] || 0) + 1;
+          pend[rowId] = { n: pendSeq[key][rowId] };
+          emit(view, key, sid, epoch, "approval.waiting", {}, "p:" + key + ":" + rowId + ":" + pend[rowId].n, "reported");
+        } else {
+          pend[rowId] = prevPend[rowId];
+        }
+      }
+      approvalPend[key] = pend;
+      /* 压缩标记：每轮至多一条（marker 行滑出后 isCompact 翻回，靠 compactSeen 钉住已发事实）。 */
+      if (view.isCompact && !compactSeen[key]) {
+        compactSeen[key] = 1;
+        emit(view, key, sid, epoch, "context.compacted", {}, "c:" + key, "reported");
+      }
+      if (view.complete === true) {
+        completed[key] = 1;
+        var outcome = OUTCOMES[view.state];
+        if (outcome) emit(view, key, sid, epoch, "turn.finished", { outcome: outcome }, "t:" + key + ":finish", "reported");
+      }
+    }
+
+    var derive = function () {
+      var st;
+      try { st = store.getState(); } catch (e) { return; }
+      if (st == null) { unmount(); return; }   // wrap 层 inactive 信号（null state）→ 生产自回收
+      var snap = st.snapshot;
+      if (!snap || typeof snap.logEpoch !== "string") return;
+      if (snap.logEpoch !== lastLogEpoch) {
+        lastLogEpoch = snap.logEpoch;
+        epochSeq++;
+        prevChars = Object.create(null); started = Object.create(null); completed = Object.create(null);
+        toolRun = Object.create(null); agentRun = Object.create(null); approvalPend = Object.create(null);
+        toolSeq = Object.create(null); agentSeq = Object.create(null); pendSeq = Object.create(null);
+        compactSeen = Object.create(null); nextSeq = Object.create(null);
+      }
+      var rows = snap.rows && snap.rows.window && typeof snap.rows.window.length === "number" ? snap.rows.window : null;
+      if (!rows) return;
+      try { tapTracker.ingest(snap, false); } catch (e) { return; }   // 裸订阅无合并批，逐帧入库
+      var sid = typeof snap.sessionId === "string" ? snap.sessionId : "";
+      /* 每 turn 每帧只 get 一次；同一帧的原始行按 key 归组（工具/审批差分要逐行证据）。 */
+      var seen = Object.create(null);
+      var grouped = [];
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        if (!row || typeof row.turnId !== "string") continue;
+        var key = turnKeyOf(row);
+        if (!key) continue;
+        if (!seen[key]) { seen[key] = grouped.length; grouped.push({ key: key, rows: [] }); }
+        grouped[seen[key]].rows.push(row);
+      }
+      for (var g = 0; g < grouped.length; g++) {
+        try { turnFacts(grouped[g].key, sid, epochSeq, grouped[g].rows); } catch (e) { /* 单轮失败不阻断其余轮 */ }
+      }
+    };
+
+    function unmount() {
+      if (dead) return;
+      dead = true;
+      try { if (off) off(); } catch (e) { }
+      try { tapTracker.dispose(); } catch (e) { }
+      try { projection.dispose(); } catch (e) { }
+      var i = records.indexOf(record);
+      if (i >= 0) records.splice(i, 1);
+      if (refCounts) refCounts.delete(store);
+    }
+    off = store.subscribe(derive);
+    if (typeof off !== "function") {
+      try { tapTracker.dispose(); } catch (e) { }
+      try { projection.dispose(); } catch (e) { }
+      return null;
+    }
+    var record = { store: store, projection: projection, off: off, unmount: unmount };
+    records.push(record);
+    derive();   // 首次同步派生（同 subscribeStore 的首调语义：挂载即消化当前快照）
+    if (dead) return null;   // 首次派生即自回收（state 已为 null）：不留死记录
+    return record;
+  }
+
+  try {
+    globalThis.ZUsagePerfProjectionWire = {
+      /* 实例桥绑 store 后调用（08 分片一行，幂等）。只登记不订阅：无消费者时零成本。 */
+      bind: function (store) {
+        if (!usableStore(store)) return false;
+        if (bound) {
+          if (!bound.has(store)) { bound.add(store); boundCount++; }
+        }
+        return true;
+      },
+      /* 消费者入口：引用计数 0→1 挂载（未 bind 过的 store 先补登记），返回投影或 null。 */
+      acquire: function (store) {
+        if (!usableStore(store)) return null;
+        if (bound) { if (!bound.has(store)) { bound.add(store); boundCount++; } }
+        var n = refCounts ? (refCounts.get(store) || 0) + 1 : 1;
+        if (refCounts) refCounts.set(store, n);
+        if (n > 1) {
+          for (var i = 0; i < records.length; i++) if (records[i].store === store) return records[i].projection;
+          return null;
+        }
+        var record = mount(store);
+        if (!record && refCounts) refCounts.set(store, 0);   // 挂载失败不悬空计数
+        return record ? record.projection : null;
+      },
+      release: function (store) {
+        if (!usableStore(store) || !refCounts) return;
+        var n = (refCounts.get(store) || 0) - 1;
+        if (n > 0) { refCounts.set(store, n); return; }
+        for (var i = 0; i < records.length; i++) {
+          if (records[i].store === store) { records[i].unmount(); return; }   // unmount 里清计数
+        }
+        refCounts.delete(store);   // 没有挂载记录（挂载失败/已自回收）：直接清
+      },
+      projectionFor: function (store) {
+        for (var i = 0; i < records.length; i++) if (records[i].store === store) return records[i].projection;
+        return null;
+      },
+      detachAll: function () {
+        for (var i = records.length - 1; i >= 0; i--) {
+          try { records[i].unmount(); } catch (e) { }   // 含 tapTracker/projection dispose
+        }
+        records = [];
+        if (refCounts) refCounts.clear();
+        bound = typeof WeakSet === "function" ? new WeakSet() : null;
+        boundCount = 0;
+      },
+      stats: function () {
+        var refs = 0;
+        if (refCounts) refCounts.forEach(function (n) { refs += n > 0 ? n : 0; });
+        return { bound: boundCount, mounted: records.length, refs: refs };
+      },
+    };
+  } catch (e) { /* 非浏览器环境（VM 测试）由测试侧从上下文显式取用 */ }
+})();
