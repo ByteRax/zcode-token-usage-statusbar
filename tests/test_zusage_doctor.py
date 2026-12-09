@@ -420,6 +420,17 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("已豁免自动安装，属预期", line)
         self.assertNotIn("/install-overlay", line)
 
+    def test_unregistered_watcher_line_prefers_staged_removal_over_optout(self):
+        # 两种「属预期」并存时说更具体的那个：卸载还没收尾，而不是只说已豁免。
+        self.stage("remove")
+        (self.runtime / ".plugin-overlay-optout").write_text("", encoding="utf-8")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertIn("卸载待收尾，属预期", line)
+        self.assertNotIn("已豁免自动安装", line)
+
     def test_disabled_plugin_and_missing_record_are_fatal(self):
         self.config.write_text(json.dumps({"plugins": {"enabledPlugins": {ID: False}}}), encoding="utf-8")
         report, _ = self.run_doctor()

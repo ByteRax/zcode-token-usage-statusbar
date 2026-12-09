@@ -2435,10 +2435,11 @@ def doctor(runtime, pi):
             registered = bool(alive) if alive is not None else (runtime / "asar-watcher-task.sha256").is_file()
         if registered:
             detail = "已就绪"
+        elif pi.pending_operation() == "remove":
+            # 卸载还没收尾时说更具体的那个（即便同时有豁免标记）：监听是这次卸载自己注销的
+            detail = "未注册（卸载待收尾，属预期）"
         elif optout_marker(runtime).exists():
             detail = "未注册（已豁免自动安装，属预期）"
-        elif pi.pending_operation() == "remove":
-            detail = "未注册（卸载待收尾，属预期）"
         elif facts.get("staged") or facts.get("injected"):
             # 安装器当场注册（issue #847）；旧版本排定的待收尾包与已注入的安装由 SessionStart 安装链补
             detail = "未注册（下次会话启动会自动补注册，也可运行 /install-overlay 立即注册）"

@@ -706,6 +706,20 @@ print(json.dumps(operations))
         self.assertEqual(code, 1)
         sync_watcher.assert_not_called()
 
+    def test_stale_staged_package_does_not_count_as_scheduled(self):
+        # 排定之后 app.asar 变了（等待期间客户端升级）：sidecar 还写着 install，但已不匹配当前归档，
+        # 不算「已排定」——退出码回到 1、不注册监听，留给重新安装处理。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with self._occupied_asar_replace():
+            self.assertEqual(self.main("install")[0], self.installer.EXIT_PENDING)
+        self.assertTrue(self.installer._staged_operation(self.pi, "install"))
+        self.write_asar(self.asar, entry=self.body + b"// upgraded meanwhile\n" * 40)
+        self.assertEqual(self.pi.pending_operation(), "install")   # 只看 sidecar 的操作名会被骗
+        with mock.patch.object(self.installer, "_install_overlay", return_value=False), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher") as sync_watcher:
+            self.assertEqual(self.main("install")[0], 1)
+        sync_watcher.assert_not_called()
+
     def test_session_start_arms_update_watcher_while_install_is_staged(self):
         # issue #847 的另一条路径：SessionStart 自动安装排定后同样当场注册（多数用户不手动跑安装器）。
         os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
