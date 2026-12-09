@@ -2841,6 +2841,7 @@
     }
     function statRankShareText(val, den) {
       if (den == null || !(den > 0) || typeof val !== "number" || !isFinite(val) || val < 0) return "";
+      if (val === 0) return "";   /* v727（v670 守卫修复）：0 值模型不出占比——v723b 的「<1%」只给极小非零，零值显示 <1% 是误导 */
       var pct = Math.round(val / den * 100);
       return pct > 0 ? pct + "%" : "<1%";   /* v723b（用户实报）：不足 1% 明示 <1%，不再静默消失 */
     }
@@ -2880,7 +2881,7 @@
         '<div class="zu-mr-l1"><i class="zu-mr-dot ' + colorCls + '"></i>' +
         '<span class="zu-mr-name zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + '</span>' +
         '<span class="zu-mr-val"' + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
-        '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '" style="width:' + barW + '%"' + '></i></div>' +
+        '<div class="zu-mr-bar" aria-hidden="true">' + (barW > 0 ? '<i class="zu-mr-fill ' + colorCls + '" style="width:' + barW + '%"></i>' : "") + '</div>' +   /* v727：零值不出占比条（v670 守卫），fill 只在有宽度时渲染 */
         /* v719b（用户实报）：模型排行辅助行的 t/s 数值改「均速」同款档位色——v660 注释
          * 说好的「调用方按 tpsBand 十档包 span」一直没做，此处对齐均速 KPI 形态
          * （<b class="档位类">数值</b> t/s）；无效值退 modelTpsText 的「—」纯文本。 */

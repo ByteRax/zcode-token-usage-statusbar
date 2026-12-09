@@ -57613,7 +57613,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v726";   // v725 old → v726 new
+    var VERSION = "v727";   // v726 old → v727 new
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -64370,6 +64370,7 @@ function zuRcTopMenuKey(e) {
     }
     function statRankShareText(val, den) {
       if (den == null || !(den > 0) || typeof val !== "number" || !isFinite(val) || val < 0) return "";
+      if (val === 0) return "";   /* v727（v670 守卫修复）：0 值模型不出占比——v723b 的「<1%」只给极小非零，零值显示 <1% 是误导 */
       var pct = Math.round(val / den * 100);
       return pct > 0 ? pct + "%" : "<1%";   /* v723b（用户实报）：不足 1% 明示 <1%，不再静默消失 */
     }
@@ -64409,7 +64410,7 @@ function zuRcTopMenuKey(e) {
         '<div class="zu-mr-l1"><i class="zu-mr-dot ' + colorCls + '"></i>' +
         '<span class="zu-mr-name zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + '</span>' +
         '<span class="zu-mr-val"' + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
-        '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '" style="width:' + barW + '%"' + '></i></div>' +
+        '<div class="zu-mr-bar" aria-hidden="true">' + (barW > 0 ? '<i class="zu-mr-fill ' + colorCls + '" style="width:' + barW + '%"></i>' : "") + '</div>' +   /* v727：零值不出占比条（v670 守卫），fill 只在有宽度时渲染 */
         /* v719b（用户实报）：模型排行辅助行的 t/s 数值改「均速」同款档位色——v660 注释
          * 说好的「调用方按 tpsBand 十档包 span」一直没做，此处对齐均速 KPI 形态
          * （<b class="档位类">数值</b> t/s）；无效值退 modelTpsText 的「—」纯文本。 */

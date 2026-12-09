@@ -217,7 +217,7 @@ test('v670 模型排行取色：身份色复用图表调色板（dot 与占比�
     return (h >>> 0) % 6;
   } });
   vm.runInContext(part('    function statRankDen(models, k) {', '    function statRankRows('), rankCtx)
-  ;const row = rankCtx.statRankRow('turn', { model: 'GLM-5.3-FlashX', requests: 2, total: 100 }, null, true);
+  ;const row = rankCtx.statRankRow('turn', { model: 'GLM-5.3-FlashX', requests: 2, total: 100 }, 100, true);   /* v727：fill 只在有占比时渲染，夹具给真分母 */
   const dot = row.match(/zu-mr-dot (zu-chart-color-\d)/)[1];
   const fill = row.match(/zu-mr-fill (zu-chart-color-\d)/)[1];
   assert.equal(dot, fill, 'dot 与占比条同色');
