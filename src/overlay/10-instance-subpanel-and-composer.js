@@ -329,19 +329,6 @@
       /* v249 点击激活：只在开关开启时接管普通格子；关闭（缺省）沿用 mousemove 即时链。
        * 点开的 tooltip 复用既有「移入 tip 保持 / 移出条面收起 / Escape 收」逻辑，
        * 不另起 pin 状态机（键盘 focusin 仍即时打开，两种模式一致）。 */
-      /* 性能 HUD（RaxBox Performance 2.0）：速度格的点击＝固定；已固定再点＝解除。聚焦先把浮层打开了
-       * （键盘无障碍要求），所以刚由焦点打开的那一击不按「再点解除」算（与 tipClick 同款 300ms 判据）。 */
-      if (e.target && e.target.closest && e.target.closest(".it.zu-speed") && typeof zuHudOn === "function" && zuHudOn()) {
-        var hci = e.target.closest(".it.zu-speed");
-        if (hci.__tip && hci.__tip.indexOf && hci.__tip.indexOf("zu-perf-hud") > 0) {
-          e.stopPropagation();
-          mouseInBar = true;
-          if (tipFor !== hci) showTipFor(hci);
-          if (tip.__zuHudPinned && Date.now() - focusTipAt > 300) hideTip(true, "re-click");
-          else zuHudSetPinned(true);
-          return;
-        }
-      }
       if (state.tipClick && e.target && e.target.closest) {
         var ci = e.target.closest(".it");
         if (ci && ci.__tip) {
@@ -418,7 +405,7 @@
        * v445 补齿轮更新日志卡（.zusage-upd-note-tip，v413 文档级单例、不挂 .zusage-tip-root）：
        * 384px 卡在窄分栏里会整体盖住输入框，不豁免则 400ms 后收条→卡收起→条复显 循环闪烁
        * v495 补上下文明细气泡（.zusage-ctx-bkd-tip，v487 同为文档级单例、不挂 .zusage-tip-root）：同一形态 */
-      try { return !!(el && el.closest && el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,.zusage-exc,.zu-trace-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-pico-ov,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop")); } catch (e) { return false; }
+      try { return !!(el && el.closest && el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,.zusage-exc,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-pico-ov,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop")); } catch (e) { return false; }
     }
     /* 幽灵子树检测（v61，取代 v58/v59 的 coverLock + 穿透特判）：
      * 客户端 3.11.x 的设置页 = 设置 tab 激活时给工作区主视图套 opacity-0 + inert +
@@ -462,7 +449,7 @@
      * 词包查看 .zu-rot-pk-dlg、压缩确认 .zu-compact-dlg 都是「body 直挂全屏遮罩 +
      * 内部 role=dialog」，曾完整命中下方两层判定 → track 收条连带 closeSettings
      * （用户实报：⚙ 面板点「联系我」，设置面板被关；关弹框后也不复开）。 */
-    var OWN_LAYER_SEL = ".zu-arc-logdlg,.zusage-panel,#zu-ah-panel,.zu-mp-ov,.zu-trace-panel,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop";
+    var OWN_LAYER_SEL = ".zu-arc-logdlg,.zusage-panel,#zu-ah-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop";
     function modalOpen() {
       try {
         var dialogs = document.querySelectorAll('[role="dialog"],[role="alertdialog"]');

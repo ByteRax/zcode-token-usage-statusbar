@@ -20,7 +20,6 @@ const CAPTURE_FILE = "req-capture.json";
 const CONFIG_FILE = "config.json";
 const INSIGHTS_STATE_URI = "ui://zcode-token-usage-statusbar/insights/state";
 const CONTEXT_STATE_URI = "ui://zcode-token-usage-statusbar/context/state";
-const PERF_STATE_URI = "ui://zcode-token-usage-statusbar/perf/state";
 const STALE_OPEN_REQ_MS = 15000;
 /* 唤起请求轮询兜底的周期：fs.watch 之外的兜底，10 秒一拍，
  * 激活时读一次；watcher 报 error 时另立即补一拍。 */
@@ -113,26 +112,6 @@ function browserOptions(input) {
     opts.before = { s: Number(s), t: Number(b.t) || 0, id: String(b.id || "").slice(0, 128) };
   }
   return opts;
-}
-
-/* performance_trace 入参钳位（与 browserOptions 同款纪律：越界或畸形值不透传）。
- * limit 钳成 1..200 的小页——runZusageCli 是 15s 超时的一次性 execFile，trace 必须小页
- * （P3 冻结 §5）；游标是不透明串，只限长度、不解析；turn_id 与 zusage.py 同界（≤160）。 */
-function perfTraceOptions(input) {
-  const opts = { limit: 200 };
-  const n = Number(input && input.limit);
-  if (Number.isFinite(n)) opts.limit = Math.max(1, Math.min(200, n));
-  const cur = input && typeof input.cursor === "string" ? input.cursor.trim() : "";
-  if (cur && cur.length <= 1024) opts.cursor = cur;
-  const sid = input && typeof input.sessionId === "string" ? input.sessionId.trim() : "";
-  if (sid && !SESSION_ID_RE.test(sid)) return { ok: false, error: "invalid sessionId" };
-  if (sid) opts.sessionId = sid;
-  const tid = input && typeof input.turnId === "string" ? input.turnId.trim() : "";
-  if (tid) {
-    if (tid.length > 160) return { ok: false, error: "invalid turnId" };
-    opts.turnId = tid;
-  }
-  return { ok: true, opts };
 }
 
 function expandHome(p, homeDir) {
@@ -547,7 +526,6 @@ async function activate(ctx, deps = {}) {
   const disposables = [];
   const contextViews = new Map();
   const insightsViews = new Set();
-  const perfViews = new Set();
   const insightsCache = new Map(); // days -> { data, ts }
   const insightsInflight = new Map(); // days -> Promise
   const INSIGHTS_TTL_MS = 30000;
@@ -687,28 +665,6 @@ async function activate(ctx, deps = {}) {
     return runZusageCli(ctx.extension.path, ["session-browser", target.sessionId, JSON.stringify(browserOptions(input))]);
   }
 
-  /* 性能追踪页的一页跨度：入参钳位 → `perf trace`（单个 JSON 位置参数，无 shell）。
-   * 不带 sessionId 时跟随焦点会话（与 context_snapshot 同口径）；显式给的 sessionId
-   * 形状不对是入参错误而不是静默回退。KPI 由 zusage.py 按窗口全量算（include_kpi
-   * 服务端默认 true），这里不传也不算，页面只对筛选/选区做本地镜像重算。 */
-  async function buildPerformanceTrace(view, input) {
-    const parsed = perfTraceOptions(input);
-    if (!parsed.ok) return parsed;
-    const opts = parsed.opts;
-    const sid = opts.sessionId || pickTargetSession(view).sessionId;
-    if (!sid) return { ok: false, error: "no-session" };
-    const req = {
-      scope: opts.turnId
-        ? { kind: "turn", session_id: sid, turn_id: opts.turnId }
-        : { kind: "session", session_id: sid },
-      limit: opts.limit,
-    };
-    if (opts.cursor) req.cursor = opts.cursor;
-    const data = await runZusageCli(ctx.extension.path, ["perf", "trace", JSON.stringify(req)]);
-    // locale 跟快照走（P0 审计坑 11）：成功与失败信封都带，页面按它选 zh/en
-    return { ...data, locale: currentLocale };
-  }
-
   function notifyAllContextViews() {
     for (const view of contextViews.values()) {
       try { view.notify(CONTEXT_STATE_URI); } catch { /* ignore */ }
@@ -718,12 +674,6 @@ async function activate(ctx, deps = {}) {
   function notifyAllInsightsViews() {
     for (const view of insightsViews) {
       try { view.notify(INSIGHTS_STATE_URI); } catch { /* ignore */ }
-    }
-  }
-
-  function notifyAllPerfViews() {
-    for (const view of perfViews) {
-      try { view.notify(PERF_STATE_URI); } catch { /* ignore */ }
     }
   }
 
@@ -906,40 +856,6 @@ async function activate(ctx, deps = {}) {
     }),
   );
 
-  /* 性能中心（specs/raxbox-performance.md §9）的追踪路由页：数据全走 performance_trace
-   * 工具（小页＋游标），页面内不做第二次定时器——实时跟随靠资源更新推送（浏览中暂停是
-   * 页面自己的状态），不新增 setInterval/fs.watch（宿主单定时器不变量）。 */
-  disposables.push(
-    ctx.views.register("performance", {
-      entry: "./extension-view-perf.js",
-      onDidOpen(view) {
-        perfViews.add(view);
-        view.onDidClose(() => perfViews.delete(view));
-      },
-      tools: {
-        performance_trace: {
-          description: "Read one page of performance trace spans for the focused or given session",
-          inputSchema: {
-            type: "object",
-            properties: {
-              sessionId: { type: "string", description: "Trace this session; defaults to the focused session" },
-              turnId: { type: "string", description: "Only this turn's spans" },
-              limit: { type: "number", description: "Page size, clamped to 1..200" },
-              cursor: { type: "string", description: "Opaque next_cursor from the previous page" },
-            },
-          },
-          run: async (input, call) => buildPerformanceTrace(call.view, input),
-        },
-      },
-      resources: {
-        [PERF_STATE_URI]: {
-          mimeType: "application/json",
-          read: async () => JSON.stringify({ ts: Date.now(), locale: currentLocale }),
-        },
-      },
-    }),
-  );
-
   disposables.push(
     ctx.commands.register("open-insights", async () => {
       await ctx.views.open("insights", "app");
@@ -961,7 +877,6 @@ async function activate(ctx, deps = {}) {
         currentLocale = e.locale;
         notifyAllContextViews();
         notifyAllInsightsViews();
-        notifyAllPerfViews();
       }
     }),
   );
@@ -971,7 +886,6 @@ async function activate(ctx, deps = {}) {
       if (e && Array.isArray(e.sessions)) {
         currentSessions = e.sessions;
         notifyAllContextViews();
-        notifyAllPerfViews();   // 焦点会话切换：追踪页的跟随目标可能变了（浏览中由页面自行暂停）
       }
     }),
   );
@@ -983,11 +897,6 @@ async function activate(ctx, deps = {}) {
         const target = pickTargetSession(view);
         if (target.sessionId === e.sessionId) {
           try { view.notify(CONTEXT_STATE_URI); } catch { /* ignore */ }
-        }
-      }
-      for (const view of perfViews) {
-        if (pickTargetSession(view).sessionId === e.sessionId) {
-          try { view.notify(PERF_STATE_URI); } catch { /* ignore */ }
         }
       }
     }),
@@ -1109,16 +1018,13 @@ async function activate(ctx, deps = {}) {
       : req.viewId === "context" ? "context"
         : req.viewId === "session" ? "session"
           : req.viewId === "grant" ? "grant"
-            : req.viewId === "market" ? "market"
-              : req.viewId === "performance" ? "performance" : "";
+            : req.viewId === "market" ? "market" : "";
     if (!viewId) return;
     try {
       if (viewId === "insights") {
         await ctx.views.open("insights", "app");
       } else if (viewId === "market") {
         await ctx.views.open("market", "app");   // v661 行情芯片点击：与 open-market 命令/sidePane 入口同效
-      } else if (viewId === "performance") {
-        await ctx.views.open("performance", "app");   // 固定面板「在扩展中打开」：追踪路由（P3 冻结 §4/§5）
       } else if (viewId === "grant") {
         if (!(ctx.grants && typeof ctx.grants.request === "function")) {
           writeOpenAck(reqId, false, "grant_unsupported");
@@ -1282,5 +1188,5 @@ function deactivate() {
   /* resources are disposed via returned Disposable */
 }
 
-module.exports = { activate, deactivate, enrichContextPaths, revealOrOpenFolder, readCaptureConfig, writeCaptureConfig, browserOptions, perfTraceOptions,
+module.exports = { activate, deactivate, enrichContextPaths, revealOrOpenFolder, readCaptureConfig, writeCaptureConfig, browserOptions,
   pythonCandidates, interpreterUnusable, runZusageCli, renameWithRetry, readJsonSafe, runtimeDir: RUNTIME_DIR };

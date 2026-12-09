@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v729";   // v728 old → v729 new
+    var VERSION = "v728";   // v727 old → v728 new
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -803,9 +803,6 @@
       ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg{-webkit-app-region:no-drag}" +
       /* v554：宠物库「添加宠物」弹窗（文档级单例 .zu-pet-lib-dlg）同款 no-drag，另起一条规则 */
       ".zu-pet-lib-dlg{-webkit-app-region:no-drag}" +
-      /* P3（RaxBox Performance）：固定任务面板（执行追踪 .zu-trace-panel）同为文档级单例，no-drag 另起一条规则
-       * （不并入上方联合规则锁；面板自身的布局样式随 05-perf-trace-panel-ui 分片走） */
-      ".zu-trace-panel{-webkit-app-region:no-drag}" +
       /* v566：设置中心 V2 单例模态遮罩独立 no-drag，不扰动上方既有联合规则锁；无 backdrop-filter blur */
       ".zu-settings-backdrop{-webkit-app-region:no-drag;position:fixed;inset:0;display:none;z-index:var(--zu-ui-z-popover,2147483646);background:color-mix(in srgb,black 28%,transparent)}" +
       ".zu-settings-backdrop.zu-light{background:color-mix(in srgb,black 16%,transparent)}" +
@@ -2789,11 +2786,6 @@
         settingRow('<input type="checkbox" class="zu-heal-second-jump">', L("更新后自动重启以装载状态栏", "Auto-restart once after updates to load the status bar"), L("ZCode 更新自动重启后，状态栏有时要再启动一次才出现。开启后，插件会等会话静默约 5 分钟后温和地自动重启一次 ZCode 补上（会提前弹通知）。默认关闭；关闭时更新后需手动再启动一次 ZCode。", "Sometimes the status bar needs one more launch after a ZCode update. When enabled, the plugin gently restarts ZCode once after your sessions have been quiet for about five minutes to bring it back (with a notification first). Off by default; when off, start ZCode once more manually after an update.")) +
         '<div class="pnote zu-heal-second-jump-status" role="status" aria-live="polite"></div>') +
       settingRow('<input type="checkbox" class="zu-cost-enable">', L("预估费用", "Estimated cost"), L("悬停本轮/会话累计/项目累计/今日合计时显示按 models.dev 官方模型价格估算的费用（USD×汇率折 ¥；无汇率时显示 $ 原值；模型匹配不到价格按默认均价估算）。启动后每 12 小时静默同步一次价表与汇率，只下载不上传，可在配置文件关闭。默认开启。", "Shows estimated cost when hovering the stat cells, priced at official models.dev rates (USD × exchange rate as ¥; falls back to $ without a rate; unmatched models use a default average). The price table and FX rate sync silently every 12h after startup — download only, nothing uploaded; can be disabled in the config file. On by default.")) +
-      /* 性能洞察（RaxBox Performance 2.0，specs/raxbox-performance.md §13）：只放两个已接通的开关——HUD 模式与
-       * 实时采样；诊断、通知、导出隐私等后续阶段接通后再登记，不放空壳开关。偏好存 localStorage
-       * （zusage3.hudMode / zusage3.hudLive，缺键＝经典／采样开，显式选择才生效），读写都在 05-perf-hud-core。 */
-      settingRow('<input type="checkbox" class="zu-hud-mode">', L("速度格悬停显示性能洞察", "Performance insight on the speed chip"), L("开启后悬停或键盘聚焦速度格，显示最近一次请求的速度、近期趋势与上一轮的耗时构成；关闭时显示经典速度卡。请求级明细需要新版主进程，完全重启 ZCode 后才有。默认关闭。", "On: hovering or focusing the speed chip shows the latest request speed, the recent trend and the last turn's time breakdown. Off: the classic speed card. Request-level details need the new main process, available after fully restarting ZCode. Off by default.")) +
-      settingRow('<input type="checkbox" class="zu-hud-live">', L("性能洞察：显示实时估算曲线", "Performance insight: live estimate curve"), L("开启后生成过程中记录最近 30 秒的估算速度并画成曲线；只在会话内存里有界保存，不上传。默认开启。", "On: records the last 30s of estimated speed while generating and draws it as a curve; kept bounded in memory, never uploaded. On by default.")) +
       settingRow('<input type="checkbox" class="zu-tip-click">', L("点击激活悬浮窗口", "Click to open popups"), L("开启后状态条统计卡与子代理面板改为点击才打开（再点同一格、按 Escape、点击空白处或移出条面收起）；关闭时按下方「悬停显示延迟」悬停显示。键盘 Tab 聚焦两种模式下都即时打开。默认关闭。", "On: bar stat cards and the sub-agent panel open on click only (click the same cell again, press Escape, click blank space or move off the bar to close); off: they show on hover after the delay set below. Keyboard Tab focus opens immediately in both modes. Off by default.")) +
       settingRow('<select class="zu-tip-hover-ms" aria-label="' + L("悬停显示延迟", "Hover popup delay") + '"><option value="100">' + L("100 毫秒", "100 ms") + '</option><option value="500">' + L("500 毫秒（默认）", "500 ms (default)") + '</option><option value="1000">' + L("1000 毫秒", "1000 ms") + '</option><option value="1500">' + L("1500 毫秒", "1500 ms") + '</option><option value="2000">' + L("2000 毫秒", "2000 ms") + '</option></select>', L("悬停显示延迟", "Hover popup delay"), L("鼠标停在格子上满该时长才弹出悬停明细，快速划过不再误触发。默认 500 毫秒，可选 100/500/1000/1500/2000。条面统计格与子代理预览、工具行的 Git/额度/重置卡/增强记录/系统状态/速率 chip、消息流内的子代理速率、工作流卡与状态面板行提示同受此门槛；键盘 Tab 聚焦不受影响。", "The tooltip opens only after the pointer rests this long, so sweeping past no longer triggers it. Default 500 ms; options are 100/500/1000/1500/2000. Covers the bar stat cells and sub-agent preview, the toolbar Git/quota/reset/enhance/system/speed chips, and the in-flow sub-agent rate, workflow-card and status-panel-row hints; keyboard Tab focus is unaffected.")) +
       /* v179 自动压缩阈值注入 → v188 按验收反馈简化：只留百分比（留空=跟随引擎默认），
@@ -3688,10 +3680,6 @@
       var back = tipFor;
       hideTip(true, "escape");
       restoringFocus = true;
-      /* 还焦守卫：Escape 的默认行为没有被拦（本链只 stopPropagation，宿主的键盘语义照旧），Chromium 随后会把窗口
-       * 焦点抖一下（约 25ms 后失焦、再复焦，当前焦点元素重发 focusout／focusin；合成事件与纯 DOM 复现不了）——
-       * 这一次 focusin 不是键盘聚焦，不能把刚收起的浮层又打开。只认还焦的那个条目、只在这一小段时间内。 */
-      escRefocusGuard = back && back.focus ? { el: back, until: Date.now() + 400 } : null;
       try { if (back && back.focus) back.focus(); } finally { setTimeout(function () { restoringFocus = false; }, 0); }
     });
     tip.addEventListener("mouseout", function (e) {

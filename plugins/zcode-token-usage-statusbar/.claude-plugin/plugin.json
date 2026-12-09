@@ -87,15 +87,6 @@
           },
           "icon": "layers",
           "scope": "app"
-        },
-        {
-          "id": "performance",
-          "title": {
-            "zh-CN": "性能追踪",
-            "en-US": "Performance Trace"
-          },
-          "icon": "gauge",
-          "scope": "app"
         }
       ]
     }
@@ -184,7 +175,6 @@
       "plugins/zcode-token-usage-statusbar/extension-view-context.js",
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",
-      "plugins/zcode-token-usage-statusbar/extension-view-perf.js",
       "plugins/zcode-token-usage-statusbar/market-engine.cjs",
       "plugins/zcode-token-usage-statusbar/assets_query.py",
       "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
@@ -209,7 +199,6 @@
       "plugins/zcode-token-usage-statusbar/domain-sysmon.cjs",
       "plugins/zcode-token-usage-statusbar/domain-stats-pump.cjs",
       "plugins/zcode-token-usage-statusbar/domain-supporters.cjs",
-      "plugins/zcode-token-usage-statusbar/domain-performance.cjs",
       "plugins/zcode-token-usage-statusbar/account-core.cjs",
       "plugins/zcode-token-usage-statusbar/account-quota.cjs",
       "plugins/zcode-token-usage-statusbar/account-remote.cjs",

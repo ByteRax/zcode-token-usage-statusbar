@@ -1513,7 +1513,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
-        self.assertEqual(len(check_all.SYNTAX_TARGETS), 24)   # 23 + domain-performance.cjs（RaxBox Performance P1 性能域）
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 23)
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
