@@ -663,7 +663,7 @@ print(json.dumps(operations))
                                                   if name != acknowledged_name})
                 self.assertTrue(self.ack_process(backend, dict(partial["hashes"], _loadedAt=start))["cleared"])
                 self.assertFalse(marker_path.exists())
-        self.assertEqual(self.hook()[0], {"suppressOutput": True})
+                self.assertEqual(self.hook()[0], {"suppressOutput": True})
 
     def _occupied_asar_replace(self):
         """让目标 app.asar 的替换失败（运行中的客户端占用归档），其余 os.replace 照常。"""
