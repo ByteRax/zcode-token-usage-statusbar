@@ -1584,3 +1584,163 @@ test('溢出复核延帧：写值同拍零强制回流，下一帧才量宽复�
   assert.equal(syncPhase, 0, '写值同拍不调 zuRcTopMeasure（Write→Read 强制回流消除）');
   assert.ok(monOf(H), '写值后组件仍在（延帧复核不改变挂载态）');
 });
+
+/* v728 回归：图标的源串是自闭合 <rect/>，浏览器序列化成 <rect></rect>。桩默认让 innerHTML 原样返回源串，
+ * 掩盖了「拿源串直接比 innerHTML 永远不等」——真机上等于每个采样拍都把所有图标拆掉重建，节点插入又让
+ * 宿主主区域整棵子树重算样式。这里给图标元素换成浏览器式序列化（自闭合展开成对标签）并统计写入次数。 */
+/* 浏览器式序列化：自闭合标签展开成对标签。逐字符扫描、属性值按引号配对跳过——用单条正则做会在多属性
+ * 标签上错配引号（把 "><rect x=" 当成一个引号段），展开结果不是浏览器产物。 */
+function expandSelfClosing(html) {
+  let out = '', i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) { out += html.slice(i); break; }
+    out += html.slice(i, lt);
+    let j = lt + 1, quote = null;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (quote) { if (c === quote) quote = null; continue; }
+      if (c === '"' || c === "'") { quote = c; continue; }
+      if (c === '>') break;
+    }
+    if (j >= html.length) { out += html.slice(lt); break; }
+    const tagText = html.slice(lt, j + 1);
+    const m = /^<([a-zA-Z][\w-]*)/.exec(tagText);
+    if (m && tagText.endsWith('/>')) out += tagText.slice(0, -2) + '>' + '</' + m[1] + '>';
+    else out += tagText;
+    i = j + 1;
+  }
+  return out;
+}
+function browserLikeInner(el) {
+  const protoSet = Object.getOwnPropertyDescriptor(FakeEl.prototype, 'innerHTML').set;
+  let sets = 0;
+  Object.defineProperty(el, 'innerHTML', {
+    configurable: true,
+    get() { return expandSelfClosing(this._html); },
+    set(v) { sets++; protoSet.call(el, v); },
+  });
+  el.__sets = () => sets;
+}
+
+test('v728 回归：同值拍不重建图标（序列化与自闭合源串不等），图标真变或内容被外部改写才重写', () => {
+  const H = harness({ realRegistry: true });
+  H.sync();
+  const cpu = itemsOf(H).find(b => b.getAttribute('data-metric') === 'cpu');
+  const ico = cpu.querySelector('.zu-rc-mico');
+  browserLikeInner(ico);
+  assert.notEqual(ico.innerHTML, H.sandbox.zuRcIcon('cpu', ''), '前提：自闭合源串与序列化结果不相等');
+  H.fire();                                                   // 换桩后的首拍：缓存按旧序列化记的，重写一次属正常
+  assert.equal(ico.__sets(), 1);
+  H.fire();                                                   // 同值帧
+  assert.equal(ico.__sets(), 1, '同值帧不得再重写图标');
+  H.fire();
+  assert.equal(ico.__sets(), 1, '连续同值帧仍不重写');
+  H.vmMap['cpu:system'] = vmOf('88%', 'red', 88);
+  H.fire();                                                   // 危险：换警告图标
+  assert.equal(ico.__sets(), 2, '图标变了才重写');
+  H.fire();                                                   // 仍危险：同串
+  assert.equal(ico.__sets(), 2);
+  H.vmMap['cpu:system'] = vmOf('12%', 'green', 12);
+  H.fire();                                                   // 回落：换回普通图标
+  assert.equal(ico.__sets(), 3);
+  Object.getOwnPropertyDescriptor(FakeEl.prototype, 'innerHTML').set.call(ico, '<svg data-ico="external"></svg>');   // 外部改写了内容
+  H.fire();                                                   // 同串，但内容已不是自己写的
+  assert.equal(ico.__sets(), 4, '内容被外部改写：缓存对不上，照常重写');
+  assert.doesNotMatch(ico.innerHTML, /data-ico="external"/);
+  assert.ok(ico.parentNode, '防呆：图标仍是挂载中的那个节点（没被整体重判换成新节点，否则计数失真）');
+  assert.equal(cpu.querySelector('.zu-rc-val').textContent, '12%', '值照常原地写');
+});
+
+/* v728 回归：菜单签名原记「写后的序列化结果」、却拿新源串去比——菜单行带自闭合图标，两边恒不等，菜单开着时每个同步拍
+ * 整菜单重建（焦点 / 滚动位置的维持逻辑每拍白跑）。桩默认让 innerHTML 原样返回源串，同样掩盖了这一点。 */
+test('v728 回归：菜单签名记源串——所有新建元素按浏览器方式序列化时，配置未变的同步拍不重建菜单', () => {
+  const H = harness({ realRegistry: true });
+  H.els.row._w = 608;
+  const origCreate = H.doc.createElement;
+  H.doc.createElement = tag => { const el = origCreate(tag); browserLikeInner(el); return el; };
+  H.sync();
+  monOf(H).querySelector('.zu-rc-scope').dispatch('click');
+  const menu = H.menu();
+  assert.ok(menu, '范围菜单打开');
+  assert.equal(menu.__sets(), 1, '打开时写一次');
+  H.fire();                                                   // 配置未变的同步拍
+  assert.equal(menu.__sets(), 1, '同配置不重建菜单');
+  H.fire();
+  assert.equal(menu.__sets(), 1);
+});
+
+/* v728 复核回归：签名修好后「内容没变」的早退第一次真的会走到——此前它每拍重建兼重新定位，锚点移位（数值变宽把范围
+ * 按钮挤走）时菜单跟着走；早退不能把重新定位一并跳过。用 style.left 的写入次数计重新定位次数。 */
+test('v728 回归：菜单内容没变的同步拍仍重新定位（不重建）', () => {
+  const H = harness({ realRegistry: true });
+  H.els.row._w = 608;
+  const origCreate = H.doc.createElement;
+  H.doc.createElement = tag => { const el = origCreate(tag); browserLikeInner(el); return el; };
+  H.sync();
+  monOf(H).querySelector('.zu-rc-scope').dispatch('click');
+  const menu = H.menu();
+  assert.ok(menu, '范围菜单打开');
+  let places = 0;
+  Object.defineProperty(menu.style, 'left', { configurable: true, get() { return ''; }, set() { places++; } });
+  const p0 = places;
+  H.fire();                                                   // 配置未变：不重建，但重新定位
+  assert.equal(menu.__sets(), 1, '不重建');
+  assert.equal(places, p0 + 1, '重新定位一次');
+  fireRO(H);                                                  // ResizeObserver → 几何脏 → 同步拍
+  H.fire();
+  assert.ok(H.menu() === menu, '菜单仍开着');
+  assert.equal(menu.__sets(), 1, '内容没变：仍不重建');
+  assert.equal(places, p0 + 2, '几何信号那一拍也重新定位');
+});
+
+/* v728 复核：顶栏自带的对比读取与 01 分片 zuHtmlSame 同款异常保护——读不了当前内容当「不同」，照常重写且不外泄。 */
+test('v728 回归：顶栏图标有缓存后读不到 innerHTML（读取抛错）当「不同」，不外泄', () => {
+  const H = harness({ realRegistry: true });
+  H.sync();
+  const cpu = itemsOf(H).find(b => b.getAttribute('data-metric') === 'cpu');
+  const ico = cpu.querySelector('.zu-rc-mico');
+  browserLikeInner(ico);
+  H.fire();
+  assert.equal(ico.__sets(), 1);
+  H.fire();
+  assert.equal(ico.__sets(), 1, '前提：同值帧不重写');
+  let sets = 1, throws = true;
+  const protoSet = Object.getOwnPropertyDescriptor(FakeEl.prototype, 'innerHTML').set;
+  Object.defineProperty(ico, 'innerHTML', {
+    configurable: true,
+    get() { if (throws) throw new Error('stub: getter exploded'); return expandSelfClosing(this._html); },
+    set(v) { sets++; protoSet.call(ico, v); },
+  });
+  ico.__sets = () => sets;
+  assert.doesNotThrow(() => H.fire(), '读取抛错不外泄');
+  assert.equal(ico.__sets(), 2, '当「不同」：重写一次');
+  H.fire();
+  assert.equal(ico.__sets(), 3, '读不了就每拍都重写（宁多写不漏写）');
+  throws = false;
+  H.fire();
+  assert.equal(ico.__sets(), 3, '读得回来：内容与缓存一致，不写');
+  assert.ok(ico.parentNode, '防呆：图标仍是挂载中的那个节点');
+  assert.equal(cpu.querySelector('.zu-rc-val').textContent, '23%', '值照常');
+});
+
+/* v728 审查回归：菜单开着时顶栏做了整行重判（配置签名变化 / 可用宽变动 / 重挂对账），锚点按钮被换下——脱离节点的矩形
+ * 全零，再按它定位会把菜单瞬移到视口左上角（left=8 / top=5）。锚点不在文档里就关菜单。 */
+test('v728 回归：菜单的锚点按钮被换下（脱离文档）后，下一同步拍关菜单，而不是按零矩形定位到左上角', () => {
+  const H = harness({ realRegistry: true });
+  H.sync();
+  const btn = monOf(H).querySelector('.zu-rc-scope');
+  btn.dispatch('click');
+  const menu = H.menu();
+  assert.ok(menu, '范围菜单打开');
+  let places = 0;
+  Object.defineProperty(menu.style, 'left', { configurable: true, get() { return ''; }, set() { places++; } });
+  H.fire();
+  assert.equal(H.menu(), menu, '锚点还在：菜单保持打开（同配置拍不重建）');
+  assert.equal(places, 1, '锚点在：照常重新定位一次');
+  btn.remove();                                                /* 整行重判把锚点换下：旧按钮脱离文档 */
+  assert.equal(btn.isConnected, false, 'sanity: 锚点已脱离');
+  H.fire();
+  assert.equal(H.menu(), null, '锚点没了：关菜单');
+  assert.equal(places, 1, '没有再按脱离的锚点定位');
+});

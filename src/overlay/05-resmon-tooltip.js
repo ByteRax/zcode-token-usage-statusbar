@@ -25,6 +25,12 @@
   var ZU_RC_TIP_DIAG_SCROLL_PIN = false; /* 用户已向下滚动诊断列表（scrollTop > ZU_RC_DIAG_SCROLL_PX） */
   var ZU_RC_TIP_DIAG_PRESS_AT = 0; /* 诊断列表体 pointerdown 时间戳（防按压/点击瞬间被 1s 心跳重建吞掉） */
   var ZU_RC_DIAG_SCROLL_PX = 4;    /* 诊断列表偏离顶部的判定阈值（px） */
+  var ZU_RC_TIP_GRPKEY = "";       /* v728 展开的合并行键（g:<最老成员事件键>）；非空 = 合并行展开，列表随之冻结 */
+  var ZU_RC_TIP_DIAG_ROWS = 40;    /* v728 诊断时间线默认渲染的最近显示单元数（单条或合并行各计 1）；环容量 200 条全渲染时重建成本随条数无界增长 */
+  var ZU_RC_TIP_DIAG_MORE = 0;     /* v728「显示更早」已追加的显示单元数（每点一次加一批；恢复实时 / 切筛选 / 重新打开归零） */
+  var ZU_RC_TIP_DIAG_BG_AT = 0;    /* v728 诊断页最近一次后台整卡重建的时刻（后台刷新合并的计时基点；打开时归零 = 首次后台刷新立即） */
+  var ZU_RC_TIP_DIAG_BG_T = 0;     /* v728 被合并的诊断页后台刷新：尾沿定时器句柄（关闭 / dispose 即清） */
+  var ZU_RC_TIP_DIAG_BG_IV = 1000; /* v728 诊断页后台整卡重建的最小间隔 = 既有 1s 年龄心跳周期（用户动作不受限） */
   var ZU_RC_TIP_SORT = "cpu";      /* 进程明细排序：cpu / memory / type */
   var ZU_RC_TIP_CLOSE_T = 0;       /* 关闭排程句柄 */
   var ZU_RC_TIP_WIRED = false;     /* document 级监听与 store 订阅是否已挂 */
@@ -122,6 +128,9 @@
     ".zu-rc-tip[data-zusage-light] .zu-rc-purple{color:#7c4ab1}" +
     ".zu-rc-tip[data-zusage-light] .zu-rc-info.warn{border-color:rgba(145,100,0,.4);color:#916400}" +
     ".zu-rc-tip[data-zusage-light] .zu-rc-foot button,.zu-rc-tip[data-zusage-light] .zu-rc-rb{color:#315fb9}" +
+    ".zu-rc-tip .zu-rc-evgm{margin:0 0 3px 14px;border-left:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))}" +
+    ".zu-rc-tip .zu-rc-evm{padding-top:6px;padding-bottom:6px}" +
+    ".zu-rc-tip .zu-rc-diag-morebar{justify-content:center;margin:2px 0 6px}" +
     "@media (max-width:479px){" +
     ".zu-rc-tip .zu-rc-compare{display:block}" +
     ".zu-rc-tip .zu-rc-compare thead{display:none}" +
@@ -882,22 +891,50 @@
   }
 
   /* ---------- 诊断 Tab：事件时间线（筛选/展开 + 资源快照时间差）+ 边界说明 ---------- */
+  /* v728：长帧行名不再固定带「/ 强制布局」——有无强制布局由值列后缀如实给出（旧名让无强制布局的帧也被读成强制布局） */
   var ZU_RC_TIP_EVT_NAMES = {
     frame: ["帧停顿", "Frame stall", "activity"], longtask: ["长任务", "Long task", "activity"],
-    laf: ["长帧 / 强制布局", "Long frame / forced layout", "activity"], input: ["滚动 / 输入", "Scroll / input", "performance"],
+    laf: ["长帧", "Long frame", "activity"], input: ["滚动 / 输入", "Scroll / input", "performance"],
     pane: ["侧栏开合", "Sidebar toggle", "panel"], switch: ["会话切换", "Session switch", "refresh"],
     refocus: ["回前台", "Refocus", "monitor"], browser: ["浏览器面板", "Browser panel", "app"],
     task: ["插件慢任务", "Plugin slow task", "clock"], timer: ["第三方定时器", "Third-party timer", "clock"],
     older: ["历史补页", "History backfill", "list"], anchor: ["滚动锚点", "Scroll anchor", "search"]
   };
+  /* 停顿族：长帧 / 长任务 / 帧停顿是同一次卡顿的不同观测口径——时间上相邻（且同窗口）时合并为一行显示 */
+  var ZU_RC_TIP_EVT_STALL = { laf: 1, longtask: 1, frame: 1 };
   function zuRcTipEvtName(k) {
     var n = ZU_RC_TIP_EVT_NAMES[k];
     return n ? L(n[0], n[1]) : k;
+  }
+  /* 事件值分档（v728）：长帧 / 长任务的浏览器上报门就是 50ms，按预警阈值（warnMs）染黄等于恒真——
+   * 行值达到严重阈值（badMs）才染黄；红档起点取「刚卡过」档 300ms 与严重阈值外推一档的较大者，
+   * 保证红档恒在黄档之上（warnMs < badMs 由配置归一保证）。未染色 = 仅超过观测门。 */
+  function zuRcTipEvtRedStart(th) {
+    var warn = th && typeof th.warnMs === "number" ? th.warnMs : 50;
+    var bad = th && typeof th.badMs === "number" ? th.badMs : 100;
+    if (!(bad > warn)) { warn = 50; bad = 100; }
+    return Math.max(300, bad + (bad - warn));
+  }
+  function zuRcTipEvtTier(ms) {
+    if (typeof ms !== "number" || !isFinite(ms)) return "";
+    var th = (zuRcCfg() || {}).thresholds;
+    var bad = th && typeof th.badMs === "number" ? th.badMs : 100;
+    if (ms >= zuRcTipEvtRedStart(th)) return "zu-rc-red";
+    if (ms >= bad) return "zu-rc-yellow";
+    return "";
+  }
+  /* 副注归属（v728）：明细级长帧（≥100ms）带最贵脚本名；LoAF 的 scripts 为空 = 该帧没有可归因脚本（纯渲染期开销） */
+  function zuRcTipEvtNote(e) {
+    if (e.k !== "laf") return "";
+    if (e.ctx && typeof e.ctx.fn === "string" && e.ctx.fn) return " · " + e.ctx.fn;
+    if (e.v && e.v.scripts === 0) return L(" · 无脚本", " · no script");
+    return "";
   }
   function zuRcTipEvtVal(e) {
     var v = e.v || {};
     if (e.k === "older" && e.ctx && e.ctx.mode === "wrapped") return L("补页 ", "load older ") + zuRcFmtMs(v.ms) + (v.ok ? "" : L(" · 失败", " · failed"));
     if (typeof v.ms === "number") {
+      if (e.k === "laf" && typeof v.styleMs === "number" && v.styleMs >= 1) return zuRcFmtMs(v.ms) + L(" · 强制布局 ", " · forced layout ") + zuRcFmtMs(v.styleMs);
       if (e.k === "task" && e.ctx && e.ctx.name) return String(e.ctx.name) + " " + zuRcFmtMs(v.ms);
       return zuRcFmtMs(v.ms);
     }
@@ -914,9 +951,11 @@
     if (e.k === "timer") return zuRcFmtMs(v.ms) + (v.iv ? L(" · 周期", " · interval") : "");
     return "—";
   }
-  function zuRcTipEvtDetail(e) {
+  function zuRcTipEvtDetail(e, absorbed) {
     var v = e.v || {}, bits = [];
     if (typeof v.ms === "number") bits.push("ms=" + zuRcFmtMs(v.ms));
+    /* v728：落在这一帧内的长任务（见 zuRcTipEvtAbsorb）在详情里列出，行列表不再单列 */
+    if (e.k === "laf" && absorbed && absorbed.length) bits.push(L("含长任务 ", "contains long tasks ") + absorbed.map(zuRcFmtMs).join(" / ") + L("（同一帧）", " (same frame)"));
     if (typeof v.styleMs === "number" && v.styleMs >= 0) bits.push(L("强制布局 ", "style ") + zuRcFmtMs(v.styleMs));
     if (e.ctx && typeof e.ctx.src === "string") bits.push("src: " + String(e.ctx.src).slice(0, 40));
     if (e.ctx && typeof e.ctx.lag === "number" && e.ctx.lag >= 0) bits.push(L("交互到长帧 ", "interaction-to-frame ") + zuRcFmtMs(e.ctx.lag));
@@ -950,7 +989,7 @@
     return (Array.isArray(liveAll) ? liveAll.length : 0) + (typeof dropped === "number" && dropped > 0 ? dropped : 0);
   }
   function zuRcTipDiagIsHeld() {
-    return !!(ZU_RC_TIP_DIAG_SNAP || ZU_RC_TIP_DIAG_SCROLL_PIN || ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY);
+    return !!(ZU_RC_TIP_DIAG_SNAP || ZU_RC_TIP_DIAG_SCROLL_PIN || ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY || ZU_RC_TIP_GRPKEY);
   }
   function zuRcTipDiagFreeze() {
     if (ZU_RC_TIP_DIAG_SNAP) return;
@@ -977,6 +1016,8 @@
     ZU_RC_TIP_DIAG_MANUAL = false;
     ZU_RC_TIP_DIAG_SCROLL_PIN = false;
     ZU_RC_TIP_DIAG_PRESS_AT = 0;
+    ZU_RC_TIP_GRPKEY = "";
+    ZU_RC_TIP_DIAG_MORE = 0;
   }
   function zuRcTipDiagPending() {
     if (!ZU_RC_TIP_DIAG_SNAP) return { count: 0, total: 0, overflow: false };
@@ -1034,7 +1075,9 @@
     var infoEl = ZU_RC_TIP.querySelector("[data-zu-rc-diag-info]");
     var rBtn = ZU_RC_TIP.querySelector("[data-zu-rc-diag-resume]");
     var changed = false;
-    /* innerHTML 对比依赖 zuRcIcon 确定性序列化（属性顺序固定、无动态属性），减少无变化写入 */
+    /* innerHTML 对比依赖 zuRcIcon 确定性序列化（属性顺序固定、无动态属性），减少无变化写入。
+     * 注意（v728 复核）：图标源串自闭合、序列化成对标签，带图标的串与 innerHTML 恒不等——恢复按钮在上箭头图标态下
+     * 每拍重写（只在面板打开且不跟实时时发生；面板是 body 级浮层，不在宿主主区域容器内）。 */
     if (pBtn) {
       var pressed = st.held ? "true" : "false";
       var pHtml = zuRcEsc(st.pauseTxt);
@@ -1066,6 +1109,8 @@
     ZU_RC_TIP_DIAG_SCROLL_PIN = false;
     ZU_RC_TIP_DIAG_PRESS_AT = 0;
     ZU_RC_TIP_EVTKEY = "";
+    ZU_RC_TIP_GRPKEY = "";          /* v728：回到最新 = 合并行全部收起、「显示更早」归零 */
+    ZU_RC_TIP_DIAG_MORE = 0;
     zuRcTipDiagRelease();
     if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
     zuRcTipRender(true, true);
@@ -1080,11 +1125,103 @@
   }
   function zuRcTipFindEvtBtn(root, key) {
     if (!root || !key) return null;
-    var all = root.querySelectorAll("[data-zu-rc-event]"), i;
+    var all = root.querySelectorAll("[data-zu-rc-event],[data-zu-rc-evgroup]"), i;
     for (i = 0; i < all.length; i++) {
-      if (all[i].getAttribute("data-zu-rc-event") === key) return all[i];
+      if (all[i].getAttribute("data-zu-rc-event") === key || all[i].getAttribute("data-zu-rc-evgroup") === key) return all[i];
     }
     return null;
+  }
+  /* 长任务并入长帧（v728）：长任务的 [起点, 起点+时长] 落在某条长帧的同一区间内（±1ms）即同一次停顿——
+   * 长帧行已覆盖它，行列表不再单列。只认事件自带的起点（v.st）：旧形状事件（无起点）不并入。
+   * 返回 { skip: { "longtask@t": 1 被并入（不单列） }, lt: { 长帧键: [并入的长任务时长…] } } */
+  function zuRcTipEvtAbsorb(events) {
+    var lafs = [], i, e, j, f, out = { skip: {}, lt: {} };
+    for (i = 0; i < events.length; i++) {
+      e = events[i];
+      if (e.k === "laf" && e.v && typeof e.v.st === "number" && typeof e.v.ms === "number") lafs.push(e);
+    }
+    if (!lafs.length) return out;
+    for (i = 0; i < events.length; i++) {
+      e = events[i];
+      if (e.k !== "longtask" || !e.v || typeof e.v.st !== "number" || typeof e.v.ms !== "number") continue;
+      for (j = 0; j < lafs.length; j++) {
+        if (lafs[j].w !== e.w) continue;   /* 跨窗口不并 */
+        f = lafs[j].v;
+        if (e.v.st >= f.st - 1 && e.v.st + e.v.ms <= f.st + f.ms + 1) {
+          (out.lt["laf@" + lafs[j].t] || (out.lt["laf@" + lafs[j].t] = [])).push(e.v.ms);
+          out.skip["longtask@" + e.t] = 1;
+          break;
+        }
+      }
+    }
+    return out;
+  }
+  /* 显示单元（v728）：事件按时间相邻归组——停顿族（长帧 / 长任务 / 帧停顿）且同窗口的相邻事件并入同一单元，
+   * 其余事件各自一个单元。单元含 2 条及以上才渲染为合并行。events 为旧→新，返回同序单元数组。 */
+  function zuRcTipDiagUnits(events, absorbed) {
+    /* 相邻 = 同窗口、下一条距上一条不超过 10 秒（与观测分片的风暴期窗口同值；缺席按 10000）——隔了几分钟的两次
+     * 各自独立的卡顿不冒充同一段 */
+    var gap = typeof ZU_PERF_STORM_WINDOW_MS === "number" ? ZU_PERF_STORM_WINDOW_MS : 10000;
+    var units = [], i, e, key, last, prev;
+    for (i = 0; i < events.length; i++) {
+      e = events[i];
+      key = e.k + "@" + e.t;
+      if (absorbed && absorbed.skip[key]) continue;
+      last = units[units.length - 1];
+      prev = last ? last.items[last.items.length - 1] : null;
+      if (ZU_RC_TIP_EVT_STALL[e.k] && last && last.w === e.w && ZU_RC_TIP_EVT_STALL[last.items[0].k] &&
+          prev && e.t - prev.t <= gap) last.items.push(e);
+      else units.push({ w: e.w, items: [e] });
+    }
+    return units;
+  }
+  function zuRcTipGrpGapSec() {
+    return Math.round((typeof ZU_PERF_STORM_WINDOW_MS === "number" ? ZU_PERF_STORM_WINDOW_MS : 10000) / 1000);
+  }
+  function zuRcTipEvtRow(e, memberOf, absorbed) {
+    var key = e.k + "@" + e.t;
+    var open = ZU_RC_TIP_EVTKEY === key;
+    var w = e.w ? String(e.w).slice(0, 6) : "—";
+    return '<button type="button" class="zu-rc-ev' + (memberOf ? " zu-rc-evm" : "") + '" data-zu-rc-event="' + zuRcEsc(key) + '"' +
+      (memberOf ? ' data-zu-rc-evgrp="' + zuRcEsc(memberOf) + '"' : "") + ' aria-expanded="' + open + '">' +
+      zuRcIcon((ZU_RC_TIP_EVT_NAMES[e.k] || [])[2] || "activity") +
+      '<span style="flex:1;min-width:0"><span class="zu-rc-evn">' + zuRcEsc(zuRcTipEvtName(e.k)) + '</span><span class="zu-rc-emeta">' +
+      zuRcEsc(zuRcTipClock(e.t)) + " · " + zuRcEsc(L("窗口 ", "win ") + w) + zuRcEsc(zuRcTipEvtNote(e)) + "</span></span>" +
+      '<span class="zu-rc-evv ' + zuRcTipEvtTier(e.v && e.v.ms) + '">' + zuRcEsc(zuRcTipEvtVal(e)) + "</span>" +
+      zuRcIcon(open ? "up" : "down") + "</button>" +
+      (open ? '<div class="zu-rc-evd">' + zuRcTipEvtDetail(e, absorbed && absorbed.lt[key]) + "</div>" : "");
+  }
+  /* 合并行（v728）：名按类计数、副注给成员时间范围、值取成员区间并按最大值分档；展开时成员行各自成行（可再展开详情） */
+  function zuRcTipGrpRow(u, absorbed) {
+    var items = u.items, first = items[0], last = items[items.length - 1];
+    var key = "g:" + first.k + "@" + first.t;
+    var open = ZU_RC_TIP_GRPKEY === key;
+    var order = [], counts = {}, i, e, ms, lo = null, hi = null;
+    for (i = 0; i < items.length; i++) {
+      e = items[i];
+      if (!counts[e.k]) { counts[e.k] = 0; order.push(e.k); }
+      counts[e.k]++;
+      ms = e.v && typeof e.v.ms === "number" ? e.v.ms : null;
+      if (ms != null) { if (lo == null || ms < lo) lo = ms; if (hi == null || ms > hi) hi = ms; }
+    }
+    var w = first.w ? String(first.w).slice(0, 6) : "—";
+    var val = hi == null ? "—" : (lo === hi ? zuRcFmtMs(hi) : zuRcFmtMs(lo) + "–" + zuRcFmtMs(hi));
+    var html = '<button type="button" class="zu-rc-ev zu-rc-evg" data-zu-rc-evgroup="' + zuRcEsc(key) + '" aria-expanded="' + open + '">' +
+      zuRcIcon("activity") +
+      '<span style="flex:1;min-width:0"><span class="zu-rc-evn">' + zuRcEsc(order.map(function (k) { return zuRcTipEvtName(k) + " ×" + counts[k]; }).join(" · ")) + '</span><span class="zu-rc-emeta">' +
+      zuRcEsc(first.t === last.t ? zuRcTipClock(first.t) : zuRcTipClock(first.t) + "–" + zuRcTipClock(last.t)) + " · " + zuRcEsc(L("窗口 ", "win ") + w) + "</span></span>" +
+      '<span class="zu-rc-evv ' + zuRcTipEvtTier(hi) + '">' + zuRcEsc(val) + "</span>" +
+      zuRcIcon(open ? "up" : "down") + "</button>";
+    if (open) html += '<div class="zu-rc-evgm">' + items.slice().reverse().map(function (it) { return zuRcTipEvtRow(it, key, absorbed); }).join("") + "</div>";
+    return html;
+  }
+  /* 展开的合并行是否在本次渲染集（前 limit 个显示单元）里 */
+  function zuRcTipDiagGrpShown(rev, limit) {
+    for (var n = 0; n < rev.length && n < limit; n++) {
+      var it = rev[n].items;
+      if (it.length > 1 && "g:" + it[0].k + "@" + it[0].t === ZU_RC_TIP_GRPKEY) return true;
+    }
+    return false;
   }
   function zuRcTipDiag() {
     var all;
@@ -1106,19 +1243,23 @@
     if (!events.length) {
       rows = '<div class="zu-rc-note">' + zuRcEsc(all.length ? L("当前筛选暂无事件", "no events match this filter") : L("暂无性能事件 · 事件随观测自动记录", "no performance events yet · events are recorded automatically while observing")) + "</div>";
     } else {
-      rows = events.slice().reverse().map(function (e) {
-        var key = e.k + "@" + e.t;
-        var warn = typeof (e.v && e.v.ms) === "number" && e.v.ms >= zuRcCfg().thresholds.warnMs;
-        var open = ZU_RC_TIP_EVTKEY === key;
-        var w = e.w ? String(e.w).slice(0, 6) : "—";
-        return '<button type="button" class="zu-rc-ev" data-zu-rc-event="' + zuRcEsc(key) + '" aria-expanded="' + open + '">' +
-          zuRcIcon((ZU_RC_TIP_EVT_NAMES[e.k] || [])[2] || "activity") +
-          '<span style="flex:1;min-width:0"><span class="zu-rc-evn">' + zuRcEsc(zuRcTipEvtName(e.k)) + '</span><span class="zu-rc-emeta">' +
-          zuRcEsc(zuRcTipClock(e.t)) + " · " + zuRcEsc(L("窗口 ", "win ") + w) + "</span></span>" +
-          '<span class="zu-rc-evv ' + (warn ? "zu-rc-yellow" : "") + '">' + zuRcEsc(zuRcTipEvtVal(e)) + "</span>" +
-          zuRcIcon(open ? "up" : "down") + "</button>" +
-          (open ? '<div class="zu-rc-evd">' + zuRcTipEvtDetail(e) + "</div>" : "");
-      }).join("");
+      /* v728：并入 → 归组 → 只渲染最近 N 个显示单元（环容量 200 条全渲染时单次重建的样式重算与布局随条数无界增长） */
+      var absorbed = zuRcTipEvtAbsorb(events);
+      var rev = zuRcTipDiagUnits(events, absorbed).reverse();
+      var limit = ZU_RC_TIP_DIAG_ROWS + ZU_RC_TIP_DIAG_MORE, n, hidden = 0;
+      /* 展开的合并行不在本次渲染集里（成员被事件环淘汰后快照换基，或落在「显示更早」的窗口之外）：展开键悬空会让列表
+       * 停在冻结态而屏幕上没有任何展开内容——就地清掉，没有别的冻结理由时释放快照（审查发现） */
+      if (ZU_RC_TIP_GRPKEY && !zuRcTipDiagGrpShown(rev, limit)) {
+        ZU_RC_TIP_GRPKEY = "";
+        if (!(ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY || ZU_RC_TIP_DIAG_SCROLL_PIN)) zuRcTipDiagRelease();   /* 只因它而冻结：连同本拍刚取的快照一起放掉 */
+      }
+      for (n = limit; n < rev.length; n++) hidden += rev[n].items.length;
+      rows = "";
+      for (n = 0; n < rev.length && n < limit; n++) {
+        rows += rev[n].items.length > 1 ? zuRcTipGrpRow(rev[n], absorbed) : zuRcTipEvtRow(rev[n].items[0], "", absorbed);
+      }
+      if (hidden > 0) rows += '<div class="zu-rc-diag-bar zu-rc-diag-morebar"><button type="button" class="zu-rc-rb" data-zu-rc-diagmore>' +
+        zuRcEsc(L("显示更早的 " + hidden + " 条事件", "Show " + hidden + " earlier events")) + "</button></div>";
     }
     var bar = zuRcTipDiagBarState();
     var ctrl = '<button type="button" class="zu-rc-diag-btn" data-zu-rc-diag-pause aria-pressed="' + (bar.held ? "true" : "false") + '" title="' + zuRcEsc(bar.pauseTitle) + '">' + zuRcEsc(bar.pauseTxt) + "</button>" +
@@ -1129,10 +1270,13 @@
       '<span class="' + bar.infoCls + '" data-zu-rc-diag-info aria-live="polite">' + zuRcEsc(bar.infoTxt) + "</span>" +
       '<button type="button" class="zu-rc-rb" data-zu-rc-diag-resume' + (bar.held ? "" : ' hidden style="display:none"') + ">" +
       (bar.showUpIcon ? zuRcIcon("up") : "") + zuRcEsc(bar.resumeTxt) + "</button></div></div>";
+    var th = (zuRcCfg() || {}).thresholds, badMs = th && typeof th.badMs === "number" ? th.badMs : 100, redMs = zuRcTipEvtRedStart(th);
     return head +
       rows +
       zuRcTipSec(zuRcEsc(L("诊断边界", "Diagnosis boundary"))) +
-      zuRcTipInfo(zuRcEsc(L("稳定浏览器组排除回前台 3 秒和同窗口切换后 30 秒候选；P95 仍是 30 秒窗口，可能包含更早尖峰。第三方定时器归因默认关闭。展开的时间差仅陈述相关性，不自动归责。", "Stable browser buckets exclude refocus within 3s and same-window switches within 30s; P95 still uses a 30s window and may contain earlier spikes. Third-party timer attribution is off by default. Time deltas describe correlation only, never blame.")));
+      zuRcTipInfo(zuRcEsc(L("稳定浏览器组排除回前台 3 秒和同窗口切换后 30 秒候选；P95 仍是 30 秒窗口，可能包含更早尖峰。第三方定时器归因默认关闭。展开的时间差仅陈述相关性，不自动归责。", "Stable browser buckets exclude refocus within 3s and same-window switches within 30s; P95 still uses a 30s window and may contain earlier spikes. Third-party timer attribution is off by default. Time deltas describe correlation only, never blame.")) + " " +
+        zuRcEsc(L("事件值达到严重阈值（" + badMs + "ms）染黄、" + redMs + "ms 及以上染红，未染色表示只超过观测门；" + zuRcTipGrpGapSec() + " 秒内相邻的长帧、长任务与帧停顿合并显示，落在同一长帧内的长任务并入该帧。",
+          "Event values at or above the critical threshold (" + badMs + "ms) turn yellow, " + redMs + "ms and above turn red; uncolored means only past the observation gate. Long frames, long tasks and frame stalls adjacent within " + zuRcTipGrpGapSec() + "s are grouped, and a long task inside the same long frame is folded into it.")));
   }
 
   /* ---------- 渲染（签名幂等 + 保留滚动/焦点/交互态） ---------- */
@@ -1233,7 +1377,7 @@
    * 就被吞掉（2026-11-30 夹具全量 S20 偶发红：应用页的运行时长每秒变一次，等于每秒重建一次，按住 40ms 的窗口里
    * 正好落了一次）。压下的刷新在松开 / 取消后的下一拍补上（setTimeout 排在紧随 mouseup 的 click 之后）；用户动作
    * 触发的重建不受此限。按下超过 10 秒按已松开处理：mouseup 丢失时不至于永久停刷新。 */
-  var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-retry",
+  var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-evgroup", "data-zu-rc-diagmore", "data-zu-rc-retry",
     "data-zu-rc-diag-pause", "data-zu-rc-diag-resume",
     "data-zu-rc-ff-setup", "data-zu-rc-ff-test",
     "data-zu-rc-report", "data-zu-rc-settings", "data-zu-rc-close", "data-zu-rc-trendmetric", "data-zu-rc-diagfilter", "data-zu-rc-sort"];
@@ -1286,7 +1430,7 @@
         ZU_RC_TIP_DIAG_SCROLL_PIN = scroll > ZU_RC_DIAG_SCROLL_PX;
         var selecting = !user && zuRcTipHasSelection(bodyEl);
         var pressing = !user && !!(ZU_RC_TIP_DIAG_PRESS_AT && (Date.now() - ZU_RC_TIP_DIAG_PRESS_AT < 1500));
-        if (ZU_RC_TIP_DIAG_SCROLL_PIN || ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY || selecting) {
+        if (ZU_RC_TIP_DIAG_SCROLL_PIN || ZU_RC_TIP_DIAG_MANUAL || ZU_RC_TIP_EVTKEY || ZU_RC_TIP_GRPKEY || selecting) {
           zuRcTipDiagFreeze();
         } else if (!pressing) {
           zuRcTipDiagRelease();
@@ -1335,6 +1479,7 @@
     ZU_RC_TIP.innerHTML = html;
     ZU_RC_TIP.__zuTipSig = html;
     ZU_RC_TIP.__zuTipTab = ZU_RC_TIP_TAB;
+    if (isDiag && !user) ZU_RC_TIP_DIAG_BG_AT = Date.now();   /* v728：诊断页后台整卡重建计时（后台刷新合并的基点） */
     if (isDiag && ZU_RC_TIP_DIAG_STAGE) {
       ZU_RC_TIP_DIAG_LAST = ZU_RC_TIP_DIAG_STAGE;
       ZU_RC_TIP_DIAG_LAST_TOTAL = ZU_RC_TIP_DIAG_STAGE_TOTAL;
@@ -1425,10 +1570,32 @@
       if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
       /* 规则 21：文档隐藏时不重渲染——「最后样本 Ns 前」每秒都变，签名幂等挡不住，
        * 固定打开的详情卡在窗口隐藏后会一直写 DOM；隐藏期只续约（定时器拓扑不变），切回可见后下一拍照常渲染 */
-      if (!zuRcTipDocHidden()) { try { zuRcTipRender(false); } catch (e) { return; } }
+      if (!zuRcTipDocHidden()) { try { if (zuRcTipBgDue()) zuRcTipRender(false); } catch (e) { return; } }
       zuRcTipAgeStart();
     }, 1000);
     if (ZU_RC_TIP_AGE_T && typeof ZU_RC_TIP_AGE_T.unref === "function") ZU_RC_TIP_AGE_T.unref();
+  }
+  /* 诊断页后台刷新合并（v728）：非用户触发的整卡重建（store 通知 / 年龄心跳）在诊断页至多每
+   * ZU_RC_TIP_DIAG_BG_IV 一次——距上次后台重建不足一个间隔的刷新排到尾沿定时器（同时最多一个），到点一次补齐。
+   * 打开后首次立即；用户动作（点页签 / 展开 / 筛选 / 恢复 / 显示更早）不经此门。
+   * 冻结态（下滚 / 展开 / 手动暂停）的刷新本就只原地更新状态条、不整卡重建，同样不经此门（待查看计数即时）。
+   * 新增定时器的隐藏期口径：窗口隐藏时尾沿到点不渲染（与心跳同款），留给切回可见后的下一次心跳。 */
+  function zuRcTipBgDue() {
+    if (ZU_RC_TIP_TAB !== "diagnostics" || zuRcTipDiagIsHeld()) return true;
+    var wait = ZU_RC_TIP_DIAG_BG_IV - (Date.now() - ZU_RC_TIP_DIAG_BG_AT);
+    if (wait <= 0) return true;
+    if (wait > ZU_RC_TIP_DIAG_BG_IV) wait = ZU_RC_TIP_DIAG_BG_IV;   /* 系统时钟回拨不让合并窗变长 */
+    if (!ZU_RC_TIP_DIAG_BG_T) {
+      ZU_RC_TIP_DIAG_BG_T = setTimeout(function () {
+        ZU_RC_TIP_DIAG_BG_T = 0;
+        if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile() || zuRcTipDocHidden()) return;
+        try { zuRcTipRender(false); } catch (e) { }
+      }, wait);
+    }
+    return false;
+  }
+  function zuRcTipBgStop() {
+    if (ZU_RC_TIP_DIAG_BG_T) { try { clearTimeout(ZU_RC_TIP_DIAG_BG_T); } catch (e) { } ZU_RC_TIP_DIAG_BG_T = 0; }
   }
   function zuRcTipAgeStop() {
     if (ZU_RC_TIP_AGE_T) { try { clearTimeout(ZU_RC_TIP_AGE_T); } catch (e) { } ZU_RC_TIP_AGE_T = 0; }
@@ -1455,6 +1622,7 @@
      * 已开着时换锚点落到不同 Tab：rc 块随 Tab 变了而 cfg 签名没变，须 force 重发（同切 Tab）。 */
     if (wasOpen && prevTab !== ZU_RC_TIP_TAB) { try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (eWrF) { } }
     else { try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr) { } }
+    ZU_RC_TIP_DIAG_BG_AT = 0;   /* v728：本次打开后的首次后台刷新立即，不沿用上一轮打开的合并窗 */
     ZU_RC_TIP.__zuTipSig = "";
     zuRcTipRender(true, true);   /* 打开 / API 切页签：用户动作，不受焦点冻结 */
     ZU_RC_TIP.style.display = "flex";
@@ -1473,6 +1641,7 @@
   }
   function zuRcTipHideNow() {
     zuRcTipAgeStop();
+    zuRcTipBgStop();   /* v728：关闭清被合并的诊断页后台刷新 */
     clearTimeout(ZU_RC_TIP_CLOSE_T);
     ZU_RC_TIP_CLOSE_T = 0;
     ZU_RC_TIP_PRESS = 0;
@@ -1496,6 +1665,7 @@
   function zuRcTipDispose() {
     zuRcTipUnwire();
     zuRcTipAgeStop();
+    zuRcTipBgStop();
     clearTimeout(ZU_RC_TIP_CLOSE_T);
     ZU_RC_TIP_CLOSE_T = 0;
     ZU_RC_TIP_PRESS = 0;
@@ -1532,10 +1702,12 @@
     }
     var wasPin = ZU_RC_TIP_DIAG_SCROLL_PIN;
     ZU_RC_TIP_DIAG_SCROLL_PIN = false;
-    if (wasPin && !ZU_RC_TIP_DIAG_MANUAL && !ZU_RC_TIP_EVTKEY) {
+    if (wasPin && !ZU_RC_TIP_DIAG_MANUAL && !ZU_RC_TIP_EVTKEY && !ZU_RC_TIP_GRPKEY) {
       var pend = zuRcTipDiagPending();
       zuRcTipDiagRelease();
-      if (pend.total > 0) {
+      var hadMore = ZU_RC_TIP_DIAG_MORE > 0;
+      ZU_RC_TIP_DIAG_MORE = 0;   /* v728：回到实时 = 回到最近一批（与一键恢复、切筛选同款）；展开过就更列表 */
+      if (pend.total > 0 || hadMore) {
         if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
         zuRcTipRender(false, false);
       } else {
@@ -1584,6 +1756,7 @@
   }
   function zuRcTipRefresh() {
     if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
+    if (!zuRcTipBgDue()) return;   /* v728：诊断页 1 秒内的后续后台刷新合并到尾沿 */
     zuRcTipRender(false);
   }
 
@@ -1634,7 +1807,7 @@
   function zuRcTipOnTap(e) {
     if (stale() || !ZU_RC_TIP_OPEN) return;
     ZU_RC_TIP_DIAG_PRESS_AT = 0;
-    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-diag-pause],[data-zu-rc-diag-resume],[data-zu-rc-retry],[data-zu-rc-ff-setup],[data-zu-rc-ff-test],[data-zu-rc-period]") : null;
+    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-evgroup],[data-zu-rc-diagmore],[data-zu-rc-diag-pause],[data-zu-rc-diag-resume],[data-zu-rc-retry],[data-zu-rc-ff-setup],[data-zu-rc-ff-test],[data-zu-rc-period]") : null;
     if (!el) return;
     var d = el.getAttribute("data-zu-rc-tab");
     if (d) {
@@ -1680,10 +1853,38 @@
       zuRcTipDiagResumeLive();
       return;
     }
+    if (el.hasAttribute("data-zu-rc-diagmore")) {   /* v728：显示更早的一批（用户动作，整卡重建不受合并窗限制） */
+      ZU_RC_TIP_DIAG_MORE += ZU_RC_TIP_DIAG_ROWS;
+      if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-evgroup")) {   /* v728：合并行开合——与事件详情同款冻结语义 */
+      var gkey = el.getAttribute("data-zu-rc-evgroup");
+      var openG = ZU_RC_TIP_GRPKEY !== gkey;
+      /* 成员行的详情只在所属合并行展开期间存在：换到别的合并行或收起时一并收起——否则会留下指向已不渲染的行
+       * 的展开键，列表停在冻结态而屏幕上没有任何展开内容（审查发现：展开 A 的成员 → 切到 B → 收起 B） */
+      var openRow = ZU_RC_TIP && ZU_RC_TIP_EVTKEY ? zuRcTipFindEvtBtn(ZU_RC_TIP, ZU_RC_TIP_EVTKEY) : null;
+      if (openRow && openRow.getAttribute("data-zu-rc-evgrp") && (!openG || openRow.getAttribute("data-zu-rc-evgrp") !== gkey)) ZU_RC_TIP_EVTKEY = "";
+      ZU_RC_TIP_GRPKEY = openG ? gkey : "";
+      if (openG) {
+        zuRcTipDiagFreeze();
+      } else {
+        /* 收起合并行：回顶部且未手动暂停 → 恢复实时 */
+        var gBody = ZU_RC_TIP ? ZU_RC_TIP.querySelector(".zu-rc-body") : null;
+        ZU_RC_TIP_DIAG_SCROLL_PIN = (gBody ? (gBody.scrollTop || 0) : 0) > ZU_RC_DIAG_SCROLL_PX;
+        if (!ZU_RC_TIP_DIAG_MANUAL && !ZU_RC_TIP_DIAG_SCROLL_PIN && !ZU_RC_TIP_EVTKEY) zuRcTipDiagRelease();
+      }
+      if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";
+      zuRcTipRender(false, true, gkey);
+      return;
+    }
     if (el.hasAttribute("data-zu-rc-event")) {
       var key = el.getAttribute("data-zu-rc-event");
       var nextKey = ZU_RC_TIP_EVTKEY === key ? "" : key;
       ZU_RC_TIP_EVTKEY = nextKey;
+      /* v728：成员行的详情随所属合并行展开态一起保持（合并行开合见上） */
+      if (nextKey && el.hasAttribute("data-zu-rc-evgrp")) ZU_RC_TIP_GRPKEY = el.getAttribute("data-zu-rc-evgrp");
       if (nextKey) {
         zuRcTipDiagFreeze();
       } else {
@@ -1721,6 +1922,8 @@
     if (el.hasAttribute("data-zu-rc-diagfilter")) {
       ZU_RC_TIP_FILTER = el.value || "all";
       ZU_RC_TIP_EVTKEY = "";
+      ZU_RC_TIP_GRPKEY = "";          /* v728：换场景后归组重算，合并行展开态与「显示更早」不跨筛选沿用 */
+      ZU_RC_TIP_DIAG_MORE = 0;
       ZU_RC_TIP_DIAG_SCROLL_PIN = false;
       if (!ZU_RC_TIP_DIAG_MANUAL) zuRcTipDiagRelease();
       if (ZU_RC_TIP) ZU_RC_TIP.__zuTipSig = "";

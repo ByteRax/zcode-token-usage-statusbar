@@ -796,9 +796,31 @@ function zuRcTopValCls(vm) {
   return c === "green" || c === "yellow" || c === "red" || c === "dim" || c === "blue" || c === "purple" || c === "muted" ? "zu-rc-" + c : "";
 }
 /* ---- 原地写值（对比后再写，避免同值 DOM 写入触发宿主 MutationObserver 回环；返回是否写过任何值） ---- */
-function zuRcTopSetTxt(el, s) { if (el && el.textContent !== s) { el.textContent = s; return true; } return false; }
+/* v728：只有一个文字子节点时原地改它的 nodeValue——textContent 赋值按 DOM 语义是「删掉全部子节点再插一个新文字节点」，
+ * 每次都触发主区域的 :has() 子树失效（真机 trace：25 秒 18 次文字节点插入，每次都排 :has() 失效、合并成 10 次子树失效、每次约 26ms 样式重算）。
+ * 没有子节点（首写）或子节点不是单个文字节点时退回 textContent。 */
+function zuRcTopSetTxt(el, s) {
+  if (!el || el.textContent === s) return false;
+  var f = el.firstChild;
+  if (f && f.nodeType === 3 && !f.nextSibling) f.nodeValue = s;
+  else el.textContent = s;
+  return true;
+}
 function zuRcTopSetCls(el, s) { if (el && el.className !== s) { el.className = s; return true; } return false; }
-function zuRcTopSetHtml(el, s) { if (el && el.innerHTML !== s) { el.innerHTML = s; return true; } return false; }
+/* v728：对比基准改为「上次写入后的序列化结果」。原实现拿源串直接比 innerHTML——图标源串是自闭合 <rect/>，
+ * 浏览器序列化成 <rect></rect>，两边永远不等，等于每个采样拍都把所有图标拆掉重建（真机 trace：25 秒 341 次
+ * 节点插入）。节点插入会让宿主主区域整棵子树被判失效（:has() 子树失效，失效集对应 Tailwind group-has 规则；
+ * 每拍重算 361～1458 个元素的样式）。外部改写过内容时序列化对不上缓存，照常重写。与 01 的 zuHtmlSet 同一机制（顶栏分片的
+ * 切片沙箱不带 01，这里自带实现）。 */
+function zuRcTopSetHtml(el, s) {
+  if (!el) return false;
+  var c = el.__zuRcHtml, same = false;
+  if (c && c.src === s) { try { same = el.innerHTML === c.out; } catch (e) { same = false; } }   // 读不了当前内容：当「不同」，照常写
+  if (same) return false;
+  el.innerHTML = s;
+  try { el.__zuRcHtml = { src: s, out: el.innerHTML }; } catch (e) { }
+  return true;
+}
 function zuRcTopWriteValues(cfg) {
   if (!zuRcTopMon) return false;
   var ch = false;
@@ -892,8 +914,9 @@ function zuRcTopOpenMenu(kind, anchorEl) {
   }
   zuRcTopMenuKind = kind;
   zuRcTopMenuAnchor = anchorEl || null;
-  zuRcTopMenuEl.innerHTML = zuRcTopMenuHtml(kind, cfg);
-  zuRcTopMenuSig = zuRcTopMenuEl.innerHTML;
+  var menuHtml = zuRcTopMenuHtml(kind, cfg);
+  zuRcTopMenuEl.innerHTML = menuHtml;
+  zuRcTopMenuSig = menuHtml;   /* v728：签名记源串——原记写后的序列化结果，菜单行带自闭合图标，源串与它恒不等 */
   zuRcTopPlaceMenu(anchorEl);
   zuRcTopSyncLite();
 }
@@ -962,8 +985,13 @@ function zuRcTopMenuHtml(kind, cfg) {
 }
 function zuRcTopRefreshMenu(cfg) {
   if (!zuRcTopMenuEl) return;
+  /* v728 审查回归：菜单开着时顶栏做了整行重判（配置签名变化 / 可用宽变动 / 重挂对账），锚点按钮被换下——脱离节点的
+   * 矩形全零，再按它定位会把菜单瞬移到视口左上角。锚点已不在文档里就直接关菜单 */
+  if (zuRcTopMenuAnchor && !zuRcTopMenuAnchor.isConnected) { zuRcTopCloseMenu(); return; }
   var html = zuRcTopMenuHtml(zuRcTopMenuKind, cfg);
-  if (html === zuRcTopMenuSig) return;
+  /* v728：内容没变只重新定位、不重建。签名原记写后的序列化结果、与源串恒不等，这条早退从未命中，菜单于是每拍
+   * 重建兼重新定位；签名改记源串后早退真的会走到，锚点移位（数值变宽把范围按钮挤走）时菜单仍要跟着走。 */
+  if (html === zuRcTopMenuSig) { zuRcTopPlaceMenu(zuRcTopMenuAnchor); return; }
   var sc = 0, focusKey = null;
   try {
     sc = zuRcTopMenuEl.scrollTop || 0;
@@ -973,7 +1001,7 @@ function zuRcTopRefreshMenu(cfg) {
     }
   } catch (e) { }
   zuRcTopMenuEl.innerHTML = html;
-  zuRcTopMenuSig = zuRcTopMenuEl.innerHTML;
+  zuRcTopMenuSig = html;   /* v728：同上，记源串 */
   try { zuRcTopMenuEl.scrollTop = sc; } catch (e) { }
   if (focusKey) {
     var nb = null;

@@ -3186,7 +3186,11 @@
       var tipStr = "\x01" + sysmonTipHtml(state.sysmonCfg, scopedFrame);
       for (var i = 0; i < cells.length; i++) {
         var el = cells[i];
-        if (el.innerHTML !== face) el.innerHTML = face;
+        /* v728：面里有图标（源串自闭合、序列化不等），原比较恒真，等于每拍 innerHTML 整格重建；且数值每拍都变，
+         * 光修对比也省不掉。改走 zuHtmlSync 原地同步：值走文字节点、预警色走 class，节点不换——插入节点会让
+         * 宿主主区域整棵子树重算样式（见 01 分片）。切片沙箱无 01 分片时退回直接比较。 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(el, face);
+        else if (el.innerHTML !== face) el.innerHTML = face;
         if (el.__tip !== tipStr) el.__tip = tipStr;
       }
       if (typeof syncSysmonChip === "function") { try { syncSysmonChip(); } catch (e) { } }
@@ -3195,7 +3199,8 @@
         if (prev) {
           var cfgL = (state.sysmonCfg && state.sysmonCfg.thresholds) ? state.sysmonCfg : normalizeSysmonCfg(null);
           var pvHtml = sysmonPreviewHtml(cfgL, scopedFrame);   // v362：预览跟随显示格式，空状态/采集中注记同 buildPanel
-          if (prev.innerHTML !== pvHtml) prev.innerHTML = pvHtml;
+          if (typeof zuHtmlSync === "function") zuHtmlSync(prev, pvHtml);   // v728：同格面，原地同步
+          else if (prev.innerHTML !== pvHtml) prev.innerHTML = pvHtml;
         }
       } catch (e) { }
       if (tipFor && tipFor.dataset && tipFor.dataset.zuKey === "sysmon" && tip.style.display === "block") {

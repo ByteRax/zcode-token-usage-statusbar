@@ -364,6 +364,27 @@ test('LongTask 周期计数与 collect 清零；PerformanceObserver 不支持 �
   PoStub.supported = ['longtask', 'long-animation-frame'];
 });
 
+test('事件载荷带起点 st（v728）：长帧与长任务各带 performance.now 口径的起点取整值、长任务缺 startTime 时为 null；计数口径不变', () => {
+  const env = makeEnv();
+  boot(env);
+  const t0 = env.nowFn();
+  env.laf({ entryType: 'long-animation-frame', startTime: t0 - 150.4, duration: 150, scripts: [] });
+  env.lt({ entryType: 'longtask', startTime: t0 - 140.6, duration: 80 });
+  env.lt({ entryType: 'longtask', duration: 60 });   /* 缺 startTime：不猜起点 */
+  const ev = env.events.filter((e) => e.k === 'laf' || e.k === 'longtask');
+  assert.deepEqual(JSON.parse(JSON.stringify(ev.map((e) => [e.k, e.v.ms, e.v.st]))),
+    [['laf', 150, t0 - 150], ['longtask', 80, t0 - 141], ['longtask', 60, null]],
+    '起点供诊断时间线判定「长任务落在同一长帧内」（并入该帧，不单列）');
+  const s = env.snap();
+  assert.equal(s.longTask.sinceStart.count, 2, '长任务计数口径不变');
+  assert.equal(s.laf.sinceStart.count, 1, '长帧计数口径不变');
+  /* 长帧缺 startTime：内部按「刚结束」兜底，但猜出来的起点不下发（null = 不参与并入判定） */
+  env.laf({ entryType: 'long-animation-frame', duration: 60, scripts: [] });
+  const guessed = env.events.filter((e) => e.k === 'laf').pop();
+  assert.equal(guessed.v.st, null, '缺实测起点的长帧：st 为 null');
+  assert.equal(env.snap().laf.sinceStart.count, 2, '缺 startTime 的长帧照常计数');
+});
+
 /* ---------- 滚动 / 输入（P04）---------- */
 test('滚动：200ms 帧窗、anyEvents/mismatch、自身 UI 排除（P04）', () => {
   const env = makeEnv();

@@ -1156,6 +1156,62 @@
     clearTimeout(zuChipHoverSlot.timer);
     zuChipHoverSlot = null;
   }
+  /* v728（specs/perf-lag-reduction.md 规则 35）：已挂载元素的 HTML 同步原语，两个入口——
+   * zuHtmlSet(el, s)：同串不重写。对比基准是「上次写入后的序列化结果」，不是拿源串直接比 innerHTML：
+   *   带图标的源串是自闭合 <path/>，浏览器序列化成 <path></path>，直接比永远不等，等于每拍都拆重建
+   *   （资源中心顶栏图标的真机实证）。外部改写过内容时序列化对不上缓存，照常重写。
+   * zuHtmlSync(el, s)：在 zuHtmlSet 之上优先原地同步——新串先在脱离文档的副本里解析，再逐节点
+   *   改文字 / 属性，节点一个不换；节点数、类型或标签对不上返回前已做的局部改动由调用方的整写覆盖
+   *   （本函数自己回退）。动机：宿主主区域带 Tailwind group-has 规则，子树里只要插入节点（纯文本节点
+   *   也算）Blink 就把整棵主区域判为需重算样式（真机 trace：每次 361～1458 个元素、5～50ms，落在
+   *   下一帧或任何强制同步处）；只改文字节点内容不触发。
+   * 约束：不做布局读取；解析副本不进文档。缓存属性名 __zuHtmlSync——__zuHtml 已被速度悬停 Portal 与额度
+   *   响应式探针用作「字符串」缓存，不能共用。
+   * VM 切片沙箱可能没有 document 或不支持 childNodes——
+   *   对比与同步段的任何异常都退回整写，结果与直接 innerHTML 赋值一致（整写自身抛错照旧外抛）。 */
+  function zuHtmlSame(el, s) {
+    var c = el.__zuHtmlSync;
+    if (!c || c.src !== s) return false;
+    try { return el.innerHTML === c.out; } catch (e) { return false; }   // 读不了当前内容：当「不同」，照常写入
+  }
+  function zuHtmlRemember(el, s) {
+    try { el.__zuHtmlSync = { src: s, out: el.innerHTML }; } catch (e) { }
+  }
+  function zuHtmlSet(el, s) {
+    if (!el || zuHtmlSame(el, s)) return false;
+    el.innerHTML = s;
+    zuHtmlRemember(el, s);
+    return true;
+  }
+  function zuHtmlSync(el, s) {
+    if (!el || zuHtmlSame(el, s)) return false;
+    var ok = false;
+    try { ok = !!el.firstChild && zuDomMorph(el, s); } catch (e) { ok = false; }
+    if (!ok) el.innerHTML = s;
+    zuHtmlRemember(el, s);
+    return true;
+  }
+  function zuDomMorph(el, html) {
+    if (typeof document === "undefined" || !document.createElement) return false;
+    var t = document.createElement(el.tagName || "div");
+    t.innerHTML = html;
+    return zuDomMorphNode(el, t);
+  }
+  function zuDomMorphNode(dst, src) {
+    var dc = dst.childNodes, sc = src.childNodes, i;
+    if (!dc || !sc || dc.length !== sc.length) return false;
+    for (i = 0; i < sc.length; i++) {
+      var d = dc[i], s = sc[i];
+      if (d.nodeType !== s.nodeType) return false;
+      if (s.nodeType === 3) { if (d.data !== s.data) d.data = s.data; continue; }   // Text.data 原地改
+      if (s.nodeType !== 1 || d.tagName !== s.tagName) return false;   // 注释等其它节点、标签不同：回退整写
+      var da = d.attributes, sa = s.attributes, j, k;
+      for (j = da.length - 1; j >= 0; j--) { var an = da[j].name; if (!s.hasAttribute(an)) d.removeAttribute(an); }
+      for (k = 0; k < sa.length; k++) { var sn = sa[k].name; if (d.getAttribute(sn) !== sa[k].value) d.setAttribute(sn, sa[k].value); }
+      if (!zuDomMorphNode(d, s)) return false;
+    }
+    return true;
+  }
   function subTipDocOver(e) {
     if (stale()) return;
     /* v332：工作流 run 卡 chip（.zu-wfrun）、v333 状态面板行 chip（.zu-substat）共用本浮层与委托——不加新监听（监听预算纪律） */

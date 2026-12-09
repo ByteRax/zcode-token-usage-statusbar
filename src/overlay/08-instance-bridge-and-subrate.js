@@ -942,11 +942,16 @@
           liveEl.__zuSpLabel = null;
         } else {
         /* v326 机制延续：原地更新写「数值 + dim 单位」零空格 item 结构（textContent 会把结构
-         * 转义成纯文本）。innerHTML 小串无压力；内容未变不写。 */
+         * 转义成纯文本）。内容未变不写。
+         * v728：写入改走 zuHtmlSync——数值/单位/标签变了也只改文字节点，不换节点（每拍 innerHTML 重建
+         * 会让宿主主区域整棵子树重算样式，见 01 分片）；结构不同（单位出现/消失）由它自己回退整写。
+         * 切片沙箱无 01 分片时退回原来的直接比较整写。 */
         var faceHtml = zuSpeedFaceHtml(view);
-        if (liveEl.innerHTML !== faceHtml) {
+        var faceWrote;
+        if (typeof zuHtmlSync === "function") faceWrote = zuHtmlSync(liveEl, faceHtml);
+        else { faceWrote = liveEl.innerHTML !== faceHtml; if (faceWrote) liveEl.innerHTML = faceHtml; }
+        if (faceWrote) {
           var prevLabel = liveEl.__zuSpLabel;
-          liveEl.innerHTML = faceHtml;
           if (liveEl.querySelector) {
             var labEl = liveEl.querySelector(".zu-sp-label");
             var labelNow = labEl ? labEl.textContent : "";
@@ -1553,7 +1558,18 @@
         lastHtml = h.s;
         main.innerHTML = h.s;
         foldDirty = true;
-        trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变）
+        /* v444（规则 19）：条面重建后要对账溢出（宽度/溢出可能已变）。v728 起内嵌形态下改记溢出欠账：
+         * 条随卡片排版，显隐只取决于输入框可见性、与条面内容无关——纯内容变化由届满的轻量帧在浏览器
+         * 渲染之后只跑溢出段（零显隐读取，也不在 rAF 回调里把宿主留给本帧的重排强制进来）；非内嵌形态
+         * （药丸 / 悬浮）条随内容定宽定位，照旧置脏走逐帧几何段。 */
+        barRebuildSeq = (typeof barRebuildSeq === "number" ? barRebuildSeq : 0) + 1;
+        if (typeof cardMode !== "undefined" && cardMode) {
+          trackOvPending = true;
+          /* 条处于隐藏态（被盖 / 模态迟滞收条、让位抑制）时保留全量几何段：复显靠它重判显隐——盖层撤走往往
+           * 没有结构或尺寸信号，改动前每次重建都置脏，这条复显心跳不能省（审查发现）。可见态的纯内容变化
+           * 才是零几何读取的优化点。 */
+          if (typeof curDisplay !== "undefined" && curDisplay === "none") trackDirty = true;
+        } else trackDirty = true;
       }
       var els = main.querySelectorAll(".it");
       for (var i = 0; i < els.length; i++) els[i].__tip = h.tips[i] || null;
