@@ -100,19 +100,19 @@ class PerfSnapshotBenchStdioTests(unittest.TestCase):
             err_wrap.detach()
         self.assertEqual(out.getvalue(), "中国标准时间".encode("utf-8"))
         self.assertEqual(err.getvalue(), "巡检：失败".encode("utf-8"))
-        # 钉编码后写不出的字符用 ? 顶替而不是抛 UnicodeEncodeError（errors="replace"）
+        # errors="replace"：UTF-8 编不出的孤立代理项写成 ? 而不是抛 UnicodeEncodeError（去掉 errors 参数即红）
         out2 = io.BytesIO()
         wrap2 = io.TextIOWrapper(out2, encoding="gbk")
         saved_stdout = sys.stdout
         try:
             sys.stdout = wrap2
             bench.pin_utf8_stdio()
-            sys.stdout.write("\U0001f600")
+            sys.stdout.write("\ud800")
             sys.stdout.flush()
         finally:
             sys.stdout = saved_stdout
             wrap2.detach()
-        self.assertEqual(out2.getvalue(), "\U0001f600".encode("utf-8"))
+        self.assertEqual(out2.getvalue(), b"?")
 
 
 if __name__ == "__main__":

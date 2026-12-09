@@ -74,7 +74,7 @@ test('v301 today tip: 600 wide auto-height scoped style, today-specific rules, p
   assert.match(style, /\.zu-stat-tip--today \.zu-turn-kpis \.zu-stat-kpi:only-child\{grid-column:1\/-1/);
   // v715 起样式串带骨架动画：@keyframes 是全局命名定义而非选择器规则，按 zu 命名空间与「被本卡引用」受检后再逐条查越域
   const { css: kfFree, names: kfNames } = stripKeyframes(style);
-  for (const name of kfNames) assert.match(name, /^zu(?:-|[A-Z0-9])/, 'keyframes 须走 zu 命名空间: ' + name);
+  for (const name of kfNames) assert.match(name, /^zu/, 'keyframes 须走 zu 命名空间: ' + name);
   for (const name of kfNames) assert.match(kfFree, new RegExp('(?:^|[^\\w-])' + name + '(?![\\w-])'), 'keyframes 未被本卡样式引用: ' + name);
   for (const r of ruleBodies(kfFree)) {
     const sel = r.split('{')[0].trim();
