@@ -2794,7 +2794,7 @@
      * ↑↓ 环绕高亮 + Enter 选中，Esc（菜单开着才 stopPropagation）/外点（document 捕获
      * pointerdown，open 挂 close 摘）/focusout 关闭；选中经合成 input 事件走既有脏状态与测试区
      * 失效链，手输能力不变。VM 切片纪律：面板桩可能缺 setAttribute/addEventListener，逐点守卫。 */
-    var epModelMenu = { open: false, index: -1, outside: null, supp: false };
+    var epModelMenu = { open: false, index: -1, outside: null, supp: false, up: false };
     function epModelItem(id) {
       var item = document.createElement("button");
       item.type = "button"; item.className = "zu-ep-model-item"; item.tabIndex = -1;   // 项不走 Tab 序（↑↓ 导航），Tab 离开输入框经 focusout 关菜单
@@ -2805,6 +2805,30 @@
     function epModelMenuOutsideOff() {
       if (epModelMenu.outside && typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("pointerdown", epModelMenu.outside, true);
       epModelMenu.outside = null;
+    }
+    /* v724 贴底翻转：候选列表在滚动流内向下展开，输入框下方可视空间不足时会被 .zu-settings-body 裁掉
+     * （实测 900×500 窗、输入框距滚动体底 120px 时 246px 的列表裁掉 130px）。开菜单与设置滚动时按下方／上方
+     * 可视空间择优：下方放不下且上方更宽裕就向上展开，所选一侧仍放不下就限高让列表内部滚动；关闭即复位。
+     * 不新增 scroll 监听（CV-03 只许减少）：滚动重判挂在 06 的 syncSettingsScroll 上，菜单关着即返回。 */
+    function epModelMenuPlace() {
+      if (typeof epModelMenu === "undefined" || !epModelMenu || !epModelMenu.open) return;   // 菜单关着即返回；typeof 守卫兼容只带本函数的切片沙箱
+      var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
+      if (!input || !list || !input.getBoundingClientRect || !list.getBoundingClientRect) return;
+      var body = panel.querySelector(".zu-settings-body");
+      var ir = input.getBoundingClientRect(), vh = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : Infinity;
+      var below = vh - ir.bottom, above = ir.top;
+      if (body && body.getBoundingClientRect) {
+        var br = body.getBoundingClientRect();
+        below = Math.min(below, br.bottom - ir.bottom);
+        above = Math.min(above, ir.top - br.top);
+      }
+      var need = Math.min(246, list.scrollHeight + 2), up = below < need && above > below;
+      var cap = Math.max(96, Math.floor((up ? above : below) - 4));
+      if (up !== epModelMenu.up) {
+        epModelMenu.up = up;
+        if (list.classList && list.classList.toggle) list.classList.toggle("zu-ep-model-list--up", up);
+      }
+      if (list.style && list.style.maxHeight !== (cap < 246 ? cap + "px" : "")) list.style.maxHeight = cap < 246 ? cap + "px" : "";
     }
     function epModelListReset() {
       epModelMenu.open = false; epModelMenu.index = -1; epModelMenuOutsideOff();
@@ -2822,6 +2846,9 @@
       if (list) list.hidden = true;
       var input = panel.querySelector(".zu-ep-model");
       if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+      epModelMenu.up = false;   // v724：复位贴底翻转
+      if (list && list.classList && list.classList.remove) list.classList.remove("zu-ep-model-list--up");
+      if (list && list.style) list.style.maxHeight = "";
     }
     function epModelMenuVisible(list) {
       var out = [];
@@ -2852,11 +2879,12 @@
       var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
       if (!input || !list || !list.children.length) { epModelMenuClose(); return; }
       if (!epModelMenuSync(input)) { epModelMenuClose(); return; }
-      if (epModelMenu.open) return;
+      if (epModelMenu.open) { epModelMenuPlace(); return; }   // v724：已开时按子串过滤后列表变矮，重判方向
       epModelMenu.open = true; epModelMenu.index = -1;
       epModelMenuHighlight(epModelMenuVisible(list));   // 重开全灭旧高亮：过滤/Esc 循环后残影行不再带 cur/aria-selected
       list.hidden = false;
       if (input.setAttribute) input.setAttribute("aria-expanded", "true");
+      epModelMenuPlace();   // v724：先按当前滚动位置定方向与限高，再挂外点监听
       if (typeof document !== "undefined" && document.addEventListener) {
         epModelMenu.outside = function (e) {
           if (typeof inactive === "function" && inactive()) { epModelMenuOutsideOff(); return; }   // 实例已销毁（热重载换代）自摘，不留 document 级残留

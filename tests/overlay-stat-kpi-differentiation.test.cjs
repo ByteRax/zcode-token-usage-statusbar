@@ -484,3 +484,11 @@ test('v638 detail 档「趋势 · 分布」直跳迁移：趋势=分析壳 tab�
   assert.doesNotMatch(bareSess, /data-zu-ana-view="trend"/, '无图表能力不渲染趋势假按钮');
   assert.match(bareSess, /data-zu-detailview="percentiles"/, '分布链接不依赖图表能力');
 });
+
+/* v724（每日巡检 2026-12-09 R1，WDA-152）：.zu-scope-pop 是 content-box，max-width:100% 只约束内容盒——说明换行时
+ * 总宽度比标题行多 22px（20px 内边距 + 2px 边框），左缘伸出卡片 8px 被 overflow:hidden 裁掉边框与圆角
+ * （实测 540/380 两档、深浅色均复现）。 */
+test('scope popover caps its border box so a wrapped note stays inside the head', () => {
+  const css = readOverlayPart('07-instance-render-and-tips.js');
+  assert.match(css, / \.zu-scope-pop\{box-sizing:border-box!important;position:absolute!important;right:0!important;top:calc\(100% \+ 4px\)!important;max-width:100%!important;width:max-content!important/, 'border-box comes first: max-width must include padding and border');
+});

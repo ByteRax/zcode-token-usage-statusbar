@@ -3133,7 +3133,6 @@
           if (a.vy > 0 && rec.actors.length > 1) {
             // v670 下落途中找塔：与 composer 同口径（下落且到达塔顶落点即叠上）；上塔不落盘
             var tf = zuMascotFindStackTarget(rec.actors, a, rec);
-            rec.dbg += " | tf=" + (tf ? tf.kind : "null");
             if (tf && a.y >= tf.y - zuMascotStepH(tf, a)) {
               var impactF = Math.abs(a.vy) * (1000 / 16.6);
               a.flying = false;
