@@ -82,6 +82,11 @@
      * （只跑溢出段、不读显隐）补账，一次性尺寸信号不因节流丢失。悬浮/药丸形态不设门保持原逐帧。 */
     var TRACK_OV_MS = 250;
     var trackOvAt = 0, trackOvPending = false;
+    /* v728：轻量帧（只补溢出对账欠账）的对账挪到浏览器渲染之后。rAF 回调排在样式重算/布局之前，在这里读几何
+     * 会把宿主留给本帧的样式重算与布局强制进本回调（真机 trace：track 强制重排的大头是替宿主垫付的这一次）。
+     * 做法是 rAF 帧只销账并排一个 0ms 任务，到点再跑溢出段；同一时刻至多一个在途任务，dispose 即清。
+     * 隐藏期口径：文档隐藏时 rAF 停发、欠账不会被触发；到点时实例已失活或文档已隐藏则不补（复显由信号驱动全量帧）。 */
+    var trackOvTimer = 0, trackOvPosted = false, trackOvSchedAt = 0;   /* 排程时的对账时刻：到点时不等 = 排程后已有全量帧对过账 */
     /* composer 与卡片宿主的 ResizeObserver：尺寸信号 → 置脏标（读 entry 不触发布局）。视口变化不经它——
      * 既有 innerWidth/innerHeight 逐帧标量比较就是信号；严禁全局 resize/scroll 监听。无 RO 的环境
      * （trackNoRo）整段退回 TRACK_IDLE_MS 兜底节奏。随实例 dispose 断开。 */
@@ -364,7 +369,7 @@
       bar.classList.remove("zu-narrow", "zu-tight");
       bar.classList.remove("zu-speed-mid", "zu-speed-tight", "zu-sp-roomy");   // 药丸速度格档位、窄档真实空位标记随主题切换重置
       pillSpeedTier = 0;
-      narrowMeasureKey = ""; narrowWidths = null;
+      narrowFontKey = ""; narrowWidths = null;   // v728：探针测量值作废，下一次对账必重测（字体/主题已变）
       main.classList.remove("zu-clip", "zu-clip-left");
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
       if (panel.classList.contains("open")) syncSettingsScroll();
@@ -767,8 +772,7 @@
     var foldTrigger = true;
     var speedMinOn = false;   // 速度格「极窄」档（data-zu-speed-min，仅图标）是否在用：离开折叠态时的清理判据
     var FOLD_HYS = 24;   // 迟滞带（px）：进入折叠 ov>1；折叠态需 slack≥FOLD_HYS 才尝试回展
-    var ZU_SPEED_FACE_KEY_RE = /(<span class="zu-live[^"]*">)[\s\S]*?<\/span><\/span><\/span>/;   // 窄宽探针测量签名剔除速度格面内容（见 track 内注释）
-    var ZU_SPEED_FULL_ATTRS_RE = / aria-label="[^"]*" data-zu-full="[^"]*"/;   // 同上：剔除速度格全称属性（随状态/计时变化，不影响布局）
+    var ZU_NARROW_REMEASURE_MS = 1000;   /* v728：窄宽探针低频复核间隔——条面重建后距上次测量不足它时不重测（见 trackOverflowPass），欠账由 250ms 网格复核到满它 */
     /* 药丸速度格档位：药丸条按内容定宽、没有窄宽状态机——速度格
      * 档位随卡片可用宽度升降：条宽触顶（被 max-width 钳住）即降一档（同帧量到不再触顶为止，最多
      * 两步），升一档所需的宽度增量加 24px 迟滞带装得下才升。档宽差按 em 计：宽裕→中等 3.4em（上界
@@ -1007,22 +1011,29 @@
        * 不推进——旧实现的窄宽块由 narrowCheckAt 自节流，此处保持同款「跑不了就下次照常跑」。 */
       if (state.theme !== "default" || main.clientWidth > 0) trackOvAt = trackNow;
       /* 用脱离布局的副本量完整/紧凑自然宽度，避免 space-between 或宿主 flex
-       * 把分配到的空白误算为内容宽度。文本或字体变化才重测，不改真实条面。
+       * 把分配到的空白误算为内容宽度。不改真实条面。
        * 两道 250ms 门共用本帧的同一个时刻：narrowCheckAt 与上面的 trackOvAt 都记 trackNow，不另取
        * Date.now()——几何段走到这里之前先花掉 1~15ms，两个时间戳一旦相差 δ，届满补账帧恰落在
        * [trackOvAt+250, narrowCheckAt+250) 窗口时会被对账门放行、又被这道探针门判未到期而跳过档位
        * 状态机，欠账却已销，这次尺寸信号就此丢失（specs/perf-lag-reduction.md 规则 19）。 */
-      if (state.theme === "default" && main.clientWidth > 0 && trackNow - narrowCheckAt >= 250) {
+      if (state.theme === "default" && main.clientWidth > 0 && (trackNow < narrowCheckAt || trackNow - narrowCheckAt >= 250)) {
         narrowCheckAt = trackNow;
         var mainStyle = getComputedStyle(main);
-        /* 速度格稳定占位：速度格外宽固定、其面文字不影响自然宽，
-         * 测量签名把 .zu-live 内容与格上的全称属性（aria-label / data-zu-full，随状态与计时变化）
-         * 剔除——计时/速度走字不再触发整条克隆重测（此前每 250ms 一次）。面结构恒为「.zu-live
-         * 包装层 + 2~3 个无嵌套子 span + 格收尾」，包装层收尾唯一可辨；两属性由 zuSpeedCellAttrs
-         * 以固定相邻顺序产出，仅速度格携带 data-zu-full。签名不变不重测（旧签名里的 10s 强制
-         * 过期项随信号驱动批删除：宽度只随内容/字体/对齐变化，全部已在签名内）。 */
-        var measureKey = main.innerHTML.replace(ZU_SPEED_FULL_ATTRS_RE, "").replace(ZU_SPEED_FACE_KEY_RE, "$1</span>") + "|" + mainStyle.font + "|" + mainStyle.letterSpacing + "|" + mainStyle.fontVariantNumeric + "|" + state.barJust;
-        if (!narrowWidths || measureKey !== narrowMeasureKey) {
+        /* v728 按需重测。原实现以「条面 innerHTML 去掉速度格面」的串做测量签名：流式期文字每刷新一次签名就变，
+         * 于是每 250ms 插三个克隆并强制布局一次（真机 trace 里 track 强制重排的主要来源）。档位只取决于各格
+         * 自然宽，需要新测量的只有四种情形：
+         *   ① 还没有测量值（首拍 / 换主题后作废）；② 字体或对齐变了（宽度整体漂移）；
+         *   ③ 当前不在窄档而真实条面已溢出（格 flex:0 0 auto 不收缩，放不下必然体现在 scrollWidth）——
+         *      立即量紧凑/窄档宽来决定降档；窄档下的溢出是常态（由折叠段接管），不触发重测；
+         *   ④ 距上次测量已满 ZU_NARROW_REMEASURE_MS：低频复核，兜住条面重建与各格原地改字
+         *      （额度 / 系统状态 / Git 等 chip 不经条面重建）。恢复到更宽档位本就带 +24px 迟滞，晚 ≤1s 不可感。
+         * 条面自上次测量后重建过而当拍不能测（距上次测量不足 1s）→ 记欠账 trackOvPending，由 250ms 网格
+         * 复核到满 1s 再测，一次性内容变化不丢。 */
+        var fontKey = mainStyle.font + "|" + mainStyle.letterSpacing + "|" + mainStyle.fontVariantNumeric + "|" + state.barJust;
+        var ovNow0 = shrink < 2 && main.scrollWidth - main.clientWidth > 1;
+        /* 时钟回拨：距上次测量的差为负一律视为到期（与 trackAt 守卫同口径；对账门 trackOvAt、探针门 narrowCheckAt
+         * 的 v728 同款处理见上），不让欠账滞留到时钟追回 */
+        if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt || trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS) {
           /* 三档各带终态类的一次性探针：三个克隆先全部构建并插入，再统一读取——每次重测至多一次
            * 强制布局（旧实现写→读→写→读→写→读至少三次）。窄档与真实布局同形（zu-tight+zu-narrow）。 */
           var zuProbeClone = function (cls, cls2) {
@@ -1052,7 +1063,7 @@
              * 档位切换（探针档位钩子换面）会改变探针测量的对象本身——full↔compact 面宽差
              * 大于迟滞带宽，档位↔面宽互相反转成震荡环。探针副本内把系统状态格固定为 full
              * 面（auto 的最宽形态）做保守判定：档位只由「假定 sysmon 占满宽」决定，切档后
-             * 窄面变宽不再反馈进测量，环断；measureKey 因换面仍会触发一次重测，但 full 口径
+             * 窄面变宽不再反馈进测量，环断；探针恒按 full 口径量，v728 起换面本身不再触发重测，full 口径
              * 下 narrowWidths 恒定、判定收敛不再切档。 */
             var probeSys = probeMain.querySelector('.it[data-zu-key="sysmon"]');
             if (probeSys) { try { probeSys.innerHTML = sysmonFaceHtml(state.sysmonCfg, sysFrame, "full"); } catch (eProbe) { } }
@@ -1074,8 +1085,10 @@
             var probeSpeedCell = probeMain.querySelector(".it.zu-speed");
             speedRoomOthers = probeMain.getBoundingClientRect().width - (probeSpeedCell ? probeSpeedCell.getBoundingClientRect().width : 0);
             narrowWidths = [fullWidth, tightWidth];
-            narrowMeasureKey = measureKey;
+            narrowMeasureAt = trackNow; narrowFontKey = fontKey; narrowRebuildSeq = barRebuildSeq;
           } finally { probeFull.wrap.remove(); probeTight.wrap.remove(); probeNarrow.wrap.remove(); }
+        } else if (barRebuildSeq !== narrowRebuildSeq) {
+          trackOvPending = true;   // 条面内容变了但距上次测量不足 1s：欠账保留，250ms 网格复核到满 1s 的那一拍重测
         }
         var room = main.clientWidth, ns = shrink;
         if (shrink === 0) ns = narrowWidths[0] > room + 1 ? (narrowWidths[1] <= room + 1 ? 1 : 2) : 0;
@@ -1200,7 +1213,6 @@
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
       var trackMarkT0 = null;   // v500 观测插桩改体内打点：只计实跑帧，空闲门早退帧不计
-      var trackOvOnly = false;  // 轻量帧：只补溢出对账欠账（显隐状态未变，跳过全部显隐读取）
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
          * 已停发，这里兜住仍派帧的平台/形态。F-01 规则 21：这一帧早退后不再自调度（尾部的
@@ -1288,20 +1300,19 @@
         if (cardMode && trackNow >= trackFastUntil && !subPopOpen() && !morePanel.classList.contains("open") &&
             cardMode === trackCard && !trackDirty && !hideSince && !trackGuarded &&
             !(trackNoRo && (trackNow - trackAt < 0 || trackNow - trackAt >= TRACK_IDLE_MS))) {
-          /* 无信号帧：溢出对账欠账也未到期时整帧零几何读取；到期则走只跑溢出段的轻量帧补账 */
-          if (!(trackOvPending && trackNow - trackOvAt >= TRACK_OV_MS)) return;
-          trackOvOnly = true;
+          /* 无信号帧：溢出对账欠账也未到期时整帧零几何读取；到期则把对账排到浏览器渲染之后（v728，见 trackOvTimer） */
+          if (!(trackOvPending && (trackNow < trackOvAt || trackNow - trackOvAt >= TRACK_OV_MS))) return;
+          if (curDisplay === "none") { trackOvPending = false; return; }   // 条隐藏期间不补账（复显由信号驱动全量帧）
+          /* 已有在途的渲染后任务：欠账留给它，不在这里销账——它若因「排程后已被信号帧对过账」而作废，这笔欠账还在，
+           * 下一帧重新排任务补上（在途期间销账会让这笔欠账丢到下一个信号帧。审查发现） */
+          if (trackOvPosted) return;
+          trackOvPending = false;
+          if (typeof setTimeout !== "function") { trackOverflowPass(trackNow); positionSubPop(); everMounted = true; return; }   // 无定时器的沙箱：退回同步对账（与原轻量帧同款收尾）
+          trackOvPosted = true; trackOvSchedAt = trackOvAt; trackOvTimer = setTimeout(trackOverflowAfterRender, 0);
+          return;
         }
         trackCard = cardMode; trackDirty = false; trackAt = trackNow; trackPasses++;
         if (typeof perfMs === "function") trackMarkT0 = perfMs();   // 实跑帧起点（空闲门早退的帧不置位，finally 不打点）
-        if (trackOvOnly) {
-          /* 轻量帧：只补溢出对账欠账（250ms 节流内到期的宽度类信号），不做任何显隐读取 */
-          if (curDisplay === "none") trackOvPending = false;   // 条隐藏期间不补账（复显由信号驱动全量帧）
-          else { trackOvPending = false; trackOverflowPass(trackNow); }
-          positionSubPop();
-          everMounted = true;
-          return;
-        }
         var r = composer.getBoundingClientRect();
         var hostSettingsOpen = inSettingsView(composer);
         var hostModalOpen = modalOpenCached();
@@ -1378,7 +1389,7 @@
          * （250ms）一次；错过节流的宽度类信号记 trackOvPending，由届满轻量帧补账。悬浮/药丸形态
          * （cardMode 为假）不节流，保持原逐帧。节流基线由 trackOverflowPass 在对账段真正可执行时
          * 自行推进（量不出容器宽的环境不推进，保持旧逐段对账行为）。 */
-        if (!cardMode || trackNow - trackOvAt >= TRACK_OV_MS) {
+        if (!cardMode || trackNow < trackOvAt || trackNow - trackOvAt >= TRACK_OV_MS) {
           trackOvPending = false;
           trackOverflowPass(trackNow);
         } else if (cardMode) {
@@ -1445,14 +1456,38 @@
           };
         }
       } catch (e) {
-        if (Date.now() - (track.errAt || 0) > 5000) {
-          track.errAt = Date.now();
-          FATAL.trackErr = String((e && e.stack) || e);
-        }
+        trackNoteErr(e);
       } finally {
         if (trackMarkT0 != null && typeof zuPerfMark === "function" && typeof perfMs === "function") zuPerfMark("track", perfMs() - trackMarkT0);
         trackArmed = false;
         trackKick();   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）；隐藏帧不再自调度（F-01 规则 21：trackKick 见隐藏/失活即拒）
+      }
+    }
+    function trackNoteErr(e) {   // track 与渲染后对账共用：5s 限频写 FATAL.trackErr
+      if (Date.now() - (track.errAt || 0) > 5000) {
+        track.errAt = Date.now();
+        FATAL.trackErr = String((e && e.stack) || e);
+      }
+    }
+    /* v728 渲染后轻量对账：只跑溢出段（对账欠账：条面内容重建 / 错过对账门的宽度类信号 / 探针的低频复核），不做任何
+     * 显隐读取。由 track 的无信号帧经 setTimeout(0) 排到浏览器渲染之后（见 trackOvTimer 处注释）；到点时实例已失活、
+     * 文档已隐藏或条已隐藏则不补。耗时照旧计入 track 插桩（口径不变）。 */
+    function trackOverflowAfterRender() {
+      trackOvTimer = 0; trackOvPosted = false;
+      if (inactive()) return;
+      if (document.hidden) { trackOvPending = true; return; }   // 排队后文档转隐藏：欠账重记，切回可见后的无信号帧再补（否则这次内容变化漏对账）
+      if (curDisplay === "none") return;   // 排队后条被收起：不补账（复显由信号驱动全量帧）
+      /* 排程后、到点前已有信号帧跑过全量段（主线程被长任务挡住时本任务会晚于下一帧）：溢出已对过账，这次作废，不重复读几何
+       * （对账幂等，只是白跑一趟；审查发现） */
+      if (trackOvAt !== trackOvSchedAt) return;
+      trackOvPending = false;   // 本趟对账覆盖在途期间新记的欠账（探针满 1s 的低频复核欠账由对账段自己重记）
+      var t0 = typeof perfMs === "function" ? perfMs() : null;
+      try {
+        trackOverflowPass(Date.now());
+        positionSubPop();
+        everMounted = true;
+      } catch (e) { trackNoteErr(e); } finally {
+        if (t0 != null && typeof zuPerfMark === "function" && typeof perfMs === "function") zuPerfMark("track", perfMs() - t0);
       }
     }
 
@@ -1524,6 +1559,9 @@
       cancelTipGrace();
       tipHoverCancel();   // v439：悬停门槛排程随实例销毁，不留跨代定时器
       trackArmed = false;   // F-01 规则 21：循环随实例销毁熄火（heavy 自愈与 trackResume 均经 inactive() 自拒）
+      trackOvPending = false;   // v728：在途的渲染后对账随实例销毁撤销
+      if (trackOvTimer) { clearTimeout(trackOvTimer); trackOvTimer = 0; }
+      trackOvPosted = false;
       if (excCopied) clearTimeout(excCopied.timer);
       if (themeObserver) themeObserver.disconnect();
       clearPillSurface();

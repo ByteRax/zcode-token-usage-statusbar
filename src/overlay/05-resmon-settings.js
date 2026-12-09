@@ -1423,6 +1423,8 @@ function zuRcSetLogCollect() {
         if (fn) extra += " fn=" + fn;
         if (ty) extra += " type=" + ty;
       }
+      /* v728：长帧 / 长任务的起点（离线对账「长任务是否落在同一长帧内」用；数值量值，非自由文本） */
+      if ((e.k === "laf" || e.k === "longtask") && typeof v.st === "number" && isFinite(v.st)) extra += " st=" + Math.round(v.st);
       var ln = zuRcSetLogLine("evt " + String(e.k || "?") + " at=" + zuRcSetLogClock(e.t) + (ms >= 0 ? " ms=" + ms : "") + extra + (e.q && e.q !== "measured" ? " q=" + e.q : ""));
       if (ln) lines.push(ln);
       if (e.t > zuRcLogCursor) zuRcLogCursor = e.t;

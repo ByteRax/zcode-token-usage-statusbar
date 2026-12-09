@@ -803,14 +803,20 @@ test('issue #452: a rebuilt bar re-evaluates geometry on the very next frame; an
   h.runFrame(); h.runFrame();
   const inst = h.window.lifecycleTest.instances()[0];
   /* 信号驱动批（规则 19）：置脏移到 08 分片 render 的 didRebuild 分支——数据变化使条面 HTML
-   * 真正重建才触发下一帧几何段；today.tokens/context_window 已实证进入条面 HTML。 */
+   * 真正重建才触发下一帧几何段；today.tokens/context_window 已实证进入条面 HTML。
+   * v728：内嵌形态下条面重建不再触发全量几何段（显隐只取决于输入框可见性，与条面内容无关），
+   * 改记溢出欠账——由届满后的轻量对账（渲染之后）或无 RO 环境的 100ms 兜底全量段接手；
+   * 「下一帧立即重判」的更强断言在 overlay-track-geometry（RO 夹具：rAF 帧零读取、渲染后任务对账一次）。 */
   inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   const afterRender = geo.reads;
   h.runFrame();
-  assert.ok(geo.reads > afterRender, 'render 重建条面后的下一帧立即重判几何（条面宽度/溢出可能已变）');
-  const settled = geo.reads;
+  assert.equal(geo.reads, afterRender, 'v728：条面重建后的下一帧不做全量几何段（纯内容变化走溢出欠账）');
+  now.v += 260;   // 对账门（250ms）与无 RO 兜底节奏（100ms）均已到期：下一帧执行并完成溢出对账
   h.runFrame();
-  assert.equal(geo.reads, settled, '一次脏标只换一次几何段');
+  assert.ok(geo.reads > afterRender, '欠账到期后重判几何（条面宽度/溢出可能已变）');
+  const settled = geo.reads;
+  h.runFrame(); h.boot();
+  assert.equal(geo.reads, settled, '一次欠账只换一次几何段');
   inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   h.runFrame();   // 同数据泵帧：didRebuild 假 → 不置脏；时钟冻结下守卫/兜底均不到期 → 零读取
   assert.equal(geo.reads, settled, '内容未变的泵帧不再触发几何段（置脏已条件化；RO 环境的更强断言在 overlay-track-geometry）');

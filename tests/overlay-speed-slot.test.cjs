@@ -934,28 +934,16 @@ test('精简 chip 档位同步：前导区尚无尺寸不判定；找不到宿�
   assert.equal(noHost.tier(), 0, '保持宽裕档');
 });
 
-/* ---------- 窄宽探针：测量签名剔除速度格面与全称属性 ---------- */
-function probeKey(html) {
-  const face = source.match(/var ZU_SPEED_FACE_KEY_RE = (\/.*?\/);/);
-  const attrs = source.match(/var ZU_SPEED_FULL_ATTRS_RE = (\/.*?\/);/);
-  assert.ok(face && attrs, 'probe regexes declared');
-  const faceRe = new Function('return ' + face[1])(), attrsRe = new Function('return ' + attrs[1])();
-  return html.replace(attrsRe, '').replace(faceRe, '$1</span>');
-}
-
-test('窄宽探针测量签名剔除速度格面与全称属性：状态切换/计时/速度走字都不触发整条克隆重测', () => {
-  const cell = (label, value, unit) => '<span tabindex="0" class="it zu-speed" data-zu-key="speed" aria-label="生成速度 ' + label + value + '" data-zu-full="' + label + value + '">' +
-    '<svg class="ico"></svg><span class="zu-live dim"><span class="zu-sp-label">' + label + '</span><span class="zu-sp-val">' + value + '</span>' +
-    (unit ? '<span class="zu-sp-unit dim">' + unit + '</span>' : '') + '</span></span>';
-  const other = '<span tabindex="0" class="it" data-zu-key="turn"><span class="v">4.68万</span></span>';
-  const k1 = probeKey(other + cell('查阅', '03s', ''));
-  assert.equal(probeKey(other + cell('查阅', '04s', '')), k1, '计时走字：签名不变');
-  assert.equal(probeKey(other + cell('生成', '≈173.4', 't/s')), k1, '状态切换：签名不变');
-  assert.equal(probeKey(other + cell('思考', '1:05:00', '')), k1, '状态切换：签名不变');
-  assert.ok(k1.startsWith(other), '其余格原样入键');
-  assert.ok(!/03s|173\.4|1:05:00|生成速度/.test(k1), '速度面文字与全称属性不入键');
-  assert.ok(k1.includes('<span class="zu-live dim"></span>'), '包装层保留为空壳');
-  assert.notEqual(probeKey(other.replace('4.68万', '12.3万') + cell('查阅', '03s', '')), k1, '其它格数字变化仍触发重测');
+/* ---------- 窄宽探针：速度格面文字与测量触发解耦（v728） ----------
+ * v728 起探针不再以条面 innerHTML 串做测量签名（流式期每次文字刷新都重测）：重测只由「无测量值 / 字体或对齐变化 /
+ * 宽档真实溢出 / 距上次测量满 1s」触发，条面重建只记欠账——速度格面的状态切换、计时与速度走字无论怎么变都不构成
+ * 重测理由。行为由 tests/overlay-track-geometry.test.cjs 的 v728 用例锁定（内容变化 1s 内不重测、欠账到点只测一次）；
+ * 这里只锁源码契约：签名与两条剔除正则已不存在，探针门按四种情形判定。 */
+test('窄宽探针（v728 源码契约）：不再读取条面 innerHTML 做测量签名，重测门按无测量值 / 字体对齐 / 宽档溢出 / 满 1s 四种情形', () => {
+  const gateAt = source.indexOf('var ovNow0 = shrink < 2 && main.scrollWidth - main.clientWidth > 1;');
+  assert.ok(gateAt > 0, '宽档真实溢出判定在场');
+  assert.ok(source.includes('if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt || trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS) {'), '重测门：无测量值 / 字体对齐变化 / 宽档溢出 / 满 1s（时钟回拨负差按到期）');
+  assert.ok(!source.includes('ZU_SPEED_FACE_KEY_RE') && !source.includes('ZU_SPEED_FULL_ATTRS_RE') && !source.includes('measureKey'), '旧的内联签名与剔除正则已移除（速度格面文字不再参与测量触发判定）');
 });
 
 /* ---------- 原地换图标（updateLive 切片） ---------- */
@@ -1186,7 +1174,6 @@ test('接线锁：tooltip 读真实视图、探针剥离、菜单读全称、折
   assert.ok(source.includes('var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;'), 'roomy 阈值与速度格固定宽 6.6em、分隔线间隙 10px 同源（v459）');
   assert.ok(!source.includes('38 + 4.8 * parseFloat'), 'v456 上限公式已废');
   assert.ok(source.includes('speedRoomy = speedLeft >= speedNeed + (bar.classList.contains("zu-sp-roomy") ? 0 : FOLD_HYS);'), '升档带迟滞、保持只需装得下');
-  assert.ok(source.includes('main.innerHTML.replace(ZU_SPEED_FULL_ATTRS_RE, "").replace(ZU_SPEED_FACE_KEY_RE, "$1</span>")'), '测量签名剔除速度格面与全称属性');
   assert.ok(source.includes('value.textContent = (el.dataset && el.dataset.zuFull) || (el.textContent || "").trim();'), '菜单项读完整状态词');
   assert.ok(source.includes('var v = (el.dataset && el.dataset.zuFull) || (el.textContent || "").trim();'), '菜单项随拍同步完整状态词');
   assert.ok(source.includes('if (speedMinOn) { main.querySelectorAll("[data-zu-speed-min]")'), '离开折叠态清理极窄档');

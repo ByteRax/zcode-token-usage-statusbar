@@ -1129,13 +1129,16 @@ function zuPerfOnPerfEntry(en) {
     s.ltAll.count++;   /* 自挂载以来累计（2026-12-04）：不随采集拍清零 */
     if (ms > s.ltAll.max) s.ltAll.max = ms;
     s.ltAll.totalMs += ms;
-    zuPerfEvent("longtask", { ms: zuPerfRound(ms) }, "measured");
+    /* v728：起点随事件下发（performance.now 口径取整；缺 startTime 记 null 不猜）——诊断时间线据此把落在
+     * 同一长帧区间内的长任务并入该帧（同一次停顿不重复上报）。统计计数口径不变。 */
+    var ltSt = Number(en.startTime);
+    zuPerfEvent("longtask", { ms: zuPerfRound(ms), st: isFinite(ltSt) ? Math.round(ltSt) : null }, "measured");
     return;
   }
   if (type !== "long-animation-frame") return;
   if (!s.opts.observations.laf) return;
-  var st = Number(en.startTime);
-  if (!isFinite(st)) st = perfMs() - ms;  /* 个别探针/旧实现缺 startTime：按「刚结束」处理 */
+  var st = Number(en.startTime), stReal = isFinite(st);   /* stReal：起点是实测值（可随事件下发）还是下面的兜底猜测 */
+  if (!stReal) st = perfMs() - ms;  /* 个别探针/旧实现缺 startTime：按「刚结束」处理 */
   var en2 = st + ms;
   s.laf.count++;
   if (ms > s.laf.max) s.laf.max = ms;
@@ -1195,7 +1198,7 @@ function zuPerfOnPerfEntry(en) {
   var lafCtx = { src: src, lag: lag == null ? -1 : lag };
   if (fnName) lafCtx.fn = fnName;
   if (invType) lafCtx.type = invType;
-  zuPerfEvent("laf", { ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs), scripts: scriptsRaw.length }, "measured", lafCtx);
+  zuPerfEvent("laf", { ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs), scripts: scriptsRaw.length, st: stReal ? Math.round(st) : null }, "measured", lafCtx);   /* 猜出来的起点不下发（null = 不参与「长任务并入长帧」判定） */
 }
 function zuPerfBaseName(u) {  /* 脚本只留 basename：去 query/hash，data:/blob: 返回空，认反斜杠，硬截 64 */
   if (typeof u !== "string" || !u) return "";
