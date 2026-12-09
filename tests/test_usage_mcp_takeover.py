@@ -66,6 +66,108 @@ class PidAliveTests(unittest.TestCase):
         self.assertFalse(usage_mcp._pid_alive(0))
         self.assertFalse(usage_mcp._pid_alive(-1))
 
+    def test_agrees_with_runtime_lock_process_alive(self):
+        """与安装链 runtime_lock.process_alive（同款两段式探活）同口径——两处各自自包含
+        （usage_mcp 随插件分发、不带 runtime_lock），用对照测试防漂移。"""
+        import runtime_lock
+        self.assertTrue(runtime_lock.process_alive(os.getpid()))
+        self.assertTrue(usage_mcp._pid_alive(os.getpid()))
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])   # 已退出、句柄未关
+        proc.wait()
+        self.assertFalse(runtime_lock.process_alive(proc.pid))
+        self.assertFalse(usage_mcp._pid_alive(proc.pid))
+
+    @unittest.skipIf(os.name != "nt", "PID 截断别名只存在于 Win32 探活分支")
+    def test_windows_pid_above_dword_is_not_aliased(self):
+        """c_uint32 把 2**32+X 静默截成 X：不设上界会把自己的 pid 报成存活。"""
+        self.assertFalse(usage_mcp._pid_alive(2 ** 32 + os.getpid()))
+
+    def test_windows_probe_contract_with_fake_kernel32(self):
+        """Windows 探活分支契约（假 kernel32，各平台同跑）：已终止进程即使 OpenProcess
+        返回句柄也须因 WaitForSingleObject==0 判死；ERROR_ACCESS_DENIED(5) 走只读退出码
+        兜底，判不出时对称 POSIX EPERM 判活；句柄必然 CloseHandle；bool 与超出 DWORD 的
+        pid 在入口被拒、不触达 OpenProcess。"""
+        import ctypes
+        import types
+
+        def run_case(open_seq, wait_rc=0, last_err=0, exit_code=259, exit_ok=1, pid=4321):
+            opens = iter(open_seq)
+            opened, closed = [], []
+
+            def open_process(access, inherit, want):
+                opened.append(want)
+                return next(opens, 0)
+
+            def get_exit_code(handle, code_ptr):
+                code_ptr._obj.value = exit_code
+                return exit_ok
+
+            fake_k32 = types.SimpleNamespace(
+                OpenProcess=open_process,
+                WaitForSingleObject=lambda handle, ms: wait_rc,
+                GetExitCodeProcess=get_exit_code,
+                CloseHandle=lambda handle: (closed.append(handle), 1)[1],
+            )
+            fake_ctypes = types.SimpleNamespace(
+                WinDLL=lambda name, use_last_error=False: fake_k32,
+                get_last_error=lambda: last_err,
+                c_uint32=ctypes.c_uint32, c_int=ctypes.c_int, c_void_p=ctypes.c_void_p,
+                POINTER=ctypes.POINTER, byref=ctypes.byref,
+            )
+            with mock.patch.object(os, "name", "nt"), \
+                 mock.patch.dict(sys.modules, {"ctypes": fake_ctypes}):
+                alive = usage_mcp._pid_alive(pid)
+            return alive, opened, closed
+
+        alive, opened, closed = run_case([101], wait_rc=0)                  # WAIT_OBJECT_0：已退出
+        self.assertFalse(alive)
+        self.assertEqual(opened, [4321])
+        self.assertEqual(closed, [101])
+        alive, _, closed = run_case([102], wait_rc=0x102)                  # WAIT_TIMEOUT：存活
+        self.assertTrue(alive)
+        self.assertEqual(closed, [102])
+        alive, _, closed = run_case([105], wait_rc=0xFFFFFFFF)             # WAIT_FAILED：按存活
+        self.assertTrue(alive)
+        self.assertEqual(closed, [105])
+        alive, _, closed = run_case([0], last_err=87)                      # 进程对象不在
+        self.assertFalse(alive)
+        self.assertEqual(closed, [])
+        alive, _, closed = run_case([0, 201], last_err=5, exit_code=0)     # 拒绝访问→只读兜底：已退出
+        self.assertFalse(alive)
+        self.assertEqual(closed, [201])
+        alive, _, closed = run_case([0, 202], last_err=5, exit_code=259)   # 拒绝访问→只读兜底：仍在运行
+        self.assertTrue(alive)
+        self.assertEqual(closed, [202])
+        alive, _, closed = run_case([0, 203], last_err=5, exit_ok=0)       # 退出码读不出：宁可信其在
+        self.assertTrue(alive)
+        self.assertEqual(closed, [203])
+        alive, _, closed = run_case([0, 0], last_err=5)                    # 两次均拒绝访问：存在但不归当前用户
+        self.assertTrue(alive)
+        self.assertEqual(closed, [])
+        for bad in (True, False, 0, -1, 2 ** 32 + 4321, 10 ** 100):        # 入口拒绝：不触达 OpenProcess
+            alive, opened, closed = run_case([301], pid=bad)
+            self.assertFalse(alive, bad)
+            self.assertEqual(opened, [], bad)
+            self.assertEqual(closed, [], bad)
+        self.assertEqual(run_case([0], last_err=87, pid=0xFFFFFFFF)[1], [0xFFFFFFFF])   # DWORD 内原样传递
+
+        # 等待查询抛异常时句柄照样关闭，探活按「不在」保守处理
+        def boom(handle, ms):
+            raise ValueError("simulated wait failure")
+
+        closed = []
+        opens = iter([104])
+        crashing_ctypes = types.SimpleNamespace(
+            WinDLL=lambda name, use_last_error=False: types.SimpleNamespace(
+                OpenProcess=lambda access, inherit, want: next(opens, 0),
+                WaitForSingleObject=boom,
+                CloseHandle=lambda handle: (closed.append(handle), 1)[1]),
+            c_uint32=ctypes.c_uint32, c_int=ctypes.c_int, c_void_p=ctypes.c_void_p)
+        with mock.patch.object(os, "name", "nt"), \
+             mock.patch.dict(sys.modules, {"ctypes": crashing_ctypes}):
+            self.assertFalse(usage_mcp._pid_alive(4321))
+        self.assertEqual(closed, [104])
+
 
 class LockDecisionTests(unittest.TestCase):
     def setUp(self):
@@ -132,6 +234,25 @@ class LockDecisionTests(unittest.TestCase):
         wl.assert_called_once_with(usage_mcp._mcp_lock_path())
         th.assert_called_once()
         th.return_value.start.assert_called_once_with()   # 光构造线程不 start 等于没起看护
+
+    def test_enforce_single_instance_swallows_lock_and_thread_errors(self):
+        """不变量：任何守卫失败只写 stderr，绝不以未捕获异常击穿 MCP 启动。"""
+        import io
+        err = io.StringIO()
+        with mock.patch.object(usage_mcp, "_terminate_same_parent_peers"), \
+             mock.patch.object(usage_mcp, "_mcp_lock_path", side_effect=FileNotFoundError("no tmp")), \
+             mock.patch("sys.stderr", err):
+            usage_mcp.enforce_single_instance()
+        self.assertIn("mcp takeover skipped", err.getvalue())
+
+        err2 = io.StringIO()
+        with mock.patch.object(usage_mcp, "_terminate_same_parent_peers"), \
+             mock.patch.object(usage_mcp, "_write_lock"), \
+             mock.patch("threading.Thread") as th, \
+             mock.patch("sys.stderr", err2):
+            th.return_value.start.side_effect = RuntimeError("can't start new thread")
+            usage_mcp.enforce_single_instance()
+        self.assertIn("mcp takeover skipped", err2.getvalue())
 
 
 class TakeoverIntegrationTests(unittest.TestCase):
