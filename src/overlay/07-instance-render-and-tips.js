@@ -412,8 +412,9 @@
      * 绝不门控分析能力或隐藏缓存命中率/构成条。
      * 偏好迁移与 effective fallback 分离：旧偏好 detail/rank/modelrank 幂等归一为 models；
      * 图表暂不可用时仅在运行时回退默认本地视图，不抹除用户已保存的 trend 偏好。 */
-    var STAT_ANA_METRICS = ["tokens", "cost", "calls", "speed", "ttft", "traffic",
-      "input", "output", "cache_read", "cache_write", "reasoning", "bare_input", "cache_hit"];
+    /* v715 紧凑化：图表只留 6 个快捷指标——「更多指标」下拉与 7 个扩展指标入口退役；
+     * 旧偏好里存下的扩展指标名过不了白名单，statChartMount/加载路径按默认回退 Token。 */
+    var STAT_ANA_METRICS = ["tokens", "cost", "calls", "speed", "ttft", "traffic"];
     var STAT_ANA_SPLITS = ["model", "modelAt", "provider", "agent", "source"];
     var STAT_ANA_MODES = ["bars", "line"];
     function statAnaNormalizeView(anaKind, raw) {
@@ -623,10 +624,24 @@
       record.rebuilding = true;
       try {
       if (!statChartState.data) {
-        host.innerHTML = '<div class="zu-chart-empty">' + ttEsc(statChartState.error || L("正在加载图表…", "Loading chart…")) + '</div>' +
-          (statChartState.error ? '<button type="button" class="zu-chart-refresh" data-zu-chart-refresh>' + ttEsc(L("刷新", "Refresh")) + '</button>' : '');
+        /* v716 统一加载/终态（六态推导见 zuChartVisualState）：loading 复用已有骨架
+         * DOM（重复 render 不重建节点、不重启动画）；error 走统一终态标记，重试沿用
+         * data-zu-chart-refresh 委托与限频；empty 为防御态。终态清 Loading 专属
+         * min-height（v663 shell 预留）与 aria-busy，骨架标记同步退役。 */
+        var vs = zuChartVisualState(statChartState);
+        if (vs === "loading" && host.__zuChartSkeleton && host.querySelector(".zu-chart-loading")) {
+          host.__zuChartRendered = true;
+          host.__zuChartCost = !!state.cost;   /* 同步费用开关（审查 R-INFO-5：陈旧值会重触发 force render） */
+          return;
+        }
+        host.innerHTML = vs === "loading" ? zuChartLoadingMarkup(L, statChartSkeletonRanks(statChartState.kind)) :
+          vs === "error" ? zuChartErrorMarkup(L, statChartState.error, true) : zuChartEmptyMarkup(L);
+        host.__zuChartSkeleton = vs === "loading";
         host.__zuChartRendered = true;
         host.__zuChartCost = !!state.cost;
+        if (vs === "loading") host.setAttribute("aria-busy", "true");
+        else host.removeAttribute("aria-busy");
+        if (host.style && host.style.minHeight) host.style.minHeight = "";
         return;
       }
       var frame = statChartState.data, opts = statChartState.options;
@@ -648,20 +663,34 @@
         if (metric === "cost") return fmtMoney(v);
         if (metric === "speed") return v.toFixed(1);
         if (metric === "ttft") return sec(v);
-        if (metric === "cache_hit") return Math.round(v * 100) + "%";
         return metric === "calls" ? countFmt(v) : fmt(v);
       };
       var notice = frame.status === "partial" ? '<div class="zu-chart-empty">' + ttEsc(L("部分数据不完整，图表仅供参考", "Some data is incomplete")) + '</div>' : '';
       if (state.cost && !opts.cost) notice += '<div class="zu-chart-empty">' + ttEsc(frame.meta && frame.meta.costReason === "cost_mismatch" ?
         L("图表费用无法与统计口径对账", "Chart costs could not be reconciled") : L("图表费用数据不完整", "Chart cost data is incomplete")) + '</div>';
-      if (opts.cost && Array.isArray(frame.warnings) && frame.warnings.indexOf("cost_fuzzy") >= 0) notice += '<div class="zu-chart-empty">' + ttEsc(L("部分费用为近似估价", "Some costs use approximate pricing")) + '</div>';
-      if (statChartState.stale || statChartState.error) notice += '<div class="zu-chart-empty">' + ttEsc(statChartState.error || L("数据已更新，正在刷新图表", "Data changed; refreshing chart")) + '</div>';
-      var timing = typeof frame.asOfMs === "number" && isFinite(frame.asOfMs) ? L("取数时间 ", "As of ") + zuChartTimeLabel(frame.asOfMs, "hour", true) : "";
+      /* v716 State F 刷新失败：旧图保留，顶部标注失败并明确仍为上次结果（具体原因进
+       * title）；State C 正常重取（stale 无 error）沿用既有「数据已更新，正在刷新图表」。 */
+      if (statChartState.error) notice += '<div class="zu-chart-empty" title="' + escAttr(statChartState.error) + '">' +
+        ttEsc(L("更新失败，仍显示上次结果", "Update failed; showing the last result")) + '</div>';
+      else if (statChartState.stale) notice += '<div class="zu-chart-empty">' + ttEsc(L("数据已更新，正在刷新图表", "Data changed; refreshing chart")) + '</div>';
+      /* v715 紧凑辅助行：左侧「取数 M/D HH:MM · 范围 M/D HH:MM — M/D HH:MM」（同年省年份），
+       * 右侧「部分费用为估价」（cost_fuzzy 提示从独立告警行并入）+ 刷新；
+       * 数据不完整/无法对账/刷新中等异常提示仍独立成行。
+       * v716 State C 无感刷新：在途时辅助行右侧追加「正在更新数据」轻提示（不重建图表）。 */
+      var estimate = opts.cost && Array.isArray(frame.warnings) && frame.warnings.indexOf("cost_fuzzy") >= 0 ?
+        L("部分费用为估价", "Some costs are estimates") : "";
+      var live = statChartState.requestId || statChartState.waiting || statChartState.dirty ?
+        '<span class="zu-chart-live" role="status">' + (typeof zuIcon === "function" ? zuIcon("loaderCircle", 12) : "") +
+        ttEsc(L("正在更新数据", "Updating data")) + '</span>' : "";
+      var timing = typeof frame.asOfMs === "number" && isFinite(frame.asOfMs) ? L("取数 ", "As of ") + zuChartTimeLabel(frame.asOfMs, "hour", false) : "";
       var rangeStart = frame.meta && frame.meta.windowStartMs > 0 ? frame.meta.windowStartMs : frame.coverage && frame.coverage.firstMs;
       if (frame.meta && rangeStart > 0 && frame.meta.windowEndMs > rangeStart) {
-        timing += (timing ? " · " : "") + L("图表范围 ", "Chart range ") + zuChartTimeLabel(rangeStart, "hour", true) + " — " + zuChartTimeLabel(frame.meta.windowEndMs, "hour", true);
+        var crossYear = new Date(rangeStart).getFullYear() !== new Date(frame.meta.windowEndMs).getFullYear();
+        timing += (timing ? " · " : "") + L("范围 ", "Range ") + zuChartTimeLabel(rangeStart, "hour", crossYear) + " — " + zuChartTimeLabel(frame.meta.windowEndMs, "hour", crossYear);
       }
-      var toolbar = '<div class="zu-chart-freshness"><span>' + ttEsc(timing) + '</span><button type="button" class="zu-chart-refresh" data-zu-chart-refresh' + (statChartState.requestId ? ' disabled' : '') + '>' + ttEsc(L("刷新", "Refresh")) + '</button></div>';
+      var toolbar = '<div class="zu-chart-freshness"><span class="zu-chart-fresh-info">' + ttEsc(timing) + '</span>' +
+        (estimate ? '<span class="zu-chart-estimate">' + ttEsc(estimate) + '</span>' : '') + live +
+        '<button type="button" class="zu-chart-refresh" data-zu-chart-refresh' + (statChartState.requestId ? ' disabled' : '') + '>' + ttEsc(L("刷新", "Refresh")) + '</button></div>';
       statChartState.grouped = zuChartGroup(frame.items, opts.split, opts.metric);
       /* v674.1（审查 B1/M1 修复）：排行选中是唯一事实源——每次渲染读活的 statRankPick，
        * 按显示名解析组键后同步 picked.groupKey（图表组键是 parts JSON）；解析不到不动
@@ -684,6 +713,10 @@
       host.innerHTML = notice + toolbar + zuChartMarkup(frame.items, opts, L, opts.formatAxis);
       host.__zuChartRendered = true;
       host.__zuChartCost = !!state.cost;
+      /* v716 Ready：清 Loading 专属 min-height 与 aria-busy，骨架标记退役 */
+      host.__zuChartSkeleton = false;
+      host.removeAttribute("aria-busy");
+      if (host.style && host.style.minHeight) host.style.minHeight = "";
       var canvas = host.querySelector("canvas.zu-chart-svg");
       if (canvas && typeof zuChartPaint === "function") zuChartPaint(canvas, frame.items, opts, statChartState.grouped);
       if (typeof positionTip === "function" && typeof tipFor !== "undefined" && tipFor) positionTip(tipFor, true);
@@ -729,18 +762,62 @@
       if (!host || (statChartInteracting(host) && !statChartNeedsReset())) return;
       statChartQueuePending();
     }
+    /* v716 骨架排行条数：同范围快照可靠模型数有限适配（钳 2..3，无快照=3），
+     * 不因模型数量多生成大量骨架节点。 */
+    function statChartSkeletonRanks(kind) {
+      var anchor = statDetailData[kind] || {};
+      var n = Array.isArray(anchor.models) ? anchor.models.length : 0;
+      return Math.max(2, Math.min(3, n || 3));
+    }
+    /* v716 State C 无感刷新轻提示：已有数据重查时只更新辅助行右侧状态节点
+     * （.zu-chart-live，role=status），不重建图表 DOM、不打断焦点/选区/悬停。
+     * host 非成功态（骨架/终态）时不动——骨架自带加载文案，终态由 render 全量接管。
+     * 请求在途时顺带禁用刷新按钮（与 render 构造口径一致），释放时恢复。 */
+    function statChartLiveBadge(record) {
+      if (!record || typeof tip === "undefined" || !tip || tip.style.display !== "block") return;
+      var host = tip.querySelector(".zu-chart-section");
+      if (!host || !host.__zuChartRendered || host.__zuChartSkeleton) return;
+      var row = host.querySelector(".zu-chart-freshness");
+      if (!row) return;
+      var live = row.querySelector(".zu-chart-live");
+      var btn = row.querySelector(".zu-chart-refresh");
+      /* 与 zuChartVisualState 的在途口径一致（含 dirty=限频等待重查，审查 R-INFO-1）；
+       * 移除分支当前生产调用点不可达（两处调用时必在途），保留作防御与测试对称锚。 */
+      var text = record.requestId || record.waiting || record.dirty ? L("正在更新数据", "Updating data") : "";
+      if (!text) {
+        if (live && live.parentNode) live.parentNode.removeChild(live);
+        if (btn) btn.disabled = false;
+        return;
+      }
+      if (!live) {
+        live = document.createElement("span");
+        live.className = "zu-chart-live";
+        live.setAttribute("role", "status");
+        row.insertBefore(live, btn || null);
+      }
+      live.innerHTML = (typeof zuIcon === "function" ? zuIcon("loaderCircle", 12) : "") + ttEsc(text);
+      if (btn) btn.disabled = true;
+    }
+    /* v716 mount 早退（远端/无能力/范围不可用）：统一终态标记（非查询失败，无重试）；
+     * 同步清 shell v663 预留的 Loading min-height，终态框不留大片空白（审查 R-MINOR-1）。 */
+    function statChartMountUnavailable(host, text) {
+      host.innerHTML = zuChartErrorMarkup(L, text, false);
+      host.removeAttribute("aria-busy");
+      host.__zuChartSkeleton = false;
+      if (host.style && host.style.minHeight) host.style.minHeight = "";
+    }
     function statChartMount() {
       if (typeof tip === "undefined" || !tip || tip.style.display !== "block") return;
       var host = tip.querySelector(".zu-chart-section");
       if (!host) { statChartClose(); return; }
       if (statDetailRemoteNow()) {
         statChartClose();
-        host.textContent = L("远程会话暂不支持图表", "Charts are unavailable for remote sessions");
+        statChartMountUnavailable(host, L("远程会话暂不支持图表", "Charts are unavailable for remote sessions"));
         return;
       }
-      if (!statChartAvailable()) { statChartClose(); host.textContent = L("图表暂不可用", "Chart unavailable"); return; }
+      if (!statChartAvailable()) { statChartClose(); statChartMountUnavailable(host, L("图表暂不可用", "Chart unavailable")); return; }
       var kind = host.getAttribute("data-zu-chart-kind"), scope = statChartScope(kind);
-      if (!scope || typeof pluginRequest !== "function") { statChartClose(); host.textContent = L("图表范围不可用", "Chart scope unavailable"); return; }
+      if (!scope || typeof pluginRequest !== "function") { statChartClose(); statChartMountUnavailable(host, L("图表范围不可用", "Chart scope unavailable")); return; }
       var key = JSON.stringify(scope);
       var scopeDay = statChartScopeDay(scope.kind);
       if (statChartState && statChartState.key === key && statChartState.scopeDay === scopeDay) {
@@ -764,7 +841,11 @@
         options: { metric: initMetric, split: initSplit, mode: initMode } };
       /* v674.1：排行选中不再随记录携带快照——statChartRender 每帧读活 statRankPick */
       statChartState = record;
-      host.textContent = L("正在加载图表…", "Loading chart…");
+      /* v716：裸文本 Loading 换统一结构化骨架（与 shell/render 同一标记），
+       * aria-busy 标记加载中；render 复用骨架不重建（动画不重启）。 */
+      host.innerHTML = zuChartLoadingMarkup(L, statChartSkeletonRanks(kind));
+      host.setAttribute("aria-busy", "true");
+      host.__zuChartSkeleton = true;
       host.__zuChartRendered = false;
       statChartStart(record);
     }
@@ -812,7 +893,7 @@
     }
     function statChartStart(record) {
       if (statChartState !== record || record.requestId) return;
-      if (statChartFlight) { record.waiting = true; return; }
+      if (statChartFlight) { record.waiting = true; statChartLiveBadge(record); return; }
       var gen = statChartGeneration, seq = ++record.sequence, scope = record.scope;
       record.requestStamp = statChartFingerprint(scope.kind);
       record.dirty = false;
@@ -851,31 +932,28 @@
         });
         record.requestId = flight.requestId;
         if (!flight.requestId) { statChartRelease(flight); record.error = L("图表暂不可用", "Chart unavailable"); statChartRender(); statChartWake(); }
-        else if (typeof setTimeout === "function") {
-          flight.timer = setTimeout(function () {
-            if (statChartFlight !== flight) return;
-            if (typeof forgetPluginRequest === "function") forgetPluginRequest(flight.requestId);
-            statChartRelease(flight);
-            if (gen !== statChartGeneration || statChartState !== record || seq !== record.sequence) { statChartWake(); return; }
-            record.sequence++;
-            record.error = L("图表查询超时", "Chart request timed out");
-            if (record.dirty || record.requestStamp !== statChartFingerprint(scope.kind)) statChartSchedule(record, true);
-            else statChartRender();
-            statChartWake();
-          }, 25000);
-          if (flight.timer && typeof flight.timer.unref === "function") flight.timer.unref();
+        else {
+          statChartLiveBadge(record);   /* v716 State C：辅助行轻提示（骨架态自身 no-op） */
+          if (typeof setTimeout === "function") {
+            flight.timer = setTimeout(function () {
+              if (statChartFlight !== flight) return;
+              if (typeof forgetPluginRequest === "function") forgetPluginRequest(flight.requestId);
+              statChartRelease(flight);
+              if (gen !== statChartGeneration || statChartState !== record || seq !== record.sequence) { statChartWake(); return; }
+              record.sequence++;
+              record.error = L("图表查询超时", "Chart request timed out");
+              if (record.dirty || record.requestStamp !== statChartFingerprint(scope.kind)) statChartSchedule(record, true);
+              else statChartRender();
+              statChartWake();
+            }, 25000);
+            if (flight.timer && typeof flight.timer.unref === "function") flight.timer.unref();
+          }
         }
       } catch (e) { statChartRelease(flight); record.error = L("图表暂不可用", "Chart unavailable"); statChartRender(); statChartWake(); }
     }
-    function statChartOpenBucket(bin, trigger) {
-      var meta = statChartState.data.meta;
-      if (!zuChartBucketDrillable(bin) || !meta || !zuChartValidMs(meta.windowEndMs)) return;
-      var filter = { fromMs: Math.max(bin.startMs, meta.windowStartMs || 1), toMs: Math.min(bin.endMs, meta.windowEndMs) };
-      if (!zuChartValidMs(filter.fromMs) || !zuChartValidMs(filter.toMs) || !(filter.toMs > filter.fromMs)) return;
-      if (statChartState.scope.kind === "turn") filter.turnId = meta.turnId;
-      statDetailOpen(statChartState.kind, trigger, "requests", filter, statChartState.scope);
-    }
-    /* v641 选中态下钻：桶区间 + 组身份（真实 parts，白名单字段）组合筛选；不可表达拒绝 */
+    /* v641 选中态下钻：桶区间 + 组身份（真实 parts，白名单字段）组合筛选；不可表达拒绝
+     * （v715：底部「查看该时段请求」按钮与下拉退役，桶下钻统一走点击选中→chips「查看请求」，
+     * zuChartBucketDrillable/窗口钳制校验原样保留在本函数。） */
     function statChartDrillPicked(trigger) {
       var st = statChartState;
       if (!st || !st.data || !st.picked) return;
@@ -995,12 +1073,12 @@
         if (!drillBtn.disabled) statChartDrillPicked(drillBtn);
         return;
       }
-      var button = e.target.closest("button[data-zu-chart-metric],button[data-zu-chart-split],button[data-zu-chart-mode],button[data-zu-chart-pick],button[data-zu-chart-bucket]");
+      var button = e.target.closest("button[data-zu-chart-metric],button[data-zu-chart-split],button[data-zu-chart-mode],button[data-zu-chart-pick]");
       if (!button || button.disabled) return;
       if (e.type === "pointerdown" && e.button) return;
       e.preventDefault(); e.stopPropagation();
       var identity = button.getAttribute("data-zu-chart-metric") || button.getAttribute("data-zu-chart-split") ||
-        button.getAttribute("data-zu-chart-mode") || button.getAttribute("data-zu-chart-pick") || (button.hasAttribute("data-zu-chart-bucket") ? "bucket" : "");
+        button.getAttribute("data-zu-chart-mode") || button.getAttribute("data-zu-chart-pick");
       if (e.type === "pointerdown") { lastChartButton = button; lastChartDownAt = Date.now(); }
       else if (lastChartButton === button && Date.now() - lastChartDownAt < 1000) { lastChartButton = null; return; }
       var focused = typeof document !== "undefined" && document.activeElement === button;
@@ -1018,13 +1096,6 @@
       else if ((value = button.getAttribute("data-zu-chart-mode")) && ["bars", "line"].indexOf(value) >= 0) {
         opts.mode = value;
         if (typeof statAnaPrefSave === "function") statAnaPrefSave(statChartState.kind, { mode: value });
-      }
-      else if (button.hasAttribute("data-zu-chart-bucket")) {
-        var select = tip.querySelector("[data-zu-chart-bucket-select]");
-        var selected = select && Number(select.value), chart = zuChartGroup(statChartState.data.items, opts.split, opts.metric);
-        var bin = chart && chart.bins.filter(function (b) { return b.startMs === selected; })[0];
-        statChartOpenBucket(bin, button);
-        return;
       }
       else if ((value = button.getAttribute("data-zu-chart-pick"))) {
         /* v641（D04）：点击排行先选组（重复点击取消），chips「查看请求」才下钻 */
@@ -1055,66 +1126,70 @@
         }
       }
     }
-    function statChartBucketInfo(e) {
-      /* v642：「更多指标」下拉与时段选择共用 change 委托 */
-      if (statChartState && statChartState.data && e.target && e.target.matches &&
-          e.target.matches("select[data-zu-chart-metric-select]")) {
-        var mv = e.target.value;
-        /* v642.2（review F-R2-07）：本委托同时挂 change 与 focusin——值未变（纯聚焦）时
-         * 短路返回，不丢组选中、不重渲染 */
-        if (mv === statChartState.options.metric) return;
-        if (["input", "output", "cache_read", "cache_write", "reasoning", "bare_input", "cache_hit"].indexOf(mv) >= 0) {
-          if (typeof document !== "undefined" && document.activeElement === e.target) statChartState.metricSelectEl = e.target;
-          statChartState.options.metric = mv;
-          if (typeof statAnaPrefSave === "function") statAnaPrefSave(statChartState.kind, { metric: mv });
-          statChartState.pointerRankId = ""; statChartState.focusKey = ""; statChartState.highlightOwner = "";
-          if (statChartState.picked) delete statChartState.picked.groupKey;
-          statChartRender();
-          var ms2 = statChartState.metricSelectEl;
-          statChartState.metricSelectEl = null;
-          if (ms2 && tip.contains && tip.contains(ms2)) {
-            var fresh2 = tip.querySelector("select[data-zu-chart-metric-select]");
-            if (fresh2 && fresh2.focus) fresh2.focus();
-          }
-        } else if (mv === "") {
-          e.target.value = statChartState.options.metric;   // 占位项选中：回显当前指标
-        }
-        return;
-      }
-      if (!statChartState || !statChartState.data || !e.target || !e.target.matches ||
-          !e.target.matches("select[data-zu-chart-bucket-select]")) return;
-      if (!state.cost && statChartState.options.cost) { statChartRender(true); return; }
-      var host = tip.querySelector(".zu-chart-section"), detail = host && host.querySelector(".zu-chart-bucket-detail");
-      var start = Number(e.target.value), grouped = statChartState.grouped;
-      var bin = grouped && grouped.bins.filter(function (b) { return b.startMs === start; })[0];
-      if (!detail || !bin) return;
-      var button = host.querySelector("button[data-zu-chart-bucket]");
-      if (button) button.disabled = !zuChartBucketDrillable(bin);
-      detail.innerHTML = zuChartTooltip(grouped, bin, statChartState.options, L, statChartState.options.formatAxis);
-      detail.hidden = false;
+    /* v715：statChartBucketInfo（「更多指标」/时段下拉共用的 change 委托）随两个下拉
+     * 一起退役——时段数值现在只经 Hover 提示与点击选中查看。 */
+    /* v717 悬停气泡指针处理：同桶内容缓存（grouped 引用 + 桶身份 + 显示状态）——
+     * 同桶移动零 innerHTML、零聚合（grouped 是 render 缓存引用）、零气泡内容测量，仅
+     * 坐标变化时写 left/top（指针跟随每帧至多一次布局读取+写，rAF 合帧量级可接受）；
+     * 跨桶「写内容 → 一次读宽高 → 纯函数定位 → 一次写位置」，无读写交替。命中失效
+     * （未命中/离开 canvas/进排行工具栏）立即隐藏。render 重建节点后缓存随 __zuHover
+     * 挂载点自然失效（数据/指标/拆分/费用/范围变化全走 render）。 */
+    function statChartBubbleHide(bubble) {
+      if (bubble && !bubble.hidden) bubble.hidden = true;
     }
     function statChartPointer(e) {
       if (!statChartState || !statChartState.data || !e.target || !e.target.closest) return;
       if (!state.cost && statChartState.options.cost) { statChartRender(true); return; }
-      var canvas = e.target.closest("canvas.zu-chart-svg"), host = tip.querySelector(".zu-chart-section");
+      var host = tip.querySelector(".zu-chart-section");
+      var wrap = host && host.querySelector(".zu-chart-plot-wrap");
       var bubble = host && host.querySelector(".zu-chart-tooltip");
-      if (!canvas || !bubble) return;
-      if (e.type === "pointerout") { bubble.hidden = true; return; }
+      if (!wrap || !bubble) return;
+      var canvas = e.target.closest("canvas.zu-chart-svg");
+      if (e.type === "pointerout" || !canvas) { statChartBubbleHide(bubble); return; }
       var rect = canvas.getBoundingClientRect && canvas.getBoundingClientRect();
-      if (!rect || !(rect.width > 0)) return;
-      var x = e.clientX - rect.left, bin = zuChartHitTest(statChartState.data.items, statChartState.options,
-        rect.width, x, statChartState.grouped, canvas.__zuChartGeometry);
-      if (!bin) { bubble.hidden = true; return; }
-      bubble.innerHTML = zuChartTooltip(statChartState.grouped, bin, statChartState.options, L, statChartState.options.formatAxis);
-      bubble.hidden = false;
-      var bubbleWidth = bubble.offsetWidth || 200;
-      bubble.style.left = Math.max(0, Math.min(x - bubbleWidth / 2, rect.width - bubbleWidth)) + "px";
+      if (!rect || !(rect.width > 0)) { statChartBubbleHide(bubble); return; }
+      var opts = statChartState.options;
+      var bin = zuChartHitTest(statChartState.data.items, opts, rect.width, e.clientX - rect.left,
+        statChartState.grouped, canvas.__zuChartGeometry);
+      if (!bin) { statChartBubbleHide(bubble); return; }
+      var grouped = statChartState.grouped, prev = bubble.__zuHover;
+      var same = !!prev && prev.grouped === grouped && prev.startMs === bin.startMs &&
+        prev.metric === opts.metric && prev.split === opts.split &&
+        prev.highlight === (opts.highlight || "") && prev.cost === !!opts.cost;
+      if (!same) {
+        bubble.innerHTML = zuChartTooltip(grouped, bin, opts, L, opts.formatAxis);
+        prev = bubble.__zuHover = { grouped: grouped, startMs: bin.startMs, metric: opts.metric, split: opts.split,
+          highlight: opts.highlight || "", cost: !!opts.cost, w: 0, h: 0, placement: "" };
+      }
+      var wrapRect = wrap.getBoundingClientRect();
+      if (!wrapRect || !(wrapRect.width > 0) || !(wrapRect.height > 0)) { statChartBubbleHide(bubble); return; }
+      if (!prev.w) {
+        /* 审查 M1：hidden（display:none）态 offsetWidth/Height 恒 0——先显再量，
+         * 否则按 200×40 猜测尺寸定位，首悬停必错位且可能扩滚动区 */
+        if (bubble.hidden) bubble.hidden = false;
+        prev.w = bubble.offsetWidth || 200; prev.h = bubble.offsetHeight || 40;
+      }
+      var place = zuChartTooltipPlacement({ pointerX: e.clientX - wrapRect.left, pointerY: e.clientY - wrapRect.top,
+        bubbleWidth: prev.w, bubbleHeight: prev.h, boundsWidth: wrapRect.width, boundsHeight: wrapRect.height,
+        gap: 12, prefer: prev.placement });
+      if (bubble.__zuLeft !== place.left || bubble.__zuTop !== place.top) {
+        bubble.style.left = place.left + "px";
+        bubble.style.top = place.top + "px";
+        bubble.__zuLeft = place.left;
+        bubble.__zuTop = place.top;
+      }
+      if (bubble.hidden) bubble.hidden = false;   /* 同桶重进（缓存有效）也恢复显示 */
+      prev.placement = place.placement;
     }
     function statChartThemeChanged() {
       if (!statChartState || !statChartState.data || !tip || tip.style.display !== "block") return;
       if (!state.cost && statChartState.options.cost) { statChartRender(true); return; }
       var canvas = tip.querySelector("canvas.zu-chart-svg");
       if (canvas) zuChartPaint(canvas, statChartState.data.items, statChartState.options);
+      /* 审查 m1：主题/宿主字号档变化不重建气泡，缓存 w/h 会陈旧——隐藏并失效缓存，
+       * 下次进入同桶按新主题字号重测（内容色走 Token 自动跟随，无需重建 HTML） */
+      var bubble = tip.querySelector(".zu-chart-tooltip");
+      if (bubble) { statChartBubbleHide(bubble); bubble.__zuHover = null; }
     }
     function statChartHighlight(e) {
       if (!statChartState || !statChartState.data || !e.target || !e.target.closest) return;
@@ -1138,10 +1213,8 @@
       if (statChartState.options.highlight === key) return;
       statChartState.options.highlight = key;
       statChartThemeChanged();
-      var bubble = tip.querySelector(".zu-chart-tooltip"), detail = tip.querySelector(".zu-chart-bucket-detail");
+      var bubble = tip.querySelector(".zu-chart-tooltip");
       if (bubble) bubble.hidden = true;
-      var select = tip.querySelector("select[data-zu-chart-bucket-select]");
-      if (detail && !detail.hidden && select) statChartBucketInfo({ target: select });
     }
     /* ---------- v638 Inspector 交互----------
      * 分析视图切换=存偏好（只存卡类×视图，无身份）→ 整条重渲染 + 按 data-zu-key 重找格
@@ -2003,26 +2076,45 @@
         'var(--zu-ui-c-chart-6,var(--color-usage-chart-6,#42c8c8))'
       ];
       return '' +
-        V + ' .zu-chart-section{margin:12px 0;padding:10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)));border-radius:10px;min-width:0}' +
-        V + ' .zu-chart-freshness{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
+        /* v715 紧凑基准：局部变量集中声明（控制 12px/辅助与轴 11px/Tab 高 24px，
+         * 随宿主字号阶梯缩放）；容器外边距 12→6px 0、内边距 10→8px；Y 轴最小宽
+         * 34px 在 zuChartGeometry。 */
+        V + '{--zu-chart-font-control:calc(var(--ui-font-size,14px) - 2px);--zu-chart-font-aux:calc(var(--ui-font-size,14px) - 3px);--zu-chart-font-axis:calc(var(--ui-font-size,14px) - 3px);--zu-chart-tab-h:24px}' +
+        V + ' .zu-chart-section{margin:6px 0;padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)));border-radius:10px;min-width:0}' +
+        V + ' .zu-chart-freshness{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:var(--zu-chart-font-aux,calc(var(--ui-font-size,14px) - 3px));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
+        V + ' .zu-chart-fresh-info{flex:1 1 auto;min-width:0}' +
         V + ' .zu-chart-refresh{flex:none;font:inherit;color:inherit;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)));border:0;border-radius:5px;padding:4px 7px;cursor:pointer}' +
-        /* v664：控件行不混行——换行只发生在组与组之间（组内 nowrap 不断行），按钮缩字号收内距 */
+        /* v664：控件行不混行——换行只发生在组与组之间（组内 nowrap 不断行）；v715 单行
+         * 三组：A 指标 + B 拆分靠左、spring 吃剩余空间、C 类型靠右，装不下按组换行 */
         V + ' .zu-chart-controls{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:10px}' +
+        V + ' .zu-chart-spring{flex:1 1 12px;min-width:12px}' +
         V + ' .zu-chart-choices{display:inline-flex;flex-wrap:nowrap;flex:none;gap:1px;padding:1px;border-radius:8px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
-        V + ' .zu-chart-choices button{appearance:none;border:0;border-radius:6px;background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);padding:3px 6px;cursor:pointer;white-space:nowrap}' +
+        V + ' .zu-chart-choices button{appearance:none;border:0;border-radius:6px;background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font:inherit;font-size:var(--zu-chart-font-control,calc(var(--ui-font-size,14px) - 2px));padding:3px 6px;cursor:pointer;white-space:nowrap}' +
         V + ' .zu-chart-choices button[aria-pressed="true"]{background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));box-shadow:0 1px 3px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.1)))}' +
         V + ' .zu-chart-choices button:disabled{opacity:.5;cursor:not-allowed}' +
         V + ' .zu-chart-choices button[data-zu-chart-mode]{display:inline-flex;align-items:center;justify-content:center}' +
-        V + ' .zu-chart-metric-ext{font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);padding:2px 4px;cursor:pointer}' +   /* v664 与按钮同字号 */
-        V + ' .zu-chart-split{display:inline-flex;align-items:center;flex-wrap:nowrap;flex:none;gap:5px;min-width:0}' +
-        V + ' .zu-chart-split-label{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
         V + ' .zu-chart-section button:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}' +
         V + ' .zu-chart-body{display:grid;grid-template-columns:minmax(0,3fr) minmax(150px,2fr);gap:14px;align-items:start}' +
         V + ' .zu-chart-plot{position:relative;min-width:0;overflow-x:auto}' +
-        V + ' .zu-chart-svg{display:block;width:100%;min-width:280px;height:236px}' +
-        V + ' .zu-chart-tooltip,' + V + ' .zu-chart-bucket-detail{padding:8px;border-radius:6px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 2px);box-shadow:0 1px 4px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.2)))}' +
-        V + ' .zu-chart-tooltip{position:absolute;top:4px;z-index:2;max-width:min(250px,100%);max-height:170px;overflow:hidden;pointer-events:none}' +
-        V + ' .zu-chart-bucket-detail{margin-top:5px;max-height:170px;overflow-y:auto}' +
+        /* v715（P1）：画布此前无 font-size 规则——轴文本错误继承根字号；现钉在轴档，
+         * 字族仍走继承的宿主字体栈（zuChartFont 读 computed fontFamily）。 */
+        V + ' .zu-chart-svg{display:block;width:100%;min-width:280px;height:236px;font-size:var(--zu-chart-font-axis,calc(var(--ui-font-size,14px) - 3px))}' +
+        /* ---------- v717 悬停气泡：脱离文档流 + 智能定位 ----------
+         * 根因：v715 删时段操作区时把 .zu-chart-tooltip 的定位规则整行顶替掉，气泡掉回
+         * 文档流、hover 撑高容器（布局抖动）。恢复 absolute 并升级：定位层挂
+         * .zu-chart-plot-wrap（与 plot 的 overflow-x 滚动层分离，不再被裁切），
+         * left/top 由 zuChartTooltipPlacement 纯函数钳制在可视边界内（不扩展滚动范围）；
+         * 去 max-height/overflow 裁切（合计不再被裁）；pointer-events:none 不抢事件；
+         * [hidden] 立即隐藏零动画。尺寸规格（14px 基准）：宽 ≤280、padding 10、
+         * 圆角 8、日期 -1、指标标签 -3、明细 -2、合计基准加粗带分隔线、行距 4、列距 12。 */
+        V + ' .zu-chart-plot-wrap{position:relative;min-width:0}' +
+        V + ' .zu-chart-tooltip{position:absolute;top:0;left:0;z-index:6;box-sizing:border-box;width:max-content;max-width:min(280px,100%);padding:10px;border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:var(--zu-chart-font-control,calc(var(--ui-font-size,14px) - 2px));box-shadow:0 1px 4px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.2)));pointer-events:none}' +
+        V + ' .zu-chart-tooltip[hidden]{display:none}' +
+        V + ' .zu-chart-tooltip-title{display:flex;justify-content:space-between;align-items:baseline;gap:12px;white-space:nowrap;margin-bottom:5px;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
+        V + ' .zu-chart-tooltip-title span{font-size:var(--zu-chart-font-aux,calc(var(--ui-font-size,14px) - 3px));font-weight:400;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
+        V + ' .zu-chart-tooltip .zu-chart-swatch{width:7px;height:7px}' +
+        V + ' .zu-chart-tooltip-row + .zu-chart-tooltip-row{margin-top:4px}' +
+        V + ' .zu-chart-tooltip-total{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)));margin-top:6px!important;padding-top:5px;font-size:var(--ui-font-size,14px)}' +
         V + ' .zu-chart-tooltip-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;white-space:nowrap}' +
         V + ' .zu-chart-tooltip-row span{overflow:hidden;text-overflow:ellipsis}' +
         V + ' .zu-chart-tooltip-row i{margin-right:5px}' +
@@ -2037,9 +2129,38 @@
         V + ' .zu-chart-swatch{display:inline-block;flex:none;width:8px;height:8px;border-radius:2px}' +
         V + ' .zu-chart-track{display:block;height:4px;margin:5px 0;border-radius:2px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.2)))}' +
         V + ' .zu-chart-track i{display:block;height:100%;border-radius:inherit}' +
-        V + ' .zu-chart-meta,' + V + ' .zu-chart-empty{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
-        V + ' .zu-chart-bucket{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:5px;font-size:calc(var(--ui-font-size,14px) - 2px)}' +
-        V + ' .zu-chart-bucket select,' + V + ' .zu-chart-bucket button{font:inherit;color:inherit;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)));border:0;border-radius:5px;padding:4px}' +
+        V + ' .zu-chart-meta,' + V + ' .zu-chart-empty{font-size:var(--zu-chart-font-control,calc(var(--ui-font-size,14px) - 2px));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
+        /* ---------- v716 Skeleton 加载体验 ----------
+         * 结构化骨架：布局复用成功态盒模型（freshness/controls/body/plot/ranks），
+         * 呼吸动画只挂三个区块容器（实例数 3，块本身静止），150ms 延迟内为静态骨架；
+         * prefers-reduced-motion 停全部动画保留静态占位。颜色全走已登记语义 Token
+         * （surface-hover/border/tag-text/accent），无新增色字面量；字号走 v715 局部变量。 */
+        V + ' .zu-chart-loading{position:relative;min-width:0}' +
+        V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body{animation:zu-chart-skl-pulse 1.65s ease-in-out 150ms infinite}' +
+        V + ' .zu-chart-loading .zu-chart-controls{gap:5px}' +
+        V + ' .zu-chart-loading .zu-chart-choices{gap:4px;padding:3px 5px}' +
+        V + ' .zu-chart-skl{display:inline-block;height:10px;border-radius:4px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
+        V + ' .zu-chart-loading .zu-chart-choices .zu-chart-skl{height:13px}' +
+        V + ' .zu-chart-loading .zu-chart-fresh-info .zu-chart-skl{height:8px}' +
+        V + ' .zu-chart-skl-line{position:relative;display:block;height:0;border-top:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))}' +
+        V + ' .zu-chart-skl-line::before{content:"";position:absolute;left:0;top:-6px;width:14px;height:4px;border-radius:2px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
+        V + ' .zu-chart-skl-plot{position:relative;display:flex;flex-direction:column;justify-content:space-between;height:236px;padding:4px 0 0}' +
+        V + ' .zu-chart-skl-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-chart-font-aux,calc(var(--ui-font-size,14px) - 3px))}' +
+        V + ' .zu-chart-skl-axis{display:flex;justify-content:space-between;padding:6px 20px 8px 20px}' +
+        V + ' .zu-chart-skl-axis .zu-chart-skl{height:6px}' +
+        V + ' .zu-chart-skl-rank{display:block;padding:6px 2px 7px}' +
+        V + ' .zu-chart-skl-rank .zu-chart-skl{height:9px}' +
+        V + ' .zu-chart-skl-rank .zu-chart-track{height:4px;margin:5px 0}' +
+        V + ' .zu-chart-skl-rank .zu-chart-track i{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))}' +
+        V + ' .zu-chart-live{display:inline-flex;align-items:center;gap:4px;flex:none;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
+        V + ' .zu-chart-live .zu-ico{color:var(--zu-ui-c-accent,var(--color-brand,#a3cfff));animation:zu-chart-skl-spin 0.9s linear infinite}' +
+        V + ' .zu-chart-skl-status{position:absolute;top:0;right:0;font-size:var(--zu-chart-font-aux,calc(var(--ui-font-size,14px) - 3px))}' +
+        V + ' .zu-chart-terminal{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:180px;padding:24px 8px;text-align:center;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-chart-font-aux,calc(var(--ui-font-size,14px) - 3px))}' +
+        V + ' .zu-chart-terminal b{font-size:var(--zu-chart-font-control,calc(var(--ui-font-size,14px) - 2px));font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}' +
+        V + ' .zu-chart-terminal .zu-chart-refresh{margin-top:6px;display:inline-flex;align-items:center;gap:4px}' +
+        '@keyframes zu-chart-skl-pulse{0%,100%{opacity:.55}50%{opacity:1}}' +
+        '@keyframes zu-chart-skl-spin{to{transform:rotate(360deg)}}' +
+        '@media (prefers-reduced-motion:reduce){' + V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body,' + V + ' .zu-chart-live .zu-ico{animation:none}}' +
         [rankColors[2], rankColors[1], rankColors[0], rankColors[3], rankColors[4], rankColors[5]].map(function (c, i) { return V + ' .zu-chart-color-' + i + '{background:' + c + '}'; }).join('') +
         V + '[data-zu-mode="narrow"] .zu-chart-body,' + V + '[data-zu-mode="tiny"] .zu-chart-body{grid-template-columns:minmax(0,1fr)}' +
         /* 次级与效率行去底色；浅色双形态压过共享浅底规则。 */
@@ -2216,7 +2337,7 @@
         V + ' .zu-ana-tabs{display:inline-flex!important;flex-wrap:wrap!important;gap:2px!important;padding:2px!important;border-radius:8px!important;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))!important;margin-right:auto!important}' +
         V + ' .zu-ana-single-title{font-size:calc(var(--ui-font-size,14px) - 1px)!important;font-weight:600!important;margin-right:auto!important}' +
         V + ' .zu-ana-count,' + V + ' .zu-ana-unavail{font-size:calc(var(--ui-font-size,14px) - 2px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;margin-left:auto!important}' +
-        V + ' .zu-ana-tab{appearance:none!important;border:0!important;border-radius:6px!important;background:transparent!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;padding:3px 9px!important;cursor:pointer!important;white-space:nowrap!important}' +
+        V + ' .zu-ana-tab{appearance:none!important;border:0!important;border-radius:6px!important;background:transparent!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;display:inline-flex!important;align-items:center!important;min-height:var(--zu-chart-tab-h,24px)!important;box-sizing:border-box!important;padding:1px 9px!important;cursor:pointer!important;white-space:nowrap!important}' +
         V + ' .zu-ana-tab.on{background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;box-shadow:0 1px 3px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.1)))!important}' +
         V + ' .zu-ana-tab:disabled{opacity:.5!important;cursor:not-allowed!important}' +
         V + ' .zu-ana-tab:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
@@ -2646,10 +2767,12 @@
       }).join("");
       /* 体与 tab 同门控（chartable）：远端/移动端/无能力即使误传 trend 视图也回明细块 */
       /* v663：loading 占位沿用切换前分析体高度（56–720px 钳制），tab 来回切换高度平滑；
-       * v711：分析区收敛后 isChartView 只剩 trend（原 rankpane 分支随「明细|排行」子 Tab 退役） */
+       * v711：分析区收敛后 isChartView 只剩 trend（原 rankpane 分支随「明细|排行」子 Tab 退役）。
+       * v716：裸文本 Loading 换统一结构化骨架（与 mount/render 同一标记），aria-busy
+       * 标记加载中；v663 高度预留只在骨架阶段生效，成功/终态由 render 清除。 */
       var loadMin = statAnaPrevBodyH > 40 ? ' style="min-height:' + Math.max(56, Math.min(Math.round(statAnaPrevBodyH), 720)) + 'px"' : "";
-      var body = isChartView ? '<div class="zu-chart-section zu-ana--trendpane"' + loadMin + ' data-zu-chart-kind="' + escAttr(kind) + '" aria-live="polite">' +
-        ttEsc(L("正在加载图表…", "Loading chart…")) + '</div>' :
+      var body = isChartView ? '<div class="zu-chart-section zu-ana--trendpane"' + loadMin + ' data-zu-chart-kind="' + escAttr(kind) + '" aria-live="polite" aria-busy="true">' +
+        zuChartLoadingMarkup(L, statChartSkeletonRanks(kind)) + '</div>' :
         '<div class="zu-ana-detail">' + detailHtml + '</div>';
       var showTabs = tabs.length > 1;
       var unavailHtml = !chartable
@@ -2757,7 +2880,13 @@
         '<span class="zu-mr-name zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + '</span>' +
         '<span class="zu-mr-val"' + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
         '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '"' + (barW > 0 ? ' style="width:' + barW + '%"' : "") + '></i></div>' +
-        '<div class="zu-mr-l2"><span class="zu-mr-l">' + ttEsc(countFmt(m1.requests || 0) + L(" 次请求", " requests") + L(" · ", " · ") + modelTpsText(m1)) + '</span>' +
+        /* v719b（用户实报）：模型排行辅助行的 t/s 数值改「均速」同款档位色——v660 注释
+         * 说好的「调用方按 tpsBand 十档包 span」一直没做，此处对齐均速 KPI 形态
+         * （<b class="档位类">数值</b> t/s）；无效值退 modelTpsText 的「—」纯文本。 */
+        '<div class="zu-mr-l2"><span class="zu-mr-l">' + ttEsc(countFmt(m1.requests || 0) + L(" 次请求", " requests") + L(" · ", " · ")) +
+        (typeof m1.avg_tps === "number" && isFinite(m1.avg_tps) && m1.avg_tps > 0 && typeof tpsBand === "function" && tpsBand(m1.avg_tps)
+          ? '<b class="' + tpsBand(m1.avg_tps).cls + '">' + ttEsc(m1.avg_tps.toFixed(1)) + '</b>' + ttEsc(L(" t/s", " t/s"))
+          : ttEsc(modelTpsText(m1))) + '</span>' +
         (l2r ? '<span class="zu-mr-r">' + l2r + '</span>' : "") + '</div>' +
         '</div>';
     }
@@ -3724,8 +3853,6 @@
     tip.addEventListener("click", statChartActivate);
     tip.addEventListener("pointermove", statChartPointer);
     tip.addEventListener("pointerout", statChartPointer);
-    tip.addEventListener("change", statChartBucketInfo);
-    tip.addEventListener("focusin", statChartBucketInfo);
     tip.addEventListener("focusout", statChartApplyPending);
     listenGlobal(document, "selectionchange", statChartSelectionChanged);
     tip.addEventListener("pointerover", statChartHighlight);
