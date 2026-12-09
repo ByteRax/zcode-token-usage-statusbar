@@ -2,7 +2,7 @@
 - 本文件检查在发布 worktree 根目录执行且只读。
 
 ## 阶段 A 只读核查分工
-主 agent 改完三处 manifest 版本并完成 build/verify 后，派发 3–4 路只读 subagent（子代理 4 拆分时至多 5）；只读核查，不往发布 worktree 写任何字节。派发节奏见 SKILL.md「多 Subagent 派发策略」。
+主 agent 改完三处 manifest 版本并完成 build/verify 后，派发 3–4 路只读 subagent（子代理 4 拆分时至多 5），不往发布 worktree 写任何字节。派发节奏见 SKILL.md「多 Subagent 派发策略」。
 
 - 子代理1 运行环境纪律：PYTHONDONTWRITEBYTECODE=1 与 python3 -B，或 clone --no-hardlinks 到临时目录（克隆缺未提交版本改动，须先拷入目标文件再测）。
 - 子代理2：VERSION 台账严格递增校验、历史正式 tag 的 release_unpack.py 校验候选 ZIP、PREV_TAG..TARGET 冷文件 diff 出重启结论。
@@ -79,13 +79,12 @@ done
 [ "$FAIL" = 0 ] && echo "升级链验证：全部通过" || { echo "升级链验证：失败，禁止发布"; false; }
 ```
 
-- 循环变量必须写成 `${PREV}`：zsh 会把 `$PREV:release_unpack.py` 里的 `:r` 当作路径修饰符吞掉，得到空文件。
-
-- build 后发布前用历史 tag 解包器（v1.4.0、v1.4.5、vLAST）各校验一次新包；任何一版拒绝或取不到都不得发布。
+- 循环变量须写成 `${PREV}`：zsh 会把 `$PREV:release_unpack.py` 里的 `:r` 当作路径修饰符吞掉，得到空文件。
+- build 后发布前用历史 tag 解包器（v1.4.0、v1.4.5、vLAST）各校验一次；任何一版拒绝或取不到都不得发布。
 
 ## 重启要求
 ```bash
-git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs domain-stats-pump.cjs domain-resmon.cjs domain-enhance.cjs domain-quota-detail.cjs domain-settings.cjs domain-sysmon.cjs domain-supporters.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
+git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs domain-stats-pump.cjs domain-resmon.cjs domain-enhance.cjs domain-quota-detail.cjs domain-settings.cjs domain-sysmon.cjs domain-supporters.cjs domain-performance.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
 ```
 
 无输出：不例行追加重启声明；确需写「无需重启」时，按 [install-release.md §8](../../../../docs/rules/install-release.md) 核实实际加载路径。

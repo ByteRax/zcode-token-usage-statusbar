@@ -777,6 +777,7 @@
       if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
         ZUsageEventReducerWire.ensure(store);   // S05：每 store 一条事件 wire（幂等），opt-in 消费见 liveRateFor
       }
+      if (typeof ZUsagePerfProjectionWire !== "undefined" && ZUsagePerfProjectionWire) ZUsagePerfProjectionWire.bind(store);   // P2：性能实时投影（按需挂载，无消费者零订阅）
       updateLive();   // subscribeStore 首次同步回调已 ingest 初始快照，这里补挂实时段
     }
     if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
@@ -913,6 +914,7 @@
       if (state.theme === "compact") {
         if (!rview && typeof zuSpDispPick === "function") zuSpDispPick(null, Date.now());   // 无实时视图即清展示缓存（精简 chip 的实时态在 tpsChipView 内裁决）
         syncTpsChip();   // v146：精简模式速率走工具行 chip（10Hz 心跳原地跟随，条面不重建）
+        if (typeof hudSt !== "undefined" && hudSt && typeof syncTpsChipHud === "function") syncTpsChipHud();   // 性能 HUD：精简 chip 的浮层开着时就地刷新
         if (typeof syncSysmonChip === "function") syncSysmonChip();   // v356：系统状态 chip 同链（短路 return 到不了公共尾部）
         if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：chip 挂载即订阅采样
         return;
@@ -1005,9 +1007,19 @@
           var v2Freeze = (typeof speedInteractAt !== "undefined" && speedInteractAt &&
             Date.now() - speedInteractAt < 600) ||
             (typeof mouseInBar !== "undefined" && mouseInBar);
+          /* 性能 HUD（RaxBox Performance 2.0）：内容是 HUD 时不整片重建，只就地改数值与折线——指针停在
+           * 条面或浮层上、焦点落在 HUD 按钮上时数字照常跟随（2Hz 由采样步长与 zuHudSync 的文本比较兜住），
+           * 不受上面的悬停冻结约束。签名照常前移，下一次 drawTip 幂等只调位置。 */
+          var hudTip1 = tip1.charCodeAt(0) === 1 && tip1.indexOf("zu-perf-hud") > 0;
           /* v291：热力图格子（.zu-hm-cell）同样 tabindex 可聚焦，键盘焦点落在格内时
            * 与柱体同守卫——innerHTML 重建会销毁聚焦格（焦点跌落 body、Tab 序断裂） */
-          if (tipFor === liveCell && !v2Freeze && !(ae && ae.closest && ae.closest(".zu-sc-col,.zu-hm-cell"))) drawTip(liveCell, true);
+          if (hudTip1) {
+            if (tipFor === liveCell && tip.style.display === "block" && typeof hudSt !== "undefined" && hudSt && hudSt.model && typeof zuHudSync === "function") {
+              tipSig = tip1;
+              zuHudSync(tip, hudSt.model, hudSt);
+              positionTip(liveCell, false);   // 不保顶边：底边钉在速度格上方 8px，高度变化往上长，不盖住速度格
+            }
+          } else if (tipFor === liveCell && !v2Freeze && !(ae && ae.closest && ae.closest(".zu-sc-col,.zu-hm-cell"))) drawTip(liveCell, true);
         }
         return;
       }
@@ -1612,7 +1624,13 @@
             nu.__tip.indexOf("zu-sv3-root") > 0)) && !focusInTip;   /* v384：V3 根类识别 */
           /* v242:pill 主题同样受「焦点在 tip 内跳过重绘」守卫——此前无条件 drawTip,
            * 键盘聚焦柱体时一次快照推送就把焦点打回 body(v224 修的是悬停链,此处补齐焦点链) */
-          if (chartScopeReset) drawTip(nu, true, true);
+          var hudOpen = !!(typeof hudSt !== "undefined" && hudSt && hudSt.model && nu.__tip && nu.__tip.indexOf && nu.__tip.indexOf("zu-perf-hud") > 0 &&
+            tip.style.display === "block" && tip.querySelector && tip.querySelector(".zu-perf-hud"));
+          if (hudOpen) {   /* 性能 HUD：数据帧触发的整条渲染不重建浮层，就地同步并保顶边 */
+            tipSig = nu.__tip;
+            if (typeof zuHudSync === "function") zuHudSync(tip, hudSt.model, hudSt);
+            positionTip(nu, false);
+          } else if (chartScopeReset) drawTip(nu, true, true);
           else if (!focusInTip && (state.theme === "pill" || document.activeElement === nu || speedFollow)) drawTip(nu, true);
           else positionTip(nu, true);
         } else if (chartScopeReset) hideTip(true, "chart-scope-invalid");
@@ -1648,7 +1666,7 @@
 
 
     /* ---------- 自绘 tooltip：向上弹出（原生 title 方向不可控） ---------- */
-    var tipFor = null, lastMoveAt = 0, tipSig = "", restoringFocus = false;
+    var tipFor = null, lastMoveAt = 0, tipSig = "", restoringFocus = false, escRefocusGuard = null;
     var lastPt = { x: -1, y: -1 };   // v265：节流前的最近指针位置（接管失败时判指针是否仍在 tip 覆盖区内）
     var lastTipDownAt = 0;   // v271：最近一次 tip 内按压时刻——按压后 1.2s 硬保活窗
 
@@ -1671,6 +1689,15 @@
        * typeof 守卫兼容切片沙箱。 */
       if (state.devKeepTip && cause !== "escape" && cause !== "gear-open" && cause !== "re-click" && cause !== "chart-scope-invalid") {
         tipStats.lastHide = "dev-keep:" + (cause || "?");
+        return;
+      }
+      /* 性能 HUD 固定态（RaxBox Performance 2.0）：固定后只有显式的关闭意图才收——外点、Escape、再点同格、
+       * 打开设置、条面隐藏／切精简、子代理浮层、图表范围失效、条目结构变化（切会话）。指针移开、失焦、
+       * 窗口失焦一概不收；收起时在下方解除固定并清「经典速度卡」的临时切换。 */
+      if (tip.__zuHudPinned && cause !== "escape" && cause !== "outside" && cause !== "re-click" && cause !== "gear-open" &&
+          cause !== "bar-hidden" && cause !== "compact-theme" && cause !== "sub-pop" && cause !== "chart-scope-invalid" &&
+          cause !== "render-orphan" && cause !== "session-switch") {
+        tipStats.lastHide = "hud-pinned:" + (cause || "?");
         return;
       }
       /* v271/v329：tip 内按压后 1.2s 硬保活——点击/按压引发的焦点跌落、宿主重渲染、
@@ -1702,9 +1729,13 @@
       tip.__zuSysExp = false;   // v362：关闭即收起阈值说明，重开默认收起
       if (typeof speedSel !== "undefined" && speedSel && speedSel.mpop) speedSel.mpop.open = false;   // v479：月历弹层随卡收起，重开不残留（spec §28.5）
       if (typeof speedSel !== "undefined" && speedSel && speedSel.pop) speedSel.pop.open = false;   // v489：筛选弹层随卡收起（同 mpop；搜索词保留，主动关闭才清）
+      var wasHudPinned = tip.__zuHudPinned, hudCellForPanel = tipFor;   // P3：面板还焦要用收起前的锚（下方 tipFor 置空）
       if (tipFor && tipFor.removeAttribute) tipFor.removeAttribute("aria-describedby");
       tipFor = null;
       tipSig = "";
+      tip.__zuHudPinned = false;   // 性能 HUD：收起即解除固定；下一次打开回到 HUD（「经典速度卡」只是当次的临时切换）
+      if (wasHudPinned && typeof zuTracePanelHideForHud === "function") zuTracePanelHideForHud(tip, cause, hudCellForPanel);   // P3：固定任务面板随解除固定一并解除（Esc／外点／切会话都走这条收起链）
+      if (typeof hudSt !== "undefined" && hudSt) { hudSt.classicHold = false; hudSt.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   // 收起：请求选择一并清掉，下一次打开回到最新
       hideFxTip();   // 主 tooltip 收起时费用说明小气泡必无依附，同步收
       tipStats.hides++;
       tipStats.lastHide = cause || "?";
@@ -1837,7 +1868,7 @@
       }
       /* v285：V2 卡左对齐标记（positionTip 消费：left=锚元素左缘）；
        * v299.2（用户规格）：本轮 500×350 卡同款居左（与生成速度 tooltip 对齐语义一致） */
-      tip.__zuAlignLeft = !!(tip.querySelector(".zu-sv3-root") || tip.querySelector(".zu-stat-tip--turn"));
+      tip.__zuAlignLeft = !!(tip.querySelector(".zu-sv3-root") || tip.querySelector(".zu-stat-tip--turn") || tip.querySelector(".zu-perf-hud"));
       /* v297：月历网格实测尺寸回写——builder 动态字号的数据源（量测便宜、单元素；
        * 字号变化不改变格尺寸，无测量/布局循环） */
       var nc = tip.querySelector(".zu-sc-wrap");
@@ -1901,6 +1932,129 @@
             tipPad: csT.padding, tipBox: csT.boxSizing };
         }
       } catch (_) { }
+      /* 性能 HUD：浮层一打开就补一拍装配。关着时装的模型不发请求级明细（enrichWant 为假）；有实时链的会话
+       * 下一拍就会补上，没有实时链的会话（翻看旧会话）只有统计帧能触发，不补就要干等到下一次统计帧。 */
+      if (typeof zuHudOpenKick === "function") zuHudOpenKick(el);
+    }
+    /* ---------- 性能 HUD：固定、经典速度卡切换、键盘（实例一级；08 的监听与 10 的点击委托调用） ---------- */
+    function zuHudIsOpen() {
+      return !!(tip.style.display === "block" && tip.querySelector && tip.querySelector(".zu-perf-hud"));
+    }
+    /* 切会话：窗格从会话 A 换到会话 B 时，固定着的 HUD 收起（它固定的是 A；悄悄换成 B 的数据会误导）。
+     * 草稿会话（无 id 或 draft）拿到真实 id 不算切换——新会话发出第一条消息时固定的 HUD 不该被关掉。 */
+    function zuHudSessionSwitched(sid) {
+      if (!hudSt) return false;
+      var prev = hudSt.shownSid || "";
+      hudSt.shownSid = sid || "";
+      if (prev === (sid || "") || !prev || prev === "draft" || !sid || sid === "draft") return false;
+      if (zuHudIsOpen() && tip.__zuHudPinned) { hideTip(true, "session-switch"); return true; }
+      if (typeof tpsTip !== "undefined" && tpsTip && tpsTip.__zuHudPinned && typeof hideTpsTip === "function") { hideTpsTip(); return true; }
+      return false;
+    }
+    /* 打开补拍：只在「还没问过」（enrich 为 none）时装配一次——已回包／在途／已降级的等各自的节奏。 */
+    function zuHudOpenKick(cell) {
+      if (typeof hudSt === "undefined" || !hudSt || !hudSt.model || hudSt.model.enrich !== "none" || typeof zuHudBuild !== "function") return;
+      var v = cell && cell.__zuTipView;
+      zuHudBuild(v && v.kind === "live" ? v.sv : null, !!(v && v.kind === "live"), !!tip.__zuHudPinned);
+      if (typeof zuHudSync === "function") zuHudSync(tip, hudSt.model, hudSt);
+      if (cell) positionTip(cell, false);
+    }
+    function zuHudSetPinned(on) {
+      tip.__zuHudPinned = !!on;
+      if (typeof hudSt !== "undefined" && hudSt && hudSt.model && typeof zuHudSync === "function") {
+        hudSt.model.pinned = !!on;
+        zuHudSync(tip, hudSt.model, hudSt);
+        if (tipFor) positionTip(tipFor, false);   // 固定态更宽：位置随宽度重算（底边仍钉在速度格上方）
+      }
+    }
+    /* P3：固定任务面板（trace）的开启装配——sid／轮键／store 都在 08 的实例闭包里（hudSt.shownSid、
+     * bridge），05 分片拿不到；键盘进入触发的自动固定不走这里（那不是 click/pin 入口）。
+     * 默认还焦对象是图钉（入口控件，取消固定的流程焦点不离开它）；Esc 收起链里换成速度格。 */
+    function zuTracePanelOpenForHud(owner) {
+      if (typeof ZUsagePerfTracePanel === "undefined" || !ZUsagePerfTracePanel) return;
+      var h = bridge.handle;
+      ZUsagePerfTracePanel.open({ owner: owner, sid: (hudSt && hudSt.shownSid) || "", turnKey: bridge.turnId || "",
+        store: h && !h.dead ? h.store : null,
+        focusReturn: owner && owner.querySelector ? owner.querySelector('[data-zu-hud-act="pin"]') : null });
+    }
+    /* P3：收起链解除固定时收面板。Esc 之后面板会把焦点还给速度格——先挂还焦守卫
+     * （与 06 Escape 链同一机制），那次 focusin 不是键盘聚焦，不能把刚收起的浮层又打开。
+     * 外点是鼠标驱动的关闭：不还焦（焦点跟着鼠标走），面板在 closeFrom 里按 reason 跳过还焦。 */
+    function zuTracePanelHideForHud(owner, cause, cell) {
+      try { if (typeof window !== "undefined" && window.__hookDbg) window.__hookDbg.push("cause=" + cause + " cell=" + !!cell + " ownerMatch=" + (owner === tip)); } catch (eD) { }
+      if (typeof ZUsagePerfTracePanel === "undefined" || !ZUsagePerfTracePanel) return;
+      if (cause === "escape" && cell && cell.focus) {
+        escRefocusGuard = { el: cell, until: Date.now() + 400 };
+        ZUsagePerfTracePanel.setFocusReturn(cell);
+      } else if (cause === "outside") {
+        ZUsagePerfTracePanel.setFocusReturn(null);
+      }
+      ZUsagePerfTracePanel.closeFrom(owner, cause === "outside" ? "tip-hide-mouse" : "tip-hide");
+    }
+    function zuHudShowClassic() {
+      var cell = tipFor;
+      if (!cell || typeof hudSt === "undefined" || !hudSt) return;
+      hudSt.classicHold = true;   // 当次显示经典卡；收起时 hideTip 复位，下一次打开回到 HUD
+      if (cell.__zuTipView && typeof liveTipRefresh === "function") liveTipRefresh(cell);
+      else if (hudSt.classicTip) cell.__tip = hudSt.classicTip;
+      drawTip(cell, true, true);
+    }
+    function zuHudActivate(e) {
+      if (inactive() || !zuHudIsOpen() || !e || !e.target || !e.target.closest) return;
+      if (e.type === "pointerdown") tip.__zuHudPointerAt = Date.now();   // 记下指针按下：随后落到浮层里的焦点不算「键盘进入」（见 zuHudFocusIn）
+      var act = (typeof zuHudActName === "function") ? zuHudActName(e.target) : "";
+      if (!act) return;
+      if (act === "scope-request" || act === "scope-turn" || act === "center") {   // 性能 HUD V4.1：耗时构成的范围切换、「性能洞察 ›」入口
+        if (e.type !== "click") return;
+        e.preventDefault();
+        e.stopPropagation();
+        /* 「性能洞察 ›」：设置中心在实例闭包里（09），外层分片调不到，所以在这里开——直达「资源与性能中心」分区；
+         * 关面板时焦点回到速度格（浮层随开面板收起） */
+        if (act === "center") { if (typeof openSettings === "function") openSettings({ section: "resmon", focusOrigin: tipFor || document.activeElement }); }
+        else if (typeof zuHudAct === "function") zuHudAct(hudSt, tip, act);
+      }
+      if (act === "pin") {
+        if (e.type !== "click") return;
+        e.preventDefault();
+        e.stopPropagation();
+        zuHudSetPinned(!tip.__zuHudPinned);
+        /* P3 固定任务面板：入口挂在 pin 语义上（点 pin 进入面板，再点解除）；Esc／外点／切会话走
+         * hideTip 的解除固定钩子，面板不另起一套交互状态机 */
+        if (tip.__zuHudPinned) zuTracePanelOpenForHud(tip);
+        else if (typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tip, "unpin");
+      } else if (act === "classic") {
+        if (e.type === "click" && e.detail !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        zuHudShowClassic();
+      }
+    }
+    function zuHudReturnFocus(anchor) {
+      if (!anchor || !anchor.focus) return;
+      restoringFocus = true;
+      try { anchor.focus(); } finally { restoringFocus = false; }
+    }
+    function zuHudKeydown(e) {
+      if (!zuHudIsOpen() || !e || !e.key) return;
+      /* Escape 由 tip 既有的 Escape 链处理（06：分层后关浮层并把焦点还回速度格），这里不重复接管 */
+      if (e.key === "Tab") {
+        var btns = (typeof zuHudFocusables === "function") ? zuHudFocusables(tip) : [];
+        if (!btns.length) return;
+        var edge = e.shiftKey ? btns[0] : btns[btns.length - 1];
+        if (document.activeElement === edge) { e.preventDefault(); zuHudReturnFocus(tipFor); }   // 走出 HUD 的两端回到速度格，接着按宿主顺序走
+      }
+    }
+    function zuHudEscCapture(e) {
+      if (!e || e.key !== "Escape" || inactive() || !zuHudIsOpen() || typeof hudSt === "undefined" || !hudSt || !hudSt.lockId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof zuHudClearSel === "function") zuHudClearSel(hudSt, tip);
+    }
+    function zuHudFocusIn(e) {
+      if (inactive() || !zuHudIsOpen() || !e || !e.target || !e.target.closest) return;
+      /* 指针点进浮层带来的焦点不算键盘进入：点数据点、点切换按钮不该把面板固定并撑宽（V4.1 起绘图区可聚焦） */
+      if (tip.__zuHudPointerAt && Date.now() - tip.__zuHudPointerAt < 400) return;
+      if (e.target.closest(".zu-perf-hud") && !tip.__zuHudPinned) zuHudSetPinned(true);   // 键盘进入浮层即固定：移开鼠标不收
     }
     function showTipFor(el) {
       if (tipFor && tipFor !== el && tipFor.removeAttribute) tipFor.removeAttribute("aria-describedby");
@@ -1917,6 +2071,12 @@
     }
     main.addEventListener("keydown", function (e) {
       if (e.key === "Escape") { e.preventDefault(); hideTip(true, "escape"); return; }
+      if (e.key === "Tab" && !e.shiftKey && tipFor && e.target === tipFor && zuHudIsOpen()) {
+        /* 性能 HUD：键盘从速度格 Tab 进浮层的第一个控件（浮层挂在 body 末尾，自然 Tab 序到不了它） */
+        var hudBtns = (typeof zuHudFocusables === "function") ? zuHudFocusables(tip) : [];
+        if (hudBtns.length) { e.preventDefault(); hudBtns[0].focus(); }
+        return;
+      }
       if (e.key === "Tab" && !e.shiftKey && tipFor && e.target === tipFor && tip.style.display === "block") {
         var scrollRegion = tip.querySelector(".zu-turn-models");
         if (scrollRegion && (scrollRegion.scrollWidth > scrollRegion.clientWidth + 1 || scrollRegion.scrollHeight > scrollRegion.clientHeight + 1)) {
@@ -1932,6 +2092,7 @@
       if (inactive() || restoringFocus || panel.classList.contains("open")) return;
       var item = e.target && e.target.closest ? e.target.closest(".it") : null;
       if (!item || !main.contains(item)) return;
+      if (typeof escRefocusGuard !== "undefined" && escRefocusGuard && escRefocusGuard.el === item && Date.now() < escRefocusGuard.until) return;   // Escape 还焦后的窗口焦点抖动：不是键盘聚焦（见 06 的 Escape 链）
       /* v232 顺带修 v217 回归：.zu-sub 走统一浮层后 __tip 恒 null，滚入判定若被
        * __tip 早退拦截，药丸窄条下子代理入口键盘聚焦不再滚入可视区（pill 夹具实测
        * scrollLeft 恒 0）。滚入只依赖条目矩形，提到 __tip 早退之前。 */
@@ -2168,6 +2329,16 @@
       if (inactive()) return;
       cancelTipGrace();
     }, true);
+    /* 性能 HUD（RaxBox Performance 2.0）的控件与键盘。「固定」是非幂等的开关：只挂 click（pointerdown 触发会
+     * 翻回去）；「经典速度卡」是同值幂等动作：pointerdown 即响应（整卡重编会吞掉随后的 click），click 只认键盘
+     * （detail===0）。事件只在浮层内容确实是 HUD 且目标落在 HUD 控件上时才被认领。 */
+    tip.addEventListener("click", zuHudActivate);
+    tip.addEventListener("pointerdown", zuHudActivate);
+    tip.addEventListener("keydown", zuHudKeydown);
+    tip.addEventListener("focusin", zuHudFocusIn);
+    /* 性能 HUD V4.1：锁定着请求时 Escape 先解除锁定、浮层不收。06 的 tip 键盘监听注册在前、见到 Escape 就收，
+     * 所以这里走捕获阶段先接；只在 HUD 开着且有锁定时才拦，其余按键与场景一律放行。 */
+    tip.addEventListener("keydown", zuHudEscCapture, true);
     /* 空中走廊判定（v45）：tooltip 矩形横向 ±4px、纵向 tip 顶边到底边下方 12px
      * （覆盖条面顶边到 tooltip 底边的 8px 悬空缝）。只在 tipFor 存在时被调用。 */
     function inTipCorridor(x, y) {
@@ -2252,7 +2423,7 @@
           fxTip.style.display !== "block" && spdLegendTip.style.display !== "block") return;
       if (!t || !t.closest) return;
       /* 各弹框与统一子代理浮层内部不算外点：各自已有 outside/关闭链，点弹框不联动收 */
-      if (t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop")) return;
+      if (t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop")) return;
       if (panel.classList.contains("open") && panel.contains(t)) return;   // 设置面板内部
       /* 悬停浮层本体内部按压是交互不是关闭（切 Tab/选维度/看图表）；
        * v362：sysmon 浮层（sysTip）同理——点 ⓘ 不联动收其它浮层 */
@@ -2262,6 +2433,9 @@
           (fxTip.style.display === "block" && fxTip.contains(t)) ||
           (spdLegendTip.style.display === "block" && spdLegendTip.contains(t))) return;
       if (bar.contains(t)) return;   // 条面内点击（切格/re-click/⚙）由既有链处理
+      /* 性能 HUD：点锚 chip 是「固定／解除」（11 分片 chip 的 click 监听），不是外点。经典卡没有这一放行：
+       * 精简 chip 不在条面里，点它一直按外点收卡（没焦点时随后的聚焦会再把卡打开，所以看不出差别）。 */
+      if (tpsTipFor && tpsTip.querySelector && tpsTip.querySelector(".zu-perf-hud") && tpsTipFor.contains(t)) return;
       if (tipFor) hideTip(true, "outside");
       if (quotaTipFor) hideQuotaTip();
       if (rateTipFor) hideRateTip();
@@ -2282,7 +2456,10 @@
       if (typeof statScopeEsc === "function" && statScopeEsc()) return;
       if (tipFor) { hideTip(true, "escape"); return; }
       if (spdLegendTip.style.display === "block") { spdLegendTipHide(); return; }
-      if (tpsTipFor) { hideTpsTip(); return; }
+      if (tpsTipFor) {
+        tpsTipFor.__zuEscSuppressUntil = Date.now() + 400;   /* 见 11 的 chip 聚焦监听：Escape 默认行为带来的窗口焦点抖动不重开 */
+        hideTpsTip(); return;
+      }
       if (rstTipFor) { hideRstTip(); return; }
       if (subTipFor) { hideSubTip(); return; }
       if (quotaTipFor) { hideQuotaTip(); return; }
