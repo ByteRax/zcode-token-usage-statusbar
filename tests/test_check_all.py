@@ -802,6 +802,15 @@ class CheckAllShardAndLocateTests(unittest.TestCase):
                 os.environ.pop("PYTHONUTF8", None)
                 self.assertNotEqual(check_all._reuse_key("d" * 64, "v22.0.0"), plain, "时区不同不共用记录")
 
+    def test_node_file_timeout_is_forwarded_to_the_runner(self):
+        rich, = check_all.test_commands("node", ["tests/a.test.cjs"], [], jobs=3, node_file_timeout=12.5)
+        self.assertIn("--test-timeout=12500", rich[2])
+        fallback, = check_all.test_commands("node", ["tests/a.test.cjs"], [], jobs=3,
+                                           concurrency_flag=False, node_file_timeout=12.5)
+        self.assertIn("--test-timeout=12500", fallback[2])
+        plain, = check_all.test_commands("node", ["tests/a.test.cjs"], [], jobs=3, node_file_timeout=0)
+        self.assertNotIn("--test-timeout=0", plain[2])
+
     def _results_dir(self):
         results = self._tmp() / "results"
         patcher = mock.patch.object(check_all._runtime, "results_dir_path", return_value=results)
@@ -1432,6 +1441,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
                  (["--run-timeout", "-5"], "非负的有限秒数"),
                  (["--run-timeout", "nan"], "非负的有限秒数"),
                  (["--run-timeout", "inf"], "非负的有限秒数"),
+                 (["--test-file-timeout", "nan"], "非负的有限秒数"),
+                 (["--node-batch-timeout", "nan"], "非负的有限秒数"),
                  (["--lock-timeout", "nan"], "非负的有限秒数")]
         for argv, message in cases:
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err:
@@ -1715,6 +1726,26 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[结果] FAILED", out.getvalue())
         self.assertEqual({CHILD, GRANDCHILD} - set(killed), set(), "两棵树都要收干净")
 
+    def test_single_node_runner_uses_batch_timeout_instead_of_file_timeout(self):
+        captured = {}
+        real_run_stage = check_all._run_stage
+
+        def capture(steps, *args, **kwargs):
+            captured.update(kwargs)
+            captured["deadline"] = args[4]
+            captured["steps"] = steps
+            return real_run_stage(steps, *args, **kwargs)
+
+        self._patch("_run_stage", side_effect=capture)
+        self._run([], test_outputs=dict(GREEN))
+        node_index = next(index for index, step in enumerate(captured["steps"])
+                          if step[3] == "node-test")
+        self.assertEqual(captured["step_timeouts"],
+                         {node_index: check_all.DEFAULT_NODE_BATCH_TIMEOUT_S})
+        self.assertFalse(captured["halt_on_step_timeout"])
+        self.assertAlmostEqual(captured["deadline"] - time.monotonic(),
+                               check_all.DEFAULT_RUN_TIMEOUT_S, delta=1)
+
     def test_stale_worktree_invalidates_an_otherwise_green_run(self):
         # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证
         # 四次取指纹：预检前（也是拿锁前的复用快路径）、预检后、拿锁后、测试后（相邻两次相同才说明每一段验证的是同一棵树）
@@ -1920,7 +1951,9 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
                 code, out, calls, started, _ = self._run(["--changed", "--base", "fork/main"], test_outputs=GREEN)
         self.assertEqual((code, started), (0, ["node-test", "python-test"]))
         node_cmd, = [c for c in calls if "--test" in c]
-        self.assertEqual(node_cmd[1:], ["--test", f"--test-concurrency={jobs}", "--test-reporter=tap", "tests/js-scan.test.cjs"])
+        self.assertEqual(node_cmd[1:], ["--test", f"--test-concurrency={jobs}", "--test-reporter=tap",
+                                        f"--test-timeout={check_all.DEFAULT_NODE_STEP_TIMEOUT_S * 1000:g}",
+                                        "tests/js-scan.test.cjs"])
         py_cmd, = [c for c in calls if _is_python_test(c)]
         self.assertEqual((py_cmd[2], py_cmd[-1]), ("-c", "tests/test_model_load.py"))
         # 分母是真实发现的测试文件数（随仓库增长），分子是计划选中的数
@@ -1939,7 +1972,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[回退] high_risk_path:inject-main.cjs", out)
         self.assertIn("按完整检查执行", out)
         node_cmd, = [c for c in calls if "--test" in c]
-        self.assertEqual(sorted(node_cmd[4:]), sorted(check_all.relative_test_paths(check_all.node_test_files())),
+        test_files = [part for part in node_cmd if part.startswith("tests/") and part.endswith(".test.cjs")]
+        self.assertEqual(sorted(test_files), sorted(check_all.relative_test_paths(check_all.node_test_files())),
                          "回退后与旧版发现同一个完整文件集合")
         py_cmd, = [c for c in calls if _is_python_test(c)]
         # 全量也走带显式文件清单的运行器（这样全量才能分片）：清单必须与旧版 discover 同一份发现集合
@@ -2765,6 +2799,32 @@ class CheckAllStageTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(records[0]["reason"], "超过时限")
         self.assertNotEqual(records[0]["code"], 0)
         self.assertLess(time.monotonic() - began, 10, "到点即整树终止，不等 30 秒")
+
+    def test_per_step_timeout_terminates_the_step_tree(self):
+        step = self._step("sleepy", "import time; time.sleep(30)")
+        began = time.monotonic()
+        records = check_all._run_stage([step], 1, subprocess.Popen, self._tmp.name,
+                                       step_timeouts={0: 0.3})
+        self.assertEqual(records[0]["reason"], "超过单步时限 0.3 秒")
+        self.assertNotEqual(records[0]["code"], 0)
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_per_step_timeout_stops_starting_pending_steps(self):
+        steps = [self._step("sleepy", "import time; time.sleep(30)"),
+                 self._step("must-not-start", "pass")]
+        records = check_all._run_stage(steps, 1, subprocess.Popen, self._tmp.name,
+                                       step_timeouts={0: 0.3})
+        self.assertEqual(records[0]["reason"], "超过单步时限 0.3 秒")
+        self.assertIsNone(records[1])
+
+    def test_per_step_timeout_can_leave_independent_steps_running(self):
+        steps = [self._step("sleepy", "import time; time.sleep(30)"),
+                 self._step("independent", "pass")]
+        records = check_all._run_stage(steps, 1, subprocess.Popen, self._tmp.name,
+                                       stop_on_fail=False, step_timeouts={0: 0.3},
+                                       halt_on_step_timeout=False)
+        self.assertEqual(records[0]["reason"], "超过单步时限 0.3 秒")
+        self.assertEqual(records[1]["code"], 0)
 
     @unittest.skipIf(os.name == "nt", "受控进程组是 POSIX 专属")
     def test_owned_process_group_is_killed_even_after_the_root_exits(self):

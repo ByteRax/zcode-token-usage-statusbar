@@ -476,7 +476,8 @@ class DevGateModeTests(base._MainFixture, base._HandlerLeakGuard, unittest.TestC
         code, out, calls, started, _ = self._run(["--gate", "--base", "fork/main", "--report-json", str(target)], test_outputs=dict(base.GREEN))
         self.assertEqual((code, sorted(started)), (0, ["node-test", "python-test"]), out)
         node_cmd, = [c for c in calls if "--test" in c]
-        self.assertEqual(sorted(node_cmd[4:]), sorted(check_all.relative_test_paths(check_all.node_test_files())),
+        test_files = [part for part in node_cmd if part.startswith("tests/") and part.endswith(".test.cjs")]
+        self.assertEqual(sorted(test_files), sorted(check_all.relative_test_paths(check_all.node_test_files())),
                          "没有可信账本之前 gate 保守跑完整发现集")
         py_cmd, = [c for c in calls if base._is_python_test(c)]
         self.assertEqual(py_cmd[4:], check_all._impact.discover_test_files(check_all.ROOT)[1])
