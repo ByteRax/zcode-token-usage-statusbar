@@ -649,18 +649,15 @@ test("v413 wiring: boot sweep, cleanup chain, tip shell, prefetch hook and gear 
   assert.ok(tips.includes("Math.max(8, Math.min(Math.round(r.right - tw)"), "tip 左缘 8px 视口钳边缺失");
   const dom = read("06-instance-dom-and-styles.js");
   assert.equal((dom.match(/var VERSION = "v[0-9]+";/g) || []).length, 1, "VERSION 恰一处（防重复声明在运行时改写代际）");
-  assert.ok(/var VERSION = "v713";/.test(dom), "VERSION 未升 v713");
+  assert.ok(/var VERSION = "v726";/.test(dom), "VERSION 未升 v726");
 
-  /* 台账末项＝VERSION 且代际号不重复：撞号顺延时只改 VERSION 漏改台账、或台账写成已占用的旧号，这里必红。
-   * 只收文件头部的台账注释块（代码里别处的「* → vNNN」历史说明不算条目）；版本号后面是空格还是全角括号
-   * （旧式条目如「→ v99（主线并流）」）都算，边界用前瞻而不是写死空格 */
-  const ledgerStart = dom.indexOf("/* VERSION 台账"), ledgerEnd = dom.indexOf("*/", ledgerStart);
-  assert.ok(ledgerStart >= 0 && ledgerEnd > ledgerStart, "VERSION 台账注释块缺失");
-  const ledgerVersions = Array.from(dom.slice(ledgerStart, ledgerEnd).matchAll(/^[ \t]*\* → (v[0-9]+(?:\.[0-9]+)*)(?![0-9.])/gm), (m) => m[1]);
-  assert.ok(ledgerVersions.length > 0, "VERSION 台账条目缺失");
-  assert.equal(ledgerVersions[ledgerVersions.length - 1], "v713", "VERSION 台账末项须等于 VERSION");
-
-  assert.equal(new Set(ledgerVersions).size, ledgerVersions.length, "VERSION 台账代际号重复");
+  /* v723 起台账注释块退役（#849）：VERSION 行自带同行链注释「// vOld old → vNew new」。
+   * 撞号顺延只改 VERSION 漏改链注释、或链注释 new 端与 VERSION 不一致时这里必红。 */
+  const versionLine = dom.match(/var VERSION = "(v[0-9]+)";\s*\/\/ (v[0-9]+) old → (v[0-9]+) new/);
+  assert.ok(versionLine, "VERSION 行缺同行链注释（// vOld old → vNew new）");
+  assert.equal(versionLine[1], "v726", "VERSION 未升 v726");
+  assert.equal(versionLine[2], "v725", "链注释 old 端应为主线已落的 v725");
+  assert.equal(versionLine[3], versionLine[1], "链注释 new 端须等于 VERSION");
   assert.ok(dom.includes(".zusage-upd-note-tip .zu-un-body"), "tip 作用域样式缺失");
   const notes = read("09-instance-settings-and-notes.js");
   assert.ok(notes.includes('typeof pluginRequest === "function") updNotePrefetch()'), "syncUpdate 预取钩子缺失");

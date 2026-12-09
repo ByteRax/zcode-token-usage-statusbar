@@ -1283,3 +1283,10 @@ test('PC4 API: setPump drives the beat and short-circuits the V1 loop; requestSl
   assert.equal(pumps, 0, 'a null pump restores the plain beat');
   h.ctx.zuMascotDispose();
 });
+
+/* v724（每日巡检 2026-12-09 R1，WDA-150）：自由停放飞行里每个物理子步都向会话级长命对象的 rec.dbg 追加调试串，
+ * 从不读取也从不重置——反复甩抛即无界增长。找塔与落塔判定必须直接相邻，中间不得再插逐子步的追加。 */
+test('free-flight stack lookup carries no per-substep debug string accumulation', () => {
+  assert.doesNotMatch(SRC, /\.dbg\b/, 'no debug string is accumulated on the long-lived free-park record');
+  assert.match(SRC, /var tf = zuMascotFindStackTarget\(rec\.actors, a, rec\);\s*\n\s*if \(tf && a\.y >= tf\.y - zuMascotStepH\(tf, a\)\) \{/, 'stack lookup is immediately followed by the landing decision');
+});

@@ -34971,7 +34971,6 @@ var zuPetCompanion = (function () {
           if (a.vy > 0 && rec.actors.length > 1) {
             // v670 下落途中找塔：与 composer 同口径（下落且到达塔顶落点即叠上）；上塔不落盘
             var tf = zuMascotFindStackTarget(rec.actors, a, rec);
-            rec.dbg += " | tf=" + (tf ? tf.kind : "null");
             if (tf && a.y >= tf.y - zuMascotStepH(tf, a)) {
               var impactF = Math.abs(a.vy) * (1000 / 16.6);
               a.flying = false;
@@ -58601,6 +58600,8 @@ function zuRcTopMenuKey(e) {
       ".zu-settings .zu-ep button{font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;border-radius:7px;min-height:36px;padding:6px 12px;white-space:nowrap}.zu-settings .zu-ep-secondary{border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit}.zu-settings .zu-ep-primary{border:1px solid var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));background:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111))}" +
       ".zu-settings .zu-ep button:hover:not(:disabled){filter:brightness(1.08)}.zu-settings .zu-ep button:disabled{opacity:.5;cursor:default}.zu-settings .zu-ep-host-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px;max-height:260px;overflow:auto}.zu-settings .zu-ep-host-grid button{text-align:left;min-width:0;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;display:grid;gap:4px}.zu-settings .zu-ep-host-grid button[aria-pressed=true]{border-color:var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-border,#888)));background:var(--color-secondary,var(--color-card,transparent))}" +
       ".zu-settings .zu-ep-model-row{position:relative;display:flex;align-items:stretch;gap:8px;min-width:0}.zu-settings .zu-ep-model-inputwrap{position:relative;flex:1;min-width:0}.zu-settings .zu-ep-model-inputwrap input{display:block;width:100%;min-width:0}.zu-settings .zu-ep-model-row button{flex:0 0 auto}.zu-settings .zu-ep-host-status:empty,.zu-settings .zu-ep-model-status:empty{display:none}.zu-settings .zu-ep-model-status{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));overflow-wrap:anywhere}.zu-settings .zu-ep-test-status.zu-ep-test-err{color:var(--color-error,#e5534b)}.zu-settings .zu-ep-model-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3;display:flex;flex-direction:column;gap:2px;max-height:246px;overflow-y:auto;overscroll-behavior:contain;padding:4px;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));box-shadow:var(--zu-ui-sh-panel,0 10px 30px rgba(0,0,0,.35));scrollbar-width:thin}.zu-settings .zu-ep-model-list[hidden]{display:none}.zu-settings .zu-ep-model-list::-webkit-scrollbar{width:8px}.zu-settings .zu-ep-model-list::-webkit-scrollbar-thumb{background:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));border-radius:999px}.zu-settings .zu-ep-model-row .zu-ep-model-item{display:block;width:100%;min-height:0;flex:0 0 auto;margin:0;padding:6px 9px;border:0;border-radius:6px;background:none;color:var(--zu-ui-c-text,var(--color-foreground,#fff));font:inherit;font-size:var(--ui-font-size,14px);text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer;filter:none}.zu-settings .zu-ep-model-row .zu-ep-model-item[hidden]{display:none}.zu-settings .zu-ep-model-row .zu-ep-model-item:hover,.zu-settings .zu-ep-model-row .zu-ep-model-item.zu-ep-model-cur{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      /* v724 贴底翻转形态：与基础规则同特异性，靠后置生效（规则顺序即优先级，勿前移） */
+      ".zu-settings .zu-ep-model-list--up{top:auto;bottom:calc(100% + 4px)}" +
       ".zu-settings .zu-ep-allow{display:flex;align-items:flex-start;gap:10px;padding:0;margin:0}.zu-settings .zu-ep-allow>input{order:0;flex:0 0 28px;margin:2px 0 0}.zu-settings .zu-ep-allow span{flex:1;min-width:0;display:grid;gap:4px}.zu-settings .zu-ep-allow em{font-style:normal;font-weight:400;max-width:none;width:100%;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-warning{padding:8px 10px;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#b99445));border-radius:6px;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-remove{border:0;background:transparent;color:inherit}.zu-settings .zu-ep-hosts{min-height:32px;padding:4px 10px}.zu-settings .zu-ep select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#888)));outline-offset:2px}" +
       /* v521 会话上下文卡与授权对话框（prompt-enhance.md（git 历史）「会话上下文」）：子控件网格随流换行，
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
@@ -60780,6 +60781,7 @@ function zuRcTopMenuKey(e) {
     }
     function syncSettingsScroll() {
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // 合并自原重复的 panel scroll 监听（满足 CV-03 监听预算，签名去重幂等）
+      if (typeof epModelMenuPlace === "function") { try { epModelMenuPlace(); } catch (e) { } }   // v724：增强模型下拉开着时随设置滚动重判展开方向（复用本监听；菜单关着即返回，出错不殃及下文的导航断点与「更多」指示）
       var scrollBox = panel.querySelector(".zu-settings-body");
       if (!scrollBox) return;
       /* v566 三档导航断点：按面板实测宽切换，仅变化时写类名。
@@ -63760,7 +63762,7 @@ function zuRcTopMenuKey(e) {
         V + ' .zu-scope-btn{appearance:none!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;background:transparent!important;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;border-radius:999px!important;padding:2px 9px!important;cursor:pointer!important;white-space:nowrap!important}' +
         V + ' .zu-scope-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.12)))!important;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important}' +
         V + ' .zu-scope-btn:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
-        V + ' .zu-scope-pop{position:absolute!important;right:0!important;top:calc(100% + 4px)!important;max-width:100%!important;width:max-content!important;padding:7px 10px!important;border-radius:7px!important;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))!important;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:1.45!important;z-index:4!important;box-shadow:0 6px 14px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.2)))!important;overflow-wrap:anywhere!important}' +
+        V + ' .zu-scope-pop{box-sizing:border-box!important;position:absolute!important;right:0!important;top:calc(100% + 4px)!important;max-width:100%!important;width:max-content!important;padding:7px 10px!important;border-radius:7px!important;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))!important;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:1.45!important;z-index:4!important;box-shadow:0 6px 14px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.2)))!important;overflow-wrap:anywhere!important}' +
         V + ' .zu-comp-bar{height:3px!important;border-radius:3px!important;margin-top:3px!important;background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;overflow:hidden!important}' +
         V + ' .zu-comp-fill{display:block!important;height:100%!important;border-radius:inherit!important}' +
         V + ' .zu-comp-bar.zu-comp-think .zu-comp-fill{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
@@ -71118,7 +71120,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
      * ↑↓ 环绕高亮 + Enter 选中，Esc（菜单开着才 stopPropagation）/外点（document 捕获
      * pointerdown，open 挂 close 摘）/focusout 关闭；选中经合成 input 事件走既有脏状态与测试区
      * 失效链，手输能力不变。VM 切片纪律：面板桩可能缺 setAttribute/addEventListener，逐点守卫。 */
-    var epModelMenu = { open: false, index: -1, outside: null, supp: false };
+    var epModelMenu = { open: false, index: -1, outside: null, supp: false, up: false };
     function epModelItem(id) {
       var item = document.createElement("button");
       item.type = "button"; item.className = "zu-ep-model-item"; item.tabIndex = -1;   // 项不走 Tab 序（↑↓ 导航），Tab 离开输入框经 focusout 关菜单
@@ -71129,6 +71131,30 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     function epModelMenuOutsideOff() {
       if (epModelMenu.outside && typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("pointerdown", epModelMenu.outside, true);
       epModelMenu.outside = null;
+    }
+    /* v724 贴底翻转：候选列表在滚动流内向下展开，输入框下方可视空间不足时会被 .zu-settings-body 裁掉
+     * （实测 900×500 窗、输入框距滚动体底 120px 时 246px 的列表裁掉 130px）。开菜单与设置滚动时按下方／上方
+     * 可视空间择优：下方放不下且上方更宽裕就向上展开，所选一侧仍放不下就限高让列表内部滚动；关闭即复位。
+     * 不新增 scroll 监听（CV-03 只许减少）：滚动重判挂在 06 的 syncSettingsScroll 上，菜单关着即返回。 */
+    function epModelMenuPlace() {
+      if (typeof epModelMenu === "undefined" || !epModelMenu || !epModelMenu.open) return;   // 菜单关着即返回；typeof 守卫兼容只带本函数的切片沙箱
+      var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
+      if (!input || !list || !input.getBoundingClientRect || !list.getBoundingClientRect) return;
+      var body = panel.querySelector(".zu-settings-body");
+      var ir = input.getBoundingClientRect(), vh = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : Infinity;
+      var below = vh - ir.bottom, above = ir.top;
+      if (body && body.getBoundingClientRect) {
+        var br = body.getBoundingClientRect();
+        below = Math.min(below, br.bottom - ir.bottom);
+        above = Math.min(above, ir.top - br.top);
+      }
+      var need = Math.min(246, list.scrollHeight + 2), up = below < need && above > below;
+      var cap = Math.max(96, Math.floor((up ? above : below) - 4));
+      if (up !== epModelMenu.up) {
+        epModelMenu.up = up;
+        if (list.classList && list.classList.toggle) list.classList.toggle("zu-ep-model-list--up", up);
+      }
+      if (list.style && list.style.maxHeight !== (cap < 246 ? cap + "px" : "")) list.style.maxHeight = cap < 246 ? cap + "px" : "";
     }
     function epModelListReset() {
       epModelMenu.open = false; epModelMenu.index = -1; epModelMenuOutsideOff();
@@ -71146,6 +71172,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (list) list.hidden = true;
       var input = panel.querySelector(".zu-ep-model");
       if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+      epModelMenu.up = false;   // v724：复位贴底翻转
+      if (list && list.classList && list.classList.remove) list.classList.remove("zu-ep-model-list--up");
+      if (list && list.style) list.style.maxHeight = "";
     }
     function epModelMenuVisible(list) {
       var out = [];
@@ -71176,11 +71205,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
       if (!input || !list || !list.children.length) { epModelMenuClose(); return; }
       if (!epModelMenuSync(input)) { epModelMenuClose(); return; }
-      if (epModelMenu.open) return;
+      if (epModelMenu.open) { epModelMenuPlace(); return; }   // v724：已开时按子串过滤后列表变矮，重判方向
       epModelMenu.open = true; epModelMenu.index = -1;
       epModelMenuHighlight(epModelMenuVisible(list));   // 重开全灭旧高亮：过滤/Esc 循环后残影行不再带 cur/aria-selected
       list.hidden = false;
       if (input.setAttribute) input.setAttribute("aria-expanded", "true");
+      epModelMenuPlace();   // v724：先按当前滚动位置定方向与限高，再挂外点监听
       if (typeof document !== "undefined" && document.addEventListener) {
         epModelMenu.outside = function (e) {
           if (typeof inactive === "function" && inactive()) { epModelMenuOutsideOff(); return; }   // 实例已销毁（热重载换代）自摘，不留 document 级残留
