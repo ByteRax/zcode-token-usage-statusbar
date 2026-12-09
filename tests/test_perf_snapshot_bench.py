@@ -100,18 +100,21 @@ class PerfSnapshotBenchStdioTests(unittest.TestCase):
             err_wrap.detach()
         self.assertEqual(out.getvalue(), "中国标准时间".encode("utf-8"))
         self.assertEqual(err.getvalue(), "巡检：失败".encode("utf-8"))
-        # errors="replace"：UTF-8 编不出的孤立代理项写成 ? 而不是抛 UnicodeEncodeError（去掉 errors 参数即红）
-        out2 = io.BytesIO()
+        # errors="replace"：UTF-8 编不出的孤立代理项写成 ? 而不是抛 UnicodeEncodeError（去掉 errors 参数即红）。
+        # 两路都换成假流：pin 会就地改写传入的流，只换 stdout 的话测试进程真实的 stderr 会被改成 UTF-8 且不还原
+        out2, err2 = io.BytesIO(), io.BytesIO()
         wrap2 = io.TextIOWrapper(out2, encoding="gbk")
-        saved_stdout = sys.stdout
+        wrap2err = io.TextIOWrapper(err2, encoding="gbk")
+        saved_streams = sys.stdout, sys.stderr
         try:
-            sys.stdout = wrap2
+            sys.stdout, sys.stderr = wrap2, wrap2err
             bench.pin_utf8_stdio()
             sys.stdout.write("\ud800")
             sys.stdout.flush()
         finally:
-            sys.stdout = saved_stdout
+            sys.stdout, sys.stderr = saved_streams
             wrap2.detach()
+            wrap2err.detach()
         self.assertEqual(out2.getvalue(), b"?")
 
 
