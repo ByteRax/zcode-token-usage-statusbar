@@ -100,7 +100,7 @@ test('v412 每卡理想宽度：turn 540 / session 600 / today 600 / project 760
 });
 
 test('v638 趋势宽档：分析面 rank/trend/modelrank 时 turn 680 / session 760 / today 820 / project 900（有图表能力但未开趋势仍概览宽）', () => {
-  const TREND_W = { turn: 680, session: 760, today: 820, project: 900 };
+  const TREND_W = { turn: 680, session: 820, today: 820, project: 900 };   /* v714：会话累计对齐今日合计宽 */
   const data = projData();
   data.session.project.models = [
     { model: 'glm-big', requests: 1, total: 1, cost_usd: 0.1 },

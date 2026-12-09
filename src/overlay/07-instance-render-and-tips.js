@@ -1871,7 +1871,7 @@
      * v638 起按分析面状态取值——概览（明细/项目/模型）用概览理想宽；rank/trend/
      * modelrank 视图用趋势宽档。不再「有图表能力一律 900」。tools 卡不在响应式范围。 */
     var STAT_TIP_W = { turn: 540, session: 600, today: 600, project: 760, tools: 450 };
-    var STAT_TIP_W_TREND = { turn: 680, session: 760, today: 820, project: 900 };
+    var STAT_TIP_W_TREND = { turn: 680, session: 820, today: 820, project: 900 };   /* v714：会话累计对齐今日合计宽（用户实拍两卡宽差 60px 反馈） */
     /* v661 宽度与视图解耦（2026-12-07 用户实报：三视图切换窗体宽度来回跳、位置随之重定位）：
      * 有图表能力的桌面环境四卡恒用趋势宽档——它是宽档的存在理由（图表控件最多），
      * 明细/排行跟着变宽表格更舒展；宽度恒定后 data-zu-w 不随视图变，positionTip 不再
