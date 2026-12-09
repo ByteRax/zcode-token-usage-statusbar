@@ -428,7 +428,17 @@ def parse_scenarios(value, mode):
     return names
 
 
+def pin_utf8_stdio():
+    """报告含非 ASCII（run.timezone 取 time.tzname，中文 Windows 上是「中国标准时间」）：区域默认代码页下
+    管道 stdout 写出的是 GBK 字节，按 UTF-8 读的调用方（tests/test_perf_snapshot_bench.py）在读线程里
+    就解码失败。与 zusage.py 的 serve 入口同款钉死两路 stdio；只换编码，不动底层缓冲与换行。"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv=None):
+    pin_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scale", type=int, default=100000)
     parser.add_argument("--samples", type=int, default=20)

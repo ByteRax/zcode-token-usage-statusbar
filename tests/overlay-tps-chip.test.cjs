@@ -344,16 +344,17 @@ test('v469: 带轮表的速度整卡带「打开设置」并打开面板（精�
   // 源码锁：cfgBtn 只在精简速率 chip 的调用点传入
   // cfgBtn 只在精简速率 chip 的调用点传入。两道锁（review 两轮抓回：只读 11 分片的字面锁挡不住 07 分片的条面调用点，
   // 按字面量 "cfgBtn: true" 数数也挡不住 "cfgBtn:true"、"cfgBtn: 1" 与对象简写等价写法）：
-  // ① 标识符锁：除读它的 04 视图分片、只在台账注释里提到它的 06 分片、唯一传入它的 11 分片外，任何分片
-  //   不得出现标识符 cfgBtn（条面/药丸速度卡的两个调用点在 07 分片）；11 分片里恰好出现 1 次，且写成 cfgBtn\s*:\s*true
+  // ① 标识符锁：除读它的 04 视图分片、唯一传入它的 11 分片外，任何分片不得出现标识符 cfgBtn
+  //   （条面/药丸速度卡的两个调用点在 07 分片；v715 起 VERSION 台账迁出 06 分片，06 再出现 cfgBtn——
+  //   连注释带代码——即红）；11 分片里恰好出现 1 次，且写成 cfgBtn\s*:\s*true
   const dir = path.join(__dirname, '..', 'src', 'overlay');
   const shards = fs.readdirSync(dir).filter(f => f.endsWith('.js')).map(f => [f, fs.readFileSync(path.join(dir, f), 'utf8')]);
   const withIdent = shards.filter(([, s]) => /\bcfgBtn\b/.test(s)).map(([f, s]) => [f, s.split('\n').filter(l => /\bcfgBtn\b/.test(l))]);
-  assert.deepEqual(withIdent.map(([f]) => f).sort(), ['04-speed-v3-view.js', '06-instance-dom-and-styles.js', '11-instance-toolbar-chips.js'],
-    '标识符 cfgBtn 只出现在读它的 04 视图分片、台账注释所在的 06 分片与唯一传入它的 11 分片');
-  for (const l of withIdent.find(([f]) => f === '06-instance-dom-and-styles.js')[1]) assert.ok(/^\s*\*/.test(l), '06 分片里的 cfgBtn 只在台账注释行：' + l.trim().slice(0, 40));
-  assert.equal(withIdent.find(([f]) => f === '11-instance-toolbar-chips.js')[1].length, 1, '11 分片里恰一处');
-  assert.match(shards.find(([f]) => f === '11-instance-toolbar-chips.js')[1], /\bcfgBtn\s*:\s*true\b/, '11 分片那一处是 cfgBtn: true');
+  assert.deepEqual(withIdent.map(([f]) => f).sort(), ['04-speed-v3-view.js', '11-instance-toolbar-chips.js'],
+    '标识符 cfgBtn 只出现在读它的 04 视图分片与唯一传入它的 11 分片');
+  const src11 = shards.find(([f]) => f === '11-instance-toolbar-chips.js')[1];
+  assert.equal((src11.match(/\bcfgBtn\b/g) || []).length, 1, '11 分片里恰一处（按出现次数计：同一行再写一处也红）');
+  assert.match(src11, /\bcfgBtn\s*:\s*true\b/, '11 分片那一处是 cfgBtn: true');
   // ② 行为锁：把 07 分片两个条面调用点的实参表达式原样求值，断言 options 对象没有 cfgBtn 键
   const src07 = shards.find(([f]) => f === '07-instance-render-and-tips.js')[1];
   const splitArgs = text => {   // 顶层逗号切分（跳过字符串与嵌套括号）

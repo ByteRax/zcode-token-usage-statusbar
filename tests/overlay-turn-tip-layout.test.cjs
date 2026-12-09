@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
+const { sliceOverlay, getNamedSlice, readOverlayPart, stripKeyframes } = require('./helpers/overlay-extract.cjs');
 
 /* v638「本轮」tooltip Inspector 3.0 结构回归（v711 3.1 增量 supersede specs/stat-inspector-3.md §10）：
  * 卡内结构——statHead 标题行（范围说明=.zu-scope-btn/.zu-scope-pop，§10.4）→ zu-ins-core
@@ -70,7 +70,11 @@ test('v299 turn tip: 540 wide auto-height scoped style with hygiene guards', () 
   assert.match(style, /box-sizing:border-box!important/);
   // 作用域隔离：每条规则的选择器都必须锚定本轮卡（zu-turn-* 自有类或 --turn/:has 作用域），
   // 裸 .zu-stat-* / .tip / .tbody 选择器会波及其余五张统计卡=红
-  for (const rule of style.replace(/^<style>/, '').replace(/<\/style>$/, '').split('}')) {
+  // v715 起样式串带骨架动画：@keyframes 是全局命名定义而非选择器规则，按 zu 命名空间与「被本卡引用」受检后再逐条查越域
+  const { css: kfFree, names: kfNames } = stripKeyframes(style);
+  for (const name of kfNames) assert.match(name, /^zu(?:-|[A-Z0-9])/, 'keyframes 须走 zu 命名空间: ' + name);
+  for (const name of kfNames) assert.match(kfFree, new RegExp('(?:^|[^\\w-])' + name + '(?![\\w-])'), 'keyframes 未被本卡样式引用: ' + name);
+  for (const rule of kfFree.replace(/^<style>/, '').replace(/<\/style>$/, '').split('}')) {
     const sel = rule.split('{')[0].trim();
     if (!sel || sel.startsWith('@media')) continue;   // v412：@media 前导片段非选择器，内部规则各自成片段受检
     assert.ok(
