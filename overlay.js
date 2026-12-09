@@ -57614,7 +57614,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v723";   // v722 old → v723 new
+    var VERSION = "v725";   // v723 old → v725 new
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -60604,16 +60604,16 @@ function zuRcTopMenuKey(e) {
         '</div>' +
       '</div>' +
       '</div>' +
-      /* v613 排查弹框（v618 重做为统计详情同款模态卡）：自动核销事件环（主进程内存 30 条，随额度视图下发）；
+      /* v613 排查弹框（v618 重做为统计详情同款模态卡）：自动核销事件环（v725 起主进程本地环 100 条、落盘 runtimeDir/arc-log.json，随额度视图下发，重启延续）；
          背板 fixed 居中，× / 遮罩关闭；时间到秒，核销成功行附重置前/后剩余。v618 曾丢本闭合：
          参数卡未关导致弹框与后续行全嵌进 .zu-auto-reset-params（置灰/pointer-events 连坐） */
       '<div class="zu-arc-logdlg" hidden><div class="zu-arc-logcard" role="dialog" aria-modal="true" aria-label="' + L("自动核销记录", "Auto-use log") + '">' +
       '<div class="zu-arc-loghead"><span class="zu-arc-logico"></span>' +
-      '<span class="zu-arc-logttl">' + L("自动核销记录", "Auto-use log") + '</span><span class="zu-arc-logsub">' + L("最近 30 条", "Last 30 entries") + '</span>' +
+      '<span class="zu-arc-logttl">' + L("自动核销记录", "Auto-use log") + '</span><span class="zu-arc-logsub">' + L("最近 100 条", "Last 100 entries") + '</span>' +
       '<button type="button" class="zu-arc-logdlg-close" aria-label="' + L("关闭", "Close") + '">\u00d7</button></div>' +
       '<div class="zu-arc-logscroll"><table class="zu-arc-logtbl"><thead><tr><th>' + L("时间", "Time") + '</th><th>' + L("事件", "Event") + '</th><th>' + L("说明", "Detail") + "</th></tr></thead><tbody></tbody></table>" +
       '<div class="zu-arc-logempty" hidden>' + L("暂无记录。", "No entries yet.") + "</div></div>" +
-      '<div class="zu-arc-logfoot">' + L("记录仅存本机内存（最多 30 条），重启清零。", "Entries live in memory only (up to 30) and clear on restart.") + "</div>" +
+      '<div class="zu-arc-logfoot">' + L("记录仅存本机 arc-log.json 文件（最多 100 条），重启保留。", "Entries are kept in the local arc-log.json file (up to 100) and survive restarts.") + "</div>" +
       "</div></div>" +
       /* v523（issue #587）：后台运行中标识显示开关。关闭后插件完全不注入标识、行首恢复宿主原生内容；
          纯渲染端偏好，下一个对账周期（≤1200ms）即生效，无需重启（v583 自通用区迁入） */

@@ -342,8 +342,8 @@ function resetStatusBody(cardsMin, lastUsedSec) {
 }
 const USE_OK = JSON.stringify({ code: 0, msg: "操作成功", data: { used: true }, success: true });
 
-function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsInMs = 3 * HOUR, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false, onUpdate = null } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
+function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsInMs = 3 * HOUR, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false, onUpdate = null, dirOverride = null } = {}) {
+  const dir = dirOverride || fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
   const writeCfg = (obj) => {
     const doc = { auto_reset_card: obj, other_key: 1, pad: ".".repeat(JSON.stringify(obj).length % 7) };   // pad 在 JSON 内部：长度必变且仍可解析
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(doc, null, 1));
@@ -1029,4 +1029,125 @@ test("auto-reset external sync: still syncs chips while the config is broken (ru
   assert.equal(qc(), 2); assert.equal(sc(), 7);
   assert.equal(h.calls.filter((c) => c.kind === "use").length, 0);
   fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+/* ---------- 记录日志落盘：runtimeDir/arc-log.json 跨重启延续（内存环 30 → 本地环 100） ---------- */
+const arcPathOf = (dir) => path.join(dir, "arc-log.json");
+function readArcLog(dir) {
+  return JSON.parse(fs.readFileSync(arcPathOf(dir), "utf8"));
+}
+function writeArcLog(dir, arr) {
+  fs.writeFileSync(arcPathOf(dir), JSON.stringify(arr));
+}
+function bareClient(dir) {   // 同 runtimeDir 二次装配：模拟重启/热换（只读回，不 tick）
+  return Q.createQuotaClient({
+    env: Object.assign({}, ENV), now: () => Date.now(),
+    credsPath: "/virtual/credentials.json", settingPath: path.join(dir, "no-setting.json"),
+    readFile: () => ({}), runtimeDir: dir,
+    fetchImpl: () => Promise.resolve({ status: 404, headers: { get: () => null }, text: async () => "{}" }),
+  });
+}
+
+test("auto-reset arc log: events persist to runtimeDir/arc-log.json and restore on reassembly", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")), "use should be called");
+  assert.ok(await waitFor(() => h.client.view().autoReset.log.some((e) => e.k === "ok")), "核销成功在案");
+  const disk = readArcLog(h.dir);   // arcLog 内落盘是同步的：事件在案即可读
+  assert.ok(disk.length >= 2, "hit/ok 已落盘");
+  assert.equal(disk.filter((e) => e.k === "ok").pop().via, "used", "via 附加键随行落盘");
+  assert.equal(disk.filter((e) => e.k === "ok").pop().bf, 2, "bf 补齐即落盘（独立于 af 结算点）");
+  const okE = h.client.view().autoReset.log.filter((e) => e.k === "ok").pop();
+  assert.equal(okE.bf, 2, "push 后就地补 bf");
+  assert.ok(await waitFor(() => typeof okE.af === "number"), "首次新鲜结算补 af");
+  const dok = readArcLog(h.dir).filter((e) => e.k === "ok").pop();
+  assert.equal(dok.bf, 2, "bf 补齐点已再落盘");
+  assert.equal(dok.af, okE.af, "af 补齐点已再落盘");
+  const b = bareClient(h.dir);   // 重新装配：历史记录读回延续
+  const blog = b.view().autoReset.log;
+  assert.equal(blog.length, disk.length, "读回条数 == 末次写盘条数");
+  assert.equal(blog.filter((e) => e.k === "ok").pop().at, disk.filter((e) => e.k === "ok").pop().at, "ok 行时间戳一致");
+  if (process.platform !== "win32") assert.equal(fs.statSync(arcPathOf(h.dir)).mode & 0o777, 0o600, "0600（与同目录 secrets 收敛一致）");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset arc log: load drops malformed entries, caps at 100 keeping the newest tail", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-load-"));
+  const seed = [];
+  for (let i = 0; i < 120; i++) seed.push({ at: 1000 + i, k: "old" + i, p: i, x: "e" + i });
+  seed.push({ at: "no", k: "bad-at" }, { k: "no-at" }, { at: 888888, k: 42 }, null, "junk");
+  const extra = {};
+  extra.via = "used";   // 键序=插入序：via 先登记进前 8 个名额，f0–f9 只再收 7 个
+  for (let i = 0; i < 10; i++) extra["f" + i] = "v";
+  seed.push(Object.assign({ at: 999999, k: "x".repeat(99), s: "y".repeat(99), obj: { a: 1 }, nil: null }, extra));
+  writeArcLog(dir, seed);
+  const log = bareClient(dir).view().autoReset.log;
+  assert.equal(log.length, 100, "超限截尾留最新 100");
+  assert.equal(log[0].k, "old21", "121 条有效里最旧 21 条连同 5 个坏条目被剔");
+  const weird = log[log.length - 1];
+  assert.equal(weird.k, "x".repeat(24), "超长 k 截到 24");
+  assert.equal(weird.via, "used", "短字符串附加键回灌");
+  assert.equal(weird.s, "y".repeat(80), "超长字符串截到 80");
+  assert.ok(!("obj" in weird) && !("nil" in weird), "对象/空值附加键丢弃");
+  assert.equal(Object.keys(weird).filter((k) => ["at", "k", "p", "x"].indexOf(k) < 0).length, 8, "附加键最多回灌 8 个");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("auto-reset arc log: corrupt file fails open, next event re-persists validly", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-bad-"));
+  fs.writeFileSync(arcPathOf(dir), "{oops");
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, dirOverride: dir });
+  assert.deepEqual(h.client.view().autoReset.log, [], "损坏文件按空环启动，不抛");
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")), "链路照常");
+  assert.ok(Array.isArray(readArcLog(dir)) && readArcLog(dir).length >= 2, "下一事件起重写合法文件");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("auto-reset arc log: restored history survives new events; disk append trims at 100", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-trim-"));
+  const seed = [];
+  for (let i = 0; i < 99; i++) seed.push({ at: 5000 + i, k: "seed" + i, p: null, x: "" });
+  writeArcLog(dir, seed);
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, dirOverride: dir });
+  assert.equal(h.client.view().autoReset.log.length, 99, "重启前 99 条读回");
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.log.some((e) => e.k === "ok")), "本轮核销成功");
+  const disk = readArcLog(dir);
+  assert.equal(disk.length, 100, "99+hit+ok=101 → 磁盘同样截到 100");
+  assert.equal(disk[0].k, "seed1", "最旧一条被挤出");
+  assert.equal(disk[98].k, "hit");
+  assert.equal(disk[99].k, "ok", "新会话事件接在历史之后");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("auto-reset arc log: veto (no-ok) events persist on their own write point", async () => {
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, recheckPercent: 30 });   // 复核 30% < 98：命中被否决，只记 veto 不记 ok
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.log.some((e) => e.k === "veto")), "veto 在案");
+  assert.equal(h.calls.some((c) => c.kind === "use"), false, "未烧卡");
+  assert.ok(readArcLog(h.dir).some((e) => e.k === "veto"), "无 ok 路径的事件靠 arcLog 自身写点落盘");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset arc log: hostile prototype-chain keys in the file never leak into entries", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-proto-"));
+  fs.writeFileSync(arcPathOf(dir), '[{"at":1,"k":"old"},{"at":2,"k":"proto","__proto__":{"polluted":1},"constructor":"c","toString":"t","hasOwnProperty":"h"},"junk-str"]');
+  const log = bareClient(dir).view().autoReset.log;
+  assert.equal(log.length, 2, "非对象条目剔除、两条有效回灌");
+  assert.equal([].concat(Object.keys(log[1])).sort().join(","), "at,k,p,x", "只留基础四键（原型链键名全被 in 守卫拦下）");
+  assert.equal({}.polluted, undefined, "无全局原型污染");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("auto-reset arc log: persistence failures never touch the main chain", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-ro-"));
+  fs.mkdirSync(arcPathOf(dir));   // 记录文件位被占成目录：读 EISDIR、rename 失败，必须全部静默
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, dirOverride: dir });
+  assert.deepEqual(h.client.view().autoReset.log, [], "读失败按空环");
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")), "核销主链照常");
+  assert.ok(await waitFor(() => h.client.view().autoReset.log.some((e) => e.k === "ok")), "事件照记（仅内存）");
+  assert.ok(fs.statSync(arcPathOf(dir)).isDirectory(), "磁盘位未被破坏");
+  fs.rmSync(dir, { recursive: true, force: true });
 });
