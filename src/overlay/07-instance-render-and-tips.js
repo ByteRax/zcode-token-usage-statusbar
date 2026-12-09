@@ -2841,7 +2841,7 @@
     function statRankShareText(val, den) {
       if (den == null || !(den > 0) || typeof val !== "number" || !isFinite(val) || val < 0) return "";
       var pct = Math.round(val / den * 100);
-      return pct > 0 ? pct + "%" : "";
+      return pct > 0 ? pct + "%" : "<1%";   /* v723b（用户实报）：不足 1% 明示 <1%，不再静默消失 */
     }
     function statRankPrimary(m1, k) {
       if (k === "requests") return { text: countFmt(m1.requests || 0), raw: String(m1.requests || 0) };
@@ -2867,7 +2867,7 @@
       var val = k === "requests" ? m1.requests : (k === "cost" ? m1.cost_usd : (k === "avg_tps" ? m1.avg_tps : m1.total));   /* v674.2：avg_tps 条宽用速度值（复审 m-4 断言抓到的真缺陷：曾用 total 算条宽恒满格） */
       var additive = k !== "avg_tps";
       var barW = 0, share = additive ? statRankShareText(val, den) : "";
-      if (den != null && den > 0 && typeof val === "number" && isFinite(val) && val > 0) barW = Math.min(100, Math.round(val / den * 100));
+      if (den != null && den > 0 && typeof val === "number" && isFinite(val) && val > 0) barW = Math.max(1, Math.min(100, Math.round(val / den * 100)));   /* v723b（用户实报）：round 到 0 曾让 fill 无 width 样式默认撑满=满格假象，正份额至少 1% */
       var l2r = "";
       if (share) l2r += '<span>' + ttEsc(share) + '</span>';
       if (state.cost && typeof m1.cost_usd === "number" && isFinite(m1.cost_usd)) {
@@ -2879,7 +2879,7 @@
         '<div class="zu-mr-l1"><i class="zu-mr-dot ' + colorCls + '"></i>' +
         '<span class="zu-mr-name zu-model-fit" title="' + escAttr(name) + '">' + ttEsc(name) + '</span>' +
         '<span class="zu-mr-val"' + (primTitle ? ' title="' + primTitle + '"' : "") + '>' + ttEsc(prim.text) + '</span></div>' +
-        '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '"' + (barW > 0 ? ' style="width:' + barW + '%"' : "") + '></i></div>' +
+        '<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill ' + colorCls + '" style="width:' + barW + '%"' + '></i></div>' +
         /* v719b（用户实报）：模型排行辅助行的 t/s 数值改「均速」同款档位色——v660 注释
          * 说好的「调用方按 tpsBand 十档包 span」一直没做，此处对齐均速 KPI 形态
          * （<b class="档位类">数值</b> t/s）；无效值退 modelTpsText 的「—」纯文本。 */
