@@ -57614,7 +57614,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v725";   // v723 old → v725 new
+    var VERSION = "v726";   // v725 old → v726 new
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -61743,11 +61743,12 @@ function zuRcTopMenuKey(e) {
       var k = view.kind, lab = "", val = "", unit = "", glue = false, unitGlue = false, cntFace = false;
       if (k === "subagent") {
         /* v713（用户规格「运行状态图标语义化、数量与速度分离」）：条面/药丸去掉「子」/「子·」前缀——
-         * 单子代理=机器人图标 + 数值 + 单位；并行 ≥2 的数量改走正常基线排列（标签槽出等宽低强调
-         * 数字，不再是图标角标/悬浮上标），与速度不粘连。单位按 v485 口径放得下就带：无数量面腾出了
+         * 单子代理=机器人图标 + 数值 + 单位；并行 ≥2 的数量改走正常基线排列（标签槽出低强调
+         * xN 计数，不再是图标角标/悬浮上标），与速度不粘连。单位按 v485 口径放得下就带：无数量面腾出了
          * 旧标签位（≤6 字符带，无头 Chrome 按真函数+宿主 CSS 量宽：1286.5+t/s 三 item 63.0px ≤
-         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面沿用 ≤5 字符
-         * （6 字符 1286.5 + 数量 + 单位超出 6.6em，按 §5 顺序先让单位）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
+         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面 ≤4 字符
+         * （xN 两字符进标签槽后 5 字符 181.5+单位超出：实量 x2+181.5+t/s=74.5px > 73.4px，
+         * label 被省略成「x…」数量反而丢——按 §5 顺序先让单位，与六字符 1286.5 让位同则）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
          * 「子」标识、不显数量、不伪造 0。精简 chip（autoWidth、无图标）保留「子」语义标识：
          * 单子=「子·」/「子」贴紧（沿用 v461 长度制）、多子改基线「子×N」（v683 上标退役）。 */
         val = zuSpNum(view.speedValue, true);   // v452：格面不带 ≈（估算靠流光与全称区分）
@@ -61757,7 +61758,7 @@ function zuRcTopMenuKey(e) {
           else { lab = val.length < 6 ? L("子·", "Ag·") : L("子", "A"); glue = true; }   // 标签与数值贴紧：zuSpeedFaceHtml 给标签加 zu-sp-glue
           if (val) { unit = "t/s"; unitGlue = true; }   // chip 按内容定宽：恒带单位
         } else if (val) {
-          if (subCnt) { lab = String(subCnt); cntFace = true; if (val.length <= 5) { unit = "t/s"; unitGlue = true; } }
+          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (val.length <= 4) { unit = "t/s"; unitGlue = true; } }
           else if (val.length <= 6) { unit = "t/s"; unitGlue = true; }
         } else {
           lab = L("子", "A");
@@ -61799,7 +61800,7 @@ function zuRcTopMenuKey(e) {
        * 精简 chip（autoWidth）不在此列：它按内容定宽，中等档本来就是按「Think 23:59:59」标定的，状态词放得下 */
       else if (!autoWidth && unit === "" && typeof view.elapsedMs === "number" && view.elapsedMs >= 3600000) lab = "";
       var face = { label: lab, value: val, unit: unit, glue: glue };
-      if (cntFace) face.cnt = true;   // v713：条面并行数量走标签槽（低强调等宽数字，非角标/上标）
+      if (cntFace) face.cnt = true;   // v713：条面并行数量走标签槽（低强调 xN 计数，非角标/上标）
       if (unitGlue) face.unitGlue = true;   // v485：只有带单位的子代理面带 unitGlue（其余面的对象形状不变）
       if (view.avgFace) face.avg = true;   // v476：只有会话均兜底面带 avg（其余面的对象形状不变）
       return face;
@@ -61814,7 +61815,7 @@ function zuRcTopMenuKey(e) {
       if (!f) return "";
       /* v461：精简 chip 单子代理面（glue）的标签与数值贴紧——zu-sp-glue 用负外边距抵消 .zu-live 的
        * gap（06 分片）；v485：子代理面的单位贴紧（zu-sp-unit-glue），v711 起抵消后留 3px；
-       * v713：条面并行数量走标签槽（zu-sp-cnt，低强调等宽数字） */
+       * v713：条面并行数量走标签槽（zu-sp-cnt，低强调 xN 计数） */
       var glue = !!f.glue;
       return '<span class="zu-sp-label' + (f.cnt ? " zu-sp-cnt dim" : "") + (glue ? " zu-sp-glue" : "") + (f.avg ? " zu-sp-avg" : "") + '">' + ttEsc(f.label) +
         '</span><span class="zu-sp-val">' + ttEsc(f.value) + '</span>' +

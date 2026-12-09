@@ -45,13 +45,13 @@ test('展示模型住在 html() 切片夹具共用的渲染助手区（ttEsc→s
 test('zuSpeedFace: 八态标签/数值/单位（zh），只读结构化字段', () => {
   const m = model('zh');
   // v713：条面/药丸子代理面去「子」前缀——单子=数值+单位；并行 ≥2 数量走标签槽（低强调等宽数字，
-  // 与速度不粘连）。单位按 v485 口径放得下就带：无数量面 ≤6 字符、带数量面 ≤5 字符（1286.5+数量+单位
-  // 超 6.6em，按空间顺序先让单位）。精简 chip 保留「子」语义：单子=「子·」/「子」贴紧、多子=基线「子×N」
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('3', '128.6', 't/s', false, true, true), '五字符数值：数量 + 单位');
+  // 与速度不粘连）。单位按 v485 口径放得下就带：无数量面 ≤6 字符、带数量面 ≤4 字符（xN 进标签槽后
+  // 5 字符+单位超 6.6em，按空间顺序先让单位）。精简 chip 保留「子」语义：单子=「子·」/「子」贴紧、多子=基线「子×N」
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true), '五字符数值：数量 + 单位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 128.6 })), FACE('', '128.6', 't/s', false, true), '单子代理：无「子」前缀、无数量 1');
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 })), FACE('12', '1286.5', '', false, false, true), '六字符数值带数量：单位让位（两位数展示层照常，不改采集上限）');
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 })), FACE('x12', '1286.5', '', false, false, true), '六字符数值带数量：单位让位（两位数展示层照常，不改采集上限）');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 1286.5 })), FACE('', '1286.5', 't/s', false, true), '无数量面腾出旧标签位：六字符也带单位');
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 28.8 })), FACE('3', '28.8', 't/s', false, true, true), '四字符以内：数量 + 单位');
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 28.8 })), FACE('x3', '28.8', 't/s', false, true, true), '四字符以内：xN 计数 + 单位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 173.4 }, true)), FACE('子×3', '173.4', 't/s', false, true), '精简 chip 按内容定宽：恒带单位；并行 ≥2 基线「子×N」（v683 上标退役）');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: null })), FACE('子', '', '', false), '无有效数值兜底：保留「子」标识、不显数量、不伪造 0');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'explore', elapsedMs: 3200 })), FACE('查阅', '03s'));
@@ -80,8 +80,8 @@ test('zuSpeedFace: 八态标签/数值/单位（zh），只读结构化字段', 
 
 test('zuSpeedFace: 英文标签', () => {
   const m = model('en');
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('3', '128.6', 't/s', false, true, true), '英文条面同样去前缀：数量走标签槽');
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 1286.5 })), FACE('3', '1286.5', '', false, false, true), '英文六字符数值带数量：单位让位');
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true), '英文条面同样去前缀：数量走标签槽');
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 1286.5 })), FACE('x3', '1286.5', '', false, false, true), '英文六字符数值带数量：单位让位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'explore', elapsedMs: 3200 })), FACE('Scan', '03s'));
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'terminal', elapsedMs: 3200 })), FACE('Shell', '03s'));
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'tool', toolName: 'Bash', elapsedMs: 3200 })), FACE('Run', '03s'));
@@ -137,7 +137,7 @@ test('v463 无计时面：已登记的短状态词换成四字说法（用户「
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'tool', toolName: 'AskUserQuestion', elapsedMs: null })), FACE('AskUserQuestion', ''), '未登记工具名不换');
   /* 无标签面与子代理面不受影响 */
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'estimate', speedValue: 173.4 })), FACE('', '173.4', 't/s'));
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('3', '128.6', 't/s', false, true, true));
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true));
   /* 格面 HTML：仍是三个 item 的结构（空的数值位 span 保留），标签不带 glue */
   assert.equal(faceHtml('zh').zuSpeedFaceHtml({ kind: 'tool', toolName: 'Bash', elapsedMs: null }), '<span class="zu-sp-label">正在执行</span><span class="zu-sp-val"></span>');
   assert.equal(faceHtml('en').zuSpeedFaceHtml({ kind: 'tool', toolName: 'Bash', elapsedMs: null }), '<span class="zu-sp-label">Running</span><span class="zu-sp-val"></span>');
@@ -184,7 +184,7 @@ test('v464 长计时面：计时满 1 小时起不出文字标签（只留图标
   assert.ok(source.includes('>.zu-live>.zu-sp-label:empty{display:none}'), '空标签不占位依赖既有 :empty 规则（06 分片）');
   /* 无标签面与子代理面不受影响（没有 elapsedMs）；全称来自 text，不经展示模型 */
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'estimate', speedValue: 173.4 })), FACE('', '173.4', 't/s'));
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('3', '128.6', 't/s', false, true, true));
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true));
   /* 精简 chip（autoWidth=true）不在此列：按内容定宽，中等档按「Think 23:59:59」标定——长计时面照旧带状态词 */
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'thinking', elapsedMs: 4922000 }, true)), FACE('思考', '1:22:02'), '精简 chip：满 1 小时仍带状态词');
   assert.deepEqual(plain(en.zuSpeedFace({ kind: 'tool', toolName: 'Bash', elapsedMs: 97200000 }, true)), FACE('Run', '1d 3h'), '精简 chip：英文同理');
@@ -193,13 +193,13 @@ test('v464 长计时面：计时满 1 小时起不出文字标签（只留图标
 
 test('v461+v485+v713 子代理面：chip 单子标签贴紧（zu-sp-glue）、全部子代理单位留 3px（zu-sp-unit-glue）、条面数量走标签槽（zu-sp-cnt）；贴紧规则与 .zu-live 的 gap 同源', () => {
   const m = faceHtml('zh'), en = faceHtml('en');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }), '<span class="zu-sp-label zu-sp-cnt dim">3</span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '五字符数值：数量 + 单位（3px）');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }), '<span class="zu-sp-label zu-sp-cnt dim">x3</span><span class="zu-sp-val">128.6</span>', '五字符数值带数量：单位让位（xN 两字符进标签槽后 5 字符+单位超 6.6em）');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 1, speedValue: 28.8 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">28.8</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '单子代理：无「子」前缀、无数量 1（空标签 span 保留结构）');
   assert.equal(en.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 1, speedValue: 128.6 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }), '<span class="zu-sp-label zu-sp-cnt dim">12</span><span class="zu-sp-val">1286.5</span>', '六字符数值带数量：单位让位（两位数健壮性，不改采集上限）');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">1286.5</span>', '六字符数值带数量：单位让位（两位数健壮性，不改采集上限）');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 1, speedValue: 1286.5 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">1286.5</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '无数量面腾出旧标签位：六字符也带单位');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 9999.9 }), '<span class="zu-sp-label zu-sp-cnt dim">12</span><span class="zu-sp-val">9999.9</span>');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 10000 }), '<span class="zu-sp-label zu-sp-cnt dim">12</span><span class="zu-sp-val">10.0k</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '万位起缩写成五字符：数量 + 单位');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 9999.9 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">9999.9</span>');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 10000 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">10.0k</span>', '万位起缩写成五字符：单位让位');
   /* 精简 chip（autoWidth）：按内容定宽恒带单位；多子=基线「子×N」（v683 上标退役）、单子=「子·」/「子」贴紧 */
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }, true), '<span class="zu-sp-label">子×3</span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }, true), '<span class="zu-sp-label">子×12</span><span class="zu-sp-val">1286.5</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
@@ -283,13 +283,13 @@ test('v713 速度档位 × 数量：低速/中速/高速/四位数单位规则�
   for (const [v, len] of [[2.5, 3], [45.2, 4], [138.9, 5], [1286.5, 6]])
     assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: v }).unit, 't/s', `单子 ${v}（${len} 字符）带单位`);
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 45.2 })), FACE('', '45.2', 't/s', false, true), '低速不判档错（颜色走 cls，不在面模型）');
-  // 并行（有数量）：≤5 字符带、6 字符让单位
+  // 并行（有数量）：≤4 字符带、5 字符起让单位（xN 两字符进标签槽后 5 字符+单位超 6.6em，实量见 07 分片注释）
   for (const cnt of [2, 3, 8]) {
-    assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 567.0 })), FACE(String(cnt), '567.0', 't/s', false, true, true), `${cnt} 个子代理 567.0 t/s`);
+    assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 567.0 })), FACE('x' + cnt, '567.0', '', false, false, true), `${cnt} 个子代理 567.0（5 字符让单位）`);
     assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 1268.5 }).unit, '', `${cnt} 个子代理四位数 1268.5：单位让位（数量与速度不粘连）`);
-    assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 128.6 }).unit, 't/s', `${cnt} 个子代理五字符带单位`);
+    assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 45.2 }).unit, 't/s', `${cnt} 个子代理四字符带单位`);
   }
-  assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1268.5 }).label, '12', '两位数数量照常展示（采集上限不在展示层改）');
+  assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1268.5 }).label, 'x12', '两位数数量照常展示（采集上限不在展示层改）');
 });
 
 test('v713 子代理暂无有效速度：合成态 kind=tool/toolName=Agent 走机器人图标、状态文案与计时原样，不伪造 0；完成后回退不受影响', () => {
@@ -308,7 +308,7 @@ test('v713 子代理暂无有效速度：合成态 kind=tool/toolName=Agent 走�
   const v3 = m.zuBarSpeedView(stats, 2, fresh, 0);
   assert.equal(v3.kind, 'subagent');
   assert.equal(v3.activeCount, 2);
-  assert.deepEqual(plain(m.zuSpeedFace(v3)), FACE('2', '99.9', 't/s', false, true, true), '新鲜速率回数量+速度面');
+  assert.deepEqual(plain(m.zuSpeedFace(v3)), FACE('x2', '99.9', 't/s', false, true, true), '新鲜速率回 xN 计数+速度面');
   // 完成态回退（后台全部结束→avg/real、图标回闪电、无数量残留）由既有 DB 回退/精简 chip 用例覆盖
 });
 
