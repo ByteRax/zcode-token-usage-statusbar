@@ -3483,10 +3483,6 @@
       if (cmpAnnBox) cmpAnnBox.checked = !!state.cmpAnn;
       var tipClickBox = panel.querySelector(".zu-tip-click");
       if (tipClickBox) tipClickBox.checked = !!state.tipClick;
-      var hudModeBox = panel.querySelector(".zu-hud-mode");   /* 性能洞察：偏好不在 state 里（05-perf-hud-core 惰性缓存），经它读 */
-      if (hudModeBox) hudModeBox.checked = !!(typeof zuHudOn === "function" && zuHudOn());
-      var hudLiveBox = panel.querySelector(".zu-hud-live");
-      if (hudLiveBox) hudLiveBox.checked = !(typeof zuHudLiveOn === "function" && !zuHudLiveOn());
       var tipHoverMsSel = panel.querySelector(".zu-tip-hover-ms");
       if (tipHoverMsSel) tipHoverMsSel.value = String(parseInt(state.tipHoverMs, 10) || 0);
       var devKeepTipBox = panel.querySelector(".zu-dev-keep-tip");
@@ -4947,23 +4943,6 @@
         persist();
         return;
       }
-      if (t2.classList.contains("zu-hud-mode")) {
-        /* 性能洞察（RaxBox Performance 2.0）：纯渲染偏好，即时生效——浮层正开着就先收（内容模式变了），
-         * 速度格下一次构建 tooltip 时按新模式出内容；同窗其它窗格的实例共用同一份偏好，下一拍自然跟上 */
-        if (typeof zuHudSetMode === "function") zuHudSetMode(t2.checked ? "v4" : "classic");
-        if (typeof tipFor !== "undefined" && tipFor) hideTip(true, "gear-open");
-        /* 精简主题的速率 chip 浮层是模块级共享元素，不经上面的 hideTip：内容模式变了同样先收，
-         * 不然固定着的 chip HUD 会带着旧模式的内容留挂（R2 审查 F-6） */
-        if (typeof tpsTipFor !== "undefined" && tpsTipFor && typeof hideTpsTip === "function") hideTpsTip();
-        /* 没有实时链的会话（数据库回退分支）速度格的提示串是渲染时预建的：按上一帧立刻重画一遍，
-         * 不然要等下一次统计帧才换成新模式的内容 */
-        if (typeof render === "function" && state.data) render(state.data);   // 与统计帧同一入口、同一份数据
-        return;
-      }
-      if (t2.classList.contains("zu-hud-live")) {
-        if (typeof zuHudSetLive === "function") zuHudSetLive(t2.checked);
-        return;
-      }
       if (t2.classList.contains("zu-tip-hover-ms")) {
         /* v439：纯渲染偏好，即时生效——撤掉在途排程，下一次 mousemove 按新门槛排程；
          * v440：chip 单槽同撤（review 一致性：键盘改档时指针恰好停在 chip 上的边角） */
@@ -5039,7 +5018,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩，v704 补执行追踪面板
+      var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {

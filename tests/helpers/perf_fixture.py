@@ -16,8 +16,7 @@
     empty           只有 schema，零行
     corrupt         不是 SQLite 的字节
     missing         不建文件
-    scale:<N>       在 full 之上给 sess_scale 追加 N 条确定性请求与配套轮行（分页与压测用）
-    mixed           full 的全部数据 + sess_mix 的跨模型请求（V4.1 数据池解耦用）
+    scale:<N>       在 full 之上给 sess_scale 追加 N 条确定性请求（分页与压测用）
 """
 import json
 import re
@@ -28,18 +27,14 @@ T0 = 1_766_000_000_000            # 基准 epoch 毫秒；各轮按 HOUR 错开�
 HOUR = 3_600_000
 PROVIDER = "acct-synthetic-plan"
 FAST, REASON, COVER = "Model-Fast", "Model-Reason", "Model-Reason-Cover"
-# mixed 变体专用的供应商与模型（A → B → A）；与 full 的身份完全隔离，基线互不串数
-MIX_PROVIDER = "acct-synthetic-mix"
-MIX_A, MIX_B = "Mix-A", "Mix-B"
 # 各会话数据的起始小时（相对 T0）：互不重叠，时间窗查询可以按小时隔离单个会话
 BASE_H = {"a": 0, "b": 5, "hist": 6, "aux": 7, "ttft": 8, "retry": 9, "cover": 10, "reason": 11, "goal": 12,
-          "scale": 20, "mix": 14}
+          "scale": 20}
 
 SID = {
     "a": "sess_main_a", "b": "sess_main_b", "hist": "sess_hist_null_source", "aux": "sess_aux",
     "ttft": "sess_ttft", "retry": "sess_retry", "goal": "sess_goal", "scale": "sess_scale",
     "c1": "sess_subagent_c1", "c2": "sess_subagent_c2", "cover": "sess_cover", "reason": "sess_reason",
-    "mix": "sess_mix",
 }
 
 # 宿主 schema（ZCode 4.2.0 代，27 条迁移；列名、约束、索引照实库探针抄录，缺省值与 CHECK 原样保留）
@@ -462,7 +457,7 @@ def _turn(sid, tid, st, ct, requests, tools=0, **kw):
     return row
 
 
-def _sessions(extra=()):
+def _sessions():
     rows = []
 
     def add(sid, parent=None, task_type="interactive", project="proj-synthetic", created=T0 - HOUR):
@@ -475,8 +470,6 @@ def _sessions(extra=()):
         add(SID[key])
     add(SID["c1"], parent=SID["a"], task_type="subagent_child")
     add(SID["c2"], parent=SID["a"], task_type="subagent_child")
-    for sid in extra:
-        add(sid)
     return rows
 
 
@@ -617,53 +610,6 @@ def _scale_rows(count):
                  base + i * 30000 + 11000, 1000 + (i % 7)) for i in range(count)]
 
 
-def _scale_turns(count):
-    """scale: 变体的轮行：与 _scale_rows 的 turn_id（每 50 条一轮）一一对应，起止取该轮
-    首末请求的时刻。只随 scale: 变体落库——full／mixed 等既有变体的任何数字都不动。"""
-    base = at("scale")
-    rows = []
-    for i in range((count + 49) // 50):
-        first = i * 50
-        last = min(first + 50, count) - 1
-        rows.append(_turn(SID["scale"], "turn_scale_%04d" % i,
-                          base + first * 30000, base + last * 30000 + 11000,
-                          last - first + 1))
-    return rows
-
-
-def _mix_rows():
-    """mixed 变体追加：sess_mix 的跨模型请求（A → B → A，i=1…14）与一条缺生成窗口的
-    无效行 mx0。全部时刻落在 full 用不到的 hour 14 基准、身份用专用供应商，任何既有
-    会话的数字都不受影响。每条 started 隔 60s、首字 +1s、生成窗口 4s、输出 400+10i
-    （tps = 100+2.5i）、e2e 5s；mx8 的 ttft 上报为 NULL（first_token_at 照常有值，
-    仍 eligible）。"""
-    base = at("mix")
-    rows = [_req("mx0", SID["mix"], "turn_mx1", base - 60000, None, base - 55000, 100,
-                 model=MIX_A, provider_id=MIX_PROVIDER)]
-    for i in range(1, 15):
-        st = base + (i - 1) * 60000
-        row = _req("mx%d" % i, SID["mix"],
-                   "turn_mx1" if i <= 4 else "turn_mx2" if i <= 7 else "turn_mx3" if i <= 11 else "turn_mx4",
-                   st, st + 1000, st + 5000, 400 + 10 * i,
-                   model=MIX_A if (i <= 5 or i >= 10) else MIX_B, provider_id=MIX_PROVIDER)
-        if i == 8:
-            row["time_to_first_token_ms"] = None
-        rows.append(row)
-    return rows
-
-
-def _mix_turns():
-    """mixed 变体的轮行：起止取该轮首末请求的时刻，请求计数含无效行（mx0 也在
-    turn_mx1），其余计数 0，不给工具行。"""
-    base = at("mix")
-    return [
-        _turn(SID["mix"], "turn_mx1", base - 60000, base + 185000, 5),
-        _turn(SID["mix"], "turn_mx2", base + 240000, base + 365000, 3),
-        _turn(SID["mix"], "turn_mx3", base + 420000, base + 605000, 4),
-        _turn(SID["mix"], "turn_mx4", base + 660000, base + 785000, 3),
-    ]
-
-
 def _legacy_schema():
     """按 LEGACY_DROP 摘列、摘表后的 schema。夹具的列定义一行一列，删列即删整行；
     建在被摘表或被摘列上的索引一并摘掉；旧宿主的 query_source 可空。"""
@@ -720,16 +666,11 @@ def build(directory, variant="full"):
         if variant != "empty":
             legacy = variant == "legacy_schema"
             data = [r for r in _model_usage() if legacy or r["query_source"] is not None]
-            scale_count = int(variant.split(":", 1)[1]) if variant.startswith("scale:") else 0
-            if scale_count:
-                data += _scale_rows(scale_count)
-            mixed = variant == "mixed"
-            if mixed:
-                data += _mix_rows()
-            _insert(con, "session", _sessions((SID["mix"],) if mixed else ()))
+            if variant.startswith("scale:"):
+                data += _scale_rows(int(variant.split(":", 1)[1]))
+            _insert(con, "session", _sessions())
             _insert(con, "model_usage", data)
-            _insert(con, "turn_usage", _turn_usage() + (_mix_turns() if mixed else [])
-                    + (_scale_turns(scale_count) if scale_count else []))
+            _insert(con, "turn_usage", _turn_usage())
             _insert(con, "tool_usage", _tool_usage())
             for table, rows in _goal_rows().items():
                 _insert(con, table, rows)
