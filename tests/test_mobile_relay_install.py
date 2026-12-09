@@ -991,7 +991,7 @@ class MobileInstallTests(unittest.TestCase):
 
         with mock.patch.object(self.pi.os, "replace", side_effect=deny_asar_replace),                 mock.patch.object(self.installer, "resolve_paths", return_value=(self.runtime, self.pi)),                 mock.patch.object(self.installer, "sync_runtime"),                 mock.patch.object(self.installer, "chown_runtime_to_user"),                 mock.patch.dict(sys.modules, {"restart_notice": self.notice}),                 mock.patch.object(sys, "argv", ["overlay_install.py", "install"]),                 contextlib.redirect_stdout(io.StringIO()) as stdout, self.assertRaises(SystemExit) as exit_code:
             self.installer.main()
-        self.assertEqual(exit_code.exception.code, 1)
+        self.assertEqual(exit_code.exception.code, self.installer.EXIT_PENDING)   # 待收尾不是失败（issue #847）
         self.assertIn("Replacement while running failed", stdout.getvalue())
         self.assertEqual(stdout.getvalue().count("install --finalize"), 1)
         self.assertIn("fixture archive is in use", stdout.getvalue())

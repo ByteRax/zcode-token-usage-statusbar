@@ -69,7 +69,7 @@ try {
 "$PY" "$INSTALL_PATH/overlay_install.py" install
 ```
 
-   可写目标成功安装时，安装器会同步注册系统级零驻留 `app.asar` 更新自愈监听（macOS `~/Library/LaunchAgents/com.raxbox.asar-watcher.plist`、Linux `systemd` `raxbox-asar-watcher`、Windows 计划任务 `RaxBoxAsarWatcher`），在客户端升级覆盖 `app.asar` 后自动补回注入。
+   可写目标上，安装当场成功或进入待收尾（pending：安装已排定、等客户端退出）时，安装器都会同步注册系统级零驻留 `app.asar` 更新自愈监听（macOS `~/Library/LaunchAgents/com.raxbox.asar-watcher.plist`、Linux `systemd` `raxbox-asar-watcher`、Windows 计划任务 `RaxBoxAsarWatcher`），在客户端升级覆盖 `app.asar` 后自动补回注入；体检若显示监听未注册，安装已排定或已注入时下次会话启动会自动补注册，不需要为此重装。
 
 3. **异常边界**：
    - 禁止直接改写 `app.asar`、禁止手改或手删系统监听单元/计划任务绕过安装器、禁止自动 `sudo`/提权、禁止运行从网络下载的任意脚本。
@@ -83,5 +83,6 @@ try {
 `失败 / 待收尾 (pending) > 重启提醒 > 已注入 > 已加载验证`
 
 - **待收尾（Windows 常见）**：ZCode 运行中占用 `app.asar` 时会进入 pending 后台收尾；必须明确告知「待完全退出 ZCode 后自动完成替换」，不要报成已生效。
+- **退出码**：`0` 当场完成；`3` 待收尾（待替换包已排定并保留，属预期而不是失败）；其余非零才是失败。退出码只用来分这三类，是否已生效仍以安装器输出为准。
 - **重启提醒**：原样转述安装器提示，提醒用户从菜单或托盘**完全退出并重开 ZCode**（只关窗口不算）；绝不自动杀进程或重启。
 - **只读体检**：需要核验现状时，直接运行 `"$PY" "$INSTALL_PATH/overlay_install.py" doctor`（只读，且不依赖当前会话是否已加载 `/zusage-doctor`）；若当前会话尚未识别新命令，提示用户完全退出重开后再试。
