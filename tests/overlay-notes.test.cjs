@@ -649,15 +649,7 @@ test("v413 wiring: boot sweep, cleanup chain, tip shell, prefetch hook and gear 
   assert.ok(tips.includes("Math.max(8, Math.min(Math.round(r.right - tw)"), "tip 左缘 8px 视口钳边缺失");
   const dom = read("06-instance-dom-and-styles.js");
   assert.equal((dom.match(/var VERSION = "v[0-9]+";/g) || []).length, 1, "VERSION 恰一处（防重复声明在运行时改写代际）");
-  assert.ok(/var VERSION = "v727";/.test(dom), "VERSION 未升 v726");
-
-  /* v723 起台账注释块退役（#849）：VERSION 行自带同行链注释「// vOld old → vNew new」。
-   * 撞号顺延只改 VERSION 漏改链注释、或链注释 new 端与 VERSION 不一致时这里必红。 */
-  const versionLine = dom.match(/var VERSION = "(v[0-9]+)";\s*\/\/ (v[0-9]+) old → (v[0-9]+) new/);
-  assert.ok(versionLine, "VERSION 行缺同行链注释（// vOld old → vNew new）");
-  assert.equal(versionLine[1], "v727", "VERSION 未升 v727");
-  assert.equal(versionLine[2], "v726", "链注释 old 端应为主线已落的 v726");
-  assert.equal(versionLine[3], versionLine[1], "链注释 new 端须等于 VERSION");
+  /* 版本值、递增与台账末项统一由 ReleaseLedgerTests 守护，不随正常升级改本文件的接线契约。 */
   assert.ok(dom.includes(".zusage-upd-note-tip .zu-un-body"), "tip 作用域样式缺失");
   const notes = read("09-instance-settings-and-notes.js");
   assert.ok(notes.includes('typeof pluginRequest === "function") updNotePrefetch()'), "syncUpdate 预取钩子缺失");

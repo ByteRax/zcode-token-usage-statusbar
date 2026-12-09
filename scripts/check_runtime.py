@@ -644,6 +644,13 @@ def _per_user_repo_name(root, kind):
     return parent, "zusage-check-%s-%s-%s" % (kind, uid, digest)
 
 
+def _state_root(root):
+    if os.environ.get("ZUSAGE_CHECK_TEST_STATE") != "1":
+        return None
+    parent, name = _per_user_repo_name(root, "teststate")
+    return parent / name
+
+
 def machine_lock_path(root):
     # type: (Any) -> Path
     """Machine-level lock file for heavy runs of the repository under `root`.
@@ -662,6 +669,9 @@ def results_dir_path(root):
     # type: (Any) -> Path
     """Directory holding reusable FULL_PASS records for the repository under
     `root`; same identity key as `machine_lock_path`."""
+    state_root = _state_root(root)
+    if state_root is not None:
+        return state_root / "results"
     parent, name = _per_user_repo_name(root, "results")
     return parent / name
 
@@ -677,8 +687,10 @@ def anchor_path(root):
     anchors the planning baseline in the others. Per-user temp dir, never
     inside the source tree.
     """
-    parent, name = _per_user_repo_name(root, "anchor")
-    return parent / (name + ".json")
+    if _state_root(root) is None:
+        parent, name = _per_user_repo_name(root, "anchor")
+        return parent / (name + ".json")
+    return _state_root(root) / "anchor.json"
 
 
 def ledger_path(root):
@@ -691,8 +703,10 @@ def ledger_path(root):
     verification has this machine actually seen lately" without trusting any
     single record. Per-user temp dir, never inside the source tree.
     """
-    parent, name = _per_user_repo_name(root, "ledger")
-    return parent / (name + ".jsonl")
+    if _state_root(root) is None:
+        parent, name = _per_user_repo_name(root, "ledger")
+        return parent / (name + ".jsonl")
+    return _state_root(root) / "ledger.jsonl"
 
 
 def fast_gate_shadow_path(root):
@@ -702,8 +716,10 @@ def fast_gate_shadow_path(root):
     selection WOULD have covered vs what the full run actually caught. The
     enablement proof aggregates these rows. Per-user temp dir, never inside
     the source tree."""
-    parent, name = _per_user_repo_name(root, "fastshadow")
-    return parent / (name + ".jsonl")
+    if _state_root(root) is None:
+        parent, name = _per_user_repo_name(root, "fastshadow")
+        return parent / (name + ".jsonl")
+    return _state_root(root) / "fast-shadow.jsonl"
 
 
 def fast_gate_breaker_path(root):
@@ -711,8 +727,10 @@ def fast_gate_breaker_path(root):
     """Fast Gate circuit-breaker state file (JSON); same identity key.
     Present = scoped gate signing is suspended until the file is removed by
     an explicit re-certification. Absent = no breaker."""
-    parent, name = _per_user_repo_name(root, "fastbreaker")
-    return parent / (name + ".json")
+    if _state_root(root) is None:
+        parent, name = _per_user_repo_name(root, "fastbreaker")
+        return parent / (name + ".json")
+    return _state_root(root) / "fast-breaker.json"
 
 
 def append_ledger_row(path, row, timeout_s=5.0):

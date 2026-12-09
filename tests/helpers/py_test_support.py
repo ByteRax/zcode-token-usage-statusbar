@@ -2,9 +2,12 @@
 """Python 测试公共夹具与加载辅助（零第三方依赖，兼容 Python 3.8+）。"""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
+
+os.environ["ZUSAGE_CHECK_TEST_STATE"] = "1"
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_ROOT = ROOT / "plugins" / "zcode-token-usage-statusbar"
