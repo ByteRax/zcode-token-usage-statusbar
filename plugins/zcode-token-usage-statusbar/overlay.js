@@ -60880,7 +60880,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v754";   // v753 old → v754 new（事件归约器实时速度重放 12-07 的 v658+v660 两笔未上树工作：开关行自「ZCode 增强」迁「通用」分区＋偏好默认开翻转 opt-out；specs/raxbox-foundation.md §3.6 同步。号段让渡链：v750→PR875 instHB、v751~v753→D+/D+1/D+2 并入线，本批按台账规矩顺延取 v754）
+    var VERSION = "v755";   // v754 old → v755 new（悬浮形态窄宽探针按内容签名到期）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -60901,7 +60901,7 @@ function zuRcTopMenuKey(e) {
       pendingSid = "", wantedEl = null, scopeStamp = "",   // 协调器派发的最新 composer/会话
       shrink = 0,         // 默认条：0 完整、1 紧凑、2 隐藏次要计数
       narrowCheckAt = 0, narrowFontKey = "", narrowWidths = null,
-      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0,   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号
+      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0, narrowSig = "\u0000",   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号 / v755 上次测量时的条面内容签名
       bridge = { handle: null, turnId: "", timer: 0 },   // v71 本 pane 的 renderer store 订阅
       lastBand = null,    // v92：本 pane 上下文分档（ctxBandOf 结果，原生按钮增强的数据源）
       ctxBtnCache = null,   // v92：本实例上次增强的原生按钮（还原/对账引用，不依赖 cardCache 存活）
@@ -83286,15 +83286,31 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
          *   ① 还没有测量值（首拍 / 换主题后作废）；② 字体或对齐变了（宽度整体漂移）；
          *   ③ 当前不在窄档而真实条面已溢出（格 flex:0 0 auto 不收缩，放不下必然体现在 scrollWidth）——
          *      立即量紧凑/窄档宽来决定降档；窄档下的溢出是常态（由折叠段接管），不触发重测；
-         *   ④ 距上次测量已满 ZU_NARROW_REMEASURE_MS：低频复核，兜住条面重建与各格原地改字
-         *      （额度 / 系统状态 / Git 等 chip 不经条面重建）。恢复到更宽档位本就带 +24px 迟滞，晚 ≤1s 不可感。
-         * 条面自上次测量后重建过而当拍不能测（距上次测量不足 1s）→ 记欠账 trackOvPending，由 250ms 网格
-         * 复核到满 1s 再测，一次性内容变化不丢。 */
+         *   ④ 距上次测量已满 ZU_NARROW_REMEASURE_MS 且条面内容自上次测量后变过（内容签名见下）：低频复核，
+         *      兜住条面重建与各格原地改字（额度 / 系统状态 / Git 等 chip 不经条面重建）。恢复到更宽档位本就
+         *      带 +24px 迟滞，晚 ≤1s 不可感。内容没变就不测：悬浮形态逐帧对账，无条件到期会让静止的条每秒
+         *      插三个克隆并强制布局一次，永不收敛（v728 回归，v755 收口）；字体仍在加载时照旧到期复核
+         *      （字宽随字体就绪整体漂移，签名与 fontKey 都看不到）。
+         * 内容签名 = 条面各直接子项（速度格除外）的类名与文字：不读几何、不序列化 innerHTML。速度格面文字与测量
+         * 触发解耦的 v728 契约不变（探针按占位文案量，档位与走字无关）；类名入签名是为了分隔符显隐、格面换类
+         * 这类不改字的宽度变化。
+         * 条面自上次测量后内容变过而当拍不能测（距上次测量不足 1s）→ 记欠账 trackOvPending，由 250ms 网格
+         * 复核到满 1s 再测，一次性内容变化不丢。前提：各格自然宽只随文字、类名与条面重建变化——新增「不改字、
+         * 不改直接子项类名」的原地改宽写法时，须同步扩这里的签名。内嵌形态的原地改字不置脏，随下一信号帧发现。 */
         var fontKey = mainStyle.font + "|" + mainStyle.letterSpacing + "|" + mainStyle.fontVariantNumeric + "|" + state.barJust;
         var ovNow0 = shrink < 2 && main.scrollWidth - main.clientWidth > 1;
+        var contentSig = "", kids = main.children || [];
+        for (var ki = 0; ki < kids.length; ki++) {
+          var kid = kids[ki];
+          if (kid.classList && kid.classList.contains("zu-speed")) continue;
+          contentSig += "\u0001" + kid.className + "\u0002" + kid.textContent;
+        }
+        var contentStale = barRebuildSeq !== narrowRebuildSeq || contentSig !== narrowSig;
+        var fontsLoading = !!(document.fonts && document.fonts.status !== "loaded");
         /* 时钟回拨：距上次测量的差为负一律视为到期（与 trackAt 守卫同口径；对账门 trackOvAt、探针门 narrowCheckAt
          * 的 v728 同款处理见上），不让欠账滞留到时钟追回 */
-        if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt || trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS) {
+        if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt ||
+            (trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS && (contentStale || fontsLoading))) {
           /* 三档各带终态类的一次性探针：三个克隆先全部构建并插入，再统一读取——每次重测至多一次
            * 强制布局（旧实现写→读→写→读→写→读至少三次）。窄档与真实布局同形（zu-tight+zu-narrow）。 */
           var zuProbeClone = function (cls, cls2) {
@@ -83346,9 +83362,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             var probeSpeedCell = probeMain.querySelector(".it.zu-speed");
             speedRoomOthers = probeMain.getBoundingClientRect().width - (probeSpeedCell ? probeSpeedCell.getBoundingClientRect().width : 0);
             narrowWidths = [fullWidth, tightWidth];
-            narrowMeasureAt = trackNow; narrowFontKey = fontKey; narrowRebuildSeq = barRebuildSeq;
+            narrowMeasureAt = trackNow; narrowFontKey = fontKey; narrowRebuildSeq = barRebuildSeq; narrowSig = contentSig;
           } finally { probeFull.wrap.remove(); probeTight.wrap.remove(); probeNarrow.wrap.remove(); }
-        } else if (barRebuildSeq !== narrowRebuildSeq) {
+        } else if (contentStale) {
           trackOvPending = true;   // 条面内容变了但距上次测量不足 1s：欠账保留，250ms 网格复核到满 1s 的那一拍重测
         }
         var room = main.clientWidth, ns = shrink;

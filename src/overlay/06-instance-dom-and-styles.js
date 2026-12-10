@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v754";   // v753 old → v754 new（事件归约器实时速度重放 12-07 的 v658+v660 两笔未上树工作：开关行自「ZCode 增强」迁「通用」分区＋偏好默认开翻转 opt-out；specs/raxbox-foundation.md §3.6 同步。号段让渡链：v750→PR875 instHB、v751~v753→D+/D+1/D+2 并入线，本批按台账规矩顺延取 v754）
+    var VERSION = "v755";   // v754 old → v755 new（悬浮形态窄宽探针按内容签名到期）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -23,7 +23,7 @@
       pendingSid = "", wantedEl = null, scopeStamp = "",   // 协调器派发的最新 composer/会话
       shrink = 0,         // 默认条：0 完整、1 紧凑、2 隐藏次要计数
       narrowCheckAt = 0, narrowFontKey = "", narrowWidths = null,
-      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0,   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号
+      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0, narrowSig = "\u0000",   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号 / v755 上次测量时的条面内容签名
       bridge = { handle: null, turnId: "", timer: 0 },   // v71 本 pane 的 renderer store 订阅
       lastBand = null,    // v92：本 pane 上下文分档（ctxBandOf 结果，原生按钮增强的数据源）
       ctxBtnCache = null,   // v92：本实例上次增强的原生按钮（还原/对账引用，不依赖 cardCache 存活）
