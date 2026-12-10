@@ -149,7 +149,7 @@ test('E16: 显式关闭时零挂载、消费逐字节走 legacy', () => {
   Wire.detachAll();
 });
 
-test('E16-optout: 缺省（无 zusage3 偏好）挂载——v751 默认开的核心语义', () => {
+test('E16-optout: 缺省（无 zusage3 偏好）挂载——v754 默认开的核心语义', () => {
   globalThis.localStorage = { getItem: () => null };
   Wire.detachAll();
   const store = makeStore([frame(1, [header(), text('abcd')])]);

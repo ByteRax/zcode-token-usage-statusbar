@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v751";   // v750 old → v751 new（事件归约器实时速度重放 12-07 的 v658+v660 两笔未上树工作：开关行自「ZCode 增强」迁「通用」分区＋偏好默认开翻转 opt-out；specs/raxbox-foundation.md §3.6 同步。v750 号让渡给并行 PR875 内存减损观测 instHB，按台账规矩顺延）
+    var VERSION = "v754";   // v753 old → v754 new（事件归约器实时速度重放 12-07 的 v658+v660 两笔未上树工作：开关行自「ZCode 增强」迁「通用」分区＋偏好默认开翻转 opt-out；specs/raxbox-foundation.md §3.6 同步。号段让渡链：v750→PR875 instHB、v751~v753→D+/D+1/D+2 并入线，本批按台账规矩顺延取 v754）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2813,7 +2813,7 @@
       /* 万/亿开关只在中文界面出现（英文始终 K/M/B，见 fmt），因此文案不走 L() */
       (state.lang === "en" ? "" : settingRow('<input type="checkbox" class="zu-cn-num">', "中文单位（万/亿）", "token 数量以万/亿显示，默认开启")) +
       settingRow('<input type="checkbox" class="zu-force-kmb">', L("强制 K/M/B 单位", "Force K/M/B units"), L("token 数量使用 K/M/B，默认关闭；不影响请求数和 Git 计数。", "Use K/M/B for token amounts; off by default. Request and Git counts are unaffected.")) +
-      /* v751（重放 12-07 的 v658+v660）：事件归约器实时速度开关（v645 加于「ZCode 增强」分区）迁入通用分区，
+      /* v754（重放 12-07 的 v658+v660）：事件归约器实时速度开关（v645 加于「ZCode 增强」分区）迁入通用分区，
          排在「开发者：悬浮窗常驻」之前——后者保持通用分区末位（v297.3，12-05 用户要求）；偏好默认开（opt-out）。 */
       settingRow('<input type="checkbox" class="zu-ev-speed">', L("事件归约器实时速度", "Event-reducer live speed"), L("实验性（RaxBox Foundation S05/S07）：开启后，生成中的速度估算改从事件归约器读取（同一快照流经最小事件归约，不引入新请求或后台任务）；关闭或归约器无实时速率时与旧的直读完全一致。默认开启，需要重新绑定会话（切换会话）后生效。", "Experimental (RaxBox Foundation S05/S07): when on, the in-progress speed estimate is read from an event reducer (same snapshot stream via minimal event reduction; no new requests or background tasks); when off — or when the reducer has no live rate — behavior is identical to the legacy direct read. On by default; takes effect after the session store rebinds (e.g. switching sessions).")) +
       /* v297.3：开发者调试开关——tooltip 常驻（移出条面/窗口不自动关闭，Escape 仍可关）；挪到通用分区末位（12-05 用户要求） */

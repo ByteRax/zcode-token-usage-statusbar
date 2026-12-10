@@ -1,5 +1,5 @@
 /* RaxBox Foundation Phase II S07：evSpeed ⚙ 开关行与功能生命周期。
- * v751 重放 12-07 的 v658+v660：开关行迁「通用」分区＋偏好默认开（opt-out）。
+ * v754 重放 12-07 的 v658+v660：开关行迁「通用」分区＋偏好默认开（opt-out）。
  * 锁定：06 分片开关行在通用分区（增强分区无残留）；09 分片回填（缺键/损坏 JSON
  * 按开、仅显式 false 关）+ 点击委托（开=delete 键不落存储、关=写显式 false、
  * 关闭经 detachAll 回收）与 wire 生命周期衔接；三处接线静态钉（防静默移除）。
@@ -19,7 +19,7 @@ test('S07-static: 06 分片开关行在通用分区（.zu-ev-speed settingRow；
   assert.match(src, /settingRow\('<input type="checkbox" class="zu-ev-speed">'/,
     '开关行被移除即红');
   assert.match(src, /事件归约器实时速度/, '标签文案在场');
-  assert.match(src, /与旧的直读完全一致/, 'v751 文案（消除默认翻转后「现状」歧义）');
+  assert.match(src, /与旧的直读完全一致/, 'v754 文案（消除默认翻转后「现状」歧义）');
   assert.match(src, /默认开启，需要重新绑定会话/, '默认开启文案');
   /* v658 迁分区：通用分区=「强制 K/M/B 单位」之后、「开发者：悬浮窗常驻」（末位）之前 */
   const kmb = src.indexOf('class="zu-force-kmb"');
@@ -37,7 +37,7 @@ test('S07-static: 09 分片回填与委托三件套在场（opt-out 语义）', 
      不破坏任何子串断言，必须钉完整表达式形态才可红 */
   assert.match(src, /evSpeedBox\.checked = !\(_evPrefs && typeof _evPrefs === "object" && !Array\.isArray\(_evPrefs\) && _evPrefs\.evSpeed === false\);/,
     '回填取反结构（checked=非显式 false）被破坏即红');
-  assert.match(src, /evSpeedBox\.checked = true; \}   \/\/ v751/, '损坏 JSON 同缺键按默认开');
+  assert.match(src, /evSpeedBox\.checked = true; \}   \/\/ v754/, '损坏 JSON 同缺键按默认开');
   assert.match(src, /t2\.classList\.contains\("zu-ev-speed"\)/, '点击委托被移除即红');
   assert.match(src, /if \(t2\.checked\) delete _evPrefs\.evSpeed;/, '开启路径删除偏好键（缺省开不落存储）');
   assert.match(src, /else _evPrefs\.evSpeed = false;/, '关闭路径写显式 false');
@@ -57,8 +57,8 @@ test('S07-behavior: localStorage 写入形态（模拟委托体，opt-out）', (
   function applyToggle(raw, checked) {
     let prefs = raw ? JSON.parse(raw) : {};
     if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) prefs = {};
-    if (checked) delete prefs.evSpeed;   // v751 开=缺省，未写过偏好不落键
-    else prefs.evSpeed = false;          // v751 关=显式 opt-out
+    if (checked) delete prefs.evSpeed;   // v754 开=缺省，未写过偏好不落键
+    else prefs.evSpeed = false;          // v754 关=显式 opt-out
     return JSON.stringify(prefs);
   }
   const opened = applyToggle(JSON.stringify({ evSpeed: false, other: 1 }), true);

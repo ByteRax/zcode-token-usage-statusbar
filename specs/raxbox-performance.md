@@ -39,7 +39,7 @@
 
 ### ADR-P03 实时投影是旁路 tap，不改 legacy tracker 与既有归约器
 
-- 裁定：性能 tap 以裸订阅挂宿主 store（与 `05-event-reducer-wire` 同款，不经合并批定时器），自带有界缓冲；legacy tracker 的输入输出逐字节不变；既有事件归约器（三种 kind、速率窗；v751 起缺省开）原样保留，性能 tap 只在需要时读取它的速率。
+- 裁定：性能 tap 以裸订阅挂宿主 store（与 `05-event-reducer-wire` 同款，不经合并批定时器），自带有界缓冲；legacy tracker 的输入输出逐字节不变；既有事件归约器（三种 kind、速率窗；v754 起缺省开）原样保留，性能 tap 只在需要时读取它的速率。
 - 沿用 Foundation 语义：`stream.epoch` 换代清状态、`seq` 水位、`event_id` 去重、回填样本不进速率窗、终态粘滞（先到的终态不被迟到的运行态改写）、重试即新流。
 - 候选事件契约（工作包 `performance-envelope.schema.json`）只作内部投影的语义来源，不替换宿主契约；宿主给不出的事件不生成（ZCode 实时链路没有请求级开始／首块／结束／重试事件，见 §7）。
 
