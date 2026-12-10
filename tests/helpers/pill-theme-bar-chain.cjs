@@ -55,7 +55,7 @@ function createBarChain(b) {
     return g;
   }
 
-  /* 四种布局共用（v459 固定宽）：逐面核对格宽 = 6.6em × 格字号（全部格面同宽）、图标贴左不变形、数值不越格；图标确实切换过 */
+  /* 四种布局共用（v459 固定宽）：逐面核对格宽 = 档位固定宽 × 格字号（全部格面同宽）、图标贴左不变形、数值不越格；图标确实切换过 */
   function assertStableSlot(g, label) {
     const all = [g.think, g.estimate, ...g.estimateTicks, g.naked, g.tool, g.estimate2, g.final];
     assert.ok(all.every(Boolean), `${label}: speed cell present in every state`);
@@ -81,7 +81,8 @@ function createBarChain(b) {
      * 图标盒不变形且贴左、数值不越格（v454 起估算与完成态/回退同为无标签面）。 */
     const rel = (snap) => [snap.icon[1], snap.icon[2], snap.icon[3], Math.round((snap.icon[0] - snap.cell[0]) * 100) / 100];   // 图标盒：高宽与相对格子左缘的位置
     for (const snap of all) {
-      assert.ok(Math.abs(snap.cell[2] - ZU_SLOT_PX(snap.fontPx)) <= 0.5, `${label}: width ${snap.cell[2]}px is not the fixed 6.6em slot (${ZU_SLOT_PX(snap.fontPx)}px @ ${snap.fontPx}px font) (${snap.label}|${snap.value})`);
+      const slotPx = ZU_SLOT_PX(snap.fontPx, /zu-pill/.test(snap.barCls || '') ? 'pill' : snap.tier);
+      assert.ok(Math.abs(snap.cell[2] - slotPx) <= 0.5, `${label}: width ${snap.cell[2]}px is not the fixed slot (${slotPx}px @ ${snap.fontPx}px font, tier ${snap.tier}) (${snap.label}|${snap.value})`);
       assert.deepEqual(rel(snap), rel(g.think), `${label}: icon keeps its size and its place inside the cell (${snap.label}|${snap.value})`);
     }
     /* v462 左内边距 0（用户指示「左侧的 padding 也去掉」）：默认条里图标贴格左缘（= 状态条左缘）；药丸有底色与圆角，
@@ -106,7 +107,7 @@ function createBarChain(b) {
     const labelAnchor = rect => rect && [rect[0], rect[1], rect[3]];
     const afterLabel = snap => Math.round((snap.val[0] - snap.labelRect[0] - snap.labelRect[2]) * 100) / 100;
     const labelShown = g.think.labelRect[2] > 0;
-    /* v460：间隔点去掉后，两字状态词 + 计时在固定宽 6.6em 里完整显示、不被省略（窄档标签本就隐藏，不核对）。
+    /* v460：间隔点去掉后，两字状态词 + 计时在固定宽里完整显示、不被省略（窄档标签本就隐藏，不核对）。
      * 此前带「 · 」时这两类面在 v456/v459 里都是「思…」「执…」 */
     if (labelShown) for (const [name, snap] of [['think', g.think], ['tool', g.tool]]) {
       assert.equal(snap.labelClipped, false, `${label}: the two-character label is shown in full (${name}: ${snap.label} ${snap.value})`);
@@ -153,7 +154,7 @@ function createBarChain(b) {
   return { H, T, TOOL, push, geo, face, bind, runChain, assertStableSlot };
 }
 
-/* 探针报告的共用判据：同一档位全部格面同宽（6.6em × 格字号）、无越界（v459） */
+/* 探针报告的共用判据：同一档位全部格面同宽（档位固定宽 × 格字号）、无越界（v459） */
 const RANGE = { '默认 宽裕': [160, 180], '默认 中等': [112, 132], '默认 紧张': [72, 88], '默认 极窄': [32, 40],
   '药丸 宽裕': [160, 180], '药丸 中等': [112, 132], '药丸 紧张': [72, 88] };
 function checkSlotReport(report, tag) {
@@ -163,12 +164,14 @@ function checkSlotReport(report, tag) {
     const fs = parseFloat(r.fs), iconOnly = tier.split(' ').pop() === '极窄';
     for (const w of all) {
       if (iconOnly) assert.ok(Math.abs(w - 2.75 * fs) <= 1.5, `${tag} ${tier}: icon-only slot ${w}px ≈ 2.75em×${fs}`);
-      else assert.ok(Math.abs(w - ZU_SLOT_PX(fs)) <= 0.5, `${tag} ${tier}: width ${w}px is not the fixed 6.6em slot (${ZU_SLOT_PX(fs)}px @ ${r.fs})`);
+      else assert.ok(Math.abs(w - ZU_SLOT_PX(fs, tier)) <= 0.5, `${tag} ${tier}: width ${w}px is not the fixed slot (${ZU_SLOT_PX(fs, tier)}px @ ${r.fs})`);
     }
     assert.equal(new Set(all).size, 1, `${tag} ${tier}: one width for every face class (${[...new Set(all)]})`);
     assert.ok(r.turnL.length > 0, `${tag} ${tier}: neighbour cells present`);
     assert.deepEqual(r.overflow.filter(k => !['thinkDay', 'thinkHour', 'enThink'].includes(k)), [], `${tag} ${tier}: value crosses the cell edge (>1h timers thinkDay/thinkHour/enThink may clip their tail under the fixed slot)`);
     assert.equal(r.minLead, 0, `${tag} ${tier}: content starts at the cell's left edge (icon next to text)`);
+    /* v746：数量面的 xN 计数在任何档位都不得被省略 */
+    assert.deepEqual(r.cntClip, [], `${tag} ${tier}: xN count on a counted face is never clipped (${r.cntClip})`);
   }
   return Object.fromEntries(Object.entries(report).filter(([k]) => /紧张/.test(k)).map(([k, r]) => [k, r.minSlack]));
 }

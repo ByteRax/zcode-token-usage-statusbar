@@ -9,7 +9,8 @@
 默认模式做法：经宿主的 CDP 调试口（inject-main.cjs 启动时强制补开 9229）把 tests/speed-slot-live-probe.js
 送进渲染进程执行，对当前页面的第一条状态条逐档、逐状态面量矩形后原样还原。只读、不改任何文件，
 量取过程在同一个同步表达式里完成，不会画到屏幕上。
-判据：同一档位里全部状态面的速度格宽度只有一个值、等于固定宽 6.6em × 格字号（极窄档 2.75em；v459）、
+判据：同一档位里全部状态面的速度格宽度只有一个值、等于档位固定宽 × 格字号（v746：默认 宽裕/中等 7.6em，
+默认 紧张与药丸 6.6em；极窄档 2.75em；v459）、
 数值不越界（亚像素）；任何界面字号都核对（纯 em 随字号等比缩放）。精简样式的速率 chip v469 起按内容定宽（档位 em 只是上限），只查越界。
 唯一例外是 >1h 长计时（已知名单 KNOWN_CLIP_FACES）：固定宽里放不下时数值尾被裁，裁到 KNOWN_CLIP_PX 以内只提示不算异常。
 
@@ -29,10 +30,12 @@ import struct
 import sys
 import urllib.request
 
-# v459 速度格全部格面固定宽 6.6em（随格字号缩放，与 CSS width:6.6em 同源）；极窄档固定 2.75em。
+# v459 速度格全部格面固定宽（随格字号缩放，与 CSS 同源）；极窄档固定 2.75em。v746：默认 宽裕/中等 7.6em，
+# 默认 紧张（zu-narrow）与药丸三档维持 6.6em。
 # 精简 chip v469 起按内容定宽（12.4/9.7/6.6em 只是上限），slot_px 返回 None 只查越界。
 ICON_EM = 2.75
 SLOT_EM = 6.6
+SLOT_EM_WIDE = 7.6
 # >1h 长计时在固定宽里放不下时数值尾被裁（speed-chip-stable-slot.md（git 历史） 已知名单）：只提示、不算异常，但裁切不得超过上限
 KNOWN_CLIP_FACES = {"思考 1:05:00", "思考 1天3时", "思考 23:59:59", "en Think"}
 KNOWN_CLIP_PX = 12   # 实测最大约 11px（11px 界面字号 + Verdana）；14px 系统字体 ≤2px
@@ -44,6 +47,8 @@ def slot_px(fs, tier):
         return None
     if tier.split(" ")[-1] == "极窄":
         return ICON_EM * fs
+    if tier in ("默认 宽裕", "默认 中等"):
+        return SLOT_EM_WIDE * fs
     return SLOT_EM * fs
 
 
@@ -175,7 +180,7 @@ def report(out):
             bad = [w for w in widths if abs(w - slot) > (1.5 if icon_only else 0.5)]
             if bad:
                 problems.append("%s：极窄档应恒为 %.1fpx（2.75em×%s），实测 %s" % (name, slot, row["fs"], "、".join("%.1f" % w for w in bad)) if icon_only else
-                                "%s：宽度 %s 应恒为 %.1fpx（6.6em×%s）——全部状态面必须同宽" % (name, "、".join("%.1f" % w for w in bad), slot, row["fs"]))
+                                "%s：宽度 %s 应恒为 %.1fpx（%.1fem×%s）——全部状态面必须同宽" % (name, "、".join("%.1f" % w for w in bad), slot, (slot / fs) if fs else 0.0, row["fs"]))
         span = ("%.1f~%.1f" % (min(widths), max(widths))) if widths else "?"
         target = ("%.1f" % slot) if slot is not None else "?"
         print("%-18s %-6s %-10s %-14s %-12s %s" % (
@@ -327,7 +332,7 @@ def main(argv):
         print("无法量取：%s" % (out.get("error") if isinstance(out, dict) else out))
         return 2
     problems, base, checked = report(out)
-    print("汇总：%d 组，异常 %d 组（%d 个档位已核对固定宽 6.6em / 极窄 2.75em，精简档只查越界）" % (len(out.get("tiers", {})), len(problems), checked))
+    print("汇总：%d 组，异常 %d 组（%d 个档位已核对档位固定宽 7.6em/6.6em、极窄 2.75em，精简档只查越界）" % (len(out.get("tiers", {})), len(problems), checked))
     for line in problems:
         print("  ✗ " + line)
     return 1 if problems else 0
