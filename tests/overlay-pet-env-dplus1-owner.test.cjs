@@ -797,3 +797,27 @@ test('F11-G 墙钟回拨/前跳不产生请求风暴：节流按单调计数约�
   assert.equal(client.issued(), 2, '前跳只开一次窗（节流窗按发起时刻推进）');
   h.ctx.zuMascotDispose();
 });
+
+test('D+1 终审 P2-1: 区域稳定后每拍仍下发 setRegion（幂等通道）——纯 DPR 变化由 fx 侧重算', () => {
+  const clock = makeClock();
+  const h = createHarness({ winW: 1200, winH: 800 });
+  h.ctx.Date = clock.ctor;
+  h.ctx.zuPetClient = makeScopeClient('local');
+  const env = { setRegions: 0 };
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount(host) { return { ok: true }; },
+    reattach() { return { ok: true }; },
+    setRegion(r) { env.setRegions++; return { ok: true }; },
+    clearRegion() { return { ok: true }; },
+    update() {},
+    dispose() {},
+  });
+  const pane = addPane(h, 'A', { hostRect: { x: 0, y: 100, width: 400, height: 200, top: 100, left: 0, right: 400, bottom: 300 } });
+  const rec = bootPane(h, pane.composer);
+  h.ctx.zuMascotTick();
+  const afterFirst = env.setRegions;
+  assert.ok(afterFirst >= 1, '首拍下发区域');
+  for (let i = 0; i < 3; i++) h.ctx.zuMascotTick();
+  assert.ok(env.setRegions > afterFirst, '区域稳定仍每拍下发（fx 同值早退兜幂等；纯 DPR 变化经此通道重算）');
+  h.ctx.zuMascotDispose();
+});

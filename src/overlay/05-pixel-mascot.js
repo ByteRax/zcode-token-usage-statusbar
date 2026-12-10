@@ -4025,14 +4025,14 @@
       useRegion = false;   // off + composer 宿主：clearRegion 复位铺满（off+free 零高宿主仍需区域）
       reg = null;
     }
-    if (!zuMascotRegionEq(reg, zuMascotEnvFxRegionLast) || useRegion !== zuMascotEnvFxRegionMode) {
-      try {
-        if (!useRegion) { if (zuMascotEnvFx.clearRegion) zuMascotEnvFx.clearRegion(); }
-        else if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(reg);
-      } catch (eReg) { }
-      zuMascotEnvFxRegionLast = reg;
-      zuMascotEnvFxRegionMode = useRegion;
-    }
+    /* D+1 终审 P2-1：每拍无条件下发（fx 同值早退兜幂等）——区域稳定后纯 DPR 变化
+     * （跨 DPR 显示器拖窗）也经此通道重算 backing，不再失联到下次区域变化。 */
+    try {
+      if (!useRegion) { if (zuMascotEnvFx.clearRegion) zuMascotEnvFx.clearRegion(); }
+      else if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(reg);
+    } catch (eReg) { }
+    zuMascotEnvFxRegionLast = reg;
+    zuMascotEnvFxRegionMode = useRegion;
     /* —— 六维喂入（每拍一次，env-fx 逐键值比较）：busy=任一合法舞台任务相位；hidden=无
      * 合法演员或挂载宿主被 inert 覆盖（停车；dayNight 同步关）。 —— */
     var busy = false;
