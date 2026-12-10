@@ -144,3 +144,8 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 - R3 两路复审：all_projects 同型缓存污染（逐帧浅拷+异常省键）、uaCapable 助手嵌套作用域致导出 ReferenceError（提升模块作用域）。
 - R4 单路：恢复计时器可能重放（补新建引用断言）、导出无真回归（补 session/legacy 双页签用例），并抓出 zuUdExportJson 丢弃 meta.attribution 的历史缺口（透传 scope/coverage/reason）。
 - R5 单路终审：结论见下节门禁与最终状态。
+
+## 17. 收口终态（2026-12-10 18:53）
+
+- **GATE PASS**：run-id=20261210T185348-294fa4f7（node 7906 失败 0 + python 3861 失败 0；首轮 extension-phase1 一条负载敏感红，单跑 21/21 绿，--rerun-failed 复跑全绿）。候选 raxbox/ua32-full-chain=ce6f6f0d，报告 evidence/ua32/gate-report.json。
+- 审查链 R1~R6 全部收敛：R5 无新增 BLOCKER/MAJOR；R6 rev 身份修复通过（MINOR 观察：serve 端降级信号滞后到下次数据变化，数值本身不误导，在案）。
