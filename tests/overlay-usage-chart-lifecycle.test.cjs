@@ -853,6 +853,112 @@ test('暂存后快照指纹变化时，离开焦点不应用旧结果并补发�
   assert.equal(ctx.statChartState.data.items.length, 3);
 });
 
+test('v737 悬停浮层期间指纹变化不自动重查；手动刷新与离开悬停后照常', () => {
+  const { ctx, host, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  assert.equal(requests.length, 1);
+  ctx.tip.matches = sel => sel === ':hover';   // 指针正悬停浮层
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now() - 6000;
+  ctx.statChartMount();
+  assert.equal(requests.length, 1, '悬停期间指纹变化不补发查询');
+  const refreshBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
+    preventDefault() {}, stopPropagation() {} });
+  assert.equal(requests.length, 2, '手动刷新按钮照常补查');
+  reply(requests[1], 'local:session:s1', 2);
+  ctx.tip.matches = () => false;               // 离开悬停恢复旧行为
+  ctx.statDetailData.session.chartStamp = 'c';
+  ctx.statChartState.lastStarted = Date.now() - 6000;
+  ctx.statChartMount();
+  assert.equal(requests.length, 3, '离开悬停后指纹变化恢复自动补查');
+});
+
+test('v738 图表请求 session/turn 带 ua:true，project 不带（统一范围接线）', () => {
+  const a = fixture('session');
+  a.ctx.statChartMount();
+  assert.equal(a.requests[0].payload.ua, true, 'session 图表请求带统一范围标记');
+  const b = fixture('project');
+  b.ctx.statChartMount();
+  assert.equal(b.requests[0].payload.ua, undefined, 'project 为设计 legacy 不带 ua');
+});
+
+test('v738 悬停中手动刷新不被计时器吞掉；自动补查被抑制后清脏态', () => {
+  const { ctx, host, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  ctx.tip.matches = sel => sel === ':hover';
+  ctx.statChartState.lastStarted = Date.now();
+  const refreshBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
+    preventDefault() {}, stopPropagation() {} });
+  assert.equal(ctx.statChartState.manualRefresh, true, '手动意图已记账');
+  timers[timers.length - 1].fn();
+  assert.equal(requests.length, 2, '悬停中手动刷新照样发出');
+  reply(requests[1], 'local:session:s1', 2);
+  ctx.tip.matches = () => false;
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now();
+  ctx.statChartMount();
+  const auto = timers[timers.length - 1];
+  ctx.tip.matches = sel => sel === ':hover';
+  auto.fn();
+  assert.equal(requests.length, 2, '悬停中自动补查被抑制');
+  assert.equal(ctx.statChartState.dirty, false, '抑制后不留 dirty');
+  assert.equal(ctx.statChartState.stale, false, '抑制后不留 stale（不冒充正在更新）');
+});
+
+test('v738 turn 图表请求同样带 ua:true（session/turn 全覆盖）', () => {
+  const { ctx, requests } = fixture('turn');
+  ctx.statChartMount();
+  assert.equal(requests[0].payload.ua, true, 'turn scope 也带统一范围标记');
+});
+
+test('v738 手动刷新抢占已排程的自动计时器，旧计时器被清理', () => {
+  const { ctx, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  ctx.tip.matches = () => false;
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now();
+  ctx.statChartMount();                 // 排自动计时器（非手动）
+  assert.equal(ctx.statChartState.manualRefresh, false);
+  const autoTimer = timers[timers.length - 1];
+  const refreshBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
+    preventDefault() {}, stopPropagation() {} });
+  assert.equal(ctx.statChartState.manualRefresh, true, '手动抢占并改记手动意图');
+  assert.equal(autoTimer.cleared, true, '旧自动计时器被 clearTimeout（杀未清旧计时器变异）');
+  timers[timers.length - 1].fn();
+  assert.equal(requests.length, 2, '手动计时器照常发射（旧自动计时器已被 clearTimeout）');
+});
+
+test('v738 被抑制的强制补查在同指纹下离悬后可恢复（suppressedRefresh）', () => {
+  const { ctx, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount();   // 在途 A
+  ctx.tip.matches = () => false;
+  ctx.statChartState.lastStarted = Date.now();
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartMount();                 // a→b：dirty=true 并排自动计时器
+  ctx.statDetailData.session.chartStamp = 'a';   // b→a 回到原指纹，dirty 不清
+  ctx.statChartMount();
+  reply(requests[0], 'local:session:s1');        // 生产回包链：dirty=true → schedule(force) 强制补查
+  ctx.tip.matches = sel => sel === ':hover';
+  const suppressedTimer = timers[timers.length - 1];
+  suppressedTimer.fn();                 // 悬停中抑制：清脏态 + suppressedRefresh 记账
+  assert.equal(requests.length, 1, '悬停中自动补查被抑制');
+  assert.equal(ctx.statChartState.dirty, false);
+  assert.equal(ctx.statChartState.stale, false);
+  assert.equal(ctx.statChartState.suppressedRefresh, true);
+  ctx.tip.matches = () => false;
+  const timersBefore = timers.length;
+  ctx.statChartMount();                 // 同指纹（requestStamp 已是 a）也能经 suppressedRefresh 重排
+  assert.ok(timers.length > timersBefore, '离悬后真的新建了恢复计时器（非重放旧计时器）');
+  const resumeTimer = timers[timers.length - 1];
+  assert.notEqual(resumeTimer, suppressedTimer, '恢复计时器是新建引用');
+  resumeTimer.fn();
+  assert.equal(requests.length, 2, '同指纹下离悬仍恢复补查（生产回包强制链）');
+  assert.equal(ctx.statChartState.suppressedRefresh, false, '恢复后记账清掉');
+});
+
 test('选区存在时项目身份变化优先清除旧范围', () => {
   const { ctx, host, requests } = fixture('project');
   ctx.statChartMount(); reply(requests[0], 'local:project:/project');

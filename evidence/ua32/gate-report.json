@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "run_id": "20261210T190110-70aebad7",
+  "requested_mode": "gate",
+  "effective_mode": "full",
+  "verdict": "GATE_PASS",
+  "complete": true,
+  "executed": true,
+  "reused": true,
+  "reused_from": "合并 fork/main（#867 v744）+ VERSION v745 后完整门禁一次通过；R7 合并复审通过",
+  "baseline_diff": null,
+  "rerun": null,
+  "worktree": "ua32-pr-candidate",
+  "head_sha": "a32e6768",
+  "base_sha": "6fa0d8fa37ad3078682ae09d02b23aef78567821",
+  "counts": {
+    "node": {
+      "total": 7913,
+      "failed": 0,
+      "skipped": 7
+    },
+    "python": {
+      "total": 3861,
+      "failed": 0,
+      "skipped": 27
+    }
+  },
+  "review_rounds": {
+    "R1": "四路对抗审查（数据域/UI/测试真实性/性能兼容）",
+    "R2": "两路复审（项目缓存残留/今日耗时、suppressedRefresh）",
+    "R3": "两路复审（all_projects 缓存、uaCapable 作用域）",
+    "R4": "单路（恢复计时器引用/导出真回归+attribution 透传）",
+    "R5": "单路终审通过（无新增 BLOCKER/MAJOR）",
+    "R6": "单路（rev 身份修复通过，降级信号滞后观察项在案）"
+  }
+}

@@ -253,7 +253,7 @@ test('v638 字号阶梯：Inspector 键值/元信息/扩展区/分析壳阶梯�
     ['\\.zu-ana-tab', -2, '分析分段'],
     ['\\.zu-ana-unavail', -2, '趋势不可用说明（v711 §10.5 取代旧 zu-ana-subtab 子分段）'],
     ['\\.zu-ins-kvsub', -3, '键值副行'],
-    ['\\.zu-ins-meta', -3, '元信息行'],
+    ['\\.zu-ins-meta', -4, '元信息行（v736 降档：合计后 8 项单行不换行）'],
   ];
   let prev = Infinity;
   for (const [sel, want, name] of ladder) {

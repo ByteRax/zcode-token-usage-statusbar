@@ -56,6 +56,13 @@
     "pointer-events:none;overflow:visible;z-index:15;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-actor,." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-hab-wrap{pointer-events:none}" +
+    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
+    ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
+    "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
+    ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
+    ".zu-mascot-habitat{position:relative;display:block;width:28px;height:28px;image-rendering:pixelated;pointer-events:none}" +
+    "@keyframes zu-hab-glow{0%,100%{opacity:0.18;transform:translate(-50%,-50%) scale(0.95)}50%{opacity:0.36;transform:translate(-50%,-50%) scale(1.08)}}" +
+    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}}" +
     ".zu-mascot-actor{position:absolute;left:0;bottom:-1px;width:72px;height:56px;pointer-events:auto;" +
     "cursor:grab;touch-action:none;-webkit-app-region:no-drag;user-select:none}" +
     ".zu-mascot-actor:active{cursor:grabbing}" +
@@ -284,6 +291,15 @@
   }
 
   function zuMascotReducedMotion() {
+    /* v733：宠物系统整体忽略系统「减少动态效果」——甩抛/弹簧/弹弓是主动手势的直接响应，
+     * Q 弹/互撞/散步/光晕是伙伴的核心表现力，静态化会让伙伴显得「坏了」（真机实证甩抛链静默消失）。
+     * 想要安静：⚙ 物理预设「关闭物理」或关闭像素伙伴。本函数保留为唯一收口，未来若要分级恢复只改这里。
+     * 装饰类持续动画的降级仍由性能层（长帧降静态 degraded）独立负责，与无障碍偏好解耦。 */
+    return false;
+  }
+
+  /* v744 合并：环境层（天气粒子/昼夜四相）仍尊重真实系统偏好——与宠物物理策略分离（P2-03 偏好拆分）。 */
+  function zuMascotSystemReducedMotion() {
     try {
       return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     } catch (e) { return false; }
@@ -558,6 +574,7 @@
   var zuMascotStyleEl = null;
   var zuMascotTimer = 0;
   var zuMascotTickIdx = 0;
+  var zuMascotHabitatIdx = -1;    // 昼夜摆件手动款（-1=自动时段池；0..10=锁定的手动款；LS zusage3.mascotHabIdx）
   var zuMascotTickDebt = 0;       // 静默长拍欠账：tick 入口一次性补进 TickIdx，mod30/呼吸/摆件相位与墙面时钟对齐
   var zuMascotQuietNext = false;  // 上一拍全体舞台几何隐藏且无预览/自由舞台：下一次续约降为 1s 长拍
   var zuMascotStages = typeof Map === "function" ? new Map() : null;
@@ -745,9 +762,81 @@
     return zuMascotMode() !== "off";
   }
 
-  /* 昼夜开关（X09）：唯一消费点是 env-fx 的 dayNight 维度；本地摆件交互件已随 V1 自绘链删除。 */
+  /* ---------- 昼夜像素摆件（v729 恢复 V1 道具链；开关唯一权威＝pc4 配置 environment.dayNight） ----------
+   * 十一款道具（台灯/灯笼/烛火/篝火/水晶/星光罐/仙人掌/沙漏/热咖啡/书堆/黑胶唱片）按本地时段池轮换，
+   * 点击摆件手动换款（zusage3.mascotHabIdx 记忆），拖拽挪位（zusage3.mascotHabDrag 记忆）。
+   * 旧 localStorage zusage3.mascotHabitat 键废弃不再回读——修复 v1.5.32 开关只喂设置预览、不驱动实景的死键缺陷。 */
+  var ZU_MASCOT_HABITATS = ["lamp", "lantern", "candle", "campfire", "crystal", "starjar", "cactus", "hourglass", "coffee", "books", "vinyl"];
+  var ZU_MASCOT_HAB_LIGHTS = { lamp: "warm", lantern: "warm", candle: "warm", campfire: "warm", crystal: "prism", starjar: "prism" };
+  var ZU_MASCOT_HAB_NAMES_ZH = {
+    lamp: "暖光台灯", lantern: "小灯笼", candle: "烛火", campfire: "小篝火", crystal: "棱镜水晶",
+    starjar: "星光罐", cactus: "仙人掌", hourglass: "沙漏", coffee: "热咖啡", books: "书堆", vinyl: "黑胶唱片"
+  };
+  var ZU_MASCOT_HAB_NAMES_EN = {
+    lamp: "Warm Lamp", lantern: "Lantern", candle: "Candle", campfire: "Campfire", crystal: "Prism Crystal",
+    starjar: "Star Jar", cactus: "Cactus", hourglass: "Hourglass", coffee: "Coffee", books: "Books", vinyl: "Vinyl"
+  };
+
   function zuMascotHabitatEnabled() {
-    return !(typeof state === "object" && state && state.mascotHabitat === 0);
+    if (typeof zuPetClient === "undefined" || !zuPetClient || typeof zuPetClient.pc4View !== "function") return false;
+    try {
+      var v = zuPetClient.pc4View();
+      return !!(v && v.environment && v.environment.dayNight === true);
+    } catch (eHab) { return false; }
+  }
+
+  function zuMascotDrawHabitat(ctx, habMode, tickIdx) {
+    if (!ctx) return;
+    var key = "hab" + habMode.charAt(0).toUpperCase() + habMode.slice(1);
+    var spr = ZU_MASCOT_ATLAS.props[key] || ZU_MASCOT_ATLAS.props.habCactus;
+    if (!spr) return;
+    ctx.clearRect(0, 0, 28, 28);
+    var px = 2, ox = 4, oy = Math.max(1, 13 - spr.rows.length), lf = "";
+    for (var ry = 0; ry < spr.rows.length; ry++) {
+      var row = spr.rows[ry], py = (oy + ry) * px;
+      for (var rx = 0; rx < row.length; rx++) {
+        var ch = row[rx];
+        if (ch === "." || ch === " ") continue;
+        var col = ZU_MASCOT_PROP_PAL[ch];
+        if (!col) continue;
+        if ((ch === "V" || ch === "Y" || ch === "f") && (tickIdx % 6 === 0)) {
+          col = ZU_MASCOT_PROP_PAL.V;
+        }
+        if (col !== lf) { ctx.fillStyle = col; lf = col; }
+        ctx.fillRect((ox + rx) * px, py, px, px);
+      }
+    }
+  }
+
+  function zuMascotResolveHabitatMode(customIdx) {
+    if (customIdx >= 0) return ZU_MASCOT_HABITATS[customIdx % ZU_MASCOT_HABITATS.length];
+    var h = new Date().getHours();
+    var pool = (h >= 21 || h < 6) ? ZU_MASCOT_HABITATS.slice(0, 6)
+      : (h < 11) ? ["coffee", "cactus", "books"]
+        : (h < 17) ? ["cactus", "coffee", "books", "vinyl", "crystal"]
+          : ["lantern", "lamp", "starjar", "candle", "vinyl"];
+    return pool[h % pool.length];
+  }
+
+  function zuMascotHabitatTitle(habMode) {
+    var isEn = typeof state === "object" && state && state.lang === "en";
+    var name = (isEn ? ZU_MASCOT_HAB_NAMES_EN : ZU_MASCOT_HAB_NAMES_ZH)[habMode] || habMode;
+    return isEn ? ("Habitat prop: " + name + " (click to cycle)") : ("昼夜摆件：" + name + "（点击切换）");
+  }
+
+  function zuMascotSyncHabitatEl(rec) {
+    if (!rec || !rec.stage) return;
+    var want = zuMascotHabitatEnabled() && rec.actors && rec.actors.length > 0;
+    if (want && !rec.habWrap && typeof ZU_HAB_PHASE !== "undefined") {   // habitat-core 分片缺席（分片拆跑沙箱）整体 no-op——跨分片常量不可裸引（对齐 env-fx 空转守卫惯例）
+      zuMascotCreateHabitatEl(rec, rec.stage);
+      if (rec.habWrap && rec.habSyncGround) rec.habSyncGround();   // v743：lift 态新建即对齐当前地面（不等下一次 lift 变化）
+    } else if (!want && rec.habWrap) {
+      if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
+      try { if (rec.habWrap.remove) rec.habWrap.remove(); } catch (e) { }
+      rec.habWrap = null;
+      rec.habitat = null;
+      rec.habitatCtx = null;
+    }
   }
 
   function zuMascotDisplayName(kind) {
@@ -1116,6 +1205,7 @@
     }
     rec.targetLeft = targetLeft; rec.targetRight = targetRight;
     if (liftChanged && rec.habSyncGround) rec.habSyncGround();   // v571 摆件随新地面落位（数据就绪后）
+    if (rec.habWrap) habGeomInvalidateFor(rec);   // v748（MINOR-6）：free 舞台同样失效（habGeomInvalidateFor 自带判空）
     /* v705 dock 重映射只认结构性变化（可见胶囊增减 / 行左缘移动 >8px / 新舞台首见自举），且除首见外
      * 单只演员位移 >24px 不搬：ZCode 4.2 会话胶囊宽度随内容抖动（处理中/文件变更计数）、胶囊还会短瞬
      * 消失重现（活体 11 秒采样 0↔161px 闪变实证），旧门（右缘 >8px ＋ dockLeft 复位后首见无条件重映射）
@@ -1240,8 +1330,12 @@
       actor.userPlaced = true;
       var thrown = false;
       var zphys = zuMascotPhysCfg();
-      // 新物理甩抛/弹弓：速度一律轨迹模型 px/s，边界换算 px/tick
-      if (!cancelled && zuMascotPhysOn(rec) && zphys.enabled !== false && !zuMascotReducedMotion()) {
+      // 新物理甩抛/弹弓：速度一律轨迹模型 px/s，边界换算 px/tick。
+      // v732：甩抛/弹弓是用户主动手势的直接响应（非持续装饰动画），不再被系统
+      // prefers-reduced-motion 静默拦截（此前整条甩抛链连同撞墙回弹一起消失，真机实证）；
+      // 要彻底关掉动效仍可用 ⚙ 物理预设「关闭物理」。装饰/持续动画（Q 弹、互撞 squash、
+      // 光晕、天气粒子等）的 reduced 门全部保留。
+      if (!cancelled && zuMascotPhysOn(rec) && zphys.enabled !== false) {
         var vel = null;
         if (slingWas) {
           var pw = zuPetPhysSlingPower(slingAnchorSaved,
@@ -1267,7 +1361,7 @@
           }
         }
       }
-      if (!thrown && !cancelled && !rec.isFree && !zuMascotReducedMotion() && (rec.isPreview || zphys.enabled === false)) {
+      if (!thrown && !cancelled && !rec.isFree && (rec.isPreview || zphys.enabled === false)) {
         // 旧甩抛（px/tick 模型）仅在预览或 physics.enabled=false 时保留（§4）
         var s0 = actor.moveSamples[0], s1 = actor.moveSamples[actor.moveSamples.length - 1];
         var dt = s0 && s1 ? Math.max(16, s1.t - s0.t) : 100;
@@ -2026,7 +2120,7 @@
       // 弹弓候选：第二次按下 280ms 内、同 actor、距上次按下 ≤12px（§6；同 actor 由每 actor 字段保证）
       var zcfgD = zuMascotPhysCfg();
       actor.slingCandidate = !!(actor.lastDown && zuMascotPhysOn(rec) && zcfgD.slingshot !== false &&
-        zcfgD.enabled !== false && !zuMascotReducedMotion() &&
+        zcfgD.enabled !== false &&   // v732：弹弓同甩抛，属主动手势，不再吃 reduced 门
         zuPetPhysSlingCandidate(actor.lastDown, { t: pnowD, x: actor.dragStartX, y: actor.dragStartY }));
       actor.slingAnchor = actor.slingCandidate
         ? { x: actor.x + actor.w / 2, y: actor.y + (actor.boxH || 56) / 2 }
@@ -2073,7 +2167,7 @@
       var pnowM = zuMascotPhysNow();
       // 弹弓转正：候选 + 越过拖拽阈值 → 清本次连击串（不触发 tickle/angry），拉线开始（§6）
       if (actor.slingCandidate && actor.dragMoved && !actor.slingPull) {
-        if (zuMascotPhysOn(rec) && zuMascotPhysCfg().enabled !== false && !zuMascotReducedMotion()) {
+        if (zuMascotPhysOn(rec) && zuMascotPhysCfg().enabled !== false) {   // v732：弹弓不吃 reduced 门
           actor.slingPull = true;
           actor.springMode = false;   // sling 直跟指针，弹簧让位
           actor.clicks = [];
@@ -2407,6 +2501,449 @@
     return actor;
   }
 
+  /* v745（P1-04）：舞台几何变化 → 失效该舞台摆件的几何缓存（下一物理帧刷新，拖拽/落体目标随之更新）。 */
+  function habGeomInvalidateFor(rec) {
+    if (!rec || !rec.habWrap) return;
+    if (typeof rec.habGeomInvalidate === "function") { try { rec.habGeomInvalidate(); } catch (e) { } }
+  }
+
+  /* 昼夜摆件交互件（v563~v571 拖拽形态原样恢复）：pointer 事件区分「点击切模式」与「拖拽改位置」（阈值 5px），
+   * 偏移存 state.habDragX/habDragY 随 persist 持久化；视口钳制 4px 边距、输入框文字区排斥、
+   * pointerup/cancel/blur 统一经 habFinish 落地收口（220ms cubic-bezier 观感）。 */
+  function zuMascotCreateHabitatEl(rec, stage) {
+    var wrap = document.createElement("div");
+    wrap.className = "zu-mascot-hab-wrap";
+    var hab = document.createElement("canvas");
+    hab.className = "zu-mascot-habitat";
+    hab.width = 28;
+    hab.height = 28;
+    var curHabIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
+    var habMode = zuMascotResolveHabitatMode(curHabIdx);
+    var lk = ZU_MASCOT_HAB_LIGHTS[habMode] || "";
+    if (lk) wrap.setAttribute("data-hab-light", lk);
+    hab.setAttribute("data-habitat", habMode);
+    wrap.setAttribute("title", zuMascotHabitatTitle(habMode));
+    var habCycle = function () {
+      var baseIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
+      var nextIdx = baseIdx < 0
+        ? (ZU_MASCOT_HABITATS.indexOf(zuMascotResolveHabitatMode(-1)) + 1) % ZU_MASCOT_HABITATS.length
+        : (baseIdx + 1) % ZU_MASCOT_HABITATS.length;
+      zuMascotHabitatIdx = nextIdx;
+      if (typeof state === "object" && state) state.mascotHabIdx = nextIdx;
+      if (typeof persist === "function") try { persist(); } catch (e) { }
+      var nextMode = zuMascotResolveHabitatMode(nextIdx);
+      var nextLk = ZU_MASCOT_HAB_LIGHTS[nextMode] || "";
+      if (nextLk) wrap.setAttribute("data-hab-light", nextLk);
+      else wrap.removeAttribute("data-hab-light");
+      hab.setAttribute("data-habitat", nextMode);
+      wrap.setAttribute("title", zuMascotHabitatTitle(nextMode));
+      zuMascotDrawHabitat(hab.getContext ? hab.getContext("2d") : null, nextMode, zuMascotTickIdx);
+    };
+    var habOff = { x: 0, y: 0 };
+    if (typeof state === "object" && state) {
+      if (typeof state.habDragX === "number") habOff.x = state.habDragX;
+      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
+      /* v571 y = habGroundY 的合法值（随胶囊/队列 lift 变化）；舞台高度变化时 habSyncGround 对齐，旧版悬空值一并拉回地面。 */
+    }
+    if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+    /* v565 视口钳制；v730 收窄：拖拽与恢复不出宿主容器（输入卡容器矩形，4px 边距）——摆件属于
+     * 伙伴小窝，拖出容器会被宿主侧栏等更高层 DOM 遮住（真机实证：拖到左侧栏后 wrap 中心
+     * elementFromPoint 命中侧栏滚动容器，肉眼「消失」且坏位被 persist 记住）。容器不可量时退回
+     * 全视口钳制兜底；基准位由调用方给——拖拽中用 habDown 捕获的基准（rect 一旦被中途 transform
+     * 污染，反推会逐事件复利漂移）。 */
+    var habClamp = function (nx, ny, bx, by) {
+      try {
+        var r = wrap.getBoundingClientRect();
+        var w = (r && r.width) || 28, h = (r && r.height) || 28;
+        var cr = null, irTop = null;
+        try {
+          var host = stage.parentElement || stage;
+          cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
+          var inputEl = null, hop = host;
+          while (hop && hop !== document.body && !inputEl) {
+            inputEl = hop.querySelector("[contenteditable='true'],textarea,input[type='text']");
+            if (!inputEl) hop = hop.parentElement;
+          }
+          if (inputEl && inputEl.getBoundingClientRect) {
+            var irC = inputEl.getBoundingClientRect();
+            irTop = irC && irC.height ? irC.top : null;
+          }
+        } catch (eH) { }
+        if (cr && cr.width > w + 8 && cr.height > h + 8) {
+          nx = Math.max(Math.min(nx, cr.right - bx - w - 4), cr.left - bx + 4);
+          /* v734：y 上限=输入框文字区顶缘——v731 用容器底当边界，与 v563 输入框排斥互相拉扯，
+           * 残余重叠会把摆件压进输入框（真机实证拖拽中摆件出现输入框内、松手才回位）。
+           * 摆件的竖向活动带=舞台底部到文字区顶缘；落地的 lift 语义（habGroundY）不受钳制。 */
+          var yMax = (irTop != null) ? irTop - by - h - 2 : (cr.bottom - by - h - 4);
+          /* v734b：只封顶不设 cr.top 底限——容器顶在舞台下方，做下限会与文字区上限倒挂
+           * （max 分支把 y 恒抬回 84.5px，钳制形同虚设，真机实证）；上拖自由度由视口兜底管。 */
+          ny = Math.min(ny, yMax);
+          return { x: nx, y: ny };
+        }
+        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+        if (vw < w + 8 || vh < h + 8) return { x: nx, y: ny };
+        nx = Math.max(Math.min(nx, vw - bx - w - 4), 4 - bx);
+        ny = Math.max(Math.min(ny, vh - by - h - 4), 4 - by);
+      } catch (eC) { }
+      return { x: nx, y: ny };
+    };
+    var habClampTries = 0;
+    var habClampRestore = function () {
+      if (!wrap.isConnected) return;
+      /* v730 遮挡自救：历史坏档（v729 及以前拖进宿主侧栏等被遮区域）在重建后肉眼「消失」——
+       * 重建帧中心点命中的元素不在 wrap 内即视为被遮，回默认停靠位并归档，老坏档免手动救援。 */
+      try {
+        if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {
+          var vr = wrap.getBoundingClientRect();
+          var hitEl = (vr && vr.width) ? document.elementFromPoint(vr.left + vr.width / 2, vr.top + vr.height / 2) : null;
+          if (hitEl && hitEl !== wrap && !wrap.contains(hitEl)) {
+            habOff.x = 0; habOff.y = 0;
+            wrap.style.transform = "translate(0px, 0px)";
+            if (typeof state === "object" && state) { state.habDragX = 0; state.habDragY = 0; }
+            if (typeof persist === "function") try { persist(); } catch (eP2) { }
+            return;
+          }
+        }
+      } catch (eV) { }
+      var r = null;
+      try { r = wrap.getBoundingClientRect(); } catch (eR) { }
+      if (r && r.width) {
+        var cl = habClamp(habOff.x, habOff.y, r.left - habOff.x, r.top - habOff.y);
+        if (cl.x !== habOff.x || cl.y !== habOff.y) {
+          habOff.x = cl.x; habOff.y = cl.y;
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+          if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+          if (typeof persist === "function") try { persist(); } catch (e) { }
+        }
+        return;
+      }
+      if (habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+    };
+    if ((habOff.x || habOff.y) && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+    /* v571 摆件地面：transform x 以 wrap 右端为基准（恒负值），对 zuMascotGroundY 的区间判定而言
+     * 永远等于「dock 区间外」——地面即 lift − queueLift（贴输入卡顶缘），无 lift 时 0（舞台底=同一位置）。
+     * 不依赖 targetLeft：首轮 AdjustStage 时它尚未赋值，走 groundY 会错把合法存档 y 覆盖成 0（v570 回归）。 */
+    var habGroundY = function () {
+      return rec.lift ? rec.lift - (rec.queueLift || 0) : 0;
+    };
+    /* 舞台高度变化（胶囊/队列出现消失）时同步摆件到新地面；拖拽中不动 */
+    rec.habSyncGround = function () {
+      if (dragSt || !wrap.isConnected) return;
+      var gy = habGroundY();
+      if (gy !== habOff.y) {
+        habOff.y = gy;
+        wrap.style.transform = "translate(" + habOff.x + "px," + gy + "px)";
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = gy; }
+        if (typeof persist === "function") try { persist(); } catch (e) { }
+      }
+    };
+    var dragSt = null;
+    /* v735/v744 弹簧拖拽基础设施：habSpring=物理体（transform 平移坐标系），habTarget=指针目标（排斥+钳制后）。
+     * v745 Habitat Runtime：几何缓存（habGeom）——物理帧零 DOM 查询，稳定布局下 tick 只做数值积分与视觉写入；
+     * 手势相 habPhase 走 05-pet-habitat-core 纯状态机（P1-02）。 */
+    var habSpring = null;
+    var habTarget = { x: 0, y: 0 };
+    var habRaf = 0;
+    var habPhase = ZU_HAB_PHASE.IDLE;
+    var habGeom = { dirty: true, hostRect: null, inputTop: null, vpW: 0, vpH: 0, bounds: { ok: false } };
+    var habGeomRefresh = function () {
+      try {
+        var host = stage.parentElement || stage;
+        var cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
+        var inputEl = null, hop = host;
+        while (hop && hop !== document.body && !inputEl) {
+          inputEl = hop.querySelector ? hop.querySelector("[contenteditable='true'],textarea,input[type='text']") : null;
+          if (!inputEl) hop = hop.parentElement;
+        }
+        var irC = null;
+        if (inputEl && inputEl.getBoundingClientRect) {
+          try { var rI = inputEl.getBoundingClientRect(); irC = rI && rI.height ? { left: rI.left, right: rI.right, top: rI.top, bottom: rI.bottom, height: rI.height } : null; } catch (eI2) { }
+        }
+        var originX = null, originY = null;
+        if (cr) {
+          /* P0 修复（复审三）：offsetParent=stage（wrap 的 absolute 祖先）——origin 须经
+           * stage 偏移换算到视口（stage left:14px/bottom:100%+lift），漏加本层=dock 模式
+           * 水平错 ~14px、垂直错 ~56px+lift（CDP 实测 (−14,+56) 误差）。 */
+          originX = cr.left + (stage.offsetLeft || 0) + (wrap.offsetLeft || 0);
+          originY = cr.top + (stage.offsetTop || 0) + (wrap.offsetTop || 0);
+        }
+        habGeom.hostRect = cr ? { left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom, width: cr.width } : null;
+        habGeom.inputRect = irC;
+        habGeom.inputTop = irC ? irC.top : null;
+        habGeom.vpW = window.innerWidth || 0; habGeom.vpH = window.innerHeight || 0;
+        habGeom.originX = originX; habGeom.originY = originY;
+        var vb = zuHabBounds(habGeom.hostRect, habGeom.inputTop, habGeom.vpW, habGeom.vpH, 28, 28);
+        habGeom.bounds = (vb.ok && originX != null) ? {
+          minX: vb.minX - originX, maxX: vb.maxX - originX,
+          minY: vb.minY - originY, maxY: vb.maxY - originY, ok: true
+        } : { ok: false };
+      } catch (eG2) { habGeom.bounds = { ok: false }; }
+      habGeom.dirty = false;
+    };
+    var habGeomInvalidate = function () { habGeom.dirty = true; };
+    var habSpringPreset = function () {
+      try {
+        var c = zuMascotPhysCfg();
+        return c.enabled !== false ? zuPetPhysPreset(c.preset) : null;
+      } catch (ePs) { return null; }
+    };
+    var habSpringStop = function () {
+      if (habRaf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(habRaf); } catch (eRf) { } }
+      habRaf = 0;
+    };
+    var habDrop = null;   // v736：松手落体态 {x, y=地面}——欠阻尼弹簧自由落回，自带加速下落与过冲回弹
+    var habSpringTick = function (ts) {
+      habRaf = 0;
+      if (habPhase === ZU_HAB_PHASE.DISPOSED) return;
+      if (!wrap.isConnected) {   // v745：teardown 自愈（ Habitat 生命周期 P1-03）
+        habSpringStop(); habSpring = null; habDrop = null; dragSt = null;
+        habPhase = ZU_HAB_PHASE.DISPOSED; rec.habPhase = habPhase;
+        return;
+      }
+      if (!habSpring || typeof requestAnimationFrame !== "function") return;
+      var preset = habSpringPreset();
+      if (!preset) {
+        /* v743：物理预设中途被关也贴地落档（与「绝不悬停半空」注释一致），不停在半空。 */
+        habSpring.y = habGroundY(); habOff.y = habSpring.y;
+        wrap.style.transform = "translate(" + Math.round(habSpring.x) + "px," + habSpring.y + "px)";
+        habSpringStop(); habSpring = null; habDrop = null; rec.habDrop = null;
+        habPhase = ZU_HAB_PHASE.IDLE; rec.habPhase = habPhase;   // v746（P2-4）：观测口径同步
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        if (typeof persist === "function") try { persist(); } catch (eP4) { }
+        return;
+      }
+      if (habGeom.dirty) habGeomRefresh();
+      var dtSec = habSpring.lastT ? Math.min(0.05, Math.max(0.001, (ts - habSpring.lastT) / 1000)) : 0.016;
+      habSpring.lastT = ts;
+      /* v736 悬空自愈：up 丢失（截图/通知抢指针）时 dragSt 已被 blur/cancel 收口，落体态继续追地面，绝不悬停半空。 */
+      if (!dragSt && !habDrop) habDrop = { x: habOff.x, y: habGroundY(), hit: false };
+      var tx = habDrop ? habDrop.x : habTarget.x;
+      var ty = habDrop ? habDrop.y : habTarget.y;
+      var vyBefore = habSpring.vy;
+      /* v736b：落体态专用软弹簧——bouncy 预设 ζ≈0.92 近临界几乎无过冲（真机实证落底无弹跳）；
+       * 降阻尼到欠阻尼档，掉落更从容、触地过冲回弹 1-2 次肉眼可见。 */
+      var dropPreset = habDrop ? { k: 110, c: 12, restitution: preset.restitution, power: 1, squash: preset.squash } : preset;
+      /* v745：物理帧唯一入口=zuHabSpringStep（积分+统一边界求解），零 DOM 几何查询（P2-04 几何缓存）。 */
+      zuHabSpringStep(habSpring, tx, ty, zuPetPhysStepSpring, dropPreset, dtSec, habGeom.bounds);
+      habOff.x = habSpring.x; habOff.y = habSpring.y;
+      wrap.style.transform = "translate(" + Math.round(habSpring.x) + "px," + habSpring.y + "px)";
+      if (habDrop) {
+        /* v740 串行化：触地只记峰值速度（Q 弹强度依据），不立即压扁——弹跳位移与形变叠加会抖。 */
+        if (vyBefore > ZU_HAB_SQ_SOFT_SPEED && habSpring.y >= habDrop.y - 2) habDrop.impactVy = Math.max(habDrop.impactVy || 0, vyBefore);
+        if (zuHabDropSettled(habSpring, habDrop.y)) {
+          habSpring.y = habDrop.y;
+          habOff.x = habSpring.x; habOff.y = habSpring.y;
+          wrap.style.transform = "translate(" + Math.round(habSpring.x) + "px," + habSpring.y + "px)";
+          habSpringStop(); habSpring = null;
+          if (habDrop.impactVy) {
+            habSquashStart(habDrop.impactVy, preset);   // 有峰值冲击才进 SQUASHING（done 由 sq 收尾发射）
+            habDrop = null; rec.habDrop = null;
+            habPhase = ZU_HAB_PHASE.SQUASHING; rec.habPhase = habPhase;
+          } else {
+            /* 轻落地无 squash 动画——置 SQUASHING 将永等不到 done（相卡死），直接回 IDLE。 */
+            habDrop = null; rec.habDrop = null;
+            habPhase = ZU_HAB_PHASE.IDLE; rec.habPhase = habPhase;
+          }
+          if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+          if (typeof persist === "function") try { persist(); } catch (eP3) { }
+          return;
+        }
+      }
+      habRaf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(habSpringTick) : 0;
+    };
+    /* v736 落地 Q 弹： squash 曲线与宠物同一套纯函数（zuPetPhysSquashFor/Scale），transform-origin 脚底。 */
+    var habSquashStart = function (impactPxS, preset) {
+      /* v733 语义：宠物系统忽略系统减少动态，落地 Q 弹照常。 */
+      var sqR = zuPetPhysSquashFor(impactPxS, preset);   // 返回 {amount, durationMs}（与宠物调用处同款拆字段）
+      var amount = sqR && sqR.amount;
+      var dur = (sqR && sqR.durationMs) || 220;
+      if (!(amount > 0)) return;
+      try { wrap.style.transformOrigin = "50% 100%"; } catch (eO) { }   // 脚底压扁（与宠物 actor 同款）
+      var t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+      var sq = function (ts) {
+        if (!wrap.isConnected) { wrap.style.scale = ""; return; }   // v746：teardown 自愈（P2-5）
+        var u = (ts - t0) / dur;
+        if (u >= 1) {
+          wrap.style.scale = "";
+          habPhase = zuHabGestureNext(habPhase, "done"); rec.habPhase = habPhase;   // P1：SQUASHING→IDLE 发射点
+          return;
+        }
+        try {
+          var sc = zuPetPhysSquashScale(amount, u);
+          /* v742：只压纵向（sx 恒 1）——squash 的横向拉宽/缩窄过冲在窄高小件上就是「左右闪烁」
+           * （真机 MutationObserver 实证 sx 1.02→1.12→0.99 快速变宽），纵向「墩一下」保留弹性观感。 */
+          wrap.style.scale = "1 " + sc.sy.toFixed(3);
+        } catch (eSq) { wrap.style.scale = ""; return; }
+        requestAnimationFrame(sq);
+      };
+      requestAnimationFrame(sq);
+    };
+    var habDown = function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.stopPropagation();
+      wrap.style.transition = "";   // v569 清掉上次落地动画残留，保证跟手
+      habPhase = zuHabGestureNext(habPhase, "down"); rec.habPhase = habPhase;
+      if (habPhase === ZU_HAB_PHASE.DISPOSED) return;
+      try { wrap.style.scale = ""; wrap.style.transition = ""; } catch (eSc2) { }   // v746（P2-01）：再抓清形变/过渡残留
+      habGeomInvalidate(); habGeomRefresh();   // P1-02：起拖即校验几何（P2-04 允许的失效点）
+      /* v745（P2-05）：历史/存档位置过统一边界校验——NaN/越界在起拖前归位，不带入物理帧。 */
+      if (habGeom.bounds.ok) {
+        var vh2 = zuHabValidHistory(habOff.x, habOff.y, habGeom.bounds, 0, habGroundY());
+        if (vh2.x !== habOff.x || vh2.y !== habOff.y) { habOff.x = vh2.x; habOff.y = vh2.y; }
+      }
+      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28, pid: ev.pointerId };
+      try {
+        var r0 = wrap.getBoundingClientRect();
+        dragSt.bx = r0.left - habOff.x; dragSt.by = r0.top - habOff.y;
+        dragSt.bw = r0.width || 28; dragSt.bh = r0.height || 28;
+      } catch (eD) { }
+      /* v735：弹簧拖拽（与宠物同款 zuPetPhysStepSpring，手感随 ⚙ 物理预设联动）——指针只定目标，
+       * rAF 循环步进弹簧并做边界碰撞反弹；物理预设 off / 无 rAF 时退回 v563 直跟。 */
+      habSpring = null; habDrop = null; rec.habDrop = null;   // v746（P2-3）：再抓清落体态（rec 桥接同步）
+      var habPresetNow = habSpringPreset();
+      if (habPresetNow && typeof requestAnimationFrame === "function") {
+        habSpring = { x: habOff.x, y: habOff.y, vx: 0, vy: 0, lastT: 0 };
+        habTarget.x = habOff.x; habTarget.y = habOff.y;
+        if (!habRaf && typeof requestAnimationFrame === "function") habRaf = requestAnimationFrame(habSpringTick);
+      }
+      try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
+      wrap.addEventListener("pointermove", habMove);
+      wrap.addEventListener("pointerup", habUp);
+      wrap.addEventListener("pointercancel", habCancel);
+      wrap.addEventListener("lostpointercapture", habCancel);   // v745（P1-02）：capture 丢失同取消出口
+      /* v569 真机缺口：截图/通知/切窗会抢走指针（pointerup 永不到达），blur 时照常落地收口 */
+      window.addEventListener("blur", habWinBlur);
+    };
+    var habWinBlur = function () {
+      if (!dragSt) return;
+      habFinish({ pointerId: dragSt.pid }, true);
+    };
+    var habMove = function (ev) {
+      if (!dragSt) return;
+      if (ev.pointerId != null && dragSt.pid != null && ev.pointerId !== dragSt.pid) return;   // v748（MINOR-5）：异指针 move 不驱动手势
+      var dx = ev.clientX - dragSt.x, dy = ev.clientY - dragSt.y;
+      if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      if (!dragSt.moved) {
+        /* P0-2 修复：越阈即迁移 PRESSED→DRAGGING——否则 up 时状态机落到 IDLE，
+         * DROPPING 永不可达、弹簧落体整条链死亡（对抗审查实证）。 */
+        habPhase = zuHabGestureNext(habPhase, "move-beyond"); rec.habPhase = habPhase;
+      }
+      dragSt.moved = true;
+      var nx = dragSt.ox + dx, ny = dragSt.oy + dy;
+      /* v563 约束：不能进输入框文字区。v745：相交判定与 yMax 全部走几何缓存（habGeom.inputRect/bounds），
+       * 稳定布局下拖拽事件路径零 DOM 几何查询（P2-04）。 */
+      var irC = habGeom.inputRect;
+      if (irC) {
+        var hrL = dragSt.bx + nx, hrR = hrL + dragSt.bw, hrT = dragSt.by + ny, hrB = hrT + dragSt.bh;
+        if (hrR > irC.left && hrL < irC.right && hrB > irC.top && hrT < irC.bottom) {
+          var pL = hrR - irC.left, pR = irC.right - hrL, pU = hrB - irC.top, pD = irC.bottom - hrT;
+          var minP = Math.min(pL, pR, pU, pD);
+          if (minP === pL) nx -= pL; else if (minP === pR) nx += pR;
+          else if (minP === pU) ny -= pU; else ny += pD;
+        }
+        /* v734：无论相交与否，拖拽中一律压在文字区顶缘之上（防任何路径把 y 拉回文字带）。 */
+        ny = Math.min(ny, irC.top - dragSt.by - (dragSt.bh || 28) - 2);
+      }
+      if (habGeom.bounds.ok) nx = Math.max(habGeom.bounds.minX, Math.min(habGeom.bounds.maxX, nx));
+      /* v735：弹簧拖拽=指针只定目标，位置交 habSpringTick 弹簧步进（含边界碰撞反弹）。 */
+      if (habSpring) {
+        habTarget.x = nx; habTarget.y = ny;
+        return;
+      }
+      var clH = habClamp(nx, ny, dragSt.bx, dragSt.by);
+      nx = clH.x; ny = clH.y;
+      habOff.x = nx; habOff.y = ny;
+      wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
+    };
+    var habUp = function (ev) { habFinish(ev, false); };
+    var habCancel = function (ev) { habFinish(ev, true); };
+    /* v569 统一出口（仿 zuMascotEndDrag）：pointerup / pointercancel / window blur 全部经此收口——
+     * 抢指针的场景（截图、通知、切窗）pointerup 永不到达，cancel/blur 也按同款落地，不留悬空。 */
+    /* v745（P1-02）：手势生命周期与物理动画生命周期彻底分离——统一终止出口（幂等）：
+     * 验证活动手势与 pointerId → 解除全部监听 → 安全释放 Pointer Capture → 状态转换。
+     * 落体动画可以在手势资源释放后继续运行（不持指针资源）。 */
+    var habFinishGesture = function (reason, pointerId) {
+      if (!dragSt) return false;                                 // 幂等：无活动手势
+      if (pointerId != null && dragSt.pid != null && pointerId !== dragSt.pid) return null;   // 非活动指针：拒绝（三态，与有效轻点区分）
+      try { wrap.releasePointerCapture(dragSt.pid); } catch (e) { }   // 释放可能再次触发 lostpointercapture，本函数可重入（dragSt 已空即 return）
+      wrap.removeEventListener("pointermove", habMove);
+      wrap.removeEventListener("pointerup", habUp);
+      wrap.removeEventListener("pointercancel", habCancel);
+      wrap.removeEventListener("lostpointercapture", habCancel);   // P1 修复：up 后隐式释放必发 lostpointercapture，不摘则假 up 走轻点分支误触换款
+      window.removeEventListener("blur", habWinBlur);
+      var wasMoved = !!dragSt.moved;
+      var pid = dragSt.pid;
+      dragSt = null;   // 手势归属清空；落体循环可继续（不持有已结束手势的资源）
+      habPhase = zuHabGestureNext(habPhase, reason === "cancel" ? "cancel" : "up"); rec.habPhase = habPhase;
+      if (habPhase === ZU_HAB_PHASE.DROPPING && habSpring) {
+        habSpring.vx = 0;   // v741：松手=从松手点竖直下落——甩尾横向初速不带入落体（否则 x 绕落点自由摆动，观感即「左右瞬移」）
+        habSpring.svx = 0;
+        if (habGeom.dirty) habGeomRefresh();
+        habDrop = { x: habOff.x, y: zuHabGroundY(rec.lift, rec.queueLift, habGeom.bounds), hit: false, impactVy: 0 };
+        rec.habDrop = habDrop;   // v745：落体态桥接到 rec（测试与外部可观测）
+        if (!habRaf && typeof requestAnimationFrame === "function") habRaf = requestAnimationFrame(habSpringTick);
+        return true;
+      }
+      habSpringStop(); habSpring = null; habDrop = null; rec.habDrop = null;   // 直跟路径：拖拽结束停弹簧循环，落地动画照旧
+      return { moved: wasMoved, pid: pid, cancelled: reason === "cancel" };
+    };
+    var habFinish = function (ev, cancelled) {
+      var r = habFinishGesture(cancelled ? "cancel" : "up", ev && ev.pointerId);   // v745：reason 与活动 pointerId 按签名传入
+      if (r === true) return;   // 弹簧落体态：后续动画由 habSpringTick 驱动
+      if (r === false) return;   // P1 修复：迟到事件（无活动手势）——不得落入轻点分支误触换款
+      /* v745：r 为 habFinishGesture 返回（{moved,pid,cancelled}）——dragSt 已在内部清空，
+       * 落体态返回 true 由 habSpringTick 接管；此处只处理直跟（物理 off/无弹簧）路径。 */
+      if (r === null) return;   // v746（P2-1）：异指针拒绝——不得落入轻点分支误触换款
+      var wasMoved = !!(r && r.moved);
+      var wasCancelled = !!(r && r.cancelled);
+      if (wasMoved && !wasCancelled && !habSpring) {
+        habPhase = ZU_HAB_PHASE.IDLE; rec.habPhase = habPhase;   // v746（第三轮 P2-2）：直跟落位后观测相回 IDLE
+        habOff.y = habGroundY();
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        if (typeof persist === "function") try { persist(); } catch (e) { }
+        if (typeof setTimeout === "function") {
+          wrap.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+          var habDropT = setTimeout(function () {
+            wrap.style.transition = "";
+            if (typeof clearTimeout === "function") clearTimeout(habDropT);
+          }, 240);
+          if (habDropT && typeof habDropT.unref === "function") habDropT.unref();
+        } else {
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+        }
+      } else if (!wasMoved && !wasCancelled) {
+        habPhase = zuHabGestureNext(habPhase, "done"); rec.habPhase = habPhase;
+        habCycle();   // 轻点（未过拖拽阈值）=换款一次
+      } else {
+        habPhase = ZU_HAB_PHASE.IDLE; rec.habPhase = habPhase;   // 取消：位置保留
+      }
+      /* v745：dragSt 已在 habFinishGesture 内按 pointerId 验证后清空——此处禁止尾部脏写
+       * （真机/合成实证：异指针 up 经此行清掉手势归属后，活动指针 up 空跑、监听常驻）。 */
+    };
+    wrap.addEventListener("pointerdown", habDown);
+    wrap.appendChild(hab);
+    stage.appendChild(wrap);
+    rec.habGeomInvalidate = function () { habGeomInvalidate(); };   // v745：几何失效桥接（AdjustStage/舞台变化经 rec 调用）
+    rec.habWrap = wrap;
+    rec.habitat = hab;
+    rec.habitatCtx = hab.getContext ? hab.getContext("2d") : null;
+    rec.habitatCleanup = function () {
+      /* v745（P1-03）：统一 Dispose——幂等清全量（监听/弹簧循环/落体态/手势/相/视觉残留/引用）。 */
+      habSpringStop(); habSpring = null; habDrop = null; dragSt = null; rec.habDrop = null;
+      habPhase = ZU_HAB_PHASE.DISPOSED; rec.habPhase = habPhase;
+      try { wrap.style.scale = ""; } catch (eSc) { }
+      try { wrap.style.transition = ""; } catch (eTr) { }
+      rec.habWrap = rec.habitat = rec.habitatCtx = null;
+      try { wrap.removeEventListener("pointerdown", habDown); } catch (e) { }
+      try { wrap.removeEventListener("pointermove", habMove); } catch (e2) { }
+      try { wrap.removeEventListener("pointerup", habUp); } catch (e3) { }
+      try { wrap.removeEventListener("pointercancel", habCancel); } catch (e4) { }
+      try { wrap.removeEventListener("lostpointercapture", habCancel); } catch (e4b) { }
+      try { window.removeEventListener("blur", habWinBlur); } catch (e5) { }
+    };
+  }
+
   function zuMascotPopulateStage(rec) {
     if (!rec || !rec.stage) return;
     for (var i = 0; i < rec.actors.length; i++) {
@@ -2418,6 +2955,8 @@
     rec.dockSeen = false; rec.dockN = 0;   // v705 重铺＝新演员集新自举（与 dock 重映射注释的「舞台重建」口径一致）
     rec.liftCheckAt = 0;
     if (zuMascotEnvFx && zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走本舞台的环境层画布；只清本舞台拥有的层（P1 复用 owner：不殃及挂在他舞台的层，下一拍 EnvFxSync reattach 补挂）
+    if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }   // v743：重铺前清摆件弹簧态（重建走下方 CreateHabitatEl）
+    rec.habWrap = rec.habitat = rec.habitatCtx = null;
     rec.stage.innerHTML = "";
     // placement:"free" 时全部启用键迁往窗口级舞台，composer 舞台保持空壳（切回即恢复，§9.5）
     var list = rec.isFree ? [] : (zuMascotPlacement() === "free" ? [] : zuMascotActiveList());
@@ -2428,6 +2967,7 @@
       rec.actors.push(na);
       if (na.entry) zuMascotAttachSprite(rec, na);
     }
+    if (list.length > 0 && zuMascotHabitatEnabled() && typeof ZU_HAB_PHASE !== "undefined") zuMascotCreateHabitatEl(rec, rec.stage);   // 分片缺席 no-op（同上守卫惯例）
     rec.cv = rec.actors[0] ? rec.actors[0].cv : null;
     zuMascotDiagActors();
     zuMascotPetUiSync();
@@ -4048,7 +4588,7 @@
         scope: scope,
         dayNight: zuMascotHabitatEnabled() && actors.length > 0,
         busy: busy,
-        reduceMotion: !!reduced,
+        reduceMotion: zuMascotSystemReducedMotion(),   // v744/#864 合流：环境层收真实系统偏好（宠物策略恒 false——zuMascotReducedMotion 收口注释），统一场景层不再消费 reduced 参数
         hidden: actors.length === 0 || zuMascotEnvFxInert
       });
     } catch (eU) { }
@@ -4069,6 +4609,7 @@
     } else if (rec.modeKey !== zuMascotMode() || rec.stageKey !== zuMascotStageKey()) {
       zuMascotPopulateStage(rec);
     }
+    if (!rec.isFree) zuMascotSyncHabitatEl(rec);
     var now = Date.now(), reduced = zuMascotReducedMotion();
     var liftHidden = zuMascotAdjustStage(rec, now);
     zuMascotCheckPolite(rec.host, rec.stage);
@@ -4094,6 +4635,18 @@
       zuMascotRenderActor(rec, rec.actors[i], workPose, now, maxDepth, reduced);
     }
     zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
+    if (rec.habitatCtx && rec.habitat && rec.habWrap) {
+      var curHi = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
+      var hm = zuMascotResolveHabitatMode(curHi);
+      if (rec.habitat.getAttribute("data-habitat") !== hm) {
+        var lk = ZU_MASCOT_HAB_LIGHTS[hm] || "";
+        if (lk) rec.habWrap.setAttribute("data-hab-light", lk);
+        else rec.habWrap.removeAttribute("data-hab-light");
+        rec.habitat.setAttribute("data-habitat", hm);
+        rec.habWrap.setAttribute("title", zuMascotHabitatTitle(hm));
+      }
+      zuMascotDrawHabitat(rec.habitatCtx, hm, zuMascotTickIdx);
+    }
   }
 
   function zuMascotSetAllHidden(hidden) {
@@ -4713,6 +5266,7 @@
         for (var j = 0; j < rec.actors.length; j++) {
           if (rec.actors[j].cleanup) rec.actors[j].cleanup();   // cleanup 内逐个 adapter.dispose()（解码引用计数释放）
         }
+        if (rec.habitatCleanup) rec.habitatCleanup();   // v743：摆件弹簧循环与监听随舞台一并清
         zuMascotRecGeoDispose(rec);   // 几何 observer 随代际归还（v587 调度预算）
         try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
       });

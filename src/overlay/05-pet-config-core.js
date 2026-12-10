@@ -21,7 +21,7 @@ var PC4_CFG_DEFAULTS = {
   sleep: { autoDoze: true, dreamMode: "normal", defaultPose: "random" },
   appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
   environment: {
-    dayNight: false,
+    dayNight: true,   /* v729 恢复十一款昼夜摆件：默认开（恢复语义；旧版关过的用户在新开关关一次即写入本配置） */
     weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
   },
   interaction: {

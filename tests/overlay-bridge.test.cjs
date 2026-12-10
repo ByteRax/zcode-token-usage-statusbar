@@ -910,7 +910,7 @@ test('⑦ rate-line toggle off detaches the bridge and withdraws live segment an
   assert.equal(h.deterministic().length, 1);
   const live = instanceOf(h).liveEl();
   assert.equal(live.textContent, '250.0t/s');
-  h.window.__zusagePluginUpdate({ rateLine: false });   // ⚙ 面板关闭逐问速率行
+  h.window.__zusagePluginUpdate({ rateLine: false, suggestEnabled: false });   // ⚙ 面板关闭逐问速率行（建议功能同关：本用例验「桥撤下后零订阅」）
   h.runTimers(100);                                    // 下一轮检测（0.1s 心跳）：detach
   h.runTimers(500);                                    // 扫描撤下自插历史行
   assert.equal(store.subscribers(), 0);
@@ -918,6 +918,21 @@ test('⑦ rate-line toggle off detaches the bridge and withdraws live segment an
   // v72：桥撤下且本测试无 DB 兜底数据（last.tps 恒为 0）时，合并后的 chip 整条移除，不留空壳
   assert.equal(instanceOf(h).liveEl(), null);
   assert.equal(h.deterministic().length, 0);            // 自插的历史行撤下（模型历史行不在此测）
+});
+
+test('⑦b 建议功能开启时，关闭速率行后建议模块自绑一条订阅，桥仍然撤下', () => {
+  const h = harness();
+  const store = driveStreaming(h);
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdef')]));
+  h.runTimers(500);
+  h.window.__zusagePluginUpdate({ rateLine: false });   // 只关速率行，建议功能保持开启
+  h.runTimers(100);
+  h.runTimers(500);
+  assert.equal(instanceOf(h).statsFor('pt1'), null, '速度桥仍然撤下');
+  assert.equal(store.subscribers(), 1, '剩下的一条是建议模块的独立生命周期订阅');
+  h.window.__zusagePluginUpdate({ suggestEnabled: false });   // 关掉建议功能 → 订阅归零
+  h.runTimers(100);
+  assert.equal(store.subscribers(), 0, '关闭态零订阅');
 });
 
 test('⑧ c2t calibration uses the previous completed turn\'s real ratio for the next live estimate', () => {
