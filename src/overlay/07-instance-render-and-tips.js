@@ -854,8 +854,16 @@
       host.__zuChartRendered = false;
       statChartStart(record);
     }
-    function statChartSchedule(record, force) {
+    function statChartTipHoverHold() {
+      /* v737：指针正悬停在浮层上（真实 DOM :hover；测试桩无 matches 时不成立=旧行为） */
+      return !!(tip && tip.style.display === "block" && typeof tip.matches === "function" && tip.matches(":hover"));
+    }
+    function statChartSchedule(record, force, manual) {
       if (statChartState !== record) return;
+      /* v737（用户实拍：停留浮层时趋势分析一直自动刷新太耗性能）：指针悬停在浮层
+       * 上期间，指纹变化不再自动重查——首开（statChartMount→statChartStart）、手动
+       * 「刷新」（manual=true）与重开浮层照常取新数；悬停时图表保持取数时刻的数据。 */
+      if (!manual && statChartTipHoverHold()) return;
       var changed = record.requestStamp !== statChartFingerprint(record.scope.kind);
       if (!changed && !force && !record.dirty) return;
       var wasDirty = record.dirty;
@@ -874,6 +882,7 @@
           record.refreshTimer = 0;
           if (statChartState !== record || !tip || tip.style.display !== "block" ||
               (typeof tip.isConnected === "boolean" && !tip.isConnected)) return;
+          if (statChartTipHoverHold()) return;   // v737：已排程的自动补查在悬停期间同样不发射
           if (statDetailRemoteNow() || !statChartScopeMatches(record)) { statChartMount(); return; }
           statChartStart(record);
         }, delay);
@@ -1023,7 +1032,7 @@
         if (e.type === "pointerdown") { lastChartButton = refresh; lastChartDownAt = Date.now(); }
         else if (lastChartButton === refresh && Date.now() - lastChartDownAt < 1000) { lastChartButton = null; return; }
         statChartState.error = "";
-        statChartSchedule(statChartState, true);
+        statChartSchedule(statChartState, true, true);
         return;
       }
       if (!statChartState.data) return;
@@ -1889,7 +1898,7 @@
        * 变的是「主 + 子」标注、构成区与拆分弹层；均值/项目桶列表保持基座语义。 */
       var pjUa = statUaView(isAll ? "all_projects" : "project", v, null);
       var vUA = pjUa.v;
-      var pjTotalLabel = vUA.uaChildren > 0 ? L("Token 总用量（主 + 子）", "Total tokens (main + subagents)") : L("Token 总用量", "Total tokens");
+      var pjTotalLabel = L("Token 总用量", "Total tokens");
       /* v534：模型明细按排序态出全量副本（statSortCache 按「数组引用+排序键」缓存）；
        * 当前 Tab 的数据源 id 供排序点击原地重建与展开态局部更新共用 */
       var srcModels = "pj:" + (isAll ? "all" : "cur") + ":models";
@@ -3757,7 +3766,7 @@
         var turnTotalLabel = turnUa.legacy
           ? (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens"))
           : (tv.uaChildren > 0
-            ? (turnUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量（主 + 子）", "Total tokens (main + subagents)"))
+            ? (turnUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量", "Total tokens"))
             : (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens")));
         var turnTps = (typeof tv.tps === "number" && isFinite(tv.tps)) ? tv.tps : tv.avg_tps;
         var turnAct = statActivityBuild("turn", tv, { startMs: tv.started, endMs: tv.ended, uaMainOnly: turnUaMainOnly });
@@ -3819,7 +3828,7 @@
         var sessTotalLabel = sessUa.legacy
           ? (sessUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens"))
           : (sv.uaChildren > 0
-            ? (sessUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量（主 + 子）", "Total tokens (main + subagents)"))
+            ? (sessUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量", "Total tokens"))
             : (sessUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens")));
         var sessAct = statActivityBuild("session", sv, {
           startMs: sv.started, endMs: (typeof sv.ended === "number" && sv.ended) ? sv.ended : sv.last_at,
@@ -3872,7 +3881,7 @@
          * （本就含子，spec §11.3-ext），变的是「主 + 子」标注、构成区与拆分弹层。 */
         var todayUa = statUaView("today", today, d);
         var tv = todayUa.v;
-        var todayTotalLabel = tv.uaChildren > 0 ? L("Token 总用量（主 + 子）", "Total tokens (main + subagents)") : L("Token 总用量", "Total tokens");
+        var todayTotalLabel = L("Token 总用量", "Total tokens");
         var todayAct = statActivityBuild("today", tv, {
           startMs: tv.started,
           endMs: (typeof tv.ended === "number" && tv.ended) ? tv.ended : tv.last_at

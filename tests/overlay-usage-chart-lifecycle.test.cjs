@@ -853,6 +853,27 @@ test('暂存后快照指纹变化时，离开焦点不应用旧结果并补发�
   assert.equal(ctx.statChartState.data.items.length, 3);
 });
 
+test('v737 悬停浮层期间指纹变化不自动重查；手动刷新与离开悬停后照常', () => {
+  const { ctx, host, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  assert.equal(requests.length, 1);
+  ctx.tip.matches = sel => sel === ':hover';   // 指针正悬停浮层
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now() - 6000;
+  ctx.statChartMount();
+  assert.equal(requests.length, 1, '悬停期间指纹变化不补发查询');
+  const refreshBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
+    preventDefault() {}, stopPropagation() {} });
+  assert.equal(requests.length, 2, '手动刷新按钮照常补查');
+  reply(requests[1], 'local:session:s1', 2);
+  ctx.tip.matches = () => false;               // 离开悬停恢复旧行为
+  ctx.statDetailData.session.chartStamp = 'c';
+  ctx.statChartState.lastStarted = Date.now() - 6000;
+  ctx.statChartMount();
+  assert.equal(requests.length, 3, '离开悬停后指纹变化恢复自动补查');
+});
+
 test('选区存在时项目身份变化优先清除旧范围', () => {
   const { ctx, host, requests } = fixture('project');
   ctx.statChartMount(); reply(requests[0], 'local:project:/project');

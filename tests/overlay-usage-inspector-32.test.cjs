@@ -188,17 +188,17 @@ function press(sbx, el) {   // 真实浏览器一次点击的完整指针序列
 }
 
 /* ---------- G01 范围裁决器 ---------- */
-test('G01 combined：会话/本轮卡消费 agentUsage.combined，标签「主 + 子」', () => {
+test('G01 combined：会话/本轮卡消费 agentUsage.combined（v737 起标签不再带主+子后缀）', () => {
   const sbx = mkSandbox({});
   const d = baseData({ agentUsage: uaBlock() });
   const sess = tipOf(sbx, d, 'session');
   assert.ok(sess.includes('>124800<'), '会话卡总用量=combined 124800');
-  assert.ok(sess.includes('Token 总用量（主 + 子）'), 'combined 标签');
+  assert.ok(sess.includes('Token 总用量'), 'combined 标签（无后缀）');
   assert.ok(sess.includes('>112000<'), 'combined input');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const turn = tipOf(sbx, d, 'turn');
   assert.ok(turn.includes('>40800<'), '本轮卡总用量=turn combined 40800');
-  assert.ok(turn.includes('Token 总用量（主 + 子）'), '本轮 combined 标签');
+  assert.ok(turn.includes('Token 总用量'), '本轮 combined 标签（无后缀）');
   assert.ok(turn.includes('data-zu-ua-toggle="ua:turn"'), '本轮拆分按钮');
 });
 
@@ -257,7 +257,7 @@ test('G02 构成区：双段宽度来自真实比例；<1% 规则；无子零新
   const d2 = baseData({ agentUsage: blk2 });
   const sess2 = tipOf(sbx, d2, 'session');
   assert.ok(!sess2.includes('zu-ua-split'), '无子不渲染构成区');
-  assert.ok(!sess2.includes('Token 总用量（主 + 子）'), '无子恢复原标签');
+  assert.ok(!sess2.includes('（主 + 子）'), '任何状态都无（主 + 子）后缀');
 });
 
 /* ---------- G03 拆分弹层 ---------- */
@@ -478,7 +478,7 @@ test('G13 今日卡 scope：combined 守恒标注 + 构成区 + chip 含子；�
   });
   const sess = tipOf(sbx, d, 'today');
   assert.ok(sess.includes('>124800<'), '今日 combined 124800（守恒）');
-  assert.ok(sess.includes('Token 总用量（主 + 子）'), 'combined 标注');
+  assert.ok(sess.includes('Token 总用量'), 'combined 标注（无后缀）');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const bar = barOf(sbx, d);
   assert.ok(!bar.includes('zu-ua-tag'), 'v735 今日 chip 不再渲染含子徽标（卡内构成区保留）');
@@ -507,7 +507,7 @@ test('G13 项目卡 scope：双 Tab combined 标注 + 构成区（buildProjectTi
   const tip = sbx.ctx.buildProjectTipHTML(pj, 'proj-test');
   const noStyleTip = noStyle(tip).replace(/^\x01/, '');
   assert.ok(noStyleTip.includes('>124800<'), '项目 combined 124800');
-  assert.ok(noStyleTip.includes('Token 总用量（主 + 子）'), 'combined 标注');
+  assert.ok(noStyleTip.includes('Token 总用量'), 'combined 标注（无后缀）');
   assert.ok(noStyleTip.includes('zu-ua-split'), '项目卡构成区');
   assert.ok(noStyleTip.includes('拆分明细'), '拆分入口');
 });
