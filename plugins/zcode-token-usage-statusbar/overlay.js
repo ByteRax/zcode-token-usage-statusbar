@@ -57784,6 +57784,13 @@ function zuRcTopMenuKey(e) {
       if (p.priceVersion != null) doc.pricing.priceVersion = p.priceVersion;
     }
     doc.warnings = Array.isArray(m.warnings) ? m.warnings : [];
+    /* v738：归属口径透传（原先序列化丢弃 meta.attribution，导出归属从未落地） */
+    if (m.attribution && typeof m.attribution === "object" && !Array.isArray(m.attribution)) {
+      doc.attribution = {};
+      if (typeof m.attribution.scope === "string") doc.attribution.scope = m.attribution.scope;
+      if (typeof m.attribution.coverage === "number" && isFinite(m.attribution.coverage)) doc.attribution.coverage = m.attribution.coverage;
+      if (typeof m.attribution.reason === "string") doc.attribution.reason = m.attribution.reason;
+    }
     doc.rows = outRows;
     var text = "";
     try { text = JSON.stringify(doc, null, 2); } catch (eJ) { text = ""; }
@@ -62557,9 +62564,9 @@ function zuRcTopMenuKey(e) {
          * 单子代理=机器人图标 + 数值 + 单位；并行 ≥2 的数量改走正常基线排列（标签槽出低强调
          * xN 计数，不再是图标角标/悬浮上标），与速度不粘连。单位按 v485 口径放得下就带：无数量面腾出了
          * 旧标签位（≤6 字符带，无头 Chrome 按真函数+宿主 CSS 量宽：1286.5+t/s 三 item 63.0px ≤
-         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面 ≤5 字符
-         * （v713 原按无头实量 x2+181.5+t/s=74.5px > 73.4px 收到 ≤4；2026-12-10 用户实报真机数值后
-         * 仍有空间，放宽到五字符也带单位，六字符 1286.5 起才让位）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
+         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面 ≤4 字符
+         * （xN 两字符进标签槽后 5 字符 181.5+单位超出：实量 x2+181.5+t/s=74.5px > 73.4px，
+         * label 被省略成「x…」数量反而丢——按 §5 顺序先让单位，与六字符 1286.5 让位同则）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
          * 「子」标识、不显数量、不伪造 0。精简 chip（autoWidth、无图标）保留「子」语义标识：
          * 单子=「子·」/「子」贴紧（沿用 v461 长度制）、多子改基线「子×N」（v683 上标退役）。 */
         val = zuSpNum(view.speedValue, true);   // v452：格面不带 ≈（估算靠流光与全称区分）
@@ -62569,7 +62576,7 @@ function zuRcTopMenuKey(e) {
           else { lab = val.length < 6 ? L("子·", "Ag·") : L("子", "A"); glue = true; }   // 标签与数值贴紧：zuSpeedFaceHtml 给标签加 zu-sp-glue
           if (val) { unit = "t/s"; unitGlue = true; }   // chip 按内容定宽：恒带单位
         } else if (val) {
-          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (val.length <= 5) { unit = "t/s"; unitGlue = true; } }
+          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (val.length <= 4) { unit = "t/s"; unitGlue = true; } }
           else if (val.length <= 6) { unit = "t/s"; unitGlue = true; }
         } else {
           lab = L("子", "A");
