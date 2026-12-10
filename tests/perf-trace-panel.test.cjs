@@ -332,7 +332,7 @@ test('接线：pin 入口开面板（08 click／11 chip），解除固定三处�
   assert.ok(s11.includes('ZUsagePerfTracePanel.open({ owner: tpsTip'), '11：chip 固定开面板');
   assert.ok(s11.includes('ZUsagePerfTracePanel.closeFrom(tpsTip, "unpin")'), '11：chip 解除固定收面板');
   const pp = fs.readFileSync(path.join(ROOT, 'tests', 'test_plugin_package.py'), 'utf8');
-  assert.ok(pp.includes('05-perf-trace-panel-core.js') && pp.includes('len(parts), 92'), '分片计数钉在场（V4.4 §23 退役后 97→92，与 plugin_package 同源）');
+  assert.ok(pp.includes('05-perf-trace-panel-core.js') && pp.includes('len(parts), 93'), '分片计数钉在场（92＋重落线合并带入 main 地线新增分片，与 plugin_package 同源）');
   const scope = fs.readFileSync(path.join(ROOT, 'tests', 'overlay-resmon-scope.test.cjs'), 'utf8');
   assert.ok(scope.includes('NEW_SHARDS.length, 18'), 'NEW_SHARDS 表述已更新');
 });

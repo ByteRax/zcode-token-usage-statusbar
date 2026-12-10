@@ -20,6 +20,7 @@ const {
   ZU_SLOT_PX,
   ZU_SPEED_GAP_PX,
   SPEED_SLOT_PROBE_SRC,
+  SPEED_SLOT_ROOMY_CNT_SRC,
   ZU_FIT_ADV,
   zuCanonPx,
   tsbGeo,
@@ -64,6 +65,35 @@ test('speed slot stays inside its tier box under alternative font stacks (font-m
       t.diagnostic(`${stack.slice(0, 40)}: narrow-tier right margin ${JSON.stringify(slack)}`);
       await b.evaluate(`document.documentElement.style.removeProperty('--font-sans')`);
     }
+});
+
+test('narrow bar with room to spare: a counted sub-agent face keeps its xN count and value and drops the unit (v746)', { skip: skipReason, timeout: 120000 }, async t => {
+  const b = await startBrowser(t);
+  await reset(b, { withKernel: true });
+  await b.waitFor(`!!document.querySelector('#pane-a .zusage-root .it.zu-speed .zu-live')`, 'speed cell did not mount', 400);
+  const report = await b.evaluate(SPEED_SLOT_ROOMY_CNT_SRC);
+  assert.equal(Object.keys(report).length, 3, `three interface font sizes: ${Object.keys(report)}`);
+  for (const [ui, row] of Object.entries(report)) {
+    assert.ok(row.roomy, `${ui}: narrow-with-room state applied`);
+    assert.ok(Math.abs(row.cellW - 6.6 * parseFloat(row.fs)) <= 0.5, `${ui}: the narrow slot stays 6.6em (${row.cellW}px @ ${row.fs})`);
+    assert.deepEqual(Object.keys(row.faces), ['cntUnit', 'cntNoUnit', 'plainUnit']);
+    for (const [key, f] of Object.entries(row.faces)) {
+      assert.equal(f.liveShown, true, `${ui} ${key}: the face is visible in the narrow-with-room state`);
+      assert.equal(f.value, '435.9', `${ui} ${key}: the value is rendered`);
+      assert.ok(f.valBox + 0.25 >= f.valNat, `${ui} ${key}: the value is never clipped (box ${f.valBox}px < natural ${f.valNat}px)`);
+      if (key === 'plainUnit') {
+        /* 反向对照：隐藏规则只许作用于数量面——完成态（无状态词）面的单位在窄档有余量时必须还在 */
+        assert.equal(f.counted, false, `${ui} ${key}: the control face carries no xN count`);
+        assert.equal(f.unitShown, true, `${ui} ${key}: a label-less face keeps its unit in the narrow-with-room state`);
+        continue;
+      }
+      assert.equal(f.counted, true, `${ui} ${key}: the face carries an xN count`);
+      assert.equal(f.label, 'x2', `${ui} ${key}: the count label carries xN`);
+      assert.equal(f.labelShown, true, `${ui} ${key}: the count label is shown`);
+      assert.ok(f.labBox + 0.25 >= f.labNat, `${ui} ${key}: the xN count is never clipped (box ${f.labBox}px < natural ${f.labNat}px)`);
+      assert.equal(f.unitShown, false, `${ui} ${key}: the unit is dropped on a counted face here (the slot is still 6.6em)`);
+    }
+  }
 });
 
   /* 持续观察的页面侧采样器（tests/speed-slot-live-watch.js，供 tests/speed-slot-live-probe.py --watch 用）：同一条数据链在

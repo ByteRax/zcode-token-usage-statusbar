@@ -1,4 +1,4 @@
-# RaxBox Performance · 浮层打开延迟基线（2026-12-08，P0 与 P1）
+# RaxBox Performance · 浮层打开延迟基线（2026-12-08，P0）
 
 性能预算的口径在 [raxbox-performance.md](../../specs/raxbox-performance.md) §14。这里记**性能 HUD（V4.4 Turn Lens Compact 起）在同机同夹具上的基线数字**（经典速度卡已随 §23 退役，历史对照数字保留存档）；它们不是跨机可断言的期望值（HUD 的 P95 对照预算见下文对比表）。
 

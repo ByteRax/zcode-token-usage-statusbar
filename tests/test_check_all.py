@@ -1737,14 +1737,17 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             return real_run_stage(steps, *args, **kwargs)
 
         self._patch("_run_stage", side_effect=capture)
+        # 假钟：整体时限＝拿到锁之后的 monotonic ＋ 默认上限。拿真钟减 time.monotonic() 只容 1 秒，
+        # main() 在满载机器上多花一秒就假红（全量并行跑红、单跑绿）；钉住时钟后断言精确值。
+        clock = [1000.0]
+        self._patch("_monotonic", side_effect=lambda: clock[0])
         self._run([], test_outputs=dict(GREEN))
         node_index = next(index for index, step in enumerate(captured["steps"])
                           if step[3] == "node-test")
         self.assertEqual(captured["step_timeouts"],
                          {node_index: check_all.DEFAULT_NODE_BATCH_TIMEOUT_S})
         self.assertFalse(captured["halt_on_step_timeout"])
-        self.assertAlmostEqual(captured["deadline"] - time.monotonic(),
-                               check_all.DEFAULT_RUN_TIMEOUT_S, delta=1)
+        self.assertEqual(captured["deadline"], 1000.0 + check_all.DEFAULT_RUN_TIMEOUT_S)
 
     def test_stale_worktree_invalidates_an_otherwise_green_run(self):
         # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证

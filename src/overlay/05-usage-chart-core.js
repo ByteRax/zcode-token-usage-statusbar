@@ -88,8 +88,11 @@
   /* 统计图纯计算：按身份重组同一批时间桶，保留速度和延迟的分子分母。 */
   function zuChartGroup(items, split, metric) {
     /* v642 曾加 source 拆分与 7 个扩展指标；v715 紧凑化收掉「更多指标」入口后
-     * 图表只保留 6 个快捷指标，旧偏好里的扩展指标名过不了白名单=安全回退。 */
-    if (!Array.isArray(items) || ["model", "modelAt", "provider", "agent", "source"].indexOf(split) < 0 ||
+     * 图表只保留 6 个快捷指标，旧偏好里的扩展指标名过不了白名单=安全回退。
+     * 3.2（Issue #862）：agentUa=代理归属拆分（统一范围请求 meta.ua=true 才可选），
+     * 分组键 row.ua：0=主会话行、1=子会话行、2=混合；无 ua 字段的行归 unknown
+     * （诚实未知，不冒充主）。归属不是请求筛选键，该拆分不下钻（noDrill）。 */
+    if (!Array.isArray(items) || ["model", "modelAt", "provider", "agent", "source", "agentUa"].indexOf(split) < 0 ||
         ["tokens", "cost", "calls", "speed", "ttft", "traffic"].indexOf(metric) < 0) return null;
     var groups = Object.create(null), bins = Object.create(null), all = [];
     function number(v) { return typeof v === "number" && isFinite(v) ? v : 0; }
@@ -123,13 +126,17 @@
       var provider = typeof row.providerId === "string" ? row.providerId : "";
       var agent = typeof row.agent === "string" ? row.agent : "";
       var sourceKey = typeof row.sourceKey === "string" && row.sourceKey ? row.sourceKey : "unknown";
+      var uaKey = row.ua === 1 ? "sub" : row.ua === 2 ? "mixed" : row.ua === 0 ? "main" : "unknown";
       var parts = split === "modelAt" ? [model, provider] :
         split === "source" ? [sourceKey] :
+        split === "agentUa" ? [uaKey] :
         [split === "model" ? model : split === "provider" ? provider : agent];
       var colorParts = split === "modelAt" ? [modelKey, provider] : split === "model" ? [modelKey] : parts;
       var key = JSON.stringify(parts), start = row.bucketStartMs, bkey = String(start);
       if (!groups[key]) { groups[key] = blank(); groups[key].key = key; groups[key].parts = parts;
-        groups[key].colorKey = JSON.stringify(colorParts); all.push(groups[key]); }
+        groups[key].colorKey = JSON.stringify(colorParts);
+        if (split === "agentUa") groups[key].noDrill = true;
+        all.push(groups[key]); }
       if (!bins[bkey]) bins[bkey] = { startMs: start, endMs: row.bucketEndMs,
         clipped: row.bucketClipped === true, drillable: row.bucketDrillable !== false, values: Object.create(null) };
       else {

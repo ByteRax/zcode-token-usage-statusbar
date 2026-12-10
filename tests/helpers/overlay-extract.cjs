@@ -233,9 +233,23 @@ function scanColorRefs(src, tokenHosts) {
   return out;
 }
 
+/* 统计卡 <style> 里的 @keyframes 块：动画名是全局命名定义、没法作用域化，按「zu 命名空间 + 被本卡引用」
+ * 单独受检。tip-layout 家族的逐条规则卫生检查按 `}` 切段、取首段当选择器，遇到它会切出
+ * `@keyframes zu-x`、`50%`、`to` 三类非选择器片段而误报越域。返回 { css: 去掉 keyframes 块的样式,
+ * names: 动画名列表 }。帧体不含嵌套花括号（仓库全部 keyframes 都是这个形态）。 */
+function stripKeyframes(style) {
+  const names = [];
+  const css = style.replace(/@keyframes\s+([\w-]+)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, (block, name) => {
+    names.push(name);
+    return '';
+  });
+  return { css, names };
+}
+
 module.exports = {
   unwrapTokens,
   scanColorRefs,
+  stripKeyframes,
   ROOT,
   OVERLAY_PATH,
   INJECT_PATH,

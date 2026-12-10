@@ -758,6 +758,11 @@
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        /* 建议下一条提示词：把本次通知已读的 state 交给生命周期适配（零额外 getState、
+         * 零额外整窗深拷贝）；触发判定只看宿主权威 control.phase，与速度统计解耦。 */
+        if (typeof zuSuggestObserve === "function" && typeof api !== "undefined" && api) {
+          try { zuSuggestObserve(api, st, true); } catch (eSug) { }
+        }
         try { pc4SubmittedScan(handle, rows); } catch (ePc4s) { }   // PC4 提交行就地分类（consent 门；runtime 缺席零开销）
         if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
@@ -902,14 +907,9 @@
         } catch (eR) { }
       }
       liveStatsCur = stats;
-      if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
-        try {
-          zuSuggestNotify({
-            getSid: function () { return pickedSid || ""; },
-            getScope: function () { return typeof readPaneScope === "function" ? readPaneScope(wantedEl, pickedSid, pid) : null; },
-            getComposer: function () { return wantedEl; }
-          }, typeof lastData !== "undefined" ? lastData : null, !!(stats && !stats.complete));
-        } catch (e) { }
+      if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {
+        /* 心跳只维护建议模块的绑定与清理（速度统计关闭时由建议模块自绑 store），不参与触发判定 */
+        try { zuSuggestTick(api); } catch (e) { }
       }
       if (state.theme === "compact") {
         if (!rview && typeof zuSpDispPick === "function") zuSpDispPick(null, Date.now());   // 无实时视图即清展示缓存（精简 chip 的实时态在 tpsChipView 内裁决）
@@ -1517,6 +1517,9 @@
         remote_missing: !!p.remote_missing,
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),
         sub: p.sub || {requests: 0, total: 0, input: 0, output: 0, cache_read: 0, active: false, list: []},
+        /* 3.2（Issue #862）：主+子统一用量块随会话行透传（热文件先于冷文件部署时
+         * 缺键是常态，消费端按缺块回退旧主统计并显「仅主」） */
+        agentUsage: p.agentUsage || null,
       };
       if (mobile) {
         view.mobile = mobile;

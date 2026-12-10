@@ -1,5 +1,5 @@
 {
-  "base_sha": "b53c9067",
+  "base_sha": "5d9ced09793d964cc420d62ec8c501c2068082eb",
   "exceptions": [
     {
       "fingerprint": "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648",
@@ -933,7 +933,7 @@
       }
     }
   },
-  "generated_at": "2026-12-08T23:17:07",
+  "generated_at": "",
   "rules_version": 2,
   "schema": 1,
   "tool": "scripts/check_ui_consistency.py"

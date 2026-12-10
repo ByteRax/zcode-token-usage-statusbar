@@ -93,6 +93,8 @@ ZCODE_EXE = ZCODE_EXE_DEFAULT
 # install(extra_modify=...) 的能力标记：调用方（overlay_install）按此探测——旧运行目录里的
 # 模块或测试替身没有该常量时不传钩子，install() 的调用形状保持不变。
 EXTRA_MODIFY = True
+# remove(extra_modify=...) 的能力标记，语义同上：调用方据此决定是否把剥桥钩子交给卸载器。
+REMOVE_EXTRA_MODIFY = True
 PATCH_SUPPLEMENT = hasattr(runtime_lock, "publish_supplement")
 # overlay_install checks this before passing an initial snapshot or consuming diagnostic status.
 REUSE_ARCHIVE_SNAPSHOT = True
@@ -2125,7 +2127,7 @@ def injected_state():
         return None
 
 
-def remove():
+def remove(extra_modify=None):
     # 系统位置（/opt 等）下普通用户拿不到 asar 锁：此时只有"确无注入"才该免 root 放行。
     # 安装从未成功过（issue #15 的常见状态）不需要剥离任何东西，豁免标记必须能写，
     # 否则「关闭自动安装与提醒」这件事本身也被权限卡住。
@@ -2149,14 +2151,15 @@ def remove():
         return False
     try:
         with _target_lock():
-            return _remove()
+            return _remove(extra_modify)
     except OSError as e:
         print(L(f"卸载锁获取失败：{e}", f"Cannot acquire remove lock: {e}"))
         return False
 
 
-def _remove():
+def _remove(extra_modify=None):
     """卸载：从当前 asar 剥离本工具注入行（不依赖备份，其它工具的注入行不受影响）。
+    extra_modify 与 install() 同款：旁路改写（渲染桥剥离）并入同一份（待替换）包。
     返回 True=已卸载/本就未注入，False=需人工处理（替换失败待收尾）。"""
     try:
         _cancel_pending_install()  # 即使目标未注入，也不能让旧 install TMP 在 optout 后重注入。
@@ -2189,7 +2192,10 @@ def _remove():
             "repacking (stripping the injection line, usually a couple of seconds; slower on HDDs or with real-time antivirus)..."))
     verified = {}
     try:
-        _prepare_tmp({"/" + ENTRY: stripped}, operation="remove", source=source)
+        # 剥桥等旁路改写与 loader 卸载并入同一份包：待收尾的卸载由监控收尾后同样不留桥（issue #860）
+        modify = {"/" + ENTRY: stripped}
+        modify.update(_extra_modifications(extra_modify, source))
+        _prepare_tmp(modify, operation="remove", source=source)
         # 同 _install：本进程刚生成并完整校验过，替换前只核对身份戳
         try:
             verified["metadata"] = _load_tmp_metadata()

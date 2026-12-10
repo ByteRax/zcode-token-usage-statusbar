@@ -606,6 +606,50 @@ class PluginRuntimeTests(unittest.TestCase):
         patch_install.remove.assert_called_once_with()
         self.assertTrue((self.runtime / ".plugin-overlay-optout").exists())
 
+    def test_bridge_removal_hook_is_wired_to_plan_remove_and_deferred_to_the_uninstaller(self):
+        # issue #860：卸载与安装对称——剥桥作为并入钩子交给卸载器，只有确需生成新包时卸载器才调用它
+        patch_install = self.patch_install_stub()
+        patch_install.REMOVE_EXTRA_MODIFY = True
+        patch_install.remove.return_value = True
+        with mock.patch.object(installer, "resolve_paths", return_value=(self.runtime, patch_install)), \
+                mock.patch.object(installer, "_plan_bridge_removal", return_value={"planned": True}) as plan:
+            self.assertTrue(installer._remove_overlay(patch_install))
+            hook = patch_install.remove.call_args.kwargs["extra_modify"]
+            self.assertEqual(hook(), {"planned": True})
+        plan.assert_called_once_with(patch_install)
+
+    def test_bridge_removal_plan_failures_never_break_the_uninstall(self):
+        # 桥是旁路增强：计划抛异常或给不出计划时只是不并入，卸载照常进行
+        raising = mock.Mock(side_effect=RuntimeError("planner exploded"))
+        for label, outcome in (("raises", raising), ("no plan", mock.Mock(return_value=None))):
+            with self.subTest(label=label):
+                patch_install = self.patch_install_stub()
+                patch_install.REMOVE_EXTRA_MODIFY = True
+                patch_install.remove.return_value = True
+                errors = io.StringIO()
+                with mock.patch.dict(sys.modules, {"renderer_bridge": mock.Mock(plan_remove=outcome)}), \
+                        mock.patch.object(installer, "resolve_paths",
+                                          return_value=(self.runtime, patch_install)), \
+                        contextlib.redirect_stderr(errors):
+                    self.assertTrue(installer._remove_overlay(patch_install))
+                    hook = patch_install.remove.call_args.kwargs["extra_modify"]
+                    self.assertIsNone(hook())
+                self.assertEqual("renderer bridge remove plan failed" in errors.getvalue(), label == "raises")
+
+    def test_staged_removal_without_the_merge_capability_still_records_optout_and_starts_the_finalizer(self):
+        # 旧运行目录模块或测试替身没有 REMOVE_EXTRA_MODIFY：调用形状不变，但卸载已受理的三件事一样不少——
+        # 退出码 3、豁免标记、收尾监控（issue #860）
+        patch_install = self.patch_install_stub()
+        patch_install.remove.return_value = False
+        with mock.patch.object(installer, "resolve_paths", return_value=(self.runtime, patch_install)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as exit_code:
+                self.run_main("remove")
+        patch_install.remove.assert_called_once_with()
+        self.assertEqual(exit_code.exception.code, installer.EXIT_PENDING)
+        self.assertTrue((self.runtime / ".plugin-overlay-optout").exists())
+        patch_install.launch_monitor.assert_called_once()
+
     def test_hook_update_notification_and_no_stdout(self):
         with mock.patch.object(installer, "resolve_paths", return_value=(self.runtime, self.patch_install_stub())), \
                 mock.patch.object(installer, "injected_status", return_value=True):

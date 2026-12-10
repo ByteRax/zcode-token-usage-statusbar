@@ -59,7 +59,7 @@ function makeRuntime(t, opts = {}) {
     enhanceContextRoutes: (providerId, ropts) => {
       calls.routes.push({ providerId, opts: ropts });
       if (opts.routesFail) return { ok: false, error: 'no route' };
-      const routes = [{ base: state.base, url: state.base + '/v1/messages', route: 'primary' }];
+      const routes = opts.noPrimary ? [] : [{ base: state.base, url: state.base + '/v1/messages', route: 'primary' }];
       if (opts.fallbackBase) routes.push({ base: opts.fallbackBase, url: opts.fallbackBase + '/v1/messages', route: 'fallback' });
       return { ok: true, account: state.account || (providerId === 'enhance-custom' ? 'manual' : 'plan:' + providerId), protocol: 'anthropic-messages', routes: routes, capacityTokens: opts.capacityTokens === undefined ? 100000 : opts.capacityTokens };
     },
@@ -238,15 +238,15 @@ test('C01: 策略关闭 → context_changed、enhanceText/check 零调用（零�
   assert.equal(rt.reply('r1').result.detail, undefined, '拒绝回执无 detail');
 });
 
-test('C01: 可读已启用但 primary 未授权 → context_consent + targets（authorized:false）、零网络', async (t) => {
+test('C01: enabled 且 grants 为空 → 全部路由已授权，上下文请求直接进入 enhanceText', async (t) => {
   const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest(), rt.wcA);
-  const r = rt.reply('r1').result;
-  assert.equal(r.kind, 'context_consent');
-  assert.equal(r.error, 'context consent required');
-  assert.equal(r.targets.length, 1);
-  assert.equal(r.targets[0].authorized, false);
-  assert.deepEqual(rt.calls.enhanceText, []);
+  assert.equal(rt.calls.enhanceText.length, 1, '无旧授权记录也发送');
+  assert.equal(rt.reply('r1'), undefined, '请求在途时不提前回执');
+  rt.resolveInFlight()({ ok: true, text: 'ENABLED_MEANS_AUTHORIZED' });
+  await settle();
+  assert.equal(rt.reply('r1').result.ok, true);
+  assert.equal(rt.reply('r1').result.text, 'ENABLED_MEANS_AUTHORIZED');
 });
 
 test('C01: enhance_enabled 总开关关 → 既有 disabled 门仍最先', async (t) => {
@@ -306,7 +306,7 @@ test('targets: 回执形状（mode/targets/capacityTokens/fixedTokens/revision/m
   assert.equal(tg.base, 'https://api.example.invalid');
   assert.equal(tg.url, 'https://api.example.invalid/v1/messages');
   assert.equal(tg.label, 'prov1', 'plan 无 label 时回退归一 id');
-  assert.equal(tg.authorized, false);
+  assert.equal(tg.authorized, true, 'enabled 即授权，不看旧 grants');
   assert.equal(r.capacityTokens, 100000);
   assert.equal(r.fixedTokens, 321);
   assert.equal(r.revision, rt.api.enhanceContextPolicy().revision);
@@ -314,6 +314,23 @@ test('targets: 回执形状（mode/targets/capacityTokens/fixedTokens/revision/m
   assert.equal(rt.calls.routes[0].providerId, 'prov1');
   assert.equal(rt.calls.routes[0].opts.capacityTokens, 200000, '容量参数原样传给 puller');
   assert.equal(Object.keys(rt.calls.routes[0].opts).length, 1, 'opts 仅 capacityTokens（跨 realm 不做整体 deepEqual）');
+});
+
+test('routes: 只有备用腿、没有 primary → provider 固定码拒绝且零增强调用', async (t) => {
+  const rt = makeRuntime(t, { noPrimary: true, fallbackBase: 'https://fallback.example.invalid', config: { enhance_context: { enabled: true } } });
+  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest(), rt.wcA);
+  const r = rt.reply('r1').result;
+  assert.equal(r.kind, 'provider');
+  assert.equal(r.error, 'enhance provider unavailable');
+  assert.deepEqual(rt.calls.enhanceText, []);
+});
+
+test('targets: enabled:false 时目标不得自报 authorized，关闭总开关仍是唯一撤销', async (t) => {
+  const rt = makeRuntime(t, { config: { enhance_context: { enabled: false, grants: { legacy: 7 } } } });
+  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-targets', providerId: 'prov1', requestId: 't-off' }, rt.wcA);
+  const r = rt.reply('t-off').result;
+  assert.equal(r.ok, true);
+  assert.equal(r.targets[0].authorized, false, '旧 grants 不能越过关闭的总开关');
 });
 
 test('targets: 非法 providerId → invalid provider；旧 puller → restart required；无 routes 能力 → restart required', async (t) => {
@@ -327,14 +344,44 @@ test('targets: 非法 providerId → invalid provider；旧 puller → restart r
   assert.equal(old.reply('t4').result.error, 'restart required');
 });
 
-test('grant: 授权把当前目标集写入 grants；回执 targets authorized 翻转；新增授权不 abort', async (t) => {
-  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
+test('legacy revoke: 无 routes 能力时「撤销全部」仍能关闭唯一总授权', async (t) => {
+  const rt = makeRuntime(t, { contextCapability: 0, config: { enhance_context: { enabled: true, grants: { legacy: 7 } } } });
+  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', revoke: true, requestId: 'g-old-revoke' }, rt.wcA);
+  const r = rt.reply('g-old-revoke').result;
+  assert.equal(r.ok, true);
+  assert.equal(r.context.enabled, false);
+  assert.equal(r.targets.length, 0, '无 routes 时没有目标列表');
+  assert.equal(rt.state.config.enhance_context.enabled, false);
+});
+
+test('legacy revoke: 逐目标解析失败也不能阻断关闭唯一总授权', async (t) => {
+  for (const [name, opts, extra] of [
+    ['no routes capability', { contextCapability: 0 }, { providerId: 'prov1' }],
+    ['invalid provider', {}, { providerId: 'bad\x01id' }],
+    ['routes unavailable', { routesFail: true }, { providerId: 'prov1' }],
+  ]) {
+    const rt = makeRuntime(t, Object.assign({ config: { enhance_context: { enabled: true, grants: { legacy: 7 } } } }, opts));
+    await rt.api.handleEnhanceContextAction(Object.assign({ action: 'enhance-context-grant', revoke: true, requestId: 'g-' + name }, extra), rt.wcA);
+    const r = rt.reply('g-' + name).result;
+    assert.equal(r.ok, true, name + ': revoke still succeeds');
+    assert.equal(r.context.enabled, false, name);
+    assert.equal(r.targets.length, 0, name + ': unresolved targets are omitted');
+    assert.equal(rt.state.config.enhance_context.enabled, false, name);
+    assert.deepEqual(rt.state.config.enhance_context.grants, {}, name);
+  }
+});
+
+test('legacy grant: 授权动作零写入，enabled 与旧记录保持不变；回执 targets 全部已授权', async (t) => {
+  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true, grants: { legacy: 7 } } } });
+  const before = rt.api.enhanceContextPolicy();
   await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g1' }, rt.wcA);
   const r = rt.reply('g1').result;
   assert.equal(r.ok, true);
-  assert.equal(r.context.grantCount, 1);
-  assert.equal(r.targets[0].authorized, true, '授权后 authorized 翻转');
-  assert.equal(rt.state.config.enhance_context.grants[JSON.stringify(['plan:prov1', 'anthropic-messages', 'https://api.example.invalid'])] > 0, true);
+  assert.equal(r.context.grantCount, 1, '旧记录不增不减');
+  assert.equal(r.targets[0].authorized, true, 'enabled 即授权');
+  assert.deepEqual(rt.state.config.enhance_context.grants, { legacy: 7 });
+  assert.deepEqual(rt.calls.updateCalls, [], '兼容授权动作零写入');
+  assert.equal(rt.api.enhanceContextPolicy().revision, before.revision, '零写入不推高策略代际');
   assert.deepEqual(rt.calls.enhanceText, [], '授权动作零网络');
 });
 
@@ -347,9 +394,8 @@ test('grant: 授权动作不接受任何 URL 形字段（结构性拒绝）', as
   }
 });
 
-test('grant: revoke:true 无入参清空 grants 并 abort 上下文在途；迟到回执按取消收口', async (t) => {
-  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g2' }, rt.wcA);
+test('legacy revoke: 撤销即关闭总开关、清空旧记录并 abort 上下文在途；迟到回执按取消收口', async (t) => {
+  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true, grants: { legacy: 7 } } } });
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'r9' }), rt.wcA);
   const entries = rt.api.enhanceInFlight.get(rt.wcA);
   const entry = entries.get('r9');
@@ -357,36 +403,54 @@ test('grant: revoke:true 无入参清空 grants 并 abort 上下文在途；迟�
   assert.equal(entry.hasContext, true);
   assert.equal(entry.controller.signal.aborted, false);
   await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', revoke: true, requestId: 'g3' }, rt.wcA);
+  const revoked = rt.reply('g3').result;
   assert.equal(entry.controller.signal.aborted, true, '撤销 → abort 在途');
-  assert.deepEqual(rt.state.config.enhance_context.grants, {}, '清空 grants');
+  assert.equal(revoked.context.enabled, false, '唯一授权开关已关闭');
+  assert.equal(revoked.context.grantCount, 0);
+  assert.equal(revoked.targets.length, 0, '旧「撤销全部」形状不变');
+  assert.equal(rt.state.config.enhance_context.enabled, false);
+  assert.deepEqual(rt.state.config.enhance_context.grants, {}, '清空旧记录');
   rt.resolveInFlight()({ ok: true, text: 'LATE SUCCESS' });
   await settle();
   assert.equal(rt.reply('r9').result.kind, 'cancelled', '迟到成功回执按取消收口');
   assert.equal(rt.reply('r9').result.text, undefined);
 });
 
-test('grant: revoke:true 带 provider 入参只删该目标集（C04：改 base 后旧授权失效）', async (t) => {
-  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g4' }, rt.wcA);
-  // 同 provider 换 base：预解析 routes 变化 → 旧 routeId 不再匹配 → primary 未授权
+test('legacy revoke: 配置写失败仍先 abort 全部在途上下文请求', async (t) => {
+  const rt = makeRuntime(t, { updateFails: true, config: { enhance_context: { enabled: true, grants: { legacy: 7 } } } });
+  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'r-fail' }), rt.wcA);
+  const entry = rt.api.enhanceInFlight.get(rt.wcA).get('r-fail');
+  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', revoke: true, requestId: 'g-fail' }, rt.wcA);
+  assert.equal(rt.reply('g-fail').result.ok, false, '配置写失败如实回执');
+  assert.equal(entry.controller.signal.aborted, true, '明确撤销意图不因写失败放弃在途中止');
+  assert.equal(rt.state.config.enhance_context.enabled, true, '写失败不伪造已关闭');
+  rt.resolveInFlight()({ ok: true, text: 'LATE' });
+  await settle();
+  assert.equal(rt.reply('r-fail').result.kind, 'cancelled');
+});
+
+test('legacy grants: 更换 base 不需要重新授权；带目标的旧撤销也关闭唯一总授权', async (t) => {
+  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true, grants: { legacy: 7 } } } });
   rt.setBase('https://api2.example.invalid');
-  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest(), rt.wcA);
-  assert.equal(rt.reply('r1').result.kind, 'context_consent', '改 base 后旧授权失效');
-  assert.deepEqual(rt.calls.enhanceText, []);
-  // 只删新目标集：clear 该集后原 base 授权仍在（撤销带 provider 入参按当前目标集）
+  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'r-base2' }), rt.wcA);
+  assert.equal(rt.calls.enhanceText.length, 1, '新 base 沿用 enabled 总授权');
+  rt.resolveInFlight()({ ok: true, text: 'BASE2_OK' });
+  await settle();
+  assert.equal(rt.reply('r-base2').result.ok, true);
   await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: true, requestId: 'g5' }, rt.wcA);
-  const grants = rt.state.config.enhance_context.grants;
-  assert.deepEqual(Object.keys(grants).length, 1, '只删当前目标集');
-  assert.ok(grants[JSON.stringify(['plan:prov1', 'anthropic-messages', 'https://api.example.invalid'])], '旧 base 授权保留');
+  const revoked = rt.reply('g5').result;
+  assert.equal(revoked.context.enabled, false, '旧逐目标撤销也必须真实撤销');
+  assert.equal(revoked.targets[0].authorized, false);
+  assert.deepEqual(rt.state.config.enhance_context.grants, {});
   rt.setBase('https://api.example.invalid');
-  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest(), rt.wcA);
-  assert.equal(rt.calls.enhanceText.length, 1, '恢复 base 后原授权重新生效（请求进入 enhanceText）');
-  assert.equal(rt.calls.deliveries.filter(d => d.result && d.result.kind === 'context_consent').length, 1, '全程仅 base2 那次 consent');
+  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'r-base1' }), rt.wcA);
+  assert.equal(rt.calls.enhanceText.length, 1, '撤销后不再进入增强');
+  assert.equal(rt.reply('r-base1').result.kind, 'context_changed');
+  assert.equal(rt.calls.deliveries.filter(d => d.result && d.result.kind === 'context_consent').length, 0);
 });
 
 test('C09: save 策略变更（turns）→ abort 上下文在途；同窗重复 ID 静默拒绝', async (t) => {
   const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g6' }, rt.wcA);
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'ra' }), rt.wcA);
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'ra' }), rt.wcA);   // 同窗重复 ID
   const entries = rt.api.enhanceInFlight.get(rt.wcA);
@@ -396,10 +460,9 @@ test('C09: save 策略变更（turns）→ abort 上下文在途；同窗重复 
   assert.equal(entries.get('ra').controller.signal.aborted, true, '策略变更 → abort');
 });
 
-/* ---------- C02 授权后透传 + contextGuard ---------- */
-test('C02: 授权后 context/contextGuard/capacityTokens 原样传入 enhanceText；guard 按腿判定', async (t) => {
+/* ---------- C02 总开关授权后透传 + contextGuard ---------- */
+test('C02: enabled 即授权后 context/contextGuard/capacityTokens 原样传入 enhanceText；guard 按腿判定', async (t) => {
   const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } }, fallbackBase: 'https://open.bigmodel.example.invalid' });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g7' }, rt.wcA);
   const req = rt.ctxRequest();
   await rt.api.handlePromptEnhanceRequest(req, rt.wcA);
   assert.equal(rt.calls.enhanceText.length, 1);
@@ -411,7 +474,7 @@ test('C02: 授权后 context/contextGuard/capacityTokens 原样传入 enhanceTex
   assert.deepEqual(rt.calls.checks[0], { context: req.context, text: 'draft text', capacityTokens: 100000, maxChars: 12000 }, 'enhanceContextCheck 以路由容量+策略 maxChars 调用');
   const guard = call.opts.contextGuard;
   assert.equal(await guard({ route: 'primary', url: 'https://api.example.invalid/v1/messages', protocol: 'anthropic-messages' }), true, '主腿放行');
-  assert.equal(await guard({ route: 'fallback', url: 'https://open.bigmodel.example.invalid/v1/messages', protocol: 'anthropic-messages' }), true, '已授权备用腿放行');
+  assert.equal(await guard({ route: 'fallback', url: 'https://open.bigmodel.example.invalid/v1/messages', protocol: 'anthropic-messages' }), true, '备用腿由同一总授权放行');
   assert.equal(await guard({ route: 'primary', url: 'https://evil.example.invalid/v1/messages', protocol: 'anthropic-messages' }), false, '未知 URL 拒');
   assert.equal(await guard({ route: 'primary' }), false, '无 url 拒');
   // 策略关闭 → guard 拒（复读 disabled）；迟到回执按取消收口
@@ -422,14 +485,25 @@ test('C02: 授权后 context/contextGuard/capacityTokens 原样传入 enhanceTex
   assert.equal(rt.reply('r1').result.kind, 'cancelled', '策略关闭 → 迟到回执取消');
 });
 
+test('C02: 策略在写动作之外变化时，逐腿守卫仍按 enabled/revision 拒绝', async (t) => {
+  const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
+  await rt.api.handlePromptEnhanceRequest(rt.ctxRequest(), rt.wcA);
+  const guard = rt.calls.enhanceText[0].opts.contextGuard;
+  const primary = { route: 'primary', url: 'https://api.example.invalid/v1/messages', protocol: 'anthropic-messages' };
+  assert.equal(await guard(primary), true);
+  rt.state.config.enhance_context.enabled = false;   // 不经 save：没有 controller.abort 兜底
+  assert.equal(await guard(primary), false, '关闭后逐腿拒绝');
+  rt.state.config.enhance_context.enabled = true;
+  rt.state.config.enhance_context.turns = 5;   // 不经 save：revision 变化同样没有 abort
+  assert.equal(await guard(primary), false, '策略代际变化后逐腿拒绝');
+});
+
 test('C02: 合同 v1.1 reason 收口（used+truncated+reason:"budget" 通过；partial 缺 reason 拒；used+window_truncated 拒；used+truncated 无 reason 拒）', async (t) => {
   const ok = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await ok.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g8' }, ok.wcA);
   await ok.api.handlePromptEnhanceRequest(ok.ctxRequest({ context: makeContext('used', { truncated: true, reason: 'budget' }) }), ok.wcA);
   assert.equal(ok.calls.enhanceText.length, 1, 'used+truncated+budget 合法通过（进入 enhanceText）');
 
   const partial = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await partial.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'g9' }, partial.wcA);
   await partial.api.handlePromptEnhanceRequest(partial.ctxRequest({ context: makeContext('partial', { actualTurns: 1 }) }), partial.wcA);
   assert.equal(partial.reply('r1').result.kind, 'context_invalid', 'partial 缺 reason=window_truncated → 拒');
   assert.equal(partial.reply('r1').result.error, 'context reason');
@@ -460,7 +534,6 @@ test('C11: 旧 revision 请求被拒 context_changed', async (t) => {
 
 test('C12: form/formApiKey/source:test/无 source 夹带 context → 拒绝、enhanceText 零调用', async (t) => {
   const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'ga' }, rt.wcA);
   const base = rt.ctxRequest();
   const cases = [
     ['form', Object.assign({}, base, { action: 'prompt-enhance-v2', revision: 0, form: { source: 'manual', baseUrl: 'https://manual.example.invalid', protocol: 'openai-chat-completions', model: 'm1' }, formApiKey: 'k' })],
@@ -486,7 +559,6 @@ test('C13: 攻击夹具有界拒绝：__proto__/坏结构/check 抛错 → conte
       return { ok: false, error: 'shape' };
     },
   });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'gb' }, rt.wcA);
   const evil = JSON.parse('{"version":1,"requestedTurns":3,"state":"used","actualTurns":1,"truncated":false,"messages":[],"__proto__":{"zupolluted":1}}');
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ context: evil }), rt.wcA);
   assert.equal(rt.reply('r1').result.kind, 'context_invalid');
@@ -504,7 +576,6 @@ test('C13: 攻击夹具有界拒绝：__proto__/坏结构/check 抛错 → conte
 /* ---------- C14 跨 webContents ---------- */
 test('C14: A 窗 cancel 不影响 B 窗；跨窗 requestId 互不消费', async (t) => {
   const rt = makeRuntime(t, { config: { enhance_context: { enabled: true } } });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'gc' }, rt.wcA);
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'shared' }), rt.wcA);
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest({ requestId: 'shared' }), rt.wcB);   // B 窗同 ID 独立
   const aEntry = rt.api.enhanceInFlight.get(rt.wcA).get('shared');
@@ -523,7 +594,6 @@ test('C15: puller 失败回执带 detail → hasContext 删除 detail；旧形�
     config: { enhance_context: { enabled: true } },
     enhanceTextResult: { ok: false, kind: 'http', status: 401, error: 'HTTP 401', detail: 'echo SYNTH_A_VISIBLE SYNTH_DUMMY_KEY_DENY' },
   });
-  await ctx.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'gd' }, ctx.wcA);
   await ctx.api.handlePromptEnhanceRequest(ctx.ctxRequest(), ctx.wcA);
   await settle();
   const r = ctx.reply('r1').result;
@@ -544,7 +614,6 @@ test('C16: enhanceText reject(Error 含 canary) → 回执固定串、LOG 不带
     config: { enhance_context: { enabled: true } },
     enhanceTextError: new Error('disk leak SYNTH_CANARY_LEAK /secret/path'),
   });
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', providerId: 'prov1', revoke: false, requestId: 'ge' }, rt.wcA);
   await rt.api.handlePromptEnhanceRequest(rt.ctxRequest(), rt.wcA);
   await settle();
   const r = rt.reply('r1').result;
@@ -641,7 +710,6 @@ test('D08: custom 已保存模式 targets 按已保存配置解析并忽略入�
   assert.equal(rt.calls.routes[0].opts.capacityTokens, undefined, 'custom 模式忽略入参容量');
   assert.equal(r.targets[0].kind, 'manual');
   assert.equal(r.targets[0].label, '', 'manual 只回 kind，label 留空由渲染端本地化');
-  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-grant', revoke: false, requestId: 'c2' }, rt.wcA);
   await rt.api.handlePromptEnhanceRequest({
     action: 'prompt-enhance-v2', requestId: 'c3', revision: 3, modelId: 'm1', text: 'draft', source: 'chat',
     context: makeContext('used'), contextRevision: rt.api.enhanceContextPolicy().revision,

@@ -1152,6 +1152,8 @@ class PerfTurnV44Tests(EnvCase):
         db = self.use_db("full")
         con = sqlite3.connect(str(db))
         now = int(time.time() * 1000)
+        # 去时爆：锚定本地今天 02:00 当「现在」——now-1h 的行零点后一小时会掉进昨天
+        now = (now + 480 * 60000) // 86400000 * 86400000 - 480 * 60000 + 2 * 3600 * 1000
         for i, ct in enumerate((now - 3600 * 1000, now - 60 * 1000, now - 25 * 3600 * 1000)):
             st = ct - 20000
             con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"

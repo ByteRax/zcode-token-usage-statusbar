@@ -148,8 +148,8 @@ async function sendAndSettle(rt, req) {
 }
 
 /* ---------- C02：授权后真实 puller 收到原样 context，最终 body 是结构化 JSON ---------- */
-test('C02: authorized context request reaches the real puller with a structured single user message', async (t) => {
-  const rt = makeRuntime(t, { mode: 'custom', grants: grantsFor('custom', 'openai-chat-completions', CUSTOM_BASE) });
+test('C02: enabled without legacy grants reaches the real puller with a structured single user message', async (t) => {
+  const rt = makeRuntime(t, { mode: 'custom', config: { enhance_context: { enabled: true } } });
   const sent = makeContext();
   const res = await sendAndSettle(rt, rt.chatRequest({ context: sent }));
   assert.equal(rt.calls.fetches.length, 1, 'exactly one fetch leg');
@@ -169,22 +169,22 @@ test('C02: authorized context request reaches the real puller with a structured 
   assert.equal(res.contextMeta.state, 'used');
 });
 
-/* ---------- C06：bigmodel 双路由，主腿 401 → 备用腿未授权：0 fetch + context_unauthorized ---------- */
-test('C06: fallback leg without its own grant is never fetched; reply is context_unauthorized', async (t) => {
-  const rt = makeRuntime(t, { mode: 'plan', grants: grantsFor('plan', 'anthropic-messages', ZCODE_BASE) });   // 只授主腿
+/* ---------- C06：bigmodel 双路由，主腿 401 → enabled 总授权覆盖备用腿 ---------- */
+test('C06: fallback leg without its own legacy grant is authorized by enabled and fetched', async (t) => {
+  const rt = makeRuntime(t, { mode: 'plan', grants: grantsFor('plan', 'anthropic-messages', ZCODE_BASE) });   // 旧记录只有主腿
   const res = await sendAndSettle(rt, rt.chatRequest({ context: makeContext() }));
   assert.equal(rt.calls.glrLeg, 1, 'GLr exchange leg ran (credential leg, no draft)');
   assert.equal(rt.calls.primaryLeg, 1, 'primary leg fetched once');
-  assert.equal(rt.calls.fallbackLeg, 0, 'unauthorized fallback leg: zero fetches');
-  assert.ok(res && res.ok === false && res.kind === 'context_unauthorized', 'fixed-kind refusal');
-  assert.equal(res.route, 'fallback', 'refusal names the fallback leg');
-  assert.equal(res.detail, undefined, 'no detail on refusal');
-  assert.ok(rt.calls.fetches.every(f => !String(f.opts.body).includes('SYNTH_CTX_USER') || f.url === ZCODE_URL), 'draft+history only ever hit the authorized primary');
+  assert.equal(rt.calls.fallbackLeg, 1, 'fallback is covered by the same enabled authorization');
+  const legs = rt.calls.fetches.filter(f => f.url === ZCODE_URL || f.url === BIGMODEL_URL);
+  assert.equal(legs.length, 2);
+  assert.equal(legs[0].opts.body, legs[1].opts.body, 'both authorized legs receive the same bounded payload');
+  assert.ok(res && res.ok && res.contextMeta && res.contextMeta.route === 'fallback', 'fallback success is returned');
 });
 
-/* ---------- C07：双腿授权 → 两腿同一有界 payload ---------- */
-test('C07: with both legs granted the same bounded payload reaches each leg once', async (t) => {
-  const rt = makeRuntime(t, { mode: 'plan', grants: grantsFor('plan', 'anthropic-messages', ZCODE_BASE, BIGMODEL_BASE) });
+/* ---------- C07：无旧 grants 时双腿仍收到同一有界 payload ---------- */
+test('C07: with no legacy grants the same bounded payload reaches each enabled-authorized leg once', async (t) => {
+  const rt = makeRuntime(t, { mode: 'plan', config: { enhance_context: { enabled: true } } });
   const res = await sendAndSettle(rt, rt.chatRequest({ context: makeContext() }));
   assert.equal(rt.calls.primaryLeg, 1);
   assert.equal(rt.calls.fallbackLeg, 1);
@@ -195,22 +195,21 @@ test('C07: with both legs granted the same bounded payload reaches each leg once
   assert.ok(res && res.ok && res.contextMeta && res.contextMeta.route === 'fallback', 'fallback success reports its route');
 });
 
-/* ---------- C09：撤销授权 → 在途 abort、迟到回执作废、后续 0 fetch ---------- */
-test('C09: revoking grants aborts the in-flight context request; late completion is discarded', async (t) => {
+/* ---------- C09：关闭总开关 → 在途 abort、迟到回执作废、后续 0 fetch ---------- */
+test('C09: disabling context aborts the in-flight request; late completion is discarded', async (t) => {
   const rt = makeRuntime(t, { mode: 'custom', grants: grantsFor('custom', 'openai-chat-completions', CUSTOM_BASE), fetch: { pending: true } });
   const req = rt.chatRequest({ requestId: 'r-inflight', context: makeContext() });
   const done = rt.api.handlePromptEnhanceRequest(req, rt.wc);
   await settle();
   assert.equal(rt.calls.fetches.length, 1, 'one fetch pending');
-  const revoke = { action: 'enhance-context-grant', requestId: 'rv', revoke: true };
-  await rt.api.handleEnhanceContextAction(revoke, rt.wc);
+  await rt.api.handleEnhanceContextAction({ action: 'enhance-context-save', requestId: 'rv', policy: { enabled: false } }, rt.wc);
   await settle();
-  assert.ok(rt.state.config.enhance_context && Object.keys(rt.state.config.enhance_context.grants || {}).length === 0, 'grants cleared');
+  assert.equal(rt.state.config.enhance_context.enabled, false, 'single authorization switch is off');
   await done;
   await settle();
   const res = rt.deliveryOf('r-inflight');
   assert.ok(res && res.ok === false && res.kind === 'cancelled', 'in-flight request cancelled');
-  assert.equal(rt.calls.fetches.length, 1, 'no further fetch after revoke');
+  assert.equal(rt.calls.fetches.length, 1, 'no further fetch after disable');
   assert.ok(!rt.deliveryOf('r-inflight').ok, 'late receipt stays settled');
 });
 

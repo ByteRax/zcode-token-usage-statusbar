@@ -86,9 +86,14 @@
     if (s && typeof s.insightsEntryEnabled === "boolean") { state.insightsEntryEnabled = s.insightsEntryEnabled; state.insightsEntrySupported = true; }   // v504：旧主进程不推该字段，勾选框保持置灰
     if (s && typeof s.healSecondJumpEnabled === "boolean") { state.healSecondJumpEnabled = s.healSecondJumpEnabled; state.healSecondJumpSupported = true; }   // v684：同上，更新后自动第二跳开关随帧合并
     if (s && s.sessionAssets && typeof s.sessionAssets.enabled === "boolean") state.sessionAssets = s.sessionAssets;   // v660：同上，资源中心开关随帧合并
+    if (s && (s.enhanceContext || s.suggestContext) && typeof zuSuggestOnConfigChanged === "function") {
+      try { zuSuggestOnConfigChanged(); } catch (eSugCfg) { }   /* SUG21-P1-02：策略/用途授权变化 → 失效缓存与浮层（模块内签名去重） */
+    }
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
       state.enhanceEnabled = false;
       state.suggestEnabled = false;
+      /* 能力关闭必须走释放路径：在途请求、自绑订阅、监听与样式都要收掉（关闭态零资源） */
+      if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
     } else {
       if (s && typeof s.enhanceEnabled === "boolean") state.enhanceEnabled = s.enhanceEnabled;   // v344：增强按钮显隐随主进程真值
       if (s && typeof s.suggestEnabled === "boolean") {

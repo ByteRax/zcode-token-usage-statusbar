@@ -1641,8 +1641,10 @@
   };
   window.__zusagePluginRequests = [];
   for (var ci = 0; Array.isArray(prevRequests) && ci < prevRequests.length; ci++) {
-    if (prevRequests[ci] && prevRequests[ci].action === "prompt-enhance-cancel" && typeof prevRequests[ci].requestId === "string") {
-      window.__zusagePluginRequests.push(prevRequests[ci]);
+    var prevReq = prevRequests[ci];
+    /* 取消类动作必须跨代保留：旧代 dispose 发出的取消若被新代丢弃，主进程在途请求会跑到自然结算 */
+    if (prevReq && (prevReq.action === "prompt-enhance-cancel" || prevReq.action === "prompt-suggest-cancel") && typeof prevReq.requestId === "string") {
+      window.__zusagePluginRequests.push(prevReq);
     }
   }
   var pluginRequestSeq = 0, pluginRequestCallbacks = {};
@@ -1657,7 +1659,7 @@
     if (typeof action === "string" && /^quota(?:-|$)/.test(action) && !zuFeatureEnabled("planQuota")) return "";
     if (["auto", "restart-notice", "check", "update", "relaunch", "release-notes", "release-notes-list"].indexOf(action) >= 0 &&
         !zuFeatureEnabled("pluginUpdates")) return "";
-    if (typeof action === "string" && /^(?:suggest$|enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
+    if (typeof action === "string" && /^(?:suggest$|suggest-context-consent$|prompt-suggest$|enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
         !zuFeatureEnabled("promptEnhance")) return "";
     if (action === "open-ext-view" && !zuFeatureEnabled("nativeContext")) return "";
     if ((action === "autocompact-patch" || action === "autocompact-config") && !zuFeatureEnabled("autoCompactThreshold")) return "";

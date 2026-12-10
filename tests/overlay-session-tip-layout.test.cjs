@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
+const { sliceOverlay, getNamedSlice, readOverlayPart, stripKeyframes } = require('./helpers/overlay-extract.cjs');
 
 /* v638「会话累计」tooltip Inspector 3.0 结构回归（v711 3.1 增量 supersede specs/stat-inspector-3.md §10）：
  * 核心摘要（zu-ins-core 总量+输入/输出/均速/估价键值+构成条）→ 元信息行（zu-ins-meta
@@ -73,7 +73,11 @@ test('v300 session tip: 600 wide auto-height scoped style, per-rule hygiene', ()
   assert.match(style, /zusage-tip-root:has\(\.zu-stat-tip--session\)\{width:min\(600px,calc\(100vw - 16px\)\)!important/);
   assert.match(style, /max-height:calc\(100vh - 24px\)!important/);
   assert.doesNotMatch(style, /:has\(\.zu-stat-tip--session\)\{[^}]*height:\d/);   // 高度自适应不写定高
-  for (const r of ruleBodies(style)) {
+  // v715 起样式串带骨架动画：@keyframes 是全局命名定义而非选择器规则，按 zu 命名空间与「被本卡引用」受检后再逐条查越域
+  const { css: kfFree, names: kfNames } = stripKeyframes(style);
+  for (const name of kfNames) assert.match(name, /^zu/, 'keyframes 须走 zu 命名空间: ' + name);
+  for (const name of kfNames) assert.match(kfFree, new RegExp('(?:^|[^\\w-])' + name + '(?![\\w-])'), 'keyframes 未被本卡样式引用: ' + name);
+  for (const r of ruleBodies(kfFree)) {
     const sel = r.split('{')[0].trim();
     if (!sel || sel.startsWith('@media')) continue;   // v412：@media 前导片段非选择器，内部规则各自成片段受检
     assert.ok(/zu-turn-|^\.zu-stat-tip--session|:has\(\.zu-stat-tip--session\)|:is\(\.zu-stat-tip--(turn|session|today|project)/.test(sel), '越域选择器: ' + sel);

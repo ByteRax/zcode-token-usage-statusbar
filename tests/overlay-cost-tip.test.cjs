@@ -213,7 +213,8 @@ test('四格 tooltip 显示 ¥ 费用行、模型明细费用与可点来源脚�
   assert.match(tips[0], costKv('¥3\\.55'));
   assert.match(tips[0], /zu-mrank[^]*?zu-mr-row[^]*?zu-mr-l2/);
   assert.match(tips[0], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<\/span><span class="zu-mr-val" title="\d+">5800<\/span>/);
-  assert.match(tips[0], /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · 120\.5 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥3\.55<\/span><svg class="tip-fxq"/);
+  // v719b（#849）：排行辅助行的 t/s 数值带档位色 <b class="档位类">数值</b>（与均速 KPI 同形态）；费用段与脚注不变
+  assert.match(tips[0], /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · <b class="ok">120\.5<\/b> t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥3\.55<\/span><svg class="tip-fxq"/);
   assert.doesNotMatch(tips[0], /rt-models/);
   assert.doesNotMatch(tips[0], /价格来源/);   // 底部来源脚注已移除（信息收进气泡）
   // 会话累计（tips[1]，v215 卡）：KPI 费用 + 模型表格行费用
@@ -224,19 +225,19 @@ test('四格 tooltip 显示 ¥ 费用行、模型明细费用与可点来源脚�
   assert.doesNotMatch(tips[1], /<thead|data-l="/, '排行无表头无字段名');
   assert.match(tips[1], /<span class="zu-mr-name zu-model-fit" title="claude-opus-5-5">claude-opus-5-5<\/span><span class="zu-mr-val" title="2000">2000<\/span>/);
   assert.match(tips[1], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3">GLM-5\.3<\/span><span class="zu-mr-val" title="1000">1000<\/span>/);
-  assert.match(tips[1], /1 次请求 · 60\.2 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥4\.26<\/span>/);
-  assert.match(tips[1], /3 次请求 · 88\.8 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥2\.84<\/span>/);
+  assert.match(tips[1], /1 次请求 · <b class="warm">60\.2<\/b> t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥4\.26<\/span>/);
+  assert.match(tips[1], /3 次请求 · <b class="ok">88\.8<\/b> t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥2\.84<\/span>/);
   // 今日合计（tips[2]，v301 三行 KPI 卡）：输入列缓存副行 + 费用 KPI + 模型明细表格（v253）
   assert.match(tips[2], /缓存命中率/);
   assert.match(tips[2], costKv('¥14\\.20'));
   assert.match(tips[2], /zu-mrank[^]*?zu-mr-row/);
   assert.match(tips[2], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3-FlashX">GLM-5\.3-FlashX<\/span><span class="zu-mr-val" title="\d+">9\.8万<\/span>/);
-  assert.match(tips[2], /40 次请求 · 130\.4 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥14\.20<\/span>/);
+  assert.match(tips[2], /40 次请求 · <b class="ok">130\.4<\/b> t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥14\.20<\/span>/);
   assert.doesNotMatch(tips[2], /价格来源/);
   // 项目累计（tips[3]，v214 统计卡）
   assert.match(tips[3], /zu-stat-tip--project" data-zu-w="760" data-zu-density="[a-z]+" data-key="sid_main:/);   // v303 根类并入统计卡家族；v711 增 data-zu-density
   assert.match(tips[3], /<span class="zu-mr-name zu-model-fit" title="GLM-5\.3">GLM-5\.3<\/span><span class="zu-mr-val" title="3000">3000<\/span>/);
-  assert.match(tips[3], /8 次请求 · 77\.7 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥21\.30<\/span>/);
+  assert.match(tips[3], /8 次请求 · <b class="ok">77\.7<\/b> t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><i class="zu-turn-sep">·<\/i><span>¥21\.30<\/span>/);
   // 子代理格（tips[5]，v217）：__tip 置空——汇总/费用迁入统一浮层（.zu-sub-pop），不走通用 tooltip
   assert.equal(tips[5], null);
 });
@@ -359,7 +360,7 @@ test('⚙ 开关关闭（zusage3.cost=0）后四格均无费用行与脚注', ()
   assert.doesNotMatch(h.tips()[0].replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-mr-head/);
   assert.match(h.tips()[0], /zu-mrank/);
   assert.doesNotMatch(h.tips()[0].replace(/<style>[\s\S]*?<\/style>/g, ''), /<thead|<option value="cost"|tip-fxq/);
-  assert.match(h.tips()[0], /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · 120\.5 t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><\/span><\/div>/, '费用关：右侧只剩占比');
+  assert.match(h.tips()[0], /<div class="zu-mr-l2"><span class="zu-mr-l">2 次请求 · <b class="ok">120\.5<\/b> t\/s<\/span><span class="zu-mr-r"><span>\d+%<\/span><\/span><\/div>/, '费用关：右侧只剩占比');
   assert.doesNotMatch(h.tips()[2], /<option value="cost"/);
   // 会话累计同门控（曾为内联四列表漏门控，费用列常驻——历史回归锚）
   assert.doesNotMatch(h.tips()[1], /预估费用/);

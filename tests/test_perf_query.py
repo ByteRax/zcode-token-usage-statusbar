@@ -1049,8 +1049,9 @@ class PerfOverviewTests(EnvCase):
     def test_overview_session_day_slots_and_shape(self):
         db = self.use_db("full")
         now = int(time.time() * 1000)
+        day0 = (now + 480 * 60000) // 86400000 * 86400000 - 480 * 60000   # 本地今天 00:00
+        st = day0 - 3600 * 1000   # 去时爆：行锚昨天 23:00（永远完整过去，不依赖真实钟点）
         con = sqlite3.connect(str(db))
-        st = now - 2 * 3600 * 1000
         con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
                     " query_source, provider_id, model_id, status, started_at, first_token_at,"
                     " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1065,11 +1066,13 @@ class PerfOverviewTests(EnvCase):
         self.assertEqual(env["data"]["scope_effective"], "session")
         self.assertLessEqual(len(env["data"]["buckets"]), 7)
         self.assertGreater(len(env["data"]["buckets"]), 0)
+        rowday = [b for b in env["data"]["buckets"] if b["from_ms"] == ((st + 480 * 60000) // 86400000) * 86400000 - 480 * 60000][0]
+        self.assertEqual(rowday["requests"], 1, "行所在日桶收 1 条")
+        self.assertEqual(rowday["eligible"], 1)
+        self.assertIsNotNone(rowday["weighted_tps"])
+        self.assertFalse(rowday["ongoing"], "完整过去日不标 ongoing")
         today = env["data"]["buckets"][-1]
-        self.assertTrue(today["ongoing"])
-        self.assertEqual(today["requests"], 1)
-        self.assertEqual(today["eligible"], 1)
-        self.assertIsNotNone(today["weighted_tps"])
+        self.assertTrue(today["ongoing"], "今天桶＝当前日（未结束）")
         # 桶形状与 snapshot.buckets 同形（渲染端一套消费代码）
         for key in ("from_ms", "until_ms", "requests", "eligible", "output_tokens",
                     "gen_ms", "weighted_tps", "ongoing"):
@@ -1227,15 +1230,16 @@ class PerfOverviewCoverageTests(EnvCase):
         """>20000 行降序扫描触顶：今天桶 complete、切点所在日 partial、更早的日 uncovered
         （requests 0 是「没读到」，不是「没有请求」）；coverage.total 只报实际扫到的行数。"""
         db = self.dir / "trunc" / "db.sqlite"
-        stamps, day0 = self._stamps([(0, 15000), (1, 6000), (2, 3000)])   # 24000 行 > 20000
+        stamps, day0 = self._stamps([(1, 15000), (2, 6000), (3, 3000)])   # 24000 行 > 20000（去时爆：锚昨天＝永远完整日）
+        day0 -= 86400000
         self.dir.joinpath("trunc").mkdir(parents=True, exist_ok=True)
         self._mkdb(db, stamps)
-        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 3,
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 4,
                              "tz_offset_min": self.TZ})
         self.assertTrue(env["coverage"]["truncated"], "24000 行必须触顶")
         self.assertEqual(env["coverage"]["total"], 20000, "coverage.total=实际扫描行数（不是全库总数）")
         slots = {b["from_ms"]: b for b in env["data"]["buckets"]}
-        self.assertEqual(len(slots), 3, "三个自然日各一槽")
+        self.assertEqual(len(slots), 4, "四个自然日各一槽（今天空槽＋锚日三天）")
         today = slots[day0]
         yesterday = slots[day0 - 86400000]
         day_before = slots[day0 - 2 * 86400000]
@@ -1255,13 +1259,14 @@ class PerfOverviewCoverageTests(EnvCase):
         day0 = (now + self.TZ_MS) // 86400000 * 86400000 - self.TZ_MS
         # _mkdb 的 stamps 是 started_at（completed_at = stamps + 5000）：这里全部预扣 5000，
         # 让 completed_at 精确落在目标位置——并列 10 行的 completed_at 恰＝本地日界 day0
-        stamps = [day0 + (k % 8) * 3600000 + k * 7 + 1000 - 5000 for k in range(19995)]   # 今天 19995 行（completed 全 > day0）
-        stamps += [day0 - 5000] * 10                                                      # 界上并列 10 行（completed_at 恰=day0）
-        stamps += [day0 - 12 * 3600000 + k - 5000 for k in range(3)]                      # 昨天白天 3 行
+        day0 -= 86400000   # 去时爆：锚昨天＝永远完整日
+        stamps = [day0 + (k % 8) * 3600000 + k * 7 + 1000 - 5000 for k in range(19995)]   # 锚日 19995 行（completed 全 > 界）
+        stamps += [day0 - 5000] * 10                                                      # 界上并列 10 行（completed_at 恰=日界）
+        stamps += [day0 - 12 * 3600000 + k - 5000 for k in range(3)]                      # 前日白天 3 行
         db = self.dir / "tie" / "db.sqlite"
         self.dir.joinpath("tie").mkdir(parents=True, exist_ok=True)
         self._mkdb(db, stamps)
-        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 2,
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 3,
                              "tz_offset_min": self.TZ})
         self.assertTrue(env["coverage"]["truncated"])
         self.assertEqual(env["coverage"]["from_ms"], day0, "切点＝日界（并列值中间断开）")
@@ -1274,9 +1279,9 @@ class PerfOverviewCoverageTests(EnvCase):
         """不触顶时整窗扫全：空桶就是真的零请求，全部 complete（不误伤诚实空档）。"""
         db = self.dir / "small" / "db.sqlite"
         self.dir.joinpath("small").mkdir(parents=True, exist_ok=True)
-        stamps, _day0 = self._stamps([(0, 5), (2, 3)])   # 前天有行、昨天真空档
+        stamps, _day0 = self._stamps([(1, 5), (3, 3)])   # 去时爆：锚昨天（永远完整）；前日真空档
         self._mkdb(db, stamps)
-        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 3,
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 5,
                              "tz_offset_min": self.TZ})
         self.assertFalse(env["coverage"]["truncated"])
         for b in env["data"]["buckets"]:
