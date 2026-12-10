@@ -2560,7 +2560,8 @@ def main():
         if recorded and not write_marker(optout_marker(runtime)):
             # 卸载一经受理（当场完成或已排定待收尾）就写豁免标记。此前只在当场成功时写：
             # 收尾监控完成剥离后，下次会话看到「未注入 + 无豁免」又自动装回（issue #860）。
-            print("（豁免标记写入失败，hook 可能继续提示）")
+            # 待收尾时下面会说清「下次会话启动会自动补写」，这里不再说 hook 可能继续提示。
+            print("（豁免标记写入失败" + ("" if staged else "，hook 可能继续提示") + "）")
             recorded = False
         if staged:
             # 待收尾的卸载此前没有任何进程负责收尾，只能退出后在外部终端重跑；拉起收尾监控后
