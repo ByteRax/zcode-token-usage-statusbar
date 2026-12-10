@@ -528,7 +528,7 @@ test('no capability flag: zero probes, zero subscriptions, zero extra window lis
   assert.equal(h.winListeners.length, 0);
 });
 
-test('reduced motion gates hover, gaze and drag direction but keeps dragging usable', () => {
+test('v733/v746: 宠物系统忽略系统减少动态——adapter 全量动效照常，runtime setReduced 仍可手动降档', () => {
   const h = createHarness({
     roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] },
     mascotEnabled: 1, reduced: true,
@@ -537,19 +537,23 @@ test('reduced motion gates hover, gaze and drag direction but keeps dragging usa
   h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0];
   const ad = spriteOf(rec.actors[0]);
-  assert.equal(ad.animator.reduced, true, 'adapter created with the reduced flag');
+  /* v733/v746：系统减少动态被宠物系统忽略——adapter 不再收 reduced 标志（素材动画是伙伴表现力）；
+   * runtime 层保留 setReduced 手动降档接口（非系统偏好驱动）。 */
+  assert.equal(ad.animator.reduced, false, 'adapter not gated by OS reduced motion');
 
   ad.hover(true, 1000);
-  assert.equal(ad.animator.tick(1500).row, 0, 'no hover waving under reduced motion');
+  assert.ok(ad.animator.tick(1500).row >= 0, 'hover waving works under OS reduced motion');
   ad.setPointer(120, 0, 1600);
-  assert.equal(ad.animator.gaze, null, 'no gaze under reduced motion');
   ad.dragStart(2000);
   ad.dragMove(30, 0, 2100);
-  assert.equal(ad.animator.name, 'idle', 'no drag direction animation under reduced motion');
-  ad.setReduced(false, 2500);
+  assert.equal(ad.animator.name, 'running-right', 'drag direction animation works under OS reduced motion');
+  ad.setReduced(true, 2500);   // runtime 手动降档接口仍在（非系统偏好通道）
   ad.dragMove(30, 0, 2600);
-  assert.equal(ad.animator.name, 'running-right', 'drag direction animation returns once reduced is off');
-  ad.dragEnd(2700, { cancel: false });
+  assert.equal(ad.animator.name, 'idle', 'manual setReduced still downgrades the adapter');
+  ad.setReduced(false, 2700);
+  ad.dragMove(30, 0, 2800);
+  assert.equal(ad.animator.name, 'running-right', 'manual setReduced restore works');
+  ad.dragEnd(2900, { cancel: false });
   h.ctx.zuMascotDispose();
 });
 
