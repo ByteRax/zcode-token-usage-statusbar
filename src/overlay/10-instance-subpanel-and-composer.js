@@ -232,7 +232,9 @@
       if (!itemCount) {
         txt = L("暂无子代理用量。", "No subagent usage yet.");
       } else {
-        var st = au ? (au.status || "complete") : "";
+        var st = au ? ((au.status === "complete" || au.status === "partial" ||
+                        au.status === "unavailable" || au.status === "error")
+                       ? au.status : "unavailable") : "";   // v321/F12：未知枚举按不可用
         if (!au || st === "unavailable" || st === "error") {
           txt = L("统一统计暂不可用，当前会话累计未完整计入子代理。", "Unified stats are unavailable; the session total does not fully include subagent usage.");
         } else if (st === "partial") {

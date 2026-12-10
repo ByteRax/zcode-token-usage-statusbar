@@ -516,5 +516,129 @@ class ToolMetricsCombinedTests(UnifiedAgentUsageBase):
         self.assertEqual(comb["tool_errors"], 5)
 
 
+class F04StampSensitivityTests(UnifiedAgentUsageBase):
+    """v321/F04：stamp 对 tool_usage.turn_id 原地改写的感知 + 有界强制重扫。"""
+
+    def _seed(self, con):
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        con.commit()
+
+    def test_stamp_senses_turn_id_backfill_and_rewrite(self):
+        con = self.con
+        self._seed(con)
+        zs = self.zs
+        con.execute("insert into tool_usage (id, session_id, tool_name, status,"
+                    " duration_ms, tool_call_id, turn_id) values"
+                    " ('tu-n1', ?, 'Agent', 'completed', 100, 'call-n1', null)", (MAIN,))
+        s_insert = zs._agent_link_stamp(con, MAIN)
+        con.execute("update tool_usage set turn_id=? where id='tu-n1'", (T1,))
+        self.assertNotEqual(zs._agent_link_stamp(con, MAIN), s_insert,
+                            "NULL 补值必须改变 stamp")
+        s0 = zs._agent_link_stamp(con, MAIN)
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-d1'", (T0,))
+        self.assertNotEqual(zs._agent_link_stamp(con, MAIN), s0,
+                            "等长 turn_id 改写必须改变 stamp（min/max 位移）")
+
+    def test_swap_collision_recovered_by_bounded_force_rescan(self):
+        import tempfile
+        from pathlib import Path as P
+        zs = self.zs
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dbp = P(tmp.name) / "f04.sqlite"
+        con = __import__("sqlite3").connect(str(dbp))
+        con.row_factory = __import__("sqlite3").Row
+        self.addCleanup(con.close)
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        con.commit()
+        cand0, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand0, {SUB_D: {T1}, SUB_E: {T0}})
+        # 对称互换：stamp 形状四元组不变化（文档化碰撞面）
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-d1'", (T0,))
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-e1'", (T1,))
+        con.commit()
+        stamp_after = zs._agent_link_stamp(con, MAIN)
+        self.assertNotEqual(stamp_after, zs._AGENT_LINK_STAMP.get((zs._db_cache_key(con), MAIN)),
+                            "帽内互换会改变有序 concat 指纹（立即重算，非盲区）")
+        key0 = (zs._db_cache_key(con), MAIN)
+        zs._AGENT_LINK_POLL_AT[key0] = zs._AGENT_LINK_POLL_AT.get(key0, 0) - zs._AGENT_LINK_RESCAN_MS - 1
+        cand_fixed, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_fixed, {SUB_D: {T0}, SUB_E: {T1}},
+                         "帽内互换立即重算纠正归属")
+
+    def test_f04_cap_outer_blind_zone_recovered_by_force_clock(self):
+        # 真盲区=前 400 条（group_concat 帽）之外的改写：stamp 不变，FORCE 时钟
+        # （自上次完整重算 60s，不被快路径刷新）到期必须全量重算纠正。
+        import tempfile
+        from pathlib import Path as P
+        zs = self.zs
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        con = __import__("sqlite3").connect(str(P(tmp.name) / "f04b.sqlite"))
+        con.row_factory = __import__("sqlite3").Row
+        self.addCleanup(con.close)
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        _sess(con, "sess_sub_ua321_k", MAIN)
+        _mu(con, "k-r0", "sess_sub_ua321_k", "turn_k_a", "subagent", "Fix-Sub", 1000, 100,
+            st=T + 60, ft=T + 60 + 250, ct=T + 60 + 2000)
+        con.executemany("insert into part (id, message_id, session_id, time_created,"
+                        " time_updated, data, sequence) values (?,?,?,?,?,?,?)", [
+            _agent_part("p-k-1", MAIN, "call-k1", child="sess_sub_ua321_k", turn_hint="t1"),
+        ])
+        # 450 条无关工具行先插（把后续 k1 行推出 concat 帽——真盲区构造）
+        con.executemany(
+            "insert into tool_usage (id, session_id, tool_name, status, duration_ms,"
+            " tool_call_id, turn_id) values (?,?,?,?,?,?,?)",
+            [("tu-pad-%03d" % i, MAIN, "Bash", "completed", 10, "pad-%03d" % i, T1)
+             for i in range(450)])
+        con.execute("insert into tool_usage (id, session_id, tool_name, status,"
+                    " duration_ms, tool_call_id, turn_id) values"
+                    " ('tu-k-1', ?, 'Agent', 'completed', 100, 'call-k1', ?)", (MAIN, T1))
+        con.commit()
+        cand0, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand0.get("sess_sub_ua321_k"), {T1})
+        # 帽外第 450 行 turn_id 改写：stamp 不变（真盲区）
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-k1'", (T0,))
+        con.commit()
+        stamp_after = zs._agent_link_stamp(con, MAIN)
+        self.assertEqual(stamp_after, zs._AGENT_LINK_STAMP.get((zs._db_cache_key(con), MAIN)),
+                         "帽外改写确为指纹盲区（文档化）")
+        cand_stale, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_stale.get("sess_sub_ua321_k"), {T1}, "FORCE 窗内沿用缓存")
+        # FORCE 时钟到期（上次完整重算 60s 前）→ 全量重算纠正
+        key = (zs._db_cache_key(con), MAIN)
+        zs._AGENT_LINK_AT[key] = zs._AGENT_LINK_AT[key] - zs._AGENT_LINK_FORCE_MS - 1
+        zs._AGENT_LINK_POLL_AT[key] = 0
+        cand_fixed, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_fixed.get("sess_sub_ua321_k"), {T0},
+                         "FORCE 重扫后改写被看见（k1 归属随宿主改写更新）")
+
+
+class F07ProviderUnionTests(UnifiedAgentUsageBase):
+    """v321/F07：同名模型跨供应商合并=集合并集（不再是 max 计数）；
+    combined.providers 与顶层 provider_count 同源不矛盾。"""
+
+    def test_f07_provider_union_across_main_and_children(self):
+        con = self.con
+        con.executescript(SESSION_DDL)
+        _sess(con, MAIN)
+        _sess(con, SUB_A, MAIN)
+        _mu(con, "u-m0", MAIN, "t1", "main_turn", "MX", 1000, 100, provider="PA")
+        _mu(con, "u-m1", MAIN, "t1", "main_turn", "MX", 1000, 100, provider="PB")
+        _mu(con, "u-s0", SUB_A, "ts0", "subagent", "MX", 500, 50, provider="PB")
+        _mu(con, "u-s1", SUB_A, "ts1", "subagent", "MX", 500, 50, provider="PC")
+        con.commit()
+        snap = self.zs._session_snapshot(con, MAIN, {"context_window": 200000})
+        au = snap["agentUsage"]["session"]
+        comb = au["combined"]
+        mx = [m for m in comb.get("models") or [] if (m.get("model") or "").lower() == "mx"]
+        self.assertTrue(mx)
+        self.assertEqual(mx[0].get("providers"), 3, "并集 {PA,PB,PC}=3（非 max=2）")
+        self.assertEqual(comb["provider_count"], 3, "顶层与每模型同源")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

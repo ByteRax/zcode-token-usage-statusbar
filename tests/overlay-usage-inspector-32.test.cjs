@@ -539,6 +539,28 @@ test('G14 combined 带工具三键：活动摘要与扩展格用合计值、不�
   assert.ok(sess2.includes('3 次工具（仅主）'), '旧块保留基座值与标注');
 });
 
+/* ---------- G15 协议健壮性（v321/F12）---------- */
+test('G15 畸形 agentUsage：未知版本/负数/未知枚举 fail-closed，不崩溃不误导', () => {
+  const sbx = mkSandbox({});
+  const d = baseData({ agentUsage: uaBlock() });
+  d.agentUsage.v = 99;                       // 未知版本 → 整块 legacy
+  const legacySess = tipOf(sbx, d, 'session');
+  assert.ok(legacySess.includes('>5000<'), '未知版本回退基座数值');
+  assert.ok(!legacySess.includes('zu-ua-split'), '未知版本不渲染构成区');
+  const sbx2 = mkSandbox({});
+  const d2 = baseData({ agentUsage: uaBlock() });
+  d2.agentUsage.session.combined.total = -500;   // 非法负数 → 回退基座
+  const sess2 = tipOf(sbx2, d2, 'session');
+  assert.ok(sess2.includes('>5000<'), '负 total 回退基座 5000');
+  assert.ok(!sess2.includes('-500'), '负数不进 KPI');
+  const sbx3 = mkSandbox({});
+  const d3 = baseData({ agentUsage: uaBlock() });
+  d3.agentUsage.session.status = 'weird';    // 未知枚举 → 按不可用降级
+  const sess3 = tipOf(sbx3, d3, 'session');
+  assert.ok(sess3.includes('仅主'), '未知枚举降级为仅主观感');
+  assert.ok(sess3.includes('子代理归属数据不可用'), '未知枚举按 unavailable 注记（不冒充 complete）');
+});
+
 /* ---------- G11 源码锁 ---------- */
 test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物一致性', () => {
   assert.ok(SRC00.includes('agent: {'), 'ZU_TOKENS.agent 登记在案');
@@ -554,6 +576,8 @@ test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物�
   assert.ok(SRC05UDDIALOG.includes('zuUdL("范围：仅主代理", "Scope: main agent only")'), '设计 legacy 页签中性仅主文案（不给重启误导）');
   assert.ok(SRC07.includes('chartReq.ua = true'), 'v738 图表请求 session/turn 带 ua');
   assert.ok(SRC07.includes('record.manualRefresh = !!manual'), '手动刷新记账不被计时器吞掉');
+  assert.ok(SRC07.includes('statChartStampUA("turn"') && SRC07.includes('statChartStampUA("session"'), 'v321/F03 趋势指纹并入 combined 修订');
+  assert.ok(SRC07.includes('function statChartStampUA'), 'F03 指纹助手在案');
   // 构成区样式在 statGroupCore（四卡作用域），tools 变体零波及由既有逐字节基线测试钉住
   assert.ok(SRC07.includes(".zu-ua-track{"), '构成轨样式');
 });

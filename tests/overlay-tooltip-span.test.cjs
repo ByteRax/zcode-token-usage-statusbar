@@ -153,8 +153,10 @@ test('v214 project total card: KPI/details/scale/models table/time, bilingual', 
   assert.equal((zh.match(/zu-pj-tabs/g) || []).length, 1, 'v331 范围 Tab 仅头部一份');
   // v711 §10.5：当前项目=模型排行列表（2 模型 ≤6 全显，无展开按钮）；本夹具无图表能力：
   // 页签收敛为单标题+静态不可用说明（不放假 Tab），计数随 headRight 不渲染
-  assert.match(zh, /<span class="zu-mr-title">模型排行<\/span><span class="zu-mr-tools">/);
+  // v321/8.2：单页签视图壳层已有单标题——体层不再重复「模型排行」（双标题去重）
   assert.match(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /<span class="zu-ana-single-title">模型排行<\/span>/, '缺省视图=模型排行单标题（本地视图解耦图表能力）');
+  assert.doesNotMatch(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /zu-mr-title/, '体层标题已去重（排序工具栏保留）');
+  assert.match(zh, /zu-mr-tools/, '排序工具栏仍在');
   assert.match(zh.replace(/<style>[\s\S]*?<\/style>/g, ''), /data-zu-trend-unavail=/, '趋势不可用=静态真实原因说明');
   const projectRows = modelRows(zh);
   assert.deepEqual(projectRows.map(row => ['name', 'tok', 'req', 'spd', 'cost'].map(key => modelCell(row, key))), [

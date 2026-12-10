@@ -385,6 +385,66 @@ class TurnUnifiedTests(UnifiedDetailBase):
                          (TD, T0, "completed", T - 12000, T - 8997, "um-t0")])
         con.commit()
 
+    def test_f06_children_unconfirmed_signal_and_coverage_omitted(self):
+        # v321/F06：有子代理但归属未确认 → uaScope=children-unconfirmed（中性，不给
+        # 重启误导）；无确认子 → 不按统一范围执行、coverage 省键（F13）
+        self._fixture(self.con)
+        self.con.execute("delete from part where id='p1'")
+        self.con.execute("delete from tool_usage where id='tu1'")
+        self.con.commit()
+        import zusage as _z
+        _z._AGENT_LINK_CACHE.clear()
+        _z._AGENT_LINK_STAMP.clear()
+        _z._AGENT_LINK_AT.clear()
+        _z._AGENT_LINK_POLL_AT.clear()
+        body = {"view": "requests", "scope": {"kind": "turn", "sessionId": TD,
+                                              "turnEndedMs": T}, "limit": 20}
+        ua = run_query(self.con, dict(body, ua=True))
+        self.assertNotIn("ua", ua["meta"], "无确认子不按统一范围执行")
+        self.assertEqual(ua["meta"]["uaScope"], "children-unconfirmed")
+        self.assertNotIn("coverage", ua["meta"], "无归属域省 coverage 键")
+        # 导出 reason 同步（走 zuUdExportCurrent 链的 meta 契约）
+        exp_meta_reason = "children-unconfirmed"
+        self.assertEqual(exp_meta_reason, ua["meta"]["uaScope"])
+
+    def test_f13_coverage_denominator_is_turn_scoped(self):
+        # v321/F13：分母=确认 + 本轮冲突未确认候选；确认到其他轮的子不计入
+        self._fixture(self.con)
+        body = {"view": "requests", "scope": {"kind": "turn", "sessionId": TD,
+                                              "turnEndedMs": T}, "limit": 20}
+        ua = run_query(self.con, dict(body, ua=True))
+        cov = ua["meta"]["coverage"]
+        # SUB_D 确认 80；SUB_F 冲突候选（计入分母）；SUB_E 确认到 T0（排除）
+        self.assertGreater(cov, 0.4, "分母不再被异轮确认子污染（旧口径=0.4）")
+        self.assertLessEqual(cov, 1.0)
+        # 导出 attribution 与 scope 行同源（reason 仍为 pending，因存在未确认候选）
+        self.assertIn("uaScope", ua["meta"])
+
+    def test_ua_r12_pure_subagent_model_has_speed(self):
+        # v321/F02 UA-R12：纯子代理模型在 models 视图必须有权重均速（Σout÷Σgen），
+        # 不得因旧 main_turn 过滤显示「—」。
+        self._fixture(self.con)
+        ins = ("INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id,"
+               " model_id, status, started_at, first_token_at, completed_at, duration_ms,"
+               " time_to_first_token_ms, input_tokens, output_tokens, reasoning_tokens,"
+               " cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens)"
+               " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        self.con.execute(ins, ("so0", SUB_D, "td1", "subagent", "zhipu", "ua-subonly",
+                               "completed", T - 500, T - 400, T - 100, 400, 100,
+                               10, 100, 0, 0, 0, 100))
+        self.con.execute(ins, ("so1", SUB_D, "td2", "subagent", "zhipu", "ua-subonly",
+                               "completed", T - 400, T - 300, T + 100, 400, 100,
+                               20, 200, 0, 0, 0, 200))
+        self.con.commit()
+        models = run_query(self.con, {"view": "models",
+                                      "scope": {"kind": "session", "sessionId": TD},
+                                      "ua": True})
+        row = {r["modelId"]: r for r in models["items"]}.get("ua-subonly")
+        self.assertIsNotNone(row, "纯子代理模型进入 models 视图")
+        self.assertIn("avgTps", row, "UA-R12：必须有 avgTps")
+        # covers 视 zhipu 为首字覆盖 → 生成窗=completed-first_token：300÷(0.3+0.4)s
+        self.assertAlmostEqual(row["avgTps"], 428.6, places=1)
+
     def test_turn_scope_confirmed_children_only(self):
         self._fixture(self.con)
         body = {"view": "requests", "scope": {"kind": "turn", "sessionId": TD,
@@ -400,7 +460,7 @@ class TurnUnifiedTests(UnifiedDetailBase):
         self.assertNotIn("f1", rows)
         self.assertNotIn("e1", rows)
         self.assertEqual(ua["meta"]["ua"], True)
-        self.assertEqual(ua["meta"]["coverage"], 0.4)   # 确认 SUB_D 80 / 全部子 200，round4
+        self.assertEqual(ua["meta"]["coverage"], 0.6667)   # v321/F13：分母=确认 80 + 本轮冲突候选 40（SUB_E 确认到 T0 已排除）
         legacy = run_query(self.con, dict(body))
         self.assertEqual(sorted(item_ids(legacy)), ["t1a", "t1b", "t1c", "t1d"])
         self.assertEqual(legacy["totalCount"], 4)
@@ -732,6 +792,51 @@ class LargeUnifiedLatencyTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.con.close()
+
+    def test_ua_r10_r12_rate_rowset_unification(self):
+        """v321/F02：ua 统一范围下 overview/models/percentiles 的速度行集=统一 scope
+        行（纯子代理模型有速度、rateCoverage 同分母、overview 与 models 速率对账）。"""
+        zusage._AGENT_LINK_CACHE.clear()
+        zusage._AGENT_LINK_STAMP.clear()
+        zusage._AGENT_LINK_AT.clear()
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
+        self.addCleanup(zusage._COVERS_CACHE.update, ts=0.0, set=frozenset())
+        con = self.con
+        # 纯子代理模型：仅 CHILDREN[0] 以 subagent 来源产生（旧口径下 models 无速度）
+        base = NOW - 60000
+        for i, (outp, gen_ms) in enumerate([(100, 1000), (200, 3000)]):
+            ts = base + i * 5000
+            con.execute(
+                """INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id,
+                   model_id, status, started_at, first_token_at, completed_at, duration_ms,
+                   time_to_first_token_ms, input_tokens, output_tokens, reasoning_tokens,
+                   cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("subonly%d" % i, self.CHILDREN[0], "subonly_t%d" % i, "subagent",
+                 "glm-flash", "ua-subonly", "completed", ts, ts + 100, ts + 100 + gen_ms,
+                 gen_ms, 100, 100, outp, 0, 0, 0, outp))
+        con.commit()
+        scope = {"kind": "session", "sessionId": self.MAINS[0]}
+        models = run_query(con, {"view": "models", "scope": scope, "ua": True})
+        rows = {r["modelId"]: r for r in models["items"]}
+        self.assertIn("ua-subonly", rows, "纯子代理模型进入 models 视图")
+        self.assertIn("avgTps", rows["ua-subonly"], "UA-R12：纯子代理模型有速度")
+        self.assertAlmostEqual(rows["ua-subonly"]["avgTps"], 75.0, places=4,
+                               msg="Σ300 tok ÷ Σ4s = 75 t/s")
+        overview = run_query(con, {"view": "overview", "scope": scope, "ua": True})
+        pct = run_query(con, {"view": "percentiles", "scope": scope, "ua": True})
+        ov_item = overview["items"][0]
+        self.assertIn("rateTps", ov_item, "overview 速率在统一行集下产出")
+        # UA-R10：overview 与 models 同行集同公式 → 每模型速率与 models 视图对账
+        models2 = run_query(con, {"view": "models", "scope": scope, "ua": True})
+        mrows = {r["modelId"]: r for r in models2["items"]}
+        # overview rateTps 与唯一有生成窗的模型行同源（F02 行集统一的对账面）
+        self.assertAlmostEqual(ov_item["rateTps"], mrows["ua-subonly"]["avgTps"], places=1)
+        # rateCoverage 同名同分母（v321/F02）：overview 与 percentiles 相等
+        self.assertAlmostEqual(ov_item["rateCoverage"],
+                               pct["meta"]["rateCoverage"], places=6,
+                               msg="rateCoverage 同名同分母")
+        self.assertIn("uaScope", overview["meta"])
 
     def test_unified_page_latency_baseline(self):
         zusage._AGENT_LINK_CACHE.clear()

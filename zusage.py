@@ -5204,7 +5204,11 @@ def _sub_agent_tasks_hot(con, sid):
 
 _AGENT_USAGE_VERSION = 1
 _AGENT_LINK_RESCAN_MS = 3000          # 同 _TASK_RESCAN_MS：part/tool_usage 戳节流
+_AGENT_LINK_FORCE_MS = 60000          # v321/F04：自上次完整重算起 60s 必全量重算——
+                                      # 指纹盲区（>400 帽外改写/理论碰撞）的错误归属
+                                      # 最多存活 60s（FORCE 时钟不被 3s 快路径刷新）
 _AGENT_LINK_CACHE = {}                # sid -> (cand, capability)
+_AGENT_LINK_POLL_AT = {}              # sid -> 上次 stamp 对拍时刻（3s 节流；独立于 FORCE 时钟）
 _AGENT_LINK_STAMP = {}                # sid -> 失效键
 _AGENT_LINK_AT = {}                   # sid -> 上次戳核对时刻
 
@@ -5221,6 +5225,12 @@ def _tool_usage_turn_capable(con):
 
 def _agent_turn_links(con, sid):
     """轮归属权威链 → (cand, capability)。
+    已知能力边界（v321/F01，宿主 schema 缺口）：SendMessage 恢复复用同一
+    childSessionId 且不建第二个 Agent part，恢复轮的子代理用量在持久化数据里
+    与首次执行不可区分——宿主侧需持久化「子会话 model_usage 行级父 turn_id」或
+    「SendMessage→childSessionId 关联」后才能支持请求级拆分；当前对恢复场景
+    会把恢复后用量一并计入首次调用的父轮（已确认缺陷，接入条件见
+    evidence/ua321/FINDINGS_MATRIX.md）。
     cand: {子会话 id: set(父 turn_id)}；单元素=已确认归属，多元素=复用冲突。
     capability=False：schema 缺列或查询失败（消费端按 unavailable 降级，
     不假装空集合）。part.data 解析失败逐行跳过（同 _sub_agent_tasks 纪律）。"""
@@ -5278,9 +5288,16 @@ def _agent_link_stamp(con, sid):
             "select count(*), coalesce(max(time_updated),0), coalesce(sum(length(data)),0)"
             " from part where session_id=?", (sid,)).fetchone()
         t = con.execute(
-            "select count(*), coalesce(max(rowid),0) from tool_usage where session_id=?",
-            (sid,)).fetchone()
-        return (p[0], p[1], p[2], t[0], t[1])
+            """select count(*), coalesce(max(rowid),0),
+                      (select group_concat(tid) from (
+                         select turn_id as tid from tool_usage
+                          where session_id=? and turn_id is not null
+                          order by rowid limit 400))
+               from tool_usage where session_id=?""", (sid, sid)).fetchone()
+        # v321/F04：追加 turn_id 有界有序内容指纹（宿主 upsert 允许原地改写 turn_id
+        # 且无 revision 列——group_concat 按行序精确覆盖该会话前 400 条的补值/改写
+        # 与帽内互换；真盲区=帽外改写，由 _AGENT_LINK_FORCE_MS 有界重扫兜底）
+        return (p[0], p[1], p[2], t[0], t[1], t[2])
     except sqlite3.Error:
         return None
 
@@ -5296,18 +5313,22 @@ def _agent_turn_links_hot(con, sid):
     now = int(time.time() * 1000)
     key = (dbkey, sid)
     hit = _AGENT_LINK_CACHE.get(key)
-    at = _AGENT_LINK_AT.get(key)
-    if hit is not None and at is not None and now - at < _AGENT_LINK_RESCAN_MS:
+    at = _AGENT_LINK_AT.get(key)          # 上次完整重算时刻（FORCE 时钟，仅重算路径刷新）
+    poll = _AGENT_LINK_POLL_AT.get(key)
+    if (hit is not None and at is not None and now - at < _AGENT_LINK_FORCE_MS
+            and poll is not None and now - poll < _AGENT_LINK_RESCAN_MS):
         return hit
     stamp = _agent_link_stamp(con, sid)
-    if hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key):
-        _AGENT_LINK_AT[key] = now
-        return hit
+    _AGENT_LINK_POLL_AT[key] = now
+    if (hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key)
+            and at is not None and now - at < _AGENT_LINK_FORCE_MS):
+        return hit   # 戳相等且未越 FORCE 窗：沿用缓存（at 不刷新——FORCE 时钟独立）
     val = _agent_turn_links(con, sid)
     if len(_AGENT_LINK_CACHE) > 64:
         _AGENT_LINK_CACHE.clear()
         _AGENT_LINK_STAMP.clear()
         _AGENT_LINK_AT.clear()
+        _AGENT_LINK_POLL_AT.clear()
     _AGENT_LINK_CACHE[key] = val
     _AGENT_LINK_STAMP[key] = stamp
     _AGENT_LINK_AT[key] = now
@@ -5319,7 +5340,8 @@ def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
                          dur_pos_ms, dur_n, dur_ms_all, ttft_pos_ms, ttft_n,
                          model_gen=None, started=0, ended=0, cost=None,
                          models=None, provider_count=None, provider_unknown=False,
-                         prov_set=None, tool_calls=None, retries=None, tool_errors=None):
+                         prov_set=None, tool_calls=None, retries=None, tool_errors=None,
+                         mp_sets=None):
     """分区发布结构：展示标量 + 可加中间量（_rated_output/_gen_ms/_dur_*/_ttft_*/
     _model_gen/_prov_set）。avg 一律 Σ分子÷Σ分母 复算；无样本显 0，消费端按既有
     >0 门控降级。全部值 JSON 可序列化（集合转有序列表）。"""
@@ -5347,6 +5369,8 @@ def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
     }
     if model_gen:
         pub["_model_gen"] = {k: [v[0], v[1]] for k, v in model_gen.items()}
+    if mp_sets:
+        pub["_mp_sets"] = {k: sorted(v) for k, v in mp_sets.items()}   # v321/F07
     if cost is not None:
         pub["cost_usd"] = cost
     if models:
@@ -5453,10 +5477,32 @@ def _agent_merge_partitions(main, children):
     models = _agent_merge_model_rows(main.get("models"), children.get("models"), mg)
     if models:
         comb["models"] = models
+    mp = {}
+    for src in (main.get("_mp_sets"), children.get("_mp_sets")):
+        for k, lst in (src or {}).items():
+            mp[k] = mp.get(k, set()) | set(lst)
+    if mp:
+        comb["_mp_sets"] = {k: sorted(v) for k, v in mp.items()}
+        for m in comb.get("models") or []:
+            u = mp.get((m.get("model") or "").lower())
+            if u and len(u) > 1:
+                m["providers"] = len(u)   # v321/F07：真并集替代 max() 计数
     for _tk in ("tool_calls", "retries", "tool_errors"):
         if _tk in main or _tk in children:
             comb[_tk] = int(main.get(_tk, 0) or 0) + int(children.get(_tk, 0) or 0)
     return comb
+
+
+def _mp_sets_from_cost_rows(cost_rows):
+    """v321/F07：cost 行 (name, provider, ...) → {小写模型: set(provider)}。
+    供主/子分区的每模型供应商集合并集（计数 max() 无法表达并集）。"""
+    sets = {}
+    for r in cost_rows or []:
+        try:
+            sets.setdefault((r[0] or "").lower(), set()).add(r[1] or "")
+        except (TypeError, IndexError):
+            continue
+    return sets
 
 
 def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
@@ -5508,6 +5554,7 @@ def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
         tool_calls=sum((r[13] or 0) if len(r) > 13 else 0 for r in rows),
         retries=sum((r[14] or 0) if len(r) > 14 else 0 for r in rows),
         tool_errors=sum((r[15] or 0) if len(r) > 15 else 0 for r in rows),
+        mp_sets=_mp_sets_from_cost_rows(cost_rows),
     )
 
 
@@ -5515,7 +5562,7 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
                        lt, started_ms, latest_at, sub_rows, sub_turns_n,
                        sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
                        sub_models_fn, cand, capable, scan_model_rows=None,
-                       sess_tool_errors=0):
+                       sess_tool_errors=0, main_prov_sets=None):
     """装配 agentUsage 块（Issue #862，Usage Inspector 3.2）。全部输入来自本帧
     已取回的内存结构，零新增 SQL。session：M/C 分区 + reducer 合并；
     turn：权威链归属 + 复用冲突降级 + 证据缺失 partial。"""
@@ -5533,6 +5580,7 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         prov_set=sess_prov.get("set") if isinstance(sess_prov, dict) else None,
         tool_calls=u.get("tool_calls"), retries=u.get("retries"),
         tool_errors=sess_tool_errors,
+        mp_sets=main_prov_sets,
     )
 
     def children_cost_fn(cost_rows, per_model, prov):
@@ -5601,8 +5649,8 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         conf_map = {}
         unconf_map = {}
         covered_linked = 0    # 有链证据的子会话 token（complete/partial 判定用）
-        covered_turn = 0      # 单链确认到「本轮」的子会话 token（coverage 字段，与
-                              # 详情 ua 侧 meta.coverage 同口径，审查 R1-MAJOR-1）
+        covered_turn = 0      # 单链确认到「本轮」的子会话 token（coverage 分子，
+                              # 分母=本轮归属域：分子+本轮冲突未确认候选——v321/F13）
         total_children = sum(r[4] for r in sub_rows)
         for r in sub_rows:
             tset = cand.get(r[0])
@@ -5645,7 +5693,12 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
             }
         # coverage=本轮确认子 token 占全部子 token（与详情 ua 侧同名同义）；
         # complete/partial 判定用「有链证据占比」（其余轮的确认子不拖累本轮完整性）
-        turn_block["coverage"] = round(covered_turn / total_children, 4) if total_children else 1.0
+        # v321/F13：分母=本轮归属域（确认 + 本轮冲突未确认候选 token），与详情
+        # ua 侧同口径；无候选省键（不冒充 0/1，R1B-MAJOR 快照同步修复）
+        unconf_tid = unconf_map.get(anchor["turnId"]) or set()
+        denom_tokens = covered_turn + sum(r[4] for r in sub_rows if r[0] in unconf_tid)
+        if denom_tokens > 0:
+            turn_block["coverage"] = round(covered_turn / denom_tokens, 4)
         turn_block["status"] = ("complete" if not unconf_sids and covered_linked == total_children
                                 else "partial")
     return {"v": _AGENT_USAGE_VERSION, "session": session_block, "turn": turn_block}
@@ -7521,11 +7574,14 @@ def _session_snapshot(con, sid, cfg):
                       coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
                       coalesce(te.err,0)
                from model_usage m join session s2 on m.session_id = s2.id
-               left join (select session_id, count(*) as err from tool_usage
-                           where status='error' group by session_id) te on te.session_id=m.session_id
+               left join (select tu.session_id, count(*) as err from tool_usage tu
+                           where tu.status='error'
+                             and tu.session_id in (select id from session where parent_id=?)
+                           group by tu.session_id) te on te.session_id=m.session_id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
+                 and m.session_id in (select id from session where parent_id=?)
                group by m.session_id order by max(m.completed_at) desc""",
-            (sid,),
+            (sid, sid, sid),
         ).fetchall()
     # 子代理任务名：Agent 工具调用 part 的 input.description（与右侧"子智能体目录"面板同源）。
     # 主关联用官方回执：完成后 part.state.output 尾部带 "agentId: agent_xxx" 行，
@@ -7674,6 +7730,22 @@ def _session_snapshot(con, sid, cfg):
     # v202 起同一条 GROUP BY (model_id, provider_id) 查询顺带产出预估费用。
     sess_prov = {}
     models, sess_cost = _session_models_cost(con, sid, sess_rate["per_model"], prov_out=sess_prov)
+    # v321/F07：主侧每模型供应商集合（增量 groups 键即 (小写模型, provider)；回退
+    # 会话级分组 SQL——每帧一次、按 session 索引驱动，供合并器做真并集）
+    main_prov_sets = {}
+    try:
+        st0 = _incr_get(con)
+        groups0 = st0.ap_sess_groups.get(sid) if (st0 is not None and "all_projects" in st0.ready) else None
+    except Exception:
+        groups0 = None
+    if groups0:
+        for (mkey, provider) in groups0:
+            main_prov_sets.setdefault(mkey, set()).add(provider or "")
+    if not main_prov_sets:
+        for r in con.execute(
+                "select coalesce(model_id,''), coalesce(provider_id,'') from model_usage"
+                " where session_id=? and status='completed' group by 1, 2", (sid,)):
+            main_prov_sets.setdefault((r[0] or "").lower(), set()).add(r[1] or "")
     # ---- Issue #862 主+子代理统一用量（Usage Inspector 3.2）----
     # 会话合并零新增 SQL（M=既有 session_usage、C=既有 sub 扫描内存结构）；
     # 轮归属走权威链（part.metadata.childSessionId|agentId 回执 → part.callID =
@@ -7686,7 +7758,7 @@ def _session_snapshot(con, sid, cfg):
             lt, started_ms, latest_at, sub_rows, sub_turns,
             sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
             _models_cost_from_rows, cand, link_cap, scan_model_rows,
-            sess_tool_errors=tools["errors"])
+            sess_tool_errors=tools["errors"], main_prov_sets=main_prov_sets)
     except Exception:
         agent_usage = None
     return {
@@ -12940,7 +13012,7 @@ def _ud_scope_key(norm):
     return "local:" + norm["kind"] + ":" + key
 
 
-def _ud_fingerprint(norm, win, turn_id=None, ua=False):
+def _ud_fingerprint(norm, win, turn_id=None, ua=False, ua_digest=None):
     """修订 v2 §2（补充 §1）：f = hash(view + scope + 解析后窗口 + 其余 filters
     + sort + limit + 生效 turnId)。窗口先做缺省填充（end=首页 asOfMs，写入游标
     endMs）与 clamp（366 天）再入指纹——默认 7 天窗/跨零点续页不漂移、必不
@@ -12954,6 +13026,8 @@ def _ud_fingerprint(norm, win, turn_id=None, ua=False):
         scope_part.append("chartProjectExact")   # 精确项目身份不能借用普通详情的游标
     if ua:
         scope_part.append("ua")   # 统一范围游标不与 legacy 互通；ua 缺省时指纹字节与旧版逐字节一致
+        if ua_digest:
+            scope_part.append(ua_digest)   # v321/F05：确认子集合摘要——分页期间集合增减即 cursor_stale
     filters_part = {"q": norm["q"], "model": norm["model"],
                     "fromMs": win[0], "toMs": win[1]}
     if norm.get("provider"):
@@ -12995,12 +13069,12 @@ def _ud_parse_cursor(cur_str):
     return c, None
 
 
-def _ud_make_cursor(norm, win, tv, key, turn_id=None, ua=False):
+def _ud_make_cursor(norm, win, tv, key, turn_id=None, ua=False, ua_digest=None):
     """修订 v2 §2：{tv,key,f,endMs,turnId}；endMs 钉住首页生效窗端（解析后窗
     口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）并纳入 f。key 与校验侧
     对称归一为字符串（宿主 model_usage.id 为 TEXT 主键）。ua=统一范围实执行
     （Issue #862 P2），随 f 入哈希。"""
-    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id, ua=ua),
+    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id, ua=ua, ua_digest=ua_digest),
                        "endMs": win[1], "turnId": turn_id},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -13234,39 +13308,64 @@ def _ud_ua_setup(con, norm, ctx):
         else:
             ctx["uaChildren"] = [r[0] for r in rows]
         ctx["ua"] = True
+        ctx["uaScope"] = "unified"
+        ctx["uaDigest"] = hashlib.sha1(",".join(sorted(r[0] for r in rows)).encode()).hexdigest()[:12]   # v321/F05
         return
     if not _tool_usage_turn_capable(con):
         return   # tool_usage 缺链路列（旧宿主）：快照同款 unavailable(schema) → legacy
     if ctx.get("noTurn") or not ctx["turnId"]:
-        return   # 无已完成主轮：查询本就空集，无统一口径可言
+        ctx["uaScope"] = "no-children"   # v321/F06：无已完成主轮=本轮无子代理口径
+        return
     cand, _capable = _agent_turn_links_hot(con, sid)
     if not cand:
-        return   # 链路不可用或无任何 part 证据（快照 partial/unavailable 同源）→ legacy
+        ctx["uaScope"] = "no-part-evidence"   # v321/F06：无归属证据≠部署未完成（中性提示）
+        return
     tid = ctx["turnId"]
     # 确认子集合必须与 parent_id 直子相交（审查 R1-MINOR-1）：畸形 childSessionId
     # 指向非本父子会话时不入轮 scope（快照侧 sub_rows 有同款守卫）
     child_set = {r[0] for r in con.execute("SELECT id FROM session WHERE parent_id=?", (sid,))}
     confirmed = sorted(c for c, tset in cand.items() if tset == {tid} and c in child_set)
     if not confirmed or len(confirmed) > _UD_UA_CHILD_MAX:
-        return   # 本轮无确认子会话（或病态超帽）→ 保持原 WHERE
+        # v321/F06：区分「本轮无子代理」与「子代理存在但归属未确认」——两者都不是
+        # 部署问题，不给重启误导
+        ctx["uaScope"] = "no-children" if not child_set else "children-unconfirmed"
+        return   # 超帽确认子同样落 children-unconfirmed（中性，不误导重启）
     ctx["uaChildren"] = confirmed
     ctx["ua"] = True
+    ctx["uaScope"] = "unified"
+    ctx["uaDigest"] = hashlib.sha1(",".join(confirmed).encode()).hexdigest()[:12]   # v321/F05
     try:
+        # v321/F13：候选=「本轮在候选集但未唯一确认」的冲突子；已确认归属其他轮
+        # 的子不计入分母（他轮已确认 ≠ 本轮未归属）
+        candidates = sorted(c for c, tset in cand.items()
+                            if tid in tset and len(tset) > 1 and c in child_set)
+        cand_params = confirmed + candidates + [sid]
+        cand_in = ""
+        if candidates:
+            cand_in = (" coalesce(sum(case when session_id IN ("
+                       + ",".join("?" * len(candidates)) + ")"
+                       " then computed_total_tokens else 0 end),0),")
         row = con.execute(
             "SELECT coalesce(sum(computed_total_tokens),0),"
             " coalesce(sum(case when session_id IN (" + ",".join("?" * len(confirmed)) + ")"
             " then computed_total_tokens else 0 end),0)"
-            " FROM model_usage WHERE status='completed'"
+            + ("," + cand_in[:-1] if cand_in else "")
+            + " FROM model_usage WHERE status='completed'"
             " AND query_source IN ('subagent','workflow_child')"
             " AND session_id IN (SELECT id FROM session WHERE parent_id=?)",
-            confirmed + [sid]).fetchone()
+            cand_params).fetchone()
     except sqlite3.Error:
         row = None
     if row is None:
         ctx["uaCoverage"] = None   # 无法证明（查询失败）→ null，不冒充 0/1
     else:
         total, conf_tok = row[0] or 0, row[1] or 0
-        ctx["uaCoverage"] = round(conf_tok / total, 4) if total > 0 else 1.0   # 无子行=1
+        cand_tok = (row[2] or 0) if (len(row) > 2) else 0
+        # v321/F13：coverage 分母=本轮归属域（确认 + 本轮未确认候选），不再被
+        # 归属其他轮的子 token 污染；分母为 0（本轮无子）时省键——0/1 都会误导
+        denom = conf_tok + cand_tok
+        if denom > 0:
+            ctx["uaCoverage"] = round(conf_tok / denom, 4)
 
 
 def _ud_scope_frag(ctx, norm, alias="m", with_turn=True):
@@ -13742,7 +13841,7 @@ def _ud_chart_time_range(ts, bucket):
     return (start, hi * 1000, clipped)
 
 
-def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, cost_status=None,
+def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, ctx_ua=False, cost_status=None,
                         cost_kind=None, project_chunks=None, child_turn=False, ua_sid=None):
     """按时间、模型、供应商、Agent、query_source（NULL/空 → "unknown" 桶）合并
     真实请求；不丢弃超限组。
@@ -13868,10 +13967,10 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
                     if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                         acc[idx] += v
         ttft = row.get("time_to_first_token_ms")
-        if (ttft_all or source in (None, "main_turn")) and isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and math.isfinite(ttft) and ttft > 0:
+        if (ttft_all or ctx_ua or source in (None, "main_turn")) and isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and math.isfinite(ttft) and ttft > 0:
             item["ttftSumMs"] += ttft
             item["ttftSamples"] += 1
-        rate_source = source is None or (source in ("subagent", "workflow_child") if child_turn else source == "main_turn")
+        rate_source = ctx_ua or source is None or (source in ("subagent", "workflow_child") if child_turn else source == "main_turn")
         if rate_source:
             rate = _ud_row_rate(row, covers)
             if rate["rated"]:
@@ -14087,6 +14186,7 @@ def _ud_view_chart(con, norm, ctx, win, cur, warnings):
                       if ctx["kind"] == "project" else None)
     try:
         items = _ud_chart_aggregate(stream(), covers, bucket, ttft_all=ctx["kind"] in ("project", "all_projects"),
+                                    ctx_ua=ctx.get("ua", False),
                                     cost_status=cost_status, cost_kind=ctx["kind"], project_chunks=project_chunks,
                                     child_turn=child_turn,
                                     ua_sid=norm["sessionId"] if ctx.get("ua") else None)
@@ -14149,6 +14249,7 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
     另 1 条同项目被排除行计数（partial_sessions）。"""
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
+    rate_filter = "1=1" if ctx.get("ua") else _UD_MAIN_TURN   # v321/F02：统一范围=全行集
     where = "m.status='completed'" + wf + sf
     params = wp + sp
     agg = _ud_rows(con, (
@@ -14162,10 +14263,10 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         " min(m.completed_at) AS first_ms, max(m.completed_at) AS last_ms,"
         " count(distinct m.session_id) AS sessions,"
         " count(distinct m.session_id||'/'||coalesce(m.turn_id,'')) AS turns,"
-        " sum(case when " + _UD_MAIN_TURN + " and m.duration_ms>0 then m.duration_ms end) AS dur_pos,"
-        " sum(case when " + _UD_MAIN_TURN + " and m.duration_ms>0 then 1 end) AS dur_n,"
-        " sum(case when " + _UD_MAIN_TURN + " and m.time_to_first_token_ms>0 then m.time_to_first_token_ms end) AS ttft_pos,"
-        " sum(case when " + _UD_MAIN_TURN + " and m.time_to_first_token_ms>0 then 1 end) AS ttft_n"
+        " sum(case when " + rate_filter + " and m.duration_ms>0 then m.duration_ms end) AS dur_pos,"
+        " sum(case when " + rate_filter + " and m.duration_ms>0 then 1 end) AS dur_n,"
+        " sum(case when " + rate_filter + " and m.time_to_first_token_ms>0 then m.time_to_first_token_ms end) AS ttft_pos,"
+        " sum(case when " + rate_filter + " and m.time_to_first_token_ms>0 then 1 end) AS ttft_n"
         " FROM model_usage m WHERE " + where), params)
     if not agg:
         return {"items": []}
@@ -14188,7 +14289,7 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
     rate_rows = _ud_rows(con, (
         "SELECT m.output_tokens, m.reasoning_tokens, m.model_id, m.provider_id,"
         " m.started_at, m.first_token_at, m.completed_at, m.time_to_first_token_ms"
-        " FROM model_usage m WHERE " + where + " AND " + _UD_MAIN_TURN), params)
+        " FROM model_usage m WHERE " + where + " AND " + rate_filter), params)
     covers = _provider_first_token_cover_rules(con, use_cache=False)
     rated_out = rated_gen = rated_n = total_output = 0
     for r in rate_rows:
@@ -14367,7 +14468,7 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
             else (last["computed_total_tokens"] or 0)
         next_cursor = _ud_make_cursor(norm, win, tv, last["id"],
                                       ctx["turnId"] if ctx["kind"] == "turn" else None,
-                                      ua=ctx.get("ua", False))
+                                      ua=ctx.get("ua", False), ua_digest=ctx.get("uaDigest"))
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     total_count = None
@@ -14391,6 +14492,7 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
     qf, qp = _ud_q_frag(norm)
+    rate_filter = "1=1" if ctx.get("ua") else _UD_MAIN_TURN   # v321/F02：统一范围=全行集
     where = "m.status='completed'" + wf + sf + qf
     params = wp + sp + qp
     rows = _ud_rows(con, (
@@ -14407,7 +14509,7 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
     rate_rows = _ud_rows(con, (
         "SELECT m.output_tokens, m.reasoning_tokens, m.model_id, m.provider_id,"
         " m.started_at, m.first_token_at, m.completed_at, m.time_to_first_token_ms"
-        " FROM model_usage m WHERE " + where + " AND " + _UD_MAIN_TURN), params)
+        " FROM model_usage m WHERE " + where + " AND " + rate_filter), params)
     covers = _provider_first_token_cover_rules(con, use_cache=False)
     rate_acc = {}   # (model_id, provider_id) → [rated_out, rated_gen]：有效样本的输出与生成窗口
     for r in rate_rows:
@@ -14501,7 +14603,7 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
         tv = last["total"] if norm["sort"] == "token_desc" else last["requests"]
         next_cursor = _ud_make_cursor(norm, win, tv, last["modelId"],
                                       ctx["turnId"] if ctx["kind"] == "turn" else None,
-                                      ua=ctx.get("ua", False))
+                                      ua=ctx.get("ua", False), ua_digest=ctx.get("uaDigest"))
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
@@ -14853,7 +14955,7 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
         next_cursor = _ud_make_cursor(norm, win, last["total"],
                                       last["modelId"] + "\x1f" + (last["provider_id"] or ""),
                                       ctx["turnId"] if ctx["kind"] == "turn" else None,
-                                      ua=ctx.get("ua", False))
+                                      ua=ctx.get("ua", False), ua_digest=ctx.get("uaDigest"))
     out_meta = {"rangeTotal": range_total}
     cov = _ud_cost_pricing_coverage(all_groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
     if cov:
@@ -14963,7 +15065,7 @@ def _ud_query_inner(con, req):
         # §4.2「start 不得晚于 end−1ms」：toMs 早于缺省起点等倒置窗 → bad_request，
         # 不回空集冒充「无数据」。
         return _ud_envelope(norm, view, reason="bad_request")
-    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"], ua=ctx.get("ua", False)):
+    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"], ua=ctx.get("ua", False), ua_digest=ctx.get("uaDigest")):
         return _ud_envelope(norm, view, reason="cursor_stale")
     out = _UD_HANDLERS[view](con, norm, ctx, win, cur, warnings)
     if "error" in out:
@@ -14997,6 +15099,8 @@ def _ud_ua_meta(ctx, meta):
     if ctx.get("ua"):
         meta["ua"] = True
         meta["coverage"] = ctx.get("uaCoverage")
+    if ctx.get("uaScope"):
+        meta["uaScope"] = ctx["uaScope"]   # v321/F06：no-children/children-unconfirmed/no-part-evidence
 
 
 def _ud_query(con, req):
@@ -15402,7 +15506,7 @@ def _ud_calendar_stats(rows, now_ms):
 
 def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     """P4.2 百分位（§2.4 SQL 预算 2：count 预检 + 行级取回，无 ORDER BY）。
-    三集独立：速度=main_turn+有效窗口（usage_stats 口径/covers 单一实现）；
+    三集独立：速度=legacy main_turn / v321 ua 统一行集（usage_stats 口径/covers 单一实现）；
     ttft=time_to_first_token_ms>0；dur=duration_ms>0；覆盖率分母=候选行数。
     nearest-rank 复用 _percentile；门控 5/10/20 不足省键（不写 0）。
     A4 条件指标：P10 键、请求覆盖键与样本数、
@@ -15431,8 +15535,8 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     for r in rows:
         total_out += r["output_tokens"] or 0
         st = _ud_row_rate(r, covers)
-        # §2.2：速度集只取 main_turn（SQL 全量取回、Python 分集）；ttft/dur 不过滤来源
-        is_main = r["query_source"] is None or r["query_source"] == "main_turn"
+        # §2.2：速度集 legacy 只取 main_turn；v321/F02 ua 统一范围=全行（与卡/overview 同源）
+        is_main = ctx.get("ua") or r["query_source"] is None or r["query_source"] == "main_turn"
         if is_main:
             eligible += 1
         if st["rated"] and is_main:
