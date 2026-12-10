@@ -2319,7 +2319,7 @@
         /* 3.2 图表「代理归属」拆分专属色（HTML 图例/排行 swatch；画布走 uaSeriesColor） */
         V + ' .zu-ua-color-main{background:' + cMainD + '!important}' +
         V + ' .zu-ua-color-child{background:' + cChildD + '!important}' +
-        V + ' .zu-ua-color-mixed{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
+        V + ' .zu-ua-mixed{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
         VL1 + ' .zu-ua-color-main,' + VL2 + ' .zu-ua-color-main{background:' + cMainL + '!important}' +
         VL1 + ' .zu-ua-color-child,' + VL2 + ' .zu-ua-color-child{background:' + cChildL + '!important}' +
         V + ' .zu-ua-sp{flex:1 1 auto!important;min-width:8px!important}' +

@@ -39,7 +39,7 @@
   function zuChartUaColorCls(split, g) {
     if (split !== "agentUa") return null;
     var k = g && g.parts && g.parts[0];
-    return k === "main" ? "zu-ua-color-main" : k === "sub" ? "zu-ua-color-child" : "zu-ua-color-mixed";
+    return k === "main" ? "zu-ua-color-main" : k === "sub" ? "zu-ua-color-child" : "zu-ua-mixed";
   }
 
   /* 与图上可见序列一致：可加指标的第七组起合并为“其他”。 */
