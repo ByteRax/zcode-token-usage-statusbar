@@ -56101,11 +56101,18 @@ function zuRcTopMenuKey(e) {
       var uaCapable = zuUdUaCapableView(t.view);
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
+      /* v321/F06：按 uaScope 区分「本轮无子」「子代理归属未确认」「无归属证据」
+       * 与真 legacy（旧 Python 无信号）——只有最后者才提示重启 */
+      var sig = String(t.meta.uaScope || "");
+      var legacyText = zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)");
+      var neutralText = zuUdL("范围：仅主代理", "Scope: main agent only");
+      var offText = sig === "no-children" ? zuUdL("范围：仅主代理（本轮无子代理）", "Scope: main agent only (no subagents this turn)")
+        : sig === "children-unconfirmed" ? zuUdL("范围：仅主代理（子代理归属未确认）", "Scope: main agent only (subagent attribution unconfirmed)")
+        : sig === "no-part-evidence" ? zuUdL("范围：仅主代理（无子代理归属证据）", "Scope: main agent only (no attribution evidence)")
+        : (uaCapable ? legacyText : neutralText);
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
         uaOn ? zuUdL("范围：主代理 + 已确认子代理" + cov, "Scope: main agent + confirmed subagents" + cov)
-          : (uaCapable
-            ? zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")
-            : zuUdL("范围：仅主代理", "Scope: main agent only"))));
+          : offText));
     })();
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
@@ -57159,7 +57166,10 @@ function zuRcTopMenuKey(e) {
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
         : ((zuUdKind === "session" || zuUdKind === "turn")
           ? (zuUdUaCapableView(t.view)
-            ? { scope: "main-only", reason: "unified-pending-restart" }
+            ? { scope: "main-only",
+                reason: (t && t.meta && t.meta.uaScope)
+                  ? (t.meta.uaScope === "children-unconfirmed" ? "children-unconfirmed" : undefined)
+                  : "unified-pending-restart" }
             : { scope: "main-only" })
           : undefined),
       pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */
@@ -62912,6 +62922,17 @@ function zuRcTopMenuKey(e) {
       /* 删除回调不能取消 Python；在途槽保留到回包或超时，防止切范围后重叠查询。 */
       statChartState = null;
     }
+    function statChartStampUA(kind, row) {
+      /* v321/F03：turn/session 卡显示 combined（含子代理），指纹若只打基座六字段，
+       * 子代理变化对趋势全盲——把 combined 修订并入指纹（today/project/all 基座
+       * 本已含子，不需要）。 */
+      var base = statChartStamp(row);
+      var au = state.data && state.data.agentUsage;
+      var blk = au && (kind === "turn" ? au.turn : kind === "session" ? au.session : null);
+      if (!blk || !blk.combined) return base;
+      var c = blk.combined;
+      return base + "|" + (c.requests || 0) + "|" + (c.total || 0) + "|" + (blk.status || "");
+    }
     function statChartStamp(row) {
       row = row || {};
       /* v642.2（review F-R2-06）：纳入快照价表修订戳（pricingRev）——价表 12h 同步后
@@ -63218,7 +63239,12 @@ function zuRcTopMenuKey(e) {
       /* v737（用户实拍：停留浮层时趋势分析一直自动刷新太耗性能）：指针悬停在浮层
        * 上期间，指纹变化不再自动重查——首开（statChartMount→statChartStart）、手动
        * 「刷新」（manual=true）与重开浮层照常取新数；悬停时图表保持取数时刻的数据。 */
-      if (!manual && statChartTipHoverHold()) return;
+      if (!manual && statChartTipHoverHold()) {
+        /* v321/F03：悬停中指纹变化→记账不重查（不设 dirty/stale 免「正在更新」假态），
+         * 离悬后 mount/schedule 凭 suppressedRefresh 恢复补查 */
+        if (record.requestStamp !== statChartFingerprint(record.scope.kind)) record.suppressedRefresh = true;
+        return;
+      }
       var changed = record.requestStamp !== statChartFingerprint(record.scope.kind);
       if (!changed && !force && !record.dirty && !record.suppressedRefresh) return;
       record.suppressedRefresh = false;
@@ -65883,8 +65909,8 @@ function zuRcTopMenuKey(e) {
       var mobile = isMobile ? d.mobile : null;
       var sess = d.session || {}, lt = d.last_turn || {}, today = d.today || {}, last = d.last || {};
       var chartProject = sess.project || {};
-      statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStamp(lt) };
-      statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStamp(sess) };
+      statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStampUA("turn", lt) };
+      statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStampUA("session", sess) };
       statDetailData.today = { chartStamp: statChartStamp(today) };
       statDetailData.project = { sessionId: sess.sid || "", projectId: chartProject.project_id || "", directory: chartProject.directory || "", chartStamp: statChartStamp(chartProject) };
       statDetailData.all_projects = { chartStamp: statChartStamp(state.data && state.data.all_projects) };

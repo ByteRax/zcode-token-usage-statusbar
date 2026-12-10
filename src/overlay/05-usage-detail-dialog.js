@@ -712,11 +712,18 @@
       var uaCapable = zuUdUaCapableView(t.view);
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
+      /* v321/F06：按 uaScope 区分「本轮无子」「子代理归属未确认」「无归属证据」
+       * 与真 legacy（旧 Python 无信号）——只有最后者才提示重启 */
+      var sig = String(t.meta.uaScope || "");
+      var legacyText = zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)");
+      var neutralText = zuUdL("范围：仅主代理", "Scope: main agent only");
+      var offText = sig === "no-children" ? zuUdL("范围：仅主代理（本轮无子代理）", "Scope: main agent only (no subagents this turn)")
+        : sig === "children-unconfirmed" ? zuUdL("范围：仅主代理（子代理归属未确认）", "Scope: main agent only (subagent attribution unconfirmed)")
+        : sig === "no-part-evidence" ? zuUdL("范围：仅主代理（无子代理归属证据）", "Scope: main agent only (no attribution evidence)")
+        : (uaCapable ? legacyText : neutralText);
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
         uaOn ? zuUdL("范围：主代理 + 已确认子代理" + cov, "Scope: main agent + confirmed subagents" + cov)
-          : (uaCapable
-            ? zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")
-            : zuUdL("范围：仅主代理", "Scope: main agent only"))));
+          : offText));
     })();
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
@@ -1770,7 +1777,10 @@
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
         : ((zuUdKind === "session" || zuUdKind === "turn")
           ? (zuUdUaCapableView(t.view)
-            ? { scope: "main-only", reason: "unified-pending-restart" }
+            ? { scope: "main-only",
+                reason: (t && t.meta && t.meta.uaScope)
+                  ? (t.meta.uaScope === "children-unconfirmed" ? "children-unconfirmed" : undefined)
+                  : "unified-pending-restart" }
             : { scope: "main-only" })
           : undefined),
       pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */

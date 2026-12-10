@@ -554,6 +554,8 @@ test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物�
   assert.ok(SRC05UDDIALOG.includes('zuUdL("范围：仅主代理", "Scope: main agent only")'), '设计 legacy 页签中性仅主文案（不给重启误导）');
   assert.ok(SRC07.includes('chartReq.ua = true'), 'v738 图表请求 session/turn 带 ua');
   assert.ok(SRC07.includes('record.manualRefresh = !!manual'), '手动刷新记账不被计时器吞掉');
+  assert.ok(SRC07.includes('statChartStampUA("turn"') && SRC07.includes('statChartStampUA("session"'), 'v321/F03 趋势指纹并入 combined 修订');
+  assert.ok(SRC07.includes('function statChartStampUA'), 'F03 指纹助手在案');
   // 构成区样式在 statGroupCore（四卡作用域），tools 变体零波及由既有逐字节基线测试钉住
   assert.ok(SRC07.includes(".zu-ua-track{"), '构成轨样式');
 });
