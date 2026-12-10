@@ -571,5 +571,28 @@ class F04StampSensitivityTests(UnifiedAgentUsageBase):
                          "FORCE 窗后有界重扫纠正对称互换")
 
 
+class F07ProviderUnionTests(UnifiedAgentUsageBase):
+    """v321/F07：同名模型跨供应商合并=集合并集（不再是 max 计数）；
+    combined.providers 与顶层 provider_count 同源不矛盾。"""
+
+    def test_f07_provider_union_across_main_and_children(self):
+        con = self.con
+        con.executescript(SESSION_DDL)
+        _sess(con, MAIN)
+        _sess(con, SUB_A, MAIN)
+        _mu(con, "u-m0", MAIN, "t1", "main_turn", "MX", 1000, 100, provider="PA")
+        _mu(con, "u-m1", MAIN, "t1", "main_turn", "MX", 1000, 100, provider="PB")
+        _mu(con, "u-s0", SUB_A, "ts0", "subagent", "MX", 500, 50, provider="PB")
+        _mu(con, "u-s1", SUB_A, "ts1", "subagent", "MX", 500, 50, provider="PC")
+        con.commit()
+        snap = self.zs._session_snapshot(con, MAIN, {"context_window": 200000})
+        au = snap["agentUsage"]["session"]
+        comb = au["combined"]
+        mx = [m for m in comb.get("models") or [] if (m.get("model") or "").lower() == "mx"]
+        self.assertTrue(mx)
+        self.assertEqual(mx[0].get("providers"), 3, "并集 {PA,PB,PC}=3（非 max=2）")
+        self.assertEqual(comb["provider_count"], 3, "顶层与每模型同源")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

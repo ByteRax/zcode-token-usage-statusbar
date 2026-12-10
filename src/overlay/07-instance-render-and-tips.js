@@ -2833,16 +2833,31 @@
      * 子代理用量（sub.total>0）时标「仅主」，不把旧桥当无子。 */
     function statUaBlockOf(kind, d) {
       var au = d && d.agentUsage;
-      if (!au || !au.session) return null;
-      return kind === "turn" ? (au.turn || null) : au.session;
+      /* v321/F12：协议版本门——未知/缺失版本一律 legacy 降级（fail-closed），
+       * 不拿未知形状冒充现行统计 */
+      if (!au || au.v !== 1) return null;
+      var blk = kind === "turn" ? (au.turn || null) : au.session;
+      return blk || null;
     }
     function statUaAdapter(p, b, status, childrenCount) {
+      /* v321/F12：标量门（有限非负数才采纳，否则回退基座/0）——负数/NaN/字符串
+       * 不进 KPI（畸形块 fail-closed 到 legacy 观感，不崩溃不误导） */
+      function uaNum(x, fb) {
+        return (typeof x === "number" && isFinite(x) && x >= 0) ? x
+          : ((typeof fb === "number" && isFinite(fb) && fb >= 0) ? fb : 0);
+      }
       var v = {
-        total: p.total, input: p.input, output: p.output,
-        reasoning: p.reasoning, cache_read: p.cache_read, cache_write: p.cache_write,
-        requests: p.requests, turns: p.turns,
-        avg_tps: p.avg_tps, avg_duration_ms: p.avg_duration_ms, avg_ttft_ms: p.avg_ttft_ms,
-        duration_ms: p.duration_ms,
+        total: uaNum(p.total, b.total), input: uaNum(p.input, b.input),
+        output: uaNum(p.output, b.output),
+        reasoning: uaNum(p.reasoning, b.reasoning),
+        cache_read: uaNum(p.cache_read, b.cache_read),
+        cache_write: uaNum(p.cache_write, b.cache_write),
+        requests: uaNum(p.requests, b.requests), turns: uaNum(p.turns, b.turns),
+        avg_tps: (typeof p.avg_tps === "number" && isFinite(p.avg_tps) && p.avg_tps >= 0)
+          ? p.avg_tps : (typeof b.avg_tps === "number" ? b.avg_tps : 0),
+        avg_duration_ms: uaNum(p.avg_duration_ms, b.avg_duration_ms),
+        avg_ttft_ms: uaNum(p.avg_ttft_ms, b.avg_ttft_ms),
+        duration_ms: uaNum(p.duration_ms, b.duration_ms),
         models: (p.models && p.models.length ? p.models : (b.models || [])),
         models_total: (p.models && p.models.length ? p.models.length : b.models_total),
         provider_count: p.provider_count, provider_unknown: p.provider_unknown,
@@ -2876,7 +2891,9 @@
         return { v: base, legacy: true, tag: legacySub ? "main" : "",
           note: legacySub ? { type: "unavailable", reason: "legacy" } : null, blk: null };
       }
-      var st = blk.status || "complete";
+      var st = (blk.status === "complete" || blk.status === "partial" ||
+                blk.status === "unavailable" || blk.status === "error")
+        ? blk.status : "unavailable";   // v321/F12：未知枚举按不可用降级
       var cnt = scopeKind ? (blk.childrenSessions || 0) : (blk.childrenCount || 0);
       if (st === "unavailable" || st === "error") {
         return { v: statUaAdapter(blk.main || base, base, st, 0), legacy: false,

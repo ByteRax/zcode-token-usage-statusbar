@@ -5337,7 +5337,8 @@ def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
                          dur_pos_ms, dur_n, dur_ms_all, ttft_pos_ms, ttft_n,
                          model_gen=None, started=0, ended=0, cost=None,
                          models=None, provider_count=None, provider_unknown=False,
-                         prov_set=None, tool_calls=None, retries=None, tool_errors=None):
+                         prov_set=None, tool_calls=None, retries=None, tool_errors=None,
+                         mp_sets=None):
     """分区发布结构：展示标量 + 可加中间量（_rated_output/_gen_ms/_dur_*/_ttft_*/
     _model_gen/_prov_set）。avg 一律 Σ分子÷Σ分母 复算；无样本显 0，消费端按既有
     >0 门控降级。全部值 JSON 可序列化（集合转有序列表）。"""
@@ -5365,6 +5366,8 @@ def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
     }
     if model_gen:
         pub["_model_gen"] = {k: [v[0], v[1]] for k, v in model_gen.items()}
+    if mp_sets:
+        pub["_mp_sets"] = {k: sorted(v) for k, v in mp_sets.items()}   # v321/F07
     if cost is not None:
         pub["cost_usd"] = cost
     if models:
@@ -5471,10 +5474,32 @@ def _agent_merge_partitions(main, children):
     models = _agent_merge_model_rows(main.get("models"), children.get("models"), mg)
     if models:
         comb["models"] = models
+    mp = {}
+    for src in (main.get("_mp_sets"), children.get("_mp_sets")):
+        for k, lst in (src or {}).items():
+            mp[k] = mp.get(k, set()) | set(lst)
+    if mp:
+        comb["_mp_sets"] = {k: sorted(v) for k, v in mp.items()}
+        for m in comb.get("models") or []:
+            u = mp.get((m.get("model") or "").lower())
+            if u and len(u) > 1:
+                m["providers"] = len(u)   # v321/F07：真并集替代 max() 计数
     for _tk in ("tool_calls", "retries", "tool_errors"):
         if _tk in main or _tk in children:
             comb[_tk] = int(main.get(_tk, 0) or 0) + int(children.get(_tk, 0) or 0)
     return comb
+
+
+def _mp_sets_from_cost_rows(cost_rows):
+    """v321/F07：cost 行 (name, provider, ...) → {小写模型: set(provider)}。
+    供主/子分区的每模型供应商集合并集（计数 max() 无法表达并集）。"""
+    sets = {}
+    for r in cost_rows or []:
+        try:
+            sets.setdefault((r[0] or "").lower(), set()).add(r[1] or "")
+        except (TypeError, IndexError):
+            continue
+    return sets
 
 
 def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
@@ -5526,6 +5551,7 @@ def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
         tool_calls=sum((r[13] or 0) if len(r) > 13 else 0 for r in rows),
         retries=sum((r[14] or 0) if len(r) > 14 else 0 for r in rows),
         tool_errors=sum((r[15] or 0) if len(r) > 15 else 0 for r in rows),
+        mp_sets=_mp_sets_from_cost_rows(cost_rows),
     )
 
 
@@ -5533,7 +5559,7 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
                        lt, started_ms, latest_at, sub_rows, sub_turns_n,
                        sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
                        sub_models_fn, cand, capable, scan_model_rows=None,
-                       sess_tool_errors=0):
+                       sess_tool_errors=0, main_prov_sets=None):
     """装配 agentUsage 块（Issue #862，Usage Inspector 3.2）。全部输入来自本帧
     已取回的内存结构，零新增 SQL。session：M/C 分区 + reducer 合并；
     turn：权威链归属 + 复用冲突降级 + 证据缺失 partial。"""
@@ -5551,6 +5577,7 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         prov_set=sess_prov.get("set") if isinstance(sess_prov, dict) else None,
         tool_calls=u.get("tool_calls"), retries=u.get("retries"),
         tool_errors=sess_tool_errors,
+        mp_sets=main_prov_sets,
     )
 
     def children_cost_fn(cost_rows, per_model, prov):
@@ -7539,11 +7566,14 @@ def _session_snapshot(con, sid, cfg):
                       coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
                       coalesce(te.err,0)
                from model_usage m join session s2 on m.session_id = s2.id
-               left join (select session_id, count(*) as err from tool_usage
-                           where status='error' group by session_id) te on te.session_id=m.session_id
+               left join (select tu.session_id, count(*) as err from tool_usage tu
+                           where tu.status='error'
+                             and tu.session_id in (select id from session where parent_id=?)
+                           group by tu.session_id) te on te.session_id=m.session_id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
+                 and m.session_id in (select id from session where parent_id=?)
                group by m.session_id order by max(m.completed_at) desc""",
-            (sid,),
+            (sid, sid, sid),
         ).fetchall()
     # 子代理任务名：Agent 工具调用 part 的 input.description（与右侧"子智能体目录"面板同源）。
     # 主关联用官方回执：完成后 part.state.output 尾部带 "agentId: agent_xxx" 行，
@@ -7692,6 +7722,22 @@ def _session_snapshot(con, sid, cfg):
     # v202 起同一条 GROUP BY (model_id, provider_id) 查询顺带产出预估费用。
     sess_prov = {}
     models, sess_cost = _session_models_cost(con, sid, sess_rate["per_model"], prov_out=sess_prov)
+    # v321/F07：主侧每模型供应商集合（增量 groups 键即 (小写模型, provider)；回退
+    # 会话级分组 SQL——每帧一次、按 session 索引驱动，供合并器做真并集）
+    main_prov_sets = {}
+    try:
+        st0 = _incr_get(con)
+        groups0 = st0.ap_sess_groups.get(sid) if (st0 is not None and "all_projects" in st0.ready) else None
+    except Exception:
+        groups0 = None
+    if groups0:
+        for (mkey, provider) in groups0:
+            main_prov_sets.setdefault(mkey, set()).add(provider or "")
+    if not main_prov_sets:
+        for r in con.execute(
+                "select coalesce(model_id,''), coalesce(provider_id,'') from model_usage"
+                " where session_id=? and status='completed' group by 1, 2", (sid,)):
+            main_prov_sets.setdefault((r[0] or "").lower(), set()).add(r[1] or "")
     # ---- Issue #862 主+子代理统一用量（Usage Inspector 3.2）----
     # 会话合并零新增 SQL（M=既有 session_usage、C=既有 sub 扫描内存结构）；
     # 轮归属走权威链（part.metadata.childSessionId|agentId 回执 → part.callID =
@@ -7704,7 +7750,7 @@ def _session_snapshot(con, sid, cfg):
             lt, started_ms, latest_at, sub_rows, sub_turns,
             sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
             _models_cost_from_rows, cand, link_cap, scan_model_rows,
-            sess_tool_errors=tools["errors"])
+            sess_tool_errors=tools["errors"], main_prov_sets=main_prov_sets)
     except Exception:
         agent_usage = None
     return {
