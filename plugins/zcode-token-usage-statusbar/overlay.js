@@ -14711,7 +14711,7 @@ var __perfDiag = (function () {
 /* RaxBox Foundation Phase II S05：事件归约器生产接线。
  * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
  * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
- * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v750 起缺省开——时读 liveRateFor）。
+ * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v751 起缺省开——时读 liveRateFor）。
  * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker。
  * legacy 链路（tracker 直读）逐字节不变——wire 是旁路 tap，不改变 tracker 输入输出。 */
 (function () {
@@ -14728,7 +14728,7 @@ var __perfDiag = (function () {
   }
 
   function optIn() {
-    /* v750 默认开启（opt-out）：缺键/损坏 JSON/偏好形状异常都按开——归约器路径
+    /* v751 默认开启（opt-out）：缺键/损坏 JSON/偏好形状异常都按开——归约器路径
      * fail-safe（无实时速率时消费端逐字节回 legacy 直读），无需 fail-closed；
      * 仅形状合法偏好里的显式 evSpeed === false 才关。 */
     try {
@@ -14747,7 +14747,7 @@ var __perfDiag = (function () {
 
   /* 单 store 的 wire：旁路 tracker（仅派生事件用）+ reducer。裸订阅（不经
    * subscribeStore 的合并批定时器——派生是同步轻量差分；显示路径的批处理归
-   * legacy tracker 自有管线，互不影响）。仅未显式关闭时挂载（v750 默认开：
+   * legacy tracker 自有管线，互不影响）。仅未显式关闭时挂载（v751 默认开：
    * 挂载成本=旁路 tap 的同步轻量差分，关闭用户零额外成本），开关变更在
    * 下一次 store 绑定（切会话/重绑）时生效。 */
   function attachStore(store) {
@@ -14803,7 +14803,7 @@ var __perfDiag = (function () {
                            metadata: { charsDelta: total - prev } });
         } else if (total < prev) {
           // seq 水位用 total（同代内文本收缩回涨会被拒）——已知降级：该轮
-          // opt-in 速率静默退 legacy（消费端兜底），spec §3.4 已披露
+          // 归约器速率静默退 legacy（消费端兜底），spec §3.4 已披露
         }
         if (completeNow && !wasComplete) {
           reducer.ingest({ schema_version: "1.0", kind: "turn.terminal",
@@ -14841,8 +14841,8 @@ var __perfDiag = (function () {
     globalThis.ZUsageEventReducerWire = {
       /* 实例桥绑 store 后调用（08 分片一处，幂等）；返回 record 或 null */
       ensure: function (store) { return attachStore(store); },
-      /* 主 chip opt-in 消费点：返回归约器速率（t/s 字符速率）或 null——
-       * null=未 opt-in/无实时速率，消费方逐字节走 legacy 路径 */
+      /* 主 chip 消费点：返回归约器速率（t/s 字符速率）或 null——
+       * null=已显式关闭/无实时速率，消费方逐字节走 legacy 路径 */
       liveRateFor: function (turnKey) {
         for (var i = 0; i < allWires.length; i++) {
           var rate = allWires[i].liveRateFor(turnKey);
@@ -62889,7 +62889,7 @@ function zuRcTopMenuKey(e) {
       /* 万/亿开关只在中文界面出现（英文始终 K/M/B，见 fmt），因此文案不走 L() */
       (state.lang === "en" ? "" : settingRow('<input type="checkbox" class="zu-cn-num">', "中文单位（万/亿）", "token 数量以万/亿显示，默认开启")) +
       settingRow('<input type="checkbox" class="zu-force-kmb">', L("强制 K/M/B 单位", "Force K/M/B units"), L("token 数量使用 K/M/B，默认关闭；不影响请求数和 Git 计数。", "Use K/M/B for token amounts; off by default. Request and Git counts are unaffected.")) +
-      /* v750（重放 12-07 的 v658+v660）：事件归约器实时速度开关（v645 加于「ZCode 增强」分区）迁入通用分区，
+      /* v751（重放 12-07 的 v658+v660）：事件归约器实时速度开关（v645 加于「ZCode 增强」分区）迁入通用分区，
          排在「开发者：悬浮窗常驻」之前——后者保持通用分区末位（v297.3，12-05 用户要求）；偏好默认开（opt-out）。 */
       settingRow('<input type="checkbox" class="zu-ev-speed">', L("事件归约器实时速度", "Event-reducer live speed"), L("实验性（RaxBox Foundation S05/S07）：开启后，生成中的速度估算改从事件归约器读取（同一快照流经最小事件归约，不引入新请求或后台任务）；关闭或归约器无实时速率时与旧的直读完全一致。默认开启，需要重新绑定会话（切换会话）后生效。", "Experimental (RaxBox Foundation S05/S07): when on, the in-progress speed estimate is read from an event reducer (same snapshot stream via minimal event reduction; no new requests or background tasks); when off — or when the reducer has no live rate — behavior is identical to the legacy direct read. On by default; takes effect after the session store rebinds (e.g. switching sessions).")) +
       /* v297.3：开发者调试开关——tooltip 常驻（移出条面/窗口不自动关闭，Escape 仍可关）；挪到通用分区末位（12-05 用户要求） */
@@ -69149,7 +69149,7 @@ function zuRcTopMenuKey(e) {
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
-      /* RaxBox S05：zusage3.evSpeed 非显式 false 时（v750 起缺省开，opt-out），生成中
+      /* RaxBox S05：zusage3.evSpeed 非显式 false 时（v751 起缺省开，opt-out），生成中
        * 字符速率改读事件归约器（同源 store 流→最小事件→reducer→真实 chip 状态）；归约器
        * 无此轮实时速率（已关闭/未流式/终态）时 evRate 为 null，stats 逐字节走 legacy
        * tracker 直读路径——legacy 语义零改动，消费切换只发生在未关闭用户的真实格面上。 */
@@ -74782,13 +74782,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
       var errRetryBox = panel.querySelector(".zu-err-retry");   // v628：ZCode 增强·聊天报错自动重试（真值源=分片偏好，跨切片 typeof 守卫）
       if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
-      var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：通用·事件归约器实时速度（v750 自 ZCode 增强分区迁入；真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析——v750 起缺省开，仅形状合法偏好的显式 false 才关）
+      var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：通用·事件归约器实时速度（v751 自 ZCode 增强分区迁入；真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析——v751 起缺省开，仅形状合法偏好的显式 false 才关）
       if (evSpeedBox) {
         try {
           var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
           var _evPrefs = _evRaw ? JSON.parse(_evRaw) : null;
           evSpeedBox.checked = !(_evPrefs && typeof _evPrefs === "object" && !Array.isArray(_evPrefs) && _evPrefs.evSpeed === false);
-        } catch (e) { evSpeedBox.checked = true; }   // v750：损坏 JSON 同缺键按默认开（消费端 fail-safe 回 legacy）
+        } catch (e) { evSpeedBox.checked = true; }   // v751：损坏 JSON 同缺键按默认开（消费端 fail-safe 回 legacy）
       }
       var errMinsSel = panel.querySelector(".zu-err-mins");
       if (errMinsSel) errMinsSel.value = String(typeof zuCerMins === "function" ? zuCerMins() : 1);
@@ -75876,8 +75876,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
           var _evPrefs = _evRaw ? JSON.parse(_evRaw) : {};
           if (!_evPrefs || typeof _evPrefs !== "object" || Array.isArray(_evPrefs)) _evPrefs = {};
-          if (t2.checked) delete _evPrefs.evSpeed;   // v750 开=缺省（opt-out），未写过偏好不落键
-          else _evPrefs.evSpeed = false;             // v750 关=显式 opt-out
+          if (t2.checked) delete _evPrefs.evSpeed;   // v751 开=缺省（opt-out），未写过偏好不落键
+          else _evPrefs.evSpeed = false;             // v751 关=显式 opt-out
           if (globalThis.localStorage) localStorage.setItem("zusage3", JSON.stringify(_evPrefs));
         } catch (e) { return; }   // 存储不可写：开关回弹由下次 syncPanel 回填
         // 生命周期即刻生效：关闭 → 全量 detach（关闭态零挂载）；开启 → 下次

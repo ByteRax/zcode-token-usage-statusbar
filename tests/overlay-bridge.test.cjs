@@ -201,7 +201,7 @@ function harness(withBridge = true, bootLs = {}, keepDisp = false, observeLiveUp
     window, document, console, innerHeight: 800, innerWidth: 1000,
     Date: FixtureDate,
     location: { href: 'file:///fixture' },
-    /* evSpeed v750 起缺省开（opt-out）：本文件全部用例的既有语义基于「wire 关闭态」
+    /* evSpeed v751 起缺省开（opt-out）：本文件全部用例的既有语义基于「wire 关闭态」
      * 构造（bridge 消费走 legacy 直读），这里给 zusage3 默认显式 false 维持该基线；
      * 需要开启态的用例经 bootLs 显式写 zusage3。 */
     localStorage: { getItem: k => (k in bootLs ? bootLs[k] : (k === 'zusage3' ? JSON.stringify({ evSpeed: false }) : null)), setItem() {} },

@@ -40,7 +40,7 @@ function setOptIn(on) {
   };
 }
 
-/* 08 分片 opt-in 覆盖表达式同款（消费侧镜像，供 E11 断言） */
+/* 08 分片消费覆盖表达式同款（消费侧镜像，供 E11 断言） */
 function consumerRate(trackerStats, charsPerToken) {
   if (trackerStats && !trackerStats.complete &&
       typeof globalThis.ZUsageEventReducerWire !== 'undefined' && globalThis.ZUsageEventReducerWire) {
@@ -63,10 +63,10 @@ test('E11-static: 08 分片真实接线静态钉（覆盖块与 ensure 挂载在
   assert.match(src, /ZUsageEventReducerWire\.liveRateFor\(bridge\.turnId\)/,
     '08 主 chip 消费点必须读归约器（删除即红）');
   assert.match(src, /characterRate: evRate/,
-    'opt-in 覆盖必须落到 characterRate（删除即红）');
+    'wire 挂载覆盖必须落到 characterRate（删除即红）');
 });
 
-test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速率（opt-in）', () => {
+test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速率（开启）', () => {
   setOptIn(true);
   Wire.detachAll();
   const store = makeStore([
@@ -76,7 +76,7 @@ test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速�
   const tracker = TURN_STATS.createTracker({ now: () => 1000 });
   tracker.ingest(store.getState().snapshot, true);
   const record = Wire.ensure(store);
-  assert.ok(record != null, 'opt-in 下 wire 挂载成功');
+  assert.ok(record != null, '开启下 wire 挂载成功');
   store.notify();   // 帧 1（4 字符）
   store.push();     // 帧 2（+6 字符，派生 delta 后跨度 ≥200ms 由 reducer 时钟判）
   // 受控时钟：Date.now 每读推进 300ms（finally 还原）——两帧派生样本跨度 ≥200ms，
@@ -101,7 +101,7 @@ test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速�
     Wire.detachAll();
   }
   assert.ok(live != null && live > 0, '受控时钟下归约器必须给出实时速率');
-  assert.equal(consumed.source, 'reducer', 'opt-in 消费读归约器（E11 真实功能状态）');
+  assert.equal(consumed.source, 'reducer', '开启消费读归约器（E11 真实功能状态）');
   assert.ok(Math.abs(consumed.rate - live / 2) < 1e-9);
 });
 
@@ -137,7 +137,7 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
   }
 });
 
-test('E16: opt-in 关闭时零挂载、消费逐字节走 legacy', () => {
+test('E16: 显式关闭时零挂载、消费逐字节走 legacy', () => {
   setOptIn(false);
   Wire.detachAll();
   const store = makeStore([frame(1, [header(), text('abcd')])]);
@@ -149,7 +149,7 @@ test('E16: opt-in 关闭时零挂载、消费逐字节走 legacy', () => {
   Wire.detachAll();
 });
 
-test('E16-optout: 缺省（无 zusage3 偏好）挂载——v750 默认开的核心语义', () => {
+test('E16-optout: 缺省（无 zusage3 偏好）挂载——v751 默认开的核心语义', () => {
   globalThis.localStorage = { getItem: () => null };
   Wire.detachAll();
   const store = makeStore([frame(1, [header(), text('abcd')])]);

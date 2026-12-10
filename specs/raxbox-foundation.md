@@ -319,7 +319,7 @@ S03 遗留收口（随本阶段一并）：
 ### 3.4 S05（Phase II）：真实事件归约与速度消费
 
 S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源数据）接到最小
-事件归约器，opt-in 驱动真实功能状态（主 chip 生成中速率）。原则不变：legacy tracker
+事件归约器，偏好驱动真实功能状态（主 chip 生成中速率）。原则不变：legacy tracker
 语义逐字节不动（旁路 tap，不改变其输入输出）；新通道 fail-closed、有界、可清理。
 
 归约器（新分片 05-event-reducer-core.js，纯逻辑、VM 直测）：
@@ -335,7 +335,7 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
 - 终态粘滞：turn.terminal（complete/cancel/fail）首见定格；终态后 model.output.delta
   丢弃计数（retry=新 streamId 自然独立）。
 - wire 以 totalCharacters 作 sequence 水位：同代内文本收缩后未过旧水位的回涨按
-  水位拒收——该轮 opt-in 速率静默退 legacy（消费端兜底，已披露降级）；wire 终态
+  水位拒收——该轮归约器速率静默退 legacy（消费端兜底，已披露降级）；wire 终态
   折叠（tracker 三态一律派 outcome:"complete" 粘滞标记）。
 - 速率窗：样本窗与 tracker windowRate 同门径（跨度 ≥200ms、末样本 ≤2s 新；分母
   冻结在末样本、不随查询时刻衰减——与 legacy 的查询时刻分母是**已披露差异**）；
@@ -347,21 +347,21 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
 
 接线（新分片 05-event-reducer-wire.js + 08 分片两处加性改动）：
 
-- wire 仅在非显式关闭（localStorage `zusage3.evSpeed`——v750 起缺省开 opt-out，仅形状合法偏好里的显式 `evSpeed === false` 才关）时挂载：裸订阅宿主
+- wire 仅在非显式关闭（localStorage `zusage3.evSpeed`——v751 起缺省开 opt-out，仅形状合法偏好里的显式 `evSpeed === false` 才关）时挂载：裸订阅宿主
   store（不经 subscribeStore 合并批定时器——派生为同步轻量差分），自有 tracker 派生
   最小事件（chars 增量来自其 totalCharacters 差分；epoch 来自 snapshot.logEpoch；
   complete 翻转来自 tracker 终态（completedSuccess/Interrupted/failed 一律派
-  outcome:"complete" 作粘滞标记，不做结果细分）。未 opt-in 零挂载零成本（F06）；开关变更在
+  outcome:"complete" 作粘滞标记，不做结果细分）。显式关闭零挂载零成本（F06）；开关变更在
   下一次 store 绑定（切会话/重绑）生效；每 store 至多一条（幂等）；detachAll 释放。
 - 自回收：derive 首行读 store.getState() 为 null（wrap 层 inactive 信号）即 detach
   （退订 + tapTracker/reducer 双 dispose + 摘 allWires + WeakSet 删，可再挂载）；
   detachAll 同款全量释放（含 tapTracker——行对象持正文引用）。
-- 消费（真实功能状态）：08 分片主 chip 生成中速率在 opt-in 且归约器有该轮实时速率
+- 消费（真实功能状态）：08 分片主 chip 生成中速率在未显式关闭且归约器有该轮实时速率
   时改读 `liveRateFor(turnId)`（characterRate 覆盖，展示链路与档位渲染不变）；无速率
-  （未流式/终态/未 opt-in）时 stats 逐字节走 legacy tracker 直读——legacy 语义零改动。
+  （未流式/终态/已显式关闭）时 stats 逐字节走 legacy tracker 直读——legacy 语义零改动。
   ⚙ 面板 UI 开关随 S07 功能模块化落位。
 - 生产证明（E11/E16）：测试经真实 store 快照流 + 真实 turn-stats tracker + 08 消费
-  表达式同款镜像断言 opt-in 消费 source=reducer、bypass（liveRateFor 旁路为 null）
+  表达式同款镜像断言缺省开消费 source=reducer、bypass（liveRateFor 旁路为 null）
   退 legacy 且该形态下测试必红；旁路一致性断言（有 wire 与无 wire 的 tracker 输出
   逐字节一致）；真实 DOM/隔离 Electron 链路随 S06/S07 真机验收补强。
 
@@ -403,7 +403,7 @@ WB 逐请求接线（I02/I12）：
 
 功能生命周期（Q11/Q12）：
 
-- evSpeed 速率功能的真实用户入口落地（v750 重放 12-07 的 v658+v660 两笔未上树工作）：
+- evSpeed 速率功能的真实用户入口落地（v751 重放 12-07 的 v658+v660 两笔未上树工作）：
   `.zu-ev-speed` 开关行自「ZCode 增强」分区迁入「通用」分区（排在「强制 K/M/B 单位」
   之后、「开发者：悬浮窗常驻」之前）；偏好默认开（opt-out）——缺键/损坏 JSON/偏好
   形状异常都按开，仅形状合法偏好里的显式 `evSpeed === false` 才关（06 分片 settingRow；
@@ -412,7 +412,7 @@ WB 逐请求接线（I02/I12）：
   静态钉三处（tests/overlay-ev-speed-setting.test.cjs）+ 偏好写入形态镜像测试。
 - 功能生命周期由 wire 模块既有 API 承载（ensure/liveRateFor/stats/detachAll 即
   start/consume/status/stop）——**不新建空壳 registry 抽象**（工作包红线：无真实
-  UI/消费者不建大组件库）。真机视觉验收（opt-in 下主 chip 实显归约器速率、与
+  UI/消费者不建大组件库）。真机视觉验收（默认开下主 chip 实显归约器速率、与
   legacy 读数手感差异）**待部署授权批**：本轮不含真实客户端部署，功能语义由
   切片/静态钉测试锁定，BLOCKED 项如实记录。
 

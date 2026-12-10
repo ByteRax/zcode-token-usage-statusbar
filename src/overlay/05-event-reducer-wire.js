@@ -1,7 +1,7 @@
 /* RaxBox Foundation Phase II S05：事件归约器生产接线。
  * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
  * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
- * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v750 起缺省开——时读 liveRateFor）。
+ * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v751 起缺省开——时读 liveRateFor）。
  * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker。
  * legacy 链路（tracker 直读）逐字节不变——wire 是旁路 tap，不改变 tracker 输入输出。 */
 (function () {
@@ -18,7 +18,7 @@
   }
 
   function optIn() {
-    /* v750 默认开启（opt-out）：缺键/损坏 JSON/偏好形状异常都按开——归约器路径
+    /* v751 默认开启（opt-out）：缺键/损坏 JSON/偏好形状异常都按开——归约器路径
      * fail-safe（无实时速率时消费端逐字节回 legacy 直读），无需 fail-closed；
      * 仅形状合法偏好里的显式 evSpeed === false 才关。 */
     try {
@@ -37,7 +37,7 @@
 
   /* 单 store 的 wire：旁路 tracker（仅派生事件用）+ reducer。裸订阅（不经
    * subscribeStore 的合并批定时器——派生是同步轻量差分；显示路径的批处理归
-   * legacy tracker 自有管线，互不影响）。仅未显式关闭时挂载（v750 默认开：
+   * legacy tracker 自有管线，互不影响）。仅未显式关闭时挂载（v751 默认开：
    * 挂载成本=旁路 tap 的同步轻量差分，关闭用户零额外成本），开关变更在
    * 下一次 store 绑定（切会话/重绑）时生效。 */
   function attachStore(store) {
@@ -93,7 +93,7 @@
                            metadata: { charsDelta: total - prev } });
         } else if (total < prev) {
           // seq 水位用 total（同代内文本收缩回涨会被拒）——已知降级：该轮
-          // opt-in 速率静默退 legacy（消费端兜底），spec §3.4 已披露
+          // 归约器速率静默退 legacy（消费端兜底），spec §3.4 已披露
         }
         if (completeNow && !wasComplete) {
           reducer.ingest({ schema_version: "1.0", kind: "turn.terminal",
@@ -131,8 +131,8 @@
     globalThis.ZUsageEventReducerWire = {
       /* 实例桥绑 store 后调用（08 分片一处，幂等）；返回 record 或 null */
       ensure: function (store) { return attachStore(store); },
-      /* 主 chip opt-in 消费点：返回归约器速率（t/s 字符速率）或 null——
-       * null=未 opt-in/无实时速率，消费方逐字节走 legacy 路径 */
+      /* 主 chip 消费点：返回归约器速率（t/s 字符速率）或 null——
+       * null=已显式关闭/无实时速率，消费方逐字节走 legacy 路径 */
       liveRateFor: function (turnKey) {
         for (var i = 0; i < allWires.length; i++) {
           var rate = allWires[i].liveRateFor(turnKey);
