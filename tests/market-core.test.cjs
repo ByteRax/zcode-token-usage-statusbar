@@ -20,14 +20,16 @@ const core = loadMarket({
 });
 
 test("[MC-CORE-01] 未登记 instrumentId 查不到目录，支持 fail-closed", () => {
-  assert.equal(core.mktInstrumentOf("equity:SZSE:000001"), undefined);   // 个股属 B，不在 A 目录
+  // V4 变更：A 目录 37 → 126 项（117 项 + 美国财政部票面收益率曲线独有的 9 个期限），A 股个股（如 equity:SZSE:000001 平安银行）已入册；
+  // fail-closed 不变量保持：未登记 id 一律 undefined。
+  assert.equal(core.mktInstrumentOf("equity:SZSE:999999"), undefined);   // 未登记的个股 id
   assert.equal(core.mktInstrumentOf("commodity:spot:XAUUSD").symbol, "XAUUSD");
   assert.equal(core.mktInstrumentOf(""), undefined);
   assert.equal(core.mktInstrumentOf(null), undefined);
-  assert.equal(core.MKT_INSTRUMENTS.length, 37);   // 契约分册 §2：A 阶段 37 项（2026-12-05 扩充）
-  // 目录内 32 项 id 唯一
+  assert.equal(core.MKT_INSTRUMENTS.length, 126);   // 契约分册 §2：V4 目录 126 项
+  // 目录内 126 项 id 唯一
   const ids = new Set(core.MKT_INSTRUMENTS.map((i) => i.id));
-  assert.equal(ids.size, 37);
+  assert.equal(ids.size, 126);
 });
 
 test("[MC-CORE-02] __proto__/constructor 作 id/host/参数名不穿透任何查表", () => {
@@ -128,10 +130,19 @@ test("[MC-CORE-09] 期货连续 ≠ 现货；USD ≠ USDT（assetType 不同不�
   assert.equal(cl.kind, "future_continuous");
   assert.equal(au.kind, "spot");
   assert.equal(core.mktSameInstrument(cl.id, au.id), false);   // 只有同一 id 等价
-  assert.equal(core.MKT_INSTRUMENTS.some((i) => i.kind === "crypto"), false);   // USDT/crypto 属 B，A 目录无
-  // 同一 ID 内换源允许：CL 的新浪与金十符号都挂在同一资产上
+  // V4 变更：crypto 已入 A 目录（27 项，kind:"crypto"）——「A 目录无 crypto」旧前提失效；
+  // USD ≠ USDT 不变量保持为：目录无任何 USDT 计价资产，且 crypto 与 USD 外汇对绝不因币种同名而等价。
+  const btc = core.mktInstrumentOf("crypto:spot:BTCUSD");
+  assert.equal(btc.kind, "crypto");
+  assert.equal(core.MKT_INSTRUMENTS.some((i) => i.currency === "USDT"), false, "无 USDT 计价资产");
+  assert.equal(core.mktSameInstrument(btc.id, "fx:USD:JPY"), false);
+  assert.equal(core.mktSameInstrument(btc.id, "commodity:spot:XAUUSD"), false);
+  // 同一 ID 内换源允许：CL 的新浪与腾讯符号都挂在同一资产上
+  // V4 变更：金十退役，原 jin10:"USOIL" 符号已从目录移除，不再挂任何 providerSymbols
   assert.equal(cl.providerSymbols.sina, "hf_CL");
-  assert.equal(cl.providerSymbols.jin10, "USOIL");
+  assert.equal(cl.providerSymbols.tencent, "hf_CL");
+  assert.equal(cl.providerSymbols.jin10, undefined);
+  assert.equal(core.mktInstrumentIdByProviderSymbol("jin10", "USOIL"), undefined);
 });
 
 test("[MC-CORE-10] Token 清洗：原文→sk-…，错误/结果出口统一过 scrub", () => {
@@ -151,7 +162,7 @@ test("[MC-CORE-10] Token 清洗：原文→sk-…，错误/结果出口统一过
   assert.equal(core.mktScrubErr(new Error("boom")).code, "unavailable");
   assert.equal(core.MKT_ERRORS.length, 16);
   assert.equal(new Set(core.MKT_ERRORS).size, 16);
-  assert.equal(core.MKT_PROTOCOL_VERSION, 1);
+  assert.equal(core.MKT_PROTOCOL_VERSION, 2);   // V4 变更：网关协议版本 1 → 2（NO_MCP，不跨版本混跑）
   // 查询白名单：未列字段拒绝
   assert.equal(core.mktValidateQueryParams("quote.latest", { junk: 1 }).ok, false);
   assert.equal(core.mktValidateQueryParams("chart.intraday", { range: "2h" }).ok, false);
@@ -166,16 +177,25 @@ test("[MC-CORE-11] instrument.search 的 keyword 可省略：省略或空白列�
   assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: "" }).ok, true, "空串合法");
   assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: "x".repeat(65) }).ok, false, "长度上限不变");
   assert.equal(core.mktValidateQueryParams("instrument.search", { keyword: 5 }).ok, false, "类型仍是 string");
+  // V4 变更：目录 37 → 126 项；mktSearchInstruments 返回 {items,total,offset,limit} 分页对象而非数组
   const total = core.MKT_INSTRUMENTS.length;
-  assert.equal(total, 37, "契约分册 §2：目录全表 37 项");
-  assert.equal(core.mktSearchInstruments(undefined, undefined, 50).length, 37, "省略 → 全表");
-  assert.equal(core.mktSearchInstruments("   ", null, 50).length, 37, "空白 → 不过滤");
-  assert.equal(core.mktSearchInstruments(undefined, null, undefined).length, 20, "limit 缺省 20");
-  assert.equal(core.mktSearchInstruments(undefined, null, 5).length, 5, "limit 仍生效");
-  const ex = core.MKT_INSTRUMENTS[0].exchange;
+  assert.equal(total, 126, "契约分册 §2：V4 目录全表 126 项");
+  assert.equal(core.mktSearchInstruments(undefined, undefined, 50).items.length, 50, "省略 → 全表按页取（单页上限 50）");
+  assert.equal(core.mktSearchInstruments(undefined, undefined, 50).total, 126, "total 仍是全表数");
+  assert.equal(core.mktSearchInstruments("   ", null, 50).items.length, 50, "空白 → 不过滤");
+  assert.equal(core.mktSearchInstruments(undefined, null, undefined).items.length, 20, "limit 缺省 20");
+  assert.equal(core.mktSearchInstruments(undefined, null, 5).items.length, 5, "limit 仍生效");
+  const ex = core.MKT_INSTRUMENTS[0].exchange;   // "OTC"
   const byMarket = core.mktSearchInstruments("", ex, 50);
-  assert.ok(byMarket.length > 0 && byMarket.length < 32, "market 过滤仍生效");
-  assert.ok(byMarket.every((x) => x.exchange === ex || x.kind === String(ex).toLowerCase()));
-  assert.equal(core.mktSearchInstruments("XAU", null, 50).length, 1, "带关键字仍按关键字过滤");
-  assert.equal(core.mktSearchInstruments("不存在的关键字", null, 50).length, 0);
+  assert.equal(byMarket.items.length, 22, "market 过滤仍生效（V4：OTC = 5 贵金属/铜 + 17 外汇对）");
+  assert.ok(byMarket.items.every((x) => x.exchange === ex || x.kind === String(ex).toLowerCase()));
+  assert.equal(core.mktSearchInstruments("XAU", null, 50).items.length, 1, "带关键字仍按关键字过滤");
+  assert.equal(core.mktSearchInstruments("不存在的关键字", null, 50).items.length, 0);
+  // 分页语义（V4 新增）：offset 跳过前页、条目带 providerIds 与 custom 标记
+  const p1 = core.mktSearchInstruments(undefined, null, 10, 0);
+  const p2 = core.mktSearchInstruments(undefined, null, 10, 10);
+  assert.deepEqual(p1.items.map((x) => x.instrumentId), core.mktSearchInstruments(undefined, null, 20, 0).items.slice(0, 10).map((x) => x.instrumentId));
+  assert.notDeepEqual(p1.items.map((x) => x.instrumentId), p2.items.map((x) => x.instrumentId), "offset 推进窗口");
+  assert.equal(p2.offset, 10);
+  assert.ok(p1.items.every((x) => Array.isArray(x.providerIds) && x.custom === false), "条目带 providerIds/custom");
 });

@@ -1,4 +1,5 @@
 # 市场行情引擎 · 内部细则与测试计划（分册）
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 本文件的引擎内部分层、缓存与预算原则仍然有效；被取代的部分：`PROTOCOL_VERSION`（2）、凭据档（按 providerId 分桶，金十 BLOCKED）、准入快照（15 条）、可探测能力（8 个）、预算表的 perProvider 档、日历缓存键（显式时间窗）；文末测试计划表是 V3 的，V4 的用例以各测试文件头的迁移表为准（`tests/market-*.test.cjs`、`tests/extension-market.test.cjs`、`tests/extension-view-market*.test.cjs`）。
 
 > **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D20–D24/D28）。** 上位契约：`specs/market-center.md`（总纲）；数据契约与
 > 准入见 `specs/market-data-contract.md`（下称契约分册）。本文冻结 `services` 层算法、产物形状、

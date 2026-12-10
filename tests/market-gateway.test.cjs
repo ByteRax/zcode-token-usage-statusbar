@@ -75,7 +75,8 @@ function sendJson(sock, obj) {
 }
 
 function handshake(sock, overrides) {
-  const msg = Object.assign({ v: 1, auth: AUTH_OK, role: "peer", instanceId: "client-1" }, overrides || {});
+  // V4 变更：网关协议 1 → 2（core MKT_PROTOCOL_VERSION = gateway MKT_GW_PROTOCOL_V = 2）
+  const msg = Object.assign({ v: 2, auth: AUTH_OK, role: "peer", instanceId: "client-1" }, overrides || {});
   sendJson(sock, msg);
 }
 
@@ -168,7 +169,7 @@ test("[MC-GW-01] 握手成功并回代际与 instanceId，health 请求可用", 
     sock = await rawConnect(g.endpoint);
     handshake(sock, {});
     const hs = await readLine(sock);
-    assert.strictEqual(hs.v, 1);
+    assert.strictEqual(hs.v, 2); // V4 变更：原 1 → 现 2
     assert.strictEqual(hs.ok, true);
     assert.strictEqual(hs.generation, 7);
     assert.strictEqual(hs.instanceId, "owner-inst-1");
@@ -215,7 +216,7 @@ test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000, skip: PO
   try {
     await g.listen();
     sock = await rawConnect(g.endpoint);
-    handshake(sock, { v: 2 });
+    handshake(sock, { v: 1 }); // V4 变更：现协议是 2，用旧版本 1 触发 bad_version（原用例发 2）
     const hs = await readLine(sock);
     assert.strictEqual(hs.ok, false);
     assert.strictEqual(hs.error, "bad_version");
@@ -228,50 +229,40 @@ test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000, skip: PO
   }
 });
 
-test("[MC-GW-04] mcp 角色：不能用租约（按 0 处理）、只能查限定能力（2026-12-07 起无 mcpEnabled 门，ADR D34）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-GW-04] mcp 角色（V4 NO_MCP 已退役）：握手即被快拒（无应答直接断开）、能力子集常量已删除、权限层纵深拒绝非 peer", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  // V4 变更：原 mcp 是合法角色（租约剥 0 + 能力子集裁剪 + health 放行）→ 现网关只有 peer，
+  // 旧角色名在握手即拒。守的不变量不变：非 peer 角色拿不到租约、能力子集通道不存在、
+  // 越权连接一个请求都到不了服务层。
   const dir = tmpdir("gw04");
   const service = makeService({
     query: { data: { ok: true }, error: null, quality: { status: "ok", freshness: "live" } },
   });
   const g = makeGateway(dir, service);
   let sock = null;
-  let sock2 = null;
-  let sock3 = null;
   try {
     await g.listen();
+    // 握手即拒：角色不在 V4 角色表（只有 peer）→ bad_frame 快拒，无应答、连接关闭
     sock = await rawConnect(g.endpoint);
     handshake(sock, { role: "mcp" });
-    await readLine(sock);
-    // 允许的能力 + 试图带租约 → 租约被剥成 0
-    sendJson(sock, { id: "m1", generation: 7, action: "query", query: { capability: "quote.latest" }, leaseMs: 5000 });
-    const r1 = await readLine(sock);
-    assert.strictEqual(r1.result.data.ok, true);
-    const qCall = service.calls.find((c) => c[0] === "query");
-    assert.ok(qCall, "service.query should be called");
-    assert.strictEqual(qCall[2].leaseMs, 0, "mcp leaseMs must be treated as 0");
+    let gotReply = false;
+    sock.on("data", () => {
+      gotReply = true;
+    });
     await waitClosed(sock, 2000);
-    // 能力子集之外 → unsupported（一连接一请求，另起新连接）
-    sock2 = await rawConnect(g.endpoint);
-    handshake(sock2, { role: "mcp" });
-    await readLine(sock2);
-    sendJson(sock2, { id: "m2", generation: 7, action: "query", query: { capability: "chart.history" } });
-    const r2 = await readLine(sock2);
-    assert.strictEqual(r2.error.code, "unsupported");
-    await waitClosed(sock2, 2000);
-    // health 对 mcp 放行（新连接）
-    const sockH = await rawConnect(g.endpoint);
-    try {
-      handshake(sockH, { role: "mcp" });
-      await readLine(sockH);
-      sendJson(sockH, { id: "m4", generation: 7, action: "health" });
-      const r4 = await readLine(sockH);
-      assert.strictEqual(r4.result.role, "owner");
-    } finally {
-      sockH.destroy();
-    }
+    assert.strictEqual(gotReply, false, "mcp handshake must be fast-rejected without a reply");
+    assert.strictEqual(g.stats().handshakeOk, 0, "mcp must not complete a handshake");
+    assert.ok(g.stats().bad_frame >= 1, "mcp role counts as bad_frame");
+    assert.strictEqual(service.calls.filter((c) => c[0] === "query" || c[0] === "health").length, 0, "rejected role must not reach the service");
+    // 能力子集常量已随 NO_MCP 删除
+    assert.strictEqual(I.MKT_GW_MCP_CAPABILITIES, undefined, "MKT_GW_MCP_CAPABILITIES must not exist (NO_MCP)");
+    // 纵深防御：即使角色名漏进权限层，非 peer 一律 unauthorized；租约按 0（原「mcp 租约剥 0」的后继）
+    assert.deepStrictEqual(
+      I.mktGwCheckPermission("mcp", "query", { capability: "quote.latest" }),
+      { code: "unauthorized", message: "unknown role" }
+    );
+    assert.strictEqual(I.mktGwEffectiveLeaseMs("mcp", 5000), 0, "non-peer lease must be treated as 0");
   } finally {
     if (sock) sock.destroy();
-    if (sock2) sock2.destroy();
     await g.close({ drainMs: 0 }).catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -285,9 +276,9 @@ test("[MC-GW-05] 超大帧被拒（握手 >4KB、请求 >16KB）", { timeout: 15
   let sock2 = null;
   try {
     await g.listen();
-    // 握手行超 4096 字节 → 快拒，无应答
+    // 握手行超 4096 字节 → 快拒，无应答（超限在解析之前判，版本字段取现协议值 2 不影响结论）
     sock = await rawConnect(g.endpoint);
-    const bigHandshake = JSON.stringify({ v: 1, auth: AUTH_OK, role: "peer", instanceId: "x", pad: "a".repeat(6000) });
+    const bigHandshake = JSON.stringify({ v: 2, auth: AUTH_OK, role: "peer", instanceId: "x", pad: "a".repeat(6000) });
     sock.write(Buffer.from(bigHandshake + "\n", "utf8"));
     let gotReply = false;
     sock.on("data", () => {

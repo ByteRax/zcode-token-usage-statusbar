@@ -33,11 +33,15 @@ function mktCreateBudget(opts) {
     }
   }
 
-  /* 金十按工具日额度（报价 50 / 分时 30 / 搜索 30；日历与快讯无可替代能力不设预算）；
-   * 免费源每能力 3000。返回 null 表示该能力不设本地预算。 */
+  /* 金十按工具日额度（报价 50 / 分时 30 / 搜索 30；日历与快讯无可替代能力不设预算）——退役源，仅离线
+   * 参考用例沿用；V4 各源按 MKT_DAILY_BUDGET.perProvider 的保守硬顶（预算按「源 × 能力 × 日」分桶：该源的每个能力
+   * 各有一份这个上限，源级日上限＝各能力限额之和，与 core/00-const.cjs 的「每能力」口径一致）；
+   * 其余免费源每能力 3000。返回 null 表示该能力不设本地预算。 */
   function limitOf(providerId, capability) {
     if (providerId === "jin10") return mktIsOwn(MKT_DAILY_BUDGET.jin10, capability);
-    return MKT_DAILY_BUDGET.freePerCapability;
+    const per = mktIsOwn(MKT_DAILY_BUDGET, "perProvider");
+    const v = per ? mktIsOwn(per, providerId) : undefined;
+    return v == null ? MKT_DAILY_BUDGET.freePerCapability : v;
   }
 
   function hasHeadroom(providerId, capability) {

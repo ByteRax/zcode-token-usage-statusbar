@@ -228,8 +228,10 @@ test("[MC-LC-02] 已有存活 owner 时第二个成为 peer（不 bind、不写�
   }
 });
 
-// 凭据备忘录（2026-12-07）：挂载层 boot 是「先 setCredential 再 activate」，owner 未就位时不得丢——
-// 丢了 needsCredential 源（金十）整个不在册，calendar.economic 恒 no approved provider。
+// 凭据备忘录（2026-12-07 引入；V4 起升格为 Map、逐档补投，见下方 [V4-LC-01]）：挂载层 boot 是
+// 「先 setCredential 再 activate」，owner 未就位时不得丢——丢了 needsCredential 源整个不在册。
+// V4 变更：凭据档样本原 jin10（已 BLOCKED 退役，不再需要凭据）→ 现 tickflow / finnhub（APPROVED +
+// needsCredential，默认关闭）。
 // 观察点用桩 service 的调用记录（真实登记门语义由 market-service.test.cjs 侧钉住）。
 function lastSvcCalls() {
   const S = gw.internals.lastService();
@@ -241,10 +243,10 @@ test("[MC-LC-33] setCredential 先于 activate：owner 就位后备忘录补投�
   const L = makeLifecycle(dir);
   try {
     L.applyConfig({ enabled: true });
-    L.setCredential("jin10", "sk-lc33-test");   // 故意压着 boot 顺序：此刻还没有 service
+    L.setCredential("tickflow", "sk-lc33-test");   // 故意压着 boot 顺序：此刻还没有 service（V4 变更：样本原 jin10 → 现 tickflow）
     await L.activate();
     assert.strictEqual(L.state().role, "owner");
-    const hit = lastSvcCalls().find((c) => c[0] === "setCredential" && c[1] === "jin10" && c[2] === "<set>");
+    const hit = lastSvcCalls().find((c) => c[0] === "setCredential" && c[1] === "tickflow" && c[2] === "<set>");
     assert.ok(hit, "owner 就位后应把备忘录里的凭据补投给 service");
   } finally {
     L.dispose();
@@ -260,12 +262,12 @@ test("[MC-LC-34] setCredential 在停用窗口调用：再激活后新 service �
     await L.activate();
     assert.strictEqual(L.state().role, "owner");
     L.deactivate();
-    L.setCredential("jin10", "sk-lc34-test");   // 停用窗口：无 service 可投，只能靠备忘录
+    L.setCredential("tickflow", "sk-lc34-test");   // 停用窗口：无 service 可投，只能靠备忘录（V4 变更：样本原 jin10 → 现 tickflow）
     await L.activate();
     assert.strictEqual(L.state().role, "owner");
     const fresh = gw.internals.lastService();
     assert.ok(fresh && fresh.enabled, "再激活应创建并启用新 service 实例");
-    const hit = fresh.calls.find((c) => c[0] === "setCredential" && c[1] === "jin10" && c[2] === "<set>");
+    const hit = fresh.calls.find((c) => c[0] === "setCredential" && c[1] === "tickflow" && c[2] === "<set>");
     assert.ok(hit, "新实例创建时应拿到备忘录凭据");
   } finally {
     L.dispose();
@@ -278,11 +280,11 @@ test("[MC-LC-35] setCredential 清空（null）经备忘录补投：新实例收
   const L = makeLifecycle(dir);
   try {
     L.applyConfig({ enabled: true });
-    L.setCredential("jin10", "sk-lc35-a");
-    L.setCredential("jin10", null);   // 清空也走备忘录：重建后凭据必须是「无」
+    L.setCredential("tickflow", "sk-lc35-a");
+    L.setCredential("tickflow", null);   // 清空也走备忘录：重建后凭据必须是「无」（V4 变更：样本原 jin10 → 现 tickflow）
     await L.activate();
     assert.strictEqual(L.state().role, "owner");
-    const clears = lastSvcCalls().filter((c) => c[0] === "setCredential" && c[1] === "jin10" && c[2] === null);
+    const clears = lastSvcCalls().filter((c) => c[0] === "setCredential" && c[1] === "tickflow" && c[2] === null);
     assert.ok(clears.length >= 1, "备忘录的 null 值应补投给 service（凭据清空→needsCredential 源出册）");
   } finally {
     L.dispose();
@@ -296,16 +298,16 @@ test("[MC-LC-36] owner 在位换值后再重建：补投的是最新值而非旧
   try {
     L.applyConfig({ enabled: true });
     await L.activate();
-    L.setCredential("jin10", "sk-lc36-a");   // owner 在位：直投 service1 + memo 同步更新
-    L.setCredential("jin10", null);          // 后值清空：memo 必须被覆盖成 null
+    L.setCredential("tickflow", "sk-lc36-a");   // owner 在位：直投 service1 + memo 同步更新（V4 变更：样本原 jin10 → 现 tickflow）
+    L.setCredential("tickflow", null);          // 后值清空：memo 必须被覆盖成 null
     L.deactivate();
     await L.activate();
     assert.strictEqual(L.state().role, "owner");
     const fresh = gw.internals.lastService();
     assert.ok(fresh && fresh.enabled, "再激活应创建并启用新 service 实例");
-    const jin10Calls = fresh.calls.filter((c) => c[0] === "setCredential" && c[1] === "jin10");
-    assert.ok(jin10Calls.length >= 1, "重建实例应收到备忘录补投");
-    assert.equal(jin10Calls[jin10Calls.length - 1][2], null, "补投的是 memo 最新值（null），不得回退成旧字符串");
+    const tickflowCalls = fresh.calls.filter((c) => c[0] === "setCredential" && c[1] === "tickflow");
+    assert.ok(tickflowCalls.length >= 1, "重建实例应收到备忘录补投");
+    assert.equal(tickflowCalls[tickflowCalls.length - 1][2], null, "补投的是 memo 最新值（null），不得回退成旧字符串");
   } finally {
     L.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -617,18 +619,40 @@ test("[MC-LC-12] 全部分片加桩拼起来 require，零副作用（无定时�
     assert.strictEqual(after[k], before[k], "resource kind " + k + " changed just by loading the bundle");
   }
   const keys = Object.keys(mod.exports).sort();
-  assert.deepStrictEqual(keys, ["PROTOCOL_VERSION", "PROVIDER_ADMISSION", "VERSION", "connectGateway", "createMarketLifecycle"]);
+  // V4 变更：导出从 5 个键扩大到 13 个（新增 PROVIDER_DEFAULTS / CAPABILITIES / LOCAL_CAPABILITIES /
+  // LIMITS / TTL / DEFAULT_WATCHLIST / DEFAULT_CHIP_INSTRUMENT / core 只读面）；gateway/lifecycle 桩
+  // 拼接作用域没有 core/providers 层，可选键按 90-exports 的回落分支取值（空对象 / 空数组 / null）。
+  // V4 挂载增量：再加第 14 个键 describeRegistry（按门装配的登记表描述）——桩作用域同样回落 null。
+  assert.deepStrictEqual(keys, [
+    "CAPABILITIES", "DEFAULT_CHIP_INSTRUMENT", "DEFAULT_WATCHLIST", "LIMITS", "LOCAL_CAPABILITIES",
+    "PROTOCOL_VERSION", "PROVIDER_ADMISSION", "PROVIDER_DEFAULTS", "TTL", "VERSION",
+    "connectGateway", "core", "createMarketLifecycle", "describeRegistry",
+  ]);
   assert.ok(Object.isFrozen(mod.exports));
-  assert.strictEqual(mod.exports.VERSION, "3.0.0-a.1");
-  assert.strictEqual(mod.exports.PROTOCOL_VERSION, 1);
+  // V4 变更：VERSION 原 "3.0.0-a.1" → 现 "4.0.0"；协议版本原 1 → 现 2
+  assert.strictEqual(mod.exports.VERSION, "4.0.0");
+  assert.strictEqual(mod.exports.PROTOCOL_VERSION, 2);
   const admission = mod.exports.PROVIDER_ADMISSION;
   assert.ok(Array.isArray(admission), "admission snapshot is the array-shaped registry");
-  assert.ok(admission.length > 0);
+  assert.strictEqual(admission.length, 15, "V4 变更：登记表 15 条（原桩 4 条全 BLOCKED 的 snap 形态已退役）");
   assert.ok(Object.isFrozen(admission));
   assert.ok(admission.every((p) => Object.isFrozen(p)));
-  // 这里拼的是桩登记表（tests/helpers/market-gw-load.cjs，四条桩源全 BLOCKED），锁的是导出形状；
+  // 这里拼的是桩登记表（tests/helpers/market-gw-load.cjs，与真实受审表同形的 14 条），锁的是导出形状：
+  // 快照原样导出、逐项冻结、每条带字符串 id 与合法 admission 值、APPROVED / BLOCKED 混合；
   // 真实登记表的内容由 MC-PROV-36（源码）与 MC-PROD-01（产物）锁定
-  assert.ok(admission.every((p) => p && typeof p.id === "string" && p.admission === "BLOCKED"), "桩登记表全 BLOCKED 原样导出");
+  assert.ok(admission.every((p) => p && typeof p.id === "string" && (p.admission === "APPROVED" || p.admission === "BLOCKED")), "桩登记表原样导出，admission 只允许两态");
+  assert.ok(admission.some((p) => p.admission === "APPROVED") && admission.some((p) => p.admission === "BLOCKED"), "V4 登记表 APPROVED / BLOCKED 混合");
+  assert.strictEqual(new Set(admission.map((p) => p.id)).size, admission.length, "providerId 无重复");
+  // V4 新增导出在桩作用域下的回落值（可选键：真实拼接作用域里才有内容，回落不为 undefined 即形状成立）
+  assert.deepStrictEqual(mod.exports.PROVIDER_DEFAULTS, {});
+  assert.deepStrictEqual(mod.exports.CAPABILITIES, []);
+  assert.deepStrictEqual(mod.exports.LOCAL_CAPABILITIES, []);
+  assert.deepStrictEqual(mod.exports.LIMITS, {});
+  assert.deepStrictEqual(mod.exports.TTL, {});
+  assert.deepStrictEqual(mod.exports.DEFAULT_WATCHLIST, []);
+  assert.strictEqual(mod.exports.DEFAULT_CHIP_INSTRUMENT, "commodity:spot:XAUUSD");
+  assert.strictEqual(mod.exports.core, null);
+  assert.strictEqual(mod.exports.describeRegistry, null, "V4 挂载增量：桩作用域没有登记表层 → 回落 null（与 core 同口径）");
   assert.strictEqual(typeof mod.exports.createMarketLifecycle, "function");
   assert.strictEqual(typeof mod.exports.connectGateway, "function");
 });
@@ -756,21 +780,26 @@ function dataPathFor(work, file, want, han) {
   return path.join(work, (han ? "字".repeat(Math.floor(k / 3)) : "") + "x".repeat(han ? k % 3 : k));
 }
 
-test("[MC-LC-18] 端点路径超长：不建目录、不监听、不写文件，none/failed/endpoint-too-long（中文名按字节计）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-LC-18] 端点路径超长（数据目录与短目录回退根都放不下）：不建目录、不监听、不写文件，none/failed/endpoint-too-long（中文名按字节计）", { timeout: 15000, skip: POSIX_ONLY }, async () => {
   for (const han of [false, true]) {
     const work = tmpdir(han ? "lc18h" : "lc18");
     // 最短的候选 <dir>/m.s 恰好超上限 1 字节 → 两个候选都放不下
     const dataPath = dataPathFor(work, "m.s", SOCK_MAX + 1, han);
     if (han) assert.ok(Buffer.byteLength(path.join(dataPath, "market", "m.s")) > SOCK_MAX && path.join(dataPath, "market", "m.s").length < SOCK_MAX, "字符数不超、字节数超");
     assert.deepStrictEqual(I.mktEndpointForDir(path.join(dataPath, "market")), { fits: false, endpoint: "" });
+    // V4：数据目录放不下时回退到 <回退根>/zm-<uid>-<哈希>/（默认根 = 系统临时目录，很短；默认回退放得下的情形见 MC-LC-38）。
+    // 这里注入一个长到连回退候选都超的根——判定只算路径，根目录不必存在
+    const shortRoot = path.join(work, "r".repeat(SOCK_MAX));
+    assert.deepStrictEqual(I.mktResolveMarketDir(dataPath, shortRoot), { fits: false, dir: "", endpoint: "", kind: "" });
     const handles = serverHandleCount();
     const svcBefore = gw.lastService(); // 桩的「最近一次装配」是进程级的：只断言没有新的装配
     gw.stubs.serviceScript = { query: scriptQueryResult() };
-    const L = makeLifecycle(dataPath);
+    const L = makeLifecycle(dataPath, { shortRoot });
     try {
       L.applyConfig({ enabled: true });
       await L.activate();
       assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "endpoint-too-long" });
+      assert.strictEqual(fs.existsSync(shortRoot), false, "回退根目录也不建");
       assert.strictEqual(fs.existsSync(dataPath), false, "连 market/ 目录都不建（dataPath 本身也未建）");
       assert.strictEqual(serverHandleCount(), handles, "没有新增监听句柄");
       assert.strictEqual(gw.lastService(), svcBefore, "不装配服务");
@@ -1283,11 +1312,269 @@ test("[MC-LC-28] market/ 被预置成符号链接时不启用：不跟随链接�
     assert.ok(fs.lstatSync(link).isSymbolicLink(), "链接本身不动");
     assert.deepStrictEqual(fs.readdirSync(elsewhere), [], "目标目录里没有写任何文件（此前会顺着链接建 socket 与描述符）");
     assert.strictEqual(fileMode(elsewhere), modeBefore, "目标目录的权限位不变（此前 chmod 0700 会作用到链接目标）");
+    assert.strictEqual(L.__diag().dirReason, "not_a_directory");
     assert.strictEqual(gw.lastService(), svcBefore, "不装配服务");
     assert.strictEqual((await L.health()).reason, "unconfigured");
     assert.strictEqual((await L.query({ capability: "quote.latest" })).error.code, "no_owner", "查询不抛，按无 owner 降级");
   } finally {
     L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// ---- V4 平台项（工作包 ENGINE 分册「POSIX 短 socket 放在当前用户 0700 私有目录，验证 owner、mode、symlink」；
+// R13「长路径阻塞 → 短路径候选」）。此前目录只核「是目录＋0700＋末级不是符号链接」：属主是谁、上级目录能不能被别人改写都没看；
+// 主目录路径一长整个引擎就不启动（macOS 上 home 超过 21 字节的用户行情全灭）。 ----
+
+test("[MC-LC-37] 目录可信校验：上级目录能被组/其他人改写、上级是断链、数据目录不可写 → 都不启用（unconfigured），不建目录、不写文件、不监听；本人所有的符号链接上级照常可用；建目录后的复核拦下竞态", { timeout: 20000, skip: POSIX_ONLY }, async (t) => {
+  const AS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;   // root 不受权限位约束：不可写目录那一段跳过
+  // 单级目录的可信判定（纯函数，喂合成的 stat）
+  const st = (isDir, uid, mode) => ({ isDirectory: () => isDir, uid, mode });
+  const me = typeof process.getuid === "function" ? process.getuid() : 501;
+  assert.strictEqual(I.mktDirTrustOf(st(true, 0, 0o41777), me), null, "root 所有＋sticky 的公共目录（/tmp 这一类）可信");
+  assert.strictEqual(I.mktDirTrustOf(st(true, 0, 0o755), me), null, "root 所有的系统目录可信");
+  assert.strictEqual(I.mktDirTrustOf(st(true, 0, 0o777), me), "writable", "root 所有但没有 sticky 的全局可写目录不可信（谁都能换掉里面的条目）");
+  assert.strictEqual(I.mktDirTrustOf(st(true, 0, 0o775), me), "writable", "root 所有、组可写、没有 sticky：不可信");
+  assert.strictEqual(I.mktDirTrustOf(st(true, 0, 0o1775), me), null, "root 所有＋sticky 的目录即使组可写也可信（谁都不能换别人的条目）");
+  assert.strictEqual(I.mktDirTrustOf(st(true, me, 0o775), me), "writable", "本人的目录被组可写也不行");
+  assert.strictEqual(I.mktDirTrustOf(st(true, me, 0o702), me), "writable", "本人的目录被其他人可写也不行");
+  assert.strictEqual(I.mktDirTrustOf(st(true, me, 0o1775), me), "writable", "本人的目录带 sticky 也挡不住组里的人换条目：sticky 的例外只给 root");
+  assert.strictEqual(I.mktDirTrustOf(st(true, me, 0o700), me), null);
+  assert.strictEqual(I.mktDirTrustOf(st(true, me + 1, 0o755), me), "owner", "别人所有的目录不可信");
+  assert.strictEqual(I.mktDirTrustOf(st(false, me, 0o755), me), "not_a_directory");
+  assert.strictEqual(I.mktDirTrustOf(st(true, me + 7, 0o755), null), null, "拿不到 uid 的平台不看属主，只看权限位（那边的引擎不启动）");
+  // 末级目录：必须是真目录（符号链接不算）、必须本人所有
+  assert.strictEqual(I.mktFinalDirTrustOf(st(true, me, 0o755), me), null);
+  assert.strictEqual(I.mktFinalDirTrustOf(st(true, 0, 0o755), me), "dir_owner", "root 所有的目录不当本人的私有目录");
+  assert.strictEqual(I.mktFinalDirTrustOf(st(true, me + 1, 0o700), me), "dir_owner");
+  assert.strictEqual(I.mktFinalDirTrustOf(st(false, me, 0o755), me), "not_a_directory");
+  assert.strictEqual(I.mktFinalDirTrustOf(st(true, 0, 0o755), null), null);
+
+  // a) 上级目录被组可写（非 root 所有）：连目录都不建
+  {
+    const work = tmpdir("lc37a");
+    const dataPath = path.join(work, "data");
+    const mode0 = fileMode(work);
+    fs.chmodSync(work, 0o775);
+    const handles = serverHandleCount();
+    const svcBefore = gw.lastService();
+    gw.stubs.serviceScript = { query: scriptQueryResult() };
+    const L = makeLifecycle(dataPath);
+    try {
+      L.applyConfig({ enabled: true });
+      await L.activate();
+      assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "unconfigured" });
+      assert.strictEqual(L.__diag().dirReason, "dir_ancestor");
+      assert.strictEqual(fs.existsSync(dataPath), false, "来路不明的目录下面连目录都不建");
+      assert.strictEqual(serverHandleCount(), handles, "没有新增监听句柄");
+      assert.strictEqual(gw.lastService(), svcBefore, "不装配服务");
+      assert.strictEqual((await L.query({ capability: "quote.latest" })).error.code, "no_owner", "查询不抛，按无 owner 降级");
+      assert.strictEqual((await L.health()).reason, "unconfigured");
+    } finally {
+      L.dispose();
+      gw.stubs.serviceScript = {};
+      fs.chmodSync(work, mode0);
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+  // b) 上级是断掉的符号链接：不顺着链接在别处建目录
+  {
+    const work = tmpdir("lc37b");
+    const gone = path.join(work, "gone");
+    fs.symlinkSync(path.join(work, "nope"), gone, "dir");
+    const L = makeLifecycle(path.join(gone, "data"));
+    try {
+      L.applyConfig({ enabled: true });
+      await L.activate();
+      assert.strictEqual(L.state().reason, "unconfigured");
+      assert.strictEqual(L.__diag().dirReason, "not_a_directory");
+      assert.strictEqual(fs.existsSync(path.join(work, "nope")), false, "链接目标没有被建出来");
+    } finally {
+      L.dispose();
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+  // c) 数据目录本人所有但不可写（0500）：建不了 market/ → unconfigured，原因码原样可诊断；root 不受权限位约束，跳过
+  {
+    const work = tmpdir("lc37c");
+    const dataPath = path.join(work, "data");
+    fs.mkdirSync(dataPath, { mode: 0o500 });
+    const L = makeLifecycle(dataPath);
+    try {
+      if (!AS_ROOT) {
+        L.applyConfig({ enabled: true });
+        await L.activate();
+        assert.strictEqual(L.state().reason, "unconfigured");
+        assert.strictEqual(L.__diag().dirReason, "EACCES");
+        assert.strictEqual(fs.existsSync(marketDirOf(dataPath)), false, "建不出来就是建不出来，不换别的地方");
+      }
+    } finally {
+      L.dispose();
+      fs.chmodSync(dataPath, 0o700);
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+  // d) 本人所有的符号链接当上级：照常（macOS 的 /var → /private/var 这类 root 所有的链接每条用例都在走）
+  {
+    const work = tmpdir("lc37d");
+    const real = path.join(work, "real");
+    fs.mkdirSync(real);
+    const link = path.join(work, "link");
+    fs.symlinkSync(real, link, "dir");
+    const dataPath = path.join(link, "data");
+    const L = makeLifecycle(dataPath);
+    try {
+      L.applyConfig({ enabled: true });
+      await L.activate();
+      assert.strictEqual(L.state().role, "owner", "本人所有的链接上级可信");
+      assert.ok(fs.statSync(path.join(real, "data", "market", "gw.sock")).isSocket(), "socket 落在链接指向的真实目录里");
+      assert.strictEqual(L.__diag().dirReason, "");
+    } finally {
+      L.dispose();
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+  // e) 建目录之后的那次复核（竞态防线）：公共临时目录（root 所有＋sticky，谁都能在里面建目录）下，查完祖先、
+  //    建目录的间隙里别人抢先建了同名目录——测试进程没法改属主，用 uid 注入把「刚建出来的目录」模拟成别人的。
+  //    复核在就拦下（dir_owner）；少了复核就会拿着别人的目录继续往下走
+  {
+    let pub = null;
+    try { pub = fs.statSync("/tmp"); } catch { pub = null; }
+    if (pub && pub.uid === 0 && (pub.mode & 0o1000) !== 0 && (pub.mode & 0o002) !== 0 && typeof process.getuid === "function") {
+      const race = path.join("/tmp", "zm-lc37-race-" + process.pid + "-" + Date.now());
+      try {
+        assert.strictEqual(fs.existsSync(race), false);
+        const res = I.mktPrepareMarketDir(race, { uid: process.getuid() + 1000 });
+        assert.deepStrictEqual(res, { ok: false, reason: "dir_owner" }, "建目录后的复核：目录不是「本人」的 → 不用");
+        assert.strictEqual(fs.lstatSync(race).isDirectory(), true, "目录是这一步自己建出来的（真实属主是测试进程）");
+        assert.strictEqual(fileMode(race), 0o700, "没走到 chmod：保持建出来时的 0700");
+      } finally {
+        fs.rmSync(race, { recursive: true, force: true }); // 断言失败也要清掉公共目录里的东西
+      }
+    } else {
+      t.diagnostic("跳过「建目录后复核」一段：/tmp 不是 root 所有＋sticky＋其他用户可写，构造不出竞态前提");
+    }
+  }
+});
+
+test("[MC-LC-38] 短目录回退：数据目录放不下时落到 <回退根>/zm-<uid>-<dataPath 哈希>/（0700）成为 owner；数据目录不建；同 dataPath 的第二实例按同一回退目录连上；回退目录被系统清掉后自愈", { timeout: 25000, skip: POSIX_ONLY }, async () => {
+  const work = tmpdir("lc38");
+  // <dataPath>/market/m.s 恰好超上限 1 字节 → 数据目录下的两个候选都放不下
+  const dataPath = dataPathFor(path.join(work, "w"), "m.s", SOCK_MAX + 1, false);
+  const shortRoot = path.join(work, "s"); // 注入回退根（默认是系统临时目录，见文末）
+  const r = I.mktResolveMarketDir(dataPath, shortRoot);
+  assert.strictEqual(r.fits, true);
+  assert.strictEqual(r.kind, "short-dir");
+  const alt = r.dir;
+  assert.strictEqual(alt, path.join(shortRoot, path.basename(alt)), "回退目录直接挂在回退根下");
+  const nameRe = typeof process.getuid === "function" ? /^zm-\d+-[0-9a-f]{12}$/ : /^zm-[0-9a-f]{12}$/;
+  assert.match(path.basename(alt), nameRe, "目录名带 uid 与 dataPath 的哈希：" + path.basename(alt));
+  assert.strictEqual(r.endpoint, path.join(alt, "gw.sock"));
+  assert.ok(Buffer.byteLength(r.endpoint) <= SOCK_MAX);
+  // 同一 dataPath 的不同写法算出同一目录；不同 dataPath 不同目录——各实例靠这个找到同一份 owner 描述符
+  assert.strictEqual(I.mktResolveMarketDir(dataPath + path.sep, shortRoot).dir, alt);
+  assert.notStrictEqual(I.mktResolveMarketDir(dataPath + "x", shortRoot).dir, alt);
+  assert.strictEqual(fs.existsSync(alt), false, "判定只算路径，不建目录");
+  assert.strictEqual(fs.existsSync(shortRoot), false, "回退根也不建");
+  // 默认回退根 = 系统临时目录：路径够短，纯计算不落盘
+  const d = I.mktResolveMarketDir(dataPath);
+  assert.strictEqual(d.fits, true, "系统临时目录下放得下");
+  assert.strictEqual(d.kind, "short-dir");
+  assert.strictEqual(path.dirname(d.dir), path.resolve(os.tmpdir()));
+  assert.strictEqual(fs.existsSync(d.dir), false);
+
+  const bundle = writeBundle(work);
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const fast = { intervals: { peerProbeMs: 150, ownerVerifyMs: 150 } }; // 自证/探测周期缩短，自愈那段才等得起
+  const L = makeLifecycle(dataPath, Object.assign({ shortRoot }, fast));
+  const P = makeLifecycle(dataPath, { shortRoot });
+  try {
+    const handles = serverHandleCount();
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner", "回退目录里照样成为 owner：" + JSON.stringify(L.__diag()));
+    assert.ok(fs.statSync(r.endpoint).isSocket(), "端点文件在回退目录里");
+    assert.strictEqual(fileMode(alt), 0o700, "回退目录是本人私有");
+    assert.strictEqual(fileMode(path.join(alt, "auth")), 0o600);
+    assert.strictEqual(fs.existsSync(dataPath), false, "数据目录（太长，放不下）不建");
+    assert.strictEqual(L.__diag().dirKind, "short-dir");
+    assert.strictEqual(L.__diag().endpoint, r.endpoint);
+    const desc = I.mktReadDescriptor(alt);
+    assert.strictEqual(desc.state, "owner");
+    assert.strictEqual(desc.endpoint, r.endpoint, "描述符记的是实际端点，放在回退目录里");
+    // 第二实例：同样的 dataPath → 算出同一个回退目录 → 读到描述符 → peer
+    P.applyConfig({ enabled: true });
+    await P.activate();
+    assert.strictEqual(P.state().role, "peer", "第二实例经同一个回退目录依附");
+    assert.strictEqual(P.state().generation, L.state().generation);
+    const viaPeer = await P.query({ capability: "quote.latest" });
+    assert.strictEqual(viaPeer.error, null);
+    assert.deepStrictEqual(viaPeer.data, { price: 2391.5 }, "peer 代理查询经回退目录的网关走通");
+    // 跨进程：--health --dir 指回退目录
+    const st = await runNode([bundle, "--health", "--dir", alt]);
+    assert.strictEqual(st.status, 0, "health should be 0: " + st.stderr);
+    assert.strictEqual(JSON.parse(st.stdout).role, "owner");
+    // 自愈：系统清理临时目录把回退目录整个删掉（描述符也一起没了）→ owner 自证失败 → 退场 → 回归循环重建目录重新当选。
+    // 描述符没了，代际计数从头再来（与「描述符损坏视同不存在」同一语义，架构分册 §5.7）——所以看的是「先丢后复」，不是代际前进
+    P.dispose();
+    fs.rmSync(alt, { recursive: true, force: true });
+    assert.strictEqual(fs.existsSync(alt), false, "前提：回退目录连同描述符一起被删");
+    let lostAt = 0;
+    let healed = null;
+    for (const deadline = Date.now() + 8000; Date.now() < deadline; await wait(40)) {
+      const s = L.state();
+      if (s.role !== "owner") lostAt = Date.now();
+      else if (lostAt && fs.existsSync(r.endpoint)) { healed = s; break; }
+    }
+    assert.ok(lostAt, "目录没了之后 owner 先发现自己已失去所有权");
+    assert.ok(healed, "回退目录被清掉后自愈重新当选：" + JSON.stringify(L.state()) + " " + JSON.stringify(L.__diag()));
+    assert.ok(fs.statSync(r.endpoint).isSocket(), "socket 重新落在同一个回退目录");
+    assert.strictEqual(fileMode(alt), 0o700);
+    assert.strictEqual(I.mktReadDescriptor(alt).generation, healed.generation, "描述符与重新当选的代际一致");
+    assert.strictEqual(L.__diag().dirKind, "short-dir");
+    L.dispose();
+    assert.strictEqual(fs.existsSync(r.endpoint), false, "停用后摘掉自己的端点文件");
+    assert.strictEqual(I.mktReadDescriptor(alt).state, "released");
+    assert.strictEqual(serverHandleCount(), handles, "停用后监听句柄回到启动前");
+  } finally {
+    P.dispose();
+    L.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-39] 回退根本身不可信（组可写）→ 不在里面建任何东西、unconfigured/dir_ancestor；回退目录预置成 0755 → 收回 0700 后照常成为 owner", { timeout: 20000, skip: POSIX_ONLY }, async () => {
+  const work = tmpdir("lc39");
+  const dataPath = dataPathFor(path.join(work, "w"), "m.s", SOCK_MAX + 1, false);
+  const shortRoot = path.join(work, "s");
+  fs.mkdirSync(shortRoot, { mode: 0o775 });
+  fs.chmodSync(shortRoot, 0o775); // mkdir 的 mode 会被 umask 收掉：显式放开组写
+  assert.strictEqual(fileMode(shortRoot) & 0o020, 0o020, "前提：回退根确实组可写");
+  const L = makeLifecycle(dataPath, { shortRoot });
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "unconfigured" });
+    assert.strictEqual(L.__diag().dirReason, "dir_ancestor", "原因指向目录可信校验，不是路径超长");
+    assert.deepStrictEqual(fs.readdirSync(shortRoot), [], "不可信的回退根里什么都没建");
+    assert.strictEqual(fs.existsSync(dataPath), false);
+    assert.strictEqual(L.__diag().dirKind, "", "没解析出可用目录");
+    // 收回 0700：回退目录预置成 0755（比如上次是别的 umask 建的）→ chmod 成 0700 再用
+    fs.chmodSync(shortRoot, 0o700);
+    const alt = I.mktResolveMarketDir(dataPath, shortRoot).dir;
+    fs.mkdirSync(alt, { mode: 0o755 });
+    gw.stubs.serviceScript = { query: scriptQueryResult() };
+    L.applyConfig({ enabled: false });
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner", "回退根可信后照常启动");
+    assert.strictEqual(fileMode(alt), 0o700, "回退目录权限收回本人私有");
+    assert.strictEqual(L.__diag().dirKind, "short-dir");
+    assert.strictEqual(L.__diag().dirReason, "");
+  } finally {
+    L.dispose();
+    gw.stubs.serviceScript = {};
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
@@ -1468,6 +1755,212 @@ test("[MC-LC-32] 手动刷新完整 spec 透传（peer 同语义）：watchlist 
     gw.stubs.serviceScript = {};
     L1.dispose();
     L2.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ---------- V4 生命周期契约（V4-CONTRACT-CHANGELOG §8）新增用例 ---------- */
+
+// V4：凭据备忘录由单槽升为 Map（changelog §8）——需凭据的源不止一档（tickflow / finnhub 各自一档），
+// 旧单槽实现重建补投时会丢非最后档。不变量与 MC-LC-33/34 相同：owner 未就位期间落下的每一档凭据，
+// 都必须到达每个新建的 service 实例。
+test("[V4-LC-01] 凭据备忘录逐档（Map）：activate 前 setCredential 的 tickflow 与 finnhub 两档都在新 service 实例上补投，不再丢非最后档", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV401");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });            // 此刻还没有 service 实例（activate 里才装配）
+    L.setCredential("tickflow", "tf-v4-lc01");
+    L.setCredential("finnhub", "fh-v4-lc01");    // 第二档：旧单槽备忘录会把它覆盖掉第一档
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const fresh = gw.internals.lastService();
+    assert.ok(fresh && fresh.enabled, "owner 就位应创建并启用 service 实例");
+    const ids = fresh.calls.filter((c) => c[0] === "setCredential").map((c) => c[1]);
+    assert.ok(ids.includes("tickflow"), "第一档（tickflow）必须补投到新实例（旧单槽实现会丢）");
+    assert.ok(ids.includes("finnhub"), "第二档（finnhub）必须补投到新实例");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// V4：applyConfig 白名单新增 market_instruments_custom（changelog §8）——数组原样透传给服务；
+// 非数组按空表归一并计一次 invalidConfigKeys（调用方明确下了这个键 = 「清空自定义资产」，
+// 不得静默沿用旧表），诊断经 __diag() 可读。
+test("[V4-LC-02] applyConfig 透传 market_instruments_custom 给服务；非数组归一成 [] 并计一次 invalidConfigKeys", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV402");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    assert.strictEqual(L.__diag().diag.invalidConfigKeys, 0, "前提：合法补丁不记账");
+    const custom = [{ id: "crypto:custom:MYCOIN", symbol: "MYCOIN", name: { zh: "我的币", en: "My Coin" }, group: "custom" }];
+    L.applyConfig({ market_instruments_custom: custom });
+    assert.deepStrictEqual(lastCalls(svc, "applyConfig").pop()[1].market_instruments_custom, custom,
+      "数组原样透传给 service.applyConfig");
+    L.applyConfig({ market_instruments_custom: "not-an-array" });
+    assert.deepStrictEqual(lastCalls(svc, "applyConfig").pop()[1].market_instruments_custom, [],
+      "非数组按空表归一（清空语义），不静默沿用旧表");
+    assert.strictEqual(L.__diag().diag.invalidConfigKeys, 1, "非法形态计且只计一次 invalidConfigKeys");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// V4：refresh 支持 calendar / news / macro 新 scope，period / fromMs / toMs / source 透传（changelog §8）；
+// 未知 scope 本地回 invalid_data，不触服务。owner 路径不变量与 MC-LC-31 相同：字段缺省时不伪造。
+test("[V4-LC-03] refresh 新 scope（owner）：quote 带 period、calendar 带 fromMs/toMs、news 带 source 原样透传；未知 scope 回 invalid_data 且不触服务", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV403");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    await L.refresh({ scope: "quote", instrumentId: "index:HKEX:HSI", period: "1d" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1],
+      { scope: "quote", instrumentId: "index:HKEX:HSI", period: "1d" },
+      "V4 变更：quote 刷新新增 period 透传（1d/1w/1M → 日 K 聚合，不发分时）");
+    await L.refresh({ scope: "calendar", fromMs: 1767225600000, toMs: 1767830400000 });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1],
+      { scope: "calendar", fromMs: 1767225600000, toMs: 1767830400000 },
+      "V4 变更：calendar 为新 scope，fromMs/toMs 显式窗口透传");
+    await L.refresh({ scope: "news", source: "fednews" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1],
+      { scope: "news", source: "fednews" },
+      "V4 变更：news 为新 scope，source（指定单源）透传");
+    const before = lastCalls(svc, "refresh").length;
+    const out = await L.refresh({ scope: "nope" });
+    assert.strictEqual(out.length, 1);
+    assert.strictEqual(out[0].error.code, "invalid_data", "未知 scope：invalid_data");
+    assert.strictEqual(lastCalls(svc, "refresh").length, before, "未知 scope 不得触达服务");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// V4：peer 路径 watchlist 按 32 项分片（R09：quote.batch 上限 32，owner 侧超 32 整批 invalid_data）。
+// 不变量与 MC-LC-32 相同：instrumentIds 进 params 的 quote.batch 代理查询；32 分片是 V4 新形状。
+test("[V4-LC-04] peer 路径 watchlist 40 项自选拆成 32+8 两次 quote.batch 代理查询", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV404");
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const items = Array.from({ length: 40 }, (_, i) => "x:y:" + (i + 1));
+  const L1 = makeLifecycle(dir);
+  const L2 = makeLifecycle(dir);
+  try {
+    L1.applyConfig({ enabled: true, market_watchlist: { items } });
+    await L1.activate();
+    L2.applyConfig({ enabled: true, market_watchlist: { items } });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer");
+    const ownerSvc = gw.lastService(); // L2 首轮探测即命中存活 owner → peer 不装配服务，lastService 是 L1 的
+    const rw = await L2.refresh({ scope: "watchlist" });
+    assert.strictEqual(rw.length, 2, "40 项 → 恰好两片（32 + 8）");
+    const calls = lastCalls(ownerSvc, "query").slice(-2).map((c) => c[1]);
+    assert.deepStrictEqual(calls, [
+      { capability: "quote.batch", params: { instrumentIds: items.slice(0, 32) } },
+      { capability: "quote.batch", params: { instrumentIds: items.slice(32) } },
+    ], "第一片 32 项、第二片 8 项，顺序不乱");
+  } finally {
+    L1.dispose();
+    L2.dispose();
+    gw.stubs.serviceScript = {};
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// V4：refresh 新增 quotes（任意资产集——市场页当前可见行，不是配置自选）。owner 不变量与 MC-LC-31 相同：
+// 规范化后的 instrumentIds 原样交给 service.refresh；与 watchlist 的差别是「不读配置自选」——
+// 空集 / 全非法即零任务，绝不落成刷新配置自选。
+test("[V4-LC-05] refresh scope quotes（owner）：instrumentIds 去重、丢非字符串、截 200 后透传；空集不回落配置自选；不改调用方 spec", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV405");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true, market_watchlist: { items: ["x:y:cfg"] } });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    const spec = { scope: "quotes", instrumentIds: ["a:b:1", "a:b:2", "a:b:1", "", 7, null, "a:b:3"] };
+    await L.refresh(spec);
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1], { scope: "quotes", instrumentIds: ["a:b:1", "a:b:2", "a:b:3"] },
+      "quotes：规范化后的任意资产集原样透传（不是配置自选）");
+    assert.deepStrictEqual(spec.instrumentIds, ["a:b:1", "a:b:2", "a:b:1", "", 7, null, "a:b:3"], "不改调用方传入的 spec 对象");
+    await L.refresh({ scope: "quotes", instrumentIds: [] });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1], { scope: "quotes", instrumentIds: [] }, "空集：空表透传（服务层零任务）");
+    await L.refresh({ scope: "quotes" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1], { scope: "quotes", instrumentIds: [] }, "缺 instrumentIds：空表，不回落配置自选 x:y:cfg");
+    await L.refresh({ scope: "quotes", instrumentIds: "a:b:1" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1], { scope: "quotes", instrumentIds: [] }, "非数组：空表");
+    const many = Array.from({ length: 260 }, (_, i) => "x:y:" + (i + 1));
+    await L.refresh({ scope: "quotes", instrumentIds: many });
+    const out = lastCalls(svc, "refresh").pop()[1];
+    assert.strictEqual(out.instrumentIds.length, 200, "超过自选上限 200 的部分截掉（与 applyConfig 同口径）");
+    assert.deepStrictEqual(out.instrumentIds, many.slice(0, 200), "保持调用方顺序");
+    // watchlist 语义不受影响：仍解析配置自选
+    await L.refresh({ scope: "watchlist" });
+    assert.deepStrictEqual(lastCalls(svc, "refresh").pop()[1], { scope: "watchlist", instrumentIds: ["x:y:cfg"] }, "watchlist 仍读配置自选");
+  } finally {
+    L.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// V4：peer 路径 quotes 同语义——任意资产集按 32 项分片代理 quote.batch（不变量与 V4-LC-04 相同）；空集零代理。
+test("[V4-LC-06] peer 路径 quotes 40 项拆成 32+8 两次 quote.batch 代理；空集与去重后空集零代理", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV406");
+  gw.stubs.serviceScript = { query: scriptQueryResult() };
+  const items = Array.from({ length: 40 }, (_, i) => "x:y:" + (i + 1));
+  const L1 = makeLifecycle(dir);
+  const L2 = makeLifecycle(dir);
+  try {
+    L1.applyConfig({ enabled: true, market_watchlist: { items: ["x:y:cfg"] } });
+    await L1.activate();
+    L2.applyConfig({ enabled: true, market_watchlist: { items: ["x:y:cfg"] } });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer");
+    const ownerSvc = gw.lastService(); // L2 首轮探测即命中存活 owner → peer 不装配服务，lastService 是 L1 的
+    const rq = await L2.refresh({ scope: "quotes", instrumentIds: items.concat([items[0]]) });
+    assert.strictEqual(rq.length, 2, "去重后 40 项 → 恰好两片（32 + 8）");
+    assert.deepStrictEqual(lastCalls(ownerSvc, "query").slice(-2).map((c) => c[1]), [
+      { capability: "quote.batch", params: { instrumentIds: items.slice(0, 32) } },
+      { capability: "quote.batch", params: { instrumentIds: items.slice(32) } },
+    ], "第一片 32 项、第二片 8 项，顺序不乱；不是配置自选");
+    const before = lastCalls(ownerSvc, "query").length;
+    assert.deepStrictEqual(await L2.refresh({ scope: "quotes", instrumentIds: [] }), [], "空集：零任务零代理");
+    assert.deepStrictEqual(await L2.refresh({ scope: "quotes", instrumentIds: ["", 7] }), [], "全非法：零任务零代理");
+    assert.deepStrictEqual(await L2.refresh({ scope: "quotes" }), [], "缺 instrumentIds：零任务零代理（不回落配置自选）");
+    assert.strictEqual(lastCalls(ownerSvc, "query").length, before, "空集不出代理请求");
+  } finally {
+    gw.stubs.serviceScript = {};
+    L1.dispose();
+    L2.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// V4：自选上限 50 → 200（契约 B）。applyConfig 只取非空字符串、去重、截 200；263 项（含重复与非字符串）→ 恰好 200 项交给服务。
+test("[V4-LC-07] applyConfig 自选上限 200：263 项去重、丢非法后截到恰好 200 项交给 service；非法形态仍按空表记账", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+  const dir = tmpdir("lcV407");
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.strictEqual(L.state().role, "owner");
+    const svc = gw.lastService();
+    const many = Array.from({ length: 260 }, (_, i) => "x:y:" + (i + 1));
+    L.applyConfig({ market_watchlist: { items: many.concat(["x:y:1", "", 42, null]), highFreq: ["x:y:1"] } });
+    const fwd = lastCalls(svc, "applyConfig").pop()[1];
+    assert.deepStrictEqual(fwd.market_watchlist.items, many.slice(0, 200), "去重丢非法后 260 项截到前 200 项，顺序不变");
+    assert.strictEqual(L.__diag().diag.invalidConfigKeys, 0, "列表里有非法项不等于整键非法");
+    L.applyConfig({ market_watchlist: { items: "nope" } });
+    assert.deepStrictEqual(lastCalls(svc, "applyConfig").pop()[1].market_watchlist.items, [], "items 非数组：整键按空表");
+    assert.strictEqual(L.__diag().diag.invalidConfigKeys, 1, "并计一次 invalidConfigKeys");
+  } finally {
+    L.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

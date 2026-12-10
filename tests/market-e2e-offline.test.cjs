@@ -171,7 +171,7 @@ test("[MC-E2E-4] 全候选失败降级：last-good 保留（data/fetchedAt 不�
 test("[MC-E2E-5] 超时熔断：连续 3 次 timeout → OPEN，第 4 次零 transport 调用", { timeout: 10000 }, async (t) => {
   const eng = e2e.createEngine();
   t.after(() => eng.dispose());
-  eng.net.wire.sinaHq["fx_susdcnh"] = { timeout: true };   // CNH 只有新浪覆盖（腾讯符号 null，jin10 未准入）
+  eng.net.wire.sinaHq["fx_susdcnh"] = { timeout: true };   // CNH 只有新浪覆盖（腾讯 whUSDCNH 实测不返回；金十退役不入册）
 
   for (let i = 1; i <= 3; i++) {
     const r = await eng.svc.query({ capability: "quote.latest", instrumentId: CNH, params: {}, requestId: "e2e5-" + i });
@@ -241,6 +241,7 @@ test("[MC-E2E-7] refresh spec：watchlist 收 instrumentIds 入 params、绕 TTL
 
   assert.deepEqual(await eng.svc.refresh({ scope: "watchlist", instrumentIds: [] }), [], "[MC-E2E-7] 空 watchlist 零任务");
   assert.equal(eng.net.state.calls.length, 2, "[MC-E2E-7] 空任务零出网");
+  // 未知 scope 仍按 invalid_data 拒绝（V4 scope 扩容不改这条；引擎接入时误删过拒绝分支，评审已修）
   const bad = await eng.svc.refresh({ scope: "wat" });
   assert.equal(bad.length, 1, "[MC-E2E-7] 未知 scope 回错误结果");
   assert.equal(bad[0].error.code, "invalid_data", "[MC-E2E-7] 未知 scope 按invalid_data 拒绝");

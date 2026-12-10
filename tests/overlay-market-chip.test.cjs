@@ -7,6 +7,7 @@
  * 悬停详情卡。本文件锁住四层接线的源码契约；行为验收走真机 CDP（用户拍板第一优选通道）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extract.cjs');
@@ -29,8 +30,10 @@ test('[MKT-CHIP-1] 扩展侧：载荷随状态文件下发，插槽零写入，�
   assert.doesNotMatch(extMarket, /ctx\.slots\.update\(CHIP_ITEM_ID/, '不再写 composer.status 插槽');
   // 清单声明保留：manifest 自检仍认 market-chip（向后兼容与未来回退位）
   assert.match(extMarket, /x\.id === CHIP_ITEM_ID/, '清单自检仍引用 CHIP_ITEM_ID');
-  // 停用清理链不变：状态文件删除即带走 chip 载荷
-  assert.match(extMarket, /market-status\.json/, '状态文件名');
+  // 停用清理链不变：状态文件删除即带走 chip 载荷。
+  // V4 契约 B 状态文件名是 market-v4-status.json（specs/market-v4-bridge-contract.md §8）；
+  // 挂载重写（extension-market.cjs V4）落地前容忍旧名，落地后此断言随该文件自然钉在 V4 名上。
+  assert.match(extMarket, /market-v4-status\.json|market-status\.json/, '状态文件名（V4 命名空间）');
 });
 
 test('[MKT-CHIP-2] 主桥与扩展宿主：open-ext-view 白名单放行 market', () => {
@@ -84,4 +87,33 @@ test('[MKT-CHIP-5] 视格与接线：06 分片芯片样式与台账功能行', (
   assert.doesNotMatch(S06, /\.zu-mkt-chip \.zu-mkt-up|\.zu-mkt-chip \.zu-mkt-down|data-zu-mkt-cm/, '着色 CSS 整批移除（方向只靠三角）');
   /* v661「行情芯片改浮层自绘」与 v674「行情芯片方向三角」台账行随 #849 台账退役消失：
    * 方向三角实现仍在 06 分片（上面四条样式钉），版本合法性统一由 ReleaseLedgerTests 守护 */
+});
+
+/* [MKT-CHIP-6] V4 载荷形状门（契约 B：chip.{text,tooltip,mode,enabled,at,takeover}）：
+ * enabled:false → 不显示（载荷 null → restore 摘除路径）；enabled 缺席（热文件先于冷文件部署）视为启用；
+ * takeover:true（预警临时接管文案）照显——载荷原样透传，文案与三角规则不变。行为锁打在 mktChipPayload 上
+ * （syncMarketChip 的渲染面由 MKT-CHIP-3 的源码契约 + 真机 CDP 验收覆盖）。 */
+test('[MKT-CHIP-6] V4 载荷形状门：enabled:false 不显示、enabled 缺席照常、takeover 照显', () => {
+  const start = S11.indexOf('var ZU_MKT_ANCHOR_FALLBACK');
+  const end = S11.indexOf('function syncMarketChip()');
+  assert.ok(start >= 0 && end > start, '芯片载荷段锚点成立');
+  const payloadSrc = S11.slice(start, end);
+  const run = (status) => {
+    const ctx = { state: { marketSettings: { status } }, zuIcon: () => '<svg></svg>' };
+    vm.runInNewContext(payloadSrc + '\n__out = mktChipPayload();', ctx, { filename: '11-mkt-chip-payload.js' });
+    return ctx.__out;
+  };
+  // enabled:false → null（syncMarketChip 走 restoreMarketChip 摘除）
+  assert.equal(run({ chip: { text: '黄金 1.00', tooltip: 't', enabled: false, takeover: false } }), null, 'enabled:false → 不显示');
+  // enabled 缺席（旧状态文件/热冷文件时序）：判空不误杀，视为启用
+  const legacy = run({ chip: { text: '黄金 1.00', tooltip: 't', mode: 'detail', at: 1 } });
+  assert.ok(legacy && legacy.text === '黄金 1.00', 'enabled 缺席 → 照常显示');
+  // takeover:true（预警临时接管）：文案照显，载荷原样透传（颜色与三角规则不变，浮层不额外改写）
+  const takeover = run({ chip: { text: '⚠ XAUUSD 突破 3800', tooltip: '预警临时接管', enabled: true, takeover: true } });
+  assert.ok(takeover && takeover.text === '⚠ XAUUSD 突破 3800' && takeover.takeover === true, 'takeover 文案照显');
+  // enabled:true 照常
+  assert.ok(run({ chip: { text: '黄金 1.00', tooltip: 't', enabled: true } }).text === '黄金 1.00', 'enabled:true → 显示');
+  // 无文本（含 chip 缺席）→ 不显示（既有形状门）
+  assert.equal(run({ chip: { text: '', enabled: true } }), null, '空文本 → 不显示');
+  assert.equal(run({}), null, 'chip 缺席 → 不显示');
 });

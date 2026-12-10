@@ -1,4 +1,5 @@
 # 市场行情中心（Market Center V3.0）· 总纲与冻结接口
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 主要取代关系：文件命名空间改 `market-v4-*`（配置／状态／锁／凭据请求与回执）与 `<dataPath>/market-v4/credentials.json`（下文 D07′ 及 §4.4 的 V3 文件名、键表作废）；网关协议 v=2、只剩 `peer` 角色（market MCP 与 `mcp` 角色随 NO_MCP 删除）；准入登记表 15 条三档（10 个免 key 源 APPROVED 默认开、tickflow／finnhub 需凭据默认关、bls／twelvedata／jin10 BLOCKED，D08／D32 的「四源」框架作废）；内置目录 126 项；`market_snapshot` 规范分节 11 个、动作约 30 个（下文 §4.3 的分节与 16 动作表作废）；自选 `version:4`、上限 200／高频 12／分组 24；交易时钟、日历多源合并与临近动态 TTL、预警状态机、全球扩展源均已实现（「不在本 PR」清单与 `marketStatus` 恒 unknown 的表述作废）。
 
 > **状态：主干已合并、未发版。** 准入登记表里**新浪、腾讯、东财为 APPROVED（维护者决定，没有供应方书面许可），
 > 金十为 BLOCKED**（2026-12-05 更新，记录见 `specs/market-data-contract.md` §6.0）。发请求要同时满足「模块已启用 +

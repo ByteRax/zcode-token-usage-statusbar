@@ -1,0 +1,41 @@
+[
+ {
+  "id": "bitcoin",
+  "symbol": "btc",
+  "name": "Bitcoin",
+  "market_cap_rank": 1,
+  "current_price": 50123.45,
+  "total_volume": 19086687556.0,
+  "high_24h": 50724.9314,
+  "low_24h": 49421.7217,
+  "price_change_24h": 331.660438,
+  "price_change_percentage_24h": 0.66609,
+  "last_updated": "2026-12-08T23:57:02.000Z"
+ },
+ {
+  "id": "ethereum",
+  "symbol": "eth",
+  "name": "Ethereum",
+  "market_cap_rank": 2,
+  "current_price": 3011.2,
+  "total_volume": 1134309788.92,
+  "high_24h": 3047.3344,
+  "low_24h": 2969.0432,
+  "price_change_24h": -3.272617,
+  "price_change_percentage_24h": -0.10856,
+  "last_updated": "2026-12-08T23:57:02.000Z"
+ },
+ {
+  "id": "ripple",
+  "symbol": "xrp",
+  "name": "XRP",
+  "market_cap_rank": 6,
+  "current_price": 0.81,
+  "total_volume": 261166.28,
+  "high_24h": 0.81972,
+  "low_24h": 0.79866,
+  "price_change_24h": 0.010043,
+  "price_change_percentage_24h": 1.25544,
+  "last_updated": "2026-12-08T23:56:40.000Z"
+ }
+]

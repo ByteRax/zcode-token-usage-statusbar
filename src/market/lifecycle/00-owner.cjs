@@ -14,9 +14,11 @@ var mktCrypto = require("node:crypto");
 var MKT_DIR_MODE = 0o700;
 var MKT_FILE_MODE = 0o600;
 var MKT_OWNER_DESCRIPTOR = "owner.json";
+var MKT_GENERATION_FLOOR = "generation-floor.json";   // 代际地板（S8 第二轮）：描述符链断时同目录代际仍只升不降
 var MKT_AUTH_FILE = "auth";
 var MKT_ENDPOINT_FILE = "gw.sock";
 var MKT_ENDPOINT_SHORT_FILE = "m.s"; // §3.8 超长回退：端点仍在本目录，文件名省 4 字节
+var MKT_SHORT_DIR_PREFIX = "zm-"; // §3.8 短目录回退：<回退根>/zm-<uid>-<sha256(dataPath)[0:12]>/（见 mktResolveMarketDir）
 var MKT_STALE_MARKER_PREFIX = ".stale.";
 var MKT_PLACEHOLDER_MARK = "retire"; // 监听退场占位目录里的标记文件（内容是本进程 pid）
 var MKT_ELECTION_ROUNDS = 4;
@@ -38,15 +40,15 @@ function mktMarketDirOf(dataPath) {
   return mktPath.join(String(dataPath || ""), "market");
 }
 
-// POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限，取客户端里最严的一个：macOS 上 Node 可到 104，
-// 但 MCP 客户端曾是 Python（CPython 的 socket 对 >= 104 字节报 AF_UNIX path too long，实测 103 可连）→ 取 103；
-// MCP 服务已移除，103 保留不放宽——网关 bind/connect 同走此限；Linux sun_path 108 取 107。
+// POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限：macOS 取 103、Linux sun_path 108 取 107——保守值，
+// 带 NUL 结尾、任何本机工具都连得上（macOS 上 Node 可到 104，那是靠不结尾的写法）。市场 MCP 已删除，这个上限
+// 不再是为它保留的，只是没有放宽的理由；网关 bind/connect 同走此限。
 function mktSocketPathMaxBytes() {
   return process.platform === "darwin" ? 103 : 107;
 }
 
-// 端点路径的唯一判定点（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false
-// （调用方不启用网关、不建目录、不写文件，诊断记 endpoint-too-long；不回退 loopback、不写半截路径）。
+// 单个目录里的端点路径判定（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false。
+// 用哪个目录由 mktResolveMarketDir 决定（数据目录放不下时回退短目录）；两边都放不下才是 endpoint-too-long。
 // → { fits:true, endpoint } | { fits:false, endpoint:"" }
 function mktEndpointForDir(dir) {
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
@@ -56,18 +58,118 @@ function mktEndpointForDir(dir) {
   return { fits: false, endpoint: "" };
 }
 
-function mktPrepareMarketDir(dir) {
+// ---- 目录可信校验（工作包 ENGINE 分册：POSIX 短 socket 放在当前用户 0700 私有目录，验证 owner、mode、symlink）----
+// auth 与 owner.json 都写在这个目录里，所以整条路径都要可信：从根逐级看到目录本身，每一级必须是目录、属主是 root 或本人、
+// 不被 group/other 改写——唯一例外是 root 所有＋sticky 的公共目录（/tmp、/var/folders 这一类，谁都不能换别人的条目）。
+// 祖先里的符号链接只认 root / 本人的，链接目标再过一遍；目录本身必须是真目录（lstat 不跟随：链接能把 socket 目录指到别处）。
+// 当前进程的 uid；没有 getuid 的平台为 null（那里的引擎不启动；判空 = 不看属主，只看权限位）
+function mktSelfUid() {
+  return typeof process.getuid === "function" ? process.getuid() : null;
+}
+
+// 单级祖先目录的可信判定。statLike = lstat/stat 结果（不含「是不是符号链接」，那一步调用方先看）。
+// → null 可信 | "not_a_directory" | "owner"（属主既不是 root 也不是本人）| "writable"（group/other 可写，且不是 root＋sticky）
+function mktDirTrustOf(statLike, uid) {
+  if (!statLike || typeof statLike.isDirectory !== "function" || !statLike.isDirectory()) return "not_a_directory";
+  if (uid != null && statLike.uid !== 0 && statLike.uid !== uid) return "owner";
+  if (((statLike.mode & 0o022) !== 0) && !(statLike.uid === 0 && (statLike.mode & 0o1000) !== 0)) return "writable";
+  return null;
+}
+
+// 末级目录（放 auth 的那一级）的判定：必须是真目录（lstat 结果——符号链接落 not_a_directory），且是本人所有。
+// → null 可信 | "not_a_directory" | "dir_owner"
+function mktFinalDirTrustOf(statLike, uid) {
+  if (!statLike || typeof statLike.isDirectory !== "function" || !statLike.isDirectory()) return "not_a_directory";
+  if (uid != null && statLike.uid !== uid) return "dir_owner";
+  return null;
+}
+
+// 整条路径的逐级校验。stopAtMissing = true 时走到第一个不存在的分量就停（建目录之前先查：来路不明的目录下面连目录都不建）。
+// → { ok:true } | { ok:false, reason }；reason 取 not_a_directory | dir_ancestor（某级祖先不可信）| dir_owner（目录本身不是本人的）
+function mktDirTrust(dir, uid, stopAtMissing) {
+  var parts = mktPath.resolve(String(dir)).split("/");
+  var last = -1;
+  for (var i = 0; i < parts.length; i++) if (parts[i]) last = i;
+  var cur = "";
+  for (var j = 0; j <= last; j++) {
+    if (!parts[j]) continue;
+    cur += "/" + parts[j];
+    var st;
+    try {
+      st = mktFs.lstatSync(cur);
+    } catch (e) {
+      if (stopAtMissing && e && e.code === "ENOENT") return { ok: true };
+      return { ok: false, reason: "not_a_directory" };
+    }
+    if (j === last) {
+      var own = mktFinalDirTrustOf(st, uid);
+      return own ? { ok: false, reason: own } : { ok: true };
+    }
+    if (st.isSymbolicLink()) {
+      if (uid != null && st.uid !== 0 && st.uid !== uid) return { ok: false, reason: "dir_ancestor" };
+      var target = null;
+      try { target = mktFs.statSync(cur); } catch (e2) { /* 断链：下面按不是目录处理 */ }
+      var linkBad = target ? mktDirTrustOf(target, uid) : "not_a_directory";
+      if (linkBad) return { ok: false, reason: linkBad === "not_a_directory" ? "not_a_directory" : "dir_ancestor" };
+      continue;
+    }
+    var bad = mktDirTrustOf(st, uid);
+    if (bad) return { ok: false, reason: bad === "not_a_directory" ? "not_a_directory" : "dir_ancestor" };
+  }
+  return { ok: true };
+}
+
+// 目录就绪 = 建出来（递归、0700）＋整条路径可信＋权限位恰好 0700（不符 chmod 一次，失败即禁用）。
+// 任何一步不满足都不启用网关（fail-closed）：不改别人的目录、不在来路不明的目录里写 auth / owner.json。
+// opts.uid 仅供用例注入（验证「目录属主不是本人」的分支——测试进程没法 chown）；生产不传，取当前进程的 uid。
+// → { ok:true } | { ok:false, reason }；reason 另有 mkdir/chmod 的 errno（EACCES 等）或 dir_mode
+function mktPrepareMarketDir(dir, opts) {
+  var uid = opts && opts.uid != null ? opts.uid : mktSelfUid();
   try {
+    var pre = mktDirTrust(dir, uid, true);
+    if (!pre.ok) return pre;
     mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
-    var st = mktFs.lstatSync(dir); // 不跟随符号链接：market/ 被预置成指向别处的链接时不启用，下面的 chmod 也不会落到目标目录
-    if (!st.isDirectory()) return { ok: false, reason: "not_a_directory" };
+    var trust = mktDirTrust(dir, uid, false);
+    if (!trust.ok) return trust;
+    var st = mktFs.lstatSync(dir);
     if ((st.mode & 0o777) !== MKT_DIR_MODE) {
       try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
     }
     return { ok: true };
-  } catch (e) {
-    return { ok: false, reason: (e && e.code) || "mkdir_failed" };
+  } catch (e2) {
+    return { ok: false, reason: (e2 && e2.code) || "mkdir_failed" };
   }
+}
+
+// ---- 端点目录判定（架构分册 §3.8；V4 增补短目录回退，工作包 R13「长路径阻塞 → 短路径候选」）----
+//   1. <dataPath>/market 放得下（gw.sock，其次 m.s）→ 用它：与旧版同一目录，混跑的旧实例找得到同一份描述符；
+//   2. 放不下 → 回退到 <回退根>/zm-<uid>-<sha256(dataPath)[0:12]>/：同一 dataPath 的各实例算出同一路径（靠它找到同一份
+//      描述符），不同用户、不同 dataPath 互不相干。回退根缺省是系统临时目录（macOS 上是本人专用的 0700 目录；Linux 上
+//      通常是个公共目录，回退目录自身 0700、名字带 uid）。此前走到这里直接不启用——主目录稍长的用户整个行情模块不可用；
+//   3. 仍放不下 → fits:false：调用方不启用网关、不建目录、不写文件（endpoint-too-long），不回退 loopback、不写半截路径。
+// 纯路径计算，不落盘（建目录与可信校验在 mktPrepareMarketDir）。shortRoot 缺省 = 系统临时目录；测试可注入，传 null 关闭回退。
+// → { fits:true, dir, endpoint, kind } | { fits:false, dir:"", endpoint:"", kind:"" }
+//   kind：data（<dataPath>/market/gw.sock）| data-short-name（<dataPath>/market/m.s）| short-dir（短目录回退）
+function mktShortRootDefault() {
+  return mktPath.resolve(require("node:os").tmpdir());
+}
+
+function mktShortDirName(dataPath) {
+  var uid = mktSelfUid();
+  var h = mktCrypto.createHash("sha256").update(mktPath.resolve(String(dataPath)), "utf8").digest("hex").slice(0, 12);
+  return MKT_SHORT_DIR_PREFIX + (uid == null ? "" : String(uid) + "-") + h;
+}
+
+function mktResolveMarketDir(dataPath, shortRoot) {
+  var primary = mktMarketDirOf(dataPath);
+  var p = mktEndpointForDir(primary);
+  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name" };
+  var root = shortRoot === undefined ? mktShortRootDefault() : shortRoot;
+  if (root == null || root === "") return { fits: false, dir: "", endpoint: "", kind: "" };
+  var alt = mktPath.join(mktPath.resolve(String(root)), mktShortDirName(dataPath));
+  var a = mktEndpointForDir(alt);
+  if (!a.fits) return { fits: false, dir: "", endpoint: "", kind: "" };
+  return { fits: true, dir: alt, endpoint: a.endpoint, kind: "short-dir" };
 }
 
 // 原子写（tmp + rename；Windows 上 rename 目标存在会失败，按 extension-main.cjs 先例重试）
@@ -109,6 +211,24 @@ function mktReadDescriptor(dir) {
   } catch (e) {
     return null;
   }
+}
+
+// 代际地板：确认 ownership 成功后写、confirm 时读。损坏 / 缺失按 0（与描述符缺失同口径）；写失败尽力而为——
+// 地板丢了最多退回「描述符链」口径，不阻塞确认（S8 第二轮：视图水位线锁死的引擎根因）
+function mktReadGenerationFloor(dir) {
+  try {
+    var parsed = JSON.parse(mktFs.readFileSync(mktPath.join(dir, MKT_GENERATION_FLOOR), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.v !== 1) return 0;
+    return typeof parsed.floor === "number" && parsed.floor >= 0 ? Math.floor(parsed.floor) : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function mktWriteGenerationFloor(dir, floor) {
+  try {
+    mktAtomicWriteFileSync(mktPath.join(dir, MKT_GENERATION_FLOOR), JSON.stringify({ v: 1, floor: floor }) + "\n", MKT_FILE_MODE);
+  } catch (e) { /* 尽力 */ }
 }
 
 function mktWriteAuthFileSync(dir, token) {
@@ -344,7 +464,8 @@ async function mktConfirmOwnership(ctx) {
   var ino = mktEndpointIno(ctx.endpoint); // listen 后立即记录（前置条件 3 的基准）
   if (ino == null) return { ok: false, reason: "endpoint_vanished" };
   var prev = ctx.generationBase;
-  var generation = (prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0) + 1;
+  var floor = mktReadGenerationFloor(ctx.dir);
+  var generation = Math.max(prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0, floor) + 1;
   var written = mktWriteDescriptorSync(
     ctx.dir,
     { v: 1, protocolVersion: MKT_PROTOCOL_VERSION, instanceId: ctx.instanceId, generation: generation, endpoint: ctx.endpoint, startedAt: Math.floor(ctx.now() / 1000), state: "owner" }
@@ -354,6 +475,7 @@ async function mktConfirmOwnership(ctx) {
   if (!back || back.instanceId !== ctx.instanceId) return { ok: false, reason: "descriptor_readback_failed" };
   if (mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; // 前置条件 3：inode 自守
   if (!mktWriteAuthFileSync(ctx.dir, ctx.token)) return { ok: false, reason: "auth_write_failed" }; // 前置条件 5
+  mktWriteGenerationFloor(ctx.dir, generation);   // 全部前置条件过了才落地板：失败的确认不抬
   return { ok: true, generation: generation, ino: ino };
 }
 

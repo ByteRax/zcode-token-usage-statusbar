@@ -1,6 +1,8 @@
 "use strict";
 /* 主进程业务域 market-settings：行情设置主进程桥（D07′；原 inject-main.cjs 的 market settings 区块）。
- * 配置与状态文件都在运行目录（market-config.json / market-status.json），与行情扩展共一把锁；
+ * Market V4.0（契约 B，specs/market-v4-bridge-contract.md §8）：配置与状态文件都在运行目录
+ * （market-v4-config.json / market-v4-status.json），与行情扩展共一把锁 market-v4-config.json.lock；
+ * V3 文件（market-config.json 等）互不相干：不读、不写、不删除，临时文件前缀与目录监听过滤同切 V4。
  * 域内状态只有目录监听与去抖/重试定时器句柄，没有需要跨代交接的东西。由 main-supervisor.cjs 按代际装配、
  * 经 ready 清单热换。原内核顶层的启动调用 zuMarketWatchStart() 挪进 activate()。
  * 换代：排水先收监听面（去抖/重试定时器与 watcher），再等已受理的写走完锁内读改写（上限 3 秒，超时推迟
@@ -8,27 +10,69 @@
  * 重建监听并补推一帧，新代 replay 补推一帧，排水窗口里漏掉的文件事件由此补齐。
  * 定时器口径：去抖与慢重试排的是新工作，用作用域定时器（排水期不触发）；锁等待是已受理操作自己的等待，
  * 用操作定时器 opTimeout（排水期照常重试）。
- * 下方实现逐字节取自内核，差异只有：锁等待改用 opTimeout、fs.watch 与 watcher 的 error 监听改经 scope 登记、
- * zuMarketWatchStop 里关 watcher 的一行改为经作用域出册关闭（只关一次，账本归零）、文末补模块导出。 */
+ * 配置归一口径照契约 §8.1（与挂载 normalizeMarketConfig 同口径，跨层一致性由 tests/market-settings-roundtrip.test.cjs
+ * 对撞）；单键非法回该键默认（诊断归挂载 settings 分节的 config.diagnostics，域内不落日志避免推送期刷屏）。
+ * 准入镜像与 src/market/providers/01-admission.cjs 的 15 条登记表同源（一致性由 inject-market-settings.test.cjs
+ * 对构建产物 market-engine.cjs 的 PROVIDER_ADMISSION / PROVIDER_DEFAULTS 锁定）。 */
 const { LOG, fs, path, setTimeout, opTimeout, clearTimeout, scope, deps: { randomBytes, HERE, webContents, isMainWindowState, isLocalHostPage, deliverPluginRequest, pushPluginState } } = __zusageBind(module);
 
-/* ---------- market settings (D07′)：行情配置的主进程桥 ----------
- * 配置与状态落在运行目录 market-config.json / market-status.json（与 ext-open-request.json 同一 HERE），
- * 与行情扩展共一把锁 market-config.json.lock（§2.2：独占创建写 pid，异步重试等待，残留按 mtime 判）。
- * 深度校验归行情扩展；这里只做浅校验与「文件里的值叠在默认值上」的回显，不认识的键不回显也不删。 */
-const MARKET_CFG_NAME = "market-config.json";
-const MARKET_STATUS_NAME = "market-status.json";
-const MARKET_LOCK_NAME = "market-config.json.lock";
-const MARKET_PROVIDER_IDS = ["sina", "tencent", "eastmoney", "jin10"];
-/* 登记状态镜像（ADR D27）：与行情扩展挂载层的 ADMISSION / 引擎 PROVIDER_ADMISSION 同源（一致性由 MC-PROD-05 锁定）。
+/* ---------- market settings (D07′)：行情配置的主进程桥（Market V4.0，契约 B） ----------
+ * 配置与状态落在运行目录 market-v4-config.json / market-v4-status.json（与 ext-open-request.json 同一 HERE），
+ * 与行情扩展共一把锁 market-v4-config.json.lock（§2.2：独占创建写 pid，异步重试等待，残留按 mtime 判）。
+ * V3 文件（market-config.json / market-status.json / market-credential-request.json 等）不读、不写、不删除。
+ * 深度校验归行情扩展；这里只做浅校验与「文件里的值叠在默认值上」的回显，不认识的键不回显也不删。
+ * 四张 V4 登记表用 var 声明：一致性用例经切片沙箱直读（const 不会落成沙箱全局）。 */
+var MARKET_CFG_NAME = "market-v4-config.json";
+var MARKET_STATUS_NAME = "market-v4-status.json";
+var MARKET_LOCK_NAME = "market-v4-config.json.lock";
+/* 准入登记镜像（V4-03）：与 src/market/providers/01-admission.cjs 的 15 条登记表同源——
+ * 10 个免 key 且实测通过的 APPROVED 源、2 个需凭据的 APPROVED 源（tickflow/finnhub）、3 个 BLOCKED 源
+ * （bls/twelvedata/jin10，金十随 NO_MCP 退役为 BLOCKED 离线参考）。
  * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
-const MARKET_PROVIDER_ADMISSION_MIRROR = { sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", jin10: "APPROVED" };   // 2026-12-07 金十改用户自备 Token 模式准入（与 src/market/providers/01-admission.cjs 同步改，一致性由 MC-PROD-05 锁定）；未设 Token 时扩展状态文件的生效准入仍是 BLOCKED，开关到不了这里
-const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];   /* v669：MCP 第二道门移除（ADR D34），market_mcp_enabled 不再是已知键（旧文件里的存量键读取方忽略、写回原样保留） */
-const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "hidden"], market_color_mode: ["cn", "intl"] };
+var MARKET_PROVIDER_ADMISSION_MIRROR = {
+  sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED",
+  coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED", ustreasury: "APPROVED",
+  fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED",
+  tickflow: "APPROVED", finnhub: "APPROVED",
+  bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "BLOCKED",
+};
+/* 「APPROVED 且需凭据」的源：market-credential-write 只认这两个 id，其它 → invalid-input（契约 §4 credential.set）。 */
+var MARKET_PROVIDER_NEEDS_CREDENTIAL = { tickflow: true, finnhub: true };
+/* 引擎 13 个能力（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A）：market_routes 能力名白名单。 */
+var MARKET_CAPABILITIES = ["instrument.search", "quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
+  "calendar.economic", "news.feed", "news.search", "chart.ohlc", "macro.series", "fundamental.snapshot",
+  "calendar.trading", "trading.clock"];
+/* 自选精选预设（契约 §8「首次启动」；ADR §2 例）：8 项、highFreq [XAUUSD]、内置组 indices/metals/crypto。
+ * 只在 market_watchlist 键缺失（首次启动）时用；键存在但结构非法 → 空自选（绝不静默换成预设覆盖用户数据）。
+ * 声明为函数返回新副本：归一结果不与共享表别名（外部改了返回值不能污染预设）。 */
+var MARKET_WATCHLIST_PRESET = {
+  version: 4, revision: 0,
+  groups: [
+    { id: "indices", name: "指数", builtin: true },
+    { id: "metals", name: "贵金属", builtin: true },
+    { id: "crypto", name: "加密", builtin: true },
+  ],
+  items: [
+    "commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "index:SSE:000001",
+    "index:HKEX:HSI", "index:US:SPX", "fx:USD:JPY", "crypto:spot:BTCUSD", "macro:US:DGS10",
+  ],
+  highFreq: ["commodity:spot:XAUUSD"],
+  memberships: {
+    indices: ["index:SSE:000001", "index:HKEX:HSI", "index:US:SPX"],
+    metals: ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD"],
+    crypto: ["crypto:spot:BTCUSD"],
+  },
+};
+var MARKET_PROVIDER_IDS = Object.keys(MARKET_PROVIDER_ADMISSION_MIRROR);
+var MARKET_INSTRUMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // 契约 §8.1 资产 ID 形状
+var MARKET_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;                 // 契约 §8.1 groupId 形状
+var MARKET_GROUP_RESERVED = { all: true };                             // 保留字（__proto__/constructor/prototype 是原型链键，另行排除）
+const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];
+const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "rotate", "hidden"], market_color_mode: ["cn", "intl"] };   // rotate＝轮播已关注资产（与挂载同口径）
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
-const MARKET_CRED_REQ_NAME = "market-credential-request.json";
-const MARKET_CRED_ACK_NAME = "market-credential-ack.json";
+const MARKET_CRED_REQ_NAME = "market-v4-credential-request.json";
+const MARKET_CRED_ACK_NAME = "market-v4-credential-ack.json";
 const MARKET_CRED_ACK_WAIT_MS = 5000;
 function zuMarketSleep(ms) { return new Promise((r) => opTimeout(r, ms)); }
 function zuMarketCfgPath(dir) { return path.join(dir, MARKET_CFG_NAME); }
@@ -110,7 +154,9 @@ async function zuMarketWithLock(dir, fn, opts) {
     zuMarketReleaseLock(dir, got);
   }
 }
-/* patch 浅校验（扩展归一化的子集，§3）：未知键列入 invalidKeys 整体拒绝；类型/枚举/范围错误指名键。 */
+/* patch 浅校验（契约 §8.1 白名单收口为 10 键）：未知键列入 invalidKeys 整体拒绝；类型/枚举/范围错误指名键。
+ * 预警规则（market_alerts）、书签（market_bookmarks）、自定义资产（market_instruments_custom）、
+ * 同意记录（market_provider_consents）不开放给面板直写——出现即整体 invalid-input。 */
 function zuMarketValidatePatch(patch) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, status: "invalid-input", error: "patch must be an object" };
   const known = MARKET_BOOL_KEYS.concat(["market_chip_instrument", "market_chip_mode", "market_color_mode",
@@ -125,7 +171,8 @@ function zuMarketValidatePatch(patch) {
   if (patch.market_refresh_base_seconds !== undefined &&
       (typeof patch.market_refresh_base_seconds !== "number" || !Number.isFinite(patch.market_refresh_base_seconds) ||
        patch.market_refresh_base_seconds < 30 || patch.market_refresh_base_seconds > 120)) bad.push("market_refresh_base_seconds");
-  if (patch.market_chip_instrument !== undefined && typeof patch.market_chip_instrument !== "string") bad.push("market_chip_instrument");
+  if (patch.market_chip_instrument !== undefined &&
+      (typeof patch.market_chip_instrument !== "string" || !MARKET_INSTRUMENT_ID_RE.test(patch.market_chip_instrument))) bad.push("market_chip_instrument");
   if (patch.market_providers !== undefined) {
     const prov = patch.market_providers;
     let badProv = !prov || typeof prov !== "object" || Array.isArray(prov);
@@ -137,47 +184,143 @@ function zuMarketValidatePatch(patch) {
     }
     if (badProv) bad.push("market_providers");
   }
-  for (const k of ["market_routes", "market_watchlist"]) {
-    if (patch[k] !== undefined && (!patch[k] || typeof patch[k] !== "object" || Array.isArray(patch[k]))) bad.push(k);
-    else if (patch[k] !== undefined) {
+  if (patch.market_routes !== undefined) {
+    const routes = patch.market_routes;
+    if (!routes || typeof routes !== "object" || Array.isArray(routes)) bad.push("market_routes");
+    else {
       let size = MARKET_OBJ_MAX_CHARS + 1;
-      try { size = JSON.stringify(patch[k]).length; } catch (e) { /* 超深嵌套序列化会抛：按超限处理 */ }
-      if (size > MARKET_OBJ_MAX_CHARS) bad.push(k);
+      try { size = JSON.stringify(routes).length; } catch (e) { /* 超深嵌套序列化会抛：按超限处理 */ }
+      let badRoutes = size > MARKET_OBJ_MAX_CHARS;
+      if (!badRoutes) {
+        for (const cap of Object.keys(routes)) {
+          const arr = routes[cap];
+          if (MARKET_CAPABILITIES.indexOf(cap) < 0 || !Array.isArray(arr) || arr.length > 8) { badRoutes = true; break; }
+          for (let i = 0; i < arr.length; i++) {
+            if (typeof arr[i] !== "string") { badRoutes = true; break; }
+          }
+          if (badRoutes) break;
+        }
+      }
+      if (badRoutes) bad.push("market_routes");
+    }
+  }
+  if (patch.market_watchlist !== undefined) {
+    if (!patch.market_watchlist || typeof patch.market_watchlist !== "object" || Array.isArray(patch.market_watchlist)) bad.push("market_watchlist");
+    else {
+      let size = MARKET_OBJ_MAX_CHARS + 1;
+      try { size = JSON.stringify(patch.market_watchlist).length; } catch (e) { /* 超深嵌套序列化会抛：按超限处理 */ }
+      if (size > MARKET_OBJ_MAX_CHARS) bad.push("market_watchlist");
     }
   }
   if (bad.length) return { ok: false, status: "invalid-input", error: "invalid market config keys: " + bad.join(","), keys: bad };
   return null;
 }
-/* 回显归一（§3「文件里的值叠在默认值上」，口径随扩展 normalizeMarketConfig）：缺键/非法回默认；
- * market_providers / market_routes / market_watchlist 容忍 JSON 字符串形态（兼容期）。 */
-function zuMarketNormalizeConfig(raw) {
-  const src = raw && typeof raw === "object" && !Array.isArray(raw) && raw.version === 1 ? raw : {};   // version 不是 1（含缺失）→ 整份按默认（§2.1）
-  const boolKey = (k, dflt) => (typeof src[k] === "boolean" ? src[k] : dflt);
-  const strKey = (k, dflt) => (typeof src[k] === "string" && src[k] ? src[k] : dflt);
-  const enumKey = (k, dflt) => (typeof src[k] === "string" && MARKET_ENUM_KEYS[k].indexOf(src[k]) >= 0 ? src[k] : dflt);
-  const objKey = (k, dflt) => {
-    let v = src[k];
-    if (typeof v === "string") { try { v = JSON.parse(v); } catch (e) { return dflt; } }
-    return v && typeof v === "object" && !Array.isArray(v) ? v : dflt;
+/* 自选浅投影（契约 §8.1 market_watchlist）：items ≤200 个 ID、highFreq ≤12 ⊂ items、
+ * groups ≤24 个 {id,name,builtin?}（groupId 形状/保留字/组名去空白 ≤32）、memberships 组 id ⊆ groups、
+ * 成员 ⊆ items；revision 整数 ≥0 否则 0。
+ * missing=true（键缺失，首次启动）→ 精选预设；键存在但结构非法 → 空自选（绝不静默换成预设覆盖用户数据）。 */
+function zuMarketWatchlistEmpty(rev) {
+  return { version: 4, revision: rev >= 0 ? rev : 0, items: [], highFreq: [], groups: [], memberships: {} };
+}
+function zuMarketWatchlistPreset() {
+  const p = MARKET_WATCHLIST_PRESET;
+  const memberships = {};
+  for (const k of Object.keys(p.memberships)) memberships[k] = p.memberships[k].slice();
+  return {
+    version: 4, revision: 0,
+    groups: p.groups.map((g) => Object.assign({}, g)),
+    items: p.items.slice(),
+    highFreq: p.highFreq.slice(),
+    memberships: memberships,
   };
-  const providers = {};
-  /* 2026-12-07 维护者决定「已准入的数据源默认开启」：三个 APPROVED 源默认开，金十仍默认关
-   * （凭用户自备 Token，设好 Token 后在面板显式开启一次）。文件里的显式值照旧覆盖默认，
-   * 手动关过的源不受影响；口径与扩展 normalizeMarketConfig 同款（MC-PROD-05）。 */
-  for (const id of MARKET_PROVIDER_IDS) providers[id] = { enabled: id !== "jin10" };
-  const provRaw = objKey("market_providers", null);
-  if (provRaw) {
-    for (const id of MARKET_PROVIDER_IDS) {
-      const v = provRaw[id];
-      if (v && typeof v === "object" && typeof v.enabled === "boolean") providers[id].enabled = v.enabled;
+}
+function zuMarketNormalizeWatchlist(v, missing) {
+  if (missing) return zuMarketWatchlistPreset();
+  if (!v || typeof v !== "object" || Array.isArray(v)) return zuMarketWatchlistEmpty(0);
+  const items = [];
+  const inItems = {};
+  if (Array.isArray(v.items)) {
+    for (const it of v.items) {
+      if (typeof it !== "string" || !MARKET_INSTRUMENT_ID_RE.test(it) || inItems[it]) continue;
+      inItems[it] = true; items.push(it);
+      if (items.length >= 200) break;
     }
   }
-  /* 逐源同意记录（ADR D27，2026-12-06 新增）：{"<源id>":{admission,at}}，写入方维护、页面不能直写；
-   * 归一口径与扩展 normalizeMarketConfig 同款：对象、源 id 白名单、值 {admission:非空 string ≤16, at:正有限数}，
-   * 非法键忽略。 */
+  const highFreq = [];
+  if (Array.isArray(v.highFreq)) {
+    for (const it of v.highFreq) {
+      if (typeof it !== "string" || !inItems[it] || highFreq.indexOf(it) >= 0) continue;
+      highFreq.push(it);
+      if (highFreq.length >= 12) break;
+    }
+  }
+  const groups = [];
+  const groupIds = {};
+  if (Array.isArray(v.groups)) {
+    for (const g of v.groups) {
+      if (!g || typeof g !== "object" || Array.isArray(g)) continue;
+      const gid = typeof g.id === "string" ? g.id : "";
+      /* 保留字按自有键判（hasOwnProperty）：不能让 "constructor" 等原型链键误命中，也不能漏掉它们 */
+      if (!MARKET_GROUP_ID_RE.test(gid) || Object.prototype.hasOwnProperty.call(MARKET_GROUP_RESERVED, gid) ||
+          gid === "__proto__" || gid === "constructor" || gid === "prototype" || groupIds[gid]) continue;
+      const name = typeof g.name === "string" ? g.name.replace(/^\s+|\s+$/g, "") : "";
+      if (!name || name.length > 32) continue;
+      const out = { id: gid, name: name };
+      if (g.builtin === true) out.builtin = true;
+      groups.push(out); groupIds[gid] = true;
+      if (groups.length >= 24) break;
+    }
+  }
+  const memberships = {};
+  const m = v.memberships;
+  if (m && typeof m === "object" && !Array.isArray(m)) {
+    for (const gid of Object.keys(m)) {
+      if (!groupIds[gid]) continue;   // 悬空 memberships（组不存在）丢弃
+      const arr = Array.isArray(m[gid]) ? m[gid] : [];
+      const members = [];
+      for (const it of arr) {
+        if (typeof it !== "string" || !inItems[it] || members.indexOf(it) >= 0) continue;
+        members.push(it);
+      }
+      memberships[gid] = members;
+    }
+  }
+  const rev = typeof v.revision === "number" && Number.isInteger(v.revision) && v.revision >= 0 ? v.revision : 0;
+  return { version: 4, revision: rev, items: items, highFreq: highFreq, groups: groups, memberships: memberships };
+}
+/* 回显归一（契约 §8.1「文件里的值叠在默认值上」，与挂载 normalizeMarketConfig 同口径）：
+ * version 不是 4（含缺失）→ 整份按默认；schema 键只写不强制读；单键非法回该键默认；
+ * 未知顶层键不回显（写入方写回时原样保留）。 */
+function zuMarketNormalizeConfig(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) && raw.version === 4 ? raw : {};   // version 不是 4 → 整份按默认（契约 B）
+  const boolKey = (k, dflt) => (typeof src[k] === "boolean" ? src[k] : dflt);
+  const enumKey = (k, dflt) => (typeof src[k] === "string" && MARKET_ENUM_KEYS[k].indexOf(src[k]) >= 0 ? src[k] : dflt);
+  const chipInstrument = typeof src.market_chip_instrument === "string" && MARKET_INSTRUMENT_ID_RE.test(src.market_chip_instrument)
+    ? src.market_chip_instrument : "commodity:spot:XAUUSD";
+  const chipMode = (() => {
+    const v = src.market_chip_mode;
+    if (MARKET_ENUM_KEYS.market_chip_mode.indexOf(v) >= 0) return v;
+    if (v === "events") return "fixed";   // V3 档位降级为 fixed（契约 §8.1）；rotate 自 V4 起是合法的轮播档
+    return "detail";
+  })();
+  /* 数据源默认启用（PROVIDER_DEFAULTS 同口径）：10 个免 key APPROVED 源开，tickflow/finnhub（需凭据）
+   * 与 BLOCKED 源关；文件里的显式值照旧覆盖默认，手动关过的源不受影响。只认登记内 id，未知 id 忽略。 */
+  const providers = {};
+  for (const id of MARKET_PROVIDER_IDS) {
+    providers[id] = { enabled: MARKET_PROVIDER_ADMISSION_MIRROR[id] === "APPROVED" && MARKET_PROVIDER_NEEDS_CREDENTIAL[id] !== true };
+  }
+  const provRaw = src.market_providers;
+  if (provRaw && typeof provRaw === "object" && !Array.isArray(provRaw)) {
+    for (const id of MARKET_PROVIDER_IDS) {
+      const v = provRaw[id];
+      if (v && typeof v === "object" && !Array.isArray(v) && typeof v.enabled === "boolean") providers[id].enabled = v.enabled;
+    }
+  }
+  /* 逐源同意记录：{"<源id>":{admission,at}}，写入方维护、页面不能直写；对象、源 id 白名单、
+   * 值 {admission:非空 string ≤16, at:正有限数}，非法键忽略。 */
   const consents = {};
-  const consentsRaw = objKey("market_provider_consents", null);
-  if (consentsRaw) {
+  const consentsRaw = src.market_provider_consents;
+  if (consentsRaw && typeof consentsRaw === "object" && !Array.isArray(consentsRaw)) {
     for (const id of Object.keys(consentsRaw)) {
       if (MARKET_PROVIDER_IDS.indexOf(id) < 0) continue;
       const rec = consentsRaw[id];
@@ -193,29 +336,33 @@ function zuMarketNormalizeConfig(raw) {
     if (v === undefined || v === null || v === "") return 30;
     v = typeof v === "number" ? v : Number(v);
     if (!Number.isFinite(v)) return 30;
-    return Math.min(120, Math.max(30, v));   // 范围与扩展侧同款钳 [30,120]
+    return Math.min(120, Math.max(30, v));   // 范围与挂载侧同款钳 [30,120]
   })();
-  /* 自选（D25）：对象整键透传（内容深度归扩展校验），只有 revision 由归一口径补齐——
-   * 整数 ≥0 保留，缺失/非法容忍 → 0（与扩展 normalizeMarketConfig 同口径，两侧一致）。 */
-  const watchlist = (() => {
-    const dflt = { version: 1, items: [], highFreq: [], groups: {}, revision: 0 };
-    const v = objKey("market_watchlist", null);
-    if (!v) return dflt;
-    const out = Object.assign({}, v);
-    out.revision = typeof v.revision === "number" && Number.isInteger(v.revision) && v.revision >= 0 ? v.revision : 0;
-    return out;
-  })();
+  /* 路由（契约 §8.1）：能力名须在引擎 13 个能力内、数组 ≤8 个字符串；其余忽略。 */
+  const routes = {};
+  const routesRaw = src.market_routes;
+  if (routesRaw && typeof routesRaw === "object" && !Array.isArray(routesRaw)) {
+    for (const cap of Object.keys(routesRaw)) {
+      if (MARKET_CAPABILITIES.indexOf(cap) < 0) continue;
+      const arr = routesRaw[cap];
+      if (!Array.isArray(arr) || arr.length > 8) continue;
+      let ok = true;
+      for (let i = 0; i < arr.length; i++) { if (typeof arr[i] !== "string") { ok = false; break; } }
+      if (ok) routes[cap] = arr.slice();
+    }
+  }
+  const watchlist = zuMarketNormalizeWatchlist(src.market_watchlist, !("market_watchlist" in src));
   return {
     market_enabled: boolKey("market_enabled", false),
     market_nav_enabled: boolKey("market_nav_enabled", true),
     market_chip_enabled: boolKey("market_chip_enabled", true),
-    market_chip_instrument: strKey("market_chip_instrument", "commodity:spot:XAUUSD"),
-    market_chip_mode: enumKey("market_chip_mode", "fixed"),
+    market_chip_instrument: chipInstrument,
+    market_chip_mode: chipMode,
     market_color_mode: enumKey("market_color_mode", "cn"),
     market_refresh_base_seconds: refresh,
     market_providers: providers,
     market_provider_consents: consents,
-    market_routes: objKey("market_routes", {}),
+    market_routes: routes,
     market_watchlist: watchlist,
   };
 }
@@ -239,7 +386,7 @@ function zuMarketRenameCorrupt(dir) {
 }
 function zuMarketWriteAtomic(dir, obj) {
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, ".market-config.tmp." + process.pid + "." + Date.now());
+  const tmpPath = path.join(dir, ".market-v4-config.tmp." + process.pid + "." + Date.now());
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(obj), "utf8");
     fs.renameSync(tmpPath, zuMarketCfgPath(dir));
@@ -254,14 +401,15 @@ function zuMarketReadConfig(dir) {
   const loaded = zuMarketLoadRaw(dir);
   return { config: zuMarketNormalizeConfig(loaded.raw), exists: loaded.exists, corrupt: loaded.corrupt };
 }
-/* 写入（§3）：锁内 读 → 合并 → 原子替换；坏文件先改名留证（§2.1）；文件里不认识的键原样保留。 */
+/* 写入（§3）：锁内 读 → 合并 → 原子替换；坏文件先改名留证（§2.1）；文件里不认识的键原样保留。
+ * schema/version 由写入方落笔（契约 B：schema:"raxbox.market.config/4"、version:4）。 */
 function zuMarketApplyPatch(dir, patch) {
   return zuMarketWithLock(dir, () => {
     const loaded = zuMarketLoadRaw(dir);
     if (loaded.corrupt) zuMarketRenameCorrupt(dir);
     /* 用展开而不是 Object.assign：文件里的 __proto__ 只会落成自有数据键，不会改掉 out 的原型；
      * version 不对的旧键不沿用（与读取口径一致，整份按默认）。 */
-    const out = { ...(loaded.raw && loaded.raw.version === 1 ? loaded.raw : {}) };
+    const out = { ...(loaded.raw && loaded.raw.version === 4 ? loaded.raw : {}) };
     for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined) out[k] = patch[k];
     if (patch.market_chip_instrument !== undefined) out.market_chip_instrument = patch.market_chip_instrument;
     if (patch.market_chip_mode !== undefined) out.market_chip_mode = patch.market_chip_mode;
@@ -269,29 +417,20 @@ function zuMarketApplyPatch(dir, patch) {
     if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
     if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;
     if (patch.market_watchlist !== undefined) {
-      /* 自选整键写面与 watch 动作同款纪律（ADR D25，2026-12-06）：结构归一 + 丢弃客户端携带的 revision——
-       * revision 由写入方维护：文件当前值（锁内归一读，非法按 0）+1，只增不清；非法结构按既有键级归一回默认，
-       * revision 同样 current+1。id 形状/条数上限的深度校验仍归行情扩展的归一层，这里只做浅结构投影。 */
-      const wp = patch.market_watchlist;
+      /* 自选整键写面与 watch 动作同款纪律（契约 §8.1）：浅投影升级为 V4 形状 + 丢弃客户端携带的 revision——
+       * revision 由写入方维护：文件当前值（锁内归一读，非法按 0）+1，只增不清；结构非法按空自选落盘，
+       * revision 同样 current+1。深度校验归行情扩展的归一层，这里只做浅结构投影。 */
       const curRev = zuMarketNormalizeConfig(loaded.raw).market_watchlist.revision;
-      const items = Array.isArray(wp.items) ? wp.items.filter((x) => typeof x === "string") : [];
-      const highFreq = Array.isArray(wp.highFreq) ? wp.highFreq.filter((x) => typeof x === "string") : [];
-      let wlGroups = {};
-      if (wp.groups && typeof wp.groups === "object" && !Array.isArray(wp.groups)) {
-        for (const gk of Object.keys(wp.groups)) {
-          if (typeof wp.groups[gk] === "string" && wp.groups[gk] && items.indexOf(gk) >= 0) wlGroups[gk] = wp.groups[gk];
-        }
-      }
-      out.market_watchlist = { version: 1, items, highFreq, groups: wlGroups, revision: curRev + 1 };
+      const projected = zuMarketNormalizeWatchlist(patch.market_watchlist, false);
+      projected.revision = curRev + 1;
+      out.market_watchlist = projected;
     }
     if (patch.market_providers) {
       let prov = out.market_providers;
-      if (typeof prov === "string") { try { prov = JSON.parse(prov); } catch (e) { prov = null; } }
       prov = prov && typeof prov === "object" && !Array.isArray(prov) ? { ...prov } : {};
-      /* 同意记录（ADR D27）：某个源 enabled:false→true 落盘的同一次写事务内，把 consent 记录写成
+      /* 同意记录：某个源 enabled:false→true 落盘的同一次写事务内，把 consent 记录写成
        * 该源当前登记状态（登记镜像）；关到 false 不删记录（保留历史），重新开启覆盖刷新。 */
       let consents = out.market_provider_consents;
-      if (typeof consents === "string") { try { consents = JSON.parse(consents); } catch (e) { consents = null; } }
       consents = consents && typeof consents === "object" && !Array.isArray(consents) ? { ...consents } : {};
       const prior = zuMarketNormalizeConfig(loaded.raw).market_providers;   // 文件现值的逐源启用（锁内读）
       for (const id of Object.keys(patch.market_providers)) {
@@ -305,7 +444,8 @@ function zuMarketApplyPatch(dir, patch) {
       out.market_providers = prov;
       out.market_provider_consents = consents;
     }
-    out.version = 1;
+    out.schema = "raxbox.market.config/4";
+    out.version = 4;
     zuMarketWriteAtomic(dir, out);
     return { config: zuMarketNormalizeConfig(out) };
   });
@@ -314,17 +454,13 @@ function zuMarketResetConfig(dir) {
   return zuMarketWithLock(dir, () => {
     const loaded = zuMarketLoadRaw(dir);
     if (loaded.corrupt) zuMarketRenameCorrupt(dir);
-    const out = { version: 1 };
+    const out = { schema: "raxbox.market.config/4", version: 4 };
     zuMarketWriteAtomic(dir, out);
     return { config: zuMarketNormalizeConfig(out) };
   });
 }
-/* 状态文件（§2.3）只读：statusAt 取文件 mtime；pid 存活按 process.kill(pid,0)（ESRCH 死 / EPERM 活）；
- * 文件缺失或解析失败三值全 null，不当 0 假值。 */
-function zuMarketPidAlive(pid) {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === "EPERM"); }
-}
+/* 状态文件（契约 B：market-v4-status.json）只读：statusAt 取文件 mtime；pid 存活按 process.kill(pid,0)
+ * （ESRCH 死 / EPERM 活）；文件缺失或解析失败三值全 null，不当 0 假值。形状（V4）由挂载写、整包透传。 */
 function zuMarketReadStatus(dir) {
   let st = null, mtime = null;
   try {
@@ -347,7 +483,7 @@ function zuMarketReadMountError() {
   } catch { /* ext-status.json 缺席（零补丁 / 旧扩展）＝无失败原因 */ }
   return null;
 }
-/* 三个动作（§3）：信任门与 resmon 同款（主窗 + 本地页）。主进程是冷文件：旧主进程上这些动作
+/* 四个动作（§3）：信任门与 resmon 同款（主窗 + 本地页）。主进程是冷文件：旧主进程上这些动作
  * 落到 pollPluginRequests 末尾的未知动作兜底回执 {ok:false,error:"unknown action: …"}。 */
 async function handleMarketSettingsRequest(req, wc) {
   const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
@@ -385,14 +521,19 @@ async function handleMarketSettingsRequest(req, wc) {
     }
     return;
   }
-  if (a === "market-credential-write") {   // v669 面板「金十 Token」：凭据不进配置（settings.update 的白名单外），走请求文件交扩展执行
+  if (a === "market-credential-write") {   // V4 面板「按数据源凭据」：凭据不进配置（patch 白名单外），走请求文件交挂载执行
     const b = req.credential;
-    const okShape = !!b && typeof b === "object" &&
+    /* providerId 必须是「APPROVED 且需凭据」的源（tickflow/finnhub），其它 → invalid-input（契约 §8 动作 5）；
+     * token 8–256 字符。回执/超时逻辑不变。 */
+    const okShape = !!b && typeof b === "object" && !Array.isArray(b) &&
+      typeof b.providerId === "string" &&
+      MARKET_PROVIDER_NEEDS_CREDENTIAL[b.providerId] === true &&
+      MARKET_PROVIDER_ADMISSION_MIRROR[b.providerId] === "APPROVED" &&
       (b.action === "clear" || (b.action === "set" && typeof b.token === "string" && b.token.length >= 8 && b.token.length <= 256));
     if (!okShape) { reply({ ok: false, status: "invalid-input", keys: ["credential"] }); return; }
     try {
       const r = await zuMarketCredentialWrite(HERE, b);
-      if (r.ok) zuMarketPushFrame();   // 状态文件随扩展消费更新：主动推一帧，面板与别处立即回填
+      if (r.ok) zuMarketPushFrame();   // 状态文件随挂载消费更新：主动推一帧，面板与别处立即回填
       reply(r);
     } catch (e) {
       LOG("market-credential-write failed:", e.message);
@@ -402,8 +543,9 @@ async function handleMarketSettingsRequest(req, wc) {
   }
   reply({ ok: false, error: "unknown market action" });
 }
-/* 目录监听 → 推送（§3）：market-config.json / market-status.json 变化去抖一帧，推给全部受信窗口。
- * 监听目录本身（原子替换是同目录 rename，盯文件描述符会漏事件）；错误关掉慢重试，监听器只建一份。 */
+/* 目录监听 → 推送（§3）：market-v4-config.json / market-v4-status.json 变化去抖一帧，推给全部受信窗口。
+ * 监听目录本身（原子替换是同目录 rename，盯文件描述符会漏事件）；错误关掉慢重试，监听器只建一份。
+ * V3 文件名不在过滤名单里：旧文件的变化不推帧（契约 B 互不相干）。 */
 let zuMarketWatcher = null;
 let zuMarketWatchTimer = null;
 let zuMarketWatchRetryTimer = null;
@@ -421,7 +563,7 @@ function zuMarketWatchStart() {
   try {
     zuMarketWatcher = scope.watch(HERE, undefined, (_ev, name) => {
       /* 原子替换的 rename 事件在有的平台只报临时文件名，一并放行（那正是配置写入本身） */
-      if (name && name !== MARKET_CFG_NAME && name !== MARKET_STATUS_NAME && String(name).indexOf(".market-config.tmp.") !== 0) return;
+      if (name && name !== MARKET_CFG_NAME && name !== MARKET_STATUS_NAME && String(name).indexOf(".market-v4-config.tmp.") !== 0) return;
       if (zuMarketWatchTimer) return;   // 去抖窗口内的后续事件合并成一帧
       zuMarketWatchTimer = setTimeout(zuMarketPushFrame, MARKET_WATCH_MS);
       if (zuMarketWatchTimer && typeof zuMarketWatchTimer.unref === "function") zuMarketWatchTimer.unref();
@@ -467,7 +609,7 @@ function handleOpenExtViewRequest(req, wc) {
 async function zuMarketCredentialWrite(dir, cred) {
   fs.mkdirSync(dir, { recursive: true });
   const id = Date.now() + "-" + randomBytes(6).toString("hex");
-  const body = { id, action: cred.action, ts: Date.now() };
+  const body = { id, action: cred.action, providerId: cred.providerId, ts: Date.now() };
   if (cred.action === "set") body.token = cred.token;
   const reqPath = path.join(dir, MARKET_CRED_REQ_NAME);
   let tmpPath = "";

@@ -938,16 +938,19 @@ test('精简 chip 档位同步：前导区尚无尺寸不判定；找不到宿�
   assert.equal(noHost.tier(), 0, '保持宽裕档');
 });
 
-/* ---------- 窄宽探针：速度格面文字与测量触发解耦（v728） ----------
+/* ---------- 窄宽探针：速度格面文字与测量触发解耦（v728；v755 低频复核改按内容签名到期） ----------
  * v728 起探针不再以条面 innerHTML 串做测量签名（流式期每次文字刷新都重测）：重测只由「无测量值 / 字体或对齐变化 /
- * 宽档真实溢出 / 距上次测量满 1s」触发，条面重建只记欠账——速度格面的状态切换、计时与速度走字无论怎么变都不构成
- * 重测理由。行为由 tests/overlay-track-geometry.test.cjs 的 v728 用例锁定（内容变化 1s 内不重测、欠账到点只测一次）；
- * 这里只锁源码契约：签名与两条剔除正则已不存在，探针门按四种情形判定。 */
-test('窄宽探针（v728 源码契约）：不再读取条面 innerHTML 做测量签名，重测门按无测量值 / 字体对齐 / 宽档溢出 / 满 1s 四种情形', () => {
+ * 宽档真实溢出 / 距上次测量满 1s 且内容变过（或字体仍在加载）」触发，条面重建只记欠账——速度格面的状态切换、计时与
+ * 速度走字无论怎么变都不构成重测理由（v755 的内容签名跳过速度格）。行为由 tests/overlay-track-geometry.test.cjs 的
+ * v728 / v755 用例锁定（内容变化 1s 内不重测、欠账到点只测一次、悬浮形态静止不重测）；这里只锁源码契约：旧的
+ * innerHTML 签名与两条剔除正则已不存在，探针门按四种情形判定，满 1s 那一档带内容签名条件。 */
+test('窄宽探针（v728/v755 源码契约）：不再读取条面 innerHTML 做测量签名，重测门按无测量值 / 字体对齐 / 宽档溢出 / 满 1s 且内容变过 四种情形', () => {
   const gateAt = source.indexOf('var ovNow0 = shrink < 2 && main.scrollWidth - main.clientWidth > 1;');
   assert.ok(gateAt > 0, '宽档真实溢出判定在场');
-  assert.ok(source.includes('if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt || trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS) {'), '重测门：无测量值 / 字体对齐变化 / 宽档溢出 / 满 1s（时钟回拨负差按到期）');
-  assert.ok(!source.includes('ZU_SPEED_FACE_KEY_RE') && !source.includes('ZU_SPEED_FULL_ATTRS_RE') && !source.includes('measureKey'), '旧的内联签名与剔除正则已移除（速度格面文字不再参与测量触发判定）');
+  assert.ok(source.includes('if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt ||'), '重测门前三档与时钟回拨负差：无条件');
+  assert.ok(source.includes('&& (contentStale || fontsLoading))) {'), '满 1s 那一档带条件：条面内容签名变过，或字体仍在加载');
+  assert.ok(source.includes('if (kid.classList && kid.classList.contains("zu-speed")) continue;'), '内容签名跳过速度格（速度格面文字不参与测量触发判定）');
+  assert.ok(!source.includes('ZU_SPEED_FACE_KEY_RE') && !source.includes('ZU_SPEED_FULL_ATTRS_RE') && !source.includes('measureKey'), '旧的内联签名与剔除正则已移除');
 });
 
 /* ---------- 原地换图标（updateLive 切片） ---------- */

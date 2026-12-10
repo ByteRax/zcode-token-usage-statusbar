@@ -35,7 +35,8 @@ async function mktCliSelftest() {
   check("symbol_mktCreateGateway", typeof mktCreateGateway === "function");
   check("symbol_connectGateway", typeof connectGateway === "function");
   check("symbol_mktCreateLifecycle", typeof mktCreateLifecycle === "function");
-  check("protocol_version", MKT_PROTOCOL_VERSION === 1);
+  // V4：协议 1 → 2（NO_MCP）。同时核对网关片与核心常量是同一个数——两处各写各的，升级时漏一处自检也该红。
+  check("protocol_version", MKT_PROTOCOL_VERSION === 2 && MKT_GW_PROTOCOL_V === MKT_PROTOCOL_VERSION);
   check("version", typeof VERSION === "string" && VERSION.length > 0);
   check(
     "provider_admission_snapshot",

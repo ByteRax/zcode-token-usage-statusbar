@@ -8,7 +8,7 @@ function connectGateway(endpoint, opts) {
   var net = require("node:net");
   var endpointStr = String(endpoint || "");
   var auth = typeof opts.auth === "string" ? opts.auth : opts.auth && opts.auth.token;
-  var role = opts && opts.role === "mcp" ? "mcp" : "peer";
+  var role = "peer"; // V4.0（NO_MCP）：网关只有 peer 一个角色；传入的其它角色名一律按 peer
   var instanceId = String((opts && opts.instanceId) || "mkt-gw-client");
   var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 10000;
 
@@ -180,7 +180,7 @@ function connectGateway(endpoint, opts) {
           action: action,
         };
         if (action === "query") line.query = req && req.query;
-        if (role !== "mcp" && req && Number.isFinite(req.leaseMs)) line.leaseMs = req.leaseMs;
+        if (req && Number.isFinite(req.leaseMs)) line.leaseMs = req.leaseMs;
         pendingRequest = { resolve: resolve, reject: reject };
         armDeadline();
         try { socket.write(mktGwEncodeLine(line)); } catch (e) {

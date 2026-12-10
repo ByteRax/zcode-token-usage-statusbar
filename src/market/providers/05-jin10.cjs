@@ -198,7 +198,8 @@ function mktJin10SourceCreate(instruments) {
     authType: "bearer",
     priority: PROV_DEFAULT_PRIORITY.jin10,
     attribution: "金十数据",
-    admission: "APPROVED",   /* 2026-12-07 用户自备 Token 模式准入（登记表 01-admission.cjs 同步；needsCredential 挡未设 Token 的源） */
+    admission: "BLOCKED",    /* V4（2026-12-09 NO_MCP）：上游 MCP-only → 退役，登记表 BLOCKED、不注册工厂、主机不在白名单。
+                                本文件只作离线分析参考（解析逻辑的离线用例仍可驱动它），自述与登记表保持一致。 */
     rateLimit: { kind: "daily-tool-quota", verified: false },
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [

@@ -1,4 +1,5 @@
 # 市场行情中心 · 数据契约与数据源准入（分册）
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 被取代的部分：§准入现状与登记表快照（V4 是 15 条三档，以 `src/market/providers/01-admission.cjs` 为准）、能力表里「仅金十声明」的行与 B 阶段冻结意图位（trading.clock／calendar.trading／macro.series 已实现）、`marketStatus` 恒 unknown、日历缓存键与 TTL、`calendar.economic` 的 range 参数（V4 用显式时间窗 fromMs／toMs，重要性／关键词筛选在视图本地）。CalendarEvent 的 id 规则与金十登记两处已就地更正。
 
 > **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D17/D20/D23/D27/D30）。** 上位契约：`specs/market-center.md`（唯一真值，下称总纲）。
 > 本文冻结**资产身份、类型、数据源 manifest 与准入**；引擎内部算法见 `specs/market-engine.md`。
@@ -138,7 +139,7 @@ K 线的 `close`/`volume` 转成点序列（`price=close`，量真实），`qual
 ### CalendarEvent
 `{id, sourceId, scheduledAt, timezone, title, importance, actual, forecast, previous, unit, status, affect, updatedAt}`
 
-- `id`：上游无 id 时用 `sourceId + scheduledAt + title` 的稳定哈希；修订（同一事件重新拉到）**保留原 id**。
+- `id`：（V4 更正，2026-12-10）引擎不编 id——上游没给字符串 id（≤160）或时间的行直接丢弃。同一事件重新拉到时上游给的是同一个 id；同 id 多行（同一源重复给，或多个源共用一套稳定 id）按信息量取行，不按先到先得：状态 `revised`＞`released`＞`awaiting`＞`scheduled` → 实际／预期／前值齐不齐 → `updatedAt` 新旧（`services/05-facade.cjs`）。字段另增 `allDay`／`timeVerified`／`country`／`currency`／`titleEn`／`scopeNote`／`tentative`，形状以 `specs/market-v4-bridge-contract.md` 为准。
 - `importance`：金十 `star` 1–5 直通；**东财快讯的「【」开头启发式不是原始依据，`importance` 一律 `null`**；
   利多/利空判语（`affect_txt`）在适配层译成方向码 `affect`：只收 `bullish`/`bearish`（利多/利好→bullish、利空→bearish），
   未知值 fail 为 `null`，原文文案不透传（2026-12-07 随芯片利多/利空标签引入，取代旧「不猜方向」口径）。
@@ -367,7 +368,7 @@ MARKET_PROVIDER_ADMISSION = [
                { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可……", date: "2026-12-05" }],
     conditions: [], maintainerNeeds: ["准入后仍待补：官方授权或智研平台 API 证据"] },
   // tencent / eastmoney 同形（同样 APPROVED）；
-  { id: "jin10", admission: "APPROVED", approvedAt: "2026-12-07", needsCredential: true,   // 用户自备 Token 模式（ADR D32）
+  { id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",   // V4（2026-12-10 更正）：上游 MCP-only，随 NO_MCP 退役为 BLOCKED 离线参考；不登记、不路由、主机不在白名单。V3 的「用户自备 Token 模式（ADR D32）」已作废
     evidence: [{ kind: "maintainer-decision", note: "官方客户端模式，没有供应方书面许可……", date: "2026-12-07" }],
     conditions: ["凭用户自备 Token 按其开通协议；不再分发；署名「金十数据」"],
     maintainerNeeds: ["准入后仍待补：条款归档、真实 smoke 与额度记录（§6.4）"] },

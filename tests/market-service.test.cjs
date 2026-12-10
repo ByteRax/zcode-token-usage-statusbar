@@ -326,8 +326,9 @@ test("[MC-SVC-07] 合法空 vs 失败 vs 无范围三分（总纲 §7 表逐行�
   assert.notEqual(g.error, null);
   assert.equal(g.quality.freshness, "stale");
   // 无对应范围：未登记资产 → unsupported 零请求
+  // （V4 变更：equity:SZSE:000001 平安银行已入目录——反例样本换成确实未登记的 id，不变量不变）
   const before = cal.state.calls;
-  const u = await svc.query({ capability: "quote.latest", instrumentId: "equity:SZSE:000001", params: {}, requestId: "s3" });
+  const u = await svc.query({ capability: "quote.latest", instrumentId: "equity:SZSE:999999", params: {}, requestId: "s3" });
   assert.equal(u.data, null);
   assert.equal(u.error.code, "unsupported");
   assert.equal(cal.state.calls, before);
@@ -455,7 +456,9 @@ test("[MC-SVC-12] auth 冻结到凭据变更；期间零请求、不自动重试
     },
   });
   const svc = buildService([jn], { now: () => clock });
-  svc.setCredential("jin10", "bad");
+  // V4 变更：金十移出凭据档表（MKT_CREDENTIAL_PROFILES）——夹具源 id 仍叫 jin10，但引擎解析的凭据档是
+  // 兜底 "anon"；凭据冻结/解除的不变量不变，只是 setCredential 的档名改为 anon
+  svc.setCredential("anon", "bad");
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "auth");
   assert.equal(jn.state.calls, 1);
@@ -464,7 +467,7 @@ test("[MC-SVC-12] auth 冻结到凭据变更；期间零请求、不自动重试
   assert.equal(jn.state.calls, 1, "冻结期间零请求、不自动重试");
   assert.notEqual(r2.error, null);
   const usedBefore = svc.__internals().budget.usageOf("jin10").used;
-  svc.setCredential("jin10", "good");          // 凭据变更解除冻结
+  svc.setCredential("anon", "good");           // 凭据变更解除冻结
   const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a3" }, { bypassTtl: true });
   assert.equal(r3.error, null);
   assert.equal(jn.state.calls, 2);
@@ -504,14 +507,14 @@ test("[MC-SVC-14] quota 暂停到明确恢复（凭据变更）；无自动换�
     },
   });
   const svc = buildService([jn], { now: () => clock });
-  svc.setCredential("jin10", "bad");
+  svc.setCredential("anon", "bad");            // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "quota");
   assert.equal(jn.state.calls, 1);
   clock += 24 * 3600 * 1000;                   // 跨日也不自动解锁（旧「北京 0 点自动解除」已删除）
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q2" }, { bypassTtl: true });
   assert.equal(jn.state.calls, 1, "quota 暂停无自动解锁");
-  svc.setCredential("jin10", "good");          // 凭据变更 → 明确恢复
+  svc.setCredential("anon", "good");           // 凭据变更 → 明确恢复
   const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q3" }, { bypassTtl: true });
   assert.equal(r3.error, null);
   assert.equal(jn.state.calls, 2);
@@ -732,12 +735,12 @@ test("[MC-SVC-22] 换凭据代际 fence：旧 Key 迟到成功/失败结算不�
     async execute(request, call) { return quotePayload(XAU, call.credential === "old" ? 111 : 222, clock); },
   });
   const svc = buildService([jn], { now: () => clock, onEvent: (e) => events.push(e) });
-  svc.setCredential("jin10", "old");
+  svc.setCredential("anon", "old");            // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
   const dm = svc.subscribe({ subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
   jn.state.hold = true;
   const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "k1" });
   await settle();
-  svc.setCredential("jin10", "new");           // 旧 Key 迟到前的 fence
+  svc.setCredential("anon", "new");            // 旧 Key 迟到前的 fence
   const eventsBefore = events.length;
   jn.release();                                // 旧 Key 迟到结算（成功）
   await q1;
@@ -813,7 +816,7 @@ test("[MC-SVC-24] 预算发起即计、失败也计；换凭据不清零；超�
     async execute() { return quotePayload(XAU, 2, clock); },
   });
   const svc = buildService([jn, free], { now: () => clock });
-  svc.setCredential("jin10", "k");
+  svc.setCredential("anon", "k");              // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
   let attempts = 0;
   for (;;) {
     clock += 121 * 1000;                       // 每轮过 TTL，强制走上游
@@ -822,9 +825,9 @@ test("[MC-SVC-24] 预算发起即计、失败也计；换凭据不清零；超�
     if (r.source.providerId === "free") break; // jin10 预算耗尽让位
     assert.ok(attempts <= 60, "预算在 50 次后应让位");
   }
-  assert.equal(attempts, 51, "金十 quote 预算 50/日：第 51 次让位");
+  assert.equal(attempts, 51, "金十 quote 预算 50/日（MKT_DAILY_BUDGET.jin10 旧表保留供离线参考用例）：第 51 次让位");
   assert.equal(svc.__internals().budget.usageOf("jin10").used, 50, "发起即计、失败也计");
-  svc.setCredential("jin10", "k2");            // 换凭据不清零
+  svc.setCredential("anon", "k2");             // 换凭据不清零
   assert.equal(svc.__internals().budget.usageOf("jin10").used, 50);
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "after" });
   assert.equal(r2.source.providerId, "free", "超预算静默让位（不报错）");
@@ -1049,7 +1052,7 @@ test("[MC-SVC-31] probe：quota 暂停的第二条恢复路径——上游恢复
     },
   });
   const svc = buildService([jn], { now: () => clock });
-  svc.setCredential("jin10", "k");
+  svc.setCredential("anon", "k");              // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "quota");
   assert.equal(svc.health().providers[0].circuit.state, "frozen-quota");
@@ -1086,11 +1089,11 @@ test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预�
   // 预算用尽的形态由持久化快照灌入：全局日预算已到 5000（当日）
   const budgetStore = { loaded: null, load() { return this.loaded; }, save() {} };
   const svc = buildService([pa], { now: () => clock, budgetStore });
-  // 凭据型数据源用真实 id jin10（凭据档表只认四个真实源 id）；未登记的源 / 不可探测的能力
+  // 凭据型数据源夹具沿用真实 id jin10（退役源，凭据档走兜底 anon——V4 变更）；未登记的源 / 不可探测的能力
   assert.equal((await svc.probe("nope", "quote.latest")).error.code, "unsupported");
   assert.equal((await svc.probe("jin10", "quote.batch")).error.code, "unsupported");
   // auth 冻结不绕过：零额外请求
-  svc.setCredential("jin10", "bad");
+  svc.setCredential("anon", "bad");
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "auth");
   assert.equal(svc.health().providers[0].circuit.state, "frozen-auth");
@@ -1099,7 +1102,7 @@ test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预�
   assert.equal(pa.state.calls, 1, "auth 冻结期间 probe 零请求");
   assert.equal(svc.health().providers[0].circuit.state, "frozen-auth");
   // 换凭据解除后：429 冻结同样不绕过
-  svc.setCredential("jin10", "good");
+  svc.setCredential("anon", "good");
   clock += 60 * 1000;
   pa.state.failCode = "rate_limit";
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a2" }, { bypassTtl: true });
@@ -1113,7 +1116,7 @@ test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预�
   budgetStore.loaded = { day: new Date(clock + 8 * 3600e3).toISOString().slice(0, 10), global: 5000, providers: {} };
   svc.dispose();
   const svc2 = buildService([pa], { now: () => clock, budgetStore });
-  svc2.setCredential("jin10", "good");
+  svc2.setCredential("anon", "good");
   assert.equal(svc2.__internals().budget.totalUsed(), 5000);
   const p3 = await svc2.probe("jin10", "quote.latest");
   assert.equal(p3.error.code, "unavailable");
@@ -1262,7 +1265,7 @@ test("[MC-SVC-37] 探针槽位归还——预算用尽这条提前退出路径�
     async execute() { return quotePayload(XAU, 100, clock); },
   });
   const svc = buildService([jn], { now: () => clock });
-  const key = "jin10|quote.latest|OTC|jin10";     // 凭据档按 providerId 命名（MKT_CREDENTIAL_PROFILES），market 维取资产的 exchange
+  const key = "jin10|quote.latest|OTC|anon";      // 凭据档按 providerId 查 MKT_CREDENTIAL_PROFILES（V4：jin10 移出表 → 兜底 anon），market 维取资产的 exchange
   const internal = svc.__internals();
   jn.state.ok = false;
   for (let i = 0; i < 3; i++) {
@@ -1308,6 +1311,35 @@ test("[MC-SVC-38] calendar.economic 的缓存键带 minImportance：不同最低
   await run({ range: "tomorrow" }, "k5");
   assert.deepEqual(ids(await run({ range: "tomorrow", minImportance: 1 }, "k6")), []);
   assert.equal(cal.state.calls, 5);
+  svc.dispose();
+});
+
+test("[MC-SVC-38b] calendar.economic 的缓存键在关键词含「|」时仍不串结果（键＝range|keyword|minImportance|窗口：重要性是 1 位整数、空位补「|」，从右往左可唯一拆回）", { timeout: 10000 }, async () => {
+  // 锁定性用例：审计怀疑「keyword "a|3"」与「keyword "a" + 重要性 3」拼出同一个键——实测键分别是 today|a|3| 与 today|a|3，并不相同；
+  // 这里把几种易混组合钉死，日后若改键的拼法（或放开重要性/窗口取值）而引入歧义，本例变红。
+  const clock = T0;
+  const events = [
+    { id: "x", importance: 1, scheduledAt: Date.UTC(2026, 11, 4, 10), title: "a|3" },
+    { id: "y", importance: 3, scheduledAt: Date.UTC(2026, 11, 4, 11), title: "a" },
+  ];
+  const cal = makeProvider("cal", {
+    priority: 1,
+    capabilities: [{ capability: "calendar.economic", instrumentIds: null }],
+    async execute() { return { events: events.slice(), providerTimestamp: null }; },
+  });
+  const svc = buildService([cal], { now: () => clock });
+  const run = (params, id) => svc.query({ capability: "calendar.economic", params, requestId: id });
+  const ids = (r) => r.data.map((e) => e.id);
+  const win = { fromMs: Date.UTC(2026, 11, 4), toMs: Date.UTC(2026, 11, 5) };
+  assert.deepEqual(ids(await run({ range: "today", keyword: "a|3" }, "c1")), ["x"]);
+  assert.deepEqual(ids(await run({ range: "today", keyword: "a", minImportance: 3 }, "c2")), ["y"]);
+  assert.deepEqual(ids(await run({ range: "today", keyword: "a", minImportance: 3 }, "c4")), ["y"]);
+  assert.equal(cal.state.calls, 2, "同键第二次命中缓存（紧跟首查：日历桶条目数有界，晚复核会因淘汰而重取）");
+  assert.deepEqual(ids(await run({ range: "today", keyword: "a|3", minImportance: 3 }, "c3")), []);   // x 的重要性是 1，被过滤
+  assert.deepEqual(ids(await run(Object.assign({ range: "today", keyword: "a" }, win), "c5")), ["x", "y"]);
+  assert.deepEqual(ids(await run(Object.assign({ range: "today", keyword: "a", minImportance: 3 }, win), "c6")), ["y"]);
+  assert.deepEqual(ids(await run(Object.assign({ range: "today", keyword: "a|3" }, win), "c7")), ["x"]);
+  assert.equal(cal.state.calls, 6, "六个互不相同的键各取一次上游，没有一个命中别的键的缓存");
   svc.dispose();
 });
 
@@ -1776,7 +1808,9 @@ test("[MC-SVC-53] 缓存命中回放取数时的新鲜度，不重新算：日 K
 });
 
 test("[MC-SVC-54] 准入表入参 fail-closed：没传才用受审登记表；空数组 / 字符串 / null 一个都不登记——查询 unavailable、零传输调用（与登记门同口径）", { timeout: 10000 }, async () => {
-  const allOn = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: true } } };
+  // V4 变更：金十退役改判 BLOCKED——显式启用也不登记、health 不再列 consentOk 条目；
+  // 「登记门挡下的源 health 仍可见」不变量改由凭据门源 tickflow（APPROVED+needsCredential）体现
+  const allOn = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, tickflow: { enabled: true } } };
   const mk = (admission) => {
     let fetches = 0;
     const deps = { now: () => T0, jitter: () => 0, config: allOn, transport: { fetch() { fetches++; throw new Error("must not fetch"); } } };
@@ -1797,47 +1831,51 @@ test("[MC-SVC-54] 准入表入参 fail-closed：没传才用受审登记表；�
       assert.equal(fetches(), 0, "零传输调用");
     } finally { svc.disable(); }
   }
-  // 没传 admission：才用受审登记表——四源全启用时登记已准入的三源；金十 APPROVED 但 needsCredential
-  // 无凭据不登记，health 补 consentOk:false 条目保持可见（2026-12-07 自备 Token 模式）
+  // 没传 admission：才用受审登记表——三源已登记；tickflow APPROVED+needsCredential 无凭据不登记，
+  // health 补 consentOk:false 条目保持可见（V4 凭据门：原金十自备 Token 模式的后继）
   const { svc, fetches } = mk(undefined);
   try {
     const h = await svc.health();
-    assert.deepEqual(h.providers.map((p) => p.id).sort(), ["eastmoney", "jin10", "sina", "tencent"], "受审登记表：三源已登记；金十已准入未登记，health 可见");
-    assert.equal(h.providers.find((p) => p.id === "jin10").consentOk, false, "金十未登记（needsCredential 无凭据）：health 条目 consentOk:false");
-    assert.equal(h.providers.find((p) => p.id === "jin10").gateReason, "credential", "gateReason 照实说：拦它的是凭据门（填 Token 即解，重开无效）");
+    assert.deepEqual(h.providers.map((p) => p.id).sort(), ["eastmoney", "sina", "tencent", "tickflow"], "受审登记表：三源已登记；tickflow 凭据门挡下，health 可见");
+    assert.equal(h.providers.find((p) => p.id === "tickflow").consentOk, false, "tickflow 未登记（needsCredential 无凭据）：health 条目 consentOk:false");
+    assert.equal(h.providers.find((p) => p.id === "tickflow").gateReason, "credential", "gateReason 照实说：拦它的是凭据门（填 key 即解，重开无效）");
     assert.equal(h.providers.find((p) => p.id === "sina").consentOk, true, "已登记源 consentOk:true");
+    assert.equal(h.providers.find((p) => p.id === "jin10"), undefined, "金十退役（BLOCKED）：显式启用也不登记、health 不列");
     assert.equal(fetches(), 0, "登记本身不联网");
   } finally { svc.disable(); }
 });
 
-test("[MC-SVC-84] needsCredential 凭据门（金十自备 Token 模式）：无 Token 不登记不进路由链；setCredential 后按指纹变化即刻重建入册；清 Token 出册", { timeout: 10000 }, async () => {
-  const cfg = { providers: { jin10: { enabled: true } }, market_provider_consents: { jin10: { admission: "APPROVED", at: 1 } } };
+test("[MC-SVC-84] needsCredential 凭据门（V4 tickflow 自备 API key 模式）：无 key 不登记不进路由链；setCredential 后按指纹变化即刻重建入册；清 key 出册", { timeout: 10000 }, async () => {
+  // V4 变更：金十退役（BLOCKED，准入+凭据也不再入册），凭据门用例改用在册后继 tickflow
+  //（APPROVED + needsCredential：官方规范已核、用户自备 x-api-key、默认关闭）
+  const cfg = { providers: { tickflow: { enabled: true } } };
   const mk2 = () => {
     let fetches = 0;
     const svc = m.mktCreateService({ now: () => T0, jitter: () => 0, config: cfg, transport: { fetch() { fetches++; throw new Error("must not fetch"); } } });
     svc.enable();
     return { svc, ids: () => svc.__internals().registry.providers.map((p) => p.id), fetches: () => fetches };
   };
-  // 无 Token：不登记（查询直接落空，不在金十上空转）
+  // 无 key：不登记（查询直接落空，不在 tickflow 上空转）
   {
     const { svc, ids, fetches } = mk2();
-    try { assert.deepEqual(ids(), [], "无 Token：金十不登记"); assert.equal(fetches(), 0); } finally { svc.disable(); }
+    try { assert.deepEqual(ids(), [], "无 key：tickflow 不登记"); assert.equal(fetches(), 0); } finally { svc.disable(); }
   }
-  // 设 Token → setCredential 触发重建，立即入册；清 Token → 出册
+  // 设 key → setCredential 触发重建，立即入册；清 key → 出册
   {
     const { svc, ids } = mk2();
     try {
-      svc.setCredential("jin10", "tok-jin10-0001");
-      assert.deepEqual(ids(), ["jin10"], "setCredential 后即刻重建入册");
-      svc.setCredential("jin10", null);
-      assert.deepEqual(ids(), [], "清 Token 后出册");
+      svc.setCredential("tickflow", "tok-tickflow-0001");
+      assert.deepEqual(ids(), ["tickflow"], "setCredential 后即刻重建入册");
+      svc.setCredential("tickflow", null);
+      assert.deepEqual(ids(), [], "清 key 后出册");
     } finally { svc.disable(); }
   }
-  // 缺 consent 记录 + 无 Token → 照旧不登记（缺记录放行只解决「默认开启」的门槛，凭据门独立判定）
+  // 有 consent 记录（与登记状态相符）但无 key → 照旧不登记：consent 门放行只解决「记录相符」，
+  // 凭据门独立判定
   {
-    const svc = m.mktCreateService({ now: () => T0, jitter: () => 0, config: { providers: { jin10: { enabled: true } }, market_provider_consents: {} }, transport: { fetch() { throw new Error("x"); } } });
+    const svc = m.mktCreateService({ now: () => T0, jitter: () => 0, config: { providers: { tickflow: { enabled: true } }, market_provider_consents: { tickflow: { admission: "APPROVED", at: 1 } } }, transport: { fetch() { throw new Error("x"); } } });
     svc.enable();
-    try { assert.deepEqual(svc.__internals().registry.providers.map((p) => p.id), [], "缺记录+无 Token：不登记"); } finally { svc.disable(); }
+    try { assert.deepEqual(svc.__internals().registry.providers.map((p) => p.id), [], "记录相符+无 key：凭据门独立拦下"); } finally { svc.disable(); }
   }
 });
 
@@ -1907,7 +1945,8 @@ test("[MC-SVC-55] 手动刷新以完整 spec 透传（D19/E03）：watchlist 的
     assert.equal(rc[0].data.instrumentId, EUR, "chip 刷新引擎指定的芯片品种");
     const rc2 = await svc.refresh({ scope: "chip" });
     assert.equal(rc2[0].data.instrumentId, XAU, "缺省默认芯片品种");
-    // 未知 scope：invalid_data
+    // 未知 scope：invalid_data（V4 scope 扩为 chip/watchlist/quote/calendar/news/macro；未知 scope 仍拒绝——
+    // 评审 2026-12-09：引擎接入时误删了拒绝分支、曾静默回 []，已修，本断言保持原样）
     assert.equal((await svc.refresh({ scope: "nope" }))[0].error.code, "invalid_data");
   } finally {
     svc.dispose();
@@ -2191,7 +2230,7 @@ test("[MC-SVC-62] 预算按真实出网 HTTP 计（D22）：一次 execute 内�
     config: { providers: { jin10: { enabled: true } } },
     transport: { fetch() { throw new Error("no real network"); } },
   });
-  svc1.setCredential("jin10", "k");
+  svc1.setCredential("anon", "k");             // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
   svc1.enable();
   const r1 = await svc1.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "h1" });
   assert.equal(r1.error, null);
@@ -2213,7 +2252,7 @@ test("[MC-SVC-62] 预算按真实出网 HTTP 计（D22）：一次 execute 内�
     config: { providers: { jin10: { enabled: true } } },
     transport: { fetch() { throw new Error("no real network"); } },
   });
-  svc2.setCredential("jin10", "k");
+  svc2.setCredential("anon", "k");
   svc2.enable();
   const r2 = await svc2.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "h2" });
   assert.notEqual(r2.error, null, "第二次 HTTP 被预算拒 → 链尾 unavailable");
@@ -2438,11 +2477,11 @@ function mixedChainFixture(onEvent) {
     async execute(request, call) { return quotePayload(XAU, call.credential === "old" ? 111 : 222, clock); },
   });
   const svc = buildService([sina, tencent, jn], { now: () => clock, onEvent: onEvent || null });
-  svc.setCredential("jin10", "old");
+  svc.setCredential("anon", "old");              // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
   return { svc, sina, tencent, jn, clockRef: () => clock };
 }
 
-test("[MC-SVC-68] 混档链逐候选 fence（D24）：sina+tencent+jin10 在途时 setCredential(\"jin10\")——jin10 迟到成功不写缓存不发事件不记熔断成功，anon 候选照常结算", { timeout: 10000 }, async () => {
+test("[MC-SVC-68] 混档链逐候选 fence（D24）：sina+tencent+jin10 在途时 setCredential——jin10 迟到成功不写缓存不发事件不记熔断成功，anon 候选照常结算", { timeout: 10000 }, async () => {
   const events = [];
   const { svc, sina, tencent, jn } = mixedChainFixture((e) => events.push(e));
   try {
@@ -2450,7 +2489,7 @@ test("[MC-SVC-68] 混档链逐候选 fence（D24）：sina+tencent+jin10 在途�
     const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f1" }, { bypassTtl: true });
     await settle();
     assert.equal(jn.state.calls, 1, "sina/tencent 失败后轮到 jin10 在途");
-    svc.setCredential("jin10", "new");           // fence：混档链下只该档（旧实现按链坍缩成 anon 查不到）
+    svc.setCredential("anon", "new");            // fence：混档链下逐候选记代际（旧实现按链坍缩成 anon 查不到）
     const updatesBefore = events.filter((e) => e.type === "update").length;
     jn.state.hold = false;
     jn.release();                                // jin10 迟到成功（旧 Key）
@@ -2458,7 +2497,7 @@ test("[MC-SVC-68] 混档链逐候选 fence（D24）：sina+tencent+jin10 在途�
     assert.equal(r.error, null, "旧调用方拿到自己那代的结果（MC-SVC-02 语义保持）");
     assert.equal(svc.__internals().cache.sizes().quote, 0, "jin10 迟到成功不写缓存（旧实现按链坍缩成 anon → 照写）");
     assert.equal(events.filter((e) => e.type === "update").length, updatesBefore, "jin10 迟到成功不发事件");
-    const key = "jin10|quote.latest|OTC|jin10";
+    const key = "jin10|quote.latest|OTC|anon";   // 凭据档按 MKT_CREDENTIAL_PROFILES（V4：jin10 兜底 anon）
     assert.deepEqual(svc.__internals().breaker.snapshotFor(key), { state: "closed", openUntil: null, halfOpenProbe: false, freeze: null }, "不记熔断成功");
     assert.ok(svc.__internals().metrics.counters.failures >= 2, "anon 候选照常结算（sina/tencent 失败计瞬败）");
   } finally {
@@ -2478,21 +2517,21 @@ test("[MC-SVC-69] 旧代失败不推进熔断（D24）：连续三轮「在途�
   });
   const svc = buildService([jn], { now: () => clock });
   try {
-    svc.setCredential("jin10", "k0");
-    const key = "jin10|quote.latest|OTC|jin10";
+    svc.setCredential("anon", "k0");                 // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+    const key = "jin10|quote.latest|OTC|anon";
     for (let round = 0; round < 3; round++) {
       jn.state.hold = true;                          // 真正在途
       const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "sf" + round }, { bypassTtl: true });
       await settle();
       assert.equal(jn.state.calls, round + 1);
-      svc.setCredential("jin10", "k" + (round + 1));   // 在途时 fence：这次失败属于旧代
+      svc.setCredential("anon", "k" + (round + 1));    // 在途时 fence：这次失败属于旧代
       jn.state.hold = false;
       jn.release();                                     // 迟到超时失败（若撤快照校验会 recordFailure 计瞬败）
       await q;
     }
     assert.deepEqual(svc.__internals().breaker.snapshotFor(key), { state: "closed", openUntil: null, halfOpenProbe: false, freeze: null },
       "旧代失败不推进熔断：3 次迟到超时后仍是 CLOSED（旧实现已 OPEN）");
-    svc.setCredential("jin10", "good");
+    svc.setCredential("anon", "good");
     const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "ok" }, { bypassTtl: true });
     assert.equal(r.error, null, "新代请求照常发出并成功");
     assert.equal(jn.state.calls, 4);
@@ -3088,3 +3127,113 @@ test("[MC-SVC-83] quote.batch 交付按本请求输入序回映射（Round-2 N1�
   } catch (e) { svc.dispose(); throw e; }
 });
 
+
+/* ---------- S8 对抗审查回归（引擎服务层） ---------- */
+
+// 批量报价假数据源：三个资产都声明，整批一次请求全回（同价 5）
+function batchQuoteProvider(id, clockRef, ids) {
+  return makeProvider(id, {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: ids }],
+    async execute(request) {
+      const clock = clockRef();
+      return { quotes: request.instrumentIds.map((id) => ({ instrumentId: id, price: 5, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: clock })), providerTimestamp: clock };
+    },
+  });
+}
+
+test("[MC-SVC-85] quote.batch 多资产批量的 update 事件逐个资产投递给带 ids 的需求（回归：事件把整批拼成一个逗号串，多资产批量的推送一个都到不了订阅方）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const pa = batchQuoteProvider("pa", () => clock, [XAU, EUR, HSI]);
+  const events = [];
+  const svc = buildService([pa], { now: () => clock, onEvent: (e) => events.push(e) });
+  const both = svc.subscribe({ visibility: "visible", capabilities: ["quote.batch"], ids: [XAU, EUR], priority: 0, expiresAt: null });
+  const one = svc.subscribe({ visibility: "background", capabilities: ["quote.batch"], ids: [XAU], priority: 0, expiresAt: null });
+  const other = svc.subscribe({ visibility: "visible", capabilities: ["quote.batch"], ids: [HSI], priority: 0, expiresAt: null });
+  assert.ok(both && one && other, "三份需求都登记成功");
+  const ids = [XAU, EUR];
+  const r = await svc.query({ capability: "quote.batch", params: { instrumentIds: ids }, requestId: "ev-batch" });
+  assert.equal(r.error, null);
+  const got = (sub) => events.filter((e) => e.type === "update" && e.capability === "quote.batch" && e.subscriberId === sub.subscriberId);
+  const gBoth = got(both), gOne = got(one), gOther = got(other);
+  assert.ok(gBoth.length >= 1, "覆盖这批资产的需求（两项）收到推送");
+  assert.ok(gOne.length >= 1, "只订了其中一个资产的需求也收到推送");
+  for (const e of gBoth.concat(gOne)) {
+    assert.deepEqual(e.instrumentIds.slice().sort(), ids.slice().sort(), "事件带逐个资产 id，不是拼起来的串");
+  }
+  assert.equal(gOther.length, 0, "别处资产的需求不收这批的推送");
+  both.unsubscribe();
+  one.unsubscribe();
+  other.unsubscribe();
+  svc.dispose();
+});
+
+test("[MC-SVC-86] quote.batch 走 last-good 保底时逐项信封重标 stale＋last-good 并带整批错误码（回归：逐项仍是写入时的 live，挂载与预警引擎会把过期价当实时价）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  // 三个资产都声明，但 HSI 那一项上游不给数据（逐项 unavailable）：保底重标不得动「本来就没数据」的项
+  const pa = makeProvider("pa", {
+    priority: 1,
+    capabilities: [{ capability: "quote.batch", instrumentIds: [XAU, EUR, HSI] }],
+    async execute(request) {
+      return { quotes: request.instrumentIds.filter((id) => id !== HSI).map((id) => ({ instrumentId: id, price: 5, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: clock })), providerTimestamp: clock };
+    },
+  });
+  const svc = buildService([pa], { now: () => clock });
+  try {
+    const ids = [XAU, EUR, HSI];
+    const good = await svc.query({ capability: "quote.batch", params: { instrumentIds: ids }, requestId: "lg-good" });
+    assert.equal(good.error, null, "前提：首批成功（其中一项缺数据）");
+    assert.deepEqual(good.data.map((it) => it.quality.freshness), ["live", "live", "unknown"], "前提：有数据的项 live、缺数据的项 unknown");
+    pa.state.ok = false;                         // 断源
+    clock += 121 * 1000;                         // 过 TTL
+    const r = await svc.query({ capability: "quote.batch", params: { instrumentIds: ids }, requestId: "lg-down" });
+    assert.equal(r.quality.freshness, "stale", "结果级：保底");
+    assert.notEqual(r.error, null, "结果级：带失败原因");
+    assert.deepEqual(r.data.map((it) => (it.quote ? it.quote.price : null)), [5, 5, null], "保底数据保留；缺数据的项仍无数据");
+    for (const it of r.data.slice(0, 2)) {
+      assert.equal(it.quality.freshness, "stale", "逐项 freshness 重标为 stale");
+      assert.equal(it.quality.status, "partial", "逐项 status");
+      assert.ok(Array.isArray(it.quality.warnings) && it.quality.warnings.indexOf("last-good") >= 0, "逐项 warnings 含 last-good");
+      assert.equal(it.error && it.error.code, r.error.code, "逐项带整批的错误码");
+      assert.equal(it.timing.fetchedAt, T0, "逐项时间戳不更新");
+    }
+    assert.equal(good.data[0].quality.freshness, "live", "原成功结果对象不被改写");
+    const none = r.data[2];
+    assert.equal(none.quote, null, "缺数据的项不会被补上数据");
+    assert.equal(none.error && none.error.code, good.data[2].error.code, "缺数据的项保留自己的错误，不被改写成整批的失败码");
+    assert.equal(none.quality.freshness, "unknown", "缺数据的项质量仍是 unknown：没被标成保底");
+  } finally {
+    svc.dispose();
+  }
+});
+
+test("[MC-SVC-87] health 预算读数同口径：used 是该源各能力当日合计，limit 也是各能力限额之和（回归：limit 只取首个能力的单桶值，几个能力都用上就读出 used>limit）", { timeout: 10000 }, async () => {
+  let clock = T0;
+  const ff = makeProvider("frankfurter", {
+    priority: 1,
+    capabilities: [{ capability: "quote.latest", instrumentIds: [EUR] }, { capability: "quote.batch", instrumentIds: [EUR] }],
+    async execute(req) {
+      const clockNow = clock;
+      if (req.capability === "quote.batch") {
+        return { quotes: req.instrumentIds.map((id) => ({ instrumentId: id, price: 1, change: null, changePercent: null, open: null, high: null, low: null, previousClose: null, volume: null, providerTimestamp: clockNow })), providerTimestamp: clockNow };
+      }
+      return quotePayload(EUR, 1, clockNow);
+    },
+  });
+  const svc = buildService([ff], { now: () => clock });
+  try {
+    const per = m.MKT_DAILY_BUDGET.perProvider.frankfurter;
+    /* 预算只在「真实 HTTP 发起前」由传输层记账；本用例的假数据源不走传输层，所以直接对预算记两次
+       （两个能力各一次）——测的是 health 的读数口径，不是记账本身。 */
+    const internal = svc.__internals();
+    assert.equal(internal.budget.charge("frankfurter", "quote.latest"), true);
+    assert.equal(internal.budget.charge("frankfurter", "quote.batch"), true);
+    const row = svc.health().providers.find((p) => p.id === "frankfurter");
+    assert.deepEqual(Object.keys(row.usage.counts).sort(), ["quote.batch", "quote.latest"], "前提：两个能力各用了一次");
+    assert.equal(row.budget.used, 2, "used＝各能力合计");
+    assert.equal(row.budget.limit, per * 2, "limit＝两个能力的限额之和，与 used 同口径");
+    assert.ok(row.budget.used <= row.budget.limit, "读数不自相矛盾");
+  } finally {
+    svc.dispose();
+  }
+});

@@ -46,9 +46,18 @@ test("[MC-XPORT-01] 白名单外主机零请求；策略拒绝归 network + 脱�
   await assert.rejects(() => t.fetch("https://hq.sinajs.cn.a.example/x", {}, {}), (e) => e.code === "network" && e.detail === "host-not-allowed");
   await assert.rejects(() => t.fetch("https://8.8.8.8/x", {}, {}), (e) => e.code === "network" && e.detail === "ip-literal");
   assert.equal(dnsCalled, 0, "白名单外不发 DNS");
-  // 白名单本身只有八个主机（2026-12-05 起含 quotes.sina.cn：新浪日K）。新主机要有正例与反例，不能只数个数
-  assert.equal(x.MKT_HOSTS.length, 8);
+  // V4 变更：白名单 8 → 17 主机（新增 coingecko / coinbase / frankfurter / home.treasury.gov / fred /
+  // stlouisfed / federalreserve / tickflow / twelvedata / finnhub；mcp.jin10.com 随金十退役、www.bls.gov
+  // 403 BLOCKED，两者已移出）。新主机要有正例与反例，不能只数个数
+  assert.equal(x.MKT_HOSTS.length, 17);
   x.mktAssertAllowedUrl("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=sh000001&scale=240&ma=no&datalen=10");
+  x.mktAssertAllowedUrl("https://api.coingecko.com/api/v3/coins/markets");       // V4 新增正例
+  x.mktAssertAllowedUrl("https://api.frankfurter.dev/v1/latest?base=EUR");       // V4 新增正例
+  x.mktAssertAllowedUrl("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?type=daily_treasury_yield_curve&field_tdr_date_value=2026&page&_format=csv"); // V4 新增正例（美国财政部）
+  x.mktAssertAllowedUrl("https://www.federalreserve.gov/newsevents/pressreleases"); // V4 新增正例
+  // 退役主机（金十 MCP）与 BLOCKED 主机（bls）不入册：一律 host-not-allowed
+  assert.throws(() => x.mktAssertAllowedUrl("https://mcp.jin10.com/mcp"), (e) => e.code === "network" && e.detail === "host-not-allowed");
+  assert.throws(() => x.mktAssertAllowedUrl("https://www.bls.gov/schedule/news_release/cpi.htm"), (e) => e.code === "network" && e.detail === "host-not-allowed");
   assert.throws(() => x.mktAssertAllowedUrl("https://quotes.sina.cn.evil.example/x"), (e) => e.code === "network" && e.detail === "host-not-allowed");
   assert.throws(() => x.mktAssertAllowedUrl("https://quotes.sina.cn:443/x"), (e) => e.detail === "explicit-port");
   // 错误消息不含主机原文细节以外的任何 URL/查询串
@@ -59,7 +68,7 @@ test("[MC-XPORT-01] 白名单外主机零请求；策略拒绝归 network + 脱�
 test("[MC-XPORT-02] 重定向逐跳重验；跳间剥离凭据头；303 转 GET 丢 body；超 2 跳拒", { timeout: 10000 }, async () => {
   const seen = [];
   const t = fakeTransport((url, opts, state) => {
-    seen.push({ url, method: opts.method, hasAuth: !!opts.headers.Authorization, hasCookie: !!opts.headers.Cookie, hasReferer: !!opts.headers.Referer, hasBody: opts.body != null });
+    seen.push({ url, method: opts.method, hasAuth: !!opts.headers.Authorization, hasCookie: !!opts.headers.Cookie, hasReferer: !!opts.headers.Referer, hasAccept: !!opts.headers.Accept, hasBody: opts.body != null });
     if (state.calls === 1) {
       return { statusCode: 302, headers: { location: "https://qt.gtimg.cn/final" }, stream: bodyStream(""), abort() {} };
     }
@@ -70,7 +79,7 @@ test("[MC-XPORT-02] 重定向逐跳重验；跳间剥离凭据头；303 转 GET 
   });
   const res = await x.mktFetchBounded("https://hq.sinajs.cn/list=XAUUSD", {
     method: "POST",
-    headers: { Authorization: "Bearer SECRET", Cookie: "a=b", Referer: "https://finance.sina.com.cn" },
+    headers: { Authorization: "Bearer SECRET", Cookie: "a=b", Referer: "https://finance.sina.com.cn", Accept: "application/json" },
     body: "payload",
     transport: t,
   }, {});
@@ -79,7 +88,10 @@ test("[MC-XPORT-02] 重定向逐跳重验；跳间剥离凭据头；303 转 GET 
   assert.equal(seen[1].method, "GET");        // 302 对 POST 按惯例转 GET；凭据头已剥
   assert.equal(seen[1].hasAuth, false);       // 跳间剥离凭据头
   assert.equal(seen[1].hasCookie, false);
-  assert.equal(seen[1].hasReferer, true);     // 非凭据头保留
+  // V4 变更：跳间请求头由黑名单改白名单——Referer（站点标识头）不再保留，一律剥离；
+  // 保留的是 accept 类通用协商头
+  assert.equal(seen[1].hasReferer, false);
+  assert.equal(seen[1].hasAccept, true);
 
   // 303：一律转 GET 并丢 body
   const t2 = fakeTransport((url, opts, state) => {
@@ -194,7 +206,9 @@ test("[MC-XPORT-07] GBK 解码失败不抛未捕获（降级 latin1）；parse �
 });
 
 test("[MC-XPORT-08] 跳间剥离 Proxy-Authorization / Proxy-Cookie；307/308 保持 POST 与 body；Retry-After 五位秒数；CGNAT 上界", { timeout: 10000 }, async () => {
-  // 重定向之后不带任何凭据类请求头：Proxy-Authorization / Proxy-Cookie 也在剥离名单里
+  // 重定向之后不带任何凭据类请求头：Proxy-Authorization / Proxy-Cookie 也在剥离名单里。
+  // V4 变更：跳间请求头由黑名单改白名单 MKT_REDIRECT_SAFE_HEADERS——自定义头（X-Keep）、
+  // Referer 与凭据类自定义头（x-api-key / X-Finnhub-Token 等）一律不带到下一跳
   {
     const seen = [];
     const t = fakeTransport((url, opts, state) => {
@@ -203,15 +217,17 @@ test("[MC-XPORT-08] 跳间剥离 Proxy-Authorization / Proxy-Cookie；307/308 �
       return { statusCode: 200, headers: {}, stream: bodyStream("ok"), abort() {} };
     });
     const res = await x.mktFetchBounded("https://hq.sinajs.cn/list=XAUUSD", {
-      headers: { "Proxy-Authorization": "Basic UEVPUExF", "Proxy-Cookie": "p=1", "X-Keep": "yes", Referer: "https://finance.sina.com.cn" },
+      headers: { "Proxy-Authorization": "Basic UEVPUExF", "Proxy-Cookie": "p=1", "X-Keep": "yes", Referer: "https://finance.sina.com.cn", "X-Finnhub-Token": "TOK", Accept: "text/plain" },
       transport: t,
     }, {});
     assert.equal(res.bytes.toString("utf8"), "ok");
     assert.equal(seen[0]["Proxy-Authorization"], "Basic UEVPUExF");
     assert.equal("Proxy-Authorization" in seen[1], false, "跳间剥离 Proxy-Authorization");
     assert.equal("Proxy-Cookie" in seen[1], false, "跳间剥离 Proxy-Cookie");
-    assert.equal(seen[1]["X-Keep"], "yes");
-    assert.equal(seen[1].Referer, "https://finance.sina.com.cn");
+    assert.equal("X-Keep" in seen[1], false, "白名单外自定义头不带到下一跳");
+    assert.equal("Referer" in seen[1], false, "Referer 不带到下一跳");
+    assert.equal("X-Finnhub-Token" in seen[1], false, "凭据类自定义头不带到下一跳");
+    assert.equal(seen[1].Accept, "text/plain", "accept 类通用协商头保留");
   }
   // 307 / 308：方法与 body 原样带到下一跳（303 与 POST 的 301/302 才转 GET，见 MC-XPORT-02）
   for (const status of [307, 308]) {

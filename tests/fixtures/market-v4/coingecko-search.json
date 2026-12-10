@@ -1,0 +1,25 @@
+{
+ "coins": [
+  {
+   "id": "pepe",
+   "name": "Pepe",
+   "api_symbol": "pepe",
+   "symbol": "PEPE",
+   "market_cap_rank": 47
+  },
+  {
+   "id": "unlisted-token",
+   "name": "Unlisted Token",
+   "api_symbol": "unlisted-token",
+   "symbol": "ULT",
+   "market_cap_rank": null
+  },
+  {
+   "id": "",
+   "name": "Broken Row",
+   "api_symbol": "",
+   "symbol": "BRK",
+   "market_cap_rank": null
+  }
+ ]
+}
