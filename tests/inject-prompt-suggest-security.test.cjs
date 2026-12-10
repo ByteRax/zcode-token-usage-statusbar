@@ -321,8 +321,6 @@ test('SUG21-D09: allowDowngrade=false rejects a proven model downgrade', async (
   await rt.api.handlePromptSuggestRequest(rt.req(), rt.wc);
   assert.equal(rt.calls.suggests.length, 1);
   await settle();
-  console.log('[dbg] providerFile=' + (() => { try { return require('node:fs').readFileSync(path.join(rt.here, 'enhance-provider.json'), 'utf8'); } catch (e) { return 'FAIL ' + e.message; } })());
-  console.log('[dbg] reply=' + JSON.stringify(rt.reply('sg-1') && rt.reply('sg-1').result));
   assert.equal(rt.reply('sg-1').result.kind, 'downgraded', '不允许降级时拒绝已证实的模型切换');
 });
 

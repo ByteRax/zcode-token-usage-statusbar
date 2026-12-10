@@ -857,6 +857,56 @@ class PerfStrictReaderTests(EnvCase):
         self.assertEqual(json.loads(out.getvalue())["error"]["code"], "SOURCE_UNAVAILABLE")
         self.assertLess(elapsed, 10, "忙锁在 busy_timeout×2 内失败，不挂死")
 
+    def test_busy_budget_bounds_the_open_phase(self):
+        """忙锁预算要管住「打开」阶段：严格打开的探测查询同样吃忙锁。预算调短到 30ms 后，
+        「等一轮 + 整体重试一次」必须在 2 秒内以 SOURCE_UNAVAILABLE 收场——不能每次尝试都先在
+        探测上等满连接级超时（实测约 4.7 秒一次、合计约 9.6 秒，只比上一条用例的 <10 秒上界低一点）。"""
+        db = self.use_db("full")
+        holder = sqlite3.connect(str(db), timeout=0.1)
+        self.addCleanup(holder.close)
+        holder.execute("PRAGMA journal_mode=DELETE")
+        holder.execute("BEGIN EXCLUSIVE")
+        saved = zusage._PERF_BUSY_TIMEOUT_MS
+        zusage._PERF_BUSY_TIMEOUT_MS = 30
+        try:
+            started = time.time()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = zusage._perf_cli(["requests", json.dumps(
+                    {"scope": {"kind": "session", "session_id": fx.SID["a"]}})])
+            elapsed = time.time() - started
+        finally:
+            zusage._PERF_BUSY_TIMEOUT_MS = saved
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())["error"]["code"], "SOURCE_UNAVAILABLE")
+        self.assertLess(elapsed, 2, "预算必须覆盖打开阶段：忙锁在预算×重试次数内失败，不先等满连接超时")
+
+    def test_open_phase_budget_is_capped_at_the_legacy_connect_timeout(self):
+        """打开阶段的预算封顶在既有的 3 秒：缺省 5 秒预算下连接参数与修复前一致（生产行为不变），
+        调短的预算才前移到建连；没有调用方指定时保持原样。"""
+        db = self.use_db("full")
+        seen = []
+        real_connect = zusage.sqlite3.connect
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            return real_connect(*args, **kwargs)
+        zusage.sqlite3.connect = spy
+        self.addCleanup(setattr, zusage.sqlite3, "connect", real_connect)
+        probe = "select 1 from model_usage limit 1"
+        token = None
+        self.addCleanup(lambda: token is not None and zusage._STRICT_OPEN_BUSY_MS.reset(token))
+        con = zusage._open_ro_strict(db, probe)
+        con.close()
+        token = zusage._STRICT_OPEN_BUSY_MS.set(5000)
+        con = zusage._open_ro_strict(db, probe)
+        con.close()
+        zusage._STRICT_OPEN_BUSY_MS.set(30)
+        con = zusage._open_ro_strict(db, probe)
+        self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 30, "调短的预算在建连后立即下发")
+        con.close()
+        self.assertEqual(seen, [3, 3.0, 0.03], "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效")
+
     def test_missing_required_column_is_unsupported(self):
         def rebuild_without(gone):
             db = fx.build(self.dir / ("nocol-%s" % (gone or "table")), "full")

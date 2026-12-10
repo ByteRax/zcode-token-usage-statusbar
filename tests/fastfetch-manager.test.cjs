@@ -2450,7 +2450,10 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
         spawnImpl: makeStalledLockSpawn((child) => { helper = child; }),
         signal: ac.signal,
       });
-      await new Promise((r) => setTimeout(r, 60));
+      /* 等 helper 真被派生再中止：有界轮询，不用固定 sleep——全量并发时 60ms 等不到派生，
+       * 固定 sleep 会让下一句断言满载假红（断言与后续预算原样不动）。 */
+      const spawnDeadline = Date.now() + 3000;
+      while (!helper && Date.now() < spawnDeadline) await new Promise((r) => setTimeout(r, 10));
       assert.ok(helper, "the helper is already spawned");
       const t0 = Date.now();
       ac.abort();
