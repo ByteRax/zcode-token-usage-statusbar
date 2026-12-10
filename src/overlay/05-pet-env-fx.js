@@ -203,6 +203,16 @@ function pc4EnvFxCloud(ctx, x, y, w, alpha, storm) {
   }
 }
 
+/* 共享四时相判定（生产 dnPhaseNow 与设置预览 prevPhase 同一函数；D+ §8.4）。 */
+function pc4EnvDnPhaseOf(nowMs) {
+  var hr = 12;
+  try { hr = new Date(nowMs).getHours(); } catch (e) { /* 钟不可得按正午 */ }
+  if (hr >= 6 && hr < 9) return "dawn";
+  if (hr >= 9 && hr < 17) return "day";
+  if (hr >= 17 && hr < 19) return "dusk";
+  return "night";
+}
+
 /* 昼夜摆件（右上角）：四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜，本地墙钟，仅装饰）。
  * 晨/暮太阳暖色变体；夜=月牙+四星。纯静态装饰（不闪不转），静态帧与动态帧同形。 */
 function pc4EnvFxDrawDayNight(ctx, w, h, phase) {
@@ -506,6 +516,10 @@ function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs, splashes) {
 function pc4CreateEnvFx(opts) {
   var o = opts || {};
   var now = typeof o.now === "function" ? o.now : function () { return Date.now(); };
+  /* D+ §10.1 单调钟：动画 dt/绘制期限/雷闪/溅落寿命/长帧检测与恢复迟滞一律走单调时间接缝
+   * （墙钟回拨不得冻结/加速动画）；缺省 performance.now()，测试可注入 monotonicNow（缺省回退 now）。 */
+  var monoNow = typeof o.monotonicNow === "function" ? o.monotonicNow
+    : (typeof performance !== "undefined" && typeof performance.now === "function" ? function () { return performance.now(); } : now);
   var raf = typeof o.raf === "function" ? o.raf : function (cb) { return requestAnimationFrame(cb); };
   var caf = typeof o.caf === "function" ? o.caf : function (h) { cancelAnimationFrame(h); };
   var makeObserver = typeof o.resizeObserver === "function"
@@ -537,6 +551,7 @@ function pc4CreateEnvFx(opts) {
   var rafHandle = null;
   var parkedForHidden = false;
   var needsStaticRepaint = false;
+  var inactiveCleared = false;         // D+ §10.5：失效场景只清屏一次（同值 update 不再连续 clearRect）
 
   var geo = { w: 0, h: 0, dpr: 1 };
   var regionX = 0, regionY = 0;  // 区域模式原点（stage 本地 CSS px；自由停放舞台由持方按演员锚点下发）
@@ -605,7 +620,7 @@ function pc4CreateEnvFx(opts) {
     splashes = [];   // 场景重建 = 旧溅落事件一并作废（落点属于旧几何）
     if (category === "thunder") {
       strikeUntil = 0;
-      strikeNextAt = now() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
+      strikeNextAt = monoNow() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
     }
   }
 
@@ -659,7 +674,7 @@ function pc4CreateEnvFx(opts) {
     if (parkedForHidden || effectiveHidden()) return;
     if (!recomputePlan()) { clearLayer(); return; }
     /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子） */
-    var rn = now();
+    var rn = monoNow();
     paint(rn, degraded || staticPermanent);
     nextPaintAt = rn + frameInterval();
     schedule();
@@ -670,12 +685,7 @@ function pc4CreateEnvFx(opts) {
   /* 昼夜时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜；本地墙钟，仅装饰不冒充天文）。
    * drawDayNight 与 update 的值比较共用同一取值；钟不可得按正午。 */
   function dnPhaseNow() {
-    var hr = 12;
-    try { hr = new Date(now()).getHours(); } catch (e) { /* 钟不可得按正午 */ }
-    if (hr >= 6 && hr < 9) return "dawn";
-    if (hr >= 9 && hr < 17) return "day";
-    if (hr >= 17 && hr < 19) return "dusk";
-    return "night";
+    return pc4EnvDnPhaseOf(now());
   }
 
   function drawDayNight() {
@@ -711,11 +721,12 @@ function pc4CreateEnvFx(opts) {
     if (splashes) splashes.__strikeUntil = strikeUntil;
     drawDayNight();
     drawCategory(dt, n);
+    inactiveCleared = false;   // 有真实画面后，下一次失效允许清屏一次
     lastPaint = n;
     /* 长帧测量只随真实动态帧（F-P2③）：静态帧不测量、不清零 longStreak；reduced-motion 的恒
      * 静态也不进此测量。清零只发生在本帧真实动态推进且帧耗健康时。 */
     if (!staticFrame && !staticPermanent) {
-      var dur = now() - t0;
+      var dur = monoNow() - t0;
       if (dur > B.longFrameMs) longStreak++;
       else longStreak = 0;
       if (longStreak >= B.longFrameStreak) {
@@ -757,13 +768,13 @@ function pc4CreateEnvFx(opts) {
       if (needsStaticRepaint) { paint(now(), true); needsStaticRepaint = false; }
       return;
     }
-    var n = now();
+    var n = monoNow();
     if (effectiveHidden()) {
       parkedForHidden = true;      // 停拍：不重排；恢复靠下一次 update()/resize
       return;
     }
     if (!recomputePlan()) {
-      clearLayer();                // 无有效场景：清层停车（update/resize 再拉起）
+      if (!inactiveCleared) { clearLayer(); inactiveCleared = true; }   // D+ §10.5：只清一次
       return;
     }
     if (degraded) {
@@ -820,7 +831,7 @@ function pc4CreateEnvFx(opts) {
     mounted = true;
     recomputePlan();
     rebuildParticles();
-    var mn = now();
+    var mn = monoNow();
     paint(mn, degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
     nextPaintAt = mn + frameInterval();
     schedule();
@@ -858,7 +869,7 @@ function pc4CreateEnvFx(opts) {
      * 画得出粒子——④ 的落点是 paint 的 dt=0（静态帧零推进），不是让静态层缺粒子。 */
     rebuildParticlesIfNeeded();
     if (effectiveHidden()) { parkedForHidden = true; return status(); }
-    if (!active) { clearLayer(); return status(); }
+    if (!active) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }
     if (staticPermanent) {
       needsStaticRepaint = false;
       /* F-P2①②：恒静态补帧走静态路径，且只在真变化（含昼夜桶翻转/解除停拍）时补——同值总拍不重画 */
@@ -868,7 +879,7 @@ function pc4CreateEnvFx(opts) {
     /* PE-019：降级期 update 只补静态帧（dt=0），动态恢复由既有拍的 30s 迟滞判定在此驱动；
      * 降级期循环已停车（无 rAF 巡检），恢复拍就地补动态帧并重新武装。 */
     if (degraded) {
-      var dn = now();
+      var dn = monoNow();
       if (dn - degradedSince >= B.staticRecoverMs) {
         degraded = false;
         lastPaint = 0;
@@ -881,7 +892,7 @@ function pc4CreateEnvFx(opts) {
       return status();
     }
     if (!changed && !wasParked) { schedule(); return status(); }   // 同值总拍：循环保活即可，不重复帧
-    var pn = now();
+    var pn = monoNow();
     paint(pn);
     nextPaintAt = pn + frameInterval();
     schedule();
@@ -934,7 +945,7 @@ function pc4CreateEnvFx(opts) {
     if (parkedForHidden || effectiveHidden()) return status();
     if (!recomputePlan()) { clearLayer(); return status(); }
     if (geo.w <= 0 || geo.h <= 0) return status();
-    var n = now();
+    var n = monoNow();
     paint(n, degraded || staticPermanent);
     nextPaintAt = n + frameInterval();
     schedule();
@@ -946,12 +957,13 @@ function pc4CreateEnvFx(opts) {
    * region=null/零面积 → 零几何停车。 */
   function setRegion(r) {
     if (disposed || !mounted) return status();
-    var x = Math.max(0, Math.floor(Number(r && r.x) || 0));
-    var y = Math.max(0, Math.floor(Number(r && r.y) || 0));
+    var x = Math.floor(Number(r && r.x) || 0);   // D+ §7.2：stage 本地负坐标合法（视口相对偏移/宠物上方），不再归零钳制
+    var y = Math.floor(Number(r && r.y) || 0);
     var w = Math.max(0, Math.floor(Number(r && r.w) || 0));
     var h = Math.max(0, Math.floor(Number(r && r.h) || 0));
+    if (!isFinite(x) || !isFinite(y)) return status();   // 非有限坐标拒绝（不迁移场景）
     if (w === geo.w && h === geo.h && x === regionX && y === regionY && regionMode) return status();
-    var movedOnly = (w === geo.w && h === geo.h);
+    var wasRegion = regionMode;
     regionMode = true;
     applyGeometry(w, h);
     regionX = x;
@@ -962,10 +974,13 @@ function pc4CreateEnvFx(opts) {
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
     }
+    /* D+ §10.5：同尺寸纯平移只更新投影（canvas.style.left/top），不重画不调度——
+     * 平移不改变场景内容与裁剪，无需 paint（M13 强制重画变异对应回归）。 */
+    if (wasRegion && w === geo.w && h === geo.h) return status();
     if (parkedForHidden || effectiveHidden()) return status();
     if (!recomputePlan()) { clearLayer(); return status(); }
     if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
-    var n = now();
+    var n = monoNow();
     paint(n, degraded || staticPermanent);
     nextPaintAt = n + frameInterval();
     schedule();

@@ -752,10 +752,12 @@ test("PE-014/016 区域模式：setRegion 同尺寸移动零重建零 backing �
   const realBuild = sandbox.pc4EnvFxBuildParticles;
   sandbox.pc4EnvFxBuildParticles = function (c, w, h, n, rng) { builds.n++; return realBuild(c, w, h, n, rng); };
   try {
+    const clearsBefore = ctxOf(m).clears;
     m.fx.setRegion({ x: 130, y: 26, w: 216, h: 112 });
     assert.equal(writes.n, w0, "同尺寸移动零 backing 写入");
     assert.equal(m.cf.made[0].style.left, "130px", "偏移已更新");
     assert.equal(builds.n, 0, "移动零粒子重建");
+    assert.equal(ctxOf(m).clears, clearsBefore, "同尺寸移动零新 paint（M13 强制重画变异被杀）");
   } finally {
     sandbox.pc4EnvFxBuildParticles = realBuild;
   }
@@ -811,5 +813,52 @@ test("QA-RO 竞态修复: 区域模式下宿主 RO 不覆盖区域几何（太�
   m.fx.clearRegion();
   m.ro.instances[0].fire(644, 56);
   assert.deepEqual([m.fx.status().width, m.fx.status().height], [644, 56], "铺满模式 RO 恢复权威");
+  m.fx.dispose();
+});
+
+test('D+ §10.5 失效场景只清屏一次：scope off 连续同值 update 不再连续 clearRect', () => {
+  const m = makeFx();
+  m.fx.mount(makeHost(300, 200));
+  m.fx.update({ view: RAIN_VIEW, scope: "local" });
+  m.rafh.pump();
+  m.fx.update({ scope: "off" });
+  const c0 = ctxOf(m).clears;
+  for (let i = 0; i < 10; i++) m.fx.update({ scope: "off" });
+  assert.ok(ctxOf(m).clears <= c0 + 1, '失效场景至多清屏一次（旧实现每拍 clearRect）');
+  m.fx.dispose();
+});
+
+
+test('D+ §10.6 DPR 变化必须重算 backing：同 rect 下 dpr 1→2 写入新 backing（M14 忽略 DPR 变异被杀）', () => {
+  const writes = { n: 0 };
+  const cf = { made: [] };
+  cf.create = function () {
+    const el = { className: "", style: {}, attrs: {}, _ctx: null };
+    Object.defineProperty(el, "width", { get() { return el._w || 0; }, set(v) { writes.n++; el._w = v; } });
+    Object.defineProperty(el, "height", { get() { return el._h || 0; }, set(v) { writes.n++; el._h = v; } });
+    el.getContext = function () { if (!this._ctx) this._ctx = makeCtx2d(); return this._ctx; };
+    el.setAttribute = function (k, v) { el.attrs[k] = v; };
+    cf.made.push(el);
+    return el;
+  };
+  let dprNow = 1;
+  const m = makeFx({ cf, dpr: () => dprNow });
+  m.fx.mount(makeHost(300, 200));
+  m.fx.update({ view: RAIN_VIEW, scope: "local" });
+  const w0 = writes.n;
+  dprNow = 2;
+  m.ro.instances[0].fire(300, 200);   // 同 rect 但 DPR 变 2：必须重写 backing（300→600）
+  assert.ok(writes.n > w0, "DPR 变化写 backing（M14 忽略 DPR 的跳过逻辑被杀）");
+  assert.equal(m.cf.made[0].width, 600, "backing 300→600");
+  m.fx.dispose();
+});
+
+test('D+ §7.2 负坐标合法：setRegion 负 x/y 原样下发（不归零），否则视口投影平移', () => {
+  const m = makeFx();
+  m.fx.mount(makeHost(300, 200));
+  m.fx.update({ view: RAIN_VIEW, scope: "local" });
+  m.fx.setRegion({ x: -100, y: -50, w: 216, h: 112 });
+  assert.equal(m.cf.made[0].style.left, "-100px", "负 x 不被归零钳制（M04 负坐标错误钳制变异被杀）");
+  assert.equal(m.cf.made[0].style.top, "-50px", "负 y 不被归零钳制");
   m.fx.dispose();
 });

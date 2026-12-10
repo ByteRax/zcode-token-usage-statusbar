@@ -20515,6 +20515,10 @@ function petCenterApplyTab() {
   for (var i = 0; i < panes.length; i++) {
     panes[i].hidden = panes[i].getAttribute("data-pane") !== zuPetCenterTab;
   }
+  /* D+ REPRO-04：预览可见性跟随真实 Tab——切走立即停车、切回按可见性恢复（不依赖 Hub 重 mount） */
+  if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.setPreviewVisible === "function") {
+    try { zuPetEnv.setPreviewVisible(zuPetCenterTab === "environment"); } catch (ePv) { }
+  }
   var tabs = root.querySelectorAll(".zu-pet3-tab");
   for (var t = 0; t < tabs.length; t++) {
     var on = tabs[t].getAttribute("data-pane") === zuPetCenterTab;
@@ -26269,6 +26273,16 @@ function pc4EnvFxCloud(ctx, x, y, w, alpha, storm) {
   }
 }
 
+/* 共享四时相判定（生产 dnPhaseNow 与设置预览 prevPhase 同一函数；D+ §8.4）。 */
+function pc4EnvDnPhaseOf(nowMs) {
+  var hr = 12;
+  try { hr = new Date(nowMs).getHours(); } catch (e) { /* 钟不可得按正午 */ }
+  if (hr >= 6 && hr < 9) return "dawn";
+  if (hr >= 9 && hr < 17) return "day";
+  if (hr >= 17 && hr < 19) return "dusk";
+  return "night";
+}
+
 /* 昼夜摆件（右上角）：四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜，本地墙钟，仅装饰）。
  * 晨/暮太阳暖色变体；夜=月牙+四星。纯静态装饰（不闪不转），静态帧与动态帧同形。 */
 function pc4EnvFxDrawDayNight(ctx, w, h, phase) {
@@ -26572,6 +26586,10 @@ function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs, splashes) {
 function pc4CreateEnvFx(opts) {
   var o = opts || {};
   var now = typeof o.now === "function" ? o.now : function () { return Date.now(); };
+  /* D+ §10.1 单调钟：动画 dt/绘制期限/雷闪/溅落寿命/长帧检测与恢复迟滞一律走单调时间接缝
+   * （墙钟回拨不得冻结/加速动画）；缺省 performance.now()，测试可注入 monotonicNow（缺省回退 now）。 */
+  var monoNow = typeof o.monotonicNow === "function" ? o.monotonicNow
+    : (typeof performance !== "undefined" && typeof performance.now === "function" ? function () { return performance.now(); } : now);
   var raf = typeof o.raf === "function" ? o.raf : function (cb) { return requestAnimationFrame(cb); };
   var caf = typeof o.caf === "function" ? o.caf : function (h) { cancelAnimationFrame(h); };
   var makeObserver = typeof o.resizeObserver === "function"
@@ -26603,6 +26621,7 @@ function pc4CreateEnvFx(opts) {
   var rafHandle = null;
   var parkedForHidden = false;
   var needsStaticRepaint = false;
+  var inactiveCleared = false;         // D+ §10.5：失效场景只清屏一次（同值 update 不再连续 clearRect）
 
   var geo = { w: 0, h: 0, dpr: 1 };
   var regionX = 0, regionY = 0;  // 区域模式原点（stage 本地 CSS px；自由停放舞台由持方按演员锚点下发）
@@ -26671,7 +26690,7 @@ function pc4CreateEnvFx(opts) {
     splashes = [];   // 场景重建 = 旧溅落事件一并作废（落点属于旧几何）
     if (category === "thunder") {
       strikeUntil = 0;
-      strikeNextAt = now() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
+      strikeNextAt = monoNow() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
     }
   }
 
@@ -26725,7 +26744,7 @@ function pc4CreateEnvFx(opts) {
     if (parkedForHidden || effectiveHidden()) return;
     if (!recomputePlan()) { clearLayer(); return; }
     /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子） */
-    var rn = now();
+    var rn = monoNow();
     paint(rn, degraded || staticPermanent);
     nextPaintAt = rn + frameInterval();
     schedule();
@@ -26736,12 +26755,7 @@ function pc4CreateEnvFx(opts) {
   /* 昼夜时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜；本地墙钟，仅装饰不冒充天文）。
    * drawDayNight 与 update 的值比较共用同一取值；钟不可得按正午。 */
   function dnPhaseNow() {
-    var hr = 12;
-    try { hr = new Date(now()).getHours(); } catch (e) { /* 钟不可得按正午 */ }
-    if (hr >= 6 && hr < 9) return "dawn";
-    if (hr >= 9 && hr < 17) return "day";
-    if (hr >= 17 && hr < 19) return "dusk";
-    return "night";
+    return pc4EnvDnPhaseOf(now());
   }
 
   function drawDayNight() {
@@ -26777,11 +26791,12 @@ function pc4CreateEnvFx(opts) {
     if (splashes) splashes.__strikeUntil = strikeUntil;
     drawDayNight();
     drawCategory(dt, n);
+    inactiveCleared = false;   // 有真实画面后，下一次失效允许清屏一次
     lastPaint = n;
     /* 长帧测量只随真实动态帧（F-P2③）：静态帧不测量、不清零 longStreak；reduced-motion 的恒
      * 静态也不进此测量。清零只发生在本帧真实动态推进且帧耗健康时。 */
     if (!staticFrame && !staticPermanent) {
-      var dur = now() - t0;
+      var dur = monoNow() - t0;
       if (dur > B.longFrameMs) longStreak++;
       else longStreak = 0;
       if (longStreak >= B.longFrameStreak) {
@@ -26823,13 +26838,13 @@ function pc4CreateEnvFx(opts) {
       if (needsStaticRepaint) { paint(now(), true); needsStaticRepaint = false; }
       return;
     }
-    var n = now();
+    var n = monoNow();
     if (effectiveHidden()) {
       parkedForHidden = true;      // 停拍：不重排；恢复靠下一次 update()/resize
       return;
     }
     if (!recomputePlan()) {
-      clearLayer();                // 无有效场景：清层停车（update/resize 再拉起）
+      if (!inactiveCleared) { clearLayer(); inactiveCleared = true; }   // D+ §10.5：只清一次
       return;
     }
     if (degraded) {
@@ -26886,7 +26901,7 @@ function pc4CreateEnvFx(opts) {
     mounted = true;
     recomputePlan();
     rebuildParticles();
-    var mn = now();
+    var mn = monoNow();
     paint(mn, degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
     nextPaintAt = mn + frameInterval();
     schedule();
@@ -26924,7 +26939,7 @@ function pc4CreateEnvFx(opts) {
      * 画得出粒子——④ 的落点是 paint 的 dt=0（静态帧零推进），不是让静态层缺粒子。 */
     rebuildParticlesIfNeeded();
     if (effectiveHidden()) { parkedForHidden = true; return status(); }
-    if (!active) { clearLayer(); return status(); }
+    if (!active) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }
     if (staticPermanent) {
       needsStaticRepaint = false;
       /* F-P2①②：恒静态补帧走静态路径，且只在真变化（含昼夜桶翻转/解除停拍）时补——同值总拍不重画 */
@@ -26934,7 +26949,7 @@ function pc4CreateEnvFx(opts) {
     /* PE-019：降级期 update 只补静态帧（dt=0），动态恢复由既有拍的 30s 迟滞判定在此驱动；
      * 降级期循环已停车（无 rAF 巡检），恢复拍就地补动态帧并重新武装。 */
     if (degraded) {
-      var dn = now();
+      var dn = monoNow();
       if (dn - degradedSince >= B.staticRecoverMs) {
         degraded = false;
         lastPaint = 0;
@@ -26947,7 +26962,7 @@ function pc4CreateEnvFx(opts) {
       return status();
     }
     if (!changed && !wasParked) { schedule(); return status(); }   // 同值总拍：循环保活即可，不重复帧
-    var pn = now();
+    var pn = monoNow();
     paint(pn);
     nextPaintAt = pn + frameInterval();
     schedule();
@@ -27000,7 +27015,7 @@ function pc4CreateEnvFx(opts) {
     if (parkedForHidden || effectiveHidden()) return status();
     if (!recomputePlan()) { clearLayer(); return status(); }
     if (geo.w <= 0 || geo.h <= 0) return status();
-    var n = now();
+    var n = monoNow();
     paint(n, degraded || staticPermanent);
     nextPaintAt = n + frameInterval();
     schedule();
@@ -27012,12 +27027,13 @@ function pc4CreateEnvFx(opts) {
    * region=null/零面积 → 零几何停车。 */
   function setRegion(r) {
     if (disposed || !mounted) return status();
-    var x = Math.max(0, Math.floor(Number(r && r.x) || 0));
-    var y = Math.max(0, Math.floor(Number(r && r.y) || 0));
+    var x = Math.floor(Number(r && r.x) || 0);   // D+ §7.2：stage 本地负坐标合法（视口相对偏移/宠物上方），不再归零钳制
+    var y = Math.floor(Number(r && r.y) || 0);
     var w = Math.max(0, Math.floor(Number(r && r.w) || 0));
     var h = Math.max(0, Math.floor(Number(r && r.h) || 0));
+    if (!isFinite(x) || !isFinite(y)) return status();   // 非有限坐标拒绝（不迁移场景）
     if (w === geo.w && h === geo.h && x === regionX && y === regionY && regionMode) return status();
-    var movedOnly = (w === geo.w && h === geo.h);
+    var wasRegion = regionMode;
     regionMode = true;
     applyGeometry(w, h);
     regionX = x;
@@ -27028,10 +27044,13 @@ function pc4CreateEnvFx(opts) {
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
     }
+    /* D+ §10.5：同尺寸纯平移只更新投影（canvas.style.left/top），不重画不调度——
+     * 平移不改变场景内容与裁剪，无需 paint（M13 强制重画变异对应回归）。 */
+    if (wasRegion && w === geo.w && h === geo.h) return status();
     if (parkedForHidden || effectiveHidden()) return status();
     if (!recomputePlan()) { clearLayer(); return status(); }
     if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
-    var n = now();
+    var n = monoNow();
     paint(n, degraded || staticPermanent);
     nextPaintAt = n + frameInterval();
     schedule();
@@ -27517,11 +27536,19 @@ var zuPetEnv = (function () {
     } catch (e) { }
     return false;
   }
-  function prevIsDay() {
+  /* D+ §8.4：预览与生产共用四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜），删除二元 day/night 语义。
+   * 直接委托生产 pc4EnvDnPhaseOf（单一函数）；分片缺席（隔离沙箱）用同边界兜底。 */
+  function prevPhase() {
+    if (typeof pc4EnvDnPhaseOf === "function") {
+      try { return pc4EnvDnPhaseOf(Date.now()); } catch (e0) { }
+    }
     try {
       var hr = new Date().getHours();
-      return hr >= 6 && hr < 18;
-    } catch (e) { return true; }
+      if (hr >= 6 && hr < 9) return "dawn";
+      if (hr >= 9 && hr < 17) return "day";
+      if (hr >= 17 && hr < 19) return "dusk";
+      return "night";
+    } catch (e) { return "day"; }
   }
   function prevStop() {
     var pv = st.prev;
@@ -27592,9 +27619,13 @@ var zuPetEnv = (function () {
     pv.canvas.style.height = h + "px";
     pv.w = w; pv.h = h;
     var demo = prevDemoOf(pv.idx);
-    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021：与正式层同规则（thunder 减半/heat 8/frost 16/fog 0）
+    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021+D+§8.2：预算只应用一次（local idle 24→雷雨 12，不再二次减半）
     pv.particles = demo.id === "daynight" ? [] :
       (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, want, Math.random) : []);
+    /* D+ §8.3：预览独立事件池（不共享生产可变数组） */
+    pv.splashes = [];
+    pv.strikeUntil = 0;
+    pv.strikeNextAt = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) + 2600 + Math.random() * 6000;
   }
   function prevPaintFrame(pv, dt, ts) {
     var ctx = pv.ctx;
@@ -27606,10 +27637,18 @@ var zuPetEnv = (function () {
     } catch (e) { return; }
     if (demo.id === "daynight") {
       if (cfgVal("environment.dayNight") === true && typeof pc4EnvFxDrawDayNight === "function") {
-        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay() ? "day" : "night");   // QA-P2b：四相签名漏迁修复（布尔误入严格等值分支）
+        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevPhase());   // QA-P2b+D+§8.4：预览与生产同一四时相函数
       }
     } else if (typeof pc4EnvFxDrawCategory === "function") {
-      pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts);
+      /* D+ §8.3：预览雷闪与雨溅与生产同一事件推进逻辑——dt>0 才排期/推进，静态/reduced 不闪不溅 */
+      if (dt > 0 && demo.id === "thunder") {
+        if (ts >= pv.strikeNextAt) {
+          pv.strikeUntil = ts + 500;
+          pv.strikeNextAt = ts + 4350 + Math.random() * 8700;   // 非周期（4.35~13.05s）
+        }
+      }
+      if (pv.splashes) pv.splashes.__strikeUntil = pv.strikeUntil || 0;
+      pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts, pv.splashes);
     }
   }
   function prevTick(ts) {
@@ -27673,7 +27712,7 @@ var zuPetEnv = (function () {
     try { ctx = canvas.getContext("2d"); } catch (e) { }
     if (!ctx) return;
     if (typeof requestAnimationFrame !== "function") return;
-    st.prev = { canvas: canvas, ctx: ctx, raf: 0, idx: 0, since: 0, lastPaint: 0, particles: [], w: 0, h: 56, d: 1, hold: -1 };
+    st.prev = { canvas: canvas, ctx: ctx, raf: 0, idx: 0, since: 0, lastPaint: 0, particles: [], w: 0, h: 56, d: 1, hold: -1, splashes: [], strikeNextAt: 0, strikeUntil: 0 };
     prevMeasure(st.prev, true);
     prevCaption();
     st.prev.raf = requestAnimationFrame(prevTick);
@@ -27775,6 +27814,24 @@ var zuPetEnv = (function () {
     });
   }
 
+  /* D+ 预览可见性接缝（REPRO-04）：Tab 切走/面板关闭停车，切回/重开按真实可见性恢复——
+   * 不依赖整个 Hub 重新 mount；恢复时重校宽度/DPR/时相（prevMeasure/prevCaption 已含）。 */
+  function setPreviewVisible(visible) {
+    if (st.disposed) return;
+    if (visible) {
+      if (!st.root) return;   // 未挂载不擅自建（mountHub 负责首建）
+      if (st.prev && st.prev.raf === 0 && typeof requestAnimationFrame === "function") {
+        prevMeasure(st.prev, true);
+        prevCaption();
+        st.prev.raf = requestAnimationFrame(prevTick);
+      } else if (!st.prev) {
+        prevStart();
+      }
+    } else {
+      prevStop();
+    }
+  }
+
   function dispose() {
     st.disposed = true;
     st.busy = false;
@@ -27794,6 +27851,7 @@ var zuPetEnv = (function () {
     mountHub: mountHub,
     unmountHub: unmountHub,
     syncHub: syncHub,
+    setPreviewVisible: setPreviewVisible,
     dispose: dispose,
   };
 })();
@@ -32834,11 +32892,13 @@ var zuPetCompanion = (function () {
   var zuMascotSleepIntentHook = null;  // 08-bridge 登记：requestSleepIntent → runtime（缺席只做本地投影）
   var zuMascotEnvFx = null;            // A06 env-scene 实例（pc4CreateEnvFx → {mount,update,dispose}，单窗口单层）
   var zuMascotEnvFxHost = null;        // 当前挂载宿主舞台（free↔composer 切换时换宿主重建）
+  var zuMascotEnvFxHostRec = null;     // D+：宿主 rec（环境所有者=首次合法挂载舞台；其它舞台渲染不迁挂）
   var zuMascotEnvFxRetryAt = 0;        // 挂载失败（layer-busy 等）的 1s 重试节流
   var zuMascotEnvFxWx = null;          // F-P1-1：最近一次 weather-get 快照（env-fx 的 view 喂入源；D4 snapshot 形状）
   var zuMascotEnvFxWxCity = null;      // 快照对应城市对象/名（换城/撤权即弃，防旧城天气入画）
   var zuMascotEnvFxWxPlaceKey = null;  // PE-011：快照对应地点身份键（placeId 优先，字符串城市兜底；同名换点即弃）
   var zuMascotEnvFxWxAttemptAt = 0;    // 上次 weather-get 发起时刻（到期前 60s 内或失败后 60s 节流）
+  var zuMascotEnvFxWxReqSeq = 0;       // D+ §9 请求代际：单调递增序列；旧回包在新请求接纳后一律失效
   var zuMascotFact = { };              // petKey → { el, until }（事实气泡；每 petKey 至多一颗，拍内到期摘除）
   var ZU_MASCOT_PC4_SLP_PHASES = ["awake", "doze", "enter", "loop", "exit"];   // contracts/state-machine.json 词表镜像
 
@@ -33253,6 +33313,23 @@ var zuPetCompanion = (function () {
     }
     rec.liftCheckAt = now;
     if (g) g.dirty = false;
+    /* D+ §7.6 视口投影缓存：舞台视口矩形与宿主标题栏高只在几何对账点读取。
+     * 标题栏实测优先（宿主 env(titlebar-area-height) 实际高度），取不到回退宿主默认 48（asar 证据）。 */
+    try {
+      if (rec.stage && typeof rec.stage.getBoundingClientRect === "function") {
+        var sr0 = rec.stage.getBoundingClientRect();
+        g.sr = { x: sr0.x, y: sr0.y };
+      }
+      var tb = 48;
+      try {
+        var tbEl = document.querySelector(".titlebar, .desktop-titlebar, [data-tauri-decorum-tb]");
+        if (tbEl && typeof tbEl.getBoundingClientRect === "function") {
+          var tr = tbEl.getBoundingClientRect();
+          if (tr.height > 0) tb = tr.height;
+        }
+      } catch (eTb0) { }
+      g.tb = tb;
+    } catch (eSr) { }
     var lift = 0, queueLift = 0, hidden = false, host = rec.host, targetLeft = null, targetRight = null;
     var scope = host.closest && host.closest('[data-testid="v4-composer"]');
     var row = scope && scope.querySelector('[data-testid="composer-status-row"]');
@@ -34038,7 +34115,7 @@ var zuPetCompanion = (function () {
     var rec = zuMascotFreeRec;
     zuMascotFreeRec = null;
     zuMascotFreeResetPending = false;
-    if (zuMascotEnvFxHost && (!rec || zuMascotEnvFxHost === rec.stage)) zuMascotEnvFxDispose();   // X09：free 舞台摘除还槽位
+    if (rec && zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09+D+REPRO-01：仅归还确实属于该自由舞台的资源；rec=null（无自由舞台）不释放 Composer 环境层
     if (!rec) { zuMascotPetUiSync(); return; }
     for (var i = 0; i < rec.actors.length; i++) {
       if (rec.actors[i].dragging) zuMascotEndDrag(rec, rec.actors[i], { cancel: true });
@@ -35877,6 +35954,7 @@ var zuPetCompanion = (function () {
     if (zuMascotEnvFx && typeof zuMascotEnvFx.dispose === "function") { try { zuMascotEnvFx.dispose(); } catch (e) { } }
     zuMascotEnvFx = null;
     zuMascotEnvFxHost = null;
+    zuMascotEnvFxHostRec = null;
   }
 
   /* F-P1-1：env-fx 的 view/scope 喂入源。scope=V2 配置 effectScope（pc4View 的 environment 段；
@@ -35908,17 +35986,23 @@ var zuPetCompanion = (function () {
         (!zuMascotEnvFxWx || n >= (zuMascotEnvFxWx.expiresAt || 0) - 60000) &&
         n - zuMascotEnvFxWxAttemptAt >= 60000) {
       zuMascotEnvFxWxAttemptAt = n;
+      var mySeq = ++zuMascotEnvFxWxReqSeq;   // D+ 请求代际：发起即取号
       try {
         zuPetClient.pc4WeatherGet({ consent: true, city: envWx.city }, function (r) {
+          /* D+ §9 代际闸门一：已有更新请求被接纳（A→B→A/换城/撤权重授权/scope 切换后旧回包一律失效） */
+          if (mySeq !== zuMascotEnvFxWxReqSeq) return;
           var s = r && r.ok === true && r.snapshot && typeof r.snapshot === "object" ? r.snapshot : null;
           if (!s) return;
-          /* PE-011 迟到回包守卫：回执落地时重读当前配置——发起时的地点已不是当前地点
-           * （换城/同名换点/撤权/清城后到达）一律弃，不喂不缓存；回执纪元与快照纪元不一致也弃。 */
-          var cur = null;
+          /* PE-011+D+ §9 代际闸门二：回执落地时重读当前配置——授权仍为 true 且 scope 允许天气且地点匹配；
+           * 撤权/scope off 后旧回包不得复活上一授权代际的缓存。 */
+          var curWx = null;
           try {
             var curV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
-            cur = curV && curV.environment && curV.environment.weather ? curV.environment.weather.city : null;
-          } catch (eCur) { cur = null; }
+            curWx = curV && curV.environment && curV.environment.weather ? curV.environment.weather : null;
+          } catch (eCur) { curWx = null; }
+          var curScopeOk = !!(curWx && (curWx.effectScope === "local" || curWx.effectScope === "window") && curWx.consent === true && curWx.city);
+          if (!curScopeOk) return;
+          var cur = curWx.city;
           var reqPid = envWx.city && typeof envWx.city === "object" ? String(envWx.city.placeId || "") : String(envWx.city || "");
           var curPid = cur && typeof cur === "object" ? String(cur.placeId || "") : String(cur || "");
           if (curPid !== reqPid) return;
@@ -35962,45 +36046,66 @@ var zuPetCompanion = (function () {
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
+  /* D+ REPRO-03：宿主可见性探针——document.hidden 之外，消费 ZCode 原生设置/工作区 inert 标记
+   * （data-root-workspace-surface=inert 是宿主 RootWorkspaceContent 的真实状态位，已核 asar 源码）。
+   * 不把宠物舞台自身的 aria-hidden 误判为宿主不可见（选择器限定宿主根工作区）。 */
+  function zuMascotEnvFxHiddenProbe() {
+    if (zuDocHidden()) return true;
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
+    try {
+      return !!document.querySelector('[data-root-workspace-surface="inert"]');
+    } catch (eInert) { return false; }
+  }
+
   function zuMascotEnvFxSync(rec, reduced, hiddenStage) {
     if (typeof pc4CreateEnvFx !== "function") return;   // env-fx 分片缺席：空转守卫（不回退本地自绘）
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return;
-    if (zuMascotEnvFx && zuMascotEnvFxHost !== rec.stage) {
-      /* P1 复用 owner：多 stage 换宿主走 reattach（canvas 迁挂+observer 重挂），不再 dispose+重建
-       * 每拍乒乓；迁挂失败（旧环境/异常宿主）才回退既有 dispose+1s 节流重建链。 */
-      var rrs = null;
-      try { rrs = zuMascotEnvFx.reattach ? zuMascotEnvFx.reattach(rec.stage) : null; } catch (eR) { rrs = null; }
-      if (rrs && rrs.ok === true) {
-        zuMascotEnvFxHost = rec.stage;
-      } else {
+    /* D+ 环境所有权（REPRO-02）：宿主舞台存活期间，其它舞台的渲染拍一律不迁挂——
+     * 环境层所有者由统一 Scene 决定（首次合法挂载的舞台），仅在宿主舞台真实断连/退出时释放迁移；
+     * 空舞台、隐藏舞台、旧退出舞台不得抢占环境层。 */
+    if (zuMascotEnvFx && zuMascotEnvFxHost && zuMascotEnvFxHost !== rec.stage) {
+      if (zuMascotEnvFxHost.isConnected !== false) {
+        var hostRec0 = zuMascotEnvFxHostRec;
+        var hostActors = hostRec0 && hostRec0.actors ? hostRec0.actors.length : 0;
+        var hostHidden = !!(hostRec0 && hostRec0.stage && hostRec0.stage.getAttribute && hostRec0.stage.getAttribute("data-polite") === "hide");
+        if ((hostActors > 0 && !hostHidden) || !(rec.actors && rec.actors.length > 0)) return;   // 宿主有可见演员或本舞台无合法演员：不迁挂
+        /* D+ §6.3/6.5 空宿主或礼貌隐藏宿主让位：placement 迁移或宿主不可见时释放所有权，
+         * 由当前有合法演员的可见舞台接管（空/隐藏舞台不得抢占，也不得占住不放）。 */
         zuMascotEnvFxDispose();
-        zuMascotEnvFxRetryAt = Date.now() + 1000;
-        return;
+      } else {
+        zuMascotEnvFxDispose();   // 宿主真实断连：释放并允许本舞台接管
       }
     }
     if (!zuMascotEnvFx) {
       if (Date.now() < zuMascotEnvFxRetryAt) return;   // 挂载失败（如 layer-busy）：1s 节流重试
-      try { zuMascotEnvFx = pc4CreateEnvFx({ hidden: function () { return zuDocHidden(); } }); } catch (eC) { zuMascotEnvFx = null; }
+      try { zuMascotEnvFx = pc4CreateEnvFx({ hidden: zuMascotEnvFxHiddenProbe }); } catch (eC) { zuMascotEnvFx = null; }
       if (!zuMascotEnvFx) { zuMascotEnvFxRetryAt = Date.now() + 1000; return; }
       var mres = null;
       try { mres = zuMascotEnvFx.mount(rec.stage); } catch (eM) { mres = { ok: false }; }
       if (!mres || mres.ok === false) { zuMascotEnvFxDispose(); zuMascotEnvFxRetryAt = Date.now() + 1000; return; }
       zuMascotEnvFxHost = rec.stage;
+      zuMascotEnvFxHostRec = rec;
     }
     var feed = zuMascotEnvFxFeed();   // F-P1-1：view/scope 与既有四维一起喂入（资格判定归 env-fx）
-    /* PE-014/015/016：区域几何在 feed 之后按 scope 下发——
+    /* PE-014/015/016 + D+ §7.6：区域几何在 feed 之后按 scope 下发——
      * local：演员锚点 216×112 有限区域（free 舞台零高恒需区域；composer 同样锚定演员）；
-     * window：composer 复位铺满舞台（安全视口的宿主验收在 P3 真机批）；free 用窗口宽横带；
+     * window：合法视口投影（减宿主标题栏，composer/free 各按自身 stage 偏移换算）；
      * off：free 仍需区域（零高宿主）；composer 复位铺满（QA-P2：昼夜摆件不钉死在过期演员区域）。 */
     try {
       if (feed.scope === "local") {
         if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(zuMascotEnvFxRegion(rec));
       } else if (feed.scope === "window") {
+        /* D+ §7.6 Window Scope=合法可用窗口视口（减宿主标题栏），不是 56px 舞台/112 横带。
+         * 视口矩形换算到 stage 本地坐标（composer 舞台在视口内偏移可正可负，D+ 负坐标合法）。 */
+        var wsz = zuMascotWinSize();
+        var g6 = rec.geo || null;
+        var tb6 = (g6 && g6.tb) || 48;
         if (rec.isFree) {
-          var wreg = zuMascotEnvFxRegion(rec);
-          var wsz = zuMascotWinSize();
-          if (wreg) { wreg.x = 0; wreg.w = wsz.w; if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(wreg); }
-        } else if (zuMascotEnvFx.clearRegion) zuMascotEnvFx.clearRegion();
+          if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion({ x: 0, y: tb6, w: wsz.w, h: Math.max(0, wsz.h - tb6) });
+        } else {
+          var sr6 = (g6 && g6.sr) || { x: 0, y: 0 };
+          if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion({ x: -sr6.x, y: tb6 - sr6.y, w: wsz.w, h: Math.max(0, wsz.h - tb6) });
+        }
       } else if (rec.isFree) {
         if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(zuMascotEnvFxRegion(rec));
       } else if (zuMascotEnvFx.clearRegion) {
@@ -36014,7 +36119,7 @@ var zuPetCompanion = (function () {
         dayNight: zuMascotHabitatEnabled() && !!(rec.actors && rec.actors.length > 0),
         busy: !!(rec.taskPose && rec.taskPose !== "success" && rec.taskPose !== "error"),
         reduceMotion: !!reduced,
-        hidden: !!hiddenStage
+        hidden: !!hiddenStage || zuMascotEnvFxHiddenProbe()
       });
     } catch (eU) { }
   }
@@ -58327,7 +58432,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v731";   // v728 old → v731 new（环境引擎 D 候选线；v729/v730 为并行线占号未动本常量）
+    var VERSION = "v734";   // v731 old → v734 new（D+ 宿主感知统一场景线；v732/v733 为并行线占号未动本常量）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

@@ -380,6 +380,10 @@ function petCenterApplyTab() {
   for (var i = 0; i < panes.length; i++) {
     panes[i].hidden = panes[i].getAttribute("data-pane") !== zuPetCenterTab;
   }
+  /* D+ REPRO-04：预览可见性跟随真实 Tab——切走立即停车、切回按可见性恢复（不依赖 Hub 重 mount） */
+  if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.setPreviewVisible === "function") {
+    try { zuPetEnv.setPreviewVisible(zuPetCenterTab === "environment"); } catch (ePv) { }
+  }
   var tabs = root.querySelectorAll(".zu-pet3-tab");
   for (var t = 0; t < tabs.length; t++) {
     var on = tabs[t].getAttribute("data-pane") === zuPetCenterTab;
