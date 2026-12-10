@@ -921,32 +921,37 @@ test('v738 手动刷新抢占已排程的自动计时器，旧计时器被清理
   ctx.statChartState.lastStarted = Date.now();
   ctx.statChartMount();                 // 排自动计时器（非手动）
   assert.equal(ctx.statChartState.manualRefresh, false);
+  const autoTimer = timers[timers.length - 1];
   const refreshBtn = { disabled: false };
   ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
     preventDefault() {}, stopPropagation() {} });
   assert.equal(ctx.statChartState.manualRefresh, true, '手动抢占并改记手动意图');
+  assert.equal(autoTimer.cleared, true, '旧自动计时器被 clearTimeout（杀未清旧计时器变异）');
   timers[timers.length - 1].fn();
   assert.equal(requests.length, 2, '手动计时器照常发射（旧自动计时器已被 clearTimeout）');
 });
 
 test('v738 被抑制的强制补查在同指纹下离悬后可恢复（suppressedRefresh）', () => {
   const { ctx, requests, timers } = fixture('session');
-  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount();   // 在途 A
   ctx.tip.matches = () => false;
-  ctx.statDetailData.session.chartStamp = 'b';
   ctx.statChartState.lastStarted = Date.now();
-  ctx.statChartMount();                 // changed → dirty + 自动计时器
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartMount();                 // a→b：dirty=true 并排自动计时器
+  ctx.statDetailData.session.chartStamp = 'a';   // b→a 回到原指纹，dirty 不清
+  ctx.statChartMount();
+  reply(requests[0], 'local:session:s1');        // 生产回包链：dirty=true → schedule(force) 强制补查
   ctx.tip.matches = sel => sel === ':hover';
   timers[timers.length - 1].fn();       // 悬停中抑制：清脏态 + suppressedRefresh 记账
   assert.equal(requests.length, 1, '悬停中自动补查被抑制');
   assert.equal(ctx.statChartState.dirty, false);
   assert.equal(ctx.statChartState.stale, false);
   assert.equal(ctx.statChartState.suppressedRefresh, true);
-  ctx.statChartState.requestStamp = ctx.statDetailData.session.chartStamp;  // 同指纹（复审反例形态）
   ctx.tip.matches = () => false;
-  ctx.statChartMount();
-  timers[timers.length - 1].fn();       // 离悬后重排的计时器放行
-  assert.equal(requests.length, 2, '同指纹下离悬仍恢复补查（不再只认指纹变化）');
+  ctx.statChartMount();                 // 同指纹（requestStamp 已是 a）也能经 suppressedRefresh 重排
+  const resumeTimer = timers[timers.length - 1];
+  resumeTimer.fn();
+  assert.equal(requests.length, 2, '同指纹下离悬仍恢复补查（生产回包强制链）');
   assert.equal(ctx.statChartState.suppressedRefresh, false, '恢复后记账清掉');
 });
 

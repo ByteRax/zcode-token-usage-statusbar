@@ -56037,6 +56037,10 @@ function zuRcTopMenuKey(e) {
   }
 
   /* ---------- 渲染 ---------- */
+    function zuUdUaCapableView(view) {
+      /* v738：统一范围只覆盖这些页签；sessions/projects/turns/trend 是设计 legacy（非部署未完成） */
+      return { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(view || "")] === 1;
+    }
   function zuUdRender() {
     var doc = zuUdDoc();
     if (!doc || !zuUdCard) return;
@@ -56080,10 +56084,6 @@ function zuRcTopMenuKey(e) {
     head.appendChild(xb);
     zuUdCard.appendChild(head);
 
-    function zuUdUaCapableView(view) {
-      /* v738：统一范围只覆盖这些页签；sessions/projects/turns/trend 是设计 legacy（非部署未完成） */
-      return { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(view || "")] === 1;
-    }
     /* scope 行：数据源「本机」/ 范围描述 */
     var srow = zuUdEl("div", "zu-ud-srow");
     srow.appendChild(zuUdEl("span", "zu-ud-src", zuUdScopeDesc()));
