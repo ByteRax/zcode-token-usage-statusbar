@@ -64741,7 +64741,7 @@ function zuRcTopMenuKey(e) {
         V + ' .zu-ins-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) - 1px)!important}' +
         V + ' .zu-ins-kvsub{font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;margin-top:1px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}' +
         /* 元信息行（v711 3.1）：左侧原子活动摘要 + 右侧完整时间范围，无竖线无标签，宽够同行、窄屏自然换行 */
-        V + ' .zu-ins-meta{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;gap:3px 10px!important;padding:2px 10px 2px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;min-width:0!important}' +
+        V + ' .zu-ins-meta{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;gap:3px 10px!important;padding:2px 10px 2px!important;font-size:calc(var(--ui-font-size,14px) - 4px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;min-width:0!important}' +
         V + ' .zu-ins-activity{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;row-gap:2px!important;flex:0 1 auto!important;min-width:0!important;max-width:100%!important}' +
         V + ' .zu-ins-mp{white-space:normal!important;overflow-wrap:anywhere!important}' +
         V + ' .zu-ins-act-retry{color:' + cLowD + '!important}' +
