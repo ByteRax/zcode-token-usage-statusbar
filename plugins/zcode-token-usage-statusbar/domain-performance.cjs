@@ -492,7 +492,11 @@ function perfLocal(req, wc, sessionId) {
   const key = req.requestId;
   let py;
   const pa = pythonArgv();
-  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "perf", "snapshot", JSON.stringify({ session_id: sessionId })]), { windowsHide: true }); }
+  /* tz_offset_min（V4.4 §10）：渲染端本地时区偏移分钟（-getTimezoneOffset()），钳 ±840；
+   * 桶界按它折算本地日界，缺省/非法按 0（UTC）。快照本就不缓存，时区入参不进缓存键。 */
+  const tzRaw = req.tzOffsetMin;
+  const tz = typeof tzRaw === "number" && isFinite(tzRaw) ? Math.max(-840, Math.min(840, Math.round(tzRaw))) : 0;
+  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "perf", "snapshot", JSON.stringify({ session_id: sessionId, tz_offset_min: tz })]), { windowsHide: true }); }
   catch (e) {
     if (!inflight.size) perfInflight.delete(wc.id);
     return deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });

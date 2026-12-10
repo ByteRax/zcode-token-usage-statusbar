@@ -21,27 +21,14 @@ test('perf-hud-bench parses as a script', () => {
   new vm.Script(fs.readFileSync(BENCH, 'utf8'), { filename: BENCH });
 });
 
-test('perf-hud-bench refuses hud mode honestly until the HUD exists', { timeout: 30000 }, async t => {
-  const hasHud = fs.readFileSync(path.join(REPO, 'overlay.js'), 'utf8').includes('zu-perf-hud');
-  if (hasHud) { t.skip('性能 HUD 已在 overlay.js 里：hud 模式的实跑归 HUD 自己的用例'); return; }
-  await assert.rejects(
-    run(process.execPath, [BENCH, '--mode', 'hud', '--smoke'], { cwd: REPO, timeout: 25000 }),
-    err => {
-      assert.equal(err.code, 2, 'HUD 未实现时必须以 2 退出，不能给出数字');
-      assert.match(String(err.stderr), /没有性能 HUD/);
-      assert.doesNotMatch(String(err.stdout), /渲染延迟|P50/, '拒跑时不得输出任何延迟数字');
-      return true;
-    });
-});
-
-test('perf-hud-bench smoke: classic speed card opens in isolated Chromium and the report is complete', { skip: fx.skipReason, timeout: 150000 }, async () => {
+test('perf-hud-bench smoke: performance HUD opens in isolated Chromium and the report is complete', { skip: fx.skipReason, timeout: 150000 }, async () => {
   const out = path.join(os.tmpdir(), `zusage-perf-bench-smoke-${process.pid}-${Date.now()}.json`);
   try {
-    const { stdout } = await run(process.execPath, [BENCH, '--mode', 'v3', '--smoke', '--json', out],
+    const { stdout } = await run(process.execPath, [BENCH, '--mode', 'hud', '--smoke', '--json', out],
       { cwd: REPO, timeout: 140000, maxBuffer: 1024 * 1024 });
     const report = JSON.parse(fs.readFileSync(out, 'utf8'));
     assert.equal(report.schema, 2);
-    assert.equal(report.mode, 'v3');
+    assert.equal(report.mode, 'hud');
     assert.equal(report.smoke, true);
     assert.equal(report.runs, 1, '--smoke 只取 1 个样本');
     assert.equal(report.warmup, 5);

@@ -1011,5 +1011,226 @@ class PerfHostDegradationTests(EnvCase):
                 self.assertEqual(solo_run.stdout, with_run.stdout, "逐字节相同")
 
 
+class PerfTurnV44Tests(EnvCase):
+    """V4.4 轮级统计（_perf_turn_block 扩展）、轮池直取与时间桶（_perf_session_buckets）。
+    手算对账走 full 夹具的已知行；桶只断言形状/归属对齐/钳制（不依赖真实时钟的日期）。"""
+
+    def _snap(self, db, body_extra=None):
+        body = {"session_id": fx.SID["a"]}
+        body.update(body_extra or {})
+        out = self.run_cli(db, "perf", "snapshot", json.dumps(body))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:])
+        return json.loads(out.stdout)
+
+    def test_turn_block_v44_fields_hand_computed(self):
+        """turn_weighted 轮：w1=1000token/10000ms→100t/s，w2=1000/2000→500t/s（加权
+        2000/12s=166.7），w3 无首字无窗口——计入 models/total_output/preview（显式 null），
+        不进速度统计；coverage.eligible 仍是扫线口径（=2，与 req_eligible 在无工具轮相等
+        但语义不同）。"""
+        db = self.use_db("full")
+        turns = {t["turn_id"]: t for t in self._snap(db)["data"]["turns"]}
+        self.assertIn("turn_weighted", turns)
+        tw = turns["turn_weighted"]
+        self.assertEqual(tw["req_eligible"], 2)
+        self.assertEqual(tw["speed_output_tokens"], 2000)
+        self.assertEqual(tw["speed_gen_ms"], 12000)
+        self.assertEqual(tw["weighted_tps"], 166.7)
+        self.assertEqual(tw["min_tps"], 100.0)
+        self.assertEqual(tw["max_tps"], 500.0)
+        self.assertEqual(tw["ttft_p50"], 1000)
+        self.assertEqual(tw["total_output_tokens"], 2300)
+        models = {(m["provider_id"], m["model_id"]): m["n"] for m in tw["models"]}
+        self.assertEqual(models, {(fx.PROVIDER, fx.FAST): 3})
+        self.assertEqual(tw["coverage"]["eligible"], 2)
+        self.assertEqual([p["id"] for p in tw["preview"]], ["w1", "w2", "w3"])
+        self.assertFalse(tw["preview_truncated"])
+        self.assertIsNone(tw["preview"][2]["tps"])
+        self.assertIsNone(turns["turn_weighted"]["preview"][2]["gen_ms"])
+
+    def test_turn_pool_is_recent_completed_turns_capped_at_ten(self):
+        """轮池=最近完成轮直取：长度 ≤10、completed_at 旧 → 新、每轮带 V4.4 字段；
+        直插 12 个完成轮验证 10 轮窗口取的是最近的（最早的 2 轮不进池）。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        base = fx.T0 + 40 * 24 * 3600 * 1000   # 夹具轮之后（最新）：10 轮窗口全给 t44，夹具轮不挤占
+        for i in range(12):
+            st = base + i * 3600 * 1000
+            con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
+                        " completed_at, model_request_count) values (?,?,?,?,?,?)",
+                        (fx.SID["a"], "t44-%02d" % i, "completed", st, st + 60000, 1))
+            con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at,"
+                        " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?)",
+                        ("r44-%02d" % i, "lr-r44-%02d" % i, fx.SID["a"], "t44-%02d" % i,
+                         "main_turn", fx.PROVIDER, fx.FAST, "completed", st, st + 50000, 1000))
+        con.commit()
+        con.close()
+        data = self._snap(db)["data"]
+        tids = [t["turn_id"] for t in data["turns"]]
+        t44 = [t for t in tids if t.startswith("t44-")]
+        self.assertEqual(len(t44), 10, "12 个完成轮只进最近的 10 个")
+        self.assertEqual(t44[0], "t44-02")
+        self.assertEqual(t44[-1], "t44-11")
+        for t in data["turns"]:
+            self.assertIn("weighted_tps", t)
+            self.assertIn("preview", t)
+        cts = [t["completed_at"] for t in data["turns"]]
+        self.assertEqual(cts, sorted(cts), "轮池旧 → 新")
+
+    def test_turn_preview_keeps_extremes_and_model_switch(self):
+        """_perf_turn_preview 纯函数：少量锚点（首/尾/最低/最高/模型切换）全保留且如实
+        标记截断；锚点超上限时截后段（最新状态优先）。"""
+        rows = []
+        for i in range(20):
+            rows.append({"id": "r%d" % i, "at": 1000 + i, "status": "completed",
+                         "provider_id": "p", "model_id": "A",
+                         "tps": 100.0 + i, "ttft_ms": None, "gen_ms": 1000, "output_tokens": 100})
+        rows[3]["tps"] = 1.0     # 最低（前段）
+        rows[17]["tps"] = 999.0  # 最高（后段）
+        rows[7]["model_id"] = "B"   # 模型切换点
+        preview, truncated = zusage._perf_turn_preview(rows)
+        ids = [p["id"] for p in preview]
+        self.assertTrue(truncated, "20 行 > 预览预算：如实标记（不冒充全量）")
+        self.assertLessEqual(len(preview), 6)
+        for i in (0, 3, 7, 17, 19):   # 锚点总数 5 ≤ 预算：首/最低/切换/最高/尾全保留
+            self.assertIn("r%d" % i, ids)
+        dense = [{"id": "d%d" % i, "at": i, "status": "completed", "provider_id": "p",
+                  "model_id": "m%d" % i, "tps": 100.0, "ttft_ms": None, "gen_ms": 1000,
+                  "output_tokens": 10} for i in range(20)]   # 每行都换模型：锚点=全部行
+        preview, truncated = zusage._perf_turn_preview(dense)
+        self.assertTrue(truncated)
+        self.assertEqual(len(preview), 6)
+        self.assertEqual([p["id"] for p in preview], ["d14", "d15", "d16", "d17", "d18", "d19"],
+                         "锚点超上限：截后段（最新状态优先）")
+
+    def test_turn_preview_short_rows_all_kept(self):
+        rows = [{"id": "r%d" % i, "at": i, "status": "completed", "provider_id": "p",
+                 "model_id": "m", "tps": 100.0 + i, "ttft_ms": None, "gen_ms": 1000,
+                 "output_tokens": 10} for i in range(4)]
+        preview, truncated = zusage._perf_turn_preview(rows)
+        self.assertFalse(truncated)
+        self.assertEqual(len(preview), 4)
+
+    def test_turn_preview_budget_boundary_all_kept(self):
+        rows = [{"id": "r%d" % i, "at": i, "status": "completed", "provider_id": "p",
+                 "model_id": "m%d" % (i % 2), "tps": 100.0 + i, "ttft_ms": None, "gen_ms": 1000,
+                 "output_tokens": 10} for i in range(6)]
+        preview, truncated = zusage._perf_turn_preview(rows)
+        self.assertFalse(truncated)
+        self.assertEqual(len(preview), 6)
+        self.assertEqual([r["id"] for r in preview], ["r0", "r1", "r2", "r3", "r4", "r5"])
+
+    def test_snapshot_buckets_align_and_clamp(self):
+        """桶形状：日桶界按 tz 偏移折算本地日界（(from+off) 对齐日界），小时桶对齐整点，
+        ongoing 标记与 until 的一致性；tz_offset_min 非法值（越界/非整数）钳成 0，
+        输出与缺省同构。"""
+        db = self.use_db("full")
+        data = self._snap(db, {"tz_offset_min": 480})["data"]
+        self.assertIn("buckets", data)
+        b = data["buckets"]
+        self.assertIsInstance(b["days"], list)
+        self.assertIsInstance(b["hours"], list)
+        for d in b["days"]:
+            self.assertEqual(d["until_ms"] - d["from_ms"], 86400000)
+            self.assertEqual((d["from_ms"] + 480 * 60000) % 86400000, 0, "日界本地对齐")
+            self.assertIsInstance(d["ongoing"], bool)
+            if d["gen_ms"] > 0:
+                self.assertIsNotNone(d["weighted_tps"])
+        for h in b["hours"]:
+            self.assertEqual(h["until_ms"] - h["from_ms"], 3600000)
+            self.assertEqual((h["from_ms"] + 480 * 60000) % 3600000, 0, "小时界本地对齐")
+        base = self._snap(db)["data"]["buckets"]
+        clamp_hi = self._snap(db, {"tz_offset_min": 9999})["data"]["buckets"]
+        clamp_bad = self._snap(db, {"tz_offset_min": "480"})["data"]["buckets"]
+        self.assertEqual(base["days"], clamp_hi["days"], "越界偏移按 0 钳制")
+        self.assertEqual(base["days"], clamp_bad["days"], "非整数偏移按 0 钳制")
+
+    def test_session_buckets_recent_rows_alignment(self):
+        """插近期行直调 _perf_session_buckets：日/小时界本地对齐（tz=480）、观测与有效
+        分开计数、日桶加权手算、ongoing 只在未结束桶。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        now = int(time.time() * 1000)
+        for i, ct in enumerate((now - 3600 * 1000, now - 60 * 1000, now - 25 * 3600 * 1000)):
+            st = ct - 20000
+            con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at,"
+                        " first_token_at, completed_at, output_tokens)"
+                        " values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("b44-%d" % i, "lr-b44-%d" % i, fx.SID["a"], "tb44-%d" % i, "main_turn",
+                         fx.PROVIDER, fx.FAST, "completed", st, st + 1000, ct, 1000 if i < 2 else 500))
+        con.commit()
+        con.close()
+        session = zusage._perf_open(self.ctx())
+        mu_cols = zusage._perf_columns(session._con, "model_usage")
+        out = zusage._perf_session_buckets(session, fx.SID["a"], False, mu_cols, frozenset(), now, 480)
+        self.assertGreaterEqual(len(out["days"]), 2)
+        self.assertLessEqual(len(out["days"]), 30)
+        for d in out["days"]:
+            self.assertEqual(d["until_ms"] - d["from_ms"], 86400000)
+            self.assertEqual((d["from_ms"] + 480 * 60000) % 86400000, 0, "日界本地对齐")
+        self.assertEqual(sum(d["requests"] for d in out["days"]), 3)
+        self.assertEqual(sum(h["requests"] for h in out["hours"]), 2, "小时桶只收今天的行")
+        for h in out["hours"]:
+            self.assertEqual(h["until_ms"] - h["from_ms"], 3600000)
+            self.assertEqual((h["from_ms"] + 480 * 60000) % 3600000, 0, "小时界本地对齐")
+        tz = 480 * 60000
+        today0 = (now + tz) // 86400000 * 86400000 - tz
+        today = [d for d in out["days"] if d["from_ms"] == today0][0]
+        self.assertEqual(today["eligible"], 2)
+        self.assertEqual(today["weighted_tps"], 52.6)   # 2000token / 38s（各 19000ms 窗）
+        self.assertTrue(today["ongoing"])
+        self.assertEqual(today["gen_ms"], 38000)        # first_token 窗：20000-1000
+
+    def test_turn_models_capped_and_envelope_bounded(self):
+        """病态多模型轮：models 按计数降序留前 8＋other 汇总（32KiB 信封预算的边界钉）。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        st = fx.T0 + 90 * 24 * 3600 * 1000
+        con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
+                    " completed_at, model_request_count) values (?,?,?,?,?,?)",
+                    (fx.SID["a"], "t44many", "completed", st, st + 60000, 40))
+        for i in range(40):
+            con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                        " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("m44-%02d" % i, "lr-m44-%02d" % i, fx.SID["a"], "t44many", "main_turn",
+                         fx.PROVIDER, "Model-%02d" % i, "completed", st + i * 1000,
+                         st + i * 1000 + 500, st + i * 1000 + 900, 100))
+        con.commit()
+        con.close()
+        body = self._snap(db)
+        turn = [x for x in body["data"]["turns"] if x["turn_id"] == "t44many"][0]
+        self.assertEqual(len([m for m in turn["models"] if m["model_id"] != "other"]), 8)
+        other = [m for m in turn["models"] if m["model_id"] == "other"]
+        self.assertEqual(len(other), 1)
+        self.assertEqual(other[0]["n"], 32)
+        self.assertLess(len(json.dumps(body).encode()), 32768, "整份信封 ≤32KiB（含病态轮）")
+
+    def test_bucket_add_out_pure_hand_computed(self):
+        """桶累加/输出纯函数手算：观测计数与有效样本分开；单模型不出 models；多模型
+        出 top 计数＋other；ongoing 按 until>as_of。"""
+        b = zusage._perf_bucket_new(1000, 3600000)
+        good = {"eligible": True, "output_tokens": 1000, "gen_ms": 4000,
+                "provider_id": "p", "model_id": "m1"}
+        zusage._perf_bucket_add(b, good)
+        zusage._perf_bucket_add(b, dict(good, model_id="m2", output_tokens=500, gen_ms=1000))
+        zusage._perf_bucket_add(b, dict(good, eligible=False, output_tokens=70))
+        out = zusage._perf_bucket_out(b, 1000 + 3600000 - 1)
+        self.assertEqual(out["requests"], 3)
+        self.assertEqual(out["eligible"], 2)
+        self.assertEqual(out["output_tokens"], 1500)
+        self.assertEqual(out["gen_ms"], 5000)
+        self.assertEqual(out["weighted_tps"], 300.0)   # 1500/5s
+        self.assertTrue(out["ongoing"])
+        mm = {(m["model_id"]): m["n"] for m in out["models"]}
+        self.assertEqual(mm, {"m1": 2, "m2": 1})
+        done = zusage._perf_bucket_out(b, 1000 + 3600000 + 5)
+        self.assertFalse(done["ongoing"])
+        single = zusage._perf_bucket_new(0, 3600000)
+        zusage._perf_bucket_add(single, good)
+        self.assertNotIn("models", zusage._perf_bucket_out(single, 1), "单模型不输出分布")
+
+
 if __name__ == "__main__":
     unittest.main()

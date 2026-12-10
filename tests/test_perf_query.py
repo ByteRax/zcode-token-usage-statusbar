@@ -606,13 +606,13 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(pool["items"], want_items)
 
     def test_mixed_turns_pool_matches_turn_blocks(self):
-        """V4.1 耗时构成池：窗口请求所属轮去重后各给一块（含顶层 turn 那轮），
-        wall_ms／composition 是整轮的而不是单条请求的；同轮多条请求只出现一次。"""
+        """V4.4 轮次池：最近完成轮直取（不再由请求池反推），旧 → 新；wall_ms／composition
+        是整轮的而不是单条请求的。mixed 夹具的 4 个完成轮全进池（≤10）。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         turns = snap["data"]["turns"]
-        self.assertEqual([t["turn_id"] for t in turns], ["turn_mx2", "turn_mx3", "turn_mx4"])
-        mx2 = turns[0]
+        self.assertEqual([t["turn_id"] for t in turns], ["turn_mx1", "turn_mx2", "turn_mx3", "turn_mx4"])
+        mx2 = turns[1]
         self.assertEqual({k: mx2[k] for k in ("started_at", "completed_at", "wall_ms", "status",
                                               "requests", "retries", "tools", "tool_errors")},
                          {"started_at": fx.at("mix") + 240000, "completed_at": fx.at("mix") + 365000,
@@ -622,7 +622,7 @@ class PerfSnapshotFixtureTests(EnvCase):
                                               "other": 0, "overlap": 0, "unknown": 110000})
         self.assertEqual(mx2["coverage"], {"eligible": 3, "excluded_by_reason": {}, "partial": False})
         self.assertEqual(snap["data"]["turn"]["turn_id"], "turn_mx4")
-        self.assertEqual(snap["data"]["turn"], turns[-1], "顶层 turn 那一轮也在池里且同块")
+        self.assertEqual(snap["data"]["turn"], turns[-1], "顶层 turn＝最新完成轮，与池尾同块")
 
     def test_mixed_baseline_is_asof_no_future_samples(self):
         """as-of 语义的直接断言：mx10 的基线不含 mx11–14（n=6 而非 10）；mx5 的基线
@@ -670,8 +670,8 @@ class PerfSnapshotFixtureTests(EnvCase):
             snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         finally:
             zusage._perf_open = orig
-        self.assertEqual(sum(1 for s, _ in reads if "and turn_id = ?" in s and "from model_usage" in s), 3,
-                         "该轮的请求行：三轮各一次")
+        self.assertEqual(sum(1 for s, _ in reads if "and turn_id = ?" in s and "from model_usage" in s), 4,
+                         "该轮的请求行：V4.4 轮池 4 个完成轮各一次（去重由 turn_block 缓存兜底）")
         bases = [(s, p) for s, p in reads if "m.provider_id = ?" in s]
         self.assertEqual(len(bases), 3, "基线：顶层 1 次 + 两个可比组各 1 次")
         self.assertEqual(sorted(len(p) for _, p in bases), [5, 5, 5], "每次基线查询的行数上限参数随语句一起绑定")
@@ -710,13 +710,17 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(it["baseline"]["n"], 3)
 
     def test_mixed_invalid_request_never_enters_pool_or_turns(self):
-        """缺生成窗口的 mx0：不进 items、不占窗口名额，也不会把 turn_mx1 带进 turns。"""
+        """缺生成窗口的 mx0：不进 items、不占窗口名额；V4.4 轮池按完成轮直取，
+        turn_mx1 作为完成轮照常在池（该轮的代表性由其它请求提供），其 weighted_tps 只计有效样本。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         pool = snap["data"]["requests"]
         self.assertNotIn("mx0", [it["id"] for it in pool["items"]])
         self.assertEqual(pool["n"], 10, "无效行不占窗口")
-        self.assertNotIn("turn_mx1", [t["turn_id"] for t in snap["data"]["turns"]])
+        mx1 = [t for t in snap["data"]["turns"] if t["turn_id"] == "turn_mx1"][0]
+        self.assertIn("turn_mx1", [t["turn_id"] for t in snap["data"]["turns"]])
+        self.assertIsNotNone(mx1["weighted_tps"], "该轮其它请求有有效样本：轮照常有加权速度")
+        self.assertGreaterEqual(mx1["requests"], 4, "mx0 只是该轮之一（无效行不占窗口名额，轮整体照常）")
 
     def test_single_eligible_request_session_pool(self):
         """只有 1 条有效请求的会话：n=1、items 恰好一条、truncated=False；轮行缺席的
@@ -873,7 +877,7 @@ class PerfCliContractTests(EnvCase):
         self.assertLessEqual(len(out.stdout.encode("utf-8")), 32768, "整份 snapshot ≤32KiB")
         snap = json.loads(out.stdout)
         self.assertEqual(snap["data"]["requests"]["n"], 10)
-        self.assertEqual(len(snap["data"]["turns"]), 3)
+        self.assertEqual(len(snap["data"]["turns"]), 4, "V4.4 轮池：mixed 的 4 个完成轮全进池")
 
     def test_legacy_variant_h2_is_latest_in_real_cli(self):
         db = fx.build(self.dir / "legacy", "legacy_schema")

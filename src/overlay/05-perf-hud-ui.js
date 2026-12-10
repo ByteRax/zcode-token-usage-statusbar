@@ -1,22 +1,25 @@
-  /* ---------- RaxBox Performance 2.0 · HUD V4 / V4.1 浮层内容（specs/raxbox-performance.md §8）----------
-   * HUD 是速度格 tooltip 的内容：装进既有 .tip / tpsTip 容器，复用它们的悬停门槛、走廊保活、外点收起、
-   * Escape、定位与代际清理——不新建 body 级浮层根，不另起一套交互状态机。固定（pin）只做一件事：
-   * 让既有收起链在「指针移开／失焦／窗口失焦」时不收（tip.__zuHudPinned），外点、Escape、再点同格、
-   * 切会话、开设置照常收起并在收起时解除固定。
-   * V4.1（Interactive Request Timeline）：请求趋势图可交互——指针在绘图区移动即按横坐标取最近的真实请求并
-   * 联动整个面板，点击锁定，方向键切换，Esc 清除。监听只挂在绘图区元素上、随浮层 DOM 一起销毁（不累积）；
-   * 指针移动合并到 requestAnimationFrame，且只在命中的请求变了时才就地重算（zuHudResync）；数据点、准线、
-   * 数值标签是盖在折线上的少量 HTML 元素，悬停只改它们的属性，不重建 SVG、不重建浮层 DOM。
-   * 本分片顶层零副作用；DOM 只在显式调用的函数里碰。样式随内容走（容器是 body 级共享元素），
-   * 颜色一律语义 Token 包装（模型身份色是 V3 调色板给的值，经 DOM API 写进行内样式）、字号一律 Token 或
-   * --ui-font-size 派生，趋势图用 createElementNS 建（源码里不写 svg 起始标签字面量——UI 棘轮按行计数，
-   * 图标走 ZU_ICONS 注册表）。动态刷新只改文本与图形，不整体重建节点。 */
+  /* ---------- RaxBox Performance 2.0 · HUD V4.4 Turn Lens Compact 浮层内容 ----------
+   * HUD 是速度格 tooltip 的内容：装进既有 .tip / tpsTip 容器，复用它们的悬停门槛、走廊保活、
+   * 外点收起、Escape、定位与代际清理——不新建 body 级浮层根，不另起一套交互状态机。固定（pin）
+   * 只做一件事：让既有收起链在「指针移开／失焦／窗口失焦」时不收（tip.__zuHudPinned）。
+   * V4.4（Turn Lens Compact，specs/raxbox-performance.md §4–§22）：四区信息架构——顶部摘要、
+   * 趋势图（每点一轮，最近/今天/7天/30天四档）、图例（精致微图元＋模型 chips）、本轮耗时。
+   * 主图视觉＝保形平滑曲线（Fritsch–Carlson，core 出控制点）＋纵向渐变面积（0.24→0）＋模型
+   * 身份色点（混合轮分段比例环）＋内嵌请求量微柱（绘图区内部底部，不占独立区）＋窗口均速
+   * 虚线与轻参考线；极值须线不存在（§12 明确退役，纵轴不受轮内极值影响）。
+   * Hover Lens：悬停零点击看轮内逐次波动（非交互覆盖层，不拦截指针、不重建主图）；点击多
+   * 请求轮进入逐次下钻，再点请求锁定，Esc 先解锁再退下钻。悬停只改盖在折线上的少量元素，
+   * 不重建 SVG、不重建浮层 DOM；指针移动合并到 requestAnimationFrame，命中序号不变不重算。
+   * 本分片顶层零副作用；DOM 只在显式调用的函数里碰。颜色一律语义 Token 包装（模型身份色是
+   * V3 调色板给的值，经 DOM API 写进行内样式）、字号走 Token 或 --ui-font-size 派生，SVG 用
+   * createElementNS 建（源码里不写 svg 起始标签字面量——UI 棘轮按行计数，图标走 ZU_ICONS）。 */
   function zuHudEsc(s) { return zuEsc(s == null ? "" : s, { gt: true, quote: true }); }
   function zuHudCss() {
     var dim = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", border = "var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))";
     var bg = "var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))", focus = "var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff))";
+    var surface = "var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)))";
     return "<style>" +
-      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(420px,calc(100vw - 24px))!important;max-width:min(420px,calc(100vw - 24px))!important}" +
+      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(420px,calc(100vw - 24px))!important;max-width:min(420px,calc(100vw - 24px))!important;max-height:calc(100vh - 12px)!important;overflow:hidden!important}" +
       ".tip:has(.zu-perf-hud[data-zu-hud-pinned=\"1\"]){width:min(560px,calc(100vw - 24px))!important;max-width:min(560px,calc(100vw - 24px))!important}" +
       ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
@@ -37,15 +40,18 @@
       ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-btn:hover,.zu-perf-hud .zu-hud-btn:focus-visible{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-btn:focus-visible{outline:2px solid " + focus + ";outline-offset:1px}" +
-      ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
-      "/* 图钉：图标按钮（文字留在 aria-label 与 title 里），固定后变绿并描边 */" +
-      ".zu-perf-hud .zu-hud-pin{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:" + surface + "}" +
+      "/* 顶部门：状态点、性能洞察图标（与 Pin 同尺寸对齐，§22）、图钉 */" +
+      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-pin[aria-pressed=\"true\"]{background:none;border-color:" + border + ";color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      ".zu-perf-hud .zu-hud-insight:hover,.zu-perf-hud .zu-hud-insight:focus-visible{border-color:" + border + ";color:inherit}" +
       ".zu-perf-hud .zu-hud-meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:10px 0 2px;min-width:0}" +
       ".zu-perf-hud .zu-hud-meta>span{min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-models{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-models .zu-hud-dot{width:6px;height:6px}" +
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.75);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.6);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-unit{margin-left:6px;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0}" +
@@ -53,52 +59,64 @@
       ".zu-perf-hud .zu-hud-side.zu-hud-side-dim b{font-weight:400;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:6px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-cap>span{min-width:0;overflow-wrap:anywhere}" +
-      "/* 顶层提示行（固定节点，空时隐藏不占位）：「锁定的请求滑出窗口」「最近一次请求没有有效速度」这类一句话说明 */" +
+      "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
-      "/* 模型图例：绘图区上方、整体右对齐；超过上限的模型折成「+N」（窄屏由下面的媒体查询换一套上限） */" +
-      ".zu-perf-hud .zu-hud-legend{display:flex;justify-content:flex-end;align-items:center;gap:4px 12px;margin:10px 0 0;font-size:var(--zu-ui-fs-sm);min-width:0}" +
-      ".zu-perf-hud .zu-hud-legend>span{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-legend .zu-hud-dot{width:6px;height:6px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-legend .zu-hud-lg-more-narrow{display:none}" +
-      "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧 22px 是纵轴刻度列（与 ZU_HUD_XPAD 配合：折线铺到刻度右侧）。数据点、准线、数值标签是盖在上面的 HTML 元素（不随 SVG 拉伸变形） */" +
-      ".zu-perf-hud .zu-hud-chart{height:88px;margin:6px 0 0;position:relative;min-width:0;padding:0 0 14px 22px;outline:none}" +
+      "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」），右侧轻量 Tab（无外层边框，§10） */" +
+      ".zu-perf-hud .zu-hud-ctls{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0 0;min-width:0}" +
+      ".zu-perf-hud .zu-hud-ctls-title{font-weight:650;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-back{border-color:transparent;padding-left:0;color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
+      ".zu-perf-hud .zu-hud-tabs{display:inline-flex;gap:2px;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-tab{padding:1px 8px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-tab[aria-pressed=\"true\"]{border-color:" + border + "}" +
+      "/* 模型图例行：左「均速图标+值 │ 请求数图标」、右模型 chips（§16 精致微图元＋竖线分隔） */" +
+      ".zu-perf-hud .zu-hud-lg-avg,.zu-perf-hud .zu-hud-lg-reqs{display:inline-flex;align-items:center;gap:5px;color:" + dim + ";white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lg-avg b,.zu-perf-hud .zu-hud-lg-reqs b{font-weight:550;color:inherit}" +
+      ".zu-perf-hud .zu-hud-lg-sep{width:1px;height:10px;background:" + border + ";flex:0 0 auto;margin:0 2px}" +
+      "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧是纵轴刻度列（宽度按刻度文本自适应，js 里量）。数据点、比例环、准线、数值标签、Hover Lens 都是盖在上面的 HTML/SVG 元素（不随主 SVG 拉伸变形）。 */" +
+      ".zu-perf-hud .zu-hud-chart{height:84px;margin:6px 0 0;position:relative;min-width:0;padding:0 0 14px 22px;outline:none}" +
+      ".zu-perf-hud .zu-hud-chart-trend{padding-left:34px}" +
       ".zu-perf-hud .zu-hud-plot{position:absolute;left:22px;top:0;width:calc(100% - 22px);height:calc(100% - 14px)}" +
+      ".zu-perf-hud .zu-hud-chart-trend .zu-hud-plot{left:34px;width:calc(100% - 34px)}" +
       ".zu-perf-hud .zu-hud-plot svg{position:absolute;left:0;top:0;display:block;width:100%;height:100%;overflow:visible}" +
       ".zu-perf-hud .zu-hud-chart:focus-visible .zu-hud-plot{outline:2px solid " + focus + ";outline-offset:2px;border-radius:4px}" +
       ".zu-perf-hud .zu-hud-pt{position:absolute;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:8px;height:8px}" +
       ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:10px;height:10px;box-shadow:0 0 0 2px " + bg + "}" +
+      ".zu-perf-hud .zu-hud-plot svg.zu-hud-pring{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);pointer-events:none;overflow:visible}" +
       ".zu-perf-hud .zu-hud-xh{position:absolute;top:0;bottom:0;width:1px;background:currentColor;opacity:.28;pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-vlabel{position:absolute;transform:translate(-50%,-100%);margin-top:-9px;padding:1px 5px;border-radius:4px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.3;white-space:nowrap;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));background:" + bg + ";pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-vlabel.zu-hud-vlabel-below{transform:translate(-50%,0);margin-top:9px}" +
-      ".zu-perf-hud .zu-hud-ax{position:absolute;left:0;line-height:1;white-space:nowrap;pointer-events:none;color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
-      ".zu-perf-hud .zu-hud-ax-max{top:0}" +
-      ".zu-perf-hud .zu-hud-ax-min{bottom:14px}" +
-      ".zu-perf-hud .zu-hud-ax-start{left:22px;bottom:0}" +
-      ".zu-perf-hud .zu-hud-ax-now{left:auto;right:0;bottom:0}" +
+      "/* X 轴时间标签（每点真实完成时间，碰撞自动跳标）与 Y 轴刻度 */" +
+      ".zu-perf-hud .zu-hud-ax{position:absolute;line-height:1;white-space:nowrap;pointer-events:none;color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-perf-hud .zu-hud-ax-max{top:0;left:0}" +
+      ".zu-perf-hud .zu-hud-ax-min{bottom:14px;left:0}" +
+      ".zu-perf-hud .zu-hud-ax-x{bottom:0;transform:translateX(-50%)}" +
       ".zu-perf-hud .zu-hud-chart-cap{margin-top:2px}" +
-      ".zu-perf-hud .zu-hud-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}" +
-      ".zu-perf-hud .zu-hud-ml{display:block;font-size:var(--zu-ui-fs-sm);color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-mv{display:block;font-size:var(--zu-ui-fs-lg);font-weight:650;overflow-wrap:anywhere}" +
-      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:12px 0}" +
-      ".zu-perf-hud .zu-hud-lead{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
+      "/* Hover Lens：轮次放大镜（§17）——非交互覆盖层，不拦截主图指针事件 */" +
+      ".zu-perf-hud .zu-hud-lens{position:absolute;width:232px;max-width:100%;padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:none;z-index:3;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-lens-h{display:flex;justify-content:space-between;gap:8px;font-weight:650}" +
+      ".zu-perf-hud .zu-hud-lens-models{display:flex;flex-wrap:wrap;gap:4px 10px;margin:4px 0 0;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-lens-models .zu-hud-dot{width:6px;height:6px}" +
+      ".zu-perf-hud .zu-hud-lens-mini{margin:6px 0 0}" +
+      ".zu-perf-hud .zu-hud-lens-range{display:flex;justify-content:space-between;color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));margin:2px 0 0}" +
+      ".zu-perf-hud .zu-hud-lens-rows{margin:6px 0 0;border-top:1px solid " + border + ";padding-top:6px}" +
+      ".zu-perf-hud .zu-hud-lens-row{display:flex;justify-content:space-between;gap:8px}" +
+      ".zu-perf-hud .zu-hud-lens-row span:first-child{color:" + dim + ";min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-lens-row span:last-child{font-weight:550;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lens-foot{display:flex;justify-content:space-between;gap:8px;margin:6px 0 0;border-top:1px solid " + border + ";padding-top:6px;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-lens-slow{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      ".zu-perf-hud .zu-hud-lens.zu-hud-lens-below{top:auto!important;bottom:calc(100% - var(--zu-lens-y,50%) + 10px)}" +
+      "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
+      ".zu-perf-hud .zu-hud-lead{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:9px}" +
       ".zu-perf-hud .zu-hud-lead-l{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-scope{display:inline-flex;gap:2px}" +
-      ".zu-perf-hud .zu-hud-scope-btn{padding:1px 8px;border-color:transparent}" +
-      "/* 选中的范围：底色之外再描一圈边——浅色主题下底色几乎看不出来（设计图的胶囊也带边） */" +
-      ".zu-perf-hud .zu-hud-scope-btn[aria-pressed=\"true\"]{border-color:" + border + "}" +
-      ".zu-perf-hud .zu-hud-wall{margin-left:auto;white-space:nowrap}" +
-      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)));margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-wall{margin-left:auto;white-space:nowrap;font-weight:650}" +
+      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
       ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:7px;font-size:var(--zu-ui-fs-sm)}" +
-      ".zu-perf-hud .zu-hud-activity{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:5px 0;min-width:0}" +
-      ".zu-perf-hud .zu-hud-activity>span{min-width:0;overflow-wrap:anywhere}" +
-      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)));color:" + dim + ";margin-top:9px}" +
+      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:9px}" +
       ".zu-perf-hud .zu-hud-notice.zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
-      ".zu-perf-hud .zu-hud-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-btn.zu-hud-link{border-color:transparent;padding-right:0}" +
-      "@media (max-width:480px){.zu-perf-hud .zu-hud-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
-      ".zu-perf-hud .zu-hud-legend .zu-hud-lg-i:nth-child(n+3){display:none}.zu-perf-hud .zu-hud-legend .zu-hud-lg-more-wide{display:none}.zu-perf-hud .zu-hud-legend .zu-hud-lg-more-narrow{display:inline-flex}}" +
+      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:9px 0 0}" +
+      "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
+      "}}" +
       "@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}" +
       "</style>";
   }
@@ -106,8 +124,7 @@
     return "zu-hud-val" + (m.bandCls ? " " + m.bandCls : "") + (m.heroColor ? " zu-hud-c-" + m.heroColor : "") + (m.hero === "—" ? " zu-hud-none" : "");
   }
   function zuHudAxText(v) { return typeof v !== "number" || !isFinite(v) ? "" : v >= 10 ? String(Math.round(v)) : v >= 1 ? v.toFixed(1) : v.toFixed(2); }
-  /* 档位说明的类：速度档位类（与主值同一个速度色，另加 zu-hud-band 提一档字重——浅色主题下小号彩色文字靠字重补偿）
-   * 优先，其次是状态语气色 */
+  /* 档位说明的类：速度档位类（与主值同一个速度色）优先，其次是状态语气色 */
   function zuHudCapClass(m) { return m.capCls ? m.capCls + " zu-hud-band" : (m.capTone ? "zu-hud-c-" + m.capTone : ""); }
   function zuHudBodyHtml(body) {
     if (!body) return "";
@@ -121,59 +138,68 @@
       out += '</div><div class="zu-hud-legend-seg">';
       for (i = 0; i < body.segments.length; i++) out += '<span class="zu-hud-c-' + body.segments[i].color + '"><i class="zu-hud-dot" aria-hidden="true"></i> ' + zuHudEsc(body.segments[i].label) + " " + zuHudEsc(body.segments[i].text) + "</span>";
       out += "</div>";
-      if (body.partial) out += '<div class="zu-hud-notice">' + zuHudEsc(body.note || L("部分请求或工具缺起止时间，构成不完整", "Some requests or tools lack timestamps; the breakdown is incomplete")) + "</div>";   // 请求范围带自己的提示（说的是这一条请求）
-      return out;
-    }
-    if (body.kind === "activities") {
-      out = '<div class="zu-hud-lead"><strong>' + zuHudEsc(body.lead) + '</strong><span class="zu-hud-dim">' + zuHudEsc(body.note || "") + "</span></div>";
-      for (i = 0; i < body.rows.length; i++) {
-        var r = body.rows[i];
-        out += '<div class="zu-hud-activity"><span><i class="zu-hud-dot zu-hud-c-' + (r.color || "faint") + '" aria-hidden="true"></i> ' + zuHudEsc(r.label) +
-          '</span><span class="zu-hud-dim">' + zuHudEsc(r.status) + '</span><span class="zu-hud-c-' + (r.color || "faint") + '">' + zuHudEsc(r.value) + "</span></div>";
-      }
-      if (body.more > 0) out += '<div class="zu-hud-dim">' + zuHudEsc(L("还有 " + body.more + " 个活动分支", body.more + " more active branch(es)")) + "</div>";
+      if (body.note) out += '<div class="zu-hud-notice">' + zuHudEsc(body.note) + "</div>";
+      else if (body.partial) out += '<div class="zu-hud-notice">' + zuHudEsc(L("部分请求或工具缺起止时间，构成不完整", "Some requests or tools lack timestamps; the breakdown is incomplete")) + "</div>";
       return out;
     }
     return '<div class="zu-hud-notice' + (body.tone ? " zu-hud-c-" + body.tone : "") + '">' + zuHudEsc(body.text || "") + "</div>";
   }
   function zuHudPinLabel(pinned) { return pinned ? L("取消固定性能浮层", "Unpin performance panel") : L("固定性能浮层", "Pin performance panel"); }
+  function zuHudRangeLabel(range) {
+    var r = ZU_HUD_RANGE_LABEL[range] || ZU_HUD_RANGE_LABEL.recent;
+    return L.apply(null, r);
+  }
+  /* 模型 chips（行内色点+简称）；title 给完整模型名与供应商 */
+  function zuHudChipsHtml(models, cls, withKey) {
+    var h = "", i;
+    for (i = 0; i < models.length && i < ZU_HUD_LEGEND_MAX; i++) {
+      h += '<span class="' + (cls || "zu-hud-lg-i") + '" title="' + zuHudEsc((models[i].provider ? models[i].provider + " / " : "") + models[i].name) + '"' +
+        (withKey ? ' data-key="' + zuHudEsc(models[i].key) + '" tabindex="0"' : "") + '><i class="zu-hud-dot"' +
+        (models[i].color ? ' style="background:' + zuHudEsc(models[i].color) + '"' : "") + ' aria-hidden="true"></i>' + zuHudEsc(models[i].short) + "</span>";
+    }
+    return h;
+  }
   function zuHudHtml(m) {
     var color = m.color ? " zu-hud-c-" + m.color : "";
-    var trend = m.chart.mode === "trend", pinLabel = zuHudPinLabel(m.pinned);
+    var pinLabel = zuHudPinLabel(m.pinned);
     var h = '<div class="zu-perf-hud" data-zu-hud-state="' + zuHudEsc(m.state) + '" data-zu-hud-view="' + zuHudEsc(m.view || "state") +
       '" data-zu-hud-enrich="' + zuHudEsc(m.enrich) + '" data-zu-hud-pinned="' + (m.pinned ? "1" : "0") + '" role="group" aria-label="' +
       zuHudEsc(L("生成性能", "Generation performance")) + '">' + zuHudCss();
     h += '<div class="zu-hud-top"><span class="zu-hud-title">' + zuIcon("performance", 16, "zu-hud-ico") + "<span data-zu-hud-f=\"title\">" + zuHudEsc(m.title) + '</span></span>' +
       '<span class="zu-hud-state' + color + '" aria-live="polite"><i class="zu-hud-dot" aria-hidden="true"></i><span data-zu-hud-f="stateLabel">' + zuHudEsc(m.label) + "</span></span>" +
+      '<button type="button" class="zu-hud-btn zu-hud-insight" data-zu-hud-act="center" data-zu-hud-f="insight"' + (m.center ? "" : " hidden") +
+      ' aria-label="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '" title="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '">' + zuIcon("chartLine", 14) + "</button>" +
       '<button type="button" class="zu-hud-btn zu-hud-pin" data-zu-hud-act="pin" data-zu-hud-f="pin" aria-pressed="' + (m.pinned ? "true" : "false") +
       '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button></div>";
-    h += '<div class="zu-hud-meta"><span data-zu-hud-f="line2">' + zuHudEsc(m.line2) + '</span><span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
+    h += '<div class="zu-hud-meta"><span class="zu-hud-models" data-zu-hud-f="modelsLine"' + (m.modelsLine && m.modelsLine.length ? "" : " hidden") + '></span>' +
+      '<span data-zu-hud-f="line2"' + (m.modelsLine && m.modelsLine.length ? " hidden" : "") + '></span>' +
+      '<span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
     h += '<div class="zu-hud-hero"><div><span class="' + zuHudHeroClass(m) + '" data-zu-hud-f="hero">' + zuHudEsc(m.hero) + '</span><span class="zu-hud-unit" data-zu-hud-f="unit">' + zuHudEsc(m.unit) + '</span></div>' +
       '<div class="zu-hud-side" data-zu-hud-f="side"' + (m.sideV ? "" : " hidden") + '><b data-zu-hud-f="sideV">' + zuHudEsc(m.sideV) + '</b><br><span class="zu-hud-dim" data-zu-hud-f="sideL">' + zuHudEsc(m.sideL) + "</span></div></div>";
     h += '<div class="zu-hud-cap"><span' + (zuHudCapClass(m) ? ' class="' + zuHudCapClass(m) + '"' : '') + ' data-zu-hud-f="cap">' + zuHudEsc(m.cap) + '</span><span class="zu-hud-dim" data-zu-hud-f="cap2">' + zuHudEsc(m.cap2) + "</span></div>";
     h += '<div class="zu-hud-note zu-hud-dim" data-zu-hud-f="note"' + (m.note ? "" : " hidden") + ">" + zuHudEsc(m.note) + "</div>";
-    h += '<div class="zu-hud-legend" data-zu-hud-f="legend"' + (trend ? "" : " hidden") + "></div>";
-    /* 请求趋势图可聚焦（方向键切换请求），role=slider 把「第几个请求」暴露给读屏；实时采样图不可聚焦 */
-    h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (trend ? " zu-hud-chart-trend" : " zu-hud-chart-live") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
-      (trend ? ' tabindex="0" role="slider" aria-label="' + zuHudEsc(L("请求趋势", "Request trend")) + '" aria-valuemin="1" aria-valuemax="' + m.chart.n + '" aria-valuenow="' + (m.chart.selIdx + 1) + '"'
-        : ' aria-hidden="true"') + '>' +
-      '<span class="zu-hud-ax zu-hud-ax-max" data-zu-hud-f="axMax" aria-hidden="true"></span><span class="zu-hud-ax zu-hud-ax-min" data-zu-hud-f="axMin" aria-hidden="true"></span>' +
-      '<span class="zu-hud-ax zu-hud-ax-start" data-zu-hud-f="axStart" aria-hidden="true"' + (trend ? "" : " hidden") + '></span>' +
-      '<span class="zu-hud-ax zu-hud-ax-now" aria-hidden="true">' + zuHudEsc(L("最近", "latest")) + '</span><div class="zu-hud-plot" data-zu-hud-f="plot"></div></div>' +
-      '<div class="zu-hud-chart-cap zu-hud-dim" data-zu-hud-f="chartCap"' + (m.chart.cap && !trend ? "" : " hidden") + ">" + zuHudEsc(m.chart.cap) + "</div>";
-    h += '<div class="zu-hud-metrics">';
-    for (var i = 0; i < 3; i++) {
-      var mt = m.metrics[i] || { label: "", value: "—" };
-      h += '<div><span class="zu-hud-ml" data-zu-hud-f="m' + i + 'l">' + zuHudEsc(mt.label) + '</span><span class="zu-hud-mv" data-zu-hud-f="m' + i + 'v">' + zuHudEsc(mt.value) + "</span></div>";
+    /* 趋势控制行：下钻时左侧变「‹ 返回轮次 + 轮摘要」，否则是「性能趋势」；右侧四档 Tab */
+    var drill = m.chart.mode === "drill";
+    h += '<div class="zu-hud-ctls" data-zu-hud-f="ctls"><span class="zu-hud-ctls-title" data-zu-hud-f="ctlsTitle">' + zuHudEsc(L("性能趋势", "Performance trend")) + '</span>' +
+      '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
+    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
+      var rg = ZU_HUD_RANGES[ri];
+      h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
     }
-    /* 耗时构成的标题行是固定节点：「请求／所属轮次」两个切换按钮不随内容重画，点下去焦点不丢 */
-    h += '</div><div class="zu-hud-sep"></div><div class="zu-hud-lead zu-hud-scope-row" data-zu-hud-f="lead"' + (m.scope ? "" : " hidden") + '><span class="zu-hud-lead-l"><strong>' +
-      zuHudEsc(L("耗时构成", "Time breakdown")) + '</strong><span class="zu-hud-scope">' +
-      '<button type="button" class="zu-hud-btn zu-hud-scope-btn" data-zu-hud-act="scope-request" data-zu-hud-f="scopeReq" aria-pressed="' + (m.scope === "request" ? "true" : "false") + '">' + zuHudEsc(L("请求", "Request")) + "</button>" +
-      '<button type="button" class="zu-hud-btn zu-hud-scope-btn" data-zu-hud-act="scope-turn" data-zu-hud-f="scopeTurn" aria-pressed="' + (m.scope === "turn" ? "true" : "false") + '">' + zuHudEsc(L("所属轮次", "Its turn")) + "</button></span></span>" +
+    h += '</span><button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
+    /* 请求趋势图可聚焦（方向键切换选择），role=slider 把「第几个选择」暴露给读屏 */
+    /* tabindex/role 不写死在初串：loading 态的 HUD 不可 Tab 进入（V4.1 纪律），由 zuHudSync 按图种补/撤 */
+    h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
+      ' aria-label="' + zuHudEsc(L("性能趋势", "Performance trend")) + '">' +
+      '<span class="zu-hud-ax zu-hud-ax-max" data-zu-hud-f="axMax" aria-hidden="true"></span><span class="zu-hud-ax zu-hud-ax-min" data-zu-hud-f="axMin" aria-hidden="true"></span>' +
+      '<div class="zu-hud-plot" data-zu-hud-f="plot"></div>' +
+      '<div class="zu-hud-lens" data-zu-hud-f="lens" hidden></div></div>';
+    h += '<div class="zu-hud-chart-cap zu-hud-dim" data-zu-hud-f="chartCap"' + (m.chart.cap && m.chart.mode === "none" ? "" : " hidden") + ">" + zuHudEsc(m.chart.cap) + "</div>";
+    /* 本轮耗时：底部唯一内容区（标题+条+总值一行，阶段图例次行） */
+    h += '<div class="zu-hud-sep"></div><div class="zu-hud-lead"><span class="zu-hud-lead-l"><strong>' +
+      zuHudEsc(L("本轮耗时", "Turn time")) + "</strong></span>" +
       '<span class="zu-hud-wall" data-zu-hud-f="wall"></span></div><div data-zu-hud-f="body">' + zuHudBodyHtml(m.body) + "</div>";
-    h += '<div class="zu-hud-sep"></div><div class="zu-hud-actions"><button type="button" class="zu-hud-btn" data-zu-hud-act="classic">' + zuHudEsc(L("经典速度卡", "Classic speed card")) + "</button>" +
-      '<button type="button" class="zu-hud-btn zu-hud-link" data-zu-hud-act="center" data-zu-hud-f="center"' + (m.center ? "" : " hidden") + ">" + zuHudEsc(L("性能洞察 ›", "Insights ›")) + "</button></div></div>";
+    h += "</div>";
     return h;
   }
   function zuHudFields(root) {
@@ -193,71 +219,122 @@
     if (!el) return;
     if (!!el.hidden !== !!hide) el.hidden = !!hide;
   }
-  /* 折线：面积 + 线，全部用 DOM API 建（见分片头注释）。趋势图按纵轴上下界（lo／hi）映射并留内边距；
-   * 实时采样图沿用原先的 10% 余量。签名相同就不动 SVG——指针移动、指标联动都不进这里。 */
-  function zuHudPtAt(chart, p) {   // 归一坐标 → 绘图区百分比（左右 XPAD%、上下 YPAD%；实时图上下 10%）
-    var yp = chart.mode === "trend" ? ZU_HUD_YPAD : 10, v = chart.hi > chart.lo ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
-    var xp = chart.mode === "trend" ? ZU_HUD_XPAD : 0;   // 实时采样图左右不留边（右端就是「现在」），与 V4 原样一致
+  /* 归一坐标 → 绘图区百分比（左右 XPAD%、上下 YPAD%）。 */
+  function zuHudPtAt(chart, p) {
+    var yp = ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
+    var xp = ZU_HUD_XPAD;
     return { x: xp + p.x * (100 - 2 * xp), y: yp + (1 - v) * (100 - 2 * yp) };
   }
+  /* 图形签名：数据点（x/y/key/t/reqs/bar/segs）＋轴界＋均速＋标签——语义字段全进签名，
+   * 悬停/锁定/下钻只改类名与覆盖层，不进签名（不重建 SVG）。 */
   function zuHudChartSig(chart) {
-    return chart.mode + "#" + chart.n + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
-      chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + p.y.toFixed(2) + ":" + (p.key || ""); }).join(",");
+    return chart.mode + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
+      chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + (p.y == null ? "na" : p.y.toFixed(2)) + ":" + (p.key || "") + ":" + (p.t || 0) + ":" + (p.reqs | 0) + ":" + (p.bar == null ? "na" : p.bar.toFixed(3)) + ":" + (p.segs ? p.segs.map(function (s) { return s.key + "@" + s.frac.toFixed(3) + "=" + (s.color || ""); }).join("~") : "-"); }).join(",") + "#" +
+      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|");
   }
   function zuHudChartOf(chart) {
-    if (chart.mode === "trend") {   // 趋势图用核心算好的纵轴上下界；拿不到（外部直接调 zuHudSpark）就按数据现算
-      var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
-      if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
-      return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th };
-    }
-    var span = chart.max - chart.min, lo = chart.min - span * 0.1, hi = chart.max + span * 0.1;   // 实时图：值域上下各留 10%
-    if (!(hi > lo)) { lo = chart.min - 1; hi = chart.max + 1; }
-    return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: lo, hi: hi };
+    var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
+    if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
+    return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
+      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range };
   }
+  /* 主图 SVG（重写）：参考线（底 0.12／中发丝 0.07）＋窗口均速虚线（0.32，dash 2 3）＋内嵌
+   * 请求量微柱（底对齐、高≤18% 绘图区、opacity .27）＋保形平滑曲线（分段拼 path，缺失断开）
+   * ＋纵向渐变面积（0.24→0，实例独立渐变 ID）。全部 createElementNS。签名相同就整体跳过。 */
   function zuHudSpark(container, chart) {
     if (!container) return;
     var c = zuHudChartOf(chart), sig = zuHudChartSig(c);
     if (container.__zuHudSparkSig === sig) return;
     container.__zuHudSparkSig = sig;
-    var kids = container.children ? Array.prototype.slice.call(container.children) : [];   // 只换折线：绘图区里还盖着数据点、准线、数值标签（由 zuHudPlotSync 管）
+    var kids = container.children ? Array.prototype.slice.call(container.children) : [];
     for (var k = kids.length - 1; k >= 0; k--) if (String(kids[k].tagName).toLowerCase() === "svg") container.removeChild(kids[k]);
-    if (chart.mode === "none" || chart.pts.length < 2) return;
+    if (chart.mode === "none" || !chart.pts.length) return;
     var ns = "http://www.w3.org/2000/svg";
-    var pts = chart.pts.map(function (p) { var q = zuHudPtAt(c, p); return [q.x.toFixed(2), q.y.toFixed(2)]; });
-    var line = pts.map(function (p) { return p.join(","); }).join(" ");
     var svg = document.createElementNS(ns, "svg");
     svg.setAttribute("viewBox", "0 0 100 100");
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("aria-hidden", "true");
-    var area = document.createElementNS(ns, "polygon");
-    area.setAttribute("points", pts[0][0] + ",100 " + line + " " + pts[pts.length - 1][0] + ",100");
-    area.setAttribute("fill", "currentColor"); area.setAttribute("opacity", "0.12");
-    var poly = document.createElementNS(ns, "polyline");
-    poly.setAttribute("points", line); poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "currentColor");
-    poly.setAttribute("stroke-width", "1.6"); poly.setAttribute("stroke-linejoin", "round"); poly.setAttribute("stroke-linecap", "round"); poly.setAttribute("vector-effect", "non-scaling-stroke");
-    svg.appendChild(area); svg.appendChild(poly); container.appendChild(svg);
-  }
-  /* 模型图例（V4.1）：只列窗口里出现过的模型；「+N」两套（宽屏列出前 4 个、窄屏前 2 个），由 CSS 媒体查询决定显示哪套。
-   * 简称的 title 给完整模型名与供应商。签名不变就不重画。 */
-  function zuHudLegendSync(el, chart, colorOf) {
-    if (!el) return;
-    var models = chart.mode === "trend" && chart.legend ? chart.legend : [];
-    zuHudHidden(el, models.length < 2);
-    var sig = models.map(function (l) { return l.key + "=" + l.short + "=" + l.color; }).join("|");
-    if (el.__zuHudLgSig === sig) return;
-    el.__zuHudLgSig = sig;
-    var h = "", i;
-    for (i = 0; i < models.length && i < ZU_HUD_LEGEND_MAX; i++) {
-      h += '<span class="zu-hud-lg-i" title="' + zuHudEsc((models[i].provider ? models[i].provider + " / " : "") + models[i].name) + '"><i class="zu-hud-dot"' +
-        (models[i].color ? ' style="background:' + zuHudEsc(models[i].color) + '"' : "") + ' aria-hidden="true"></i>' + zuHudEsc(models[i].short) + "</span>";
+    var gradId = "zuHudGrad" + (zuHudGradSeqGlobal = (typeof zuHudGradSeqGlobal === "undefined" ? 0 : zuHudGradSeqGlobal) + 1);   // 模块级单调：多实例同文档不撞 ID
+    var defs = document.createElementNS(ns, "defs");
+    var grad = document.createElementNS(ns, "linearGradient");
+    grad.setAttribute("id", gradId);
+    grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0"); grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
+    var stop1 = document.createElementNS(ns, "stop");
+    stop1.setAttribute("offset", "0"); stop1.setAttribute("stop-color", "currentColor"); stop1.setAttribute("stop-opacity", "0.24");
+    var stop2 = document.createElementNS(ns, "stop");
+    stop2.setAttribute("offset", "1"); stop2.setAttribute("stop-color", "currentColor"); stop2.setAttribute("stop-opacity", "0");
+    grad.appendChild(stop1); grad.appendChild(stop2); defs.appendChild(grad); svg.appendChild(defs);
+    function line(y, opacity, dash) {
+      var ln = document.createElementNS(ns, "line");
+      ln.setAttribute("x1", "0"); ln.setAttribute("x2", "100"); ln.setAttribute("y1", String(y)); ln.setAttribute("y2", String(y));
+      ln.setAttribute("stroke", "currentColor"); ln.setAttribute("stroke-width", "1");
+      ln.setAttribute("vector-effect", "non-scaling-stroke");
+      ln.setAttribute("opacity", String(opacity));
+      if (dash) ln.setAttribute("stroke-dasharray", dash);
+      svg.appendChild(ln);
+      return ln;
     }
-    function more(cls, kept) {
-      var rest = models.slice(kept), n = rest.length;
-      return n ? '<span class="' + cls + '" title="' + zuHudEsc(rest.map(function (l) { return l.name; }).join(" · ")) + '">+' + n + "</span>" : "";
+    line(100, 0.12);          // 底部参考线（微柱与它对齐）
+    line(50, 0.07);           // 中间发丝参考线
+    var avgLine = null;
+    if (chart.avg && zuHudIsNum(chart.avg.tps) && chart.avg.tps >= c.lo && chart.avg.tps <= c.hi) {
+      var q = zuHudPtAt(c, { x: 0, y: chart.avg.tps });
+      avgLine = line(q.y, 0.32, "2 3");   // 窗口均速虚线（与图例数值同源）
     }
-    el.innerHTML = h + more("zu-hud-lg-more-wide", ZU_HUD_LEGEND_MAX) + more("zu-hud-lg-more-narrow", ZU_HUD_LEGEND_NARROW);
+    /* 微柱：底对齐最低参考线，中心对齐点 X；下钻模式不画（chart.barsOff） */
+    if (!chart.barsOff) {
+      for (k = 0; k < chart.pts.length; k++) {
+        var bp = chart.pts[k];
+        if (bp.bar == null || !(bp.bar > 0)) continue;
+        var hgt = bp.bar * ZU_HUD_BAR_FRAC * 100;
+        var rect = document.createElementNS(ns, "rect");
+        rect.setAttribute("x", (zuHudPtAt(c, bp).x - 1).toFixed(2));
+        rect.setAttribute("y", (100 - hgt).toFixed(2));
+        rect.setAttribute("width", "2");
+        rect.setAttribute("height", hgt.toFixed(2));
+        rect.setAttribute("rx", "0.6");
+        rect.setAttribute("fill", "currentColor");
+        rect.setAttribute("opacity", ZU_HUD_BAR_OPACITY);
+        rect.setAttribute("data-zu-hud-bar", String(k));
+        svg.appendChild(rect);
+      }
+    }
+    /* 曲线与面积：按「连续有效段」分组（y=null 断开），段内 ≥3 点走保形曲线、2 点直线、
+     * 1 点只画点（HTML 点层负责）。面积按每段单独闭合到 100。 */
+    var segs = [], cur = [];
+    for (k = 0; k < chart.pts.length; k++) {
+      var p = chart.pts[k];
+      if (p.y != null && isFinite(p.y)) cur.push(p);
+      else if (cur.length) { segs.push(cur); cur = []; }
+    }
+    if (cur.length) segs.push(cur);
+    for (k = 0; k < segs.length; k++) {
+      var seg = segs[k];
+      if (seg.length < 2) continue;
+      var mapped = seg.map(function (p) { var q = zuHudPtAt(c, p); return { x: q.x, y: q.y }; });
+      var mon = zuHudMonotone(mapped);
+      var dPath = "M" + mapped[0].x.toFixed(2) + " " + mapped[0].y.toFixed(2);
+      if (mon) {
+        for (var si = 0; si < mon.length; si++) {
+          dPath += "C" + mon[si].cx1.toFixed(2) + " " + mon[si].cy1.toFixed(2) + " " + mon[si].cx2.toFixed(2) + " " + mon[si].cy2.toFixed(2) + " " + mon[si].x.toFixed(2) + " " + mon[si].y.toFixed(2);
+        }
+      } else {
+        dPath += "L" + mapped[1].x.toFixed(2) + " " + mapped[1].y.toFixed(2);
+      }
+      var path = document.createElementNS(ns, "path");
+      path.setAttribute("d", dPath);
+      path.setAttribute("fill", "none"); path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "1.7"); path.setAttribute("stroke-linejoin", "round"); path.setAttribute("stroke-linecap", "round"); path.setAttribute("vector-effect", "non-scaling-stroke");
+      var area = document.createElementNS(ns, "path");
+      area.setAttribute("d", dPath + "L" + mapped[mapped.length - 1].x.toFixed(2) + " 100L" + mapped[0].x.toFixed(2) + " 100Z");
+      area.setAttribute("fill", "url(#" + gradId + ")"); area.setAttribute("stroke", "none");
+      svg.appendChild(area); svg.appendChild(path);
+    }
+    container.appendChild(svg);
   }
-  /* 横坐标（0..1，相对绘图区）→ 最近的真实请求序号；点等距铺开并留 XPAD 内边距，单点恒为 0。纯算术，不触发布局。 */
+  /* 底部图例（§16 精致微图元）：左＝均速图标+文案+值、竖线分隔、请求数图标；右＝模型 chips。
+   * 下钻：均速文案换「本轮均速」，请求数与竖线隐藏不占位；模型图例 >1 才显示。 */
+  /* 横坐标（0..1，相对绘图区）→ 最近的选择序号；点等距铺开并留 XPAD 内边距，单点恒为 0。 */
   function zuHudNearest(chart, x01) {
     if (!chart || !chart.n) return -1;
     if (chart.n === 1) return 0;
@@ -267,7 +344,7 @@
   }
   function zuHudIndexAt(plot, clientX) {
     var chart = plot.__zuHudChart;
-    if (!chart || chart.mode !== "trend") return -1;
+    if (!chart || chart.mode === "none") return -1;
     var r = plot.__zuHudRect;
     if (!r) r = plot.__zuHudRect = plot.getBoundingClientRect();
     if (!(r.width > 0)) return -1;
@@ -278,71 +355,97 @@
   function zuHudResync(hud, el) {
     if (!hud || !hud.input || typeof zuHudModel !== "function") return false;
     var root = null;
-    if (el && el.classList && el.classList.contains("zu-perf-hud")) root = el;                       // 就是 HUD 根
-    else if (el && el.querySelector && el.querySelector(".zu-perf-hud")) root = el.querySelector(".zu-perf-hud");   // 包着它的浮层容器（主浮层／精简 chip 的浮层）
-    else if (el && el.closest) root = el.closest(".zu-perf-hud");                                         // 它里面的元素（绘图区）
+    if (el && el.classList && el.classList.contains("zu-perf-hud")) root = el;
+    else if (el && el.querySelector && el.querySelector(".zu-perf-hud")) root = el.querySelector(".zu-perf-hud");
+    else if (el && el.closest) root = el.closest(".zu-perf-hud");
     if (!root) return false;
     var input = hud.input;
-    input.now = Date.now(); input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.segMode = hud.segMode; input.evicted = false;
+    input.now = Date.now(); input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId;
+    input.hoverIdx = hud.hoverIdx; input.range = hud.range; input.drillId = hud.drillId; input.evicted = false;
     hud.model = zuHudModel(input);
     var ok = zuHudSync(root, hud.model, hud);
-    if (ok && typeof hud.reposition === "function") {   // 内容高度可能变了（精简 chip 的浮层贴着 chip）
+    if (ok && typeof hud.reposition === "function") {
       hud.reposition();
-      var pf = root.__zuHudFields;   // 浮层挪过位置：绘图区的几何缓存作废，下一次指针移动重量（不在 pointermove 里量）
+      var pf = root.__zuHudFields;
       if (pf && pf.plot) pf.plot.__zuHudRect = null;
     }
     return ok;
   }
   function zuHudHover(hud, plot, idx) {
     if (!hud || !hud.model || !hud.model.chart) return;
-    if (idx < 0) {   // 指针移出绘图区：有锁定就回到锁定的请求，没有就回到最新
+    if (idx < 0) {   // 指针移出绘图区：有锁定就回到锁定的对象，没有就回到最新
       if (hud.hoverIdx < 0) return;
       hud.hoverIdx = -1; hud.selId = hud.lockId;
     } else {
-      var items = hud.model.chart.items;
-      if (!items || !items[idx] || (hud.hoverIdx === idx && hud.selId === items[idx].id)) return;   // 同一个请求重复命中不重画
-      hud.hoverIdx = idx; hud.selId = items[idx].id;   // 锁定着时悬停照常预览别的请求，移出后回到锁定那条
+      var pts = hud.model.chart.pts;
+      if (!pts || !pts[idx] || (hud.hoverIdx === idx && hud.selId === zuHudPointSelId(hud.model.chart, idx))) return;
+      hud.hoverIdx = idx; hud.selId = zuHudPointSelId(hud.model.chart, idx);
     }
     zuHudResync(hud, plot);
   }
+  function zuHudPointSelId(chart, idx) {
+    var p = chart.pts[idx];
+    if (!p) return "";
+    if (chart.mode === "drill") return p.req && String(p.req.id) || "";
+    if (chart.mode === "turns") return p.turn && p.turn.id || "";
+    return "";
+  }
   function zuHudLockAt(hud, plot, idx) {
-    var items = hud && hud.model && hud.model.chart ? hud.model.chart.items : null;
-    if (!items || idx < 0 || !items[idx]) return;
-    hud.lockId = hud.lockId === items[idx].id ? "" : items[idx].id;   // 再点同一条解除；点别的换锁定对象
-    hud.selLock = !!hud.lockId; hud.selId = hud.lockId || items[idx].id;
+    var chart = hud && hud.model && hud.model.chart ? hud.model.chart : null;
+    if (!chart || idx < 0 || !chart.pts[idx]) return;
+    if (chart.mode === "turns") {
+      var turn = chart.pts[idx].turn;
+      if (turn && turn.reqs > 1) {   // 多请求轮：点击=下钻（§20.2）
+        hud.drillId = turn.id; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+        return zuHudResync(hud, plot);
+      }
+    }
+    var id = zuHudPointSelId(chart, idx);
+    if (!id) return;
+    hud.lockId = hud.lockId === id ? "" : id;
+    hud.selLock = !!hud.lockId; hud.selId = hud.lockId || id;
     zuHudResync(hud, plot);
   }
-  /* 当前所述请求的序号：指针悬停的那条 → 已选（锁定）的那条 → 最新一条。只读运行态，不触发布局。 */
+  /* 当前所述选择的序号：指针悬停 → 已选（锁定）→ 最新。只读运行态，不触发布局。 */
   function zuHudCurIdx(hud) {
-    var items = hud && hud.model && hud.model.chart ? hud.model.chart.items : null;
-    if (!items || !items.length) return -1;
-    if (hud.hoverIdx >= 0 && items[hud.hoverIdx]) return hud.hoverIdx;
-    var i = hud.selId ? zuHudFindIdx(items, String(hud.selId)) : -1;
-    return i >= 0 ? i : items.length - 1;
+    var chart = hud && hud.model && hud.model.chart ? hud.model.chart : null;
+    if (!chart || !chart.n) return -1;
+    if (hud.hoverIdx >= 0 && chart.pts[hud.hoverIdx]) return hud.hoverIdx;
+    var i = hud.selId ? -1 : -1;
+    for (var k = 0; k < chart.pts.length; k++) if (zuHudPointSelId(chart, k) === String(hud.selId || "")) { i = k; break; }
+    return i >= 0 ? i : chart.n - 1;
   }
-  function zuHudArrow(hud, plot, dir) {
+  function zuHudArrow(hud, plot, dir, toEnd) {
     var chart = hud && hud.model ? hud.model.chart : null;
-    if (!chart || chart.mode !== "trend" || !chart.n) return false;
+    if (!chart || chart.mode === "none" || !chart.n) return false;
     var cur = zuHudCurIdx(hud);
-    var idx = Math.max(0, Math.min(chart.n - 1, (cur < 0 ? chart.n - 1 : cur) + dir));
-    hud.hoverIdx = idx; hud.selId = chart.items[idx].id;
-    if (hud.lockId) hud.lockId = chart.items[idx].id;   // 锁定着：方向键移动的是锁定
+    var idx = toEnd ? (dir > 0 ? chart.n - 1 : 0) : Math.max(0, Math.min(chart.n - 1, (cur < 0 ? chart.n - 1 : cur) + dir));
+    hud.hoverIdx = idx; hud.selId = zuHudPointSelId(chart, idx);
+    if (hud.lockId) hud.lockId = zuHudPointSelId(chart, idx) || hud.lockId;
     return zuHudResync(hud, plot);
   }
-  /* Esc／失焦清选择：有锁定只解除锁定并回到最新（浮层不收）；没有选择就返回 false，交给既有的收起链 */
+  /* Esc 分层（§20.2）：有锁定先解除；在下钻先退出；否则返回 false 交给既有收起链 */
   function zuHudClearSel(hud, root) {
-    if (!hud || (!hud.selId && !hud.lockId)) return false;
-    hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+    if (!hud) return false;
+    if (hud.lockId || hud.selLock) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    if (hud.drillId) { hud.drillId = ""; hud.selId = ""; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    if (!hud.selId && hud.hoverIdx < 0) return false;
+    hud.selId = ""; hud.hoverIdx = -1;
     return zuHudResync(hud, root);
   }
-  function zuHudResetSel(hud) {   // 浮层收起：选择一并清掉，下一次打开回到最新；排队中的那一帧悬停作废
-    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; }   // evictedAt 不在这里清：它只跟会话走（见 zuHudPrepare）
+  function zuHudResetSel(hud) {
+    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; }
   }
-  /* 「请求／所属轮次」切换（主浮层与精简 chip 的浮层共用）。「性能洞察 ›」不在这里开：设置中心在实例闭包里
-   * （09 的 openSettings），外层分片词法上看不到它——入口的显示由实例侧告知（input.centerAvail），点击也由
-   * 实例侧自己处理（08 zuHudActivate、11 的 act 钩子）。 */
+  /* 时间尺度切换 / 返回主图（主浮层与精简 chip 的浮层共用）。范围切换＝「图表语义」切换，
+   * 失效锁定与下钻一并释放（§20：范围切换按明确规则释放失效锁定）；「性能洞察」由实例侧处理。 */
   function zuHudAct(hud, root, act) {
-    if ((act === "scope-request" || act === "scope-turn") && hud) { hud.segMode = act === "scope-request" ? "request" : "turn"; return zuHudResync(hud, root); }
+    if (act === "back" && hud) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    var m = /^range-(recent|today|7d|30d)$/.exec(String(act || ""));
+    if (m && hud) {
+      if (hud.range === m[1]) return false;
+      hud.range = m[1]; hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+      return zuHudResync(hud, root);
+    }
     return false;
   }
   /* 绘图区的监听：每个绘图区元素只接一次（随浮层 DOM 一起销毁）。指针移动合并到下一帧，且只在命中序号变化时才重算。 */
@@ -350,10 +453,8 @@
     if (plot.__zuHudWired) return;
     plot.__zuHudWired = true;
     var frame = 0, pendingX = 0, gen = 0;
-    /* 排队期间浮层收起过（zuHudResetSel 让代数前进）就作废这一帧：否则会在已收起的浮层上留下一个选择，
-     * 下一次打开时带着「历史请求」的高亮与准线 */
     function apply() { frame = 0; if (gen !== (hud.selGen | 0)) return; zuHudHover(hud, plot, zuHudIndexAt(plot, pendingX)); }
-    plot.addEventListener("pointerenter", function () { plot.__zuHudRect = null; });   // 进绘图区时刷新一次几何缓存，移动中不再量
+    plot.addEventListener("pointerenter", function () { plot.__zuHudRect = null; });
     plot.addEventListener("pointermove", function (e) {
       pendingX = e.clientX; gen = hud.selGen | 0;
       if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
@@ -362,66 +463,267 @@
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
       frame = 0; zuHudHover(hud, plot, -1);
     });
-    plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });   // 触屏点选也走这里
-    /* 键盘事件从获得焦点的地方往上冒：可聚焦的是绘图区的外层容器（tabindex 在它上面），所以监听挂在它身上 */
+    plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });
     var focusEl = plot.parentNode || plot;
     focusEl.addEventListener("keydown", function (e) {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, e.key === "ArrowRight" ? 1 : -1); }
-      else if ((e.key === " " || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); zuHudLockAt(hud, plot, zuHudCurIdx(hud)); }   // 锁的是当前所述那条（没悬停就是最新）
-      else if (e.key === "Escape" && zuHudClearSel(hud, plot)) { e.preventDefault(); e.stopPropagation(); }   // 有选择先清选择，不收浮层
+      else if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, -1, true); }
+      else if (e.key === "End") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, 1, true); }
+      else if ((e.key === " " || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); zuHudLockAt(hud, plot, zuHudCurIdx(hud)); }
+      else if (e.key === "Escape" && zuHudClearSel(hud, plot)) { e.preventDefault(); e.stopPropagation(); }
     });
-    focusEl.addEventListener("focusout", function () {   // 键盘预览（未锁定）随焦点离开而结束
-      if (hud.lockId || !hud.selId) return;
+    focusEl.addEventListener("focusout", function () {
+      if (hud.lockId || hud.drillId || !hud.selId) return;
       hud.selId = ""; hud.hoverIdx = -1; zuHudResync(hud, plot);
     });
   }
-  /* 数据点、准线、数值标签：数据变了才重建数据点（至多窗口大小个）；选择变了只改类名与位置。 */
+  /* 数据点、比例环、准线、数值标签、X 轴标签、Hover Lens：数据变了才重建（签名闸）；
+   * 选择变化只改类名与位置。X 轴标签碰撞跳标：放一遍 DOM 逐个量，与已接受的重叠就藏。 */
   function zuHudPlotSync(plot, chart, hud) {
-    if (!plot || chart.mode !== "trend") return;
+    if (!plot || chart.mode === "none") { zuHudLensHide(plot); return; }
     if (hud) plot.__zuHudHud = hud;
     if (plot.__zuHudHud) zuHudWire(plot, plot.__zuHudHud);
     var sig = zuHudChartSig(chart);
     if (plot.__zuHudDotsSig !== sig) {
       plot.__zuHudDotsSig = sig; plot.__zuHudRect = null;
-      for (var old = plot.querySelectorAll(".zu-hud-pt"), i = old.length - 1; i >= 0; i--) plot.removeChild(old[i]);
+      for (var old = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring"), i = old.length - 1; i >= 0; i--) plot.removeChild(old[i]);
       var colors = {}, j;
       for (j = 0; j < chart.legend.length; j++) colors[chart.legend[j].key] = chart.legend[j].color;
+      var ns = "http://www.w3.org/2000/svg";
       for (j = 0; j < chart.pts.length; j++) {
-        var q = zuHudPtAt(chart, chart.pts[j]), dot = document.createElement("i");
+        var q = zuHudPtAt(chart, chart.pts[j]);
+        if (chart.pts[j].segs) {   // 混合模型比例环（§14）：SVG 圆弧分段，先画环再叠点
+          var ring = document.createElementNS(ns, "svg");
+          ring.setAttribute("class", "zu-hud-pring"); ring.setAttribute("viewBox", "0 0 14 14");
+          ring.setAttribute("aria-hidden", "true");
+          ring.style.left = q.x.toFixed(2) + "%"; ring.style.top = q.y.toFixed(2) + "%";
+          var acc = 0, R = 6, Cc = 2 * Math.PI * R, si;
+          for (si = 0; si < chart.pts[j].segs.length; si++) {
+            var sg = chart.pts[j].segs[si];
+            var arc = document.createElementNS(ns, "circle");
+            arc.setAttribute("cx", "7"); arc.setAttribute("cy", "7"); arc.setAttribute("r", String(R));
+            arc.setAttribute("fill", "none");
+            arc.setAttribute("stroke", sg.color || "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))");
+            arc.setAttribute("stroke-width", "2");
+            arc.setAttribute("stroke-dasharray", (sg.frac * Cc).toFixed(2) + " " + (Cc - sg.frac * Cc).toFixed(2));
+            arc.setAttribute("stroke-dashoffset", (-acc * Cc).toFixed(2));
+            arc.setAttribute("transform", "rotate(-90 7 7)");
+            ring.appendChild(arc);
+            acc += sg.frac;
+          }
+          plot.appendChild(ring);
+        }
+        var dot = document.createElement("i");
         dot.className = "zu-hud-pt"; dot.setAttribute("data-zu-hud-i", String(j)); dot.setAttribute("aria-hidden", "true");
         dot.style.left = q.x.toFixed(2) + "%"; dot.style.top = q.y.toFixed(2) + "%";
-        if (colors[chart.pts[j].key]) dot.style.background = colors[chart.pts[j].key];
+        var col = chart.pts[j].key ? colors[chart.pts[j].key] : "";
+        if (col) dot.style.background = col;
         plot.appendChild(dot);
       }
       if (!plot.__zuHudXh) {
         plot.__zuHudXh = document.createElement("i"); plot.__zuHudXh.className = "zu-hud-xh"; plot.__zuHudXh.setAttribute("aria-hidden", "true"); plot.appendChild(plot.__zuHudXh);
-        plot.__zuHudVl = document.createElement("span"); plot.__zuHudVl.className = "zu-hud-vlabel"; plot.__zuHudVl.setAttribute("aria-hidden", "true"); plot.appendChild(plot.__zuHudVl);
       }
     }
     plot.__zuHudChart = chart;
-    var dots = plot.querySelectorAll(".zu-hud-pt"), k, sel = chart.hovering ? chart.selIdx : -1;
-    for (k = 0; k < dots.length; k++) {   // 当前所述请求的点始终高亮（看得出面板在讲哪一条）
-      var on = k === chart.selIdx;
-      if (dots[k].classList.contains("zu-hud-pt-sel") !== on) dots[k].classList.toggle("zu-hud-pt-sel", on);
+    var dots = plot.querySelectorAll(".zu-hud-pt"), k, sel = chart.selIdx;
+    for (k = 0; k < dots.length; k++) {   // 当前所述点高亮；最新点加大；锁定双环由外层 box-shadow 呈现
+      var on = k === sel, last = k === chart.pts.length - 1 && chart.mode !== "drill";
+      var want = "zu-hud-pt" + (last ? " zu-hud-pt-last" : "") + (on ? " zu-hud-pt-sel" : "");
+      if (dots[k].getAttribute("class") !== want) dots[k].setAttribute("class", want);
+      var op = chart.focusModel && chart.pts[k] && chart.pts[k].dim ? "0.2" : "";   // 图例聚焦（§16.4）：视觉聚焦非过滤
+      if ((dots[k].style.opacity || "") !== op) dots[k].style.opacity = op;
     }
-    var xh = plot.__zuHudXh, vl = plot.__zuHudVl, pt = sel >= 0 ? chart.pts[sel] : null;
-    if (!xh || !vl) return;
-    if (!pt) { zuHudHidden(xh, true); zuHudHidden(vl, true); return; }
-    var pos = zuHudPtAt(chart, pt), w = plot.clientWidth, half = vl.offsetWidth / 2 + 2, xPx = pos.x / 100 * w;
-    if (w > 0) xPx = xPx < half ? half : xPx > w - half ? w - half : xPx;   // 数值标签不超出绘图区
+    var xh = plot.__zuHudXh, pt = sel >= 0 ? chart.pts[sel] : null;
+    if (!xh) return;
+    if (!pt) { zuHudHidden(xh, true); zuHudLensHide(plot); return; }
+    var pos = zuHudPtAt(chart, pt);
     xh.style.left = pos.x.toFixed(2) + "%"; zuHudHidden(xh, false);
-    zuHudText(vl, pt.y.toFixed(1));   // 与主值同一个格式（一位小数）
-    zuHudHidden(vl, false);
-    vl.style.left = (w > 0 ? xPx.toFixed(1) + "px" : pos.x.toFixed(2) + "%"); vl.style.top = pos.y.toFixed(2) + "%";
-    /* 上下避让：默认放在点的上方；上方放不下（点贴近绘图区顶部）就放到下方，两边都紧时挑宽裕的一边。 */
-    var pH = plot.clientHeight || 0, need = vl.offsetHeight + 11, above = pos.y / 100 * pH, below = pH - above;
-    var putBelow = above < need && below >= need || (above < need && below > above);
-    if (vl.classList.contains("zu-hud-vlabel-below") !== putBelow) vl.classList.toggle("zu-hud-vlabel-below", putBelow);
+    zuHudXLabelsSync(plot, chart);
+    zuHudXLabelsSync(plot, chart);
+    zuHudLensSync(plot, chart, sel, colors);
   }
-  /* 精简 chip 的浮层（tpsTip）定位：与 showTpsTip 同一公式（贴 chip 左缘、上方 8px、放不下改下方并钳进视口）。
-   * HUD 就地刷新后高度会变，调用方按需重定位。 */
+  /* X 轴时间标签：真实完成时间逐点标注（§15.1）。选标用估算文本宽做贪心（首尾强制保留、
+   * 首尾内移对齐不裁剪、中间冲突跳过）；不依赖 DOM 量宽——真机上 24/30 个标签的密档一次算定。 */
+  function zuHudXLabelsSync(plot, chart) {
+    var holder = plot.__zuHudAxXs, i;
+    if (!holder) {
+      holder = plot.__zuHudAxXs = document.createElement("div");
+      holder.className = "zu-hud-ax-x-holder";
+      holder.style.cssText = "position:absolute;left:0;right:0;bottom:-14px;height:14px;pointer-events:none";
+      plot.appendChild(holder);
+    }
+    var w = plot.clientWidth;
+    var sig = chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "@" + (w | 0);
+    if (holder.__zuHudSig === sig) return;
+    holder.__zuHudSig = sig;
+    holder.innerHTML = "";
+    if (chart.mode === "none" || !chart.xLabels.length) return;
+    var n = chart.xLabels.length;
+    var half = function (i2) { return (chart.xLabels[i2].text.length * 6.4 + 8) / 2; };   // 近似文本半宽（10px tabular 数字 ≈6px/字符）
+    var keep = new Array(n);
+    for (i = 0; i < n; i++) keep[i] = false;
+    keep[0] = true; keep[n - 1] = true;
+    /* 链式贪心：间距按「实际渲染位置」判定——首尾内移后用内移坐标，避免首标签内移后
+     * 与第二个保留标签挤在一起（真机 pin 宽下 00:00/02:00、11/11/11/14 同源问题）。 */
+    var firstLeft = Math.min(half(0), w / 4);
+    var tailLeft = Math.max(w - half(n - 1), w * 3 / 4);
+    var prevRight = firstLeft + half(0);
+    for (i = 1; i < n - 1; i++) {
+      var leftPx = chart.xLabels[i].x * w;
+      if (leftPx - half(i) > prevRight) { keep[i] = true; prevRight = leftPx + half(i); }
+    }
+    if (tailLeft - half(n - 1) < prevRight) {   // 尾强制保留：与最后保留的中间标签冲突时让出最近的一个
+      for (i = n - 2; i > 0; i--) if (keep[i]) { keep[i] = false; break; }
+    }
+    for (i = 0; i < n; i++) {
+      if (!keep[i]) continue;
+      var sp = document.createElement("span");
+      sp.className = "zu-hud-ax zu-hud-ax-x";
+      sp.textContent = chart.xLabels[i].text;
+      var leftPx = chart.xLabels[i].x * w;
+      if (i === 0) leftPx = firstLeft;
+      else if (i === n - 1) leftPx = tailLeft;
+      sp.style.left = leftPx.toFixed(1) + "px";
+      holder.appendChild(sp);
+    }
+  }
+  function zuHudLensHide(plot) {
+    var lens = plot && plot.__zuHudLensEl;
+    if (lens && !lens.hidden) lens.hidden = true;
+  }
+  /* Hover Lens（§17）：悬停零点击看轮内细节。非交互覆盖层（pointer-events:none），悬停不查询、
+   * 不发 IPC、不重建主图；内容按当前所述点现拼（≤10 轮 × 有界字段，纯字符串）。 */
+  function zuHudLensSync(plot, chart, sel, colors) {
+    if (!plot.__zuHudLensEl) {
+      var root = plot.closest ? plot.closest(".zu-perf-hud") : null;
+      var f = root ? zuHudFields(root) : null;
+      if (f && f.lens) { plot.__zuHudLensEl = f.lens; plot.__zuHudLensEl.style.pointerEvents = "none"; }
+    }
+    var lens = plot.__zuHudLensEl;
+    if (!lens) return;
+    var pt = sel >= 0 ? chart.pts[sel] : null;
+    if (!pt || (!chart.hovering && !chart.locked)) { zuHudLensHide(plot); return; }
+    var h = "", i;
+    function row(label, value, cls) {
+      return '<div class="zu-hud-lens-row"><span>' + zuHudEsc(label) + '</span><span' + (cls ? ' class="' + cls + '"' : "") + ">" + zuHudEsc(value == null ? "—" : value) + "</span></div>";
+    }
+    if (chart.mode === "drill" && pt.req) {
+      var rq = pt.req, reqTps = zuHudIsNum(rq.tps) ? rq.tps.toFixed(1) + L(" t/s", " t/s") : "—";
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudClock(rq.at) || "—") + '</span><span class="zu-hud-dim">' + zuHudEsc(L("单次请求", "request")) + "</span></div>";
+      h += '<div class="zu-hud-lens-models"><span class="zu-hud-lg-i"><i class="zu-hud-dot" style="background:' + zuHudEsc((colors || {})[(rq.provider_id || "") + "\x1f" + (rq.model_id || "")] || "") + '"></i>' + zuHudEsc(rq.model_id || L("模型未知", "unknown model")) + "</span></div>";
+      h += '<div class="zu-hud-lens-rows">' + row(L("生成速度", "Speed"), reqTps) +
+        row(L("首字延迟", "TTFT"), rq.ttft_ms ? zuHudSec(rq.ttft_ms) : null) +
+        row(L("生成耗时", "Generation"), rq.gen_ms ? zuHudSec(rq.gen_ms) : null) +
+        row(L("有效输出", "Output"), zuHudIsNum(rq.output_tokens) ? String(rq.output_tokens) : null) +
+        "</div>";
+    } else if (chart.mode === "buckets") {
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudStamp(pt.t, Date.now()) || "—") + '</span><span class="zu-hud-dim">' + zuHudEsc(chart.range === "today" ? L("小时汇总", "hourly") : L("日汇总", "daily")) + "</span></div>";
+      h += '<div class="zu-hud-lens-rows">' + row(L("加权均速", "Weighted avg"), zuHudIsNum(pt.y) ? pt.y.toFixed(1) + L(" t/s", " t/s") : null) +
+        row(L("请求数", "Requests"), String(pt.reqs | 0)) +
+        row(L("有效速度样本", "Valid speed samples"), String(pt.eligible | 0)) +
+        "</div>";
+      if (pt.ongoing) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("当前时段统计中", "period still counting")) + "</span></div>";
+    } else if (pt.turn) {
+      var t = pt.turn;
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudStamp(t.at, Date.now()) || "—") + '</span><span class="zu-hud-dim">' + zuHudEsc(L("本轮 ", "turn · ") + (t.reqs | 0) + L(" 次请求", " request(s)")) + "</span></div>";
+      var pairs = [], pi;
+      for (pi = 0; pi < t.models.length; pi++) pairs.push({ provider: t.models[pi].provider_id, model: t.models[pi].model_id });
+      h += '<div class="zu-hud-lens-models">' + zuHudChipsHtml(zuHudLegend(pairs)) + "</div>";
+      /* 轮内迷你图（§17.2）：多请求且 ≥2 个有效样本才画；保形曲线＋渐变＋本轮均速线；
+       * 独立小坐标系（viewBox 保持比例，preserveAspectRatio 默认 meet 不拉伸成椭圆） */
+      var dp = zuHudDrillPoints(t), valid = [];
+      for (pi = 0; pi < dp.length; pi++) if (dp[pi].y != null) valid.push(dp[pi]);
+      if (valid.length >= 2 && t.reqs > 1) {
+        var lo = Infinity, hi2 = -Infinity;
+        var avg = t.tps != null && zuHudIsNum(t.tps) ? { tps: t.tps } : null;   // 迷你图均速线＝全轮真值（与「轮均生成速度」行同源）
+        for (pi = 0; pi < valid.length; pi++) { if (valid[pi].y < lo) lo = valid[pi].y; if (valid[pi].y > hi2) hi2 = valid[pi].y; }
+        if (!(hi2 > lo)) { lo -= 1; hi2 += 1; }
+        var ns = "http://www.w3.org/2000/svg";
+        var mini = document.createElementNS(ns, "svg");
+        mini.setAttribute("class", "zu-hud-lens-mini"); mini.setAttribute("width", "212"); mini.setAttribute("height", "44");
+        mini.setAttribute("viewBox", "0 0 212 44");
+        mini.setAttribute("aria-hidden", "true");
+        var mg = document.createElementNS(ns, "linearGradient");
+        var mid = "zuLensGrad" + (plot.__zuHudLensSeq = (plot.__zuHudLensSeq | 0) + 1);
+        mg.setAttribute("id", mid); mg.setAttribute("x1", "0"); mg.setAttribute("y1", "0"); mg.setAttribute("x2", "0"); mg.setAttribute("y2", "1");
+        var ms1 = document.createElementNS(ns, "stop");
+        ms1.setAttribute("offset", "0"); ms1.setAttribute("stop-color", "currentColor"); ms1.setAttribute("stop-opacity", "0.24");
+        var ms2 = document.createElementNS(ns, "stop");
+        ms2.setAttribute("offset", "1"); ms2.setAttribute("stop-color", "currentColor"); ms2.setAttribute("stop-opacity", "0");
+        mg.appendChild(ms1); mg.appendChild(ms2);
+        var mdefs = document.createElementNS(ns, "defs"); mdefs.appendChild(mg); mini.appendChild(mdefs);
+        var mapP = function (p) { return { x: 4 + p.x * 204, y: 6 + (1 - (p.y - lo) / (hi2 - lo)) * 32 }; };
+        var mp = valid.map(mapP), mon = zuHudMonotone(mp), md = "M" + mp[0].x.toFixed(1) + " " + mp[0].y.toFixed(1);
+        if (mon) for (pi = 0; pi < mon.length; pi++) md += "C" + mon[pi].cx1.toFixed(1) + " " + mon[pi].cy1.toFixed(1) + " " + mon[pi].cx2.toFixed(1) + " " + mon[pi].cy2.toFixed(1) + " " + mon[pi].x.toFixed(1) + " " + mon[pi].y.toFixed(1);
+        else md += "L" + mp[1].x.toFixed(1) + " " + mp[1].y.toFixed(1);
+        if (avg) {
+          var my = 6 + (1 - (avg.tps - lo) / (hi2 - lo)) * 32;
+          var mln = document.createElementNS(ns, "line");
+          mln.setAttribute("x1", "4"); mln.setAttribute("x2", "208"); mln.setAttribute("y1", my.toFixed(1)); mln.setAttribute("y2", my.toFixed(1));
+          mln.setAttribute("stroke", "currentColor"); mln.setAttribute("stroke-width", "1"); mln.setAttribute("stroke-dasharray", "2 3"); mln.setAttribute("opacity", "0.32");
+          mini.appendChild(mln);
+        }
+        var marea = document.createElementNS(ns, "path");
+        marea.setAttribute("d", md + "L" + mp[mp.length - 1].x.toFixed(1) + " 42L" + mp[0].x.toFixed(1) + " 42Z");
+        marea.setAttribute("fill", "url(#" + mid + ")");
+        mini.appendChild(marea);
+        var mpath = document.createElementNS(ns, "path");
+        mpath.setAttribute("d", md); mpath.setAttribute("fill", "none"); mpath.setAttribute("stroke", "currentColor");
+        mpath.setAttribute("stroke-width", "1.5"); mpath.setAttribute("stroke-linecap", "round");
+        mini.appendChild(mpath);
+        for (pi = 0; pi < valid.length; pi++) {
+          var mc = document.createElementNS(ns, "circle");
+          var mq = mapP(valid[pi]);
+          mc.setAttribute("cx", mq.x.toFixed(1)); mc.setAttribute("cy", mq.y.toFixed(1)); mc.setAttribute("r", "2.6");
+          mc.setAttribute("fill", (colors || {})[valid[pi].key] || "currentColor");
+          if (avg && valid[pi].y < avg.tps * ZU_HUD_SLOW_FRAC) {   // 轮内偏慢：橙描边环（§17.3，文案说的视觉标记真实存在）
+            mc.setAttribute("r", "3.4");
+            mc.setAttribute("stroke", "var(--zu-ui-c-warning,var(--color-warning,#ff8a30))");
+            mc.setAttribute("stroke-width", "1.4");
+            mc.setAttribute("fill-opacity", "0.55");
+          }
+          mini.appendChild(mc);
+        }
+        var mwrap = document.createElement("div");
+        mwrap.appendChild(mini);
+        var rng = '<div class="zu-hud-lens-range"><span>' + zuHudEsc(zuHudClock(valid[0].req.at) || "") + "</span><span>" + zuHudEsc(zuHudClock(valid[valid.length - 1].req.at) || "") + "</span></div>";
+        h += '<div class="zu-hud-lens-mini-wrap">' + mwrap.innerHTML + rng + "</div>";
+      }
+      h += '<div class="zu-hud-lens-rows">' + row(L("轮均生成速度", "Turn avg"), zuHudIsNum(t.tps) ? t.tps.toFixed(1) + L(" t/s", " t/s") : null) +
+        row(L("首字延迟 P50", "TTFT P50"), t.ttftP50 ? zuHudSec(t.ttftP50) : null) +
+        row(L("生成耗时合计", "Generation total"), t.spdGen ? zuHudSec(t.spdGen) : null) +
+        row(L("有效输出", "Output"), t.totalOut != null ? String(t.totalOut) : null) +
+        row(L("本轮总耗时", "Turn wall time"), t.wallMs ? zuHudSec(t.wallMs) : null) +
+        row(L("有效速度样本", "Valid speed samples"), (t.reqEligible | 0) + "/" + (t.reqs | 0)) +
+        "</div>";
+      /* 轮内偏慢标记（§17.3）：请求速度 < 本轮加权 × 0.8，仅可比样本；有才解释 */
+      var slow = 0;
+      for (pi = 0; pi < dp.length; pi++) {
+        if (dp[pi].y != null && zuHudIsNum(t.tps) && t.tps > 0 && dp[pi].y < t.tps * ZU_HUD_SLOW_FRAC) slow++;
+      }
+      if (slow) h += '<div class="zu-hud-lens-foot"><span class="zu-hud-lens-slow">' + zuHudEsc(L("橙环提示：轮内偏慢", "slower-than-turn markers")) + " " + slow + '</span><span>' + zuHudEsc(t.reqs > 1 ? L("点击展开逐次 ›", "click to expand ›") : "") + "</span></div>";
+      else if (t.reqs > 1 && t.previewTruncated) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("预览有界 · 完整记录按需读取", "bounded preview · full records on demand")) + '</span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";
+      else if (t.reqs > 1) h += '<div class="zu-hud-lens-foot"><span></span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";
+    }
+    if (!h) { zuHudLensHide(plot); return; }
+    if (lens.__zuHudHtml !== h) { lens.innerHTML = h; lens.__zuHudHtml = h; }
+    /* 定位：优先点上方；上方放不下改下方；左右钳进绘图区（含自身宽度） */
+    var pos = zuHudPtAt(chart, pt), plotW = plot.clientWidth, plotH = plot.clientHeight || 1;
+    lens.hidden = false;
+    var lw = lens.offsetWidth, lh = lens.offsetHeight, px = pos.x / 100 * plotW, py = pos.y / 100 * plotH;
+    var left = px - lw / 2;
+    left = Math.max(0, Math.min(left, Math.max(0, plotW - lw)));   // 左右都不出绘图区（1px 溢出会联动出双向滚动条）
+    var hudRoot = plot.closest ? plot.closest(".zu-perf-hud") : null;
+    var rootH = hudRoot ? hudRoot.clientHeight || 0 : plotH;
+    var below = (py - lh - 10 < 0) && (py + lh + 46 <= rootH);   // 点上方装不下 Lens 时翻下方（可用空间按整个 HUD 根算）
+    lens.style.left = left.toFixed(1) + "px";
+    if (below) { lens.classList.add("zu-hud-lens-below"); lens.style.top = Math.min(py + 10, Math.max(-6, rootH - lh - 8)).toFixed(1) + "px"; lens.style.bottom = "auto"; }   // 钳进 HUD 根内：宁压摘要不出滚动条
+    else { lens.classList.remove("zu-hud-lens-below"); lens.style.top = Math.max(-6, py - lh - 10).toFixed(1) + "px"; }
+    lens.style.setProperty("--zu-lens-y", pos.y.toFixed(2) + "%");
+  }
+  /* 精简 chip 的浮层（tpsTip）定位：与 showTpsTip 同一公式（贴 chip 左缘、上方 8px、放不下改下方并钳进视口）。 */
   function zuHudPlaceTps(tipEl, anchor) {
-    if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return;   // 锚已脱离 DOM（矩形全 0）：不动，免得跳到视口角落
+    if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return;
     var r = anchor.getBoundingClientRect(), tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
     var vw = window.innerWidth, vh = window.innerHeight;
     var left = Math.max(8, Math.min(r.left, vw - tw - 8)), top = r.top - th - 8;
@@ -435,8 +737,8 @@
   function zuHudAria(el, name, value) {
     if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
   }
-  /* 就地刷新：只改文本、类名、hidden、折线点与数据点的属性，不替换任何节点——焦点、选择、指针命中的按钮都留在原地。
-   * hud 可省略（省略时绘图区的交互拿不到运行态，等下一次带 hud 的同步再接上）。 */
+  /* 就地刷新：只改文本、类名、hidden、折线点与数据点的属性，不替换任何节点——焦点、选择、
+   * 指针命中的按钮都留在原地。hud 可省略（省略时绘图区的交互拿不到运行态）。 */
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
     var root = container.classList && container.classList.contains("zu-perf-hud") ? container
@@ -449,7 +751,7 @@
     zuHudAria(root, "data-zu-hud-enrich", m.enrich);
     var wasPinned = root.getAttribute("data-zu-hud-pinned") === "1";
     zuHudAria(root, "data-zu-hud-pinned", m.pinned ? "1" : "0");
-    if (wasPinned !== !!m.pinned && f.plot) f.plot.__zuHudRect = null;   // 固定会把浮层撑宽：绘图区的几何缓存作废，下一次指针移动重量
+    if (wasPinned !== !!m.pinned && f.plot) f.plot.__zuHudRect = null;
     var color = m.color ? " zu-hud-c-" + m.color : "";
     if (f.title) zuHudText(f.title, m.title);
     if (f.stateLabel && f.stateLabel.parentNode) {
@@ -461,7 +763,20 @@
       var pinLabel = zuHudPinLabel(m.pinned);
       zuHudSetPressed(f.pin, m.pinned); zuHudAria(f.pin, "aria-label", pinLabel); zuHudAria(f.pin, "title", pinLabel);
     }
-    zuHudText(f.line2, m.line2); zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
+    zuHudHidden(f.insight, !m.center);
+    /* meta 行：模型色点串优先，纯文本回退（无模型信息的态） */
+    var ml = m.modelsLine && m.modelsLine.length ? m.modelsLine : null;
+    if (ml && f.modelsLine) {
+      var sig = ml.map(function (l) { return l.key + "=" + l.short + "=" + l.color; }).join("|");
+      if (f.modelsLine.__zuHudSig !== sig) {
+        f.modelsLine.__zuHudSig = sig;
+        f.modelsLine.innerHTML = zuHudChipsHtml(ml);
+      }
+    }
+    zuHudHidden(f.modelsLine, !ml);
+    zuHudHidden(f.line2, !!ml);
+    if (!ml) zuHudText(f.line2, m.line2);
+    zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
     if (f.hero) { zuHudText(f.hero, m.hero); var hc = zuHudHeroClass(m); if (f.hero.className !== hc) f.hero.className = hc; }
     if (f.cap) { var capCls = zuHudCapClass(m); if (f.cap.className !== capCls) f.cap.className = capCls; }
     zuHudText(f.unit, m.unit);
@@ -469,50 +784,59 @@
     zuHudHidden(f.side, !m.sideV); zuHudText(f.sideV, m.sideV); zuHudText(f.sideL, m.sideL);
     zuHudText(f.cap, m.cap); zuHudText(f.cap2, m.cap2);
     if (f.note) { zuHudHidden(f.note, !m.note); zuHudText(f.note, m.note || ""); }
-    var trend = m.chart.mode === "trend";
-    zuHudLegendSync(f.legend, m.chart);
+    /* 趋势控制行：Tab 选中态与下钻切换 */
+    var drill = m.chart.mode === "drill";
+    zuHudHidden(f.tabs, drill);
+    zuHudHidden(f.back, !drill);
+    if (drill) {
+      var dt = m.chart.drillTurn;
+      zuHudText(f.ctlsTitle, dt ? (zuHudStamp(dt.at, m._now || Date.now()) + L(" · 本轮 ", " · turn · ") + (dt.reqs | 0) + L(" 次请求", " request(s)")) : "");
+    } else {
+      zuHudText(f.ctlsTitle, L("性能趋势", "Performance trend"));
+      for (i = 0; i < ZU_HUD_RANGES.length; i++) {
+        var rg = ZU_HUD_RANGES[i];
+        if (f["tab-" + rg]) zuHudSetPressed(f["tab-" + rg], m.range === rg);
+      }
+    }
     if (f.chart) {
-      var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (trend ? " zu-hud-chart-trend" : " zu-hud-chart-live");
+      var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (m.chart.mode === "none" ? "" : " zu-hud-chart-trend");
       if (f.chart.className !== cc) f.chart.className = cc;
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
-      /* 趋势图可聚焦（方向键切换请求）、实时采样图不可聚焦。浮层常是先按「读取中」画出来、回包后就地刷新成趋势图，
-       * 所以 tabindex／role／aria-hidden 要在每次同步时跟着图种走，不能只在初建时写一次。 */
-      if (trend) {
+      if (m.chart.mode !== "none") {
         if (f.chart.getAttribute("tabindex") !== "0") f.chart.setAttribute("tabindex", "0");
-        zuHudAria(f.chart, "role", "slider"); zuHudAria(f.chart, "aria-label", L("请求趋势", "Request trend"));
+        zuHudAria(f.chart, "role", "slider"); zuHudAria(f.chart, "aria-label", L("性能趋势", "Performance trend"));
         if (f.chart.getAttribute("aria-hidden") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("aria-hidden");
-        zuHudAria(f.chart, "aria-valuemin", "1");   // 读屏：一共几条、现在第几条、什么模型、多快
-        zuHudAria(f.chart, "aria-valuemax", String(m.chart.n)); zuHudAria(f.chart, "aria-valuenow", String(m.chart.selIdx + 1));
-        zuHudAria(f.chart, "aria-valuetext", (m.time || "") + "，" + (m.line2 || "") + "，" + (m.hero === "—" ? "" : m.hero + m.unit));
+        zuHudAria(f.chart, "aria-valuemin", "1");
+        zuHudAria(f.chart, "aria-valuemax", String(Math.max(1, m.chart.n))); zuHudAria(f.chart, "aria-valuenow", String(m.chart.selIdx + 1));
+        zuHudAria(f.chart, "aria-valuetext", (m.time || "") + "，" + (m.hero === "—" ? "" : m.hero + " " + m.unit));
       } else {
         if (f.chart.getAttribute("tabindex") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("tabindex");
         if (f.chart.getAttribute("role") === "slider" && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("role");
         zuHudAria(f.chart, "aria-hidden", "true");
       }
     }
-    var axOn = m.chart.mode !== "none";   // 纵轴刻度：只在真画线（或单点）时显示
+    var axOn = m.chart.mode !== "none" && m.chart.n > 0;
     zuHudHidden(f.axMax, !axOn); zuHudHidden(f.axMin, !axOn);
     if (axOn) {
       var c = zuHudChartOf(m.chart);
-      zuHudText(f.axMax, zuHudAxText(trend ? c.hi : c.max)); zuHudText(f.axMin, zuHudAxText(trend ? c.lo : c.min));   // 实时图标采样最值；趋势图标取整后的上下界
+      zuHudText(f.axMax, zuHudAxText(c.hi)); zuHudText(f.axMin, zuHudAxText(c.lo));
+      /* D8 动态轴宽：按刻度文本实际宽自适应左轨（≥1000 t/s 的四位数不压绘图区）；Hover 期间签名不变不重算 */
+      if (f.axMax && f.chart && typeof f.axMax.offsetWidth === "number" && f.plot) {
+        var need = Math.max(f.axMax.offsetWidth, f.axMin ? f.axMin.offsetWidth : 0) + 8;
+        var cur = parseFloat(f.chart.style.paddingLeft) || (m.chart.mode === "none" ? 22 : 34);
+        if (Math.abs(need - cur) > 2 && f.axMax.offsetWidth > 0) f.chart.style.paddingLeft = Math.ceil(need) + "px";
+      }
     }
-    zuHudHidden(f.axStart, !trend);
-    if (trend) zuHudText(f.axStart, m.chart.xStart || "");
     zuHudHidden(f.chart, m.chart.mode === "none");
-    zuHudHidden(f.chartCap, !(m.chart.cap && !trend)); zuHudText(f.chartCap, m.chart.cap);
-    for (i = 0; i < 3; i++) {
-      var mt = m.metrics[i] || { label: "", value: "—" };
-      zuHudText(f["m" + i + "l"], mt.label); zuHudText(f["m" + i + "v"], mt.value);
-    }
-    zuHudHidden(f.lead, !m.scope);
-    if (f.scopeReq && f.scopeTurn) { zuHudSetPressed(f.scopeReq, m.scope === "request"); zuHudSetPressed(f.scopeTurn, m.scope === "turn"); }
-    zuHudText(f.wall, m.scope && m.body && m.body.kind === "segment" ? (m.body.wallText || "") : "");
+    zuHudHidden(f.chartCap, !(m.chart.cap && m.chart.mode === "none")); zuHudText(f.chartCap, m.chart.cap);
+    if (m.chart.mode === "none" && typeof zuHudLensHide === "function") zuHudLensHide(f.plot);
+    zuHudHidden(f.lead, false);
+    zuHudText(f.wall, m.body && m.body.kind === "segment" ? (m.body.wallText || "") : "");
     if (f.body) {
       var html = zuHudBodyHtml(m.body);
       if (root.__zuHudBodySig !== html) { f.body.innerHTML = html; root.__zuHudBodySig = html; }
     }
-    zuHudHidden(f.center, !m.center);
     if (f.plot && f.chart && !f.chart.hidden) f.plot.__zuHudRect = null;
     return true;
   }
@@ -565,20 +889,20 @@
     if (!sid || sid === "draft") { hud.enrich = "unsupported"; hud.enrichReason = "no_session"; return zuHudEnrichView(hud); }
     if (remote) { hud.enrich = "unavailable"; hud.enrichReason = "remote_scope"; return zuHudEnrichView(hud); }
     if (hud.enrichPending) {
-      if (now - hud.enrichReqAt < ZU_HUD_ENRICH_TIMEOUT_MS) return zuHudEnrichView(hud);   // 在途：等回包（已有数据的照常显示）
-      hud.enrichPending = false;                               // 超时也是一次失败：退避从此起算，不立刻重发
+      if (now - hud.enrichReqAt < ZU_HUD_ENRICH_TIMEOUT_MS) return zuHudEnrichView(hud);
+      hud.enrichPending = false;
       hud.enrichNextAt = now + ZU_HUD_ENRICH_TTL_MS * 3;
       if (hud.enrich !== "ready") { hud.enrich = "error"; hud.enrichReason = "timeout"; }
       return zuHudEnrichView(hud);
     }
-    if (now < hud.enrichNextAt) return zuHudEnrichView(hud);   // 缓存期／退避期内：不发请求
+    if (now < hud.enrichNextAt) return zuHudEnrichView(hud);
     var seq = (hud.enrichSeq = (hud.enrichSeq || 0) + 1);
     hud.enrichPending = true; hud.enrichReqAt = now;
-    if (hud.enrich !== "ready") hud.enrich = "loading";        // 没有可显示的数据才进「读取中」
+    if (hud.enrich !== "ready") hud.enrich = "loading";
     try {
-      pluginRequest("perf-snapshot", { sessionId: sid }, function (reply) {
-        if (seq !== hud.enrichSeq || hud.enrichSid !== sid) return;   // 会话已切换或有更新的请求：丢弃
-        var perf = reply && reply.perf, at = now;                        // 缓存按请求发出那一拍起算（数据至少有这么旧）
+      pluginRequest("perf-snapshot", { sessionId: sid, tzOffsetMin: -new Date().getTimezoneOffset() }, function (reply) {
+        if (seq !== hud.enrichSeq || hud.enrichSid !== sid) return;
+        var perf = reply && reply.perf, at = now;
         hud.enrichPending = false; hud.enrichAt = at;
         if (reply && reply.ok === true && perf && perf.v === 1 && perf.ok === true && perf.data && perf.data.session_id === sid) {
           hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
@@ -601,8 +925,8 @@
     }
     return zuHudEnrichView(hud);
   }
-  /* 每拍装配：把实例侧给的真实视图补成核心投影的完整输入（横幅、明细、状态计时、采样序列、请求选择）。
-   * 实例侧只管传「它知道的」，这里不做任何新的观测。 */
+  /* 每拍装配：把实例侧给的真实视图补成核心投影的完整输入（横幅、明细、状态计时、请求选择、
+   * 时间尺度与下钻）。实例侧只管传「它知道的」，这里不做任何新的观测。 */
   function zuHudPrepare(hud, input) {
     if (!hud) return input;
     var st = input.stats || null, sess = input.sess || {}, now = input.now, sv = input.speedView || null;
@@ -610,31 +934,46 @@
     input.runningSubagents = st && Array.isArray(st.runningSubagents) ? st.runningSubagents.length : 0;
     input.hasReasoning = !!(st && Array.isArray(st.kinds) && st.kinds.indexOf("reasoning") >= 0);
     input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null });
-    /* 请求选择（V4.1）：换会话就清；锁定的请求滑出趋势窗口就释放（回到最新）并提示一次。明细没到位（读取中／降级）
-     * 时窗口未知，不判淘汰。 */
-    if (hud.selSid !== (input.sid || "")) { hud.selSid = input.sid || ""; zuHudResetSel(hud); hud.evictedAt = 0; }
-    if ((hud.lockId || hud.selId) && input.enrich.state === "ready") {
-      var pool = zuHudPool(input.enrich), keep = hud.lockId || hud.selId;
-      if (pool.items.length && zuHudFindIdx(pool.items, keep) < 0) { hud.evicted = !!hud.lockId; if (hud.lockId) hud.evictedAt = now; zuHudResetSel(hud); }
+    /* 选择（V4.1/V4.4）：换会话清全部；范围变化清锁定与下钻；下钻的轮滑出窗口（快照里
+     * 找不到）就退出下钻；锁定的对象滑出窗口释放并提示一次。明细没到位时窗口未知，不判淘汰。 */
+    if (hud.selSid !== (input.sid || "")) {
+      hud.selSid = input.sid || "";
+      zuHudResetSel(hud); hud.drillId = ""; hud.range = "recent"; hud.evictedAt = 0;
     }
-    input.evictedAt = hud.evictedAt || 0;   // 毫秒时间戳：不能写 | 0（会截成 32 位）
-    input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.segMode = hud.segMode; input.evicted = hud.evicted;
+    input.range = hud.range; input.drillId = hud.drillId;
+    if ((hud.lockId || hud.selId || hud.drillId) && input.enrich.state === "ready") {
+      var pool = zuHudPool(input.enrich), turns = zuHudTurnList(input.enrich);
+      if (hud.drillId) {
+        var still = false, i;
+        for (i = 0; i < turns.length; i++) if (turns[i].id === hud.drillId) still = true;
+        if (!still) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; }
+      }
+      var keep = hud.lockId || hud.selId;
+      if (keep) {
+        var found = false;
+        for (i = 0; i < turns.length && !found; i++) {
+          if (turns[i].id === keep) { found = true; break; }
+          for (var j = 0; j < turns[i].preview.length; j++) if (String(turns[i].preview[j].id) === keep) { found = true; break; }
+        }
+        if (!found) { hud.evicted = !!hud.lockId; if (hud.lockId) hud.evictedAt = now; hud.lockId = ""; hud.selLock = false; hud.selId = ""; }
+      }
+    }
+    input.evictedAt = hud.evictedAt || 0;
+    input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.evicted = hud.evicted;
+    input.focusModel = hud.focusModel || "";
     hud.evicted = false; hud.input = input;
     var frameTps = sess.last ? zuHudPos(sess.last.tps) : 0;
-    /* 「有数据」= 统计帧有速度，或性能域的信封里有最近请求／最近一轮／任何请求与轮次；信封明确说没有的才算空 */
     var ed = input.enrich.state === "ready" && input.enrich.data ? input.enrich.data : null;
     input.hasData = zuHudPos(sess.avg_tps) > 0 || frameTps > 0 || !!(ed && (ed.latest_request || ed.turn ||
       (ed.requests && ed.requests.n > 0) ||
       (ed.session && ((ed.session.requests | 0) > 0 || (ed.session.turns | 0) > 0))));
-    if (input.live && st && !st.complete && sv && sv.kind === "estimate") zuHudRingPush(hud, now, sv.speedValue);
     var key = input.turnKey || "";
-    if (key !== hud.turnKey) { hud.turnKey = key; hud.state = ""; zuHudRingClear(hud); }
+    if (key !== hud.turnKey) { hud.turnKey = key; hud.state = ""; }
     zuHudErrorTrack(hud, input.banner, key);
     var stateKey = zuHudDecide(input);
-    /* 轮刚跑完回到「最近完成」：让请求级明细立刻过期，新完成的请求下一次装配就进趋势（刷新期间照常显示旧数据） */
+    /* 轮刚跑完回到「最近完成」：让请求级明细立刻过期，新完成的轮下一次装配就进趋势（刷新期间照常显示旧数据） */
     if (stateKey === "idle" && hud.state && hud.state !== "idle" && hud.enrich === "ready" && !hud.enrichPending) hud.enrichNextAt = 0;
     if (stateKey !== hud.state) { hud.state = stateKey; hud.since = stateKey === "idle" ? 0 : now; }
     input.since = hud.since; input.errCount = hud.errCount; input.errCls = hud.errCls; input.errCode = hud.errCode;
-    input.ring = zuHudRingSeries(hud, now, ZU_HUD_CHART_MS);
     return input;
   }

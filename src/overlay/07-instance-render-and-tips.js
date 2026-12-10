@@ -3005,7 +3005,7 @@
      * 输入只取实例闭包里已有的真实视图（桥的真实视图、tracker 状态、本窗格会话行、子代理槽位），不做新观测。 */
     var hudSt = (typeof zuHudState === "function") ? zuHudState() : null;
     function zuHudWant() {
-      return !!hudSt && typeof zuHudOn === "function" && zuHudOn() && !hudSt.classicHold;
+      return !!hudSt && typeof zuHudOn === "function" && zuHudOn();   /* V4.4：HUD 是唯一正式视图（§23），经典卡切换已退役 */
     }
     function zuHudInput(speedView, live) {
       var sess = (lastView && lastView.session) || {}, lt = (lastView && lastView.last_turn) || {}, h = bridge.handle;
@@ -3022,7 +3022,9 @@
           !!(typeof tpsTip !== "undefined" && tpsTip && tpsTip.style.display === "block" && typeof tpsTip.__zuTipSig === "string" &&
             tpsTip.__zuTipSig.indexOf("zu-perf-hud") > 0),
         fmt: { time: zuSpTime, num: zuSpNum, tok: fmt, count: countFmt },
-        centerAvail: typeof openSettings === "function" };   /* V4.1：「性能洞察 ›」入口要开设置中心，设置中心在实例闭包里 */
+        /* V4.4 §22：洞察入口直达扩展 performance 视图（复用现有 open-ext-view 路由）；
+         * 能力门与 trace 面板「在扩展中打开」同款（nativeContext），不可用就不出图标 */
+        centerAvail: typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("nativeContext") };
       return input;
     }
     function zuHudBuild(speedView, live, pinned) {
@@ -3050,7 +3052,6 @@
       if (typeof zuHudWant !== "function" || !zuHudWant()) return legacyTip;
       var hudDb = zuHudBuild(null, false);
       if (!hudDb) return legacyTip;
-      hudSt.classicTip = legacyTip;
       return "\x01" + hudDb;
     }
     function buildLiveTipLegacy(speedView) {
@@ -3186,25 +3187,16 @@
       var v2sd = (state.data && state.data.speed_days) ||
         (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null;
       var v2sess = (lastView && lastView.session) || {};
-      speedTipRebuild = (typeof spd3RebuildOr === "function"
-        ? spd3RebuildOr(v2h, v2sd, v2selL, speedChartHover, speedView,
-          { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null }, v2sess) : null);
-      /* v258 帧级诊断：V2 成功/回退各记一条 spdTip——再出现「样式变回旧版」时 diag 直接
-       * 给出走哪条路径与当时轮表长度，不再靠截图反推。原地更新属性，不替换 FATAL 本体。
-       * v261：spdTip 带 pane 标识（多实例共享 diag，无标识无法分清是哪个实例写的）。 */
-      if (speedTipRebuild) {
-        try { FATAL.spdTip = { t: Date.now(), src: "v2-live", pane: pid,
-          turns: v2h && v2h.turns ? v2h.turns.length : -1 }; } catch (_) { }
-      } else {
-        try { FATAL.spdTip = { t: Date.now(), src: "fb-live", pane: pid,
-          turns: v2h && v2h.turns ? v2h.turns.length : -1,
-          range: v2selL && v2selL.range, period: v2selL && v2selL.period,
-          sid: String((v2sess && v2sess.sid) || "").slice(-8) }; } catch (_) { }
-        speedTipRebuild = function () {
-          opts.segsHover = speedChartHover;
-          return '\x01' + speedCardHTML(opts) + extraHtml() + '</div>';
-        };
-      }
+      /* V4.4 §23：经典速度卡（V3 整卡）退役——live 态的卡回退直接走 V2 速度统计卡
+       * （speedCardHTML：HUD 不可用时的降级底座，§23.2 保留的公共展示载体）。 */
+      speedTipRebuild = function () {
+        opts.segsHover = speedChartHover;
+        return '\x01' + speedCardHTML(opts) + extraHtml() + '</div>';
+      };
+      try { FATAL.spdTip = { t: Date.now(), src: "fb-live", pane: pid,
+        turns: v2h && v2h.turns ? v2h.turns.length : -1,
+        range: v2selL && v2selL.range, period: v2selL && v2selL.period,
+        sid: String((v2sess && v2sess.sid) || "").slice(-8) }; } catch (_) { }
       return speedTipRebuild(speedChartHover, v2selL);
       function escHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     }
@@ -3450,12 +3442,7 @@
          * 按默认筛选，不影响旧契约断言。 */
         var v2sel = (typeof speedSel !== "undefined" && speedSel) ? speedSel
           : { range: "recent", period: "recent", dim: "time" };
-        var v2fn = (typeof spd3RebuildOr === "function"
-          ? spd3RebuildOr(d.speed_history ||
-            (typeof lastSpeedHistory !== "undefined" && lastSpeedHistory),
-            d.speed_days || (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-            v2sel, speedChartHover, null,
-            { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null }, sess) : null);
+        var v2fn = null;   /* V4.4 §23：V3 整卡退役，整条渲染直接走下面的 V2 回退卡 */
         /* v261：整条渲染专记 spdRender（updateLive 每 tick 的 v2-live 会覆盖 spdTip，
          * 用户 hover 瞬间的整条渲染记录必须独立存活）；带 pane/会话标识与分支原因。 */
         var spdSID8 = String(sess.sid || "").slice(-8);

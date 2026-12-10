@@ -399,20 +399,7 @@
       var chipSpan = (v.kind === "live" || v.sessAvg)
         ? speedSpan(sess.started, sess.last_at)
         : speedSpan(last.startedAt, last.endedAt);
-      /* v255：精简模式速度 chip 也走整卡（v384 起 V3：模型筛选/五视图/悬停明细）。
-       * 筛选/悬停状态挂数据包，tpsTip 浮层委托见模块层；旧快照缺轮表时原样回退旧摘要卡。 */
-      var cv2 = (typeof spd3RebuildOr === "function"
-        ? spd3RebuildOr(t && t.speedHistory, (t && t.speedDays) ||
-            (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-          (t && t.speedSel) ||
-            { range: "recent", period: "recent", dim: "time",
-              filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-              pop: { open: false, query: "" } },
-          (t && typeof t.speedHover === "number") ? t.speedHover : -1, t && t.speedLive,
-          { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null,
-            cfgBtn: true }, sess)   /* v469：精简专属——整卡标题后带「打开设置」（issue #474） */
-        : null);
-      if (cv2) return cv2((t && typeof t.speedHover === "number") ? t.speedHover : -1, t.speedSel);
+      /* V4.4 §23：经典速度卡（V3 整卡）退役——chip 浮层在 HUD 判不了时走 V2 摘要卡回退。 */
       try { FATAL.spdTip = { t: Date.now(), src: "fb-chip",
         turns: t && t.speedHistory && t.speedHistory.turns ? t.speedHistory.turns.length : -1 }; } catch (_) { }
       out += speedCardHTML({
@@ -509,23 +496,16 @@
           }
         },
         pinOn: function () { if (!tpsTip.__zuHudPinned) chip.__zuHud.togglePin(); },
-        showClassic: function () {
+        reset: function () {   /* 收起：选择一并清掉；重定位钩子只对当前这个 chip 有效，一并撤掉（chip 可能已被重挂替换） */
           var hs = zuHudStChip();
-          if (!hs) return;
-          hs.classicHold = true;   /* 当次显示经典卡；收起时 hideTpsTip 复位 */
-          tpsTip.__zuTipSig = "";
-          showTpsTip(chip);
+          if (hs) { hs.reposition = null; hs.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hs); }
         },
-        reset: function () {   /* 收起：请求选择一并清掉；重定位钩子只对当前这个 chip 有效，一并撤掉（chip 可能已被重挂替换） */
-          var hs = zuHudStChip();
-          if (hs) { hs.classicHold = false; hs.reposition = null; hs.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hs); }
-        },
-        act: function (name) {   /* 性能 HUD V4.1：「请求／所属轮次」切换（与主浮层同一套实现）、「性能洞察 ›」入口（设置中心在实例闭包里，外层分片调不到，在这里开） */
+        act: function (name) {   /* 性能 HUD V4.4：时间尺度与返回在 zuHudAct（与主浮层同一套实现）；洞察图标直达扩展 performance 视图 */
           var hs = zuHudStChip();
           if (name === "center") {
-            if (typeof openSettings !== "function") return false;
-            if (typeof hideTpsTip === "function") hideTpsTip();   /* 开设置面板：浮层先收（与 chip 右键直开设置同一次序），不留一块悬着的面板 */
-            openSettings({ section: "resmon", focusOrigin: chip || document.activeElement });
+            if (typeof requestHostAction !== "function") return false;
+            if (typeof hideTpsTip === "function") hideTpsTip();   /* 开扩展视图：浮层先收，不留一块悬着的面板 */
+            requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
             return true;
           }
           if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name);
@@ -726,14 +706,6 @@
           (typeof lastSpeedHistory !== "undefined" && lastSpeedHistory) || null,
         speedDays: (state.data && state.data.speed_days) || (prevT && prevT.speedDays) ||
           (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-        speedSel: (prevT && prevT.speedSel &&
-          prevT.sessId === ((lastView && lastView.session && lastView.session.sid) || "")) ? prevT.speedSel :
-          /* v384 m6：会话变化不继承旧 pane 筛选（实例链 07:627 同款重置语义）。
-           * 身份取 lastView.session.sid——本函数作用域无 sess 变量（S7 P1 实测
-           * ReferenceError），chip 面的会话归属与格面同源。 */
-          { range: "recent", period: "recent", dim: "time",
-            filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-            pop: { open: false, query: "" } },
         sessId: (lastView && lastView.session && lastView.session.sid) || "",
         speedHover: prevT && typeof prevT.speedHover === "number" ? prevT.speedHover : -1,
         speedLive: v.kind === "live" ? v.sv : null };

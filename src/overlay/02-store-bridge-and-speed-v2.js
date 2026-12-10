@@ -169,6 +169,17 @@
    * 150 以下沿用原三档类名与用户实测过的色值（hot/warm/ok，见 .zu-light 组注释），
    * 150 起进入蓝紫系新类，≥2000 Ultra 蓝紫渐变 + ✦ 星点（CSS ::before 生成）。
    * 无效值（负数/NaN/±Infinity）返回 null，调用方回退各自的中性展示，绝不判成低速。 */
+  /* ---------- 模型身份色（V4.4 §23.2 保留的共享资产，原 04-speed-v3-core 定义） ----------
+   * 十色固定调色板：FNV-1a 32 位哈希取色，同一身份键（provider\x1fmodel）恒同色——HUD 的
+   * 数据点/图例/透镜与状态条各面板同键同色；速度色阶仍唯一来自 TPS_BANDS，两套语义不混用。 */
+  var SPD3_PALETTE = ["#4ea1ff", "#34d399", "#a78bfa", "#fbbf24", "#22d3ee",
+    "#f472b6", "#a3e635", "#fb923c", "#2dd4bf", "#f87171"];
+  function spd3Color(key) {
+    var s = String(key == null ? "" : key), hsh = 2166136261;
+    for (var i = 0; i < s.length; i++) hsh = Math.imul(hsh ^ s.charCodeAt(i), 16777619) >>> 0;
+    return SPD3_PALETTE[hsh % SPD3_PALETTE.length];
+  }
+  /* 模型条目的稳定身份键（V4.4 迁移注）：key 生成规则收敛在 HUD 的 zuHudModelKey（providermodel），兜底键 n名 的产出随 04 分片退役。 */
   var TPS_BANDS = [
     { lo: 2000, hi: 0,    cls: "zu-ultra",   zh: "Ultra",  en: "Ultra" },
     { lo: 1000, hi: 2000, cls: "zu-magenta", zh: "极高速", en: "Hyper" },

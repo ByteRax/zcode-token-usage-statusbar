@@ -2681,73 +2681,7 @@ function zuPctOf(a, b) {
       }
     }
   }
-  /* v384 V3 模型筛选交互（compact 链镜像 06 分片 spd3Activate）：状态存 chip 数据包
-   * t.speedSel（10Hz 心跳不重置），改完清 __zuTipSig 让 showTpsTip 幂等重编。
-   * toggle 动作非同值幂等：pointerdown 独占鼠标路径，click 只认键盘（e.detail===0）。 */
-  function tpsSpd3Activate(e) {
-    var el = tpsTipFor;
-    if (!el || !el.__zuT) return false;
-    var t = el.__zuT, s3 = t.speedSel;
-    var hit = e.target && e.target.closest ? e.target.closest(
-      ".zu-sv3-chip,.zu-sv3-chip-more,[data-sv3-fopen],.zu-sv3-fpop-row,[data-sv3-all],[data-sv3-none],[data-sv3-reset],[data-sv3-act]," +
-      "[data-sv3-mnav],[data-sv3-mlabel],[data-sv3-mpick],[data-sv3-myear]") : null;   /* v390：fopen 入口；v391+：data-sv3-more 折叠链退役；v479：月份导航四类元素 */
-    if (!hit || !s3 || typeof spd3FilterToggle !== "function") return false;
-    if (!s3.filt) s3.filt = (typeof spd3FilterAuto === "function") ? spd3FilterAuto() : { mode: "auto", keys: null };
-    if (!s3.pop) s3.pop = { open: false, query: "" };
-    /* v479（spec §28.5）月份导航动作（同 06 分片 spd3Activate）：状态机在 wire 的
-     * spd3MonthAct 单点实现；本链负责重编、弹层锚定与焦点归位。无动作吞掉事件不重编。 */
-    if (typeof spd3MonthHit === "function" && spd3MonthHit(hit)) {
-      var mAct1 = spd3MonthAct(s3, hit, (typeof SPD3_MON !== "undefined" ? SPD3_MON : null));
-      if (!mAct1) return true;
-      if (mAct1 === "open") spd3MonthAnchor(s3.mpop, hit, tpsTip.querySelector(".zu-sv3-root"));
-      t.speedHover = -1;
-      tpsTip.__zuTipSig = "";
-      showTpsTip(el);
-      /* 焦点归位只走键盘路径（同 06：指针按下重建后焦点留不住卡内） */
-      if (e.type !== "pointerdown") spd3MonthFocus(tpsTip, mAct1);
-      return true;
-    }
-    var key = hit.getAttribute("data-k");
-    if (key && (hit.classList.contains("zu-sv3-chip") || hit.classList.contains("zu-sv3-fpop-row"))) {
-      spd3FilterToggle(s3.filt, key);
-    } else if (hit.classList.contains("zu-sv3-fsearch")) {
-      s3.pop.open = !s3.pop.open;   /* v390 兼容分支 */
-    } else if (hit.hasAttribute("data-sv3-fopen")) {
-      s3.pop.open = !s3.pop.open;
-      if (s3.pop.open) {
-        /* v479（spec §28.5）：与月历弹层互斥（双向）——键盘路径（Enter→click 委托）
-         * 不经 pointerdown，spd3MonthOutside 兜不到，这里镜像补收 */
-        if (s3.mpop) s3.mpop.open = false;
-        var fb1 = tpsTip.querySelector(".zu-sv3-fbar"), rt1 = tpsTip.querySelector(".zu-sv3-root");
-        if (fb1 && rt1) s3.pop.top = Math.round(fb1.getBoundingClientRect().bottom - rt1.getBoundingClientRect().top + 8);
-      }
-    } else if (hit.hasAttribute("data-sv3-all")) {
-      /* v384 B2：同 06 分片——SPD3_POOL 是对象数组，全选取 key 串 */
-      spd3FilterOnly(s3.filt, (typeof SPD3_POOL !== "undefined" && SPD3_POOL || []).map(function (pm) { return pm.key; }));
-    } else if (hit.hasAttribute("data-sv3-act")) {
-      /* v387 §11.4：空态恢复动作（同 06 分片） */
-      var act1 = hit.getAttribute("data-sv3-act");
-      if (act1 === "clear-filter") spd3FilterAll(s3.filt);
-      else if (act1 === "all-time") {
-        s3.period = "all";
-        if (s3.pop) s3.pop.open = false;
-      } else return false;
-    } else if (hit.hasAttribute("data-sv3-none")) {
-      spd3FilterOnly(s3.filt, []);
-    } else if (hit.hasAttribute("data-sv3-reset")) {
-      spd3FilterAll(s3.filt);
-    } else return false;
-    if (!s3.pop.open) s3.pop.query = "";
-    t.speedHover = -1;
-    tpsTip.__zuTipSig = "";
-    showTpsTip(el);
-    /* v384 M2：弹层刚打开焦点移入搜索框（showTpsTip 同步重编完成） */
-    if (s3.pop.open) {
-      var fi3 = tpsTip.querySelector(".zu-sv3-fpop-input");
-      if (fi3 && fi3.focus) fi3.focus();
-    }
-    return true;
-  }
+  /* V4.4 §23：经典速度卡（V3 整卡）退役——精简链的筛选/月历交互随分片一并移除。 */
   /* v384 M3：tpsTip 链补 mousedown 阻断名单（镜像 06 同名名单；搜索输入框豁免，
    * 否则点击无法聚焦——v362 sysTip 同款镜像先例）。防 tip 内交互把焦点移出编辑器。 */
   tpsTip.addEventListener("mousedown", function (e) {
@@ -2765,27 +2699,6 @@ function zuPctOf(a, b) {
   tpsTip.addEventListener("pointerdown", function (e) {
     var hudP = typeof zuHudTpsHooks === "function" ? zuHudTpsHooks() : null;
     if (hudP) tpsTip.__zuHudPointerAt = Date.now();   /* 记下指针按下：随后落到浮层里的焦点不算「键盘进入」（见下面的 focusin） */
-    if (hudP && typeof zuHudActName === "function" && zuHudActName(e.target) === "classic") {
-      /* 性能 HUD 的「经典速度卡」：同值幂等动作，指针路径在 pointerdown 即响应（重编会吞掉随后的 click） */
-      e.stopPropagation();
-      if (e.preventDefault) e.preventDefault();
-      hudP.showClassic();
-      return;
-    }
-    /* v479（spec §28.5）点弹层之外即收（同 06）：月历弹层开着且按在弹层与胶囊之外 →
-     * 先收弹层重编，被点控件照常由下面的分支处理 */
-    if (typeof spd3MonthOutside === "function" &&
-        spd3MonthOutside(tpsTipFor && tpsTipFor.__zuT ? tpsTipFor.__zuT.speedSel : null, e.target)) {
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-    }
-    /* v489（spec §14.1）：筛选弹层同款「点外即收」（同 06 链；fopen 入口豁免防双翻转） */
-    if (typeof spd3PopOutside === "function" &&
-        spd3PopOutside(tpsTipFor && tpsTipFor.__zuT ? tpsTipFor.__zuT.speedSel : null, e.target)) {
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-    }
-    if (tpsSpd3Activate(e)) return;
     tpsTabActivate(e);
   });
   tpsTip.addEventListener("click", function (e) {
@@ -2795,9 +2708,9 @@ function zuPctOf(a, b) {
     if (hudC && typeof zuHudActName === "function") {
       var hudAct = zuHudActName(e.target);
       if (hudAct === "pin") { e.stopPropagation(); hudC.togglePin(); return; }   /* 非幂等开关：只在 click 触发 */
-      if (hudAct === "classic" && e.detail === 0) { e.stopPropagation(); hudC.showClassic(); return; }   /* 键盘路径 */
-      /* 性能 HUD V4.1：「请求／所属轮次」切换与「性能洞察 ›」入口经实例钩子回到同一套实现（只在 click 触发） */
-      if ((hudAct === "scope-request" || hudAct === "scope-turn" || hudAct === "center") && hudC.act) {
+      /* 性能 HUD V4.4：时间尺度 Tab／返回按钮在 01 这层没有实例钩子（直接挂在 tpsTip 的 zuHudAct 上），
+       * 「性能洞察」图标经实例钩子走扩展视图（与主浮层同一实现） */
+      if (hudAct === "center" && hudC.act) {
         e.stopPropagation();
         if (e.preventDefault) e.preventDefault();
         hudC.act(hudAct);
@@ -2819,9 +2732,7 @@ function zuPctOf(a, b) {
     }
     /* v255：V2 双 Tab 走 tpsTip 本体委托（全量 tip 的同款逻辑），只改 chip 数据包，
      * 由 showTpsTip 签名幂等重编；不新增全局监听、不重建浮层。
-     * v263：鼠标路径提前到 pointerdown（见 tpsTabActivate），此处保留键盘与兜底。
-     * v384：V3 筛选 toggle 动作 click 只认键盘路径（e.detail===0）。 */
-    if (e.detail === 0 && tpsSpd3Activate(e)) return;
+     * v263：鼠标路径提前到 pointerdown（见 tpsTabActivate），此处保留键盘与兜底。 */
     tpsTabActivate(e);
   });
   /* 柱 hover/键盘焦点：委托重建整卡，信息卡随串自愈，不额外挂逐柱监听。
@@ -2926,46 +2837,7 @@ function zuPctOf(a, b) {
     }
     if (e.key !== "Escape") return;
     var t3 = tpsTipFor && tpsTipFor.__zuT, s3 = t3 && t3.speedSel;
-    /* v479（spec §28.5）：月历弹层与筛选弹层同层（互斥，一次只有一个开着），焦点归还月份文字按钮 */
-    if (s3 && s3.mpop && s3.mpop.open) {
-      e.stopPropagation();
-      s3.mpop.open = false;
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-      if (typeof spd3MonthFocus === "function") spd3MonthFocus(tpsTip, "close");
-      return;
-    }
-    if (s3 && s3.pop && s3.pop.open) {
-      e.stopPropagation();
-      s3.pop.open = false; s3.pop.query = "";
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-      var fsBtn3 = tpsTip.querySelector("[data-sv3-fopen]");   /* v390：同 06——归还现役触发按钮 */
-      if (fsBtn3 && fsBtn3.focus) fsBtn3.focus();
-      return;
-    }
     if (spdLegendTip.style.display === "block") { e.stopPropagation(); spdLegendTipHide(); }
-  });
-  /* v384 V3 筛选弹出层搜索：input 委托挂 tpsTip 本体；只重渲染弹出层并回填焦点/光标，
-   * 全卡签名不动（下一次完整重编自然携带最新 query）。 */
-  tpsTip.addEventListener("input", function (e) {
-    var inp = e.target && e.target.classList && e.target.classList.contains("zu-sv3-fpop-input") ? e.target : null;
-    if (!inp) return;
-    var t3 = tpsTipFor && tpsTipFor.__zuT, s3 = t3 && t3.speedSel;
-    if (!s3) return;
-    if (!s3.pop) s3.pop = { open: false, query: "" };
-    s3.pop.query = inp.value || "";
-    var pop = inp.closest(".zu-sv3-fpop");
-    if (pop && typeof spd3FilterPopHTML === "function") {
-      var pool3 = (typeof SPD3_POOL !== "undefined" && SPD3_POOL) || [];
-      pop.innerHTML = spd3FilterPopHTML(pool3, s3.filt, s3.pop.query);
-      var ni3 = pop.querySelector(".zu-sv3-fpop-input");
-      if (ni3) {
-        ni3.value = s3.pop.query;
-        if (ni3.focus) ni3.focus();
-        try { ni3.setSelectionRange(ni3.value.length, ni3.value.length); } catch (_) { }
-      }
-    }
   });
   var TPS_HIDE_DELAY_MS = 180, tpsHideTimer = 0;
   function scheduleTpsHide() {
@@ -3156,7 +3028,7 @@ function zuPctOf(a, b) {
     tpsTip.__zuHudPinned = false;   /* 性能 HUD：收起即解除固定（固定外观是就地改在 DOM 上的；重开时内容必与打开时
                                      * 存的签名不同——签名存的是还没发请求的版本——所以一定重建，不带旧的固定外观） */
     if (wasTpsPinned && typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tpsTip, "tip-hide");   /* P3：固定任务面板随解除固定一并解除 */
-    if (tpsTipFor && tpsTipFor.__zuHud && tpsTipFor.__zuHud.reset) tpsTipFor.__zuHud.reset();   /* 「经典速度卡」只是当次的临时切换：收起后下一次打开回到 HUD（不论之前是否固定） */
+    if (tpsTipFor && tpsTipFor.__zuHud && tpsTipFor.__zuHud.reset) tpsTipFor.__zuHud.reset();   /* 收起：选择清掉，下一次打开回到最新 */
     /* v479（spec §28.5）：月历弹层随卡收起，重开不残留 */
     var tpsHideSel = tpsTipFor && tpsTipFor.__zuT && tpsTipFor.__zuT.speedSel;
     if (tpsHideSel && tpsHideSel.mpop) tpsHideSel.mpop.open = false;
@@ -5973,6 +5845,17 @@ function zuPctOf(a, b) {
    * 150 以下沿用原三档类名与用户实测过的色值（hot/warm/ok，见 .zu-light 组注释），
    * 150 起进入蓝紫系新类，≥2000 Ultra 蓝紫渐变 + ✦ 星点（CSS ::before 生成）。
    * 无效值（负数/NaN/±Infinity）返回 null，调用方回退各自的中性展示，绝不判成低速。 */
+  /* ---------- 模型身份色（V4.4 §23.2 保留的共享资产，原 04-speed-v3-core 定义） ----------
+   * 十色固定调色板：FNV-1a 32 位哈希取色，同一身份键（provider\x1fmodel）恒同色——HUD 的
+   * 数据点/图例/透镜与状态条各面板同键同色；速度色阶仍唯一来自 TPS_BANDS，两套语义不混用。 */
+  var SPD3_PALETTE = ["#4ea1ff", "#34d399", "#a78bfa", "#fbbf24", "#22d3ee",
+    "#f472b6", "#a3e635", "#fb923c", "#2dd4bf", "#f87171"];
+  function spd3Color(key) {
+    var s = String(key == null ? "" : key), hsh = 2166136261;
+    for (var i = 0; i < s.length; i++) hsh = Math.imul(hsh ^ s.charCodeAt(i), 16777619) >>> 0;
+    return SPD3_PALETTE[hsh % SPD3_PALETTE.length];
+  }
+  /* 模型条目的稳定身份键（V4.4 迁移注）：key 生成规则收敛在 HUD 的 zuHudModelKey（providermodel），兜底键 n名 的产出随 04 分片退役。 */
   var TPS_BANDS = [
     { lo: 2000, hi: 0,    cls: "zu-ultra",   zh: "Ultra",  en: "Ultra" },
     { lo: 1000, hi: 2000, cls: "zu-magenta", zh: "极高速", en: "Hyper" },
@@ -8035,3531 +7918,6 @@ function zuPctOf(a, b) {
     }
   }
   ];
-  /* ---------- v384 生成速度 Tooltip V3：图表分片（近/今/近7天三形态 + 悬停卡，纯字符串） ----------
-   * spec §5 三图表形态 + §2 模型色 + §7 悬停卡契约 + §11.2 槽位满幅（v387 实机修复批）。
-   * v389（spec §13）：plot 弹性高（flex:1、X 标签带独立 16px 贴 plot 底；原 200..300 钳制，
-   * v393 §17 五形态统一 450 起废除 300 上限，plot 吃满卡内剩余）、
-   * 折线 y 坐标全百分比化（yPct(v)=2+(1−v/yMax)×98）、空槽轻卡「无有效速度记录」、
-   * today/week 槽位增强卡统一走 spd3SlotCardHTML、折线两级 hover（列级卡=06/01 委托
-   * 既有 + 线级视觉=纯 CSS .zu-sv3-lineg）。
-   * 本分片只做字符串拼装（零 DOM），唯一副作用是给模块外变量 SPD_PORTAL 赋值（02 分片
-   * 声明的悬停卡侧信道，宿主 spdHoverPortalSync 既有机制消费即清）：每次构建先置空串，
-   * 有悬停才写卡串。数据上游 = 04-speed-v3-core.js 的 spd3Analyze 产物 an（结果只读，
-   * 绝不原地改）；图表头 spd3ChartHeadHTML(an, sub) 由 view 分片提供（V3 集成后同 IIFE
-   * 可达）。只引用存活符号：L / SPD_L / TPS_BANDS / tpsBand / spdEsc / spdNum / spdFull /
-   * spdLabel / spdCompactRange + core 的 spd3Color / spd3ModelKey。V2 专属函数
-   * （spdChartHTML/spdCardHTML/spdChartLayout 等）一律不引用：Y 轴整洁刻度阶梯在本
-   * 文件实现 spd3Ticks（算法与 V2 同构：1/2/2.5/5/6/7.5×10^k，同档先 ×4 后 ×5，
-   * need ≥ maxV×1.12）。month/all 热力形态归 heat 分片，本函数对未知 period 返回
-   * 空串（错接线显性暴露，不静默画错图）。横向几何 v387 起恒满幅：柱图走槽位 flex
-   * （.zu-sv3-slot 均摊 100%）、折线走 width="100%" + 百分比 x/y 坐标（v389 §13.1 y
-   * 百分比化，见 ⑨），无固定柱距、
-   * 无 spacer/min-width 撑宽路径；v388（§12.3）plot 改 width:auto（margin-left 之外
-   * 剩余宽自然填满，根除 100%+margin-left 组合的 30px 幻影溢出），柱组 n≤8 按
-   * n×maxPitch 密度收窄居中（§12.3 分档）。样式全部 .zu-sv3- 前缀并集中在常量
-   * SPD3_CHART_CSS（只在 recent/today/week 三分支产物头部出现一次；.zu-sc-* 基础
-   * 类沿用宿主 06 分片静态样式，这里只做 V3 作用域覆写）。本文件可独立
-   * node --check、可单独切片进 VM 夹具。 */
-  /* SPD_V3_CHARTS_BEGIN */
-  /* ==================== ① 几何常量与 Y 轴整洁刻度 ====================
-   * 几何纪律（docs/rules/overlay-ui.md §2 + spec §11.2/§13.1）：柱区/绘图区不随
-   * --ui-font-size，读数一位小数；纵向弹性（v389 §13.1 plot 200..300 吸收左卡/档位
-   * 拉伸）、横向满幅自适应（flex 槽位 / 百分比 x/y），不再有固定柱距与横滚撑宽。
-   * 值区（绘图区）恒 = plot 高 − X 轴带 16px：柱图 X 带在槽位列内（.zu-sc-x）、折线
-   * X 带是 plot 内独立 xsvg，两条链的网格横线与数据 y 共用同一值区百分比坐标系。 */
-  var SPD3_PLOT_H = 200;   /* plot 弹性高下限（px）；v393 §17 起无上限——max-height:300（v389 §13.1）随五形态统一 450 档废除，plot flex 吃满卡内剩余 */
-  var SPD3_X_H = 16;       /* X 轴标签带高（px；柱图=槽位 .zu-sc-x，折线=plot 内 xsvg） */
-  var SPD3_GUT_W = 30;     /* Y 轴刻度列宽（px，= 柱图 plot 左缩进，刻度走 HTML gutter） */
-  /* 绘图区估宽（spec §11.2 / PRD 3.2）：V3 卡 920 − 左卡 250 − gap/padding。
-   * 估宽仅用于标签密度（数值让位、X 隔槽），布局由 flex 自适应，不参与任何几何。 */
-  var SPD3_PLOT_W_EST = 620;
-  /* Y 轴整洁刻度阶梯（V2 算法复刻）：need ≥ maxV×1.12，同档先 ×4 后 ×5；
-   * maxV=0 退化为 {yMax:4, step:1}（调用方在无有效数据时走空态，不会用它画图）。 */
-  function spd3Ticks(maxV) {
-    var yMax = 0, step = 0;
-    var mant = [1, 2, 2.5, 5, 6, 7.5];
-    for (var K = 0; K <= 6 && !yMax; K++) for (var kk = 0; kk < mant.length; kk++) {
-      var st = mant[kk] * Math.pow(10, K);
-      if (st * 4 >= maxV * 1.12) { yMax = st * 4; step = st; break; }
-      if (st * 5 >= maxV * 1.12) { yMax = st * 5; step = st; break; }
-    }
-    if (!yMax) { step = Math.pow(10, Math.ceil(Math.log(Math.max(maxV, 1)) / Math.LN10)); yMax = step * 4; }
-    var ticks = [], div = Math.round(yMax / step);
-    for (var ti = 0; ti <= div; ti++) ticks.push(step * ti);
-    return { yMax: yMax, step: step, ticks: ticks };
-  }
-  /* ==================== ② 图表样式（.zu-sv3- 前缀，集中声明一次） ====================
-   * 选择器统一挂 .zu-sv3-chart 作用域（0,2,0 特异性稳定压过 06 分片的 .zu-sc-* 基础
-   * 规则，不依赖样式表注入顺序）；V2 专属类（zu-sv-bars/zu-sv-plot 等）随 V2 删除，
-   * 柱组容器/几何在本表自带，不依赖其存留。plot 定宽（spec §12.3）：块级元素
-   * width:auto + margin-left:30 → 在剩余空间内自动填满，右缘=wrap 内容右缘（v387 的
-   * width:100% 相对 wrap 内容宽、叠加自身 margin-left 曾致 plot 右缘 636>606 的 30px
-   * 幻影溢出，真机滚动条直证）；折线 svg width=100% 在 plot 内层，% 坐标随缩窄后的
-   * plot 自洽（今日/week 的 x 百分比几何不受影响）。wrap 保留 overflow-x:auto 与
-   * 滚动条隐藏纯作防御；V3 已覆写 min-width:0，06 基础 340px 下限对 V3 不生效） */
-  var SPD3_CHART_CSS = "<style>" +
-    /* 容器与滚动 */
-    ".zu-sv3-chart{display:flex;flex-direction:column;min-height:0}" +
-    ".zu-sv3-chart .zu-sv-empty{flex:1;min-height:120px}" +
-    /* wrap：flex 列 + justify-content:flex-end（v389 §13.1）——plot 拉伸到 300 封顶后
-     * 多余高度留在 plot 上方，X 标签带恒贴 plot 底/卡底（距卡内边界 ≤28px，PRD §2.4） */
-    ".zu-sv3-chart .zu-sc-wrap{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;padding:5px 0;box-sizing:border-box;overflow-x:auto;overflow-y:hidden;width:100%}" +
-    /* plot：width:auto（块级+margin-left 自动填剩余，§12.3 幻影溢出根除，不隐藏滚动条
-     * 掩盖）；高弹性（v389 §13.1：flex:1、min PLOT_H 200、max 300，吸收左卡/档位拉伸）
-     * ——CSS 内不再有固定 216/200px 高度，svg/hit/网格/柱高全部随值区百分比自适应 */
-    ".zu-sv3-chart .zu-sc-plot{flex:1 1 auto;min-height:" + SPD3_PLOT_H + "px;margin-left:" + SPD3_GUT_W + "px;min-width:0;width:auto;box-sizing:border-box}" +
-    /* 网格/沟槽 = 值区高：值区恒 = plot − X 轴带 16px（柱图 X 带在槽位列内、折线 X 带
-     * 是 plot 内独立 xsvg），横线 bottom:% 与数据 y% 同一坐标系对齐 */
-    ".zu-sv3-chart .zu-sc-grid,.zu-sv3-chart .zu-sc-gutter{height:calc(100% - " + SPD3_X_H + "px)}" +
-    /* v389 P0（真机 ：hover 链实证）：grid/gutter 是 absolute 定位层，按 CSS 绘制顺序
-     * 压在非定位的折线 svg 之上——真实鼠标命中 grid，.zu-sv3-hit 永远收不到
-     * mouseover（合成 dispatchEvent 绕过 hit-testing，历轮验证全被它骗过）。
-     * grid/gutter 纯装饰改 pointer-events:none；svg 提 position:relative 回到
-     * 定位层，hit 列恢复真实可达。 */
-    ".zu-sv3-chart .zu-sc-grid,.zu-sv3-chart .zu-sc-gutter{pointer-events:none}" +
-    ".zu-sv3-chart .zu-sv3-svg{position:relative}" +
-    ".zu-sv3-chart .zu-sc-wrap::-webkit-scrollbar{display:none}" +
-    /* 柱组：槽位 flex 平铺满幅——每槽 .zu-sv3-slot flex:1 1 0 均摊（min-width:0 防内容
-     * 撑宽），两侧 5px 呼吸边距承担旧 spacer 的缘上呼吸；无 justify-content 挤左路径。
-     * v388 §12.3 密度分档（max-width 随槽数 n 变化）以内联 style 追加在本规则之上
-     * （见 spd3BarDensityStyle），CSS 类无法按 n 取值故不在此处声明 */
-    ".zu-sv3-bars{position:absolute;inset:0;display:flex;width:100%;padding:0 5px;box-sizing:border-box}" +
-    ".zu-sv3-bars .zu-sc-col{flex:1 1 0;min-width:0;height:100%;position:relative}" +
-    /* 值区 vz 弹性（v389 §13.1）：flex:1 吃掉槽内除 X 带（16px）外的全部高度，
-     * 柱高 % 随值区自适应（原固定 200px 不再出现） */
-    ".zu-sv3-bars .zu-sc-vz{flex:1 1 auto;min-height:0;height:auto}" +
-    /* 柱宽密度三档（spec §11.2 / PRD 3.1）：n≤6→18 / n≤12→14 / 其余→10px，槽内居中 */
-    ".zu-sv3-bars.zu-sv3-w18 .zu-sc-bar{width:18px;max-width:18px}" +
-    ".zu-sv3-bars.zu-sv3-w14 .zu-sc-bar{width:14px;max-width:14px}" +
-    ".zu-sv3-bars.zu-sv3-w10 .zu-sc-bar{width:10px;max-width:10px}" +
-    ".zu-sv3-bars .zu-sc-x{height:" + SPD3_X_H + "px;flex:0 0 " + SPD3_X_H + "px;overflow:hidden;font-size:7px}" +
-    ".zu-sv3-bars .zu-sc-x b{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;text-align:center;line-height:14px}" +
-    /* 隔槽隐藏标签：visibility 占位（槽几何不变），首/末/悬停槽恒显在构建侧判定 */
-    ".zu-sv3-bars .zu-sc-x b.zu-sv3-xoff{visibility:hidden}" +
-    /* §15.5 首末柱标签防裁切：estW>slotW 时钉在槽内缘（align-self 覆盖列居中），
-     * 不越出 plot 左右缘（曾可触发 wrap 横滚） */
-    ".zu-sv3-bars .zu-sc-val.zu-sv3-vpin-l{align-self:flex-start}" +
-    ".zu-sv3-bars .zu-sc-val.zu-sv3-vpin-r{align-self:flex-end}" +
-    /* 槽 hover 十字参考线（纯 CSS 显现，零 JS 监听；随槽位水平居中，高=值区） */
-    ".zu-sv3-bars .zu-sv3-xline{position:absolute;left:50%;top:0;width:0;height:calc(100% - " + SPD3_X_H + "px);border-left:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.3)));opacity:0;pointer-events:none}" +
-    ".zu-sv3-bars .zu-sc-col:hover>.zu-sv3-xline,.zu-sv3-bars .zu-sc-col:focus-within>.zu-sv3-xline{opacity:1}" +
-    ".zu-sv3-bars .zu-sc-col.empty .zu-sc-bar{background:transparent;box-shadow:none}" +
-    ".zu-sv3-bars .zu-sc-col.cur .zu-sc-val{font-weight:700}" +
-    ".zu-sv3-bars .zu-sc-col.latest .zu-sc-bar{box-shadow:0 0 0 1.5px var(--color-popover-border,rgba(255,255,255,.28))}" +
-    ".zu-light .zu-sv3-bars .zu-sc-col.latest .zu-sc-bar{box-shadow:0 0 0 1.5px rgba(15,23,42,.22)}" +
-    /* 混合轮中性灰（spec §5：不得用主导模型色填满混合轮） */
-    ".zu-sv3-chart .zu-sc-bar.zu-sv3-mix{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98))}" +
-    /* SVG 折线（今天多模型 / 近 7 天）：width/height 均 100% 满幅（v389 §13.1 弹性高：
-     * 高=值区=plot−16px X 带，CSS calc 覆盖 height 属性），x/y 全百分比（y% 公式：
-     * yPct(v)=2+(1−v/yMax)×98，顶部余量 2%），线宽/圆点半径恒 px 不失真；X 标签在
-     * 下方独立 xsvg。overflow:visible 让峰值圆点/端标签可越出 svg 顶（wrap padding 内不裁） */
-    ".zu-sv3-svg{display:block;overflow:visible;height:calc(100% - " + SPD3_X_H + "px)}" +
-    /* X 轴标签带：值区 svg 下方的独立 16px 带（plot 内块级堆叠，calc(100%−16)+16 正好
-     * 铺满 plot），标签 text y=11px、x 仍百分比，恒贴 plot 底 */
-    ".zu-sv3-xsvg{display:block;height:" + SPD3_X_H + "px}" +
-    /* 面积载体：嵌套 svg 用 viewBox 0..100 百分比坐标（preserveAspectRatio=none），
-     * 纯填充无描边，拉伸不失真；不接指针（命中列/折线在其上层） */
-    ".zu-sv3-asvg{display:block;pointer-events:none}" +
-    ".zu-sv3-line{fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}" +
-    ".zu-sv3-nline{stroke:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98))}" +
-    ".zu-sv3-area{stroke:none;fill-opacity:.12}" +
-    ".zu-sv3-oline{fill:none;stroke:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98));stroke-width:1.4;stroke-dasharray:4 3}" +
-    ".zu-sv3-pt{stroke:none}" +
-    ".zu-sv3-npt{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98))}" +
-    /* 折线两级 hover（v389 §13.2，纯 CSS，零 JS 监听；06/01 列级委托不改）：列级卡=
-     * hit 列 mouseover 经既有委托重编出卡；线级视觉=.zu-sv3-lineg（线+点同组，
-     * data-m=模型键）画在命中列上层、pointer-events:stroke 只吃线体——hover 自身
-     * 加粗（stroke-width 声明在 g 上、继承到分段 line），圆点 r 恒 px 不缩放、以
-     * brightness 提亮；指针在任一线体上时容器 .zu-sv3-lines:hover 弱化兄弟线 */
-    ".zu-sv3-lineg{pointer-events:stroke}" +
-    ".zu-sv3-lineg:hover{stroke-width:2.6}" +
-    ".zu-sv3-lineg:hover .zu-sv3-pt{filter:brightness(1.3)}" +
-    ".zu-sv3-lines:hover .zu-sv3-lineg:not(:hover){opacity:.45}" +
-    ".zu-sv3-xtxt{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:8px;text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}" +
-    ".zu-sv3-elabel{font-size:9.5px;font-weight:600;font-variant-numeric:tabular-nums;text-anchor:end;fill:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));pointer-events:none}" +
-    ".zu-sv3-elabel.zu-sv3-olabel{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:400}" +
-    /* 悬停命中列与十字参考线（hover/focus 纯 CSS 显现，零 JS 监听；高=值区 100%；
-     * 折线 g 在其上层，线体命中让位线级高亮） */
-    ".zu-sv3-hit{fill:#000;fill-opacity:0;pointer-events:all;outline:none}" +
-    ".zu-sv3-hit:focus-visible{stroke:var(--zu-ui-c-accent,var(--color-brand,#a3cfff));stroke-width:1.5}" +
-    ".zu-sv3-xline{stroke:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.3)));stroke-dasharray:3 3;opacity:0;pointer-events:none}" +
-    ".zu-sv3-hg:hover .zu-sv3-xline,.zu-sv3-hg:focus-within .zu-sv3-xline{opacity:1}" +
-    /* 悬停卡（模型组成行 + v389 §13.2 槽位卡；卡根 .zu-sv-card 基础样式由 06 分片提供） */
-    ".zu-sv3-msub>b{overflow:hidden}" +
-    ".zu-sv3-mi{display:flex;align-items:center;justify-content:flex-end;gap:5px;min-width:0;font-weight:400}" +
-    ".zu-sv3-mdot{display:inline-block;width:8px;height:8px;border-radius:2px;flex:0 0 8px}" +
-    ".zu-sv3-mname{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-    ".zu-sv3-mv{font-style:normal;font-variant-numeric:tabular-nums;font-weight:600;flex:0 0 auto}" +
-    ".zu-sv3-mt{font-style:normal;font-variant-numeric:tabular-nums;font-weight:400;opacity:.65;flex:0 0 auto}" +
-    /* 槽位卡（v389 §13.2）：宽帽 ~260px（.zu-sv-card 基宽 252 已合规，帽为显式契约）；
-     * 综合日均/均速大字（!important 压过 06 分片 .zu-sv-cval 12px）；同名异供应商
-     * pid 尾段小字与「另有 N 个模型」汇总行 */
-    ".zu-sv3-daycard{max-width:260px}" +
-    ".zu-sv3-daycard .zu-sv-cval{font-size:15px!important}" +
-    ".zu-sv3-pidsub{font-style:normal;font-weight:400;opacity:.6;font-size:9px}" +
-    ".zu-sv3-more{font-weight:400;opacity:.7;font-style:normal}" +
-    "</style>";
-  /* ==================== ③ 通用小件 ==================== */
-  function spd3RealMax(items) {
-    var maxV = 0;
-    for (var i = 0; i < items.length; i++) if (!items[i].empty && items[i].v > maxV) maxV = items[i].v;
-    return maxV;
-  }
-  /* 柱图网格线 + Y 轴刻度标签（HTML 绝对定位结构：0 基线加粗、顶刻度钉在 100%-13px；
-   * 横线 left:0;right:0 即 % 宽满幅，柱图/折线共用） */
-  function spd3GridTicks(tk) {
-    var grid = "", gutter = "";
-    for (var g = 0; g < tk.ticks.length; g++) {
-      var pct = Math.round(tk.ticks[g] / tk.yMax * 1000) / 10;
-      grid += '<i style="bottom:' + pct + '%"' + (tk.ticks[g] ? "" : ' data-base="1"') + "></i>";
-      gutter += '<i' + (g === tk.ticks.length - 1 ? ' class="top" style="bottom:calc(100% - 13px)"' : ' style="bottom:' + pct + '%"') + ">" + tk.ticks[g] + "</i>";
-    }
-    return { grid: grid, gutter: gutter };
-  }
-  /* 悬停卡侧信道：有悬停才写卡（未悬停 = 空串 = Portal 收起）。v389 §13.2 分两形：
-   * slotDay===undefined=legacy 轮卡（recent 专用，空桶静默）；传 true/false=槽位卡
-   * （today 小时桶 / week 日桶统一走 spd3SlotCardHTML——空槽出轻卡不再静默）。 */
-  function spd3PortalFor(items, hoverIdx, o, slotDay) {
-    if (!(hoverIdx >= 0) || !items[hoverIdx]) return "";
-    return slotDay === undefined
-      ? (items[hoverIdx].empty ? "" : spd3HoverCardHTML(items[hoverIdx], o, hoverIdx))
-      : spd3SlotCardHTML(items[hoverIdx], o, hoverIdx, !!slotDay);
-  }
-  /* ---- v389 §13.2 槽位卡辅助（today/week 共用；本地小件不外引，纪律同文件头） ---- */
-  function spd3P2(v) { return (v < 10 ? "0" : "") + v; }
-  /* 槽位星期副标（轻卡标题用）：zh「周X」，en 三字母缩写 */
-  function spd3DowTxt(ms) {
-    var d = new Date(ms).getDay();
-    return SPD_L("周" + "日一二三四五六".charAt(d), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]);
-  }
-  /* §11.5 桶区间文案：已结束日「YYYY/M/D · 全天」；进行中日「YYYY/M/D · 00:00 –
-   * 截至 HH:mm」。进行中判据 = b 被 core 钳到 now（< 自然桶末）；today 小时桶同构
-   * （「YYYY/M/D HH:00 – 截至 HH:mm」/「YYYY/M/D HH:00 – HH:00」）。 */
-  function spd3SlotRange(it, dayMode) {
-    var d1 = new Date(it.a);
-    var ymd = d1.getFullYear() + "/" + spd3P2(d1.getMonth() + 1) + "/" + spd3P2(d1.getDate());
-    var hmOf = function (ms) { var d = new Date(ms); return spd3P2(d.getHours()) + ":" + spd3P2(d.getMinutes()); };
-    if (dayMode) {
-      var de = new Date(it.a); de.setDate(de.getDate() + 1);
-      if (it.b >= de.getTime()) return ymd + SPD_L(" · 全天", " · all day");
-      return ymd + SPD_L(" · 00:00 – 截至 ", " · 00:00 – until ") + hmOf(it.b);
-    }
-    var h0 = spd3P2(d1.getHours()) + ":00";
-    if (it.b >= it.a + 36e5) return ymd + " " + h0 + " – " + hmOf(it.b);
-    return ymd + " " + h0 + " – " + SPD_L("截至 ", "until ") + hmOf(it.b);
-  }
-  /* 槽位统一卡（v389 §13.2）：today 小时桶（柱/折线）与 week 日桶共用一个构建函数。
-   * 空槽（无任何模型分量）= 轻卡「M/D（周X） · 无有效速度记录」+ §11.5 区间行；
-   * 有数据 = 综合日均/均速（档位色大字）→ 模型明细（色点+名+供应商副标轻量版+均速+
-   * 请求数，按 out 降序 ≤6 行 +「另有 N 个模型」）→ 有效轮次/有效输出（fmtTok/fmtCnt
-   * 有则用）→ 区间 → 预估费用三态（无 fmtMoney=关闭、c=null=暂无估价、正常值，绝不
-   * 显 0）。同名异供应商副标（§11.5）本文件轻量内联（view 分片 spd3ModelLabel 跨片
-   * 太远）：同 name 挂多个不同 key 时名称后附 pid 尾段小字，title 恒完整 pid/model。 */
-  function spd3SlotCardHTML(it, o, hoverIdx, dayMode) {
-    var tailSeg = function (s) { var parts = String(s == null ? "" : s).split("/"); return parts[parts.length - 1] || String(s); };
-    var fmtTok = o && typeof o.fmtTok === "function" ? o.fmtTok : null;
-    var fmtCnt = o && typeof o.fmtCnt === "function" ? o.fmtCnt : null;
-    var root = '<div class="zu-sv-card zu-sv3-daycard" role="tooltip"' +
-      (typeof hoverIdx === "number" && hoverIdx >= 0 ? ' data-i="' + hoverIdx + '"' : "") + ">";
-    if (!it || it.empty || !(spdNum(it.v) > 0)) {
-      return root + '<div class="zu-sv-crow"><b>' +
-        spdEsc(spdLabel(it.a, "day", true) + SPD_L("（", " (") + spd3DowTxt(it.a) + SPD_L("）", ")") +
-        SPD_L(" · 无有效速度记录", " · no rated speed records")) + "</b></div>" +
-        '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("区间", "Range")) + "</span><b>" +
-        spdEsc(spd3SlotRange(it, dayMode)) + "</b></div></div>";
-    }
-    var bd = tpsBand(it.v), vv = spdNum(it.v);
-    var ms = it.models || [];
-    var rows = '<div class="zu-sv-crow"><span>' + spdEsc(dayMode ? SPD_L("综合日均", "Daily avg") : SPD_L("综合均速", "Avg speed")) +
-      '</span><b class="zu-sv-cval' + (bd ? " " + bd.cls : "") + ' zu-sv3-big">' +
-      (vv % 1 ? vv.toFixed(1) : String(vv)) + " t/s</b></div>";
-    var shown = ms.length > 6 ? ms.slice(0, 6) : ms;
-    for (var j = 0; j < shown.length; j++) {
-      var m = shown[j], mk = spd3ModelKey(m), dup = false;
-      for (var d2 = 0; d2 < ms.length; d2++)
-        if (ms[d2] && ms[d2].name === m.name && spd3ModelKey(ms[d2]) !== mk) { dup = true; break; }
-      var title = m.pid ? m.pid + "/" + (m.mid || m.name) : (m.mid || m.name);
-      var sub = "";
-      if (dup) {
-        var tail = tailSeg(m.pid);
-        if (tail) sub = '<i class="zu-sv3-pidsub">' + spdEsc(SPD_L("（" + tail + "）", " (" + tail + ")")) + "</i>";
-      }
-      var mtps = m.tps != null && spdNum(m.tps) > 0
-        ? '<i class="zu-sv3-mv">' + spdNum(m.tps).toFixed(1) + " t/s</i>"
-        : '<i class="zu-sv3-mv">' + spdEsc(SPD_L("无窗口", "no timing")) + "</i>";
-      var cnt = (fmtCnt ? fmtCnt(spdNum(m.n)) : String(spdNum(m.n))) + SPD_L(" 次", " req");
-      rows += '<div class="zu-sv-crow zu-sv3-msub"><span></span><b class="zu-sv3-mi">' +
-        '<i class="zu-sv3-mdot" style="background:' + spd3Color(mk) + '"></i>' +
-        '<span class="zu-sv3-mname" title="' + spdEsc(title) + '">' + spdEsc(m.name) + sub + "</span>" + mtps +
-        '<i class="zu-sv3-mt">' + spdEsc(cnt) + "</i></b></div>";
-    }
-    if (ms.length > shown.length) rows += '<div class="zu-sv-crow zu-sv3-msub"><span></span><b class="zu-sv3-more">' +
-      spdEsc(SPD_L("另有 " + (ms.length - shown.length) + " 个模型", (ms.length - shown.length) + " more models")) + "</b></div>";
-    var turns = spdNum(it.turns);
-    var cost;
-    if (!o || !o.fmtMoney) cost = '<span class="zu-sv-off">' + spdEsc(SPD_L("费用显示已关闭", "Cost display off")) + "</span>";
-    else if (it.c === null || it.c === undefined) cost = '<span class="zu-sv-off">' + spdEsc(SPD_L("暂无估价", "Estimate unavailable")) + "</span>";
-    else cost = spdEsc(o.fmtMoney(it.c)) + (!it.costFull ? '<i class="zu-sv-partial">' + spdEsc(SPD_L(" · 含兜底估价", " · partly estimated")) + "</i>" : "");
-    rows += '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("有效轮次", "Rated turns")) + "</span><b>" +
-      spdEsc((fmtCnt ? fmtCnt(turns) : String(turns)) + SPD_L(" 轮", " turns")) + "</b></div>" +
-      '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("有效输出", "Output")) + "</span><b>" +
-      spdEsc((fmtTok ? fmtTok(spdNum(it.out)) : String(spdNum(it.out))) + SPD_L(" token", " tokens")) + "</b></div>" +
-      /* §15.5（v391）：生成耗时（Σ有效生成窗口；降级 ms=0 整行省略） */
-      (spdNum(it.ms) > 0 ? '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("生成耗时", "Gen time")) +
-        "</span><b>" + spdEsc(spd3DurTxt(it.ms)) + "</b></div>" : "") +
-      '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("区间", "Range")) + "</span><b>" +
-      spdEsc(spd3SlotRange(it, dayMode)) + "</b></div>" +
-      '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("预估费用", "Est. cost")) + "</span><b>" + cost + "</b></div>";
-    return root + rows + "</div>";
-  }
-  /* ==================== ④ 柱状图槽位列构建（recent / 今天单模型共用） ====================
-   * 槽位满幅（spec §11.2）：每槽 .zu-sv3-slot flex:1 1 0 均摊全宽，槽即命中区
-   * （data-i/tabindex/role/aria/混合 title 契约全在槽上），柱按密度 18/14/10px 槽内
-   * 水平居中。数值标签三档（spec §15.5，PRD 六轮；v399 常规位估宽 +8→+2）：估宽
-   * estW=字符数×6px+2（字符数×6 已含 tabular 字体余量，旧 +8 双重留白致 18 柱常规位
-   * 整片让位、只剩峰/低/新）、槽宽 slotW=estPlotW/n；n≤12 全显（estW 超槽宽的非关键
-   * 位让位=碰撞避让）；13–24 全试显、让位时峰值/最低/最新恒显（其余确定性隐藏）；
-   * >24 按可用空间抽样 step=
-   * ceil((maxLblW+8)/slotW)（≥2，step×slotW≥maxLblW+8 保证采样位间距，不再叠加
-   * fits 门槛——窄槽下叠加会全部让位、抽样失去意义），关键值恒显。
-   * 悬停位恒显；其自身让位时临时隐藏左右邻已显的非关键标签（关键位恒显优先，
-   * 确定性、收起即恢复）。首末柱
-   * estW>slotW 时标签 align-self 钉在槽内（.zu-sv3-vpin-l/r，不越出 plot 触发横滚）。
-   * 0 值柱不显 0.0（无意义读数，绝不伪造）。X 标签每槽显示，估宽 <34px 且 n>10 时
-   * 隔槽显示（首/末/悬停恒显），b 兜底 ellipsis。柱色规则（spec §5）：行
-   * models.length===1 → 柱色=spd3Color(模型 key)（内联 background，速度档位色阶不再
-   * 上柱体）；>1 → .zu-sv3-mix 中性灰（绝不用主导模型色）+ title/aria 标「混合」；
-   * =0（旧帧无 msl）→ 中性默认色。柱顶读数一位小数；最新柱（最右）latest 描边。 */
-  /* estPlotW 视口感知（§15.5）：标签密度输入要贴近真实可视宽——tip=min(952,100vw−24)
-   * （v387 宽度链），再减 tip border/padding 26、左卡 250（窄窗 220 取宽者保守）、
-   * main gap 12、plot 左缩进 30、wrap 呼吸 10。VM/无 window 回退 SPD3_PLOT_W_EST。
-   * 仅用于标签密度（数值让位、抽样步长），布局仍由 flex 自适应，不参与几何。 */
-  function spd3PlotEstW() {
-    var vw = 0;
-    try { vw = (typeof window !== "undefined" && window.innerWidth) || 0; } catch (eW) { vw = 0; }
-    if (!(vw > 0)) return SPD3_PLOT_W_EST;
-    var w = Math.min(vw - 24, 952) - 26 - 250 - 12 - 30 - 10;
-    return Math.max(180, Math.min(SPD3_PLOT_W_EST, w));
-  }
-  function spd3BarCols(items, hoverIdx, yMax) {
-    var n = items.length;
-    var slotW = spd3PlotEstW() / Math.max(n, 1);
-    var xThin = n > 10 && slotW < 34, cols = "";
-    var peakI = -1, minI = -1, maxLbl = 0;
-    for (var p = 0; p < n; p++) {
-      var pv = items[p].empty ? 0 : spdNum(items[p].v);
-      if (pv > 0) {
-        if (peakI < 0 || pv > spdNum(items[peakI].v)) peakI = p;
-        if (minI < 0 || pv < spdNum(items[minI].v)) minI = p;
-        maxLbl = Math.max(maxLbl, pv.toFixed(1).length * 6);
-      }
-    }
-    /* 恒显关键位（峰/低/新）：不吃估宽让位（PRD：碰撞时优先保留） */
-    var keep = {};
-    keep[peakI] = true; keep[minI] = true; keep[n - 1] = true;
-    var fits = function (t) { return t.length * 6 + 2 <= slotW; };
-    /* n>24 抽样步长按可视宽算：step×slotW ≥ maxLblW+8 → 采样位间距保证不重叠
-     * （fits 门槛只用于 step=1 的 n≤24 相邻让位；抽样位若再叠加 fits，窄槽下
-     * 全部让位、抽样失去意义） */
-    var step = n > 24 ? Math.max(2, Math.ceil((maxLbl + 8) / slotW)) : 1;
-    /* 抑制前提=悬停位有值（空槽/0 值槽不出读数，无避让收益不出邻位抖动）且自身让位 */
-    var hoverHasVal = hoverIdx >= 0 && hoverIdx < n && !items[hoverIdx].empty &&
-      spdNum(items[hoverIdx].v) > 0;
-    var curFits = hoverHasVal && fits(spdNum(items[hoverIdx].v).toFixed(1));
-    for (var c = 0; c < n; c++) {
-      var it = items[c], isCur = c === hoverIdx, empty = !!it.empty;
-      var mcolor = "", mix = false, mname = "";
-      if (!empty && it.models && it.models.length) {
-        if (it.models.length === 1) { mcolor = spd3Color(spd3ModelKey(it.models[0])); mname = it.models[0].name || ""; }
-        else mix = true;
-      }
-      var vv = spdNum(it.v);
-      var hPct = empty || !(vv > 0) ? 0 : Math.max(1.2, Math.round(vv / yMax * 1000) / 10);
-      var txt = vv.toFixed(1);
-      /* 三档显隐（§15.5）：关键位/悬停恒显；n≤24 相邻位估宽让位、n>24 按步长抽样；
-       * 悬停位自身让位时左右邻非关键标签临时隐藏（关键位恒显优先，hover 变化即重编
-       * 恢复；hoverIdx=-1 不抑制） */
-      var shown = !empty && vv > 0 && (isCur || keep[c] ||
-        (c % step === 0 && (step > 1 || fits(txt)) &&
-          !(hoverHasVal && Math.abs(c - hoverIdx) === 1 && !curFits)));
-      var pinL = shown && c === 0 && !fits(txt);
-      var pinR = shown && c === n - 1 && !fits(txt);
-      var xShow = !xThin || c % 2 === 0 || c === n - 1 || c === hoverIdx;
-      var aria = it.label + SPD_L("，", ", ") + (empty || !(vv > 0) ? SPD_L("无数据", "no data") : (vv.toFixed(1) + " t/s")) +
-        (mname ? SPD_L("，", ", ") + mname : "") + (mix ? SPD_L("，", ", ") + SPD_L("混合", "mixed") : "");
-      cols += '<div class="zu-sc-col' + (isCur ? " cur" : "") + (empty ? " empty" : "") +
-        (c === n - 1 ? " latest" : "") + ' zu-sv3-slot" role="img" tabindex="0" data-i="' + c + '"' +
-        (mix ? ' title="' + spdEsc(SPD_L("混合（" + it.models.length + " 种模型）", "Mixed (" + it.models.length + " models)")) + '"' : "") +
-        ' aria-label="' + spdEsc(aria) + '">' +
-        '<span class="zu-sc-vz"><span class="zu-sc-val' + (pinL ? " zu-sv3-vpin-l" : pinR ? " zu-sv3-vpin-r" : "") + '">' +
-        (shown ? txt : "") + "</span>" +
-        '<i class="zu-sc-bar' + (mix ? " zu-sv3-mix" : "") + '" style="height:' + hPct + "%" +
-        (mcolor ? ";background:" + mcolor : "") + '"></i></span>' +
-        '<span class="zu-sc-x"><b' + (xShow ? "" : ' class="zu-sv3-xoff"') + ">" + spdEsc(it.label) + "</b></span>" +
-        '<i class="zu-sv3-xline"></i></div>';
-    }
-    return cols;
-  }
-  /* 柱图密度分档（spec §12.3）：槽 flex:1 1 0 满幅保留，柱组整体按 槽数×最大柱心距
-   * 收窄并水平居中——n≤3 → maxPitch=120px（1 轮视觉居中、2-3 轮居中分组，禁止两柱
-   * 顶到两端）；n≤8 → 140px（估宽 620 下 n≥5 即 100% 吃满，上限通常不触发=满幅均衡）；
-   * n>8 不设上限（紧凑满幅）。max-width 值依赖 n，CSS 类无法表达 n×pitch，故以
-   * 内联 style 下发；柱组 absolute（inset:0）下 width:100% 被上限收窄后由 margin:0
-   * auto 的 auto 边距均分居中（CSS2.1 §10.3.7），n>8 无上限时不出内联（恒满幅）。
-   * 柱宽密度三档 18/14/10 与槽位均摊不变。 */
-  function spd3BarDensityStyle(n) {
-    var pitch = n <= 3 ? 120 : n <= 8 ? 140 : 0;
-    return pitch ? ' style="max-width:min(100%,' + (n * pitch) + 'px);margin:0 auto"' : "";
-  }
-  /* 柱图满幅框架：plot auto 宽 + HTML 网格/沟槽 + 槽位 flex 柱组（宽度密度类 + 密度
-   * 分档内联 style 同挂柱组） */
-  function spd3BarsFrame(gt, n, cols) {
-    return '<div class="zu-sc-wrap" data-sv-end="1"><div class="zu-sc-plot">' +
-      '<span class="zu-sc-grid">' + gt.grid + '</span>' +
-      '<span class="zu-sc-gutter">' + gt.gutter + '</span>' +
-      '<span class="zu-sv3-bars zu-sv3-w' + (n <= 6 ? 18 : n <= 12 ? 14 : 10) + '"' + spd3BarDensityStyle(n) + ">" + cols + "</span></div></div>";
-  }
-  /* ==================== ⑤ 悬停卡（五字段 + 真实模型组成；v389 起 recent 轮卡专用） ====================
-   * 结构沿 V2 spdCardHTML 纪律：时间（tv 覆写保留，缺省聚合桶区间压缩）/ 速度（档位
-   * 色值）/ 模型型号 / Token 总消耗（input 已含缓存、output 已含思考，不重复相加）/
-   * 预估价格（缺失显暂无估价，绝不显示 0）。「模型型号」段升级（spec §7）：多模型
-   * 主行标「混合（N 种模型）」+ 逐模型子行（色点 + 名 + 该模型 t/s + 该模型 token）；
-   * t/s 仅在该模型条目 ms>0 时给出（绝不拿整轮窗口冒充模型速度），无 ms 只显名称与
-   * token。o={fmtTok,fmtCnt,fmtMoney}，fmtMoney 缺失按 V2 纪律显「费用显示已关闭」。
-   * today/week 槽位卡自 v389 起改走 spd3SlotCardHTML（§13.2 增强字段 + 空槽轻卡），
-   * 本函数保留给 recent 一轮一柱形态。hoverIdx 可选：≥0 时卡根携带 data-i（Portal
-   * 定位与键盘焦点归位消费）。 */
-  /* 生成耗时文本（§15.5 hover 六要素）：ms→人读时长，中文值与单位紧邻（v125 口径）、
-   * 英文值与单位紧邻+时段间空格；秒 <60 一位小数，向上分段零段省略；ms≤0 空串
-   * （调用点整行省略，绝不显示 0）。 */
-  function spd3DurTxt(ms) {
-    if (!(spdNum(ms) > 0)) return "";
-    if (ms < 100) return SPD_L("<0.1秒", "<0.1s");   /* 绝不显示 0.0（v391 审查 MINOR-3） */
-    var tot = Math.round(ms / 1000);
-    var h = Math.floor(tot / 3600), mnt = Math.floor((tot % 3600) / 60), sec = tot % 60;
-    if (tot < 60) return (ms / 1000).toFixed(1) + SPD_L("秒", "s");
-    var zh = (h ? h + "时" : "") + (mnt ? mnt + "分" : "") + (sec ? sec + "秒" : "");
-    var en = (h ? h + " h " : "") + (mnt ? mnt + " m " : "") + (sec ? sec + " s" : "");
-    return SPD_L(zh, en.replace(/\s+$/, ""));
-  }
-  function spd3HoverCardHTML(item, o, hoverIdx) {
-    if (!item || item.empty || !(spdNum(item.v) > 0)) return "";
-    var bd = tpsBand(item.v), vv = spdNum(item.v);
-    var cls = "zu-sv-card" + (bd ? " " + bd.cls : "");
-    var ms = item.models || [], mix = ms.length > 1;
-    var modelFull, modelCell;
-    if (!ms.length) {
-      modelFull = SPD_L("未知模型", "Unknown model");
-      modelCell = '<b class="zu-model-fit">' + spdEsc(modelFull) + "</b>";
-    } else if (mix) {
-      modelFull = ms.map(function (m) { return m.name; }).join(", ");
-      modelCell = '<b class="zu-model-fit" title="' + spdEsc(modelFull) + '">' +
-        spdEsc(SPD_L("混合（" + ms.length + " 种模型）", "Mixed (" + ms.length + " models)")) + "</b>";
-    } else {
-      modelFull = ms[0].name || "";
-      modelCell = '<b class="zu-model-fit zu-sv3-mi" title="' + spdEsc(modelFull) + '">' +
-        '<i class="zu-sv3-mdot" style="background:' + spd3Color(spd3ModelKey(ms[0])) + '"></i>' +
-        '<span class="zu-sv3-mname">' + spdEsc(modelFull) + "</span></b>";
-    }
-    var fmtTok = o && typeof o.fmtTok === "function" ? o.fmtTok : null;
-    var tok = spdNum(item.i) + spdNum(item.o);
-    var tokLine = (fmtTok ? fmtTok(tok) : String(tok)) + SPD_L(" token", " tokens");
-    var sub = SPD_L("（输入 ", " (in ") + (fmtTok ? fmtTok(spdNum(item.i)) : String(spdNum(item.i))) +
-      SPD_L(" · 输出 ", " · out ") + (fmtTok ? fmtTok(spdNum(item.o)) : String(spdNum(item.o))) + SPD_L("）", ")");
-    var cost;
-    if (!o || !o.fmtMoney) cost = '<span class="zu-sv-off">' + spdEsc(SPD_L("费用显示已关闭", "Cost display off")) + "</span>";
-    else if (item.c === null || item.c === undefined) cost = '<span class="zu-sv-off">' + spdEsc(SPD_L("暂无估价", "Estimate unavailable")) + "</span>";
-    else cost = spdEsc(o.fmtMoney(item.c)) + (!item.costFull ? '<i class="zu-sv-partial">' + spdEsc(SPD_L(" · 含兜底估价", " · partly estimated")) + "</i>" : "");
-    var rows = '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("时间", "Time")) +
-      '</span><b class="zu-sv-twrap" title="' + spdEsc(item.full || "") + '">' +
-      spdEsc(item.tv || spdCompactRange(item.a, item.b)) + "</b></div>" +
-      '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("速度", "Speed")) + '</span><b class="zu-sv-cval' +
-      (bd ? " " + bd.cls : "") + '">' + (vv % 1 ? vv.toFixed(1) : String(vv)) + " t/s</b></div>" +
-      '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("模型型号", "Model")) + "</span>" + modelCell + "</div>";
-    for (var j = 0; mix && j < ms.length; j++) {
-      var m = ms[j], mtps = spdNum(m.ms) > 0
-        ? '<i class="zu-sv3-mv">' + (m.o / (m.ms / 1000)).toFixed(1) + " t/s</i>" : "";
-      rows += '<div class="zu-sv-crow zu-sv3-msub"><span></span><b class="zu-sv3-mi">' +
-        '<i class="zu-sv3-mdot" style="background:' + spd3Color(spd3ModelKey(m)) + '"></i>' +
-        '<span class="zu-sv3-mname" title="' + spdEsc(m.name) + '">' + spdEsc(m.name) + "</span>" + mtps +
-        '<i class="zu-sv3-mt">' + spdEsc((fmtTok ? fmtTok(spdNum(m.o)) : String(spdNum(m.o))) + SPD_L(" token", " tokens")) + "</i></b></div>";
-    }
-    rows += '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("Token 总消耗", "Total tokens")) + '</span><b>' + spdEsc(tokLine) +
-      '<small>' + spdEsc(sub) + "</small></b></div>" +
-      /* §15.5（v391）：生成耗时行（Σ有效生成窗口；降级帧 ms=0 整行省略，绝不造 0）——
-       * 时间/模型/速度/Token/耗时/费用六要素齐 */
-      (spdNum(item.ms) > 0 ? '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("生成耗时", "Gen time")) +
-        '</span><b>' + spdEsc(spd3DurTxt(item.ms)) + "</b></div>" : "") +
-      '<div class="zu-sv-crow"><span>' + spdEsc(SPD_L("预估价格", "Est. cost")) + "</span><b>" + cost + "</b></div>";
-    return '<div class="' + cls + '" role="tooltip"' +
-      (typeof hoverIdx === "number" && hoverIdx >= 0 ? ' data-i="' + hoverIdx + '"' : "") + ">" + rows + "</div>";
-  }
-  /* ==================== ⑥ 空态 ==================== */
-  function spd3ChartEmptyHTML(head) {
-    return '<div class="zu-speed-chart zu-sv3-chart">' + (head || "") +
-      '<div class="zu-sv-empty">' + spdEsc(SPD_L("当前筛选无有效速度数据", "No rated turns for this filter")) +
-      '<span class="zu-sv-empty-hint">' + spdEsc(SPD_L("尝试选择更长时间范围", "Try a longer time range")) + "</span></div></div>";
-  }
-  /* ==================== ⑦ recent：一轮一柱（柱色=模型身份） ==================== */
-  function spd3RecentHTML(an, hoverIdx, o) {
-    var items = an.items, n = items.length;
-    var head = spd3ChartHeadHTML(an, "") || "";
-    var maxV = spd3RealMax(items);
-    if (!n || !(maxV > 0)) return spd3ChartEmptyHTML(head);
-    var tk = spd3Ticks(maxV), gt = spd3GridTicks(tk);
-    SPD_PORTAL = spd3PortalFor(items, hoverIdx, o);
-    return SPD3_CHART_CSS +
-      '<div class="zu-speed-chart zu-sv3-chart">' + head +
-      spd3BarsFrame(gt, n, spd3BarCols(items, hoverIdx, tk.yMax)) + "</div>";
-  }
-  /* ==================== ⑧ today：小时桶（单模型柱 / 多模型折线） ====================
-   * 单模型判定：筛选后池内 distinct 模型 key 数===1（an.perModel）。单模型（含旧帧
-   * 降级）恒柱状：桶整值 = 该模型口径（无窗口帧按 spec §6 画整轮值，同样诚实）；
-   * 多模型折线从 an.items[].models 取每模型分量（ms>0 才有点），降级多模型
-   * （msAvail=false，逐模型无速度可画）退化为一条中性整轮值线。 */
-  function spd3TodayHTML(an, hoverIdx, o) {
-    var items = an.items, n = items.length;
-    var head = spd3ChartHeadHTML(an, "") || "";
-    var maxV = spd3RealMax(items);
-    if (!n || !(maxV > 0)) return spd3ChartEmptyHTML(head);
-    if (an.perModel && an.perModel.length === 1) {
-      var tk = spd3Ticks(maxV), gt = spd3GridTicks(tk);
-      /* §13.6 head sub 覆盖提示：非空桶数 < 轴长时「有效 X 个小时」（聚焦档全实桶
-       * 不添噪）；槽位卡走统一构建器（空槽轻卡，§13.2） */
-      var filled = 0;
-      for (var f = 0; f < n; f++) if (!items[f].empty) filled++;
-      var sub = filled < n ? SPD_L("有效 " + filled + " 个小时", filled + " hours with data") : "";
-      SPD_PORTAL = spd3PortalFor(items, hoverIdx, o, false);
-      return SPD3_CHART_CSS +
-        '<div class="zu-speed-chart zu-sv3-chart">' + (spd3ChartHeadHTML(an, sub) || "") +
-        spd3BarsFrame(gt, n, spd3BarCols(items, hoverIdx, tk.yMax)) + "</div>";
-    }
-    return spd3LineHTML(an, hoverIdx, o, items, head, false);
-  }
-  /* ==================== ⑨ 折线图共用（今天多模型 / 近 7 天） ====================
-   * 满幅（spec §11.2 + v389 §13.1）：svg width/height 均 100%、无 viewBox，x/y 全
-   * 百分比（线宽/圆点半径恒 px 不失真）。y % 换算公式：yPct(v) = 2 + (1 − v/yMax) × 98
-   * （顶部留 2% 余量：v=yMax → 2%，v=0 → 100% 基线），3 位小数；值区 svg 高 =
-   * plot − 16px X 带（X 标签在 plot 内下方独立 xsvg，text y=11px、x 仍百分比，恒贴
-   * plot 底）。每系列一组分段 <line>（相邻非空点一连，缺口断线不插值：null 即断段）；
-   * 数据点 circle r=2.5 只落真实点。命中列 rect（data-i=桶序号，x/width/height 均 %）
-   * 承载悬停/键盘，同组内竖线十字参考线由 CSS :hover/:focus-within 显现；折线 g
-   * （.zu-sv3-lineg，线+点同组、data-m=模型键）画在命中列之上，pointer-events:stroke
-   * 纯 CSS 线级高亮（两级 hover：列级卡=06/01 委托既有 + 线级视觉）。Y 轴刻度/网格
-   * 走 HTML gutter/grid（值区高，横线 bottom:%），与柱图同构。端数值标签仅单模型
-   * 绘制（每线一枚=末个非空点，PRD 10.2 每线仅端标签；v388 §12.5 起 today/week 多
-   * 模型 perModel>1 默认不画——多线右缘堆叠实测重叠，全模型数值经悬停十字卡），
-   * 上下错开 ≥6%（y 已百分比化：6%≈12px@200px 值区、11~17px@弹性值区 184..284，
-   * 3px 基线微调走 dy）；weekForm 近 7 天附加中性虚线「总体」与单模型分段面积
-   * （嵌套 svg viewBox 0..100 百分比坐标、基线 y=100，纯填充拉伸不失真）——spec §5
-   * 的总体线是 week 多模型专属。 */
-  function spd3SeriesPts(slots, key) {
-    var pts = [];
-    for (var i = 0; i < slots.length; i++) {
-      var it = slots[i], pv = null;
-      /* 整轮值线（key==null）只看桶整值 v：降级帧（旧远端帧无 msl / 二元组 msl 叠单选筛选）
-       * 的桶 models 为空，若同过 models 门则全系列无点 → today/week 假空态（v445 修复；
-       * spec §6「图表退化为不依赖模型速度的形态」）。逐模型线仍要求 models 在场。 */
-      if (it && !it.empty && (key == null || (it.models && it.models.length))) {
-        if (key == null) pv = spdNum(it.v) > 0 ? spdNum(it.v) : null;
-        else for (var j = 0; j < it.models.length; j++) {
-          if (spd3ModelKey(it.models[j]) === key) {
-            var mm = it.models[j];
-            pv = spdNum(mm.ms) > 0 && spdNum(mm.o) > 0 ? mm.o / (mm.ms / 1000) : null;
-            break;
-          }
-        }
-      }
-      pts.push(pv);
-    }
-    return pts;
-  }
-  /* 命中列 aria：单模型显桶速度，多模型逐模型「名 v t/s」（无窗口如实标注） */
-  function spd3HitAria(an, it) {
-    var t = (it && it.label) || "";
-    if (!it || it.empty || !(spdNum(it.v) > 0)) return t + SPD_L("，", ", ") + SPD_L("无数据", "no data");
-    if (an.perModel && an.perModel.length > 1 && an.msAvail && it.models && it.models.length) {
-      var parts = [];
-      for (var j = 0; j < it.models.length; j++) {
-        var m = it.models[j];
-        parts.push((m.name || "") + " " + (spdNum(m.ms) > 0
-          ? (m.o / (m.ms / 1000)).toFixed(1) + " t/s" : SPD_L("无窗口", "no timing")));
-      }
-      return t + SPD_L("，", ", ") + parts.join(SPD_L("、", ", "));
-    }
-    return t + SPD_L("，", ", ") + spdNum(it.v).toFixed(1) + " t/s";
-  }
-  function spd3LineHTML(an, hoverIdx, o, slots, head, weekForm) {
-    var N = Math.max(slots.length, 1);
-    /* 百分比几何（保留 3 位小数）：槽中心 / hit 列 / 数据 y 全部随 100% 宽高自适应 */
-    var pc = function (x) { return Math.round(x * 1000) / 1000; };
-    var xc = function (i) { return pc((i + 0.5) * 100 / N); };
-    /* 系列组装：多模型（msAvail）=逐模型线 + 总体虚线（an.overall 在场才画）；
-     * 其余（单模型 / 降级多模型）=一条桶整值线（单模型上模型色，降级中性灰）。
-     * mkey=模型身份键（线级 data-m 消费；总体虚线/降级混合线无单一身份不携带） */
-    var series = [];
-    var multi = an.perModel && an.perModel.length > 1;
-    if (multi && an.msAvail) {
-      for (var s = 0; s < an.perModel.length; s++) {
-        var pm = an.perModel[s];
-        series.push({ color: spd3Color(pm.key), dashed: false, mkey: pm.key, pts: spd3SeriesPts(slots, pm.key) });
-      }
-      if (weekForm && an.overall) series.push({ color: "", dashed: true, mkey: "", pts: spd3SeriesPts(slots, null) });
-    } else {
-      /* v392 起 today/week 单模型恒柱状，不进本函数；此分支只服务多模型（multi）
-       * 与 perModel===0 的降级中性线——soloKey 彩色线/面积/端标签为不可达历史形态 */
-      var soloKey = !multi && an.perModel && an.perModel.length === 1 ? an.perModel[0].key : "";
-      series.push({ color: soloKey ? spd3Color(soloKey) : "", dashed: false, mkey: soloKey, pts: spd3SeriesPts(slots, null) });
-    }
-    var maxV = 0;
-    for (var m2 = 0; m2 < series.length; m2++) {
-      var pp = series[m2].pts;
-      for (var q = 0; q < pp.length; q++) if (pp[q] != null && pp[q] > maxV) maxV = pp[q];
-    }
-    if (!(maxV > 0)) return spd3ChartEmptyHTML(head);
-    var tk = spd3Ticks(maxV), gt = spd3GridTicks(tk);
-    /* v389 §13.1 y 百分比化：yPct(v) = 2 + (1 − v/yMax) × 98（顶部余量 2%：
-     * v=yMax → 2%、v=0 → 100% 基线），3 位小数 */
-    var yPct = function (v) { return pc(2 + (1 - v / tk.yMax) * 98); };
-    var xtxt = "", areas = "", lineGs = "", labelTxt = "", labels = [];
-    /* X 轴标签（独立 xsvg 带）：week 恒 7 日；today 隔 3 小时（00/03/06…）+ 末槽恒显
-     * （spec §11.2）；非 HH:MM 标签按显处理（防御未知粒度） */
-    for (var xi = 0; xi < slots.length; xi++) {
-      var lb2 = (slots[xi] && slots[xi].label) || "";
-      var hm = /^(\d{1,2}):/.exec(lb2);
-      if (!(weekForm || !hm || xi === slots.length - 1 || Number(hm[1]) % 3 === 0)) continue;
-      xtxt += '<text class="zu-sv3-xtxt" x="' + xc(xi) + '%" y="11">' + spdEsc(lb2) + "</text>";
-    }
-    for (var si = 0; si < series.length; si++) {
-      var srs = series[si], segs = "", segOpen = false, sx = 0, sy = 0, dots = "";
-      for (var i3 = 0; i3 < srs.pts.length; i3++) {
-        if (srs.pts[i3] == null) { segOpen = false; continue; }
-        var nx = xc(i3), ny = yPct(srs.pts[i3]);
-        if (segOpen) segs += '<line x1="' + sx + '%" y1="' + sy + '%" x2="' + nx + '%" y2="' + ny + '%"/>';
-        sx = nx; sy = ny; segOpen = true;
-      }
-      /* 近 7 天单模型实线：分段面积（模型色 12% 透明度，缺口不填充）；面积载体是
-       * 嵌套 svg（viewBox 0..100 百分比坐标、preserveAspectRatio=none，纯填充无描边，
-       * 拉伸不失真，基线 y=100）。v384 S6-MINOR5：多模型周视图纯折线+虚线总体
-       * （设计稿无面积） */
-      if (weekForm && !srs.dashed && srs.color && !multi) {
-        var area = "", seg2 = false, segStart = 0;
-        for (var i4 = 0; i4 <= srs.pts.length; i4++) {
-          var pv2 = i4 < srs.pts.length ? srs.pts[i4] : null;
-          if (pv2 == null) {
-            if (seg2) {
-              area += " L " + xc(i4 - 1) + " 100 L " + xc(segStart) + " 100 Z";
-              seg2 = false;
-            }
-            continue;
-          }
-          if (!seg2) {
-            area += (area ? " M " : "M ") + xc(i4) + " 100 L " + xc(i4) + " " + yPct(pv2);
-            segStart = i4; seg2 = true;
-          } else area += " L " + xc(i4) + " " + yPct(pv2);
-        }
-        if (area) areas += '<path class="zu-sv3-area" fill="' + srs.color + '" d="' + area + '"/>';
-      }
-      /* 数据点：只落真实点（虚线总体不加点）；r 恒 px，cy 随值区百分比 */
-      if (!srs.dashed) for (var i5 = 0; i5 < srs.pts.length; i5++) if (srs.pts[i5] != null)
-        dots += '<circle class="zu-sv3-pt' + (srs.color ? "" : " zu-sv3-npt") + '" cx="' + xc(i5) +
-          '%" cy="' + yPct(srs.pts[i5]) + '%" r="2.5"' + (srs.color ? ' fill="' + srs.color + '"' : "") + "/>";
-      /* 线级 g（v389 §13.2）：线+点同组（data-m=模型键），画在命中列上层，
-       * pointer-events:stroke 纯 CSS hover 高亮（两级 hover 见 SPD3_CHART_CSS 注释） */
-      if (segs || dots) lineGs += '<g class="zu-sv3-lineg zu-sv3-line' + (srs.color ? "" : " zu-sv3-nline") +
-        (srs.dashed ? " zu-sv3-oline" : "") + '"' + (srs.mkey ? ' data-m="' + spdEsc(srs.mkey) + '"' : "") +
-        (srs.color ? ' stroke="' + srs.color + '"' : "") + ">" + segs + dots + "</g>";
-      /* 端数值标签：仅单模型（单线）每线一枚（末个非空点）；多模型（perModel>1，
-       * today/week 同款）默认不画——多线右缘堆叠实测重叠（spec §12.5 / PRD 10.2/9.4），
-       * 数值经悬停十字卡与数据点承载。降级多模型（msAvail=false 单中性线）同样跳过，
-       * 判据恒为 perModel>1 */
-      if (!multi) for (var i6 = srs.pts.length - 1; i6 >= 0; i6--) if (srs.pts[i6] != null) {
-        labels.push({ y0: yPct(srs.pts[i6]), text: srs.pts[i6].toFixed(1), color: srs.color, dim: srs.dashed || !srs.color });
-        break;
-      }
-    }
-    /* 端标签上下错开 ≥6%（y 百分比化后的间距口径：≈12px@200px 值区、随弹性值区
-     * 11~17px）：先向下推，越底再从末尾回推（全部钳在 [2,97]%；3px 基线微调走 dy
-     * 不参与避让） */
-    labels.sort(function (a, b) { return a.y0 - b.y0; });
-    var maxY = 97;
-    for (var e1 = 1; e1 < labels.length; e1++) if (labels[e1].y0 - labels[e1 - 1].y0 < 6) labels[e1].y0 = labels[e1 - 1].y0 + 6;
-    if (labels.length && labels[labels.length - 1].y0 > maxY) {
-      labels[labels.length - 1].y0 = maxY;
-      for (var e2 = labels.length - 2; e2 >= 0; e2--) if (labels[e2 + 1].y0 - labels[e2].y0 < 6) labels[e2].y0 = labels[e2 + 1].y0 - 6;
-    }
-    for (var e3 = 0; e3 < labels.length; e3++) {
-      var lb3 = labels[e3];
-      labelTxt += '<text class="zu-sv3-elabel' + (lb3.dim ? " zu-sv3-olabel" : "") + '" x="99.2%" y="' +
-        pc(lb3.y0) + '%" dy="3"' + (lb3.color ? ' fill="' + lb3.color + '"' : "") + ">" + lb3.text + "</text>";
-    }
-    /* 命中列（x/width/height 均 %）+ 同组十字参考线（CSS :hover/:focus-within 显现，
-     * 零 JS 监听）；折线 g 在命中列之后绘制（上层）承担线级 hover（见 CSS 注释） */
-    var hits = "";
-    for (var hi = 0; hi < slots.length; hi++) {
-      hits += '<g class="zu-sv3-hg"><line class="zu-sv3-xline" x1="' + xc(hi) + '%" x2="' + xc(hi) +
-        '%" y1="0" y2="100%"/>' +
-        '<rect class="zu-sv3-hit" data-i="' + hi + '" x="' + pc(hi * 100 / N) + '%" y="0" width="' +
-        pc(100 / N) + '%" height="100%" tabindex="0" role="img" aria-label="' +
-        spdEsc(spd3HitAria(an, slots[hi])) + '"/></g>';
-    }
-    SPD_PORTAL = spd3PortalFor(slots, hoverIdx, o, weekForm);
-    return SPD3_CHART_CSS +
-      '<div class="zu-speed-chart zu-sv3-chart">' + (head || "") +
-      '<div class="zu-sc-wrap" data-sv-end="1"><div class="zu-sc-plot">' +
-      '<span class="zu-sc-grid">' + gt.grid + '</span>' +
-      '<span class="zu-sc-gutter">' + gt.gutter + '</span>' +
-      '<svg class="zu-sv3-svg" width="100%" height="100%">' +
-      (areas ? '<svg class="zu-sv3-asvg" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">' + areas + "</svg>" : "") +
-      hits + '<g class="zu-sv3-lines">' + lineGs + "</g>" + labelTxt + "</svg>" +
-      '<svg class="zu-sv3-xsvg" width="100%" height="' + SPD3_X_H + '">' + xtxt + "</svg>" +
-      "</div></div></div>";
-  }
-  /* ==================== ⑩ week：近 7 天（单模型线+面积 / 多模型线+总体虚线） ====================
-   * X 轴恒 7 个本地日（含无数据日：无点断线，不插值不假填）；缺失日合成空桶供命中
-   * 列与 aria（悬停无卡）。日历用本地 Date 运算，不减固定毫秒数。 */
-  function spd3WeekSlots(an) {
-    var dN = new Date(), nowMs = Date.now();
-    var byA = {};
-    for (var i = 0; i < an.items.length; i++) {
-      var it = an.items[i];
-      if (it && !it.empty) byA[it.a] = it;
-    }
-    var slots = [];
-    for (var k = 0; k < 7; k++) {
-      var t0 = new Date(dN.getFullYear(), dN.getMonth(), dN.getDate() - (6 - k)).getTime();
-      var it2 = byA[t0] || null;
-      /* 空槽 b 与 full 同源钳 now：今天空槽 b<日末=进行中日（§11.5 区间/轻卡判据），
-       * 过去空槽=整日已结束。 */
-      if (!it2) it2 = { v: null, empty: true, label: spdLabel(t0, "day", true),
-        full: spdFull(t0) + " – " + spdFull(Math.min(t0 + 864e5, nowMs) - 1),
-        a: t0, b: Math.min(t0 + 864e5, nowMs), models: [] };
-      slots.push(it2);
-    }
-    return slots;
-  }
-  function spd3WeekHTML(an, hoverIdx, o) {
-    var slots = spd3WeekSlots(an);
-    /* 覆盖提示（spec §12.5）：head sub 轻量小字「有效 X/7 天」，X=7 日槽非空数；
-     * 仅 week 且 X<7 时追加（满 7 天不添噪） */
-    var filled = 0;
-    for (var f = 0; f < slots.length; f++) if (!slots[f].empty) filled++;
-    var sub = filled < 7 ? SPD_L("有效 " + filled + "/7 天", filled + "/7 days with data") : "";
-    /* v392（spec §16，用户裁定 2026-11-18）：单模型恒柱状（与 today 单模型对称）——
-     * 恒折线在单有效日时退化为孤立点（真机反馈：近 7 天无柱状图）；7 日槽位空日=空位
-     * 不显 0。多模型保留折线+面积+总体虚线（spec §5 week 形态的多模型专属设计）。 */
-    if (an.perModel && an.perModel.length === 1) {
-      var maxV = spd3RealMax(slots);
-      if (!slots.length || !(maxV > 0)) return spd3ChartEmptyHTML(spd3ChartHeadHTML(an, sub) || "");
-      var tk = spd3Ticks(maxV), gt = spd3GridTicks(tk);
-      /* slots 是日桶：slotDay 必须传 true（§11.5 日桶区间「全天/截至」口径）——
-       * v392 从 today 单模型分支移植时把 today 的 false 一起抄了过来（v416 修正） */
-      SPD_PORTAL = spd3PortalFor(slots, hoverIdx, o, true);
-      return SPD3_CHART_CSS +
-        '<div class="zu-speed-chart zu-sv3-chart">' + (spd3ChartHeadHTML(an, sub) || "") +
-        spd3BarsFrame(gt, slots.length, spd3BarCols(slots, hoverIdx, tk.yMax)) + "</div>";
-    }
-    var head = spd3ChartHeadHTML(an, sub) || "";
-    return spd3LineHTML(an, hoverIdx, o, slots, head, true);
-  }
-  /* ==================== ⑪ 三形态分发（唯一入口） ==================== */
-  function spd3ChartHTML(an, hoverIdx, o) {
-    SPD_PORTAL = "";   /* 每次构建先清悬停卡侧信道（消费即清纪律的写入侧对偶） */
-    if (!an || !Array.isArray(an.items)) return "";
-    if (an.period === "today") return spd3TodayHTML(an, hoverIdx, o);
-    if (an.period === "week") return spd3WeekHTML(an, hoverIdx, o);
-    if (an.period === "recent") return spd3RecentHTML(an, hoverIdx, o);
-    return "";   /* month/all 热力形态归 heat 分片，本函数不画 */
-  }
-  /* SPD_V3_CHARTS_END */
-  /* ---------- v384 生成速度 Tooltip V3：模型级速度统计核心（spd3 纯函数，无 DOM） ----------
-   * 数据契约 = speed-tooltip-v3.md（git 历史） §1：轮表 msl 条目扩为 [mIdx,out,ms,n] 四元组
-   * （旧二元组兼容）+ 帧级 mkeys 身份表；新顶层 speed_days 全历史按日聚合（生产端
-   * 本地日界、550 天上限）。v457（spec §25）起轮级可选键 tk / 日桶第 7 位 tk 携带每模型
-   * Token 总消耗，解包为行 tok 与模型分量 tt（未知为 null，筛选重算据此保持精确）。
-   * v479（spec §28）起 sel.mon 携带本月视图所选月，an.mon 给出有效月份与导航下界；
-   * 月窗右端收在月末（历史月不得把之后的月份算进来），全部范围在轮表覆盖不住所选月
-   * 时改用 speed_days 日行池（混合数据源）。
-   * 本分片只做解包/筛选状态机/聚合/管线，是 view/charts/heat
-   * （spec §5-§7，另分片实现）唯一的数据上游：消费入口 spd3Analyze(h, sd, sel) → an。
-   * 口径铁律（spec §0）：速度恒 = Σ有效输出 ÷ Σ有效生成窗口，绝不逐轮/逐模型算术
-   * 平均，绝不用「模型输出 ÷ 整轮耗时」充当模型速度。
-   * 只引用更早分片的存活符号（V3 集成后仍在）：L / SPD_L / TPS_BANDS / tpsBand /
-   * tpsBandText / spdEsc / spdNum / spd2 / spdDate / spdFull / spdLabel / spdBucket /
-   * spdNextBucket / spdShort / spdRangeText / spdCompactRange / SPD_RANGES /
-   * SPD_PERIODS / SPD_BARS_MAX。V2 专属函数（spdAnalyze/spdChartHTML/spdRebuildOr/
-   * speedSegsOf 等）随 V3 上线删除，本分片一律不引用；其余依赖一律本地 spd3 版本，
-   * 保证本文件可独立 node --check、可单独切片进 VM 夹具。 */
-  /* SPD_V3_CORE_BEGIN */
-  /* ==================== ① 轮表解包（spec §1.1/§1.3）：msl 新旧条目兼容 ==================== */
-  /* msl 条目 → 模型分量。二元组 [mIdx,out]（旧帧，无模型级窗口）与四元组
-   * [mIdx,out,ms,n]（v384 起，ms=该模型在本轮的 Σ有效生成窗口、n=已完成请求数）
-   * 兼容；日行五元组多出的 tn 取 p[4]（轮表条目无此位 → 0，聚合按每行 1 轮计）。
-   * 身份键（spec §1.3）：mkeys 在场且条目为非空字符串时 key=mkeys[idx]
-   * （provider_id\x1fmodel_id，provider 缺失为空段），否则退化为 "n\x1f"+name 按名称
-   * 识别。返回 null = 条目非法（只跳该条目，不弃整轮——纪律同 spdUnpackRaw）。 */
-  function spd3ModelOf(p, mnames, mkeys) {
-    /* 名字只拒绝 null/undefined（空串是合法显示名缺失）：兜底「未知模型」继续用
-     * mkeys/名称键识别身份，不再把空名整条丢弃（minor2） */
-    if (!p || typeof p[0] !== "number" || p[0] < 0 || mnames[p[0]] == null || !(spdNum(p[1]) > 0)) return null;
-    var name = mnames[p[0]] || SPD_L("未知模型", "Unknown model"), key, mpid = "", mmid = name;
-    if (mkeys && typeof mkeys[p[0]] === "string" && mkeys[p[0]]) {
-      key = mkeys[p[0]];
-      var cut = key.indexOf("\x1f");
-      if (cut >= 0) { mpid = key.slice(0, cut); mmid = key.slice(cut + 1); }
-    } else {
-      key = "n\x1f" + name;
-    }
-    return { key: key, name: name, pid: mpid, mid: mmid, o: spdNum(p[1]),
-      ms: (typeof p[2] === "number" && isFinite(p[2]) && p[2] > 0) ? p[2] : 0,
-      n: (typeof p[3] === "number" && isFinite(p[3]) && p[3] > 0) ? p[3] : 0,
-      tn: (typeof p[4] === "number" && isFinite(p[4]) && p[4] > 0) ? p[4] : 0,
-      tt: null };   /* tt=该模型在本行内的 Token 总消耗（v457，解包层按 tk 填；null=未知） */
-  }
-  /* v457（spec §25）：Token 数只认非负有限数，其余一律 null——未知 ≠ 0，未知不出 token 行 */
-  function spd3TokNum(x) {
-    return (typeof x === "number" && isFinite(x) && x >= 0) ? x : null;
-  }
-  /* 轮表解包：t 是相对上一轮完成时刻的 delta（升序还原），s/msl 是索引表下标。
-   * t 缺失/非法整帧拒绝（fail-closed，minor3）：t 是 delta 累加基准，跳行续跑会让
-   * 后续所有轮的时间整体位移，宁可整体降级 V1 也不出错位统计；其余核心字段
-   * （out/ms/s）非法仍整轮丢弃，不让畸形远端/旧快照污染统计。
-   * 行携带 msAvail（任一模型分量 ms>0）= 该轮有模型级速度数据；全帧都没有时管线
-   * 判定降级模式（spec §4 msAvail=false）。 */
-  function spd3UnpackRaw(h) {
-    var sids = h.sids, snames = h.snames, pids = h.pids || [];
-    var mnames = Array.isArray(h.mnames) ? h.mnames : [];
-    /* 索引表一律 Array.isArray 校验：字符串等有 .length 的鸭子类型会把下标访问
-     * 变成字符索引（mnames='GLM-A' 时 mnames[0]==='G'），不能放行 */
-    var mkeys = Array.isArray(h.mkeys) ? h.mkeys : null;
-    var out = [], prev = 0;
-    for (var i = 0; i < h.turns.length; i++) {
-      var r = h.turns[i];
-      if (!r || typeof r.t !== "number" || !isFinite(r.t)) return null;
-      var t = prev + r.t;
-      prev = t;
-      var outv = spdNum(r.out), ms = spdNum(r.ms);
-      if (!(outv > 0 && ms > 0) || !(typeof r.s === "number" && sids[r.s])) continue;
-      var models = [], msAvail = false, tokArr = Array.isArray(r.tk) ? r.tk : null;
-      if (r.msl && typeof r.msl.length === "number") {
-        for (var j = 0; j < r.msl.length; j++) {
-          var m = spd3ModelOf(r.msl[j], mnames, mkeys);
-          if (!m) continue;
-          if (m.ms > 0) msAvail = true;
-          /* tk 与 msl 按原始下标对齐：无效条目跳过，tk 下标照用 j（不错位） */
-          if (tokArr) m.tt = spd3TokNum(tokArr[j]);
-          models.push(m);
-        }
-      }
-      var meta = pids[r.s] || ["", ""];
-      var ti = spdNum(r.i), to = spdNum(r.o);
-      /* 行级 tok 与日行同一严格判定（v457）：i/o 任一缺失或非法 → tok 未知，不把残缺的
-       * i+o 当合计显示；行上的 i/o 字段沿用既有 spdNum 口径不变（v253 起恒成对产出） */
-      var tok = (spd3TokNum(r.i) !== null && spd3TokNum(r.o) !== null && ti + to > 0) ? ti + to : null;
-      /* 无 tk 的轮表行 = 恰一个入列模型且其 token 恰为轮级合计（v457 生产端契约；
-       * 旧帧的单模型轮同取轮级 i+o，多模型轮各模型 tt 保持未知） */
-      if (!tokArr && models.length === 1 && tok !== null) models[0].tt = tok;
-      out.push({ s: r.s, sid: sids[r.s], sname: snames[r.s] || sids[r.s],
-        pid: meta[0] || "", pname: meta[1] || sids[r.s],
-        t: t, b: spdNum(r.b) || t, out: outv, ms: ms,
-        i: ti, o: to, n: spdNum(r.n), models: models, msAvail: msAvail, tok: tok,
-        c: (typeof r.c === "number" && isFinite(r.c)) ? r.c : null, cf: !!r.cf });
-    }
-    return { turns: out, sid: h.sid || "", source: h.source || "", truncated: !!h.truncated };
-  }
-  /* 解包结果按帧对象引用缓存（纪律同 SPD_UNPACK_MEMO）：updateLive 心跳/悬停重编会
-   * 反复经 spd3Analyze 解包同一份轮表（6000 轮约 5ms/次）。同一帧内引用恒定；新帧是
-   * 新 JSON 对象自然失效，引用相等即内容相等，零陈旧风险。轮数守卫防同一对象被原地
-   * 追加后命中陈旧结果。结果只读：spd3Analyze 只 filter/slice 出新数组、不改行对象。 */
-  var SPD3_UNPACK_MEMO = new WeakMap();
-  function spd3Unpack(h) {
-    if (!h || !Array.isArray(h.turns) || !h.sids || !h.snames) return null;
-    var memo = SPD3_UNPACK_MEMO.get(h);
-    if (memo && memo.n === h.turns.length) return memo.res;
-    var res = spd3UnpackRaw(h);
-    SPD3_UNPACK_MEMO.set(h, { n: h.turns.length, res: res });
-    return res;
-  }
-  /* ==================== ② speed_days 解包（spec §1.2/§1.3） ====================
-   * days[i] = start 起第 i 个本地自然日（连续；日界由 Python 生产端按本地日历保证，
-   * 解包同样按本地日历 new Date(y,m,d+i) 推进，DST 日 23h/25h 与生产端天然对齐，
-   * 见 spd3UnpackDaysRaw 注释）。空日=[0,0,0,0,0,0] 跳过不产行，渲染层自己铺空格。
-   * 日行字段与轮表行对齐同形（b=t0、t=当日最后一毫秒、c=null），使
-   * spd3Aggregate/筛选重算无需分行处理；i/o 自 v457 起由第 7 位 tk 补齐（旧帧无 tk →
-   * i=o=0、tok=null）；sid/pid 留空 = 日行无会话身份，范围筛选
-   * 天然只命中轮表行；t0 即日历零点，供日桶键直接使用（与轮表行 spdBucket 同源）。 */
-  function spd3UnpackDaysRaw(sd) {
-    var mnames = Array.isArray(sd.mnames) ? sd.mnames : [];
-    var mkeys = Array.isArray(sd.mkeys) ? sd.mkeys : null;
-    /* 日界从 start 的日历日期本地推进（new Date(y,m,d+i)，B1/S10）：DST 日 23h/25h
-     * 天然对齐 Python 生产端。固定 864e5 步长在跨 DST 帧上把日桶键推离日历零点
-     * （每次切换 ±1h 累计）：热力格按日历零点查 byDay 命中不了漂移键、合并接缝
-     * （endMs 漂到覆盖末日 23:00）还会把末日内晚轮双重计数。t1=次日日历零点，
-     * t=t1-1（约定不变）。rows[].t0 与轮表行 spdBucket 本地零点同源，聚合/热力
-     * 无需再分行处理。 */
-    var d0 = new Date(sd.start);
-    var y0 = d0.getFullYear(), mo0 = d0.getMonth(), dd0 = d0.getDate();
-    var rows = [];
-    for (var i = 0; i < sd.days.length; i++) {
-      var e = sd.days[i];
-      if (!e || typeof e.length !== "number") continue;
-      var outv = spdNum(e[0]), ms = spdNum(e[1]);
-      if (!(outv > 0 && ms > 0)) continue;   /* 空日（或全无效日）不产行 */
-      var t0 = new Date(y0, mo0, dd0 + i).getTime();
-      var t1 = new Date(y0, mo0, dd0 + i + 1).getTime();
-      /* v457：第 7 位 tk=[当日输入, 当日输出, 与 msl 五元组逐条对齐的每模型 token]。
-       * 旧帧无第 7 位 → tok=null（未知，渲染端不出 token 行，绝不估数）。
-       * 每模型段不是每天都带（spec §8 帧体积预算）：恰一个入列模型且 tk 只含合计 →
-       * 该模型 token=合计（这类日在筛选下只有全选或整行剔除两态，推导值不参与显示）；
-       * 多模型日的 tk 只含合计（早于近 N 天）→ 各模型 tt 未知，筛选后不出行 */
-      var tkd = (Array.isArray(e[6]) && e[6].length >= 2) ? e[6] : null;
-      /* 合计段与每模型段同一严格判定（spd3TokNum）：非法 → 整行 tok 未知（i/o 记 0），
-       * 不把非法当 0 后照常显示一个被低估的合计 */
-      var tin = tkd ? spd3TokNum(tkd[0]) : null, tout = tkd ? spd3TokNum(tkd[1]) : null;
-      var tokKnown = tin != null && tout != null;
-      var models = [], msAvail = false;
-      if (e[5] && typeof e[5].length === "number") {
-        /* v384 S1 打平形态：日行 msl 为五元组平铺序列 [mIdx,out,ms,n,tn, ...]
-         * （生产端 cap=8）；逐元素嗅探兼容旧嵌套形态（数组=嵌套条目步长 1，
-         * 数字=打平步长 5）。残缺尾部（不足一个五元组）丢弃不越界读。步长恒 5——
-         * 新字段一律挂第 7 位 tk，不得改步长（旧渲染端按 5 解析）。 */
-        var ml3 = e[5];
-        for (var j = 0, k3 = 0; j < ml3.length;) {
-          var entry3, step3;
-          if (Array.isArray(ml3[j])) { entry3 = ml3[j]; step3 = 1; }
-          else if (typeof ml3[j] === "number" && j + 5 <= ml3.length) { entry3 = ml3.slice(j, j + 5); step3 = 5; }
-          else break;
-          j += step3;
-          var m = spd3ModelOf(entry3, mnames, mkeys);
-          /* tk 的每模型段按条目序号对齐：无效条目也占号（跳过但 k3 照加）；越界=未知 */
-          if (m && tkd && tkd.length > 2) m.tt = spd3TokNum(tkd[2 + k3]);
-          k3++;
-          if (!m) continue;
-          if (m.ms > 0) msAvail = true;
-          models.push(m);
-        }
-      }
-      if (tokKnown && tkd.length === 2 && models.length === 1) models[0].tt = tin + tout;
-      rows.push({ t0: t0, t1: t1, t: t1 - 1, b: t0,
-        out: outv, ms: ms, n: spdNum(e[2]), turns: spdNum(e[3]), capped: !!e[4],
-        models: models, msAvail: msAvail, sid: "", pid: "", sname: "", pname: "",
-        i: tokKnown ? tin : 0, o: tokKnown ? tout : 0, tok: tokKnown ? tin + tout : null, c: null, cf: false });
-    }
-    /* end=覆盖末日次日日历零点（合并接缝界，B1/S10）：日行 t 恒 < end，晚于 end 的
-     * 轮表行才由 spd3Analyze 并入，无重叠无遗漏。 */
-    return { rows: rows, days: sd.days.length, start: sd.start,
-      end: new Date(y0, mo0, dd0 + sd.days.length).getTime(), truncated: !!sd.truncated };
-  }
-  /* 日桶解包同样按 sd 对象引用缓存，天数守卫防原地追加（纪律同 spd3Unpack）。 */
-  var SPD3_DAYS_MEMO = new WeakMap();
-  function spd3UnpackDays(sd) {
-    /* days 必须是真数组：字符串等有 .length 的鸭子类型会通过长度检查却不产行
-     * （'x'.length===1、'x'[0] 不是数组被静默跳过），宁可整帧拒绝 */
-    if (!sd || sd.v !== 1 || !Array.isArray(sd.days) ||
-        typeof sd.start !== "number" || !isFinite(sd.start)) return null;
-    var memo = SPD3_DAYS_MEMO.get(sd);
-    if (memo && memo.n === sd.days.length) return memo.res;
-    var res = spd3UnpackDaysRaw(sd);
-    SPD3_DAYS_MEMO.set(sd, { n: sd.days.length, res: res });
-    return res;
-  }
-  /* ==================== ③ 模型身份与颜色（spec §2） ====================
-   * 固定 10 色调色板（深浅主题共用，QA 验证过对比度）：纯哈希取色，跨范围/跨时间
-   * Tab/跨筛选稳定，与选择顺序和数据池无关；冲突靠名称/悬停明细区分。速度色阶仍
-   * 唯一来自 TPS_BANDS，两套颜色语义不混用（PRD 7.3）。 */
-  var SPD3_PALETTE = ["#4ea1ff", "#34d399", "#a78bfa", "#fbbf24", "#22d3ee",
-    "#f472b6", "#a3e635", "#fb923c", "#2dd4bf", "#f87171"];
-  /* FNV-1a 32 位哈希：offset basis 2166136261、FNV 质数 16777619，逐 UTF-16 码元
-   * 「先异或后乘质数」（Math.imul 保持 32 位乘法语义），>>>0 归一化为无符号后对
-   * 调色板长度取模。同 key 恒同色。 */
-  function spd3Color(key) {
-    var s = String(key == null ? "" : key), hsh = 2166136261;
-    for (var i = 0; i < s.length; i++) hsh = Math.imul(hsh ^ s.charCodeAt(i), 16777619) >>> 0;
-    return SPD3_PALETTE[hsh % SPD3_PALETTE.length];
-  }
-  /* 模型条目的稳定身份键：key 在场直接用（解包已保证），兜底按名称退化（spec §1.3），
-   * 供渲染层在 chips/图例/色点间统一取键，不假设条目一定来自 spd3 解包。 */
-  function spd3ModelKey(m) {
-    return m && typeof m.key === "string" && m.key ? m.key : "n\x1f" + ((m && m.name) || "");
-  }
-  /* ==================== ④ 筛选状态机（spec §3） ====================
-   * 实例状态 filt = {mode:"auto"|"sel", keys:[...]|null}：auto=跟随数据池全部模型；
-   * sel=显式集合（可为空=明确空态，不假装全选）。全部动作原地改属性并返回同引用，
-   * 不整体换对象（时间 Tab 切换保留筛选，会话切换与 speedSel 一同重置由调用方做）。
-   * 作用域=实例；新范围中无数据的选中模型保留选中，由 spd3Analyze 产出 selMissing
-   * 供 chips 标「无数据」。 */
-  function spd3FilterAuto() { return { mode: "auto", keys: null }; }
-  /* auto 下首次点击某模型=「只看该模型」（最小惊讶）；sel 下点击=toggle 该 key，
-   * 清空到 0 个时保持 sel 空数组=显式空态。 */
-  function spd3FilterToggle(f, key) {
-    if (!f) return f;
-    if (f.mode !== "sel" || !f.keys) { f.mode = "sel"; f.keys = [key]; return f; }
-    var i = f.keys.indexOf(key);
-    if (i >= 0) f.keys.splice(i, 1); else f.keys.push(key);
-    return f;
-  }
-  /* 显式只看一组模型（弹出层全选/搜索勾选批量用）；重复 key 去重保持签名稳定 */
-  function spd3FilterOnly(f, keys) {
-    if (!f) return f;
-    var out = [];
-    for (var i = 0; i < (keys || []).length; i++) if (out.indexOf(keys[i]) < 0) out.push(keys[i]);
-    f.mode = "sel"; f.keys = out;
-    return f;
-  }
-  /* 恢复默认=auto（spec §3 reset） */
-  function spd3FilterAll(f) {
-    if (!f) return f;
-    f.mode = "auto"; f.keys = null;
-    return f;
-  }
-  /* 显式空态（sel 且 0 个选中）≠ auto 全选 */
-  function spd3FilterIsEmpty(f) {
-    return !!f && f.mode === "sel" && (!f.keys || !f.keys.length);
-  }
-  /* 稳定签名串（spec §8 缓存键与 §7 横滚记忆键 filterSig）：keys 排序消除 toggle
-   * 顺序差，集合相等即同签名。显式空态（sel 且 0 个）签名 "sel:" 不得与 auto 塌缩
-   * 同串——两者池语义不同（空 vs 全部），memo/横滚键会互相碰撞。分隔符用 \x1e
-   * （记录分隔符）——key 内部已含 \x1f（provider\x1fmodel），再用 \x1f 连接会产生
-   * 歧义碰撞。 */
-  function spd3FilterSig(f) {
-    if (!f || f.mode !== "sel" || !f.keys) return "auto";
-    return "sel:" + f.keys.slice().sort().join("\x1e");
-  }
-  /* ==================== ⑤ 聚合器（spec §0 口径铁律） ====================
-   * 统一聚合器：任何桶/柱/overall 都走 Σ有效输出 ÷ Σ有效生成窗口，绝不逐轮/逐模型
-   * 算术平均。每模型分量按 key 累计 {name,o,ms,n}，模型级速度 tps 在输出时就地算出
-   * （ms=0 的分量 tps=null = 该模型无窗口数据，绝不拿整轮窗口冒充）。轮表行/日行
-   * 混合池（all+sd 合并）无需分行处理——日行解包时已对齐 b/t 同形。models 不截断：
-   * 模型数受生产端 msl ≤12 上限约束，悬停合成明细需要完整组成（V2 的 slice(0,8)
-   * 截断废弃，withNames 全量名单纪律保留）。 */
-  function spd3Aggregate(rows, withNames) {
-    var out = 0, ms = 0, i = 0, o = 0, n = 0, turns = 0, models = {}, c = 0, priced = false, costFull = true;
-    var t0 = Infinity, t1 = 0, last = 0;
-    /* v457：tok=桶内各行 Token 总消耗之和；任一行未知即整桶未知（null，不出 token 行） */
-    var tok = 0, tokFull = true;
-    for (var k = 0; k < rows.length; k++) {
-      var r = rows[k];
-      out += r.out; ms += r.ms; i += r.i; o += r.o; n += r.n;
-      if (r.tok === null || r.tok === undefined) tokFull = false; else tok += r.tok;
-      /* 日行 turns=当日 distinct 轮数（解包带），轮表行每行恒 1 轮 */
-      turns += (typeof r.turns === "number" && isFinite(r.turns) && r.turns > 0) ? r.turns : 1;
-      if (r.b < t0) t0 = r.b;
-      if (r.t > t1) t1 = r.t;
-      if (r.t >= last) last = r.t;
-      for (var j = 0; j < r.models.length; j++) {
-        var m = r.models[j], e = models[m.key];
-        if (!e) e = models[m.key] = { key: m.key, name: m.name, pid: m.pid || "", mid: m.mid || "", o: 0, ms: 0, n: 0 };
-        e.o += m.o; e.ms += spdNum(m.ms); e.n += spdNum(m.n);
-      }
-      if (r.c !== null) { c += r.c; priced = true; costFull = costFull && r.cf; }
-      else costFull = false;
-    }
-    if (!rows.length || !ms) return null;
-    var ml = [];
-    for (var key in models) if (models[key].o > 0) {
-      var e2 = models[key];
-      ml.push({ key: e2.key, name: e2.name, pid: e2.pid, mid: e2.mid, o: e2.o, ms: e2.ms, n: e2.n,
-        tps: e2.ms > 0 ? e2.o / (e2.ms / 1000) : null });
-    }
-    ml.sort(function (a, b) { return b.o - a.o; });
-    var res = { v: out / (ms / 1000), out: out, ms: ms, i: i, o: o, n: n, turns: turns,
-      models: ml, modelCount: ml.length, t0: isFinite(t0) ? t0 : 0, t1: t1, last: last,
-      tok: tokFull ? tok : null,
-      c: priced ? c : null, costFull: priced && costFull };
-    /* 整体口径额外产出全量模型名单（悬停列表不省略，纪律同 V2 withNames） */
-    if (withNames) res.modelNames = ml.map(function (x) { return x.name; });
-    return res;
-  }
-  /* 按模型分组（Σout/Σms/n/tn）→ out 降序数组。tn：轮表行每含该模型一轮计 1，
-   * 日行用解包带的 tn（当日含该模型的 distinct 轮数，缺席按 ≥1 计）。速度恒
-   * Σout÷Σms，ms=0 → tps=null（降级模式）。share（请求数占比，恰好 1）由调用方
-   * 按池内总请求数计算——本函数不掌握「分母是否该含池外模型」的语境。 */
-  function spd3PerModel(rows) {
-    var by = {};
-    for (var k = 0; k < rows.length; k++) {
-      var rm = rows[k].models;
-      for (var j = 0; j < rm.length; j++) {
-        var m = rm[j], e = by[m.key];
-        if (!e) e = by[m.key] = { key: m.key, name: m.name, pid: m.pid || "", mid: m.mid || "", out: 0, ms: 0, n: 0, tn: 0 };
-        e.out += m.o; e.ms += spdNum(m.ms); e.n += spdNum(m.n);
-        e.tn += (typeof m.tn === "number" && isFinite(m.tn) && m.tn > 0) ? m.tn : 1;
-      }
-    }
-    var ml = [];
-    for (var key in by) if (by[key].out > 0) {
-      var e2 = by[key];
-      ml.push({ key: e2.key, name: e2.name, pid: e2.pid, mid: e2.mid, out: e2.out, ms: e2.ms, n: e2.n, tn: e2.tn,
-        tps: e2.ms > 0 ? e2.out / (e2.ms / 1000) : null });
-    }
-    ml.sort(function (a, b) { return b.out - a.out; });
-    return ml;
-  }
-  /* ==================== ⑤b 月份导航助手（spec §28） ====================
-   * 月份用整数「年×12+月」比较（月为 0 基），日期一律本地日历构造（DST 日 23h/25h
-   * 与生产端日界一致，禁固定毫秒步长）。文案三件套供 core 标题与 view 的胶囊/弹层/
-   * Tab/左卡共用（zh「2026年11月」「11月」，en「Nov 2026」「Nov」）。 */
-  var SPD3_MONTH_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  function spd3MonOf(t) { var d = spdDate(t); return d.getFullYear() * 12 + d.getMonth(); }
-  function spd3MonY(v) { return Math.floor(v / 12); }
-  function spd3MonM(v) { return ((v % 12) + 12) % 12; }
-  function spd3MonLabel(v) {
-    return SPD_L(spd3MonY(v) + "年" + (spd3MonM(v) + 1) + "月", SPD3_MONTH_EN[spd3MonM(v)] + " " + spd3MonY(v));
-  }
-  function spd3MonShort(v) { return SPD_L((spd3MonM(v) + 1) + "月", SPD3_MONTH_EN[spd3MonM(v)]); }
-  function spd3MonStart(v) { return new Date(spd3MonY(v), spd3MonM(v), 1).getTime(); }
-  /* 轮表是否完整覆盖某时刻起的月份（spec §28.3 混合数据源）：未截断=全史在表恒覆盖；
-   * 已截断则只有最早一轮早于该时刻才算覆盖住（否则该月只有起点之后的数据）。 */
-  function spd3TurnsCover(u, t) {
-    if (!u) return false;
-    if (!u.truncated) return true;
-    return !!(u.turns.length && u.turns[0].t < t);
-  }
-  /* ==================== ⑥ 聚合管线（spec §4，20 组合唯一入口） ====================
-   * 顺序固定（PRD 4.2）：范围池 → 自然时间窗 → 最近 N 轮（SPD_BARS_MAX=18，沿用
-   * 现值）→ 模型筛选 → 聚合。筛选只删分量不缩窗口：range=recent 先取最近 18 轮
-   * 窗口，再在窗口内按筛选分量重算（PRD 4.3，不向更早历史补轮）。
-   * 入参：h=speed_history 帧（可 null）、sd=speed_days 帧（可 null）、
-   * sel={range,period,sid,remote?,filt?,focus?,mon?}。sid 由调用点从本窗口/分栏可信身份
-   * 注入（同一帧推给所有窗，绝不用帧里 sid——纪律同 V2）；filt 是 spd3Filter* 维护
-   * 的同一可变对象（原地改属性后无需重建 sel）；mon={y,m}（月 0 基，v479 spec §28）
-   * =本月视图所选月，缺席=当前自然月。
-   * 返回 an（view/charts/heat 的唯一上游契约，结果只读不得原地改）：
-   * { items, real, overall(+modelNames/models[].tps), perModel(+share), peak, low,
-   *   latest, unit("turn"|"hour"|"day"), title, range, period, spanA, spanB, notice,
-   *   truncated, msAvail, pool, selMissing, daysGrid?(仅 month),
-   *   mon: {y,m,cur,lo,hi}(有效月份与导航下界，lo/hi 为整数「年×12+月」闭区间) }
-   * items 每项 = spd3Aggregate 结果 + {label,full,a,b}，空桶 {v:null,...,empty:true}
-   * 不显 0 t/s；real=非空 items；peak/low/latest 按 real 的 v/last。 */
-  function spd3Analyze(h, sd, sel) {
-    sel = sel || {};
-    var range = SPD_RANGES.indexOf(sel.range) >= 0 ? sel.range : "all";
-    var period = SPD_PERIODS.indexOf(sel.period) >= 0 ? sel.period : "all";
-    var paneSid = sel.sid || "";
-    var now = Date.now();
-    var u = spd3Unpack(h);
-    var daysRows = sd ? spd3UnpackDays(sd) : null;
-    if (!u && !daysRows) return null;   /* h 与 sd 都缺（或都畸形）→ 调用方回退 V1 */
-    /* 远端身份 + 全部：本地库不能冒充远端历史，明确降级到本会话并提示（沿用 V2
-     * fail-closed）。降级先行：all+sd 合并池只在真「全部」范围组装，降级后自然走
-     * 轮表会话池（日行无 sid，会话筛选天然剔除）。 */
-    var remote = !!sel.remote;
-    if (remote && range === "all") range = "session";
-    var notices = [];
-    if (remote && sel.range === "all") notices.push(SPD_L("远端会话仅显示本会话历史", "Remote pane: local session history only"));
-    /* v479（spec §28.1）月份导航：所选月 sel.mon={y,m} 折成整数「年×12+月」（缺席/非法=
-     * 当前自然月）与导航下界 lo=本范围**有数据**的最早时刻所在月。全部范围的下界取全部
-     * 来源最早者——轮表覆盖不住的月份由 speed_days 日行承接（见下 useDays），下界必须与
-     * 「切过去之后看得到什么」一致，否则弹层会把可看的月份置灰；日行取首个非空日
-     * （daysRows.start 是固定 550 天窗口起点，早于首个有数据日时照取会让人翻到一串必定
-     * 全空的月份——2026-11-26 实机取证）；其余范围在范围过滤后对池重算。sel.mon 落在
-     * 界外时钳到最近的可看月份（monEff）。 */
-    var dNow = new Date(now);
-    var monCur = dNow.getFullYear() * 12 + dNow.getMonth();
-    var monSel = (sel.mon && typeof sel.mon.y === "number" && typeof sel.mon.m === "number" &&
-      isFinite(sel.mon.y) && isFinite(sel.mon.m)) ? Math.floor(sel.mon.y) * 12 + Math.floor(sel.mon.m) : monCur;
-    var monLoT = (range === "all" && daysRows && daysRows.rows.length) ? daysRows.rows[0].t0 : Infinity;
-    if (range === "all" && u && u.turns.length && u.turns[0].t < monLoT) monLoT = u.turns[0].t;
-    var monLo = isFinite(monLoT) ? spd3MonOf(monLoT) : monCur;
-    var monEff = Math.min(Math.max(monSel, monLo), monCur);
-    /* 数据池组装（spec §1.2 防重叠）：全部×全部 且 speed_days 可用 → 日行 + 晚于
-     * 覆盖末日次日日历零点（daysRows.end，B1/S10 日历化接缝）的轮表行；日行 t 恒 <
-     * 该分界，轮表行按 t >= 分界并入，无重叠无遗漏——固定 864e5 接缝在跨 DST 帧会
-     * 漂进覆盖末日，把末日内晚轮双重计数。其余组合池=轮表行。
-     * v479（spec §28.3 混合数据源，用户裁定）：全部×本月 在轮表覆盖不住所选月时
-     * 同样走日行池（可回看约 550 天）；轮表完整覆盖时照旧只用轮表（日卡预估费用与
-     * 每模型 token 仍由轮表行提供，现状零变化）。 */
-    var useDays = range === "all" && !!daysRows &&
-      (period === "all" || (period === "month" && !spd3TurnsCover(u, spd3MonStart(monEff))));
-    var pool;
-    if (useDays) {
-      var endMs = daysRows.end;
-      pool = daysRows.rows.slice();
-      if (u) for (var pi = 0; pi < u.turns.length; pi++) if (u.turns[pi].t >= endMs) pool.push(u.turns[pi]);
-      /* 月视图走日行时不追加截断提示：导航下界已保证所选月在覆盖内（spec §28.3） */
-      if (daysRows.truncated && period === "all") notices.push(SPD_L("已截断 · 仅显示最近 " + daysRows.days + " 天",
-        "Truncated · last " + daysRows.days + " days only"));
-    } else {
-      pool = u ? u.turns : [];
-    }
-    /* 数据来源披露（M2/S8）：a) 无 speed_days 的「全部×全部」= 轮表窗口在冒充全历史；
-     * b) 轮表 6000 截断且本视图真以轮表为源（useDays 时日桶已覆盖全历史，截断无谓
-     * 再提示）。两类同义（「仅统计最近可用轮次」），互斥去重不叠报。 */
-    if (range === "all" && period === "all" && !daysRows) {
-      notices.push(SPD_L("仅统计最近可用轮次", "recent turns only"));
-    } else if (!useDays && u && u.truncated) {
-      notices.push(SPD_L("历史较长，仅统计最近可用轮次", "long history: recent turns only"));
-    }
-    /* 本会话 pid 从池内同 sid 行取（帧不携带调用方身份）；找不到=本会话不在历史中，
-     * 项目范围为空池并提示（spec §4：项目=本会话所在 pid 的全部会话）。 */
-    var panePid = "";
-    for (var pp = 0; pp < pool.length; pp++) if (pool[pp].sid === paneSid) { panePid = pool[pp].pid; break; }
-    if (range === "session" || range === "recent") {
-      pool = pool.filter(function (r) { return r.sid === paneSid; });
-    } else if (range === "project") {
-      if (!panePid) notices.push(SPD_L("当前会话不在历史中，项目范围无数据", "Current session not found in history; project scope is empty"));
-      pool = panePid ? pool.filter(function (r) { return r.pid === panePid; }) : [];
-    }
-    /* v479：会话/项目/最近范围的下界=范围过滤后轮表池最早一轮所在月（池空=当前月），
-     * 钳制随之重算（取自模型筛选前的池：下界不随筛选变化） */
-    if (range !== "all") {
-      var loT = Infinity;
-      for (var mi2 = 0; mi2 < pool.length; mi2++) if (pool[mi2].t < loT) loT = pool[mi2].t;
-      monLo = isFinite(loT) ? spd3MonOf(loT) : monCur;
-      monEff = Math.min(Math.max(monSel, monLo), monCur);
-    }
-    /* 自然时间窗：today/week/month 用本地日历运算（零点/当月一号），不减固定毫秒数
-     * （weekStart 同样日历化：today-6 个本地日，DST 日 23h/25h 与桶归属一致，M3/S8；
-     * 桶归属仍走 spdBucket 本地日历）。 */
-    var a = 0, b = 0;
-    var todayStart = new Date(dNow.getFullYear(), dNow.getMonth(), dNow.getDate()).getTime();
-    var weekStart = new Date(dNow.getFullYear(), dNow.getMonth(), dNow.getDate() - 6).getTime();
-    var monthStart = spd3MonStart(monEff);
-    if (period === "today") { a = todayStart; b = now; }
-    else if (period === "week") { a = weekStart; b = now; }
-    /* v479（spec §28.2）：右端收在月末——整体均值/模型分布/峰低新都从本窗过滤后的
-     * 整池算，历史月右端不收会把之后的月份一并算进去；当月仍是 now（既有行为） */
-    else if (period === "month") { a = monthStart; b = Math.min(spdNextBucket(monthStart, "month") - 1, now); }
-    if (a) pool = pool.filter(function (r) { return r.t >= a && r.t <= b; });
-    /* 最近 N 轮：时间窗先行、N 轮上限在后（沿用 V2）；range=recent 与 period=recent
-     * 两处各切一次（同值幂等）——范围「最近」在该周期过滤之后取最近 18 个有效轮。 */
-    if (range === "recent") pool = pool.slice(-SPD_BARS_MAX);
-    if (period === "recent") pool = pool.slice(-SPD_BARS_MAX);
-    /* 降级提示的池规模判据（M1/S8）：取筛选前的原始池模型数——筛选只删分量，
-     * 池里「有没有第二个模型可比」不该随筛选翻转。rawPool 引用=v389 §13.4
-     * axisA/axisB（未筛选时间轴）复用。 */
-    var rawPool = pool;
-    var rawPoolModelCount = 0, rawPoolKeys = {};
-    for (var rk = 0; rk < pool.length; rk++) {
-      var rkm = pool[rk].models;
-      for (var rkj = 0; rkj < rkm.length; rkj++)
-        if (!rawPoolKeys[rkm[rkj].key]) { rawPoolKeys[rkm[rkj].key] = 1; rawPoolModelCount++; }
-    }
-    /* 模型筛选（spec §4 顺序最末）：把每行 models 收窄为选中 key 子集，行级 out/ms/n
-     * 重算为筛选后分量和；行无选中分量 → 整行剔除。特例：所选分量全部无模型级窗口
-     * （旧二元组帧 fms=0）时保留整行 out/ms 画整轮值（spec §6 降级不缺柱），但
-     * models 清空（M1/S8）——无窗口分量不入 perModel/悬停组成，绝不拿「分量输出 ÷
-     * 整轮窗口」充当模型速度，柱走中性色、左卡单模型判定天然排除。 */
-    var filt = sel.filt, filtering = !!(filt && filt.mode === "sel" && filt.keys);
-    if (filtering) {
-      var selSet = {};
-      for (var si = 0; si < filt.keys.length; si++) selSet[filt.keys[si]] = true;
-      var fp = [];
-      for (var fi = 0; fi < pool.length; fi++) {
-        var row = pool[fi], fm = [];
-        for (var fj = 0; fj < row.models.length; fj++) if (selSet[row.models[fj].key]) fm.push(row.models[fj]);
-        if (!fm.length) continue;
-        if (fm.length === row.models.length && !row.capped) { fp.push(row); continue; }
-        var fo = 0, fms = 0, fn = 0, ftok = 0, tokKnown = true;
-        for (var fk = 0; fk < fm.length; fk++) {
-          fo += fm[fk].o; fms += fm[fk].ms; fn += fm[fk].n;
-          /* v457（spec §25）：选中模型的 Token 之和；任一选中模型 tt 未知 → 整行未知
-           * （tok=null，渲染端不出 token 行，绝不拿整行合计冒充筛选后的值） */
-          if (fm[fk].tt === null || fm[fk].tt === undefined) tokKnown = false; else ftok += fm[fk].tt;
-        }
-        /* 部分选中：有窗口分量按 spec §4 重算行级和；全无窗口（旧二元组帧）保留
-         * 整行 out/ms 画整轮值、models 清空（M1/S8，身份不再入分布/悬停卡）。
-         * 两种都拷贝新行对象——缓存的解包结果只读，绝不原地改行。筛选后的行
-         * 无法再按模型拆输入/输出，i/o 保留整轮值不动，token 以 tok 为准。 */
-        fp.push(fms > 0
-          ? Object.assign({}, row, { out: fo, ms: fms, n: fn, models: fm, msAvail: true,
-              tok: tokKnown ? ftok : null })
-          : Object.assign({}, row, { models: [], msAvail: false, tok: null }));
-      }
-      pool = fp;
-    }
-    /* 桶化：recent 每轮一项；today 恒小时全桶（00..当前小时，空桶保留显空位不显 0）；
-     * week/month/all 恒日桶（v291 起「全部」切历史热力，日粒度恒定）。month 另产
-     * an.daysGrid 覆盖当月全部日（含空日/未来日，日历铺格由渲染层做）。日行桶键
-     * 直接用契约 t0（不走 spdBucket 再归一化，见 ② 的 DST 口径注释）。 */
-    var items = [], daysGrid = null;
-    if (period === "recent") {
-      for (var ri = 0; ri < pool.length; ri++) {
-        var rrow = pool[ri], ragg = spd3Aggregate([rrow]);
-        /* 柱底只显时分，完整年月日时分秒留给 hover 信息卡（纪律同 V2） */
-        if (ragg) items.push(Object.assign(ragg, { label: spdShort(rrow.t, "turn"),
-          full: spdFull(rrow.b) + " – " + spdFull(rrow.t), a: rrow.b, b: rrow.t }));
-      }
-    } else {
-      var unit = period === "today" ? "hour" : "day";
-      var buckets = {}, bkeys = [];
-      if (pool.length) {
-        for (var w = 0; w < pool.length; w++) {
-          var prow = pool[w];
-          var bk = (unit === "day" && prow.t0 !== undefined) ? prow.t0 : spdBucket(prow.t, unit);
-          if (!buckets[bk]) { buckets[bk] = []; bkeys.push(bk); }
-          buckets[bk].push(prow);
-        }
-        bkeys.sort(function (x, y) { return x - y; });
-        if (period === "today") {
-          /* 00:00→当前小时全桶，无数据显空桶而非零速度；有效桶 ≤3 且全桶 ≥4 时默认
-           * 聚焦有效时段（收放条件读 sel.focus，沿用 V2 行为） */
-          bkeys = [];
-          for (var hr = 0; hr <= dNow.getHours(); hr++) bkeys.push(todayStart + hr * 3600000);
-          var fullKeys = bkeys.slice(), realKeys = [];
-          for (var fk = 0; fk < fullKeys.length; fk++) if ((buckets[fullKeys[fk]] || []).length) realKeys.push(fullKeys[fk]);
-          if (sel.focus !== "full" && realKeys.length && realKeys.length <= 3 && fullKeys.length >= 4) bkeys = realKeys;
-        }
-        for (var bi = 0; bi < bkeys.length; bi++) {
-          var bk2 = bkeys[bi], rows2 = buckets[bk2] || [], bg = spd3Aggregate(rows2);
-          /* v387：进行中桶（今天最后一格/跨今天的日桶）b 钳到 now——hover 区间
-           * 「截至 HH:mm」语义由渲染层按 b 与桶末的距离区分（spec §11.5），
-           * 绝不把未发生的时间展示成已统计区间。 */
-          var nb = Math.min(spdNextBucket(bk2, unit), now);
-          items.push(bg ? Object.assign(bg, { label: spdLabel(bk2, unit, true),
-              full: spdFull(bk2) + " – " + spdFull(nb), a: bk2, b: nb })
-            : { v: null, label: spdLabel(bk2, unit, true), full: spdFull(bk2) + " – " + spdFull(nb),
-                a: bk2, b: nb, empty: true, models: [] });
-        }
-      }
-      if (period === "month") {
-        /* 所选月每日键集（本地日历天数，当月含今天之后的未来日）：agg=null=空日/未来
-         * 日，热力格状态由渲染层区分（spec §5：未来遮罩/空日灰/有记录色阶/今天描边）；
-         * v479 起月份取 monEff（历史月无今天、无未来日，今天判定仍在渲染层按真实时钟） */
-        daysGrid = [];
-        var mY = spd3MonY(monEff), mM = spd3MonM(monEff);
-        var dim = new Date(mY, mM + 1, 0).getDate();
-        for (var dd = 1; dd <= dim; dd++) {
-          var g0 = new Date(mY, mM, dd).getTime();
-          var g1 = new Date(mY, mM, dd + 1).getTime();
-          var grows = buckets[g0] || [];
-          daysGrid.push({ t0: g0, t1: g1, agg: grows.length ? spd3Aggregate(grows) : null });
-        }
-      }
-    }
-    /* 设计稿五命名（spec §6）；N=items.length（recent 恒 = 柱数） */
-    var unit2 = period === "recent" ? "turn" : (period === "today" ? "hour" : "day");
-    var title = period === "recent" ? SPD_L("最近 " + items.length + " 轮 · 生成速度", "Last " + items.length + " turns · generation speed")
-      : period === "today" ? SPD_L("今天 · 按小时生成速度", "Today · hourly generation speed")
-      : period === "week" ? SPD_L("近 7 天 · 每日平均速度", "Last 7 days · daily average speed")
-      /* v479（spec §28.4）：当前月保持「本月」，历史月带年月（「2026年10月 · 日均生成速度」） */
-      : period === "month" ? (monEff === monCur ? SPD_L("本月 · 日均生成速度", "This month · daily generation speed")
-        : spd3MonLabel(monEff) + SPD_L(" · 日均生成速度", " · daily generation speed"))
-      : SPD_L("全部 · 历史生成速度", "All history · generation speed");
-    /* v295 纪律沿用：顺序时间（旧→新，最新柱在最右）；real 与峰值/最低/最新按时间戳
-     * 比较不受顺序影响；spanA/spanB 取自筛选后池（沿用 V2 取法：时间窗优先）。 */
-    var real = items.filter(function (x) { return !x.empty; });
-    var overall = spd3Aggregate(pool, true);
-    /* v389 §13.4：未筛选原始池时间轴（axisA/axisB）——heat 短历史形态判定读它，
-     * 保证「覆盖跨度=池时间轴、着色=筛选」（PRD 5.5 时间轴稳定：极端筛选不使
-     * 形态在日卡/周网格间跳变）；spanA/spanB 仍是筛选后展示轴（图表头区间）。 */
-    var axisA = spanA0v(), axisB = 0;
-    function spanA0v() {
-      var lo = Infinity;
-      for (var ai = 0; ai < rawPool.length; ai++) if (rawPool[ai].b < lo) lo = rawPool[ai].b;
-      return isFinite(lo) ? lo : 0;
-    }
-    for (var abi = 0; abi < rawPool.length; abi++) if (rawPool[abi].t > axisB) axisB = rawPool[abi].t;
-    var spanA = a || (pool.length ? pool[0].b : 0);
-    var spanB = b || (pool.length ? pool[pool.length - 1].t : 0);
-    if (period === "all" && pool.length) { spanA = pool[0].b; spanB = pool[pool.length - 1].t; }
-    var peak = null, low = null, latest = null;
-    for (var z = 0; z < real.length; z++) {
-      if (real[z].v == null) continue;
-      if (!peak || real[z].v > peak.v) peak = real[z];
-      if (!low || real[z].v < low.v) low = real[z];
-      if (!latest || real[z].last > latest.last) latest = real[z];
-    }
-    /* msAvail=筛选后池内是否存在 ms>0 的模型分量（spec §4 降级模式判据）；同时收集
-     * 池内模型 key 集（selMissing 判定基于筛选后的真实池）。 */
-    var msAvail = false, poolKeys = {};
-    for (var mi = 0; mi < pool.length; mi++) {
-      var rm2 = pool[mi].models;
-      for (var mj = 0; mj < rm2.length; mj++) {
-        if (rm2[mj].ms > 0) msAvail = true;
-        if (!poolKeys[rm2[mj].key]) { poolKeys[rm2[mj].key] = true; }
-      }
-    }
-    var selMissing = [];
-    if (filtering) {
-      for (var sm = 0; sm < filt.keys.length; sm++) if (!poolKeys[filt.keys[sm]]) selMissing.push(filt.keys[sm]);
-      if (selMissing.length) notices.push(SPD_L("已选 " + filt.keys.length + " 个模型中 " + selMissing.length + " 个在当前范围无数据",
-        selMissing.length + " of " + filt.keys.length + " selected models have no data here"));
-    }
-    /* 降级模式通知：判据=筛选后池无窗口分量 且 原始池（筛选前）有第二个模型可比
-     * （M1/S8：降级帧上筛选会清空全部身份，池模型数不能再当判据，单模型也无可
-     * 比较对象，spec §6/任务 §7） */
-    if (!msAvail && rawPoolModelCount > 1) notices.push(SPD_L("该历史数据缺少模型级生成耗时，暂无法按模型比较速度",
-      "Model-level timing missing in this history; per-model speed comparison unavailable"));
-    /* perModel：spd3PerModel 分组 + share（请求数占比，恰好 1；spec §6 左卡分布表。
-     * 占比按「该模型已完成请求数 / 池内总请求数」——单轮多模型会使 Σn>轮数，属
-     * 口径内（PRD §10 禁的是把 Token 占比或输出占比当请求占比，不是 n 占比）。 */
-    var perModel = spd3PerModel(pool), totalN = 0;
-    for (var tni = 0; tni < perModel.length; tni++) totalN += perModel[tni].n;
-    for (var shi = 0; shi < perModel.length; shi++) perModel[shi].share = totalN > 0 ? perModel[shi].n / totalN : 0;
-    var an = { items: items, real: real, overall: overall, perModel: perModel,
-      peak: peak, low: low, latest: latest, unit: unit2, title: title,
-      range: range, period: period, spanA: spanA, spanB: spanB,
-      notice: notices.join(SPD_L(" · ", " · ")), truncated: !!(u && u.truncated),
-      msAvail: msAvail, pool: pool, selMissing: selMissing,
-      axisA: axisA, axisB: axisB,   /* v389 §13.4：未筛选时间轴（heat 形态判定） */
-      /* v479（spec §28.1）：有效月份与导航下界（lo/hi 为整数「年×12+月」闭区间） */
-      mon: { y: spd3MonY(monEff), m: spd3MonM(monEff), cur: monEff === monCur, lo: monLo, hi: monCur } };
-    /* v387 §11.4：空态原因分类（view 空态页据此给针对性提示与恢复动作，
-     * 不再千篇一律「尝试更长时间范围」）。按池构成与筛选态判定，顺序即优先级。 */
-    if (!real.length) {
-      if (remote) an.emptyReason = SPD_L("远端会话仅显示本会话历史", "Remote pane shows this session only");
-      else if (!u) an.emptyReason = SPD_L("速度数据尚未加载", "Speed history not loaded yet");
-      else if (filtering && !filt.keys.length) an.emptyReason = SPD_L("未选择任何模型", "No model selected");
-      else if (filtering) an.emptyReason = SPD_L("已选模型在当前范围暂无有效速度记录", "Selected models have no rated turns in this range");
-      /* v479（spec §28.4）：历史月先按月说原因——范围=会话/最近的通用句「当前会话暂无
-       * 已完成请求」在这里是误报（会话有请求，只是不在该月） */
-      else if (period === "month" && monEff !== monCur) an.emptyReason = SPD_L("所选月份内暂无请求", "No requests in the selected month");
-      else if (range === "session" || range === "recent") an.emptyReason = SPD_L("当前会话暂无已完成请求", "No completed turns in this session yet");
-      else if (range === "project") an.emptyReason = SPD_L("当前项目暂无有效速度数据", "No rated data in this project yet");
-      else if (a && b) an.emptyReason = SPD_L("当前时间范围内暂无请求", "No turns in this time range");
-      else an.emptyReason = SPD_L("暂无有效生成速度记录", "No rated turns yet");
-    }
-    if (daysGrid) an.daysGrid = daysGrid;
-    return an;
-  }
-  /* ==================== ⑦ 结果 memo（spec §8） ====================
-   * 按「帧对象引用 + sel 签名」缓存（WeakMap<h, 条目数组>）：帧未变+签名未变不重算。
-   * 每帧多槽（S10/B1 修复）：wire 在筛选激活时对同一帧连续算 sel/auto 两个签名、
-   * 多窗/多实例各持不同组合——单槽会逐拍互踢退化为每次全量重算。槽数组线性扫
-   * （≤SPD3_MEMO_CAP 条，数组在 VM 切片沙箱可用，Map 不在夹具原生名单内），超限
-   * 整清再存当前（纪律同 _AGG_CACHE 溢出整清）。命中另带 h.turns.length 守卫
-   * （同 spd3Unpack：防同一帧对象被原地追加后命中陈旧结果）。签名含分钟粒度时间片
-   * spd3NowBucket——today/week/month 时间窗与 month 日历都依赖 Date.now()，每分钟
- * 失效一次（V2 每次悬停都全量重算，这里是纯增益）。speed_days 帧经 SPD3_SD_IDS
- * 分配稳定序号进签名（WeakMap 键做不了字符串签名的一部分；v502 起先经 spd3SdCanon
- * 内容归一，未变帧共享同一对象与序号，见下方归一注释）。结果为共享只读对象：
-   * 调用方不得原地改 an（纪律同 spd3Unpack 行只读）。 */
-  var SPD3_MEMO = new WeakMap(), SPD3_SD_IDS = new WeakMap(), SPD3_SD_NEXT = 1;
-  var SPD3_MEMO_CAP = 8;
-  /* v502（WP6，规则 27 链）speed_days 内容归一：主进程每帧 JSON.parse 出新 sd 对象，
-   * SPD3_SD_IDS 按 WeakMap 对象身份分配签名序号——内容未变的重复帧也拿新序号，
-   * SPD3_MEMO 每帧失配，悬停中每帧全量重算（10 万行满帧实测 ~4.0ms/帧，P95 5.5ms），
-   * SPD3_DAYS_MEMO 解包同样每帧重走（~1.4ms）。归一先于一切缓存键：与最近一帧深比较
-   * （JSON 帧只含平对象/数组/原始值，=== 逐元素即严格相等，键集计数防新增字段漏比），
-   * 内容相同 → 复用上一帧对象作 memo 键与 sdId 来源，等效按内容缓存；内容不同（日桶
-   * 推进/换库/切数据源/远端目标切换）比较必 false、立即换代——失效语义与对象身份
-   * 逐字段一致。只持最近一帧的强引用（满帧 ~100KiB，纪律同粘性链 lastSpeedDays），
-   * 历史归一对象随 SPD3_SD_IDS/SPD3_DAYS_MEMO 的 WeakMap 自然回收。成本 O(帧元素数)
-   * 微秒级（10 万行满帧 ~0.05ms），远低于一次重算；未变帧持续命中，首帧与内容变化帧
-   * 仍各全量算一次。spd3Analyze 纯函数不归一（语义只按入参对象），与纯函数逐字段
-   * 一致性由 spd3AnalyzeCached 既有对账测试锁定。 */
-  var SPD3_SD_LAST = null;
-  /* days 专比（紧循环，无递归调用开销）：条目=数字数组，msl/tk 段再嵌一层数字数组
-   * （旧嵌套 msl 再深一层，一并覆盖）。**从尾向前比**：生产端日桶旧→新排列，内容变化
-   * 几乎总落在末尾的今天桶（新增/追加），先比尾部让变化帧快失败出；内容相同的去重帧
-   * （旧主进程无 _ref 的常见路径）仍需整走，但纯 === 比对远低于一次重解包。 */
-  function spd3DaysEq(a, b) {
-    if (a === b) return true;
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (var i = a.length - 1; i >= 0; i--) {
-      var ea = a[i], eb = b[i];
-      if (ea === eb) continue;
-      if (!Array.isArray(ea) || !Array.isArray(eb) || ea.length !== eb.length) return false;
-      for (var j = ea.length - 1; j >= 0; j--) {
-        var xa = ea[j], xb = eb[j];
-        if (xa === xb) continue;
-        if (Array.isArray(xa)) {   /* msl 打平段 / tk 段（旧嵌套形态再深一层，最末必为数字） */
-          if (!Array.isArray(xb) || xa.length !== xb.length) return false;
-          for (var k = xa.length - 1; k >= 0; k--) {
-            var ya = xa[k], yb = xb[k];
-            if (ya === yb) continue;
-            if (Array.isArray(ya)) {
-              if (!Array.isArray(yb) || ya.length !== yb.length) return false;
-              for (var m = ya.length - 1; m >= 0; m--) if (ya[m] !== yb[m]) return false;
-            } else if (Array.isArray(yb) || ya !== yb) return false;
-          }
-        } else if (Array.isArray(xb) || xa !== xb) return false;
-      }
-    }
-    return true;
-  }
-  /* 顶层杂项字段（mnames/mkeys 及未来新增字段）通用深比较：JSON 帧只含平对象/数组/
-   * 原始值，=== 逐元素即严格相等；键集计数防一边多键/缺键漏比。days 已由 spd3DaysEq
-   * 专比，这里只兜其余自有键。 */
-  function spd3ValEq(a, b) {
-    if (a === b) return true;
-    if (typeof a !== typeof b || a === null || b === null) return false;
-    if (Array.isArray(a)) {
-      if (!Array.isArray(b) || a.length !== b.length) return false;
-      for (var i = 0; i < a.length; i++) if (!spd3ValEq(a[i], b[i])) return false;
-      return true;
-    }
-    if (typeof a === "object") {
-      var bal = 0, k;
-      for (k in a) if (Object.prototype.hasOwnProperty.call(a, k)) bal++;
-      for (k in b) if (Object.prototype.hasOwnProperty.call(b, k)) bal--;
-      if (bal) return false;
-      for (k in a) if (Object.prototype.hasOwnProperty.call(a, k) && !spd3ValEq(a[k], b[k])) return false;
-      return true;
-    }
-    return false;   /* 原始值类型同而引用不同（NaN 不出现在 JSON 帧）→ 不等 */
-  }
-  /* speed_days 帧级比较：days 走专比（不二次重走），其余自有键走通用深比较。 */
-  function spd3SdEq(a, b) {
-    var bal = 0, k;
-    for (k in a) if (Object.prototype.hasOwnProperty.call(a, k)) bal++;
-    for (k in b) if (Object.prototype.hasOwnProperty.call(b, k)) bal--;
-    if (bal) return false;
-    for (k in a) {
-      if (!Object.prototype.hasOwnProperty.call(a, k)) continue;
-      var va = a[k], vb = b[k];
-      if (va === vb) continue;
-      if (k === "days") { if (!spd3DaysEq(va, vb)) return false; }
-      else if (!spd3ValEq(va, vb)) return false;
-    }
-    return true;
-  }
-  function spd3SdCanon(sd) {
-    if (!sd || typeof sd !== "object") return sd;
-    if (SPD3_SD_LAST) {
-      if (SPD3_SD_LAST.raw === sd) return SPD3_SD_LAST.canon;
-      if (spd3SdEq(SPD3_SD_LAST.raw, sd)) return SPD3_SD_LAST.canon;
-    }
-    SPD3_SD_LAST = { raw: sd, canon: sd };
-    return sd;
-  }
-  function spd3NowBucket() { return Math.floor(Date.now() / 60000); }
-  function spd3AnalyzeCached(h, sd, sel) {
-    sd = spd3SdCanon(sd);   /* v502：内容未变的重复帧归一到同一引用，memo/解包随之命中 */
-    var keyObj = h || sd;
-    if (!keyObj) return spd3Analyze(h, sd, sel);
-    sel = sel || {};
-    var sdId = 0;
-    if (sd) {
-      sdId = SPD3_SD_IDS.get(sd);
-      if (!sdId) { sdId = SPD3_SD_NEXT++; SPD3_SD_IDS.set(sd, sdId); }
-    }
-    var sig = [sel.range || "", sel.period || "", sel.sid || "", sel.remote ? 1 : 0,
-      spd3FilterSig(sel.filt), sel.focus || "", spd3NowBucket(), sdId,
-      sel.mon ? sel.mon.y + "-" + sel.mon.m : ""].join("\u0001");   /* v479：所选月进签名 */
-    var n = (h && h.turns && typeof h.turns.length === "number") ? h.turns.length : -1;
-    var memo = SPD3_MEMO.get(keyObj);
-    if (memo) for (var i = 0; i < memo.length; i++)
-      if (memo[i].sig === sig && memo[i].n === n) return memo[i].res;
-    var res = spd3Analyze(h, sd, sel);
-    if (!memo) { memo = []; SPD3_MEMO.set(keyObj, memo); }
-    if (memo.length >= SPD3_MEMO_CAP) memo.length = 0;   /* 超限整清再存当前 */
-    memo.push({ sig: sig, n: n, res: res });
-    return res;
-  }
-  /* SPD_V3_CORE_END */
-  /* ---------- v384 生成速度 Tooltip V3：热力图（本月日历 / 全部历史） ----------
-   * spec §5 month/all 两行 + §2 两套颜色语义：速度色阶唯一来自 TPS_BANDS 档位类
-   * （格挂档位类，CSS color-mix 淡化混底，思路移植 V2 v294 已验证的对比度结论）；
-   * 模型身份色唯一来自 SPD3_PALETTE 纯哈希（格右上 ≤3 色点 + 「+N」），两套语义
-   * 不混用（PRD 7.3）。网格数学移植 V2 v291 段：month=7 列周日首列（行数=
-   * ceil((首日星期+天数)/7)，4~6 行，行数经 --zu-hm-rows 变量下发，v387 §11.6 行高
-   * 自适应=minmax(0,1fr) 行模板 + wrap flex 链填满可用高；v391 §15.3 行高帽 84px
-   * +wrap 垂直居中——稀疏行不再拉成巨格）；hist=行=星期（7 行周日..周六）、列=周
-   * （列头=周起始 MM/DD，跨月首列加亮；>14 列时隔列显标签防挤、首列恒显），列宽帽
-   * minmax(34px,64px)（v387 §11.6 去无限 1fr 拉伸，短跨度不再超宽格；v388 §12.6
-   * 列数分档对齐：≤14 列根挂 zu3-hh-c 整块水平居中、>14 列 flex-start 左对齐贴满
-   * 容器）；v395 §18 V6 四档按 unfiltered axis 自然日跨度 spanDays 分派（activeDays
-   * 只做密度披露不裁轴）：≤7 天紧凑日卡 .zu3-dc；8–21 天紧凑日历 .zu3-cal-dense、
-   * 22–63 天完整日历 .zu3-cal（7 列 minmax(0,1fr) 满幅消除周列式短跨度两侧大空白，
-   * 两档共用 spd3CalHTML 靠 dense 类区分）；>63 天周列贡献式，周列数 >26 切月粒度
-   * （v387 §11.6/PRD 7.2：每列=日历月竖条格，月 v=Σout÷Σms 加权、列头 YYYY/MM、
-   * 550 日 ≤19 月列无横滚，原 spec §5「110 列硬帽」被月聚合取代）。空日只留日号+
-   * 低对比底，不再逐格重复「无记录」（§18.2）。格状态五态可区分（spec §5）：补位更暗
-   * 不可交互 / 未来遮罩 / 无记录灰 / 有记录档位混底 / 今天描边；绝不伪造 0 t/s。
-   * 纯字符串零 DOM：悬停日/月卡经模块外 SPD_PORTAL 侧信道（charts 纪律：构建前清空、
-   * 有悬停整体覆写 <div class="zu-sv-card …" data-i="N">、未悬停/无数据日=空串，
-   * 消费即清，跨帧/跨 tip 不串）。
-   * 引用边界：存活符号 L/SPD_L/TPS_BANDS/tpsBand/spdEsc/spdNum/spd2/spdDate/
-   * spdBucket + core 分片全部 spd3* 导出（spd3Color/spd3ModelKey）+ view 分片的
-   * spd3ChartHeadHTML（并行开发中）。V2 专属函数（spdMonthHeatmapHTML/
-   * spdHistoryHeatmapHTML/spdDayCardHTML 等）随 V3 上线删除，一律不引用；其余依赖
-   * 一律本地 spd3 版本，保证本文件可独立 node --check、可单独切片进 VM 夹具。 */
-  /* SPD_V3_HEAT_BEGIN */
-  var SPD3_WD_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-  var SPD3_WD_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  var SPD3_MO_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  function spd3Wd(wd) { return SPD_L(SPD3_WD_ZH[wd], SPD3_WD_EN[wd]); }
-  /* 一位小数速度文本（整数不带小数点，纪律同 V2 spdFmt1） */
-  function spd3Fmt1(v) { return v % 1 ? v.toFixed(1) : String(v); }
-  /* hist 粒度切换阈值（spec §11.6/PRD 7.2，v387）：周列数 >26 切月粒度。原 spec §5
-   * 的「110 列硬帽（超出取最近 110 列横滚）」被月聚合取代删除——26 周 ≈ 半年是日
-   * 粒度周格（34px 下限）可读上限，更长跨度按月聚合后 550 日 ≤19 月列，天然无横滚，
-   * 不再横滚兜底也不丢数据。 */
-  var SPD3_HIST_MONTH_COLS = 26;
-  /* v395 §18 V6 密度选择器阈值：按**自然日跨度 spanDays**（未筛选 axis 池时间轴，
-   * 不按 activeDays 裁历史）分四档：
-   *   ≤7  紧凑日期卡 .zu3-dc（单卡聚焦/水平排列，日期与速度清晰）；
-   *   8–21 紧凑日历 .zu3-cal.zu3-cal-dense（7 列、弱化空日、副题披露活跃天数）；
-   *   22–63 完整日历 .zu3-cal（7 列跨月、多模型颜色点、完整自然日）；
-   *   >63 贡献热力 .zu3-hh（周列式，周列 >26 既有月聚合 .zu3-hh-mo）。
-   * 旧 v391 的 ≤6 / 7–60 / >60 三档被本四档取代（SPD3_HIST_CAL_MAX_DAYS=63）。
-   * activeDays 仅用于密度披露，绝不用于缩短时间轴（禁止项 2/3）。 */
-  var SPD3_HIST_DC_MAX_DAYS = 7;
-  var SPD3_HIST_DENSE_MAX_DAYS = 21;
-  var SPD3_HIST_CAL_MAX_DAYS = 63;
-  /* v395 §18.1 统一历史布局选择：单一决策点，产出 mode/dense/sub，供 spd3HistHTML
-   * 分派；两档日历共用 spd3CalHTML，靠 dense 切换 CSS 类（不复制统计系统）。
-   * input={spanDays 自然日跨度, activeDays 有数据日数}（构建方另经 axis3 携带
-   * single/meta/start/end/todayStart/truncTxt，不进本函数）。 */
-  function spd3SelectHistoryLayout(input) {
-    var span = input.spanDays, act = input.activeDays;
-    var mode, dense;
-    if (span <= SPD3_HIST_DC_MAX_DAYS) { mode = "daycards"; dense = true; }
-    else if (span <= SPD3_HIST_DENSE_MAX_DAYS) { mode = "cal"; dense = true; }
-    else if (span <= SPD3_HIST_CAL_MAX_DAYS) { mode = "cal"; dense = false; }
-    else { mode = "hh"; dense = false; }
-    /* 活跃天数披露只在日历/贡献档（日卡天数少且不改副题，护既有精确断言）；
-     * 只是密度信息，绝不用来裁时间轴或删无记录日（禁止项 2/3/5） */
-    var sub = "";
-    if (mode !== "daycards" && span > 1 && act < span)
-      sub = SPD_L(" · 活跃 " + act + "/" + span + " 天", " · active " + act + "/" + span + " days");
-    return { mode: mode, dense: dense, sub: sub };
-  }
-  /* v457（spec §25）：Token 总消耗文本——agg.tok 已知（>0 的有限数）才返回，经
-   * o.fmtTok（跟随万/亿开关）格式化，回调缺席回退原值；未知返回空串，调用点据此
-   * 不出 token 行、aria 不提 token（绝不估数）。compact=窄列形态（周列/月列）取
-   * 紧凑写法（spd3TokCompact），日历格与日卡、aria、悬停卡一律全文。 */
-  function spd3TokTxt(agg, o, compact) {
-    var t = agg && agg.tok;
-    if (!(typeof t === "number" && isFinite(t) && t > 0)) return "";
-    var f = o && typeof o.fmtTok === "function" ? o.fmtTok : null;
-    var txt = String(f ? f(t) : t);
-    return compact ? spd3TokCompact(txt) : txt;
-  }
-  /* 窄列紧凑写法（spec §25.2）：周列/月列格内容宽仅 28–58px，放不下「1234.57万」
-   * 这类 9 字符写法；整数位 ≥3 位时只保留到合计 4 位数字（1234万、123.4万、12.34万、
-   * 1.23亿），只裁小数位、不改量级，精确值看悬停卡与 aria。非「数字[.小数]单位」
-   * 形态原样返回。 */
-  function spd3TokCompact(txt) {
-    var m = /^(\d+)(?:\.(\d+))?(.*)$/.exec(txt);
-    if (!m || !m[2]) return txt;
-    var keep = 4 - m[1].length;
-    var dec = keep > 0 ? m[2].slice(0, keep).replace(/0+$/, "") : "";
-    return m[1] + (dec ? "." + dec : "") + m[3];
-  }
-  /* 值组 HTML（spec §25.2）：有 token 文本时速度与 token 两行成组（.zu3-vwrap，
-   * 列内右对齐、在日号下方剩余空间垂直居中）；无 token 时保持裸值结构（v457 前的
-   * 格结构零变化）。valCls=速度元素全类名（本月 .zu3-v / 全部日历 .zu3-v zu3-cv /
-   * 日卡 .zu3-dcv），由调用点给全。 */
-  function spd3ValHTML(valCls, v, tokTxt) {
-    var vHtml = '<span class="' + valCls + '">' + spdEsc(spd3Fmt1(v)) + "</span>";
-    if (!tokTxt) return vHtml;
-    return '<span class="zu3-vwrap">' + vHtml + '<span class="zu3-tk">' + spdEsc(tokTxt) + "</span></span>";
-  }
-  /* 悬停卡「Token 总消耗」行（spec §25.2）：tok 已知才出行；数值 nowrap 一行，拆分
-   * 「输入 a · 输出 b」作次行小字（柱状图悬停卡 .zu-sv-crow>b small 同构）。仅当行内
-   * 输入+输出合计恰等于 tok（未筛选、或所选模型即全部 token）时带拆分；筛选后只显
-   * 合计不拆——i/o 是整行口径，拆分会冒充所选模型的拆分。 */
-  function spd3TokRowHTML(agg, o) {
-    var tt = spd3TokTxt(agg, o);
-    if (!tt) return "";
-    var f = o && typeof o.fmtTok === "function" ? o.fmtTok : null;
-    var fi = spdNum(agg.i), fo = spdNum(agg.o), sub = "";
-    if (fi + fo === agg.tok)
-      sub = "<small>" + spdEsc(SPD_L("输入 ", "in ") + String(f ? f(fi) : fi) +
-        SPD_L(" · 输出 ", " · out ") + String(f ? f(fo) : fo)) + "</small>";
-    return '<div class="zu-sv3-crow"><span>' + SPD_L("Token 总消耗", "Total tokens") +
-      '</span><b class="zu-sv3-ctok">' + spdEsc(tt + SPD_L(" token", " tokens")) + sub + "</b></div>";
-  }
-  /* 格 aria（spec §7）：完整日期 + 均速档位 + 模型数；无记录日显式说明，绝不 0 t/s。
-   * v457：tok 已知时补「消耗 X token」（fmtTok 缺席回退原值） */
-  function spd3CellAria(t, agg, o) {
-    var d = spdDate(t), wd = d.getDay();
-    var dateTxt = SPD_L(d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日 " + SPD3_WD_ZH[wd],
-      SPD3_WD_EN[wd] + ", " + SPD3_MO_EN[d.getMonth()] + " " + d.getDate() + " " + d.getFullYear());
-    if (!agg) return dateTxt + SPD_L("，无有效速度记录", ", no rated speed data");
-    var b = tpsBand(agg.v), tk = spd3TokTxt(agg, o);
-    return dateTxt + SPD_L("，均速 ", ", avg ") + spd3Fmt1(agg.v) + SPD_L(" t/s", " t/s") +
-      (b ? SPD_L("，" + b.zh, ", " + b.en) : "") +
-      SPD_L("，" + agg.modelCount + " 个模型", ", " + agg.modelCount + (agg.modelCount === 1 ? " model" : " models")) +
-      (tk ? SPD_L("，消耗 " + tk + " token", ", " + tk + " tokens") : "");
-  }
-  /* 月格 aria（spec §11.6）：完整年月 + 均速档位 + 「N 天有记录 / M 次请求」；空月
-   * 显式说明，绝不 0 t/s。v457：tok 已知时补「消耗 X token」 */
-  function spd3MonthAria(mb, o) {
-    var txt = SPD_L(mb.y + "年" + (mb.mo + 1) + "月", SPD3_MO_EN[mb.mo] + " " + mb.y);
-    if (!(mb.v > 0)) return txt + SPD_L("，无有效速度记录", ", no rated speed data");
-    var b = tpsBand(mb.v), tk = spd3TokTxt(mb, o);
-    return txt + SPD_L("，均速 ", ", avg ") + spd3Fmt1(mb.v) + SPD_L(" t/s", " t/s") +
-      (b ? SPD_L("，" + b.zh, ", " + b.en) : "") +
-      SPD_L("，" + mb.days + " 天有记录，" + mb.n + " 次请求",
-        ", " + mb.days + (mb.days === 1 ? " day" : " days") + " with data, " + mb.n + " requests") +
-      (tk ? SPD_L("，消耗 " + tk + " token", ", " + tk + " tokens") : "");
-  }
-  /* hover 卡时间行（spec §11.5，v387）：core 已把进行中日/月桶的 item.b 钳到 now，
-   * 本层调用点对日/月格统一 Math.min(桶末, now) 下发，卡内动态取 b——b 距区间末
-   * （次日/次月零点）2 分钟内 →「全天/全月」，否则显「… – 截至 HH:mm」（月卡含
-   * 日期 MM-DD）。b 缺席（外部直调）按区间末=全天处理，绝不猜进行中。次日零点用
-   * Date 构造器日进位（DST 安全，禁固定 864e5 步长）。 */
-  function spd3HM(t) { var d = spdDate(t); return spd2(d.getHours()) + ":" + spd2(d.getMinutes()); }
-  function spd3DaySpanTxt(t, b) {
-    var d = spdDate(t);
-    var de = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-    var bb = (typeof b === "number" && b > t && b < de) ? b : de;
-    var dateTxt = d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
-    if (de - bb <= 120000) return dateTxt + SPD_L(" · 全天", " · All day");
-    return dateTxt + SPD_L(" · 00:00 – 截至 ", " · 00:00 – until ") + spd3HM(bb);
-  }
-  function spd3MonthSpanTxt(mb) {
-    var bb = Math.min(mb.t1, Date.now());
-    var moTxt = mb.y + "/" + (mb.mo + 1);
-    if (mb.t1 - bb <= 120000) return moTxt + SPD_L(" · 全月", " · Full month");
-    var d = spdDate(bb);
-    return moTxt + "/1 00:00 – " + SPD_L("截至 ", "until ") +
-      spd2(d.getMonth() + 1) + "-" + spd2(d.getDate()) + " " + spd3HM(bb);
-  }
-  /* 格右上模型色点：当日 models（spd3Aggregate 已按 out 降序、不截断）取前 3 枚 +
-   * 剩余「+N」；单模型视图（an.perModel.length===1）不渲染重复色点（spec §5）。
-   * 点是身份标记不是速度，与 an.msAvail 无关；色值=spd3Color(模型 key) 纯哈希。 */
-  function spd3DotsHTML(agg, single) {
-    if (single || !agg || !agg.models || !agg.models.length) return "";
-    var n = Math.min(3, agg.models.length), s = "";
-    for (var i = 0; i < n; i++)
-      s += '<span class="zu3-mdot" style="background:' + spd3Color(spd3ModelKey(agg.models[i])) + '"></span>';
-    if (agg.models.length > 3) s += '<span class="zu3-mmore">+' + (agg.models.length - 3) + "</span>";
-    return '<span class="zu3-mdots">' + s + "</span>";
-  }
-  /* 池内逐日元数据（单趟扫描，month/hist 共用）：tnByDay[日零点][模型key]=当日
-   * distinct 轮数（speed_days 日行用 msl tn，轮表行每含该模型一轮计 1，同
-   * spd3PerModel 口径）；capByDay=生产端 capFlag（日行模型列表截断）。供日悬停卡
-   * 的「N 轮」与截断注记。日行键=契约 t0（与 an.items 桶键同源）；轮表行键=
-   * spdBucket 本地零点（跨 DST 时与固定步长 t0 有 ±1h 级偏差，属 core ② 既定口径）。 */
-  function spd3DayMeta(pool) {
-    var tnByDay = {}, capByDay = {};
-    for (var i = 0; i < (pool || []).length; i++) {
-      var r = pool[i];
-      if (!r || !r.models) continue;
-      var dk = (r.t0 !== undefined) ? r.t0 : spdBucket(r.t, "day");
-      if (r.capped) capByDay[dk] = true;
-      var dtn = tnByDay[dk];
-      if (!dtn) dtn = tnByDay[dk] = {};
-      for (var j = 0; j < r.models.length; j++) {
-        var k = spd3ModelKey(r.models[j]), tn = r.models[j].tn;
-        dtn[k] = (dtn[k] || 0) + ((typeof tn === "number" && isFinite(tn) && tn > 0) ? tn : 1);
-      }
-    }
-    return { tnByDay: tnByDay, capByDay: capByDay };
-  }
-  /* 周日..周六表头（month 列头 / hist 行首共用） */
-  function spd3WeekRow() {
-    var s = "";
-    for (var i = 0; i < 7; i++) s += "<span>" + spdEsc(spd3Wd(i)) + "</span>";
-    return s;
-  }
-  /* 底部图例行已随 v388 §12.6/PRD 10.5 整行删除：模型身份色点说明并入日/月悬停卡
-   * 的模型构成行（色点+名），档位说明归图表头 ⓘ hover，常驻行不再有独立信息量。
-   * 原底部图例构建函数（多模型身份行 / 单模型名行的常驻右行）随之删除。 */
-  /* 内联样式：全部规则挂 .zu-sv3-root（V3 卡根，view 分片）或 .zu-sv-portal（body
-   * 级悬停 Portal 容器）作用域，不与 V2 遗留 .zu-hm-* 全局规则互染；档位混底/
-   * 今天描边/焦点描边/ultra 文字修正思路移植 V2 v294/v297 审查结论。静态串无用户
-   * 数据，不需转义。 */
-  function spd3HeatStyle() {
-    return "<style>" +
-      /* ---------- month（.zu3-hm）：7 列周日首列 × --zu-hm-rows 行 ----------
-       * v387 §11.6 行高自适应：wrap 补 display:flex 列链（否则 wrap 塌缩内容高、
-       * grid 的 flex:1 失效），grid 行模板 minmax(0,1fr) 均分可用高——4/5/6 周均
-       * 填满容器、无底部大空白；补位格/未来格同属网格轨道同步拉伸。格内容顶对齐、
-       * 速度值在日号下方剩余空间垂直居中（margin:auto 0），行高变化时布局不散。 */
-      ".zu-sv3-root .zu3-hm{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}" +
-      /* §15.2（v391 审查 M1）：热力内层根类 zu-sv-chart 命中 06 分片 V2 基础规则
-       * （.zu-sv-chart{border+padding+radius}，无 .zu-sv-root 作用域全文档生效）——
-       * V3 卡外层 [data-sv3-chart] 已有边界，内层再镶一圈=双重边框+24px 水平内距；
-       * 此处只中和盒壳（border/padding/radius），flex 列链仍由 V2 规则承担 */
-      ".zu-sv3-root .zu-sv-chart{border:0;padding:0;border-radius:0}" +
-      ".zu-light .zu-sv3-root .zu-sv-chart{border-color:rgba(0,0,0,0)}" +
-      /* §15.3（v391）：wrap 垂直居中——行高帽封顶后剩余空间上下均分（周头+网格作为
-       * 整组居中，列对齐保持）；行多无剩余时等同顶排（行为不变） */
-      ".zu-sv3-root .zu3-hm .zu-sc-wrap,.zu-sv3-root .zu3-cal .zu-sc-wrap{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center}" +
-      ".zu-sv3-root .zu3-hm-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:4px;" +
-        "text-align:center;font-size:9px;line-height:12px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      /* §15.3（v391）：行高帽 84px——flex:1 增长封顶 rows×84（行高 ≤84），2–3 行稀疏
-       * 跨度格不再拉成巨高（巨大空白网格根因=minmax(0,1fr) 无上限吃满容器）；行多时
-       * 可用高低于帽，行为与既有 flex 填满一致 */
-      ".zu-sv3-root .zu3-hm-grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));" +
-        "grid-template-rows:repeat(var(--zu-hm-rows,5),minmax(0,1fr));gap:6px;" +
-        "max-height:calc(var(--zu-hm-rows,5)*84px)}" +
-      ".zu-sv3-root .zu3-hm-grid .zu3-v{margin:auto 0}" +
-      ".zu-sv3-root .zu-hm-pad{display:block;min-height:1px}" +
-      ".zu-sv3-root .zu-hm-cell{position:relative;display:flex;flex-direction:column;justify-content:space-between;" +
-        "min-width:0;min-height:0;box-sizing:border-box;border-radius:7px;padding:3px 4px;" +
-        "background:rgba(255,255,255,.045);-webkit-text-fill-color:initial}" +
-      ".zu-light .zu-sv3-root .zu-hm-cell{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-hm-cell::before{content:none}" +
-      ".zu-sv3-root .zu-hm-cell.zu-hm-void{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-hm-cell.zu-hm-fut{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));opacity:.7;background:rgba(255,255,255,.02)}" +
-      ".zu-light .zu-sv3-root .zu-hm-cell.zu-hm-fut{background:rgba(0,0,0,.02)}" +
-      /* 有记录日：档位色 22% 混卡片底（V2 v294 对比度结论沿用）；今天=1.5px 内描边 */
-      ".zu-sv3-root .zu-hm-cell.zu-hm-data{background:color-mix(in srgb,currentColor 22%,var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b)))}" +
-      ".zu-sv3-root .zu-hm-cell.zu-hm-today{box-shadow:inset 0 0 0 1.5px var(--color-popover-border,rgba(255,255,255,.4))}" +
-      ".zu-sv3-root .zu-hm-cell:hover{filter:brightness(1.07)}" +
-      ".zu-sv3-root .zu-hm-cell:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-root .zu3-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:2px;min-height:0}" +
-      ".zu-sv3-root .zu3-d{flex:0 0 auto;font-size:8px;line-height:1;font-weight:500;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu3-v{flex:0 0 auto;font-size:9px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;" +
-        "color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fff));white-space:nowrap;overflow:hidden}" +
-      /* ---------- hist（.zu3-hh）：行=星期 7 行、列=周（column-major），横滚 ----------
-       * v387 §11.6 列宽帽：minmax(34px,64px) 取代无限 1fr——短跨度（≤26 周）列数少
-       * 时不再把少数周列拉成超宽格。v388 §12.6 列数分档对齐：≤14 列（短历史）根挂
-       * zu3-hh-c，cols/grid 两容器同规则 justify-content:center（两容器同 width:100%
-       * 同 justify → 列头与数据网格轨道逐列对齐保持；时间轴左→右语义保留在列序内，
-       * 推翻 v387「列少左对齐」旧结论——宽卡下短历史左对齐留整块右侧空白）；
-       * >14 列不挂类维持 flex-start（长历史铺满容器，左对齐才有横滚意义）。
-       * >26 周切 .zu3-hh-mo 月粒度：每列=日历月竖条格（grid-row:1/8 跨满 7 行，
-       * 星期行首标签列在月分支不渲染），列宽下限放宽到 18px（19 月列 ×64px 上限仍
-       * 会超容器，18px 下限 + flex-start 左对齐下 19 列 ≈ (容器-缝隙)/19 ≈ 29px 铺满
-       * 无横滚），月列 ≤14 的短月史同挂 zu3-hh-c 居中，min-width 同步放宽（21=18+gap3）。 */
-      ".zu-sv3-root .zu3-hh{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}" +
-      ".zu-sv3-root .zu3-hh-body{flex:1;min-height:0;display:flex;gap:6px;min-width:0}" +
-      ".zu-sv3-root .zu3-hh-wds{flex:0 0 auto;display:grid;grid-template-rows:repeat(7,1fr);gap:3px;padding-top:20px;" +
-        "font-size:9px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu3-hh-wds span{display:flex;align-items:center;white-space:nowrap}" +
-      ".zu-sv3-root .zu3-hh-scroll{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}" +
-      ".zu-sv3-root .zu3-hh-cols,.zu-sv3-root .zu3-hh-grid{width:100%;max-width:100%;min-width:calc(var(--zu3-cols,1)*37px)}" +
-      ".zu-sv3-root .zu3-hh-cols{display:grid;grid-template-columns:repeat(var(--zu3-cols,1),minmax(34px,64px));" +
-        "gap:3px;height:14px;margin-bottom:3px}" +
-      ".zu-sv3-root .zu3-cl{grid-row:1;text-align:center;font-size:8px;line-height:14px;white-space:nowrap;" +
-        "font-variant-numeric:tabular-nums;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu3-cl.zu3-cl-mo{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fff));font-weight:600}" +
-      ".zu-sv3-root .zu3-hh-grid{flex:1;min-height:0;display:grid;grid-auto-flow:column;" +
-        "grid-template-rows:repeat(7,minmax(0,1fr));grid-auto-columns:minmax(34px,64px);gap:3px;" +
-        "justify-content:flex-start}" +
-      /* v388 §12.6 短历史居中：仅 ≤14 列时 builder 在根挂 zu3-hh-c（特异性 0,3,0 高于
-       * 上行 0,2,0 的 flex-start）；cols 与 grid 同规则同步居中，列头/数据轨道逐列对齐 */
-      ".zu-sv3-root .zu3-hh-c .zu3-hh-cols,.zu-sv3-root .zu3-hh-c .zu3-hh-grid{justify-content:center}" +
-      ".zu-sv3-root .zu3-hh-mo .zu3-hh-cols,.zu-sv3-root .zu3-hh-mo .zu3-hh-grid{min-width:calc(var(--zu3-cols,1)*21px)}" +
-      ".zu-sv3-root .zu3-hh-mo .zu3-hh-cols{grid-template-columns:repeat(var(--zu3-cols,1),minmax(18px,64px))}" +
-      ".zu-sv3-root .zu3-hh-mo .zu3-hh-grid{grid-auto-columns:minmax(18px,64px)}" +
-      ".zu-sv3-root .zu3-hh-mo .zu3-hh-grid .zu-hm-cell{grid-row:1/8;justify-content:flex-start}" +
-      ".zu-sv3-root .zu3-hh-mo .zu3-hh-grid .zu3-v{margin:auto 0}" +
-      ".zu-sv3-root .zu3-hh-grid .zu-hm-cell{border-radius:4px;padding:2px 3px;justify-content:flex-end;gap:1px}" +
-      /* v384 S6-MAJOR1：V2 的 .zu-hm-hist .zu-sc-wrap flex 列链未随 V3 类名迁移——
-       * wrap 塌缩到内容高，grid 的 minmax(0,1fr) 行随之压扁（S6 实测 gridH 122 vs 307） */
-      ".zu-sv3-root .zu3-hh .zu-sc-wrap{flex:1;min-height:0;width:100%;display:flex;flex-direction:column}" +
-      /* v384 S6-MAJOR2：hist 空日格补底色（否则周五/周六整行视觉消失） */
-      ".zu-sv3-root .zu3-hh-grid .zu-hm-cell.zu-hm-void{background:rgba(255,255,255,.04)}" +
-      ".zu-light .zu-sv3-root .zu3-hh-grid .zu-hm-cell.zu-hm-void{background:rgba(0,0,0,.045)}" +
-      /* v384 S6-MINOR3：V3 图表横滚条隐藏（06 旧规则只匹配 .zu-sv-chart） */
-      ".zu-sv3-root .zu3-hh .zu-sc-wrap::-webkit-scrollbar,.zu-sv3-root .zu3-hm .zu-sc-wrap::-webkit-scrollbar{display:none}" +
-      /* ---------- v389 §13.4 hist ≤6 天紧凑日卡（.zu3-dc）：横排日期卡 ----------
-       * 复用 .zu-hm-cell 基座（宿主 mouseover/focus/keydown 委托按该类+data-i 命中，
-       * 零宿主改动）；卡级覆写：min 120px / flex 1 1 0 / 帽 160px，wrap 允许 7 天在
-       * 窄窗折两行；justify/align-content center=居中分布（spec §13.4）。速度大字
-       * .zu3-dcv 不设 color——继承卡上档位类的 currentColor，color-mix 混底（既有
-       * .zu-hm-data 规则）与速度字同源一色；无记录卡走 .zu-hm-void 灰。 */
-      ".zu-sv3-root .zu3-dc{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}" +
-      ".zu-sv3-root .zu3-dc .zu-sc-wrap{flex:1;min-height:0;display:flex;flex-direction:column}" +
-      ".zu-sv3-root .zu3-dc-grid{flex:1;min-height:0;display:flex;flex-wrap:wrap;gap:6px;" +
-        "justify-content:center;align-content:center;align-items:stretch}" +
-      /* §15.3（v391）：卡高帽 150px——1–2 天历史不再整卡拉高成巨卡（容器居中已就位） */
-      ".zu-sv3-root .zu3-dc-grid .zu-hm-cell{flex:1 1 0;min-width:120px;max-width:160px;max-height:150px;box-sizing:border-box;" +
-        "border-radius:9px;padding:8px 10px;gap:2px}" +
-      ".zu-sv3-root .zu3-dchd{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}" +
-      ".zu-sv3-root .zu3-dcd{font-size:15px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;" +
-        "color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fff))}" +
-      ".zu-sv3-root .zu3-dcw{font-size:9px;line-height:1.2;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu3-dcv{font-size:18px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;" +
-        "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      /* v395 §18.2：.zu3-dcnone「无记录」轻字退役——空日只留日期/星期+低对比底 */
-      /* ---------- v391 §15.3 hist 7–60 天七列日历式（.zu3-cal）----------
-       * 与 month 组件同构复用（spec §14.3：span 代替当月）：周头 .zu3-hm-week、网格
-       * .zu3-hm-grid、格基座 .zu-hm-cell* 与档位混底/今天描边/模型点各规则全挂
-       * .zu-sv3-root 作用域（不绑 .zu3-hm 根类），日历根只补 flex 链与字号覆写。
-       * 列宽=repeat(7,minmax(0,1fr)) 满幅：7 列天然均分容器宽（606px 内容宽每列
-       * ≈81px），这是消除周列式「列帽 64px+居中」两侧大空白的机制（37 天=6 周列
-       * 两侧各 ~100px 空白的 P0 截图根因）；行高=--zu-hm-rows 同款变量（2–6 行
-       * flex 填满，v387 §11.6 month 结论沿用）。速度值 .zu3-cv 不设 color（把
-       * .zu3-v 的前景白覆写为 inherit）——继承格上档位类 currentColor，档位色大字
-       * 与混底同源一色（day-card .zu3-dcv v389 对比度结论沿用）；v395 §18.2 起空日
-       * 不再渲染「无记录」轻字（只留日号+低对比底），.zu3-cnone 类退役。 */
-      ".zu-sv3-root .zu3-cal{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}" +
-      /* (.zu3-cal .zu-sc-wrap 的 flex 列链已并入 §15.3 居中合并规则，旧重复行删除) */
-      ".zu-sv3-root .zu3-cal .zu3-cv{font-size:12px;color:inherit}" +
-      /* v395 §18.1 紧凑日历（8–21 天）：行高帽 56px（完整日历 84px）+更紧 gap+小格内距
-       * ——真正压缩短历史高度（场景 A 12 天 2–3 行不再留大空白），与 22–63 完整日历
-       * 形成可测的视觉档位差异，不只是空类名。 */
-      ".zu-sv3-root .zu3-cal-dense .zu3-hm-grid{max-height:calc(var(--zu-hm-rows,5)*56px);gap:4px}" +
-      ".zu-sv3-root .zu3-cal-dense .zu3-hm-week{gap:4px;margin-bottom:2px}" +
-      ".zu-sv3-root .zu3-cal-dense .zu-hm-cell{padding:2px 3px}" +
-      /* ---------- 共用：模型色点 / 空态（图例行样式已随 v388 §12.6 删除） ---------- */
-      ".zu-sv3-root .zu3-mdots,.zu-sv-portal .zu3-mdots{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto}" +
-      ".zu-sv3-root .zu3-mdot,.zu-sv-portal .zu3-mdot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:0 0 auto}" +
-      ".zu-sv3-root .zu3-mmore,.zu-sv-portal .zu3-mmore{font-size:7px;line-height:1;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu3-empty{flex:1;display:flex;align-items:center;justify-content:center;" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:11px}" +
-      /* ---------- 日悬停卡（body 级 Portal 内，.zu-sv3-card 全自持样式） ---------- */
-      ".zu-sv-portal .zu-sv3-card{box-sizing:border-box;min-width:180px;max-width:260px;padding:8px 10px;border-radius:10px;" +
-        "background:var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b));border:1px solid var(--color-popover-border,rgba(255,255,255,.14));" +
-        "box-shadow:0 6px 24px rgba(0,0,0,.35);font-size:10px;line-height:1.5;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e9edf4))}" +
-      ".zu-sv-portal .zu-sv3-crow{display:flex;align-items:baseline;gap:6px;padding:1px 0}" +
-      ".zu-sv-portal .zu-sv3-crow>span{flex:0 0 auto;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv-portal .zu-sv3-chead{font-weight:600;margin-bottom:2px}" +
-      ".zu-sv-portal .zu-sv3-chead b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-sv-portal .zu-sv3-mrow{gap:5px}" +
-      ".zu-sv-portal .zu-sv3-mname{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}" +
-      ".zu-sv-portal .zu-sv3-mtn{flex:0 0 auto;font-style:normal;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv-portal .zu-sv3-mtps{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}" +
-      ".zu-sv-portal .zu-sv3-capped{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      /* v457：日/月悬停卡 Token 总消耗行——数值一行不折，拆分作次行小字 */
-      ".zu-sv-portal .zu-sv3-ctok{white-space:nowrap;font-variant-numeric:tabular-nums}" +
-      ".zu-sv-portal .zu-sv3-ctok small{display:block;font-size:9px;font-weight:400;" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      /* ---------- v457 §25：数值贴右 + token 行 + 按格分档（高与宽） ----------
-       * 贴右：速度值（裸 .zu3-v / 日卡 .zu3-dcv / 值组 .zu3-vwrap）一律贴格右缘，
-       * 日号仍左上、模型点仍右上。值组=速度+token 两行列内右对齐；组的垂直位置沿
-       * 用各形态裸值的既有规则（日历格=margin:auto 0 在日号下方剩余空间居中、周列
-       * 格=贴底、日卡=space-between），故 margin 与两条既有 .zu3-v{margin:auto 0}
-       * 规则一一对应。token 行只在 tok 精确已知时产出，次要灰等宽数字。 */
-      ".zu-sv3-root .zu3-v,.zu-sv3-root .zu3-dcv{align-self:flex-end;text-align:right}" +
-      ".zu-sv3-root .zu3-vwrap{flex:0 0 auto;min-width:0;display:flex;flex-direction:column;align-items:flex-end;text-align:right}" +
-      ".zu-sv3-root .zu3-hm-grid .zu3-vwrap,.zu-sv3-root .zu3-hh-mo .zu3-hh-grid .zu3-vwrap{margin:auto 0}" +
-      ".zu-sv3-root .zu3-tk{flex:0 0 auto;max-width:100%;font-size:8px;line-height:1.15;font-weight:500;" +
-        "font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu3-cal .zu3-tk{font-size:9px}" +
-      ".zu-sv3-root .zu3-hh-grid .zu3-tk{font-size:7px}" +
-      /* 分档：日历格（.zu3-hm-grid，本月/全部日历共用，名 zu3hc）与周/月列格
-       * （.zu3-hh-grid，名 zu3hw）各设为尺寸容器——两种网格的行列轨道恒
-       * minmax(0,1fr)/固定上下限，格尺寸由轨道定、不受内容影响，size containment
-       * 不改轨道尺寸；日卡（.zu3-dc-grid，内容定高）不设容器。容器查询按格的内容盒
-       * 计高宽（格高减内距）。速度永远保留：缩字只作用于带 token 行的值组（.zu3-vwrap
-       * 内——无 token 的格观感不变），且限 token 可显示的高宽区间（与隐藏区间共边界，
-       * 不出「token 被藏、速度却已缩」的两种字号）；格太矮或太窄时 token 行整行隐藏。
-       * 宽度线两种容器不同（spec §25.2 宽度线修正），都按各形态实际写法的实测自然宽
-       * 定档、每档留 ≥1.4px 余量。日历格用全文写法——「1234.57万」在 9px/7px/6.5px 下
-       * 47.8/37.8/35.3px：≥49.5px 跟随高度档字号，39.5~49.5px 降到 7px，36.8~39.5px
-       * 降到 6.5px，<36.8px 隐藏（高 ≤33px 的矮格在宽 ≥36.8px 时不受宽度档影响，恒 6.5px；首版一条
-       * 30px 线，窄窗 620~700px 下 token 被裁成省略号）。周列/月列格走紧凑写法——「123.4万」在 7px/6.5px/6px 下 28.4/26.5/
-       * 24.5px，「1234万」再窄 2.4px：≥30px 用 7px、28~30px 用 6.5px、26~28px 用 6px、
-       * <26px 隐藏。周列 ≥16 列横向滚动后列宽钉在 34px（内容宽 28.2px）、月列 17/18 列
-       * 内容宽 28.4/26.3px，沿用日历格的隐藏线会把这些常见历史长度的 token 行全藏；
-       * 月列 19 列（内容宽 24.4px）仍放不下，隐藏。
-       * 阈值=真实 Electron 夹具实测（spec §25.2）：日历格内容高 45.4/35.8/29（5/6/7
-       * 行，日号行占 8px）；周列格无日号行（头部仅模型点 ≤6px），速度缩字线比日历格
-       * 低 8px、隐藏线低 5px。
-       * 边界不留缝（合并前审查实测，ZCode 4.0.0 = Electron 44 / Chrome 152 与夹具
-       * Electron 45 同）：隐藏条件写成范围查询 `(width < Npx)`——N 以下恒隐藏、N 起不
-       * 隐藏；缩字档下界会提前约 2/128px 为真，这段重叠由排在后面的隐藏规则胜出。上界
-       * 若写成 `(max-width:N-0.1px)`，落在 (N-0.1, N) 里的格既不隐藏也不缩字，token 按
-       * 原字号显示后被裁成省略号；写成 N-0.0001px 更糟——引擎对 max-/min- 的比较有约
-       * 1/64px 的容差，`max-width:25.9999px` 会连 26px 的格一起隐藏。 */
-      ".zu-sv3-root .zu3-hm-grid .zu-hm-cell{container-type:size;container-name:zu3hc}" +
-      ".zu-sv3-root .zu3-hh-grid .zu-hm-cell{container-type:size;container-name:zu3hw}" +
-      /* v465（spec §26）：宽裕格放大档——本月/全部日历格数字四周有多余间隙时适当放大
-       * 速度与 token（用户截图：5 行月历格 84.2/2.53亿 的 9px/8px 小字与大块留白）。
-       * 只有 min- 下限：除 39.0px 共享端点外与缩字档（带上界）和隐藏线（<N）范围
-       * 不交，不存在「放大档把矮格抬回去」的源序问题；39px 下界取最高缩字带
-       * （26.5~39px）的上界衔接，恰在 39.0px 两档同命中时 token 靠源序落缩字档 7px、
-       * 速度仍取放大档 14px（混合态仅 1/64px 容差窗口，竖直可容纳）。
-       * 速度两形态选择器都重述（.zu3-cal .zu3-cv 特异性更高）、token 同理；6 行月历
-       * （内容高 35.8px）留在缩字带不放大；周列/月列（zu3hw）与日卡不参与。阈值与
-       * 自然宽实测见 spec §26。 */
-      "@container zu3hc (min-width:56px) and (min-height:39px){" +
-        ".zu-sv3-root .zu3-v,.zu-sv3-root .zu3-cal .zu3-cv{font-size:14px}" +
-        ".zu-sv3-root .zu3-tk,.zu-sv3-root .zu3-cal .zu3-tk{font-size:10px}}" +
-      "@container zu3hc (max-height:39px) and (min-height:26.5px) and (min-width:36.8px){" +
-        ".zu-sv3-root .zu3-tk,.zu-sv3-root .zu3-cal .zu3-tk{font-size:7px}}" +
-      "@container zu3hw (max-height:25px) and (min-height:21.5px) and (min-width:26px){" +
-        ".zu-sv3-root .zu3-vwrap .zu3-v{font-size:8px}" +
-        ".zu-sv3-root .zu3-hh-grid .zu3-tk{font-size:6.5px}}" +
-      /* 窄格宽度档：与高度缩字档同特异性，靠源序取胜。日历格的矮格高度档（≤33px，token
-       * 6.5px 并缩速度）排在宽度档之后——矮格的竖直余量按 6.5px 标定，不能被宽度档的
-       * 7px 抬回去；每格最终取到的是各命中档里最小的字号 */
-      "@container zu3hc (width >= 39.5px) and (width < 49.5px){" +
-        ".zu-sv3-root .zu3-tk,.zu-sv3-root .zu3-cal .zu3-tk{font-size:7px}}" +
-      "@container zu3hc (width >= 36.8px) and (width < 39.5px){" +
-        ".zu-sv3-root .zu3-tk,.zu-sv3-root .zu3-cal .zu3-tk{font-size:6.5px}}" +
-      "@container zu3hc (max-height:33px) and (min-height:26.5px) and (min-width:36.8px){" +
-        ".zu-sv3-root .zu3-vwrap .zu3-v{font-size:8px}" +
-        ".zu-sv3-root .zu3-cal .zu3-vwrap .zu3-cv{font-size:10px}" +
-        ".zu-sv3-root .zu3-tk,.zu-sv3-root .zu3-cal .zu3-tk{font-size:6.5px}}" +
-      "@container zu3hw (width >= 28px) and (width < 30px){.zu-sv3-root .zu3-hh-grid .zu3-tk{font-size:6.5px}}" +
-      "@container zu3hw (width >= 26px) and (width < 28px){.zu-sv3-root .zu3-hh-grid .zu3-tk{font-size:6px}}" +
-      "@container zu3hc (height < 26.5px){.zu-sv3-root .zu3-tk{display:none}}" +
-      "@container zu3hc (width < 36.8px){.zu-sv3-root .zu3-tk{display:none}}" +
-      "@container zu3hw (height < 21.5px){.zu-sv3-root .zu3-tk{display:none}}" +
-      "@container zu3hw (width < 26px){.zu-sv3-root .zu3-tk{display:none}}" +
-      "</style>";
-  }
-  /* 本月日历热力（spec §5 month 行）：数据源=an.daysGrid（core 已产当月全日格集，
-   * agg=null=空日/未来日，铺格由本层区分）。网格=7 列周日首列 × ceil((首日星期+
-   * 天数)/7) 行；补位格（邻月占位）不可交互、未来日 aria-hidden 遮罩、无记录灰、
-   * 有记录挂档位类（混底走 CSS）、今天描边。格内容=日号+日均速度（一位小数），
-   * 右上模型点见 spd3DotsHTML。头图 sub=聚合粒度说明（模型身份说明走悬停卡构成行）。
-   * role=grid/row（display:contents 保网格布局）/gridcell；data-i=daysGrid 日序，
-   * 悬停重编按同序取日出卡。 */
-  function spd3MonthHTML(an, hoverIdx, o) {
-    SPD_PORTAL = "";
-    if (!an || !an.daysGrid || !an.daysGrid.length) return "";
-    var d0 = spdDate(Date.now());
-    var todayStart = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime();
-    var grid = an.daysGrid, nDays = grid.length;
-    var lead = new Date(grid[0].t0).getDay();   /* 周日=0 → 首列周日对齐 */
-    var rows = Math.ceil((lead + nDays) / 7);
-    var single = !!(an.perModel && an.perModel.length === 1);
-    var meta = spd3DayMeta(an.pool);
-    var flat = [], i, tabSet3 = false;   /* v384 M1：roving tabindex——每网格首格 0 其余 -1 */
-    for (i = 0; i < lead; i++) flat.push('<i class="zu-hm-pad" aria-hidden="true"></i>');
-    for (i = 0; i < nDays; i++) {
-      var g = grid[i], agg = g.agg || null;
-      var future = g.t0 > todayStart, today = g.t0 === todayStart;
-      var dn = spdDate(g.t0).getDate();
-      var cls = "zu-hm-cell";
-      if (future) cls += " zu-hm-fut";
-      else if (agg) { cls += " zu-hm-data"; var bd = tpsBand(agg.v); if (bd) cls += " " + bd.cls; }
-      else cls += " zu-hm-void";
-      if (today) cls += " zu-hm-today";
-      var head = '<span class="zu3-hd"><span class="zu3-d">' + dn + "</span>" + spd3DotsHTML(agg, single) + "</span>";
-      if (future) {
-        /* 未来日=遮罩占位：aria-hidden 不进读数、无 tabindex 不进 Tab 序（结构上仍
-         * 是 gridcell 保日历完整），绝不伪造速度 */
-        flat.push('<div class="' + cls + '" role="gridcell" aria-hidden="true" data-i="' + i + '">' + head + "</div>");
-      } else if (agg) {
-        flat.push('<div class="' + cls + '" role="gridcell" tabindex="' + (tabSet3 ? "-1" : "0") + '" data-i="' + i +
-          '" aria-label="' + spdEsc(spd3CellAria(g.t0, agg, o)) + '">' + head +
-          spd3ValHTML("zu3-v", agg.v, spd3TokTxt(agg, o)) + "</div>");
-        tabSet3 = true;
-      } else {
-        flat.push('<div class="' + cls + '" role="gridcell" data-i="' + i +
-          '" aria-label="' + spdEsc(spd3CellAria(g.t0, null)) + '">' + head + "</div>");
-      }
-    }
-    /* 悬停日卡经 SPD_PORTAL 侧信道（空日/未来日/越界序号不出卡=保持空串）；
-     * b=min(次日零点, now)：今天=进行中（卡显「截至 HH:mm」），已结束日=全天 */
-    if (hoverIdx >= 0 && hoverIdx < nDays && grid[hoverIdx] && grid[hoverIdx].agg)
-      SPD_PORTAL = spd3DayCardHTML({ t: grid[hoverIdx].t0, b: Math.min(grid[hoverIdx].t1, Date.now()),
-        agg: grid[hoverIdx].agg, tn: meta.tnByDay[grid[hoverIdx].t0] || null, di: hoverIdx }, o);
-    var body = "";
-    for (var r2 = 0; r2 < rows; r2++)
-      body += '<div role="row" style="display:contents">' + flat.slice(r2 * 7, r2 * 7 + 7).join("") + "</div>";
-    return '<div class="zu-speed-chart zu-sv-chart zu3-hm">' + spd3HeatStyle() +
-      /* v479：月历弹层开态透传给月份胶囊的 aria-expanded（spec §28.4） */
-      spd3ChartHeadHTML(an, SPD_L("按日聚合", "aggregated by day"), { mpopOpen: !!(o && o.mpopOpen) }) +
-      '<div class="zu-sc-wrap"><div class="zu3-hm-week">' + spd3WeekRow() + "</div>" +
-      '<div class="zu3-hm-grid" role="grid" style="--zu-hm-rows:' + rows + '">' + body + "</div></div></div>";
-  }
-  /* 全部历史热力（spec §5 all 行 + §11.6 v387 月聚合）：行=星期（周日..周六，与列首
-   * 周日对齐，同 V2 hist）、列=周（列头=周起始 MM/DD；跨月首列加亮——MM/DD 自带月
-   * 份；>14 列时隔列显标签防挤，首列恒显）；周列数 >SPD3_HIST_MONTH_COLS(26) 切月
-   * 粒度（每列=日历月竖条格、列头 YYYY/MM、副题「按月聚合」，取代原 spec §5 的
-   * 110 列硬帽——月聚合后 550 日 ≤19 列天然无横滚，不再取最近 N 列丢数据）。
-   * 数据源=an.items 日桶（core 已合并 speed_days+晚于覆盖末日的轮表行，无重叠无遗
-   * 漏）；sd 仅用于截断披露（spec §1.2，N=days 长度，core 的 an.notice 同源提示由
-   * 通知行承载）。窗口=首数据日 → 今天（今天无数据=灰格照画；长空档如实显示空日，
-   * 空=无数据）；日粒度 cell 列宽 min ~34px、帽 64px，超出容器宽经 .zu-sc-wrap 横
-   * 滚（data-sv-end 供宿主首开滚到最新），列数经 --zu3-cols 下发。column-major 填
-   * 格（一列=一周/月，V2 v292 复验教训），role=grid/row/gridcell，data-i=本视图序
-   * （日粒度=日序、月粒度=月序，平铺顺序，补位不占号）。 */
-  function spd3HistHTML(an, sd, hoverIdx, o) {
-    SPD_PORTAL = "";
-    if (!an || !Array.isArray(an.items)) return "";
-    var todayStart = spdBucket(Date.now(), "day");
-    var byDay = {}, first = Infinity;
-    for (var i = 0; i < an.items.length; i++) {
-      var it = an.items[i];
-      if (!it.empty && it.a) { byDay[it.a] = it; if (it.a < first) first = it.a; }
-    }
-    var truncTxt = (sd && sd.truncated && sd.days && typeof sd.days.length === "number")
-      ? SPD_L(" · 已截断 · 仅显示最近 " + sd.days.length + " 天",
-        " · truncated · last " + sd.days.length + " days only") : "";
-    if (first === Infinity)
-      return '<div class="zu-speed-chart zu-sv-chart zu3-hh">' + spd3HeatStyle() +
-        spd3ChartHeadHTML(an, SPD_L("按日聚合", "aggregated by day") + truncTxt) + '<div class="zu3-empty">' +
-        SPD_L("暂无有效速度记录", "no rated speed data yet") + "</div></div>";
-    var single = !!(an.perModel && an.perModel.length === 1);
-    var meta = spd3DayMeta(an.pool);
-    /* ---- v389 §13.4 覆盖跨度 ≤6 自然日 → 紧凑日卡形态（spd3DayCardsHTML） ----
-     * 判定轴=「池时间轴」：首日读 an.axisA（v389：core 未筛选原始池时间轴——
-     * spanA 随筛选收缩会让形态在日卡/周网格间跳变，PRD 5.5 时间轴稳定），
-     * 老帧缺 axisA 退化读 an.spanA，再缺回退 items 首日（旧行为轴）；轴末=
-     * 取大者(今天, an.axisB/spanB 所在日)=今天（见下方钳制注释）。日历跨度=轴末−首日+1
-     * 天（Math.round 折算 DST 23h/25h 日，口径同下方 totalDays）；≤6 切日卡，7+
-     * 天走既有周网格/月聚合（两既有分支零改动）。着色仍按筛选（byDay 已是筛选后
-     * 桶），跨度判定与筛选无关的语义由 axis 轴承载。 */
-    var spanA0 = first, spanB0 = todayStart;
-    var axisSrcA = (typeof an.axisA === "number" && isFinite(an.axisA) && an.axisA > 0) ? an.axisA : an.spanA;
-    if (typeof axisSrcA === "number" && isFinite(axisSrcA) && axisSrcA > 0) {
-      var sa3 = spdDate(axisSrcA);
-      spanA0 = new Date(sa3.getFullYear(), sa3.getMonth(), sa3.getDate()).getTime();
-    }
-    var axisSrcB = (typeof an.axisB === "number" && isFinite(an.axisB) && an.axisB > 0) ? an.axisB : an.spanB;
-    if (typeof axisSrcB === "number" && isFinite(axisSrcB) && axisSrcB > 0) {
-      var sb3 = spdDate(axisSrcB);
-      spanB0 = new Date(sb3.getFullYear(), sb3.getMonth(), sb3.getDate()).getTime();
-    }
-    if (spanA0 > todayStart) spanA0 = todayStart;   /* 时钟异常守卫：首日不晚于今天 */
-    /* 轴末=取大者(今天, 末日日)：池行恒历史/当日，末日日零点不晚于今天，取大者恒
-     * 今天——今天无记录也出灰卡（周网格「今天无数据=灰格照画」同口径）；外层 min
-     * 钳卫异常未来值（周网格对 ds>todayStart 一律补位不铺格）。 */
-    spanB0 = Math.min(Math.max(spanB0, todayStart), todayStart);
-    var coverDays = Math.round((spanB0 - spanA0) / 864e5) + 1;
-    /* v395 §18.1 活跃天数只做密度披露，绝不裁时间轴（axis 未筛选池已定跨度） */
-    var activeDays = 0;
-    for (var ad in byDay) if (byDay.hasOwnProperty(ad) && byDay[ad] && byDay[ad].v > 0) activeDays++;
-    var layout = spd3SelectHistoryLayout({ spanDays: coverDays, activeDays: activeDays });
-    var axis3 = { byDay: byDay, single: single, meta: meta,
-      start: spanA0, end: spanB0, todayStart: todayStart, truncTxt: truncTxt + layout.sub,
-      dense: layout.dense };
-    if (layout.mode === "daycards")
-      return spd3DayCardsHTML(an, hoverIdx, o, axis3);
-    if (layout.mode === "cal")
-      return spd3CalHTML(an, hoverIdx, o, axis3);
-    /* 落到 hh：下方周列/月聚合既有分支零改动（判定轴同 axisA/spanA，形态不随筛选跳变） */
-    var fd0 = spdDate(first);
-    var fy = fd0.getFullYear(), fmo = fd0.getMonth(), fd = fd0.getDate();
-    var totalDays = Math.round((todayStart - first) / 864e5) + 1;
-    /* 网格起点=首数据日所在周的周日（行 r=0 恒周日，与 wds 行首标签对齐，V2 v292
-     * column-major 教训沿用）；首数据日周中的偏移补位由 ds<first 分支产出 */
-    var lead = new Date(fy, fmo, fd).getDay();
-    var cols = Math.ceil((lead + totalDays) / 7);
-    /* ---- 月粒度分支（spec §11.6/PRD 7.2，v387）：周列数 >26 切日历月聚合 ----
-     * 每列=月竖条格（grid-row:1/8 跨满 7 行，column-major 行结构保留、星期行首标签
-     * 列不渲染——月粒度无星期语义）；月 v=Σout÷Σms 加权（spd3MonthBuckets，绝不
-     * 算术平均）、days=有记录天数、n=Σ请求；列范围=首数据月 → 当前月连续铺列，
-     * 无数据月=灰条如实显示（空=无数据）。列头=YYYY/MM（首列与跨年 1 月列带年并
-     * 加亮 zu3-cl-mo）；550 日 ≤19 月列、session/project 更长历史按月铺列也无横滚
-     * （18px 下限竖条格，见 spd3HeatStyle .zu3-hh-mo 段）。roving tabindex/空月
-     * aria 纪律同日粒度。 */
-    if (cols > SPD3_HIST_MONTH_COLS) {
-      var months = spd3MonthBuckets(an.items, meta.capByDay);
-      var byMk = {};
-      for (var mi2 = 0; mi2 < months.length; mi2++) byMk[months[mi2].y * 12 + months[mi2].mo] = months[mi2];
-      var dNow2 = spdDate(Date.now());
-      var firstMk = months.length ? months[0].y * 12 + months[0].mo : dNow2.getFullYear() * 12 + dNow2.getMonth();
-      var lastMk = dNow2.getFullYear() * 12 + dNow2.getMonth();
-      var moCols = Math.max(1, lastMk - firstMk + 1);
-      var moFlat = [], moLabels = "", tabMo = false;
-      for (var w2 = 0; w2 < moCols; w2++) {
-        var mk2 = firstMk + w2, my = Math.floor(mk2 / 12), mmo = mk2 - my * 12;
-        var withYear = w2 === 0 || mmo === 0;   /* 首列与跨年 1 月列带年并加亮 */
-        moLabels += '<span class="zu3-cl' + (withYear ? " zu3-cl-mo" : "") + '" style="grid-column:' + (w2 + 1) + '">' +
-          (withYear ? my + "/" : "") + spd2(mmo + 1) + "</span>";
-        var mb3 = byMk[mk2] || null, hasMo = !!(mb3 && mb3.v > 0);
-        var clsMo = "zu-hm-cell " + (hasMo ? "zu-hm-data" : "zu-hm-void");
-        if (hasMo) { var bmo = tpsBand(mb3.v); if (bmo) clsMo += " " + bmo.cls; }
-        var di2 = moFlat.length;
-        var headMo = '<span class="zu3-hd">' + spd3DotsHTML(mb3, single) + "</span>";
-        if (hasMo) {
-          moFlat.push('<div class="' + clsMo + '" role="gridcell" tabindex="' + (tabMo ? "-1" : "0") + '" data-i="' + di2 +
-            '" aria-label="' + spdEsc(spd3MonthAria(mb3, o)) + '">' + headMo +
-            spd3ValHTML("zu3-v", mb3.v, spd3TokTxt(mb3, o, true)) + "</div>");
-          tabMo = true;
-        } else {
-          moFlat.push('<div class="' + clsMo + '" role="gridcell" data-i="' + di2 +
-            '" aria-label="' + spdEsc(spd3MonthAria(mb3 || { y: my, mo: mmo, v: null })) + '">' + headMo + "</div>");
-        }
-      }
-      if (hoverIdx >= 0 && hoverIdx < moCols) {
-        var mb4 = byMk[firstMk + hoverIdx];
-        if (mb4 && mb4.v > 0) SPD_PORTAL = spd3MonthCardHTML(mb4, o);
-      }
-      var moRows = "";
-      for (var r4 = 0; r4 < moFlat.length; r4++)
-        moRows += '<div role="row" style="display:contents">' + moFlat[r4] + "</div>";
-      /* §12.6 短月史居中：moCols ≤14 时根挂 zu3-hh-c（cols/grid 同规则居中），
-       * >14 列维持 flex-start（月聚合长史铺满容器） */
-      return '<div class="zu-speed-chart zu-sv-chart zu3-hh zu3-hh-mo' + (moCols <= 14 ? " zu3-hh-c" : "") +
-        '">' + spd3HeatStyle() +
-        spd3ChartHeadHTML(an, SPD_L("按月聚合", "aggregated by month") + axis3.truncTxt) +
-        '<div class="zu3-hh-body">' +
-        '<div class="zu-sc-wrap" data-sv-end="1"><div class="zu3-hh-scroll">' +
-        '<div class="zu3-hh-cols" style="--zu3-cols:' + moCols + '">' + moLabels + "</div>" +
-        '<div class="zu3-hh-grid" role="grid" style="--zu3-cols:' + moCols + '">' + moRows + "</div>" +
-        "</div></div></div></div>";
-    }
-    var sub = SPD_L("按日聚合", "aggregated by day") + axis3.truncTxt;
-    var labelEvery = cols > 14 ? 2 : 1;
-    var flat = [], days = [], labels = "", lastMo = -1, tabSet3 = false;   /* v384 M1：roving tabindex */
-    for (var w = 0; w < cols; w++) {
-      var cs = new Date(fy, fmo, fd - lead + w * 7);   /* 列头=周起始日（周日） */
-      if (w === 0 || w % labelEvery === 0)
-        labels += '<span class="zu3-cl' + (cs.getMonth() !== lastMo ? " zu3-cl-mo" : "") +
-          '" style="grid-column:' + (w + 1) + '">' + spd2(cs.getMonth() + 1) + "/" + spd2(cs.getDate()) + "</span>";
-      if (cs.getMonth() !== lastMo) lastMo = cs.getMonth();
-      for (var r = 0; r < 7; r++) {
-        var ds = new Date(fy, fmo, fd - lead + w * 7 + r).getTime();   /* Date 构造器推进，DST 安全 */
-        if (ds < first || ds > todayStart) { flat.push('<i class="zu-hm-pad" aria-hidden="true"></i>'); continue; }
-        var it2 = byDay[ds] || null, bd2 = it2 ? tpsBand(it2.v) : null;
-        var di = days.length;
-        /* end=次日零点（Date 构造器日进位，DST 安全）：悬停日卡时间行据此区分
-         * 「全天 / 截至 HH:mm」（今天桶 b 由调用点钳到 now，spec §11.5） */
-        days.push({ t: ds, end: new Date(fy, fmo, fd - lead + w * 7 + r + 1).getTime(),
-          agg: it2, capped: !!meta.capByDay[ds] });
-        var cls2 = "zu-hm-cell " + (it2 ? "zu-hm-data" + (bd2 ? " " + bd2.cls : "") : "zu-hm-void") +
-          (ds === todayStart ? " zu-hm-today" : "");
-        var inner = '<span class="zu3-hd">' + spd3DotsHTML(it2, single) + "</span>";
-        if (it2) {
-          flat.push('<div class="' + cls2 + '" role="gridcell" tabindex="' + (tabSet3 ? "-1" : "0") + '" data-i="' + di +
-            '" aria-label="' + spdEsc(spd3CellAria(ds, it2, o)) + '">' + inner +
-            spd3ValHTML("zu3-v", it2.v, spd3TokTxt(it2, o, true)) + "</div>");
-          tabSet3 = true;
-        }
-        else
-          flat.push('<div class="' + cls2 + '" role="gridcell" data-i="' + di +
-            '" aria-label="' + spdEsc(spd3CellAria(ds, null)) + '">' + inner + "</div>");
-      }
-    }
-    if (hoverIdx >= 0 && days[hoverIdx] && days[hoverIdx].agg)
-      SPD_PORTAL = spd3DayCardHTML({ t: days[hoverIdx].t, b: Math.min(days[hoverIdx].end, Date.now()),
-        agg: days[hoverIdx].agg, capped: days[hoverIdx].capped,
-        tn: meta.tnByDay[days[hoverIdx].t] || null, di: hoverIdx }, o);
-    var rowsHtml = "", nRows = Math.ceil(flat.length / 7);
-    for (var r3 = 0; r3 < nRows; r3++)
-      rowsHtml += '<div role="row" style="display:contents">' + flat.slice(r3 * 7, r3 * 7 + 7).join("") + "</div>";
-    /* §12.6 短历史居中：cols ≤14 时根挂 zu3-hh-c（cols/grid 两容器同步居中，见
-     * spd3HeatStyle 居中规则注释）；>14 列维持 flex-start 左对齐（有横滚意义） */
-    return '<div class="zu-speed-chart zu-sv-chart zu3-hh' + (cols <= 14 ? " zu3-hh-c" : "") +
-      '">' + spd3HeatStyle() +
-      spd3ChartHeadHTML(an, sub) +
-      '<div class="zu3-hh-body"><div class="zu3-hh-wds">' + spd3WeekRow() + "</div>" +
-      '<div class="zu-sc-wrap" data-sv-end="1"><div class="zu3-hh-scroll">' +
-      '<div class="zu3-hh-cols" style="--zu3-cols:' + cols + '">' + labels + "</div>" +
-      '<div class="zu3-hh-grid" role="grid" style="--zu3-cols:' + cols + '">' + rowsHtml + "</div>" +
-      "</div></div></div></div>";
-  }
-  /* hist ≤6 自然日紧凑日卡（v389 §13.4/v391 §15.3，唯一消费者 spd3HistHTML 覆盖分支）：横排
-   * 日期卡替代周网格——跨度 ≤6 天时周列×星期行只剩 1-2 列、周头/行头占掉近半高度。
-   * axis={byDay, single, meta, start 首日零点, end 末日零点（≤今天）, todayStart,
-   * truncTxt}。span 内每一天都有卡（含无数据日=「无记录」灰卡）：卡=日期 M/D 大字+
-   * 周几+日均速度（档位色大字，.zu3-dcv 继承卡上档位类 currentColor）+模型点 ≤3+
-   * 「+N」（spd3DotsHTML 复用）+档位 color-mix 混底（.zu-hm-data 既有规则）+今天
-   * 描边（.zu-hm-today）。交互零宿主改动：卡挂 .zu-hm-cell+data-i=日序（本视图
-   * 平铺序），宿主 mouseover/focus/keydown 委托按既有契约命中；悬停日卡=
-   * spd3DayCardHTML 既有（无数据日不出卡，SPD_PORTAL 保持空串）。a11y：容器
-   * role=grid、每卡包 display:contents 行（月聚合分支同款）、卡 role=gridcell，
-   * tabindex 首卡 0 其余 -1（roving 翻转由 06/01 keydown 委托承担），aria=
-   * spd3CellAria（完整日期+均速档位/无记录，绝不 0 t/s）。日进位一律 Date 构造器
-   * （DST 安全），末毫秒 end=次日零点供悬停卡「全天/截至 HH:mm」区分。 */
-  function spd3DayCardsHTML(an, hoverIdx, o, axis) {
-    var byDay = axis.byDay, single = axis.single, meta = axis.meta;
-    var start = axis.start, nDays = Math.round((axis.end - start) / 864e5) + 1;
-    var s0 = spdDate(start);
-    var sy = s0.getFullYear(), smo = s0.getMonth(), sd3 = s0.getDate();
-    var cards = [], days = [];
-    for (var i = 0; i < nDays; i++) {
-      var ds = new Date(sy, smo, sd3 + i).getTime();   /* Date 构造器日进位，DST 安全 */
-      var it = byDay[ds] || null, bd = it ? tpsBand(it.v) : null;
-      var di = days.length;
-      days.push({ t: ds, end: new Date(sy, smo, sd3 + i + 1).getTime(),
-        agg: it, capped: !!meta.capByDay[ds] });
-      var d3 = spdDate(ds);
-      var cls = "zu-hm-cell zu3-dcc " + (it ? "zu-hm-data" + (bd ? " " + bd.cls : "") : "zu-hm-void") +
-        (ds === axis.todayStart ? " zu-hm-today" : "");
-      var head = '<span class="zu3-dchd"><span class="zu3-dcd">' + (d3.getMonth() + 1) + "/" + d3.getDate() +
-        "</span>" + spd3DotsHTML(it, single) + "</span>" +
-        '<span class="zu3-dcw">' + spdEsc(spd3Wd(d3.getDay())) + "</span>";
-      /* v395 §18.2：空日卡只保留日期/星期+低对比底，不再重复「无记录」（禁止项 5）；
-       * aria-label 仍表达无记录语义。完全无数据在 spd3HistHTML first===Infinity 分支走独立空态。 */
-      var inner = it ? head + spd3ValHTML("zu3-dcv", it.v, spd3TokTxt(it, o)) : head;
-      cards.push('<div role="row" style="display:contents"><div class="' + cls +
-        '" role="gridcell" tabindex="' + (i === 0 ? "0" : "-1") + '" data-i="' + di +
-        '" aria-label="' + spdEsc(spd3CellAria(ds, it, o)) + '">' + inner + "</div></div>");
-    }
-    if (hoverIdx >= 0 && hoverIdx < nDays && days[hoverIdx] && days[hoverIdx].agg)
-      SPD_PORTAL = spd3DayCardHTML({ t: days[hoverIdx].t, b: Math.min(days[hoverIdx].end, Date.now()),
-        agg: days[hoverIdx].agg, capped: days[hoverIdx].capped,
-        tn: meta.tnByDay[days[hoverIdx].t] || null, di: hoverIdx }, o);
-    return '<div class="zu-speed-chart zu-sv-chart zu3-dc">' + spd3HeatStyle() +
-      spd3ChartHeadHTML(an, SPD_L("按日 · 覆盖 " + nDays + " 天",
-        "daily · " + nDays + (nDays === 1 ? " day" : " days") + " covered") + axis.truncTxt) +
-      '<div class="zu-sc-wrap"><div class="zu3-dc-grid" role="grid">' + cards.join("") + "</div></div></div>";
-  }
-  /* hist 七列日历式（v390 §14.3/v391 §15.3，唯一消费者 spd3HistHTML 密度分派）：覆盖 7–60 天时替代周列贡献式——周列式列帽 64px 下短跨度
-   * 列少居中、两侧大空白（37 天=6 列实测两侧各 ~100px）；日历式 7 列 minmax(0,1fr)
-   * 满幅均分容器宽，与跨度无关。month 组件同构复用（span 代替当月）：网格=7 列周日
-   * 首列 × 覆盖自然周行（行数=ceil((首日星期偏移+跨度)/7)，2–7 行，经 --zu-hm-rows
-   * 下发 flex 填满），首日所在周周日起、末日所在周周六止**完整覆盖跨度**；span 前
-   * 补位格 zu-hm-pad（邻周占位不可交互，month 同款）、span 内逐格渲染、**span 外
-   * 不渲染**（轴末恒钳今天，末行尾随未来位置直接留白不出未来格）。格=日号（跨月
-   * 首日带月标记 M/D、跨年首日带年 YYYY/M/D——日历无月列头，靠格内标记消歧）+
-   * 日均速度（.zu3-cv 档位色大字，继承格上档位类 currentColor）+模型点 ≤3+「+N」
-   * （spd3DotsHTML 复用）+档位 color-mix 混底（.zu-hm-data 既有规则）+今天描边
-   * （.zu-hm-today）；span 内无数据日灰格只留日号（.zu-hm-void，v395 §18.2 不再写
-   * 「无记录」轻字，.zu3-cnone 退役）。
-   * 交互/a11y 全沿既有契约零宿主改动：容器 role=grid、行 display:contents（month
-   * 同款）、格 role=gridcell+data-i=日序（平铺序，补位不占号，周网格同口径）、
-   * roving tabindex 首个有值格 0 其余 -1（方向键由 06/01 keydown 委托承担）、
-   * aria=spd3CellAria（完整日期+均速档位/无记录，绝不 0 t/s）；悬停/键盘经宿主
-   * .zu-hm-cell 委托命中，悬停日卡=spd3DayCardHTML 既有（无数据日不出卡）。
-   * 日进位一律 Date 构造器（DST 安全，禁固定 864e5 步长）。axis={byDay, single,
-   * meta, start 首日零点, end 末日零点（=今天）, todayStart, truncTxt}，与
-   * spd3DayCardsHTML 同构。 */
-  function spd3CalHTML(an, hoverIdx, o, axis) {
-    var byDay = axis.byDay, single = axis.single, meta = axis.meta;
-    var start = axis.start, todayStart = axis.todayStart;
-    var nDays = Math.round((axis.end - start) / 864e5) + 1;
-    var s0 = spdDate(start);
-    var sy = s0.getFullYear(), smo = s0.getMonth(), sd3 = s0.getDate();
-    var lead = new Date(sy, smo, sd3).getDay();   /* 周日=0 → 首列周日对齐（项目既有约定） */
-    var rows = Math.ceil((lead + nDays) / 7);
-    var flat = [], days = [], tabSet3 = false;
-    for (var p = 0; p < rows * 7; p++) {
-      var ds = new Date(sy, smo, sd3 - lead + p).getTime();   /* Date 构造器日进位，DST 安全 */
-      if (ds < start) { flat.push('<i class="zu-hm-pad" aria-hidden="true"></i>'); continue; }
-      if (ds > todayStart) break;   /* span 外不渲染：末行尾随未来位置留白，绝不出未来格 */
-      var it = byDay[ds] || null, bd = it ? tpsBand(it.v) : null;
-      var di = days.length;
-      /* end=次日零点（Date 构造器日进位，DST 安全）：悬停日卡时间行据此区分
-       * 「全天 / 截至 HH:mm」（今天桶 b 由调用点钳到 now，spec §11.5） */
-      days.push({ t: ds, end: new Date(sy, smo, sd3 - lead + p + 1).getTime(),
-        agg: it, capped: !!meta.capByDay[ds] });
-      var d3 = spdDate(ds);
-      /* 日号：跨月首日带月标记 M/D、跨年首日带年 YYYY/M/D */
-      var dn = String(d3.getDate());
-      if (d3.getDate() === 1) dn = (d3.getMonth() + 1) + "/" + dn;
-      if (d3.getDate() === 1 && d3.getMonth() === 0) dn = d3.getFullYear() + "/" + dn;
-      var cls = "zu-hm-cell " + (it ? "zu-hm-data" + (bd ? " " + bd.cls : "") : "zu-hm-void") +
-        (ds === todayStart ? " zu-hm-today" : "");
-      var head = '<span class="zu3-hd"><span class="zu3-d">' + dn + "</span>" + spd3DotsHTML(it, single) + "</span>";
-      /* v395 §18.2：空日只保留日号+低对比底，不再逐格重复「无记录」文字（禁止项 5）；
-       * aria-label 仍由 spd3CellAria(ds,null) 表达无记录语义，无障碍不丢。 */
-      var val = it ? spd3ValHTML("zu3-v zu3-cv", it.v, spd3TokTxt(it, o)) : "";
-      if (it) {
-        flat.push('<div class="' + cls + '" role="gridcell" tabindex="' + (tabSet3 ? "-1" : "0") + '" data-i="' + di +
-          '" aria-label="' + spdEsc(spd3CellAria(ds, it, o)) + '">' + head + val + "</div>");
-        tabSet3 = true;
-      } else {
-        flat.push('<div class="' + cls + '" role="gridcell" data-i="' + di +
-          '" aria-label="' + spdEsc(spd3CellAria(ds, null)) + '">' + head + "</div>");
-      }
-    }
-    /* 悬停日卡经 SPD_PORTAL 侧信道（与 month/周网格同款；无数据日/越界序号=空串） */
-    if (hoverIdx >= 0 && hoverIdx < days.length && days[hoverIdx] && days[hoverIdx].agg)
-      SPD_PORTAL = spd3DayCardHTML({ t: days[hoverIdx].t, b: Math.min(days[hoverIdx].end, Date.now()),
-        agg: days[hoverIdx].agg, capped: days[hoverIdx].capped,
-        tn: meta.tnByDay[days[hoverIdx].t] || null, di: hoverIdx }, o);
-    var body = "";
-    for (var r2 = 0; r2 < rows; r2++)
-      body += '<div role="row" style="display:contents">' + flat.slice(r2 * 7, r2 * 7 + 7).join("") + "</div>";
-    return '<div class="zu-speed-chart zu-sv-chart zu3-cal' + (axis.dense ? " zu3-cal-dense" : "") + '">' + spd3HeatStyle() +
-      spd3ChartHeadHTML(an, SPD_L("按日 · 日历视图", "daily · calendar") + axis.truncTxt) +
-      '<div class="zu-sc-wrap"><div class="zu3-hm-week">' + spd3WeekRow() + "</div>" +
-      '<div class="zu3-hm-grid" role="grid" style="--zu-hm-rows:' + rows + '">' + body + "</div></div></div>";
-  }
-  /* 日悬停卡（SPD_PORTAL 内容生产者，纯字符串）：item={t 日零点, b? 进行中当前时刻
-   * （调用点已钳 Math.min(桶末, now)；缺席=全天）, agg spd3Aggregate 结果,
-   * tn? {key:当日轮数}, capped? 生产端模型列表截断, di? 悬停序号}。
-   * 标题「M/D（周X） · 模型明细」（多模型）/「M/D（周X）」；区间行=「YYYY/M/D ·
-   * 全天」或「YYYY/M/D · 00:00 – 截至 HH:mm」（spd3DaySpanTxt，spec §11.5）；
-   * 行1 日均速度（档位色）；随后每模型行=色点+名+N轮+均速（模型分量无窗口 →
-   * tps=null 只显轮次，绝不冒充速度，spec §6 降级模式）；tn 缺席时回退 n（单模型
-   * 轮 n≈轮数）。capped 日尾注：生产端 msl ≤12 截断后真实总数不可知，定性披露不
-   * 编数字。空 item/无有效速度 → 空串不出卡。动态内容（模型名）一律 spdEsc 转义。 */
-  function spd3DayCardHTML(item, o) {
-    if (!item || !item.agg || !(item.agg.v > 0) || !item.t) return "";
-    var agg = item.agg, d = spdDate(item.t), wd = d.getDay();
-    var dayTxt = (d.getMonth() + 1) + "/" + d.getDate() + SPD_L("（", " (") + spd3Wd(wd) + SPD_L("）", ")");
-    var models = agg.models || [];
-    var multi = (agg.modelCount || models.length) > 1;
-    var bd = tpsBand(agg.v);
-    var s = '<div class="zu-sv-card zu-sv3-card" role="tooltip"' +
-      (typeof item.di === "number" ? ' data-i="' + item.di + '"' : "") + ">" +
-      '<div class="zu-sv3-crow zu-sv3-chead"><b>' +
-      spdEsc(dayTxt + (multi ? SPD_L(" · 模型明细", " · model detail") : "")) + "</b></div>" +
-      '<div class="zu-sv3-crow"><span>' + spdEsc(spd3DaySpanTxt(item.t, item.b)) + "</span></div>" +
-      '<div class="zu-sv3-crow"><span>' + SPD_L("日均速度", "Day avg") + '</span><b class="zu-sv3-cval' +
-      (bd ? " " + bd.cls : "") + '">' + spdEsc(spd3Fmt1(agg.v)) + SPD_L(" t/s", " t/s") + "</b></div>" +
-      spd3TokRowHTML(agg, o);
-    for (var i = 0; i < models.length; i++) {
-      var m = models[i], key = spd3ModelKey(m), mb = tpsBand(m.tps);
-      var tn = item.tn ? (spdNum(item.tn[key]) || 0) : spdNum(m.n);
-      s += '<div class="zu-sv3-crow zu-sv3-mrow"><span class="zu3-mdot" style="background:' +
-        spd3Color(key) + '"></span><b class="zu-sv3-mname" title="' + spdEsc(m.name || "") + '">' +
-        spdEsc(m.name || SPD_L("未知模型", "Unknown model")) + "</b>" +
-        '<i class="zu-sv3-mtn">' + tn + SPD_L(" 轮", " turns") + "</i>" +
-        (m.tps > 0 ? '<b class="zu-sv3-mtps' + (mb ? " " + mb.cls : "") + '">' +
-          spdEsc(spd3Fmt1(m.tps)) + SPD_L(" t/s", " t/s") + "</b>" : "") +
-        "</div>";
-    }
-    if (item.capped)
-      s += '<div class="zu-sv3-crow zu-sv3-capped">' + SPD_L("另有更多模型未列入", "more models not listed") + "</div>";
-    return s + "</div>";
-  }
-  /* 日桶→月桶（spec §11.6/PRD 7.2，v387 月聚合，唯一消费者 spd3HistHTML >26 周分
-   * 支）：items 日桶按日历月重排（mk=年*12+月，列序自然升序）。月 v=Σout÷Σms 加权
-   * （口径 §0：绝不按日算术平均）、n=Σ请求、days=有记录天数；models 按 key 累计
-   * {o,ms,n} 供月卡构成——日桶 models 全空（降级帧筛选清空分量）→ ml 空，月卡如
-   * 实省略构成段，绝不伪造；capped=当月存在 capFlag 日（生产端 msl 截断 → 月卡定
-   * 性尾注，不编数字）。v457：月桶另累计 i/o 与 tok（任一日 tok 未知 → 月 tok=null，
-   * 月格不出 token 行、月卡不出 token 行，绝不拿已知日冒充整月）。 */
-  function spd3MonthBuckets(items, capByDay) {
-    var byM = {}, keys = [];
-    for (var i = 0; i < items.length; i++) {
-      var it = items[i];
-      if (!it || it.empty || !it.a) continue;
-      var d = spdDate(it.a), mk = d.getFullYear() * 12 + d.getMonth();
-      var mb = byM[mk];
-      if (!mb) {
-        mb = byM[mk] = { y: d.getFullYear(), mo: d.getMonth(), out: 0, ms: 0, n: 0, days: 0, models: {}, capped: false,
-          i: 0, o: 0, tok: 0, tokFull: true };
-        keys.push(mk);
-      }
-      mb.out += it.out; mb.ms += it.ms; mb.n += spdNum(it.n); mb.days++;
-      mb.i += spdNum(it.i); mb.o += spdNum(it.o);
-      if (it.tok === null || it.tok === undefined) mb.tokFull = false; else mb.tok += it.tok;
-      if (capByDay && capByDay[it.a]) mb.capped = true;
-      var mm = it.models || [];
-      for (var j = 0; j < mm.length; j++) {
-        var m = mm[j], e = mb.models[m.key];
-        if (!e) e = mb.models[m.key] = { key: m.key, name: m.name, pid: m.pid || "", mid: m.mid || "", o: 0, ms: 0, n: 0 };
-        e.o += m.o; e.ms += spdNum(m.ms); e.n += spdNum(m.n);
-      }
-    }
-    keys.sort(function (a, b) { return a - b; });
-    var months = [];
-    for (var k = 0; k < keys.length; k++) {
-      var b2 = byM[keys[k]], ml = [];
-      for (var key in b2.models) if (b2.models[key].o > 0) ml.push(b2.models[key]);
-      ml.sort(function (a, b) { return b.o - a.o; });
-      months.push({ y: b2.y, mo: b2.mo, t0: new Date(b2.y, b2.mo, 1).getTime(),
-        t1: new Date(b2.y, b2.mo + 1, 1).getTime(),
-        v: b2.ms > 0 ? b2.out / (b2.ms / 1000) : null,
-        out: b2.out, ms: b2.ms, n: b2.n, days: b2.days, models: ml, capped: b2.capped,
-        i: b2.i, o: b2.o, tok: b2.tokFull ? b2.tok : null });
-    }
-    return months;
-  }
-  /* 月悬停卡（SPD_PORTAL 内容生产者，纯字符串，spec §11.6）：标题「YYYY年M月 ·
-   * 月度统计」；区间行（进行月=「YYYY/M/1 00:00 – 截至 MM-DD HH:mm」，已结束月=
-   * 「YYYY/M · 全月」，规则同 §11.5 日卡、动态取钳后 b）；月均速度（档位色）；
-   * 「N 天有记录 / M 次请求」；模型构成=各模型 Σout 占比前 3 +「另有 N 个模型」，
-   * 月桶无每模型分量（降级帧）时整段如实省略；capped 定性尾注。空月/无有效速度 →
-   * 空串不出卡。动态内容（模型名）一律 spdEsc 转义。 */
-  function spd3MonthCardHTML(mb, o) {
-    if (!mb || !(mb.v > 0)) return "";
-    var bd = tpsBand(mb.v);
-    var s = '<div class="zu-sv-card zu-sv3-card" role="tooltip">' +
-      '<div class="zu-sv3-crow zu-sv3-chead"><b>' +
-      spdEsc(SPD_L(mb.y + "年" + (mb.mo + 1) + "月 · 月度统计",
-        SPD3_MO_EN[mb.mo] + " " + mb.y + " · Monthly stats")) + "</b></div>" +
-      '<div class="zu-sv3-crow"><span>' + spdEsc(spd3MonthSpanTxt(mb)) + "</span></div>" +
-      '<div class="zu-sv3-crow"><span>' + SPD_L("月均速度", "Month avg") + '</span><b class="zu-sv3-cval' +
-      (bd ? " " + bd.cls : "") + '">' + spdEsc(spd3Fmt1(mb.v)) + SPD_L(" t/s", " t/s") + "</b></div>" +
-      '<div class="zu-sv3-crow"><span>' + mb.days + SPD_L(" 天有记录 / ", " days with data / ") +
-      mb.n + SPD_L(" 次请求", " requests") + "</span></div>" + spd3TokRowHTML(mb, o);
-    var ml = mb.models || [], shown = Math.min(3, ml.length);
-    for (var i = 0; i < shown; i++) {
-      var m = ml[i], pct = mb.out > 0 ? Math.round(m.o * 100 / mb.out) : 0;
-      s += '<div class="zu-sv3-crow zu-sv3-mrow"><span class="zu3-mdot" style="background:' +
-        spd3Color(m.key) + '"></span><b class="zu-sv3-mname" title="' + spdEsc(m.name || "") + '">' +
-        spdEsc(m.name || SPD_L("未知模型", "Unknown model")) + "</b>" +
-        '<b class="zu-sv3-mtps">' + pct + "%</b></div>";
-    }
-    if (ml.length > 3)
-      s += '<div class="zu-sv3-crow zu-sv3-capped">' +
-        SPD_L("另有 " + (ml.length - 3) + " 个模型", (ml.length - 3) + " more models") + "</div>";
-    if (mb.capped)
-      s += '<div class="zu-sv3-crow zu-sv3-capped">' + SPD_L("另有更多模型未列入", "more models not listed") + "</div>";
-    return s + "</div>";
-  }
-  /* SPD_V3_HEAT_END */
-  /* ---------- v384 生成速度 Tooltip V3：卡外壳视图层（spd3 纯字符串构建器，零 DOM） ----------
-   * spec = speed-tooltip-v3.md（git 历史） §6（920 宽布局；高 450，v393 起）+ §3（chips/弹出层）+ §7（i18n/转义）。
-   * 本分片是 V3 卡的全部 HTML/CSS 外壳：头部双 Tab 组、模型筛选条与搜索弹出层、左摘要卡
-   * （单/多模型两态）、图表标题栏与整卡装配。图表本体（柱/线/热力）由 charts/heat 分片
-   * 产出，经 spd3CardHTML 的 <!--CHART--> 占位替换注入——本文件恒原样保留该占位符。
-   * 数据上游 = 04-speed-v3-core.js 的 spd3Analyze（an 只读，绝不原地改）。
-   * 只引用更早分片的存活符号：L / SPD_L / TPS_BANDS / tpsBand / tpsBandText / spdEsc /
-   * spdNum / spd2 / spdDate / spdFull / spdRangeText / spdRangeFull / SPD_RANGES /
-   * SPD_PERIODS / SPD_BARS_MAX + core 的 spd3*（spd3Color / SPD3_PALETTE / spd3ModelKey /
-   * spd3FilterSig / spd3FilterAuto 等）。V2 专属函数（spdAnalyze / spdLeftHTML /
-   * spdHeadHTML / spdTabRow / spdChartHeadHTML / speedCardV2HTML 等）随 V3 上线删除，
-   * 一律不引用；视觉基准取自 V2 同名结构，但样式全部自带——.zu-sv3-root 作用域的内联
-   * <style>（.zu-light 祖先类切浅色），不依赖 06 分片的 V2 专属规则，V2 删除后零残留。
-   * 纪律（spec §7）：模型 key 不进 className（只进 data-k）；动态文本一律 spdEsc；全部
-   * 文案走 SPD_L；颜色语义两套不混用——模型身份色 = spd3Color（SPD3_PALETTE），速度
-   * 色阶 = TPS_BANDS 档位类（zu-ultra/ok/warm… 全局色规则继承）。
-   * 集成契约：spd3LeftHTML 第三参 poolSingle 为 v390 集成签名遗留（chips 池恰一模型；
-   * v396 起左卡单模型态改由 models.length===1 判定，本参不再被函数体消费）；
-   * 筛选 chips 池缺省取 an.perModel+an.selMissing，
-   * 筛选激活时集成方应传 ctx.pool=未筛选全量模型（否则 chips 收缩为已选集，无法点回）。
-   * v387 实机修复批（spec §11）：宽度链 border-box 释放（§11.1）；多模型态主数字恒在
-   * （§11.3）；an.real 空时图表区渲染居中空态 spd3EmptyStateHTML（§11.4，占位 <!--CHART-->
-   * 在本文件内被替换、wire 的 replace 自然落空）；计数行统一「已选 X/Y · 本期有效 N」、
-   * live 徽标估算态固定文案、同名异供应商副标 spd3ModelLabel、标题 SVG（§11.5）。
-   * v388 自适应批（spec §12）：root 高度改离散档位 spd3HeightTier（内联 min-height +
-   * data-h-tier，§12.1）；左卡内容自然流（stats 分隔线替代 margin-top:auto 推底，
-   * 真单模型池「当前模型」行去重为「有效输出」（值经 o.fmtTok，缺席整行省略），§12.2）；
-   * 多模型分布表 table→div Grid 三列（minmax(0,1fr) 64px 44px，根除 23px 横向溢出，
-   * msAvail=false 两列变体，§12.2）；筛选栏恒单行（fbar/chips nowrap + overflow:hidden，
-   * 常驻 chips 预算 6→3，§12.4）。
-   * v389 自适应批（spec §13.5）：stats 恢复 margin-top:auto Footer 语义（推翻 §12.2
-   * 「禁 auto」——第三轮断层实为分布表缺失时的推底空腔，Grid 化后左卡内容密度已
-   * 足够），卡 padding-bottom ≥12 保呼吸；分布条 role=img + aria-label + 段级 title
-   * （名 · 请求数 · 占比）；dist-h/dbar/dwrap 三容器零水平 margin/padding 锁对齐。
-   * v390 批（spec §14.1/§14.2）：筛选入口统一——.zu-sv3-fsearch（含 SPD3_SVG_SEARCH）
-   * 整链退役，弹出层入口=「模型筛选」标签与 +N 两枚 data-sv3-fopen 真 button
-   * （aria-haspopup/aria-expanded 随 pop.open）；fpop 锚定筛选栏正下方（默认 87px、
-   * 打开时按 fbar 实测底缘内联覆写）、
-   * 宽 340px、bottom 废除；dbar 轨道契约——min-width:2px 废除、段宽=真实 share、
-   * Σ段宽恒 100%，Top6+「其他」聚合段（宽按原始 n 计数差），极小占比显 <0.1%
-   * 不显 0%，dbar aria 简化为「模型分布：N 个模型」（完整数据由下方表格承载）。
-   * v479 月份导航（spec §28）：本月视图图表头右端的区间 chip 换成月份胶囊 .zu-sv3-mnav
-   * （前后切月 + 月份文字唤起月历弹层 .zu-sv3-mpop），文案随所选月；空月不走空态接管。 */
-  /* SPD_V3_VIEW_BEGIN */
-  var SPD3_SVG_FUNNEL = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z"/></svg>';
-  /* v403（§24 用户追加裁定）：SPD3_SVG_CUBE 随 count 图标删除（唯一消费者退役） */
-  /* v387 §11.5：标题 📈 emoji 换自包含 SVG（16×16 轴+折线，stroke currentColor 随主题） */
-  var SPD3_SVG_TREND = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v16h18"/><path d="m7 14 4-5 3 3 5-7"/></svg>';
-  /* v469：精简速率 chip 整卡的设置图标——与 06 分片状态条 .zu-gear 同款齿轮（路径串由 overlay-tps-chip 锁两处一致） */
-  var SPD3_SVG_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2h5l.6 2.5 1.7 1 2.5-.7 2.5 4.4-1.9 1.8v2l1.9 1.8-2.5 4.4-2.5-.7-1.7 1-.6 2.5h-5l-.6-2.5-1.7-1-2.5.7-2.5-4.4L4.1 13v-2L2.2 9.2l2.5-4.4 2.5.7 1.7-1z"/><circle cx="12" cy="12" r="3.5"/></svg>';
-  /* v479（spec §28.4）：月份导航胶囊的 lucide Chevron（宿主 EndDatePicker 同款形状：
-     24 viewBox、stroke 2、圆头圆角）；显示尺寸由 CSS 给（.zu-sv3-mbtn svg 16px） */
-  var SPD3_SVG_CHEV_L = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
-  var SPD3_SVG_CHEV_R = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
-  /* v479：an.mon 缺席（手工构造的 an / 旧 core 切片）时按当前月、无更早月份处理 */
-  function spd3MonOfAn(an) {
-    var m = an && an.mon;
-    if (m && typeof m.y === "number" && typeof m.m === "number") {
-      var v = Math.floor(m.y) * 12 + Math.floor(m.m);
-      return { y: m.y, m: m.m, v: v, cur: !!m.cur, lo: typeof m.lo === "number" ? m.lo : v, hi: typeof m.hi === "number" ? m.hi : v };
-    }
-    var d = new Date(), dv = d.getFullYear() * 12 + d.getMonth();
-    return { y: d.getFullYear(), m: d.getMonth(), v: dv, cur: true, lo: dv, hi: dv };
-  }
-  /* 数值格式沿用 V2 口径：整数直显、小数留 1 位、空值 em dash（绝不显 0 t/s） */
-  function spd3FmtV(x) { return x == null ? "—" : (x % 1 ? x.toFixed(1) : String(x)); }
-  /* §14.2 占比文本：share<0.001（即 <0.1%）显「<0.1%」不显 0%——分布表占比列与
-   * dbar 段 title 共用本函数，两处口径同步；段/列宽仍用原始 share，不做显示值放大 */
-  function spd3PctTxt(share) {
-    var p = Math.max(0, (share || 0) * 100);
-    return p < 0.1 ? SPD_L("<0.1%", "<0.1%") : String(Math.round(p * 10) / 10) + "%";
-  }
-  /* 缺失 key 的显示名：身份键 = provider\x1fmodel（provider 缺失为空段），取 model 段；
-   * 无 \x1f 整串即名（名称退化键 "n\x1fname" 同规则）；空段兜底「未知模型」。 */
-  function spd3KeyName(key) {
-    var s = String(key == null ? "" : key), cut = s.indexOf("\x1f");
-    var mid = cut >= 0 ? s.slice(cut + 1) : s;
-    return mid || SPD_L("未知模型", "Unknown model");
-  }
-  /* v387 §11.5 同名不同供应商（同 name 异 key 不合并身份）：显示名后追加供应商副标。
-   * spd3Parts(entry) = {pid, mid}：entry 自带 pid/mid（spd3 解包产物）优先，缺席按
-   * 身份键切段兜底（chips 池条目只有 key/name）；title 恒为完整 pid/model（pid 空只显
-   * model 段，退化名键无供应商信息不硬造）。spd3TailSeg = 「/」末段（provider id 常是
-   * 长路径，尾段才有辨识度），空串兜底原串。 */
-  function spd3TailSeg(s) {
-    var parts = String(s == null ? "" : s).split("/");
-    return parts[parts.length - 1] || String(s);
-  }
-  function spd3Parts(entry) {
-    var key = spd3ModelKey(entry);
-    var cut = key.indexOf("\x1f");
-    var kpid = cut >= 0 ? key.slice(0, cut) : "";
-    var kmid = cut >= 0 ? key.slice(cut + 1) : key;
-    return { pid: (entry && entry.pid) || kpid, mid: (entry && entry.mid) || kmid || (entry && entry.name) || "" };
-  }
-  function spd3ModelTitle(entry) {
-    var p = spd3Parts(entry);
-    return p.pid ? p.pid + "/" + p.mid : p.mid;
-  }
-  /* chips/弹层/分布行共用：色点 + 名称（v390 用户裁定去除供应商副标 .zu-sv3-msub；
-   * 同名异供应商的区分保留在 title/hover 完整身份 = provider/model） */
-  function spd3ModelLabel(entry, allEntries) {
-    var key = spd3ModelKey(entry);
-    var name = (entry && entry.name) || spd3KeyName(key);
-    return '<i class="zu-sv3-dot" style="background:' + spd3Color(key) + '" aria-hidden="true"></i>' +
-      '<span class="zu-sv3-chip-name">' + spdEsc(name) + "</span>";
-  }
-  /* ==================== ① 头部：标题 + 范围/时间双 Tab 组（V2 spdTabRow/spdHeadHTML 同构改名） ==================== */
-  function spd3TabRow(group, list, cur, labels) {
-    var out = '<div class="zu-sv-tabs" data-sv-group="' + group + '">';
-    for (var i = 0; i < list.length; i++) {
-      out += '<button type="button" class="zu-sv-tab' + (list[i] === cur ? " on" : "") +
-        '" data-sv-group="' + group + '" data-sv-val="' + spdEsc(list[i]) + '"' +
-        (list[i] === cur ? ' aria-pressed="true"' : ' aria-pressed="false"') + ">" +
-        spdEsc(labels[list[i]]) + "</button>";
-    }
-    return out + "</div>";
-  }
-  function spd3HeadHTML(an, o) {
-    an = an || {};
-    /* v469（issue #474）：精简样式的速率 chip 悬停卡没有「打开设置」就回不到设置——调用方
-     * 传 o.cfgBtn 时在标题后补一枚图标按钮 .tps-cfg（齿轮同状态条 ⚙，点击走 01 分片 tpsTip 委托 →
-     * chip.__zuOpen）；
-     * 默认/药丸条面的速度卡不传、不出按钮。 */
-    var cfg = (o && o.cfgBtn) ? '<button type="button" class="tps-cfg zu-sv-cfg" aria-label="' +
-      spdEsc(SPD_L("打开设置", "Open settings")) + '" title="' + spdEsc(SPD_L("打开设置", "Open settings")) +
-      '" aria-haspopup="dialog">' + SPD3_SVG_GEAR + "</button>" : "";
-    var rl = { recent: SPD_L("最近", "Recent"), session: SPD_L("会话", "Session"),
-      project: SPD_L("项目", "Project"), all: SPD_L("全部", "All") };
-    var pl = { recent: SPD_L("最近", "Recent"), today: SPD_L("今天", "Today"),
-      week: SPD_L("近 7 天", "7 days"), all: SPD_L("全部", "All") };
-    /* v479（spec §28.4）：切到历史月时时间 Tab 显示所选月（「10月」），与胶囊一致；
-     * 当前月仍是「本月」 */
-    pl.month = an.period === "month" && !spd3MonOfAn(an).cur ? spd3MonShort(spd3MonOfAn(an).v) : SPD_L("本月", "Month");
-    return '<div class="zu-sv-head"><div class="zu-sv-title">' + SPD3_SVG_TREND +
-      "<span>" + spdEsc(SPD_L("生成速度", "Generation speed")) + "</span>" + cfg + "</div>" +
-      '<div class="zu-sv-filter"><span class="zu-sv-flabel">' + spdEsc(SPD_L("范围", "Scope")) + "</span>" +
-      spd3TabRow("range", SPD_RANGES, an.range, rl) +
-      '<span class="zu-sv-time"><span class="zu-sv-flabel">' + spdEsc(SPD_L("时间", "Time")) + "</span>" +
-      spd3TabRow("period", SPD_PERIODS, an.period, pl) + "</span></div></div>";
-  }
-  /* ==================== ② 筛选条（spec §3/§14.1）：漏斗 + 入口按钮 + chips + 计数 ====================
-   * pool = [{key,name,n?,missing?}]（spd3ChipPool 产出）；o = {selMissing?, pop?, active?}。
-   * 选中态 = filt.mode==="sel" 且含该 key；无数据模型（missing / o.selMissing 命中，
-   * 含 pool 外的 selMissing key 兜底补一枚）加 .zu-sv3-chip-empty + 「无数据」标记。
-   * ≤3 枚全显；超出按 v400 视口感知动态预算尽量多显（§23，可用宽逐枚估宽、下限仍 3）、
-   * 装不下的收 +N（fbar 恒单行；VM/无 window 回退 v387 常驻预算 3）；pool 为空不渲染整条。
-   * §14.1 入口统一（方案 A）：旧右侧放大镜按钮（.zu-sv3-fsearch）整链退役；弹出层
-   * 入口 = 「模型筛选」标签 button 与「+N」button（同挂 data-sv3-fopen，
-   * aria-haspopup="dialog"、aria-expanded 随 o.pop.open），同一面板/同一状态/同一关闭行为。
-   * 计数行（v387 §11.5 三语义统一）：已选 X/Y · 本期有效 N —— X=显式筛选键数（auto=X=Y）、
-   * Y=池模型数、N=o.active=本期有效模型数（an.perModel.length，调用方传入）。 */
-  function spd3FilterBarHTML(pool, filt, o) {
-    pool = pool || [];
-    o = o || {};
-    var rows = pool.slice(), seen = {}, i;
-    for (i = 0; i < rows.length; i++) seen[rows[i].key] = true;
-    var miss = o.selMissing || [];
-    for (i = 0; i < miss.length; i++) if (!seen[miss[i]]) {
-      seen[miss[i]] = true;
-      rows.push({ key: miss[i], name: spd3KeyName(miss[i]), missing: true });
-    }
-    if (!rows.length) return "";
-    var isOn = function (k) { return !!(filt && filt.mode === "sel" && filt.keys && filt.keys.indexOf(k) >= 0); };
-    var selX = filt && filt.mode === "sel" && filt.keys ? filt.keys.length : rows.length;
-    var act = typeof o.active === "number" ? o.active : 0;
-    var count = SPD_L("已选 " + selX + "/" + rows.length + " · 本期有效 " + act,
-      "Selected " + selX + "/" + rows.length + " · " + act + " active");
-    /* v400（spec §23）：常驻预算视口感知——v387 硬编码 3 是 VM 保守值，宽屏 chips 区
-     * flex:1 的空间被空置（用户截图裁定）。基数=根宽帽 min(vw−60, 920)（§11.1 宽度链，
-     * root 即 fbar 实际容器、无边框），扣 fbar padding+border 22、漏斗 14、三段 gap 18、
-     * +N 预留 36 与标签/计数估宽，逐枚累加 chip 估宽（visW：CJK≈11px、ASCII≈6px，贴近
-     * 11px 实字宽；chip 名帽 137=max-width 170 扣 dot/padding），装不下即止、下限仍 3。
-     * VM/无 window 回退 3（既有行为与 VM 断言不变）；估宽偏差由既有 CSS 兜底（chip
-     * max-width:170 省略、chips overflow:hidden、chip-name ellipsis、chip flex-shrink），
-     * +N 恒预留保证入口可见。常数按默认字号 11px（14−3）定标；用户调大 --ui-font-size
-     * 时低估由 shrink 吸收（已知限制，§23.2）。 */
-    var visW = function (s) {
-      var w = 0;
-      for (var ci = 0; ci < s.length; ci++) w += s.charCodeAt(ci) > 0x2e7f ? 11 : 6;
-      return w;
-    };
-    var chips = "", onCount = 0, MAX = 3;
-    var vw = 0;
-    try { vw = (typeof window !== "undefined" && window.innerWidth) || 0; } catch (eW) { vw = 0; }
-    if (vw > 0 && rows.length > 3) {
-      var avail = Math.min(vw - 60, 920) - 22 - 14 - 18 - 36 -
-        (visW(SPD_L("模型筛选", "Model filter")) + 6) - (visW(count) + 16);
-      var acc = 0;
-      for (var mi = 0; mi < rows.length; mi++) {
-        var cw = Math.min(visW(rows[mi].name), 137) + 33 + 4 +
-          ((rows[mi].missing || miss.indexOf(rows[mi].key) >= 0) ? 36 : 0);
-        if (acc + cw > avail) break;
-        acc += cw;
-        MAX = mi + 1;
-      }
-      if (MAX < 3) MAX = 3;
-    }
-    for (i = 0; i < rows.length && i < MAX; i++) {
-      var p = rows[i], on = isOn(p.key), empty = !!p.missing || miss.indexOf(p.key) >= 0;
-      if (on) onCount++;
-      chips += '<button type="button" class="zu-sv3-chip' + (on ? " on" : "") + (empty ? " zu-sv3-chip-empty" : "") +
-        '" data-k="' + spdEsc(p.key) + '"' + (on ? ' aria-pressed="true"' : ' aria-pressed="false"') +
-        ' title="' + spdEsc(spd3ModelTitle(p)) + '" aria-label="' + spdEsc(p.name + (empty ? SPD_L("（无数据）", " (no data)") : "")) + '">' +
-        spd3ModelLabel(p, rows) +
-        (empty ? '<em class="zu-sv3-chip-miss">' + spdEsc(SPD_L("无数据", "no data")) + "</em>" : "") + "</button>";
-    }
-    var hidden = rows.length - Math.min(rows.length, MAX);
-    /* §14.1：弹出层打开态驱动两处入口按钮的 aria-expanded */
-    var popOpen = !!(o.pop && o.pop.open);
-    if (hidden > 0) chips += '<button type="button" class="zu-sv3-chip-more" data-sv3-fopen' +
-      ' aria-haspopup="dialog" aria-expanded="' + (popOpen ? "true" : "false") + '" title="' +
-      spdEsc(SPD_L("其余 " + hidden + " 个模型，可搜索查看", hidden + " more models — use search")) +
-      '" aria-label="' + spdEsc(SPD_L("还有 " + hidden + " 个未展示模型，点击查看和筛选",
-        hidden + " more models not shown, click to view and filter")) + '">+' + hidden + "</button>";
-    return '<div class="zu-sv3-fbar"><span class="zu-sv3-fico">' + SPD3_SVG_FUNNEL + "</span>" +
-      /* §14.1：「模型筛选」标签为真 button（弹出层入口之一，data-sv3-fopen） */
-      '<button type="button" class="zu-sv3-flabel" data-sv3-fopen aria-haspopup="dialog" aria-expanded="' +
-      (popOpen ? "true" : "false") + '">' + spdEsc(SPD_L("模型筛选", "Model filter")) + "</button>" +
-      '<div class="zu-sv3-chips">' + chips + "</div>" +
-      '<span class="zu-sv3-fcount">' + spdEsc(count) + "</span></div>";
-  }
-  /* ==================== ③ 筛选弹出层（spec §3/§14.1：入口=「模型筛选」标签与 +N；搜索 + 列表 + 全选/清空/恢复默认） ====================
-   * 行 button 带 data-k（选中态 aria-pressed）；query 按名称/身份键不区分大小写过滤，
-   * >60 行只渲染前 60 并提示「输入以搜索更多」（轻量截断，不做虚拟化）。 */
-  function spd3FilterPopHTML(pool, filt, query) {
-    pool = pool || [];
-    var q = String(query == null ? "" : query).toLowerCase();
-    var rows = [];
-    for (var i = 0; i < pool.length; i++) {
-      var p = pool[i];
-      if (q && String(p.name).toLowerCase().indexOf(q) < 0 && String(p.key).toLowerCase().indexOf(q) < 0) continue;
-      rows.push(p);
-    }
-    var CAP = 60, capped = rows.length > CAP;
-    if (capped) rows = rows.slice(0, CAP);
-    var isOn = function (k) { return !!(filt && filt.mode === "sel" && filt.keys && filt.keys.indexOf(k) >= 0); };
-    var list = "", poolN = 0;
-    for (var pn = 0; pn < pool.length; pn++) poolN += pool[pn].n || 0;   // v445：降级帧不带请求数（Σn=0）→ 行尾计数显「—」不显 0
-    for (var j = 0; j < rows.length; j++) {
-      var r = rows[j], on = isOn(r.key);
-      list += '<button type="button" class="zu-sv3-fpop-row' + (on ? " on" : "") + '" data-k="' + spdEsc(r.key) + '"' +
-        (on ? ' aria-pressed="true"' : ' aria-pressed="false"') + ' title="' + spdEsc(spd3ModelTitle(r)) + '">' +
-        spd3ModelLabel(r, rows) +
-        '<span class="zu-sv3-fpop-n">' + (poolN > 0 ? spdEsc(String(spdNum(r.n))) : "—") + "</span></button>";
-    }
-    var box = '<input type="text" class="zu-sv3-fpop-input" aria-label="' + spdEsc(SPD_L("搜索模型", "Search models")) +
-      '" placeholder="' + spdEsc(SPD_L("搜索模型…", "Search models…")) + '" value="' +
-      spdEsc(query == null ? "" : String(query)) + '">';
-    var acts = '<div class="zu-sv3-fpop-acts">' +
-      '<button type="button" class="zu-sv3-fpop-btn" data-sv3-all>' + spdEsc(SPD_L("全选", "Select all")) + "</button>" +
-      '<button type="button" class="zu-sv3-fpop-btn" data-sv3-none>' + spdEsc(SPD_L("清空", "Clear")) + "</button>" +
-      '<button type="button" class="zu-sv3-fpop-btn" data-sv3-reset>' + spdEsc(SPD_L("恢复默认", "Reset")) + "</button></div>";
-    return '<div class="zu-sv3-fpop" role="dialog" aria-label="' + spdEsc(SPD_L("模型筛选", "Model filter")) + '">' + box +
-      '<div class="zu-sv3-fpop-list">' + (list ||
-        '<div class="zu-sv3-fpop-cap">' + spdEsc(SPD_L("无匹配模型", "No matching models")) + "</div>") + "</div>" +
-      (capped ? '<div class="zu-sv3-fpop-cap">' + spdEsc(SPD_L("输入以搜索更多", "Type to search more")) + "</div>" : "") +
-      acts + "</div>";
-  }
-  /* ==================== ④ 左摘要卡（spec §6 + §11.3/§11.4/§11.5/§15.1） ====================
-   * 三态：空（无 perModel 或无 overall）→ 主数字 — + 请求轮次 0/有效模型 0 + 峰最低新 —；
-   * 单模型（perModel 恰 1，无数据模型不计）→ 主数字/档位/分布块（v396 §19：与多模型
-   * 同构的 count+dist-h+dbar+dwrap，模型行胶囊退役）/有效输出 kv；多模型 → 主数字恒在
-   * （v387 §11.3：任何模型数不缺均速大数字）；计数「 · N 模型 · M 轮」已随 v402 §24
-   * 并入标题行（ltitle 后，selMissing 非空追加无有效记录提示）→ 档位胶囊 → 分布
-   * （堆叠条 + div Grid 网格表恒全量展开；表容器 max-height 150px 内滚不撑高主卡，
-   * v391 用户裁定「查看全部」折叠按钮退役）→ 峰/低/新。分布行序按 share（请求数占比）降序；
-   * msAvail=false 降级：隐藏「均速」列（.zu-sv3-dtab-noms 两列变体），绝不出现 t/s 假值。
-   * poolSingle 为集成签名遗留（见文件头），函数体自 v396 起不消费。「本期统计」组标题与
-   * 「覆盖范围」kv 已随 v391 §15.1 删除（范围语义由标题行承载）。live 徽标（标题行临时态，
-   * 估算「实时估算中」/思考/工具 statusText）已随 v415 删除（用户裁定）：速度含义恒为统计
-   * 口径，live 参数随之退化为签名遗留不再消费。 */
-  function spd3LeftTitle(an) {
-    var n = an && an.items ? an.items.length : 0;
-    /* v479（spec §28.4）：本月视图历史月带月份（「10月平均速度」），年份由旁边的月份胶囊
-     * 与图表标题给出；跨年才带年份（「2025年12月平均速度」）。当前月不变。标题行要与
-     * 计数同行，带年份的写法在多模型下会被挤成「2026年10月平均…」（2026-11-26 实机）。 */
-    var mon = spd3MonOfAn(an);
-    var monTitle = mon.cur ? SPD_L("本月", "This month")
-      : Math.floor(mon.v / 12) === new Date().getFullYear() ? spd3MonShort(mon.v) : spd3MonLabel(mon.v);
-    var t = an && an.period === "recent" ? SPD_L("最近 " + n + " 轮", "Last " + n + " turns")
-      : an && an.period === "today" ? SPD_L("今天", "Today")
-      : an && an.period === "week" ? SPD_L("近 7 天", "Last 7 days")
-      : an && an.period === "month" ? monTitle
-      : SPD_L("历史", "History");   /* v384 S6-MINOR6：设计稿措辞「历史平均速度」 */
-    return t + SPD_L("平均速度", " · average speed");
-  }
-  function spd3StatHTML(lb, x, dayLabel) {
-    var b2 = x && x.v != null ? tpsBand(x.v) : null;
-    return '<span class="zu-sv3-stat"><i>' + spdEsc(dayLabel || lb) + "</i><b" +
-      (b2 ? ' class="' + b2.cls + '"' : "") + ">" + spdEsc(spd3FmtV(x ? x.v : null)) + "</b></span>";
-  }
-  function spd3BandHTML(bd) {
-    return '<div class="zu-sv3-band"><b class="' + bd.cls + '" style="font-weight:600">' +
-      spdEsc(tpsBandText(bd)) + "</b></div>";
-  }
-  /* 主数字构建函数（§11.3 单/多/空三态共用同一结构）：overall.v 档位色 + t/s 单位，
-   * v 缺席显 — 绝不造 0 t/s */
-  function spd3MainNumHTML(v, title) {
-    var bd = v != null ? tpsBand(v) : null;
-    return '<div class="zu-sv3-main-num"' + (title ? ' title="' + spdEsc(title) + '"' : "") + '><span class="' + (bd ? bd.cls : "dim") + '">' + spdEsc(spd3FmtV(v)) +
-      '</span><span class="zu-sv3-unit">t/s</span></div>';
-  }
-  function spd3LeftHTML(an, live, poolSingle, fmtTok) {
-    an = an || {};
-    var overall = an.overall || null;
-    var models = an.perModel || [];
-    var bd = overall ? tpsBand(overall.v) : null;
-    var dayLbl = an.unit === "day";
-    /* v402（§24）：count 并入标题行（ltitle 后），文案去「本期有效」前缀；
-     * miss 提示仍随 count 块 wrap 换行（.zu-sv3-count-miss flex-basis:100%）。
-     * turns/missN 随之提前到此（原在分布构建段）；空态分支不拼 count（models/overall 判空） */
-    var missN = an.selMissing && an.selMissing.length ? an.selMissing.length : 0;
-    var turns = spdNum(overall ? overall.turns : 0);
-    /* v404（§24 用户追加裁定）：span 前缀「 · 」分隔符（标题与计数间视觉引导）。 */
-    var countRow = '<div class="zu-sv3-count"><span>' +
-      spdEsc(SPD_L(" · " + models.length + " 模型 · " + turns + " 轮",
-        " · " + models.length + " models · " + turns + " turns")) + "</span>" +
-      (missN ? '<em class="zu-sv3-count-miss">' + spdEsc(SPD_L("已选模型中 " + missN + " 个在当前范围无有效记录",
-        missN + " selected models have no valid records in this range")) + "</em>" : "") + "</div>";
-    var headRow = '<div class="zu-sv3-title-row"><span class="zu-sv3-ltitle">' + spdEsc(spd3LeftTitle(an)) + "</span>" +
-      (models.length && overall ? countRow : "") + "</div>";
-    var singleTurnHint = (an.unit === "turn" && an.real && an.real.length === 1)
-      ? SPD_L("仅 1 轮样本：峰值、最低与最新均为该轮内各请求的加权均速",
-        "Single turn: peak, low, and latest all reflect this turn's weighted average")
-      : "";
-    var stats = '<div class="zu-sv3-stats"' + (singleTurnHint ? ' title="' + spdEsc(singleTurnHint) + '"' : "") + ">" +
-      spd3StatHTML(SPD_L("峰值", "Peak"), an.peak, dayLbl ? SPD_L("最高日均", "Best daily") : "") +
-      spd3StatHTML(SPD_L("最低", "Low"), an.low, dayLbl ? SPD_L("最低日均", "Worst daily") : "") +
-      spd3StatHTML(SPD_L("最新", "Latest"), an.latest, dayLbl ? SPD_L("最近日均", "Latest daily") : "") + "</div>";
-    /* v445：空态判据对齐图表区的 an.real（spec §11.4 字面，见 spd3CardHTML）——降级帧
-     * （旧二元组 msl）+模型筛选时 core 保留整行 out/ms（图表有真实柱）而 perModel 为空，
-     * 旧判据 `!models.length` 把它误判成空池并伪造「请求轮次 0 轮 / 有效模型 0」
-     * （a751485 的 MAJOR-1 只修了图表区，左卡漏改）。 */
-    var hasReal = !!(an.real && an.real.length);
-    if (!hasReal || !overall) {
-      /* 空池/显式空筛选（§11.4）：标题 + — 主数字 + 请求轮次 0 / 有效模型 0 +
-       * 峰最低新 —，绝不造 0 t/s；图表区由 spd3CardHTML 换居中空态块 */
-      return '<div class="zu-sv3-left">' + headRow + spd3MainNumHTML(null) +
-        '<div class="zu-sv3-kv"><i>' + spdEsc(SPD_L("请求轮次", "Turns")) + "</i><b>" +
-        spdEsc(spdNum(0) + SPD_L("轮", " turns")) + "</b></div>" +
-        '<div class="zu-sv3-kv"><i>' + spdEsc(SPD_L("有效模型", "Active models")) + "</i><b>0</b></div>" +
-        stats + "</div>";
-    }
-    if (!models.length) {
-      /* 降级帧无模型分量可分发（筛选选中的模型在旧帧里对不上分量）：如实显示整轮值
-       * 主数字与真实轮数，不拼 count（无「N 模型」可报）、不渲染分布块。主数字是含未选中
-       * 模型的整轮值，与筛选条的「无数据」并排容易误读——title 点明口径（§6：整轮混合
-       * 速度不得冠以该模型名）。 */
-      return '<div class="zu-sv3-left">' + headRow + spd3MainNumHTML(overall.v,
-        SPD_L("整轮值：这段历史没有模型级耗时，含未选中的模型", "Whole-turn value: this history has no per-model timing and includes unselected models")) +
-        (bd ? spd3BandHTML(bd) : "") +
-        '<div class="zu-sv3-kv"><i>' + spdEsc(SPD_L("请求轮次", "Turns")) + "</i><b>" +
-        spdEsc(turns + SPD_L("轮", " turns")) + "</b></div>" + stats + "</div>";
-    }
-    /* v396 §19：单模型不再早返回单行 .zu-sv3-model——落入下方分布块构建器，
-     * 与多模型同构（count + dist-h + dbar + dwrap 表），1 模型时天然 1 段 100%、
-     * 表头+1 行；「请求轮次」由 count 行承载不再单列，「有效输出」kv 在返回前单独追加。
-     * §15.1「本期统计」组标题与「覆盖范围」kv 删除（v391）保持不变。 */
-    /* ---- 分布块共用构建（§11.3 多模型 / v396 §19 单模型）：标题行（ltitle+count）→
-     * 主数字 → 档位胶囊 → 分布（堆叠条+网格表）→ 峰最低最新 ---- */
-    /* §14.2 分布条（Top6+其他）：条=概况——shareSorted 前 6 段直出，其余模型聚合为
-     * 单段中性灰「其他」（段数 ≤7 无碎片）；表=明细——真实模型全量展开（DEF_ROWS
-     * 折叠，见下），两处口径有意不同。width 恒按真实 share（轨道契约见样式注释）。
-     * 「其他」宽严格按原始 n 计数差（otherN=Σn(全部)−Σn(前 6)、otherW=otherN/totalN），
-     * 不用四舍五入后的显示百分比相加补差——逐段取整再凑和会累积漂移，数据级和恒为 1。
-     * 段 title=名 · 请求数 · 占比（请求数用 spdNum 原值——本分片无 fmtCnt；占比文本与
-     * 表列共用 spd3PctTxt，极小占比显 <0.1% 不显 0%）。dbar aria 简化为概况
-     * （PRD 6.7：完整数据由下方表格承载），段 title 保留。 */
-    var shareSorted = models.slice().sort(function (a, b) { return (b.share || 0) - (a.share || 0); });
-    var TOP_SEGS = 6, totalN = 0, tni;
-    for (tni = 0; tni < models.length; tni++) totalN += models[tni].n || 0;
-    /* v445：降级帧（旧帧二元组 msl）不带请求数，totalN=0 时占比无从谈起——分布条整条不画、
-     * 表的占比列显「—」。此前 0 宽段配「<0.1%」，是把「未知」伪装成「极小」。 */
-    var hasShare = totalN > 0;
-    var bar = "";
-    for (var bi = 0; bi < shareSorted.length && bi < TOP_SEGS; bi++) {
-      var bm = shareSorted[bi];
-      var bName = bm.name || spd3KeyName(bm.key);
-      var bPct = Math.max(0, (bm.share || 0) * 100);
-      bar += '<i style="background:' + spd3Color(bm.key) + ";width:" + bPct +
-        '%" title="' + spdEsc(bName + " · " + spdNum(bm.n) +
-          SPD_L(" 次请求", " requests") + " · " + spd3PctTxt(bm.share)) + '"></i>';
-    }
-    if (shareSorted.length > TOP_SEGS) {
-      var topN = 0, oni;
-      for (oni = 0; oni < TOP_SEGS; oni++) topN += shareSorted[oni].n || 0;
-      var otherN = Math.max(0, totalN - topN);
-      var otherW = totalN > 0 ? otherN / totalN : 0;
-      var otherPct = spd3PctTxt(otherW), otherCnt = shareSorted.length - TOP_SEGS;
-      bar += '<i style="background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));width:' + (otherW * 100) +
-        '%" title="' + spdEsc(SPD_L(
-          "其他 " + otherCnt + " 个模型 · " + spdNum(otherN) + " 次请求 · " + otherPct,
-          "Other " + otherCnt + " models · " + spdNum(otherN) + " requests · " + otherPct)) + '"></i>';
-    }
-    var msAvail = an.msAvail !== false;
-    /* §12.2 分布表 div Grid：三列 minmax(0,1fr) 64px 44px（名称可收缩+ellipsis →
-     * 行恒不溢出，根除旧 table 23px 横向溢出；行/容器不写 overflow-x）；msAvail=false
-     * 两列变体（.zu-sv3-dtab-noms 去均速列）。表头行同 grid。 */
-    /* v388 审查 M1：div 化后补 ARIA 表语义（role=table 需 row/cell 子级，否则 AT
-     * 读到零行空表）；列数随 msAvail 变，role 结构同步 */
-    var thead = '<div class="zu-sv3-drow" role="row"><span class="zu-sv3-dcell" role="columnheader">' + spdEsc(SPD_L("模型", "Model")) + "</span>" +
-      (msAvail ? '<span class="zu-sv3-dcell zu-sv3-dnum" role="columnheader">' + spdEsc(SPD_L("均速", "Avg speed")) + "</span>" : "") +
-      '<span class="zu-sv3-dcell zu-sv3-dnum" role="columnheader">' + spdEsc(SPD_L("占比", "Share")) + "</span></div>";
-    /* 表=真实模型全量展开（v391 用户裁定：折叠按钮退役，恒展开+容器内滚）；
-     * 「其他」聚合段不入明细表（仅 dbar 条聚合，spec §14.2）——表与条口径有意不同 */
-    var rowsHtml = "";
-    for (var ri = 0; ri < shareSorted.length; ri++) {
-      var rm = shareSorted[ri];
-      rowsHtml += '<div class="zu-sv3-drow" role="row"><span class="zu-sv3-dcell zu-sv3-dname" role="cell" title="' + spdEsc(spd3ModelTitle(rm)) + '">' +
-        spd3ModelLabel(rm, shareSorted) + "</span>" +
-        (msAvail ? '<span class="zu-sv3-dcell zu-sv3-dnum" role="cell">' + (rm.tps != null ? spdEsc(spd3FmtV(rm.tps) + SPD_L(" t/s", " t/s")) : "—") + "</span>" : "") +
-        '<span class="zu-sv3-dcell zu-sv3-dnum zu-sv3-pct" role="cell">' + (hasShare ? spdEsc(spd3PctTxt(rm.share)) : "—") + "</span></div>";
-    }
-    var top6Pct = 0;
-    for (var t6 = 0; t6 < Math.min(6, shareSorted.length); t6++) top6Pct += (shareSorted[t6].share || 0) * 100;
-    top6Pct = Math.round(top6Pct);
-    var dbar = hasShare ? '<div class="zu-sv3-dbar" role="img" aria-label="' +
-      spdEsc(SPD_L("模型分布：" + models.length + " 个模型，前 " + Math.min(6, models.length) + " 占 " + top6Pct + "%",
-        "Distribution: " + models.length + " models, top " + Math.min(6, models.length) + " at " + top6Pct + "%")) + '">' + bar + "</div>" : "";
-    /* v396 §19：单模型分布块后保留「有效输出」kv（fmtTok 在场才显示，绝不虚构）；
-     * 「请求轮次」已由 count 行（v402 起并入标题行）承载不再单列；多模型态不追加本行。 */
-    var outKv = "";
-    if (models.length === 1 && typeof fmtTok === "function") {
-      outKv = '<div class="zu-sv3-kv"><i>' + spdEsc(SPD_L("有效输出", "Effective output")) + "</i><b>" +
-        spdEsc(String(fmtTok(overall.out))) + "</b></div>";
-    }
-    return '<div class="zu-sv3-left">' + headRow +
-      spd3MainNumHTML(overall.v) +
-      (bd ? spd3BandHTML(bd) : "") +
-      '<div class="zu-sv3-dist-h">' + spdEsc(SPD_L("所选模型分布 · 按请求数", "Selected models · by requests")) + "</div>" + dbar +
-      '<div class="zu-sv3-dwrap"><div class="zu-sv3-dtab' + (msAvail ? "" : " zu-sv3-dtab-noms") +
-      '" role="table">' + thead + rowsHtml + "</div></div>" + outKv + stats + "</div>";
-  }
-  /* ==================== ④b 图表区空态（v387 §11.4） ====================
-   * an.real 空（或 !an.overall）时 spd3CardHTML 用本函数替换 <!--CHART--> 占位——占位
-   * 不复存在，wire 的 replace 自然落空、不注入 charts 产物（链路无需改 wire）。
-   * 原因行 an.emptyReason 由 core 按池构成供给（有则显），缺席回退通用句；
-   * 动作按钮 data-sv3-act（委托接入归 01/06 集成线）：clear-filter=清除模型筛选
-   * （仅显式筛选/filt 缺席时以 selMissing 在场判定）、all-time=查看全部时间
-   * （period≠all）。 */
-  function spd3EmptyStateHTML(an, filt) {
-    an = an || {};
-    var acts = "";
-    if ((filt && filt.mode === "sel") || (an.selMissing && an.selMissing.length))
-      acts += '<button type="button" class="zu-sv3-act" data-sv3-act="clear-filter">' +
-        spdEsc(SPD_L("清除模型筛选", "Clear model filter")) + "</button>";
-    if (an.period !== "all")
-      acts += '<button type="button" class="zu-sv3-act" data-sv3-act="all-time">' +
-        spdEsc(SPD_L("查看全部时间", "View all time")) + "</button>";
-    var reason = an.emptyReason ||
-      SPD_L("当前范围和模型筛选下暂无可用数据", "No data available for the current scope and model filter");
-    return '<div class="zu-sv3-empty-wrap"><div class="zu-sv3-empty" role="status">' +
-      '<div class="zu-sv3-empty-t">' + spdEsc(SPD_L("暂无生成速度数据", "No generation speed data")) + "</div>" +
-      '<div class="zu-sv3-empty-r">' + spdEsc(reason) + "</div>" +
-      (acts ? '<div class="zu-sv3-empty-acts">' + acts + "</div>" : "") + "</div></div>";
-  }
-  /* ==================== ⑤ 通知行（spec §6 仅在有内容时渲染，非常驻说明条） ====================
-   * core 管线已把 selMissing 计数并入 an.notice（「已选 N 个模型中 M 个在当前范围无
-   * 数据」），这里直接透传避免重复上报；仅当 notice 缺席而 selMissing 在场（部分
-   * 构造的 an）时合成兜底句。 */
-  function spd3NoticeHTML(an) {
-    if (!an) return "";
-    if (an.notice) return an.notice;
-    var miss = an.selMissing && an.selMissing.length ? an.selMissing.length : 0;
-    if (miss) return SPD_L(miss + " 个所选模型在当前范围无数据", miss + " selected models have no data in this scope");
-    return "";
-  }
-  /* ==================== ⑥ 图表标题栏（V2 spdChartHeadHTML 同构：标题+t/s+档位入口+区间） ==================== */
-  function spd3ChartHeadHTML(an, sub, nav) {
-    an = an || {};
-    var ico = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>';
-    /* Speed Bands SVG（细圆环 + 三级递增速度柱）逐字沿用 V2，档位说明浮层链（spdLegendTip）不变 */
-    var qico = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true" focusable="false">' +
-      '<circle cx="10" cy="10" r="8.15" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.72"/>' +
-      '<path d="M6.35 13.2V10.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.68"/>' +
-      '<path d="M10 13.2V8.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.88"/>' +
-      '<path d="M13.65 13.2V6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
-      "</svg>";
-    return '<div class="zu-sc-head"><span class="zu-sc-title">' + spdEsc(an.title || "") + "</span>" +
-      '<span class="zu-sc-unit">t/s</span>' +
-      '<button type="button" class="zu-sv-legend-btn" data-sv-band="' + (an.overall ? tpsBand(an.overall.v).cls : "") +
-      '" aria-haspopup="true" aria-expanded="false" title="' + spdEsc(SPD_L("查看速度档位说明", "View speed bands")) +
-      '" aria-label="' + spdEsc(SPD_L("查看速度档位说明", "View speed bands")) + '">' + qico + "</button>" +
-      (sub ? '<span class="zu-sc-sub zu-hm-sub">' + spdEsc(sub) + "</span>" : "") +
-      /* v479（spec §28.4）：本月视图右端换月份导航胶囊，其余时间视图保持统计区间 chip */
-      (an.period === "month" ? spd3MonthNavHTML(an, !!(nav && nav.mpopOpen)) :
-        '<span class="zu-sv-range" title="' + spdEsc(spdRangeFull(an.spanA, an.spanB)) + '">' + ico +
-        "<span>" + spdEsc(spdRangeText(an.spanA, an.spanB)) + "</span></span>") + "</div>";
-  }
-  /* v479（spec §28.4）：月份导航胶囊——仅本月视图出现，整体取代图表头右端的统计区间
-   * chip：[‹ 上个月][2026年11月][下个月 ›]。到边界置灰（disabled：当前月无下个月、
-   * 下界月无上个月）；月份文字是真按钮（唤起月历弹层，aria-expanded 随 mpop.open），
-   * 原统计区间全文降级为 title（区间末取最后一个有数据桶的结束时刻——历史月不显示成
-   * 整月到 23:59:59；无数据时直接说明该月无请求）。 */
-  function spd3MonthNavHTML(an, mpopOpen) {
-    var m = spd3MonOfAn(an), v = m.v;
-    var hasData = !!(an.real && an.real.length);
-    var rangeTxt = hasData ? spdRangeFull(an.spanA, an.real[an.real.length - 1].b)
-      : SPD_L("该月无请求数据", "No requests in this month");
-    var prevOn = v > m.lo, nextOn = v < m.hi;
-    return '<div class="zu-sv3-mnav" role="group" aria-label="' + spdEsc(SPD_L("选择月份", "Choose month")) + '">' +
-      '<button type="button" class="zu-sv3-mbtn" data-sv3-mnav="prev" aria-label="' + spdEsc(SPD_L("上个月", "Previous month")) +
-        '" title="' + spdEsc(SPD_L("上个月", "Previous month")) + '"' + (prevOn ? "" : " disabled") + ">" + SPD3_SVG_CHEV_L + "</button>" +
-      '<button type="button" class="zu-sv3-mlabel" data-sv3-mlabel aria-haspopup="dialog" aria-expanded="' + (mpopOpen ? "true" : "false") +
-        '" title="' + spdEsc(rangeTxt) + '">' + spdEsc(spd3MonLabel(v)) + "</button>" +
-      '<button type="button" class="zu-sv3-mbtn" data-sv3-mnav="next" aria-label="' + spdEsc(SPD_L("下个月", "Next month")) +
-        '" title="' + spdEsc(SPD_L("下个月", "Next month")) + '"' + (nextOn ? "" : " disabled") + ">" + SPD3_SVG_CHEV_R + "</button></div>";
-  }
-  /* v479（spec §28.4）：月历弹层——年份 + 上一年/下一年（年界钳在可看范围内）+ 4×3
-   * 月份格。选中月 .on + aria-pressed（主色对）；当前月未选中时内描边；界外月份
-   * disabled。mon=an.mon（有效月份与下界），year=弹层正在展示的年份（sel.mpop.y，
-   * 非法/越界时钳进可看年份）。data-sv3-mpick=整数「年×12+月」。 */
-  function spd3MonthPopHTML(mon, year) {
-    var loY = Math.floor(mon.lo / 12), hiY = Math.floor(mon.hi / 12);
-    var y = (typeof year === "number" && isFinite(year)) ? Math.floor(year) : mon.y;
-    if (y < loY || y > hiY) y = Math.min(Math.max(y, loY), hiY);
-    var cells = "";
-    for (var i = 0; i < 12; i++) {
-      var v = y * 12 + i, on = v === mon.v, inRange = v >= mon.lo && v <= mon.hi;
-      cells += '<button type="button" class="zu-sv3-mpick' + (on ? " on" : "") + (v === mon.hi ? " zu-sv3-mpick-cur" : "") +
-        '" data-sv3-mpick="' + v + '"' + (on ? ' aria-pressed="true"' : ' aria-pressed="false"') +
-        (inRange ? "" : " disabled") + ">" + spdEsc(spd3MonShort(v)) + "</button>";
-    }
-    return '<div class="zu-sv3-mpop" role="dialog" aria-label="' + spdEsc(SPD_L("选择月份", "Choose month")) + '">' +
-      '<div class="zu-sv3-mpop-head"><span class="zu-sv3-mpop-y">' + spdEsc(SPD_L(y + "年", String(y))) + "</span>" +
-      '<span class="zu-sv3-mpop-nav">' +
-      '<button type="button" class="zu-sv3-mbtn" data-sv3-myear="-1" aria-label="' + spdEsc(SPD_L("上一年", "Previous year")) + '"' +
-        (y > loY ? "" : " disabled") + ">" + SPD3_SVG_CHEV_L + "</button>" +
-      '<button type="button" class="zu-sv3-mbtn" data-sv3-myear="1" aria-label="' + spdEsc(SPD_L("下一年", "Next year")) + '"' +
-        (y < hiY ? "" : " disabled") + ">" + SPD3_SVG_CHEV_R + "</button></span></div>" +
-      '<div class="zu-sv3-mpop-grid">' + cells + "</div></div>";
-  }
-  /* ==================== ⑦ 内联样式块（全部 .zu-sv3-root 作用域；.zu-light 祖先类切浅色） ==================== */
-  function spd3StylesHTML() {
-    return "<style>" +
-      /* 根（§11.1 宽度链）：920 基准定宽、视口余量 60px；max-width:100% 保证窄窗时
-       * 根 ≤ tip 内容区、不反向撑大；高度档位由 spd3HeightTier 写入 root 内联
-       * min-height（§12.1，CSS 不再定恒定 480 基准），禁止根容器 overflow:hidden */
-      ".zu-sv3-root{position:relative;display:flex;flex-direction:column;box-sizing:border-box;" +
-        "width:min(920px,calc(100vw - 60px));max-width:100%;" +
-        "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);" +
-        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
-      ".zu-sv3-root,.zu-sv3-root *{box-sizing:border-box}" +
-      ".zu-light .zu-sv3-root{color:var(--zu-ui-c-text,var(--color-foreground,#1c212b))}" +
-      /* ---- 头部：标题居左，范围/时间双 Tab 组整体靠右（V2 .zu-sv-head 视觉契约） ---- */
-      ".zu-sv3-root .zu-sv-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-bottom:10px}" +
-      ".zu-sv3-root .zu-sv-title{display:inline-flex;align-items:center;gap:6px;font-weight:700;" +
-        "font-size:calc(var(--ui-font-size,14px) + 6px);letter-spacing:.2px;min-width:0}" +
-      ".zu-sv3-root .zu-sv-title svg{flex:0 0 auto}" +
-      /* v469：精简速率 chip 专属的设置图标（见 spd3HeadHTML）——外观同状态条 .zu-gear（26px 盒、字号尺寸的
-       * 齿轮、次要色、悬停提亮；不沿用 .zu-gear>svg 的 translateY(-.5px)——这里齿轮与标题同行，
-       * 实测偏上 0.5px，去掉后与标题文字中心线重合）；覆盖旧摘要卡 .tps-cfg 的边框/内边距/margin-left:auto */
-      ".zu-sv3-root .zu-sv-title .zu-sv-cfg{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;" +
-        "width:26px;height:26px;margin-left:2px;padding:0;border:0;border-radius:.5rem;background:transparent;" +
-        "color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));cursor:pointer}" +
-      ".zu-sv3-root .zu-sv-title .zu-sv-cfg>svg{width:var(--ui-font-size,14px);height:var(--ui-font-size,14px);display:block}" +
-      ".zu-sv3-root .zu-sv-title .zu-sv-cfg:hover,.zu-sv3-root .zu-sv-title .zu-sv-cfg:focus-visible{" +
-        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));outline:none}" +
-      ".zu-sv3-root .zu-sv-filter{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto;justify-content:flex-end}" +
-      ".zu-sv3-root .zu-sv-flabel{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
-      ".zu-sv3-root .zu-sv-time{display:flex;align-items:center;gap:6px;margin-left:14px}" +
-      ".zu-sv3-root .zu-sv-tabs{display:flex;flex:0 1 auto;flex-wrap:wrap;gap:2px;padding:2px;border-radius:9px;" +
-        "background:rgba(255,255,255,.045);border:1px solid var(--color-popover-border,rgba(255,255,255,.1))}" +
-      ".zu-light .zu-sv3-root .zu-sv-tabs{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-sv-tab{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));" +
-        "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4;font-weight:600;padding:6px 10px;" +
-        "border-radius:7px;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv-tab:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-root .zu-sv-tab:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv-tab.on{background:rgba(255,255,255,.07);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
-        "box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}" +
-      ".zu-light .zu-sv3-root .zu-sv-tab.on{background:rgba(0,0,0,.06);color:var(--zu-ui-c-text,var(--color-foreground,#1c212b));" +
-        "box-shadow:inset 0 0 0 1px rgba(15,23,42,.08)}" +
-      ".zu-sv3-root .zu-sv-tab.on:hover{background:rgba(255,255,255,.09)}" +
-      ".zu-light .zu-sv3-root .zu-sv-tab.on:hover{background:rgba(0,0,0,.07)}" +
-      ".zu-sv3-root .zu-sv-tab:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      /* ---- 筛选条：漏斗+标签入口 | chips | 计数。§12.4 恒单行：fbar/chips 双层
-       * nowrap（chips 内部换行会撑出第二行），chips 区 flex:1 1 auto + overflow:hidden
-       * 视觉收纳（常驻预算 3 枚 + +N，超出裁切不换行），计数 flex:0 0 auto ---- */
-      ".zu-sv3-root .zu-sv3-fbar{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;padding:5px 10px;margin-bottom:10px;" +
-        "border:1px solid var(--color-popover-border,rgba(255,255,255,.1));border-radius:9px;background:rgba(255,255,255,.03)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fbar{background:rgba(0,0,0,.03);border-color:rgba(15,23,42,.1)}" +
-      ".zu-sv3-root .zu-sv3-fico{display:inline-flex;flex:0 0 auto;opacity:.75;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      /* §14.1：「模型筛选」标签为真 button（弹出层入口，data-sv3-fopen）——button-reset
-       * 后保留原文字样式，hover 反馈 + 焦点环 */
-      ".zu-sv3-root .zu-sv3-flabel{appearance:none;border:0;background:transparent;font-family:inherit;" +
-        "margin:0;padding:0;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));" +
-        "flex:0 0 auto;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-flabel:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
-      ".zu-sv3-root .zu-sv3-flabel:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-root .zu-sv3-chips{display:flex;flex:1 1 auto;flex-wrap:nowrap;gap:4px;min-width:0;overflow:hidden}" +
-      ".zu-sv3-root .zu-sv3-chip{appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.12));" +
-        "background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));display:inline-flex;align-items:center;gap:5px;" +
-        "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.3;padding:3px 9px;border-radius:999px;" +
-        "cursor:pointer;max-width:170px;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-chip:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.05)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-chip:hover{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-sv3-chip.on{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.07);" +
-        "box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-chip.on{background:rgba(0,0,0,.06);box-shadow:inset 0 0 0 1px rgba(15,23,42,.1)}" +
-      ".zu-sv3-root .zu-sv3-chip:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-root .zu-sv3-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 auto}" +
-      ".zu-sv3-root .zu-sv3-chip-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-chip-miss{font-style:normal;font-size:calc(var(--ui-font-size,14px) - 4px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));opacity:.85;flex:0 0 auto}" +
-      ".zu-sv3-root .zu-sv3-chip-empty{border-style:dashed;opacity:.8}" +
-      /* §14.1：+N 为真 button（弹出层入口，data-sv3-fopen）——button-reset + hover 反馈 */
-      ".zu-sv3-root .zu-sv3-chip-more{appearance:none;border:0;background:transparent;font-family:inherit;" +
-        "display:inline-flex;align-items:center;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));padding:3px 6px;border-radius:6px;" +
-        "flex:0 0 auto;font-variant-numeric:tabular-nums;cursor:pointer}" +
-      ".zu-sv3-root .zu-sv3-chip-more:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-chip-more:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-chip-more:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-root .zu-sv3-fcount{margin-left:auto;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-variant-numeric:tabular-nums;flex:0 0 auto;white-space:nowrap}" +
-      /* ---- 主区：左卡 250px 固定 + 右图表自适应（≤760px 视口左卡收 220px） ---- */
-      ".zu-sv3-root .zu-sv3-main{display:flex;gap:12px;align-items:stretch;flex:1;min-height:0}" +
-      /* §13.5：padding-bottom 12px（原 10px）——stats 恢复 Footer 贴底后卡底仍保呼吸 */
-      ".zu-sv3-root .zu-sv3-left{flex:0 0 250px;min-width:0;display:flex;flex-direction:column;min-height:0;" +
-        "border:1px solid var(--color-popover-border,rgba(255,255,255,.14));border-radius:12px;padding:10px 12px 12px}" +
-      ".zu-light .zu-sv3-root .zu-sv3-left{border-color:rgba(15,23,42,.14)}" +
-      /* §15.2（v391）：边框/圆角/padding 只挂外层卡 [data-sv3-chart]——charts 分片内层
-       * 内容盒同名 .zu-sv3-chart 曾双重命中同一规则，绘图区外多一层边框+双层 padding */
-      ".zu-sv3-root .zu-sv3-chart{flex:1 1 0;min-width:0;max-width:100%;display:flex;flex-direction:column;min-height:0}" +
-      ".zu-sv3-root .zu-sv3-chart[data-sv3-chart]{border:1px solid var(--color-popover-border,rgba(255,255,255,.14));" +
-        "border-radius:12px;padding:10px 12px}" +
-      ".zu-light .zu-sv3-root .zu-sv3-chart[data-sv3-chart]{border-color:rgba(15,23,42,.14)}" +
-      "@media (max-width:760px){.zu-sv3-root .zu-sv3-left{flex:0 0 220px}}" +
-      /* ---- 图表标题栏（.zu-sc-* 基类属 V1 共享，这里只做 V3 作用域覆写） ---- */
-      ".zu-sv3-chart .zu-sc-head{margin-left:0;align-items:center;flex-wrap:wrap;row-gap:2px}" +
-      ".zu-sv3-chart .zu-sc-title{font-weight:600;font-size:calc(var(--ui-font-size,14px) + 2px);line-height:1.3;" +
-        "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-sv3-chart .zu-sc-unit{margin-left:9px;background:rgba(255,255,255,.05);border-radius:5px;padding:2px 7px;" +
-        "font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
-      ".zu-light .zu-sv3-chart .zu-sc-unit{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-chart .zu-sv-legend-btn{appearance:none;border:0;background:transparent;" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));width:26px;height:26px;padding:0;margin-left:4px;border-radius:7px;" +
-        "display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;align-self:center}" +
-      ".zu-sv3-chart .zu-sv-legend-btn svg{width:18px;height:18px}" +
-      ".zu-sv3-chart .zu-sv-legend-btn:hover,.zu-sv3-chart .zu-sv-legend-btn:focus-visible{" +
-        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-chart .zu-sv-legend-btn:hover,.zu-light .zu-sv3-chart .zu-sv-legend-btn:focus-visible{" +
-        "background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-chart .zu-sv-legend-btn:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-chart .zu-sc-sub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
-      ".zu-sv3-chart .zu-sv-range{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;max-width:60%;margin-left:auto;" +
-        "font-variant-numeric:tabular-nums;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));white-space:nowrap}" +
-      ".zu-sv3-chart .zu-sv-range svg{width:13px;height:13px;flex:0 0 auto;opacity:.75}" +
-      ".zu-sv3-chart .zu-sv-range span{overflow:hidden;text-overflow:ellipsis}" +
-      /* ---- v479 月份导航胶囊（spec §28.4）：皮肤参照宿主 EndDatePicker/TimeOfDayPicker
-         的 pill（rounded-full + --color-hover 底、tabular-nums、hover 提亮）与 ghost 方形
-         图标按钮；配色全走宿主 --color-* 令牌（回退值=本卡既有深浅色阶）。仅本月视图
-         出现，margin-left:auto 接管原区间 chip 的右对齐位；高度 26px 与档位说明按钮同高，
-         图表头行高不变 ---- */
-      ".zu-sv3-root .zu-sv3-mnav{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;margin-left:auto;" +
-        "padding:1px 2px;border-radius:999px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));transition:background .12s}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mnav{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(0,0,0,.06)))}" +
-      ".zu-sv3-root .zu-sv3-mnav:hover{background:var(--color-selected,rgba(255,255,255,.09))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mnav:hover{background:var(--color-selected,rgba(0,0,0,.08))}" +
-      ".zu-sv3-root .zu-sv3-mbtn{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
-        "width:24px;height:24px;padding:0;margin:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;" +
-        "cursor:pointer;flex:0 0 auto;transition:background .12s,opacity .12s}" +
-      ".zu-sv3-root .zu-sv3-mbtn svg{width:16px;height:16px}" +
-      ".zu-sv3-root .zu-sv3-mbtn:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(255,255,255,.08)))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mbtn:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(0,0,0,.07)))}" +
-      ".zu-sv3-root .zu-sv3-mbtn:disabled{opacity:.35;cursor:not-allowed}" +
-      ".zu-sv3-root .zu-sv3-mlabel{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
-        "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:20px;padding:0 5px;margin:0;" +
-        "border-radius:999px;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}" +
-      ".zu-sv3-root .zu-sv3-mlabel:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(255,255,255,.08)))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mlabel:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(0,0,0,.07)))}" +
-      ".zu-sv3-root .zu-sv3-mbtn:focus-visible,.zu-sv3-root .zu-sv3-mlabel:focus-visible," +
-        ".zu-sv3-root .zu-sv3-mpick:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      /* ---- v479 月历弹层（spec §28.4）：卡内 absolute，表面同筛选弹出层；锚定胶囊正下方
-         （top/right 由打开入口 spd3MonthAnchor 写入 ctx.mpop 后内联覆写，CSS 默认值只是
-         兜底）；年份头 + 4×3 月份格。选中月=宿主主色对，当前月未选中=内描边 ---- */
-      ".zu-sv3-root .zu-sv3-mpop{position:absolute;right:13px;top:112px;z-index:6;width:252px;max-width:calc(100% - 16px);" +
-        "box-sizing:border-box;padding:10px;border-radius:12px;border:1px solid var(--color-popover-border,rgba(255,255,255,.16));" +
-        "background:var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b));box-shadow:0 8px 28px rgba(0,0,0,.35)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpop{background:var(--zu-ui-c-surface-alt,var(--color-popover,#ffffff));border-color:rgba(15,23,42,.16);" +
-        "box-shadow:0 8px 28px rgba(15,23,42,.18)}" +
-      ".zu-sv3-root .zu-sv3-mpop-head{display:flex;align-items:center;justify-content:space-between;height:28px;margin-bottom:8px}" +
-      ".zu-sv3-root .zu-sv3-mpop-y{font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
-      ".zu-sv3-root .zu-sv3-mpop-nav{display:inline-flex;align-items:center;gap:2px}" +
-      ".zu-sv3-root .zu-sv3-mpop-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}" +
-      ".zu-sv3-root .zu-sv3-mpick{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
-        "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);font-variant-numeric:tabular-nums;" +
-        "height:34px;padding:0;margin:0;border-radius:8px;cursor:pointer;transition:background .12s,opacity .12s}" +
-      ".zu-sv3-root .zu-sv3-mpick:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(255,255,255,.08)))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpick:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(0,0,0,.06)))}" +
-      ".zu-sv3-root .zu-sv3-mpick.on{background:var(--zu-ui-c-primary,var(--color-primary,#e9edf4));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#1c212b))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpick.on{background:var(--zu-ui-c-primary,var(--color-primary,#1c212b));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#ffffff))}" +
-      ".zu-sv3-root .zu-sv3-mpick.zu-sv3-mpick-cur:not(.on){box-shadow:inset 0 0 0 1px var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(255,255,255,.24)))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpick.zu-sv3-mpick-cur:not(.on){box-shadow:inset 0 0 0 1px var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(15,23,42,.24)))}" +
-      ".zu-sv3-root .zu-sv3-mpick:disabled{opacity:.35;cursor:not-allowed}" +
-      /* ---- 左卡内部 ---- */
-      ".zu-sv3-root .zu-sv3-title-row{display:flex;align-items:center;gap:6px;min-width:0}" +
-      ".zu-sv3-root .zu-sv3-ltitle{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 1px);" +
-        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-main-num{margin-top:8px;font-variant-numeric:tabular-nums;" +
-        "font-size:calc(var(--ui-font-size,14px) + 22px);font-weight:700;line-height:1.1;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-main-num .zu-sv3-unit{font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:600;" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));margin-left:4px}" +
-      ".zu-sv3-root .zu-sv3-main-num .dim{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-sv3-band{display:inline-block;margin-top:8px;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "border:1px solid var(--color-popover-border,rgba(255,255,255,.16));border-radius:999px;padding:2px 10px;" +
-        "white-space:nowrap;align-self:flex-start}" +
-      ".zu-light .zu-sv3-root .zu-sv3-band{border-color:rgba(15,23,42,.16)}" +
-      /* v396 §19：.zu-sv3-model 单行胶囊随单模型同构分布块退役（CSS 与 spd3DotAndName 一并删除）；
-       * v402 §24：count 并入标题行（去 margin-top，独立行退役；wrap 保留供 miss 提示换行） */
-      ".zu-sv3-root .zu-sv3-count{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;" +
-        "font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:600}" +
-      ".zu-sv3-root .zu-sv3-count>span{white-space:nowrap}" +
-      /* §11.3：selMissing 非空时计数行下的无有效记录提示（整行小字） */
-      ".zu-sv3-root .zu-sv3-count-miss{flex:1 1 100%;font-style:normal;font-weight:400;" +
-        "font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-sv3-kv{display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-        "font-size:calc(var(--ui-font-size,14px) - 2px);margin-top:6px;min-width:0}" +
-      ".zu-sv3-root .zu-sv3-kv i{font-style:normal;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
-      ".zu-sv3-root .zu-sv3-kv b{font-weight:600;font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;" +
-        "text-overflow:ellipsis;white-space:nowrap;text-align:right}" +
-      /* v391 §15.1：「本期统计」组标题（.zu-sv3-cov-h）随字段删除整链退役 */
-      /* §13.5 分布条对齐：dist-h/dbar/dwrap 同为左卡内容盒的全宽块级子元素，三者一律
-       * 零水平 margin/padding（v388 态核查已达标，此处显式锁口径）——左右缘对齐误差
-       * ≤2px；dbar 的 4px 圆角端头是视觉内收（≤4px 感知差）而非几何错位；dwrap 展开
-       * 出纵向滚动条时表内容随宿主滚动条形态内缩，同非容器错位。 */
-      ".zu-sv3-root .zu-sv3-dist-h{margin-top:10px;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      /* §14.2 dbar 轨道契约（PRD §5.3）：轨道恒 8px 圆角条，段宽=真实 share、Σ段宽
-       * 恒 100%——min-width 下限废除（§14 诊断③：多极小段时 Σ宽>100% 触发 flex 收缩
-       * 致比例失真），overflow:hidden 只兜底亚像素取整；cursor:default 表明非交互，
-       * 悬停信息走段级 title */
-      ".zu-sv3-root .zu-sv3-dbar{display:flex;align-items:stretch;height:8px;border-radius:4px;overflow:hidden;margin-top:6px;" +
-        "background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-dbar{background:rgba(0,0,0,.06)}" +
-      ".zu-sv3-root .zu-sv3-dbar i{display:block;height:100%;align-self:stretch;flex-shrink:0;min-width:0;" +
-        "margin:0;padding:0;border:0;border-radius:0;cursor:default}" +
-      /* §11.3：分布表容器 150px 内滚——展开全部行也不撑高左卡；§12.2 表体 div Grid：
-       * 每行同款三列模板 minmax(0,1fr) 64px 44px（名称列可收缩至 0 + ellipsis → 行恒
-       * 不溢出，根除旧 table 23px 横向溢出；行/容器不写 overflow-x，由 grid 保证）；
-       * 数字列右对齐 tabular-nums；行高紧凑 24px；msAvail=false 两列变体（去均速列） */
-      /* v397 §20：滚动条右移+表格增宽——margin-right:-8px 把容器向右扩 8px 吃掉左卡右
-       * padding（余 4px 到边框），滚动条随之右移、表格净宽 +8px；细滚动条双写
-       * scrollbar-width:thin（Chromium 121+）+ webkit 6px 回退（旧宿主 Windows 经典 17px
-       * 挤占表格）。内滚契约 max-height:150px/overflow-y:auto 不变，仍无 overflow-x。
-       * v398 §21：scrollbar-gutter:stable 恒定预留滚动条槽位——无滚动条（模型少）时仍留
-       * 6px 空白，表格右缘距卡片边框恒 4+6=10px，不随有无滚动条贴边/跳动。 */
-      ".zu-sv3-root .zu-sv3-dwrap{max-height:150px;overflow-y:auto;margin:6px -8px 0 0;min-height:0;" +
-        "scrollbar-width:thin;scrollbar-color:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45))) transparent;" +
-        "scrollbar-gutter:stable}" +
-      ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar{width:6px}" +
-      ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)));border-radius:3px}" +
-      ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar-track{background:transparent}" +
-      ".zu-sv3-root .zu-sv3-dtab{font-size:calc(var(--ui-font-size,14px) - 3px);font-variant-numeric:tabular-nums}" +
-      ".zu-sv3-root .zu-sv3-drow{display:grid;grid-template-columns:minmax(0,1fr) 64px 44px;" +
-        "align-items:center;min-height:24px}" +
-      ".zu-sv3-root .zu-sv3-dtab.zu-sv3-dtab-noms .zu-sv3-drow{grid-template-columns:minmax(0,1fr) 44px}" +
-      ".zu-sv3-root .zu-sv3-dhead{font-weight:400;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-sv3-dcell{min-width:0;overflow:hidden;text-align:left}" +
-      ".zu-sv3-root .zu-sv3-dnum{text-align:right;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-dname{display:flex;align-items:center;gap:6px}" +
-      ".zu-sv3-root .zu-sv3-dname .zu-sv3-chip-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      /* §15.4（v391→v394 用户裁定）：「查看全部」折叠按钮整链退役——分布表恒全量
-       * 展开，.zu-sv3-dwrap max-height:150px 内滚承载（charts 分片无作用域
-       * .zu-sv3-more 规则仍服务槽位卡「另有 N 个模型」行，勿删） */
-      /* §13.5 stats 恢复 Footer 语义（推翻 v388 §12.2 的「禁 auto」：第三轮断层实为
-       * 分布表缺失时的推底空腔，§12.2 分布表 Grid 化后左卡内容密度已足够）——内容少
-       * 时 margin-top:auto 贴底成 Footer，多模型分布表长时 auto=0 自然紧贴上一节；
-       * 分隔线（border-top）与 padding-top 固定间距保留 */
-      ".zu-sv3-root .zu-sv3-stats{display:flex;gap:10px;margin-top:auto;padding-top:10px;" +
-        "border-top:1px solid var(--color-popover-border,rgba(255,255,255,.1))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-stats{border-color:rgba(15,23,42,.1)}" +
-      ".zu-sv3-root .zu-sv3-stat{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:2px}" +
-      ".zu-sv3-root .zu-sv3-stat i{font-style:normal;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-sv3-stat b{font-weight:600;font-variant-numeric:tabular-nums;" +
-        "font-size:calc(var(--ui-font-size,14px) + 2px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-sv3-root .zu-sv3-notice{margin-top:8px;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      /* ---- §11.4 图表区空态：占满图表卡余高居中，标题+原因行+动作按钮 ---- */
-      ".zu-sv3-root .zu-sv3-empty-wrap{flex:1 1 auto;min-height:160px;display:flex;align-items:center;justify-content:center}" +
-      ".zu-sv3-root .zu-sv3-empty{text-align:center;max-width:420px;padding:12px}" +
-      ".zu-sv3-root .zu-sv3-empty-t{font-weight:600;font-size:calc(var(--ui-font-size,14px) + 2px)}" +
-      ".zu-sv3-root .zu-sv3-empty-r{margin-top:6px;font-size:calc(var(--ui-font-size,14px) - 2px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-sv3-empty-acts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px}" +
-      ".zu-sv3-root .zu-sv3-act{appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.16));" +
-        "background:transparent;color:var(--zu-ui-c-accent,var(--color-brand,#a3cfff));font-family:inherit;" +
-        "font-size:calc(var(--ui-font-size,14px) - 2px);padding:4px 12px;border-radius:999px;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-act:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-act:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-act:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      /* ---- 筛选弹出层（§14.1）：锚定筛选栏正下方——默认 top:87px（头部 ~45 + fbar
-       * 单行 ~34 + 8px 间距）；实际 top 由打开入口按 fbar 实测底缘写入 pop.top
-       * （spd3CardHTML 内联覆写，字号缩放安全）；右缘对齐 right:10px、宽 340px；
-       * 卡高 ≥320 恒容纳，无翻转逻辑；bottom:10px 废除 ---- */
-      ".zu-sv3-root .zu-sv3-fpop{position:absolute;right:10px;top:87px;z-index:6;width:340px;max-width:calc(100% - 20px);" +
-        "max-height:320px;display:flex;flex-direction:column;padding:8px;border-radius:10px;" +
-        "border:1px solid var(--color-popover-border,rgba(255,255,255,.16));background:var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b));" +
-        "box-shadow:0 8px 28px rgba(0,0,0,.35)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fpop{background:var(--zu-ui-c-surface-alt,var(--color-popover,#ffffff));border-color:rgba(15,23,42,.16);" +
-        "box-shadow:0 8px 28px rgba(15,23,42,.18)}" +
-      ".zu-sv3-root .zu-sv3-fpop-input{width:100%;appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.16));" +
-        "background:rgba(255,255,255,.05);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-family:inherit;" +
-        "font-size:calc(var(--ui-font-size,14px) - 2px);border-radius:7px;padding:5px 8px;flex:0 0 auto}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fpop-input{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-sv3-fpop-input:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-root .zu-sv3-fpop-list{overflow-y:auto;margin-top:6px;min-height:0}" +
-      ".zu-sv3-root .zu-sv3-fpop-row{display:flex;align-items:center;gap:6px;width:100%;appearance:none;border:0;" +
-        "background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-family:inherit;" +
-        "font-size:calc(var(--ui-font-size,14px) - 3px);padding:4px 6px;border-radius:6px;cursor:pointer;text-align:left}" +
-      ".zu-sv3-root .zu-sv3-fpop-row:hover{background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fpop-row:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-fpop-row.on{background:rgba(255,255,255,.08)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fpop-row.on{background:rgba(0,0,0,.07)}" +
-      ".zu-sv3-root .zu-sv3-fpop-row:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      ".zu-sv3-root .zu-sv3-fpop-row .zu-sv3-chip-name{flex:1 1 auto}" +
-      ".zu-sv3-root .zu-sv3-fpop-n{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-variant-numeric:tabular-nums;flex:0 0 auto}" +
-      ".zu-sv3-root .zu-sv3-fpop-cap{margin-top:4px;font-size:calc(var(--ui-font-size,14px) - 4px);" +
-        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
-      ".zu-sv3-root .zu-sv3-fpop-acts{display:flex;gap:6px;margin-top:6px;padding-top:6px;flex:0 0 auto;" +
-        "border-top:1px solid var(--color-popover-border,rgba(255,255,255,.1))}" +
-      ".zu-sv3-root .zu-sv3-fpop-btn{flex:1 1 0;appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.12));" +
-        "background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-family:inherit;" +
-        "font-size:calc(var(--ui-font-size,14px) - 3px);padding:4px 0;border-radius:7px;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-fpop-btn:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fpop-btn:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-fpop-btn:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
-      /* v387 §11.1 宽度链（P0-01 唯一权威方案）：V3 卡 920 基准必须压过 .tip 基类 560 帽与
-       * tpsTip 内联 520 帽。真机实测两链 tip 均为 border-box（.tip padding 10/13、compact
-       * padding 10/14 + border 1px）→ 内容区 = 宽 − padding − border；释放规则改 952 帽 +
-       * border-box 后两链内容区 ≥922 ≥ 根 920，根不再越出 tip 外缘。max-width 用纯视口帽
-       * （952 帽只在 width 生效）；根侧 max-width:100% 保证窄窗不反向撑大。禁止给根加
-       * overflow:hidden 掩盖；验收=tip.scrollWidth==clientWidth 且筛选行右缘 ≤ 内容右缘 */
-      ".tip:has(.zu-sv3-root),.zusage-tps-tip:has(.zu-sv3-root){box-sizing:border-box!important;" +
-        "width:min(952px,calc(100vw - 24px))!important;max-width:calc(100vw - 24px)!important}" +
-      "</style>";
-  }
-  /* ==================== ⑧ chips 池与整卡装配 ====================
-   * chips 池缺省 = an.perModel（out 降序）+ an.selMissing 兜底补枚；筛选激活时集成方
-   * 传 ctx.pool（未筛选全量模型）覆盖，保证被筛掉模型仍可从 chips/弹出层点回。
-   * 弹出层随 ctx.pop={open,query} 整卡携带（absolute 定位，交互委托由集成方接管）。 */
-  function spd3ChipPool(an, ctx) {
-    var src = ctx && ctx.pool ? ctx.pool : ((an && an.perModel) || []);
-    var seen = {}, pool = [];
-    for (var i = 0; i < src.length; i++) {
-      var e = src[i], key = spd3ModelKey(e);
-      if (seen[key]) continue;
-      seen[key] = true;
-      pool.push({ key: key, name: e.name || spd3KeyName(key), n: spdNum(e.n) });
-    }
-    var miss = (an && an.selMissing) || [];
-    for (var j = 0; j < miss.length; j++) if (!seen[miss[j]]) {
-      seen[miss[j]] = true;
-      pool.push({ key: miss[j], name: spd3KeyName(miss[j]), n: 0, missing: true });
-    }
-    return pool;
-  }
-  /* ==================== ⑧b 高度档位（§12.1）：root min-height 离散档 ====================
-   * min-height:480px 废除——恒定高与内容脱节（真机 rootH 543 视图间不变）。改纯函数
-   * 按 an 算离散档位（px 实现值，spec §12.1 允许 ±10 盒模型校准）：empty→320 /
-   * recent n≤3→340、n≤8→360、n≤18→390 / today→400 / week→400 / month rows≤4→430、
-   * 5→450、6→470 / all 日桶≤56→380、≤112→420、else→460。离散保证稳定：hover/快照
-   * 刷新不改变 tier；时间 Tab 切换允许跳档；模型展开不撑高（分布表内滚上限不变）。
-   * 返回 {tier, px}：tier 进 root data-h-tier（测试/harness 定位），px 进内联
-   * min-height。root 高度语义=min-height（内容可超出）；左卡与图表卡等高由
-   * .zu-sv3-main 的 flex stretch 承担；左卡自然内容流、stats 段 margin-top:auto
-   * Footer 化（§13.5，推翻 §12.2 的「禁 auto」）。 */
-  function spd3HeightTier(an) {
-    an = an || {};
-    /* v393（spec §17，用户裁定 2026-11-19）：五形态统一 450——最近/今天/近7天/本月/全部
-     * 任意切换高度恒定（真机五截图对账：旧表 320..470 五档在范围间跳变）；empty（无数据
-     * 空态）同高。450 取旧 month-r5 档：6 行月历经 v391 行高帽自适应（84px 帽、行数多时
-     * 行内分配）在 450 内可读；柱/折线视图 plot 弹性吃满（max-height 上限同批废除）。
-     * tier 名保留 period/empty 语义（data-h-tier 仅诊断用）；min-height 语义不变（内容
-     * 可超出——多模型分布表展开等仍自然撑高）。 */
-    var p = (an && an.period) || "";
-    if (!(an.real && an.real.length) || !an.overall) return { tier: "empty", px: 450 };
-    if (p === "recent") return { tier: "recent", px: 450 };
-    if (p === "today") return { tier: "today", px: 450 };
-    if (p === "week") return { tier: "week", px: 450 };
-    if (p === "month") return { tier: "month", px: 450 };
-    return { tier: "all", px: 450 };
-  }
-  function spd3CardHTML(an, ctx) {
-    if (!an) return "";
-    ctx = ctx || {};
-    var sel = ctx.sel || {};
-    var filt = sel.filt || null;
-    var key = spdEsc((an.range || "") + "|" + (an.period || "") + "|" + spd3FilterSig(filt));
-    var pool = spd3ChipPool(an, ctx);
-    var notice = spd3NoticeHTML(an);
-    var pop = ctx.pop && ctx.pop.open ? spd3FilterPopHTML(pool, filt, ctx.pop.query) : "";
-    /* v390 §14.1：打开入口按 fbar 实测底缘写入 pop.top（06/01 委托），内联覆写
-     * CSS 默认 87px——字号缩放/紧凑链下 fbar 高度变化安全 */
-    if (pop && ctx.pop && spdNum(ctx.pop.top) > 0)
-      pop = pop.replace('class="zu-sv3-fpop"', 'class="zu-sv3-fpop" style="top:' + spdNum(ctx.pop.top) + 'px"');
-    /* v479（spec §28.4）：月历弹层随 ctx.mpop={open,y,top,right} 携带，只在月视图渲染
-     * （精简链切 Tab 不收弹层态，不得泄漏到其它时间视图）；锚定值由打开入口
-     * （spd3MonthAnchor）写入，内联覆写 CSS 默认位置（同 fpop） */
-    var mpop = an.period === "month" && ctx.mpop && ctx.mpop.open ? spd3MonthPopHTML(spd3MonOfAn(an), ctx.mpop.y) : "";
-    if (mpop && spdNum(ctx.mpop.top) > 0)
-      mpop = mpop.replace('class="zu-sv3-mpop"', 'class="zu-sv3-mpop" style="top:' + spdNum(ctx.mpop.top) +
-        'px;right:' + spdNum(ctx.mpop.right) + 'px"');
-    /* 真单模型池（§11.5→v396）：chips 池恰 1 个且非 missing——v396 起左卡单模型态改由
-     * models.length===1 判定，本值仅作 spd3LeftHTML 第三参签名兼容传递（不被消费） */
-    var poolSingle = pool.length === 1 && !pool[0].missing;
-    /* §11.4：real 空 / overall 缺 → 图表占位换居中空态（占位不在，wire replace 落空
-     * 自然不注入 charts 产物）；有数据恒保留占位原样。触发判据=an.real（spec §11.4
-     * 字面）而非 perModel——降级帧（旧二元组）+筛选时 core 保留整行 out/ms（models
-     * 置空），此时有真实数据与柱，绝不能误报「无数据」+伪造 0 轮（审查 MAJOR-1）。 */
-    var empty = !(an.real && an.real.length) || !an.overall;
-    /* v479（spec §28.4）：空月不走空态接管——胶囊在图表头里，被空态页替换后用户会困在
-     * 空月上（所选月留在状态里，切走再切回仍是它）。恒保留占位画日历（全灰格），
-     * 空态原因改由通知行承载 */
-    var monthCal = empty && an.period === "month" && !!(an.daysGrid && an.daysGrid.length);
-    var chartSlot = empty && !monthCal ? spd3EmptyStateHTML(an, filt) : "<!--CHART-->";
-    if (monthCal) {
-      var why = an.emptyReason || SPD_L("所选月份内暂无请求", "No requests in the selected month");
-      notice = notice ? notice + SPD_L(" · ", " · ") + why : why;
-    }
-    /* §12.1 + §17：高度档位内联 height + data-h-tier（class/data-sv-key 相邻契约保持）。
-     * v393 起用 height 取代 min-height：root 是 auto 高 flex 列容器，min-height 只抬下限、
-     * 内容 flex-basis 计算仍会把 root 撑过档位（实测 all 日历式 6 行 492>450）；固定高后
-     * 内部 min-height:0 收缩链生效，恒等于档位。内容真超高（极端字号）为记录在案的
-     * 裁剪取舍（§17.1）——分布表展开由 dwrap 内滚吸收，主链不超高。 */
-    var ht = spd3HeightTier(an);
-    return '<div class="zu-sv3-root" data-sv-key="' + key + '" data-h-tier="' + ht.tier +
-      '" style="height:' + ht.px + 'px">' + spd3StylesHTML() +
-      spd3HeadHTML(an, ctx.o) +
-      spd3FilterBarHTML(pool, filt, { selMissing: an.selMissing, pop: ctx.pop,
-        active: an.perModel ? an.perModel.length : 0 }) +
-      '<div class="zu-sv3-main">' + spd3LeftHTML(an, ctx.live, poolSingle,
-        ctx.o && ctx.o.fmtTok) +
-      '<div class="zu-speed-chart zu-sv3-chart" data-sv3-chart>' + chartSlot + "</div></div>" +
-      (notice ? '<div class="zu-sv3-notice">' + spdEsc(notice) + "</div>" : "") +
-      pop + mpop + "</div>";
-  }
-  /* SPD_V3_VIEW_END */
-  /* ==================== v384 生成速度 Tooltip V3：装配层（wire） ====================
-   * 纯函数桥，替代 V2 的 spdRebuildOr/spdChartFor（已随 V2 块删除）。职责只有两件：
-   * ①按时间 Tab 把 an 分发给 charts（recent/today/week）或 heat（month/all）；
-   * ②spd3RebuildOr 镜像 V2 spdRebuildOr 契约——无轮表返回 null（调用方回退 V1 旧卡），
-   *   有则返回闭包 (curHover, curSel) → "\x01"+整卡串，实例状态全部由调用方显式传入
-   *   （IIFE 顶层函数读不到 spawnInstance 闭包，VM 切片纪律同 V2）。
-   * SPD3_POOL 是最近一次重建的未筛选模型池（spd3AnalyzeCached 以 filt=auto 另算一份，
-   * memo 命中近乎零成本），供筛选弹出层「全选」与搜索列表消费——与 SPD_PORTAL 同款
-   * 「构建时写模块级变量」侧信道先例。
-   * v479 月份导航（spec §28.5）：SPD3_MON 是最近一次重建所选卡的有效月份与导航下界
-   * （an.mon），spd3MonthAct 是四类导航动作（前后切月/开关月历弹层/选月/切年）的单点
-   * 状态机，06 主卡链与 01 精简 chip 链共用；spd3MonthOutside 是「点弹层之外即收」的
-   * 判定（两链 tip 的 pointerdown 委托开头调用）；spd3MonthAnchor/spd3MonthFocus 供两链在
-   * 各自 tip 上做弹层锚定与焦点归位。 */
-  var SPD3_POOL = [];
-  var SPD3_MON = null;
-  function spd3ChartFor(an, sd, hoverIdx, o, mpopOpen) {
-    if (!an) return "";
-    /* v479：月历弹层开态经 o.mpopOpen 透传给胶囊的 aria-expanded（不改建方传入的 o） */
-    if (an.period === "month")
-      return spd3MonthHTML(an, hoverIdx, mpopOpen ? Object.assign({}, o || {}, { mpopOpen: true }) : o);
-    if (an.period === "all") return spd3HistHTML(an, sd, hoverIdx, o);
-    return spd3ChartHTML(an, hoverIdx, o);
-  }
-  function spd3RebuildOr(h, sd, sel, hover, liveOrSess, o, paneSess) {
-    /* liveOrSess 为 v415 前 live 徽标的遗留参数（三调用点与接线测试锁签名），徽标
-     * 删除后本函数与视图均不再消费，保留形参仅为兼容。 */
-    if (!h || !h.turns || typeof h.turns.length !== "number" || !h.turns.length) {
-      /* v261 同款：null 原因取证（typeof FATAL 守卫，VM 切片夹具无 FATAL 不炸）。 */
-      try { if (typeof FATAL !== "undefined" && FATAL) FATAL.spdNull =
-        { t: Date.now(), hType: typeof h, hasTurns: !!(h && h.turns),
-          len: h && h.turns ? h.turns.length : -1 }; } catch (_) { }
-      return null;
-    }
-    var sess = paneSess || null;
-    var dftFilt = function () {
-      return (typeof spd3FilterAuto === "function") ? spd3FilterAuto() : { mode: "auto", keys: null };
-    };
-    /* 串级 memo（M4/S10，闭包局部）：V3 卡不含逐拍走字（v415 起 live 徽标删除，
-     * statusText 等实时态不再进产物），an 引用与呈现态全等的拍产物逐字节恒等——
-     * 每拍重拼 259KB 级串纯浪费。
-     * 键=[an 引用, hover, pop.open, pop.query, mpop.open, mpop.y]：交互路径
-     * （柱 hover/chips/Tab/弹出层/月份导航/会话相位变化→an 引用变）自然失效。缓存命中须同时
-     * 保鲜 SPD_PORTAL 侧信道（消费即清后重挂同一悬停卡，否则悬停中下一拍 Portal
-     * 被清空收起）。 */
-    var lastAn = null, lastTail = null, lastOut = "", lastPortal = "";
-    return function (curHover, curSel) {
-      var cur = curSel || sel;
-      var hi = (typeof curHover === "number" ? curHover : hover);
-      var core = { range: (cur && cur.range) || "recent", period: (cur && cur.period) || "recent",
-        sid: (sess && sess.sid) || "", remote: !!(sess && sess.remote),
-        filt: (cur && cur.filt) || dftFilt(),
-        mon: (cur && cur.mon) || null };   /* v479：本月视图所选月（spec §28） */
-      var an = spd3AnalyzeCached(h, sd, core);
-      if (!an) return null;
-      /* 未筛选池：仅显式筛选时另算（memo 多槽各自缓存，S10/B1），供 chips 全集与弹出层。
-       * v479：与 an 同月（否则历史月下 chips「全选」会混入当前月的模型） */
-      var poolAn = an;
-      if (core.filt && core.filt.mode === "sel")
-        poolAn = spd3AnalyzeCached(h, sd, { range: core.range, period: core.period,
-          sid: core.sid, remote: core.remote, filt: dftFilt(), mon: core.mon }) || an;
-      SPD3_POOL = (poolAn && poolAn.perModel) || [];
-      SPD3_MON = an.mon || null;
-      var pop = (cur && cur.pop) || { open: false, query: "" };
-      /* v479：月历弹层态（top/right 锚定值随 open 重建写入，不进 tail） */
-      var mpop = (cur && cur.mpop) || { open: false, y: 0 };
-      var tail = [hi, pop.open ? 1 : 0, pop.query || "", mpop.open ? 1 : 0, mpop.y || 0].join("\u0001");
-      if (lastAn === an && lastTail === tail) {
-        SPD_PORTAL = lastPortal;
-        return lastOut;
-      }
-      var chart = spd3ChartFor(an, sd, hi, o, mpop.open);
-      var html = spd3CardHTML(an, {
-          sel: core, hover: hi, o: o,
-          pop: pop, mpop: mpop,
-          pool: SPD3_POOL
-        }).replace("<!--CHART-->", chart);
-      lastAn = an; lastTail = tail; lastOut = "\x01" + html; lastPortal = SPD_PORTAL;
-      return lastOut;
-    };
-  }
-  /* v479（spec §28.5）月份导航动作——06 主卡链 spd3Activate 与 01 精简 chip 链
-   * tpsSpd3Activate 共用的单点状态机（不各写一份分支）。按被点元素原地改 sel 的
-   * mon / mpop / pop 并返回动作名，调用链各自负责重建、锚定与焦点：
-   *   "shift" 前后切月（弹层已收）   "open" 月历弹层刚打开   "close" 月历弹层收起
-   *   "pick" 选中某月（弹层已收）    "year" 弹层切年         ""=无动作
-   * 无动作=不是月份导航元素，或落在边界外（按钮已 disabled；键盘/合成路径的兜底），
-   * 或 SPD3_MON 缺席时的切月/选月/切年（不猜边界，只放行开关弹层）。
-   * mon=an.mon：{y,m,cur,lo,hi}，lo/hi 为整数「年×12+月」闭区间。 */
-  function spd3MonthHit(el) {
-    return !!(el && (el.hasAttribute("data-sv3-mnav") || el.hasAttribute("data-sv3-mlabel") ||
-      el.hasAttribute("data-sv3-mpick") || el.hasAttribute("data-sv3-myear")));
-  }
-  function spd3MonthAct(sel, el, mon) {
-    if (!sel || !spd3MonthHit(el)) return "";
-    if (!sel.mpop) sel.mpop = { open: false, y: 0 };
-    var lo = mon ? mon.lo : 0, hi = mon ? mon.hi : -1;
-    var nav = el.getAttribute("data-sv3-mnav");
-    if (nav) {
-      var mv = mon ? mon.y * 12 + mon.m + (nav === "next" ? 1 : -1) : NaN;
-      if (!(mv >= lo && mv <= hi)) return "";
-      sel.mon = { y: Math.floor(mv / 12), m: ((mv % 12) + 12) % 12 };
-      sel.mpop.open = false;
-      return "shift";
-    }
-    if (el.hasAttribute("data-sv3-mlabel")) {
-      sel.mpop.open = !sel.mpop.open;
-      if (!sel.mpop.open) return "close";
-      sel.mpop.y = mon ? mon.y : new Date().getFullYear();
-      if (sel.pop) { sel.pop.open = false; sel.pop.query = ""; }   /* 与模型筛选弹层互斥 */
-      return "open";
-    }
-    var pick = el.getAttribute("data-sv3-mpick");
-    if (pick) {
-      var pv = parseInt(pick, 10);
-      if (!(mon && pv >= lo && pv <= hi)) return "";
-      sel.mon = { y: Math.floor(pv / 12), m: pv % 12 };
-      sel.mpop.open = false;
-      return "pick";
-    }
-    if (el.hasAttribute("data-sv3-myear")) {
-      var ny = (sel.mpop.y || 0) + (el.getAttribute("data-sv3-myear") === "1" ? 1 : -1);
-      if (!mon || ny < Math.floor(lo / 12) || ny > Math.floor(hi / 12)) return "";
-      sel.mpop.y = ny;
-      return "year";
-    }
-    return "";
-  }
-  /* v479（spec §28.5）点弹层之外即收：月历弹层开着且按下点在弹层与胶囊之外 → 置为收起
-   * 并返回 true（只改状态不重建，由调用链重绘）；其余情形返回 false、不动状态。胶囊
-   * 本身（切月、点月份文字开关）与弹层内部不算「之外」，交给 spd3MonthAct。 */
-  function spd3MonthOutside(sel, el) {
-    if (!sel || !sel.mpop || !sel.mpop.open || !el || typeof el.closest !== "function") return false;
-    if (el.closest(".zu-sv3-mpop,.zu-sv3-mnav")) return false;
-    sel.mpop.open = false;
-    return true;
-  }
-  /* v489（spec §14.1）：模型筛选弹层「点弹层之外即收」——与 spd3MonthOutside 同款语义：
-   * 筛选弹层开着且按下点在弹层与两枚 fopen 入口（「模型筛选」标签、+N）之外 → 收起、
-   * 清搜索词并返回 true（只改状态不重建，由调用链重绘）。入口不算「之外」，交给
-   * spd3Activate 的 toggle 分支——否则外点收起一次后 toggle 又把它翻转回打开。 */
-  function spd3PopOutside(sel, el) {
-    if (!sel || !sel.pop || !sel.pop.open || !el || typeof el.closest !== "function") return false;
-    if (el.closest(".zu-sv3-fpop,[data-sv3-fopen]")) return false;
-    sel.pop.open = false;
-    sel.pop.query = "";
-    return true;
-  }
-  /* v479：月历弹层锚定——顶到胶囊底缘 +6px、右缘对齐胶囊右缘（相对 .zu-sv3-root；
-   * 与 fpop 的 pop.top 同款「打开时按实测几何写入」，内联覆写 CSS 默认位置）。
-   * 任一侧取不到矩形保持 CSS 默认值。 */
-  function spd3MonthAnchor(mpop, el, root) {
-    var nav = el && el.closest ? el.closest(".zu-sv3-mnav") : null;
-    if (!mpop || !nav || !root || typeof nav.getBoundingClientRect !== "function" ||
-        typeof root.getBoundingClientRect !== "function") return;
-    var nr = nav.getBoundingClientRect(), rr = root.getBoundingClientRect();
-    mpop.top = Math.round(nr.bottom - rr.top + 6);
-    mpop.right = Math.round(rr.right - nr.right);
-  }
-  /* v479：动作后的焦点归位（两链共用，容器=各自 tip；只在键盘路径调用）。open→弹层内
-   * 选中月（所示年份无选中月则首个可用月）；year→重建后仍可用的年份按钮；其余→胶囊
-   * 月份文字按钮（原按钮已随整卡重建销毁，不归位会让键盘焦点掉回 body）。
-   * 指针路径不做焦点归位：按下触发的重建会销毁原节点，其后的 mousedown 落在已脱离的
-   * 旧节点上、preventDefault 到不了，浏览器默认把焦点移回 body（2026-11-26 实机探针
-   * 实证：程序化放进弹层的焦点 3ms 后即被拿走）；鼠标用户按 Esc 走全局兜底收整卡。
-   * 两步查询：选择器列表按 DOM 序取首个，不能靠列表顺序表达优先级。 */
-  function spd3MonthFocus(root, act) {
-    if (!root || typeof root.querySelector !== "function") return;
-    var popOpen = act === "open" || act === "year";
-    var q1 = act === "open" ? ".zu-sv3-mpop .zu-sv3-mpick.on"
-      : act === "year" ? ".zu-sv3-mpop [data-sv3-myear]:not([disabled])" : "[data-sv3-mlabel]";
-    var q2 = act === "open" ? ".zu-sv3-mpop .zu-sv3-mpick:not([disabled])" : "[data-sv3-mlabel]";
-    var n = root.querySelector(q1) || (popOpen ? root.querySelector(q2) : null);
-    if (n && n.focus) n.focus();
-  }
   /* ==================== Status Rotator & Whale Tail (v268 移植；后按用户规格收敛) ====================
    * 移植自 dsh-status-rotator，收敛定案：
    * 1. 挂载唯一位置=消息流 loading 行（chat）；状态条速度格完全保持原生（闪电图标+档位色
@@ -15523,13 +11881,6 @@ function zuMktSettingsSync(panelEl) {
    *    原样不动。
    *  V4.1（Interactive Request Timeline）：趋势池与基准池解耦——趋势池是当前会话最近 N 次有效请求（跨模型），
    *  基准池按所选请求自己的完成时刻往回看（不让之后的样本参与）；指针在绘图区移动即预览、点击即锁定。 */
-  var ZU_HUD_LS_MODE = "zusage3.hudMode";
-  var ZU_HUD_LS_LIVE = "zusage3.hudLive";
-  var ZU_HUD_RING_MS = 120000;        // 采样环窗口：120 秒
-  var ZU_HUD_RING_STEP_MS = 500;      // 采样最小间隔：2Hz
-  var ZU_HUD_RING_MAX = 240;          // 每活跃分支点数上限（120s × 2Hz）
-  var ZU_HUD_CHART_MS = 30000;        // HUD 上画出的采样窗口：30 秒
-  var ZU_HUD_CHART_MIN_MS = 10000;    // 刚开始采样时横轴的最短跨度（免得前几个点挤在最右一小段里）
   var ZU_HUD_ENRICH_TTL_MS = 10000;   // 请求级明细的缓存有效期
   /* 请求级明细的在途上限。必须比主进程请求通道最慢的正常路径长：窗口可见但没有焦点时通道 5 秒才
    * 排空一次（主进程规则 28；悬停并不会让窗口获得焦点），排空后还要拉起 Python；浮层刚热重载后的
@@ -15539,12 +11890,17 @@ function zuMktSettingsSync(panelEl) {
   var ZU_HUD_BANNER_FAST_MS = 500;    // 报错横幅在场时的复询间隔（要抓到它消失＝轮已续跑）
   var ZU_HUD_BANNER_SLOW_MS = 2000;   // 平时（上次未见横幅）的复询间隔
   var ZU_HUD_SUB_FRESH_MS = 3000;     // 子代理槽位速率的新鲜度（与精简 chip 同口径）
-  /* V4.1 请求趋势：绘图区左右／上下内留白（百分比），首尾与最高最低的点不贴边（左右各 3%，折线铺到
-   * 纵轴刻度右侧、与设计图一致；刻度列宽在视图层的 CSS 里）；图例最多列出的模型数，其余折成「+N」
-   * （窄屏上限由 CSS 媒体查询切换，这里给两套数字）。 */
-  var ZU_HUD_NOTE_HOLD_MS = 8000;   // 「锁定的请求滑出窗口」提示的停留时长
+  var ZU_HUD_NOTE_HOLD_MS = 8000;   // 「锁定的轮次滑出窗口」提示的停留时长
+  /* V4.4 Turn Lens Compact 主图：绘图区左右／上下内留白（百分比），首尾与最高最低的点不贴边；
+   * 主图每点一轮（最近 ≤10 个已完成轮，内核轮块直出），时间尺度四档（最近/今天/7天/30天）；
+   * 图例最多列出的模型数，其余折成「+N」（窄屏上限由 CSS 媒体查询切换，这里给两套数字）。 */
   var ZU_HUD_XPAD = 3, ZU_HUD_YPAD = 12;
-  var ZU_HUD_LEGEND_MAX = 4, ZU_HUD_LEGEND_NARROW = 2;
+  var ZU_HUD_LEGEND_MAX = 4, ZU_HUD_LEGEND_NARROW = 3;   // 窄屏配额 2→3（V4.1 用户反馈：身份色要对得上号，三模型全列）
+  var ZU_HUD_RANGES = ["recent", "today", "7d", "30d"];
+  var ZU_HUD_RANGE_LABEL = { recent: ["最近", "Recent"], today: ["今天", "Today"], "7d": ["7天", "7d"], "30d": ["30天", "30d"] };
+  var ZU_HUD_SLOW_FRAC = 0.8;         // 轮内偏慢门（V4.4 §17.3）：请求速度 < 本轮加权 × 0.8 记橙环，仅可比样本
+  var ZU_HUD_BAR_FRAC = 0.18;         // 内嵌微柱最大高＝绘图区高的 18%（§13 建议 15%–20%）
+  var ZU_HUD_BAR_OPACITY = "0.27";    // 微柱默认不透明度（§13）
   /* 执行阶段固定语义色（文本／符号双编码，色只作第二通道）：完成与生成绿、等待与重试琥珀、思考蓝、工具紫、
    * 子代理蓝、取消／陈旧／空灰、错误红。速度数值本身沿用十档色（band 类），不走这张表；
    * 其余主值（时长、个数）按这张表着色（原型各状态的主值色）。 */
@@ -15570,50 +11926,22 @@ function zuMktSettingsSync(panelEl) {
     ToolSearch: 1, search_files: 1, find_file: 1, file_search: 1, web_search: 1 };
   var ZU_HUD_TOOLS_SKILL = { Skill: 1, skill: 1, load_skill: 1 };
 
-  /* 三态读取（纯函数）：缺键／损坏／其它值一律经典（缺字段用默认、非法算损坏、显式选择才生效）。
-   * 写入只经 zuHudSetMode／zuHudSetLive（JSON.stringify 的 "v4"／false），读取按同一字面量逐字比。 */
-  function zuHudReadMode(raw) { return raw === '"v4"' ? "v4" : "classic"; }
-  /* 实时采样默认开；只有字面量 false 才是关。 */
-  function zuHudReadLive(raw) { return raw !== "false"; }
-  /* 偏好缓存：首次使用时读一次 localStorage（热重载后新一代重读），写入时同步更新——不往 00 的
-   * state 初值里加字段，VM 切片沙箱缺 05 分片时 00 的开机路径不受影响。 */
-  var ZU_HUD_PREF = { at: 0, mode: "classic", live: true };
-  function zuHudPrefs() {
-    if (!ZU_HUD_PREF.at) {
-      ZU_HUD_PREF.at = 1;
-      try {
-        if (typeof localStorage !== "undefined" && localStorage) {
-          ZU_HUD_PREF.mode = zuHudReadMode(localStorage.getItem(ZU_HUD_LS_MODE));
-          ZU_HUD_PREF.live = zuHudReadLive(localStorage.getItem(ZU_HUD_LS_LIVE));
-        }
-      } catch (e) { }
-    }
-    return ZU_HUD_PREF;
-  }
-  function zuHudOn() { return zuHudPrefs().mode === "v4"; }
-  function zuHudLiveOn() { return zuHudPrefs().live; }
-  function zuHudSetMode(mode) {
-    ZU_HUD_PREF.mode = mode === "v4" ? "v4" : "classic";
-    ZU_HUD_PREF.at = 1;
-    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(ZU_HUD_LS_MODE, JSON.stringify(ZU_HUD_PREF.mode)); } catch (e) { }
-    return ZU_HUD_PREF.mode;
-  }
-  function zuHudSetLive(on) {
-    ZU_HUD_PREF.live = !!on;
-    ZU_HUD_PREF.at = 1;
-    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(ZU_HUD_LS_LIVE, JSON.stringify(ZU_HUD_PREF.live)); } catch (e) { }
-    return ZU_HUD_PREF.live;
-  }
+  /* V4.4 起性能 HUD 是速度格悬停的唯一正式视图（经典速度卡退役，§23）：不再读偏好，
+   * zusage3.hudMode／zusage3.hudLive 旧键残留无害（不读不写＝迁移幂等）。 */
+  function zuHudOn() { return true; }
   /* 每个浮层实例一份的 HUD 运行态（实例一级声明，随实例销毁；不落盘）。 */
   function zuHudState() {
-    return { ring: { t: [], v: [] }, errTurn: "", errCount: 0, errOn: false, errCode: "", errCls: "",
+    return { errTurn: "", errCount: 0, errOn: false, errCode: "", errCls: "",
       banner: null, bannerAt: 0, state: "", since: 0, turnKey: "",
       enrich: "none", enrichReason: "", enrichAt: 0, enrichSid: "", enrichReqAt: 0, enrichData: null,
       enrichNextAt: 0, enrichPending: false,
-      classicHold: false, shownSid: "", model: null,
-      /* V4.1：selId＝正在查看的请求 id（悬停或锁定），lockId＝点击锁定的请求，hoverIdx＝指针命中序号（-1 不在绘图区），
-       * segMode＝耗时构成的范围（turn 所属轮次｜request 请求自身），input＝最近一次装配好的输入（就地重算用） */
-      selId: "", lockId: "", selLock: false, hoverIdx: -1, segMode: "turn", evicted: false, evictedAt: 0, input: null };
+      shownSid: "", model: null,
+      /* V4.1/V4.4：selId＝正在查看的轮次或请求 id（悬停或锁定），lockId＝点击锁定的对象，
+       * hoverIdx＝指针命中序号（-1 不在绘图区），range＝时间尺度（recent/today/7d/30d），
+       * drillId＝正在逐次下钻的轮 id（空＝主趋势），input＝最近一次装配好的输入（就地重算用） */
+      selId: "", lockId: "", selLock: false, hoverIdx: -1, range: "recent", drillId: "",
+      focusModel: "",   // 图例聚焦（§16.4）：悬停/键盘聚焦模型 chips 时高亮含该模型的轮，纯视觉不改统计
+      evicted: false, evictedAt: 0, input: null };
   }
   /* 宿主报错码 → 白名单类别：1302 是宿主源码实锤的限流码（05-chat-error-retry 同源）；其余一律「未知类别」，不猜。 */
   function zuHudErrorClass(code) {
@@ -15634,37 +11962,57 @@ function zuMktSettingsSync(panelEl) {
       hud.errOn = false;
     }
   }
-  /* 采样环：只在有有限非负估值时记点；点间隔不小于 STEP（2Hz），窗口外的点丢弃，总量有界。 */
-  function zuHudRingPush(hud, now, value) {
-    var r = hud && hud.ring;
-    if (!r || typeof value !== "number" || !isFinite(value) || value < 0) return false;
-    var n = r.t.length;
-    if (n && now - r.t[n - 1] < ZU_HUD_RING_STEP_MS) return false;
-    var lo = now - ZU_HUD_RING_MS;
-    while (r.t.length && (r.t[0] < lo || r.t.length >= ZU_HUD_RING_MAX)) { r.t.shift(); r.v.shift(); }
-    r.t.push(now); r.v.push(value);
-    return true;
-  }
-  function zuHudRingClear(hud) {
-    if (hud && hud.ring) { hud.ring.t.length = 0; hud.ring.v.length = 0; }
-  }
-  /* 取最近 windowMs 内的采样，横坐标归一成 0..1，纵轴给原始值域（映射由画图方决定）。 */
-  function zuHudRingSeries(hud, now, windowMs) {
-    var r = hud && hud.ring, win = windowMs > 0 ? windowMs : ZU_HUD_CHART_MS, lo = now - win, pts = [], i;
-    if (!r) return { n: 0, pts: [], min: 0, max: 0, span: win };
-    for (i = 0; i < r.t.length; i++) if (r.t[i] >= lo) break;   // i = 窗口内最早的点（采样按时间有序，从前向后找）
-    var span = i < r.t.length ? Math.min(win, Math.max(ZU_HUD_CHART_MIN_MS, now - r.t[i])) : win;   // 刚开始采时按已采跨度铺满（不短于 10 秒）
-    lo = now - span;
-    for (i = 0; i < r.t.length; i++) {
-      if (r.t[i] < lo) continue;
-      pts.push({ x: span ? (r.t[i] - lo) / span : 0, y: r.v[i] });
+  /* V4.4 主图几何纯函数（VM 切片可直测）---------- */
+  /* Fritsch–Carlson 单调三次保形插值（§11.1）：严格过点、段间不过冲（贝塞尔控制点纵坐标
+   * 夹在两端点之间）、平坦序列保持平坦。输入按 x 升序且互异（调用方过滤非有限值与重复 x）；
+   * 返回每段的贝塞尔控制点（绝对坐标）数组：{cx1,cy1,cx2,cy2,x,y}——画图方把它拼成 C 指令。
+   * 实现是 FC 的 Hermite 变体：相邻割线异号处切线置零；内点切线取相邻割线均值后按 FC 规则
+   * 逐段限幅（幅值 ≤ 该点两侧割线的 3 倍）；端点用割线并限幅。两点与单点由调用方自理
+   * （直线/只画点），n<2 返回 null。 */
+  function zuHudMonotone(pts) {
+    var n = pts.length, i;
+    if (n < 3) return null;
+    var dx = [], dl = [], m = [];
+    for (i = 0; i < n - 1; i++) {
+      dx.push(pts[i + 1].x - pts[i].x);
+      dl.push(pts[i + 1].y - pts[i].y);
+      m.push(dl[i] / dx[i]);
     }
-    return { n: pts.length, pts: pts, min: zuHudMin(pts), max: zuHudMax(pts), span: span };
+    var t = [m[0]];
+    for (i = 1; i < n - 1; i++) {
+      if (m[i - 1] * m[i] <= 0) t.push(0);                 // 极值点：切线水平（保形关键）
+      else {
+        var v = (m[i - 1] + m[i]) / 2;
+        var lim = 3 * Math.min(Math.abs(m[i - 1]), Math.abs(m[i]));   // FC 逐段限幅：骤降后平台不再过冲
+        if (Math.abs(v) > lim) v = (v > 0 ? lim : -lim);
+        t.push(v);
+      }
+    }
+    t.push(m[n - 2]);
+    var lim0 = 3 * Math.abs(m[0]);
+    if (Math.abs(t[0]) > lim0) t[0] = (t[0] > 0 ? lim0 : -lim0);
+    var limN = 3 * Math.abs(m[n - 2]);
+    if (Math.abs(t[n - 1]) > limN) t[n - 1] = (t[n - 1] > 0 ? limN : -limN);
+    var segs = [];
+    for (i = 0; i < n - 1; i++) {
+      var h = dx[i] / 3;
+      segs.push({ cx1: pts[i].x + h, cy1: pts[i].y + t[i] * h,
+        cx2: pts[i + 1].x - h, cy2: pts[i + 1].y - t[i + 1] * h,
+        x: pts[i + 1].x, y: pts[i + 1].y });
+    }
+    return segs;
+  }
+  /* 时间尺度的时间界（§10，本地时区）：today＝今天 00:00 起 24 个小时槽；7d/30d＝含今天在
+   * 内的最近 N 个自然日。返回 { t0, count, stepMs, dayMs }。 */
+  function zuHudRangeAxis(range, now) {
+    var tz = -new Date().getTimezoneOffset() * 60000;
+    var day0 = (now + tz) - ((now + tz) % 86400000) - tz;   // 本地今天 00:00（epoch ms）
+    if (range === "today") return { t0: day0, count: 24, stepMs: 3600000, tz: tz };
+    var count = range === "30d" ? 30 : 7;
+    return { t0: day0 - (count - 1) * 86400000, count: count, stepMs: 86400000, tz: tz };
   }
   function zuHudIsNum(v) { return typeof v === "number" && isFinite(v); }
   function zuHudPos(v) { return zuHudIsNum(v) && v > 0 ? v : 0; }
-  function zuHudMin(pts) { var m = Infinity; for (var i = 0; i < pts.length; i++) if (pts[i].y < m) m = pts[i].y; return pts.length ? m : 0; }
-  function zuHudMax(pts) { var m = -Infinity; for (var i = 0; i < pts.length; i++) if (pts[i].y > m) m = pts[i].y; return pts.length ? m : 0; }
   function zuHudMedian(values) {
     var a = [], i;
     for (i = 0; i < values.length; i++) if (zuHudIsNum(values[i])) a.push(values[i]);
@@ -15706,25 +12054,6 @@ function zuMktSettingsSync(panelEl) {
     if (st && st.complete && st.state === "completedInterrupted") return "cancel";
     if (st && st.complete && st.state === "failed") return "fail";
     return "idle";
-  }
-  /* 子代理活动行：速率新鲜度与精简 chip 同口径（3 秒内的槽位估值才算「生成中」），名称沿用子代理行
-   * tooltip 的同一来源；取不到名称时只给会话 id 尾号。 */
-  function zuHudSubRows(input, maxRows) {
-    var stats = input.stats || {}, sids = Array.isArray(stats.runningSubagents) ? stats.runningSubagents : [];
-    var slots = input.subSlots || {}, list = input.subList || [], now = input.now, rows = [], i, j;
-    for (i = 0; i < sids.length && rows.length < maxRows; i++) {
-      var sid = sids[i], sl = slots[sid] || null;
-      var fresh = !!(sl && zuHudPos(sl.rate) && now - sl.at >= 0 && now - sl.at <= ZU_HUD_SUB_FRESH_MS);
-      var label = "";
-      for (j = 0; j < list.length && !label; j++) {
-        if (list[j] && list[j].sid === sid) label = String(list[j].task || list[j].title || "").trim();
-      }
-      if (!label) label = L("子代理 …", "agent …") + String(sid).slice(-4);
-      if (label.length > 24) label = label.slice(0, 24) + "…";
-      rows.push({ label: label, status: fresh ? L("生成中", "Generating") : L("等待响应", "Waiting"),
-        value: fresh ? L("估 ", "est ") + sl.rate.toFixed(1) + L(" t/s", " t/s") : "—", color: fresh ? "success" : "warning" });
-    }
-    return rows;
   }
   function zuHudClock(ms) {
     if (!zuHudPos(ms)) return "";
@@ -15787,6 +12116,105 @@ function zuMktSettingsSync(panelEl) {
     for (var i = 0; i < items.length; i++) if (items[i].id === id) return i;
     return -1;
   }
+  /* ---------- V4.4 轮次投影（主图每点一轮，§7/§8）---------- */
+  /* 信封 turns（内核轮块，最近 ≤10 个已完成轮，旧 → 新）→ 轮对象。数值缺失显式 null；
+   * preview 是轮内逐次有界预览（≤6，内核确定性摘要），下钻小轮直接可画、大轮如实标记截断。 */
+  function zuHudTurnList(en) {
+    var d = en && en.state === "ready" && en.data ? en.data : null;
+    var list = [], i;
+    var turnsRaw = d && Array.isArray(d.turns) ? d.turns : (d && d.turn ? [d.turn] : []);
+    if (turnsRaw.length) {
+      for (i = 0; i < turnsRaw.length; i++) {
+        var t = turnsRaw[i];
+        if (!t || t.turn_id == null) continue;
+        list.push({
+          id: String(t.turn_id), at: zuHudPos(t.completed_at) || null,
+          tps: zuHudIsNum(t.weighted_tps) && t.weighted_tps >= 0 ? t.weighted_tps : null,
+          min: zuHudIsNum(t.min_tps) ? t.min_tps : null,
+          max: zuHudIsNum(t.max_tps) ? t.max_tps : null,
+          reqs: t.requests | 0, reqEligible: t.req_eligible | 0,
+          spdOut: zuHudPos(t.speed_output_tokens), spdGen: zuHudPos(t.speed_gen_ms),
+          totalOut: zuHudIsNum(t.total_output_tokens) ? t.total_output_tokens : null,
+          ttftP50: zuHudIsNum(t.ttft_p50) ? t.ttft_p50 : null,
+          wallMs: zuHudPos(t.wall_ms) || null,
+          models: Array.isArray(t.models) ? t.models : [],
+          composition: t.composition || null,
+          partial: !!(t.coverage && t.coverage.partial),
+          preview: Array.isArray(t.preview) ? t.preview : [],
+          previewTruncated: !!t.preview_truncated,
+          status: t.status || ""
+        });
+      }
+    }
+    return list;
+  }
+  /* 轮内请求的图点（下钻用）：preview 条目 → {x 等距, y tps, key 模型身份, t 完成时刻, req 引用}。
+   * 无有效速度的请求照常占位（y=null，画「—」点），x 按 completed_at 升序等距铺开。 */
+  function zuHudDrillPoints(turn) {
+    var pts = [], i, n = turn.preview.length;
+    for (i = 0; i < n; i++) {
+      var p = turn.preview[i];
+      pts.push({ x: n > 1 ? i / (n - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null,
+        key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
+        t: zuHudPos(p.at) || null, req: p });
+    }
+    return pts;
+  }
+  /* 时间桶序列（§10）：range=today 用小时桶（今天 00:00 起 24 槽），7d/30d 用日桶（含今天
+   * 的最近 N 天）。缺桶/空桶占位 y=null（断线不补零），有请求无有效速度的桶保留柱。 */
+  function zuHudBucketSeries(buckets, range, now) {
+    var axis = zuHudRangeAxis(range, now);
+    var src = buckets && (range === "today" ? buckets.hours : buckets.days);
+    var byFrom = {}, i;
+    if (Array.isArray(src)) for (i = 0; i < src.length; i++) {
+      var b = src[i];
+      if (b && zuHudIsNum(b.from_ms)) byFrom[b.from_ms] = b;
+    }
+    var pts = [];
+    for (i = 0; i < axis.count; i++) {
+      var from = axis.t0 + i * axis.stepMs;
+      var s = byFrom[from];
+      pts.push({ x: axis.count > 1 ? i / (axis.count - 1) : 1, t: from,
+        y: s && zuHudIsNum(s.weighted_tps) && s.weighted_tps >= 0 ? s.weighted_tps : null,
+        reqs: s ? (s.requests | 0) : 0,
+        eligible: s ? (s.eligible | 0) : 0,
+        out: s ? zuHudPos(s.output_tokens) : 0,
+        gen: s ? zuHudPos(s.gen_ms) : 0,
+        ongoing: !!(s && s.ongoing) || (range === "today" && from + axis.stepMs > now) });
+    }
+    return pts;
+  }
+  /* 窗口均速（§9.4）：当前显示范围的有效请求加权速度＝Σ有效输出÷Σ有效生成窗（轮用
+   * speed_*、桶用 output_tokens/gen_ms），绝不对均速再平均。样本为 0 时 null。 */
+  function zuHudWindowAvg(entries) {
+    var out = 0, gen = 0, i;
+    for (i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (!e) continue;
+      out += zuHudPos(e.out != null ? e.out : e.spdOut);
+      gen += zuHudPos(e.gen != null ? e.gen : e.spdGen);
+    }
+    return gen > 0 ? { tps: Math.round(out * 1000 / gen * 10) / 10, n: entries.length } : null;
+  }
+  /* 混合模型分段环（§14）：按已观测请求数占比；≤4 段＋「其他」汇总；防除零与负数。
+   * 颜色走图例的撞色顺延结果（调用方传 key→color 映射），未知身份给空色由渲染端落灰。 */
+  function zuHudRingSegs(models, colorOf) {
+    var total = 0, i;
+    for (i = 0; i < models.length; i++) total += models[i] && models[i].n > 0 ? models[i].n : 0;
+    if (total <= 0 || models.length < 2) return null;   // 单模型/无计数不画环
+    var sorted = models.slice().sort(function (a, b) { return (b.n | 0) - (a.n | 0); });
+    var segs = [], acc = 0;
+    for (i = 0; i < sorted.length && segs.length < 4; i++) {
+      var n = sorted[i].n | 0;
+      if (n <= 0) continue;
+      var key = (sorted[i].provider_id == null ? "" : String(sorted[i].provider_id)) + "\x1f" +
+        (sorted[i].model_id == null ? "" : String(sorted[i].model_id));
+      segs.push({ key: key, frac: n / total, n: n, color: colorOf ? colorOf(key) : "" });
+      acc += n;
+    }
+    if (acc < total) segs.push({ key: "", frac: (total - acc) / total, n: total - acc, color: "" });
+    return segs;
+  }
   /* 模型身份键与 V3 同一规则（provider\x1fmodel；provider 缺失是空段，与经典速度卡的 mkeys 同键同色），颜色直接
    * 复用 V3 的固定调色板：同身份恒同色，A → B → A 时 A 回到原色。切片的 VM 沙箱里没有 04 分片时颜色为空串（不猜色）。 */
   function zuHudModelKey(it) { return (it.provider || "") + "\x1f" + (it.model || ""); }
@@ -15815,13 +12243,15 @@ function zuMktSettingsSync(panelEl) {
    * 颜色取 V3 的固定映射；V3 是 10 色哈希，两个模型可能撞色（图例与数据点就分不清了）——撞色时按身份键排序，
    * 后者顺延到同一调色板里下一个没用过的颜色。先按谁的顺序只看身份键，所以同一组可见模型的配色是确定的，
    * 不随它们在窗口里谁先出现而变；调色板全用光就维持原色。 */
-  function zuHudLegend(items) {
+  function zuHudLegend(pairs) {
     var seen = {}, list = [], i, key;
-    for (i = 0; i < items.length; i++) {
-      key = zuHudModelKey(items[i]);
+    for (i = 0; i < pairs.length; i++) {
+      var provider = pairs[i] && pairs[i].provider != null ? String(pairs[i].provider) : "";
+      var model = pairs[i] && pairs[i].model != null ? String(pairs[i].model) : "";
+      key = provider + "\x1f" + model;
       if (seen[key]) continue;
       seen[key] = 1;
-      list.push({ key: key, name: items[i].model || L("模型未知", "unknown model"), provider: items[i].provider });
+      list.push({ key: key, name: model || L("模型未知", "unknown model"), provider: provider });
     }
     var shorts = zuHudShortNames(list.map(function (l) { return l.name; }));
     var order = list.map(function (l, k) { return k; }).sort(function (x, y) { return list[x].key < list[y].key ? -1 : list[x].key > list[y].key ? 1 : 0; });
@@ -15892,8 +12322,10 @@ function zuMktSettingsSync(panelEl) {
    * 一分钟以上交给统一格式器（1:08）。同一条请求的几个数字用同一个格式，不打架。 */
   function zuHudDur(ms, time) { return zuHudPos(ms) ? (ms < 60000 ? (ms / 1000).toFixed(1) + "s" : (time(ms) || "")) : null; }
 
-  /* 展示模型：输入 = 实例侧装好的真实视图，输出 = 纯数据（HTML 构造与就地刷新都只读它）。
-   * enrich.state ∈ none｜loading｜ready｜unavailable｜error｜unsupported；只有 ready 时 data 可用。 */
+  /* 展示模型（V4.4 Turn Lens Compact）：输入 = 实例侧装好的真实视图，输出 = 纯数据（HTML
+   * 构造与就地刷新都只读它）。四区信息架构（§04）：顶部摘要、趋势图、图例、本轮耗时——
+   * 常驻三列指标、请求/所属轮次切换与活动列表全部退役；主图每点一轮（时间尺度四档），
+   * 所有状态共用同一根节点同一骨架（§06），进行中状态不替换主图只改顶部语义。 */
   function zuHudModel(input) {
     var langEn = !!(typeof state !== "undefined" && state && state.lang === "en");
     var fmt = input.fmt || {}, now = input.now;
@@ -15903,99 +12335,202 @@ function zuMktSettingsSync(panelEl) {
     var count = typeof fmt.count === "function" ? fmt.count : zuHudStr;
     var en = input.enrich || null, ready = !!(en && en.state === "ready" && en.data);
     var d = ready ? en.data : null;
-    var latest = d && d.latest_request || null, tools = d && d.tools || null;
-    var base = d && d.baseline || null;   // 等待态的首字延迟基准（同组、到现在）
+    var base = d && d.baseline || null;   // 顶层同可比组基线（最近完成轮的相对参考，事后口径）
     var pool = zuHudPool(en), items = pool.items;
-    /* 「锁定滑出窗口」的提示保持一段时间：淘汰那一拍之后面板仍然讲得通为什么回到了最新请求 */
+    var turns = zuHudTurnList(en);
     var evicted = !!input.evicted || (zuHudPos(input.evictedAt) && now - input.evictedAt < ZU_HUD_NOTE_HOLD_MS);
     var sess = input.sess || {}, lastRate = sess.last || null, lt = input.lt || {};
     var sv = input.speedView || null, st = input.stats || null;
-    /* 所选请求（V4.1）：悬停或锁定的那条；没有选择、或它已不在窗口里，就是最新的一条有效请求 */
-    var selIdx = input.selId ? zuHudFindIdx(items, String(input.selId)) : -1;
-    if (selIdx < 0 && items.length) selIdx = items.length - 1;
-    var heroReq = selIdx >= 0 ? items[selIdx] : null;   // 主值与三项指标、基准、耗时构成同源
-    var viewing = !!(heroReq && input.selId && heroReq.id === String(input.selId));   // 正在查看所选请求
-    var heroTps = heroReq ? zuHudPos(heroReq.tps) : 0;
     var running = !!(input.live && st && !st.complete);
-    /* 轮起点只认 tracker 的 startedAt／observedMs；两者都没有时 turnElapsed = -1，时长一律走「—」，不冒充 0.0s */
     var turnStart = running ? (zuHudPos(st.startedAt) || (zuHudPos(st.observedMs) ? now - st.observedMs : 0)) : 0;
     var turnElapsed = turnStart ? Math.max(0, now - turnStart) : -1;
-    var since = zuHudPos(input.since) ? Math.max(0, now - input.since) : -1;   /* 状态起点未知：同上，时长一律「—」 */
+    var since = zuHudPos(input.since) ? Math.max(0, now - input.since) : -1;
     var frameTps = lastRate ? zuHudPos(lastRate.tps) : 0;
-    var frameModel = lastRate && lastRate.model ? String(lastRate.model) : "";
-    var heroModel = heroReq ? heroReq.model : frameModel;
-    var bestTps = heroTps || frameTps;
     var runningSubs = input.runningSubagents | 0;
+    var range = ZU_HUD_RANGES.indexOf(input.range) >= 0 ? input.range : "recent";
+    var drillId = input.drillId || "";
     var key = zuHudDecide(input);
     var live = key !== "idle" && key !== "cancel" && key !== "empty" && key !== "stale";
-    /* 查看历史（悬停或锁定了某条请求）：面板换成完成态的同一套布局；状态标签换成「历史请求／已锁定请求」，
-     * data-zu-hud-state 仍是真实状态（生成中就是生成中），另给 data-zu-hud-view 区分。悬停最新那条不算历史。 */
-    /* 面板讲的就是「所选请求」：锁定的请求上悬停别的请求时显示的是预览的那条（标签「历史请求」），指针移出才回到
-     * 「已锁定请求」。所以「锁定」只认所选请求本身就是锁定的那一条。 */
-    var locked = !!(viewing && input.selLock && heroReq.id === String(input.lockId || input.selId));
-    var histLabel = locked ? L("已锁定请求", "Locked request")
-      : (viewing && selIdx < items.length - 1 ? L("历史请求", "History") : "");
+    /* 选择（§20）：selId 在主图＝轮 id、在下钻＝请求 id；锁定优先、悬停次之、最后最新。
+     * 历史查看换「历史轮次/已锁定」标签；范围或轮池变化导致的失效由实例侧（淘汰/换会话）清。 */
+    var locked = !!(input.selLock && input.selId && input.selId === String(input.lockId || ""));
+    var viewing = !!(input.selId && (drillId ? true : turns.length));
+    var histLabel = locked ? L("已锁定", "Locked") : (viewing ? L("历史轮次", "History") : "");
     var layout = viewing ? "idle" : key, heroKey = viewing ? "idle" : key;
     var m = { state: key, view: viewing ? "history" : "state", color: histLabel ? "info" : (ZU_HUD_PHASE_COLOR[key] || ""),
       label: histLabel || L.apply(null, ZU_HUD_STATE_LABEL[key] || ZU_HUD_STATE_LABEL.idle),
-      title: key === "generate" && !viewing ? L("实时性能", "Live performance") : L("生成性能", "Generation performance"),   /* 与原型一致：只有生成中叫「实时性能」 */
+      title: L("生成性能", "Generation performance"),
       hero: "—", unit: "", bandCls: "", heroColor: "", cap: "", capTone: "", capCls: "", cap2: "", sideV: "", sideL: "", sideTone: "", line2: "", time: "", timeFull: "",
-      scope: "", evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,   // 「性能洞察 ›」入口：设置中心在实例闭包里，由实例侧（07）告知在不在
-      enrich: en ? en.state : "none", enrichReason: en && en.reason || "", metrics: [],
-      chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, cap: "", color: "success" }, body: { kind: "notice", tone: "", text: "" }, note: "" };
-    function metric(label, value) { m.metrics.push({ label: label, value: value == null ? "—" : String(value) }); }
-    /* 速度类主值（band 类）只走十档色；时长、个数类主值按状态色（原型各状态主值色）；「—」不着色 */
-    function setHero(value, unit, bandCls) {
-      m.hero = value; m.unit = unit || ""; m.bandCls = bandCls || "";
-      m.heroColor = value !== "—" && ZU_HUD_HERO_COLOR_STATES[heroKey] ? (ZU_HUD_PHASE_COLOR[heroKey] || "") : "";   /* 带状态色的状态都不带档位类 */
+      modelsLine: [], range: range, drill: !!drillId,
+      scope: "", evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
+      enrich: en ? en.state : "none", enrichReason: en && en.reason || "",
+      chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, lo: 0, hi: 0, avg: null, xLabels: [], selIdx: -1, hovering: false, locked: false, legend: [], color: "success", cap: "", drillTurn: null },
+      body: { kind: "notice", tone: "", text: "" }, note: "" };
+    function setHero(value, unitText, bandCls) {
+      m.hero = value; m.unit = unitText || ""; m.bandCls = bandCls || "";
+      m.heroColor = value !== "—" && ZU_HUD_HERO_COLOR_STATES[heroKey] ? (ZU_HUD_PHASE_COLOR[heroKey] || "") : "";
     }
     function side(value, label) { m.sideV = value || "—"; m.sideL = label; }
-    function activities(limit) {
-      var mainEst = sv && sv.kind === "subagent" && zuHudPos(sv.speedValue);   /* 子代理在跑时主代理若也在出字：合计里含主代理自己的估算 */
-      var rows = [{ label: L("主代理", "Main agent"), status: mainEst ? L("生成中", "Generating") : m.label, color: mainEst ? "success" : "info",
-        value: mainEst ? L("估 ", "est ") + mainEst.toFixed(1) + L(" t/s", " t/s") : (time(turnElapsed) || "—") }]
-        .concat(zuHudSubRows(input, limit));
-      m.body = { kind: "activities", lead: L("当前活动", "Activity"), rows: rows.slice(0, limit),
-        more: Math.max(0, runningSubs + 1 - Math.min(rows.length, limit)), note: L("最多显示 ", "Up to ") + limit + L(" 项", " items") };
-    }
-    function trendChart() {
-      if (!en || en.state === "none" || en.state === "loading") { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("读取请求级趋势…", "Loading request trend…") }; return; }
-      if (!ready) { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("趋势需要性能域的请求级数据", "Trend needs request-level data") }; return; }
-      if (!items.length) { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("暂无生成速度记录", "No generation speed recorded yet") }; return; }
-      var pts = [], lo = Infinity, hi = -Infinity, i, u;   // 点等距铺开（按请求顺序），单点落在最右（它就是「最近」）
-      for (i = 0; i < items.length; i++) {
-        u = items.length > 1 ? i / (items.length - 1) : 1;
-        pts.push({ x: u, y: items[i].tps, key: zuHudModelKey(items[i]) });
-        if (items[i].tps < lo) lo = items[i].tps;
-        if (items[i].tps > hi) hi = items[i].tps;
+    /* 主图（所有状态共用）：先按时间尺度取点，再按选择标出 selIdx。纵轴只按显示点计算
+     * （§12.2 轮内极值不进主图轴）；窗口均速、微柱归一、比例环、逐点标签都在这里算好。 */
+    function fillChart() {
+      var c = m.chart;
+      if (!en || en.state === "none" || en.state === "loading") { c.cap = L("读取性能趋势…", "Loading performance trend…"); return; }
+      if (!ready) { c.cap = L("趋势需要性能域的数据", "Trend needs the performance domain"); return; }
+      var legendKeys = [], seenKey = {}, colorOf = function (k) { return typeof zuHudModelColor === "function" ? zuHudModelColor(k) : ""; };
+      function legendPush(provider, model) {
+        var k = (provider == null ? "" : String(provider)) + "\x1f" + (model == null ? "" : String(model));
+        if (!seenKey[k]) { seenKey[k] = 1; legendKeys.push({ provider: provider, model: model }); }
       }
+      var pts = [], i;
+      var legendColorOf = null;   // 环分段色与点色同源（图例撞色顺延后的结果，§14/HUD 审计 R1-P2）
+      if (range === "recent") {
+        if (!turns.length) { c.cap = L("暂无已完成的轮次", "No completed turns yet"); return; }
+        var drillTurn = null;
+        if (drillId) {
+          for (i = 0; i < turns.length; i++) if (turns[i].id === drillId) drillTurn = turns[i];
+          if (!drillTurn) drillId = "";   // 下钻的轮已滑出窗口：本拍退回主图（实例侧随后清 drillId）
+        }
+        if (drillId) {
+          pts = zuHudDrillPoints(drillTurn);
+        } else {
+          for (i = 0; i < turns.length; i++) {
+            var t = turns[i];
+            pts.push({ x: turns.length > 1 ? i / (turns.length - 1) : 1, y: t.tps, t: t.at,
+              reqs: t.reqs, eligible: t.reqEligible, spdOut: t.spdOut, spdGen: t.spdGen,
+              segs: null, key: null, turn: t });
+            if (t.models.length === 1) {
+              var mo = t.models[0];
+              pts[i].key = (mo.provider_id == null ? "" : String(mo.provider_id)) + "\x1f" + (mo.model_id == null ? "" : String(mo.model_id));
+              legendPush(mo.provider_id, mo.model_id);
+            } else {
+              for (var j = 0; j < t.models.length; j++) legendPush(t.models[j].provider_id, t.models[j].model_id);
+            }
+          }
+        }
+        // 下钻「本轮均速」恒用整轮真值（spdOut/spdGen）；截断时 preview 只作摘要，不拿摘要均速冒充全轮
+        c.avg = drillTurn ? zuHudWindowAvg([{ out: drillTurn.spdOut, gen: drillTurn.spdGen }]) : zuHudWindowAvg(turns);
+      } else {
+        if (!d.buckets) { c.cap = L("聚合数据需要新版性能域（完全重启后可用）", "Aggregates need the newer performance domain (fully restart)"); return; }
+        pts = zuHudBucketSeries(d.buckets, range, now);
+        var any = false;
+        for (i = 0; i < pts.length; i++) if (pts[i].reqs > 0) any = true;
+        if (!any) { c.cap = range === "today" ? L("今天还没有请求", "No requests today") : L("这个范围内还没有请求", "No requests in this range"); return; }
+        legendKeys = [];   // 桶模式统一绿点：图例换「小时/日汇总」提示，不列模型（§10.2）
+        c.avg = zuHudWindowAvg(pts);
+      }
+      var lo = Infinity, hi = -Infinity, maxReqs = 0;
+      for (i = 0; i < pts.length; i++) {
+        var y = pts[i].y;
+        if (zuHudIsNum(y)) { if (y < lo) lo = y; if (y > hi) hi = y; }
+        if (pts[i].reqs > maxReqs) maxReqs = pts[i].reqs;
+        if (pts[i].segs === undefined || pts[i].segs === null) {
+          if (pts[i].turn) pts[i].segs = zuHudRingSegs(pts[i].turn.models, colorOf);
+        }
+      }
+      if (!(hi >= lo)) { lo = 0; hi = 1; }   // 一个有效点都没有：轴留给单点兜底
       var b = zuHudBounds(lo, hi);
-      /* 1 个点也画（真实的单点，不造第二个），不再因「同组可比请求不足」藏掉整条趋势 */
-      m.chart = { mode: "trend", n: items.length, pts: pts, items: items, lo: b.lo, hi: b.hi, min: lo, max: hi, color: "success", cap: "",
-        xStart: zuHudStamp(items[0].at, now), selIdx: selIdx, hovering: input.hoverIdx === selIdx, locked: locked,
-        legend: zuHudLegend(items), truncated: pool.truncated, src: pool.src };
+      var nValid = 0;
+      for (i = 0; i < pts.length; i++) if (zuHudIsNum(pts[i].y)) nValid++;
+      c.mode = drillId && range === "recent" ? "drill" : (range === "recent" ? "turns" : "buckets");
+      c.n = pts.length; c.pts = pts; c.min = lo; c.max = hi; c.lo = b.lo; c.hi = b.hi;
+      c.nValid = nValid;
+      c.maxReqs = maxReqs;
+      c.barsOff = c.mode === "drill";   // 下钻隐藏微柱（§13.3），不改变绘图区几何
+      for (i = 0; i < pts.length; i++) c.pts[i].bar = maxReqs > 0 && c.pts[i].reqs > 0 ? c.pts[i].reqs / maxReqs : null;
+      c.turns = turns; c.range = range;
+      c.drillTurn = c.mode === "drill" ? drillTurn : null;
+      /* 选中序号：主图按轮 id、下钻按请求 id；找不到=-1（面板回落最新） */
+      var selIdx = -1;
+      if (input.selId) {
+        for (i = 0; i < pts.length; i++) {
+          var pid = c.mode === "drill" ? (pts[i].req && String(pts[i].req.id)) : (pts[i].turn && pts[i].turn.id);
+          if (pid === String(input.selId)) { selIdx = i; break; }
+        }
+      }
+      if (selIdx < 0 && pts.length) selIdx = pts.length - 1;
+      if (c.mode === "buckets" && input.hoverIdx >= 0 && input.hoverIdx < pts.length) {
+        selIdx = input.hoverIdx;   // 桶模式无持久选择：悬停即所指（否则任何非末桶 hover 全盲）
+        input.selId = "";
+      }
+      c.selIdx = selIdx;
+      c.locked = locked; c.hovering = input.hoverIdx === c.selIdx;
+      c.xLabels = [];
+      if (c.mode === "buckets") {
+        for (i = 0; i < pts.length; i++) {
+          var dt = new Date(pts[i].t), pad = function (x) { return (x < 10 ? "0" : "") + x; };
+          c.xLabels.push({ x: pts[i].x, text: range === "today" ? pad(dt.getHours()) + ":00"
+            : (dt.getMonth() + 1) + "/" + dt.getDate() });
+        }
+      } else if (c.mode === "turns") {
+        for (i = 0; i < turns.length; i++) c.xLabels.push({ x: pts[i].x, text: zuHudStamp(turns[i].at, now) });
+      } else if (c.mode === "drill" && drillTurn) {
+        for (i = 0; i < pts.length; i++) c.xLabels.push({ x: pts[i].x, text: pts[i].t ? zuHudClock(pts[i].t) : "" });
+      }
+      /* 图例：轮/下钻列窗口内出现过的模型（撞色顺延）；桶模式不列模型（图例左半边仍给均速/请求数） */
+      c.legend = zuHudLegend(legendKeys);
+      c.truncated = pool.truncated;
+      c.src = pool.src;
+      legendColorOf = {};
+      for (i = 0; i < c.legend.length; i++) legendColorOf[c.legend[i].key] = c.legend[i].color;
+      for (i = 0; i < pts.length; i++) {   // 环分段色回填：与图例同一份顺延结果（先建图例再取色）
+        if (pts[i].segs) for (var q = 0; q < pts[i].segs.length; q++) {
+          var sg2 = pts[i].segs[q];
+          if (sg2.key) sg2.color = legendColorOf[sg2.key] || sg2.color;
+        }
+      }
+      c.focusModel = "";
+      if (input.focusModel && c.legend.some(function (l) { return l.key === input.focusModel; })) {
+        c.focusModel = input.focusModel;
+        for (i = 0; i < pts.length; i++) {
+          var ptD = pts[i], has = false;
+          if (c.mode === "drill") has = ptD.key === input.focusModel;
+          else if (ptD.turn) {
+            if (ptD.key === input.focusModel) has = true;
+            else for (var fm = 0; fm < ptD.turn.models.length; fm++) {
+              if ((ptD.turn.models[fm].provider_id == null ? "" : String(ptD.turn.models[fm].provider_id)) + "\x1f" +
+                  (ptD.turn.models[fm].model_id == null ? "" : String(ptD.turn.models[fm].model_id)) === input.focusModel) { has = true; break; }
+            }
+          }
+          pts[i].dim = !has && i !== selIdx;
+        }
+      }
     }
-    function liveChart() {
-      if (!zuHudLiveOn()) { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("实时采样已关闭", "Live sampling is off") }; return; }
-      var s = input.ring || { n: 0, pts: [], min: 0, max: 0 };
-      if (s.n < 2) { m.chart = { mode: "none", n: s.n, pts: [], min: 0, max: 0, color: "success", cap: L("采样中…", "Sampling…") }; return; }
-      m.chart = { mode: "live", n: s.n, pts: s.pts, min: s.min, max: s.max, color: "success", cap: L("过去 30 秒 · 实时估算（按采样）", "Last 30s · live estimate (per sample)") };
+    fillChart();
+    /* 耗时构成（底部唯一内容区）：历史查看＝所选轮的互斥分桶；进行中＝单段「统计中」的
+     * 部分观测（§21.1 不伪造完整轮耗时，轮结束后由最近完成轮接管）；无数据时给占位说明。 */
+    function fillBody() {
+      var selTurn = null, i;
+      if (m.chart.mode === "drill" && m.chart.drillTurn) selTurn = m.chart.drillTurn;
+      else if (m.chart.selIdx >= 0 && m.chart.turns && m.chart.turns[m.chart.selIdx]) selTurn = m.chart.turns[m.chart.selIdx];
+      else if (m.chart.mode === "buckets" && m.chart.turns && m.chart.turns.length) selTurn = m.chart.turns[m.chart.turns.length - 1];   // 聚合范围：耗时区常驻最近完成轮（§10.2 不把时段累计盖到本轮耗时）
+      if (running) {
+        m.body = { kind: "segment", wallText: time(turnElapsed) || "—", partial: true,
+          segments: [{ key: "running", ms: turnElapsed > 0 ? turnElapsed : 1, color: "faint",
+            label: L("统计中", "counting"), text: time(turnElapsed) || "" }],
+          note: L("本轮进行中，耗时构成在轮结束后更新", "Turn in progress; the breakdown lands when it completes") };
+        return;
+      }
+      if (selTurn && selTurn.composition) {
+        m.body = { kind: "segment", wallText: zuHudDur(selTurn.wallMs, time) || "—",
+          segments: zuHudSegments(selTurn.composition, function (ms) { return zuHudDur(ms, time) || ""; }),
+          partial: selTurn.partial };
+        return;
+      }
+      m.body = { kind: "notice", tone: "", text: !ready ? (en && en.state === "loading" ? L("正在读取请求级明细…", "Loading request-level details…") : L("耗时构成需要性能域的数据", "Breakdown needs the performance domain"))
+        : L("还没有已完成的轮次，暂无耗时构成", "No completed turn yet; no time breakdown") };
     }
-    function unavailableText() {
-      var r = m.enrichReason;
-      if (m.enrich === "none" || m.enrich === "loading") return L("正在读取请求级明细…", "Loading request-level details…");
-      if (r === "restart_required" || r === "unknown_action") return L("请求级明细要等主进程载入性能域（完全退出并重启 ZCode 后可用）", "Request-level details need the performance domain in the main process (fully restart ZCode)");
-      if (r === "remote_scope") return L("远端会话不提供请求级明细", "Request-level details are unavailable for remote sessions");
-      if (r === "unsupported") return L("当前宿主不提供请求级计时", "This host does not provide request-level timing");
-      return L("请求级明细暂不可用", "Request-level details are unavailable right now");
+    function modelsLineOf(turn) {
+      var pairs = [], i;
+      for (i = 0; i < turn.models.length; i++) pairs.push({ provider: turn.models[i].provider_id, model: turn.models[i].model_id });
+      return zuHudLegend(pairs);
     }
-
     if (layout === "empty") {
       m.line2 = L("当前会话还没有可用的计时数据", "No timing data for this session yet");
       m.cap = L("缺失值不当作 0", "Missing values are never shown as 0");
       m.cap2 = sess.remote ? L("远端会话按宿主能力降级", "Remote sessions degrade by host capability") : L("历史能力按宿主降级", "History depends on host capability");
-      metric(L("生成速度", "Speed"), null); metric(L("首字延迟", "TTFT"), null); metric(L("有效输出", "Output"), null);
       m.body = { kind: "notice", tone: "", text: L("完成首次请求后出现。", "Appears after the first request completes.") };
+      m.chart.mode = "none";
       return m;
     }
     if (layout === "stale") {
@@ -16003,84 +12538,66 @@ function zuMktSettingsSync(panelEl) {
       m.line2 = sess.remote_error ? L("远端连接报错", "Remote error") : L("远端连接暂不可用", "Remote unavailable");
       m.cap = staleClock ? L("最后一次有效快照 ", "last valid snapshot ") + staleClock : L("远端数据暂不可用", "remote data unavailable");
       m.cap2 = L("不会用旧值冒充实时", "Old values are never presented as live");
-      metric(L("最后实测", "Last measured"), zuHudTpsText(bestTps)); metric(L("刷新状态", "Refresh"), L("陈旧", "stale")); metric(L("覆盖", "Coverage"), L("部分", "partial"));
       m.time = staleClock;
       m.body = { kind: "notice", tone: "", text: (staleClock ? L("最后一次有效快照 ", "last valid snapshot ") + staleClock + "。" : "") +
         L("请求级明细在远端范围不可用；连接恢复后自动回到实时。", " Request-level details are unavailable for remote scopes; the live view resumes when the connection recovers.") };
+      m.chart.mode = "none";
       return m;
     }
-    if (layout === "fail" || layout === "retry") {   // 只认 layout：查看历史时重试态不劫持面板（同 fail／generate）
+    if (layout === "fail" || layout === "retry") {
       var errLabel = L.apply(null, ZU_HUD_ERROR_LABEL[input.errCls] || ZU_HUD_ERROR_LABEL.unknown), errCode = input.errCode || "";
       m.line2 = L("最近错误 · ", "last error · ") + errLabel + (errCode ? " (" + errCode + ")" : "");
       if (key === "retry") {
         m.cap = L("本轮已从报错恢复，继续运行", "turn resumed after the error");
         m.cap2 = L("退避时间未知", "backoff unknown");
-        setHero(String(input.errCount | 0), L("次重试", "retries"));
+        setHero(String(input.errCount | 0), L("次重试", " retries"));
         side(time(turnElapsed), L("本轮已运行", "turn running"));
-        metric(L("已等待", "Waited"), time(since) || "—");
       } else {
         m.cap = L("宿主报错横幅在场", "host error banner present");
         m.cap2 = L("不推断服务端原因", "server cause not inferred");
         setHero("—", "", "");
-        side(zuHudTpsText(bestTps) || "—", L("最后有效读数", "last valid reading"));
-        var failRetries = latest && latest.status === "error" && zuHudIsNum(latest.retry_count) ? latest.retry_count : null;
-        metric(L("重试次数", "Retries"), failRetries);
+        side(zuHudTpsText(bestTpsOf()) || "—", L("最后有效读数", "last valid reading"));
       }
-      metric(L("本轮请求", "Requests"), zuHudIsNum(lt.requests) ? count(lt.requests) : null);
-      metric(L("最近成功", "Last ok"), heroReq ? zuHudClock(heroReq.at) : (frameTps && lastRate.endedAt ? zuHudClock(lastRate.endedAt) : null));
-      m.time = time(turnElapsed) || "";
-      activities(4);
+      fillBody();
+      m.note = running ? L("主图保持最近轮次趋势", "the trend keeps recent turns") : "";
       return m;
     }
     if (layout === "cancel") {
       m.line2 = L("当前轮由用户取消", "Turn cancelled by the user");
       m.cap = L("取消不计服务端失败", "cancellations are not provider failures");
       m.cap2 = L("已完成的请求留在历史里", "completed requests remain in history");
-      metric(L("最近实测", "Last measured"), zuHudTpsText(bestTps));
-      metric(L("轮耗时", "Turn time"), time(st && st.durationMs) || "—");
-      metric(L("结果", "Result"), L("取消", "cancelled"));
       m.time = zuHudClock(st && st.endedAt);
       m.body = { kind: "notice", tone: "", text: L("取消是独立终态：不进失败率，也不伪造速度。", "Cancelled is its own terminal state: not a failure, and no speed is invented.") };
+      m.chart.mode = m.chart.pts.length ? m.chart.mode : "none";
       return m;
     }
     if (layout === "agent") {
-      /* 活动数来自 tracker 的 runningSubagents（本轮）；「有记录的子代理数」取会话子代理明细的条数（sess.sub.list，
-       * 一条一个已有完成行的子代理任务）——sess.sub.total 是 token 合计，不能当个数用。两者可能重叠
-       * （运行中的子代理此前已完成过别的轮），所以分开展示，不相减凑「已完成」。 */
-      var activeSubs = Math.max(runningSubs, 1), recorded = (input.subList && input.subList.length) | 0;
-      setHero(String(activeSubs), L("活动代理", "active agents"));
-      side(time(turnElapsed), L("本轮耗时", "turn time"));
+      var activeSubs = Math.max(runningSubs, 1);
+      setHero(String(activeSubs), L("个活动代理", " active agents"));
+      side(time(turnElapsed), L("本轮已运行", "turn running"));
       m.line2 = L("主代理与子代理可能同时运行", "main and sub-agents may run concurrently");
       m.cap = L("活动数不是任务完成百分比", "Activity count is not task progress");
-      metric(L("运行中", "Active"), count(activeSubs)); metric(L("本轮耗时", "Turn time"), time(turnElapsed) || "—");
-      metric(L("有记录的子代理", "Recorded agents"), count(recorded));
-      activities(4);   /* 主加子至多 4 项（规格 §8、原型 hud-agent：最多显示 4 项） */
+      fillBody();
       return m;
     }
     if (layout === "tool" || layout === "toolgroup" || layout === "skill") {
       var clsKey = key === "skill" ? "skill" : key === "toolgroup" ? (sv.groupKind === "terminal" ? "terminal" : "search") : zuHudToolClassOf(sv.toolName);
       var clsLabel = L.apply(null, ZU_HUD_TOOL_CLASS_LABEL[clsKey] || ZU_HUD_TOOL_CLASS_LABEL.other);
       var kindLabel = key === "toolgroup" ? L("工具组", "tool group") : key === "skill" ? L("技能", "skill") : L("工具", "tool");
-      var hist = tools && tools[clsKey] ? zuHudPos(tools[clsKey].p50_ms) : 0, el = zuHudPos(sv.elapsedMs), longRun = el > 120000;
-      setHero(el ? time(el) || "—" : "—", "", "");   /* 工具刚起跑、宿主还没写 startedAt（无计时面）：经过时间留「—」 */
-      m.line2 = (kindLabel === clsLabel ? clsLabel : kindLabel + " · " + clsLabel) + L(" · 仅显示脱敏类别", " · class only");   /* 技能的类别名就是「技能」，不重复 */
+      var hist = d && d.tools && d.tools[clsKey] ? zuHudPos(d.tools[clsKey].p50_ms) : 0, el = zuHudPos(sv.elapsedMs), longRun = el > 120000;
+      setHero(el ? time(el) || "—" : "—", "", "");
+      m.line2 = (kindLabel === clsLabel ? clsLabel : kindLabel + " · " + clsLabel) + L(" · 仅显示脱敏类别", " · class only");
       m.cap = longRun ? L("本次工具运行较长", "long tool run") : L("工具在跑不代表卡死", "a running tool is not a hang");
-      m.cap2 = hist ? L("同类历史中位 ", "class median ") + time(hist) + (el > hist * 3 ? L(" · 本次偏长", " · longer than usual") : "")
-        : (ready ? "" : unavailableText());
-      metric(L("本轮工具", "Tools this turn"), zuHudIsNum(lt.tool_calls) ? count(lt.tool_calls) : null);
-      metric(L("活动工具", "Active"), "1");
-      metric(L("历史中位", "Median"), hist ? time(hist) : null);
-      m.body = { kind: "notice", tone: "warning", text: L("工具在跑不等于卡死；等它结束或由你手动停止。", "A running tool is not a hang; wait for it or stop it yourself.") };
+      m.cap2 = hist ? L("同类历史中位 ", "class median ") + time(hist) + (el > hist * 3 ? L(" · 本次偏长", " · longer than usual") : "") : "";
+      fillBody();
       return m;
     }
     if (layout === "think") {
       setHero(time(since) || "—", "", "");
       m.line2 = L("宿主已提供推理行", "host reports reasoning");
       m.cap = L("未收到可见输出", "no visible output yet");
-      side(zuHudTpsText(bestTps) || "—", L("最近实测", "last measured"));
-      metric(L("思考经过", "Thinking for"), time(since) || "—"); metric(L("首可见字", "First visible"), "—");
-      metric(L("最近实测", "Last measured"), zuHudTpsText(bestTps));
-      m.body = { kind: "notice", tone: "", text: L("思考态只来自宿主的推理行；没有推理行时记为等待。", "The thinking state comes only from host reasoning rows; otherwise it is reported as waiting.") };
+      side(zuHudTpsText(bestTpsOf()) || "—", L("最近实测", "last measured"));
+      fillBody();
       return m;
     }
     if (layout === "generate") {
@@ -16088,99 +12605,122 @@ function zuMktSettingsSync(panelEl) {
       setHero(est ? num(est, true) : "—", est ? L("估算 t/s", "est t/s") : "", sv && sv.cls || "");
       m.cap = L("实时字符估算 · 非最终实测", "live character estimate · not final");
       var reqN = input.sameTurn && zuHudIsNum(lt.requests) ? lt.requests + 1 : 0;
-      m.line2 = (heroModel || L("模型未知", "unknown model")) + (reqN ? L(" · 本轮第 ", " · request #") + reqN + L(" 次请求", " this turn") : L(" · 本轮进行中", " · turn in progress"));
+      m.line2 = (frameModelOf() || L("模型未知", "unknown model")) + (reqN ? L(" · 本轮第 ", " · request #") + reqN + L(" 次请求", " this turn") : L(" · 本轮进行中", " · turn in progress"));
       if (turnElapsed >= 0) side(time(turnElapsed), L("本轮已运行", "turn running"));
-      var c2t = zuHudPos(input.c2t), chars = st ? zuHudPos(st.totalCharacters) : 0;
-      metric(L("本次已输出", "Output so far"), chars && c2t ? "≈" + tok(Math.round(chars / c2t)) : null);
-      metric(L("本轮请求", "Requests"), reqN || (zuHudIsNum(lt.requests) ? count(lt.requests) : null));
-      metric(L("活跃子代理", "Sub-agents"), count(runningSubs));
-      liveChart();
-      activities(4);
+      fillBody();
       if (!band) m.note = L("估算值无效，不判速度档", "estimate is invalid; no speed band");
       return m;
     }
     if (layout === "wait") {
       setHero(time(since) || "—", "", "");
-      side(zuHudTpsText(bestTps) || "—", L("上次结果", "last result"));
-      m.line2 = (heroModel || L("模型未知", "unknown model")) + L(" · 尚无首字", " · no first token yet");
+      side(zuHudTpsText(bestTpsOf()) || "—", L("上次结果", "last result"));
+      m.line2 = (frameModelOf() || L("模型未知", "unknown model")) + L(" · 尚无首字", " · no first token yet");
       var ttP50 = base && base.ttft_ms ? zuHudPos(base.ttft_ms.p50) : 0, ttP90 = base && base.ttft_ms ? zuHudPos(base.ttft_ms.p90) : 0;
       if (ttP90 && since > ttP90) {
-        m.note = L("已超过同组首字延迟 P90（", "exceeds the same-group TTFT P90 (") + zuHudSec(ttP90) + "）";
         m.cap = L("超过历史 TTFT P90（", "above the historical TTFT P90 (") + zuHudSec(ttP90) + "）"; m.capTone = "warning";
       } else {
         m.cap = L("等待原因无法确定", "the cause of waiting is unknown");
       }
-      metric(L("本次等待", "Waited"), time(since) || "—");
-      metric(L("历史中位", "TTFT median"), ttP50 ? zuHudSec(ttP50) : null);
-      metric(L("历史 P90", "TTFT P90"), ttP90 ? zuHudSec(ttP90) : null);
-      m.body = { kind: "notice", tone: "warning", text: m.note ? m.note + L("。无法确定具体等待原因。", ". The cause cannot be determined.") : L("等待原因无法确定；不把等待等同于思考。", "The cause of waiting is unknown; waiting is not treated as thinking.") };
-      m.note = "";   // 这句已经在 cap 与正文里各说一次，不再进顶部的提示行
+      m.cap2 = "";
+      fillBody();
       return m;
     }
-    /* 最近完成（idle）——查看历史时也走这一套：所有数字同取所选请求，会话均速不随选择变化 */
-    var heroBand = heroTps ? tpsBand(heroTps) : (frameTps ? tpsBand(frameTps) : null);
-    setHero(bestTps ? bestTps.toFixed(1) : "—", bestTps ? L(" t/s", " t/s") : "", heroBand ? heroBand.cls : "");
-    m.cap = heroBand ? tpsBandText(heroBand) : (ready ? (latest && !items.length ? L("最近一次请求没有有效生成窗口", "latest request has no valid generation window")
-      : L("暂无有效请求", "no valid request yet")) : unavailableText());
-    if (heroBand) m.capCls = heroBand.cls;   // 档位文字与主值同一个速度色（设计图）
-    /* 同模型基准（按所选请求自己的时刻往回看）：够门槛才谈相对中位——与中位差 5% 以上给箭头和百分比，5% 以内算持平；
-     * 不够门槛就如实说，不拿别的模型顶替，也不把「持平」说成「样本不足」 */
-    var bP50 = heroReq && heroReq.baseline ? zuHudPos(heroReq.baseline.tps_p50) : 0, pct = bP50 && heroTps ? zuHudPct(heroTps, bP50) : null;
-    if (pct != null && Math.abs(pct) >= 0.05) side((pct > 0 ? "↑" : "↓") + Math.abs(pct).toFixed(1) + "%", L("较同模型中位速度", "vs same-model median"));
-    else if (pct != null) { side(L("持平", "on par"), L("较同模型中位速度", "vs same-model median")); m.sideTone = "dim"; }
-    else if (heroTps) { side(L("基准建立中", "Building baseline"), L("同模型样本不足", "too few same-model samples")); m.sideTone = "dim"; }   // 主值本身有效才谈基准
-    m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
-    m.line2 = heroModel || L("模型未知", "unknown model");
-    m.time = heroReq ? (zuHudStamp(heroReq.at, now) ? zuHudStamp(heroReq.at, now) + L(" · ", " · ") : "") + L("请求 ", "request ") + (selIdx + 1) + "/" + items.length : "";
-    m.timeFull = heroReq && heroReq.at ? new Date(heroReq.at).toLocaleString() : "";
-    trendChart();
-    metric(L("首字延迟", "TTFT"), heroReq ? (heroReq.ttftMs ? zuHudDur(heroReq.ttftMs, time) : "—") : null);
-    metric(L("生成耗时", "Generation"), heroReq && heroReq.genMs ? zuHudDur(heroReq.genMs, time) : null);
-    metric(L("有效输出", "Output"), heroReq && heroReq.outputTokens != null ? zuHudTokText(heroReq.outputTokens, tok) : null);
-    /* 耗时构成：范围由人选（默认所属轮次），内容跟着所选请求走；同一轮的请求看到同一份整轮构成 */
-    m.scope = input.segMode === "request" ? "request" : "turn";
-    var blk = null;
-    if (heroReq && heroReq.turnId) blk = pool.turns[heroReq.turnId] || null;
-    else if (heroReq && !heroReq.turnId && selIdx === items.length - 1 && pool.src === "trend" && d && d.turn) blk = d.turn;   // 旧信封：样本不带轮 id，最近一条配信封里的最近一轮
-    if (m.scope === "turn") {
-      /* 两种范围的时长同一个格式（zuHudDur：一分钟内一位小数，以上走统一格式器），与上面三项指标不打架 */
-      var dur = function (ms) { return zuHudDur(ms, time) || ""; };
-      if (blk && blk.composition) m.body = { kind: "segment", wallText: dur(blk.wall_ms) || "—", segments: zuHudSegments(blk.composition, dur), partial: !!(blk.coverage && blk.coverage.partial) };
-      else m.body = { kind: "notice", tone: "", text: !ready ? unavailableText() : (!heroReq ? (latest ? L("最近一次请求没有有效生成窗口", "latest request has no valid generation window")
-        : L("还没有有效的请求，暂无耗时构成", "No valid request yet; no time breakdown")) : (!heroReq.turnId ? L("这条请求没有所属轮次的记录", "This request has no turn record")
-        : L("所属轮次还没有耗时构成（轮未结束或宿主没有记录）", "No time breakdown for this request's turn yet (turn still running or not recorded)"))) };
+    /* 最近完成（idle）——查看历史（悬停/锁定轮或请求）也走这一套：数字同取所选对象 */
+    fillBody();
+    var chart = m.chart, selPt = chart.selIdx >= 0 ? chart.pts[chart.selIdx] : null;
+    var selTurn = chart.mode === "drill" ? chart.drillTurn : (selPt && selPt.turn ? selPt.turn : null);
+    var selReq = chart.mode === "drill" && selPt ? selPt.req : null;
+    if (selReq) {
+      var rTps = zuHudPos(selReq.tps);
+      var rBand = rTps ? tpsBand(rTps) : null;
+      setHero(rTps ? rTps.toFixed(1) : "—", rTps ? L(" t/s", " t/s") : "", rBand ? rBand.cls : "");
+      if (rBand) { m.cap = tpsBandText(rBand); m.capCls = rBand.cls; }
+      m.line2 = (selReq.model_id || L("模型未知", "unknown model")) + L(" · 单次请求", " · single request");
+      m.time = (zuHudStamp(selReq.at, now) ? zuHudStamp(selReq.at, now) + L(" · ", " · ") : "") + L("请求 ", "request ") + (chart.selIdx + 1) + "/" + chart.n;
+      m.timeFull = selReq.at ? new Date(selReq.at).toLocaleString() : "";
+      m.modelsLine = chart.legend.slice(0, 1);
+      side("—", L("单次请求无轮内波动", "no intra-turn spread"));
+    } else if (selTurn) {
+      var heroTps = selTurn.tps;
+      var heroBand = heroTps ? tpsBand(heroTps) : null;
+      setHero(heroTps ? heroTps.toFixed(1) : "—", L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
+      if (heroBand) { m.cap = tpsBandText(heroBand); m.capCls = heroBand.cls; }
+      else m.cap = ready ? (selTurn.reqs > 0 ? L("本轮没有可比的速度样本", "no comparable speed samples this turn") : "") : "";
+      /* 右侧：混合轮「N 个模型 · 不比较」；单模型轮＝与顶层同组历史基线的相对（事后口径，
+       * 只对同模型成立；样本不足只藏百分比不藏曲线，§9.5） */
+      if (selTurn.models.length > 1) {
+        side(String(selTurn.models.length) + L(" 个模型", " model(s)"), L("混合模型 · 不比较", "mixed models · not compared"));
+      } else if (heroTps && base && base.tps && zuHudPos(base.tps.p50) && selTurn.models.length === 1 &&
+                 String(selTurn.models[0].model_id) === String(d && d.trend && d.trend.group && d.trend.group.model_id || selTurn.models[0].model_id)) {
+        var pct = zuHudPct(heroTps, zuHudPos(base.tps.p50));
+        if (pct != null && Math.abs(pct) >= 0.05) side((pct > 0 ? "↑" : "↓") + Math.abs(pct).toFixed(1) + "%", L("较同模型历史", "vs same-model history"));
+        else if (pct != null) { side(L("持平", "on par"), L("较同模型历史", "vs same-model history")); m.sideTone = "dim"; }
+        else side("—", L("基准建立中", "baseline building"));
+      } else if (selTurn.models.length === 1) {
+        side(selTurn.models[0].model_id || L("模型未知", "unknown model"), L("单模型轮", "single-model turn"));
+      }
+      m.line2 = "";
+      m.modelsLine = modelsLineOf(selTurn);
+      m.time = (zuHudStamp(selTurn.at, now) ? zuHudStamp(selTurn.at, now) + L(" · ", " · ") : "") +
+        L("本轮 ", "turn · ") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
+      m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";
+      m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
+    } else if (chart.mode === "buckets" && chart.avg) {
+      /* 聚合范围（今天/7天/30天）：主值＝窗口加权均速，右侧＝范围请求合计；点级信息交给 Hover（§10.2） */
+      setHero(chart.avg.tps.toFixed(1), L("窗口均速 t/s", "window avg t/s"), tpsBand(chart.avg.tps) ? tpsBand(chart.avg.tps).cls : "");
+      var reqSum = 0, k2;
+      for (k2 = 0; k2 < chart.pts.length; k2++) reqSum += chart.pts[k2].reqs | 0;
+      side(String(reqSum), L("范围内请求", "requests in range"));
+      m.line2 = zuHudRangeLabel(range) + L(" · 小时聚合", range === "today" ? " · hourly" : " · daily");
+      m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
+      var band2 = tpsBand(chart.avg.tps);
+      if (band2) { m.cap = tpsBandText(band2); m.capCls = band2.cls; }
     } else {
-      var rq = zuHudRequestSegments(heroReq, function (ms) { return zuHudDur(ms, time); });
-      if (rq) m.body = { kind: "segment", wallText: rq.wall, segments: rq.segments, partial: rq.partial, note: rq.note };
-      else m.body = { kind: "notice", tone: "", text: ready ? L("这条请求没有可用的计时", "No usable timing for this request") : unavailableText() };
+      setHero("—", "", "");
     }
-    if (evicted) m.note = L("已锁定的请求超出趋势窗口，已回到最近请求", "the locked request left the trend window; back to the latest");
-    else if (ready && latest && heroReq && latest.id !== heroReq.id && !viewing) m.note = L("最近一次请求没有有效速度，显示的是上一次有效请求", "the latest request has no valid speed; showing the previous valid one");
-    if (ready && latest && !heroReq) m.note = L("最近一次请求没有有效生成窗口", "latest request has no valid generation window");
-    if (!evicted && ready && latest && zuHudIsNum(latest.retry_count) && latest.retry_count > 0 && (!heroReq || latest.id === heroReq.id)) m.note = L("最近一次请求经历 ", "latest request went through ") + latest.retry_count + L(" 次重试", " retries");
+    if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note)
+      m.note = L("预览最近 ", "previewing the most recent ") + chart.drillTurn.preview.length + L(" 次请求（完整记录按需读取）", " requests of this turn (bounded preview)");
+    if (evicted) m.note = L("已锁定的轮次超出趋势窗口，已回到最近轮次", "the locked turn left the trend window; back to the latest");
+    else if (ready && !selTurn && !selReq && turns.length) m.note = "";
+    if (ready && latestNoteOf()) m.note = latestNoteOf();
     return m;
+
+    function bestTpsOf() {
+      var t = turns.length ? zuHudPos(turns[turns.length - 1].tps) : 0;
+      return t || frameTps;
+    }
+    function frameModelOf() { return lastRate && lastRate.model ? String(lastRate.model) : (items.length ? items[items.length - 1].model : ""); }
+    function latestNoteOf() {
+      var latest = d && d.latest_request || null;
+      if (!latest) return "";
+      if (zuHudIsNum(latest.retry_count) && latest.retry_count > 0) return L("最近一次请求经历 ", "latest request went through ") + latest.retry_count + L(" 次重试", " retries");
+      return "";
+    }
   }
   function zuHudBlank() { return ""; }
   function zuHudStr(v) { return v == null ? "—" : String(v); }
-  /* ---------- RaxBox Performance 2.0 · HUD V4 / V4.1 浮层内容（specs/raxbox-performance.md §8）----------
-   * HUD 是速度格 tooltip 的内容：装进既有 .tip / tpsTip 容器，复用它们的悬停门槛、走廊保活、外点收起、
-   * Escape、定位与代际清理——不新建 body 级浮层根，不另起一套交互状态机。固定（pin）只做一件事：
-   * 让既有收起链在「指针移开／失焦／窗口失焦」时不收（tip.__zuHudPinned），外点、Escape、再点同格、
-   * 切会话、开设置照常收起并在收起时解除固定。
-   * V4.1（Interactive Request Timeline）：请求趋势图可交互——指针在绘图区移动即按横坐标取最近的真实请求并
-   * 联动整个面板，点击锁定，方向键切换，Esc 清除。监听只挂在绘图区元素上、随浮层 DOM 一起销毁（不累积）；
-   * 指针移动合并到 requestAnimationFrame，且只在命中的请求变了时才就地重算（zuHudResync）；数据点、准线、
-   * 数值标签是盖在折线上的少量 HTML 元素，悬停只改它们的属性，不重建 SVG、不重建浮层 DOM。
-   * 本分片顶层零副作用；DOM 只在显式调用的函数里碰。样式随内容走（容器是 body 级共享元素），
-   * 颜色一律语义 Token 包装（模型身份色是 V3 调色板给的值，经 DOM API 写进行内样式）、字号一律 Token 或
-   * --ui-font-size 派生，趋势图用 createElementNS 建（源码里不写 svg 起始标签字面量——UI 棘轮按行计数，
-   * 图标走 ZU_ICONS 注册表）。动态刷新只改文本与图形，不整体重建节点。 */
+  /* ---------- RaxBox Performance 2.0 · HUD V4.4 Turn Lens Compact 浮层内容 ----------
+   * HUD 是速度格 tooltip 的内容：装进既有 .tip / tpsTip 容器，复用它们的悬停门槛、走廊保活、
+   * 外点收起、Escape、定位与代际清理——不新建 body 级浮层根，不另起一套交互状态机。固定（pin）
+   * 只做一件事：让既有收起链在「指针移开／失焦／窗口失焦」时不收（tip.__zuHudPinned）。
+   * V4.4（Turn Lens Compact，specs/raxbox-performance.md §4–§22）：四区信息架构——顶部摘要、
+   * 趋势图（每点一轮，最近/今天/7天/30天四档）、图例（精致微图元＋模型 chips）、本轮耗时。
+   * 主图视觉＝保形平滑曲线（Fritsch–Carlson，core 出控制点）＋纵向渐变面积（0.24→0）＋模型
+   * 身份色点（混合轮分段比例环）＋内嵌请求量微柱（绘图区内部底部，不占独立区）＋窗口均速
+   * 虚线与轻参考线；极值须线不存在（§12 明确退役，纵轴不受轮内极值影响）。
+   * Hover Lens：悬停零点击看轮内逐次波动（非交互覆盖层，不拦截指针、不重建主图）；点击多
+   * 请求轮进入逐次下钻，再点请求锁定，Esc 先解锁再退下钻。悬停只改盖在折线上的少量元素，
+   * 不重建 SVG、不重建浮层 DOM；指针移动合并到 requestAnimationFrame，命中序号不变不重算。
+   * 本分片顶层零副作用；DOM 只在显式调用的函数里碰。颜色一律语义 Token 包装（模型身份色是
+   * V3 调色板给的值，经 DOM API 写进行内样式）、字号走 Token 或 --ui-font-size 派生，SVG 用
+   * createElementNS 建（源码里不写 svg 起始标签字面量——UI 棘轮按行计数，图标走 ZU_ICONS）。 */
   function zuHudEsc(s) { return zuEsc(s == null ? "" : s, { gt: true, quote: true }); }
   function zuHudCss() {
     var dim = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", border = "var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))";
     var bg = "var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))", focus = "var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff))";
+    var surface = "var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)))";
     return "<style>" +
-      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(420px,calc(100vw - 24px))!important;max-width:min(420px,calc(100vw - 24px))!important}" +
+      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(420px,calc(100vw - 24px))!important;max-width:min(420px,calc(100vw - 24px))!important;max-height:calc(100vh - 12px)!important;overflow:hidden!important}" +
       ".tip:has(.zu-perf-hud[data-zu-hud-pinned=\"1\"]){width:min(560px,calc(100vw - 24px))!important;max-width:min(560px,calc(100vw - 24px))!important}" +
       ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
@@ -16201,15 +12741,18 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-btn:hover,.zu-perf-hud .zu-hud-btn:focus-visible{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-btn:focus-visible{outline:2px solid " + focus + ";outline-offset:1px}" +
-      ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
-      "/* 图钉：图标按钮（文字留在 aria-label 与 title 里），固定后变绿并描边 */" +
-      ".zu-perf-hud .zu-hud-pin{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:" + surface + "}" +
+      "/* 顶部门：状态点、性能洞察图标（与 Pin 同尺寸对齐，§22）、图钉 */" +
+      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-pin[aria-pressed=\"true\"]{background:none;border-color:" + border + ";color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      ".zu-perf-hud .zu-hud-insight:hover,.zu-perf-hud .zu-hud-insight:focus-visible{border-color:" + border + ";color:inherit}" +
       ".zu-perf-hud .zu-hud-meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:10px 0 2px;min-width:0}" +
       ".zu-perf-hud .zu-hud-meta>span{min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-models{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-models .zu-hud-dot{width:6px;height:6px}" +
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.75);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.6);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-unit{margin-left:6px;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0}" +
@@ -16217,52 +12760,64 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-side.zu-hud-side-dim b{font-weight:400;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:6px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-cap>span{min-width:0;overflow-wrap:anywhere}" +
-      "/* 顶层提示行（固定节点，空时隐藏不占位）：「锁定的请求滑出窗口」「最近一次请求没有有效速度」这类一句话说明 */" +
+      "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
-      "/* 模型图例：绘图区上方、整体右对齐；超过上限的模型折成「+N」（窄屏由下面的媒体查询换一套上限） */" +
-      ".zu-perf-hud .zu-hud-legend{display:flex;justify-content:flex-end;align-items:center;gap:4px 12px;margin:10px 0 0;font-size:var(--zu-ui-fs-sm);min-width:0}" +
-      ".zu-perf-hud .zu-hud-legend>span{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-legend .zu-hud-dot{width:6px;height:6px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-legend .zu-hud-lg-more-narrow{display:none}" +
-      "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧 22px 是纵轴刻度列（与 ZU_HUD_XPAD 配合：折线铺到刻度右侧）。数据点、准线、数值标签是盖在上面的 HTML 元素（不随 SVG 拉伸变形） */" +
-      ".zu-perf-hud .zu-hud-chart{height:88px;margin:6px 0 0;position:relative;min-width:0;padding:0 0 14px 22px;outline:none}" +
+      "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」），右侧轻量 Tab（无外层边框，§10） */" +
+      ".zu-perf-hud .zu-hud-ctls{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0 0;min-width:0}" +
+      ".zu-perf-hud .zu-hud-ctls-title{font-weight:650;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-back{border-color:transparent;padding-left:0;color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
+      ".zu-perf-hud .zu-hud-tabs{display:inline-flex;gap:2px;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-tab{padding:1px 8px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-tab[aria-pressed=\"true\"]{border-color:" + border + "}" +
+      "/* 模型图例行：左「均速图标+值 │ 请求数图标」、右模型 chips（§16 精致微图元＋竖线分隔） */" +
+      ".zu-perf-hud .zu-hud-lg-avg,.zu-perf-hud .zu-hud-lg-reqs{display:inline-flex;align-items:center;gap:5px;color:" + dim + ";white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lg-avg b,.zu-perf-hud .zu-hud-lg-reqs b{font-weight:550;color:inherit}" +
+      ".zu-perf-hud .zu-hud-lg-sep{width:1px;height:10px;background:" + border + ";flex:0 0 auto;margin:0 2px}" +
+      "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧是纵轴刻度列（宽度按刻度文本自适应，js 里量）。数据点、比例环、准线、数值标签、Hover Lens 都是盖在上面的 HTML/SVG 元素（不随主 SVG 拉伸变形）。 */" +
+      ".zu-perf-hud .zu-hud-chart{height:84px;margin:6px 0 0;position:relative;min-width:0;padding:0 0 14px 22px;outline:none}" +
+      ".zu-perf-hud .zu-hud-chart-trend{padding-left:34px}" +
       ".zu-perf-hud .zu-hud-plot{position:absolute;left:22px;top:0;width:calc(100% - 22px);height:calc(100% - 14px)}" +
+      ".zu-perf-hud .zu-hud-chart-trend .zu-hud-plot{left:34px;width:calc(100% - 34px)}" +
       ".zu-perf-hud .zu-hud-plot svg{position:absolute;left:0;top:0;display:block;width:100%;height:100%;overflow:visible}" +
       ".zu-perf-hud .zu-hud-chart:focus-visible .zu-hud-plot{outline:2px solid " + focus + ";outline-offset:2px;border-radius:4px}" +
       ".zu-perf-hud .zu-hud-pt{position:absolute;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:8px;height:8px}" +
       ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:10px;height:10px;box-shadow:0 0 0 2px " + bg + "}" +
+      ".zu-perf-hud .zu-hud-plot svg.zu-hud-pring{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);pointer-events:none;overflow:visible}" +
       ".zu-perf-hud .zu-hud-xh{position:absolute;top:0;bottom:0;width:1px;background:currentColor;opacity:.28;pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-vlabel{position:absolute;transform:translate(-50%,-100%);margin-top:-9px;padding:1px 5px;border-radius:4px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.3;white-space:nowrap;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));background:" + bg + ";pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-vlabel.zu-hud-vlabel-below{transform:translate(-50%,0);margin-top:9px}" +
-      ".zu-perf-hud .zu-hud-ax{position:absolute;left:0;line-height:1;white-space:nowrap;pointer-events:none;color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
-      ".zu-perf-hud .zu-hud-ax-max{top:0}" +
-      ".zu-perf-hud .zu-hud-ax-min{bottom:14px}" +
-      ".zu-perf-hud .zu-hud-ax-start{left:22px;bottom:0}" +
-      ".zu-perf-hud .zu-hud-ax-now{left:auto;right:0;bottom:0}" +
+      "/* X 轴时间标签（每点真实完成时间，碰撞自动跳标）与 Y 轴刻度 */" +
+      ".zu-perf-hud .zu-hud-ax{position:absolute;line-height:1;white-space:nowrap;pointer-events:none;color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-perf-hud .zu-hud-ax-max{top:0;left:0}" +
+      ".zu-perf-hud .zu-hud-ax-min{bottom:14px;left:0}" +
+      ".zu-perf-hud .zu-hud-ax-x{bottom:0;transform:translateX(-50%)}" +
       ".zu-perf-hud .zu-hud-chart-cap{margin-top:2px}" +
-      ".zu-perf-hud .zu-hud-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}" +
-      ".zu-perf-hud .zu-hud-ml{display:block;font-size:var(--zu-ui-fs-sm);color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-mv{display:block;font-size:var(--zu-ui-fs-lg);font-weight:650;overflow-wrap:anywhere}" +
-      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:12px 0}" +
-      ".zu-perf-hud .zu-hud-lead{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
+      "/* Hover Lens：轮次放大镜（§17）——非交互覆盖层，不拦截主图指针事件 */" +
+      ".zu-perf-hud .zu-hud-lens{position:absolute;width:232px;max-width:100%;padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:none;z-index:3;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-lens-h{display:flex;justify-content:space-between;gap:8px;font-weight:650}" +
+      ".zu-perf-hud .zu-hud-lens-models{display:flex;flex-wrap:wrap;gap:4px 10px;margin:4px 0 0;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-lens-models .zu-hud-dot{width:6px;height:6px}" +
+      ".zu-perf-hud .zu-hud-lens-mini{margin:6px 0 0}" +
+      ".zu-perf-hud .zu-hud-lens-range{display:flex;justify-content:space-between;color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));margin:2px 0 0}" +
+      ".zu-perf-hud .zu-hud-lens-rows{margin:6px 0 0;border-top:1px solid " + border + ";padding-top:6px}" +
+      ".zu-perf-hud .zu-hud-lens-row{display:flex;justify-content:space-between;gap:8px}" +
+      ".zu-perf-hud .zu-hud-lens-row span:first-child{color:" + dim + ";min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-lens-row span:last-child{font-weight:550;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lens-foot{display:flex;justify-content:space-between;gap:8px;margin:6px 0 0;border-top:1px solid " + border + ";padding-top:6px;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-lens-slow{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      ".zu-perf-hud .zu-hud-lens.zu-hud-lens-below{top:auto!important;bottom:calc(100% - var(--zu-lens-y,50%) + 10px)}" +
+      "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
+      ".zu-perf-hud .zu-hud-lead{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:9px}" +
       ".zu-perf-hud .zu-hud-lead-l{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-scope{display:inline-flex;gap:2px}" +
-      ".zu-perf-hud .zu-hud-scope-btn{padding:1px 8px;border-color:transparent}" +
-      "/* 选中的范围：底色之外再描一圈边——浅色主题下底色几乎看不出来（设计图的胶囊也带边） */" +
-      ".zu-perf-hud .zu-hud-scope-btn[aria-pressed=\"true\"]{border-color:" + border + "}" +
-      ".zu-perf-hud .zu-hud-wall{margin-left:auto;white-space:nowrap}" +
-      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)));margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-wall{margin-left:auto;white-space:nowrap;font-weight:650}" +
+      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
       ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:7px;font-size:var(--zu-ui-fs-sm)}" +
-      ".zu-perf-hud .zu-hud-activity{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:5px 0;min-width:0}" +
-      ".zu-perf-hud .zu-hud-activity>span{min-width:0;overflow-wrap:anywhere}" +
-      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)));color:" + dim + ";margin-top:9px}" +
+      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:9px}" +
       ".zu-perf-hud .zu-hud-notice.zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
-      ".zu-perf-hud .zu-hud-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-btn.zu-hud-link{border-color:transparent;padding-right:0}" +
-      "@media (max-width:480px){.zu-perf-hud .zu-hud-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
-      ".zu-perf-hud .zu-hud-legend .zu-hud-lg-i:nth-child(n+3){display:none}.zu-perf-hud .zu-hud-legend .zu-hud-lg-more-wide{display:none}.zu-perf-hud .zu-hud-legend .zu-hud-lg-more-narrow{display:inline-flex}}" +
+      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:9px 0 0}" +
+      "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
+      "}}" +
       "@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}" +
       "</style>";
   }
@@ -16270,8 +12825,7 @@ function zuMktSettingsSync(panelEl) {
     return "zu-hud-val" + (m.bandCls ? " " + m.bandCls : "") + (m.heroColor ? " zu-hud-c-" + m.heroColor : "") + (m.hero === "—" ? " zu-hud-none" : "");
   }
   function zuHudAxText(v) { return typeof v !== "number" || !isFinite(v) ? "" : v >= 10 ? String(Math.round(v)) : v >= 1 ? v.toFixed(1) : v.toFixed(2); }
-  /* 档位说明的类：速度档位类（与主值同一个速度色，另加 zu-hud-band 提一档字重——浅色主题下小号彩色文字靠字重补偿）
-   * 优先，其次是状态语气色 */
+  /* 档位说明的类：速度档位类（与主值同一个速度色）优先，其次是状态语气色 */
   function zuHudCapClass(m) { return m.capCls ? m.capCls + " zu-hud-band" : (m.capTone ? "zu-hud-c-" + m.capTone : ""); }
   function zuHudBodyHtml(body) {
     if (!body) return "";
@@ -16285,59 +12839,68 @@ function zuMktSettingsSync(panelEl) {
       out += '</div><div class="zu-hud-legend-seg">';
       for (i = 0; i < body.segments.length; i++) out += '<span class="zu-hud-c-' + body.segments[i].color + '"><i class="zu-hud-dot" aria-hidden="true"></i> ' + zuHudEsc(body.segments[i].label) + " " + zuHudEsc(body.segments[i].text) + "</span>";
       out += "</div>";
-      if (body.partial) out += '<div class="zu-hud-notice">' + zuHudEsc(body.note || L("部分请求或工具缺起止时间，构成不完整", "Some requests or tools lack timestamps; the breakdown is incomplete")) + "</div>";   // 请求范围带自己的提示（说的是这一条请求）
-      return out;
-    }
-    if (body.kind === "activities") {
-      out = '<div class="zu-hud-lead"><strong>' + zuHudEsc(body.lead) + '</strong><span class="zu-hud-dim">' + zuHudEsc(body.note || "") + "</span></div>";
-      for (i = 0; i < body.rows.length; i++) {
-        var r = body.rows[i];
-        out += '<div class="zu-hud-activity"><span><i class="zu-hud-dot zu-hud-c-' + (r.color || "faint") + '" aria-hidden="true"></i> ' + zuHudEsc(r.label) +
-          '</span><span class="zu-hud-dim">' + zuHudEsc(r.status) + '</span><span class="zu-hud-c-' + (r.color || "faint") + '">' + zuHudEsc(r.value) + "</span></div>";
-      }
-      if (body.more > 0) out += '<div class="zu-hud-dim">' + zuHudEsc(L("还有 " + body.more + " 个活动分支", body.more + " more active branch(es)")) + "</div>";
+      if (body.note) out += '<div class="zu-hud-notice">' + zuHudEsc(body.note) + "</div>";
+      else if (body.partial) out += '<div class="zu-hud-notice">' + zuHudEsc(L("部分请求或工具缺起止时间，构成不完整", "Some requests or tools lack timestamps; the breakdown is incomplete")) + "</div>";
       return out;
     }
     return '<div class="zu-hud-notice' + (body.tone ? " zu-hud-c-" + body.tone : "") + '">' + zuHudEsc(body.text || "") + "</div>";
   }
   function zuHudPinLabel(pinned) { return pinned ? L("取消固定性能浮层", "Unpin performance panel") : L("固定性能浮层", "Pin performance panel"); }
+  function zuHudRangeLabel(range) {
+    var r = ZU_HUD_RANGE_LABEL[range] || ZU_HUD_RANGE_LABEL.recent;
+    return L.apply(null, r);
+  }
+  /* 模型 chips（行内色点+简称）；title 给完整模型名与供应商 */
+  function zuHudChipsHtml(models, cls, withKey) {
+    var h = "", i;
+    for (i = 0; i < models.length && i < ZU_HUD_LEGEND_MAX; i++) {
+      h += '<span class="' + (cls || "zu-hud-lg-i") + '" title="' + zuHudEsc((models[i].provider ? models[i].provider + " / " : "") + models[i].name) + '"' +
+        (withKey ? ' data-key="' + zuHudEsc(models[i].key) + '" tabindex="0"' : "") + '><i class="zu-hud-dot"' +
+        (models[i].color ? ' style="background:' + zuHudEsc(models[i].color) + '"' : "") + ' aria-hidden="true"></i>' + zuHudEsc(models[i].short) + "</span>";
+    }
+    return h;
+  }
   function zuHudHtml(m) {
     var color = m.color ? " zu-hud-c-" + m.color : "";
-    var trend = m.chart.mode === "trend", pinLabel = zuHudPinLabel(m.pinned);
+    var pinLabel = zuHudPinLabel(m.pinned);
     var h = '<div class="zu-perf-hud" data-zu-hud-state="' + zuHudEsc(m.state) + '" data-zu-hud-view="' + zuHudEsc(m.view || "state") +
       '" data-zu-hud-enrich="' + zuHudEsc(m.enrich) + '" data-zu-hud-pinned="' + (m.pinned ? "1" : "0") + '" role="group" aria-label="' +
       zuHudEsc(L("生成性能", "Generation performance")) + '">' + zuHudCss();
     h += '<div class="zu-hud-top"><span class="zu-hud-title">' + zuIcon("performance", 16, "zu-hud-ico") + "<span data-zu-hud-f=\"title\">" + zuHudEsc(m.title) + '</span></span>' +
       '<span class="zu-hud-state' + color + '" aria-live="polite"><i class="zu-hud-dot" aria-hidden="true"></i><span data-zu-hud-f="stateLabel">' + zuHudEsc(m.label) + "</span></span>" +
+      '<button type="button" class="zu-hud-btn zu-hud-insight" data-zu-hud-act="center" data-zu-hud-f="insight"' + (m.center ? "" : " hidden") +
+      ' aria-label="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '" title="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '">' + zuIcon("chartLine", 14) + "</button>" +
       '<button type="button" class="zu-hud-btn zu-hud-pin" data-zu-hud-act="pin" data-zu-hud-f="pin" aria-pressed="' + (m.pinned ? "true" : "false") +
       '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button></div>";
-    h += '<div class="zu-hud-meta"><span data-zu-hud-f="line2">' + zuHudEsc(m.line2) + '</span><span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
+    h += '<div class="zu-hud-meta"><span class="zu-hud-models" data-zu-hud-f="modelsLine"' + (m.modelsLine && m.modelsLine.length ? "" : " hidden") + '></span>' +
+      '<span data-zu-hud-f="line2"' + (m.modelsLine && m.modelsLine.length ? " hidden" : "") + '></span>' +
+      '<span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
     h += '<div class="zu-hud-hero"><div><span class="' + zuHudHeroClass(m) + '" data-zu-hud-f="hero">' + zuHudEsc(m.hero) + '</span><span class="zu-hud-unit" data-zu-hud-f="unit">' + zuHudEsc(m.unit) + '</span></div>' +
       '<div class="zu-hud-side" data-zu-hud-f="side"' + (m.sideV ? "" : " hidden") + '><b data-zu-hud-f="sideV">' + zuHudEsc(m.sideV) + '</b><br><span class="zu-hud-dim" data-zu-hud-f="sideL">' + zuHudEsc(m.sideL) + "</span></div></div>";
     h += '<div class="zu-hud-cap"><span' + (zuHudCapClass(m) ? ' class="' + zuHudCapClass(m) + '"' : '') + ' data-zu-hud-f="cap">' + zuHudEsc(m.cap) + '</span><span class="zu-hud-dim" data-zu-hud-f="cap2">' + zuHudEsc(m.cap2) + "</span></div>";
     h += '<div class="zu-hud-note zu-hud-dim" data-zu-hud-f="note"' + (m.note ? "" : " hidden") + ">" + zuHudEsc(m.note) + "</div>";
-    h += '<div class="zu-hud-legend" data-zu-hud-f="legend"' + (trend ? "" : " hidden") + "></div>";
-    /* 请求趋势图可聚焦（方向键切换请求），role=slider 把「第几个请求」暴露给读屏；实时采样图不可聚焦 */
-    h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (trend ? " zu-hud-chart-trend" : " zu-hud-chart-live") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
-      (trend ? ' tabindex="0" role="slider" aria-label="' + zuHudEsc(L("请求趋势", "Request trend")) + '" aria-valuemin="1" aria-valuemax="' + m.chart.n + '" aria-valuenow="' + (m.chart.selIdx + 1) + '"'
-        : ' aria-hidden="true"') + '>' +
-      '<span class="zu-hud-ax zu-hud-ax-max" data-zu-hud-f="axMax" aria-hidden="true"></span><span class="zu-hud-ax zu-hud-ax-min" data-zu-hud-f="axMin" aria-hidden="true"></span>' +
-      '<span class="zu-hud-ax zu-hud-ax-start" data-zu-hud-f="axStart" aria-hidden="true"' + (trend ? "" : " hidden") + '></span>' +
-      '<span class="zu-hud-ax zu-hud-ax-now" aria-hidden="true">' + zuHudEsc(L("最近", "latest")) + '</span><div class="zu-hud-plot" data-zu-hud-f="plot"></div></div>' +
-      '<div class="zu-hud-chart-cap zu-hud-dim" data-zu-hud-f="chartCap"' + (m.chart.cap && !trend ? "" : " hidden") + ">" + zuHudEsc(m.chart.cap) + "</div>";
-    h += '<div class="zu-hud-metrics">';
-    for (var i = 0; i < 3; i++) {
-      var mt = m.metrics[i] || { label: "", value: "—" };
-      h += '<div><span class="zu-hud-ml" data-zu-hud-f="m' + i + 'l">' + zuHudEsc(mt.label) + '</span><span class="zu-hud-mv" data-zu-hud-f="m' + i + 'v">' + zuHudEsc(mt.value) + "</span></div>";
+    /* 趋势控制行：下钻时左侧变「‹ 返回轮次 + 轮摘要」，否则是「性能趋势」；右侧四档 Tab */
+    var drill = m.chart.mode === "drill";
+    h += '<div class="zu-hud-ctls" data-zu-hud-f="ctls"><span class="zu-hud-ctls-title" data-zu-hud-f="ctlsTitle">' + zuHudEsc(L("性能趋势", "Performance trend")) + '</span>' +
+      '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
+    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
+      var rg = ZU_HUD_RANGES[ri];
+      h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
     }
-    /* 耗时构成的标题行是固定节点：「请求／所属轮次」两个切换按钮不随内容重画，点下去焦点不丢 */
-    h += '</div><div class="zu-hud-sep"></div><div class="zu-hud-lead zu-hud-scope-row" data-zu-hud-f="lead"' + (m.scope ? "" : " hidden") + '><span class="zu-hud-lead-l"><strong>' +
-      zuHudEsc(L("耗时构成", "Time breakdown")) + '</strong><span class="zu-hud-scope">' +
-      '<button type="button" class="zu-hud-btn zu-hud-scope-btn" data-zu-hud-act="scope-request" data-zu-hud-f="scopeReq" aria-pressed="' + (m.scope === "request" ? "true" : "false") + '">' + zuHudEsc(L("请求", "Request")) + "</button>" +
-      '<button type="button" class="zu-hud-btn zu-hud-scope-btn" data-zu-hud-act="scope-turn" data-zu-hud-f="scopeTurn" aria-pressed="' + (m.scope === "turn" ? "true" : "false") + '">' + zuHudEsc(L("所属轮次", "Its turn")) + "</button></span></span>" +
+    h += '</span><button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
+    /* 请求趋势图可聚焦（方向键切换选择），role=slider 把「第几个选择」暴露给读屏 */
+    /* tabindex/role 不写死在初串：loading 态的 HUD 不可 Tab 进入（V4.1 纪律），由 zuHudSync 按图种补/撤 */
+    h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
+      ' aria-label="' + zuHudEsc(L("性能趋势", "Performance trend")) + '">' +
+      '<span class="zu-hud-ax zu-hud-ax-max" data-zu-hud-f="axMax" aria-hidden="true"></span><span class="zu-hud-ax zu-hud-ax-min" data-zu-hud-f="axMin" aria-hidden="true"></span>' +
+      '<div class="zu-hud-plot" data-zu-hud-f="plot"></div>' +
+      '<div class="zu-hud-lens" data-zu-hud-f="lens" hidden></div></div>';
+    h += '<div class="zu-hud-chart-cap zu-hud-dim" data-zu-hud-f="chartCap"' + (m.chart.cap && m.chart.mode === "none" ? "" : " hidden") + ">" + zuHudEsc(m.chart.cap) + "</div>";
+    /* 本轮耗时：底部唯一内容区（标题+条+总值一行，阶段图例次行） */
+    h += '<div class="zu-hud-sep"></div><div class="zu-hud-lead"><span class="zu-hud-lead-l"><strong>' +
+      zuHudEsc(L("本轮耗时", "Turn time")) + "</strong></span>" +
       '<span class="zu-hud-wall" data-zu-hud-f="wall"></span></div><div data-zu-hud-f="body">' + zuHudBodyHtml(m.body) + "</div>";
-    h += '<div class="zu-hud-sep"></div><div class="zu-hud-actions"><button type="button" class="zu-hud-btn" data-zu-hud-act="classic">' + zuHudEsc(L("经典速度卡", "Classic speed card")) + "</button>" +
-      '<button type="button" class="zu-hud-btn zu-hud-link" data-zu-hud-act="center" data-zu-hud-f="center"' + (m.center ? "" : " hidden") + ">" + zuHudEsc(L("性能洞察 ›", "Insights ›")) + "</button></div></div>";
+    h += "</div>";
     return h;
   }
   function zuHudFields(root) {
@@ -16357,71 +12920,122 @@ function zuMktSettingsSync(panelEl) {
     if (!el) return;
     if (!!el.hidden !== !!hide) el.hidden = !!hide;
   }
-  /* 折线：面积 + 线，全部用 DOM API 建（见分片头注释）。趋势图按纵轴上下界（lo／hi）映射并留内边距；
-   * 实时采样图沿用原先的 10% 余量。签名相同就不动 SVG——指针移动、指标联动都不进这里。 */
-  function zuHudPtAt(chart, p) {   // 归一坐标 → 绘图区百分比（左右 XPAD%、上下 YPAD%；实时图上下 10%）
-    var yp = chart.mode === "trend" ? ZU_HUD_YPAD : 10, v = chart.hi > chart.lo ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
-    var xp = chart.mode === "trend" ? ZU_HUD_XPAD : 0;   // 实时采样图左右不留边（右端就是「现在」），与 V4 原样一致
+  /* 归一坐标 → 绘图区百分比（左右 XPAD%、上下 YPAD%）。 */
+  function zuHudPtAt(chart, p) {
+    var yp = ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
+    var xp = ZU_HUD_XPAD;
     return { x: xp + p.x * (100 - 2 * xp), y: yp + (1 - v) * (100 - 2 * yp) };
   }
+  /* 图形签名：数据点（x/y/key/t/reqs/bar/segs）＋轴界＋均速＋标签——语义字段全进签名，
+   * 悬停/锁定/下钻只改类名与覆盖层，不进签名（不重建 SVG）。 */
   function zuHudChartSig(chart) {
-    return chart.mode + "#" + chart.n + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
-      chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + p.y.toFixed(2) + ":" + (p.key || ""); }).join(",");
+    return chart.mode + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
+      chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + (p.y == null ? "na" : p.y.toFixed(2)) + ":" + (p.key || "") + ":" + (p.t || 0) + ":" + (p.reqs | 0) + ":" + (p.bar == null ? "na" : p.bar.toFixed(3)) + ":" + (p.segs ? p.segs.map(function (s) { return s.key + "@" + s.frac.toFixed(3) + "=" + (s.color || ""); }).join("~") : "-"); }).join(",") + "#" +
+      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|");
   }
   function zuHudChartOf(chart) {
-    if (chart.mode === "trend") {   // 趋势图用核心算好的纵轴上下界；拿不到（外部直接调 zuHudSpark）就按数据现算
-      var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
-      if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
-      return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th };
-    }
-    var span = chart.max - chart.min, lo = chart.min - span * 0.1, hi = chart.max + span * 0.1;   // 实时图：值域上下各留 10%
-    if (!(hi > lo)) { lo = chart.min - 1; hi = chart.max + 1; }
-    return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: lo, hi: hi };
+    var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
+    if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
+    return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
+      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range };
   }
+  /* 主图 SVG（重写）：参考线（底 0.12／中发丝 0.07）＋窗口均速虚线（0.32，dash 2 3）＋内嵌
+   * 请求量微柱（底对齐、高≤18% 绘图区、opacity .27）＋保形平滑曲线（分段拼 path，缺失断开）
+   * ＋纵向渐变面积（0.24→0，实例独立渐变 ID）。全部 createElementNS。签名相同就整体跳过。 */
   function zuHudSpark(container, chart) {
     if (!container) return;
     var c = zuHudChartOf(chart), sig = zuHudChartSig(c);
     if (container.__zuHudSparkSig === sig) return;
     container.__zuHudSparkSig = sig;
-    var kids = container.children ? Array.prototype.slice.call(container.children) : [];   // 只换折线：绘图区里还盖着数据点、准线、数值标签（由 zuHudPlotSync 管）
+    var kids = container.children ? Array.prototype.slice.call(container.children) : [];
     for (var k = kids.length - 1; k >= 0; k--) if (String(kids[k].tagName).toLowerCase() === "svg") container.removeChild(kids[k]);
-    if (chart.mode === "none" || chart.pts.length < 2) return;
+    if (chart.mode === "none" || !chart.pts.length) return;
     var ns = "http://www.w3.org/2000/svg";
-    var pts = chart.pts.map(function (p) { var q = zuHudPtAt(c, p); return [q.x.toFixed(2), q.y.toFixed(2)]; });
-    var line = pts.map(function (p) { return p.join(","); }).join(" ");
     var svg = document.createElementNS(ns, "svg");
     svg.setAttribute("viewBox", "0 0 100 100");
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("aria-hidden", "true");
-    var area = document.createElementNS(ns, "polygon");
-    area.setAttribute("points", pts[0][0] + ",100 " + line + " " + pts[pts.length - 1][0] + ",100");
-    area.setAttribute("fill", "currentColor"); area.setAttribute("opacity", "0.12");
-    var poly = document.createElementNS(ns, "polyline");
-    poly.setAttribute("points", line); poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "currentColor");
-    poly.setAttribute("stroke-width", "1.6"); poly.setAttribute("stroke-linejoin", "round"); poly.setAttribute("stroke-linecap", "round"); poly.setAttribute("vector-effect", "non-scaling-stroke");
-    svg.appendChild(area); svg.appendChild(poly); container.appendChild(svg);
-  }
-  /* 模型图例（V4.1）：只列窗口里出现过的模型；「+N」两套（宽屏列出前 4 个、窄屏前 2 个），由 CSS 媒体查询决定显示哪套。
-   * 简称的 title 给完整模型名与供应商。签名不变就不重画。 */
-  function zuHudLegendSync(el, chart, colorOf) {
-    if (!el) return;
-    var models = chart.mode === "trend" && chart.legend ? chart.legend : [];
-    zuHudHidden(el, models.length < 2);
-    var sig = models.map(function (l) { return l.key + "=" + l.short + "=" + l.color; }).join("|");
-    if (el.__zuHudLgSig === sig) return;
-    el.__zuHudLgSig = sig;
-    var h = "", i;
-    for (i = 0; i < models.length && i < ZU_HUD_LEGEND_MAX; i++) {
-      h += '<span class="zu-hud-lg-i" title="' + zuHudEsc((models[i].provider ? models[i].provider + " / " : "") + models[i].name) + '"><i class="zu-hud-dot"' +
-        (models[i].color ? ' style="background:' + zuHudEsc(models[i].color) + '"' : "") + ' aria-hidden="true"></i>' + zuHudEsc(models[i].short) + "</span>";
+    var gradId = "zuHudGrad" + (zuHudGradSeqGlobal = (typeof zuHudGradSeqGlobal === "undefined" ? 0 : zuHudGradSeqGlobal) + 1);   // 模块级单调：多实例同文档不撞 ID
+    var defs = document.createElementNS(ns, "defs");
+    var grad = document.createElementNS(ns, "linearGradient");
+    grad.setAttribute("id", gradId);
+    grad.setAttribute("x1", "0"); grad.setAttribute("y1", "0"); grad.setAttribute("x2", "0"); grad.setAttribute("y2", "1");
+    var stop1 = document.createElementNS(ns, "stop");
+    stop1.setAttribute("offset", "0"); stop1.setAttribute("stop-color", "currentColor"); stop1.setAttribute("stop-opacity", "0.24");
+    var stop2 = document.createElementNS(ns, "stop");
+    stop2.setAttribute("offset", "1"); stop2.setAttribute("stop-color", "currentColor"); stop2.setAttribute("stop-opacity", "0");
+    grad.appendChild(stop1); grad.appendChild(stop2); defs.appendChild(grad); svg.appendChild(defs);
+    function line(y, opacity, dash) {
+      var ln = document.createElementNS(ns, "line");
+      ln.setAttribute("x1", "0"); ln.setAttribute("x2", "100"); ln.setAttribute("y1", String(y)); ln.setAttribute("y2", String(y));
+      ln.setAttribute("stroke", "currentColor"); ln.setAttribute("stroke-width", "1");
+      ln.setAttribute("vector-effect", "non-scaling-stroke");
+      ln.setAttribute("opacity", String(opacity));
+      if (dash) ln.setAttribute("stroke-dasharray", dash);
+      svg.appendChild(ln);
+      return ln;
     }
-    function more(cls, kept) {
-      var rest = models.slice(kept), n = rest.length;
-      return n ? '<span class="' + cls + '" title="' + zuHudEsc(rest.map(function (l) { return l.name; }).join(" · ")) + '">+' + n + "</span>" : "";
+    line(100, 0.12);          // 底部参考线（微柱与它对齐）
+    line(50, 0.07);           // 中间发丝参考线
+    var avgLine = null;
+    if (chart.avg && zuHudIsNum(chart.avg.tps) && chart.avg.tps >= c.lo && chart.avg.tps <= c.hi) {
+      var q = zuHudPtAt(c, { x: 0, y: chart.avg.tps });
+      avgLine = line(q.y, 0.32, "2 3");   // 窗口均速虚线（与图例数值同源）
     }
-    el.innerHTML = h + more("zu-hud-lg-more-wide", ZU_HUD_LEGEND_MAX) + more("zu-hud-lg-more-narrow", ZU_HUD_LEGEND_NARROW);
+    /* 微柱：底对齐最低参考线，中心对齐点 X；下钻模式不画（chart.barsOff） */
+    if (!chart.barsOff) {
+      for (k = 0; k < chart.pts.length; k++) {
+        var bp = chart.pts[k];
+        if (bp.bar == null || !(bp.bar > 0)) continue;
+        var hgt = bp.bar * ZU_HUD_BAR_FRAC * 100;
+        var rect = document.createElementNS(ns, "rect");
+        rect.setAttribute("x", (zuHudPtAt(c, bp).x - 1).toFixed(2));
+        rect.setAttribute("y", (100 - hgt).toFixed(2));
+        rect.setAttribute("width", "2");
+        rect.setAttribute("height", hgt.toFixed(2));
+        rect.setAttribute("rx", "0.6");
+        rect.setAttribute("fill", "currentColor");
+        rect.setAttribute("opacity", ZU_HUD_BAR_OPACITY);
+        rect.setAttribute("data-zu-hud-bar", String(k));
+        svg.appendChild(rect);
+      }
+    }
+    /* 曲线与面积：按「连续有效段」分组（y=null 断开），段内 ≥3 点走保形曲线、2 点直线、
+     * 1 点只画点（HTML 点层负责）。面积按每段单独闭合到 100。 */
+    var segs = [], cur = [];
+    for (k = 0; k < chart.pts.length; k++) {
+      var p = chart.pts[k];
+      if (p.y != null && isFinite(p.y)) cur.push(p);
+      else if (cur.length) { segs.push(cur); cur = []; }
+    }
+    if (cur.length) segs.push(cur);
+    for (k = 0; k < segs.length; k++) {
+      var seg = segs[k];
+      if (seg.length < 2) continue;
+      var mapped = seg.map(function (p) { var q = zuHudPtAt(c, p); return { x: q.x, y: q.y }; });
+      var mon = zuHudMonotone(mapped);
+      var dPath = "M" + mapped[0].x.toFixed(2) + " " + mapped[0].y.toFixed(2);
+      if (mon) {
+        for (var si = 0; si < mon.length; si++) {
+          dPath += "C" + mon[si].cx1.toFixed(2) + " " + mon[si].cy1.toFixed(2) + " " + mon[si].cx2.toFixed(2) + " " + mon[si].cy2.toFixed(2) + " " + mon[si].x.toFixed(2) + " " + mon[si].y.toFixed(2);
+        }
+      } else {
+        dPath += "L" + mapped[1].x.toFixed(2) + " " + mapped[1].y.toFixed(2);
+      }
+      var path = document.createElementNS(ns, "path");
+      path.setAttribute("d", dPath);
+      path.setAttribute("fill", "none"); path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "1.7"); path.setAttribute("stroke-linejoin", "round"); path.setAttribute("stroke-linecap", "round"); path.setAttribute("vector-effect", "non-scaling-stroke");
+      var area = document.createElementNS(ns, "path");
+      area.setAttribute("d", dPath + "L" + mapped[mapped.length - 1].x.toFixed(2) + " 100L" + mapped[0].x.toFixed(2) + " 100Z");
+      area.setAttribute("fill", "url(#" + gradId + ")"); area.setAttribute("stroke", "none");
+      svg.appendChild(area); svg.appendChild(path);
+    }
+    container.appendChild(svg);
   }
-  /* 横坐标（0..1，相对绘图区）→ 最近的真实请求序号；点等距铺开并留 XPAD 内边距，单点恒为 0。纯算术，不触发布局。 */
+  /* 底部图例（§16 精致微图元）：左＝均速图标+文案+值、竖线分隔、请求数图标；右＝模型 chips。
+   * 下钻：均速文案换「本轮均速」，请求数与竖线隐藏不占位；模型图例 >1 才显示。 */
+  /* 横坐标（0..1，相对绘图区）→ 最近的选择序号；点等距铺开并留 XPAD 内边距，单点恒为 0。 */
   function zuHudNearest(chart, x01) {
     if (!chart || !chart.n) return -1;
     if (chart.n === 1) return 0;
@@ -16431,7 +13045,7 @@ function zuMktSettingsSync(panelEl) {
   }
   function zuHudIndexAt(plot, clientX) {
     var chart = plot.__zuHudChart;
-    if (!chart || chart.mode !== "trend") return -1;
+    if (!chart || chart.mode === "none") return -1;
     var r = plot.__zuHudRect;
     if (!r) r = plot.__zuHudRect = plot.getBoundingClientRect();
     if (!(r.width > 0)) return -1;
@@ -16442,71 +13056,97 @@ function zuMktSettingsSync(panelEl) {
   function zuHudResync(hud, el) {
     if (!hud || !hud.input || typeof zuHudModel !== "function") return false;
     var root = null;
-    if (el && el.classList && el.classList.contains("zu-perf-hud")) root = el;                       // 就是 HUD 根
-    else if (el && el.querySelector && el.querySelector(".zu-perf-hud")) root = el.querySelector(".zu-perf-hud");   // 包着它的浮层容器（主浮层／精简 chip 的浮层）
-    else if (el && el.closest) root = el.closest(".zu-perf-hud");                                         // 它里面的元素（绘图区）
+    if (el && el.classList && el.classList.contains("zu-perf-hud")) root = el;
+    else if (el && el.querySelector && el.querySelector(".zu-perf-hud")) root = el.querySelector(".zu-perf-hud");
+    else if (el && el.closest) root = el.closest(".zu-perf-hud");
     if (!root) return false;
     var input = hud.input;
-    input.now = Date.now(); input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.segMode = hud.segMode; input.evicted = false;
+    input.now = Date.now(); input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId;
+    input.hoverIdx = hud.hoverIdx; input.range = hud.range; input.drillId = hud.drillId; input.evicted = false;
     hud.model = zuHudModel(input);
     var ok = zuHudSync(root, hud.model, hud);
-    if (ok && typeof hud.reposition === "function") {   // 内容高度可能变了（精简 chip 的浮层贴着 chip）
+    if (ok && typeof hud.reposition === "function") {
       hud.reposition();
-      var pf = root.__zuHudFields;   // 浮层挪过位置：绘图区的几何缓存作废，下一次指针移动重量（不在 pointermove 里量）
+      var pf = root.__zuHudFields;
       if (pf && pf.plot) pf.plot.__zuHudRect = null;
     }
     return ok;
   }
   function zuHudHover(hud, plot, idx) {
     if (!hud || !hud.model || !hud.model.chart) return;
-    if (idx < 0) {   // 指针移出绘图区：有锁定就回到锁定的请求，没有就回到最新
+    if (idx < 0) {   // 指针移出绘图区：有锁定就回到锁定的对象，没有就回到最新
       if (hud.hoverIdx < 0) return;
       hud.hoverIdx = -1; hud.selId = hud.lockId;
     } else {
-      var items = hud.model.chart.items;
-      if (!items || !items[idx] || (hud.hoverIdx === idx && hud.selId === items[idx].id)) return;   // 同一个请求重复命中不重画
-      hud.hoverIdx = idx; hud.selId = items[idx].id;   // 锁定着时悬停照常预览别的请求，移出后回到锁定那条
+      var pts = hud.model.chart.pts;
+      if (!pts || !pts[idx] || (hud.hoverIdx === idx && hud.selId === zuHudPointSelId(hud.model.chart, idx))) return;
+      hud.hoverIdx = idx; hud.selId = zuHudPointSelId(hud.model.chart, idx);
     }
     zuHudResync(hud, plot);
   }
+  function zuHudPointSelId(chart, idx) {
+    var p = chart.pts[idx];
+    if (!p) return "";
+    if (chart.mode === "drill") return p.req && String(p.req.id) || "";
+    if (chart.mode === "turns") return p.turn && p.turn.id || "";
+    return "";
+  }
   function zuHudLockAt(hud, plot, idx) {
-    var items = hud && hud.model && hud.model.chart ? hud.model.chart.items : null;
-    if (!items || idx < 0 || !items[idx]) return;
-    hud.lockId = hud.lockId === items[idx].id ? "" : items[idx].id;   // 再点同一条解除；点别的换锁定对象
-    hud.selLock = !!hud.lockId; hud.selId = hud.lockId || items[idx].id;
+    var chart = hud && hud.model && hud.model.chart ? hud.model.chart : null;
+    if (!chart || idx < 0 || !chart.pts[idx]) return;
+    if (chart.mode === "turns") {
+      var turn = chart.pts[idx].turn;
+      if (turn && turn.reqs > 1) {   // 多请求轮：点击=下钻（§20.2）
+        hud.drillId = turn.id; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+        return zuHudResync(hud, plot);
+      }
+    }
+    var id = zuHudPointSelId(chart, idx);
+    if (!id) return;
+    hud.lockId = hud.lockId === id ? "" : id;
+    hud.selLock = !!hud.lockId; hud.selId = hud.lockId || id;
     zuHudResync(hud, plot);
   }
-  /* 当前所述请求的序号：指针悬停的那条 → 已选（锁定）的那条 → 最新一条。只读运行态，不触发布局。 */
+  /* 当前所述选择的序号：指针悬停 → 已选（锁定）→ 最新。只读运行态，不触发布局。 */
   function zuHudCurIdx(hud) {
-    var items = hud && hud.model && hud.model.chart ? hud.model.chart.items : null;
-    if (!items || !items.length) return -1;
-    if (hud.hoverIdx >= 0 && items[hud.hoverIdx]) return hud.hoverIdx;
-    var i = hud.selId ? zuHudFindIdx(items, String(hud.selId)) : -1;
-    return i >= 0 ? i : items.length - 1;
+    var chart = hud && hud.model && hud.model.chart ? hud.model.chart : null;
+    if (!chart || !chart.n) return -1;
+    if (hud.hoverIdx >= 0 && chart.pts[hud.hoverIdx]) return hud.hoverIdx;
+    var i = hud.selId ? -1 : -1;
+    for (var k = 0; k < chart.pts.length; k++) if (zuHudPointSelId(chart, k) === String(hud.selId || "")) { i = k; break; }
+    return i >= 0 ? i : chart.n - 1;
   }
-  function zuHudArrow(hud, plot, dir) {
+  function zuHudArrow(hud, plot, dir, toEnd) {
     var chart = hud && hud.model ? hud.model.chart : null;
-    if (!chart || chart.mode !== "trend" || !chart.n) return false;
+    if (!chart || chart.mode === "none" || !chart.n) return false;
     var cur = zuHudCurIdx(hud);
-    var idx = Math.max(0, Math.min(chart.n - 1, (cur < 0 ? chart.n - 1 : cur) + dir));
-    hud.hoverIdx = idx; hud.selId = chart.items[idx].id;
-    if (hud.lockId) hud.lockId = chart.items[idx].id;   // 锁定着：方向键移动的是锁定
+    var idx = toEnd ? (dir > 0 ? chart.n - 1 : 0) : Math.max(0, Math.min(chart.n - 1, (cur < 0 ? chart.n - 1 : cur) + dir));
+    hud.hoverIdx = idx; hud.selId = zuHudPointSelId(chart, idx);
+    if (hud.lockId) hud.lockId = zuHudPointSelId(chart, idx) || hud.lockId;
     return zuHudResync(hud, plot);
   }
-  /* Esc／失焦清选择：有锁定只解除锁定并回到最新（浮层不收）；没有选择就返回 false，交给既有的收起链 */
+  /* Esc 分层（§20.2）：有锁定先解除；在下钻先退出；否则返回 false 交给既有收起链 */
   function zuHudClearSel(hud, root) {
-    if (!hud || (!hud.selId && !hud.lockId)) return false;
-    hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+    if (!hud) return false;
+    if (hud.lockId || hud.selLock) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    if (hud.drillId) { hud.drillId = ""; hud.selId = ""; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    if (!hud.selId && hud.hoverIdx < 0) return false;
+    hud.selId = ""; hud.hoverIdx = -1;
     return zuHudResync(hud, root);
   }
-  function zuHudResetSel(hud) {   // 浮层收起：选择一并清掉，下一次打开回到最新；排队中的那一帧悬停作废
-    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; }   // evictedAt 不在这里清：它只跟会话走（见 zuHudPrepare）
+  function zuHudResetSel(hud) {
+    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; }
   }
-  /* 「请求／所属轮次」切换（主浮层与精简 chip 的浮层共用）。「性能洞察 ›」不在这里开：设置中心在实例闭包里
-   * （09 的 openSettings），外层分片词法上看不到它——入口的显示由实例侧告知（input.centerAvail），点击也由
-   * 实例侧自己处理（08 zuHudActivate、11 的 act 钩子）。 */
+  /* 时间尺度切换 / 返回主图（主浮层与精简 chip 的浮层共用）。范围切换＝「图表语义」切换，
+   * 失效锁定与下钻一并释放（§20：范围切换按明确规则释放失效锁定）；「性能洞察」由实例侧处理。 */
   function zuHudAct(hud, root, act) {
-    if ((act === "scope-request" || act === "scope-turn") && hud) { hud.segMode = act === "scope-request" ? "request" : "turn"; return zuHudResync(hud, root); }
+    if (act === "back" && hud) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    var m = /^range-(recent|today|7d|30d)$/.exec(String(act || ""));
+    if (m && hud) {
+      if (hud.range === m[1]) return false;
+      hud.range = m[1]; hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+      return zuHudResync(hud, root);
+    }
     return false;
   }
   /* 绘图区的监听：每个绘图区元素只接一次（随浮层 DOM 一起销毁）。指针移动合并到下一帧，且只在命中序号变化时才重算。 */
@@ -16514,10 +13154,8 @@ function zuMktSettingsSync(panelEl) {
     if (plot.__zuHudWired) return;
     plot.__zuHudWired = true;
     var frame = 0, pendingX = 0, gen = 0;
-    /* 排队期间浮层收起过（zuHudResetSel 让代数前进）就作废这一帧：否则会在已收起的浮层上留下一个选择，
-     * 下一次打开时带着「历史请求」的高亮与准线 */
     function apply() { frame = 0; if (gen !== (hud.selGen | 0)) return; zuHudHover(hud, plot, zuHudIndexAt(plot, pendingX)); }
-    plot.addEventListener("pointerenter", function () { plot.__zuHudRect = null; });   // 进绘图区时刷新一次几何缓存，移动中不再量
+    plot.addEventListener("pointerenter", function () { plot.__zuHudRect = null; });
     plot.addEventListener("pointermove", function (e) {
       pendingX = e.clientX; gen = hud.selGen | 0;
       if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
@@ -16526,66 +13164,267 @@ function zuMktSettingsSync(panelEl) {
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
       frame = 0; zuHudHover(hud, plot, -1);
     });
-    plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });   // 触屏点选也走这里
-    /* 键盘事件从获得焦点的地方往上冒：可聚焦的是绘图区的外层容器（tabindex 在它上面），所以监听挂在它身上 */
+    plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });
     var focusEl = plot.parentNode || plot;
     focusEl.addEventListener("keydown", function (e) {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, e.key === "ArrowRight" ? 1 : -1); }
-      else if ((e.key === " " || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); zuHudLockAt(hud, plot, zuHudCurIdx(hud)); }   // 锁的是当前所述那条（没悬停就是最新）
-      else if (e.key === "Escape" && zuHudClearSel(hud, plot)) { e.preventDefault(); e.stopPropagation(); }   // 有选择先清选择，不收浮层
+      else if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, -1, true); }
+      else if (e.key === "End") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, 1, true); }
+      else if ((e.key === " " || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); zuHudLockAt(hud, plot, zuHudCurIdx(hud)); }
+      else if (e.key === "Escape" && zuHudClearSel(hud, plot)) { e.preventDefault(); e.stopPropagation(); }
     });
-    focusEl.addEventListener("focusout", function () {   // 键盘预览（未锁定）随焦点离开而结束
-      if (hud.lockId || !hud.selId) return;
+    focusEl.addEventListener("focusout", function () {
+      if (hud.lockId || hud.drillId || !hud.selId) return;
       hud.selId = ""; hud.hoverIdx = -1; zuHudResync(hud, plot);
     });
   }
-  /* 数据点、准线、数值标签：数据变了才重建数据点（至多窗口大小个）；选择变了只改类名与位置。 */
+  /* 数据点、比例环、准线、数值标签、X 轴标签、Hover Lens：数据变了才重建（签名闸）；
+   * 选择变化只改类名与位置。X 轴标签碰撞跳标：放一遍 DOM 逐个量，与已接受的重叠就藏。 */
   function zuHudPlotSync(plot, chart, hud) {
-    if (!plot || chart.mode !== "trend") return;
+    if (!plot || chart.mode === "none") { zuHudLensHide(plot); return; }
     if (hud) plot.__zuHudHud = hud;
     if (plot.__zuHudHud) zuHudWire(plot, plot.__zuHudHud);
     var sig = zuHudChartSig(chart);
     if (plot.__zuHudDotsSig !== sig) {
       plot.__zuHudDotsSig = sig; plot.__zuHudRect = null;
-      for (var old = plot.querySelectorAll(".zu-hud-pt"), i = old.length - 1; i >= 0; i--) plot.removeChild(old[i]);
+      for (var old = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring"), i = old.length - 1; i >= 0; i--) plot.removeChild(old[i]);
       var colors = {}, j;
       for (j = 0; j < chart.legend.length; j++) colors[chart.legend[j].key] = chart.legend[j].color;
+      var ns = "http://www.w3.org/2000/svg";
       for (j = 0; j < chart.pts.length; j++) {
-        var q = zuHudPtAt(chart, chart.pts[j]), dot = document.createElement("i");
+        var q = zuHudPtAt(chart, chart.pts[j]);
+        if (chart.pts[j].segs) {   // 混合模型比例环（§14）：SVG 圆弧分段，先画环再叠点
+          var ring = document.createElementNS(ns, "svg");
+          ring.setAttribute("class", "zu-hud-pring"); ring.setAttribute("viewBox", "0 0 14 14");
+          ring.setAttribute("aria-hidden", "true");
+          ring.style.left = q.x.toFixed(2) + "%"; ring.style.top = q.y.toFixed(2) + "%";
+          var acc = 0, R = 6, Cc = 2 * Math.PI * R, si;
+          for (si = 0; si < chart.pts[j].segs.length; si++) {
+            var sg = chart.pts[j].segs[si];
+            var arc = document.createElementNS(ns, "circle");
+            arc.setAttribute("cx", "7"); arc.setAttribute("cy", "7"); arc.setAttribute("r", String(R));
+            arc.setAttribute("fill", "none");
+            arc.setAttribute("stroke", sg.color || "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))");
+            arc.setAttribute("stroke-width", "2");
+            arc.setAttribute("stroke-dasharray", (sg.frac * Cc).toFixed(2) + " " + (Cc - sg.frac * Cc).toFixed(2));
+            arc.setAttribute("stroke-dashoffset", (-acc * Cc).toFixed(2));
+            arc.setAttribute("transform", "rotate(-90 7 7)");
+            ring.appendChild(arc);
+            acc += sg.frac;
+          }
+          plot.appendChild(ring);
+        }
+        var dot = document.createElement("i");
         dot.className = "zu-hud-pt"; dot.setAttribute("data-zu-hud-i", String(j)); dot.setAttribute("aria-hidden", "true");
         dot.style.left = q.x.toFixed(2) + "%"; dot.style.top = q.y.toFixed(2) + "%";
-        if (colors[chart.pts[j].key]) dot.style.background = colors[chart.pts[j].key];
+        var col = chart.pts[j].key ? colors[chart.pts[j].key] : "";
+        if (col) dot.style.background = col;
         plot.appendChild(dot);
       }
       if (!plot.__zuHudXh) {
         plot.__zuHudXh = document.createElement("i"); plot.__zuHudXh.className = "zu-hud-xh"; plot.__zuHudXh.setAttribute("aria-hidden", "true"); plot.appendChild(plot.__zuHudXh);
-        plot.__zuHudVl = document.createElement("span"); plot.__zuHudVl.className = "zu-hud-vlabel"; plot.__zuHudVl.setAttribute("aria-hidden", "true"); plot.appendChild(plot.__zuHudVl);
       }
     }
     plot.__zuHudChart = chart;
-    var dots = plot.querySelectorAll(".zu-hud-pt"), k, sel = chart.hovering ? chart.selIdx : -1;
-    for (k = 0; k < dots.length; k++) {   // 当前所述请求的点始终高亮（看得出面板在讲哪一条）
-      var on = k === chart.selIdx;
-      if (dots[k].classList.contains("zu-hud-pt-sel") !== on) dots[k].classList.toggle("zu-hud-pt-sel", on);
+    var dots = plot.querySelectorAll(".zu-hud-pt"), k, sel = chart.selIdx;
+    for (k = 0; k < dots.length; k++) {   // 当前所述点高亮；最新点加大；锁定双环由外层 box-shadow 呈现
+      var on = k === sel, last = k === chart.pts.length - 1 && chart.mode !== "drill";
+      var want = "zu-hud-pt" + (last ? " zu-hud-pt-last" : "") + (on ? " zu-hud-pt-sel" : "");
+      if (dots[k].getAttribute("class") !== want) dots[k].setAttribute("class", want);
+      var op = chart.focusModel && chart.pts[k] && chart.pts[k].dim ? "0.2" : "";   // 图例聚焦（§16.4）：视觉聚焦非过滤
+      if ((dots[k].style.opacity || "") !== op) dots[k].style.opacity = op;
     }
-    var xh = plot.__zuHudXh, vl = plot.__zuHudVl, pt = sel >= 0 ? chart.pts[sel] : null;
-    if (!xh || !vl) return;
-    if (!pt) { zuHudHidden(xh, true); zuHudHidden(vl, true); return; }
-    var pos = zuHudPtAt(chart, pt), w = plot.clientWidth, half = vl.offsetWidth / 2 + 2, xPx = pos.x / 100 * w;
-    if (w > 0) xPx = xPx < half ? half : xPx > w - half ? w - half : xPx;   // 数值标签不超出绘图区
+    var xh = plot.__zuHudXh, pt = sel >= 0 ? chart.pts[sel] : null;
+    if (!xh) return;
+    if (!pt) { zuHudHidden(xh, true); zuHudLensHide(plot); return; }
+    var pos = zuHudPtAt(chart, pt);
     xh.style.left = pos.x.toFixed(2) + "%"; zuHudHidden(xh, false);
-    zuHudText(vl, pt.y.toFixed(1));   // 与主值同一个格式（一位小数）
-    zuHudHidden(vl, false);
-    vl.style.left = (w > 0 ? xPx.toFixed(1) + "px" : pos.x.toFixed(2) + "%"); vl.style.top = pos.y.toFixed(2) + "%";
-    /* 上下避让：默认放在点的上方；上方放不下（点贴近绘图区顶部）就放到下方，两边都紧时挑宽裕的一边。 */
-    var pH = plot.clientHeight || 0, need = vl.offsetHeight + 11, above = pos.y / 100 * pH, below = pH - above;
-    var putBelow = above < need && below >= need || (above < need && below > above);
-    if (vl.classList.contains("zu-hud-vlabel-below") !== putBelow) vl.classList.toggle("zu-hud-vlabel-below", putBelow);
+    zuHudXLabelsSync(plot, chart);
+    zuHudXLabelsSync(plot, chart);
+    zuHudLensSync(plot, chart, sel, colors);
   }
-  /* 精简 chip 的浮层（tpsTip）定位：与 showTpsTip 同一公式（贴 chip 左缘、上方 8px、放不下改下方并钳进视口）。
-   * HUD 就地刷新后高度会变，调用方按需重定位。 */
+  /* X 轴时间标签：真实完成时间逐点标注（§15.1）。选标用估算文本宽做贪心（首尾强制保留、
+   * 首尾内移对齐不裁剪、中间冲突跳过）；不依赖 DOM 量宽——真机上 24/30 个标签的密档一次算定。 */
+  function zuHudXLabelsSync(plot, chart) {
+    var holder = plot.__zuHudAxXs, i;
+    if (!holder) {
+      holder = plot.__zuHudAxXs = document.createElement("div");
+      holder.className = "zu-hud-ax-x-holder";
+      holder.style.cssText = "position:absolute;left:0;right:0;bottom:-14px;height:14px;pointer-events:none";
+      plot.appendChild(holder);
+    }
+    var w = plot.clientWidth;
+    var sig = chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "@" + (w | 0);
+    if (holder.__zuHudSig === sig) return;
+    holder.__zuHudSig = sig;
+    holder.innerHTML = "";
+    if (chart.mode === "none" || !chart.xLabels.length) return;
+    var n = chart.xLabels.length;
+    var half = function (i2) { return (chart.xLabels[i2].text.length * 6.4 + 8) / 2; };   // 近似文本半宽（10px tabular 数字 ≈6px/字符）
+    var keep = new Array(n);
+    for (i = 0; i < n; i++) keep[i] = false;
+    keep[0] = true; keep[n - 1] = true;
+    /* 链式贪心：间距按「实际渲染位置」判定——首尾内移后用内移坐标，避免首标签内移后
+     * 与第二个保留标签挤在一起（真机 pin 宽下 00:00/02:00、11/11/11/14 同源问题）。 */
+    var firstLeft = Math.min(half(0), w / 4);
+    var tailLeft = Math.max(w - half(n - 1), w * 3 / 4);
+    var prevRight = firstLeft + half(0);
+    for (i = 1; i < n - 1; i++) {
+      var leftPx = chart.xLabels[i].x * w;
+      if (leftPx - half(i) > prevRight) { keep[i] = true; prevRight = leftPx + half(i); }
+    }
+    if (tailLeft - half(n - 1) < prevRight) {   // 尾强制保留：与最后保留的中间标签冲突时让出最近的一个
+      for (i = n - 2; i > 0; i--) if (keep[i]) { keep[i] = false; break; }
+    }
+    for (i = 0; i < n; i++) {
+      if (!keep[i]) continue;
+      var sp = document.createElement("span");
+      sp.className = "zu-hud-ax zu-hud-ax-x";
+      sp.textContent = chart.xLabels[i].text;
+      var leftPx = chart.xLabels[i].x * w;
+      if (i === 0) leftPx = firstLeft;
+      else if (i === n - 1) leftPx = tailLeft;
+      sp.style.left = leftPx.toFixed(1) + "px";
+      holder.appendChild(sp);
+    }
+  }
+  function zuHudLensHide(plot) {
+    var lens = plot && plot.__zuHudLensEl;
+    if (lens && !lens.hidden) lens.hidden = true;
+  }
+  /* Hover Lens（§17）：悬停零点击看轮内细节。非交互覆盖层（pointer-events:none），悬停不查询、
+   * 不发 IPC、不重建主图；内容按当前所述点现拼（≤10 轮 × 有界字段，纯字符串）。 */
+  function zuHudLensSync(plot, chart, sel, colors) {
+    if (!plot.__zuHudLensEl) {
+      var root = plot.closest ? plot.closest(".zu-perf-hud") : null;
+      var f = root ? zuHudFields(root) : null;
+      if (f && f.lens) { plot.__zuHudLensEl = f.lens; plot.__zuHudLensEl.style.pointerEvents = "none"; }
+    }
+    var lens = plot.__zuHudLensEl;
+    if (!lens) return;
+    var pt = sel >= 0 ? chart.pts[sel] : null;
+    if (!pt || (!chart.hovering && !chart.locked)) { zuHudLensHide(plot); return; }
+    var h = "", i;
+    function row(label, value, cls) {
+      return '<div class="zu-hud-lens-row"><span>' + zuHudEsc(label) + '</span><span' + (cls ? ' class="' + cls + '"' : "") + ">" + zuHudEsc(value == null ? "—" : value) + "</span></div>";
+    }
+    if (chart.mode === "drill" && pt.req) {
+      var rq = pt.req, reqTps = zuHudIsNum(rq.tps) ? rq.tps.toFixed(1) + L(" t/s", " t/s") : "—";
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudClock(rq.at) || "—") + '</span><span class="zu-hud-dim">' + zuHudEsc(L("单次请求", "request")) + "</span></div>";
+      h += '<div class="zu-hud-lens-models"><span class="zu-hud-lg-i"><i class="zu-hud-dot" style="background:' + zuHudEsc((colors || {})[(rq.provider_id || "") + "\x1f" + (rq.model_id || "")] || "") + '"></i>' + zuHudEsc(rq.model_id || L("模型未知", "unknown model")) + "</span></div>";
+      h += '<div class="zu-hud-lens-rows">' + row(L("生成速度", "Speed"), reqTps) +
+        row(L("首字延迟", "TTFT"), rq.ttft_ms ? zuHudSec(rq.ttft_ms) : null) +
+        row(L("生成耗时", "Generation"), rq.gen_ms ? zuHudSec(rq.gen_ms) : null) +
+        row(L("有效输出", "Output"), zuHudIsNum(rq.output_tokens) ? String(rq.output_tokens) : null) +
+        "</div>";
+    } else if (chart.mode === "buckets") {
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudStamp(pt.t, Date.now()) || "—") + '</span><span class="zu-hud-dim">' + zuHudEsc(chart.range === "today" ? L("小时汇总", "hourly") : L("日汇总", "daily")) + "</span></div>";
+      h += '<div class="zu-hud-lens-rows">' + row(L("加权均速", "Weighted avg"), zuHudIsNum(pt.y) ? pt.y.toFixed(1) + L(" t/s", " t/s") : null) +
+        row(L("请求数", "Requests"), String(pt.reqs | 0)) +
+        row(L("有效速度样本", "Valid speed samples"), String(pt.eligible | 0)) +
+        "</div>";
+      if (pt.ongoing) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("当前时段统计中", "period still counting")) + "</span></div>";
+    } else if (pt.turn) {
+      var t = pt.turn;
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudStamp(t.at, Date.now()) || "—") + '</span><span class="zu-hud-dim">' + zuHudEsc(L("本轮 ", "turn · ") + (t.reqs | 0) + L(" 次请求", " request(s)")) + "</span></div>";
+      var pairs = [], pi;
+      for (pi = 0; pi < t.models.length; pi++) pairs.push({ provider: t.models[pi].provider_id, model: t.models[pi].model_id });
+      h += '<div class="zu-hud-lens-models">' + zuHudChipsHtml(zuHudLegend(pairs)) + "</div>";
+      /* 轮内迷你图（§17.2）：多请求且 ≥2 个有效样本才画；保形曲线＋渐变＋本轮均速线；
+       * 独立小坐标系（viewBox 保持比例，preserveAspectRatio 默认 meet 不拉伸成椭圆） */
+      var dp = zuHudDrillPoints(t), valid = [];
+      for (pi = 0; pi < dp.length; pi++) if (dp[pi].y != null) valid.push(dp[pi]);
+      if (valid.length >= 2 && t.reqs > 1) {
+        var lo = Infinity, hi2 = -Infinity;
+        var avg = t.tps != null && zuHudIsNum(t.tps) ? { tps: t.tps } : null;   // 迷你图均速线＝全轮真值（与「轮均生成速度」行同源）
+        for (pi = 0; pi < valid.length; pi++) { if (valid[pi].y < lo) lo = valid[pi].y; if (valid[pi].y > hi2) hi2 = valid[pi].y; }
+        if (!(hi2 > lo)) { lo -= 1; hi2 += 1; }
+        var ns = "http://www.w3.org/2000/svg";
+        var mini = document.createElementNS(ns, "svg");
+        mini.setAttribute("class", "zu-hud-lens-mini"); mini.setAttribute("width", "212"); mini.setAttribute("height", "44");
+        mini.setAttribute("viewBox", "0 0 212 44");
+        mini.setAttribute("aria-hidden", "true");
+        var mg = document.createElementNS(ns, "linearGradient");
+        var mid = "zuLensGrad" + (plot.__zuHudLensSeq = (plot.__zuHudLensSeq | 0) + 1);
+        mg.setAttribute("id", mid); mg.setAttribute("x1", "0"); mg.setAttribute("y1", "0"); mg.setAttribute("x2", "0"); mg.setAttribute("y2", "1");
+        var ms1 = document.createElementNS(ns, "stop");
+        ms1.setAttribute("offset", "0"); ms1.setAttribute("stop-color", "currentColor"); ms1.setAttribute("stop-opacity", "0.24");
+        var ms2 = document.createElementNS(ns, "stop");
+        ms2.setAttribute("offset", "1"); ms2.setAttribute("stop-color", "currentColor"); ms2.setAttribute("stop-opacity", "0");
+        mg.appendChild(ms1); mg.appendChild(ms2);
+        var mdefs = document.createElementNS(ns, "defs"); mdefs.appendChild(mg); mini.appendChild(mdefs);
+        var mapP = function (p) { return { x: 4 + p.x * 204, y: 6 + (1 - (p.y - lo) / (hi2 - lo)) * 32 }; };
+        var mp = valid.map(mapP), mon = zuHudMonotone(mp), md = "M" + mp[0].x.toFixed(1) + " " + mp[0].y.toFixed(1);
+        if (mon) for (pi = 0; pi < mon.length; pi++) md += "C" + mon[pi].cx1.toFixed(1) + " " + mon[pi].cy1.toFixed(1) + " " + mon[pi].cx2.toFixed(1) + " " + mon[pi].cy2.toFixed(1) + " " + mon[pi].x.toFixed(1) + " " + mon[pi].y.toFixed(1);
+        else md += "L" + mp[1].x.toFixed(1) + " " + mp[1].y.toFixed(1);
+        if (avg) {
+          var my = 6 + (1 - (avg.tps - lo) / (hi2 - lo)) * 32;
+          var mln = document.createElementNS(ns, "line");
+          mln.setAttribute("x1", "4"); mln.setAttribute("x2", "208"); mln.setAttribute("y1", my.toFixed(1)); mln.setAttribute("y2", my.toFixed(1));
+          mln.setAttribute("stroke", "currentColor"); mln.setAttribute("stroke-width", "1"); mln.setAttribute("stroke-dasharray", "2 3"); mln.setAttribute("opacity", "0.32");
+          mini.appendChild(mln);
+        }
+        var marea = document.createElementNS(ns, "path");
+        marea.setAttribute("d", md + "L" + mp[mp.length - 1].x.toFixed(1) + " 42L" + mp[0].x.toFixed(1) + " 42Z");
+        marea.setAttribute("fill", "url(#" + mid + ")");
+        mini.appendChild(marea);
+        var mpath = document.createElementNS(ns, "path");
+        mpath.setAttribute("d", md); mpath.setAttribute("fill", "none"); mpath.setAttribute("stroke", "currentColor");
+        mpath.setAttribute("stroke-width", "1.5"); mpath.setAttribute("stroke-linecap", "round");
+        mini.appendChild(mpath);
+        for (pi = 0; pi < valid.length; pi++) {
+          var mc = document.createElementNS(ns, "circle");
+          var mq = mapP(valid[pi]);
+          mc.setAttribute("cx", mq.x.toFixed(1)); mc.setAttribute("cy", mq.y.toFixed(1)); mc.setAttribute("r", "2.6");
+          mc.setAttribute("fill", (colors || {})[valid[pi].key] || "currentColor");
+          if (avg && valid[pi].y < avg.tps * ZU_HUD_SLOW_FRAC) {   // 轮内偏慢：橙描边环（§17.3，文案说的视觉标记真实存在）
+            mc.setAttribute("r", "3.4");
+            mc.setAttribute("stroke", "var(--zu-ui-c-warning,var(--color-warning,#ff8a30))");
+            mc.setAttribute("stroke-width", "1.4");
+            mc.setAttribute("fill-opacity", "0.55");
+          }
+          mini.appendChild(mc);
+        }
+        var mwrap = document.createElement("div");
+        mwrap.appendChild(mini);
+        var rng = '<div class="zu-hud-lens-range"><span>' + zuHudEsc(zuHudClock(valid[0].req.at) || "") + "</span><span>" + zuHudEsc(zuHudClock(valid[valid.length - 1].req.at) || "") + "</span></div>";
+        h += '<div class="zu-hud-lens-mini-wrap">' + mwrap.innerHTML + rng + "</div>";
+      }
+      h += '<div class="zu-hud-lens-rows">' + row(L("轮均生成速度", "Turn avg"), zuHudIsNum(t.tps) ? t.tps.toFixed(1) + L(" t/s", " t/s") : null) +
+        row(L("首字延迟 P50", "TTFT P50"), t.ttftP50 ? zuHudSec(t.ttftP50) : null) +
+        row(L("生成耗时合计", "Generation total"), t.spdGen ? zuHudSec(t.spdGen) : null) +
+        row(L("有效输出", "Output"), t.totalOut != null ? String(t.totalOut) : null) +
+        row(L("本轮总耗时", "Turn wall time"), t.wallMs ? zuHudSec(t.wallMs) : null) +
+        row(L("有效速度样本", "Valid speed samples"), (t.reqEligible | 0) + "/" + (t.reqs | 0)) +
+        "</div>";
+      /* 轮内偏慢标记（§17.3）：请求速度 < 本轮加权 × 0.8，仅可比样本；有才解释 */
+      var slow = 0;
+      for (pi = 0; pi < dp.length; pi++) {
+        if (dp[pi].y != null && zuHudIsNum(t.tps) && t.tps > 0 && dp[pi].y < t.tps * ZU_HUD_SLOW_FRAC) slow++;
+      }
+      if (slow) h += '<div class="zu-hud-lens-foot"><span class="zu-hud-lens-slow">' + zuHudEsc(L("橙环提示：轮内偏慢", "slower-than-turn markers")) + " " + slow + '</span><span>' + zuHudEsc(t.reqs > 1 ? L("点击展开逐次 ›", "click to expand ›") : "") + "</span></div>";
+      else if (t.reqs > 1 && t.previewTruncated) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("预览有界 · 完整记录按需读取", "bounded preview · full records on demand")) + '</span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";
+      else if (t.reqs > 1) h += '<div class="zu-hud-lens-foot"><span></span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";
+    }
+    if (!h) { zuHudLensHide(plot); return; }
+    if (lens.__zuHudHtml !== h) { lens.innerHTML = h; lens.__zuHudHtml = h; }
+    /* 定位：优先点上方；上方放不下改下方；左右钳进绘图区（含自身宽度） */
+    var pos = zuHudPtAt(chart, pt), plotW = plot.clientWidth, plotH = plot.clientHeight || 1;
+    lens.hidden = false;
+    var lw = lens.offsetWidth, lh = lens.offsetHeight, px = pos.x / 100 * plotW, py = pos.y / 100 * plotH;
+    var left = px - lw / 2;
+    left = Math.max(0, Math.min(left, Math.max(0, plotW - lw)));   // 左右都不出绘图区（1px 溢出会联动出双向滚动条）
+    var hudRoot = plot.closest ? plot.closest(".zu-perf-hud") : null;
+    var rootH = hudRoot ? hudRoot.clientHeight || 0 : plotH;
+    var below = (py - lh - 10 < 0) && (py + lh + 46 <= rootH);   // 点上方装不下 Lens 时翻下方（可用空间按整个 HUD 根算）
+    lens.style.left = left.toFixed(1) + "px";
+    if (below) { lens.classList.add("zu-hud-lens-below"); lens.style.top = Math.min(py + 10, Math.max(-6, rootH - lh - 8)).toFixed(1) + "px"; lens.style.bottom = "auto"; }   // 钳进 HUD 根内：宁压摘要不出滚动条
+    else { lens.classList.remove("zu-hud-lens-below"); lens.style.top = Math.max(-6, py - lh - 10).toFixed(1) + "px"; }
+    lens.style.setProperty("--zu-lens-y", pos.y.toFixed(2) + "%");
+  }
+  /* 精简 chip 的浮层（tpsTip）定位：与 showTpsTip 同一公式（贴 chip 左缘、上方 8px、放不下改下方并钳进视口）。 */
   function zuHudPlaceTps(tipEl, anchor) {
-    if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return;   // 锚已脱离 DOM（矩形全 0）：不动，免得跳到视口角落
+    if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return;
     var r = anchor.getBoundingClientRect(), tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
     var vw = window.innerWidth, vh = window.innerHeight;
     var left = Math.max(8, Math.min(r.left, vw - tw - 8)), top = r.top - th - 8;
@@ -16599,8 +13438,8 @@ function zuMktSettingsSync(panelEl) {
   function zuHudAria(el, name, value) {
     if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
   }
-  /* 就地刷新：只改文本、类名、hidden、折线点与数据点的属性，不替换任何节点——焦点、选择、指针命中的按钮都留在原地。
-   * hud 可省略（省略时绘图区的交互拿不到运行态，等下一次带 hud 的同步再接上）。 */
+  /* 就地刷新：只改文本、类名、hidden、折线点与数据点的属性，不替换任何节点——焦点、选择、
+   * 指针命中的按钮都留在原地。hud 可省略（省略时绘图区的交互拿不到运行态）。 */
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
     var root = container.classList && container.classList.contains("zu-perf-hud") ? container
@@ -16613,7 +13452,7 @@ function zuMktSettingsSync(panelEl) {
     zuHudAria(root, "data-zu-hud-enrich", m.enrich);
     var wasPinned = root.getAttribute("data-zu-hud-pinned") === "1";
     zuHudAria(root, "data-zu-hud-pinned", m.pinned ? "1" : "0");
-    if (wasPinned !== !!m.pinned && f.plot) f.plot.__zuHudRect = null;   // 固定会把浮层撑宽：绘图区的几何缓存作废，下一次指针移动重量
+    if (wasPinned !== !!m.pinned && f.plot) f.plot.__zuHudRect = null;
     var color = m.color ? " zu-hud-c-" + m.color : "";
     if (f.title) zuHudText(f.title, m.title);
     if (f.stateLabel && f.stateLabel.parentNode) {
@@ -16625,7 +13464,20 @@ function zuMktSettingsSync(panelEl) {
       var pinLabel = zuHudPinLabel(m.pinned);
       zuHudSetPressed(f.pin, m.pinned); zuHudAria(f.pin, "aria-label", pinLabel); zuHudAria(f.pin, "title", pinLabel);
     }
-    zuHudText(f.line2, m.line2); zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
+    zuHudHidden(f.insight, !m.center);
+    /* meta 行：模型色点串优先，纯文本回退（无模型信息的态） */
+    var ml = m.modelsLine && m.modelsLine.length ? m.modelsLine : null;
+    if (ml && f.modelsLine) {
+      var sig = ml.map(function (l) { return l.key + "=" + l.short + "=" + l.color; }).join("|");
+      if (f.modelsLine.__zuHudSig !== sig) {
+        f.modelsLine.__zuHudSig = sig;
+        f.modelsLine.innerHTML = zuHudChipsHtml(ml);
+      }
+    }
+    zuHudHidden(f.modelsLine, !ml);
+    zuHudHidden(f.line2, !!ml);
+    if (!ml) zuHudText(f.line2, m.line2);
+    zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
     if (f.hero) { zuHudText(f.hero, m.hero); var hc = zuHudHeroClass(m); if (f.hero.className !== hc) f.hero.className = hc; }
     if (f.cap) { var capCls = zuHudCapClass(m); if (f.cap.className !== capCls) f.cap.className = capCls; }
     zuHudText(f.unit, m.unit);
@@ -16633,50 +13485,59 @@ function zuMktSettingsSync(panelEl) {
     zuHudHidden(f.side, !m.sideV); zuHudText(f.sideV, m.sideV); zuHudText(f.sideL, m.sideL);
     zuHudText(f.cap, m.cap); zuHudText(f.cap2, m.cap2);
     if (f.note) { zuHudHidden(f.note, !m.note); zuHudText(f.note, m.note || ""); }
-    var trend = m.chart.mode === "trend";
-    zuHudLegendSync(f.legend, m.chart);
+    /* 趋势控制行：Tab 选中态与下钻切换 */
+    var drill = m.chart.mode === "drill";
+    zuHudHidden(f.tabs, drill);
+    zuHudHidden(f.back, !drill);
+    if (drill) {
+      var dt = m.chart.drillTurn;
+      zuHudText(f.ctlsTitle, dt ? (zuHudStamp(dt.at, m._now || Date.now()) + L(" · 本轮 ", " · turn · ") + (dt.reqs | 0) + L(" 次请求", " request(s)")) : "");
+    } else {
+      zuHudText(f.ctlsTitle, L("性能趋势", "Performance trend"));
+      for (i = 0; i < ZU_HUD_RANGES.length; i++) {
+        var rg = ZU_HUD_RANGES[i];
+        if (f["tab-" + rg]) zuHudSetPressed(f["tab-" + rg], m.range === rg);
+      }
+    }
     if (f.chart) {
-      var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (trend ? " zu-hud-chart-trend" : " zu-hud-chart-live");
+      var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (m.chart.mode === "none" ? "" : " zu-hud-chart-trend");
       if (f.chart.className !== cc) f.chart.className = cc;
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
-      /* 趋势图可聚焦（方向键切换请求）、实时采样图不可聚焦。浮层常是先按「读取中」画出来、回包后就地刷新成趋势图，
-       * 所以 tabindex／role／aria-hidden 要在每次同步时跟着图种走，不能只在初建时写一次。 */
-      if (trend) {
+      if (m.chart.mode !== "none") {
         if (f.chart.getAttribute("tabindex") !== "0") f.chart.setAttribute("tabindex", "0");
-        zuHudAria(f.chart, "role", "slider"); zuHudAria(f.chart, "aria-label", L("请求趋势", "Request trend"));
+        zuHudAria(f.chart, "role", "slider"); zuHudAria(f.chart, "aria-label", L("性能趋势", "Performance trend"));
         if (f.chart.getAttribute("aria-hidden") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("aria-hidden");
-        zuHudAria(f.chart, "aria-valuemin", "1");   // 读屏：一共几条、现在第几条、什么模型、多快
-        zuHudAria(f.chart, "aria-valuemax", String(m.chart.n)); zuHudAria(f.chart, "aria-valuenow", String(m.chart.selIdx + 1));
-        zuHudAria(f.chart, "aria-valuetext", (m.time || "") + "，" + (m.line2 || "") + "，" + (m.hero === "—" ? "" : m.hero + m.unit));
+        zuHudAria(f.chart, "aria-valuemin", "1");
+        zuHudAria(f.chart, "aria-valuemax", String(Math.max(1, m.chart.n))); zuHudAria(f.chart, "aria-valuenow", String(m.chart.selIdx + 1));
+        zuHudAria(f.chart, "aria-valuetext", (m.time || "") + "，" + (m.hero === "—" ? "" : m.hero + " " + m.unit));
       } else {
         if (f.chart.getAttribute("tabindex") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("tabindex");
         if (f.chart.getAttribute("role") === "slider" && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("role");
         zuHudAria(f.chart, "aria-hidden", "true");
       }
     }
-    var axOn = m.chart.mode !== "none";   // 纵轴刻度：只在真画线（或单点）时显示
+    var axOn = m.chart.mode !== "none" && m.chart.n > 0;
     zuHudHidden(f.axMax, !axOn); zuHudHidden(f.axMin, !axOn);
     if (axOn) {
       var c = zuHudChartOf(m.chart);
-      zuHudText(f.axMax, zuHudAxText(trend ? c.hi : c.max)); zuHudText(f.axMin, zuHudAxText(trend ? c.lo : c.min));   // 实时图标采样最值；趋势图标取整后的上下界
+      zuHudText(f.axMax, zuHudAxText(c.hi)); zuHudText(f.axMin, zuHudAxText(c.lo));
+      /* D8 动态轴宽：按刻度文本实际宽自适应左轨（≥1000 t/s 的四位数不压绘图区）；Hover 期间签名不变不重算 */
+      if (f.axMax && f.chart && typeof f.axMax.offsetWidth === "number" && f.plot) {
+        var need = Math.max(f.axMax.offsetWidth, f.axMin ? f.axMin.offsetWidth : 0) + 8;
+        var cur = parseFloat(f.chart.style.paddingLeft) || (m.chart.mode === "none" ? 22 : 34);
+        if (Math.abs(need - cur) > 2 && f.axMax.offsetWidth > 0) f.chart.style.paddingLeft = Math.ceil(need) + "px";
+      }
     }
-    zuHudHidden(f.axStart, !trend);
-    if (trend) zuHudText(f.axStart, m.chart.xStart || "");
     zuHudHidden(f.chart, m.chart.mode === "none");
-    zuHudHidden(f.chartCap, !(m.chart.cap && !trend)); zuHudText(f.chartCap, m.chart.cap);
-    for (i = 0; i < 3; i++) {
-      var mt = m.metrics[i] || { label: "", value: "—" };
-      zuHudText(f["m" + i + "l"], mt.label); zuHudText(f["m" + i + "v"], mt.value);
-    }
-    zuHudHidden(f.lead, !m.scope);
-    if (f.scopeReq && f.scopeTurn) { zuHudSetPressed(f.scopeReq, m.scope === "request"); zuHudSetPressed(f.scopeTurn, m.scope === "turn"); }
-    zuHudText(f.wall, m.scope && m.body && m.body.kind === "segment" ? (m.body.wallText || "") : "");
+    zuHudHidden(f.chartCap, !(m.chart.cap && m.chart.mode === "none")); zuHudText(f.chartCap, m.chart.cap);
+    if (m.chart.mode === "none" && typeof zuHudLensHide === "function") zuHudLensHide(f.plot);
+    zuHudHidden(f.lead, false);
+    zuHudText(f.wall, m.body && m.body.kind === "segment" ? (m.body.wallText || "") : "");
     if (f.body) {
       var html = zuHudBodyHtml(m.body);
       if (root.__zuHudBodySig !== html) { f.body.innerHTML = html; root.__zuHudBodySig = html; }
     }
-    zuHudHidden(f.center, !m.center);
     if (f.plot && f.chart && !f.chart.hidden) f.plot.__zuHudRect = null;
     return true;
   }
@@ -16729,20 +13590,20 @@ function zuMktSettingsSync(panelEl) {
     if (!sid || sid === "draft") { hud.enrich = "unsupported"; hud.enrichReason = "no_session"; return zuHudEnrichView(hud); }
     if (remote) { hud.enrich = "unavailable"; hud.enrichReason = "remote_scope"; return zuHudEnrichView(hud); }
     if (hud.enrichPending) {
-      if (now - hud.enrichReqAt < ZU_HUD_ENRICH_TIMEOUT_MS) return zuHudEnrichView(hud);   // 在途：等回包（已有数据的照常显示）
-      hud.enrichPending = false;                               // 超时也是一次失败：退避从此起算，不立刻重发
+      if (now - hud.enrichReqAt < ZU_HUD_ENRICH_TIMEOUT_MS) return zuHudEnrichView(hud);
+      hud.enrichPending = false;
       hud.enrichNextAt = now + ZU_HUD_ENRICH_TTL_MS * 3;
       if (hud.enrich !== "ready") { hud.enrich = "error"; hud.enrichReason = "timeout"; }
       return zuHudEnrichView(hud);
     }
-    if (now < hud.enrichNextAt) return zuHudEnrichView(hud);   // 缓存期／退避期内：不发请求
+    if (now < hud.enrichNextAt) return zuHudEnrichView(hud);
     var seq = (hud.enrichSeq = (hud.enrichSeq || 0) + 1);
     hud.enrichPending = true; hud.enrichReqAt = now;
-    if (hud.enrich !== "ready") hud.enrich = "loading";        // 没有可显示的数据才进「读取中」
+    if (hud.enrich !== "ready") hud.enrich = "loading";
     try {
-      pluginRequest("perf-snapshot", { sessionId: sid }, function (reply) {
-        if (seq !== hud.enrichSeq || hud.enrichSid !== sid) return;   // 会话已切换或有更新的请求：丢弃
-        var perf = reply && reply.perf, at = now;                        // 缓存按请求发出那一拍起算（数据至少有这么旧）
+      pluginRequest("perf-snapshot", { sessionId: sid, tzOffsetMin: -new Date().getTimezoneOffset() }, function (reply) {
+        if (seq !== hud.enrichSeq || hud.enrichSid !== sid) return;
+        var perf = reply && reply.perf, at = now;
         hud.enrichPending = false; hud.enrichAt = at;
         if (reply && reply.ok === true && perf && perf.v === 1 && perf.ok === true && perf.data && perf.data.session_id === sid) {
           hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
@@ -16765,8 +13626,8 @@ function zuMktSettingsSync(panelEl) {
     }
     return zuHudEnrichView(hud);
   }
-  /* 每拍装配：把实例侧给的真实视图补成核心投影的完整输入（横幅、明细、状态计时、采样序列、请求选择）。
-   * 实例侧只管传「它知道的」，这里不做任何新的观测。 */
+  /* 每拍装配：把实例侧给的真实视图补成核心投影的完整输入（横幅、明细、状态计时、请求选择、
+   * 时间尺度与下钻）。实例侧只管传「它知道的」，这里不做任何新的观测。 */
   function zuHudPrepare(hud, input) {
     if (!hud) return input;
     var st = input.stats || null, sess = input.sess || {}, now = input.now, sv = input.speedView || null;
@@ -16774,32 +13635,47 @@ function zuMktSettingsSync(panelEl) {
     input.runningSubagents = st && Array.isArray(st.runningSubagents) ? st.runningSubagents.length : 0;
     input.hasReasoning = !!(st && Array.isArray(st.kinds) && st.kinds.indexOf("reasoning") >= 0);
     input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null });
-    /* 请求选择（V4.1）：换会话就清；锁定的请求滑出趋势窗口就释放（回到最新）并提示一次。明细没到位（读取中／降级）
-     * 时窗口未知，不判淘汰。 */
-    if (hud.selSid !== (input.sid || "")) { hud.selSid = input.sid || ""; zuHudResetSel(hud); hud.evictedAt = 0; }
-    if ((hud.lockId || hud.selId) && input.enrich.state === "ready") {
-      var pool = zuHudPool(input.enrich), keep = hud.lockId || hud.selId;
-      if (pool.items.length && zuHudFindIdx(pool.items, keep) < 0) { hud.evicted = !!hud.lockId; if (hud.lockId) hud.evictedAt = now; zuHudResetSel(hud); }
+    /* 选择（V4.1/V4.4）：换会话清全部；范围变化清锁定与下钻；下钻的轮滑出窗口（快照里
+     * 找不到）就退出下钻；锁定的对象滑出窗口释放并提示一次。明细没到位时窗口未知，不判淘汰。 */
+    if (hud.selSid !== (input.sid || "")) {
+      hud.selSid = input.sid || "";
+      zuHudResetSel(hud); hud.drillId = ""; hud.range = "recent"; hud.evictedAt = 0;
     }
-    input.evictedAt = hud.evictedAt || 0;   // 毫秒时间戳：不能写 | 0（会截成 32 位）
-    input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.segMode = hud.segMode; input.evicted = hud.evicted;
+    input.range = hud.range; input.drillId = hud.drillId;
+    if ((hud.lockId || hud.selId || hud.drillId) && input.enrich.state === "ready") {
+      var pool = zuHudPool(input.enrich), turns = zuHudTurnList(input.enrich);
+      if (hud.drillId) {
+        var still = false, i;
+        for (i = 0; i < turns.length; i++) if (turns[i].id === hud.drillId) still = true;
+        if (!still) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; }
+      }
+      var keep = hud.lockId || hud.selId;
+      if (keep) {
+        var found = false;
+        for (i = 0; i < turns.length && !found; i++) {
+          if (turns[i].id === keep) { found = true; break; }
+          for (var j = 0; j < turns[i].preview.length; j++) if (String(turns[i].preview[j].id) === keep) { found = true; break; }
+        }
+        if (!found) { hud.evicted = !!hud.lockId; if (hud.lockId) hud.evictedAt = now; hud.lockId = ""; hud.selLock = false; hud.selId = ""; }
+      }
+    }
+    input.evictedAt = hud.evictedAt || 0;
+    input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.evicted = hud.evicted;
+    input.focusModel = hud.focusModel || "";
     hud.evicted = false; hud.input = input;
     var frameTps = sess.last ? zuHudPos(sess.last.tps) : 0;
-    /* 「有数据」= 统计帧有速度，或性能域的信封里有最近请求／最近一轮／任何请求与轮次；信封明确说没有的才算空 */
     var ed = input.enrich.state === "ready" && input.enrich.data ? input.enrich.data : null;
     input.hasData = zuHudPos(sess.avg_tps) > 0 || frameTps > 0 || !!(ed && (ed.latest_request || ed.turn ||
       (ed.requests && ed.requests.n > 0) ||
       (ed.session && ((ed.session.requests | 0) > 0 || (ed.session.turns | 0) > 0))));
-    if (input.live && st && !st.complete && sv && sv.kind === "estimate") zuHudRingPush(hud, now, sv.speedValue);
     var key = input.turnKey || "";
-    if (key !== hud.turnKey) { hud.turnKey = key; hud.state = ""; zuHudRingClear(hud); }
+    if (key !== hud.turnKey) { hud.turnKey = key; hud.state = ""; }
     zuHudErrorTrack(hud, input.banner, key);
     var stateKey = zuHudDecide(input);
-    /* 轮刚跑完回到「最近完成」：让请求级明细立刻过期，新完成的请求下一次装配就进趋势（刷新期间照常显示旧数据） */
+    /* 轮刚跑完回到「最近完成」：让请求级明细立刻过期，新完成的轮下一次装配就进趋势（刷新期间照常显示旧数据） */
     if (stateKey === "idle" && hud.state && hud.state !== "idle" && hud.enrich === "ready" && !hud.enrichPending) hud.enrichNextAt = 0;
     if (stateKey !== hud.state) { hud.state = stateKey; hud.since = stateKey === "idle" ? 0 : now; }
     input.since = hud.since; input.errCount = hud.errCount; input.errCls = hud.errCls; input.errCode = hud.errCode;
-    input.ring = zuHudRingSeries(hud, now, ZU_HUD_CHART_MS);
     return input;
   }
 /* RaxBox Performance 2.0 · 指标纯函数（P2 冻结 §3 ＋ P3 冻结 §2/§3 的追踪镜像）。
@@ -61145,7 +58021,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v729";   // v728 old → v729 new
+    var VERSION = "v733";   // v729 old → v733 new（V4.4 Turn Lens Compact；v730 已由 pr858 占用，v731/v732 已入档）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -61179,13 +58055,7 @@ function zuRcTopMenuKey(e) {
       livePhaseCur = "", liveIconCur = "bolt",   // v77：当前 chip 阶段与图标；v713 值域=zuSpeedIconKind（think/wrench/bot/bots/layers/code/bolt）——图标或相位切换需整格重渲染
       tpsChipCache = null, lastView = null,   // v146：精简模式工具行速率 chip 与最近一次 render 会话视图（chip tooltip 摘要数据源）
       speedChartHover = -1, speedTipSess = "", speedTipRebuild = null,   // v232 速度柱状图：悬停段下标（-1=最新段）/归属会话守卫/tip 重建闭包
-      speedSel = { range: "recent", period: "recent", dim: "time",
-        /* v384 V3：模型筛选状态机/弹出层/分布展开（实例级，会话切换与 range/period 一同重置） */
-        filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-        pop: { open: false, query: "" },
-        /* v479 月份导航（spec §28.1）：mon=null 当前自然月 / {y,m} 所选月（月 0 基）；
-         * mpop=月历弹层开关与所示年份（与 pop 互斥）。实例级，会话切换一并复位 */
-        mon: null, mpop: { open: false, y: 0 } },   // v254 双 Tab + 维度（实例级，会话切换重置）
+      speedSel = { range: "recent", period: "recent", dim: "time" },   // v254 双 Tab + 维度（实例级，会话切换重置；V4.4 §23 起 V3 筛选/月历状态随分片退役）
       speedInteractAt = 0,   // v254 最近一次 Tab/维度/柱 hover 交互时刻（updateLive 短冻结防打断）
       compactHid = false;   // v156：display:none 是否由精简模式设置（区分初载 none，避免切档前提前露条）
 
@@ -63932,11 +60802,8 @@ function zuRcTopMenuKey(e) {
         settingRow('<input type="checkbox" class="zu-heal-second-jump">', L("更新后自动重启以装载状态栏", "Auto-restart once after updates to load the status bar"), L("ZCode 更新自动重启后，状态栏有时要再启动一次才出现。开启后，插件会等会话静默约 5 分钟后温和地自动重启一次 ZCode 补上（会提前弹通知）。默认关闭；关闭时更新后需手动再启动一次 ZCode。", "Sometimes the status bar needs one more launch after a ZCode update. When enabled, the plugin gently restarts ZCode once after your sessions have been quiet for about five minutes to bring it back (with a notification first). Off by default; when off, start ZCode once more manually after an update.")) +
         '<div class="pnote zu-heal-second-jump-status" role="status" aria-live="polite"></div>') +
       settingRow('<input type="checkbox" class="zu-cost-enable">', L("预估费用", "Estimated cost"), L("悬停本轮/会话累计/项目累计/今日合计时显示按 models.dev 官方模型价格估算的费用（USD×汇率折 ¥；无汇率时显示 $ 原值；模型匹配不到价格按默认均价估算）。启动后每 12 小时静默同步一次价表与汇率，只下载不上传，可在配置文件关闭。默认开启。", "Shows estimated cost when hovering the stat cells, priced at official models.dev rates (USD × exchange rate as ¥; falls back to $ without a rate; unmatched models use a default average). The price table and FX rate sync silently every 12h after startup — download only, nothing uploaded; can be disabled in the config file. On by default.")) +
-      /* 性能洞察（RaxBox Performance 2.0，specs/raxbox-performance.md §13）：只放两个已接通的开关——HUD 模式与
-       * 实时采样；诊断、通知、导出隐私等后续阶段接通后再登记，不放空壳开关。偏好存 localStorage
-       * （zusage3.hudMode / zusage3.hudLive，缺键＝经典／采样开，显式选择才生效），读写都在 05-perf-hud-core。 */
-      settingRow('<input type="checkbox" class="zu-hud-mode">', L("速度格悬停显示性能洞察", "Performance insight on the speed chip"), L("开启后悬停或键盘聚焦速度格，显示最近一次请求的速度、近期趋势与上一轮的耗时构成；关闭时显示经典速度卡。请求级明细需要新版主进程，完全重启 ZCode 后才有。默认关闭。", "On: hovering or focusing the speed chip shows the latest request speed, the recent trend and the last turn's time breakdown. Off: the classic speed card. Request-level details need the new main process, available after fully restarting ZCode. Off by default.")) +
-      settingRow('<input type="checkbox" class="zu-hud-live">', L("性能洞察：显示实时估算曲线", "Performance insight: live estimate curve"), L("开启后生成过程中记录最近 30 秒的估算速度并画成曲线；只在会话内存里有界保存，不上传。默认开启。", "On: records the last 30s of estimated speed while generating and draws it as a curve; kept bounded in memory, never uploaded. On by default.")) +
+      /* 性能洞察（V4.4 Turn Lens Compact）：HUD 是速度格悬停的唯一正式视图（§23 经典速度卡退役），
+       * 不再有模式与采样开关；偏好键 zusage3.hudMode／zusage3.hudLive 的残留值不读不写（迁移幂等）。 */
       settingRow('<input type="checkbox" class="zu-tip-click">', L("点击激活悬浮窗口", "Click to open popups"), L("开启后状态条统计卡与子代理面板改为点击才打开（再点同一格、按 Escape、点击空白处或移出条面收起）；关闭时按下方「悬停显示延迟」悬停显示。键盘 Tab 聚焦两种模式下都即时打开。默认关闭。", "On: bar stat cards and the sub-agent panel open on click only (click the same cell again, press Escape, click blank space or move off the bar to close); off: they show on hover after the delay set below. Keyboard Tab focus opens immediately in both modes. Off by default.")) +
       settingRow('<select class="zu-tip-hover-ms" aria-label="' + L("悬停显示延迟", "Hover popup delay") + '"><option value="100">' + L("100 毫秒", "100 ms") + '</option><option value="500">' + L("500 毫秒（默认）", "500 ms (default)") + '</option><option value="1000">' + L("1000 毫秒", "1000 ms") + '</option><option value="1500">' + L("1500 毫秒", "1500 ms") + '</option><option value="2000">' + L("2000 毫秒", "2000 ms") + '</option></select>', L("悬停显示延迟", "Hover popup delay"), L("鼠标停在格子上满该时长才弹出悬停明细，快速划过不再误触发。默认 500 毫秒，可选 100/500/1000/1500/2000。条面统计格与子代理预览、工具行的 Git/额度/重置卡/增强记录/系统状态/速率 chip、消息流内的子代理速率、工作流卡与状态面板行提示同受此门槛；键盘 Tab 聚焦不受影响。", "The tooltip opens only after the pointer rests this long, so sweeping past no longer triggers it. Default 500 ms; options are 100/500/1000/1500/2000. Covers the bar stat cells and sub-agent preview, the toolbar Git/quota/reset/enhance/system/speed chips, and the in-flow sub-agent rate, workflow-card and status-panel-row hints; keyboard Tab focus is unaffected.")) +
       /* v179 自动压缩阈值注入 → v188 按验收反馈简化：只留百分比（留空=跟随引擎默认），
@@ -64632,75 +61499,7 @@ function zuRcTopMenuKey(e) {
       }
       return true;
     }
-    /* v384 V3 模型筛选交互：chips/弹出层/展开按钮统一 pointerdown 先行（同 v263 Tab
-     * 纪律，防重建吞 click）；筛选动作是 toggle（非同值幂等），click 委托只认键盘
-     * 路径（e.detail===0），鼠标路径由 pointerdown 独占防双路径来回翻转。
-     * 未筛选模型池读 SPD3_POOL（wire 分片每次重建写入的模块级侧信道）。 */
-    function spd3Activate(e) {
-      if (!speedSel || typeof spd3FilterToggle !== "function" || typeof speedRebuildNow !== "function") return false;
-      var el = e.target && e.target.closest ? e.target.closest(
-        ".zu-sv3-chip,.zu-sv3-chip-more,[data-sv3-fopen],.zu-sv3-fpop-row,[data-sv3-all],[data-sv3-none],[data-sv3-reset],[data-sv3-act]," +
-        "[data-sv3-mnav],[data-sv3-mlabel],[data-sv3-mpick],[data-sv3-myear]") : null;   /* v390：fsearch 退役，入口=+N/「模型筛选」标签（fopen）；v391+：分布表恒展开，data-sv3-more 折叠链退役；v479：月份导航四类元素 */
-      if (!el) return false;
-      /* v479（spec §28.5）月份导航动作（前后切月/开关月历弹层/选月/切年）：状态机在 wire
-       * 的 spd3MonthAct 单点实现，01 精简链共用；本链负责重建、弹层锚定与焦点归位。
-       * 无动作（边界外）吞掉事件不重建。 */
-      if (typeof spd3MonthHit === "function" && spd3MonthHit(el)) {
-        var mAct6 = spd3MonthAct(speedSel, el, (typeof SPD3_MON !== "undefined" ? SPD3_MON : null));
-        if (!mAct6) return true;
-        if (mAct6 === "open") spd3MonthAnchor(speedSel.mpop, el, tip.querySelector(".zu-sv3-root"));
-        speedChartHover = -1; speedInteractAt = Date.now();
-        speedRebuildNow();
-        /* 焦点归位只走键盘路径（click 且 e.detail===0）：指针按下触发的重建后焦点留不住
-         * 卡内（见 wire spd3MonthFocus 注释），不白费一次聚焦 */
-        if (e.type !== "pointerdown") spd3MonthFocus(tip, mAct6);
-        return true;
-      }
-      if (!speedSel.filt) speedSel.filt = (typeof spd3FilterAuto === "function") ? spd3FilterAuto() : { mode: "auto", keys: null };
-      if (!speedSel.pop) speedSel.pop = { open: false, query: "" };
-      var key = el.getAttribute("data-k");
-      if (key && (el.classList.contains("zu-sv3-chip") || el.classList.contains("zu-sv3-fpop-row"))) {
-        spd3FilterToggle(speedSel.filt, key);
-      } else if (el.classList.contains("zu-sv3-fsearch")) {
-        speedSel.pop.open = !speedSel.pop.open;   /* v390 兼容分支：按钮已退役，防旧缓存帧 */
-      } else if (el.hasAttribute("data-sv3-fopen")) {
-        /* v390 §14.1：+N/「模型筛选」标签打开面板；动态锚定 fpop 顶到 fbar 底+8
-         * （字号缩放安全，替代静态 top 估算） */
-        speedSel.pop.open = !speedSel.pop.open;
-        if (speedSel.pop.open) {
-          /* v479（spec §28.5）：与月历弹层互斥（双向）——键盘路径（Enter→click 委托）
-           * 不经 pointerdown，spd3MonthOutside 兜不到，这里镜像补收（01 链同款） */
-          if (speedSel.mpop) speedSel.mpop.open = false;
-          var fb6 = tip.querySelector(".zu-sv3-fbar"), rt6 = tip.querySelector(".zu-sv3-root");
-          if (fb6 && rt6) speedSel.pop.top = Math.round(fb6.getBoundingClientRect().bottom - rt6.getBoundingClientRect().top + 8);
-        }
-      } else if (el.hasAttribute("data-sv3-all")) {
-        /* v384 B2：SPD3_POOL 是对象数组，「全选」必须取 key 串（红队实测：对象入 keys
-         * 会被 String() 成 "[object Object]"，全选退化成清空且签名坍缩） */
-        spd3FilterOnly(speedSel.filt, (typeof SPD3_POOL !== "undefined" && SPD3_POOL || []).map(function (pm) { return pm.key; }));
-      } else if (el.hasAttribute("data-sv3-act")) {
-        /* v387 §11.4：空态恢复动作（view 空态页按钮，真实生效） */
-        var act6 = el.getAttribute("data-sv3-act");
-        if (act6 === "clear-filter") spd3FilterAll(speedSel.filt);
-        else if (act6 === "all-time") {
-          speedSel.period = "all";
-          if (speedSel.pop) speedSel.pop.open = false;
-        } else return false;
-      } else if (el.hasAttribute("data-sv3-none")) {
-        spd3FilterOnly(speedSel.filt, []);
-      } else if (el.hasAttribute("data-sv3-reset")) {
-        spd3FilterAll(speedSel.filt);
-      } else return false;
-      if (!speedSel.pop.open) speedSel.pop.query = "";
-      speedChartHover = -1; speedInteractAt = Date.now();
-      speedRebuildNow();
-      /* v384 M2：弹层刚打开（或重编后）焦点移入搜索框——rebuild 同步完成，节点必在 */
-      if (speedSel.pop.open) {
-        var fi3 = tip.querySelector(".zu-sv3-fpop-input");
-        if (fi3 && fi3.focus) fi3.focus();
-      }
-      return true;
-    }
+    /* V4.4 §23：经典速度卡（V3 整卡）退役——筛选/月历交互链随分片一并移除。 */
     /* 任何按下交互（含维度 select、柱）都立即进入 600ms 交互冻结：原生下拉展开期间
      * 页面不收 mousemove，若中途重建整卡会销毁展开中的 select——按下即冻结补住这条缝。 */
     /* v275：指针在 tip 内的原生 pointermove 直接保活——mousemove 处理器有 150ms
@@ -64724,13 +61523,8 @@ function zuRcTopMenuKey(e) {
       /* v479（spec §28.5）点弹层之外即收：月历弹层开着且按在弹层与胶囊之外 → 先收弹层并
        * 重绘。被点的控件（Tab/筛选 chips 等）照常由下面的分支处理——它们从已脱离的旧
        * 节点读属性，不受这次重绘影响；胶囊本身与弹层内部不算「之外」，交给 spd3MonthAct。 */
-      if (typeof spd3MonthOutside === "function" && spd3MonthOutside(speedSel, e.target)) speedRebuildNow();
-      /* v489（spec §14.1）：筛选弹层同款「点外即收」——按下点在弹层与 fopen 入口之外先收
-       * 弹层并重绘；入口按钮豁免（toggle 分支自己收，避免外点+toggle 双翻转回打开） */
-      if (typeof spd3PopOutside === "function" && spd3PopOutside(speedSel, e.target)) speedRebuildNow();
       if (projTipTabActivate(e)) return;
       if (projTipMoreActivate(e)) return;
-      if (spd3Activate(e)) return;   /* v384 V3：筛选 chips/弹出层/展开按钮 pointerdown 先行 */
       speedTabActivate(e);
     });
     tip.addEventListener("mousedown", function (e) {
@@ -64767,7 +61561,6 @@ function zuRcTopMenuKey(e) {
        * speedTipRebuild 整卡重编（签名幂等），旧 hover 卡随筛选切换自动收起。
        * v263：鼠标路径已提前到 pointerdown（见上），此处保留键盘 Enter 与兜底。
        * v384：V3 筛选 toggle 动作 click 只认键盘路径（e.detail===0），防双路径翻转。 */
-      if (e.detail === 0 && spd3Activate(e)) return;
       speedTabActivate(e);
     });
     /* 项目卡内部 Escape：先收档位说明浮层（v282，只收浮层不关卡）、再收费用说明
@@ -64807,21 +61600,6 @@ function zuRcTopMenuKey(e) {
             return;
           }
         }
-      }
-      /* v479（spec §28.5）：月历弹层与筛选弹层同层（互斥，一次只有一个开着），焦点归还月份文字按钮 */
-      if (speedSel && speedSel.mpop && speedSel.mpop.open) {
-        speedSel.mpop.open = false;
-        speedRebuildNow();
-        if (typeof spd3MonthFocus === "function") spd3MonthFocus(tip, "close");
-        return;
-      }
-      /* v384 V3：筛选弹出层最先收（Esc 分层：弹出层→档位说明→费用→关卡），焦点归还搜索按钮 */
-      if (speedSel && speedSel.pop && speedSel.pop.open) {
-        speedSel.pop.open = false; speedSel.pop.query = "";
-        speedRebuildNow();
-        var fsBtn = tip.querySelector("[data-sv3-fopen]");   /* v390：归还 fsearch 退役后的现役触发按钮 */
-        if (fsBtn && fsBtn.focus) fsBtn.focus();
-        return;
       }
       /* v703：范围说明轻弹层优先收起（不关闭主统计卡）；v641：图表选中态次之 */
       if (typeof statScopeEsc === "function" && statScopeEsc()) return;
@@ -64890,25 +61668,6 @@ function zuRcTopMenuKey(e) {
       wrap.scrollLeft += d;
       if (wrap.scrollLeft !== before) e.preventDefault();
     }, { passive: false });
-    /* v384 V3 筛选弹出层搜索：input 委托挂 tip 本体（随 tip.remove() 消亡）。只重渲染
-     * 弹出层并回填焦点/光标——整卡重编会销毁 input 节点丢焦点；全卡签名不动，下一次
-     * 完整重编（悬停/帧刷新）自然携带最新 query。 */
-    tip.addEventListener("input", function (e) {
-      var inp = e.target && e.target.classList && e.target.classList.contains("zu-sv3-fpop-input") ? e.target : null;
-      if (!inp || !speedSel || !speedSel.pop) return;
-      speedSel.pop.query = inp.value || "";
-      var pop = inp.closest(".zu-sv3-fpop");
-      if (pop && typeof spd3FilterPopHTML === "function") {
-        var pool3 = (typeof SPD3_POOL !== "undefined" && SPD3_POOL) || [];
-        pop.innerHTML = spd3FilterPopHTML(pool3, speedSel.filt, speedSel.pop.query);
-        var ni3 = pop.querySelector(".zu-sv3-fpop-input");
-        if (ni3) {
-          ni3.value = speedSel.pop.query;
-          if (ni3.focus) ni3.focus();
-          try { ni3.setSelectionRange(ni3.value.length, ni3.value.length); } catch (_) { }
-        }
-      }
-    });
     tip.addEventListener("mouseout", function (e) {
       var to = e.relatedTarget;
       var lb = e.target && e.target.closest && e.target.closest(".zu-sv-legend-btn");
@@ -68079,7 +64838,7 @@ function zuRcTopMenuKey(e) {
      * 输入只取实例闭包里已有的真实视图（桥的真实视图、tracker 状态、本窗格会话行、子代理槽位），不做新观测。 */
     var hudSt = (typeof zuHudState === "function") ? zuHudState() : null;
     function zuHudWant() {
-      return !!hudSt && typeof zuHudOn === "function" && zuHudOn() && !hudSt.classicHold;
+      return !!hudSt && typeof zuHudOn === "function" && zuHudOn();   /* V4.4：HUD 是唯一正式视图（§23），经典卡切换已退役 */
     }
     function zuHudInput(speedView, live) {
       var sess = (lastView && lastView.session) || {}, lt = (lastView && lastView.last_turn) || {}, h = bridge.handle;
@@ -68096,7 +64855,9 @@ function zuRcTopMenuKey(e) {
           !!(typeof tpsTip !== "undefined" && tpsTip && tpsTip.style.display === "block" && typeof tpsTip.__zuTipSig === "string" &&
             tpsTip.__zuTipSig.indexOf("zu-perf-hud") > 0),
         fmt: { time: zuSpTime, num: zuSpNum, tok: fmt, count: countFmt },
-        centerAvail: typeof openSettings === "function" };   /* V4.1：「性能洞察 ›」入口要开设置中心，设置中心在实例闭包里 */
+        /* V4.4 §22：洞察入口直达扩展 performance 视图（复用现有 open-ext-view 路由）；
+         * 能力门与 trace 面板「在扩展中打开」同款（nativeContext），不可用就不出图标 */
+        centerAvail: typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("nativeContext") };
       return input;
     }
     function zuHudBuild(speedView, live, pinned) {
@@ -68124,7 +64885,6 @@ function zuRcTopMenuKey(e) {
       if (typeof zuHudWant !== "function" || !zuHudWant()) return legacyTip;
       var hudDb = zuHudBuild(null, false);
       if (!hudDb) return legacyTip;
-      hudSt.classicTip = legacyTip;
       return "\x01" + hudDb;
     }
     function buildLiveTipLegacy(speedView) {
@@ -68260,25 +65020,16 @@ function zuRcTopMenuKey(e) {
       var v2sd = (state.data && state.data.speed_days) ||
         (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null;
       var v2sess = (lastView && lastView.session) || {};
-      speedTipRebuild = (typeof spd3RebuildOr === "function"
-        ? spd3RebuildOr(v2h, v2sd, v2selL, speedChartHover, speedView,
-          { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null }, v2sess) : null);
-      /* v258 帧级诊断：V2 成功/回退各记一条 spdTip——再出现「样式变回旧版」时 diag 直接
-       * 给出走哪条路径与当时轮表长度，不再靠截图反推。原地更新属性，不替换 FATAL 本体。
-       * v261：spdTip 带 pane 标识（多实例共享 diag，无标识无法分清是哪个实例写的）。 */
-      if (speedTipRebuild) {
-        try { FATAL.spdTip = { t: Date.now(), src: "v2-live", pane: pid,
-          turns: v2h && v2h.turns ? v2h.turns.length : -1 }; } catch (_) { }
-      } else {
-        try { FATAL.spdTip = { t: Date.now(), src: "fb-live", pane: pid,
-          turns: v2h && v2h.turns ? v2h.turns.length : -1,
-          range: v2selL && v2selL.range, period: v2selL && v2selL.period,
-          sid: String((v2sess && v2sess.sid) || "").slice(-8) }; } catch (_) { }
-        speedTipRebuild = function () {
-          opts.segsHover = speedChartHover;
-          return '\x01' + speedCardHTML(opts) + extraHtml() + '</div>';
-        };
-      }
+      /* V4.4 §23：经典速度卡（V3 整卡）退役——live 态的卡回退直接走 V2 速度统计卡
+       * （speedCardHTML：HUD 不可用时的降级底座，§23.2 保留的公共展示载体）。 */
+      speedTipRebuild = function () {
+        opts.segsHover = speedChartHover;
+        return '\x01' + speedCardHTML(opts) + extraHtml() + '</div>';
+      };
+      try { FATAL.spdTip = { t: Date.now(), src: "fb-live", pane: pid,
+        turns: v2h && v2h.turns ? v2h.turns.length : -1,
+        range: v2selL && v2selL.range, period: v2selL && v2selL.period,
+        sid: String((v2sess && v2sess.sid) || "").slice(-8) }; } catch (_) { }
       return speedTipRebuild(speedChartHover, v2selL);
       function escHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     }
@@ -68524,12 +65275,7 @@ function zuRcTopMenuKey(e) {
          * 按默认筛选，不影响旧契约断言。 */
         var v2sel = (typeof speedSel !== "undefined" && speedSel) ? speedSel
           : { range: "recent", period: "recent", dim: "time" };
-        var v2fn = (typeof spd3RebuildOr === "function"
-          ? spd3RebuildOr(d.speed_history ||
-            (typeof lastSpeedHistory !== "undefined" && lastSpeedHistory),
-            d.speed_days || (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-            v2sel, speedChartHover, null,
-            { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null }, sess) : null);
+        var v2fn = null;   /* V4.4 §23：V3 整卡退役，整条渲染直接走下面的 V2 回退卡 */
         /* v261：整条渲染专记 spdRender（updateLive 每 tick 的 v2-live 会覆盖 spdTip，
          * 用户 hover 瞬间的整条渲染记录必须独立存活）；带 pane/会话标识与分支原因。 */
         var spdSID8 = String(sess.sid || "").slice(-8);
@@ -70731,7 +67477,7 @@ function zuRcTopMenuKey(e) {
       tipSig = "";
       tip.__zuHudPinned = false;   // 性能 HUD：收起即解除固定；下一次打开回到 HUD（「经典速度卡」只是当次的临时切换）
       if (wasHudPinned && typeof zuTracePanelHideForHud === "function") zuTracePanelHideForHud(tip, cause, hudCellForPanel);   // P3：固定任务面板随解除固定一并解除（Esc／外点／切会话都走这条收起链）
-      if (typeof hudSt !== "undefined" && hudSt) { hudSt.classicHold = false; hudSt.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   // 收起：请求选择一并清掉，下一次打开回到最新
+      if (typeof hudSt !== "undefined" && hudSt) { hudSt.evictedAt = 0; hudSt.drillId = ""; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   // 收起：选择与下钻一并清掉，下一次打开回到最新
       hideFxTip();   // 主 tooltip 收起时费用说明小气泡必无依附，同步收
       tipStats.hides++;
       tipStats.lastHide = cause || "?";
@@ -70987,27 +67733,17 @@ function zuRcTopMenuKey(e) {
       }
       ZUsagePerfTracePanel.closeFrom(owner, cause === "outside" ? "tip-hide-mouse" : "tip-hide");
     }
-    function zuHudShowClassic() {
-      var cell = tipFor;
-      if (!cell || typeof hudSt === "undefined" || !hudSt) return;
-      hudSt.classicHold = true;   // 当次显示经典卡；收起时 hideTip 复位，下一次打开回到 HUD
-      if (cell.__zuTipView && typeof liveTipRefresh === "function") liveTipRefresh(cell);
-      else if (hudSt.classicTip) cell.__tip = hudSt.classicTip;
-      drawTip(cell, true, true);
-    }
     function zuHudActivate(e) {
       if (inactive() || !zuHudIsOpen() || !e || !e.target || !e.target.closest) return;
       if (e.type === "pointerdown") tip.__zuHudPointerAt = Date.now();   // 记下指针按下：随后落到浮层里的焦点不算「键盘进入」（见 zuHudFocusIn）
       var act = (typeof zuHudActName === "function") ? zuHudActName(e.target) : "";
       if (!act) return;
-      if (act === "scope-request" || act === "scope-turn" || act === "center") {   // 性能 HUD V4.1：耗时构成的范围切换、「性能洞察 ›」入口
+      if (act === "center") {   // V4.4 §22：洞察图标直达扩展 performance 视图（复用现有 open-ext-view 路由）
         if (e.type !== "click") return;
         e.preventDefault();
         e.stopPropagation();
-        /* 「性能洞察 ›」：设置中心在实例闭包里（09），外层分片调不到，所以在这里开——直达「资源与性能中心」分区；
-         * 关面板时焦点回到速度格（浮层随开面板收起） */
-        if (act === "center") { if (typeof openSettings === "function") openSettings({ section: "resmon", focusOrigin: tipFor || document.activeElement }); }
-        else if (typeof zuHudAct === "function") zuHudAct(hudSt, tip, act);
+        if (typeof requestHostAction === "function") requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
+        return;
       }
       if (act === "pin") {
         if (e.type !== "click") return;
@@ -71018,11 +67754,9 @@ function zuRcTopMenuKey(e) {
          * hideTip 的解除固定钩子，面板不另起一套交互状态机 */
         if (tip.__zuHudPinned) zuTracePanelOpenForHud(tip);
         else if (typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tip, "unpin");
-      } else if (act === "classic") {
-        if (e.type === "click" && e.detail !== 0) return;
+      } else if (e.type === "click" && typeof zuHudAct === "function" && zuHudAct(hudSt, tip, act)) {
         e.preventDefault();
         e.stopPropagation();
-        zuHudShowClassic();
       }
     }
     function zuHudReturnFocus(anchor) {
@@ -75606,10 +72340,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (cmpAnnBox) cmpAnnBox.checked = !!state.cmpAnn;
       var tipClickBox = panel.querySelector(".zu-tip-click");
       if (tipClickBox) tipClickBox.checked = !!state.tipClick;
-      var hudModeBox = panel.querySelector(".zu-hud-mode");   /* 性能洞察：偏好不在 state 里（05-perf-hud-core 惰性缓存），经它读 */
-      if (hudModeBox) hudModeBox.checked = !!(typeof zuHudOn === "function" && zuHudOn());
-      var hudLiveBox = panel.querySelector(".zu-hud-live");
-      if (hudLiveBox) hudLiveBox.checked = !(typeof zuHudLiveOn === "function" && !zuHudLiveOn());
       var tipHoverMsSel = panel.querySelector(".zu-tip-hover-ms");
       if (tipHoverMsSel) tipHoverMsSel.value = String(parseInt(state.tipHoverMs, 10) || 0);
       var devKeepTipBox = panel.querySelector(".zu-dev-keep-tip");
@@ -77070,23 +73800,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         persist();
         return;
       }
-      if (t2.classList.contains("zu-hud-mode")) {
-        /* 性能洞察（RaxBox Performance 2.0）：纯渲染偏好，即时生效——浮层正开着就先收（内容模式变了），
-         * 速度格下一次构建 tooltip 时按新模式出内容；同窗其它窗格的实例共用同一份偏好，下一拍自然跟上 */
-        if (typeof zuHudSetMode === "function") zuHudSetMode(t2.checked ? "v4" : "classic");
-        if (typeof tipFor !== "undefined" && tipFor) hideTip(true, "gear-open");
-        /* 精简主题的速率 chip 浮层是模块级共享元素，不经上面的 hideTip：内容模式变了同样先收，
-         * 不然固定着的 chip HUD 会带着旧模式的内容留挂（R2 审查 F-6） */
-        if (typeof tpsTipFor !== "undefined" && tpsTipFor && typeof hideTpsTip === "function") hideTpsTip();
-        /* 没有实时链的会话（数据库回退分支）速度格的提示串是渲染时预建的：按上一帧立刻重画一遍，
-         * 不然要等下一次统计帧才换成新模式的内容 */
-        if (typeof render === "function" && state.data) render(state.data);   // 与统计帧同一入口、同一份数据
-        return;
-      }
-      if (t2.classList.contains("zu-hud-live")) {
-        if (typeof zuHudSetLive === "function") zuHudSetLive(t2.checked);
-        return;
-      }
       if (t2.classList.contains("zu-tip-hover-ms")) {
         /* v439：纯渲染偏好，即时生效——撤掉在途排程，下一次 mousemove 按新门槛排程；
          * v440：chip 单槽同撤（review 一致性：键盘改档时指针恰好停在 chip 上的边角） */
@@ -78399,20 +75112,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var chipSpan = (v.kind === "live" || v.sessAvg)
         ? speedSpan(sess.started, sess.last_at)
         : speedSpan(last.startedAt, last.endedAt);
-      /* v255：精简模式速度 chip 也走整卡（v384 起 V3：模型筛选/五视图/悬停明细）。
-       * 筛选/悬停状态挂数据包，tpsTip 浮层委托见模块层；旧快照缺轮表时原样回退旧摘要卡。 */
-      var cv2 = (typeof spd3RebuildOr === "function"
-        ? spd3RebuildOr(t && t.speedHistory, (t && t.speedDays) ||
-            (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-          (t && t.speedSel) ||
-            { range: "recent", period: "recent", dim: "time",
-              filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-              pop: { open: false, query: "" } },
-          (t && typeof t.speedHover === "number") ? t.speedHover : -1, t && t.speedLive,
-          { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null,
-            cfgBtn: true }, sess)   /* v469：精简专属——整卡标题后带「打开设置」（issue #474） */
-        : null);
-      if (cv2) return cv2((t && typeof t.speedHover === "number") ? t.speedHover : -1, t.speedSel);
+      /* V4.4 §23：经典速度卡（V3 整卡）退役——chip 浮层在 HUD 判不了时走 V2 摘要卡回退。 */
       try { FATAL.spdTip = { t: Date.now(), src: "fb-chip",
         turns: t && t.speedHistory && t.speedHistory.turns ? t.speedHistory.turns.length : -1 }; } catch (_) { }
       out += speedCardHTML({
@@ -78509,23 +75209,16 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           }
         },
         pinOn: function () { if (!tpsTip.__zuHudPinned) chip.__zuHud.togglePin(); },
-        showClassic: function () {
+        reset: function () {   /* 收起：选择一并清掉；重定位钩子只对当前这个 chip 有效，一并撤掉（chip 可能已被重挂替换） */
           var hs = zuHudStChip();
-          if (!hs) return;
-          hs.classicHold = true;   /* 当次显示经典卡；收起时 hideTpsTip 复位 */
-          tpsTip.__zuTipSig = "";
-          showTpsTip(chip);
+          if (hs) { hs.reposition = null; hs.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hs); }
         },
-        reset: function () {   /* 收起：请求选择一并清掉；重定位钩子只对当前这个 chip 有效，一并撤掉（chip 可能已被重挂替换） */
-          var hs = zuHudStChip();
-          if (hs) { hs.classicHold = false; hs.reposition = null; hs.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hs); }
-        },
-        act: function (name) {   /* 性能 HUD V4.1：「请求／所属轮次」切换（与主浮层同一套实现）、「性能洞察 ›」入口（设置中心在实例闭包里，外层分片调不到，在这里开） */
+        act: function (name) {   /* 性能 HUD V4.4：时间尺度与返回在 zuHudAct（与主浮层同一套实现）；洞察图标直达扩展 performance 视图 */
           var hs = zuHudStChip();
           if (name === "center") {
-            if (typeof openSettings !== "function") return false;
-            if (typeof hideTpsTip === "function") hideTpsTip();   /* 开设置面板：浮层先收（与 chip 右键直开设置同一次序），不留一块悬着的面板 */
-            openSettings({ section: "resmon", focusOrigin: chip || document.activeElement });
+            if (typeof requestHostAction !== "function") return false;
+            if (typeof hideTpsTip === "function") hideTpsTip();   /* 开扩展视图：浮层先收，不留一块悬着的面板 */
+            requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
             return true;
           }
           if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name);
@@ -78726,14 +75419,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           (typeof lastSpeedHistory !== "undefined" && lastSpeedHistory) || null,
         speedDays: (state.data && state.data.speed_days) || (prevT && prevT.speedDays) ||
           (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-        speedSel: (prevT && prevT.speedSel &&
-          prevT.sessId === ((lastView && lastView.session && lastView.session.sid) || "")) ? prevT.speedSel :
-          /* v384 m6：会话变化不继承旧 pane 筛选（实例链 07:627 同款重置语义）。
-           * 身份取 lastView.session.sid——本函数作用域无 sess 变量（S7 P1 实测
-           * ReferenceError），chip 面的会话归属与格面同源。 */
-          { range: "recent", period: "recent", dim: "time",
-            filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-            pop: { open: false, query: "" } },
         sessId: (lastView && lastView.session && lastView.session.sid) || "",
         speedHover: prevT && typeof prevT.speedHover === "number" ? prevT.speedHover : -1,
         speedLive: v.kind === "live" ? v.sv : null };

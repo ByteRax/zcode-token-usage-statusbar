@@ -17,11 +17,8 @@ const vm = require('node:vm');
 
 const SRC_DIR = path.join(__dirname, '..', 'src', 'overlay');
 const FILES = [
-  '04-speed-v3-charts.js',
-  '04-speed-v3-heat.js',
-  '04-speed-v3-view.js',
   '05-resmon-tooltip.js',
-];
+];   // V4.4 §23：speed-v3 三分片随经典卡退役，其 Token 契约条目一并移除
 const src = {};
 for (const f of FILES) src[f] = fs.readFileSync(path.join(SRC_DIR, f), 'utf8');
 
@@ -43,29 +40,6 @@ const GOLD = {
 
 /* 每条迁移一处：[分片, Token 族名, 黄金原文, 位置说明]。 */
 const MIGRATIONS = [
-  /* ---- 04-speed-v3-charts.js（3）---- */
-  ['04-speed-v3-charts.js', 'c-border', 'CB30', '.zu-sv3-bars .zu-sv3-xline 柱图槽悬停十字线 border-left'],
-  ['04-speed-v3-charts.js', 'c-tooltip-tag-text', 'TTA6', '.zu-sv3-xtxt X 轴刻度标签 fill'],
-  ['04-speed-v3-charts.js', 'c-border', 'CB30', '.zu-sv3-xline 折线悬停十字线 stroke'],
-  /* ---- 04-speed-v3-heat.js（13）---- */
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu3-hm-week 星期表头刻度'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu-hm-void 空数据占位文字'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu-hm-fut 未来日占位文字（color 声明）'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu3-hh-wds 行首星期刻度'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu3-cl 周列头刻度'],
-  ['04-speed-v3-heat.js', 'c-tooltip-text', 'TFFFF', '.zu3-cl.zu3-cl-mo 月列头加亮刻度'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu3-empty 空数据占位文字'],
-  ['04-speed-v3-heat.js', 'c-surface-alt', 'POV', '.zu-sv-portal .zu-sv3-card 悬停卡底色'],
-  ['04-speed-v3-heat.js', 'c-tooltip-text', 'TFE9', '.zu-sv-portal .zu-sv3-card 悬停卡文字'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu-sv3-crow>span 悬停卡行标签'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu-sv3-mtn 悬停卡请求数'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu-sv3-capped 悬停卡封顶提示'],
-  ['04-speed-v3-heat.js', 'c-tooltip-tag-text', 'TTA6', '.zu-sv3-ctok small 悬停卡 token 拆分行'],
-  /* ---- 04-speed-v3-view.js（4）---- */
-  ['04-speed-v3-view.js', 'c-text', 'FGE9', '.zu-sv3-root 提示卡基础文字'],
-  ['04-speed-v3-view.js', 'c-text', 'FG1C', '.zu-light .zu-sv3-root 浅色基础文字'],
-  ['04-speed-v3-view.js', 'c-tooltip-tag-text', 'TTA6', '.zu-sv-legend-btn 图例按钮文字/图标'],
-  ['04-speed-v3-view.js', 'c-text', 'FGE9', '.zu-sv-legend-btn:hover/:focus-visible 图例悬停文字'],
   /* ---- 05-resmon-tooltip.js（34）---- */
   ['05-resmon-tooltip.js', 'c-tooltip-text', 'TFFAF', '.zu-rc-title 标题文字'],
   ['05-resmon-tooltip.js', 'c-tooltip-text', 'TFFAF', '.zu-rc-body 正文文字（color 声明）'],
@@ -165,14 +139,11 @@ test('迁移多重集锁定：源码里每处包装的（分片, Token 名, 内�
 });
 
 test('迁移处数棘轮：每个分片的 --zu-ui-c- 包装数恰好等于本清单', () => {
-  const expect = { '04-speed-v3-charts.js': 3, '04-speed-v3-heat.js': 13, '04-speed-v3-view.js': 4, '05-resmon-tooltip.js': 34 };
+  const expect = { '05-resmon-tooltip.js': 34 };   // V4.4 §23：speed-v3 三分片的 20 条随分片退役
   for (const f of FILES) {
     const n = (src[f].match(/--zu-ui-c-/g) || []).length;
     assert.ok(n >= expect[f], f + ' 的 --zu-ui-c- 出现次数不应少于 ' + expect[f] + '（实际 ' + n + '）');   // v516 起只增不减
   }
-  assert.equal(MIGRATIONS.filter((m) => m[0] === '04-speed-v3-charts.js').length, 3);
-  assert.equal(MIGRATIONS.filter((m) => m[0] === '04-speed-v3-heat.js').length, 13);
-  assert.equal(MIGRATIONS.filter((m) => m[0] === '04-speed-v3-view.js').length, 4);
   assert.equal(MIGRATIONS.filter((m) => m[0] === '05-resmon-tooltip.js').length, 34);
 });
 

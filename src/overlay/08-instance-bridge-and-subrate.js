@@ -1735,7 +1735,7 @@
       tipSig = "";
       tip.__zuHudPinned = false;   // 性能 HUD：收起即解除固定；下一次打开回到 HUD（「经典速度卡」只是当次的临时切换）
       if (wasHudPinned && typeof zuTracePanelHideForHud === "function") zuTracePanelHideForHud(tip, cause, hudCellForPanel);   // P3：固定任务面板随解除固定一并解除（Esc／外点／切会话都走这条收起链）
-      if (typeof hudSt !== "undefined" && hudSt) { hudSt.classicHold = false; hudSt.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   // 收起：请求选择一并清掉，下一次打开回到最新
+      if (typeof hudSt !== "undefined" && hudSt) { hudSt.evictedAt = 0; hudSt.drillId = ""; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   // 收起：选择与下钻一并清掉，下一次打开回到最新
       hideFxTip();   // 主 tooltip 收起时费用说明小气泡必无依附，同步收
       tipStats.hides++;
       tipStats.lastHide = cause || "?";
@@ -1991,27 +1991,17 @@
       }
       ZUsagePerfTracePanel.closeFrom(owner, cause === "outside" ? "tip-hide-mouse" : "tip-hide");
     }
-    function zuHudShowClassic() {
-      var cell = tipFor;
-      if (!cell || typeof hudSt === "undefined" || !hudSt) return;
-      hudSt.classicHold = true;   // 当次显示经典卡；收起时 hideTip 复位，下一次打开回到 HUD
-      if (cell.__zuTipView && typeof liveTipRefresh === "function") liveTipRefresh(cell);
-      else if (hudSt.classicTip) cell.__tip = hudSt.classicTip;
-      drawTip(cell, true, true);
-    }
     function zuHudActivate(e) {
       if (inactive() || !zuHudIsOpen() || !e || !e.target || !e.target.closest) return;
       if (e.type === "pointerdown") tip.__zuHudPointerAt = Date.now();   // 记下指针按下：随后落到浮层里的焦点不算「键盘进入」（见 zuHudFocusIn）
       var act = (typeof zuHudActName === "function") ? zuHudActName(e.target) : "";
       if (!act) return;
-      if (act === "scope-request" || act === "scope-turn" || act === "center") {   // 性能 HUD V4.1：耗时构成的范围切换、「性能洞察 ›」入口
+      if (act === "center") {   // V4.4 §22：洞察图标直达扩展 performance 视图（复用现有 open-ext-view 路由）
         if (e.type !== "click") return;
         e.preventDefault();
         e.stopPropagation();
-        /* 「性能洞察 ›」：设置中心在实例闭包里（09），外层分片调不到，所以在这里开——直达「资源与性能中心」分区；
-         * 关面板时焦点回到速度格（浮层随开面板收起） */
-        if (act === "center") { if (typeof openSettings === "function") openSettings({ section: "resmon", focusOrigin: tipFor || document.activeElement }); }
-        else if (typeof zuHudAct === "function") zuHudAct(hudSt, tip, act);
+        if (typeof requestHostAction === "function") requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
+        return;
       }
       if (act === "pin") {
         if (e.type !== "click") return;
@@ -2022,11 +2012,9 @@
          * hideTip 的解除固定钩子，面板不另起一套交互状态机 */
         if (tip.__zuHudPinned) zuTracePanelOpenForHud(tip);
         else if (typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tip, "unpin");
-      } else if (act === "classic") {
-        if (e.type === "click" && e.detail !== 0) return;
+      } else if (e.type === "click" && typeof zuHudAct === "function" && zuHudAct(hudSt, tip, act)) {
         e.preventDefault();
         e.stopPropagation();
-        zuHudShowClassic();
       }
     }
     function zuHudReturnFocus(anchor) {

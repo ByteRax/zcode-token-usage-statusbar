@@ -1,12 +1,12 @@
 # RaxBox Performance · 浮层打开延迟基线（2026-12-08，P0 与 P1）
 
-性能预算的口径在 [raxbox-performance.md](../../specs/raxbox-performance.md) §14。这里记**经典速度卡（V3）与性能 HUD 在同机同夹具上的基线数字**；它们不是跨机可断言的期望值（HUD 的 P95 对照预算见下文对比表）。
+性能预算的口径在 [raxbox-performance.md](../../specs/raxbox-performance.md) §14。这里记**性能 HUD（V4.4 Turn Lens Compact 起）在同机同夹具上的基线数字**（经典速度卡已随 §23 退役，历史对照数字保留存档）；它们不是跨机可断言的期望值（HUD 的 P95 对照预算见下文对比表）。
 
 ## 怎么量
 
 ```
-node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 10000 --hover-delay 0    --json <路径>
-node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 5000  --hover-delay 500  --json <路径>
+node tests/perf-hud-bench.cjs --mode hud --runs 60 --idle-ms 10000 --hover-delay 0    --json <路径>
+node tests/perf-hud-bench.cjs --mode hud --runs 60 --idle-ms 5000  --hover-delay 500  --json <路径>
 ```
 
 数据链：合成库（`tests/helpers/perf_fixture.py`，会话 `sess_main_a`）→ 真实 `zusage.py json` 快照 → 隔离 Chromium 里的真实 `overlay.js`（先 `turn-stats.js` 再浮层，与线上注入序一致）。先预热 5 次，再取 60 个样本，分位用最近秩。
@@ -40,9 +40,9 @@ node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 5000  --hover-delay 
 
 ## 性能 HUD（P1，v698）与经典卡的同机对比
 
-同机、同一天、同一份夹具，两遍背靠背（系统负载约 8）；插件 overlay `v698`（测量时的构建 6,244,874 字节）。命令同上，把 `--mode v3` 换成 `--mode hud`。
+同机、同一天、同一份夹具，两遍背靠背（系统负载约 8）；插件 overlay `v698`（测量时的构建 6,244,874 字节）。命令同上，把 `--mode hud` 换成 `--mode hud`。
 
-| 指标 | 性能 HUD（`--mode hud`） | 经典速度卡（`--mode v3`） | 预算 |
+| 指标 | 性能 HUD（`--mode hud`） | 经典速度卡（`--mode hud`） | 预算 |
 |---|---|---|---|
 | 渲染延迟（DOM 可见）P50 | 3.5 ms | 3.3 ms | — |
 | 渲染延迟（DOM 可见）P95 | 18.1 ms | 18.4 ms | ≤ 100 ms |

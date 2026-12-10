@@ -1268,6 +1268,10 @@ _PERF_BASELINE_MAX = 20000      # 基线样本上限（触顶 truncated）
 _PERF_TOOLS_MAX = 20000         # 近 7 天工具扫描上限（§6 有界查询）
 _PERF_WINDOW_LIMIT = 10         # 请求趋势数据池窗口（V4.1：跨模型最近 ≤10 条有效主请求）
 _PERF_BASELINE_GROUPS_MAX = 4   # 一次 snapshot 逐组算 as-of 基线的可比组配额（其余组全空）
+_PERF_TURN_POOL_LIMIT = 10      # 轮次池窗口（V4.4：最近 ≤10 个已完成轮，主图每点一轮）
+_PERF_TURN_PREVIEW_LIMIT = 6    # 轮内逐次预览上限（V4.4 §19.1 有界预览；全量走 perf-requests 按需查）
+_PERF_BUCKET_DAYS = 30          # 快照日桶范围（V4.4 §10：7 天／30 天视图同源）
+_PERF_BUCKET_SCAN_MAX = 4000    # 快照桶的行扫描上限（触顶 truncated，桶只少不多）
 _PERF_DAY_MS = 86400000
 _PERF_TOOL_CLASSES = ("terminal", "file", "search", "skill", "other")
 # 请求窗口的地基列：三个计时列决定窗口落在哪；model_id／reasoning_tokens 决定用哪一种
@@ -1913,7 +1917,15 @@ def _perf_turn_block(turn, requests, tools, covers):
     负值哨兵、end<start、越出轮墙钟的计入 excluded_by_reason（每行只记第一个成立的
     原因），请求无生成窗口记 missing_generation_window；partial 只在缺端点/负值/反向/
     越界/轮墙钟缺失时为真，仅「无生成窗口」不置 partial（冻结 §1.3 留给实现钉住的
-    定义）。跨度裁剪到墙钟内再进扫线；六桶之和恒等于墙钟。"""
+    定义）。跨度裁剪到墙钟内再进扫线；六桶之和恒等于墙钟。
+    V4.4 另增轮级统计（只增不改）：req_eligible＝纯请求的有效速度样本数
+    （coverage.eligible 是扫线口径、含工具行，两者语义不同）；speed_output_tokens／
+    speed_gen_ms＝轮均加权速度的分子分母（样本＝_perf_request_metrics 判定的有效
+    请求，资格规则不另立，分子分母同一集合）；total_output_tokens＝全部请求行的
+    输出合计；weighted_tps＝分子÷分母；min_tps／max_tps＝轮内速度波动（V4.4 §12.1
+    只进 Hover，不进主图纵轴）；ttft_p50＝轮内首字中位；models＝已观测请求按
+    provider/model 计数（首次出现序，未知身份显式 null）；preview＝有界逐次预览
+    （_perf_turn_preview，超界走 perf-requests 按需查）。数值缺失一律显式 null。"""
     st, ct = turn.get("started_at"), turn.get("completed_at")
     wall_ok = (st is not None and ct is not None and _is_finite_num(st) and _is_finite_num(ct)
                and st >= 0 and ct >= st)
@@ -1921,6 +1933,14 @@ def _perf_turn_block(turn, requests, tools, covers):
     excluded = {}
     eligible = 0
     spans = []
+    req_eligible = 0
+    spd_out = 0
+    spd_gen = 0
+    total_out = 0
+    tps_vals = []
+    ttft_vals = []
+    models = {}
+    preview_rows = []
 
     def check_span(start, end):
         if start is None or end is None:
@@ -1939,7 +1959,21 @@ def _perf_turn_block(turn, requests, tools, covers):
         if reason is not None:
             excluded[reason] = excluded.get(reason, 0) + 1
             continue
-        gen = _row_gen_ms(row, covers)
+        m = _perf_request_metrics(row, covers)
+        # V4.4 轮级统计的观测面（models/total_output/preview）先于资格门：无生成窗口、
+        # 未完成的请求也是真实请求，照常计入分布、总量与逐次预览（速度字段显式 null）
+        out = row.get("output_tokens")
+        if out is not None and _is_finite_num(out) and out >= 0:
+            total_out += out
+        mk = (row.get("provider_id"), row.get("model_id"))
+        if mk not in models:
+            models[mk] = 0
+        models[mk] += 1
+        preview_rows.append({"id": m["id"], "at": m["completed_at"], "status": m["status"],
+                             "provider_id": m["provider_id"], "model_id": m["model_id"],
+                             "tps": m["tps"], "ttft_ms": m["ttft_ms"], "gen_ms": m["gen_ms"],
+                             "output_tokens": m["output_tokens"]})
+        gen = m["gen_ms"]
         if gen is None:
             excluded["missing_generation_window"] = excluded.get("missing_generation_window", 0) + 1
             continue
@@ -1948,6 +1982,13 @@ def _perf_turn_block(turn, requests, tools, covers):
             if rft is not None and rft > rst:   # 等待段只在首字晚于开始时存在
                 spans.append({"category": "waiting", "start": rst, "end": rft})
             spans.append({"category": "generation", "start": rct - gen, "end": rct})
+        if m["eligible"]:   # 速度统计用 metrics 的资格（含 no_output/not_completed 门），比扫线严
+            req_eligible += 1
+            spd_out += m["output_tokens"]
+            spd_gen += m["gen_ms"]
+            tps_vals.append(m["tps"])
+            if m["ttft_ms"] is not None:
+                ttft_vals.append(m["ttft_ms"])
     for row in tools:
         reason = check_span(row.get("started_at"), row.get("completed_at"))
         if reason is not None:
@@ -1960,6 +2001,11 @@ def _perf_turn_block(turn, requests, tools, covers):
     partial = (not wall_ok) or any(k in excluded for k in
                                    ("missing_endpoint", "negative_span", "inverted_span",
                                     "outside_wall"))
+    preview, preview_truncated = _perf_turn_preview(preview_rows)
+    models_sorted = sorted(models.items(), key=lambda kv: (-kv[1], repr(kv[0])))
+    models_out = [{"provider_id": k[0], "model_id": k[1], "n": n} for k, n in models_sorted[:8]]
+    if len(models_sorted) > 8:
+        models_out.append({"provider_id": None, "model_id": "other", "n": sum(n for _, n in models_sorted[8:])})   # 病态多模型有界（R2-P2：32KiB 信封预算）
     return {"turn_id": turn.get("turn_id"), "started_at": st, "completed_at": ct,
             "wall_ms": (ct - st) if wall_ok else None, "status": turn.get("status"),
             "requests": turn.get("model_request_count") or 0,
@@ -1967,14 +2013,140 @@ def _perf_turn_block(turn, requests, tools, covers):
             "tools": turn.get("tool_call_count") or 0,
             "tool_errors": turn.get("tool_error_count") or 0,
             "composition": composition,
-            "coverage": {"eligible": eligible, "excluded_by_reason": excluded, "partial": partial}}
+            "coverage": {"eligible": eligible, "excluded_by_reason": excluded, "partial": partial},
+            "req_eligible": req_eligible,
+            "speed_output_tokens": spd_out, "speed_gen_ms": spd_gen,
+            "total_output_tokens": total_out,
+            "weighted_tps": (round(spd_out * 1000.0 / spd_gen, 1) if spd_gen > 0 else None),
+            "min_tps": (min(tps_vals) if tps_vals else None),
+            "max_tps": (max(tps_vals) if tps_vals else None),
+            "ttft_p50": _perf_nearest_rank(sorted(ttft_vals), 50),
+            "models": models_out,
+            "preview": preview, "preview_truncated": preview_truncated}
 
 
-def _perf_snapshot(context, session_id):
+def _perf_turn_preview(rows):
+    """轮内逐次预览（V4.4 §19.1 确定性摘要）：rows 已按 completed_at 升序（调用方的
+    SQL 序）。保留首条、末条、最低速、最高速、模型切换首条（与前一条 provider/model
+    不同的第一条），去重保序；超上限只留靠后的样本（最新状态优先），truncated 如实
+    标记——预览不冒充全量，全量走 perf-requests 按需查询。"""
+    if not rows:
+        return [], False
+    n = len(rows)
+    keep = {0, n - 1}
+    lo_i = hi_i = None
+    for i, r in enumerate(rows):
+        if r.get("tps") is None:
+            continue
+        if lo_i is None or r["tps"] < rows[lo_i]["tps"]:
+            lo_i = i
+        if hi_i is None or r["tps"] > rows[hi_i]["tps"]:
+            hi_i = i
+    if lo_i is not None:
+        keep.add(lo_i)
+        keep.add(hi_i)
+    for i in range(1, n):
+        if (rows[i].get("provider_id"), rows[i].get("model_id")) != (
+                rows[i - 1].get("provider_id"), rows[i - 1].get("model_id")):
+            keep.add(i)
+    if n <= _PERF_TURN_PREVIEW_LIMIT:
+        return list(rows), False   # 行数在预览预算内：全量保留（下钻小轮要看到每个请求点）
+    order = sorted(keep)
+    if len(order) > _PERF_TURN_PREVIEW_LIMIT:
+        order = order[-_PERF_TURN_PREVIEW_LIMIT:]   # 超上限只留靠后的样本（最新状态优先）
+    return [rows[i] for i in order], True   # n 超过预算即如实标记：预览不冒充全量
+
+
+def _perf_bucket_new(from_ms, span_ms):
+    """时间桶累加器（V4.4 §10）：from_ms/until_ms 是 UTC epoch 界（本地日界由调用方
+    按 tz 偏移折算后传入）；requests＝已观测请求数，eligible/out/gen_ms 只累计有效
+    速度样本（资格＝_perf_request_metrics，分子分母同一集合）；models 仅在多模型时
+    输出（单模型是常态，省信封字节）。"""
+    return {"from_ms": from_ms, "until_ms": from_ms + span_ms, "requests": 0, "eligible": 0,
+            "out": 0, "gen_ms": 0, "models": {}}
+
+
+def _perf_bucket_add(bucket, m):
+    bucket["requests"] += 1
+    if m["eligible"]:
+        bucket["eligible"] += 1
+        bucket["out"] += m["output_tokens"]
+        bucket["gen_ms"] += m["gen_ms"]
+    key = (m["provider_id"], m["model_id"])
+    bucket["models"][key] = bucket["models"].get(key, 0) + 1
+
+
+def _perf_bucket_out(bucket, as_of):
+    out = {"from_ms": bucket["from_ms"], "until_ms": bucket["until_ms"],
+           "requests": bucket["requests"], "eligible": bucket["eligible"],
+           "output_tokens": bucket["out"], "gen_ms": bucket["gen_ms"],
+           "weighted_tps": (round(bucket["out"] * 1000.0 / bucket["gen_ms"], 1)
+                            if bucket["gen_ms"] > 0 else None),
+           "ongoing": bucket["until_ms"] > as_of}
+    if len(bucket["models"]) > 1:
+        items = sorted(bucket["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
+        known = 0
+        models_out = []
+        for key, n in items:
+            known += n
+            models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
+        out["models"] = models_out
+        if known < bucket["requests"]:
+            out["models_other_n"] = bucket["requests"] - known
+    return out
+
+
+def _perf_session_buckets(session, session_id, is_child, mu_cols, covers, as_of, tz_offset_min):
+    """会话作用域的时间桶（V4.4 §10）：近 30 个自然日的日桶＋今天本地 00:00 起的
+    小时桶。归属＝(completed_at + tz偏移) 整除——固定偏移口径，夏令时切换日的 23/25
+    小时与重复本地小时按 §10.1 的降级口径声明（UI 侧说明），不做历史时区日历；
+    速度样本与资格同 _perf_request_metrics（规则不另立）；空桶不输出（渲染端按时间
+    轴补位、断线不补零）；行扫描上限 _PERF_BUCKET_SCAN_MAX，触顶 truncated。"""
+    cols = _perf_request_columns(mu_cols)
+    if not cols:
+        return {"hours": [], "days": [], "truncated": False}
+    lo = as_of - _PERF_BUCKET_DAYS * _PERF_DAY_MS
+    sql = ("select %s from model_usage where session_id = ? and completed_at is not null"
+           " and completed_at >= ? and %s order by completed_at limit ?"
+           % (", ".join(cols), _perf_main_condition(is_child)))
+    rows = session.read(sql, (session_id, lo, _PERF_BUCKET_SCAN_MAX + 1),
+                        limit=_PERF_BUCKET_SCAN_MAX + 1)
+    truncated = len(rows) > _PERF_BUCKET_SCAN_MAX
+    rows = rows[:_PERF_BUCKET_SCAN_MAX]
+    tz = tz_offset_min * 60000
+    day0 = (as_of + tz) // _PERF_DAY_MS * _PERF_DAY_MS - tz      # 本地今天 00:00（epoch）
+    days0 = day0 - (_PERF_BUCKET_DAYS - 1) * _PERF_DAY_MS
+    hmap, dmap = {}, {}
+    for row in rows:
+        ct = row.get("completed_at")
+        if not (_is_finite_num(ct) and ct >= 0):
+            continue
+        m = _perf_request_metrics(row, covers)
+        local_ct = int(ct) + tz
+        if local_ct >= day0:
+            hk = local_ct // 3600000
+            b = hmap.get(hk)
+            if b is None:
+                b = hmap[hk] = _perf_bucket_new(hk * 3600000 - tz, 3600000)
+            _perf_bucket_add(b, m)
+        dk = local_ct // _PERF_DAY_MS
+        b = dmap.get(dk)
+        if b is None:
+            b = dmap[dk] = _perf_bucket_new(dk * _PERF_DAY_MS - tz, _PERF_DAY_MS)
+        _perf_bucket_add(b, m)
+    hours = [_perf_bucket_out(b, as_of) for _, b in sorted(hmap.items()) if b["from_ms"] >= day0]
+    days = [_perf_bucket_out(b, as_of) for _, b in sorted(dmap.items()) if b["from_ms"] >= days0]
+    return {"hours": hours, "days": days, "truncated": truncated}
+
+
+def _perf_snapshot(context, session_id, tz_offset_min=0):
     """perf snapshot（冻结 §1.2，整份输出有界且 ≤32KiB）：最近终态主请求、同可比组
     趋势（≤12 条）、最近终态轮的扫线构成、近 7 天全库基线（≤2 万样本）、近 7 天工具
     类别 P50 与会话计数。V4.1 另增两个只增不改的块：requests（跨模型趋势数据池，
-    每条带 as-of 基线）与 turns（窗口内各轮的耗时构成池）。数值缺失一律显式 null。"""
+    每条带 as-of 基线）与 turns（最近完成轮池）；V4.4 再增 buckets（会话作用域的
+    近 30 天日桶＋今天小时桶，tz_offset_min 是渲染端本地时区偏移分钟）与轮级统计
+    （req_eligible/weighted_tps/min_max/ttft_p50/models/preview，见 _perf_turn_block）。
+    数值缺失一律显式 null。"""
     if context.data_host_id == HOST_WORKBUDDY:
         # P1 不做 WB 的请求级明细（冻结 §1.1）：fail-closed 明确「不支持」，不冒充数据。
         raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf snapshot yet")
@@ -2171,24 +2343,16 @@ def _perf_snapshot(context, session_id):
                     return blocks[turn_row["turn_id"]]
 
                 trows = session.read("select %s from turn_usage where session_id = ? and"
-                                     " completed_at is not null order by completed_at desc limit 1"
-                                     % ", ".join(tcols), (session_id,))
+                                     " completed_at is not null order by completed_at desc"
+                                     " limit %d" % (", ".join(tcols), _PERF_TURN_POOL_LIMIT),
+                                     (session_id,))
                 if trows:
                     turn = turn_block(dict(trows[0]))
-                # 耗时构成池（V4.1）：窗口内请求所属轮的去重集合（含顶层 turn 那一轮），
-                # 客户端按 turn_id 建映射；只给有完成轮行的轮（进行中或旧库不出块），
-                # 轮数 ≤ 窗口条数，行数上限与单轮相同
-                turn_ids = []
-                for it in items:
-                    if it["turn_id"] is not None and it["turn_id"] not in turn_ids:
-                        turn_ids.append(it["turn_id"])
-                if turn_ids:
-                    pool_trows = session.read(
-                        "select %s from turn_usage where session_id = ? and completed_at is not"
-                        " null and turn_id in (%s) order by completed_at limit 1000"
-                        % (", ".join(tcols), ", ".join("?" * len(turn_ids))),
-                        (session_id,) + tuple(turn_ids))
-                    turns = [turn_block(dict(r)) for r in pool_trows]
+                # 轮次池（V4.1 耗时构成池 → V4.4 轮次趋势）：最近 ≤10 个已完成轮（旧 → 新），
+                # 直接从 turn_usage 取——不再从请求池反推（一轮多次请求时反推只覆盖少数轮，
+                # 撑不起「最近 10 轮」的主图）；只给有完成轮行的轮（进行中或旧库不出块），
+                # 每轮行数上限与单轮相同（turn_block 内部有界）
+                turns = [turn_block(dict(r)) for r in reversed(trows)]
 
         # 近 7 天同宿主已完成工具的墙钟按类别 P50（n≥10 才出数；负值哨兵/缺端点/反向不入样本）
         tools = {cls: {"n": 0, "p50_ms": None} for cls in _PERF_TOOL_CLASSES}
@@ -2226,6 +2390,10 @@ def _perf_snapshot(context, session_id):
         except sqlite3.Error:
             pass
 
+        # 时间桶（V4.4 §10）：会话作用域的近 30 天日桶＋今天小时桶（固定偏移口径）
+        buckets = _perf_session_buckets(session, session_id, is_child, mu_cols, covers,
+                                        as_of, tz_offset_min)
+
         return {"v": 1, "ok": True, "op": "snapshot", "source_key": _perf_source_key(context),
                 "as_of_ms": as_of,
                 "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
@@ -2234,6 +2402,7 @@ def _perf_snapshot(context, session_id):
                 "data": {"session_id": session_id, "is_child": is_child,
                          "latest_request": latest_m, "trend": trend, "turn": turn,
                          "baseline": baseline, "tools": tools,
+                         "buckets": buckets,
                          "session": {"requests": req_count, "turns": turn_count},
                          "requests": requests, "turns": turns}}
     finally:
@@ -3610,8 +3779,9 @@ def _perf_cli(argv):
         return _perf_fail("INVALID_REQUEST", "options must be a JSON object", op,
                           with_reason=query_op)
     session_id = None
+    tz_offset_min = 0
     if not query_op:
-        allowed = ("session_id",) if op == "snapshot" else ()
+        allowed = ("session_id", "tz_offset_min") if op == "snapshot" else ()
         unknown = sorted(set(body) - set(allowed))
         if unknown:
             return _perf_fail("INVALID_REQUEST", "unknown option key: %s" % ", ".join(unknown), op)
@@ -3620,6 +3790,10 @@ def _perf_cli(argv):
             if not isinstance(session_id, str) or not _PERF_SESSION_ID_RE.match(session_id):
                 return _perf_fail("INVALID_REQUEST",
                                   "session_id must match ^sess_[A-Za-z0-9_-]{1,120}$", op)
+            # tz_offset_min（V4.4 §10）：本地时区偏移分钟（东八 = +480），钳 ±840；缺省/非整数按 0
+            tz_raw = body.get("tz_offset_min")
+            if isinstance(tz_raw, int) and not isinstance(tz_raw, bool) and -840 <= tz_raw <= 840:
+                tz_offset_min = tz_raw
     try:
         context = default_context(host_id)
     except ValueError as exc:
@@ -3628,7 +3802,7 @@ def _perf_cli(argv):
         if op == "caps":
             result = _perf_caps(context)
         elif op == "snapshot":
-            result = _perf_snapshot(context, session_id)
+            result = _perf_snapshot(context, session_id, tz_offset_min=tz_offset_min)
         else:
             result = None
             for attempt in (1, 2):   # 忙锁整体重试一次：第一轮的 busy_timeout 5 秒等短锁，

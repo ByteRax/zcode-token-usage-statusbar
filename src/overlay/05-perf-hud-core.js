@@ -10,13 +10,6 @@
    *    原样不动。
    *  V4.1（Interactive Request Timeline）：趋势池与基准池解耦——趋势池是当前会话最近 N 次有效请求（跨模型），
    *  基准池按所选请求自己的完成时刻往回看（不让之后的样本参与）；指针在绘图区移动即预览、点击即锁定。 */
-  var ZU_HUD_LS_MODE = "zusage3.hudMode";
-  var ZU_HUD_LS_LIVE = "zusage3.hudLive";
-  var ZU_HUD_RING_MS = 120000;        // 采样环窗口：120 秒
-  var ZU_HUD_RING_STEP_MS = 500;      // 采样最小间隔：2Hz
-  var ZU_HUD_RING_MAX = 240;          // 每活跃分支点数上限（120s × 2Hz）
-  var ZU_HUD_CHART_MS = 30000;        // HUD 上画出的采样窗口：30 秒
-  var ZU_HUD_CHART_MIN_MS = 10000;    // 刚开始采样时横轴的最短跨度（免得前几个点挤在最右一小段里）
   var ZU_HUD_ENRICH_TTL_MS = 10000;   // 请求级明细的缓存有效期
   /* 请求级明细的在途上限。必须比主进程请求通道最慢的正常路径长：窗口可见但没有焦点时通道 5 秒才
    * 排空一次（主进程规则 28；悬停并不会让窗口获得焦点），排空后还要拉起 Python；浮层刚热重载后的
@@ -26,12 +19,17 @@
   var ZU_HUD_BANNER_FAST_MS = 500;    // 报错横幅在场时的复询间隔（要抓到它消失＝轮已续跑）
   var ZU_HUD_BANNER_SLOW_MS = 2000;   // 平时（上次未见横幅）的复询间隔
   var ZU_HUD_SUB_FRESH_MS = 3000;     // 子代理槽位速率的新鲜度（与精简 chip 同口径）
-  /* V4.1 请求趋势：绘图区左右／上下内留白（百分比），首尾与最高最低的点不贴边（左右各 3%，折线铺到
-   * 纵轴刻度右侧、与设计图一致；刻度列宽在视图层的 CSS 里）；图例最多列出的模型数，其余折成「+N」
-   * （窄屏上限由 CSS 媒体查询切换，这里给两套数字）。 */
-  var ZU_HUD_NOTE_HOLD_MS = 8000;   // 「锁定的请求滑出窗口」提示的停留时长
+  var ZU_HUD_NOTE_HOLD_MS = 8000;   // 「锁定的轮次滑出窗口」提示的停留时长
+  /* V4.4 Turn Lens Compact 主图：绘图区左右／上下内留白（百分比），首尾与最高最低的点不贴边；
+   * 主图每点一轮（最近 ≤10 个已完成轮，内核轮块直出），时间尺度四档（最近/今天/7天/30天）；
+   * 图例最多列出的模型数，其余折成「+N」（窄屏上限由 CSS 媒体查询切换，这里给两套数字）。 */
   var ZU_HUD_XPAD = 3, ZU_HUD_YPAD = 12;
-  var ZU_HUD_LEGEND_MAX = 4, ZU_HUD_LEGEND_NARROW = 2;
+  var ZU_HUD_LEGEND_MAX = 4, ZU_HUD_LEGEND_NARROW = 3;   // 窄屏配额 2→3（V4.1 用户反馈：身份色要对得上号，三模型全列）
+  var ZU_HUD_RANGES = ["recent", "today", "7d", "30d"];
+  var ZU_HUD_RANGE_LABEL = { recent: ["最近", "Recent"], today: ["今天", "Today"], "7d": ["7天", "7d"], "30d": ["30天", "30d"] };
+  var ZU_HUD_SLOW_FRAC = 0.8;         // 轮内偏慢门（V4.4 §17.3）：请求速度 < 本轮加权 × 0.8 记橙环，仅可比样本
+  var ZU_HUD_BAR_FRAC = 0.18;         // 内嵌微柱最大高＝绘图区高的 18%（§13 建议 15%–20%）
+  var ZU_HUD_BAR_OPACITY = "0.27";    // 微柱默认不透明度（§13）
   /* 执行阶段固定语义色（文本／符号双编码，色只作第二通道）：完成与生成绿、等待与重试琥珀、思考蓝、工具紫、
    * 子代理蓝、取消／陈旧／空灰、错误红。速度数值本身沿用十档色（band 类），不走这张表；
    * 其余主值（时长、个数）按这张表着色（原型各状态的主值色）。 */
@@ -57,50 +55,22 @@
     ToolSearch: 1, search_files: 1, find_file: 1, file_search: 1, web_search: 1 };
   var ZU_HUD_TOOLS_SKILL = { Skill: 1, skill: 1, load_skill: 1 };
 
-  /* 三态读取（纯函数）：缺键／损坏／其它值一律经典（缺字段用默认、非法算损坏、显式选择才生效）。
-   * 写入只经 zuHudSetMode／zuHudSetLive（JSON.stringify 的 "v4"／false），读取按同一字面量逐字比。 */
-  function zuHudReadMode(raw) { return raw === '"v4"' ? "v4" : "classic"; }
-  /* 实时采样默认开；只有字面量 false 才是关。 */
-  function zuHudReadLive(raw) { return raw !== "false"; }
-  /* 偏好缓存：首次使用时读一次 localStorage（热重载后新一代重读），写入时同步更新——不往 00 的
-   * state 初值里加字段，VM 切片沙箱缺 05 分片时 00 的开机路径不受影响。 */
-  var ZU_HUD_PREF = { at: 0, mode: "classic", live: true };
-  function zuHudPrefs() {
-    if (!ZU_HUD_PREF.at) {
-      ZU_HUD_PREF.at = 1;
-      try {
-        if (typeof localStorage !== "undefined" && localStorage) {
-          ZU_HUD_PREF.mode = zuHudReadMode(localStorage.getItem(ZU_HUD_LS_MODE));
-          ZU_HUD_PREF.live = zuHudReadLive(localStorage.getItem(ZU_HUD_LS_LIVE));
-        }
-      } catch (e) { }
-    }
-    return ZU_HUD_PREF;
-  }
-  function zuHudOn() { return zuHudPrefs().mode === "v4"; }
-  function zuHudLiveOn() { return zuHudPrefs().live; }
-  function zuHudSetMode(mode) {
-    ZU_HUD_PREF.mode = mode === "v4" ? "v4" : "classic";
-    ZU_HUD_PREF.at = 1;
-    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(ZU_HUD_LS_MODE, JSON.stringify(ZU_HUD_PREF.mode)); } catch (e) { }
-    return ZU_HUD_PREF.mode;
-  }
-  function zuHudSetLive(on) {
-    ZU_HUD_PREF.live = !!on;
-    ZU_HUD_PREF.at = 1;
-    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.setItem(ZU_HUD_LS_LIVE, JSON.stringify(ZU_HUD_PREF.live)); } catch (e) { }
-    return ZU_HUD_PREF.live;
-  }
+  /* V4.4 起性能 HUD 是速度格悬停的唯一正式视图（经典速度卡退役，§23）：不再读偏好，
+   * zusage3.hudMode／zusage3.hudLive 旧键残留无害（不读不写＝迁移幂等）。 */
+  function zuHudOn() { return true; }
   /* 每个浮层实例一份的 HUD 运行态（实例一级声明，随实例销毁；不落盘）。 */
   function zuHudState() {
-    return { ring: { t: [], v: [] }, errTurn: "", errCount: 0, errOn: false, errCode: "", errCls: "",
+    return { errTurn: "", errCount: 0, errOn: false, errCode: "", errCls: "",
       banner: null, bannerAt: 0, state: "", since: 0, turnKey: "",
       enrich: "none", enrichReason: "", enrichAt: 0, enrichSid: "", enrichReqAt: 0, enrichData: null,
       enrichNextAt: 0, enrichPending: false,
-      classicHold: false, shownSid: "", model: null,
-      /* V4.1：selId＝正在查看的请求 id（悬停或锁定），lockId＝点击锁定的请求，hoverIdx＝指针命中序号（-1 不在绘图区），
-       * segMode＝耗时构成的范围（turn 所属轮次｜request 请求自身），input＝最近一次装配好的输入（就地重算用） */
-      selId: "", lockId: "", selLock: false, hoverIdx: -1, segMode: "turn", evicted: false, evictedAt: 0, input: null };
+      shownSid: "", model: null,
+      /* V4.1/V4.4：selId＝正在查看的轮次或请求 id（悬停或锁定），lockId＝点击锁定的对象，
+       * hoverIdx＝指针命中序号（-1 不在绘图区），range＝时间尺度（recent/today/7d/30d），
+       * drillId＝正在逐次下钻的轮 id（空＝主趋势），input＝最近一次装配好的输入（就地重算用） */
+      selId: "", lockId: "", selLock: false, hoverIdx: -1, range: "recent", drillId: "",
+      focusModel: "",   // 图例聚焦（§16.4）：悬停/键盘聚焦模型 chips 时高亮含该模型的轮，纯视觉不改统计
+      evicted: false, evictedAt: 0, input: null };
   }
   /* 宿主报错码 → 白名单类别：1302 是宿主源码实锤的限流码（05-chat-error-retry 同源）；其余一律「未知类别」，不猜。 */
   function zuHudErrorClass(code) {
@@ -121,37 +91,57 @@
       hud.errOn = false;
     }
   }
-  /* 采样环：只在有有限非负估值时记点；点间隔不小于 STEP（2Hz），窗口外的点丢弃，总量有界。 */
-  function zuHudRingPush(hud, now, value) {
-    var r = hud && hud.ring;
-    if (!r || typeof value !== "number" || !isFinite(value) || value < 0) return false;
-    var n = r.t.length;
-    if (n && now - r.t[n - 1] < ZU_HUD_RING_STEP_MS) return false;
-    var lo = now - ZU_HUD_RING_MS;
-    while (r.t.length && (r.t[0] < lo || r.t.length >= ZU_HUD_RING_MAX)) { r.t.shift(); r.v.shift(); }
-    r.t.push(now); r.v.push(value);
-    return true;
-  }
-  function zuHudRingClear(hud) {
-    if (hud && hud.ring) { hud.ring.t.length = 0; hud.ring.v.length = 0; }
-  }
-  /* 取最近 windowMs 内的采样，横坐标归一成 0..1，纵轴给原始值域（映射由画图方决定）。 */
-  function zuHudRingSeries(hud, now, windowMs) {
-    var r = hud && hud.ring, win = windowMs > 0 ? windowMs : ZU_HUD_CHART_MS, lo = now - win, pts = [], i;
-    if (!r) return { n: 0, pts: [], min: 0, max: 0, span: win };
-    for (i = 0; i < r.t.length; i++) if (r.t[i] >= lo) break;   // i = 窗口内最早的点（采样按时间有序，从前向后找）
-    var span = i < r.t.length ? Math.min(win, Math.max(ZU_HUD_CHART_MIN_MS, now - r.t[i])) : win;   // 刚开始采时按已采跨度铺满（不短于 10 秒）
-    lo = now - span;
-    for (i = 0; i < r.t.length; i++) {
-      if (r.t[i] < lo) continue;
-      pts.push({ x: span ? (r.t[i] - lo) / span : 0, y: r.v[i] });
+  /* V4.4 主图几何纯函数（VM 切片可直测）---------- */
+  /* Fritsch–Carlson 单调三次保形插值（§11.1）：严格过点、段间不过冲（贝塞尔控制点纵坐标
+   * 夹在两端点之间）、平坦序列保持平坦。输入按 x 升序且互异（调用方过滤非有限值与重复 x）；
+   * 返回每段的贝塞尔控制点（绝对坐标）数组：{cx1,cy1,cx2,cy2,x,y}——画图方把它拼成 C 指令。
+   * 实现是 FC 的 Hermite 变体：相邻割线异号处切线置零；内点切线取相邻割线均值后按 FC 规则
+   * 逐段限幅（幅值 ≤ 该点两侧割线的 3 倍）；端点用割线并限幅。两点与单点由调用方自理
+   * （直线/只画点），n<2 返回 null。 */
+  function zuHudMonotone(pts) {
+    var n = pts.length, i;
+    if (n < 3) return null;
+    var dx = [], dl = [], m = [];
+    for (i = 0; i < n - 1; i++) {
+      dx.push(pts[i + 1].x - pts[i].x);
+      dl.push(pts[i + 1].y - pts[i].y);
+      m.push(dl[i] / dx[i]);
     }
-    return { n: pts.length, pts: pts, min: zuHudMin(pts), max: zuHudMax(pts), span: span };
+    var t = [m[0]];
+    for (i = 1; i < n - 1; i++) {
+      if (m[i - 1] * m[i] <= 0) t.push(0);                 // 极值点：切线水平（保形关键）
+      else {
+        var v = (m[i - 1] + m[i]) / 2;
+        var lim = 3 * Math.min(Math.abs(m[i - 1]), Math.abs(m[i]));   // FC 逐段限幅：骤降后平台不再过冲
+        if (Math.abs(v) > lim) v = (v > 0 ? lim : -lim);
+        t.push(v);
+      }
+    }
+    t.push(m[n - 2]);
+    var lim0 = 3 * Math.abs(m[0]);
+    if (Math.abs(t[0]) > lim0) t[0] = (t[0] > 0 ? lim0 : -lim0);
+    var limN = 3 * Math.abs(m[n - 2]);
+    if (Math.abs(t[n - 1]) > limN) t[n - 1] = (t[n - 1] > 0 ? limN : -limN);
+    var segs = [];
+    for (i = 0; i < n - 1; i++) {
+      var h = dx[i] / 3;
+      segs.push({ cx1: pts[i].x + h, cy1: pts[i].y + t[i] * h,
+        cx2: pts[i + 1].x - h, cy2: pts[i + 1].y - t[i + 1] * h,
+        x: pts[i + 1].x, y: pts[i + 1].y });
+    }
+    return segs;
+  }
+  /* 时间尺度的时间界（§10，本地时区）：today＝今天 00:00 起 24 个小时槽；7d/30d＝含今天在
+   * 内的最近 N 个自然日。返回 { t0, count, stepMs, dayMs }。 */
+  function zuHudRangeAxis(range, now) {
+    var tz = -new Date().getTimezoneOffset() * 60000;
+    var day0 = (now + tz) - ((now + tz) % 86400000) - tz;   // 本地今天 00:00（epoch ms）
+    if (range === "today") return { t0: day0, count: 24, stepMs: 3600000, tz: tz };
+    var count = range === "30d" ? 30 : 7;
+    return { t0: day0 - (count - 1) * 86400000, count: count, stepMs: 86400000, tz: tz };
   }
   function zuHudIsNum(v) { return typeof v === "number" && isFinite(v); }
   function zuHudPos(v) { return zuHudIsNum(v) && v > 0 ? v : 0; }
-  function zuHudMin(pts) { var m = Infinity; for (var i = 0; i < pts.length; i++) if (pts[i].y < m) m = pts[i].y; return pts.length ? m : 0; }
-  function zuHudMax(pts) { var m = -Infinity; for (var i = 0; i < pts.length; i++) if (pts[i].y > m) m = pts[i].y; return pts.length ? m : 0; }
   function zuHudMedian(values) {
     var a = [], i;
     for (i = 0; i < values.length; i++) if (zuHudIsNum(values[i])) a.push(values[i]);
@@ -193,25 +183,6 @@
     if (st && st.complete && st.state === "completedInterrupted") return "cancel";
     if (st && st.complete && st.state === "failed") return "fail";
     return "idle";
-  }
-  /* 子代理活动行：速率新鲜度与精简 chip 同口径（3 秒内的槽位估值才算「生成中」），名称沿用子代理行
-   * tooltip 的同一来源；取不到名称时只给会话 id 尾号。 */
-  function zuHudSubRows(input, maxRows) {
-    var stats = input.stats || {}, sids = Array.isArray(stats.runningSubagents) ? stats.runningSubagents : [];
-    var slots = input.subSlots || {}, list = input.subList || [], now = input.now, rows = [], i, j;
-    for (i = 0; i < sids.length && rows.length < maxRows; i++) {
-      var sid = sids[i], sl = slots[sid] || null;
-      var fresh = !!(sl && zuHudPos(sl.rate) && now - sl.at >= 0 && now - sl.at <= ZU_HUD_SUB_FRESH_MS);
-      var label = "";
-      for (j = 0; j < list.length && !label; j++) {
-        if (list[j] && list[j].sid === sid) label = String(list[j].task || list[j].title || "").trim();
-      }
-      if (!label) label = L("子代理 …", "agent …") + String(sid).slice(-4);
-      if (label.length > 24) label = label.slice(0, 24) + "…";
-      rows.push({ label: label, status: fresh ? L("生成中", "Generating") : L("等待响应", "Waiting"),
-        value: fresh ? L("估 ", "est ") + sl.rate.toFixed(1) + L(" t/s", " t/s") : "—", color: fresh ? "success" : "warning" });
-    }
-    return rows;
   }
   function zuHudClock(ms) {
     if (!zuHudPos(ms)) return "";
@@ -274,6 +245,105 @@
     for (var i = 0; i < items.length; i++) if (items[i].id === id) return i;
     return -1;
   }
+  /* ---------- V4.4 轮次投影（主图每点一轮，§7/§8）---------- */
+  /* 信封 turns（内核轮块，最近 ≤10 个已完成轮，旧 → 新）→ 轮对象。数值缺失显式 null；
+   * preview 是轮内逐次有界预览（≤6，内核确定性摘要），下钻小轮直接可画、大轮如实标记截断。 */
+  function zuHudTurnList(en) {
+    var d = en && en.state === "ready" && en.data ? en.data : null;
+    var list = [], i;
+    var turnsRaw = d && Array.isArray(d.turns) ? d.turns : (d && d.turn ? [d.turn] : []);
+    if (turnsRaw.length) {
+      for (i = 0; i < turnsRaw.length; i++) {
+        var t = turnsRaw[i];
+        if (!t || t.turn_id == null) continue;
+        list.push({
+          id: String(t.turn_id), at: zuHudPos(t.completed_at) || null,
+          tps: zuHudIsNum(t.weighted_tps) && t.weighted_tps >= 0 ? t.weighted_tps : null,
+          min: zuHudIsNum(t.min_tps) ? t.min_tps : null,
+          max: zuHudIsNum(t.max_tps) ? t.max_tps : null,
+          reqs: t.requests | 0, reqEligible: t.req_eligible | 0,
+          spdOut: zuHudPos(t.speed_output_tokens), spdGen: zuHudPos(t.speed_gen_ms),
+          totalOut: zuHudIsNum(t.total_output_tokens) ? t.total_output_tokens : null,
+          ttftP50: zuHudIsNum(t.ttft_p50) ? t.ttft_p50 : null,
+          wallMs: zuHudPos(t.wall_ms) || null,
+          models: Array.isArray(t.models) ? t.models : [],
+          composition: t.composition || null,
+          partial: !!(t.coverage && t.coverage.partial),
+          preview: Array.isArray(t.preview) ? t.preview : [],
+          previewTruncated: !!t.preview_truncated,
+          status: t.status || ""
+        });
+      }
+    }
+    return list;
+  }
+  /* 轮内请求的图点（下钻用）：preview 条目 → {x 等距, y tps, key 模型身份, t 完成时刻, req 引用}。
+   * 无有效速度的请求照常占位（y=null，画「—」点），x 按 completed_at 升序等距铺开。 */
+  function zuHudDrillPoints(turn) {
+    var pts = [], i, n = turn.preview.length;
+    for (i = 0; i < n; i++) {
+      var p = turn.preview[i];
+      pts.push({ x: n > 1 ? i / (n - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null,
+        key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
+        t: zuHudPos(p.at) || null, req: p });
+    }
+    return pts;
+  }
+  /* 时间桶序列（§10）：range=today 用小时桶（今天 00:00 起 24 槽），7d/30d 用日桶（含今天
+   * 的最近 N 天）。缺桶/空桶占位 y=null（断线不补零），有请求无有效速度的桶保留柱。 */
+  function zuHudBucketSeries(buckets, range, now) {
+    var axis = zuHudRangeAxis(range, now);
+    var src = buckets && (range === "today" ? buckets.hours : buckets.days);
+    var byFrom = {}, i;
+    if (Array.isArray(src)) for (i = 0; i < src.length; i++) {
+      var b = src[i];
+      if (b && zuHudIsNum(b.from_ms)) byFrom[b.from_ms] = b;
+    }
+    var pts = [];
+    for (i = 0; i < axis.count; i++) {
+      var from = axis.t0 + i * axis.stepMs;
+      var s = byFrom[from];
+      pts.push({ x: axis.count > 1 ? i / (axis.count - 1) : 1, t: from,
+        y: s && zuHudIsNum(s.weighted_tps) && s.weighted_tps >= 0 ? s.weighted_tps : null,
+        reqs: s ? (s.requests | 0) : 0,
+        eligible: s ? (s.eligible | 0) : 0,
+        out: s ? zuHudPos(s.output_tokens) : 0,
+        gen: s ? zuHudPos(s.gen_ms) : 0,
+        ongoing: !!(s && s.ongoing) || (range === "today" && from + axis.stepMs > now) });
+    }
+    return pts;
+  }
+  /* 窗口均速（§9.4）：当前显示范围的有效请求加权速度＝Σ有效输出÷Σ有效生成窗（轮用
+   * speed_*、桶用 output_tokens/gen_ms），绝不对均速再平均。样本为 0 时 null。 */
+  function zuHudWindowAvg(entries) {
+    var out = 0, gen = 0, i;
+    for (i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (!e) continue;
+      out += zuHudPos(e.out != null ? e.out : e.spdOut);
+      gen += zuHudPos(e.gen != null ? e.gen : e.spdGen);
+    }
+    return gen > 0 ? { tps: Math.round(out * 1000 / gen * 10) / 10, n: entries.length } : null;
+  }
+  /* 混合模型分段环（§14）：按已观测请求数占比；≤4 段＋「其他」汇总；防除零与负数。
+   * 颜色走图例的撞色顺延结果（调用方传 key→color 映射），未知身份给空色由渲染端落灰。 */
+  function zuHudRingSegs(models, colorOf) {
+    var total = 0, i;
+    for (i = 0; i < models.length; i++) total += models[i] && models[i].n > 0 ? models[i].n : 0;
+    if (total <= 0 || models.length < 2) return null;   // 单模型/无计数不画环
+    var sorted = models.slice().sort(function (a, b) { return (b.n | 0) - (a.n | 0); });
+    var segs = [], acc = 0;
+    for (i = 0; i < sorted.length && segs.length < 4; i++) {
+      var n = sorted[i].n | 0;
+      if (n <= 0) continue;
+      var key = (sorted[i].provider_id == null ? "" : String(sorted[i].provider_id)) + "\x1f" +
+        (sorted[i].model_id == null ? "" : String(sorted[i].model_id));
+      segs.push({ key: key, frac: n / total, n: n, color: colorOf ? colorOf(key) : "" });
+      acc += n;
+    }
+    if (acc < total) segs.push({ key: "", frac: (total - acc) / total, n: total - acc, color: "" });
+    return segs;
+  }
   /* 模型身份键与 V3 同一规则（provider\x1fmodel；provider 缺失是空段，与经典速度卡的 mkeys 同键同色），颜色直接
    * 复用 V3 的固定调色板：同身份恒同色，A → B → A 时 A 回到原色。切片的 VM 沙箱里没有 04 分片时颜色为空串（不猜色）。 */
   function zuHudModelKey(it) { return (it.provider || "") + "\x1f" + (it.model || ""); }
@@ -302,13 +372,15 @@
    * 颜色取 V3 的固定映射；V3 是 10 色哈希，两个模型可能撞色（图例与数据点就分不清了）——撞色时按身份键排序，
    * 后者顺延到同一调色板里下一个没用过的颜色。先按谁的顺序只看身份键，所以同一组可见模型的配色是确定的，
    * 不随它们在窗口里谁先出现而变；调色板全用光就维持原色。 */
-  function zuHudLegend(items) {
+  function zuHudLegend(pairs) {
     var seen = {}, list = [], i, key;
-    for (i = 0; i < items.length; i++) {
-      key = zuHudModelKey(items[i]);
+    for (i = 0; i < pairs.length; i++) {
+      var provider = pairs[i] && pairs[i].provider != null ? String(pairs[i].provider) : "";
+      var model = pairs[i] && pairs[i].model != null ? String(pairs[i].model) : "";
+      key = provider + "\x1f" + model;
       if (seen[key]) continue;
       seen[key] = 1;
-      list.push({ key: key, name: items[i].model || L("模型未知", "unknown model"), provider: items[i].provider });
+      list.push({ key: key, name: model || L("模型未知", "unknown model"), provider: provider });
     }
     var shorts = zuHudShortNames(list.map(function (l) { return l.name; }));
     var order = list.map(function (l, k) { return k; }).sort(function (x, y) { return list[x].key < list[y].key ? -1 : list[x].key > list[y].key ? 1 : 0; });
@@ -379,8 +451,10 @@
    * 一分钟以上交给统一格式器（1:08）。同一条请求的几个数字用同一个格式，不打架。 */
   function zuHudDur(ms, time) { return zuHudPos(ms) ? (ms < 60000 ? (ms / 1000).toFixed(1) + "s" : (time(ms) || "")) : null; }
 
-  /* 展示模型：输入 = 实例侧装好的真实视图，输出 = 纯数据（HTML 构造与就地刷新都只读它）。
-   * enrich.state ∈ none｜loading｜ready｜unavailable｜error｜unsupported；只有 ready 时 data 可用。 */
+  /* 展示模型（V4.4 Turn Lens Compact）：输入 = 实例侧装好的真实视图，输出 = 纯数据（HTML
+   * 构造与就地刷新都只读它）。四区信息架构（§04）：顶部摘要、趋势图、图例、本轮耗时——
+   * 常驻三列指标、请求/所属轮次切换与活动列表全部退役；主图每点一轮（时间尺度四档），
+   * 所有状态共用同一根节点同一骨架（§06），进行中状态不替换主图只改顶部语义。 */
   function zuHudModel(input) {
     var langEn = !!(typeof state !== "undefined" && state && state.lang === "en");
     var fmt = input.fmt || {}, now = input.now;
@@ -390,99 +464,202 @@
     var count = typeof fmt.count === "function" ? fmt.count : zuHudStr;
     var en = input.enrich || null, ready = !!(en && en.state === "ready" && en.data);
     var d = ready ? en.data : null;
-    var latest = d && d.latest_request || null, tools = d && d.tools || null;
-    var base = d && d.baseline || null;   // 等待态的首字延迟基准（同组、到现在）
+    var base = d && d.baseline || null;   // 顶层同可比组基线（最近完成轮的相对参考，事后口径）
     var pool = zuHudPool(en), items = pool.items;
-    /* 「锁定滑出窗口」的提示保持一段时间：淘汰那一拍之后面板仍然讲得通为什么回到了最新请求 */
+    var turns = zuHudTurnList(en);
     var evicted = !!input.evicted || (zuHudPos(input.evictedAt) && now - input.evictedAt < ZU_HUD_NOTE_HOLD_MS);
     var sess = input.sess || {}, lastRate = sess.last || null, lt = input.lt || {};
     var sv = input.speedView || null, st = input.stats || null;
-    /* 所选请求（V4.1）：悬停或锁定的那条；没有选择、或它已不在窗口里，就是最新的一条有效请求 */
-    var selIdx = input.selId ? zuHudFindIdx(items, String(input.selId)) : -1;
-    if (selIdx < 0 && items.length) selIdx = items.length - 1;
-    var heroReq = selIdx >= 0 ? items[selIdx] : null;   // 主值与三项指标、基准、耗时构成同源
-    var viewing = !!(heroReq && input.selId && heroReq.id === String(input.selId));   // 正在查看所选请求
-    var heroTps = heroReq ? zuHudPos(heroReq.tps) : 0;
     var running = !!(input.live && st && !st.complete);
-    /* 轮起点只认 tracker 的 startedAt／observedMs；两者都没有时 turnElapsed = -1，时长一律走「—」，不冒充 0.0s */
     var turnStart = running ? (zuHudPos(st.startedAt) || (zuHudPos(st.observedMs) ? now - st.observedMs : 0)) : 0;
     var turnElapsed = turnStart ? Math.max(0, now - turnStart) : -1;
-    var since = zuHudPos(input.since) ? Math.max(0, now - input.since) : -1;   /* 状态起点未知：同上，时长一律「—」 */
+    var since = zuHudPos(input.since) ? Math.max(0, now - input.since) : -1;
     var frameTps = lastRate ? zuHudPos(lastRate.tps) : 0;
-    var frameModel = lastRate && lastRate.model ? String(lastRate.model) : "";
-    var heroModel = heroReq ? heroReq.model : frameModel;
-    var bestTps = heroTps || frameTps;
     var runningSubs = input.runningSubagents | 0;
+    var range = ZU_HUD_RANGES.indexOf(input.range) >= 0 ? input.range : "recent";
+    var drillId = input.drillId || "";
     var key = zuHudDecide(input);
     var live = key !== "idle" && key !== "cancel" && key !== "empty" && key !== "stale";
-    /* 查看历史（悬停或锁定了某条请求）：面板换成完成态的同一套布局；状态标签换成「历史请求／已锁定请求」，
-     * data-zu-hud-state 仍是真实状态（生成中就是生成中），另给 data-zu-hud-view 区分。悬停最新那条不算历史。 */
-    /* 面板讲的就是「所选请求」：锁定的请求上悬停别的请求时显示的是预览的那条（标签「历史请求」），指针移出才回到
-     * 「已锁定请求」。所以「锁定」只认所选请求本身就是锁定的那一条。 */
-    var locked = !!(viewing && input.selLock && heroReq.id === String(input.lockId || input.selId));
-    var histLabel = locked ? L("已锁定请求", "Locked request")
-      : (viewing && selIdx < items.length - 1 ? L("历史请求", "History") : "");
+    /* 选择（§20）：selId 在主图＝轮 id、在下钻＝请求 id；锁定优先、悬停次之、最后最新。
+     * 历史查看换「历史轮次/已锁定」标签；范围或轮池变化导致的失效由实例侧（淘汰/换会话）清。 */
+    var locked = !!(input.selLock && input.selId && input.selId === String(input.lockId || ""));
+    var viewing = !!(input.selId && (drillId ? true : turns.length));
+    var histLabel = locked ? L("已锁定", "Locked") : (viewing ? L("历史轮次", "History") : "");
     var layout = viewing ? "idle" : key, heroKey = viewing ? "idle" : key;
     var m = { state: key, view: viewing ? "history" : "state", color: histLabel ? "info" : (ZU_HUD_PHASE_COLOR[key] || ""),
       label: histLabel || L.apply(null, ZU_HUD_STATE_LABEL[key] || ZU_HUD_STATE_LABEL.idle),
-      title: key === "generate" && !viewing ? L("实时性能", "Live performance") : L("生成性能", "Generation performance"),   /* 与原型一致：只有生成中叫「实时性能」 */
+      title: L("生成性能", "Generation performance"),
       hero: "—", unit: "", bandCls: "", heroColor: "", cap: "", capTone: "", capCls: "", cap2: "", sideV: "", sideL: "", sideTone: "", line2: "", time: "", timeFull: "",
-      scope: "", evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,   // 「性能洞察 ›」入口：设置中心在实例闭包里，由实例侧（07）告知在不在
-      enrich: en ? en.state : "none", enrichReason: en && en.reason || "", metrics: [],
-      chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, cap: "", color: "success" }, body: { kind: "notice", tone: "", text: "" }, note: "" };
-    function metric(label, value) { m.metrics.push({ label: label, value: value == null ? "—" : String(value) }); }
-    /* 速度类主值（band 类）只走十档色；时长、个数类主值按状态色（原型各状态主值色）；「—」不着色 */
-    function setHero(value, unit, bandCls) {
-      m.hero = value; m.unit = unit || ""; m.bandCls = bandCls || "";
-      m.heroColor = value !== "—" && ZU_HUD_HERO_COLOR_STATES[heroKey] ? (ZU_HUD_PHASE_COLOR[heroKey] || "") : "";   /* 带状态色的状态都不带档位类 */
+      modelsLine: [], range: range, drill: !!drillId,
+      scope: "", evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
+      enrich: en ? en.state : "none", enrichReason: en && en.reason || "",
+      chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, lo: 0, hi: 0, avg: null, xLabels: [], selIdx: -1, hovering: false, locked: false, legend: [], color: "success", cap: "", drillTurn: null },
+      body: { kind: "notice", tone: "", text: "" }, note: "" };
+    function setHero(value, unitText, bandCls) {
+      m.hero = value; m.unit = unitText || ""; m.bandCls = bandCls || "";
+      m.heroColor = value !== "—" && ZU_HUD_HERO_COLOR_STATES[heroKey] ? (ZU_HUD_PHASE_COLOR[heroKey] || "") : "";
     }
     function side(value, label) { m.sideV = value || "—"; m.sideL = label; }
-    function activities(limit) {
-      var mainEst = sv && sv.kind === "subagent" && zuHudPos(sv.speedValue);   /* 子代理在跑时主代理若也在出字：合计里含主代理自己的估算 */
-      var rows = [{ label: L("主代理", "Main agent"), status: mainEst ? L("生成中", "Generating") : m.label, color: mainEst ? "success" : "info",
-        value: mainEst ? L("估 ", "est ") + mainEst.toFixed(1) + L(" t/s", " t/s") : (time(turnElapsed) || "—") }]
-        .concat(zuHudSubRows(input, limit));
-      m.body = { kind: "activities", lead: L("当前活动", "Activity"), rows: rows.slice(0, limit),
-        more: Math.max(0, runningSubs + 1 - Math.min(rows.length, limit)), note: L("最多显示 ", "Up to ") + limit + L(" 项", " items") };
-    }
-    function trendChart() {
-      if (!en || en.state === "none" || en.state === "loading") { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("读取请求级趋势…", "Loading request trend…") }; return; }
-      if (!ready) { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("趋势需要性能域的请求级数据", "Trend needs request-level data") }; return; }
-      if (!items.length) { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("暂无生成速度记录", "No generation speed recorded yet") }; return; }
-      var pts = [], lo = Infinity, hi = -Infinity, i, u;   // 点等距铺开（按请求顺序），单点落在最右（它就是「最近」）
-      for (i = 0; i < items.length; i++) {
-        u = items.length > 1 ? i / (items.length - 1) : 1;
-        pts.push({ x: u, y: items[i].tps, key: zuHudModelKey(items[i]) });
-        if (items[i].tps < lo) lo = items[i].tps;
-        if (items[i].tps > hi) hi = items[i].tps;
+    /* 主图（所有状态共用）：先按时间尺度取点，再按选择标出 selIdx。纵轴只按显示点计算
+     * （§12.2 轮内极值不进主图轴）；窗口均速、微柱归一、比例环、逐点标签都在这里算好。 */
+    function fillChart() {
+      var c = m.chart;
+      if (!en || en.state === "none" || en.state === "loading") { c.cap = L("读取性能趋势…", "Loading performance trend…"); return; }
+      if (!ready) { c.cap = L("趋势需要性能域的数据", "Trend needs the performance domain"); return; }
+      var legendKeys = [], seenKey = {}, colorOf = function (k) { return typeof zuHudModelColor === "function" ? zuHudModelColor(k) : ""; };
+      function legendPush(provider, model) {
+        var k = (provider == null ? "" : String(provider)) + "\x1f" + (model == null ? "" : String(model));
+        if (!seenKey[k]) { seenKey[k] = 1; legendKeys.push({ provider: provider, model: model }); }
       }
+      var pts = [], i;
+      var legendColorOf = null;   // 环分段色与点色同源（图例撞色顺延后的结果，§14/HUD 审计 R1-P2）
+      if (range === "recent") {
+        if (!turns.length) { c.cap = L("暂无已完成的轮次", "No completed turns yet"); return; }
+        var drillTurn = null;
+        if (drillId) {
+          for (i = 0; i < turns.length; i++) if (turns[i].id === drillId) drillTurn = turns[i];
+          if (!drillTurn) drillId = "";   // 下钻的轮已滑出窗口：本拍退回主图（实例侧随后清 drillId）
+        }
+        if (drillId) {
+          pts = zuHudDrillPoints(drillTurn);
+        } else {
+          for (i = 0; i < turns.length; i++) {
+            var t = turns[i];
+            pts.push({ x: turns.length > 1 ? i / (turns.length - 1) : 1, y: t.tps, t: t.at,
+              reqs: t.reqs, eligible: t.reqEligible, spdOut: t.spdOut, spdGen: t.spdGen,
+              segs: null, key: null, turn: t });
+            if (t.models.length === 1) {
+              var mo = t.models[0];
+              pts[i].key = (mo.provider_id == null ? "" : String(mo.provider_id)) + "\x1f" + (mo.model_id == null ? "" : String(mo.model_id));
+              legendPush(mo.provider_id, mo.model_id);
+            } else {
+              for (var j = 0; j < t.models.length; j++) legendPush(t.models[j].provider_id, t.models[j].model_id);
+            }
+          }
+        }
+        // 下钻「本轮均速」恒用整轮真值（spdOut/spdGen）；截断时 preview 只作摘要，不拿摘要均速冒充全轮
+        c.avg = drillTurn ? zuHudWindowAvg([{ out: drillTurn.spdOut, gen: drillTurn.spdGen }]) : zuHudWindowAvg(turns);
+      } else {
+        if (!d.buckets) { c.cap = L("聚合数据需要新版性能域（完全重启后可用）", "Aggregates need the newer performance domain (fully restart)"); return; }
+        pts = zuHudBucketSeries(d.buckets, range, now);
+        var any = false;
+        for (i = 0; i < pts.length; i++) if (pts[i].reqs > 0) any = true;
+        if (!any) { c.cap = range === "today" ? L("今天还没有请求", "No requests today") : L("这个范围内还没有请求", "No requests in this range"); return; }
+        legendKeys = [];   // 桶模式统一绿点：图例换「小时/日汇总」提示，不列模型（§10.2）
+        c.avg = zuHudWindowAvg(pts);
+      }
+      var lo = Infinity, hi = -Infinity, maxReqs = 0;
+      for (i = 0; i < pts.length; i++) {
+        var y = pts[i].y;
+        if (zuHudIsNum(y)) { if (y < lo) lo = y; if (y > hi) hi = y; }
+        if (pts[i].reqs > maxReqs) maxReqs = pts[i].reqs;
+        if (pts[i].segs === undefined || pts[i].segs === null) {
+          if (pts[i].turn) pts[i].segs = zuHudRingSegs(pts[i].turn.models, colorOf);
+        }
+      }
+      if (!(hi >= lo)) { lo = 0; hi = 1; }   // 一个有效点都没有：轴留给单点兜底
       var b = zuHudBounds(lo, hi);
-      /* 1 个点也画（真实的单点，不造第二个），不再因「同组可比请求不足」藏掉整条趋势 */
-      m.chart = { mode: "trend", n: items.length, pts: pts, items: items, lo: b.lo, hi: b.hi, min: lo, max: hi, color: "success", cap: "",
-        xStart: zuHudStamp(items[0].at, now), selIdx: selIdx, hovering: input.hoverIdx === selIdx, locked: locked,
-        legend: zuHudLegend(items), truncated: pool.truncated, src: pool.src };
+      var nValid = 0;
+      for (i = 0; i < pts.length; i++) if (zuHudIsNum(pts[i].y)) nValid++;
+      c.mode = drillId && range === "recent" ? "drill" : (range === "recent" ? "turns" : "buckets");
+      c.n = pts.length; c.pts = pts; c.min = lo; c.max = hi; c.lo = b.lo; c.hi = b.hi;
+      c.nValid = nValid;
+      c.maxReqs = maxReqs;
+      c.barsOff = c.mode === "drill";   // 下钻隐藏微柱（§13.3），不改变绘图区几何
+      for (i = 0; i < pts.length; i++) c.pts[i].bar = maxReqs > 0 && c.pts[i].reqs > 0 ? c.pts[i].reqs / maxReqs : null;
+      c.turns = turns; c.range = range;
+      c.drillTurn = c.mode === "drill" ? drillTurn : null;
+      /* 选中序号：主图按轮 id、下钻按请求 id；找不到=-1（面板回落最新） */
+      var selIdx = -1;
+      if (input.selId) {
+        for (i = 0; i < pts.length; i++) {
+          var pid = c.mode === "drill" ? (pts[i].req && String(pts[i].req.id)) : (pts[i].turn && pts[i].turn.id);
+          if (pid === String(input.selId)) { selIdx = i; break; }
+        }
+      }
+      if (selIdx < 0 && pts.length) selIdx = pts.length - 1;
+      if (c.mode === "buckets" && input.hoverIdx >= 0 && input.hoverIdx < pts.length) {
+        selIdx = input.hoverIdx;   // 桶模式无持久选择：悬停即所指（否则任何非末桶 hover 全盲）
+        input.selId = "";
+      }
+      c.selIdx = selIdx;
+      c.locked = locked; c.hovering = input.hoverIdx === c.selIdx;
+      c.xLabels = [];
+      if (c.mode === "buckets") {
+        for (i = 0; i < pts.length; i++) {
+          var dt = new Date(pts[i].t), pad = function (x) { return (x < 10 ? "0" : "") + x; };
+          c.xLabels.push({ x: pts[i].x, text: range === "today" ? pad(dt.getHours()) + ":00"
+            : (dt.getMonth() + 1) + "/" + dt.getDate() });
+        }
+      } else if (c.mode === "turns") {
+        for (i = 0; i < turns.length; i++) c.xLabels.push({ x: pts[i].x, text: zuHudStamp(turns[i].at, now) });
+      } else if (c.mode === "drill" && drillTurn) {
+        for (i = 0; i < pts.length; i++) c.xLabels.push({ x: pts[i].x, text: pts[i].t ? zuHudClock(pts[i].t) : "" });
+      }
+      /* 图例：轮/下钻列窗口内出现过的模型（撞色顺延）；桶模式不列模型（图例左半边仍给均速/请求数） */
+      c.legend = zuHudLegend(legendKeys);
+      c.truncated = pool.truncated;
+      c.src = pool.src;
+      legendColorOf = {};
+      for (i = 0; i < c.legend.length; i++) legendColorOf[c.legend[i].key] = c.legend[i].color;
+      for (i = 0; i < pts.length; i++) {   // 环分段色回填：与图例同一份顺延结果（先建图例再取色）
+        if (pts[i].segs) for (var q = 0; q < pts[i].segs.length; q++) {
+          var sg2 = pts[i].segs[q];
+          if (sg2.key) sg2.color = legendColorOf[sg2.key] || sg2.color;
+        }
+      }
+      c.focusModel = "";
+      if (input.focusModel && c.legend.some(function (l) { return l.key === input.focusModel; })) {
+        c.focusModel = input.focusModel;
+        for (i = 0; i < pts.length; i++) {
+          var ptD = pts[i], has = false;
+          if (c.mode === "drill") has = ptD.key === input.focusModel;
+          else if (ptD.turn) {
+            if (ptD.key === input.focusModel) has = true;
+            else for (var fm = 0; fm < ptD.turn.models.length; fm++) {
+              if ((ptD.turn.models[fm].provider_id == null ? "" : String(ptD.turn.models[fm].provider_id)) + "\x1f" +
+                  (ptD.turn.models[fm].model_id == null ? "" : String(ptD.turn.models[fm].model_id)) === input.focusModel) { has = true; break; }
+            }
+          }
+          pts[i].dim = !has && i !== selIdx;
+        }
+      }
     }
-    function liveChart() {
-      if (!zuHudLiveOn()) { m.chart = { mode: "none", n: 0, pts: [], min: 0, max: 0, color: "success", cap: L("实时采样已关闭", "Live sampling is off") }; return; }
-      var s = input.ring || { n: 0, pts: [], min: 0, max: 0 };
-      if (s.n < 2) { m.chart = { mode: "none", n: s.n, pts: [], min: 0, max: 0, color: "success", cap: L("采样中…", "Sampling…") }; return; }
-      m.chart = { mode: "live", n: s.n, pts: s.pts, min: s.min, max: s.max, color: "success", cap: L("过去 30 秒 · 实时估算（按采样）", "Last 30s · live estimate (per sample)") };
+    fillChart();
+    /* 耗时构成（底部唯一内容区）：历史查看＝所选轮的互斥分桶；进行中＝单段「统计中」的
+     * 部分观测（§21.1 不伪造完整轮耗时，轮结束后由最近完成轮接管）；无数据时给占位说明。 */
+    function fillBody() {
+      var selTurn = null, i;
+      if (m.chart.mode === "drill" && m.chart.drillTurn) selTurn = m.chart.drillTurn;
+      else if (m.chart.selIdx >= 0 && m.chart.turns && m.chart.turns[m.chart.selIdx]) selTurn = m.chart.turns[m.chart.selIdx];
+      else if (m.chart.mode === "buckets" && m.chart.turns && m.chart.turns.length) selTurn = m.chart.turns[m.chart.turns.length - 1];   // 聚合范围：耗时区常驻最近完成轮（§10.2 不把时段累计盖到本轮耗时）
+      if (running) {
+        m.body = { kind: "segment", wallText: time(turnElapsed) || "—", partial: true,
+          segments: [{ key: "running", ms: turnElapsed > 0 ? turnElapsed : 1, color: "faint",
+            label: L("统计中", "counting"), text: time(turnElapsed) || "" }],
+          note: L("本轮进行中，耗时构成在轮结束后更新", "Turn in progress; the breakdown lands when it completes") };
+        return;
+      }
+      if (selTurn && selTurn.composition) {
+        m.body = { kind: "segment", wallText: zuHudDur(selTurn.wallMs, time) || "—",
+          segments: zuHudSegments(selTurn.composition, function (ms) { return zuHudDur(ms, time) || ""; }),
+          partial: selTurn.partial };
+        return;
+      }
+      m.body = { kind: "notice", tone: "", text: !ready ? (en && en.state === "loading" ? L("正在读取请求级明细…", "Loading request-level details…") : L("耗时构成需要性能域的数据", "Breakdown needs the performance domain"))
+        : L("还没有已完成的轮次，暂无耗时构成", "No completed turn yet; no time breakdown") };
     }
-    function unavailableText() {
-      var r = m.enrichReason;
-      if (m.enrich === "none" || m.enrich === "loading") return L("正在读取请求级明细…", "Loading request-level details…");
-      if (r === "restart_required" || r === "unknown_action") return L("请求级明细要等主进程载入性能域（完全退出并重启 ZCode 后可用）", "Request-level details need the performance domain in the main process (fully restart ZCode)");
-      if (r === "remote_scope") return L("远端会话不提供请求级明细", "Request-level details are unavailable for remote sessions");
-      if (r === "unsupported") return L("当前宿主不提供请求级计时", "This host does not provide request-level timing");
-      return L("请求级明细暂不可用", "Request-level details are unavailable right now");
+    function modelsLineOf(turn) {
+      var pairs = [], i;
+      for (i = 0; i < turn.models.length; i++) pairs.push({ provider: turn.models[i].provider_id, model: turn.models[i].model_id });
+      return zuHudLegend(pairs);
     }
-
     if (layout === "empty") {
       m.line2 = L("当前会话还没有可用的计时数据", "No timing data for this session yet");
       m.cap = L("缺失值不当作 0", "Missing values are never shown as 0");
       m.cap2 = sess.remote ? L("远端会话按宿主能力降级", "Remote sessions degrade by host capability") : L("历史能力按宿主降级", "History depends on host capability");
-      metric(L("生成速度", "Speed"), null); metric(L("首字延迟", "TTFT"), null); metric(L("有效输出", "Output"), null);
       m.body = { kind: "notice", tone: "", text: L("完成首次请求后出现。", "Appears after the first request completes.") };
+      m.chart.mode = "none";
       return m;
     }
     if (layout === "stale") {
@@ -490,84 +667,66 @@
       m.line2 = sess.remote_error ? L("远端连接报错", "Remote error") : L("远端连接暂不可用", "Remote unavailable");
       m.cap = staleClock ? L("最后一次有效快照 ", "last valid snapshot ") + staleClock : L("远端数据暂不可用", "remote data unavailable");
       m.cap2 = L("不会用旧值冒充实时", "Old values are never presented as live");
-      metric(L("最后实测", "Last measured"), zuHudTpsText(bestTps)); metric(L("刷新状态", "Refresh"), L("陈旧", "stale")); metric(L("覆盖", "Coverage"), L("部分", "partial"));
       m.time = staleClock;
       m.body = { kind: "notice", tone: "", text: (staleClock ? L("最后一次有效快照 ", "last valid snapshot ") + staleClock + "。" : "") +
         L("请求级明细在远端范围不可用；连接恢复后自动回到实时。", " Request-level details are unavailable for remote scopes; the live view resumes when the connection recovers.") };
+      m.chart.mode = "none";
       return m;
     }
-    if (layout === "fail" || layout === "retry") {   // 只认 layout：查看历史时重试态不劫持面板（同 fail／generate）
+    if (layout === "fail" || layout === "retry") {
       var errLabel = L.apply(null, ZU_HUD_ERROR_LABEL[input.errCls] || ZU_HUD_ERROR_LABEL.unknown), errCode = input.errCode || "";
       m.line2 = L("最近错误 · ", "last error · ") + errLabel + (errCode ? " (" + errCode + ")" : "");
       if (key === "retry") {
         m.cap = L("本轮已从报错恢复，继续运行", "turn resumed after the error");
         m.cap2 = L("退避时间未知", "backoff unknown");
-        setHero(String(input.errCount | 0), L("次重试", "retries"));
+        setHero(String(input.errCount | 0), L("次重试", " retries"));
         side(time(turnElapsed), L("本轮已运行", "turn running"));
-        metric(L("已等待", "Waited"), time(since) || "—");
       } else {
         m.cap = L("宿主报错横幅在场", "host error banner present");
         m.cap2 = L("不推断服务端原因", "server cause not inferred");
         setHero("—", "", "");
-        side(zuHudTpsText(bestTps) || "—", L("最后有效读数", "last valid reading"));
-        var failRetries = latest && latest.status === "error" && zuHudIsNum(latest.retry_count) ? latest.retry_count : null;
-        metric(L("重试次数", "Retries"), failRetries);
+        side(zuHudTpsText(bestTpsOf()) || "—", L("最后有效读数", "last valid reading"));
       }
-      metric(L("本轮请求", "Requests"), zuHudIsNum(lt.requests) ? count(lt.requests) : null);
-      metric(L("最近成功", "Last ok"), heroReq ? zuHudClock(heroReq.at) : (frameTps && lastRate.endedAt ? zuHudClock(lastRate.endedAt) : null));
-      m.time = time(turnElapsed) || "";
-      activities(4);
+      fillBody();
+      m.note = running ? L("主图保持最近轮次趋势", "the trend keeps recent turns") : "";
       return m;
     }
     if (layout === "cancel") {
       m.line2 = L("当前轮由用户取消", "Turn cancelled by the user");
       m.cap = L("取消不计服务端失败", "cancellations are not provider failures");
       m.cap2 = L("已完成的请求留在历史里", "completed requests remain in history");
-      metric(L("最近实测", "Last measured"), zuHudTpsText(bestTps));
-      metric(L("轮耗时", "Turn time"), time(st && st.durationMs) || "—");
-      metric(L("结果", "Result"), L("取消", "cancelled"));
       m.time = zuHudClock(st && st.endedAt);
       m.body = { kind: "notice", tone: "", text: L("取消是独立终态：不进失败率，也不伪造速度。", "Cancelled is its own terminal state: not a failure, and no speed is invented.") };
+      m.chart.mode = m.chart.pts.length ? m.chart.mode : "none";
       return m;
     }
     if (layout === "agent") {
-      /* 活动数来自 tracker 的 runningSubagents（本轮）；「有记录的子代理数」取会话子代理明细的条数（sess.sub.list，
-       * 一条一个已有完成行的子代理任务）——sess.sub.total 是 token 合计，不能当个数用。两者可能重叠
-       * （运行中的子代理此前已完成过别的轮），所以分开展示，不相减凑「已完成」。 */
-      var activeSubs = Math.max(runningSubs, 1), recorded = (input.subList && input.subList.length) | 0;
-      setHero(String(activeSubs), L("活动代理", "active agents"));
-      side(time(turnElapsed), L("本轮耗时", "turn time"));
+      var activeSubs = Math.max(runningSubs, 1);
+      setHero(String(activeSubs), L("个活动代理", " active agents"));
+      side(time(turnElapsed), L("本轮已运行", "turn running"));
       m.line2 = L("主代理与子代理可能同时运行", "main and sub-agents may run concurrently");
       m.cap = L("活动数不是任务完成百分比", "Activity count is not task progress");
-      metric(L("运行中", "Active"), count(activeSubs)); metric(L("本轮耗时", "Turn time"), time(turnElapsed) || "—");
-      metric(L("有记录的子代理", "Recorded agents"), count(recorded));
-      activities(4);   /* 主加子至多 4 项（规格 §8、原型 hud-agent：最多显示 4 项） */
+      fillBody();
       return m;
     }
     if (layout === "tool" || layout === "toolgroup" || layout === "skill") {
       var clsKey = key === "skill" ? "skill" : key === "toolgroup" ? (sv.groupKind === "terminal" ? "terminal" : "search") : zuHudToolClassOf(sv.toolName);
       var clsLabel = L.apply(null, ZU_HUD_TOOL_CLASS_LABEL[clsKey] || ZU_HUD_TOOL_CLASS_LABEL.other);
       var kindLabel = key === "toolgroup" ? L("工具组", "tool group") : key === "skill" ? L("技能", "skill") : L("工具", "tool");
-      var hist = tools && tools[clsKey] ? zuHudPos(tools[clsKey].p50_ms) : 0, el = zuHudPos(sv.elapsedMs), longRun = el > 120000;
-      setHero(el ? time(el) || "—" : "—", "", "");   /* 工具刚起跑、宿主还没写 startedAt（无计时面）：经过时间留「—」 */
-      m.line2 = (kindLabel === clsLabel ? clsLabel : kindLabel + " · " + clsLabel) + L(" · 仅显示脱敏类别", " · class only");   /* 技能的类别名就是「技能」，不重复 */
+      var hist = d && d.tools && d.tools[clsKey] ? zuHudPos(d.tools[clsKey].p50_ms) : 0, el = zuHudPos(sv.elapsedMs), longRun = el > 120000;
+      setHero(el ? time(el) || "—" : "—", "", "");
+      m.line2 = (kindLabel === clsLabel ? clsLabel : kindLabel + " · " + clsLabel) + L(" · 仅显示脱敏类别", " · class only");
       m.cap = longRun ? L("本次工具运行较长", "long tool run") : L("工具在跑不代表卡死", "a running tool is not a hang");
-      m.cap2 = hist ? L("同类历史中位 ", "class median ") + time(hist) + (el > hist * 3 ? L(" · 本次偏长", " · longer than usual") : "")
-        : (ready ? "" : unavailableText());
-      metric(L("本轮工具", "Tools this turn"), zuHudIsNum(lt.tool_calls) ? count(lt.tool_calls) : null);
-      metric(L("活动工具", "Active"), "1");
-      metric(L("历史中位", "Median"), hist ? time(hist) : null);
-      m.body = { kind: "notice", tone: "warning", text: L("工具在跑不等于卡死；等它结束或由你手动停止。", "A running tool is not a hang; wait for it or stop it yourself.") };
+      m.cap2 = hist ? L("同类历史中位 ", "class median ") + time(hist) + (el > hist * 3 ? L(" · 本次偏长", " · longer than usual") : "") : "";
+      fillBody();
       return m;
     }
     if (layout === "think") {
       setHero(time(since) || "—", "", "");
       m.line2 = L("宿主已提供推理行", "host reports reasoning");
       m.cap = L("未收到可见输出", "no visible output yet");
-      side(zuHudTpsText(bestTps) || "—", L("最近实测", "last measured"));
-      metric(L("思考经过", "Thinking for"), time(since) || "—"); metric(L("首可见字", "First visible"), "—");
-      metric(L("最近实测", "Last measured"), zuHudTpsText(bestTps));
-      m.body = { kind: "notice", tone: "", text: L("思考态只来自宿主的推理行；没有推理行时记为等待。", "The thinking state comes only from host reasoning rows; otherwise it is reported as waiting.") };
+      side(zuHudTpsText(bestTpsOf()) || "—", L("最近实测", "last measured"));
+      fillBody();
       return m;
     }
     if (layout === "generate") {
@@ -575,77 +734,97 @@
       setHero(est ? num(est, true) : "—", est ? L("估算 t/s", "est t/s") : "", sv && sv.cls || "");
       m.cap = L("实时字符估算 · 非最终实测", "live character estimate · not final");
       var reqN = input.sameTurn && zuHudIsNum(lt.requests) ? lt.requests + 1 : 0;
-      m.line2 = (heroModel || L("模型未知", "unknown model")) + (reqN ? L(" · 本轮第 ", " · request #") + reqN + L(" 次请求", " this turn") : L(" · 本轮进行中", " · turn in progress"));
+      m.line2 = (frameModelOf() || L("模型未知", "unknown model")) + (reqN ? L(" · 本轮第 ", " · request #") + reqN + L(" 次请求", " this turn") : L(" · 本轮进行中", " · turn in progress"));
       if (turnElapsed >= 0) side(time(turnElapsed), L("本轮已运行", "turn running"));
-      var c2t = zuHudPos(input.c2t), chars = st ? zuHudPos(st.totalCharacters) : 0;
-      metric(L("本次已输出", "Output so far"), chars && c2t ? "≈" + tok(Math.round(chars / c2t)) : null);
-      metric(L("本轮请求", "Requests"), reqN || (zuHudIsNum(lt.requests) ? count(lt.requests) : null));
-      metric(L("活跃子代理", "Sub-agents"), count(runningSubs));
-      liveChart();
-      activities(4);
+      fillBody();
       if (!band) m.note = L("估算值无效，不判速度档", "estimate is invalid; no speed band");
       return m;
     }
     if (layout === "wait") {
       setHero(time(since) || "—", "", "");
-      side(zuHudTpsText(bestTps) || "—", L("上次结果", "last result"));
-      m.line2 = (heroModel || L("模型未知", "unknown model")) + L(" · 尚无首字", " · no first token yet");
+      side(zuHudTpsText(bestTpsOf()) || "—", L("上次结果", "last result"));
+      m.line2 = (frameModelOf() || L("模型未知", "unknown model")) + L(" · 尚无首字", " · no first token yet");
       var ttP50 = base && base.ttft_ms ? zuHudPos(base.ttft_ms.p50) : 0, ttP90 = base && base.ttft_ms ? zuHudPos(base.ttft_ms.p90) : 0;
       if (ttP90 && since > ttP90) {
-        m.note = L("已超过同组首字延迟 P90（", "exceeds the same-group TTFT P90 (") + zuHudSec(ttP90) + "）";
         m.cap = L("超过历史 TTFT P90（", "above the historical TTFT P90 (") + zuHudSec(ttP90) + "）"; m.capTone = "warning";
       } else {
         m.cap = L("等待原因无法确定", "the cause of waiting is unknown");
       }
-      metric(L("本次等待", "Waited"), time(since) || "—");
-      metric(L("历史中位", "TTFT median"), ttP50 ? zuHudSec(ttP50) : null);
-      metric(L("历史 P90", "TTFT P90"), ttP90 ? zuHudSec(ttP90) : null);
-      m.body = { kind: "notice", tone: "warning", text: m.note ? m.note + L("。无法确定具体等待原因。", ". The cause cannot be determined.") : L("等待原因无法确定；不把等待等同于思考。", "The cause of waiting is unknown; waiting is not treated as thinking.") };
-      m.note = "";   // 这句已经在 cap 与正文里各说一次，不再进顶部的提示行
+      m.cap2 = "";
+      fillBody();
       return m;
     }
-    /* 最近完成（idle）——查看历史时也走这一套：所有数字同取所选请求，会话均速不随选择变化 */
-    var heroBand = heroTps ? tpsBand(heroTps) : (frameTps ? tpsBand(frameTps) : null);
-    setHero(bestTps ? bestTps.toFixed(1) : "—", bestTps ? L(" t/s", " t/s") : "", heroBand ? heroBand.cls : "");
-    m.cap = heroBand ? tpsBandText(heroBand) : (ready ? (latest && !items.length ? L("最近一次请求没有有效生成窗口", "latest request has no valid generation window")
-      : L("暂无有效请求", "no valid request yet")) : unavailableText());
-    if (heroBand) m.capCls = heroBand.cls;   // 档位文字与主值同一个速度色（设计图）
-    /* 同模型基准（按所选请求自己的时刻往回看）：够门槛才谈相对中位——与中位差 5% 以上给箭头和百分比，5% 以内算持平；
-     * 不够门槛就如实说，不拿别的模型顶替，也不把「持平」说成「样本不足」 */
-    var bP50 = heroReq && heroReq.baseline ? zuHudPos(heroReq.baseline.tps_p50) : 0, pct = bP50 && heroTps ? zuHudPct(heroTps, bP50) : null;
-    if (pct != null && Math.abs(pct) >= 0.05) side((pct > 0 ? "↑" : "↓") + Math.abs(pct).toFixed(1) + "%", L("较同模型中位速度", "vs same-model median"));
-    else if (pct != null) { side(L("持平", "on par"), L("较同模型中位速度", "vs same-model median")); m.sideTone = "dim"; }
-    else if (heroTps) { side(L("基准建立中", "Building baseline"), L("同模型样本不足", "too few same-model samples")); m.sideTone = "dim"; }   // 主值本身有效才谈基准
-    m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
-    m.line2 = heroModel || L("模型未知", "unknown model");
-    m.time = heroReq ? (zuHudStamp(heroReq.at, now) ? zuHudStamp(heroReq.at, now) + L(" · ", " · ") : "") + L("请求 ", "request ") + (selIdx + 1) + "/" + items.length : "";
-    m.timeFull = heroReq && heroReq.at ? new Date(heroReq.at).toLocaleString() : "";
-    trendChart();
-    metric(L("首字延迟", "TTFT"), heroReq ? (heroReq.ttftMs ? zuHudDur(heroReq.ttftMs, time) : "—") : null);
-    metric(L("生成耗时", "Generation"), heroReq && heroReq.genMs ? zuHudDur(heroReq.genMs, time) : null);
-    metric(L("有效输出", "Output"), heroReq && heroReq.outputTokens != null ? zuHudTokText(heroReq.outputTokens, tok) : null);
-    /* 耗时构成：范围由人选（默认所属轮次），内容跟着所选请求走；同一轮的请求看到同一份整轮构成 */
-    m.scope = input.segMode === "request" ? "request" : "turn";
-    var blk = null;
-    if (heroReq && heroReq.turnId) blk = pool.turns[heroReq.turnId] || null;
-    else if (heroReq && !heroReq.turnId && selIdx === items.length - 1 && pool.src === "trend" && d && d.turn) blk = d.turn;   // 旧信封：样本不带轮 id，最近一条配信封里的最近一轮
-    if (m.scope === "turn") {
-      /* 两种范围的时长同一个格式（zuHudDur：一分钟内一位小数，以上走统一格式器），与上面三项指标不打架 */
-      var dur = function (ms) { return zuHudDur(ms, time) || ""; };
-      if (blk && blk.composition) m.body = { kind: "segment", wallText: dur(blk.wall_ms) || "—", segments: zuHudSegments(blk.composition, dur), partial: !!(blk.coverage && blk.coverage.partial) };
-      else m.body = { kind: "notice", tone: "", text: !ready ? unavailableText() : (!heroReq ? (latest ? L("最近一次请求没有有效生成窗口", "latest request has no valid generation window")
-        : L("还没有有效的请求，暂无耗时构成", "No valid request yet; no time breakdown")) : (!heroReq.turnId ? L("这条请求没有所属轮次的记录", "This request has no turn record")
-        : L("所属轮次还没有耗时构成（轮未结束或宿主没有记录）", "No time breakdown for this request's turn yet (turn still running or not recorded)"))) };
+    /* 最近完成（idle）——查看历史（悬停/锁定轮或请求）也走这一套：数字同取所选对象 */
+    fillBody();
+    var chart = m.chart, selPt = chart.selIdx >= 0 ? chart.pts[chart.selIdx] : null;
+    var selTurn = chart.mode === "drill" ? chart.drillTurn : (selPt && selPt.turn ? selPt.turn : null);
+    var selReq = chart.mode === "drill" && selPt ? selPt.req : null;
+    if (selReq) {
+      var rTps = zuHudPos(selReq.tps);
+      var rBand = rTps ? tpsBand(rTps) : null;
+      setHero(rTps ? rTps.toFixed(1) : "—", rTps ? L(" t/s", " t/s") : "", rBand ? rBand.cls : "");
+      if (rBand) { m.cap = tpsBandText(rBand); m.capCls = rBand.cls; }
+      m.line2 = (selReq.model_id || L("模型未知", "unknown model")) + L(" · 单次请求", " · single request");
+      m.time = (zuHudStamp(selReq.at, now) ? zuHudStamp(selReq.at, now) + L(" · ", " · ") : "") + L("请求 ", "request ") + (chart.selIdx + 1) + "/" + chart.n;
+      m.timeFull = selReq.at ? new Date(selReq.at).toLocaleString() : "";
+      m.modelsLine = chart.legend.slice(0, 1);
+      side("—", L("单次请求无轮内波动", "no intra-turn spread"));
+    } else if (selTurn) {
+      var heroTps = selTurn.tps;
+      var heroBand = heroTps ? tpsBand(heroTps) : null;
+      setHero(heroTps ? heroTps.toFixed(1) : "—", L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
+      if (heroBand) { m.cap = tpsBandText(heroBand); m.capCls = heroBand.cls; }
+      else m.cap = ready ? (selTurn.reqs > 0 ? L("本轮没有可比的速度样本", "no comparable speed samples this turn") : "") : "";
+      /* 右侧：混合轮「N 个模型 · 不比较」；单模型轮＝与顶层同组历史基线的相对（事后口径，
+       * 只对同模型成立；样本不足只藏百分比不藏曲线，§9.5） */
+      if (selTurn.models.length > 1) {
+        side(String(selTurn.models.length) + L(" 个模型", " model(s)"), L("混合模型 · 不比较", "mixed models · not compared"));
+      } else if (heroTps && base && base.tps && zuHudPos(base.tps.p50) && selTurn.models.length === 1 &&
+                 String(selTurn.models[0].model_id) === String(d && d.trend && d.trend.group && d.trend.group.model_id || selTurn.models[0].model_id)) {
+        var pct = zuHudPct(heroTps, zuHudPos(base.tps.p50));
+        if (pct != null && Math.abs(pct) >= 0.05) side((pct > 0 ? "↑" : "↓") + Math.abs(pct).toFixed(1) + "%", L("较同模型历史", "vs same-model history"));
+        else if (pct != null) { side(L("持平", "on par"), L("较同模型历史", "vs same-model history")); m.sideTone = "dim"; }
+        else side("—", L("基准建立中", "baseline building"));
+      } else if (selTurn.models.length === 1) {
+        side(selTurn.models[0].model_id || L("模型未知", "unknown model"), L("单模型轮", "single-model turn"));
+      }
+      m.line2 = "";
+      m.modelsLine = modelsLineOf(selTurn);
+      m.time = (zuHudStamp(selTurn.at, now) ? zuHudStamp(selTurn.at, now) + L(" · ", " · ") : "") +
+        L("本轮 ", "turn · ") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
+      m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";
+      m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
+    } else if (chart.mode === "buckets" && chart.avg) {
+      /* 聚合范围（今天/7天/30天）：主值＝窗口加权均速，右侧＝范围请求合计；点级信息交给 Hover（§10.2） */
+      setHero(chart.avg.tps.toFixed(1), L("窗口均速 t/s", "window avg t/s"), tpsBand(chart.avg.tps) ? tpsBand(chart.avg.tps).cls : "");
+      var reqSum = 0, k2;
+      for (k2 = 0; k2 < chart.pts.length; k2++) reqSum += chart.pts[k2].reqs | 0;
+      side(String(reqSum), L("范围内请求", "requests in range"));
+      m.line2 = zuHudRangeLabel(range) + L(" · 小时聚合", range === "today" ? " · hourly" : " · daily");
+      m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
+      var band2 = tpsBand(chart.avg.tps);
+      if (band2) { m.cap = tpsBandText(band2); m.capCls = band2.cls; }
     } else {
-      var rq = zuHudRequestSegments(heroReq, function (ms) { return zuHudDur(ms, time); });
-      if (rq) m.body = { kind: "segment", wallText: rq.wall, segments: rq.segments, partial: rq.partial, note: rq.note };
-      else m.body = { kind: "notice", tone: "", text: ready ? L("这条请求没有可用的计时", "No usable timing for this request") : unavailableText() };
+      setHero("—", "", "");
     }
-    if (evicted) m.note = L("已锁定的请求超出趋势窗口，已回到最近请求", "the locked request left the trend window; back to the latest");
-    else if (ready && latest && heroReq && latest.id !== heroReq.id && !viewing) m.note = L("最近一次请求没有有效速度，显示的是上一次有效请求", "the latest request has no valid speed; showing the previous valid one");
-    if (ready && latest && !heroReq) m.note = L("最近一次请求没有有效生成窗口", "latest request has no valid generation window");
-    if (!evicted && ready && latest && zuHudIsNum(latest.retry_count) && latest.retry_count > 0 && (!heroReq || latest.id === heroReq.id)) m.note = L("最近一次请求经历 ", "latest request went through ") + latest.retry_count + L(" 次重试", " retries");
+    if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note)
+      m.note = L("预览最近 ", "previewing the most recent ") + chart.drillTurn.preview.length + L(" 次请求（完整记录按需读取）", " requests of this turn (bounded preview)");
+    if (evicted) m.note = L("已锁定的轮次超出趋势窗口，已回到最近轮次", "the locked turn left the trend window; back to the latest");
+    else if (ready && !selTurn && !selReq && turns.length) m.note = "";
+    if (ready && latestNoteOf()) m.note = latestNoteOf();
     return m;
+
+    function bestTpsOf() {
+      var t = turns.length ? zuHudPos(turns[turns.length - 1].tps) : 0;
+      return t || frameTps;
+    }
+    function frameModelOf() { return lastRate && lastRate.model ? String(lastRate.model) : (items.length ? items[items.length - 1].model : ""); }
+    function latestNoteOf() {
+      var latest = d && d.latest_request || null;
+      if (!latest) return "";
+      if (zuHudIsNum(latest.retry_count) && latest.retry_count > 0) return L("最近一次请求经历 ", "latest request went through ") + latest.retry_count + L(" 次重试", " retries");
+      return "";
+    }
   }
   function zuHudBlank() { return ""; }
   function zuHudStr(v) { return v == null ? "—" : String(v); }

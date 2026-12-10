@@ -52,8 +52,7 @@ RULES = [
      "pattern": r"addEventListener\(\s*['\"]resize['\"]", "title": "浮层 resize 监听不得新增（只许减少）", "origin": "rule-overlay-ui-06-146"},
     {"id": "CV-05", "kind": "forbid", "globs": ROTATOR, "strip_comments": True, "pattern": r"requestAnimationFrame",
      "title": "轮播动画由定时器驱动，被遮挡窗口里 rAF 会冻结，分片不得使用", "origin": "rule-overlay-ui-08-76"},
-    {"id": "CV-06", "kind": "forbid", "globs": ["src/overlay/04-speed-v3-heat.js"], "strip_comments": True,
-     "pattern": r"max-width:\s*[\d.]+-0\.(?:1|0001)px", "title": "边界写法用范围查询，不用 N-0.1px 这类留缝写法", "origin": "rule-overlay-ui-10-35"},
+    
     {"id": "CV-07", "kind": "forbid", "globs": [SHARDS], "strip_comments": True, "pattern": r"\.handle\.store\b",
      "title": "读桥状态一律走 handleSnapshot，不直读 bridge.handle.store", "origin": "rule-overlay-ui-05-68；rule-tests-13-95"},
     {"id": "CV-08", "kind": "forbid", "globs": [SHARDS], "except": ["src/overlay/11-instance-toolbar-chips.js"], "strip_comments": True,

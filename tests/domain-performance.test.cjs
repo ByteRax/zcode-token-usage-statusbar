@@ -107,7 +107,7 @@ test("perf-snapshot spawns; perf-<其它> → unsupported/unknown_action without
   const envJ = runHandlers({});
   await envJ.call(reqS({ requestId: "j1", junk: "drop", url: "http://evil", sql: "drop table", v: 9, requestId2: 1 }));
   assert.equal(envJ.spawns.length, 1, "未知顶层键忽略");
-  assert.deepEqual(JSON.parse(envJ.spawns[0].args[4]), { session_id: "sess_abc" }, "杂键进不了 spawn 参数");
+  assert.deepEqual(JSON.parse(envJ.spawns[0].args[4]), { session_id: "sess_abc", tz_offset_min: 0 }, "杂键进不了 spawn 参数（tz_offset_min 为 V4.4 固定注入项，缺省 0）");
 });
 
 /* ---------- spawn 参数整串断言 ---------- */
@@ -117,7 +117,7 @@ test("spawn argv is exactly pa.pre + [-B, ZUSAGE, perf, snapshot, JSON({session_
   assert.equal(env.spawns.length, 1);
   const s = env.spawns[0];
   assert.equal(s.py, "py-fixture", "exe = pythonArgv().exe");
-  assert.deepEqual(Array.from(s.args), ["-B", ZUSAGE, "perf", "snapshot", JSON.stringify({ session_id: "sess_argv_1" })], "整串断言：pre + [-B, ZUSAGE, perf, snapshot, 单 JSON 位置参数]");
+  assert.deepEqual(Array.from(s.args), ["-B", ZUSAGE, "perf", "snapshot", JSON.stringify({ session_id: "sess_argv_1", tz_offset_min: 0 })], "整串断言：pre + [-B, ZUSAGE, perf, snapshot, 单 JSON 位置参数（V4.4 起带 tz_offset_min，缺省 0）]");
   assert.deepEqual(plain(s.opts), { windowsHide: true }, "选项只有 windowsHide，无 shell（vm realm 对象经 plain 转宿主再比）");
 });
 
@@ -368,7 +368,7 @@ test("e2e: a real python child relays a valid envelope through spawn/pipe/JSON i
   const res = await env.send({ action: "perf-snapshot", requestId: "e2e-1", sessionId: "sess_e2e_1" });
   assert.deepEqual(plain(res), {
     ok: true, requestId: "e2e-1", sessionId: "sess_e2e_1",
-    perf: { v: 1, ok: true, op: "snapshot", echo_args: ["perf", "snapshot", JSON.stringify({ session_id: "sess_e2e_1" })], session_id: "sess_e2e_1" },
+    perf: { v: 1, ok: true, op: "snapshot", echo_args: ["perf", "snapshot", JSON.stringify({ session_id: "sess_e2e_1", tz_offset_min: 0 })], session_id: "sess_e2e_1" },
   }, "真实子进程的 argv 证明单 JSON 位置参数契约；信封经管道原样到达 perf");
 });
 

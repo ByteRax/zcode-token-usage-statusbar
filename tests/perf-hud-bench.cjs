@@ -34,18 +34,17 @@ const { execFileSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf('--' + name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : dflt; };
-const MODE = opt('mode', 'v3');
+const MODE = 'hud';   // V4.4：HUD 是唯一正式视图（§23），v3 模式随经典卡退役
 const SMOKE = args.includes('--smoke');
 const WARMUP = 5;
 const RUNS = SMOKE ? 1 : Math.max(1, Number(opt('runs', 60)) | 0);
 const IDLE_MS = Math.max(0, Number(opt('idle-ms', 10000)) | 0);
 const HOVER_DELAY = Math.max(0, Number(opt('hover-delay', 0)) | 0);
-if (MODE !== 'v3' && MODE !== 'hud') { console.error('--mode 只认 v3 或 hud'); process.exit(2); }
 if (opt('chrome', '') !== '') process.env.ZUSAGE_TEST_CHROME = opt('chrome', '');
 
 const REPO = path.join(__dirname, '..');
 const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
-const SEL = MODE === 'hud' ? '.zu-perf-hud' : '.zu-sv3-root';
+const SEL = '.zu-perf-hud';
 const SPEED_CELL = '#pane-a .zusage-root .it.zu-speed';
 const VISIBLE_FN = `(() => { for (const el of document.querySelectorAll(${JSON.stringify(SEL)})) {
   const r = el.getBoundingClientRect(), cs = getComputedStyle(el);

@@ -63,15 +63,8 @@ test('render() guards shared state.data against bare fallback frames (v262)', ()
     'render 首行不得盲写 state.data（空对象兜底会抹掉轮表）');
 });
 
-// compact chip：V2 整卡由 tpsChipTipHTML 经 spdRebuildOr 生成，不再恒走旧 speedCardHTML。
-test('compact tps chip tip routes to the V2 card when history is present', () => {
-  const fn = source.slice(source.indexOf('    function tpsChipTipHTML(t) {'),
-    source.indexOf('      /* 状态条摘要'));
-  assert.match(fn, /spd3RebuildOr\(t && t\.speedHistory/,
-    '精简 chip 必须用统一轮表走 V3（v384 起），而不是无条件调用旧 speedCardHTML');
-  assert.match(fn, /if \(cv2\) return cv2\(/,
-    'V2 生成成功时直接返回整卡，不追加旧状态条摘要');
-});
+// V4.4 §23：经典速度卡（V3 整卡）退役——chip 浮层的 V3 路由用例随分片一并移除；
+// HUD 判不了时 chip 走 V2 摘要卡回退（速度格链 07 同款）。
 
 test('tpsTip has V2 tab / bar hover delegation without extra global listeners (v272: dimension removed)', () => {
   const block = source.slice(source.indexOf('  var tpsTip = document.createElement("div");'),
