@@ -768,6 +768,19 @@ print(json.dumps(operations))
             self.hook()
         self.assertFalse(self.installer.injected_status(self.pi), "旧版本排定的卸载收尾后被自动装回了")
 
+    def test_session_start_does_not_backfill_optout_from_a_stale_removal(self):
+        # 排定后归档被官方升级重写（来源戳失效）：这份卸载待收尾包已作废，不据它补写豁免标记——
+        # 补写只认对当前归档仍然有效的待收尾包（review B 的变异 M8）。
+        self._stage_removal_while_client_runs()
+        self.installer.optout_marker(self.runtime).unlink()
+        self.write_asar(self.asar, entry=b"console.log('official upgrade');\n" * 40)
+        self.assertEqual(self.pi.pending_operation(), "remove")   # sidecar 还在，只看操作名会被骗
+        with mock.patch.object(self.pi, "client_running", return_value=True), \
+                mock.patch.object(self.installer, "_revive_orphan_pending"), \
+                mock.patch.object(self.pi, "launch_monitor"):
+            self.hook()
+        self.assertFalse(self.installer.optout_marker(self.runtime).exists())
+
     def test_failed_removal_without_staged_package_writes_no_optout(self):
         # 只有「卸载已受理」（当场完成或有效待收尾包已排定）才写豁免标记；读不到归档等真失败照旧不写。
         os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
