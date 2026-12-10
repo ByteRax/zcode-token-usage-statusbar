@@ -261,6 +261,28 @@ test("chart project paths preserve spaces and exact identity across detail views
   }
 });
 
+test("usage-detail: ua 统一范围能力键 — true 透传 spawn body，false/null 归一缺席，非布尔 bad_request（Issue #862 P2）", async () => {
+  for (const [raw, want] of [[true, true], [false, undefined], [null, undefined]]) {
+    const env = runHandlers({});
+    void env.call({ action: "usage-detail-requests", requestId: "u", view: "requests",
+                    scope: { kind: "session", sessionId: "s1" }, ua: raw });
+    assert.equal(env.spawns.length, 1, String(raw));
+    const arg = JSON.parse(env.spawns[0].args[3]);
+    assert.equal(arg.ua, want, String(raw));
+    assert.equal("ua" in arg, want === true, String(raw) + "：legacy 请求 body 不带 ua 键");
+    env.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV));
+    env.spawns[0].child.emit("close", 0);
+    await env.settle();
+  }
+  for (const ua of ["true", 1, 0, {}, []]) {
+    const env = runHandlers({});
+    void env.call({ action: "usage-detail-overview", requestId: "ub", view: "overview",
+                    scope: { kind: "session", sessionId: "s1" }, ua });
+    assert.equal(env.spawns.length, 0, String(ua));
+    assert.deepEqual(env.deliveries.map(plain), [{ requestId: "ub", result: BAD_REQUEST }]);
+  }
+});
+
 test("usage-detail: payload over 4KB → bad_request without spawn (gate on usageDetailLocal, defense in depth)", async () => {
   const env = runHandlers({});
   await env.sandbox.usageDetailLocal({ requestId: "big" }, env.target, '{"view":"requests","pad":"' + "x".repeat(5000) + '"}', "local:session:s");

@@ -85,6 +85,12 @@ var ZU_TOKENS = {
     low: { light: "#985209", dark: "#f1b35c" },
     vlow: { light: "#a62b25", dark: "#ed8b81" }
   },
+  /* Issue #862 主/子代理归属双色（Usage Inspector 3.2；纯常量表，同 cache 族，
+   * 不进 zuUiDecl）。只表达归属分区，不与模型色/速度档色/缓存档位混用。 */
+  agent: {
+    main: { light: "#71869e", dark: "#93a5ba" },
+    child: { light: "#7864c4", dark: "#a99bf0" }
+  },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {
     "fs-2xs": "var(--text-ui-2xs,calc(var(--ui-font-size,14px) - 5px))",
