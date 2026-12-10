@@ -17,7 +17,7 @@ thunder 95/96/99（雨线+小区域静态闪电图标，不闪全屏）→ snow 
 
 ## 3. 环境渲染器预算（05-pet-env-fx）
 
-同窗口至多 1 层（模块槽位，第二实例 layer-busy）；帧率空闲 ≤30fps / 工作 ≤15fps；粒子 local ≤24 / window ≤64、工作档 ≤1/3（thunder 减半、frost ≤16、fog 零粒子）；DPR ≤2、backing ≤2M；reduced-motion 恒静态；hidden/失焦停拍（rAF 停车，update/resize 拉起）；连续 >50ms×3 长帧降静态、稳定 30s 迟滞恢复；每帧不读布局（几何缓存+单 ResizeObserver）；pointer-events:none、aria-hidden、不改窗口 z-order/bounds/焦点；dispose 全清 rAF/observer/canvas/槽位。dayNight（本地墙钟太阳/月亮摆件）与天气独立维度同 scene；scope=off 只禁天气层不禁合法昼夜。场景色值只登记 00-ui-a ZU_TOKENS.color（host:null 场景装饰色），分片零散落色。
+同窗口至多 1 层（模块槽位，第二实例 layer-busy）；帧率空闲 ≤30fps / 工作 ≤15fps；粒子 local ≤24 / window ≤64、工作档 ≤1/3（thunder 减半、frost ≤16、fog 零粒子）；DPR ≤2、backing ≤2M；reduced-motion 恒静态；hidden/失焦停拍（rAF 停车，update/resize 拉起）；连续 >50ms×3 长帧降静态、稳定 30s 迟滞恢复；每帧不读布局（几何缓存+单 ResizeObserver）；pointer-events:none、aria-hidden、不改窗口 z-order/bounds/焦点；dispose 全清 rAF/observer/canvas/槽位。本层只画天气（v729 起昼夜像素摆件回归 05-pixel-mascot 独立 DOM 道具链：十一款按时段池轮换＋点击换款＋拖拽记忆，开关唯一权威＝environment.dayNight；日月圆点退役，env-sun/env-moon 场景色仅存留注册）。场景色值只登记 00-ui-a ZU_TOKENS.color（host:null 场景装饰色），分片零散落色。
 
 ## 4. 验证
 

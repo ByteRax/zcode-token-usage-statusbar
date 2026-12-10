@@ -121,8 +121,9 @@ const GOLD_FORMS = {
     'var(--color-usage-chart-6,#42c8c8)',
   ],
   'c-accent': [
-    /* P7/X14：唯一 `var(--color-brand,#fff)` 写法（hab-wrap 光晕 radial-gradient）已随摆件交互件
-     * 删除——按「只许有意增删」从快照收敛，无新增。 */
+    /* v729 恢复摆件：`var(--color-brand,#fff)` 写法（hab-wrap 光晕 radial-gradient）随 V1 道具链
+     * 回场（P7/X14 时按「只许有意增删」从快照收敛，本次有意加回）。 */
+    'var(--color-brand,#fff)',
     'var(--color-brand,#3b82f6)',
     'var(--color-brand,#57c7ff)',
     'var(--color-brand,#57c8ff)',
