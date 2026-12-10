@@ -565,8 +565,8 @@
        * 本已含子，不需要）。 */
       var base = statChartStamp(row);
       var au = state.data && state.data.agentUsage;
-      var blk = au && (kind === "turn" ? au.turn : kind === "session" ? au.session : null);
-      if (!blk || !blk.combined) return base;
+      var blk = au && au.v === 1 && (kind === "turn" ? au.turn : kind === "session" ? au.session : null);
+      if (!blk || !blk.combined) return base;   // v321/F12：未知版本不并入指纹
       var c = blk.combined;
       return base + "|" + (c.requests || 0) + "|" + (c.total || 0) + "|" + (blk.status || "");
     }
@@ -2854,7 +2854,8 @@
         cache_write: uaNum(p.cache_write, b.cache_write),
         requests: uaNum(p.requests, b.requests), turns: uaNum(p.turns, b.turns),
         avg_tps: (typeof p.avg_tps === "number" && isFinite(p.avg_tps) && p.avg_tps >= 0)
-          ? p.avg_tps : (typeof b.avg_tps === "number" ? b.avg_tps : 0),
+          ? p.avg_tps : ((typeof b.avg_tps === "number" && isFinite(b.avg_tps) && b.avg_tps >= 0)
+          ? b.avg_tps : 0),
         avg_duration_ms: uaNum(p.avg_duration_ms, b.avg_duration_ms),
         avg_ttft_ms: uaNum(p.avg_ttft_ms, b.avg_ttft_ms),
         duration_ms: uaNum(p.duration_ms, b.duration_ms),
@@ -3830,7 +3831,7 @@
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + statTipWidth("turn") + '" data-zu-density="' + zuDensity() + '">' +
           statHead(L("本轮", "Latest turn"), turnScopeBadge, "", "", statDetailBtn("turn"),
             { kind: "turn", text: turnScopeParts.length ? turnScopeParts.join(" · ") : turnScopeBadge }) +
-          (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStamp(lt) }; return ""; })() +
+          (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStampUA("turn", lt) }; return ""; })() +
           statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(turnTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
@@ -3896,7 +3897,7 @@
               var full = String(sess.title).replace(/\s+/g, " ").trim();
               return '<span class="zu-st-name" title="' + escAttr(full) + '">' + ttEsc(full) + '</span>';
             })() : ""), "", statDetailBtn("session"), { kind: "session", text: sessScopeText }) +
-          (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStamp(sess) }; return ""; })() +
+          (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStampUA("session", sess) }; return ""; })() +
           statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(sv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(sessTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(sv.input || 0)), "", statCompBar(sv.cache_read, sv.input, "cache")) +

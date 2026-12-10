@@ -559,16 +559,62 @@ class F04StampSensitivityTests(UnifiedAgentUsageBase):
         con.execute("update tool_usage set turn_id=? where tool_call_id='call-d1'", (T0,))
         con.execute("update tool_usage set turn_id=? where tool_call_id='call-e1'", (T1,))
         con.commit()
-        stamp0 = zs._agent_link_stamp(con, MAIN)
-        zs._AGENT_LINK_STAMP[(zs._db_cache_key(con), MAIN)] = stamp0
-        cand_stale, _ = zs._agent_turn_links_hot(con, MAIN)
-        self.assertEqual(cand_stale, cand0, "碰撞面内 stamp 相等→沿用旧缓存（文档化）")
-        # 有界强制重扫：越 FORCE 窗后必须恢复正确归属
-        key = (zs._db_cache_key(con), MAIN)
-        zs._AGENT_LINK_AT[key] = zs._AGENT_LINK_AT[key] - zs._AGENT_LINK_FORCE_MS - 1
+        stamp_after = zs._agent_link_stamp(con, MAIN)
+        self.assertNotEqual(stamp_after, zs._AGENT_LINK_STAMP.get((zs._db_cache_key(con), MAIN)),
+                            "帽内互换会改变有序 concat 指纹（立即重算，非盲区）")
+        key0 = (zs._db_cache_key(con), MAIN)
+        zs._AGENT_LINK_POLL_AT[key0] = zs._AGENT_LINK_POLL_AT.get(key0, 0) - zs._AGENT_LINK_RESCAN_MS - 1
         cand_fixed, _ = zs._agent_turn_links_hot(con, MAIN)
         self.assertEqual(cand_fixed, {SUB_D: {T0}, SUB_E: {T1}},
-                         "FORCE 窗后有界重扫纠正对称互换")
+                         "帽内互换立即重算纠正归属")
+
+    def test_f04_cap_outer_blind_zone_recovered_by_force_clock(self):
+        # 真盲区=前 400 条（group_concat 帽）之外的改写：stamp 不变，FORCE 时钟
+        # （自上次完整重算 60s，不被快路径刷新）到期必须全量重算纠正。
+        import tempfile
+        from pathlib import Path as P
+        zs = self.zs
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        con = __import__("sqlite3").connect(str(P(tmp.name) / "f04b.sqlite"))
+        con.row_factory = __import__("sqlite3").Row
+        self.addCleanup(con.close)
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        _sess(con, "sess_sub_ua321_k", MAIN)
+        _mu(con, "k-r0", "sess_sub_ua321_k", "turn_k_a", "subagent", "Fix-Sub", 1000, 100,
+            st=T + 60, ft=T + 60 + 250, ct=T + 60 + 2000)
+        con.executemany("insert into part (id, message_id, session_id, time_created,"
+                        " time_updated, data, sequence) values (?,?,?,?,?,?,?)", [
+            _agent_part("p-k-1", MAIN, "call-k1", child="sess_sub_ua321_k", turn_hint="t1"),
+        ])
+        # 450 条无关工具行先插（把后续 k1 行推出 concat 帽——真盲区构造）
+        con.executemany(
+            "insert into tool_usage (id, session_id, tool_name, status, duration_ms,"
+            " tool_call_id, turn_id) values (?,?,?,?,?,?,?)",
+            [("tu-pad-%03d" % i, MAIN, "Bash", "completed", 10, "pad-%03d" % i, T1)
+             for i in range(450)])
+        con.execute("insert into tool_usage (id, session_id, tool_name, status,"
+                    " duration_ms, tool_call_id, turn_id) values"
+                    " ('tu-k-1', ?, 'Agent', 'completed', 100, 'call-k1', ?)", (MAIN, T1))
+        con.commit()
+        cand0, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand0.get("sess_sub_ua321_k"), {T1})
+        # 帽外第 450 行 turn_id 改写：stamp 不变（真盲区）
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-k1'", (T0,))
+        con.commit()
+        stamp_after = zs._agent_link_stamp(con, MAIN)
+        self.assertEqual(stamp_after, zs._AGENT_LINK_STAMP.get((zs._db_cache_key(con), MAIN)),
+                         "帽外改写确为指纹盲区（文档化）")
+        cand_stale, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_stale.get("sess_sub_ua321_k"), {T1}, "FORCE 窗内沿用缓存")
+        # FORCE 时钟到期（上次完整重算 60s 前）→ 全量重算纠正
+        key = (zs._db_cache_key(con), MAIN)
+        zs._AGENT_LINK_AT[key] = zs._AGENT_LINK_AT[key] - zs._AGENT_LINK_FORCE_MS - 1
+        zs._AGENT_LINK_POLL_AT[key] = 0
+        cand_fixed, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_fixed.get("sess_sub_ua321_k"), {T0},
+                         "FORCE 重扫后改写被看见（k1 归属随宿主改写更新）")
 
 
 class F07ProviderUnionTests(UnifiedAgentUsageBase):

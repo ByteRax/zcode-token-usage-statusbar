@@ -5204,9 +5204,11 @@ def _sub_agent_tasks_hot(con, sid):
 
 _AGENT_USAGE_VERSION = 1
 _AGENT_LINK_RESCAN_MS = 3000          # 同 _TASK_RESCAN_MS：part/tool_usage 戳节流
-_AGENT_LINK_FORCE_MS = 60000          # v321/F04：形状指纹碰撞（如 turn_id 对称互换）时的
-                                      # 有界强制重扫上限——任何错误归属最多存活 60s
+_AGENT_LINK_FORCE_MS = 60000          # v321/F04：自上次完整重算起 60s 必全量重算——
+                                      # 指纹盲区（>400 帽外改写/理论碰撞）的错误归属
+                                      # 最多存活 60s（FORCE 时钟不被 3s 快路径刷新）
 _AGENT_LINK_CACHE = {}                # sid -> (cand, capability)
+_AGENT_LINK_POLL_AT = {}              # sid -> 上次 stamp 对拍时刻（3s 节流；独立于 FORCE 时钟）
 _AGENT_LINK_STAMP = {}                # sid -> 失效键
 _AGENT_LINK_AT = {}                   # sid -> 上次戳核对时刻
 
@@ -5293,8 +5295,8 @@ def _agent_link_stamp(con, sid):
                           order by rowid limit 400))
                from tool_usage where session_id=?""", (sid, sid)).fetchone()
         # v321/F04：追加 turn_id 有界有序内容指纹（宿主 upsert 允许原地改写 turn_id
-        # 且无 revision 列——group_concat 按行序精确覆盖该会话前 400 条的补值/改写；
-        # 超界或理论碰撞由 _AGENT_LINK_FORCE_MS 有界强制重扫兜底）
+        # 且无 revision 列——group_concat 按行序精确覆盖该会话前 400 条的补值/改写
+        # 与帽内互换；真盲区=帽外改写，由 _AGENT_LINK_FORCE_MS 有界重扫兜底）
         return (p[0], p[1], p[2], t[0], t[1], t[2])
     except sqlite3.Error:
         return None
@@ -5311,21 +5313,22 @@ def _agent_turn_links_hot(con, sid):
     now = int(time.time() * 1000)
     key = (dbkey, sid)
     hit = _AGENT_LINK_CACHE.get(key)
-    at = _AGENT_LINK_AT.get(key)
-    if hit is not None and at is not None and now - at < _AGENT_LINK_RESCAN_MS:
+    at = _AGENT_LINK_AT.get(key)          # 上次完整重算时刻（FORCE 时钟，仅重算路径刷新）
+    poll = _AGENT_LINK_POLL_AT.get(key)
+    if (hit is not None and at is not None and now - at < _AGENT_LINK_FORCE_MS
+            and poll is not None and now - poll < _AGENT_LINK_RESCAN_MS):
         return hit
     stamp = _agent_link_stamp(con, sid)
+    _AGENT_LINK_POLL_AT[key] = now
     if (hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key)
             and at is not None and now - at < _AGENT_LINK_FORCE_MS):
-        _AGENT_LINK_AT[key] = now
-        return hit
-    # 超过 FORCE_MS 即使戳相等也强制重算：形状指纹存在理论碰撞（对称互换），
-    # 有界重扫保证任何错误归属不会无限期存活（F04 验收）
+        return hit   # 戳相等且未越 FORCE 窗：沿用缓存（at 不刷新——FORCE 时钟独立）
     val = _agent_turn_links(con, sid)
     if len(_AGENT_LINK_CACHE) > 64:
         _AGENT_LINK_CACHE.clear()
         _AGENT_LINK_STAMP.clear()
         _AGENT_LINK_AT.clear()
+        _AGENT_LINK_POLL_AT.clear()
     _AGENT_LINK_CACHE[key] = val
     _AGENT_LINK_STAMP[key] = stamp
     _AGENT_LINK_AT[key] = now
@@ -5646,8 +5649,8 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         conf_map = {}
         unconf_map = {}
         covered_linked = 0    # 有链证据的子会话 token（complete/partial 判定用）
-        covered_turn = 0      # 单链确认到「本轮」的子会话 token（coverage 字段，与
-                              # 详情 ua 侧 meta.coverage 同口径，审查 R1-MAJOR-1）
+        covered_turn = 0      # 单链确认到「本轮」的子会话 token（coverage 分子，
+                              # 分母=本轮归属域：分子+本轮冲突未确认候选——v321/F13）
         total_children = sum(r[4] for r in sub_rows)
         for r in sub_rows:
             tset = cand.get(r[0])
@@ -5690,7 +5693,12 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
             }
         # coverage=本轮确认子 token 占全部子 token（与详情 ua 侧同名同义）；
         # complete/partial 判定用「有链证据占比」（其余轮的确认子不拖累本轮完整性）
-        turn_block["coverage"] = round(covered_turn / total_children, 4) if total_children else 1.0
+        # v321/F13：分母=本轮归属域（确认 + 本轮冲突未确认候选 token），与详情
+        # ua 侧同口径；无候选省键（不冒充 0/1，R1B-MAJOR 快照同步修复）
+        unconf_tid = unconf_map.get(anchor["turnId"]) or set()
+        denom_tokens = covered_turn + sum(r[4] for r in sub_rows if r[0] in unconf_tid)
+        if denom_tokens > 0:
+            turn_block["coverage"] = round(covered_turn / denom_tokens, 4)
         turn_block["status"] = ("complete" if not unconf_sids and covered_linked == total_children
                                 else "partial")
     return {"v": _AGENT_USAGE_VERSION, "session": session_block, "turn": turn_block}
@@ -13306,7 +13314,8 @@ def _ud_ua_setup(con, norm, ctx):
     if not _tool_usage_turn_capable(con):
         return   # tool_usage 缺链路列（旧宿主）：快照同款 unavailable(schema) → legacy
     if ctx.get("noTurn") or not ctx["turnId"]:
-        return   # 无已完成主轮：查询本就空集，无统一口径可言
+        ctx["uaScope"] = "no-children"   # v321/F06：无已完成主轮=本轮无子代理口径
+        return
     cand, _capable = _agent_turn_links_hot(con, sid)
     if not cand:
         ctx["uaScope"] = "no-part-evidence"   # v321/F06：无归属证据≠部署未完成（中性提示）
@@ -13320,7 +13329,7 @@ def _ud_ua_setup(con, norm, ctx):
         # v321/F06：区分「本轮无子代理」与「子代理存在但归属未确认」——两者都不是
         # 部署问题，不给重启误导
         ctx["uaScope"] = "no-children" if not child_set else "children-unconfirmed"
-        return
+        return   # 超帽确认子同样落 children-unconfirmed（中性，不误导重启）
     ctx["uaChildren"] = confirmed
     ctx["ua"] = True
     ctx["uaScope"] = "unified"
@@ -14946,7 +14955,7 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
         next_cursor = _ud_make_cursor(norm, win, last["total"],
                                       last["modelId"] + "\x1f" + (last["provider_id"] or ""),
                                       ctx["turnId"] if ctx["kind"] == "turn" else None,
-                                      ua=ctx.get("ua", False))
+                                      ua=ctx.get("ua", False), ua_digest=ctx.get("uaDigest"))
     out_meta = {"rangeTotal": range_total}
     cov = _ud_cost_pricing_coverage(all_groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
     if cov:
@@ -15497,7 +15506,7 @@ def _ud_calendar_stats(rows, now_ms):
 
 def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
     """P4.2 百分位（§2.4 SQL 预算 2：count 预检 + 行级取回，无 ORDER BY）。
-    三集独立：速度=main_turn+有效窗口（usage_stats 口径/covers 单一实现）；
+    三集独立：速度=legacy main_turn / v321 ua 统一行集（usage_stats 口径/covers 单一实现）；
     ttft=time_to_first_token_ms>0；dur=duration_ms>0；覆盖率分母=候选行数。
     nearest-rank 复用 _percentile；门控 5/10/20 不足省键（不写 0）。
     A4 条件指标：P10 键、请求覆盖键与样本数、

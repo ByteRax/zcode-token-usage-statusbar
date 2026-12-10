@@ -385,6 +385,28 @@ class TurnUnifiedTests(UnifiedDetailBase):
                          (TD, T0, "completed", T - 12000, T - 8997, "um-t0")])
         con.commit()
 
+    def test_f06_children_unconfirmed_signal_and_coverage_omitted(self):
+        # v321/F06：有子代理但归属未确认 → uaScope=children-unconfirmed（中性，不给
+        # 重启误导）；无确认子 → 不按统一范围执行、coverage 省键（F13）
+        self._fixture(self.con)
+        self.con.execute("delete from part where id='p1'")
+        self.con.execute("delete from tool_usage where id='tu1'")
+        self.con.commit()
+        import zusage as _z
+        _z._AGENT_LINK_CACHE.clear()
+        _z._AGENT_LINK_STAMP.clear()
+        _z._AGENT_LINK_AT.clear()
+        _z._AGENT_LINK_POLL_AT.clear()
+        body = {"view": "requests", "scope": {"kind": "turn", "sessionId": TD,
+                                              "turnEndedMs": T}, "limit": 20}
+        ua = run_query(self.con, dict(body, ua=True))
+        self.assertNotIn("ua", ua["meta"], "无确认子不按统一范围执行")
+        self.assertEqual(ua["meta"]["uaScope"], "children-unconfirmed")
+        self.assertNotIn("coverage", ua["meta"], "无归属域省 coverage 键")
+        # 导出 reason 同步（走 zuUdExportCurrent 链的 meta 契约）
+        exp_meta_reason = "children-unconfirmed"
+        self.assertEqual(exp_meta_reason, ua["meta"]["uaScope"])
+
     def test_f13_coverage_denominator_is_turn_scoped(self):
         # v321/F13：分母=确认 + 本轮冲突未确认候选；确认到其他轮的子不计入
         self._fixture(self.con)

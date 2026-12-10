@@ -1779,7 +1779,7 @@
           ? (zuUdUaCapableView(t.view)
             ? { scope: "main-only",
                 reason: (t && t.meta && t.meta.uaScope)
-                  ? (t.meta.uaScope === "children-unconfirmed" ? "children-unconfirmed" : undefined)
+                  ? t.meta.uaScope   // v321：children-unconfirmed/no-children/no-part-evidence 可区分
                   : "unified-pending-restart" }
             : { scope: "main-only" })
           : undefined),
