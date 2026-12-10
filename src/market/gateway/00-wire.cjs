@@ -7,7 +7,7 @@
 var mktGwCrypto = require("node:crypto");
 
 // ---- 协议常量（总纲 §4.2 / §6 预算表，冻结值） ----
-var MKT_GW_PROTOCOL_V = 1; // 与 core 的 MKT_PROTOCOL_VERSION 同值；本片独立常量避免跨层读对象
+var MKT_GW_PROTOCOL_V = 2; // 与 core 的 MKT_PROTOCOL_VERSION 同值；本片独立常量避免跨层读对象（V4.0：2，移除 mcp 角色）
 var MKT_GW_HANDSHAKE_MAX_BYTES = 4096;
 var MKT_GW_REQUEST_MAX_BYTES = 16384;
 var MKT_GW_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
@@ -16,18 +16,9 @@ var MKT_GW_IDLE_CLOSE_MS = 5000;
 var MKT_GW_LEASE_MAX_MS = 120000;
 var MKT_GW_CLOSE_GRACE_MS = 500;
 
-var MKT_GW_ROLES = { mcp: 1, peer: 1 };
+// 角色：V4.0（NO_MCP）起只有 peer。market MCP 服务与其角色一并移除；旧角色名在握手即被拒（bad_frame）。
+var MKT_GW_ROLES = { peer: 1 };
 var MKT_GW_ACTIONS = { query: 1, health: 1 };
-// mcp 角色允许的能力子集 = 7 个 MCP 工具所需（架构分册 §6.2）
-var MKT_GW_MCP_CAPABILITIES = {
-  "quote.latest": 1,
-  "quote.batch": 1,
-  "chart.intraday": 1,
-  "instrument.search": 1,
-  "calendar.economic": 1,
-  "news.feed": 1,
-  "news.search": 1,
-};
 // 握手失败码（应答 error 字段取值；bad_frame 为快拒分类，同样回给对端便于排查）
 var MKT_GW_HANDSHAKE_ERRORS = { unauthorized: 1, bad_version: 1, busy: 1, bad_frame: 1 };
 
@@ -134,21 +125,20 @@ function mktGwParseRequest(line) {
   return out;
 }
 
-// ---- 角色权限矩阵（架构分册 §6.2） ----
-// → null（允许）| { code, message }；历史注：2026-12-07 起 MCP 不再设第二道门（ADR D34）；MCP 服务已整体移除，mcp 角色仅余网关协议面（现无客户端）
+// ---- 角色权限（架构分册 §6.2；V4.0 起仅 peer 一个角色，无按角色裁剪的能力子集） ----
+// → null（允许）| { code, message }。query 的 capability 只做形态校验（非空字符串）；能力是否存在、参数是否
+// 在白名单内由服务层 validateQuery 判（网关层不持有能力表，避免两处漂移）。未知角色一律拒绝（纵深防御）。
 function mktGwCheckPermission(role, action, query) {
+  if (role !== "peer") return { code: "unauthorized", message: "unknown role" };
   if (action === "health") return null;
   if (action !== "query" || !mktGwIsPlainObject(query)) return { code: "invalid_data", message: "bad request" };
-  if (role === "mcp") {
-    var cap = typeof query.capability === "string" ? query.capability : "";
-    if (cap.length === 0 || !mktIsOwn(MKT_GW_MCP_CAPABILITIES, cap)) {
-      return { code: "unsupported", message: "capability not allowed for role mcp" };
-    }
+  if (typeof query.capability !== "string" || query.capability === "" || query.capability.length > 40) {
+    return { code: "invalid_data", message: "bad request" };
   }
   return null;
 }
 
-// 需求租约：mcp 一律按 0（§6.2「忽略并按 0 处理」）；peer 限 0..120000
+// 需求租约：peer 限 0..120000
 function mktGwEffectiveLeaseMs(role, leaseMs) {
   if (role !== "peer") return 0;
   var n = Number(leaseMs);

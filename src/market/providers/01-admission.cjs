@@ -1,14 +1,27 @@
 /* providers/01-admission.cjs —— 准入登记表（契约分册 §6）与登记门。
  * 原则：代码 MIT 不等于数据权利。状态只允许 APPROVED | BLOCKED，只由受审登记表写入；
  * 配置（market_providers）没有准入字段，用户不能覆盖（总纲 D08）。
- * mktBuildRegistry({config, admission, credentialGet})：只有 admission === "APPROVED"、配置
- * providers[id].enabled === true、且 needsCredential 的源已带凭据（credentialGet(id) 真值）才登记；
+ * mktBuildRegistry({config, admission, credentialGet, instruments})：只有 admission === "APPROVED"、配置
+ * providers[id].enabled === true、且 required 凭据模式的源已带凭据（credentialGet(profile) 真值）才登记；
  * 传输层白名单再拦一道（host 白名单）。
- * 现状（2026-12-07）：新浪 / 腾讯 / 东财 APPROVED——维护者决定，没有供应方书面许可（契约分册 §6.0）；
- * 金十 APPROVED（needsCredential）——用户自备 Token 的官方客户端模式，未设 Token 时登记门挡住，
- * 扩展状态文件也按生效准入降回 BLOCKED。2026-12-07 起已准入源默认开启（维护者决定）：
- * 全新安装开总开关即三源在册；金十仍需设 Token 后显式开启（计费源不静默启用）。 */
+ *
+ * V4.0（2026-12-09，Market V4.0 Native Market Workspace LOCAL_ONLY）：
+ * - 技术状态与权利状态分开记：evidence 里 smoke＝主代理当日本机真实取回的样本（路径相对运行现场
+ *   raxbox-market-v4-run/s2/wire-samples/），docs＝调研记录（provider-matrix.json，子代理所做、主代理未二次归档原文）。
+ * - 准入口径（工作包 DATA_SOURCES.md）：「技术方案可先完整实现并离线回归，取得合法权限/真实数据后经能力门开放」
+ *   「严禁为达数量启用未经验证接口」。免 key 且接口实测通过的源默认开启；只有官方规范、没有线上实测的源
+ *   （需用户自备 key，本任务不注册账号、不使用用户 Token）→ APPROVED + needsCredential + 默认关闭；
+ *   接口无法核实的源 BLOCKED。
+ * - 金十（上游 MCP-only）退役：登记保留为 BLOCKED 离线参考，不登记、不路由、主机不在白名单。 */
 "use strict";
+
+/* 各源默认启用状态：全新安装开总开关后在册的源。凭据门控源恒为 false（设 key 后仍须用户显式开启）。 */
+const MKT_PROVIDER_DEFAULTS = {
+  sina: true, tencent: true, eastmoney: true,
+  coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
+  tickflow: false, finnhub: false,
+  bls: false, twelvedata: false, jin10: false,
+};
 
 const MARKET_PROVIDER_ADMISSION = [
   {
@@ -20,7 +33,7 @@ const MARKET_PROVIDER_ADMISSION = [
       { kind: "smoke", ref: "PR #682 真实数据验证：只走新浪 25/25 个品种成功；日 K 上证 10 根、中证500 5 根", date: "2026-12-05" },
       { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可，用的是对方网页自用的非公开接口；风险由项目与维护者承担。用户显式启用该源后才会发请求", date: "2026-12-05" },
     ],
-    conditions: [],
+    conditions: ["V4：保留既有能力，不扩大抓取面（未新增任何符号或端点）"],
     maintainerNeeds: ["准入后仍待补：新浪官方授权，或改走智研平台授权 API 并留存证据"],
   },
   {
@@ -32,7 +45,7 @@ const MARKET_PROVIDER_ADMISSION = [
       { kind: "smoke", ref: "PR #682 真实数据验证：只走腾讯 25/25 个品种成功；日 K 上证 / 恒生科技 / 道琼斯 / 标普成功", date: "2026-12-05" },
       { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可，用的是对方网页自用的非公开接口；风险由项目与维护者承担。用户显式启用该源后才会发请求", date: "2026-12-05" },
     ],
-    conditions: [],
+    conditions: ["V4：保留既有能力，不扩大抓取面（未新增任何符号或端点）"],
     maintainerNeeds: ["准入后仍待补：腾讯官方书面许可，或改用合规行情产品并留存授权证据；补齐量单位与字段表的官方出处"],
   },
   {
@@ -44,33 +57,159 @@ const MARKET_PROVIDER_ADMISSION = [
       { kind: "smoke", ref: "PR #682 真实数据验证：快讯 pageSize 5 / 20 / 50 各如数返回", date: "2026-12-05" },
       { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可，用的是对方网页自用的非公开接口；风险由项目与维护者承担。用户显式启用该源后才会发请求", date: "2026-12-05" },
     ],
-    conditions: [],
+    conditions: ["V4：保留既有能力（快讯），不扩大抓取面"],
     maintainerNeeds: ["准入后仍待补：东财官方授权或改走 Choice 接口并留存证据"],
   },
+  /* ================= V4 新增：免 key、接口已实测 ================= */
   {
-    id: "jin10", admission: "APPROVED", approvedAt: "2026-12-07", updatedAt: "2026-12-07", needsCredential: true,
+    id: "coingecko", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
     evidence: [
-      { kind: "terms-missing", note: "mcp.jin10.com/app 条款正文未取得；上游对数据权利有明确主张，客户端模式是官方预期用法", date: "2026-12-04" },
-      { kind: "smoke-missing", note: "无合法 Token，未做真实 smoke；协议按规范与参考实现离线验证", date: "2026-12-04" },
-      { kind: "maintainer-decision", note: "维护者决定准入：金十 MCP 是官方客户端模式，没有供应方书面许可，凭用户自备 Token 按其开通协议运行，每个用户只动自己账号的额度；登记门按 needsCredential 挡住未设 Token 的源（不登记、零请求），扩展状态文件同步按生效准入降回 BLOCKED。条款归档与真实 smoke 仍是待补项", date: "2026-12-07" },
+      { kind: "smoke", ref: "s2/wire-samples/cg-markets.body + cg-markets2.body：/coins/markets HTTP 200，目录 15 个 coin id 逐个核对（另核对 12 个）", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/cg-ohlc30.body：days=30 → 180 根 4 小时 K；cg-ohlc90.body：days=90 → 4 天一根（公开档无日粒度，适配器据此改为 days=30 按日聚合）", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/cg-market-chart.body：days=1 → 288 个 5 分钟点；cg-search.body：/search HTTP 200", date: "2026-12-09" },
+      { kind: "docs", ref: "provider-matrix.json#coingecko（调研记录，官方文档 docs.coingecko.com Demo/Public API）", note: "公开/演示档：须署名 Data provided by CoinGecko、不得转售或再分发；条款原文未由主代理二次归档", date: "2026-12-09" },
+      { kind: "decision", note: "V4 LOCAL_ONLY 工作包授权主动实现新来源；接口经主代理实测、能力仅内存展示，按「免 key 且实测通过」准入并默认开启", date: "2026-12-09" },
     ],
-    conditions: ["凭用户自备 Token 按其开通协议；不再分发；署名「金十数据」；缓存条款未取得按最严执行"],
-    maintainerNeeds: [
-      "准入后仍待补：归档 mcp.jin10.com/app 用户协议/条款正文（含允许用途、缓存、地域）",
-      "用合法账号实测 tools/list、各工具 schema、延迟与字段",
-      "记录真实额度数值与 reset 规则",
-      "以上补齐后写入本登记表 evidence（admission 已是 APPROVED，2026-12-07 维护者决定）",
+    conditions: ["署名 Data provided by CoinGecko；仅内存缓存，不持久化、不再分发", "可选 Demo Key 只走 x-cg-demo-api-key 请求头，绝不进 URL", "公开档 OHLC 无日粒度：日线由 4 小时 K 聚合并标 warnings"],
+    maintainerNeeds: ["归档 Public/Demo API 条款原文（缓存、速率、署名）并回填 evidence", "按实测速率收紧本地日预算（不采信营销额度）"],
+  },
+  {
+    id: "coinbase", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "smoke", ref: "s2/wire-samples/cb-products.body：/products HTTP 200（847 个产品），目录 15 个 -USD 现货产品逐个核对在册", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/cb-stats.body、cb-candles-900.body、cb-candles-86400.body：HTTP 200，350 根，字段序 [time, low, high, open, close, volume] 实测一致", date: "2026-12-09" },
+      { kind: "docs", ref: "provider-matrix.json#coinbase（调研记录，官方 OpenAPI：公开行情端点 security: []）", note: "Coinbase Exchange 行情数据使用条款适用；条款原文未由主代理二次归档", date: "2026-12-09" },
+      { kind: "decision", note: "接口经主代理实测；仅 USD 现货（非 -USD 后缀一律不登记，USD ≠ USDT）；按「免 key 且实测通过」准入并默认开启", date: "2026-12-09" },
     ],
+    conditions: ["仅 USD 计价现货；仅内存缓存，不持久化、不再分发", "/products/<id>/stats 是 24 小时滚动统计：无昨收、时间只认响应头 date，并标 warnings"],
+    maintainerNeeds: ["归档 Coinbase Market Data Terms of Use 原文并回填 evidence"],
+  },
+  {
+    id: "frankfurter", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "smoke", ref: "s2/wire-samples/fx-latest.body：/v1/latest?base=EUR HTTP 200，31 币种；fx-range.body：/v1/<start>..<end> HTTP 200，逐日参考价", date: "2026-12-09" },
+      { kind: "docs", ref: "provider-matrix.json#frankfurter（调研记录）", note: "承载 ECB 每日参考汇率的社区开放 API（ECB 无官方 API）；接口站点使用条款 2026-12-09 未归档 → 缓存按最严", date: "2026-12-09" },
+      { kind: "decision", note: "接口经主代理实测；数据为 T 日 16:00 CET 左右发布的每日参考价（延迟数据，非实时）；按「免 key 且实测通过」准入并默认开启，仅作外汇的回退来源", date: "2026-12-09" },
+    ],
+    conditions: ["仅内存缓存，不持久化、不再分发", "参考价＝每日一次：报价标 delayed 与 warnings ecb-daily-reference，不冒充实时", "无昨收/今开/高低/成交量：一律 null"],
+    maintainerNeeds: ["归档 frankfurter.dev 与 ECB 参考汇率使用条款并回填 evidence"],
+  },
+  {
+    id: "ustreasury", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "smoke", ref: "s2/wire-samples/probe/treasury-yield-2026.body / treasury-yield-2025.body：年度 CSV HTTP 200（19064 / 20155 字节，text/csv，CloudFront），表头 Date + 14 个期限列逐字核对，按日期降序、末行无换行符、缺期限为空格", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/engine-smoke/*：引擎真实传输 + 缺省 UA（不带地址时亦通，不按 UA 判别）+ 生产 5 秒上限，适配器全能力各跑一次", date: "2026-12-09" },
+      { kind: "verify", ref: "s2/wire-samples/docs/treasury-yield-textview.html：官方说明页——「These rates are commonly referred to as \"Constant Maturity Treasury\" rates, or CMTs」「obtained by the Federal Reserve Bank of New York at or near 3:30 PM each trading day」「fixed maturities, currently 1, 1.5, 2, 3, 4 and 6 months and 1, 2, 3, 5, 7, 10, 20, and 30 years」；1.5 个月序列 2025-02-18 起", date: "2026-12-09" },
+      { kind: "verify", ref: "s2/wire-samples/probe/ust-fred-compare.json：与 FRED 样本逐观察日对比——DGS10 45/45、DGS2 233/233、DGS30 233/233 逐值相等；10Y−2Y 同行相减与 T10Y2Y 234/234 相等 → 与 FRED 的 DGS 资产是同一观测量，挂在同一资产上互为来源", date: "2026-12-09" },
+      { kind: "rights", note: "美国财政部为美国联邦政府机构，其雇员职务作品依 17 U.S.C. §105 不受美国版权保护；该数据页自身无版权声明，站点使用政策页未定位到（候选地址均 404）", date: "2026-12-09" },
+      { kind: "decision", note: "接口经主代理以引擎真实传输实测；免 key、官方、公有领域；按「免 key 且实测通过」准入并默认开启", date: "2026-12-09" },
+    ],
+    conditions: ["署名 U.S. Department of the Treasury；仅内存缓存，不持久化、不再分发", "观测值不是价格：票面收益率单位 %，绝不冒充债券价格", "利差资产由同一观察日两列相减，标 derived-spread；无 vintage / 修订信息（releaseDate null）", "一个年度文件覆盖全部期限：最多取 2 个年度文件，不足按实际条数返回并标 observation-limit-capped"],
+    maintainerNeeds: ["定位并归档财政部站点使用政策原文（公有领域声明）并回填 evidence"],
+  },
+  {
+    id: "fred", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "smoke", ref: "s2/wire-samples/probe/fred-ua-real-url.json：引擎真实传输 + 缺省 UA（带项目地址）+ 生产 5 秒上限，3 轮 × 8 序列（DFF/DGS10/DGS2/DTWEXBGS/UNRATE/CPIAUCSL/PAYEMS/GDPC1）24/24 HTTP 200，表头 observation_date,<序列名>", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/probe/ua-matrix.log：同一端点的 UA 判别——curl 默认 UA、python-requests UA、带项目地址的 RaxBox 标识 → 200；缺省 UA、浏览器 UA、node、不带地址的 RaxBox 标识 → 连接重置（curl exit 92）", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/engine-smoke/*：引擎真实传输 + 缺省 UA + 生产 5 秒上限，适配器全能力各跑一次", date: "2026-12-09" },
+      { kind: "decision", note: "端点要求 UA 自报身份并带联系方式：引擎缺省 UA 改为带项目地址的诚实标识后通过，不伪装 curl / python / 浏览器。早先以 curl 默认 UA 取得的 11 个序列样本（s2/wire-samples/fred-<SERIES>.body，当日 5 次里 3 次传输层失败）不作为引擎条件下的通过依据", date: "2026-12-09" },
+      { kind: "smoke", ref: "s2/wire-samples/probe/fred-api-nokey.*：api.stlouisfed.org 无 key 返回 HTTP 400 JSON（可达；官方 JSON API 需注册 key，本任务不注册）", date: "2026-12-09" },
+      { kind: "docs", ref: "provider-matrix.json#fred（调研记录，官方文档 fred.stlouisfed.org/docs/api/fred/）", note: "DGS/DFF/CPIAUCSL/UNRATE/PAYEMS/DTWEXBGS 为圣路易斯联储公有领域序列；VIXCLS 有版权署名要求未登记；不归档全库、不持久化", date: "2026-12-09" },
+      { kind: "terms-missing", note: "公开图表端点不是官方 API、无接口条款归档；FRED API 条款原文亦未归档，带 key 通道未做线上实测", date: "2026-12-09" },
+    ],
+    conditions: ["观测值不是价格：收益率序列单位 %，绝不冒充债券价格", "仅内存展示，不持久化、不归档、不再分发", "署名：This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis."],
+    maintainerNeeds: ["确认公开图表端点的程序化访问政策，或改走带 key 的官方 API，并留存证据", "归档 FRED API 条款与各序列权利说明并回填 evidence", "用合法 key 实测 observations / releases-dates 并留存样本"],
+  },
+  {
+    id: "fednews", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "smoke", ref: "s2/wire-samples/frb-press-rss.body：https://www.federalreserve.gov/feeds/press_all.xml HTTP 200，RSS 2.0，20 条，5 个类别", date: "2026-12-09" },
+      { kind: "rights", note: "美联储理事会为美国联邦政府机构，其雇员职务作品依 17 U.S.C. §105 不受美国版权保护；该 RSS 为官方提供的订阅源", date: "2026-12-09" },
+      { kind: "decision", note: "接口经主代理实测；只取标题/摘要/链接（内存），个案审批与处罚类不进资讯流；按「免 key 且实测通过」准入并默认开启", date: "2026-12-09" },
+    ],
+    conditions: ["署名 Federal Reserve Board；仅内存，不转载正文", "Monetary Policy 类别 importance=5，其余类别不评级"],
+    maintainerNeeds: [],
+  },
+  {
+    id: "builtin-calendar", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "verify", ref: "federalreserve.gov/monetarypolicy/fomccalendars.htm（FOMC 2026/2027 会议日）", date: "2026-12-09" },
+      { kind: "verify", ref: "ecb.europa.eu/press/calendars/mgcgc/html/index.en.html（ECB 2026/2027 货币政策会议日）", date: "2026-12-09" },
+      { kind: "verify", ref: "bankofengland.co.uk/monetary-policy/upcoming-mpc-dates（BoE 2026/2027 公布日）", date: "2026-12-09" },
+      { kind: "verify", ref: "boj.or.jp/en/mopo/mpmsche_minu/index.htm（BoJ 2026/2027 议息会议与公布日）", date: "2026-12-09" },
+      { kind: "note", note: "三家央行页面均未列出决议时刻：FOMC 14:00 美东、ECB 14:15/14:45 中欧、BoE 12:00 伦敦为各央行一贯安排，事件标 timeVerified:false", date: "2026-12-09" },
+    ],
+    conditions: ["零网络、零抓取：只收录已核对的官方日程", "没有公布值：到点后 awaiting，不伪造实际值", "覆盖到 2027-12-31，界面明示覆盖范围"],
+    maintainerNeeds: ["每年第四季度核对并续写下一年日程（四家央行官方页）"],
+  },
+  /* ================= V4 新增：凭据门控（官方规范已核、无线上实测） ================= */
+  {
+    id: "tickflow", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09", needsCredential: true,
+    evidence: [
+      { kind: "spec", ref: "s2/wire-samples/docs/tickflow-openapi.json：官方 OpenAPI（TickFlow 行情数据 API 1.0.0）取回，适配器按规范重写", date: "2026-12-09" },
+      { kind: "smoke", ref: "无 key 单次 GET 返回 HTTP 401（调研记录），证实 x-api-key 请求头门控", date: "2026-12-09" },
+      { kind: "smoke-missing", note: "无合法 key，未做真实 smoke；响应形状只有规范依据，离线夹具按规范示例构造", date: "2026-12-09" },
+      { kind: "terms-missing", note: "tickflow.org/legal/terms 条款原文未归档；按用户自备 key 的客户端模式登记", date: "2026-12-09" },
+      { kind: "decision", note: "维护者决定准入：没有供应方书面许可；只有官方规范、没有线上实测（本任务不注册账号、不使用用户 Token），按「技术方案先实现并离线回归」登记为用户自备 key 的客户端模式，默认关闭，设 key 后仍须显式开启才发请求", date: "2026-12-09" },
+    ],
+    conditions: ["用户自备 API key（只走请求头，不进 URL、不进日志）", "默认关闭：设 key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "港股 N.HK 与 A 股 ETF 的代码形态由规范示例推导，线上首次成功即视为校准"],
+    maintainerNeeds: ["用合法账号实测 quotes/klines/instruments/metrics 并留存样本", "归档服务条款原文", "校准目录映射与量单位后回填 evidence"],
+  },
+  {
+    id: "finnhub", admission: "APPROVED", approvedAt: "2026-12-09", updatedAt: "2026-12-09", needsCredential: true,
+    evidence: [
+      { kind: "spec", ref: "s2/wire-samples/docs/finnhub-swagger-extracted.json：官方文档页内嵌 Swagger 2.0（Finnhub API 1.0.0）取回并逐端点核对", date: "2026-12-09" },
+      { kind: "smoke", ref: "无 key 单次 GET 返回 HTTP 401（调研记录），证实 X-Finnhub-Token 门控", date: "2026-12-09" },
+      { kind: "smoke-missing", note: "无合法 key，未做真实 smoke；premium-only 的 candles 与经济日历不声明", date: "2026-12-09" },
+      { kind: "terms-missing", note: "Finnhub 服务条款原文未归档；按用户自备 key 的客户端模式登记", date: "2026-12-09" },
+      { kind: "decision", note: "维护者决定准入：没有供应方书面许可；只有官方规范、没有线上实测（本任务不注册账号、不使用用户 Token），按「技术方案先实现并离线回归」登记为用户自备 key 的客户端模式，默认关闭，设 key 后仍须显式开启才发请求", date: "2026-12-09" },
+    ],
+    conditions: ["用户自备 API key（只走 X-Finnhub-Token 请求头）", "默认关闭：设 key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发"],
+    maintainerNeeds: ["用合法账号实测 quote/metric/market-status/news 并留存样本", "归档服务条款原文并回填 evidence"],
+  },
+  /* ================= V4 BLOCKED ================= */
+  {
+    id: "bls", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "smoke", ref: "s2/wire-samples/bls-ics.body / bls-ics-curlua.body：bls.ics 对标识型 UA 与 curl 默认 UA 均返回 HTTP 403（Akamai Access Denied）", date: "2026-12-09" },
+      { kind: "note", note: "调研记录曾记 smoke PASS，主代理复测推翻；不靠伪装浏览器 UA 绕过上游访问控制", date: "2026-12-09" },
+    ],
+    conditions: ["适配器保留为候选；解除 BLOCKED 需上游许可程序化访问或提供官方机器可读端点，并留存真实 smoke"],
+    maintainerNeeds: ["确认 BLS 对自动化访问的政策；取得可用的官方发布日程接口"],
+  },
+  {
+    id: "twelvedata", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "spec-missing", note: "官方文档页为 JS 渲染、无机器可读规范可取（openapi.json 404）；响应形状无法独立核实", date: "2026-12-09" },
+      { kind: "smoke-missing", note: "无合法 key，未做真实 smoke", date: "2026-12-09" },
+    ],
+    conditions: ["适配器保留为候选实现；严禁为达数量启用未经验证接口——核实响应形状并留存样本后方可改判"],
+    maintainerNeeds: ["取得官方规范或合法账号样本，逐端点校准适配器"],
+  },
+  {
+    id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
+    evidence: [
+      { kind: "retired", note: "上游为 MCP-only（mcp.jin10.com）：V4 NO_MCP 起移除该依赖，代码仅作离线分析参考", date: "2026-12-09" },
+    ],
+    conditions: ["不登记、不路由、主机不在白名单；旧凭据文件不读不删"],
+    maintainerNeeds: [],
   },
 ];
 
-/* 默认路由优先级（契约分册 §5）：轻量免费源优先，金十备用；东财快讯兜底。 */
-const PROV_DEFAULT_PRIORITY = { sina: 1, tencent: 2, jin10: 9, eastmoney: 10 };
+/* 默认路由优先级（契约分册 §5）：已核对的官方/公开源与轻量免费源在前，延迟数据与凭据源在后。 */
+const PROV_DEFAULT_PRIORITY = {
+  "builtin-calendar": 1, sina: 1,
+  tencent: 2, ustreasury: 2, coinbase: 3, coingecko: 3, fred: 3,
+  fednews: 8, frankfurter: 8, tickflow: 7, finnhub: 8,
+  eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9,
+};
 
 /* 登记门：admission 表 × 配置（× 凭据）→ { instruments, providers, routes }。
  * admission 参数允许测试注入等效形状的表；没传才用受审登记表。
- * credentialGet(profile) 可选：needsCredential 的源（金十）没有可用凭据就不登记——不进路由链，
- * 查询直接落到其它源，而不是每笔查询先在金十上空转一轮失败。 */
+ * credentialGet(profile) 可选：required 凭据模式的源没有可用凭据就不登记——不进路由链，
+ * 查询直接落到其它源；optional 模式（公开档可用）有则带、没有照常登记。
+ * instruments 可选（自定义资产并入后的全量目录）；没传用内置目录。 */
 function mktBuildRegistry(opts) {
   const o = opts == null ? {} : opts;
   // 传了但不是非空数组（空数组、null、字符串）→ 一个都不登记：畸形入参不得静默换成生产登记表（fail-closed）
@@ -79,11 +218,22 @@ function mktBuildRegistry(opts) {
   const providersCfg = config.providers == null ? {} : config.providers;
   const routesCfg = config.routes == null ? {} : config.routes;
   const credentialGet = typeof o.credentialGet === "function" ? o.credentialGet : null;
+  const instruments = Array.isArray(o.instruments) && o.instruments.length ? o.instruments : MKT_INSTRUMENTS;
   const factories = {
     sina: mktSinaCreate,
     tencent: mktTencentCreate,
     eastmoney: mktEastmoneyCreate,
-    jin10: mktJin10SourceCreate,
+    coingecko: mktCoingeckoCreate,
+    coinbase: mktCoinbaseCreate,
+    frankfurter: mktFrankfurterCreate,
+    ustreasury: mktUstreasuryCreate,
+    fred: mktFredCreate,
+    bls: mktBlsCreate,
+    tickflow: mktTickflowCreate,
+    twelvedata: mktTwelveDataCreate,
+    finnhub: mktFinnhubCreate,
+    "builtin-calendar": mktBuiltinCalendarCreate,
+    fednews: mktFedNewsCreate,
   };
   const providers = [];
   for (const rec of table) {
@@ -91,22 +241,28 @@ function mktBuildRegistry(opts) {
     if (rec.admission !== "APPROVED") continue;               // 准入门（双层 fail-closed 的第一层）
     const cfg = mktIsOwn(providersCfg, rec.id);
     if (!cfg || cfg.enabled !== true) continue;               // 配置里显式启用才登记
-    if (rec.needsCredential === true && (!(credentialGet && credentialGet(rec.id)))) continue;   // 需凭据的源无凭据不登记（金十：用户自备 Token）
     const factory = mktIsOwn(factories, rec.id);
     if (typeof factory !== "function") continue;
     let adapter = null;
-    try { adapter = factory(MKT_INSTRUMENTS); } catch (e) { adapter = null; }
+    /* 工厂第二参交「该源此刻有没有凭据」：个别源的能力面随凭据变化（如 FRED 的经济日历只有带 Key 的
+       官方通道——没 Key 就不该声明，否则每次日历合并都白跑一趟并落一个 unconfigured 失败）。 */
+    try { adapter = factory(instruments, { hasCredential: (pid) => Boolean(credentialGet && credentialGet(pid)) }); } catch (e) { adapter = null; }
     if (!adapter || adapter.id !== rec.id) continue;
+    const mode = mktCredentialMode(rec.id, adapter.manifest);
+    if (mode === "required" && (!(credentialGet && credentialGet(rec.id)))) continue;   // 需凭据的源无凭据不登记
     providers.push(adapter);
   }
   providers.sort((a, b) => {
     const pa = a.manifest && a.manifest.priority != null ? a.manifest.priority : (mktIsOwn(PROV_DEFAULT_PRIORITY, a.id) == null ? 50 : mktIsOwn(PROV_DEFAULT_PRIORITY, a.id));
     const pb = b.manifest && b.manifest.priority != null ? b.manifest.priority : (mktIsOwn(PROV_DEFAULT_PRIORITY, b.id) == null ? 50 : mktIsOwn(PROV_DEFAULT_PRIORITY, b.id));
-    return pa - pb;
+    if (pa !== pb) return pa - pb;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;           // 同优先级按 id 稳定排序（登记顺序不影响路由）
   });
-  /* 路由：按能力列已登记源；config.routes 只能重排已登记且声明该能力的源（fail-closed 过滤）。 */
+  /* 路由：按能力列已登记源；config.routes 只能重排已登记且声明该能力的源（fail-closed 过滤）。
+   * 纯本地能力（trading.clock）不建路由。 */
   const routes = Object.create(null);
   for (const cap of MKT_CAPABILITIES_STAGE_A) {
+    if (MKT_LOCAL_CAPABILITIES.indexOf(cap) >= 0) continue;
     const declaring = [];
     for (const p of providers) {
       if (provDeclares(p.manifest, cap, null) || provCapabilityHasAny(p.manifest, cap)) declaring.push(p.id);
@@ -124,7 +280,7 @@ function mktBuildRegistry(opts) {
     }
     routes[cap] = ordered;
   }
-  return { instruments: MKT_INSTRUMENTS, providers, routes };
+  return { instruments, providers, routes };
 }
 
 /* 该 provider 是否为某能力声明了至少一个 instrument。 */

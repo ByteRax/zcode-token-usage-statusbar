@@ -5,7 +5,14 @@
  * - disable()/dispose() 返回时不留定时器、socket、句柄、在途请求；
  * - 旧 generation 的迟到结果既不写缓存也不发事件；
  * - 凭据撤销只重置对应凭据档的代际，不重置本地预算；
- * - refresh() 绕过 L2 TTL，不绕过熔断/预算/并发。 */
+ * - refresh() 绕过 L2 TTL，不绕过熔断/预算/并发。
+ * V4.0（2026-12-09）增量规则：
+ * - 按页按周期刷新：refresh scope = chip / watchlist / quote / calendar / news / macro；quote 带 period 时只请求
+ *   当前周期（日/周/月 K 不发隐藏的分时请求，R08）；周/月 K 由日线在引擎内聚合（mktAggregateOhlc）；
+ * - 排程分片：quote.batch 一律按 32 项分片（R09），高频标的与预警规则标的走芯片级间隔；
+ * - 日历动态 TTL：缓存写入时按事件临近程度定 TTL（R11）；日历是多源合并（零网络的内置央行日程 + 在册源）；
+ * - 逐资产交易状态：每条报价按其交易所挂经验证交易时钟（R12），时钟不认识的交易所 → unknown；
+ * - 本地能力零请求：trading.clock（可选上游假日交叉核对）、instrument.search（online=true 才逐源扇出）。 */
 "use strict";
 
 function mktCreateService(deps) {
@@ -73,13 +80,25 @@ function mktCreateService(deps) {
     const v = credentials.has(profile) ? credentials.get(profile) : null;
     return typeof v === "string" && v.length > 0;
   }
+  /* 凭据指纹：需凭据源（在场与否决定在不在册）与可选凭据源（coingecko / fred：能力面随凭据变化，
+     如 FRED 的日历通道）都计入——这两类源的凭据一变登记表就要重建。 */
   function credentialSignature() {
     const parts = [];
-    for (const rec of admissionTable) parts.push(rec && rec.needsCredential === true ? (credentialPresent(rec.id) ? "1" : "0") : ".");
+    for (const rec of admissionTable) {
+      const tracked = rec && (rec.needsCredential === true || mktIsOwn(MKT_CREDENTIAL_OPTIONAL, rec.id) === true);
+      parts.push(tracked ? (credentialPresent(rec.id) ? "1" : "0") : ".");
+    }
     return parts.join("");
   }
   let lastCredSig = credentialSignature();
-  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: consentedAdmissionTable(), credentialGet: credentialPresent });
+  /* V4 自定义资产（用户经在线检索添加）：构造即登记——owner 失而复得会新建服务实例，登记表必须从配置重建。
+     全进程一张表（单 owner）；本实例登记过的，dispose 时清空，避免测试夹具之间串台。 */
+  let customOwned = false;
+  if (initialConfig && Array.isArray(initialConfig.market_instruments_custom)) {
+    mktRegisterCustomInstruments(initialConfig.market_instruments_custom);
+    customOwned = true;
+  }
+  let registry = d.registry || mktBuildRegistry({ config: initialConfig, admission: consentedAdmissionTable(), credentialGet: credentialPresent, instruments: mktAllInstruments() });
   configProvidersInto(initialConfig);
 
   const cache = mktCreateCache({ now });
@@ -95,7 +114,7 @@ function mktCreateService(deps) {
   let subSeq = 0;
   let probeNotBefore = 0;           // 诊断探测冷却到期时刻（service.probe）
 
-  const SVC_PROBE_CAPABILITIES = ["quote.latest", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+  const SVC_PROBE_CAPABILITIES = ["quote.latest", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search", "macro.series", "fundamental.snapshot"];
   const SVC_PROBE_COOLDOWN_MS = 60 * 1000;
   const SVC_NEWS_HANDLE_MAX = 128;
   const SVC_NEWS_HANDLE_TTL_MS = 30 * 60 * 1000;
@@ -213,8 +232,17 @@ function mktCreateService(deps) {
     if (!pv.ok) return { ok: false, reason: pv.reason };
     if (capability !== "instrument.search" && capability !== "calendar.economic" &&
       capability !== "news.feed" && capability !== "news.search" && capability !== "quote.batch" &&
+      capability !== "trading.clock" && capability !== "calendar.trading" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
+    }
+    if (capability === "calendar.economic" && (pv.normalized.fromMs != null || pv.normalized.toMs != null)) {
+      const lo = pv.normalized.fromMs;
+      const hi = pv.normalized.toMs;
+      if (lo == null || hi == null || hi <= lo || hi - lo > MKT_LIMITS.calendarWindowMaxMs ||
+          lo > now() + 400 * 24 * 3600e3) {
+        return { ok: false, reason: "range:calendarWindow" };
+      }
     }
     if (q.instrumentId != null && typeof q.instrumentId !== "string") return { ok: false, reason: "type:instrumentId" };
     const requestId = mktValidateRequestId(q.requestId);
@@ -250,7 +278,21 @@ function mktCreateService(deps) {
     }
     if (capability === "chart.ohlc") {
       const limit = q.params && q.params.limit != null ? q.params.limit : 120;
-      return { bucket: "ohlc", key: q.instrumentId + "|" + limit, idKey: q.instrumentId + "|ohlc|" + limit };   // 独立桶：不挤占分时
+      /* V4：键含 interval 与 adjust——周线请求不得命中日线缓存（聚合只在出口按请求做）。 */
+      const interval = q.params && q.params.interval ? q.params.interval : "1d";
+      const adjust = q.params && q.params.adjust ? q.params.adjust : "none";
+      return { bucket: "ohlc", key: q.instrumentId + "|" + limit + "|" + interval + "|" + adjust, idKey: q.instrumentId + "|ohlc|" + limit + "|" + interval + "|" + adjust };   // 独立桶：不挤占分时
+    }
+    if (capability === "macro.series") {
+      const limit = q.params && q.params.limit != null ? q.params.limit : 120;
+      return { bucket: "macro", key: q.instrumentId + "|" + limit, idKey: q.instrumentId + "|macro|" + limit };
+    }
+    if (capability === "fundamental.snapshot") {
+      return { bucket: "fundamental", key: q.instrumentId, idKey: q.instrumentId + "|fundamental" };
+    }
+    if (capability === "calendar.trading") {
+      const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
+      return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
     }
     if (capability === "calendar.economic") {
       const range = q.params && q.params.range ? q.params.range : "today";
@@ -258,7 +300,9 @@ function mktCreateService(deps) {
       /* minImportance 与 keyword 都是装配时的本地过滤，过滤后的结果才进缓存：键里必须带它，
        * 否则先查「重要性≥3」的把过滤后的子集缓存 6 小时，之后不带过滤的查询命中同一个键。 */
       const imp = q.params && q.params.minImportance != null ? q.params.minImportance : "";
-      return { bucket: "calendar", key: range + "|" + kw + "|" + imp, idKey: "cal:" + range + "|" + kw + "|" + imp };
+      /* V4：显式时间窗进键——不同窗口的合并结果不得互相命中。 */
+      const win = q.params && q.params.fromMs != null ? "|" + q.params.fromMs + "-" + q.params.toMs : "";
+      return { bucket: "calendar", key: range + "|" + kw + "|" + imp + win, idKey: "cal:" + range + "|" + kw + "|" + imp + win };
     }
     if (capability === "news.feed" || capability === "news.search") {
       const hash = svcStableHash(capability + "|" + JSON.stringify(q.params || {}));
@@ -278,9 +322,12 @@ function mktCreateService(deps) {
     else if (capability === "quote.batch") ttl = MKT_TTL.watchlistMs;
     else if (capability === "chart.intraday") ttl = MKT_TTL.intradayMs;
     else if (capability === "chart.ohlc") ttl = MKT_TTL.ohlcMs;
-    else if (capability === "calendar.economic") ttl = MKT_TTL.calendarMs;
+    else if (capability === "calendar.economic") ttl = MKT_TTL.calendarMs;   // 上限；真实 TTL 在写入时按事件临近动态定（R11）
     else if (capability === "news.feed") ttl = MKT_TTL.newsMs;
     else if (capability === "news.search") ttl = MKT_TTL.newsSearchMs;
+    else if (capability === "macro.series") ttl = 6 * 3600 * 1000;            // 宏观序列按日/月/季发布
+    else if (capability === "fundamental.snapshot") ttl = 6 * 3600 * 1000;    // 基本面按季度更新
+    else if (capability === "calendar.trading") ttl = 6 * 3600 * 1000;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
     return ttl;
@@ -309,10 +356,36 @@ function mktCreateService(deps) {
     return fr;
   }
 
+  /* 经验证交易时钟（V4 R12）：每条报价按自己所属交易所取 marketStatus / marketSession。
+   * 同一交易所 30 秒内复用快照（逐项重算 Intl 格式化在大批量下是纯浪费）；时钟不认识的交易所 → unknown/未验证。
+   * 两维独立：报价 freshness（数据多新）与 marketStatus（交易所开没开）互不推导。 */
+  const clockMemo = new Map();
+  function marketStateOf(ins, at) {
+    const ex = ins && typeof ins.exchange === "string" && ins.exchange ? ins.exchange : null;
+    if (!ex) return { status: "unknown", session: null, verified: false, note: null };
+    const slot = Math.floor((at == null ? now() : at) / 30000);
+    const k = ex + "|" + slot;
+    let snap = clockMemo.get(k);
+    if (!snap) {
+      if (clockMemo.size > 96) clockMemo.clear();
+      snap = mktGetTradingClock(ex, at == null ? now() : at);
+      clockMemo.set(k, snap);
+    }
+    const st = snap && typeof snap.status === "string" ? snap.status : "unknown";
+    return {
+      status: st === "pre" ? "pre-market" : st === "post" ? "post-market" : (st === "open" || st === "break" || st === "closed" ? st : "unknown"),
+      session: snap && snap.sessionLabel != null ? String(snap.sessionLabel) : null,
+      verified: !!(snap && snap.verified === true),
+      note: snap && snap.calendarNote != null ? String(snap.calendarNote) : null,
+    };
+  }
+
   function assembleQuote(q, providerQuote, fetchedAt) {
     const ins = mktInstrumentOf(q.instrumentId);
     const warnings = [];
     if (ins && ins.unitUnverified) warnings.push("unit-unverified");
+    const ms = marketStateOf(ins, fetchedAt);
+    if (ms.note && warnings.indexOf(ms.note) < 0) warnings.push(ms.note);
     const quote = {
       instrumentId: q.instrumentId,
       name: providerQuote.name == null ? (ins ? ins.name.zh : null) : providerQuote.name,
@@ -340,6 +413,9 @@ function mktCreateService(deps) {
       providerTimestamp: pt,
       freshness: freshWarningFor(pt, fetchedAt, warnings),
       tradingDate: mktTradingDate(ins ? ins.timezone : "UTC", pt != null ? pt : fetchedAt),
+      marketStatus: ms.status,
+      marketSession: ms.session,
+      marketVerified: ms.verified,
     };
   }
 
@@ -396,7 +472,11 @@ function mktCreateService(deps) {
           error: null,
           source: { providerId: e.providerId, fallbackFrom: e.fallback || [] },
           timing: { fetchedAt, providerTimestamp: a.providerTimestamp, tradingDate: a.tradingDate },
-          quality: { status: a.status, freshness: a.freshness, marketStatus: "unknown", missingFields: a.missing, warnings: itemWarnings },
+          quality: {
+            status: a.status, freshness: a.freshness,
+            marketStatus: a.marketStatus, marketSession: a.marketSession, marketVerified: a.marketVerified,   // 逐项、按该项自己的交易所（R02/R12）
+            missingFields: a.missing, warnings: itemWarnings,
+          },
         });
         for (const m of a.missing) missing.push(id + "." + m);
         for (const w of itemWarnings) if (warnings.indexOf(w) < 0) warnings.push(w);
@@ -412,7 +492,10 @@ function mktCreateService(deps) {
           error: { code: err.code, message: err.message, retryAt: err.retryAt },
           source: { providerId: (e && e.providerId) || null, fallbackFrom: (e && e.fallback) || routed.fallbackFrom || [] },
           timing: { fetchedAt, providerTimestamp: null, tradingDate: null },
-          quality: { status: "unavailable", freshness: "unknown", marketStatus: "unknown", missingFields: [], warnings: [] },
+          quality: Object.assign(
+            { status: "unavailable", freshness: "unknown", missingFields: [], warnings: [] },
+            (() => { const m = marketStateOf(mktInstrumentOf(id), fetchedAt); return { marketStatus: m.status, marketSession: m.session, marketVerified: m.verified }; })(),
+          ),
         });
         missing.push(id);
       }
@@ -441,6 +524,9 @@ function mktCreateService(deps) {
         providerTimestamp: a.providerTimestamp,
         freshness: a.freshness,
         tradingDate: a.tradingDate,
+        marketStatus: a.marketStatus,
+        marketSession: a.marketSession,
+        marketVerified: a.marketVerified,
       };
     }
     /* quote.batch 不走这里：逐项信封由 assembleBatchItems 组装（ADR D20/D23）。 */
@@ -474,10 +560,32 @@ function mktCreateService(deps) {
       const ins = mktInstrumentOf(q.instrumentId);
       const qualityWarnings = [];
       if (ins && ins.unitUnverified) qualityWarnings.push("unit-unverified");
-      const bars = payload.bars;
+      for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
+      const interval = q.params && q.params.interval === "1w" || q.params && q.params.interval === "1M" ? q.params.interval : "1d";
+      const adjustment = payload.bars.length && payload.bars[0].adjustment ? String(payload.bars[0].adjustment) : "none";
+      let bars = payload.bars;
+      let aggregated = false;
+      /* 上游已按目标周期给的（适配器把 interval 标在根上，如 tickflow 原生周/月线）直接采信，不再二次聚合；
+         barCount / partial 上游没给就留 null（不知道就说不知道）。 */
+      const nativePeriod = interval !== "1d" && bars.length > 0 && bars.every((b) => b && b.interval === interval);
+      if (nativePeriod) {
+        bars = bars.map((b) => ({
+          timestamp: b.timestamp, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume,
+          adjustment: b.adjustment || adjustment, interval, session: b.session || "regular", barCount: null, partial: null,
+        }));
+      } else if (interval !== "1d") {
+        /* 周线按 ISO 周、月线按自然月，由日线聚合（core/05 mktAggregateOhlc）；末根带 partial（周期未走完）。 */
+        bars = mktAggregateOhlc(payload.bars, interval, { nowMs: fetchedAt }).map((r) => ({
+          timestamp: r.timestamp, open: r.open, high: r.high, low: r.low, close: r.close, volume: r.volume,
+          adjustment: r.adjustment || adjustment, interval, session: "regular", barCount: r.barCount, partial: r.partial,
+        }));
+        aggregated = true;
+        if (aggregated && qualityWarnings.indexOf("aggregated-from-daily") < 0) qualityWarnings.push("aggregated-from-daily");
+      }
+      void aggregated;
       const last = bars[bars.length - 1];
       return {
-        data: { instrumentId: q.instrumentId, interval: "1d", bars },
+        data: { instrumentId: q.instrumentId, interval, adjustment, bars },
         status: "ok",
         missing: [],
         warnings: [],
@@ -497,16 +605,24 @@ function mktCreateService(deps) {
       const range = q.params && q.params.range ? q.params.range : "today";
       const minImp = q.params && q.params.minImportance != null ? q.params.minImportance : null;
       const kw = q.params && q.params.keyword ? String(q.params.keyword).toLowerCase() : null;
-      const lo = range === "tomorrow" ? dayStart + 86400e3 : dayStart;
-      const hi = range === "week" ? dayStart + 7 * 86400e3 : range === "tomorrow" ? dayStart + 2 * 86400e3 : dayStart + 86400e3;
-      const events = [];
-      for (const e of payload.events || []) {
-        if (e.scheduledAt == null || e.scheduledAt < lo || e.scheduledAt >= hi) continue;
+      /* V4：显式时间窗 [fromMs, toMs) 优先于 range（校验层已保证两者同给、to > from、窗口 ≤ 上限）。 */
+      const lo = q.params && q.params.fromMs != null ? q.params.fromMs : range === "tomorrow" ? dayStart + 86400e3 : dayStart;
+      const hi = q.params && q.params.toMs != null ? q.params.toMs
+        : range === "week" ? dayStart + 7 * 86400e3 : range === "tomorrow" ? dayStart + 2 * 86400e3 : dayStart + 86400e3;
+      /* 同 id 多行（同一源重复给，或多个源共用一套稳定 id）按信息量取行，不按先到先得：否则路由靠前、
+         只给日程的源会把别家带实际值／修订标记的那一行挡掉（预期/实际/修订不混写）。重要性/关键词过滤
+         仍逐行生效——留下的行必须自己过筛。 */
+      const bestEv = Object.create(null);
+      for (const raw of payload.events || []) {
+        const e = svcCalendarEvent(raw);
+        if (!e || e.scheduledAt < lo || e.scheduledAt >= hi) continue;   // 没有 id/时间的行丢弃
         if (minImp != null && (e.importance == null || e.importance < minImp)) continue;
-        if (kw && (e.title || "").toLowerCase().indexOf(kw) < 0) continue;
-        events.push(e);
+        if (kw && (e.title || "").toLowerCase().indexOf(kw) < 0 && (e.titleEn || "").toLowerCase().indexOf(kw) < 0) continue;
+        const prev = bestEv[e.id];
+        if (!prev || svcCalendarBetter(e, prev) > 0) bestEv[e.id] = e;
       }
-      events.sort((a, b) => (a.scheduledAt || 0) - (b.scheduledAt || 0));
+      const events = Object.keys(bestEv).map((k) => bestEv[k]);
+      events.sort((a, b) => a.scheduledAt - b.scheduledAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       /* 日历/快讯的「上游时间」即本次上游服务时间：fetch 成功视为 live（合法空也是数据）。 */
       return {
         data: events,
@@ -541,7 +657,77 @@ function mktCreateService(deps) {
         cursor: trimmed ? null : (payload.cursor != null ? String(payload.cursor) : null),
       };
     }
+    /* V4 透传能力：宏观序列 / 基本面快照 / 上游交易日历——数据形状由各适配器定义并经 validatePayload 校验，
+       这里只统一信封：warnings 逐条转字符串进质量警告，freshness 按上游时间算。 */
+    if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
+      const qualityWarnings = [];
+      for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
+      const pt = payload.providerTimestamp != null ? payload.providerTimestamp : null;
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, qualityWarnings),
+        tradingDate: null,
+      };
+    }
     return null;
+  }
+
+  /* 日历事件归一（多源合并用）：只保留契约字段；没有字符串 id 或有限时间的行丢弃（不猜时间、不编 id）。 */
+  function svcCalendarEvent(raw) {
+    const o = raw == null || typeof raw !== "object" ? null : raw;
+    if (!o || typeof o.id !== "string" || o.id === "" || o.id.length > 160) return null;
+    const ts = mktNum(o.scheduledAt);
+    if (ts == null) return null;
+    const keep = (k) => (o[k] == null ? null : o[k]);
+    const status = o.status == null ? null : String(o.status);
+    return {
+      id: o.id,
+      sourceId: keep("sourceId") == null ? null : String(o.sourceId),
+      scheduledAt: Math.floor(ts),
+      timezone: keep("timezone") == null ? null : String(o.timezone),
+      allDay: o.allDay === true ? true : null,
+      timeVerified: o.timeVerified === true ? true : (o.timeVerified === false ? false : null),
+      country: keep("country") == null ? null : String(o.country),
+      currency: keep("currency") == null ? null : String(o.currency),
+      title: keep("title") == null ? null : String(o.title),
+      titleEn: keep("titleEn") == null ? null : String(o.titleEn),
+      importance: mktNum(o.importance),
+      actual: keep("actual") == null ? null : String(o.actual),
+      forecast: keep("forecast") == null ? null : String(o.forecast),
+      previous: keep("previous") == null ? null : String(o.previous),
+      unit: keep("unit") == null ? null : String(o.unit),
+      status: ["scheduled", "awaiting", "released", "revised"].indexOf(status) >= 0 ? status : null,
+      affect: o.affect === "bullish" || o.affect === "bearish" ? o.affect : null,
+      updatedAt: keep("updatedAt") == null ? null : String(o.updatedAt),
+      scopeNote: keep("scopeNote") == null ? null : String(o.scopeNote),
+      tentative: o.tentative === true ? true : null,
+    };
+  }
+
+  /* 同 id 取行的比较尺：状态 已修订＞已公布＞等待数据＞待公布（认不出的状态最低）→ 实际/预期/前值齐不齐 →
+     updatedAt 新旧（认不出的当未知，低于任何认得出的时间）→ 全同返回 0（调用方留先到的那行，结果稳定）。
+     正数 = a 好，负数 = b 好。 */
+  const SVC_CAL_STATUS_RANK = { revised: 4, released: 3, awaiting: 2, scheduled: 1 };
+  function svcCalendarUpdatedMs(text) {
+    if (typeof text !== "string" || text === "") return NaN;
+    const ms = /^\d{12,}$/.test(text) ? Number(text) : Date.parse(text);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  function svcCalendarBetter(a, b) {
+    const ra = [SVC_CAL_STATUS_RANK[a.status] || 0, a.actual != null ? 1 : 0, a.forecast != null ? 1 : 0, a.previous != null ? 1 : 0];
+    const rb = [SVC_CAL_STATUS_RANK[b.status] || 0, b.actual != null ? 1 : 0, b.forecast != null ? 1 : 0, b.previous != null ? 1 : 0];
+    for (let i = 0; i < ra.length; i++) {
+      if (ra[i] !== rb[i]) return ra[i] > rb[i] ? 1 : -1;
+    }
+    const ua = svcCalendarUpdatedMs(a.updatedAt);
+    const ub = svcCalendarUpdatedMs(b.updatedAt);
+    if (Number.isNaN(ua) || Number.isNaN(ub)) return Number.isNaN(ua) ? (Number.isNaN(ub) ? 0 : -1) : 1;
+    return ua === ub ? 0 : (ua > ub ? 1 : -1);
   }
 
   /* ---------- 主查询管线 ---------- */
@@ -575,16 +761,54 @@ function mktCreateService(deps) {
       const bars = Array.isArray(payload.bars) ? payload.bars : null;
       if (!bars || !bars.length) throw mktErr("invalid_data", "provider returned no bars");
       let last = -Infinity;
+      /* 宏观序列是观测值不是价格（利差可为 0 或负）：只要求有限数；价格资产仍要求严格为正。 */
+      const observation = !!(request && request.instrument && request.instrument.kind === "macro");
       for (const b of bars) {
         if (!b || b.timestamp == null || b.timestamp <= last) throw mktErr("invalid_data", "bars not ascending", { detail: "time-order" });
-        if (!(b.open > 0 && b.high > 0 && b.low > 0 && b.close > 0)) throw mktErr("invalid_data", "bar prices invalid", { detail: "invalid-ohlc" });
+        const finite = Number.isFinite(b.open) && Number.isFinite(b.high) && Number.isFinite(b.low) && Number.isFinite(b.close);
+        if (observation ? !finite : !(finite && b.open > 0 && b.high > 0 && b.low > 0 && b.close > 0)) {
+          throw mktErr("invalid_data", "bar prices invalid", { detail: "invalid-ohlc" });
+        }
         last = b.timestamp;
       }
     } else if (capability === "calendar.economic") {
       if (!Array.isArray(payload.events)) throw mktErr("invalid_data", "provider returned no events array");
     } else if (capability === "news.feed" || capability === "news.search") {
       if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "macro.series") {
+      if (!Array.isArray(payload.observations) || !payload.observations.length) throw mktErr("invalid_data", "provider returned no observations");
+    } else if (capability === "fundamental.snapshot") {
+      if (!payload.metrics || typeof payload.metrics !== "object" || Array.isArray(payload.metrics)) throw mktErr("invalid_data", "provider returned no metrics");
+    } else if (capability === "calendar.trading") {
+      if (!payload.status || typeof payload.status !== "object" || Array.isArray(payload.status)) throw mktErr("invalid_data", "provider returned no market status");
     }
+  }
+
+  /* 日历多源合并（V4）：对在册且声明 calendar.economic 的每个源各跑一次（熔断/预算/并发闸照常），
+   * 合并全部成功源的事件（逐条归一、按 id 去重在装配层做）；全失败才按链尾语义走 last-good。
+   * 代际凭证取 anon 档快照（内置日程零网络、免 key 源同档）；凭据源成功时以同样凭证记当前代。 */
+  async function calendarMerge(req) {
+    const list = (registry.routes && registry.routes["calendar.economic"]) ? registry.routes["calendar.economic"] : [];
+    const runs = await router.runProviders(list, req);
+    const events = [];
+    const sources = [];
+    const tokens = [];
+    let lastErr = null;
+    let cancelled = false;
+    for (const r of runs) {
+      if (r.fenceToken) tokens.push(r.fenceToken);
+      if (r.cancelled) { cancelled = true; continue; }
+      if (r.ok) {
+        try { validatePayload("calendar.economic", r.payload, req); }
+        catch (e) { lastErr = e; continue; }
+        sources.push(r.providerId);
+        for (const e of r.payload.events || []) events.push(e);
+      } else if (r.error) lastErr = r.error;
+    }
+    if (cancelled && !sources.length) return { ok: false, cancelled: true, fallbackFrom: list.slice(), error: mktErr("cancelled") };
+    if (!sources.length) return { ok: false, fallbackFrom: list.slice(), error: lastErr || mktErr("unavailable", "no calendar source") };
+    /* 代际凭证是逐源的（合并结果 = 多源并集）：任一源在途期间凭据/配置换代，整个合并结果按旧代处理（不进缓存）。 */
+    return { ok: true, payload: { events, sources }, sources, providerId: sources.length === 1 ? sources[0] : null, fallbackFrom: [], fenceTokens: tokens };
   }
 
   function errorResult(code, message, extra) {
@@ -658,9 +882,7 @@ function mktCreateService(deps) {
       const routableIds = capability === "quote.batch"
         ? (q.instrumentIds || []).filter((id) => mktInstrumentOf(id))
         : q.instrumentIds;
-      const routed = capability === "quote.batch" && unknownIds.length && !routableIds.length
-        ? { ok: true, batch: true, items: [], fallbackFrom: [] }   // 整批都是未登记 id：全部按 unsupported 交付
-        : await router.run({
+      const routerRequest = {
         capability,
         instrumentId: q.instrumentId,
         instrument: q.instrumentId ? mktInstrumentOf(q.instrumentId) : null,
@@ -672,7 +894,14 @@ function mktCreateService(deps) {
         qualityRequirement: q.qualityRequirement,
         cursorBinding: newsBoundProvider ? { providerId: newsBoundProvider } : null,
         probe: q.probe ? { providerId: q.probe } : null,
-      });
+        /* V4 多源资讯：params.source 指定在册源（游标绑定的源优先——跨源不续页） */
+        onlyProvider: newsBoundProvider || (upstreamParams && typeof upstreamParams.source === "string" && upstreamParams.source ? upstreamParams.source : null),
+      };
+      const routed = capability === "quote.batch" && unknownIds.length && !routableIds.length
+        ? { ok: true, batch: true, items: [], fallbackFrom: [] }   // 整批都是未登记 id：全部按 unsupported 交付
+        : capability === "calendar.economic" && !q.probe
+          ? await calendarMerge(routerRequest)                     // V4：日历是多源合并，不是首源即停的回退链
+          : await router.run(routerRequest);
 
     if (routed.cancelled) {
       const err = routed.error && routed.error.code === "cancelled" ? routed.error : mktErr("cancelled");
@@ -703,15 +932,16 @@ function mktCreateService(deps) {
       }
       const lg = cache.getLastGood(capability + "|" + ck.idKey);
       if (lg) {
-        return mktMakeResult(sparkView(sparkBuckets, lg.data), {
+        const failure = {
+          code: routed.error ? routed.error.code : "unavailable",
+          message: routed.error ? routed.error.message : "all candidates failed",
+          retryAt: routed.error && routed.error.retryAt != null ? routed.error.retryAt : null,
+        };
+        return mktMakeResult(sparkView(sparkBuckets, restampLastGoodBatch(capability, lg.data, failure)), {
           source: { providerId: lg.providerId || null, fallbackFrom: routed.fallbackFrom || [] },
           timing: { fetchedAt: lg.timing.fetchedAt, providerTimestamp: lg.timing.providerTimestamp, tradingDate: lg.timing.tradingDate },
           quality: { status: "partial", freshness: "stale", warnings: ["last-good"] },
-          error: {
-            code: routed.error ? routed.error.code : "unavailable",
-            message: routed.error ? routed.error.message : "all candidates failed",
-            retryAt: routed.error && routed.error.retryAt != null ? routed.error.retryAt : null,
-          },
+          error: failure,
           generation,
         });
       }
@@ -745,34 +975,177 @@ function mktCreateService(deps) {
       else data.cursor = newsHandleMint(routed.providerId, ck.queryHash, assembled.cursor);   // 缓存副本携带同一句柄
     }
     const timing = { fetchedAt, providerTimestamp: assembled.providerTimestamp, tradingDate: assembled.tradingDate };
+    /* V4 日历动态 TTL（R11）：写入缓存的条目自带按事件临近算出的有效期（远期 6h → 临近 30s 地板），
+       读取时以它为准（见 query 的命中判定），不再固定 6 小时。 */
+    const entryTtl = capability === "calendar.economic"
+      ? mktDynamicCalendarTtlMs(Array.isArray(data) ? data : [], fetchedAt, 30e3)
+      : null;
     /* ADR D24：结算前逐一校验候选快照——旧代成功照常交付调用方，但不写缓存/last-good、
      * 不发事件。批量任一成功项的候选代际失效 → 整批判旧代（不做「失效项降级进缓存副本」——
      * stillCurrent=false 时副本不会被读，是死分支）。 */
     let stillCurrent = !disposed;
     if (capability === "quote.batch" && routed.batch) {
       if (routed.items.some((e) => e.item && !fenceTokenValid(e.fenceToken))) stillCurrent = false;
-    } else if (!fenceTokenValid(routed.fenceToken)) {
-      stillCurrent = false;
+    } else {
+      const tokens = Array.isArray(routed.fenceTokens) ? routed.fenceTokens : [routed.fenceToken];
+      if (tokens.some((t) => !fenceTokenValid(t))) stillCurrent = false;
     }
     /* 探测成功：解除该凭据档的 auth / quota 冻结——只认当前代的成功（旧代探测成功不解冻新代）。 */
     if (q.probe && routed.ok && fenceTokenValid(routed.fenceToken)) breaker.resumeProfile(profileFor(q.probe));
     if (stillCurrent) {
       // status / missing / freshness 随条目保存：命中时回放入缓存时的值，partial 报价不会在 TTL 内变成 ok；
       // freshness 也不能在命中时拿 mktFreshnessOf 重算——快讯 / 日历 / 日 K 的首次结果不是按那个公式来的（MC-SVC-53）
-      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness }, fetchedAt);
+      cache.set(ck.bucket, ck.key, { data, timing, providerId: routed.providerId, status: assembled.status, missing: assembled.missing, freshness: assembled.freshness, entryTtl }, fetchedAt);
       cache.setLastGood(capability + "|" + ck.idKey, { data, timing, generation, providerId: routed.providerId });
-      emitUpdate({ capability, instrumentIds: [q.instrumentId || (q.instrumentIds || []).join(",")], providerId: routed.providerId });
+      /* 推送按资产逐个投递（S8 审查 A-F2）：需求过滤是「事件的某个资产 ∈ 需求的 ids」，事件必须带逐个 id。
+         旧写法把整批拼成一个逗号串，多资产批量的推送对任何带 ids 的需求都匹配不上，一个都送不到。 */
+      emitUpdate({ capability, instrumentIds: Array.isArray(q.instrumentIds) && q.instrumentIds.length ? q.instrumentIds.slice() : (q.instrumentId != null ? [q.instrumentId] : []), providerId: routed.providerId });
     }
-    return mktMakeResult(sparkView(sparkBuckets, data), {
+    const out = mktMakeResult(sparkView(sparkBuckets, data), {
       source: { providerId: routed.providerId, fallbackFrom: routed.fallbackFrom || [] },
       timing,
-      quality: { status: assembled.status, freshness: assembled.freshness, missingFields: assembled.missing, warnings: assembled.warnings.concat(assembled.qualityWarnings) },
+      quality: { status: assembled.status, freshness: assembled.freshness, marketStatus: assembled.marketStatus, marketSession: assembled.marketSession, marketVerified: assembled.marketVerified, missingFields: assembled.missing, warnings: assembled.warnings.concat(assembled.qualityWarnings) },
       error: null,
       generation,
     });
+    if (capability === "calendar.economic" && Array.isArray(routed.sources)) out.sources = routed.sources.slice();   // 合并了哪些源
+    return out;
     } finally {
       if (ctrl) inflightCalls.delete(ctrl);
     }
+  }
+
+  /* 本地经验证交易时钟（V4 R12）：指定交易所 → 该所时钟 + 全球四地时钟 + 假日表覆盖范围；
+   * 在册源若声明 calendar.trading（凭据门控，默认不在册），取其休市表与内置表交叉核对：
+   * 一致 → verified 照旧；不一致 → 时钟按「两边休市日的并集」重算并标 verified:false + calendarNote=source-mismatch
+   * （上游更可能知道临时休市；绝不把分歧悄悄抹平）；没比成 → crossCheck.checked=false，不把「没比」说成「一致」。 */
+  async function localClock(q) {
+    const t = now();
+    const exRaw = q.params && q.params.exchange ? String(q.params.exchange).trim() : "";
+    const out = { now: t, coverage: Object.assign({}, MKT_HOLIDAY_COVERAGE), global: mktGetGlobalClocks(t), clock: null, crossCheck: null };
+    if (exRaw) {
+      let snap = mktGetTradingClock(exRaw, t);
+      out.clock = snap;
+      const list = enabled && registry.routes && registry.routes["calendar.trading"] ? registry.routes["calendar.trading"] : [];
+      if (snap.status !== "unknown" && list.length) {
+        const ct = await query({ capability: "calendar.trading", params: { exchange: exRaw } }, { scenario: "chip", visibility: "background" });
+        if (ct && ct.data && Array.isArray(ct.data.holidays)) {
+          const dates = ct.data.holidays.map((h) => (h && typeof h.date === "string" ? h.date : null));
+          const xc = mktCrossCheckTradingCalendar(exRaw, dates, t, t + 60 * 24 * 3600e3);
+          out.crossCheck = Object.assign({ source: ct.source && ct.source.providerId ? ct.source.providerId : null }, xc);
+          if (xc.checked && xc.mismatch && xc.sourceOnly.length) {
+            const extra = {};
+            for (const d of xc.sourceOnly) extra[d] = "upstream-calendar";
+            snap = mktGetTradingClock(exRaw, t, { holidays: extra });
+            snap.verified = false;
+            snap.calendarNote = "source-mismatch";
+            out.clock = snap;
+          }
+        } else {
+          out.crossCheck = { checked: false, mismatch: false, reason: ct && ct.error ? ct.error.code : "no-data" };
+        }
+      }
+    }
+    return mktMakeResult(out, {
+      source: { providerId: null, fallbackFrom: [] },
+      timing: { fetchedAt: t, providerTimestamp: null, tradingDate: null },
+      quality: { status: "ok", freshness: "unknown" },
+      error: null,
+      generation,
+    });
+  }
+
+  /* finnhub 的 type 文案 → 目录 kind（其余类型不认，不猜）。 */
+  function finnhubUsKindOf(type) {
+    const t = String(type == null ? "" : type).toLowerCase();
+    if (t === "common stock" || t === "reit" || t === "adr") return "equity";
+    if (t === "etp" || t === "etf") return "etf";
+    if (t === "index") return "index";
+    return null;
+  }
+  const FINNHUB_US_MIC = ["XNYS", "XNAS", "XASE", "ARCX", "BATS", "XBOS", "XCHI", "XNGS", "XNMS"];
+
+  /* 在线检索条目归一：各家结果统一成 { candidateId, symbol, name, exchange, instrumentType, currency, providerSymbol }。
+   * candidateId 只在能按确定性规则拼出规范 ID 时给（拼不出留 null，界面不提供「加入自选」）：
+   *  - coingecko：币种 id + USD 计价 → crypto:spot:<SYMBOL>USD（USD ≠ USDT）
+   *  - tickflow / finnhub：代码 + 交易所地区 → <equity|etf|index>:<市场>:<代码> */
+  function svcOnlineItem(providerId, o) {
+    if (!o || typeof o !== "object") return null;
+    const providerSymbol = o.providerSymbol != null ? String(o.providerSymbol) : (o.symbol != null ? String(o.symbol) : null);
+    if (!providerSymbol) return null;
+    let name = null;
+    if (typeof o.name === "string") name = o.name;
+    else if (o.name && typeof o.name === "object") name = o.name.zh != null ? String(o.name.zh) : (o.name.en != null ? String(o.name.en) : null);
+    if (o.instrument_name != null && name == null) name = String(o.instrument_name);
+    const itype = o.instrumentType != null ? String(o.instrumentType) : (o.kind != null ? String(o.kind) : null);
+    let candidateId = null;
+    if (providerId === "coingecko") {
+      const sym = typeof o.symbol === "string" ? o.symbol.toUpperCase() : "";
+      if (/^[A-Z0-9]{1,12}$/.test(sym)) candidateId = "crypto:spot:" + sym + "USD";
+    } else if (providerId === "finnhub" && finnhubUsKindOf(o.type) && typeof o.symbol === "string" && /^[A-Z]{1,6}(\.[A-Z])?$/.test(o.symbol) &&
+               (o.mic == null || FINNHUB_US_MIC.indexOf(String(o.mic)) >= 0)) {
+      // finnhub 搜索结果不带交易所名、只带 MIC 与类型：只有类型落在股票/ETF/指数、MIC 是美国主板市场之一
+      // （或没有 MIC 且代码是纯美股形态）才拼 <kind>:US:<代码>；其余（带 .L/.HK 后缀的境外代码）不拼。
+      // MIC 集合按规格示例整理，凭据开通后须按实测校准。
+      candidateId = finnhubUsKindOf(o.type) + ":US:" + o.symbol;
+    } else if (itype && /^(equity|etf|index)$/.test(itype) && typeof o.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(o.exchange) &&
+               typeof o.symbol === "string" && /^[A-Za-z0-9._-]{1,24}$/.test(o.symbol)) {
+      candidateId = itype + ":" + o.exchange + ":" + o.symbol;
+    }
+    return {
+      candidateId,
+      symbol: o.symbol != null ? String(o.symbol) : null,
+      name,
+      exchange: o.exchange != null ? String(o.exchange) : null,
+      instrumentType: itype,
+      currency: o.currency != null ? String(o.currency) : null,
+      providerSymbol,
+      providerId,
+    };
+  }
+
+  async function searchInstruments(q, opts) {
+    const limit = q.params.limit != null ? q.params.limit : 20;
+    const page = mktSearchInstruments(q.params.keyword, q.params.market, limit, q.params.offset);
+    const res = mktMakeResult(page.items, {
+      source: { providerId: null, fallbackFrom: [] },
+      timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+      quality: { status: "ok", freshness: "unknown" },
+      error: null,
+      generation,
+    });
+    res.page = { total: page.total, offset: page.offset, limit: page.limit };
+    if (q.params.online !== true) return res;
+    const kw = String(q.params.keyword == null ? "" : q.params.keyword).trim();
+    if (!kw) { res.online = { status: "skipped", reason: "keyword-required", sources: [] }; return res; }
+    if (!enabled) { res.online = { status: "unavailable", reason: "disabled", sources: [] }; return res; }
+    const list = registry.routes && registry.routes["instrument.search"] ? registry.routes["instrument.search"] : [];
+    if (!list.length) { res.online = { status: "unavailable", reason: "no-online-source", sources: [] }; return res; }
+    const runs = await router.runProviders(list, {
+      capability: "instrument.search",
+      instrumentId: null,
+      params: { keyword: kw, limit: Math.min(20, limit) },
+      priority: opts.priority === 1 ? 1 : 0,
+      signal: opts.signal || null,
+      deadlineAt: now() + MKT_LIMITS.queryTotalMs,
+      qualityRequirement: null,
+      cursorBinding: null,
+      probe: null,
+    });
+    const sources = [];
+    for (const r of runs) {
+      if (!r.ok) { sources.push({ providerId: r.providerId, ok: false, error: r.error ? r.error.code : "unavailable", items: [] }); continue; }
+      const rows = Array.isArray(r.payload && r.payload.results) ? r.payload.results : (Array.isArray(r.payload && r.payload.items) ? r.payload.items : []);
+      const items = [];
+      for (const row of rows) {
+        const it = svcOnlineItem(r.providerId, row);
+        if (it) items.push(it);
+        if (items.length >= 20) break;
+      }
+      sources.push({ providerId: r.providerId, ok: true, items });
+    }
+    res.online = { status: "ok", query: kw, sources };
+    return res;
   }
 
   async function query(queryArg, optsArg) {
@@ -783,17 +1156,9 @@ function mktCreateService(deps) {
     if (!v.ok) return errorResult("invalid_data", "invalid query: " + v.reason);
     const q = v.query;
 
-    /* 本地资产检索：A 阶段只查目录，不出网，无 provider 声明。 */
-    if (q.capability === "instrument.search") {
-      const items = mktSearchInstruments(q.params.keyword, q.params.market, q.params.limit != null ? q.params.limit : 20);
-      return mktMakeResult(items, {
-        source: { providerId: null, fallbackFrom: [] },
-        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
-        quality: { status: "ok", freshness: "unknown" },
-        error: null,
-        generation,
-      });
-    }
+    /* 本地能力（零请求）：目录检索（online=true 才并入在册在线源）与经验证交易时钟。 */
+    if (q.capability === "instrument.search") return searchInstruments(q, opts);
+    if (q.capability === "trading.clock") return localClock(q);
     /* 未登记资产 → unsupported 零请求（fail-closed）。quote.batch 例外（ADR D20）：未知 id
      * 只该项 unsupported，不影响其它合法 id；整批 schema 非法已在参数校验整批拒绝。 */
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -818,10 +1183,16 @@ function mktCreateService(deps) {
       return out.length === data.length ? out : data;   // 形状不符（防御）原样交付
     };
     const ck = cacheKeyOf(capability, q);
-    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    let ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
     if (!opts.bypassTtl) {
-      const hit = cache.get(ck.bucket, ck.key, ttl);
-      if (hit) {
+      const hit = cache.get(ck.bucket, ck.key, capability === "calendar.economic" ? MKT_TTL.calendarMs : ttl);
+      /* 日历条目按写入时的动态 TTL 判活（R11）：上限 6h 只是读路径的粗筛，真实有效期是 entryTtl。 */
+      if (hit && capability === "calendar.economic") {
+        const eff = hit.value.entryTtl != null ? hit.value.entryTtl : ttl;
+        if (now() - hit.value.timing.fetchedAt >= eff) { cache.del(ck.bucket, ck.key); ttl = eff; }
+        else ttl = eff;
+      }
+      if (hit && !(capability === "calendar.economic" && now() - hit.value.timing.fetchedAt >= (hit.value.entryTtl != null ? hit.value.entryTtl : MKT_TTL.calendarMs))) {
         const hv = hit.value;
         const storedFreshness = hv.freshness != null ? hv.freshness : mktFreshnessOf(hv.timing.providerTimestamp, hv.timing.fetchedAt);
         /* ADR D23：fresh 查询只接受 freshness=live 且未过 live 阈值的命中——delayed/stale/unknown
@@ -869,6 +1240,7 @@ function mktCreateService(deps) {
 
   /* ---------- 手动刷新：绕过 L2 TTL，不绕过熔断/预算/并发 ----------
    * D19（2026-12-06）：收完整 spec {scope:"chip"|"watchlist"|"quote", instrumentId?, range?}。
+   * V4 增 scope:"quotes"（任意资产集，instrumentIds 由调用方给，lifecycle 已去重截断）。
    * watchlist 的 items 由 lifecycle 转发时以 instrumentIds 携带（服务层不读配置文件）：空 → 零任务、返回 []；
    * quote 必须带 instrumentId（缺 → invalid_data，零请求），同一资产刷 quote.latest + chart.intraday
    * （range 透传、缺省 1d）；chip 刷引擎指定的芯片品种（缺省默认芯片）。
@@ -877,26 +1249,45 @@ function mktCreateService(deps) {
     const spec = specArg != null && typeof specArg === "object" && !Array.isArray(specArg) ? specArg : {};
     const scope = typeof spec.scope === "string" ? spec.scope : "";
     const tasks = [];
+    /* V4 周期口径（R08）：period ∈ 1h / 4h / intraday → 分时（range 透传）；1d / 1w / 1M → K 线（不发分时请求）。
+       只带 range 的旧调用方保持旧语义（分时）。 */
+    const period = typeof spec.period === "string" && spec.period ? spec.period : null;
+    const klinePeriod = period === "1d" || period === "1w" || period === "1M";
     if (scope === "chip") {
       const id = typeof spec.instrumentId === "string" && spec.instrumentId ? spec.instrumentId : MKT_DEFAULT_CHIP_INSTRUMENT;
       tasks.push({ capability: "quote.latest", instrumentId: id, params: {} });
-    } else if (scope === "watchlist") {
+    } else if (scope === "watchlist" || scope === "quotes") {
+      /* V4：quotes ＝ 任意资产集（市场页可见行等），与配置自选同一分片口径；instrumentIds 由调用方给。 */
       const ids = [];
       const raw = Array.isArray(spec.instrumentIds) ? spec.instrumentIds : [];
       for (const x of raw) {
         if (typeof x === "string" && x && ids.indexOf(x) < 0) ids.push(x);
       }
+      for (let i = 0; i < ids.length; i += MKT_LIMITS.batchMax) {   // 32 项分片（R09）
+        tasks.push({ capability: "quote.batch", params: { instrumentIds: ids.slice(i, i + MKT_LIMITS.batchMax) } });
+      }
       if (!ids.length) return [];
-      tasks.push({ capability: "quote.batch", params: { instrumentIds: ids } });
     } else if (scope === "quote") {
       if (typeof spec.instrumentId !== "string" || !spec.instrumentId) {
         return [errorResult("invalid_data", "quote refresh needs instrumentId")];
       }
-      const range = typeof spec.range === "string" && spec.range ? spec.range : "1d";
+      const range = period === "1h" || period === "4h" ? period : (typeof spec.range === "string" && spec.range ? spec.range : "1d");
       tasks.push({ capability: "quote.latest", instrumentId: spec.instrumentId, params: {} });
-      tasks.push({ capability: "chart.intraday", instrumentId: spec.instrumentId, params: { range } });
+      if (klinePeriod) tasks.push({ capability: "chart.ohlc", instrumentId: spec.instrumentId, params: { limit: 180, interval: period } });
+      else tasks.push({ capability: "chart.intraday", instrumentId: spec.instrumentId, params: { range } });
+    } else if (scope === "calendar") {
+      const p = {};
+      if (typeof spec.fromMs === "number" && typeof spec.toMs === "number") { p.fromMs = Math.floor(spec.fromMs); p.toMs = Math.floor(spec.toMs); }
+      tasks.push({ capability: "calendar.economic", params: p });
+    } else if (scope === "news") {
+      tasks.push({ capability: "news.feed", params: typeof spec.source === "string" && spec.source ? { source: spec.source, limit: 20 } : { limit: 20 } });
+    } else if (scope === "macro") {
+      if (typeof spec.instrumentId !== "string" || !spec.instrumentId) {
+        return [errorResult("invalid_data", "macro refresh needs instrumentId")];
+      }
+      tasks.push({ capability: "macro.series", instrumentId: spec.instrumentId, params: { limit: 120 } });
     } else {
-      return [errorResult("invalid_data", "unknown refresh scope")];
+      return [errorResult("invalid_data", "unknown refresh scope")];   // 未知 scope 拒绝（纵深防御：生命周期层也拦，服务层不依赖它）
     }
     const results = [];
     for (const t of tasks) {
@@ -907,15 +1298,21 @@ function mktCreateService(deps) {
 
   /* ---------- 订阅与调度 ---------- */
 
-  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "calendar.economic", "news.feed", "news.search"];
+  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search"];
 
   const scheduler = mktCreateScheduler({
     now,
-    intervalFor(capability) {
+    intervalFor(capability, id, demand) {
       if (capability === "chart.intraday") return MKT_TTL.intradayMs;
+      if (capability === "chart.ohlc") return MKT_TTL.ohlcMs;
       if (capability === "calendar.economic") return MKT_TTL.calendarMs;
       if (capability === "news.feed") return MKT_TTL.newsMs;
       if (capability === "news.search") return MKT_TTL.newsSearchMs;
+      /* V4：高频标的（demand.fastIds）走芯片级间隔；其余报价按自选级间隔 */
+      if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
+        return refreshBaseSeconds * 1000;
+      }
+      if (capability === "quote.batch") return MKT_TTL.watchlistMs;
       return refreshBaseSeconds * 1000;
     },
     collectDue(due) {
@@ -932,10 +1329,14 @@ function mktCreateService(deps) {
           if (item.instrumentId != null && entry.ids.indexOf(item.instrumentId) < 0) entry.ids.push(item.instrumentId);
           continue;
         }
+        const capParams = (item.demand.params && item.demand.params[item.capability]) || {};
         const q = {
           capability: item.capability,
           instrumentId: item.instrumentId || undefined,
-          params: item.capability === "chart.intraday" ? { range: "1d" } : {},
+          params: item.capability === "chart.intraday"
+            ? Object.assign({ range: "1d" }, capParams)
+            : item.capability === "chart.ohlc" ? Object.assign({ limit: 180, interval: "1d" }, capParams)
+              : Object.assign({}, capParams),
           requestId: "sched",
         };
         query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0 })
@@ -948,8 +1349,19 @@ function mktCreateService(deps) {
         const item = entry.item;
         const ids = entry.ids.length ? entry.ids : (Array.isArray(item.demand.ids) ? item.demand.ids.slice() : []);
         if (!ids.length) continue;
-        const q = { capability: "quote.batch", params: { instrumentIds: ids }, requestId: "sched" };
-        query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0 })
+        /* 高频标的（demand.fastIds）单独成片并绕过 TTL：否则短间隔会被批量缓存（自选级 TTL）吃掉，高频名存实亡；
+           普通标的照旧走缓存。片序：先普通后高频。 */
+        const fastSet = Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
+        const normalIds = [];
+        const fastIds = [];
+        for (const id of ids) (fastSet.indexOf(id) >= 0 ? fastIds : normalIds).push(id);
+        const chunks = [];
+        for (let i = 0; i < normalIds.length; i += MKT_LIMITS.batchMax) chunks.push({ ids: normalIds.slice(i, i + MKT_LIMITS.batchMax), fast: false });
+        for (let i = 0; i < fastIds.length; i += MKT_LIMITS.batchMax) chunks.push({ ids: fastIds.slice(i, i + MKT_LIMITS.batchMax), fast: true });
+        for (const ch of chunks) {
+        const chunk = ch.ids;   // V4 R09：一律 ≤32 项一片，超过不再 invalid_data
+        const q = { capability: "quote.batch", params: { instrumentIds: chunk }, requestId: "sched" };
+        query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0, bypassTtl: ch.fast })
           .then((r) => {
             /* ADR D23 停滞按项判定：按 r.data 逐项的 timing.providerTimestamp 回填——批次级
              * 「最新值」会让同批停滞项被前进项重置（missed 永不累积，退避失效）；失败项自身
@@ -963,9 +1375,10 @@ function mktCreateService(deps) {
               return;
             }
             const ts = r && r.timing ? r.timing.providerTimestamp : null;
-            for (const id of ids) scheduler.noteResult("quote.batch", id, ts);
+            for (const id of chunk) scheduler.noteResult("quote.batch", id, ts);
           })
           .catch(() => { /* 查询失败不影响排程 */ });
+        }
       }
     },
   });
@@ -993,6 +1406,18 @@ function mktCreateService(deps) {
     if (dm.priority !== 0 && dm.priority !== 1) return null;
     if (dm.expiresAt != null && !(typeof dm.expiresAt === "number" && Number.isFinite(dm.expiresAt))) return null;
     if (demands.size >= MKT_LIMITS.subscriptionsMax) return null;
+    /* V4 需求级参数：{ <capability>: {…} }，逐能力过参数白名单（非法项整能力丢弃，不影响其它）。 */
+    const params = {};
+    if (dm.params && typeof dm.params === "object" && !Array.isArray(dm.params)) {
+      for (const c of schedulable) {
+        const pv = mktValidateQueryParams(c, dm.params[c]);
+        if (pv.ok) params[c] = pv.normalized;
+      }
+    }
+    const fastIds = [];
+    if (Array.isArray(dm.fastIds)) {
+      for (const x of dm.fastIds) if (typeof x === "string" && ids.indexOf(x) >= 0 && fastIds.indexOf(x) < 0) fastIds.push(x);
+    }
     const subscriberId = "s" + (++subSeq);
     const demand = {
       subscriberId,
@@ -1002,6 +1427,8 @@ function mktCreateService(deps) {
       ids: ids.slice(),
       priority: dm.priority,
       expiresAt: dm.expiresAt == null ? null : dm.expiresAt,
+      params,
+      fastIds,
     };
     demands.set(subscriberId, demand);
     scheduler.setDemands(demands);
@@ -1073,7 +1500,16 @@ function mktCreateService(deps) {
       refreshBaseSeconds: cfg.refreshBaseSeconds,
       market_provider_consents: cfg.market_provider_consents,   // ADR D27：同意记录随配置走（键缺失 = 两道门）
     });
-    rebuildRegistry(prevRoutes, prevEnabled);
+    /* V4 自定义资产：先登记再重建设置 provider 的符号索引（顺序不能反——重建要看到新目录）；有增/删/改就
+       清空缓存（被移除标的的旧条目不得再被读到）并强制重建。非法条目按 rejected 计数，不中断其它配置。 */
+    let customChanged = false;
+    if (cfg.market_instruments_custom !== undefined) {
+      const custom = mktRegisterCustomInstruments(Array.isArray(cfg.market_instruments_custom) ? cfg.market_instruments_custom : []);
+      customOwned = true;
+      customChanged = custom.added > 0 || custom.removed > 0 || custom.updated > 0;
+      if (customChanged) { cache.clear(); newsHandles.clear(); }
+    }
+    rebuildRegistry(prevRoutes, prevEnabled, customChanged);
     /* ADR D24：单源禁用 → 该源配置代际 bump + 中止该源在途与排队（其它源不动）；
      * 不再按凭据档整体 fence（混档链下 bump "anon" 会误伤同档其它源）。
      * auth/quota 冻结的解除仍按凭据档（resumeProfile，引擎分册 §2.4）。 */
@@ -1111,7 +1547,7 @@ function mktCreateService(deps) {
    * 登记表是 routes 与「准入 × 启用（× 凭据）」的唯一载体，所以路由顺序、任一源的启用状态或
    * needsCredential 源的凭据在场与否变了都重建。生产链上引擎不注入 registry（10-engine.cjs 的
    * ensureServices 交 config + admission），重建走的就是这里；注入了 registry 的夹具不重建——那是调用方自己的替身。 */
-  function rebuildRegistry(prevRoutes, prevEnabled) {
+  function rebuildRegistry(prevRoutes, prevEnabled, force) {
     if (d.registry) return;
     const sig = consentSignature();
     const consentChanged = sig !== lastConsentSig;   // consent 门结果变了：登记表必须重建（ADR D27）
@@ -1119,14 +1555,14 @@ function mktCreateService(deps) {
     const credSig = credentialSignature();
     const credChanged = credSig !== lastCredSig;     // needsCredential 源的凭据在场与否变了：同样必须重建
     lastCredSig = credSig;
-    if (!consentChanged && !credChanged && routeOverride === prevRoutes) {
+    if (!force && !consentChanged && !credChanged && routeOverride === prevRoutes) {
       let sameEnabled = true;
       for (const rec of admissionTable) {
         if (rec && (prevEnabled[rec.id] === true) !== (enabledSet[rec.id] === true)) { sameEnabled = false; break; }
       }
       if (sameEnabled) return;
     }
-    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: consentedAdmissionTable(), credentialGet: credentialPresent });
+    registry = mktBuildRegistry({ config: { providers: currentProvidersConfig(), routes: routeOverride || {} }, admission: consentedAdmissionTable(), credentialGet: credentialPresent, instruments: mktAllInstruments() });
   }
 
   function setCredential(profileId, value) {
@@ -1137,7 +1573,7 @@ function mktCreateService(deps) {
     breaker.resumeProfile(p);        // auth 冻结与 quota 暂停随凭据变更解除
     /* needsCredential 源（金十）凭据在场与否可能翻转：触发登记表重建（启用中的金十没 Token 不在册，
      * 设好 Token 立即入册；清掉 Token 反向出册）。没变化的重建会被 rebuildRegistry 的指纹判等挡掉。 */
-    try { rebuildRegistry(routeOverride, Object.assign({}, enabledSet)); } catch { /* 重建失败保旧表 */ }
+    try { rebuildRegistry(routeOverride, Object.assign({}, enabledSet), false); } catch { /* 重建失败保旧表 */ }
     emitSystem("auth", null);
   }
 
@@ -1151,6 +1587,7 @@ function mktCreateService(deps) {
     cache.clear();                   // dispose 释放全部资源（last-good 一并清除）
     breaker.clear();
     newsHandles.clear();
+    if (customOwned) { mktRegisterCustomInstruments([]); customOwned = false; }   // 自定义资产随本实例退场
   }
 
   /* 清空 L2 缓存与 last-good（诊断页「清空缓存」）：同步、幂等；不动本地日预算、
@@ -1174,8 +1611,11 @@ function mktCreateService(deps) {
     if (!p) return errorResult("unsupported", "provider not registered", { providerId });
     if (enabledSet[providerId] !== true) return errorResult("disabled", "provider disabled", { providerId });
     let instrumentId = null;
-    if (capability === "quote.latest" || capability === "chart.intraday") {
-      instrumentId = MKT_DEFAULT_WATCHLIST.find((id) => p.declares(capability, id)) || null;
+    if (capability === "quote.latest" || capability === "chart.intraday" || capability === "chart.ohlc" ||
+        capability === "macro.series" || capability === "fundamental.snapshot") {
+      instrumentId = MKT_DEFAULT_WATCHLIST.find((id) => p.declares(capability, id)) ||
+        mktAllInstruments().find((ins) => p.declares(capability, ins.id) && ins.custom !== true);
+      instrumentId = instrumentId && typeof instrumentId === "object" ? instrumentId.id : instrumentId;
       if (!instrumentId) return errorResult("unsupported", "provider declares no instrument for " + capability, { providerId });
     }
     const t0 = now();
@@ -1185,7 +1625,9 @@ function mktCreateService(deps) {
       capability,
       instrumentId,
       params: capability === "chart.intraday" ? { range: "1d" }
-        : capability === "calendar.economic" ? { range: "today" } : {},
+        : capability === "calendar.economic" ? { range: "today" }
+          : capability === "chart.ohlc" ? { limit: 30, interval: "1d" }
+            : capability === "macro.series" ? { limit: 12 } : {},
       qualityRequirement: null,
       probe: providerId,
     };
@@ -1223,9 +1665,13 @@ function mktCreateService(deps) {
         }
       }
       const u = budget.usageOf(p.id);
-      const limit = p.manifest.capabilities && p.manifest.capabilities.length
-        ? (budget.limitOf(p.id, p.manifest.capabilities[0].capability) == null ? null : budget.limitOf(p.id, p.manifest.capabilities[0].capability))
-        : null;
+      /* limit 与 used 同口径（S8 审查 A-F3）：used 是该源各能力当日合计，limit 取各能力限额之和——
+         旧写法只取首个能力的单桶值，几个能力都用上时读数就成了 used>limit。任一能力不设预算则不给上限。 */
+      let limit = null;
+      for (const c of (p.manifest.capabilities || [])) {
+        const cl = budget.limitOf(p.id, c.capability);
+        if (cl != null) limit = (limit || 0) + cl;   // 只加设了预算的能力：与 used 的计数范围一致
+      }
       let admission = "BLOCKED";
       for (const rec of admissionTable) {
         if (rec && rec.id === p.id) { admission = rec.admission; break; }
@@ -1263,6 +1709,8 @@ function mktCreateService(deps) {
     const gs = gates.stats();
     return {
       generation,
+      routes: Object.keys(registry.routes || {}).reduce((o, k) => { o[k] = registry.routes[k].slice(); return o; }, {}),
+      customInstruments: mktCustomInstruments().length,
       owner: { instanceId: null, startedAt, endpointKind: null },
       uptimeMs: Math.max(0, t - startedAt),
       providers,
@@ -1303,6 +1751,23 @@ function mktCreateService(deps) {
     dispose,
     __internals,
   };
+}
+
+/* 保底批次的逐项重标（S8 审查 A-F1）：quote.batch 的 last-good 存的是成功当时的逐项信封，质量位是那时的 live。
+ * 结果级已标 stale＋last-good，但挂载的行投影、芯片、预警引擎读的都是逐项质量位——不逐项重标，过期价就会被
+ * 当实时价评估、当现价显示。契约 §1 硬规则 2（ok＋error ⇒ stale＋last-good）对逐项信封同样成立。
+ * 只重标带数据的项；本来就没数据的项（unsupported 等）保留自己的错误与未知质量。不改写入缓存的对象。 */
+function restampLastGoodBatch(capability, data, failure) {
+  if (capability !== "quote.batch" || !Array.isArray(data)) return data;
+  return data.map((env) => {
+    if (env == null || typeof env !== "object" || env.quote == null) return env;
+    const q = env.quality && typeof env.quality === "object" ? env.quality : {};
+    const warnings = (Array.isArray(q.warnings) ? q.warnings : []).concat(["last-good"]);   // last-good 只在成功时写入：逐项警示里不会已有同名项
+    return Object.assign({}, env, {
+      quality: Object.assign({}, q, { status: "partial", freshness: "stale", warnings }),
+      error: failure,
+    });
+  });
 }
 
 /* FNV-1a（services 私有小副本，用于 news queryHash）。 */

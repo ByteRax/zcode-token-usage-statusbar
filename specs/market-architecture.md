@@ -1,4 +1,5 @@
 # 市场行情中心 · 架构与生命周期细则（S1 冻结，Draft）
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 本文件里仍然准确的部分（owner 选举 §5.2–5.7、网关帧与限流 §6、生命周期状态机 §7、事件循环卫生 §8、Windows fail-closed §5.8）继续有效；被取代的部分：§4 视图桥的工具、分节与动作表（以 V4 桥契约为准）、D07′／D32 的文件名与金十凭据档（`market-v4-*`、金十 BLOCKED）、§6.2 权限矩阵的 `mcp` 列与 `v:1`（协议 v=2、只有 `peer`）、§9 MCP 手动启用（已作废）。§3.8 的端点判定已就地补上 V4 的短目录回退。
 
 > **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D17–D30；2026-12-07 随「默认源开启＋金十自备 Token」修订，ADR D32/D33/D34；2026-12-09 随「AI 解读草稿移除＋快讯行整行展开」批次（2026-12-07 线归位）修订，ADR D35）。** 上游真值：总纲 `specs/market-center.md`（§2 的 D01–D16 结论、
 > §4 冻结接口、§6 预算、§7 错误码以总纲为准）；本文只做论证与实现级细化，冲突时改本文。
@@ -206,11 +207,14 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
   余量只有 5。**端点判定只有一个入口 `mktEndpointForDir(dir)`**（`lifecycle/00-owner.cjs`），三步按序：
   1. `<dir>/gw.sock` 放得下 → 用它；
   2. 放不下 → 改用短文件名 `<dir>/m.s`（省 4 字节，端点仍在本目录，余量 9）；
-  3. 仍放不下 → **不启用网关**：不建 `market/` 目录、不参选、不监听、不写任何文件，状态
+  3. （V4 增补，2026-12-10）仍放不下 → 回退到 `<回退根>/zm-<uid>-<sha256(dataPath)[0:12]>/`（回退根缺省是系统临时目录；
+     目录 0700，校验 UID／mode／非 symlink／身份 hash）。同一 dataPath 的各实例算出同一路径，不同用户、不同 dataPath 互不相干；
+     诊断 `platform.endpointKind:"short-dir-fallback"`、`dirKind:"short-dir"`；
+  4. 仍放不下 → **不启用网关**：不建 `market/` 目录、不参选、不监听、不写任何文件，状态
      `role:"none" / status:"failed" / reason:"endpoint-too-long"`（诊断页 `notes` 可见）。不回退到 loopback，也不写半截路径。
 
-  macOS 上 `<home>` ≤ 17 字节走 `gw.sock`、≤ 21 字节走 `m.s`、更长即 `endpoint-too-long`（Linux 为 21 / 25）。
-  真机取证的隔离实例 HOME 落在长路径下会直接命中第 3 步，取证要用 `/private/tmp/` 下的短 HOME。
+  macOS 上 `<home>` ≤ 17 字节走 `gw.sock`、≤ 21 字节走 `m.s`、更长走第 3 步短目录回退（V4 之前到这一步直接是 `endpoint-too-long`）。
+  真机取证要的是「数据目录全名」形态，所以隔离实例的 HOME 仍用 `/private/tmp/` 下的短 HOME，别让回退路径介入。
 - Windows：**本阶段不启用引擎**。`startEngine()` 先于端点预算判定落 `role:"none" / status:"failed" / reason:"platform-unsupported"`，
   零足迹与第 3 步相同（不建目录、不参选、不监听、不写文件）；原因与放开前要做的事见 §5.8。
 

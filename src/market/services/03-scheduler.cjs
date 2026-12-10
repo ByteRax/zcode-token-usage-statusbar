@@ -156,18 +156,20 @@ function mktCreateScheduler(opts) {
     if (timer) { clearTimeout(timer); timer = null; }
   }
 
-  function stallFactor(capability, missedCount) {
+  /* V4：间隔回调签名 intervalFor(capability, id, demand)——同一能力可按标的/需求区分（高频标的走短间隔）。
+     降频倍率始终以「该键自己的基础间隔」为底，不会因为换了需求把上限算错。 */
+  function stallFactor(capability, missedCount, id, demand) {
     if (missedCount < MKT_LIMITS.backoff.stallThreshold) return 1;
     const doublings = Math.floor(missedCount / MKT_LIMITS.backoff.stallThreshold);
-    const base = Math.max(1000, intervalFor(capability));
+    const base = Math.max(1000, intervalFor(capability, id || undefined, demand));
     return Math.min(MKT_LIMITS.backoff.maxIntervalMs / base, Math.pow(MKT_LIMITS.backoff.factor, doublings));
   }
 
-  function intervalForKey(capability, id) {
-    const base = Math.max(1000, intervalFor(capability));
+  function intervalForKey(capability, id, demand) {
+    const base = Math.max(1000, intervalFor(capability, id || undefined, demand));
     const s = stalls.get(capability + "|" + id);
     const missed = s ? s.missed : 0;
-    return Math.min(MKT_LIMITS.backoff.maxIntervalMs, base * stallFactor(capability, missed));
+    return Math.min(MKT_LIMITS.backoff.maxIntervalMs, base * stallFactor(capability, missed, id, demand));
   }
 
   /* tick：收集到期工作并逐项发出（collectDue 回调 facade）；发出即把 nextAt 推到下一周期，
@@ -195,7 +197,7 @@ function mktCreateScheduler(opts) {
           let at = nextAt.get(key);
           if (at === undefined) at = 0;                      // 新订阅：首个周期立即
           if (at <= t) {
-            const interval = intervalForKey(cap, id == null ? "" : id) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
+            const interval = intervalForKey(cap, id == null ? "" : id, d) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
             nextAt.set(key, t + interval);
             due.push({ demand: d, capability: cap, instrumentId: id });
           }

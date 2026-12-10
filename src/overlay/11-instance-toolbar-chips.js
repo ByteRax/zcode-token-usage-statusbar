@@ -187,14 +187,16 @@
       else if (!lite && has) el.removeAttribute("data-zusage-light");
     }
     /* ---------- v661 行情芯片（.zu-mkt-chip）：浮层自绘，不再走宿主 composer.status 插槽 ----------
-     * 载荷=market-status.json 的 chip 字段（扩展 buildChipText 产物：text/tooltip/mode），随
-     * marketSettings 帧到达（state.marketSettings.status.chip）。宿主插槽 tooltip 被 Radix 的
-     * 全局滚动关闭秒杀（流式输出期间时间线 ~120ms 连续滚动，真机 CDP 实证），故芯片本体与
+     * 载荷=market-v4-status.json 的 chip 字段（挂载 buildChipText 产物；Market V4 契约 B 的 chip 形状：
+     * {text,tooltip,mode,enabled,at,takeover}），随 marketSettings 帧到达（state.marketSettings.status.chip）。
+     * 宿主插槽 tooltip 被 Radix 的全局滚动关闭秒杀（流式输出期间时间线 ~120ms 连续滚动，真机 CDP 实证），故芯片本体与
      * 悬停详情卡（01 分片 showMktTip）都由浮层自管生命周期。点击=宿主 open-market 命令同效
      * （requestHostAction open-ext-view viewId=market，主桥与扩展宿主白名单已放行）。
      * 挂载面=工具行 trailing 容器（重置卡/增强按钮同区），位置=额度重置卡之前（用户规格
      * 2026-12-07；重置卡缺席回落模型选择触发按钮之前）；跨实例单飞：容器里已有节点一律认领、
-     * 多余枚删除（双浮层实例曾各插一枚致重复）；开关关闭 / hidden 模式 / 无载荷 / 无锚点 → 摘除。 */
+     * 多余枚删除（双浮层实例曾各插一枚致重复）；开关关闭 / enabled:false / hidden 模式 / 无载荷 /
+     * 无锚点 → 摘除。takeover:true（预警临时接管文案）照显：文案与三角规则不变；新字段一律判空
+     * （热文件可能先于冷文件部署，enabled 缺席视为启用）。 */
     var ZU_MKT_ANCHOR_FALLBACK = '[data-testid="chat-model-select-trigger"]';
     var mktChipEl = null;
     var ZU_MKT_ICON = typeof zuIcon === "function" ? zuIcon("activity", 14) : "";   // lucide activity（图标工厂统一供货，与清单 composer.status 条目 icon 同源）
@@ -202,6 +204,7 @@
       var st = state.marketSettings && state.marketSettings.status;
       var chip = st && typeof st === "object" && st.chip && typeof st.chip === "object" ? st.chip : null;
       if (!chip || typeof chip.text !== "string" || !chip.text) return null;
+      if (chip.enabled === false) return null;   // 契约 B：enabled:false → 不显示；缺席（旧状态文件）视为启用
       if (typeof chip.tooltip !== "string") chip = { text: chip.text, tooltip: chip.text, mode: chip.mode };
       return chip;
     }

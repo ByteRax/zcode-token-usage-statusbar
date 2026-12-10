@@ -99,7 +99,8 @@ function mktFreshnessOf(providerTimestamp, fetchedAt) {
   return "delayed";
 }
 
-/* MarketResult 骨架（契约分册 §3）。A 阶段 marketStatus 恒 "unknown"（无交易时钟）。 */
+/* MarketResult 骨架（契约分册 §3）。marketStatus 取 quality.marketStatus（V4：由经验证交易时钟给出，
+ * open/pre-market/post-market/lunch-break/closed/holiday/unknown）；缺省 "unknown"，绝不猜。 */
 function mktMakeResult(data, fields) {
   const o = fields == null ? {} : fields;
   const src = o.source == null ? {} : o.source;
@@ -121,7 +122,10 @@ function mktMakeResult(data, fields) {
     quality: {
       status: quality.status == null ? "unavailable" : String(quality.status),
       freshness: quality.freshness == null ? "unknown" : String(quality.freshness),
-      marketStatus: "unknown",
+      marketStatus: quality.marketStatus == null ? "unknown" : String(quality.marketStatus),
+      marketVerified: quality.marketVerified === true,
+      marketSession: quality.marketSession == null ? null : String(quality.marketSession),
+      calendarNote: quality.calendarNote == null ? null : String(quality.calendarNote),
       missingFields: Array.isArray(quality.missingFields) ? quality.missingFields.map(String) : [],
       warnings: Array.isArray(quality.warnings) ? quality.warnings.map(String) : [],
     },
@@ -166,6 +170,9 @@ function mktValidateQueryParams(capability, params) {
       out[key] = n;
     } else if (rule.type === "enum") {
       if (rule.values.indexOf(v) < 0) return { ok: false, reason: "enum:" + key };
+      out[key] = v;
+    } else if (rule.type === "bool") {
+      if (typeof v !== "boolean") return { ok: false, reason: "type:" + key };
       out[key] = v;
     } else if (rule.type === "ids") {
       if (!Array.isArray(v)) return { ok: false, reason: "type:" + key };

@@ -6,7 +6,10 @@
  * 不绕过熔断/预算/并发；deadline 剩余不足一个最小请求直接 deadline-exhausted，不超发。
  * quote.batch 走 BatchPlanner（ADR D20）：按「声明 batch ∧ 覆盖该资产 ∧ 已启用」把 ids 分组到源，
  * 每组 ≤ 源上限一次批量请求；组间在并发预算内并行，组失败只让该组走下一候选（候选上限 3 按
- * 组独立计），单项缺失只回退该项；输出按输入首次出现顺序逐项。 */
+ * 组独立计），单项缺失只回退该项；输出按输入首次出现顺序逐项。
+ * V4：没有任何源为某资产声明 quote.batch（只有单资产报价的源：FRED 宏观序列、Coinbase 现货等）时，
+ * 该项按自己的 quote.latest 候选链逐项取（回退链、熔断、预算、并发闸一个不绕），结果归位成同一份
+ * 逐项信封——自选的批量刷新因此覆盖全部在册资产，不因源没有批量端点而恒不可用。 */
 "use strict";
 
 const SVC_MIN_REQUEST_MS = 500;   // 剩余预算低于该值视为无法完成一个最小请求
@@ -29,10 +32,13 @@ function mktCreateRouter(env) {
     const enabled = enabledGet();
     const byId = new Map();
     for (const p of registry.providers) byId.set(p.id, p);
-    /* 诊断探测（service.probe）：链只含指定的那一个源；仍须已启用且声明了该能力。 */
+    /* 诊断探测（service.probe）：链只含指定的那一个源；仍须已启用且声明了该能力。
+     * onlyProvider（V4 多源资讯）：同样只含指定的那一个源，但不像 probe 那样绕过熔断 OPEN / quota 暂停。 */
     const order = request.probe
       ? (byId.get(request.probe.providerId) ? [request.probe.providerId] : [])
-      : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
+      : request.onlyProvider
+        ? (byId.get(request.onlyProvider) ? [request.onlyProvider] : [])
+        : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
     const chain = [];
     for (const pid of order) {
       const p = byId.get(pid);
@@ -98,10 +104,10 @@ function mktCreateRouter(env) {
       if (g.retryAt != null) err.retryAt = g.retryAt;
       return { state: "err", err, skip: true };
     }
-    /* 凭据 */
-    const needsCred = !!(p.manifest && p.manifest.authType && p.manifest.authType !== "none");
-    const cred = needsCred ? credentialGet(profile) : null;
-    if (needsCred && !cred) {
+    /* 凭据（V4 三种模式）：none 不带；required 缺凭据不路由；optional（公开档可用）有则带、没有照常。 */
+    const credMode = mktCredentialMode(p.id, p.manifest);
+    const cred = credMode !== "none" ? credentialGet(profile) : null;
+    if (credMode === "required" && !cred) {
       dropProbe();
       return { state: "err", err: mktErr("unconfigured", "credential missing for " + profile), skip: true };
     }
@@ -209,13 +215,18 @@ function mktCreateRouter(env) {
     };
     const t0 = now();
     try {
-      const payload = await p.execute({
+      let payload = await p.execute({
         capability: attemptReq.capability,
         instrumentId: attemptReq.instrumentId || null,
         instrument: attemptReq.instrument || null,
         instrumentIds: attemptReq.instrumentIds || null,
         params: reqParams || {},
       }, call);
+      /* 单资产报价的两种返回形状归一：V4 新适配器给 { quote }，旧批次给 { quotes:[q] }——引擎内统一成后者。 */
+      if (attemptReq.capability === "quote.latest" && payload && typeof payload === "object" &&
+          !Array.isArray(payload.quotes) && payload.quote && typeof payload.quote === "object") {
+        payload = Object.assign({}, payload, { quotes: [payload.quote] });
+      }
       metrics.recordLatency(Math.max(0, now() - t0));
       if (validate) validate(attemptReq.capability, payload, attemptReq);   // 漂移 → invalid_data（瞬败）
       gates.release(p.id);
@@ -302,10 +313,12 @@ function mktCreateRouter(env) {
     const settled = new Map();                 // id → {item, providerId} | {err, providerId}
     const perFallback = new Map();             // id → [providerId...]（按尝试顺序）
     let pending = [];
+    const singles = [];                       // 没有批量候选、但有单资产报价候选的项（V4 逐项回退）
     for (const id of ids) {
       cursor.set(id, 0);
       perFallback.set(id, []);
       if ((chains.get(id) || []).length) pending.push(id);
+      else if (chainFor("quote.latest", { instrumentId: id }).length) singles.push(id);
       else settled.set(id, { err: mktErr("unavailable", "no approved provider", { detail: "no-approved-provider" }), providerId: null });
     }
     const fallbackFrom = [];
@@ -314,6 +327,12 @@ function mktCreateRouter(env) {
     let cancelled = false;
     let stopErr = null;
     let guard = 0;
+    /* 单资产回退项与批量组并行发起（共用本请求的 deadline / signal）；每项一条完整的 quote.latest 候选链。
+     * 请求形态换成单资产：capability / instrumentId 归位，批量的 instrumentIds 参数不带过去。 */
+    const singleRuns = singles.length ? Promise.all(singles.map((id) =>
+      run(Object.assign({}, request, { capability: "quote.latest", instrumentId: id, instrumentIds: null, params: {} }))
+        .then((r) => ({ id, r }))
+        .catch((e) => ({ id, r: { ok: false, cancelled: false, fallbackFrom: [], error: e instanceof MarketError ? e : mktErr("network", "provider failed") } })))) : null;
     while (pending.length && !cancelled && !stopErr && guard++ <= MKT_LIMITS.candidatesMax + 1) {
       /* 按各 id 当前候选分组：同源同市场一组，组内一次批量请求（≤ 该源上限，输入本身 ≤32）。
        * 分组键含 market 维（D20：熔断按 (provider,capability,market,profile) 逐市场记分）——
@@ -395,6 +414,28 @@ function mktCreateRouter(env) {
     for (const id of pending) {                  // stop 退出时的残留（组内未结算项）
       if (!settled.has(id)) settled.set(id, { err: stopErr || mktErr("unavailable", "all candidates failed"), providerId: chains.get(id)[cursor.get(id)] ? chains.get(id)[cursor.get(id)].id : null });
     }
+    if (singleRuns) {
+      /* 单资产回退项归位：成功的报价行与批量组的行同一形状（assembleBatchItems 统一组装）；该项的回退记录、
+       * 取消与错误语义与批量组一致（单项取消 → 整批取消；失败只结算该项）。 */
+      const settledSingles = await singleRuns;
+      for (const { id, r } of settledSingles) {
+        const fb = perFallback.get(id);
+        for (const pid of r.fallbackFrom || []) {
+          if (fb.indexOf(pid) < 0) fb.push(pid);
+          if (fallbackFrom.indexOf(pid) < 0) fallbackFrom.push(pid);
+        }
+        if (r.ok) {
+          const rows = r.payload && Array.isArray(r.payload.quotes) ? r.payload.quotes : [];
+          const item = rows.find((x) => x && x.instrumentId === id) || null;
+          if (item) settled.set(id, { item, providerId: r.providerId, token: r.fenceToken });
+          else settled.set(id, { err: mktErr("unavailable", "no data"), providerId: r.providerId });
+        } else {
+          if (r.cancelled) cancelled = true;
+          if (r.error) { lastErr = r.error; lastErrStale = r.stale === true; }
+          settled.set(id, { err: r.error || mktErr("unavailable", "all candidates failed"), providerId: null });
+        }
+      }
+    }
     const items = [];
     let anyOk = false;
     let firstErr = null;
@@ -415,5 +456,39 @@ function mktCreateRouter(env) {
     return { ok: true, batch: true, items, fallbackFrom };
   }
 
-  return { run, chainFor };
+  /* 指定多个源各跑一次（V4 在线检索扇出 / 日历多源合并）：每个源独立过 attemptOn（熔断/预算/并发闸
+   * 一个不绕），并行发起（并发闸全局 4 / 单源 2 仍然兜底），不做候选截断、不做回退；
+   * 逐源回 { providerId, ok, payload | error, fenceToken, cancelled? }，顺序 = 入参顺序。
+   * 未启用或未声明的源不发起（ok:false，detail=not-active）；管线级取消逐源标 cancelled，不静默吞掉。 */
+  async function runProviders(providerIds, request) {
+    const registry = registryGet();
+    const enabled = enabledGet();
+    const byId = new Map();
+    for (const p of registry.providers) byId.set(p.id, p);
+    const uniq = [];
+    for (const pid of Array.isArray(providerIds) ? providerIds : []) {
+      if (typeof pid !== "string" || uniq.indexOf(pid) >= 0) continue;
+      uniq.push(pid);
+    }
+    return Promise.all(uniq.map(async (pid) => {
+      const p = byId.get(pid);
+      if (!p || enabled[p.id] !== true || !p.declares(request.capability, request.instrumentId || null)) {
+        return { providerId: pid, ok: false, error: mktErr("unavailable", "provider not active", { detail: "not-active" }) };
+      }
+      const r = await attemptOn(p, request, {
+        capability: request.capability,
+        instrumentId: request.instrumentId || null,
+        instrument: request.instrumentId ? mktInstrumentOf(request.instrumentId) : null,
+        instrumentIds: null,
+        params: request.params,
+      });
+      if (r.state === "ok") return { providerId: pid, ok: true, payload: r.payload, fenceToken: r.token };
+      if (r.state === "cancelled") {
+        return { providerId: pid, ok: false, cancelled: true, error: r.err || mktErr("cancelled") };
+      }
+      return { providerId: pid, ok: false, error: r.err || mktErr("unavailable", "candidate failed") };
+    }));
+  }
+
+  return { run, runProviders, chainFor };
 }

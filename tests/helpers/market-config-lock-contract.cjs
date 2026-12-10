@@ -12,7 +12,7 @@
 //   - 返回 Promise<{ok:true, value} | {ok:false, error:{code:"busy"}}>；取到锁后才调 fn（fn 可同步可异步），
 //     fn 的返回值放在 value；fn 抛错或拒绝 → 原样抛出，且锁已放掉；
 //   - opts = { waitMs = 2000, staleMs = 10000, retryMs = 25, leaseMs = 60000 }（用例里缩短，保证跑得快）；
-//   - 锁文件 <dir>/market-config.json.lock：独占创建（wx），内容恰是 JSON {"pid","token","createdAt"}
+//   - 锁文件 <dir>/market-v4-config.json.lock（V4 独立命名空间，契约 B）：独占创建（wx），内容恰是 JSON {"pid","token","createdAt"}
 //     （ADR D25：token 是 ≥8 字节随机 hex，createdAt 是取锁时刻毫秒数），用完即删；
 //     残留回收（ADR D25，取代「mtime 超 staleMs 即删」）：mtime 超过 staleMs **且**
 //     （锁内 pid 已死——ESRCH 算死、EPERM 算活；**或** 租约超 leaseMs——有 createdAt 按它算，否则退回
@@ -25,7 +25,8 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const LOCK_NAME = "market-config.json.lock";
+const LOCK_NAME = "market-v4-config.json.lock";
+const CONFIG_NAME = "market-v4-config.json";
 const lockPath = (dir) => path.join(dir, LOCK_NAME);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cp = require("node:child_process");
@@ -315,18 +316,19 @@ function registerLostUpdateContract({ a, b, tmp }) {
 }
 
 /* revision 递增契约（ADR D25 / 设置面板分册 §2.2）：两侧实现在同一把锁上对同一份 market_watchlist.revision
- * 做并发「读 → +1 → 原子写」，一次不丢、终值 = 总次数——revision 的递增纪律与锁互斥由两侧共同保证。 */
+ * 做并发「读 → +1 → 原子写」，一次不丢、终值 = 总次数——revision 的递增纪律与锁互斥由两侧共同保证。
+ * V4：文件 market-v4-config.json（schema raxbox.market.config/4），自选 revision 语义不变。 */
 function registerRevisionContract({ a, b, tmp }) {
   test("两侧锁下并发 revision+1（各 6 次）：计数一次不丢、终值 12", { timeout: 20000 }, async () => {
     const dir = tmp();
-    const cfg = path.join(dir, "market-config.json");
+    const cfg = path.join(dir, CONFIG_NAME);
     const bump = async () => {
       let rev = 0;
       try { rev = JSON.parse(fs.readFileSync(cfg, "utf8")).market_watchlist.revision; } catch { /* 首次：0 */ }
       if (!Number.isInteger(rev) || rev < 0) rev = 0;
       await sleep(3);
       const tmpPath = cfg + ".tmp." + Math.random().toString(36).slice(2);
-      fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, market_watchlist: { revision: rev + 1 } }));
+      fs.writeFileSync(tmpPath, JSON.stringify({ schema: "raxbox.market.config/4", version: 4, market_watchlist: { revision: rev + 1 } }));
       fs.renameSync(tmpPath, cfg);
       return rev + 1;
     };
@@ -359,8 +361,9 @@ function registerLockWriteFailureContract({ name, withLock, provoke, tmp }) {
 function registerRevisionOnlyIncrementsContract({ a, b, tmp }) {
   test("revision 只增不清：预置 5，两侧并发整键替换写（写入方读改写 +1）各 8 次 → 终值 21、items 保留", { timeout: 20000 }, async () => {
     const dir = tmp();
-    const cfg = path.join(dir, "market-config.json");
-    const seed = { version: 1, market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: 5 } };
+    const cfg = path.join(dir, CONFIG_NAME);
+    const seed = { schema: "raxbox.market.config/4", version: 4,
+      market_watchlist: { version: 4, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: [], memberships: {}, revision: 5 } };
     fs.writeFileSync(cfg, JSON.stringify(seed));
     const bump = async () => {
       let rev = 0;
@@ -369,8 +372,8 @@ function registerRevisionOnlyIncrementsContract({ a, b, tmp }) {
       await sleep(3);
       const tmpPath = cfg + ".tmp." + Math.random().toString(36).slice(2);
       fs.writeFileSync(tmpPath, JSON.stringify({
-        version: 1, market_enabled: true,
-        market_watchlist: { version: 1, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: {}, revision: rev + 1 },
+        schema: "raxbox.market.config/4", version: 4, market_enabled: true,
+        market_watchlist: { version: 4, items: ["commodity:spot:XAUUSD"], highFreq: [], groups: [], memberships: {}, revision: rev + 1 },
       }));
       fs.renameSync(tmpPath, cfg);
       return rev + 1;
@@ -386,4 +389,4 @@ function registerRevisionOnlyIncrementsContract({ a, b, tmp }) {
 }
 
 module.exports = { registerLockContract, registerLostUpdateContract, registerRevisionContract,
-  registerRevisionOnlyIncrementsContract, registerLockWriteFailureContract, LOCK_NAME };
+  registerRevisionOnlyIncrementsContract, registerLockWriteFailureContract, LOCK_NAME, CONFIG_NAME };

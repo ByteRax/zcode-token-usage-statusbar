@@ -2,11 +2,16 @@
  * 加载期零 I/O、零网络、零定时器；全部只读常量。 */
 "use strict";
 
-/* 网关协议版本（总纲 §4.2 的 "v":1） */
-const MKT_PROTOCOL_VERSION = 1;
+/* 网关协议版本：V4.0（Market V4.0 Native Market Workspace）起为 2——移除 mcp 角色（NO_MCP），
+ * 握手按版本严格相等校验：旧 v=1 客户端（含旧版插件的 peer）一律 bad_version，不跨版本混跑。 */
+const MKT_PROTOCOL_VERSION = 2;
 
-/* 出站主机白名单：四个候选源的端点主机，且仅此七个。
+/* 出站主机白名单：在册数据源的端点主机，且仅此清单。
  * 其余主机一律拒绝（network + detail="host-not-allowed"），不发请求。
+ * V4（2026-12-09）：mcp.jin10.com 随金十退役（上游 MCP-only，NO_MCP）移出；新增 CoinGecko、
+ * Coinbase Exchange、Frankfurter、美国财政部收益率曲线、FRED（官方 API + 公开图表端点）、美联储官方 RSS；
+ * 凭据门控的 tickflow / twelvedata / finnhub 主机在册但默认关闭且缺凭据不登记。BLS 日程源被上游反爬
+ * 拒绝（403）→ BLOCKED，主机不入册。
  * 无原型宿主：查表只认自有属性，"__proto__"/"constructor" 穿透不了。 */
 const MKT_HOSTS = [
   "hq.sinajs.cn",
@@ -16,7 +21,16 @@ const MKT_HOSTS = [
   "web.ifzq.gtimg.cn",
   "ifzq.gtimg.cn",
   "np-listapi.eastmoney.com",
-  "mcp.jin10.com",
+  "api.coingecko.com",
+  "api.exchange.coinbase.com",
+  "api.frankfurter.dev",
+  "home.treasury.gov",
+  "api.stlouisfed.org",
+  "fred.stlouisfed.org",
+  "www.federalreserve.gov",
+  "api.tickflow.org",
+  "api.twelvedata.com",
+  "finnhub.io",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -29,7 +43,7 @@ function mktIsOwn(table, key) {
     : undefined;
 }
 
-/* 金十 MCP 端点（协议未真实验证，待准入后校准） */
+/* 金十 MCP 端点：仅离线分析参考（providers/05-jin10.cjs），已退役——不进主机白名单、不登记、零请求。 */
 const MARKET_JIN10_URL = "https://mcp.jin10.com/mcp";
 
 /* 限额（总纲 §6 表逐项） */
@@ -41,15 +55,20 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
-  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 4, newsPageItems: 200 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 16 },
   concurrency: { global: 4, perProvider: 2 },
   queueMax: 64,                       // 并发闸排队硬上限（ADR D22）：满即 unavailable+queue-full，不入队无限等
   candidatesMax: 3,
   batchMax: 32,
   subscriptionsMax: 64,
-  watchlistMax: 50,
+  watchlistMax: 200,                 // V4：自选容量 50 → 200（PRODUCT 建议、G13 性能场景同口径；批量仍按 32 分片）
   highFreqMax: 12,
   overviewMax: 12,
+  customInstrumentsMax: 100,          // V4：用户经在线搜索添加的自定义资产上限（仅标识符，不含行情）
+  watchGroupsMax: 24,                 // V4：自选分组上限（含系统分组「全部」）
+  chartBarsMax: 320,                  // V4：日线请求上限（周/月线由日线聚合）
+  searchPageMax: 50,                  // V4：目录本地检索单页上限
+  calendarWindowMaxMs: 62 * 24 * 3600 * 1000,   // V4：日历显式时间窗上限（约两个月）
   // probeLeaseMs：半开探针的租期。路由器在 gate 放行探针之后、回写结果之前退出（又不归还槽位）时，
   // 探针位会一直被占着；租期远大于单请求总 deadline，超期按「探针丢失」重新放行（不计失败、不升冷却）。
   breaker: { failureThreshold: 3, cooldownBaseMs: 60 * 1000, cooldownMaxMs: 30 * 60 * 1000, jitterFraction: 0.1, probeLeaseMs: 30 * 1000 },
@@ -71,6 +90,13 @@ const MKT_LIMITS = {
 
 /* TTL 默认值（总纲 §6；数据源准入条款更严时从其值；没有条款的源按默认值执行）。
  * 芯片 = refreshBaseSeconds（配置，30–120s，默认 30）；后台（background）TTL × 4。 */
+/* V4 引擎自报身份（transport 缺省 UA；适配器可自带覆盖）。诚实标识、可被服务方识别与限流，不伪装浏览器
+ * 或别家客户端。带项目地址：这是自动化客户端的通行礼节（对方可据此联系维护者），也是 FRED 公开图表端点
+ * 的放行条件——实测不带地址的标识、缺省 UA、浏览器 UA 一律被重置连接（s2/wire-samples/probe/ua-matrix.log）。 */
+const MKT_USER_AGENT = "RaxBox-Market/4.0 (+https://github.com/ByteRax/zcode-token-usage-statusbar)";
+/* 重定向之后允许保留的请求头（白名单，小写比较）：只留无凭据的通用协商头。 */
+const MKT_REDIRECT_SAFE_HEADERS = /^(accept|accept-encoding|accept-language|content-type|content-length|user-agent)$/i;
+
 const MKT_TTL = {
   chipMs: 30 * 1000,
   watchlistMs: 120 * 1000,
@@ -87,14 +113,34 @@ const MKT_TTL = {
 const MKT_DAILY_BUDGET = {
   global: 5000,
   freePerCapability: 3000,
-  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },
+  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },   // 退役源，仅离线参考用例沿用
+  /* V4 各源每能力本地日预算：不采信营销额度，按「够一个工作区用一天」的保守值自设硬顶（超限静默让位）。 */
+  perProvider: {
+    coingecko: 480,     // 公开档按 IP 共享限流：每 3 分钟一次的上限
+    coinbase: 1440,
+    frankfurter: 240,   // 每日参考价
+    ustreasury: 240,    // 按年度文件取（一个文件覆盖全部期限），每 6 小时一轮绰绰有余
+    fred: 480,
+    fednews: 240,
+    tickflow: 300,
+    finnhub: 480,
+    twelvedata: 480,
+  },
 };
 
-/* 能力集合（契约分册 §1）：A 阶段可路由的 9 个（chart.ohlc 自 2026-12-05 起引擎可答——只有数据侧，视图暂不消费（原注的 MCP 消费方已移除））。 */
+/* 能力集合（契约分册 §1；常量名沿用，V4 起为全部在册能力）：
+ * V3 的 9 个 + V4 新增 4 个——macro.series（宏观序列，美国财政部收益率曲线 / FRED）、fundamental.snapshot（基本面快照，
+ * 凭据门控）、calendar.trading（上游交易日历交叉核对，凭据门控）、trading.clock（本地经验证交易时钟，零请求）。
+ * 本地能力（零请求）：instrument.search（目录检索；online=true 时才并入在线源）、trading.clock。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
+  "macro.series", "fundamental.snapshot", "calendar.trading", "trading.clock",
 ];
+const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
+/* 不出网的本地能力：不建路由、不计预算，登记表不为其列源。instrument.search 是「本地优先 + 在线扇出」的
+ * 混合能力：目录检索恒本地零请求，只有 params.online=true 才逐个在册在线源各发一次。 */
+const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
 
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
 const MKT_QUERY_PARAMS = {
@@ -103,6 +149,8 @@ const MKT_QUERY_PARAMS = {
     keyword: { type: "string", min: 0, max: 64 },
     market: { type: "string", max: 16 },
     limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 1000 },                      // V4：本地目录分页偏移
+    online: { type: "bool" },                                          // V4：true 且有关键词时并入在册在线源
   },
   "quote.latest": {},
   "quote.batch": {
@@ -118,22 +166,49 @@ const MKT_QUERY_PARAMS = {
   },
   "chart.ohlc": {
     limit: { type: "int", min: 1, max: 320 },   // 日线条数，缺省 120
+    interval: { type: "enum", values: ["1d", "1w", "1M"] },          // V4：1w/1M 由日线聚合（引擎内 mktAggregateOhlc）
+    adjust: { type: "enum", values: ["none", "forward", "backward"] },   // V4：复权口径（只对声明支持的源有意义）
   },
   "calendar.economic": {
     range: { type: "enum", values: ["today", "tomorrow", "week"] },
     minImportance: { type: "int", min: 1, max: 5 },
     keyword: { type: "string", min: 0, max: 32 },
+    fromMs: { type: "int", min: 0, max: 4102444800000 },             // V4：显式时间窗 [fromMs, toMs)，给定时优先于 range
+    toMs: { type: "int", min: 0, max: 4102444800000 },
   },
   "news.feed": {
     cursor: { type: "opaque", min: 0, max: 64 },
     limit: { type: "int", min: 1, max: 50 },
+    source: { type: "string", max: 24 },                                // V4：指定在册源（多源资讯各自分页），不指定走默认链
   },
   "news.search": {
     keyword: { type: "string", min: 1, max: 32, required: true },
     range: { type: "enum", values: ["24h", "week"] },
     cursor: { type: "opaque", min: 0, max: 64 },
   },
+  "macro.series": {
+    limit: { type: "int", min: 1, max: 1000 },                       // V4：观测值条数，缺省 120
+  },
+  "fundamental.snapshot": {},
+  "calendar.trading": {
+    exchange: { type: "string", max: 12 },                             // V4：交易所代码（缺省由适配器决定）；交叉核对按它取休市表
+  },
+  "trading.clock": {
+    exchange: { type: "string", max: 12 },                              // V4：指定交易所时附该所时钟与上游交叉核对
+  },
 };
 
-/* 凭据档：金十是唯一用户档；免费源一律 "anon"（引擎分册 §2.4）。 */
-const MKT_CREDENTIAL_PROFILES = { jin10: "jin10", sina: "anon", tencent: "anon", eastmoney: "anon" };
+/* 凭据档（引擎分册 §2.4）：用户自备 Key 的源各占一档（换 Key 只重置该档代际）；免 Key 源一律 "anon"。
+ * jin10 档随金十退役移除（旧凭据文件不读不删）。 */
+const MKT_CREDENTIAL_PROFILES = {
+  coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub",
+  sina: "anon", tencent: "anon", eastmoney: "anon", coinbase: "anon", frankfurter: "anon",
+  ustreasury: "anon", "fednews": "anon", "builtin-calendar": "anon",
+};
+/* 凭据模式：none＝不带凭据；required＝缺凭据不登记、不路由；optional＝有则带、没有照常走公开档。 */
+const MKT_CREDENTIAL_OPTIONAL = { coingecko: true, fred: true };
+function mktCredentialMode(providerId, manifest) {
+  const at = manifest && manifest.authType != null ? String(manifest.authType) : "none";
+  if (at === "none") return "none";
+  return mktIsOwn(MKT_CREDENTIAL_OPTIONAL, providerId) === true ? "optional" : "required";
+}

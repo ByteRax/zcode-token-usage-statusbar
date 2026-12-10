@@ -1,4 +1,6 @@
 # 市场行情中心 · 原生视图界面（分册）
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** V4 的视图是重写的五页工作区（市场／自选／日历／资讯／预警，次级设置与诊断），页面结构、交互与视觉契约以 `specs/market-v4-workspace.md` §3、`specs/market-v4-bridge-contract.md` 与 `specs/ui-design-system.md` 为准；本文件的 V3 卡片式页面描述不再对应实现。
+
 
 > **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D29/D30）。** 上位契约：`specs/market-center.md`（总纲，§4.3 视图桥、
 > §4.4 配置键、§5 安全不变量、§6 限额、§7 错误码）与 `specs/market-architecture.md` §3.2/§4、
