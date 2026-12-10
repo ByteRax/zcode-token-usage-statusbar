@@ -80,6 +80,8 @@ PLUGIN_ONLY_FILES = (
     "extension-market.cjs",
     "extension-view-market.js",
     "extension-view-perf.js",
+    "extension-view-perf-overview.js",
+    "extension-view-perf-models.js",
     "market-engine.cjs",
     "assets_query.py",
     "extension-assets.cjs",

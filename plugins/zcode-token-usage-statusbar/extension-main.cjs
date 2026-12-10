@@ -709,6 +709,59 @@ async function activate(ctx, deps = {}) {
     return { ...data, locale: currentLocale };
   }
 
+  /* P4 overview 路由页（specs/01-product-ui.md §Extension overview 行）的数据工具：
+   * 概览＝perf overview（范围/粒度钳位）＋perf models（可比组排行）＋perf diagnostics
+   * （P5 规则摘要）＋perf recent（会话 KPI/近期执行）。全部一次性只读 CLI，15s 超时同款。 */
+  function perfOverviewOptions(input) {
+    const out = { ok: true, opts: {} };
+    const days = Number(input && input.days);
+    out.opts.days = Number.isFinite(days) ? Math.max(1, Math.min(30, Math.round(days))) : 7;
+    const g = input && input.granularity;
+    out.opts.granularity = g === "hour" ? "hour" : "day";
+    if (input && input.sessionId !== undefined && input.sessionId !== null && input.sessionId !== "") {
+      if (typeof input.sessionId !== "string" || !/^sess_[A-Za-z0-9_-]{1,120}$/.test(input.sessionId)) {
+        return { ok: false, error: "invalid sessionId" };
+      }
+      out.opts.sessionId = input.sessionId;
+    }
+    return out;
+  }
+  async function buildPerformanceOverview(view, input) {
+    const parsed = perfOverviewOptions(input);
+    if (!parsed.ok) return parsed;
+    const opts = parsed.opts;
+    const req = opts.sessionId
+      ? { schema_version: 1, scope: { kind: "project", session_id: opts.sessionId }, granularity: opts.granularity, days: opts.days, tz_offset_min: -new Date().getTimezoneOffset() }
+      : { schema_version: 1, scope: { kind: "all" }, granularity: opts.granularity, days: opts.days, tz_offset_min: -new Date().getTimezoneOffset() };
+    const data = await runZusageCli(ctx.extension.path, ["perf", "overview", JSON.stringify(req)]);
+    return { ...data, locale: currentLocale };
+  }
+  async function buildPerformanceModels(view, input) {
+    void input;
+    const req = { schema_version: 1, scope: { kind: "all" } };
+    const data = await runZusageCli(ctx.extension.path, ["perf", "models", JSON.stringify(req)]);
+    return { ...data, locale: currentLocale };
+  }
+  async function buildPerformanceDiagnostics(view, input) {
+    const parsed = perfOverviewOptions(input);
+    if (!parsed.ok) return parsed;
+    const sid = parsed.opts.sessionId || pickTargetSession(view).sessionId;
+    const req = sid
+      ? { schema_version: 1, scope: { kind: "session", session_id: sid }, tz_offset_min: -new Date().getTimezoneOffset() }
+      : { schema_version: 1, scope: { kind: "all" }, tz_offset_min: -new Date().getTimezoneOffset() };
+    const data = await runZusageCli(ctx.extension.path, ["perf", "diagnostics", JSON.stringify(req)]);
+    return { ...data, locale: currentLocale };
+  }
+  async function buildPerformanceRecent(view, input) {
+    const parsed = perfOverviewOptions(input);
+    if (!parsed.ok) return parsed;
+    const sid = parsed.opts.sessionId || pickTargetSession(view).sessionId;
+    if (!sid) return { ok: false, error: "no-session" };
+    const req = { session_id: sid, tz_offset_min: -new Date().getTimezoneOffset() };
+    const data = await runZusageCli(ctx.extension.path, ["perf", "recent", JSON.stringify(req)]);
+    return { ...data, locale: currentLocale };
+  }
+
   function notifyAllContextViews() {
     for (const view of contextViews.values()) {
       try { view.notify(CONTEXT_STATE_URI); } catch { /* ignore */ }
@@ -917,6 +970,16 @@ async function activate(ctx, deps = {}) {
         view.onDidClose(() => perfViews.delete(view));
       },
       tools: {
+        performance_open_models: {
+          description: "Open the performance models lab page",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input) => { await ctx.views.open("performance-models", input && input.sessionId ? { sessionId: input.sessionId } : undefined); return { ok: true }; },
+        },
+        performance_open_overview: {
+          description: "Open the performance overview page",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input) => { await ctx.views.open("performance-overview", input && input.sessionId ? { sessionId: input.sessionId } : undefined); return { ok: true }; },
+        },
         performance_trace: {
           description: "Read one page of performance trace spans for the focused or given session",
           inputSchema: {
@@ -929,6 +992,97 @@ async function activate(ctx, deps = {}) {
             },
           },
           run: async (input, call) => buildPerformanceTrace(call.view, input),
+        },
+      },
+      resources: {
+        [PERF_STATE_URI]: {
+          mimeType: "application/json",
+          read: async () => JSON.stringify({ ts: Date.now(), locale: currentLocale }),
+        },
+      },
+    }),
+  );
+
+  /* P4 overview 路由页：与 trace 同构沙箱页（数据工具见上）。perfViews 共享 PERF_STATE_URI
+   * 的资源推送（页面不做第二次定时器，宿主单定时器不变量不变）。 */
+  disposables.push(
+    ctx.views.register("performance-overview", {
+      entry: "./extension-view-perf-overview.js",
+      onDidOpen(view) {
+        perfViews.add(view);
+        view.onDidClose(() => perfViews.delete(view));
+      },
+      tools: {
+        performance_overview: {
+          description: "Aggregated performance overview buckets (scope/session or all)",
+          inputSchema: {
+            type: "object",
+            properties: {
+              sessionId: { type: "string", description: "Default to project scope via this session; omit for all" },
+              days: { type: "number", description: "1..30, default 7" },
+              granularity: { type: "string", description: "hour | day, default day" },
+            },
+          },
+          run: async (input, call) => buildPerformanceOverview(call.view, input),
+        },
+        performance_models: {
+          description: "Comparable model groups with percentile gates (paged bounds apply)",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input, call) => buildPerformanceModels(call.view, input),
+        },
+        performance_diagnostics: {
+          description: "Local diagnostics rules D01-D13 (no LLM, no network, pull-only)",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input, call) => buildPerformanceDiagnostics(call.view, input),
+        },
+        performance_recent: {
+          description: "Lean recent projection for the focused or given session",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input, call) => buildPerformanceRecent(call.view, input),
+        },
+        performance_open_trace: {
+          description: "Open the performance trace page",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input) => { await ctx.views.open("performance", input && input.sessionId ? { sessionId: input.sessionId } : undefined); return { ok: true }; },
+        },
+        performance_open_models: {
+          description: "Open the performance models lab page",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input) => { await ctx.views.open("performance-models", input && input.sessionId ? { sessionId: input.sessionId } : undefined); return { ok: true }; },
+        },
+      },
+      resources: {
+        [PERF_STATE_URI]: {
+          mimeType: "application/json",
+          read: async () => JSON.stringify({ ts: Date.now(), locale: currentLocale }),
+        },
+      },
+    }),
+  );
+
+  /* P4 models 路由页：气泡图＋分位明细（数据 perf models）。perfViews 共享资源推送。 */
+  disposables.push(
+    ctx.views.register("performance-models", {
+      entry: "./extension-view-perf-models.js",
+      onDidOpen(view) {
+        perfViews.add(view);
+        view.onDidClose(() => perfViews.delete(view));
+      },
+      tools: {
+        performance_models: {
+          description: "Comparable model groups with percentile gates",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input, call) => buildPerformanceModels(call.view, input),
+        },
+        performance_open_overview: {
+          description: "Open the performance overview page",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input) => { await ctx.views.open("performance-overview", input && input.sessionId ? { sessionId: input.sessionId } : undefined); return { ok: true }; },
+        },
+        performance_open_trace: {
+          description: "Open the performance trace page",
+          inputSchema: { type: "object", properties: { sessionId: { type: "string" } } },
+          run: async (input) => { await ctx.views.open("performance", input && input.sessionId ? { sessionId: input.sessionId } : undefined); return { ok: true }; },
         },
       },
       resources: {

@@ -1875,9 +1875,9 @@ def _perf_caps(context):
     finally:
         session.close()
     # P2：ops 如实广告本宿主支持的查询操作（WB 仍只有 caps；快照必需列缺失时 snapshot/查询族降级为 unsupported，由各自 op 的门裁决）
-    ops = ["caps"] if context.data_host_id == HOST_WORKBUDDY else ["caps", "snapshot"]
+    ops = ["caps"] if context.data_host_id == HOST_WORKBUDDY else ["caps", "snapshot", "recent"]
     if context.data_host_id != HOST_WORKBUDDY:
-        ops += ["requests", "history", "trace", "models", "overview"]
+        ops += ["requests", "history", "trace", "models", "overview", "diagnostics"]
     return {"v": 1, "ok": True, "op": "caps", "host": context.data_host_id,
             "source_key": _perf_source_key(context),
             "capability": {"data_read": caps["data_read"], "features": features},
@@ -2139,6 +2139,221 @@ def _perf_session_buckets(session, session_id, is_child, mu_cols, covers, as_of,
     return {"hours": hours, "days": days, "truncated": truncated}
 
 
+def _perf_snapshot_prologue(context, session_id):
+    """snapshot／recent 共用的打开与扫线段（冻结 §1.2 前半）：严格 reader、必需列门、
+    父子会话判定、first-token 覆盖规则、500 行扫线、顶层 coverage 与最近终态主请求。
+    返回 dict（session/con/as_of/tables/mu_cols/is_child/covers/scanned/metrics_list/
+    coverage/latest/latest_m）；调用方负责 session.close()。"""
+    session = _perf_open(context)
+    con = session._con
+    as_of = int(time.time() * 1000)
+    tables = _perf_tables(session)
+    mu_cols = _perf_columns(con, "model_usage")
+    missing_window = (_PERF_REQUEST_WINDOW_COLS | _PERF_SNAPSHOT_COLS) - mu_cols
+    if missing_window:   # 缺表或缺列：明确不支持（与 caps 的 request_window 同门），不出半份数据
+        session.close()
+        raise PerfFailure("UNSUPPORTED", "model_usage lacks columns required by snapshot: %s"
+                          % ", ".join(sorted(missing_window)))
+    sess_cols = _perf_columns(con, "session")
+    parent_id = None
+    if "session" in tables and "parent_id" in sess_cols:
+        rows = session.read("select parent_id from session where id = ?", (session_id,))
+        parent_id = rows[0]["parent_id"] if rows else None
+    is_child = parent_id is not None
+    covers = frozenset()
+    if _query_first_token_cover_rules is not None:
+        try:
+            covers = _provider_first_token_cover_rules(con)
+        except sqlite3.Error:
+            covers = frozenset()
+    scanned = _perf_scan_requests(session, session_id, is_child, mu_cols)
+    truncated = len(scanned) > _PERF_SCAN_LIMIT
+    scanned = scanned[:_PERF_SCAN_LIMIT]
+    metrics_list = [_perf_request_metrics(r, covers) for r in scanned]
+
+    # 顶层 coverage：total=为趋势与最近请求扫描的行数；partial 只看数据损坏
+    # （缺端点/负值/反向），普通资格排除（无窗口/无输出/未完成）不算 partial
+    eligible_n = 0
+    excluded = {}
+    partial = False
+    times = []
+    for row, m in zip(scanned, metrics_list):
+        ct, st_ = row.get("completed_at"), row.get("started_at")
+        if ct is not None and _is_finite_num(ct) and ct >= 0:
+            times.append(ct)
+        if m["ineligible_reason"] is not None:
+            excluded[m["ineligible_reason"]] = excluded.get(m["ineligible_reason"], 0) + 1
+        else:
+            eligible_n += 1
+        if ((ct is None and row.get("status") in _PERF_TERMINAL_STATUS)
+                or (ct is not None and not (_is_finite_num(ct) and ct >= 0))
+                or (st_ is not None and not (_is_finite_num(st_) and st_ >= 0))):
+            partial = True
+    coverage = {"eligible": eligible_n, "total": len(scanned), "excluded_by_reason": excluded,
+                "from_ms": min(times) if times else None,
+                "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": truncated}
+
+    # 最近终态主请求（completed/error/cancelled 都算，completed_at 降序取 1）
+    latest = latest_m = None
+    for row, m in zip(scanned, metrics_list):
+        if row.get("completed_at") is None or row.get("status") not in _PERF_TERMINAL_STATUS:
+            continue
+        latest, latest_m = row, m
+        break
+    return {"session": session, "con": con, "as_of": as_of, "tables": tables,
+            "mu_cols": mu_cols, "is_child": is_child, "covers": covers,
+            "scanned": scanned, "metrics_list": metrics_list, "coverage": coverage,
+            "latest": latest, "latest_m": latest_m}
+
+
+def _perf_session_counts(session, session_id, is_child):
+    """会话计数（snapshot/recent 共用）：主请求总数与已终态主轮数（按主请求的
+    distinct turn_id 数，进行中的请求不成行，completed_at 为空的坏行不算终态轮）。"""
+    req_count = turn_count = 0
+    try:
+        req_count = session.read("select count(*) as n from model_usage where session_id = ?"
+                                 " and %s" % _perf_main_condition(is_child),
+                                 (session_id,))[0]["n"]
+        turn_count = session.read(
+            "select count(distinct turn_id) as n from model_usage where session_id = ?"
+            " and turn_id is not null and completed_at is not null and status != 'running'"
+            " and %s" % _perf_main_condition(is_child), (session_id,))[0]["n"]
+    except sqlite3.Error:
+        pass
+    return req_count, turn_count
+
+
+def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_cols):
+    """snapshot／recent 共用的轮次段：最近完成轮块 + 最近 ≤10 个完成轮池。
+    每轮独立预算（§F02）：窗口函数按 turn_id 分区取每轮升序前 1000（SQLite <3.25
+    回退有界逐轮），超大轮次不再挤占其它轮次；截断用宿主真实数量如实披露
+    （reqs_truncated/tools_truncated）。返回 (turn, turns)。"""
+    # 最近终态轮：turn_usage 里 completed_at 非空的最近一条（请求与轮都是完成才落库）
+    turn = None
+    turns = []
+    if "turn_usage" in tables:
+        tu_cols = _perf_columns(con, "turn_usage")
+        want = ("turn_id", "status", "started_at", "completed_at", "model_request_count",
+                "model_retry_count", "tool_call_count", "tool_error_count")
+        tcols = [c for c in want if c in tu_cols]
+        if {"turn_id", "started_at", "completed_at"} <= set(tcols):
+
+            blocks = {}
+
+            def turn_block(turn_row):
+                # 一个轮行 → 轮块：请求与工具各 ≤1000 行（每轮独立预算），时间归因公式与
+                # 顶层 turn 完全一致；同一轮只算一次（顶层 turn 那一轮在耗时构成池里复用，
+                # 不重复查询）。截断披露：宿主记录的真实数量大于读到行数＝预算截断。
+                if turn_row["turn_id"] in blocks:
+                    return blocks[turn_row["turn_id"]]
+                reqs = session.read(
+                    "select %s from model_usage where session_id = ? and turn_id = ? and %s"
+                    " order by completed_at, rowid limit 1000"
+                    % (", ".join(_perf_request_columns(mu_cols)),
+                       _perf_main_condition(is_child)), (session_id, turn_row["turn_id"]))
+                tool_rows = []
+                if "tool_usage" in tables:
+                    tt_cols = _perf_columns(con, "tool_usage")
+                    want_t = ("tool_name", "status", "started_at", "completed_at")
+                    tt_sel = [c for c in want_t if c in tt_cols]
+                    if {"tool_name", "started_at", "completed_at"} <= set(tt_sel):
+                        tool_rows = session.read(
+                            "select %s from tool_usage where session_id = ? and turn_id = ?"
+                            " order by started_at, rowid limit 1000" % ", ".join(tt_sel),
+                            (session_id, turn_row["turn_id"]))
+                blk = _perf_turn_block(turn_row, reqs, tool_rows, covers)
+                req_cnt = turn_row["model_request_count"] if "model_request_count" in turn_row.keys() else None
+                tool_cnt = turn_row["tool_call_count"] if "tool_call_count" in turn_row.keys() else None
+                blk["reqs_truncated"] = bool(isinstance(req_cnt, int) and len(reqs) >= 1000 and req_cnt > len(reqs))
+                blk["tools_truncated"] = bool(isinstance(tool_cnt, int) and len(tool_rows) >= 1000 and tool_cnt > len(tool_rows))
+                blocks[turn_row["turn_id"]] = blk
+                return blocks[turn_row["turn_id"]]
+
+            trows = session.read("select %s from turn_usage where session_id = ? and"
+                                 " completed_at is not null order by completed_at desc"
+                                 " limit %d" % (", ".join(tcols), _PERF_TURN_POOL_LIMIT),
+                                 (session_id,))
+            if trows:
+                turn = turn_block(dict(trows[0]))
+            # 轮次池（V4.1 耗时构成池 → V4.4 轮次趋势）：最近 ≤10 个已完成轮（旧 → 新），
+            # 直接从 turn_usage 取——不再从请求池反推（一轮多次请求时反推只覆盖少数轮，
+            # 撑不起「最近 10 轮」的主图）；只给有完成轮行的轮（进行中或旧库不出块）。
+            # WP03 N+1 批量化：明细原来每轮 2 查（10 轮 ≈20 查），收敛为请求/工具各一次
+            # 批量 IN 查询＋Python 分组；组内仍取升序前 1000（与原每轮 limit 1000 同语义），
+            # 全局上限 ≤10×1000 行有界；资格规则与互斥归因不变（仍走 _perf_turn_block）。
+            pool_ids = [r["turn_id"] for r in trows]
+            pool_reqs = {}
+            pool_tools = {}
+            # 每轮独立预算（§F02）：窗口函数按 turn_id 分区编号，每轮只取升序前 1000——
+            # 一个超大轮次不再挤占其它轮次（旧的全局 LIMIT cap=轮数×1000 会被单轮吃光）。
+            # 排序键 completed_at + rowid（同刻稳定）；SQLite < 3.25（无窗口函数）回退
+            # 有界逐轮查询（每轮各自 limit 1000，与旧逐轮语义一致，只是查询次数多）。
+            if pool_ids:
+                ph = ", ".join("?" * len(pool_ids))
+                if _perf_sqlite_window_ok():
+                    pool_req_rows = session.read(
+                        "select %s from (select %s, rowid as __rid, row_number() over"
+                        " (partition by turn_id order by completed_at, rowid) as __rn"
+                        " from model_usage where session_id = ? and turn_id in (%s) and %s)"
+                        " where __rn <= 1000 order by completed_at, __rid"
+                        % (", ".join(_perf_request_columns(mu_cols)),
+                           ", ".join(_perf_request_columns(mu_cols)), ph,
+                           _perf_main_condition(is_child)),
+                        (session_id,) + tuple(pool_ids))
+                else:
+                    pool_req_rows = []
+                    for tid in pool_ids:
+                        pool_req_rows.extend(session.read(
+                            "select %s from model_usage where session_id = ? and turn_id = ? and %s"
+                            " order by completed_at, rowid limit 1000"
+                            % (", ".join(_perf_request_columns(mu_cols)),
+                               _perf_main_condition(is_child)), (session_id, tid)))
+                for r in pool_req_rows:
+                    pool_reqs.setdefault(r["turn_id"], []).append(r)
+                if "tool_usage" in tables:
+                    tt_cols_b = _perf_columns(con, "tool_usage")
+                    want_tb = ("turn_id", "tool_name", "status", "started_at", "completed_at")
+                    tt_sel_b = [c for c in want_tb if c in tt_cols_b]
+                    if {"tool_name", "started_at", "completed_at"} <= set(tt_sel_b):
+                        if _perf_sqlite_window_ok():
+                            pool_tool_rows = session.read(
+                                "select %s from (select %s, rowid as __rid, row_number() over"
+                                " (partition by turn_id order by started_at, rowid) as __rn"
+                                " from tool_usage where session_id = ? and turn_id in (%s))"
+                                " where __rn <= 1000 order by started_at, __rid"
+                                % (", ".join(tt_sel_b), ", ".join(tt_sel_b), ph),
+                                (session_id,) + tuple(pool_ids))
+                        else:
+                            pool_tool_rows = []
+                            for tid in pool_ids:
+                                pool_tool_rows.extend(session.read(
+                                    "select %s from tool_usage where session_id = ? and turn_id = ?"
+                                    " order by started_at, rowid limit 1000" % ", ".join(tt_sel_b),
+                                    (session_id, tid)))
+                        for r in pool_tool_rows:
+                            pool_tools.setdefault(r["turn_id"], []).append(r)
+
+            def turn_block_fast(turn_row):
+                tid = turn_row["turn_id"]
+                if tid in blocks:
+                    return blocks[tid]
+                # 与逐轮路径同一预算语义：池里每轮已是前 1000，截断用宿主真实数量披露
+                req_cnt = turn_row["model_request_count"] if "model_request_count" in turn_row.keys() else None
+                tool_cnt = turn_row["tool_call_count"] if "tool_call_count" in turn_row.keys() else None
+                blk = _perf_turn_block(turn_row, pool_reqs.get(tid, []),
+                                       pool_tools.get(tid, []), covers)
+                # 只有把预算读满（≥1000 行）而宿主数量仍更大才断言「被预算截断」；
+                # 宿主数量口径若含主条件外的行（如子代理），读不满预算时不误报
+                blk["reqs_truncated"] = bool(isinstance(req_cnt, int) and len(pool_reqs.get(tid, [])) >= 1000 and req_cnt > len(pool_reqs.get(tid, [])))
+                blk["tools_truncated"] = bool(isinstance(tool_cnt, int) and len(pool_tools.get(tid, [])) >= 1000 and tool_cnt > len(pool_tools.get(tid, [])))
+                blocks[tid] = blk
+                return blk
+
+            turns = [turn_block_fast(dict(r)) for r in reversed(trows)]
+    return turn, turns
+
+
 def _perf_snapshot(context, session_id, tz_offset_min=0):
     """perf snapshot（冻结 §1.2，整份输出有界且 ≤32KiB）：最近终态主请求、同可比组
     趋势（≤12 条）、最近终态轮的扫线构成、近 7 天全库基线（≤2 万样本）、近 7 天工具
@@ -2146,67 +2361,25 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
     每条带 as-of 基线）与 turns（最近完成轮池）；V4.4 再增 buckets（会话作用域的
     近 30 天日桶＋今天小时桶，tz_offset_min 是渲染端本地时区偏移分钟）与轮级统计
     （req_eligible/weighted_tps/min_max/ttft_p50/models/preview，见 _perf_turn_block）。
-    数值缺失一律显式 null。"""
+    数值缺失一律显式 null。打开与扫线段与 recent 共用 _perf_snapshot_prologue。"""
     if context.data_host_id == HOST_WORKBUDDY:
         # P1 不做 WB 的请求级明细（冻结 §1.1）：fail-closed 明确「不支持」，不冒充数据。
         raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf snapshot yet")
-    session = _perf_open(context)
+    p = _perf_snapshot_prologue(context, session_id)
+    session = p["session"]
     try:
-        con = session._con
-        as_of = int(time.time() * 1000)
-        tables = _perf_tables(session)
-        mu_cols = _perf_columns(con, "model_usage")
-        missing_window = (_PERF_REQUEST_WINDOW_COLS | _PERF_SNAPSHOT_COLS) - mu_cols
-        if missing_window:   # 缺表或缺列：明确不支持（与 caps 的 request_window 同门），不出半份数据
-            raise PerfFailure("UNSUPPORTED", "model_usage lacks columns required by snapshot: %s"
-                              % ", ".join(sorted(missing_window)))
-        sess_cols = _perf_columns(con, "session")
-        parent_id = None
-        if "session" in tables and "parent_id" in sess_cols:
-            rows = session.read("select parent_id from session where id = ?", (session_id,))
-            parent_id = rows[0]["parent_id"] if rows else None
-        is_child = parent_id is not None
-        covers = frozenset()
-        if _query_first_token_cover_rules is not None:
-            try:
-                covers = _provider_first_token_cover_rules(con)
-            except sqlite3.Error:
-                covers = frozenset()
-        scanned = _perf_scan_requests(session, session_id, is_child, mu_cols)
-        truncated = len(scanned) > _PERF_SCAN_LIMIT
-        scanned = scanned[:_PERF_SCAN_LIMIT]
-        metrics_list = [_perf_request_metrics(r, covers) for r in scanned]
-
-        # 顶层 coverage：total=为趋势与最近请求扫描的行数；partial 只看数据损坏
-        # （缺端点/负值/反向），普通资格排除（无窗口/无输出/未完成）不算 partial
-        eligible_n = 0
-        excluded = {}
-        partial = False
-        times = []
-        for row, m in zip(scanned, metrics_list):
-            ct, st_ = row.get("completed_at"), row.get("started_at")
-            if ct is not None and _is_finite_num(ct) and ct >= 0:
-                times.append(ct)
-            if m["ineligible_reason"] is not None:
-                excluded[m["ineligible_reason"]] = excluded.get(m["ineligible_reason"], 0) + 1
-            else:
-                eligible_n += 1
-            if ((ct is None and row.get("status") in _PERF_TERMINAL_STATUS)
-                    or (ct is not None and not (_is_finite_num(ct) and ct >= 0))
-                    or (st_ is not None and not (_is_finite_num(st_) and st_ >= 0))):
-                partial = True
-        coverage = {"eligible": eligible_n, "total": len(scanned), "excluded_by_reason": excluded,
-                    "from_ms": min(times) if times else None,
-                    "to_ms": max(times) if times else None,
-                    "partial": partial, "truncated": truncated}
-
-        # 最近终态主请求（completed/error/cancelled 都算，completed_at 降序取 1）
-        latest = latest_m = None
-        for row, m in zip(scanned, metrics_list):
-            if row.get("completed_at") is None or row.get("status") not in _PERF_TERMINAL_STATUS:
-                continue
-            latest, latest_m = row, m
-            break
+        con = p["con"]
+        as_of = p["as_of"]
+        tables = p["tables"]
+        mu_cols = p["mu_cols"]
+        is_child = p["is_child"]
+        covers = p["covers"]
+        scanned = p["scanned"]
+        metrics_list = p["metrics_list"]
+        coverage = p["coverage"]
+        latest = p["latest"]
+        latest_m = p["latest_m"]
+        truncated = coverage["truncated"]
 
         # 趋势与基线共用「基准请求」：latest 可评就是它，否则取最近一条可评主请求
         def group_of(row, m):
@@ -2307,88 +2480,9 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
         requests = {"limit": _PERF_WINDOW_LIMIT, "n": len(items), "truncated": pool_truncated,
                     "items": items}
 
-        # 最近终态轮：turn_usage 里 completed_at 非空的最近一条（请求与轮都是完成才落库）
-        turn = None
-        turns = []
-        if "turn_usage" in tables:
-            tu_cols = _perf_columns(con, "turn_usage")
-            want = ("turn_id", "status", "started_at", "completed_at", "model_request_count",
-                    "model_retry_count", "tool_call_count", "tool_error_count")
-            tcols = [c for c in want if c in tu_cols]
-            if {"turn_id", "started_at", "completed_at"} <= set(tcols):
-
-                blocks = {}
-
-                def turn_block(turn_row):
-                    # 一个轮行 → 轮块：请求与工具各 ≤1000 行，时间归因公式与顶层 turn 完全一致；
-                    # 同一轮只算一次（顶层 turn 那一轮在耗时构成池里复用，不重复查询）
-                    if turn_row["turn_id"] in blocks:
-                        return blocks[turn_row["turn_id"]]
-                    reqs = session.read(
-                        "select %s from model_usage where session_id = ? and turn_id = ? and %s"
-                        " order by completed_at limit 1000"
-                        % (", ".join(_perf_request_columns(mu_cols)),
-                           _perf_main_condition(is_child)), (session_id, turn_row["turn_id"]))
-                    tool_rows = []
-                    if "tool_usage" in tables:
-                        tt_cols = _perf_columns(con, "tool_usage")
-                        want_t = ("tool_name", "status", "started_at", "completed_at")
-                        tt_sel = [c for c in want_t if c in tt_cols]
-                        if {"tool_name", "started_at", "completed_at"} <= set(tt_sel):
-                            tool_rows = session.read(
-                                "select %s from tool_usage where session_id = ? and turn_id = ?"
-                                " order by started_at limit 1000" % ", ".join(tt_sel),
-                                (session_id, turn_row["turn_id"]))
-                    blocks[turn_row["turn_id"]] = _perf_turn_block(turn_row, reqs, tool_rows, covers)
-                    return blocks[turn_row["turn_id"]]
-
-                trows = session.read("select %s from turn_usage where session_id = ? and"
-                                     " completed_at is not null order by completed_at desc"
-                                     " limit %d" % (", ".join(tcols), _PERF_TURN_POOL_LIMIT),
-                                     (session_id,))
-                if trows:
-                    turn = turn_block(dict(trows[0]))
-                # 轮次池（V4.1 耗时构成池 → V4.4 轮次趋势）：最近 ≤10 个已完成轮（旧 → 新），
-                # 直接从 turn_usage 取——不再从请求池反推（一轮多次请求时反推只覆盖少数轮，
-                # 撑不起「最近 10 轮」的主图）；只给有完成轮行的轮（进行中或旧库不出块）。
-                # WP03 N+1 批量化：明细原来每轮 2 查（10 轮 ≈20 查），收敛为请求/工具各一次
-                # 批量 IN 查询＋Python 分组；组内仍取升序前 1000（与原每轮 limit 1000 同语义），
-                # 全局上限 ≤10×1000 行有界；资格规则与互斥归因不变（仍走 _perf_turn_block）。
-                pool_ids = [r["turn_id"] for r in trows]
-                pool_reqs = {}
-                pool_tools = {}
-                if pool_ids:
-                    ph = ", ".join("?" * len(pool_ids))
-                    cap = _PERF_TURN_POOL_LIMIT * 1000
-                    pool_req_rows = session.read(
-                        "select %s from model_usage where session_id = ? and turn_id in (%s) and %s"
-                        " order by completed_at limit %d"
-                        % (", ".join(_perf_request_columns(mu_cols)), ph,
-                           _perf_main_condition(is_child), cap),
-                        (session_id,) + tuple(pool_ids))
-                    for r in pool_req_rows:
-                        pool_reqs.setdefault(r["turn_id"], []).append(r)
-                    if "tool_usage" in tables:
-                        tt_cols_b = _perf_columns(con, "tool_usage")
-                        want_tb = ("turn_id", "tool_name", "status", "started_at", "completed_at")
-                        tt_sel_b = [c for c in want_tb if c in tt_cols_b]
-                        if {"tool_name", "started_at", "completed_at"} <= set(tt_sel_b):
-                            pool_tool_rows = session.read(
-                                "select %s from tool_usage where session_id = ? and turn_id in (%s)"
-                                " order by started_at limit %d" % (", ".join(tt_sel_b), ph, cap),
-                                (session_id,) + tuple(pool_ids))
-                            for r in pool_tool_rows:
-                                pool_tools.setdefault(r["turn_id"], []).append(r)
-
-                def turn_block_fast(turn_row):
-                    tid = turn_row["turn_id"]
-                    if tid in blocks:
-                        return blocks[tid]
-                    blocks[tid] = _perf_turn_block(turn_row, pool_reqs.get(tid, [])[:1000],
-                                                   pool_tools.get(tid, [])[:1000], covers)
-                    return blocks[tid]
-
-                turns = [turn_block_fast(dict(r)) for r in reversed(trows)]
+        # 最近终态轮 + 轮池：与 recent 共用（_perf_turns_section，每轮独立预算）
+        turn, turns = _perf_turns_section(session, con, tables, session_id, is_child,
+                                          covers, mu_cols)
 
         # 近 7 天同宿主已完成工具的墙钟按类别 P50（n≥10 才出数；负值哨兵/缺端点/反向不入样本）
         tools = {cls: {"n": 0, "p50_ms": None} for cls in _PERF_TOOL_CLASSES}
@@ -2412,19 +2506,7 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
                     tools[cls] = {"n": len(vals[cls]),
                                   "p50_ms": _perf_nearest_rank(sorted(vals[cls]), 50, min_n=10)}
 
-        # 会话计数：主请求总数与已终态主轮数（按主请求的 distinct turn_id 数，
-        # 进行中的请求不成行，completed_at 为空的坏行不算终态轮）
-        req_count = turn_count = 0
-        try:
-            req_count = session.read("select count(*) as n from model_usage where session_id = ?"
-                                     " and %s" % _perf_main_condition(is_child),
-                                     (session_id,))[0]["n"]
-            turn_count = session.read(
-                "select count(distinct turn_id) as n from model_usage where session_id = ?"
-                " and turn_id is not null and completed_at is not null and status != 'running'"
-                " and %s" % _perf_main_condition(is_child), (session_id,))[0]["n"]
-        except sqlite3.Error:
-            pass
+        req_count, turn_count = _perf_session_counts(session, session_id, is_child)
 
         # 时间桶（V4.4 §10）：会话作用域的近 30 天日桶＋今天小时桶（固定偏移口径）
         buckets = _perf_session_buckets(session, session_id, is_child, mu_cols, covers,
@@ -2445,12 +2527,41 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
         session.close()
 
 
+def _perf_recent(context, session_id, tz_offset_min=0):
+    """perf recent（§F07 HUD 轻量投影）：只算默认 HUD「最近」档真正要画的东西——最近终态
+    主请求、最近完成轮块、轮池（每轮独立预算）、会话计数、coverage 与数据身份。明确不算：
+    全库 7 天基线、逐请求 as-of 基线、7 天工具类别 P50、旧会话时间桶（今天/7天/30天由
+    perf overview 负责）。打开与扫线段、轮次段、计数与 snapshot 共用同一实现（一处口径）；
+    完整 perf snapshot 原样保留（协议不变），供其它消费者与旧域回退。data.profile="recent"
+    让渲染端能确认自己拿到的是轻量投影。"""
+    if context.data_host_id == HOST_WORKBUDDY:
+        raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf recent yet")
+    p = _perf_snapshot_prologue(context, session_id)
+    session = p["session"]
+    try:
+        turn, turns = _perf_turns_section(session, p["con"], p["tables"], session_id,
+                                          p["is_child"], p["covers"], p["mu_cols"])
+        req_count, turn_count = _perf_session_counts(session, session_id, p["is_child"])
+        return {"v": 1, "ok": True, "op": "recent", "source_key": _perf_source_key(context),
+                "as_of_ms": p["as_of"],
+                "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
+                               "features": _perf_features(session)},
+                "coverage": p["coverage"],
+                "data": {"session_id": session_id, "is_child": p["is_child"],
+                         "latest_request": p["latest_m"], "turn": turn,
+                         "session": {"requests": req_count, "turns": turn_count},
+                         "turns": turns, "profile": "recent"}}
+    finally:
+        session.close()
+
+
+
 # ---------- P2 查询操作（requests／history／trace／models，P2 冻结 §1–§5）----------
 # 与 P1 的 caps/snapshot 共用严格 reader、_perf_request_metrics 口径与错误信封；增量只有：
 # 分页游标（§4）、本地日聚合、可比组聚合、跨度列表，以及逐层白名单的选项解析。全部只读、
 # 参数绑定、有界；缺必需列 UNSUPPORTED，可选列按 _perf_columns 探测降级为 null；绝不回落
 # 普通连接。caps/snapshot 的既有输出与错误形状一个字节不动（reason 键只出现在新操作上）。
-_PERF_QUERY_OPS = ("requests", "history", "trace", "models", "overview")
+_PERF_QUERY_OPS = ("requests", "history", "trace", "models", "overview", "diagnostics")
 # 四个新操作共用的 model_usage 必需列（P2 冻结 §5）；缺任一列 → UNSUPPORTED，不出半份数据
 _PERF_OP_REQUIRED_COLS = frozenset(("started_at", "completed_at", "first_token_at",
                                     "model_id", "reasoning_tokens"))
@@ -2466,6 +2577,14 @@ _PERF_CURSOR_TTL_MS = 30 * 60 * 1000   # 游标年龄上限（§4）
 _PERF_CURSOR_FUTURE_MS = 5 * 60 * 1000   # 游标签发时刻允许的时钟偏差上界（A08 F4：客户端改大 at 绕不过期——rev 仍兜数据变更，此处只堵年龄绕过）
 _PERF_TZ_RANGE = 840
 _PERF_BUSY_TIMEOUT_MS = 5000      # 忙锁预算：短锁先等 5 秒，_perf_cli 对忙锁再整体重试一次
+
+
+def _perf_sqlite_window_ok():
+    """轮池每轮独立预算用窗口函数（ROW_NUMBER OVER，SQLite ≥3.25）；旧版回退有界逐轮。"""
+    try:
+        return tuple(int(x) for x in sqlite3.sqlite_version.split(".")) >= (3, 25, 0)
+    except (ValueError, AttributeError):
+        return False
 
 
 def _perf_int_arg(value, name, lo=None, hi=None):
@@ -2707,10 +2826,13 @@ def _perf_covers(con):
 
 def _perf_op_columns(mu_cols):
     """新操作的扫描列：_perf_request_columns 的基础组 + session_id；input_tokens 可选
-    （列不在 → None 降级）。"""
+    （列不在 → None 降级）。cache 两列供 diagnostics 的 D11（缺列 → None，不触发）。"""
     cols = list(_perf_request_columns(mu_cols)) + ["session_id"]
     if "input_tokens" in mu_cols:
         cols.append("input_tokens")
+    for c in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+        if c in mu_cols:
+            cols.append(c)
     return cols
 
 
@@ -3046,7 +3168,10 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
     升序、只到当前小时/今天；聚合粒度拿不到原始样本 → aggregates_only:true。
     project 作用域以 scope.session_id 解析项目身份（session 表缺列或 pid 为 null
     时显式降级 session 并带 scope_effective，不悄悄扩大范围，§11.2）；行扫描上限
-    _PERF_HIST_SCAN_MAX，触顶 coverage.truncated 如实披露（§11.4）。cursor 无效。"""
+    _PERF_HIST_SCAN_MAX，触顶 coverage.truncated 如实披露（§11.4），且每桶带 cov
+    （complete/partial/uncovered）：截断切点之前的桶是「未读取」，不是零请求。边界口径：
+    切点所在桶一律 partial——降序扫描对同刻并列行取哪一半是不确定的（无 rowid tiebreak，
+    基线继承），partial 披露把这部分不确定性如实交给渲染端。cursor 无效。"""
     if opts.get("cursor") is not None:
         raise PerfFailure("INVALID_REQUEST", "cursor is not valid for overview (it is not paginated)")
     tz = opts["tz_offset_min"]
@@ -3112,19 +3237,39 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
             b["gen"] += m["gen_ms"] or 0
         mk = (row.get("provider_id"), row.get("model_id"))
         b["models"][mk] = b["models"].get(mk, 0) + 1
+    coverage = {"eligible": eligible, "total": total,
+                "from_ms": min(times) if times else None,
+                "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": truncated}
     base_idx = (since + tz * 60000) // span
+    # 桶级覆盖状态（§11.4）：降序扫描触顶时，切点（coverage.from_ms＝最早扫到的完成时刻）
+    # 之前的时段根本没读过——不得冒充零请求。complete=该桶扫描完整（仍可能含无速度资格的
+    # 请求，那是另一个维度）；partial=截断恰好落在桶中间（只有后半段数据）；uncovered=该桶
+    # 没有被读取。不触顶时整个窗口都扫全了，空桶就是真的零请求。
+    cut = coverage["from_ms"] if truncated else None
     out = []
     for i in range(slot_count):
         idx = base_idx + i
         b = acc.get(idx)
         from_ms = idx * span - tz * 60000
+        if cut is None:
+            cov = "complete"
+        elif from_ms + span <= cut:
+            cov = "uncovered"
+        elif from_ms <= cut:
+            # 切点恰在本桶起点也算 partial：同刻并列的行可能只被读走一部分（LIMIT 截断
+            # 在并列值中间断开），「complete」必须留给确认整桶都扫过的桶
+            cov = "partial"
+        else:
+            cov = "complete"
         entry = {"from_ms": from_ms, "until_ms": from_ms + span,
                  "requests": b["requests"] if b else 0,
                  "eligible": b["eligible"] if b else 0,
                  "output_tokens": b["out"] if b else 0,
                  "gen_ms": b["gen"] if b else 0,
                  "weighted_tps": (round(b["out"] * 1000.0 / b["gen"], 1) if b and b["gen"] > 0 else None),
-                 "ongoing": from_ms + span > as_of}
+                 "ongoing": from_ms + span > as_of,
+                 "cov": cov}
         if b and len(b["models"]) > 1:
             items = sorted(b["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
             known = 0
@@ -3136,14 +3281,629 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
             if known < b["requests"]:
                 entry["models_other_n"] = b["requests"] - known
         out.append(entry)
-    coverage = {"eligible": eligible, "total": total,
-                "from_ms": min(times) if times else None,
-                "to_ms": max(times) if times else None,
-                "partial": partial, "truncated": truncated}
     data = {"bucket": granularity, "tz_offset_min": tz, "aggregates_only": True,
             "revision": rev, "scope_effective": scope_effective, "days": days,
             "buckets": out}
     return _perf_query_envelope("overview", context, session, opts, as_of, coverage, data, None)
+
+
+
+# ---------- P5 诊断规则（specs/04-diagnostics.md D01–D13；T24–T26）----------
+# 本地规则：不调 LLM、不联网、不自动改模型/线路/任务、不承诺因果。规则输出统一信封
+# {rule_id,rule_version,severity,evidence_status,scope,window,baseline_window,n,baseline_n,
+#  coverage,observed,threshold,excluded,reason,evidence_refs,suggested_action,as_of_ms}；
+# evidence_status ∈ observed（事实）/possible（相关启发式）/insufficient（样本不足，不提示异常）。
+# 严重度不等于原因置信度。基准纪律（§基准）：同 host/source/profile/provider+model/window_from/
+# method 分组；基准＝当前窗起点之前 7 天、与当前窗不重叠；0–9 不比较、10–19 仅 P50、20–49 保守、
+# ≥50 才谈持续退化、P95 需 ≥100、P99 需 ≥500；数据覆盖 ≥80% 才触发。
+def _perf_diag_coverage_ratio(eligible, total):
+    """数据覆盖＝有效样本/扫描行（§基准：≥80% 才触发比较规则）。"""
+    if not total:
+        return None
+    return eligible / float(total)
+
+
+_PERF_DIAG_VERSION = 2
+_PERF_DIAG_CUR_MAX = 20          # 近窗：最近 ≤20 个有效样本（D01/D02）
+_PERF_DIAG_CUR_MIN = 10          # 近窗下限：≥10 才比较
+_PERF_DIAG_BASE_DAYS = 7
+_PERF_DIAG_COV_MIN = 0.8
+_PERF_DIAG_FINDINGS_PER_RULE = 3   # 每规则最多 3 个分组发现（按样本量取前几）
+_PERF_DIAG_D04_POOL = 60         # D04 近窗池（规格需 ≥30 带重试计数样本）
+_PERF_DIAG_D04_MIN = 30
+_PERF_DIAG_D10_MIN = 100         # D10 同组 ≥100
+_PERF_DIAG_D11_MIN = 50          # D11 两窗各 ≥50
+_PERF_DIAG_TOOL_CAP = 2000
+_PERF_DIAG_ERR_CAP = 500
+
+
+def _perf_diag_class(n):
+    """样本纪律分级（§基准）：none=0–9 不比较；p50=10–19 仅 P50；conservative=20–49；
+    full=≥50（P90/持续退化）。分级随信封 threshold.sample_class 披露（不作为门，只作口径说明）。"""
+    if n < 10:
+        return "none"
+    if n < 20:
+        return "p50"
+    if n < 50:
+        return "conservative"
+    return "full"
+
+
+def _perf_diag_env(rule_id, evidence_status, severity, scope, window, baseline_window,
+                   n, baseline_n, coverage, observed, threshold, reason, refs, action,
+                   excluded=0, as_of=None):
+    return {"rule_id": rule_id, "rule_version": _PERF_DIAG_VERSION,
+            "severity": severity, "evidence_status": evidence_status, "scope": scope,
+            "window": window, "baseline_window": baseline_window,
+            "n": n, "baseline_n": baseline_n, "coverage": coverage,
+            "observed": observed, "threshold": threshold, "excluded": excluded,
+            "reason": reason, "evidence_refs": refs, "suggested_action": action,
+            "as_of_ms": as_of}
+
+
+def _perf_diag_insufficient(rule_id, scope, reason, refs, action, as_of=None, n=0, base_n=0,
+                            coverage=None, window=None):
+    return _perf_diag_env(rule_id, "insufficient", "info", scope, window or {"from_ms": None, "to_ms": None},
+                          {"from_ms": None, "to_ms": None}, n, base_n, coverage, None, None,
+                          reason, refs, action, as_of=as_of)
+
+
+def _perf_diag_p50(vals):
+    return _perf_nearest_rank(sorted(vals), 50, min_n=1)
+
+
+def _perf_diag_median(vals):
+    if not vals:
+        return None
+    s = sorted(vals)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _perf_diag_windows(samples, cur_max=_PERF_DIAG_CUR_MAX):
+    """升序有效样本 → 当前窗（最近 ≤cur_max）＋基准窗（当前窗起点前 7 天，严格不重叠：
+    base 只取 at < cur_start）。返回 (cur, base, cur_win, base_win)。"""
+    if not samples:
+        return [], [], {"from_ms": None, "to_ms": None}, {"from_ms": None, "to_ms": None}
+    cur = samples[-cur_max:]
+    cur_start = cur[0]["at"]
+    base_from = cur_start - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS
+    base = [s for s in samples if s["at"] < cur_start and s["at"] >= base_from]
+    return cur, base, {"from_ms": cur_start, "to_ms": samples[-1]["at"]}, \
+        {"from_ms": base[0]["at"] if base else None, "to_ms": base[-1]["at"] if base else None}
+
+
+def _perf_diag_d01(cur, base, scope, cur_win, base_win, refs, as_of, excluded=0, coverage=None):
+    """D01 TTFT 高：同方法当前 P50 > 1.5×基准 P50 且 +≥1s；当前 ≥10、基准 ≥50、两不重叠
+    子窗（近窗一分为二）都持续。基准样本分级随 threshold.sample_class 披露。"""
+    cur = [s for s in cur if isinstance(s.get("ttft_ms"), (int, float))]
+    base = [s for s in base if isinstance(s.get("ttft_ms"), (int, float))]
+    n, bn = len(cur), len(base)
+    if n < _PERF_DIAG_CUR_MIN or bn < 50:
+        return _perf_diag_insufficient("D01", scope, "样本不足：需要当前 ≥10 且基准(前7天同组) ≥50，实得 %d/%d" % (n, bn),
+                                       refs, "观察供应商状态与限流；不下服务端结论", as_of=as_of, n=n, base_n=bn,
+                                       coverage=coverage, window=cur_win)
+    cur_p50 = _perf_diag_p50([s["ttft_ms"] for s in cur])
+    base_p50 = _perf_diag_p50([s["ttft_ms"] for s in base])
+    threshold = {"cur_p50_gt_x_base": 1.5, "min_abs_add_ms": 1000, "base_p50_ms": base_p50,
+                 "sample_class": _perf_diag_class(bn)}
+    mid = len(cur) // 2
+    h1 = _perf_diag_p50([s["ttft_ms"] for s in cur[:mid]])
+    h2 = _perf_diag_p50([s["ttft_ms"] for s in cur[mid:]])
+    limit = base_p50 * 1.5 + 1000.0
+    if h1 > limit and h2 > limit:
+        return _perf_diag_env("D01", "observed", "warning", scope, cur_win, base_win, n, bn,
+                              coverage, {"cur_p50_ms": cur_p50, "base_p50_ms": base_p50}, threshold,
+                              "同方法 TTFT 当前 P50 超过基准 1.5 倍且至少多 1 秒（两个不重叠子窗均持续）",
+                              refs, "查看供应商状态/限流；不下「服务端排队已确认」结论", excluded=excluded, as_of=as_of)
+    return _perf_diag_env("D01", "possible", "info", scope, cur_win, base_win, n, bn,
+                          coverage, {"cur_p50_ms": cur_p50, "base_p50_ms": base_p50}, threshold,
+                          "样本足够但两子窗未同时越阈：不判持续变慢", refs,
+                          "继续观察", excluded=excluded, as_of=as_of)
+
+
+def _perf_diag_d02(cur, base, scope, cur_win, base_win, refs, as_of, excluded=0, coverage=None):
+    """D02 TPS 退化：当前 P50 < 0.75×基准 P50 两子窗持续；上下文规模（输入中位）差 >3×
+    时不判退化（§D02 排除「上下文显著不同比较」）。"""
+    cur = [s for s in cur if s.get("tps") is not None]
+    base = [s for s in base if s.get("tps") is not None]
+    n, bn = len(cur), len(base)
+    if n < _PERF_DIAG_CUR_MIN or bn < 10:
+        return _perf_diag_insufficient("D02", scope, "样本不足：需要当前 ≥10 且基准 ≥10，实得 %d/%d" % (n, bn),
+                                       refs, "下钻样本对比", as_of=as_of, n=n, base_n=bn, coverage=coverage, window=cur_win)
+    cur_p50 = _perf_diag_p50([s["tps"] for s in cur])
+    base_p50 = _perf_diag_p50([s["tps"] for s in base])
+    cur_in = [s["input_tokens"] for s in cur if isinstance(s.get("input_tokens"), int) and s["input_tokens"] > 0]
+    base_in = [s["input_tokens"] for s in base if isinstance(s.get("input_tokens"), int) and s["input_tokens"] > 0]
+    median_ratio = None
+    if cur_in and base_in:
+        cm, bm = _perf_diag_median(cur_in), _perf_diag_median(base_in)
+        if bm and cm:
+            median_ratio = max(cm / bm, bm / cm)
+    threshold = {"cur_p50_lt_x_base": 0.75, "base_p50_tps": base_p50,
+                 "sample_class": _perf_diag_class(bn), "ctx_median_ratio_guard": 3.0,
+                 "ctx_median_ratio": round(median_ratio, 2) if median_ratio else None}
+    ctx_diff = median_ratio is not None and median_ratio > 3.0
+    mid = len(cur) // 2
+    h1 = _perf_diag_p50([s["tps"] for s in cur[:mid]])
+    h2 = _perf_diag_p50([s["tps"] for s in cur[mid:]])
+    if h1 < base_p50 * 0.75 and h2 < base_p50 * 0.75 and not ctx_diff:
+        return _perf_diag_env("D02", "observed", "warning", scope, cur_win, base_win, n, bn,
+                              coverage, {"cur_p50_tps": cur_p50, "base_p50_tps": base_p50}, threshold,
+                              "同组生成速度两子窗均低于基准 75%", refs, "同模型线路速度变化：下钻样本核实", excluded=excluded, as_of=as_of)
+    reason = ("两子窗未同时低于阈值" if not (h1 < base_p50 * 0.75 and h2 < base_p50 * 0.75)
+              else "当前窗与基准窗的输入规模中位差 >3×：按 §D02 排除上下文显著不同的比较，不判退化")
+    return _perf_diag_env("D02", "possible", "info", scope, cur_win, base_win, n, bn,
+                          coverage, {"cur_p50_tps": cur_p50, "base_p50_tps": base_p50}, threshold,
+                          reason, refs, "继续观察", excluded=excluded, as_of=as_of)
+
+
+def _perf_diag_d03(tool_rows, base_rows, scope, cur_win, refs, as_of):
+    """D03 慢工具：单次 > max(120s, 2×同工具基准 P90)（基准 P90 需同工具 ≥30 行，否则只按
+    绝对阈）；或同类 ≥2 次 >120s（§「同类多次超时」）。基准缺失只描述长时，不标相对异常。"""
+    if not tool_rows:
+        return _perf_diag_insufficient("D03", scope, "窗口内没有已完成的工具调用", refs, "无需动作", as_of=as_of, window=cur_win)
+    worst = max(tool_rows, key=lambda r: r["dur_ms"])
+    hard = 120000.0
+    timeouts = [r for r in tool_rows if r["dur_ms"] > hard]
+    same_name_timeouts = [r for r in timeouts if r["name"] == worst["name"]]
+    same = [b["dur_ms"] for b in base_rows if b["name"] == worst["name"]]
+    rel = len(same) >= 30
+    base_p90 = _perf_nearest_rank(sorted(same), 90, min_n=1) if rel else None
+    limit = max(hard, 2.0 * base_p90) if rel else hard
+    threshold = {"max_ms": hard, "x_base_p90": 2.0 if rel else None,
+                 "base_p90_ms": base_p90, "base_p90_min_n": 30, "multi_timeout_min": 2}
+    multi = len(same_name_timeouts) >= 2
+    if worst["dur_ms"] > limit or multi:
+        if rel:
+            reason = "工具 %s 单次 %s 超过 max(120s, 2×同工具基准P90=%s)%s" % (
+                worst["name"], int(worst["dur_ms"] / 1000), int(limit / 1000),
+                ("；同类超阈 %d 次" % len(same_name_timeouts)) if multi else "")
+            status, sev = "observed", "warning"
+        else:
+            reason = "工具 %s 单次 %s 超过 120s（同工具基准样本 %s<30：只描述长时，不标相对异常）" % (
+                worst["name"], int(worst["dur_ms"] / 1000), len(same))
+            status, sev = "observed", "info"
+        return _perf_diag_env("D03", status, sev, scope, cur_win, {"from_ms": None, "to_ms": None},
+                              len(tool_rows), len(base_rows), None,
+                              {"tool": worst["name"], "dur_ms": worst["dur_ms"], "timeouts": len(timeouts)}, threshold, reason,
+                              refs, "查看脱敏工具类型与时间段；不自动杀进程", as_of=as_of)
+    return _perf_diag_env("D03", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(tool_rows), len(base_rows), None, {"tool": worst["name"], "dur_ms": worst["dur_ms"]},
+                          threshold, "未观察到超阈慢工具", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d04(cur, base, scope, cur_win, refs, as_of, excluded=0, coverage=None):
+    """D04 retry ratio：近窗 ≥30 带重试计数样本且 ≥5 条重试；比例 ≥ max(10%, 2×基准比例)；
+    无基准（基线 <30）只报比例。"""
+    n = len(cur)
+    retries = sum(1 for s in cur if s.get("retry_count"))
+    if n < _PERF_DIAG_D04_MIN or retries < 5:
+        return _perf_diag_insufficient("D04", scope, "样本不足：需要 ≥30 带重试计数样本且 ≥5 条重试，实得 %d/%d" % (n, retries),
+                                       refs, "查看错误类别", as_of=as_of, n=n, window=cur_win)
+    ratio = retries / float(n)
+    base_ratio = None
+    if len(base) >= _PERF_DIAG_D04_MIN:
+        base_ratio = sum(1 for s in base if s.get("retry_count")) / float(len(base))
+    limit = max(0.10, (2.0 * base_ratio) if base_ratio is not None else 0.10)
+    threshold = {"ratio_min": 0.10, "x_base_ratio": 2.0 if base_ratio is not None else None, "base_ratio": base_ratio}
+    if base_ratio is None:
+        return _perf_diag_env("D04", "observed", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              n, len(base), coverage, {"retry_ratio": round(ratio, 4), "retries": retries}, threshold,
+                              "基准比例不足（基线窗 <30）：只报告当前比例 %d%%" % round(ratio * 100),
+                              refs, "结合错误类别判断是否限流", as_of=as_of)
+    if ratio >= limit:
+        return _perf_diag_env("D04", "observed", "warning", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              n, len(base), coverage, {"retry_ratio": round(ratio, 4), "retries": retries}, threshold,
+                              "重试比例 %d%% ≥ max(10%%, 2×基准 %d%%)" % (round(ratio * 100), round(base_ratio * 100)),
+                              refs, "查看限流/错误类别与 retry_count", as_of=as_of)
+    return _perf_diag_env("D04", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          n, len(base), coverage, {"retry_ratio": round(ratio, 4), "retries": retries}, threshold,
+                          "重试比例未越阈", refs, "无需动作", as_of=as_of)
+
+
+_PERF_DIAG_ERR_CLASSES = ("rate_limited", "network", "server", "timeout")
+
+
+def _perf_diag_error_class(code, etype, message):
+    """宿主标准错误码优先（error_code/error_type），message 关键词兜底；未知原样 unknown 不猜。"""
+    for src in (code, etype):
+        low = str(src or "").lower()
+        if not low:
+            continue
+        if "rate" in low or "429" in low:
+            return "rate_limited"
+        if "timeout" in low or "timed" in low:
+            return "timeout"
+        if "network" in low or "connect" in low or "econn" in low or "socket" in low or "dns" in low:
+            return "network"
+        if "server" in low or "internal" in low or "gateway" in low or "overloaded" in low \
+                or "500" in low or "502" in low or "503" in low:
+            return "server"
+        if "cancel" in low or "abort" in low:
+            return "cancelled"
+    low = str(message or "").lower()
+    if "rate" in low or "429" in low:
+        return "rate_limited"
+    if "timeout" in low or "timed out" in low:
+        return "timeout"
+    if "network" in low or "connect" in low or "econn" in low or "socket" in low:
+        return "network"
+    if "internal" in low or "gateway" in low or "overloaded" in low or "bad gateway" in low \
+            or "server error" in low or "500" in low or "502" in low or "503" in low:
+        return "server"
+    if "cancel" in low or "abort" in low:
+        return "cancelled"
+    return "unknown"
+
+
+def _perf_diag_d05(err_rows, scope, cur_win, refs, as_of):
+    """D05 真实错误：宿主标准错误码映射四类；未知不猜；严重度按量级（≥5 或含限流 → critical）。"""
+    if not err_rows:
+        return _perf_diag_env("D05", "observed", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              0, 0, None, {"errors": 0}, {"classes": list(_PERF_DIAG_ERR_CLASSES)},
+                              "窗口内无错误终态", refs, "无需动作", as_of=as_of)
+    counts = {}
+    for e in err_rows:
+        counts[e["cls"]] = counts.get(e["cls"], 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    # critical 量级只数「非取消」错误（取消是用户终态，不是服务质量事件）
+    hard_errors = sum(n for cls, n in counts.items() if cls != "cancelled")
+    sev = "critical" if (hard_errors >= 5 or "rate_limited" in counts) else "warning"
+    return _perf_diag_env("D05", "observed", sev, scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(err_rows), 0, None, {"errors": len(err_rows), "by_class": counts},
+                          {"classes": list(_PERF_DIAG_ERR_CLASSES), "critical_min": 5},
+                          "窗口内真实错误 %d 条（最多：%s）" % (len(err_rows), top[0]),
+                          refs, "展示实际错误分类与时间；允许查看已脱敏上下文", as_of=as_of)
+
+
+def _perf_diag_d07(recent5, total, scope, cur_win, refs, as_of):
+    """D07 重复工具：无命令指纹（本仓不存正文）→ 只统计**最近 5 分钟**内同工具类型 ≥4 次，
+    possible 弱观测（不能说命令重复）。"""
+    if not recent5:
+        return _perf_diag_insufficient("D07", scope, "最近 5 分钟内没有工具调用", refs, "无需动作",
+                                       as_of=as_of, n=total, window=cur_win)
+    counts = {}
+    for r in recent5:
+        counts[r["name"]] = counts.get(r["name"], 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    if top[1] >= 4:
+        return _perf_diag_env("D07", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              len(recent5), 0, None, {"tool": top[0], "count": top[1]},
+                              {"min_repeats_5min": 4, "fingerprint": False},
+                              "工具类型 %s 在最近 5 分钟出现 %d 次（无命令指纹：不能说命令重复）" % (top[0], top[1]),
+                              refs, "合法增量测试可忽略；人工确认是否重复", as_of=as_of)
+    return _perf_diag_env("D07", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(recent5), 0, None, {"tool": top[0], "count": top[1]},
+                          {"min_repeats_5min": 4}, "最近 5 分钟同类型工具未达 4 次", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d08(turn_spans, scope, cur_win, refs, as_of):
+    """D08 慢分支：join 依赖不可证 → 只报最长完成轮观测（possible，不判阻塞路径）。"""
+    if not turn_spans:
+        return _perf_diag_insufficient("D08", scope, "窗口内没有可观测的轮跨度", refs, "无需动作",
+                                       as_of=as_of, window=cur_win)
+    worst = max(turn_spans, key=lambda t: t["dur_ms"])
+    return _perf_diag_env("D08", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(turn_spans), 0, None,
+                          {"turn": worst["turn_id"], "dur_ms": worst["dur_ms"]},
+                          {"blocking_claimed": False},
+                          "最长完成轮 %s（join 依赖不可证：不判阻塞路径，只给观测）" % worst["turn_id"],
+                          refs, "跳转 trace 查看跨度", as_of=as_of)
+
+
+def _perf_diag_d09(tool_rows, scope, cur_win, refs, as_of):
+    """D09 疑似循环：同类型在序列中**非连续**反复 ≥3 次（中间隔其它调用）→ possible 弱观测；
+    不把高请求数等同失控。重试/合法测试无标记可用，未过滤——如实写进 reason。"""
+    if len(tool_rows) < 3:
+        return _perf_diag_insufficient("D09", scope, "窗口内工具序列不足", refs, "无需动作",
+                                       as_of=as_of, n=len(tool_rows), window=cur_win)
+    names = [r["name"] for r in tool_rows]
+    counts = {}
+    for nm in names:
+        counts[nm] = counts.get(nm, 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    # 非连续反复：出现次数比「连续段数」多（段=紧邻同名合并）
+    runs = 0
+    prev = None
+    for nm in names:
+        if nm == top[0] and prev != top[0]:
+            runs += 1
+        prev = nm
+    if counts[top[0]] >= 3 and runs >= 3:
+        return _perf_diag_env("D09", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              len(tool_rows), 0, None, {"tool": top[0], "count": counts[top[0]], "runs": runs},
+                              {"min_repeats": 3, "blocking_claimed": False, "retry_test_filtered": False},
+                              "工具类型 %s 非连续反复 %d 轮（疑似循环为弱观测；重试/合法测试无标记未过滤，需人工确认）" % (top[0], runs),
+                              refs, "跳转 trace 看序列；不把高请求数等同失控", as_of=as_of)
+    return _perf_diag_env("D09", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(tool_rows), 0, None, {"tool": top[0], "count": counts[top[0]]},
+                          {"min_repeats": 3}, "序列无非连续反复", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d10(rows, scope, cur_win, refs, as_of, coverage=None):
+    """D10 上下文关联：同组 ≥100 请求，按输入规模分桶（1 万 token 一桶）比 TTFT P50 →
+    possible 相关，不承诺因果。"""
+    if len(rows) < _PERF_DIAG_D10_MIN:
+        return _perf_diag_insufficient("D10", scope, "同组样本 <100（实得 %d）：不做上下文分桶比较" % len(rows),
+                                       refs, "无需动作", as_of=as_of, n=len(rows), coverage=coverage, window=cur_win)
+    buckets = {}
+    for r in rows:
+        it = r.get("input_tokens")
+        if not isinstance(it, int) or it < 0 or r.get("ttft_ms") is None:
+            continue
+        b = min(it // 10000, 9)
+        buckets.setdefault(b, []).append(r["ttft_ms"])
+    table = []
+    for b in sorted(buckets):
+        vals = buckets[b]
+        if len(vals) >= 10:
+            table.append({"bucket_in_10k": b, "n": len(vals), "ttft_p50_ms": _perf_diag_p50(vals)})
+    if len(table) < 2:
+        return _perf_diag_insufficient("D10", scope, "分桶后可用桶 <2（单桶样本需 ≥10）", refs, "无需动作",
+                                       as_of=as_of, n=len(rows), coverage=coverage, window=cur_win)
+    lo = table[0]["ttft_p50_ms"]
+    hi = max(t["ttft_p50_ms"] for t in table)
+    return _perf_diag_env("D10", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(rows), 0, coverage, {"buckets": table},
+                          {"min_group_n": 100, "bucket_n_min": 10},
+                          "输入规模分桶的 TTFT P50 自 %d 到 %d ms（可能相关，不承诺因果）" % (lo, hi),
+                          refs, "结合上下文规模理解延迟", as_of=as_of)
+
+
+def _perf_diag_d11(cur, base, scope, cur_win, refs, as_of, excluded=0, coverage=None):
+    """D11 cache 变化：同组两窗各 ≥50 可比请求（fresh/cache 口径一致），比例差 ≥20pp。"""
+    def ratio(samples):
+        n = cached = 0
+        for s in samples:
+            cc, cr = s.get("cache_creation"), s.get("cache_read")
+            if not isinstance(cc, int) or not isinstance(cr, int) or cc < 0 or cr < 0:
+                continue
+            n += 1
+            if cr > 0:
+                cached += 1
+        return (cached / float(n) if n else None), n
+    cur_r, cur_n = ratio(cur)
+    base_r, base_n = ratio(base)
+    if cur_n < _PERF_DIAG_D11_MIN or base_n < _PERF_DIAG_D11_MIN or cur_r is None or base_r is None:
+        return _perf_diag_insufficient("D11", scope, "可比 cache 样本不足（需两窗各 ≥50，实得 %d/%d）" % (cur_n, base_n),
+                                       refs, "无需动作", as_of=as_of, n=cur_n, base_n=base_n, coverage=coverage, window=cur_win)
+    diff = abs(cur_r - base_r)
+    threshold = {"diff_pp_min": 20.0}
+    if diff >= 0.20:
+        return _perf_diag_env("D11", "observed", "warning", scope, cur_win, {"from_ms": None, "to_ms": None}, cur_n, base_n, coverage,
+                              {"cur_cached_ratio": round(cur_r, 4), "base_cached_ratio": round(base_r, 4)},
+                              threshold, "cache 命中比例变化 %.0f 个百分点（变化事实，查看 context）" % (diff * 100),
+                              refs, "查看上下文变化；不自动压缩", excluded=excluded, as_of=as_of)
+    return _perf_diag_env("D11", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None}, cur_n, base_n, coverage,
+                          {"cur_cached_ratio": round(cur_r, 4), "base_cached_ratio": round(base_r, 4)},
+                          threshold, "cache 比例稳定（差 <20pp）", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d13(lanes, scope, cur_win, refs, as_of):
+    """D13 线路差异：同模型下两条**线路**（provider）各自 ≥50，且每条 lane 内同窗口/同来源
+    （计时方法一致）——lane 键含 window_from+source，不跨方法凑数。"""
+    usable = [(k, v) for k, v in lanes.items() if len(v["vals"]) >= 50]
+    by_model = {}
+    for k, v in usable:
+        # 同模型＋同计时方法＋同来源＋同主子（任务特征）下跨线路配对：两 lane 各 ≥50 才可比（§D13）
+        by_model.setdefault((k[1], k[2], k[3], k[4]), []).append((k, v))
+    pairs = [(m, ls) for m, ls in by_model.items() if len(ls) >= 2]
+    if not pairs:
+        return _perf_diag_insufficient("D13", scope, "可比线路不足（同模型下两条线路各 ≥50 且同窗口/同来源）",
+                                       refs, "无需动作", as_of=as_of, window=cur_win)
+    pairs.sort(key=lambda x: (-max(len(v["vals"]) for _, v in x[1]), x[0]))
+    pair_key, ls = pairs[0]
+    ls = sorted(ls, key=lambda kv: kv[0][0])[:4]
+    table = []
+    for key, v in ls:
+        vals = sorted(v["vals"])
+        table.append({"provider": key[0], "model": key[1], "window_from": key[2], "source": key[3],
+                      "is_child": bool(key[4]),
+                      "err_counting": "same (provider, model, source, is_child) prefix across timing windows",
+                      "n": len(vals), "tps_p50": _perf_nearest_rank(vals, 50, min_n=1),
+                      "tps_p90": _perf_nearest_rank(vals, 90, min_n=1),
+                      "errors": v["errors"], "cancelled": v["cancelled"], "coverage": v["coverage"]})
+    return _perf_diag_env("D13", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          sum(len(v["vals"]) for _, v in ls), 0, None, {"model": pair_key[0], "lanes": table},
+                          {"min_lane_n": 50, "auto_switch": False, "same_method_per_lane": True},
+                          "模型 %s 两线路的观察比较（不自动切换；非模型质量评估）" % pair_key[0],
+                          refs, "如需切换线路请人工决策", as_of=as_of)
+
+
+def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
+    """diagnostics（P5 §D01–D13，T24–T26）：本地规则引擎，不调 LLM/不联网/不自动改配置。
+    样本＝严格 reader 扫线（窗口 30 天、上限 20000 行降序）＋_perf_request_metrics 资格口径；
+    分组键 (provider, model, source_bucket, is_child)——与 models 的 parentage 口径对齐，
+    legacy 子行（NULL source）不再混进 main 组。当前窗＝每分组最近 ≤20 个有效样本（≥10 才
+    比较），基准窗＝当前窗起点前 7 天同分组（严格 <，与当前窗不重叠，天然排除「历史包含
+    当前值」）。覆盖门逐分组：eligible/scanned <80% 的分组比较规则降级 insufficient。
+    D04 用跨分组池（近 60 个有效样本，规格需 ≥30）；D10/D11 分组级窗口（≥100 / 两窗各 ≥50）。
+    错误分类读宿主标准 error_code/error_type（缺列再落 message 关键词）。D06/D12 需要内核外
+    证据 → 如实 insufficient。cursor 无效。"""
+    if opts.get("cursor") is not None:
+        raise PerfFailure("INVALID_REQUEST", "cursor is not valid for diagnostics (it is not paginated)")
+    scope = opts["scope"]
+    scope_effective = "all" if scope["kind"] == "project" else scope["kind"]
+    win = {"since_ms": as_of - 30 * _PERF_DAY_MS, "until_ms": as_of}
+    paged = dict(opts, window=win, scope=dict(scope, kind="all" if scope["kind"] == "project" else scope["kind"]))
+    join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
+    rev = _perf_revision(session, join, where, args)
+    rows, truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session)
+    covers = _perf_covers(session._con)
+    samples_by_group = {}
+    scanned_by_group = {}
+    group_eligible = {}
+    err_by_lane = {}
+    cancel_by_lane = {}
+    for row in rows:
+        m = _perf_request_metrics(row, covers)
+        key = (row.get("provider_id"), row.get("model_id"), m["window_from"],
+               _perf_source_bucket(row.get("query_source")),
+               1 if row.get("is_child") else 0)
+        scanned_by_group[key] = scanned_by_group.get(key, 0) + 1
+        # D13 lane 的成败/取消计数：错误行无计时窗（window_from="start"），按
+        # (provider, model, source, is_child) 4 元组聚合——并入同前缀的全部 lane
+        if row.get("status") in ("error", "cancelled"):
+            k4 = (key[0], key[1], key[3], key[4])
+            dst = err_by_lane if row.get("status") == "error" else cancel_by_lane
+            dst[k4] = dst.get(k4, 0) + 1
+        if not m["eligible"] or m["tps"] is None:
+            continue
+        group_eligible[key] = group_eligible.get(key, 0) + 1
+        samples_by_group.setdefault(key, []).append({
+            "at": int(row["completed_at"]), "ttft_ms": m["ttft_ms"], "tps": m["tps"],
+            "retry_count": row.get("retry_count") if isinstance(row.get("retry_count"), int) else 0,
+            "input_tokens": row.get("input_tokens") if isinstance(row.get("input_tokens"), int) else None,
+            "cache_creation": row.get("cache_creation_input_tokens") if isinstance(row.get("cache_creation_input_tokens"), int) else None,
+            "cache_read": row.get("cache_read_input_tokens") if isinstance(row.get("cache_read_input_tokens"), int) else None,
+        })
+
+    def group_cov(key):
+        sc = scanned_by_group.get(key, 0)
+        return (group_eligible.get(key, 0) / float(sc)) if sc else None
+
+    # 错误样本（P1 修复：独立有界查询，读宿主标准 error_code/error_type，缺列落 message）
+    err_rows = []
+    err_cols = [c for c in ("error_code", "error_type", "error_message") if c in mu_cols]
+    if err_cols:
+        econd = "m.status = 'error' and m.completed_at >= ? and m.completed_at < ?"
+        eparams = [as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, as_of]
+        if scope_effective == "session":
+            econd += " and m.session_id = ?"
+            eparams.append(scope.get("session_id"))
+        erows = session.read(
+            "select m.completed_at, %s from model_usage m where %s"
+            " order by m.completed_at desc limit %d"
+            % (", ".join("m." + c for c in err_cols), econd, _PERF_DIAG_ERR_CAP),
+            eparams, limit=_PERF_DIAG_ERR_CAP)
+        for r in erows:
+            if r["completed_at"] is None:
+                continue
+            err_rows.append({"cls": _perf_diag_error_class(
+                r.get("error_code") if "error_code" in err_cols else None,
+                r.get("error_type") if "error_type" in err_cols else None,
+                r.get("error_message") if "error_message" in err_cols else None), "at": int(r["completed_at"])})
+
+    # 工具样本（近 14 天降序取最新 2000 再回正序：升序截断会把「最新端」证据整段丢掉）
+    tool_rows = []
+    base_tool_rows = []
+    if "tool_usage" in tables:
+        tt_cols = _perf_columns(session._con, "tool_usage")
+        if {"tool_name", "started_at", "completed_at", "status"} <= tt_cols:
+            trows = session.read(
+                "select tool_name, status, started_at, completed_at from tool_usage"
+                " where completed_at >= ? and completed_at < ? and status in ('completed','error')"
+                " order by completed_at desc limit %d"
+                % (_PERF_DIAG_TOOL_CAP,),
+                (as_of - 2 * _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, as_of))
+            diag_cur_from = as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS
+            for r in reversed(trows):
+                if r["started_at"] is None or r["completed_at"] is None or r["completed_at"] < r["started_at"]:
+                    continue
+                ent = {"name": _perf_tool_class(r["tool_name"] or ""), "dur_ms": r["completed_at"] - r["started_at"],
+                       "at": int(r["completed_at"])}
+                if r["completed_at"] >= diag_cur_from:
+                    tool_rows.append(ent)
+                else:
+                    base_tool_rows.append(ent)
+    recent5 = [r for r in tool_rows if r["at"] >= (tool_rows[-1]["at"] - 5 * 60000)] if tool_rows else []
+
+    # 轮跨度（D08 观测）：会话作用域按会话；all 作用域跨会话（各有界 10）
+    turn_spans = []
+    if "turn_usage" in tables:
+        tu_cols = _perf_columns(session._con, "turn_usage")
+        if {"turn_id", "started_at", "completed_at"} <= tu_cols:
+            if scope_effective == "session":
+                tuspans = session.read(
+                    "select turn_id, started_at, completed_at from turn_usage where session_id = ?"
+                    " and completed_at is not null and started_at is not null order by completed_at desc limit 10",
+                    (scope.get("session_id") or "",))
+            else:
+                tuspans = session.read(
+                    "select turn_id, started_at, completed_at from turn_usage"
+                    " where completed_at is not null and started_at is not null order by completed_at desc limit 10")
+            for r in tuspans:
+                if r["completed_at"] >= r["started_at"]:
+                    turn_spans.append({"turn_id": r["turn_id"], "dur_ms": r["completed_at"] - r["started_at"]})
+
+    def refs_for(kind, extra=None):
+        ref = {"kind": kind, "window": win}
+        if extra:
+            ref.update(extra)
+        return [ref]
+
+    rules = []
+    all_scope = {"kind": scope_effective, "session_id": scope.get("session_id") if scope_effective == "session" else None}
+    for key in sorted(samples_by_group, key=lambda k: -len(samples_by_group[k]))[:_PERF_DIAG_FINDINGS_PER_RULE]:
+        samples = sorted(samples_by_group[key], key=lambda x: x["at"])
+        cur, base, cur_win, base_win = _perf_diag_windows(samples)
+        gscope = {"kind": scope_effective, "session_id": scope.get("session_id") if scope_effective == "session" else None,
+                  "group": {"provider_id": key[0], "model_id": key[1], "window_from": key[2],
+                            "source": key[3], "is_child": bool(key[4])}}
+        refs = refs_for("trace", {"group": {"provider_id": key[0], "model_id": key[1]}})
+        cov = group_cov(key)
+        if cov is not None and cov < _PERF_DIAG_COV_MIN:   # 覆盖门逐分组（§基准 ≥80%）
+            cov_reason = "分组数据覆盖 %.0f%% <80%%：不触发比较规则" % (cov * 100)
+            rules.append(_perf_diag_insufficient("D01", gscope, cov_reason, refs,
+                                                 "观察供应商状态与限流；不下服务端结论", as_of=as_of,
+                                                 n=len(cur), base_n=len(base), coverage=cov, window=cur_win))
+            rules.append(_perf_diag_insufficient("D02", gscope, cov_reason, refs, "下钻样本对比",
+                                                 as_of=as_of, n=len(cur), base_n=len(base), coverage=cov, window=cur_win))
+            rules.append(_perf_diag_insufficient("D10", gscope, cov_reason, refs, "无需动作",
+                                                 as_of=as_of, n=len(samples), coverage=cov, window=cur_win))
+            rules.append(_perf_diag_insufficient("D11", gscope, cov_reason, refs, "无需动作",
+                                                 as_of=as_of, n=len(samples), coverage=cov, window=cur_win))
+            continue
+        rules.append(_perf_diag_d01(cur, base, gscope, cur_win, base_win, refs, as_of, coverage=cov))
+        rules.append(_perf_diag_d02(cur, base, gscope, cur_win, base_win, refs, as_of, coverage=cov))
+        rules.append(_perf_diag_d10(samples, gscope, cur_win, refs, as_of, coverage=cov))
+        cur11, base11, cw11, bw11 = _perf_diag_windows(samples, cur_max=_PERF_DIAG_D11_MIN)
+        rules.append(_perf_diag_d11(cur11, base11, gscope, cw11, refs, as_of, coverage=cov))
+    if not samples_by_group:   # 空库/空窗：13 规则稳定契约，不足如实说
+        empty_ref = refs_for("trace")
+        for rid, act in (("D01", "观察供应商状态与限流"), ("D02", "下钻样本对比"), ("D10", "无需动作"), ("D11", "无需动作")):
+            rules.append(_perf_diag_insufficient(rid, all_scope, "窗口内没有可评样本", empty_ref, act, as_of=as_of))
+    # D04：跨分组池（近 60 有效样本，规格需 ≥30）
+    pool = sorted([x for key in samples_by_group for x in samples_by_group[key]], key=lambda x: x["at"])
+    pcur, pbase, pcur_win, pbase_win = _perf_diag_windows(pool, cur_max=_PERF_DIAG_D04_POOL)
+    global_cov = _perf_diag_coverage_ratio(sum(group_eligible.values()), len(rows))
+    rules.append(_perf_diag_d04(pcur, pbase, all_scope, pcur_win, refs_for("trace"), as_of, coverage=global_cov))
+    rules.append(_perf_diag_d05(err_rows, all_scope,
+                                {"from_ms": as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, "to_ms": as_of},
+                                refs_for("trace"), as_of))
+    rules.append(_perf_diag_d03(tool_rows, base_tool_rows, all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_d07(recent5, len(tool_rows), all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_d09(tool_rows, all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_d08(turn_spans, all_scope, pcur_win, refs_for("trace"), as_of))
+    # D13 lanes：键含 window_from+source（不跨方法凑 ≥50）；同模型两线路
+    lanes = {}
+    lane_keys = [k for k in set(list(samples_by_group.keys()) + list(err_by_lane.keys()) + list(cancel_by_lane.keys()))
+                 if len(k) == 5]   # 只认 5 元组 lane 键（历史 4 元组计数键的残留不进 lanes）
+    for key in lane_keys:
+        k4 = (key[0], key[1], key[3], key[4])
+        g = lanes.setdefault(key, {"vals": [], "errors": err_by_lane.get(k4, 0),
+                                   "cancelled": cancel_by_lane.get(k4, 0),
+                                   "total": scanned_by_group.get(key, 0)})
+        g["vals"] = [x["tps"] for x in samples_by_group.get(key, []) if x.get("tps") is not None]
+        # (provider, model, window_from, source, is_child)：lane 内同计时方法/同任务特征
+    for lk, g in lanes.items():
+        g["coverage"] = (len(g["vals"]) / float(g["total"])) if g["total"] else None
+    rules.append(_perf_diag_d13(lanes, all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_insufficient("D06", all_scope,
+                                         "需要实时活动上下文（heartbeat/事件流），内核静态库不可判定",
+                                         refs_for("trace"), "在 HUD 活动状态下观察；不自动重启", as_of=as_of))
+    rules.append(_perf_diag_insufficient("D12", all_scope,
+                                         "需要资源中心可信时间轴与工具时间同设备对齐；本仓未接入",
+                                         refs_for("trace"), "在资源中心人工对照", as_of=as_of))
+    eligible_n = sum(group_eligible.values())
+    cov_ratio = _perf_diag_coverage_ratio(eligible_n, len(rows))
+    order = {r["rule_id"]: i for i, r in enumerate([{"rule_id": "D%02d" % i} for i in range(1, 14)])}
+    rules.sort(key=lambda r: (order.get(r["rule_id"], 99), -(r["n"] or 0)))
+    coverage = {"eligible": eligible_n, "total": len(rows), "ratio": cov_ratio,
+                "from_ms": win["since_ms"], "to_ms": as_of, "partial": False, "truncated": truncated}
+    data = {"scope_effective": scope_effective, "rules": rules, "revision": rev}
+    return _perf_query_envelope("diagnostics", context, session, opts, as_of, coverage, data, None)
 
 
 def _perf_op_models(context, session, tables, mu_cols, opts, as_of):
@@ -3900,6 +4660,8 @@ def _perf_query(op, context, body):
             return _perf_op_overview(context, session, tables, mu_cols, opts, as_of)
         if op == "trace":
             return _perf_op_trace(context, session, tables, mu_cols, opts, as_of)
+        if op == "diagnostics":
+            return _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of)
         return _perf_op_models(context, session, tables, mu_cols, opts, as_of)
     finally:
         session.close()
@@ -3932,7 +4694,7 @@ def _perf_cli(argv):
         i += 1
     op = pos[0] if pos else None
     op_name = op if isinstance(op, str) else None
-    if op not in ("caps", "snapshot") + _PERF_QUERY_OPS:
+    if op not in ("caps", "snapshot", "recent") + _PERF_QUERY_OPS:
         return _perf_fail("INVALID_REQUEST", "unknown op: %s" % (op,), op_name)
     if len(pos) > 2:
         return _perf_fail("INVALID_REQUEST", "perf %s takes at most one JSON argument" % op, op)
@@ -3949,11 +4711,11 @@ def _perf_cli(argv):
     session_id = None
     tz_offset_min = 0
     if not query_op:
-        allowed = ("session_id", "tz_offset_min") if op == "snapshot" else ()
+        allowed = ("session_id", "tz_offset_min") if op in ("snapshot", "recent") else ()
         unknown = sorted(set(body) - set(allowed))
         if unknown:
             return _perf_fail("INVALID_REQUEST", "unknown option key: %s" % ", ".join(unknown), op)
-        if op == "snapshot":
+        if op in ("snapshot", "recent"):
             session_id = body.get("session_id")
             if not isinstance(session_id, str) or not _PERF_SESSION_ID_RE.match(session_id):
                 return _perf_fail("INVALID_REQUEST",
@@ -3971,6 +4733,8 @@ def _perf_cli(argv):
             result = _perf_caps(context)
         elif op == "snapshot":
             result = _perf_snapshot(context, session_id, tz_offset_min=tz_offset_min)
+        elif op == "recent":
+            result = _perf_recent(context, session_id, tz_offset_min=tz_offset_min)
         else:
             result = None
             for attempt in (1, 2):   # 忙锁整体重试一次：第一轮的 busy_timeout 5 秒等短锁，

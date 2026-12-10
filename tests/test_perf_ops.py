@@ -251,10 +251,11 @@ class PerfRequestsTests(EnvCase):
         self.assertEqual((exc.code, exc.reason), ("INVALID_REQUEST", "cursor_expired"))
 
     def test_caps_advertises_p2_ops(self):
-        """caps 的 ops 清单如实广告 P2 查询操作（部署验证抓到：models/trace 可用但 caps 只报 P1 两 op）。"""
+        """caps 的 ops 清单如实广告 P2 查询操作（部署验证抓到：models/trace 可用但 caps 只报 P1 两 op）。
+        V4.4.2 起含 recent（§F07 HUD 轻量投影）。"""
         self.use_db("full")
         caps = zusage._perf_caps(self.ctx(None))
-        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models", "overview"])
+        self.assertEqual(caps["ops"], ["caps", "snapshot", "recent", "requests", "history", "trace", "models", "overview", "diagnostics"])
 
     def test_history_and_models_reject_cursor(self):
         """history／models 不分页（§2.2／§2.3）：带 cursor 一律 INVALID_REQUEST（不静默
@@ -1234,3 +1235,165 @@ class PerfTurnV44Tests(EnvCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PerfTurnBudgetTests(EnvCase):
+    """F02（§6）：轮池每轮独立预算——超大轮次不得挤占其它轮次；截断按宿主真实数量披露。"""
+
+    def _mkdb(self, path, giant=12000, small=3, small_turns=5):
+        con = sqlite3.connect(str(path))
+        con.executescript(fx.SCHEMA)
+        now = int(time.time() * 1000)
+        con.execute("insert into session (id, project_id, slug, directory, title, title_source,"
+                    " version, time_created, time_updated) values (?,?,?,?,?, 'default', ?, ?, ?)",
+                    ("sess_giant", "proj_g", "slug-g", "/tmp/g", "t-g", "4.2.0", now, now))
+        payload = []
+        turns = []
+        base = now - 24 * 3600 * 1000
+
+        def req_rows(tid, n, start):
+            for k in range(n):
+                st = start + k * 3000
+                payload.append(("%s-%05d" % (tid, k), "lr-%s-%05d" % (tid, k), "sess_giant", tid,
+                                "main_turn", fx.PROVIDER, fx.FAST, "completed", st, st + 1000,
+                                st + 11000, 1000))
+
+        # 巨型轮最旧（12000 行），5 个小轮更新（各 small 行）——旧全局 LIMIT 会被巨型轮吃光
+        req_rows("tg", giant, base)
+        turns.append(("tg", "completed", base, base + giant * 3000, giant))
+        for t in range(small_turns):
+            tid = "ts%d" % t
+            st = base + (24 * 3600 - 600 + t * 60) * 1000
+            req_rows(tid, small, st)
+            turns.append((tid, "completed", st, st + small * 3000, small))
+        con.executemany("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                        " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?)", payload)
+        con.executemany("insert into turn_usage (session_id, turn_id, status, started_at,"
+                        " completed_at, model_request_count) values (?,?,?,?,?,?)",
+                        [("sess_giant",) + t for t in turns])
+        con.commit()
+        con.close()
+
+    def _turn_map(self, env):
+        return {t["turn_id"]: t for t in env["data"]["turns"]}
+
+    def test_giant_turn_cannot_starve_others_window_path(self):
+        """窗口函数路径：巨型轮只保留每轮预算 1000（reqs_truncated 如实），
+        小轮拿到全部行、速度可算——不再被全局 LIMIT 挤成空。"""
+        db = self.dir / "g" / "db.sqlite"
+        self.dir.joinpath("g").mkdir(parents=True, exist_ok=True)
+        self._mkdb(db)
+        out = self.run_cli(db, "perf", "snapshot", json.dumps({"session_id": "sess_giant"}))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:])
+        env = json.loads(out.stdout)
+        tm = self._turn_map(env)
+        self.assertEqual(len(tm), 6, "6 个完成轮全部入池")
+        g = tm["tg"]
+        self.assertTrue(g["reqs_truncated"], "巨型轮 12000>1000：截断如实披露")
+        self.assertLessEqual(len(g["preview"]), 6, "预览有界（同速同模型确定性摘要只留首末）")
+        self.assertTrue(g["preview_truncated"], "预览截断如实标记（不冒充全量）")
+        self.assertEqual(g["requests"], 12000, "requests 用宿主真实数量")
+        for t in range(5):
+            small = tm["ts%d" % t]
+            self.assertFalse(small["reqs_truncated"], "小轮完整读取")
+            self.assertIsNotNone(small["weighted_tps"], "小轮速度可算（没有被挤占成空）")
+            self.assertEqual(len(small["preview"]), 3, "小轮预览=全部请求")
+
+    def test_truncation_not_claimed_when_host_count_includes_out_of_condition_rows(self):
+        """R1-P2 口径：宿主 model_request_count 若含主条件外的行（如子代理），读不满
+        预算（<1000 行）时不得报 reqs_truncated——截断披露只认「真把预算读满仍不够」。"""
+        db = self.dir / "cnt" / "db.sqlite"
+        self.dir.joinpath("cnt").mkdir(parents=True, exist_ok=True)
+        self._mkdb(db, giant=0, small=900, small_turns=1)
+        # 手工把该轮的宿主计数顶到 1200（>900 行读数，但 900 < 1000 预算）
+        import sqlite3 as s3
+        con = s3.connect(str(db))
+        con.execute("update turn_usage set model_request_count = 1200 where turn_id = 'ts0'")
+        con.commit()
+        con.close()
+        out = self.run_cli(db, "perf", "snapshot", json.dumps({"session_id": "sess_giant"}))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:])
+        tm = self._turn_map(json.loads(out.stdout))
+        self.assertEqual(tm["ts0"]["requests"], 1200, "requests 仍用宿主真实数量")
+        self.assertFalse(tm["ts0"]["reqs_truncated"], "读不满预算：不虚报截断（子代理口径差不背锅）")
+
+    def test_giant_turn_cannot_starve_others_fallback_path(self):
+        """SQLite <3.25 回退（有界逐轮）：同样的独立预算结论。"""
+        db = self.dir / "gf" / "db.sqlite"
+        self.dir.joinpath("gf").mkdir(parents=True, exist_ok=True)
+        self._mkdb(db, giant=1200, small=3, small_turns=2)
+        from unittest import mock
+        with mock.patch.object(zusage, "_perf_sqlite_window_ok", lambda: False):
+            out = self.run_cli(db, "perf", "snapshot", json.dumps({"session_id": "sess_giant"}))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:])
+        tm = self._turn_map(json.loads(out.stdout))
+        self.assertTrue(tm["tg"]["reqs_truncated"])
+        self.assertFalse(tm["ts0"]["reqs_truncated"])
+        self.assertIsNotNone(tm["ts0"]["weighted_tps"])
+        self.assertTrue(tm["ts1"]["reqs_truncated"] is False)
+
+
+class PerfRecentTests(EnvCase):
+    """F07（§9）：perf recent 轻量投影——默认打开只算最近档要画的东西，
+    不碰全库基线／逐请求 as-of／工具类别 P50／旧会话时间桶；legacy snapshot 完整保留。"""
+
+    def test_recent_skips_heavy_projections_and_keeps_shape(self):
+        db = self.use_db("full")
+        # 计数器只挂「重量级投影」自己的函数；_perf_nearest_rank 是轮块 TTFT 也在用的
+        # 共享原语，不是重量级投影的判据，不挂。
+        counts = {"_perf_session_buckets": 0, "_perf_baseline_group_plan": 0,
+                  "_perf_asof_baseline": 0}
+        originals = {}
+
+        def make_wrap(name):
+            orig = getattr(zusage, name)
+
+            def wrap(*a, **k):
+                counts[name] += 1
+                return orig(*a, **k)
+            return wrap
+
+        for name in counts:
+            originals[name] = getattr(zusage, name)
+        try:
+            for name in counts:
+                setattr(zusage, name, make_wrap(name))
+            env = zusage._perf_recent(self.ctx(), fx.SID["a"])
+            self.assertEqual(env["op"], "recent")
+            self.assertEqual(env["ok"], True)
+            self.assertEqual(env["data"]["session_id"], fx.SID["a"])
+            self.assertEqual(env["data"]["profile"], "recent")
+            self.assertGreater(len(env["data"]["turns"]), 0, "轮池在（HUD 主图数据）")
+            self.assertIsNotNone(env["data"]["latest_request"], "最近请求在")
+            self.assertIn("coverage", env)
+            for name in ("_perf_session_buckets", "_perf_baseline_group_plan",
+                         "_perf_asof_baseline"):
+                self.assertEqual(counts[name], 0, "recent 不执行重量级投影：%s" % name)
+            self.assertNotIn("baseline", env["data"])
+            self.assertNotIn("buckets", env["data"])
+            self.assertNotIn("tools", env["data"])
+            self.assertNotIn("requests", env["data"])
+            self.assertNotIn("trend", env["data"])
+            # 对照：legacy snapshot 在同一计数器下必须被抓住（计数器有效性的反证）
+            zusage._perf_snapshot(self.ctx(), fx.SID["a"])
+            self.assertGreaterEqual(counts["_perf_session_buckets"], 1,
+                                    "对照：snapshot 会调用时间桶（计数器有效）")
+        finally:
+            for name, orig in originals.items():
+                setattr(zusage, name, orig)
+
+    def test_recent_cli_and_strict_option_gate(self):
+        db = self.use_db("full")
+        out = self.run_cli(db, "perf", "recent", json.dumps({"session_id": fx.SID["a"],
+                                                             "tz_offset_min": 480}))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:])
+        env = json.loads(out.stdout)
+        self.assertEqual((env["op"], env["ok"]), ("recent", True))
+        self.assertEqual(env["data"]["profile"], "recent")
+        # 回执必须回显所查会话（渲染端身份核验就靠它；CLI 参数提取曾经漏掉 recent 导致恒 null）
+        self.assertEqual(env["data"]["session_id"], fx.SID["a"])
+        bad = self.run_cli(db, "perf", "recent", json.dumps({"session_id": fx.SID["a"], "bogus": 1}))
+        self.assertEqual(bad.returncode, 2, "未知选项键拒绝（与 snapshot 同门）")
+        body = json.loads(bad.stdout)
+        self.assertEqual(body["error"]["code"], "INVALID_REQUEST")

@@ -14,7 +14,9 @@ const { readOverlayPart, ROOT } = require('./helpers/overlay-extract.cjs');
 const PAGES = {
   context: 'plugins/zcode-token-usage-statusbar/extension-view-context.js',
   insights: 'plugins/zcode-token-usage-statusbar/extension-view-insights.js',
-  perf: 'plugins/zcode-token-usage-statusbar/extension-view-perf.js'
+  perf: 'plugins/zcode-token-usage-statusbar/extension-view-perf.js',
+  perfOverview: 'plugins/zcode-token-usage-statusbar/extension-view-perf-overview.js',
+  perfModels: 'plugins/zcode-token-usage-statusbar/extension-view-perf-models.js'
 };
 function pageSrc(name) { return fs.readFileSync(path.join(ROOT, PAGES[name]), 'utf8'); }
 

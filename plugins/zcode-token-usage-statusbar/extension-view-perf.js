@@ -126,6 +126,7 @@
     <div class="title" id="tTitle">性能追踪</div>
     <button class="chip" id="bBack" style="display:none">← 返回上级会话</button>
     <span class="badge" id="tBadge">加载中…</span>
+    <button class="chip" id="navOverview">概览 ›</button>
     <button class="chip" id="followChip" style="display:none"></button>
   </div>
   <div class="toolbar" id="navBar">
@@ -869,6 +870,8 @@
       }
 
       window.zcode.ready().then(function () {
+        var navOv = document.getElementById("navOverview");
+        if (navOv) navOv.onclick = function () { window.zcode.callTool("performance_open_overview", {}); };
         applyTheme(window.zcode.hostContext);
         window.zcode.subscribe(function (ctx) { applyTheme(ctx); });
         window.zcode.onResourceUpdated(function (uri) {

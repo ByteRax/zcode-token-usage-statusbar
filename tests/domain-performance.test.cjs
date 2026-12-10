@@ -245,24 +245,41 @@ test("per-window cap 2 — the oldest in-flight query is killed, gets busy once,
   assert.deepEqual(env2.deliveries.map((d) => d.requestId), ["a2"], "busy 回给超限的那一窗");
 });
 
-test("duplicate requestId supersedes the older child — old killed + busy once, the new one completes", async () => {
+test("duplicate requestId: same key joins the single flight (one spawn, both settled once); different keys keep supersede (old killed + busy once, new completes)", async () => {
+  // ① 同键同 id：统一生命周期后并入同一班（单飞消灭重复工作），不再走取代——两条各回一份，
+  //    渲染端回调表保证被取代的回调只收第一条（域层只保证「每等待者恰一回执」）。
   const env = runHandlers({});
   void env.call(reqS({ requestId: "dup" }));
   void env.call(reqS({ requestId: "dup" }));
-  assert.equal(env.spawns.length, 2, "新请求照常 spawn（取代而不是拒绝）");
-  assert.equal(env.spawns[0].child.killed, 1, "旧条目被终止，不再脱离监管");
-  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["dup", "error", "busy"]], "旧条目只回一次 busy");
-  assert.equal(env.inflightOf(7), 1, "在途表里只有新条目");
-  env.spawns[0].child.emit("close", 0);   // 旧子进程退出：superseded → 不再回第二次
+  assert.equal(env.spawns.length, 1, "同键同 id：单飞合一班，只 spawn 一次");
+  assert.equal(env.spawns[0].child.killed, 0, "没有重复工作要杀：旧子进程继续跑");
+  assert.equal(env.deliveries.length, 0, "没有 busy（取代不复存在）");
+  assert.equal(env.inflightOf(7), 1, "在途表里只有班主那一项");
+  env.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV));
+  env.spawns[0].child.emit("close", 0);
   await env.settle();
-  assert.equal(env.deliveries.length, 1, "旧条 close 后不追加回执");
-  env.spawns[1].child.stdout.emit("data", Buffer.from(OK_ENV));
-  env.spawns[1].child.emit("close", 0);
-  await env.settle();
-  assert.equal(env.deliveries.length, 2, "新条目照常回包");
-  assert.equal(env.deliveries[1].requestId, "dup");
-  assert.equal(env.deliveries[1].result.ok, true);
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["dup", true], ["dup", true]],
+    "班主与并入的等待者各恰一回执（渲染端按回调表去重）");
   assert.equal(env.inflightOf(7), 0);
+
+  // ② 异键同 id（不同会话）：键不同各自成班，同窗同 id 取代语义保持（P2 冻结）
+  const env2 = runHandlers({});
+  void env2.call(reqS({ requestId: "dup", sessionId: "sess_a1" }));
+  void env2.call(reqS({ requestId: "dup", sessionId: "sess_b2" }));
+  assert.equal(env2.spawns.length, 2, "异键：新请求照常 spawn（取代而不是拒绝）");
+  assert.equal(env2.spawns[0].child.killed, 1, "旧条目被终止，不再脱离监管");
+  assert.deepEqual(env2.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["dup", "error", "busy"]], "旧条目只回一次 busy");
+  assert.equal(env2.inflightOf(7), 1, "在途表里只有新条目");
+  env2.spawns[0].child.emit("close", 0);   // 旧子进程退出：superseded → 不再回第二次
+  await env2.settle();
+  assert.equal(env2.deliveries.length, 1, "旧条 close 后不追加回执");
+  env2.spawns[1].child.stdout.emit("data", Buffer.from(OK_ENV));
+  env2.spawns[1].child.emit("close", 0);
+  await env2.settle();
+  assert.equal(env2.deliveries.length, 2, "新条目照常回包");
+  assert.equal(env2.deliveries[1].requestId, "dup");
+  assert.equal(env2.deliveries[1].result.ok, true);
+  assert.equal(env2.inflightOf(7), 0);
 });
 
 /* ---------- 窗口销毁 ---------- */
@@ -289,6 +306,7 @@ test("forgetWindow terminates every in-flight query of that window synchronously
   await gone.settle();
   assert.deepEqual(gone.deliveries, [], "销毁的窗口不再回执");
   assert.equal(gone.inflightOf(11), 0);
+  assert.deepEqual(gone.cleared, gone.timers, "R1-P3：双保险路径同步清看门狗（不留给换任误 settle）");
 });
 
 /* ---------- 排水 ---------- */
@@ -552,8 +570,165 @@ test("WP03 snapshot 单飞＋短缓存：同 session 并发只 spawn 一次、�
   await env.settle();
 });
 
-test("WP03 snapshot 换任：owner 窗销毁/被挤杀时等待者不悬挂——下一拍换任给存活且有空位的等待者；目标窗满员则各回可重试 busy", async () => {
-  // ① owner 窗销毁 → 另一窗的等待者换任拿到结果；随窗走的 owner 不回包
+test("F06 空在途桶：缓存命中与等待者入班都不创建窗口桶——不卡排水、不挤杀无关在途", async () => {
+  // ① 缓存命中不创建空桶：预热缓存后，命中请求不留空 Map，quiesce 立即放行
+  const env = runHandlers({});
+  void env.call(reqS({ requestId: "prime", sessionId: "sess_abc" }));
+  env.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.equal(vm.runInContext("perfInflight.size", env.sandbox), 0, "结算后在途表清空");
+  void env.call(reqS({ requestId: "hit", sessionId: "sess_abc" }));
+  await env.settle();
+  assert.equal(vm.runInContext("perfInflight.size", env.sandbox), 0, "缓存命中不创建窗口桶（F06）");
+  assert.equal(await env.instance.quiesce(), undefined, "缓存命中后排水立即完成（不虚构繁忙）");
+
+  // ② 缓存命中不挤杀无关在途：窗 A 满员（2 在途）时，同窗的缓存命中请求不得触发挤杀
+  const env2 = runHandlers({});
+  void env2.call(reqS({ requestId: "warm", sessionId: "sess_abc" }));
+  env2.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  env2.spawns[0].child.emit("close", 0);
+  await env2.settle();
+  void env2.call(reqS({ requestId: "run1", sessionId: "sess_p" }));
+  void env2.call(reqS({ requestId: "run2", sessionId: "sess_q" }));   // 窗 7 满员
+  assert.equal(env2.spawns.length, 3);
+  void env2.call(reqS({ requestId: "hit", sessionId: "sess_abc" }));   // 缓存命中（同窗已满）
+  await env2.settle();
+  assert.equal(env2.spawns.length, 3, "缓存命中不 spawn");
+  assert.equal(env2.deliveries.some((d) => d.result.reason === "busy"), false, "缓存命中不挤杀无关在途（F06）");
+  assert.equal(env2.deliveries.filter((d) => d.requestId === "hit").length, 1, "命中请求照常拿到回执");
+  const hitReply = env2.deliveries.find((d) => d.requestId === "hit");
+  assert.equal(hitReply.result.cached, true);
+  assert.equal(hitReply.result.sessionId, "sess_abc", "R2-P3：缓存命中也回显 session_id（P1 契约，变异 M1 防线）");
+
+  // ③ 等待者入班不创建桶：窗 B 挂窗 A 的班，B 的在途表保持为空
+  const env3 = runHandlers({});
+  const wa = { isDestroyed: () => false, id: 301 };
+  const wb = { isDestroyed: () => false, id: 302 };
+  void env3.callAs(wa, reqS({ requestId: "own", sessionId: "sess_abc" }));
+  void env3.callAs(wb, reqS({ requestId: "wait", sessionId: "sess_abc" }));
+  assert.equal(env3.spawns.length, 1, "同键合班");
+  assert.equal(env3.inflightOf(302), 0, "等待者窗没有在途条目");
+  assert.equal(vm.runInContext("perfInflight.has(302)", env3.sandbox), false, "等待者入班不创建窗口桶（F06）");
+  env3.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  env3.spawns[0].child.emit("close", 0);
+  await env3.settle();
+  assert.equal(env3.deliveries.some((d) => d.requestId === "wait" && d.result.ok === true), true, "等待者照常拿到结果");
+});
+
+test("§8.6 排水：quiesce 解散在队换任班（等待者回可重试 busy），排水完成后无旧班启动新 Python", async () => {
+  const env = runHandlers({});
+  const wA = { isDestroyed: () => false, id: 401 };
+  const wB = { isDestroyed: () => false, id: 402 };
+  void env.callAs(wA, reqS({ requestId: "o1", sessionId: "sess_abc" }));
+  void env.callAs(wB, reqS({ requestId: "w1", sessionId: "sess_abc" }));
+  void env.callAs(wB, reqS({ requestId: "b2", sessionId: "sess_p" }));   // 窗 B 占 1
+  void env.callAs(wB, reqS({ requestId: "b3", sessionId: "sess_q" }));   // 窗 B 满员（2）
+  assert.equal(env.spawns.length, 3);
+  env.instance.api.forgetWindow(401);   // owner 随窗终止 → 班进换任队列（B 满员：等位不挤人）
+  await env.settle();
+  assert.equal(env.spawns.length, 3, "目标窗满员：换任班在队列里等位（满员不挤人）");
+  const drainP = env.instance.quiesce();   // 排水开始（e2/e3 在途）
+  await env.settle();
+  assert.equal(env.spawns.length, 3, "排水期间换任队列不开新 Python（§8.6）");
+  // 排水开始后同拍窗口：另一窗 owner 销毁又入队一个班（owner wC＋等待者 wA）
+  const wC = { isDestroyed: () => false, id: 403 };
+  void env.callAs(wC, reqS({ requestId: "g1", sessionId: "sess_r" }));
+  void env.callAs(wA, reqS({ requestId: "g2", sessionId: "sess_r" }));
+  assert.equal(env.spawns.length, 4, "同键 g2 挂 g1 的班");
+  env.instance.api.forgetWindow(403);   // 排水中：班入队（gate 不 spawn）
+  await env.settle();
+  assert.equal(env.spawns.length, 4, "排水期间新入队的班也不 spawn");
+  for (const i of [1, 2]) {   // e2/e3 结算 → 排水结束；两个在队班都由 quiesce 兜底解散
+    env.spawns[i].child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+    env.spawns[i].child.emit("close", 0);
+  }
+  const drained = await drainP;
+  await env.settle();
+  assert.equal(env.spawns.length, 4, "排水完成后入队的班（g2 的换任）不由旧代 spawn（§8.6 兜底）；总数仍是 g1 自己那 4 次");
+  const g2 = env.deliveries.find((d) => d.requestId === "g2");
+  assert.ok(g2 && g2.result.ok === false && g2.result.reason === "busy", "排水完成时入队班的等待者拿可重试 busy");
+  assert.equal(drained, undefined, "在途结算后排水完成");
+  assert.equal(env.spawns.length, 4, "排水完成后旧班不再启动新 Python（§8.6）——4=g1 自己那次");
+  await env.settle();
+  assert.equal(env.spawns.length, 4, "解散的班没有迟到 spawn");
+  const w1 = env.deliveries.find((d) => d.requestId === "w1");
+  assert.ok(w1, "等待者拿到回执（不悬挂）");
+  assert.equal(w1.result.ok, false);
+  assert.equal(w1.result.reason, "busy", "换任班解散：等待者回可重试 busy");
+  assert.equal(vm.runInContext("perfFlights.size", env.sandbox), 0, "单飞表无残留");
+  const b2 = env.deliveries.find((d) => d.requestId === "b2");
+  assert.equal(b2.result.ok, true, "在途的无关查询照常结算回包");
+});
+
+test("P5 diagnostics：查询域接线——同作用域合班（键会话无关）、TTL 60s 缓存、入参透传给内核", async () => {
+  const env = runHandlers({});
+  const q = (requestId, sessionId) => ({ action: "perf-diagnostics", requestId,
+    query: { schema_version: 1, scope: sessionId ? { kind: "session", session_id: sessionId } : { kind: "all" }, tz_offset_min: 480 } });
+  void env.call(q("d1", "sess_abc"));
+  void env.call(q("d2", "sess_abc"));
+  assert.equal(env.spawns.length, 1, "同作用域合班只 spawn 一次");
+  const fwd = JSON.parse(env.spawns[0].args.slice(-1)[0]);
+  assert.deepEqual(fwd.scope, { kind: "session", session_id: "sess_abc" });
+  assert.equal(fwd.tz_offset_min, 480);
+  const reply = JSON.stringify({ v: 1, ok: true, op: "diagnostics", as_of_ms: 1,
+    coverage: { eligible: 0, total: 0, truncated: false }, data: { scope_effective: "session", rules: [] } });
+  env.spawns[0].child.stdout.emit("data", Buffer.from(reply + "\n"));
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.result.ok === true).map((d) => d.requestId).sort(), ["d1", "d2"]);
+  void env.call(q("d3", "sess_abc"));
+  await env.settle();
+  assert.equal(env.deliveries.find((d) => d.requestId === "d3").result.cached, true, "TTL 内走缓存");
+  assert.equal(env.deliveries.find((d) => d.requestId === "d3").result.sessionId, null, "diagnostics 是查询动作：缓存命中回显 null（P2 冻结语义，snapshot/recent 才回显会话）");
+  // 会话不同的同形状请求是新键（不串缓存）
+  void env.call(q("d4", "sess_other"));
+  assert.equal(env.spawns.length, 2, "不同会话的 diagnostics 是不同键（不串缓存）");
+  await env.settle();
+});
+
+test("F05 等待者可取消：perf-cancel 摘除 snapshot/recent 等待者，广播不再投递给被取消者", async () => {
+  const env = runHandlers({});
+  void env.call(reqS({ requestId: "own", sessionId: "sess_abc" }));
+  void env.call(reqS({ requestId: "w1", sessionId: "sess_abc" }));
+  void env.call(reqS({ requestId: "w2", sessionId: "sess_abc" }));
+  assert.equal(env.spawns.length, 1, "同键一班");
+  void env.call({ action: "perf-cancel", requestId: "cx", requestIds: ["w1"] });
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, plain(d.result)]),
+    [["cx", { ok: true, requestId: "cx", cancelled: ["w1"] }]], "等待者取消真实列入回执（F05：不再漏报）");
+  env.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.result.ok === true && d.result.perf).map((d) => d.requestId).sort(),
+    ["own", "w2"], "owner 与存活等待者照常；被取消的 w1 不再收到广播");
+});
+
+test("F05 recent 与 snapshot 同一套生命周期：同会话两动作各自成键、缓存与取消语义一致", async () => {
+  const env = runHandlers({});
+  void env.call({ action: "perf-recent", requestId: "r1", sessionId: "sess_abc" });
+  void env.call({ action: "perf-recent", requestId: "r2", sessionId: "sess_abc" });
+  assert.equal(env.spawns.length, 1, "recent 同键单飞");
+  assert.equal(env.spawns[0].args[3], "recent", "内核子命令是 recent");
+  assert.deepEqual(env.spawns[0].args[4] ? JSON.parse(env.spawns[0].args[4]) : null,
+    { session_id: "sess_abc", tz_offset_min: 0 }, "recent 的 JSON 位置参数与 snapshot 同形");
+  env.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV.replace('"op":"snapshot"', '"op":"recent"') + "\n"));
+  env.spawns[0].child.emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.result.ok === true).map((d) => d.requestId).sort(), ["r1", "r2"]);
+  void env.call({ action: "perf-recent", requestId: "r3", sessionId: "sess_abc" });
+  await env.settle();
+  assert.equal(env.deliveries.find((d) => d.requestId === "r3").result.cached, true, "recent 走同一份缓存");
+  // 坏会话门：与 snapshot 同一拒绝形状
+  const env2 = runHandlers({});
+  void env2.call({ action: "perf-recent", requestId: "bad", sessionId: "remote:ssh:x:1" });
+  await env2.settle();
+  assert.equal(env2.spawns.length, 0, "远端身份不 spawn");
+  assert.deepEqual(env2.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]),
+    [["bad", "unavailable", "remote_scope"]]);
+});
+
+test("WP04 统一 Flight 换任：owner 窗销毁/被挤杀时等待者不悬挂——换任走有界队列（满员不挤人、不回 busy），最终每个存活等待者恰得一份回执", async () => {
+  // ① owner 窗销毁 → 另一窗的等待者经换任队列拿到结果；随窗走的 owner 不回包
   const env = runHandlers({});
   const wA = { isDestroyed: () => false, id: 101 };
   const wB = { isDestroyed: () => false, id: 202 };
@@ -561,9 +736,8 @@ test("WP03 snapshot 换任：owner 窗销毁/被挤杀时等待者不悬挂—�
   void env.callAs(wB, reqS({ requestId: "w1", sessionId: "sess_abc" }));
   assert.equal(env.spawns.length, 1, "同键并发只 spawn 一次");
   env.instance.api.forgetWindow(101);
-  assert.equal(env.spawns.length, 1, "换任不在当拍同步重入（下一拍）");
   await env.settle();
-  assert.equal(env.spawns.length, 2, "owner 窗销毁后换任重开一次");
+  assert.equal(env.spawns.length, 2, "owner 窗销毁后换任队列重开一次");
   const re = env.spawns[1];
   assert.equal(re.args[3], "snapshot", "换任重开的是 snapshot");
   re.child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
@@ -573,7 +747,7 @@ test("WP03 snapshot 换任：owner 窗销毁/被挤杀时等待者不悬挂—�
   assert.equal(env.deliveries.some((d) => d.requestId === "o1"), false, "随窗走的 owner 不回包");
   assert.equal(env.inflightOf(101), 0, "销毁窗的在途已清");
 
-  // ② owner 被同窗 busy 挤杀（每窗并发 2）→ 跨窗等待者换任
+  // ② owner 被同窗 busy 挤杀（每窗并发 2）→ 跨窗等待者经队列换任（不挤杀无关在途）
   const env2 = runHandlers({});
   void env2.callAs(wA, reqS({ requestId: "e1", sessionId: "sess_abc" }));   // owner（窗 A）
   void env2.callAs(wA, reqS({ requestId: "e2", sessionId: "sess_x" }));     // 窗 A 满员
@@ -582,14 +756,14 @@ test("WP03 snapshot 换任：owner 窗销毁/被挤杀时等待者不悬挂—�
   void env2.callAs(wA, reqS({ requestId: "e4", sessionId: "sess_y" }));     // 挤杀最早的 e1
   assert.equal(env2.deliveries.some((d) => d.requestId === "e1" && d.result.reason === "busy"), true, "被挤杀的 owner 回 busy");
   await env2.settle();
-  assert.equal(env2.spawns.length, 4, "挤杀当拍 e4 自己 + 下一拍换任重开");
+  assert.equal(env2.spawns.length, 4, "挤杀当拍 e4 自己 + 队列换任重开");
   const re2 = env2.spawns[3];
   re2.child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
   re2.child.emit("close", 0);
   await env2.settle();
   assert.equal(env2.deliveries.some((d) => d.requestId === "e3" && d.result.ok === true), true, "等待者换任后拿到结果");
 
-  // ③ 目标窗满员：满员不挤人——等待者回可重试 busy，绝不悬挂在死 owner 上
+  // ③ 目标窗满员：满员不挤人——换任排队等位（不回 busy、不挤无关在途），槽位腾出后照常交付
   const env3 = runHandlers({});
   void env3.callAs(wA, reqS({ requestId: "f1", sessionId: "sess_abc" }));   // owner（窗 A）
   void env3.callAs(wB, reqS({ requestId: "f2", sessionId: "sess_abc" }));   // 挂班（窗 B）
@@ -598,12 +772,21 @@ test("WP03 snapshot 换任：owner 窗销毁/被挤杀时等待者不悬挂—�
   assert.equal(env3.spawns.length, 3);
   env3.instance.api.forgetWindow(101);
   await env3.settle();
-  assert.equal(env3.spawns.length, 3, "目标窗满员：不重开、不挤无关在途");
-  const f2 = env3.deliveries.find((d) => d.requestId === "f2");
-  assert.ok(f2, "等待者拿到回执（不悬挂）");
-  assert.equal(f2.result.ok, false);
-  assert.equal(f2.result.reason, "busy", "满员回可重试 busy");
+  assert.equal(env3.spawns.length, 3, "目标窗满员：换任排队，不 spawn、不挤无关在途");
   assert.equal(env3.deliveries.some((d) => d.requestId === "f3" && d.result.reason === "busy"), false, "没有把无关在途挤成 busy");
+  for (const s of env3.spawns.slice(1)) {   // f3、f4 结算腾位
+    s.child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+    s.child.emit("close", 0);
+  }
+  await env3.settle();
+  assert.equal(env3.spawns.length, 4, "槽位腾出后换任重开");
+  const re3 = env3.spawns[3];
+  re3.child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  re3.child.emit("close", 0);
+  await env3.settle();
+  const f2 = env3.deliveries.find((d) => d.requestId === "f2");
+  assert.ok(f2, "等待者最终拿到回执（不悬挂）");
+  assert.equal(f2.result.ok, true, "排队换任后照常成功");
 });
 
 test("P2 single-flight: concurrent identical queries spawn once and each waiter gets its own reply (own requestId, fresh perf object); owner killed by busy cap → next waiter respawns", async () => {

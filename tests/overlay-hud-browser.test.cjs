@@ -166,7 +166,7 @@ async function openHud(b) {
   await delay(150);
   return pt;
 }
-const perfRequests = b => b.evaluate(`(window.__zusagePluginRequests || []).filter(x => x.action === 'perf-snapshot').length`);
+const perfRequests = b => b.evaluate(`(window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot').length`);
 /* overview 回包：真实 perf-overview 请求 → 真实性能域 → 回执喂回（WP04 链路） */
 const OV_FED = new Set();   // 已喂回的 overview requestId（轮询跳过）
 async function roundTripOverview(b, domain, mutate) {
@@ -201,8 +201,9 @@ async function feedOverview(b, domain, request) {
   await delay(250);
 }
 async function roundTrip(b, domain, mutate) {
-  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
-  assert.ok(request, 'HUD 没有发出 perf-snapshot 请求');
+  /* F07：渲染端默认先发 perf-recent；真实域两条都认识，喂回链路同一套 */
+  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
+  assert.ok(request, 'HUD 没有发出 recent/snapshot 请求');
   const delivery = await domain.ask(request);
   if (mutate) mutate(delivery.result);
   await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
@@ -631,4 +632,86 @@ test('V4.4 热重载等价（真实二次注入 overlay.js）：新一代里方�
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.view, 'state', 'Esc 只清一次选择（挂两份会清两次直接收浮层）');
   assert.equal(await b.evaluate(HUD_SHOWN), true, 'Esc 清选择不收浮层');
+});
+
+test('F01/F08 聚合档：触顶截断→样本均速/已统计/部分统计＋未读取桶不画点柱；overview 读取中底部仍画最近完成轮', { skip: fx.skipReason, timeout: 240000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  await click(b, await center(b, '[data-zu-hud-act="range-today"]'));
+  /* 注入带覆盖状态的今天桶：0–13 时 uncovered（无行），14–23 时有真实数据（14 时 partial） */
+  const fed = await roundTripOverview(b, domain, (r) => { const d = r && r.perf && r.perf.data;
+    if (d && Array.isArray(d.buckets) && d.buckets.length) {
+      r.perf.coverage = { eligible: 30, total: 20000, truncated: true };
+      const base = d.buckets[0].from_ms;
+      d.buckets = Array.from({ length: 24 }, (_, i) => ({
+        from_ms: base + i * 3600000, until_ms: base + (i + 1) * 3600000,
+        requests: i < 14 ? 0 : 3, eligible: i < 14 ? 0 : 3,
+        output_tokens: i < 14 ? 0 : 3000, gen_ms: i < 14 ? 0 : 30000,
+        weighted_tps: i < 14 ? null : 100.0, ongoing: i === 23,
+        cov: i < 14 ? 'uncovered' : (i === 14 ? 'partial' : 'complete') }));
+    } });
+  assert.equal(fed, true, 'overview 回包已喂回');
+  let hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.unit, '样本均速 t/s', '触顶截断：不把部分扫描冒充全窗口均速');
+  assert.equal(hud.sideL, '已统计请求');
+  assert.ok(/部分统计/.test(hud.line2), '作用域行如实标注部分统计');
+  const geo = await b.evaluate(`(() => { const h = document.querySelector('.zusage-tip-root .zu-perf-hud');
+    return { dots: h.querySelectorAll('.zu-hud-pt').length, bars: h.querySelectorAll('svg rect[data-zu-hud-bar]').length }; })()`);
+  assert.equal(geo.dots, 10, '10 个未读取桶不画速度点');
+  assert.equal(geo.bars, 10, '未读取桶不画伪造的零请求微柱');
+  /* F08：overview 拉掉（loading）后底部仍画最近完成轮——完成轮数据独立于图表 */
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  await click(b, await center(b, '[data-zu-hud-act="range-today"]'));
+  await delay(500);
+  hud = await b.evaluate(READ_HUD);
+  assert.notEqual(hud.wall, '—', 'overview 读取中：最近完成轮耗时仍在（F08）');
+  const emptyText = await b.evaluate(`(() => { const h = document.querySelector('.zusage-tip-root .zu-perf-hud');
+    const e = h.querySelector('[data-zu-hud-f=body] .zu-hud-legend-seg span'); return e ? e.textContent : ''; })()`);
+  assert.doesNotMatch(emptyText, /还没有已完成的轮次/, '有完成轮时不误报「还没有」');
+});
+
+test('F11/F12/F10 Lens：同速不同 TTFT 必换内容（详情签名缓存）；头部与迷你图首尾秒级时刻；顶边悬停完整入视口', { skip: fx.skipReason, timeout: 240000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  /* 先喂一份 ttft_p50=900ms 的信封（tps 全部相同：主图几何签名不变） */
+  await roundTrip(b, domain, (r) => { const d = r && r.perf && r.perf.data;
+    if (d && Array.isArray(d.turns)) for (const tn of d.turns) if (tn.ttft_p50 != null) tn.ttft_p50 = 900; });
+  const multi = await b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); const c = p.__zuHudChart; if (!c) return [];
+    return c.pts.map(q => ({ x: q.x, reqs: q.turn ? q.turn.reqs : 0 })).filter(o => o.reqs > 1); })()`);
+  assert.ok(multi.length >= 1, '夹具有多请求轮');
+  const lensSeq = () => b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); return p.__zuHudLensSeq | 0; })()`);
+  const hit = async (dx, dy) => {
+    await b.evaluate(`(() => { const plot = document.querySelector('.zu-hud-chart .zu-hud-plot'); const r = plot.getBoundingClientRect();
+      plot.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + r.width * ${dx}, clientY: r.top + r.height * ${dy} })); })()`);
+    await delay(260);
+  };
+  await hit(multi[0].x, 0.5);
+  let hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.lensShown, true);
+  const seqA = await lensSeq();
+  assert.ok(seqA > 0, 'Lens 已建');
+  assert.match(hud.lensText, /\d{1,2}:\d{2}:\d{2}/, 'F12：Lens 头部是秒级时刻');
+  assert.ok(/0\.9/.test(hud.lensText), 'TTFT 900ms 显示 0.9s；lensText=' + hud.lensText);
+  /* 等 enrich TTL（10s）过期，帧泵自动刷新；喂「同速不同 TTFT」的新信封——
+   * 主图几何签名完全不变，只有详情修订：旧（几何签名）缓存键会命中陈旧内容（F11 的 bug）。 */
+  await delay(10600);
+  await roundTrip(b, domain, (r) => { const d = r && r.perf && r.perf.data;
+    if (d && Array.isArray(d.turns)) for (const tn of d.turns) if (tn.ttft_p50 != null) tn.ttft_p50 = 2100; });
+  await hit(multi[0].x, 0.5);
+  const seqB = await lensSeq();
+  hud = await b.evaluate(READ_HUD);
+  assert.ok(seqB > seqA, 'F11：同速不同 TTFT 换内容重建（详情签名）');
+  assert.match(hud.lensText, /2\.1/, 'Lens 显示修订后的 TTFT（2.1s）');
+  /* F10：顶边点悬停——上/下/左/右候选评分后完整入视口 */
+  const leave = () => b.evaluate(`(() => { const plot = document.querySelector('.zu-hud-chart .zu-hud-plot');
+    plot.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true })); })()`);
+  await leave(); await delay(260);
+  await hit(0.5, 0.03);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.lensInView, true, '顶边悬停：Lens 候选评分后完整入视口');
 });

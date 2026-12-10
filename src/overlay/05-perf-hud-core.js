@@ -192,6 +192,16 @@
     var dt = new Date(ms);
     return (dt.getHours() < 10 ? "0" : "") + dt.getHours() + ":" + (dt.getMinutes() < 10 ? "0" : "") + dt.getMinutes();
   }
+  /* Lens 专用秒级时刻（§F12）：HH:mm:ss；跨日补「M/D 」前缀。只用于 Lens，不改其它模块
+   * 的分钟级格式语义。未知时间如实 —（不伪造）。 */
+  function zuHudPreciseClock(ms) {
+    if (!zuHudPos(ms)) return "—";
+    var dt = new Date(ms), now = new Date();
+    var t = zuHudClock(ms) + ":" + (dt.getSeconds() < 10 ? "0" : "") + dt.getSeconds();
+    if (dt.getFullYear() !== now.getFullYear() || dt.getMonth() !== now.getMonth() || dt.getDate() !== now.getDate())
+      t = (dt.getMonth() + 1) + "/" + dt.getDate() + " " + t;
+    return t;
+  }
   function zuHudSec(ms) { return zuHudPos(ms) ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s" : null; }
   function zuHudTpsText(v) { return zuHudPos(v) ? v.toFixed(1) + L(" t/s", " t/s") : null; }
   /* 最近一轮耗时构成：六桶里只画有值的桶；性能域给的是互斥分桶（之和＝墙钟）。 */
@@ -272,6 +282,7 @@
           models: Array.isArray(t.models) ? t.models : [],
           composition: t.composition || null,
           partial: !!(t.coverage && t.coverage.partial),
+          reqsTruncated: !!t.reqs_truncated,
           preview: Array.isArray(t.preview) ? t.preview : [],
           previewTruncated: !!t.preview_truncated,
           status: t.status || ""
@@ -472,6 +483,9 @@
     var base = d && d.baseline || null;   // 顶层同可比组基线（最近完成轮的相对参考，事后口径）
     var pool = zuHudPool(en), items = pool.items;
     var turns = zuHudTurnList(en);
+    /* F08：底部耗时的数据源是「独立完成轮数据」，不是图表——图表（fillChart）在聚合
+     * 加载/失败/空档会提前返回，绝不能让底部跟着消失或误报「还没有已完成的轮次」。 */
+    var lastCompleted = turns.length ? turns[turns.length - 1] : null;
     var evicted = !!input.evicted || (zuHudPos(input.evictedAt) && now - input.evictedAt < ZU_HUD_NOTE_HOLD_MS);
     var sess = input.sess || {}, lastRate = sess.last || null, lt = input.lt || {};
     var sv = input.speedView || null, st = input.stats || null;
@@ -554,18 +568,36 @@
         var ovw = input.overview;
         if (ovw && ovw.data) {
           var arr = ovw.data.buckets;
+          /* F01：桶级覆盖状态由内核输出（complete/partial/uncovered），渲染端只消费不推断。
+           * 未读取的桶：不画速度点、不画伪造的零请求微柱、不插值连接——图上留真实空档。 */
+          var anyUncovered = false;
+          for (i = 0; i < arr.length; i++) if (arr[i] && arr[i].cov === "uncovered") anyUncovered = true;
           for (i = 0; i < arr.length; i++) {
             var bk = arr[i];
+            if (bk.cov === "uncovered") {
+              pts.push({ x: arr.length > 1 ? i / (arr.length - 1) : 1, t: bk.from_ms,
+                y: null, reqs: 0, eligible: 0, out: 0, gen: 0, ongoing: false, cov: "uncovered" });
+              continue;
+            }
             pts.push({ x: arr.length > 1 ? i / (arr.length - 1) : 1, t: bk.from_ms,
               y: zuHudIsNum(bk.weighted_tps) && bk.weighted_tps >= 0 ? bk.weighted_tps : null,
               reqs: bk.requests | 0, eligible: bk.eligible | 0,
               out: zuHudPos(bk.output_tokens), gen: zuHudPos(bk.gen_ms),
-              ongoing: !!bk.ongoing });
+              ongoing: !!bk.ongoing, cov: bk.cov === "partial" ? "partial" : "complete" });
           }
           var anyOv = false;
           for (i = 0; i < pts.length; i++) if (pts[i].reqs > 0) anyOv = true;
-          if (!anyOv) { c.cap = range === "today" ? L("今天还没有请求", "No requests today") : L("这个范围内还没有请求", "No requests in this range"); return; }
+          if (!anyOv) {
+            /* 全部桶都没读到行：先分清「扫描范围外」与「真的没有请求」，不说谎 */
+            c.cap = anyUncovered ? L("部分时段尚未统计，稍后自动重试", "part of the range is not covered yet")
+              : range === "today" ? L("今天还没有请求", "No requests today")
+              : L("这个范围内还没有请求", "No requests in this range");
+            return;
+          }
           c.scopeEffect = ovw.data.scope_effective || null;
+          /* 部分统计（§5.5）：触顶截断时把「样本均速/已统计请求」与完整窗口区分开，
+           * 不把扫描到的部分速度冒充全窗口均速。 */
+          c.partialCov = !!(ovw.coverage && ovw.coverage.truncated);
           c.avg = zuHudWindowAvg(pts);
         } else if (ovw && ovw.state === "error") {
           c.cap = L("时间轴加载失败，稍后自动重试", "timeline failed; retrying"); return;
@@ -655,21 +687,24 @@
     if (range !== "recent" && m.chart.mode !== "none") {
       /* WP04/§6.6：聚合范围顶部主值恒＝窗口均速（不随生成/等待/工具换语义）；右上角仍是真实工作状态 */
       var chB = m.chart;
+      var partialCov = !!chB.partialCov;   /* F01：部分统计时主值口径改叫「样本均速」，请求列改「已统计请求」 */
       if (chB.avg) {
-        setHero(chB.avg.tps.toFixed(1), L("窗口均速 t/s", "window avg t/s"), tpsBand(chB.avg.tps) ? tpsBand(chB.avg.tps).cls : "");
+        setHero(chB.avg.tps.toFixed(1), partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"),
+          tpsBand(chB.avg.tps) ? tpsBand(chB.avg.tps).cls : "");
         var reqSum = 0, k2;
         for (k2 = 0; k2 < chB.pts.length; k2++) reqSum += chB.pts[k2].reqs | 0;
-        side(String(reqSum), L("范围内请求", "requests in range"));
+        side(String(reqSum), partialCov ? L("已统计请求", "requests counted") : L("范围内请求", "requests in range"));
         var bandB = tpsBand(chB.avg.tps);
         if (bandB) { m.cap = tpsBandText(bandB); m.capCls = bandB.cls; }
       } else {
-        setHero("—", "", "");
+        setHero("—", partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"), "");
         var hlB = heroLastTurn();
         side(hlB ? hlB.v : "—", L("最近实测", "last measured"));
       }
       var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
         : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
-      m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily"));
+      m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
+        (partialCov ? L(" · 部分统计", " · partial") : "");
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速（当前会话） ", "session avg (this session) ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
       fillBody();
       return m;
@@ -679,10 +714,12 @@
      * 同一个 selId：下钻→所属轮；最近→所选轮（默认最新完成）；聚合范围→当前会话最近
      * 完成轮（§10.2 时段累计不盖本轮耗时）。桶模式下 selIdx 是桶序号，禁止拿来索引轮数组。 */
     function fillBody() {
+      /* F08：选择优先级不变（下钻→所属轮；轮次图→所选点所属轮），但兜底直接取独立的
+       * 最近完成轮——不再依赖 fillChart 是否成功走到给 chart.turns 赋值的那一步。 */
       var selTurn = null;
       if (m.chart.mode === "drill" && m.chart.drillTurn) selTurn = m.chart.drillTurn;
       else if (m.chart.mode === "turns" && m.chart.selIdx >= 0 && m.chart.pts[m.chart.selIdx] && m.chart.pts[m.chart.selIdx].turn) selTurn = m.chart.pts[m.chart.selIdx].turn;
-      else if (m.chart.turns && m.chart.turns.length) selTurn = m.chart.turns[m.chart.turns.length - 1];
+      else selTurn = lastCompleted;
       m.bodyTitle = m.chart.mode === "drill" ? L("所属轮次耗时", "Turn time")
         : (viewing ? L("历史轮次耗时", "History turn time") : L("最近轮次耗时", "Latest turn time"));
       if (selTurn && selTurn.composition) {
@@ -691,11 +728,12 @@
           partial: selTurn.partial };
         return;
       }
-      /* 无已完成轮（或读取中/旧信封）：固定空轨道，总耗时 —，不造灰色统计段（§6.5） */
+      /* 无已完成轮（或读取中/旧信封）：固定空轨道，总耗时 —，不造灰色统计段（§6.5）。
+       * 「还没有已完成的轮次」只在数据就绪且确实一个完成轮都没有时才说；读取中/轮没有
+       * 构成数据时保持诚实留白，不把「没数据」说成「没有轮」。 */
       m.body = { kind: "segment", wallText: "—", segments: [], partial: false,
-        /* 图表骨架在读（overview 读取中）时也如实说「读取中」，不能断言「还没有已完成的轮次」 */
         empty: (m.chart.skeleton || (!ready && en && en.state === "loading")) ? L("读取中…", "loading")
-          : (!ready ? "" : L("还没有已完成的轮次", "no completed turn yet")) };
+          : (!ready ? "" : (!lastCompleted ? L("还没有已完成的轮次", "no completed turn yet") : "")) };
     }
     function modelsLineOf(turn) {
       var pairs = [], i;
@@ -850,6 +888,11 @@
     if (evicted) m.note = L("已锁定的轮次超出趋势窗口，已回到最近轮次", "the locked turn left the trend window; back to the latest");
     else if (ready && !selTurn && !selReq && turns.length) m.note = "";
     if (ready && latestNoteOf()) m.note = latestNoteOf();
+    /* F09 新鲜度提示（§10.5）：SWR 保留旧数据时如实说「这是什么时候的快照」——
+     * 不冒充实时，也不新增常驻行（复用现有 note 位，优先级高于普通提示）。 */
+    if (ready && en && en.reason === "refresh_failed")
+      m.note = L("后台刷新失败，当前是 ", "refresh failed; showing the ") +
+        (zuHudClock(en.at) || L("此前", "previous")) + L(" 的最近快照", " snapshot");
     return m;
 
     /* 最近完成轮的轮均实测（WP01 §6.6）：无完成轮时回退统计帧最近请求速度并如实标注 */

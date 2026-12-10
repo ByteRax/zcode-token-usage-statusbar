@@ -252,6 +252,96 @@ test('V4.4 桶模式（今天/7天/30天）：主值窗口均速、缺桶断线�
   assert.match(err.chart.cap, /时间轴加载失败/);
 });
 
+test('F01 部分统计（覆盖披露）：触顶截断时主值改叫样本均速、请求列改已统计、行级标部分统计；未读取桶不画点不画柱、图上留空档', () => {
+  const c = makeCtx();
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [];
+  for (let i = 0; i < 7; i++) days.push({ from_ms: day0 - (6 - i) * 86400000, until_ms: day0 - (5 - i) * 86400000,
+    requests: i + 1, eligible: i, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: 100 + i, ongoing: i === 6,
+    cov: i < 4 ? 'uncovered' : (i === 4 ? 'partial' : 'complete') });
+  const env = turnEnvelope([turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }])]);
+  const m = c.zuHudModel(doneInput(c, env, { range: '7d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days },
+      coverage: { eligible: 25, total: 20000, truncated: true }, asOfMs: NOW } }));
+  assert.equal(m.chart.partialCov, true, '触顶截断：部分统计位成立');
+  assert.equal(m.unit, '样本均速 t/s', '不把部分扫描冒充全窗口均速');
+  assert.equal(m.sideL, '已统计请求');
+  assert.ok(/部分统计/.test(m.line2), '作用域行如实标注部分统计');
+  const uncovered = m.chart.pts.filter(p => p.cov === 'uncovered');
+  assert.equal(uncovered.length, 4, '4 个未读取桶');
+  assert.ok(uncovered.every(p => p.y == null && p.reqs === 0 && p.bar == null), '未读取桶：无点、无伪造零请求微柱');
+  const partialPt = m.chart.pts.find(p => p.cov === 'partial');
+  assert.ok(partialPt && partialPt.y != null && partialPt.reqs > 0, 'partial 桶用真实扫描值');
+  // 未触顶：完整口径照旧
+  const days2 = days.map(d => Object.assign({}, d, { cov: 'complete' }));
+  const m2 = c.zuHudModel(doneInput(c, env, { range: '7d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days2 }, coverage: { truncated: false } } }));
+  assert.equal(m2.unit, '窗口均速 t/s');
+  assert.equal(m2.sideL, '范围内请求');
+  assert.equal(m2.chart.partialCov, false);
+  // 全部桶都未读取：不说「还没有请求」，说「部分时段尚未统计」
+  const days3 = days.map(d => Object.assign({}, d, { requests: 0, eligible: 0, weighted_tps: null, cov: 'uncovered' }));
+  const m3 = c.zuHudModel(doneInput(c, env, { range: '7d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days3 }, coverage: { truncated: true } } }));
+  assert.match(m3.chart.cap, /部分时段尚未统计/, '扫描范围外不冒充零请求');
+});
+
+test('F08 底部耗时独立化：聚合加载/失败/空档都不丢最近完成轮；「还没有已完成的轮次」只在真没有时说', () => {
+  const c = makeCtx();
+  const lastTurn = turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }]);
+  const env = turnEnvelope([lastTurn]);
+  for (const ov of [{ state: 'loading', data: null }, { state: 'error', data: null },
+    { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [] } }]) {
+    const m = c.zuHudModel(doneInput(c, env, { range: 'today', overview: ov }));
+    assert.equal(m.body.kind, 'segment', 'overview ' + ov.state + '：底部仍画最近完成轮');
+    assert.equal(m.body.wallText, '20.0s', 'overview ' + ov.state + '：轮耗时不受图表早退影响');
+  }
+  // 真·没有完成轮：才说「还没有」
+  const emptyEnv = turnEnvelope([]);
+  const m2 = c.zuHudModel(doneInput(c, emptyEnv, { range: 'today',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [] } } }));
+  assert.match(m2.body.empty || '', /还没有已完成的轮次/);
+});
+
+test('F03/F04 overview 查询身份：会话换代推进 gen、回包按「代次+条目本体+本档代次」三重核验；Tab 原子切换不借别档数据', () => {
+  const c = makeCtx();
+  const hud = c.zuHudState();
+  // 第一拍：今天档发请求（记录捕获到的回包；range 由 Tab 点击写进 hud.range，prepare 以它为准）
+  hud.selSid = 'sess-1'; hud.range = 'today';
+  const inA = doneInput(c, turnEnvelope([]), { sid: 'sess-1', enrichWant: true });
+  c.zuHudPrepare(hud, inA);
+  const ovReq = c.requests.find(r => r.action === 'perf-overview');
+  assert.ok(ovReq, 'overview 请求已发（enrich 的 recent 请求不计）');
+  const replyToday = { ok: true, perf: { v: 1, ok: true, op: 'overview', data: { bucket: 'hour', scope_effective: 'project', buckets: [{ from_ms: NOW, until_ms: NOW + 1, requests: 3, eligible: 3, output_tokens: 3000, gen_ms: 30000, weighted_tps: 100.0, ongoing: true, cov: 'complete' }] }, coverage: { truncated: false }, as_of_ms: NOW } };
+  // 会话切换（gen+1、overviews 清空、范围回到 recent）：旧会话的迟到回包必须被丢
+  const inB = doneInput(c, turnEnvelope([]), { sid: 'sess-2', enrichWant: true });
+  c.zuHudPrepare(hud, inB);
+  assert.equal(hud.gen, 1, '会话换代推进代次');
+  assert.equal(hud.range, 'recent', '换会话回最近档');
+  // 用户在新会话再选今天：新的档位条目（seq 重新从 1 起）发新请求
+  hud.range = 'today';
+  c.zuHudPrepare(hud, doneInput(c, turnEnvelope([]), { sid: 'sess-2', enrichWant: true }));
+  const ovReq2 = c.requests.filter(r => r.action === 'perf-overview')[1];
+  assert.ok(ovReq2, '新会话重新发今天档');
+  ovReq.done(replyToday);   // 旧回包迟到
+  assert.equal(hud.overviews.today.state, 'loading', '旧会话回包不落账（F03）');
+  assert.ok(!hud.overviews.today.data, '没有跨会话数据污染');
+  // 新会话的回包正常落账
+  ovReq2.done(replyToday);
+  assert.equal(hud.overviews.today.state, 'ready');
+  assert.equal(hud.overviews.today.data.buckets[0].requests, 3);
+  // Tab 原子切换：input.overview 同拍换成目标档（没有合法数据=loading），不借今天的桶
+  const ok = c.zuHudAct(hud, null, 'range-7d');
+  assert.equal(ok, false, '无 root 时 resync 空操作（切换本身已生效）');
+  assert.equal(hud.range, '7d');
+  assert.equal(hud.input.range, '7d');
+  assert.equal(hud.input.overview, hud.overviews['7d'], 'input.overview 指向目标档');
+  assert.notEqual(hud.input.overview, hud.overviews.today, '不借用今天档的数据');
+  assert.equal(hud.input.overview.state, 'loading', '目标档无数据：固定 loading 位（渲染端画骨架）');
+
+});
+
 test('V4.4 图例聚焦（§16.4）：focusModel 高亮含该模型的轮（其余 dim）、当前所述点不降、纯视觉不改统计；混合轮按 models 列表判定', () => {
   const c = makeCtx();
   const tb = (id, at, tps, reqs, models) => turnBlock(id, at, tps, reqs, models);
@@ -495,15 +585,29 @@ test('V4.4 请求级明细链路（缓存/退避/回包分类）：语义与 V4.
   const first = c.zuHudEnrich(hud, 'sess-1', now, false);
   assert.equal(first.state, 'loading');
   assert.equal(c.requests.length, 1);
-  assert.equal(c.requests[0].action, 'perf-snapshot');
+  assert.equal(c.requests[0].action, 'perf-recent', 'F07：默认先走轻量 recent（不拉全库基线/时间桶）');
   assert.equal(typeof c.requests[0].extra.tzOffsetMin, 'number', 'V4.4：本地时区偏移随快照请求（桶日界用）');
-  const done = c.requests[0].done;
+  // F07 回退：旧域（unsupported/unknown_action）或旧内核（unknown op）→ 换完整 snapshot 并记住
+  c.requests[c.requests.length - 1].done({ ok: false, status: 'unsupported', reason: 'unknown_action' });
+  assert.equal(hud.recentUnsupported, true, '旧域不认识 recent：记住并回退');
+  assert.equal(hud.enrichPending, false, '回退请求立即重发（不等退避）');
+  const fb = c.zuHudEnrich(hud, 'sess-1', now + 1, false);
+  assert.equal(fb.state === 'loading' || fb.state === 'none', true);
+  assert.equal(c.requests[c.requests.length - 1].action, 'perf-snapshot', '回退后用完整 snapshot');
+  // §10.6：TTL 基准＝回包到达时刻（Date.now），不是请求发起时刻——长查询刚回来就被判过期才是 bug
+  const realNowFn = Date.now;
+  Date.now = () => now + 500;   // 模拟回包在发起 500ms 后到达
+  const done = c.requests[c.requests.length - 1].done;
   done({ ok: true, perf: { v: 1, ok: true, data: { session_id: 'sess-1', turns: [] } } });
+  Date.now = realNowFn;
   assert.equal(hud.enrich, 'ready');
-  c.zuHudEnrich(hud, 'sess-1', now + 1000, false);
-  assert.equal(c.requests.length, 1, '缓存期内不重发');
-  c.zuHudEnrich(hud, 'sess-1', now + 10001, false);
-  assert.equal(c.requests.length, 2, '过期后后台刷新（显示不闪回）');
+  assert.equal(hud.enrichAt, now + 500, 'enrichAt=收到时刻');
+  assert.equal(hud.enrichNextAt, now + 500 + 10000, 'TTL 从收到时刻起算');
+  c.zuHudEnrich(hud, 'sess-1', now + 1001, false);
+  assert.equal(c.requests.length, 2, '缓存期内不重发');
+  c.zuHudEnrich(hud, 'sess-1', now + 11501, false);
+  assert.equal(c.requests.length, 3, '过期后后台刷新（显示不闪回）');
+  assert.equal(c.requests[c.requests.length - 1].action, 'perf-snapshot', '回退态不再撞 recent');
   const hud2 = c.zuHudState();
   const r = c.zuHudEnrich(hud2, 'sess-1', now, false);
   hud2.enrichPending = true; hud2.enrichReqAt = now;
@@ -512,6 +616,24 @@ test('V4.4 请求级明细链路（缓存/退避/回包分类）：语义与 V4.
   assert.equal(hud2.enrichNextAt, now + 45000, '失败退避 30 秒（从超时那一拍起算）');
   const remote = c.zuHudEnrich(c.zuHudState(), 'sess-1', now, true);
   assert.equal(remote.state, 'unavailable'); assert.equal(remote.reason, 'remote_scope');
+  // 旧内核（R1-P1 生产真实形状）：内核 unknown op 退出 2 → 域折成传输层 bad_output——必须回退
+  const hud3 = c.zuHudState();
+  c.zuHudEnrich(hud3, 'sess-2', now, false);
+  c.requests[c.requests.length - 1].done({ ok: false, status: 'error', reason: 'bad_output' });
+  assert.equal(hud3.recentUnsupported, true, '旧内核 bad_output：同样回退（生产形状，非测试自证）');
+  // 防御：若未来域透传内核信封（ok:false + unknown op），同样触发
+  const hud4 = c.zuHudState();
+  c.zuHudEnrich(hud4, 'sess-3', now, false);
+  c.requests[c.requests.length - 1].done({ ok: true, perf: { v: 1, ok: false, error: { code: 'INVALID_REQUEST', message: 'unknown op: recent' } } });
+  assert.equal(hud4.recentUnsupported, true, '透传形状（unknown op）也触发回退');
+  // 回退粘住后：snapshot 的 bad_output 走普通失败路径，不再循环回 recent
+  const hud5 = c.zuHudState();
+  hud5.recentUnsupported = true;
+  c.zuHudEnrich(hud5, 'sess-4', now, false);
+  assert.equal(c.requests[c.requests.length - 1].action, 'perf-snapshot');
+  c.requests[c.requests.length - 1].done({ ok: false, status: 'error', reason: 'bad_output' });
+  assert.equal(hud5.enrich, 'error', '回退后内核真坏：如实 error（不循环）');
+  assert.equal(hud5.enrichReason, 'bad_reply');
 });
 
 test('V4.4 每拍装配：换会话清选择与下钻并重置范围；下钻的轮滑出窗口自动退出；锁定滑出释放并提示 8 秒', () => {

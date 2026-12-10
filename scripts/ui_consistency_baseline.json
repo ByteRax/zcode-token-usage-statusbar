@@ -1,916 +1,940 @@
 {
- "base_sha": "b53c9067",
- "exceptions": [
-  {
-   "fingerprint": "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648",
-   "owner": "ui-design-system (Phase 1, run uigoal-20261130-a7f3)",
-   "path": "src/overlay/00-ui-a-tokens-and-icons.js",
-   "reason": "zuIcon 公共图标工厂的输出模板，是全部线性图标的唯一 <svg 出口；本文件自身不含其它内联 SVG",
-   "rule": "inline-svg"
+  "base_sha": "b53c9067",
+  "exceptions": [
+    {
+      "fingerprint": "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648",
+      "owner": "ui-design-system (Phase 1, run uigoal-20261130-a7f3)",
+      "path": "src/overlay/00-ui-a-tokens-and-icons.js",
+      "reason": "zuIcon 公共图标工厂的输出模板，是全部线性图标的唯一 <svg 出口；本文件自身不含其它内联 SVG",
+      "rule": "inline-svg"
+    },
+    {
+      "fingerprint": "3aa1bc3cb45dfee32be72791fce4e5a324689b11",
+      "owner": "issue-549 (run issue-549-20261130-r1)",
+      "path": "src/overlay/05-project-icons-ui.js",
+      "reason": "picker 全屏遮罩底色（.zu-pico-ov 模态背景，.zu-mp-ov 同款视觉家族）；宿主无 scrim/overlay 语义 Token，Phase 1 ZU_TOKENS.color 未含遮罩色，登记豁免待遮罩 Token 落地后收敛",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75",
+      "owner": "issue-549 (run issue-549-20261130-r1)",
+      "path": "src/overlay/05-project-icons-ui.js",
+      "reason": "picker 卡片阴影（box-shadow rgba(0,0,0,.35)，与 06 分片 .zu-mp-modal 既有阴影同族）；ZU_TOKENS 未含阴影 Token，登记豁免待阴影 Token 落地后收敛",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "0c9550fb29e7a1628ccb656bade3829a75f6b25a",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "0d0143a6e6bf877262291383fee027d1487f5670",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具调用 / ZCode MCP 两种明细的强调色，同属业务色（区分账本来源），不并入语义 Token；消费点一律经弹框根上的 --zu-qd-accent 自定义属性引用",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "13ec49d05a3433b029e494c826b4c264b9d14bf6",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "6cbc180c90db4910fe18ffb8767fd10768308f29",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "7f4f9532407b2ffa308e1afb871423e5a6b1dd64",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "926034b381fabaaa090d5dfad0f82b6d6709aa6a",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "94f14dbf542b69371ce9cf9e709c6099de2432b0",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "ab0dc007d34191d7717debf3763d83b6c25cc9eb",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "b20081a22527f213be2a229b8718b0dbcde05662",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具调用 / ZCode MCP 两种明细的强调色，同属业务色（区分账本来源），不并入语义 Token；消费点一律经弹框根上的 --zu-qd-accent 自定义属性引用",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "eae3545a317b5f44c0853b3163f08b2895d1068b",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-core.js",
+      "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "3aa1bc3cb45dfee32be72791fce4e5a324689b11",
+      "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
+      "path": "src/overlay/05-quota-detail-dialog.js",
+      "reason": "模态遮罩底色，与既有 .zu-mp-ov 同值；设计系统 Phase 1 尚无遮罩类 Token，Phase 3 迁移现有记录弹框的公共视觉语义时一并收敛",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "0f68ae7038d6da9c624914e52fcaba81243aa7fd",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "104477e336f433afb10de5d03504de47500705b5",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "209800c97fb7f49add3d87274d01b9dde76805da",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "24d5cc991cc438391eaff7f20960f9e64d60065d",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "75bd2cd168aa398a23ab15481cf619245f3af9d6",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "80da6f645e726331f53e4233f5ef2eb0a23dcc3b",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "95d004eceabf2e5a948275b01b75bd7f6c5c71cd",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "9d93bddccf0e2e9c449ad38c7fe4a12d963bef06",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "aa92902950119a2dbd4c3c2aad1f6f907a475f49",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "aaef9612467bd8e5d86f6b1abf609c6ac9b0218d",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "ab09695bab9fd4758b12a6a5674d438441c5657b",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "c650d7fa0a4bd6abf5a05c539de2e9946d529d10",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "e2e47ee9e34fee0e60f15d7acf769ab59b1cb568",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "ed6423ccf1533fac7a68eb70e5dc35f8bcd3ba6e",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "f24b5b297b8e4ba4488ef9693ec2b673a9ba30e3",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "f37bb974c9e4e119384e4a6ade8088096bccf67a",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
+      "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
+      "rule": "raw-color"
+    }
+  ],
+  "files": {
+    "plugins/zcode-token-usage-statusbar/extension-view-context.js": {
+      "font-family-hardcoded": {
+        "9a0422467dfad290d9dc39e294e94febe99024fd": 2,
+        "c788c54d1d0c73acbbd107f16a7f567a87c5744a": 1
+      },
+      "font-size-raw": {
+        "0221d6681fea34b331d6f16ca9b5b68ddddf2e21": 1,
+        "328e445764b573c007cde352927ad2712246ce8b": 1,
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 6,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 5,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 12,
+        "df92e3a10f1bd9c6236de1c513cbc3abfd1abd8c": 1,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 3,
+        "fe3520abbd66b85c55f3111a9072913970b7fb93": 2
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      },
+      "raw-color": {
+        "0920c2d94103149ebec882373a164b3428037741": 4,
+        "0bdd5b215cfc1c1227758593d07f635cf5a21ff4": 4,
+        "1c86f36955f104798babf2fcbd1b41ac049e9828": 2,
+        "1d8716ae22fa84ab74d1b4d41ec25d3c6eb0d37f": 1,
+        "21242da49f0fafab41a3e6ed51841708ac85f25a": 1,
+        "327bca8ff41c408de5081449368bdfc94bf71ba1": 6,
+        "35af02f01bd5adc8ae92b0367052a155d7bebf3b": 1,
+        "5c59703493caebe537148098411b6ac46bcbe452": 1,
+        "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 5,
+        "7d414a5e2fa11141539fdfcdb49e5a2104a43cf5": 2,
+        "7d57025c99381f7f20a007b97faa326687880718": 1,
+        "8dfa68cbc6988339fdb8de7dfa6379477f736c6a": 1,
+        "918b2f9acfc5d1a4572235f262b206cbf356ffbb": 1,
+        "927c9e9b7d649b8e925d12580bca2b37399790c0": 1,
+        "965456f2bfdb1bc14228abde6ebb79ce60fdcb9c": 1,
+        "b2e58625644ed55ee4d98fefda9f4d032602f69b": 1,
+        "bad2323a047391254059cd9b55b720da5d60f794": 2,
+        "ca3cfa752f4a0f9c98e4c276ee2bcac6872c0bca": 2,
+        "caa1610b87681ccb3affca87ce50c65279190dbd": 2,
+        "d011fed2dadd8870ee8352bac7e45926dd064da5": 2,
+        "dfc575f1d3fac921b0032423c96a0f851695fec4": 1,
+        "e14550968cc9bde125a97e058467fe3f8479217b": 2,
+        "eba9201ea0dbefd37f55fd111e09be52aaf1bfba": 1,
+        "f9a4a955d725b75722337fd7ed8725af095101d8": 3
+      }
+    },
+    "plugins/zcode-token-usage-statusbar/extension-view-insights.js": {
+      "font-size-raw": {
+        "0221d6681fea34b331d6f16ca9b5b68ddddf2e21": 1,
+        "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 1,
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 5,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 4,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 6,
+        "df92e3a10f1bd9c6236de1c513cbc3abfd1abd8c": 2,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 2,
+        "fe3520abbd66b85c55f3111a9072913970b7fb93": 2
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      },
+      "raw-color": {
+        "0920c2d94103149ebec882373a164b3428037741": 4,
+        "0bdd5b215cfc1c1227758593d07f635cf5a21ff4": 2,
+        "19b4280db1a0de4334303af1867e438e17b453b7": 1,
+        "1c86f36955f104798babf2fcbd1b41ac049e9828": 2,
+        "21242da49f0fafab41a3e6ed51841708ac85f25a": 1,
+        "327bca8ff41c408de5081449368bdfc94bf71ba1": 5,
+        "35af02f01bd5adc8ae92b0367052a155d7bebf3b": 1,
+        "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 3,
+        "7d414a5e2fa11141539fdfcdb49e5a2104a43cf5": 2,
+        "8652a986b831b750af0fe3f320c23c9feed0afd9": 1,
+        "9eefe80ff4571c533b9fc3bdf8fdf34d628c22fa": 1,
+        "b2e58625644ed55ee4d98fefda9f4d032602f69b": 1,
+        "bad2323a047391254059cd9b55b720da5d60f794": 1,
+        "c22cdc15f8bd2ed3e1e24e38a6133943ee78c172": 1,
+        "caa1610b87681ccb3affca87ce50c65279190dbd": 1,
+        "d011fed2dadd8870ee8352bac7e45926dd064da5": 1,
+        "dfc575f1d3fac921b0032423c96a0f851695fec4": 1,
+        "e14550968cc9bde125a97e058467fe3f8479217b": 1,
+        "f168e19983ea1cd1ef0cd69ab03a81e28e04b3f7": 1,
+        "f9a4a955d725b75722337fd7ed8725af095101d8": 2
+      }
+    },
+    "plugins/zcode-token-usage-statusbar/extension-view-perf-models.js": {
+      "font-size-raw": {
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 2,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 2,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 1
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      }
+    },
+    "plugins/zcode-token-usage-statusbar/extension-view-perf-overview.js": {
+      "font-size-raw": {
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 2,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 2,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 3,
+        "ea096cd612dbbde831b9998c35c0acc1103e8dd0": 1
+      }
+    },
+    "plugins/zcode-token-usage-statusbar/extension-view-perf.js": {
+      "font-size-raw": {
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 3,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 3,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 2
+      }
+    },
+    "src/mobile/20-overlay-loader.js": {
+      "root-selector": {
+        "a0c9f1881c11b9d13401cd050d4f8c81a572fc52": 3
+      }
+    },
+    "src/mobile/40-fallback-ui.js": {
+      "z-index-raw-high": {
+        "23104903ae1362e001ba5bb0c304b13ed0900c32": 1,
+        "6222210ba0c4514b4813d3a623a57016345a3038": 1
+      }
+    },
+    "src/overlay/00-boot-state-i18n.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 5
+      },
+      "raw-color": {
+        "3aa1bc3cb45dfee32be72791fce4e5a324689b11": 1,
+        "55e6e5dc0dc7d04c9cb73fda23d53467acc29a30": 1,
+        "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 3,
+        "e1fc818a44491db82ed64fe34145548c2445786e": 3,
+        "ff2bcd120b23532167745438567b97e9503f5f13": 1
+      }
+    },
+    "src/overlay/01-git-and-doc-tooltips.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 23
+      },
+      "raw-color": {
+        "0b41f8ede99d4e5538b9178c568c3c8605ec67fb": 1,
+        "0b665fc6ec40fff500dc0a41d0e51b86c79bf18d": 2,
+        "10dbf0a2ac505d00ef65e51ed2ce593cb84f78a0": 1,
+        "16a9dbe07c4f2d122a75388ba7726d63f939abbf": 2,
+        "187ed2c211f12181a78c2834e41637dad7700e5b": 1,
+        "287fd7a75d4c8b3fc5a0fb806d21fa3f0ae3aa2e": 5,
+        "2b2bd8e53a4562992d77de3b4004bc098d891764": 2,
+        "374e5fd78e4f1b8633b2331f1c852f0b45327914": 3,
+        "37652fc7a253ddd65bc3d98c30c286c94144d67d": 1,
+        "39148cf3d5770084f8cdea14592014e575dfb679": 1,
+        "3f558fc707035eede9dd317a9fcd98b1fb07af96": 1,
+        "41127a820d8b87a8ddef279f3f71aadb882aa30b": 1,
+        "42c566a845bcee55357bbcbb26bb11f1118ecc53": 1,
+        "450e00aa57ad2fbde950dd39ce22357712f844f3": 1,
+        "539eb66d432689da8f3c47648b8a3e1144bc8928": 1,
+        "58cbfd37eeb026486415abed246f6037bb5d1b13": 2,
+        "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 2,
+        "5d97657243a631ec75aa06d33e145984e190efb5": 1,
+        "60d63bc3a382a9e5566477854cca920e97946999": 1,
+        "62c1f970db4e9b7cbaa4915b1e4737dc02ac956b": 1,
+        "6abbbe93871b824ed89d28e445be607c2df6e5bb": 1,
+        "70ffd09738334d835e128270faeb8c0bff28d547": 1,
+        "759b43c96b7b898debc84e9e02d9b15bcf523e45": 4,
+        "76ccee6f59c4005fd4859401239f1898b9297e5c": 6,
+        "7722fe518af2cbeec607f52b0c7ee662f0ee365c": 3,
+        "7d57025c99381f7f20a007b97faa326687880718": 1,
+        "8162ea61d874e0d6a69027acb832e045ce37d79b": 1,
+        "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 1,
+        "87abfd4d28f14a776a22e62d7e7b0d88f3f0cd7c": 1,
+        "8adbcf0722db3238c6ddd87091f0072e773cd4ad": 7,
+        "a5f00221c32b0786b777491ff81cf847d35e5d97": 3,
+        "b17c5f02051fe12ef65e7db71fe1c04eba64c6a0": 1,
+        "b29a54f47660dcd161fa0aacee747990e28b5512": 1,
+        "b329798db158e00e3bc571c6e655d64bb8395dda": 1,
+        "ddb2ac2092d3f412623ba4cdd997bfe356fd4d34": 2,
+        "def3340fc8444dc57084a0b76918a9fb428ebd49": 1,
+        "e448a760c139f423d65684d31a02ed86acc17ae0": 1,
+        "e6c8db8c96e97cd10d54893696f1bc63b5ce6768": 1,
+        "e963b8704ba9725e7918e93834ad8bcdd7acd2d0": 2,
+        "ebea4af9e81107678fed41fca851a0025ce5c509": 1,
+        "ecbea467d5bd6669b41c312dc34cbfb6b235a871": 1,
+        "eced2e70d4403965c1c19701c16dd89740e00d0c": 2,
+        "fe2ecd8a2ffdc62ff9bf9048f2992e7c1fd1a479": 1
+      },
+      "z-index-raw-high": {
+        "1ebd8610c1e56ab945e47b69ef33f80cf667dfc3": 2,
+        "23104903ae1362e001ba5bb0c304b13ed0900c32": 3
+      }
+    },
+    "src/overlay/02-store-bridge-and-speed-v2.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
+      },
+      "raw-color": {
+        "0c9550fb29e7a1628ccb656bade3829a75f6b25a": 1,
+        "143efa478284e1701b34c7677ae3a2cb3b148277": 1,
+        "1bf0a45e4c6555378c11f30de6cfddaedd22b318": 1,
+        "41458c129bdecce7c3d0370befd81c58b5a15c83": 1,
+        "635e06015fb8022101cc2dad2977e0986dfc3c1c": 1,
+        "828f51f70f6ab935760dcad7a267e7e3a4e4e781": 1,
+        "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 1,
+        "94f14dbf542b69371ce9cf9e709c6099de2432b0": 1,
+        "e03799d8d2dfdedfc81b49e5d4da471edc6a330a": 1,
+        "eae3545a317b5f44c0853b3163f08b2895d1068b": 1
+      }
+    },
+    "src/overlay/03-deterministic-turns-and-verbs.js": {
+      "raw-color": {
+        "038cdead7f59e7f965e2df1cbd0c43e0493d48d4": 2,
+        "6de08b2e6b6d596cbcb6fffc56957a9ab2b3d44e": 1,
+        "c31a52424f710bb4801f4a7e19939320fd063794": 2,
+        "e88619361c3d58f7fbfce807c31504afe8475539": 1
+      },
+      "z-index-raw-high": {
+        "6222210ba0c4514b4813d3a623a57016345a3038": 1
+      }
+    },
+    "src/overlay/04-status-rotator-data.js": {
+      "raw-color": {
+        "089d7d6b3a8fdc0c01aece4a96f627990577a8db": 1,
+        "0a075929f12c4028c8a67b118244f10d8dc260ce": 1,
+        "1182dabccec0eace412ce964d48a98f55e4ed48a": 1,
+        "124f6e5d49e891e2a1bb0ca08bb34902a21a29e9": 1,
+        "1805eab831679577f4a2ddb12d5142a7cd2a9a2f": 1,
+        "1ca66cea25328f23b6d34220d69403cff3e5673c": 1,
+        "1ced0c8daf26483cce5d2912370eb1000b59aa47": 1,
+        "2a47a083f5697c0884c1bd93779cf6cf5e5de433": 1,
+        "2c858f93196fd83ae1a14c22d0a194f9853a08d1": 1,
+        "3b44d3d84ecb3091dae67d0e80c233d55ee538ab": 2,
+        "3e6534ef20c0b21225c07710a69891470876a8e5": 1,
+        "400ed104568455574a56bc90bd10689f21ed735f": 1,
+        "4383b28b72903a15df1e2223e7b168a855e41c7f": 1,
+        "4b56899b1d4080ee04f8577db60d384f43533582": 2,
+        "4c87aba2a44ebf0477f433ffe837c3c22061a750": 1,
+        "4f4ea85769ab7cdabac46029e12d13d28426657a": 2,
+        "5637ee5ebedcb5a7ebb8c4699b4853cb1106f048": 2,
+        "5a59dbf2d012a2b25319eff04121d87a16b8bc7d": 1,
+        "5cf3862694616c976b52e3b9366dd05eb5e64d44": 1,
+        "691c17861e6cd6271c23010129617c322a451cc4": 1,
+        "6f36e94c69028aa46f3e8e545db151d828b3c2bb": 1,
+        "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 2,
+        "8a08587ac98d82338eb450a6e8f683028d47380f": 1,
+        "930f00c05c51585eca5b53d5f5e2129d83177056": 1,
+        "954e34ef47de903bcd2804f0acf209d5671092bb": 1,
+        "99fdb6224b2d331ab45b1af078dd43c5d2032f0c": 1,
+        "9a9abe6cbccb24b06fe022049800708a1131cfe1": 1,
+        "a8933b4a8f67d6f5fa02eea7d4a202bfd6912fc4": 1,
+        "abbec05b1332cd563640c12d41fac1ba72422e3e": 1,
+        "ada1ffeb1d76c0723e98bea334a716e076b5df31": 1,
+        "b525a8a6df279cd861024369f1d4eaa5fb58e889": 1,
+        "b99e2a049d7399514c06e4d9cd1ee1259a438269": 1,
+        "bb78a8e24be66e0d7cea76398c38a6fb6fd25ef0": 1,
+        "c524e9730238ae4883100e74dabce4c3168d5eb4": 1,
+        "cb63885e41f923e93992e6f76be5a16baff0e6ee": 3,
+        "da1f07b6e5725612956f5e2de97b229b5aacd7c8": 1,
+        "def3340fc8444dc57084a0b76918a9fb428ebd49": 2,
+        "e2355a1976aaf4ad10cb75c31f14b0142a0d04ed": 1,
+        "e51e216456e80afe6e5bd8cea5b0ae6aa1e92ecd": 1,
+        "e6539e96a65e7a53040dadd8e5dc219a44a3ad41": 1,
+        "ea122f88e4c6cb68a092ac2ad862969c419e9af4": 1,
+        "ebc48ed5f2c62d7139ba0e37c3662c1f7f49af5c": 1,
+        "ec611250afab7fb668bccd3a142e6afd6e4b575c": 1,
+        "ede2d73fff3322f356db9cb78a7f6c3770d49016": 1,
+        "f01b1bd36f3e9a080a63478d173eddb3bddc9cb5": 1,
+        "f6d11aba80504e7988b23ec1695ec5a37bde1a94": 1,
+        "fd82e04dea6c81e120dc2e96b01f0231f89e9d85": 1,
+        "fda444b602ba9a61db327bc50c62a49b6f473333": 1
+      }
+    },
+    "src/overlay/05-perf-hud-ui.js": {
+      "z-index-raw-high": {
+        "6222210ba0c4514b4813d3a623a57016345a3038": 1
+      }
+    },
+    "src/overlay/05-perf-observe.js": {
+      "raw-color": {
+        "250ccc72930d89515157fbc4af80da30db03db38": 1,
+        "25999e480edae570824ebc6c2c442c63050b8ed4": 1,
+        "3794dbfaa408ae5fde702f889c347626d6967aae": 1,
+        "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 3,
+        "b2b9ec989dc85955923e988e4595290c4dac9732": 2,
+        "e1fc818a44491db82ed64fe34145548c2445786e": 2,
+        "ff2bcd120b23532167745438567b97e9503f5f13": 2
+      }
+    },
+    "src/overlay/05-project-open-folder.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      }
+    },
+    "src/overlay/05-resmon-registry.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      }
+    },
+    "src/overlay/05-resmon-report.js": {
+      "font-size-raw": {
+        "017359b6b9ef1885ba206bc458029097ce886968": 1,
+        "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 1,
+        "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 1
+      }
+    },
+    "src/overlay/05-resmon-settings.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 3
+      },
+      "raw-color": {
+        "25999e480edae570824ebc6c2c442c63050b8ed4": 1,
+        "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 2,
+        "d8e5c360d4f947b78f67e730d8a1af1164a99354": 1,
+        "e1fc818a44491db82ed64fe34145548c2445786e": 2,
+        "ff2bcd120b23532167745438567b97e9503f5f13": 1
+      }
+    },
+    "src/overlay/05-resmon-tooltip.js": {
+      "font-size-raw": {
+        "a6858c5f6d05c5a04c3a88dcb4dd4b3fcff47630": 1
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
+      },
+      "raw-color": {
+        "07a3e8f8aaa7f691ab9025fbc5c6ae1fcfb6dce7": 1,
+        "277c1c96612febf79ffbb8dfc31cc4588243d726": 2,
+        "2ccfb2d2873ecf5ac91d460e44405335b0531b0a": 3,
+        "455154c7195876d04886a8e73eb0aee8e01b679e": 4,
+        "6b2455d9d1775b202fcec96f5fce5f39dbb5f5d7": 6,
+        "7ec98b107950a88263bd73be4964f39990507d24": 3,
+        "9aa95e30d590f2014278f8aa1ef43555f64b5db8": 2,
+        "a32d63a602ae39996a532d11b9d7010f95b6cfa3": 2,
+        "b2c69f1ebf19fd4f3ad5fe6f33abe72258b25e45": 1,
+        "b50cf1fa54c5842975a3064e69c65e75024e56c6": 1,
+        "b548f68646daad75e0db9cbc863b105e73f4e40d": 1,
+        "ceb969ef1136b4ce740677806c16de095823757e": 1,
+        "e4e24f06af9c488cfeac85d7f26f5f9c1a156893": 1
+      }
+    },
+    "src/overlay/05-resmon-topbar.js": {
+      "raw-color": {
+        "07a3e8f8aaa7f691ab9025fbc5c6ae1fcfb6dce7": 2,
+        "277c1c96612febf79ffbb8dfc31cc4588243d726": 1,
+        "2acb4d7ec024c3f67dde99b98f2531eda145fd66": 1,
+        "2ccfb2d2873ecf5ac91d460e44405335b0531b0a": 1,
+        "455154c7195876d04886a8e73eb0aee8e01b679e": 1,
+        "6b2455d9d1775b202fcec96f5fce5f39dbb5f5d7": 1,
+        "7ec98b107950a88263bd73be4964f39990507d24": 1,
+        "9aa95e30d590f2014278f8aa1ef43555f64b5db8": 1,
+        "a32d63a602ae39996a532d11b9d7010f95b6cfa3": 1,
+        "b2c69f1ebf19fd4f3ad5fe6f33abe72258b25e45": 1,
+        "b50cf1fa54c5842975a3064e69c65e75024e56c6": 1,
+        "ba6bf88e37f185ffd803d7586abda3979483f083": 1,
+        "ceb969ef1136b4ce740677806c16de095823757e": 1,
+        "eafac3cc27af681c85bcbd8750a2ca24bf8a9d38": 1
+      },
+      "z-index-raw-high": {
+        "4b7d3e31733cea73266618354e711f4ee2496381": 1
+      }
+    },
+    "src/overlay/05-status-rotator-runtime.js": {
+      "font-size-raw": {
+        "00fdaed7f735ee53380609a6b16e001ab0334086": 1,
+        "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 2,
+        "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 2
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      },
+      "raw-color": {
+        "01305cbc806704008f3e1112b36b338e89ece050": 1,
+        "1805eab831679577f4a2ddb12d5142a7cd2a9a2f": 3,
+        "320b4683e3bf3161e21df96b0468d668eef2197f": 1,
+        "3aa1bc3cb45dfee32be72791fce4e5a324689b11": 1,
+        "3b44d3d84ecb3091dae67d0e80c233d55ee538ab": 1,
+        "41458c129bdecce7c3d0370befd81c58b5a15c83": 1,
+        "4854fe35612c513fca6c67217bc6d8fe6b499588": 1,
+        "4f4ea85769ab7cdabac46029e12d13d28426657a": 1,
+        "691c17861e6cd6271c23010129617c322a451cc4": 3,
+        "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 1,
+        "954e34ef47de903bcd2804f0acf209d5671092bb": 3,
+        "ab0dc007d34191d7717debf3763d83b6c25cc9eb": 1,
+        "ada1ffeb1d76c0723e98bea334a716e076b5df31": 1,
+        "c0cc26d3d6bd48d1fea208444176c04cd25a63dd": 1,
+        "e51e216456e80afe6e5bd8cea5b0ae6aa1e92ecd": 3,
+        "e6539e96a65e7a53040dadd8e5dc219a44a3ad41": 1,
+        "eb0b65ba7f0cb9d33825c9f20dc39ac37f896464": 1,
+        "ec611250afab7fb668bccd3a142e6afd6e4b575c": 1,
+        "f6d11aba80504e7988b23ec1695ec5a37bde1a94": 3
+      },
+      "z-index-raw-high": {
+        "23104903ae1362e001ba5bb0c304b13ed0900c32": 2,
+        "6222210ba0c4514b4813d3a623a57016345a3038": 1
+      }
+    },
+    "src/overlay/06-instance-dom-and-styles.js": {
+      "font-size-raw": {
+        "017359b6b9ef1885ba206bc458029097ce886968": 2,
+        "078fd014f36d06b178555f82ebcd12535d7cdc24": 2,
+        "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 7,
+        "453d8f46e6dff0314fc2927147f46c1e847b7ac7": 1,
+        "4d03602b0b419a049b1f3a75a1f5b5041cf21d08": 1,
+        "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 1,
+        "884baa331e35b74f067a74f25bef9ad76f21cfe1": 1,
+        "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 6,
+        "a6858c5f6d05c5a04c3a88dcb4dd4b3fcff47630": 1,
+        "a89704dac3b110f95081fb6701eda2d32bcfd169": 1,
+        "afc4e317753b6207b32ad234201ac84e2683e62b": 1,
+        "b95533ceaca6efabbd737dda5e2dd434dbca713b": 4,
+        "bb95fe1c16d4c0f02f7875bca53fcbb2bdcbd424": 1,
+        "d96a82b130f6f4c46c2a677786e297c44a138090": 1
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 9
+      },
+      "raw-color": {
+        "01305cbc806704008f3e1112b36b338e89ece050": 2,
+        "0238a5930ed5bf4ad26a46084b77fc850810dbac": 2,
+        "03270500b1402933547803f10f9cfbe406a2d35c": 1,
+        "05e2d7e64e4469a709994b7d89e6a96a96a6b8a0": 4,
+        "0b41f8ede99d4e5538b9178c568c3c8605ec67fb": 2,
+        "0b665fc6ec40fff500dc0a41d0e51b86c79bf18d": 4,
+        "10045c9fe4a8f623a390757fb4bc927c466f38b0": 1,
+        "10dbf0a2ac505d00ef65e51ed2ce593cb84f78a0": 2,
+        "11bd7df8456456f9965c764e15a42551606e5607": 1,
+        "132fa9b80d20e7e12f34662c5c7712b6445acdd7": 1,
+        "1333ad35270dc0684bc1c3f5100b8b04380e81fd": 1,
+        "13ec49d05a3433b029e494c826b4c264b9d14bf6": 5,
+        "15625542a51155038d50b68fff3096a000abc90a": 2,
+        "15b05d004bbd72fa2a72c64c89b8fdf35afad370": 1,
+        "16a553f07d264048ab5f63e1b3ab0b25b7cf4f96": 2,
+        "16a9dbe07c4f2d122a75388ba7726d63f939abbf": 6,
+        "196c32f3afa95f3b3e31401fefbfce6c35f148b0": 2,
+        "1a59a97dd37ef2b115db9c4115adee78647b9b8d": 1,
+        "1a71a36ce54b515ab8e0678ec38c9a45dc2f8f44": 1,
+        "1ab13747ba38685d5712a3c6eea39cb787dbfadd": 3,
+        "1abfeaae0efe86f55fc6c93d9281562d0335cddf": 1,
+        "1bf0a45e4c6555378c11f30de6cfddaedd22b318": 1,
+        "1c05c5e696814da13b0373199d6eadf9feeda4c6": 1,
+        "1d8716ae22fa84ab74d1b4d41ec25d3c6eb0d37f": 8,
+        "21aa772755609c00ce80460636710768b0bd8c6e": 1,
+        "23415f4224b3c79b01388c2ce78395bd6dc544e9": 2,
+        "2374808dc5f35bcef0925f15cce3033b8e2fbfb7": 1,
+        "23efe102e9af519e4aff1591cb39924a3c037ff9": 2,
+        "260629aa0e3f5b09f7bbcff4d005806fdae92487": 4,
+        "2c9b5dfd44cb89a08cd5d045115c85a09cd0f3ee": 1,
+        "2d4c9f3cedff463de030c94b8ac88467857dd80c": 5,
+        "2fe82618e0b745c35936cbc4f82c69603ec4a62b": 1,
+        "320b4683e3bf3161e21df96b0468d668eef2197f": 4,
+        "32e3cd3d55868ed17a411b70079b949e4c07fe3b": 1,
+        "372faeeae7b1eb197941dd20b97df11b09ef3693": 1,
+        "3aa1bc3cb45dfee32be72791fce4e5a324689b11": 3,
+        "3b217ac4b15624348089e8590dd62e6b5c920b02": 1,
+        "3f8ba5801fc839a08f082df917fc7809c5e4f275": 6,
+        "419a02d5b9858d817ed2270a915ffbe357fc54de": 1,
+        "445ab67a0c521050929ec2c0bec047e01c2b3e96": 2,
+        "450e00aa57ad2fbde950dd39ce22357712f844f3": 2,
+        "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739": 5,
+        "479a6f1c4d2711caf87fa0e9cbde7a82a61dbed9": 1,
+        "47bd8eb72428b9f4befd4aea9dd0912b612422bc": 1,
+        "489f7f050540caf0ca4a29f093e55ed46ec345b8": 1,
+        "494e7cb19202f9f3debe15aa1930e7524a28611f": 2,
+        "49ac12ad18b6b011aa8093c8bf962cfe87490316": 3,
+        "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 3,
+        "52742fcdb42198beec559aba03829179352049e2": 1,
+        "533efc55422dc734bd1f6921c5d8ff00cdcc03ed": 1,
+        "55b07b3139513619f824e7611b37acc598bbaebe": 1,
+        "55bc35b937f7c2d0707dc1297b963a0ec2013ed6": 1,
+        "58cbfd37eeb026486415abed246f6037bb5d1b13": 5,
+        "591b566ec6b6ff07dda2ea403ae1d3e43f2a173a": 1,
+        "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 14,
+        "5b08f2852d625c75d9373e07d4887cc45acd8da4": 9,
+        "5c418ee2be5564d20180c5356bbb821762169f29": 4,
+        "5c56ec99c0620b61bc0d9dee8d207db7bd46902f": 6,
+        "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 4,
+        "62a7d113d38adad75d4103c7bfb71d984cc54819": 1,
+        "653b32fe7d32e49e654237ce048e2ab5581dccd7": 2,
+        "65442610fa9200c9b9811f38acf5efe9e3894fe2": 1,
+        "66220d591048f4f721a1936697017f809338c54c": 1,
+        "66e5a872b64e3ccb8b0d24c0c9655d90678b0729": 7,
+        "6838b3a7d1209f9f819a23f7baf76178dcf364ab": 1,
+        "6949dc0a6851df6c5163223ea1422c95e339987e": 2,
+        "6a3f06807860dfe9ca298b26f461a5a5659682ea": 1,
+        "6b8343a0a97c810a19e3084eec7019ee9e5bebc4": 1,
+        "6c4bb0e67459a0e6a9880aa93ffbd8f17a5d4ae5": 3,
+        "6cbc180c90db4910fe18ffb8767fd10768308f29": 2,
+        "709a7af360f7db96ce7f901dda62ca95abcfad7b": 2,
+        "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 4,
+        "70ffd09738334d835e128270faeb8c0bff28d547": 5,
+        "7538962bff046fd30cc9ac76f0f6da52eae5ea89": 2,
+        "7722fe518af2cbeec607f52b0c7ee662f0ee365c": 7,
+        "7787dde60d41c7ef61d9949604b17c5ed6d71540": 4,
+        "8304ac5e241023aee502a1f10d7e1b83a65a770b": 1,
+        "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 10,
+        "87abfd4d28f14a776a22e62d7e7b0d88f3f0cd7c": 2,
+        "881ad5e66f6feec1c0362ada9908e71fe54a87a2": 4,
+        "8aed097ad0695b27e2f0d030aab8a6f7e6d06224": 4,
+        "8afb4dc9ad05aed330dd44bcf6a995449314c3c6": 7,
+        "8dfa68cbc6988339fdb8de7dfa6379477f736c6a": 1,
+        "8ea0f048be96b21517edf39684352c91099d46c2": 1,
+        "8f68f15d82f226a4f5ae9c3a5e27ed98429c46d8": 1,
+        "918b2f9acfc5d1a4572235f262b206cbf356ffbb": 1,
+        "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 6,
+        "92a6034b8c3e72af85ee1479bff8261e0afa4aac": 1,
+        "94f14dbf542b69371ce9cf9e709c6099de2432b0": 1,
+        "95b9a9a60dc0ca48e485ceae589a11374f677352": 1,
+        "96e0c8a2cd7517a38a06e091935c49e6f9627545": 1,
+        "998a1b68b7b364de7e3594d69e12a50bb314d703": 2,
+        "9a65e7ecf0c71459a1945a6de0fade4d8315fdd9": 1,
+        "9acf86e9a66c0e4da47735fe6c05782eabdeadfc": 2,
+        "9ecbbe1cbe4a9eb456ec75c58c36e9110b8fcddc": 4,
+        "a1faba0fbf83c1c43034c3111af3a340f73b8419": 2,
+        "a2a878997cdd70f651ea5f6af8f8052a1f2c4419": 1,
+        "a54ebbfb9959a5dd0518dec9ede07188049a0265": 1,
+        "aa7a785fdabd8220513774ae682f49c6556c8187": 1,
+        "ab0dc007d34191d7717debf3763d83b6c25cc9eb": 1,
+        "ab201dabfb4a5851213f87bd4e751c01af9ecf88": 2,
+        "b17c5f02051fe12ef65e7db71fe1c04eba64c6a0": 5,
+        "b29a54f47660dcd161fa0aacee747990e28b5512": 4,
+        "b329798db158e00e3bc571c6e655d64bb8395dda": 4,
+        "b57f9f00a37caf3d483cdcb5f1a9f3517cf1e216": 1,
+        "bcff41e7fb42ccb22717c6ecf18920cfb76da6db": 1,
+        "c0cc26d3d6bd48d1fea208444176c04cd25a63dd": 1,
+        "c55fe4155659f2330640835250629b2cb8f06f0c": 5,
+        "ca55fc66050464c457b87db8dcd0ed42423d4e06": 1,
+        "cc7c7759a4fd792d0861851835facb0b0a0e4a0e": 3,
+        "cddb9e545634af0f52c92afb74852c8d7147056f": 1,
+        "ce2d6e6076fb1c1aaea8d158c31032cd264e0db4": 1,
+        "ce450e1a9dac68feee7eace9f1bad004006de819": 1,
+        "d06e3e5bb80f748bea302a3f7ee5942958a8de29": 1,
+        "d0ea87d2347319375dafb750b1a6619118f50329": 5,
+        "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75": 3,
+        "d935fa926025f944b6ac12afe07fb2b63f75e76c": 1,
+        "d98c22b0b056200337a789dae33820c68ace01c7": 5,
+        "da4ee02a4bbce962c61d983ff4775c8605884dd6": 2,
+        "dbeec96c5150d0cfa18568c0ffc6f8251756d12a": 2,
+        "dccc6e585ab9fb430ead3cf23ad78ea0963bbb26": 2,
+        "def3340fc8444dc57084a0b76918a9fb428ebd49": 5,
+        "dfc575f1d3fac921b0032423c96a0f851695fec4": 3,
+        "e03a685aa4d4690aab525bfb01f51db4f6d22148": 1,
+        "e1fc818a44491db82ed64fe34145548c2445786e": 2,
+        "e448a760c139f423d65684d31a02ed86acc17ae0": 7,
+        "e65ebe67ea49375c0157765b5e986dfa33664d87": 2,
+        "e759658ff8e10d895e27d8835eaff289c3185302": 3,
+        "e82dccad795b03eeb1e0e5bcea158477e90989e1": 7,
+        "e8e2f0eccab8a5f9180dc08442484dce7004eccc": 1,
+        "e97a09fc1b1a68b74e7d8fdd73536aa11a669691": 1,
+        "eced2e70d4403965c1c19701c16dd89740e00d0c": 8,
+        "ed6652b2daf3c643a274190897fc494944852c9e": 7,
+        "ed899c7d8808f280d51772cb9e93886751b0d209": 1,
+        "ef6247302022ac615ea9335820d7358725e1dc22": 1,
+        "f76627e479bbf492591fcfadae7070dfa7ab63ad": 1,
+        "f8154dcef61a247baaaf89baa6f55da6f9fd5a71": 1,
+        "fe2ecd8a2ffdc62ff9bf9048f2992e7c1fd1a479": 1
+      },
+      "z-index-raw-high": {
+        "23104903ae1362e001ba5bb0c304b13ed0900c32": 3,
+        "4b7d3e31733cea73266618354e711f4ee2496381": 1,
+        "6222210ba0c4514b4813d3a623a57016345a3038": 5
+      }
+    },
+    "src/overlay/07-instance-render-and-tips.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
+      },
+      "raw-color": {
+        "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 1,
+        "5c418ee2be5564d20180c5356bbb821762169f29": 1,
+        "7787dde60d41c7ef61d9949604b17c5ed6d71540": 1,
+        "881ad5e66f6feec1c0362ada9908e71fe54a87a2": 2
+      }
+    },
+    "src/overlay/08-instance-bridge-and-subrate.js": {
+      "raw-color": {
+        "f4549d10e18c5e2e1cc7f9cc3ed2151abc25f939": 3
+      }
+    },
+    "src/overlay/09-instance-settings-and-notes.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
+      },
+      "raw-color": {
+        "1a876223e1fec6e6e0c6ac4a1ec145b257c561ba": 1,
+        "7b723eab4364650c1c6a933092d917fa7d4e3358": 2,
+        "d3442dc11f7c1448e9a59ce8b19ed1226398a969": 1
+      },
+      "root-selector": {
+        "189d16c00dd43194b082d7df79adefcc40cda4b1": 1
+      }
+    },
+    "src/overlay/10-instance-subpanel-and-composer.js": {
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      },
+      "raw-color": {
+        "5051bec2906c347d6b7d3b4e16e6709025e2c7a5": 4
+      }
+    },
+    "src/overlay/11-instance-toolbar-chips.js": {
+      "font-size-raw": {
+        "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 1
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 10
+      },
+      "root-selector": {
+        "189d16c00dd43194b082d7df79adefcc40cda4b1": 3,
+        "a0c9f1881c11b9d13401cd050d4f8c81a572fc52": 3
+      }
+    },
+    "src/overlay/12-instance-mount-and-boot.js": {
+      "raw-color": {
+        "1a876223e1fec6e6e0c6ac4a1ec145b257c561ba": 1
+      }
+    },
+    "wb-overlay.cjs": {
+      "font-size-raw": {
+        "017359b6b9ef1885ba206bc458029097ce886968": 3,
+        "1131ac3f7f351837240fbf1e5adec910dee1c16f": 1,
+        "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 5,
+        "328e445764b573c007cde352927ad2712246ce8b": 4,
+        "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 7,
+        "5de493a92bb7c3b26720adba7810aa6916ffe281": 1,
+        "6355772f9ec4933b87d75a29ea23c0999aefa036": 1,
+        "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 4,
+        "a28312425facd8cfa64efe7b3ba113101d55e77b": 1,
+        "a89704dac3b110f95081fb6701eda2d32bcfd169": 1,
+        "bb23a141514ced7627ef58c12c484d27a38e05de": 1,
+        "fe3520abbd66b85c55f3111a9072913970b7fb93": 13
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 11
+      },
+      "raw-color": {
+        "02620a29dee2c74820ade2248dfe531b165c4095": 1,
+        "0a7172a533a319e267c1f4836df5256ff46d915c": 5,
+        "0ac18ef3504c5d75239aedd3b1db5438e9d4537b": 1,
+        "0f2e1e73bab6b86e6197ba324b7e03dba3c089ab": 2,
+        "13ec49d05a3433b029e494c826b4c264b9d14bf6": 1,
+        "14955bdda4356a63183d1de7b7076a498b2fa346": 4,
+        "181f3008dfcfc3bf3cf43812c24163d9f9e888c5": 1,
+        "1bf0a45e4c6555378c11f30de6cfddaedd22b318": 4,
+        "1c05c5e696814da13b0373199d6eadf9feeda4c6": 3,
+        "1f06259fdb667567c94ba9d8f639b5b40a03ea74": 2,
+        "20c887f00e040350218b70bb171b1a833fb1b051": 2,
+        "2acf5bd485ec248ef275dc74637825530a4df1ed": 1,
+        "2b984637010f390a51d3d527f503d61b48891e84": 1,
+        "2fe82618e0b745c35936cbc4f82c69603ec4a62b": 1,
+        "32e3cd3d55868ed17a411b70079b949e4c07fe3b": 1,
+        "3ad074945518aadb92e3f585370a35dfba50b0b1": 1,
+        "450e00aa57ad2fbde950dd39ce22357712f844f3": 2,
+        "457d468b20d44b35f4a70b450e735ae2ecb92828": 1,
+        "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739": 3,
+        "4939c6f47ce3e48716af4020badf14202724035f": 6,
+        "49ac12ad18b6b011aa8093c8bf962cfe87490316": 2,
+        "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 2,
+        "4ba17d7de0cb07fdbc6af346c4754a540076c20a": 1,
+        "4bab58cdc530ad132ea1e4f0e537e667c556083a": 1,
+        "52742fcdb42198beec559aba03829179352049e2": 7,
+        "5949787b578c5a8a5d27d268aadbfada08e3343a": 3,
+        "5a6e3d0e19feaba6b4b83da0487e6328bfb4d840": 2,
+        "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 1,
+        "63c37f07abcfb2a85e251680b14fc4f0a183b109": 4,
+        "6503c8389a9868b39e1b1988a7689f166884db0f": 1,
+        "65442610fa9200c9b9811f38acf5efe9e3894fe2": 1,
+        "6715f1b08514dcd43769bd7254a69bf3126f335d": 2,
+        "69404b7773198c84aaffa5f89bf67a8cf5f237dd": 2,
+        "6949dc0a6851df6c5163223ea1422c95e339987e": 13,
+        "6f72280714f178ab8ee55f3338d062f13870a5ae": 2,
+        "7722fe518af2cbeec607f52b0c7ee662f0ee365c": 2,
+        "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 3,
+        "85d97329ca164341b59f3961eaf09f23d39ce92e": 1,
+        "881ad5e66f6feec1c0362ada9908e71fe54a87a2": 4,
+        "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 2,
+        "94f14dbf542b69371ce9cf9e709c6099de2432b0": 1,
+        "95b9a9a60dc0ca48e485ceae589a11374f677352": 1,
+        "a13e573b1330ad8f796826ed2ff28fec0d981aa9": 1,
+        "a98beb12d5c13bdccbc62e4025fe7b76ea02730d": 2,
+        "ab0dc007d34191d7717debf3763d83b6c25cc9eb": 1,
+        "b329798db158e00e3bc571c6e655d64bb8395dda": 1,
+        "b4c362afe47c4e9ce12b35db85b2f4fe225e4772": 1,
+        "b56eec5e22f41c1309761bd3d4c5a5ee4ac147df": 2,
+        "c0c23c58b3809b3f3d35afa092109360f1f8e959": 1,
+        "c3c377f5e88ade7cb920772377898192f60ecaac": 1,
+        "c55fe4155659f2330640835250629b2cb8f06f0c": 2,
+        "cb7a7da82a3a530d40843eb323313db6408a9996": 2,
+        "d37afe672a588d7612aa18d8a407eab41c6945ce": 1,
+        "d87468b56ab4bbe37b3eb716297ac65ea7693784": 1,
+        "d9be2d11b9c31fbbe4089d3b215d7b4b90a9fc95": 2,
+        "dfc575f1d3fac921b0032423c96a0f851695fec4": 3,
+        "e03799d8d2dfdedfc81b49e5d4da471edc6a330a": 5,
+        "e97a09fc1b1a68b74e7d8fdd73536aa11a669691": 1,
+        "eae3545a317b5f44c0853b3163f08b2895d1068b": 2,
+        "ed6652b2daf3c643a274190897fc494944852c9e": 2,
+        "f7d8e92ded6724110f14b99c3ad471387fb58e45": 1,
+        "fe76f9b7746752fc53b6605409f29c3e35484449": 1
+      },
+      "z-index-raw-high": {
+        "2b8fdde1c2e64e68d555ba5d4c42c5e00c83caf8": 2,
+        "4b7d3e31733cea73266618354e711f4ee2496381": 1,
+        "d37f587fe032e56bdbd9f9b99ecfa9ac07ed5ced": 1
+      }
+    }
   },
-  {
-   "fingerprint": "3aa1bc3cb45dfee32be72791fce4e5a324689b11",
-   "owner": "issue-549 (run issue-549-20261130-r1)",
-   "path": "src/overlay/05-project-icons-ui.js",
-   "reason": "picker 全屏遮罩底色（.zu-pico-ov 模态背景，.zu-mp-ov 同款视觉家族）；宿主无 scrim/overlay 语义 Token，Phase 1 ZU_TOKENS.color 未含遮罩色，登记豁免待遮罩 Token 落地后收敛",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75",
-   "owner": "issue-549 (run issue-549-20261130-r1)",
-   "path": "src/overlay/05-project-icons-ui.js",
-   "reason": "picker 卡片阴影（box-shadow rgba(0,0,0,.35)，与 06 分片 .zu-mp-modal 既有阴影同族）；ZU_TOKENS 未含阴影 Token，登记豁免待阴影 Token 落地后收敛",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "0c9550fb29e7a1628ccb656bade3829a75f6b25a",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "0d0143a6e6bf877262291383fee027d1487f5670",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具调用 / ZCode MCP 两种明细的强调色，同属业务色（区分账本来源），不并入语义 Token；消费点一律经弹框根上的 --zu-qd-accent 自定义属性引用",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "13ec49d05a3433b029e494c826b4c264b9d14bf6",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "6cbc180c90db4910fe18ffb8767fd10768308f29",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "7f4f9532407b2ffa308e1afb871423e5a6b1dd64",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "926034b381fabaaa090d5dfad0f82b6d6709aa6a",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "94f14dbf542b69371ce9cf9e709c6099de2432b0",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "ab0dc007d34191d7717debf3763d83b6c25cc9eb",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "b20081a22527f213be2a229b8718b0dbcde05662",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具调用 / ZCode MCP 两种明细的强调色，同属业务色（区分账本来源），不并入语义 Token；消费点一律经弹框根上的 --zu-qd-accent 自定义属性引用",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "eae3545a317b5f44c0853b3163f08b2895d1068b",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-core.js",
-   "reason": "工具分类色是业务色：设计系统不变量规定分类色不并入语义 Token（ui-design-system.md（git 历史）「目标与不变量」），checker 文档指明业务色字典走 exceptions 登记豁免",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "3aa1bc3cb45dfee32be72791fce4e5a324689b11",
-   "owner": "quota-usage-details（quota-usage-details.md（git 历史），feat/quota-usage-details）",
-   "path": "src/overlay/05-quota-detail-dialog.js",
-   "reason": "模态遮罩底色，与既有 .zu-mp-ov 同值；设计系统 Phase 1 尚无遮罩类 Token，Phase 3 迁移现有记录弹框的公共视觉语义时一并收敛",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "0f68ae7038d6da9c624914e52fcaba81243aa7fd",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "104477e336f433afb10de5d03504de47500705b5",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "209800c97fb7f49add3d87274d01b9dde76805da",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "24d5cc991cc438391eaff7f20960f9e64d60065d",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "75bd2cd168aa398a23ab15481cf619245f3af9d6",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "80da6f645e726331f53e4233f5ef2eb0a23dcc3b",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "95d004eceabf2e5a948275b01b75bd7f6c5c71cd",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "9d93bddccf0e2e9c449ad38c7fe4a12d963bef06",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "aa92902950119a2dbd4c3c2aad1f6f907a475f49",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "aaef9612467bd8e5d86f6b1abf609c6ac9b0218d",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "ab09695bab9fd4758b12a6a5674d438441c5657b",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "c650d7fa0a4bd6abf5a05c539de2e9946d529d10",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "e2e47ee9e34fee0e60f15d7acf769ab59b1cb568",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "ed6423ccf1533fac7a68eb70e5dc35f8bcd3ba6e",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "f24b5b297b8e4ba4488ef9693ec2b673a9ba30e3",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  },
-  {
-   "fingerprint": "f37bb974c9e4e119384e4a6ade8088096bccf67a",
-   "owner": "feat/supporters-dialog (specs/supporters.md)",
-   "path": "src/overlay/09-instance-settings-and-notes.js",
-   "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-   "rule": "raw-color"
-  }
- ],
- "files": {
-  "plugins/zcode-token-usage-statusbar/extension-view-context.js": {
-   "font-family-hardcoded": {
-    "9a0422467dfad290d9dc39e294e94febe99024fd": 2,
-    "c788c54d1d0c73acbbd107f16a7f567a87c5744a": 1
-   },
-   "font-size-raw": {
-    "0221d6681fea34b331d6f16ca9b5b68ddddf2e21": 1,
-    "328e445764b573c007cde352927ad2712246ce8b": 1,
-    "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 6,
-    "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
-    "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 5,
-    "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
-    "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
-    "b8be8d62db9a457ebef28a84391b6091ab8b2441": 12,
-    "df92e3a10f1bd9c6236de1c513cbc3abfd1abd8c": 1,
-    "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 3,
-    "fe3520abbd66b85c55f3111a9072913970b7fb93": 2
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
-   },
-   "raw-color": {
-    "0920c2d94103149ebec882373a164b3428037741": 4,
-    "0bdd5b215cfc1c1227758593d07f635cf5a21ff4": 4,
-    "1c86f36955f104798babf2fcbd1b41ac049e9828": 2,
-    "1d8716ae22fa84ab74d1b4d41ec25d3c6eb0d37f": 1,
-    "21242da49f0fafab41a3e6ed51841708ac85f25a": 1,
-    "327bca8ff41c408de5081449368bdfc94bf71ba1": 6,
-    "35af02f01bd5adc8ae92b0367052a155d7bebf3b": 1,
-    "5c59703493caebe537148098411b6ac46bcbe452": 1,
-    "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 5,
-    "7d414a5e2fa11141539fdfcdb49e5a2104a43cf5": 2,
-    "7d57025c99381f7f20a007b97faa326687880718": 1,
-    "8dfa68cbc6988339fdb8de7dfa6379477f736c6a": 1,
-    "918b2f9acfc5d1a4572235f262b206cbf356ffbb": 1,
-    "927c9e9b7d649b8e925d12580bca2b37399790c0": 1,
-    "965456f2bfdb1bc14228abde6ebb79ce60fdcb9c": 1,
-    "b2e58625644ed55ee4d98fefda9f4d032602f69b": 1,
-    "bad2323a047391254059cd9b55b720da5d60f794": 2,
-    "ca3cfa752f4a0f9c98e4c276ee2bcac6872c0bca": 2,
-    "caa1610b87681ccb3affca87ce50c65279190dbd": 2,
-    "d011fed2dadd8870ee8352bac7e45926dd064da5": 2,
-    "dfc575f1d3fac921b0032423c96a0f851695fec4": 1,
-    "e14550968cc9bde125a97e058467fe3f8479217b": 2,
-    "eba9201ea0dbefd37f55fd111e09be52aaf1bfba": 1,
-    "f9a4a955d725b75722337fd7ed8725af095101d8": 3
-   }
-  },
-  "plugins/zcode-token-usage-statusbar/extension-view-insights.js": {
-   "font-size-raw": {
-    "0221d6681fea34b331d6f16ca9b5b68ddddf2e21": 1,
-    "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 1,
-    "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 5,
-    "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
-    "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 4,
-    "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
-    "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
-    "b8be8d62db9a457ebef28a84391b6091ab8b2441": 6,
-    "df92e3a10f1bd9c6236de1c513cbc3abfd1abd8c": 2,
-    "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 2,
-    "fe3520abbd66b85c55f3111a9072913970b7fb93": 2
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
-   },
-   "raw-color": {
-    "0920c2d94103149ebec882373a164b3428037741": 4,
-    "0bdd5b215cfc1c1227758593d07f635cf5a21ff4": 2,
-    "19b4280db1a0de4334303af1867e438e17b453b7": 1,
-    "1c86f36955f104798babf2fcbd1b41ac049e9828": 2,
-    "21242da49f0fafab41a3e6ed51841708ac85f25a": 1,
-    "327bca8ff41c408de5081449368bdfc94bf71ba1": 5,
-    "35af02f01bd5adc8ae92b0367052a155d7bebf3b": 1,
-    "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 3,
-    "7d414a5e2fa11141539fdfcdb49e5a2104a43cf5": 2,
-    "8652a986b831b750af0fe3f320c23c9feed0afd9": 1,
-    "9eefe80ff4571c533b9fc3bdf8fdf34d628c22fa": 1,
-    "b2e58625644ed55ee4d98fefda9f4d032602f69b": 1,
-    "bad2323a047391254059cd9b55b720da5d60f794": 1,
-    "c22cdc15f8bd2ed3e1e24e38a6133943ee78c172": 1,
-    "caa1610b87681ccb3affca87ce50c65279190dbd": 1,
-    "d011fed2dadd8870ee8352bac7e45926dd064da5": 1,
-    "dfc575f1d3fac921b0032423c96a0f851695fec4": 1,
-    "e14550968cc9bde125a97e058467fe3f8479217b": 1,
-    "f168e19983ea1cd1ef0cd69ab03a81e28e04b3f7": 1,
-    "f9a4a955d725b75722337fd7ed8725af095101d8": 2
-   }
-  },
-  "plugins/zcode-token-usage-statusbar/extension-view-perf.js": {
-   "font-size-raw": {
-    "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 3,
-    "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
-    "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
-    "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
-    "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
-    "b8be8d62db9a457ebef28a84391b6091ab8b2441": 3,
-    "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 2
-   }
-  },
-  "src/mobile/20-overlay-loader.js": {
-   "root-selector": {
-    "a0c9f1881c11b9d13401cd050d4f8c81a572fc52": 3
-   }
-  },
-  "src/mobile/40-fallback-ui.js": {
-   "z-index-raw-high": {
-    "23104903ae1362e001ba5bb0c304b13ed0900c32": 1,
-    "6222210ba0c4514b4813d3a623a57016345a3038": 1
-   }
-  },
-  "src/overlay/00-boot-state-i18n.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 5
-   },
-   "raw-color": {
-    "3aa1bc3cb45dfee32be72791fce4e5a324689b11": 1,
-    "55e6e5dc0dc7d04c9cb73fda23d53467acc29a30": 1,
-    "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 3,
-    "e1fc818a44491db82ed64fe34145548c2445786e": 3,
-    "ff2bcd120b23532167745438567b97e9503f5f13": 1
-   }
-  },
-  "src/overlay/01-git-and-doc-tooltips.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 23
-   },
-   "raw-color": {
-    "0b41f8ede99d4e5538b9178c568c3c8605ec67fb": 1,
-    "0b665fc6ec40fff500dc0a41d0e51b86c79bf18d": 2,
-    "10dbf0a2ac505d00ef65e51ed2ce593cb84f78a0": 1,
-    "16a9dbe07c4f2d122a75388ba7726d63f939abbf": 2,
-    "187ed2c211f12181a78c2834e41637dad7700e5b": 1,
-    "287fd7a75d4c8b3fc5a0fb806d21fa3f0ae3aa2e": 5,
-    "2b2bd8e53a4562992d77de3b4004bc098d891764": 2,
-    "374e5fd78e4f1b8633b2331f1c852f0b45327914": 3,
-    "37652fc7a253ddd65bc3d98c30c286c94144d67d": 1,
-    "39148cf3d5770084f8cdea14592014e575dfb679": 1,
-    "3f558fc707035eede9dd317a9fcd98b1fb07af96": 1,
-    "41127a820d8b87a8ddef279f3f71aadb882aa30b": 1,
-    "42c566a845bcee55357bbcbb26bb11f1118ecc53": 1,
-    "450e00aa57ad2fbde950dd39ce22357712f844f3": 1,
-    "539eb66d432689da8f3c47648b8a3e1144bc8928": 1,
-    "58cbfd37eeb026486415abed246f6037bb5d1b13": 2,
-    "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 2,
-    "5d97657243a631ec75aa06d33e145984e190efb5": 1,
-    "60d63bc3a382a9e5566477854cca920e97946999": 1,
-    "62c1f970db4e9b7cbaa4915b1e4737dc02ac956b": 1,
-    "6abbbe93871b824ed89d28e445be607c2df6e5bb": 1,
-    "70ffd09738334d835e128270faeb8c0bff28d547": 1,
-    "759b43c96b7b898debc84e9e02d9b15bcf523e45": 4,
-    "76ccee6f59c4005fd4859401239f1898b9297e5c": 6,
-    "7722fe518af2cbeec607f52b0c7ee662f0ee365c": 3,
-    "7d57025c99381f7f20a007b97faa326687880718": 1,
-    "8162ea61d874e0d6a69027acb832e045ce37d79b": 1,
-    "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 1,
-    "87abfd4d28f14a776a22e62d7e7b0d88f3f0cd7c": 1,
-    "8adbcf0722db3238c6ddd87091f0072e773cd4ad": 7,
-    "a5f00221c32b0786b777491ff81cf847d35e5d97": 3,
-    "b17c5f02051fe12ef65e7db71fe1c04eba64c6a0": 1,
-    "b29a54f47660dcd161fa0aacee747990e28b5512": 1,
-    "b329798db158e00e3bc571c6e655d64bb8395dda": 1,
-    "ddb2ac2092d3f412623ba4cdd997bfe356fd4d34": 2,
-    "def3340fc8444dc57084a0b76918a9fb428ebd49": 1,
-    "e448a760c139f423d65684d31a02ed86acc17ae0": 1,
-    "e6c8db8c96e97cd10d54893696f1bc63b5ce6768": 1,
-    "e963b8704ba9725e7918e93834ad8bcdd7acd2d0": 2,
-    "ebea4af9e81107678fed41fca851a0025ce5c509": 1,
-    "ecbea467d5bd6669b41c312dc34cbfb6b235a871": 1,
-    "eced2e70d4403965c1c19701c16dd89740e00d0c": 2,
-    "fe2ecd8a2ffdc62ff9bf9048f2992e7c1fd1a479": 1
-   },
-   "z-index-raw-high": {
-    "1ebd8610c1e56ab945e47b69ef33f80cf667dfc3": 2,
-    "23104903ae1362e001ba5bb0c304b13ed0900c32": 3
-   }
-  },
-  "src/overlay/02-store-bridge-and-speed-v2.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
-   },
-   "raw-color": {
-    "0c9550fb29e7a1628ccb656bade3829a75f6b25a": 1,
-    "143efa478284e1701b34c7677ae3a2cb3b148277": 1,
-    "1bf0a45e4c6555378c11f30de6cfddaedd22b318": 1,
-    "41458c129bdecce7c3d0370befd81c58b5a15c83": 1,
-    "635e06015fb8022101cc2dad2977e0986dfc3c1c": 1,
-    "828f51f70f6ab935760dcad7a267e7e3a4e4e781": 1,
-    "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 1,
-    "94f14dbf542b69371ce9cf9e709c6099de2432b0": 1,
-    "e03799d8d2dfdedfc81b49e5d4da471edc6a330a": 1,
-    "eae3545a317b5f44c0853b3163f08b2895d1068b": 1
-   }
-  },
-  "src/overlay/03-deterministic-turns-and-verbs.js": {
-   "raw-color": {
-    "038cdead7f59e7f965e2df1cbd0c43e0493d48d4": 2,
-    "6de08b2e6b6d596cbcb6fffc56957a9ab2b3d44e": 1,
-    "c31a52424f710bb4801f4a7e19939320fd063794": 2,
-    "e88619361c3d58f7fbfce807c31504afe8475539": 1
-   },
-   "z-index-raw-high": {
-    "6222210ba0c4514b4813d3a623a57016345a3038": 1
-   }
-  },
-  "src/overlay/04-status-rotator-data.js": {
-   "raw-color": {
-    "089d7d6b3a8fdc0c01aece4a96f627990577a8db": 1,
-    "0a075929f12c4028c8a67b118244f10d8dc260ce": 1,
-    "1182dabccec0eace412ce964d48a98f55e4ed48a": 1,
-    "124f6e5d49e891e2a1bb0ca08bb34902a21a29e9": 1,
-    "1805eab831679577f4a2ddb12d5142a7cd2a9a2f": 1,
-    "1ca66cea25328f23b6d34220d69403cff3e5673c": 1,
-    "1ced0c8daf26483cce5d2912370eb1000b59aa47": 1,
-    "2a47a083f5697c0884c1bd93779cf6cf5e5de433": 1,
-    "2c858f93196fd83ae1a14c22d0a194f9853a08d1": 1,
-    "3b44d3d84ecb3091dae67d0e80c233d55ee538ab": 2,
-    "3e6534ef20c0b21225c07710a69891470876a8e5": 1,
-    "400ed104568455574a56bc90bd10689f21ed735f": 1,
-    "4383b28b72903a15df1e2223e7b168a855e41c7f": 1,
-    "4b56899b1d4080ee04f8577db60d384f43533582": 2,
-    "4c87aba2a44ebf0477f433ffe837c3c22061a750": 1,
-    "4f4ea85769ab7cdabac46029e12d13d28426657a": 2,
-    "5637ee5ebedcb5a7ebb8c4699b4853cb1106f048": 2,
-    "5a59dbf2d012a2b25319eff04121d87a16b8bc7d": 1,
-    "5cf3862694616c976b52e3b9366dd05eb5e64d44": 1,
-    "691c17861e6cd6271c23010129617c322a451cc4": 1,
-    "6f36e94c69028aa46f3e8e545db151d828b3c2bb": 1,
-    "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 2,
-    "8a08587ac98d82338eb450a6e8f683028d47380f": 1,
-    "930f00c05c51585eca5b53d5f5e2129d83177056": 1,
-    "954e34ef47de903bcd2804f0acf209d5671092bb": 1,
-    "99fdb6224b2d331ab45b1af078dd43c5d2032f0c": 1,
-    "9a9abe6cbccb24b06fe022049800708a1131cfe1": 1,
-    "a8933b4a8f67d6f5fa02eea7d4a202bfd6912fc4": 1,
-    "abbec05b1332cd563640c12d41fac1ba72422e3e": 1,
-    "ada1ffeb1d76c0723e98bea334a716e076b5df31": 1,
-    "b525a8a6df279cd861024369f1d4eaa5fb58e889": 1,
-    "b99e2a049d7399514c06e4d9cd1ee1259a438269": 1,
-    "bb78a8e24be66e0d7cea76398c38a6fb6fd25ef0": 1,
-    "c524e9730238ae4883100e74dabce4c3168d5eb4": 1,
-    "cb63885e41f923e93992e6f76be5a16baff0e6ee": 3,
-    "da1f07b6e5725612956f5e2de97b229b5aacd7c8": 1,
-    "def3340fc8444dc57084a0b76918a9fb428ebd49": 2,
-    "e2355a1976aaf4ad10cb75c31f14b0142a0d04ed": 1,
-    "e51e216456e80afe6e5bd8cea5b0ae6aa1e92ecd": 1,
-    "e6539e96a65e7a53040dadd8e5dc219a44a3ad41": 1,
-    "ea122f88e4c6cb68a092ac2ad862969c419e9af4": 1,
-    "ebc48ed5f2c62d7139ba0e37c3662c1f7f49af5c": 1,
-    "ec611250afab7fb668bccd3a142e6afd6e4b575c": 1,
-    "ede2d73fff3322f356db9cb78a7f6c3770d49016": 1,
-    "f01b1bd36f3e9a080a63478d173eddb3bddc9cb5": 1,
-    "f6d11aba80504e7988b23ec1695ec5a37bde1a94": 1,
-    "fd82e04dea6c81e120dc2e96b01f0231f89e9d85": 1,
-    "fda444b602ba9a61db327bc50c62a49b6f473333": 1
-   }
-  },
-  "src/overlay/05-perf-observe.js": {
-   "raw-color": {
-    "250ccc72930d89515157fbc4af80da30db03db38": 1,
-    "25999e480edae570824ebc6c2c442c63050b8ed4": 1,
-    "3794dbfaa408ae5fde702f889c347626d6967aae": 1,
-    "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 3,
-    "b2b9ec989dc85955923e988e4595290c4dac9732": 2,
-    "e1fc818a44491db82ed64fe34145548c2445786e": 2,
-    "ff2bcd120b23532167745438567b97e9503f5f13": 2
-   }
-  },
-  "src/overlay/05-project-open-folder.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
-   }
-  },
-  "src/overlay/05-resmon-registry.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
-   }
-  },
-  "src/overlay/05-resmon-report.js": {
-   "font-size-raw": {
-    "017359b6b9ef1885ba206bc458029097ce886968": 1,
-    "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 1,
-    "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 1
-   }
-  },
-  "src/overlay/05-resmon-settings.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 3
-   },
-   "raw-color": {
-    "25999e480edae570824ebc6c2c442c63050b8ed4": 1,
-    "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 2,
-    "d8e5c360d4f947b78f67e730d8a1af1164a99354": 1,
-    "e1fc818a44491db82ed64fe34145548c2445786e": 2,
-    "ff2bcd120b23532167745438567b97e9503f5f13": 1
-   }
-  },
-  "src/overlay/05-resmon-tooltip.js": {
-   "font-size-raw": {
-    "a6858c5f6d05c5a04c3a88dcb4dd4b3fcff47630": 1
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
-   },
-   "raw-color": {
-    "07a3e8f8aaa7f691ab9025fbc5c6ae1fcfb6dce7": 1,
-    "277c1c96612febf79ffbb8dfc31cc4588243d726": 2,
-    "2ccfb2d2873ecf5ac91d460e44405335b0531b0a": 3,
-    "455154c7195876d04886a8e73eb0aee8e01b679e": 4,
-    "6b2455d9d1775b202fcec96f5fce5f39dbb5f5d7": 6,
-    "7ec98b107950a88263bd73be4964f39990507d24": 3,
-    "9aa95e30d590f2014278f8aa1ef43555f64b5db8": 2,
-    "a32d63a602ae39996a532d11b9d7010f95b6cfa3": 2,
-    "b2c69f1ebf19fd4f3ad5fe6f33abe72258b25e45": 1,
-    "b50cf1fa54c5842975a3064e69c65e75024e56c6": 1,
-    "b548f68646daad75e0db9cbc863b105e73f4e40d": 1,
-    "ceb969ef1136b4ce740677806c16de095823757e": 1,
-    "e4e24f06af9c488cfeac85d7f26f5f9c1a156893": 1
-   }
-  },
-  "src/overlay/05-resmon-topbar.js": {
-   "raw-color": {
-    "07a3e8f8aaa7f691ab9025fbc5c6ae1fcfb6dce7": 2,
-    "277c1c96612febf79ffbb8dfc31cc4588243d726": 1,
-    "2acb4d7ec024c3f67dde99b98f2531eda145fd66": 1,
-    "2ccfb2d2873ecf5ac91d460e44405335b0531b0a": 1,
-    "455154c7195876d04886a8e73eb0aee8e01b679e": 1,
-    "6b2455d9d1775b202fcec96f5fce5f39dbb5f5d7": 1,
-    "7ec98b107950a88263bd73be4964f39990507d24": 1,
-    "9aa95e30d590f2014278f8aa1ef43555f64b5db8": 1,
-    "a32d63a602ae39996a532d11b9d7010f95b6cfa3": 1,
-    "b2c69f1ebf19fd4f3ad5fe6f33abe72258b25e45": 1,
-    "b50cf1fa54c5842975a3064e69c65e75024e56c6": 1,
-    "ba6bf88e37f185ffd803d7586abda3979483f083": 1,
-    "ceb969ef1136b4ce740677806c16de095823757e": 1,
-    "eafac3cc27af681c85bcbd8750a2ca24bf8a9d38": 1
-   },
-   "z-index-raw-high": {
-    "4b7d3e31733cea73266618354e711f4ee2496381": 1
-   }
-  },
-  "src/overlay/05-status-rotator-runtime.js": {
-   "font-size-raw": {
-    "00fdaed7f735ee53380609a6b16e001ab0334086": 1,
-    "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 2,
-    "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 2
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
-   },
-   "raw-color": {
-    "01305cbc806704008f3e1112b36b338e89ece050": 1,
-    "1805eab831679577f4a2ddb12d5142a7cd2a9a2f": 3,
-    "320b4683e3bf3161e21df96b0468d668eef2197f": 1,
-    "3aa1bc3cb45dfee32be72791fce4e5a324689b11": 1,
-    "3b44d3d84ecb3091dae67d0e80c233d55ee538ab": 1,
-    "41458c129bdecce7c3d0370befd81c58b5a15c83": 1,
-    "4854fe35612c513fca6c67217bc6d8fe6b499588": 1,
-    "4f4ea85769ab7cdabac46029e12d13d28426657a": 1,
-    "691c17861e6cd6271c23010129617c322a451cc4": 3,
-    "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 1,
-    "954e34ef47de903bcd2804f0acf209d5671092bb": 3,
-    "ab0dc007d34191d7717debf3763d83b6c25cc9eb": 1,
-    "ada1ffeb1d76c0723e98bea334a716e076b5df31": 1,
-    "c0cc26d3d6bd48d1fea208444176c04cd25a63dd": 1,
-    "e51e216456e80afe6e5bd8cea5b0ae6aa1e92ecd": 3,
-    "e6539e96a65e7a53040dadd8e5dc219a44a3ad41": 1,
-    "eb0b65ba7f0cb9d33825c9f20dc39ac37f896464": 1,
-    "ec611250afab7fb668bccd3a142e6afd6e4b575c": 1,
-    "f6d11aba80504e7988b23ec1695ec5a37bde1a94": 3
-   },
-   "z-index-raw-high": {
-    "23104903ae1362e001ba5bb0c304b13ed0900c32": 2,
-    "6222210ba0c4514b4813d3a623a57016345a3038": 1
-   }
-  },
-  "src/overlay/06-instance-dom-and-styles.js": {
-   "font-size-raw": {
-    "017359b6b9ef1885ba206bc458029097ce886968": 2,
-    "078fd014f36d06b178555f82ebcd12535d7cdc24": 2,
-    "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 7,
-    "453d8f46e6dff0314fc2927147f46c1e847b7ac7": 1,
-    "4d03602b0b419a049b1f3a75a1f5b5041cf21d08": 1,
-    "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 1,
-    "884baa331e35b74f067a74f25bef9ad76f21cfe1": 1,
-    "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 6,
-    "a6858c5f6d05c5a04c3a88dcb4dd4b3fcff47630": 1,
-    "a89704dac3b110f95081fb6701eda2d32bcfd169": 1,
-    "afc4e317753b6207b32ad234201ac84e2683e62b": 1,
-    "b95533ceaca6efabbd737dda5e2dd434dbca713b": 4,
-    "bb95fe1c16d4c0f02f7875bca53fcbb2bdcbd424": 1,
-    "d96a82b130f6f4c46c2a677786e297c44a138090": 1
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 9
-   },
-   "raw-color": {
-    "01305cbc806704008f3e1112b36b338e89ece050": 2,
-    "0238a5930ed5bf4ad26a46084b77fc850810dbac": 2,
-    "03270500b1402933547803f10f9cfbe406a2d35c": 1,
-    "05e2d7e64e4469a709994b7d89e6a96a96a6b8a0": 4,
-    "0b41f8ede99d4e5538b9178c568c3c8605ec67fb": 2,
-    "0b665fc6ec40fff500dc0a41d0e51b86c79bf18d": 4,
-    "10045c9fe4a8f623a390757fb4bc927c466f38b0": 1,
-    "10dbf0a2ac505d00ef65e51ed2ce593cb84f78a0": 2,
-    "11bd7df8456456f9965c764e15a42551606e5607": 1,
-    "132fa9b80d20e7e12f34662c5c7712b6445acdd7": 1,
-    "1333ad35270dc0684bc1c3f5100b8b04380e81fd": 1,
-    "13ec49d05a3433b029e494c826b4c264b9d14bf6": 5,
-    "15625542a51155038d50b68fff3096a000abc90a": 2,
-    "15b05d004bbd72fa2a72c64c89b8fdf35afad370": 1,
-    "16a553f07d264048ab5f63e1b3ab0b25b7cf4f96": 2,
-    "16a9dbe07c4f2d122a75388ba7726d63f939abbf": 6,
-    "196c32f3afa95f3b3e31401fefbfce6c35f148b0": 2,
-    "1a59a97dd37ef2b115db9c4115adee78647b9b8d": 1,
-    "1a71a36ce54b515ab8e0678ec38c9a45dc2f8f44": 1,
-    "1ab13747ba38685d5712a3c6eea39cb787dbfadd": 3,
-    "1abfeaae0efe86f55fc6c93d9281562d0335cddf": 1,
-    "1bf0a45e4c6555378c11f30de6cfddaedd22b318": 1,
-    "1c05c5e696814da13b0373199d6eadf9feeda4c6": 1,
-    "1d8716ae22fa84ab74d1b4d41ec25d3c6eb0d37f": 8,
-    "21aa772755609c00ce80460636710768b0bd8c6e": 1,
-    "23415f4224b3c79b01388c2ce78395bd6dc544e9": 2,
-    "2374808dc5f35bcef0925f15cce3033b8e2fbfb7": 1,
-    "23efe102e9af519e4aff1591cb39924a3c037ff9": 2,
-    "260629aa0e3f5b09f7bbcff4d005806fdae92487": 4,
-    "2c9b5dfd44cb89a08cd5d045115c85a09cd0f3ee": 1,
-    "2d4c9f3cedff463de030c94b8ac88467857dd80c": 5,
-    "2fe82618e0b745c35936cbc4f82c69603ec4a62b": 1,
-    "320b4683e3bf3161e21df96b0468d668eef2197f": 4,
-    "32e3cd3d55868ed17a411b70079b949e4c07fe3b": 1,
-    "372faeeae7b1eb197941dd20b97df11b09ef3693": 1,
-    "3aa1bc3cb45dfee32be72791fce4e5a324689b11": 3,
-    "3b217ac4b15624348089e8590dd62e6b5c920b02": 1,
-    "3f8ba5801fc839a08f082df917fc7809c5e4f275": 6,
-    "419a02d5b9858d817ed2270a915ffbe357fc54de": 1,
-    "445ab67a0c521050929ec2c0bec047e01c2b3e96": 2,
-    "450e00aa57ad2fbde950dd39ce22357712f844f3": 2,
-    "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739": 5,
-    "479a6f1c4d2711caf87fa0e9cbde7a82a61dbed9": 1,
-    "47bd8eb72428b9f4befd4aea9dd0912b612422bc": 1,
-    "489f7f050540caf0ca4a29f093e55ed46ec345b8": 1,
-    "494e7cb19202f9f3debe15aa1930e7524a28611f": 2,
-    "49ac12ad18b6b011aa8093c8bf962cfe87490316": 3,
-    "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 3,
-    "52742fcdb42198beec559aba03829179352049e2": 1,
-    "533efc55422dc734bd1f6921c5d8ff00cdcc03ed": 1,
-    "55b07b3139513619f824e7611b37acc598bbaebe": 1,
-    "55bc35b937f7c2d0707dc1297b963a0ec2013ed6": 1,
-    "58cbfd37eeb026486415abed246f6037bb5d1b13": 5,
-    "591b566ec6b6ff07dda2ea403ae1d3e43f2a173a": 1,
-    "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 14,
-    "5b08f2852d625c75d9373e07d4887cc45acd8da4": 9,
-    "5c418ee2be5564d20180c5356bbb821762169f29": 4,
-    "5c56ec99c0620b61bc0d9dee8d207db7bd46902f": 6,
-    "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 4,
-    "62a7d113d38adad75d4103c7bfb71d984cc54819": 1,
-    "653b32fe7d32e49e654237ce048e2ab5581dccd7": 2,
-    "65442610fa9200c9b9811f38acf5efe9e3894fe2": 1,
-    "66220d591048f4f721a1936697017f809338c54c": 1,
-    "66e5a872b64e3ccb8b0d24c0c9655d90678b0729": 7,
-    "6838b3a7d1209f9f819a23f7baf76178dcf364ab": 1,
-    "6949dc0a6851df6c5163223ea1422c95e339987e": 2,
-    "6a3f06807860dfe9ca298b26f461a5a5659682ea": 1,
-    "6b8343a0a97c810a19e3084eec7019ee9e5bebc4": 1,
-    "6c4bb0e67459a0e6a9880aa93ffbd8f17a5d4ae5": 3,
-    "6cbc180c90db4910fe18ffb8767fd10768308f29": 2,
-    "709a7af360f7db96ce7f901dda62ca95abcfad7b": 2,
-    "70f52fe0cb903c7f2ec131f7cd2d7801d973b6e0": 4,
-    "70ffd09738334d835e128270faeb8c0bff28d547": 5,
-    "7538962bff046fd30cc9ac76f0f6da52eae5ea89": 2,
-    "7722fe518af2cbeec607f52b0c7ee662f0ee365c": 7,
-    "7787dde60d41c7ef61d9949604b17c5ed6d71540": 4,
-    "8304ac5e241023aee502a1f10d7e1b83a65a770b": 1,
-    "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 10,
-    "87abfd4d28f14a776a22e62d7e7b0d88f3f0cd7c": 2,
-    "881ad5e66f6feec1c0362ada9908e71fe54a87a2": 4,
-    "8aed097ad0695b27e2f0d030aab8a6f7e6d06224": 4,
-    "8afb4dc9ad05aed330dd44bcf6a995449314c3c6": 7,
-    "8dfa68cbc6988339fdb8de7dfa6379477f736c6a": 1,
-    "8ea0f048be96b21517edf39684352c91099d46c2": 1,
-    "8f68f15d82f226a4f5ae9c3a5e27ed98429c46d8": 1,
-    "918b2f9acfc5d1a4572235f262b206cbf356ffbb": 1,
-    "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 6,
-    "92a6034b8c3e72af85ee1479bff8261e0afa4aac": 1,
-    "94f14dbf542b69371ce9cf9e709c6099de2432b0": 1,
-    "95b9a9a60dc0ca48e485ceae589a11374f677352": 1,
-    "96e0c8a2cd7517a38a06e091935c49e6f9627545": 1,
-    "998a1b68b7b364de7e3594d69e12a50bb314d703": 2,
-    "9a65e7ecf0c71459a1945a6de0fade4d8315fdd9": 1,
-    "9acf86e9a66c0e4da47735fe6c05782eabdeadfc": 2,
-    "9ecbbe1cbe4a9eb456ec75c58c36e9110b8fcddc": 4,
-    "a1faba0fbf83c1c43034c3111af3a340f73b8419": 2,
-    "a2a878997cdd70f651ea5f6af8f8052a1f2c4419": 1,
-    "a54ebbfb9959a5dd0518dec9ede07188049a0265": 1,
-    "aa7a785fdabd8220513774ae682f49c6556c8187": 1,
-    "ab0dc007d34191d7717debf3763d83b6c25cc9eb": 1,
-    "ab201dabfb4a5851213f87bd4e751c01af9ecf88": 2,
-    "b17c5f02051fe12ef65e7db71fe1c04eba64c6a0": 5,
-    "b29a54f47660dcd161fa0aacee747990e28b5512": 4,
-    "b329798db158e00e3bc571c6e655d64bb8395dda": 4,
-    "b57f9f00a37caf3d483cdcb5f1a9f3517cf1e216": 1,
-    "bcff41e7fb42ccb22717c6ecf18920cfb76da6db": 1,
-    "c0cc26d3d6bd48d1fea208444176c04cd25a63dd": 1,
-    "c55fe4155659f2330640835250629b2cb8f06f0c": 5,
-    "ca55fc66050464c457b87db8dcd0ed42423d4e06": 1,
-    "cc7c7759a4fd792d0861851835facb0b0a0e4a0e": 3,
-    "cddb9e545634af0f52c92afb74852c8d7147056f": 1,
-    "ce2d6e6076fb1c1aaea8d158c31032cd264e0db4": 1,
-    "ce450e1a9dac68feee7eace9f1bad004006de819": 1,
-    "d06e3e5bb80f748bea302a3f7ee5942958a8de29": 1,
-    "d0ea87d2347319375dafb750b1a6619118f50329": 5,
-    "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75": 3,
-    "d935fa926025f944b6ac12afe07fb2b63f75e76c": 1,
-    "d98c22b0b056200337a789dae33820c68ace01c7": 5,
-    "da4ee02a4bbce962c61d983ff4775c8605884dd6": 2,
-    "dbeec96c5150d0cfa18568c0ffc6f8251756d12a": 2,
-    "dccc6e585ab9fb430ead3cf23ad78ea0963bbb26": 2,
-    "def3340fc8444dc57084a0b76918a9fb428ebd49": 5,
-    "dfc575f1d3fac921b0032423c96a0f851695fec4": 3,
-    "e03a685aa4d4690aab525bfb01f51db4f6d22148": 1,
-    "e1fc818a44491db82ed64fe34145548c2445786e": 2,
-    "e448a760c139f423d65684d31a02ed86acc17ae0": 7,
-    "e65ebe67ea49375c0157765b5e986dfa33664d87": 2,
-    "e759658ff8e10d895e27d8835eaff289c3185302": 3,
-    "e82dccad795b03eeb1e0e5bcea158477e90989e1": 7,
-    "e8e2f0eccab8a5f9180dc08442484dce7004eccc": 1,
-    "e97a09fc1b1a68b74e7d8fdd73536aa11a669691": 1,
-    "eced2e70d4403965c1c19701c16dd89740e00d0c": 8,
-    "ed6652b2daf3c643a274190897fc494944852c9e": 7,
-    "ed899c7d8808f280d51772cb9e93886751b0d209": 1,
-    "ef6247302022ac615ea9335820d7358725e1dc22": 1,
-    "f76627e479bbf492591fcfadae7070dfa7ab63ad": 1,
-    "f8154dcef61a247baaaf89baa6f55da6f9fd5a71": 1,
-    "fe2ecd8a2ffdc62ff9bf9048f2992e7c1fd1a479": 1
-   },
-   "z-index-raw-high": {
-    "23104903ae1362e001ba5bb0c304b13ed0900c32": 3,
-    "4b7d3e31733cea73266618354e711f4ee2496381": 1,
-    "6222210ba0c4514b4813d3a623a57016345a3038": 5
-   }
-  },
-  "src/overlay/07-instance-render-and-tips.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
-   },
-   "raw-color": {
-    "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 1,
-    "5c418ee2be5564d20180c5356bbb821762169f29": 1,
-    "7787dde60d41c7ef61d9949604b17c5ed6d71540": 1,
-    "881ad5e66f6feec1c0362ada9908e71fe54a87a2": 2
-   }
-  },
-  "src/overlay/08-instance-bridge-and-subrate.js": {
-   "raw-color": {
-    "f4549d10e18c5e2e1cc7f9cc3ed2151abc25f939": 3
-   }
-  },
-  "src/overlay/09-instance-settings-and-notes.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
-   },
-   "raw-color": {
-    "1a876223e1fec6e6e0c6ac4a1ec145b257c561ba": 1,
-    "7b723eab4364650c1c6a933092d917fa7d4e3358": 2,
-    "d3442dc11f7c1448e9a59ce8b19ed1226398a969": 1
-   },
-   "root-selector": {
-    "189d16c00dd43194b082d7df79adefcc40cda4b1": 1
-   }
-  },
-  "src/overlay/10-instance-subpanel-and-composer.js": {
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
-   },
-   "raw-color": {
-    "5051bec2906c347d6b7d3b4e16e6709025e2c7a5": 4
-   }
-  },
-  "src/overlay/11-instance-toolbar-chips.js": {
-   "font-size-raw": {
-    "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 1
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 10
-   },
-   "root-selector": {
-    "189d16c00dd43194b082d7df79adefcc40cda4b1": 3,
-    "a0c9f1881c11b9d13401cd050d4f8c81a572fc52": 3
-   }
-  },
-  "src/overlay/12-instance-mount-and-boot.js": {
-   "raw-color": {
-    "1a876223e1fec6e6e0c6ac4a1ec145b257c561ba": 1
-   }
-  },
-  "wb-overlay.cjs": {
-   "font-size-raw": {
-    "017359b6b9ef1885ba206bc458029097ce886968": 3,
-    "1131ac3f7f351837240fbf1e5adec910dee1c16f": 1,
-    "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 5,
-    "328e445764b573c007cde352927ad2712246ce8b": 4,
-    "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 7,
-    "5de493a92bb7c3b26720adba7810aa6916ffe281": 1,
-    "6355772f9ec4933b87d75a29ea23c0999aefa036": 1,
-    "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 4,
-    "a28312425facd8cfa64efe7b3ba113101d55e77b": 1,
-    "a89704dac3b110f95081fb6701eda2d32bcfd169": 1,
-    "bb23a141514ced7627ef58c12c484d27a38e05de": 1,
-    "fe3520abbd66b85c55f3111a9072913970b7fb93": 13
-   },
-   "inline-svg": {
-    "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 11
-   },
-   "raw-color": {
-    "02620a29dee2c74820ade2248dfe531b165c4095": 1,
-    "0a7172a533a319e267c1f4836df5256ff46d915c": 5,
-    "0ac18ef3504c5d75239aedd3b1db5438e9d4537b": 1,
-    "0f2e1e73bab6b86e6197ba324b7e03dba3c089ab": 2,
-    "13ec49d05a3433b029e494c826b4c264b9d14bf6": 1,
-    "14955bdda4356a63183d1de7b7076a498b2fa346": 4,
-    "181f3008dfcfc3bf3cf43812c24163d9f9e888c5": 1,
-    "1bf0a45e4c6555378c11f30de6cfddaedd22b318": 4,
-    "1c05c5e696814da13b0373199d6eadf9feeda4c6": 3,
-    "1f06259fdb667567c94ba9d8f639b5b40a03ea74": 2,
-    "20c887f00e040350218b70bb171b1a833fb1b051": 2,
-    "2acf5bd485ec248ef275dc74637825530a4df1ed": 1,
-    "2b984637010f390a51d3d527f503d61b48891e84": 1,
-    "2fe82618e0b745c35936cbc4f82c69603ec4a62b": 1,
-    "32e3cd3d55868ed17a411b70079b949e4c07fe3b": 1,
-    "3ad074945518aadb92e3f585370a35dfba50b0b1": 1,
-    "450e00aa57ad2fbde950dd39ce22357712f844f3": 2,
-    "457d468b20d44b35f4a70b450e735ae2ecb92828": 1,
-    "45c4ec5a6b904a24c8d9c0b744fc6ac839cf2739": 3,
-    "4939c6f47ce3e48716af4020badf14202724035f": 6,
-    "49ac12ad18b6b011aa8093c8bf962cfe87490316": 2,
-    "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 2,
-    "4ba17d7de0cb07fdbc6af346c4754a540076c20a": 1,
-    "4bab58cdc530ad132ea1e4f0e537e667c556083a": 1,
-    "52742fcdb42198beec559aba03829179352049e2": 7,
-    "5949787b578c5a8a5d27d268aadbfada08e3343a": 3,
-    "5a6e3d0e19feaba6b4b83da0487e6328bfb4d840": 2,
-    "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 1,
-    "63c37f07abcfb2a85e251680b14fc4f0a183b109": 4,
-    "6503c8389a9868b39e1b1988a7689f166884db0f": 1,
-    "65442610fa9200c9b9811f38acf5efe9e3894fe2": 1,
-    "6715f1b08514dcd43769bd7254a69bf3126f335d": 2,
-    "69404b7773198c84aaffa5f89bf67a8cf5f237dd": 2,
-    "6949dc0a6851df6c5163223ea1422c95e339987e": 13,
-    "6f72280714f178ab8ee55f3338d062f13870a5ae": 2,
-    "7722fe518af2cbeec607f52b0c7ee662f0ee365c": 2,
-    "8599998b65e7ed971dbc413af2a6d0e93b87a23e": 3,
-    "85d97329ca164341b59f3961eaf09f23d39ce92e": 1,
-    "881ad5e66f6feec1c0362ada9908e71fe54a87a2": 4,
-    "926034b381fabaaa090d5dfad0f82b6d6709aa6a": 2,
-    "94f14dbf542b69371ce9cf9e709c6099de2432b0": 1,
-    "95b9a9a60dc0ca48e485ceae589a11374f677352": 1,
-    "a13e573b1330ad8f796826ed2ff28fec0d981aa9": 1,
-    "a98beb12d5c13bdccbc62e4025fe7b76ea02730d": 2,
-    "ab0dc007d34191d7717debf3763d83b6c25cc9eb": 1,
-    "b329798db158e00e3bc571c6e655d64bb8395dda": 1,
-    "b4c362afe47c4e9ce12b35db85b2f4fe225e4772": 1,
-    "b56eec5e22f41c1309761bd3d4c5a5ee4ac147df": 2,
-    "c0c23c58b3809b3f3d35afa092109360f1f8e959": 1,
-    "c3c377f5e88ade7cb920772377898192f60ecaac": 1,
-    "c55fe4155659f2330640835250629b2cb8f06f0c": 2,
-    "cb7a7da82a3a530d40843eb323313db6408a9996": 2,
-    "d37afe672a588d7612aa18d8a407eab41c6945ce": 1,
-    "d87468b56ab4bbe37b3eb716297ac65ea7693784": 1,
-    "d9be2d11b9c31fbbe4089d3b215d7b4b90a9fc95": 2,
-    "dfc575f1d3fac921b0032423c96a0f851695fec4": 3,
-    "e03799d8d2dfdedfc81b49e5d4da471edc6a330a": 5,
-    "e97a09fc1b1a68b74e7d8fdd73536aa11a669691": 1,
-    "eae3545a317b5f44c0853b3163f08b2895d1068b": 2,
-    "ed6652b2daf3c643a274190897fc494944852c9e": 2,
-    "f7d8e92ded6724110f14b99c3ad471387fb58e45": 1,
-    "fe76f9b7746752fc53b6605409f29c3e35484449": 1
-   },
-   "z-index-raw-high": {
-    "2b8fdde1c2e64e68d555ba5d4c42c5e00c83caf8": 2,
-    "4b7d3e31733cea73266618354e711f4ee2496381": 1,
-    "d37f587fe032e56bdbd9f9b99ecfa9ac07ed5ced": 1
-   }
-  },
-  "src/overlay/05-perf-hud-ui.js": {
-   "z-index-raw-high": {
-    "6222210ba0c4514b4813d3a623a57016345a3038": 1
-   }
-  }
- },
- "generated_at": "2026-12-08T23:17:07",
- "rules_version": 2,
- "schema": 1,
- "tool": "scripts/check_ui_consistency.py"
+  "generated_at": "2026-12-08T23:17:07",
+  "rules_version": 2,
+  "schema": 1,
+  "tool": "scripts/check_ui_consistency.py"
 }

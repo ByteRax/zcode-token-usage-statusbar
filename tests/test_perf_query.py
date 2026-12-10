@@ -809,7 +809,7 @@ class PerfCapsTests(EnvCase):
         self.assertEqual(caps["capability"]["data_read"], "supported")
         self.assertEqual(caps["capability"]["features"], self.FULL_FEATURES)
         # P2 起如实广告查询族（P1 冻结时的两 op 是当时的全部）；部署验证抓到 models/trace 可用而 caps 只报旧两 op
-        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models", "overview"])
+        self.assertEqual(caps["ops"], ["caps", "snapshot", "recent", "requests", "history", "trace", "models", "overview", "diagnostics"])
 
     def test_empty_variant_dependencies_unsupported(self):
         self.use_db("empty")
@@ -1182,3 +1182,103 @@ class PerfPrivacyTests(EnvCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PerfOverviewCoverageTests(EnvCase):
+    """F01（§5）：overview 扫描触顶时逐桶覆盖状态——切点之前的桶是「未读取」，
+    不是零请求；部分桶不得冒充完整桶。桶级 cov 由内核输出，渲染端只消费不推断。"""
+
+    TZ = 480
+    TZ_MS = 480 * 60000
+
+    def _mkdb(self, path, stamps):
+        con = sqlite3.connect(str(path))
+        con.executescript(fx.SCHEMA)
+        now = int(time.time() * 1000)
+        con.execute("insert into session (id, project_id, slug, directory, title, title_source,"
+                    " version, time_created, time_updated) values (?,?,?,?,?, 'default', ?, ?, ?)",
+                    (fx.SID["a"], "proj_a", "slug-a", "/tmp/a", "t-a", "4.2.0", now, now))
+        payload = []
+        for i, st in enumerate(stamps):
+            payload.append(("r%06d" % i, "lr%06d" % i, fx.SID["a"], None, "main_turn",
+                            fx.PROVIDER, fx.FAST, "completed", st, st + 200, st + 5000, 500))
+        con.executemany("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                        " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?)", payload)
+        con.commit()
+        con.close()
+
+    def _stamps(self, counts_by_day):
+        now = int(time.time() * 1000)
+        day0 = (now + self.TZ_MS) // 86400000 * 86400000 - self.TZ_MS   # 本地今天 00:00
+        out = []
+        for off_days, n in counts_by_day:
+            base = day0 - off_days * 86400000
+            for k in range(n):
+                out.append(base + (k % 8) * 3600000 + (k % 3600) * 100)
+        return out, day0
+
+    def _cli(self, db, body):
+        out = self.run_cli(db, "perf", "overview", json.dumps(body))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:] or out.stdout[-300:])
+        return json.loads(out.stdout)
+
+    def test_truncated_scan_marks_uncovered_and_partial_buckets(self):
+        """>20000 行降序扫描触顶：今天桶 complete、切点所在日 partial、更早的日 uncovered
+        （requests 0 是「没读到」，不是「没有请求」）；coverage.total 只报实际扫到的行数。"""
+        db = self.dir / "trunc" / "db.sqlite"
+        stamps, day0 = self._stamps([(0, 15000), (1, 6000), (2, 3000)])   # 24000 行 > 20000
+        self.dir.joinpath("trunc").mkdir(parents=True, exist_ok=True)
+        self._mkdb(db, stamps)
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 3,
+                             "tz_offset_min": self.TZ})
+        self.assertTrue(env["coverage"]["truncated"], "24000 行必须触顶")
+        self.assertEqual(env["coverage"]["total"], 20000, "coverage.total=实际扫描行数（不是全库总数）")
+        slots = {b["from_ms"]: b for b in env["data"]["buckets"]}
+        self.assertEqual(len(slots), 3, "三个自然日各一槽")
+        today = slots[day0]
+        yesterday = slots[day0 - 86400000]
+        day_before = slots[day0 - 2 * 86400000]
+        self.assertEqual(today["cov"], "complete", "切点之后的桶扫描完整")
+        self.assertEqual(sum(b["requests"] for b in env["data"]["buckets"] if b["cov"] == "complete"),
+                         15000, "完整桶的行数与写入一致")
+        self.assertEqual(yesterday["cov"], "partial", "截断切点落在昨日内：只读到后半段")
+        self.assertGreater(yesterday["requests"], 0)
+        self.assertLess(yesterday["requests"], 6000, "partial 桶不是全部行")
+        self.assertEqual(day_before["cov"], "uncovered", "切点之前的桶没有被读取")
+        self.assertEqual(day_before["requests"], 0, "未读桶行数为 0，但 cov 已标未读取（不冒充零请求）")
+
+    def test_truncation_cut_at_day_boundary_with_ties_marks_partial(self):
+        """R1-P2 复现：切点恰在本地日界且同刻并列（LIMIT 在并列值中间断开）——
+        边界桶必须 partial（60 行只读到 40 的情形），不得冒充 complete。"""
+        now = int(time.time() * 1000)
+        day0 = (now + self.TZ_MS) // 86400000 * 86400000 - self.TZ_MS
+        # _mkdb 的 stamps 是 started_at（completed_at = stamps + 5000）：这里全部预扣 5000，
+        # 让 completed_at 精确落在目标位置——并列 10 行的 completed_at 恰＝本地日界 day0
+        stamps = [day0 + (k % 8) * 3600000 + k * 7 + 1000 - 5000 for k in range(19995)]   # 今天 19995 行（completed 全 > day0）
+        stamps += [day0 - 5000] * 10                                                      # 界上并列 10 行（completed_at 恰=day0）
+        stamps += [day0 - 12 * 3600000 + k - 5000 for k in range(3)]                      # 昨天白天 3 行
+        db = self.dir / "tie" / "db.sqlite"
+        self.dir.joinpath("tie").mkdir(parents=True, exist_ok=True)
+        self._mkdb(db, stamps)
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 2,
+                             "tz_offset_min": self.TZ})
+        self.assertTrue(env["coverage"]["truncated"])
+        self.assertEqual(env["coverage"]["from_ms"], day0, "切点＝日界（并列值中间断开）")
+        slots = {b["from_ms"]: b for b in env["data"]["buckets"]}
+        self.assertEqual(slots[day0]["cov"], "partial", "边界桶：并列 10 行只读到 5，不冒充 complete")
+        self.assertEqual(slots[day0]["requests"], 20000, "读到的行如实入桶")
+        self.assertEqual(slots[day0 - 86400000]["cov"], "uncovered", "切点之前的桶未被读取")
+
+    def test_untruncated_scan_marks_all_complete(self):
+        """不触顶时整窗扫全：空桶就是真的零请求，全部 complete（不误伤诚实空档）。"""
+        db = self.dir / "small" / "db.sqlite"
+        self.dir.joinpath("small").mkdir(parents=True, exist_ok=True)
+        stamps, _day0 = self._stamps([(0, 5), (2, 3)])   # 前天有行、昨天真空档
+        self._mkdb(db, stamps)
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 3,
+                             "tz_offset_min": self.TZ})
+        self.assertFalse(env["coverage"]["truncated"])
+        for b in env["data"]["buckets"]:
+            self.assertEqual(b["cov"], "complete", "未触顶：每桶都完整（含真空档）")
+        self.assertEqual(sum(b["requests"] for b in env["data"]["buckets"]), 8)

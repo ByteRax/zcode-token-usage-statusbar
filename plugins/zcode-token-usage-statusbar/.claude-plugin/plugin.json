@@ -96,6 +96,24 @@
           },
           "icon": "gauge",
           "scope": "app"
+        },
+        {
+          "id": "performance-overview",
+          "title": {
+            "zh-CN": "性能概览",
+            "en-US": "Performance Overview"
+          },
+          "icon": "activity",
+          "scope": "app"
+        },
+        {
+          "id": "performance-models",
+          "title": {
+            "zh-CN": "模型实验室",
+            "en-US": "Performance Models"
+          },
+          "icon": "bar-chart-2",
+          "scope": "app"
         }
       ]
     }
@@ -185,6 +203,8 @@
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",
       "plugins/zcode-token-usage-statusbar/extension-view-perf.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-perf-overview.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-perf-models.js",
       "plugins/zcode-token-usage-statusbar/market-engine.cjs",
       "plugins/zcode-token-usage-statusbar/assets_query.py",
       "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
