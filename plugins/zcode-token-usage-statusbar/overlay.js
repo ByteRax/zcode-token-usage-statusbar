@@ -58420,7 +58420,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v745";   // v744 old → v745 new（UA3.2 v732~v738 全链并入；环境 v744 已入档）
+    var VERSION = "v746";   // v745 old → v746 new（速度格默认条非窄档放宽到 7.6em，数量面五字符数值带 t/s 且不丢 xN 计数）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -58708,7 +58708,16 @@ function zuRcTopMenuKey(e) {
        * （执行 0.0s 余 3.2px、思考 4:28 余 1.7px、执行 59s 余 7.7px，14px 格字号），更长的才省略（12:34、1:05:00、
        * 代理 28.8 t/s、英文 Think）；无计时（宿主未写 startedAt）时只剩状态词，不再有悬空的间隔点。中等/紧张档与
        * 精简 chip 本来就不画，现在全部档位一致。 */
-      ".zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:6.6em;overflow:hidden}" +
+      /* v746（用户实报「数值后面还有空间，为什么 t/s 隐藏了」）：格内只有标签槽可收缩（.zu-sp-label），数值与单位
+       * 不收缩——放不下时先被省略的是 xN 计数。真机实测（默认条 zu-tight 档、12px、页面真实字体）：格宽 79.2px，
+       * 图标 12px + 间距 3px，.zu-live 可用 64.2px；「x2(13.85)+间距 5+五字符数值(35.54)+间距 5+t/s(14.3)−贴紧 2」
+       * =71.7px，11px 格字号下同一面 67.0px。默认条非窄档（宽裕与 zu-tight）固定宽 6.6em→7.6em（14px 106.4px、
+       * 12px 91.2px；7.4em 在 11px 下只有 66.4px 可用，差 0.6px 又会挤掉计数），配合 07 分片
+       * 「计数标签+数值 ≤7 字符才出单位」的预算。窄档（zu-narrow）与药丸（zu-pill）维持 6.6em：放宽只会多折邻格
+       * （窄档 420px 实测折叠数随格面变，破「邻格不随格面动」合同）/撑宽药丸，数量面的单位在这两档由下方规则隐藏。
+       * 极窄档（仅图标）不变。 */
+      ".zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:7.6em;overflow:hidden}" +
+      ".zusage-root.zu-narrow .zu-main>.it.zu-speed{width:6.6em}" +
       ".zusage-root .zu-main>.it.zu-speed:not([data-zu-speed-min='1']){padding-right:0}" +
       /* v462 左内边距 0：选择器排除药丸（:not(.zu-pill)，与下方分隔线规则同构）——药丸有底色与 12px 圆角，图标靠这
        * 7px/4px 左内边距离边缘；也不能改成「左外边距」：药丸中等/紧张档自带 4px 左内边距，外边距抵消不了。 */
@@ -58717,7 +58726,7 @@ function zuRcTopMenuKey(e) {
       /* 药丸无窄宽状态机：速度格档位类由 track 按卡片可用宽度升降（zuPillSpeedTierSync）；
        * 中等/紧张档自带缩字号公式与内边距（药丸条上没有 zu-tight 类）。药丸里速度格后面没有分隔线语义：
        * v459 去掉的右内边距改成右外边距（宽裕 7px、中等/紧张 4px），条内格间距不变。 */
-      ".zusage-root.zu-pill .zu-main>.it.zu-speed{margin-right:7px}" +
+      ".zusage-root.zu-pill .zu-main>.it.zu-speed{width:6.6em;margin-right:7px}" +
       ".zusage-root.zu-pill.zu-speed-mid .zu-main>.it.zu-speed{padding-left:4px;padding-right:0;margin-right:4px;gap:3px;font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)))}" +
       ".zusage-root.zu-pill.zu-speed-tight .zu-main>.it.zu-speed{padding-left:4px;padding-right:0;margin-right:4px;gap:3px;font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)))}" +
       ".zusage-root.zu-pill.zu-speed-tight .it.zu-speed>.zu-live:has(>.zu-sp-val:not(:empty))>.zu-sp-label,.zusage-root.zu-pill.zu-speed-tight .it.zu-speed>.zu-live>.zu-sp-unit{display:none}" +
@@ -58753,8 +58762,8 @@ function zuRcTopMenuKey(e) {
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-label.zu-sp-glue,.zu-tsb>.zu-live>.zu-sp-label.zu-sp-glue{margin-right:-5px}" +
       /* v485 子代理面单位贴紧（用户规格「展示得下的时候不要隐藏 t/s」）；v713（用户规格「数值与单位留
        * 3px 间距」）：抵消量 5px→2px、留 3px 间距——条面无数量面腾出旧标签位
-       * （≤6 字符带单位）、带数量面 ≤5 字符带单位；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量
-       * ——五字符面带单位裁尾（宽裕 -3.5px、中等 -6.5px），药丸上隐藏单位。 */
+       * （≤6 字符带单位）、带数量面按「计数标签+数值 ≤7 字符」预算带单位（v746，仅格宽 7.6em 的默认条非窄档
+       * 显示，窄档有余量另有规则隐藏）；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量——药丸上仍隐藏单位。 */
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-2px}" +
       ".zusage-root.zu-pill .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue{display:none}" +
       /* v478：窄档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面）——只有状态词、没有数值的面
@@ -58767,6 +58776,10 @@ function zuRcTopMenuKey(e) {
       /* 窄档真实空位：整条因别的格放不下才进窄档，压缩后常余大量空间——空位装得下中等占位时（12 分片按「容器宽 − 其它格
        * 未折叠时的窄面宽」判定，带 FOLD_HYS 迟滞），带状态词的面按中等占位显示状态词与单位；完成态不受影响 */
       ".zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live>.zu-sp-label:not(:empty),.zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live>.zu-sp-unit{display:block}" +
+      /* v746：窄档有余量（zu-sp-roomy）把标签与单位放回来显示，但窄档格宽仍是 6.6em——数量面按 07 分片预算生成的单位
+       * 在这里放不下时，可收缩的标签槽会把 xN 计数省略掉。数量面在窄档有余量时不出单位：计数与数值完整，
+       * 单位只在格宽 7.6em 的默认条非窄档显示。 */
+      ".zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live:has(>.zu-sp-cnt)>.zu-sp-unit{display:none}" +
       ".zusage-root .zu-main>.it.zu-speed[data-zu-speed-min='1']>.zu-live{display:none}" +
       ".zusage-root .eb .ico{width:12px;height:12px;transform:none}" +
       ".zusage-root .zu-think{color:var(--zu-ui-c-accent,var(--color-brand,#8171e8));opacity:1}" +
@@ -62559,9 +62572,11 @@ function zuRcTopMenuKey(e) {
          * 单子代理=机器人图标 + 数值 + 单位；并行 ≥2 的数量改走正常基线排列（标签槽出低强调
          * xN 计数，不再是图标角标/悬浮上标），与速度不粘连。单位按 v485 口径放得下就带：无数量面腾出了
          * 旧标签位（≤6 字符带，无头 Chrome 按真函数+宿主 CSS 量宽：1286.5+t/s 三 item 63.0px ≤
-         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面 ≤4 字符
-         * （xN 两字符进标签槽后 5 字符 181.5+单位超出：实量 x2+181.5+t/s=74.5px > 73.4px，
-         * label 被省略成「x…」数量反而丢——按 §5 顺序先让单位，与六字符 1286.5 让位同则）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
+         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面按「计数标签+数值 ≤7 字符」
+         * 预算带单位（v746：默认条非窄档格宽 6.6em→7.6em。真机实测 zu-tight 档 12px、页面真实字体：原格内可用
+         * 64.2px，「x2+间距+五字符数值+间距+t/s−贴紧」=71.7px；标签槽是唯一可收缩项，放不下先丢的是 xN 计数，
+         * 所以预算按两者合计字符数判，x12+五字符=8 字符起让位。窄档与药丸不出数量面的单位，见 06 分片）。
+         * 数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
          * 「子」标识、不显数量、不伪造 0。精简 chip（autoWidth、无图标）保留「子」语义标识：
          * 单子=「子·」/「子」贴紧（沿用 v461 长度制）、多子改基线「子×N」（v683 上标退役）。 */
         val = zuSpNum(view.speedValue, true);   // v452：格面不带 ≈（估算靠流光与全称区分）
@@ -62571,7 +62586,7 @@ function zuRcTopMenuKey(e) {
           else { lab = val.length < 6 ? L("子·", "Ag·") : L("子", "A"); glue = true; }   // 标签与数值贴紧：zuSpeedFaceHtml 给标签加 zu-sp-glue
           if (val) { unit = "t/s"; unitGlue = true; }   // chip 按内容定宽：恒带单位
         } else if (val) {
-          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (val.length <= 4) { unit = "t/s"; unitGlue = true; } }
+          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (lab.length + val.length <= 7) { unit = "t/s"; unitGlue = true; } }
           else if (val.length <= 6) { unit = "t/s"; unitGlue = true; }
         } else {
           lab = L("子", "A");
@@ -80724,14 +80739,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         /* 窄档真实空位（speed-chip-stable-slot.md（git 历史）「窄档按真实空位」）：整条进窄档多因别的格放不下，压缩后常余大量
          * 空间，带状态词的速度面不必跟着收成「图标+数值」。空位 = 容器宽 − 其它格未折叠时在窄档下要占的宽
          * （speedRoomOthers，上面探针的第三档量得）——与折叠状态、速度格自身宽度都无关，不构成反馈环；装得下速度格
-         * 固定宽（6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
+         * 固定宽（窄档 6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
          * 只在默认样式的窄档、既有 250ms 检查里执行，无新增测量；完成态本就无标签，不受影响。 */
         var speedRoomy = false;
         if (shrink === 2 && speedRoomOthers > 0) {
           var speedCell = main.querySelector(".it.zu-speed");
           if (speedCell) {
             var speedLeft = room - speedRoomOthers;
-            var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;   // v459 与速度格固定宽 6.6em 及其后分隔线 10px 间隙同源（不再有档位上限公式）
+            var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;   // v459 与窄档速度格固定宽 6.6em（v746：默认条非窄档放宽到 7.6em，窄档不变）及其后分隔线 10px 间隙同源
             speedRoomy = speedLeft >= speedNeed + (bar.classList.contains("zu-sp-roomy") ? 0 : FOLD_HYS);
           }
         }
