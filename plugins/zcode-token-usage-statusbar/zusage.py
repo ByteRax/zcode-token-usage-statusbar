@@ -5778,7 +5778,12 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                           coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
                           coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
                           count(distinct turn_id), count(distinct session_id),
-                          min(started_at), max(completed_at)
+                          min(started_at), max(completed_at),
+                          coalesce(sum(duration_ms),0),
+                          coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                          coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
                    from model_usage where status='completed' and completed_at between ? and ?
                      and query_source in """ + _SUB_QS,
                 (start_ms, end_ms)).fetchone()
@@ -5787,7 +5792,12 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                           coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
                           coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
                           count(distinct turn_id), count(distinct session_id),
-                          min(started_at), max(completed_at)
+                          min(started_at), max(completed_at),
+                          coalesce(sum(duration_ms),0),
+                          coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                          coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
                    from model_usage where status='completed' and completed_at between ? and ?
                      and """ + _SUB_QS_NOT,
                 (start_ms, end_ms)).fetchone()
@@ -5802,7 +5812,7 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                 (start_ms, end_ms), None, prov_out=prov_m)
             c_part = _agent_partition_pub(
                 c_row[0], c_row[1], c_row[2], c_row[6], c_row[3], c_row[4], c_row[5],
-                c_row[7], 0, 0, 0, 0, 0, 0, 0,
+                c_row[7], 0, 0, c_row[12], c_row[13], c_row[11], c_row[14], c_row[15],
                 started=c_row[9] or 0, ended=c_row[10] or 0,
                 cost=c_cost, models=c_models,
                 provider_count=prov.get("count") if c_models is not None else None,
@@ -5810,7 +5820,7 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                 prov_set=prov.get("set"))
             m_part = _agent_partition_pub(
                 m_row[0], m_row[1], m_row[2], m_row[6], m_row[3], m_row[4], m_row[5],
-                m_row[7], 0, 0, 0, 0, 0, 0, 0,
+                m_row[7], 0, 0, m_row[12], m_row[13], m_row[11], m_row[14], m_row[15],
                 started=m_row[9] or 0, ended=m_row[10] or 0,
                 cost=m_cost, models=m_models,
                 provider_count=prov_m.get("count") if m_models is not None else None,
@@ -8884,12 +8894,17 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                                     pj_au_cache[pj_key] = _scope_agent_usage_scope(
                                         con, "project", sids=sorted(members2), base=proj_cache[psid])
                                 _pj_au = pj_au_cache[pj_key]
+                                # 不写共享缓存基座（复审 R2-MAJOR：写进 _PROJ_CACHE 会让旧块跨帧
+                                # 残留、轻量行继承，失败/跳过时残留旧数字）——逐行浅拷挂块；
+                                # 失败/跳过时行基座不含块=legacy 降级。失败省键同今日/全部项目。
+                                pj_row = dict(proj_cache[psid])
                                 if _pj_au is not None:
-                                    # 消费端读 agentUsage.scope（07 statUaView scopeKind）——必须带版本化包装；失败省键
-                                    proj_cache[psid]["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": _pj_au}
+                                    pj_row["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": _pj_au}
+                                row["project"] = pj_row
                     except Exception:
                         pass
-                    row["project"] = proj_cache[psid]
+                    if "project" not in row:
+                        row["project"] = proj_cache[psid]
         # rec 建好后把远端快照挂到池首：overlay 按 sid 匹配 mine，顺序只影响兜底展示
         rec = ([remote_by[s] for s in reversed(remote_ids)] + rec) if scopes is None else (
             [{**_empty_snapshot(sid, cfg), **row} for (sid, _), row in remote_by.items()] + rec)
