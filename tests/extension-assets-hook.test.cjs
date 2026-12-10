@@ -112,7 +112,8 @@ function collectUncaught() {
 }
 
 function assertOthersIntact(state) {
-  assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights", "market", "performance"], "行情、洞察、上下文与性能四个视图照常注册");
+  // 性能中心自 V4.4 起是三个视图（追踪路由页＋overview 与 models 两个路由页），与行情、洞察、上下文同批注册
+  assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights", "market", "performance", "performance-models", "performance-overview"], "行情、洞察、上下文与性能三页共六个视图照常注册");
   assert.deepEqual(Object.keys(state.commands).sort(), ["open-context", "open-insights", "open-market"]);
 }
 

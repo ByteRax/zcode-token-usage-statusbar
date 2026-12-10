@@ -705,7 +705,8 @@ test("[MC-PROD-07] 英文语言环境下（数据源显式全关）：行名 / �
 });
 
 // 端点放不下 / 平台不支持：同一条降级链（模块开着、引擎起不来 → 设置页与诊断页照常可用、数据分节回 no_owner＋原因、零足迹）
-async function assertEngineNotStarted(h, dataPath, reason) {
+// endpointKind：端点放不下时引擎没起来＝none；Windows 是平台门先落（引擎不启动）＝unsupported（桥契约 §诊断的枚举）
+async function assertEngineNotStarted(h, dataPath, reason, endpointKind = "none") {
   const run = (section, params) => h.registeredViews.market.tools.market_snapshot.run(params === undefined ? { section } : { section, params });
   const act = (input) => h.registeredViews.market.tools.market_action.run(input);
   const diag = await run("diagnostics");
@@ -715,7 +716,7 @@ async function assertEngineNotStarted(h, dataPath, reason) {
   assert.deepStrictEqual(diag.data.module, { enabled: true, state: "unsupported", reason });
   assert.deepStrictEqual({ role: diag.data.engine.role, status: diag.data.engine.status, reason: diag.data.engine.reason }, { role: "none", status: "failed", reason });
   assert.strictEqual(diag.data.health, null, "引擎没起来：没有健康快照（不是造一份 role:none 的假快照）");
-  assert.deepStrictEqual(diag.data.platform, { os: process.platform, endpointKind: "none" });
+  assert.deepStrictEqual(diag.data.platform, { os: process.platform, endpointKind });
   assert.ok(diag.data.notes.includes("module=unsupported reason=" + reason), JSON.stringify(diag.data.notes));
   assert.ok(diag.data.notes.includes("engine=not-running"), JSON.stringify(diag.data.notes));
   assert.ok(!diag.data.notes.some((n) => n.startsWith("engine-load-failed")), "引擎文件完好，只是起不来：" + JSON.stringify(diag.data.notes));
@@ -834,7 +835,7 @@ test("[MC-PROD-W1] Windows：行情引擎不启动（挂载层 + 真实引擎）
   try {
     await mount.activate();
     await idle();
-    await assertEngineNotStarted(h, dataPath, "platform-unsupported");
+    await assertEngineNotStarted(h, dataPath, "platform-unsupported", "unsupported");
     if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "没有新增监听句柄");
   } finally {
     mount.deactivate();

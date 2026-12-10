@@ -4189,6 +4189,9 @@ test("[MC-EXT-V4-19b] 投递回执如实：状态文件写不进去＝没交到�
   const fake = withBase((q) => (q.capability === "quote.latest" ? RESULT(QUOTE(q.instrumentId, price)) : null));
   const h = createCtx({ marketConfig: { market_enabled: true } });
   let locked = false;
+  const posix = process.platform !== "win32";
+  const statusPath = path.join(h.runtimeDir, "market-v4-status.json");
+  const unlockWrite = () => { if (posix) fs.chmodSync(h.runtimeDir, 0o700); else fs.chmodSync(statusPath, 0o600); };
   try {
     const mount = await mountEnabled(h, fake);
     const act = actOf(h);
@@ -4196,12 +4199,19 @@ test("[MC-EXT-V4-19b] 投递回执如实：状态文件写不进去＝没交到�
     assert.equal((await act({ action: "alert.settings", enabled: true, quietStart: "00:00", quietEnd: "00:00" })).ok, true);
     await act({ action: "alert.create", type: "price_cross_up", instrumentId: XAU, threshold: 3800, cooldownMin: 0 });
     await run("detail", { instrumentId: XAU });
-    fs.chmodSync(h.runtimeDir, 0o500);                               // 目录只读：状态文件写不进去
+    // 状态文件写不进去：POSIX 把运行目录改成只读（临时文件建不出来，EACCES）。Windows 上目录 chmod 不阻止建文件
+    // （实测 0o500 的目录里照常建出文件，投递被记成 notified），等价注入是把已落盘的状态文件设成只读属性——
+    // 原子写的 rename 覆盖报 EPERM，落进同一条 status_write_failed 路径（同本文件配置文件写失败分支的做法）
+    if (posix) fs.chmodSync(h.runtimeDir, 0o500);
+    else {
+      if (!fs.existsSync(statusPath)) fs.writeFileSync(statusPath, "{}");
+      fs.chmodSync(statusPath, 0o444);
+    }
     locked = true;
     price = 3900;
     await run("detail", { instrumentId: XAU });
     const al = (await run("alerts", {})).data;
-    fs.chmodSync(h.runtimeDir, 0o700);
+    unlockWrite();
     locked = false;
     assert.equal(al.history.length, 1);
     assert.equal(al.history[0].status, "failed", "没写进状态文件＝没交到芯片通道：如实记 failed");
@@ -4216,7 +4226,7 @@ test("[MC-EXT-V4-19b] 投递回执如实：状态文件写不进去＝没交到�
     assert.equal(al2.history[1].status, "notified");
     mount.deactivate();
   } finally {
-    if (locked) { try { fs.chmodSync(h.runtimeDir, 0o700); } catch { /* ignore */ } }
+    if (locked) { try { unlockWrite(); } catch { /* ignore */ } }
     h.cleanup();
   }
 });
@@ -4426,7 +4436,10 @@ test("[MC-EXT-V4-08b] 宠物通知通道未接通：归一恒为 false、打开�
   }
 });
 
-test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录回退＝short-dir-fallback、数据目录全名＝unix、短文件名＝short-name-fallback；引擎因目录起不来时形态 none、说明行带原因码（不带路径）", async () => {
+test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录回退＝short-dir-fallback、数据目录全名＝unix、短文件名＝short-name-fallback；引擎因目录起不来时形态 none、说明行带原因码（不带路径）；Windows 上平台门先落，形态恒为 unsupported", async () => {
+  // Windows 的平台门先于目录判定：引擎不启动，端点形态恒为 unsupported（桥契约枚举之一），目录形态只在 POSIX 可达；
+  // 说明行、模块状态与「全文不带路径」在两个平台上都要成立
+  const KIND = process.platform === "win32" ? "unsupported" : null;
   const kindOf = async (diag, state) => {
     const fake = createFakeEngine();
     const L = fake.module.createMarketLifecycle();
@@ -4441,18 +4454,18 @@ test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录�
     } finally { h.cleanup(); }
   };
   let d = await kindOf({ endpoint: "/private/tmp/zm-501-0123456789ab/gw.sock", dirKind: "short-dir", dirReason: "" });
-  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: "short-dir-fallback" });
+  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: KIND || "short-dir-fallback" });
   assert.equal(d.data.notes.some((n) => n.startsWith("engine-dir=")), false, "目录没问题就不出原因行");
   d = await kindOf({ endpoint: "/data/market/gw.sock", dirKind: "data", dirReason: "" });
-  assert.equal(d.data.platform.endpointKind, "unix");
+  assert.equal(d.data.platform.endpointKind, KIND || "unix");
   d = await kindOf({ endpoint: "/data/market/m.s", dirKind: "data-short-name", dirReason: "" });
-  assert.equal(d.data.platform.endpointKind, "short-name-fallback");
+  assert.equal(d.data.platform.endpointKind, KIND || "short-name-fallback");
   d = await kindOf({ endpoint: "/data/market/m.s" });
-  assert.equal(d.data.platform.endpointKind, "short-name-fallback", "上一版引擎产物没有 dirKind：仍按端点文件名判");
+  assert.equal(d.data.platform.endpointKind, KIND || "short-name-fallback", "上一版引擎产物没有 dirKind：仍按端点文件名判");
   // 引擎因目录不可信起不来：形态 none，说明行带原因码，全文不带路径
   const failed = { role: "none", enabled: true, generation: 0, status: "failed", reason: "unconfigured" };
   d = await kindOf({ endpoint: "/data/market/gw.sock", dirKind: "", dirReason: "dir_ancestor" }, failed);
-  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: "none" });
+  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: KIND || "none" });
   assert.equal(d.data.notes.includes("engine-dir=dir_ancestor"), true, JSON.stringify(d.data.notes));
   assert.deepEqual(d.data.module, { enabled: true, state: "unsupported", reason: "unconfigured" });
   assert.equal(JSON.stringify(d).includes("/data/market"), false, "诊断不带路径");
