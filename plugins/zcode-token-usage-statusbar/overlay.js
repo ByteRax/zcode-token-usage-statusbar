@@ -20178,9 +20178,9 @@ function zuPatchTeardownDispose() {
     var live = st.follow ? zuTraceLiveBranch() : null;   // 暂停时不取投影：视图冻结在暂停那一拍
     var nowMs = Date.now();
     var liveRows = live ? zuTraceLiveRows(live, nowMs, ZU_TRACE_LIVE_MAX) : null;
-    /* 实时签名只认数据：行数、每行的 id 与终点；有开口跨度时再带一个秒级时间桶——窗口右端跟着当前时刻走，
-     * 实时区的时间尺度按秒重算（没有开口跨度时窗口由数据定，几何冻结在快照上，不再随时间重建）。
-     * win.until 含当前时刻，直接进签名会让它每拍必变——流式期间每次 store 推送都把 body 整段重建。 */
+    /* 实时签名只认数据：行数、每行的 id 与终点。win.until 含当前时刻（窗口右端始终跟着 now 走），直接进签名
+     * 会让它每拍必变——流式期间每次 store 推送都把 body 整段重建。只在有开口跨度时带一个秒级时间桶：开口
+     * 还在时实时区的时间尺度按秒重算；没有开口跨度时不随时间重建、几何冻结在快照上，重建只由数据变化触发。 */
     var liveSig = "off", openNow = 0, sigRows = [], li, lrow;
     if (liveRows) {
       for (li = 0; li < liveRows.rows.length; li++) {
