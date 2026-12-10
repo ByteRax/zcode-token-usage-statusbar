@@ -290,9 +290,10 @@ test('F03-A 双 Pane 合法宠物统一入场景：区域=双锚点并集、每�
   };
   const x = build('AB');
   // A：sr.y=100，foot=100+57=157；B：sr.y=400，foot=457
-  // 视口并集带：y∈[53,465]（钳 48 下沿）、x∈[28,244]；再减挂载宿主 A 原点（0,100）→ 宿主本地
+  // D+2 G02：每演员独立 216×112 局部带（y∈[53,165] 与 [353,465]，钳 48 下沿）；
+  // 减挂载宿主 A 原点（0,100）→ 宿主本地两块（演员间空隙 165..353 无天气）
   const r = lastRegion(x.env);
-  assert.deepEqual(r, { x: 28, y: -47, w: 216, h: 412 }, '双锚点并集投影到挂载宿主本地（A 为宿主，sr=0,100）');
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { regions: [{ x: 28, y: -47, w: 216, h: 112 }, { x: 28, y: 253, w: 216, h: 112 }] }, '双锚点各得局部区域投影到挂载宿主本地（A 为宿主，sr=0,100）');
   // 每拍恰一次 update：两个可见舞台不复制喂入（预算/计数不随舞台数复制）
   const n0 = x.env.updates.length;
   x.h.ctx.zuMascotTick();
@@ -304,9 +305,10 @@ test('F03-A 双 Pane 合法宠物统一入场景：区域=双锚点并集、每�
   const bandOf = (t) => {
     const o = t.h.ctx.zuMascotEnvFxHostRec.geo.sr || { x: 0, y: 0 };
     const rr = lastRegion(t.env);
-    return { x: rr.x + o.x, y: rr.y + o.y, w: rr.w, h: rr.h };
+    const list = rr && Array.isArray(rr.regions) ? rr.regions : (rr ? [rr] : []);
+    return list.map((q) => ({ x: q.x + o.x, y: q.y + o.y, w: q.w, h: q.h }));
   };
-  assert.deepEqual(bandOf(y), bandOf(x), '最终场景（视口带）与遍历/通知顺序无关');
+  assert.equal(JSON.stringify(bandOf(y)), JSON.stringify(bandOf(x)), '最终场景（局部区域带集合）与遍历/通知顺序无关');
   assert.equal(y.env.mounts, 1, '顺序颠倒仍单次 mount');
   x.h.ctx.zuMascotDispose();
   y.h.ctx.zuMascotDispose();
@@ -350,8 +352,8 @@ test('F03-B 接受面序列：切焦点零迁挂/隐A迁挂一次/A重现零回�
   A.surface.removeChild(lbA);
   h.ctx.zuMascotTick();
   assert.deepEqual({ m: env.mounts, d: env.disposes, r: env.reattachs }, { m: base.m, d: base.d, r: base.r + 1 }, 'A 重现零回迁');
-  // A 回归场景：A∪B 并集带 [53,465] 减宿主 B 原点（0,400）
-  assert.deepEqual(lastRegion(env), { x: 28, y: -347, w: 216, h: 412 }, '宿主留驻 B，双锚点并集');
+  // A 回归场景：两条局部带（y∈[53,165]/[353,465]）减宿主 B 原点（0,400）
+  assert.deepEqual(JSON.parse(JSON.stringify(lastRegion(env))), { regions: [{ x: 28, y: -347, w: 216, h: 112 }, { x: 28, y: -47, w: 216, h: 112 }] }, '宿主留驻 B，双锚点各得局部区域');
 
   // 关 A：宿主是 B，A 断连只清舞台——零 Surface 变化
   recA.stage.isConnected = false;
@@ -458,7 +460,7 @@ test('F04-A inert 作用域验证：被 inert 工作区根包含的 Pane 退出�
   // 恢复 A 工作区 interactive：下一拍纳入（作用域关系实时验证）
   A.root.setAttribute('data-root-workspace-surface', 'interactive');
   h.ctx.zuMascotTick();
-  assert.deepEqual(lastRegion(env), { x: 28, y: -347, w: 216, h: 412 }, 'A 恢复 interactive 即入场景（宿主仍 B，A∪B 并集）');
+  assert.deepEqual(JSON.parse(JSON.stringify(lastRegion(env))), { regions: [{ x: 28, y: -347, w: 216, h: 112 }, { x: 28, y: -47, w: 216, h: 112 }] }, 'A 恢复 interactive 即入场景（宿主仍 B，双锚点各得局部区域）');
   h.ctx.zuMascotDispose();
 });
 
@@ -567,10 +569,10 @@ test('F06-B lift 修改同帧修正 sr 缓存：跨舞台投影用已完成的�
   h.ctx.zuMascotTick();   // beat2：lift 前读 sr=244 → lift 0→44 → 缓存同帧修正 200
   assert.equal(recB.lift, 44, '队列让位 lift=44');
   assert.equal(recB.geo.sr.y, 200, 'sr 缓存同帧修正（244−44）：不再用 lift 前旧位置');
-  // 宿主 A 原点 (0,0)：A 演员 foot=57（带 [−47,65] 钳 [48,65]），B 演员 foot=200+57=257
-  //（旧缓存会得 244+57=301）→ 并集 y∈[48,265]，h=217（bug 版本 261）
+  // 宿主 A 原点 (0,0)：A 演员 foot=57（带 [−47,65] 钳 [48,65]→h=17），B 演员 foot=200+57=257
+  //（旧缓存会得 244+57=301）→ 两条局部带（间隙 65..153 无天气）
   const r = lastRegion(env);
-  assert.deepEqual(r, { x: 28, y: 48, w: 216, h: 217 }, '跨舞台投影消费修正后的 sr（脚线误差 0px ≤ 2 容差）');
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { regions: [{ x: 28, y: 48, w: 216, h: 17 }, { x: 28, y: 153, w: 216, h: 112 }] }, '跨舞台投影消费修正后的 sr（脚线误差 0px ≤ 2 容差）');
   h.ctx.zuMascotDispose();
 });
 
@@ -613,10 +615,11 @@ test('F06-D 多演员/多 Pane 并集有界：钳到视口（不进标题栏、�
   setActor(recB, 328);    // 舞台钳位后 x=292 → cx=600+292+36=928 → 右缘触界
   h.ctx.zuMascotTick();
   const r = lastRegion(env);
-  // 视口并集：x∈[max(0,−72), min(1000,1072)]=[0,1000]，y∈[53,165]；减宿主 A 原点（0,100）
-  assert.deepEqual(r, { x: 0, y: -47, w: 1000, h: 112 }, '并集钳到视口（左右触界）');
+  // D+2 G02：两条局部带 A x∈[0,144]、B x∈[820,1000]（各自钳视口，左右触界），间隙 144..820 无天气
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { regions: [{ x: 0, y: -47, w: 144, h: 112 }, { x: 820, y: -47, w: 180, h: 112 }] }, '各局部区域独立钳到视口（左右触界）');
   assert.ok(53 >= 48 && 165 <= 600, '视口带纵向钳在 [标题栏, 窗高]');
-  assert.ok(r.w * r.h <= 1000 * 600, '区域 ≤ 视口面积（单粒子预算档 + fx 侧 2M backing 兜底）');
+  const areaOf = (q) => (Array.isArray(q.regions) ? q.regions : [q]).reduce((s2, q2) => s2 + q2.w * q2.h, 0);
+  assert.ok(areaOf(r) <= 1000 * 600, '区域合计 ≤ 视口面积（单粒子预算档 + fx 侧 2M backing 兜底）');
   h.ctx.zuMascotDispose();
 });
 
