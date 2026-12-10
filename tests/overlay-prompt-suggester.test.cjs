@@ -715,6 +715,51 @@ test('C07c: without the purpose consent the renderer skips collect and IPC entir
   assert.equal(h.ctx.zuSuggestDiagnostics().code, 'context_consent_required');
 });
 
+test('SUG21-A01r: the renderer collects with the policy-capped budget', async () => {
+  const h = createHarness();
+  h.ctx.state.pluginUpdate.enhanceContext = { revision: 'rev-1', enabled: true, turns: 1, maxChars: 4000 };
+  let seen = null;
+  h.ctx.zuEcCollect = (scope, sid, o) => { seen = o; return null; };
+  h.ctx.zuSuggestBoot();
+  completeTurn(h);
+  await h.settle();
+  assert.ok(seen, '采集已发生');
+  assert.equal(seen.requestedTurns, 1, '轮数取 min(默认 3, 策略 1)');
+  assert.equal(seen.maxChars, 4000, '字符预算取 min(默认 7200, 策略 4000)');
+});
+
+test('SUG21-A02r: a read-only editor never renders or accepts suggestions', async () => {
+  const h = createHarness();
+  h.ctx.zuSuggestBoot();
+  h.paneA.ed.isContentEditable = false;   // 真实 DOM 上恒为 boolean；夹具显式置只读
+  completeTurn(h);
+  await h.settle();
+  h.lastRequest().cb({ ok: true, kind: 'suggestion', suggestion: '继续' });
+  assert.ok(!h.paneA.host.querySelector('.zu-ghost-overlay'), '只读编辑器不渲染');
+  const ev = { key: 'Tab', target: h.paneA.ed, prevented: false, stopPropagation() {}, preventDefault() { this.prevented = true; } };
+  h.dispatchDoc('keydown', ev);
+  assert.equal(ev.prevented, false, '只读编辑器不拦截 Tab');
+});
+
+test('SUG21-P1-02: a context policy revision change invalidates cache, overlay and in-flight', async () => {
+  const h = createHarness();
+  h.ctx.zuSuggestBoot();
+  completeTurn(h);
+  await h.settle();
+  h.lastRequest().cb({ ok: true, kind: 'suggestion', suggestion: '旧配置的建议' });
+  assert.ok(h.paneA.host.querySelector('.zu-ghost-overlay'));
+  const before = h.suggestRequests().length;
+  h.ctx.state.pluginUpdate.enhanceContext = { revision: 'rev-1', enabled: true, turns: 3, maxChars: 7200 };
+  h.ctx.zuSuggestOnConfigChanged();   // 建立基线（生产环境由启动广播完成）
+  h.ctx.state.pluginUpdate.enhanceContext = { revision: 'rev-2', enabled: true, turns: 3, maxChars: 7200 };
+  h.ctx.zuSuggestOnConfigChanged();
+  assert.ok(!h.paneA.host.querySelector('.zu-ghost-overlay'), '配置变化撤浮层');
+  assert.equal(h.ctx.zuSuggestDiagnostics().cached, 0, '缓存清空');
+  completeTurn(h);   // 同一轮完成边沿再现：缓存已失效 → 允许重新请求
+  await h.settle();
+  assert.equal(h.suggestRequests().length, before + 1, '新配置下可重新请求');
+});
+
 test('C02: context whose newest turn is not the target turn never reaches the network', async () => {
   const h = createHarness({ collect: () => ({ state: 'used', messages: [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }], turnKeys: ['p-other'] }) });
   h.ctx.zuSuggestBoot();

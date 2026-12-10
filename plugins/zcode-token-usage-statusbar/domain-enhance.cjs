@@ -717,6 +717,13 @@ async function handlePromptSuggestRequest(req, wc) {
     if (c) turns.push({ role: t.role, content: t.role === "assistant" ? c.slice(-4000) : c.slice(0, 4000) });
   }
   if (!turns.length || turns[turns.length - 1].role !== "assistant") { respond({ ok: false, kind: "invalid_input", error: "turns must end with assistant message" }); return; }
+  /* SUG21-P1-01：完整轮次形状契约——首条 user、严格 user/assistant 交替、偶数条。
+   * 渲染端不是安全边界：超出授权预算的请求明确拒绝（零网络），不静默截断伪装合法。 */
+  if (turns.length % 2 !== 0 || turns[0].role !== "user") { respond({ ok: false, kind: "invalid_input", error: "turns must be complete user/assistant pairs" }); return; }
+  for (let i = 0; i < turns.length; i++) {
+    if (turns[i].role !== (i % 2 === 0 ? "user" : "assistant")) { respond({ ok: false, kind: "invalid_input", error: "turns must alternate user/assistant" }); return; }
+  }
+  /* SUG21-P1-05：风险端点对默认模式与 custom 同规则——在解析路由后统一判定（见下方 riskTargets）。 */
   const settings = readEnhanceProvider();
   const custom = !settings.unreadable && settings.mode === "custom";
   const provider = custom ? resolveEnhanceProvider(settings) : null;
@@ -741,6 +748,18 @@ async function handlePromptSuggestRequest(req, wc) {
     const resolved = resolveEnhanceContextTargets(req);
     if (!resolved.ok) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
     if (!resolved.primary) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
+    /* 预算独立校验：轮数不得超过策略 turns，总 UTF-16 字符不得超过策略 maxChars
+     * （policy.maxChars ≤ 20000 ⇒ 字节总量必低于既有 80000 安全上限，无需另计字节）。 */
+    const maxTurns = ENHANCE_CONTEXT_TURNS.includes(policy.turns) ? policy.turns : 3;
+    const maxChars = ENHANCE_CONTEXT_CHARS.includes(policy.maxChars) ? policy.maxChars : 12000;
+    if (turns.length / 2 > maxTurns) { respond({ ok: false, kind: "context_budget_exceeded", error: "turns exceed context policy" }); return; }
+    let totalChars = 0;
+    for (const t of turns) totalChars += t.content.length;
+    if (totalChars > maxChars) { respond({ ok: false, kind: "context_budget_exceeded", error: "context exceeds policy maxChars" }); return; }
+    /* SUG21-P1-05：实际候选路由（主+备）统一风险判定——默认模式与 custom 同规则。 */
+    for (const t of resolved.targets) {
+      if (t && typeof t.base === "string" && enhanceTargetRisk(t.base)) { respond({ ok: false, kind: "risk_target", error: "refusing auto-suggest to local or insecure endpoint" }); return; }
+    }
     contextPlan = { policy: policy, resolved: resolved };
   } catch (e) {
     LOG("prompt suggest context rejected");
@@ -776,15 +795,21 @@ async function handlePromptSuggestRequest(req, wc) {
     },
   })
     .then((result) => {
-      /* 结算前复读策略与用途授权：变了按取消收口 */
+      /* 结算前复读策略、用途授权与供应商配置身份：任一变化按取消收口 */
       const policy = enhanceContextPolicy();
       if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision || suggestContextConsent().autoConsent !== true) { respond({ ok: false, kind: "cancelled" }); return; }
+      const currentSettings = readEnhanceProvider();
+      if (currentSettings.unreadable || currentSettings.revision !== settings.revision || currentSettings.mode !== settings.mode) { respond({ ok: false, kind: "cancelled" }); return; }
       if (!result || result.ok !== true) {
-        const failed = Object.assign({}, result || { ok: false, kind: "network", error: "suggest failed" });
-        delete failed.detail;   // 上下文请求的失败回执一律不带 detail（上游正文可能回显全部历史）
+        /* 安全回执：按允许字段构建，不透传上游对象（上下文请求的失败回执一律不带 detail/正文） */
+        const failed = { ok: false, kind: (result && typeof result.kind === "string" && result.kind) || "network" };
+        if (typeof result.error === "string") failed.error = result.error.slice(0, 200);
         respond(failed);
         return;
       }
+      /* SUG21-P1-05 §7.4：沿用普通增强的 allowDowngrade 语义——不允许降级时，供应商实报模型
+       * 与要求模型不一致即拒绝（未报告 serverModel 不视为已证明未降级，仅跳过该判定）。 */
+      if (currentSettings.allowDowngrade === false && typeof result.serverModel === "string" && result.serverModel && result.serverModel !== model) { respond({ ok: false, kind: "downgraded", error: "model downgraded", serverModel: result.serverModel }); return; }
       respond(result);
     })
     .catch(() => respond({ ok: false, kind: "network", error: "suggest failed" })));

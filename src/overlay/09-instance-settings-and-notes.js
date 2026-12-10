@@ -140,6 +140,7 @@
       var zh = {
         suggest_disabled: "已关闭", suggestion_rendered: "已生成建议", suggestion_accepted: "已采纳",
         suggestion_dismissed: "已忽略", suggestion_expired: "建议已过期", accept_failed: "写入输入框失败",
+        suggestion_generated: "已生成建议（待展示）", suggestion_blocked: "已生成但输入框暂不可展示",
         no_suggestion: "当前无合适建议", context_consent_required: "尚未授权自动发送近期会话",
         context_policy_disabled: "「携带近期会话上下文」未开启，请先在下方打开",
         context_unauthorized: "上下文授权已失效", provider_unavailable: "当前供应商不可用", provider_unsupported: "当前供应商不支持",
@@ -156,6 +157,7 @@
       var en = {
         suggest_disabled: "Off", suggestion_rendered: "Suggestion ready", suggestion_accepted: "Accepted",
         suggestion_dismissed: "Dismissed", suggestion_expired: "Suggestion expired", accept_failed: "Failed to write into the composer",
+        suggestion_generated: "Suggestion generated (pending display)", suggestion_blocked: "Generated but the composer is not ready",
         no_suggestion: "No suitable next step", context_consent_required: "Auto-send consent required",
         context_policy_disabled: "\"Include recent conversation context\" is off — turn it on below",
         context_unauthorized: "Conversation consent revoked", provider_unavailable: "Provider unavailable", provider_unsupported: "Provider unsupported",
@@ -194,8 +196,11 @@
       var inst = suggestOwnInst();
       var statusEl = panel.querySelector(".zu-suggest-status");
       if (typeof zuSuggestTestRequest !== "function" || !inst) return;
+      if (state.suggestTestPending) return;   /* SUG21 §10.3：进行中不得重复发起付费请求 */
+      state.suggestTestPending = true;
       if (statusEl) statusEl.textContent = L("正在生成建议…", "Generating suggestion…");
       zuSuggestTestRequest(inst, function (res) {
+        state.suggestTestPending = false;
         if (inactive()) return;
         var txt;
         if (res && res.ok === true && res.suggestion) {
@@ -233,7 +238,7 @@
         consentBtn.textContent = consented ? L("撤销自动外发授权", "Revoke auto-send consent") : L("授权自动发送近期会话", "Authorize sending recent conversation");
         consentBtn.disabled = !enabled;
       }
-      if (testBtn) testBtn.disabled = !enabled || !consented;
+      if (testBtn) testBtn.disabled = !enabled || !consented || !!state.suggestTestPending;
       if (selfBtn) selfBtn.disabled = !enabled;
       if (!box.__zuSuggestWired) {
         box.__zuSuggestWired = true;
