@@ -209,6 +209,18 @@ class ScopeAgentUsageTests(unittest.TestCase):
         self.assertEqual(comb["avg_duration_ms"], 1500)
         self.assertEqual(comb["avg_ttft_ms"], 150)
 
+    def test_all_projects_block_never_stale_on_exception(self):
+        # R3-MAJOR：all_projects 基座来自 _cached_project 共享对象，直接挂块会让异常帧
+        # 残留旧块。修复=逐帧浅拷+失败/异常省键。
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}),                 mock.patch.object(zusage, "_remote_setup", return_value=None):
+            snap1 = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+            self.assertIn("agentUsage", snap1["all_projects"])
+            with mock.patch.object(zusage, "_scope_agent_usage_scope", side_effect=RuntimeError("boom")):
+                snap2 = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+            self.assertNotIn("agentUsage", snap2["all_projects"], "异常帧不得残留上一帧的全部项目块")
+            snap3 = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+            self.assertIn("agentUsage", snap3["all_projects"], "恢复后新块照常产出")
+
     def test_scope_partition_duration_slots_not_shifted(self):
         # A 审查 BLOCKER：dur_pos_ms/dur_n/dur_ms_all 槽位顺移——项目/全部项目子分区与
         # combined 的耗时总量和均值必须来自正确槽位；全量回退与增量同错路径一起钉。
