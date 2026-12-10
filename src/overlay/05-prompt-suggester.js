@@ -41,6 +41,27 @@
   var zuSuggestDeferred = [];                                          /* 因在途占用而延后的 pane */
   var zuSuggestReqSeq = 0;
   var zuSuggestDiag = { code: "suggest_disabled", at: 0, elapsedMs: 0 };
+  /* SUG21-P1-06：轮次级共享请求状态（attempt/deadline/终态跨 pane 共享，pane 只管展示与订阅）。
+   * 键 = 身份键；值不含正文，容量有界（FIFO 128），终态在合理生命周期内防止 LRU 淘汰后同轮重发。 */
+  var zuSuggestTurnRecords = typeof Map === "function" ? new Map() : null;
+  var ZU_SUGGEST_TURN_REC_MAX = 128;
+
+  function zuSuggestTurnRecordOf(key) {
+    if (!zuSuggestTurnRecords || !key) return { attempt: 1, deadlineAt: 0, collectFails: 0, done: false };
+    var rec = zuSuggestTurnRecords.get(key);
+    if (!rec) {
+      rec = { attempt: 1, deadlineAt: 0, collectFails: 0, done: false };
+      zuSuggestTurnRecords.set(key, rec);
+      while (zuSuggestTurnRecords.size > ZU_SUGGEST_TURN_REC_MAX) {
+        var oldest = zuSuggestTurnRecords.keys().next().value;
+        if (oldest === undefined) break;
+        /* m3：在途条目引用的记录不淘汰（否则结算写落在孤儿对象上，预算被重置） */
+        if (zuSuggestInflight && zuSuggestInflight.key === oldest) break;
+        zuSuggestTurnRecords.delete(oldest);
+      }
+    }
+    return rec;
+  }
 
   function zuSuggestIsEnabled() {
     if (typeof mobileMode !== "undefined" && mobileMode) return false;
@@ -189,16 +210,21 @@
     } catch (e) { return false; }
   }
 
-  /* 授权视图：策略未启用时连 IPC 都不发（默认安装就是这种状态） */
+  /* 授权与预算视图：策略未启用时连 IPC 都不发（默认安装就是这种状态）。
+   * SUG21-P1-01：轮数/字符预算取 min(建议默认, 主进程已确认策略)——用户只允许 1 轮/4000 字符
+   * 时不得外发更多；策略值来自已确认广播，不读未保存草稿。 */
   function zuSuggestContextView() {
     try {
       var u = typeof state === "object" && state ? state.pluginUpdate : null;
       var v = u && u.enhanceContext;
-      return {
-        revision: v && typeof v.revision === "string" && v.revision ? v.revision : "",
-        enabled: !!(v && v.enabled === true)
-      };
-    } catch (e) { return { revision: "", enabled: false }; }
+      var rev = v && typeof v.revision === "string" && v.revision ? v.revision : "";
+      var enabled = !!(v && v.enabled === true);
+      var turns = ZU_SUGGEST_TURNS, maxChars = ZU_SUGGEST_MAX_CHARS;
+      /* 策略枚举与主进程 ENHANCE_CONTEXT_TURNS 同源（1/3/5/10）；本分片不跨片引用核心常量 */
+      if (enabled && v && [1, 3, 5, 10].indexOf(v.turns) >= 0) turns = Math.min(ZU_SUGGEST_TURNS, v.turns);
+      if (enabled && v && typeof v.maxChars === "number" && v.maxChars > 0) maxChars = Math.min(ZU_SUGGEST_MAX_CHARS, v.maxChars);
+      return { revision: rev, enabled: enabled, turns: turns, maxChars: maxChars };
+    } catch (e) { return { revision: "", enabled: false, turns: ZU_SUGGEST_TURNS, maxChars: ZU_SUGGEST_MAX_CHARS }; }
   }
 
   function zuSuggestSidOf(inst) {
@@ -273,9 +299,15 @@
     var inst = pane.inst;
     var ed = zuSuggestEditorOf(zuSuggestComposerOf(inst));
     if (!ed || !ed.parentElement) { zuSuggestSetDiag("editor_not_ready"); return false; }
+    /* SUG21-P1-04：只读/禁用/宿主隐藏（aria-hidden）的编辑器不得展示建议 */
+    if (typeof ed.isContentEditable === "boolean" && !ed.isContentEditable) { zuSuggestSetDiag("editor_not_ready"); return false; }
+    if (ed.getAttribute && ed.getAttribute("contenteditable") === "false") { zuSuggestSetDiag("editor_not_ready"); return false; }
     if (zuSuggestComposingOf(pane)) { zuSuggestSetDiag("ime_composing"); return false; }
     if (!zuSuggestIsEmpty(ed)) { zuSuggestSetDiag("draft_not_empty"); return false; }
     if (zuSuggestBlockingOpen(pane)) { zuSuggestSetDiag("interaction_blocked"); return false; }
+    var paneRoot2 = null;
+    try { paneRoot2 = ed.closest("[data-session-pane-root]") || ed.closest("[data-session-id]"); } catch (eA) { paneRoot2 = null; }
+    if (paneRoot2 && typeof paneRoot2.getAttribute === "function" && paneRoot2.getAttribute("aria-hidden") === "true") { zuSuggestSetDiag("interaction_blocked"); return false; }
     var cached = zuSuggestCacheGet(key);
     if (!cached || cached.state !== "ready" || cached.dismissed || cached.accepted) return false;
     /* 缓存条目的会话身份必须仍是当前会话：在途的旧会话回执绝不能渲染进新会话输入框 */
@@ -345,6 +377,8 @@
     if (stale() || !zuSuggestIsEnabled()) return false;
     var ed = act.ed;
     if (typeof ed.isConnected === "boolean" && !ed.isConnected) return false;
+    if (typeof ed.isContentEditable === "boolean" && !ed.isContentEditable) return false;
+    if (ed.getAttribute && ed.getAttribute("contenteditable") === "false") return false;
     var api = ed.__zcodeLexicalInputE2E;
     if (!api || typeof api.setText !== "function" || typeof api.getText !== "function") return false;
     if (zuSuggestComposingOf(pane) || zuSuggestBlockingOpen(pane)) return false;
@@ -383,6 +417,7 @@
       try { back = String(api.getText() || ""); } catch (e) { back = ""; }
       var cached = zuSuggestCacheGet(key);
       if (cached) { cached.accepted = true; zuSuggestCachePut(key, cached); }   /* 无论校验结果都标记已处理，不再复活 */
+      zuSuggestTurnRecordOf(key).done = true;   /* M1：采纳即终态（异步回调里记录可能换代，重取） */
       zuSuggestSetDiag(norm(back) === norm(text) ? "suggestion_accepted" : "accept_failed");
     };
     if (typeof setTimeout === "function") { try { setTimeout(verify, 0); } catch (e) { verify(); } } else verify();
@@ -435,6 +470,7 @@
       var cached = zuSuggestCacheGet(key);
       if (cached) { cached.dismissed = true; zuSuggestCachePut(key, cached); }
       pane.doneKey = key;
+      zuSuggestTurnRecordOf(key).done = true;
     }
     zuSuggestAbortPane(pane, "suggestion_dismissed");
   }
@@ -482,9 +518,18 @@
       status: typeof st.status === "string" ? st.status : "",
       sessionId: snap && typeof snap.sessionId === "string" ? snap.sessionId : "",
       logEpoch: snap && typeof snap.logEpoch === "string" ? snap.logEpoch : "",
-      phase: snap && snap.control && typeof snap.control.phase === "string" ? snap.control.phase : ""
+      phase: snap && snap.control && typeof snap.control.phase === "string" ? snap.control.phase : "",
+      projectionReady: snap ? st.projectionReady !== false : undefined,
+      seq: snap && typeof snap.seq === "number" ? snap.seq : null
     };
     var prev = pane.prev;
+    /* seq 回退 = 投影被重置/回滚：只更新基线并作废在途，绝不与旧基线拼完成边沿 */
+    if (prev && prev.seq != null && next.seq != null && next.seq < prev.seq) {
+      pane.prev = next;
+      pane.identity = null;
+      zuSuggestAbortPane(pane, "configuration_changed");
+      return;
+    }
     pane.prev = next;
     if (!snap || !sid || next.sessionId !== sid) { pane.identity = null; zuSuggestAbortPane(pane, "session_changed"); return; }
     /* 会话身份变了（pane 内切会话）必须立刻作废：否则在途的旧会话回执会把建议渲染进新会话输入框 */
@@ -526,12 +571,9 @@
       return;
     }
     if (pane.pendingKey === key) return;   /* 同一轮重复通知不重排定时器 */
-    if (pane.doneKey === key) return;      /* 本轮已终态（缓存可能被 LRU 淘汰）：不重发 */
+    if (zuSuggestTurnRecordOf(key).done) return;   /* 本轮已终态（内容缓存可能被 LRU 淘汰）：不重发 */
     pane.pendingKey = key;
     pane.identity = identity;
-    pane.attempt = 1;
-    pane.collectFails = 0;
-    pane.turnDeadlineAt = 0;
     pane.recheckAt = 0;
     /* 宿主态阻塞（Goal/队列/主轮在途）与 scope 暂缺都留给 zuSuggestRun 重评：
      * 完成边沿那一帧可能仍残留上一拍的 activeWorks，判定为永久放弃会丢整轮建议。 */
@@ -562,7 +604,12 @@
     if (!identity || zuSuggestIdentityKey(identity) !== key) return;
     if (pane.pendingKey !== key) return;   /* 本轮已被作废（abort/新轮）：旧轮请求不得经 flush 复活 */
     if (zuSuggestCacheGet(key)) return;   /* 已有终态：不重复请求 */
-    if (pane.doneKey === key) return;
+    /* SUG21-P1-06：轮次级共享状态——attempt/deadline/终态跨 pane 共享，pane 不再各自持有预算 */
+    var rec = zuSuggestTurnRecordOf(key);
+    if (rec.done) return;
+    /* SUG21-P1-03：非 live / 投影未就绪不得发起请求（未知状态不默认可用） */
+    if (pane.prev && pane.prev.status && pane.prev.status !== "live") { zuSuggestSetDiag("projection_not_ready"); return; }
+    if (pane.prev && pane.prev.projectionReady === false) { zuSuggestSetDiag("projection_not_ready"); return; }
     /* 宿主态阻塞（Goal 续跑 / 队列待消费 / 主轮在途）按最近一次快照重评：
      * 完成边沿那一帧可能仍残留上一拍的 activeWorks，解除后必须能补上，而不是本轮永久丢失。 */
     var hostBlocked = zuSuggestHostBlock(pane.lastSnap);
@@ -579,8 +626,8 @@
     var collected = null;
     try {
       collected = zuEcCollect(scope, sid, {
-        requestedTurns: ZU_SUGGEST_TURNS,
-        maxChars: ZU_SUGGEST_MAX_CHARS,
+        requestedTurns: ctx.turns,          /* SUG21-P1-01：min(建议默认, 策略) */
+        maxChars: ctx.maxChars,
         targetTurnKey: identity.productTurnId,
         keepTail: true
       });
@@ -596,8 +643,8 @@
       var reason = !identityOk ? "turn_identity_mismatch"
         : (collected && (collected.reason === "budget" || collected.state === "budget_exhausted")) ? "context_budget_exceeded"
         : "context_empty";
-      pane.collectFails = (pane.collectFails || 0) + 1;
-      if (pane.collectFails <= 2 && reason === "turn_identity_mismatch") {
+      rec.collectFails = (rec.collectFails || 0) + 1;
+      if (rec.collectFails <= 2 && reason === "turn_identity_mismatch") {
         if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } }
         pane.retryTimer = setTimeout(function () { pane.retryTimer = 0; zuSuggestRun(pane, key, attempt); }, 2000);
         if (pane.retryTimer && typeof pane.retryTimer.unref === "function") pane.retryTimer.unref();
@@ -608,7 +655,7 @@
       zuSuggestSetDiag(reason);
       return;
     }
-    zuSuggestIssue(pane, key, model, msgs, attempt);
+    zuSuggestIssue(pane, key, rec, model, msgs, attempt);
   }
 
   /* 宿主重渲染（composer/输入框重建）会把幽灵层一起摘掉：结果仍在缓存里且本轮未开始新任务时，
@@ -641,7 +688,7 @@
     if (!pane || stale() || !zuSuggestIsEnabled()) return;
     var key = pane.pendingKey;
     if (!key || pane.timer || pane.retryTimer) return;
-    if (pane.doneKey === key) return;
+    if (zuSuggestTurnRecordOf(key).done) return;
     if (zuSuggestInflight && zuSuggestInflight.pane === pane) return;
     if (pane.recheckTimer) return;
     /* 已被延后（窗口级单例在途）的 pane 不得每拍重跑门链与采集——那是每拍一次整窗深拷贝 */
@@ -650,12 +697,14 @@
     var now = Date.now();
     if (pane.recheckAt && now - pane.recheckAt < 400) return;
     pane.recheckAt = now;
+    var rec = zuSuggestTurnRecordOf(key);
+    if (rec.done) return;
     if (zuSuggestCacheGet(key)) return;
     /* 重活（整窗深拷贝 + 入队）不得压在宿主 store 通知分发里：挪到下一个宏任务 */
     if (typeof setTimeout === "function") {
-      pane.recheckTimer = setTimeout(function () { pane.recheckTimer = 0; zuSuggestRun(pane, key, pane.attempt || 1); }, 0);
+      pane.recheckTimer = setTimeout(function () { pane.recheckTimer = 0; zuSuggestRun(pane, key, rec.attempt || 1); }, 0);
       if (pane.recheckTimer && typeof pane.recheckTimer.unref === "function") pane.recheckTimer.unref();
-    } else zuSuggestRun(pane, key, pane.attempt || 1);
+    } else zuSuggestRun(pane, key, zuSuggestTurnRecordOf(key).attempt || 1);
   }
 
   function zuSuggestDefer(pane, key, attempt) {
@@ -676,16 +725,17 @@
     }
   }
 
-  function zuSuggestIssue(pane, key, model, msgs, attempt) {
+  function zuSuggestIssue(pane, key, rec, model, msgs, attempt) {
     if (typeof pluginRequest !== "function") { zuSuggestSetDiag("ipc_rejected"); return; }
-    /* 整轮总 deadline：重试腿共用同一个截止时刻，不会因为重试把单轮拖到 90s */
+    /* SUG21-P1-06：整轮总 deadline 与 attempt 挂在轮次记录上（跨 pane 共享，重试腿共用截止时刻）；
+     * attempt 在实际发起前登记（单调递增），异常路径不得把已发起的请求恢复成未尝试。 */
     var now = Date.now();
-    if (!pane.turnDeadlineAt) pane.turnDeadlineAt = now + ZU_SUGGEST_DEADLINE_MS;
-    var budget = pane.turnDeadlineAt - now;
-    if (budget < 1000) { zuSuggestSetDiag("ipc_timeout"); pane.pendingKey = ""; return; }
-    pane.attempt = attempt;
+    if (!rec.deadlineAt) rec.deadlineAt = now + ZU_SUGGEST_DEADLINE_MS;
+    var budget = rec.deadlineAt - now;
+    if (budget < 1000) { zuSuggestSetDiag("ipc_timeout"); pane.pendingKey = ""; rec.done = true; return; }
+    rec.attempt = attempt;
     var entry = {
-      pane: pane, key: key, identity: pane.identity, gen: ++zuSuggestReqSeq, transportId: "",
+      pane: pane, key: key, rec: rec, identity: pane.identity, gen: ++zuSuggestReqSeq, transportId: "",
       settled: false, deadline: 0, startedAt: now, attempt: attempt
     };
     zuSuggestInflight = entry;
@@ -735,6 +785,7 @@
       case "parse": case "empty": case "invalid_response": return "model_invalid_response";
       case "rate_limited": case "rate": return "model_rate_limited";
       case "cancelled": return "request_cancelled";
+      case "downgraded": return "model_downgraded";
       default: return "network_error";
     }
   }
@@ -755,8 +806,10 @@
     var pane = entry.pane;
     if (!res || res.ok !== true) {
       var kind = (res && typeof res.kind === "string" && res.kind) || "network";
+      var rec2 = pane ? zuSuggestTurnRecordOf(entry.key) : null;
       var canRetry = zuSuggestTransient(kind) && entry.attempt < ZU_SUGGEST_MAX_ATTEMPTS && !stale() && zuSuggestIsEnabled() &&
-        pane && pane.pendingKey === entry.key && (!pane.turnDeadlineAt || Date.now() + ZU_SUGGEST_RETRY_MS < pane.turnDeadlineAt);
+        pane && pane.pendingKey === entry.key && rec2 && !rec2.done &&
+        (!rec2.deadlineAt || Date.now() + ZU_SUGGEST_RETRY_MS < rec2.deadlineAt);
       if (canRetry) {
         if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } }
         pane.retryTimer = setTimeout(function () {
@@ -769,6 +822,7 @@
       }
       var code = zuSuggestReasonOf(kind);
       zuSuggestCachePut(entry.key, { state: "failed", suggestion: "", createdAt: Date.now(), dismissed: false, accepted: false, reason: code, identity: entry.identity });
+      if (entry.rec) entry.rec.done = true;
       if (pane) pane.doneKey = entry.key;
       zuSuggestSetDiag(code, elapsed);
       zuSuggestFlushDeferred();
@@ -777,19 +831,22 @@
     var suggestion = res.kind === "no_suggestion" ? "" : (typeof res.suggestion === "string" ? res.suggestion.trim() : "");
     if (!suggestion) {
       zuSuggestCachePut(entry.key, { state: "no_suggestion", suggestion: "", createdAt: Date.now(), dismissed: false, accepted: false, reason: "no_suggestion", identity: entry.identity });
+      if (entry.rec) entry.rec.done = true;
       if (pane) pane.doneKey = entry.key;
       zuSuggestSetDiag("no_suggestion", elapsed);
       zuSuggestFlushDeferred();
       return;
     }
-    zuSuggestCachePut(entry.key, { state: "ready", suggestion: suggestion, createdAt: Date.now(), dismissed: false, accepted: false, reason: "suggestion_rendered", identity: entry.identity });
-    if (pane) pane.doneKey = entry.key;   /* ready 也是终态：LRU 淘汰后同键不得重发 */
+    zuSuggestCachePut(entry.key, { state: "ready", suggestion: suggestion, createdAt: Date.now(), dismissed: false, accepted: false, reason: "suggestion_generated", identity: entry.identity });
+    if (entry.rec) entry.rec.done = true;   /* M1：ready 也是终态——LRU 淘汰内容后同键不得重发付费请求 */
+    if (pane) pane.doneKey = entry.key;
     var stillMine = !!pane && !!pane.identity && zuSuggestIdentityKey(pane.identity) === entry.key &&
       pane.identity.sessionId === zuSuggestSidOf(pane.inst);
-    if (stillMine && !stale() && zuSuggestIsEnabled()) {
+    var rendered = stillMine && !stale() && zuSuggestIsEnabled() &&
       zuSuggestTryRender(pane, entry.key, suggestion, ZU_SUGGEST_TTL_MS);
-    }
-    zuSuggestSetDiag("suggestion_rendered", elapsed);
+    /* SUG21 诊断：generated（模型已产出）与 rendered（确实挂上输入框）分开报，不虚报 */
+    if (rendered) zuSuggestSetDiag("suggestion_rendered", elapsed);
+    else zuSuggestSetDiag("suggestion_blocked", elapsed);
     zuSuggestFlushDeferred();
   }
 
@@ -926,7 +983,8 @@
         return;
       }
       if (ev.key === "Tab" && plain) {
-        /* 只在确实可写入时才拦截；桥缺席/草稿非空/已失效一律让位宿主 */
+        /* 只在确实可写入时才拦截；桥缺席/草稿非空/已失效/宿主已处理/IME 组合中一律让位宿主 */
+        if (ev.defaultPrevented || ev.isComposing === true) return;
         if (!zuSuggestCanAccept(pane)) return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -1013,6 +1071,34 @@
   function zuSuggestSyncEnabled() {
     if (zuSuggestIsEnabled()) zuSuggestBoot();
     else zuSuggestDispose();
+  }
+
+  /* SUG21-P1-02：配置/授权变化（上下文策略 revision、用途授权）→ 作废在途请求、
+   * 清建议缓存与轮次终态、撤全部浮层；迟到回执因 entry 已取消/记录已清而不落。
+   * 同窗口多 pane 共享本模块状态，天然一起失效；不做逐 pane 轮询。
+   * 由 01 分片在插件状态到达时调用（模块内比对签名，未变化即零开销）。 */
+  var zuSuggestConfigSig = "";
+  function zuSuggestOnConfigChanged() {
+    var ctx = zuSuggestContextView();
+    var sig = ctx.revision + "|" + (ctx.enabled ? "1" : "0") + "|" + (zuSuggestAutoConsentNow() ? "1" : "0");
+    if (sig === zuSuggestConfigSig) return;
+    var first = zuSuggestConfigSig === "";
+    zuSuggestConfigSig = sig;
+    if (first) return;   /* 首次只是建立基线，不存在需要作废的旧状态 */
+    zuSuggestCancelInflight("configuration_changed");
+    zuSuggestDeferred = [];
+    if (zuSuggestCache) zuSuggestCache.clear();
+    if (zuSuggestTurnRecords) zuSuggestTurnRecords.clear();
+    if (zuSuggestPanes) zuSuggestPanes.forEach(function (pane) {
+      pane.pendingKey = "";
+      pane.identity = null;
+      pane.prev = null;   /* 配置代际切换：旧基线不参与后续完成边沿判定 */
+      if (pane.timer) { try { clearTimeout(pane.timer); } catch (e) { } pane.timer = 0; }
+      if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } pane.retryTimer = 0; }
+      if (pane.recheckTimer) { try { clearTimeout(pane.recheckTimer); } catch (e) { } pane.recheckTimer = 0; }
+      zuSuggestRemoveOverlay(pane);
+    });
+    zuSuggestSetDiag("configuration_changed");
   }
 
   /* ---------- 设置页：本地链路自检与真实供应商测试 ---------- */

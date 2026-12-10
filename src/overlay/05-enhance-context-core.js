@@ -163,10 +163,11 @@
       r = g.rows[i];
       if (r.kind === "userInput" && r.origin === "realUser" && !r.guided) {
         t = zuEcSanitizeUserText(r.text, r.epilogueStart);
-        if (t) u.push(t);
+        if (t.trim()) u.push(t);
       } else if (r.kind === "assistantText" && r.state === "complete") {
         t = zuEcSanitizeAssistantText(r.text);
-        if (t) a.push(t);
+        /* SUG21-m1：纯空白正文按空处理——否则成对放行后主进程 trim 丢行破坏奇偶契约 */
+        if (t.trim()) a.push(t);
       }
     }
     return { user: u.join("\n\n"), assistant: a.join("\n\n") };

@@ -199,6 +199,30 @@ test("assistant text keeps its ending, user text keeps its beginning", async () 
   });
 });
 
+test("SUG21-D01: exact sentinels (NO_SUGGESTION / legacy NOTHING) are legitimate no_suggestion", async () => {
+  await withCfg(async (file) => {
+    for (const text of ["NO_SUGGESTION", "NOTHING"]) {
+      const { mp } = createPuller(file, [
+        { url: "https://relay.example.com/chat/completions", body: { choices: [{ finish_reason: "stop", message: { content: text } }] } },
+      ]);
+      const r = await mp.suggestNextPrompt("custom-relay", "gpt-4o", TURNS, {});
+      assert.equal(r.ok, true);
+      assert.equal(r.kind, "no_suggestion", text);
+    }
+  });
+});
+
+test("SUG21-D04: parser-rejected non-empty output is invalid_response, never no_suggestion", async () => {
+  await withCfg(async (file) => {
+    const { mp } = createPuller(file, [
+      { url: "https://relay.example.com/chat/completions", body: { choices: [{ finish_reason: "stop", message: { content: "我去看看设置" } }] } },
+    ]);
+    const r = await mp.suggestNextPrompt("custom-relay", "gpt-4o", TURNS, {});
+    assert.equal(r.ok, false);
+    assert.equal(r.kind, "invalid_response", "助手口吻/占位符输出不得伪装成合法无建议");
+  });
+});
+
 test("an over-long suggestion is rejected as invalid_response, not rendered", async () => {
   await withCfg(async (file) => {
     const { mp } = createPuller(file, [

@@ -16,6 +16,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
 function makeRuntime(t, opts = {}) {
   const here = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-suggest-'));
   t.after(() => fs.rmSync(here, { recursive: true, force: true }));
+  if (opts.provider) fs.writeFileSync(path.join(here, 'enhance-provider.json'), JSON.stringify(opts.provider), { mode: 0o600 });
   const calls = { deliveries: [], logs: [], suggests: [], enhances: [], routes: [], updates: [], broadcasts: 0 };
   const state = { base: 'https://api.example.invalid', config: Object.assign({ python_path: 'unused-python' }, opts.config ? JSON.parse(JSON.stringify(opts.config)) : {}) };
   let resolveInFlight = null;
@@ -261,6 +262,68 @@ test('suggest-context-consent writes the purpose flag, broadcasts and rejects UR
   assert.equal(rt.reply('c2').result.ok, false);
   assert.equal(rt.reply('c3').result.ok, false);
   assert.deepEqual(rt.state.config.suggest_context, { autoConsent: true }, '非法入参不改配置');
+});
+
+test('SUG21-A01: policy turns=1 rejects a two-turn payload with zero network', async (t) => {
+  const rt = makeRuntime(t);
+  rt.authorize();
+  rt.state.config.enhance_context.turns = 1;
+  await rt.api.handlePromptSuggestRequest(rt.req({ turns: [
+    { role: 'user', content: 'u1' }, { role: 'assistant', content: 'a1' },
+    { role: 'user', content: 'u2' }, { role: 'assistant', content: 'a2' },
+  ] }), rt.wc);
+  assert.equal(rt.calls.suggests.length, 0, '超出策略轮数零网络');
+  assert.equal(rt.reply('sg-1').result.kind, 'context_budget_exceeded');
+});
+
+test('SUG21-A02: policy maxChars rejects oversized conversation text', async (t) => {
+  const rt = makeRuntime(t);
+  rt.authorize();
+  rt.state.config.enhance_context.maxChars = 4000;
+  await rt.api.handlePromptSuggestRequest(rt.req({ turns: [
+    { role: 'user', content: '汉'.repeat(3000) }, { role: 'assistant', content: '汉'.repeat(3000) },
+  ] }), rt.wc);
+  assert.equal(rt.calls.suggests.length, 0, '超出策略字符预算零网络');
+  assert.equal(rt.reply('sg-1').result.kind, 'context_budget_exceeded');
+});
+
+test('SUG21-A03: malformed role shapes are rejected before any network call', async (t) => {
+  const rt = makeRuntime(t);
+  rt.authorize();
+  const cases = [
+    [{ role: 'assistant', content: 'a' }, { role: 'user', content: 'u' }],        // 首条非 user
+    [{ role: 'user', content: 'u1' }, { role: 'user', content: 'u2' }, { role: 'assistant', content: 'a' }],  // 不交替
+    [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }, { role: 'assistant', content: 'a2' }],  // 连续 assistant
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    await rt.api.handlePromptSuggestRequest(rt.req({ requestId: 'sg-shape-' + i, turns: cases[i] }), rt.wc);
+  }
+  assert.equal(rt.calls.suggests.length, 0);
+  for (const d of rt.calls.deliveries) assert.equal(d.result.kind, 'invalid_input');
+});
+
+test('SUG21-A12: default-mode insecure endpoints follow the same risk rule as custom', async (t) => {
+  const rt = makeRuntime(t);
+  rt.authorize();
+  rt.state.base = 'http://192.168.1.5';
+  const policy = rt.api.enhanceContextPolicy();
+  await rt.api.handlePromptSuggestRequest(rt.req({ contextRevision: policy.revision }), rt.wc);
+  assert.equal(rt.calls.suggests.length, 0, '默认模式 HTTP/私网端点同样拒绝');
+  assert.equal(rt.reply('sg-1').result.kind, 'risk_target');
+});
+
+test('SUG21-D09: allowDowngrade=false rejects a proven model downgrade', async (t) => {
+  const rt = makeRuntime(t, {
+    provider: { version: 1, revision: 1, mode: 'default', allowDowngrade: false },
+    suggestImpl: () => Promise.resolve({ ok: true, kind: 'suggestion', suggestion: '继续', serverModel: 'glm-4.6-air' }),
+  });
+  rt.authorize();
+  await rt.api.handlePromptSuggestRequest(rt.req(), rt.wc);
+  assert.equal(rt.calls.suggests.length, 1);
+  await settle();
+  console.log('[dbg] providerFile=' + (() => { try { return require('node:fs').readFileSync(path.join(rt.here, 'enhance-provider.json'), 'utf8'); } catch (e) { return 'FAIL ' + e.message; } })());
+  console.log('[dbg] reply=' + JSON.stringify(rt.reply('sg-1') && rt.reply('sg-1').result));
+  assert.equal(rt.reply('sg-1').result.kind, 'downgraded', '不允许降级时拒绝已证实的模型切换');
 });
 
 test('suggestContextView defaults to not authorized', (t) => {

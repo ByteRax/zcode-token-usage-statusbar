@@ -117,6 +117,7 @@ READY → ACCEPTING → ACCEPTED | DISMISSED | EXPIRED
 ## 7. 上下文
 
 - 默认最近 3 个合格完整轮，目标预算 ≤ 7200 字符，遵守既有字节与 token 上限。
+- **SUG21-P1-01**：实际预算 = min(建议默认, 主进程已确认策略)——用户策略 1 轮/4000 字符时不得外发更多；主进程按同一策略独立校验（完整 user/assistant 对、首条 user、严格交替、轮数与总字符），超预算以 `context_budget_exceeded` 零网络拒绝，不静默截断。
 - **严格目标轮**：采集结果必须证明最新合格轮 == 触发事件的目标轮；不满足返回 `turn_identity_mismatch`，**不得**回退用更早的成功轮。
 - 只允许真实用户输入与已完成助手正文；隐藏思考、系统提示、工具原始输入输出、环境变量、凭据、附件二进制、其它会话正文一律不采。
 - 截断保结尾：最新助手回答超预算时保留**结尾**（结论与待确认问题），预算允许时再保留开头；不得多层重复截断。
@@ -131,7 +132,9 @@ READY → ACCEPTING → ACCEPTED | DISMISSED | EXPIRED
   2. `suggest_context.autoConsent === true`（本通道额外的用途闸）
   3. 目标路由可解析（enabled 即授权全部预解析增强路由——与 v744 后的增强通道同规则）
 - 执行期逐腿 `contextGuard`（含重试腿与降级腿），按实际 `leg.url` 精确匹配预解析路由白名单；未知 URL 零 fetch，腿级拒绝回执 `context_unauthorized`（带 route 字段，失败回执不带 targets）。
-- 结算前复读策略 revision，变化按取消收口。
+- 结算前复读策略 revision、用途授权与**供应商配置身份**（revision/mode），变化按取消收口。
+- **SUG21-P1-05**：风险端点对默认模式与 custom 同规则——解析出的主/备路由逐个 `enhanceTargetRisk`，命中即 `risk_target` 拒绝；腿级守卫继续按预解析白名单精确匹配，未知 URL 零 fetch。
+- **SUG21-P1-08**：`allowDowngrade=false` 时，供应商实报模型与要求模型不一致即拒绝（未报告 serverModel 仅跳过判定）。
 - 用途未授权时**零网络请求**，回执 `kind: "context_consent_required"`；授权入口在设置页内联按钮，不反复弹窗。
 - 日志、错误回执、遥测一律不含原始正文与凭据；失败回执不带 `detail`。
 - 关闭功能时清理缓存与在途数据。
