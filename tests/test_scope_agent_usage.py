@@ -178,6 +178,37 @@ class ScopeAgentUsageTests(unittest.TestCase):
         self.assertIn("session", au)
         self.assertIn("turn", au)
 
+    def test_project_block_never_stale_in_shared_cache(self):
+        # 复审 R2-MAJOR：项目块写进 _PROJ_CACHE 共享基座会让失败/跳过时残留旧数字。
+        # 修复=逐行浅拷挂块——失败后行基座与共享缓存都必须无块（legacy），恢复后新块正常。
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}),                 mock.patch.object(zusage, "_remote_setup", return_value=None):
+            snap1 = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+            row1 = [r for r in snap1["recent"] if r.get("sid") == MAIN][0]
+            self.assertIn("agentUsage", row1["project"])
+            with mock.patch.object(zusage, "_scope_agent_usage_scope", return_value=None):
+                snap2 = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+            row2 = [r for r in snap2["recent"] if r.get("sid") == MAIN][0]
+            self.assertNotIn("agentUsage", row2["project"], "失败帧不得残留上一帧的项目块")
+            snap3 = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+            row3 = [r for r in snap3["recent"] if r.get("sid") == MAIN][0]
+            self.assertIn("agentUsage", row3["project"], "恢复后新块照常产出")
+
+    def test_today_partition_duration_and_ttft_published(self):
+        # 复审 R2-MINOR：今日分支耗时/首字七参原先全 0（把未计算发布成真实 0）
+        self.con.execute("update model_usage set duration_ms=1000, time_to_first_token_ms=100 where id='r1'")
+        self.con.execute("update model_usage set duration_ms=2000, time_to_first_token_ms=200 where id='r3'")
+        self.con.commit()
+        au = zusage._scope_agent_usage_scope(
+            self.con, "today", base=None, start_ms=DAY_START, end_ms=DAY_END)
+        self.assertEqual(au["children"]["duration_ms"], 2000)
+        self.assertEqual(au["children"]["avg_duration_ms"], 2000)
+        self.assertEqual(au["children"]["avg_ttft_ms"], 200)
+        self.assertEqual(au["main"]["duration_ms"], 1000)
+        comb = au["combined"]
+        self.assertEqual(comb["duration_ms"], 3000)
+        self.assertEqual(comb["avg_duration_ms"], 1500)
+        self.assertEqual(comb["avg_ttft_ms"], 150)
+
     def test_scope_partition_duration_slots_not_shifted(self):
         # A 审查 BLOCKER：dur_pos_ms/dur_n/dur_ms_all 槽位顺移——项目/全部项目子分区与
         # combined 的耗时总量和均值必须来自正确槽位；全量回退与增量同错路径一起钉。
