@@ -1,7 +1,7 @@
 /* RaxBox Foundation Phase II S05：事件归约器生产接线。
  * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
  * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
- * 状态条主 chip 的生成中速率（08 分片 zusage3.evSpeed opt-in 时读 liveRateFor）。
+ * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v750 起缺省开——时读 liveRateFor）。
  * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker。
  * legacy 链路（tracker 直读）逐字节不变——wire 是旁路 tap，不改变 tracker 输入输出。 */
 (function () {
@@ -18,12 +18,15 @@
   }
 
   function optIn() {
+    /* v750 默认开启（opt-out）：缺键/损坏 JSON/偏好形状异常都按开——归约器路径
+     * fail-safe（无实时速率时消费端逐字节回 legacy 直读），无需 fail-closed；
+     * 仅形状合法偏好里的显式 evSpeed === false 才关。 */
     try {
       var raw = globalThis.localStorage && localStorage.getItem("zusage3");
-      if (!raw) return false;
+      if (!raw) return true;
       var prefs = JSON.parse(raw);
-      return !!(prefs && prefs.evSpeed === true);
-    } catch (e) { return false; }
+      return !(prefs && typeof prefs === "object" && !Array.isArray(prefs) && prefs.evSpeed === false);
+    } catch (e) { return true; }
   }
 
   function turnKeyOf(row) {
@@ -34,8 +37,9 @@
 
   /* 单 store 的 wire：旁路 tracker（仅派生事件用）+ reducer。裸订阅（不经
    * subscribeStore 的合并批定时器——派生是同步轻量差分；显示路径的批处理归
-   * legacy tracker 自有管线，互不影响）。仅 opt-in 时挂载：未开启用户零额外
-   * 成本（F06），开关变更在下一次 store 绑定（切会话/重绑）时生效。 */
+   * legacy tracker 自有管线，互不影响）。仅未显式关闭时挂载（v750 默认开：
+   * 挂载成本=旁路 tap 的同步轻量差分，关闭用户零额外成本），开关变更在
+   * 下一次 store 绑定（切会话/重绑）时生效。 */
   function attachStore(store) {
     if (!store || typeof store.getState !== "function" ||
         typeof store.subscribe !== "function") return null;

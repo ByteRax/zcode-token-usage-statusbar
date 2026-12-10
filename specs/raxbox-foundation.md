@@ -347,7 +347,7 @@ S05 把真实 producer（宿主 store 快照流经 turn-stats tracker 的同源�
 
 接线（新分片 05-event-reducer-wire.js + 08 分片两处加性改动）：
 
-- wire 仅在 opt-in（localStorage `zusage3.evSpeed === true`）时挂载：裸订阅宿主
+- wire 仅在非显式关闭（localStorage `zusage3.evSpeed`——v750 起缺省开 opt-out，仅形状合法偏好里的显式 `evSpeed === false` 才关）时挂载：裸订阅宿主
   store（不经 subscribeStore 合并批定时器——派生为同步轻量差分），自有 tracker 派生
   最小事件（chars 增量来自其 totalCharacters 差分；epoch 来自 snapshot.logEpoch；
   complete 翻转来自 tracker 终态（completedSuccess/Interrupted/failed 一律派
@@ -403,10 +403,12 @@ WB 逐请求接线（I02/I12）：
 
 功能生命周期（Q11/Q12）：
 
-- evSpeed 速率功能的真实用户入口落地：「ZCode 增强」分区新增 `.zu-ev-speed` 开关行
-  （06 分片 settingRow；09 分片回填读 localStorage `zusage3.evSpeed`——与 wire optIn
-  同一解析、损坏 JSON 安全回 false；点击委托写偏好并即刻生效：关闭经
-  `ZUsageEventReducerWire.detachAll()` 全量回收，开启由下次 store 绑定自动挂载）。
+- evSpeed 速率功能的真实用户入口落地（v750 重放 12-07 的 v658+v660 两笔未上树工作）：
+  `.zu-ev-speed` 开关行自「ZCode 增强」分区迁入「通用」分区（排在「强制 K/M/B 单位」
+  之后、「开发者：悬浮窗常驻」之前）；偏好默认开（opt-out）——缺键/损坏 JSON/偏好
+  形状异常都按开，仅形状合法偏好里的显式 `evSpeed === false` 才关（06 分片 settingRow；
+  09 分片回填与 wire optIn 同一解析；点击委托开=delete 键不落存储、关=写显式 false；
+  关闭经 `ZUsageEventReducerWire.detachAll()` 全量回收，开启由下次 store 绑定自动挂载）。
   静态钉三处（tests/overlay-ev-speed-setting.test.cjs）+ 偏好写入形态镜像测试。
 - 功能生命周期由 wire 模块既有 API 承载（ensure/liveRateFor/stats/detachAll 即
   start/consume/status/stop）——**不新建空壳 registry 抽象**（工作包红线：无真实

@@ -1,9 +1,9 @@
 /* RaxBox Foundation Phase II S05：事件归约器生产接线契约。
  * E11 生产证明（真实链路）：真实 store 快照流 → 真实 turn-stats tracker（旁路 tap）→
- * 最小 metadata 事件 → ZUsageEventReducer → 真实消费表达式（08 分片 opt-in 覆盖同款）。
- * 锁定：opt-in 关闭时零挂载（消费走 legacy 逐字节）、开启时消费读归约器（绕开=本测试红）、
+ * 最小 metadata 事件 → ZUsageEventReducer → 真实消费表达式（08 分片同款）。
+ * 锁定：显式关闭时零挂载（消费走 legacy 逐字节）、开启/缺省时消费读归约器（绕开=本测试红）、
  * epoch 换代清态、终态后速率消失、wire 幂等 + detachAll 释放、wire 为旁路（不改变
- * tracker 输入输出）。全部同步派生（裸订阅，无定时器）；localStorage 桩注入 opt-in。 */
+ * tracker 输入输出）。全部同步派生（裸订阅，无定时器）；localStorage 桩注入偏好。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const TURN_STATS = require('../turn-stats.js');
@@ -141,11 +141,32 @@ test('E16: opt-in 关闭时零挂载、消费逐字节走 legacy', () => {
   setOptIn(false);
   Wire.detachAll();
   const store = makeStore([frame(1, [header(), text('abcd')])]);
-  assert.equal(Wire.ensure(store), null, '未 opt-in：wire 零挂载（F06 零额外成本）');
+  assert.equal(Wire.ensure(store), null, '显式 evSpeed:false：wire 零挂载（关闭用户零额外成本）');
   const tracker = TURN_STATS.createTracker({ now: () => 1000 });
   tracker.ingest(store.getState().snapshot, true);
   const consumed = consumerRate(tracker.get('t'), 2);
   assert.equal(consumed.source, 'legacy');
+  Wire.detachAll();
+});
+
+test('E16-optout: 缺省（无 zusage3 偏好）挂载——v750 默认开的核心语义', () => {
+  globalThis.localStorage = { getItem: () => null };
+  Wire.detachAll();
+  const store = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.notEqual(Wire.ensure(store), null, '缺键=默认开：wire 挂载（opt-out）');
+  Wire.detachAll();
+});
+
+test('E16-optout: 损坏 JSON 同缺键按开；非对象偏好按开', () => {
+  globalThis.localStorage = { getItem: (k) => (k === 'zusage3' ? '{not json' : null) };
+  Wire.detachAll();
+  const store = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.notEqual(Wire.ensure(store), null, '损坏 JSON=默认开（fail-safe 回 legacy 的消费端兜底）');
+  Wire.detachAll();
+  globalThis.localStorage = { getItem: (k) => (k === 'zusage3' ? JSON.stringify(['not', 'object']) : null) };
+  Wire.detachAll();
+  const store2 = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.notEqual(Wire.ensure(store2), null, '偏好形状异常（数组）=默认开');
   Wire.detachAll();
 });
 
