@@ -193,8 +193,14 @@ function captureFx(h) {
     reattach() { return { ok: true }; },
     setRegion(r) {
       if (!r) { env.regions.push(null); return { ok: true }; }
-      if (r.regions) env.regions.push({ regions: r.regions.map((q) => ({ x: q.x, y: q.y, w: q.w, h: q.h })) });
-      else env.regions.push({ x: r.x, y: r.y, w: r.w, h: r.h });
+      if (r.regions) {
+        // regions 数组产自沙箱 realm（map 沿用原数组构造器）：显式展开成测试 realm 数组再比
+        const out = [];
+        for (const q of r.regions) out.push({ x: q.x, y: q.y, w: q.w, h: q.h });
+        env.regions.push({ regions: out });
+      } else {
+        env.regions.push({ x: r.x, y: r.y, w: r.w, h: r.h });
+      }
       return { ok: true };
     },
     clearRegion() { env.clears++; return { ok: true }; },
@@ -242,7 +248,8 @@ test('AC-D2-07a 双远距演员 → setRegion 收到两个局部矩形（216×11
     { x: 28, y: 253, w: 216, h: 112 },
   ], '各区域 216×112 同单演员规格，host 本地坐标（减宿主 A 原点 0,100，负 y 合法），(x,y) 排序');
   assert.equal(r.x, undefined, '多区域 payload 不携带扁平单矩形键');
-  assert.ok(!covers(r, 136, 200) && !covers(r, 136, 300), '两区域间隙（y 165..353）不被任何区域覆盖：间隙无天气');
+  assert.ok(covers(r, 136, 0) && covers(r, 136, 300), '锚点邻域各自被本区域覆盖（助手正向校验）');
+  assert.ok(!covers(r, 136, 120) && !covers(r, 136, 250), '两区域间隙（host 本地 y 65..253，视口 165..353）不被任何区域覆盖：间隙无天气');
   h.ctx.zuMascotDispose();
 });
 

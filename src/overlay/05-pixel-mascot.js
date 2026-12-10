@@ -3696,12 +3696,12 @@
 
   /* ---------- D+ F03/F04/F06：窗口环境统一场景 ----------
    * 单一 Surface 架构（证据见 W2 报告）：env-fx setRegion 负坐标合法、canvas 可溢出宿主盒
-   * （overflow:visible），一个聚合矩形即可覆盖全部合法区域；粒子预算是 fx 侧固定档
-   * （local 24 / window 64，work×1/3）不随舞台/演员数复制——多 Pane 合计天然受控；
-   * backing 上限 2M 由 fx 侧 dpr 下调兜底，并集再钳到视口（不撑窗外无效 backing）。
-   * Surface 数量最小（1），dispose 全清。单个 RenderStage 不再拥有创建/销毁/迁挂权限：
-   * 总拍（及 Notify 即时渲）在布局/物理/叠塔完成后统一收集→去重→算区域/资格→一次
-   * reconcile→只随真实宿主变化提交 mount/reattach。 */
+   * （overflow:visible）；D+2 G02 起多演员=每演员独立局部矩形（相交合并），不再是聚合
+   * 包围盒——演员之间的空隙不再被天气覆盖；粒子预算是 fx 侧固定档（local 24 / window 64，
+   * work×1/3）不随舞台/演员数复制，多区域合计由 fx 侧 regionMax×local 档与 ≤2M backing
+   * 兜底仲裁。Surface 数量最小（1），dispose 全清。单个 RenderStage 不再拥有创建/销毁/
+   * 迁挂权限：总拍（及 Notify 即时渲）在布局/物理/叠塔完成后统一收集→去重→算区域/资格→
+   * 一次 reconcile→只随真实宿主变化提交 mount/reattach。 */
 
   /* D+ F04：作用域关系验证的 inert 探针——只有「包含该宿主」的 inert 工作区根
    * （data-root-workspace-surface=inert，宿主 RootWorkspaceContent 真实状态位，已核 asar）
@@ -3992,10 +3992,13 @@
     }
     if (!zuMascotEnvFx) return;
     zuMascotEnvFxInert = !!(zuMascotEnvFxHost && zuMascotInsideInertRoot(zuMascotEnvFxHost));
-    /* —— 区域几何：全部合法演员的聚合区域，投影到挂载宿主本地坐标（D+ 负坐标合法）——
+    /* —— 区域几何：全部合法演员的局部区域，投影到挂载宿主本地坐标（D+ 负坐标合法）——
      * window：合法视口投影（减实测标题栏），不是 56px 舞台/112 横带；
-     * local/off-with-free：演员锚点 216×112 有限区域并集（free 零高宿主恒需区域），钳到视口
-     *   （不进标题栏、不撑窗外——多区域合计资源受控：一份粒子预算 + ≤2M backing + 视口并集）；
+     * local/off-with-free：D+2 G02 每演员独立 216×112 局部矩形（cx±108、feet−104..+8，同
+     *   单演员规格；free 零高宿主恒需区域），逐矩形钳视口（不进标题栏、不撑窗外），相交
+     *   矩形迭代合并至稳定（重叠区不产双份粒子），按 (x,y) 排序；恰 1 块发单矩形（单演员
+     *   逐字节现状），≥2 块发 {regions:[…]}——上限由 fx 侧 regionMax 规整仲裁，收集器不二
+     *   次截取；
      * off+composer：复位铺满（QA-P2：昼夜摆件不被钉死在过期演员区域）。 */
     var hostRec2 = zuMascotEnvFxHostRec;
     var hostO = { x: 0, y: 0 };
@@ -4006,18 +4009,44 @@
       reg = { x: (0 - hostO.x) || 0, y: tb - hostO.y, w: wsz.w, h: Math.max(0, wsz.h - tb) };
     } else if (hostIsFree || scope === "local") {
       if (actors.length) {
-        var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        var mrRects = [];
         for (var i = 0; i < actors.length; i++) {
-          var rx0 = Math.round(actors[i].cx - 108), rx1 = Math.round(actors[i].cx + 108);
-          var ry0 = Math.round(actors[i].feet - 104), ry1 = Math.round(actors[i].feet + 8);
-          if (rx0 < x0) x0 = rx0;
-          if (ry0 < y0) y0 = ry0;
-          if (rx1 > x1) x1 = rx1;
-          if (ry1 > y1) y1 = ry1;
+          var mx0 = Math.max(0, Math.round(actors[i].cx - 108));
+          var my0 = Math.max(tb, Math.round(actors[i].feet - 104));
+          var mx1 = Math.min(wsz.w, Math.round(actors[i].cx + 108));
+          var my1 = Math.min(wsz.h, Math.round(actors[i].feet + 8));
+          if (mx1 > mx0 && my1 > my0) mrRects.push({ x: mx0, y: my0, w: mx1 - mx0, h: my1 - my0 });
         }
-        x0 = Math.max(0, x0); y0 = Math.max(tb, y0);
-        x1 = Math.min(wsz.w, x1); y1 = Math.min(wsz.h, y1);
-        reg = (x1 > x0 && y1 > y0) ? { x: x0 - hostO.x, y: y0 - hostO.y, w: x1 - x0, h: y1 - y0 } : null;
+        mrRects.sort(function (aQ, bQ) { return aQ.x - bQ.x || aQ.y - bQ.y; });
+        // 相交（正面积重叠）即并成一块，重扫直至稳定；输出前重排保证 (x,y) 确定性
+        for (var mrAgain = true; mrAgain; ) {
+          mrAgain = false;
+          for (var mrP = 0; mrP < mrRects.length && !mrAgain; mrP++) {
+            for (var mrQ = mrP + 1; mrQ < mrRects.length; mrQ++) {
+              var mrA = mrRects[mrP], mrB = mrRects[mrQ];
+              if (mrA.x < mrB.x + mrB.w && mrB.x < mrA.x + mrA.w && mrA.y < mrB.y + mrB.h && mrB.y < mrA.y + mrA.h) {
+                var mrX0 = Math.min(mrA.x, mrB.x), mrY0 = Math.min(mrA.y, mrB.y);
+                var mrX1 = Math.max(mrA.x + mrA.w, mrB.x + mrB.w), mrY1 = Math.max(mrA.y + mrA.h, mrB.y + mrB.h);
+                mrRects.splice(mrQ, 1);
+                mrRects.splice(mrP, 1, { x: mrX0, y: mrY0, w: mrX1 - mrX0, h: mrY1 - mrY0 });
+                mrAgain = true;
+                break;
+              }
+            }
+          }
+        }
+        mrRects.sort(function (aQ, bQ) { return aQ.x - bQ.x || aQ.y - bQ.y; });
+        if (mrRects.length === 1) {
+          reg = { x: mrRects[0].x - hostO.x, y: mrRects[0].y - hostO.y, w: mrRects[0].w, h: mrRects[0].h };
+        } else if (mrRects.length > 1) {
+          var mrOut = [];
+          for (var mrK = 0; mrK < mrRects.length; mrK++) {
+            mrOut.push({ x: mrRects[mrK].x - hostO.x, y: mrRects[mrK].y - hostO.y, w: mrRects[mrK].w, h: mrRects[mrK].h });
+          }
+          reg = { regions: mrOut };
+        } else {
+          reg = null;   // 全部演员钳出视口/标题栏：等价无区域（停车）
+        }
       } else {
         reg = null;   // 无合法演员：区域停车（env 层不撑全窗）
       }
