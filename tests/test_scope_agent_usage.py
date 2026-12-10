@@ -178,6 +178,27 @@ class ScopeAgentUsageTests(unittest.TestCase):
         self.assertIn("session", au)
         self.assertIn("turn", au)
 
+    def test_snapshot_scope_blocks_carry_versioned_scope_wrapper(self):
+        # 真机回归钉：消费端读 agentUsage.scope（07 statUaView scopeKind）——三处
+        # attach 必须带 {v, scope} 包装。初版裸挂分区导致真机今日/项目卡恒 legacy；
+        # 复刻页夹具按 G13 手工包装所以没暴露（夹具形状必须对齐生产挂载，不能只
+        # 对齐前端期望）。
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+                mock.patch.object(zusage, "_remote_setup", return_value=None):
+            snap = zusage.snapshot(MAIN, serve_con=self.con, include_all_projects=True)
+        today_au = snap["today"].get("agentUsage") or {}
+        self.assertEqual(today_au.get("v"), 1)
+        self.assertIn("scope", today_au)
+        self.assertIn("combined", today_au["scope"])
+        all_au = (snap.get("all_projects") or {}).get("agentUsage") or {}
+        self.assertEqual(all_au.get("v"), 1)
+        self.assertIn("scope", all_au)
+        rows = [r for r in snap.get("recent") or [] if r.get("sid") == MAIN]
+        self.assertTrue(rows)
+        pj_au = (rows[0].get("project") or {}).get("agentUsage") or {}
+        self.assertEqual(pj_au.get("v"), 1)
+        self.assertIn("scope", pj_au)
+
     def test_full_sql_fallback_matches_incremental_with_shared_model_children(self):
         # 回修钉：两个子会话共用同一模型——增量组行必须跨会话合并（原先 sub_map
         # 同键覆盖），children.started/ended 必须取 min/max（原先 [0]*16 初始化让

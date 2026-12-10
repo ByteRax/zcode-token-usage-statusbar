@@ -8850,8 +8850,11 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                         if prow2 and prow2[0]:
                             pkey2 = _norm_path_key((prow2[1] or "").replace("\\", "/").rstrip("/"))
                             members2 = _project_members(con, prow2[0], pkey2)["members"]
-                            proj_cache[psid]["agentUsage"] = _scope_agent_usage_scope(
+                            _pj_au = _scope_agent_usage_scope(
                                 con, "project", sids=sorted(members2), base=proj_cache[psid])
+                            # 消费端读 agentUsage.scope（07 statUaView scopeKind）——必须带版本化包装
+                            proj_cache[psid]["agentUsage"] = ({"v": _AGENT_USAGE_VERSION, "scope": _pj_au}
+                                                              if _pj_au is not None else None)
                     except Exception:
                         pass
                     row["project"] = proj_cache[psid]
@@ -8877,6 +8880,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                     con, "all_projects", base=all_proj,
                     all_agg=st_au.ap_sess_agg if st_au is not None else None,
                     all_groups=st_au.ap_sess_groups if st_au is not None else None)
+                if all_proj["agentUsage"] is not None:
+                    # 消费端读 agentUsage.scope（同今日/项目块）
+                    all_proj["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": all_proj["agentUsage"]}
             except Exception:
                 pass
         qi_list = _quota_interrupted_safe(con) if include_quota_interrupted and con is not None else None
@@ -8926,8 +8932,10 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 **({"models": today_detail["models"]} if today_detail and today_detail["models"] else {}),
                 # 供应商统计（usage-inspector 3.1）：今日去重非空 provider 数 + 未知标记，
                 # 随 today_detail 透传（明细早退/失败省键，不伪造 0）
-                # 3.2（Issue #862 扩展）：今日主+子分区块（combined==既有总量，守恒）
-                "agentUsage": today_au,
+                # 3.2（Issue #862 扩展）：今日主+子分区块（combined==既有总量，守恒）；
+                # 消费端读 agentUsage.scope（07 statUaView scopeKind），必须带版本化包装
+                "agentUsage": ({"v": _AGENT_USAGE_VERSION, "scope": today_au}
+                               if today_au is not None else None),
                 **({"provider_count": today_detail["provider_count"]}
                    if today_detail and "provider_count" in today_detail else {}),
                 **({"provider_unknown": True}
