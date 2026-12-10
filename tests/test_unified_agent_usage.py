@@ -516,5 +516,60 @@ class ToolMetricsCombinedTests(UnifiedAgentUsageBase):
         self.assertEqual(comb["tool_errors"], 5)
 
 
+class F04StampSensitivityTests(UnifiedAgentUsageBase):
+    """v321/F04：stamp 对 tool_usage.turn_id 原地改写的感知 + 有界强制重扫。"""
+
+    def _seed(self, con):
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        con.commit()
+
+    def test_stamp_senses_turn_id_backfill_and_rewrite(self):
+        con = self.con
+        self._seed(con)
+        zs = self.zs
+        con.execute("insert into tool_usage (id, session_id, tool_name, status,"
+                    " duration_ms, tool_call_id, turn_id) values"
+                    " ('tu-n1', ?, 'Agent', 'completed', 100, 'call-n1', null)", (MAIN,))
+        s_insert = zs._agent_link_stamp(con, MAIN)
+        con.execute("update tool_usage set turn_id=? where id='tu-n1'", (T1,))
+        self.assertNotEqual(zs._agent_link_stamp(con, MAIN), s_insert,
+                            "NULL 补值必须改变 stamp")
+        s0 = zs._agent_link_stamp(con, MAIN)
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-d1'", (T0,))
+        self.assertNotEqual(zs._agent_link_stamp(con, MAIN), s0,
+                            "等长 turn_id 改写必须改变 stamp（min/max 位移）")
+
+    def test_swap_collision_recovered_by_bounded_force_rescan(self):
+        import tempfile
+        from pathlib import Path as P
+        zs = self.zs
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dbp = P(tmp.name) / "f04.sqlite"
+        con = __import__("sqlite3").connect(str(dbp))
+        con.row_factory = __import__("sqlite3").Row
+        self.addCleanup(con.close)
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        con.commit()
+        cand0, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand0, {SUB_D: {T1}, SUB_E: {T0}})
+        # 对称互换：stamp 形状四元组不变化（文档化碰撞面）
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-d1'", (T0,))
+        con.execute("update tool_usage set turn_id=? where tool_call_id='call-e1'", (T1,))
+        con.commit()
+        stamp0 = zs._agent_link_stamp(con, MAIN)
+        zs._AGENT_LINK_STAMP[(zs._db_cache_key(con), MAIN)] = stamp0
+        cand_stale, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_stale, cand0, "碰撞面内 stamp 相等→沿用旧缓存（文档化）")
+        # 有界强制重扫：越 FORCE 窗后必须恢复正确归属
+        key = (zs._db_cache_key(con), MAIN)
+        zs._AGENT_LINK_AT[key] = zs._AGENT_LINK_AT[key] - zs._AGENT_LINK_FORCE_MS - 1
+        cand_fixed, _ = zs._agent_turn_links_hot(con, MAIN)
+        self.assertEqual(cand_fixed, {SUB_D: {T0}, SUB_E: {T1}},
+                         "FORCE 窗后有界重扫纠正对称互换")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

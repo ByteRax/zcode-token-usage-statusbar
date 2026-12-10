@@ -5204,6 +5204,8 @@ def _sub_agent_tasks_hot(con, sid):
 
 _AGENT_USAGE_VERSION = 1
 _AGENT_LINK_RESCAN_MS = 3000          # 同 _TASK_RESCAN_MS：part/tool_usage 戳节流
+_AGENT_LINK_FORCE_MS = 60000          # v321/F04：形状指纹碰撞（如 turn_id 对称互换）时的
+                                      # 有界强制重扫上限——任何错误归属最多存活 60s
 _AGENT_LINK_CACHE = {}                # sid -> (cand, capability)
 _AGENT_LINK_STAMP = {}                # sid -> 失效键
 _AGENT_LINK_AT = {}                   # sid -> 上次戳核对时刻
@@ -5221,6 +5223,12 @@ def _tool_usage_turn_capable(con):
 
 def _agent_turn_links(con, sid):
     """轮归属权威链 → (cand, capability)。
+    已知能力边界（v321/F01，宿主 schema 缺口）：SendMessage 恢复复用同一
+    childSessionId 且不建第二个 Agent part，恢复轮的子代理用量在持久化数据里
+    与首次执行不可区分——宿主侧需持久化「子会话 model_usage 行级父 turn_id」或
+    「SendMessage→childSessionId 关联」后才能支持请求级拆分；当前对恢复场景
+    会把恢复后用量一并计入首次调用的父轮（已确认缺陷，接入条件见
+    evidence/ua321/FINDINGS_MATRIX.md）。
     cand: {子会话 id: set(父 turn_id)}；单元素=已确认归属，多元素=复用冲突。
     capability=False：schema 缺列或查询失败（消费端按 unavailable 降级，
     不假装空集合）。part.data 解析失败逐行跳过（同 _sub_agent_tasks 纪律）。"""
@@ -5278,9 +5286,16 @@ def _agent_link_stamp(con, sid):
             "select count(*), coalesce(max(time_updated),0), coalesce(sum(length(data)),0)"
             " from part where session_id=?", (sid,)).fetchone()
         t = con.execute(
-            "select count(*), coalesce(max(rowid),0) from tool_usage where session_id=?",
-            (sid,)).fetchone()
-        return (p[0], p[1], p[2], t[0], t[1])
+            """select count(*), coalesce(max(rowid),0),
+                      (select group_concat(tid) from (
+                         select turn_id as tid from tool_usage
+                          where session_id=? and turn_id is not null
+                          order by rowid limit 400))
+               from tool_usage where session_id=?""", (sid, sid)).fetchone()
+        # v321/F04：追加 turn_id 有界有序内容指纹（宿主 upsert 允许原地改写 turn_id
+        # 且无 revision 列——group_concat 按行序精确覆盖该会话前 400 条的补值/改写；
+        # 超界或理论碰撞由 _AGENT_LINK_FORCE_MS 有界强制重扫兜底）
+        return (p[0], p[1], p[2], t[0], t[1], t[2])
     except sqlite3.Error:
         return None
 
@@ -5300,9 +5315,12 @@ def _agent_turn_links_hot(con, sid):
     if hit is not None and at is not None and now - at < _AGENT_LINK_RESCAN_MS:
         return hit
     stamp = _agent_link_stamp(con, sid)
-    if hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key):
+    if (hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key)
+            and at is not None and now - at < _AGENT_LINK_FORCE_MS):
         _AGENT_LINK_AT[key] = now
         return hit
+    # 超过 FORCE_MS 即使戳相等也强制重算：形状指纹存在理论碰撞（对称互换），
+    # 有界重扫保证任何错误归属不会无限期存活（F04 验收）
     val = _agent_turn_links(con, sid)
     if len(_AGENT_LINK_CACHE) > 64:
         _AGENT_LINK_CACHE.clear()
