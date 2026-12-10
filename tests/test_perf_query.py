@@ -1183,10 +1183,6 @@ class PerfPrivacyTests(EnvCase):
                 self.assertNotIn(needle, out.stdout, needle)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PerfOverviewCoverageTests(EnvCase):
     """F01（§5）：overview 扫描触顶时逐桶覆盖状态——切点之前的桶是「未读取」，
     不是零请求；部分桶不得冒充完整桶。桶级 cov 由内核输出，渲染端只消费不推断。"""
@@ -1287,3 +1283,7 @@ class PerfOverviewCoverageTests(EnvCase):
         for b in env["data"]["buckets"]:
             self.assertEqual(b["cov"], "complete", "未触顶：每桶都完整（含真空档）")
         self.assertEqual(sum(b["requests"] for b in env["data"]["buckets"]), 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

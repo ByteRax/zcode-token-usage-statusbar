@@ -382,12 +382,18 @@ test("真实状态（引擎起不来）→ 状态行显示「不可用」＋人�
   // <dataPath>/market/m.s 恰好超上限 1 字节 → 数据目录下的 gw.sock 与 m.s 都放不下（与 lifecycle / product 用例同一构造法）。
   // V4 起数据目录放不下会回退到 <回退根>/zm-<uid>-<哈希>/：把回退根也注入成放不下的长度，才是「两边都放不下」的起不来
   const k = (process.platform === "darwin" ? 103 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
+  // Windows：平台门先于端点预算判定（架构分册 §5.8），引擎不启动、原因恒为 platform-unsupported，
+  // 「放不下」的构造在那边走不到；状态行契约（不可用＋人话原因＋原始代码）按该平台的真实原因核
+  const onWindows = process.platform === "win32";
+  const wantReason = onWindows ? "platform-unsupported" : "endpoint-too-long";
+  const wantLine = onWindows ? /模块开 · 引擎 不可用（Windows 上暂不支持 · platform-unsupported）/
+    : /模块开 · 引擎 不可用（套接字路径超长 · endpoint-too-long）/;
   try {
     const bad = await realFrame({ market_enabled: true, market_providers: ALL_OFF() }, false, {
       realEngine: true, dataPath: path.join(work, "x".repeat(k)), shortRoot: path.join(work, "r".repeat(128)), until: (s) => s.module.state === "unsupported" });
     assert.equal(bad.status.module.state, "unsupported", "状态文件：" + JSON.stringify(bad.status.module));
-    assert.match(bad.line, /模块开 · 引擎 不可用（套接字路径超长 · endpoint-too-long）/, "人话原因 + 原始代码：" + bad.line);
-    assert.equal(bad.frame.marketSettings.status.module.reason, "endpoint-too-long", "主进程推帧原样透传状态文件");
+    assert.match(bad.line, wantLine, "人话原因 + 原始代码：" + bad.line);
+    assert.equal(bad.frame.marketSettings.status.module.reason, wantReason, "主进程推帧原样透传状态文件");
     const P = overlayPanel();
     P.feed(bad.frame);
     assert.equal(P.statNode.textContent, bad.line, "浮层消费段回填出同一行");

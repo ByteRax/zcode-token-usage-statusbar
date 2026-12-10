@@ -1285,10 +1285,6 @@ class PerfTurnV44Tests(EnvCase):
         self.assertNotIn("models", zusage._perf_bucket_out(single, 1), "单模型不输出分布")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PerfTurnBudgetTests(EnvCase):
     """F02（§6）：轮池每轮独立预算——超大轮次不得挤占其它轮次；截断按宿主真实数量披露。"""
 
@@ -1449,3 +1445,7 @@ class PerfRecentTests(EnvCase):
         self.assertEqual(bad.returncode, 2, "未知选项键拒绝（与 snapshot 同门）")
         body = json.loads(bad.stdout)
         self.assertEqual(body["error"]["code"], "INVALID_REQUEST")
+
+
+if __name__ == "__main__":
+    unittest.main()
