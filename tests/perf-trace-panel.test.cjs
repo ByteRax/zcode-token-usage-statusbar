@@ -385,6 +385,8 @@ function makeRenderHost(now0) {
   return host;
 }
 
+/* 没有开口跨度时窗口由数据决定（右端取最晚终点，早于当前时刻）：几何冻结在快照上、不随时间重建，是有意的——
+ * 原实现把 win.until（含 Date.now()）放进签名，即便没有开口跨度也会每拍重算几何并重建，正是要修的浪费。 */
 test('就地刷新的签名只认数据：没有开口跨度时，时刻走了也不重建 body', () => {
   const h = makeRenderHost(100000);
   h.ctx.zuTraceRender();
@@ -397,7 +399,7 @@ test('就地刷新的签名只认数据：没有开口跨度时，时刻走了�
   assert.equal(h.body.writes, 1, '数据未变：签名不得随 Date.now() 变化（win.until 含当前时刻，不能进签名）');
 });
 
-test('有开口跨度时：同一秒内的多次推送不重建，跨秒才重建一次（开口条按秒延伸）', () => {
+test('有开口跨度时：同一秒内的多次推送不重建，跨秒才重建一次（实时区的时间尺度按秒重算）', () => {
   const h = makeRenderHost(100000);
   h.setSpans([{ activity: 'generation', start: 1000, end: null }]);
   h.ctx.zuTraceRender();
@@ -407,7 +409,7 @@ test('有开口跨度时：同一秒内的多次推送不重建，跨秒才重�
   h.setNow(100900); h.ctx.zuTraceRender();
   assert.equal(h.body.writes, 1, '同一秒内不重建');
   h.setNow(101000); h.ctx.zuTraceRender();
-  assert.equal(h.body.writes, 2, '跨秒重建一次：开口条随时间延伸');
+  assert.equal(h.body.writes, 2, '跨秒重建一次：窗口右端跟着当前时刻走，实时区的时间尺度按秒重算');
   h.setNow(101300); h.ctx.zuTraceRender();
   assert.equal(h.body.writes, 2);
 });
