@@ -58400,7 +58400,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v731";   // v728 old → v731 new（环境引擎 D 候选线；v729/v730 为并行线占号未动本常量；本线 Issue #862 构成区/徽标/footer 样式并入同版本）
+    var VERSION = "v731";   // v728 old → v731 new（环境引擎 D 候选线；v729/v730 为并行线占号未动本常量；本线 Issue 862 构成区/徽标/footer 样式并入同版本）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -58493,7 +58493,7 @@ function zuRcTopMenuKey(e) {
       ".zusage-root.zu-tight .zu-main>.it{font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)));padding-left:4px;padding-right:4px;gap:3px}" +
       ".zusage-root.zu-tight .zu-main>.it>.ico{width:1em;height:1em}" +
       ".zusage-root.zu-narrow .it>.zu-secondary{position:absolute;left:0;visibility:hidden;pointer-events:none}" +
-      /* Issue #862：主/子归属徽标（3.2）。低强调小胶囊；incl 用归属子色，
+      /* Issue 862：主/子归属徽标（3.2）。低强调小胶囊；incl 用归属子色，
        * partial/main 用既有警示色；窄宽由 .zu-narrow 次级槽隐藏规则整体收起 */
       ".zusage-root .it .zu-ua-tag{font-size:min(10px,calc(var(--ui-font-size,14px) - 3px));line-height:1.5;color:var(--zu-ua-child-d,#a99bf0);border:1px solid color-mix(in srgb,var(--zu-ua-child-d,#a99bf0) 55%,transparent);border-radius:999px;padding:0 5px;margin-left:4px;white-space:nowrap}" +
       ".zusage-root .it .zu-ua-tag.zu-ua-tag-warn{color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-color:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d3a84c)) 55%,transparent)}" +
@@ -60030,7 +60030,7 @@ function zuRcTopMenuKey(e) {
       ".zu-sp-meta{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-top:10px;padding-top:10px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
       ".zu-sp-meta b{font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-variant-numeric:tabular-nums;font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e6e9ef))}" +
       ".zu-spf{flex:0 0 auto;display:flex;align-items:center;gap:8px;min-height:34px;padding:8px 14px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
-      /* Issue #862（3.2）：footer 状态文案 + 「查看会话累计」入口（归属子色，浅色深化） */
+      /* Issue 862（3.2）：footer 状态文案 + 「查看会话累计」入口（归属子色，浅色深化） */
       ".zu-spf .zu-spf-t{flex:1 1 auto;min-width:0}" +
       ".zu-spf .zu-ua-sessopen{flex:0 0 auto;appearance:none;border:0;background:none;padding:2px 0;margin-left:4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ua-child-d,#a99bf0);cursor:pointer;white-space:nowrap}" +
       ".zu-spf .zu-ua-sessopen:hover{text-decoration:underline}" +
@@ -64214,12 +64214,17 @@ function zuRcTopMenuKey(e) {
           '<div class="zu-stat-note">' + ttEsc(L("全部项目统计暂不可用", "All-projects stats unavailable")) + '</div></div>';
       }
       var v = all || pj;   // cur=pj；all=全部项目聚合（字段名与 project 行同构，KPI/明细/时间共用）
+      /* 3.2（Issue #862 扩展）：scope 统一视图——两 Tab 总量本已含子（分区守恒），
+       * 变的是「主 + 子」标注、构成区与拆分弹层；均值/项目桶列表保持基座语义。 */
+      var pjUa = statUaView(isAll ? "all_projects" : "project", v, null);
+      var vUA = pjUa.v;
+      var pjTotalLabel = vUA.uaChildren > 0 ? L("Token 总用量（主 + 子）", "Total tokens (main + subagents)") : L("Token 总用量", "Total tokens");
       /* v534：模型明细按排序态出全量副本（statSortCache 按「数组引用+排序键」缓存）；
        * 当前 Tab 的数据源 id 供排序点击原地重建与展开态局部更新共用 */
       var srcModels = "pj:" + (isAll ? "all" : "cur") + ":models";
       projTipModelsSrc = srcModels;
-      statSortCtx[srcModels] = { list: (v.models || []), total: v.total, modelsTotal: v.models_total };
-      var fullList = statSorted(srcModels, v.models || [], statModelName);
+      statSortCtx[srcModels] = { list: (vUA.models || []), total: vUA.total, modelsTotal: vUA.models_total };
+      var fullList = statSorted(srcModels, vUA.models || [], statModelName);
       var hasModels = fullList.length > 0;
       var showCost = !!state.cost;   // ⚙ 开关关：核心键值估价项与表头费用列不渲染
       /* v711 Inspector 3.1：全部项目=项目排行/模型排行/趋势分析（两本地视图解耦图表能力，
@@ -64235,16 +64240,19 @@ function zuRcTopMenuKey(e) {
         (v.projects_truncated && plist.length ? '<div class="zu-pj-mhead"><div class="zu-pj-morder zu-pj-mnote">' + ttEsc(L("已加载前 " + plist.length + " 项（共 " + (typeof v.projects_total === "number" && isFinite(v.projects_total) ? v.projects_total : "?") + " 项）", "showing first " + plist.length + " of " + (typeof v.projects_total === "number" && isFinite(v.projects_total) ? v.projects_total : "?") + " loaded")) + '</div></div>' : "") +
         (plist.length
           ? '<table class="zu-pj-table"><thead>' + pjProjHead("pj:all:proj") + '</thead>' +
-            '<tbody data-zu-pj-projects>' + pjProjRowsHTML(pjProjRowsFor(v, projTipProjExpanded, "pj:all:proj"), "pj:all:proj", v.total) + '</tbody></table>' +
+            '<tbody data-zu-pj-projects>' + pjProjRowsHTML(pjProjRowsFor(v, projTipProjExpanded, "pj:all:proj"), "pj:all:proj", vUA.total) + '</tbody></table>' +
             projMoreBtn
           : '<div class="zu-stat-note">' + ttEsc(L("暂无项目数据", "No project data")) + '</div>') +
         '</div>';
       var modelsDetailHtml = (hasModels
-        ? statModelRank(v.models, srcModels, v.total, v.models_total)
+        ? statModelRank(vUA.models, srcModels, vUA.total, vUA.models_total)
         : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>');
       var anaDetailHtml = (all && anaView === "projects") ? projBlock : modelsDetailHtml;
       var actScope = isAll ? "all_projects" : "project";
-      var act = statActivityBuild(actScope, v, { startMs: v.started, endMs: v.last_at });
+      var act = statActivityBuild(actScope, vUA, {
+        startMs: vUA.started,
+        endMs: (typeof vUA.ended === "number" && vUA.ended) ? vUA.ended : v.last_at
+      });
       var pTotal = (typeof v.projects_total === "number" && isFinite(v.projects_total)) ? v.projects_total : (!v.projects_truncated ? plist.length : null);
       var mTotal = (typeof v.models_total === "number" && isFinite(v.models_total)) ? v.models_total : (!v.models_truncated ? fullList.length : null);
       var anaCountTxt = (all && anaView === "projects")
@@ -64256,20 +64264,22 @@ function zuRcTopMenuKey(e) {
         '<div class="zu-project-tip zu-stat-tip zu-stat-tip--project" data-zu-w="' + statTipWidth("project") + '" data-zu-density="' + zuDensity() + '" data-key="' + escAttr(ownerKey) + '">' +
         head +
         statInspectorCore(
-          '<div class="zu-ins-tval">' + ttEsc(fmt(v.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
-          insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(v.input || 0)), "", statCompBar(v.cache_read, v.input, "cache")) +
-          insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(v.output || 0)), "", statCompBar(v.reasoning, v.output, "think")) +
+          '<div class="zu-ins-tval">' + ttEsc(fmt(vUA.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(pjTotalLabel) + '</div>',
+          insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(vUA.input || 0)), "", statCompBar(vUA.cache_read, vUA.input, "cache")) +
+          insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(vUA.output || 0)), "", statCompBar(vUA.reasoning, vUA.output, "think")) +
           insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
-            (typeof v.avg_tps === "number" && isFinite(v.avg_tps) && v.avg_tps > 0)
-              ? '<b class="' + tpsBand(v.avg_tps).cls + '">' + ttEsc(v.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
+            (typeof vUA.avg_tps === "number" && isFinite(vUA.avg_tps) && vUA.avg_tps > 0)
+              ? '<b class="' + tpsBand(vUA.avg_tps).cls + '">' + ttEsc(vUA.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
           (showCost
-            ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(v.models, all ? L("全部项目", "all projects") : L("当前项目", "this project")),
-              (typeof v.cost_usd === "number" && isFinite(v.cost_usd)) ? ttEsc(fmtMoney(v.cost_usd)) : "—")
+            ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(vUA.models, all ? L("全部项目", "all projects") : L("当前项目", "this project")),
+              (typeof vUA.cost_usd === "number" && isFinite(vUA.cost_usd)) ? ttEsc(fmtMoney(vUA.cost_usd)) : "—")
             : "")) +
+        statUaSplitHtml(actScope, pjUa) +
+        statUaNoteHtml(pjUa) +
         statInspectorMeta(actScope, act.itemsHtml, act.interval) +
-        statExtGroups("project", v, {
+        statExtGroups("project", vUA, {
           represented: act.represented,
-          toolsHtml: insToolsRow(L("工具调用", "Tool calls"), v.tool_calls)
+          toolsHtml: insToolsRow(L("工具调用", "Tool calls"), vUA.tool_calls)
         }) +
         statAnalysisShell("project", anaView, anaDetailHtml, anaHeadRight) +
         '</div>';
@@ -65140,19 +65150,43 @@ function zuRcTopMenuKey(e) {
       return v;
     }
     function statUaView(kind, base, d) {
-      var blk = statUaBlockOf(kind, d);
+      /* 3.2 扩展：today/project/all_projects 为「scope 类」——分区块挂在基座自身
+       * （agentUsage.scope），且总量本已含子（分区守恒，数字不变）：均值/轮数/
+       * 会话数等非可加语义保持基座（v301 今日均值主轮过滤等），可加标量来自分区。 */
+      var scopeKind = kind === "today" || kind === "project" || kind === "all_projects";
+      var blk = scopeKind
+        ? (base && base.agentUsage && base.agentUsage.scope || null)
+        : statUaBlockOf(kind, d);
       if (!blk) {
-        var legacySub = d && d.sub && typeof d.sub.total === "number" && isFinite(d.sub.total) && d.sub.total > 0;
+        var legacySub = scopeKind ? false
+          : (d && d.sub && typeof d.sub.total === "number" && isFinite(d.sub.total) && d.sub.total > 0);
         return { v: base, legacy: true, tag: legacySub ? "main" : "",
           note: legacySub ? { type: "unavailable", reason: "legacy" } : null, blk: null };
       }
       var st = blk.status || "complete";
-      var cnt = blk.childrenCount || 0;
+      var cnt = scopeKind ? (blk.childrenSessions || 0) : (blk.childrenCount || 0);
       if (st === "unavailable" || st === "error") {
         return { v: statUaAdapter(blk.main || base, base, st, 0), legacy: false,
           tag: "main", note: { type: "unavailable", reason: blk.reason || "" }, blk: blk };
       }
       var v = statUaAdapter(blk.combined || blk.main || base, base, st, cnt);   // || base：畸形帧加固（审查 R2 观察项）
+      if (scopeKind) {
+        /* 均值/轮数/会话数/项目桶列表保持基座既有语义（今日均值的 v301 主轮过滤、
+         * 项目卡项目桶列表等不属主+子拆分面）；工具数今日/项目本已含子（同源）。 */
+        if (typeof base.avg_tps === "number") v.avg_tps = base.avg_tps;
+        if (typeof base.avg_duration_ms === "number") v.avg_duration_ms = base.avg_duration_ms;
+        if (typeof base.avg_ttft_ms === "number") v.avg_ttft_ms = base.avg_ttft_ms;
+        if (typeof base.duration_ms === "number") v.duration_ms = base.duration_ms;
+        if (typeof base.turns === "number") v.turns = base.turns;
+        if (typeof base.sessions === "number") v.sessions = base.sessions;
+        if (typeof base.tool_calls === "number") v.tool_calls = base.tool_calls;
+        if (typeof base.last_at === "number") v.last_at = base.last_at;
+        if (base.projects) v.projects = base.projects;
+        if (base.projects_total != null) v.projects_total = base.projects_total;
+        if (base.projects_truncated != null) v.projects_truncated = base.projects_truncated;
+        if (base.name) v.name = base.name;
+        if (typeof base.models_total === "number" && !(v.models && v.models.length)) v.models_total = base.models_total;
+      }
       if (st === "partial") {
         return { v: v, legacy: false, tag: "partial",
           note: { type: "partial", reason: blk.reason || "", unconfirmed: blk.unconfirmed || null }, blk: blk };
@@ -66170,15 +66204,24 @@ function zuRcTopMenuKey(e) {
           '</div>');      }
       barItemKey = "today";
       if (state.show.today && hasStats(today, ["total", "input", "output", "cache_read", "requests"])) {   // v213 移到会话累计之后
-        var todayAct = statActivityBuild("today", today, { startMs: today.started, endMs: today.last_at });
-        var todayMCnt = (typeof today.models_total === "number" && isFinite(today.models_total)) ? today.models_total : (Array.isArray(today.models) ? today.models.length : 0);
+        /* 3.2（Issue #862 扩展）：今日卡 scope 统一视图——总量数字与既有聚合守恒
+         * （本就含子，spec §11.3-ext），变的是「主 + 子」标注、构成区与拆分弹层。 */
+        var todayUa = statUaView("today", today, d);
+        var tv = todayUa.v;
+        var todayTotalLabel = tv.uaChildren > 0 ? L("Token 总用量（主 + 子）", "Total tokens (main + subagents)") : L("Token 总用量", "Total tokens");
+        var todayAct = statActivityBuild("today", tv, {
+          startMs: tv.started,
+          endMs: (typeof tv.ended === "number" && tv.ended) ? tv.ended : tv.last_at
+        });
+        var todayMCnt = (typeof tv.models_total === "number" && isFinite(tv.models_total)) ? tv.models_total : (Array.isArray(tv.models) ? tv.models.length : 0);
         var todayHeadRight = todayMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(todayMCnt) + L(" 个模型", " models")) + '</span>' : "";
         it(ico('<rect x="3" y="4.5" width="18" height="17" rx="2.5"/><path d="M7.5 2.5v4m9-4v4M3 10h18m-13.5 4h2m5 0h2m-9 4h2m5 0h2"/>') +
-          '<span class="v">' + fmt(today.total) + "</span>" +
+          '<span class="v">' + fmt(tv.total) + "</span>" +
           (state.theme === "pill" ? "" :
-            (today.turns != null
-              ? '<span class="dim zu-secondary">' + countFmt(today.turns) + L("轮 ", " turns · ") + countFmt(today.requests || 0) + L("次", " req") + "</span>"
-              : '<span class="dim zu-secondary">' + countFmt(today.requests || 0) + L("次", " req") + "</span>")),
+            ((tv.turns != null
+              ? '<span class="dim zu-secondary">' + countFmt(tv.turns) + L("轮 ", " turns · ") + countFmt(tv.requests || 0) + L("次", " req") + "</span>"
+              : '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>") +
+             statUaTagHtml(todayUa.tag, L("含子", "Incl. sub")))),
           "\x01" +
           statCompactStyle("today") +
           '<div class="zu-stat-tip zu-stat-tip--today" data-zu-w="' + statTipWidth("today") + '" data-zu-density="' + zuDensity() + '">' +
@@ -66186,22 +66229,24 @@ function zuRcTopMenuKey(e) {
             { kind: "today", text: L("本地今日自然日内全部已完成请求合计", "All completed requests across sessions today (local day)") }) +
           (function () { statDetailData.today = { chartStamp: statChartStamp(today) }; return ""; })() +
           statInspectorCore(
-            '<div class="zu-ins-tval">' + ttEsc(fmt(today.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
-            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(today.input || 0)), "", statCompBar(today.cache_read, today.input, "cache")) +
-            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(today.output || 0)), "", statCompBar(today.reasoning, today.output, "think")) +
+            '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(todayTotalLabel) + '</div>',
+            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
+            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(tv.output || 0)), "", statCompBar(tv.reasoning, tv.output, "think")) +
             insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
-              (typeof today.avg_tps === "number" && isFinite(today.avg_tps) && today.avg_tps > 0)
-                ? '<b class="' + tpsBand(today.avg_tps).cls + '">' + ttEsc(today.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
-            ((state.cost && typeof today.cost_usd === "number" && isFinite(today.cost_usd))
-              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(today.models, L("今日", "today")), ttEsc(fmtMoney(today.cost_usd)))
+              (typeof tv.avg_tps === "number" && isFinite(tv.avg_tps) && tv.avg_tps > 0)
+                ? '<b class="' + tpsBand(tv.avg_tps).cls + '">' + ttEsc(tv.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
+            ((state.cost && typeof tv.cost_usd === "number" && isFinite(tv.cost_usd))
+              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(tv.models, L("今日", "today")), ttEsc(fmtMoney(tv.cost_usd)))
               : "")) +
+          statUaSplitHtml("today", todayUa) +
+          statUaNoteHtml(todayUa) +
           statInspectorMeta("today", todayAct.itemsHtml, todayAct.interval) +
-          statExtGroups("today", today, {
+          statExtGroups("today", tv, {
             represented: todayAct.represented,
-            toolsHtml: insToolsRow(L("工具调用", "Tool calls"), today.tool_calls)
+            toolsHtml: insToolsRow(L("工具调用", "Tool calls"), tv.tool_calls)
           }) +
-          statAnalysisShell("today", statAnaView("today"), ((today.models && today.models.length)
-            ? statModelRank(today.models, "today", today.total)
+          statAnalysisShell("today", statAnaView("today"), ((tv.models && tv.models.length)
+            ? statModelRank(tv.models, "today", tv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), todayHeadRight) +
           '</div>');      }
       barItemKey = "proj";

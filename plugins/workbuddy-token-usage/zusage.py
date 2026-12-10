@@ -1685,6 +1685,7 @@ class _IncrState:
         "ap_sess_agg", "ap_sess_groups", "ap_sess_raw_groups", "ap_sess_mnames",
         "ap_rate_out", "ap_rate_ms", "ap_per_model",
         "ap_sess_rate", "ap_sess_main",
+        "ap_sess_sub_agg", "ap_sess_sub_groups",   # 3.2（Issue #862 扩展）子代理子桶
         "ap_sess_last_input", "ap_sess_last_main", "ap_compact_sids", "sess_time_exc",
         "sh_turns", "sh_truncated", "sh_all_turn_keys",
         "sd_days", "sd_truncated", "sd_start_ms", "sd_start_date", "sd_today_date",
@@ -1734,6 +1735,10 @@ class _IncrState:
         self.ap_per_model = None
         self.ap_sess_rate = None
         self.ap_sess_main = None
+        # 3.2 子代理子桶：懒态置 None（delta 应用遇子行→AttributeError→弃态重建，
+        # 与旧桶懒态语义一致；统一冷建后在 _ensure_unified 尾部赋真实桶）
+        self.ap_sess_sub_agg = None
+        self.ap_sess_sub_groups = None
         self.ap_sess_last_input = None
         self.ap_sess_last_main = None
         self.ap_compact_sids = None
@@ -1901,6 +1906,12 @@ class _IncrState:
                 shadow.ap_sess_agg = {sid: [value.copy() if isinstance(value, set) else value
                                            for value in agg]
                                       for sid, agg in self.ap_sess_agg.items()}
+            if self.ap_sess_sub_agg is not None:
+                shadow.ap_sess_sub_agg = {sid: sub[:] for sid, sub in self.ap_sess_sub_agg.items()}
+            if self.ap_sess_sub_groups is not None:
+                shadow.ap_sess_sub_groups = {sid: {key: value[:]
+                                                   for key, value in groups.items()}
+                                             for sid, groups in self.ap_sess_sub_groups.items()}
             dirty_sids = {r[2] for r in delta}
             for dirty_sid in dirty_sids:
                 if self.sess_time_exc is not None and dirty_sid in self.sess_time_exc:
@@ -1918,6 +1929,11 @@ class _IncrState:
                                                            for key, value in self.ap_sess_raw_groups[dirty_sid].items()}
                 if self.ap_sess_mnames is not None and dirty_sid in self.ap_sess_mnames:
                     shadow.ap_sess_mnames[dirty_sid] = self.ap_sess_mnames[dirty_sid].copy()
+                if self.ap_sess_sub_agg is not None and dirty_sid in self.ap_sess_sub_agg:
+                    shadow.ap_sess_sub_agg[dirty_sid] = self.ap_sess_sub_agg[dirty_sid][:]   # 3.2 子桶影子克隆
+                if self.ap_sess_sub_groups is not None and dirty_sid in self.ap_sess_sub_groups:
+                    shadow.ap_sess_sub_groups[dirty_sid] = {key: value[:]
+                                                            for key, value in self.ap_sess_sub_groups[dirty_sid].items()}
             if self.sh_turns is not None:
                 for key in {(r[2], r[3]) for r in delta}:
                     value = self.sh_turns.get(key)
@@ -2035,6 +2051,8 @@ class _IncrState:
         ap_per_model = {}
         ap_sess_rate = {}
         ap_sess_main = {}
+        ap_sess_sub_agg = {}    # 3.2（Issue #862 扩展）：逐会话子代理子桶（同扫描顺带累加）
+        ap_sess_sub_groups = {}
         ap_sess_last_input = {}
         ap_sess_last_main = {}
         ap_compact_sids = set()
@@ -2191,6 +2209,44 @@ class _IncrState:
                 ga[3] += cw
                 ga[4] += 1
                 ga[5] += tot
+
+                if qs in ("subagent", "workflow_child"):
+                    # 3.2 子代理子桶（与 _apply_all_projects delta 写入方逐字段同构）
+                    sub = ap_sess_sub_agg.get(sid)
+                    if sub is None:
+                        sub = ap_sess_sub_agg[sid] = [0] * 14 + [None, None]
+                    sub[0] += 1
+                    sub[1] += inp
+                    sub[2] += outp
+                    sub[3] += reas
+                    sub[4] += cr
+                    sub[5] += cw
+                    sub[6] += tot
+                    sub[7] += tc
+                    sub[8] += ret
+                    sub[9] += dur
+                    if dur > 0:
+                        sub[10] += dur
+                        sub[11] += 1
+                    if ttft > 0:
+                        sub[12] += ttft
+                        sub[13] += 1
+                    if st is not None and (sub[14] is None or st < sub[14]):
+                        sub[14] = st
+                    if ct is not None and (sub[15] is None or ct > sub[15]):
+                        sub[15] = ct
+                    sg_sub = ap_sess_sub_groups.get(sid)
+                    if sg_sub is None:
+                        sg_sub = ap_sess_sub_groups[sid] = {}
+                    gsub = sg_sub.get((m_key, prov))
+                    if gsub is None:
+                        gsub = sg_sub[(m_key, prov)] = [0, 0, 0, 0, 0, 0]
+                    gsub[0] += 1
+                    gsub[1] += tot
+                    gsub[2] += inp
+                    gsub[3] += outp
+                    gsub[4] += cr
+                    gsub[5] += cw
 
                 is_main = (qs is None or qs == "main_turn")
                 gen_ms = None
@@ -2390,6 +2446,8 @@ class _IncrState:
         self.ap_per_model = ap_per_model
         self.ap_sess_rate = ap_sess_rate
         self.ap_sess_main = ap_sess_main
+        self.ap_sess_sub_agg = ap_sess_sub_agg
+        self.ap_sess_sub_groups = ap_sess_sub_groups
         self.ap_sess_last_input = ap_sess_last_input
         self.ap_sess_last_main = ap_sess_last_main
         self.ap_compact_sids = ap_compact_sids
@@ -2640,6 +2698,10 @@ class _IncrState:
         self.ap_sess_last_input = {}
         self.ap_sess_last_main = {}
         self.ap_compact_sids = set()
+        # 3.2（Issue #862 扩展）：逐会话子代理子桶（qs∈subagent/workflow_child 行）——
+        # 项目/全部项目的主+子分区零额外查询；粒度与会话行同构（spec §11.3-ext）
+        self.ap_sess_sub_agg = {}
+        self.ap_sess_sub_groups = {}
         self.covers_agg = {}
         self.covers_agg_valid = False
         rows = con.execute(
@@ -2663,6 +2725,8 @@ class _IncrState:
         s_li = self.ap_sess_last_input
         s_lm = self.ap_sess_last_main
         c_sids = self.ap_compact_sids
+        s_sub_agg = self.ap_sess_sub_agg
+        s_sub_grp = self.ap_sess_sub_groups
         c_agg = self.covers_agg if (self.covers_agg is not None and "all_projects" not in self.ready) else None
         pm = self.ap_per_model
         covers = self.covers
@@ -2759,6 +2823,45 @@ class _IncrState:
             qs = r[7]
             if qs == "compact" and c_sids is not None:
                 c_sids.add(sid)
+            if qs in ("subagent", "workflow_child"):
+                # 3.2 子代理子桶：与会话行同构的可加中间量（供项目/全部项目分区）。
+                # 懒态（all_projects 未冷建）遇子行→主动抛同款 AttributeError，交由
+                # _incr_get 的 except 弃态重建（与 ap_sess_* 桶既有语义一致，勿静默跳过）。
+                if s_sub_agg is None or s_sub_grp is None:
+                    raise AttributeError("ap_sess_sub_agg")
+                sub = s_sub_agg.get(sid)
+                if sub is None:
+                    sub = s_sub_agg[sid] = [0] * 14 + [None, None]
+                sub[0] += 1
+                sub[1] += inp
+                sub[2] += outp
+                sub[3] += reas
+                sub[4] += cr
+                sub[5] += cw
+                sub[6] += tot
+                sub[7] += r[14] or 0
+                sub[8] += r[15] or 0
+                sub[9] += dur
+                if dur > 0:
+                    sub[10] += dur
+                    sub[11] += 1
+                if ttft > 0:
+                    sub[12] += ttft
+                    sub[13] += 1
+                if st is not None and (sub[14] is None or st < sub[14]):
+                    sub[14] = st
+                if ct is not None and (sub[15] is None or ct > sub[15]):
+                    sub[15] = ct
+                sg_sub = s_sub_grp.setdefault(sid, {})
+                gsub = sg_sub.get((m_key, prov))
+                if gsub is None:
+                    gsub = sg_sub[(m_key, prov)] = [0, 0, 0, 0, 0, 0]
+                gsub[0] += 1
+                gsub[1] += tot
+                gsub[2] += inp
+                gsub[3] += outp
+                gsub[4] += cr
+                gsub[5] += cw
             if qs is None or qs == "main_turn":
                 if s_lm is not None:
                     lm_key = (ct is not None, ct if ct is not None else 0)
@@ -5531,6 +5634,254 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         turn_block["status"] = ("complete" if not unconf_sids and covered_linked == total_children
                                 else "partial")
     return {"v": _AGENT_USAGE_VERSION, "session": session_block, "turn": turn_block}
+
+
+# ---------------------------------------------------------------------------
+# Issue #862 扩展（Usage Inspector 3.2）：今日合计/项目累计/全部项目的主+子
+# 分区。总量恒等既有聚合（今日=全部来源行、项目=主会话+派生会话、全部项目
+# 每请求一次——本层不改变任何总量数字），只把同一总量拆成 main/children 两
+# 分区并经同一 reducer 产生 combined（与快照会话块同源同义）。项目/全部项目
+# 的子桶来自增量逐会话累加（零额外查询）；今日走当日有界查询（_WmFn 水位
+# 缓存，由调用方挂）。增量态不可用时返回 None（消费端按缺块回退旧口径）。
+# ---------------------------------------------------------------------------
+
+_SUB_QS = "('subagent','workflow_child')"
+_SUB_QS_NOT = "(query_source is null or query_source not in ('subagent','workflow_child'))"
+# 分区合计列（与 ap_sess_agg/ap_sess_sub_agg 16 槽逐位同序）：
+# count,inp,out,reas,cr,cw,tot,tool_calls,retries,dur_all,dur_pos,dur_n,ttft_pos,ttft_n,
+# min(started_at),max(completed_at)
+_SUB_SUM_COLS = """count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                  coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                  coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                  coalesce(sum(tool_call_count),0), coalesce(sum(retry_count),0),
+                  coalesce(sum(duration_ms),0),
+                  coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                  coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                  coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                  coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0),
+                  min(started_at), max(completed_at)"""
+
+
+def _incr_scope_sub_totals(con, sids=None):
+    """增量逐会话子桶合计。sids=None 合计全部会话（全部项目分区）；
+    传成员 id 列表=项目分区。返回 (sums16, group_rows, sessions) 或 None。
+    group_rows 行形如 _models_cost_from_rows 输入：(model, provider, n, tot, inp, out, cr, cw)。"""
+    st = _incr_get(con)
+    if st is None:
+        return None
+    try:
+        st._ensure_all_projects(con)
+    except sqlite3.Error:
+        return None
+    if "all_projects" not in st.ready or st.ap_sess_sub_agg is None:
+        return None
+    sums = [0] * 14 + [None, None]
+    sset = set(sids) if sids is not None else None
+    sessions = 0
+    gmap = {}
+    for sid, sub in (st.ap_sess_sub_agg or {}).items():
+        if sset is not None and sid not in sset:
+            continue
+        sessions += 1
+        for i in range(14):
+            if sub[i]:
+                sums[i] += sub[i]
+        # started/ended 取跨会话 min/max（原先求和既无意义也与全量 SQL 回退不等）
+        if sub[14] and (sums[14] is None or sub[14] < sums[14]):
+            sums[14] = sub[14]
+        if sub[15] and (sums[15] is None or sub[15] > sums[15]):
+            sums[15] = sub[15]
+    for sid, groups in (st.ap_sess_sub_groups or {}).items():
+        if sset is not None and sid not in sset:
+            continue
+        for (mk, prov), v in groups.items():
+            # 组行按 (model,provider) 跨会话合并；原先每会话一行会让下游 sub_map
+            # 同键互相覆盖（多子会话同模型时子模型行丢失、主分区多减）
+            acc = gmap.setdefault((mk, prov), [0, 0, 0, 0, 0, 0])
+            for i in range(6):
+                acc[i] += v[i]
+    rows = [(mk, prov, acc[0], acc[1], acc[2], acc[3], acc[4], acc[5])
+            for (mk, prov), acc in gmap.items()]
+    return sums, rows, sessions
+
+
+def _full_scope_partitions(con, sids=None):
+    """project/all_projects 分区的全量 SQL 回退（增量状态不可用：内存库/桩连接/
+    列漂移/测试降级桩）。与增量子桶路径逐项相等：总量=全部 completed 行（含 compact
+    等其他来源，同 ap_sess_agg 口径），主分区由下游减子行得到；子组行按
+    (model,provider) 跨会话合并，子 started/ended 取 min/max。
+    返回 (sub_sums16, sub_group_rows, sub_sessions, total_sums14, total_rows_map)。"""
+    flt = ""
+    params = ()
+    if sids is not None:
+        if not sids:
+            flt = " and 0"
+        else:
+            flt = " and session_id in (" + ",".join("?" * len(sids)) + ")"
+            params = tuple(sids)
+    t_row = con.execute(
+        "select " + _SUB_SUM_COLS + " from model_usage where status='completed'" + flt,
+        params).fetchone()
+    s_row = con.execute(
+        "select " + _SUB_SUM_COLS + ", count(distinct session_id) from model_usage"
+        " where status='completed' and query_source in " + _SUB_QS + flt,
+        params).fetchone()
+    grp_cols = """lower(coalesce(model_id,'')), coalesce(provider_id,''), count(*),
+                  coalesce(sum(computed_total_tokens),0), coalesce(sum(input_tokens),0),
+                  coalesce(sum(output_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                  coalesce(sum(cache_creation_input_tokens),0)"""
+    t_rows_map = {}
+    for r in con.execute(
+            "select " + grp_cols + " from model_usage where status='completed'" + flt
+            + " group by 1, 2", params).fetchall():
+        # 值序=count,tot,inp,out,cr,cw（与增量的 t_rows_map 累加顺序一致）
+        t_rows_map[(r[0], r[1])] = [r[2], r[3], r[4], r[5], r[6], r[7]]
+    sub_rows = [tuple(r) for r in con.execute(
+        "select " + grp_cols + " from model_usage where status='completed'"
+        " and query_source in " + _SUB_QS + flt + " group by 1, 2", params).fetchall()]
+    return list(s_row[:16]), sub_rows, s_row[16], list(t_row[:14]), t_rows_map
+
+
+def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
+                             all_groups=None, start_ms=None, end_ms=None):
+    """今日/项目/全部项目的主+子分区块（agentUsage.scope）。
+    kind: "today"（当日有界查询）| "project"/"all_projects"（增量子桶）。
+    base=既有卡 dict（avg_tps/turns/sessions/started 等既有语义保持不变）；
+    all_agg/all_groups=全部项目的增量全量桶（由调用方传入避免二次扫描）。
+    任何失败返回 None（消费端按缺块回退旧口径，不伪造分区）。"""
+    try:
+        prov = {}
+        if kind == "today":
+            c_row = con.execute(
+                """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                          coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                          coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                          count(distinct turn_id), count(distinct session_id),
+                          min(started_at), max(completed_at)
+                   from model_usage where status='completed' and completed_at between ? and ?
+                     and query_source in """ + _SUB_QS,
+                (start_ms, end_ms)).fetchone()
+            m_row = con.execute(
+                """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                          coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                          coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                          count(distinct turn_id), count(distinct session_id),
+                          min(started_at), max(completed_at)
+                   from model_usage where status='completed' and completed_at between ? and ?
+                     and """ + _SUB_QS_NOT,
+                (start_ms, end_ms)).fetchone()
+            if c_row is None or m_row is None:
+                return None
+            c_models, c_cost = _scope_models_cost(
+                con, "completed_at between ? and ? and query_source in " + _SUB_QS,
+                (start_ms, end_ms), None, prov_out=prov)
+            prov_m = {}
+            m_models, m_cost = _scope_models_cost(
+                con, "completed_at between ? and ? and " + _SUB_QS_NOT,
+                (start_ms, end_ms), None, prov_out=prov_m)
+            c_part = _agent_partition_pub(
+                c_row[0], c_row[1], c_row[2], c_row[6], c_row[3], c_row[4], c_row[5],
+                c_row[7], 0, 0, 0, 0, 0, 0, 0,
+                started=c_row[9] or 0, ended=c_row[10] or 0,
+                cost=c_cost, models=c_models,
+                provider_count=prov.get("count") if c_models is not None else None,
+                provider_unknown=bool(prov.get("unknown")) if c_models is not None else False,
+                prov_set=prov.get("set"))
+            m_part = _agent_partition_pub(
+                m_row[0], m_row[1], m_row[2], m_row[6], m_row[3], m_row[4], m_row[5],
+                m_row[7], 0, 0, 0, 0, 0, 0, 0,
+                started=m_row[9] or 0, ended=m_row[10] or 0,
+                cost=m_cost, models=m_models,
+                provider_count=prov_m.get("count") if m_models is not None else None,
+                provider_unknown=bool(prov_m.get("unknown")) if m_models is not None else False,
+                prov_set=prov_m.get("set"))
+            sessions_c = c_row[8] or 0
+        else:
+            sids = None if kind == "all_projects" else sids
+            sub = _incr_scope_sub_totals(con, sids)
+            if kind == "all_projects":
+                tot_agg, tot_groups = all_agg, all_groups
+            else:
+                st = _incr_get(con)
+                tot_agg = (st.ap_sess_agg if st is not None else None) or {}
+                tot_groups = (st.ap_sess_groups if st is not None else None) or {}
+            if sub is None or tot_agg is None or tot_groups is None:
+                # 全量 SQL 回退（增量不可用：内存库/桩连接/列漂移/测试降级桩），
+                # 与增量子桶路径逐项相等（issue816 增量==全量不变量）
+                sums, sub_rows, sessions_c, t_sums, t_rows_map = _full_scope_partitions(con, sids)
+            else:
+                sums, sub_rows, sessions_c = sub
+                t_sums = [0] * 14
+                t_rows_map = {}
+                for sid, agg in tot_agg.items():
+                    if sids is not None and sid not in sids:
+                        continue
+                    for i in range(14):
+                        if agg[1 + i]:
+                            t_sums[i] += agg[1 + i]
+                for sid, groups in tot_groups.items():
+                    if sids is not None and sid not in sids:
+                        continue
+                    for (mk, prov_id), v in groups.items():
+                        acc = t_rows_map.setdefault((mk, prov_id), [0, 0, 0, 0, 0, 0])
+                        acc[0] += v[4]   # count
+                        acc[1] += v[5]   # tot
+                        acc[2] += v[0]   # inp
+                        acc[3] += v[1]   # out
+                        acc[4] += v[2]   # cr
+                        acc[5] += v[3]   # cw
+            sub_map = {}
+            for (mk, prov_id, n, tot, inp, out, cr, cw) in sub_rows:
+                sub_map[(mk, prov_id)] = [n, tot, inp, out, cr, cw]
+            m_rows = []
+            c_rows = []
+            for key, tacc in t_rows_map.items():
+                sc = sub_map.get(key)
+                if sc is None:
+                    m_rows.append((key[0], key[1], tacc[0], tacc[1], tacc[2], tacc[3], tacc[4], tacc[5]))
+                    continue
+                c_rows.append((key[0], key[1], sc[0], sc[1], sc[2], sc[3], sc[4], sc[5]))
+                m_rows.append((key[0], key[1],
+                               tacc[0] - sc[0], tacc[1] - sc[1], tacc[2] - sc[2],
+                               tacc[3] - sc[3], tacc[4] - sc[4], tacc[5] - sc[5]))
+            for (mk, prov_id, n, tot, inp, out, cr, cw) in sub_rows:
+                if (mk, prov_id) not in t_rows_map:
+                    c_rows.append((mk, prov_id, n, tot, inp, out, cr, cw))
+            prov_c = {}
+            c_models, c_cost = (_models_cost_from_rows(c_rows, None, prov_c)
+                                if c_rows and _pricing is not None else (None, None))
+            prov_m = {}
+            m_models, m_cost = (_models_cost_from_rows(m_rows, None, prov_m)
+                                if m_rows and _pricing is not None else (None, None))
+            c_part = _agent_partition_pub(
+                sums[0], sums[1], sums[2], sums[6], sums[3], sums[4], sums[5],
+                0, 0, 0, sums[9], sums[10], sums[11], sums[12], sums[13],
+                started=sums[14] or 0, ended=sums[15] or 0,
+                cost=c_cost, models=c_models,
+                provider_count=prov_c.get("count") if c_models is not None else None,
+                provider_unknown=bool(prov_c.get("unknown")) if c_models is not None else False,
+                prov_set=prov_c.get("set"))
+            m_part = _agent_partition_pub(
+                t_sums[0] - sums[0], t_sums[1] - sums[1], t_sums[2] - sums[2],
+                t_sums[6] - sums[6], t_sums[3] - sums[3], t_sums[4] - sums[4],
+                t_sums[5] - sums[5], 0, 0, 0,
+                t_sums[9] - sums[9], t_sums[10] - sums[10], t_sums[11] - sums[11],
+                t_sums[12] - sums[12], t_sums[13] - sums[13],
+                started=(base or {}).get("started", 0) or 0,
+                ended=(base or {}).get("last_at", 0) or 0,
+                cost=m_cost, models=m_models,
+                provider_count=prov_m.get("count") if m_models is not None else None,
+                provider_unknown=bool(prov_m.get("unknown")) if m_models is not None else False,
+                prov_set=prov_m.get("set"))
+        combined = _agent_merge_partitions(m_part, c_part)
+        combined.pop("turns", None)   # 分区轮数不在此层计算（子桶未记轮集合）；UI 从基座取
+        return {
+            "status": "complete",
+            "childrenSessions": sessions_c,
+            "main": m_part, "children": c_part, "combined": combined,
+        }
+    except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError, OverflowError, AttributeError):
+        return None
 
 
 def render_session_detail(con, prefix):
@@ -8491,6 +8842,18 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                         # 本 except 导致 snapshot 整体失败。
                         proj_cache[psid] = None
                 if proj_cache[psid]:
+                    # 3.2（Issue #862 扩展）：项目主+子分区块（增量子桶 Σ成员，零额外
+                    # 查询；总量不变只喂拆分展示）。失败省键不拖垮整帧。
+                    try:
+                        prow2 = con.execute(
+                            "select project_id, directory from session where id=?", (psid,)).fetchone()
+                        if prow2 and prow2[0]:
+                            pkey2 = _norm_path_key((prow2[1] or "").replace("\\", "/").rstrip("/"))
+                            members2 = _project_members(con, prow2[0], pkey2)["members"]
+                            proj_cache[psid]["agentUsage"] = _scope_agent_usage_scope(
+                                con, "project", sids=sorted(members2), base=proj_cache[psid])
+                    except Exception:
+                        pass
                     row["project"] = proj_cache[psid]
         # rec 建好后把远端快照挂到池首：overlay 按 sid 匹配 mine，顺序只影响兜底展示
         rec = ([remote_by[s] for s in reversed(remote_ids)] + rec) if scopes is None else (
@@ -8503,6 +8866,19 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # v331 全部项目聚合：桌面快照链显式开启；
         # 失败按无字段降级，不拖垮整帧（与 provider_fallback 同款口径）
         all_proj = _all_projects_usage_safe(con) if include_all_projects else None
+        if all_proj:
+            # 3.2（Issue #862 扩展）：全部项目主+子分区块（增量子桶 Σ全部会话；
+            # 增量不可用时函数内全量 SQL 回退，结果逐项相等）。失败省键。
+            try:
+                st_au = _incr_get(con)
+                if st_au is not None:
+                    st_au._ensure_all_projects(con)
+                all_proj["agentUsage"] = _scope_agent_usage_scope(
+                    con, "all_projects", base=all_proj,
+                    all_agg=st_au.ap_sess_agg if st_au is not None else None,
+                    all_groups=st_au.ap_sess_groups if st_au is not None else None)
+            except Exception:
+                pass
         qi_list = _quota_interrupted_safe(con) if include_quota_interrupted and con is not None else None
         wt_facts = _worktree_facts_safe(con, force_sids) if include_worktree else None
         # v421：压缩边界表候选=最新会话 + force_sid（去重保序）——时间线标注只关心
@@ -8510,6 +8886,15 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         cmp_map = (_session_compactions_safe(
             con, list(dict.fromkeys(([latest_sid] if latest_sid else []) + list(force_sids))))
             if include_compactions else None)
+        # 3.2（Issue #862 扩展）：今日主+子分区（当日有界查询，_WmFn 水位缓存同
+        # today_detail 口径；总量走既有精确路径不变，分区只喂拆分展示）。失败省键。
+        today_au = None
+        if con:
+            try:
+                today_au = _cached_agg(("todayua", start_ms), _WmFn(lambda: _scope_agent_usage_scope(
+                    con, "today", base=None, start_ms=start_ms, end_ms=end_ms), con))
+            except Exception:
+                today_au = None
         return {
             # 宿主与能力声明（v241）：消费端据此选择可用指标，不再靠字段缺失猜数据源；
             # 旧消费端忽略未知键，不影响既有渲染。
@@ -8541,6 +8926,8 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 **({"models": today_detail["models"]} if today_detail and today_detail["models"] else {}),
                 # 供应商统计（usage-inspector 3.1）：今日去重非空 provider 数 + 未知标记，
                 # 随 today_detail 透传（明细早退/失败省键，不伪造 0）
+                # 3.2（Issue #862 扩展）：今日主+子分区块（combined==既有总量，守恒）
+                "agentUsage": today_au,
                 **({"provider_count": today_detail["provider_count"]}
                    if today_detail and "provider_count" in today_detail else {}),
                 **({"provider_unknown": True}
