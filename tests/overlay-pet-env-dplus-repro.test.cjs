@@ -214,13 +214,17 @@ test('REPRO-03：宿主工作区 inert（原生设置激活）→ 生产环境�
   bootComposer(h);
   h.ctx.zuMascotTick();
   assert.equal(updates[updates.length - 1].hidden, false, '无 inert：正常可见');
-  // 宿主设置激活：根工作区打 inert 标记（真实选择器语义，来自 asar 源码）
+  // 宿主设置激活：inert 根必须**包含**宿主（D+ F04 祖先链作用域语义——任意兄弟 inert 不失效）。
+  // harness 的 matches 不认 surface 选择器：直接把宿主舞台挪进 inert 根（真实 DOM 的工作区根同理包含舞台）。
   const inertEl = h.ctx.document.createElement('div');
   inertEl.setAttribute('data-root-workspace-surface', 'inert');
   h.ctx.document.body.appendChild(inertEl);
+  const stageEl = [...h.ctx.zuMascotStages.values()][0].stage;
+  inertEl.appendChild(stageEl);
   h.ctx.zuMascotTick();
   assert.equal(updates[updates.length - 1].hidden, true, 'inert 工作区 → hidden=true（后台不绘）');
-  inertEl.remove();
+  // 解除 = 宿主真实语义属性翻转（asar：o ? "inert" : "interactive"）；makeEl.remove 不清子链 parentNode 会留伪影
+  inertEl.setAttribute('data-root-workspace-surface', 'interactive');
   h.ctx.zuMascotTick();
   assert.equal(updates[updates.length - 1].hidden, false, '解除 inert 后恢复（不追赶隐藏期动画债）');
   h.ctx.zuMascotDispose();
@@ -356,32 +360,44 @@ test('D+ §8.3 预览雷闪：真实雷闪折线（≥2 段 lineTo 的 stroke，
   sb2.zuPetEnv.dispose();
 });
 
-test('D+ §6.3 placement composer→free：宿主空舞台让位，free 接管一次且稳态不迁挂', () => {
-  const { h } = boot({ mascotRoster: { g: 1 } });
+test('D+ §6.3 统一场景：宿主清空演员不迁挂，挂载点无关（聚合覆盖在 W2 F03 套件）', () => {
+  const { h, factory } = boot({ mascotRoster: { g: 1 } });
+  h.ctx.zuPetClient = { pc4View: () => ({ environment: { weather: { effectScope: 'local', consent: true, city: { placeId: 'bench', city: 'B', admin1: '', countryCode: 'CN' } } } }), pc4WeatherGet: () => {} };
   const env = fxCounter(h);
+  const regions = [];
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount: () => { env.mounts++; return { ok: true }; },
+    reattach: () => { env.reattaches++; return { ok: true }; },
+    setRegion: (r) => { env.regions.push(r); regions.push(r); return { ok: true }; },
+    clearRegion: () => ({ ok: true }),
+    update: () => { env.updates++; },
+    dispose: () => { env.disposes++; },
+  });
   const rec = bootComposer(h);
   h.ctx.zuMascotTick();
   const mounts0 = env.mounts;
-  // placement 切到 free：宿主 composer 舞台清空演员（PopulateStage free 恒空列表）
+  // 第二合法可见舞台（真实 Notify 链；makeEl clientWidth=400 模拟有效布局）
+  const surface2 = factory.makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
+  const composer2 = factory.makeEl('DIV', { attrs: { 'data-testid': 'v4-composer-input' } });
+  surface2.appendChild(composer2);
+  h.ctx.document.body.appendChild(surface2);
+  h.ctx.zuMascotNotify(composer2, 'idle');
+  const updatesBefore = env.updates;
+  h.ctx.zuMascotTick();
+  assert.ok(env.updates > updatesBefore, '双舞台拍喂入继续');
+  // 第一舞台清空演员（退出合法演员集）：不迁挂、不销毁；喂入继续（聚合覆盖断言在 W2 dplus1-owner F03 套件）
   rec.actors = [];
-  // 自由舞台出现（有合法演员）
-  const freeStage = h.ctx.document.createElement('div');
-  freeStage.className = 'zu-mascot-stage zu-mascot-free';
-  h.ctx.document.body.appendChild(freeStage);
-  const freeRec = { isFree: true, stage: freeStage, actors: [{ x: 400, y: 200, w: 48, boxH: 56 }], modeKey: h.ctx.zuMascotMode(), stageKey: h.ctx.zuMascotStageKey(), isPreview: false };
-  h.ctx.zuMascotStages.set('free-test', freeRec);
-  h.ctx.zuMascotEnvFxSync(freeRec, false, false);
-  assert.equal(env.mounts, mounts0 + 1, '空宿主让位：free 接管 mount 一次');
-  assert.equal(env.disposes >= 1, true, '旧宿主释放一次');
-  // 稳态：后续拍不再迁挂
+  h.ctx.zuMascotTick();
+  assert.equal(env.mounts, mounts0, '稳态零额外 mount（挂载点无关）');
+  assert.equal(env.reattaches, 0, '合法宿主无需迁移');
+  assert.ok(env.updates > updatesBefore, '清空后喂入继续（仍有合法演员）');
+  // 稳态零 churn
   const m1 = env.mounts, d1 = env.disposes;
-  for (let i = 0; i < 20; i++) h.ctx.zuMascotEnvFxSync(freeRec, false, false);
-  assert.equal(env.mounts, m1, '接管后稳态零额外 mount');
-  assert.equal(env.disposes, d1, '接管后稳态零额外 dispose');
+  for (let i = 0; i < 20; i++) h.ctx.zuMascotTick();
+  assert.equal(env.mounts, m1, '稳态零额外 mount');
+  assert.equal(env.disposes, d1, '稳态零额外 dispose');
   h.ctx.zuMascotDispose();
 });
-
-// D+3B-4：A→B→A 且回执/快照纪元自洽——只有 reqSeq 能挡旧代际回包
 
 test('D+ §6.5 礼貌隐藏宿主让位：宿主 data-polite=hide 时可见舞台接管一次，宿主恢复可见后不再迁挂', () => {
   const { h } = boot({ mascotRoster: { g: 1 } });
@@ -403,7 +419,7 @@ test('D+ §6.5 礼貌隐藏宿主让位：宿主 data-polite=hide 时可见舞�
   // 宿主礼貌隐藏（真实选择器语义：data-polite="hide"）
   rec.stage.setAttribute('data-polite', 'hide');
   h.ctx.zuMascotEnvFxSync(other, false, false);
-  assert.equal(env.mounts, mounts0 + 1, '隐藏宿主让位：可见舞台接管一次');
+  assert.equal(env.reattaches, 1, '隐藏宿主让位：可见舞台 reattach 接管一次');
   // 宿主恢复可见：不再迁回（稳定所有权，不随可见性抖动）
   rec.stage.setAttribute('data-polite', 'interactive');
   const m1 = env.mounts;
