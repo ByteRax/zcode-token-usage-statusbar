@@ -5165,40 +5165,48 @@ def _agent_turn_links(con, sid):
 
 
 def _agent_link_stamp(con, sid):
-    """失效键：part 新增/更新 + tool_usage 新增（max(rowid) 单调）。查询失败
-    返回 None → 上层照常重算（fail-closed  toward 重算，不缓存陈旧链）。"""
+    """失效键：part 新增/更新（count + max(time_updated) + Σlen(data) 规模指纹——
+    宿主不保证 time_updated 随内容更新（_turn_state_version 同款假设），原地改写
+    part.data.metadata 的形态靠规模指纹兜住）+ tool_usage 新增（max(rowid) 单调）。
+    查询失败返回 None → 上层照常重算（fail-closed toward 重算，不缓存陈旧链）。"""
     try:
         p = con.execute(
-            "select count(*), coalesce(max(time_updated),0) from part where session_id=?",
-            (sid,)).fetchone()
+            "select count(*), coalesce(max(time_updated),0), coalesce(sum(length(data)),0)"
+            " from part where session_id=?", (sid,)).fetchone()
         t = con.execute(
             "select count(*), coalesce(max(rowid),0) from tool_usage where session_id=?",
             (sid,)).fetchone()
-        return (p[0], p[1], t[0], t[1])
+        return (p[0], p[1], p[2], t[0], t[1])
     except sqlite3.Error:
         return None
 
 
 def _agent_turn_links_hot(con, sid):
     """_agent_turn_links 的快照热路径包装（同 _sub_agent_tasks_hot 节流纪律）：
-    3s 内直接复用；过期先对失效键，键未变只更新时间不走链查询。"""
+    3s 内直接复用；过期先对失效键，键未变只更新时间不走链查询。
+    缓存键含库身份（_db_cache_key，同 _cached_session 纪律）——跨库/跨连接
+    串数据反例（审查 R1-MAJOR-2）由此挡住；取不到库身份时不缓存每次真算。"""
+    dbkey = _db_cache_key(con)
+    if dbkey is None:
+        return _agent_turn_links(con, sid)
     now = int(time.time() * 1000)
-    hit = _AGENT_LINK_CACHE.get(sid)
-    at = _AGENT_LINK_AT.get(sid)
+    key = (dbkey, sid)
+    hit = _AGENT_LINK_CACHE.get(key)
+    at = _AGENT_LINK_AT.get(key)
     if hit is not None and at is not None and now - at < _AGENT_LINK_RESCAN_MS:
         return hit
-    key = _agent_link_stamp(con, sid)
-    if hit is not None and key is not None and key == _AGENT_LINK_STAMP.get(sid):
-        _AGENT_LINK_AT[sid] = now
+    stamp = _agent_link_stamp(con, sid)
+    if hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key):
+        _AGENT_LINK_AT[key] = now
         return hit
     val = _agent_turn_links(con, sid)
     if len(_AGENT_LINK_CACHE) > 64:
         _AGENT_LINK_CACHE.clear()
         _AGENT_LINK_STAMP.clear()
         _AGENT_LINK_AT.clear()
-    _AGENT_LINK_CACHE[sid] = val
-    _AGENT_LINK_STAMP[sid] = key
-    _AGENT_LINK_AT[sid] = now
+    _AGENT_LINK_CACHE[key] = val
+    _AGENT_LINK_STAMP[key] = stamp
+    _AGENT_LINK_AT[key] = now
     return val
 
 
@@ -5275,7 +5283,7 @@ def _agent_merge_model_rows(rows_a, rows_b, gen_merged):
             e["requests"] += m.get("requests") or 0
             e["total"] += m.get("total") or 0
             if "cost_usd" in m:
-                e["cost_usd"] = e.get("cost_usd", 0.0) + m["cost_usd"]
+                e["cost_usd"] = round(e.get("cost_usd", 0.0) + m["cost_usd"], 8)
             if "rates" in m and "rates" not in e:
                 e["rates"] = m.get("rates")
     out = [acc[k] for k in order]
@@ -5299,7 +5307,7 @@ def _agent_merge_partitions(main, children):
     c_cost = children.get("cost_usd")
     cost = None
     if m_cost is not None and c_cost is not None:
-        cost = m_cost + c_cost
+        cost = round(m_cost + c_cost, 8)   # 审查 R1-MINOR-3：与 merge_model_costs 同 8 位舍入
     elif c_cost is not None and main["requests"] == 0:
         cost = c_cost
     elif m_cost is not None and children["requests"] == 0:
@@ -5342,7 +5350,7 @@ def _agent_merge_partitions(main, children):
 
 
 def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
-                        sid_gen_by_sid, sub_models_cost_fn):
+                        sid_gen_by_sid, sub_models_cost_fn, scan_model_rows_by_sid=None):
     """按已确认子会话集合聚合子分区（数据全部来自既有 sub 扫描的内存结构，
     零新增 SQL）。sid_gen_by_sid=已按子会话预索引的 (model→[out,gen]) 映射
     （装配入口一次性建索引，避免同帧多个分区重复扫全字典）。
@@ -5361,9 +5369,14 @@ def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
             e = mgen.setdefault(mkey, [0, 0])
             e[0] += v[0]
             e[1] += v[1]
+    # 模型/费用行取既有 sub 扫描的逐行累计（scan_model_rows：与父级汇总同
+    # query_source 过滤，审查 R1-MINOR-2——子会话自身的 compact/main_turn 行
+    # 不再经 _sub_models_cost_rows 混入轮分区模型明细）
     cost_rows = []
     for sid in sids:
-        cost_rows.extend(sub_cost_rows.get(sid) or [])
+        cost_rows.extend((scan_model_rows_by_sid.get(sid) or [])
+                         if scan_model_rows_by_sid is not None
+                         else (sub_cost_rows.get(sid) or []))
     prov = {}
     models, cost = sub_models_cost_fn(cost_rows, mgen or None, prov)
     return _agent_partition_pub(
@@ -5388,7 +5401,7 @@ def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
 def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
                        lt, started_ms, latest_at, sub_rows, sub_turns_n,
                        sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
-                       sub_models_fn, cand, capable):
+                       sub_models_fn, cand, capable, scan_model_rows=None):
     """装配 agentUsage 块（Issue #862，Usage Inspector 3.2）。全部输入来自本帧
     已取回的内存结构，零新增 SQL。session：M/C 分区 + reducer 合并；
     turn：权威链归属 + 复用冲突降级 + 证据缺失 partial。"""
@@ -5430,7 +5443,8 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
     else:
         children = _agent_children_pub(
             [r[0] for r in sub_rows], sub_rows, sub_gen, sub_timing,
-            sub_cost_rows, sid_gen_by_sid, children_cost_fn)
+            sub_cost_rows, sid_gen_by_sid, children_cost_fn,
+            scan_model_rows_by_sid=scan_model_rows)
         combined = _agent_merge_partitions(main_sess, children)
         session_block = {
             "status": "complete",
@@ -5468,15 +5482,20 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
     else:
         conf_map = {}
         unconf_map = {}
-        covered = 0
+        covered_linked = 0    # 有链证据的子会话 token（complete/partial 判定用）
+        covered_turn = 0      # 单链确认到「本轮」的子会话 token（coverage 字段，与
+                              # 详情 ua 侧 meta.coverage 同口径，审查 R1-MAJOR-1）
         total_children = sum(r[4] for r in sub_rows)
         for r in sub_rows:
             tset = cand.get(r[0])
             if not tset:
                 continue
-            covered += r[4]
+            covered_linked += r[4]
             if len(tset) == 1:
-                conf_map.setdefault(next(iter(tset)), []).append(r[0])
+                only = next(iter(tset))
+                conf_map.setdefault(only, []).append(r[0])
+                if only == anchor["turnId"]:
+                    covered_turn += r[4]
             else:
                 for t in tset:
                     unconf_map.setdefault(t, set()).add(r[0])
@@ -5488,7 +5507,8 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         if conf_sids:
             children_t = _agent_children_pub(
                 conf_sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
-                sid_gen_by_sid, children_cost_fn)
+                sid_gen_by_sid, children_cost_fn,
+                scan_model_rows_by_sid=scan_model_rows)
             turn_block["children"] = children_t or _agent_partition_zero()
             turn_block["combined"] = _agent_merge_partitions(turn_main,
                                                              turn_block["children"])
@@ -5505,8 +5525,10 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
                 "requests": sum(r[3] for r in urecs),
                 "total": sum(r[4] for r in urecs),
             }
-        turn_block["coverage"] = round(covered / total_children, 4) if total_children else 1.0
-        turn_block["status"] = ("complete" if not unconf_sids and covered == total_children
+        # coverage=本轮确认子 token 占全部子 token（与详情 ua 侧同名同义）；
+        # complete/partial 判定用「有链证据占比」（其余轮的确认子不拖累本轮完整性）
+        turn_block["coverage"] = round(covered_turn / total_children, 4) if total_children else 1.0
+        turn_block["status"] = ("complete" if not unconf_sids and covered_linked == total_children
                                 else "partial")
     return {"v": _AGENT_USAGE_VERSION, "session": session_block, "turn": turn_block}
 
@@ -7137,15 +7159,26 @@ def _session_snapshot(con, sid, cfg):
     # 全部 completed 行）+ distinct turn_id（请求轮数，轮=turn_id 分组）。全部在既有
     # sub_gen 扫描内顺带完成，零额外查询；旧快照缺字段消费端按 >0 门控降级。
     sub_timing = {}
+    # 3.2（Issue #862，审查 R1-MINOR-2）：逐行模型费用行（与父级汇总同 query_source
+    # 过滤）——轮分区模型明细不再经 _sub_models_cost_rows 混入子会话自身的
+    # compact/main_turn 行；零新增查询（既有扫描加 4 列）。
+    scan_model_rows = {}
     if sub_rows:
         for r in con.execute(
             """select m.session_id, m.output_tokens, m.first_token_at, m.completed_at,
                       m.started_at, m.reasoning_tokens, m.model_id, m.provider_id,
-                      m.duration_ms, m.time_to_first_token_ms, m.turn_id
+                      m.duration_ms, m.time_to_first_token_ms, m.turn_id,
+                      m.input_tokens, m.cache_read_input_tokens,
+                      m.cache_creation_input_tokens, m.computed_total_tokens
                from model_usage m join session s2 on m.session_id = s2.id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'""",
             (sid,),
         ):
+            scan_model_rows.setdefault(r["session_id"], []).append(
+                (r["model_id"] or "", r["provider_id"] or "", 1,
+                 r["computed_total_tokens"] or 0, r["input_tokens"] or 0,
+                 r["output_tokens"] or 0, r["cache_read_input_tokens"] or 0,
+                 r["cache_creation_input_tokens"] or 0))
             g = sub_gen.setdefault(r["session_id"], [0, 0])
             tokens = r["output_tokens"] or 0
             gen_ms = _row_gen_ms(r, covers)
@@ -7265,7 +7298,7 @@ def _session_snapshot(con, sid, cfg):
             u, sess_av, sess_rate, sess_prov, models, sess_cost,
             lt, started_ms, latest_at, sub_rows, sub_turns,
             sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
-            _models_cost_from_rows, cand, link_cap)
+            _models_cost_from_rows, cand, link_cap, scan_model_rows)
     except Exception:
         agent_usage = None
     return {
@@ -12764,7 +12797,10 @@ def _ud_ua_setup(con, norm, ctx):
     if not cand:
         return   # 链路不可用或无任何 part 证据（快照 partial/unavailable 同源）→ legacy
     tid = ctx["turnId"]
-    confirmed = sorted(c for c, tset in cand.items() if tset == {tid})
+    # 确认子集合必须与 parent_id 直子相交（审查 R1-MINOR-1）：畸形 childSessionId
+    # 指向非本父子会话时不入轮 scope（快照侧 sub_rows 有同款守卫）
+    child_set = {r[0] for r in con.execute("SELECT id FROM session WHERE parent_id=?", (sid,))}
+    confirmed = sorted(c for c, tset in cand.items() if tset == {tid} and c in child_set)
     if not confirmed or len(confirmed) > _UD_UA_CHILD_MAX:
         return   # 本轮无确认子会话（或病态超帽）→ 保持原 WHERE
     ctx["uaChildren"] = confirmed

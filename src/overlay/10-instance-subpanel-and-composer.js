@@ -375,18 +375,23 @@
         return;
       }
       /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
-       * （showTipFor 是条目 tooltip 的唯一真实打开入口） */
+       * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
+       * 「···」或主题无格时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1） */
       if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
         e.stopPropagation();
         subPopClose(false, "ua-session-link");
         var winEl = null;
         try {
-          var its = main.querySelectorAll(".it");
+          var its = main.querySelectorAll('.it[data-zu-key="win"]');
           for (var si = 0; si < its.length; si++) {
-            if ((its[si].getAttribute("data-zu-key") || "") === "win") { winEl = its[si]; break; }
+            if (its[si].offsetParent) { winEl = its[si]; break; }
           }
         } catch (_) { }
-        if (winEl && typeof showTipFor === "function") showTipFor(winEl);
+        if (winEl && typeof showTipFor === "function") {
+          showTipFor(winEl);
+        } else if (typeof moreButton !== "undefined" && moreButton && moreButton.isConnected && moreButton.click) {
+          moreButton.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
+        }
         return;
       }
       if (subPopMode === "preview") subPopMode = "pinned";   // 面板内任意点击即固定

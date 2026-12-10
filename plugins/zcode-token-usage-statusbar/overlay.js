@@ -63149,13 +63149,21 @@ function zuRcTopMenuKey(e) {
     function statInspectorActivate(e) {
       /* v711：范围说明弹层（.zu-scope-btn）并入本委托，零新增监听；命中即消费 */
       if (statScopeActivate(e)) return true;
-      /* 3.2：拆分弹层内「查看子代理面板」——同款 pointerdown 提交 + click 幂等吞 */
+      /* 3.2：拆分弹层内「查看子代理面板」——v659 同款模板：动作在 pointerdown 执行，
+       * click 只吞「同身份 <1s」重放（审查 R2-MAJOR-1：真实鼠标 click 前必有自家
+       * pointerdown，只记账不执行=死按钮）。键盘 Enter/Space 走原生 click（无
+       * pointerdown 前置）直通执行分支。 */
       var uaSubBtn = e.target && e.target.closest && e.target.closest("[data-zu-ua-subopen]");
       if (uaSubBtn) {
         if (e.type === "pointerdown" && e.button) return true;
         e.stopPropagation();
         if (e.preventDefault) e.preventDefault();
-        if (e.type === "pointerdown") { lastInspectorId = "ua-subopen"; lastInspectorDownAt = Date.now(); return true; }
+        if (e.type === "pointerdown") {
+          statUaSubOpenActivate();
+          lastInspectorId = "ua-subopen";
+          lastInspectorDownAt = Date.now();
+          return true;
+        }
         if (!e.__zuSyntheticClick && lastInspectorId === "ua-subopen" && Date.now() - lastInspectorDownAt < 1000) {
           lastInspectorId = "";
           return true;
@@ -64722,7 +64730,7 @@ function zuRcTopMenuKey(e) {
         return { v: statUaAdapter(blk.main || base, base, st, 0), legacy: false,
           tag: "main", note: { type: "unavailable", reason: blk.reason || "" }, blk: blk };
       }
-      var v = statUaAdapter(blk.combined || blk.main, base, st, cnt);
+      var v = statUaAdapter(blk.combined || blk.main || base, base, st, cnt);   // || base：畸形帧加固（审查 R2 观察项）
       if (st === "partial") {
         return { v: v, legacy: false, tag: "partial",
           note: { type: "partial", reason: blk.reason || "", unconfirmed: blk.unconfirmed || null }, blk: blk };
@@ -74434,18 +74442,23 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         return;
       }
       /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
-       * （showTipFor 是条目 tooltip 的唯一真实打开入口） */
+       * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
+       * 「···」或主题无格时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1） */
       if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
         e.stopPropagation();
         subPopClose(false, "ua-session-link");
         var winEl = null;
         try {
-          var its = main.querySelectorAll(".it");
+          var its = main.querySelectorAll('.it[data-zu-key="win"]');
           for (var si = 0; si < its.length; si++) {
-            if ((its[si].getAttribute("data-zu-key") || "") === "win") { winEl = its[si]; break; }
+            if (its[si].offsetParent) { winEl = its[si]; break; }
           }
         } catch (_) { }
-        if (winEl && typeof showTipFor === "function") showTipFor(winEl);
+        if (winEl && typeof showTipFor === "function") {
+          showTipFor(winEl);
+        } else if (typeof moreButton !== "undefined" && moreButton && moreButton.isConnected && moreButton.click) {
+          moreButton.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
+        }
         return;
       }
       if (subPopMode === "preview") subPopMode = "pinned";   // 面板内任意点击即固定

@@ -285,6 +285,26 @@ test('G03 拆分弹层：pointerdown→click 开层一次；再点收层；Esc �
   assert.equal(pop.hidden, true, 'Space 收层');
 });
 
+test('G03b 拆分弹层「查看子代理面板」：真实 pointerdown→click 恰执行一次（v659 模板）', () => {
+  const sbx = mkSandbox({});
+  mount(sbx, tipOf(sbx, baseData({ agentUsage: uaBlock() }), 'session'));
+  const btn = sbx.doc.querySelector('[data-zu-ua-subopen]');
+  assert.ok(btn, '弹层内子面板入口存在');
+  const clicks = [];
+  sbx.ctx.main = {
+    querySelectorAll: () => [],
+    querySelector: () => ({ click() { clicks.push(1); } }),
+  };
+  btn.fire('pointerdown', { button: 0, pointerId: 1, isPrimary: true });
+  btn.fire('pointerup', { button: 0, pointerId: 1, isPrimary: true });
+  btn.fire('click', { button: 0 });
+  assert.equal(clicks.length, 1, '真实序列（含 pointerdown）恰执行一次');
+  btn.fire('pointerdown', { button: 0, pointerId: 1, isPrimary: true });
+  btn.fire('pointerup', { button: 0, pointerId: 1, isPrimary: true });
+  btn.fire('click', { button: 0 });
+  assert.equal(clicks.length, 2, '再次按压再次执行（重放被吞，动作不丢）');
+});
+
 /* ---------- G04 chip 徽标 ---------- */
 test('G04 chip 徽标：含子/已计入各归其位；无子零标签；partial 徽标', () => {
   const sbx = mkSandbox({});
