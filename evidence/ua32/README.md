@@ -63,3 +63,10 @@ set_trace_callback 语句计数。
   tests/test_usage_detail_unified.py（20 例：ua 查询契约/游标互拒/EXPLAIN/10 万行延迟）。
 - Node：tests/overlay-usage-inspector-32.test.cjs（16 例 G 矩阵：裁决器四态/构成区/弹层交互/
   徽标/部分归属/归并排行/缺价 fail-closed/agentUa 分组/footer 三态/源码锁/零请求）。
+
+## D. 像素级回归（visual-accept/，ui_visual_accept 基线 overlay.js vs 实现）
+
+- 结果：32 场景逐键相等（含动态区域例外 2）；行为断言全过；FAIL 2 = sub-pop 深浅各一，
+  像素差 bbox(384,364,545×377) 即**预期的 footer 文案变更**（「独立统计，不计入」→
+  三态「已计入…」+ 查看会话累计入口）；N/A 6 = speed 类（复刻页无渲染桥，两版一致）；
+  控制台 4 条为 before 侧同款 rotator 包拉取 CORS（file: origin 网络噪声，非本线引入）。
