@@ -216,3 +216,18 @@
 - **悬停与手动刷新**：手动刷新 `manualRefresh` 记账并抢占已排程自动计时器；悬停抑制仅针对非手动补查，被抑制的自动补查清 dirty/stale 并记 `suppressedRefresh`，离悬后 mount 同时按 dirty/suppressedRefresh 重排（同指纹也可恢复）；拆分按钮去重 ID 兼容 `data-zu-ua-toggle`（纯 click 不再被当重放吞掉）。
 - **性能**：子错误数由相关子查询改 LEFT JOIN 聚合（单语句无 N+1）；scope 成员过滤用集合；子桶影子克隆浅拷外层+脏会话深拷。
 - **守护测试（最终）**：unified 12、detail 20、Inspector-32 20、scope 12、chart-lifecycle 56、token-wraps 阶梯/GOLD 同步；spec 以本节为最终契约。
+
+### 11.7 v321（Usage Inspector 3.2.1）supersede：归属加固与口径统一终态
+
+- **F01（宿主能力边界，诚实降级）**：SendMessage 恢复复用 childSessionId 且不建第二个 Agent part（宿主事实），持久化层无请求级父轮关联 → 恢复后用量与首次执行不可区分。当前确认语义维持；接入条件=宿主持久化「子会话 model_usage 行级父 turn_id」或「SendMessage→childSessionId 关联」。禁止用时间切割/turn 计数启发式替代（子会话内部多 turn 是常态）。
+- **F04**：_agent_link_stamp 追加 turn_id 有界有序内容指纹（本会话前 400 条 group_concat）+ 60s 有界强制重扫——原地改写不再无限期逃逸。
+- **F02**：ua 统一范围时详情 overview/models/percentiles/chart 的派生指标行集=统一 scope 行（纯子代理模型有速度、rateCoverage 同名同分母、与统计卡 combined 同源）；legacy 口径不变。
+- **F03**：turn/session 趋势指纹并入 agentUsage.combined 修订（statChartStampUA）；悬停中指纹变化记 suppressedRefresh，离悬恢复补查。
+- **F05**：游标指纹并入确认子集合摘要（uaDigest）——分页期间集合增减即 cursor_stale。
+- **F06**：meta.uaScope ∈ {unified, no-children, children-unconfirmed, no-part-evidence}；scope 行/导出按信号分流，仅真 legacy（旧 Python 无信号）才提示重启。
+- **F07**：每模型 providers=主/子供应商集合并集（_mp_sets），不再 max()；与顶层 provider_count 同源。
+- **F08**：子代理嵌套被宿主结构性禁用（深度恒 1）；workflow 深树（session_task_link）暂不在统计范围，边界已在报告披露。
+- **F10**：子汇总/工具错误聚合收窄到本会话子树（parent 索引驱动，EQP 无全表 SCAN；真实库 104.2ms→4.7ms）。
+- **F12**：消费端版本门（v!==1 → legacy）+ 标量有限非负门 + status 枚举白名单（未知按 unavailable）。
+- **F13**：coverage 分母=本轮归属域（确认+本轮冲突未确认候选），异轮已确认子不计入；无候选省键（不冒充 0/1）。
+- **F09**：turns 视图结构性 legacy（turn_usage 无父轮归属键）；sessions/projects 为独立语义列表（产品选择，保留）；其余视图已统一。
