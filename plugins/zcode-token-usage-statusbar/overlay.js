@@ -65138,8 +65138,12 @@ function zuRcTopMenuKey(e) {
         models_total: (p.models && p.models.length ? p.models.length : b.models_total),
         provider_count: p.provider_count, provider_unknown: p.provider_unknown,
         started: p.started, ended: p.ended,
-        /* 主代理自身字段：combined 口径下工具/重试/错误仍仅主，展示层标「仅主」 */
-        tool_calls: b.tool_calls, retries: b.retries, tool_errors: b.tool_errors,
+        /* 工具/重试/错误：分区带合计字段（v734 起主+子同源合并）优先用分区值；
+         * 旧 Python 分区无此字段 → 回退基座主侧值并保留「（仅主）」标注（uaToolsCombined=false） */
+        uaToolsCombined: typeof p.tool_calls === "number",
+        tool_calls: (typeof p.tool_calls === "number" ? p.tool_calls : b.tool_calls),
+        retries: (typeof p.retries === "number" ? p.retries : b.retries),
+        tool_errors: (typeof p.tool_errors === "number" ? p.tool_errors : b.tool_errors),
         tools_source: b.tools_source,
         uaChildren: childrenCount || 0,
         uaStatus: status
@@ -66087,7 +66091,7 @@ function zuRcTopMenuKey(e) {
          * 身份仍取主轮原值（lt），合并数字与拆分来自 agentUsage.turn。 */
         var turnUa = statUaView("turn", lt, d);
         var tv = turnUa.v;
-        var turnUaMainOnly = !turnUa.legacy && tv.uaChildren > 0;
+        var turnUaMainOnly = !turnUa.legacy && tv.uaChildren > 0 && !tv.uaToolsCombined;
         var turnTotalLabel = turnUa.legacy
           ? (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens"))
           : (tv.uaChildren > 0
@@ -66141,7 +66145,7 @@ function zuRcTopMenuKey(e) {
          * 显示（当前会话语义准确），本轮卡不显示。 */
         var sessUa = statUaView("session", sess, d);
         var sv = sessUa.v;
-        var sessUaMainOnly = !sessUa.legacy && sv.uaChildren > 0;
+        var sessUaMainOnly = !sessUa.legacy && sv.uaChildren > 0 && !sv.uaToolsCombined;
         var sessRunCount = (function () {
           var n = 0;
           if (sess.sub && Array.isArray(sess.sub.list)) {

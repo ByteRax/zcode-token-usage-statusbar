@@ -512,6 +512,28 @@ test('G13 项目卡 scope：双 Tab combined 标注 + 构成区（buildProjectTi
   assert.ok(noStyleTip.includes('拆分明细'), '拆分入口');
 });
 
+/* ---------- G14 工具/重试/错误主+子合计（v734）---------- */
+test('G14 combined 带工具三键：活动摘要与扩展格用合计值、不再标（仅主）；旧块无字段保留标注', () => {
+  const sbx = mkSandbox({});
+  const d = baseData({ agentUsage: uaBlock() });
+  // v734 起生产分区带合计字段（主+子同源合并）
+  Object.assign(d.agentUsage.session.combined, { tool_calls: 41, retries: 3, tool_errors: 2 });
+  Object.assign(d.agentUsage.turn.combined, { tool_calls: 9, retries: 1, tool_errors: 1 });
+  const sess = tipOf(sbx, d, 'session');
+  assert.ok(sess.includes('41 次工具'), '会话工具=主+子合计 41');
+  assert.ok(sess.includes('3 次重试'), '会话重试=合计 3');
+  assert.ok(sess.includes('2 次工具错误'), '会话错误=合计 2');
+  assert.ok(!sess.includes('（仅主）'), '合计字段在场时不再出现（仅主）');
+  const turn = tipOf(sbx, d, 'turn');
+  assert.ok(turn.includes('9 次工具'), '本轮工具=合计 9');
+  assert.ok(turn.includes('1 次重试'), '本轮重试=合计 1');
+  assert.ok(!turn.includes('（仅主）'), '本轮同样无（仅主）');
+  // 旧 Python 块（无工具字段）：保留基座值与（仅主）标注（G06 同款语义不回归）
+  const d2 = baseData({ agentUsage: uaBlock() });
+  const sess2 = tipOf(sbx, d2, 'session');
+  assert.ok(sess2.includes('3 次工具（仅主）'), '旧块保留基座值与标注');
+});
+
 /* ---------- G11 源码锁 ---------- */
 test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物一致性', () => {
   assert.ok(SRC00.includes('agent: {'), 'ZU_TOKENS.agent 登记在案');

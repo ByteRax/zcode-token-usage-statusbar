@@ -5318,7 +5318,7 @@ def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
                          dur_pos_ms, dur_n, dur_ms_all, ttft_pos_ms, ttft_n,
                          model_gen=None, started=0, ended=0, cost=None,
                          models=None, provider_count=None, provider_unknown=False,
-                         prov_set=None):
+                         prov_set=None, tool_calls=None, retries=None, tool_errors=None):
     """分区发布结构：展示标量 + 可加中间量（_rated_output/_gen_ms/_dur_*/_ttft_*/
     _model_gen/_prov_set）。avg 一律 Σ分子÷Σ分母 复算；无样本显 0，消费端按既有
     >0 门控降级。全部值 JSON 可序列化（集合转有序列表）。"""
@@ -5356,13 +5356,16 @@ def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
             pub["provider_unknown"] = True
     if prov_set:
         pub["_prov_set"] = sorted(prov_set)
+    for _k, _v in (("tool_calls", tool_calls), ("retries", retries), ("tool_errors", tool_errors)):
+        if _v is not None:
+            pub[_k] = int(_v or 0)
     return pub
 
 
 def _agent_partition_zero(model_gen=None):
     """已证实空的子分区（no_children / 该轮无已确认子）。"""
     return _agent_partition_pub(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                model_gen=model_gen)
+                                model_gen=model_gen, tool_calls=0, retries=0, tool_errors=0)
 
 
 def _agent_merge_model_rows(rows_a, rows_b, gen_merged):
@@ -5449,6 +5452,9 @@ def _agent_merge_partitions(main, children):
     models = _agent_merge_model_rows(main.get("models"), children.get("models"), mg)
     if models:
         comb["models"] = models
+    for _tk in ("tool_calls", "retries", "tool_errors"):
+        if _tk in main or _tk in children:
+            comb[_tk] = int(main.get(_tk, 0) or 0) + int(children.get(_tk, 0) or 0)
     return comb
 
 
@@ -5498,13 +5504,17 @@ def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
         provider_count=prov.get("count") if models is not None else None,
         provider_unknown=bool(prov.get("unknown")) if models is not None else False,
         prov_set=prov.get("set"),
+        tool_calls=sum((r[13] or 0) if len(r) > 13 else 0 for r in rows),
+        retries=sum((r[14] or 0) if len(r) > 14 else 0 for r in rows),
+        tool_errors=sum((r[15] or 0) if len(r) > 15 else 0 for r in rows),
     )
 
 
 def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
                        lt, started_ms, latest_at, sub_rows, sub_turns_n,
                        sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
-                       sub_models_fn, cand, capable, scan_model_rows=None):
+                       sub_models_fn, cand, capable, scan_model_rows=None,
+                       sess_tool_errors=0):
     """装配 agentUsage 块（Issue #862，Usage Inspector 3.2）。全部输入来自本帧
     已取回的内存结构，零新增 SQL。session：M/C 分区 + reducer 合并；
     turn：权威链归属 + 复用冲突降级 + 证据缺失 partial。"""
@@ -5520,6 +5530,8 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         provider_count=sess_prov.get("count") if isinstance(sess_prov, dict) else None,
         provider_unknown=bool(sess_prov.get("unknown")) if isinstance(sess_prov, dict) else False,
         prov_set=sess_prov.get("set") if isinstance(sess_prov, dict) else None,
+        tool_calls=u.get("tool_calls"), retries=u.get("retries"),
+        tool_errors=sess_tool_errors,
     )
 
     def children_cost_fn(cost_rows, per_model, prov):
@@ -5567,7 +5579,9 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         lt.get("duration_ms", 0), lt.get("ttft_pos_ms", 0), lt.get("ttft_n", 0),
         model_gen=lt.get("_model_gen") or None,
         started=int(lt.get("started") or 0), ended=int(lt.get("ended") or 0),
-        cost=lt.get("cost_usd"), models=lt.get("models"))
+        cost=lt.get("cost_usd"), models=lt.get("models"),
+        tool_calls=lt.get("tool_calls"), retries=lt.get("retries"),
+        tool_errors=lt.get("tool_errors"))
     if not capable:
         turn_block = {"status": "unavailable", "reason": "schema",
                       "anchor": anchor, "main": turn_main}
@@ -7485,7 +7499,10 @@ def _session_snapshot(con, sid, cfg):
                       coalesce(sum(m.input_tokens),0), coalesce(sum(m.output_tokens),0),
                       coalesce(sum(m.cache_read_input_tokens),0), coalesce(sum(m.reasoning_tokens),0),
                       coalesce(sum(m.cache_creation_input_tokens),0), max(m.completed_at), s2.time_created,
-                      min(m.started_at)
+                      min(m.started_at),
+                      coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
+                      (select count(*) from tool_usage tu
+                        where tu.session_id=m.session_id and tu.status='error')
                from model_usage m join session s2 on m.session_id = s2.id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
                group by m.session_id order by max(m.completed_at) desc""",
@@ -7649,7 +7666,8 @@ def _session_snapshot(con, sid, cfg):
             u, sess_av, sess_rate, sess_prov, models, sess_cost,
             lt, started_ms, latest_at, sub_rows, sub_turns,
             sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
-            _models_cost_from_rows, cand, link_cap, scan_model_rows)
+            _models_cost_from_rows, cand, link_cap, scan_model_rows,
+            sess_tool_errors=tools["errors"])
     except Exception:
         agent_usage = None
     return {

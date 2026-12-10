@@ -450,5 +450,71 @@ class TurnAttributionTests(UnifiedAgentUsageBase):
         self.assertEqual(turn["main"]["total"], 24000)
 
 
+class ToolMetricsCombinedTests(UnifiedAgentUsageBase):
+    """A11/A12（用户令「改主+子合计再删（仅主）」）：工具/重试/错误三键
+    主+子同源合计进 combined；子侧 model_usage 工具/重试列与 tool_usage
+    status='error' 与主侧同源，零新增 SQL（子汇总同一条 SELECT 加列）。"""
+
+    def test_a11_session_combined_tool_metrics(self):
+        con = self.con
+        con.executescript(SESSION_DDL)
+        fixture_a(con)
+        con.execute("update model_usage set tool_call_count=3, retry_count=1"
+                    " where id in ('a-m0','a-m1')")          # 主 6 工具 2 重试
+        con.execute("update model_usage set tool_call_count=4, retry_count=2"
+                    " where id in ('a-sa0','a-sb0','a-sc0')")  # 子 12 工具 6 重试
+        con.executemany(
+            "insert into tool_usage (id, session_id, tool_name, status, duration_ms)"
+            " values (?,?,?,?,?)", [
+                ("te-m0", MAIN, "Bash", "error", 10),          # 主 1 错误
+                ("te-a0", SUB_A, "Bash", "error", 10),         # 子 A 2 错误
+                ("te-a1", SUB_A, "Bash", "error", 10),
+                ("te-a2", SUB_A, "Bash", "completed", 10),     # 非错误不计
+            ])
+        sess = self.zs._session_snapshot(con, MAIN, {"context_window": 200000})["agentUsage"]["session"]
+        self.assertEqual(sess["main"]["tool_calls"], 6)
+        self.assertEqual(sess["main"]["retries"], 2)
+        self.assertEqual(sess["main"]["tool_errors"], 1)
+        self.assertEqual(sess["children"]["tool_calls"], 12)
+        self.assertEqual(sess["children"]["retries"], 6)
+        self.assertEqual(sess["children"]["tool_errors"], 2)
+        comb = sess["combined"]
+        self.assertEqual(comb["tool_calls"], 18)
+        self.assertEqual(comb["retries"], 8)
+        self.assertEqual(comb["tool_errors"], 3)
+
+    def test_a12_turn_combined_tool_metrics(self):
+        con = self.con
+        con.executescript(SESSION_DDL)
+        fixture_b(con)
+        # 主轮 t1 走 turn_usage 源：7 工具 1 重试 2 错误
+        con.execute(
+            "insert into turn_usage (id, session_id, turn_id, status,"
+            " model_request_count, model_retry_count, tool_call_count, tool_error_count)"
+            " values ('tu-t1', ?, ?, 'completed', 4, 1, 7, 2)", (MAIN, T1))
+        con.execute("update model_usage set tool_call_count=4, retry_count=2"
+                    " where id in ('b-sd0','b-sd1','b-sd2')")   # 子 D 12 工具 6 重试
+        con.executemany(
+            "insert into tool_usage (id, session_id, tool_name, status, duration_ms)"
+            " values (?,?,?,?,?)", [
+                ("te-d0", SUB_D, "Bash", "error", 10),           # 子 D 3 错误
+                ("te-d1", SUB_D, "Bash", "error", 10),
+                ("te-d2", SUB_D, "Bash", "error", 10),
+                ("te-e0", SUB_E, "Bash", "error", 10),           # 子 E 归 t0，不进本轮
+            ])
+        turn = self.zs._session_snapshot(con, MAIN, {"context_window": 200000})["agentUsage"]["turn"]
+        self.assertEqual(turn["status"], "complete")
+        self.assertEqual(turn["main"]["tool_calls"], 7)
+        self.assertEqual(turn["main"]["retries"], 1)
+        self.assertEqual(turn["main"]["tool_errors"], 2)
+        self.assertEqual(turn["children"]["tool_calls"], 12)
+        self.assertEqual(turn["children"]["retries"], 6)
+        self.assertEqual(turn["children"]["tool_errors"], 3)
+        comb = turn["combined"]
+        self.assertEqual(comb["tool_calls"], 19)
+        self.assertEqual(comb["retries"], 7)
+        self.assertEqual(comb["tool_errors"], 5)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
