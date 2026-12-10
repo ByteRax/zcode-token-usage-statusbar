@@ -28,18 +28,33 @@
  * 下半区细波纹+上升小气泡/弧形流线+自转小叶；太阳=微光晕+八向光芒，月亮=月牙+双星。
  * 绘制与粒子构建抽成分片级共享函数（pc4EnvFx*），设置面板预览轮播（05-pet-env-ui）与正式层
  * 同一套代码；预览自管 rAF、不占 PC4_ENV_FX_SLOT 槽位。
+ *
+ * D+2 扩展（合同 §1，全部向后兼容）：①o.own 独立实例——不查不占 PC4_ENV_FX_SLOT，dispose
+ * 不清槽位；o.canvas 自带画布——mount 不创建/不挂 RO/不量测，几何经新公开方法
+ * setCanvasSize(w,h,d) 下发（语义同 applyGeometry：同值零写零重建零重画、变值补帧）；
+ * o.classify 类目判定覆盖（缺省=全局 zuPetEnvFxCategory）。②update({demoCat}) 演示类目键——
+ * own 实例非 null 时直取类目并跳过 view/classify/资格门，null 回正常语义，值比较进 changed；
+ * 生产实例按值存储但 classify 路径优先。③setRegion({regions}) 多区域模式——确定性规整
+ * （floor/丢非法/排序/去重/截取前 regionMax）、并集盒几何、每区域专属粒子与溅落池、逐区域
+ * clip+平移绘制、F02 三分类多区域版；单元素数组等价单区域路径，单区域行为零变化。
+ * ④G04 生产侧 frost 停车——霜为静态内容零运动，schedule 不进循环并撤销在途帧，稳态 rAF=0。
  * ------------------------------------------------------------------------- */
 
 /* 单层槽位：每个 overlay 注入（=每个窗口）至多一个挂活的环境层。 */
 var PC4_ENV_FX_SLOT = { holder: null };
 
-/* 预算兜底（正常拼接时读 05-pet-env-core 的 ZU_PC4_ENV_BUDGET，两处值必须一致）。 */
+/* 预算兜底（正常拼接时读 05-pet-env-core 的 ZU_PC4_ENV_BUDGET，两处值必须一致）。
+ * regionMax 为 D+2 新增（多区域上限，只收紧不放宽，既有键零变更）。 */
 var PC4_ENV_FX_BUDGET_FALLBACK = {
   fpsIdle: 30, fpsWork: 15,
   particlesLocal: 24, particlesWindow: 64, workScale: 1 / 3,
   dprMax: 2, backingPixelsMax: 2000000,
-  longFrameMs: 50, longFrameStreak: 3, staticRecoverMs: 30000
+  longFrameMs: 50, longFrameStreak: 3, staticRecoverMs: 30000,
+  regionMax: 4
 };
+
+/* demoCat 合法类目集（与 zuPetEnvFxCategory 七类输出一致；表外值按 null 处理回正常语义）。 */
+var PC4_ENV_FX_DEMO_CATS = { rain: 1, snow: 1, wind: 1, frost: 1, fog: 1, heat: 1, thunder: 1 };
 
 /* 场景调色板解析：色值只登记在 00-ui-a ZU_TOKENS.scene（纯常量族，非宿主变量映射）；本分片
  * 零散落色值（UI 一致性棘轮），注册表缺席（隔离测试沙箱）回空串=画布沿用默认。 */
@@ -545,7 +560,12 @@ function pc4CreateEnvFx(opts) {
     : function () { return typeof devicePixelRatio === "number" && isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1; };
   var rng = typeof o.rng === "function" ? o.rng : Math.random;
   var B = (typeof ZU_PC4_ENV_BUDGET === "object" && ZU_PC4_ENV_BUDGET) ? ZU_PC4_ENV_BUDGET : PC4_ENV_FX_BUDGET_FALLBACK;
-  var classify = typeof zuPetEnvFxCategory === "function" ? zuPetEnvFxCategory : null;
+  /* D+2 §1.1：类目判定覆盖（预览演示页注入固定类目）；缺省=全局 zuPetEnvFxCategory 现状不变。 */
+  var classify = typeof o.classify === "function" ? o.classify
+    : (typeof zuPetEnvFxCategory === "function" ? zuPetEnvFxCategory : null);
+  var own = o.own === true;           // D+2 §1.1：独立实例——mount 不查不占槽位，dispose 不清槽位
+  var extCanvas = o.canvas || null;   // D+2 §1.1：自带画布——不创建/不 appendChild/不建 RO/不量测
+  var regionMax = typeof B.regionMax === "number" && B.regionMax >= 1 ? Math.floor(B.regionMax) : 4;   // D+2 §1.3
   var freshOf = typeof zuPetEnvIsFresh === "function" ? zuPetEnvIsFresh : function (v, n) {
     return !!(v && typeof v === "object" && typeof v.expiresAt === "number" && n < v.expiresAt && v.stale !== true);
   };
@@ -565,6 +585,8 @@ function pc4CreateEnvFx(opts) {
   var geo = { w: 0, h: 0, dpr: 1 };
   var regionX = 0, regionY = 0;  // 区域模式原点（stage 本地 CSS px；自由停放舞台由持方按演员锚点下发）
   var regionMode = false;        // 区域模式：几何由 setRegion 权威下发，宿主 RO 不再覆盖（QA-修复：RO 竞态把整舞台 backing 塞回区域 CSS 盒 → 太阳等被非均匀拉伸）
+  var zones = null;              // D+2 §1.3：多区域模式（≥2 规整矩形，{x,y,w,h,particles,splashes,builtKey}）；null=单区域/铺满
+  var zoneUx = 0, zoneUy = 0;    // 多区域并集盒原点（stage 本地 CSS px；clip/平移用画布本地坐标=区域-并集原点）
   var state = {
     view: null,
     scope: "off",
@@ -574,6 +596,7 @@ function pc4CreateEnvFx(opts) {
     hidden: false
   };
   var category = null;
+  var demoCat = null;            // D+2 §1.2：演示类目（own 实例消费；生产实例按值存储但 classify 优先）
   var tier = "idle";
   var degraded = false;          // 连续长帧降级（30s 迟滞可恢复）
   var staticPermanent = false;   // reduced-motion：恒静态、永不恢复动态
@@ -600,6 +623,8 @@ function pc4CreateEnvFx(opts) {
   /* ---------- 计划与资格 ---------- */
 
   function weatherEligible() {
+    /* D+2 §1.2：demoCat 演示语义——own 实例非 null 时跳过 scope/view/classify 资格门。 */
+    if (own && demoCat) return true;
     if (state.scope !== "local" && state.scope !== "window") return false;
     if (!state.view || !freshOf(state.view, now())) return false;
     return classify ? !!classify(state.view) : false;
@@ -607,15 +632,24 @@ function pc4CreateEnvFx(opts) {
 
   function recomputePlan() {
     var wx = weatherEligible();
-    category = wx && classify ? classify(state.view) : null;
+    /* D+2 §1.2：own+demoCat → 类目直取（跳过 view/classify）；否则 classify 正常路径（现状不变）。 */
+    category = wx ? (own && demoCat ? demoCat : (classify ? classify(state.view) : null)) : null;
     tier = state.busy === true ? "work" : "idle";
     return wx || state.dayNight === true;
   }
 
-  function particleBudget() {
-    var base = state.scope === "window" ? B.particlesWindow : B.particlesLocal;
+  function particleBudgetFor(base) {
     if (tier === "work") base = Math.floor(base * B.workScale);
     return Math.max(0, Math.floor(base));
+  }
+
+  function particleBudget() {
+    return particleBudgetFor(state.scope === "window" ? B.particlesWindow : B.particlesLocal);
+  }
+
+  /* 多区域每区域预算（D+2 §1.3/§1.4）：local 档同规则；合计上限=regionMax×此值。 */
+  function zoneBudget() {
+    return particleBudgetFor(B.particlesLocal);
   }
 
   /* 各类粒子数（共享核心同规则，供档位变化后的重建判定）。 */
@@ -623,7 +657,30 @@ function pc4CreateEnvFx(opts) {
     return pc4EnvFxExpectedCount(cat, want);
   }
 
+  /* D+2 §1.3：多区域重建。force=原子提交全量重建；否则每区域 O(1) 守卫自幂等（与单区域
+   * rebuildParticlesIfNeeded 同规则）。粒子/溅落池/builtKey 区域私有；雷闪窗全局单份，
+   * 发生过重建时与单区域同规则重排首次闪。 */
+  function rebuildZones(force) {
+    var rebuilt = force === true;
+    var bud = zoneBudget();
+    for (var i = 0; i < zones.length; i++) {
+      var z = zones[i];
+      var want = pc4EnvFxExpectedCount(category, bud);
+      var key = (category || "") + ":" + want;
+      if (!force && z.particles.length === want && z.builtKey === key) continue;
+      z.particles = pc4EnvFxBuildParticles(category, z.w, z.h, bud, rng);
+      z.splashes = [];
+      z.builtKey = key;
+      rebuilt = true;
+    }
+    if (rebuilt && category === "thunder") {
+      strikeUntil = 0;
+      strikeNextAt = monoNow() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
+    }
+  }
+
   function rebuildParticles() {
+    if (zones) { rebuildZones(true); return; }   // 多区域：全量重建（重建权在 setRegionMulti 原子提交）
     builtKey = (category || "") + ":" + pc4EnvFxExpectedCount(category, particleBudget());
     particles = pc4EnvFxBuildParticles(category, geo.w, geo.h, particleBudget(), rng);
     splashes = [];   // 场景重建 = 旧溅落事件一并作废（落点属于旧几何）
@@ -634,6 +691,10 @@ function pc4CreateEnvFx(opts) {
   }
 
   function rebuildParticlesIfNeeded() {
+    if (zones) {   // D+2 §1.3：多区域每区域守卫（类目/档位变化经此通道按新预算重建）
+      if (geo.w > 0 && geo.h > 0) rebuildZones(false);
+      return;
+    }
     /* F15：零几何期望粒子数恒 0——资格/构建键/实际粒子数/几何四方一致；零面积不重建空数组、
      * 不重排雷闪（旧实现 expected 仍 24 → 每拍重建）。恢复有效面积由 applyGeometry 恰好初始化一次。 */
     if (!(geo.w > 0 && geo.h > 0)) {
@@ -648,9 +709,10 @@ function pc4CreateEnvFx(opts) {
 
   /* ---------- 几何（缓存；只在挂载/resize 时读，帧内绝不读布局） ---------- */
 
-  /* 生效 DPR（F12 与 setRegion 共用同一规则）：钳 ≤dprMax；backing 预算二次收敛。 */
-  function effectiveDprFor(w, h) {
-    var d = dprProbe();
+  /* 生效 DPR（F12/setRegion/setCanvasSize 共用同一规则）：显式 d（D+2 自带画布接缝）优先，
+   * 否则探针；钳 ≤dprMax；backing 预算二次收敛。 */
+  function effectiveDprWith(w, h, dExplicit) {
+    var d = typeof dExplicit === "number" && isFinite(dExplicit) && dExplicit > 0 ? dExplicit : dprProbe();
     if (!isFinite(d) || d <= 0) d = 1;
     d = Math.min(d, B.dprMax);
     if (w > 0 && h > 0 && w * h * d * d > B.backingPixelsMax) {
@@ -659,10 +721,14 @@ function pc4CreateEnvFx(opts) {
     return d;
   }
 
-  function applyGeometry(w, h) {
+  function effectiveDprFor(w, h) {
+    return effectiveDprWith(w, h, undefined);
+  }
+
+  function applyGeometry(w, h, dExplicit) {
     w = Math.max(0, Number(w) || 0);
     h = Math.max(0, Number(h) || 0);
-    var d = effectiveDprFor(w, h);
+    var d = effectiveDprWith(w, h, dExplicit);
     if (w === geo.w && h === geo.h && d === geo.dpr) return;   // 同值 resize：零 backing 写入、零重建（PE-010）
     if (!(w > 0 && h > 0)) {   // 零几何：不写 backing、不重建粒子；真实尺寸由下次 RO/update 拉起
       geo = { w: 0, h: 0, dpr: d };
@@ -676,7 +742,7 @@ function pc4CreateEnvFx(opts) {
       canvas.height = Math.max(1, Math.floor(h * d));
     }
     inactiveCleared = false;   // F15：backing 被重写（内容清空）——下一次失效场景允许清屏一次
-    rebuildParticles();
+    if (!zones) rebuildParticles();   // 多区域模式重建权在 setRegionMulti（原子提交恰一次）
   }
 
   function measureFromHost() {
@@ -731,19 +797,22 @@ function pc4CreateEnvFx(opts) {
     if (ctx.setTransform) {
       try { ctx.setTransform(geo.dpr, 0, 0, geo.dpr, 0, 0); } catch (e) { /* 替身无变换也不拦 */ }
     }
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);   // 多区域：整幅只清一次，逐区域 clip 后分绘（D+2 §1.3）
     /* F-P2④：静态帧 dt 恒 0——reduced-motion/降级的补帧不推进粒子（逐拍 update 不得把静态层动画化） */
     var dt = !staticFrame && lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
     if (dt > 0 && category === "thunder") {
-      /* PE-026 非周期雷闪排期：只随动态帧推进；间隔 4.35s~13.05s 随机，闪窗 0.5s */
+      /* PE-026 非周期雷闪排期：只随动态帧推进；间隔 4.35s~13.05s 随机，闪窗 0.5s（多区域同窗单份） */
       if (n >= strikeNextAt) {
         strikeUntil = n + 500;
         strikeNextAt = n + 4350 + rng() * 8700;
       }
     }
-    if (splashes) splashes.__strikeUntil = strikeUntil;
-    drawDayNight();
-    drawCategory(dt, n);
+    if (zones) paintZones(dt, n);
+    else {
+      if (splashes) splashes.__strikeUntil = strikeUntil;
+      drawDayNight();
+      drawCategory(dt, n);
+    }
     inactiveCleared = false;   // 有真实画面后，下一次失效允许清屏一次
     lastPaint = n;
     /* 长帧测量只随真实动态帧（F-P2③）：静态帧不测量、不清零 longStreak；reduced-motion 的恒
@@ -757,6 +826,33 @@ function pc4CreateEnvFx(opts) {
         degradedSince = monoNow();   // F01：迟滞起点与恢复判定同用单调钟（墙钟回拨/前进不得冻结或提前恢复）
         longStreak = 0;
       }
+    }
+  }
+
+  /* 多区域逐区域绘制（D+2 §1.3）：整幅已清一次；逐区域 save→beginPath+rect+clip（替身 ctx
+   * 缺 clip/rect 时跳过裁剪）→平移到区域画布本地原点→drawDayNight（区域右上）+drawCategory
+   * （区域 w/h+专属粒子/溅落）→restore。时相每帧取一次（与单区域钟桩消耗次数一致）。 */
+  function paintZones(dt, n) {
+    var ph = state.dayNight === true ? dnPhaseNow() : null;
+    if (ph !== null) lastDnBucket = ph;
+    var canClip = typeof ctx.clip === "function" && typeof ctx.beginPath === "function" && typeof ctx.rect === "function";
+    var canShift = typeof ctx.translate === "function";
+    for (var i = 0; i < zones.length; i++) {
+      var z = zones[i];
+      if (!(z.w > 0 && z.h > 0)) continue;
+      ctx.save();
+      if (canClip) {
+        ctx.beginPath();
+        ctx.rect(z.x - zoneUx, z.y - zoneUy, z.w, z.h);
+        ctx.clip();
+      }
+      if (canShift) ctx.translate(z.x - zoneUx, z.y - zoneUy);
+      if (ph !== null) pc4EnvFxDrawDayNight(ctx, z.w, z.h, ph);
+      if (category) {
+        if (z.splashes) z.splashes.__strikeUntil = strikeUntil;
+        pc4EnvFxDrawCategory(ctx, z.w, z.h, category, z.particles, dt, typeof n === "number" ? n : 0, z.splashes);
+      }
+      ctx.restore();
     }
   }
 
@@ -775,11 +871,19 @@ function pc4CreateEnvFx(opts) {
   }
 
   function schedule() {
-    if (disposed || !mounted || rafHandle !== null || parkedForHidden) return;
+    if (disposed || !mounted || parkedForHidden) return;
     if (staticPermanent) return;   // 恒静态：不进循环
     /* D7 硬门「关天气动态循环 0」：昼夜摆件是静态装饰（小时粒度才变），无天气类目即不进循环——
      * 重画只发生在 mount/update/resize/持方整点刷新（05-pixel-mascot 总拍 hourly 检查）。 */
     if (!category) return;
+    /* G04 frost 停车（D+2 §1.3/AC-D2-10/M-D2-4）：霜为静态内容零运动——不进循环；在途帧一并
+     * 撤销，稳态 rAF=0。首建/变更/恢复的恰好一帧由 mount/update/resize/region 既有补帧路径给出
+     * （RM/降级走 paint(n,true) 静态路径，needsStaticRepaint 机制复用现状）。 */
+    if (category === "frost") {
+      if (rafHandle !== null) { try { caf(rafHandle); } catch (eF) { } rafHandle = null; }
+      return;
+    }
+    if (rafHandle !== null) return;
     if (geo.w <= 0 || geo.h <= 0) return;   // 零几何不空转：真实尺寸由 onResize/update 拉起
     rafHandle = raf(tick);
   }
@@ -830,28 +934,38 @@ function pc4CreateEnvFx(opts) {
     if (disposed) return { ok: false, reason: "disposed" };
     if (mounted) return { ok: true };
     if (!hostEl || typeof hostEl.appendChild !== "function") return { ok: false, reason: "invalid-host" };
-    if (PC4_ENV_FX_SLOT.holder && PC4_ENV_FX_SLOT.holder !== self) {
-      return { ok: false, reason: "layer-busy" };   // 同窗口至多 1 层
+    /* D+2 §1.1：own 独立实例不查不占槽位（预览/测试与生产层同窗并存）；dispose 亦不清槽位。 */
+    if (!own) {
+      if (PC4_ENV_FX_SLOT.holder && PC4_ENV_FX_SLOT.holder !== self) {
+        return { ok: false, reason: "layer-busy" };   // 同窗口至多 1 层
+      }
+      PC4_ENV_FX_SLOT.holder = self;
     }
-    PC4_ENV_FX_SLOT.holder = self;
     host = hostEl;
-    canvas = canvasFactory();
-    if (canvas) {
-      canvas.className = "zu-pc4-env-fx-layer";
-      var st = canvas.style || (canvas.style = {});
-      st.position = "absolute";
-      st.left = "0";
-      st.top = "0";
-      st.width = "100%";
-      st.height = "100%";
-      st.pointerEvents = "none";
-      if (typeof canvas.setAttribute === "function") canvas.setAttribute("aria-hidden", "true");
-      host.appendChild(canvas);
+    if (extCanvas) {
+      /* D+2 §1.1：自带画布已在 DOM——不创建/不 appendChild/不改样式/不建 RO/不量测；
+       * 几何由持方经 setCanvasSize(w,h,d) 等价通道下发。 */
+      canvas = extCanvas;
       ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    } else {
+      canvas = canvasFactory();
+      if (canvas) {
+        canvas.className = "zu-pc4-env-fx-layer";
+        var st = canvas.style || (canvas.style = {});
+        st.position = "absolute";
+        st.left = "0";
+        st.top = "0";
+        st.width = "100%";
+        st.height = "100%";
+        st.pointerEvents = "none";
+        if (typeof canvas.setAttribute === "function") canvas.setAttribute("aria-hidden", "true");
+        host.appendChild(canvas);
+        ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+      }
+      observer = makeObserver(onResize);
+      if (observer && typeof observer.observe === "function") observer.observe(hostEl);
+      measureFromHost();
     }
-    observer = makeObserver(onResize);
-    if (observer && typeof observer.observe === "function") observer.observe(hostEl);
-    measureFromHost();
     mounted = true;
     recomputePlan();
     rebuildParticles();
@@ -881,6 +995,13 @@ function pc4CreateEnvFx(opts) {
     if ("busy" in s) { nv = s.busy === true; if (nv !== state.busy) changed = true; state.busy = nv; }
     if ("reduceMotion" in s) { nv = s.reduceMotion === true; if (nv !== state.reduceMotion) changed = true; state.reduceMotion = nv; }
     if ("hidden" in s) { nv = s.hidden === true; if (nv !== state.hidden) changed = true; state.hidden = nv; }
+    /* D+2 §1.2：演示类目键——own 实例非 null 时直取类目；生产实例按值存储但 classify 路径优先。
+     * 表外值按 null 处理（回正常语义）；PE-009 同族值比较进 changed。 */
+    if ("demoCat" in s) {
+      nv = s.demoCat && typeof s.demoCat === "string" && PC4_ENV_FX_DEMO_CATS[s.demoCat] ? s.demoCat : null;
+      if (nv !== demoCat) changed = true;
+      demoCat = nv;
+    }
     if (state.dayNight === true && lastDnBucket !== "" && dnPhaseNow() !== lastDnBucket) changed = true;
     staticPermanent = state.reduceMotion;
     needsStaticRepaint = staticPermanent;
@@ -942,6 +1063,7 @@ function pc4CreateEnvFx(opts) {
     regionMode = false;
     regionX = 0;
     regionY = 0;
+    zones = null;   // D+2 §1.3：退出多区域模式
     if (canvas && canvas.style) {   // 回默认铺满模式（区域模式由 setRegion 重新下发）
       canvas.style.left = "0";
       canvas.style.top = "0";
@@ -959,6 +1081,7 @@ function pc4CreateEnvFx(opts) {
     regionMode = false;
     regionX = 0;
     regionY = 0;
+    zones = null;   // D+2 §1.3：退出多区域模式
     if (canvas && canvas.style) {
       canvas.style.left = "0";
       canvas.style.top = "0";
@@ -983,6 +1106,9 @@ function pc4CreateEnvFx(opts) {
    * region=null/零面积 → 零几何停车。 */
   function setRegion(r) {
     if (disposed || !mounted) return status();
+    /* D+2 §1.3：regions 数组 → 多区域模式；否则单区域路径（含 null，行为零变化）。 */
+    if (r && Array.isArray(r.regions)) return setRegionMulti(r.regions);
+    zones = null;   // 单区域路径：退出多区域模式（既有单区域可观测行为零变化）
     var x = Math.floor(Number(r && r.x) || 0);   // D+ §7.2：stage 本地负坐标合法（视口相对偏移/宠物上方），不再归零钳制
     var y = Math.floor(Number(r && r.y) || 0);
     var w = Math.max(0, Math.floor(Number(r && r.w) || 0));
@@ -1015,6 +1141,117 @@ function pc4CreateEnvFx(opts) {
     return status();
   }
 
+  /* ---------- D+2 §1.3 多区域模式（setRegion({regions:[…]})，≥2 规整矩形） ----------
+   * 确定性规整：floor → 丢非有限坐标/零负面积矩形 → (x asc,y asc) 排序 → 全等去重 →
+   * 截取前 regionMax。画布几何=规整矩形集的并集盒（backing 走 effectiveDprFor ≤2M 收敛）。
+   * F02 语义多区域版：同形同 DPR=零动作（幂等早退）；刚体平移（并集与各矩形尺寸、区域局部
+   * 排布不变、仅整体原点移动）=只改投影零 paint；其余变化（含同并集的局部重排）=原子提交
+   * 恰一次（backing 按需写入+全区域重建+补帧）。单元素数组/全空走单区域路径等价。 */
+  function normalizeRegions(list) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (!it || typeof it !== "object") continue;
+      var nx = Number(it.x), ny = Number(it.y), nw = Number(it.w), nh = Number(it.h);
+      if (!isFinite(nx) || !isFinite(ny) || !isFinite(nw) || !isFinite(nh)) continue;   // 非有限坐标丢弃
+      var w = Math.max(0, Math.floor(nw)), h = Math.max(0, Math.floor(nh));
+      if (!(w > 0 && h > 0)) continue;   // 零负面积丢弃
+      out.push({ x: Math.floor(nx), y: Math.floor(ny), w: w, h: h });
+    }
+    out.sort(function (a, b) { return a.x - b.x || a.y - b.y; });   // (x asc, y asc)
+    var ded = [];
+    for (var j = 0; j < out.length; j++) {
+      var p = out[j], q = ded.length ? ded[ded.length - 1] : null;
+      if (q && q.x === p.x && q.y === p.y && q.w === p.w && q.h === p.h) continue;   // 全等去重（排序后相邻）
+      ded.push(p);
+    }
+    if (ded.length > regionMax) ded = ded.slice(0, regionMax);   // M-D2-1：只取前 regionMax
+    return ded;
+  }
+
+  function setRegionMulti(list) {
+    var norm = normalizeRegions(list);
+    if (!norm.length) { zones = null; return setRegion(null); }           // 全空 → 等价 setRegion(null) 停车
+    if (norm.length === 1) { zones = null; return setRegion(norm[0]); }   // 收敛单区域 → 单区域路径（幂等等价）
+    var ux = norm[0].x, uy = norm[0].y, ur = norm[0].x + norm[0].w, ub = norm[0].y + norm[0].h;
+    for (var i = 1; i < norm.length; i++) {
+      if (norm[i].x < ux) ux = norm[i].x;
+      if (norm[i].y < uy) uy = norm[i].y;
+      if (norm[i].x + norm[i].w > ur) ur = norm[i].x + norm[i].w;
+      if (norm[i].y + norm[i].h > ub) ub = norm[i].y + norm[i].h;
+    }
+    var uw = ur - ux, uh = ub - uy;
+    var d = effectiveDprFor(uw, uh);
+    if (regionMode && zones && geo.w === uw && geo.h === uh && geo.dpr === d &&
+        zones.length === norm.length) {
+      var same = true;
+      for (var k = 0; k < norm.length; k++) {
+        if (zones[k].x !== norm[k].x || zones[k].y !== norm[k].y ||
+            zones[k].w !== norm[k].w || zones[k].h !== norm[k].h) { same = false; break; }
+      }
+      if (same) return status();   // M-D2-2：规整形+DPR 全等 → 零写入零重画（幂等早退）
+      var panOnly = true;
+      for (var m2 = 0; m2 < norm.length; m2++) {
+        if (zones[m2].w !== norm[m2].w || zones[m2].h !== norm[m2].h ||
+            zones[m2].x - zoneUx !== norm[m2].x - ux ||
+            zones[m2].y - zoneUy !== norm[m2].y - uy) { panOnly = false; break; }
+      }
+      if (panOnly) {   // 刚体平移：只改投影（style.left/top），零 paint 零重建零 backing 写入
+        /* 原地改 x/y：保留各区域私有粒子/溅落池/builtKey（尺寸与排布不变，状态整体有效） */
+        for (var pz = 0; pz < zones.length; pz++) {
+          zones[pz].x = norm[pz].x;
+          zones[pz].y = norm[pz].y;
+        }
+        zoneUx = ux;
+        zoneUy = uy;
+        if (canvas && canvas.style) {
+          canvas.style.left = ux + "px";
+          canvas.style.top = uy + "px";
+        }
+        return status();
+      }
+    }
+    regionMode = true;
+    zones = norm;
+    zoneUx = ux;
+    zoneUy = uy;
+    applyGeometry(uw, uh);   // 尺寸/DPR 变 → backing 写入（多区域重建权在下方，恰一次）
+    rebuildZones(true);      // 原子提交：全区域重建恰一次
+    if (canvas && canvas.style) {
+      canvas.style.left = ux + "px";
+      canvas.style.top = uy + "px";
+      canvas.style.width = uw + "px";
+      canvas.style.height = uh + "px";
+    }
+    if (parkedForHidden || effectiveHidden()) return status();
+    if (!recomputePlan()) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }   // F15：只清一次
+    if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
+    var n = monoNow();
+    paint(n, degraded || staticPermanent);
+    nextPaintAt = n + frameInterval();
+    schedule();
+    return status();
+  }
+
+  /* D+2 §1.1：自带画布几何接缝（o.canvas）——持方量测 CSS 尺寸与 DPR，backing 写入/重建归核心。
+   * 语义同 applyGeometry：同值（PE-010）零写零重建零重画；变值重写 backing+重建+补帧；
+   * 零几何停车（等下次下发）。 */
+  function setCanvasSize(w, h, d) {
+    if (disposed || !mounted) return status();
+    var w2 = Math.max(0, Number(w) || 0);
+    var h2 = Math.max(0, Number(h) || 0);
+    var d2 = effectiveDprWith(w2, h2, d);
+    if (w2 === geo.w && h2 === geo.h && d2 === geo.dpr) return status();   // 同值：零写入零重画
+    applyGeometry(w2, h2, d2);
+    if (parkedForHidden || effectiveHidden()) return status();
+    if (!recomputePlan()) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }   // F15
+    var rn = monoNow();
+    paint(rn, degraded || staticPermanent);
+    nextPaintAt = rn + frameInterval();
+    schedule();
+    return status();
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -1029,10 +1266,18 @@ function pc4CreateEnvFx(opts) {
     host = null;
     particles = [];
     splashes = [];
-    if (PC4_ENV_FX_SLOT.holder === self) PC4_ENV_FX_SLOT.holder = null;
+    zones = null;   // D+2 §1.3：区域集一并作废
+    if (PC4_ENV_FX_SLOT.holder === self) PC4_ENV_FX_SLOT.holder = null;   // own 实例从未占槽（条件恒假）
   }
 
   function status() {
+    /* D+2 §1.3/§1.4：regions=多区域规整个数（单区域=1，未挂=0）；particlesTotal=Σ各区域粒子
+     * （G05 窗口合计计数器，AC27 闭环载体）。 */
+    var total = particles.length;
+    if (zones) {
+      total = 0;
+      for (var i = 0; i < zones.length; i++) total += zones[i].particles.length;
+    }
     return {
       mounted: mounted,
       disposed: disposed,
@@ -1040,6 +1285,8 @@ function pc4CreateEnvFx(opts) {
       tier: tier,
       scope: state.scope,
       particles: particles.length,
+      regions: mounted ? (zones ? zones.length : 1) : 0,
+      particlesTotal: total,
       width: Math.round(geo.w),
       height: Math.round(geo.h),
       dpr: geo.dpr,
@@ -1056,6 +1303,7 @@ function pc4CreateEnvFx(opts) {
     reattach: reattach,
     setRegion: setRegion,
     clearRegion: clearRegion,
+    setCanvasSize: setCanvasSize,
     update: update,
     dispose: dispose,
     status: status
