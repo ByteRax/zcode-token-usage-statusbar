@@ -729,6 +729,20 @@ print(json.dumps(operations))
         self.assertFalse(self.installer.optout_marker(self.runtime).exists())
         self.pi.launch_monitor.assert_called_once()   # 收尾监控照常拉起
 
+    def test_staged_removal_message_does_not_claim_a_monitor_that_is_disabled(self):
+        # 设了 ZUSAGE_NO_MONITOR 时 patch_install.launch_monitor 不拉监控也不出声：
+        # 排定提示不能说「已拉起收尾监控」，要改指重跑或新建会话补拉。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        self.write_asar(self.asar, entry=self.body + self.pi.INJECT_LINE.encode())
+        with mock.patch.dict(os.environ, {"ZUSAGE_NO_MONITOR": "1", "ZUSAGE_MONITOR_QUIET": ""}), \
+                mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace(), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher"):
+            code, output, _ = self.main("remove")
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        self.assertIn("不拉起收尾监控", output)
+        self.assertNotIn("已拉起收尾监控", output)
+        self.pi.launch_monitor.assert_not_called()
+
     def test_finalized_staged_removal_stays_removed(self):
         # issue #860 的核心症状：收尾监控完成剥离后，下一次 SessionStart 不得再把状态条装回去。
         self._stage_removal_while_client_runs()

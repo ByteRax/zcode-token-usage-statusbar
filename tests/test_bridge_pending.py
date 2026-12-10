@@ -138,14 +138,18 @@ class BridgePendingTests(unittest.TestCase):
                 mock.patch.object(installer, "chown_runtime_to_user"), \
                 mock.patch.object(installer, "_remove_main_gen"), \
                 mock.patch.object(self.pi, "launch_monitor") as launch_monitor, \
+                mock.patch.dict(os.environ, {"ZUSAGE_NO_MONITOR": ""}), \
                 mock.patch.object(self.pi, "client_running", return_value=True), \
                 mock.patch.object(self.pi.os, "replace", side_effect=locked), \
                 mock.patch.object(sys, "argv", ["overlay_install.py", "remove"]), \
                 contextlib.redirect_stdout(io.StringIO()) as stdout, self.assertRaises(SystemExit) as exit_code:
             installer.main()
+        # 夹具默认设 ZUSAGE_NO_MONITOR=1 防止拉起真实监控；这里清掉它以走「拉起收尾监控」的常态分支
+        # （launch_monitor 是替身），断言排定时确实尝试拉起监控
         self.assertEqual(exit_code.exception.code, installer.EXIT_PENDING)
         self.assertTrue((self.runtime / ".plugin-overlay-optout").exists(), "排定即写豁免标记")
         launch_monitor.assert_called_once()
+        self.assertIn("已拉起收尾监控", stdout.getvalue())
         self.assertIn("无需重跑", stdout.getvalue())
         self.assertEqual(self.pi.pending_operation(), "remove")
         self.assertNotIn(self.pi.INJECT_LINE.encode(), self.pi.entry_bytes_of(self.pi.TMP))

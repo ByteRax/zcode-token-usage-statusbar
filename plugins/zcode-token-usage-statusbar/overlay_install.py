@@ -2569,11 +2569,19 @@ def main():
             # 标记没写成时不断言「已写入」：卸载待收尾包在，下次会话启动会补写。
             # patch_install._remove 在替换失败时统一打印「退出后重跑」（独立链没有收尾监控，只能重跑）；
             # 插件链这里有监控，明确说清那一条用不上，免得两条提示互相打架。
-            print("卸载已排定" + ("，豁免标记已写入" if recorded else "（豁免标记未能写入，下次会话启动时会自动补写）")
-                  + "：已拉起收尾监控，完全退出 ZCode（从托盘退出，只关窗口不算）后自动完成，无需重跑"
-                  "（上面那条重跑提示只在没有收尾监控时才用得上）；若弹出了监控窗口请勿关闭。")
             launch_monitor = getattr(pi, "launch_monitor", None)
-            if callable(launch_monitor):
+            # 与 patch_install.launch_monitor 同一门控：设了 ZUSAGE_NO_MONITOR（且没设静默开关）
+            # 时它不拉监控也不出声，文案不能说「已拉起」。
+            armed = callable(launch_monitor) and not (
+                os.environ.get("ZUSAGE_NO_MONITOR") and not os.environ.get("ZUSAGE_MONITOR_QUIET"))
+            print("卸载已排定" + ("，豁免标记已写入" if recorded else "（豁免标记未能写入，下次会话启动时会自动补写）")
+                  + "：" + (
+                      "已拉起收尾监控，完全退出 ZCode（从托盘退出，只关窗口不算）后自动完成，无需重跑"
+                      "（上面那条重跑提示只在没有收尾监控时才用得上）；若弹出了监控窗口请勿关闭。"
+                      if armed else
+                      "本机设置了 ZUSAGE_NO_MONITOR，不拉起收尾监控——完全退出 ZCode 后重跑同一条命令，"
+                      "或新建会话让安装链补拉收尾监控。"))
+            if armed:
                 launch_monitor(time.time())
         chown_runtime_to_user(runtime)
     else:
