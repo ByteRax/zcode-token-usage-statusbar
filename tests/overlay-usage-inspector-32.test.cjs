@@ -460,6 +460,58 @@ test('G10 子面板 footer：三态文案 + 查看会话累计入口（无任务
   assert.ok(!h5.includes('data-zu-ua-sessopen'), '空态无入口');
 });
 
+/* ---------- G13 scope 扩展（今日/项目/全部项目）---------- */
+test('G13 今日卡 scope：combined 守恒标注 + 构成区 + chip 含子；缺块回退旧口径', () => {
+  const sbx = mkSandbox({});
+  const blk = uaBlock();
+  const d = baseData({
+    today: { total: 124800, input: 112000, output: 12800, cache_read: 105840, requests: 18,
+      turns: 9, sessions: 3, avg_tps: 120, cost_usd: 0.51, avg_duration_ms: 5000,
+      avg_ttft_ms: 500, duration_ms: 90000, started: T0, last_at: T0 + 7200000,
+      models: [{ model: 'Fix-Main', requests: 10, total: 69900, cost_usd: 0.31, avg_tps: 120 }],
+      models_total: 1,
+      agentUsage: { v: 1, scope: { status: 'complete', childrenSessions: 3,
+        main: uaPart({ requests: 10, input: 63000, output: 6900, total: 69900, cache_read: 61740, turns: 6 }),
+        children: uaPart({ requests: 8, input: 49000, output: 5900, total: 54900, cache_read: 44100, turns: 7 }),
+        combined: uaPart({ requests: 18, input: 112000, output: 12800, total: 124800, cache_read: 105840, turns: 9,
+          models: [{ model: 'Fix-Main', requests: 18, total: 124800, avg_tps: 120 }], started: T0, ended: T0 + 7200000 }) } } },
+  });
+  const sess = tipOf(sbx, d, 'today');
+  assert.ok(sess.includes('>124800<'), '今日 combined 124800（守恒）');
+  assert.ok(sess.includes('Token 总用量（主 + 子）'), 'combined 标注');
+  assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
+  const bar = barOf(sbx, d);
+  assert.ok(bar.includes('含子'), '今日 chip 含子徽标');
+  // 缺块回退：无 agentUsage.scope → 旧标注无构成区
+  const d2 = baseData();
+  const sess2 = tipOf(sbx, d2, 'today');
+  assert.ok(!sess2.includes('zu-ua-split'), '缺块无构成区');
+  assert.ok(sess2.includes('>Token 总用量<'), '原标注');
+});
+
+test('G13 项目卡 scope：双 Tab combined 标注 + 构成区（buildProjectTipHTML）', () => {
+  const sbx = mkSandbox({});
+  const pj = {
+    name: 'P', total: 124800, input: 112000, output: 12800, cache_read: 105840,
+    requests: 18, sessions: 4, turns: 9, avg_tps: 120, cost_usd: 0.51,
+    avg_duration_ms: 5000, avg_ttft_ms: 500, duration_ms: 90000,
+    started: T0, last_at: T0 + 7200000,
+    models: [{ model: 'Fix-Main', requests: 18, total: 124800, cost_usd: 0.51, avg_tps: 120 }],
+    models_total: 1, tool_calls: 21,
+    agentUsage: { v: 1, scope: { status: 'complete', childrenSessions: 3,
+      main: uaPart({ requests: 10, input: 63000, output: 6900, total: 69900, cache_read: 61740, turns: 6 }),
+      children: uaPart({ requests: 8, input: 49000, output: 5900, total: 54900, cache_read: 44100, turns: 7 }),
+      combined: uaPart({ requests: 18, input: 112000, output: 12800, total: 124800, cache_read: 105840, turns: 9,
+        models: [{ model: 'Fix-Main', requests: 18, total: 124800, avg_tps: 120 }], started: T0, ended: T0 + 7200000 }) } },
+  };
+  const tip = sbx.ctx.buildProjectTipHTML(pj, 'proj-test');
+  const noStyleTip = noStyle(tip).replace(/^\x01/, '');
+  assert.ok(noStyleTip.includes('>124800<'), '项目 combined 124800');
+  assert.ok(noStyleTip.includes('Token 总用量（主 + 子）'), 'combined 标注');
+  assert.ok(noStyleTip.includes('zu-ua-split'), '项目卡构成区');
+  assert.ok(noStyleTip.includes('拆分明细'), '拆分入口');
+});
+
 /* ---------- G11 源码锁 ---------- */
 test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物一致性', () => {
   assert.ok(SRC00.includes('agent: {'), 'ZU_TOKENS.agent 登记在案');

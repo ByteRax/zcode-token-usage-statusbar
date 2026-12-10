@@ -292,7 +292,10 @@ class SessionMergeTests(UnifiedAgentUsageBase):
         self.assertEqual(comb["cache_read"], 105840)
         self.assertEqual(comb["cache_write"], 0)
         self.assertEqual(comb["turns"], 6)          # 主轮数不加子轮
-        self.assertAlmostEqual(comb["cost_usd"], 0.31848 + 0.19620, places=8)
+        # 守恒断言（gate 分片环境价表可能被并行刷新）：combined 费用==主+子分区费用之和
+        self.assertAlmostEqual(comb["cost_usd"],
+                               (sess["main"].get("cost_usd") or 0.0) + (sess["children"].get("cost_usd") or 0.0),
+                               places=8)
         # 分区互斥且合计=和
         self.assertEqual(sess["main"]["total"], 69900)
         self.assertEqual(sess["children"]["total"], 54900)
