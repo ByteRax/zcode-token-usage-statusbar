@@ -2868,15 +2868,6 @@
       }
       return { v: v, legacy: false, tag: cnt > 0 ? "incl" : "", note: null, blk: blk };
     }
-    function statUaTagHtml(tag, inclText) {
-      if (!tag) return "";
-      var txt = tag === "incl" ? (inclText || L("已计入", "Included"))
-        : tag === "partial" ? L("部分", "Partial") : L("仅主", "Main only");
-      var full = tag === "incl" ? L("子代理用量已计入合计", "Subagent usage included in the totals")
-        : tag === "partial" ? L("部分归属 · 仅计入已确认子代理用量", "Partial attribution · confirmed subagent usage only")
-        : L("仅主代理，统计不完整", "Main agent only; usage is incomplete");
-      return '<span class="zu-ua-tag' + (tag === "incl" ? "" : " zu-ua-tag-warn") + '" title="' + escAttr(full) + '">' + ttEsc(txt) + '</span>';
-    }
     function statUaPctText(part, total) {
       if (!(total > 0) || !(typeof part === "number") || !isFinite(part) || part < 0) return "—";
       if (part === 0) return "0%";
@@ -3775,8 +3766,7 @@
         it(ico('<path d="M5 3.5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6.5 4V5.5a2 2 0 0 1 1.5-2z"/><path d="M7.5 8.5h9m-9 4h6"/>') +
           '<span class="v">' + fmt(tv.total) + "</span>" +
           (state.theme === "pill" ? "" :
-            '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>" +
-            statUaTagHtml(turnUa.tag, L("含子", "Incl. sub"))),
+            '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>"),
           "\x01" +
           statCompactStyle("turn") +
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + statTipWidth("turn") + '" data-zu-density="' + zuDensity() + '">' +
@@ -3840,8 +3830,7 @@
         it(ico('<path d="M7.5 3h12a2 2 0 0 1 2 2v10M4.5 7h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-5.5 2V9a2 2 0 0 1 2-2z"/>') +
           '<span class="v">' + fmt(sv.total) + "</span>" +
           (state.theme === "pill" ? "" :
-            '<span class="dim zu-secondary">' + countFmt(sv.turns || 0) + L("轮 ", " turns · ") + countFmt(sv.requests || 0) + L("次", " req") + "</span>" +
-            statUaTagHtml(sessUa.tag)),
+            '<span class="dim zu-secondary">' + countFmt(sv.turns || 0) + L("轮 ", " turns · ") + countFmt(sv.requests || 0) + L("次", " req") + "</span>"),
           "\x01" + statCompactStyle("session") +
           '<div class="zu-stat-tip zu-stat-tip--session" data-zu-w="' + statTipWidth("session") + '" data-zu-density="' + zuDensity() + '">' +
           statHead(L("会话累计", "Session total"), L("当前会话", "Current session"),
@@ -3895,8 +3884,7 @@
           (state.theme === "pill" ? "" :
             ((tv.turns != null
               ? '<span class="dim zu-secondary">' + countFmt(tv.turns) + L("轮 ", " turns · ") + countFmt(tv.requests || 0) + L("次", " req") + "</span>"
-              : '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>") +
-             statUaTagHtml(todayUa.tag, L("含子", "Incl. sub")))),
+              : '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>"))),
           "\x01" +
           statCompactStyle("today") +
           '<div class="zu-stat-tip zu-stat-tip--today" data-zu-w="' + statTipWidth("today") + '" data-zu-density="' + zuDensity() + '">' +

@@ -7,7 +7,7 @@
  *       不伪造分区。
  *   G03 拆分弹层：pointerdown→click 一次激活开层、再点收层；Enter/Space 开；Esc 先收子层并归还
  *       焦点（statScopeEsc 泛化机制）；估价行随费用门控；「查看子代理面板」仅会话弹层。
- *   G04 chip 归属徽标：含子/已计入/部分/仅主；无子零标签；徽标在次级槽内（窄档整体收起）。
+ *   G04 chip 归属徽标已退役（v735 用户令删除 zu-ua-tag）：各态一律无徽标。
  *   G05 部分归属：已确认标签 + unconfirmed 可证明候选量；evidence 原因换文案。
  *   G06 活动摘要：本轮 uaChildren 子代理项；会话运行数（sub.list active 计数）；combined 工具「（仅主）」。
  *   G07 模型排行 combined 归并行（无主/子重复行）。
@@ -222,8 +222,7 @@ test('G01 legacy+sub.total>0：「仅主」徽标与旧版注记，不把旧桥�
   assert.ok(sess.includes('Token 用量（仅主，未完整统计）'), '仅主标签');
   assert.ok(sess.includes('当前仅主代理口径，子代理用量未计入（旧版数据）'), 'legacy 注记');
   const bar = barOf(sbx, d);
-  assert.ok(bar.includes('zu-ua-tag zu-ua-tag-warn'), 'chip 警示徽标（次级槽内）');
-  assert.ok(bar.includes('仅主'), '仅主徽标文案');
+  assert.ok(!bar.includes('zu-ua-tag'), 'v735 起 chip 不再渲染归属徽标（卡内仅主注记保留）');
 });
 
 test('G01 turn unavailable（schema）：主值照常、仅主标注、不伪造分区', () => {
@@ -306,19 +305,20 @@ test('G03b 拆分弹层「查看子代理面板」：真实 pointerdown→click 
 });
 
 /* ---------- G04 chip 徽标 ---------- */
-test('G04 chip 徽标：含子/已计入各归其位；无子零标签；partial 徽标', () => {
+test('G04 chip 徽标已退役：含子/已计入/部分/仅主各态一律不渲染 zu-ua-tag（用户令）', () => {
   const sbx = mkSandbox({});
   const d = baseData({ agentUsage: uaBlock() });
   const bar = barOf(sbx, d);
   assert.ok(bar.includes('data-zu-key="turn"'), 'turn chip');
-  assert.ok(bar.includes('含子'), 'turn chip 含子');
-  assert.ok(bar.includes('已计入'), 'session chip 已计入');
+  assert.ok(!bar.includes('zu-ua-tag'), '完整态无徽标');
   // partial
   const blk = uaBlock();
   blk.turn.status = 'partial';
   blk.turn.unconfirmed = { requests: 2, total: 5400 };
   const bar2 = barOf(sbx, baseData({ agentUsage: blk }));
-  assert.ok(bar2.includes('部分'), 'partial chip 徽标');
+  assert.ok(!bar2.includes('zu-ua-tag'), 'partial 态同样无徽标');
+  const bar3 = barOf(sbx, baseData());
+  assert.ok(!bar3.includes('zu-ua-tag'), '无子/缺块态无徽标');
 });
 
 /* ---------- G05 部分归属 ---------- */
@@ -481,7 +481,7 @@ test('G13 今日卡 scope：combined 守恒标注 + 构成区 + chip 含子；�
   assert.ok(sess.includes('Token 总用量（主 + 子）'), 'combined 标注');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const bar = barOf(sbx, d);
-  assert.ok(bar.includes('含子'), '今日 chip 含子徽标');
+  assert.ok(!bar.includes('zu-ua-tag'), 'v735 今日 chip 不再渲染含子徽标（卡内构成区保留）');
   // 缺块回退：无 agentUsage.scope → 旧标注无构成区
   const d2 = baseData();
   const sess2 = tipOf(sbx, d2, 'today');
@@ -539,8 +539,7 @@ test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物�
   assert.ok(SRC00.includes('agent: {'), 'ZU_TOKENS.agent 登记在案');
   assert.ok(SRC00.includes('main: { light: "#71869e", dark: "#93a5ba" }'), '主色深浅双值');
   assert.ok(SRC00.includes('child: { light: "#7864c4", dark: "#a99bf0" }'), '子色深浅双值');
-  assert.ok(SRC06.includes('.zusage-root .it .zu-ua-tag{'), 'chip 徽标规则');
-  assert.ok(SRC06.includes('.zusage-root.zu-light .it .zu-ua-tag{'), '浅色徽标规则');
+  assert.ok(!SRC06.includes('zu-ua-tag'), 'v735 chip 徽标 CSS 已随元素一并退役');
   assert.ok(SRC06.includes('.zu-spf .zu-ua-sessopen{'), '子面板返回会话入口规则');
   assert.ok(SRC07.includes('var STAT_ANA_SPLITS = ["model", "modelAt", "provider", "agent", "source", "agentUa"]'), '拆分白名单含 agentUa');
   assert.ok(SRC07.includes('statUaSplitHtml("turn", turnUa)') && SRC07.includes('statUaSplitHtml("session", sessUa)'), '两卡构成区装配');

@@ -97,10 +97,6 @@
       ".zusage-root.zu-narrow .it>.zu-secondary{position:absolute;left:0;visibility:hidden;pointer-events:none}" +
       /* Issue 862：主/子归属徽标（3.2）。低强调小胶囊；incl 用归属子色，
        * partial/main 用既有警示色；窄宽由 .zu-narrow 次级槽隐藏规则整体收起 */
-      ".zusage-root .it .zu-ua-tag{font-size:min(10px,calc(var(--ui-font-size,14px) - 3px));line-height:1.5;color:var(--zu-ua-child-d,#a99bf0);border:1px solid color-mix(in srgb,var(--zu-ua-child-d,#a99bf0) 55%,transparent);border-radius:999px;padding:0 5px;margin-left:4px;white-space:nowrap}" +
-      ".zusage-root .it .zu-ua-tag.zu-ua-tag-warn{color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-color:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d3a84c)) 55%,transparent)}" +
-      ".zusage-root.zu-light .it .zu-ua-tag{color:var(--zu-ua-child-l,#7864c4);border-color:color-mix(in srgb,var(--zu-ua-child-l,#7864c4) 55%,transparent)}" +
-      ".zusage-root.zu-light .it .zu-ua-tag.zu-ua-tag-warn{color:var(--zu-ui-c-warning,var(--color-warning,#a86918));border-color:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#a86918)) 55%,transparent)}" +
       ".zu-main>.it[data-zu-folded='1'],.zu-main>.sep[data-zu-folded='1']{display:none!important}" +
       ".zu-more{display:none;align-items:center;gap:3px;flex:0 0 auto;justify-content:center;height:26px;min-width:30px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font:inherit;cursor:pointer}" +
       ".zu-more[data-zu-visible='1']{display:inline-flex}.zu-more:hover,.zu-more[aria-expanded='true']{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
