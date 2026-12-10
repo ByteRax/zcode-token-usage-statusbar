@@ -879,7 +879,7 @@ test('v728 审查回归：任务排程后、到点前新记的欠账由这一趟
   h.window.__zusageDispose();
 });
 
-/* ---------- v751：悬浮形态（below-card，cardMode 为假 → 对账段逐帧跑）的窄宽探针按内容签名到期 ---------- */
+/* ---------- v755：悬浮形态（below-card，cardMode 为假 → 对账段逐帧跑）的窄宽探针按内容签名到期 ---------- */
 /* 悬浮条挂在 body 下（mountBelowCard），对账段每帧都跑、探针门 250ms 一开。v728 的「满 1s 无条件复核」在这里等于
  * 静止的条每秒插三个克隆并强制布局一次、永不收敛（内嵌形态对账段按信号才跑，看不到这个面）。
  * 夹具：main 下挂一枚普通格与一枚速度格（真实条面各格都是 main 的直接子项），text 可拨模拟原地改字。 */
@@ -902,7 +902,7 @@ function floatingProbeHarness() {
 const SECOND = 66;
 const runSeconds = (h, now, n) => { for (let i = 0; i < n * SECOND; i++) { now.v += 16; h.runFrame(); } };
 
-test('v751 悬浮形态静止不再重测：内容没变，探针不因「满 1s」插克隆（v728 回归：每秒一次三克隆）', () => {
+test('v755 悬浮形态静止不再重测：内容没变，探针不因「满 1s」插克隆（v728 回归：每秒一次三克隆）', () => {
   const { h, now, c0 } = floatingProbeHarness();
   assert.equal(c0, 3, 'harness sanity: 悬浮条在首个探针门完成三档测量');
   const perSecond = [];
@@ -913,7 +913,7 @@ test('v751 悬浮形态静止不再重测：内容没变，探针不因「满 1s
   h.window.__zusageDispose();
 });
 
-test('v751 悬浮形态原地改字：非速度格文字变了 → 满 1s 复核一次后归于安静；速度格走字不构成重测理由；只换类名同样复核', () => {
+test('v755 悬浮形态原地改字：非速度格文字变了 → 满 1s 复核一次后归于安静；速度格走字不构成重测理由；只换类名同样复核', () => {
   const { h, now, chip, speed, c0 } = floatingProbeHarness();
   runSeconds(h, now, 1);
   chip.textContent = '128.9万';                                     /* 原地改字：不经条面重建，barRebuildSeq 不动 */
@@ -931,7 +931,7 @@ test('v751 悬浮形态原地改字：非速度格文字变了 → 满 1s 复核
   h.window.__zusageDispose();
 });
 
-test('v751 悬浮形态原地改字且距上次测量不足 1s：先记欠账，到满 1s 才测一次', () => {
+test('v755 悬浮形态原地改字且距上次测量不足 1s：先记欠账，到满 1s 才测一次', () => {
   const { h, now, chip, c0 } = floatingProbeHarness();
   chip.textContent = '2.4万';                                       /* 首次测量后不足 1s 就变了 */
   runSeconds(h, now, 1);
@@ -942,7 +942,7 @@ test('v751 悬浮形态原地改字且距上次测量不足 1s：先记欠账，
   h.window.__zusageDispose();
 });
 
-test('v751 字体仍在加载时保留低频复核：document.fonts 未就绪期间静止的悬浮条照旧每秒量一次，就绪后停', () => {
+test('v755 字体仍在加载时保留低频复核：document.fonts 未就绪期间静止的悬浮条照旧每秒量一次，就绪后停', () => {
   const { h, now, c0 } = floatingProbeHarness();
   h.document.fonts = { status: 'loading' };                         /* 字宽随字体就绪整体漂移：签名与 fontKey 都看不到 */
   runSeconds(h, now, 3);

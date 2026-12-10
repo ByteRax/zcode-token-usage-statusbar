@@ -1,9 +1,9 @@
 /* RaxBox Foundation Phase II S05：事件归约器生产接线契约。
  * E11 生产证明（真实链路）：真实 store 快照流 → 真实 turn-stats tracker（旁路 tap）→
- * 最小 metadata 事件 → ZUsageEventReducer → 真实消费表达式（08 分片 opt-in 覆盖同款）。
- * 锁定：opt-in 关闭时零挂载（消费走 legacy 逐字节）、开启时消费读归约器（绕开=本测试红）、
+ * 最小 metadata 事件 → ZUsageEventReducer → 真实消费表达式（08 分片同款）。
+ * 锁定：显式关闭时零挂载（消费走 legacy 逐字节）、开启/缺省时消费读归约器（绕开=本测试红）、
  * epoch 换代清态、终态后速率消失、wire 幂等 + detachAll 释放、wire 为旁路（不改变
- * tracker 输入输出）。全部同步派生（裸订阅，无定时器）；localStorage 桩注入 opt-in。 */
+ * tracker 输入输出）。全部同步派生（裸订阅，无定时器）；localStorage 桩注入偏好。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const TURN_STATS = require('../turn-stats.js');
@@ -40,7 +40,7 @@ function setOptIn(on) {
   };
 }
 
-/* 08 分片 opt-in 覆盖表达式同款（消费侧镜像，供 E11 断言） */
+/* 08 分片消费覆盖表达式同款（消费侧镜像，供 E11 断言） */
 function consumerRate(trackerStats, charsPerToken) {
   if (trackerStats && !trackerStats.complete &&
       typeof globalThis.ZUsageEventReducerWire !== 'undefined' && globalThis.ZUsageEventReducerWire) {
@@ -63,10 +63,10 @@ test('E11-static: 08 分片真实接线静态钉（覆盖块与 ensure 挂载在
   assert.match(src, /ZUsageEventReducerWire\.liveRateFor\(bridge\.turnId\)/,
     '08 主 chip 消费点必须读归约器（删除即红）');
   assert.match(src, /characterRate: evRate/,
-    'opt-in 覆盖必须落到 characterRate（删除即红）');
+    'wire 挂载覆盖必须落到 characterRate（删除即红）');
 });
 
-test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速率（opt-in）', () => {
+test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速率（开启）', () => {
   setOptIn(true);
   Wire.detachAll();
   const store = makeStore([
@@ -76,7 +76,7 @@ test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速�
   const tracker = TURN_STATS.createTracker({ now: () => 1000 });
   tracker.ingest(store.getState().snapshot, true);
   const record = Wire.ensure(store);
-  assert.ok(record != null, 'opt-in 下 wire 挂载成功');
+  assert.ok(record != null, '开启下 wire 挂载成功');
   store.notify();   // 帧 1（4 字符）
   store.push();     // 帧 2（+6 字符，派生 delta 后跨度 ≥200ms 由 reducer 时钟判）
   // 受控时钟：Date.now 每读推进 300ms（finally 还原）——两帧派生样本跨度 ≥200ms，
@@ -101,7 +101,7 @@ test('E11: 真实流 → wire → reducer → 消费表达式读到归约器速�
     Wire.detachAll();
   }
   assert.ok(live != null && live > 0, '受控时钟下归约器必须给出实时速率');
-  assert.equal(consumed.source, 'reducer', 'opt-in 消费读归约器（E11 真实功能状态）');
+  assert.equal(consumed.source, 'reducer', '开启消费读归约器（E11 真实功能状态）');
   assert.ok(Math.abs(consumed.rate - live / 2) < 1e-9);
 });
 
@@ -137,15 +137,36 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
   }
 });
 
-test('E16: opt-in 关闭时零挂载、消费逐字节走 legacy', () => {
+test('E16: 显式关闭时零挂载、消费逐字节走 legacy', () => {
   setOptIn(false);
   Wire.detachAll();
   const store = makeStore([frame(1, [header(), text('abcd')])]);
-  assert.equal(Wire.ensure(store), null, '未 opt-in：wire 零挂载（F06 零额外成本）');
+  assert.equal(Wire.ensure(store), null, '显式 evSpeed:false：wire 零挂载（关闭用户零额外成本）');
   const tracker = TURN_STATS.createTracker({ now: () => 1000 });
   tracker.ingest(store.getState().snapshot, true);
   const consumed = consumerRate(tracker.get('t'), 2);
   assert.equal(consumed.source, 'legacy');
+  Wire.detachAll();
+});
+
+test('E16-optout: 缺省（无 zusage3 偏好）挂载——v754 默认开的核心语义', () => {
+  globalThis.localStorage = { getItem: () => null };
+  Wire.detachAll();
+  const store = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.notEqual(Wire.ensure(store), null, '缺键=默认开：wire 挂载（opt-out）');
+  Wire.detachAll();
+});
+
+test('E16-optout: 损坏 JSON 同缺键按开；非对象偏好按开', () => {
+  globalThis.localStorage = { getItem: (k) => (k === 'zusage3' ? '{not json' : null) };
+  Wire.detachAll();
+  const store = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.notEqual(Wire.ensure(store), null, '损坏 JSON=默认开（fail-safe 回 legacy 的消费端兜底）');
+  Wire.detachAll();
+  globalThis.localStorage = { getItem: (k) => (k === 'zusage3' ? JSON.stringify(['not', 'object']) : null) };
+  Wire.detachAll();
+  const store2 = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.notEqual(Wire.ensure(store2), null, '偏好形状异常（数组）=默认开');
   Wire.detachAll();
 });
 
