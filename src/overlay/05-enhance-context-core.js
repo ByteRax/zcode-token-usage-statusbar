@@ -23,6 +23,8 @@
   var ZU_EC_USER_ORIGIN = { userInput: 1, editRerun: 1 };
   /* 最新轮截断标记：追加在保留文本末尾，连同换行共 7 个 UTF-16 码元 */
   var ZU_EC_TRUNCATE_MARK = "\n…[已截断]";
+  /* 保结尾截断标记（建议场景）：前置在保留文本开头，连同换行共 7 个 UTF-16 码元 */
+  var ZU_EC_TRUNCATE_TAIL_MARK = "…[已截断]\n";
   var ZU_EC_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
   /* 裸会话引用标记（宿主 buildSessionMentionMarkdown 无标签形态）：会话 id 是内部标识，只留类别词 */
   /* 前缀取任意非 id 字符、后随标点也算结束：`切到#sess_abc,再` / `#sess_x1.` 都要中性化；句末的 `.` 不吞（点只在后跟 id 字符时属于 id） */
@@ -176,7 +178,7 @@
   function zuEcEmptyResult(state, requested, reason, scanned) {
     var r = {
       state: state, requestedTurns: requested, actualTurns: 0, truncated: false,
-      messages: Object.freeze([]), contextChars: 0, contextBytes: 0, scannedRows: scanned || 0
+      messages: Object.freeze([]), turnKeys: Object.freeze([]), contextChars: 0, contextBytes: 0, scannedRows: scanned || 0
     };
     if (reason) r.reason = reason;
     return Object.freeze(r);
@@ -208,8 +210,39 @@
     return text.slice(0, cut);
   }
 
+  /* 保结尾截断（建议场景专用，opts.keepTail）：最新助手回答的结论与待确认问题在结尾，
+   * 头部截断会把它们丢掉。切点取 ≥ 起点的第一个完整行首；切点落在代理对中间前进一位；
+   * 保留段内 ``` 围栏数为奇数（起点停在未闭合围栏内）时剥掉保留段的围栏标记行——
+   * 建议只需要正文结论，围栏结构不可证明时宁可去掉标记也不留半个围栏。
+   * 返回 null = 无法安全保留有意义内容。 */
+  function zuEcCutAssistantTail(text, room) {
+    if (typeof text !== "string" || !text) return null;
+    var mark = ZU_EC_TRUNCATE_TAIL_MARK;
+    var target = Math.min(room.chars - mark.length, Math.floor((room.bytes - zuEcUtf8Length(mark)) / 3),
+      Math.floor((room.tokens - Math.ceil(zuEcUtf8Length(mark) / 2)) * 2 / 3));
+    if (!zuEcIsInt(target) || target < 1) return null;
+    if (target >= text.length) return text;
+    var start = text.length - target;
+    var nl = text.indexOf("\n", start);
+    var cut = nl >= 0 && nl < text.length ? nl + 1 : start;
+    if (cut > 0 && cut < text.length) {
+      var c1 = text.charCodeAt(cut - 1), c2 = text.charCodeAt(cut);
+      if (c1 >= 0xd800 && c1 <= 0xdbff && c2 >= 0xdc00 && c2 <= 0xdfff) cut += 1;
+    }
+    if (cut >= text.length) return text;
+    var tail = text.slice(cut);
+    var fences = tail.match(ZU_EC_FENCE_RE);
+    if (fences && fences.length % 2 === 1) {
+      tail = tail.replace(/^[ \t]*```.*$/gm, "").replace(/^\n+/, "");
+    }
+    if (!tail.trim()) return null;
+    return mark + tail;
+  }
+
   /* 主入口：snapshot → 可外发消息（合同 §2；partial 判定按 §11 修订第 2 条）。
-   * opts = { sid(必填), requestedTurns, maxChars, capacityTokens, fixedTokens, draftText, draftSession? } */
+   * opts = { sid(必填), requestedTurns, maxChars, capacityTokens, fixedTokens, draftText, draftSession?,
+   *          targetTurnKey?(建议严格模式：最新合格轮必须等于该轮键), keepTail?(建议：助手正文保结尾截断) }
+   * 两个建议专用项缺省即零行为变化（普通增强语义逐字节不变）。 */
   function zuEcBuild(snap, opts) {
     var o = opts || {};
     var requested = ZU_EC_TURNS.indexOf(o.requestedTurns) >= 0 ? o.requestedTurns : 3;
@@ -238,7 +271,30 @@
     var qualified = [];
     var scanExhausted = true;
     var i, g, h, texts;
-    for (i = groups.length - 1; i >= 0 && qualified.length < requested; i--) {
+    /* 建议严格模式：目标轮必须是窗口内最新的一组，且自身完成、双向有正文。
+     * 不满足一律 turn_identity_mismatch——绝不回退用更早的成功轮冒充本轮。 */
+    var strictKey = typeof o.targetTurnKey === "string" && o.targetTurnKey ? o.targetTurnKey : "";
+    var startIdx = groups.length - 1;
+    if (strictKey) {
+      var targetIdx = -1;
+      for (i = groups.length - 1; i >= 0; i--) {
+        if (groups[i] && groups[i].key === strictKey) { targetIdx = i; break; }
+        return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
+      }
+      if (targetIdx < 0) return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
+      h = groups[targetIdx].header;
+      if (!h || h.state !== "completedSuccess" || ZU_EC_INTERNAL_ORIGIN[h.origin] ||
+          h.executionKind === "controlOnly" || !ZU_EC_USER_ORIGIN[h.origin]) {
+        return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
+      }
+      texts = zuEcTurnTexts(groups[targetIdx]);
+      if (!texts.user || !texts.assistant) {
+        return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
+      }
+      qualified.push({ key: groups[targetIdx].key, user: texts.user, assistant: texts.assistant });
+      startIdx = targetIdx - 1;
+    }
+    for (i = startIdx; i >= 0 && qualified.length < requested; i--) {
       g = groups[i];
       h = g.header;
       if (!h) {
@@ -263,7 +319,7 @@
         if (!qualified.length) continue;
         scanExhausted = false; break;
       }
-      qualified.push(texts);
+      qualified.push({ key: g.key, user: texts.user, assistant: texts.assistant });
     }
     /* partial 仅当遍历耗尽窗口全部组仍未取满 N，且确有更旧行取不到（§11 修订第 2 条） */
     var isPartial = scanExhausted && hasOlder && qualified.length < requested;
@@ -282,25 +338,59 @@
       var uc = tUser.length, ub = zuEcUtf8Length(tUser), ut = zuEcEstTokens(tUser);
       var ac = tAsst.length, ab = zuEcUtf8Length(tAsst), at = zuEcEstTokens(tAsst);
       if (cumChars + uc + ac <= limitChars && cumBytes + ub + ab <= ZU_EC_MAX_BYTES && cumTokens + ut + at <= tokLimit) {
-        included.push({ user: tUser, assistant: tAsst });
+        included.push({ key: qualified[i].key, user: tUser, assistant: tAsst });
         cumChars += uc + ac;
         cumBytes += ub + ab;
         cumTokens += ut + at;
         continue;
       }
       if (i === 0) {
+        /* 建议场景：用户正文超配额时先按开头截断（用户意图在开头），把预算让给助手结尾，
+         * 而不是整轮 budget_exhausted —— 长粘贴/长日志会让建议永久缺席。 */
+        if (o.keepTail === true && (uc > Math.floor(limitChars * 0.6) || ut > Math.floor(tokLimit * 0.4))) {
+          /* 建议场景：用户正文按开头截断（用户意图在开头），把预算让给助手结尾。
+           * 按实测 token 密度二分求最大可保留前缀：CJK 约 1.5 token/字、ASCII 约 0.5，
+           * 一刀切会过压 ASCII 正文；只压字符不压 token 则长 CJK 仍会 budget_exhausted。 */
+          var userCharCap = Math.floor(limitChars * 0.4);
+          var userTokCap = Math.floor(tokLimit * 0.4);
+          var lo = Math.min(ZU_EC_MIN_TAIL_CHARS, tUser.length), hi = Math.min(userCharCap, tUser.length), best = 0;
+          for (var bs = 0; bs < 14 && lo <= hi; bs++) {
+            var mid = (lo + hi) >> 1;
+            var cand = tUser.slice(0, mid) + ZU_EC_TRUNCATE_MARK;
+            if (zuEcEstTokens(cand) <= userTokCap && cand.length <= Math.floor(limitChars * 0.6)) { best = mid; lo = mid + 1; }
+            else hi = mid - 1;
+          }
+          if (best > 0) {
+            if (best < tUser.length) {   /* 不拆代理对 */
+              var c1 = tUser.charCodeAt(best - 1);
+              if (c1 >= 0xd800 && c1 <= 0xdbff) best -= 1;
+            }
+            if (best > 0) {
+              tUser = tUser.slice(0, best) + ZU_EC_TRUNCATE_MARK;
+              uc = tUser.length; ub = zuEcUtf8Length(tUser); ut = zuEcEstTokens(tUser);
+            }
+          }
+        }
         /* 最新合格轮自身超预算：user 有限额且双方 token 余量足够时，保留 user + 行边界截断的助手文本 */
         var roomChars = limitChars - uc;
         var roomTokens = tokLimit - ut;
         if (uc <= Math.floor(limitChars * 0.6) && roomChars >= ZU_EC_MIN_TAIL_CHARS &&
             roomTokens >= ut + ZU_EC_MIN_TAIL_CHARS / 2) {
-          var cutText = zuEcCutAssistant(tAsst, {
+          var cutRoom = {
             chars: roomChars - ZU_EC_TRUNCATE_MARK.length,
             bytes: ZU_EC_MAX_BYTES - ub - zuEcUtf8Length(ZU_EC_TRUNCATE_MARK),
             tokens: roomTokens - Math.ceil(zuEcUtf8Length(ZU_EC_TRUNCATE_MARK) / 2)
-          });
+          };
+          /* 建议场景优先保结尾（结论与待确认问题在结尾）；保不住再退回头部截断，不因此整体放弃 */
+          var tailText = o.keepTail === true ? zuEcCutAssistantTail(tAsst, cutRoom) : null;
+          if (tailText != null) {
+            included.push({ key: qualified[i].key, user: tUser, assistant: tailText });
+            truncated = true;
+            break;
+          }
+          var cutText = zuEcCutAssistant(tAsst, cutRoom);
           if (cutText != null) {
-            included.push({ user: tUser, assistant: cutText + ZU_EC_TRUNCATE_MARK });
+            included.push({ key: qualified[i].key, user: tUser, assistant: cutText + ZU_EC_TRUNCATE_MARK });
             truncated = true;
             break;
           }
@@ -316,10 +406,11 @@
       return zuEcEmptyResult("budget_exhausted", requested, "budget", winRows.length);
     }
 
-    var messages = [], cc = 0, cb = 0;
+    var messages = [], turnKeys = [], cc = 0, cb = 0;
     for (i = included.length - 1; i >= 0; i--) {
       messages.push(Object.freeze({ role: "user", content: included[i].user }));
       messages.push(Object.freeze({ role: "assistant", content: included[i].assistant }));
+      turnKeys.push(included[i].key);
     }
     for (i = 0; i < messages.length; i++) {
       cc += messages[i].content.length;
@@ -332,10 +423,14 @@
       actualTurns: included.length,
       truncated: truncated,
       messages: Object.freeze(messages),
+      /* 轮身份与 messages 同序（每轮两行消息对应一个键）：调用方可据此证明
+       * 「最新合格轮 == 触发轮」，普通增强不读该字段。 */
+      turnKeys: Object.freeze(turnKeys),
       contextChars: cc,
       contextBytes: cb,
       scannedRows: winRows.length
     };
+    if (strictKey) out.targetTurnKey = strictKey;
     if (isPartial) out.reason = "window_truncated";
     else if (truncated) out.reason = "budget";
     return Object.freeze(out);

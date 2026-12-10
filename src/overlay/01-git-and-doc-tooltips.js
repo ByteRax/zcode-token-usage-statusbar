@@ -89,6 +89,8 @@
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
       state.enhanceEnabled = false;
       state.suggestEnabled = false;
+      /* 能力关闭必须走释放路径：在途请求、自绑订阅、监听与样式都要收掉（关闭态零资源） */
+      if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
     } else {
       if (s && typeof s.enhanceEnabled === "boolean") state.enhanceEnabled = s.enhanceEnabled;   // v344：增强按钮显隐随主进程真值
       if (s && typeof s.suggestEnabled === "boolean") {

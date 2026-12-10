@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v745";   // v744 old → v745 new（UA3.2 v732~v738 全链并入；环境 v744 已入档）
+    var VERSION = "v746";   // v745 old → v746 new（建议下一条提示词引擎 2.0 事件驱动改造）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2938,6 +2938,15 @@
       settingRow('<input type="checkbox" class="zu-suggest-enable">', L("建议下一条提示词", "Suggest next prompt"), typeof mobileMode !== "undefined" && mobileMode
         ? L("请在桌面端修改此开关。", "Change this switch on the desktop.")
         : L("AI 回复完成且输入框为空时，自动在输入框内以幽灵文本预测下一条提示词（按 Tab 填入，Esc 隐藏）。复用下方增强模型配置，默认开启。", "When the AI finishes replying and the input box is empty, predicts your next prompt as ghost text inside the composer (Tab to accept, Esc to dismiss). Reuses the enhance model settings below. On by default.")) +
+      /* 建议诊断区（同分区，不另开页面）：真实状态 + 一次性外发授权 + 测试入口。
+       * 自动建议会把近期会话正文发给增强供应商，与点增强按钮是不同行为，必须单独授权。 */
+      '<div class="zu-suggest-diag" hidden>' +
+      '<div class="pnote zu-suggest-status" role="status"></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' +
+      '<button type="button" class="zu-suggest-consent"></button>' +
+      '<button type="button" class="zu-suggest-test">' + L("测试建议生成", "Test suggestion") + '</button>' +
+      '<button type="button" class="zu-suggest-selfcheck">' + L("本地链路自检", "Local link check") + '</button>' +
+      '</div></div>' +
       '</div>' +
       /* v521 会话上下文卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」）：总开关卡之后、配置来源之前。
        * 开启后才显示子控件；控件变更即时保存（enhance-context-save，pending → 确认/回滚，主开关同款）；

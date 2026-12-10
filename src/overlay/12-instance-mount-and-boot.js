@@ -1535,6 +1535,8 @@
       if (typeof epTestStop === "function") epTestStop();
       if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancelIfOwner) { try { __perfDiag.cancelIfOwner(typeof __perfDiagOwner !== "undefined" ? __perfDiagOwner : undefined); } catch (e) { } }   /* v670：只取消本实例武装的采样，不掐别人 */
       instanceDisposed = true;
+      /* 建议下一条提示词：实例销毁后不再有心跳来清理，必须显式摘除该 pane 的订阅、定时器与浮层 */
+      if (typeof zuSuggestDetachPane === "function") { try { zuSuggestDetachPane(typeof api !== "undefined" ? api : null); } catch (eSug) { } }
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
       if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   // v554：宠物库弹窗随实例销毁收起（文档级单例，05-pet-library-ui）
@@ -1658,6 +1660,9 @@
         syncPanel();
       },
       getSid: function () { return pickedSid || ""; },
+      /* 建议下一条提示词：pane 身份（UI 归属，不参与去重）与当前 composer 节点 */
+      getPaneId: function () { return String(pid); },
+      getComposer: function () { return inactive() ? null : wantedEl; },
       getQuotaSelection: function () {
         if (inactive()) return null;
         if (quotaSelection) return quotaSelection;
