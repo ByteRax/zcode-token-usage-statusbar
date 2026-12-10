@@ -1748,15 +1748,32 @@ var ZU_TOKENS = {
    * 分片内零散落色（UI 一致性棘轮）。 */
   scene: {
     "env-sun": "#f6b73c",
+    "env-sun-dawn": "#f6d5aa",
+    "env-sun-dusk": "#f4b17d",
     "env-moon": "#c8ccd4",
     "env-moon-crater": "rgba(0,0,0,0.35)",
+    "env-star": "#e7e9e4",
     "env-rain": "#7aa7d9",
+    "env-cloud": "#8699ad",
+    "env-cloud-storm": "#455670",
+    "env-splash": "#c0e6f5",
+    "env-ripple": "#a8d6e6",
     "env-bolt": "#e8c34a",
+    "env-bolt-core": "#d5e8ff",
+    "env-bolt-branch": "#b4d4f6",
     "env-snow": "#dfe7ef",
+    "env-snow-crystal": "#e9f5f9",
+    "env-snow-ground": "#e6eff6",
     "env-frost": "#bcd8e8",
+    "env-frost-line": "#d2ebf7",
+    "env-frost-edge": "#e6f3ff",
     "env-fog": "#aeb6bf",
+    "env-fog-band": "#cbdce7",
     "env-heat": "#e2a23c",
+    "env-heat-glow": "#ffc47c",
+    "env-heat-wisp": "#f9d3a3",
     "env-wind": "#9db8a2",
+    "env-wind-line": "#d1e3ed",
     "env-leaf": "#8fae7e"
   },
   /* Usage Inspector 3.1 缓存命中率四档语义色（WCAG 2.1 四宿主主题实测 ≥4.5:1；纯常量表，
@@ -26113,7 +26130,8 @@ function pc4EnvFxExpectedCount(cat, want) {
   if (cat === "thunder") return Math.max(1, Math.floor(want / 2));
   if (cat === "heat") return Math.min(want, 8);
   if (cat === "frost") return Math.min(want, 16);
-  return want;   // rain/snow/wind；fog 不用粒子（雾带按几何直接画）
+  if (cat === "fog") return 0;   // 雾带按几何直接画（PE-006：期望值=实际值，等值守卫不再每拍重建）
+  return want;   // rain/snow/wind
 }
 
 /* 粒子构建：字段随观感扩展（near=雨近批、splash=雨溅落计时、big=雪近层星芒、phase=风叶旋转），
@@ -26129,7 +26147,7 @@ function pc4EnvFxBuildParticles(cat, w, h, n, rng) {
         x: rng() * w, y: rng() * h,
         vy: 90 + rng() * 120, vx: 18 + rng() * 14,
         len: 7 + rng() * 9, seed: rng(),
-        near: rng() < 0.45, splash: 0
+        near: rng() < 0.45
       });
     }
   } else if (cat === "snow") {
@@ -26169,128 +26187,247 @@ function pc4EnvFxBuildParticles(cat, w, h, n, rng) {
   return out;
 }
 
-/* 昼夜摆件（右上角 w-26,26）：太阳=核心圆+双层微光晕+八向光芒；月亮=月牙 path+双星。
- * 纯静态装饰（不闪不转），静态帧与动态帧同形。 */
-function pc4EnvFxDrawDayNight(ctx, w, h, isDay) {
-  if (!ctx || w <= 0 || h <= 0) return;
-  var cx = w - 26, cy = Math.min(26, h * 0.5), r = 9;   /* 矮画布自适应：光晕（r*2.2）在 h<52 时上下贴边内收 */
-  var col = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
-  if (!col) return;
-  var i, ang;
-  ctx.save();
-  if (isDay) {
-    /* 双层微光晕（低 alpha 同心圆，替代径向渐变：替身 ctx 无 createRadialGradient 也可画） */
-    ctx.globalAlpha = 0.10;
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(cx, cy, r * 2.2, 0, 6.2832); ctx.fill();
-    ctx.globalAlpha = 0.16;
-    ctx.beginPath(); ctx.arc(cx, cy, r * 1.55, 0, 6.2832); ctx.fill();
-    /* 核心圆 */
-    ctx.globalAlpha = 0.62;
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.2832); ctx.fill();
-    /* 八向光芒（圆帽短线） */
-    ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (i = 0; i < 8; i++) {
-      ang = i * 0.7854;   // π/4
-      ctx.moveTo(cx + Math.cos(ang) * r * 1.35, cy + Math.sin(ang) * r * 1.35);
-      ctx.lineTo(cx + Math.cos(ang) * r * 1.95, cy + Math.sin(ang) * r * 1.95);
-    }
-    ctx.stroke();
-  } else {
-    /* 月牙：外弧（朝右开口）+ 偏移内弧反向闭合（fill 隐式闭合，替身 ctx 无 closePath 也可画） */
-    ctx.globalAlpha = 0.72;
+/* ---------- P3 视觉层（Pixel Habitat 冻结合同：design/visual-contract.json + specs/03）----------
+ * 构图对齐 scene-lab 原型：云层/近远层/地面装饰/柔边，全部经 pc4EnvSceneCol（ZU_TOKENS.scene）取色。
+ * 替身 ctx 兼容：createRadialGradient/ellipse/translate/rotate/scale 缺席时逐级回退（既有合同）。
+ * 周期内容（雾漂/热纹/涟漪/闪）只在 dt>0 动态帧生效；静态帧画冻结相位（雷静态不闪）。 */
+
+/* 软光晕：优先径向渐变；替身回退三层同心圆（dayNight 同款套路）。 */
+function pc4EnvFxSoftGlow(ctx, x, y, r, col, alpha) {
+  if (typeof ctx.createRadialGradient === "function") {
+    try {
+      var g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, col);
+      g.addColorStop(1, col.length === 7 && col.charAt(0) === "#" ? col + "00" : col);   // 渐隐到透明（替 col 常量即 8 位 hex 时原样）
+      ctx.save();
+      ctx.globalAlpha = (alpha || 0.2) * 0.5;
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.restore();
+      return;
+    } catch (eG) { /* 落回同心圆 */ }
+  }
+  var rings = [[1, 0.05], [0.62, 0.09], [0.3, 0.14]];
+  for (var i = 0; i < 3; i++) {
+    ctx.save();
+    ctx.globalAlpha = (alpha || 0.2) * (rings[i][1] / 0.14) * 0.5;
     ctx.fillStyle = col;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, -1.05, 1.05, false);
-    ctx.arc(cx - 4.5, cy, r * 0.86, 0.92, -0.92, true);
+    if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, r * rings[i][0], r * rings[i][0], 0, 0, 6.2832);
+    else ctx.arc(x, y, r * rings[i][0], 0, 6.2832);
     ctx.fill();
-    /* 双星（小十字）点缀在左侧 */
-    ctx.globalAlpha = 0.55;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    ctx.lineCap = "round";
-    var stars = [[cx - 15, cy - 9, 2.4], [cx - 9, cy + 10, 1.8]];
-    for (i = 0; i < stars.length; i++) {
-      var sx = stars[i][0], sy = stars[i][1], sl = stars[i][2];
-      ctx.beginPath();
-      ctx.moveTo(sx - sl, sy); ctx.lineTo(sx + sl, sy);
-      ctx.moveTo(sx, sy - sl); ctx.lineTo(sx, sy + sl);
-      ctx.stroke();
-    }
+    ctx.restore();
+  }
+}
+
+/* 三轴晶片（雪近层/霜晶纹共用）。 */
+function pc4EnvFxCrystal(ctx, x, y, r, col, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 0.8;
+  ctx.lineCap = "round";
+  for (var k = 0; k < 3; k++) {
+    var ang = k * 1.0472, dx = Math.cos(ang) * r, dy = Math.sin(ang) * r;
+    ctx.beginPath();
+    ctx.moveTo(x - dx, y - dy);
+    ctx.lineTo(x + dx, y + dy);
+    ctx.stroke();
   }
   ctx.restore();
 }
 
-/* 七类天气观感（dt>0 时推进粒子并做周期内容；dt=0 静态帧只画不推进、不闪、不漂）。 */
-function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
+/* 折线（风流线/热纹共用；替身 ctx 无 lineJoin 只影响观感不拦截）。 */
+function pc4EnvFxPoly(ctx, pts, col, width, alpha) {
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* 云簇（雨/雷/雪共用；storm=冷云）。 */
+function pc4EnvFxCloud(ctx, x, y, w, alpha, storm) {
+  var col = pc4EnvSceneCol(storm ? "env-cloud-storm" : "env-cloud");
+  if (!col) return;
+  var puffs = [[-0.22, 0, 0.26, 6], [0, -3, 0.29, 8], [0.24, 1, 0.25, 6], [0, 3, 0.47, 4]];
+  for (var i = 0; i < puffs.length; i++) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    var px = x + w * puffs[i][0], py = y + puffs[i][1], prx = w * puffs[i][2], pry = puffs[i][3];
+    if (typeof ctx.ellipse === "function") ctx.ellipse(px, py, prx, pry, 0, 0, 6.2832);
+    else ctx.arc(px, py, Math.min(prx, pry), 0, 6.2832);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* 昼夜摆件（右上角）：四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜，本地墙钟，仅装饰）。
+ * 晨/暮太阳暖色变体；夜=月牙+四星。纯静态装饰（不闪不转），静态帧与动态帧同形。 */
+function pc4EnvFxDrawDayNight(ctx, w, h, phase) {
+  if (!ctx || w <= 0 || h <= 0) return;
+  var cx = w - 21, cy = Math.min(22, h * 0.5), r = 8;
+  var i, ang;
+  ctx.save();
+  if (phase === "night") {
+    var mcol = pc4EnvSceneCol("env-moon");
+    if (!mcol) { ctx.restore(); return; }
+    pc4EnvFxSoftGlow(ctx, cx, cy, 26, mcol, 0.18);
+    /* 月牙：外弧+偏移内弧反向闭合（fill 隐式闭合，替身 ctx 无 closePath 也可画） */
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = mcol;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -1.05, 1.05, false);
+    ctx.arc(cx - 4.5, cy, r * 0.86, 0.92, -0.92, true);
+    ctx.fill();
+    var scol = pc4EnvSceneCol("env-star");
+    if (scol) {
+      ctx.globalAlpha = 0.65;
+      ctx.fillStyle = scol;
+      for (i = 0; i < 4; i++) {
+        var sx = w - 45 - i * 10, sy = 9 + (i * 7) % 15;
+        ctx.fillRect(sx, sy, 1.5, 1.5);
+      }
+    }
+  } else {
+    var col = pc4EnvSceneCol(phase === "dusk" ? "env-sun-dusk" : phase === "dawn" ? "env-sun-dawn" : "env-sun");
+    if (!col) { ctx.restore(); return; }
+    pc4EnvFxSoftGlow(ctx, cx, cy, 24, col, 0.2);
+    ctx.globalAlpha = 0.96;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    if (typeof ctx.ellipse === "function") ctx.ellipse(cx, cy, 6.5, 6.5, 0, 0, 6.2832);
+    else ctx.arc(cx, cy, 6.5, 0, 6.2832);
+    ctx.fill();
+    ctx.globalAlpha = 0.75;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (i = 0; i < 8; i++) {
+      ang = i * 0.7854;
+      ctx.moveTo(cx + 9 * Math.cos(ang), cy + 9 * Math.sin(ang));
+      ctx.lineTo(cx + 12 * Math.cos(ang), cy + 12 * Math.sin(ang));
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* 溅落/涟漪环（PE-007 事件池的 D 观感）：落地椭圆环扩散渐隐（q: 0→1 生命周期归一）。 */
+function pc4EnvFxSplashRing(ctx, x, groundY, q, col) {
+  ctx.save();
+  ctx.globalAlpha = 0.54 * (1 - q);
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (typeof ctx.ellipse === "function") ctx.ellipse(x, groundY, 2 + q * 6, 1 + q, 0, 0, 6.2832);
+  else ctx.arc(x, groundY, 2 + q * 3, 0, 6.2832);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* 雨溅落事件池步进（PE-007）：dt>0 递减寿命，静态帧冻结不推进。 */
+function pc4EnvFxStepSplashes(splashes, dt) {
+  var n = 0;
+  for (var i = splashes.length - 1; i >= 0; i--) {
+    var sp = splashes[i];
+    if (dt > 0) {
+      sp.t -= dt;
+      if (!(sp.t > 0)) { splashes.splice(i, 1); continue; }
+    }
+    n++;
+  }
+  return n;
+}
+
+/* 七类天气观感（dt>0 推进粒子与周期内容；dt=0 静态帧只画冻结相位：不闪、不漂、不升）。
+ * groundY：地面线（演员脚线；区域模式 112 高时 = h-8）。 */
+function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs, splashes) {
   if (!ctx || !cat || w <= 0 || h <= 0) return;
   var i, p, col;
+  var groundY = h - Math.max(8, Math.round(h * 0.07));
+  var span = Math.min(w - 8, 216);
+  var left = Math.max(4, (w - span) / 2);
+  var mod = function (x, n2) { return ((x % n2) + n2) % n2; };
   if (cat === "rain" || cat === "thunder") {
-    /* 雨：近/远两批（近批粗长亮）；落地短溅弧。雷雨同层雨略淡，闪电按伪随机窗闪现。 */
+    /* 雨/雷：低亮云层 + 近/远两批雨线（不同宽长透明度）+ 落地溅环/涟漪；
+     * 雷=疏雨淡线+冷云+局部枝闪（非周期独立事件，静态/reduced 不闪，不闪全屏）。 */
+    var storm = cat === "thunder";
+    pc4EnvFxCloud(ctx, left + span * 0.26, 21, span * 0.39, storm ? 0.64 : 0.35, storm);
+    pc4EnvFxCloud(ctx, left + span * 0.65, 16, span * 0.32, 0.28, storm);
+    var rcol = pc4EnvSceneCol("env-rain");
+    var scol = pc4EnvSceneCol("env-splash");
     ctx.lineCap = "round";
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
+      var prevY = p.y;
       if (dt > 0) {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        if (p.splash > 0) p.splash -= dt;
       }
-      if (p.y > h + 12) { p.y = -12; p.x = p.seed * w; if (dt > 0) p.splash = 0.3; }
+      var crossed = dt > 0 && p.near && prevY <= groundY && p.y > groundY;   // 落地横越（wrap 前，位置真实）
+      if (p.y > h + 12) { p.y = -12; p.x = p.seed * w; }
       if (p.x > w + 12) p.x = -12;
-      ctx.globalAlpha = (cat === "thunder" ? 0.22 : 0.3) * (p.near ? 1.35 : 0.7);
-      if (ctx.globalAlpha > 0.42) ctx.globalAlpha = 0.42;
-      ctx.strokeStyle = pc4EnvSceneCol("env-rain");
-      ctx.lineWidth = p.near ? 1.5 : 1;
+      ctx.globalAlpha = (storm ? 0.5 : 1) * (p.near ? 0.69 : 0.32);
+      ctx.strokeStyle = rcol;
+      ctx.lineWidth = p.near ? 1.35 : 0.7;
+      var ln = p.near ? 10 + p.seed * 6 : 5 + p.seed * 5;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x - p.vx * 0.06 * (p.near ? 1.25 : 0.8), p.y - p.len * (p.near ? 1.3 : 0.75));
+      ctx.lineTo(p.x - p.vx * 0.06 * (p.near ? 1.1 : 0.75), p.y - ln * (p.near ? 1.2 : 0.8));
       ctx.stroke();
-      /* 溅落小弧（近批且在层底才画） */
-      if (p.near && p.splash > 0 && p.y > h - 10) {
-        ctx.globalAlpha = 0.3 * (p.splash / 0.3);
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(p.x, h - 2, 2.4, 3.34, 6.1);
-        ctx.stroke();
+      if (crossed && splashes && splashes.length >= 16) splashes.shift();
+      if (crossed && splashes) splashes.push({ x: p.x, t: 0.3 });
+    }
+    if (splashes && splashes.length) {
+      pc4EnvFxStepSplashes(splashes, dt);
+      for (i = 0; i < splashes.length; i++) {
+        var sp = splashes[i];
+        if (sp.x > left - 8 && sp.x < left + span + 8) {
+          pc4EnvFxSplashRing(ctx, sp.x, groundY, 1 - sp.t / 0.3, scol || rcol);
+        }
       }
     }
-    if (cat === "thunder" && dt > 0) {
-      /* 闪电：6s 伪随机窗闪 0.18s（局部小区域，不闪全屏）；分叉锯齿+底部光晕 */
-      var tphase = (tMs / 1000 + 2.1) % 6;
-      if (tphase < 0.18) {
-        var bx = w * 0.5, by = h * 0.22;
-        var bcol = pc4EnvSceneCol("env-bolt");
-        ctx.globalAlpha = 0.16;
-        ctx.fillStyle = bcol;
-        ctx.beginPath();
-        if (typeof ctx.ellipse === "function") ctx.ellipse(bx, by + 14, 34, 16, 0, 0, 6.2832);
-        else ctx.arc(bx, by + 14, 22, 0, 6.2832);
-        ctx.fill();
-        ctx.globalAlpha = 0.9;
-        ctx.strokeStyle = bcol;
-        ctx.lineWidth = 2;
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        ctx.moveTo(bx, by);
-        ctx.lineTo(bx - 5, by + 9);
-        ctx.lineTo(bx + 1, by + 11);
-        ctx.lineTo(bx - 4, by + 21);
-        ctx.stroke();
-        /* 侧支 */
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(bx - 2, by + 10);
-        ctx.lineTo(bx + 5, by + 16);
-        ctx.stroke();
+    if (cat === "rain") {
+      /* 地面周期涟漪（≤3 道循环扩散；静态冻结相位） */
+      if (scol) {
+        var nr = Math.min(3, Math.floor(particles.length / 4));
+        for (i = 0; i < nr; i++) {
+          var xx = left + span * (0.18 + i * 0.31);
+          var q = dt > 0 ? mod(tMs * 0.0009 + i * 0.28, 1) : 0.35;
+          ctx.save();
+          ctx.globalAlpha = 0.31 * (1 - q);
+          ctx.strokeStyle = scol;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (typeof ctx.ellipse === "function") ctx.ellipse(xx, groundY + 2, 3 + q * 8, 1 + q * 2, 0, 0, 6.2832);
+          else ctx.arc(xx, groundY + 2, 3 + q * 4, 0, 6.2832);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
+    } else if (dt > 0 && tMs >= 0 && splashes && splashes.__strikeUntil > tMs) {
+      /* 非周期枝闪（实例排期；不闪全屏；局部光晕+主枝+侧枝） */
+      var bx = left + span * 0.70, by = h * 0.2;
+      pc4EnvFxSoftGlow(ctx, bx, by + 18, 24, pc4EnvSceneCol("env-bolt-core") || pc4EnvSceneCol("env-bolt"), 0.21);
+      var bcol = pc4EnvSceneCol("env-bolt-core") || pc4EnvSceneCol("env-bolt");
+      var brcol = pc4EnvSceneCol("env-bolt-branch") || bcol;
+      pc4EnvFxPoly(ctx, [[bx - 5, by], [bx + 4, by + 13], [bx - 1, by + 14], [bx + 7, by + 28], [bx + 3, by + 37]], bcol, 1.6, 0.95);
+      pc4EnvFxPoly(ctx, [[bx + 1, by + 13], [bx + 13, by + 18], [bx + 17, by + 26]], brcol, 0.8, 0.8);
     }
   } else if (cat === "snow") {
-    /* 雪：远层小点慢、近层大点带六角星芒（big），sway 摇摆 */
+    /* 雪：云层 + 近层晶片/远层小点（sway 摇摆）+ 地面装饰雪粒（静态点缀，不虚构积雪） */
+    pc4EnvFxCloud(ctx, left + span * 0.43, 19, span * 0.55, 0.23, false);
     col = pc4EnvSceneCol("env-snow");
+    var crystalCol = pc4EnvSceneCol("env-snow-crystal") || col;
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
       if (dt > 0) {
@@ -26299,88 +26436,103 @@ function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
         p.x += Math.sin(p.phase) * p.sway * dt;
       }
       if (p.y > h + 4) { p.y = -4; p.x = p.seed * w; }
-      ctx.globalAlpha = p.big ? 0.6 : 0.34;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, 6.2832);
-      ctx.fill();
-      if (p.big) {
-        ctx.globalAlpha = 0.4;
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 0.8;
-        var kr = p.r * 1.6;
+      if (p.big) pc4EnvFxCrystal(ctx, p.x, p.y, 2.8, crystalCol, 0.85);
+      else {
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.moveTo(p.x - kr, p.y); ctx.lineTo(p.x + kr, p.y);
-        ctx.moveTo(p.x, p.y - kr); ctx.lineTo(p.x, p.y + kr);
-        ctx.moveTo(p.x - kr * 0.7, p.y - kr * 0.7); ctx.lineTo(p.x + kr * 0.7, p.y + kr * 0.7);
-        ctx.moveTo(p.x - kr * 0.7, p.y + kr * 0.7); ctx.lineTo(p.x + kr * 0.7, p.y - kr * 0.7);
-        ctx.stroke();
+        ctx.arc(p.x, p.y, 0.8 + (p.r - 1) * 0.47, 0, 6.2832);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    var gcol = pc4EnvSceneCol("env-snow-ground");
+    if (gcol) {
+      for (i = 0; i < 8; i++) {
+        ctx.save();
+        ctx.globalAlpha = 0.58;
+        ctx.fillStyle = gcol;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === "function") ctx.ellipse(left + span * (i + 0.5) / 8, groundY + 1, 2 + (i % 3), 0.9, 0, 0, 6.2832);
+        else ctx.arc(left + span * (i + 0.5) / 8, groundY + 1, 2, 0, 6.2832);
+        ctx.fill();
+        ctx.restore();
       }
     }
   } else if (cat === "frost") {
-    /* 霜：四边渐弱霜环（上重下轻；替身 ctx 无 fillRect 时跳过霜环只画晶粒）+ 贴边菱形晶粒 */
+    /* 霜：贴边晶纹（上边一行+地面一行）+ 地面亮线 + 左缘斜纹；无矩形框、不落雪、静态结霜 */
     col = pc4EnvSceneCol("env-frost");
-    if (typeof ctx.fillRect === "function") {
-      var edge = Math.min(12, h * 0.28);
-      ctx.fillStyle = col;
-      ctx.globalAlpha = 0.3;
-      ctx.fillRect(0, 0, w, edge);                 /* 上边重 */
-      ctx.globalAlpha = 0.2;
-      ctx.fillRect(0, h - edge * 0.6, w, edge * 0.6);   /* 下边轻 */
-      ctx.fillRect(0, 0, edge * 0.7, h);           /* 左 */
-      ctx.fillRect(w - edge * 0.7, 0, edge * 0.7, h);   /* 右 */
-    }
+    var fcol = pc4EnvSceneCol("env-frost-line") || col;
+    var ecol = pc4EnvSceneCol("env-frost-edge") || col;
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
-      ctx.globalAlpha = 0.5;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y - p.r);
-      ctx.lineTo(p.x + p.r * 0.7, p.y);
-      ctx.lineTo(p.x, p.y + p.r);
-      ctx.lineTo(p.x - p.r * 0.7, p.y);
-      ctx.fill();   /* fill 隐式闭合（替身 ctx 无 closePath） */
+      var topRow = i % 3 === 0;
+      var fy = topRow ? h * 0.12 + (p.seed * h * 0.1) : groundY - 2 - ((p.seed * 97) % 1) * 4;
+      pc4EnvFxCrystal(ctx, p.x, fy, 2 + ((p.seed * 61) % 1) * 3, col, 0.58 + ((p.seed * 23) % 1) * 0.25);
+    }
+    pc4EnvFxPoly(ctx, [[left, groundY], [left + span, groundY]], fcol, 1.3, 0.48);
+    for (i = 0; i < 5; i++) {
+      pc4EnvFxPoly(ctx, [[left + i * 3, groundY - 11 - i], [left + 9 + i * 3, groundY - 3]], ecol, 0.65, 0.31);
     }
   } else if (cat === "fog") {
-    /* 三条水平雾带（左右渐隐椭圆），动态帧极慢漂移；静态帧固定相位 */
-    col = pc4EnvSceneCol("env-fog");
+    /* 雾：2–3 层柔边半透明带（径向渐隐；替身回退三层同心椭圆），动态帧极慢漂移 */
+    col = pc4EnvSceneCol("env-fog-band") || pc4EnvSceneCol("env-fog");
     for (i = 0; i < 3; i++) {
       var drift = dt > 0 ? Math.sin(tMs * 0.00008 + i * 2.1) * w * 0.03 : 0;
-      var fx = w * (0.22 + 0.28 * i) + drift;
-      var fy = h * (0.45 + 0.14 * i);
-      ctx.globalAlpha = 0.15 + i * 0.02;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, w * 0.24, h * 0.1, 0, 0, 6.2832);
-      else ctx.arc(fx, fy, h * 0.09, 0, 6.2832);
-      ctx.fill();
+      var fx = left + span / 2 + (i - 1) * 6 + drift;
+      var fy = h * (0.35 + 0.16 * i);
+      var rx = span * 0.49, ry = Math.max(6, h * 0.13);
+      var aBase = i === 2 ? 0.29 : 0.2;
+      if (typeof ctx.createRadialGradient === "function") {
+        try {
+          ctx.save();
+          ctx.translate(fx, fy);
+          if (typeof ctx.scale === "function") ctx.scale(rx / ry, 1);
+          var gg = ctx.createRadialGradient(0, 0, 0, 0, 0, ry);
+          var colA = col.length === 7 && col.charAt(0) === "#" ? col + "cc" : col;
+          var colB = col.length === 7 && col.charAt(0) === "#" ? col + "00" : col;
+          gg.addColorStop(0, colA);
+          gg.addColorStop(0.55, col.length === 7 && col.charAt(0) === "#" ? col + "55" : col);
+          gg.addColorStop(1, colB);
+          ctx.globalAlpha = aBase;
+          ctx.fillStyle = gg;
+          ctx.beginPath();
+          ctx.arc(0, 0, ry, 0, 6.2832);
+          ctx.fill();
+          ctx.restore();
+          continue;
+        } catch (eF) { /* 落回同心椭圆 */ }
+      }
+      var ringsF = [[1, aBase * 0.35], [0.6, aBase * 0.6], [0.3, aBase]];
+      for (var kF = 0; kF < 3; kF++) {
+        ctx.save();
+        ctx.globalAlpha = ringsF[kF][1];
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, rx * ringsF[kF][0], ry * ringsF[kF][0], 0, 0, 6.2832);
+        else ctx.arc(fx, fy, ry * ringsF[kF][0], 0, 6.2832);
+        ctx.fill();
+        ctx.restore();
+      }
     }
   } else if (cat === "heat") {
-    /* 热浪：下半区双层细波纹 + 缓慢上升小气泡（升顶渐隐循环） */
-    col = pc4EnvSceneCol("env-heat");
+    /* 热：局部暖光 + 稀疏上行热纹（细波纹折线，升顶循环；静态冻结） */
+    col = pc4EnvSceneCol("env-heat-glow") || pc4EnvSceneCol("env-heat");
+    var wispCol = pc4EnvSceneCol("env-heat-wisp") || col;
+    pc4EnvFxSoftGlow(ctx, w * 0.51, groundY - h * 0.16, Math.max(28, h * 0.55), col, 0.24);
+    var wc = pc4EnvSceneCol("env-heat");
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
       if (dt > 0) p.phase += dt * 2.4;
-      ctx.globalAlpha = 0.18;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.base);
-      ctx.quadraticCurveTo(p.x + 8, p.base - p.amp, p.x + 16, p.base);
-      ctx.quadraticCurveTo(p.x + 24, p.base + p.amp * (0.5 + 0.5 * Math.sin(p.phase)), p.x + 32, p.base);
-      ctx.stroke();
-      /* 上升气泡 */
-      var cycle = ((dt > 0 ? tMs * 0.012 : 0) + p.rise) % 30;
-      var byy = p.base - 4 - cycle;
-      ctx.globalAlpha = 0.26 * (1 - cycle / 30);
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(p.x + 6 + Math.sin(p.phase) * 3, byy, 1.4, 0, 6.2832);
-      ctx.fill();
+      var wy = groundY - mod((dt > 0 ? tMs * 0.008 : 0) + p.rise, Math.max(20, h * 0.42));
+      var wob = Math.sin(p.phase) * 1.5;
+      pc4EnvFxPoly(ctx, [[p.x, wy + 9], [p.x - 2, wy + 5], [p.x + 2 + wob * 0.4, wy], [p.x - 1 + wob, wy - 5]], wispCol, 0.85, 0.32 + ((p.seed * 41) % 1) * 0.16);
     }
   } else if (cat === "wind") {
-    /* 风：两层弧形流线（quadratic 上扬）+ 旋转小叶（椭圆自转） */
-    col = pc4EnvSceneCol("env-wind");
+    /* 风：远近方向一致的轻柔流线（四点折线）+ 少数自转装饰叶片（不表示真实风向） */
+    var lcol = pc4EnvSceneCol("env-wind-line") || pc4EnvSceneCol("env-wind");
+    var leafCol = pc4EnvSceneCol("env-leaf");
     ctx.lineCap = "round";
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
@@ -26389,29 +26541,27 @@ function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
         p.phase += dt * 3;
       }
       if (p.x > w + 20) { p.x = -20; p.y = p.seed * h; }
-      ctx.globalAlpha = i % 2 === 0 ? 0.32 : 0.18;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = i % 2 === 0 ? 1.4 : 1;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.quadraticCurveTo(p.x - p.len * 0.5, p.y - 3, p.x - p.len, p.y - 1);
-      ctx.stroke();
-      if (p.leaf) {
-        ctx.globalAlpha = 0.5;
-        ctx.fillStyle = pc4EnvSceneCol("env-leaf");
+      pc4EnvFxPoly(ctx, [[p.x - 12, p.y + 2], [p.x - 5, p.y], [p.x + 5, p.y], [p.x + 10, p.y - 2]], lcol, 0.8 + ((p.seed * 13) % 1) * 0.5, 0.3 + ((p.seed * 7) % 1) * 0.21);
+      if (p.leaf && leafCol) {
         if (typeof ctx.translate === "function" && typeof ctx.rotate === "function") {
           ctx.save();
-          ctx.translate(p.x - p.len * 0.5, p.y + 2);
+          ctx.translate(p.x, p.y);
           ctx.rotate(Math.sin(p.phase) * 0.9);
+          ctx.globalAlpha = 0.8;
+          ctx.fillStyle = leafCol;
           ctx.beginPath();
-          if (typeof ctx.ellipse === "function") ctx.ellipse(0, 0, 2.6, 1.1, 0, 0, 6.2832);
-          else ctx.arc(0, 0, 1.8, 0, 6.2832);
+          if (typeof ctx.ellipse === "function") ctx.ellipse(0, 0, 3.4, 1.5, 0, 0, 6.2832);
+          else ctx.arc(0, 0, 2, 0, 6.2832);
           ctx.fill();
           ctx.restore();
         } else {   /* 替身 ctx 无变换：退化画圆点叶 */
+          ctx.save();
+          ctx.globalAlpha = 0.8;
+          ctx.fillStyle = leafCol;
           ctx.beginPath();
-          ctx.arc(p.x - p.len * 0.5, p.y + 2, 1.8, 0, 6.2832);
+          ctx.arc(p.x, p.y, 2, 0, 6.2832);
           ctx.fill();
+          ctx.restore();
         }
       }
     }
@@ -26455,6 +26605,8 @@ function pc4CreateEnvFx(opts) {
   var needsStaticRepaint = false;
 
   var geo = { w: 0, h: 0, dpr: 1 };
+  var regionX = 0, regionY = 0;  // 区域模式原点（stage 本地 CSS px；自由停放舞台由持方按演员锚点下发）
+  var regionMode = false;        // 区域模式：几何由 setRegion 权威下发，宿主 RO 不再覆盖（QA-修复：RO 竞态把整舞台 backing 塞回区域 CSS 盒 → 太阳等被非均匀拉伸）
   var state = {
     view: null,
     scope: "off",
@@ -26470,8 +26622,22 @@ function pc4CreateEnvFx(opts) {
   var degradedSince = 0;
   var longStreak = 0;
   var lastPaint = 0;
-  var lastDnBucket = -1;         // 上帧昼夜桶（1=昼 0=夜 -1=未画/关闭）：update 值比较的钟控分量
+  var nextPaintAt = 0;           // PE-020：下一帧期限（漂移校正调度）
+  var strikeNextAt = 0;          // PE-026：下一次雷闪时刻（非周期：4.35s~13s 随机间隔，dt 推进）
+  var strikeUntil = 0;           // 当前闪窗结束时刻（0.5s）
+  var lastDnBucket = "";         // 上帧昼夜时相（""=未画/关闭）：update 值比较的钟控分量
   var particles = [];
+  var builtKey = null;          // 构建键 "类:数"（PE-005）：等数量换类不复用旧 schema；同类同键不重建
+  var viewSig = "";             // 语义签名（PE-009）：快照按值域比较，不用对象引用等价
+  var splashes = [];            // 雨溅落事件池（有界 ≤16，PE-007）
+
+  /* 快照语义签名：只取渲染/资格相关值域（身份、纪元、类目来源、新鲜度来源）。
+   * 缺对象回 ""；与引用比较解耦——同值新对象不重画，新值同对象必重画。 */
+  function viewSigOf(v) {
+    if (!v || typeof v !== "object") return "";
+    return [v.placeId, v.placeEpoch, v.weatherCode, v.temperatureC, v.apparentC,
+      v.windKph, v.humidityPercent, v.stale === true, v.expiresAt, v.fetchedAt].join("|");
+  }
 
   /* ---------- 计划与资格 ---------- */
 
@@ -26500,12 +26666,19 @@ function pc4CreateEnvFx(opts) {
   }
 
   function rebuildParticles() {
+    builtKey = (category || "") + ":" + pc4EnvFxExpectedCount(category, particleBudget());
     particles = pc4EnvFxBuildParticles(category, geo.w, geo.h, particleBudget(), rng);
+    splashes = [];   // 场景重建 = 旧溅落事件一并作废（落点属于旧几何）
+    if (category === "thunder") {
+      strikeUntil = 0;
+      strikeNextAt = now() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
+    }
   }
 
   function rebuildParticlesIfNeeded() {
     var want = expectedParticleCount(category, particleBudget());
-    if (particles.length !== want) rebuildParticles();
+    var key = (category || "") + ":" + want;
+    if (particles.length !== want || builtKey !== key) rebuildParticles();
   }
 
   /* ---------- 几何（缓存；只在挂载/resize 时读，帧内绝不读布局） ---------- */
@@ -26518,6 +26691,13 @@ function pc4CreateEnvFx(opts) {
     d = Math.min(d, B.dprMax);
     if (w > 0 && h > 0 && w * h * d * d > B.backingPixelsMax) {
       d = Math.sqrt(B.backingPixelsMax / (w * h));   // 不设下限：极端大宿主仍保 ≤2M backing
+    }
+    if (w === geo.w && h === geo.h && d === geo.dpr) return;   // 同值 resize：零 backing 写入、零重建（PE-010）
+    if (!(w > 0 && h > 0)) {   // 零几何：不写 backing、不重建粒子；真实尺寸由下次 RO/update 拉起
+      geo = { w: 0, h: 0, dpr: d };
+      particles = [];
+      splashes = [];
+      return;
     }
     geo = { w: w, h: h, dpr: d };
     if (canvas) {
@@ -26537,41 +26717,49 @@ function pc4CreateEnvFx(opts) {
 
   function onResize(entries) {
     if (disposed || !mounted) return;
+    if (regionMode) return;   // 区域模式：几何权威在 setRegion（演员锚点每拍下发），宿主 RO 尺寸不覆盖
     var rect = null;
     if (entries && entries.length && entries[0] && entries[0].contentRect) rect = entries[0].contentRect;
     if (rect) applyGeometry(rect.width, rect.height);
     else measureFromHost();
     if (parkedForHidden || effectiveHidden()) return;
     if (!recomputePlan()) { clearLayer(); return; }
-    /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子）；恒静态 schedule 自行空转 */
-    paint(now(), degraded || staticPermanent);
+    /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子） */
+    var rn = now();
+    paint(rn, degraded || staticPermanent);
+    nextPaintAt = rn + frameInterval();
     schedule();
   }
 
   /* ---------- 绘制 ---------- */
 
-  /* 昼夜桶（6:00/18:00 翻转）：drawDayNight 与 update 的值比较共用同一取值，钟不可得按正午。 */
-  function dnBucketNow() {
+  /* 昼夜时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜；本地墙钟，仅装饰不冒充天文）。
+   * drawDayNight 与 update 的值比较共用同一取值；钟不可得按正午。 */
+  function dnPhaseNow() {
     var hr = 12;
     try { hr = new Date(now()).getHours(); } catch (e) { /* 钟不可得按正午 */ }
-    return hr >= 6 && hr < 18 ? 1 : 0;
+    if (hr >= 6 && hr < 9) return "dawn";
+    if (hr >= 9 && hr < 17) return "day";
+    if (hr >= 17 && hr < 19) return "dusk";
+    return "night";
   }
 
   function drawDayNight() {
     if (!ctx || state.dayNight !== true || geo.w <= 0) return;
-    var isDay = dnBucketNow() === 1;
-    lastDnBucket = isDay ? 1 : 0;
-    pc4EnvFxDrawDayNight(ctx, geo.w, geo.h, isDay);
+    var ph = dnPhaseNow();
+    lastDnBucket = ph;
+    pc4EnvFxDrawDayNight(ctx, geo.w, geo.h, ph);
   }
 
   function drawCategory(dt, tMs) {
     if (!ctx || !category) return;
     /* tMs 由 paint 传入（不在此调 now()：时间桩序列的消耗次数是测试合同的一部分） */
-    pc4EnvFxDrawCategory(ctx, geo.w, geo.h, category, particles, dt, typeof tMs === "number" ? tMs : 0);
+    pc4EnvFxDrawCategory(ctx, geo.w, geo.h, category, particles, dt, typeof tMs === "number" ? tMs : 0, splashes);
   }
 
   function paint(n, staticFrame) {
     if (disposed || !mounted || !canvas || !ctx) return;
+    if (geo.w <= 0 || geo.h <= 0) return;   // 零几何：零可见面积零成本（不清旧 backing、不画、不测长帧）
     var t0 = n;
     if (ctx.setTransform) {
       try { ctx.setTransform(geo.dpr, 0, 0, geo.dpr, 0, 0); } catch (e) { /* 替身无变换也不拦 */ }
@@ -26579,6 +26767,14 @@ function pc4CreateEnvFx(opts) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     /* F-P2④：静态帧 dt 恒 0——reduced-motion/降级的补帧不推进粒子（逐拍 update 不得把静态层动画化） */
     var dt = !staticFrame && lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
+    if (dt > 0 && category === "thunder") {
+      /* PE-026 非周期雷闪排期：只随动态帧推进；间隔 4.35s~13.05s 随机，闪窗 0.5s */
+      if (n >= strikeNextAt) {
+        strikeUntil = n + 500;
+        strikeNextAt = n + 4350 + rng() * 8700;
+      }
+    }
+    if (splashes) splashes.__strikeUntil = strikeUntil;
     drawDayNight();
     drawCategory(dt, n);
     lastPaint = n;
@@ -26606,12 +26802,17 @@ function pc4CreateEnvFx(opts) {
 
   /* ---------- 循环（rAF 自调度；隐藏/无场景即停车，绝不空转） ---------- */
 
+  function frameInterval() {
+    return 1000 / (tier === "work" ? B.fpsWork : B.fpsIdle);
+  }
+
   function schedule() {
     if (disposed || !mounted || rafHandle !== null || parkedForHidden) return;
     if (staticPermanent) return;   // 恒静态：不进循环
     /* D7 硬门「关天气动态循环 0」：昼夜摆件是静态装饰（小时粒度才变），无天气类目即不进循环——
      * 重画只发生在 mount/update/resize/持方整点刷新（05-pixel-mascot 总拍 hourly 检查）。 */
     if (!category) return;
+    if (geo.w <= 0 || geo.h <= 0) return;   // 零几何不空转：真实尺寸由 onResize/update 拉起
     rafHandle = raf(tick);
   }
 
@@ -26632,16 +26833,25 @@ function pc4CreateEnvFx(opts) {
       return;
     }
     if (degraded) {
+      /* PE-019：降级静态无 rAF 巡检——30s 迟滞恢复由持方既有拍（update）驱动；
+       * 若恢复点恰有在途帧，就地补一次动态帧后停车。 */
       if (n - degradedSince >= B.staticRecoverMs) {
-        degraded = false;          // 稳定 30s 迟滞恢复（防振荡）
+        degraded = false;
         lastPaint = 0;
-        paint(n);                  // 恢复首帧走动态路径；longStreak 由 paint 按帧耗重记（F-P2③）
+        nextPaintAt = n;
+        paint(n);
+        schedule();
       }
-      schedule();                  // 降级巡检：只比时间戳，不重画
       return;
     }
-    var iv = Math.ceil(1000 / (tier === "work" ? B.fpsWork : B.fpsIdle));
-    if (n - lastPaint >= iv) paint(n);
+    /* PE-020：漂移校正期限调度（nextPaintAt 累计），替代 ceil 单阈值——
+     * 60Hz 下 30fps 目标实得 ~30fps（旧 ceil(34ms) 只得 20）；落后超半帧只回半帧间隔防 burst。 */
+    if (n >= nextPaintAt) {
+      paint(n);
+      var iv = frameInterval();
+      nextPaintAt = Math.max(nextPaintAt + iv, n - iv / 2);
+      if (degraded) return;   // 本帧触发降级（3 连长帧）：循环停车，恢复走持方拍（PE-019）
+    }
     schedule();
   }
 
@@ -26676,7 +26886,9 @@ function pc4CreateEnvFx(opts) {
     mounted = true;
     recomputePlan();
     rebuildParticles();
-    paint(now(), degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
+    var mn = now();
+    paint(mn, degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
+    nextPaintAt = mn + frameInterval();
     schedule();
     return { ok: true };
   }
@@ -26688,13 +26900,19 @@ function pc4CreateEnvFx(opts) {
      * 不置 changed。dayNight 开着时把昼夜桶（6:00/18:00 翻转）并进比较：钟控内容变化也是
      * 真变化，下面的「无变化不重画」才不冻结摆件。 */
     var changed = false, nv;
-    if ("view" in s) { nv = s.view || null; if (nv !== state.view) changed = true; state.view = nv; }
+    if ("view" in s) {
+      nv = s.view || null;
+      var ns = viewSigOf(nv);
+      if (ns !== viewSig) changed = true;   // PE-009：语义同值（不同引用）不重画；值变（含新 expiresAt/fetchedAt）必重画
+      state.view = nv;
+      viewSig = ns;
+    }
     if ("scope" in s) { nv = s.scope === "local" || s.scope === "window" ? s.scope : "off"; if (nv !== state.scope) changed = true; state.scope = nv; }
     if ("dayNight" in s) { nv = s.dayNight === true; if (nv !== state.dayNight) changed = true; state.dayNight = nv; }
     if ("busy" in s) { nv = s.busy === true; if (nv !== state.busy) changed = true; state.busy = nv; }
     if ("reduceMotion" in s) { nv = s.reduceMotion === true; if (nv !== state.reduceMotion) changed = true; state.reduceMotion = nv; }
     if ("hidden" in s) { nv = s.hidden === true; if (nv !== state.hidden) changed = true; state.hidden = nv; }
-    if (state.dayNight === true && lastDnBucket >= 0 && dnBucketNow() !== lastDnBucket) changed = true;
+    if (state.dayNight === true && lastDnBucket !== "" && dnPhaseNow() !== lastDnBucket) changed = true;
     staticPermanent = state.reduceMotion;
     needsStaticRepaint = staticPermanent;
     /* F-P2③：longStreak 清零只随真实动态帧推进（paint 内测量路径），update 入口一律不清——
@@ -26713,15 +26931,109 @@ function pc4CreateEnvFx(opts) {
       if (changed || wasParked) paint(now(), true);
       return status();
     }
-    /* F-P2①②：降级期 update 只补静态帧（dt=0，不推进粒子、不计长帧），同值总拍只保巡检；
-     * 动态恢复仍由 tick 的 30s 迟滞判定 */
+    /* PE-019：降级期 update 只补静态帧（dt=0），动态恢复由既有拍的 30s 迟滞判定在此驱动；
+     * 降级期循环已停车（无 rAF 巡检），恢复拍就地补动态帧并重新武装。 */
     if (degraded) {
-      if (changed || wasParked) paint(now(), true);
-      schedule();
+      var dn = now();
+      if (dn - degradedSince >= B.staticRecoverMs) {
+        degraded = false;
+        lastPaint = 0;
+        nextPaintAt = dn;
+        paint(dn);
+        schedule();
+        return status();
+      }
+      if (changed || wasParked) paint(dn, true);
       return status();
     }
     if (!changed && !wasParked) { schedule(); return status(); }   // 同值总拍：循环保活即可，不重复帧
-    paint(now());
+    var pn = now();
+    paint(pn);
+    nextPaintAt = pn + frameInterval();
+    schedule();
+    return status();
+  }
+
+  /* 换宿主复用（P1 复用 owner）：canvas 迁挂新宿主 + 重挂 observer + 重量测；槽位归属不变。
+   * 失败（宿主非法/迁挂异常）回 {ok:false}——调用方走既有 dispose+重建链。 */
+  function reattach(hostEl) {
+    if (disposed) return { ok: false, reason: "disposed" };
+    if (!mounted) return { ok: false, reason: "not-mounted" };
+    if (!hostEl || typeof hostEl.appendChild !== "function") return { ok: false, reason: "invalid-host" };
+    if (host === hostEl) return { ok: true };
+    if (canvas && host && typeof host.removeChild === "function") {
+      try { host.removeChild(canvas); } catch (e0) { /* 旧宿主已摘 */ }
+    }
+    host = hostEl;
+    try { host.appendChild(canvas); } catch (e1) { return { ok: false, reason: "adopt-failed" }; }
+    if (observer) {
+      if (typeof observer.disconnect === "function") { try { observer.disconnect(); } catch (e2) { } }
+      if (typeof observer.observe === "function") { try { observer.observe(hostEl); } catch (e3) { } }
+    }
+    regionMode = false;
+    regionX = 0;
+    regionY = 0;
+    if (canvas && canvas.style) {   // 回默认铺满模式（区域模式由 setRegion 重新下发）
+      canvas.style.left = "0";
+      canvas.style.top = "0";
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+    }
+    measureFromHost();
+    return { ok: true };
+  }
+
+  /* 复位为铺满模式（window 作用域/整舞台层）：清区域偏移并按宿主重量测。 */
+  function clearRegion() {
+    if (disposed || !mounted) return status();
+    if (!regionMode && regionX === 0 && regionY === 0) return status();
+    regionMode = false;
+    regionX = 0;
+    regionY = 0;
+    if (canvas && canvas.style) {
+      canvas.style.left = "0";
+      canvas.style.top = "0";
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+    }
+    measureFromHost();
+    if (parkedForHidden || effectiveHidden()) return status();
+    if (!recomputePlan()) { clearLayer(); return status(); }
+    if (geo.w <= 0 || geo.h <= 0) return status();
+    var n = now();
+    paint(n, degraded || staticPermanent);
+    nextPaintAt = n + frameInterval();
+    schedule();
+    return status();
+  }
+
+  /* 区域模式（PE-014/PE-016）：持方（自由停放舞台）按演员锚点下发有限区域（stage 本地 CSS px）。
+   * 同尺寸移动只改 canvas 偏移（零 backing 写入、零粒子重建）；尺寸变化走 applyGeometry（同值零写入）。
+   * region=null/零面积 → 零几何停车。 */
+  function setRegion(r) {
+    if (disposed || !mounted) return status();
+    var x = Math.max(0, Math.floor(Number(r && r.x) || 0));
+    var y = Math.max(0, Math.floor(Number(r && r.y) || 0));
+    var w = Math.max(0, Math.floor(Number(r && r.w) || 0));
+    var h = Math.max(0, Math.floor(Number(r && r.h) || 0));
+    if (w === geo.w && h === geo.h && x === regionX && y === regionY && regionMode) return status();
+    var movedOnly = (w === geo.w && h === geo.h);
+    regionMode = true;
+    applyGeometry(w, h);
+    regionX = x;
+    regionY = y;
+    if (canvas && canvas.style) {
+      canvas.style.left = x + "px";
+      canvas.style.top = y + "px";
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+    }
+    if (parkedForHidden || effectiveHidden()) return status();
+    if (!recomputePlan()) { clearLayer(); return status(); }
+    if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
+    var n = now();
+    paint(n, degraded || staticPermanent);
+    nextPaintAt = n + frameInterval();
     schedule();
     return status();
   }
@@ -26739,6 +27051,7 @@ function pc4CreateEnvFx(opts) {
     ctx = null;
     host = null;
     particles = [];
+    splashes = [];
     if (PC4_ENV_FX_SLOT.holder === self) PC4_ENV_FX_SLOT.holder = null;
   }
 
@@ -26756,12 +27069,16 @@ function pc4CreateEnvFx(opts) {
       backingPixels: canvas ? canvas.width * canvas.height : 0,
       static: degraded || staticPermanent,
       parked: parkedForHidden,
-      armed: rafHandle !== null
+      armed: rafHandle !== null,
+      strikeIn: category === "thunder" && strikeUntil > now()   // 只读诊断（PE-026 非周期性观测面）
     };
   }
 
   return {
     mount: mount,
+    reattach: reattach,
+    setRegion: setRegion,
+    clearRegion: clearRegion,
     update: update,
     dispose: dispose,
     status: status
@@ -27209,6 +27526,7 @@ var zuPetEnv = (function () {
   function prevStop() {
     var pv = st.prev;
     st.prev = null;
+    prevDisarmVisibility();
     if (pv && pv.raf !== 0 && typeof cancelAnimationFrame === "function") {
       try { cancelAnimationFrame(pv.raf); } catch (e) { }
     }
@@ -27240,7 +27558,9 @@ var zuPetEnv = (function () {
     }
     var hint = root.querySelector(".zu-pe4-prev-mode");
     if (hint) {
-      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume") : t("自动轮播", "Auto rotating");
+      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume")
+        : (prevReduceMotion() ? t("已按减少动态暂停轮播，点上方场景可固定查看", "Rotation paused for reduced motion — pick a scene above to pin it")
+        : t("自动轮播", "Auto rotating"));
       if (hint.textContent !== txt) hint.textContent = txt;
     }
   }
@@ -27272,8 +27592,9 @@ var zuPetEnv = (function () {
     pv.canvas.style.height = h + "px";
     pv.w = w; pv.h = h;
     var demo = prevDemoOf(pv.idx);
+    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021：与正式层同规则（thunder 减半/heat 8/frost 16/fog 0）
     pv.particles = demo.id === "daynight" ? [] :
-      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, 24, Math.random) : []);
+      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, want, Math.random) : []);
   }
   function prevPaintFrame(pv, dt, ts) {
     var ctx = pv.ctx;
@@ -27299,24 +27620,48 @@ var zuPetEnv = (function () {
     var gone = false;
     try { gone = pv.canvas.offsetParent == null; } catch (e) { }          // 面板 hidden：保活不画
     if (typeof document !== "undefined" && document.hidden === true) gone = true;
-    if (!gone) {
-      if (!pv.since) pv.since = ts;
-      if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
-      if (pv.hold < 0 && ts - pv.since >= 2800) {   // 轮播换页（rAF 时间戳驱动，零定时器）
-        pv.since = ts;
-        pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
-        pv.lastPaint = 0;
-        prevCaption();
-        prevMeasure(pv, true);
-      }
-      var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
-      if (!throttle) {
-        var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
-        prevPaintFrame(pv, dt, ts);
-        pv.lastPaint = ts;
-      }
+    if (gone) {
+      /* P1 预览停车：不可见不再每帧空转 rearm；恢复由 visibilitychange（页隐藏解除）或面板重开
+       * （mountHub→prevStart）拉起。面板 display:none 但页面可见的场景不自动续（无事件源），由重开路径负责。 */
+      prevArmVisibility();
+      return;
+    }
+    if (!pv.since) pv.since = ts;
+    if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
+    if (pv.hold < 0 && !prevReduceMotion() && ts - pv.since >= 2800) {   // PE-018：reduce 暂停自动轮播（手动点选仍可固定/切换）
+      pv.since = ts;
+      pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
+      pv.lastPaint = 0;
+      prevCaption();
+      prevMeasure(pv, true);
+    }
+    var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
+    if (!throttle) {
+      var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
+      prevPaintFrame(pv, dt, ts);
+      pv.lastPaint = ts;
     }
     if (typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
+  }
+  /* 页隐藏解除拉起（P1 预览停车配套）：只在登记过且当前可见时续一帧。 */
+  function prevArmVisibility() {
+    if (st.prevVisArm || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    st.prevVisArm = true;
+    document.addEventListener("visibilitychange", prevVisResume);
+  }
+  function prevDisarmVisibility() {
+    if (st.prevVisArm && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", prevVisResume);
+    }
+    st.prevVisArm = false;
+  }
+  function prevVisResume() {
+    if (typeof document !== "undefined" && document.hidden === true) return;
+    prevDisarmVisibility();
+    var pv = st.prev;
+    if (!pv || st.disposed || !st.root || st.root.parentNode == null) return;
+    try { if (pv.canvas.offsetParent == null) return; } catch (e) { }
+    if (pv.raf === 0 && typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
   }
   function prevStart() {
     prevStop();
@@ -32491,7 +32836,8 @@ var zuPetCompanion = (function () {
   var zuMascotEnvFxHost = null;        // 当前挂载宿主舞台（free↔composer 切换时换宿主重建）
   var zuMascotEnvFxRetryAt = 0;        // 挂载失败（layer-busy 等）的 1s 重试节流
   var zuMascotEnvFxWx = null;          // F-P1-1：最近一次 weather-get 快照（env-fx 的 view 喂入源；D4 snapshot 形状）
-  var zuMascotEnvFxWxCity = null;      // 快照对应城市（换城/撤权即弃，防旧城天气入画）
+  var zuMascotEnvFxWxCity = null;      // 快照对应城市对象/名（换城/撤权即弃，防旧城天气入画）
+  var zuMascotEnvFxWxPlaceKey = null;  // PE-011：快照对应地点身份键（placeId 优先，字符串城市兜底；同名换点即弃）
   var zuMascotEnvFxWxAttemptAt = 0;    // 上次 weather-get 发起时刻（到期前 60s 内或失败后 60s 节流）
   var zuMascotFact = { };              // petKey → { el, until }（事实气泡；每 petKey 至多一颗，拍内到期摘除）
   var ZU_MASCOT_PC4_SLP_PHASES = ["awake", "doze", "enter", "loop", "exit"];   // contracts/state-machine.json 词表镜像
@@ -34260,7 +34606,7 @@ var zuPetCompanion = (function () {
     rec.targetLeft = rec.targetRight = rec.dockLeft = rec.dockRight = null;
     rec.dockSeen = false; rec.dockN = 0;   // v705 重铺＝新演员集新自举（与 dock 重映射注释的「舞台重建」口径一致）
     rec.liftCheckAt = 0;
-    zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走环境层画布，dispose 让下一拍换宿主重建
+    if (zuMascotEnvFx && zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走本舞台的环境层画布；只清本舞台拥有的层（P1 复用 owner：不殃及挂在他舞台的层，下一拍 EnvFxSync reattach 补挂）
     rec.stage.innerHTML = "";
     // placement:"free" 时全部启用键迁往窗口级舞台，composer 舞台保持空壳（切回即恢复，§9.5）
     var list = rec.isFree ? [] : (zuMascotPlacement() === "free" ? [] : zuMascotActiveList());
@@ -35548,10 +35894,14 @@ var zuPetCompanion = (function () {
     } catch (eWv) { envWx = null; }
     var scope = envWx && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
     var feedable = !!(scope !== "off" && envWx && envWx.consent === true && envWx.city);
+    /* PE-011 地点身份键：placeId（对象城市）或城市名（字符串兜底，测试桩/旧视图形状）。 */
+    var placeKey = typeof envWx === "object" && envWx && envWx.city && typeof envWx.city === "object"
+      ? String(envWx.city.placeId || "") : String(envWx && envWx.city ? envWx.city : "");
     var n = Date.now();
-    if (!feedable || envWx.city !== zuMascotEnvFxWxCity) {
-      zuMascotEnvFxWx = null;            // 撤权/清城/换城：缓存即弃（重新可喂时按节流窗重取）
+    if (!feedable || envWx.city !== zuMascotEnvFxWxCity || placeKey !== zuMascotEnvFxWxPlaceKey) {
+      zuMascotEnvFxWx = null;            // 撤权/清城/换城/换点（含同名不同 placeId）：缓存即弃（重新可喂时按节流窗重取）
       zuMascotEnvFxWxCity = null;
+      zuMascotEnvFxWxPlaceKey = null;
     }
     if (feedable && typeof zuPetClient !== "undefined" && zuPetClient &&
         typeof zuPetClient.pc4WeatherGet === "function" &&
@@ -35561,7 +35911,23 @@ var zuPetCompanion = (function () {
       try {
         zuPetClient.pc4WeatherGet({ consent: true, city: envWx.city }, function (r) {
           var s = r && r.ok === true && r.snapshot && typeof r.snapshot === "object" ? r.snapshot : null;
-          if (s) { zuMascotEnvFxWx = s; zuMascotEnvFxWxCity = envWx.city; }   // 失败保留旧值到自然过期，60s 后由下一拍重试
+          if (!s) return;
+          /* PE-011 迟到回包守卫：回执落地时重读当前配置——发起时的地点已不是当前地点
+           * （换城/同名换点/撤权/清城后到达）一律弃，不喂不缓存；回执纪元与快照纪元不一致也弃。 */
+          var cur = null;
+          try {
+            var curV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
+            cur = curV && curV.environment && curV.environment.weather ? curV.environment.weather.city : null;
+          } catch (eCur) { cur = null; }
+          var reqPid = envWx.city && typeof envWx.city === "object" ? String(envWx.city.placeId || "") : String(envWx.city || "");
+          var curPid = cur && typeof cur === "object" ? String(cur.placeId || "") : String(cur || "");
+          if (curPid !== reqPid) return;
+          var repEpoch = r && typeof r.placeEpoch === "number" ? r.placeEpoch : null;
+          var snapEpoch = typeof s.placeEpoch === "number" ? s.placeEpoch : null;
+          if (repEpoch !== null && snapEpoch !== null && repEpoch !== snapEpoch) return;
+          zuMascotEnvFxWx = s;
+          zuMascotEnvFxWxCity = envWx.city;
+          zuMascotEnvFxWxPlaceKey = placeKey;
         });
       } catch (eWg) { }
     }
@@ -35571,10 +35937,47 @@ var zuPetCompanion = (function () {
     return { view: feedable && fresh ? zuMascotEnvFxWx : null, scope: scope };
   }
 
+  /* PE-014：自由停放舞台的环境区域——按演员锚点（actor.x/y/w/boxH 缓存，零布局读）计算有限
+   * 区域（参考 216×112 CSS px：中心 ±108、地面线上 104/下 4）。多演员取并集（单层单画布）；
+   * 无有效演员几何回 null（env 层停车，不撑全窗）。 */
+  function zuMascotEnvFxRegion(rec) {
+    if (!rec || !rec.actors || !rec.actors.length) return null;
+    var RW = 216, RH = 112;
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
+    for (var i = 0; i < rec.actors.length; i++) {
+      var a = rec.actors[i];
+      if (!a || typeof a.x !== "number" || !isFinite(a.x) || typeof a.y !== "number" || !isFinite(a.y)) return null;
+      var w = (typeof a.w === "number" && a.w > 0 && isFinite(a.w)) ? a.w : 48;
+      var h = (typeof a.boxH === "number" && a.boxH > 0 && isFinite(a.boxH)) ? a.boxH : 56;
+      var cx = a.x + w / 2, gy = a.y + h;
+      var rx0 = Math.round(cx - RW / 2), rx1 = Math.round(cx + RW / 2);
+      var ry0 = Math.round(gy - RH + 8), ry1 = Math.round(gy + 8);   // 线上 104 / 线下 8 = 112
+      if (rx0 < x0) x0 = rx0;
+      if (ry0 < y0) y0 = ry0;
+      if (rx1 > x1) x1 = rx1;
+      if (ry1 > y1) y1 = ry1;
+      n++;
+    }
+    if (!n) return null;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
   function zuMascotEnvFxSync(rec, reduced, hiddenStage) {
     if (typeof pc4CreateEnvFx !== "function") return;   // env-fx 分片缺席：空转守卫（不回退本地自绘）
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return;
-    if (zuMascotEnvFx && zuMascotEnvFxHost !== rec.stage) zuMascotEnvFxDispose();   // free↔composer 换宿主：让出槽位重建
+    if (zuMascotEnvFx && zuMascotEnvFxHost !== rec.stage) {
+      /* P1 复用 owner：多 stage 换宿主走 reattach（canvas 迁挂+observer 重挂），不再 dispose+重建
+       * 每拍乒乓；迁挂失败（旧环境/异常宿主）才回退既有 dispose+1s 节流重建链。 */
+      var rrs = null;
+      try { rrs = zuMascotEnvFx.reattach ? zuMascotEnvFx.reattach(rec.stage) : null; } catch (eR) { rrs = null; }
+      if (rrs && rrs.ok === true) {
+        zuMascotEnvFxHost = rec.stage;
+      } else {
+        zuMascotEnvFxDispose();
+        zuMascotEnvFxRetryAt = Date.now() + 1000;
+        return;
+      }
+    }
     if (!zuMascotEnvFx) {
       if (Date.now() < zuMascotEnvFxRetryAt) return;   // 挂载失败（如 layer-busy）：1s 节流重试
       try { zuMascotEnvFx = pc4CreateEnvFx({ hidden: function () { return zuDocHidden(); } }); } catch (eC) { zuMascotEnvFx = null; }
@@ -35585,6 +35988,25 @@ var zuPetCompanion = (function () {
       zuMascotEnvFxHost = rec.stage;
     }
     var feed = zuMascotEnvFxFeed();   // F-P1-1：view/scope 与既有四维一起喂入（资格判定归 env-fx）
+    /* PE-014/015/016：区域几何在 feed 之后按 scope 下发——
+     * local：演员锚点 216×112 有限区域（free 舞台零高恒需区域；composer 同样锚定演员）；
+     * window：composer 复位铺满舞台（安全视口的宿主验收在 P3 真机批）；free 用窗口宽横带；
+     * off：free 仍需区域（零高宿主）；composer 复位铺满（QA-P2：昼夜摆件不钉死在过期演员区域）。 */
+    try {
+      if (feed.scope === "local") {
+        if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(zuMascotEnvFxRegion(rec));
+      } else if (feed.scope === "window") {
+        if (rec.isFree) {
+          var wreg = zuMascotEnvFxRegion(rec);
+          var wsz = zuMascotWinSize();
+          if (wreg) { wreg.x = 0; wreg.w = wsz.w; if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(wreg); }
+        } else if (zuMascotEnvFx.clearRegion) zuMascotEnvFx.clearRegion();
+      } else if (rec.isFree) {
+        if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(zuMascotEnvFxRegion(rec));
+      } else if (zuMascotEnvFx.clearRegion) {
+        zuMascotEnvFx.clearRegion();   // QA-P2 修复：composer off/撤权复位铺满——昼夜摆件不被钉死在过期演员区域
+      }
+    } catch (eReg) { }
     try {
       zuMascotEnvFx.update({
         view: feed.view,
