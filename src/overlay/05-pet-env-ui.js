@@ -471,7 +471,7 @@ var zuPetEnv = (function () {
   function prevArmChain(pv) {
     if (!pv || st.prev !== pv || st.disposed) return;
     if (pv.timer || pv.raf) return;
-    if (!pv.since) pv.since = prevMono();
+    if (pv.since == null) pv.since = prevMono();   // null=未开始计数（0 是合法单调时刻）
     var remain = ZU_PE4_TURN_MS - (prevMono() - pv.since);
     var tm = prevTimerApi();
     if (tm) {
@@ -492,7 +492,7 @@ var zuPetEnv = (function () {
     if (!prevFrameVisible(pv)) { prevStop(); prevArmVisibility(); return; }
     if (pv.hold >= 0) { prevClearChain(pv); return; }   // 固定态：清链零定时器（唤醒走 chip/边沿）
     if (prevReduceMotion()) return;                     // RM：轮播暂停，恢复走既有边沿（不续排）
-    if (!pv.since) { pv.since = prevMono(); prevArmChain(pv); return; }
+    if (pv.since == null) { pv.since = prevMono(); prevArmChain(pv); return; }
     if (prevMono() - pv.since < ZU_PE4_TURN_MS) { prevClearChain(pv); prevArmChain(pv); return; }   // 早到：按剩余重排
     prevAdvance(pv);
   }
@@ -667,7 +667,7 @@ var zuPetEnv = (function () {
     st.prevHold = pv.hold;
     st.prevIdx = pv.idx;
     prevClearChain(pv);
-    pv.since = 0;
+    pv.since = null;   // 解除固定后重算剩余：下次挂链从当下计满窗
     prevMeasure(pv);
     prevCaption();
     if (pv.hold < 0) prevArmChain(pv);   // 解除固定：重算剩余恢复轮播
@@ -703,7 +703,7 @@ var zuPetEnv = (function () {
     /* 会话态跨停车保留（隐藏恢复/面板重开不丢固定场景；恢复=重校尺寸/DPR/场景/时相的全新
      * 一帧——新核心实例首帧 dt=0 不追债；不动用户选择） */
     var pv = { canvas: canvas, idx: st.prevIdx || 0, hold: typeof st.prevHold === "number" ? st.prevHold : -1,
-      since: 0, timer: 0, raf: 0, rt: null, w: 0, h: 56, d: 1 };
+      since: null, timer: 0, raf: 0, rt: null, w: 0, h: 56, d: 1 };
     st.prev = pv;
     prevMeasure(pv);
     prevCaption();
