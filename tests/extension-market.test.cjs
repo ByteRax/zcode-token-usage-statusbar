@@ -4436,7 +4436,7 @@ test("[MC-EXT-V4-08b] 宠物通知通道未接通：归一恒为 false、打开�
   }
 });
 
-test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录回退＝short-dir-fallback、数据目录全名＝unix、短文件名＝short-name-fallback；引擎因目录起不来时形态 none、说明行带原因码（不带路径）", async () => {
+test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录回退＝short-dir-fallback、数据目录全名＝unix、短文件名＝short-name-fallback；引擎因目录起不来时形态 none、说明行带原因码（不带路径）；Windows 上平台门先落，形态恒为 unsupported", async () => {
   // Windows 的平台门先于目录判定：引擎不启动，端点形态恒为 unsupported（桥契约枚举之一），目录形态只在 POSIX 可达；
   // 说明行、模块状态与「全文不带路径」在两个平台上都要成立
   const KIND = process.platform === "win32" ? "unsupported" : null;
