@@ -5342,10 +5342,12 @@ def _agent_merge_partitions(main, children):
 
 
 def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
-                        sub_sid_model_gen, sub_models_cost_fn):
+                        sid_gen_by_sid, sub_models_cost_fn):
     """按已确认子会话集合聚合子分区（数据全部来自既有 sub 扫描的内存结构，
-    零新增 SQL）。sub_models_cost_fn(cost_rows, per_model) 产出该集合的
-    (models, cost)；计价失败返回 (None, None)，字段按缺省略。"""
+    零新增 SQL）。sid_gen_by_sid=已按子会话预索引的 (model→[out,gen]) 映射
+    （装配入口一次性建索引，避免同帧多个分区重复扫全字典）。
+    sub_models_cost_fn(cost_rows, per_model) 产出该集合的 (models, cost)；
+    计价失败返回 (None, None)，字段按缺省略。"""
     sset = set(sids)
     rows = [r for r in sub_rows if r[0] in sset]
     if not rows:
@@ -5354,8 +5356,8 @@ def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
     rated = sum(sub_gen.get(r[0], (0, 0))[0] for r in rows)
     gen = sum(sub_gen.get(r[0], (0, 0))[1] for r in rows)
     mgen = {}
-    for (sid, mkey), v in sub_sid_model_gen.items():
-        if sid in sset:
+    for sid in sids:
+        for mkey, v in (sid_gen_by_sid.get(sid) or {}).items():
             e = mgen.setdefault(mkey, [0, 0])
             e[0] += v[0]
             e[1] += v[1]
@@ -5407,6 +5409,12 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
     def children_cost_fn(cost_rows, per_model, prov):
         return sub_models_fn(cost_rows, per_model, prov)
 
+    # 逐子会话预索引（同帧会话/轮两个分区共用，避免重复扫全字典）
+    sid_gen_by_sid = {}
+    for (sid, mkey), v in sub_sid_model_gen.items():
+        g = sid_gen_by_sid.setdefault(sid, {})
+        g[mkey] = v
+
     if not sub_rows:
         children = _agent_partition_zero()
         combined = dict(main_sess)
@@ -5422,7 +5430,7 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
     else:
         children = _agent_children_pub(
             [r[0] for r in sub_rows], sub_rows, sub_gen, sub_timing,
-            sub_cost_rows, sub_sid_model_gen, children_cost_fn)
+            sub_cost_rows, sid_gen_by_sid, children_cost_fn)
         combined = _agent_merge_partitions(main_sess, children)
         session_block = {
             "status": "complete",
@@ -5480,7 +5488,7 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
         if conf_sids:
             children_t = _agent_children_pub(
                 conf_sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
-                sub_sid_model_gen, children_cost_fn)
+                sid_gen_by_sid, children_cost_fn)
             turn_block["children"] = children_t or _agent_partition_zero()
             turn_block["combined"] = _agent_merge_partitions(turn_main,
                                                              turn_block["children"])
