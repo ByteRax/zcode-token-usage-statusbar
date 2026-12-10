@@ -347,3 +347,105 @@ test('Token 包装合同：颜色全部走 --zu-ui-c-* 带宿主回退（删包�
   assert.ok(!/<svg/.test(uiSrc), '源码不写 svg 起始标签（图标走 ZU_ICONS）');
   assert.ok(uiSrc.includes('prefers-reduced-motion:reduce'), 'reduced-motion 规则在场');
 });
+
+/* ---------- 就地刷新的签名幂等（每日巡检 2026-12-11 WDA-171） ---------- */
+/* zuTraceRender 在每次投影推送后跑，自述「签名不变就一个字节都不动」。实时签名曾直接拿 win.until——
+ * 它含 Date.now()，每拍必变，于是流式期间每次 store 推送都把 body（KPI＋最多 240 行瀑布）整段重建 innerHTML。
+ * 这里给面板一副最小字段桩，让 zuTraceRender 真正跑到 body 写入，按可控时钟数 innerHTML 的写次数。 */
+function makeRenderHost(now0) {
+  let now = now0;
+  class FakeDate extends Date { static now() { return now; } }
+  const names = ['state', 'meta', 'follow', 'body', 'scroll', 'note', 'ext'];
+  const fields = {};
+  const mk = (name) => {
+    const el = { name, textContent: '', hidden: false, scrollTop: 0, attrs: {}, writes: 0, html: '',
+      getAttribute(k) { return k === 'data-zu-trace-f' ? name : (k in this.attrs ? this.attrs[k] : null); },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      get innerHTML() { return this.html; },
+      set innerHTML(v) { this.html = v; this.writes++; } };
+    fields[name] = el;
+    return el;
+  };
+  const els = names.map(mk);   // 字段元素只建一次：zuTraceFields 会按 root 缓存，每次查询新建会让引用对不上
+  const root = { parentNode: {}, querySelectorAll: (sel) => (sel === '[data-zu-trace-f]' ? els : []), querySelector: () => null };
+  const ctx = vm.createContext({
+    L: (zh) => zh, Math, JSON, isFinite, Date: FakeDate, Object, Array, String, Number,
+    setTimeout: () => 0, clearTimeout: () => {}, pluginRequest: () => 'req', requestHostAction: () => 'ra',
+    zuFeatureEnabled: () => true,
+  });
+  vm.runInContext(registry + '\n' + formatters + '\n' + core + '\n' + ui, ctx);
+  const st = ctx.ZU_TRACE_PANEL;
+  st.on = true; st.root = root; st.follow = true;
+  st.turnKey = 'turn_a';   // 实时分支按轮键取（zuTraceLiveBranch：先 branch(turnKey)，没有才退回快照首支）
+  st.good = { raw: [], rows: [], kpi: null, path: null, win: null };   // 历史区给空数据：正文里只剩实时活动区
+  const host = { ctx, st, body: fields.body, setNow: (v) => { now = v; } };
+  host.setSpans = (spans) => { st.proj = { branch: () => ({ spans }), snapshot: () => ({ branches: [] }) }; };
+  host.setSpans([{ activity: 'tool', start: 1000, end: 2000 }, { activity: 'agent', start: 1500, end: 2600 }]);
+  return host;
+}
+
+test('就地刷新的签名只认数据：没有开口跨度时，时刻走了也不重建 body', () => {
+  const h = makeRenderHost(100000);
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '首帧写一次');
+  assert.ok(h.body.html.includes('zu-trace-lead'), '实时活动区确实画出来了（前提成立）：' + h.body.html.slice(0, 200));
+  h.setNow(100007);   // 下一次 store 推送：数据没变，只是过了几毫秒
+  h.ctx.zuTraceRender();
+  h.setNow(100500);
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '数据未变：签名不得随 Date.now() 变化（win.until 含当前时刻，不能进签名）');
+});
+
+test('有开口跨度时：同一秒内的多次推送不重建，跨秒才重建一次（开口条按秒延伸）', () => {
+  const h = makeRenderHost(100000);
+  h.setSpans([{ activity: 'generation', start: 1000, end: null }]);
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1);
+  assert.ok(h.body.html.includes('zu-trace-bar open'), '开口跨度的条带开口标记');
+  h.setNow(100400); h.ctx.zuTraceRender();
+  h.setNow(100900); h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '同一秒内不重建');
+  h.setNow(101000); h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 2, '跨秒重建一次：开口条随时间延伸');
+  h.setNow(101300); h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 2);
+});
+
+test('行数据变化立即重建：新跨度出现、开口合上', () => {
+  const h = makeRenderHost(100000);
+  h.setSpans([{ activity: 'generation', start: 1000, end: null }]);
+  h.ctx.zuTraceRender();
+  h.setSpans([{ activity: 'generation', start: 1000, end: null }, { activity: 'tool', start: 1200, end: 1500 }]);
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 2, '新跨度出现即重建');
+  h.setSpans([{ activity: 'generation', start: 1000, end: 1600 }, { activity: 'tool', start: 1200, end: 1500 }]);
+  h.setNow(100050); h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 3, '开口合上即重建');
+  assert.ok(!h.body.html.includes('zu-trace-bar open'), '合上后不再带开口标记');
+});
+
+/* ---------- V4.4 Lens Portal 与旧代投影挂载的启动自清（每日巡检 2026-12-11 WDA-176/177） ---------- */
+test('登记点：.zu-hud-lens 进启动自清；启动自清对 globalThis 上尚在的旧性能投影 wire 调 detachAll', () => {
+  const boot = rd('00-boot-state-i18n.js');
+  assert.ok(boot.includes('document.querySelectorAll(".zu-hud-lens")'), '#9 Lens Portal（body 级）进启动自清：重注入不再累积旧节点');
+  const at = boot.indexOf('globalThis.ZUsagePerfProjectionWire');
+  assert.ok(at > 0, '#10 启动自清里旧代 wire 的自清语句在场');
+  const line = boot.slice(boot.lastIndexOf('\n', at) + 1, boot.indexOf('\n', at));
+  assert.ok(line.includes('.detachAll()'), '语句是 detachAll 的调用');
+  /* 顺序前提：这一句在 00 分片，必须先于本代 05 分片把 globalThis 上的 wire 换成新对象——否则清的是新代的空 wire */
+  const built = fs.readFileSync(path.join(ROOT, 'overlay.js'), 'utf8');
+  const stmtAt = built.indexOf(line.trim());
+  const wireAt = built.indexOf('globalThis.ZUsagePerfProjectionWire = {');
+  assert.ok(stmtAt > 0 && wireAt > stmtAt, '构建产物里：旧 wire 自清语句（' + stmtAt + '）先于 wire 赋值（' + wireAt + '）');
+  const run = (wire) => {
+    let calls = 0;
+    const box = { document: { querySelectorAll: () => ({ forEach() {} }) } };
+    if (wire) box.ZUsagePerfProjectionWire = Object.assign({ detachAll: () => { calls++; } }, wire);
+    vm.runInNewContext(line, box);
+    return calls;
+  };
+  assert.equal(run({}), 1, '有旧 wire：调一次 detachAll');
+  assert.equal(run(null), 0, '首次注入没有旧 wire：不抛、不调');
+  assert.equal(run({ detachAll: null }), 0, '旧 wire 没有 detachAll（更早的版本）：异常被外层 try 吞掉，等效于没调');
+});

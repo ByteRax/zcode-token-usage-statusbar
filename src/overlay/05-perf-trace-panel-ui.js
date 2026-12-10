@@ -261,8 +261,19 @@
     var f = zuTraceFields(root);
     var ready = !!(st.good && st.good.rows);
     var live = st.follow ? zuTraceLiveBranch() : null;   // 暂停时不取投影：视图冻结在暂停那一拍
-    var liveRows = live ? zuTraceLiveRows(live, Date.now(), ZU_TRACE_LIVE_MAX) : null;
-    var liveSig = liveRows ? liveRows.rows.length + "@" + (liveRows.win ? liveRows.win.until : 0) : "off";
+    var nowMs = Date.now();
+    var liveRows = live ? zuTraceLiveRows(live, nowMs, ZU_TRACE_LIVE_MAX) : null;
+    /* 实时签名只认数据：行数、每行的 id 与终点；有开口跨度时再带一个秒级时间桶（开口条按秒延伸）。
+     * win.until 含当前时刻，直接进签名会让它每拍必变——流式期间每次 store 推送都把 body 整段重建。 */
+    var liveSig = "off", openNow = 0, sigRows = [], li, lrow;
+    if (liveRows) {
+      for (li = 0; li < liveRows.rows.length; li++) {
+        lrow = liveRows.rows[li];
+        if (lrow.end == null) openNow++;
+        sigRows.push(lrow.id + ":" + (lrow.end == null ? "" : lrow.end));
+      }
+      liveSig = liveRows.total + "@" + sigRows.join(",") + (openNow ? "~" + Math.floor(nowMs / 1000) : "");
+    }
     st.live = liveRows;
     var sig = [st.view ? st.view.state : "", st.view ? st.view.reason : "", ready ? st.good.rows.length : -1,
       st.nextCursor ? "1" : "", st.morePending ? "1" : "", st.detailId, liveSig, Object.keys(st.collapsed).length, st.sentAt].join("|");
