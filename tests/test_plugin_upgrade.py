@@ -714,6 +714,21 @@ print(json.dumps(operations))
         self.pi.launch_monitor.assert_called_once()
         self.assertIn("无需重跑", output)
 
+    def test_staged_removal_message_does_not_claim_an_optout_that_failed_to_write(self):
+        # 标记写不进去（运行目录只读等）时不能还说「豁免标记已写入」：说明没写成，并指向会话启动时的补写。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        self.write_asar(self.asar, entry=self.body + self.pi.INJECT_LINE.encode())
+        with mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace(), \
+                mock.patch.object(self.installer, "write_marker", return_value=False), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher"):
+            code, output, _ = self.main("remove")
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        self.assertIn("豁免标记写入失败", output)
+        self.assertNotIn("豁免标记已写入", output)
+        self.assertIn("未能写入", output)
+        self.assertFalse(self.installer.optout_marker(self.runtime).exists())
+        self.pi.launch_monitor.assert_called_once()   # 收尾监控照常拉起
+
     def test_finalized_staged_removal_stays_removed(self):
         # issue #860 的核心症状：收尾监控完成剥离后，下一次 SessionStart 不得再把状态条装回去。
         self._stage_removal_while_client_runs()

@@ -2556,16 +2556,19 @@ def main():
         _sync_launchd_watcher(runtime, pi, enabled=False)
         if ok:
             remove_renderer_bridge(pi)
-        if ok or staged:
+        recorded = ok or staged
+        if recorded and not write_marker(optout_marker(runtime)):
             # 卸载一经受理（当场完成或已排定待收尾）就写豁免标记。此前只在当场成功时写：
             # 收尾监控完成剥离后，下次会话看到「未注入 + 无豁免」又自动装回（issue #860）。
-            if not write_marker(optout_marker(runtime)):
-                print("（豁免标记写入失败，hook 可能继续提示）")
+            print("（豁免标记写入失败，hook 可能继续提示）")
+            recorded = False
         if staged:
             # 待收尾的卸载此前没有任何进程负责收尾，只能退出后在外部终端重跑；拉起收尾监控后
             # 完全退出 ZCode 即完成（与安装待收尾同一套监控；监控未生效时仍可重跑）。
-            print("卸载已排定，豁免标记已写入：完全退出 ZCode（从托盘退出，只关窗口不算）后由收尾监控"
-                  "自动完成，无需重跑；若弹出了监控窗口请勿关闭。")
+            # 标记没写成时不断言「已写入」：卸载待收尾包在，下次会话启动会补写。
+            print("卸载已排定" + ("，豁免标记已写入" if recorded else "（豁免标记未能写入，下次会话启动时会自动补写）")
+                  + "：完全退出 ZCode（从托盘退出，只关窗口不算）后由收尾监控自动完成，无需重跑；"
+                  "若弹出了监控窗口请勿关闭。")
             launch_monitor = getattr(pi, "launch_monitor", None)
             if callable(launch_monitor):
                 launch_monitor(time.time())
