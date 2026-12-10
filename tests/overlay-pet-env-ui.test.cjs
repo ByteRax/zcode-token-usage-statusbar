@@ -133,6 +133,12 @@ function makeWorld(opts) {
     sb.cancelAnimationFrame = () => {};
   }
   if (o.reduce) sb.matchMedia = () => ({ matches: true });   /* PE-018：reduce-motion 注入 */
+  if (o.dateCtor) sb.Date = o.dateCtor;                       /* 时钟注入（预览昼夜相位） */
+  if (o.drawStubs) {                                          /* 生产绘制函数注入（记录调用相位） */
+    w.drawPhases = [];
+    sb.pc4EnvFxDrawDayNight = (ctx, w2, h2, phase) => { w.drawPhases.push(phase); };
+    sb.pc4EnvFxDrawCategory = () => {};
+  }
   if (o.attribution) sb.PC4_WEATHER_ATTRIBUTION = o.attribution;
   for (const p of ['05-pet-env-ui.js']) {
     // eslint-disable-next-line no-unsanitized/method
@@ -492,4 +498,22 @@ test('P2 预览: reduce-motion 暂停自动轮播、文案如实说明；手动�
   assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已固定 · 再点一次恢复轮播', '固定态文案');
   chips[1].fire('click');
   assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雨', '解除固定后停在当前场景（不自动走页）');
+});
+
+/* ---------- QA-P2 修复验证（PR-REVIEW-v731）：预览昼夜相位四相签名漏迁 ---------- */
+test('QA-P2b 预览: 夜间时段（20 点）预览画月牙（phase="night"）而非太阳；白天仍为 "day"', async () => {
+  const mk = (hour) => {
+    const w = makeWorld({ preview: true, drawStubs: true, dateCtor: class { constructor() {} getHours() { return hour; } static now() { return 0; } } });
+    const { root } = mountEnv(w);
+    const canvas = root.querySelector('.zu-pe4-prev-canvas');
+    canvas.offsetParent = {};            // 可见（真实 DOM 语义）
+    let frames = w.rafQueue.splice(0);
+    for (const cb of frames) cb(0);      // 首帧：lastPaint=0 → 直画
+    return w.drawPhases;
+  };
+  const nightPhases = mk(20);
+  assert.ok(nightPhases.length >= 1, '夜间帧有绘制调用');
+  assert.equal(nightPhases[nightPhases.length - 1], 'night', '夜间画月牙（修复前传布尔 false 误入白昼分支画太阳）');
+  const dayPhases = mk(12);
+  assert.equal(dayPhases[dayPhases.length - 1], 'day', '白天画太阳');
 });
