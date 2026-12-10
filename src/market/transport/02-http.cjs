@@ -68,6 +68,12 @@ function mktHttpsRequest(urlStr, reqOpts) {
     try {
       const u = new URL(urlStr);
       const headers = Object.assign({}, reqOpts.headers);
+      /* V4：缺省自报身份 UA（调用方未给才补）。Node 默认不发 UA，而准入采样与线格式实测都是带 UA 做的——
+         引擎发出去的请求必须与实测条件一致，否则等于启用未经验证的请求形态。 */
+      if (reqOpts.headers == null || typeof reqOpts.headers !== "object" ||
+          !Object.keys(reqOpts.headers).some((k) => String(k).toLowerCase() === "user-agent")) {
+        headers["User-Agent"] = MKT_USER_AGENT;
+      }
       if (reqOpts.body != null && headers["Content-Length"] == null) {
         headers["Content-Length"] = String(Buffer.byteLength(reqOpts.body));
       }
@@ -263,11 +269,13 @@ function mktFetchBounded(urlStr, opts, call) {
               hopMethod = "GET";
               hopBody = null;
             }
-            /* 重定向之后一律不带凭据类请求头（无论目标是否同主机） */
+            /* 重定向之后一律不带凭据类请求头（无论目标是否同主机）。V4 改白名单：只保留无凭据的通用头——
+               x-api-key / X-Finnhub-Token / x-cg-demo-api-key 这类自定义凭据头靠逐个列黑名单迟早漏一个；
+               Referer 等站点标识头一并丢（跳到别的源就不该再冒充原站引用）。 */
             if (hopHeaders && typeof hopHeaders === "object") {
               const stripped = {};
               for (const k of Object.keys(hopHeaders)) {
-                if (/^authorization$|^cookie$|^proxy-authorization$|^proxy-cookie$/i.test(k)) continue;
+                if (!MKT_REDIRECT_SAFE_HEADERS.test(k)) continue;
                 stripped[k] = hopHeaders[k];
               }
               hopHeaders = stripped;

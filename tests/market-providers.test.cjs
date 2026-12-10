@@ -78,6 +78,13 @@ function jsonpText(rows) {
 const sina = m.mktSinaCreate(m.MKT_INSTRUMENTS);
 const tencent = m.mktTencentCreate(m.MKT_INSTRUMENTS);
 const east = m.mktEastmoneyCreate(m.MKT_INSTRUMENTS);
+/* 金十离线参考夹具（V4 变更：金十退役，目录 117 项已不含任何 providerSymbols.jin10——
+ * 「XAUUSD 有金十符号」旧前提失效）。适配器文件保留为离线参考，其解析逻辑仍按
+ * 「传入目录里的 providerSymbols.jin10」工作（MC-PROV-35 同款：不偷用全局目录），
+ * 针对适配器本身的离线用例改用这份最小目录驱动。 */
+const jin10Cat = [
+  { id: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: { zh: "现货黄金", en: "Spot Gold" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: { jin10: "XAUUSD" } },
+];
 
 test("[MC-PROV-01] 新浪 hf_：涨跌用 [7] 昨收；今开取 [8]，[3]（卖价）既不参与涨跌也不当今开", { timeout: 10000 }, async () => {
   const row = "673.20,672.00,673.20,100.00,677.60,672.10,15:30:00,660.00,661.20,0,0,0,2026-12-04,x";
@@ -305,7 +312,7 @@ test("[MC-PROV-21] 休市期间的分时照常返回（腾讯 / 新浪 / 金十�
     for (let i = 0; i < args.count; i++) klines.push({ time: endTime - i * 60, open: "1", high: "2", low: "0.5", close: String(1 + (i % 7) * 0.01), volume: "1" });
     return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ status: 200, data: { code: "XAUUSD", klines } }) }] } }), "utf8") };
   });
-  const runJ = (endSec) => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute(
+  const runJ = (endSec) => m.mktJin10SourceCreate(jin10Cat).execute(   // V4 变更：金十退役，适配器用例改用离线参考目录
     { capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d", points: 120 } },
     call(klineNet(endSec), { credential: "tok", profile: "jin10" })
   );
@@ -383,7 +390,8 @@ test("[MC-PROV-12] 金十握手三步 + tools/list 比对 + JSON/SSE 双形态�
     return { statusCode: 200, headers: {}, bytes: Buffer.from(sse, "utf8") };
   });
   const c = call(net, { credential: "tok123", profile: "jin10" });
-  const r = await m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, c);
+  // V4 变更：金十退役（登记表 BLOCKED、目录无金十符号），适配器解析逻辑的离线用例改用 jin10Cat 参考目录
+  const r = await m.mktJin10SourceCreate(jin10Cat).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, c);
   assert.deepEqual(steps, ["initialize", "notifications/initialized", "tools/list", "tools/call"]);
   const q = r.quotes[0];
   assert.equal(q.price, 1.5);
@@ -397,7 +405,7 @@ test("[MC-PROV-12] 金十握手三步 + tools/list 比对 + JSON/SSE 双形态�
     if (body.method === "tools/list") return rpc(body.id, { tools: [{ name: "get_quote" }] });
     throw new Error("must not call tools");
   });
-  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net2, { credential: "tok", profile: "jin10" })),
+  await assert.rejects(() => m.mktJin10SourceCreate(jin10Cat).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net2, { credential: "tok", profile: "jin10" })),
     (e) => e.code === "unsupported" && e.detail === "tool-missing");
   // 无效 JSON → parse（不抛未捕获）
   const net3 = fakeNet((url, opts, n) => {
@@ -407,7 +415,7 @@ test("[MC-PROV-12] 金十握手三步 + tools/list 比对 + JSON/SSE 双形态�
     if (body.method === "tools/list") return rpc(body.id, tools);
     return { statusCode: 200, headers: {}, bytes: Buffer.from('data: {"jsonrpc":"2.0","id":' + body.id + ',"result":{"content":[{"type":"text","text":"{oops"}}]}}\n\n', "utf8") };
   });
-  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net3, { credential: "tok", profile: "jin10" })),
+  await assert.rejects(() => m.mktJin10SourceCreate(jin10Cat).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net3, { credential: "tok", profile: "jin10" })),
     (e) => e.code === "parse");
 });
 
@@ -432,7 +440,7 @@ test("[MC-PROV-13] 金十 get_kline count 钳位、time 终点降序 → 归一�
     }
     return { statusCode: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ status: 200, data: { code: "XAUUSD", klines } }) }] } }), "utf8") };
   });
-  const r = await m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute(
+  const r = await m.mktJin10SourceCreate(jin10Cat).execute(   // V4 变更：金十退役，适配器用例改用离线参考目录
     { capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { range: "1d", points: 240 } },
     call(net, { credential: "tok", profile: "jin10" })
   );
@@ -457,16 +465,16 @@ test("[MC-PROV-14] 金十 401/403 → auth；额度文案 → quota；两层独�
       return afterTools(body);
     });
   }
-  // 401 → auth
+  // 401 → auth（V4 变更：金十退役，适配器用例改用 jin10Cat 离线参考目录）
   const net401 = handshaker(() => { throw m.mktErr("auth", "upstream rejected credentials", { httpStatus: 401 }); });
-  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net401, { credential: TOKEN, profile: "jin10" })),
+  await assert.rejects(() => m.mktJin10SourceCreate(jin10Cat).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(net401, { credential: TOKEN, profile: "jin10" })),
     (e) => e.code === "auth" && e.message.indexOf(TOKEN) === -1);
   // 额度文案 → quota
   const netQuota = handshaker((body) => ({
     statusCode: 200, headers: {},
     bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ type: "text", text: "MCP error -32000: 今日该工具调用次数已达上限，请明日再试 " + TOKEN }] } }), "utf8"),
   }));
-  await assert.rejects(() => m.mktJin10SourceCreate(m.MKT_INSTRUMENTS).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(netQuota, { credential: TOKEN, profile: "jin10" })),
+  await assert.rejects(() => m.mktJin10SourceCreate(jin10Cat).execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, call(netQuota, { credential: TOKEN, profile: "jin10" })),
     (e) => { assert.equal(e.code, "quota"); assert.equal(e.message.indexOf(TOKEN), -1, "第二层清洗后不含 Token 原文"); return true; });
   // 客户端层（第一层）独立清洗：错误消息里的 Token 原文被替换
   const clientNet = fakeNet(() => { throw new Error("boom " + TOKEN); });
@@ -508,23 +516,24 @@ test("[MC-PROV-38] 金十 list_calendar：pub_time/star/consensus/affect_txt →
 
 test("[MC-PROV-15] manifest 精确能力：未声明的 (capability, 资产) 不路由", { timeout: 10000 }, async () => {
   const approved = m.MARKET_PROVIDER_ADMISSION.map((r) => ({ id: r.id, admission: "APPROVED", approvedAt: "2026-12-04", updatedAt: "2026-12-04", evidence: [], conditions: [], maintainerNeeds: [] }));
-  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, jin10: { enabled: true }, eastmoney: { enabled: true } } };
+  // V4 变更：金十退役——登记工厂表里已无 jin10（凭据+准入也入不了册），对照组改用在册源
+  // sina / tencent / eastmoney / builtin-calendar
+  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, "builtin-calendar": { enabled: true } } };
   const reg = m.mktBuildRegistry({ config, admission: approved });
-  assert.deepEqual(reg.routes["quote.batch"], ["sina", "tencent"]);   // 新浪（≤8 码/请求）与腾讯声明批量；金十无（契约分册 §4.1 / §5）
-  assert.deepEqual(reg.routes["calendar.economic"], ["jin10"]);
-  assert.deepEqual(reg.routes["news.search"], ["jin10"]);
-  assert.ok(reg.routes["quote.latest"].indexOf("sina") === 0);        // sina → tencent → jin10
-  assert.ok(reg.routes["news.feed"].indexOf("eastmoney") >= 0);
+  assert.deepEqual(reg.routes["quote.batch"], ["sina", "tencent"]);   // 新浪（≤8 码/请求）与腾讯声明批量；日历源无（契约分册 §4.1 / §5）
+  assert.deepEqual(reg.routes["calendar.economic"], ["builtin-calendar"]);
+  assert.deepEqual(reg.routes["news.feed"], ["eastmoney"]);           // fednews 未启用不登记
+  assert.ok(reg.routes["quote.latest"].indexOf("sina") === 0);        // sina → tencent（优先级在前）
   // 资产级精确：腾讯不接 equity:SZSE:000001（sz000001 可达也不路由）
   assert.equal(reg.providers.find((p) => p.id === "tencent").declares("quote.latest", "equity:SZSE:000001"), false);
   assert.equal(reg.providers.find((p) => p.id === "tencent").declares("quote.latest", "index:SSE:000001"), true);
   assert.equal(reg.providers.find((p) => p.id === "sina").declares("chart.intraday", "index:HKEX:HSI"), false);   // 恒指无新浪分时
   assert.equal(reg.providers.find((p) => p.id === "sina").declares("chart.intraday", "futures:NYMEX:CL:continuous"), true);
-  assert.equal(reg.providers.find((p) => p.id === "jin10").declares("quote.batch", "commodity:spot:XAUUSD"), false);   // 金十无 quote.batch
-  // 生产登记表 × 四源全部启用：只登记已准入的三源；金十（BLOCKED）不登记，经济日历因此没有路由
+  assert.equal(reg.providers.find((p) => p.id === "builtin-calendar").declares("quote.latest", "macro:US:DGS10"), false);   // 日历源无报价
+  // 生产登记表 × 在册四源全部启用：只登记已准入的源；金十（BLOCKED 且无登记工厂）不登记
   const regProd = m.mktBuildRegistry({ config, admission: m.MARKET_PROVIDER_ADMISSION });
-  assert.deepEqual(regProd.providers.map((p) => p.id).sort(), ["eastmoney", "sina", "tencent"]);
-  assert.equal(regProd.routes["calendar.economic"], undefined, "经济日历只有金十声明，生产登记表下没有路由");
+  assert.deepEqual(regProd.providers.map((p) => p.id).sort(), ["builtin-calendar", "eastmoney", "sina", "tencent"]);
+  assert.deepEqual(regProd.routes["calendar.economic"], ["builtin-calendar"], "经济日历 V4 由内置日历声明（原只有金十）");
   assert.ok(regProd.routes["news.feed"].indexOf("eastmoney") >= 0);
   assert.ok(regProd.routes["chart.ohlc"].length >= 1, "日 K 数据侧在生产登记表下有路由");
   // 生产登记表 × 没有启用任何源（默认状态）→ 注册数 0
@@ -656,6 +665,7 @@ test("[MC-PROV-19] 新浪 quote.batch：多码单请求逐项归一；空串/离
   const net = fakeNet(() => textRes(body));
   const r = await sina.execute({
     capability: "quote.batch",
+
     instrumentIds: ["commodity:spot:XAUUSD", "fx:USD:JPY", "index:HKEX:HSI", "commodity:spot:XAGUSD"],
     params: {},
   }, call(net));
@@ -703,18 +713,21 @@ test("[MC-PROV-19] 新浪 quote.batch：多码单请求逐项归一；空串/离
 });
 
 test("[MC-PROV-22] 准入门只认精确的 \"APPROVED\"：REVIEW / approved / 前后空白 / 空串 / null / 缺字段一律不登记，配置里显式启用也不行", { timeout: 10000 }, () => {
-  const ids = ["sina", "tencent", "eastmoney", "jin10"];
-  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, jin10: { enabled: true } } };
-  const approved = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: "APPROVED" })) });
+  // V4 变更：金十退役（登记工厂移除，任何准入值都入不了册）——第四个成员改用同为 required 凭据模式的
+  // tickflow（在册、官方规范已核、默认关闭），凭据门语义由 credentialGet 体现
+  const ids = ["sina", "tencent", "eastmoney", "tickflow"];
+  const config = { providers: { sina: { enabled: true }, tencent: { enabled: true }, eastmoney: { enabled: true }, tickflow: { enabled: true } } };
+  const credGet = (id) => (id === "tickflow" ? "tok" : null);
+  const approved = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: "APPROVED" })), credentialGet: credGet });
   assert.equal(approved.providers.length, 4, "对照组：精确的 APPROVED 才登记 4 个");
   assert.ok(Object.keys(approved.routes).length > 0);
   for (const bad of ["REVIEW", "PENDING", "approved", "Approved", " APPROVED", "APPROVED ", "APPROVED\n", "BLOCKED", "", null, undefined, 1, 0, true, {}]) {
-    const reg = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: bad })) });
+    const reg = m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id, admission: bad })), credentialGet: credGet });
     assert.equal(reg.providers.length, 0, "准入值 " + JSON.stringify(bad) + " 不得登记任何源");
     assert.deepEqual(Object.keys(reg.routes), [], "没有路由");
   }
   // 准入记录缺 admission 字段：同样一个都不登记
-  assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })) }).providers.length, 0);
+  assert.equal(m.mktBuildRegistry({ config, admission: ids.map((id) => ({ id })), credentialGet: credGet }).providers.length, 0);
   // 表不是数组、或是空数组：同样一个都不登记。四源全 BLOCKED 的年代这里恰好也是 0，但靠的是「回退到受审登记表、
   // 而受审登记表恰好为空」——实现其实是 fail-open 的回退，三源准入后会把畸形入参静默换成生产表。
   // 现在 fail-closed：畸形入参不登记（MC-SVC-54 在服务层钉同一口径）
@@ -810,6 +823,7 @@ test("[MC-PROV-26] 腾讯 wh（外汇，22 字段）：昨收 [6] 今开 [7] 高
   await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "fx:EUR:USD", params: {} }, call(crossed)),
     (e) => e.code === "parse");
   // 离岸人民币：腾讯 whUSDCNH 不返回（2026-12-05 实测）→ 目录里保持为空，回 unsupported 零请求
+  // （V4 变更：id 为 fx:USD:CNH；且目录 providerSymbols 不再写 tencent:null 占位，直接省键）
   const cnhNet = fakeNet(() => { throw new Error("must not fetch"); });
   await assert.rejects(() => tencent.execute({ capability: "quote.latest", instrumentId: "fx:USD:CNH", params: {} }, call(cnhNet)),
     (e) => e.code === "unsupported");
@@ -842,26 +856,33 @@ test("[MC-PROV-27] 新浪 sh/sz（A 股指数）：今开 [1] 昨收 [2] 现价 
   assert.deepEqual(rb.quotes.map((x) => x.instrumentId).sort(), ["index:SSE:000688", "index:SZSE:399001"]);
 });
 
-test("[MC-PROV-28] 目录扩充后的映射（2026-12-05 联网实测后登记）：新增 5 项、钯金补两家、A 股指数与 8 个货币对补第二来源；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
-  assert.equal(m.MKT_INSTRUMENTS.length, 37);
+test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不丢、金十符号全部移除）；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
+  // V4 变更：目录 37 → 126 项；providerSymbols 里的 jin10 键随金十退役全部移除（含原 jin10:null 占位）
+  assert.equal(m.MKT_INSTRUMENTS.length, 126);
   const sym = (id) => m.MKT_INSTRUMENTS.find((i) => i.id === id).providerSymbols;
-  assert.deepEqual(sym("index:HKEX:HSTECH"), { sina: "rt_hkHSTECH", tencent: "hkHSTECH", jin10: null });
-  assert.deepEqual(sym("index:HKEX:HSCEI"), { sina: "rt_hkHSCEI", tencent: "hkHSCEI", jin10: null });
-  assert.deepEqual(sym("index:SSE:000688"), { sina: "sh000688", tencent: "sh000688", jin10: null });
-  assert.deepEqual(sym("index:CSI:000905"), { sina: "sh000905", tencent: "sh000905", jin10: null });
-  assert.deepEqual(sym("futures:COMEX:HG:continuous"), { sina: "hf_HG", tencent: "hf_HG", jin10: null });
-  assert.deepEqual(sym("commodity:spot:XPDUSD"), { sina: "hf_XPD", tencent: "hf_XPD", jin10: "XPDUSD" });
-  assert.equal(sym("commodity:spot:XAUUSD").tencent, "hf_XAU", "默认芯片品种黄金有了第二来源");
-  assert.equal(sym("fx:USD:CNH").tencent, null, "腾讯 whUSDCNH 不返回：保持只有新浪");
+  assert.deepEqual(sym("index:HKEX:HSTECH"), { sina: "rt_hkHSTECH", tencent: "hkHSTECH" });
+  assert.deepEqual(sym("index:HKEX:HSCEI"), { sina: "rt_hkHSCEI", tencent: "hkHSCEI" });
+  assert.deepEqual(sym("index:SSE:000688"), { sina: "sh000688", tencent: "sh000688" });
+  assert.deepEqual(sym("index:CSI:000905"), { sina: "sh000905", tencent: "sh000905" });
+  assert.deepEqual(sym("futures:COMEX:HG:continuous"), { sina: "hf_HG", tencent: "hf_HG" });
+  assert.deepEqual(sym("commodity:spot:XPDUSD"), { sina: "hf_XPD", tencent: "hf_XPD" });
+  assert.equal(sym("commodity:spot:XAUUSD").tencent, "hf_XAU", "默认芯片品种黄金有第二来源");
+  for (const id of ["index:HKEX:HSTECH", "index:HKEX:HSCEI", "index:SSE:000688", "index:CSI:000905", "futures:COMEX:HG:continuous", "commodity:spot:XPDUSD", "commodity:spot:XAUUSD"]) {
+    assert.equal(sym(id).jin10, undefined, id + "：金十符号已随退役移除");
+  }
+  assert.ok(!m.MKT_INSTRUMENTS.some((i) => i.providerSymbols && i.providerSymbols.jin10), "全目录无任何金十符号");
+  assert.equal(sym("fx:USD:CNH").tencent, undefined, "腾讯 whUSDCNH 不返回：保持只有新浪（V4 省键而非 null 占位）");
   assert.equal(sym("fx:USD:CHF").sina, "fx_susdchf", "美元/瑞郎的新浪代码更正（fx_suschf 上游返回空）");
-  // 取不到 / 无法核实的候选：不登记（美元指数 DINIW 字段含义未核实；VIX 腾讯停更；DAX 等两家都没有）
-  assert.equal(sym("index:DE:GDAXI").sina, null);
-  assert.equal(sym("index:DE:GDAXI").tencent, null);
+  // 取不到 / 无法核实的候选：不登记（DAX 等全球指数暂无在册源，目录可检索但不路由）
+  assert.equal(sym("index:DE:GDAXI").sina, undefined);
+  assert.equal(sym("index:DE:GDAXI").tencent, undefined);
   assert.ok(!m.MKT_INSTRUMENTS.some((i) => /DXY|VIX/.test(i.symbol)));
   // 默认自选与目录 defaultWatch 是同一份数据（M09 对齐，2026-12-06）：调度表不再手抄、永不漂移；
   // 新增/摘除品种只改目录行的 defaultWatch 标志，两处镜像一致。
+  // V4（2026-12-09）：缺省自选集合＝契约 §8.1 的首次启动精选预设 8 项（摘 USDCNH，加 SPX / BTCUSD / 美债10Y）；
+  // 这里按目录顺序钉，挂载 PRESET_WATCHLIST 按契约展示序（集合一致由 extension-market 用例锁定）。
   assert.deepEqual(m.MKT_DEFAULT_WATCHLIST,
-    ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "fx:USD:JPY", "fx:USD:CNH", "index:SSE:000001", "index:HKEX:HSI"]);
+    ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "fx:USD:JPY", "crypto:spot:BTCUSD", "index:SSE:000001", "index:HKEX:HSI", "index:US:SPX", "macro:US:DGS10"]);
   assert.deepEqual(m.MKT_INSTRUMENTS.filter((i) => i.defaultWatch).map((i) => i.id), m.MKT_DEFAULT_WATCHLIST,
     "目录 defaultWatch 行与 MKT_DEFAULT_WATCHLIST 镜像一致");
   // 腾讯分时只声明 sh/sz/hk/us；新浪分时只声明 hf_
@@ -1016,10 +1037,19 @@ test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品�
   assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
 });
 
-test("[MC-PROV-36] 生产登记表如实记录：四源全 APPROVED，带批准日期与「维护者决定、没有供应方书面许可」的证据；金十 needsCredential（用户自备 Token，2026-12-07）；适配器自述与登记表同步", { timeout: 10000 }, () => {
+test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十退役为 BLOCKED 离线参考；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
   const byId = Object.fromEntries(m.MARKET_PROVIDER_ADMISSION.map((r) => [r.id, r]));
-  assert.deepEqual(Object.keys(byId).sort(), ["eastmoney", "jin10", "sina", "tencent"]);
-  for (const id of ["sina", "tencent", "eastmoney", "jin10"]) {
+  // V4 变更：4 → 15 条；金十从 APPROVED+needsCredential 改判 BLOCKED（上游 MCP-only，退为离线参考）
+  assert.deepEqual(Object.keys(byId).sort(),
+    ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "finnhub", "frankfurter", "fred", "jin10", "sina", "tencent", "tickflow", "twelvedata", "ustreasury"]);
+  // 全表公共形状：准入状态只允许 APPROVED | BLOCKED，且都带登记日期与证据
+  for (const r of m.MARKET_PROVIDER_ADMISSION) {
+    assert.ok(r.admission === "APPROVED" || r.admission === "BLOCKED", r.id + "：状态二值");
+    assert.match(String(r.updatedAt), /^\d{4}-\d{2}-\d{2}$/, r.id + "：登记带日期");
+    assert.ok(Array.isArray(r.evidence) && Array.isArray(r.conditions) && Array.isArray(r.maintainerNeeds), r.id + "：三件套齐");
+  }
+  // V3 抓取源（sina / tencent / eastmoney）：APPROVED 带批准日期与「维护者决定」证据，照实写没有供应方许可
+  for (const id of ["sina", "tencent", "eastmoney"]) {
     const r = byId[id];
     assert.equal(r.admission, "APPROVED", id);
     assert.match(String(r.approvedAt), /^\d{4}-\d{2}-\d{2}$/, id + "：批准带日期");
@@ -1036,10 +1066,26 @@ test("[MC-PROV-36] 生产登记表如实记录：四源全 APPROVED，带批准�
     assert.ok(r.evidence.some((e) => e && e.kind === "terms-missing"), id + "：条款缺失的证据保留");
     assert.ok(r.maintainerNeeds.some((x) => String(x).includes("准入后仍待补")), id + "：供应方许可仍列为待补");
   }
-  // 金十（2026-12-07 用户自备 Token 模式）：APPROVED 但 needsCredential——登记门凭 credentialGet 挡未设 Token 的源
-  assert.equal(byId.jin10.needsCredential, true, "金十 needsCredential：无 Token 不登记");
-  // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）
-  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"]]) {
+  // V4 分级：免 key 实测源 APPROVED 默认开；官方规范已核但无线上实测的凭据源 APPROVED+needsCredential；
+  // 接口无法核实的源 BLOCKED
+  const approvedNoCred = ["coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
+  for (const id of approvedNoCred) {
+    assert.equal(byId[id].admission, "APPROVED", id);
+    assert.equal(byId[id].needsCredential, undefined, id + "：免 key 源不带凭据门槛");
+  }
+  for (const id of ["tickflow", "finnhub"]) {
+    assert.equal(byId[id].admission, "APPROVED", id + "：官方规范已核 → APPROVED");
+    assert.equal(byId[id].needsCredential, true, id + " needsCredential：用户自备 key，无 key 不登记");
+  }
+  for (const id of ["bls", "twelvedata", "jin10"]) {
+    assert.equal(byId[id].admission, "BLOCKED", id + "：V4 判 BLOCKED");
+    assert.equal(byId[id].approvedAt, null, id + "：BLOCKED 无批准日期");
+  }
+  assert.ok(byId.jin10.evidence.some((e) => e && e.kind === "retired"), "金十退役原因入档（上游 MCP-only，退为离线参考）");
+  // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）。
+  // V4 变更：金十适配器保留为离线参考，其 manifest 自述停在退役前（2026-12-07 准入）不再同步登记表——
+  // 登记门只认登记表（01-admission.cjs 里 rec.admission !== "APPROVED" 即拒），同步断言只钉在册三源。
+  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"]]) {
     assert.equal(create(m.MKT_INSTRUMENTS).manifest.admission, byId[id].admission, id + "：manifest 自述与登记表一致");
   }
 });

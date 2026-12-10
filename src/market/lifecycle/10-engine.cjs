@@ -18,7 +18,9 @@ function mktCreateLifecycle(deps) {
   var disposed = false;
   // market_watchlist / market_chip_instrument：挂载层经 applyConfig 下发的自选与芯片配置；
   // 引擎在手动刷新转发时解析（D19），服务层不读配置文件
-  var cfg = { enabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null };   /* v669/ADR D34：MCP 第二道门移除，mcpEnabled 不再存在 */
+  /* V4（2026-12-09）：market_instruments_custom = 用户经在线检索添加的自定义资产（只含标识符与显示名，不含行情），
+     逐条形态校验在 core/04；引擎只负责收数组并透传。v669/ADR D34：MCP 第二道门移除，mcpEnabled 不再存在。 */
+  var cfg = { enabled: false, providers: {}, routes: {}, refreshBaseSeconds: 30, market_watchlist: { items: [] }, market_chip_instrument: null, market_instruments_custom: [] };
   var diag = { invalidConfigKeys: 0 };
   var instanceId = mktCrypto.randomUUID();
   var generation = 0;
@@ -32,15 +34,22 @@ function mktCreateLifecycle(deps) {
   var electionEpoch = 0; // 选举代次：停用 / 关总开关 / dispose 时 +1，让在途选举作废（不落「模块已关却还在当 owner」的僵尸）
   var wanted = false;    // 调用方当前是否仍要引擎运行（activate 置真、deactivate / 关总开关置假）：作废的在途选举收尾后据此决定是否重新参选
   var pendingToken = null;
-  var credentialMemo = null;   // 最近一次 setCredential 的 {id, value}：owner 未就位期间暂存，新 service 实例创建时补投。
-  // 单槽前提：登记表当前唯一 needsCredential 源是 jin10（01-admission.cjs），生产只有这一个 profile；
-  // 未来若加第二个 needsCredential 源，这里必须升格为按 profileId 的 Map，否则重建补投会丢非最后档。
+  // 凭据备忘录：profileId → 最近一次 setCredential 的值。owner 未就位期间暂存，新 service 实例创建时逐档补投。
+  // V4 起升格为 Map（原单槽）：需凭据的源已不止一个（tickflow / finnhub 各自一档），单槽下重建补投会丢非最后档。
+  var credentialMemo = new Map();
   var peerMisses = 0;
   var eventSubs = new Set();
   var timers = new Map();
+  // 端点目录回退用的根目录（00-owner mktResolveMarketDir 第 2 步）：缺省由 00-owner 取系统临时目录；测试可注入，传 null 关闭回退
+  var shortRoot = deps && Object.prototype.hasOwnProperty.call(deps, "shortRoot") ? deps.shortRoot : undefined;
+  // 本次运行实际使用的 market 目录（startEngine 每次重算；数据目录放不下时是短目录，00-owner mktResolveMarketDir）。
+  // 解析成功之前 / 失败之后为 null：marketDir() 那时退回 <dataPath>/market，只读用途拿它没有副作用。
+  // dirReason = 最近一次目录没准备好的原因码（not_a_directory / dir_ancestor / dir_owner / dir_mode / errno），仅诊断用。
+  var dirResolved = null;
+  var dirReason = "";
 
   function marketDir() {
-    return mktMarketDirOf(dataPath);
+    return dirResolved ? dirResolved.dir : mktMarketDirOf(dataPath);
   }
   function endpointPath() {
     return mktEndpointForDir(marketDir()).endpoint;
@@ -119,9 +128,9 @@ function mktCreateLifecycle(deps) {
       onEvent: function (evt) { if (service === fresh) deliverEvent(evt); } });
     service = fresh;
     try { service.enable(); } catch (e) { /* 服务自身降级 */ }
-    if (credentialMemo) {   // 新实例补投最近凭据（setCredential 在 owner 未就位期间落的 memo）
-      try { service.setCredential(credentialMemo.id, credentialMemo.value); } catch (e) { /* 吞错：登记门按缺凭据降级 */ }
-    }
+    credentialMemo.forEach(function (value, id) {   // 新实例逐档补投（setCredential 在 owner 未就位期间落的 memo）
+      try { service.setCredential(id, value); } catch (e) { /* 吞错：登记门按缺凭据降级 */ }
+    });
   }
 
   // ---- owner 自证（§5.4）----
@@ -294,25 +303,32 @@ function mktCreateLifecycle(deps) {
   }
 
   async function startEngine() {
-    var dir = marketDir();
     // Windows 本阶段不启用引擎（架构分册 §5.8）：与端点预算判定同样的零足迹——不建目录、不参选、不监听、不写任何文件
     if (mktIsWindows()) {
       setState("none", "failed", "platform-unsupported");
       log.warn(mktScrubText("market engine: not supported on this platform (platform-unsupported), gateway not started"));
       return;
     }
-    // 端点路径预算（架构分册 §3.8 第 3 步）：放不下就不启用网关——不建目录、不参选、不写任何文件。
-    // 先于 mktPrepareMarketDir 判定，留不下空的 market/ 目录；日志不带路径。
-    if (!mktEndpointForDir(dir).fits) {
+    // 端点路径预算（架构分册 §3.8）：数据目录放不下先回退短目录（V4），两边都放不下才不启用网关——不建目录、不参选、
+    // 不写任何文件。判定在 mktPrepareMarketDir 之前，留不下空的目录；日志不带路径。
+    var resolved = mktResolveMarketDir(dataPath, shortRoot);
+    dirResolved = null;
+    dirReason = "";
+    if (!resolved.fits) {
       setState("none", "failed", "endpoint-too-long");
       log.warn(mktScrubText("market engine: endpoint path too long (endpoint-too-long), gateway not started"));
       return;
     }
+    var dir = resolved.dir;
     var prep = mktPrepareMarketDir(dir);
     if (!prep.ok) {
+      // 目录不可用（不是目录 / 本人不可写）或不可信（属主、上级目录权限不符——00-owner 目录可信校验）：fail-closed
+      dirReason = String(prep.reason || "unconfigured");
+      log.warn(mktScrubText("market engine: market directory not usable (" + dirReason + "), gateway not started"));
       setState("none", "failed", "unconfigured");
       return;
     }
+    dirResolved = resolved;
     var epoch = electionEpoch;
     pendingToken = mktGenToken(); // owner 换代即换 token（§5.5）
     var election = await mktElectOwner({
@@ -425,7 +441,8 @@ function mktCreateLifecycle(deps) {
   function applyConfig(patch) {
     if (disposed || !patch || typeof patch !== "object") return;
     var next = { enabled: cfg.enabled, providers: cfg.providers, routes: cfg.routes, refreshBaseSeconds: cfg.refreshBaseSeconds,
-      market_watchlist: cfg.market_watchlist, market_chip_instrument: cfg.market_chip_instrument };
+      market_watchlist: cfg.market_watchlist, market_chip_instrument: cfg.market_chip_instrument,
+      market_instruments_custom: cfg.market_instruments_custom };
     if (mktGwHasOwn(cfg, "market_provider_consents")) next.market_provider_consents = cfg.market_provider_consents; // 从未下发过 = 键不存在 = 两道门（D27 兼容语义）
     if (mktGwHasOwn(patch, "enabled")) {
       if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
@@ -445,13 +462,13 @@ function mktCreateLifecycle(deps) {
       else { next.refreshBaseSeconds = 30; diag.invalidConfigKeys++; }
     }
     // 手动刷新的自选与芯片（D19）：只取 items 里的非空字符串并去重、截到自选上限；非法形态按空表记账。
-    // 上限 50 与 core 的 watchlistMax 一致（gateway/lifecycle 桩拼接作用域没有 core 限额表，这里用字面量）
+    // 上限 200 与 core 的 watchlistMax 一致（V4；gateway/lifecycle 桩拼接作用域没有 core 限额表，这里用字面量）
     if (mktGwHasOwn(patch, "market_watchlist")) {
       var wl = patch.market_watchlist;
       var rawItems = wl && typeof wl === "object" && !Array.isArray(wl) && Array.isArray(wl.items) ? wl.items : null;
       if (rawItems) {
         var items = [];
-        for (var wi = 0; wi < rawItems.length && items.length < 50; wi++) {
+        for (var wi = 0; wi < rawItems.length && items.length < 200; wi++) {
           if (typeof rawItems[wi] === "string" && rawItems[wi] && items.indexOf(rawItems[wi]) < 0) items.push(rawItems[wi]);
         }
         next.market_watchlist = { items: items };
@@ -460,6 +477,12 @@ function mktCreateLifecycle(deps) {
     if (mktGwHasOwn(patch, "market_chip_instrument")) {
       if (typeof patch.market_chip_instrument === "string" && patch.market_chip_instrument) next.market_chip_instrument = patch.market_chip_instrument;
       else { next.market_chip_instrument = null; diag.invalidConfigKeys++; }
+    }
+    // V4 自定义资产：只收数组（逐条形态/撞名/上限校验在 core/04，服务层登记）；非数组按空表记账——
+    // 传了非法形态等于「清空自定义资产」，而不是悄悄沿用旧表（调用方明确下了这个键）。
+    if (mktGwHasOwn(patch, "market_instruments_custom")) {
+      if (Array.isArray(patch.market_instruments_custom)) next.market_instruments_custom = patch.market_instruments_custom.slice();
+      else { next.market_instruments_custom = []; diag.invalidConfigKeys++; }
     }
     // 逐源同意记录（D27/E06）：第三道门的输入。对象形态 {源id:{admission,at}}；非法形态整键记账丢弃（保持旧值）。
     if (mktGwHasOwn(patch, "market_provider_consents")) {
@@ -559,9 +582,14 @@ function mktCreateLifecycle(deps) {
   // 手动刷新（D19 完整 spec 透传）：owner 走 service.refresh({scope, instrumentId?, range?, instrumentIds?})——
   // watchlist 的 items 由引擎解析 cfg.market_watchlist 携带（服务层不读配置文件）、chip 由引擎解析
   // cfg.market_chip_instrument；peer 同语义降级为对应能力的代理查询（instrumentIds 一律进 params）。
-  function watchItemsOf() {
-    var wl = cfg.market_watchlist;
-    var items = wl && typeof wl === "object" && !Array.isArray(wl) && Array.isArray(wl.items) ? wl.items : [];
+  // V4 按页按周期：scope 增 calendar / news / macro / quotes；quote 带 period（1d/1w/1M → 日 K + 聚合，不发分时；R08）。
+  // quotes ＝ 任意资产集（市场页当前可见行，不是配置自选）：instrumentIds 由调用方给、引擎去重截 200 后按 32 分片，
+  // 缺省空表零任务。
+  // 只收非空字符串并去重。缺省读配置自选 cfg.market_watchlist；给了 spec.items 就读这份任意资产集（quotes 用）。
+  function watchItemsOf(spec) {
+    var src = spec && typeof spec === "object" && Array.isArray(spec.items) ? spec.items : null;
+    var wl = src || cfg.market_watchlist;
+    var items = wl && typeof wl === "object" && !Array.isArray(wl) && Array.isArray(wl.items) ? wl.items : (src || []);
     var out = [];
     for (var i = 0; i < items.length; i++) {
       if (typeof items[i] === "string" && items[i] && out.indexOf(items[i]) < 0) out.push(items[i]);
@@ -580,8 +608,18 @@ function mktCreateLifecycle(deps) {
     var s = spec && typeof spec === "object" && !Array.isArray(spec) ? spec : {};
     var scope = typeof s.scope === "string" ? s.scope : "chip";
     if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
-    if (scope !== "chip" && scope !== "watchlist" && scope !== "quote") {
+    if (scope !== "chip" && scope !== "watchlist" && scope !== "quotes" && scope !== "quote" &&
+        scope !== "calendar" && scope !== "news" && scope !== "macro") {
       return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
+    }
+    var quoteIds = null;
+    if (scope === "quotes") {
+      // 任意资产集：只收非空字符串、去重、截到自选上限 200（与 applyConfig 同口径）；空集零任务
+      // （不落成「刷新配置自选」——那是 watchlist 的语义）。不改调用方传入的 spec 对象。
+      quoteIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] }).slice(0, 200);
+    }
+    if (scope === "macro" && !(typeof s.instrumentId === "string" && s.instrumentId)) {
+      return [resultFromError(mktErr("invalid_data", "macro refresh needs instrumentId"))];
     }
     if (state.role === "owner") {
       if (!verifyOwnershipSync()) {
@@ -592,7 +630,12 @@ function mktCreateLifecycle(deps) {
       if (typeof s.instrumentId === "string" && s.instrumentId) fwd.instrumentId = s.instrumentId;
       if (typeof s.range === "string" && s.range) fwd.range = s.range;
       if (scope === "watchlist") fwd.instrumentIds = watchItemsOf();
+      if (scope === "quotes") fwd.instrumentIds = quoteIds;   // V4：市场页可见行等任意资产集（≤200，服务层按 32 分片）
       if (scope === "chip" && !fwd.instrumentId) fwd.instrumentId = chipInstrumentOf();
+      if (typeof s.period === "string" && s.period) fwd.period = s.period;
+      if (typeof s.fromMs === "number" && Number.isFinite(s.fromMs)) fwd.fromMs = s.fromMs;
+      if (typeof s.toMs === "number" && Number.isFinite(s.toMs)) fwd.toMs = s.toMs;
+      if (typeof s.source === "string" && s.source) fwd.source = s.source;
       try {
         var out = await service.refresh(fwd);
         return Array.isArray(out) ? out : [out];
@@ -601,20 +644,38 @@ function mktCreateLifecycle(deps) {
       }
     }
     if (state.role === "peer") {
-      if (scope === "watchlist") {
-        var items = watchItemsOf();
-        if (!items.length) return [];
-        return [await proxyQuery({ capability: "quote.batch", params: { instrumentIds: items } }, { leaseMs: 0 })];
+      if (scope === "watchlist" || scope === "quotes") {
+        var items = scope === "quotes" ? quoteIds : watchItemsOf();
+        var out = [];
+        for (var wi = 0; wi < items.length; wi += 32) {   // 32 项分片（R09）：owner 侧超 32 整批 invalid_data
+          out.push(await proxyQuery({ capability: "quote.batch", params: { instrumentIds: items.slice(wi, wi + 32) } }, { leaseMs: 0 }));
+        }
+        return out;
       }
       if (scope === "quote") {
         if (typeof s.instrumentId !== "string" || !s.instrumentId) {
           return [resultFromError(mktErr("invalid_data", "quote refresh needs instrumentId"))];
         }
-        var range = typeof s.range === "string" && s.range ? s.range : "1d";
+        var period = typeof s.period === "string" && s.period ? s.period : null;
+        var kline = period === "1d" || period === "1w" || period === "1M";
+        var range = period === "1h" || period === "4h" ? period : (typeof s.range === "string" && s.range ? s.range : "1d");
         return [
           await proxyQuery({ capability: "quote.latest", instrumentId: s.instrumentId, params: {} }, { leaseMs: 0 }),
-          await proxyQuery({ capability: "chart.intraday", instrumentId: s.instrumentId, params: { range: range } }, { leaseMs: 0 }),
+          kline
+            ? await proxyQuery({ capability: "chart.ohlc", instrumentId: s.instrumentId, params: { limit: 180, interval: period } }, { leaseMs: 0 })
+            : await proxyQuery({ capability: "chart.intraday", instrumentId: s.instrumentId, params: { range: range } }, { leaseMs: 0 }),
         ];
+      }
+      if (scope === "calendar") {
+        var cp = {};
+        if (typeof s.fromMs === "number" && typeof s.toMs === "number") { cp.fromMs = Math.floor(s.fromMs); cp.toMs = Math.floor(s.toMs); }
+        return [await proxyQuery({ capability: "calendar.economic", params: cp }, { leaseMs: 0 })];
+      }
+      if (scope === "news") {
+        return [await proxyQuery({ capability: "news.feed", params: typeof s.source === "string" && s.source ? { source: s.source, limit: 20 } : { limit: 20 } }, { leaseMs: 0 })];
+      }
+      if (scope === "macro") {
+        return [await proxyQuery({ capability: "macro.series", instrumentId: s.instrumentId, params: { limit: 120 } }, { leaseMs: 0 })];
       }
       var chip = (typeof s.instrumentId === "string" && s.instrumentId) || chipInstrumentOf();
       return [await proxyQuery({ capability: "quote.latest", instrumentId: chip, params: {} }, { leaseMs: 0 })];
@@ -642,9 +703,13 @@ function mktCreateLifecycle(deps) {
     }
     if (state.role === "peer") {
       var q = { capability: cap };
-      if (cap === "quote.latest" || cap === "chart.intraday") {
+      if (cap === "quote.latest" || cap === "chart.intraday" || cap === "chart.ohlc") {
         q.instrumentId = MKT_DEFAULT_CHIP_INSTRUMENT;
         if (cap === "chart.intraday") q.params = { range: "1d" };
+        else if (cap === "chart.ohlc") q.params = { limit: 30, interval: "1d" };
+      } else if (cap === "macro.series") {
+        q.instrumentId = "macro:US:DGS10";
+        q.params = { limit: 12 };
       }
       return proxyQuery(q, { leaseMs: 0 });
     }
@@ -688,7 +753,7 @@ function mktCreateLifecycle(deps) {
     // 直接丢会让 needsCredential 源（金十）整个不在册（日历恒 no approved provider，状态文件 credentialSet
     // 还照写 true 掩盖）。记下最近一次值，owner 侧每个新 service 实例创建时补投——owner 失而复得重建
     // service 的路径同样靠它。凭据不出本进程、不落盘，peer 仍不外发。
-    credentialMemo = { id: profileId == null ? "" : String(profileId), value: value == null ? null : value };
+    credentialMemo.set(profileId == null ? "" : String(profileId), value == null ? null : value);   // 逐档暂存（V4 多档）
     // 直投门只看 service 在不在（bindGateway 先建 service 后落账 owner 的窗口内来的新值也要进本次实例，
     // 否则挂载侧 pushedCredential 同值短路会把它丢到下次重建才生效）；凭据不出本进程：peer 不外发，
     // bind 后竞选失败的残留实例同样只进本地（上游请求仍被 upstreamAllowed 挡住）。
@@ -726,7 +791,10 @@ function mktCreateLifecycle(deps) {
     setCredential: setCredential,
     clearCache: clearCache,
     onEvent: onEvent,
-    // 诊断只读视图（视图 diagnostics 分节用；非 §4.1b 冻结面）
-    __diag: function () { return { instanceId: instanceId, diag: diag, timers: timers.size, endpoint: dataPath ? endpointPath() : "" }; },
+    // 诊断只读视图（视图 diagnostics 分节用；非 §4.1b 冻结面）。dirKind / dirReason 见文件头 dirResolved 注释
+    __diag: function () {
+      return { instanceId: instanceId, diag: diag, timers: timers.size, endpoint: dataPath ? endpointPath() : "",
+        dirKind: dirResolved ? dirResolved.kind : "", dirReason: dirReason };
+    },
   };
 }

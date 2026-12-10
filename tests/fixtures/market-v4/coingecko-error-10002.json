@@ -1,0 +1,6 @@
+{
+ "status": {
+  "error_code": 10002,
+  "error_message": "Invalid or missing demo api key."
+ }
+}

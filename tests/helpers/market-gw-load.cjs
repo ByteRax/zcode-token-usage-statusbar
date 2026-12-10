@@ -24,13 +24,17 @@ const MARKET_GW_SHARDS = [
 
 // 桩语义按总纲实现：MKT_ERRORS 16 码、mktErr 校验码、scrub 去控制字符并截断、
 // mktIsOwn 是安全的 hasOwnProperty；桩 service 记录全部调用、可脚本化返回、
-// 登记表为空（全 BLOCKED）时 query 返回 unavailable 且不碰传输层。
+// 默认配置下登记表为空（V4 登记门 fail-closed：配置未显式启用的源不登记）时 query
+// 返回 unavailable 且不碰传输层。V4（2026-12-09）：MKT_PROTOCOL_VERSION = 2、
+// MARKET_PROVIDER_ADMISSION 与真实受审表同形（数组、14 条、APPROVED/BLOCKED 混合）。
 const MARKET_GW_STUB_SOURCE = [
   "var __stubs = (typeof __mktStubsOverride === 'object' && __mktStubsOverride) ? __mktStubsOverride : {};",
   "var __rec = [];",
   "var __mktLastService = null;",
   "var MKT_ERRORS = { disabled: 1, no_owner: 1, unconfigured: 1, unsupported: 1, auth: 1, quota: 1, rate_limit: 1, timeout: 1, network: 1, http: 1, parse: 1, invalid_data: 1, stale: 1, budget: 1, cancelled: 1, unavailable: 1 };",
-  "var MKT_PROTOCOL_VERSION = 1;",
+  // V4 变更：网关协议 1 → 2（与 core/00-const.cjs 的 MKT_PROTOCOL_VERSION、gateway/00-wire.cjs 的
+  // MKT_GW_PROTOCOL_V 同值；原桩值 1 会让 v:2 握手全部被误判 bad_version）
+  "var MKT_PROTOCOL_VERSION = 2;",
   // 与 core 一致的「查表取值」语义（值可能是 false）；布尔桩曾掩盖「false 值补丁被忽略」的缺陷
   "function mktIsOwn(table, key) { return table && typeof table === 'object' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined; }",
   "function mktErr(code, message, extra) {",
@@ -51,29 +55,36 @@ const MARKET_GW_STUB_SOURCE = [
   "  if (err && typeof err === 'object' && typeof err.code === 'string') return mktErr(err.code, err.message);",
   "  return mktErr('unavailable', err && err.message ? err.message : String(err));",
   "}",
+  // V4 变更：登记表与真实受审表（providers/01-admission.cjs）同形——数组、15 条、每条 {id, admission,
+  // approvedAt, updatedAt, needsCredential?, evidence, conditions, maintainerNeeds} 并逐条冻结。
+  // 原桩是 4 条全 BLOCKED 的 snap 形态（{version, providers}），V4 已无 exchangerate / freecalendar，
+  // jin10 退役为 BLOCKED 离线参考，tickflow / finnhub 为 APPROVED + needsCredential。证据长文本省略，
+  // 只留登记门与导出形状需要的键；准入内容本身由 MC-PROV-36 / MC-PROD-01 钉。
   "var MARKET_PROVIDER_ADMISSION = __stubs.admission || (function () {",
-  "  var snap = { version: 1, providers: [",
-  "    { id: 'jin10', admission: 'BLOCKED' },",
-  "  { id: 'sina', admission: 'BLOCKED' },",
-  "  { id: 'exchangerate', admission: 'BLOCKED' },",
-  "  { id: 'freecalendar', admission: 'BLOCKED' } ] };",
-  "  var frozen = [];",
-  "  for (var pi = 0; pi < snap.providers.length; pi++) frozen.push(Object.freeze(snap.providers[pi]));",
-  "  snap.providers = frozen;",
-  "  return Object.freeze(snap);",
+  "  function row(id, admission, extra) {",
+  "    return Object.freeze(Object.assign({ id: id, admission: admission, approvedAt: admission === 'APPROVED' ? '2026-12-09' : null, updatedAt: '2026-12-09', evidence: [], conditions: [], maintainerNeeds: [] }, extra || {}));",
+  "  }",
+  "  return Object.freeze([",
+  "    row('sina', 'APPROVED'), row('tencent', 'APPROVED'), row('eastmoney', 'APPROVED'),",
+  "    row('coingecko', 'APPROVED'), row('coinbase', 'APPROVED'), row('frankfurter', 'APPROVED'),",
+  "    row('ustreasury', 'APPROVED'), row('fred', 'APPROVED'), row('fednews', 'APPROVED'), row('builtin-calendar', 'APPROVED'),",
+  "    row('tickflow', 'APPROVED', { needsCredential: true }), row('finnhub', 'APPROVED', { needsCredential: true }),",
+  "    row('bls', 'BLOCKED'), row('twelvedata', 'BLOCKED'), row('jin10', 'BLOCKED'),",
+  "  ]);",
   "})();",
   "function mktBuildRegistry(input) {",
   "  __rec.push(['mktBuildRegistry', input && input.config, input && input.admission]);",
   "  if (__stubs.buildRegistry) return __stubs.buildRegistry(input);",
   "  var providers = [];",
   "  var instruments = [];",
-  "  var src = input && input.admission && input.admission.providers;",
+  "  // V4 变更：admission 是数组（旧 {providers:[]} snap 形态仍兼容，供未更新的注入方）；登记门与真实",
+  "  // 语义同规（providers/01-admission.cjs）：准入 APPROVED × 配置里显式启用，缺一不登记（fail-closed）。",
+  "  var src = input && input.admission && (Array.isArray(input.admission) ? input.admission : input.admission.providers);",
   "  var cfgProviders = input && input.config && input.config.providers;",
   "  if (Array.isArray(src)) {",
   "    for (var i = 0; i < src.length; i++) {",
   "      var rec = src[i];",
   "      var pc = rec && cfgProviders ? cfgProviders[rec.id] : null;",
-  "      // 与真实登记门同规则（providers/01-admission.cjs）：准入 APPROVED × 配置里显式启用，缺一不登记",
   "      if (rec && rec.admission === 'APPROVED' && pc && pc.enabled === true) { providers.push(rec); if (Array.isArray(rec.instruments)) instruments = instruments.concat(rec.instruments); }",
   "    }",
   "  }",
@@ -161,7 +172,7 @@ const MARKET_GW_CAPTURE_NAMES = [
   "MARKET_PROVIDER_ADMISSION", "mktBuildRegistry", "mktCreateTransport", "mktCreateService",
   "MKT_GW_PROTOCOL_V", "MKT_GW_HANDSHAKE_MAX_BYTES", "MKT_GW_REQUEST_MAX_BYTES", "MKT_GW_RESPONSE_MAX_BYTES",
   "MKT_GW_MAX_CONNECTIONS", "MKT_GW_IDLE_CLOSE_MS", "MKT_GW_LEASE_MAX_MS", "MKT_GW_CLOSE_GRACE_MS",
-  "MKT_GW_MCP_CAPABILITIES",
+  // V4 变更：MKT_GW_MCP_CAPABILITIES 已随 NO_MCP 删除，不再捕获（用例改以「取值为 undefined」断言其不存在）
   "mktGwParseHandshake", "mktGwParseRequest", "mktGwAuthEqual", "mktGwCheckPermission", "mktGwHasOwn", "mktGwOwnerHealthView",
   "mktGwEffectiveLeaseMs", "mktGwEncodeLine", "mktGwHandshakeOk", "mktGwHandshakeError",
   "mktGwRequestOk", "mktGwRequestError", "mktGwDecodeUtf8",
@@ -169,7 +180,8 @@ const MARKET_GW_CAPTURE_NAMES = [
   "mktElectOwner", "mktConfirmOwnership", "mktProbeOwner", "mktStaleEndpointCleanup",
   "mktIsClearNoListenerCode", "mktReadDescriptor", "mktWriteDescriptorSync", "mktReadAuthFile",
   "mktWriteAuthFileSync", "mktGenToken", "mktEndpointIno", "mktPrepareMarketDir", "mktMarketDirOf",
-  "mktEndpointForDir", "mktReleaseDescriptorSync", "mktReleaseDescriptorIfOwn", "mktCleanupStaleMarkers",
+  "mktEndpointForDir", "mktResolveMarketDir", "mktDirTrust", "mktDirTrustOf", "mktFinalDirTrustOf",
+  "mktReleaseDescriptorSync", "mktReleaseDescriptorIfOwn", "mktCleanupStaleMarkers",
   "mktRetireEndpoint", "mktPlaceholderHeal", "mktPlaceholderRemove",
   "mktCreateLifecycle", "mktRunCli", "mktCliSelftest", "VERSION",
 ];

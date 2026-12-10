@@ -832,7 +832,7 @@ const MARKET = mainRuntime.readRuntimeModule("domain-market-settings.cjs");
 const MARKET_WATCH = "const MARKET_WATCH_MS = 200;";
 assert.equal(MARKET.split(MARKET_WATCH).length, 2, "夹具锚点：去抖窗口");
 const MARKET2 = MARKET.replace(MARKET_WATCH, "const MARKET_WATCH_MS = 210;");   // 业务改动：去抖 200 → 210ms（经沙箱定时器可观察）
-const MARKET_FILE = path.join(RT, "market-config.json"), MARKET_LOCK = MARKET_FILE + ".lock";
+const MARKET_FILE = path.join(RT, "market-v4-config.json"), MARKET_LOCK = MARKET_FILE + ".lock";
 const marketGet = (wc, requestId) => wc.requests.push({ action: "market-config-get", requestId });
 const marketSet = (wc, requestId, patch) => wc.requests.push({ action: "market-config-set", requestId, patch });
 const marketWatches = (h) => h.watches.filter((w) => w.dir === RT);
@@ -875,10 +875,10 @@ test("[market-settings] the directory watcher is a generation resource: built at
   assert.deepEqual(after.resources, { ...IDLE, watchers: 1, listeners: 1 }, "在用代只持有这一个 watcher 及其 error 监听");
   assert.equal(marketFrames(wc).length, 2, "新代接手补推一帧：排水窗口里漏掉的文件事件由此补齐");
   assert.equal(h.api.hotModuleState().hashes["domain-market-settings.cjs"], sha(MARKET2), "重启契约只认在用代持有的字节");
-  first[0].fn("rename", "market-config.json");   // 旧代已关的 watcher 迟到的一次事件
+  first[0].fn("rename", "market-v4-config.json");   // 旧代已关的 watcher 迟到的一次事件
   await h.flush();
   assert.equal(h.timers.size, timersBefore, "旧代 watcher 的事件不再触发任何工作");
-  live[0].fn("rename", "market-config.json");
+  live[0].fn("rename", "market-v4-config.json");
   await h.flush();
   assert.equal([...h.timers.values()].some((x) => x.ms === 210), true, "换代后：业务行为真实变化（去抖 210ms）");
   assert.ok(fireTimers(h, 210) >= 1);
@@ -941,7 +941,7 @@ test("[market-settings] a candidate failing its health probe rolls back: the old
   assert.equal(live.length, 1, "旧代 resume：监听面重建，没有多建");
   assert.equal(marketFrames(wc).length, 1, "resume 补推一帧：排水窗口里漏掉的文件事件由此补齐");
   assert.equal(h.api.hotModuleState().hashes["domain-market-settings.cjs"], sha(MARKET), "回退不更新重启契约");
-  live[0].fn("rename", "market-status.json");
+  live[0].fn("rename", "market-v4-status.json");
   await h.flush();
   assert.equal([...h.timers.values()].some((x) => x.ms === 200), true, "回退后仍是旧代在工作（去抖 200ms）");
   marketSet(wc, "mkt-2", { market_enabled: true });

@@ -28,7 +28,7 @@ function mktCreateFlights() {
 
 function mktCreateCache(opts) {
   const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
-  const buckets = { quote: new Map(), intraday: new Map(), ohlc: new Map(), calendar: new Map(), news: new Map() };   // 日 K 独立成桶（2026-12-05）：键含 limit、档位多，不挤占分时
+  const buckets = { quote: new Map(), intraday: new Map(), ohlc: new Map(), calendar: new Map(), news: new Map(), macro: new Map(), fundamental: new Map() };   // V4：宏观序列与基本面快照各自成桶   // 日 K 独立成桶（2026-12-05）：键含 limit、档位多，不挤占分时
   const lastGood = new Map();   // "capability|instrumentId" → {data, timing, generation, lastTouch, bytes}
   let totalBytes = 0;
 
@@ -67,6 +67,13 @@ function mktCreateCache(opts) {
       b.delete(oldestKey);
     }
     enforceBudget();
+  }
+
+  function del(bucket, key) {
+    const b = buckets[bucket];
+    if (!b) return;
+    const e = b.get(key);
+    if (e) { totalBytes -= e.bytes; b.delete(key); }
   }
 
   function getLastGood(key) {
@@ -120,7 +127,7 @@ function mktCreateCache(opts) {
   }
 
   return {
-    get, set,
+    get, set, del,
     getLastGood, setLastGood, clearLastGoodKey,
     clear,
     bytesUsed() { return totalBytes; },

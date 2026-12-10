@@ -1,4 +1,6 @@
 # 市场行情设置 · 状态条设置面板分区（D07′ 分册）
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 面板的落盘文件与凭据写路径已改：配置 `market-v4-config.json`、凭据 `<dataPath>/market-v4/credentials.json`、面板→扩展的凭据请求文件 `market-v4-credential-request.json`／回执 `market-v4-credential-ack.json`，金十 Token 入口随金十退役移除；文件契约以 `specs/market-v4-bridge-contract.md` §8（契约 B）与 §4 的 `credential.set` 为准。面板本身的交互说明仍然有效。
+
 
 > **状态：已实现（2026-12-05，浮层代际 v635，随 PR 合入后待发版）。** 本文件记录决定 **D07′（取代 D07）** 与「状态条设置面板
 > 行情分区」的完整契约：市场行情的设置不再走宿主 `userConfig`，改落插件运行目录文件；状态条设置面板
