@@ -548,6 +548,7 @@
         "tests/inject-pet-library.test.cjs",
         "tests/inject-pet-python-runner.test.cjs",
         "tests/inject-project-icons.test.cjs",
+        "tests/inject-prompt-suggest-security.test.cjs",
         "tests/inject-quota-detail.test.cjs",
         "tests/inject-quota-without-stats.test.cjs",
         "tests/inject-relaunch.test.cjs",

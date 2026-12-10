@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v730";   // v728 old → v730 new
+    var VERSION = "v750";   // v749 old → v750 new（悬浮形态窄宽探针按内容签名到期）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -23,7 +23,7 @@
       pendingSid = "", wantedEl = null, scopeStamp = "",   // 协调器派发的最新 composer/会话
       shrink = 0,         // 默认条：0 完整、1 紧凑、2 隐藏次要计数
       narrowCheckAt = 0, narrowFontKey = "", narrowWidths = null,
-      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0, narrowSig = "\u0000",   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号 / v730 上次测量时的条面内容签名
+      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0, narrowSig = "\u0000",   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号 / v750 上次测量时的条面内容签名
       bridge = { handle: null, turnId: "", timer: 0 },   // v71 本 pane 的 renderer store 订阅
       lastBand = null,    // v92：本 pane 上下文分档（ctxBandOf 结果，原生按钮增强的数据源）
       ctxBtnCache = null,   // v92：本实例上次增强的原生按钮（还原/对账引用，不依赖 cardCache 存活）
@@ -95,6 +95,8 @@
       ".zusage-root.zu-tight .zu-main>.it{font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)));padding-left:4px;padding-right:4px;gap:3px}" +
       ".zusage-root.zu-tight .zu-main>.it>.ico{width:1em;height:1em}" +
       ".zusage-root.zu-narrow .it>.zu-secondary{position:absolute;left:0;visibility:hidden;pointer-events:none}" +
+      /* Issue 862：主/子归属徽标（3.2）。低强调小胶囊；incl 用归属子色，
+       * partial/main 用既有警示色；窄宽由 .zu-narrow 次级槽隐藏规则整体收起 */
       ".zu-main>.it[data-zu-folded='1'],.zu-main>.sep[data-zu-folded='1']{display:none!important}" +
       ".zu-more{display:none;align-items:center;gap:3px;flex:0 0 auto;justify-content:center;height:26px;min-width:30px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font:inherit;cursor:pointer}" +
       ".zu-more[data-zu-visible='1']{display:inline-flex}.zu-more:hover,.zu-more[aria-expanded='true']{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
@@ -288,7 +290,16 @@
        * （执行 0.0s 余 3.2px、思考 4:28 余 1.7px、执行 59s 余 7.7px，14px 格字号），更长的才省略（12:34、1:05:00、
        * 代理 28.8 t/s、英文 Think）；无计时（宿主未写 startedAt）时只剩状态词，不再有悬空的间隔点。中等/紧张档与
        * 精简 chip 本来就不画，现在全部档位一致。 */
-      ".zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:6.6em;overflow:hidden}" +
+      /* v746（用户实报「数值后面还有空间，为什么 t/s 隐藏了」）：格内只有标签槽可收缩（.zu-sp-label），数值与单位
+       * 不收缩——放不下时先被省略的是 xN 计数。真机实测（默认条 zu-tight 档、12px、页面真实字体）：格宽 79.2px，
+       * 图标 12px + 间距 3px，.zu-live 可用 64.2px；「x2(13.85)+间距 5+五字符数值(35.54)+间距 5+t/s(14.3)−贴紧 2」
+       * =71.7px，11px 格字号下同一面 67.0px。默认条非窄档（宽裕与 zu-tight）固定宽 6.6em→7.6em（14px 106.4px、
+       * 12px 91.2px；7.4em 在 11px 下只有 66.4px 可用，差 0.6px 又会挤掉计数），配合 07 分片
+       * 「计数标签+数值 ≤7 字符才出单位」的预算。窄档（zu-narrow）与药丸（zu-pill）维持 6.6em：放宽只会多折邻格
+       * （窄档 420px 实测折叠数随格面变，破「邻格不随格面动」合同）/撑宽药丸，数量面的单位在这两档由下方规则隐藏。
+       * 极窄档（仅图标）不变。 */
+      ".zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:7.6em;overflow:hidden}" +
+      ".zusage-root.zu-narrow .zu-main>.it.zu-speed{width:6.6em}" +
       ".zusage-root .zu-main>.it.zu-speed:not([data-zu-speed-min='1']){padding-right:0}" +
       /* v462 左内边距 0：选择器排除药丸（:not(.zu-pill)，与下方分隔线规则同构）——药丸有底色与 12px 圆角，图标靠这
        * 7px/4px 左内边距离边缘；也不能改成「左外边距」：药丸中等/紧张档自带 4px 左内边距，外边距抵消不了。 */
@@ -297,7 +308,7 @@
       /* 药丸无窄宽状态机：速度格档位类由 track 按卡片可用宽度升降（zuPillSpeedTierSync）；
        * 中等/紧张档自带缩字号公式与内边距（药丸条上没有 zu-tight 类）。药丸里速度格后面没有分隔线语义：
        * v459 去掉的右内边距改成右外边距（宽裕 7px、中等/紧张 4px），条内格间距不变。 */
-      ".zusage-root.zu-pill .zu-main>.it.zu-speed{margin-right:7px}" +
+      ".zusage-root.zu-pill .zu-main>.it.zu-speed{width:6.6em;margin-right:7px}" +
       ".zusage-root.zu-pill.zu-speed-mid .zu-main>.it.zu-speed{padding-left:4px;padding-right:0;margin-right:4px;gap:3px;font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)))}" +
       ".zusage-root.zu-pill.zu-speed-tight .zu-main>.it.zu-speed{padding-left:4px;padding-right:0;margin-right:4px;gap:3px;font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)))}" +
       ".zusage-root.zu-pill.zu-speed-tight .it.zu-speed>.zu-live:has(>.zu-sp-val:not(:empty))>.zu-sp-label,.zusage-root.zu-pill.zu-speed-tight .it.zu-speed>.zu-live>.zu-sp-unit{display:none}" +
@@ -333,8 +344,8 @@
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-label.zu-sp-glue,.zu-tsb>.zu-live>.zu-sp-label.zu-sp-glue{margin-right:-5px}" +
       /* v485 子代理面单位贴紧（用户规格「展示得下的时候不要隐藏 t/s」）；v713（用户规格「数值与单位留
        * 3px 间距」）：抵消量 5px→2px、留 3px 间距——条面无数量面腾出旧标签位
-       * （≤6 字符带单位）、带数量面 ≤5 字符带单位；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量
-       * ——五字符面带单位裁尾（宽裕 -3.5px、中等 -6.5px），药丸上隐藏单位。 */
+       * （≤6 字符带单位）、带数量面按「计数标签+数值 ≤7 字符」预算带单位（v746，仅格宽 7.6em 的默认条非窄档
+       * 显示，窄档有余量另有规则隐藏）；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量——药丸上仍隐藏单位。 */
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-2px}" +
       ".zusage-root.zu-pill .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue{display:none}" +
       /* v478：窄档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面）——只有状态词、没有数值的面
@@ -347,6 +358,10 @@
       /* 窄档真实空位：整条因别的格放不下才进窄档，压缩后常余大量空间——空位装得下中等占位时（12 分片按「容器宽 − 其它格
        * 未折叠时的窄面宽」判定，带 FOLD_HYS 迟滞），带状态词的面按中等占位显示状态词与单位；完成态不受影响 */
       ".zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live>.zu-sp-label:not(:empty),.zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live>.zu-sp-unit{display:block}" +
+      /* v746：窄档有余量（zu-sp-roomy）把标签与单位放回来显示，但窄档格宽仍是 6.6em——数量面按 07 分片预算生成的单位
+       * 在这里放不下时，可收缩的标签槽会把 xN 计数省略掉。数量面在窄档有余量时不出单位：计数与数值完整，
+       * 单位只在格宽 7.6em 的默认条非窄档显示。 */
+      ".zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live:has(>.zu-sp-cnt)>.zu-sp-unit{display:none}" +
       ".zusage-root .zu-main>.it.zu-speed[data-zu-speed-min='1']>.zu-live{display:none}" +
       ".zusage-root .eb .ico{width:12px;height:12px;transform:none}" +
       ".zusage-root .zu-think{color:var(--zu-ui-c-accent,var(--color-brand,#8171e8));opacity:1}" +
@@ -993,7 +1008,7 @@
       /* v724 贴底翻转形态：与基础规则同特异性，靠后置生效（规则顺序即优先级，勿前移） */
       ".zu-settings .zu-ep-model-list--up{top:auto;bottom:calc(100% + 4px)}" +
       ".zu-settings .zu-ep-allow{display:flex;align-items:flex-start;gap:10px;padding:0;margin:0}.zu-settings .zu-ep-allow>input{order:0;flex:0 0 28px;margin:2px 0 0}.zu-settings .zu-ep-allow span{flex:1;min-width:0;display:grid;gap:4px}.zu-settings .zu-ep-allow em{font-style:normal;font-weight:400;max-width:none;width:100%;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-warning{padding:8px 10px;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#b99445));border-radius:6px;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-remove{border:0;background:transparent;color:inherit}.zu-settings .zu-ep-hosts{min-height:32px;padding:4px 10px}.zu-settings .zu-ep select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#888)));outline-offset:2px}" +
-      /* v521 会话上下文卡与授权对话框（prompt-enhance.md（git 历史）「会话上下文」）：子控件网格随流换行，
+      /* v521 会话上下文卡（prompt-enhance.md（git 历史）「会话上下文」）：子控件网格随流换行，
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
       ".zu-settings .zu-ec-body{display:grid;gap:14px;min-width:0;margin-top:2px;padding:12px 14px}" +
       ".zu-settings .zu-ec-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;min-width:0}" +
@@ -1214,12 +1229,7 @@
       ".zu-pet3-dlgbtn.zu-pet3-primary{background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));border-color:transparent}" +
       /* 宠物聊天浮窗（body 级单例根 .zu-pet3-chat）：与 body 级浮层组同权的 no-drag（分片自带内联兜底，这里是登记面的对称） */
       ".zu-pet3-chat,.zu-pet3-chat *{-webkit-app-region:no-drag}" +
-      ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
-      /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
-      /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */
-      ".zu-settings .zu-ec-grant-manage{border:0;background:none;padding:2px 0;font-size:calc(var(--ui-font-size,14px) - 2px);color:inherit;text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer;white-space:nowrap}" +
-      ".zu-settings .zu-ec-grant-manage:hover{color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}.zu-settings .zu-ec-grant-manage:disabled{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));text-decoration:none;cursor:default;opacity:1}" +
-      ".zu-ec-dlg-list{display:grid;gap:6px;margin:2px 0 10px;min-width:0}.zu-ec-dlg-row{display:flex;align-items:baseline;gap:10px;justify-content:space-between;min-width:0}.zu-ec-dlg-name{min-width:0;overflow-wrap:anywhere}.zu-ec-dlg-auth{flex:0 0 auto;font-size:var(--zu-ui-fs-sm);color:var(--zu-ui-c-warning,var(--color-warning,#b99445))}.zu-ec-dlg-auth.zu-ec-dlg-ok{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}.zu-ec-dlg-status{min-height:18px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}.zu-ec-dlg-act{flex:0 0 auto;white-space:nowrap;min-height:28px;padding:2px 10px}.zu-enhance.zu-enote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.55)))}" +
+      ".zu-enhance.zu-enote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.55)))}" +
       ".zusage-enhance-tip .zu-eh-head{padding:14px 18px 6px;display:flex;flex-direction:column;gap:3px}" +
       ".zusage-enhance-tip .zu-eh-head-row{display:flex;align-items:center;gap:8px}.zusage-enhance-tip .zu-eh-head-row .zu-eh-total{margin-left:auto}" +
       ".zusage-enhance-tip .zu-eh-title{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:calc(var(--ui-font-size,14px) + 4px);min-width:0}.zusage-enhance-tip .zu-eh-title svg{flex:0 0 auto}" +
@@ -1626,6 +1636,12 @@
       ".zu-sp-meta{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-top:10px;padding-top:10px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
       ".zu-sp-meta b{font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-variant-numeric:tabular-nums;font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e6e9ef))}" +
       ".zu-spf{flex:0 0 auto;display:flex;align-items:center;gap:8px;min-height:34px;padding:8px 14px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      /* Issue 862（3.2）：footer 状态文案 + 「查看会话累计」入口（归属子色，浅色深化） */
+      ".zu-spf .zu-spf-t{flex:1 1 auto;min-width:0}" +
+      ".zu-spf .zu-ua-sessopen{flex:0 0 auto;appearance:none;border:0;background:none;padding:2px 0;margin-left:4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ua-child-d,#a99bf0);cursor:pointer;white-space:nowrap}" +
+      ".zu-spf .zu-ua-sessopen:hover{text-decoration:underline}" +
+      ".zu-spf .zu-ua-sessopen:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:2px;border-radius:3px}" +
+      ".zu-sub-pop.zu-light .zu-ua-sessopen{color:var(--zu-ua-child-l,#7864c4)}" +
       "@media (max-width:700px){.zu-spb{flex-direction:column}.zu-spnav{flex:0 0 auto;max-height:150px;border-right:0;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}.zu-spnav-list{overflow-y:auto}.zu-spbody{flex:1 1 auto}}" +
       /* 自绘 tooltip（v31）：向上弹出（原生 title 方向不可控且会被窗口下缘遮挡），
        * 支持多 tab；white-space:pre-line 保留数据里的 \n 换行。
@@ -2935,20 +2951,29 @@
       settingRow('<input type="checkbox" class="zu-suggest-enable">', L("建议下一条提示词", "Suggest next prompt"), typeof mobileMode !== "undefined" && mobileMode
         ? L("请在桌面端修改此开关。", "Change this switch on the desktop.")
         : L("AI 回复完成且输入框为空时，自动在输入框内以幽灵文本预测下一条提示词（按 Tab 填入，Esc 隐藏）。复用下方增强模型配置，默认开启。", "When the AI finishes replying and the input box is empty, predicts your next prompt as ghost text inside the composer (Tab to accept, Esc to dismiss). Reuses the enhance model settings below. On by default.")) +
+      /* 建议诊断区（同分区，不另开页面）：真实状态 + 一次性外发授权 + 测试入口。
+       * 自动建议会把近期会话正文发给增强供应商，与点增强按钮是不同行为，必须单独授权。 */
+      '<div class="zu-suggest-diag" hidden>' +
+      '<div class="pnote zu-suggest-status" role="status"></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' +
+      '<button type="button" class="zu-suggest-consent"></button>' +
+      '<button type="button" class="zu-suggest-test">' + L("测试建议生成", "Test suggestion") + '</button>' +
+      '<button type="button" class="zu-suggest-selfcheck">' + L("本地链路自检", "Local link check") + '</button>' +
+      '</div></div>' +
       '</div>' +
       /* v521 会话上下文卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」）：总开关卡之后、配置来源之前。
        * 开启后才显示子控件；控件变更即时保存（enhance-context-save，pending → 确认/回滚，主开关同款）；
-       * 授权状态行与「管理或撤销授权」由 09/11 分片驱动（授权状态为 30s 节流的纯 IPC 查询）。 */
+       * enabled 即当前与备用增强路由的全部授权，不再显示第二套授权状态。 */
       '<div class="zu-settings-card zu-ec-card">' +
-      settingRow('<input type="checkbox" class="zu-ec-toggle">', L("携带近期会话上下文", "Include recent conversation context"), L("增强时读取当前会话最近的正式用户与助手消息，帮助模型理解草稿中的指代；只随增强请求发送，不用于其他用途。默认关闭。", "Reads the recent user and assistant messages of this conversation when enhancing, so the model can resolve references in your draft. Sent only with the enhance request and used for nothing else. Off by default.")) +
+      settingRow('<input type="checkbox" class="zu-ec-toggle">', L("携带近期会话上下文", "Include recent conversation context"), L("增强时读取当前会话最近的正式用户与助手消息，帮助模型理解草稿中的指代；只随增强请求发送，不用于其他用途。开启即授权当前及备用增强供应商，关闭即撤销。默认关闭。", "Reads the recent user and assistant messages of this conversation when enhancing, so the model can resolve references in your draft. Sent only with the enhance request and used for nothing else. Turning this on authorizes the current and fallback enhancement providers; turning it off revokes that authorization. Off by default.")) +
+      /* 风险披露必须在开启前可见：授权动作就是打开开关，不能等子控件展开后才显示。 */
+      '<div class="pnote">' + L("近期对话将发送至实际增强供应商，可能包含敏感信息并增加消耗。读取范围仅限当前会话的正式用户与助手消息，不含工具日志、项目文件、记忆与附件正文；不会自动脱敏。", "The recent conversation is sent to the actual enhancement provider and may include sensitive content and extra cost. Only formal user and assistant messages of this conversation are read — never tool logs, project files, memories or attachment bodies; nothing is sanitized automatically.") + '</div>' +
       '<div class="zu-ec-body" hidden>' +
       '<div class="zu-ec-fields">' +
       '<label class="zu-ep-field">' + L("历史对话轮数", "History turns") + '<select class="zu-ec-turns" aria-label="' + L("历史对话轮数", "History turns") + '"><option value="1">' + L("最近 1 轮", "Last 1 turn") + '</option><option value="3">' + L("最近 3 轮", "Last 3 turns") + '</option><option value="5">' + L("最近 5 轮", "Last 5 turns") + '</option><option value="10">' + L("最近 10 轮", "Last 10 turns") + '</option></select></label>' +
       '<label class="zu-ep-field">' + L("上下文长度上限", "Context length cap") + '<select class="zu-ec-chars" aria-label="' + L("上下文长度上限", "Context length cap") + '"><option value="4000">' + L("4,000 字符", "4,000 chars") + '</option><option value="8000">' + L("8,000 字符", "8,000 chars") + '</option><option value="12000">' + L("12,000 字符", "12,000 chars") + '</option><option value="20000">' + L("20,000 字符", "20,000 chars") + '</option></select></label>' +
       '</div>' +
       '<label class="zu-ep-allow"><input type="checkbox" class="zu-ec-fallback"><span>' + L("读取失败时允许仅增强草稿", "Allow draft-only fallback when reading fails") + '<em>' + L("勾选：无法读取近期会话或超出预算时，仅发送草稿完成增强并在按钮上提示；不勾选：直接取消本次增强。任何情况下不会静默发送。", "When checked, enhancement continues with the draft only when recent history cannot be read or exceeds the budget, with a notice on the button. When unchecked, the enhancement is cancelled instead. Nothing is ever sent silently.") + '</em></span></label>' +
-      '<div class="zu-ec-grant"><span class="zu-ec-grant-state" role="status"></span><button type="button" class="zu-ec-grant-manage">' + L("管理或撤销授权", "Manage or revoke consent") + '</button></div>' +
-      '<div class="pnote">' + L("近期对话将发送至实际增强供应商，可能包含敏感信息并增加消耗。读取范围仅限当前会话的正式用户与助手消息，不含工具日志、项目文件、记忆与附件正文；不会自动脱敏。", "The recent conversation is sent to the actual enhancement provider and may include sensitive content and extra cost. Only formal user and assistant messages of this conversation are read — never tool logs, project files, memories or attachment bodies; nothing is sanitized automatically.") + '</div>' +
       '</div>' +
       '<div class="pnote zu-ec-status" role="status" aria-live="polite"></div>' +
       '</div><div class="zu-ep">' +

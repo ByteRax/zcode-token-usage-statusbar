@@ -49,15 +49,32 @@ var ZU_TOKENS = {
    * 分片内零散落色（UI 一致性棘轮）。 */
   scene: {
     "env-sun": "#f6b73c",
+    "env-sun-dawn": "#f6d5aa",
+    "env-sun-dusk": "#f4b17d",
     "env-moon": "#c8ccd4",
     "env-moon-crater": "rgba(0,0,0,0.35)",
+    "env-star": "#e7e9e4",
     "env-rain": "#7aa7d9",
+    "env-cloud": "#8699ad",
+    "env-cloud-storm": "#455670",
+    "env-splash": "#c0e6f5",
+    "env-ripple": "#a8d6e6",
     "env-bolt": "#e8c34a",
+    "env-bolt-core": "#d5e8ff",
+    "env-bolt-branch": "#b4d4f6",
     "env-snow": "#dfe7ef",
+    "env-snow-crystal": "#e9f5f9",
+    "env-snow-ground": "#e6eff6",
     "env-frost": "#bcd8e8",
+    "env-frost-line": "#d2ebf7",
+    "env-frost-edge": "#e6f3ff",
     "env-fog": "#aeb6bf",
+    "env-fog-band": "#cbdce7",
     "env-heat": "#e2a23c",
+    "env-heat-glow": "#ffc47c",
+    "env-heat-wisp": "#f9d3a3",
     "env-wind": "#9db8a2",
+    "env-wind-line": "#d1e3ed",
     "env-leaf": "#8fae7e"
   },
   /* Usage Inspector 3.1 缓存命中率四档语义色（WCAG 2.1 四宿主主题实测 ≥4.5:1；纯常量表，
@@ -67,6 +84,12 @@ var ZU_TOKENS = {
     good: { light: "#806000", dark: "#d9ce76" },
     low: { light: "#985209", dark: "#f1b35c" },
     vlow: { light: "#a62b25", dark: "#ed8b81" }
+  },
+  /* Issue #862 主/子代理归属双色（Usage Inspector 3.2；纯常量表，同 cache 族，
+   * 不进 zuUiDecl）。只表达归属分区，不与模型色/速度档色/缓存档位混用。 */
+  agent: {
+    main: { light: "#71869e", dark: "#93a5ba" },
+    child: { light: "#7864c4", dark: "#a99bf0" }
   },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {

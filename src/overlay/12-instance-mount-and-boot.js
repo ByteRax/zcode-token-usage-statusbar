@@ -1028,7 +1028,7 @@
          *   ④ 距上次测量已满 ZU_NARROW_REMEASURE_MS 且条面内容自上次测量后变过（内容签名见下）：低频复核，
          *      兜住条面重建与各格原地改字（额度 / 系统状态 / Git 等 chip 不经条面重建）。恢复到更宽档位本就
          *      带 +24px 迟滞，晚 ≤1s 不可感。内容没变就不测：悬浮形态逐帧对账，无条件到期会让静止的条每秒
-         *      插三个克隆并强制布局一次，永不收敛（v728 回归，v730 收口；v729 已被 #854 的回退线占用，让位）；字体仍在加载时照旧到期复核
+         *      插三个克隆并强制布局一次，永不收敛（v728 回归，v750 收口）；字体仍在加载时照旧到期复核
          *      （字宽随字体就绪整体漂移，签名与 fontKey 都看不到）。
          * 内容签名 = 条面各直接子项（速度格除外）的类名与文字：不读几何、不序列化 innerHTML。速度格面文字与测量
          * 触发解耦的 v728 契约不变（探针按占位文案量，档位与走字无关）；类名入签名是为了分隔符显隐、格面换类
@@ -1120,14 +1120,14 @@
         /* 窄档真实空位（speed-chip-stable-slot.md（git 历史）「窄档按真实空位」）：整条进窄档多因别的格放不下，压缩后常余大量
          * 空间，带状态词的速度面不必跟着收成「图标+数值」。空位 = 容器宽 − 其它格未折叠时在窄档下要占的宽
          * （speedRoomOthers，上面探针的第三档量得）——与折叠状态、速度格自身宽度都无关，不构成反馈环；装得下速度格
-         * 固定宽（6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
+         * 固定宽（窄档 6.6em × 格字号）+ 右侧间隙 10px + FOLD_HYS 才升档，不够立即降（v459：宽度不随标签变，roomy 只管显示）。
          * 只在默认样式的窄档、既有 250ms 检查里执行，无新增测量；完成态本就无标签，不受影响。 */
         var speedRoomy = false;
         if (shrink === 2 && speedRoomOthers > 0) {
           var speedCell = main.querySelector(".it.zu-speed");
           if (speedCell) {
             var speedLeft = room - speedRoomOthers;
-            var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;   // v459 与速度格固定宽 6.6em 及其后分隔线 10px 间隙同源（不再有档位上限公式）
+            var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;   // v459 与窄档速度格固定宽 6.6em（v746：默认条非窄档放宽到 7.6em，窄档不变）及其后分隔线 10px 间隙同源
             speedRoomy = speedLeft >= speedNeed + (bar.classList.contains("zu-sp-roomy") ? 0 : FOLD_HYS);
           }
         }
@@ -1551,6 +1551,8 @@
       if (typeof epTestStop === "function") epTestStop();
       if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancelIfOwner) { try { __perfDiag.cancelIfOwner(typeof __perfDiagOwner !== "undefined" ? __perfDiagOwner : undefined); } catch (e) { } }   /* v670：只取消本实例武装的采样，不掐别人 */
       instanceDisposed = true;
+      /* 建议下一条提示词：实例销毁后不再有心跳来清理，必须显式摘除该 pane 的订阅、定时器与浮层 */
+      if (typeof zuSuggestDetachPane === "function") { try { zuSuggestDetachPane(typeof api !== "undefined" ? api : null); } catch (eSug) { } }
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
       if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   // v554：宠物库弹窗随实例销毁收起（文档级单例，05-pet-library-ui）
@@ -1674,6 +1676,9 @@
         syncPanel();
       },
       getSid: function () { return pickedSid || ""; },
+      /* 建议下一条提示词：pane 身份（UI 归属，不参与去重）与当前 composer 节点 */
+      getPaneId: function () { return String(pid); },
+      getComposer: function () { return inactive() ? null : wantedEl; },
       getQuotaSelection: function () {
         if (inactive()) return null;
         if (quotaSelection) return quotaSelection;

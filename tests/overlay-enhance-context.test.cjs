@@ -17,7 +17,7 @@ test('contract: context click-flow anchors live in the renderer shards', () => {
   assert.match(source, /function enhanceCtxReady\(\)/);
   assert.match(source, /zuEcCollect\(enhanceScopeObj, enhanceSid, \{/);   // 同步采集入参形状
   assert.match(source, /pluginRequest\("enhance-context-targets"/);
-  assert.match(source, /pluginRequest\("enhance-context-grant"/);
+  assert.doesNotMatch(source, /pluginRequest\("enhance-context-grant"/);   // 总开关即授权，无第二次授权写动作
   assert.match(source, /pluginRequest\("enhance-context-save", \{ policy: values \}/);
   assert.match(source, /res\.contextMeta/);   // 回执 meta 全等校验
   assert.match(source, /meta_missing/);
@@ -26,29 +26,22 @@ test('contract: context click-flow anchors live in the renderer shards', () => {
   assert.match(source, /function enhanceCtxTick\(\)/);   // 策略代际变化取消
 });
 
-test('contract: enhance-context settings indent and consent button stay legible', () => {
-  /* 设置卡的 .zu-ep-field{padding:0} 会盖掉卡片行内边距，子块须自带 padding 才不贴卡缘；
-   * 授权对话框直挂 body、不在 .zu-settings 作用域，长 URL 下按钮须 nowrap 才不竖排。 */
+test('contract: context settings keep the risk notice but remove secondary consent controls', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '06-instance-dom-and-styles.js'), 'utf8');
   assert.match(html, /\.zu-settings \.zu-ec-body\{[^}]*padding:12px 14px/);
-  assert.match(html, /\.zu-ec-dlg-act\{flex:0 0 auto;white-space:nowrap/);
-  /* 历史轮数与上下文长度上限并排：两列自适应网格，窄屏自动落回单列 */
   assert.match(html, /\.zu-settings \.zu-ec-fields\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,240px\),1fr\)\)/);
   assert.match(html, /class="zu-ec-fields"[\s\S]*?zu-ec-turns[\s\S]*?zu-ec-chars/);
-  /* 授权管理按钮是状态行伴随操作：文字链接样式，不套表单方框 */
-  assert.match(html, /\.zu-settings \.zu-ec-grant-manage\{border:0;background:none/);
-  assert.match(html, /text-decoration:underline;text-underline-offset:2px/);
-  assert.doesNotMatch(html.slice(html.indexOf('class="zu-ec-grant"'), html.indexOf('class="zu-ec-grant"') + 220), /zu-ep-secondary/);
+  assert.match(html, /开启即授权当前及备用增强供应商，关闭即撤销/);
+  assert.match(html, /近期对话将发送至实际增强供应商，可能包含敏感信息并增加消耗/);
+  assert.ok(html.indexOf('近期对话将发送至实际增强供应商') < html.indexOf('class="zu-ec-body"'), '风险披露必须在开启前可见');
+  assert.doesNotMatch(html, /zu-ec-grant|zu-ec-dlg|管理或撤销授权/);
 });
 
-test('contract: authorized state must not stick at "checking consent"', () => {
-  /* 授权成功后 revision 变化令缓存 key 失效；若节流窗口内直接返回 null，状态行会永远显示
-   * 「授权状态确认中…」。两处协同修复：有查询许可时缓存失效即重查，回包成功后刷新设置页状态行。 */
+test('contract: renderer has no secondary consent state or authorization polling cache', () => {
   const src11 = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '11-instance-toolbar-chips.js'), 'utf8');
-  assert.match(src11, /if \(cached && Date\.now\(\) - enhanceCtxTargetsAt <= 30000\) return cached/);
-  assert.match(src11, /if \(allowQuery !== true\) return null;[\s\S]{0,260}enhanceCtxTargetsQuery\(null\)/);
-  assert.match(src11, /if \(ok && typeof activeSettingsSec === "function" && typeof syncEnhanceCtx === "function"\)/);
-  assert.match(src11, /activeSettingsSec\(\) === "enhance-provider"\) syncEnhanceCtx\(\)/);
+  assert.doesNotMatch(src11, /enhanceCtxConsent|enhanceCtxManage|enhanceCtxAuthInfo|enhanceCtxTargetsCache/);
+  assert.match(src11, /function enhanceCtxTargetsQuery\(done, pid, mid\)/);
+  assert.match(src11, /sendContext\(res\);\s*\}, providerId, modelId\);/);   // 目标查询与实际请求使用同一点击快照
 });
 
 /* ---------- 整 IIFE 行为夹具（overlay-prompt-enhance 同款，另注入 zuEcCollect 桩） ---------- */
@@ -181,7 +174,7 @@ function harness() {
   function inject(ctxView) { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); window.enhanceTest.state().pluginUpdate = { enhanceEnabled: true, enhanceProvider: { capability: 1, available: true, mode: 'default', revision: 0 } }; if (ctxView !== null) window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW(ctxView === true ? {} : ctxView); }
   function boot() { for (const [n, t] of [...timers]) if (!t.interval && t.ms === 0) { timers.delete(n); t.fn(); } }
   function tick() { for (const t of [...timers.values()]) if (t.interval && (t.ms === 600 || t.ms === 500)) t.fn(); }
-  function buildComposer(pid, sid, { provider = 'account:bigmodel-individual-coding-plan', model = 'GLM-5.3-FlashX', draft = '' } = {}) {
+  function buildComposer(pid, sid, { provider = 'account:bigmodel-individual-coding-plan', model = 'GLM-5.3-FlashX', draft = '', modelMarker = true } = {}) {
     const pane = body.appendChild(new Element());
     pane.setAttribute('data-testid', 'v4-session-pane-' + pid);
     pane.setAttribute('data-pane-id', pid);
@@ -193,10 +186,12 @@ function harness() {
     pane.setAttribute('data-zusage-remote-session-id', '');
     pane.sid = sid;
     const card = pane.appendChild(new Element());
-    const marker = card.appendChild(new Element('span'));
-    marker.setAttribute('data-testid', 'v4-model-config');
-    marker.setAttribute('data-provider', provider);
-    marker.setAttribute('data-model', model);
+    const marker = modelMarker ? card.appendChild(new Element('span')) : null;
+    if (marker) {
+      marker.setAttribute('data-testid', 'v4-model-config');
+      marker.setAttribute('data-provider', provider);
+      marker.setAttribute('data-model', model);
+    }
     const row = card.appendChild(new Element());
     row.className = 'group/toolbar flex items-end gap-3';
     const wrap = row.appendChild(new Element('span'));
@@ -319,29 +314,22 @@ test('A01: context off collects nothing and the request carries no context field
   assert.deepEqual(JSON.parse(JSON.stringify(hist[0].record.context)), { mode: 'draft', state: 'disabled', requestedTurns: 0, actualTurns: 0, messageCount: 0, contextChars: 0, truncated: false });
 });
 
-/* E04（集成修正）：空闲对账不得产生任何 enhance-context-targets 轮询——授权文案的查询只在悬停/聚焦入口
- * 与设置卡可见时按 30s 节流发出。旧实现对账拍每 30s 自动重发一次 IPC（每个 pane 实例一路）。 */
-test('E04: idle reconcile ticks never poll enhance-context-targets; focus triggers one throttled query', () => {
+/* E04：总开关即授权后，目标与容量只在点击时查询；空闲对账、悬停与聚焦都不再产生授权轮询。 */
+test('E04: idle, hover and focus never poll enhance-context-targets for authorization', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '继续' });
   h.inject(CTX_VIEW()); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   const enh = h.enhOf(ui.wrap);
   assert.ok(enh, 'enhance button mounted');
-  for (let i = 0; i < 60; i++) h.tick();   // 60 拍重对账（约 36 秒的 600ms 心跳）
-  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, 'idle ticks must not query targets');
-  assert.equal(enh.getAttribute('aria-label'), '上下文感知 · 最近 3 轮');   // 无有效缓存时不冒充「待授权」
-  try { (enh.listeners.get('focus') || [])[0](); } catch (e) { /* 悬停卡外壳不在本夹具范围：只验查询 */ }
-  const first = h.ofAction(h.takeRequests(), 'enhance-context-targets');
-  assert.equal(first.length, 1, 'focus entry issues exactly one targets query');
-  h.respond(first[0].requestId, TARGETS_OK(false));   // 未授权 → 文案转「历史发送待授权」
   for (let i = 0; i < 60; i++) h.tick();
-  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, '30s 节流窗内重对账不重发');
-  assert.equal(enh.getAttribute('aria-label'), '历史发送待授权');
-  h.window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW({ revision: 'rev2', grantCount: 1 });   // 策略代际变化（他窗授权）
+  try { (enh.listeners.get('focus') || [])[0](); } catch (e) { /* 悬停卡外壳不在本夹具范围 */ }
+  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, 'no authorization query without a click');
+  assert.equal(enh.getAttribute('aria-label'), '上下文感知 · 最近 3 轮');
+  h.window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW({ revision: 'rev2', grantCount: 0 });
   h.tick();
-  assert.equal(enh.getAttribute('aria-label'), '上下文感知 · 最近 3 轮', '策略代际变化后旧授权缓存立即失效');
-  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, '代际失效也不自动重查（下次悬停/聚焦才查）');
+  assert.equal(enh.getAttribute('aria-label'), '上下文感知 · 最近 3 轮', 'legacy grants never change the label');
+  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0);
 });
 
 test('A01b: old main without the enhanceContext view keeps the legacy label and draft-only path', () => {
@@ -497,181 +485,148 @@ test('A05: two panes with different sids each collect exactly their own scope', 
   assert.equal(uiB.editor.__zuDraft, '乙的草稿');
 });
 
-/* ---------- C01：primary 未授权 → 授权对话框三分支 ---------- */
-test('C01: unauthorized primary opens the consent dialog; cancel sends nothing', () => {
+/* ---------- C01：enabled 即全部授权，不再显示第二道授权门 ---------- */
+test('C01: enabled context sends directly without a grant request or consent dialog', () => {
   const h = harness();
-  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '待授权草稿' });
-  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '总开关已授权' });
+  h.inject(CTX_VIEW({ grantCount: 0 })); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   h.collect.ret = SNAP_USED();
   clickButton(h.enhOf(ui.wrap));
-  respondTargets(h, TARGETS_OK(false));
-  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
-  assert.ok(dlg, 'consent dialog opens');
-  assert.match(dlg.children[0].children[0].textContent, /发送近期会话上下文/);
-  const dlgRows = dlg.children[0].children[2].children;
-  assert.ok(dlgRows.length >= 1, 'targets listed');
-  assert.match(dlgRows[0].children[1].textContent, /未授权/);
-  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'no enhance before consent');
-  const cancel = dlg.children[0].children[3].children[0];
-  cancel.listeners.get('click')[0]();
-  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'cancel → zero requests');
-  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-grant').length, 0);
-  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'false', 'back to idle');
+  const targetReq = h.ofAction(h.takeRequests(), 'enhance-context-targets')[0];
+  assert.equal(targetReq.providerId, 'account:bigmodel-individual-coding-plan', 'target query uses the click snapshot provider');
+  assert.equal(targetReq.modelId, 'GLM-5.3-FlashX', 'target query uses the click snapshot model');
+  h.respond(targetReq.requestId, TARGETS_OK(false));   // 旧目标标志也不再触发第二道授权门
+  const all = h.takeRequests();
+  assert.equal(all.filter(r => r.action === 'enhance-context-grant').length, 0);
+  assert.equal(h.body.children.filter(e => e.classList.contains('zu-compact-dlg')).length, 0);
+  const req = all.filter(r => r.action === 'prompt-enhance')[0];
+  assert.ok(req && req.context && req.context.state === 'used', 'context sent immediately after target query');
+  assert.equal(req.contextRevision, 'rev1');
+  h.respond(req.requestId, { ok: true, text: '直接增强结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
+  assert.equal(ui.editor.__zuDraft, '直接增强结果');
 });
 
-test('C01b: draft-just-this-once sends the legacy shape after consent decline', () => {
+test('target query keeps the click snapshot when live quota selection is unavailable', () => {
   const h = harness();
-  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '只发这次' });
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '无实时选择快照', modelMarker: false });
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   h.collect.ret = SNAP_USED();
   clickButton(h.enhOf(ui.wrap));
-  respondTargets(h, TARGETS_OK(false));
-  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
-  const once = dlg.children[0].children[3].children[1];
-  once.listeners.get('click')[0]();
-  const onceAll = h.takeRequests();
-  assert.equal(onceAll.filter(r => r.action === 'enhance-context-grant').length, 0);
-  const req = onceAll.filter(r => r.action === 'prompt-enhance')[0];
-  assert.equal(req.context, undefined);   // 旧形状
-  h.respond(req.requestId, { ok: true, text: '完成' });
-  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /本次仅增强草稿，未使用历史/);
-});
-
-test('C01c: authorize-and-enhance grants first, then sends the context request', () => {
-  const h = harness();
-  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '授权后发送' });
-  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
-  h.window.__zusageUpdate(h.payload()); h.tick();
-  h.collect.ret = SNAP_USED();
-  clickButton(h.enhOf(ui.wrap));
-  respondTargets(h, TARGETS_OK(false));
-  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
-  const grant = dlg.children[0].children[3].children[2];
-  grant.listeners.get('click')[0]();
-  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
-  assert.equal(grantReq.revoke, false);
-  assert.equal(grantReq.providerId, 'account:bigmodel-individual-coding-plan');
-  assert.equal(grantReq.url, undefined, 'grant actions never carry URLs');
-  assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'enhance waits for the grant receipt');
-  // 真实时序（第二轮审查 MAJOR）：授权写入必然推高策略 revision（哈希含 grants），主进程先广播新视图再回执。
-  // 旧实现拿点击时的 rev1 比对，「授权并增强」恒判「会话或草稿已变化」零发送；旧用例用固定 rev1 的存根掩盖了它。
-  const pushed = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
-  broadcastContext(h, pushed);                                           // 广播先到：本次授权在途，enhanceCtxTick 不得自取消
-  h.tick();
-  assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'still waits for the grant receipt');
-  assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/, 'own grant broadcast must not cancel the flow');
-  h.respond(grantReq.requestId, { ok: true, context: pushed, targets: TARGETS_OK(true).targets });
+  const targetReq = h.ofAction(h.takeRequests(), 'enhance-context-targets')[0];
+  assert.ok(targetReq, 'target query still fires');
+  assert.equal(targetReq.providerId, 'account:bigmodel-individual-coding-plan', 'uses the click fallback from pane last state');
+  assert.equal(targetReq.modelId, 'GLM-5.3-FlashX', 'model uses the same click fallback');
+  h.respond(targetReq.requestId, TARGETS_OK(true));
   const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
-  assert.ok(req.context && req.context.state === 'used');
-  assert.equal(req.contextRevision, 'rev2', 'payload carries the post-grant policy revision (main rejects stale revisions)');
-  h.respond(req.requestId, { ok: true, text: '授权增强结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
-  assert.equal(ui.editor.__zuDraft, '授权增强结果');
-  assert.equal(h.window.__zusageDiag && h.window.__zusageDiag.pluginResultErr, undefined, 'no swallowed handler error on the happy path');
+  assert.ok(req && req.context, 'context flow continues with the queried target');
 });
 
-test('consent: a foreign policy change during the grant wait cancels with changed and sends nothing', () => {
+test('policy change during the target wait cancels and a late target reply sends nothing', () => {
+  for (const [name, view, expected] of [
+    ['changed', CTX_VIEW({ revision: 'rev9', turns: 5 }), /会话或草稿已变化/],
+    ['disabled', CTX_VIEW({ revision: 'rev7', enabled: false }), /上下文功能已关闭/],
+  ]) {
+    const h = harness();
+    const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '目标查询期间策略变化' });
+    h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+    h.window.__zusageUpdate(h.payload()); h.tick();
+    h.collect.ret = SNAP_USED();
+    clickButton(h.enhOf(ui.wrap));
+    const targets = h.ofAction(h.takeRequests(), 'enhance-context-targets');
+    broadcastContext(h, view);
+    h.tick();
+    targets.forEach(r => h.respond(r.requestId, TARGETS_OK(true)));
+    assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, name + ': zero enhance requests');
+    assert.equal(h.collect.calls.length, 0, name + ': stale target reply never collects');
+    assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), expected, name);
+  }
+});
+
+test('a target reply for a stale revision is rejected even when the policy tick has not run', () => {
   const h = harness();
-  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '授权期间被改' });
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '旧目标回执' });
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   h.collect.ret = SNAP_USED();
   clickButton(h.enhOf(ui.wrap));
-  respondTargets(h, TARGETS_OK(false));
-  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
-  dlg.children[0].children[3].children[2].listeners.get('click')[0]();
-  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
-  // 等待期间另一窗口又改了策略：当前视图（rev9）已不是本次授权的结果（rev2）；授权在途时 tick 只延后、不自取消，由回执门判定
-  broadcastContext(h, CTX_VIEW({ revision: 'rev9', grantCount: 1, turns: 5 }));
-  h.tick();
-  assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/, 'deferred until the grant receipt');
-  h.respond(grantReq.requestId, { ok: true, context: CTX_VIEW({ revision: 'rev2', grantCount: 1 }), targets: TARGETS_OK(true).targets });
-  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'foreign change: zero enhance requests');
+  const targets = h.ofAction(h.takeRequests(), 'enhance-context-targets');
+  h.window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW({ revision: 'rev9', turns: 5 });   // 只改视图，不触发 sync/tick
+  targets.forEach(r => h.respond(r.requestId, TARGETS_OK(true)));
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0);
+  assert.equal(h.collect.calls.length, 0, 'stale target data never triggers collection');
   assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /会话或草稿已变化/);
-  // 等待期间策略被关闭 → revoked
-  const h2 = harness();
-  const ui2 = h2.buildComposer('workspace-main', 'sid_main', { draft: '授权期间被关' });
-  h2.inject(true); h2.boot(); h2.coordAttach(ui2.editor, 'sid_main');
-  h2.window.__zusageUpdate(h2.payload()); h2.tick();
-  h2.collect.ret = SNAP_USED();
-  clickButton(h2.enhOf(ui2.wrap));
-  respondTargets(h2, TARGETS_OK(false));
-  h2.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
-  const grantReq2 = h2.ofAction(h2.takeRequests(), 'enhance-context-grant')[0];
-  const offView = CTX_VIEW({ revision: 'rev7', enabled: false, grantCount: 1 });
-  broadcastContext(h2, offView);
-  h2.tick();
-  h2.respond(grantReq2.requestId, { ok: true, context: CTX_VIEW({ revision: 'rev2', grantCount: 1 }), targets: TARGETS_OK(true).targets });   // 回执与当前视图代际不同且策略已关 → revoked（先于代际比对）
-  assert.equal(h2.ofAction(h2.takeRequests(), 'prompt-enhance').length, 0, 'disabled during grant: zero enhance requests');
-  assert.match(h2.enhOf(ui2.wrap).getAttribute('aria-label'), /上下文授权已撤销/);
 });
 
-/* 回执先于广播（推送被去重/窗口节流而晚到）：当前视图仍是本次流程起点的代际 → 以回执为准；迟到的同一视图广播不取消在途、不重发 */
-test('consent: a grant receipt arriving before the broadcast still proceeds and the late broadcast is a no-op', () => {
+test('a same-revision sync tick never cancels the in-flight context request', () => {
   const h = harness();
-  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '回执先到' });
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '同代际对账' });
+  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload()); h.tick();
+  h.collect.ret = SNAP_USED();
+  clickButton(h.enhOf(ui.wrap));
+  respondTargets(h, TARGETS_OK(true));
+  const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
+  h.window.enhanceTest.instances()[0].syncUpdate();
+  const after = h.takeRequests();
+  assert.equal(after.filter(r => r.action === 'prompt-enhance-cancel').length, 0, 'same revision must not cancel');
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'true');
+  h.respond(req.requestId, { ok: true, text: '同代际结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
+  assert.equal(ui.editor.__zuDraft, '同代际结果');
+});
+
+/* 同一策略视图的迟到广播不得取消或直接重发已经启动的上下文请求。 */
+test('a late broadcast of the same policy view is a no-op for the in-flight request', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '同代际广播' });
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   h.collect.ret = SNAP_USED();
   clickButton(h.enhOf(ui.wrap));
   respondTargets(h, TARGETS_OK(false));
-  h.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
-  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
-  const receipt = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
-  h.respond(grantReq.requestId, { ok: true, context: receipt, targets: TARGETS_OK(true).targets });   // 广播还没到
   const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
-  assert.ok(req && req.context && req.context.state === 'used', 'receipt alone is sufficient');
-  assert.equal(req.contextRevision, 'rev2', 'payload carries the post-grant revision');
-  broadcastContext(h, receipt);   // 迟到的广播
+  assert.ok(req && req.context && req.context.state === 'used');
+  broadcastContext(h, CTX_VIEW());
   const after = h.takeRequests();
-  assert.equal(after.filter(r => r.action === 'prompt-enhance-cancel').length, 0, 'late broadcast of the same view must not cancel');
-  assert.equal(after.filter(r => r.action === 'prompt-enhance').length, 0, 'and must not resend');
-  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'true', 'request still in flight');
-  h.respond(req.requestId, { ok: true, text: '回执先到结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
-  assert.equal(ui.editor.__zuDraft, '回执先到结果');
+  assert.equal(after.filter(r => r.action === 'prompt-enhance-cancel').length, 0);
+  assert.equal(after.filter(r => r.action === 'prompt-enhance').length, 0);
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'true');
+  h.respond(req.requestId, { ok: true, text: '正常结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
+  assert.equal(ui.editor.__zuDraft, '正常结果');
 });
 
-/* 第三轮审查 MINOR：75s 兜底必须结算——超时后才到的授权回执不得再触发发送 */
-test('consent: the 75s fallback settles the flow, so a late grant receipt sends nothing', () => {
+/* 75s 兜底必须结算——超时后才到的目标查询回执不得再采集或发送。 */
+test('the 75s fallback settles the flow, so a late target reply sends nothing', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '超时后迟到' });
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   h.collect.ret = SNAP_USED();
   clickButton(h.enhOf(ui.wrap));
-  respondTargets(h, TARGETS_OK(false));
-  h.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
-  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
+  const targets = h.ofAction(h.takeRequests(), 'enhance-context-targets');
   runPending(h.timers, 75000);
   assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /增强超时/);
-  assert.equal(h.body.children.filter(e => e.classList.contains('zu-compact-dlg')).length, 0, 'dialog closed by the timeout');
-  const receipt = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
-  broadcastContext(h, receipt);
-  h.respond(grantReq.requestId, { ok: true, context: receipt, targets: TARGETS_OK(true).targets });
-  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'late grant receipt after the timeout sends nothing');
+  targets.forEach(r => h.respond(r.requestId, TARGETS_OK(true)));
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0);
   assert.equal(h.collect.calls.length, 0, 'no collection after the timeout');
-  // 结果分发器会吞掉回调异常（FATAL.pluginResultErr）：必须是被 settled 门拦下，而不是回调里撞到已清空的在途状态崩掉
-  assert.equal(h.window.__zusageDiag && h.window.__zusageDiag.pluginResultErr, undefined, 'late receipt is dropped by the gate, not a crashed handler');
-  assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/);
-  runPending(h.timers, 4000);   // 警示 4s 自愈
-  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-label'), '上下文感知 · 最近 3 轮', 'back to idle, never stuck busy');
+  assert.equal(h.window.__zusageDiag && h.window.__zusageDiag.pluginResultErr, undefined, 'late reply is dropped by the gate');
+  runPending(h.timers, 4000);
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-label'), '上下文感知 · 最近 3 轮');
   assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'false');
 });
 
-/* 第二轮变异审查 M15：revalidated() 的编辑器快照比对（发送前门）——文本不变但编辑器结构变了，零发送 */
-test('consent: editor structure changed (same text) during the dialog sends nothing', () => {
+/* revalidated() 的编辑器快照比对：目标查询期间文本不变但结构变了，零发送。 */
+test('editor structure changed (same text) during the target query sends nothing', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '结构变了' });
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
   h.window.__zusageUpdate(h.payload()); h.tick();
   h.collect.ret = SNAP_USED();
   clickButton(h.enhOf(ui.wrap));
+  ui.editor.__zuState = { root: { children: [{ type: 'paragraph', children: [{ type: 'text', text: '结构变了' }, { type: 'prompt-mention', markdown: '@x', text: 'x' }] }] } };
   respondTargets(h, TARGETS_OK(false));
-  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
-  ui.editor.__zuState = { root: { children: [{ type: 'paragraph', children: [{ type: 'text', text: '结构变了' }, { type: 'prompt-mention', markdown: '@x', text: 'x' }] }] } };   // getText 仍等于草稿，结构不同
-  dlg.children[0].children[3].children[1].listeners.get('click')[0]();   // 仅本次仅草稿
-  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'structure change during await: zero enhance requests');
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0);
   assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /会话或草稿已变化/);
 });
 
@@ -733,26 +688,23 @@ test('D10: R1 cancelled mid-flight, R2 completes, a late R1 reply never applies'
   assert.equal(h.ofAction(h.takeRequests(), 'enhance-history-add').length, 1, 'exactly one success record');
 });
 
-/* ---------- D11：授权对话框期间改草稿/切会话 → changed 零发送 ---------- */
-test('D11: draft edited or session switched while the consent dialog is open blocks the send', () => {
+/* ---------- D11：目标查询期间改草稿/切会话 → changed 零发送 ---------- */
+test('D11: draft edited or session switched during the target query blocks the send', () => {
   for (const [name, mutate] of Object.entries({
-    'draft edited': ui => { ui.editor.__zuDraft = '对话框期间的新草稿'; },
+    'draft edited': ui => { ui.editor.__zuDraft = '查询期间的新草稿'; },
     'session switched': ui => { ui.editor.setAttribute('data-session-id', 'sid_moved'); ui.pane.setAttribute('data-session-id', 'sid_moved'); },
   })) {
     const h = harness();
-    const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '对话框草稿' });
+    const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '查询前草稿' });
     h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
     h.window.__zusageUpdate(h.payload()); h.tick();
     h.collect.ret = SNAP_USED();
     clickButton(h.enhOf(ui.wrap));
-    respondTargets(h, TARGETS_OK(false));
-    const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
     mutate(ui);
-    const grant = dlg.children[0].children[3].children[2];
-    grant.listeners.get('click')[0]();
-    const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
-    h.respond(grantReq.requestId, { ok: true, context: CTX_VIEW({ grantCount: 1 }), targets: TARGETS_OK(true).targets });
-    assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, name + ': zero enhance after identity change');
+    respondTargets(h, TARGETS_OK(false));
+    const all = h.takeRequests();
+    assert.equal(all.filter(r => r.action === 'prompt-enhance').length, 0, name);
+    assert.equal(all.filter(r => r.action === 'enhance-context-grant').length, 0, name);
     assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /会话或草稿已变化/, name);
   }
 });
@@ -869,7 +821,7 @@ test('revision change cancels the in-flight context request with revoked when di
   const cancels = h.ofAction(h.takeRequests(), 'prompt-enhance-cancel');
   assert.equal(cancels.length, 1);
   assert.equal(cancels[0].requestId, req.requestId);
-  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /上下文授权已撤销/);
+  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /上下文功能已关闭/);
   h.respond(req.requestId, { ok: true, text: '迟到回包不写', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
   assert.equal(ui.editor.__zuDraft, '代际变化草稿');
 });
@@ -965,7 +917,7 @@ const settings = fs.readFileSync(path.join(__dirname, '..', 'src/overlay/09-inst
 const ecSource = sliceOverlay('    function canStartEnhanceTest() {', '    function epRisk(', { file: 'src/overlay/09-instance-settings-and-notes.js' });
 function settingsHarness() {
   const fields = {};
-  for (const name of ['toggle', 'turns', 'chars', 'fallback', 'grant-manage', 'grant-state', 'status']) {
+  for (const name of ['toggle', 'turns', 'chars', 'fallback', 'status']) {
     fields['.zu-ec-' + name] = { value: '', textContent: '', checked: false, disabled: false, hidden: true, classList: { toggle() {}, contains() { return false; } } };
   }
   fields['.zu-ec-body'] = { value: '', textContent: '', hidden: true };
@@ -1010,7 +962,8 @@ test('E02b: a failed save rolls back to the last confirmed values with error fee
   h.api.change();
   const save = h.requests.find(r => r.action === 'enhance-context-save');
   assert.equal(save.opts.policy.turns, 10);
-  assert.match(h.fields['.zu-ec-grant-state'].textContent, /保存结果待确认/);
+  assert.equal(h.fields['.zu-ec-turns'].disabled, true, 'pending save locks the edited control');
+  assert.equal(h.fields['.zu-ec-grant-state'], undefined, 'no secondary consent state field');
   h.callbacks[save.id]({ ok: false, error: 'invalid' });
   assert.equal(h.fields['.zu-ec-turns'].value, '3', 'rolled back to the confirmed turns');
   assert.equal(h.fields['.zu-ec-toggle'].disabled, false, 'pending released after failure');

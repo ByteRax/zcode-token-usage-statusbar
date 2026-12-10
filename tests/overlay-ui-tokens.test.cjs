@@ -206,7 +206,7 @@ test('迁移锁定：topbar 七处、rotator 气泡五处改为带内层回退�
 
 /* ---------- 主控补锁（Phase 1 独立审查：颜色回退值无黄金、启动链接线无断言、.zu-mp-host 遗漏） ---------- */
 
-test('颜色+场景注册表黄金：40 项逐项锁定——29 项颜色（宿主变量名+深色回退值）与 PC4 环境场景装饰色 11 项（独立 scene 族纯常量字面量：05-pet-env-fx 画布经 ZU_TOKENS.scene 直读，不经 zuUiDecl 下发、无宿主变量映射）（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起颜色回退值只作跨端参考，桌面样式表不下发；scene 值沿 2ada73ae 引入的 c-env-* 原值）', () => {
+test('颜色+场景注册表黄金：57 项逐项锁定——29 项颜色（宿主变量名+深色回退值）与 PC4 环境场景装饰色 28 项（独立 scene 族纯常量字面量：05-pet-env-fx 画布经 ZU_TOKENS.scene 直读，不经 zuUiDecl 下发、无宿主变量映射；v731 增补 17 个 Pixel Habitat 冻结视觉槽：晨/暮日色、星、云层/冷云、溅环/涟漪、闪芯/闪枝、雪晶/雪粒、霜线/霜纹、雾带、热光/热纹、风流线）（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v516 起颜色回退值只作跨端参考，桌面样式表不下发；scene 值沿 2ada73ae 引入的 c-env-* 原值）', () => {
   const golden = {
     'c-bg': ['--color-background', '#161616'], 'c-surface': ['--color-card', '#2b2b2b'],
     'c-surface-alt': ['--color-popover', '#2b2b2b'], 'c-surface-hover': ['--color-hover', '#ffffff0d'],
@@ -236,20 +236,37 @@ test('颜色+场景注册表黄金：40 项逐项锁定——29 项颜色（宿�
    * 族不变量 host 必须 --color-*）、不进 zuUiDecl 的 fams（不产 CSS 声明）。逐项锁定防回退删除。 */
   const sceneGolden = {
     'env-sun': '#f6b73c',
+    'env-sun-dawn': '#f6d5aa',
+    'env-sun-dusk': '#f4b17d',
     'env-moon': '#c8ccd4',
     'env-moon-crater': 'rgba(0,0,0,0.35)',
+    'env-star': '#e7e9e4',
     'env-rain': '#7aa7d9',
+    'env-cloud': '#8699ad',
+    'env-cloud-storm': '#455670',
+    'env-splash': '#c0e6f5',
+    'env-ripple': '#a8d6e6',
     'env-bolt': '#e8c34a',
+    'env-bolt-core': '#d5e8ff',
+    'env-bolt-branch': '#b4d4f6',
     'env-snow': '#dfe7ef',
+    'env-snow-crystal': '#e9f5f9',
+    'env-snow-ground': '#e6eff6',
     'env-frost': '#bcd8e8',
+    'env-frost-line': '#d2ebf7',
+    'env-frost-edge': '#e6f3ff',
     'env-fog': '#aeb6bf',
+    'env-fog-band': '#cbdce7',
     'env-heat': '#e2a23c',
+    'env-heat-glow': '#ffc47c',
+    'env-heat-wisp': '#f9d3a3',
     'env-wind': '#9db8a2',
+    'env-wind-line': '#d1e3ed',
     'env-leaf': '#8fae7e'
   };
   assert.ok(S.ZU_TOKENS.scene && typeof S.ZU_TOKENS.scene === 'object', 'scene 族存在');
-  assert.deepEqual({ ...S.ZU_TOKENS.scene }, sceneGolden, 'scene 11 项逐项（键集合与值）');
-  assert.equal(Object.keys(golden).length + Object.keys(sceneGolden).length, 40, '黄金合计 40 项');
+  assert.deepEqual({ ...S.ZU_TOKENS.scene }, sceneGolden, 'scene 28 项逐项（键集合与值）');
+  assert.equal(Object.keys(golden).length + Object.keys(sceneGolden).length, 57, '黄金合计 57 项');
   /* scene 值必须全部是字符串字面量（纯常量族，不是 var() 引用） */
   for (const k of Object.keys(sceneGolden)) assert.equal(typeof S.ZU_TOKENS.scene[k], 'string', 'scene.' + k);
 });

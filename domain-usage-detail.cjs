@@ -12,7 +12,7 @@ const { spawn, opTimeout: setTimeout, clearTimeout, deps: { ZUSAGE, REMOTE_IDENT
  * 常量——视图后缀（含 turns 历史轮次）精确白名单、scope/filters 内部键逐键校验、每窗并发上限 2。
  * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
  * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
-const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v
+const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor", "ua"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v。ua=Issue #862 P2 统一范围内部能力键（非用户开关）
 const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles", "chart"];
 const USAGE_DETAIL_SCOPES = ["turn", "session", "today", "project", "all_projects"];
 const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [], chart: [] };
@@ -150,6 +150,10 @@ async function handleUsageDetailRequest(req, wc) {
   if (narrow.cursor != null) {   // 游标 {tv,key,f,endMs,turnId} 由 Python 解析，主进程只查类型与长度（§4.3）；null/undefined/"" 归一为缺席，非字符串（含 false/0）一律 bad_request
     if (typeof narrow.cursor !== "string" || narrow.cursor.length > 256) return bad();
     if (narrow.cursor) payload.cursor = narrow.cursor;
+  }
+  if (narrow.ua != null) {   // Issue #862 P2：统一范围能力键，只透传布尔 true（false/null 与缺席同义——Python 侧默认 legacy）；非布尔 bad_request（chartRange 同风格）
+    if (typeof narrow.ua !== "boolean") return bad();
+    if (narrow.ua) payload.ua = true;
   }
   let arg = "";
   try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }

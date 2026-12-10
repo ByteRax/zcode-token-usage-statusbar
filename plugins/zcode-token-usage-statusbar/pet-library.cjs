@@ -3637,7 +3637,7 @@ function pc4Defaults() {
     sleep: { autoDoze: true, dreamMode: "normal", defaultPose: "random" },
     appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
     environment: {
-      dayNight: false,
+      dayNight: true,   // v729 恢复十一款昼夜摆件：默认开（与渲染端 PC4_CFG_DEFAULTS 逐字镜像）
       weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
     },
     interaction: {

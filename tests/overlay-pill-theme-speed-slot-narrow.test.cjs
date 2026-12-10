@@ -43,12 +43,12 @@ test('narrow bar with room to spare: tagged faces keep their label while there i
     const seen = [];
     for (const w of [1100, 1000, 900, 800, 700, 640, 600, 560, 520, 480]) { const st = await setWidth(w); seen.push([w, st]); if (st && st.narrow && st.roomy) { on = { w, st }; break; } }
     assert.ok(on, `a pane width where the bar is narrow yet has room for the mid slot was found — ${JSON.stringify(seen)}`);
-    assert.ok(on.st.main - on.st.others >= ZU_SLOT_PX(on.st.font) + ZU_SPEED_GAP_PX + 24, `room is measured without the speed cell itself (${on.st.main} − ${on.st.others} ≥ 6.6em + 10px gap = ${ZU_SLOT_PX(on.st.font) + ZU_SPEED_GAP_PX}px + 24)`);
+    assert.ok(on.st.main - on.st.others >= ZU_SLOT_PX(on.st.font, 'narrow') + ZU_SPEED_GAP_PX + 24, `room is measured without the speed cell itself (${on.st.main} − ${on.st.others} ≥ 6.6em + 10px gap = ${ZU_SLOT_PX(on.st.font, 'narrow') + ZU_SPEED_GAP_PX}px + 24)`);
     await face('思考');
     const g1 = await geo();
     assert.equal(g1.roomy, true);
     assert.ok(g1.labelRect[2] > 0, 'a tagged face shows its label on a narrow bar that has room');
-    assert.ok(Math.abs(g1.cell[2] - ZU_SLOT_PX(g1.fontPx)) <= 0.5, `tagged face keeps the fixed slot width on a narrow bar (${g1.cell[2]}px vs ${ZU_SLOT_PX(g1.fontPx)}px @ ${g1.fontPx}px)`);
+    assert.ok(Math.abs(g1.cell[2] - ZU_SLOT_PX(g1.fontPx, 'narrow')) <= 0.5, `tagged face keeps the fixed slot width on a narrow bar (${g1.cell[2]}px vs ${ZU_SLOT_PX(g1.fontPx, 'narrow')}px @ ${g1.fontPx}px)`);
     let off = null;
     const seen2 = [];
     for (const w of [on.w - 60, on.w - 120, on.w - 180, on.w - 240, 540, 470, 420]) { const st = await setWidth(w); seen2.push([w, st]); if (st && st.narrow && !st.roomy) { off = { w, st }; break; } }
@@ -58,7 +58,7 @@ test('narrow bar with room to spare: tagged faces keep their label while there i
     const g2 = await geo();
     assert.equal(g2.roomy, false);
     assert.equal(g2.labelRect[2], 0, 'without room the label is hidden again');
-    assert.ok(Math.abs(g2.cell[2] - ZU_SLOT_PX(g2.fontPx)) <= 0.5, `collapsed to icon + value at the same fixed width (${g2.cell[2]}px vs ${ZU_SLOT_PX(g2.fontPx)}px @ ${g2.fontPx}px)`);
+    assert.ok(Math.abs(g2.cell[2] - ZU_SLOT_PX(g2.fontPx, 'narrow')) <= 0.5, `collapsed to icon + value at the same fixed width (${g2.cell[2]}px vs ${ZU_SLOT_PX(g2.fontPx, 'narrow')}px @ ${g2.fontPx}px)`);
     assert.equal(g2.cell[2], g1.cell[2], 'showing or hiding the label does not change the slot width');
     /* 两次量的分栏宽度不同，位置本就会变；更窄时别的格可能按优先级折叠了：仍显示的格，宽高应与之前一致（窄档面没变） */
     const boxes = g => Object.fromEntries(g.cells.filter(([k]) => k !== 'speed').map(([k, r]) => [k, [r[2], r[3]]]));
@@ -68,7 +68,7 @@ test('narrow bar with room to spare: tagged faces keep their label while there i
     await face('');
     const g3 = await geo();
     assert.ok(g3.unitRect[2] > 0 && g3.unitRect[2] < 40, `the final face keeps its unit on a narrow bar without room (unit box ${g3.unitRect[2]}px)`);
-    assert.ok(Math.abs(g3.cell[2] - ZU_SLOT_PX(g3.fontPx)) <= 0.5, `the final face keeps the same fixed width (${g3.cell[2]}px vs ${ZU_SLOT_PX(g3.fontPx)}px @ ${g3.fontPx}px)`);
+    assert.ok(Math.abs(g3.cell[2] - ZU_SLOT_PX(g3.fontPx, 'narrow')) <= 0.5, `the final face keeps the same fixed width (${g3.cell[2]}px vs ${ZU_SLOT_PX(g3.fontPx, 'narrow')}px @ ${g3.fontPx}px)`);
     /* 迟滞：从收起状态一档档拉宽，记下回升的宽度；再从回升处一档档收窄，记下又收起的宽度。两个阈值不同（回升要多出
      * FOLD_HYS 的空位），所以回升宽度应当明显大于收起宽度。空位的口径在实现里是探针量的「其它格未折叠窄面宽」
      * （系统状态格按最宽面保守计），这里不自己算，只看行为。 */

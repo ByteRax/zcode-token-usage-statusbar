@@ -129,7 +129,7 @@ test('形状校验：bad_snapshot、sid 必填、draftSession、冻结', () => {
   const rows = turn('t1', '问', '答');
   assert.deepEqual(plain(ctx.zuEcBuild(null, { sid: SID })), {
     state: 'unavailable', requestedTurns: 3, actualTurns: 0, truncated: false, reason: 'bad_snapshot',
-    messages: [], contextChars: 0, contextBytes: 0, scannedRows: 0,
+    messages: [], turnKeys: [], contextChars: 0, contextBytes: 0, scannedRows: 0,
   });
   assert.equal(plain(ctx.zuEcBuild(snap(rows), {})).reason, 'bad_snapshot'); // opts.sid 必填
   assert.equal(plain(ctx.zuEcBuild(Object.assign(snap(rows), { sessionId: 'sess_other' }), BASE_OPTS)).reason, 'bad_snapshot');
@@ -634,3 +634,81 @@ function plainObjKeysOk(c) {
     typeof c.draftText === 'string' && typeof c.capacityTokens === 'number' &&
     typeof c.maxChars === 'number' && c.expect && typeof c.expect.ok === 'boolean';
 }
+
+/* ---------- 建议专用：严格目标轮与保结尾截断（本轮新增，此前零覆盖） ---------- */
+
+test('建议严格模式：目标轮不是窗口内最新一组 → turn_identity_mismatch（绝不回退用旧轮）', () => {
+  const rows = [...turn('t1', '问1', '答1'), ...turn('t2', '问2', '答2')];
+  const res = build(rows, { requestedTurns: 3, targetTurnKey: 't1' });
+  assert.equal(res.state, 'unavailable');
+  assert.equal(res.reason, 'turn_identity_mismatch');
+  assert.equal(res.messages.length, 0);
+});
+
+test('建议严格模式：目标轮是最新一组且完成 → used，turnKeys 末位即目标轮', () => {
+  const rows = [...turn('t1', '问1', '答1'), ...turn('t2', '问2', '答2')];
+  const res = build(rows, { requestedTurns: 3, targetTurnKey: 't2' });
+  assert.equal(res.state, 'used');
+  assert.equal(res.actualTurns, 2);
+  assert.deepEqual(res.turnKeys, ['t1', 't2']);
+  assert.equal(res.messages[res.messages.length - 1].role, 'assistant');
+  assert.equal(res.targetTurnKey, 't2');
+});
+
+test('建议严格模式：目标轮仍在运行 / 缺助手正文 → turn_identity_mismatch', () => {
+  const running = [...turn('t1', '问1', '答1'), hdr('t2', { state: 'running' }), urow('t2', '问2')];
+  assert.equal(build(running, { requestedTurns: 3, targetTurnKey: 't2' }).reason, 'turn_identity_mismatch');
+  const noAssistant = [...turn('t1', '问1', '答1'), hdr('t2'), urow('t2', '问2')];
+  assert.equal(build(noAssistant, { requestedTurns: 3, targetTurnKey: 't2' }).reason, 'turn_identity_mismatch');
+});
+
+test('keepTail：超长助手正文保留结尾（结论与待确认问题在结尾）', () => {
+  const head = 'A'.repeat(6000);
+  const tail = '结论：已修复。是否继续运行测试验证？';
+  const rows = turn('t1', '修一下这个 bug', head + tail);
+  const res = build(rows, { requestedTurns: 1, maxChars: 4000, capacityTokens: 8192, keepTail: true });
+  assert.equal(res.state, 'used');
+  const assistant = res.messages[res.messages.length - 1].content;
+  assert.ok(assistant.endsWith(tail), '助手结尾必须保留');
+  assert.ok(assistant.length <= 4000);
+});
+
+test('keepTail：超长 CJK 用户正文按开头截断，不再整轮 budget_exhausted', () => {
+  const longUser = '用户粘贴的长日志：' + '汉'.repeat(12500);
+  const rows = turn('t1', longUser, '已修复，要跑测试吗？');
+  const res = build(rows, { requestedTurns: 1, maxChars: 7200, capacityTokens: 8192, keepTail: true });
+  assert.notEqual(res.state, 'budget_exhausted', '长用户正文不应让整轮无建议');
+  assert.equal(res.state, 'used');
+  const user = res.messages[0].content;
+  assert.ok(user.startsWith('用户粘贴的长日志：'), '用户正文保开头');
+  assert.ok(user.length < longUser.length);
+  assert.equal(res.messages[res.messages.length - 1].role, 'assistant');
+});
+
+test('keepTail 缺省时行为与普通增强逐字节一致（零行为变化）', () => {
+  const rows = turn('t1', '问', '答');
+  const a = build(rows, { requestedTurns: 1 });
+  const b = build(rows, { requestedTurns: 1, keepTail: false });
+  assert.deepEqual(a, b);
+  assert.equal(a.turnKeys.length, 1);
+});
+
+test('keepTail：ASCII 长正文按实测 token 密度截断，不被按 CJK 最坏口径过压', () => {
+  const longUser = 'log line\n'.repeat(3000);
+  const rows = turn('t1', longUser, '已修复，要跑测试吗？');
+  const res = build(rows, { requestedTurns: 1, maxChars: 7200, capacityTokens: 8192, keepTail: true });
+  assert.equal(res.state, 'used');
+  const user = res.messages[0].content;
+  assert.ok(user.length > 2000, 'ASCII 正文不应被压到 1.3k：实际 ' + user.length);
+  assert.ok(user.length <= 2880 + 7, '仍受字符配额约束：实际 ' + user.length);
+});
+
+test('keepTail 缺省时预算分支与普通增强逐字节一致（超预算轮仍是 budget_exhausted）', () => {
+  const rows = turn('t1', '汉'.repeat(9000), '答'.repeat(9000));
+  const a = build(rows, { requestedTurns: 1, maxChars: 4000, capacityTokens: 8192 });
+  const b = build(rows, { requestedTurns: 1, maxChars: 4000, capacityTokens: 8192, keepTail: false });
+  assert.deepEqual(a, b);
+  assert.equal(a.state, 'budget_exhausted', '普通增强语义不变');
+  const c = build(rows, { requestedTurns: 1, maxChars: 4000, capacityTokens: 8192, keepTail: true });
+  assert.notEqual(c.state, 'budget_exhausted', '建议场景才启用保结尾与用户截断');
+});
