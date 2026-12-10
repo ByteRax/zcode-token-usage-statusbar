@@ -373,6 +373,20 @@ function petCenterRestoreScroll(tab) {
   var want = zuPetCenterScrolls[tab] || 0;
   if (el.scrollTop !== want) el.scrollTop = want;
 }
+/* D+1 F09：预览可见门（边沿时计算，不轮询）= 有效分区(可见且在文档) AND 面板开 AND 环境 Tab。
+ * 预览节点/尺寸/renderer/document.hidden 三条件由 env-ui 侧 setPreviewVisible 终审。 */
+function petCenterPreviewVisible() {
+  var sec = zuPetCenterSec;
+  if (!sec || sec.hidden === true || sec.isConnected === false) return false;
+  if (zuPetCenterTab !== "environment") return false;
+  if (zuPetCenterPanel && !zuPetCenterPanelOpen) return false;
+  return true;
+}
+function petCenterPreviewApply() {
+  if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.setPreviewVisible === "function") {
+    try { zuPetEnv.setPreviewVisible(petCenterPreviewVisible()); } catch (ePv) { }
+  }
+}
 function petCenterApplyTab() {
   var root = petCenterRootOf(zuPetCenterSec);
   if (!root) return;
@@ -380,6 +394,8 @@ function petCenterApplyTab() {
   for (var i = 0; i < panes.length; i++) {
     panes[i].hidden = panes[i].getAttribute("data-pane") !== zuPetCenterTab;
   }
+  /* D+ REPRO-04 / D+1 F09：预览可见性走完整门（分区+面板+Tab）——切走立即停车、切回按真实可见性恢复 */
+  petCenterPreviewApply();
   var tabs = root.querySelectorAll(".zu-pet3-tab");
   for (var t = 0; t < tabs.length; t++) {
     var on = tabs[t].getAttribute("data-pane") === zuPetCenterTab;
@@ -393,13 +409,15 @@ function petCenterWatchPanel(root) {
   if (panel !== zuPetCenterPanel) {
     zuPetCenterPanel = panel;
     zuPetCenterPanelOpen = !!(panel && panel.classList && panel.classList.contains("open"));
-    return;   /* 新面板：无「关→开」沿可谈 */
+    petCenterPreviewApply();   /* 新面板：首开沿（openSettings 先置 .open 再 syncPanel） */
+    return;
   }
   var open = !!(panel && panel.classList && panel.classList.contains("open"));
   if (open && !zuPetCenterPanelOpen) {
     petCenterRestoreScroll(zuPetCenterTab);   /* 关闭再开：恢复会话滚动位置（Tab 本就保留） */
   }
   zuPetCenterPanelOpen = open;
+  petCenterPreviewApply();   /* 每次既有 sync 拍跟随面板开/关与分区可见性（无轮询，骑既有拍） */
 }
 
 /* ---------- 伙伴区：上场状态 / 行装饰 / 行菜单 ---------- */
@@ -1117,7 +1135,13 @@ var zuPetCenter = {
     petCenterRestoreScroll(tab);
   },
   getTab: function () { return zuPetCenterTab; },
-  endPeek: function () { },
+  endPeek: function () {
+    /* D+1 F09：closeSettings 的唯一真实触点——面板关闭即完整停预览（撤句柄+撤登记），
+     * 重开由 openSettings→syncPanel→watchPanel/applyTab 门沿恢复。 */
+    if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.setPreviewVisible === "function") {
+      try { zuPetEnv.setPreviewVisible(false); } catch (ePeek) { }
+    }
+  },
   dispose: function () {
     if (zuPetCenterUnsub) { try { zuPetCenterUnsub(); } catch (e0) { } zuPetCenterUnsub = null; }
     petCenterDetachScroll();

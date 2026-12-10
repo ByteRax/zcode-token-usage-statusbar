@@ -3537,13 +3537,13 @@
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
       var errRetryBox = panel.querySelector(".zu-err-retry");   // v628：ZCode 增强·聊天报错自动重试（真值源=分片偏好，跨切片 typeof 守卫）
       if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
-      var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：ZCode 增强·事件归约器实时速度（真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析）
+      var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：通用·事件归约器实时速度（v754 自 ZCode 增强分区迁入；真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析——v754 起缺省开，仅形状合法偏好的显式 false 才关）
       if (evSpeedBox) {
         try {
           var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
           var _evPrefs = _evRaw ? JSON.parse(_evRaw) : null;
-          evSpeedBox.checked = !!( _evPrefs && _evPrefs.evSpeed === true);
-        } catch (e) { evSpeedBox.checked = false; }
+          evSpeedBox.checked = !(_evPrefs && typeof _evPrefs === "object" && !Array.isArray(_evPrefs) && _evPrefs.evSpeed === false);
+        } catch (e) { evSpeedBox.checked = true; }   // v754：损坏 JSON 同缺键按默认开（消费端 fail-safe 回 legacy）
       }
       var errMinsSel = panel.querySelector(".zu-err-mins");
       if (errMinsSel) errMinsSel.value = String(typeof zuCerMins === "function" ? zuCerMins() : 1);
@@ -4631,11 +4631,11 @@
           var _evRaw = globalThis.localStorage && localStorage.getItem("zusage3");
           var _evPrefs = _evRaw ? JSON.parse(_evRaw) : {};
           if (!_evPrefs || typeof _evPrefs !== "object" || Array.isArray(_evPrefs)) _evPrefs = {};
-          if (t2.checked) _evPrefs.evSpeed = true;
-          else delete _evPrefs.evSpeed;
+          if (t2.checked) delete _evPrefs.evSpeed;   // v754 开=缺省（opt-out），未写过偏好不落键
+          else _evPrefs.evSpeed = false;             // v754 关=显式 opt-out
           if (globalThis.localStorage) localStorage.setItem("zusage3", JSON.stringify(_evPrefs));
         } catch (e) { return; }   // 存储不可写：开关回弹由下次 syncPanel 回填
-        // 生命周期即刻生效：关闭 → 全量 detach（未 opt-in 零挂载语义）；开启 → 下次
+        // 生命周期即刻生效：关闭 → 全量 detach（关闭态零挂载）；开启 → 下次
         // store 绑定（切会话/重绑）自动挂载，与 wire 的生效模型一致。
         if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire) {
           if (t2.checked) { /* 挂载由重绑触发，无需主动 */ }

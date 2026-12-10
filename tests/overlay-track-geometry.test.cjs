@@ -878,3 +878,79 @@ test('v728 审查回归：任务排程后、到点前新记的欠账由这一趟
   assertTrackClean(h);
   h.window.__zusageDispose();
 });
+
+/* ---------- v755：悬浮形态（below-card，cardMode 为假 → 对账段逐帧跑）的窄宽探针按内容签名到期 ---------- */
+/* 悬浮条挂在 body 下（mountBelowCard），对账段每帧都跑、探针门 250ms 一开。v728 的「满 1s 无条件复核」在这里等于
+ * 静止的条每秒插三个克隆并强制布局一次、永不收敛（内嵌形态对账段按信号才跑，看不到这个面）。
+ * 夹具：main 下挂一枚普通格与一枚速度格（真实条面各格都是 main 的直接子项），text 可拨模拟原地改字。 */
+function floatingProbeHarness() {
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)), [card] = h.setPanes(['a']);   /* 无工具行 → below-card 悬浮 */
+  const now = fakeClock(h, Date.now());
+  h.inject(); h.boot(); h.runFrame();
+  const bar = h.body.children.find(e => /zusage-root/.test(e.className || '')), main = findMain(bar);
+  const st = { room: 480, sw: 480 };
+  Object.defineProperty(main, 'clientWidth', { get: () => st.room, configurable: true });
+  Object.defineProperty(main, 'scrollWidth', { get: () => st.sw, configurable: true });
+  const chip = main.appendChild(new Element('span')); chip.className = 'it'; chip.classes.add('it'); chip.textContent = '1.2万';
+  const speed = main.appendChild(new Element('span')); speed.className = 'it zu-speed'; speed.classes.add('it'); speed.classes.add('zu-speed');   // 夹具的 classList 与 className 解耦：两处都写
+  speed.textContent = '生成 12.3 t/s';
+  now.v += 300; h.runFrame();                                       /* 首次测量（三克隆） */
+  return { h, now, bar, main, st, chip, speed, c0: h.counts.clones };
+}
+/* 每帧推进 16ms。探针门 250ms 一开（首次测量后落在 256 / 512 / 768 / 1024ms），「满 1s」后的第一个门是 1024ms 那一拍，
+ * 所以「一秒」取 66 帧（1056ms）保证跨过它 */
+const SECOND = 66;
+const runSeconds = (h, now, n) => { for (let i = 0; i < n * SECOND; i++) { now.v += 16; h.runFrame(); } };
+
+test('v755 悬浮形态静止不再重测：内容没变，探针不因「满 1s」插克隆（v728 回归：每秒一次三克隆）', () => {
+  const { h, now, c0 } = floatingProbeHarness();
+  assert.equal(c0, 3, 'harness sanity: 悬浮条在首个探针门完成三档测量');
+  const perSecond = [];
+  let prev = h.counts.clones;
+  for (let s = 0; s < 5; s++) { runSeconds(h, now, 1); perSecond.push(h.counts.clones - prev); prev = h.counts.clones; }
+  assert.deepEqual(perSecond, [0, 0, 0, 0, 0], '静止 5 秒：探针克隆数不再增长');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v755 悬浮形态原地改字：非速度格文字变了 → 满 1s 复核一次后归于安静；速度格走字不构成重测理由；只换类名同样复核', () => {
+  const { h, now, chip, speed, c0 } = floatingProbeHarness();
+  runSeconds(h, now, 1);
+  chip.textContent = '128.9万';                                     /* 原地改字：不经条面重建，barRebuildSeq 不动 */
+  runSeconds(h, now, 1);                                            /* 距上次测量已满 1s：内容签名变了 → 复核一次 */
+  assert.equal(h.counts.clones, c0 + 3, '内容签名变了：满 1s 后重测恰一次');
+  runSeconds(h, now, 3);
+  assert.equal(h.counts.clones, c0 + 3, '签名稳定后不再重测');
+  speed.textContent = '生成 987.6 t/s';                             /* 速度格面走字：v728 契约——与测量触发解耦 */
+  runSeconds(h, now, 3);
+  assert.equal(h.counts.clones, c0 + 3, '速度格文字变化不重测');
+  chip.className = 'it zu-on';                                      /* 不改字只换类（格面换类、分隔符显隐同理）：签名也变 */
+  runSeconds(h, now, 1);
+  assert.equal(h.counts.clones, c0 + 6, '只换类名不改字：同样复核一次');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v755 悬浮形态原地改字且距上次测量不足 1s：先记欠账，到满 1s 才测一次', () => {
+  const { h, now, chip, c0 } = floatingProbeHarness();
+  chip.textContent = '2.4万';                                       /* 首次测量后不足 1s 就变了 */
+  runSeconds(h, now, 1);
+  assert.equal(h.counts.clones, c0 + 3, '到满 1s 重测恰一次（不是每 250ms 一次）');
+  runSeconds(h, now, 2);
+  assert.equal(h.counts.clones, c0 + 3, '之后归于安静');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v755 字体仍在加载时保留低频复核：document.fonts 未就绪期间静止的悬浮条照旧每秒量一次，就绪后停', () => {
+  const { h, now, c0 } = floatingProbeHarness();
+  h.document.fonts = { status: 'loading' };                         /* 字宽随字体就绪整体漂移：签名与 fontKey 都看不到 */
+  runSeconds(h, now, 3);
+  assert.equal(h.counts.clones, c0 + 9, '字体加载期间：每秒复核一次（1024 / 2048 / 3072ms 各一次）');
+  h.document.fonts.status = 'loaded';
+  const settled = h.counts.clones;
+  runSeconds(h, now, 3);
+  assert.equal(h.counts.clones, settled, '字体就绪后：内容没变就不再重测');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
