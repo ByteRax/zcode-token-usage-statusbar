@@ -211,8 +211,8 @@
 ### 11.6 v738 显式 supersede（四路审查+两轮复审修复终态）
 
 - **scope 分区耗时槽位**：项目/全部项目分区 `dur_pos_ms=sums[10]、dur_n=sums[11]、dur_ms_all=sums[9]`（曾顺移）；今日分支同列补 `duration_ms/time_to_first_token_ms` 聚合（不再发布全 0）；跨会话 started/ended 取 min/max 且 0 为合法 epoch；模型分组键统一 Python `lower()`（非 ASCII 与全量 SQL 回退逐项相等）。
-- **项目块缓存**：项目 agentUsage 按 `(project_id,pkey)` 每帧只算一次，**逐行浅拷挂块，不写 `_PROJ_CACHE` 共享基座**——失败/跳过（含轻量行）时行基座与共享缓存都无块=legacy；三处 attach 失败一律省键（不下发 null）。
-- **趋势与详情同口径**：`statChartStart` 的请求对 session/turn scope 携带 `ua:true`（与 zuUdBuildRequest 同源，此前漏带致「代理归属」不可达）；详情 scope 行与导出 attribution 经 `zuUdUaCapableView(view)` 判定（overview/requests/models/cost/chart/percentiles），sessions/projects/turns/trend 等设计 legacy 页签给中性「范围：仅主代理」，不再写「完全重启后重试」。
+- **项目块缓存**：项目 agentUsage 按 `(project_id,pkey)` 每帧只算一次，**逐行浅拷挂块，不写 `_PROJ_CACHE` 共享基座**；all_projects 同样逐帧浅拷+异常省键——失败/跳过（含轻量行）时行基座与共享缓存都无块=legacy；三处 attach 失败一律省键（不下发 null）。
+- **趋势与详情同口径**：`statChartStart` 的请求对 session/turn scope 携带 `ua:true`（与 zuUdBuildRequest 同源，此前漏带致「代理归属」不可达）；详情 scope 行与导出 attribution 经 `zuUdUaCapableView(view)` 判定（overview/requests/models/cost/chart/percentiles），sessions/projects/turns/trend 等设计 legacy 页签给中性「范围：仅主代理」，不再写「完全重启后重试」；导出 JSON 序列化透传 attribution（scope/coverage/reason，无则省键）。
 - **悬停与手动刷新**：手动刷新 `manualRefresh` 记账并抢占已排程自动计时器；悬停抑制仅针对非手动补查，被抑制的自动补查清 dirty/stale 并记 `suppressedRefresh`，离悬后 mount 同时按 dirty/suppressedRefresh 重排（同指纹也可恢复）；拆分按钮去重 ID 兼容 `data-zu-ua-toggle`（纯 click 不再被当重放吞掉）。
 - **性能**：子错误数由相关子查询改 LEFT JOIN 聚合（单语句无 N+1）；scope 成员过滤用集合；子桶影子克隆浅拷外层+脏会话深拷。
-- **守护测试（最终）**：unified 12、detail 20、Inspector-32 20、scope 11、chart-lifecycle 56、token-wraps 阶梯/GOLD 同步；spec 以本节为最终契约。
+- **守护测试（最终）**：unified 12、detail 20、Inspector-32 20、scope 12、chart-lifecycle 56、token-wraps 阶梯/GOLD 同步；spec 以本节为最终契约。

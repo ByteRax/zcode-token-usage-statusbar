@@ -3016,9 +3016,7 @@ test('v738 导出 attribution：session/requests 带 unified-pending-restart；s
     jsonBtn.dispatch('click');
     await tick();
     assert.equal(created.length, 1, view + ' 导出触发 <a download>');
-    const parsed = JSON.parse(l.__blob.text);
-    console.log('DBG parsed', view, Object.keys(parsed), JSON.stringify(parsed.attribution));
-    return parsed;
+    return JSON.parse(l.__blob.text);
   }
   const capable = await exportJsonWithView('requests', 'local:session:sess_x');
   assert.equal(capable.attribution.scope, 'main-only');

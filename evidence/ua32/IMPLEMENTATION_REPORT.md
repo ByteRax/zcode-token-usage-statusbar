@@ -136,3 +136,11 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 - 三卡「Token 总用量（主 + 子）」统一回「Token 总用量」（G01/G13 断言同步；主+子构成轨与拆分明细保留语义）。
 - 趋势分析：新增 `statChartTipHoverHold()`（真实 DOM `:hover`）——悬停浮层期间指纹变化不再自动重查（schedule 入口与已排程计时器双闸），首开/手动「刷新」（manual=true）/重开浮层/离开悬停照常。采用悬停门而非开门门，旧生命周期 147 例语义零回归；新增专项（悬停 0 补查、手动 1 补查、离开恢复自动）51/51。
 - main 16ebb871；集成 tag `local/integ-20261210-ua37-v44` 已热重载（gen 22→23）；真机悬停行为未操作窗口验证（单测+真实 DOM :hover 语义佐证）。
+
+## 16. review-fix-merge 收口审查链（2026-12-10 18:1x 起）
+
+- R1 四路对抗审查（数据域/UI/测试真实性/性能兼容）：1 BLOCKER（scope 耗时槽位顺移）+1 BLOCKER（图表请求漏 ua:true）+1 BLOCKER（token-wraps 退役 GOLD）+4 MAJOR（手动刷新被悬停吞/详情页签误报重启/工具错误 N+1/项目按会话重算）+若干 MINOR。
+- R2 两路复审：项目块写共享缓存致旧数字残留（改逐行浅拷）、今日耗时全 0（补聚合）；UI suppressedRefresh 同指纹不可恢复（新增记账+mount/schedule 双认）。
+- R3 两路复审：all_projects 同型缓存污染（逐帧浅拷+异常省键）、uaCapable 助手嵌套作用域致导出 ReferenceError（提升模块作用域）。
+- R4 单路：恢复计时器可能重放（补新建引用断言）、导出无真回归（补 session/legacy 双页签用例），并抓出 zuUdExportJson 丢弃 meta.attribution 的历史缺口（透传 scope/coverage/reason）。
+- R5 单路终审：结论见下节门禁与最终状态。
