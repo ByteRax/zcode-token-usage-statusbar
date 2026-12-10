@@ -697,6 +697,114 @@ print(json.dumps(operations))
         self.assertEqual(code, self.installer.EXIT_PENDING)
         self.assertIn("待替换文件保留", output)
 
+    def _stage_removal_while_client_runs(self):
+        """已注入的归档 + 客户端运行中 + app.asar 被占用：卸载进入待收尾（Windows 常态）。"""
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        self.write_asar(self.asar, entry=self.body + self.pi.INJECT_LINE.encode())
+        with mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace():
+            return self.main("remove")
+
+    def test_staged_removal_records_optout_and_starts_the_finalizer(self):
+        # issue #860：卸载一经受理（排定待收尾）就写豁免标记，并拉起收尾监控负责收尾——此前标记只在
+        # 当场成功时写，待收尾的卸载也没有任何进程负责收尾，只能退出后在外部终端重跑。
+        code, output, _ = self._stage_removal_while_client_runs()
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        self.assertEqual(self.pi.pending_operation(), "remove")
+        self.assertTrue(self.installer.optout_marker(self.runtime).exists(), "排定即写豁免标记")
+        self.pi.launch_monitor.assert_called_once()
+        self.assertIn("无需重跑", output)
+
+    def test_staged_removal_message_does_not_claim_an_optout_that_failed_to_write(self):
+        # 标记写不进去（运行目录只读等）时不能还说「豁免标记已写入」：说明没写成，并指向会话启动时的补写。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        self.write_asar(self.asar, entry=self.body + self.pi.INJECT_LINE.encode())
+        with mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace(), \
+                mock.patch.object(self.installer, "write_marker", return_value=False), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher"):
+            code, output, _ = self.main("remove")
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        self.assertIn("豁免标记写入失败", output)
+        self.assertNotIn("豁免标记已写入", output)
+        self.assertIn("未能写入", output)
+        self.assertFalse(self.installer.optout_marker(self.runtime).exists())
+        self.pi.launch_monitor.assert_called_once()   # 收尾监控照常拉起
+
+    def test_staged_removal_message_does_not_claim_a_monitor_that_is_disabled(self):
+        # 设了 ZUSAGE_NO_MONITOR 时 patch_install.launch_monitor 不拉监控也不出声：
+        # 排定提示不能说「已拉起收尾监控」，要改指重跑或新建会话补拉。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        self.write_asar(self.asar, entry=self.body + self.pi.INJECT_LINE.encode())
+        with mock.patch.dict(os.environ, {"ZUSAGE_NO_MONITOR": "1", "ZUSAGE_MONITOR_QUIET": ""}), \
+                mock.patch.object(self.pi, "client_running", return_value=True), self._occupied_asar_replace(), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher"):
+            code, output, _ = self.main("remove")
+        self.assertEqual(code, self.installer.EXIT_PENDING)
+        self.assertIn("不拉起收尾监控", output)
+        self.assertNotIn("已拉起收尾监控", output)
+        self.pi.launch_monitor.assert_not_called()
+
+    def test_finalized_staged_removal_stays_removed(self):
+        # issue #860 的核心症状：收尾监控完成剥离后，下一次 SessionStart 不得再把状态条装回去。
+        self._stage_removal_while_client_runs()
+        with mock.patch.object(self.pi, "client_running", return_value=False):
+            self.assertTrue(self.pi.finalize_tmp(operation="remove", client_closed=lambda: True))
+        self.assertFalse(self.installer.injected_status(self.pi))
+        with mock.patch.object(self.installer, "_sync_launchd_watcher"), mock.patch.object(self.pi, "launch_monitor"):
+            self.hook()
+        self.assertFalse(self.installer.injected_status(self.pi), "卸载被自动装回了")
+        self.assertIsNone(self.pi.pending_operation())
+
+    def test_session_start_keeps_a_staged_removal_moving_despite_the_optout(self):
+        # 豁免标记在、卸载还没收尾：hook 在豁免分支就返回，必须先把收尾监控补起来——
+        # 排定时拉起的监控被关掉或随宿主回收时，靠这条兜底，否则待替换包没人收尾。
+        self._stage_removal_while_client_runs()
+        self.assertTrue(self.installer.optout_marker(self.runtime).exists(), "前提：豁免标记已在，hook 走豁免分支")
+        with mock.patch.object(self.pi, "client_running", return_value=True), \
+                mock.patch.object(self.installer, "_revive_orphan_pending") as revive, \
+                mock.patch.object(self.installer, "_sync_launchd_watcher"), \
+                mock.patch.object(self.pi, "launch_monitor"):
+            self.hook()
+        revive.assert_called_once_with(self.pi)
+
+    def test_session_start_backfills_optout_for_a_removal_staged_by_an_older_version(self):
+        # 升级前就已排定的待收尾卸载没有豁免标记：hook 看到合法的卸载待收尾包就补写——
+        # 卸载意图先于自动安装，收尾完成后不得再装回。
+        self._stage_removal_while_client_runs()
+        self.installer.optout_marker(self.runtime).unlink()   # 抹掉标记，模拟旧版本排定的状态
+        with mock.patch.object(self.pi, "client_running", return_value=True), \
+                mock.patch.object(self.installer, "_revive_orphan_pending"), \
+                mock.patch.object(self.pi, "launch_monitor"):
+            self.hook()
+        self.assertTrue(self.installer.optout_marker(self.runtime).exists(), "补写豁免标记")
+        with mock.patch.object(self.pi, "client_running", return_value=False):
+            self.assertTrue(self.pi.finalize_tmp(operation="remove", client_closed=lambda: True))
+        with mock.patch.object(self.installer, "_sync_launchd_watcher"), mock.patch.object(self.pi, "launch_monitor"):
+            self.hook()
+        self.assertFalse(self.installer.injected_status(self.pi), "旧版本排定的卸载收尾后被自动装回了")
+
+    def test_session_start_does_not_backfill_optout_from_a_stale_removal(self):
+        # 排定后归档被官方升级重写（来源戳失效）：这份卸载待收尾包已作废，不据它补写豁免标记——
+        # 补写只认对当前归档仍然有效的待收尾包（review B 的变异 M8）。
+        self._stage_removal_while_client_runs()
+        self.installer.optout_marker(self.runtime).unlink()
+        self.write_asar(self.asar, entry=b"console.log('official upgrade');\n" * 40)
+        self.assertEqual(self.pi.pending_operation(), "remove")   # sidecar 还在，只看操作名会被骗
+        with mock.patch.object(self.pi, "client_running", return_value=True), \
+                mock.patch.object(self.installer, "_revive_orphan_pending"), \
+                mock.patch.object(self.pi, "launch_monitor"):
+            self.hook()
+        self.assertFalse(self.installer.optout_marker(self.runtime).exists())
+
+    def test_failed_removal_without_staged_package_writes_no_optout(self):
+        # 只有「卸载已受理」（当场完成或有效待收尾包已排定）才写豁免标记；读不到归档等真失败照旧不写。
+        os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
+        with mock.patch.object(self.pi, "remove", return_value=False), \
+                mock.patch.object(self.installer, "_sync_launchd_watcher"):
+            code, _, _ = self.main("remove")
+        self.assertEqual(code, 1)
+        self.assertFalse(self.installer.optout_marker(self.runtime).exists())
+        self.pi.launch_monitor.assert_not_called()
+
     def test_failed_install_without_staged_package_keeps_failure_exit_and_no_watcher(self):
         os.environ["ZUSAGE_PLUGIN_ASAR"] = str(self.asar)
         with mock.patch.object(self.installer, "_install_overlay", return_value=False), \

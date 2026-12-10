@@ -1098,6 +1098,16 @@ def _plan_bridge(pi):
         return None
 
 
+def _plan_bridge_removal(pi):
+    """并入 loader 卸载事务的剥桥（renderer_bridge.plan_remove）；任何失败都返回 None。"""
+    try:
+        from renderer_bridge import plan_remove
+        return plan_remove(pi.ASAR)
+    except Exception as e:  # noqa: BLE001 — 桥只是增强
+        print(f"[zusage-plugin] renderer bridge remove plan failed（已忽略）：{e}", file=sys.stderr)
+        return None
+
+
 def _install_overlay(runtime, pi):
     from restart_notice import record_restart
     kwargs = {}
@@ -1107,6 +1117,16 @@ def _install_overlay(runtime, pi):
         kwargs["extra_modify"] = lambda: _plan_bridge(pi)
     return pi.install(before_publish=lambda installation: record_restart(
         runtime, {"state": "pending-install", "installation": installation}), **kwargs)
+
+
+def _remove_overlay(pi):
+    """卸载与安装对称：剥桥并入同一份（待替换）包，待收尾的卸载由监控收尾后同样不留桥
+    （issue #860）。已加载的 patch_install 没有 REMOVE_EXTRA_MODIFY（旧运行目录模块或替身）
+    时不传钩子，remove() 的调用形状不变，桥由当场成功后的 remove_renderer_bridge 处理。"""
+    kwargs = {}
+    if getattr(pi, "REMOVE_EXTRA_MODIFY", False) is True:
+        kwargs["extra_modify"] = lambda: _plan_bridge_removal(pi)
+    return pi.remove(**kwargs)
 
 
 _PATCH_LOCK_RETRY_BUDGET_S = 15.0
@@ -1794,6 +1814,10 @@ def run_hook():
         except Exception as e:
             print(f"[zusage-plugin] 后台更新启动失败（已忽略）：{e}", file=sys.stderr)
         if optout_marker(runtime).exists():
+            # 卸载已排定待收尾（豁免标记随排定写入，issue #860）：豁免分支到此为止，但剥离还得
+            # 有人收尾——排定时拉起的监控被关掉或随宿主回收时在这里补拉，客户端完全退出后完成。
+            if _staged_operation(pi, "remove"):
+                _revive_orphan_pending(pi)
             # Zero-Patch 纯原生模式的一次性运行模式说明——optout 下
             # 唯一允许的会话提示。没有桌面客户端（远端会话）或注入仍在位（状态条模式）时照旧静默。
             if st is False and _zero_patch_hint_due(runtime):
@@ -1830,6 +1854,10 @@ def run_hook():
         except Exception:
             pending = None
         if pending == "remove":
+            # 卸载已排定、豁免标记却还没写（本版本之前排定的待收尾卸载）：补写——卸载意图先于
+            # 自动安装，收尾完成后不得再装回（issue #860）。只认合法的待收尾包。
+            if _staged_operation(pi, "remove"):
+                write_marker(optout_marker(runtime))
             _clear_asar_cache(runtime)
             _revive_orphan_pending(pi)
             LAST_DIAG["pendingOperation"] = "remove"
@@ -2197,8 +2225,13 @@ def doctor(runtime, pi):
                     "安装已排定，但现在没有收尾监控：重新打开 ZCode 并新建会话会自动补拉；"
                     "仍不生效时完全退出 ZCode 后，按 /install-overlay 输出里的命令手动收尾", rank=3)
             else:
-                add("WARN", "待替换包", f"{validity}，卸载在等客户端退出",
-                    "完全退出 ZCode（从托盘退出，只关窗口不算）让收尾监控完成卸载", rank=3)
+                # 与安装待收尾同口径（issue #860）：卸载排定时会拉起收尾监控；监控不在时
+                # 「让收尾监控完成卸载」是空话，要给出补拉与重跑两条出路。
+                add("WARN", "待替换包",
+                    f"{validity}，卸载在等客户端退出（收尾监控{'在运行' if monitored else '没在运行'}）",
+                    "完全退出 ZCode（从托盘退出，只关窗口不算）让收尾监控完成卸载" if monitored else
+                    "卸载已排定，但现在没有收尾监控：新建会话会自动补拉；"
+                    "仍不生效时完全退出 ZCode 后重跑 /uninstall-overlay", rank=3)
         marker, error = _doctor_json(runtime / ".plugin-restart-required")
         if error:
             add("WARN", "待重启改动", f"标记读不出（{error}）", restart, rank=3)
@@ -2518,13 +2551,38 @@ def main():
     elif cmd == "remove":
         _clear_asar_cache(runtime)
         _remove_main_gen(runtime)   # 业务域代际缓存：卸载后不再有待激活的清单
-        ok = pi.remove()
+        ok = _remove_overlay(pi)
         staged = not ok and _staged_operation(pi, cmd)
         _sync_launchd_watcher(runtime, pi, enabled=False)
         if ok:
             remove_renderer_bridge(pi)
-        if ok and not write_marker(optout_marker(runtime)):
-            print("（豁免标记写入失败，hook 可能继续提示）")
+        recorded = ok or staged
+        if recorded and not write_marker(optout_marker(runtime)):
+            # 卸载一经受理（当场完成或已排定待收尾）就写豁免标记。此前只在当场成功时写：
+            # 收尾监控完成剥离后，下次会话看到「未注入 + 无豁免」又自动装回（issue #860）。
+            # 待收尾时下面会说清「下次会话启动会自动补写」，这里不再说 hook 可能继续提示。
+            print("（豁免标记写入失败" + ("" if staged else "，hook 可能继续提示") + "）")
+            recorded = False
+        if staged:
+            # 待收尾的卸载此前没有任何进程负责收尾，只能退出后在外部终端重跑；拉起收尾监控后
+            # 完全退出 ZCode 即完成（与安装待收尾同一套监控；监控未生效时仍可重跑）。
+            # 标记没写成时不断言「已写入」：卸载待收尾包在，下次会话启动会补写。
+            # patch_install._remove 在替换失败时统一打印「退出后重跑」（独立链没有收尾监控，只能重跑）；
+            # 插件链这里有监控，明确说清那一条用不上，免得两条提示互相打架。
+            launch_monitor = getattr(pi, "launch_monitor", None)
+            # 与 patch_install.launch_monitor 同一门控：设了 ZUSAGE_NO_MONITOR（且没设静默开关）
+            # 时它不拉监控也不出声，文案不能说「已拉起」。
+            armed = callable(launch_monitor) and not (
+                os.environ.get("ZUSAGE_NO_MONITOR") and not os.environ.get("ZUSAGE_MONITOR_QUIET"))
+            print("卸载已排定" + ("，豁免标记已写入" if recorded else "（豁免标记未能写入，下次会话启动时会自动补写）")
+                  + "：" + (
+                      "已拉起收尾监控，完全退出 ZCode（从托盘退出，只关窗口不算）后自动完成，无需重跑"
+                      "（上面那条重跑提示只在没有收尾监控时才用得上）；若弹出了监控窗口请勿关闭。"
+                      if armed else
+                      "本机设置了 ZUSAGE_NO_MONITOR，不拉起收尾监控——完全退出 ZCode 后重跑同一条命令，"
+                      "或新建会话让安装链补拉收尾监控。"))
+            if armed:
+                launch_monitor(time.time())
         chown_runtime_to_user(runtime)
     else:
         st = injected_status(pi)
