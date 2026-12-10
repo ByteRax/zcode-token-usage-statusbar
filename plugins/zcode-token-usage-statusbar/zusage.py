@@ -8917,8 +8917,11 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # 失败按无字段降级，不拖垮整帧（与 provider_fallback 同款口径）
         all_proj = _all_projects_usage_safe(con) if include_all_projects else None
         if all_proj:
+            # 逐帧浅拷：all_projects 基座同样来自 _cached_project 共享对象——任何路径都
+            # 不写共享基座（R3-MAJOR：原先直接挂块，异常帧会残留上一帧的旧块）
+            all_proj = dict(all_proj)
             # 3.2（Issue #862 扩展）：全部项目主+子分区块（增量子桶 Σ全部会话；
-            # 增量不可用时函数内全量 SQL 回退，结果逐项相等）。失败省键。
+            # 增量不可用时函数内全量 SQL 回退，结果逐项相等）。失败/异常一律省键。
             try:
                 st_au = _incr_get(con)
                 if st_au is not None:
@@ -8933,7 +8936,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                     # 消费端读 agentUsage.scope（同今日/项目块）
                     all_proj["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": all_proj["agentUsage"]}
             except Exception:
-                pass
+                all_proj.pop("agentUsage", None)   # 异常同样省键，不残留旧块
         qi_list = _quota_interrupted_safe(con) if include_quota_interrupted and con is not None else None
         wt_facts = _worktree_facts_safe(con, force_sids) if include_worktree else None
         # v421：压缩边界表候选=最新会话 + force_sid（去重保序）——时间线标注只关心
