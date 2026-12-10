@@ -254,7 +254,7 @@ class PerfRequestsTests(EnvCase):
         """caps 的 ops 清单如实广告 P2 查询操作（部署验证抓到：models/trace 可用但 caps 只报 P1 两 op）。"""
         self.use_db("full")
         caps = zusage._perf_caps(self.ctx(None))
-        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models"])
+        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models", "overview"])
 
     def test_history_and_models_reject_cursor(self):
         """history／models 不分页（§2.2／§2.3）：带 cursor 一律 INVALID_REQUEST（不静默

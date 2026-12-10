@@ -60,6 +60,7 @@ function realDomain(env) {
   };
 }
 async function setup(t) {
+  OV_FED.clear();   // 请求 id 每页从头编号：跨用例共用会把本用例的 overview 请求误判成「已喂回」
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-hud-browser-'));
   cp.execFileSync(PY, ['-B', path.join(ROOT, 'tests', 'helpers', 'perf_fixture.py'), dir, 'full'], { stdio: 'pipe' });
   const env = pyEnv(dir);
@@ -111,9 +112,11 @@ const READ_HUD = `(() => {
     chartSvg: !!h.querySelector('.zu-hud-chart svg'), chartCap: f('chartCap'),
     xhShown: !!(h.querySelector('.zu-hud-xh') && !h.querySelector('.zu-hud-xh').hidden),
     vlGone: !h.querySelector('.zu-hud-vlabel'),
-    lensShown: !!(h.querySelector('.zu-hud-lens') && !h.querySelector('.zu-hud-lens').hidden),
-    lensText: h.querySelector('.zu-hud-lens') ? h.querySelector('.zu-hud-lens').textContent.replace(/\\s+/g, ' ').slice(0, 200) : '',
-    lensMini: !!h.querySelector('.zu-hud-lens svg.zu-hud-lens-mini'),
+    lensShown: (() => { const l = document.querySelector('body > .zu-hud-lens'); return !!l && !l.hidden; })(),
+    lensText: (() => { const l = document.querySelector('body > .zu-hud-lens'); return l ? l.textContent.replace(/\s+/g, ' ').slice(0, 200) : ''; })(),
+    lensMini: !!document.querySelector('body > .zu-hud-lens svg.zu-hud-lens-mini'),
+    lensInView: (() => { const l = document.querySelector('body > .zu-hud-lens'); if (!l || l.hidden) return true; const r = l.getBoundingClientRect();
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5; })(),
     prings: h.querySelectorAll('.zu-hud-pring').length,
     dots: [...h.querySelectorAll('.zu-hud-pt')].map(e => ({ left: e.style.left, sel: e.classList.contains('zu-hud-pt-sel'), w: Math.round(e.getBoundingClientRect().width) })),
     bars: h.querySelectorAll('svg rect[data-zu-hud-bar]').length,
@@ -164,6 +167,39 @@ async function openHud(b) {
   return pt;
 }
 const perfRequests = b => b.evaluate(`(window.__zusagePluginRequests || []).filter(x => x.action === 'perf-snapshot').length`);
+/* overview 回包：真实 perf-overview 请求 → 真实性能域 → 回执喂回（WP04 链路） */
+const OV_FED = new Set();   // 已喂回的 overview requestId（轮询跳过）
+async function roundTripOverview(b, domain, mutate) {
+  // 帧泵每帧清请求队列：轮询抓 perf-overview 请求（截获后立即以真实域回包喂回）
+  let request = null;
+  for (let i = 0; i < 30 && !request; i++) {
+    await delay(30);
+    request = await b.evaluate(`(() => { const fed = ${JSON.stringify([...OV_FED])}; const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview' && fed.indexOf(x.requestId) < 0); const r = q[q.length - 1]; return r ? { requestId: r.requestId, query: r.query } : null; })()`);
+  }
+  if (!request) return false;
+  OV_FED.add(request.requestId);
+  const delivery = await domain.ask(Object.assign({ action: 'perf-overview', requestId: request.requestId }, request.query ? { query: request.query } : {}));
+  if (mutate) mutate(delivery.result);
+  await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
+  await delay(250);
+  return true;
+}
+/* 两档同时在途时按条件挑一条未喂回的 overview 请求（切 Tab 不丢回包用例用） */
+async function pendingOverviews(b) {
+  return b.evaluate(`(() => { const fed = ${JSON.stringify([...OV_FED])};
+    return (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview' && fed.indexOf(x.requestId) < 0)
+      .map(x => ({ requestId: x.requestId, query: x.query })); })()`);
+}
+async function waitPendingOverviews(b, n) {
+  for (let i = 0; i < 30; i++) { if ((await pendingOverviews(b)).length >= n) return true; await delay(30); }
+  return false;
+}
+async function feedOverview(b, domain, request) {
+  OV_FED.add(request.requestId);
+  const delivery = await domain.ask(Object.assign({ action: 'perf-overview', requestId: request.requestId }, request.query ? { query: request.query } : {}));
+  await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
+  await delay(250);
+}
 async function roundTrip(b, domain, mutate) {
   const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
   assert.ok(request, 'HUD 没有发出 perf-snapshot 请求');
@@ -246,6 +282,13 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     assert.equal(hud.dots.length, 3, `${tag}：三个完成轮三个点`);
     assert.ok(hud.bars >= 1, `${tag}：内嵌微柱画在主图 SVG 里`);
     assert.equal(hud.chartCap, '', `${tag}：就绪后无图注`);
+    /* X 轴标签：HUD 刚打开（图上还没移动过指针）也必须按真实宽度落位——不能停在「宽度为 0 的首次同步」
+     * 结果上（那会把所有标签塌到左边并误丢中间标签）。 */
+    const xl = await b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); const h = p && p.__zuHudAxXs;
+      if (!p || !h) return null; return { w: p.clientWidth, sp: [...h.children].map(s => ({ text: s.textContent, left: parseFloat(s.style.left) || 0 })) }; })()`);
+    assert.ok(xl && xl.sp.length >= 2, `${tag}：X 轴标签已渲染`);
+    assert.ok(xl.sp[0].left > 0, `${tag}：首标签内移不贴 0（实际 ${xl.sp[0].left}）`);
+    assert.ok(xl.sp[xl.sp.length - 1].left > xl.w / 2, `${tag}：尾标签靠右不塌到左边（实际 ${xl.sp[xl.sp.length - 1].left}/${xl.w}）`);
     /* 耗时构成＝最新轮（turn_mixed）：生成 5.0s／工具 4.0s／重叠 3.0s／其他与未知 3.0s，墙钟 15s */
     assert.ok(hud.wall === '15.0s', `${tag}：本轮耗时墙钟 ${hud.wall}`);
     assert.ok(hud.legend.some(l => l.includes('生成')), `${tag}：耗时图例有生成段`);
@@ -277,10 +320,12 @@ test('V4.4 时间尺度 Tab（真实点击）：今天/7天/30天切换桶模式
     await click(b, pt);
   };
   await clickTab('today');
+  const ovFed = await roundTripOverview(b, domain);   // 真实 overview 查询（今天＝当前项目作用域）
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.tabPressed.join(','), 'false,true,false,false', '今天选中');
   assert.match(hud.chartCap, /今天还没有请求/, '合成库的行不在今天：如实说（不补零点）');
   await clickTab('30d');
+  await roundTripOverview(b, domain);
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.tabPressed.join(','), 'false,false,false,true', '30天选中');
   assert.match(hud.chartCap, /这个范围内还没有请求/);
@@ -289,6 +334,38 @@ test('V4.4 时间尺度 Tab（真实点击）：今天/7天/30天切换桶模式
   assert.equal(hud.tabPressed.join(','), 'true,false,false,false');
   assert.equal(hud.dots.length, 3, '回到最近：轮次图恢复');
   assert.equal(hud.legendGone, true, '图例行保持删除');
+});
+
+test('WP04 切 Tab 不丢回包：今天与 7 天同时在途时，先到的今天回包仍落到今天档（不永久停在读取中）', { skip: fx.skipReason, timeout: 240000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  /* 记下此后每一条 overview 请求（帧泵会清空请求队列，事后读队列看不到历史） */
+  await b.evaluate(`(() => { const q = window.__zusagePluginRequests; window.__zuOvIds = [];
+    if (q && !q.__zuSpy) { q.__zuSpy = true; const push = q.push.bind(q); q.push = function (o) { if (o && o.action === 'perf-overview') window.__zuOvIds.push(o.requestId + ':' + (o.query && o.query.granularity)); return push(o); }; } })()`);
+  const clickTab = async name => { await click(b, await center(b, `[data-zu-hud-act="range-${name}"]`)); };
+  await clickTab('today');
+  assert.equal(await waitPendingOverviews(b, 1), true, '今天档请求已发出');
+  await clickTab('7d');
+  assert.equal(await waitPendingOverviews(b, 2), true, '7 天档请求也发出（两档同时在途）');
+  const pend = await pendingOverviews(b);
+  const today = pend.find(r => r.query && r.query.granularity === 'hour');
+  assert.ok(today, '今天档请求在场：' + JSON.stringify(pend));
+  await feedOverview(b, domain, today);   // 只喂今天；7 天仍挂着
+  await clickTab('today');
+  await delay(400);
+  const diag = await b.evaluate(`(() => { const root = document.querySelector('.zusage-tip-root .zu-perf-hud'); const p = document.querySelector('.zu-hud-chart .zu-hud-plot');
+    const c = p && p.__zuHudChart; const tip = document.querySelector('.zusage-tip-root');
+    return { cap: (root.querySelector('[data-zu-hud-f="chartCap"]') || {}).textContent || '',
+      skel: !!root.querySelector('.zu-hud-chart-skeleton'), mode: c ? c.mode : null, n: c ? c.pts.length : -1,
+      enrich: root.getAttribute('data-zu-hud-enrich'), tipShown: tip ? getComputedStyle(tip).display : null,
+      ovIds: window.__zuOvIds || [], fed: ${JSON.stringify([...OV_FED])},
+      tabs: [...root.querySelectorAll('[data-zu-hud-act^="range-"]')].map(x => x.getAttribute('aria-pressed')) }; })()`);
+  const hud = await b.evaluate(READ_HUD);
+  assert.match(hud.chartCap, /今天还没有请求/, '今天档回包已落地（合成库今天没有行：如实说） ' + JSON.stringify(diag));
+  const skel = await b.evaluate(`!!document.querySelector('.zusage-tip-root .zu-hud-chart-skeleton')`);
+  assert.equal(skel, false, '今天档不停在骨架');
 });
 
 test('V4.4 悬停联动与 Hover Lens（真实指针）：准线/胶囊/Lens 展示轮内详情与迷你图；悬停零额外请求；移出恢复', { skip: fx.skipReason, timeout: 240000 }, async t => {
@@ -322,6 +399,51 @@ test('V4.4 悬停联动与 Hover Lens（真实指针）：准线/胶囊/Lens 展
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.view, 'state', '移出回最新');
   assert.equal(hud.lensShown, false, 'Lens 收起');
+  /* WP05 Lens 内容缓存：同点重复悬停命中缓存（迷你 SVG 不重建），换点才重建。
+   * 先重开一局——本用例前面已悬停过这些点，缓存里已有条目，混在一起验不出「换点才重建」。 */
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  const multi = await b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); const c = p.__zuHudChart; if (!c) return [];
+    return c.pts.map(q => ({ x: q.x, reqs: q.turn ? q.turn.reqs : 0, valid: q.turn ? q.turn.preview.filter(r => r.tps != null).length : 0 }))
+      .filter(o => o.reqs > 1 && o.valid >= 2); })()`);
+  assert.ok(multi.length >= 2, '夹具至少两个带轮内迷你图的点（缓存钉前提）');
+  const lensSeq = () => b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); return p.__zuHudLensSeq | 0; })()`);
+  const leave = () => b.evaluate(`(() => { const plot = document.querySelector('.zu-hud-chart .zu-hud-plot');
+    plot.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true })); })()`);
+  await hit(multi[0].x, 0.5);
+  const seqA = await lensSeq();
+  assert.ok(seqA > 0, '首次悬停建了迷你 SVG');
+  await leave(); await delay(260);
+  await hit(multi[0].x, 0.5);
+  assert.equal(await lensSeq(), seqA, '同点重复悬停命中缓存：不重建迷你 SVG');
+  await hit(multi[1].x, 0.5);
+  const after = await b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); const c = p.__zuHudChart;
+    return { seq: p.__zuHudLensSeq | 0, sel: c ? c.selIdx : -1, mode: c ? c.mode : '', n: c ? c.pts.length : 0 }; })()`);
+  assert.ok(after.seq > seqA, '换点才重建迷你 SVG ' + JSON.stringify({ multi: multi.slice(0, 4), seqA, after }));
+});
+
+test('V4.4 单槽图表的 X 轴标签按点的实际位置落位（只回一个桶时标签靠右，不贴左）', { skip: fx.skipReason, timeout: 240000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  const clickTab = async name => { await click(b, await center(b, `[data-zu-hud-act="range-${name}"]`)); };
+  await clickTab('today');
+  /* 只留一个槽并给它真实形状的数值（合成库今天没有行，空槽会被如实判成「今天还没有请求」而不进桶模式） */
+  const fed = await roundTripOverview(b, domain, (r) => { const d = r && r.perf && r.perf.data;
+    if (d && Array.isArray(d.buckets) && d.buckets.length) {
+      const last = d.buckets[d.buckets.length - 1];
+      d.buckets = [Object.assign({}, last, { requests: 3, eligible: 3, output_tokens: 3000, gen_ms: 30000, weighted_tps: 100.0 })];
+    } });
+  assert.equal(fed, true, 'overview 回包已喂回');
+  const st = await b.evaluate(`(() => { const p = document.querySelector('.zu-hud-chart .zu-hud-plot'); const c = p && p.__zuHudChart; const h = p && p.__zuHudAxXs;
+    if (!p || !c || !h) return null; return { mode: c.mode, n: c.pts.length, w: p.clientWidth,
+      sp: [...h.children].map(s => ({ text: s.textContent, left: parseFloat(s.style.left) || 0 })) }; })()`);
+  assert.equal(st.mode, 'buckets', '桶模式');
+  assert.equal(st.n, 1, '只画一个槽');
+  assert.equal(st.sp.length, 1, '只有一个 X 轴标签');
+  assert.ok(st.sp[0].left > st.w / 2, `单槽标签靠右不贴左（实际 ${st.sp[0].left}/${st.w}）`);
 });
 
 test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻（返回按钮、请求点、隐藏微柱）、点请求锁定、Esc 分层、方向键', { skip: fx.skipReason, timeout: 240000 }, async t => {

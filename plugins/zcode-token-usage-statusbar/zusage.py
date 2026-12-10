@@ -1877,7 +1877,7 @@ def _perf_caps(context):
     # P2：ops 如实广告本宿主支持的查询操作（WB 仍只有 caps；快照必需列缺失时 snapshot/查询族降级为 unsupported，由各自 op 的门裁决）
     ops = ["caps"] if context.data_host_id == HOST_WORKBUDDY else ["caps", "snapshot"]
     if context.data_host_id != HOST_WORKBUDDY:
-        ops += ["requests", "history", "trace", "models"]
+        ops += ["requests", "history", "trace", "models", "overview"]
     return {"v": 1, "ok": True, "op": "caps", "host": context.data_host_id,
             "source_key": _perf_source_key(context),
             "capability": {"data_read": caps["data_read"], "features": features},
@@ -2350,9 +2350,45 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
                     turn = turn_block(dict(trows[0]))
                 # 轮次池（V4.1 耗时构成池 → V4.4 轮次趋势）：最近 ≤10 个已完成轮（旧 → 新），
                 # 直接从 turn_usage 取——不再从请求池反推（一轮多次请求时反推只覆盖少数轮，
-                # 撑不起「最近 10 轮」的主图）；只给有完成轮行的轮（进行中或旧库不出块），
-                # 每轮行数上限与单轮相同（turn_block 内部有界）
-                turns = [turn_block(dict(r)) for r in reversed(trows)]
+                # 撑不起「最近 10 轮」的主图）；只给有完成轮行的轮（进行中或旧库不出块）。
+                # WP03 N+1 批量化：明细原来每轮 2 查（10 轮 ≈20 查），收敛为请求/工具各一次
+                # 批量 IN 查询＋Python 分组；组内仍取升序前 1000（与原每轮 limit 1000 同语义），
+                # 全局上限 ≤10×1000 行有界；资格规则与互斥归因不变（仍走 _perf_turn_block）。
+                pool_ids = [r["turn_id"] for r in trows]
+                pool_reqs = {}
+                pool_tools = {}
+                if pool_ids:
+                    ph = ", ".join("?" * len(pool_ids))
+                    cap = _PERF_TURN_POOL_LIMIT * 1000
+                    pool_req_rows = session.read(
+                        "select %s from model_usage where session_id = ? and turn_id in (%s) and %s"
+                        " order by completed_at limit %d"
+                        % (", ".join(_perf_request_columns(mu_cols)), ph,
+                           _perf_main_condition(is_child), cap),
+                        (session_id,) + tuple(pool_ids))
+                    for r in pool_req_rows:
+                        pool_reqs.setdefault(r["turn_id"], []).append(r)
+                    if "tool_usage" in tables:
+                        tt_cols_b = _perf_columns(con, "tool_usage")
+                        want_tb = ("turn_id", "tool_name", "status", "started_at", "completed_at")
+                        tt_sel_b = [c for c in want_tb if c in tt_cols_b]
+                        if {"tool_name", "started_at", "completed_at"} <= set(tt_sel_b):
+                            pool_tool_rows = session.read(
+                                "select %s from tool_usage where session_id = ? and turn_id in (%s)"
+                                " order by started_at limit %d" % (", ".join(tt_sel_b), ph, cap),
+                                (session_id,) + tuple(pool_ids))
+                            for r in pool_tool_rows:
+                                pool_tools.setdefault(r["turn_id"], []).append(r)
+
+                def turn_block_fast(turn_row):
+                    tid = turn_row["turn_id"]
+                    if tid in blocks:
+                        return blocks[tid]
+                    blocks[tid] = _perf_turn_block(turn_row, pool_reqs.get(tid, [])[:1000],
+                                                   pool_tools.get(tid, [])[:1000], covers)
+                    return blocks[tid]
+
+                turns = [turn_block_fast(dict(r)) for r in reversed(trows)]
 
         # 近 7 天同宿主已完成工具的墙钟按类别 P50（n≥10 才出数；负值哨兵/缺端点/反向不入样本）
         tools = {cls: {"n": 0, "p50_ms": None} for cls in _PERF_TOOL_CLASSES}
@@ -2414,7 +2450,7 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
 # 分页游标（§4）、本地日聚合、可比组聚合、跨度列表，以及逐层白名单的选项解析。全部只读、
 # 参数绑定、有界；缺必需列 UNSUPPORTED，可选列按 _perf_columns 探测降级为 null；绝不回落
 # 普通连接。caps/snapshot 的既有输出与错误形状一个字节不动（reason 键只出现在新操作上）。
-_PERF_QUERY_OPS = ("requests", "history", "trace", "models")
+_PERF_QUERY_OPS = ("requests", "history", "trace", "models", "overview")
 # 四个新操作共用的 model_usage 必需列（P2 冻结 §5）；缺任一列 → UNSUPPORTED，不出半份数据
 _PERF_OP_REQUIRED_COLS = frozenset(("started_at", "completed_at", "first_token_at",
                                     "model_id", "reasoning_tokens"))
@@ -2465,6 +2501,9 @@ def _perf_parse_query(body, op):
     if op == "trace":
         # P3 冻结 §2：include_kpi 只在 trace 上提供；其它操作照旧拒未知键（fail-closed）
         allowed += ("include_kpi",)
+    if op == "overview":
+        # V4.4.1 §11：granularity/days 只在 overview 上提供（HUD 时间轴专用投影）
+        allowed += ("granularity", "days")
     _perf_reject_unknown(body, allowed, "option")
     sv = body.get("schema_version")
     if sv is not None and (not isinstance(sv, int) or isinstance(sv, bool) or sv != 1):
@@ -2488,6 +2527,19 @@ def _perf_parse_query(body, op):
         include_kpi = True   # 缺省 true（冻结 §2）；显式 null 宽容同 schema_version 先例
     elif not isinstance(include_kpi, bool):
         raise PerfFailure("INVALID_REQUEST", "include_kpi must be a boolean")
+    granularity = "day"
+    days = 7
+    if op == "overview":
+        g = body.get("granularity")
+        if g is not None:
+            if g not in ("hour", "day"):
+                raise PerfFailure("INVALID_REQUEST", "granularity must be hour or day")
+            granularity = g
+        days = _perf_int_arg(body.get("days"), "days", 1, 30)
+        if days is None:
+            days = 7
+        if granularity == "hour":
+            days = 1   # 小时粒度只服务「今天」
     since = until = None
     win = body.get("window")
     if win is not None:
@@ -2521,12 +2573,18 @@ def _perf_parse_query(body, op):
     ids = {"session_id": sid, "turn_id": tid, "project_id": pid}
     need = {"session": ("session_id",), "turn": ("session_id", "turn_id"),
             "project": ("project_id",)}
+    if op == "overview" and kind == "project":
+        need = {"project": ()}   # overview：project_id 可省——以 session_id 解析项目身份（§11.2）
     missing = [name for name in need.get(kind, ()) if ids[name] is None]
     if missing:
         raise PerfFailure("INVALID_REQUEST",
                           "scope kind %s requires %s" % (kind, " and ".join(missing)))
-    extra = [name for name in ("session_id", "turn_id", "project_id")
-             if ids[name] is not None and name not in need.get(kind, ())]
+    if op == "overview" and kind == "project":
+        extra = [name for name in ("turn_id", "project_id")
+                 if ids[name] is not None]   # project+session_id 同时给 project_id 仍拒（单一解析源）
+    else:
+        extra = [name for name in ("session_id", "turn_id", "project_id")
+                 if ids[name] is not None and name not in need.get(kind, ())]
     if extra:
         raise PerfFailure("INVALID_REQUEST",
                           "scope kind %s does not take %s" % (kind, ", ".join(extra)))
@@ -2563,6 +2621,7 @@ def _perf_parse_query(body, op):
             bucket.update(vals)
     return {"op": op, "query_id": query_id, "cursor": cursor, "tz_offset_min": tz,
             "limit": limit, "include_kpi": include_kpi,
+            "granularity": granularity, "days": days,
             "scope": {"kind": kind, "session_id": sid, "turn_id": tid, "project_id": pid},
             "filter": {"models": models, "sources": sources, "status": statuses,
                        "tool_classes": tool_classes},
@@ -2978,6 +3037,113 @@ def _perf_op_history(context, session, tables, mu_cols, opts, as_of):
     data = {"bucket": "day", "tz_offset_min": tz, "aggregates_only": True, "revision": rev,
             "buckets": out}
     return _perf_query_envelope("history", context, session, opts, as_of, coverage, data, None)
+
+
+def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
+    """overview（V4.4.1 §11，HUD 时间轴专用投影）：session/project/all 作用域 ×
+    hour/day 粒度。桶与 snapshot.buckets 同形（from_ms/until_ms/requests/eligible/
+    output_tokens/gen_ms/weighted_tps/ongoing，多模型带 models/models_other_n），
+    升序、只到当前小时/今天；聚合粒度拿不到原始样本 → aggregates_only:true。
+    project 作用域以 scope.session_id 解析项目身份（session 表缺列或 pid 为 null
+    时显式降级 session 并带 scope_effective，不悄悄扩大范围，§11.2）；行扫描上限
+    _PERF_HIST_SCAN_MAX，触顶 coverage.truncated 如实披露（§11.4）。cursor 无效。"""
+    if opts.get("cursor") is not None:
+        raise PerfFailure("INVALID_REQUEST", "cursor is not valid for overview (it is not paginated)")
+    tz = opts["tz_offset_min"]
+    granularity = opts["granularity"]
+    days = opts["days"]
+    span = 3600000 if granularity == "hour" else _PERF_DAY_MS
+    scope = opts["scope"]
+    scope_effective = scope["kind"]
+    if scope["kind"] == "project":
+        # 项目身份解析（§11.2）：真实 session.project_id；缺列/null → 降级 session 并如实标注
+        if "session" not in tables:
+            raise PerfFailure("UNSUPPORTED", "scope kind project requires the session table")
+        cols = _perf_columns(session._con, "session")
+        if "project_id" not in cols:
+            scope_effective = "session"
+        else:
+            rows = session.read("select project_id from session where id = ?",
+                                (scope["session_id"],))
+            pid = rows[0]["project_id"] if rows else None
+            if not pid:   # NULL/空串都算「无项目身份」：显式降级 session（§11.2）
+                scope_effective = "session"
+            else:
+                scope = dict(scope, project_id=pid)
+    if scope["kind"] == "project" and scope_effective == "project":
+        opts = dict(opts, scope=dict(scope, kind="project", project_id=scope["project_id"],
+                                     session_id=None, turn_id=None))
+    elif scope_effective == "session" and scope["kind"] == "project":
+        opts = dict(opts, scope=dict(scope, kind="session", session_id=scope["session_id"],
+                                     project_id=None, turn_id=None))
+    # 统计窗：本地今天 00:00 起（hour＝今天逐小时；day＝最近 days 个自然日含今天），半开到 as_of
+    local_now = as_of + tz * 60000
+    span0 = (local_now // _PERF_DAY_MS) * _PERF_DAY_MS if granularity == "hour" else (local_now // span) * span
+    since = span0 - tz * 60000 - (0 if granularity == "hour" else (days - 1) * _PERF_DAY_MS)
+    win = {"since_ms": since, "until_ms": as_of}
+    paged = dict(opts, window=win)
+    join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
+    rev = _perf_revision(session, join, where, args)
+    rows, truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session)
+    covers = _perf_covers(session._con)
+    slot_count = (local_now // span) - (since + tz * 60000) // span + 1   # 只到当前小时/今天
+    acc = {}
+    total = eligible = 0
+    times = []
+    partial = False
+    for row in rows:
+        ct = row.get("completed_at")
+        if ct is None or not _is_finite_num(ct) or ct < 0:
+            partial = True
+            continue
+        total += 1
+        times.append(ct)
+        m = _perf_request_metrics(row, covers)
+        if m["eligible"]:
+            eligible += 1
+        idx = (int(ct) + tz * 60000) // span
+        b = acc.get(idx)
+        if b is None:
+            b = acc[idx] = {"requests": 0, "eligible": 0, "out": 0, "gen": 0, "models": {}}
+        b["requests"] += 1
+        if m["eligible"]:
+            b["eligible"] += 1
+            b["out"] += m["output_tokens"]
+            b["gen"] += m["gen_ms"] or 0
+        mk = (row.get("provider_id"), row.get("model_id"))
+        b["models"][mk] = b["models"].get(mk, 0) + 1
+    base_idx = (since + tz * 60000) // span
+    out = []
+    for i in range(slot_count):
+        idx = base_idx + i
+        b = acc.get(idx)
+        from_ms = idx * span - tz * 60000
+        entry = {"from_ms": from_ms, "until_ms": from_ms + span,
+                 "requests": b["requests"] if b else 0,
+                 "eligible": b["eligible"] if b else 0,
+                 "output_tokens": b["out"] if b else 0,
+                 "gen_ms": b["gen"] if b else 0,
+                 "weighted_tps": (round(b["out"] * 1000.0 / b["gen"], 1) if b and b["gen"] > 0 else None),
+                 "ongoing": from_ms + span > as_of}
+        if b and len(b["models"]) > 1:
+            items = sorted(b["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
+            known = 0
+            models_out = []
+            for key, n in items:
+                known += n
+                models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
+            entry["models"] = models_out
+            if known < b["requests"]:
+                entry["models_other_n"] = b["requests"] - known
+        out.append(entry)
+    coverage = {"eligible": eligible, "total": total,
+                "from_ms": min(times) if times else None,
+                "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": truncated}
+    data = {"bucket": granularity, "tz_offset_min": tz, "aggregates_only": True,
+            "revision": rev, "scope_effective": scope_effective, "days": days,
+            "buckets": out}
+    return _perf_query_envelope("overview", context, session, opts, as_of, coverage, data, None)
 
 
 def _perf_op_models(context, session, tables, mu_cols, opts, as_of):
@@ -3730,6 +3896,8 @@ def _perf_query(op, context, body):
             return _perf_op_requests(context, session, tables, mu_cols, opts, as_of)
         if op == "history":
             return _perf_op_history(context, session, tables, mu_cols, opts, as_of)
+        if op == "overview":
+            return _perf_op_overview(context, session, tables, mu_cols, opts, as_of)
         if op == "trace":
             return _perf_op_trace(context, session, tables, mu_cols, opts, as_of)
         return _perf_op_models(context, session, tables, mu_cols, opts, as_of)

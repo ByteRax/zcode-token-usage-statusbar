@@ -670,8 +670,10 @@ class PerfSnapshotFixtureTests(EnvCase):
             snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         finally:
             zusage._perf_open = orig
-        self.assertEqual(sum(1 for s, _ in reads if "and turn_id = ?" in s and "from model_usage" in s), 4,
-                         "该轮的请求行：V4.4 轮池 4 个完成轮各一次（去重由 turn_block 缓存兜底）")
+        self.assertEqual(sum(1 for s, _ in reads if "and turn_id = ?" in s and "from model_usage" in s), 1,
+                         "WP03 N+1 批量化：轮池明细收敛为一次批量 IN 查询")
+        self.assertEqual(sum(1 for s, _ in reads if "turn_id in (" in s and "from model_usage" in s), 1,
+                         "批量 IN 查询在场")
         bases = [(s, p) for s, p in reads if "m.provider_id = ?" in s]
         self.assertEqual(len(bases), 3, "基线：顶层 1 次 + 两个可比组各 1 次")
         self.assertEqual(sorted(len(p) for _, p in bases), [5, 5, 5], "每次基线查询的行数上限参数随语句一起绑定")
@@ -807,7 +809,7 @@ class PerfCapsTests(EnvCase):
         self.assertEqual(caps["capability"]["data_read"], "supported")
         self.assertEqual(caps["capability"]["features"], self.FULL_FEATURES)
         # P2 起如实广告查询族（P1 冻结时的两 op 是当时的全部）；部署验证抓到 models/trace 可用而 caps 只报旧两 op
-        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models"])
+        self.assertEqual(caps["ops"], ["caps", "snapshot", "requests", "history", "trace", "models", "overview"])
 
     def test_empty_variant_dependencies_unsupported(self):
         self.use_db("empty")
@@ -1033,6 +1035,102 @@ class PerfCliContractTests(EnvCase):
                 os.environ["ZUSAGE_WORKBUDDY_DB"] = env_db
         self.assertEqual(out.returncode, 2, out.stdout)
         self.assertEqual(json.loads(out.stdout)["error"]["code"], "UNSUPPORTED")
+
+
+class PerfOverviewTests(EnvCase):
+    """V4.4.1 overview：HUD 时间轴专用投影——作用域解析/降级、hour/day 粒度、
+    只到当前小时、桶形状与 snapshot.buckets 同形、截断披露。"""
+
+    def _cli(self, db, body):
+        out = self.run_cli(db, "perf", "overview", json.dumps(body))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:] or out.stdout[-300:])
+        return json.loads(out.stdout)
+
+    def test_overview_session_day_slots_and_shape(self):
+        db = self.use_db("full")
+        now = int(time.time() * 1000)
+        con = sqlite3.connect(str(db))
+        st = now - 2 * 3600 * 1000
+        con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                    " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                    " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("ov1", "lr-ov1", fx.SID["a"], "tov1", "main_turn",
+                     fx.PROVIDER, fx.FAST, "completed", st, st + 500, st + 5000, 1000))
+        con.commit()
+        con.close()
+        env = self._cli(db, {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                             "granularity": "day", "days": 7, "tz_offset_min": 480,
+                             "query_id": "hud-7d"})
+        self.assertEqual(env["data"]["bucket"], "day")
+        self.assertEqual(env["data"]["scope_effective"], "session")
+        self.assertLessEqual(len(env["data"]["buckets"]), 7)
+        self.assertGreater(len(env["data"]["buckets"]), 0)
+        today = env["data"]["buckets"][-1]
+        self.assertTrue(today["ongoing"])
+        self.assertEqual(today["requests"], 1)
+        self.assertEqual(today["eligible"], 1)
+        self.assertIsNotNone(today["weighted_tps"])
+        # 桶形状与 snapshot.buckets 同形（渲染端一套消费代码）
+        for key in ("from_ms", "until_ms", "requests", "eligible", "output_tokens",
+                    "gen_ms", "weighted_tps", "ongoing"):
+            self.assertIn(key, today)
+
+    def test_overview_hour_only_past_slots(self):
+        """hour 粒度＝本地今天 00:00 起逐小时，只到当前小时（R10：未来空桶不画）。"""
+        db = self.use_db("full")
+        now = int(time.time() * 1000)
+        con = sqlite3.connect(str(db))
+        st = now - 30 * 60 * 1000   # 本小时内
+        con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                    " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                    " completed_at, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("ov2", "lr-ov2", fx.SID["a"], "tov2", "main_turn",
+                     fx.PROVIDER, fx.FAST, "completed", st, st + 500, st + 5000, 500))
+        con.commit()
+        con.close()
+        tz_ms = 480 * 60000
+        env = self._cli(db, {"scope": {"kind": "session", "session_id": fx.SID["a"]},
+                             "granularity": "hour", "tz_offset_min": 480})
+        self.assertEqual(env["data"]["bucket"], "hour")
+        slots = env["data"]["buckets"]
+        self.assertLessEqual(len(slots), 24)
+        first_local = slots[0]["from_ms"] + tz_ms
+        self.assertEqual(first_local % 86400000, 0, "首槽＝本地今天 00:00（不是只有当前小时）")
+        for a, b in zip(slots, slots[1:]):
+            self.assertEqual(b["from_ms"] - a["from_ms"], 3600000, "小时槽连续")
+        self.assertEqual(len(slots), (slots[-1]["from_ms"] + tz_ms - first_local) // 3600000 + 1,
+                         "槽数＝今天已过小时数＋1")
+        self.assertTrue(slots[-1]["ongoing"], "最后一槽＝当前小时（未结束）")
+        for b in slots[:-1]:
+            self.assertFalse(b["ongoing"], "历史小时槽不标 ongoing")
+        self.assertFalse(any(b["from_ms"] > now for b in slots), "没有未来槽")
+
+    def test_overview_project_resolves_and_degrades(self):
+        db = self.use_db("full")
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["a"]},
+                             "granularity": "day", "days": 7})
+        self.assertEqual(env["data"]["scope_effective"], "project", "session 行有 project_id：解析成功")
+        # 降级：session 行 project_id 为空串（NOT NULL 列的最接近「无项目」形态）→ scope_effective=session
+        con = sqlite3.connect(str(db))
+        con.execute("update session set project_id = '' where id = ?", (fx.SID["a"],))
+        con.commit()
+        con.close()
+        env2 = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["a"]},
+                              "granularity": "day", "days": 7})
+        self.assertEqual(env2["data"]["scope_effective"], "session", "pid 缺失：显式降级 session（§11.2）")
+
+    def test_overview_all_scope_and_validation(self):
+        db = self.use_db("full")
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 30})
+        self.assertEqual(env["data"]["bucket"], "day")
+        self.assertLessEqual(len(env["data"]["buckets"]), 30)
+        out = self.run_cli(db, "perf", "overview", json.dumps(
+            {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "granularity": "week"}))
+        self.assertEqual(out.returncode, 2, "granularity 枚举外拒")
+        out = self.run_cli(db, "perf", "overview", json.dumps(
+            {"scope": {"kind": "session", "session_id": fx.SID["a"]}, "days": 0}))
+        self.assertEqual(out.returncode, 0, "days 越界按惯例钳制不报错（§1 limit/tz 同款）")
+        self.assertLessEqual(len(json.loads(out.stdout)["data"]["buckets"]), 30, "钳后 days=1：单槽")
 
 
 class PerfStrictReadOnlyTests(EnvCase):

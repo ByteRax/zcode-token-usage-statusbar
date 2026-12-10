@@ -902,6 +902,11 @@
     "4b7d3e31733cea73266618354e711f4ee2496381": 1,
     "d37f587fe032e56bdbd9f9b99ecfa9ac07ed5ced": 1
    }
+  },
+  "src/overlay/05-perf-hud-ui.js": {
+   "z-index-raw-high": {
+    "6222210ba0c4514b4813d3a623a57016345a3038": 1
+   }
   }
  },
  "generated_at": "2026-12-08T23:17:07",

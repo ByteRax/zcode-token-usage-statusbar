@@ -42,9 +42,11 @@ const { spawn, opTimeout: setTimeout, clearTimeout, deps: { ZUSAGE, REMOTE_IDENT
  * id 同样合法）。health 拿真逻辑自检（specs/main-process-domains.md §9）：正则必须认得合法 id、必须拒掉
  * 带「:」的远端身份——正则被改宽的候选在这里被拒、旧代继续服务，宁可不可用也不把快照发给非本机会话。 */
 const PERF_SESSION_RE = /^sess_[A-Za-z0-9_-]{1,120}$/;
-const PERF_ACTIONS = ["snapshot", "requests", "history", "trace", "models", "cancel"];
-const PERF_QUERY_ACTIONS = ["requests", "history", "trace", "models"];   // 缓存/单飞只作用于新查询
-const PERF_QUERY_TTL_MS = { requests: 2000, trace: 2000, history: 60000, models: 60000 };
+const PERF_ACTIONS = ["snapshot", "requests", "history", "trace", "models", "overview", "cancel"];
+const PERF_QUERY_ACTIONS = ["requests", "history", "trace", "models", "overview"];   // 缓存/单飞只作用于新查询
+const PERF_QUERY_TTL_MS = { requests: 2000, trace: 2000, history: 60000, models: 60000, overview: 5000 };
+const PERF_SNAP_TTL_MS = 4000;   // snapshot 短 TTL（WP03）：暖打开即时回显，后台刷新由渲染端 SWR 驱动
+const PERF_SNAP_FLIGHTS = new Map();   // snapshot 单飞：同 (source|session|tz) 只跑一次 Python
 const PERF_QUERY_BYTES_CAP = 8 * 1024;    // query 序列化上限（接口冻结 §6：≤8KiB）
 const PERF_CACHE_MAX_ENTRIES = 32;        // 缓存 LRU 条目上限
 const PERF_CACHE_MAX_BYTES = 2 * 1024 * 1024;   // 缓存总字节上限
@@ -486,69 +488,152 @@ function perfCancelOne(wcId, requestId) {
   return perfKillInflight(wcId, requestId);   // 非单飞路径（perf-snapshot 等）：直接终止
 }
 
-function perfLocal(req, wc, sessionId) {
-  const inflight = perfBucket(wc);
-  perfSupersede(wc, req.requestId);
-  const key = req.requestId;
+function snapFlightFail(flight, reason) {   // 没人可接手：等待者各回错误，绝不留悬挂（悬挂＝HUD 永远停在读取中）
+  flight.done = true;
+  if (PERF_SNAP_FLIGHTS.get(flight.flightKey) === flight) PERF_SNAP_FLIGHTS.delete(flight.flightKey);
+  const list = flight.waiters; flight.waiters = [];
+  for (const w of list) {
+    if (typeof w.wc.isDestroyed === "function" && w.wc.isDestroyed()) continue;
+    try { deliverPluginRequest(w.wc, w.key, { ok: false, status: "error", reason: reason }); } catch (e) { }
+  }
+}
+
+/* owner 没了但还有人等：换任给第一个「窗口存活且桶有空位」的等待者。走下一拍（setTimeout 0）——
+ * 同步重入会经 perfBucket 挤杀再进 abandon，递归不收敛（同 F5「换任重开不同步」的语义）；
+ * 满员不挤人：目标窗满员就换下一个等待者，都不行就各回可重试的 busy，绝不让等待者悬在死 owner 上。 */
+function snapFlightRespawn(flight, sessionId, tz) {
+  if (flight.done || !flight.armed) return;
+  flight.armed = false;
+  for (let i2 = 0; i2 < flight.waiters.length; i2++) {
+    const w2 = flight.waiters[i2];
+    if (typeof w2.wc.isDestroyed === "function" && w2.wc.isDestroyed()) continue;
+    const bucket = perfInflight.get(w2.wc.id);
+    if (bucket && bucket.size >= PERF_MAX) continue;
+    const rest = flight.waiters.slice(i2 + 1);
+    flight.waiters = flight.waiters.slice(0, i2);
+    spawnSnapshot(w2.wc, w2.key, sessionId, tz, flight, perfBucket(w2.wc));
+    flight.waiters = flight.waiters.concat(rest);
+    return;
+  }
+  snapFlightFail(flight, "busy");
+}
+
+function spawnSnapshot(wc, key, sessionId, tz, flight, inflight) {
+  /* WP03 单飞 owner（可换任）：为 flight 起一次 Python；owner 窗销毁/被取代/被挤杀时把换任交给
+   * 第一个存活等待者（下一拍），不为取消一个等待者误杀其它等待者、也不让等待者悬在死 owner 上。 */
   let py;
   const pa = pythonArgv();
-  /* tz_offset_min（V4.4 §10）：渲染端本地时区偏移分钟（-getTimezoneOffset()），钳 ±840；
-   * 桶界按它折算本地日界，缺省/非法按 0（UTC）。快照本就不缓存，时区入参不进缓存键。 */
-  const tzRaw = req.tzOffsetMin;
-  const tz = typeof tzRaw === "number" && isFinite(tzRaw) ? Math.max(-840, Math.min(840, Math.round(tzRaw))) : 0;
   try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "perf", "snapshot", JSON.stringify({ session_id: sessionId, tz_offset_min: tz })]), { windowsHide: true }); }
   catch (e) {
+    flight.done = true;
+    if (PERF_SNAP_FLIGHTS.get(flight.flightKey) === flight) PERF_SNAP_FLIGHTS.delete(flight.flightKey);
     if (!inflight.size) perfInflight.delete(wc.id);
-    return deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });
+    deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });
+    const list = flight.waiters; flight.waiters = [];
+    for (const waiter of list) {   // spawn 失败：等待者各自拿 spawn_failed（客户端退避重试）
+      try { deliverPluginRequest(waiter.wc, waiter.key, { ok: false, status: "error", reason: "spawn_failed" }); } catch (e2) { }
+    }
+    return;
   }
   inflight.set(key, py);
   let finished = false;
   const chunks = []; let size = 0;
-  const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
+  const release = () => {
     if (inflight.get(key) === py) inflight.delete(key);
     if (!inflight.size && perfInflight.get(wc.id) === inflight) perfInflight.delete(wc.id);
-    perfCheckIdle();   // 排水等待：在途清零（窗桶已摘）即通知监督核可以切换
+    perfCheckIdle();
+  };
+  const broadcast = (result) => {
+    for (const waiter of flight.waiters) {
+      if (typeof waiter.wc.isDestroyed === "function" && waiter.wc.isDestroyed()) continue;   // 随窗走的等待者不回包
+      try { deliverPluginRequest(waiter.wc, waiter.key, Object.assign({}, result, { requestId: waiter.key })); } catch (e) { }
+    }
   };
   const finish = (result) => {
     if (finished) return;
-    if (py.__zuPerfSuperseded) return abandon();   // 已被终止的那条不回第二次：超限终止时已回过 busy，窗口销毁时不回
+    if (py.__zuPerfSuperseded) return abandon(false);
     finished = true;
     clearTimeout(killTimer);
     release();
+    flight.done = true;
+    if (PERF_SNAP_FLIGHTS.get(flight.flightKey) === flight) PERF_SNAP_FLIGHTS.delete(flight.flightKey);
+    broadcast(result);
     deliverPluginRequest(wc, key, result);
   };
-  const abandon = (keepBucket) => {   // 只收尾不回包：窗口已销毁；或因超限/同 id 被终止（终止时已经回过 busy）
+  const abandon = (keepBucket) => {
     if (finished) return;
     finished = true;
     clearTimeout(killTimer);
-    if (keepBucket) {
-      if (inflight.get(key) === py) inflight.delete(key);
+    if (inflight.get(key) === py) inflight.delete(key);
+    if (!keepBucket) {   // 调用方（挤杀/取代/随窗清理）自己管桶时不碰桶与排水
+      if (!inflight.size && perfInflight.get(wc.id) === inflight) perfInflight.delete(wc.id);
+      perfCheckIdle();
+    }
+    /* 等待者不能悬在死掉的 owner 上：下一拍换任；没人可接手就各回错误 */
+    if (flight.waiters.length) {
+      if (!flight.armed) { flight.armed = true; setTimeout(() => snapFlightRespawn(flight, sessionId, tz), 0); }
     } else {
-      release();
+      flight.done = true;
+      if (PERF_SNAP_FLIGHTS.get(flight.flightKey) === flight) PERF_SNAP_FLIGHTS.delete(flight.flightKey);
     }
   };
   const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "error", reason: "timeout" }); }, PERF_WATCHDOG_MS);
   if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
-  py.__zuPerfAbandon = abandon;
+  py.__zuPerfAbandon = () => abandon(true);   // 同 requestId 被取代：同窗会立刻重入并自起航班次
+  py.__zuPerfSnapFlight = flight;
   py.stdout.on("data", (d) => { size += d.length; if (size <= PERF_STDOUT_CAP) chunks.push(d); });
-  py.stderr.on("data", () => { });   // 只排空：诊断信息不进回包
+  py.stderr.on("data", () => { });
   py.on("error", () => finish({ ok: false, status: "error", reason: "spawn_failed" }));
   py.on("close", (code) => {
-    if (py.__zuPerfSuperseded || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return abandon();
+    if (py.__zuPerfSuperseded || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return abandon(false);
     if (size > PERF_STDOUT_CAP) return finish({ ok: false, status: "error", reason: "too_large" });
     let parsed = null;
     try {
       const text = Buffer.concat(chunks).toString("utf8");
       const nl = text.indexOf("\n");
-      parsed = JSON.parse(nl >= 0 ? text.slice(0, nl) : text);   // stdout 单行紧凑 JSON（CLI 契约）：只认首行
+      parsed = JSON.parse(nl >= 0 ? text.slice(0, nl) : text);
     } catch (e) { parsed = null; }
     if (code !== 0 || !parsed || typeof parsed !== "object" || parsed.v !== 1 || typeof parsed.ok !== "boolean") {
       return finish({ ok: false, status: "error", reason: "bad_output" });
     }
-    /* requestId / sessionId 由主进程回显（Python 不感知二者）；信封原样放进 perf，渲染端看 perf.ok 决定是否用增强块 */
+    if (parsed.ok === true && parsed.data && parsed.data.session_id === sessionId) {
+      perfCacheStore(flight.cacheKey, JSON.stringify(parsed), parsed, PERF_SNAP_TTL_MS, wc.id);
+    }
     finish({ ok: true, requestId: key, sessionId, perf: parsed });
   });
 }
+
+function perfLocal(req, wc, sessionId) {
+  const inflight = perfBucket(wc);
+  perfSupersede(wc, req.requestId);
+  const key = req.requestId;
+  /* tz_offset_min（V4.4 §10）：渲染端本地时区偏移分钟（-getTimezoneOffset()），钳 ±840。 */
+  const tzRaw = req.tzOffsetMin;
+  const tz = typeof tzRaw === "number" && isFinite(tzRaw) ? Math.max(-840, Math.min(840, Math.round(tzRaw))) : 0;
+  /* WP03：snapshot 接入既有缓存与单飞（复用 perfCache/perfFlightKey，不建第二套）——
+   * 暖打开命中即回（0 次 Python）；同键并发（多窗/主链+精简链）合班只跑一次。 */
+  const snapQuery = { session_id: sessionId, tz_offset_min: tz };
+  const snapCacheKey = perfCacheKey("snapshot", snapQuery);
+  const snapHit = perfCacheLookup(snapCacheKey);
+  if (snapHit) {
+    let snapParsed = null;
+    try { snapParsed = JSON.parse(snapHit.text); } catch (e) { snapParsed = null; }
+    if (snapParsed && typeof snapParsed === "object" && snapParsed.v === 1) {
+      return deliverPluginRequest(wc, key, { ok: true, requestId: key, sessionId, perf: snapParsed, cached: true, as_of_ms: snapHit.asOfMs });
+    }
+    perfCache.delete(snapCacheKey);
+  }
+  const snapFlightKey = perfFlightKey("snapshot", snapQuery);
+  const snapFlight = PERF_SNAP_FLIGHTS.get(snapFlightKey);
+  if (snapFlight && !snapFlight.done) {
+    snapFlight.waiters.push({ wc, key, sessionId });
+    return;   // 挂班：owner 完成时广播（各回各 requestId）；owner 窗销毁时换任
+  }
+  const snapOwn = { done: false, armed: false, waiters: [], cacheKey: snapCacheKey, flightKey: snapFlightKey };
+  PERF_SNAP_FLIGHTS.set(snapFlightKey, snapOwn);
+  spawnSnapshot(wc, key, sessionId, tz, snapOwn, inflight);
+}
+
 
 module.exports = { id: "performance", abi: 1, dependencies: [], stateVersion: 1,
   create() {

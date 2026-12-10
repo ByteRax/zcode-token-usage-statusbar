@@ -143,9 +143,11 @@ test('V4.4 时间桶序列：今天 24 槽、7d/30d 槽数、本地日界对齐�
   assert.equal(d30.length, 30);
   assert.equal(d30[0].y, null, '缺桶占位 y=null（断线不补零）'); assert.equal(d30[0].reqs, 0);
   const today = c.zuHudBucketSeries(buckets, 'today', NOW);
-  assert.equal(today.length, 24);
+  // V4.4.1：今天只画已开始的小时（未来空桶不画）——NOW 取中午附近，槽＝当前小时下标+1
+  const curH = Math.floor((NOW + tz - day0) / 3600000);
+  assert.equal(today.length, Math.min(24, curH + 1), '只画 00:00..当前小时（R10）');
   assert.equal(today[0].y, 125); assert.equal(today[0].reqs, 3);
-  assert.equal(today[23].ongoing, true, '当前小时槽未结束也标 ongoing');
+  assert.equal(today[today.length - 1].ongoing, true, '当前小时槽未结束也标 ongoing');
   const avg = c.zuHudWindowAvg(days.map(d => ({ out: d.output_tokens, gen: d.gen_ms })));
   assert.equal(avg.tps, 100, '28000 token / 280 s＝100：绝不对各日均速再平均');
   assert.equal(c.zuHudWindowAvg([{ out: 0, gen: 0 }]), null, '无有效样本：null 不是 0');
@@ -205,8 +207,9 @@ test('V4.4 单模型轮基准与"须线退役"纵轴钉：单模型显示较同�
   const c = makeCtx();
   const single = turnEnvelope([turnBlock('t1', NOW - 10000, 120, 1, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 1 }])]);
   const ms = c.zuHudModel(doneInput(c, single));
-  assert.equal(ms.sideV, '↓20.0%', '(120 − 150) / 150：顶层同组历史基线（事后口径，UI 说「历史」）');
-  assert.equal(ms.sideL, '较同模型历史');
+  // V4.4.1 R13：轮均速度不再与请求级历史基准混用——单模型轮右侧只报身份
+  assert.equal(ms.sideV, 'GLM-5.3-FlashX', '单模型轮右侧＝模型名（基准粒度混用已移除）');
+  assert.equal(ms.sideL, '单模型轮');
   assert.deepEqual(plain(ms.modelsLine.map(x => x.short)), ['GLM-5.3-FlashX']);
   // 须线退役（§12.2）：轮块带着 ±500 的轮内极值，主图纵轴仍只按显示点（120、160）取整留白
   const wild = turnEnvelope([
@@ -226,8 +229,10 @@ test('V4.4 桶模式（今天/7天/30天）：主值窗口均速、缺桶断线�
   for (let i = 0; i < 7; i++) days.push({ from_ms: day0 - (6 - i) * 86400000, until_ms: day0 - (5 - i) * 86400000,
     requests: i + 1, eligible: i, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: 100 + i, ongoing: i === 6 });
   const lastTurn = turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }]);
-  const env = turnEnvelope([lastTurn], { buckets: { hours: [], days, truncated: false } });
-  const m = c.zuHudModel(doneInput(c, env, { range: '7d' }));
+  const env = turnEnvelope([lastTurn]);
+  // V4.4.1：桶数据来自 overview 查询（scope_effective 驱动作用域标签）
+  const m = c.zuHudModel(doneInput(c, env, { range: '7d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } }));
   assert.equal(m.chart.mode, 'buckets'); assert.equal(m.chart.n, 7);
   assert.equal(m.hero, '100.0'); assert.equal(m.unit, '窗口均速 t/s');
   assert.equal(m.chart.avg.tps, 100);
@@ -235,9 +240,16 @@ test('V4.4 桶模式（今天/7天/30天）：主值窗口均速、缺桶断线�
   assert.equal(m.chart.pts.filter(p => p.ongoing).length, 1, '未结束的今天桶带 ongoing');
   assert.equal(m.body.kind, 'segment', '聚合范围下耗时区常驻最近完成轮（不把日累计盖成本轮）');
   assert.equal(m.body.wallText, '20.0s');
-  const empty = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn], { buckets: { hours: [], days: [], truncated: false } }), { range: '30d' }));
+  const empty = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: '30d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [] } } }));
   assert.equal(empty.chart.mode, 'none');
   assert.ok(/这个范围内还没有请求/.test(empty.chart.cap), '30 天无任何请求：如实说，不画空图');
+  const skel = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: 'today',
+    overview: { state: 'loading', data: null } }));
+  assert.equal(skel.chart.mode, 'none'); assert.equal(skel.chart.skeleton, true, 'loading→固定尺寸骨架（§10.5）');
+  const err = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: 'today',
+    overview: { state: 'error', data: null } }));
+  assert.match(err.chart.cap, /时间轴加载失败/);
 });
 
 test('V4.4 图例聚焦（§16.4）：focusModel 高亮含该模型的轮（其余 dim）、当前所述点不降、纯视觉不改统计；混合轮按 models 列表判定', () => {
@@ -303,7 +315,7 @@ test('V4.4 交互语义：点击多请求轮＝下钻、单请求轮＝锁定、
   const hud = c.zuHudState();
   const input = doneInput(c, env);
   hud.input = input; hud.model = c.zuHudModel(input);
-  const mk = (tag) => { const e = { tagName: String(tag).toUpperCase(), attrs: {}, children: [], hidden: false, style: {}, listeners: {}, clientWidth: 200, clientHeight: 70, offsetWidth: 30, offsetHeight: 17,
+  const mk = (tag) => { const e = { tagName: String(tag).toUpperCase(), attrs: {}, children: [], hidden: false, style: {}, listeners: {}, clientWidth: 200, clientHeight: 70, offsetWidth: 30, offsetHeight: 17, getBoundingClientRect: () => ({ left: 10, top: 20, right: 210, bottom: 90, width: 200, height: 70 }),
     setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }, removeAttribute(k) { delete this.attrs[k]; },
     appendChild(x) { this.children.push(x); }, removeChild(x) { this.children.splice(this.children.indexOf(x), 1); },
     querySelectorAll(sel) { const cls = sel.replace(/^\./, ''); return this.children.filter(x => x.classList && x.classList.contains(cls)); },
@@ -315,7 +327,7 @@ test('V4.4 交互语义：点击多请求轮＝下钻、单请求轮＝锁定、
     Object.defineProperty(e, 'innerHTML', { get() { return this._h || ''; }, set(v) { this._h = v; } });
     e.closest = () => null;
     return e; };
-  c.document = { createElement: tag => mk(tag), createElementNS: (ns, tag) => mk(tag), querySelectorAll: () => [] };
+  c.document = { createElement: tag => mk(tag), createElementNS: (ns, tag) => mk(tag), querySelectorAll: () => [], body: mk('body') };   // Lens Portal 挂 body
   const root2 = mk('div'); root2.classList.add('zu-perf-hud');
   const names2 = ['plot', 'chart', 'lens', 'lgAvgText', 'lgAvg', 'lgSep', 'lgReqs', 'lgReqsText', 'lgModels'];
   const fields2 = {};
@@ -324,6 +336,7 @@ test('V4.4 交互语义：点击多请求轮＝下钻、单请求轮＝锁定、
   root2.querySelector = sel => (sel === '.zu-perf-hud' ? root2 : null);
   const plot = mk('div');
   plot.closest = sel => (sel === '.zu-perf-hud' ? root2 : null);
+  plot.getBoundingClientRect = () => ({ left: 10, top: 20, right: 210, bottom: 90, width: 200, height: 70 });   // Portal 视口定位
   c.zuHudPlotSync(plot, hud.model.chart, hud);
   assert.equal(plot.querySelectorAll('.zu-hud-pt').length, 2);
   const ev = { clientX: 10 };   // 最左点：t1（3 请求 → 下钻）
@@ -370,8 +383,8 @@ test('V4.4 状态机不劫持主图：重试/工具带着选择时仍讲完成�
   assert.equal(gen.state, 'generate');
   assert.equal(gen.hero, '73.3'); assert.match(gen.unit, /估算 t\/s/, '实时估算必须标记「估算 t/s」（§6.1）');
   assert.equal(gen.body.kind, 'segment');
-  assert.equal(gen.body.partial, true, '进行中＝部分观测（不伪造完整轮耗时，§21.1）');
-  assert.match(gen.body.note, /本轮进行中/);
+  assert.ok(gen.body.segments.length >= 1, 'WP01：运行态底部＝最近完成轮构成（无统计中灰条）');
+  assert.equal(typeof gen.bodyTitle, 'string', '耗时区标题字段在场');
   const think = c.zuHudModel(liveInput({ fmt: fmtOf(c), live: true, stats: { phase: 'thinking', kinds: ['text'], complete: false }, hasReasoning: false }));
   assert.equal(think.state, 'wait', '没有宿主推理行：等待，不冒充思考');
   const empty = c.zuHudModel(doneInput(c, { state: 'ready', reason: '', data: { session_id: 's', turns: [], requests: { n: 0, items: [], truncated: false }, latest_request: null, trend: null, turn: null, baseline: null, tools: null, buckets: { hours: [], days: [], truncated: false }, session: { requests: 0, turns: 0 } } }, { sess: {}, hasData: false }));
@@ -411,7 +424,7 @@ test('V4.4 浮层内容串：四区信息架构（无 metrics 三列、无请求
 
 test('V4.4 就地刷新（最小 DOM 桩）：只改变化的字段；Tab 选中态、图例微图元、洞察入口随能力、Lens 隐藏', () => {
   const c = makeCtx();
-  const mk = (tag) => { const set = new Set(); const e = { tag, tagName: String(tag).toUpperCase(), attrs: {}, children: [], hidden: false, style: { setProperty(k, v) { this['--' + k] = v; } }, listeners: {}, clientWidth: 200, clientHeight: 70, offsetWidth: 30, offsetHeight: 17,
+  const mk = (tag) => { const set = new Set(); const e = { tag, tagName: String(tag).toUpperCase(), attrs: {}, children: [], hidden: false, style: { setProperty(k, v) { this['--' + k] = v; } }, listeners: {}, clientWidth: 200, clientHeight: 70, offsetWidth: 30, offsetHeight: 17, getBoundingClientRect: () => ({ left: 10, top: 20, right: 210, bottom: 90, width: 200, height: 70 }),
     setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }, removeAttribute(k) { delete this.attrs[k]; },
     appendChild(x) { this.children.push(x); }, removeChild(x) { this.children.splice(this.children.indexOf(x), 1); },
     querySelectorAll(sel) { const cls = sel.replace(/^\./, ''); return this.children.filter(x => x.classList && x.classList.contains(cls)); },
@@ -421,7 +434,7 @@ test('V4.4 就地刷新（最小 DOM 桩）：只改变化的字段；Tab 选中
     Object.defineProperty(e, 'textContent', { get() { return this._t || ''; }, set(v) { this._t = v; } });
     Object.defineProperty(e, 'innerHTML', { get() { return this._h || ''; }, set(v) { this._h = v; } });
     return e; };
-  c.document = { createElement: tag => mk(tag), createElementNS: (ns, tag) => mk(tag), querySelectorAll: () => [] };
+  c.document = { createElement: tag => mk(tag), createElementNS: (ns, tag) => mk(tag), querySelectorAll: () => [], body: mk('body') };   // Lens Portal 挂 body
   const names = ['title', 'stateLabel', 'pin', 'insight', 'modelsLine', 'line2', 'time', 'hero', 'unit', 'side', 'sideV', 'sideL', 'cap', 'cap2', 'note',
     'ctls', 'ctlsTitle', 'tabs', 'back', 'tab-recent', 'tab-today', 'tab-7d', 'tab-30d',
     'chart', 'chartCap', 'axMax', 'axMin', 'plot', 'lens', 'wall', 'body'];   // V4.4 验收：底部图例行整体删除（模型信息在 modelsLine）
@@ -441,10 +454,13 @@ test('V4.4 就地刷新（最小 DOM 桩）：只改变化的字段；Tab 选中
   const env = turnEnvelope([t1, t2]);
   // 先按「读取中」画，再就地刷新成趋势图
   c.zuHudSync(container, c.zuHudModel(doneInput(c, { state: 'none', reason: '', data: null })), hud);
-  assert.equal(fields.chart.hidden, true);
+  assert.equal(fields.chart.hidden, false, '读取中：骨架保留固定高度（§10.5 不折叠图表区）');
+  assert.ok(fields.chart.className.includes('zu-hud-chart-skeleton'), '读取中带骨架类');
+  assert.equal(fields.chartCap.hidden, true, '骨架自带居中提示，不再重复出一行图注');
   assert.equal(fields.insight.hidden, true, '能力不在：洞察图标不出现（不留点了没反应的按钮）');
   c.zuHudSync(container, c.zuHudModel(doneInput(c, env, { centerAvail: true })), hud);
   assert.equal(fields.chart.hidden, false);
+  assert.ok(!fields.chart.className.includes('zu-hud-chart-skeleton'), '就绪后骨架类撤掉');
   assert.equal(fields.chart.attrs.tabindex, '0');
   assert.equal(fields.chart.attrs['aria-valuemax'], '2');
   assert.equal(fields.insight.hidden, false, '能力在场：图标出现');
