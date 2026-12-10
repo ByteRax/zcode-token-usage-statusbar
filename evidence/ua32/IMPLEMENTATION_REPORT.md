@@ -119,3 +119,9 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 - 测试：A11/A12（会话/轮三键主+子合计，Python 12/12）、G14（合计值+无标注/旧块保留标注，Node 34/34）；scope/issue816/perf_query 回归全绿。
 - 部署：集成 tag `local/integ-20261210-ua34-v44`（=v733 集成⊕v734），运行目录 overlay/zusage 已部署（备份 .pre-ua34-tools-*），gen 19→20、serve 17:46 更替。
 - 真实数据验收（复刻页+真库 sess_99d82820 真实 agentUsage 块）：活动摘要「1470 次工具 · 12 次重试 · 23 次工具错误 · 9 个子代理」=主 914+子 556、主 1+子 11 合计，无（仅主）标注；截图 evidence/ua32/shots-v734/session-real-tools-dark.png（帧数据 real-session-frame.json 同档）。
+
+## 13. v735 chip 归属徽标退役（2026-12-10 17:5x，用户令「删除 zu-ua-tag 之类的 tag」）
+
+- 删除 turn/session/today 三处 chip 的 statUaTagHtml 调用 + helper 本体 + 06 四条徽标 CSS（含 color-mix 包装变体）；卡内「Token 总用量（主 + 子）」标注、构成区、拆分明细弹层、legacy 注记、子面板 footer 三态全部保留。
+- 测试：G01/G04/G11/G13 改为各态一律无 zu-ua-tag（合法契约变更，非删防线）；Node 34/34 全绿。
+- 部署：集成 tag `local/integ-20261210-ua35-v44`（overlay 单文件，备份 .pre-ua35-notags-*），gen 20→21；真机探针 uaTags=0、badges=[]、今日 chip 纯数值、徽标 CSS 不再注入。
