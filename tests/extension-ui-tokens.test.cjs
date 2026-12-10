@@ -1,5 +1,5 @@
 'use strict';
-/* 扩展两页（extension-view-context / extension-view-insights）ZU 设计 Token 别名契约
+/* 扩展视图页（extension-view-context / extension-view-insights / extension-view-perf）ZU 设计 Token 别名契约
  * 。静态解析页面 <style> 里的 --zu-ui-c-* 别名，
  * 并从 <script> 切出格式化函数核对审计黄金样本（run uigoal-20261130-a7f3 表 1/表 2/表 5）。 */
 process.env.TZ = 'Asia/Shanghai';
@@ -13,7 +13,10 @@ const { readOverlayPart, ROOT } = require('./helpers/overlay-extract.cjs');
 
 const PAGES = {
   context: 'plugins/zcode-token-usage-statusbar/extension-view-context.js',
-  insights: 'plugins/zcode-token-usage-statusbar/extension-view-insights.js'
+  insights: 'plugins/zcode-token-usage-statusbar/extension-view-insights.js',
+  perf: 'plugins/zcode-token-usage-statusbar/extension-view-perf.js',
+  perfOverview: 'plugins/zcode-token-usage-statusbar/extension-view-perf-overview.js',
+  perfModels: 'plugins/zcode-token-usage-statusbar/extension-view-perf-models.js'
 };
 function pageSrc(name) { return fs.readFileSync(path.join(ROOT, PAGES[name]), 'utf8'); }
 
@@ -40,7 +43,7 @@ function tokenDefs(src) {
   return out;
 }
 
-test('扩展两页：--zu-ui-c-* 名字都在 ZU_TOKENS.color 键集合内', () => {
+test('扩展视图页：--zu-ui-c-* 名字都在 ZU_TOKENS.color 键集合内', () => {
   for (const page of Object.keys(PAGES)) {
     for (const def of tokenDefs(pageSrc(page))) {
       assert.ok(TOKEN_KEYS.indexOf(def.name) >= 0, page + ' 的 --zu-ui-' + def.name + ' 不在注册表');
@@ -48,7 +51,7 @@ test('扩展两页：--zu-ui-c-* 名字都在 ZU_TOKENS.color 键集合内', () 
   }
 });
 
-test('扩展两页：公共五项别名定义文本一致；context 另有 success/warning/danger', () => {
+test('扩展视图页：公共五项别名定义文本一致；context 另有 success/warning/danger', () => {
   const common = {};
   for (const page of Object.keys(PAGES)) {
     const defs = tokenDefs(pageSrc(page));
@@ -69,7 +72,7 @@ test('扩展两页：公共五项别名定义文本一致；context 另有 succe
   assert.ok(common.context.includes('bg:var(--bg)') || common.context.includes('bg: var(--bg)'));
 });
 
-test('扩展两页：每个别名的值都是 var(--页面既有变量)，且该变量确有定义', () => {
+test('扩展视图页：每个别名的值都是 var(--页面既有变量)，且该变量确有定义', () => {
   for (const page of Object.keys(PAGES)) {
     const src = pageSrc(page);
     for (const def of tokenDefs(src)) {

@@ -186,7 +186,14 @@ class PluginPackageTests(unittest.TestCase):
         # 88 = 87（fork/main 基线，含 session-assets P2 菜单分片） + 05-contact-support-assets.js（联系与支持弹窗内嵌二维码资产，specs/contact-support.md）
         # 89 = 88 + 05-market-nav.js（左栏「市场行情」入口，渲染端注入 nav-primary-slot-item 之后）
         # 90 = 89 + 05-diag-perf.js（watcher+perf 批，v673 e7ad8a7b 经 fork/main 合入）
-        self.assertEqual(len(parts), 91)
+        # 92 = 90 + 05-perf-hud-core.js + 05-perf-hud-ui.js（RaxBox Performance 2.0 P1 速度格性能洞察 HUD，v698）
+        # 93 = 92 + 05-perf-metrics.js（RaxBox Performance 2.0 P2 engine：指标纯函数 JS 镜像，globalThis.ZUsagePerfMetrics）
+        # 94 = 93 + 05-perf-projection-core.js（P2 engine：实时投影 core，globalThis.ZUsagePerfProjection）
+        # 95 = 94 + 05-perf-projection-wire.js（P2 engine：实时投影 wire，globalThis.ZUsagePerfProjectionWire；
+        #      08 分片 bind 一行按需挂载，无消费者零订阅）
+        # 97 = 95 + 05-perf-trace-panel-core.js + 05-perf-trace-panel-ui.js（RaxBox Performance 2.0 P3 固定任务
+        #      面板＝执行追踪 trace；入口挂 HUD pin 语义，globalThis.ZUsagePerfTracePanel）
+        self.assertEqual(len(parts), 93)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

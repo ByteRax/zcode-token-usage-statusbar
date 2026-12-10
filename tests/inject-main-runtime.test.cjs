@@ -2792,3 +2792,83 @@ test("[supporters] a missing or broken domain file answers with the registered u
   assert.deepEqual(rmReply(wc, "sp-live"), { ok: true, action: "supporters-get", force: true, id: "sp-live" }, "补上域文件后原进程内开始受理");
   assert.equal(d.acks[d.acks.length - 1][SUP_FILE], sha(SUP_STUB), "上线提交后销账带域字节摘要");
 });
+
+/* ---------- performance 域：HUD 性能快照（固定前缀 perf-；内核级只验路由、登记形状与换代动作，
+ * 域内校验/子进程契约/回执形状在 tests/domain-performance.test.cjs 的切片沙箱与端到端里验。
+ * 网络与子进程行为用桩域代演：kernel-fixture 的 spawn 只许装配、不真拉解释器） ---------- */
+const PERF_FILE = "domain-performance.cjs";
+const PERF_STUB = [
+  '"use strict";',
+  'const { scope, deps: { deliverPluginRequest } } = __zusageBind(module);',
+  'module.exports = { id: "performance", abi: 1, dependencies: [], stateVersion: 1,',
+  '  create() { return { activate() { }, health() { return { ok: true }; }, quiesce() { return scope.idle(); },',
+  '    api: { handleRequest(req, wc) { deliverPluginRequest(wc, req.requestId, { ok: true, action: req.action }); } } }; } };',
+].join("\n");
+const PERF_THROW = PERF_STUB.replace(
+  "deliverPluginRequest(wc, req.requestId, { ok: true, action: req.action })",
+  "(() => { throw new Error(\"perf handler exploded\"); })()");
+
+test("[performance] a perf- action reaches the domain through the registered prefix route; prefix siblings are adjudicated in-domain; unknown actions keep their fallback; both registered failure shapes hold", async (t) => {
+  const h = harness(t, { domains: { [PERF_FILE]: PERF_STUB } });
+  assert.equal(h.group("performance").state, "ACTIVE");
+  assert.equal(h.acks[0][PERF_FILE], sha(PERF_STUB), "启动销账带的是实际装配的域字节摘要");
+  const wc = h.addWindow();
+  rmRequest(wc, "pf-1", { action: "perf-snapshot", sessionId: "sess_abc" });
+  rmRequest(wc, "pf-sib", { action: "perf-nope" });   // 前缀命中但非已知子动作：进域裁决，不走 unknown 兜底
+  rmRequest(wc, "pf-unknown", { action: "no-such-action" });
+  await h.api.pollPluginRequests();
+  await h.flush();
+  assert.deepEqual(rmReply(wc, "pf-1"), { ok: true, action: "perf-snapshot", id: "pf-1" });
+  assert.deepEqual(rmReply(wc, "pf-sib"), { ok: true, action: "perf-nope", id: "pf-sib" }, "perf- 前缀都进域：子动作由域裁决");
+  assert.deepEqual(rmReply(wc, "pf-unknown"), { ok: false, error: "unknown action: no-such-action", id: "pf-unknown" }, "未知动作兜底不受新前缀影响");
+  // 处理器抛错：按登记形状回 unavailable/internal（域在用、ready 为真 → 取 entry[3]）
+  const b = harness(t, { domains: { [PERF_FILE]: PERF_THROW } });
+  assert.equal(b.group("performance").state, "ACTIVE", "抛错桩照常装配（健康检查是桩的）");
+  const wc2 = b.addWindow();
+  rmRequest(wc2, "pf-throw", { action: "perf-snapshot" });
+  await b.api.pollPluginRequests();
+  await b.flush();
+  assert.deepEqual(rmReply(wc2, "pf-throw"), { ok: false, status: "unavailable", reason: "internal", id: "pf-throw" }, "处理器抛错按登记形状回 internal");
+});
+
+test("[performance] a missing or broken domain file answers with the registered unavailable shape without touching the rest; a fixed deployment brings it up in the same process", async (t) => {
+  const d = harness(t, { domains: { [PERF_FILE]: null } });
+  assert.equal(d.group("performance").state, "DISABLED");
+  assert.equal(d.api.hotModuleState().hashes[PERF_FILE], undefined, "没有在用代就不持有摘要：重启标记不会被误销");
+  const wc = d.addWindow();
+  rmRequest(wc, "pf-off", { action: "perf-snapshot" });
+  wc.requests.push({ action: "rate-line", enabled: false, requestId: "pf-after" });   // 与域无关的开关照常
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "pf-off"), { ok: false, status: "unavailable", reason: "restart_required", id: "pf-off" });
+  assert.equal(parseReply(noteReplies(wc, "pf-after")[0]).ok, true, "轮询不中断：后续请求照常回执");
+  assert.equal(d.group("git").state, "ACTIVE", "其它域照常");
+  const br = harness(t, { domains: { [PERF_FILE]: PERF_STUB + "\n((" } });
+  assert.equal(br.group("performance").state, "DISABLED");
+  assert.equal(br.group("git").state, "ACTIVE", "坏文件只拖垮本组");
+
+  const instance = d.ev().runtimeInstanceId;
+  d.deployGroup("performance", { [PERF_FILE]: PERF_STUB });
+  d.api.mainRuntimeTick();
+  const after = await d.settleGroup("performance");
+  assert.equal(after.state, "ACTIVE");
+  assert.equal(after.generation, 1);
+  assert.equal(d.ev().runtimeInstanceId, instance, "同一引导实例");
+  rmRequest(wc, "pf-live", { action: "perf-snapshot" });
+  await d.api.pollPluginRequests();
+  await d.flush();
+  assert.deepEqual(rmReply(wc, "pf-live"), { ok: true, action: "perf-snapshot", id: "pf-live" }, "补上域文件后原进程内开始受理");
+  assert.equal(d.acks[d.acks.length - 1][PERF_FILE], sha(PERF_STUB), "上线提交后销账带域字节摘要");
+});
+
+/* 健康检查拿真逻辑说话（specs/main-process-domains.md §9）：只查「函数还在不在」的探针变异成恒过也不会
+ * 有测试变红。拿真域文件把会话门改宽（认得一切身份）做候选：health 的「必须拒掉带:的身份」自检必须拦下
+ * 它——组保持 DISABLED、其它域照常，宁可不提供快照也不把会话内容发给任意身份。 */
+const PERF_GATE_LINE = 'const PERF_SESSION_RE = /^sess_[A-Za-z0-9_-]{1,120}$/;';
+const PERF_WIDE = mainRuntime.readRuntimeModule(PERF_FILE).replace(PERF_GATE_LINE, "const PERF_SESSION_RE = /[\\s\\S]*/;");
+test("[performance] the real domain refuses to come up when its session gate is widened (health checks real logic)", async (t) => {
+  assert.equal(mainRuntime.readRuntimeModule(PERF_FILE).split(PERF_GATE_LINE).length, 2, "夹具锚点：会话门正则行");
+  const h = harness(t, { domains: { [PERF_FILE]: PERF_WIDE } });
+  assert.equal(h.group("performance").state, "DISABLED", "会话门被改宽的候选在健康检查处拒绝上线");
+  assert.equal(h.group("git").state, "ACTIVE", "健康失败只停用本组");
+});

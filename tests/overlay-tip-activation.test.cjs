@@ -473,7 +473,9 @@ test('v440 wiring: six toolbar chips gate mouseenter and disarm on mouseleave (k
   assert.match(source, /chip\.addEventListener\("focus", onSysChipEnter\)/);
   assert.match(source, /el\.addEventListener\("focus", function \(\) \{ showRstTip\(this\); \}\)/);
   assert.match(source, /b\.addEventListener\("focus", function \(\) \{ (?:enhanceCtxHoverAuth\(\); )?showEnhanceTip\(this\); \}\)/);
-  assert.match(source, /chip\.addEventListener\("focus", function \(\) \{ showTpsTip\(chip\); \}\)/);
+  /* 速率 chip 的 focus 仍直呼 showTpsTip；唯一前置是 Escape 刚收起后的抑制窗（Chromium 在真实 Escape 之后会把窗口焦点抖一下，
+   * 复焦不是键盘聚焦；见 11 分片注释），窗外没有别的门 */
+  assert.match(source, /chip\.addEventListener\("focus", function \(\) \{\s*(?:\/\*[\s\S]*?\*\/\s*)?if \(chip\.__zuEscSuppressUntil && Date\.now\(\) < chip\.__zuEscSuppressUntil\) return;\s*showTpsTip\(chip\);\s*\}\)/);
 });
 
 test('v440 wiring: flow-chip delegation gates over, disarms on real leave; dispose sweeps the slot', () => {

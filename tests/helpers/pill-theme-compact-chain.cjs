@@ -36,7 +36,7 @@ function createCompactChipChain(b) {
     await b.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     await delay(ms);
   };
-  const setup = async targetRoom => {
+  const setup = async (targetRoom, { ls = {} } = {}) => {   // ls：装载前要一并写进的本地偏好（如性能 HUD 开关）
     await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
     const token = Math.random().toString(36).slice(2);
     await b.call('Page.navigate', { url: b.url + '?case=' + token });
@@ -44,6 +44,7 @@ function createCompactChipChain(b) {
     await b.evaluate(`(() => {
       document.body.innerHTML = ${JSON.stringify(fixtureHtml)};
       localStorage.clear(); localStorage.setItem('zusage3.theme', 'compact');
+      for (const [k, v] of Object.entries(${JSON.stringify(ls)})) localStorage.setItem(k, v);
       const pane = document.getElementById('pane-a'); document.getElementById('pane-b').remove();
       pane.style.width = '900px';
       pane.querySelector('[class*="group/toolbar"]').outerHTML = ${JSON.stringify(hostToolbar)};

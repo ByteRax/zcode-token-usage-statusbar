@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v755";   // v754 old → v755 new（悬浮形态窄宽探针按内容签名到期）
+    var VERSION = "v756";   // v755 old → v756 new（PR863 重落线集成第二轮；上一跳 v755=悬浮形态窄宽探针到期）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -36,13 +36,7 @@
       livePhaseCur = "", liveIconCur = "bolt",   // v77：当前 chip 阶段与图标；v713 值域=zuSpeedIconKind（think/wrench/bot/bots/layers/code/bolt）——图标或相位切换需整格重渲染
       tpsChipCache = null, lastView = null,   // v146：精简模式工具行速率 chip 与最近一次 render 会话视图（chip tooltip 摘要数据源）
       speedChartHover = -1, speedTipSess = "", speedTipRebuild = null,   // v232 速度柱状图：悬停段下标（-1=最新段）/归属会话守卫/tip 重建闭包
-      speedSel = { range: "recent", period: "recent", dim: "time",
-        /* v384 V3：模型筛选状态机/弹出层/分布展开（实例级，会话切换与 range/period 一同重置） */
-        filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-        pop: { open: false, query: "" },
-        /* v479 月份导航（spec §28.1）：mon=null 当前自然月 / {y,m} 所选月（月 0 基）；
-         * mpop=月历弹层开关与所示年份（与 pop 互斥）。实例级，会话切换一并复位 */
-        mon: null, mpop: { open: false, y: 0 } },   // v254 双 Tab + 维度（实例级，会话切换重置）
+      speedSel = { range: "recent", period: "recent", dim: "time" },   // v254 双 Tab + 维度（实例级，会话切换重置；V4.4 §23 起 V3 筛选/月历状态随分片退役）
       speedInteractAt = 0,   // v254 最近一次 Tab/维度/柱 hover 交互时刻（updateLive 短冻结防打断）
       compactHid = false;   // v156：display:none 是否由精简模式设置（区分初载 none，避免切档前提前露条）
 
@@ -818,6 +812,9 @@
       ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg{-webkit-app-region:no-drag}" +
       /* v554：宠物库「添加宠物」弹窗（文档级单例 .zu-pet-lib-dlg）同款 no-drag，另起一条规则 */
       ".zu-pet-lib-dlg{-webkit-app-region:no-drag}" +
+      /* P3（RaxBox Performance）：固定任务面板（执行追踪 .zu-trace-panel）同为文档级单例，no-drag 另起一条规则
+       * （不并入上方联合规则锁；面板自身的布局样式随 05-perf-trace-panel-ui 分片走） */
+      ".zu-trace-panel{-webkit-app-region:no-drag}" +
       /* v566：设置中心 V2 单例模态遮罩独立 no-drag，不扰动上方既有联合规则锁；无 backdrop-filter blur */
       ".zu-settings-backdrop{-webkit-app-region:no-drag;position:fixed;inset:0;display:none;z-index:var(--zu-ui-z-popover,2147483646);background:color-mix(in srgb,black 28%,transparent)}" +
       ".zu-settings-backdrop.zu-light{background:color-mix(in srgb,black 16%,transparent)}" +
@@ -2802,6 +2799,8 @@
         settingRow('<input type="checkbox" class="zu-heal-second-jump">', L("更新后自动重启以装载状态栏", "Auto-restart once after updates to load the status bar"), L("ZCode 更新自动重启后，状态栏有时要再启动一次才出现。开启后，插件会等会话静默约 5 分钟后温和地自动重启一次 ZCode 补上（会提前弹通知）。默认关闭；关闭时更新后需手动再启动一次 ZCode。", "Sometimes the status bar needs one more launch after a ZCode update. When enabled, the plugin gently restarts ZCode once after your sessions have been quiet for about five minutes to bring it back (with a notification first). Off by default; when off, start ZCode once more manually after an update.")) +
         '<div class="pnote zu-heal-second-jump-status" role="status" aria-live="polite"></div>') +
       settingRow('<input type="checkbox" class="zu-cost-enable">', L("预估费用", "Estimated cost"), L("悬停本轮/会话累计/项目累计/今日合计时显示按 models.dev 官方模型价格估算的费用（USD×汇率折 ¥；无汇率时显示 $ 原值；模型匹配不到价格按默认均价估算）。启动后每 12 小时静默同步一次价表与汇率，只下载不上传，可在配置文件关闭。默认开启。", "Shows estimated cost when hovering the stat cells, priced at official models.dev rates (USD × exchange rate as ¥; falls back to $ without a rate; unmatched models use a default average). The price table and FX rate sync silently every 12h after startup — download only, nothing uploaded; can be disabled in the config file. On by default.")) +
+      /* 性能洞察（V4.4 Turn Lens Compact）：HUD 是速度格悬停的唯一正式视图（§23 经典速度卡退役），
+       * 不再有模式与采样开关；偏好键 zusage3.hudMode／zusage3.hudLive 的残留值不读不写（迁移幂等）。 */
       settingRow('<input type="checkbox" class="zu-tip-click">', L("点击激活悬浮窗口", "Click to open popups"), L("开启后状态条统计卡与子代理面板改为点击才打开（再点同一格、按 Escape、点击空白处或移出条面收起）；关闭时按下方「悬停显示延迟」悬停显示。键盘 Tab 聚焦两种模式下都即时打开。默认关闭。", "On: bar stat cards and the sub-agent panel open on click only (click the same cell again, press Escape, click blank space or move off the bar to close); off: they show on hover after the delay set below. Keyboard Tab focus opens immediately in both modes. Off by default.")) +
       settingRow('<select class="zu-tip-hover-ms" aria-label="' + L("悬停显示延迟", "Hover popup delay") + '"><option value="100">' + L("100 毫秒", "100 ms") + '</option><option value="500">' + L("500 毫秒（默认）", "500 ms (default)") + '</option><option value="1000">' + L("1000 毫秒", "1000 ms") + '</option><option value="1500">' + L("1500 毫秒", "1500 ms") + '</option><option value="2000">' + L("2000 毫秒", "2000 ms") + '</option></select>', L("悬停显示延迟", "Hover popup delay"), L("鼠标停在格子上满该时长才弹出悬停明细，快速划过不再误触发。默认 500 毫秒，可选 100/500/1000/1500/2000。条面统计格与子代理预览、工具行的 Git/额度/重置卡/增强记录/系统状态/速率 chip、消息流内的子代理速率、工作流卡与状态面板行提示同受此门槛；键盘 Tab 聚焦不受影响。", "The tooltip opens only after the pointer rests this long, so sweeping past no longer triggers it. Default 500 ms; options are 100/500/1000/1500/2000. Covers the bar stat cells and sub-agent preview, the toolbar Git/quota/reset/enhance/system/speed chips, and the in-flow sub-agent rate, workflow-card and status-panel-row hints; keyboard Tab focus is unaffected.")) +
       /* v179 自动压缩阈值注入 → v188 按验收反馈简化：只留百分比（留空=跟随引擎默认），
@@ -3508,75 +3507,7 @@
       }
       return true;
     }
-    /* v384 V3 模型筛选交互：chips/弹出层/展开按钮统一 pointerdown 先行（同 v263 Tab
-     * 纪律，防重建吞 click）；筛选动作是 toggle（非同值幂等），click 委托只认键盘
-     * 路径（e.detail===0），鼠标路径由 pointerdown 独占防双路径来回翻转。
-     * 未筛选模型池读 SPD3_POOL（wire 分片每次重建写入的模块级侧信道）。 */
-    function spd3Activate(e) {
-      if (!speedSel || typeof spd3FilterToggle !== "function" || typeof speedRebuildNow !== "function") return false;
-      var el = e.target && e.target.closest ? e.target.closest(
-        ".zu-sv3-chip,.zu-sv3-chip-more,[data-sv3-fopen],.zu-sv3-fpop-row,[data-sv3-all],[data-sv3-none],[data-sv3-reset],[data-sv3-act]," +
-        "[data-sv3-mnav],[data-sv3-mlabel],[data-sv3-mpick],[data-sv3-myear]") : null;   /* v390：fsearch 退役，入口=+N/「模型筛选」标签（fopen）；v391+：分布表恒展开，data-sv3-more 折叠链退役；v479：月份导航四类元素 */
-      if (!el) return false;
-      /* v479（spec §28.5）月份导航动作（前后切月/开关月历弹层/选月/切年）：状态机在 wire
-       * 的 spd3MonthAct 单点实现，01 精简链共用；本链负责重建、弹层锚定与焦点归位。
-       * 无动作（边界外）吞掉事件不重建。 */
-      if (typeof spd3MonthHit === "function" && spd3MonthHit(el)) {
-        var mAct6 = spd3MonthAct(speedSel, el, (typeof SPD3_MON !== "undefined" ? SPD3_MON : null));
-        if (!mAct6) return true;
-        if (mAct6 === "open") spd3MonthAnchor(speedSel.mpop, el, tip.querySelector(".zu-sv3-root"));
-        speedChartHover = -1; speedInteractAt = Date.now();
-        speedRebuildNow();
-        /* 焦点归位只走键盘路径（click 且 e.detail===0）：指针按下触发的重建后焦点留不住
-         * 卡内（见 wire spd3MonthFocus 注释），不白费一次聚焦 */
-        if (e.type !== "pointerdown") spd3MonthFocus(tip, mAct6);
-        return true;
-      }
-      if (!speedSel.filt) speedSel.filt = (typeof spd3FilterAuto === "function") ? spd3FilterAuto() : { mode: "auto", keys: null };
-      if (!speedSel.pop) speedSel.pop = { open: false, query: "" };
-      var key = el.getAttribute("data-k");
-      if (key && (el.classList.contains("zu-sv3-chip") || el.classList.contains("zu-sv3-fpop-row"))) {
-        spd3FilterToggle(speedSel.filt, key);
-      } else if (el.classList.contains("zu-sv3-fsearch")) {
-        speedSel.pop.open = !speedSel.pop.open;   /* v390 兼容分支：按钮已退役，防旧缓存帧 */
-      } else if (el.hasAttribute("data-sv3-fopen")) {
-        /* v390 §14.1：+N/「模型筛选」标签打开面板；动态锚定 fpop 顶到 fbar 底+8
-         * （字号缩放安全，替代静态 top 估算） */
-        speedSel.pop.open = !speedSel.pop.open;
-        if (speedSel.pop.open) {
-          /* v479（spec §28.5）：与月历弹层互斥（双向）——键盘路径（Enter→click 委托）
-           * 不经 pointerdown，spd3MonthOutside 兜不到，这里镜像补收（01 链同款） */
-          if (speedSel.mpop) speedSel.mpop.open = false;
-          var fb6 = tip.querySelector(".zu-sv3-fbar"), rt6 = tip.querySelector(".zu-sv3-root");
-          if (fb6 && rt6) speedSel.pop.top = Math.round(fb6.getBoundingClientRect().bottom - rt6.getBoundingClientRect().top + 8);
-        }
-      } else if (el.hasAttribute("data-sv3-all")) {
-        /* v384 B2：SPD3_POOL 是对象数组，「全选」必须取 key 串（红队实测：对象入 keys
-         * 会被 String() 成 "[object Object]"，全选退化成清空且签名坍缩） */
-        spd3FilterOnly(speedSel.filt, (typeof SPD3_POOL !== "undefined" && SPD3_POOL || []).map(function (pm) { return pm.key; }));
-      } else if (el.hasAttribute("data-sv3-act")) {
-        /* v387 §11.4：空态恢复动作（view 空态页按钮，真实生效） */
-        var act6 = el.getAttribute("data-sv3-act");
-        if (act6 === "clear-filter") spd3FilterAll(speedSel.filt);
-        else if (act6 === "all-time") {
-          speedSel.period = "all";
-          if (speedSel.pop) speedSel.pop.open = false;
-        } else return false;
-      } else if (el.hasAttribute("data-sv3-none")) {
-        spd3FilterOnly(speedSel.filt, []);
-      } else if (el.hasAttribute("data-sv3-reset")) {
-        spd3FilterAll(speedSel.filt);
-      } else return false;
-      if (!speedSel.pop.open) speedSel.pop.query = "";
-      speedChartHover = -1; speedInteractAt = Date.now();
-      speedRebuildNow();
-      /* v384 M2：弹层刚打开（或重编后）焦点移入搜索框——rebuild 同步完成，节点必在 */
-      if (speedSel.pop.open) {
-        var fi3 = tip.querySelector(".zu-sv3-fpop-input");
-        if (fi3 && fi3.focus) fi3.focus();
-      }
-      return true;
-    }
+    /* V4.4 §23：经典速度卡（V3 整卡）退役——筛选/月历交互链随分片一并移除。 */
     /* 任何按下交互（含维度 select、柱）都立即进入 600ms 交互冻结：原生下拉展开期间
      * 页面不收 mousemove，若中途重建整卡会销毁展开中的 select——按下即冻结补住这条缝。 */
     /* v275：指针在 tip 内的原生 pointermove 直接保活——mousemove 处理器有 150ms
@@ -3600,13 +3531,8 @@
       /* v479（spec §28.5）点弹层之外即收：月历弹层开着且按在弹层与胶囊之外 → 先收弹层并
        * 重绘。被点的控件（Tab/筛选 chips 等）照常由下面的分支处理——它们从已脱离的旧
        * 节点读属性，不受这次重绘影响；胶囊本身与弹层内部不算「之外」，交给 spd3MonthAct。 */
-      if (typeof spd3MonthOutside === "function" && spd3MonthOutside(speedSel, e.target)) speedRebuildNow();
-      /* v489（spec §14.1）：筛选弹层同款「点外即收」——按下点在弹层与 fopen 入口之外先收
-       * 弹层并重绘；入口按钮豁免（toggle 分支自己收，避免外点+toggle 双翻转回打开） */
-      if (typeof spd3PopOutside === "function" && spd3PopOutside(speedSel, e.target)) speedRebuildNow();
       if (projTipTabActivate(e)) return;
       if (projTipMoreActivate(e)) return;
-      if (spd3Activate(e)) return;   /* v384 V3：筛选 chips/弹出层/展开按钮 pointerdown 先行 */
       speedTabActivate(e);
     });
     tip.addEventListener("mousedown", function (e) {
@@ -3643,7 +3569,6 @@
        * speedTipRebuild 整卡重编（签名幂等），旧 hover 卡随筛选切换自动收起。
        * v263：鼠标路径已提前到 pointerdown（见上），此处保留键盘 Enter 与兜底。
        * v384：V3 筛选 toggle 动作 click 只认键盘路径（e.detail===0），防双路径翻转。 */
-      if (e.detail === 0 && spd3Activate(e)) return;
       speedTabActivate(e);
     });
     /* 项目卡内部 Escape：先收档位说明浮层（v282，只收浮层不关卡）、再收费用说明
@@ -3684,21 +3609,6 @@
           }
         }
       }
-      /* v479（spec §28.5）：月历弹层与筛选弹层同层（互斥，一次只有一个开着），焦点归还月份文字按钮 */
-      if (speedSel && speedSel.mpop && speedSel.mpop.open) {
-        speedSel.mpop.open = false;
-        speedRebuildNow();
-        if (typeof spd3MonthFocus === "function") spd3MonthFocus(tip, "close");
-        return;
-      }
-      /* v384 V3：筛选弹出层最先收（Esc 分层：弹出层→档位说明→费用→关卡），焦点归还搜索按钮 */
-      if (speedSel && speedSel.pop && speedSel.pop.open) {
-        speedSel.pop.open = false; speedSel.pop.query = "";
-        speedRebuildNow();
-        var fsBtn = tip.querySelector("[data-sv3-fopen]");   /* v390：归还 fsearch 退役后的现役触发按钮 */
-        if (fsBtn && fsBtn.focus) fsBtn.focus();
-        return;
-      }
       /* v703：范围说明轻弹层优先收起（不关闭主统计卡）；v641：图表选中态次之 */
       if (typeof statScopeEsc === "function" && statScopeEsc()) return;
       if (typeof statChartEscSelect === "function" && statChartEscSelect()) return;
@@ -3707,6 +3617,10 @@
       var back = tipFor;
       hideTip(true, "escape");
       restoringFocus = true;
+      /* 还焦守卫：Escape 的默认行为没有被拦（本链只 stopPropagation，宿主的键盘语义照旧），Chromium 随后会把窗口
+       * 焦点抖一下（约 25ms 后失焦、再复焦，当前焦点元素重发 focusout／focusin；合成事件与纯 DOM 复现不了）——
+       * 这一次 focusin 不是键盘聚焦，不能把刚收起的浮层又打开。只认还焦的那个条目、只在这一小段时间内。 */
+      escRefocusGuard = back && back.focus ? { el: back, until: Date.now() + 400 } : null;
       try { if (back && back.focus) back.focus(); } finally { setTimeout(function () { restoringFocus = false; }, 0); }
     });
     tip.addEventListener("mouseout", function (e) {
@@ -3762,25 +3676,6 @@
       wrap.scrollLeft += d;
       if (wrap.scrollLeft !== before) e.preventDefault();
     }, { passive: false });
-    /* v384 V3 筛选弹出层搜索：input 委托挂 tip 本体（随 tip.remove() 消亡）。只重渲染
-     * 弹出层并回填焦点/光标——整卡重编会销毁 input 节点丢焦点；全卡签名不动，下一次
-     * 完整重编（悬停/帧刷新）自然携带最新 query。 */
-    tip.addEventListener("input", function (e) {
-      var inp = e.target && e.target.classList && e.target.classList.contains("zu-sv3-fpop-input") ? e.target : null;
-      if (!inp || !speedSel || !speedSel.pop) return;
-      speedSel.pop.query = inp.value || "";
-      var pop = inp.closest(".zu-sv3-fpop");
-      if (pop && typeof spd3FilterPopHTML === "function") {
-        var pool3 = (typeof SPD3_POOL !== "undefined" && SPD3_POOL) || [];
-        pop.innerHTML = spd3FilterPopHTML(pool3, speedSel.filt, speedSel.pop.query);
-        var ni3 = pop.querySelector(".zu-sv3-fpop-input");
-        if (ni3) {
-          ni3.value = speedSel.pop.query;
-          if (ni3.focus) ni3.focus();
-          try { ni3.setSelectionRange(ni3.value.length, ni3.value.length); } catch (_) { }
-        }
-      }
-    });
     tip.addEventListener("mouseout", function (e) {
       var to = e.relatedTarget;
       var lb = e.target && e.target.closest && e.target.closest(".zu-sv-legend-btn");

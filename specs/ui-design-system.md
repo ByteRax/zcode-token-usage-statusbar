@@ -204,11 +204,11 @@ Phase 1 留了两种候选方式；Phase 2 审计后**定为方式二**。理由
 
 设计系统不新建抢占式的全局浮层管理器；浮层的触发、保活、关闭与销毁仍归各自的既有规格。本节把现状登记成契约，新增浮层时照此复用共享资源。
 
-桌面浮层共 36 个（下表四行之和；行内 chip 没有独立浮层的不计）：
+桌面浮层共 37 个（下表四行之和；行内 chip 没有独立浮层的不计）：
 
 | 归属 | 数量 | 成员 | 生命周期 |
 |---|---|---|---|
-| 文档级单例 | 20 | `01` 分片的 14 个 tooltip（rateTip、quotaTip、rstTip、tpsTip、spdLegendTip、spdHoverPortal、subTip、enhanceTip、updNoteTip、ehFull、fxTip、ctxBkdTip、gitTip、sysTip）、峰谷横幅、统计详情弹框（`.zu-ud-dlg`，`05-usage-detail-dialog.js`，specs/usage-detail-center.md）与宠物库「添加宠物」弹窗（`.zu-pet-lib-dlg`，`05-pet-library-ui.js`，specs/pet-library.md，v554）、宠物右键菜单（`.zu-pet3-menu`，子菜单 flyout `.zu-pet3-sub` 挂菜单根内，`05-pet-menu-ui.js`，specs/pc4-ui.md）、宠物轻对话框（`.zu-pet3-dlg`，`05-pet-center-ui.js`，PC4 四区 hub 挂其内、根带 `data-zu-hub` 标记，specs/pc4-ui.md）与宠物聊天浮窗（`.zu-pet3-chat`，`05-pet-chat-ui.js`，specs/pc4-dialogue.md，样式表 `style.zu-pet3-chat-style` 随代际自清） | 每代创建一份挂 `body`；`00` 启动自清清旧代；document 级监听先过 `stale()` |
+| 文档级单例 | 21 | `01` 分片的 14 个 tooltip（rateTip、quotaTip、rstTip、tpsTip、spdLegendTip、spdHoverPortal、subTip、enhanceTip、updNoteTip、ehFull、fxTip、ctxBkdTip、gitTip、sysTip）、峰谷横幅、统计详情弹框（`.zu-ud-dlg`，`05-usage-detail-dialog.js`，specs/usage-detail-center.md）与宠物库「添加宠物」弹窗（`.zu-pet-lib-dlg`，`05-pet-library-ui.js`，specs/pet-library.md，v554）、宠物右键菜单（`.zu-pet3-menu`，子菜单 flyout `.zu-pet3-sub` 挂菜单根内，`05-pet-menu-ui.js`，specs/pc4-ui.md）、宠物轻对话框（`.zu-pet3-dlg`，`05-pet-center-ui.js`，PC4 四区 hub 挂其内、根带 `data-zu-hub` 标记，specs/pc4-ui.md）、宠物聊天浮窗（`.zu-pet3-chat`，`05-pet-chat-ui.js`，specs/pc4-dialogue.md，样式表 `style.zu-pet3-chat-style` 随代际自清）与 trace 固定任务面板（`.zu-trace-panel`，`05-perf-trace-panel-ui.js`，specs/raxbox-performance.md P3；HUD 图钉打开，随代创建挂 `body`） | 每代创建一份挂 `body`；`00` 启动自清清旧代；document 级监听先过 `stale()` |
 | 实例级闭包 | 9 | 主统计 tip、子代理抽屉、设置面板、「···」面板、det 错误横幅、压缩确认框、模型拉取弹框、额度浮窗、自动核销记录弹框（`.zu-arc-logdlg`，`09` 分片，打开时迁挂 `body`、节点带实例令牌，specs/auto-reset-card.md §6b） | 随 `spawnInstance` 创建，`dispose` 整链解绑 |
 | 进程级单例 | 5 | 资源中心 tooltip、资源中心菜单、词包弹框、额度消耗明细弹框（`.zu-qd-dlg`，`05-quota-detail-dialog.js`，specs/quota-usage-details.md；挂 `body`，其源码头注释里的「文档级单例」指挂在文档 body 上，不是本表的归属分类）、账号管家轻面板（`.zu-ah-root`，`05-account-hub-capsule.js`，specs/account-hub.md；顶栏胶囊本体是行内 chip，不计） | `06` 之前的分片模块变量 |
 | 瞬态 | 2 | `zuConfirm`、项目图标选择浮层（`.zu-pico-ov`，`05-project-icons-ui.js`，specs/project-custom-icons.md） | 每次调用新建，用完即删 |

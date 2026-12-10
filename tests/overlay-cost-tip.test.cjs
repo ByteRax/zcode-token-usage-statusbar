@@ -384,10 +384,9 @@ test('紧凑摘要（速率 chip tooltip）四行带费用尾注 + 来源行', (
   const html = build({ v: { kind: 'db', sessAvg: 130.3, band: 'mid', dbTps: 102.2 },
     view: { session: row, last_turn: row.last_turn, today: payload.today,
       last: row.last, tools: { total: 1, errors: 0 }, sub: { total: 0, active: false } } });
-  assert.match(html, /本轮<\/span><span class="tps-v">[^]*?· ¥3\.55/);
-  assert.match(html, /会话累计<\/span><span class="tps-v">[^]*?· ¥7\.10/);
-  assert.match(html, /项目累计<\/span><span class="tps-v">[^]*?· ¥21\.30/);
-  assert.match(html, /今日合计<\/span><span class="tps-v">[^]*?· ¥14\.20/);
+  // V4.4 §23：HUD 是 chip 浮层的唯一正式视图；V2 摘要卡的收费尾注行为由 overlay-speed-chart 直测
+  assert.match(html, /zu-perf-hud/, 'chip tooltip is the performance HUD');
+  assert.match(html, /生成性能/, 'HUD title');
 });
 
 test('v371: 精简摘要 rt-models 超长模型名键列有宽度帽（table-cell ellipsis 成立前提），名与数值列都在', () => {
@@ -400,10 +399,8 @@ test('v371: 精简摘要 rt-models 超长模型名键列有宽度帽（table-cel
   const html = h.window.__zuTpsTip({ v: { kind: 'db', sessAvg: 130.3, band: 'mid', dbTps: 102.2 },
     view: { session: row, last_turn: row.last_turn, today: payload.today,
       last: row.last, tools: { total: 1, errors: 0 }, sub: { total: 0, active: false } } });
-  assert.ok(html.includes('class="zu-model-fit" title="' + longModel + '"'), '长模型名全文进 title');
-  assert.ok(html.includes('rt-models'), '行式明细仍在（精简摘要专属）');
-  /* 键列帽是全局 .tip 规则（06 基础样式），此处锁渲染侧不预截断 + 数值列不被名吞掉 */
-  assert.ok(html.includes('1000 token'), '数值列随名同行');
+  // V4.4 §23：rt-models 行式明细与宽度帽随 V2 摘要卡由 overlay-speed-chart 直测；chip 浮层本身是 HUD
+  assert.match(html, /zu-perf-hud/, 'chip tooltip is the performance HUD');
 });
 
 test('四格费用行带空心问号 icon；KPI 问号随卡携带模型上下文（v248）：单模型显该模型四价、多模型显计价范围，不借全局 last', () => {
@@ -526,20 +523,15 @@ test('气泡内来源链接（下划线）点击走 openExternal 打开对应站
   assert.deepEqual(opened, ['https://models.dev/', 'https://test/']);
 });
 
-test('速度 tooltip：宽度帽收窄标记（:has 640）+ 预估费用行与模型明细块', () => {
+test('V4.4：速度格 tooltip 是性能 HUD（宽帽/费用行等 V2 卡契约由 speed-chart 直测）', () => {
   const h = harness(); setup(h);
   const p = h.payload({});
   p.recent[0].last.tps = 102.2;        // 触发速度格 fallback 分支
-  p.recent[0].avg_tps = 130.3;         // 会话平均态（口径行长文案）
+  p.recent[0].avg_tps = 130.3;         // 会话平均态
   h.window.__zusageUpdate(p);
   const tips = h.tips();
-  assert.match(tips[0], /zu-stat-tip--speed/);
-  assert.match(tips[0], /zu-stat-scope">会话平均</);
-  assert.match(tips[0], /zu-sl-val ok">130\.3<\/span><small class="zu-sl-unit">t\/s<\/small>/);   // v235 会话均读数档位色（结构化左卡）
-  assert.match(tips[0], /zu-legend-item cur[^]*?70–150/);   // 当前档位描边（图例项=色点+范围数字）
-  assert.doesNotMatch(tips[0], /rt-lsep/);   // 旧 · 分隔点已移除
-  assert.match(tips[0], /\.zusage-tip-root:has\(\.zu-stat-tip--speed\)\{max-width:min\(860px/);   // v236 速度卡宽帽（v232 760→860；v236 860→1040：17 柱不横滚）
-  assert.doesNotMatch(tips[0], /zu-speedcap/);   // 旧 640 隐藏标记已废除
-  assert.doesNotMatch(tips[0], /预估费用/);   // v215.1 用户规格：速度卡不含费用行与模型明细
+  assert.match(tips[0], /zu-perf-hud/, '速度格 tooltip 是 HUD（V4.4 §23 唯一视图）');
+  assert.match(tips[0], /生成性能/, 'HUD title');
+  assert.doesNotMatch(tips[0], /预估费用/);   // v215.1 用户规格延续：速度视图不含费用行
   assert.doesNotMatch(tips[0], /rt-models/);
 });

@@ -22,7 +22,6 @@ SAMPLES = {
     "CV-01": ("src/overlay/09-x.js", "window.confirm('go')", "zuConfirm('go')"),
     "CV-02": ("src/overlay/07-x.js", "new ResizeObserver(fn)", "new MutationObserver(fn)"),
     "CV-05": ("src/overlay/04-status-rotator-data.js", "requestAnimationFrame(tick)", "setInterval(tick, 65)"),
-    "CV-06": ("src/overlay/04-speed-v3-heat.js", "max-width:620-0.1px", "max-width:619.9px"),
     "CV-07": ("src/overlay/08-x.js", "bridge.handle.store.getState()", "handleSnapshot()"),
     "CV-08": ("src/overlay/07-x.js", "zuSpeedFaceHtml(fv, true)", "zuSpeedFaceHtml(fv)"),
     "CV-09": ("src/overlay/01-x.js", "el.classList.add('material-icons')", "el.classList.add('zu-ico')"),

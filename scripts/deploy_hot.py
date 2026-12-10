@@ -75,7 +75,9 @@ PLUGIN_COLD_FILES = ("extension-main.cjs", "extension-assets.cjs", "extension-ma
                      "assets_query.py")
 # 插件沙箱视图页：宿主按纯文本读取本文件作为页面内容，node --check 不适用
 PLUGIN_VIEW_FILES = ("extension-view-assets.js", "extension-view-context.js", "extension-view-insights.js",
-                     "extension-view-market.js")
+                     "extension-view-market.js", "extension-view-perf.js",
+                     "extension-view-perf-overview.js",
+                     "extension-view-perf-models.js")
 # 台账里明确不参与任何运行目录部署的分发件（打包说明、hooks、commands、skills、插件清单等）
 NONDEPLOY_FILES = tuple(sorted((set(_LEDGER_FILES) | set(_LEDGER_PLUGIN_ONLY))
                                - set(HOT_FILES) - set(COLD_FILES) - set(DOMAIN_FILES) - set(SYNC_ONLY_FILES)

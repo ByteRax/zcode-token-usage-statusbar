@@ -112,7 +112,7 @@ function collectUncaught() {
 }
 
 function assertOthersIntact(state) {
-  assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights", "market"], "行情与洞察、上下文三个视图照常注册");
+  assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights", "market", "performance"], "行情、洞察、上下文与性能四个视图照常注册");
   assert.deepEqual(Object.keys(state.commands).sort(), ["open-context", "open-insights", "open-market"]);
 }
 

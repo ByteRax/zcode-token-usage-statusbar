@@ -585,7 +585,7 @@ function zuMarketWatchStop() {
   if (zuMarketWatcher) { scope.releaseWatchers(); zuMarketWatcher = null; }   // 关掉并出册（只关一次；换代时由新代或 resume 重建）
 }
 function handleOpenExtViewRequest(req, wc) {
-  const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : "";
+  const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : req.viewId === "performance" ? "performance" : req.viewId === "performance-overview" ? "performance-overview" : req.viewId === "performance-models" ? "performance-models" : "";
   if (!viewId) {
     deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid viewId" });
     return;

@@ -1,5 +1,5 @@
 {
-  "base_sha": "43882229cd299b04919c34cf71ddefef590cfa8a",
+  "base_sha": "5d9ced09793d964cc420d62ec8c501c2068082eb",
   "exceptions": [
     {
       "fingerprint": "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648",
@@ -308,6 +308,41 @@
         "f9a4a955d725b75722337fd7ed8725af095101d8": 2
       }
     },
+    "plugins/zcode-token-usage-statusbar/extension-view-perf-models.js": {
+      "font-size-raw": {
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 2,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 2,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 1
+      },
+      "inline-svg": {
+        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 1
+      }
+    },
+    "plugins/zcode-token-usage-statusbar/extension-view-perf-overview.js": {
+      "font-size-raw": {
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 2,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 2,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 3,
+        "ea096cd612dbbde831b9998c35c0acc1103e8dd0": 1
+      }
+    },
+    "plugins/zcode-token-usage-statusbar/extension-view-perf.js": {
+      "font-size-raw": {
+        "470ce6daf8e2735101af81ca4c9b7d9472677f2c": 3,
+        "5bfc02605d168e64175e09d0e017e8456f70d39b": 1,
+        "715bb995d2c6c8b34ace21a0a334a821b7e38d44": 2,
+        "85c3a228ac6e21a3f48d8c9adc09b62c1a46fd7e": 1,
+        "b772ceec509ef5455690495a22ef21f07c10e1ac": 1,
+        "b8be8d62db9a457ebef28a84391b6091ab8b2441": 3,
+        "e0fbf6e6501b7907ec16e1e9f22c63caf56892e2": 2
+      }
+    },
     "src/mobile/20-overlay-loader.js": {
       "root-selector": {
         "a0c9f1881c11b9d13401cd050d4f8c81a572fc52": 3
@@ -388,36 +423,7 @@
     "src/overlay/02-store-bridge-and-speed-v2.js": {
       "inline-svg": {
         "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 2
-      }
-    },
-    "src/overlay/03-deterministic-turns-and-verbs.js": {
-      "raw-color": {
-        "038cdead7f59e7f965e2df1cbd0c43e0493d48d4": 2,
-        "6de08b2e6b6d596cbcb6fffc56957a9ab2b3d44e": 1,
-        "c31a52424f710bb4801f4a7e19939320fd063794": 2,
-        "e88619361c3d58f7fbfce807c31504afe8475539": 1
       },
-      "z-index-raw-high": {
-        "6222210ba0c4514b4813d3a623a57016345a3038": 1
-      }
-    },
-    "src/overlay/04-speed-v3-charts.js": {
-      "font-size-raw": {
-        "0ff136fc2c4b547eac8c270bc7e3d42692e3cbb4": 1,
-        "4d03602b0b419a049b1f3a75a1f5b5041cf21d08": 1,
-        "a6858c5f6d05c5a04c3a88dcb4dd4b3fcff47630": 1,
-        "a85027d1c9cbf14616a0ce76bbccab9256e59598": 1,
-        "aa1fa3a3667887486c3e727379d18f736d2d7b79": 1
-      },
-      "inline-svg": {
-        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 3
-      },
-      "raw-color": {
-        "5b08f2852d625c75d9373e07d4887cc45acd8da4": 1,
-        "bcff41e7fb42ccb22717c6ecf18920cfb76da6db": 1
-      }
-    },
-    "src/overlay/04-speed-v3-core.js": {
       "raw-color": {
         "0c9550fb29e7a1628ccb656bade3829a75f6b25a": 1,
         "143efa478284e1701b34c7677ae3a2cb3b148277": 1,
@@ -431,55 +437,15 @@
         "eae3545a317b5f44c0853b3163f08b2895d1068b": 1
       }
     },
-    "src/overlay/04-speed-v3-heat.js": {
-      "font-size-raw": {
-        "00fdaed7f735ee53380609a6b16e001ab0334086": 1,
-        "1baf5265b512a24c89a8ac276ed688a0c5c7c8f1": 3,
-        "1e50ba92d2393cfb38d72a2636451fee13bb5475": 1,
-        "4d03602b0b419a049b1f3a75a1f5b5041cf21d08": 4,
-        "5bc8b488f5a639016771fde9934d33bfb5baa0b9": 1,
-        "5de493a92bb7c3b26720adba7810aa6916ffe281": 1,
-        "6da01552087e04a5132572cc58be75aa9ed77e93": 4,
-        "a1a7b2264a6b389a245b3d1b4e04a9be1aa6d673": 1,
-        "a6858c5f6d05c5a04c3a88dcb4dd4b3fcff47630": 6,
-        "a85027d1c9cbf14616a0ce76bbccab9256e59598": 5,
-        "b95533ceaca6efabbd737dda5e2dd434dbca713b": 1
-      },
+    "src/overlay/03-deterministic-turns-and-verbs.js": {
       "raw-color": {
-        "15b05d004bbd72fa2a72c64c89b8fdf35afad370": 1,
-        "2b984637010f390a51d3d527f503d61b48891e84": 1,
-        "494b60e367adaf96778fc4cfa0b11a567beb9208": 1,
-        "6a3f06807860dfe9ca298b26f461a5a5659682ea": 1,
-        "70ffd09738334d835e128270faeb8c0bff28d547": 1,
-        "7787dde60d41c7ef61d9949604b17c5ed6d71540": 1,
-        "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75": 1,
-        "e448a760c139f423d65684d31a02ed86acc17ae0": 1
-      }
-    },
-    "src/overlay/04-speed-v3-view.js": {
-      "inline-svg": {
-        "c9ec62f9b6efa2ae8b370073e6261cb7f2ef1648": 7
+        "038cdead7f59e7f965e2df1cbd0c43e0493d48d4": 2,
+        "6de08b2e6b6d596cbcb6fffc56957a9ab2b3d44e": 1,
+        "c31a52424f710bb4801f4a7e19939320fd063794": 2,
+        "e88619361c3d58f7fbfce807c31504afe8475539": 1
       },
-      "raw-color": {
-        "05e2d7e64e4469a709994b7d89e6a96a96a6b8a0": 2,
-        "1d8716ae22fa84ab74d1b4d41ec25d3c6eb0d37f": 7,
-        "2d4c9f3cedff463de030c94b8ac88467857dd80c": 1,
-        "33aca158a3d0dd8d7e5eed7d46b09b018238c712": 1,
-        "3819e840fa479eece7fbdb1259bfc8b0e5eddf38": 1,
-        "450e00aa57ad2fbde950dd39ce22357712f844f3": 2,
-        "494e7cb19202f9f3debe15aa1930e7524a28611f": 2,
-        "4b93fa339d87e3393f86f3f2d558f9b7895277dd": 7,
-        "55bc35b937f7c2d0707dc1297b963a0ec2013ed6": 2,
-        "6949dc0a6851df6c5163223ea1422c95e339987e": 2,
-        "709a7af360f7db96ce7f901dda62ca95abcfad7b": 3,
-        "70ffd09738334d835e128270faeb8c0bff28d547": 3,
-        "87abfd4d28f14a776a22e62d7e7b0d88f3f0cd7c": 3,
-        "a98beb12d5c13bdccbc62e4025fe7b76ea02730d": 1,
-        "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75": 2,
-        "dbeec96c5150d0cfa18568c0ffc6f8251756d12a": 1,
-        "e413553cb540ae29f298fa541246b327be726879": 3,
-        "e448a760c139f423d65684d31a02ed86acc17ae0": 1,
-        "ed6652b2daf3c643a274190897fc494944852c9e": 3
+      "z-index-raw-high": {
+        "6222210ba0c4514b4813d3a623a57016345a3038": 1
       }
     },
     "src/overlay/04-status-rotator-data.js": {
@@ -532,6 +498,11 @@
         "f6d11aba80504e7988b23ec1695ec5a37bde1a94": 1,
         "fd82e04dea6c81e120dc2e96b01f0231f89e9d85": 1,
         "fda444b602ba9a61db327bc50c62a49b6f473333": 1
+      }
+    },
+    "src/overlay/05-perf-hud-ui.js": {
+      "z-index-raw-high": {
+        "6222210ba0c4514b4813d3a623a57016345a3038": 1
       }
     },
     "src/overlay/05-perf-observe.js": {
@@ -962,7 +933,7 @@
       }
     }
   },
-  "generated_at": "2026-12-10T15:46:58",
+  "generated_at": "",
   "rules_version": 2,
   "schema": 1,
   "tool": "scripts/check_ui_consistency.py"

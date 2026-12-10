@@ -1,12 +1,12 @@
 # RaxBox Performance · 浮层打开延迟基线（2026-12-08，P0）
 
-性能预算的口径在 [raxbox-performance.md](../../specs/raxbox-performance.md) §14。这里只记**经典速度卡（V3）在同机同夹具上的基线数字**，供 HUD V4 做同机对比；它不是预算判定，也不是跨机可断言的期望值。
+性能预算的口径在 [raxbox-performance.md](../../specs/raxbox-performance.md) §14。这里记**性能 HUD（V4.4 Turn Lens Compact 起）在同机同夹具上的基线数字**（经典速度卡已随 §23 退役，历史对照数字保留存档）；它们不是跨机可断言的期望值（HUD 的 P95 对照预算见下文对比表）。
 
 ## 怎么量
 
 ```
-node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 10000 --hover-delay 0    --json <路径>
-node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 5000  --hover-delay 500  --json <路径>
+node tests/perf-hud-bench.cjs --mode hud --runs 60 --idle-ms 10000 --hover-delay 0    --json <路径>
+node tests/perf-hud-bench.cjs --mode hud --runs 60 --idle-ms 5000  --hover-delay 500  --json <路径>
 ```
 
 数据链：合成库（`tests/helpers/perf_fixture.py`，会话 `sess_main_a`）→ 真实 `zusage.py json` 快照 → 隔离 Chromium 里的真实 `overlay.js`（先 `turn-stats.js` 再浮层，与线上注入序一致）。先预热 5 次，再取 60 个样本，分位用最近秩。
@@ -37,6 +37,30 @@ node tests/perf-hud-bench.cjs --mode v3 --runs 60 --idle-ms 5000  --hover-delay 
 | 空闲 10 秒：定时器回调 · 脚本耗时 · 布局耗时 | 190 次 · 72.7 ms · 7.3 ms | — |
 
 同一台机器同一天的另一遍（负载约 6–8）门槛 0 的 P50 是 12.4 ms、P95 20.1 ms：P50 在 3–13 ms 之间跳，P95 稳定在 19–20 ms。比较时以 P95 为主、多取几遍。
+
+## 性能 HUD（P1，v698）与经典卡的同机对比
+
+同机、同一天、同一份夹具，两遍背靠背（系统负载约 8）；插件 overlay `v698`（测量时的构建 6,244,874 字节）。命令同上，把 `--mode hud` 换成 `--mode hud`。
+
+| 指标 | 性能 HUD（`--mode hud`） | 经典速度卡（`--mode hud`） | 预算 |
+|---|---|---|---|
+| 渲染延迟（DOM 可见）P50 | 3.5 ms | 3.3 ms | — |
+| 渲染延迟（DOM 可见）P95 | 18.1 ms | 18.4 ms | ≤ 100 ms |
+| 渲染延迟（DOM 可见）最大 | 19.7 ms | 18.7 ms | — |
+| 其后首帧 P50 / P95 | 3.6 / 18.2 ms | 3.6 / 18.6 ms | — |
+| 页面节点总数 · 浮层子树 | 250 · 45 | 336 · 131 | — |
+| JS 堆（打开 / 关闭，强制回收后） | 16.44 / 16.45 MB | 16.29 / 16.30 MB | — |
+| 50 次开合：window / document / body 监听数 | 18 / 56 / 0 → 18 / 56 / 0 | 18 / 56 / 0 → 18 / 56 / 0 | 回到基线 |
+| 50 次开合：堆 | 16.45 → 17.08 MB | 16.29 → 16.90 MB | — |
+| 空闲 10 秒：定时器回调 · 脚本耗时 · 布局耗时 | 196 次 · 71.1 ms · 6.8 ms | 195 次 · 73.5 ms · 7.7 ms | 不高于经典 |
+
+结论：HUD 的暖打开延迟与经典卡在同一水平（P95 都在 18–19 ms），远低于 100 ms 的预算；HUD 模式下页面节点更少，是因为 HUD 子树比经典速度卡小。监听数与空闲定时器回调用完 50 次开合后与经典模式相同。
+
+这一遍 HUD 的口径要注意：
+
+- 基准工具里没有主进程，`perf-snapshot` 没有回包，所以量的是「读取中」形态的 HUD（浮层子树 45 个节点）。带上趋势折线与耗时构成的真实形态约 75 个节点（见证据目录的全状态截图），仍在同一量级。
+- HUD 默认关闭：经典用户的数字就是上表右边一列，不受本次改动影响。
+- 「无消费者时不渲染」「2Hz 刷新」「采样环 120 秒、每分支至多 240 点」由单测钉（`tests/overlay-hud-core.test.cjs`），不在这里量。
 
 ## 读数时要知道的
 

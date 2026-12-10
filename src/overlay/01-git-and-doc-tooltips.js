@@ -592,73 +592,7 @@
       }
     }
   }
-  /* v384 V3 模型筛选交互（compact 链镜像 06 分片 spd3Activate）：状态存 chip 数据包
-   * t.speedSel（10Hz 心跳不重置），改完清 __zuTipSig 让 showTpsTip 幂等重编。
-   * toggle 动作非同值幂等：pointerdown 独占鼠标路径，click 只认键盘（e.detail===0）。 */
-  function tpsSpd3Activate(e) {
-    var el = tpsTipFor;
-    if (!el || !el.__zuT) return false;
-    var t = el.__zuT, s3 = t.speedSel;
-    var hit = e.target && e.target.closest ? e.target.closest(
-      ".zu-sv3-chip,.zu-sv3-chip-more,[data-sv3-fopen],.zu-sv3-fpop-row,[data-sv3-all],[data-sv3-none],[data-sv3-reset],[data-sv3-act]," +
-      "[data-sv3-mnav],[data-sv3-mlabel],[data-sv3-mpick],[data-sv3-myear]") : null;   /* v390：fopen 入口；v391+：data-sv3-more 折叠链退役；v479：月份导航四类元素 */
-    if (!hit || !s3 || typeof spd3FilterToggle !== "function") return false;
-    if (!s3.filt) s3.filt = (typeof spd3FilterAuto === "function") ? spd3FilterAuto() : { mode: "auto", keys: null };
-    if (!s3.pop) s3.pop = { open: false, query: "" };
-    /* v479（spec §28.5）月份导航动作（同 06 分片 spd3Activate）：状态机在 wire 的
-     * spd3MonthAct 单点实现；本链负责重编、弹层锚定与焦点归位。无动作吞掉事件不重编。 */
-    if (typeof spd3MonthHit === "function" && spd3MonthHit(hit)) {
-      var mAct1 = spd3MonthAct(s3, hit, (typeof SPD3_MON !== "undefined" ? SPD3_MON : null));
-      if (!mAct1) return true;
-      if (mAct1 === "open") spd3MonthAnchor(s3.mpop, hit, tpsTip.querySelector(".zu-sv3-root"));
-      t.speedHover = -1;
-      tpsTip.__zuTipSig = "";
-      showTpsTip(el);
-      /* 焦点归位只走键盘路径（同 06：指针按下重建后焦点留不住卡内） */
-      if (e.type !== "pointerdown") spd3MonthFocus(tpsTip, mAct1);
-      return true;
-    }
-    var key = hit.getAttribute("data-k");
-    if (key && (hit.classList.contains("zu-sv3-chip") || hit.classList.contains("zu-sv3-fpop-row"))) {
-      spd3FilterToggle(s3.filt, key);
-    } else if (hit.classList.contains("zu-sv3-fsearch")) {
-      s3.pop.open = !s3.pop.open;   /* v390 兼容分支 */
-    } else if (hit.hasAttribute("data-sv3-fopen")) {
-      s3.pop.open = !s3.pop.open;
-      if (s3.pop.open) {
-        /* v479（spec §28.5）：与月历弹层互斥（双向）——键盘路径（Enter→click 委托）
-         * 不经 pointerdown，spd3MonthOutside 兜不到，这里镜像补收 */
-        if (s3.mpop) s3.mpop.open = false;
-        var fb1 = tpsTip.querySelector(".zu-sv3-fbar"), rt1 = tpsTip.querySelector(".zu-sv3-root");
-        if (fb1 && rt1) s3.pop.top = Math.round(fb1.getBoundingClientRect().bottom - rt1.getBoundingClientRect().top + 8);
-      }
-    } else if (hit.hasAttribute("data-sv3-all")) {
-      /* v384 B2：同 06 分片——SPD3_POOL 是对象数组，全选取 key 串 */
-      spd3FilterOnly(s3.filt, (typeof SPD3_POOL !== "undefined" && SPD3_POOL || []).map(function (pm) { return pm.key; }));
-    } else if (hit.hasAttribute("data-sv3-act")) {
-      /* v387 §11.4：空态恢复动作（同 06 分片） */
-      var act1 = hit.getAttribute("data-sv3-act");
-      if (act1 === "clear-filter") spd3FilterAll(s3.filt);
-      else if (act1 === "all-time") {
-        s3.period = "all";
-        if (s3.pop) s3.pop.open = false;
-      } else return false;
-    } else if (hit.hasAttribute("data-sv3-none")) {
-      spd3FilterOnly(s3.filt, []);
-    } else if (hit.hasAttribute("data-sv3-reset")) {
-      spd3FilterAll(s3.filt);
-    } else return false;
-    if (!s3.pop.open) s3.pop.query = "";
-    t.speedHover = -1;
-    tpsTip.__zuTipSig = "";
-    showTpsTip(el);
-    /* v384 M2：弹层刚打开焦点移入搜索框（showTpsTip 同步重编完成） */
-    if (s3.pop.open) {
-      var fi3 = tpsTip.querySelector(".zu-sv3-fpop-input");
-      if (fi3 && fi3.focus) fi3.focus();
-    }
-    return true;
-  }
+  /* V4.4 §23：经典速度卡（V3 整卡）退役——精简链的筛选/月历交互随分片一并移除。 */
   /* v384 M3：tpsTip 链补 mousedown 阻断名单（镜像 06 同名名单；搜索输入框豁免，
    * 否则点击无法聚焦——v362 sysTip 同款镜像先例）。防 tip 内交互把焦点移出编辑器。 */
   tpsTip.addEventListener("mousedown", function (e) {
@@ -674,25 +608,27 @@
     }
   });
   tpsTip.addEventListener("pointerdown", function (e) {
-    /* v479（spec §28.5）点弹层之外即收（同 06）：月历弹层开着且按在弹层与胶囊之外 →
-     * 先收弹层重编，被点控件照常由下面的分支处理 */
-    if (typeof spd3MonthOutside === "function" &&
-        spd3MonthOutside(tpsTipFor && tpsTipFor.__zuT ? tpsTipFor.__zuT.speedSel : null, e.target)) {
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-    }
-    /* v489（spec §14.1）：筛选弹层同款「点外即收」（同 06 链；fopen 入口豁免防双翻转） */
-    if (typeof spd3PopOutside === "function" &&
-        spd3PopOutside(tpsTipFor && tpsTipFor.__zuT ? tpsTipFor.__zuT.speedSel : null, e.target)) {
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-    }
-    if (tpsSpd3Activate(e)) return;
+    var hudP = typeof zuHudTpsHooks === "function" ? zuHudTpsHooks() : null;
+    if (hudP) tpsTip.__zuHudPointerAt = Date.now();   /* 记下指针按下：随后落到浮层里的焦点不算「键盘进入」（见下面的 focusin） */
     tpsTabActivate(e);
   });
   tpsTip.addEventListener("click", function (e) {
     var el = tpsTipFor;   // hideTpsTip 会清 tpsTipFor，回调目标先取
     if (!el) return;
+    var hudC = typeof zuHudTpsHooks === "function" ? zuHudTpsHooks() : null;
+    if (hudC && typeof zuHudActName === "function") {
+      var hudAct = zuHudActName(e.target);
+      if (hudAct === "pin") { e.stopPropagation(); hudC.togglePin(); return; }   /* 非幂等开关：只在 click 触发 */
+      /* 性能 HUD V4.4：时间尺度 Tab／返回按钮在 01 这层没有实例钩子（直接挂在 tpsTip 的 zuHudAct 上），
+       * 「性能洞察」图标经实例钩子走扩展视图（与主浮层同一实现） */
+      if (hudAct === "center" && hudC.act) {
+        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        hudC.act(hudAct);
+        return;
+      }
+      if (hudAct) return;
+    }
     if (e.target && e.target.closest && e.target.closest(".tps-cfg")) {
       e.stopPropagation();
       hideTpsTip();
@@ -707,9 +643,7 @@
     }
     /* v255：V2 双 Tab 走 tpsTip 本体委托（全量 tip 的同款逻辑），只改 chip 数据包，
      * 由 showTpsTip 签名幂等重编；不新增全局监听、不重建浮层。
-     * v263：鼠标路径提前到 pointerdown（见 tpsTabActivate），此处保留键盘与兜底。
-     * v384：V3 筛选 toggle 动作 click 只认键盘路径（e.detail===0）。 */
-    if (e.detail === 0 && tpsSpd3Activate(e)) return;
+     * v263：鼠标路径提前到 pointerdown（见 tpsTabActivate），此处保留键盘与兜底。 */
     tpsTabActivate(e);
   });
   /* 柱 hover/键盘焦点：委托重建整卡，信息卡随串自愈，不额外挂逐柱监听。
@@ -747,6 +681,9 @@
     tpsSpeedPick(-1);
   });
   tpsTip.addEventListener("focusin", function (e) {
+    /* 键盘进入 HUD 即固定；指针点进浮层带来的焦点不算（V4.1 起绘图区可聚焦，点数据点、点切换按钮不该把面板固定并撑宽） */
+    if (typeof zuHudTpsHooks === "function" && zuHudTpsHooks() && e.target && e.target.closest && e.target.closest(".zu-perf-hud") &&
+        !(tpsTip.__zuHudPointerAt && Date.now() - tpsTip.__zuHudPointerAt < 400)) zuHudTpsHooks().pinOn();
     var col = e.target && e.target.closest && e.target.closest(".zu-sc-col,.zu-hm-cell,.zu-sv3-hit");
     if (col) tpsSpeedPick(parseInt(col.getAttribute("data-i"), 10) || 0);
     var lb = e.target && e.target.closest && e.target.closest(".zu-sv-legend-btn");
@@ -762,6 +699,29 @@
   /* v281：浮层开着时 Escape 只收档位说明（本链无既存 Escape 监听，语义成立；
    * 全量 tip 链的 legend 分支并入其 v254 既存 keydown，见 spawnInstance 内）。
    * v384：V3 筛选弹出层最先收（焦点归还搜索按钮），再走档位说明分层。 */
+  /* 性能 HUD（RaxBox Performance 2.0）：精简 chip 的浮层此刻显示的是 HUD 时，键盘由这一个监听先接——
+   * 焦点在浮层按钮上的 Escape 收起并把焦点还给 chip；Tab 走出浮层两端回到 chip。不是 HUD 就什么都不做。
+   * 单独一个监听、注册在既有的 keydown 之前：既有监听的分层（方向键／弹层／档位说明）原文不动。 */
+  tpsTip.addEventListener("keydown", function (e) {
+    var hudK = typeof zuHudTpsHooks === "function" ? zuHudTpsHooks() : null;
+    if (!hudK) return;
+    var hudChip = tpsTipFor;   /* 两个分支共用：Escape 还焦、Tab 走出两端还焦 */
+    if (e.key === "Escape") {
+      /* 性能 HUD V4.1：锁定着请求时先解除锁定、浮层不收（绘图区有焦点时它自己的监听已经拦下，走不到这里） */
+      if (typeof hudK.esc === "function" && hudK.esc()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      hideTpsTip();
+      if (hudChip && hudChip.focus) { hudChip.__zuEscSuppressUntil = Date.now() + 400; hudChip.focus(); }
+    } else if (e.key === "Tab") {
+      var hudBtns = (typeof zuHudFocusables === "function") ? zuHudFocusables(tpsTip) : [];
+      var hudEdge = e.shiftKey ? hudBtns[0] : hudBtns[hudBtns.length - 1];
+      if (hudEdge && document.activeElement === hudEdge) {
+        e.preventDefault();
+        if (hudChip && hudChip.focus) { hudChip.__zuEscSuppressUntil = Date.now() + 400; hudChip.focus(); }
+      }
+    }
+  });
   tpsTip.addEventListener("keydown", function (e) {
     /* v384 M1：方向键移动（镜像 06 分片同款步长表）。 */
     var ac3 = e.target && e.target.closest && e.target.closest(".zu-hm-cell,.zu-sv3-hit");
@@ -788,51 +748,20 @@
     }
     if (e.key !== "Escape") return;
     var t3 = tpsTipFor && tpsTipFor.__zuT, s3 = t3 && t3.speedSel;
-    /* v479（spec §28.5）：月历弹层与筛选弹层同层（互斥，一次只有一个开着），焦点归还月份文字按钮 */
-    if (s3 && s3.mpop && s3.mpop.open) {
-      e.stopPropagation();
-      s3.mpop.open = false;
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-      if (typeof spd3MonthFocus === "function") spd3MonthFocus(tpsTip, "close");
-      return;
-    }
-    if (s3 && s3.pop && s3.pop.open) {
-      e.stopPropagation();
-      s3.pop.open = false; s3.pop.query = "";
-      tpsTip.__zuTipSig = "";
-      showTpsTip(tpsTipFor);
-      var fsBtn3 = tpsTip.querySelector("[data-sv3-fopen]");   /* v390：同 06——归还现役触发按钮 */
-      if (fsBtn3 && fsBtn3.focus) fsBtn3.focus();
-      return;
-    }
     if (spdLegendTip.style.display === "block") { e.stopPropagation(); spdLegendTipHide(); }
-  });
-  /* v384 V3 筛选弹出层搜索：input 委托挂 tpsTip 本体；只重渲染弹出层并回填焦点/光标，
-   * 全卡签名不动（下一次完整重编自然携带最新 query）。 */
-  tpsTip.addEventListener("input", function (e) {
-    var inp = e.target && e.target.classList && e.target.classList.contains("zu-sv3-fpop-input") ? e.target : null;
-    if (!inp) return;
-    var t3 = tpsTipFor && tpsTipFor.__zuT, s3 = t3 && t3.speedSel;
-    if (!s3) return;
-    if (!s3.pop) s3.pop = { open: false, query: "" };
-    s3.pop.query = inp.value || "";
-    var pop = inp.closest(".zu-sv3-fpop");
-    if (pop && typeof spd3FilterPopHTML === "function") {
-      var pool3 = (typeof SPD3_POOL !== "undefined" && SPD3_POOL) || [];
-      pop.innerHTML = spd3FilterPopHTML(pool3, s3.filt, s3.pop.query);
-      var ni3 = pop.querySelector(".zu-sv3-fpop-input");
-      if (ni3) {
-        ni3.value = s3.pop.query;
-        if (ni3.focus) ni3.focus();
-        try { ni3.setSelectionRange(ni3.value.length, ni3.value.length); } catch (_) { }
-      }
-    }
   });
   var TPS_HIDE_DELAY_MS = 180, tpsHideTimer = 0;
   function scheduleTpsHide() {
     if (tpsHideTimer) return;
+    if (tpsTip.__zuHudPinned) return;   /* 性能 HUD 固定态：指针移开的延迟收起不排（外点／Escape／再点才收） */
     tpsHideTimer = setTimeout(function () { tpsHideTimer = 0; hideTpsTip(); }, TPS_HIDE_DELAY_MS);
+  }
+  /* 性能 HUD（RaxBox Performance 2.0）：精简 chip 的浮层此刻显示的是 HUD 时，取 chip 上的实例钩子
+   * （固定／经典速度卡／复位）；不是 HUD 就返回 null，下面各监听照旧走既有逻辑。 */
+  function zuHudTpsHooks() {
+    var chip = tpsTipFor;
+    return chip && chip.__zuHud && tpsTip.style.display === "block" && tpsTip.querySelector &&
+      tpsTip.querySelector(".zu-perf-hud") ? chip.__zuHud : null;
   }
   function cancelTpsHide() {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
@@ -914,6 +843,10 @@
   var tpsTipFor = null;
   function showTpsTip(el) {
     if (stale() || !el || !el.isConnected || !el.__zuT) { hideTpsTip(); return; }
+    /* 性能 HUD：tpsTip 是 body 级共享元素，固定态记在它上面。换锚（另一块窗格的 chip 来接管浮层；本窗格
+     * chip 被摘掉的情况已由「锚断连兜底收起」处理）时不能把旧锚的固定带过来——先按收起处理（解除固定、
+     * 复位「经典速度卡」的临时切换），再由新锚重开 */
+    if (tpsTipFor && tpsTipFor !== el && tpsTip.__zuHudPinned) hideTpsTip();
     var html = el.__zuT.buildTip(el.__zuT);
     /* \x01 前缀 = 结构化 HTML 哨兵（v67.1）：主链 drawTip 经 tip.firstChild.slice(1)
      * 剥除后写入；精简链直塞 innerHTML 必须同语义剥除，否则控制字符落成文本节点，
@@ -992,6 +925,8 @@
      * 交互按新签名整卡重编时自然对齐。 */
     if (frozen) SPD_PORTAL = "";
     else spdHoverPortalSync(tpsTip, el.__zuT ? el.__zuT.speedHover : -1);
+    /* 性能 HUD：打开即补一拍装配（去取请求级明细）；只在还没问过时生效 */
+    if (!wasVisible && typeof zuHudTpsHooks === "function" && zuHudTpsHooks() && typeof zuHudTpsHooks().kick === "function") zuHudTpsHooks().kick();
   }
   function hideTpsTip() {
     cancelTpsHide();
@@ -1000,6 +935,11 @@
       if (closingChart && closingRoot) tpsTip.__zuChartScroll = { key: closingRoot.getAttribute("data-sv-key") || "", x: closingChart.scrollLeft };
     }
     tpsTip.style.display = "none";
+    var wasTpsPinned = tpsTip.__zuHudPinned;
+    tpsTip.__zuHudPinned = false;   /* 性能 HUD：收起即解除固定（固定外观是就地改在 DOM 上的；重开时内容必与打开时
+                                     * 存的签名不同——签名存的是还没发请求的版本——所以一定重建，不带旧的固定外观） */
+    if (wasTpsPinned && typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tpsTip, "tip-hide");   /* P3：固定任务面板随解除固定一并解除 */
+    if (tpsTipFor && tpsTipFor.__zuHud && tpsTipFor.__zuHud.reset) tpsTipFor.__zuHud.reset();   /* 收起：选择清掉，下一次打开回到最新 */
     /* v479（spec §28.5）：月历弹层随卡收起，重开不残留 */
     var tpsHideSel = tpsTipFor && tpsTipFor.__zuT && tpsTipFor.__zuT.speedSel;
     if (tpsHideSel && tpsHideSel.mpop) tpsHideSel.mpop.open = false;

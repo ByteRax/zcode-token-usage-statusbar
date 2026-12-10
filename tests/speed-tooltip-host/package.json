@@ -2,8 +2,7 @@
   "name": "speed-tooltip-host",
   "version": "0.0.1",
   "private": true,
-  "description": "生成速度 Tooltip 真实 Electron 视觉/几何 QA harness（QA 专用，不入发布包）。运行见 README.md",
-  "main": "main.cjs",
+  "description": "生成速度 Tooltip 真实 Electron 视觉/几何 QA 宿主页（QA 专用，不入发布包）。V4.4 §23 经典速度卡退役后仅保留 host.html 供 ui-lab 引用。",
   "devDependencies": {
     "electron": "^45.2.3"
   },

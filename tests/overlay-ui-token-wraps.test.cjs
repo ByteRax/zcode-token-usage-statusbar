@@ -169,7 +169,6 @@ const GOLD_FORMS = {
   ],
   'c-border-hover': [
 'var(--color-border-hover,#ffffff26)',
-    'var(--color-border-hover,rgba(15,23,42,.24))',
     'var(--color-border-hover,rgba(255,255,255,.22))',
     'var(--color-border-hover,rgba(255,255,255,.24))',
   ],
@@ -209,18 +208,14 @@ const GOLD_FORMS = {
   'c-on-primary': [
     'var(--color-primary-foreground,#000)',   // 宠物聊天浮窗（05-pet-chat-ui，Pet 3.0）：主按钮前景
     'var(--color-primary-foreground,#111)',
-    'var(--color-primary-foreground,#1c212b)',
     'var(--color-primary-foreground,#fff)',
-    'var(--color-primary-foreground,#ffffff)',
   ],
   'c-primary': [
     'var(--color-primary,#fff)',
     'var(--color-primary,#0a0a0a)',
-    'var(--color-primary,#1c212b)',
     'var(--color-primary,#3B82F6)',
     'var(--color-primary,#3b82f6)',
 'var(--color-primary,#669df6)',
-    'var(--color-primary,#e9edf4)',
     'var(--color-primary,var(--color-brand,#888))',
   ],
   'c-success': [
@@ -246,16 +241,12 @@ const GOLD_FORMS = {
   ],
   'c-surface-active': [
     'var(--color-menu-hover,#363636)',
-    'var(--color-menu-hover,rgba(0,0,0,.06))',
-    'var(--color-menu-hover,rgba(0,0,0,.07))',
-    'var(--color-menu-hover,rgba(255,255,255,.08))',
   ],
   'c-surface-alt': [
     'var(--color-popover,#2b2b2b)',
     'var(--color-popover,#1c212b)',
     'var(--color-popover,#20242e)',
     'var(--color-popover,#fff)',
-    'var(--color-popover,#ffffff)',
     'var(--color-popover,var(--color-card,var(--color-background,#171717)))',
     'var(--color-popover,var(--color-input,transparent))',
     'var(--color-popover,var(--color-menu,#1e2028))',
@@ -328,7 +319,6 @@ const GOLD_FORMS = {
   ],
   'c-tooltip-tag-text': [
     'var(--color-tooltip-tag-foreground,#adadad)',   // 统计详情弹框（05-usage-detail-dialog，Issue #574 F-4）：次级文字改用宿主 tooltip 标签色（深 #adadad / 浅 #5c5c5c，对比度 ≥5.6），替换 60% alpha 的 foreground-subtle
-    'var(--color-tooltip-tag-foreground,#8a8f98)',
     'var(--color-tooltip-tag-foreground,#8b8b8b)',
     'var(--color-tooltip-tag-foreground,#a0a0a0)',
     'var(--color-tooltip-tag-foreground,#a6a6a6)',

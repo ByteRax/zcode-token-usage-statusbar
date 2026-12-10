@@ -8,6 +8,7 @@
 既可作 CLI（python zusage.py [now|today|days N|sessions [N]|models [days]|workspace 关键词|session id前缀|watch [sec]|host]），
 也可被 usage_mcp.py import 为查询库。
 """
+import base64
 import hashlib
 import fnmatch
 import itertools
@@ -25,7 +26,7 @@ import contextvars
 import copy
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from pathlib import Path
 
@@ -790,6 +791,48 @@ def _open_ro_strict(path, probe):
     return con
 
 
+def _sql_statement_end(text):
+    """单条 SQL 的结束符位置：字符串字面量（'…' "…" `…` […]）与注释之外的第一处
+    分号；没有则 -1。结束符之后还出现非空白内容即多条语句，抛 ValueError；字符串与
+    块注释未闭合同样抛 ValueError（SQLite 会把未闭合的注释宽容到串尾，这里不依赖
+    那份宽容）。分号可以出现在引号里，所以不能直接 find/rfind：旧实现取最后一处，
+    「select 1; drop table t;」会被截成两条语句交给驱动，只靠 Python sqlite3 的
+    单语句限制兜底；而「select ';' as a」反而被误拒。"""
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            i += 1
+            while True:   # 成对的同类引号是转义（'' 与 ""），不是结束
+                end = text.find(ch, i)
+                if end < 0:
+                    raise ValueError("read: unterminated quoted token")
+                if text[end + 1:end + 2] == ch:
+                    i = end + 2
+                    continue
+                i = end + 1
+                break
+        elif ch == "[":
+            end = text.find("]", i + 1)
+            if end < 0:
+                raise ValueError("read: unterminated quoted token")
+            i = end + 1
+        elif ch == "-" and text.startswith("--", i):
+            return -1   # 行注释直到串尾：后面没有结束符
+        elif ch == "/" and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise ValueError("read: unterminated block comment")
+            i = end + 2
+        elif ch == ";":
+            if text[i + 1:].strip():
+                raise ValueError("read: only a single statement is allowed")
+            return i
+        else:
+            i += 1
+    return -1
+
+
 class ReadSession:
     """context 绑定的严格只读会话（S03）：经 capability gate + strict reader 打开，
     连接统一 query_only（fake 等仅 reader 的适配器同样被钳为只读）；get_usage 半开
@@ -866,6 +909,49 @@ class ReadSession:
                 "coverage": {"returned": len(rows), "limit": limit,
                              "complete": len(rows) < limit},
                 "query": {"since_ms": since, "until_ms": until, "limit": limit}}
+
+    def read(self, sql, params=(), limit=None):
+        """受限只读 SQL（性能域新增，additive；不改 get_usage/__slots__/既有出口）：
+        只放行以 SELECT/WITH 开头的单条语句（大小写不敏感，允许前导空白与注释；
+        字符串与注释之外的第一处分号是结束符，之后还允许出现空白，还有别的内容即拒；
+        字符串与块注释未闭合也拒），参数必须 tuple/list 逐个绑定，limit 是可选
+        正整数行数上限（None 不限；调用方一律自己带上限）。连接本就 query_only=ON，
+        这里再加语句层白名单双保险；返回 [dict(row), …]；已关闭的会话拒绝。"""
+        if self._closed:
+            raise ValueError("ReadSession is closed")
+        if not isinstance(sql, str) or not sql.strip():
+            raise ValueError("read: sql must be a non-empty string")
+        if not isinstance(params, (tuple, list)):
+            raise ValueError("read: params must be a tuple or list")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
+            raise ValueError("read: limit must be a positive int or None")
+        text = sql.strip()
+        while True:   # 剥掉前导空白与注释后再认关键字（-- 行注释 / /* */ 块注释）
+            if text.startswith("--"):
+                end = text.find("\n")
+                text = "" if end < 0 else text[end + 1:].lstrip()
+                continue
+            if text.startswith("/*"):
+                end = text.find("*/")
+                if end < 0:
+                    raise ValueError("read: unterminated block comment")
+                text = text[end + 2:].lstrip()
+                continue
+            break
+        low = text.lower()
+        if not (low.startswith("select") or low.startswith("with")):
+            raise ValueError("read: only a single SELECT or WITH statement is allowed")
+        keyword = "select" if low.startswith("select") else "with"
+        rest = text[len(keyword):]
+        # 关键字后面不能直接跟标识符字符（selectx 不是 select）；select( / with( 合法
+        if rest and (rest[0].isalnum() or rest[0] == "_"):
+            raise ValueError("read: only a single SELECT or WITH statement is allowed")
+        semi = _sql_statement_end(text)
+        if semi >= 0:
+            text = text[:semi]
+        cursor = self._con.execute(text, tuple(params))
+        rows = cursor.fetchmany(limit) if limit is not None else cursor.fetchall()
+        return [dict(row) for row in rows]
 
     def close(self):
         """幂等关闭（finally 由调用方保证语义）：重复 close 无副作用。"""
@@ -1159,6 +1245,3556 @@ def usage_stats_summary(records):
             "rated_requests": rated_count,
             "coverage": {"duplicates": duplicates, "unavailable": unavailable,
                          "rated": rate_ms > 0}}
+
+
+# ---------- RaxBox Performance：perf 子命令（specs/raxbox-performance.md §5/§6、接口冻结 §1） ----------
+# 数据只读（§1 不变量 3）：一律 default_context + open_context 的严格只读路径，
+# 不经 legacy connect()、绝无普通连接回退；入参里没有任何路径。速度口径与 v1 同源
+# （_row_gen_ms 单点实现 + [200ms,1h) 半开界 + output>0 + completed），不混排
+# session-stats 的 duration−ttft 口径（ADR-P02）。隐私（§1 不变量 4）：只读计数、
+# 时长、epoch 毫秒、身份枚举与白名单分类，error_message/raw_usage_json/
+# provider_metadata_json/会话 title/directory/path 一律不读。
+
+_PERF_SESSION_ID_RE = re.compile(r"^sess_[A-Za-z0-9_-]{1,120}$")
+# error_type 白名单（接口冻结 §1.2）；白名单外的非空值显式归 unknown，不透传宿主原文
+_PERF_ERROR_TYPES = frozenset((
+    "rate_limited", "cancelled", "stream_idle_timeout", "network_error", "server_error",
+    "invalid_request", "model_error", "auth_failed", "unknown", "tool_execution_failed",
+    "permission_denied", "tool_cancelled", "tool_timeout", "tool_not_found", "turn_cancelled",
+    "unknown_error"))
+_PERF_TERMINAL_STATUS = ("completed", "error", "cancelled")
+_PERF_SCAN_LIMIT = 500          # 顶层覆盖扫描回看上限（冻结 §1.2 coverage.total，触顶 truncated）
+_PERF_BASELINE_MAX = 20000      # 基线样本上限（触顶 truncated）
+_PERF_TOOLS_MAX = 20000         # 近 7 天工具扫描上限（§6 有界查询）
+_PERF_WINDOW_LIMIT = 10         # 请求趋势数据池窗口（V4.1：跨模型最近 ≤10 条有效主请求）
+_PERF_BASELINE_GROUPS_MAX = 4   # 一次 snapshot 逐组算 as-of 基线的可比组配额（其余组全空）
+_PERF_TURN_POOL_LIMIT = 10      # 轮次池窗口（V4.4：最近 ≤10 个已完成轮，主图每点一轮）
+_PERF_TURN_PREVIEW_LIMIT = 6    # 轮内逐次预览上限（V4.4 §19.1 有界预览；全量走 perf-requests 按需查）
+_PERF_BUCKET_DAYS = 30          # 快照日桶范围（V4.4 §10：7 天／30 天视图同源）
+_PERF_BUCKET_SCAN_MAX = 4000    # 快照桶的行扫描上限（触顶 truncated，桶只少不多）
+_PERF_DAY_MS = 86400000
+_PERF_TOOL_CLASSES = ("terminal", "file", "search", "skill", "other")
+# 请求窗口的地基列：三个计时列决定窗口落在哪；model_id／reasoning_tokens 决定用哪一种
+# 窗口（_uses_started_window：有推理输出、或 Claude 非 covers 行走 started_at 窗）。caps 的
+# request_window／request_tps 与 snapshot 的前置门用同一集合——caps 报 unsupported 的库
+# （旧宿主 schema 缺列、或缺整张表），snapshot 必须回 UNSUPPORTED 信封，不许让动态选列后
+# 缺键的行进到下标访问（R1 审查 MAJOR 与复审 MAJOR-2：旧 schema 上裸穿 KeyError、退出码 1、
+# 没有信封）。
+_PERF_REQUEST_WINDOW_COLS = frozenset(("started_at", "completed_at", "first_token_at",
+                                       "model_id", "reasoning_tokens"))
+# 只有 snapshot 才要的列（最近请求与趋势样本都按 id 回显），不计入 caps 的特性表
+_PERF_SNAPSHOT_COLS = frozenset(("id",))
+# 工具类别白名单（冻结 §1.2，精确匹配、大小写分列；其余全部归 other，不输出工具名）
+_PERF_TOOL_NAMES = {
+    "terminal": frozenset(("Bash", "bash", "shell", "Shell", "PowerShell", "powershell", "cmd",
+                           "Terminal", "execute_command", "run_terminal_cmd")),
+    "file": frozenset(("Read", "read", "Edit", "edit", "Write", "write", "MultiEdit", "NotebookEdit",
+                       "Create", "Delete", "Move", "apply_patch", "str_replace_editor", "view",
+                       "create_file")),
+    "search": frozenset(("Grep", "grep", "Glob", "glob", "LS", "ListDir", "list_dir", "WebSearch",
+                         "WebFetch", "ToolSearch", "search_files", "find_file", "file_search",
+                         "web_search")),
+    "skill": frozenset(("Skill", "skill", "load_skill")),
+}
+
+
+class PerfFailure(Exception):
+    """perf 的机器可读失败（code ∈ 冻结 §1 错误码），由 _perf_cli 映射为退出码 2 的信封。
+    P2 增量：reason 只对新操作的 INVALID_REQUEST 有意义（cursor_invalid／cursor_expired／
+    cursor_scope_mismatch，P2 冻结 §1）；caps/snapshot 恒为 None 且不出现在信封里。"""
+
+    def __init__(self, code, message, reason=None):
+        Exception.__init__(self, message)
+        self.code = code
+        self.message = message
+        self.reason = reason
+
+
+def _perf_fail(code, message, op, reason=None, with_reason=False):
+    """perf 错误信封：单行 JSON 到 stdout + 退出码 2（message 截到 200 字符）。P2 增量：
+    新操作的 INVALID_REQUEST 可带 reason 键（null｜cursor_invalid｜cursor_expired｜
+    cursor_scope_mismatch）；with_reason 不给时形状与 P1 逐字节相同。"""
+    error = {"code": code, "message": str(message)[:200]}
+    if with_reason:
+        error["reason"] = reason
+    print(json.dumps({"v": 1, "ok": False, "op": op, "error": error},
+                     separators=(",", ":"), ensure_ascii=False))
+    return 2
+
+
+def _perf_scrub_message(message, context):
+    """错误信息脱敏（冻结 §1：不含凭据与绝对路径，只报文件名）：把宿主库绝对路径
+    替换为文件名，其余原样（sqlite3 的错误文案本身不带路径，这里兜一层）。"""
+    try:
+        path = workbuddy_db_path() if context.data_host_id == HOST_WORKBUDDY else zcode_db_path()
+        text = str(path)
+        if text and text in message:
+            message = message.replace(text, Path(text).name)
+    except Exception:
+        pass
+    return message
+
+
+def _perf_source_key(context):
+    """不透明源身份（§6）：宿主 + 机器 token + 数据实例（dev:ino）的散列；
+    不含路径、账号、主机名明文；库缺席时退化为 "absent"（调用方随后会按
+    NOT_INSTALLED 失败，不会拿它对外出数）。"""
+    try:
+        path = workbuddy_db_path() if context.data_host_id == HOST_WORKBUDDY else zcode_db_path()
+        st = os.stat(path)
+        ident = "%d:%d" % (st.st_dev, st.st_ino)
+    except OSError:
+        ident = "absent"
+    raw = "%s|%s|%s" % (context.data_host_id, context.machine_id, ident)
+    return "perf-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _perf_nearest_rank(sorted_vals, p, min_n=None):
+    """最近秩分位（§5）：升序列取第 ceil(n·p/100) 个；空样本 → None；min_n 是样本
+    门限（如 TTFT P95 需 ≥100、P90 需 ≥50），不足显式 None——既有 _percentile 对空
+    列表返回 0，不适用于性能域（真实的 0 与「没有」必须分开），另立此实现。"""
+    if not sorted_vals:
+        return None
+    if min_n is not None and len(sorted_vals) < min_n:
+        return None
+    rank = -(-len(sorted_vals) * p // 100)
+    return sorted_vals[rank - 1]
+
+
+def _perf_tool_class(name):
+    """工具名 → 类别（冻结 §1.2 白名单精确匹配）；白名单外（含 mcp__*、Agent、
+    TodoWrite 等）一律 other。只输出类别，不输出工具名。"""
+    for cls in ("terminal", "file", "search", "skill"):
+        if name in _PERF_TOOL_NAMES[cls]:
+            return cls
+    return "other"
+
+
+def _perf_composition(spans, wall):
+    """互斥分桶扫线（冻结 §1.2，纯函数，P2 追踪复用）：span = {"category","start","end"}
+    毫秒，wall = (lo, hi)。同一时刻 ≥2 个活动 → overlap；恰好 1 个 → 该活动的桶
+    （generation/waiting/tool/other）；0 个 → unknown；other 在 P1 恒为 0（留给思考段）。
+    跨度先裁剪到墙钟内再扫线；同一时刻先处理结束再处理开始（§5 Concurrency 口径，
+    首尾相接的两段不产生 overlap）；六桶之和恒等于 hi−lo（hi≤lo 时全 0）。"""
+    lo, hi = int(wall[0]), int(wall[1])
+    out = {"generation": 0, "waiting": 0, "tool": 0, "other": 0, "overlap": 0, "unknown": 0}
+    if hi <= lo:
+        return out
+    marks = {}
+    for sp in spans:
+        start, end = int(sp["start"]), int(sp["end"])
+        if start < lo:
+            start = lo
+        if end > hi:
+            end = hi
+        if end <= start:
+            continue
+        marks.setdefault(start, []).append((sp["category"], 1))
+        marks.setdefault(end, []).append((sp["category"], -1))
+    active = {}
+    prev = lo
+    for t in sorted(marks):
+        if t > prev:
+            n = sum(active.values())
+            if n > 1:
+                out["overlap"] += t - prev
+            elif n == 1:
+                cat = next(iter(active))
+                out[cat if cat in out else "other"] += t - prev
+            else:
+                out["unknown"] += t - prev
+        for cat, delta in marks[t]:
+            active[cat] = active.get(cat, 0) + delta
+            if not active[cat]:
+                del active[cat]
+        prev = t
+    if prev < hi:
+        out["unknown"] += hi - prev
+    return out
+
+
+# ==================== P2 指标纯函数（冻结 §3） ====================
+# 与 src/overlay/05-perf-metrics.js（globalThis.ZUsagePerfMetrics，驼峰命名）同名同语义，
+# 共用 tests/helpers/perf_scenarios.json 的手算期望逐值对账（T09）。全部无 I/O、无全局
+# 状态、不提前四舍五入；「不可用」一律 value=None 并给 reason，真实的 0 单独保留；
+# 非有限数与字符串数字一律不认（isFinite 会把 "1000" 当数，两边都先查类型再认值）。
+
+
+def _perf_metric(value, unit, method, n, accuracy, reason=None):
+    """统一指标形状（冻结 §2.3 <metric>）：缺失显式 None；reason 只在不可用时非 None。"""
+    return {"value": value, "unit": unit, "method": method, "n": n,
+            "accuracy": accuracy, "reason": reason}
+
+
+def _perf_weighted_tps(rows):
+    """加权速度（§5 Weighted TPS）：Σeligible 输出 ×1000 ÷ Σeligible 生成窗口毫秒——绝不
+    平均各条 tps（手算：1000/10s＋1000/2s → 166.666…，不是 300）。rows 是
+    _perf_request_metrics 形状的行：ineligible 行按 ineligible_reason 计数；eligible 行上
+    output_tokens／gen_ms 非有限数时不认（按 non_finite 计排除，不悄悄当 0）。n=0 →
+    不可用（no_samples）；method 恒 derived_token_window（§2.2 history 桶同款钉法）。"""
+    out_sum = ms_sum = n = 0
+    excluded = {}
+    for row in rows:
+        if row.get("eligible") is not True:
+            reason = row.get("ineligible_reason") or "unknown"
+            excluded[reason] = excluded.get(reason, 0) + 1
+            continue
+        out, ms = row.get("output_tokens"), row.get("gen_ms")
+        if not (_is_finite_num(out) and _is_finite_num(ms)):
+            excluded["non_finite"] = excluded.get("non_finite", 0) + 1
+            continue
+        out_sum += out
+        ms_sum += ms
+        n += 1
+    if n and ms_sum > 0:
+        metric = _perf_metric(out_sum * 1000.0 / ms_sum, "tok/s", "derived_token_window", n, "derived")
+    else:
+        metric = _perf_metric(None, "tok/s", "derived_token_window", 0, "unavailable", "no_samples")
+    metric["eligible"] = n
+    metric["total"] = n + sum(excluded.values())
+    metric["excluded_by_reason"] = excluded
+    return metric
+
+
+def _perf_percentiles(sorted_vals, gates=None):
+    """最近秩分位组（冻结 §2.3）：调用方给有序样本，这里不排序、不去重；gates 是
+    {p<基数>: 最小样本数}（缺省 p10/p50≥10、p90≥30、p95≥100、p99≥500），键集即输出键集
+    （p75 这类非常规分位由调用方传 gates）。n 不足门槛 → value=None、
+    insufficient_samples；空样本 → no_samples。非有限数不认（剔除后再计 n，与 JS 镜像
+    同纪律）；unit/method 是通用占位，由调用方按样本族改写。"""
+    if gates is None:
+        gates = {"p10": 10, "p50": 10, "p90": 30, "p95": 100, "p99": 500}
+    vals = [v for v in sorted_vals if _is_finite_num(v)]
+    out = {}
+    for key in gates:
+        value = _perf_nearest_rank(vals, int(key[1:]), gates[key])
+        if value is None:
+            out[key] = _perf_metric(None, None, "unavailable", len(vals), "unavailable",
+                                    "no_samples" if not vals else "insufficient_samples")
+        else:
+            out[key] = _perf_metric(value, None, "derived", len(vals), "derived")
+    return out
+
+
+def _perf_intervals(spans, wall):
+    """区间扫线（冻结 §3）：叶子跨度的活动并集、重叠与互斥分桶。扫线纪律与
+    _perf_composition 一致（同一时刻先处理结束再处理开始，首尾相接不算重叠也不抬
+    峰值——marks 批内按先 −1 后 +1 排序，峰值才与输入顺序无关），但按追踪契约补齐：
+    容器（leaf:false）不进任何量；缺端点/非有限/负值哨兵/反向/整段越出墙钟逐因排除；
+    部分越界裁剪到墙钟并计 clipped。working_ms 是未裁剪原时长之和（§5：可以大于墙钟）；
+    active_ms/overlap_ms 是裁剪后的并集/重叠；concurrency=Σ裁剪时长÷wall；九桶之和恒
+    等于 wall。wall 缺失或 hi≤lo 时不修不猜：区间量全 None、桶全 0、working 照给。"""
+    cats = frozenset(("generation", "waiting", "thinking", "tool", "subagent", "approval", "other"))
+    exclusive = dict.fromkeys(("generation", "waiting", "thinking", "tool", "subagent", "approval",
+                               "other", "overlap", "unknown"), 0)
+    excluded_cov = {}
+    total = len(spans)
+    containers = eligible = clipped = working = 0
+    wall_ms = active_ms = overlap_ms = concurrency = peak = None
+    have_wall = False
+    if wall is not None and _is_finite_num(wall[0]) and _is_finite_num(wall[1]):
+        lo, hi = int(wall[0]), int(wall[1])
+        wall_ms = hi - lo
+        have_wall = hi > lo
+    seen = set()
+    marks = {}
+    clipped_sum = 0
+    for sp in spans:
+        if sp.get("leaf") is False:
+            containers += 1
+            continue
+        sid = sp.get("id")
+        if sid is not None:
+            if sid in seen:   # 同 id 只保留第一条（无论它本身是否有效）
+                excluded_cov["duplicate_id"] = excluded_cov.get("duplicate_id", 0) + 1
+                continue
+            seen.add(sid)
+        start, end = sp.get("start"), sp.get("end")
+        if start is None or end is None:
+            excluded_cov["missing_endpoint"] = excluded_cov.get("missing_endpoint", 0) + 1
+            continue
+        if not (_is_finite_num(start) and _is_finite_num(end)):
+            excluded_cov["non_finite"] = excluded_cov.get("non_finite", 0) + 1
+            continue
+        start, end = int(start), int(end)
+        if start < 0 or end < 0:
+            excluded_cov["negative_span"] = excluded_cov.get("negative_span", 0) + 1
+            continue
+        if end < start:
+            excluded_cov["inverted_span"] = excluded_cov.get("inverted_span", 0) + 1
+            continue
+        if have_wall and (start >= hi or end <= lo):
+            excluded_cov["outside_wall"] = excluded_cov.get("outside_wall", 0) + 1
+            continue
+        eligible += 1
+        working += end - start
+        if have_wall:
+            cs = start if start > lo else lo
+            ce = end if end < hi else hi
+            if cs < ce:   # 零长跨度合法但贡献为 0（与 _perf_composition 的裁剪跳过同款）
+                if cs > start or ce < end:
+                    clipped += 1
+                cat = sp.get("category")
+                marks.setdefault(cs, []).append((cat, 1))
+                marks.setdefault(ce, []).append((cat, -1))
+                clipped_sum += ce - cs
+    if have_wall:
+        active_ms = 0
+        concurrency = 0.0
+        peak = 0
+        active = {}
+        prev = lo
+        for t in sorted(marks):
+            if t > prev:
+                dt = t - prev
+                n = sum(active.values())
+                if n > 1:
+                    exclusive["overlap"] += dt
+                    active_ms += dt
+                elif n == 1:
+                    cat = next(iter(active))
+                    exclusive[cat if cat in cats else "other"] += dt
+                    active_ms += dt
+                else:
+                    exclusive["unknown"] += dt
+            # 同一时刻先处理结束再处理开始（§5）：结束批后先测一次峰值，开始批后再测一次
+            # ——首尾相接的两个时刻状态不并存，峰值与输入顺序无关（变异自检钉住此结构）
+            for cat, delta in marks[t]:
+                if delta < 0:
+                    active[cat] = active.get(cat, 0) + delta
+                    if not active[cat]:
+                        del active[cat]
+            n = sum(active.values())   # 峰值按活跃跨度数（同类并存也计）
+            if n > peak:
+                peak = n
+            for cat, delta in marks[t]:
+                if delta > 0:
+                    active[cat] = active.get(cat, 0) + delta
+                    if not active[cat]:
+                        del active[cat]
+            n = sum(active.values())
+            if n > peak:
+                peak = n
+            prev = t
+        if prev < hi:
+            exclusive["unknown"] += hi - prev
+        overlap_ms = exclusive["overlap"]
+        concurrency = clipped_sum / wall_ms
+    partial = bool(excluded_cov or clipped) or not have_wall
+    return {
+        "wall_ms": wall_ms, "working_ms": working,
+        "active_ms": active_ms, "overlap_ms": overlap_ms,
+        "concurrency": concurrency, "peak_concurrency": peak,
+        "exclusive_ms": exclusive,
+        "coverage": {"eligible": eligible, "total": total, "containers": containers,
+                     "clipped": clipped, "excluded_by_reason": excluded_cov,
+                     "partial": partial, "wall_missing": wall is None},
+    }
+
+
+def _perf_reliability(counts):
+    """终态比例（§5）：分母＝completed＋error＋cancelled；running/unknown 不进分母，
+    进 excluded／excluded_by_reason 单独显示排除量；取消独立成 cancel，不计入失败。
+    分母 0 → 三个比例 None、accuracy unavailable、reason no_known_terminal（「没有已知
+    终态」不冒充 100%）。非有限数或负数不认（当 0）。attempts 恒 None：本宿主
+    attempt_index 恒 0、失败尝试不成行，没有 attempt 证据不造。"""
+    def num(key):
+        v = counts.get(key)
+        return v if _is_finite_num(v) and v >= 0 else 0
+    completed, error, cancelled = num("completed"), num("error"), num("cancelled")
+    running, unknown = num("running"), num("unknown")
+    denom = completed + error + cancelled
+    out = {
+        "denominator": denom,
+        "success": completed / denom if denom else None,
+        "failure": error / denom if denom else None,
+        "cancel": cancelled / denom if denom else None,
+        "excluded": running + unknown,
+        "excluded_by_reason": {"running": running, "unknown": unknown},
+        "attempts": None,
+        "accuracy": "derived" if denom else "unavailable",
+        "reason": None if denom else "no_known_terminal",
+    }
+    return out
+
+
+def _perf_retry_ratio(rows):
+    """重试占比（§5 Retry ratio）：已知重试计数的逻辑请求里 retry_count>0 的占比。
+    retry_count 为 None（列缺席或值为空）是「未知」，不当 0——进 unknown 单独计数，
+    不进 known 分母；非有限数与负数同样不认。known=0 → 不可用（no_samples）；
+    只有真算出了占比才算派生成功（与 _perf_request_metrics 的 r9 先例同款）。"""
+    known = with_retries = unknown = 0
+    for row in rows:
+        rc = row.get("retry_count")
+        if rc is not None and _is_finite_num(rc) and rc >= 0:
+            known += 1
+            if rc > 0:
+                with_retries += 1
+        else:
+            unknown += 1
+    if known:
+        metric = _perf_metric(with_retries / known, "ratio", "derived", known, "derived")
+    else:
+        metric = _perf_metric(None, "ratio", "unavailable", 0, "unavailable", "no_samples")
+    metric["with_retries"] = with_retries
+    metric["known"] = known
+    metric["unknown"] = unknown
+    return metric
+
+
+def _perf_task_throughput(output_tokens, wall_ms, includes_subagents):
+    """任务吞吐（§5 Task throughput）：同范围去重后的总有效输出 ÷ 墙钟——多代理并行时
+    不是模型 TPS，标签写明是否含子代理（includes_subagents 原样带回）。输出缺失或
+    墙钟缺失/≤0 → 不可用，不猜墙钟；只有真算出了值才算派生成功（r9 先例同款）。"""
+    if (output_tokens is not None and _is_finite_num(output_tokens)
+            and _is_finite_num(wall_ms) and wall_ms > 0):
+        metric = _perf_metric(output_tokens * 1000.0 / wall_ms, "tok/s",
+                              "derived_token_window", 1, "derived")
+    else:
+        metric = _perf_metric(None, "tok/s", "unavailable", 0, "unavailable", "no_samples")
+    metric["includes_subagents"] = bool(includes_subagents)
+    return metric
+
+
+def _perf_uses_started_window(row, covers):
+    """是否用 started_at 窗（usage_stats._uses_started_window 的内联镜像，伴随模块
+    缺席时同式可用）：思考前置（reasoning>0）或 Claude 且首块不落章（非 covers）的行，
+    生成窗口前移到请求开始（v540 三态规则）。"""
+    rt = row.get("reasoning_tokens") or 0
+    mid = row.get("model_id")
+    if not ((_is_finite_num(rt) and rt > 0) or hides_reasoning(mid)):
+        return False
+    pid = row.get("provider_id")
+    is_covered = covers.covers(pid, mid) if hasattr(covers, "covers") else (pid in covers)
+    return not is_covered
+
+
+def _perf_request_metrics(row, covers=frozenset()):
+    """一行主请求 → latest_request 字段组（冻结 §1.2，纯函数可直测）。窗口与资格
+    与 v1 记录同口径（_row_gen_ms 单点实现 + 半开界 + output>0 + completed）；
+    ineligible_reason 按冻结优先序取第一个成立的：missing_generation_window →
+    generation_window_out_of_range → no_output → not_completed。ttft 只认 >0（有意
+    比 request_stats 的 ≥0 严）；不可评一律 null 不是 0。method/accuracy 跟随
+    eligible（§1.3 的 r9：有窗口但取消 → 仍 unavailable，method 描述 tps 的来历）。"""
+    status = row.get("status")
+    st, ct = row.get("started_at"), row.get("completed_at")
+    out_tokens = row.get("output_tokens") or 0
+    ttft = row.get("time_to_first_token_ms")
+    if ttft is not None and not _is_finite_num(ttft):
+        ttft = None
+    gen = _row_gen_ms(row, covers)
+    if gen is None:
+        reason = "missing_generation_window"
+    elif not (_TPS_MIN_GEN_MS <= gen < _TPS_MAX_GEN_MS):
+        reason = "generation_window_out_of_range"
+    elif out_tokens <= 0:
+        reason = "no_output"
+    elif status != "completed":
+        reason = "not_completed"
+    else:
+        reason = None
+    eligible = reason is None
+    if gen is None:
+        window_from = None
+    elif _perf_uses_started_window(row, covers):
+        window_from = "start"
+    else:
+        window_from = "first_token"
+    error_type = row.get("error_type") or None   # 空串与 NULL 同作空值
+    if error_type is not None and error_type not in _PERF_ERROR_TYPES:
+        error_type = "unknown"
+    return {
+        "id": row.get("id"),
+        "started_at": st, "completed_at": ct, "status": status,
+        "provider_id": row.get("provider_id"), "model_id": row.get("model_id"),
+        "output_tokens": out_tokens,
+        "ttft_ms": ttft if (ttft is not None and ttft > 0) else None,
+        "e2e_ms": (ct - st) if (st is not None and ct is not None) else None,
+        "gen_ms": gen, "window_from": window_from,
+        "eligible": eligible, "ineligible_reason": reason,
+        "tps": round(out_tokens * 1000.0 / gen, 1) if eligible else None,
+        "method": "derived_token_window" if eligible else "unavailable",
+        "accuracy": "derived" if eligible else "unavailable",
+        "retry_count": row.get("retry_count") or 0,
+        "error_type": error_type,
+    }
+
+
+def _perf_source_bucket(query_source):
+    """可比组的来源桶（冻结 §1.2 trend.group.source）：NULL/main_turn → main，
+    subagent/workflow_child → sub，其余（compact 等辅助源）→ aux。"""
+    if query_source in ("subagent", "workflow_child"):
+        return "sub"
+    if query_source in (None, "", "main_turn"):
+        return "main"
+    return "aux"
+
+
+def _perf_window_pool(scanned, metrics_list, limit, scan_truncated):
+    """请求趋势数据池（V4.1）：跨模型取最近 limit 条 eligible 主请求，旧 → 新。资格
+    与 latest_request／trend 完全同口径（_perf_request_metrics 的 eligible），不按模型
+    过滤；truncated = 扫描范围内 eligible 行数超过 limit，或扫描本身触顶。"""
+    pairs = [(r, m) for r, m in zip(scanned, metrics_list) if m["eligible"]]
+    return pairs[:limit][::-1], (scan_truncated or len(pairs) > limit)
+
+
+def _perf_window_item(row, m):
+    """趋势数据池的单个 item（V4.1，纯函数可直测）：只含计数、epoch 毫秒与身份枚举；
+    行上首字时刻非有限或 ≤0 一律 null（与 ttft 只认 >0 同纪律）。baseline 由调用方按
+    as-of 语义另算后补上。"""
+    ft = row.get("first_token_at")
+    if ft is not None and not (_is_finite_num(ft) and ft > 0):
+        ft = None
+    return {"id": row.get("id"), "at": m["completed_at"], "turn_id": row.get("turn_id"),
+            "provider_id": row.get("provider_id"), "model_id": row.get("model_id"),
+            "window_from": m["window_from"], "tps": m["tps"], "ttft_ms": m["ttft_ms"],
+            "gen_ms": m["gen_ms"], "output_tokens": m["output_tokens"], "e2e_ms": m["e2e_ms"],
+            "first_token_at": ft}
+
+
+def _perf_asof_baseline(at_ms, samples):
+    """单个 item 的 as-of 基线块（V4.1，纯函数可直测）：samples 是同可比组的
+    (completed_at, tps, ttft_ms) 样本，只取 [at − 7 天, at] 窗口内的行——含上界（该
+    请求自己参与），该请求之后才完成的样本绝不参与；门槛与顶层 baseline 一致
+    （tps P50 与 ttft P50 需 ≥10、ttft P90 需 ≥50），不足显式 null，不拿别的组顶替。"""
+    lo = at_ms - 7 * _PERF_DAY_MS
+    tps_vals = sorted(tps for t, tps, _ in samples if lo <= t <= at_ms)
+    ttft_vals = sorted(ttft for t, _, ttft in samples if lo <= t <= at_ms and ttft is not None)
+    return {"n": len(tps_vals),
+            "tps_p50": _perf_nearest_rank(tps_vals, 50, min_n=10),
+            "ttft_p50": _perf_nearest_rank(ttft_vals, 50, min_n=10),
+            "ttft_p90": _perf_nearest_rank(ttft_vals, 90, min_n=50)}
+
+
+def _perf_baseline_group_plan(pairs, max_groups):
+    """as-of 基准的组配额（V4.1，纯函数可直测）：只有最近出现过的 max_groups 个可比组
+    逐组查询（一次 snapshot 至多这么多次基线查询），其余组不查、其 item 的 baseline 全空。
+    pairs = [(组键, item 的 completed_at), ...]（旧 -> 新）。「最近」按该组在窗口内最新一条
+    请求的完成时刻算、新的在前——最新请求所在的组一定在配额内（用户刚切换到的模型拿得到
+    基准），被让出的是早已不再用的组；时刻相同的组按首次出现的先后。返回 {组键: (该组
+    最早 at, 该组最晚 at)}：最早 at - 7 天是查询下界，最晚 at（含）是查询上界，该组任何
+    item 的 as-of 窗口都落在两界之内。"""
+    span = {}
+    for key, at_ms in pairs:
+        lo, hi = span.get(key, (at_ms, at_ms))
+        span[key] = (lo, at_ms if at_ms > hi else hi)
+    newest_first = sorted(span, key=lambda k: span[k][1], reverse=True)   # sorted 稳定：同刻按首次出现序
+    return {k: span[k] for k in newest_first[:max_groups]}
+
+
+def _perf_tables(session):
+    """库内实际存在的表名集合（经 session.read 的 SELECT 探测；PRAGMA 不在 read
+    白名单内，列探测走 _perf_columns 的严格连接）。"""
+    try:
+        return {r["name"] for r in session.read(
+            "select name from sqlite_master where type='table' and name not like 'sqlite_%'")}
+    except sqlite3.Error:
+        return set()
+
+
+def _perf_columns(con, table):
+    """表的实际列名集合（PRAGMA table_info 经严格连接直查，可选列守卫与既有
+    _turn_rows/_error_summary 同款纪律；table 来自探测结果，非外部输入）。"""
+    try:
+        return {r[1] for r in con.execute("PRAGMA table_info(%s)" % (table,)).fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _perf_features(session):
+    """逐特性五态表（冻结 §1.1）：全部按实际探测的表与列（dependencies/running_*/
+    approval_history 还要数行）算出，不写死。running_turn_rows 用「有没有完成时刻
+    为空的轮行」如实探测——请求与轮只有完成才落库，所以事实上是 unsupported；
+    approval_history 同理（历史库的审批状态只有「无」）。"""
+    con = session._con
+    tables = _perf_tables(session)
+    mu = _perf_columns(con, "model_usage") if "model_usage" in tables else set()
+    tu = _perf_columns(con, "tool_usage") if "tool_usage" in tables else set()
+    sc = _perf_columns(con, "session") if "session" in tables else set()
+
+    def has_row(table, cond="1"):
+        try:
+            return bool(session.read("select 1 from %s where %s limit 1" % (table, cond)))
+        except sqlite3.Error:
+            return False
+
+    link_tables = ("session_task_link", "workflow_activity", "dwf_event")
+    features = {
+        "request_window": "supported" if _PERF_REQUEST_WINDOW_COLS <= mu else "unsupported",
+        "request_tps": "supported" if (_PERF_REQUEST_WINDOW_COLS | {"output_tokens"}) <= mu
+        else "unsupported",
+        "ttft": "partial" if "time_to_first_token_ms" in mu else "unsupported",
+        "tool_intervals": "unsupported" if "tool_usage" not in tables
+                          else ("supported" if "completed_at" in tu else "partial"),
+        "agent_tree": "supported" if "parent_id" in sc else "unsupported",
+        "dependencies": "supported" if (set(link_tables) <= tables
+                                        and any(has_row(t) for t in link_tables))
+                        else "unsupported",
+        "retry_events": "partial" if "retry_count" in mu else "unsupported",
+        "error_class": "supported" if "error_type" in mu else "unsupported",
+        "context": "supported" if {"input_tokens", "cache_read_input_tokens",
+                                   "cache_creation_input_tokens"} <= mu else "unsupported",
+        "approval_history": "supported" if ("approval_status" in tu
+                                            and has_row("tool_usage", "approval_status is not null"
+                                                        " and approval_status not in ('', 'none')"))
+                            else "unsupported",
+        "route_identity": "supported" if mu & {"route_id", "route", "base_url", "endpoint_id"}
+                          else "unsupported",
+        "goal_state": "supported" if "session_target" in tables else "unsupported",
+        "running_turn_rows": "supported" if ("turn_usage" in tables
+                                             and has_row("turn_usage", "completed_at is null"))
+                             else "unsupported",
+        "running_tool_rows": "unsupported",
+    }
+    if "tool_usage" in tables:
+        conds = []
+        if "completed_at" in tu:
+            conds.append("completed_at is null")
+        if "status" in tu:
+            conds.append("status = 'running'")
+        if any(has_row("tool_usage", cond) for cond in conds):
+            features["running_tool_rows"] = "supported"
+    return features
+
+
+def _perf_open(context):
+    """严格只读打开（capability gate 拒绝映射为 UNSUPPORTED，不落 INVALID_REQUEST）。"""
+    try:
+        return open_context(context)
+    except ValueError as exc:
+        raise PerfFailure("UNSUPPORTED", str(exc))
+
+
+def _perf_caps(context):
+    """perf caps（冻结 §1.1）：data_read 取 adapter_capabilities 的实际值，features
+    现场探测；ops 列出本宿主支持的 op（P1 不做 WB 的请求级明细，WB 只有 caps）。"""
+    caps = adapter_capabilities(context.data_host_id)
+    session = _perf_open(context)
+    try:
+        features = _perf_features(session)
+    finally:
+        session.close()
+    # P2：ops 如实广告本宿主支持的查询操作（WB 仍只有 caps；快照必需列缺失时 snapshot/查询族降级为 unsupported，由各自 op 的门裁决）
+    ops = ["caps"] if context.data_host_id == HOST_WORKBUDDY else ["caps", "snapshot", "recent"]
+    if context.data_host_id != HOST_WORKBUDDY:
+        ops += ["requests", "history", "trace", "models", "overview", "diagnostics"]
+    return {"v": 1, "ok": True, "op": "caps", "host": context.data_host_id,
+            "source_key": _perf_source_key(context),
+            "capability": {"data_read": caps["data_read"], "features": features},
+            "ops": ops}
+
+
+def _perf_main_condition(is_child):
+    """主请求的 query_source 条件（冻结 §1.2）：父会话 NULL 或 main_turn（NULL 是旧宿主
+    迁移来的历史主请求，语义等同但绝不归并改写）；子会话 NULL、subagent、workflow_child。"""
+    if is_child:
+        return "(query_source is null or query_source in ('subagent', 'workflow_child'))"
+    return "(query_source is null or query_source = 'main_turn')"
+
+
+def _perf_request_columns(mu_cols):
+    """主请求扫描列（可选列按 PRAGMA 探测后加入，缺列由 _perf_request_metrics 的
+    .get 降级：retry_count→0、error_type→null）。"""
+    want = ("id", "turn_id", "query_source", "provider_id", "model_id", "status", "started_at",
+            "first_token_at", "completed_at", "time_to_first_token_ms", "output_tokens",
+            "reasoning_tokens", "retry_count", "error_type")
+    return [c for c in want if c in mu_cols]
+
+
+def _perf_scan_requests(session, session_id, is_child, mu_cols):
+    """有界回看的主请求行：completed_at 降序最多 上限+1 条（多取 1 条只为判定截断），
+    供 latest／trend／顶层 coverage 共用。"""
+    cols = _perf_request_columns(mu_cols)
+    if not cols:
+        return []
+    sql = ("select %s from model_usage where session_id = ? and %s order by completed_at desc"
+           " limit ?" % (", ".join(cols), _perf_main_condition(is_child)))
+    return session.read(sql, (session_id, _PERF_SCAN_LIMIT + 1), limit=_PERF_SCAN_LIMIT + 1)
+
+
+def _perf_turn_block(turn, requests, tools, covers):
+    """轮块（冻结 §1.2 turn）：扫线 composition + 覆盖。该轮请求数与工具数里，缺起止、
+    负值哨兵、end<start、越出轮墙钟的计入 excluded_by_reason（每行只记第一个成立的
+    原因），请求无生成窗口记 missing_generation_window；partial 只在缺端点/负值/反向/
+    越界/轮墙钟缺失时为真，仅「无生成窗口」不置 partial（冻结 §1.3 留给实现钉住的
+    定义）。跨度裁剪到墙钟内再进扫线；六桶之和恒等于墙钟。
+    V4.4 另增轮级统计（只增不改）：req_eligible＝纯请求的有效速度样本数
+    （coverage.eligible 是扫线口径、含工具行，两者语义不同）；speed_output_tokens／
+    speed_gen_ms＝轮均加权速度的分子分母（样本＝_perf_request_metrics 判定的有效
+    请求，资格规则不另立，分子分母同一集合）；total_output_tokens＝全部请求行的
+    输出合计；weighted_tps＝分子÷分母；min_tps／max_tps＝轮内速度波动（V4.4 §12.1
+    只进 Hover，不进主图纵轴）；ttft_p50＝轮内首字中位；models＝已观测请求按
+    provider/model 计数（首次出现序，未知身份显式 null）；preview＝有界逐次预览
+    （_perf_turn_preview，超界走 perf-requests 按需查）。数值缺失一律显式 null。"""
+    st, ct = turn.get("started_at"), turn.get("completed_at")
+    wall_ok = (st is not None and ct is not None and _is_finite_num(st) and _is_finite_num(ct)
+               and st >= 0 and ct >= st)
+    lo, hi = (st, ct) if wall_ok else (0, 0)
+    excluded = {}
+    eligible = 0
+    spans = []
+    req_eligible = 0
+    spd_out = 0
+    spd_gen = 0
+    total_out = 0
+    tps_vals = []
+    ttft_vals = []
+    models = {}
+    preview_rows = []
+
+    def check_span(start, end):
+        if start is None or end is None:
+            return "missing_endpoint"
+        if start < 0 or end < 0:
+            return "negative_span"
+        if end < start:
+            return "inverted_span"
+        if wall_ok and (start >= hi or end <= lo):
+            return "outside_wall"
+        return None
+
+    for row in requests:
+        rst, rft, rct = row.get("started_at"), row.get("first_token_at"), row.get("completed_at")
+        reason = check_span(rst, rct)
+        if reason is not None:
+            excluded[reason] = excluded.get(reason, 0) + 1
+            continue
+        m = _perf_request_metrics(row, covers)
+        # V4.4 轮级统计的观测面（models/total_output/preview）先于资格门：无生成窗口、
+        # 未完成的请求也是真实请求，照常计入分布、总量与逐次预览（速度字段显式 null）
+        out = row.get("output_tokens")
+        if out is not None and _is_finite_num(out) and out >= 0:
+            total_out += out
+        mk = (row.get("provider_id"), row.get("model_id"))
+        if mk not in models:
+            models[mk] = 0
+        models[mk] += 1
+        preview_rows.append({"id": m["id"], "at": m["completed_at"], "status": m["status"],
+                             "provider_id": m["provider_id"], "model_id": m["model_id"],
+                             "tps": m["tps"], "ttft_ms": m["ttft_ms"], "gen_ms": m["gen_ms"],
+                             "output_tokens": m["output_tokens"]})
+        gen = m["gen_ms"]
+        if gen is None:
+            excluded["missing_generation_window"] = excluded.get("missing_generation_window", 0) + 1
+            continue
+        eligible += 1
+        if wall_ok:
+            if rft is not None and rft > rst:   # 等待段只在首字晚于开始时存在
+                spans.append({"category": "waiting", "start": rst, "end": rft})
+            spans.append({"category": "generation", "start": rct - gen, "end": rct})
+        if m["eligible"]:   # 速度统计用 metrics 的资格（含 no_output/not_completed 门），比扫线严
+            req_eligible += 1
+            spd_out += m["output_tokens"]
+            spd_gen += m["gen_ms"]
+            tps_vals.append(m["tps"])
+            if m["ttft_ms"] is not None:
+                ttft_vals.append(m["ttft_ms"])
+    for row in tools:
+        reason = check_span(row.get("started_at"), row.get("completed_at"))
+        if reason is not None:
+            excluded[reason] = excluded.get(reason, 0) + 1
+            continue
+        eligible += 1
+        if wall_ok:
+            spans.append({"category": "tool", "start": row["started_at"], "end": row["completed_at"]})
+    composition = _perf_composition(spans, (st, ct)) if wall_ok else None
+    partial = (not wall_ok) or any(k in excluded for k in
+                                   ("missing_endpoint", "negative_span", "inverted_span",
+                                    "outside_wall"))
+    preview, preview_truncated = _perf_turn_preview(preview_rows)
+    models_sorted = sorted(models.items(), key=lambda kv: (-kv[1], repr(kv[0])))
+    models_out = [{"provider_id": k[0], "model_id": k[1], "n": n} for k, n in models_sorted[:8]]
+    if len(models_sorted) > 8:
+        models_out.append({"provider_id": None, "model_id": "other", "n": sum(n for _, n in models_sorted[8:])})   # 病态多模型有界（R2-P2：32KiB 信封预算）
+    return {"turn_id": turn.get("turn_id"), "started_at": st, "completed_at": ct,
+            "wall_ms": (ct - st) if wall_ok else None, "status": turn.get("status"),
+            "requests": turn.get("model_request_count") or 0,
+            "retries": turn.get("model_retry_count") or 0,
+            "tools": turn.get("tool_call_count") or 0,
+            "tool_errors": turn.get("tool_error_count") or 0,
+            "composition": composition,
+            "coverage": {"eligible": eligible, "excluded_by_reason": excluded, "partial": partial},
+            "req_eligible": req_eligible,
+            "speed_output_tokens": spd_out, "speed_gen_ms": spd_gen,
+            "total_output_tokens": total_out,
+            "weighted_tps": (round(spd_out * 1000.0 / spd_gen, 1) if spd_gen > 0 else None),
+            "min_tps": (min(tps_vals) if tps_vals else None),
+            "max_tps": (max(tps_vals) if tps_vals else None),
+            "ttft_p50": _perf_nearest_rank(sorted(ttft_vals), 50),
+            "models": models_out,
+            "preview": preview, "preview_truncated": preview_truncated}
+
+
+def _perf_turn_preview(rows):
+    """轮内逐次预览（V4.4 §19.1 确定性摘要）：rows 已按 completed_at 升序（调用方的
+    SQL 序）。保留首条、末条、最低速、最高速、模型切换首条（与前一条 provider/model
+    不同的第一条），去重保序；超上限只留靠后的样本（最新状态优先），truncated 如实
+    标记——预览不冒充全量，全量走 perf-requests 按需查询。"""
+    if not rows:
+        return [], False
+    n = len(rows)
+    keep = {0, n - 1}
+    lo_i = hi_i = None
+    for i, r in enumerate(rows):
+        if r.get("tps") is None:
+            continue
+        if lo_i is None or r["tps"] < rows[lo_i]["tps"]:
+            lo_i = i
+        if hi_i is None or r["tps"] > rows[hi_i]["tps"]:
+            hi_i = i
+    if lo_i is not None:
+        keep.add(lo_i)
+        keep.add(hi_i)
+    for i in range(1, n):
+        if (rows[i].get("provider_id"), rows[i].get("model_id")) != (
+                rows[i - 1].get("provider_id"), rows[i - 1].get("model_id")):
+            keep.add(i)
+    if n <= _PERF_TURN_PREVIEW_LIMIT:
+        return list(rows), False   # 行数在预览预算内：全量保留（下钻小轮要看到每个请求点）
+    order = sorted(keep)
+    if len(order) > _PERF_TURN_PREVIEW_LIMIT:
+        order = order[-_PERF_TURN_PREVIEW_LIMIT:]   # 超上限只留靠后的样本（最新状态优先）
+    return [rows[i] for i in order], True   # n 超过预算即如实标记：预览不冒充全量
+
+
+def _perf_bucket_new(from_ms, span_ms):
+    """时间桶累加器（V4.4 §10）：from_ms/until_ms 是 UTC epoch 界（本地日界由调用方
+    按 tz 偏移折算后传入）；requests＝已观测请求数，eligible/out/gen_ms 只累计有效
+    速度样本（资格＝_perf_request_metrics，分子分母同一集合）；models 仅在多模型时
+    输出（单模型是常态，省信封字节）。"""
+    return {"from_ms": from_ms, "until_ms": from_ms + span_ms, "requests": 0, "eligible": 0,
+            "out": 0, "gen_ms": 0, "models": {}}
+
+
+def _perf_bucket_add(bucket, m):
+    bucket["requests"] += 1
+    if m["eligible"]:
+        bucket["eligible"] += 1
+        bucket["out"] += m["output_tokens"]
+        bucket["gen_ms"] += m["gen_ms"]
+    key = (m["provider_id"], m["model_id"])
+    bucket["models"][key] = bucket["models"].get(key, 0) + 1
+
+
+def _perf_bucket_out(bucket, as_of):
+    out = {"from_ms": bucket["from_ms"], "until_ms": bucket["until_ms"],
+           "requests": bucket["requests"], "eligible": bucket["eligible"],
+           "output_tokens": bucket["out"], "gen_ms": bucket["gen_ms"],
+           "weighted_tps": (round(bucket["out"] * 1000.0 / bucket["gen_ms"], 1)
+                            if bucket["gen_ms"] > 0 else None),
+           "ongoing": bucket["until_ms"] > as_of}
+    if len(bucket["models"]) > 1:
+        items = sorted(bucket["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
+        known = 0
+        models_out = []
+        for key, n in items:
+            known += n
+            models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
+        out["models"] = models_out
+        if known < bucket["requests"]:
+            out["models_other_n"] = bucket["requests"] - known
+    return out
+
+
+def _perf_session_buckets(session, session_id, is_child, mu_cols, covers, as_of, tz_offset_min):
+    """会话作用域的时间桶（V4.4 §10）：近 30 个自然日的日桶＋今天本地 00:00 起的
+    小时桶。归属＝(completed_at + tz偏移) 整除——固定偏移口径，夏令时切换日的 23/25
+    小时与重复本地小时按 §10.1 的降级口径声明（UI 侧说明），不做历史时区日历；
+    速度样本与资格同 _perf_request_metrics（规则不另立）；空桶不输出（渲染端按时间
+    轴补位、断线不补零）；行扫描上限 _PERF_BUCKET_SCAN_MAX，触顶 truncated。"""
+    cols = _perf_request_columns(mu_cols)
+    if not cols:
+        return {"hours": [], "days": [], "truncated": False}
+    lo = as_of - _PERF_BUCKET_DAYS * _PERF_DAY_MS
+    sql = ("select %s from model_usage where session_id = ? and completed_at is not null"
+           " and completed_at >= ? and %s order by completed_at limit ?"
+           % (", ".join(cols), _perf_main_condition(is_child)))
+    rows = session.read(sql, (session_id, lo, _PERF_BUCKET_SCAN_MAX + 1),
+                        limit=_PERF_BUCKET_SCAN_MAX + 1)
+    truncated = len(rows) > _PERF_BUCKET_SCAN_MAX
+    rows = rows[:_PERF_BUCKET_SCAN_MAX]
+    tz = tz_offset_min * 60000
+    day0 = (as_of + tz) // _PERF_DAY_MS * _PERF_DAY_MS - tz      # 本地今天 00:00（epoch）
+    days0 = day0 - (_PERF_BUCKET_DAYS - 1) * _PERF_DAY_MS
+    hmap, dmap = {}, {}
+    for row in rows:
+        ct = row.get("completed_at")
+        if not (_is_finite_num(ct) and ct >= 0):
+            continue
+        m = _perf_request_metrics(row, covers)
+        local_ct = int(ct) + tz
+        if local_ct >= day0:
+            hk = local_ct // 3600000
+            b = hmap.get(hk)
+            if b is None:
+                b = hmap[hk] = _perf_bucket_new(hk * 3600000 - tz, 3600000)
+            _perf_bucket_add(b, m)
+        dk = local_ct // _PERF_DAY_MS
+        b = dmap.get(dk)
+        if b is None:
+            b = dmap[dk] = _perf_bucket_new(dk * _PERF_DAY_MS - tz, _PERF_DAY_MS)
+        _perf_bucket_add(b, m)
+    hours = [_perf_bucket_out(b, as_of) for _, b in sorted(hmap.items()) if b["from_ms"] >= day0]
+    days = [_perf_bucket_out(b, as_of) for _, b in sorted(dmap.items()) if b["from_ms"] >= days0]
+    return {"hours": hours, "days": days, "truncated": truncated}
+
+
+def _perf_snapshot_prologue(context, session_id):
+    """snapshot／recent 共用的打开与扫线段（冻结 §1.2 前半）：严格 reader、必需列门、
+    父子会话判定、first-token 覆盖规则、500 行扫线、顶层 coverage 与最近终态主请求。
+    返回 dict（session/con/as_of/tables/mu_cols/is_child/covers/scanned/metrics_list/
+    coverage/latest/latest_m）；调用方负责 session.close()。"""
+    session = _perf_open(context)
+    con = session._con
+    as_of = int(time.time() * 1000)
+    tables = _perf_tables(session)
+    mu_cols = _perf_columns(con, "model_usage")
+    missing_window = (_PERF_REQUEST_WINDOW_COLS | _PERF_SNAPSHOT_COLS) - mu_cols
+    if missing_window:   # 缺表或缺列：明确不支持（与 caps 的 request_window 同门），不出半份数据
+        session.close()
+        raise PerfFailure("UNSUPPORTED", "model_usage lacks columns required by snapshot: %s"
+                          % ", ".join(sorted(missing_window)))
+    sess_cols = _perf_columns(con, "session")
+    parent_id = None
+    if "session" in tables and "parent_id" in sess_cols:
+        rows = session.read("select parent_id from session where id = ?", (session_id,))
+        parent_id = rows[0]["parent_id"] if rows else None
+    is_child = parent_id is not None
+    covers = frozenset()
+    if _query_first_token_cover_rules is not None:
+        try:
+            covers = _provider_first_token_cover_rules(con)
+        except sqlite3.Error:
+            covers = frozenset()
+    scanned = _perf_scan_requests(session, session_id, is_child, mu_cols)
+    truncated = len(scanned) > _PERF_SCAN_LIMIT
+    scanned = scanned[:_PERF_SCAN_LIMIT]
+    metrics_list = [_perf_request_metrics(r, covers) for r in scanned]
+
+    # 顶层 coverage：total=为趋势与最近请求扫描的行数；partial 只看数据损坏
+    # （缺端点/负值/反向），普通资格排除（无窗口/无输出/未完成）不算 partial
+    eligible_n = 0
+    excluded = {}
+    partial = False
+    times = []
+    for row, m in zip(scanned, metrics_list):
+        ct, st_ = row.get("completed_at"), row.get("started_at")
+        if ct is not None and _is_finite_num(ct) and ct >= 0:
+            times.append(ct)
+        if m["ineligible_reason"] is not None:
+            excluded[m["ineligible_reason"]] = excluded.get(m["ineligible_reason"], 0) + 1
+        else:
+            eligible_n += 1
+        if ((ct is None and row.get("status") in _PERF_TERMINAL_STATUS)
+                or (ct is not None and not (_is_finite_num(ct) and ct >= 0))
+                or (st_ is not None and not (_is_finite_num(st_) and st_ >= 0))):
+            partial = True
+    coverage = {"eligible": eligible_n, "total": len(scanned), "excluded_by_reason": excluded,
+                "from_ms": min(times) if times else None,
+                "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": truncated}
+
+    # 最近终态主请求（completed/error/cancelled 都算，completed_at 降序取 1）
+    latest = latest_m = None
+    for row, m in zip(scanned, metrics_list):
+        if row.get("completed_at") is None or row.get("status") not in _PERF_TERMINAL_STATUS:
+            continue
+        latest, latest_m = row, m
+        break
+    return {"session": session, "con": con, "as_of": as_of, "tables": tables,
+            "mu_cols": mu_cols, "is_child": is_child, "covers": covers,
+            "scanned": scanned, "metrics_list": metrics_list, "coverage": coverage,
+            "latest": latest, "latest_m": latest_m}
+
+
+def _perf_session_counts(session, session_id, is_child):
+    """会话计数（snapshot/recent 共用）：主请求总数与已终态主轮数（按主请求的
+    distinct turn_id 数，进行中的请求不成行，completed_at 为空的坏行不算终态轮）。"""
+    req_count = turn_count = 0
+    try:
+        req_count = session.read("select count(*) as n from model_usage where session_id = ?"
+                                 " and %s" % _perf_main_condition(is_child),
+                                 (session_id,))[0]["n"]
+        turn_count = session.read(
+            "select count(distinct turn_id) as n from model_usage where session_id = ?"
+            " and turn_id is not null and completed_at is not null and status != 'running'"
+            " and %s" % _perf_main_condition(is_child), (session_id,))[0]["n"]
+    except sqlite3.Error:
+        pass
+    return req_count, turn_count
+
+
+def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_cols):
+    """snapshot／recent 共用的轮次段：最近完成轮块 + 最近 ≤10 个完成轮池。
+    每轮独立预算（§F02）：窗口函数按 turn_id 分区取每轮升序前 1000（SQLite <3.25
+    回退有界逐轮），超大轮次不再挤占其它轮次；截断用宿主真实数量如实披露
+    （reqs_truncated/tools_truncated）。返回 (turn, turns)。"""
+    # 最近终态轮：turn_usage 里 completed_at 非空的最近一条（请求与轮都是完成才落库）
+    turn = None
+    turns = []
+    if "turn_usage" in tables:
+        tu_cols = _perf_columns(con, "turn_usage")
+        want = ("turn_id", "status", "started_at", "completed_at", "model_request_count",
+                "model_retry_count", "tool_call_count", "tool_error_count")
+        tcols = [c for c in want if c in tu_cols]
+        if {"turn_id", "started_at", "completed_at"} <= set(tcols):
+
+            blocks = {}
+
+            def turn_block(turn_row):
+                # 一个轮行 → 轮块：请求与工具各 ≤1000 行（每轮独立预算），时间归因公式与
+                # 顶层 turn 完全一致；同一轮只算一次（顶层 turn 那一轮在耗时构成池里复用，
+                # 不重复查询）。截断披露只认探测（R2-P3 注释对齐）：读满预算仍不够＝截断。
+                if turn_row["turn_id"] in blocks:
+                    return blocks[turn_row["turn_id"]]
+                # G03：读满预算+1 行作截断证据（第 1001 行只作探测，不入统计）；
+                # 宿主计数不参与判定（可能含主条件外行，R1-P2 契约禁止据此虚报）。
+                reqs_all = session.read(
+                    "select %s from model_usage where session_id = ? and turn_id = ? and %s"
+                    " order by completed_at, rowid limit 1001"
+                    % (", ".join(_perf_request_columns(mu_cols)),
+                       _perf_main_condition(is_child)), (session_id, turn_row["turn_id"]))
+                req_trunc = len(reqs_all) > 1000
+                reqs = reqs_all[:1000]
+                tool_all = []
+                if "tool_usage" in tables:
+                    tt_cols = _perf_columns(con, "tool_usage")
+                    want_t = ("tool_name", "status", "started_at", "completed_at")
+                    tt_sel = [c for c in want_t if c in tt_cols]
+                    if {"tool_name", "started_at", "completed_at"} <= set(tt_sel):
+                        tool_all = session.read(
+                            "select %s from tool_usage where session_id = ? and turn_id = ?"
+                            " order by started_at, rowid limit 1001" % ", ".join(tt_sel),
+                            (session_id, turn_row["turn_id"]))
+                tool_trunc = len(tool_all) > 1000
+                tool_rows = tool_all[:1000]
+                blk = _perf_turn_block(turn_row, reqs, tool_rows, covers)
+                # 截断只认探测（G03，R1 终审对齐）：读满 1001 必触发探测；读不满预算时宿主
+                # 计数可能含主条件外行（R1-P2 契约）——不虚报，与池化路径同口径。
+                blk["reqs_truncated"] = bool(req_trunc)
+                blk["tools_truncated"] = bool(tool_trunc)
+                blocks[turn_row["turn_id"]] = blk
+                return blocks[turn_row["turn_id"]]
+
+            trows = session.read("select %s from turn_usage where session_id = ? and"
+                                 " completed_at is not null order by completed_at desc"
+                                 " limit %d" % (", ".join(tcols), _PERF_TURN_POOL_LIMIT),
+                                 (session_id,))
+            if trows:
+                turn = turn_block(dict(trows[0]))
+            # 轮次池（V4.1 耗时构成池 → V4.4 轮次趋势）：最近 ≤10 个已完成轮（旧 → 新），
+            # 直接从 turn_usage 取——不再从请求池反推（一轮多次请求时反推只覆盖少数轮，
+            # 撑不起「最近 10 轮」的主图）；只给有完成轮行的轮（进行中或旧库不出块）。
+            # WP03 N+1 批量化：明细原来每轮 2 查（10 轮 ≈20 查），收敛为请求/工具各一次
+            # 批量 IN 查询＋Python 分组；组内仍取升序前 1000（与原每轮 limit 1000 同语义），
+            # 全局上限 ≤10×1000 行有界；资格规则与互斥归因不变（仍走 _perf_turn_block）。
+            pool_ids = [r["turn_id"] for r in trows]
+            pool_reqs = {}
+            pool_tools = {}
+            req_probe = {}     # N+1 截断探测（G03）：该轮读到过预算+1 的行
+            tool_probe = {}
+            # 每轮独立预算（§F02）：窗口函数按 turn_id 分区编号，每轮只取升序前 1000——
+            # 一个超大轮次不再挤占其它轮次（旧的全局 LIMIT cap=轮数×1000 会被单轮吃光）。
+            # 排序键 completed_at + rowid（同刻稳定）；G03 截断探测读第 1001 行（只作
+            # 证据不入统计）；SQLite < 3.25（无窗口函数）回退有界逐轮查询（每轮各自
+            # limit 1001，同样带探测）。
+            if pool_ids:
+                ph = ", ".join("?" * len(pool_ids))
+                if _perf_sqlite_window_ok():
+                    pool_req_rows = session.read(
+                        "select %s, __rn from (select %s, rowid as __rid, row_number() over"
+                        " (partition by turn_id order by completed_at, rowid) as __rn"
+                        " from model_usage where session_id = ? and turn_id in (%s) and %s)"
+                        " where __rn <= 1001 order by completed_at, __rid"
+                        % (", ".join(_perf_request_columns(mu_cols)),
+                           ", ".join(_perf_request_columns(mu_cols)), ph,
+                           _perf_main_condition(is_child)),
+                        (session_id,) + tuple(pool_ids))
+                    for r in pool_req_rows:
+                        if r["__rn"] <= 1000:
+                            pool_reqs.setdefault(r["turn_id"], []).append(r)
+                        else:
+                            req_probe[r["turn_id"]] = True   # 第 1001 行：截断证据，不入统计
+                else:
+                    for tid in pool_ids:
+                        batch = session.read(
+                            "select %s from model_usage where session_id = ? and turn_id = ? and %s"
+                            " order by completed_at, rowid limit 1001"
+                            % (", ".join(_perf_request_columns(mu_cols)),
+                               _perf_main_condition(is_child)), (session_id, tid))
+                        for r in batch[:1000]:
+                            pool_reqs.setdefault(r["turn_id"], []).append(r)
+                        if len(batch) > 1000:
+                            req_probe[tid] = True
+                if "tool_usage" in tables:
+                    tt_cols_b = _perf_columns(con, "tool_usage")
+                    want_tb = ("turn_id", "tool_name", "status", "started_at", "completed_at")
+                    tt_sel_b = [c for c in want_tb if c in tt_cols_b]
+                    if {"tool_name", "started_at", "completed_at"} <= set(tt_sel_b):
+                        if _perf_sqlite_window_ok():
+                            pool_tool_rows = session.read(
+                                "select %s, __rn from (select %s, rowid as __rid, row_number() over"
+                                " (partition by turn_id order by started_at, rowid) as __rn"
+                                " from tool_usage where session_id = ? and turn_id in (%s))"
+                                " where __rn <= 1001 order by started_at, __rid"
+                                % (", ".join(tt_sel_b), ", ".join(tt_sel_b), ph),
+                                (session_id,) + tuple(pool_ids))
+                            for r in pool_tool_rows:
+                                if r["__rn"] <= 1000:
+                                    pool_tools.setdefault(r["turn_id"], []).append(r)
+                                else:
+                                    tool_probe[r["turn_id"]] = True   # 第 1001 行：截断证据
+                        else:
+                            for tid in pool_ids:
+                                batch = session.read(
+                                    "select %s from tool_usage where session_id = ? and turn_id = ?"
+                                    " order by started_at, rowid limit 1001" % ", ".join(tt_sel_b),
+                                    (session_id, tid))
+                                for r in batch[:1000]:
+                                    pool_tools.setdefault(r["turn_id"], []).append(r)
+                                if len(batch) > 1000:
+                                    tool_probe[tid] = True
+
+            def turn_block_fast(turn_row):
+                tid = turn_row["turn_id"]
+                if tid in blocks:
+                    return blocks[tid]
+                # 三类截断分立（G03）：请求扫描截断（聚合口径）/工具扫描截断（归因口径）/
+                # 预览截断（展示口径）互不混用；N+1 探测行只作证据，宿主计数仅辅助对账
+                blk = _perf_turn_block(turn_row, pool_reqs.get(tid, []),
+                                       pool_tools.get(tid, []), covers)
+                blk["reqs_truncated"] = bool(req_probe.get(tid))
+                blk["tools_truncated"] = bool(tool_probe.get(tid))
+                blocks[tid] = blk
+                return blk
+
+            turns = [turn_block_fast(dict(r)) for r in reversed(trows)]
+    return turn, turns
+
+
+def _perf_snapshot(context, session_id, tz_offset_min=0):
+    """perf snapshot（冻结 §1.2，整份输出有界且 ≤32KiB）：最近终态主请求、同可比组
+    趋势（≤12 条）、最近终态轮的扫线构成、近 7 天全库基线（≤2 万样本）、近 7 天工具
+    类别 P50 与会话计数。V4.1 另增两个只增不改的块：requests（跨模型趋势数据池，
+    每条带 as-of 基线）与 turns（最近完成轮池）；V4.4 再增 buckets（会话作用域的
+    近 30 天日桶＋今天小时桶，tz_offset_min 是渲染端本地时区偏移分钟）与轮级统计
+    （req_eligible/weighted_tps/min_max/ttft_p50/models/preview，见 _perf_turn_block）。
+    数值缺失一律显式 null。打开与扫线段与 recent 共用 _perf_snapshot_prologue。"""
+    if context.data_host_id == HOST_WORKBUDDY:
+        # P1 不做 WB 的请求级明细（冻结 §1.1）：fail-closed 明确「不支持」，不冒充数据。
+        raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf snapshot yet")
+    p = _perf_snapshot_prologue(context, session_id)
+    session = p["session"]
+    try:
+        con = p["con"]
+        as_of = p["as_of"]
+        tables = p["tables"]
+        mu_cols = p["mu_cols"]
+        is_child = p["is_child"]
+        covers = p["covers"]
+        scanned = p["scanned"]
+        metrics_list = p["metrics_list"]
+        coverage = p["coverage"]
+        latest = p["latest"]
+        latest_m = p["latest_m"]
+        truncated = coverage["truncated"]
+
+        # 趋势与基线共用「基准请求」：latest 可评就是它，否则取最近一条可评主请求
+        def group_of(row, m):
+            return (row.get("provider_id"), row.get("model_id"), m["window_from"],
+                    _perf_source_bucket(row.get("query_source")))
+
+        baseline_row = None
+        if latest is not None and latest_m["eligible"]:
+            baseline_row = latest
+        else:
+            for row, m in zip(scanned, metrics_list):
+                if m["eligible"]:
+                    baseline_row = row
+                    break
+        # 基线样本的会话条件（顶层基线与 V4.1 逐条 as-of 基线共用）：全部本地会话，
+        # 父子会话各自的来源条件都认，同一 join 与同一批列
+        cond = ("((s.parent_id is null and (m.query_source is null or"
+                " m.query_source = 'main_turn')) or (s.parent_id is not null and"
+                " (m.query_source is null or m.query_source in ('subagent',"
+                " 'workflow_child'))))")
+        trend = None
+        baseline = {"window_days": 7, "n": 0, "truncated": False,
+                    "ttft_ms": {"p50": None, "p90": None, "n": 0},
+                    "tps": {"p50": None, "n": 0}}
+        if baseline_row is not None:
+            key = group_of(baseline_row, _perf_request_metrics(baseline_row, covers))
+            same = [(r, m) for r, m in zip(scanned, metrics_list)
+                    if m["eligible"] and group_of(r, m) == key]
+            recent = same[:12]
+            trend = {"n": len(recent), "comparable": len(recent) >= 2,
+                     "group": {"provider_id": key[0], "model_id": key[1],
+                               "window_from": key[2], "source": key[3]},
+                     # 总控补充：HUD 主值的三项伴随指标跟着样本走（同一条请求），
+                     # latest_request 不可评时也能取到「最近一次有效请求」的伴随值
+                     "samples": [{"id": r["id"], "at": r["completed_at"], "tps": m["tps"],
+                                  "ttft_ms": m["ttft_ms"], "gen_ms": m["gen_ms"],
+                                  "output_tokens": m["output_tokens"]}
+                                 for r, m in reversed(recent)]}
+            # 基线：同可比组、近 7 天、全部本地会话（条件见上面的 cond）
+            sql = ("select m.id, m.query_source, m.provider_id, m.model_id, m.status, m.started_at,"
+                   " m.first_token_at, m.completed_at, m.time_to_first_token_ms, m.output_tokens,"
+                   " m.reasoning_tokens from model_usage m join session s on s.id = m.session_id"
+                   " where m.completed_at >= ? and m.completed_at < ? and m.provider_id = ?"
+                   " and m.model_id = ? and %s order by m.completed_at desc limit ?" % cond)
+            try:
+                brows = session.read(sql, (as_of - 7 * _PERF_DAY_MS, as_of, key[0], key[1],
+                                           _PERF_BASELINE_MAX + 1),
+                                     limit=_PERF_BASELINE_MAX + 1)
+            except sqlite3.Error:
+                brows = []
+            btruncated = len(brows) > _PERF_BASELINE_MAX
+            tps_vals, ttft_vals = [], []
+            for r in brows[:_PERF_BASELINE_MAX]:
+                m = _perf_request_metrics(r, covers)
+                if not m["eligible"] or group_of(r, m) != key:
+                    continue
+                tps_vals.append(m["tps"])
+                if m["ttft_ms"] is not None:
+                    ttft_vals.append(m["ttft_ms"])
+            baseline = {"window_days": 7, "n": len(tps_vals), "truncated": btruncated,
+                        "ttft_ms": {"p50": _perf_nearest_rank(sorted(ttft_vals), 50, min_n=10),
+                                    "p90": _perf_nearest_rank(sorted(ttft_vals), 90, min_n=50),
+                                    "n": len(ttft_vals)},
+                        "tps": {"p50": _perf_nearest_rank(sorted(tps_vals), 50, min_n=10),
+                                "n": len(tps_vals)}}
+
+        # 请求趋势数据池（V4.1 解耦）：跨模型的最近 ≤10 条有效主请求（旧 → 新），切换
+        # 模型不再清空趋势图；每条带一份 as-of 基线——可比组与顶层同键，样本也是同一道
+        # 查询（全部本地会话、父子各自的来源条件），只是上界改成该请求自己的 completed_at
+        #（含上界），其后完成的样本绝不参与；组配额 ≤4，超额组全空不顶替
+        pool, pool_truncated = _perf_window_pool(scanned, metrics_list, _PERF_WINDOW_LIMIT, truncated)
+        items = [_perf_window_item(r, m) for r, m in pool]
+        plan = _perf_baseline_group_plan([(group_of(r, m), m["completed_at"]) for r, m in pool],
+                                         _PERF_BASELINE_GROUPS_MAX)
+        pool_sql = ("select m.id, m.query_source, m.provider_id, m.model_id, m.status, m.started_at,"
+                    " m.first_token_at, m.completed_at, m.time_to_first_token_ms, m.output_tokens,"
+                    " m.reasoning_tokens from model_usage m join session s on s.id = m.session_id"
+                    " where m.completed_at >= ? and m.completed_at <= ? and m.provider_id = ?"
+                    " and m.model_id = ? and %s order by m.completed_at desc limit ?" % cond)
+        samples_by_key = {}
+        for key, (lo_at, hi_at) in plan.items():
+            try:
+                brows = session.read(pool_sql, (lo_at - 7 * _PERF_DAY_MS, hi_at, key[0], key[1],
+                                                _PERF_BASELINE_MAX + 1), limit=_PERF_BASELINE_MAX + 1)
+            except sqlite3.Error:
+                brows = []
+            samples = []
+            for r in reversed(brows[:_PERF_BASELINE_MAX]):
+                m = _perf_request_metrics(r, covers)
+                if not m["eligible"] or group_of(r, m) != key:
+                    continue
+                samples.append((r["completed_at"], m["tps"], m["ttft_ms"]))
+            samples_by_key[key] = samples
+        for it, key in zip(items, [group_of(r, m) for r, m in pool]):
+            it["baseline"] = (_perf_asof_baseline(it["at"], samples_by_key[key])
+                              if key in samples_by_key else
+                              {"n": 0, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
+        requests = {"limit": _PERF_WINDOW_LIMIT, "n": len(items), "truncated": pool_truncated,
+                    "items": items}
+
+        # 最近终态轮 + 轮池：与 recent 共用（_perf_turns_section，每轮独立预算）
+        turn, turns = _perf_turns_section(session, con, tables, session_id, is_child,
+                                          covers, mu_cols)
+
+        # 近 7 天同宿主已完成工具的墙钟按类别 P50（n≥10 才出数；负值哨兵/缺端点/反向不入样本）
+        tools = {cls: {"n": 0, "p50_ms": None} for cls in _PERF_TOOL_CLASSES}
+        if "tool_usage" in tables:
+            tt_cols = _perf_columns(con, "tool_usage")
+            if {"tool_name", "started_at", "completed_at"} <= tt_cols:
+                try:
+                    all_tools = session.read(
+                        "select tool_name, started_at, completed_at from tool_usage"
+                        " where completed_at >= ? and completed_at < ? order by completed_at",
+                        (as_of - 7 * _PERF_DAY_MS, as_of), limit=_PERF_TOOLS_MAX)
+                except sqlite3.Error:
+                    all_tools = []
+                vals = {cls: [] for cls in _PERF_TOOL_CLASSES}
+                for r in all_tools:
+                    tst, tct = r["started_at"], r["completed_at"]
+                    if tst is None or tct is None or tst < 0 or tct < 0 or tct < tst:
+                        continue
+                    vals[_perf_tool_class(r["tool_name"] or "")].append(tct - tst)
+                for cls in _PERF_TOOL_CLASSES:
+                    tools[cls] = {"n": len(vals[cls]),
+                                  "p50_ms": _perf_nearest_rank(sorted(vals[cls]), 50, min_n=10)}
+
+        req_count, turn_count = _perf_session_counts(session, session_id, is_child)
+
+        # 时间桶（V4.4 §10）：会话作用域的近 30 天日桶＋今天小时桶（固定偏移口径）
+        buckets = _perf_session_buckets(session, session_id, is_child, mu_cols, covers,
+                                        as_of, tz_offset_min)
+
+        return {"v": 1, "ok": True, "op": "snapshot", "source_key": _perf_source_key(context),
+                "as_of_ms": as_of,
+                "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
+                               "features": _perf_features(session)},
+                "coverage": coverage,
+                "data": {"session_id": session_id, "is_child": is_child,
+                         "latest_request": latest_m, "trend": trend, "turn": turn,
+                         "baseline": baseline, "tools": tools,
+                         "buckets": buckets,
+                         "session": {"requests": req_count, "turns": turn_count},
+                         "requests": requests, "turns": turns}}
+    finally:
+        session.close()
+
+
+def _perf_recent(context, session_id, tz_offset_min=0):
+    """perf recent（§F07 HUD 轻量投影）：只算默认 HUD「最近」档真正要画的东西——最近终态
+    主请求、最近完成轮块、轮池（每轮独立预算）、会话计数、coverage 与数据身份。明确不算：
+    全库 7 天基线、逐请求 as-of 基线、7 天工具类别 P50、旧会话时间桶（今天/7天/30天由
+    perf overview 负责）。打开与扫线段、轮次段、计数与 snapshot 共用同一实现（一处口径）；
+    完整 perf snapshot 原样保留（协议不变），供其它消费者与旧域回退。data.profile="recent"
+    让渲染端能确认自己拿到的是轻量投影。"""
+    if context.data_host_id == HOST_WORKBUDDY:
+        raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf recent yet")
+    p = _perf_snapshot_prologue(context, session_id)
+    session = p["session"]
+    try:
+        turn, turns = _perf_turns_section(session, p["con"], p["tables"], session_id,
+                                          p["is_child"], p["covers"], p["mu_cols"])
+        req_count, turn_count = _perf_session_counts(session, session_id, p["is_child"])
+        return {"v": 1, "ok": True, "op": "recent", "source_key": _perf_source_key(context),
+                "as_of_ms": p["as_of"],
+                "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
+                               "features": _perf_features(session)},
+                "coverage": p["coverage"],
+                "data": {"session_id": session_id, "is_child": p["is_child"],
+                         "latest_request": p["latest_m"], "turn": turn,
+                         "session": {"requests": req_count, "turns": turn_count},
+                         "turns": turns, "profile": "recent"}}
+    finally:
+        session.close()
+
+
+
+# ---------- P2 查询操作（requests／history／trace／models，P2 冻结 §1–§5）----------
+# 与 P1 的 caps/snapshot 共用严格 reader、_perf_request_metrics 口径与错误信封；增量只有：
+# 分页游标（§4）、本地日聚合、可比组聚合、跨度列表，以及逐层白名单的选项解析。全部只读、
+# 参数绑定、有界；缺必需列 UNSUPPORTED，可选列按 _perf_columns 探测降级为 null；绝不回落
+# 普通连接。caps/snapshot 的既有输出与错误形状一个字节不动（reason 键只出现在新操作上）。
+_PERF_QUERY_OPS = ("requests", "history", "trace", "models", "overview", "diagnostics")
+# 四个新操作共用的 model_usage 必需列（P2 冻结 §5）；缺任一列 → UNSUPPORTED，不出半份数据
+_PERF_OP_REQUIRED_COLS = frozenset(("started_at", "completed_at", "first_token_at",
+                                    "model_id", "reasoning_tokens"))
+_PERF_SCOPE_KINDS = ("session", "turn", "project", "all")
+_PERF_TURN_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,160}$")   # 轮 id 与 project_id 同一字符集
+_PERF_QUERY_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_PERF_SOURCES = ("main", "sub", "aux")
+_PERF_FILTER_STATUSES = ("completed", "error", "cancelled")
+_PERF_HIST_SCAN_MAX = 20000       # history/models 的有界回看（触顶 coverage.truncated）
+_PERF_TRACE_SCAN_MAX = 20000      # trace 每张表的有界扫描（单页跨度另受 limit ≤1000 钳制）
+_PERF_GROUPS_MAX = 64             # models 的可比组上限（超出只留排序后的前 64 组）
+_PERF_CURSOR_TTL_MS = 30 * 60 * 1000   # 游标年龄上限（§4）
+_PERF_CURSOR_FUTURE_MS = 5 * 60 * 1000   # 游标签发时刻允许的时钟偏差上界（A08 F4：客户端改大 at 绕不过期——rev 仍兜数据变更，此处只堵年龄绕过）
+_PERF_TZ_RANGE = 840
+_PERF_BUSY_TIMEOUT_MS = 5000      # 忙锁预算：短锁先等 5 秒，_perf_cli 对忙锁再整体重试一次
+
+
+def _perf_sqlite_window_ok():
+    """轮池每轮独立预算用窗口函数（ROW_NUMBER OVER，SQLite ≥3.25）；旧版回退有界逐轮。"""
+    try:
+        return tuple(int(x) for x in sqlite3.sqlite_version.split(".")) >= (3, 25, 0)
+    except (ValueError, AttributeError):
+        return False
+
+
+def _perf_int_arg(value, name, lo=None, hi=None):
+    """整型选项（bool 与非 int 一律拒）；lo/hi 给定时钳制（冻结 §1：limit／tz_offset_min
+    钳制不报错），越出 SQLite INTEGER 范围先拒（OverflowError 不许裸穿 JSON 契约）。"""
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise PerfFailure("INVALID_REQUEST", "%s must be an integer" % name)
+    if value < -(1 << 63) or value > (1 << 63) - 1:
+        raise PerfFailure("INVALID_REQUEST", "%s exceeds SQLite INTEGER range" % name)
+    if lo is not None and value < lo:
+        value = lo
+    if hi is not None and value > hi:
+        value = hi
+    return value
+
+
+def _perf_reject_unknown(obj, allowed, where):
+    """逐层白名单（冻结 §1：任何一层出现未知键一律 INVALID_REQUEST，与 P1 同样 fail-closed）。"""
+    unknown = sorted(set(obj) - set(allowed))
+    if unknown:
+        raise PerfFailure("INVALID_REQUEST", "unknown %s key: %s" % (where, ", ".join(unknown)))
+
+
+def _perf_parse_query(body, op):
+    """新操作的选项解析（P2 冻结 §1）：scope 按 kind 查 id（缺 id、多带不相干的 id 都拒）；
+    filter.models 是 [provider_id, model_id] 对（每分量 ≤200 字符）、sources/status/
+    tool_classes 是白名单枚举；window 半开、两键都给时必须 since < until；query_id 白名单
+    字符 ≤64。返回规范化 dict（缺省显式），后续操作只认这里出来的形状。"""
+    allowed = ("schema_version", "scope", "filter", "window", "limit",
+               "cursor", "tz_offset_min", "query_id")
+    if op == "trace":
+        # P3 冻结 §2：include_kpi 只在 trace 上提供；其它操作照旧拒未知键（fail-closed）
+        allowed += ("include_kpi",)
+    if op == "overview":
+        # V4.4.1 §11：granularity/days 只在 overview 上提供（HUD 时间轴专用投影）
+        allowed += ("granularity", "days")
+    _perf_reject_unknown(body, allowed, "option")
+    sv = body.get("schema_version")
+    if sv is not None and (not isinstance(sv, int) or isinstance(sv, bool) or sv != 1):
+        raise PerfFailure("INVALID_REQUEST", "schema_version must be 1")
+    query_id = body.get("query_id")
+    if query_id is not None and (not isinstance(query_id, str)
+                                 or not _PERF_QUERY_ID_RE.match(query_id)):
+        raise PerfFailure("INVALID_REQUEST", "query_id must match ^[A-Za-z0-9_.:-]{1,64}$")
+    cursor = body.get("cursor")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor):
+        raise PerfFailure("INVALID_REQUEST", "cursor must be a non-empty string")
+    tz = _perf_int_arg(body.get("tz_offset_min"), "tz_offset_min",
+                       -_PERF_TZ_RANGE, _PERF_TZ_RANGE)
+    if tz is None:
+        tz = 0
+    limit = _perf_int_arg(body.get("limit"), "limit", 1, 1000)
+    if limit is None:
+        limit = 200
+    include_kpi = body.get("include_kpi")
+    if include_kpi is None:
+        include_kpi = True   # 缺省 true（冻结 §2）；显式 null 宽容同 schema_version 先例
+    elif not isinstance(include_kpi, bool):
+        raise PerfFailure("INVALID_REQUEST", "include_kpi must be a boolean")
+    granularity = "day"
+    days = 7
+    if op == "overview":
+        g = body.get("granularity")
+        if g is not None:
+            if g not in ("hour", "day"):
+                raise PerfFailure("INVALID_REQUEST", "granularity must be hour or day")
+            granularity = g
+        days = _perf_int_arg(body.get("days"), "days", 1, 30)
+        if days is None:
+            days = 7
+        if granularity == "hour":
+            days = 1   # 小时粒度只服务「今天」
+    since = until = None
+    win = body.get("window")
+    if win is not None:
+        if not isinstance(win, dict):
+            raise PerfFailure("INVALID_REQUEST", "window must be a JSON object")
+        _perf_reject_unknown(win, ("since_ms", "until_ms"), "window")
+        since = _perf_int_arg(win.get("since_ms"), "window.since_ms", 0)
+        until = _perf_int_arg(win.get("until_ms"), "window.until_ms", 0)
+        if since is not None and until is not None and since >= until:
+            raise PerfFailure("INVALID_REQUEST", "window must satisfy since_ms < until_ms")
+    scope = body.get("scope")
+    if scope is None:
+        scope = {}
+    if not isinstance(scope, dict):
+        raise PerfFailure("INVALID_REQUEST", "scope must be a JSON object")
+    _perf_reject_unknown(scope, ("kind", "session_id", "turn_id", "project_id"), "scope")
+    kind = scope.get("kind", "all")
+    if kind not in _PERF_SCOPE_KINDS:
+        raise PerfFailure("INVALID_REQUEST",
+                          "scope.kind must be one of %s" % ", ".join(_PERF_SCOPE_KINDS))
+    sid = scope.get("session_id")
+    if sid is not None and (not isinstance(sid, str) or not _PERF_SESSION_ID_RE.match(sid)):
+        raise PerfFailure("INVALID_REQUEST",
+                          "scope.session_id must match ^sess_[A-Za-z0-9_-]{1,120}$")
+    tid = scope.get("turn_id")
+    if tid is not None and (not isinstance(tid, str) or not _PERF_TURN_ID_RE.match(tid)):
+        raise PerfFailure("INVALID_REQUEST", "scope.turn_id must match ^[A-Za-z0-9_.:@-]{1,160}$")
+    pid = scope.get("project_id")
+    if pid is not None and (not isinstance(pid, str) or not _PERF_TURN_ID_RE.match(pid)):
+        raise PerfFailure("INVALID_REQUEST", "scope.project_id must match ^[A-Za-z0-9_.:@-]{1,160}$")
+    ids = {"session_id": sid, "turn_id": tid, "project_id": pid}
+    need = {"session": ("session_id",), "turn": ("session_id", "turn_id"),
+            "project": ("project_id",)}
+    if op == "overview" and kind == "project":
+        need = {"project": ()}   # overview：project_id 可省——以 session_id 解析项目身份（§11.2）
+    missing = [name for name in need.get(kind, ()) if ids[name] is None]
+    if missing:
+        raise PerfFailure("INVALID_REQUEST",
+                          "scope kind %s requires %s" % (kind, " and ".join(missing)))
+    if op == "overview" and kind == "project":
+        extra = [name for name in ("turn_id", "project_id")
+                 if ids[name] is not None]   # project+session_id 同时给 project_id 仍拒（单一解析源）
+    else:
+        extra = [name for name in ("session_id", "turn_id", "project_id")
+                 if ids[name] is not None and name not in need.get(kind, ())]
+    if extra:
+        raise PerfFailure("INVALID_REQUEST",
+                          "scope kind %s does not take %s" % (kind, ", ".join(extra)))
+    models, sources, statuses, tool_classes = [], set(), set(), set()
+    filt = body.get("filter")
+    if filt is not None:
+        if not isinstance(filt, dict):
+            raise PerfFailure("INVALID_REQUEST", "filter must be a JSON object")
+        _perf_reject_unknown(filt, ("models", "sources", "status", "tool_classes"), "filter")
+        pairs = filt.get("models")
+        if pairs is not None:
+            if not isinstance(pairs, list):
+                raise PerfFailure("INVALID_REQUEST",
+                                  "filter.models must be a list of [provider_id, model_id] pairs")
+            for pair in pairs:
+                if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                        or not all(isinstance(c, str) and len(c) <= 200 for c in pair)):
+                    raise PerfFailure("INVALID_REQUEST",
+                                      "filter.models entries must be [provider_id, model_id]"
+                                      " string pairs (each component <=200 chars)")
+                models.append((pair[0], pair[1]))
+        for name, allowed, bucket in (("sources", _PERF_SOURCES, sources),
+                                      ("status", _PERF_FILTER_STATUSES, statuses),
+                                      ("tool_classes", _PERF_TOOL_CLASSES, tool_classes)):
+            vals = filt.get(name)
+            if vals is None:
+                continue
+            if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
+                raise PerfFailure("INVALID_REQUEST", "filter.%s must be a list of strings" % name)
+            bad = sorted(set(vals) - set(allowed))
+            if bad:
+                raise PerfFailure("INVALID_REQUEST",
+                                  "unknown filter.%s value: %s" % (name, ", ".join(bad)))
+            bucket.update(vals)
+    return {"op": op, "query_id": query_id, "cursor": cursor, "tz_offset_min": tz,
+            "limit": limit, "include_kpi": include_kpi,
+            "granularity": granularity, "days": days,
+            "scope": {"kind": kind, "session_id": sid, "turn_id": tid, "project_id": pid},
+            "filter": {"models": models, "sources": sources, "status": statuses,
+                       "tool_classes": tool_classes},
+            "window": {"since_ms": since, "until_ms": until}}
+
+
+def _perf_scope_key(op, scope, filt, win):
+    """游标 key（§4）：canonical(scope)+filter+生效窗口（含 op）的 sha256 前 16 位——
+    scope/filter/op 变了、生效窗口变了，旧游标一律不认（cursor_scope_mismatch）。"""
+    raw = json.dumps({"op": op, "scope": scope,
+                      "filter": {"models": sorted(filt["models"]),
+                                 "sources": sorted(filt["sources"]),
+                                 "status": sorted(filt["status"]),
+                                 "tool_classes": sorted(filt["tool_classes"])},
+                      "window": win},
+                     separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _perf_cursor_encode(payload):
+    """游标 = base64url(JSON)（§4）；客户端不得解析或拼装，键序固定让同内容同串。"""
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _perf_cursor_decode(token, op, src16, scope, filt, tz):
+    """游标校验前半（P2 冻结 §4 的顺序）：解析不了／字段缺失 → cursor_invalid；
+    src／key／op 与本次请求不一致（换数据源、换 scope/filter、换 tz）→
+    cursor_scope_mismatch。src16 是 _perf_source_key 的 sha256 前 16 位（调用方已算好，
+    这里直接比较）；rev 与年龄由调用方对库复核（需要连接）。返回游标内容。"""
+    def bad(reason, text):
+        raise PerfFailure("INVALID_REQUEST", text, reason)
+
+    try:
+        pad = "=" * (-len(token) % 4)
+        obj = json.loads(base64.urlsafe_b64decode(token + pad).decode("utf-8"))
+    except Exception:
+        bad("cursor_invalid", "cursor is not decodable")
+    if (not isinstance(obj, dict) or obj.get("v") != 1
+            or not isinstance(obj.get("src"), str) or not isinstance(obj.get("key"), str)
+            or not isinstance(obj.get("rev"), str) or not isinstance(obj.get("after"), list)
+            or len(obj["after"]) != 2 or not isinstance(obj.get("after")[1], str)
+            or not isinstance(obj.get("tz"), int) or isinstance(obj.get("tz"), bool)
+            or not isinstance(obj.get("at"), int) or isinstance(obj.get("at"), bool)
+            or not isinstance(obj.get("win"), dict)):
+        bad("cursor_invalid", "cursor is missing required fields")
+    win = obj["win"]
+    if (set(win) != {"since_ms", "until_ms"}
+            or not all(v is None or (isinstance(v, int) and not isinstance(v, bool))
+                       for v in win.values())):
+        bad("cursor_invalid", "cursor window is malformed")
+    if (obj.get("op") != op
+            or obj["src"] != src16
+            or obj["tz"] != tz
+            or obj["key"] != _perf_scope_key(op, scope, filt, win)):
+        bad("cursor_scope_mismatch",
+            "cursor belongs to a different op, scope, filter or data source")
+    return obj
+
+
+def _perf_query_session(context):
+    """新操作的严格打开（无普通连接回退）+ 忙锁预算：busy_timeout 5 秒让短锁等待，
+    之后仍锁着由 _perf_cli 对忙锁整体重试一次、再失败回 SOURCE_UNAVAILABLE。"""
+    session = _perf_open(context)
+    try:
+        session._con.execute("PRAGMA busy_timeout = %d" % _PERF_BUSY_TIMEOUT_MS)
+    except sqlite3.Error:
+        session.close()
+        raise
+    return session
+
+
+def _perf_covers(con):
+    """首块落章 covers 规则（snapshot 内联同款纪律收敛成共用小工具）：伴随模块缺席或
+    规则查询失败 → 空集（无 provider 覆盖证据，窗口选择退回逐行判定）。"""
+    if _query_first_token_cover_rules is None:
+        return frozenset()
+    try:
+        return _provider_first_token_cover_rules(con)
+    except sqlite3.Error:
+        return frozenset()
+
+
+def _perf_op_columns(mu_cols):
+    """新操作的扫描列：_perf_request_columns 的基础组 + session_id；input_tokens 可选
+    （列不在 → None 降级）。cache 两列供 diagnostics 的 D11（缺列 → None，不触发）。"""
+    cols = list(_perf_request_columns(mu_cols)) + ["session_id"]
+    if "input_tokens" in mu_cols:
+        cols.append("input_tokens")
+    for c in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+        if c in mu_cols:
+            cols.append(c)
+    return cols
+
+
+def _perf_op_filter(opts, time_col, tables):
+    """四个新操作共用的行级过滤（P2 冻结 §1 的 scope/filter/window）：window 按 time_col
+    半开过滤（requests/trace 用 started_at，history/models 用 completed_at）；来源桶与
+    session 表 join（is_child／sub 桶／project scope 需要；表缺席时 sub 桶为空、is_child
+    恒 0 的旧库降级）。全部参数绑定，列名与排序方向不来自输入。返回 (join, where, args,
+    has_session)。"""
+    scope, filt, win = opts["scope"], opts["filter"], opts["window"]
+    has_session = "session" in tables
+    cond, args = [], []
+    if scope["kind"] == "session":
+        cond.append("m.session_id = ?")
+        args.append(scope["session_id"])
+    elif scope["kind"] == "turn":
+        cond.append("m.session_id = ?")
+        args.append(scope["session_id"])
+        cond.append("m.turn_id = ?")
+        args.append(scope["turn_id"])
+    elif scope["kind"] == "project":
+        if not has_session:
+            raise PerfFailure("UNSUPPORTED", "scope kind project requires the session table")
+        cond.append("s.project_id = ?")
+        args.append(scope["project_id"])
+    sources = filt["sources"]
+    if sources and sources != set(_PERF_SOURCES):
+        parts = []
+        if "main" in sources:
+            parts.append("(s.parent_id is null and (m.query_source is null or"
+                         " m.query_source = 'main_turn'))" if has_session else
+                         "(m.query_source is null or m.query_source = 'main_turn')")
+        if "sub" in sources and has_session:
+            parts.append("s.parent_id is not null")
+        if "aux" in sources:
+            parts.append("(s.parent_id is null and m.query_source is not null and"
+                         " m.query_source <> 'main_turn')" if has_session else
+                         "(m.query_source is not null and m.query_source <> 'main_turn')")
+        cond.append("(%s)" % " or ".join(parts) if parts else "0 = 1")
+    if filt["models"]:
+        cond.append("(%s)" % " or ".join("(m.provider_id = ? and m.model_id = ?)"
+                                         for _ in filt["models"]))
+        for pid, mid in filt["models"]:
+            args.append(pid)
+            args.append(mid)
+    if filt["status"] and len(filt["status"]) < len(_PERF_FILTER_STATUSES):
+        ordered = [s for s in _PERF_FILTER_STATUSES if s in filt["status"]]
+        cond.append("m.status in (%s)" % ", ".join("?" * len(ordered)))
+        args.extend(ordered)
+    if win["since_ms"] is not None:
+        cond.append("m.%s >= ?" % time_col)
+        args.append(win["since_ms"])
+    if win["until_ms"] is not None:
+        cond.append("m.%s < ?" % time_col)
+        args.append(win["until_ms"])
+    where = (" where " + " and ".join(cond)) if cond else ""
+    join = " join session s on s.id = m.session_id" if has_session else ""
+    return join, where, args, has_session
+
+
+def _perf_revision(session, join, where, args):
+    """数据版本（§4）：同一 WHERE 下 (COUNT(*), MAX(completed_at)) 的紧凑串。翻页时窗口内
+    的行被改写／删除或新完成一行，串都会变化 → cursor_expired，客户端从首页重查。"""
+    row = session.read("select count(*) as n, max(m.completed_at) as mx from model_usage m%s%s"
+                       % (join, where), tuple(args))[0]
+    return "%d:%s" % (row["n"], row["mx"])
+
+
+def _perf_page_coverage(pairs):
+    """一页扫描行（row, metrics）的 coverage（P2 冻结 §2.1）：eligible/total/excluded
+    同 P1 口径；from/to＝本页行 completed_at 的最早/最晚；partial 只看数据损伤（缺完成
+    时刻的终态行、时间戳负值或非有限——与 snapshot 顶层同款），普通资格排除不算。"""
+    eligible = 0
+    excluded = {}
+    times = []
+    partial = False
+    for row, m in pairs:
+        st, ct = row.get("started_at"), row.get("completed_at")
+        if ct is not None and _is_finite_num(ct) and ct >= 0:
+            times.append(ct)
+        if m["ineligible_reason"] is not None:
+            excluded[m["ineligible_reason"]] = excluded.get(m["ineligible_reason"], 0) + 1
+        else:
+            eligible += 1
+        if ((ct is None and row.get("status") in _PERF_TERMINAL_STATUS)
+                or (ct is not None and not (_is_finite_num(ct) and ct >= 0))
+                or (st is not None and not (_is_finite_num(st) and st >= 0))):
+            partial = True
+    return {"eligible": eligible, "total": len(pairs), "excluded_by_reason": excluded,
+            "from_ms": min(times) if times else None, "to_ms": max(times) if times else None,
+            "partial": partial, "truncated": False}
+
+
+def _perf_op_item(row, m, is_child):
+    """requests 条目（P2 冻结 §2.1）：_perf_request_metrics 的字段组 ＋ session_id／
+    turn_id／is_child／source／first_token_at／input_tokens／reasoning_tokens；首字时刻
+    非有限或 ≤0 一律 null（与 ttft 只认 >0 同纪律）。"""
+    ft = row.get("first_token_at")
+    if ft is not None and not (_is_finite_num(ft) and ft > 0):
+        ft = None
+    item = dict(m)
+    item["session_id"] = row.get("session_id")
+    item["turn_id"] = row.get("turn_id")
+    item["is_child"] = bool(is_child)
+    item["source"] = "sub" if is_child else _perf_source_bucket(row.get("query_source"))   # 与 _perf_op_filter 同源（R1-次3：标签按 parentage，过滤/分组不再分叉）
+    item["first_token_at"] = ft
+    item["input_tokens"] = row.get("input_tokens")
+    item["reasoning_tokens"] = row.get("reasoning_tokens")
+    return item
+
+
+def _perf_group_sort_key(key):
+    """聚合键的确定排序（history 桶键与 models 组键共用）：身份字段可能为 NULL（无窗口的
+    行 window_from=None、旧库 provider 缺失），排序时归空串，避免 None 间比较炸、且 NULL
+    与任意非 NULL 值的相对次序稳定。"""
+    return tuple("" if v is None else v for v in key)
+
+
+def _perf_day_string(day_index):
+    """本地日序号（epoch 天数）→ "YYYY-MM-DD"；datetime 兜底负数序号（早于 1970 的库）。"""
+    return datetime.fromtimestamp(day_index * (_PERF_DAY_MS / 1000.0), timezone.utc).strftime("%Y-%m-%d")
+
+
+def _perf_span_reason(st, ct):
+    """跨度端点检查（P2 冻结 §2.4 的排除词表）：None → missing_endpoint、非有限 →
+    non_finite、负值（-1 哨兵）→ negative_span、end<start → inverted_span；合格返回 None。"""
+    for v in (st, ct):
+        if v is None:
+            return "missing_endpoint"
+        if not _is_finite_num(v):
+            return "non_finite"
+        if v < 0:
+            return "negative_span"
+    if ct < st:
+        return "inverted_span"
+    return None
+
+
+def _perf_span_window(start, end, since, until):
+    """窗口过滤（P2 冻结 §2.4）：整段在窗口外 → "out"（计入 outside_wall）；部分越界 →
+    ("in", True)（clipped，P3 的区间算法按窗口裁剪）。开放端（end None）按起点占位判定；
+    start 为 None 的容器（无行的子会话）不参与窗口过滤、排序垫底。"""
+    if since is None and until is None:
+        return "in", False
+    if start is None:
+        return "in", False
+    if until is not None and start >= until:
+        return "out", False
+    eff_end = end if end is not None else start
+    if since is not None and eff_end <= since:
+        return "out", False
+    clipped = ((since is not None and start < since)
+               or (until is not None and end is not None and end > until))
+    return "in", clipped
+
+
+def _perf_query_envelope(op, context, session, opts, as_of, coverage, data, next_cursor):
+    """新操作的成功信封（P2 冻结 §1）：键序固定；capability 与 caps/snapshot 同源。"""
+    return {"v": 1, "ok": True, "op": op, "query_id": opts["query_id"],
+            "source_key": _perf_source_key(context),
+            "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
+                           "features": _perf_features(session)},
+            "coverage": coverage, "data": data, "next_cursor": next_cursor, "as_of_ms": as_of}
+
+
+def _perf_pinned_window(opts, as_of):
+    """首页的生效窗口（§4）：until 缺省钉在 as_of（翻页期间新完成的请求不会插进结果集），
+    并回写进 data.window；翻页时改用游标里钉住的窗口。返回 (生效窗口, 是否新钉)。"""
+    win = dict(opts["window"])
+    pinned = win["until_ms"] is None
+    if pinned:
+        win["until_ms"] = as_of
+    return win, pinned
+
+
+def _perf_op_requests(context, session, tables, mu_cols, opts, as_of):
+    """requests（P2 冻结 §2.1/§4）：有界回看按 (started_at, id) 升序、limit 每页；排序稳定
+    键带次级 id，同毫秒请求不会翻页丢行；rev＝同 WHERE 的 (COUNT, MAX(completed_at))，
+    窗口内数据变了 → cursor_expired。不同 source_key 的游标不互认（§8）。"""
+    source_key = _perf_source_key(context)
+    src16 = hashlib.sha256(source_key.encode("utf-8")).hexdigest()[:16]
+    after = None
+    if opts["cursor"] is not None:
+        payload = _perf_cursor_decode(opts["cursor"], "requests", src16, opts["scope"],
+                                      opts["filter"], opts["tz_offset_min"])
+        after_st, after_id = payload["after"]
+        if not isinstance(after_st, int) or isinstance(after_st, bool):
+            raise PerfFailure("INVALID_REQUEST", "cursor after-key is malformed", "cursor_invalid")
+        after = (after_st, after_id)
+        win = payload["win"]      # 翻页窗口钉在首页，不再随 as_of 移动
+    else:
+        win, _pinned = _perf_pinned_window(opts, as_of)
+    paged = dict(opts, window=win)
+    join, where, args, has_session = _perf_op_filter(paged, "started_at", tables)
+    rev = _perf_revision(session, join, where, args)
+    if after is not None and (payload["rev"] != rev
+                              or payload["at"] - as_of > _PERF_CURSOR_FUTURE_MS
+                              or as_of - payload["at"] > _PERF_CURSOR_TTL_MS):
+        raise PerfFailure("INVALID_REQUEST",
+                          "cursor expired: the windowed rows changed, query the first page"
+                          " again", "cursor_expired")
+    sql_args = list(args)
+    page_where = where
+    if after is not None:
+        glue = " and" if where else " where"
+        page_where = where + glue + " (m.started_at > ? or (m.started_at = ? and m.id > ?))"
+        sql_args += [after[0], after[0], after[1]]
+    limit = opts["limit"]
+    child_expr = ("case when s.parent_id is not null then 1 else 0 end" if has_session else "0")
+    rows = session.read("select %s, %s as is_child from model_usage m%s%s"
+                        " order by m.started_at asc, m.id asc limit ?"
+                        % (", ".join("m." + c for c in _perf_op_columns(mu_cols)),
+                           child_expr, join, page_where),
+                        tuple(sql_args + [limit + 1]), limit=limit + 1)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    covers = _perf_covers(session._con)
+    pairs = [(r, _perf_request_metrics(r, covers)) for r in rows]
+    items = [_perf_op_item(r, m, r.get("is_child")) for r, m in pairs]
+    coverage = _perf_page_coverage(pairs)
+    coverage["truncated"] = more
+    next_cursor = None
+    if more and rows:
+        last = rows[-1]
+        next_cursor = _perf_cursor_encode({
+            "v": 1, "op": "requests", "src": src16,
+            "key": _perf_scope_key("requests", opts["scope"], opts["filter"], win),
+            "rev": rev, "after": [last["started_at"], last["id"]],
+            "tz": opts["tz_offset_min"], "at": as_of, "win": win})
+    data = {"window": {"since_ms": win["since_ms"], "until_ms": win["until_ms"]},
+            "revision": rev, "items": items}
+    return _perf_query_envelope("requests", context, session, opts, as_of, coverage, data,
+                                next_cursor)
+
+
+def _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session):
+    """history/models 共用的有界扫描（completed_at 降序、上限 +1 判截断）：
+    返回 (rows, truncated)。"""
+    child_expr = ("case when s.parent_id is not null then 1 else 0 end" if has_session else "0")
+    rows = session.read("select %s, %s as is_child from model_usage m%s%s"
+                        " order by m.completed_at desc limit ?"
+                        % (", ".join("m." + c for c in _perf_op_columns(mu_cols)),
+                           child_expr, join, where),
+                        tuple(list(args) + [_PERF_HIST_SCAN_MAX + 1]),
+                        limit=_PERF_HIST_SCAN_MAX + 1)
+    truncated = len(rows) > _PERF_HIST_SCAN_MAX
+    return rows[:_PERF_HIST_SCAN_MAX], truncated
+
+
+def _perf_op_history(context, session, tables, mu_cols, opts, as_of):
+    """history（P2 冻结 §2.2）：按本地日（tz_offset_min）分桶，桶键 (day, provider_id,
+    model_id, window_from, source) 升序；桶按 completed_at 落日；output/gen 只累加
+    eligible 行、ttft 只统计 >0 值；日级聚合拿不到原始样本 → aggregates_only:true、
+    不输出分位；扫描上限 20000 行（新→旧），触顶 coverage.truncated。"""
+    if opts.get("cursor") is not None:
+        raise PerfFailure("INVALID_REQUEST", "cursor is not valid for history (it is not paginated)")
+    win, _pinned = _perf_pinned_window(opts, as_of)
+    paged = dict(opts, window=win)
+    join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
+    rev = _perf_revision(session, join, where, args)
+    rows, truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session)
+    covers = _perf_covers(session._con)
+    tz = opts["tz_offset_min"]
+    buckets = {}
+    excluded = {}
+    eligible = total = 0
+    times = []
+    partial = False
+    for row in rows:
+        ct = row.get("completed_at")
+        if ct is None or not _is_finite_num(ct) or ct < 0:
+            excluded["missing_endpoint"] = excluded.get("missing_endpoint", 0) + 1
+            partial = True
+            continue
+        total += 1
+        times.append(ct)
+        m = _perf_request_metrics(row, covers)
+        if m["ineligible_reason"] is not None:
+            excluded[m["ineligible_reason"]] = excluded.get(m["ineligible_reason"], 0) + 1
+        else:
+            eligible += 1
+        day = (ct + tz * 60000) // _PERF_DAY_MS
+        key = (day, row.get("provider_id"), row.get("model_id"), m["window_from"],
+               "sub" if row.get("is_child") else _perf_source_bucket(row.get("query_source")))
+        buckets.setdefault(key, []).append((row, m))
+    out = []
+    for key in sorted(buckets, key=_perf_group_sort_key):
+        rows_in = buckets[key]
+        w = _perf_weighted_tps([m for _, m in rows_in])
+        counts = {"completed": 0, "error": 0, "cancelled": 0}
+        ttft_n = ttft_sum = out_tokens = gen_ms = 0
+        known = with_retries = 0
+        for row, m in rows_in:
+            status = row.get("status")
+            if status in counts:
+                counts[status] += 1
+            if m["eligible"]:
+                out_tokens += m["output_tokens"]
+                gen_ms += m["gen_ms"] or 0
+            if m["ttft_ms"] is not None:
+                ttft_n += 1
+                ttft_sum += m["ttft_ms"]
+            rc = row.get("retry_count")
+            if rc is not None:
+                known += 1
+                if rc > 0:
+                    with_retries += 1
+        day_start = key[0] * _PERF_DAY_MS - tz * 60000
+        out.append({
+            "day": _perf_day_string(key[0]), "from_ms": day_start,
+            "until_ms": day_start + _PERF_DAY_MS,
+            "provider_id": key[1], "model_id": key[2], "window_from": key[3], "source": key[4],
+            "requests": len(rows_in), "completed": counts["completed"],
+            "error": counts["error"], "cancelled": counts["cancelled"],
+            "eligible": w["eligible"], "output_tokens": out_tokens, "gen_ms": gen_ms,
+            "weighted_tps": {"value": w["value"], "unit": w["unit"], "method": w["method"],
+                             "n": w["n"], "accuracy": w["accuracy"]},
+            "ttft": {"n": ttft_n, "sum_ms": ttft_sum},
+            "retries": {"with_retries": with_retries, "known": known}})
+    coverage = {"eligible": eligible, "total": total, "excluded_by_reason": excluded,
+                "from_ms": min(times) if times else None,
+                "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": truncated}
+    data = {"bucket": "day", "tz_offset_min": tz, "aggregates_only": True, "revision": rev,
+            "buckets": out}
+    return _perf_query_envelope("history", context, session, opts, as_of, coverage, data, None)
+
+
+def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
+    """overview（V4.4.1 §11，HUD 时间轴专用投影）：session/project/all 作用域 ×
+    hour/day 粒度。桶与 snapshot.buckets 同形（from_ms/until_ms/requests/eligible/
+    output_tokens/gen_ms/weighted_tps/ongoing，多模型带 models/models_other_n），
+    升序、只到当前小时/今天；聚合粒度拿不到原始样本 → aggregates_only:true。
+    project 作用域以 scope.session_id 解析项目身份（session 表缺列或 pid 为 null
+    时显式降级 session 并带 scope_effective，不悄悄扩大范围，§11.2）；行扫描上限
+    _PERF_HIST_SCAN_MAX，触顶 coverage.truncated 如实披露（§11.4），且每桶带 cov
+    （complete/partial/uncovered）：截断切点之前的桶是「未读取」，不是零请求。边界口径：
+    切点所在桶一律 partial——降序扫描对同刻并列行取哪一半是不确定的（无 rowid tiebreak，
+    基线继承），partial 披露把这部分不确定性如实交给渲染端。cursor 无效。"""
+    if opts.get("cursor") is not None:
+        raise PerfFailure("INVALID_REQUEST", "cursor is not valid for overview (it is not paginated)")
+    tz = opts["tz_offset_min"]
+    granularity = opts["granularity"]
+    days = opts["days"]
+    span = 3600000 if granularity == "hour" else _PERF_DAY_MS
+    scope = opts["scope"]
+    scope_effective = scope["kind"]
+    if scope["kind"] == "project":
+        # 项目身份解析（§11.2）：真实 session.project_id；缺列/null → 降级 session 并如实标注
+        if "session" not in tables:
+            raise PerfFailure("UNSUPPORTED", "scope kind project requires the session table")
+        cols = _perf_columns(session._con, "session")
+        if "project_id" not in cols:
+            scope_effective = "session"
+        else:
+            rows = session.read("select project_id from session where id = ?",
+                                (scope["session_id"],))
+            pid = rows[0]["project_id"] if rows else None
+            if not pid:   # NULL/空串都算「无项目身份」：显式降级 session（§11.2）
+                scope_effective = "session"
+            else:
+                scope = dict(scope, project_id=pid)
+    if scope["kind"] == "project" and scope_effective == "project":
+        opts = dict(opts, scope=dict(scope, kind="project", project_id=scope["project_id"],
+                                     session_id=None, turn_id=None))
+    elif scope_effective == "session" and scope["kind"] == "project":
+        opts = dict(opts, scope=dict(scope, kind="session", session_id=scope["session_id"],
+                                     project_id=None, turn_id=None))
+    # 统计窗：本地今天 00:00 起（hour＝今天逐小时；day＝最近 days 个自然日含今天），半开到 as_of
+    local_now = as_of + tz * 60000
+    span0 = (local_now // _PERF_DAY_MS) * _PERF_DAY_MS if granularity == "hour" else (local_now // span) * span
+    since = span0 - tz * 60000 - (0 if granularity == "hour" else (days - 1) * _PERF_DAY_MS)
+    win = {"since_ms": since, "until_ms": as_of}
+    paged = dict(opts, window=win)
+    join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
+    rev = _perf_revision(session, join, where, args)
+    rows, truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session)
+    covers = _perf_covers(session._con)
+    slot_count = (local_now // span) - (since + tz * 60000) // span + 1   # 只到当前小时/今天
+    acc = {}
+    total = eligible = 0
+    times = []
+    partial = False
+    for row in rows:
+        ct = row.get("completed_at")
+        if ct is None or not _is_finite_num(ct) or ct < 0:
+            partial = True
+            continue
+        total += 1
+        times.append(ct)
+        m = _perf_request_metrics(row, covers)
+        if m["eligible"]:
+            eligible += 1
+        idx = (int(ct) + tz * 60000) // span
+        b = acc.get(idx)
+        if b is None:
+            b = acc[idx] = {"requests": 0, "eligible": 0, "out": 0, "gen": 0, "models": {}}
+        b["requests"] += 1
+        if m["eligible"]:
+            b["eligible"] += 1
+            b["out"] += m["output_tokens"]
+            b["gen"] += m["gen_ms"] or 0
+        mk = (row.get("provider_id"), row.get("model_id"))
+        b["models"][mk] = b["models"].get(mk, 0) + 1
+    coverage = {"eligible": eligible, "total": total,
+                "from_ms": min(times) if times else None,
+                "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": truncated}
+    base_idx = (since + tz * 60000) // span
+    # 桶级覆盖状态（§11.4）：降序扫描触顶时，切点（coverage.from_ms＝最早扫到的完成时刻）
+    # 之前的时段根本没读过——不得冒充零请求。complete=该桶扫描完整（仍可能含无速度资格的
+    # 请求，那是另一个维度）；partial=截断恰好落在桶中间（只有后半段数据）；uncovered=该桶
+    # 没有被读取。不触顶时整个窗口都扫全了，空桶就是真的零请求。
+    cut = coverage["from_ms"] if truncated else None
+    out = []
+    for i in range(slot_count):
+        idx = base_idx + i
+        b = acc.get(idx)
+        from_ms = idx * span - tz * 60000
+        if cut is None:
+            cov = "complete"
+        elif from_ms + span <= cut:
+            cov = "uncovered"
+        elif from_ms <= cut:
+            # 切点恰在本桶起点也算 partial：同刻并列的行可能只被读走一部分（LIMIT 截断
+            # 在并列值中间断开），「complete」必须留给确认整桶都扫过的桶
+            cov = "partial"
+        else:
+            cov = "complete"
+        entry = {"from_ms": from_ms, "until_ms": from_ms + span,
+                 "requests": b["requests"] if b else 0,
+                 "eligible": b["eligible"] if b else 0,
+                 "output_tokens": b["out"] if b else 0,
+                 "gen_ms": b["gen"] if b else 0,
+                 "weighted_tps": (round(b["out"] * 1000.0 / b["gen"], 1) if b and b["gen"] > 0 else None),
+                 "ongoing": from_ms + span > as_of,
+                 "cov": cov}
+        if b and len(b["models"]) > 1:
+            items = sorted(b["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
+            known = 0
+            models_out = []
+            for key, n in items:
+                known += n
+                models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
+            entry["models"] = models_out
+            if known < b["requests"]:
+                entry["models_other_n"] = b["requests"] - known
+        out.append(entry)
+    data = {"bucket": granularity, "tz_offset_min": tz, "aggregates_only": True,
+            "revision": rev, "scope_effective": scope_effective, "days": days,
+            "buckets": out}
+    return _perf_query_envelope("overview", context, session, opts, as_of, coverage, data, None)
+
+
+
+# ---------- P5 诊断规则（specs/04-diagnostics.md D01–D13；T24–T26）----------
+# 本地规则：不调 LLM、不联网、不自动改模型/线路/任务、不承诺因果。规则输出统一信封
+# {rule_id,rule_version,severity,evidence_status,scope,window,baseline_window,n,baseline_n,
+#  coverage,observed,threshold,excluded,reason,evidence_refs,suggested_action,as_of_ms}；
+# evidence_status ∈ observed（事实）/possible（相关启发式）/insufficient（样本不足，不提示异常）。
+# 严重度不等于原因置信度。基准纪律（§基准）：同 host/source/profile/provider+model/window_from/
+# method 分组；基准＝当前窗起点之前 7 天、与当前窗不重叠；0–9 不比较、10–19 仅 P50、20–49 保守、
+# ≥50 才谈持续退化、P95 需 ≥100、P99 需 ≥500；数据覆盖 ≥80% 才触发。
+def _perf_diag_coverage_ratio(eligible, total):
+    """数据覆盖＝有效样本/扫描行（§基准：≥80% 才触发比较规则）。"""
+    if not total:
+        return None
+    return eligible / float(total)
+
+
+_PERF_DIAG_VERSION = 2
+_PERF_DIAG_CUR_MAX = 20          # 近窗：最近 ≤20 个有效样本（D01/D02）
+_PERF_DIAG_CUR_MIN = 10          # 近窗下限：≥10 才比较
+_PERF_DIAG_BASE_DAYS = 7
+_PERF_DIAG_COV_MIN = 0.8
+_PERF_DIAG_FINDINGS_PER_RULE = 3   # 每规则最多 3 个分组发现（按样本量取前几）
+_PERF_DIAG_D04_POOL = 60         # D04 近窗池（规格需 ≥30 带重试计数样本）
+_PERF_DIAG_D04_MIN = 30
+_PERF_DIAG_D10_MIN = 100         # D10 同组 ≥100
+_PERF_DIAG_D11_MIN = 50          # D11 两窗各 ≥50
+_PERF_DIAG_TOOL_CAP = 2000
+_PERF_DIAG_ERR_CAP = 500
+
+
+def _perf_diag_class(n):
+    """样本纪律分级（§基准）：none=0–9 不比较；p50=10–19 仅 P50；conservative=20–49；
+    full=≥50（P90/持续退化）。分级随信封 threshold.sample_class 披露（不作为门，只作口径说明）。"""
+    if n < 10:
+        return "none"
+    if n < 20:
+        return "p50"
+    if n < 50:
+        return "conservative"
+    return "full"
+
+
+def _perf_diag_env(rule_id, evidence_status, severity, scope, window, baseline_window,
+                   n, baseline_n, coverage, observed, threshold, reason, refs, action,
+                   excluded=0, as_of=None):
+    return {"rule_id": rule_id, "rule_version": _PERF_DIAG_VERSION,
+            "severity": severity, "evidence_status": evidence_status, "scope": scope,
+            "window": window, "baseline_window": baseline_window,
+            "n": n, "baseline_n": baseline_n, "coverage": coverage,
+            "observed": observed, "threshold": threshold, "excluded": excluded,
+            "reason": reason, "evidence_refs": refs, "suggested_action": action,
+            "as_of_ms": as_of}
+
+
+def _perf_diag_insufficient(rule_id, scope, reason, refs, action, as_of=None, n=0, base_n=0,
+                            coverage=None, window=None):
+    return _perf_diag_env(rule_id, "insufficient", "info", scope, window or {"from_ms": None, "to_ms": None},
+                          {"from_ms": None, "to_ms": None}, n, base_n, coverage, None, None,
+                          reason, refs, action, as_of=as_of)
+
+
+def _perf_diag_p50(vals):
+    return _perf_nearest_rank(sorted(vals), 50, min_n=1)
+
+
+def _perf_diag_median(vals):
+    if not vals:
+        return None
+    s = sorted(vals)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _perf_diag_windows(samples, cur_max=_PERF_DIAG_CUR_MAX):
+    """升序有效样本 → 当前窗（最近 ≤cur_max）＋基准窗（当前窗起点前 7 天，严格不重叠：
+    base 只取 at < cur_start）。返回 (cur, base, cur_win, base_win)。"""
+    if not samples:
+        return [], [], {"from_ms": None, "to_ms": None}, {"from_ms": None, "to_ms": None}
+    cur = samples[-cur_max:]
+    cur_start = cur[0]["at"]
+    base_from = cur_start - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS
+    base = [s for s in samples if s["at"] < cur_start and s["at"] >= base_from]
+    return cur, base, {"from_ms": cur_start, "to_ms": samples[-1]["at"]}, \
+        {"from_ms": base[0]["at"] if base else None, "to_ms": base[-1]["at"] if base else None}
+
+
+def _perf_diag_d01(cur, base, scope, cur_win, base_win, refs, as_of, excluded=0, coverage=None):
+    """D01 TTFT 高：同方法当前 P50 > 1.5×基准 P50 且 +≥1s；当前 ≥10、基准 ≥50、两不重叠
+    子窗（近窗一分为二）都持续。基准样本分级随 threshold.sample_class 披露。"""
+    cur = [s for s in cur if isinstance(s.get("ttft_ms"), (int, float))]
+    base = [s for s in base if isinstance(s.get("ttft_ms"), (int, float))]
+    n, bn = len(cur), len(base)
+    if n < _PERF_DIAG_CUR_MIN or bn < 50:
+        return _perf_diag_insufficient("D01", scope, "样本不足：需要当前 ≥10 且基准(前7天同组) ≥50，实得 %d/%d" % (n, bn),
+                                       refs, "观察供应商状态与限流；不下服务端结论", as_of=as_of, n=n, base_n=bn,
+                                       coverage=coverage, window=cur_win)
+    cur_p50 = _perf_diag_p50([s["ttft_ms"] for s in cur])
+    base_p50 = _perf_diag_p50([s["ttft_ms"] for s in base])
+    threshold = {"cur_p50_gt_x_base": 1.5, "min_abs_add_ms": 1000, "base_p50_ms": base_p50,
+                 "sample_class": _perf_diag_class(bn)}
+    mid = len(cur) // 2
+    h1 = _perf_diag_p50([s["ttft_ms"] for s in cur[:mid]])
+    h2 = _perf_diag_p50([s["ttft_ms"] for s in cur[mid:]])
+    limit = base_p50 * 1.5 + 1000.0
+    if h1 > limit and h2 > limit:
+        return _perf_diag_env("D01", "observed", "warning", scope, cur_win, base_win, n, bn,
+                              coverage, {"cur_p50_ms": cur_p50, "base_p50_ms": base_p50}, threshold,
+                              "同方法 TTFT 当前 P50 超过基准 1.5 倍且至少多 1 秒（两个不重叠子窗均持续）",
+                              refs, "查看供应商状态/限流；不下「服务端排队已确认」结论", excluded=excluded, as_of=as_of)
+    return _perf_diag_env("D01", "possible", "info", scope, cur_win, base_win, n, bn,
+                          coverage, {"cur_p50_ms": cur_p50, "base_p50_ms": base_p50}, threshold,
+                          "样本足够但两子窗未同时越阈：不判持续变慢", refs,
+                          "继续观察", excluded=excluded, as_of=as_of)
+
+
+def _perf_diag_d02(cur, base, scope, cur_win, base_win, refs, as_of, excluded=0, coverage=None):
+    """D02 TPS 退化：当前 P50 < 0.75×基准 P50 两子窗持续；上下文规模（输入中位）差 >3×
+    时不判退化（§D02 排除「上下文显著不同比较」）。"""
+    cur = [s for s in cur if s.get("tps") is not None]
+    base = [s for s in base if s.get("tps") is not None]
+    n, bn = len(cur), len(base)
+    if n < _PERF_DIAG_CUR_MIN or bn < 10:
+        return _perf_diag_insufficient("D02", scope, "样本不足：需要当前 ≥10 且基准 ≥10，实得 %d/%d" % (n, bn),
+                                       refs, "下钻样本对比", as_of=as_of, n=n, base_n=bn, coverage=coverage, window=cur_win)
+    cur_p50 = _perf_diag_p50([s["tps"] for s in cur])
+    base_p50 = _perf_diag_p50([s["tps"] for s in base])
+    cur_in = [s["input_tokens"] for s in cur if isinstance(s.get("input_tokens"), int) and s["input_tokens"] > 0]
+    base_in = [s["input_tokens"] for s in base if isinstance(s.get("input_tokens"), int) and s["input_tokens"] > 0]
+    median_ratio = None
+    if cur_in and base_in:
+        cm, bm = _perf_diag_median(cur_in), _perf_diag_median(base_in)
+        if bm and cm:
+            median_ratio = max(cm / bm, bm / cm)
+    threshold = {"cur_p50_lt_x_base": 0.75, "base_p50_tps": base_p50,
+                 "sample_class": _perf_diag_class(bn), "ctx_median_ratio_guard": 3.0,
+                 "ctx_median_ratio": round(median_ratio, 2) if median_ratio else None}
+    ctx_diff = median_ratio is not None and median_ratio > 3.0
+    mid = len(cur) // 2
+    h1 = _perf_diag_p50([s["tps"] for s in cur[:mid]])
+    h2 = _perf_diag_p50([s["tps"] for s in cur[mid:]])
+    if h1 < base_p50 * 0.75 and h2 < base_p50 * 0.75 and not ctx_diff:
+        return _perf_diag_env("D02", "observed", "warning", scope, cur_win, base_win, n, bn,
+                              coverage, {"cur_p50_tps": cur_p50, "base_p50_tps": base_p50}, threshold,
+                              "同组生成速度两子窗均低于基准 75%", refs, "同模型线路速度变化：下钻样本核实", excluded=excluded, as_of=as_of)
+    reason = ("两子窗未同时低于阈值" if not (h1 < base_p50 * 0.75 and h2 < base_p50 * 0.75)
+              else "当前窗与基准窗的输入规模中位差 >3×：按 §D02 排除上下文显著不同的比较，不判退化")
+    return _perf_diag_env("D02", "possible", "info", scope, cur_win, base_win, n, bn,
+                          coverage, {"cur_p50_tps": cur_p50, "base_p50_tps": base_p50}, threshold,
+                          reason, refs, "继续观察", excluded=excluded, as_of=as_of)
+
+
+def _perf_diag_d03(tool_rows, base_rows, scope, cur_win, refs, as_of):
+    """D03 慢工具：单次 > max(120s, 2×同工具基准 P90)（基准 P90 需同工具 ≥30 行，否则只按
+    绝对阈）；或同类 ≥2 次 >120s（§「同类多次超时」）。基准缺失只描述长时，不标相对异常。"""
+    if not tool_rows:
+        return _perf_diag_insufficient("D03", scope, "窗口内没有已完成的工具调用", refs, "无需动作", as_of=as_of, window=cur_win)
+    worst = max(tool_rows, key=lambda r: r["dur_ms"])
+    hard = 120000.0
+    timeouts = [r for r in tool_rows if r["dur_ms"] > hard]
+    same_name_timeouts = [r for r in timeouts if r["name"] == worst["name"]]
+    same = [b["dur_ms"] for b in base_rows if b["name"] == worst["name"]]
+    rel = len(same) >= 30
+    base_p90 = _perf_nearest_rank(sorted(same), 90, min_n=1) if rel else None
+    limit = max(hard, 2.0 * base_p90) if rel else hard
+    threshold = {"max_ms": hard, "x_base_p90": 2.0 if rel else None,
+                 "base_p90_ms": base_p90, "base_p90_min_n": 30, "multi_timeout_min": 2}
+    multi = len(same_name_timeouts) >= 2
+    if worst["dur_ms"] > limit or multi:
+        if rel:
+            reason = "工具 %s 单次 %s 超过 max(120s, 2×同工具基准P90=%s)%s" % (
+                worst["name"], int(worst["dur_ms"] / 1000), int(limit / 1000),
+                ("；同类超阈 %d 次" % len(same_name_timeouts)) if multi else "")
+            status, sev = "observed", "warning"
+        else:
+            reason = "工具 %s 单次 %s 超过 120s（同工具基准样本 %s<30：只描述长时，不标相对异常）" % (
+                worst["name"], int(worst["dur_ms"] / 1000), len(same))
+            status, sev = "observed", "info"
+        return _perf_diag_env("D03", status, sev, scope, cur_win, {"from_ms": None, "to_ms": None},
+                              len(tool_rows), len(base_rows), None,
+                              {"tool": worst["name"], "dur_ms": worst["dur_ms"], "timeouts": len(timeouts)}, threshold, reason,
+                              refs, "查看脱敏工具类型与时间段；不自动杀进程", as_of=as_of)
+    return _perf_diag_env("D03", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(tool_rows), len(base_rows), None, {"tool": worst["name"], "dur_ms": worst["dur_ms"]},
+                          threshold, "未观察到超阈慢工具", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d04(cur, base, scope, cur_win, refs, as_of, excluded=0, coverage=None):
+    """D04 retry ratio：近窗 ≥30 带重试计数样本且 ≥5 条重试；比例 ≥ max(10%, 2×基准比例)；
+    无基准（基线 <30）只报比例。"""
+    n = len(cur)
+    retries = sum(1 for s in cur if s.get("retry_count"))
+    if n < _PERF_DIAG_D04_MIN or retries < 5:
+        return _perf_diag_insufficient("D04", scope, "样本不足：需要 ≥30 带重试计数样本且 ≥5 条重试，实得 %d/%d" % (n, retries),
+                                       refs, "查看错误类别", as_of=as_of, n=n, window=cur_win)
+    ratio = retries / float(n)
+    base_ratio = None
+    if len(base) >= _PERF_DIAG_D04_MIN:
+        base_ratio = sum(1 for s in base if s.get("retry_count")) / float(len(base))
+    limit = max(0.10, (2.0 * base_ratio) if base_ratio is not None else 0.10)
+    threshold = {"ratio_min": 0.10, "x_base_ratio": 2.0 if base_ratio is not None else None, "base_ratio": base_ratio}
+    if base_ratio is None:
+        return _perf_diag_env("D04", "observed", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              n, len(base), coverage, {"retry_ratio": round(ratio, 4), "retries": retries}, threshold,
+                              "基准比例不足（基线窗 <30）：只报告当前比例 %d%%" % round(ratio * 100),
+                              refs, "结合错误类别判断是否限流", as_of=as_of)
+    if ratio >= limit:
+        return _perf_diag_env("D04", "observed", "warning", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              n, len(base), coverage, {"retry_ratio": round(ratio, 4), "retries": retries}, threshold,
+                              "重试比例 %d%% ≥ max(10%%, 2×基准 %d%%)" % (round(ratio * 100), round(base_ratio * 100)),
+                              refs, "查看限流/错误类别与 retry_count", as_of=as_of)
+    return _perf_diag_env("D04", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          n, len(base), coverage, {"retry_ratio": round(ratio, 4), "retries": retries}, threshold,
+                          "重试比例未越阈", refs, "无需动作", as_of=as_of)
+
+
+_PERF_DIAG_ERR_CLASSES = ("rate_limited", "network", "server", "timeout")
+
+
+def _perf_diag_error_class(code, etype, message):
+    """宿主标准错误码优先（error_code/error_type），message 关键词兜底；未知原样 unknown 不猜。"""
+    for src in (code, etype):
+        low = str(src or "").lower()
+        if not low:
+            continue
+        if "rate" in low or "429" in low:
+            return "rate_limited"
+        if "timeout" in low or "timed" in low:
+            return "timeout"
+        if "network" in low or "connect" in low or "econn" in low or "socket" in low or "dns" in low:
+            return "network"
+        if "server" in low or "internal" in low or "gateway" in low or "overloaded" in low \
+                or "500" in low or "502" in low or "503" in low:
+            return "server"
+        if "cancel" in low or "abort" in low:
+            return "cancelled"
+    low = str(message or "").lower()
+    if "rate" in low or "429" in low:
+        return "rate_limited"
+    if "timeout" in low or "timed out" in low:
+        return "timeout"
+    if "network" in low or "connect" in low or "econn" in low or "socket" in low:
+        return "network"
+    if "internal" in low or "gateway" in low or "overloaded" in low or "bad gateway" in low \
+            or "server error" in low or "500" in low or "502" in low or "503" in low:
+        return "server"
+    if "cancel" in low or "abort" in low:
+        return "cancelled"
+    return "unknown"
+
+
+def _perf_diag_d05(err_rows, scope, cur_win, refs, as_of):
+    """D05 真实错误：宿主标准错误码映射四类；未知不猜；严重度按量级（≥5 或含限流 → critical）。"""
+    if not err_rows:
+        return _perf_diag_env("D05", "observed", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              0, 0, None, {"errors": 0}, {"classes": list(_PERF_DIAG_ERR_CLASSES)},
+                              "窗口内无错误终态", refs, "无需动作", as_of=as_of)
+    counts = {}
+    for e in err_rows:
+        counts[e["cls"]] = counts.get(e["cls"], 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    # critical 量级只数「非取消」错误（取消是用户终态，不是服务质量事件）
+    hard_errors = sum(n for cls, n in counts.items() if cls != "cancelled")
+    sev = "critical" if (hard_errors >= 5 or "rate_limited" in counts) else "warning"
+    return _perf_diag_env("D05", "observed", sev, scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(err_rows), 0, None, {"errors": len(err_rows), "by_class": counts},
+                          {"classes": list(_PERF_DIAG_ERR_CLASSES), "critical_min": 5},
+                          "窗口内真实错误 %d 条（最多：%s）" % (len(err_rows), top[0]),
+                          refs, "展示实际错误分类与时间；允许查看已脱敏上下文", as_of=as_of)
+
+
+def _perf_diag_d07(recent5, total, scope, cur_win, refs, as_of):
+    """D07 重复工具：无命令指纹（本仓不存正文）→ 只统计**最近 5 分钟**内同工具类型 ≥4 次，
+    possible 弱观测（不能说命令重复）。"""
+    if not recent5:
+        return _perf_diag_insufficient("D07", scope, "最近 5 分钟内没有工具调用", refs, "无需动作",
+                                       as_of=as_of, n=total, window=cur_win)
+    counts = {}
+    for r in recent5:
+        counts[r["name"]] = counts.get(r["name"], 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    if top[1] >= 4:
+        return _perf_diag_env("D07", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              len(recent5), 0, None, {"tool": top[0], "count": top[1]},
+                              {"min_repeats_5min": 4, "fingerprint": False},
+                              "工具类型 %s 在最近 5 分钟出现 %d 次（无命令指纹：不能说命令重复）" % (top[0], top[1]),
+                              refs, "合法增量测试可忽略；人工确认是否重复", as_of=as_of)
+    return _perf_diag_env("D07", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(recent5), 0, None, {"tool": top[0], "count": top[1]},
+                          {"min_repeats_5min": 4}, "最近 5 分钟同类型工具未达 4 次", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d08(turn_spans, scope, cur_win, refs, as_of):
+    """D08 慢分支：join 依赖不可证 → 只报最长完成轮观测（possible，不判阻塞路径）。"""
+    if not turn_spans:
+        return _perf_diag_insufficient("D08", scope, "窗口内没有可观测的轮跨度", refs, "无需动作",
+                                       as_of=as_of, window=cur_win)
+    worst = max(turn_spans, key=lambda t: t["dur_ms"])
+    return _perf_diag_env("D08", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(turn_spans), 0, None,
+                          {"turn": worst["turn_id"], "dur_ms": worst["dur_ms"]},
+                          {"blocking_claimed": False},
+                          "最长完成轮 %s（join 依赖不可证：不判阻塞路径，只给观测）" % worst["turn_id"],
+                          refs, "跳转 trace 查看跨度", as_of=as_of)
+
+
+def _perf_diag_d09(tool_rows, scope, cur_win, refs, as_of):
+    """D09 疑似循环：同类型在序列中**非连续**反复 ≥3 次（中间隔其它调用）→ possible 弱观测；
+    不把高请求数等同失控。重试/合法测试无标记可用，未过滤——如实写进 reason。"""
+    if len(tool_rows) < 3:
+        return _perf_diag_insufficient("D09", scope, "窗口内工具序列不足", refs, "无需动作",
+                                       as_of=as_of, n=len(tool_rows), window=cur_win)
+    names = [r["name"] for r in tool_rows]
+    counts = {}
+    for nm in names:
+        counts[nm] = counts.get(nm, 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    # 非连续反复：出现次数比「连续段数」多（段=紧邻同名合并）
+    runs = 0
+    prev = None
+    for nm in names:
+        if nm == top[0] and prev != top[0]:
+            runs += 1
+        prev = nm
+    if counts[top[0]] >= 3 and runs >= 3:
+        return _perf_diag_env("D09", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                              len(tool_rows), 0, None, {"tool": top[0], "count": counts[top[0]], "runs": runs},
+                              {"min_repeats": 3, "blocking_claimed": False, "retry_test_filtered": False},
+                              "工具类型 %s 非连续反复 %d 轮（疑似循环为弱观测；重试/合法测试无标记未过滤，需人工确认）" % (top[0], runs),
+                              refs, "跳转 trace 看序列；不把高请求数等同失控", as_of=as_of)
+    return _perf_diag_env("D09", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(tool_rows), 0, None, {"tool": top[0], "count": counts[top[0]]},
+                          {"min_repeats": 3}, "序列无非连续反复", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d10(rows, scope, cur_win, refs, as_of, coverage=None):
+    """D10 上下文关联：同组 ≥100 请求，按输入规模分桶（1 万 token 一桶）比 TTFT P50 →
+    possible 相关，不承诺因果。"""
+    if len(rows) < _PERF_DIAG_D10_MIN:
+        return _perf_diag_insufficient("D10", scope, "同组样本 <100（实得 %d）：不做上下文分桶比较" % len(rows),
+                                       refs, "无需动作", as_of=as_of, n=len(rows), coverage=coverage, window=cur_win)
+    buckets = {}
+    for r in rows:
+        it = r.get("input_tokens")
+        if not isinstance(it, int) or it < 0 or r.get("ttft_ms") is None:
+            continue
+        b = min(it // 10000, 9)
+        buckets.setdefault(b, []).append(r["ttft_ms"])
+    table = []
+    for b in sorted(buckets):
+        vals = buckets[b]
+        if len(vals) >= 10:
+            table.append({"bucket_in_10k": b, "n": len(vals), "ttft_p50_ms": _perf_diag_p50(vals)})
+    if len(table) < 2:
+        return _perf_diag_insufficient("D10", scope, "分桶后可用桶 <2（单桶样本需 ≥10）", refs, "无需动作",
+                                       as_of=as_of, n=len(rows), coverage=coverage, window=cur_win)
+    lo = table[0]["ttft_p50_ms"]
+    hi = max(t["ttft_p50_ms"] for t in table)
+    return _perf_diag_env("D10", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          len(rows), 0, coverage, {"buckets": table},
+                          {"min_group_n": 100, "bucket_n_min": 10},
+                          "输入规模分桶的 TTFT P50 自 %d 到 %d ms（可能相关，不承诺因果）" % (lo, hi),
+                          refs, "结合上下文规模理解延迟", as_of=as_of)
+
+
+def _perf_diag_d11(cur, base, scope, cur_win, refs, as_of, excluded=0, coverage=None):
+    """D11 cache 变化：同组两窗各 ≥50 可比请求（fresh/cache 口径一致），比例差 ≥20pp。"""
+    def ratio(samples):
+        n = cached = 0
+        for s in samples:
+            cc, cr = s.get("cache_creation"), s.get("cache_read")
+            if not isinstance(cc, int) or not isinstance(cr, int) or cc < 0 or cr < 0:
+                continue
+            n += 1
+            if cr > 0:
+                cached += 1
+        return (cached / float(n) if n else None), n
+    cur_r, cur_n = ratio(cur)
+    base_r, base_n = ratio(base)
+    if cur_n < _PERF_DIAG_D11_MIN or base_n < _PERF_DIAG_D11_MIN or cur_r is None or base_r is None:
+        return _perf_diag_insufficient("D11", scope, "可比 cache 样本不足（需两窗各 ≥50，实得 %d/%d）" % (cur_n, base_n),
+                                       refs, "无需动作", as_of=as_of, n=cur_n, base_n=base_n, coverage=coverage, window=cur_win)
+    diff = abs(cur_r - base_r)
+    threshold = {"diff_pp_min": 20.0}
+    if diff >= 0.20:
+        return _perf_diag_env("D11", "observed", "warning", scope, cur_win, {"from_ms": None, "to_ms": None}, cur_n, base_n, coverage,
+                              {"cur_cached_ratio": round(cur_r, 4), "base_cached_ratio": round(base_r, 4)},
+                              threshold, "cache 命中比例变化 %.0f 个百分点（变化事实，查看 context）" % (diff * 100),
+                              refs, "查看上下文变化；不自动压缩", excluded=excluded, as_of=as_of)
+    return _perf_diag_env("D11", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None}, cur_n, base_n, coverage,
+                          {"cur_cached_ratio": round(cur_r, 4), "base_cached_ratio": round(base_r, 4)},
+                          threshold, "cache 比例稳定（差 <20pp）", refs, "无需动作", as_of=as_of)
+
+
+def _perf_diag_d13(lanes, scope, cur_win, refs, as_of):
+    """D13 线路差异：同模型下两条**线路**（provider）各自 ≥50，且每条 lane 内同窗口/同来源
+    （计时方法一致）——lane 键含 window_from+source，不跨方法凑数。"""
+    usable = [(k, v) for k, v in lanes.items() if len(v["vals"]) >= 50]
+    by_model = {}
+    for k, v in usable:
+        # 同模型＋同计时方法＋同来源＋同主子（任务特征）下跨线路配对：两 lane 各 ≥50 才可比（§D13）
+        by_model.setdefault((k[1], k[2], k[3], k[4]), []).append((k, v))
+    pairs = [(m, ls) for m, ls in by_model.items() if len(ls) >= 2]
+    if not pairs:
+        return _perf_diag_insufficient("D13", scope, "可比线路不足（同模型下两条线路各 ≥50 且同窗口/同来源）",
+                                       refs, "无需动作", as_of=as_of, window=cur_win)
+    pairs.sort(key=lambda x: (-max(len(v["vals"]) for _, v in x[1]), x[0]))
+    pair_key, ls = pairs[0]
+    ls = sorted(ls, key=lambda kv: kv[0][0])[:4]
+    table = []
+    for key, v in ls:
+        vals = sorted(v["vals"])
+        table.append({"provider": key[0], "model": key[1], "window_from": key[2], "source": key[3],
+                      "is_child": bool(key[4]),
+                      "err_counting": "same (provider, model, source, is_child) prefix across timing windows",
+                      "n": len(vals), "tps_p50": _perf_nearest_rank(vals, 50, min_n=1),
+                      "tps_p90": _perf_nearest_rank(vals, 90, min_n=1),
+                      "errors": v["errors"], "cancelled": v["cancelled"], "coverage": v["coverage"]})
+    return _perf_diag_env("D13", "possible", "info", scope, cur_win, {"from_ms": None, "to_ms": None},
+                          sum(len(v["vals"]) for _, v in ls), 0, None, {"model": pair_key[0], "lanes": table},
+                          {"min_lane_n": 50, "auto_switch": False, "same_method_per_lane": True},
+                          "模型 %s 两线路的观察比较（不自动切换；非模型质量评估）" % pair_key[0],
+                          refs, "如需切换线路请人工决策", as_of=as_of)
+
+
+def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
+    """diagnostics（P5 §D01–D13，T24–T26）：本地规则引擎，不调 LLM/不联网/不自动改配置。
+    样本＝严格 reader 扫线（窗口 30 天、上限 20000 行降序）＋_perf_request_metrics 资格口径；
+    分组键 (provider, model, source_bucket, is_child)——与 models 的 parentage 口径对齐，
+    legacy 子行（NULL source）不再混进 main 组。当前窗＝每分组最近 ≤20 个有效样本（≥10 才
+    比较），基准窗＝当前窗起点前 7 天同分组（严格 <，与当前窗不重叠，天然排除「历史包含
+    当前值」）。覆盖门逐分组：eligible/scanned <80% 的分组比较规则降级 insufficient。
+    D04 用跨分组池（近 60 个有效样本，规格需 ≥30）；D10/D11 分组级窗口（≥100 / 两窗各 ≥50）。
+    错误分类读宿主标准 error_code/error_type（缺列再落 message 关键词）。D06/D12 需要内核外
+    证据 → 如实 insufficient。cursor 无效。"""
+    if opts.get("cursor") is not None:
+        raise PerfFailure("INVALID_REQUEST", "cursor is not valid for diagnostics (it is not paginated)")
+    scope = opts["scope"]
+    # G11 作用域如实：project 不再扩成 all（扩大会把别的项目的样本混进诊断证据）；
+    # _perf_op_filter 原生支持 session/turn/project/all（project 需要 session 表，缺席
+    # 时 UNSUPPORTED fail-closed，不静默降级）。
+    scope_effective = scope["kind"]
+    win = {"since_ms": as_of - 30 * _PERF_DAY_MS, "until_ms": as_of}
+    paged = dict(opts, window=win)
+    join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
+    rev = _perf_revision(session, join, where, args)
+    rows, truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session)
+    covers = _perf_covers(session._con)
+    samples_by_group = {}
+    scanned_by_group = {}
+    group_eligible = {}
+    err_by_lane = {}
+    cancel_by_lane = {}
+    for row in rows:
+        m = _perf_request_metrics(row, covers)
+        key = (row.get("provider_id"), row.get("model_id"), m["window_from"],
+               _perf_source_bucket(row.get("query_source")),
+               1 if row.get("is_child") else 0)
+        scanned_by_group[key] = scanned_by_group.get(key, 0) + 1
+        # D13 lane 的成败/取消计数：错误行无计时窗（window_from="start"），按
+        # (provider, model, source, is_child) 4 元组聚合——并入同前缀的全部 lane
+        if row.get("status") in ("error", "cancelled"):
+            k4 = (key[0], key[1], key[3], key[4])
+            dst = err_by_lane if row.get("status") == "error" else cancel_by_lane
+            dst[k4] = dst.get(k4, 0) + 1
+        if not m["eligible"] or m["tps"] is None:
+            continue
+        group_eligible[key] = group_eligible.get(key, 0) + 1
+        samples_by_group.setdefault(key, []).append({
+            "at": int(row["completed_at"]), "ttft_ms": m["ttft_ms"], "tps": m["tps"],
+            "retry_count": row.get("retry_count") if isinstance(row.get("retry_count"), int) else 0,
+            "input_tokens": row.get("input_tokens") if isinstance(row.get("input_tokens"), int) else None,
+            "cache_creation": row.get("cache_creation_input_tokens") if isinstance(row.get("cache_creation_input_tokens"), int) else None,
+            "cache_read": row.get("cache_read_input_tokens") if isinstance(row.get("cache_read_input_tokens"), int) else None,
+        })
+
+    def group_cov(key):
+        sc = scanned_by_group.get(key, 0)
+        return (group_eligible.get(key, 0) / float(sc)) if sc else None
+
+    # 错误样本（P1 修复：独立有界查询，读宿主标准 error_code/error_type，缺列落 message）。
+    # G11：作用域过滤与主扫面同源（_perf_op_filter），session/turn/project 各自隔离，
+    # 不再只在 session 档过滤、其余档全库混采。
+    err_rows = []
+    err_cols = [c for c in ("error_code", "error_type", "error_message") if c in mu_cols]
+    if err_cols:
+        epaged = dict(opts, window={"since_ms": as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS,
+                                    "until_ms": as_of})
+        ejoin, ewhere, eargs, _ehas = _perf_op_filter(epaged, "completed_at", tables)
+        econd = (ewhere + " and m.status = 'error'") if ewhere else " where m.status = 'error'"
+        erows = session.read(
+            "select m.completed_at, %s from model_usage m%s%s"
+            " order by m.completed_at desc limit %d"
+            % (", ".join("m." + c for c in err_cols), ejoin, econd, _PERF_DIAG_ERR_CAP),
+            eargs, limit=_PERF_DIAG_ERR_CAP)
+        for r in erows:
+            if r["completed_at"] is None:
+                continue
+            err_rows.append({"cls": _perf_diag_error_class(
+                r.get("error_code") if "error_code" in err_cols else None,
+                r.get("error_type") if "error_type" in err_cols else None,
+                r.get("error_message") if "error_message" in err_cols else None), "at": int(r["completed_at"])})
+
+    # 工具样本（近 14 天降序取最新 2000 再回正序：升序截断会把「最新端」证据整段丢掉）
+    tool_rows = []
+    base_tool_rows = []
+    if "tool_usage" in tables:
+        tt_cols = _perf_columns(session._con, "tool_usage")
+        if {"tool_name", "started_at", "completed_at", "status"} <= tt_cols:
+            # G11：工具样本同样按作用域隔离（session/turn 按会话、project 经 session 表）
+            tscope_where, tscope_args = "", []
+            if scope_effective in ("session", "turn"):
+                tscope_where = " and session_id = ?"
+                tscope_args = [scope.get("session_id") or ""]
+            elif scope_effective == "project" and has_session:
+                tscope_where = " and session_id in (select id from session where project_id = ?)"
+                tscope_args = [scope.get("project_id")]
+            trows = session.read(
+                "select tool_name, status, started_at, completed_at from tool_usage"
+                " where completed_at >= ? and completed_at < ? and status in ('completed','error')%s"
+                " order by completed_at desc limit %d"
+                % (tscope_where, _PERF_DIAG_TOOL_CAP,),
+                tuple([as_of - 2 * _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, as_of] + tscope_args))
+            diag_cur_from = as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS
+            for r in reversed(trows):
+                if r["started_at"] is None or r["completed_at"] is None or r["completed_at"] < r["started_at"]:
+                    continue
+                ent = {"name": _perf_tool_class(r["tool_name"] or ""), "dur_ms": r["completed_at"] - r["started_at"],
+                       "at": int(r["completed_at"])}
+                if r["completed_at"] >= diag_cur_from:
+                    tool_rows.append(ent)
+                else:
+                    base_tool_rows.append(ent)
+    # G11/D07：最近 5 分钟窗口锚在 as_of（op 负责切窗）——不再锚在最后一条样本上
+    # （样本整体变旧时窗口会跟着漂，规则把旧活动误当「刚刚」）。
+    recent5 = [r for r in tool_rows if r["at"] >= as_of - 5 * 60000] if tool_rows else []
+
+    # 轮跨度（D08 观测）：session/turn 按会话、project 经 session 表、all 跨会话（各有界 10）
+    turn_spans = []
+    if "turn_usage" in tables:
+        tu_cols = _perf_columns(session._con, "turn_usage")
+        if {"turn_id", "started_at", "completed_at"} <= tu_cols:
+            if scope_effective in ("session", "turn"):
+                tuspans = session.read(
+                    "select turn_id, started_at, completed_at from turn_usage where session_id = ?"
+                    " and completed_at is not null and started_at is not null order by completed_at desc limit 10",
+                    (scope.get("session_id") or "",))
+            elif scope_effective == "project" and has_session:
+                tuspans = session.read(
+                    "select turn_id, started_at, completed_at from turn_usage where session_id in"
+                    " (select id from session where project_id = ?)"
+                    " and completed_at is not null and started_at is not null order by completed_at desc limit 10",
+                    (scope.get("project_id"),))
+            else:
+                tuspans = session.read(
+                    "select turn_id, started_at, completed_at from turn_usage"
+                    " where completed_at is not null and started_at is not null order by completed_at desc limit 10")
+            for r in tuspans:
+                if r["completed_at"] >= r["started_at"]:
+                    turn_spans.append({"turn_id": r["turn_id"], "dur_ms": r["completed_at"] - r["started_at"]})
+
+    def refs_for(kind, extra=None):
+        ref = {"kind": kind, "window": win}
+        if extra:
+            ref.update(extra)
+        return [ref]
+
+    rules = []
+    all_scope = {"kind": scope_effective,
+                 "session_id": scope.get("session_id") if scope_effective in ("session", "turn") else None,
+                 "turn_id": scope.get("turn_id") if scope_effective == "turn" else None}
+    for key in sorted(samples_by_group, key=lambda k: -len(samples_by_group[k]))[:_PERF_DIAG_FINDINGS_PER_RULE]:
+        samples = sorted(samples_by_group[key], key=lambda x: x["at"])
+        cur, base, cur_win, base_win = _perf_diag_windows(samples)
+        gscope = {"kind": scope_effective,
+                  "session_id": scope.get("session_id") if scope_effective in ("session", "turn") else None,
+                  "turn_id": scope.get("turn_id") if scope_effective == "turn" else None,
+                  "group": {"provider_id": key[0], "model_id": key[1], "window_from": key[2],
+                            "source": key[3], "is_child": bool(key[4])}}
+        refs = refs_for("trace", {"group": {"provider_id": key[0], "model_id": key[1]}})
+        cov = group_cov(key)
+        if cov is not None and cov < _PERF_DIAG_COV_MIN:   # 覆盖门逐分组（§基准 ≥80%）
+            cov_reason = "分组数据覆盖 %.0f%% <80%%：不触发比较规则" % (cov * 100)
+            rules.append(_perf_diag_insufficient("D01", gscope, cov_reason, refs,
+                                                 "观察供应商状态与限流；不下服务端结论", as_of=as_of,
+                                                 n=len(cur), base_n=len(base), coverage=cov, window=cur_win))
+            rules.append(_perf_diag_insufficient("D02", gscope, cov_reason, refs, "下钻样本对比",
+                                                 as_of=as_of, n=len(cur), base_n=len(base), coverage=cov, window=cur_win))
+            rules.append(_perf_diag_insufficient("D10", gscope, cov_reason, refs, "无需动作",
+                                                 as_of=as_of, n=len(samples), coverage=cov, window=cur_win))
+            rules.append(_perf_diag_insufficient("D11", gscope, cov_reason, refs, "无需动作",
+                                                 as_of=as_of, n=len(samples), coverage=cov, window=cur_win))
+            continue
+        rules.append(_perf_diag_d01(cur, base, gscope, cur_win, base_win, refs, as_of, coverage=cov))
+        rules.append(_perf_diag_d02(cur, base, gscope, cur_win, base_win, refs, as_of, coverage=cov))
+        rules.append(_perf_diag_d10(samples, gscope, cur_win, refs, as_of, coverage=cov))
+        cur11, base11, cw11, bw11 = _perf_diag_windows(samples, cur_max=_PERF_DIAG_D11_MIN)
+        rules.append(_perf_diag_d11(cur11, base11, gscope, cw11, refs, as_of, coverage=cov))
+    if not samples_by_group:   # 空库/空窗：13 规则稳定契约，不足如实说
+        empty_ref = refs_for("trace")
+        for rid, act in (("D01", "观察供应商状态与限流"), ("D02", "下钻样本对比"), ("D10", "无需动作"), ("D11", "无需动作")):
+            rules.append(_perf_diag_insufficient(rid, all_scope, "窗口内没有可评样本", empty_ref, act, as_of=as_of))
+    # D04：跨分组池（近 60 有效样本，规格需 ≥30）
+    pool = sorted([x for key in samples_by_group for x in samples_by_group[key]], key=lambda x: x["at"])
+    pcur, pbase, pcur_win, pbase_win = _perf_diag_windows(pool, cur_max=_PERF_DIAG_D04_POOL)
+    global_cov = _perf_diag_coverage_ratio(sum(group_eligible.values()), len(rows))
+    rules.append(_perf_diag_d04(pcur, pbase, all_scope, pcur_win, refs_for("trace"), as_of, coverage=global_cov))
+    rules.append(_perf_diag_d05(err_rows, all_scope,
+                                {"from_ms": as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, "to_ms": as_of},
+                                refs_for("trace"), as_of))
+    rules.append(_perf_diag_d03(tool_rows, base_tool_rows, all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_d07(recent5, len(tool_rows), all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_d09(tool_rows, all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_d08(turn_spans, all_scope, pcur_win, refs_for("trace"), as_of))
+    # D13 lanes：键含 window_from+source（不跨方法凑 ≥50）；同模型两线路
+    lanes = {}
+    lane_keys = [k for k in set(list(samples_by_group.keys()) + list(err_by_lane.keys()) + list(cancel_by_lane.keys()))
+                 if len(k) == 5]   # 只认 5 元组 lane 键（历史 4 元组计数键的残留不进 lanes）
+    for key in lane_keys:
+        k4 = (key[0], key[1], key[3], key[4])
+        g = lanes.setdefault(key, {"vals": [], "errors": err_by_lane.get(k4, 0),
+                                   "cancelled": cancel_by_lane.get(k4, 0),
+                                   "total": scanned_by_group.get(key, 0)})
+        g["vals"] = [x["tps"] for x in samples_by_group.get(key, []) if x.get("tps") is not None]
+        # (provider, model, window_from, source, is_child)：lane 内同计时方法/同任务特征
+    for lk, g in lanes.items():
+        g["coverage"] = (len(g["vals"]) / float(g["total"])) if g["total"] else None
+    rules.append(_perf_diag_d13(lanes, all_scope, pcur_win, refs_for("trace"), as_of))
+    rules.append(_perf_diag_insufficient("D06", all_scope,
+                                         "需要实时活动上下文（heartbeat/事件流），内核静态库不可判定",
+                                         refs_for("trace"), "在 HUD 活动状态下观察；不自动重启", as_of=as_of))
+    rules.append(_perf_diag_insufficient("D12", all_scope,
+                                         "需要资源中心可信时间轴与工具时间同设备对齐；本仓未接入",
+                                         refs_for("trace"), "在资源中心人工对照", as_of=as_of))
+    eligible_n = sum(group_eligible.values())
+    cov_ratio = _perf_diag_coverage_ratio(eligible_n, len(rows))
+    order = {r["rule_id"]: i for i, r in enumerate([{"rule_id": "D%02d" % i} for i in range(1, 14)])}
+    rules.sort(key=lambda r: (order.get(r["rule_id"], 99), -(r["n"] or 0)))
+    coverage = {"eligible": eligible_n, "total": len(rows), "ratio": cov_ratio,
+                "from_ms": win["since_ms"], "to_ms": as_of, "partial": False, "truncated": truncated}
+    data = {"scope_effective": scope_effective, "rules": rules, "revision": rev}
+    return _perf_query_envelope("diagnostics", context, session, opts, as_of, coverage, data, None)
+
+
+def _perf_op_models(context, session, tables, mu_cols, opts, as_of):
+    """models（P2 冻结 §2.3）：按可比组 (provider_id, model_id, window_from, source) 聚合，
+    组升序、上限 64（超出截断只留前 64 组）；分位门槛 p10/p50≥10、p90≥30、p95≥100、
+    p99≥500；TTFT 只取 >0 样本、e2e 取全部终态行、可靠性按组内全部终态行（取消不计
+    失败）、retry_ratio 只认已知计数；扫描上限 20000 行（触顶 coverage.truncated）。"""
+    if opts.get("cursor") is not None:
+        raise PerfFailure("INVALID_REQUEST", "cursor is not valid for models (it is not paginated)")
+    win, _pinned = _perf_pinned_window(opts, as_of)
+    paged = dict(opts, window=win)
+    join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
+    rows, scan_truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args,
+                                           has_session)
+    covers = _perf_covers(session._con)
+    groups = {}
+    excluded = {}
+    eligible = total = 0
+    times = []
+    partial = False
+    for row in rows:
+        st, ct = row.get("started_at"), row.get("completed_at")
+        if ct is not None and _is_finite_num(ct) and ct >= 0:
+            times.append(ct)
+        if ((ct is None and row.get("status") in _PERF_TERMINAL_STATUS)
+                or (ct is not None and not (_is_finite_num(ct) and ct >= 0))
+                or (st is not None and not (_is_finite_num(st) and st >= 0))):
+            partial = True
+        m = _perf_request_metrics(row, covers)
+        if m["ineligible_reason"] is not None:
+            excluded[m["ineligible_reason"]] = excluded.get(m["ineligible_reason"], 0) + 1
+        else:
+            eligible += 1
+        key = (row.get("provider_id"), row.get("model_id"), m["window_from"],
+               "sub" if row.get("is_child") else _perf_source_bucket(row.get("query_source")))
+        groups.setdefault(key, []).append((row, m))
+        total += 1
+    keys = sorted(groups, key=_perf_group_sort_key)
+    groups_truncated = len(keys) > _PERF_GROUPS_MAX
+    out = []
+    for key in keys[:_PERF_GROUPS_MAX]:
+        pairs = groups[key]
+        metrics = [m for _, m in pairs]
+        terminal = [r for r, m in pairs if r.get("status") in _PERF_TERMINAL_STATUS]
+        # 分位样本用未取整的原始 tps（§2：内部保留浮点，输出最多 4 位小数）
+        tps_vals = sorted(m["output_tokens"] * 1000.0 / m["gen_ms"]
+                          for m in metrics if m["eligible"])
+        pcts = _perf_percentiles(tps_vals)
+        for pm in pcts.values():
+            pm["unit"] = "tok/s"
+        ttft_vals = sorted(m["ttft_ms"] for m in metrics if m["ttft_ms"] is not None)
+        ttft_pcts = _perf_percentiles(ttft_vals)
+        for pm in ttft_pcts.values():
+            pm["unit"] = "ms"
+        e2e_vals = sorted(r["completed_at"] - r["started_at"] for r in terminal
+                          if _is_finite_num(r.get("completed_at"))
+                          and _is_finite_num(r.get("started_at")))
+        e2e_pcts = _perf_percentiles(e2e_vals)
+        for pm in e2e_pcts.values():
+            pm["unit"] = "ms"
+        counts = {"completed": 0, "error": 0, "cancelled": 0, "running": 0, "unknown": 0}
+        g_excluded = {}
+        g_partial = False
+        for r, m in pairs:
+            status = r.get("status")
+            counts[status if status in counts else "unknown"] += 1
+            if m["ineligible_reason"] is not None:
+                g_excluded[m["ineligible_reason"]] = g_excluded.get(m["ineligible_reason"], 0) + 1
+            st, ct = r.get("started_at"), r.get("completed_at")
+            if ((ct is None and status in _PERF_TERMINAL_STATUS)
+                    or (ct is not None and not (_is_finite_num(ct) and ct >= 0))
+                    or (st is not None and not (_is_finite_num(st) and st >= 0))):
+                g_partial = True
+        g_eligible = sum(1 for m in metrics if m["eligible"])
+        w = _perf_weighted_tps(metrics)
+        weighted = {k: w[k] for k in ("value", "unit", "method", "n", "accuracy", "reason")}
+        out.append({
+            "provider_id": key[0], "model_id": key[1], "window_from": key[2], "source": key[3],
+            "n": g_eligible,
+            "tps": {"weighted": weighted, "p10": pcts["p10"], "p50": pcts["p50"],
+                    "p90": pcts["p90"], "p95": pcts["p95"], "p99": pcts["p99"]},
+            "ttft_ms": {"p50": ttft_pcts["p50"], "p90": ttft_pcts["p90"],
+                        "p95": ttft_pcts["p95"], "p99": ttft_pcts["p99"]},
+            "e2e_ms": {"p50": e2e_pcts["p50"], "p90": e2e_pcts["p90"], "p95": e2e_pcts["p95"]},
+            "reliability": _perf_reliability(counts),
+            "retry_ratio": _perf_retry_ratio(terminal),
+            "coverage": {"eligible": g_eligible, "total": len(pairs),
+                         "excluded_by_reason": g_excluded, "partial": g_partial}})
+    coverage = {"eligible": eligible, "total": total, "excluded_by_reason": excluded,
+                "from_ms": min(times) if times else None, "to_ms": max(times) if times else None,
+                "partial": partial, "truncated": scan_truncated}
+    data = {"method": "derived_token_window", "sample_cap": _PERF_HIST_SCAN_MAX,
+            "truncated": groups_truncated, "groups": out}
+    return _perf_query_envelope("models", context, session, opts, as_of, coverage, data, None)
+
+
+# ==================== P3 追踪算法纯函数（冻结 §2/§3） ====================
+# KPI 互斥六桶与关键路径。JS 侧镜像只做选区统计与瀑布几何（ZUsagePerfMetrics.traceKpi /
+# waterfallGeometry，同在 src/overlay/05-perf-metrics.js），路径只在服务端算；手算期望
+# 共用 tests/helpers/perf_scenarios.json 的 trace_kpi 条目。纪律沿用 P2 指标区块：无
+# I/O、无全局状态、int 毫秒不提前舍入；证据不足一律降级——绝不造边、绝不静默假全量。
+
+_PERF_TRACE_CLOCK_SKEW_MAX = 5 * 60 * 1000   # 父子时钟差上限（冻结 §3-2：超 5min 不判先后）
+
+
+def _perf_trace_kpi(items, wall=None, truncated=False):
+    """KPI 扫线（冻结 §2/§3-1）：items=(start_ms, end_ms, category[, id])，category ∈
+    gen/wait/tool/other/unknown（表外类目归 other，与 _perf_intervals 同款）。互斥六桶：
+    每时刻只入一类，两类以上并行（unknown 类并行也在此列）入 overlap；端点同刻先 end
+    后 start（P2 intervals 同纪律：峰值不虚高、与输入顺序无关）。working=去重后原时长
+    之和（可 > wall）；active=并集裁剪到 wall 内的长度；wall 缺失或不合法（hi≤lo/非有
+    限，不修不猜）时取叶子包络（「无容器取叶子 min~max」），两皆无 → wall None。
+    coverage=complete 仅当无截断、无排除（重复 id／缺端点／非有限／负值／反向／整段越出
+    墙钟）、无裁剪——此时墙内未覆盖空档入 unknown_ms、六桶之和==wall；一旦 partial，
+    空档不入桶（可能有没看到的活动落在里面，差值=未覆盖），绝不假全量（T17）。"""
+    buckets = dict.fromkeys(("gen_ms", "wait_ms", "tool_ms", "other_ms", "overlap_ms",
+                             "unknown_ms"), 0)
+    working = 0
+    peak = 0
+    bad = False          # 任一排除/裁剪 → partial（截断由调用方经 truncated 传入）
+    seen = set()
+    spans = []
+    for item in items:
+        ident = item[3] if len(item) > 3 else None
+        if ident is not None:
+            if ident in seen:   # 重复 id 只认第一条（P2 intervals 同款）
+                bad = True
+                continue
+            seen.add(ident)
+        start, end, cat = item[0], item[1], item[2]
+        if start is None or end is None or not (_is_finite_num(start) and _is_finite_num(end)):
+            bad = True
+            continue
+        start, end = int(start), int(end)
+        if start < 0 or end < 0 or end < start:
+            bad = True
+            continue
+        working += end - start
+        spans.append((start, end, cat if cat in ("gen", "wait", "tool", "other", "unknown")
+                      else "other"))
+    lo = hi = None
+    wall_bad = wall is not None and not (len(wall) == 2 and _is_finite_num(wall[0])
+                                         and _is_finite_num(wall[1]) and wall[1] > wall[0])
+    if wall is not None and not wall_bad:
+        lo, hi = int(wall[0]), int(wall[1])
+    elif spans:
+        lo = min(sp[0] for sp in spans)
+        hi = max(sp[1] for sp in spans)
+    marks = {}
+    for start, end, cat in spans:
+        if lo is None:
+            cs, ce = start, end
+        else:
+            if start >= hi or end <= lo:
+                bad = True        # 整段在墙钟外（P2 的 outside_wall，这里并入 partial）
+                continue
+            cs = start if start > lo else lo
+            ce = end if end < hi else hi
+            if cs > start or ce < end:
+                bad = True        # clip 部分不得冒充真实持续（P2 语义铁律）
+        if ce > cs:   # 零长跨度合法但不产生标记
+            marks.setdefault(cs, []).append((cat, 1))
+            marks.setdefault(ce, []).append((cat, -1))
+    complete = not (bad or truncated or wall_bad)   # 墙钟不合法（hi≤lo/非有限）也算 partial
+    wall_ms = None
+    active_ms = 0
+    if lo is not None:
+        wall_ms = hi - lo
+        active = {}
+        prev = lo
+        for t in sorted(marks):
+            if t > prev:
+                dt = t - prev
+                n = sum(active.values())
+                if n > 1:
+                    buckets["overlap_ms"] += dt
+                    active_ms += dt
+                elif n == 1:
+                    only = next(iter(active))
+                    buckets[only + "_ms"] += dt
+                    active_ms += dt
+                elif complete:
+                    buckets["unknown_ms"] += dt   # 完整知识下的真空闲；partial 时不假全量
+            # 同刻先 end 后 start：结束批与开始批各测一次峰值（P2 intervals 同款结构）
+            for cat, delta in marks[t]:
+                if delta < 0:
+                    active[cat] = active.get(cat, 0) + delta
+                    if not active[cat]:
+                        del active[cat]
+            n = sum(active.values())
+            if n > peak:
+                peak = n
+            for cat, delta in marks[t]:
+                if delta > 0:
+                    active[cat] = active.get(cat, 0) + delta
+                    if not active[cat]:
+                        del active[cat]
+            n = sum(active.values())
+            if n > peak:
+                peak = n
+            prev = t
+        if prev < hi and complete:
+            buckets["unknown_ms"] += hi - prev
+    return {"wall_ms": wall_ms, "working_ms": working, "active_ms": active_ms,
+            "buckets": buckets, "peak": peak,
+            "coverage": "complete" if complete else "partial"}
+
+
+def _perf_trace_path(turns, links):
+    """关键路径（冻结 §3-2 / ADR-P05）。turns=[{"turn_id","start","end","leaves":[…],
+    "agents":[…]}]：leaves/agents 是 span 字典（id/start/end 毫秒；agents 的 id 即
+    「agent:<子会话 id>」跨度 id）。links 只认证据边：spawn=父子会话 sessions.parent_id
+    链（from=「turn:<轮 id>」，to=agent 跨度 id），join=「实际决定后续开始」的前置——
+    本函数按证据规则现推期望边（子会话 end 最晚者、且全部派出后第一个开始的叶子严格晚
+    于它结束）并与调用方给的边核对：缺边、错边、并列最晚（说不清谁决定）都是证据不足。
+    轮内叶子与子代理按同一时钟接力（u.end ≤ v.start 才算先后，end 序 DP 天然满足），
+    这是轮任务内部时间序，不是跨实体依赖推断；跨轮无证据边，路径不跨轮。环／悬空／跨钟
+    （link 自带 skew 超 5min，或子会话先于父轮超 5min）／类型未知／证据不足 →
+    status=degraded+reason，不造边。proven 时 nodes 按路径顺序、edges=核对过的证据边、
+    blocking_ms=路径上不重叠阻塞贡献之和（轮容器权重 0 不进链——同任务父容器不计子
+    span；叶子按时长、子代理按其墙钟）；没有可排序节点时无路径可证，blocking 写 null
+    （「没有路径」不冒充「零阻塞」）。degraded 时 nodes/edges 空、blocking null、
+    slow_branch_turn_id=完成最晚的叶子（子代理按墙钟终点视同分支叶子）所在轮。"""
+
+    groups = {}
+    for g in turns:
+        groups[g.get("turn_id")] = {"start": g.get("start"), "end": g.get("end"),
+                                    "leaves": list(g.get("leaves") or ()),
+                                    "agents": list(g.get("agents") or ())}
+
+    def valid_span(sp):
+        return (_is_finite_num(sp.get("start")) and _is_finite_num(sp.get("end"))
+                and sp.get("end") >= sp.get("start") and sp.get("start") >= 0)
+
+    def slow_branch_turn():
+        # 完成最晚者所在轮：叶子与子代理都算分支末端（子代理按墙钟终点）；并列取更晚
+        # 开始、再取轮 id／span id 的字典序，输出确定
+        best_key = best_tid = None
+        for tid, g in groups.items():
+            for sp in g["leaves"] + g["agents"]:
+                if not valid_span(sp):
+                    continue
+                key = (int(sp["end"]), int(sp["start"]), str(tid), str(sp.get("id")))
+                if best_key is None or key > best_key:
+                    best_key, best_tid = key, tid
+        return best_tid
+
+    def degraded(reason):
+        return {"status": "degraded", "reason": reason, "nodes": [], "edges": [],
+                "slow_branch_turn_id": slow_branch_turn(), "blocking_ms": None}
+
+    universe = set()
+    agent_home = {}
+    for tid, g in groups.items():
+        universe.add("turn:%s" % (tid,))
+        for sp in g["leaves"] + g["agents"]:
+            if sp.get("id") is not None:
+                universe.add(sp["id"])
+        for a in g["agents"]:
+            if a.get("id") is not None:
+                agent_home[a["id"]] = tid
+
+    def derive_join(g):
+        """冻结的 join 证据规则。返回 (状态, 期望边)："none"=没有可排序子会话（无需
+        join）；"no_cont"=子会话之后没有接力叶子（无需 join）；"ok"=可证，期望边必须
+        在场；"unprovable"=接力叶子在场但决定关系不可证（并列最晚，或叶子不晚于最晚
+        结束）——宁可降级不造边。「下一叶子」＝全部子会话派出后第一个开始的有效叶子
+        （缺 end 的叶子给不出先后，不参与）。"""
+        agents = [a for a in g["agents"] if valid_span(a)]
+        if not agents:
+            return "none", None
+        max_end = max(int(a["end"]) for a in agents)
+        latest = [a for a in agents if int(a["end"]) == max_end]
+        wave_last = max(int(a["start"]) for a in agents)
+        cont = None
+        for leaf in sorted((l for l in g["leaves"] if valid_span(l)),
+                           key=lambda l: (int(l["start"]), str(l.get("id")))):
+            if int(leaf["start"]) > wave_last:
+                cont = leaf
+                break
+        if cont is None:
+            return "no_cont", None
+        if len(latest) != 1 or int(cont["start"]) <= max_end:
+            return "unprovable", None
+        return "ok", (latest[0]["id"], cont["id"])
+
+    link_pairs = []
+    for lk in links or ():
+        typ, src, dst = lk.get("type"), lk.get("from"), lk.get("to")
+        if typ not in ("spawn", "join"):
+            return degraded("unknown_edge")
+        if src not in universe or dst not in universe:
+            return degraded("dangling")
+        skew = lk.get("skew_ms")
+        if skew is not None and (not _is_finite_num(skew)
+                                 or abs(skew) > _PERF_TRACE_CLOCK_SKEW_MAX):
+            return degraded("cross_clock")
+        link_pairs.append((typ, src, dst))
+    # 环检测先于证据核对：调用方给的边成环必须报 cycle，而不是先撞上别的门
+    adj = {}
+    for _typ, src, dst in link_pairs:
+        adj.setdefault(src, []).append(dst)
+    state = {}   # 0=在栈、1=已完成（迭代 DFS，避免深递归）
+    for root in sorted(adj):
+        if state.get(root) is not None:
+            continue
+        state[root] = 0
+        stack = [(root, iter(adj[root]))]
+        while stack:
+            node, it = stack[-1]
+            nxt = next(it, None)
+            if nxt is None:
+                state[node] = 1
+                stack.pop()
+                continue
+            st = state.get(nxt)
+            if st == 0:
+                return degraded("cycle")
+            if st is None:
+                state[nxt] = 0
+                stack.append((nxt, iter(adj.get(nxt, ()))))
+    # 证据核对：spawn 必须指向「from 轮」自己的子会话且时钟可比；join 必须恰好是证据
+    # 规则推出的那条
+    for typ, src, dst in link_pairs:
+        if typ == "spawn":
+            home = agent_home.get(dst)
+            if home is None or src != "turn:%s" % (home,):
+                return degraded("unknown_edge")
+            g, agent = groups[home], next(a for a in groups[home]["agents"] if a.get("id") == dst)
+            if (valid_span(agent) and _is_finite_num(g.get("start"))
+                    and int(agent["start"]) < int(g["start"]) - _PERF_TRACE_CLOCK_SKEW_MAX):
+                return degraded("cross_clock")   # 子会话先于父轮超 5min：时钟不可比，不判先后
+        else:
+            status, expected = derive_join(groups[agent_home[src]]) if src in agent_home \
+                else ("none", None)
+            if status != "ok" or (src, dst) != expected:
+                return degraded("unknown_edge")
+    # join 完整性门：可证的 join 缺边、或接力在场却不可证，都按证据不足降级（T17 同源：
+    # 证据不足就 degraded，不静默装作没有并行）
+    for g in groups.values():
+        status, expected = derive_join(g)
+        if status == "unprovable":
+            return degraded("unknown_edge")
+        if status == "ok" and not any(lp[0] == "join" and (lp[1], lp[2]) == expected
+                                      for lp in link_pairs):
+            return degraded("unknown_edge")
+    edges_out = [{"type": t, "from": s, "to": d}
+                 for t, s, d in sorted(set(link_pairs))]
+    # 最长路（end 序 DP）：u 可为 v 的前驱当且仅当 u.end ≤ v.start——接力即非重叠，
+    # 路径上的阻塞贡献天然不重叠；同权取 id 序小者，输出确定
+    best_path = []
+    best_weight = None
+    for tid in sorted(groups, key=str):
+        g = groups[tid]
+        nodes = []
+        for sp in g["leaves"] + g["agents"]:
+            if not valid_span(sp):
+                continue   # 缺端点/反向：无法排序，不进链（覆盖层已披露）
+            weight = int(sp["end"]) - int(sp["start"])
+            if weight <= 0:
+                continue   # 零长不阻塞也不提供先后信息
+            nodes.append((int(sp["end"]), int(sp["start"]), str(sp.get("id")), weight,
+                          sp.get("id")))
+        if not nodes:
+            continue
+        nodes.sort()
+        ends = [n[0] for n in nodes]
+        dp = [0] * len(nodes)
+        pred = [-1] * len(nodes)
+        pm_w = [0] * len(nodes)   # pm_w[m]＝max(dp[0..m])：end 序前缀恰是「可作前驱的全体」
+        pm_i = [-1] * len(nodes)
+        for i, nd in enumerate(nodes):
+            k = bisect_right(ends, nd[1]) - 1
+            if k > i - 1:
+                k = i - 1   # 零长并列的自环/未算前缀防御：只认已算完的前缀
+            if k >= 0:
+                dp[i] = nd[3] + pm_w[k]
+                pred[i] = pm_i[k]
+            else:
+                dp[i] = nd[3]
+            if i and pm_w[i - 1] > dp[i]:
+                pm_w[i], pm_i[i] = pm_w[i - 1], pm_i[i - 1]
+            else:
+                pm_w[i], pm_i[i] = dp[i], i
+        bi = 0
+        for i in range(1, len(nodes)):
+            if dp[i] > dp[bi] or (dp[i] == dp[bi] and nodes[i][2] < nodes[bi][2]):
+                bi = i
+        if best_weight is None or dp[bi] > best_weight:
+            path_ids = []
+            j = bi
+            while j >= 0:
+                path_ids.append(nodes[j][4])
+                j = pred[j]
+            path_ids.reverse()
+            best_weight = dp[bi]
+            best_path = path_ids
+    return {"status": "proven", "reason": None, "nodes": best_path, "edges": edges_out,
+            "slow_branch_turn_id": None, "blocking_ms": best_weight}
+
+
+def _perf_trace_groups(placed):
+    """trace 页的跨度 → _perf_trace_path 的入参（轮组与证据边）。子代理按其首请求时刻
+    落进唯一包含它的轮（sessions.parent_id 链给出父子、时间给出归组，冻结 §3-2 的
+    spawn 证据）；落不进任何轮的子代理不造归组边。join 边按 _perf_trace_path.derive_join
+    的同一规则现推（两处定义须一致，测试钉住）：end 最晚的子会话＋全部派出后第一个开始
+    且严格晚于它结束的叶子才可证——不可证就不给边，由 _perf_trace_path 降级。"""
+    turn_spans = [sp for sp in placed if sp["kind"] == "turn"]
+    turns_out = [{"turn_id": tsp["turn_id"], "start": tsp["start"], "end": tsp["end"],
+                  "leaves": [], "agents": []} for tsp in turn_spans]
+    by_tid = {g["turn_id"]: g for g in turns_out}
+    for sp in placed:
+        # parent_id 是跨度 id「turn:<轮 id>」，归组键是裸 turn_id：剥前缀后查表
+        pid = sp.get("parent_id")
+        if sp["leaf"] and pid and pid[len("turn:"):] in by_tid:
+            by_tid[pid[len("turn:"):]]["leaves"].append(
+                {"id": sp["id"], "start": sp["start"], "end": sp["end"]})
+    links = []
+    for sp in placed:
+        if sp["kind"] != "agent" or sp.get("start") is None:
+            continue   # 没有行的子会话：无证据时刻，不归组不造边（partial 已披露）
+        home = None
+        for tsp in turn_spans:
+            # 轮不重叠；防御性取包含它的起更晚者（多轮相接时归属后者）
+            if tsp["start"] <= sp["start"] <= tsp["end"] and (
+                    home is None or tsp["start"] >= home["start"]):
+                home = tsp
+        if home is None:
+            continue
+        by_tid[home["turn_id"]]["agents"].append(
+            {"id": sp["id"], "start": sp["start"], "end": sp["end"]})
+        links.append({"type": "spawn", "from": "turn:%s" % home["turn_id"], "to": sp["id"]})
+    for g in turns_out:
+        if not g["agents"]:
+            continue
+        wave_last = max(a["start"] for a in g["agents"])
+        cont = None
+        for leaf in sorted((l for l in g["leaves"] if l["end"] is not None),
+                           key=lambda l: (l["start"], str(l["id"]))):
+            if leaf["start"] > wave_last:
+                cont = leaf
+                break
+        if cont is None:
+            continue
+        max_end = max(a["end"] for a in g["agents"])
+        latest = [a for a in g["agents"] if a["end"] == max_end]
+        if len(latest) != 1 or cont["start"] <= max_end:
+            continue   # 证据不足：不给 join 边，_perf_trace_path 统一降级
+        links.append({"type": "join", "from": latest[0]["id"], "to": cont["id"]})
+    return turns_out, links
+
+
+def _perf_op_trace(context, session, tables, mu_cols, opts, as_of):
+    """trace（P2 冻结 §2.4）：会话根的跨度列表——每条请求出 waiting／generation 两个叶子
+    跨度、工具墙钟（未完成 end:null 计 missing_endpoint）、有起止的轮容器（leaf:false，
+    没有轮表行的不造）、子会话 agent 容器（起止＝其请求行的最早开始／最晚完成，没有行
+    → 双 null 且 partial）；负值哨兵、非有限、反向、整段在窗口外 → 不进 spans，计入
+    excluded_by_reason；窗口按 start 过滤，部分越界标 clipped；轮表缺 → 只出请求与工具
+    跨度、partial:true。P3 增量（冻结 §2）：include_kpi（缺省 true）时 data 另带 kpi
+    （互斥六桶，对窗口全量叶子计算、与分页解耦；叶子超扫描帽 → coverage=partial，绝不
+    假全量）与 path（关键路径；证据不足降级为慢分支，不造边）。"""
+    if opts["scope"]["kind"] not in ("session", "turn"):
+        raise PerfFailure("INVALID_REQUEST", "trace requires scope kind session or turn")
+    source_key = _perf_source_key(context)
+    src16 = hashlib.sha256(source_key.encode("utf-8")).hexdigest()[:16]
+    sid = opts["scope"]["session_id"]
+    tid = opts["scope"]["turn_id"]
+    after = None
+    if opts["cursor"] is not None:
+        payload = _perf_cursor_decode(opts["cursor"], "trace", src16, opts["scope"],
+                                      opts["filter"], opts["tz_offset_min"])
+        after_st, after_id = payload["after"]
+        if not (after_st is None
+                or (isinstance(after_st, int) and not isinstance(after_st, bool))):
+            raise PerfFailure("INVALID_REQUEST", "cursor after-key is malformed", "cursor_invalid")
+        after = (after_st, after_id)
+        win = payload["win"]
+    else:
+        win, _pinned = _perf_pinned_window(opts, as_of)
+    paged = dict(opts, window=win)
+    since, until = win["since_ms"], win["until_ms"]
+    # 请求行按「跨度与窗口相交」扫描：generation 的起点是 completed−gen（可以晚于行的
+    # started_at），只按 started_at 过窗会漏掉跨窗界的行；行级窗口外的排除交给下面的
+    # _perf_span_window 统一计 outside_wall。
+    scan_opts = dict(paged, window={"since_ms": None, "until_ms": None})
+    join, where, args, has_session = _perf_op_filter(scan_opts, "started_at", tables)
+    overlap = []
+    if until is not None:
+        overlap.append("m.started_at < ?")
+        args = list(args) + [until]
+    if since is not None:
+        overlap.append("(m.completed_at is null or m.completed_at > ?)")
+        args = list(args) + [since]
+    if overlap:
+        where = where + (" and " if where else " where ") + " and ".join(overlap)
+    rev = _perf_revision(session, join, where, args)
+    if after is not None and (payload["rev"] != rev
+                              or payload["at"] - as_of > _PERF_CURSOR_FUTURE_MS
+                              or as_of - payload["at"] > _PERF_CURSOR_TTL_MS):
+        raise PerfFailure("INVALID_REQUEST",
+                          "cursor expired: the windowed rows changed, query the first page"
+                          " again", "cursor_expired")
+    con = session._con
+    covers = _perf_covers(con)
+    excluded = {"negative_span": 0, "non_finite": 0, "missing_endpoint": 0,
+                "inverted_span": 0, "outside_wall": 0}
+    partial = False
+    spans = []
+    candidates = 0
+    root_st = root_ct = None
+    containers = set()
+    scan_truncated = False
+    # 轮容器先扫（请求与工具的 parent 挂接依赖它）：turn_usage 里有起止的轮（表或必需列
+    # 缺席 → 只出请求与工具跨度、partial）
+    if "turn_usage" in tables:
+        tu_cols = _perf_columns(con, "turn_usage")
+        want = [c for c in ("turn_id", "status", "started_at", "completed_at") if c in tu_cols]
+        if {"turn_id", "started_at", "completed_at"} <= set(want):
+            targs = [sid]
+            tcond = "session_id = ?"
+            if tid is not None:
+                tcond += " and turn_id = ?"
+                targs.append(tid)
+            trows = session.read("select %s from turn_usage where %s order by started_at limit ?"
+                                 % (", ".join(want), tcond),
+                                 tuple(targs + [_PERF_TRACE_SCAN_MAX + 1]),
+                                 limit=_PERF_TRACE_SCAN_MAX + 1)
+            if len(trows) > _PERF_TRACE_SCAN_MAX:
+                scan_truncated = True
+            for t in trows[:_PERF_TRACE_SCAN_MAX]:
+                candidates += 1
+                reason = _perf_span_reason(t.get("started_at"), t.get("completed_at"))
+                if reason is not None:
+                    excluded[reason] += 1
+                    partial = True
+                    continue
+                containers.add(t["turn_id"])
+                spans.append({"id": "turn:" + t["turn_id"], "parent_id": None, "kind": "turn",
+                              "category": "turn", "leaf": False, "session_id": sid,
+                              "turn_id": t["turn_id"], "status": t.get("status"),
+                              "start": t["started_at"], "end": t["completed_at"],
+                              "tool_class": None})
+        else:
+            partial = True
+    else:
+        partial = True
+    # 请求行 → waiting/generation 叶子跨度（generation 挂 §2.1 的条目）
+    child_expr = ("case when s.parent_id is not null then 1 else 0 end" if has_session else "0")
+    req_rows = session.read("select %s, %s as is_child from model_usage m%s%s"
+                            " order by m.started_at asc, m.id asc limit ?"
+                            % (", ".join("m." + c for c in _perf_op_columns(mu_cols)),
+                               child_expr, join, where),
+                            tuple(list(args) + [_PERF_TRACE_SCAN_MAX + 1]),
+                            limit=_PERF_TRACE_SCAN_MAX + 1)
+    if len(req_rows) > _PERF_TRACE_SCAN_MAX:
+        scan_truncated = True
+    req_rows = req_rows[:_PERF_TRACE_SCAN_MAX]
+    for row in req_rows:
+        candidates += 1
+        st = row.get("started_at")
+        st_reason = _perf_span_reason(st, st)
+        if st_reason is not None:
+            excluded[st_reason] += 1
+            partial = True
+            continue
+        ct = row.get("completed_at")
+        if ct is not None:
+            ct_reason = _perf_span_reason(st, ct)
+            if ct_reason is not None:
+                excluded[ct_reason] += 1
+                partial = True
+                continue
+        else:
+            excluded["missing_endpoint"] += 1   # 未完成的请求不成跨度链，只按缺端点披露
+            partial = True
+        if ct is not None:
+            if root_st is None or st < root_st:
+                root_st = st
+            if root_ct is None or ct > root_ct:
+                root_ct = ct
+        parent = ("turn:" + row["turn_id"]) if (row.get("turn_id") and
+                                                row["turn_id"] in containers) else None
+        base = {"parent_id": parent, "kind": "request", "leaf": True,
+                "session_id": row.get("session_id"), "turn_id": row.get("turn_id"),
+                "status": row.get("status"), "tool_class": None}
+        ft = row.get("first_token_at")
+        if _perf_span_reason(st, ft) is None and ft > st:
+            spans.append(dict(base, id="req:%s:waiting" % row["id"], category="waiting",
+                              start=st, end=ft))
+        gen = _row_gen_ms(row, covers)
+        if gen is not None and ct is not None:
+            item = _perf_op_item(row, _perf_request_metrics(row, covers), row.get("is_child"))
+            spans.append(dict(base, id="req:%s:generation" % row["id"], category="generation",
+                              start=ct - gen, end=ct, request=item))
+    # 工具墙钟（未完成的行 end:null 计 missing_endpoint 但照常进 spans）
+    if "tool_usage" in tables:
+        tt_cols = _perf_columns(con, "tool_usage")
+        want_t = [c for c in ("id", "turn_id", "tool_name", "status", "started_at",
+                              "completed_at") if c in tt_cols]
+        if {"id", "tool_name", "started_at", "completed_at"} <= set(want_t):
+            targs = [sid]
+            tcond = "session_id = ?"
+            if tid is not None:
+                tcond += " and turn_id = ?"
+                targs.append(tid)
+            tool_rows = session.read("select %s from tool_usage where %s order by started_at,"
+                                     " id limit ?" % (", ".join(want_t), tcond),
+                                     tuple(targs + [_PERF_TRACE_SCAN_MAX + 1]),
+                                     limit=_PERF_TRACE_SCAN_MAX + 1)
+            if len(tool_rows) > _PERF_TRACE_SCAN_MAX:
+                scan_truncated = True
+            want_classes = opts["filter"]["tool_classes"]
+            for row in tool_rows[:_PERF_TRACE_SCAN_MAX]:
+                cls = _perf_tool_class(row.get("tool_name") or "")
+                if want_classes and cls not in want_classes:
+                    continue
+                candidates += 1
+                st, ct = row.get("started_at"), row.get("completed_at")
+                st_reason = _perf_span_reason(st, st)
+                if st_reason is not None:
+                    excluded[st_reason] += 1
+                    partial = True
+                    continue
+                if ct is None:
+                    excluded["missing_endpoint"] += 1   # 未完成：end:null 照常进 spans
+                    partial = True
+                else:
+                    ct_reason = _perf_span_reason(st, ct)
+                    if ct_reason is not None:
+                        excluded[ct_reason] += 1
+                        partial = True
+                        continue
+                parent = ("turn:" + row["turn_id"]) if (row.get("turn_id")
+                                                        and row["turn_id"] in containers) else None
+                spans.append({"id": "tool:" + row["id"], "parent_id": parent, "kind": "tool",
+                              "category": "tool", "leaf": True,
+                              "session_id": row.get("session_id"), "turn_id": row.get("turn_id"),
+                              "status": row.get("status"), "start": st, "end": ct,
+                              "clipped": False, "tool_class": cls})
+        else:
+            partial = True
+    # 子代理容器：parent_id = 本会话 的每个子会话一个 agent 跨度（起止＝其请求行的最早
+    # 开始／最晚完成；没有请求行 → 双 null、partial；子会话内部不进本页，下钻另查）
+    if has_session and "parent_id" in _perf_columns(con, "session"):
+        # 子会话枚举 limit 1001 探溢出（P2 已知项收口，O1）：多取一个判「超帽」，
+        # 超帽置 partial——截断必须可见，不静默假全量（与 KPI 的 scan_truncated 同纪律）
+        kids = [r["id"] for r in session.read(
+            "select id from session where parent_id = ? order by id limit 1001", (sid,))]
+        if len(kids) > 1000:
+            kids = kids[:1000]
+            partial = True
+        aggs = {r["sid"]: r for r in session.read(
+            "select m.session_id as sid, min(m.started_at) as a, max(m.completed_at) as b,"
+            " count(*) as n from model_usage m join session s on s.id = m.session_id"
+            " where s.parent_id = ? group by m.session_id", (sid,))}
+        for kid in kids:
+            candidates += 1
+            agg = aggs.get(kid)
+            a, b = (agg["a"], agg["b"]) if agg else (None, None)
+            if agg is None or not agg["n"]:
+                partial = True
+            verdict, clipped = _perf_span_window(a, b, since, until)
+            if verdict == "out":
+                excluded["outside_wall"] += 1
+                continue
+            spans.append({"id": "agent:" + kid, "parent_id": None, "kind": "agent",
+                          "category": "agent", "leaf": False, "session_id": sid,
+                          "turn_id": None, "status": None, "start": a, "end": b,
+                          "clipped": clipped, "tool_class": None, "child_session_id": kid})
+    # 窗口过滤 + clipped 标注（容器与叶子同一规则；start 为 null 的不参与、排序垫底）
+    placed = []
+    for sp in spans:
+        verdict, clipped = _perf_span_window(sp["start"], sp["end"], since, until)
+        if verdict == "out":
+            excluded["outside_wall"] += 1
+            continue
+        sp["clipped"] = clipped
+        placed.append(sp)
+    eligible_spans = len(placed)
+    placed.sort(key=lambda s: (s["start"] is None, s["start"] or 0, s["id"]))
+    # —— P3：KPI 与关键路径（冻结 §2）：对窗口全量叶子计算、与 spans 分页解耦（每页同
+    # 值）；include_kpi=false 时整块跳过（data 不带 kpi/path 两键）。
+    data_kpi = data_path = None
+    if opts.get("include_kpi", True):
+        turn_span = None
+        if tid is not None:
+            turn_span = next((sp for sp in placed
+                              if sp["kind"] == "turn" and sp["turn_id"] == tid), None)
+        # 墙钟按冻结口径：root 容器优先（turn scope 的轮容器），无容器由叶子包络兜底
+        kpi_wall = (turn_span["start"], turn_span["end"]) if turn_span else None
+        leaf_cat = {"generation": "gen", "waiting": "wait", "tool": "tool"}
+        kpi_items = [(sp["start"], sp["end"], leaf_cat.get(sp["category"], "other"), sp["id"])
+                     for sp in placed if sp["leaf"]]
+        data_kpi = _perf_trace_kpi(kpi_items, wall=kpi_wall, truncated=scan_truncated)
+        turns_in, links_in = _perf_trace_groups(placed)
+        data_path = _perf_trace_path(turns_in, links_in)
+    # 翻页：与 requests 同机制（after=(start, id)；start 为 null 的排最后）
+    if after is not None:
+        a0, a1 = after
+        if a0 is None:
+            placed = [s for s in placed if s["start"] is None and s["id"] > a1]
+        else:
+            placed = [s for s in placed if s["start"] is None
+                      or s["start"] > a0 or (s["start"] == a0 and s["id"] > a1)]
+    limit = opts["limit"]
+    more = len(placed) > limit
+    page = placed[:limit]
+    next_cursor = None
+    if more and page:
+        last = page[-1]
+        next_cursor = _perf_cursor_encode({
+            "v": 1, "op": "trace", "src": src16,
+            "key": _perf_scope_key("trace", opts["scope"], opts["filter"], win),
+            "rev": rev, "after": [last["start"], last["id"]],
+            "tz": opts["tz_offset_min"], "at": as_of, "win": win})
+    coverage = {"eligible": eligible_spans, "total": candidates,
+                "excluded_by_reason": excluded, "partial": partial,
+                "truncated": bool(more or scan_truncated)}
+    data = {"scope": opts["scope"], "window": {"since_ms": since, "until_ms": until},
+            "revision": rev,
+            "root": {"session_id": sid, "turn_id": tid, "started_at": root_st,
+                     "completed_at": root_ct},
+            "spans": page}
+    if data_kpi is not None:
+        data["kpi"] = data_kpi
+        data["path"] = data_path
+    return _perf_query_envelope("trace", context, session, opts, as_of, coverage, data,
+                                next_cursor)
+
+
+def _perf_query(op, context, body):
+    """P2 查询操作入口（P2 冻结 §1/§2/§8）：WB fail-closed（只有近似响应区间，不与解码
+    TPS 混排）；连接一律 default_context + open_context 严格链（无普通连接回退）；缺
+    必需列 UNSUPPORTED；游标错误经 PerfFailure 带 reason 回 INVALID_REQUEST。"""
+    if context.data_host_id == HOST_WORKBUDDY:
+        raise PerfFailure("UNSUPPORTED",
+                          "workbuddy only has approximate response intervals;"
+                          " they are never mixed with decoded tps")
+    opts = _perf_parse_query(body, op)
+    session = _perf_query_session(context)
+    try:
+        as_of = int(time.time() * 1000)
+        tables = _perf_tables(session)
+        mu_cols = _perf_columns(session._con, "model_usage")
+        missing = _PERF_OP_REQUIRED_COLS - mu_cols
+        if missing:
+            raise PerfFailure("UNSUPPORTED", "model_usage lacks columns required by %s: %s"
+                              % (op, ", ".join(sorted(missing))))
+        if op == "requests":
+            return _perf_op_requests(context, session, tables, mu_cols, opts, as_of)
+        if op == "history":
+            return _perf_op_history(context, session, tables, mu_cols, opts, as_of)
+        if op == "overview":
+            return _perf_op_overview(context, session, tables, mu_cols, opts, as_of)
+        if op == "trace":
+            return _perf_op_trace(context, session, tables, mu_cols, opts, as_of)
+        if op == "diagnostics":
+            return _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of)
+        return _perf_op_models(context, session, tables, mu_cols, opts, as_of)
+    finally:
+        session.close()
+
+
+def _perf_cli(argv):
+    """perf 子命令（冻结 §1）：`perf <op> [json]`，--host/--host= 可前置（与 usage-v1
+    同款：自行解析并构造 default_context，不写 _HOST_OVERRIDE）。选项是单个 JSON
+    位置对象（缺省 {}）；成功单行紧凑 JSON 退出 0，失败
+    {"v":1,"ok":false,"op":…,"error":{code,message≤200}} 退出 2。P2 增量：新操作
+    （requests/history/trace/models）的 INVALID_REQUEST 可带 reason 键（cursor_*，
+    其余为 null），忙锁先在 busy_timeout 5 秒内等一轮再整体重试一次；caps/snapshot
+    的输出与错误形状一个字节不变。"""
+    host_id = None
+    pos = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--host":
+            if i + 1 >= len(argv):
+                return _perf_fail("INVALID_REQUEST", "missing value for --host", None)
+            host_id = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--host="):
+            host_id = arg.split("=", 1)[1]
+            i += 1
+            continue
+        pos.append(arg)
+        i += 1
+    op = pos[0] if pos else None
+    op_name = op if isinstance(op, str) else None
+    if op not in ("caps", "snapshot", "recent") + _PERF_QUERY_OPS:
+        return _perf_fail("INVALID_REQUEST", "unknown op: %s" % (op,), op_name)
+    if len(pos) > 2:
+        return _perf_fail("INVALID_REQUEST", "perf %s takes at most one JSON argument" % op, op)
+    raw = pos[1] if len(pos) > 1 else "{}"
+    query_op = op in _PERF_QUERY_OPS
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return _perf_fail("INVALID_REQUEST", "bad JSON: options must be a single JSON object",
+                          op, with_reason=query_op)
+    if not isinstance(body, dict):
+        return _perf_fail("INVALID_REQUEST", "options must be a JSON object", op,
+                          with_reason=query_op)
+    session_id = None
+    tz_offset_min = 0
+    if not query_op:
+        allowed = ("session_id", "tz_offset_min") if op in ("snapshot", "recent") else ()
+        unknown = sorted(set(body) - set(allowed))
+        if unknown:
+            return _perf_fail("INVALID_REQUEST", "unknown option key: %s" % ", ".join(unknown), op)
+        if op in ("snapshot", "recent"):
+            session_id = body.get("session_id")
+            if not isinstance(session_id, str) or not _PERF_SESSION_ID_RE.match(session_id):
+                return _perf_fail("INVALID_REQUEST",
+                                  "session_id must match ^sess_[A-Za-z0-9_-]{1,120}$", op)
+            # tz_offset_min（V4.4 §10）：本地时区偏移分钟（东八 = +480），钳 ±840；缺省/非整数按 0
+            tz_raw = body.get("tz_offset_min")
+            if isinstance(tz_raw, int) and not isinstance(tz_raw, bool) and -840 <= tz_raw <= 840:
+                tz_offset_min = tz_raw
+    try:
+        context = default_context(host_id)
+    except ValueError as exc:
+        return _perf_fail("UNSUPPORTED_HOST", str(exc), op)
+    try:
+        if op == "caps":
+            result = _perf_caps(context)
+        elif op == "snapshot":
+            result = _perf_snapshot(context, session_id, tz_offset_min=tz_offset_min)
+        elif op == "recent":
+            result = _perf_recent(context, session_id, tz_offset_min=tz_offset_min)
+        else:
+            result = None
+            for attempt in (1, 2):   # 忙锁整体重试一次：第一轮的 busy_timeout 5 秒等短锁，
+                try:                 # 长锁第二轮仍失败才回 SOURCE_UNAVAILABLE（P2 冻结 §5）
+                    result = _perf_query(op, context, body)
+                    break
+                except sqlite3.OperationalError as exc:
+                    if attempt == 2 or "database is locked" not in str(exc):
+                        raise
+    except PerfFailure as exc:
+        return _perf_fail(exc.code, exc.message, op, getattr(exc, "reason", None),
+                          with_reason=(query_op and exc.code == "INVALID_REQUEST"))
+    except FileNotFoundError as exc:
+        return _perf_fail("NOT_INSTALLED", str(exc), op)
+    except sqlite3.Error as exc:
+        return _perf_fail("SOURCE_UNAVAILABLE", _perf_scrub_message(str(exc), context), op)
+    print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
+    return 0
 
 
 def _wb_v1_request_rows(session_limit=20, home=None,
@@ -10286,6 +13922,11 @@ def main(argv):
         # 摘除之前接手——usage-v1 自有参数解析构造 HostContext，不写 _HOST_OVERRIDE；
         # `--host X usage-v1` 形态仍走下方全局路径（与其他子命令同款语义）。
         return _usage_v1_cli(argv[1:])
+    if argv and argv[0] == "perf":
+        # RaxBox Performance（接口冻结 §1）：首参数形态在全局 --host
+        # 摘除之前接手——perf 自行解析 --host 并构造 HostContext，不写 _HOST_OVERRIDE；
+        # `--host X perf …` 形态仍走下方全局路径（与其他子命令同款语义）。
+        return _perf_cli(argv[1:])
     try:
         argv, host_flag = _extract_host_flag(list(argv or []))
     except ValueError as exc:
@@ -10362,6 +14003,13 @@ def main(argv):
             # 全局形态——X 已由上方 _extract_host_flag/set_host 写入 _HOST_OVERRIDE
             # （与其他子命令同款语义）；首参数形态不经过这里、不写覆盖。
             return _usage_v1_cli(argv[1:])
+        elif cmd == "perf":
+            # RaxBox Performance：HostContext + strict
+            # ro 的机器可读 JSON；自带连接与失败映射，必须在通用 connect() 之前接手
+            # （不经 legacy 连接）。此分支只接「--host X perf」全局形态——X 已由上方
+            # _extract_host_flag/set_host 写入 _HOST_OVERRIDE（与其他子命令同款语义）；
+            # 首参数形态不经过这里、不写覆盖。
+            return _perf_cli(argv[1:])
         con = connect()
         if cmd == "now":
             print(render_current(con))

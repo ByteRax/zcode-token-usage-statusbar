@@ -127,7 +127,7 @@ test('top-level scan: process-level names are visible, nested helpers are not', 
 });
 
 test('new shards only call names declared at product top level or builtins', () => {
-  assert.equal(NEW_SHARDS.length, 11, '资源中心分片数（3 个 05-perf-* + 8 个 05-resmon-*，含 05-resmon-fastfetch）');
+  assert.equal(NEW_SHARDS.length, 18, '资源中心分片数（10 个 05-perf-*：P1 的 05-perf-hud-core／05-perf-hud-ui＋P2 engine 的 05-perf-metrics／05-perf-projection-core／05-perf-projection-wire＋P3 固定面板的 05-perf-trace-panel-core／05-perf-trace-panel-ui；8 个 05-resmon-*，含 05-resmon-fastfetch）');
   const top = productTopLevel();
   const offenders = [];
   const CALL = new RegExp('(?<![.\\w$])(' + ID + ')\\s*\\(', 'g');

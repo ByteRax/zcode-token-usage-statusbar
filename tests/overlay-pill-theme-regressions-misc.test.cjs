@@ -395,17 +395,14 @@ test('v146 compact theme browser behaviour (isolated fixture)', { skip: skipReas
       const chip = document.querySelector('.zu-tsb');
       chip.dispatchEvent(new Event('mouseenter'));
     })()`);
-    await b.waitFor(`(() => { const t = document.querySelector('.zusage-tps-tip'); return t && t.style.display === 'block' && t.textContent.includes('状态条摘要'); })()`,
-      'tps tooltip did not show');
+    await b.waitFor(`(() => { const t = document.querySelector('.zusage-tps-tip'); return !!(t && t.style.display === 'block' && t.querySelector('.zu-perf-hud')); })()`,
+      'tps tooltip did not show');   // V4.4 §23：chip 浮层内容是性能 HUD
     const content = await b.evaluate(`(() => { const t = document.querySelector('.zusage-tps-tip');
-      return { hasLegend: t.textContent.includes('颜色对照'), hasSettings: !!t.querySelector('.tps-cfg'),
-        hasTurn: t.textContent.includes('本轮'), hasToday: t.textContent.includes('今日合计') }; })()`);
-    assert.equal(content.hasLegend, true);
-    assert.equal(content.hasTurn, true);
-    assert.equal(content.hasToday, true);
-    await b.evaluate(`document.querySelector('.zusage-tps-tip .tps-cfg').click()`);
-    await b.waitFor(`[...document.querySelectorAll('.zu-settings')].some(p => p.classList.contains('open'))`,
-      'settings panel did not open from the tooltip button');
+      return { isHud: !!t.querySelector('.zu-perf-hud'), hasTitle: t.textContent.includes('生成性能'),
+        hasTurn: t.textContent.includes('本轮'), hasTabs: !!t.querySelector('[data-zu-hud-act="range-recent"]') }; })()`);
+    assert.equal(content.isHud, true, 'chip tooltip is the performance HUD (V4.4 §23)');
+    assert.equal(content.hasTitle, true);
+    assert.equal(content.hasTabs, true, '时间尺度 Tab 在场');
     const theme = await themes(b);
     assert.deepEqual(theme, ['compact', 'compact']);
   });

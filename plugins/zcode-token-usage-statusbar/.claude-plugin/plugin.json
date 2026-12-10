@@ -87,6 +87,33 @@
           },
           "icon": "layers",
           "scope": "app"
+        },
+        {
+          "id": "performance",
+          "title": {
+            "zh-CN": "性能追踪",
+            "en-US": "Performance Trace"
+          },
+          "icon": "gauge",
+          "scope": "app"
+        },
+        {
+          "id": "performance-overview",
+          "title": {
+            "zh-CN": "性能概览",
+            "en-US": "Performance Overview"
+          },
+          "icon": "activity",
+          "scope": "app"
+        },
+        {
+          "id": "performance-models",
+          "title": {
+            "zh-CN": "模型实验室",
+            "en-US": "Performance Models"
+          },
+          "icon": "bar-chart-2",
+          "scope": "app"
         }
       ]
     }
@@ -175,6 +202,9 @@
       "plugins/zcode-token-usage-statusbar/extension-view-context.js",
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-perf.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-perf-overview.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-perf-models.js",
       "plugins/zcode-token-usage-statusbar/market-engine.cjs",
       "plugins/zcode-token-usage-statusbar/assets_query.py",
       "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
@@ -192,6 +222,7 @@
       "plugins/zcode-token-usage-statusbar/domain-usage-detail.cjs",
       "plugins/zcode-token-usage-statusbar/domain-project-icons.cjs",
       "plugins/zcode-token-usage-statusbar/domain-market-settings.cjs",
+      "plugins/zcode-token-usage-statusbar/domain-performance.cjs",
       "plugins/zcode-token-usage-statusbar/domain-resmon.cjs",
       "plugins/zcode-token-usage-statusbar/domain-enhance.cjs",
       "plugins/zcode-token-usage-statusbar/domain-quota-detail.cjs",

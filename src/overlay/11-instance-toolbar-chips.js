@@ -349,7 +349,20 @@
     function tpsRowHtml(k, v) {
       return '<div class="tps-row"><span class="tps-k">' + k + '</span><span class="tps-v">' + ttEsc(v) + "</span></div>";
     }
+    /* 性能 HUD（RaxBox Performance 2.0）：zuHudWant／zuHudBuild 与运行态 hudSt 都声明在 07 分片（实例闭包）。
+     * 06–12 恒同装，现网不会缺；VM 切片沙箱可以只装本分片，所以一律先探再调（与 08／09／10 的写法一致）。 */
+    function zuHudStChip() { return typeof hudSt !== "undefined" ? hudSt : null; }
+    function zuHudOnChip() {
+      return typeof zuHudWant === "function" && typeof zuHudBuild === "function" && !!zuHudStChip();
+    }
     function tpsChipTipHTML(t) {
+      /* 性能 HUD：HUD 模式下精简 chip 的浮层内容是性能 HUD（与状态条速度格同一
+       * 套核心投影）；显示「经典速度卡」时或 HUD 判不了时落回下面的经典卡。 */
+      if (zuHudOnChip() && zuHudWant()) {
+        var hudChipHtml = zuHudBuild(t.v && t.v.kind === "live" ? t.v.sv : null, !!(t.v && t.v.kind === "live"),
+          !!(typeof tpsTip !== "undefined" && tpsTip && tpsTip.__zuHudPinned));
+        if (hudChipHtml) return hudChipHtml;
+      }
       var v = t.v, view = t.view || {};
       var sess = view.session || {}, lt = view.last_turn || {}, today = view.today || {}, last = view.last || {};
       var tls = view.tools || { total: 0, errors: 0 };
@@ -389,20 +402,7 @@
       var chipSpan = (v.kind === "live" || v.sessAvg)
         ? speedSpan(sess.started, sess.last_at)
         : speedSpan(last.startedAt, last.endedAt);
-      /* v255：精简模式速度 chip 也走整卡（v384 起 V3：模型筛选/五视图/悬停明细）。
-       * 筛选/悬停状态挂数据包，tpsTip 浮层委托见模块层；旧快照缺轮表时原样回退旧摘要卡。 */
-      var cv2 = (typeof spd3RebuildOr === "function"
-        ? spd3RebuildOr(t && t.speedHistory, (t && t.speedDays) ||
-            (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-          (t && t.speedSel) ||
-            { range: "recent", period: "recent", dim: "time",
-              filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-              pop: { open: false, query: "" } },
-          (t && typeof t.speedHover === "number") ? t.speedHover : -1, t && t.speedLive,
-          { fmtTok: fmt, fmtCnt: countFmt, fmtMoney: state.cost ? fmtMoney : null,
-            cfgBtn: true }, sess)   /* v469：精简专属——整卡标题后带「打开设置」（issue #474） */
-        : null);
-      if (cv2) return cv2((t && typeof t.speedHover === "number") ? t.speedHover : -1, t.speedSel);
+      /* V4.4 §23：经典速度卡（V3 整卡）退役——chip 浮层在 HUD 判不了时走 V2 摘要卡回退。 */
       try { FATAL.spdTip = { t: Date.now(), src: "fb-chip",
         turns: t && t.speedHistory && t.speedHistory.turns ? t.speedHistory.turns.length : -1 }; } catch (_) { }
       out += speedCardHTML({
@@ -469,15 +469,92 @@
       };
       chip.addEventListener("mouseenter", function () { cancelTpsHide(); zuChipHoverArm(chip, function () { showTpsTip(chip); }); });   // v440：悬停门槛（路过不弹）
       chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); scheduleTpsHide(); });   // 延迟收起：给指针移入 tooltip 留窗口（同重置卡桥）
-      chip.addEventListener("focus", function () { showTpsTip(chip); });
+      chip.addEventListener("focus", function () {
+        /* Escape 刚收起浮层后的一小段时间内，聚焦不开浮层：Chromium 在 Escape 的默认行为之后会把窗口焦点抖一下
+         * （失焦再复焦，焦点元素重发 focusin），那不是键盘聚焦；否则刚收起的浮层会被立刻重新打开 */
+        if (chip.__zuEscSuppressUntil && Date.now() < chip.__zuEscSuppressUntil) return;
+        showTpsTip(chip);
+      });
+      /* 性能 HUD（RaxBox Performance 2.0）：chip 上的实例钩子——01 分片 tpsTip 的监听经它回到本实例。
+       * 固定态记在 tpsTip.__zuHudPinned（body 级共享元素，同一时刻只开一个）；chip 的点击＝固定／解除。 */
+      chip.__zuHud = {
+        togglePin: function () {
+          if (typeof tpsTip === "undefined" || !tpsTip) return;
+          var hs = zuHudStChip();
+          tpsTip.__zuHudPinned = !tpsTip.__zuHudPinned;
+          if (hs && hs.model && typeof zuHudSync === "function") {
+            hs.reposition = function () { if (typeof zuHudPlaceTps === "function") zuHudPlaceTps(tpsTip, chip); };   /* V4.1：悬停联动后浮层高度可能变，贴回 chip */
+            hs.model.pinned = !!tpsTip.__zuHudPinned;
+            zuHudSync(tpsTip, hs.model, hs);
+            if (typeof zuHudPlaceTps === "function") zuHudPlaceTps(tpsTip, chip);
+          }
+          /* P3 固定任务面板：chip 的固定/解除与主浮层同权（入口同语义；sid／轮键／store 在本实例闭包）。
+           * store 只取引用交给投影 wire（不读桥状态，无须 handleSnapshot），经局部变量拿、与 08 的
+           * zuTracePanelOpenForHud 同款，不在表达式里直读 .handle.store。 */
+          if (typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) {
+            var hudChipHandle = bridge.handle;
+            if (tpsTip.__zuHudPinned) ZUsagePerfTracePanel.open({ owner: tpsTip, sid: (hs && hs.shownSid) || "",
+              turnKey: bridge.turnId || "", store: hudChipHandle && !hudChipHandle.dead ? hudChipHandle.store : null, focusReturn: chip });
+            else ZUsagePerfTracePanel.closeFrom(tpsTip, "unpin");
+          }
+        },
+        pinOn: function () { if (!tpsTip.__zuHudPinned) chip.__zuHud.togglePin(); },
+        reset: function () {   /* 收起：选择一并清掉；重定位钩子只对当前这个 chip 有效，一并撤掉（chip 可能已被重挂替换） */
+          var hs = zuHudStChip();
+          if (hs) { hs.reposition = null; hs.evictedAt = 0; if (typeof zuHudResetSel === "function") zuHudResetSel(hs); }
+        },
+        act: function (name) {   /* 性能 HUD V4.4：时间尺度与返回在 zuHudAct（与主浮层同一套实现）；洞察图标直达扩展 performance 视图 */
+          var hs = zuHudStChip();
+          if (name === "center") {
+            if (typeof requestHostAction !== "function") return false;
+            if (typeof hideTpsTip === "function") hideTpsTip();   /* 开扩展视图：浮层先收，不留一块悬着的面板 */
+            requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
+            return true;
+          }
+          if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name);
+        },
+        esc: function () {   /* 性能 HUD V4.1：锁定着请求时 Escape 先解除锁定（返回 true＝已处理，浮层不收） */
+          var hs = zuHudStChip();
+          return !!(hs && hs.lockId && typeof zuHudClearSel === "function" && zuHudClearSel(hs, tpsTip));
+        },
+        kick: function () {   /* 浮层一打开补一拍：关着时装的模型不发请求级明细（同 08 的 zuHudOpenKick） */
+          var hs = zuHudStChip();
+          if (!zuHudOnChip() || !hs || !hs.model || hs.model.enrich !== "none") return;
+          var t = chip.__zuT;
+          zuHudBuild(t && t.v && t.v.kind === "live" ? t.v.sv : null, !!(t && t.v && t.v.kind === "live"), !!tpsTip.__zuHudPinned);
+          hs.reposition = function () { if (typeof zuHudPlaceTps === "function") zuHudPlaceTps(tpsTip, chip); };   /* 装模型之后设：贴的是这个 chip */
+          if (typeof zuHudSync === "function") zuHudSync(tpsTip, hs.model, hs);
+          if (typeof zuHudPlaceTps === "function") zuHudPlaceTps(tpsTip, chip);
+        }
+      };
+      chip.addEventListener("click", function () {
+        /* 性能 HUD：点 chip＝固定，已固定再点＝收起（与速度格同款）。浮层没开着、或显示的不是 HUD（正在显示
+         * 「经典速度卡」）时不接管；已排了延迟收起（指针已离开）就不当「再点收起」。 */
+        if (!zuHudOnChip() || !zuHudWant() || typeof tpsTip === "undefined" || !tpsTip || tpsTip.style.display !== "block" ||
+            !tpsTip.querySelector || !tpsTip.querySelector(".zu-perf-hud")) return;
+        if (!tpsTip.__zuHudPinned) { chip.__zuHud.togglePin(); return; }
+        if (typeof tpsHideTimer !== "undefined" && tpsHideTimer) return;
+        hideTpsTip();
+      });
+      chip.addEventListener("keydown", function (e) {
+        /* 性能 HUD：键盘从 chip Tab 进浮层的第一个控件（浮层挂在 body 末尾，自然 Tab 序到不了它） */
+        if (e.key === "Tab" && !e.shiftKey && zuHudOnChip() && zuHudWant() && typeof zuHudFocusables === "function" && typeof tpsTip !== "undefined" &&
+            tpsTip && tpsTip.style.display === "block" && tpsTip.querySelector && tpsTip.querySelector(".zu-perf-hud")) {
+          var hudBtns = zuHudFocusables(tpsTip);
+          if (hudBtns.length) { e.preventDefault(); hudBtns[0].focus(); }
+        }
+      });
       /* v469（issue #474 跟进，用户实报「点齿轮只关了速度卡」）：失焦收卡只服务键盘路径。用户先点了 chip
        * （焦点落在 chip 上）再去点卡里的齿轮——mousedown 把焦点移到齿轮，blur 先把卡收走，其后的 click
        * 落到页面内容上，设置面板打不开。指针还停在卡上时失焦不收（移开由 tip 的 mouseleave 延迟收起接管）。 */
       chip.addEventListener("blur", function (e) {
         try { if (typeof tpsTip !== "undefined" && tpsTip && typeof tpsTip.matches === "function" && tpsTip.matches(":hover")) return; } catch (eHover) { }
+        if (typeof tpsTip !== "undefined" && tpsTip && tpsTip.__zuHudPinned) return;   /* 性能 HUD 固定态：失焦不收 */
+        /* 性能 HUD：键盘从 chip Tab 进浮层的按钮——焦点进入浮层不是「离开」（blur 先于那边的 focusin，同 08 主链 v214） */
+        try { if (e && e.relatedTarget && typeof tpsTip !== "undefined" && tpsTip && tpsTip.contains && tpsTip.contains(e.relatedTarget)) return; } catch (eRel) { }
         hideTpsTip(e);
       });
-      chip.addEventListener("keydown", function (e) { if (e.key === "Escape") hideTpsTip(); });
+      chip.addEventListener("keydown", function (e) { if (e.key === "Escape") { chip.__zuEscSuppressUntil = Date.now() + 400; hideTpsTip(); } });
       /* 右键直开设置（用户规格 2026-11-09）：精简下 chip 是唯一常驻入口，悬停 tooltip
        * 里点「打开设置」要两步；右键镜像 .tps-cfg 路径——先收 tooltip 再开面板，
        * 并压掉宿主原生右键菜单。 */
@@ -486,6 +563,20 @@
         hideTpsTip();
         if (chip.__zuOpen) chip.__zuOpen();
       });
+    }
+    /* 性能 HUD：精简 chip 的浮层（tpsTip）开着且内容是 HUD 时，每拍重建模型并就地刷新——tpsTip 的既有逻辑
+     * 是「显示中冻结内容」（防止整片重建吞掉点击），HUD 改走就地同步所以不冻结；位置随高度变化重算。
+     * 由 08 的 updateLive 精简分支经 typeof 守卫调用。 */
+    function syncTpsChipHud() {
+      var chip = tpsChipCache, hs = zuHudStChip();
+      if (!zuHudOnChip() || !zuHudWant() || !chip || typeof tpsTip === "undefined" || !tpsTip || tpsTipFor !== chip) return;
+      if (tpsTip.style.display !== "block" || !tpsTip.querySelector || !tpsTip.querySelector(".zu-perf-hud")) return;
+      var t = chip.__zuT;
+      zuHudBuild(t && t.v && t.v.kind === "live" ? t.v.sv : null, !!(t && t.v && t.v.kind === "live"), !!tpsTip.__zuHudPinned);
+      if (typeof zuHudSync === "function") zuHudSync(tpsTip, hs.model, hs);
+      /* 悬停联动后的重定位始终贴当前这个 chip（tpsChipCache）：工具行重挂换了 chip 后，旧 chip 的闭包不能再用 */
+      hs.reposition = function () { if (typeof zuHudPlaceTps === "function") zuHudPlaceTps(tpsTip, chip); };
+      if (typeof zuHudPlaceTps === "function") zuHudPlaceTps(tpsTip, chip);
     }
     /* 精简速率 chip 的布局档位：三档是宽度上限，外宽随内容变、不超过当前档位（v469 起不再固定宽）；档位只由宿主
      * 工具行的真实空间决定，与本 chip 自身宽度无关——空位 = 前导区可用宽度（宿主 flex:1 的
@@ -564,7 +655,12 @@
       }
       var chip = tpsChipCache;
       if (!chip || !chip.isConnected || chip.parentElement !== host) {
-        if (chip && chip.isConnected) chip.remove();
+        /* 性能 HUD V4.1：被换掉的 chip 若正锚着浮层，浮层一并收起——之后联动重定位会按这个已脱离 DOM 的
+         * 旧 chip（矩形全 0）算到视口角落；收起同时撤掉它的重定位钩子与请求选择（hideTpsTip → reset） */
+        if (chip && chip.isConnected) {
+          if (typeof tpsTipFor !== "undefined" && tpsTipFor === chip && typeof hideTpsTip === "function") hideTpsTip();
+          chip.remove();
+        }
         chip = null;
         for (var i = 0; i < host.children.length; i++) {   // 复用遗留节点防双 chip（同额度 chip）
           if (host.children[i].classList && host.children[i].classList.contains("zu-tsb")) { chip = host.children[i]; break; }
@@ -613,14 +709,6 @@
           (typeof lastSpeedHistory !== "undefined" && lastSpeedHistory) || null,
         speedDays: (state.data && state.data.speed_days) || (prevT && prevT.speedDays) ||
           (typeof lastSpeedDays !== "undefined" && lastSpeedDays) || null,
-        speedSel: (prevT && prevT.speedSel &&
-          prevT.sessId === ((lastView && lastView.session && lastView.session.sid) || "")) ? prevT.speedSel :
-          /* v384 m6：会话变化不继承旧 pane 筛选（实例链 07:627 同款重置语义）。
-           * 身份取 lastView.session.sid——本函数作用域无 sess 变量（S7 P1 实测
-           * ReferenceError），chip 面的会话归属与格面同源。 */
-          { range: "recent", period: "recent", dim: "time",
-            filt: (typeof spd3FilterAuto === "function" ? spd3FilterAuto() : { mode: "auto", keys: null }),
-            pop: { open: false, query: "" } },
         sessId: (lastView && lastView.session && lastView.session.sid) || "",
         speedHover: prevT && typeof prevT.speedHover === "number" ? prevT.speedHover : -1,
         speedLive: v.kind === "live" ? v.sv : null };
