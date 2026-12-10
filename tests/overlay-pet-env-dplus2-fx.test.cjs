@@ -210,7 +210,7 @@ function makeDualFx(over) {
   const mono = makeClock(o.mono === undefined ? 0 : o.mono);
   const rafh = makeRaf();
   const ro = makeRO();
-  const cf = makeCanvasFactory();
+  const cf = o.cf || makeCanvasFactory();
   let rngI = 0;
   const fx = pc4CreateEnvFx({
     now: wall.now,
@@ -228,6 +228,20 @@ function makeDualFx(over) {
 
 function ctxOf(m) { return m.cf.made[0]._ctx; }
 function extCtxOf(m) { return m.ext._ctx; }
+
+const snap = (v) => JSON.parse(JSON.stringify(v));   // vm 产物跨 realm，deepEqual 前先落回本 realm
+
+/* 自定义 ctx 的 canvas 工厂（区域记录版/昼夜记录版挂进生产实例） */
+function makeFactoryWith(makeCtx) {
+  const made = [];
+  return { made, create() {
+    const el = { className: "", style: {}, width: 0, height: 0, attrs: {}, _ctx: null };
+    el.getContext = function () { if (!this._ctx) this._ctx = makeCtx(); return this._ctx; };
+    el.setAttribute = function (k, v) { el.attrs[k] = v; };
+    made.push(el);
+    return el;
+  } };
+}
 
 /* vm 全局函数包装（构建/绘制调用留痕；用毕必须 restore） */
 function wrapSandboxFn(name) {
@@ -251,12 +265,12 @@ function pumpN(m, gap, count) {
 test("AC-D2-02 own 槽位豁免：生产持槽后 own 同窗可挂、零 DOM/RO/工厂痕迹；非 own 仍 layer-busy；own dispose 不清槽", () => {
   const prod = makeFx();
   const hostP = makeHost(300, 200);
-  assert.deepEqual(prod.fx.mount(hostP), { ok: true }, "生产实例挂载");
+  assert.deepEqual(snap(prod.fx.mount(hostP)), { ok: true }, "生产实例挂载");
   assert.equal(sandbox.PC4_ENV_FX_SLOT.holder != null, true, "生产实例持槽");
 
   const own = makeOwnFx();
   const hostO = makeHost(200, 150);
-  assert.deepEqual(own.fx.mount(hostO), { ok: true }, "own 实例同窗挂载不受槽位阻断（M-D2-3）");
+  assert.deepEqual(snap(own.fx.mount(hostO)), { ok: true }, "own 实例同窗挂载不受槽位阻断（M-D2-3）");
   assert.equal(hostO.children.length, 0, "own 自带画布：不 appendChild");
   assert.equal(own.ro.instances.length, 0, "own 自带画布：不建 ResizeObserver");
   assert.equal(own.cf.made.length, 0, "own 自带画布：工厂未被使用");
@@ -265,13 +279,13 @@ test("AC-D2-02 own 槽位豁免：生产持槽后 own 同窗可挂、零 DOM/RO/
   assert.equal(extCtxOf(own).clears, 0, "零几何首帧无绘制");
 
   const second = makeFx({ freshSlot: false });   // 不清槽位：第二个生产实例
-  assert.deepEqual(second.fx.mount(makeHost(300, 200)), { ok: false, reason: "layer-busy" }, "非 own layer-busy 仍生效");
+  assert.deepEqual(snap(second.fx.mount(makeHost(300, 200))), { ok: false, reason: "layer-busy" }, "非 own layer-busy 仍生效");
   second.fx.dispose();
 
   own.fx.dispose();
   assert.equal(sandbox.PC4_ENV_FX_SLOT.holder != null, true, "own dispose 不清槽位（生产层不受扰）");
   const third = makeFx({ freshSlot: false });
-  assert.deepEqual(third.fx.mount(makeHost(300, 200)), { ok: false, reason: "layer-busy" }, "生产槽位仍被持有");
+  assert.deepEqual(snap(third.fx.mount(makeHost(300, 200))), { ok: false, reason: "layer-busy" }, "生产槽位仍被持有");
   third.fx.dispose();
   prod.fx.dispose();
   assert.equal(sandbox.PC4_ENV_FX_SLOT.holder, null, "生产 dispose 正常释放");
@@ -310,11 +324,13 @@ test("setCanvasSize 几何接缝：变值重量测+重建+补帧；同值零写�
 
   pumpN(own, 33, 5);
   const cRun = extCtxOf(own).clears;
-  own.fx.setCanvasSize(0, 0);   // 零几何：停车
+  own.fx.setCanvasSize(0, 0);   // 零几何：停排（既有约定：不产生绘制帧，在途帧排空后停车）
   assert.equal(own.fx.status().width, 0);
+  assert.equal(extCtxOf(own).clears, cRun, "零几何不产生绘制帧");
+  own.rafh.pump();   // 排掉在途帧
   assert.equal(own.fx.status().armed, false, "零几何停车");
   pumpN(own, 33, 5);
-  assert.equal(extCtxOf(own).clears, cRun + 1, "零几何只清不画（clearLayer 一次）");
+  assert.equal(extCtxOf(own).clears, cRun, "零几何零绘制");
   own.fx.dispose();
 });
 
@@ -370,7 +386,7 @@ test("demoCat 生产实例安全：按值存储但 classify 正常路径优先�
  * ========================================================================= */
 
 test("AC-D2-04 多区域：并集盒几何与 backing；逐区域 clip+平移；drawDayNight/drawCategory 收到区域专属 w/h/粒子；动态循环", () => {
-  const m = makeFx({ cf: makeCountingCanvasFactory() });
+  const m = makeFx({ cf: makeFactoryWith(makeRegionCtx2d) });
   const builds = wrapSandboxFn("pc4EnvFxBuildParticles");
   const draws = wrapSandboxFn("pc4EnvFxDrawCategory");
   const dnDraws = wrapSandboxFn("pc4EnvFxDrawDayNight");
@@ -510,7 +526,7 @@ test("AC-D2-06 多区域 F02：同形两次 setRegion 第二次零动作（M-D2-
 
     /* 尺寸变：原子提交（backing 写入 + 重建 + 补帧各恰一次） */
     w0 = m.cf.writes.n; c0 = ctx.clears; b0 = builds.calls.length;
-    m.fx.setRegion({ regions: [{ x: 0, y: 0, w: 200, h: 80 }, { x: 130, y: 50, w: 120, h: 80 }] });
+    m.fx.setRegion({ regions: [{ x: 0, y: 0, w: 200, h: 80 }, { x: 130, y: 50, w: 190, h: 80 }] });
     assert.deepEqual([m.fx.status().width, m.fx.status().height], [320, 130], "尺寸变并集");
     assert.equal(m.cf.writes.n, w0 + 2, "尺寸变写 backing 一次（宽+高）");
     assert.equal(ctx.clears, c0 + 1, "尺寸变补帧恰一");
@@ -558,11 +574,11 @@ test("AC-D2-06 单元素 regions ≡ 单区域路径：互发幂等零差异；�
 
 test("AC-D2-08 双钟时相：墙钟本地正午 → day 桶画太阳（279,22,6.5）；单调钟纪元 0 注入不改变判定", () => {
   const noon = new Date(2026, 11, 10, 12, 0, 0).getTime();   // 本地正午 → getHours()=12 → "day"
-  const m = makeDualFx({ wall: noon, mono: 0 });             // 单调纪元 0：误用会按 1970 本地钟错桶
+  const cf = makeFactoryWith(makeDayNightCtx2d);
+  const m = makeDualFx({ wall: noon, mono: 0, cf });         // 单调纪元 0：误用会按 1970 本地钟错桶
   m.fx.mount(makeHost(300, 200));
-  const ctx = makeDayNightCtx2d();
-  m.cf.made[0]._ctx = ctx;   // 换记录版 ctx（挂载帧已过，昼夜内容随本次 update 补帧）
   m.fx.update({ scope: "off", dayNight: true });
+  const ctx = ctxOf(m);
   const cx = 300 - 21, cy = 22;
   assert.ok(ctx.ellipses.some((e) => e[0] === cx && e[1] === cy && e[2] === 6.5 && e[3] === 6.5),
     "墙钟正午 → day 桶太阳椭圆（时相取墙钟 dnPhaseNow=pc4EnvDnPhaseOf(now())；误用单调钟会按 1970 纪元错桶 → 此处无太阳）");
