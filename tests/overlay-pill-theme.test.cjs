@@ -172,7 +172,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     const report = await b.evaluate(SPEED_SLOT_PROBE_SRC);
     assert.ok(!report.error, report.error);
     assert.equal(Object.keys(report).length, 21, '3 interface font sizes × 7 tiers');
-    /* v459：全部格面固定宽 6.6em（随格字号缩放），极窄档恒 2.75em；同一档位只有一个宽度，邻格 left 不随格面动。
+    /* v459：全部格面固定宽（v746：默认条非窄档 7.6em，窄档与药丸 6.6em；随格字号缩放），极窄档恒 2.75em；同一档位只有一个宽度，邻格 left 不随格面动。
      * 硬判据：同宽、出界、数值越界、内容贴左 */
     for (const [tier, r] of Object.entries(report)) {
       const all = [...r.speedW, ...r.plainW];
@@ -180,7 +180,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
       assert.ok(all.length > 0, `${tier}: no widths measured`);
       for (const w of all) {
         if (iconOnly) assert.ok(Math.abs(w - 2.75 * fs) <= 1.5, `${tier}: icon-only slot ${w}px ≈ 2.75em×${fs}`);
-        else assert.ok(Math.abs(w - ZU_SLOT_PX(fs)) <= 0.5, `${tier}: width ${w}px is not the fixed 6.6em slot (${ZU_SLOT_PX(fs)}px @ ${r.fs})`);
+        else assert.ok(Math.abs(w - ZU_SLOT_PX(fs, tier)) <= 0.5, `${tier}: width ${w}px is not the fixed slot (${ZU_SLOT_PX(fs, tier)}px @ ${r.fs})`);
       }
       assert.equal(new Set(all).size, 1, `${tier}: one width for every face class (${[...new Set(all)]})`);
       assert.ok(r.turnL.length > 0, `${tier}: neighbour cells present`);
@@ -190,6 +190,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
        * 桩化度量下的确定性读数，与跑测试机器的字体无关——守卫咬的是产品 CSS 回归（削格宽/加内边距/破 flex） */
       assert.deepEqual(r.overflow.filter(k => !['thinkDay', 'thinkHour', 'enThink'].includes(k)), [], `${tier}: value crosses the cell edge`);
       assert.equal(r.minLead, 0, `${tier}: content starts at the cell's left edge (icon next to text)`);
+      /* v746：数量面的 xN 计数在任何档位都不得被省略 */
+      assert.deepEqual(r.cntClip, [], `${tier}: xN count on a counted face is never clipped (${r.cntClip})`);
       assert.deepEqual(r.nakedClip, [], `${tier}: untimed four-character labels are never clipped`);
       assert.deepEqual(r.glueVis, [], `${tier}: subagent glued unit visible on default bar, hidden on all pill tiers (v485)`);
       /* v462 左内边距 0 只作用于默认条的非仅图标档：图标贴格左缘；药丸（底色圆角）与默认条仅图标档保留左内边距 */

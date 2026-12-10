@@ -27,6 +27,7 @@
       requestedTurns: opts && typeof opts.requestedTurns === "number" ? opts.requestedTurns : 0,
       actualTurns: 0,
       messages: [],
+      turnKeys: [],
       truncated: false,
       reason: reason,
       contextChars: 0,

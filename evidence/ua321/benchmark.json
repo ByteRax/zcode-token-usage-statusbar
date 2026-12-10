@@ -1,0 +1,35 @@
+{
+  "env": {
+    "device": "same-machine",
+    "db": "real cli db (read-only)",
+    "rows": {
+      "model_usage": 195000,
+      "tool_usage": 194975
+    }
+  },
+  "sub_rows_children_block_ms": {
+    "pre": 104.2,
+    "post": 4.7,
+    "method": "median of 3, biggest subagent parent"
+  },
+  "unified_page_p100_ms_100k": {
+    "pre": {
+      "requests_ua": 48.7,
+      "overview_ua": 65.7,
+      "models_ua": 64.4,
+      "cost_ua": 3.0,
+      "chart_ua": 79.9
+    },
+    "post": {
+      "requests_ua": 49.0,
+      "overview_ua": 59.3,
+      "models_ua": 58.9,
+      "cost_ua": 3.3,
+      "chart_ua": 80.3
+    }
+  },
+  "cost_rows_materialization": {
+    "children_100": "~3MB transient (accepted)",
+    "dedupe_opportunity": "deferred with rationale"
+  }
+}

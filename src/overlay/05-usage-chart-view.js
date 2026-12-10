@@ -28,6 +28,20 @@
     return Math.abs(x - layout.xpos(nearest)) <= reach ? bins[nearest] : null;
   }
 
+  /* 3.2（Issue #862）：代理归属拆分的显示名与专属色类（分片顶层，tooltip/工具栏共用）。
+   * split!=="agentUa" 返回 null = 走既有模型/供应商路径。 */
+  function zuChartUaGroupName(split, g, label) {
+    if (split !== "agentUa") return null;
+    var k = g && g.parts && g.parts[0];
+    return k === "main" ? label("主代理", "Main agent") : k === "sub" ? label("子代理", "Subagents")
+      : k === "mixed" ? label("主 + 子混合", "Main + sub mixed") : label("未知归属", "Unknown attribution");
+  }
+  function zuChartUaColorCls(split, g) {
+    if (split !== "agentUa") return null;
+    var k = g && g.parts && g.parts[0];
+    return k === "main" ? "zu-ua-color-main" : k === "sub" ? "zu-ua-color-child" : "zu-ua-mixed";
+  }
+
   /* 与图上可见序列一致：可加指标的第七组起合并为“其他”。 */
   function zuChartTooltip(grouped, bin, options, tr, format) {
     if (!grouped || !bin) return "";
@@ -56,8 +70,9 @@
     if (bin.clipped) html += '<div class="zu-chart-meta">' + text(label("时段起点受时间范围限制", "Bucket start is limited by the time range")) + '</div>';
     top.forEach(function (g) {
       if (!bin.parts[g.key]) return;
-      var name = g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · ");
-      html += line(name, bin.values[g.key], "zu-chart-color-" + zuChartColor(split, g.colorKey));
+      var name = zuChartUaGroupName(split, g, label) !== null ? zuChartUaGroupName(split, g, label)
+        : g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · ");
+      html += line(name, bin.values[g.key], zuChartUaColorCls(split, g) || ("zu-chart-color-" + zuChartColor(split, g.colorKey)));
     });
     if (rest.length && grouped.additive) {
       var other = 0, seen = false, known = true;
@@ -117,7 +132,12 @@
     function text(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
     function label(zh, en) { return typeof tr === "function" ? tr(zh, en) : zh; }
     function value(v, kind) { return v == null || !isFinite(v) ? "—" : (typeof format === "function" ? format(v, kind || metric) : String(Math.round(v * 100) / 100)); }
-    function keyName(g) { return g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · "); }
+    function keyName(g) {
+      /* 3.2（Issue #862）：代理归属拆分显示名（主/子/混合/未知），其余维度 parts 直拼 */
+      var ua = zuChartUaGroupName(split, g, label);
+      if (ua !== null) return ua;
+      return g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · ");
+    }
     function color(key) { return zuChartColor(split, key); }
     function choices(group, entries, current) {
       var groupLabel = group === "metric" ? label("图表指标", "Chart metric") : group === "mode" ? label("图表类型", "Chart type") : label("拆分维度", "Split by");
@@ -138,7 +158,8 @@
       ["traffic", "流量", "Traffic", !options.trafficAvailable]], metric) +
       choices("split", [["model", "模型", "Model"], ["modelAt", "模型·供应商", "Model · provider"],
         ["provider", "供应商", "Provider"], ["agent", "Agent", "Agent", !options.agentAvailable],
-        ["source", "请求来源", "Source", !options.sourceAvailable]], split) +
+        ["source", "请求来源", "Source", !options.sourceAvailable],
+        ["agentUa", "代理归属", "Agent attribution", !options.agentUaAvailable]], split) +
       '<span class="zu-chart-spring"></span>' +
       choices("mode", [["bars", "柱状", "Bars"], ["line", "折线", "Line"]], mode);
     /* v716 State D：查询成功但无分组 → 统一中性空态终态（图标+文案，无虚构零值、
@@ -161,7 +182,7 @@
         selChips += '<span class="zu-chart-sel-chip">' + text(keyName(pickedGroup)) +
           '<button type="button" data-zu-chart-unpick="group" aria-label="' + text(label("清除分组选择", "Clear group selection")) + '">×</button></span>';
       }
-      var drillablePick = (!pickedGroup || zuChartPartsFilterable(pickedGroup.parts)) &&
+      var drillablePick = (!pickedGroup || (pickedGroup.noDrill !== true && zuChartPartsFilterable(pickedGroup.parts))) &&
         (picked.bucketStartMs == null || zuChartBucketDrillable({ startMs: picked.bucketStartMs, endMs: picked.bucketEndMs }));
       selChips += '<button type="button" data-zu-chart-drill' + (drillablePick && options.rankDrillable !== false ? '' : ' disabled') + '>' + text(label("查看请求", "View requests")) + '</button>' +
         '<button type="button" data-zu-chart-unpick="all">' + text(label("清除选择", "Clear")) + '</button></div>';
@@ -186,12 +207,13 @@
           : text(tpsTxt + ' t/s');
       }
       if (costAvailable && metric !== "cost" && g.costKnown) more += ' · ' + (typeof format === "function" ? format(g.cost, "cost") : g.cost);
-      var canFilter = options.rankDrillable !== false && zuChartPartsFilterable(g.parts);
+      var canFilter = options.rankDrillable !== false && g.noDrill !== true && zuChartPartsFilterable(g.parts);
       var primary = value(g.value) + (metric === "speed" && g.value != null ? " t/s" : "");
+      var rankCls = zuChartUaColorCls(split, g) || ("zu-chart-color-" + color(g.colorKey));
       return '<button type="button" class="zu-chart-rank" data-zu-chart-pick="' + text(g.key) + '" title="' + text(name) + '"' + (canFilter ? '' : ' disabled') +
         (pickedGroup && pickedGroup.key === g.key ? ' aria-pressed="true"' : ' aria-pressed="false"') + '>' +
-        '<span class="zu-chart-rank-head"><i class="zu-chart-swatch zu-chart-color-' + color(g.colorKey) + '"></i><b>' + text(name) + '</b><strong>' + text(primary) + '</strong></span>' +
-        '<span class="zu-chart-track"><i class="zu-chart-color-' + color(g.colorKey) + '" style="width:' + (g.bar == null ? 0 : Math.round(g.bar * 1000) / 10) + '%"></i></span>' +
+        '<span class="zu-chart-rank-head"><i class="zu-chart-swatch ' + rankCls + '"></i><b>' + text(name) + '</b><strong>' + text(primary) + '</strong></span>' +
+        '<span class="zu-chart-track"><i class="' + rankCls + '" style="width:' + (g.bar == null ? 0 : Math.round(g.bar * 1000) / 10) + '%"></i></span>' +
         '<span class="zu-chart-meta">' + text(more) + (tpsHtml ? text(' · ') + tpsHtml : "") + text(share) + '</span></button>';
     }).join("");
     /* v717：气泡定位层与 Canvas 滚动层分离——plot 保留 overflow-x:auto（窄屏滚动），
@@ -316,6 +338,19 @@
     }
     var textToken = tokenColors["c-tooltip-tag-text"] || {};
     var otherColor = style && textToken.host && style.getPropertyValue(textToken.host).trim() || textToken.fallback || "gray";
+    /* 3.2（Issue #862）：代理归属拆分的画布系列色——主/子用归属专属色（归属不是
+     * 模型身份，不得从模型色反推）；混合/未知用中性次级色。 */
+    var uaSplit = options.split === "agentUa";
+    var uaLight = false;
+    try { uaLight = !!(canvas.closest && canvas.closest(".zu-light")); } catch (_) { }
+    function uaSeriesColor(j) {
+      if (!uaSplit || j >= top.length) return null;
+      var k = top[j].parts && top[j].parts[0];
+      var ag = typeof ZU_TOKENS !== "undefined" && ZU_TOKENS && ZU_TOKENS.agent || {};
+      var pick = k === "sub" ? ag.child : k === "main" ? ag.main : null;
+      if (!pick) return null;
+      return (uaLight ? pick.light : pick.dark) || null;
+    }
     /* v640.1（review F-R2-01）：此处残留的旧 `var w=canvas.width` 重复声明会以物理像素
      * 胜出（dpr>1 时布局双倍缩放、右半柱裁切、命中错位）——w/h 只用 setup 的 CSS 尺寸 */
     var data = bins.map(function (b) {
@@ -398,7 +433,7 @@
           var width = grouped.additive ? barWidth : barWidth / values.length * .8;
           y = grouped.additive ? y - ht : h - ht;
           ctx.globalAlpha = options.highlight && (j >= top.length || top[j].key !== options.highlight) ? .2 : 1;
-          ctx.fillStyle = j < top.length ? colors[zuChartColor(options.split || "model", top[j].colorKey)] : otherColor;
+          ctx.fillStyle = j < top.length ? (uaSeriesColor(j) || colors[zuChartColor(options.split || "model", top[j].colorKey)]) : otherColor;
           ctx.fillRect(x, y, width, ht);
         });
       });
@@ -412,7 +447,7 @@
           if (!drawing) { ctx.moveTo(x, y); drawing = true; } else ctx.lineTo(x, y);
         });
         ctx.globalAlpha = options.highlight && (j >= top.length || top[j].key !== options.highlight) ? .2 : 1;
-        ctx.strokeStyle = j < top.length ? colors[zuChartColor(options.split || "model", top[j].colorKey)] : otherColor;
+        ctx.strokeStyle = j < top.length ? (uaSeriesColor(j) || colors[zuChartColor(options.split || "model", top[j].colorKey)]) : otherColor;
         ctx.stroke();
         if (typeof ctx.arc === "function" && typeof ctx.fill === "function") {
           ctx.fillStyle = ctx.strokeStyle;

@@ -5,8 +5,8 @@
    此时只量 chip）。
    同一个同步表达式里临时显示条并切换档位类，量完全部还原（中间不让出事件循环，不会画到屏幕上）。
    面分两类记宽（speed-chip-stable-slot.md（git 历史）「占位」）：带状态词的面记 speedW / turnL，
-   完成态（无状态词）记 plainW / plainTurnL——v459 起全部格面固定宽，两类都必须等于 6.6em × 格字号
-   （极窄档 2.75em）。精简 chip v469 起按内容定宽、档位 em（12.4/9.7/6.6em）只是上限：宽度随面变，只查越界。
+   完成态（无状态词）记 plainW / plainTurnL——v459 起全部格面固定宽，两类都必须等于档位固定宽 × 格字号
+   （v746：默认 宽裕/中等 7.6em，默认 紧张与药丸 6.6em；极窄档 2.75em）。精简 chip v469 起按内容定宽、档位 em（12.4/9.7/6.6em）只是上限：宽度随面变，只查越界。
    状态面与 zuSpeedFaceHtml 同构、不经数据链；数据链的行为由 tests/overlay-pill-theme.test.cjs 锁定。 */
 (() => {
   const bar = document.querySelector('.zusage-root');
@@ -16,6 +16,8 @@
     (unit ? '<span class="zu-sp-unit dim">' + unit + '</span>' : '');
   const G = (label, val, unit) => '<span class="zu-sp-label zu-sp-glue">' + label + '</span><span class="zu-sp-val">' + val + '</span>' +
     (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');   // v461+v485 子代理面：标签与数值贴紧，放得下带贴紧单位（药丸档由 CSS 隐藏单位）
+  const C = (cnt, val, unit) => '<span class="zu-sp-label zu-sp-cnt dim">' + cnt + '</span><span class="zu-sp-val">' + val + '</span>' +
+    (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');   // v713/v746 条面并行数量面：与 zuSpeedFaceHtml 对「xN + 数值 (+ 单位)」的产出同构
   /* 文本度量桩化（相对自身度量的终极替代，与 tests/helpers/pill-theme-fixture.cjs 的 ZU_FIT_ADV/zuCanonPx/
      zuFitStubHost 同表同源——两处必须同步改）：探针执行窗口内对量测的盒子（条面速度格 / 精简 chip）子树
      patch Element/Range 的 getBoundingClientRect——文本盒与 chip 宽度按确定性前进距表求和（linux 回退字体
@@ -115,6 +117,7 @@
     '思考 0.5s': F('思考', '0.5s'), '思考 6:33': F('思考', '6:33'), '思考 23:59:59': F('思考', '23:59:59'), '思考 1:05:00': F('思考', '1:05:00'),
     '思考 1天3时': F('思考', '1天3时'), '工具 读取': F('读取', '01s'), '工具组 查阅': F('查阅', '03s'), '技能 长名': F('代码审查与修复', '12s'),
     '子代理 128.6': G('子', '128.6', 't/s'), '子代理 ·28.8': G('子·', '28.8', 't/s'), '子代理 1286.5': G('子', '1286.5'),
+    '数量 x2 435.9': C('x2', '435.9', 't/s'), '数量 x12 45.2': C('x12', '45.2', 't/s'), '数量 x12 435.9': C('x12', '435.9'),   // v746：前两条合计 7 字符带单位，第三条 8 字符让单位
     'en Think': F('Think', '23:59:59'), 'en A 128.6': G('A', '128.6', 't/s'), 'en Ag· 28.8': G('Ag·', '28.8', 't/s'), 'en A': G('A', '1286.5'), 'en Gen': F('Gen', '9999.9', 't/s'), 'en skill': F('code-review-and-fix', '12s'),
   };
   const R = e => e.getBoundingClientRect();

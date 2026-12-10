@@ -171,10 +171,10 @@ function showListbox(surface) {
 }
 
 // 最小天气客户端：只定 scope、不回快照（区域/资格路径驱动）；free=true 切 free placement
-function makeScopeClient(scope) {
+function makeScopeClient(scope, opts = {}) {
   return {
     free: false,
-    pc4View() { return { environment: { weather: { effectScope: scope, consent: true, city: CITY_A } } }; },
+    pc4View() { return { environment: { dayNight: opts.dayNight === true, weather: { effectScope: scope, consent: true, city: CITY_A } } }; },   // #864 合流：昼夜开关迁 V2 配置（旧 localStorage 死键废弃）；需要昼夜场景的用例显式 opts.dayNight
     pc4WeatherGet() {},
     get() { return { probed: true, pc4Revision: 1, config: this.free ? { placement: 'free' } : null }; },
     probe() {},
@@ -272,7 +272,7 @@ test('F03-A 双 Pane 合法宠物统一入场景：区域=双锚点并集、每�
     const h = createHarness({ winW: 1200, winH: 800 });
     h.ctx.Date = clock.ctor;
     const env = fxCounter(h);
-    h.ctx.zuPetClient = makeScopeClient('local');
+    h.ctx.zuPetClient = makeScopeClient('local', { dayNight: true });   // #864 语义：昼夜开关在 V2 配置；本用例钉场景含 dayNight 喂入
     const A = addPane(h, 'A', { hostRect: { x: 0, y: 100, width: 400, height: 200, top: 100, left: 0, right: 400, bottom: 300 } });
     const B = addPane(h, 'B', { hostRect: { x: 0, y: 400, width: 400, height: 200, top: 400, left: 0, right: 400, bottom: 600 } });
     const first = order === 'AB' ? A.composer : B.composer;
@@ -469,6 +469,7 @@ test('F04-B 装饰性 aria-hidden/舞台自身标记不误判：画布 aria-hidd
   const h = createHarness({ winW: 1200, winH: 800 });
   h.ctx.Date = clock.ctor;
   const env = fxCounter(h);
+  h.ctx.zuPetClient = makeScopeClient('local', { dayNight: true });   // #864 语义：昼夜开关在 V2 配置；本用例钉绘制场景需开关开启
   const A = addPane(h, 'A', { rootAttrs: { 'aria-hidden': 'true' } });   // 装饰性标记在 Pane 根（非 inert 工作区位）
   const recA = bootPane(h, A.composer);
   setActor(recA, 100);

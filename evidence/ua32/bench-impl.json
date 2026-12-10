@@ -1,0 +1,50 @@
+{
+ "repo": "/Users/smzdm/.zcode/worktrees/main/raxbox-usage-32",
+ "results": [
+  {
+   "label": "children=0",
+   "children": 0,
+   "cold_ms": 1.03,
+   "hot_p50_ms": 0.49,
+   "hot_p95_ms": 0.61,
+   "sql_statements_per_frame": 27,
+   "has_agentUsage": true
+  },
+  {
+   "label": "children=1",
+   "children": 1,
+   "cold_ms": 1.13,
+   "hot_p50_ms": 0.62,
+   "hot_p95_ms": 0.92,
+   "sql_statements_per_frame": 30,
+   "has_agentUsage": true
+  },
+  {
+   "label": "children=8",
+   "children": 8,
+   "cold_ms": 1.36,
+   "hot_p50_ms": 1.08,
+   "hot_p95_ms": 1.29,
+   "sql_statements_per_frame": 30,
+   "has_agentUsage": true
+  },
+  {
+   "label": "children=32",
+   "children": 32,
+   "cold_ms": 3.02,
+   "hot_p50_ms": 2.69,
+   "hot_p95_ms": 2.95,
+   "sql_statements_per_frame": 30,
+   "has_agentUsage": true
+  },
+  {
+   "label": "children=100",
+   "children": 100,
+   "cold_ms": 7.25,
+   "hot_p50_ms": 7.19,
+   "hot_p95_ms": 9.46,
+   "sql_statements_per_frame": 30,
+   "has_agentUsage": true
+  }
+ ]
+}

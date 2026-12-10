@@ -45,9 +45,9 @@ test('展示模型住在 html() 切片夹具共用的渲染助手区（ttEsc→s
 test('zuSpeedFace: 八态标签/数值/单位（zh），只读结构化字段', () => {
   const m = model('zh');
   // v713：条面/药丸子代理面去「子」前缀——单子=数值+单位；并行 ≥2 数量走标签槽（低强调等宽数字，
-  // 与速度不粘连）。单位按 v485 口径放得下就带：无数量面 ≤6 字符、带数量面 ≤4 字符（xN 进标签槽后
-  // 5 字符+单位超 6.6em，按空间顺序先让单位）。精简 chip 保留「子」语义：单子=「子·」/「子」贴紧、多子=基线「子×N」
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true), '五字符数值：数量 + 单位');
+  // 与速度不粘连）。单位按 v485 口径放得下就带：无数量面 ≤6 字符、带数量面按「计数标签+数值 ≤7 字符」预算
+  // （v746：格宽 6.6em→7.6em；标签槽是唯一可收缩项，放不下先丢的是计数）。精简 chip 保留「子」语义：单子=「子·」/「子」贴紧、多子=基线「子×N」
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', 't/s', false, true, true), '五字符数值：数量 + 单位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 128.6 })), FACE('', '128.6', 't/s', false, true), '单子代理：无「子」前缀、无数量 1');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 })), FACE('x12', '1286.5', '', false, false, true), '六字符数值带数量：单位让位（两位数展示层照常，不改采集上限）');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 1286.5 })), FACE('', '1286.5', 't/s', false, true), '无数量面腾出旧标签位：六字符也带单位');
@@ -80,7 +80,7 @@ test('zuSpeedFace: 八态标签/数值/单位（zh），只读结构化字段', 
 
 test('zuSpeedFace: 英文标签', () => {
   const m = model('en');
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true), '英文条面同样去前缀：数量走标签槽');
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', 't/s', false, true, true), '英文条面同样去前缀：数量走标签槽');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 1286.5 })), FACE('x3', '1286.5', '', false, false, true), '英文六字符数值带数量：单位让位');
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'explore', elapsedMs: 3200 })), FACE('Scan', '03s'));
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'toolgroup', groupKind: 'terminal', elapsedMs: 3200 })), FACE('Shell', '03s'));
@@ -137,7 +137,7 @@ test('v463 无计时面：已登记的短状态词换成四字说法（用户「
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'tool', toolName: 'AskUserQuestion', elapsedMs: null })), FACE('AskUserQuestion', ''), '未登记工具名不换');
   /* 无标签面与子代理面不受影响 */
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'estimate', speedValue: 173.4 })), FACE('', '173.4', 't/s'));
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true));
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', 't/s', false, true, true));
   /* 格面 HTML：仍是三个 item 的结构（空的数值位 span 保留），标签不带 glue */
   assert.equal(faceHtml('zh').zuSpeedFaceHtml({ kind: 'tool', toolName: 'Bash', elapsedMs: null }), '<span class="zu-sp-label">正在执行</span><span class="zu-sp-val"></span>');
   assert.equal(faceHtml('en').zuSpeedFaceHtml({ kind: 'tool', toolName: 'Bash', elapsedMs: null }), '<span class="zu-sp-label">Running</span><span class="zu-sp-val"></span>');
@@ -184,7 +184,7 @@ test('v464 长计时面：计时满 1 小时起不出文字标签（只留图标
   assert.ok(source.includes('>.zu-live>.zu-sp-label:empty{display:none}'), '空标签不占位依赖既有 :empty 规则（06 分片）');
   /* 无标签面与子代理面不受影响（没有 elapsedMs）；全称来自 text，不经展示模型 */
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'estimate', speedValue: 173.4 })), FACE('', '173.4', 't/s'));
-  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', '', false, false, true));
+  assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 3, speedValue: 128.6 })), FACE('x3', '128.6', 't/s', false, true, true));
   /* 精简 chip（autoWidth=true）不在此列：按内容定宽，中等档按「Think 23:59:59」标定——长计时面照旧带状态词 */
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'thinking', elapsedMs: 4922000 }, true)), FACE('思考', '1:22:02'), '精简 chip：满 1 小时仍带状态词');
   assert.deepEqual(plain(en.zuSpeedFace({ kind: 'tool', toolName: 'Bash', elapsedMs: 97200000 }, true)), FACE('Run', '1d 3h'), '精简 chip：英文同理');
@@ -193,13 +193,15 @@ test('v464 长计时面：计时满 1 小时起不出文字标签（只留图标
 
 test('v461+v485+v713 子代理面：chip 单子标签贴紧（zu-sp-glue）、全部子代理单位留 3px（zu-sp-unit-glue）、条面数量走标签槽（zu-sp-cnt）；贴紧规则与 .zu-live 的 gap 同源', () => {
   const m = faceHtml('zh'), en = faceHtml('en');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }), '<span class="zu-sp-label zu-sp-cnt dim">x3</span><span class="zu-sp-val">128.6</span>', '五字符数值带数量：单位让位（xN 两字符进标签槽后 5 字符+单位超 6.6em）');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }), '<span class="zu-sp-label zu-sp-cnt dim">x3</span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '五字符数值带数量：合计 7 字符，带单位（v746 格宽 7.6em）');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 1, speedValue: 28.8 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">28.8</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '单子代理：无「子」前缀、无数量 1（空标签 span 保留结构）');
   assert.equal(en.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 1, speedValue: 128.6 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">1286.5</span>', '六字符数值带数量：单位让位（两位数健壮性，不改采集上限）');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">1286.5</span>', '两位数计数 + 六字符 = 9 字符：单位让位（两位数健壮性，不改采集上限）');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 1, speedValue: 1286.5 }), '<span class="zu-sp-label"></span><span class="zu-sp-val">1286.5</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '无数量面腾出旧标签位：六字符也带单位');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 9999.9 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">9999.9</span>');
-  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 10000 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">10.0k</span>', '万位起缩写成五字符：单位让位');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 9999.9 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">9999.9</span>', '两位数计数 + 六字符 = 9 字符：单位让位');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 10000 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">10.0k</span>', '万位起缩写成五字符，但两位数计数合计 8 字符：单位让位');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 45.2 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">45.2</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>', '两位数计数 + 四字符 = 7 字符：带单位（预算边界）');
+  assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 128.6 }), '<span class="zu-sp-label zu-sp-cnt dim">x12</span><span class="zu-sp-val">128.6</span>', '两位数计数 + 五字符 = 8 字符：单位让位（预算边界，计数不丢）');
   /* 精简 chip（autoWidth）：按内容定宽恒带单位；多子=基线「子×N」（v683 上标退役）、单子=「子·」/「子」贴紧 */
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 3, speedValue: 128.6 }, true), '<span class="zu-sp-label">子×3</span><span class="zu-sp-val">128.6</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
   assert.equal(m.zuSpeedFaceHtml({ kind: 'subagent', activeCount: 12, speedValue: 1286.5 }, true), '<span class="zu-sp-label">子×12</span><span class="zu-sp-val">1286.5</span><span class="zu-sp-unit dim zu-sp-unit-glue">t/s</span>');
@@ -283,12 +285,14 @@ test('v713 速度档位 × 数量：低速/中速/高速/四位数单位规则�
   for (const [v, len] of [[2.5, 3], [45.2, 4], [138.9, 5], [1286.5, 6]])
     assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: v }).unit, 't/s', `单子 ${v}（${len} 字符）带单位`);
   assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: 1, speedValue: 45.2 })), FACE('', '45.2', 't/s', false, true), '低速不判档错（颜色走 cls，不在面模型）');
-  // 并行（有数量）：≤4 字符带、5 字符起让单位（xN 两字符进标签槽后 5 字符+单位超 6.6em，实量见 07 分片注释）
+  // 并行（有数量）：「计数标签+数值」合计 ≤7 字符带单位、8 字符起让位（v746 格宽 7.6em，实量见 07 分片注释）
   for (const cnt of [2, 3, 8]) {
-    assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 567.0 })), FACE('x' + cnt, '567.0', '', false, false, true), `${cnt} 个子代理 567.0（5 字符让单位）`);
-    assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 1268.5 }).unit, '', `${cnt} 个子代理四位数 1268.5：单位让位（数量与速度不粘连）`);
+    assert.deepEqual(plain(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 567.0 })), FACE('x' + cnt, '567.0', 't/s', false, true, true), `${cnt} 个子代理 567.0（合计 7 字符带单位）`);
+    assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 1268.5 }).unit, '', `${cnt} 个子代理四位数 1268.5：合计 8 字符，单位让位（数量与速度不粘连）`);
     assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: cnt, speedValue: 45.2 }).unit, 't/s', `${cnt} 个子代理四字符带单位`);
   }
+  assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 45.2 }).unit, 't/s', 'x12 + 四字符 = 7 字符：带单位');
+  assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 567.0 }).unit, '', 'x12 + 五字符 = 8 字符：单位让位（计数优先）');
   assert.equal(m.zuSpeedFace({ kind: 'subagent', activeCount: 12, speedValue: 1268.5 }).label, 'x12', '两位数数量照常展示（采集上限不在展示层改）');
 });
 
@@ -313,8 +317,8 @@ test('v713 子代理暂无有效速度：合成态 kind=tool/toolName=Agent 走�
 });
 
 test('v713 布局合同：速度格固定宽与相邻 chip 不被数量推移；tooltip 生产者零改动', () => {
-  // 固定宽 6.6em 契约原样（数量在格内基线排列，不撑格、不出盒）
-  assert.ok(source.includes('".zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:6.6em;overflow:hidden}"'), '固定宽契约不变');
+  // 固定宽 7.6em 契约（v746；默认条非窄档。数量在格内基线排列，不撑格、不出盒）
+  assert.ok(source.includes('".zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:7.6em;overflow:hidden}"'), '固定宽契约 = 7.6em');
   // tooltip 视图生产者合同：zuBarSpeedView 的子代理字段口径逐字保留（tooltip 左卡仍读 activeCount/statusText）
   const bv = getNamedSlice('zuBarSpeedView');
   for (const frag of ['kind: "subagent"', 'activeCount: subSum.count', 'statusText: L("子代理运行中", "Sub-agents running")', 'speedIsEstimated: true'])
@@ -1009,10 +1013,10 @@ test('药丸升档判据的宽度增量估计 ≥ 各界面字号下的真实档
   const start = source.indexOf('速度格稳定占位：外宽只随布局档位变');
   const css = source.slice(start, source.indexOf('.zusage-root .eb .ico{width:12px', start));
   const em = (rule) => { const m = /width:([\d.]+)em/.exec(rule); assert.ok(css.includes(rule) && m, rule); return Number(m[1]); };
-  const wideRule = '.zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:6.6em;overflow:hidden}';
+  const wideRule = '.zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:7.6em;overflow:hidden}';
   assert.ok(css.includes(wideRule), wideRule);
-  /* v459：全部格面固定宽 6.6em（随格字号缩放）——档宽差只剩缩字号差 */
-  const slotPx = (fs) => 6.6 * fs;
+  /* v459：全部格面固定宽（随格字号缩放；v746 起药丸仍 6.6em）——档宽差只剩缩字号差 */
+  const slotPx = (fs) => 6.6 * fs;   // 药丸三档维持 6.6em（v746 只放宽默认条宽裕/中等档，即非窄档）
   const wide = slotPx(14);
   /* 药丸条上没有 zu-tight 类：紧张档规则必须自带同一套缩字号公式与左内边距/间距，否则按 14px 算、数值越界；
    * 右内边距 v459 起为 0（移到格外右外边距），默认条靠 :not([data-zu-speed-min]) 规则覆盖窄档的 4px */
@@ -1037,16 +1041,18 @@ test('药丸升档判据的宽度增量估计 ≥ 各界面字号下的真实档
   /* 固定宽后增量只剩宽裕→中段的字号差（最大 13.2px），估计值富余即安全 */
 });
 
-test('速度格占位 CSS：全部格面固定宽 6.6em、右内边距 0、右侧分隔线间隙 +10px（v459）、状态词与数值之间无间隔点（v460）、左内边距 0（v462），极窄档固定', () => {
+test('速度格占位 CSS：默认条非窄档固定宽 7.6em、窄档与药丸 6.6em（v746）、右内边距 0、右侧分隔线间隙 +10px（v459）、状态词与数值之间无间隔点（v460）、左内边距 0（v462），极窄档固定', () => {
   const start = source.indexOf('速度格稳定占位：外宽只随布局档位变');
   assert.ok(start >= 0, 'speed slot CSS block present');
   const css = source.slice(start, source.indexOf('.zusage-root .eb .ico{width:12px', start));
   for (const rule of [
-    '.zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:6.6em;overflow:hidden}',
+    '.zusage-root .zu-main>.it.zu-speed{box-sizing:border-box;width:7.6em;overflow:hidden}',
+    '.zusage-root.zu-narrow .zu-main>.it.zu-speed{width:6.6em}',
+    '.zusage-root.zu-narrow.zu-sp-roomy .it.zu-speed>.zu-live:has(>.zu-sp-cnt)>.zu-sp-unit{display:none}',
+    '.zusage-root.zu-pill .zu-main>.it.zu-speed{width:6.6em;margin-right:7px}',
     ".zusage-root .zu-main>.it.zu-speed:not([data-zu-speed-min='1']){padding-right:0}",
     ".zusage-root:not(.zu-pill) .zu-main>.it.zu-speed:not([data-zu-speed-min='1']){padding-left:0}",
     ".zusage-root:not(.zu-pill) .zu-main>.it.zu-speed:not([data-zu-speed-min='1'])+.sep{box-sizing:content-box;padding-left:10px;background-clip:content-box}",
-    '.zusage-root.zu-pill .zu-main>.it.zu-speed{margin-right:7px}',
     ".zusage-root .zu-main>.it.zu-speed[data-zu-speed-min='1']{width:2.75em}",
     ".zusage-root.zu-narrow .it.zu-speed:has(>.zu-live>.zu-sp-label:empty)>.zu-live>.zu-sp-unit{display:block}",
     ".zusage-root.zu-pill.zu-speed-tight .it.zu-speed:has(>.zu-live>.zu-sp-label:empty)>.zu-live>.zu-sp-unit{display:block}",
@@ -1171,7 +1177,7 @@ test('接线锁：tooltip 读真实视图、探针剥离、菜单读全称、折
   assert.ok(source.includes('var speedLeft = room - speedRoomOthers;'), '空位 = 容器宽 − 其它格未折叠时的窄面宽（探针量得，不看当前折叠后的宽）');
   assert.ok(source.includes('speedRoomOthers = probeMain.getBoundingClientRect().width - (probeSpeedCell ? probeSpeedCell.getBoundingClientRect().width : 0);'), '探针第三档：窄档总宽减去速度格自己的紧凑占位');
   assert.ok(!source.includes('speedLeft = room - (zuBarContentWidth()'), '空位不读其它格当前占的宽（折叠后会变大，与回展互相触发）');
-  assert.ok(source.includes('var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;'), 'roomy 阈值与速度格固定宽 6.6em、分隔线间隙 10px 同源（v459）');
+  assert.ok(source.includes('var speedNeed = 6.6 * parseFloat(getComputedStyle(speedCell).fontSize) + 10;'), 'roomy 阈值与窄档速度格固定宽 6.6em、分隔线间隙 10px 同源（v459；v746 默认条非窄档放宽到 7.6em、窄档不变）');
   assert.ok(!source.includes('38 + 4.8 * parseFloat'), 'v456 上限公式已废');
   assert.ok(source.includes('speedRoomy = speedLeft >= speedNeed + (bar.classList.contains("zu-sp-roomy") ? 0 : FOLD_HYS);'), '升档带迟滞、保持只需装得下');
   assert.ok(source.includes('value.textContent = (el.dataset && el.dataset.zuFull) || (el.textContent || "").trim();'), '菜单项读完整状态词');

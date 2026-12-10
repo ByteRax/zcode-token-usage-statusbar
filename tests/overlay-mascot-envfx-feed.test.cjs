@@ -2,7 +2,7 @@
 // PC4 F-P1-1（R8 复核缺口补测）：mascot→env-fx 喂入端直接测试。
 // 契约侧（05-pet-env-fx 的 update 形状与资格判定）已由 tests/overlay-pet-env-fx.test.cjs 锁定；
 // 本文件直接驱动 05-pixel-mascot 的真实渲染拍 RenderStage→zuMascotEnvFxSync→zuMascotEnvFxFeed 链：
-//   - pc4CreateEnvFx 打桩捕获 update 载荷（六维 dayNight/busy/reduceMotion/hidden/view/scope）；
+//   - pc4CreateEnvFx 打桩捕获 update 载荷（五维 busy/reduceMotion/hidden/view/scope；v729 起 dayNight 不再喂 env-fx）；
 //   - zuPetClient 打桩（pc4View 出 environment.weather 配置 + pc4WeatherGet 记录请求、手动投放回执），
 //     验证 view/scope 喂入：无快照严格 null、新鲜快照原对象直喂、过期回落 null 且 60s 发起节流、
 //     撤权（consent!==true）恒 null 且零 weather-get。
@@ -232,7 +232,7 @@ function bootStage(h, phase) {
   return [...h.ctx.zuMascotStages.values()][0];
 }
 
-test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all six feed dimensions', () => {
+test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all five feed dimensions', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   const env = captureEnvFx(h);   // 无 zuPetClient：feed 走「无配置」分支（scope off、view null）
   const rec = bootStage(h);
@@ -240,10 +240,9 @@ test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all si
 
   assert.ok(env.updates.length >= 1, 'update drives on the first render beat');
   const p = env.updates[env.updates.length - 1];
-  for (const key of ['dayNight', 'busy', 'reduceMotion', 'hidden', 'view', 'scope']) {
+  for (const key of ['busy', 'reduceMotion', 'hidden', 'view', 'scope']) {
     assert.ok(Object.prototype.hasOwnProperty.call(p, key), 'payload key is present: ' + key);
   }
-  assert.equal(p.dayNight, true, 'dayNight is on with habitat enabled and actors on stage');
   assert.equal(p.busy, false, 'idle phase reports the idle tier');
   assert.equal(p.reduceMotion, false);
   assert.equal(p.hidden, false);

@@ -121,8 +121,9 @@ const GOLD_FORMS = {
     'var(--color-usage-chart-6,#42c8c8)',
   ],
   'c-accent': [
-    /* P7/X14：唯一 `var(--color-brand,#fff)` 写法（hab-wrap 光晕 radial-gradient）已随摆件交互件
-     * 删除——按「只许有意增删」从快照收敛，无新增。 */
+    /* v729 恢复摆件：`var(--color-brand,#fff)` 写法（hab-wrap 光晕 radial-gradient）随 V1 道具链
+     * 回场（P7/X14 时按「只许有意增删」从快照收敛，本次有意加回）。 */
+    'var(--color-brand,#fff)',
     'var(--color-brand,#3b82f6)',
     'var(--color-brand,#57c7ff)',
     'var(--color-brand,#57c8ff)',
@@ -228,6 +229,7 @@ const GOLD_FORMS = {
     // 登记于 ZU_TOKENS.cache，不再借用 c-success；specs/stat-inspector-3.md §10.2）。
     'var(--color-success,#3ccf9a)',   // 联系与支持弹窗（06 v652）：联系卡图标强调色 = 主题绿（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
     'var(--color-success,inherit)',
+    'var(--color-success,#46bf72)',   // 3.2 活动摘要运行态（Issue #862，06 v729）：会话卡「当前 N 个运行中」= 主题绿（ZU_TOKENS.color['c-success'] 回退值）
   ],
   'c-surface': [
     'var(--color-card,#13161e)',

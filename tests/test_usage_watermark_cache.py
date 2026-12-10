@@ -333,7 +333,12 @@ class WatermarkCacheTests(unittest.TestCase):
         self.assertIsInstance(avg_tps_cached, dict)   # v375: {tps, per_model} 携带结构
         self.assertIsInstance(avg_tps_cached["tps"], float)
         self.assertIn("per_model", avg_tps_cached)
-        self.assertEqual(len(zusage._SESS_CACHE[(dbkey, "s1", "sess_av")][1]), 3)
+        sess_av_cached = zusage._SESS_CACHE[(dbkey, "s1", "sess_av")][1]
+        # 3.2（Issue #862，v732）：七元组 = (avg_dur, avg_ttft, Σdur, Σdur>0, n_dur>0, Σttft>0, n_ttft>0)
+        # ——combined 均值合并的可加中间量随缓存走（spec stat-inspector-3 §11.2）
+        self.assertEqual(len(sess_av_cached), 7)
+        for part in sess_av_cached[3:]:
+            self.assertIsInstance(part, int)
         self.con.execute(
             "insert into model_usage (id, session_id, turn_id, query_source, provider_id, model_id,"
             " status, started_at, first_token_at, completed_at, output_tokens, input_tokens)"

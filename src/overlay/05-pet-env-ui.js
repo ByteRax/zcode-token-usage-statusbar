@@ -1,7 +1,8 @@
 /* ---------------------------------------------------------------------------
  * 05-pet-env-ui.js（PC4 四区·环境）——环境区面板（D5 环境行 + 天气段交互细节；V1 的定位双档/
  * IP 授权开关与同名点选记忆（V1 v594）全部删除）。
- * 内容：停放位置/尺寸/昼夜（appearance、environment.dayNight，经 hub → config-core CAS 管道）、
+ * 内容：停放位置/尺寸/昼夜像素摆件开关（appearance、environment.dayNight，经 hub → config-core CAS 管道；
+ * v729 起摆件本体为 05-pixel-mascot 的独立 DOM 道具链，本面板只提供开关）、
  * 天气（默认无城市无授权：授权开关 + 城市输入 + 搜索；同名候选按国家/行政区展示、按唯一 placeId
  * 选择，选择走 pc4WeatherSelect——environment.weather.city 由天气服务独占写、不在 patch 白名单；
  * 选定城市后才能开自动刷新；清空城市=select(null) 真实写 null 并重置视图，授权可保留但空城市
@@ -19,7 +20,9 @@ var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com";   // CC BY 4.0 署名（
  * pc4CreateEnvFx({ own:true, canvas, classify })——排期/雷闪/溅落/预算/时相全部唯一实现于
  * 05-pet-env-fx，本分片零镜像；预览自管 rAF 整体退役，只剩轮播期限链：单次计时器一次性链
  * （到点 update 下一演示后重设；计时器缺席的隔离沙箱回退单帧 rAF 自续链）。不占
- * PC4_ENV_FX_SLOT；替身环境（无 canvas 上下文/无核心分片）全链守卫空转。 */
+ * PC4_ENV_FX_SLOT；替身环境（无 canvas 上下文/无核心分片）全链守卫空转。
+ * #864 合流注记：前景十一款昼夜道具为 05-pixel-mascot 独立 DOM 链（真实摆件本身即预览），
+ * 与本预览画布（env-fx 四相天空）分层共存。 */
 var ZU_PE4_PREV_DEMOS = [
   { id: "daynight", zh: "昼夜摆件", en: "Day/night prop" },
   { id: "rain", zh: "雨", en: "Rain" },
@@ -132,7 +135,10 @@ var zuPetEnv = (function () {
     h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("停放与外观", "Placement & looks")) + "</strong></div><div class=\"zu-pet3-rows\">" +
       rowSel("appearance.placement", [["composer", "输入框舞台", "Composer stage"], ["free", "窗口内自由停放", "Free roaming in window"]], t("停放位置", "Placement")) +
       rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
-      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时间切换伙伴小窝的昼夜装饰。", "Switches the habitat prop between day and night.")) +
+      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it.")) +
+      "</div></div>";
+    /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播） */
+    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
       '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
       '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
       '<span class="zu-pe4-prev-name"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
@@ -146,9 +152,6 @@ var zuPetEnv = (function () {
         return chips;
       })() +
       "</div>" +
-      "</div></div>";
-    /* 天气 */
-    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
       rowChk("environment.weather.consent", t("允许联网查询天气（Open-Meteo）", "Allow weather queries (Open-Meteo)"),
         t("撤销授权会清除缓存并停止自动刷新；不会提交 IP 或位置以外的任何数据。", "Revoking clears the cache and stops auto refresh; no IP is ever sent.")) +
       '<div class="zu-pet3-row zu-pe4-cityrow"><span>' + escHtml(t("城市", "City")) + "</span>" +
@@ -410,9 +413,9 @@ var zuPetEnv = (function () {
     st.saveBusy = true;
     render();
     hub.submit(function (out) {
-    st.saveBusy = false;
-    prevCaption();     /* dayNight 等配置生效后即时刷新预览标注（不等下一次轮播换页） */
-    prevNudgeStatic(); /* 摆件开关/时相桶变化 → 静态补一帧（停车态补完仍停） */
+      st.saveBusy = false;
+      prevCaption();     /* dayNight 等配置生效后即时刷新预览标注（不等下一次轮播换页） */
+      prevNudgeStatic(); /* 摆件开关/时相桶变化 → 静态补一帧（停车态补完仍停；D+1 F10） */
       var msg = "";
       if (out && out.ok !== true) {
         if (out.error === "revision_conflict") msg = t("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
@@ -429,11 +432,14 @@ var zuPetEnv = (function () {
   /* ---------- 预览轮播（昼夜 + 七类天气；实例=生产核心 own 实例，零自管引擎） ----------
    * 驱动职责：本分片只管 CSS 尺寸、场景/边沿下发（update demoCat/dayNight/reduceMotion）、
    * 轮播期限链（单次计时器一次性链，到点 update 下一演示后重设）；动态场景 rAF 由核心自调度
-   * （frost/摆件页核心结构性停车，等待期 rAF=0 且仅一枚在途期限计时器）。 */
+   * （frost/摆件页核心结构性停车，等待期 rAF=0 且仅一枚在途期限计时器）。#864 合流：reduceMotion
+   * 源=真实系统偏好（prevReduceMotion），与宠物物理策略分离。 */
   function prevDemoOf(idx) {
     return ZU_PE4_PREV_DEMOS[idx % ZU_PE4_PREV_DEMOS.length] || ZU_PE4_PREV_DEMOS[0];
   }
   function prevReduceMotion() {
+    /* v744 合并：环境面板/天气预览属环境层，尊重真实系统偏好（PE-018 暂停轮播）；
+     * 「宠物系统忽略」范围只覆盖宠物物理与摆件交互（见 05-pixel-mascot zuMascotReducedMotion 收口注释）。 */
     try {
       if (typeof matchMedia === "function") return matchMedia("(prefers-reduced-motion: reduce)").matches === true;
     } catch (e) { }
@@ -622,7 +628,6 @@ var zuPetEnv = (function () {
     if (el) {
       var demo = prevDemoOf(pv ? pv.idx : 0);
       var name = t(demo.zh, demo.en);
-      if (demo.id === "daynight" && cfgVal("environment.dayNight") !== true) name += t("（摆件已关）", " (prop off)");
       if (el.textContent !== name) el.textContent = name;
     }
     prevChipSync();

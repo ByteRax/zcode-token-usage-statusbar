@@ -2,7 +2,7 @@
 """速度格实机量宽探针的判定函数回归。
 
 tests/speed-slot-live-probe.py 是实机工具，这里不连调试口，只用构造的结果锁定：
-- 默认模式 report()：全部状态面同宽且等于固定宽 6.6em × 格字号（极窄档 2.75em；v459）、无越界，任何界面字号都核对；
+- 默认模式 report()：全部状态面同宽且等于档位固定宽 × 格字号（v746：默认 宽裕/中等 7.6em，默认 紧张与药丸 6.6em；极窄档 2.75em）、无越界，任何界面字号都核对；
 - 持续观察 summarize()：同一条状态条、同一布局（签名前 7 段，不分面类别）下宽度不唯一或越界才是异常；没有可量样本、格面从未变化
   都返回退出码 3（不算通过）；停留时长与档位来回只报告；不同条、不同签名互不混淆。
 页面侧采样器由 tests/overlay-pill-theme.test.cjs 的 watch-mode sampler 用例在真实 Chromium 数据链上校验。
@@ -69,8 +69,9 @@ class ReportTest(unittest.TestCase):
                 "minSlack": 5.0, "minLead": 0, "overflow": list(overflow)}
 
     def test_every_face_at_the_fixed_slot_width_passes(self):
-        # 行里的 fs 是格字号（随档位缩放）：紧凑/紧张/极窄格字号 12px；v459 全部格面固定宽 6.6em——14px 格字号 92.4、12px 79.2，极窄 2.75em
-        rows = {"14px 默认 宽裕": self.row([92.4, 92.4]), "14px 默认 中等": self.row([79.2], fs="12px"),
+        # 行里的 fs 是格字号（随档位缩放）：中等/紧张/极窄格字号 12px；v746 默认 宽裕/中等 7.6em（14px 106.4、12px 91.2），
+        # 默认 紧张与药丸 6.6em（92.4、79.2），极窄 2.75em
+        rows = {"14px 默认 宽裕": self.row([106.4, 106.4]), "14px 默认 中等": self.row([91.2], fs="12px"),
                 "14px 默认 紧张": self.row([79.2], fs="12px"), "14px 默认 极窄": self.row([33.0], fs="12px"),
                 "14px 药丸 宽裕": self.row([92.4]), "14px 药丸 中等": self.row([79.2], fs="12px"), "14px 药丸 紧张": self.row([79.2], fs="12px")}
         problems, base, checked = run_report(default_mode(rows))
@@ -81,15 +82,15 @@ class ReportTest(unittest.TestCase):
         problems, base, checked = run_report(default_mode({"16px 默认 宽裕": row}, ui="16px"))
         self.assertEqual((base, checked), ("16px", 1))   # 固定宽是纯 em：任何界面字号都核对
         self.assertEqual(problems, ["16px 默认 宽裕：数值越界 估算 9999.9",
-                                    "16px 默认 宽裕：宽度 70.0、180.0 应恒为 92.4px（6.6em×14px）——全部状态面必须同宽"])
-        # 都在 v455/v456 的区间里、只是不同宽（92.4 / 94.9 / 105.2）：v459 起同样算异常——这正是用户实报的抖动
-        problems, _, checked = run_report(default_mode({"14px 默认 宽裕": self.row([92.4, 94.9, 105.2])}))
+                                    "16px 默认 宽裕：宽度 70.0、180.0 应恒为 106.4px（7.6em×14px）——全部状态面必须同宽"])
+        # 只是不同宽（106.4 / 108.9 / 119.2）：v459 起同样算异常——这正是用户实报的抖动
+        problems, _, checked = run_report(default_mode({"14px 默认 宽裕": self.row([106.4, 108.9, 119.2])}))
         self.assertEqual((problems, checked), (
-            ["14px 默认 宽裕：宽度 94.9、105.2 应恒为 92.4px（6.6em×14px）——全部状态面必须同宽"], 1))
+            ["14px 默认 宽裕：宽度 108.9、119.2 应恒为 106.4px（7.6em×14px）——全部状态面必须同宽"], 1))
 
     def test_long_timer_tail_clip_is_known_only_within_the_bound(self):
         # >1h 长计时（已知名单）在固定宽里放不下时数值尾被裁：裁到 12px 以内只提示不算异常；超限、或名单外的面越界才算异常
-        row = self.row([92.4], overflow=["思考 23:59:59", "en Think", "思考 1:05:00"])
+        row = self.row([106.4], overflow=["思考 23:59:59", "en Think", "思考 1:05:00"])
         row["overflowPx"] = {"思考 23:59:59": -6.61, "en Think": -1.91, "思考 1:05:00": -13.0}
         problems, _, checked = run_report(default_mode({"11px 默认 宽裕": row}, ui="11px"))
         self.assertEqual((problems, checked), (["11px 默认 宽裕：数值越界 思考 1:05:00（-13.00px）"], 1))
@@ -220,7 +221,7 @@ class MainWiringTest(unittest.TestCase):
 
 
 class FaceClassTest(unittest.TestCase):
-    """v459 全部格面固定宽：跨格面的宽度不同就是异常（抖动）。默认模式核对 6.6em×格字号，
+    """v459 全部格面固定宽：跨格面的宽度不同就是异常（抖动）。默认模式核对档位固定宽×格字号（默认 宽裕 7.6em），
     持续观察按布局（签名前 7 段，不分面类别）归组核对；面类别只是报告用的标签。"""
 
     ROW = {"fs": "14px", "minSlack": 5.0, "minLead": 0, "overflow": []}
@@ -229,20 +230,20 @@ class FaceClassTest(unittest.TestCase):
         return dict(self.ROW, **fields)
 
     def test_report_flags_content_hugging_widths(self):
-        # v455/v456 的随内容伸缩（79.2 / 79.3 / 81.0）在 v459 是异常；0.5px 内视为同宽
-        row = self.row(speedW=[79.3, 81.0], plainW=[79.2], turnL=[300.0, 268.0], plainTurnL=[224.4], fs="12px")
+        # 随内容伸缩（91.2 / 91.3 / 93.0）在 v459 是异常；0.5px 内视为同宽
+        row = self.row(speedW=[91.3, 93.0], plainW=[91.2], turnL=[300.0, 268.0], plainTurnL=[224.4], fs="12px")
         out = default_mode({"14px 默认 宽裕": row})
-        self.assertEqual(run_report(out)[0], ["14px 默认 宽裕：宽度 81.0 应恒为 79.2px（6.6em×12px）——全部状态面必须同宽"])
+        self.assertEqual(run_report(out)[0], ["14px 默认 宽裕：宽度 93.0 应恒为 91.2px（7.6em×12px）——全部状态面必须同宽"])
         text = io.StringIO()
         with contextlib.redirect_stdout(text):
             probe.report(out)
-        self.assertIn("79.2~81.0", text.getvalue())
-        self.assertIn("79.2", text.getvalue())   # 固定宽参考列（6.6em×12px）
-        row = self.row(speedW=[79.2], plainW=[79.2], fs="12px")
+        self.assertIn("91.2~93.0", text.getvalue())
+        self.assertIn("91.2", text.getvalue())   # 固定宽参考列（7.6em×12px）
+        row = self.row(speedW=[91.2], plainW=[91.2], fs="12px")
         self.assertEqual(run_report(default_mode({"14px 默认 宽裕": row}))[0], [])
 
     def test_report_flags_overflow_only(self):
-        row = self.row(speedW=[92.4], overflow=["估算 9999.9"])
+        row = self.row(speedW=[106.4], overflow=["估算 9999.9"])
         self.assertEqual(run_report(default_mode({"14px 默认 宽裕": row}))[0], ["14px 默认 宽裕：数值越界 估算 9999.9"])
 
     def test_narrow_tier_face_off_the_fixed_width_is_a_problem(self):

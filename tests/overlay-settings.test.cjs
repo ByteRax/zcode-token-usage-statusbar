@@ -497,16 +497,15 @@ test('promptEnhance keeps secondary controls disabled and blocks draft input whi
 
 test('panel click delegate blocks locked update and enhance actions even when nested inside a label', () => {
   /* v545 审查修复（MAJOR-3 / M9）：真实 panel click 委托在未解锁态拦住整个 update/enhance-provider 分区，
-   * 不放宽 ",label" 例外，防止包在 label 内的按钮触发 epTestStart/enhanceCtxManageOpen/update 请求。 */
+   * 不放宽 ",label" 例外，防止包在 label 内的按钮触发 epTestStart/update 请求。 */
   const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click",');
-  let clickHandler = null, testStarts = 0, ctxManageOpens = 0;
+  let clickHandler = null, testStarts = 0;
   const requests = [];
   let enabledSet = new Set();
   const context = {
     supportsFeature: () => true,
     zuFeatureEnabled: id => enabledSet.has(id),
     epTestStart: () => { testStarts++; },
-    enhanceCtxManageOpen: () => { ctxManageOpens++; },
     pluginRequest: (a) => { requests.push(a); return 'req'; },
     panel: { addEventListener: (ev, fn) => { if (ev === 'click') clickHandler = fn; }, querySelector: () => null, querySelectorAll: () => [] },
     L: zh => zh, state: {}, stale: () => false,
@@ -520,25 +519,17 @@ test('panel click delegate blocks locked update and enhance actions even when ne
       return null;
     },
   };
-  const labelWrappedCtxBtn = {
-    disabled: false,
-    closest: sel => (sel === '[data-sec="enhance-provider"]' || sel === '.zu-ec-grant-manage' || sel.includes('label')) ? labelWrappedCtxBtn : null,
-  };
   const labelWrappedUpdateBtn = {
     dataset: { update: 'check' },
     closest: sel => (sel === '[data-update]' || sel === '.zu-settings-section[data-sec="update"]' || sel.includes('label')) ? labelWrappedUpdateBtn : null,
   };
   clickHandler({ target: labelWrappedTestBtn });
-  clickHandler({ target: labelWrappedCtxBtn });
   clickHandler({ target: labelWrappedUpdateBtn });
   assert.equal(testStarts, 0, 'locked enhance test button inside label is blocked');
-  assert.equal(ctxManageOpens, 0, 'locked context manage button inside label is blocked');
   assert.equal(requests.length, 0, 'locked update action inside label is blocked');
   enabledSet = new Set(['promptEnhance', 'pluginUpdates']);
   clickHandler({ target: labelWrappedTestBtn });
-  clickHandler({ target: labelWrappedCtxBtn });
   assert.equal(testStarts, 1, 'unlocked enhance test button runs');
-  assert.equal(ctxManageOpens, 1, 'unlocked context manage button runs');
 });
 
 test('systemStatus feature gate blocks non-mobile resmon/sysmon actions and account-hub hides on mobile', () => {
