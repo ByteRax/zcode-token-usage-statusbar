@@ -907,6 +907,49 @@ test('v738 悬停中手动刷新不被计时器吞掉；自动补查被抑制后
   assert.equal(ctx.statChartState.stale, false, '抑制后不留 stale（不冒充正在更新）');
 });
 
+test('v738 turn 图表请求同样带 ua:true（session/turn 全覆盖）', () => {
+  const { ctx, requests } = fixture('turn');
+  ctx.statChartMount();
+  assert.equal(requests[0].payload.ua, true, 'turn scope 也带统一范围标记');
+});
+
+test('v738 手动刷新抢占已排程的自动计时器，旧计时器被清理', () => {
+  const { ctx, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  ctx.tip.matches = () => false;
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now();
+  ctx.statChartMount();                 // 排自动计时器（非手动）
+  assert.equal(ctx.statChartState.manualRefresh, false);
+  const refreshBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
+    preventDefault() {}, stopPropagation() {} });
+  assert.equal(ctx.statChartState.manualRefresh, true, '手动抢占并改记手动意图');
+  timers[timers.length - 1].fn();
+  assert.equal(requests.length, 2, '手动计时器照常发射（旧自动计时器已被 clearTimeout）');
+});
+
+test('v738 被抑制的强制补查在同指纹下离悬后可恢复（suppressedRefresh）', () => {
+  const { ctx, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  ctx.tip.matches = () => false;
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now();
+  ctx.statChartMount();                 // changed → dirty + 自动计时器
+  ctx.tip.matches = sel => sel === ':hover';
+  timers[timers.length - 1].fn();       // 悬停中抑制：清脏态 + suppressedRefresh 记账
+  assert.equal(requests.length, 1, '悬停中自动补查被抑制');
+  assert.equal(ctx.statChartState.dirty, false);
+  assert.equal(ctx.statChartState.stale, false);
+  assert.equal(ctx.statChartState.suppressedRefresh, true);
+  ctx.statChartState.requestStamp = ctx.statDetailData.session.chartStamp;  // 同指纹（复审反例形态）
+  ctx.tip.matches = () => false;
+  ctx.statChartMount();
+  timers[timers.length - 1].fn();       // 离悬后重排的计时器放行
+  assert.equal(requests.length, 2, '同指纹下离悬仍恢复补查（不再只认指纹变化）');
+  assert.equal(ctx.statChartState.suppressedRefresh, false, '恢复后记账清掉');
+});
+
 test('选区存在时项目身份变化优先清除旧范围', () => {
   const { ctx, host, requests } = fixture('project');
   ctx.statChartMount(); reply(requests[0], 'local:project:/project');

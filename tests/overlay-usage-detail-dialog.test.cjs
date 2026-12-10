@@ -2975,3 +2975,22 @@ test('WDA-63/64/65/67: focus/IME preservation, sync/null timer safety, failed pa
   assert.equal(h.ctx.window.__zusageUsageDetail.isOpen(), false);
 });
 
+
+/* v738 统一范围能力白名单：设计 legacy 页签不给重启误导（行为级，非源码字符串锁） */
+test('zuUdUaCapableView：overview/requests/models/cost/chart/percentiles 支持；sessions/projects/turns/trend 为设计 legacy', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '05-usage-detail-dialog.js'), 'utf8');
+  const start = src.indexOf('    function zuUdUaCapableView(view) {');
+  assert.ok(start >= 0, 'uaCapable 助手在');
+  const end = src.indexOf('    }', start);
+  const ctx = vm.createContext({});
+  vm.runInContext(src.slice(start, end + 5), ctx);
+  for (const v of ['overview', 'requests', 'models', 'cost', 'chart', 'percentiles']) {
+    assert.equal(ctx.zuUdUaCapableView(v), true, v + ' 应支持统一范围');
+  }
+  for (const v of ['sessions', 'projects', 'turns', 'trend', '', null, undefined]) {
+    assert.equal(ctx.zuUdUaCapableView(v), false, String(v) + ' 为设计 legacy');
+  }
+  const dialogSrc = src;
+  assert.ok((dialogSrc.match(/zuUdUaCapableView\(t\.view\)/g) || []).length >= 2, 'scope 行与导出 attribution 共用同一判定');
+});
+

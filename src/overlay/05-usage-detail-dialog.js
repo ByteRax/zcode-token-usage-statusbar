@@ -691,6 +691,10 @@
     head.appendChild(xb);
     zuUdCard.appendChild(head);
 
+    function zuUdUaCapableView(view) {
+      /* v738：统一范围只覆盖这些页签；sessions/projects/turns/trend 是设计 legacy（非部署未完成） */
+      return { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(view || "")] === 1;
+    }
     /* scope 行：数据源「本机」/ 范围描述 */
     var srow = zuUdEl("div", "zu-ud-srow");
     srow.appendChild(zuUdEl("span", "zu-ud-src", zuUdScopeDesc()));
@@ -705,7 +709,7 @@
       var uaOn = t.meta.ua === true;
       /* v738：sessions/projects/turns/trend 等页签是设计上的 legacy（统一范围只覆盖
        * overview/requests/models/cost/chart/percentiles），不是部署未完成——不给重启误导 */
-      var uaCapable = { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1;
+      var uaCapable = zuUdUaCapableView(t.view);
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
@@ -1765,7 +1769,7 @@
       attribution: (t.meta && t.meta.ua === true)
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
         : ((zuUdKind === "session" || zuUdKind === "turn")
-          ? (({ overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1)
+          ? (zuUdUaCapableView(t.view)
             ? { scope: "main-only", reason: "unified-pending-restart" }
             : { scope: "main-only" })
           : undefined),

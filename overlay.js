@@ -56080,6 +56080,10 @@ function zuRcTopMenuKey(e) {
     head.appendChild(xb);
     zuUdCard.appendChild(head);
 
+    function zuUdUaCapableView(view) {
+      /* v738：统一范围只覆盖这些页签；sessions/projects/turns/trend 是设计 legacy（非部署未完成） */
+      return { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(view || "")] === 1;
+    }
     /* scope 行：数据源「本机」/ 范围描述 */
     var srow = zuUdEl("div", "zu-ud-srow");
     srow.appendChild(zuUdEl("span", "zu-ud-src", zuUdScopeDesc()));
@@ -56094,7 +56098,7 @@ function zuRcTopMenuKey(e) {
       var uaOn = t.meta.ua === true;
       /* v738：sessions/projects/turns/trend 等页签是设计上的 legacy（统一范围只覆盖
        * overview/requests/models/cost/chart/percentiles），不是部署未完成——不给重启误导 */
-      var uaCapable = { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1;
+      var uaCapable = zuUdUaCapableView(t.view);
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
@@ -57154,7 +57158,7 @@ function zuRcTopMenuKey(e) {
       attribution: (t.meta && t.meta.ua === true)
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
         : ((zuUdKind === "session" || zuUdKind === "turn")
-          ? (({ overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1)
+          ? (zuUdUaCapableView(t.view)
             ? { scope: "main-only", reason: "unified-pending-restart" }
             : { scope: "main-only" })
           : undefined),
@@ -58742,10 +58746,9 @@ function zuRcTopMenuKey(e) {
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-label.zu-sp-glue,.zu-tsb>.zu-live>.zu-sp-label.zu-sp-glue{margin-right:-5px}" +
       /* v485 子代理面单位贴紧（用户规格「展示得下的时候不要隐藏 t/s」）；v713（用户规格「数值与单位留
        * 3px 间距」）：抵消量 5px→2px、留 3px 间距——条面无数量面腾出旧标签位
-       * （≤6 字符带单位）、带数量面 ≤5 字符带单位；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量
-       * ——五字符面带单位裁尾（宽裕 -3.5px、中等 -6.5px），药丸上隐藏单位。 */
+       * （≤6 字符带单位）、带数量面 ≤5 字符带单位。2026-12-10 用户实报药丸上数值后仍有空间：撤掉 v713
+       * 「药丸上隐藏单位」的规则，放不下的余量由 .zu-speed 的 overflow:hidden 兜底裁尾、不推邻格。 */
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-2px}" +
-      ".zusage-root.zu-pill .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue{display:none}" +
       /* v478：窄档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面）——只有状态词、没有数值的面
        * （后台智能体合成的「正在派发」、工具未开跑的「正在执行」等）无条件去标签会剩图标+全空
        * （格面没有任何承载状态的内容），用户实报截图；数值在时仍去标签留数值（原窄档语义不变）。 */
@@ -63160,7 +63163,7 @@ function zuRcTopMenuKey(e) {
       var key = JSON.stringify(scope);
       var scopeDay = statChartScopeDay(scope.kind);
       if (statChartState && statChartState.key === key && statChartState.scopeDay === scopeDay) {
-        if (statChartState.requestStamp !== statChartFingerprint(scope.kind)) statChartSchedule(statChartState, false);
+        if (statChartState.requestStamp !== statChartFingerprint(scope.kind) || statChartState.dirty || statChartState.suppressedRefresh) statChartSchedule(statChartState, false);
         if (!host.__zuChartRendered && statChartState.pendingData && !statChartState.dirty) {
           statChartState.data = statChartState.pendingData; statChartState.pendingData = null; statChartState.stale = false;
         }
@@ -63199,7 +63202,8 @@ function zuRcTopMenuKey(e) {
        * 「刷新」（manual=true）与重开浮层照常取新数；悬停时图表保持取数时刻的数据。 */
       if (!manual && statChartTipHoverHold()) return;
       var changed = record.requestStamp !== statChartFingerprint(record.scope.kind);
-      if (!changed && !force && !record.dirty) return;
+      if (!changed && !force && !record.dirty && !record.suppressedRefresh) return;
+      record.suppressedRefresh = false;
       var wasDirty = record.dirty;
       if (changed) {
         record.stale = !!record.data;
@@ -63221,8 +63225,9 @@ function zuRcTopMenuKey(e) {
           if (statChartState !== record || !tip || tip.style.display !== "block" ||
               (typeof tip.isConnected === "boolean" && !tip.isConnected)) return;
           if (!manualFire && statChartTipHoverHold()) {
-            // v737/v738：悬停期自动补查不发射；清脏态以免「正在更新」假状态，离悬后下帧重排
-            record.dirty = false; record.stale = false; statChartRender(); return;
+            // v737/v738：悬停期自动补查不发射；清脏态以免「正在更新」假状态；
+            // suppressedRefresh 记账——同指纹的强制补查离悬后也能恢复（复审 R2-UI-MAJOR）
+            record.dirty = false; record.stale = false; record.suppressedRefresh = true; statChartRender(); return;
           }
           if (statDetailRemoteNow() || !statChartScopeMatches(record)) { statChartMount(); return; }
           statChartStart(record);
