@@ -64317,7 +64317,7 @@ function zuRcTopMenuKey(e) {
           : '<div class="zu-stat-note">' + ttEsc(L("暂无项目数据", "No project data")) + '</div>') +
         '</div>';
       var modelsDetailHtml = (hasModels
-        ? statModelRank(vUA.models, srcModels, vUA.total, vUA.models_total)
+        ? statModelRank(vUA.models, srcModels, vUA.total, vUA.models_total, projTipScope !== "all")
         : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>');
       var anaDetailHtml = (all && anaView === "projects") ? projBlock : modelsDetailHtml;
       var actScope = isAll ? "all_projects" : "project";
@@ -65621,11 +65621,14 @@ function zuRcTopMenuKey(e) {
         return ttEsc(L("展开已加载 " + n + " 个模型", "Expand loaded " + n + " models")) + " ⌄";
       return ttEsc(L("查看全部 " + n + " 个模型", "View all " + n + " models")) + " ⌄";
     }
-    function statModelRank(models, src, cardTotal, modelsTotal) {
+    function statModelRank(models, src, cardTotal, modelsTotal, noTitle) {
       if (!models || !models.length) return "";
       statSortCtx[src] = { list: models, total: cardTotal, modelsTotal: modelsTotal };
       var fullList = statSorted(src, models, statModelName);
       var multi = fullList.length > 1;
+      /* v321/8.2：单页签视图壳层已有「模型排行」标题——体层不再重复（all_projects
+       * 多 Tab 无壳单标题，体层标题保留） */
+      if (noTitle) multi = false;
       var k = statRankMetricOf(src), dir = statRankDirOf(src);
       var opt = function (v, label) {
         return '<option value="' + v + '"' + (k === v ? ' selected' : '') + '>' + ttEsc(label) + '</option>';
@@ -66211,7 +66214,7 @@ function zuRcTopMenuKey(e) {
               (tv.tools_source === "turn_usage" && typeof tv.tool_calls === "number" && isFinite(tv.tool_calls)) ? tv.tool_calls : NaN)
           }) +
           statAnalysisShell("turn", statAnaView("turn"), ((tv.models && tv.models.length)
-            ? statModelRank(tv.models, "turn", tv.total)
+            ? statModelRank(tv.models, "turn", tv.total, true)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), turnHeadRight) +
           '</div>');
       }
@@ -66281,7 +66284,7 @@ function zuRcTopMenuKey(e) {
               : "")
           }) +
           statAnalysisShell("session", statAnaView("session"), ((sv.models && sv.models.length)
-            ? statModelRank(sv.models, "sess", sv.total)
+            ? statModelRank(sv.models, "sess", sv.total, true)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), sessHeadRight) +
           '</div>');      }
       barItemKey = "today";
@@ -66327,7 +66330,7 @@ function zuRcTopMenuKey(e) {
             toolsHtml: insToolsRow(L("工具调用", "Tool calls"), tv.tool_calls)
           }) +
           statAnalysisShell("today", statAnaView("today"), ((tv.models && tv.models.length)
-            ? statModelRank(tv.models, "today", tv.total)
+            ? statModelRank(tv.models, "today", tv.total, true)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), todayHeadRight) +
           '</div>');      }
       barItemKey = "proj";
