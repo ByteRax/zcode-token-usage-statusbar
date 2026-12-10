@@ -46,6 +46,7 @@
   var prevRequests = window.__zusagePluginRequests;
   window.__zusageOverlay = true;
   var disposed = false, coordinatorTimer = 0, bootTimer = 0;
+  var instHbTimer = 0, instHbKey = "";   // v750：世界存活心跳（键与续期拍随代际清理，见 disposeOverlay）
   /* 只有远控接收端在注入前显式开启；帧内字段不能改变普通桌面的身份选择。 */
   var mobileMode = window.__zusageMobileMode === true, mobileBinding = "";
   var MY_GEN = (window.__zusageGen = (window.__zusageGen || 0) + 1);
@@ -55,6 +56,40 @@
   /* v291：代际号进 diag——重注入取证不再依赖偶发的计数字段归零（FATAL.gen 严格
    * 递增 = 新代际首帧实证，与 window.__zusageGen 同源；单例守卫下每代恰执行一次） */
   var FATAL = (window.__zusageDiag = { gen: MY_GEN });
+  /* v750（12-10 内存排查）：世界存活心跳。插件在宿主里按会话/代际各占一个 JS 世界，window 互相
+   * 隔离，本代观测不到被遗弃的旧世界；localStorage 跨世界共享，正好当活着账本——每代写一枚
+   * 带时间戳的心跳键（60s 续期、10 分钟过期清理），FATAL.instHB.live 报「最近仍在执行的并发
+   * 实例数」。live 长期大于 1 = 宿主逐代注册 world 未注销的直接量化（堆快照归因：blink
+   * C++ Persistent roots 钉住 V8PerContextData，JS 层不可释放，只能宿主侧注销）。
+   * 键名含 MY_GEN+随机盐：多窗口/多世界同 gen 不互踩。续期拍经 createVisibleInterval 门控，
+   * 隐藏窗口暂停续期、回显后一分钟内自愈（过期阈值 10 分钟留足裕量）。 */
+  try {
+    var hbPrefix = "zusage3.instHB.", hbNow = Date.now(), hbLive = 0, hbDead = [];
+    for (var hbi = 0; hbi < localStorage.length; hbi++) {
+      var hbK = localStorage.key(hbi);
+      if (!hbK || hbK.indexOf(hbPrefix) !== 0) continue;
+      if (hbNow - (+localStorage.getItem(hbK) || 0) < 600000) hbLive++;
+      else hbDead.push(hbK);
+    }
+    for (var hbd = 0; hbd < hbDead.length; hbd++) { try { localStorage.removeItem(hbDead[hbd]); } catch (eHbD) { } }
+    instHbKey = hbPrefix + MY_GEN + "-" + Math.random().toString(36).slice(2, 8);
+    localStorage.setItem(instHbKey, String(hbNow));
+    FATAL.instHB = { t: hbNow, live: hbLive + 1 };
+    instHbTimer = (typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval)(function () {
+      try {
+        var hbN = Date.now(), hbL = 1, hbDead2 = [];
+        localStorage.setItem(instHbKey, String(hbN));
+        for (var hbj = 0; hbj < localStorage.length; hbj++) {
+          var hbK2 = localStorage.key(hbj);
+          if (!hbK2 || hbK2 === instHbKey || hbK2.indexOf(hbPrefix) !== 0) continue;
+          if (hbN - (+localStorage.getItem(hbK2) || 0) < 600000) hbL++;
+          else hbDead2.push(hbK2);
+        }
+        for (var hbk = 0; hbk < hbDead2.length; hbk++) { try { localStorage.removeItem(hbDead2[hbk]); } catch (eHbE) { } }
+        FATAL.instHB = { t: hbN, live: hbL };
+      } catch (eHbF) { }
+    }, 60000);
+  } catch (eHb) { }
   /* v349（issue #342，规则 18）：单拍成本测量——performance.now 单调且亚毫秒精度，缺位
    * （个别 eval 切片/旧夹具）回退 Date.now。仅规则 18 的回源退避与 tick 降频门使用。 */
   function perfMs() {
@@ -1641,8 +1676,10 @@
   };
   window.__zusagePluginRequests = [];
   for (var ci = 0; Array.isArray(prevRequests) && ci < prevRequests.length; ci++) {
-    if (prevRequests[ci] && prevRequests[ci].action === "prompt-enhance-cancel" && typeof prevRequests[ci].requestId === "string") {
-      window.__zusagePluginRequests.push(prevRequests[ci]);
+    var prevReq = prevRequests[ci];
+    /* 取消类动作必须跨代保留：旧代 dispose 发出的取消若被新代丢弃，主进程在途请求会跑到自然结算 */
+    if (prevReq && (prevReq.action === "prompt-enhance-cancel" || prevReq.action === "prompt-suggest-cancel") && typeof prevReq.requestId === "string") {
+      window.__zusagePluginRequests.push(prevReq);
     }
   }
   var pluginRequestSeq = 0, pluginRequestCallbacks = {};
@@ -1657,7 +1694,7 @@
     if (typeof action === "string" && /^quota(?:-|$)/.test(action) && !zuFeatureEnabled("planQuota")) return "";
     if (["auto", "restart-notice", "check", "update", "relaunch", "release-notes", "release-notes-list"].indexOf(action) >= 0 &&
         !zuFeatureEnabled("pluginUpdates")) return "";
-    if (typeof action === "string" && /^(?:suggest$|enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
+    if (typeof action === "string" && /^(?:suggest$|suggest-context-consent$|prompt-suggest$|enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
         !zuFeatureEnabled("promptEnhance")) return "";
     if (action === "open-ext-view" && !zuFeatureEnabled("nativeContext")) return "";
     if ((action === "autocompact-patch" || action === "autocompact-config") && !zuFeatureEnabled("autoCompactThreshold")) return "";

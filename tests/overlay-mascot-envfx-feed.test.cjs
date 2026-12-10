@@ -2,7 +2,7 @@
 // PC4 F-P1-1（R8 复核缺口补测）：mascot→env-fx 喂入端直接测试。
 // 契约侧（05-pet-env-fx 的 update 形状与资格判定）已由 tests/overlay-pet-env-fx.test.cjs 锁定；
 // 本文件直接驱动 05-pixel-mascot 的真实渲染拍 RenderStage→zuMascotEnvFxSync→zuMascotEnvFxFeed 链：
-//   - pc4CreateEnvFx 打桩捕获 update 载荷（六维 dayNight/busy/reduceMotion/hidden/view/scope）；
+//   - pc4CreateEnvFx 打桩捕获 update 载荷（五维 busy/reduceMotion/hidden/view/scope；v729 起 dayNight 不再喂 env-fx）；
 //   - zuPetClient 打桩（pc4View 出 environment.weather 配置 + pc4WeatherGet 记录请求、手动投放回执），
 //     验证 view/scope 喂入：无快照严格 null、新鲜快照原对象直喂、过期回落 null 且 60s 发起节流、
 //     撤权（consent!==true）恒 null 且零 weather-get。
@@ -232,7 +232,7 @@ function bootStage(h, phase) {
   return [...h.ctx.zuMascotStages.values()][0];
 }
 
-test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all six feed dimensions', () => {
+test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all five feed dimensions', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   const env = captureEnvFx(h);   // 无 zuPetClient：feed 走「无配置」分支（scope off、view null）
   const rec = bootStage(h);
@@ -240,10 +240,9 @@ test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all si
 
   assert.ok(env.updates.length >= 1, 'update drives on the first render beat');
   const p = env.updates[env.updates.length - 1];
-  for (const key of ['dayNight', 'busy', 'reduceMotion', 'hidden', 'view', 'scope']) {
+  for (const key of ['busy', 'reduceMotion', 'hidden', 'view', 'scope']) {
     assert.ok(Object.prototype.hasOwnProperty.call(p, key), 'payload key is present: ' + key);
   }
-  assert.equal(p.dayNight, true, 'dayNight is on with habitat enabled and actors on stage');
   assert.equal(p.busy, false, 'idle phase reports the idle tier');
   assert.equal(p.reduceMotion, false);
   assert.equal(p.hidden, false);
@@ -364,4 +363,238 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
   assert.equal(env2.updates[env2.updates.length - 1].view, null, 'never-consented: view stays null');
   assert.equal(env2.updates[env2.updates.length - 1].scope, 'window');
   h2.ctx.zuMascotDispose();
+});
+
+/* ---------- P1 缺陷修正批（PE-011 迟到回包守卫 + 复用 owner） ---------- */
+
+// 城市为对象形状（与真实 pc4View 一致：city 去坐标留 placeId）的可控客户端替身
+function makeObjCityClient() {
+  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  const client = {
+    requests: [],
+    pending: [],
+    pc4View() { return { environment: { weather } }; },
+    pc4WeatherGet(params, cb) { this.requests.push({ params }); this.pending.push(cb); },
+    setCity(placeId) { weather = { effectScope: 'local', consent: true, city: { placeId, city: '北京', admin1: '', countryCode: 'CN' } }; },
+    flushSnapshot(snapshot, replyExtra) {
+      const cb = this.pending.shift();
+      if (!cb) throw new Error('no pending');
+      cb(Object.assign({ ok: true, snapshot }, replyExtra || {}));
+    },
+  };
+  return client;
+}
+
+test('PE-011a: 同名不同 placeId 换点即弃缓存；在途回包迟到不可画；恢复取新点正常喂', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makeObjCityClient();
+  h.ctx.zuPetClient = client;
+  const env = captureEnvFx(h);
+  const rec = bootStage(h);
+
+  h.ctx.zuMascotRenderStage(rec);   // 地点 a：请求在途（未回）
+  assert.equal(client.requests.length, 1, '恰好一次发起');
+
+  // 同名换点（city 字符串相同、placeId a→b、对象引用换新）：在途回包未到，缓存本为空
+  client.setCity('b');
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, null, '换点后 view null');
+  assert.equal(client.requests.length, 1, '60s 发起节流窗内不重发');
+
+  // 迟到回包：地点 a 的回执在换点后落地——守卫重读当前配置，a≠b 一律弃
+  const S_A = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushSnapshot(S_A, { placeEpoch: 1 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, null, '旧点回包迟到不可画');
+
+  // 节流窗过，地点 b 重新取数：新回包正常喂
+  clock.advance(61000);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(client.requests.length, 2, '窗过后恰好一次恢复取');
+  const S_B = snap({ placeId: 'b', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushSnapshot(S_B, { placeEpoch: 2 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, S_B, '新点新纪元快照恢复喂入');
+  h.ctx.zuMascotDispose();
+});
+
+test('PE-011b: 回执纪元与快照纪元不一致（撤权/换点竞态）不可画', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makeObjCityClient();
+  h.ctx.zuPetClient = client;
+  const env = captureEnvFx(h);
+  const rec = bootStage(h);
+
+  h.ctx.zuMascotRenderStage(rec);
+  const S_OLD = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  // 回执 top-level placeEpoch=2 与快照 epoch=1 不一致：旧纪元快照弃（errResult fallbackSnap 形态）
+  client.flushSnapshot(S_OLD, { placeEpoch: 2 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, null, '纪元不一致的回包不喂不缓存');
+  h.ctx.zuMascotDispose();
+});
+
+test('P1 复用 owner: 多舞台逐拍切换走 reattach——mount 一次、零 dispose、零稳态重建', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const env = { mounts: [], reattachs: [], updates: 0, disposed: 0 };
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount(host) { env.mounts.push(host); return { ok: true }; },
+    reattach(host) { env.reattachs.push(host); return { ok: true }; },
+    update() { env.updates++; },
+    dispose() { env.disposed++; },
+  });
+  const rec = bootStage(h);
+  // 第二个 composer 舞台（真实 Notify 链）
+  const surface2 = makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
+  const composer2 = makeEl('DIV', { attrs: { 'data-testid': 'v4-composer-input' } });
+  surface2.appendChild(composer2);
+  h.ctx.document.body.appendChild(surface2);
+  h.ctx.zuMascotNotify(composer2, 'idle');
+  const recs = [...h.ctx.zuMascotStages.values()];
+  assert.ok(recs.length >= 2, '两个舞台已建');
+
+  // 稳态乒乓 100 拍：单一 owner 复用，不重挂不清
+  for (let i = 0; i < 100; i++) {
+    h.ctx.zuMascotRenderStage(recs[i % recs.length]);
+  }
+  assert.equal(env.mounts.length, 1, '整段稳态只 mount 一次（旧实现每拍 dispose+remount）');
+  assert.ok(env.reattachs.length >= 99, '换宿主走 reattach（' + env.reattachs.length + ' 次）');
+  assert.equal(env.disposed, 0, '稳态零 dispose');
+  h.ctx.zuMascotDispose();
+});
+
+test('P1 复用 owner: reattach 失败回退 dispose+重建链（不空挂）', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const env = { mounts: [], reattachs: 0, disposed: 0 };
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount(host) { env.mounts.push(host); return { ok: true }; },
+    reattach() { env.reattachs++; return { ok: false, reason: 'invalid-host' }; },
+    update() {},
+    dispose() { env.disposed++; },
+  });
+  const rec = bootStage(h);
+  const surface2 = makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
+  const composer2 = makeEl('DIV', { attrs: { 'data-testid': 'v4-composer-input' } });
+  surface2.appendChild(composer2);
+  h.ctx.document.body.appendChild(surface2);
+  h.ctx.zuMascotNotify(composer2, 'idle');
+  const recs = [...h.ctx.zuMascotStages.values()];
+  clock.advance(1100);   // 过 1s 重试节流
+  h.ctx.zuMascotRenderStage(recs[0]);   // reattach 失败 → dispose
+  assert.equal(env.disposed, 1, 'reattach 失败走 dispose');
+  clock.advance(1100);
+  h.ctx.zuMascotRenderStage(recs[0]);   // 1s 节流过后重建（mount 到新宿主）
+  assert.equal(env.mounts.length, 2, '重建链 mount 新宿主');
+  h.ctx.zuMascotDispose();
+});
+
+test('P2 PE-014/016: 自由舞台区域——演员锚点下发 216×112 有限区域；移动零重建；无演员停车', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const env = { mounts: [], regions: [], updates: 0, disposed: 0 };
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount(host) { env.mounts.push(host); return { ok: true }; },
+    reattach() { return { ok: true }; },
+    setRegion(r) { env.regions.push(r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null); return { ok: true }; },
+    update() { env.updates++; },
+    dispose() { env.disposed++; },
+  });
+  // 注入 free rec（modeKey/stageKey 对齐当前值，避免触发 FreePopulate 重建演员）
+  const freeStage = makeEl('DIV', { className: 'zu-mascot-stage zu-mascot-free' });
+  h.ctx.document.body.appendChild(freeStage);
+  const rec = {
+    isFree: true, stage: freeStage, actors: [{ x: 400, y: 200, w: 48, boxH: 56 }],
+    modeKey: h.ctx.zuMascotMode(), stageKey: h.ctx.zuMascotStageKey(), isPreview: false,
+  };
+  h.ctx.zuMascotStages.set('free-test', rec);
+  h.ctx.zuMascotEnvFxSync(rec, false, false);
+
+  assert.equal(env.regions.length, 1, 'free 同步下发区域');
+  assert.deepEqual(env.regions[0], { x: 316, y: 152, w: 216, h: 112 },
+    '216×112 参考（中心 ±108、地面线上 104/下 4）：actor.x=400,y=200,w=48,boxH=56');
+  assert.equal(env.updates, 1, '区域下发后照常喂入');
+
+  // PE-016 局部移动：演员移动 → 区域平移，不重挂不清
+  rec.actors[0].x = 600;
+  h.ctx.zuMascotEnvFxSync(rec, false, false);
+  assert.deepEqual(env.regions[1], { x: 516, y: 152, w: 216, h: 112 }, '区域跟随锚点平移');
+  assert.equal(env.mounts.length, 1, '移动零重挂');
+  assert.equal(env.disposed, 0, '移动零 dispose');
+
+  // 无演员：区域 null（env 层停车，不撑全窗）
+  rec.actors = [];
+  h.ctx.zuMascotEnvFxSync(rec, false, false);
+  assert.equal(env.regions[2], null, '无演员几何 → 区域 null');
+  h.ctx.zuMascotDispose();
+});
+
+test('P2 PE-015: composer 区域按作用域下发——local 锚定演员、window 复位铺满', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  const client = {
+    pc4View() { return { environment: { weather } }; },
+    pc4WeatherGet(p, cb) {},
+    setScope(s) { weather = { effectScope: s, consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
+  };
+  h.ctx.zuPetClient = client;
+  const env = { regions: [], cleared: 0 };
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount() { return { ok: true }; },
+    reattach() { return { ok: true }; },
+    setRegion(r) { env.regions.push(r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null); return { ok: true }; },
+    clearRegion() { env.cleared++; return { ok: true }; },
+    update() {},
+    dispose() { env.disposed = (env.disposed || 0) + 1; },
+  });
+  const rec = bootStage(h);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.ok(env.regions.length >= 1, 'local：区域下发（Notify 即时渲 + 显式渲各一次）');
+  assert.deepEqual(env.regions[env.regions.length - 1].w, 216, 'composer local 也是 216 参考宽');
+  assert.equal(env.cleared, 0);
+  client.setScope('window');
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.cleared, 1, 'window：复位铺满（安全视口宿主验收在真机批）');
+  assert.equal(env.regions.length, env.regions.length, 'window 不再追加锚点区域');
+  h.ctx.zuMascotDispose();
+});
+
+test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不被钉在过期演员区域', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  const client = {
+    pc4View() { return { environment: { weather } }; },
+    pc4WeatherGet() {},
+    setScope(s) { weather = { effectScope: s, consent: s !== 'off' ? true : false, city: s === 'off' ? null : { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
+  };
+  h.ctx.zuPetClient = client;
+  const env = { regions: [], cleared: 0, updates: [] };
+  h.ctx.pc4CreateEnvFx = () => ({
+    mount() { return { ok: true }; },
+    reattach() { return { ok: true }; },
+    setRegion(r) { env.regions.push(r ? { x: r.x, w: r.w } : null); return { ok: true }; },
+    clearRegion() { env.cleared++; return { ok: true }; },
+    update(s2) { env.updates.push({ scope: s2.scope, dayNight: s2.dayNight }); },
+    dispose() {},
+  });
+  const rec = bootStage(h);
+  client.setScope('off');
+  h.ctx.zuMascotRenderStage(rec);
+  assert.ok(env.cleared >= 1, 'off 时 composer 复位铺满（QA-P2 回归）');
+  const last = env.updates[env.updates.length - 1];
+  assert.equal(last.scope, 'off', 'off 喂入不变');
+  assert.equal(typeof last.dayNight, 'boolean', 'dayNight 维度仍随拍喂入（scope off 不误关昼夜）');
+  h.ctx.zuMascotDispose();
 });

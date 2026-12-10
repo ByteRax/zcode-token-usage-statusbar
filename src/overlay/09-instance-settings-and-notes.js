@@ -98,7 +98,7 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
-      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
       if (state.settingsSec === "accountHub") {
         if (typeof zuAccountHubSecActive === "function") { try { zuAccountHubSecActive(); } catch (eAhAct) { } }
       } else if (typeof zuAccountHubSecStop === "function") {
@@ -131,7 +131,123 @@
       }
       var run = panel.querySelector(".zu-ep-test-run");
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
+      syncSuggestDiag(enabled);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
+    }
+    /* ---------- 建议诊断区：真实状态 + 一次性外发授权 + 测试入口 ---------- */
+    function suggestConsentNow() { var u = state.pluginUpdate; return !!(u && u.suggestContext && u.suggestContext.autoConsent === true); }
+    function suggestCodeLabel(code) {
+      var zh = {
+        suggest_disabled: "已关闭", suggestion_rendered: "已生成建议", suggestion_accepted: "已采纳",
+        suggestion_dismissed: "已忽略", suggestion_expired: "建议已过期", accept_failed: "写入输入框失败",
+        suggestion_generated: "已生成建议（待展示）", suggestion_blocked: "已生成但输入框暂不可展示",
+        no_suggestion: "当前无合适建议", context_consent_required: "尚未授权自动发送近期会话",
+        context_policy_disabled: "「携带近期会话上下文」未开启，请先在下方打开",
+        context_unauthorized: "上下文授权已失效", provider_unavailable: "当前供应商不可用", provider_unsupported: "当前供应商不支持",
+        host_unsupported: "宿主能力不支持（可能需要完全重启 ZCode）", bridge_missing: "当前宿主桥未就绪",
+        editor_not_ready: "当前输入框不可用", draft_not_empty: "输入框已有草稿", scope_unknown: "当前会话归属不可信",
+        projection_not_ready: "会话投影未就绪", ime_composing: "输入法组合中", interaction_blocked: "宿主交互占用输入框",
+        queue_pending: "队列有待自动执行任务", goal_continuing: "Goal 正在自动继续",
+        turn_identity_mismatch: "本轮身份无法证明", context_empty: "本轮没有可用上下文",
+        context_budget_exceeded: "本轮上下文超出预算", configuration_changed: "配置已变化，请重试",
+        ipc_rejected: "请求未能入队", ipc_timeout: "请求超时", model_timeout: "模型超时", model_rate_limited: "模型限流",
+        model_balance_insufficient: "套餐额度不足", model_invalid_response: "模型返回无效", request_cancelled: "请求已取消",
+        model_downgraded: "供应商返回了未授权的降级模型",
+        network_error: "网络请求失败", turn_started: "等待会话完成", session_changed: "会话已切换", ready: "已就绪"
+      };
+      var en = {
+        suggest_disabled: "Off", suggestion_rendered: "Suggestion ready", suggestion_accepted: "Accepted",
+        suggestion_dismissed: "Dismissed", suggestion_expired: "Suggestion expired", accept_failed: "Failed to write into the composer",
+        suggestion_generated: "Suggestion generated (pending display)", suggestion_blocked: "Generated but the composer is not ready",
+        no_suggestion: "No suitable next step", context_consent_required: "Auto-send consent required",
+        context_policy_disabled: "\"Include recent conversation context\" is off — turn it on below",
+        context_unauthorized: "Conversation consent revoked", provider_unavailable: "Provider unavailable", provider_unsupported: "Provider unsupported",
+        host_unsupported: "Host capability unsupported (a full ZCode restart may be required)", bridge_missing: "Host bridge not ready",
+        editor_not_ready: "Composer unavailable", draft_not_empty: "Draft not empty", scope_unknown: "Session ownership unprovable",
+        projection_not_ready: "Projection not ready", ime_composing: "IME composing", interaction_blocked: "Host interaction in progress",
+        queue_pending: "Queued task pending", goal_continuing: "Goal continuing",
+        turn_identity_mismatch: "Turn identity unprovable", context_empty: "No usable context this turn",
+        context_budget_exceeded: "Context over budget", configuration_changed: "Configuration changed",
+        ipc_rejected: "Request rejected", ipc_timeout: "Request timed out", model_timeout: "Model timed out", model_rate_limited: "Rate limited",
+        model_balance_insufficient: "Insufficient balance", model_invalid_response: "Invalid model response", request_cancelled: "Request cancelled",
+        model_downgraded: "Provider returned a downgraded model",
+        network_error: "Network request failed", turn_started: "Waiting for the turn to finish", session_changed: "Session changed", ready: "Ready"
+      };
+      return L(zh[code] || code, en[code] || code);
+    }
+    function suggestStatusText(d, consented) {
+      if (!d) return "";
+      var extra = d.elapsedMs > 0 ? L("；最近耗时 ", "; last ") + (d.elapsedMs / 1000).toFixed(2) + "s" : "";
+      return L("当前状态：", "Status: ") + suggestCodeLabel(String(d.code || "")) + extra + (consented ? "" : L("；自动外发尚未授权", "; auto-send not authorized"));
+    }
+    /* 测试与自检必须用设置面板所属实例：多 pane 下取 instances[0] 会把请求发到别的会话的供应商上 */
+    function suggestOwnInst() {
+      if (typeof api !== "undefined" && api) return api;
+      return (typeof instances !== "undefined" && instances && instances.length) ? instances[0] : null;
+    }
+    function toggleSuggestConsent(next) {
+      if (typeof pluginRequest !== "function") return;
+      pluginRequest("suggest-context-consent", { consent: !!next }, function (res) {
+        if (res && res.ok === true && res.suggestContext && state.pluginUpdate) state.pluginUpdate.suggestContext = res.suggestContext;
+        if (inactive()) return;
+        syncEnhanceControls();
+        showSettingsFeedback(!(res && res.ok === true), false);
+      });
+    }
+    function runSuggestTest() {
+      var inst = suggestOwnInst();
+      var statusEl = panel.querySelector(".zu-suggest-status");
+      if (typeof zuSuggestTestRequest !== "function" || !inst) return;
+      if (state.suggestTestPending) return;   /* SUG21 §10.3：进行中不得重复发起付费请求 */
+      state.suggestTestPending = true;
+      if (statusEl) statusEl.textContent = L("正在生成建议…", "Generating suggestion…");
+      zuSuggestTestRequest(inst, function (res) {
+        state.suggestTestPending = false;
+        if (inactive()) return;
+        var txt;
+        if (res && res.ok === true && res.suggestion) {
+          txt = L("测试成功：", "Test OK: ") + res.suggestion + (res.elapsedMs ? " (" + (res.elapsedMs / 1000).toFixed(2) + "s)" : "");
+        } else if (res && res.ok === true) {
+          txt = L("测试完成：模型认为当前没有合适的下一步。", "Test done: the model found no suitable next step.");
+        } else {
+          var code = (typeof zuSuggestReasonOf === "function" && res && res.kind) ? zuSuggestReasonOf(res.kind) : ((res && res.kind) || "unknown");
+          txt = L("测试失败：", "Test failed: ") + suggestCodeLabel(code);
+        }
+        if (statusEl) statusEl.textContent = txt;
+      });
+    }
+    function runSuggestSelfCheck() {
+      var inst = suggestOwnInst();
+      var statusEl = panel.querySelector(".zu-suggest-status");
+      if (typeof zuSuggestSelfCheck !== "function" || !inst) return;
+      var r = zuSuggestSelfCheck(inst);
+      if (statusEl) statusEl.textContent = L("本地链路自检（零网络）：", "Local link check (no network): ") + (r && r.ok ? L("通过", "OK") : suggestCodeLabel((r && r.code) || "unknown"));
+    }
+    function syncSuggestDiag(enabled) {
+      var box = panel.querySelector(".zu-suggest-diag");
+      if (!box || typeof box.querySelector !== "function") return;
+      var on = !!enabled && state.suggestEnabled !== false;
+      box.hidden = !on;
+      if (!on) return;
+      var statusEl = box.querySelector(".zu-suggest-status");
+      var consentBtn = box.querySelector(".zu-suggest-consent");
+      var testBtn = box.querySelector(".zu-suggest-test");
+      var selfBtn = box.querySelector(".zu-suggest-selfcheck");
+      var consented = suggestConsentNow();
+      var d = typeof zuSuggestDiagnostics === "function" ? zuSuggestDiagnostics() : null;
+      if (statusEl) statusEl.textContent = suggestStatusText(d, consented);
+      if (consentBtn) {
+        consentBtn.textContent = consented ? L("撤销自动外发授权", "Revoke auto-send consent") : L("授权自动发送近期会话", "Authorize sending recent conversation");
+        consentBtn.disabled = !enabled;
+      }
+      if (testBtn) testBtn.disabled = !enabled || !consented || !!state.suggestTestPending;
+      if (selfBtn) selfBtn.disabled = !enabled;
+      if (!box.__zuSuggestWired) {
+        box.__zuSuggestWired = true;
+        if (consentBtn && typeof consentBtn.addEventListener === "function") consentBtn.addEventListener("click", function () { if (!consentBtn.disabled) toggleSuggestConsent(!suggestConsentNow()); });
+        if (testBtn && typeof testBtn.addEventListener === "function") testBtn.addEventListener("click", function () { if (!testBtn.disabled) runSuggestTest(); });
+        if (selfBtn && typeof selfBtn.addEventListener === "function") selfBtn.addEventListener("click", function () { if (!selfBtn.disabled) runSuggestSelfCheck(); });
+      }
     }
     /* ---------- v521 会话上下文设置卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」） ----------
      * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
@@ -165,8 +281,6 @@
       if (turns) { turns.value = String((vals && vals.turns) || 3); turns.disabled = lock; }
       if (chars) { chars.value = String((vals && vals.maxChars) || 12000); chars.disabled = lock; }
       if (fb) { fb.checked = !!(vals && vals.allowFallback); fb.disabled = lock; }
-      var manage = panel.querySelector(".zu-ec-grant-manage");
-      if (manage) manage.disabled = lock || !enabledNow;
       var st = panel.querySelector(".zu-ec-status");
       if (st) {
         st.textContent = !c ? L("上下文增强需更新主进程后可用；当前仅增强草稿。", "Context enhancement needs an updated main process; drafts only for now.")
@@ -174,19 +288,6 @@
           : !c.readable ? L("上下文配置不可读，已按关闭处理；请检查运行目录权限。", "Context settings are unreadable and treated as off; check runtime directory permissions.")
           : mainOff ? L("增强提示词按钮已关闭，上下文设置保留。", "The prompt enhance button is off; context settings are retained.")
           : "";
-      }
-      var gs = panel.querySelector(".zu-ec-grant-state");
-      if (gs && enabledNow && usable) {   // 授权状态行（enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
-        if (pending) gs.textContent = L("保存结果待确认…", "Awaiting save confirmation…");
-        else if (typeof enhanceCtxAuthInfo === "function") {
-          /* 设置面板 DOM 开机即整份构建（分区只是 hidden 切换），不能靠元素存在判断「可见」：只有面板打开且
-           * 停在「提示词增强」分区时才允许按 30s 节流发 enhance-context-targets（纯 IPC）——面板关着时的
-           * syncUpdate 只读缓存，不产生空闲轮询（矩阵 E04；先例：update 分区的 visible 判定） */
-          var shown = false;
-          try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "enhance-provider"); } catch (eEcShown) { shown = false; }
-          var auth = enhanceCtxAuthInfo(shown);
-          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : (shown ? L("授权状态确认中…", "Checking consent…") : "");
-        }
       }
     }
     function ecSaveRequest(values) {
@@ -2794,7 +2895,7 @@
      * ↑↓ 环绕高亮 + Enter 选中，Esc（菜单开着才 stopPropagation）/外点（document 捕获
      * pointerdown，open 挂 close 摘）/focusout 关闭；选中经合成 input 事件走既有脏状态与测试区
      * 失效链，手输能力不变。VM 切片纪律：面板桩可能缺 setAttribute/addEventListener，逐点守卫。 */
-    var epModelMenu = { open: false, index: -1, outside: null, supp: false };
+    var epModelMenu = { open: false, index: -1, outside: null, supp: false, up: false };
     function epModelItem(id) {
       var item = document.createElement("button");
       item.type = "button"; item.className = "zu-ep-model-item"; item.tabIndex = -1;   // 项不走 Tab 序（↑↓ 导航），Tab 离开输入框经 focusout 关菜单
@@ -2805,6 +2906,30 @@
     function epModelMenuOutsideOff() {
       if (epModelMenu.outside && typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("pointerdown", epModelMenu.outside, true);
       epModelMenu.outside = null;
+    }
+    /* v724 贴底翻转：候选列表在滚动流内向下展开，输入框下方可视空间不足时会被 .zu-settings-body 裁掉
+     * （实测 900×500 窗、输入框距滚动体底 120px 时 246px 的列表裁掉 130px）。开菜单与设置滚动时按下方／上方
+     * 可视空间择优：下方放不下且上方更宽裕就向上展开，所选一侧仍放不下就限高让列表内部滚动；关闭即复位。
+     * 不新增 scroll 监听（CV-03 只许减少）：滚动重判挂在 06 的 syncSettingsScroll 上，菜单关着即返回。 */
+    function epModelMenuPlace() {
+      if (typeof epModelMenu === "undefined" || !epModelMenu || !epModelMenu.open) return;   // 菜单关着即返回；typeof 守卫兼容只带本函数的切片沙箱
+      var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
+      if (!input || !list || !input.getBoundingClientRect || !list.getBoundingClientRect) return;
+      var body = panel.querySelector(".zu-settings-body");
+      var ir = input.getBoundingClientRect(), vh = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : Infinity;
+      var below = vh - ir.bottom, above = ir.top;
+      if (body && body.getBoundingClientRect) {
+        var br = body.getBoundingClientRect();
+        below = Math.min(below, br.bottom - ir.bottom);
+        above = Math.min(above, ir.top - br.top);
+      }
+      var need = Math.min(246, list.scrollHeight + 2), up = below < need && above > below;
+      var cap = Math.max(96, Math.floor((up ? above : below) - 4));
+      if (up !== epModelMenu.up) {
+        epModelMenu.up = up;
+        if (list.classList && list.classList.toggle) list.classList.toggle("zu-ep-model-list--up", up);
+      }
+      if (list.style && list.style.maxHeight !== (cap < 246 ? cap + "px" : "")) list.style.maxHeight = cap < 246 ? cap + "px" : "";
     }
     function epModelListReset() {
       epModelMenu.open = false; epModelMenu.index = -1; epModelMenuOutsideOff();
@@ -2822,6 +2947,9 @@
       if (list) list.hidden = true;
       var input = panel.querySelector(".zu-ep-model");
       if (input && input.setAttribute) input.setAttribute("aria-expanded", "false");
+      epModelMenu.up = false;   // v724：复位贴底翻转
+      if (list && list.classList && list.classList.remove) list.classList.remove("zu-ep-model-list--up");
+      if (list && list.style) list.style.maxHeight = "";
     }
     function epModelMenuVisible(list) {
       var out = [];
@@ -2852,11 +2980,12 @@
       var input = panel.querySelector(".zu-ep-model"), list = panel.querySelector(".zu-ep-model-list");
       if (!input || !list || !list.children.length) { epModelMenuClose(); return; }
       if (!epModelMenuSync(input)) { epModelMenuClose(); return; }
-      if (epModelMenu.open) return;
+      if (epModelMenu.open) { epModelMenuPlace(); return; }   // v724：已开时按子串过滤后列表变矮，重判方向
       epModelMenu.open = true; epModelMenu.index = -1;
       epModelMenuHighlight(epModelMenuVisible(list));   // 重开全灭旧高亮：过滤/Esc 循环后残影行不再带 cur/aria-selected
       list.hidden = false;
       if (input.setAttribute) input.setAttribute("aria-expanded", "true");
+      epModelMenuPlace();   // v724：先按当前滚动位置定方向与限高，再挂外点监听
       if (typeof document !== "undefined" && document.addEventListener) {
         epModelMenu.outside = function (e) {
           if (typeof inactive === "function" && inactive()) { epModelMenuOutsideOff(); return; }   // 实例已销毁（热重载换代）自摘，不留 document 级残留
@@ -3612,11 +3741,6 @@
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
         else if (testButton.classList.contains("zu-ep-test-cancel")) epTestStop(L("测试已取消。", "Test cancelled."));
-        return;
-      }
-      var ecManage = e.target.closest && e.target.closest(".zu-ec-grant-manage");
-      if (ecManage) {
-        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v521：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
       var qdGrantBtn = e.target.closest && e.target.closest(".zu-qd-grant");

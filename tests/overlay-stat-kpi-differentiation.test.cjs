@@ -245,7 +245,7 @@ test('v711 §10.2 构成条零值语义：真实 0 画 0% 在轨、微小值连�
   const tinyTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 4, output: 300, reasoning: 1 } }), 'turn').tip);
   assert.match(tinyTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0\.4%">/, '4/1000 连续宽度 0.4%（不按舍入 0% 吞）');
   assert.match(tinyTip, /<span class="zu-comp-fill" style="width:0\.3333%">/, '1/300 连续宽度 0.3333%');
-  assert.match(tinyTip, /data-zu-cache-band="very-low">&lt;1%<\/div>/, '命中率文本显 <1%（不把正值舍成 0%）');
+  assert.match(tinyTip, /data-zu-cache-band="very-low">0\.40%<\/div>/, '命中率文本显 0.40%（v712 展示实际：两位截断不把正值舍成 0%，也不用 <1%）');
   const onePctTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 5, output: 200, reasoning: 1 } }), 'turn').tip);
   assert.match(onePctTip, /<span class="zu-comp-fill zu-cache-vlow" style="width:0\.5%">/, '5/1000 连续宽度 0.5%');
   assert.match(onePctTip, /<span class="zu-comp-fill" style="width:0\.5%">/, '1/200 连续宽度 0.5%');
@@ -483,4 +483,12 @@ test('v638 detail 档「趋势 · 分布」直跳迁移：趋势=分析壳 tab�
   const bareSess = noStyle(renderCard(baseData(), 'session').tip);
   assert.doesNotMatch(bareSess, /data-zu-ana-view="trend"/, '无图表能力不渲染趋势假按钮');
   assert.match(bareSess, /data-zu-detailview="percentiles"/, '分布链接不依赖图表能力');
+});
+
+/* v724（每日巡检 2026-12-09 R1，WDA-152）：.zu-scope-pop 是 content-box，max-width:100% 只约束内容盒——说明换行时
+ * 总宽度比标题行多 22px（20px 内边距 + 2px 边框），左缘伸出卡片 8px 被 overflow:hidden 裁掉边框与圆角
+ * （实测 540/380 两档、深浅色均复现）。 */
+test('scope popover caps its border box so a wrapped note stays inside the head', () => {
+  const css = readOverlayPart('07-instance-render-and-tips.js');
+  assert.match(css, / \.zu-scope-pop\{box-sizing:border-box!important;position:absolute!important;right:0!important;top:calc\(100% \+ 4px\)!important;max-width:100%!important;width:max-content!important/, 'border-box comes first: max-width must include padding and border');
 });

@@ -189,21 +189,33 @@ class QuotaChainConfigReadOnlyTests(unittest.TestCase):
         shards = sorted((ROOT / "src" / "quota").glob("*.cjs"))
         return shards + [ROOT / "quota-client.cjs"]
 
-    @staticmethod
-    def _save_snapshots_span(src):
-        """saveSnapshots 函数体在源码中的 [start, end) 区段（唯一允许出现写原语的位置）：
-        起点到下一个同层函数声明。找不到时返回 None。"""
-        start = src.find("function saveSnapshots(")
-        if start < 0:
-            return None
-        nxt = re.search(r"\n  function \w+\(", src[start + 10:])
-        end = start + 10 + nxt.start() if nxt else len(src)
-        return (start, end)
+    # quota 链允许出现 fs 写原语的函数（都只写自有观测数据）：函数名 → 写点目标常量。
+    # 写面新增必须先在此登记（v725 的 arcPersist 落盘环即例），未登记的写原语一律判红。
+    WRITE_TARGETS = {
+        "saveSnapshots": 'const QD_SNAPSHOT_FILE = "quota-mcp-snapshots.json";',
+        # v725：自动核销记录环（排查用，仅事件种类/百分比/短说明）落盘 runtimeDir/arc-log.json
+        "arcPersist": 'const arcLogPath = o.runtimeDir ? o.runtimeDir + "/arc-log.json" : "";',
+    }
+
+    @classmethod
+    def _writer_spans(cls, src):
+        """源码里出现的已登记写面函数及其函数体 [start, end) 区间（起点到下一个同层函数声明）。
+        没有任何已登记写面的源码返回空字典。"""
+        spans = {}
+        for name in cls.WRITE_TARGETS:
+            start = src.find("function %s(" % name)
+            if start < 0:
+                continue
+            nxt = re.search(r"\n  function \w+\(", src[start + 10:])
+            end = start + 10 + nxt.start() if nxt else len(src)
+            spans[name] = (start, end)
+        return spans
 
     def test_quota_chain_write_primitives_only_touch_the_own_snapshot_file(self):
-        """静态锁：quota 链全部 fs 写原语都在 saveSnapshots（自有观测快照）内，
-        且目标文件常量不是 config.json / credentials.json / provider_config.json——
-        凭据与配置读取链（00–04 分片与 05 的 auto-reset/credential 段）结构上不可能写回。"""
+        """静态锁：quota 链全部 fs 写原语都在已登记的写面函数内（saveSnapshots 自有观测快照、
+        arcPersist 自动核销记录环），且目标文件常量不是 config.json / credentials.json /
+        provider_config.json——凭据与配置读取链（00–04 分片与 05 的 auto-reset/credential 段）
+        结构上不可能写回。"""
         WRITE_PRIMITIVES = ("fs.writeFileSync", "fs.writeSync", "fs.renameSync",
                             "fs.appendFile", "createWriteStream")
         sources_with_writes = []
@@ -213,23 +225,24 @@ class QuotaChainConfigReadOnlyTests(unittest.TestCase):
             if not hits:
                 continue
             sources_with_writes.append(path.name)
-            span = self._save_snapshots_span(src)
-            self.assertIsNotNone(span, "%s 有写原语但找不到 saveSnapshots" % path.name)
-            # 每个写原语出现都必须落在 saveSnapshots 函数体内
+            writers = self._writer_spans(src)
+            self.assertTrue(writers, "%s 有写原语但没有任何已登记的写面函数" % path.name)
+            for name, (start, end) in writers.items():
+                # 写点目标：自有观测数据文件，函数体内绝不出现配置或凭据文件名
+                self.assertIn(self.WRITE_TARGETS[name], src, "%s 的 %s 写点目标常量缺失" % (path.name, name))
+                body = src[start:end]
+                for banned in ("config.json", "credentials.json", "provider_config.json",
+                               "quota-secrets.json"):
+                    self.assertNotIn(banned, body,
+                                     "%s 的 %s 不得指向 %s" % (path.name, name, banned))
+            # 每个写原语出现都必须落在某个已登记写面函数体内
             for primitive in hits:
                 for m in re.finditer(re.escape(primitive), src):
-                    self.assertTrue(span[0] <= m.start() < span[1],
-                                    "%s 的 %s 调用落在 saveSnapshots 之外" % (path.name, primitive))
-            body = src[span[0]:span[1]]
-            # 写点目标：自有观测快照文件，绝不指向配置或凭据
-            self.assertIn('const QD_SNAPSHOT_FILE = "quota-mcp-snapshots.json";', src)
-            for banned in ("config.json", "credentials.json", "provider_config.json",
-                           "quota-secrets.json"):
-                self.assertNotIn(banned, body,
-                                 "%s 的 saveSnapshots 不得指向 %s" % (path.name, banned))
-        # 拼接产物与其分片源是同一份写面：都恰好是 quota-detail 一个文件
+                    self.assertTrue(any(start <= m.start() < end for start, end in writers.values()),
+                                    "%s 的 %s 调用落在已登记写面之外" % (path.name, primitive))
+        # 拼接产物与其分片源是同一份写面：恰好 quota-detail + scheduler 两个分片与它们的产物
         self.assertEqual(sources_with_writes,
-                         ["05-quota-detail.cjs", "quota-client.cjs"],
+                         ["05-quota-detail.cjs", "05-scheduler-and-exports.cjs", "quota-client.cjs"],
                          "quota 链出现新的写面时必须显式登记到本测试")
 
     def test_zusage_config_reads_are_read_only_and_corruption_is_not_rebuilt(self):

@@ -118,6 +118,49 @@ class BridgePendingTests(unittest.TestCase):
         self.assertFalse(self.pi.TMP.exists())
         self.assertFalse(self.pi.TMP_META.exists())
 
+    def test_overlay_uninstall_strips_loader_and_bridge_in_one_pending_package(self):
+        # issue #860 端到端（插件链 /uninstall-overlay，客户端运行中）：卸载进入待收尾时豁免标记已写、
+        # 收尾监控已拉起，待收尾包里 loader 与桥都不在；收尾后归档干干净净，不会留下桥。
+        installer = load_installer()
+        self.assertEqual(bridge.ensure_deployed(self.target)["status"], "patched")
+        self.assertIn(bridge.MARKER, rb.read(self.target))
+        # 客户端占用：只拒绝落到目标 asar 的替换。patch_install 持有的是解析后的路径（8.3 短写法的
+        # 临时目录会被展开），比较前两边都 resolve，否则拒绝不命中、卸载当场成功。
+        real_replace, target = os.replace, self.target.resolve()
+
+        def locked(source, destination):
+            if Path(destination).resolve() == target:
+                raise OSError(5, "拒绝访问", str(destination))
+            return real_replace(source, destination)
+        with mock.patch.object(installer, "resolve_paths", return_value=(self.runtime, self.pi)), \
+                mock.patch.object(installer, "sync_runtime"), \
+                mock.patch.object(installer, "_sync_launchd_watcher"), \
+                mock.patch.object(installer, "chown_runtime_to_user"), \
+                mock.patch.object(installer, "_remove_main_gen"), \
+                mock.patch.object(self.pi, "launch_monitor") as launch_monitor, \
+                mock.patch.dict(os.environ, {"ZUSAGE_NO_MONITOR": ""}), \
+                mock.patch.object(self.pi, "client_running", return_value=True), \
+                mock.patch.object(self.pi.os, "replace", side_effect=locked), \
+                mock.patch.object(sys, "argv", ["overlay_install.py", "remove"]), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, self.assertRaises(SystemExit) as exit_code:
+            installer.main()
+        # 夹具默认设 ZUSAGE_NO_MONITOR=1 防止拉起真实监控；这里清掉它以走「拉起收尾监控」的常态分支
+        # （launch_monitor 是替身），断言排定时确实尝试拉起监控
+        self.assertEqual(exit_code.exception.code, installer.EXIT_PENDING)
+        self.assertTrue((self.runtime / ".plugin-overlay-optout").exists(), "排定即写豁免标记")
+        launch_monitor.assert_called_once()
+        self.assertIn("已拉起收尾监控", stdout.getvalue())
+        self.assertIn("无需重跑", stdout.getvalue())
+        self.assertEqual(self.pi.pending_operation(), "remove")
+        self.assertNotIn(self.pi.INJECT_LINE.encode(), self.pi.entry_bytes_of(self.pi.TMP))
+        self.assertNotIn(bridge.MARKER, rb.read(self.pi.TMP), "待收尾包里没有桥")
+        # 客户端完全退出后收尾：归档里 loader 与桥都不在，卸载链事后的独立剥离无事可做
+        with mock.patch.object(self.pi, "client_running", return_value=False):
+            self.assertTrue(self.pi.finalize_tmp(operation="remove"))
+        self.assertIs(self.pi.injected_state(), False)
+        self.assertNotIn(bridge.MARKER, rb.read(self.target))
+        self.assertEqual(bridge.remove_deployed(self.target)["status"], "absent")
+
     def test_publish_refuses_pending_remove_inside_lock(self):
         # TOCTOU 防线（二审）：锁外快照漏读没关系，publish 拿锁后必须自己拒绝
         # 已成立的 remove pending，否则并发卸载会被自动补桥静默回滚

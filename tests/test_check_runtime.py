@@ -564,10 +564,12 @@ class HeavyRunLockTests(unittest.TestCase):
         self.assertRegex(machine_lock.name, r"^zusage-check-heavy-\d+-[0-9a-f]{16}\.lock$")
         results = check_runtime.results_dir_path(clone_a)
         self.assertEqual(results, check_runtime.results_dir_path(clone_b))
-        self.assertEqual(results.parent, temp_root)
-        self.assertRegex(results.name, r"^zusage-check-results-\d+-[0-9a-f]{16}$")
-        # 同一个仓库身份的两种产物用同一个摘要，且都不落在源码树里
-        self.assertEqual(machine_lock.stem.rsplit("-", 1)[-1], results.name.rsplit("-", 1)[-1])
+        self.assertEqual(results.parent.parent, temp_root)
+        self.assertEqual(results.name, "results")
+        self.assertRegex(results.parent.name, r"^zusage-check-teststate-\d+-[0-9a-f]{16}$")
+        # 锁跨测试/真实运行共享，证据目录按用途分开；两者都跨克隆稳定且不在源码树里
+        with mock.patch.dict(check_runtime.os.environ, {"ZUSAGE_CHECK_TEST_STATE": "0"}):
+            self.assertNotEqual(results, check_runtime.results_dir_path(clone_a))
         for path in (machine_lock, results):
             self.assertFalse(str(path).startswith(str(Path(tmp.name))))
 
@@ -601,6 +603,31 @@ class HeavyRunLockTests(unittest.TestCase):
                              "zusage-check-heavy-%s-%s.lock" % (
                                  getattr(os, "getuid", lambda: 0)(),
                                  check_runtime.hashlib.sha1(check_runtime.repo_identity(plain).encode("utf-8")).hexdigest()[:16])))
+
+    def test_unittest_state_is_isolated_but_heavy_lock_stays_shared(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        clone_a, clone_b = self._independent_clones_with_manifest(tmp.name)
+        with mock.patch.dict(check_runtime.os.environ, {"ZUSAGE_CHECK_TEST_STATE": "1"}):
+            test_results = check_runtime.results_dir_path(clone_a)
+            test_anchor = check_runtime.anchor_path(clone_a)
+            test_ledger = check_runtime.ledger_path(clone_a)
+            test_shadow = check_runtime.fast_gate_shadow_path(clone_a)
+            test_breaker = check_runtime.fast_gate_breaker_path(clone_a)
+        with mock.patch.dict(check_runtime.os.environ, {"ZUSAGE_CHECK_TEST_STATE": "0"}):
+            run_results = check_runtime.results_dir_path(clone_a)
+            self.assertEqual(run_results, check_runtime.results_dir_path(clone_b))
+            self.assertNotEqual(test_results, run_results)
+            self.assertEqual(test_anchor.parent, test_results.parent)
+            self.assertEqual(test_ledger.parent, test_results.parent)
+            self.assertEqual(test_shadow.parent, test_results.parent)
+            self.assertEqual(test_breaker.parent, test_results.parent)
+            self.assertNotEqual(test_anchor.parent, run_results.parent)
+            self.assertEqual(check_runtime.machine_lock_path(clone_a),
+                             check_runtime.machine_lock_path(clone_b))
+        with mock.patch.dict(check_runtime.os.environ):
+            check_runtime.os.environ.pop("ZUSAGE_CHECK_TEST_STATE", None)
+            self.assertEqual(check_runtime.results_dir_path(clone_a), run_results)
 
     def test_heavy_run_lock_lifecycle_sidecar_whitelist_and_never_unlinked(self):
         """验证加锁、旁车键白名单与目录名清洗、fd 不可继承、释放后删旁车但保留锁文件、release 幂等与上下文管理器。"""

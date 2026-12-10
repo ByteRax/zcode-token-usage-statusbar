@@ -80,14 +80,13 @@ test('[MKT-CHIP-4] 浮层详情卡：自管生命周期，滚动不收', () => {
   assert.doesNotMatch(S01, /addEventListener\("scroll", cancelMktHide\)/, '滚动不收卡');
 });
 
-test('[MKT-CHIP-5] 视格与版本：06 分片芯片样式、VERSION 台账随批顺延', () => {
+test('[MKT-CHIP-5] 视格与接线：06 分片芯片样式与台账功能行', () => {
   assert.match(S06, /\.zu-mkt-chip\{display:inline-flex/, '芯片视格样式在 06 分片');
   assert.match(S06, /\.zu-mkt-chip \.zu-mkt-chip-t\{max-width:256px/, '文本 256px 截断（对齐宿主 max-w-40）');
   assert.match(S06, /\[data-zusage-light\] \.zu-mkt-chip/, '浅色标记规则');
   assert.doesNotMatch(S06, /\.zu-mkt-chip \.zu-mkt-up|\.zu-mkt-chip \.zu-mkt-down|data-zu-mkt-cm/, '着色 CSS 整批移除（方向只靠三角）');
-  assert.match(S06, /var VERSION = "v711";/, 'VERSION 随批次顺延（v669 行情默认源开启＋金十自备 Token 门，v670 渲染性能体检入账＋#768 修复批，v671 宠物环境预览轮播与七类观感重做，v672 速度格子代理面取 t/s 档位色，v673 watcher 安全与焦点回归批，v674 行情芯片方向三角＋资产短名单字，v675/v676 模型排行两批，v684 并行子代理个数角标，v686 鸣谢与支持批，v696 速度格并行数角标削顶修复，v697 联系与支持弹窗短视口内滚，限额恢复自动续跑 4.2 适配＋早发豁免空闲门 v700，v701 资源与性能中心 v0.4.6 同步收尾，v702 鸣谢弹窗方案 A+ 紧凑改版，v702 名单新鲜度 TTL 24h→5min，v704 增强模型候选列表跟随滚动，v705 宠物 dock 重映射瞬移修复，v706 诊断列表浏览冻结与吸顶控制头，v707 叠塔上限 5→100＋自由停放全权参与叠塔，v709 统计卡 Inspector 七批线归位，v710 资源中心 Tooltip 按下保活，v711 Usage Inspector 3.1：统计卡缓存命中率升格扩展区第 1 瓦片＋四档语义色、活动摘要＋右侧完整时间、范围说明弹层、密度解耦、分析区收敛）');
-  assert.match(SRC, /行情芯片改浮层自绘/, '台账行在案');
-  assert.match(SRC, /行情芯片方向三角/, 'v674 台账行在案');
+  /* v661「行情芯片改浮层自绘」与 v674「行情芯片方向三角」台账行随 #849 台账退役消失：
+   * 方向三角实现仍在 06 分片（上面四条样式钉），版本合法性统一由 ReleaseLedgerTests 守护 */
 });
 
 /* [MKT-CHIP-6] V4 载荷形状门（契约 B：chip.{text,tooltip,mode,enabled,at,takeover}）：

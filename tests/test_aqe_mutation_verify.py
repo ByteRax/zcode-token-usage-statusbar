@@ -4,6 +4,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -191,7 +192,15 @@ class MutationVerifyTests(unittest.TestCase):
         cases = [
             [mutation("MUT-EQ", "return a + b", "return a + b")],                      # old == new
             [{"id": "MUT-ABS", "description": "d", "file": "/etc/passwd",
-              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # 绝对路径
+              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # POSIX 绝对路径（Windows 亦须拒）
+            [{"id": "MUT-WIN-ABS", "description": "d", "file": r"C:\Windows\win.ini",
+              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # Windows 盘符绝对路径
+            [{"id": "MUT-WIN-DRIVE", "description": "d", "file": "C:calc.py",
+              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # Windows 盘符相对路径
+            [{"id": "MUT-WIN-UP", "description": "d", "file": r"..\escape.py",
+              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # Windows 反斜杠上溯
+            [{"id": "MUT-NUL", "description": "d", "file": "calc\x00.py",
+              "old": "x", "new": "y", "guard_cmd": GUARD_OK}],                          # 嵌入 NUL 字节
             [{"id": "MUT-DUP", "description": "d", "file": "calc.py",
               "old": "a", "new": "b", "guard_cmd": GUARD_OK},
              {"id": "MUT-DUP", "description": "d", "file": "calc.py",
@@ -209,9 +218,11 @@ class MutationVerifyTests(unittest.TestCase):
                                                 expected_fail_pattern="AssertionError")],
                            self.tmp.name, isolated_dir=parent)
         self.assertEqual(code, 0)
-        sandbox_real = str(Path(report["sandbox"]).resolve())
-        parent_real = str(Path(parent).resolve()) + "/"
-        self.assertTrue(sandbox_real.startswith(parent_real), f"{sandbox_real} 应在 {parent_real} 下")
+        sandbox_real = os.path.normcase(os.path.realpath(report["sandbox"]))
+        parent_real = os.path.normcase(os.path.realpath(str(parent)))
+        self.assertEqual(os.path.commonpath([sandbox_real, parent_real]), parent_real,
+                         f"{sandbox_real} 应在 {parent_real} 下")
+        self.assertNotEqual(sandbox_real, parent_real)
         # 自我嵌套拒绝
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
@@ -230,6 +241,14 @@ class MutationVerifyTests(unittest.TestCase):
             self.assertTrue(mv.is_main_worktree(sub), "主检出的子目录同样必须识别为主检出")
             with self.assertRaises(mv.SpecError):
                 mv.resolve_run_root(sub, "in-place", None)
+
+    def test_in_place_refuses_filesystem_root_and_home(self):
+        # 锁住跨平台根目录护栏（POSIX '/' 与 Windows 盘根如 'C:\\' 均须拒绝 --mode in-place）
+        fs_root = Path(self.root.resolve().anchor)
+        with self.assertRaises(mv.SpecError):
+            mv.resolve_run_root(fs_root, "in-place", None)
+        with self.assertRaises(mv.SpecError):
+            mv.resolve_run_root(Path.home().resolve(), "in-place", None)
 
 
 if __name__ == "__main__":

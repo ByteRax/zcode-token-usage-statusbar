@@ -211,28 +211,34 @@ test('rule 19 signal-driven: resize observer / viewport / content change each re
   h.runFrame();
   assert.ok(geo.reads > beforeVp.rects, '视口变化当帧执行几何段（保持期语义由 overlay-lifecycle 锁）');
   assert.equal(cwReads, beforeVp.cw, '节流窗口内的视口帧不做溢出对账（欠账记账）');
-  // 欠账由届满轻量帧补齐：越过保持期（400ms）+ 节流（250ms）后的下一帧只跑溢出段，零显隐读取
+  // 欠账由届满轻量帧补齐：越过保持期（400ms）+ 节流（250ms）后的下一帧把对账排到浏览器渲染之后（v728：
+  // rAF 回调排在样式重算/布局之前，在那里读几何等于替宿主垫付本帧的重排）——rAF 帧内零读取，渲染后任务只跑溢出段
   const beforeLight = { rects: geo.reads, hits: h.counts.hits };
   now.v += 460;
   h.runFrame();
-  assert.ok(cwReads > beforeVp.cw, '欠账由届满轻量帧补齐（一次性视口信号不因节流丢失）');
+  assert.equal(cwReads, beforeVp.cw, '轻量帧的 rAF 回调内不读宽（对账排到渲染之后）');
+  h.boot();   /* 跑渲染后的 0ms 任务 */
+  assert.ok(cwReads > beforeVp.cw, '欠账由渲染后的轻量对账补齐（一次性视口信号不因节流丢失）');
   assert.equal(geo.reads, beforeLight.rects, '轻量帧零显隐矩形读取');
   assert.equal(h.counts.hits, beforeLight.hits, '轻量帧零命中测试');
 
-  // 条面内容签名变化（render 重建）：下一帧读取，探针恰重测一次（3 克隆）；签名不变则零读取零克隆
-  now.v += 300;
+  // 条面内容变化（render 重建，v728）：内嵌形态下不再触发全量几何段——rAF 帧零读取，对账排到浏览器渲染之后；
+  // 距上次测量已满 1s（探针低频复核间隔）→ 渲染后对账里重测一次（3 克隆）；内容未变则零读取零克隆
+  now.v += 1100;
   const beforeRender = { rects: geo.reads, clones: h.counts.clones };
   h.window.lifecycleTest.instances()[0].render({ session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   h.runFrame();
-  assert.ok(geo.reads > beforeRender.rects, '条面重建后的下一帧重判几何');
-  assert.equal(h.counts.clones, beforeRender.clones + 3, '签名变化恰重测一次：三档各一个克隆');
+  assert.equal(geo.reads, beforeRender.rects, '条面重建后的下一 rAF 帧不做全量几何段（纯内容变化走溢出欠账，零显隐读取）');
+  assert.equal(h.counts.clones, beforeRender.clones, 'rAF 帧内不插探针（对账在浏览器渲染之后）');
+  h.boot();
+  assert.equal(h.counts.clones, beforeRender.clones + 3, '渲染后对账重测一次：三档各一个克隆（距上次测量已满 1s）');
   const afterResig = { rects: geo.reads, clones: h.counts.clones };
   h.window.lifecycleTest.instances()[0].render({ session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
-  h.runFrame();
+  h.runFrame(); h.boot();
   assert.equal(geo.reads, afterResig.rects, '内容未变的泵帧不再触发几何段（置脏已条件化）');
-  assert.equal(h.counts.clones, afterResig.clones, '签名不变不重测');
-  now.v += 10500;   // 越过旧实现签名的 10s 强制过期项与守卫 1s 地板：仍零读取零克隆
-  h.runFrame();
+  assert.equal(h.counts.clones, afterResig.clones, '内容未变不重测');
+  now.v += 10500;   // 越过守卫 1s 地板与探针 1s 复核间隔：无信号即无读取无克隆
+  h.runFrame(); h.boot();
   assert.equal(geo.reads, afterResig.rects, '时钟推进本身不产生几何读取（10s 强制过期项已删）');
   assert.equal(h.counts.clones, afterResig.clones, '时钟推进不再引发探针重测');
 
@@ -375,39 +381,41 @@ test('rule 19 overflow reconciliation is capped at 250ms with a light catch-up f
   main.classList.toggle = (k, on) => { if (k === 'zu-clip' || k === 'zu-clip-left') clipToggles++; return realToggle(k, on); };
   const inst = h.window.lifecycleTest.instances()[0];
   /* today.tokens / context_window 已实证改变条面 HTML（didRebuild 真值）；session/last_turn 的
-   * 展示值来自桥 live 数据，夹具里不进 innerHTML。三变体轮换：溢出对账的 250ms 网格落在 i=16/32/48
-   * （i%3 = 1/2/0），每次对账看到互不相同的签名 → 恰各重测一次。 */
+   * 展示值来自桥 live 数据，夹具里不进 innerHTML。三变体轮换。 */
   const frameA = { session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 111111, requests: 3 }, context_window: 111111 };
   const frameB = { session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 };
   const frameC = { session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 333333, requests: 5 }, context_window: 333333 };
-  // 连续重建条面 + 每帧 16ms：溢出对账段至多每 250ms 一次（960ms → ≤5 个对账段）
-  for (let i = 0; i < 60; i++) { now.v += 16; inst.render([frameA, frameB, frameC][i % 3]); h.runFrame(); }
+  /* 首次测量走一次信号帧（RO）：全量段同步对账，三克隆 */
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();
+  assert.equal(h.counts.clones, 3, 'harness sanity: 信号帧的首次对账测了三档');
+  /* 连续重建条面 + 每帧 16ms（共 960ms）：条面重建只记溢出欠账（v728）——对账在 250ms 网格上、排到浏览器渲染之后，
+   * 至多 4 次；距上次测量不足 1s（探针低频复核间隔）→ 不重测，欠账保留到满 1s 那一拍 */
+  for (let i = 0; i < 60; i++) { now.v += 16; inst.render([frameA, frameB, frameC][i % 3]); h.runFrame(); h.boot(); }
   assert.ok(clipToggles <= 15, `溢出对账至多每 250ms 一次（960ms 内 zu-clip 系 toggle ${clipToggles} 次 ≤15；旧实现逐帧对账约 180，先红）`);
-  const clonesAfterStream = h.counts.clones;
-  assert.ok(clonesAfterStream >= 9, 'harness sanity: 轮换签名在节流窗口内多次重测');
-  // 错过节流的宽度类信号：RO 在节流窗口内到来 → 本帧欠账，届满轻量帧补账（零显隐读取）
+  assert.ok(clipToggles >= 6, 'harness sanity: 960ms 内对账至少发生 3 次（欠账在 250ms 网格上复核）');
+  assert.equal(h.counts.clones, 3, '距上次测量不足 1s：流式期的条面重建不触发重测（旧实现每次对账见到新签名都重测，960ms 内 ≥9 个克隆）');
+  // 错过节流的宽度类信号：RO 在节流窗口内到来 → 本帧欠账；届满后的 rAF 帧只排任务，渲染后任务补账（零显隐读取）
   const cap = { toggles: clipToggles, rects: geo.reads, hits: h.counts.hits };
   h.fireResize(geo.ta);
   h.runFrame();
   assert.ok(geo.reads > cap.rects, '节流窗口内的 RO 信号仍执行显隐判定');
   assert.equal(clipToggles, cap.toggles, '溢出对账被节流（欠账记账）');
   const beforeLight = { rects: geo.reads, hits: h.counts.hits };
-  now.v += 240; h.runFrame();   // 距上次对账 ≥250ms：轻量帧只跑溢出段
-  assert.ok(clipToggles > cap.toggles, '欠账由届满轻量帧补齐（一次性尺寸信号不丢）');
+  now.v += 340; h.runFrame();   // 距上次对账 ≥250ms 且距上次测量 ≥1s：rAF 帧不读几何，对账排到渲染之后
+  assert.equal(clipToggles, cap.toggles, 'rAF 帧内不对账（v728：对账在浏览器渲染之后）');
+  assert.equal(geo.reads, beforeLight.rects, '轻量帧零显隐矩形读取');
+  // 单一读阶段：这一拍重测——三个探针克隆全部 append 完成后才开始读取，读取之间无 append
+  h.log.length = 0;
+  h.boot();
+  assert.ok(clipToggles > cap.toggles, '欠账由渲染后的轻量对账补齐（一次性尺寸信号不丢）');
   assert.equal(geo.reads, beforeLight.rects, '轻量帧零显隐矩形读取');
   assert.equal(h.counts.hits, beforeLight.hits, '轻量帧零命中测试');
-  // 单一读阶段：一次重测内 3 个探针克隆全部 append 完成后才开始读取，读取之间无 append
-  const clonesBeforeRemeasure = h.counts.clones;
-  h.log.length = 0;
-  now.v += 300; inst.render({ session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 444444, requests: 6 }, context_window: 444444 }); h.runFrame();   // 新签名 → 节流已过 → 重测
-  assert.equal(h.counts.clones, clonesBeforeRemeasure + 3, 'harness sanity: 本次恰 3 个克隆');
-  const lastAppend = h.log.lastIndexOf('append');
-  assert.ok(lastAppend >= 2, 'harness sanity: 探针克隆已插入（render 侧的其它 append 在帧内更早处）');
-  assert.ok(h.log.slice(lastAppend - 2, lastAppend + 1).every(x => x === 'append'), '三个克隆连续插入');
-  const seq = h.log.slice(lastAppend - 2);
-  assert.deepEqual(seq.slice(0, 7), ['append', 'append', 'append', 'rect', 'rect', 'rect', 'rect'],
+  assert.equal(h.counts.clones, 6, 'harness sanity: 满 1s 的这一拍重测，恰 3 个新克隆');
+  const seq = h.log, lastAppend = seq.lastIndexOf('append');   // 前 3 个 append 是克隆内层入壳，后 3 个才是探针入文档
+  assert.ok(lastAppend >= 5, 'harness sanity: 探针已插入文档');
+  assert.deepEqual(seq.slice(lastAppend - 2, lastAppend + 5), ['append', 'append', 'append', 'rect', 'rect', 'rect', 'rect'],
     '三克隆全部插入后统一读取（每次重测至多一次强制布局，写读不交错）');
-  assert.equal(seq.slice(7).includes('append'), false, '读取阶段不再有插入（先读完再写）');
+  assert.equal(seq.slice(lastAppend + 1).includes('append'), false, '读取阶段不再有插入（先读完再写）');
   assertTrackClean(h);
   h.window.__zusageDispose();
 });
@@ -442,6 +450,8 @@ test('rule 19 overflow reconciliation: a catch-up frame landing exactly on the 2
   assert.equal(bar.classes.has('zu-narrow'), false, '节流窗口内的信号帧不做溢出对账（欠账记账）');
   // 届满轻量补账帧：帧首恰为 trackOvAt+250。旧实现在这一帧销账，却因探针门按晚 1ms 的时钟判未到期而跳过档位状态机
   now.v = settledAt + 250; frame(false);
+  assert.equal(bar.classes.has('zu-narrow'), false, 'v728：补账帧的 rAF 回调只排任务，对账在浏览器渲染之后');
+  h.boot();   /* 渲染后的 0ms 任务 */
   assert.equal(bar.classes.has('zu-narrow'), true, '落在 250ms 边界上的补账帧必须真正跑到档位状态机（对账门放行即探针门到期）');
   assert.equal(bar.classes.has('zu-tight'), true, '紧凑档同拍写入');
   // 落定后静止帧零几何读取（补账没有因重试而空转）
@@ -483,4 +493,388 @@ test('rule 19 lifecycle: dispose tears down the resize observer and leaves no rA
   assert.equal(h.frames.size, framesLeft, 'dispose 后尺寸信号不再驱动任何 track 帧（无新帧武装）');
   h.window.__zusageDispose();
   assert.equal(h.frames.size, 0, 'disposeOverlay 清空全部帧');
+});
+
+
+/* ---------- v728：条面纯内容变化走渲染后的轻量对账；窄宽探针按需重测 ---------- */
+/* 渲染后任务：轻量帧的对账经 setTimeout(0) 排在浏览器渲染之后（rAF 回调排在样式重算/布局之前） */
+function frameAndPost(h) { h.runFrame(); h.boot(); }
+const FRAME_A = { session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 111111, requests: 3 }, context_window: 111111 };
+const FRAME_B = { session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 };
+/* 可用量宽的夹具：room / scrollWidth 可拨；cwReads 计 .zu-main 的 clientWidth 读取次数（rAF 帧内读宽 = 把布局强制进回调）；
+ * recon 计溢出对账次数（每趟对账恰 toggle 一次 zu-clip-left）。创建即完成首次测量（信号帧），t0 = 首次测量时刻。 */
+function probeHarness() {
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const geo = countComposerRects(card);
+  const now = fakeClock(h, Date.now());
+  h.runFrame();
+  const bar = findBarInCard(card), main = findMain(bar);
+  const st = { room: 480, sw: 480, cwReads: 0, recon: 0 };
+  Object.defineProperty(main, 'clientWidth', { get: () => { st.cwReads++; return st.room; }, configurable: true });
+  Object.defineProperty(main, 'scrollWidth', { get: () => st.sw, configurable: true });
+  const realToggle = main.classList.toggle.bind(main.classList);
+  main.classList.toggle = (k, on) => { if (k === 'zu-clip-left') st.recon++; return realToggle(k, on); };
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();   /* 信号帧：全量段同步对账 → 首次测量（三克隆） */
+  const inst = h.window.lifecycleTest.instances()[0];
+  return { h, geo, now, bar, main, inst, st, t0: now.v };
+}
+
+test('v728 in-card content-only rebuild: the next rAF frame does no visibility read and reads no width; the overflow reconciliation runs once in a post-render task', () => {
+  const { h, geo, now, inst, st } = probeHarness();
+  assert.equal(h.counts.clones, 3, 'harness sanity: first measurement done on the signal frame');
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const base = { rects: geo.reads, hits: h.counts.hits, cw: st.cwReads, recon: st.recon, timers: new Set(h.timers.keys()) };
+  assert.equal(base.recon, 1, 'harness sanity: exactly one reconciliation so far');
+  now.v += 16; inst.render(FRAME_A); h.runFrame();
+  assert.equal(geo.reads, base.rects, 'content-only rebuild: the next rAF frame runs no full geometry pass (zero composer-rect read)');
+  assert.equal(h.counts.hits, base.hits, 'no hit test on a content-only rebuild');
+  assert.equal(st.cwReads, base.cw, 'the rAF frame reads no width: the reconciliation is deferred past the browser rendering of this frame');
+  const posted = [...h.timers.keys()].filter((id) => !base.timers.has(id));
+  assert.equal(posted.length, 1, 'exactly one post-render task is queued by the rAF frame');
+  h.boot();
+  assert.equal(st.recon, base.recon + 1, 'the post-render task reconciles overflow exactly once');
+  assert.ok(st.cwReads > base.cw, 'the reconciliation reads width (after rendering)');
+  const after = { rects: geo.reads, cw: st.cwReads, recon: st.recon };
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  assert.equal(geo.reads, after.rects, 'one content change never triggers a visibility read');
+  assert.equal(st.recon, after.recon, 'one content change = one reconciliation when the probe is not due to re-measure');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 tier probe is need-based: unchanged content never re-measures; a content change within 1s of the last measure is re-measured once when 1s elapses (debt carried on the 250ms grid)', () => {
+  const { h, geo, now, inst, st, t0 } = probeHarness();
+  const c0 = h.counts.clones;
+  assert.equal(c0, 3, 'harness sanity: the first reconciliation measured the three tiers');
+  /* 内容未变：时钟推进 + 静止帧 → 零对账零重测 */
+  now.v += 300; frameAndPost(h);
+  now.v += 260; frameAndPost(h);
+  assert.equal(st.recon, 1, 'unchanged content: no reconciliation while time passes');
+  assert.equal(h.counts.clones, c0, 'unchanged content: no re-measure');
+  /* t0+560+16：条面内容变化（距上次测量 <1s）→ 渲染后对账一次，但不重测 */
+  now.v += 16; inst.render(FRAME_A); frameAndPost(h);
+  assert.equal(st.recon, 2, 'the content change is reconciled once');
+  assert.equal(h.counts.clones, c0, 'no re-measure within 1s of the last one');
+  /* 欠账保留：250ms 网格复核（不重测），满 1s 那一拍重测一次后欠账销清 */
+  now.v += 260; frameAndPost(h);   /* t0+836：仍不足 1s */
+  assert.equal(st.recon, 3, 'debt carried: re-checked on the 250ms grid');
+  assert.equal(h.counts.clones, c0, 'still within 1s: no re-measure');
+  now.v += 260; frameAndPost(h);   /* t0+1096：满 1s */
+  assert.ok(now.v - t0 >= 1000, 'harness sanity: this check lands past 1s');
+  assert.equal(st.recon, 4, 'the re-measure happens on a reconciliation');
+  assert.equal(h.counts.clones, c0 + 3, 'once 1s has elapsed the content change is re-measured exactly once (three clones)');
+  const settled = st.recon;
+  for (let i = 0; i < 8; i++) { now.v += 260; frameAndPost(h); }
+  assert.equal(st.recon, settled, 'after the re-measure the debt is settled: no further reconciliation without a new signal');
+  assert.equal(h.counts.clones, c0 + 3, 'no further re-measure');
+  /* 距上次测量已超过 1s 后的内容变化：当拍即重测，不留欠账 */
+  now.v += 2000; frameAndPost(h);
+  assert.equal(st.recon, settled, 'sanity: time alone reconciles nothing');
+  now.v += 16; inst.render(FRAME_B); frameAndPost(h);
+  assert.equal(h.counts.clones, c0 + 6, 'a content change more than 1s after the last measure re-measures right away');
+  const settled2 = st.recon;
+  /* 紧接着的 RO 尺寸信号（内容未变、距上次测量不足 1s）：对账节流窗内先记欠账，届满对账一次但不重测、不留欠账 */
+  h.fireResize(geo.ta); frameAndPost(h);
+  assert.equal(h.counts.clones, c0 + 6, 'a resize signal right after a measurement does not re-measure');
+  now.v += 260; frameAndPost(h);
+  assert.equal(st.recon, settled2 + 1, 'the resize debt is reconciled once');
+  assert.equal(h.counts.clones, c0 + 6, 'still within 1s: no re-measure for an unchanged bar');
+  for (let i = 0; i < 3; i++) { now.v += 260; frameAndPost(h); }
+  assert.equal(st.recon, settled2 + 1, 'no debt left behind when the bar content did not change');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 tier probe: an overflow appearing in the wide tier re-measures immediately (does not wait for the 1s floor)', () => {
+  const { h, geo, now, bar, st } = probeHarness();
+  /* 放宽到 900 且不溢出：下一拍信号对账用缓存宽度回到宽档（不需要重测） */
+  st.room = 900; st.sw = 900;
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();
+  assert.equal(bar.classes.has('zu-narrow'), false, 'harness sanity: 900px of room goes back to the wide tier');
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const c0 = h.counts.clones;
+  /* 窗格收窄到 450：条面溢出 → 信号帧的对账立即重测并降档，即使距上次测量不足 1s */
+  st.room = 450; st.sw = 500;
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();
+  assert.equal(h.counts.clones, c0 + 3, 'overflow in the wide tier re-measures immediately');
+  assert.equal(bar.classes.has('zu-narrow'), true, 'tier drops to narrow');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 lifecycle: dispose cancels a queued post-render reconciliation; a hidden bar drops the debt without reconciling', () => {
+  const { h, now, inst, st } = probeHarness();
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const recon0 = st.recon, ids = new Set(h.timers.keys());
+  now.v += 16; inst.render(FRAME_A); h.runFrame();
+  const posted = [...h.timers.keys()].filter((id) => !ids.has(id));
+  assert.equal(posted.length, 1, 'harness sanity: one post-render task is queued');
+  inst.dispose();
+  assert.equal(h.timers.has(posted[0]), false, 'dispose cancels the queued post-render task');
+  h.boot();
+  assert.equal(st.recon, recon0, 'a disposed instance never runs the queued reconciliation');
+  h.window.__zusageDispose();
+  assert.equal(h.frames.size, 0, 'disposeOverlay 清空全部帧');
+});
+
+test('v728 lifecycle: a debt that comes due while the bar is hidden schedules no task; a queued task that fires after the document or the bar became hidden reconciles nothing', () => {
+  const { h, geo, now, inst, st, bar } = probeHarness();
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  /* 文档在任务到点前转为隐藏：任务到点不补账 */
+  let recon0 = st.recon;
+  now.v += 16; inst.render(FRAME_A); h.runFrame();
+  h.document.hidden = true;
+  h.boot();
+  assert.equal(st.recon, recon0, 'the deferred task reconciles nothing while the document is hidden');
+  h.document.hidden = false;
+  now.v += 300; frameAndPost(h);
+  assert.equal(st.recon, recon0 + 1, '文档隐藏时到点的任务把欠账重记：切回可见后补上这次对账（内容变化不漏）');
+  for (let i = 0; i < 3; i++) frameAndPost(h);
+  assert.equal(st.recon, recon0 + 1, '补上一次后不再重复');
+  /* 宿主模态迟滞收条（与崩塌守卫用例同款）：条隐藏期间到期的欠账直接销掉，不排任务 */
+  now.v += 300;
+  const dialog = h.document.body.appendChild(new Element('div'));
+  dialog.setAttribute('role', 'dialog');
+  h.dialogs.push(dialog);
+  const mask = h.document.body.appendChild(new Element('div'));
+  mask.style.position = 'fixed'; mask.style.zIndex = '50';
+  mask.rect = { left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 };
+  h.fireBodyMutations();
+  h.runFrame(); now.v += 100; h.runFrame(); now.v += 300; h.runFrame(); now.v += 100; h.runFrame();
+  assert.equal(bar.style.display, 'none', 'harness sanity: 迟滞期满收条');
+  for (let i = 0; i < 5; i++) frameAndPost(h);
+  recon0 = st.recon;
+  const ids = new Set(h.timers.keys());
+  now.v += 16; inst.render({ session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
+  /* 隐藏态的重建走全量段（显隐重判）：仍被盖 → 迟滞重走一遍（hideSince 重新起算，这期间每帧都是全量段）；
+   * 迟滞期满再次收条后 hideSince 回零，其后的无信号帧才把欠账销掉 */
+  now.v += 300; h.runFrame();
+  now.v += 500; h.runFrame();
+  h.runFrame(); h.runFrame();
+  assert.equal([...h.timers.keys()].some((id) => !ids.has(id) && h.timers.get(id).ms === 0 && !h.timers.get(id).interval), false,
+    '条隐藏期间到期的欠账不排渲染后任务');
+  assert.equal(st.recon, recon0, '条隐藏期间不对账');
+  /* 模态关闭复显 → 再排一次任务，任务到点前条又被收起：任务到点什么都不做 */
+  h.dialogs.pop();
+  mask.remove(); dialog.remove();
+  h.fireBodyMutations();
+  now.v += 300; h.runFrame();
+  assert.equal(bar.style.display, 'flex', '模态关闭后复显');
+  for (let i = 0; i < 5; i++) frameAndPost(h);
+  now.v += 300;                                                /* 让对账门到期 */
+  const ids2 = new Set(h.timers.keys());
+  now.v += 16; inst.render(FRAME_A); h.runFrame();             /* 无信号帧：对账门到期 → 排渲染后任务（未执行） */
+  assert.equal([...h.timers.keys()].filter((id) => !ids2.has(id)).length, 1, 'harness sanity: 渲染后任务已排队');
+  const dialog2 = h.document.body.appendChild(new Element('div'));
+  dialog2.setAttribute('role', 'dialog');
+  h.dialogs.push(dialog2);
+  const mask2 = h.document.body.appendChild(new Element('div'));
+  mask2.style.position = 'fixed'; mask2.style.zIndex = '50';
+  mask2.rect = { left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 };
+  h.fireBodyMutations();
+  /* modalOpenCached 的 150ms TTL 先过期、迟滞 400ms 后收条：推进 100 + 300 + 450（只跑 rAF 帧，不跑定时器） */
+  h.runFrame(); now.v += 100; h.runFrame(); now.v += 300; h.runFrame(); now.v += 450; h.runFrame();
+  assert.equal(bar.style.display, 'none', 'harness sanity: 任务到点前条已收起');
+  const reconHidden = st.recon;
+  h.boot();
+  assert.equal(st.recon, reconHidden, '条已隐藏：排队的渲染后任务到点不补账');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 tier probe: a font/justify change or a theme round-trip invalidates the cached widths and re-measures on the next reconciliation, even within 1s', () => {
+  const { h, geo, now, main, st, inst } = probeHarness();
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();      /* 距首次测量 300ms：条面没变 → 不重测 */
+  const c1 = h.counts.clones;
+  assert.equal(c1, 3, 'harness sanity: an unchanged bar is not re-measured within 1s');
+  /* 字体变化：整体宽度漂移，立即重测 */
+  const realGCS = h.sandbox.getComputedStyle;
+  h.sandbox.getComputedStyle = function (el) {
+    var cs = realGCS(el);
+    if (el === main) { cs.font = '15px OtherFont'; cs.fontSize = '15px'; cs.fontFamily = 'OtherFont'; }
+    return cs;
+  };
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();
+  assert.equal(h.counts.clones, c1 + 3, 'a font change re-measures immediately');
+  const c2 = h.counts.clones;
+  /* 主题往返（default → pill → default）：测量值作废，回到默认样式后的首次对账必重测 */
+  h.window.lifecycleTest.setBarTheme('pill'); h.runFrame();
+  h.window.lifecycleTest.setBarTheme('default');
+  now.v += 300; h.fireResize(geo.ta); h.runFrame(); h.boot();
+  assert.ok(h.counts.clones >= c2 + 3, 'a theme round-trip invalidates the cached widths and re-measures');
+  /* 时钟回拨：距上次测量的差为负 → 视为到期，条面重建后当拍即重测、不留欠账 */
+  for (let i = 0; i < 5; i++) frameAndPost(h);
+  now.v -= 5000; h.fireResize(geo.ta); h.runFrame();          /* 回拨后的首次对账：负差按到期处理，重测一次 */
+  const c3 = h.counts.clones;
+  assert.ok(c3 >= c2 + 6, 'harness sanity: 回拨后的首次对账已重测');
+  for (let i = 0; i < 3; i++) frameAndPost(h);
+  const c4 = h.counts.clones, recon4 = st.recon;
+  now.v += 16; inst.render({ session: { sid: 'sid_a' }, last_turn: {}, today: { tokens: 333333, requests: 5 }, context_window: 333333 });
+  now.v += 300; frameAndPost(h);
+  assert.equal(h.counts.clones, c4, '回拨后不足 1s（差为正）的内容变化照常不立即重测');
+  for (let i = 0; i < 3; i++) { now.v += 260; frameAndPost(h); }
+  assert.equal(st.recon > recon4, true, 'harness sanity: 欠账在网格上复核');
+  /* 无信号帧的对账门同样认回拨：欠账到期判定不等到时钟追上 trackOvAt */
+  for (let i = 0; i < 4; i++) { now.v += 260; frameAndPost(h); }   /* 先让上一段欠账销清（满 1s 重测过） */
+  const reconR = st.recon;
+  for (let i = 0; i < 3; i++) frameAndPost(h);
+  assert.equal(st.recon, reconR, 'harness sanity: 上一段欠账已销清');
+  now.v -= 5000;                                                /* 时钟回拨 5 秒：对账门记的时刻落在「未来」 */
+  now.v += 16; inst.render(FRAME_B);
+  h.runFrame(); h.boot();
+  assert.equal(st.recon, reconR + 1, '回拨后的欠账当拍对账（负差一律视为到期），不等时钟追上');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 审查回归：条被盖收起后，条面重建仍驱动显隐重判——盖层撤走（没有结构 / 尺寸信号）后的下一次重建即复显', () => {
+  const { h, geo, now, inst, st, bar } = probeHarness();
+  now.v += 300;
+  /* 深层非 Portal 盖层整体罩住输入框：不改输入框尺寸、不动 body 直属子层、不改对话框计数——崩塌守卫与 RO 都没有信号 */
+  const cover = new Element('div');
+  cover.rect = { top: 0, bottom: 800, left: 0, right: 1000, width: 1000, height: 800 };
+  const realHit = h.document.elementFromPoint;
+  h.document.elementFromPoint = () => cover;
+  h.fireResize(geo.ta); h.runFrame();             /* 信号帧：判被盖，起 400ms 迟滞 */
+  now.v += 100; h.runFrame(); now.v += 300; h.runFrame(); now.v += 100; h.runFrame();
+  assert.equal(bar.style.display, 'none', 'harness sanity: 迟滞期满收条');
+  h.document.elementFromPoint = realHit;          /* 盖层撤走 */
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  assert.equal(bar.style.display, 'none', 'sanity: 没有任何信号时不复显（改动前也如此）');
+  const reads0 = geo.reads;
+  now.v += 300;
+  inst.render(FRAME_B);                          /* 泵推送重建条面：改动前每次重建都走全量几何段，这是事实上的复显心跳 */
+  h.runFrame();
+  assert.ok(geo.reads > reads0, '隐藏态的条面重建走全量几何段（显隐重判）');
+  assert.equal(bar.style.display, 'flex', '盖层已撤 → 复显');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 档位探针：紧凑档下条面真实溢出时立即重测并降档（缓存宽度已偏小，不等 1s 复核）；1px 溢出与窄档持续溢出不触发重测', () => {
+  const { h, geo, now, inst, st, bar, main } = probeHarness();
+  const realAppend = h.sandbox.Element.prototype.appendChild;
+  try {
+  /* 克隆宽度随条面内容宽变化：完整 = w、紧凑 = w−40、窄 = w−60（w 取 main.dataset.w）。探针把条面克隆插进带档位类的外壳，
+   * 外壳 appendChild 时按外壳的档位类给克隆定宽 */
+  h.sandbox.Element.prototype.appendChild = function (el) {
+    if (this !== main && this !== bar && String(this.className).indexOf("zusage-root") >= 0) {   /* 夹具里外壳的档位类在 classList（Set）上，根类名在 className 串里 */
+      const w = Number(main.dataset.w) || 500;
+      const width = this.classList.contains("zu-narrow") ? w - 60 : this.classList.contains("zu-tight") ? w - 40 : w;
+      el.rect = { top: 0, bottom: 30, left: 0, right: width, width: width, height: 30 };
+    }
+    return realAppend.call(this, el);
+  };
+  /* 落到紧凑档：完整 500 放不下（可用 480）、紧凑 460 放得下 */
+  main.dataset.w = "500";
+  h.window.lifecycleTest.setBarTheme('pill'); h.runFrame();
+  h.window.lifecycleTest.setBarTheme('default');
+  now.v += 300; h.fireResize(geo.ta); h.runFrame(); h.boot();
+  assert.equal(bar.classes.has('zu-tight'), true, 'harness sanity: 进入紧凑档');
+  assert.equal(bar.classes.has('zu-narrow'), false, 'harness sanity: 未到窄档');
+  /* 1px 溢出（亚像素舍入量级）不算放不下：条面重建后的这次对账不重测 */
+  st.sw = 481;
+  const recon0 = st.recon, c0 = h.counts.clones;
+  now.v += 300; inst.render(FRAME_A); h.runFrame(); h.boot();
+  assert.equal(st.recon, recon0 + 1, 'harness sanity: 条面重建后的对账发生了');
+  assert.equal(h.counts.clones, c0, '1px 溢出不触发重测（否则每 250ms 插一次克隆）');
+  /* 距上次测量 600ms：条面内容变宽（完整 560 / 紧凑 520 / 窄 500），紧凑档真实溢出 */
+  main.dataset.w = "560"; st.sw = 520;
+  const c1 = h.counts.clones;
+  now.v += 300; inst.render(FRAME_B); h.runFrame(); h.boot();
+  assert.equal(h.counts.clones, c1 + 3, '紧凑档下的真实溢出立即触发重测（不等 1s 复核）');
+  assert.equal(bar.classes.has('zu-narrow'), true, '重测后当拍降到窄档');
+  /* 窄档下的持续溢出是常态（由折叠段接管）：其后的条面重建只对账、不重测 */
+  const c2 = h.counts.clones, recon1 = st.recon;
+  now.v += 300; inst.render(FRAME_A); h.runFrame(); h.boot();
+  assert.equal(st.recon, recon1 + 1, 'harness sanity: 对账发生了');
+  assert.equal(h.counts.clones, c2, '窄档下的持续溢出不触发重测');
+  assertTrackClean(h);
+  } finally {
+    h.sandbox.Element.prototype.appendChild = realAppend;   /* 原型补丁随用例还原，不漏给后面的用例 */
+    h.window.__zusageDispose();
+  }
+});
+
+test('v728 审查回归：渲染后任务到点前已有信号帧做过全量对账——到点任务作废，不重复读几何', () => {
+  const { h, geo, now, inst, st } = probeHarness();
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const base = { rects: geo.reads, cw: st.cwReads, recon: st.recon, timers: new Set(h.timers.keys()) };
+  assert.equal(base.recon, 1, 'harness sanity: exactly one reconciliation so far');
+  now.v += 16; inst.render(FRAME_A); h.runFrame();       /* 条面内容重建 → 轻量帧把对账排到渲染之后 */
+  const posted = [...h.timers.keys()].filter((id) => !base.timers.has(id));
+  assert.equal(posted.length, 1, 'harness sanity: 排了一个渲染后任务');
+  now.v += 16; h.fireResize(geo.ta); h.runFrame();        /* 任务到点前来了信号帧：全量段顺带把溢出对过账 */
+  assert.equal(st.recon, base.recon + 1, '信号帧的全量段对账一次');
+  const mid = { rects: geo.reads, cw: st.cwReads, recon: st.recon };
+  h.boot();                                                /* 渲染后任务到点 */
+  assert.equal(st.recon, mid.recon, '到点任务发现已被对过账：作废（不重复对账）');
+  assert.equal(st.cwReads, mid.cw, '不重复读宽');
+  assert.equal(geo.reads, mid.rects, '不重复读几何');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 审查回归：没有信号帧插队时渲染后任务照常对账（作废判定只认「排程后对账时刻变了」）', () => {
+  const { h, geo, now, inst, st } = probeHarness();
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const base = { cw: st.cwReads, recon: st.recon };
+  assert.equal(base.recon, 1, 'harness sanity');
+  now.v += 16; inst.render(FRAME_A); h.runFrame();
+  h.boot();
+  assert.equal(st.recon, base.recon + 1, '渲染后任务对账一次');
+  assert.ok(st.cwReads > base.cw, '读了宽');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 审查回归：在途的渲染后任务作废后，其后新记的欠账不丢——下一帧重新排任务补上（恰一次）', () => {
+  const { h, geo, now, inst, st } = probeHarness();
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const base = { recon: st.recon, timers: new Set(h.timers.keys()) };
+  assert.equal(base.recon, 1, 'harness sanity: exactly one reconciliation so far');
+  now.v += 16; inst.render(FRAME_A); h.runFrame();       /* 条面重建 → 排渲染后任务（任务未到点） */
+  assert.equal([...h.timers.keys()].filter((id) => !base.timers.has(id)).length, 1, 'harness sanity: 排了一个任务');
+  now.v += 300; h.fireResize(geo.ta); h.runFrame();       /* 任务到点前来了信号帧：全量段对账一次（任务到点后将作废） */
+  assert.equal(st.recon, base.recon + 1, '信号帧的全量段对账一次');
+  const p1 = { cw: st.cwReads };
+  now.v += 16; inst.render(FRAME_B); h.runFrame();        /* 新欠账：距上次对账仅 16ms，不到期 */
+  now.v += 1000; h.runFrame();                            /* 时钟推进 1000ms（任务仍未到点）：欠账到期；距上次测量满 1s，补账那一趟会重测探针、不再留低频复核欠账 */
+  assert.equal(st.cwReads, p1.cw, 'rAF 帧内不读宽');
+  h.boot();                                               /* 在途任务到点：发现已被对过账 → 作废 */
+  assert.equal(st.recon, base.recon + 1, '在途任务作废（不重复对账）');
+  const p2 = { cw: st.cwReads };
+  now.v += 16; h.runFrame();                              /* 欠账还在：下一帧重新排任务 */
+  assert.equal(st.cwReads, p2.cw, 'rAF 帧内仍不读宽');
+  h.boot();
+  assert.equal(st.recon, base.recon + 2, '新欠账由重新排的任务补上（恰一次）');
+  for (let i = 0; i < 6; i++) frameAndPost(h);
+  assert.equal(st.recon, base.recon + 2, '补上之后不再重复');
+  now.v += 300; frameAndPost(h);                            /* 再过 300ms：欠账已随对账销掉，无信号帧不再对账 */
+  assert.equal(st.recon, base.recon + 2, '补账后 300ms 的无信号帧不再对账（在途期间的那笔欠账已随补账销掉，探针也在那一趟重测过）');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('v728 审查回归：任务排程后、到点前新记的欠账由这一趟对账一并覆盖——对账后不再因它多跑一趟', () => {
+  const { h, geo, now, inst, st } = probeHarness();
+  now.v += 300; frameAndPost(h);
+  for (let i = 0; i < 10; i++) frameAndPost(h);
+  const base = { recon: st.recon };
+  assert.equal(base.recon, 1, 'harness sanity: exactly one reconciliation so far');
+  now.v += 1100;                                              /* 距上次测量满 1s：这一趟对账会重测探针，不留低频复核欠账 */
+  now.v += 16; inst.render(FRAME_A); h.runFrame();            /* 条面重建 → 排渲染后任务（任务未到点） */
+  inst.render(FRAME_B);                                       /* 到点前又一次重建：再记一笔欠账（没有 rAF 帧插在中间） */
+  h.boot();                                                   /* 任务到点：这一趟对账把两笔欠账一并覆盖 */
+  assert.equal(st.recon, base.recon + 1, '对账恰一次');
+  now.v += 300; frameAndPost(h);                              /* 再过 300ms：欠账已随对账销掉，无信号帧不再对账 */
+  assert.equal(st.recon, base.recon + 1, '被覆盖的欠账不再触发多跑一趟');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
 });

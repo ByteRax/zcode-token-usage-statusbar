@@ -910,7 +910,7 @@ test('⑦ rate-line toggle off detaches the bridge and withdraws live segment an
   assert.equal(h.deterministic().length, 1);
   const live = instanceOf(h).liveEl();
   assert.equal(live.textContent, '250.0t/s');
-  h.window.__zusagePluginUpdate({ rateLine: false });   // ⚙ 面板关闭逐问速率行
+  h.window.__zusagePluginUpdate({ rateLine: false, suggestEnabled: false });   // ⚙ 面板关闭逐问速率行（建议功能同关：本用例验「桥撤下后零订阅」）
   h.runTimers(100);                                    // 下一轮检测（0.1s 心跳）：detach
   h.runTimers(500);                                    // 扫描撤下自插历史行
   assert.equal(store.subscribers(), 0);
@@ -918,6 +918,21 @@ test('⑦ rate-line toggle off detaches the bridge and withdraws live segment an
   // v72：桥撤下且本测试无 DB 兜底数据（last.tps 恒为 0）时，合并后的 chip 整条移除，不留空壳
   assert.equal(instanceOf(h).liveEl(), null);
   assert.equal(h.deterministic().length, 0);            // 自插的历史行撤下（模型历史行不在此测）
+});
+
+test('⑦b 建议功能开启时，关闭速率行后建议模块自绑一条订阅，桥仍然撤下', () => {
+  const h = harness();
+  const store = driveStreaming(h);
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdef')]));
+  h.runTimers(500);
+  h.window.__zusagePluginUpdate({ rateLine: false });   // 只关速率行，建议功能保持开启
+  h.runTimers(100);
+  h.runTimers(500);
+  assert.equal(instanceOf(h).statsFor('pt1'), null, '速度桥仍然撤下');
+  assert.equal(store.subscribers(), 1, '剩下的一条是建议模块的独立生命周期订阅');
+  h.window.__zusagePluginUpdate({ suggestEnabled: false });   // 关掉建议功能 → 订阅归零
+  h.runTimers(100);
+  assert.equal(store.subscribers(), 0, '关闭态零订阅');
 });
 
 test('⑧ c2t calibration uses the previous completed turn\'s real ratio for the next live estimate', () => {
@@ -1533,7 +1548,7 @@ test('⑬ running phases keep distinct generating, thinking and tool icons after
   const h = harness();
   const store = driveStreaming(h);   // 正文流式：运行期=动效脑
   const inst = instanceOf(h);
-  assert.equal(inst.liveIconKind(), 'generate');
+  assert.equal(inst.liveIconKind(), 'bolt', 'v713：图标值域与 zuSpeedIconKind 同源（正文流估算=闪电）');
   // 思考开始：本轮最后一个活动行变为 reasoning（思考文本流式输出，正文行仍在窗口内）
   h.clock.now = 2000;
   store.set(snap(3, [header('running'), text('abcdef'),
@@ -1541,16 +1556,16 @@ test('⑬ running phases keep distinct generating, thinking and tool icons after
   assert.equal(inst.statsFor('pt1').phase, 'thinking');
   assert.equal(inst.liveIconKind(), 'think');   // 相位切换触发整条重渲染：动效脑保持
   assert.match(inst.liveEl().textContent, /^\d+(\.\d+)?t\/s$/);   // 思考文本也在流式：估算速度照常（v326 两 item 拼接无空格）
-  // 工具执行期同样保持动效脑（v77.1：运行期一律脑图标）
+  // 工具执行期：普通工具=扳手（v713 值域随 zuSpeedIconKind）
   store.set(snap(4, [header('running'), text('abcdef'),
     { rowId: 6, turnId: 't1', productTurnId: 'pt1', kind: 'toolCall', toolName: 'Read', inputText: '', status: 'running', startedAt: Date.now() }]));
-  assert.equal(inst.liveIconKind(), 'tool');
+  assert.equal(inst.liveIconKind(), 'wrench');
   assert.match(inst.liveEl().textContent, /^读取\d/);   // v151 计时去中点 + v152 读取中（用户规格）
   // 思考结束回正文流式（reasoning 移出窗口，正文行继续增长）：仍为动效脑
   h.clock.now = 3000;
   store.set(snap(5, [header('running'), text('abcdefghij')]));
   assert.equal(inst.statsFor('pt1').phase, 'writing');
-  assert.equal(inst.liveIconKind(), 'generate');
+  assert.equal(inst.liveIconKind(), 'bolt');
   // 轮次完成：无相位，图标回落到 bolt（真实 tok/s 档位视图）
   store.set(snap(6, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdefghij')]));
   assert.equal(inst.liveIconKind(), 'bolt');

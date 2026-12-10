@@ -357,7 +357,7 @@ test('v683 同相位下并行子代理个数变化必须整格重写换角标（
     zuBarSpeedView: () => views[Math.min(vi, views.length - 1)],
     zuSpeedFaceHtml: (v) => '<face' + v.activeCount + '></face>',
     zuSpeedCellSync: () => {},
-    zuSpeedIconHtml: (phase, cnt) => { calls.icon.push([phase, cnt]); return '<i data-cnt="' + cnt + '"></i>'; },
+    zuSpeedIconHtml: (v) => { calls.icon.push(v.activeCount); return '<i data-cnt="' + v.activeCount + '"></i>'; },   // v713：出口收整个视图
     buildLiveTip: () => 'TIP', drawTip: () => {}, syncTpsChip: () => {},
     liveKindCur: 'live', livePhaseCur: 'tool',   // 已显示工具相位（个数未进签名的旧代口径留下的值）
     liveStatsCur: null, liveTextCur: '', liveIconCur: '',
@@ -366,10 +366,10 @@ test('v683 同相位下并行子代理个数变化必须整格重写换角标（
   };
   vm.runInNewContext(helpers + '\n' + getNamedSlice('updateLive') + '\nupdateLive;', sandbox)();
 
-  sandbox.updateLive();   // 第 1 拍：count=2，签名 tool#2 ≠ tool → 整格重写，角标 2
-  assert.deepEqual(calls.icon, [['tool', 2]], '个数首次进签名：整格重写带角标 2');
+  sandbox.updateLive();   // 第 1 拍：签名 bots#2 ≠ tool → 整格重写（v713 图标类型进签名）
+  assert.deepEqual(calls.icon, [2], '个数首次进签名：整格重写带数量 2');
   vi = 1;
-  sandbox.updateLive();   // 第 2 拍：同相位 count 2→3，签名 tool#3 ≠ tool#2 → 必须再次整格重写
-  assert.deepEqual(calls.icon, [['tool', 2], ['tool', 3]], '同相位个数增减必须重写图标换角标');
+  sandbox.updateLive();   // 第 2 拍：同相位 count 2→3，签名 bots#3 ≠ bots#2 → 必须再次整格重写
+  assert.deepEqual(calls.icon, [2, 3], '同相位个数增减必须重写图标换数量');
   assert.ok(String(cell.innerHTML).indexOf('data-cnt="3"') >= 0, '格面图标已是新个数');
 });

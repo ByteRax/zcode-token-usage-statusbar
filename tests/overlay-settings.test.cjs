@@ -497,16 +497,15 @@ test('promptEnhance keeps secondary controls disabled and blocks draft input whi
 
 test('panel click delegate blocks locked update and enhance actions even when nested inside a label', () => {
   /* v545 审查修复（MAJOR-3 / M9）：真实 panel click 委托在未解锁态拦住整个 update/enhance-provider 分区，
-   * 不放宽 ",label" 例外，防止包在 label 内的按钮触发 epTestStart/enhanceCtxManageOpen/update 请求。 */
+   * 不放宽 ",label" 例外，防止包在 label 内的按钮触发 epTestStart/update 请求。 */
   const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click",');
-  let clickHandler = null, testStarts = 0, ctxManageOpens = 0;
+  let clickHandler = null, testStarts = 0;
   const requests = [];
   let enabledSet = new Set();
   const context = {
     supportsFeature: () => true,
     zuFeatureEnabled: id => enabledSet.has(id),
     epTestStart: () => { testStarts++; },
-    enhanceCtxManageOpen: () => { ctxManageOpens++; },
     pluginRequest: (a) => { requests.push(a); return 'req'; },
     panel: { addEventListener: (ev, fn) => { if (ev === 'click') clickHandler = fn; }, querySelector: () => null, querySelectorAll: () => [] },
     L: zh => zh, state: {}, stale: () => false,
@@ -520,25 +519,17 @@ test('panel click delegate blocks locked update and enhance actions even when ne
       return null;
     },
   };
-  const labelWrappedCtxBtn = {
-    disabled: false,
-    closest: sel => (sel === '[data-sec="enhance-provider"]' || sel === '.zu-ec-grant-manage' || sel.includes('label')) ? labelWrappedCtxBtn : null,
-  };
   const labelWrappedUpdateBtn = {
     dataset: { update: 'check' },
     closest: sel => (sel === '[data-update]' || sel === '.zu-settings-section[data-sec="update"]' || sel.includes('label')) ? labelWrappedUpdateBtn : null,
   };
   clickHandler({ target: labelWrappedTestBtn });
-  clickHandler({ target: labelWrappedCtxBtn });
   clickHandler({ target: labelWrappedUpdateBtn });
   assert.equal(testStarts, 0, 'locked enhance test button inside label is blocked');
-  assert.equal(ctxManageOpens, 0, 'locked context manage button inside label is blocked');
   assert.equal(requests.length, 0, 'locked update action inside label is blocked');
   enabledSet = new Set(['promptEnhance', 'pluginUpdates']);
   clickHandler({ target: labelWrappedTestBtn });
-  clickHandler({ target: labelWrappedCtxBtn });
   assert.equal(testStarts, 1, 'unlocked enhance test button runs');
-  assert.equal(ctxManageOpens, 1, 'unlocked context manage button runs');
 });
 
 test('systemStatus feature gate blocks non-mobile resmon/sysmon actions and account-hub hides on mobile', () => {
@@ -1435,9 +1426,9 @@ test('mobile platform gate closes the relay switch, persists the local off value
     assert.equal(h.context.state.mobileRelayEnabled, false, 'boot normalization closes the in-memory switch');
     assert.equal(h.context.state.mobileRelayPending, null);
     assert.equal(h.store.get('zusage3.featureEnabled.manageRelayPush'), '0', 'the local off value is persisted');
-    assert.deepEqual([...h.store.keys()].sort(), [
+    assert.deepEqual([...h.store.keys()].filter(k => k.indexOf('zusage3.instHB.') !== 0).sort(), [
       'zusage3.featureEnabled.autoCompactThreshold', 'zusage3.featureEnabled.manageRelayPush', 'zusage3.featureEnabled.openProjectFolder', 'zusage3.featureEnabled.planQuota', 'zusage3.featureEnabled.pluginUpdates', 'zusage3.featureEnabled.promptEnhance', 'zusage3.featureEnabled.turnStatsLine', 'zusage3.ctxBkd', 'zusage3.ctxCpt', 'zusage3.ctxEnh', 'zusage3.show',
-    ].sort(), 'only the migrated local feature-off preferences are written (nativeContext/compactAction keep their own keys)');
+    ].sort(), 'only the migrated local feature-off preferences are written (nativeContext/compactAction keep their own keys; v750 世界存活心跳键带随机盐另行登记，不入这份清单)');
     const p = h.panel();
     assert.doesNotMatch(p.el.innerHTML, /zu-mobile-relay/, 'the management row is not rendered');
     p.toggle(true);

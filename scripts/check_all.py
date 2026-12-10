@@ -90,6 +90,8 @@ POLL_INTERVAL = 0.02         # 预检阶段的完成轮询间隔（秒）：与�
 WATCH_DEFAULT_MB = 2048      # 单个进程常驻内存上限：单个测试进程正常在几百 MB 以内，失控的测试以 GB/秒计地涨
 QUICK_MAX_PARALLEL = 2       # 预检同一阶段内有界并发的上限（步骤都已证明只读且互不依赖）
 DEFAULT_RUN_TIMEOUT_S = 1200.0   # 普通检查的整体 monotonic 超时（20 分钟；0 表示显式不限）
+DEFAULT_NODE_STEP_TIMEOUT_S = 300.0   # 一次 Node 运行器步骤的最长执行时间；整体时限仍独立生效
+DEFAULT_NODE_BATCH_TIMEOUT_S = 900.0  # 单个 Node 运行器可装下数百个文件，整批另留 15 分钟上限
 DEFAULT_LOCK_TIMEOUT_S = 600.0   # 跨 worktree 重型检查互斥锁的等待上限（10 分钟；0 表示占用即阻塞）
 NODE_CMDLINE_SOFT_LIMIT = 20000  # Node 测试文件清单超过这个命令行长度就受控分批（Windows CreateProcess 上限 32767）
 REUSE_TTL_S = 1800.0          # 全量通过结果的可复用时限（30 分钟）：本机环境变化不会让记录失效，靠时限兜底
@@ -478,7 +480,7 @@ def order_node_files_lpt(rel_files):
 
 
 def test_commands(node, node_files=None, python_files=None, jobs=None, concurrency_flag=True, lpt=False,
-                  python_jobs=1, timings=None, junit_path=None):
+                  python_jobs=1, timings=None, junit_path=None, node_file_timeout=0):
     """实际执行用的测试命令，每个元素是 (类别, 名字, 命令, 步骤 id)。
 
     node_files / python_files 缺省为全量（兼容旧调用）。选测时只传选中的文件（仓库相对路径），
@@ -499,6 +501,8 @@ def test_commands(node, node_files=None, python_files=None, jobs=None, concurren
     if batches:
         if not per_file:
             cmd = [node, "--test", "--test-reporter=tap"]
+            if node_file_timeout:
+                cmd.append(f"--test-timeout={node_file_timeout * 1000:g}")
             if jobs is not None:
                 cmd.insert(2, f"--test-concurrency={jobs}")
             if junit_path is not None:
@@ -508,8 +512,10 @@ def test_commands(node, node_files=None, python_files=None, jobs=None, concurren
             steps.append(("测试", "node --test", cmd + batches[0], "node-test"))
         else:
             for index, name in enumerate(name for batch in batches for name in batch):
-                steps.append(("测试", f"node --test {name}", [node, "--test", "--test-reporter=tap", name],
-                              f"node-test-{index + 1:03d}"))
+                cmd = [node, "--test", "--test-reporter=tap"]
+                if node_file_timeout:
+                    cmd.append(f"--test-timeout={node_file_timeout * 1000:g}")
+                steps.append(("测试", f"node --test {name}", cmd + [name], f"node-test-{index + 1:03d}"))
     python_stems = []
     if python_files is None:
         steps.append(("测试", "python -m unittest",
@@ -1240,7 +1246,8 @@ def run_guarded(cmd, mem_mb, timeout, popen=subprocess.Popen):
     return proc.returncode
 
 
-def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0, stop_on_fail=True):
+def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0, stop_on_fail=True,
+               step_timeouts=None, halt_on_step_timeout=True):
     """按 steps 顺序启动子进程，最多同时 limit 个，其余排队；输出落日志文件，看门狗盯着每棵进程树。
     返回与 steps 等长的列表，每项是一条记录或 None（没轮到启动）。记录字段：
     name / stem / code / log / seconds / began（相对阶段开始的启动偏移）/ reason / peak / agg / note / output。
@@ -1254,6 +1261,7 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
     running = []
     records = [None] * len(steps)
     jobs, stopped_all, peak, agg_peak = {}, {}, {}, {}
+    step_deadlines = {}
     next_sample = 0.0
     halt = False
     try:
@@ -1279,7 +1287,11 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
                     raise
                 if job is not None:
                     jobs[proc] = job
-                running.append((index, name, stem, proc, handle, log, note, _monotonic()))
+                started = _monotonic()
+                running.append((index, name, stem, proc, handle, log, note, started))
+                timeout = (step_timeouts or {}).get(index)
+                if timeout:
+                    step_deadlines[proc] = (started + timeout, timeout)
             if not running:
                 break
             _sleep(poll)
@@ -1290,11 +1302,20 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
                 stopped, fattest = watch_once([entry[3] for entry in running], mem_mb, deadline, jobs=jobs,
                                               agg_out=agg_now, sleep=False)
                 next_sample = now + WATCH_INTERVAL
-                stopped_all.update(stopped)
                 for proc, mega in fattest.items():
                     peak[proc] = max(peak.get(proc, 0), mega)
                 for proc, agg in agg_now.items():
                     agg_peak[proc] = max(agg_peak.get(proc, 0), agg)
+            for entry in running:
+                proc = entry[3]
+                limit_info = step_deadlines.get(proc)
+                if proc not in stopped and limit_info and now > limit_info[0]:
+                    job = jobs.get(proc)
+                    if job is not None:
+                        job.terminate_and_close()
+                    kill_tree(proc, ps_table())
+                    stopped[proc] = f"超过单步时限 {limit_info[1]:g} 秒"
+            stopped_all.update(stopped)
             # 先收尸再读退出码：真实进程被整树终止后，要 wait() 一下 returncode 才不是 None
             for proc in stopped:
                 try:
@@ -1314,7 +1335,7 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
                 records[index] = {"name": name, "stem": item_stem, "code": proc.returncode, "log": log,
                                   "seconds": _monotonic() - started, "began": started - began, "reason": reason,
                                   "peak": peak.get(proc), "agg": agg_peak.get(proc), "note": note, "output": None}
-                if reason == "超过时限" or (stop_on_fail and proc.returncode != 0):
+                if reason == "超过时限" or (halt_on_step_timeout and reason and reason.startswith("超过单步时限 ")) or (stop_on_fail and proc.returncode != 0):
                     halt = True
             running = alive
     except BaseException:
@@ -1404,6 +1425,10 @@ def _parse(argv):
                         help="只配合 --guard：命令超过这么多秒即整树终止（0 表示不限），默认不限")
     parser.add_argument("--run-timeout", type=_non_negative_float, default=DEFAULT_RUN_TIMEOUT_S,
                         help="普通检查的整体超时秒数，monotonic 计时，不含等锁（默认 1200；0 表示不限）")
+    parser.add_argument("--test-file-timeout", type=_non_negative_float, default=DEFAULT_NODE_STEP_TIMEOUT_S,
+                        help="单个 Node 测试步骤的超时秒数（默认 300；0 表示不限）")
+    parser.add_argument("--node-batch-timeout", type=_non_negative_float, default=DEFAULT_NODE_BATCH_TIMEOUT_S,
+                        help="单个 Node 运行器整批的超时秒数（默认 900；0 表示不限）")
     parser.add_argument("--lock-timeout", type=_non_negative_float, default=DEFAULT_LOCK_TIMEOUT_S,
                         help="完整/选测检查等待跨 worktree 互斥锁的上限秒数（默认 600；0 表示占用即阻塞）")
     parser.add_argument("--clear-fast-gate-breaker", action="store_true",
@@ -2606,6 +2631,8 @@ def main(argv=None, popen=subprocess.Popen):
         "locale": locale.getpreferredencoding(False),
         "timezone": time.strftime("%z"),
         "run_timeout_seconds": args.run_timeout,
+        "test_file_timeout_seconds": args.test_file_timeout,
+        "node_batch_timeout_seconds": args.node_batch_timeout,
         "fingerprint_pre": None,
         "fingerprint_post": None,
         "total_seconds": 0.0,
@@ -3109,7 +3136,8 @@ def main(argv=None, popen=subprocess.Popen):
             junit_path = work_dir / "node-junit.xml" if _probe_junit(args.node, work_dir) else None
         steps = test_commands(args.node, node_files, python_files, budget["jobs"],
                               concurrency_flag=supports_flag, lpt=True, python_jobs=py_budget["jobs"],
-                              timings=load_timings(), junit_path=junit_path)
+                              timings=load_timings(), junit_path=junit_path,
+                              node_file_timeout=args.test_file_timeout)
         node_steps = [step for step in steps if not step[3].startswith("python-test")]
         py_steps = [step for step in steps if step[3].startswith("python-test")]
         # 单个 node 运行器时两套并行启动；逐文件受控执行时总量守在安全并发内（Python 各片各占一个名额）
@@ -3144,7 +3172,13 @@ def main(argv=None, popen=subprocess.Popen):
                 _EXTRA_CHILD_ENV["ZUSAGE_PY_PROFILE_OUT"] = str(
                     work_dir / ("python-profile.json" if len(py_steps) == 1 else "python-profile-{pid}.json"))
             try:
-                records = _run_stage(steps, limit, popen, work_dir, args.mem_mb, deadline, stop_on_fail=False)
+                step_timeouts = {index: args.test_file_timeout for index, step in enumerate(steps)
+                                 if step in node_steps and args.test_file_timeout}
+                if single_runner and args.node_batch_timeout:
+                    step_timeouts.update({index: args.node_batch_timeout for index, step in enumerate(steps)
+                                          if step in node_steps})
+                records = _run_stage(steps, limit, popen, work_dir, args.mem_mb, deadline, stop_on_fail=False,
+                                     step_timeouts=step_timeouts, halt_on_step_timeout=False)
             finally:
                 _EXTRA_CHILD_ENV.pop("ZUSAGE_PY_PROFILE_OUT", None)
             all_records.extend(record for record in records if record is not None)
@@ -3181,6 +3215,11 @@ def main(argv=None, popen=subprocess.Popen):
                 where = label if single else f"{label} [{part['stem']}]"
                 if part["reason"]:
                     print(f"[失败] {where}：{part['reason']}，已整树终止——疑似失控测试，本次没跑完，下面的计数不可信")
+                    if is_node and "单步时限" in part["reason"]:
+                        candidates = [arg for step in node_steps if step[3] == part["stem"]
+                                      for arg in step[2] if arg.startswith("tests/") and arg.endswith(".test.cjs")]
+                        if candidates:
+                            print(f"    超时步骤候选文件（未完成的报告器不能进一步定位）：{'、'.join(candidates)}")
                 if item["bad"] == 0 and not item["ok"]:
                     head = ("测试进程以非零退出，但没有解析到失败用例。" if item["why"] == "nonzero-exit"
                             else f"没有可信的测试汇总（{item['why']}），不能判为通过。")

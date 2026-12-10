@@ -121,7 +121,7 @@
     if (sort) filtersOut.sort = sort;
     if (ZU_UD_LIMITS.indexOf(limit) < 0) return null;
     if (cursor != null && (typeof cursor !== "string" || cursor.length > 256)) return null;
-    return {
+    var out = {
       v: 1,
       action: "usage-detail-" + view,
       requestId: "zusage-" + gen + "-" + seq,
@@ -131,6 +131,11 @@
       limit: limit,
       cursor: cursor == null ? null : cursor
     };
+    /* 3.2（Issue #862）：session/turn 范围请求带统一口径标记（内部能力标记，不是
+     * 用户开关）。旧 CJS 白名单先丢弃 → 旧 Python 收不到=legacy 范围；旧 Python +
+     * 新 CJS 组合会收到 bad_request（过渡期重试提示），不静默混口径。 */
+    if (scopeNorm.kind === "session" || scopeNorm.kind === "turn") out.ua = true;
+    return out;
   }
   /* 回包信封校验（usage-detail-query.md §6/§7 + 修订 v2）：结构不符一律 {ok:false, reason:"bad_output"}；
    * requestId 绑定 seq；gen 在场时升级为 "zusage-<gen>-<seq>" 全等匹配（A09-F5：热重载换代后旧代际

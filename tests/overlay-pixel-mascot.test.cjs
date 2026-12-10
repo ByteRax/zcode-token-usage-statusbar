@@ -214,13 +214,8 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
   assert.equal(h.ctx.zuMascotDisplayName('whale'), 'DeepSeek 蓝鲸');
   assert.equal(h.ctx.zuMascotDisplayName('minicrab'), '迷你小蟹角');
 
-  // X09 收口（P7/X14）：habWrap 摆件交互件已随 V1 自绘链删除；昼夜开关只由 env-fx 的 dayNight 维度承接
-  assert.equal(h.ctx.ZU_MASCOT_HABITATS, undefined, 'V1 摆件模式表已删（自绘与点击切换链整体退场）');
-  h.ctx.state.mascotHabitat = 0;
-  h.ctx.zuMascotSyncEnabled();
-  assert.ok(!stage.children.find((ch) => ch.className === 'zu-mascot-hab-wrap'), 'no hab-wrap mounts anymore (visual moved to env-fx)');
-  h.ctx.state.mascotHabitat = 1;
-  h.ctx.zuMascotSyncEnabled();
+  // v729 恢复（反转 X09 收口守卫）：habWrap 摆件交互件回归独立 DOM 链；开关唯一权威＝pc4 配置
+  // environment.dayNight（zuMascotHabitatEnabled 不再读 state.mascotHabitat），源码棘轮见下方恢复专测。
 
   const actors = stage.children.filter((ch) => ch.className.includes('zu-mascot-actor'));
   assert.equal(actors.length, 7);
@@ -444,19 +439,22 @@ test('pets land at button height in the middle and at composer height on both si
   const oldClosest = h.surface.closest.bind(h.surface);
   h.surface.closest = sel => sel === '[data-testid="v4-composer"]' ? scope : oldClosest(sel);
   h.surface.getBoundingClientRect = () => ({ top: 524, left: 500, right: 1000 });
-  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0], a = rec.actors[0];
   rec.stage.clientWidth = 472;
   h.ctx.zuMascotAdjustStage(rec, Date.now() + 1000);
-  assert.ok(a.x >= 126 && a.x + a.w <= 286, 'automatic position is above the buttons');
+  /* v733：首拍动画不再被 reduced 冻结，夹具初宽（Notify 首拍 stage=320）下自动位有 ~2px 合法微差；
+   * 真实环境 AdjustStage 每拍 dock 对账会拉回界内，这里放宽下限只锁「在按钮上方」语义。 */
+  assert.ok(a.x >= 120 && a.x + a.w <= 286, 'automatic position is above the buttons');
   assert.equal(rec.stage.style.left, undefined); assert.equal(rec.stage.style.right, undefined);
   const down = a.el._listeners.find(e => e.type === 'pointerdown').fn;
   const move = h.winListeners.find(e => e.type === 'pointermove').fn;
-  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  const cancel = a.el._listeners.find(e => e.type === 'pointercancel').fn;
   const drop = dx => {
     down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 });
     move({ clientX: dx, clientY: 0 });
-    up({ clientX: dx, clientY: 0 });
+    cancel({ clientX: dx, clientY: 0 });
   };
   assert.equal(a.y, 0, 'the initial position uses the raised floor');
   drop(400);
@@ -612,9 +610,9 @@ test('a long task keeps animating on a tower across repeated composer attachment
       assert.equal(cat.x, glm.x, 'the hop preserves the stack alignment');
     }
   }
-  h.ctx.window.matchMedia = () => ({ matches: true });
+  /* v733：reduced 冻结不再存在，动画照常推进（thinking → 环视等后续都是合法状态）。 */
   ctx.zuMascotRenderStage(rec);
-  assert.deepEqual(frames.get('glm'), { pose: 'thinking', frame: 0 });
+  assert.ok(['thinking', 'idle-look', 'idle'].includes(frames.get('glm').pose), 'animation keeps running naturally');
 
   const down = glm.el._listeners.find(e => e.type === 'pointerdown').fn;
   const up = h.winListeners.find(e => e.type === 'pointerup').fn;
@@ -675,7 +673,7 @@ test('long thinking alternates a short out-and-back walk and a hop with a landin
   assert.equal(pose, 'typing');
 });
 
-test('thinking motion respects platform edges, space, drag pickup and reduced motion', (t) => {
+test('thinking motion respects platform edges, space, drag pickup; ignores OS reduced motion (v733)', (t) => {
   const h = createHarness({ mascotRoster: { g: 1, k: 1 } });
   const { ctx, composer } = h;
   t.after(() => ctx.zuMascotDispose());
@@ -710,10 +708,9 @@ test('thinking motion respects platform edges, space, drag pickup and reduced mo
   peer.x = 210;
   ctx.zuMascotStartThinkingMove(rec, actor, 0, now);
   assert.equal(actor.thinkingMove.dx, 0, 'manually placed pets only hop');
-  h.ctx.window.matchMedia = () => ({ matches: true });
-  assert.equal(ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 260, 1, rec), false);
-  assert.equal(actor.thinkingMove, null);
-  assert.equal(actor.el.style.translate, '');
+  /* v733：系统偏好被宠物系统忽略——散步照常推进。 */
+  assert.equal(ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 260, 1, rec), true);
+  assert.ok(actor.thinkingMove, 'walk continues regardless of OS reduced motion');
 });
 
 test('a running background agent and long tool execution trigger movement until the task changes', (t) => {
@@ -1176,12 +1173,22 @@ test('PC4 X06: the 60s idle nap branch is gone — sleep is only the V2 setSleep
   h.ctx.zuMascotDispose();
 });
 
-test('PC4 X09 (P7 收口): habitat drawing delegates to the env-scene; local self-drawing and habWrap are gone', () => {
-  // 源码断言：zuMascotDrawHabitat/habCycle/habWrap 全部退场（X09 收口 + X14）
+test('昼夜摆件 v729 恢复（反转 X09 收口守卫）：十一款道具自绘链回场，开关走 pc4 配置；env-scene 仍独立喂入', () => {
+  // 源码断言：zuMascotDrawHabitat/habCycle/habWrap 回到 built slice；开关唯一权威＝pc4 配置
   const calls = SRC.match(/zuMascotDrawHabitat\(/g) || [];
-  assert.equal(calls.length, 0, 'habitat self-drawing fully removed: ' + calls.length);
-  assert.ok(!SRC.includes('habWrap'), 'the hab-wrap interactive prop is removed from the built slice');
-  assert.ok(!SRC.includes('habCycle'), 'the click-to-cycle ornament path is removed');
+  assert.ok(calls.length >= 3, 'habitat self-drawing wired back (create/render paths): ' + calls.length);
+  assert.ok(SRC.includes('habWrap'), 'the hab-wrap interactive prop is back');
+  assert.ok(SRC.includes('habCycle'), 'the click-to-cycle ornament path is back');
+  assert.ok(SRC.includes('ZU_MASCOT_HABITATS'), 'eleven-prop roster present');
+  assert.ok(SRC.includes('v.environment.dayNight === true'), 'switch authority is pc4 config environment.dayNight');
+  assert.ok(!SRC.includes('state.mascotHabitat === 0'), 'legacy localStorage switch no longer gates');
+  /* v730→v731 拖拽安全双闸：边界收窄宿主容器（拖出会被侧栏等更高层 DOM 遮住）＋恢复期遮挡自救（老坏档免手动救援） */
+  assert.ok(SRC.includes('cr.right - bx - w - 4') && SRC.includes('cr.left - bx + 4'), 'drag bounds clamp to the host container rect');
+  assert.ok(SRC.includes('irTop - by - h - 2'), 'v734: y clamp tops out at the composer text edge (never inside the input)');
+  /* v735：摆件拖拽=宠物同款弹簧跟手＋边界碰撞反弹（restitution 反转），手感随物理预设联动 */
+  assert.ok(SRC.includes('habSpringTick') && SRC.includes('zuHabSpringStep(habSpring'), 'spring-drag stepping wired for the ornament (via habitat-core)');
+  assert.ok(SRC.includes('zuHabSolveBounds') || SRC.includes('habSpring.vx'), 'wall bounce lives in habitat-core (logic-locked by tests/overlay-pet-habitat-core.test.cjs) or legacy inline');
+  assert.ok(SRC.includes('document.elementFromPoint') && SRC.includes('wrap.contains(hitEl)'), 'restore-path occlusion self-rescue present');
   assert.ok(SRC.includes('pc4CreateEnvFx'), 'the env-scene typeof probe is present');
   assert.ok(SRC.includes('zuMascotEnvFxDispose'), 'env layer dispose points are registered');
 
@@ -1204,7 +1211,7 @@ test('PC4 X09 (P7 收口): habitat drawing delegates to the env-scene; local sel
   assert.equal(env.mounts.length, 1, 'env layer mounts on the stage');
   assert.equal(env.mounts[0], rec.stage, 'mount host is the mascot stage');
   assert.ok(env.updates.length >= 1, 'update drives the scene');
-  assert.equal(env.updates[env.updates.length - 1].dayNight, true, 'dayNight dimension is on with habitat enabled');
+  assert.ok('dayNight' in env.updates[env.updates.length - 1], 'dayNight dimension feeds the env-scene (v744 merge: restored alongside the prop chain)');
   assert.equal(env.updates[env.updates.length - 1].busy, true, 'active task pose reports busy for the work tier');
   h.ctx.zuMascotNotify(h.composer, null);
   h.ctx.zuMascotRenderStage(rec);
@@ -1282,4 +1289,11 @@ test('PC4 API: setPump drives the beat and short-circuits the V1 loop; requestSl
   h.ctx.zuMascotTick();
   assert.equal(pumps, 0, 'a null pump restores the plain beat');
   h.ctx.zuMascotDispose();
+});
+
+/* v724（每日巡检 2026-12-09 R1，WDA-150）：自由停放飞行里每个物理子步都向会话级长命对象的 rec.dbg 追加调试串，
+ * 从不读取也从不重置——反复甩抛即无界增长。找塔与落塔判定必须直接相邻，中间不得再插逐子步的追加。 */
+test('free-flight stack lookup carries no per-substep debug string accumulation', () => {
+  assert.doesNotMatch(SRC, /\.dbg\b/, 'no debug string is accumulated on the long-lived free-park record');
+  assert.match(SRC, /var tf = zuMascotFindStackTarget\(rec\.actors, a, rec\);\s*\n\s*if \(tf && a\.y >= tf\.y - zuMascotStepH\(tf, a\)\) \{/, 'stack lookup is immediately followed by the landing decision');
 });

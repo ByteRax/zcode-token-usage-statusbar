@@ -246,9 +246,18 @@ test('zero-rect entry falls back to the bar anchor; a detached entry closes the 
   });
 }
 
-test('footer copy is fixed wording in both languages (tracked separately, never folded into the session total)', () => {
-  // 用户定稿文案：子代理浮层底部恒有这一行，措辞不许顺手改写
+test('footer copy is state-driven three-state wording in both languages (3.2: inclusion copy + session-total entry)', () => {
+  // v732（Issue #862，specs/stat-inspector-3.md §11.2）显式取代 v217 固定文案：
+  // footer 由真实归集状态驱动三态（complete 计入 / partial 待确认 / unavailable 未完整），
+  // 空态照旧；「查看会话累计」入口随任务在场。措辞不许顺手改写。
   const src = readOverlaySource();
-  assert.match(src, /独立统计，不计入会话累计/);
-  assert.match(src, /Tracked separately, not counted in session total\./);
+  assert.match(src, /子代理用量已计入会话累计；此处为拆分明细，不重复相加。/);
+  assert.match(src, /Subagent usage is included in the session total; this is the breakdown, not an addition\./);
+  assert.match(src, /已确认的子代理用量已计入会话累计，部分归属待确认。/);
+  assert.match(src, /Confirmed subagent usage is included in the session total; some attribution is pending\./);
+  assert.match(src, /统一统计暂不可用，当前会话累计未完整计入子代理。/);
+  assert.match(src, /Unified stats are unavailable; the session total does not fully include subagent usage\./);
+  assert.match(src, /暂无子代理用量。/);
+  assert.match(src, /查看会话累计/);
+  assert.match(src, /View session total/);
 });

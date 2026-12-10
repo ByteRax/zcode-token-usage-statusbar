@@ -759,9 +759,9 @@ test('诊断时间线：筛选、展开详情（证据质量 + 仅时间相关�
   open(ctx, 'diagnostics');
   const tip = ctx.document.querySelector('.zu-rc-tip');
   let h = body(ctx).innerHTML;
-  assert.ok(h.indexOf('长帧 / 强制布局') >= 0 && h.indexOf('历史补页') >= 0, '事件行');
+  assert.ok(h.indexOf('data-zu-rc-event="laf@') >= 0 && h.indexOf('历史补页') >= 0, '事件行');
   assert.ok(h.indexOf('186ms') >= 0, '事件值');
-  assert.ok(h.indexOf('zu-rc-yellow') >= 0, '≥预警阈值黄色');
+  assert.ok(h.indexOf('zu-rc-yellow') >= 0, '≥严重阈值（100ms）黄色（v728：行值分档改按 badMs，warnMs 等于观测门不再恒黄）');
   const opts = tip.querySelector('[data-zu-rc-diagfilter]').querySelectorAll('option');
   assert.equal(opts.length, 3, '全部场景 + 两类');
   /* 展开 laf 事件：详情（含上下文转义）只在展开态渲染（设计图 22）；点击委托在壳根，经 tip.fire 送达 */
@@ -1554,7 +1554,9 @@ test('诊断时间线滚动浏览冻结（AC1/AC2/AC4）：下滚锁住当前已
   const b1 = body(ctx);
   assert.ok(b1.classList.contains('zu-rc-body-diag'), '诊断页 body 带 zu-rc-body-diag 类便于吸顶头贴顶');
   assert.ok(b1.querySelector('[data-zu-rc-diag-head]'), '吸顶控制头存在');
-  assert.equal(b1.querySelectorAll('[data-zu-rc-event]').length, 3, '初始渲染 3 条事件');
+  /* v728：相邻的长帧与长任务合并为一行——列表按「显示单元」计（单条或合并行各计 1），3 条事件 = 2 个单元 */
+  const unitsOf = (root) => [...root.querySelectorAll('[data-zu-rc-event],[data-zu-rc-evgroup]')].map((el) => el.getAttribute('data-zu-rc-event') || el.getAttribute('data-zu-rc-evgroup'));
+  assert.deepEqual(unitsOf(b1), ['g:laf@' + (NOW - 40000), 'task@' + (NOW - 50000)], '初始渲染 3 条事件（长帧+长任务合并）= 2 个显示单元');
   /* AC2：新事件 E4 先入 store 但尚未渲染到 DOM，此时用户开始向下滚动 */
   ctx.zuRcStoreEventPush({ t: NOW - 20000, k: 'laf', w: 'win123', v: { ms: 99 }, q: 'measured' });
   b1.scrollTop = 120;
@@ -1568,8 +1570,8 @@ test('诊断时间线滚动浏览冻结（AC1/AC2/AC4）：下滚锁住当前已
   /* AC1：body 节点未销毁重建、scrollTop 保留、列表行仍停留在滚动前已渲染的 3 条，未被新事件下推 */
   assert.equal(body(ctx), b1, '冻结态后台刷新不重写 body DOM');
   assert.equal(b1.scrollTop, 120, 'scrollTop 不被扰动');
-  const keys = b1.querySelectorAll('[data-zu-rc-event]').map((el) => el.getAttribute('data-zu-rc-event'));
-  assert.deepEqual(keys, ['longtask@' + (NOW - 30000), 'laf@' + (NOW - 40000), 'task@' + (NOW - 50000)],
+  const keys = unitsOf(b1);
+  assert.deepEqual(keys, ['g:laf@' + (NOW - 40000), 'task@' + (NOW - 50000)],
     '冻结锁住滚动前已渲染的 3 条（连同尚未渲染的 E4 一并计入待查看）');
   const info = b1.querySelector('[data-zu-rc-diag-info]');
   assert.ok(info && info.innerHTML.includes('+3 条新事件'), '状态条原地更新待查看新事件数（含未渲染的 E4）：' + (info && info.innerHTML));
@@ -1579,7 +1581,10 @@ test('诊断时间线滚动浏览冻结（AC1/AC2/AC4）：下滚锁住当前已
   b1.scrollTop = 0;
   tip.fire('scroll', { target: b1 });
   const b2 = body(ctx);
-  assert.equal(b2.querySelectorAll('[data-zu-rc-event]').length, 6, '滚回顶部自动解冻并渲染全部新事件');
+  assert.deepEqual(unitsOf(b2), ['laf@' + (NOW - 10000), 'task@' + (NOW - 15000), 'g:laf@' + (NOW - 40000), 'task@' + (NOW - 50000)],
+    '滚回顶部自动解冻并渲染全部新事件（6 条 = 4 个显示单元）');
+  tip.fire('click', { target: b2.querySelector('[data-zu-rc-evgroup]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 6, '展开合并行后 6 条事件逐条可见');
   assert.ok(b2.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('本窗口 · 匿名会话 · 本地样本'), '恢复默认副注');
   assert.equal(b2.querySelector('[data-zu-rc-diag-resume]').hasAttribute('hidden'), true, '实时态隐藏恢复按钮');
   ctx.zuRcTipDispose();
@@ -1627,7 +1632,11 @@ test('诊断时间线展开详情即冻结（AC5）、焦点恢复传 preventScr
   assert.ok(bExp.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+2 条新事件'), '计数包含未渲染+新到共 2 条');
   /* 再点收起（此时 scrollTop=0 且未手动暂停）：自动解冻并显示全部 4 条 */
   tip.fire('click', { target: bExp.querySelector('[data-zu-rc-event="laf@' + (NOW - 30000) + '"]') });
-  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 4, '顶部收起详情后恢复实时，拉入 4 条');
+  /* v728：新到的长任务与长帧相邻 → 合并为一行；4 条事件 = 3 个显示单元 */
+  const bLive = body(ctx);
+  assert.deepEqual([...bLive.querySelectorAll('[data-zu-rc-event],[data-zu-rc-evgroup]')].map((el) => el.getAttribute('data-zu-rc-event') || el.getAttribute('data-zu-rc-evgroup')),
+    ['g:longtask@' + (NOW - 15000), 'task@' + (NOW - 20000), 'laf@' + (NOW - 30000)], '顶部收起详情后恢复实时，拉入 4 条');
+  assert.equal(bLive.querySelector('[data-zu-rc-evgroup] .zu-rc-evn').innerHTML, '长任务 ×1 · 长帧 ×1', '合并行计入两条新事件');
   ctx.zuRcTipDispose();
 });
 
@@ -1675,7 +1684,13 @@ test('诊断时间线手动暂停/恢复（AC6）、一键回到顶部、场景�
   tip.fire('click', { target: resBtn });
   assert.equal(body(ctx).querySelector('[data-zu-rc-diag-pause]').getAttribute('aria-pressed'), 'false', '恢复实时后按钮复位');
   assert.equal(ctx.document.activeElement, body(ctx).querySelector('[data-zu-rc-diag-pause]'), '隐藏后的恢复按钮焦点安全回落到暂停按钮');
-  assert.ok(body(ctx).querySelectorAll('[data-zu-rc-event]').length >= 30, '恢复实时后拉入新到达的 laf 事件');
+  /* v728：laf 筛选下 40 条长帧相邻 → 合并为一行；恢复实时后它们全部在场（合并行计数 = 40） */
+  const bLiveLaf = body(ctx);
+  assert.equal(bLiveLaf.querySelectorAll('[data-zu-rc-event]').length, 0, 'laf 筛选下没有单行长帧（全部并入合并行）');
+  assert.equal(bLiveLaf.querySelectorAll('[data-zu-rc-evgroup]').length, 1, '恰一个合并行');
+  assert.equal(bLiveLaf.querySelector('[data-zu-rc-evgroup] .zu-rc-evn').innerHTML, '长帧 ×40', '恢复实时后拉入全部 40 条 laf 事件');
+  tip.fire('click', { target: bLiveLaf.querySelector('[data-zu-rc-evgroup]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 40, '展开后 40 条 laf 事件逐条可见');
   ctx.zuRcTipDispose();
 });
 
@@ -1838,7 +1853,10 @@ test('诊断时间线筛选下按场景精确统计新事件 + 非手动冻结�
   /* 切到其他 Tab 再切回诊断：冻结状态清零，渲染最新 6 条（AC9） */
   tip.fire('click', { target: tip.querySelector('[data-zu-rc-tab="overview"]') });
   tip.fire('click', { target: tip.querySelector('[data-zu-rc-tab="diagnostics"]') });
-  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 6, '切 Tab 清冻结，切回看到最新 6 条');
+  /* v728：相邻的两条长帧（-18000 / -12000）合并为一行，6 条事件 = 5 个显示单元 */
+  const bTab = body(ctx);
+  assert.equal(bTab.querySelectorAll('[data-zu-rc-event],[data-zu-rc-evgroup]').length, 5, '切 Tab 清冻结，切回看到最新 6 条（5 个显示单元）');
+  assert.equal(bTab.querySelector('[data-zu-rc-evgroup] .zu-rc-evn').innerHTML, '长帧 ×2', '两条相邻长帧合并');
   /* 英文文案检查 */
   ctx.state.lang = 'en';
   ctx.zuRcTipRender(true, true);
@@ -1963,4 +1981,465 @@ test('按下保活（v502）：关闭 / dispose 清掉排队的补刷新', () =>
   assert.equal(relTimers(ctx).length, 0, 'dispose 清补刷新');
   ctx.zuRcTipDispose();   /* 重复 dispose 无副作用 */
   assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0);
+});
+
+/* ---------- v728 诊断时间线口径与成本：行名/分档/并入/合并/行数上限/后台刷新合并 ---------- */
+const rowOf = (ctx, key) => body(ctx).querySelector('[data-zu-rc-event="' + key + '"]');
+const plainText = (el) => el.innerHTML.replace(/<[^>]+>/g, '');
+const valText = (row) => {
+  const v = row.querySelector('.zu-rc-evv');
+  return { text: plainText(v), yellow: v.classList.contains('zu-rc-yellow'), red: v.classList.contains('zu-rc-red') };
+};
+const clockOf = (t) => { const d = new Date(t), p2 = (n) => (n < 10 ? '0' : '') + n; return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()); };
+
+test('v728 时间线口径：长帧行名不带「/ 强制布局」、强制布局进值列后缀、分档染色（低于严重阈值不染 / 黄 / 红）、无脚本与最贵脚本进副注', () => {
+  const ctx = load((c) => {
+    feed(c);
+    /* 每条停顿事件之间隔一条 task，避免相邻停顿被合并，逐行断言 */
+    const sep = (t) => c.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 43 }, q: 'measured', ctx: { name: 'track' } });
+    c.zuRcStoreEventPush({ t: NOW - 70000, k: 'laf', w: 'win123', v: { ms: 52, styleMs: 0, scripts: 0 }, q: 'measured' });
+    sep(NOW - 69000);
+    c.zuRcStoreEventPush({ t: NOW - 68000, k: 'laf', w: 'win123', v: { ms: 98, styleMs: 45, scripts: 1 }, q: 'measured' });
+    sep(NOW - 67000);
+    c.zuRcStoreEventPush({ t: NOW - 66000, k: 'laf', w: 'win123', v: { ms: 186, styleMs: 42, scripts: 1 }, q: 'measured', ctx: { src: 'other', fn: 'track', type: 'user-callback' } });
+    sep(NOW - 65000);
+    c.zuRcStoreEventPush({ t: NOW - 64000, k: 'frame', w: 'win123', v: { ms: 420 }, q: 'measured' });
+    sep(NOW - 63000);
+    c.zuRcStoreEventPush({ t: NOW - 62000, k: 'longtask', w: 'win123', v: { ms: 150 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('长帧 / 强制布局') === -1, '行名不再固定带「/ 强制布局」（有无强制布局都这么写会误导）');
+  const opts = body(ctx).querySelector('[data-zu-rc-diagfilter]').querySelectorAll('option').map(plainText);
+  assert.ok(opts.indexOf('长帧') >= 0, '筛选下拉同步改名：' + opts.join(','));
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 70000))), { text: '52ms', yellow: false, red: false }, '52ms 低于严重阈值：不染色、无强制布局后缀');
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 68000))), { text: '98ms · 强制布局 45ms', yellow: false, red: false }, '98ms：值列追加强制布局后缀，仍低于严重阈值不染');
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 66000))), { text: '186ms · 强制布局 42ms', yellow: true, red: false }, '186ms：达到严重阈值（100ms）染黄');
+  assert.deepEqual(valText(rowOf(ctx, 'frame@' + (NOW - 64000))), { text: '420ms', yellow: false, red: true }, '420ms：达到红档起点（300ms）染红');
+  assert.deepEqual(valText(rowOf(ctx, 'longtask@' + (NOW - 62000))), { text: '150ms', yellow: true, red: false }, '长任务行同一分档口径');
+  assert.deepEqual(valText(rowOf(ctx, 'task@' + (NOW - 63000))), { text: 'track 43ms', yellow: false, red: false }, '插件慢任务行同一分档口径');
+  const metaOf = (row) => plainText(row.querySelector('.zu-rc-emeta'));
+  assert.ok(metaOf(rowOf(ctx, 'laf@' + (NOW - 70000))).includes('无脚本'), '无脚本归因的长帧副注「无脚本」');
+  assert.ok(metaOf(rowOf(ctx, 'laf@' + (NOW - 66000))).includes('track'), '明细级长帧副注最贵脚本名');
+  assert.ok(!metaOf(rowOf(ctx, 'laf@' + (NOW - 68000))).includes('无脚本'), '有脚本归因的帧不标无脚本');
+  assert.ok(h.indexOf('染黄') >= 0 && h.indexOf('染红') >= 0, '诊断边界说明写出染色口径');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 时间线口径：同一长帧内的长任务并入该帧（按起点+时长判定）、详情列出；筛选「长任务」照常单列；缺起点的旧事件不并入', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 98, styleMs: 45, scripts: 1, st: 1000 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 49000, k: 'longtask', w: 'win123', v: { ms: 84, st: 1005 }, q: 'measured' });    /* [1005,1089] ⊂ [1000,1098] */
+    c.zuRcStoreEventPush({ t: NOW - 48000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+    c.zuRcStoreEventPush({ t: NOW - 47000, k: 'longtask', w: 'win123', v: { ms: 30, st: 3000 }, q: 'measured' });    /* 起点在该帧之后：独立停顿 */
+    c.zuRcStoreEventPush({ t: NOW - 46000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+    c.zuRcStoreEventPush({ t: NOW - 45000, k: 'longtask', w: 'win123', v: { ms: 60 }, q: 'measured' });             /* 旧形状：无起点，不并入 */
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  assert.equal(rowOf(ctx, 'longtask@' + (NOW - 49000)), null, '落在同一长帧内的长任务不再单列一行（同一次停顿不重复上报）');
+  assert.ok(rowOf(ctx, 'longtask@' + (NOW - 47000)) && rowOf(ctx, 'longtask@' + (NOW - 45000)), '帧外的长任务与缺起点的旧长任务照常单列');
+  tip.fire('click', { target: rowOf(ctx, 'laf@' + (NOW - 50000)) });
+  assert.ok(body(ctx).innerHTML.includes('含长任务 84ms'), '长帧详情列出并入的长任务');
+  /* 筛选到长任务场景：并入的长任务恢复可见（筛选视图不看长帧）；三条相邻 → 合并显示 */
+  const sel = body(ctx).querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'longtask';
+  tip.fire('change', { target: sel });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 0, '筛选视图里没有长帧行可并入');
+  const g = body(ctx).querySelector('[data-zu-rc-evgroup]');
+  assert.ok(g && plainText(g.querySelector('.zu-rc-evn')) === '长任务 ×3', '长任务筛选下三条长任务（含被并入的那条）都在场：' + (g && plainText(g)));
+  tip.fire('click', { target: g });
+  assert.deepEqual(body(ctx).querySelectorAll('.zu-rc-evm').map((el) => el.getAttribute('data-zu-rc-event')),
+    ['longtask@' + (NOW - 45000), 'longtask@' + (NOW - 47000), 'longtask@' + (NOW - 49000)], '展开后逐条可见');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 时间线合并：相邻的长帧/长任务/帧停顿合并为一行，展开显示成员行且成员可再展开详情；展开即冻结、收起回顶恢复、切 Tab 与切筛选清展开态', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'collect' } });
+    c.zuRcStoreEventPush({ t: NOW - 40000, k: 'laf', w: 'win123', v: { ms: 59 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 35000, k: 'longtask', w: 'win123', v: { ms: 84 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 53 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 20000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+    c.zuRcStoreEventPush({ t: NOW - 10000, k: 'laf', w: 'win123', v: { ms: 98 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const grp = () => body(ctx).querySelector('[data-zu-rc-evgroup]');
+  const gkey = 'g:laf@' + (NOW - 40000);
+  assert.ok(grp() && grp().getAttribute('data-zu-rc-evgroup') === gkey, '三条相邻停顿合并为一行，键取最老成员');
+  assert.equal(grp().getAttribute('aria-expanded'), 'false', '合并行默认收起');
+  assert.equal(plainText(grp().querySelector('.zu-rc-evn')), '长帧 ×2 · 长任务 ×1', '合并行名按类计数');
+  assert.equal(plainText(grp().querySelector('.zu-rc-emeta')), clockOf(NOW - 40000) + '–' + clockOf(NOW - 30000) + ' · 窗口 win123', '合并行副注给出成员时间范围');
+  assert.deepEqual(valText(grp()), { text: '53ms–84ms', yellow: false, red: false }, '合并行值取成员区间，按最大值分档');
+  const keys = body(ctx).querySelectorAll('[data-zu-rc-event]').map((el) => el.getAttribute('data-zu-rc-event'));
+  assert.deepEqual(keys, ['laf@' + (NOW - 10000), 'task@' + (NOW - 20000), 'task@' + (NOW - 50000)], '收起时只渲染单行：最新在上');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-evgroup]').length, 1, '单独一条的长帧不合并（仍为普通行）');
+  /* 展开：成员行带归属组的标记；列表冻结 */
+  tip.fire('click', { target: grp() });
+  assert.equal(grp().getAttribute('aria-expanded'), 'true', '合并行展开');
+  const members = body(ctx).querySelectorAll('.zu-rc-evm');
+  assert.deepEqual(members.map((el) => el.getAttribute('data-zu-rc-event')), ['laf@' + (NOW - 30000), 'longtask@' + (NOW - 35000), 'laf@' + (NOW - 40000)],
+    '成员行按各自事件键渲染，最新在上，可逐条展开');
+  assert.ok(members.every((el) => el.getAttribute('data-zu-rc-evgrp') === gkey), '成员行标记所属合并行');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diag-info]').innerHTML.includes('已暂停刷新'), '展开合并行即冻结（与展开详情同款）');
+  ctx.zuRcStoreEventPush({ t: NOW - 5000, k: 'laf', w: 'win123', v: { ms: 70 }, q: 'measured' });
+  ctx.flush(1000);
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+1 条新事件'), '冻结期间新事件只计数不顶移');
+  /* 成员行再展开详情 */
+  tip.fire('click', { target: rowOf(ctx, 'longtask@' + (NOW - 35000)) });
+  assert.ok(body(ctx).innerHTML.includes('证据质量：相关性 /'), '成员行可展开详情');
+  assert.equal(rowOf(ctx, 'longtask@' + (NOW - 35000)).getAttribute('aria-expanded'), 'true');
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, gkey, '展开成员详情时所属合并行保持展开');
+  /* 收起合并行：成员详情一并收起、回顶部且未手动暂停 → 恢复实时并拉入新事件 */
+  tip.fire('click', { target: grp() });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, '', '收起合并行清展开态');
+  assert.equal(ctx.ZU_RC_TIP_EVTKEY, '', '成员详情随合并行收起');
+  assert.equal(body(ctx).querySelectorAll('.zu-rc-evm').length, 0, '成员行不再渲染');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diag-info]').innerHTML.includes('本窗口 · 匿名会话 · 本地样本'), '收起后恢复实时（默认副注）');
+  const topKey = 'g:laf@' + (NOW - 10000);
+  assert.equal(grp().getAttribute('data-zu-rc-evgroup'), topKey, '冻结期间的长帧与相邻长帧并成新的合并行');
+  assert.equal(plainText(grp().querySelector('.zu-rc-evn')), '长帧 ×2', '新合并行计入冻结期间的 70ms 长帧');
+  /* 切 Tab 清展开态 */
+  tip.fire('click', { target: grp() });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, topKey, 'sanity: 展开顶部合并行');
+  tip.fire('click', { target: tip.querySelector('[data-zu-rc-tab="overview"]') });
+  tip.fire('click', { target: tip.querySelector('[data-zu-rc-tab="diagnostics"]') });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, '', '切 Tab 清合并行展开态');
+  assert.equal(grp().getAttribute('aria-expanded'), 'false');
+  /* 切筛选清展开态 */
+  tip.fire('click', { target: grp() });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, topKey, 'sanity: 再次展开');
+  const sel = body(ctx).querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'all';
+  tip.fire('change', { target: sel });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, '', '切筛选清合并行展开态');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 时间线成本：默认只渲染最近 40 个显示单元、末尾「显示更早」按批展开；恢复实时与切筛选回到最近 40；环满 200 条时 DOM 有界', () => {
+  const ctx = load((c) => {
+    feed(c);
+    for (let i = 0; i < 205; i++) c.zuRcStoreEventPush({ t: NOW - 300000 + i * 100, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const rows = () => body(ctx).querySelectorAll('[data-zu-rc-event]').length;
+  assert.equal(rows(), 40, '默认只渲染最近 40 个显示单元（环里实际 200 条）');
+  const more = body(ctx).querySelector('[data-zu-rc-diagmore]');
+  assert.ok(more && more.innerHTML.includes('显示更早的 160 条事件'), '末尾给出未显示的事件数：' + (more && more.innerHTML));
+  tip.fire('click', { target: more });
+  assert.equal(rows(), 80, '点一次多显示一批');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diagmore]').innerHTML.includes('显示更早的 120 条事件'));
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diagmore]') });
+  assert.equal(rows(), 120, '再点一批');
+  /* 手动暂停 → 恢复实时：回到最近 40 */
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diag-pause]') });
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diag-resume]') });
+  assert.equal(rows(), 40, '恢复实时后回到最近 40 个显示单元');
+  /* 切筛选回到最近 40 */
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diagmore]') });
+  assert.equal(rows(), 80, 'sanity: 再次展开一批');
+  const sel = body(ctx).querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'all';
+  tip.fire('change', { target: sel });
+  assert.equal(rows(), 40, '切筛选回到最近 40 个显示单元');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 诊断页后台刷新合并：首次立即、1 秒内的后续后台刷新排到尾沿定时器到点补上；用户动作不受限；关闭与 dispose 清定时器', () => {
+  const ctx = load((c) => { feed(c); });
+  /* 拨快页面时钟 5ms：让合并定时器的延时（995ms）与 1s 心跳（1000ms）在夹具里可区分 */
+  vm.runInContext('var __zuRealNow = Date.now; Date.now = function () { return __zuRealNow() + (typeof __zuSkew === "number" ? __zuSkew : 0); };', ctx);
+  open(ctx, 'diagnostics', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const rows = () => body(ctx).querySelectorAll('[data-zu-rc-event]').length;
+  /* 定时器计数：打开期间恒有 1 个年龄心跳；被合并的刷新至多再排 1 个尾沿定时器 */
+  const timers = () => ctx.timers.size;
+  const push = (t) => { ctx.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } }); ctx.zuRcStoreNotify('frame'); };
+  assert.equal(timers(), 1, 'sanity: 打开期间只有一个年龄心跳');
+  push(NOW - 3000);
+  assert.equal(rows(), 1, '首次后台刷新立即重建');
+  assert.equal(timers(), 1, '立即重建不留定时器');
+  ctx.__zuSkew = 5;
+  push(NOW - 2000);
+  assert.equal(rows(), 1, '1 秒内的第二次后台刷新不立即重建');
+  assert.equal(timers(), 2, '被合并的刷新排了一个尾沿定时器');
+  push(NOW - 1000);
+  assert.equal(timers(), 2, '连续到达只保留一个尾沿定时器');
+  ctx.flush(undefined);
+  assert.equal(rows(), 3, '尾沿到点一次补齐全部新事件');
+  /* 用户动作（展开一行）不受合并限制 */
+  push(NOW - 500);
+  tip.fire('click', { target: rowOf(ctx, 'task@' + (NOW - 3000)) });
+  assert.ok(body(ctx).innerHTML.includes('证据质量：相关性 /'), '用户动作照常立即重建');
+  /* 关闭清尾沿定时器 */
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diag-resume]') });   /* 展开态的一键恢复 */
+  assert.equal(timers(), 2, 'sanity: 上一轮尾沿到点时心跳又被合并，排着一个尾沿定时器');
+  ctx.zuRcTipHideNow();
+  assert.equal(timers(), 0, '关闭清尾沿定时器与心跳');
+  /* dispose 清尾沿定时器 */
+  open(ctx, 'diagnostics', '', true);
+  push(NOW - 100);
+  push(NOW - 50);
+  assert.equal(timers(), 2, 'sanity: 重新打开后合并照常排队');
+  ctx.zuRcTipDispose();
+  assert.equal(timers(), 0, 'dispose 清尾沿定时器与心跳');
+});
+
+test('v728 诊断页冻结态的后台刷新不受合并窗限制：待查看计数原地即时更新、不排尾沿定时器', () => {
+  const ctx = load((c) => { feed(c); });
+  /* 拨快页面时钟：让「距上次后台重建不足 1 秒」在夹具里成立 */
+  vm.runInContext('var __zuRealNow = Date.now; Date.now = function () { return __zuRealNow() + (typeof __zuSkew === "number" ? __zuSkew : 0); };', ctx);
+  open(ctx, 'diagnostics', '', true);
+  const push = (t) => { ctx.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } }); ctx.zuRcStoreNotify('frame'); };
+  push(NOW - 4000);                                     // 实时态的首次后台刷新：立即整卡重建（合并窗起点）
+  const b = body(ctx);
+  b.scrollTop = 120;
+  ctx.document.querySelector('.zu-rc-tip').fire('scroll', { target: b });   // 下滚冻结
+  ctx.__zuSkew = 5;
+  push(NOW - 3000);
+  push(NOW - 2000);   // 距上次后台重建不足 1 秒
+  push(NOW - 1000);
+  assert.ok(b.querySelector('[data-zu-rc-diag-info]').innerHTML.includes('+3 条新事件'), '冻结态的连续通知即时反映待查看计数（合并窗只管整卡重建）：' + b.querySelector('[data-zu-rc-diag-info]').innerHTML);
+  assert.equal(ctx.timers.size, 1, '冻结态刷新不排尾沿定时器（只剩年龄心跳）');
+  assert.equal(body(ctx), b, '冻结态不销毁 body');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 审查回归：展开 A 合并行的成员后切到 B 合并行再收起，不留下指向已不渲染行的展开键，列表恢复实时', () => {
+  const ctx = load((c) => {
+    feed(c);
+    const task = (t) => c.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+    task(NOW - 60000);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 49000, k: 'laf', w: 'win123', v: { ms: 61 }, q: 'measured' });
+    task(NOW - 40000);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'longtask', w: 'win123', v: { ms: 70 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 29000, k: 'laf', w: 'win123', v: { ms: 71 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const grp = (k) => body(ctx).querySelector('[data-zu-rc-evgroup="' + k + '"]');
+  const g1 = 'g:laf@' + (NOW - 50000), g2 = 'g:longtask@' + (NOW - 30000);
+  tip.fire('click', { target: grp(g1) });
+  tip.fire('click', { target: rowOf(ctx, 'laf@' + (NOW - 49000)) });
+  assert.equal(ctx.ZU_RC_TIP_EVTKEY, 'laf@' + (NOW - 49000), 'sanity: G1 的成员详情已展开');
+  tip.fire('click', { target: grp(g2) });                                  /* 切到 G2：G1 收起，其成员行不再渲染 */
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, g2);
+  assert.equal(ctx.ZU_RC_TIP_EVTKEY, '', '换到别的合并行时，原成员的详情键一并收起');
+  tip.fire('click', { target: grp(g2) });                                  /* 收起 G2 */
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, '');
+  assert.equal(ctx.ZU_RC_TIP_EVTKEY, '');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diag-info]').innerHTML.includes('本窗口 · 匿名会话 · 本地样本'),
+    '收起后恢复实时（不停在冻结态）');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 分档边界：恰等于严重阈值染黄、恰等于红档起点染红、低 1ms 不染', () => {
+  const ctx = load((c) => {
+    feed(c);
+    const task = (t) => c.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+    c.zuRcStoreEventPush({ t: NOW - 80000, k: 'laf', w: 'win123', v: { ms: 99 }, q: 'measured' }); task(NOW - 79000);
+    c.zuRcStoreEventPush({ t: NOW - 70000, k: 'laf', w: 'win123', v: { ms: 100 }, q: 'measured' }); task(NOW - 69000);
+    c.zuRcStoreEventPush({ t: NOW - 60000, k: 'laf', w: 'win123', v: { ms: 299 }, q: 'measured' }); task(NOW - 59000);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 300 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 80000))), { text: '99ms', yellow: false, red: false }, '99ms 不染');
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 70000))), { text: '100ms', yellow: true, red: false }, '100ms 恰达严重阈值：黄');
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 60000))), { text: '299ms', yellow: true, red: false }, '299ms 仍黄');
+  assert.deepEqual(valText(rowOf(ctx, 'laf@' + (NOW - 50000))), { text: '300ms', yellow: false, red: true }, '300ms 恰达红档起点：红');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 并入只认「整段落在同窗口的帧内」：与长帧部分重叠的长任务、别的窗口的长任务、帧缺实测起点时都照常单列', () => {
+  const ctx = load((c) => {
+    feed(c);
+    const task = (t) => c.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+    c.zuRcStoreEventPush({ t: NOW - 70000, k: 'laf', w: 'win123', v: { ms: 98, styleMs: 45, scripts: 1, st: 1000 }, q: 'measured' });
+    task(NOW - 69500);
+    c.zuRcStoreEventPush({ t: NOW - 69000, k: 'longtask', w: 'win123', v: { ms: 80, st: 950 }, q: 'measured' });    /* [950,1030]：重叠但起点在帧前 */
+    task(NOW - 68000);
+    c.zuRcStoreEventPush({ t: NOW - 67000, k: 'longtask', w: 'win999', v: { ms: 20, st: 1010 }, q: 'measured' });   /* 落在帧内，但别的窗口 */
+    task(NOW - 66000);
+    c.zuRcStoreEventPush({ t: NOW - 65000, k: 'laf', w: 'win123', v: { ms: 90, st: null }, q: 'measured' });         /* 缺实测起点 */
+    c.zuRcStoreEventPush({ t: NOW - 64000, k: 'longtask', w: 'win123', v: { ms: 30, st: 5000 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  assert.ok(rowOf(ctx, 'longtask@' + (NOW - 69000)) && rowOf(ctx, 'longtask@' + (NOW - 67000)), '重叠不并入、跨窗口不并入');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-evgroup]').length, 1, 'sanity: 只有最后两条相邻停顿合并成行（缺起点的帧 + 长任务）');
+  tip.fire('click', { target: rowOf(ctx, 'laf@' + (NOW - 70000)) });
+  assert.equal(body(ctx).innerHTML.includes('含长任务'), false, '部分重叠的长任务不算同一帧');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 合并的边界：同窗口且间隔不超过 10 秒才合并；跨窗口的相邻停顿各自成行', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 60000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 61 }, q: 'measured' });   /* 恰 10 秒：合并 */
+    c.zuRcStoreEventPush({ t: NOW - 39000, k: 'laf', w: 'win123', v: { ms: 62 }, q: 'measured' });   /* 11 秒：独立 */
+    c.zuRcStoreEventPush({ t: NOW - 20000, k: 'laf', w: 'win123', v: { ms: 63 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 19000, k: 'longtask', w: 'win456', v: { ms: 64 }, q: 'measured' }); /* 跨窗口：不合并 */
+  });
+  open(ctx, 'diagnostics');
+  const groups = body(ctx).querySelectorAll('[data-zu-rc-evgroup]');
+  assert.equal(groups.length, 1, '只有恰 10 秒内的两条合并');
+  assert.equal(plainText(groups[0].querySelector('.zu-rc-evn')), '长帧 ×2');
+  assert.ok(rowOf(ctx, 'laf@' + (NOW - 39000)) && rowOf(ctx, 'laf@' + (NOW - 20000)) && rowOf(ctx, 'longtask@' + (NOW - 19000)), '其余各自成行');
+  assert.ok(body(ctx).innerHTML.includes('10 秒内相邻的长帧'), '边界说明写出合并的时间窗');
+  ctx.zuRcTipDispose();
+});
+
+test('v728「显示更早」的条数按事件计：被截断的合并行按成员数计', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 90000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 89000, k: 'laf', w: 'win123', v: { ms: 61 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 88000, k: 'longtask', w: 'win123', v: { ms: 62 }, q: 'measured' });
+    for (let i = 0; i < 40; i++) c.zuRcStoreEventPush({ t: NOW - 80000 + i * 100, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 40, '默认渲染最近 40 个单元');
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-evgroup]').length, 0, '最老的合并行在截断线之外');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diagmore]').innerHTML.includes('显示更早的 3 条事件'), '条数按成员事件计（不是按单元数）');
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diagmore]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-evgroup]').length, 1, '展开后合并行出现');
+  assert.equal(body(ctx).querySelector('[data-zu-rc-diagmore]'), null, '全部显示后不再有按钮');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 滚回顶部恢复实时后「显示更早」归零（回到最近一批）', () => {
+  const ctx = load((c) => {
+    feed(c);
+    for (let i = 0; i < 60; i++) c.zuRcStoreEventPush({ t: NOW - 300000 + i * 100, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-diagmore]') });
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 60, 'sanity: 全部显示');
+  const b = body(ctx);
+  b.scrollTop = 120;
+  tip.fire('scroll', { target: b });       // 下滚冻结
+  b.scrollTop = 0;
+  tip.fire('scroll', { target: b });       // 回顶恢复实时
+  assert.equal(body(ctx).querySelectorAll('[data-zu-rc-event]').length, 40, '恢复实时后回到最近 40 个单元');
+  assert.ok(body(ctx).querySelector('[data-zu-rc-diagmore]'), '「显示更早」重新出现');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 尾沿定时器到点时的守卫与心跳 / store 通知同款：stale、移动远控页、文档隐藏都不重建', () => {
+  const run = function (arm) {
+    const ctx = load((c) => { feed(c); });
+    vm.runInContext('var __zuRealNow = Date.now; Date.now = function () { return __zuRealNow() + (typeof __zuSkew === "number" ? __zuSkew : 0); };', ctx);
+    open(ctx, 'diagnostics', '', true);
+    const rows = () => body(ctx).querySelectorAll('[data-zu-rc-event]').length;
+    const push = (t) => { ctx.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } }); ctx.zuRcStoreNotify('frame'); };
+    push(NOW - 3000);
+    ctx.__zuSkew = 5;
+    push(NOW - 2000);                     // 排尾沿定时器
+    assert.equal(rows(), 1, 'sanity: 第二次刷新被合并');
+    assert.equal(ctx.timers.size, 2, 'sanity: 尾沿定时器在队');
+    arm(ctx);
+    ctx.flush(undefined);
+    return rows();
+  };
+  assert.equal(run((c) => { c.__stale = true; }), 1, 'stale 后到点不重建');
+  assert.equal(run((c) => { c.window.__zusageMobileMode = true; }), 1, '移动远控页到点不重建');
+  assert.equal(run((c) => { c.document.hidden = true; }), 1, '文档隐藏时到点不重建');
+  assert.equal(run((c) => { c.zuRcTipHideNow(); }), 1, '关闭后到点不重建');
+});
+
+test('v728 系统时钟回拨不拉长诊断页的合并窗：尾沿定时器的延时不超一个间隔', () => {
+  const ctx = load((c) => { feed(c); });
+  vm.runInContext('var __zuRealNow = Date.now; Date.now = function () { return __zuRealNow() + (typeof __zuSkew === "number" ? __zuSkew : 0); };', ctx);
+  open(ctx, 'diagnostics', '', true);
+  const push = (t) => { ctx.zuRcStoreEventPush({ t, k: 'task', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { name: 'ipc' } }); ctx.zuRcStoreNotify('frame'); };
+  push(NOW - 3000);                       // 实时态首次后台刷新：立即重建（合并窗起点）
+  ctx.__zuSkew = -5000;                   // 系统时钟回拨 5 秒
+  const ids = new Set(ctx.timers.keys());
+  push(NOW - 2000);                       // 被合并：排尾沿定时器
+  const armed = [...ctx.timers.entries()].filter(([id, t]) => !ids.has(id));
+  assert.equal(armed.length, 1, '排了一个尾沿定时器');
+  assert.ok(armed[0][1].ms > 0 && armed[0][1].ms <= 1000, '延时不因回拨变长（上限一个间隔 1000ms），实际 ' + armed[0][1].ms);
+  ctx.zuRcTipDispose();
+});
+
+test('v728 收起成员详情时所属合并行仍展开：合并行保持展开、列表保持冻结（快照仍是同一份，不换基到最新事件）', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 49000, k: 'laf', w: 'win123', v: { ms: 61 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const g1 = 'g:laf@' + (NOW - 50000), m1 = 'laf@' + (NOW - 49000);
+  const find = (sel) => body(ctx).querySelector(sel);
+  tip.fire('click', { target: find('[data-zu-rc-evgroup="' + g1 + '"]') });
+  tip.fire('click', { target: rowOf(ctx, m1) });
+  assert.equal(ctx.ZU_RC_TIP_EVTKEY, m1, 'sanity: 成员详情已展开');
+  const snap = ctx.ZU_RC_TIP_DIAG_SNAP, snapTotal = ctx.ZU_RC_TIP_DIAG_SNAP_TOTAL;
+  assert.ok(snap, 'sanity: 已冻结');
+  ctx.zuRcStoreEventPush({ t: NOW - 1000, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });   /* 新来一条事件 */
+  tip.fire('click', { target: rowOf(ctx, m1) });                         /* 收起成员详情：合并行还展开着 */
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, g1, '合并行仍展开');
+  assert.equal(ctx.ZU_RC_TIP_EVTKEY, '', '成员详情已收起');
+  assert.equal(ctx.ZU_RC_TIP_DIAG_SNAP, snap, '快照仍是同一份（收起成员后重新冻结取的是上一拍渲染过的事件，不换基到最新事件环）');
+  assert.equal(ctx.ZU_RC_TIP_DIAG_SNAP_TOTAL, snapTotal, '待查看计数的基点不动');
+  assert.equal(find('[data-zu-rc-evgroup="' + g1 + '"]').getAttribute('aria-expanded'), 'true', '合并行照常展开');
+  assert.equal(find('[data-zu-rc-event="' + m1 + '"]').getAttribute('aria-expanded'), 'false', '成员行已收起');
+  tip.fire('click', { target: find('[data-zu-rc-evgroup="' + g1 + '"]') });   /* 收起合并行：回到实时 */
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, '');
+  assert.equal(ctx.ZU_RC_TIP_DIAG_SNAP, null, '收起合并行后释放快照');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 审查回归：展开的合并行不在渲染集里（成员被事件环淘汰后快照换基）——展开键就地清掉，列表回到实时而不是停在冻结态', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 49000, k: 'laf', w: 'win123', v: { ms: 61 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const g1 = 'g:laf@' + (NOW - 50000);
+  const find = (sel) => body(ctx).querySelector(sel);
+  tip.fire('click', { target: find('[data-zu-rc-evgroup="' + g1 + '"]') });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, g1, 'sanity: 合并行已展开');
+  assert.ok(ctx.ZU_RC_TIP_DIAG_SNAP, 'sanity: 已冻结');
+  /* 灌满事件环（容量 200）：把 G1 的成员全部挤出去；再模拟快照被释放后带着展开键去渲染 */
+  for (let i = 0; i < 205; i++) ctx.zuRcStoreEventPush({ t: NOW - 1000 + i * 50, k: 'task', w: 'win123', v: { ms: 20 }, q: 'measured', ctx: { name: 'ipc' } });
+  ctx.ZU_RC_TIP_DIAG_SNAP = null; ctx.ZU_RC_TIP_DIAG_SNAP_TOTAL = 0;
+  ctx.ZU_RC_TIP_DIAG_LAST = null; ctx.ZU_RC_TIP_DIAG_LAST_TOTAL = 0;   /* 冻结时取的是「上一拍渲染过的事件」，一并清掉才会换基到最新事件环 */
+  ctx.zuRcTipRender(false, true);
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, '', '悬空的展开键被清掉');
+  assert.equal(ctx.ZU_RC_TIP_DIAG_SNAP, null, '只因它而冻结：快照一并放掉，不停在冻结态');
+  assert.equal(find('[data-zu-rc-evgroup="' + g1 + '"]'), null, '该合并行已不在事件环里');
+  assert.ok(find('[data-zu-rc-diag-info]').innerHTML.includes('本窗口 · 匿名会话 · 本地样本'), '回到实时');
+  ctx.zuRcTipDispose();
+});
+
+test('v728 审查回归：展开的合并行仍在渲染集里时展开键不动（清键只针对不在渲染集的合并行）', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 50000, k: 'laf', w: 'win123', v: { ms: 60 }, q: 'measured' });
+    c.zuRcStoreEventPush({ t: NOW - 49000, k: 'laf', w: 'win123', v: { ms: 61 }, q: 'measured' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const g1 = 'g:laf@' + (NOW - 50000);
+  const find = (sel) => body(ctx).querySelector(sel);
+  tip.fire('click', { target: find('[data-zu-rc-diag-pause]') });   /* 先手动暂停：另一个冻结理由 */
+  assert.equal(ctx.ZU_RC_TIP_DIAG_MANUAL, true, 'sanity: 手动暂停已开');
+  tip.fire('click', { target: find('[data-zu-rc-evgroup="' + g1 + '"]') });
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, g1, '合并行已展开');
+  ctx.zuRcTipRender(false, true);
+  assert.equal(ctx.ZU_RC_TIP_GRPKEY, g1, '合并行还在渲染集里：展开键保留');
+  assert.ok(ctx.ZU_RC_TIP_DIAG_SNAP, '仍冻结');
+  ctx.zuRcTipDispose();
 });

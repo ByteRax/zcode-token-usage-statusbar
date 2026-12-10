@@ -944,6 +944,8 @@ function pushPluginState(wc, state) {
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
     resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), healSecondJumpEnabled: healSecondJumpEnabled(), restartNotice: readCfgCached().restart_notice !== false,
     enhanceEnabled: enhanceEnabled(), suggestEnabled: suggestEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v521 issue #553：上下文策略/能力视图随状态广播
+    /* 自动建议的上下文外发用途授权（与增强按钮的授权分开）。视图函数缺席时按「未授权」回——读不到绝不自动放行。 */
+    suggestContext: typeof suggestContextView === "function" ? suggestContextView() : { readable: false, autoConsent: false, revision: "", enabled: false, grantCount: 0 },
     mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
@@ -2190,6 +2192,9 @@ function setSuggestEnabled(enabled, wc, requestId) {
 function handlePromptSuggestRequest(req, wc) {   // 下一问建议
   return enhanceRoute("handlePromptSuggestRequest", req, wc, { ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it" });
 }
+function handleSuggestContextAction(req, wc) {   // 自动建议的上下文外发用途授权（一次性）
+  return enhanceRoute("handleSuggestContextAction", req, wc, { ok: false, error: "restart required" });
+}
 /* 同步视图（pushPluginState 每帧要读）：域不在用时回「不可用」视图——供应商设置按「读不到」、上下文策略按
  * 「不可读且不开启」，与 readEnhanceProvider / enhanceContextPolicy 读失败时的形状同款（不自动开启）。 */
 function enhanceProviderView() {
@@ -2199,6 +2204,11 @@ function enhanceProviderView() {
 function enhanceContextView() {
   return mainRuntime && mainRuntime.ready("enhance") ? mainRuntime.callSync("enhance", "enhanceContextView")
     : { capability: 0, readable: false, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "", grantCount: 0 };
+}
+/* 自动建议用途授权视图：域不在用时按「未授权」回（绝不因读不到而自动放行）。 */
+function suggestContextView() {
+  return mainRuntime && mainRuntime.ready("enhance") ? mainRuntime.callSync("enhance", "suggestContextView")
+    : { readable: false, autoConsent: false, revision: "", enabled: false, grantCount: 0 };
 }
 
 /* 渠道门控、发布说明拉取与缓存已随实现迁入 domain-release-notes.cjs（主进程业务域，由 main-supervisor.cjs
@@ -3799,6 +3809,8 @@ async function pollPluginRequests() {
           setEnhanceEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "prompt-suggest") {
           handlePromptSuggestRequest(req, wc);
+        } else if (req && req.action === "suggest-context-consent" && typeof req.requestId === "string") {   // 自动建议用途授权（一次性）
+          handleSuggestContextAction(req, wc);
         } else if (req && req.action === "prompt-suggest-cancel" && typeof req.requestId === "string") {
           handlePromptEnhanceCancel(req, wc);
         } else if (req && req.action === "suggest" && typeof req.enabled === "boolean") {

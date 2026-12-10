@@ -390,8 +390,8 @@ test('reinjection and repeated cleanup leave one live generation', () => {
   // 桥心跳是 setTimeout 链（perf-lag-reduction 规则 25），轮播关闭态零挂载（规则 30）；
   // v512 任务侧栏「后台运行中」标识加一条进程级 setTimeout 自续约对账拍（1200ms，隐藏窗口只续约不干活，
   // task-background-running-badge.md（git 历史））——不加 interval，上面的区间定时器清单不变。
-  assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600]);
-  assert.equal(h.timers.size, 10); // 小智默认开启，多一条动画计时链；v563 侧栏「归档管理」快捷按钮再加一条进程级 setTimeout 自续约对账拍（1200ms）；v578 项目行「运行中」转圈再加一条进程级自续约对账拍（1500ms）；左栏「市场行情」入口再加一条进程级自续约对账拍（1200ms，05-market-nav 分片）
+  assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600, 60000]);
+  assert.equal(h.timers.size, 11); // 小智默认开启，多一条动画计时链；v563 侧栏「归档管理」快捷按钮再加一条进程级 setTimeout 自续约对账拍（1200ms）；v578 项目行「运行中」转圈再加一条进程级自续约对账拍（1500ms）；左栏「市场行情」入口再加一条进程级自续约对账拍（1200ms，05-market-nav 分片）；v750 世界存活心跳再加一条 60s 可见性门控续期拍（12-10 内存排查的世界残留观测口）
   h.window.__zusageDispose(); cleanup();
   assert.equal(h.timers.size, 0); assert.equal(h.frames.size, 0);
   assert.deepEqual(Array.from(h.window.__zusageWantSids), []); assert.equal(h.window.__zusageWantSid, '');
@@ -803,14 +803,20 @@ test('issue #452: a rebuilt bar re-evaluates geometry on the very next frame; an
   h.runFrame(); h.runFrame();
   const inst = h.window.lifecycleTest.instances()[0];
   /* 信号驱动批（规则 19）：置脏移到 08 分片 render 的 didRebuild 分支——数据变化使条面 HTML
-   * 真正重建才触发下一帧几何段；today.tokens/context_window 已实证进入条面 HTML。 */
+   * 真正重建才触发下一帧几何段；today.tokens/context_window 已实证进入条面 HTML。
+   * v728：内嵌形态下条面重建不再触发全量几何段（显隐只取决于输入框可见性，与条面内容无关），
+   * 改记溢出欠账——由届满后的轻量对账（渲染之后）或无 RO 环境的 100ms 兜底全量段接手；
+   * 「下一帧立即重判」的更强断言在 overlay-track-geometry（RO 夹具：rAF 帧零读取、渲染后任务对账一次）。 */
   inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   const afterRender = geo.reads;
   h.runFrame();
-  assert.ok(geo.reads > afterRender, 'render 重建条面后的下一帧立即重判几何（条面宽度/溢出可能已变）');
-  const settled = geo.reads;
+  assert.equal(geo.reads, afterRender, 'v728：条面重建后的下一帧不做全量几何段（纯内容变化走溢出欠账）');
+  now.v += 260;   // 对账门（250ms）与无 RO 兜底节奏（100ms）均已到期：下一帧执行并完成溢出对账
   h.runFrame();
-  assert.equal(geo.reads, settled, '一次脏标只换一次几何段');
+  assert.ok(geo.reads > afterRender, '欠账到期后重判几何（条面宽度/溢出可能已变）');
+  const settled = geo.reads;
+  h.runFrame(); h.boot();
+  assert.equal(geo.reads, settled, '一次欠账只换一次几何段');
   inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   h.runFrame();   // 同数据泵帧：didRebuild 假 → 不置脏；时钟冻结下守卫/兜底均不到期 → 零读取
   assert.equal(geo.reads, settled, '内容未变的泵帧不再触发几何段（置脏已条件化；RO 环境的更强断言在 overlay-track-geometry）');
@@ -1245,11 +1251,12 @@ test('brand-new profile (default on): one observation rAF chain beyond the insta
   assert.equal(h.frames.size, inst + 1, 'instance frames + exactly one read-only observation rAF chain');
   /* 基线区间定时器（fork/main 的 F-01 之后）= 每实例一条 100ms（updateLive）与一条 600ms（heavy）+ 一条进程级 600ms（协调器）；
    * 速率扫描已改消息流观察器、轮播默认关闭不再挂 65ms 区间。资源中心只加自续约的 timeout（采集 / 顶栏同步 / 启动扫描），
-   * 不加 interval——所以「开着」与「关着」的区间定时器数必须相等，且关着时恰是上面这份基线 */
+   * 不加 interval——所以「开着」与「关着」的区间定时器数必须相等，且关着时恰是上面这份基线；
+   * v750 世界存活心跳再固定加一条 60s 可见性门控续期拍（观测口，开关两端同加，不影响相等断言） */
   const intervalsOn = [...h.timers.values()].filter((t) => t.interval).length;
   now.v += 600; h.window.__zusageRc.master(0); h.tick();
   const intervalsOff = [...h.timers.values()].filter((t) => t.interval).length;
-  assert.equal(intervalsOff, 2 * inst + 1, 'baseline desktop interval timers with the resource center off');
+  assert.equal(intervalsOff, 2 * inst + 2, 'baseline desktop interval timers with the resource center off');
   assert.equal(intervalsOn, intervalsOff, 'the baseline desktop loops are still the only interval timers');
   assert.equal(h.frames.size, inst, 'master off: the observation chain is torn down');
   now.v += 600; h.window.__zusageRc.master(1); h.tick();
@@ -1357,4 +1364,32 @@ test('v500 句柄自删清单契约：03 分片 disposeOverlay、资源中心 rc
     assert.deepEqual(names, want, part + '：八个句柄逐一删除、顺序一致');
     assert.ok(/window\.__zusageOverlay = false;/.test(src.slice(m.index, m.index + m[0].length + 400)), part + '：同时把 __zusageOverlay 复位');
   }
+});
+
+test('v750 instHB 世界存活心跳：boot 记账并清过期键、live 计并发、续期拍重计、dispose 清自键与续期拍', () => {
+  const now = Date.now();
+  const store = new Map([
+    ['zusage3.instHB.8-cafebabe', String(now - 30000)],   // 他世界新鲜心跳
+    ['zusage3.instHB.7-deadbeef', String(now - 3600000)], // 过期键，boot 应清
+  ]);
+  const ls = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+    get length() { return store.size; },
+    key: i => [...store.keys()][i] ?? null,
+  };
+  const h = harness(ls); h.setPanes(['a']); h.inject();
+  const d = h.window.__zusageDiag;
+  assert.ok(d.instHB && d.instHB.live === 2, 'boot 计自身加 1 个新鲜他世界（过期键不计）');
+  assert.equal([...store.keys()].filter(k => k.indexOf('zusage3.instHB.') === 0).length, 2, '只剩本代新键与新鲜他代键，过期键被清');
+  const hb = [...h.timers.entries()].find(([, t]) => t.interval && t.ms === 60000);
+  assert.ok(hb, '心跳续期拍已登记（60s interval）');
+  store.set('zusage3.instHB.8-cafebabe', String(now - 700000));   // 他世界心跳在两拍之间过期
+  hb[1].fn();
+  assert.equal(h.window.__zusageDiag.instHB.live, 1, '续期拍重计：只剩自己');
+  assert.ok(!store.has('zusage3.instHB.7-deadbeef') && !store.has('zusage3.instHB.8-cafebabe'), '续期拍清掉过期键');
+  h.window.__zusageDispose();
+  assert.equal([...store.keys()].filter(k => k.indexOf('zusage3.instHB.') === 0).length, 0, 'dispose 删除自键');
+  assert.equal(h.timers.has(hb[0]), false, 'dispose 清掉心跳续期拍');
 });

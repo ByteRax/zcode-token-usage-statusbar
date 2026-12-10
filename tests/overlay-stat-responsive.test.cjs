@@ -25,6 +25,8 @@ const RENDER_CTX = {
   lastView: { last: { tps: 0 } }, speedChartHover: -1, speedTipSess: '', speedTipRebuild: null,
   FXQ_ICON: '<svg class="tip-fxq"></svg>',
   pickedSid: 's1', REMOTE_IDENTITY_RE: /@ssh:/,
+  /* v716：趋势视图骨架走统一标记（05-view 真实实现不在本切片），桩同 lifecycle 套件 */
+  zuChartLoadingMarkup: (tr, ranks) => 'skeleton:ranks' + ranks,
   api: { getScope: () => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }) },
 };
 
@@ -100,7 +102,7 @@ test('v412 每卡理想宽度：turn 540 / session 600 / today 600 / project 760
 });
 
 test('v638 趋势宽档：分析面 rank/trend/modelrank 时 turn 680 / session 760 / today 820 / project 900（有图表能力但未开趋势仍概览宽）', () => {
-  const TREND_W = { turn: 680, session: 760, today: 820, project: 900 };
+  const TREND_W = { turn: 680, session: 820, today: 820, project: 900 };   /* v714：会话累计对齐今日合计宽 */
   const data = projData();
   data.session.project.models = [
     { model: 'glm-big', requests: 1, total: 1, cost_usd: 0.1 },
@@ -272,7 +274,8 @@ test('v670 模型排行 DOM：三层行结构、身份色、占比条；narrow/t
   // 排行行：名称+主指标 / 3px 身份色占比条 / 辅助行（速度·费用），无表头无 data-l
   assert.match(tip, /<div class="zu-mr-row[^"]*"[^>]*data-zu-rank-src="turn"><div class="zu-mr-l1"><i class="zu-mr-dot zu-chart-color-\d"><\/i><span class="zu-mr-name zu-model-fit" title="glm-big">glm-big<\/span><span class="zu-mr-val" title="\d+">1000<\/span><\/div>/);
   assert.match(tip, /<div class="zu-mr-bar" aria-hidden="true"><i class="zu-mr-fill zu-chart-color-\d" style="width:\d+%"><\/i><\/div>/);
-  assert.match(tip, /<div class="zu-mr-l2"><span class="zu-mr-l">1 次请求 · 66\.6 t\/s<\/span>/);
+  /* v719b：t/s 数值按均速同款档位色（tpsBand 十档 <b class>），单位保持轻量 */
+  assert.match(tip, /<div class="zu-mr-l2"><span class="zu-mr-l">1 次请求 · <b class="[a-z-]+">66\.6<\/b> t\/s<\/span>/);
   assert.doesNotMatch(tip, /data-l=|<thead/, '排行无字段名无表头');
   assert.match(tip, /zu-md-sub/, '项目明细表行仍带副行常驻 HTML（窄档费用承接）');
   // 费用开关关：行内费用段与费用排序选项不渲染

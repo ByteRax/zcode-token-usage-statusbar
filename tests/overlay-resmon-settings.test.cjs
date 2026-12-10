@@ -1501,6 +1501,8 @@ test('A2 日志归因：task/laf 行补归因短标识；不合规标识省略�
       { t: 2000, k: 'laf', v: { ms: 186, styleMs: 42, scripts: 2 }, q: 'measured', ctx: { src: 'app.js', lag: 120, fn: 'zuPerfRafTick', type: 'USER_CALLBACK' } },
       { t: 3000, k: 'laf', v: { ms: 90, styleMs: 3.4, scripts: 1 }, q: 'measured', ctx: { src: 'x.js', lag: 0 } },
       { t: 4000, k: 'laf', v: { ms: 150, styleMs: 5, scripts: 1 }, q: 'measured', ctx: { fn: 'bad fn name!', type: 'ok$Type_2' } },
+      { t: 4500, k: 'longtask', v: { ms: 84, st: 123456.4 }, q: 'measured' },   /* v728：带起点的长任务 */
+      { t: 4600, k: 'longtask', v: { ms: 60, st: null }, q: 'measured' },        /* 缺起点：不写 st= */
       { t: 5000, k: 'pane', v: { open: 1, w: 260 }, q: 'measured', ctx: { name: '/Users/evil/path' } },
     ],
   });
@@ -1513,6 +1515,11 @@ test('A2 日志归因：task/laf 行补归因短标识；不合规标识省略�
     / fn=zuPerfRafTick /.test(lafs[0]) && / type=USER_CALLBACK/.test(lafs[0]), 'laf 归因: ' + lafs[0]);
   assert.ok(lafs[1] && / style=3 /.test(lafs[1]) && !/ fn=/.test(lafs[1]) && !/ type=/.test(lafs[1]), '非明细级 laf 无 fn/type');
   assert.ok(lafs[2] && !/ fn=/.test(lafs[2]) && / type=ok\$Type_2/.test(lafs[2]), '不合规 fn 省略、合规 type 保留');
+  /* v728：长帧 / 长任务行带起点 st=（取整数值）；事件没有起点（旧形状）时不写 */
+  const lts = lines.filter((l) => l.indexOf('evt longtask') === 0);
+  assert.ok(lts[0] && / ms=84 st=123456( |$)/.test(lts[0]), '长任务行带 st=: ' + lts[0]);
+  assert.ok(lts[1] && !/ st=/.test(lts[1]), '缺起点的长任务不写 st=');
+  assert.ok(lafs.every((l) => !/ st=/.test(l)), '事件没有起点时不写 st=');
   assert.ok(pane && !/name=/.test(pane) && !/Users/.test(pane), 'pane 行不带 name（ctx 路径守卫）');
   assert.ok(lines.every((l) => l.length <= 200 && /^[\x20-\x7e]*$/.test(l)), '单行可打印 ASCII ≤200');
 });

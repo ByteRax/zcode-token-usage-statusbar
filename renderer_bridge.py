@@ -1077,6 +1077,24 @@ def plan_deploy(asar_path):
         return None
 
 
+def plan_remove(asar_path):
+    """loader 卸载事务的并入钩子（patch_install.remove(extra_modify=...) 的数据来源，与
+    plan_deploy 对称）：只读判定目标 asar 是否带桥，带则给出剥桥后的渲染资产与判定时的
+    整包指纹。返回 None = 不并入（没有桥、布局无法验证或任何读档失败）——桥是旁路增强，
+    绝不影响 loader 卸载。并入后监控收尾的卸载与当场成功一样不留桥（issue #860）。"""
+    try:
+        asar_path = Path(asar_path)
+        kind, payload = _inspect_remove(asar_path)
+        if kind != "remove":
+            return None
+        before, _base, _nodes, _header, _version, _auto, asset_path, _original, restored = payload
+        if not isinstance(asset_path, str) or not isinstance(restored, bytes) or not restored:
+            return None
+        return {"source": before, "modify": {asset_path: restored}}
+    except Exception:
+        return None
+
+
 def plan_supplement(asar_path, source):
     """Return bridge diagnostics and the asset change for the shared archive transaction."""
     try:

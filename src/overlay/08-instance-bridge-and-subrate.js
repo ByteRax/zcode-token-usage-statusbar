@@ -758,6 +758,11 @@
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        /* 建议下一条提示词：把本次通知已读的 state 交给生命周期适配（零额外 getState、
+         * 零额外整窗深拷贝）；触发判定只看宿主权威 control.phase，与速度统计解耦。 */
+        if (typeof zuSuggestObserve === "function" && typeof api !== "undefined" && api) {
+          try { zuSuggestObserve(api, st, true); } catch (eSug) { }
+        }
         try { pc4SubmittedScan(handle, rows); } catch (ePc4s) { }   // PC4 提交行就地分类（consent 门；runtime 缺席零开销）
         if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
@@ -901,14 +906,9 @@
         } catch (eR) { }
       }
       liveStatsCur = stats;
-      if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
-        try {
-          zuSuggestNotify({
-            getSid: function () { return pickedSid || ""; },
-            getScope: function () { return typeof readPaneScope === "function" ? readPaneScope(wantedEl, pickedSid, pid) : null; },
-            getComposer: function () { return wantedEl; }
-          }, typeof lastData !== "undefined" ? lastData : null, !!(stats && !stats.complete));
-        } catch (e) { }
+      if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {
+        /* 心跳只维护建议模块的绑定与清理（速度统计关闭时由建议模块自绑 store），不参与触发判定 */
+        try { zuSuggestTick(api); } catch (e) { }
       }
       if (state.theme === "compact") {
         if (!rview && typeof zuSpDispPick === "function") zuSpDispPick(null, Date.now());   // 无实时视图即清展示缓存（精简 chip 的实时态在 tpsChipView 内裁决）
@@ -925,27 +925,33 @@
         liveTextCur = view.text;
         if (!liveEl) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
         var liveCell = liveEl.closest ? liveEl.closest(".it") : null;
-        /* v683：并行子代理角标个数进相位签名（zuSpeedPhaseSig，07 分片；typeof 守卫与 zuSpDispPick
-         * 同款——VM 夹具可只桩 zuSpeedFaceHtml、不带 07 渲染助手）——同相位下个数 2→3/3→2 也整格重写换角标 */
+        /* v683：并行子代理个数进签名；v713：图标类型进签名（zuSpeedPhaseSig/zuSpeedIconKind，07 分片；
+         * typeof 守卫与 zuSpDispPick 同款——VM 夹具可只桩 zuSpeedFaceHtml、不带 07 渲染助手）——
+         * 同相位下个数 2→3/3→2 与普通工具↔单子代理↔多子代理等图标切换都整格重写 */
         var phaseSig = typeof zuSpeedPhaseSig === "function" ? zuSpeedPhaseSig(view) : phase;
         if (phaseSig !== livePhaseCur) {
-          /* 相位切换（思考↔工具↔正文↔完成；v683 起同相位的并行子代理个数变化也算）：只重写本格
-           * （图标 + 面同拍换），格元素、焦点、tooltip 锚点与折叠属性原地保留——此前每次相位切换都
-           * 整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽探针重测）。找不到格元素
-           * （VM 字符串回放夹具）时回退整条渲染。 */
+          /* 相位切换（思考↔工具↔正文↔完成；v683 起同相位的并行子代理个数变化、v713 起运行状态
+           * 图标类型变化也算）：只重写本格（图标 + 面同拍换），格元素、焦点、tooltip 锚点与折叠属性
+           * 原地保留——此前每次相位切换都整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽
+           * 探针重测）。找不到格元素（VM 字符串回放夹具）时回退整条渲染。 */
           if (!liveCell) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
-          liveCell.innerHTML = zuSpeedIconHtml(phase, typeof zuSpeedSubCnt === "function" ? zuSpeedSubCnt(view) : 0) +
+          liveCell.innerHTML = zuSpeedIconHtml(view) +
             '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
           liveEl = liveCell.querySelector(".zu-live");
           livePhaseCur = phaseSig;
           liveEl.__zuSpLabel = null;
         } else {
         /* v326 机制延续：原地更新写「数值 + dim 单位」零空格 item 结构（textContent 会把结构
-         * 转义成纯文本）。innerHTML 小串无压力；内容未变不写。 */
+         * 转义成纯文本）。内容未变不写。
+         * v728：写入改走 zuHtmlSync——数值/单位/标签变了也只改文字节点，不换节点（每拍 innerHTML 重建
+         * 会让宿主主区域整棵子树重算样式，见 01 分片）；结构不同（单位出现/消失）由它自己回退整写。
+         * 切片沙箱无 01 分片时退回原来的直接比较整写。 */
         var faceHtml = zuSpeedFaceHtml(view);
-        if (liveEl.innerHTML !== faceHtml) {
+        var faceWrote;
+        if (typeof zuHtmlSync === "function") faceWrote = zuHtmlSync(liveEl, faceHtml);
+        else { faceWrote = liveEl.innerHTML !== faceHtml; if (faceWrote) liveEl.innerHTML = faceHtml; }
+        if (faceWrote) {
           var prevLabel = liveEl.__zuSpLabel;
-          liveEl.innerHTML = faceHtml;
           if (liveEl.querySelector) {
             var labEl = liveEl.querySelector(".zu-sp-label");
             var labelNow = labEl ? labEl.textContent : "";
@@ -956,7 +962,8 @@
           }
         }
         }
-        liveIconCur = phase === "thinking" ? "think" : phase === "tool" ? "tool" : phase ? "generate" : "bolt";
+        liveIconCur = typeof zuSpeedIconKind === "function" ? zuSpeedIconKind(view)   // v713：与实际渲染图标同源（值域 think/wrench/bot/bots/layers/code/bolt）
+          : phase === "thinking" ? "think" : phase === "tool" ? "wrench" : "bolt";
         zuSpeedCellSync(liveCell, view.text, rview && rview.text);
         var cls = "zu-live " + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "");
         if (liveEl.className !== cls) liveEl.className = cls;
@@ -1498,6 +1505,9 @@
         remote_missing: !!p.remote_missing,
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),
         sub: p.sub || {requests: 0, total: 0, input: 0, output: 0, cache_read: 0, active: false, list: []},
+        /* 3.2（Issue #862）：主+子统一用量块随会话行透传（热文件先于冷文件部署时
+         * 缺键是常态，消费端按缺块回退旧主统计并显「仅主」） */
+        agentUsage: p.agentUsage || null,
       };
       if (mobile) {
         view.mobile = mobile;
@@ -1551,7 +1561,18 @@
         lastHtml = h.s;
         main.innerHTML = h.s;
         foldDirty = true;
-        trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变）
+        /* v444（规则 19）：条面重建后要对账溢出（宽度/溢出可能已变）。v728 起内嵌形态下改记溢出欠账：
+         * 条随卡片排版，显隐只取决于输入框可见性、与条面内容无关——纯内容变化由届满的轻量帧在浏览器
+         * 渲染之后只跑溢出段（零显隐读取，也不在 rAF 回调里把宿主留给本帧的重排强制进来）；非内嵌形态
+         * （药丸 / 悬浮）条随内容定宽定位，照旧置脏走逐帧几何段。 */
+        barRebuildSeq = (typeof barRebuildSeq === "number" ? barRebuildSeq : 0) + 1;
+        if (typeof cardMode !== "undefined" && cardMode) {
+          trackOvPending = true;
+          /* 条处于隐藏态（被盖 / 模态迟滞收条、让位抑制）时保留全量几何段：复显靠它重判显隐——盖层撤走往往
+           * 没有结构或尺寸信号，改动前每次重建都置脏，这条复显心跳不能省（审查发现）。可见态的纯内容变化
+           * 才是零几何读取的优化点。 */
+          if (typeof curDisplay !== "undefined" && curDisplay === "none") trackDirty = true;
+        } else trackDirty = true;
       }
       var els = main.querySelectorAll(".it");
       for (var i = 0; i < els.length; i++) els[i].__tip = h.tips[i] || null;
