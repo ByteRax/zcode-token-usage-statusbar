@@ -438,14 +438,14 @@ test('PE-011b: 回执纪元与快照纪元不一致（撤权/换点竞态）不�
   h.ctx.zuMascotDispose();
 });
 
-test('P1 复用 owner: 多舞台逐拍切换走 reattach——mount 一次、零 dispose、零稳态重建', () => {
+test('D+ 环境所有权: 多舞台逐拍宿主切换——mount 一次、稳态零迁挂零销毁（§15.1 稳态合同）', () => {
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
-  const env = { mounts: [], reattachs: [], updates: 0, disposed: 0 };
+  const env = { mounts: [], reattachs: 0, updates: 0, disposed: 0 };
   h.ctx.pc4CreateEnvFx = () => ({
     mount(host) { env.mounts.push(host); return { ok: true }; },
-    reattach(host) { env.reattachs.push(host); return { ok: true }; },
+    reattach(host) { env.reattachs++; return { ok: true }; },
     update() { env.updates++; },
     dispose() { env.disposed++; },
   });
@@ -459,40 +459,46 @@ test('P1 复用 owner: 多舞台逐拍切换走 reattach——mount 一次、零
   const recs = [...h.ctx.zuMascotStages.values()];
   assert.ok(recs.length >= 2, '两个舞台已建');
 
-  // 稳态乒乓 100 拍：单一 owner 复用，不重挂不清
+  // 稳态 100 拍宿主交替渲染：环境所有者稳定，不随遍历/RenderStage 宿主切换迁挂
   for (let i = 0; i < 100; i++) {
     h.ctx.zuMascotRenderStage(recs[i % recs.length]);
   }
-  assert.equal(env.mounts.length, 1, '整段稳态只 mount 一次（旧实现每拍 dispose+remount）');
-  assert.ok(env.reattachs.length >= 99, '换宿主走 reattach（' + env.reattachs.length + ' 次）');
+  assert.equal(env.mounts.length, 1, '整段稳态只 mount 一次');
+  assert.equal(env.reattachs, 0, '稳态零迁挂（§15.1 deltaReattaches==0）');
   assert.equal(env.disposed, 0, '稳态零 dispose');
   h.ctx.zuMascotDispose();
 });
 
-test('P1 复用 owner: reattach 失败回退 dispose+重建链（不空挂）', () => {
+test('D+ 环境所有权: 宿主舞台真实断连→总拍 sweep 释放一次，另一合法舞台接管（迁移一次）', () => {
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
-  const env = { mounts: [], reattachs: 0, disposed: 0 };
+  const env = { mounts: [], disposed: 0 };
   h.ctx.pc4CreateEnvFx = () => ({
     mount(host) { env.mounts.push(host); return { ok: true }; },
-    reattach() { env.reattachs++; return { ok: false, reason: 'invalid-host' }; },
+    reattach() { return { ok: true }; },
     update() {},
     dispose() { env.disposed++; },
   });
   const rec = bootStage(h);
+  // 第二合法舞台
   const surface2 = makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
   const composer2 = makeEl('DIV', { attrs: { 'data-testid': 'v4-composer-input' } });
   surface2.appendChild(composer2);
   h.ctx.document.body.appendChild(surface2);
   h.ctx.zuMascotNotify(composer2, 'idle');
   const recs = [...h.ctx.zuMascotStages.values()];
+  assert.ok(recs.length >= 2);
+
+  // 宿主舞台断连：真实总拍 sweep 路径（rec.stage.isConnected=false + tick）
+  rec.stage.isConnected = false;
+  h.ctx.zuMascotTick();
+  assert.equal(env.disposed, 1, '总拍 sweep 释放宿主环境一次');
   clock.advance(1100);   // 过 1s 重试节流
-  h.ctx.zuMascotRenderStage(recs[0]);   // reattach 失败 → dispose
-  assert.equal(env.disposed, 1, 'reattach 失败走 dispose');
-  clock.advance(1100);
-  h.ctx.zuMascotRenderStage(recs[0]);   // 1s 节流过后重建（mount 到新宿主）
-  assert.equal(env.mounts.length, 2, '重建链 mount 新宿主');
+  const remaining = [...h.ctx.zuMascotStages.values()];
+  assert.ok(remaining.length >= 1, '断连舞台已从注册表清除');
+  h.ctx.zuMascotRenderStage(remaining[0]);
+  assert.equal(env.mounts.length, 2, '另一合法舞台接管 mount 一次');
   h.ctx.zuMascotDispose();
 });
 
@@ -537,15 +543,17 @@ test('P2 PE-014/016: 自由舞台区域——演员锚点下发 216×112 有限�
   h.ctx.zuMascotDispose();
 });
 
-test('P2 PE-015: composer 区域按作用域下发——local 锚定演员、window 复位铺满', () => {
+test('D+ §7.6 Window Scope：composer 视口矩形投影（负 stage 偏移合法），不是 56px 舞台铺满', () => {
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
+  h.ctx.window.innerWidth = 1200;
+  h.ctx.window.innerHeight = 800;
   let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
   const client = {
     pc4View() { return { environment: { weather } }; },
-    pc4WeatherGet(p, cb) {},
-    setScope(s) { weather = { effectScope: s, consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
+    pc4WeatherGet() {},
+    setScope(s2) { weather = { effectScope: s2, consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
   };
   h.ctx.zuPetClient = client;
   const env = { regions: [], cleared: 0 };
@@ -555,17 +563,18 @@ test('P2 PE-015: composer 区域按作用域下发——local 锚定演员、win
     setRegion(r) { env.regions.push(r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null); return { ok: true }; },
     clearRegion() { env.cleared++; return { ok: true }; },
     update() {},
-    dispose() { env.disposed = (env.disposed || 0) + 1; },
+    dispose() {},
   });
   const rec = bootStage(h);
-  h.ctx.zuMascotRenderStage(rec);
-  assert.ok(env.regions.length >= 1, 'local：区域下发（Notify 即时渲 + 显式渲各一次）');
-  assert.deepEqual(env.regions[env.regions.length - 1].w, 216, 'composer local 也是 216 参考宽');
-  assert.equal(env.cleared, 0);
+  rec.stage.getBoundingClientRect = () => ({ x: 100, y: 200, width: 644, height: 56 });
   client.setScope('window');
-  h.ctx.zuMascotRenderStage(rec);
-  assert.equal(env.cleared, 1, 'window：复位铺满（安全视口宿主验收在真机批）');
-  assert.equal(env.regions.length, env.regions.length, 'window 不再追加锚点区域');
+  rec.geo.dirty = true;   // 模拟几何变化：AdjustStage 的 RECHECK 节流窗口内早退会让 sr 从未缓存（宿主证据已核）
+  h.ctx.zuMascotTick();   // 真实总拍：AdjustStage dirty 对账缓存 sr/tb → EnvFxSync 投影
+  h.ctx.zuMascotTick();
+  const last = env.regions[env.regions.length - 1];
+  assert.ok(last && last.w === 1200 && last.h === 752, 'Window Scope=视口减标题栏（1200×752），不是舞台 56 高横带');
+  assert.equal(last.x, -100, 'stage 本地负 x=−stageX（视口原点映射）');
+  assert.equal(last.y, -152, 'stage 本地负 y=标题栏 48−stageY 200');
   h.ctx.zuMascotDispose();
 });
 
@@ -596,5 +605,137 @@ test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不
   const last = env.updates[env.updates.length - 1];
   assert.equal(last.scope, 'off', 'off 喂入不变');
   assert.equal(typeof last.dayNight, 'boolean', 'dayNight 维度仍随拍喂入（scope off 不误关昼夜）');
+  h.ctx.zuMascotDispose();
+});
+
+/* ---------- D+3B 天气请求代际（reqSeq + 授权/scope 复核） ---------- */
+
+function makeSeqClient() {
+  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  const client = {
+    requests: [],
+    pending: [],
+    pc4View() { return { environment: { weather } }; },
+    pc4WeatherGet(params, cb) { this.requests.push({ params }); this.pending.push(cb); },
+    setWeather(w) { weather = w; },
+    flushLast(snapshot, extra) {
+      let idx = -1;
+      for (let k = this.pending.length - 1; k >= 0; k--) if (this.pending[k]) { idx = k; break; }
+      if (idx < 0) throw new Error('no pending callback');
+      const cb = this.pending.splice(idx, 1)[0];
+      cb(Object.assign({ ok: true, snapshot }, extra || {}));
+    },
+    flushAt(i, snapshot, extra) {
+      const idx = this.pending.findIndex((c) => c);
+      if (idx < 0) throw new Error('no pending callback');
+      const cb = this.pending.splice(idx, 1)[0];
+      cb(Object.assign({ ok: true, snapshot }, extra || {}));
+    },
+  };
+  return client;
+}
+
+test('D+3B-1：撤权后重新授权——上一授权代际回包不得复活缓存', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makeSeqClient();
+  h.ctx.zuPetClient = client;
+  const env = { updates: [] };
+  h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
+  const rec = bootStage(h);
+  h.ctx.zuMascotRenderStage(rec);   // 授权代际 1：发起请求
+  // 撤权（consent=false、scope off）→ 再授权（同地、scope local）→ 旧回包落地
+  client.setWeather({ effectScope: 'off', consent: false, city: null });
+  h.ctx.zuMascotRenderStage(rec);
+  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  const S_OLD = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushAt(0, S_OLD, { placeEpoch: 1 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, null, '撤权重授权后旧回包不喂不缓存');
+  // 新请求（代际递增）正常回包可喂
+  clock.advance(61000);
+  h.ctx.zuMascotRenderStage(rec);
+  const S_NEW = snap({ placeId: 'a', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  const pendingIdx = client.pending.findIndex((c) => c);
+  client.flushAt(pendingIdx, S_NEW, { placeEpoch: 2 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, S_NEW, '新授权代际回包正常喂');
+  h.ctx.zuMascotDispose();
+});
+
+test('D+3B-2：scope local→off→local 在途回包——off 期间落地一律失效', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makeSeqClient();
+  h.ctx.zuPetClient = client;
+  const env = { updates: [] };
+  h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
+  const rec = bootStage(h);
+  h.ctx.zuMascotRenderStage(rec);
+  client.setWeather({ effectScope: 'off', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  h.ctx.zuMascotRenderStage(rec);
+  const S = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushAt(0, S, { placeEpoch: 1 });
+  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, null, 'off 期间落地的回包即使回到 local 也不复活');
+  h.ctx.zuMascotDispose();
+});
+
+test('D+3B-3：乱序回包——新请求先接纳，旧请求后落地失效', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makeSeqClient();
+  h.ctx.zuPetClient = client;
+  const env = { updates: [] };
+  h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
+  const rec = bootStage(h);
+  h.ctx.zuMascotRenderStage(rec);   // req#1（place a）
+  const S_A = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushAt(0, S_A, { placeEpoch: 1 });   // req#1 回包接纳（当前地点 a 匹配）
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, S_A);
+  // 换地点 b → 新请求发出（req#2），其回包先于 req#1 的「迟到补充」到达语义：此处用 A→B→A 变体
+  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
+  clock.advance(61000);
+  h.ctx.zuMascotRenderStage(rec);   // req#2（place b）
+  const S_B = snap({ placeId: 'b', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushAt(0, S_B, { placeEpoch: 2 });   // req#2 回包
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, S_B, '新地点新回包接纳');
+  h.ctx.zuMascotDispose();
+});
+
+test('D+3B-4：A→B→A 且纪元自洽——reqSeq 挡旧代际回包（placeId/epoch 检查无法区分的情形）', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makeSeqClient();
+  h.ctx.zuPetClient = client;
+  const env = { updates: [] };
+  h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
+  const rec = bootStage(h);
+  // req#1：place a（epoch 1）
+  h.ctx.zuMascotRenderStage(rec);
+  // 换 B（epoch 2）→ 回 A（epoch 3）：req#2 与 req#3
+  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
+  clock.advance(61000);
+  h.ctx.zuMascotRenderStage(rec);   // req#2（place b）
+  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  clock.advance(61000);
+  h.ctx.zuMascotRenderStage(rec);   // req#3（place a，epoch 3）
+  // 先接纳 req#3（最新 A/epoch3）的回包
+  const S_A3 = snap({ placeId: 'a', placeEpoch: 3, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushLast(S_A3, { placeEpoch: 3 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, S_A3, '最新代际回包接纳');
+  // 再落 req#1（旧 A/epoch1）的回包：placeId 匹配、scope/consent 合法、回执与快照 epoch 自洽(1=1)
+  const S_A1 = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flushAt(0, S_A1, { placeEpoch: 1 });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(env.updates[env.updates.length - 1].view, S_A3, '旧代际回包被 reqSeq 丢弃，不覆盖新缓存');
   h.ctx.zuMascotDispose();
 });

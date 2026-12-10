@@ -436,11 +436,19 @@ var zuPetEnv = (function () {
     } catch (e) { }
     return false;
   }
-  function prevIsDay() {
+  /* D+ §8.4：预览与生产共用四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜），删除二元 day/night 语义。
+   * 直接委托生产 pc4EnvDnPhaseOf（单一函数）；分片缺席（隔离沙箱）用同边界兜底。 */
+  function prevPhase() {
+    if (typeof pc4EnvDnPhaseOf === "function") {
+      try { return pc4EnvDnPhaseOf(Date.now()); } catch (e0) { }
+    }
     try {
       var hr = new Date().getHours();
-      return hr >= 6 && hr < 18;
-    } catch (e) { return true; }
+      if (hr >= 6 && hr < 9) return "dawn";
+      if (hr >= 9 && hr < 17) return "day";
+      if (hr >= 17 && hr < 19) return "dusk";
+      return "night";
+    } catch (e) { return "day"; }
   }
   function prevStop() {
     var pv = st.prev;
@@ -510,9 +518,13 @@ var zuPetEnv = (function () {
     pv.canvas.style.height = h + "px";
     pv.w = w; pv.h = h;
     var demo = prevDemoOf(pv.idx);
-    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021：与正式层同规则（thunder 减半/heat 8/frost 16/fog 0）
+    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021+D+§8.2：预算只应用一次（local idle 24→雷雨 12，不再二次减半）
     pv.particles = demo.id === "daynight" ? [] :
       (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, want, Math.random) : []);
+    /* D+ §8.3：预览独立事件池（不共享生产可变数组） */
+    pv.splashes = [];
+    pv.strikeUntil = 0;
+    pv.strikeNextAt = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) + 2600 + Math.random() * 6000;
   }
   function prevPaintFrame(pv, dt, ts) {
     var ctx = pv.ctx;
@@ -524,10 +536,18 @@ var zuPetEnv = (function () {
     } catch (e) { return; }
     if (demo.id === "daynight") {
       if (cfgVal("environment.dayNight") === true && typeof pc4EnvFxDrawDayNight === "function") {
-        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay() ? "day" : "night");   // QA-P2b：四相签名漏迁修复（布尔误入严格等值分支）
+        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevPhase());   // QA-P2b+D+§8.4：预览与生产同一四时相函数
       }
     } else if (typeof pc4EnvFxDrawCategory === "function") {
-      pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts);
+      /* D+ §8.3：预览雷闪与雨溅与生产同一事件推进逻辑——dt>0 才排期/推进，静态/reduced 不闪不溅 */
+      if (dt > 0 && demo.id === "thunder") {
+        if (ts >= pv.strikeNextAt) {
+          pv.strikeUntil = ts + 500;
+          pv.strikeNextAt = ts + 4350 + Math.random() * 8700;   // 非周期（4.35~13.05s）
+        }
+      }
+      if (pv.splashes) pv.splashes.__strikeUntil = pv.strikeUntil || 0;
+      pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts, pv.splashes);
     }
   }
   function prevTick(ts) {
@@ -591,7 +611,7 @@ var zuPetEnv = (function () {
     try { ctx = canvas.getContext("2d"); } catch (e) { }
     if (!ctx) return;
     if (typeof requestAnimationFrame !== "function") return;
-    st.prev = { canvas: canvas, ctx: ctx, raf: 0, idx: 0, since: 0, lastPaint: 0, particles: [], w: 0, h: 56, d: 1, hold: -1 };
+    st.prev = { canvas: canvas, ctx: ctx, raf: 0, idx: 0, since: 0, lastPaint: 0, particles: [], w: 0, h: 56, d: 1, hold: -1, splashes: [], strikeNextAt: 0, strikeUntil: 0 };
     prevMeasure(st.prev, true);
     prevCaption();
     st.prev.raf = requestAnimationFrame(prevTick);
@@ -693,6 +713,24 @@ var zuPetEnv = (function () {
     });
   }
 
+  /* D+ 预览可见性接缝（REPRO-04）：Tab 切走/面板关闭停车，切回/重开按真实可见性恢复——
+   * 不依赖整个 Hub 重新 mount；恢复时重校宽度/DPR/时相（prevMeasure/prevCaption 已含）。 */
+  function setPreviewVisible(visible) {
+    if (st.disposed) return;
+    if (visible) {
+      if (!st.root) return;   // 未挂载不擅自建（mountHub 负责首建）
+      if (st.prev && st.prev.raf === 0 && typeof requestAnimationFrame === "function") {
+        prevMeasure(st.prev, true);
+        prevCaption();
+        st.prev.raf = requestAnimationFrame(prevTick);
+      } else if (!st.prev) {
+        prevStart();
+      }
+    } else {
+      prevStop();
+    }
+  }
+
   function dispose() {
     st.disposed = true;
     st.busy = false;
@@ -712,6 +750,7 @@ var zuPetEnv = (function () {
     mountHub: mountHub,
     unmountHub: unmountHub,
     syncHub: syncHub,
+    setPreviewVisible: setPreviewVisible,
     dispose: dispose,
   };
 })();
