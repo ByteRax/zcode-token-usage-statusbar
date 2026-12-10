@@ -1426,9 +1426,9 @@ test('mobile platform gate closes the relay switch, persists the local off value
     assert.equal(h.context.state.mobileRelayEnabled, false, 'boot normalization closes the in-memory switch');
     assert.equal(h.context.state.mobileRelayPending, null);
     assert.equal(h.store.get('zusage3.featureEnabled.manageRelayPush'), '0', 'the local off value is persisted');
-    assert.deepEqual([...h.store.keys()].sort(), [
+    assert.deepEqual([...h.store.keys()].filter(k => k.indexOf('zusage3.instHB.') !== 0).sort(), [
       'zusage3.featureEnabled.autoCompactThreshold', 'zusage3.featureEnabled.manageRelayPush', 'zusage3.featureEnabled.openProjectFolder', 'zusage3.featureEnabled.planQuota', 'zusage3.featureEnabled.pluginUpdates', 'zusage3.featureEnabled.promptEnhance', 'zusage3.featureEnabled.turnStatsLine', 'zusage3.ctxBkd', 'zusage3.ctxCpt', 'zusage3.ctxEnh', 'zusage3.show',
-    ].sort(), 'only the migrated local feature-off preferences are written (nativeContext/compactAction keep their own keys)');
+    ].sort(), 'only the migrated local feature-off preferences are written (nativeContext/compactAction keep their own keys; v750 世界存活心跳键带随机盐另行登记，不入这份清单)');
     const p = h.panel();
     assert.doesNotMatch(p.el.innerHTML, /zu-mobile-relay/, 'the management row is not rendered');
     p.toggle(true);

@@ -976,6 +976,8 @@
     pluginRequestCallbacks = {};
     clearTimeout(bootTimer);
     clearInterval(coordinatorTimer);
+    if (typeof instHbTimer !== "undefined") clearInterval(instHbTimer);   // v750：世界存活心跳续期拍随代际清理（00 分片变量；03 分片单独切片求值时缺席则跳过）
+    try { if (typeof instHbKey !== "undefined" && instHbKey) localStorage.removeItem(instHbKey); } catch (eHbX) { }   // v750：自键同删——正常 dispose 的代不留活计数
     instances.forEach(function (inst) { inst.dispose(); });
     instances = [];
     if (typeof zuAhDispose === "function") zuAhDispose();
