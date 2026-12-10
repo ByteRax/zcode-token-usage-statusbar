@@ -46,6 +46,7 @@
   var prevRequests = window.__zusagePluginRequests;
   window.__zusageOverlay = true;
   var disposed = false, coordinatorTimer = 0, bootTimer = 0;
+  var instHbTimer = 0, instHbKey = "";   // v750：世界存活心跳（键与续期拍随代际清理，见 disposeOverlay）
   /* 只有远控接收端在注入前显式开启；帧内字段不能改变普通桌面的身份选择。 */
   var mobileMode = window.__zusageMobileMode === true, mobileBinding = "";
   var MY_GEN = (window.__zusageGen = (window.__zusageGen || 0) + 1);
@@ -55,6 +56,40 @@
   /* v291：代际号进 diag——重注入取证不再依赖偶发的计数字段归零（FATAL.gen 严格
    * 递增 = 新代际首帧实证，与 window.__zusageGen 同源；单例守卫下每代恰执行一次） */
   var FATAL = (window.__zusageDiag = { gen: MY_GEN });
+  /* v750（12-10 内存排查）：世界存活心跳。插件在宿主里按会话/代际各占一个 JS 世界，window 互相
+   * 隔离，本代观测不到被遗弃的旧世界；localStorage 跨世界共享，正好当活着账本——每代写一枚
+   * 带时间戳的心跳键（60s 续期、10 分钟过期清理），FATAL.instHB.live 报「最近仍在执行的并发
+   * 实例数」。live 长期大于 1 = 宿主逐代注册 world 未注销的直接量化（堆快照归因：blink
+   * C++ Persistent roots 钉住 V8PerContextData，JS 层不可释放，只能宿主侧注销）。
+   * 键名含 MY_GEN+随机盐：多窗口/多世界同 gen 不互踩。续期拍经 createVisibleInterval 门控，
+   * 隐藏窗口暂停续期、回显后一分钟内自愈（过期阈值 10 分钟留足裕量）。 */
+  try {
+    var hbPrefix = "zusage3.instHB.", hbNow = Date.now(), hbLive = 0, hbDead = [];
+    for (var hbi = 0; hbi < localStorage.length; hbi++) {
+      var hbK = localStorage.key(hbi);
+      if (!hbK || hbK.indexOf(hbPrefix) !== 0) continue;
+      if (hbNow - (+localStorage.getItem(hbK) || 0) < 600000) hbLive++;
+      else hbDead.push(hbK);
+    }
+    for (var hbd = 0; hbd < hbDead.length; hbd++) { try { localStorage.removeItem(hbDead[hbd]); } catch (eHbD) { } }
+    instHbKey = hbPrefix + MY_GEN + "-" + Math.random().toString(36).slice(2, 8);
+    localStorage.setItem(instHbKey, String(hbNow));
+    FATAL.instHB = { t: hbNow, live: hbLive + 1 };
+    instHbTimer = (typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval)(function () {
+      try {
+        var hbN = Date.now(), hbL = 1, hbDead2 = [];
+        localStorage.setItem(instHbKey, String(hbN));
+        for (var hbj = 0; hbj < localStorage.length; hbj++) {
+          var hbK2 = localStorage.key(hbj);
+          if (!hbK2 || hbK2 === instHbKey || hbK2.indexOf(hbPrefix) !== 0) continue;
+          if (hbN - (+localStorage.getItem(hbK2) || 0) < 600000) hbL++;
+          else hbDead2.push(hbK2);
+        }
+        for (var hbk = 0; hbk < hbDead2.length; hbk++) { try { localStorage.removeItem(hbDead2[hbk]); } catch (eHbE) { } }
+        FATAL.instHB = { t: hbN, live: hbL };
+      } catch (eHbF) { }
+    }, 60000);
+  } catch (eHb) { }
   /* v349（issue #342，规则 18）：单拍成本测量——performance.now 单调且亚毫秒精度，缺位
    * （个别 eval 切片/旧夹具）回退 Date.now。仅规则 18 的回源退避与 tick 降频门使用。 */
   function perfMs() {
@@ -7848,6 +7883,8 @@ function zuPctOf(a, b) {
     pluginRequestCallbacks = {};
     clearTimeout(bootTimer);
     clearInterval(coordinatorTimer);
+    if (typeof instHbTimer !== "undefined") clearInterval(instHbTimer);   // v750：世界存活心跳续期拍随代际清理（00 分片变量；03 分片单独切片求值时缺席则跳过）
+    try { if (typeof instHbKey !== "undefined" && instHbKey) localStorage.removeItem(instHbKey); } catch (eHbX) { }   // v750：自键同删——正常 dispose 的代不留活计数
     instances.forEach(function (inst) { inst.dispose(); });
     instances = [];
     if (typeof zuAhDispose === "function") zuAhDispose();
@@ -60037,7 +60074,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v750";   // v749 old → v750 new（悬浮形态窄宽探针按内容签名到期）
+    var VERSION = "v751";   // v750 old → v751 new（悬浮形态窄宽探针按内容签名到期）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -60058,7 +60095,7 @@ function zuRcTopMenuKey(e) {
       pendingSid = "", wantedEl = null, scopeStamp = "",   // 协调器派发的最新 composer/会话
       shrink = 0,         // 默认条：0 完整、1 紧凑、2 隐藏次要计数
       narrowCheckAt = 0, narrowFontKey = "", narrowWidths = null,
-      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0, narrowSig = "\u0000",   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号 / v750 上次测量时的条面内容签名
+      narrowMeasureAt = 0, narrowRebuildSeq = -1, barRebuildSeq = 0, narrowSig = "\u0000",   // v728 窄宽探针按需重测：上次测量时刻 / 上次测量时的条面重建序号 / 条面重建序号 / v751 上次测量时的条面内容签名
       bridge = { handle: null, turnId: "", timer: 0 },   // v71 本 pane 的 renderer store 订阅
       lastBand = null,    // v92：本 pane 上下文分档（ctxBandOf 结果，原生按钮增强的数据源）
       ctxBtnCache = null,   // v92：本实例上次增强的原生按钮（还原/对账引用，不依赖 cardCache 存活）
@@ -82444,7 +82481,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
          *   ④ 距上次测量已满 ZU_NARROW_REMEASURE_MS 且条面内容自上次测量后变过（内容签名见下）：低频复核，
          *      兜住条面重建与各格原地改字（额度 / 系统状态 / Git 等 chip 不经条面重建）。恢复到更宽档位本就
          *      带 +24px 迟滞，晚 ≤1s 不可感。内容没变就不测：悬浮形态逐帧对账，无条件到期会让静止的条每秒
-         *      插三个克隆并强制布局一次，永不收敛（v728 回归，v750 收口）；字体仍在加载时照旧到期复核
+         *      插三个克隆并强制布局一次，永不收敛（v728 回归，v751 收口）；字体仍在加载时照旧到期复核
          *      （字宽随字体就绪整体漂移，签名与 fontKey 都看不到）。
          * 内容签名 = 条面各直接子项（速度格除外）的类名与文字：不读几何、不序列化 innerHTML。速度格面文字与测量
          * 触发解耦的 v728 契约不变（探针按占位文案量，档位与走字无关）；类名入签名是为了分隔符显隐、格面换类
