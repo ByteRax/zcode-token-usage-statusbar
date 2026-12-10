@@ -793,8 +793,6 @@ def _open_ro_strict(path, probe):
     try:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA query_only = ON")
-        if open_ms != _STRICT_OPEN_TIMEOUT_CAP_MS:
-            con.execute("PRAGMA busy_timeout = %d" % open_ms)
         con.execute(probe).fetchone()
     except BaseException:
         # connect 成功后的任何一步失败都显式关连接再抛：连接对象与语句缓存互相引用，
