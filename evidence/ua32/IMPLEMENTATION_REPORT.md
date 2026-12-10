@@ -149,3 +149,10 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 
 - **GATE PASS**：run-id=20261210T190110-70aebad7（node 7913 失败 0 + python 3861 失败 0）。候选 raxbox/ua32-full-chain=a32e6768（合并 fork/main #867 v744 + VERSION v745），R7 合并复审通过，报告 evidence/ua32/gate-report.json。
 - 审查链 R1~R6 全部收敛：R5 无新增 BLOCKER/MAJOR；R6 rev 身份修复通过（MINOR 观察：serve 端降级信号滞后到下次数据变化，数值本身不误导，在案）。
+
+## 18. 合并与 Issue 关闭（2026-12-10 19:07）
+
+- **PR #870 已合并**：mergeCommit b9ff0276（base main，head raxbox/ua32-merged=e5827e74）；PR #869 因同头内容被平台一并标记 merged（旧父线历史曾 CONFLICTING，已以 #870 替代）。R7 合并复审通过。
+- **Issue #862 已随 PR 自动关闭**，并附交付评论（统一口径/三卡拆分/工具合计/趋势归属/悬停停刷/门禁与审查链）。
+- 本地 main 已对齐（merge d4f56c26），双通道推送 GitHub+GitCode 一致（d4f56c26）。
+- 运行目录：集成 tag `local/integ-20261210-ua38-v44`（main d4f56c26 ⊕ V4.4 working）已部署热重载（gen 27、serve 19:10 更替、uaTags=0）；并行未提交改动未纳入（主仓 06/speed-slot 改动仍属其他会话）。
