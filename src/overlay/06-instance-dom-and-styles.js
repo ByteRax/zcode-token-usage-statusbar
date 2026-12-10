@@ -95,6 +95,12 @@
       ".zusage-root.zu-tight .zu-main>.it{font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)));padding-left:4px;padding-right:4px;gap:3px}" +
       ".zusage-root.zu-tight .zu-main>.it>.ico{width:1em;height:1em}" +
       ".zusage-root.zu-narrow .it>.zu-secondary{position:absolute;left:0;visibility:hidden;pointer-events:none}" +
+      /* Issue #862：主/子归属徽标（3.2）。低强调小胶囊；incl 用归属子色，
+       * partial/main 用既有警示色；窄宽由 .zu-narrow 次级槽隐藏规则整体收起 */
+      ".zusage-root .it .zu-ua-tag{font-size:min(10px,calc(var(--ui-font-size,14px) - 3px));line-height:1.5;color:var(--zu-ua-child-d,#a99bf0);border:1px solid color-mix(in srgb,var(--zu-ua-child-d,#a99bf0) 55%,transparent);border-radius:999px;padding:0 5px;margin-left:4px;white-space:nowrap}" +
+      ".zusage-root .it .zu-ua-tag.zu-ua-tag-warn{color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-color:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d3a84c)) 55%,transparent)}" +
+      ".zusage-root.zu-light .it .zu-ua-tag{color:var(--zu-ua-child-l,#7864c4);border-color:color-mix(in srgb,var(--zu-ua-child-l,#7864c4) 55%,transparent)}" +
+      ".zusage-root.zu-light .it .zu-ua-tag.zu-ua-tag-warn{color:var(--zu-ui-c-warning,var(--color-warning,#a86918));border-color:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#a86918)) 55%,transparent)}" +
       ".zu-main>.it[data-zu-folded='1'],.zu-main>.sep[data-zu-folded='1']{display:none!important}" +
       ".zu-more{display:none;align-items:center;gap:3px;flex:0 0 auto;justify-content:center;height:26px;min-width:30px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font:inherit;cursor:pointer}" +
       ".zu-more[data-zu-visible='1']{display:inline-flex}.zu-more:hover,.zu-more[aria-expanded='true']{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
@@ -1626,6 +1632,12 @@
       ".zu-sp-meta{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-top:10px;padding-top:10px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
       ".zu-sp-meta b{font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-variant-numeric:tabular-nums;font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e6e9ef))}" +
       ".zu-spf{flex:0 0 auto;display:flex;align-items:center;gap:8px;min-height:34px;padding:8px 14px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      /* Issue #862（3.2）：footer 状态文案 + 「查看会话累计」入口（归属子色，浅色深化） */
+      ".zu-spf .zu-spf-t{flex:1 1 auto;min-width:0}" +
+      ".zu-spf .zu-ua-sessopen{flex:0 0 auto;appearance:none;border:0;background:none;padding:2px 0;margin-left:4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ua-child-d,#a99bf0);cursor:pointer;white-space:nowrap}" +
+      ".zu-spf .zu-ua-sessopen:hover{text-decoration:underline}" +
+      ".zu-spf .zu-ua-sessopen:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:2px;border-radius:3px}" +
+      ".zu-sub-pop.zu-light .zu-ua-sessopen{color:var(--zu-ua-child-l,#7864c4)}" +
       "@media (max-width:700px){.zu-spb{flex-direction:column}.zu-spnav{flex:0 0 auto;max-height:150px;border-right:0;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}.zu-spnav-list{overflow-y:auto}.zu-spbody{flex:1 1 auto}}" +
       /* 自绘 tooltip（v31）：向上弹出（原生 title 方向不可控且会被窗口下缘遮挡），
        * 支持多 tab；white-space:pre-line 保留数据里的 \n 换行。

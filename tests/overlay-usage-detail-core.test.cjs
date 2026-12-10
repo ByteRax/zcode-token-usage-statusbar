@@ -117,7 +117,10 @@ test('zuUdBuildRequest: spec-shaped request with view in body (v2); any invalid 
     filters: { fromMs: 1, toMs: 9, q: 'glm', sort: 'token_desc' },
     limit: 50,
     cursor: 'cur1',
-  }, '请求对象含 view 字段（v2）+ 规格请求形状');
+    ua: true,   // 3.2（Issue #862）：session/turn 范围统一口径标记（内部能力标记，非用户开关）
+  }, '请求对象含 view 字段（v2）+ 规格请求形状 + ua 标记');
+  const todayReq = host(call('zuUdBuildRequest', [9, 3, 'requests', { kind: 'today' }, {}, 50, null], ctx));
+  assert.equal(todayReq.ua, undefined, 'today 等非 session/turn 范围不带 ua');
   const noCursor = host(call('zuUdBuildRequest', [1, 1, 'turns', { kind: 'turn', sessionId: 's1', turnEndedMs: 5.9 }, {}, 20, null], ctx));
   assert.equal(noCursor.cursor, null, 'cursor 缺省补 null');
   assert.equal(noCursor.view, 'turns', 'turns 视图（v2）');

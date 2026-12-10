@@ -5474,7 +5474,9 @@ def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
                     unconf_map.setdefault(t, set()).add(r[0])
         tid = anchor["turnId"]
         conf_sids = conf_map.get(tid) if tid else None
-        turn_block = {"anchor": anchor, "main": turn_main}
+        turn_block = {"anchor": anchor, "main": turn_main,
+                      # 已确认归属本轮的去重子会话数（活动摘要「N 个子代理」用）
+                      "childrenCount": len(conf_sids) if conf_sids else 0}
         if conf_sids:
             children_t = _agent_children_pub(
                 conf_sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
@@ -12242,6 +12244,14 @@ _UD_CHART_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_CHART_PROJ_MAIN_
 
 _UD_MS_MAX = 32503680000000   # 毫秒值跨平台安全整数上界（3000-01-01T00:00:00Z，防 Windows CRT localtime/mktime 溢出）
 
+# Issue #862 P2：ua:true 统一范围（主会话 + C(S)/C(T) 子会话分区，口径同快照
+# agentUsage 块）。内部能力键，不是用户开关。跟随统一范围的视图只有五视图
+# （overview/requests/models/cost/chart）+ 复用同一 WHERE 的 percentiles；
+# sessions/projects/turns/trend 保持 legacy（scope 集合语义不变）。
+_UD_UA_VIEWS = frozenset(("overview", "requests", "models", "cost", "chart", "percentiles"))
+_UD_UA_CHILD_MAX = _UD_IN_CHUNK   # 统一范围 children 有界 IN 上限（同 project 会话集 IN 纪律）；超出走等价 parent_id 子查询，capability/证据不足回退 legacy
+_UD_UA_SOURCE_IN = ("+{a}.query_source IN ('subagent','workflow_child')")   # 一元 + 抑制该列索引资格：统一范围恒由 session_id 索引驱动（EXPLAIN 取证：query_source 索引分支会全库游走子代理行）
+
 
 def _ud_is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
@@ -12274,7 +12284,7 @@ def _ud_parse(req):
     if not isinstance(req, dict):
         return None, "bad_request"
     for key in req:
-        if key not in ("v", "view", "requestId", "scope", "filters", "limit", "cursor"):
+        if key not in ("v", "view", "requestId", "scope", "filters", "limit", "cursor", "ua"):
             return None, "bad_request"
     if not _ud_is_int(req.get("v", 1)) or req.get("v", 1) != 1:
         return None, "bad_request"
@@ -12402,6 +12412,9 @@ def _ud_parse(req):
         sort = _UD_SORTS[view][0] if _UD_SORTS[view] else ""
     elif not isinstance(sort, str) or sort not in _UD_SORTS[view]:
         return None, "bad_request"   # 每视图排序白名单（§4.3）
+    raw_ua = req.get("ua")
+    if raw_ua is not None and not isinstance(raw_ua, bool):
+        return None, "bad_request"   # Issue #862 P2：ua 只收布尔（chartRange 同风格），非布尔绝不猜
     limit = req.get("limit")
     limit = 50 if limit is None else limit
     if not _ud_is_int(limit) or limit not in _UD_LIMITS:
@@ -12415,7 +12428,7 @@ def _ud_parse(req):
     return {
         "view": view, "requestId": request_id, "kind": kind, "sessionId": sid,
         "anchor": anchor, "projectId": project_id, "turnEndedMs": turn_ended, "chartTurnId": chart_turn_id,
-        "chartProjectExact": chart_project_exact,
+        "chartProjectExact": chart_project_exact, "ua": raw_ua is True,
         "fromMs": fm, "toMs": tm, "q": q, "model": model, "provider": exact["provider"], "agent": exact["agent"], "source": exact["source"], "chartRange": chart_range, "sort": sort,
         "limit": limit, "cursor": cur,
     }, None
@@ -12440,17 +12453,20 @@ def _ud_scope_key(norm):
     return "local:" + norm["kind"] + ":" + key
 
 
-def _ud_fingerprint(norm, win, turn_id=None):
+def _ud_fingerprint(norm, win, turn_id=None, ua=False):
     """修订 v2 §2（补充 §1）：f = hash(view + scope + 解析后窗口 + 其余 filters
     + sort + limit + 生效 turnId)。窗口先做缺省填充（end=首页 asOfMs，写入游标
     endMs）与 clamp（366 天）再入指纹——默认 7 天窗/跨零点续页不漂移、必不
     cursor_stale；生效 turnId（首页推导值 / 续页游标值）一并入指纹，防篡改
     游标 turnId 跨轮读数。不含 pricing/fx 版本（计价中途刷新不打断翻页；费用按
-    取数时点现价）。"""
+    取数时点现价）。ua 入指纹取「实际按统一范围执行」（ctx，非请求键）：legacy
+    回退与统一范围两种口径不共用游标（Issue #862 P2）。"""
     scope_part = [norm["kind"], norm["sessionId"], norm["anchor"],
                   norm["projectId"], norm["turnEndedMs"], turn_id]
     if norm.get("chartProjectExact"):
         scope_part.append("chartProjectExact")   # 精确项目身份不能借用普通详情的游标
+    if ua:
+        scope_part.append("ua")   # 统一范围游标不与 legacy 互通；ua 缺省时指纹字节与旧版逐字节一致
     filters_part = {"q": norm["q"], "model": norm["model"],
                     "fromMs": win[0], "toMs": win[1]}
     if norm.get("provider"):
@@ -12492,11 +12508,12 @@ def _ud_parse_cursor(cur_str):
     return c, None
 
 
-def _ud_make_cursor(norm, win, tv, key, turn_id=None):
+def _ud_make_cursor(norm, win, tv, key, turn_id=None, ua=False):
     """修订 v2 §2：{tv,key,f,endMs,turnId}；endMs 钉住首页生效窗端（解析后窗
     口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）并纳入 f。key 与校验侧
-    对称归一为字符串（宿主 model_usage.id 为 TEXT 主键）。"""
-    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id),
+    对称归一为字符串（宿主 model_usage.id 为 TEXT 主键）。ua=统一范围实执行
+    （Issue #862 P2），随 f 入哈希。"""
+    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id, ua=ua),
                        "endMs": win[1], "turnId": turn_id},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -12622,7 +12639,8 @@ def _ud_resolve(con, norm, pinned_turn, now_ms):
     索引，禁止裸查全表扫，修订 v2 补充 §3）。返回 (ctx, None) 或 (None, reason)。"""
     kind = norm["kind"]
     ctx = {"kind": kind, "turnId": None, "userMessageId": None, "turnFallback": False,
-           "noTurn": False, "projectKey": None, "projIds": None}
+           "noTurn": False, "projectKey": None, "projIds": None,
+           "ua": False, "uaChildren": None, "uaSub": False, "uaCoverage": None}
     tables = _tool_usage_tables(con)
     if "model_usage" not in tables:
         return None, "db_missing"
@@ -12700,24 +12718,104 @@ def _ud_resolve(con, norm, pinned_turn, now_ms):
                 "SELECT id FROM session WHERE parent_id IN (" + qm + ")", part).fetchall()]
         ctx["projIds"] = ids
         ctx["projectKey"] = {"projectId": norm["projectId"], "directoryKey": norm["anchor"]}
+    _ud_ua_setup(con, norm, ctx)
     return ctx, None
+
+
+def _ud_ua_setup(con, norm, ctx):
+    """Issue #862 P2：ua:true 统一范围准备（session/turn + _UD_UA_VIEWS）。
+    ctx["ua"] 只在该请求真按统一范围执行时置 True（capability/证据不足一律保持
+    False 回 legacy，fail-closed 不降口径）；游标指纹按 ctx["ua"] 入哈希，同一
+    scope 两种口径不共用游标。children 有界 IN（session_parent_idx；超帽走等价
+    parent_id 子查询），turn 只收候选集合恰为 {本轮} 的确认子会话（复用冲突不入
+    查询集合，与快照 C(T) 同口径）。uaCoverage：turn=确认子会话 token ÷ 全部
+    子会话 token（round4，同快照）；无子行=1；查不出（sqlite 异常/非 turn
+    统一范围）=None。"""
+    kind = ctx["kind"]
+    if not norm.get("ua") or kind not in ("session", "turn") or norm["view"] not in _UD_UA_VIEWS:
+        return
+    if "parent_id" not in _tool_usage_columns(con, "session"):
+        return   # 旧宿主 session 缺 parent_id 列：C(S) 集合不可表达 → legacy
+    sid = norm["sessionId"]
+    if kind == "session":
+        rows = con.execute("SELECT id FROM session WHERE parent_id=? LIMIT ?",
+                           (sid, _UD_UA_CHILD_MAX + 1)).fetchall()
+        if rows is None:
+            return
+        if len(rows) > _UD_UA_CHILD_MAX:
+            ctx["uaSub"] = True   # 超帽：等价 parent_id 子查询（同一集合语义，EXPLAIN 仍走索引）
+        else:
+            ctx["uaChildren"] = [r[0] for r in rows]
+        ctx["ua"] = True
+        return
+    if not _tool_usage_turn_capable(con):
+        return   # tool_usage 缺链路列（旧宿主）：快照同款 unavailable(schema) → legacy
+    if ctx.get("noTurn") or not ctx["turnId"]:
+        return   # 无已完成主轮：查询本就空集，无统一口径可言
+    cand, _capable = _agent_turn_links_hot(con, sid)
+    if not cand:
+        return   # 链路不可用或无任何 part 证据（快照 partial/unavailable 同源）→ legacy
+    tid = ctx["turnId"]
+    confirmed = sorted(c for c, tset in cand.items() if tset == {tid})
+    if not confirmed or len(confirmed) > _UD_UA_CHILD_MAX:
+        return   # 本轮无确认子会话（或病态超帽）→ 保持原 WHERE
+    ctx["uaChildren"] = confirmed
+    ctx["ua"] = True
+    try:
+        row = con.execute(
+            "SELECT coalesce(sum(computed_total_tokens),0),"
+            " coalesce(sum(case when session_id IN (" + ",".join("?" * len(confirmed)) + ")"
+            " then computed_total_tokens else 0 end),0)"
+            " FROM model_usage WHERE status='completed'"
+            " AND query_source IN ('subagent','workflow_child')"
+            " AND session_id IN (SELECT id FROM session WHERE parent_id=?)",
+            confirmed + [sid]).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is None:
+        ctx["uaCoverage"] = None   # 无法证明（查询失败）→ null，不冒充 0/1
+    else:
+        total, conf_tok = row[0] or 0, row[1] or 0
+        ctx["uaCoverage"] = round(conf_tok / total, 4) if total > 0 else 1.0   # 无子行=1
 
 
 def _ud_scope_frag(ctx, norm, alias="m", with_turn=True):
     """per-scope 必选谓词（修订 v2 §5）→ (SQL 片段含前导 AND, params)。
     turn → turn_id=?（不限 query_source，行带 querySource）；session → session_id=?；
     project → 会话集 IN（≤200 字面单块；更大走等价子查询，同一集合语义）；
-    today/all_projects → 仅范围窗（无片段）。"""
+    today/all_projects → 仅范围窗（无片段）。
+    ua 统一范围（Issue #862 P2，仅 _UD_UA_VIEWS）：session → 本会话 ∪ C(S) 子
+    会话（query_source IN ('subagent','workflow_child')，与快照同口径）；turn →
+    本轮主行 ∪ 确认子会话整会话行（子会话行不带父 turn_id，按会话计入）。两处
+    query_source 谓词都带一元 +（抑制该列索引资格）：EXPLAIN 取证统一范围恒由
+    session_id 索引驱动（session_turn / session_parent_idx），否则规划器选
+    query_source 索引分支会全库游走子代理行。"""
     col = alias + ".session_id"
     kind = ctx["kind"]
     if kind == "turn":
         if ctx.get("noTurn"):
             return " AND 1=0", []
         if with_turn and ctx["turnId"]:
+            if ctx.get("ua"):
+                children = ctx.get("uaChildren") or []
+                return (" AND ((" + col + "=? AND " + alias + ".turn_id=?)"
+                        " OR (" + col + " IN (" + ",".join("?" * len(children)) + ")"
+                        " AND " + _UD_UA_SOURCE_IN.format(a=alias) + "))",
+                        [norm["sessionId"], ctx["turnId"]] + children)
             return (" AND " + col + "=? AND " + alias + ".turn_id=?",
                     [norm["sessionId"], ctx["turnId"]])
         return " AND " + col + "=?", [norm["sessionId"]]
     if kind == "session":
+        if ctx.get("ua"):
+            if ctx.get("uaSub"):
+                return (" AND (" + col + "=? OR (" + col +
+                        " IN (SELECT id FROM session WHERE parent_id=?)"
+                        " AND " + _UD_UA_SOURCE_IN.format(a=alias) + "))",
+                        [norm["sessionId"], norm["sessionId"]])
+            children = ctx.get("uaChildren") or []
+            return (" AND " + col + " IN (" + ",".join("?" * (len(children) + 1)) + ")"
+                    " AND (+" + col + "=? OR " + _UD_UA_SOURCE_IN.format(a=alias) + ")",
+                    [norm["sessionId"]] + children + [norm["sessionId"]])
         return " AND " + col + "=?", [norm["sessionId"]]
     if kind == "project":
         ids = ctx.get("projIds") or []
@@ -13155,7 +13253,7 @@ def _ud_chart_time_range(ts, bucket):
 
 
 def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, cost_status=None,
-                        cost_kind=None, project_chunks=None, child_turn=False):
+                        cost_kind=None, project_chunks=None, child_turn=False, ua_sid=None):
     """按时间、模型、供应商、Agent、query_source（NULL/空 → "unknown" 桶）合并
     真实请求；不丢弃超限组。
 
@@ -13163,6 +13261,8 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
     不先平均速度或首字延迟。费用按每个桶中的模型/供应商组统一估算；
     每行带 inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown 独立
     已知标志（组内 NULL/非数值行计数=0 才 known，不复用 tokensKnown 等）。
+    ua_sid（Issue #862 P2，统一范围时=scope sessionId）：每组输出 ua 字段——
+    组内全部行来自子会话=1、全部来自本会话=0、混合=2；legacy 不带该键。
     """
     groups = {}
     model_names = {}
@@ -13220,9 +13320,15 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
                            "ttftSumMs": 0, "ttftSamples": 0, "tokensKnown": True,
                            "cacheKnown": True, "costKnown": True,
                            "inputMissing": 0, "cacheReadMissing": 0,
-                           "cacheWriteMissing": 0, "reasoningMissing": 0}
+                           "cacheWriteMissing": 0, "reasoningMissing": 0,
+                           "uaMain": 0, "uaChild": 0}
         item = groups[key]
         item["requests"] += 1
+        if ua_sid is not None:
+            if row.get("session_id") == ua_sid:
+                item["uaMain"] += 1
+            else:
+                item["uaChild"] += 1
         for field, column in (("total", "computed_total_tokens"), ("input", "input_tokens"),
                               ("output", "output_tokens"), ("cacheRead", "cache_read_input_tokens"),
                               ("cacheWrite", "cache_creation_input_tokens")):
@@ -13286,6 +13392,12 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
     for key in sorted(groups):
         item = groups[key]
         item["modelId"] = model_names[key[1]]
+        if ua_sid is not None:
+            ua_main, ua_child = item.pop("uaMain"), item.pop("uaChild")
+            item["ua"] = 1 if ua_main == 0 else (0 if ua_child == 0 else 2)
+        else:
+            item.pop("uaMain", None)
+            item.pop("uaChild", None)
         # 每字段独立已知标志按本组缺失计数产出（缺失计数=0 才 known），
         # 不得被任何跨组聚合 SUM 抹平；内部计数键不随 frame 外发。
         item["inputKnown"] = item.pop("inputMissing") == 0
@@ -13339,6 +13451,34 @@ def _ud_chart_card_cost(con, norm, ctx, win):
         return total, {key: per.get(name, 0.0) for key, name in names.items()}
 
     try:
+        if ctx.get("ua") and kind in ("session", "turn"):
+            # Issue #862 P2 统一范围锚点：统一集合（主 ∪ C(S)/确认子）单次
+            # (model,provider) GROUP BY 复算——与图表 raw 基组同一聚合形状与舍入
+            # 序（按分区各自 merge 再相加会在 1e-8 位漂移，units 精确核对必炸）。
+            # 门控强度不变：仍是独立于分桶聚合的整卡复算，任一环不可计价 → None
+            # （cost_mismatch）。
+            if kind == "session":
+                if ctx.get("uaSub"):
+                    cond = ("(session_id=? OR (query_source in"
+                            " ('subagent','workflow_child') AND session_id IN"
+                            " (SELECT id FROM session WHERE parent_id=?)))")
+                    args = [norm["sessionId"], norm["sessionId"]]
+                else:
+                    children = ctx.get("uaChildren") or []
+                    if children:
+                        cond = ("(session_id=? OR (query_source in"
+                                " ('subagent','workflow_child') AND session_id IN ("
+                                + ",".join("?" * len(children)) + ")))")
+                        args = [norm["sessionId"]] + children
+                    else:
+                        cond, args = "session_id=?", [norm["sessionId"]]   # 空子分区=主卡
+            else:
+                children = ctx.get("uaChildren") or []
+                cond = ("((session_id=? AND turn_id=?) OR (query_source in"
+                        " ('subagent','workflow_child') AND session_id IN ("
+                        + ",".join("?" * len(children)) + ")))")
+                args = [norm["sessionId"], ctx["turnId"]] + children
+            return from_models(_scope_models_cost(con, cond, args))
         if kind == "turn":
             return from_models(_scope_models_cost(con, "session_id=? and turn_id=?",
                                                 (norm["sessionId"], ctx["turnId"])))
@@ -13458,7 +13598,8 @@ def _ud_view_chart(con, norm, ctx, win, cur, warnings):
     try:
         items = _ud_chart_aggregate(stream(), covers, bucket, ttft_all=ctx["kind"] in ("project", "all_projects"),
                                     cost_status=cost_status, cost_kind=ctx["kind"], project_chunks=project_chunks,
-                                    child_turn=child_turn)
+                                    child_turn=child_turn,
+                                    ua_sid=norm["sessionId"] if ctx.get("ua") else None)
     except ChartLimitExceeded:
         return {"error": "sample_capped", "meta": {"candidateRows": info["count"]}}
     except _UdChartBoundaryUnavailable:
@@ -13735,7 +13876,8 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
         tv = (last["completed_at"] or 0) if norm["sort"] == "time_desc" \
             else (last["computed_total_tokens"] or 0)
         next_cursor = _ud_make_cursor(norm, win, tv, last["id"],
-                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None,
+                                      ua=ctx.get("ua", False))
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     total_count = None
@@ -13868,7 +14010,8 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
         last = page[-1]
         tv = last["total"] if norm["sort"] == "token_desc" else last["requests"]
         next_cursor = _ud_make_cursor(norm, win, tv, last["modelId"],
-                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None,
+                                      ua=ctx.get("ua", False))
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
@@ -14219,7 +14362,8 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
         last = page[-1]
         next_cursor = _ud_make_cursor(norm, win, last["total"],
                                       last["modelId"] + "\x1f" + (last["provider_id"] or ""),
-                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None,
+                                      ua=ctx.get("ua", False))
     out_meta = {"rangeTotal": range_total}
     cov = _ud_cost_pricing_coverage(all_groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
     if cov:
@@ -14329,13 +14473,14 @@ def _ud_query_inner(con, req):
         # §4.2「start 不得晚于 end−1ms」：toMs 早于缺省起点等倒置窗 → bad_request，
         # 不回空集冒充「无数据」。
         return _ud_envelope(norm, view, reason="bad_request")
-    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"]):
+    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"], ua=ctx.get("ua", False)):
         return _ud_envelope(norm, view, reason="cursor_stale")
     out = _UD_HANDLERS[view](con, norm, ctx, win, cur, warnings)
     if "error" in out:
         meta = {"turnId": ctx["turnId"], "userMessageId": ctx["userMessageId"],
                 "projectKey": ctx["projectKey"]}
         meta.update(out.get("meta") or {})   # sample_capped 携带 meta.candidateRows
+        _ud_ua_meta(ctx, meta)
         return _ud_envelope(norm, view, reason=out["error"], meta=meta)
     items = out["items"]
     if items:
@@ -14347,10 +14492,21 @@ def _ud_query_inner(con, req):
     meta = {"turnId": ctx["turnId"], "userMessageId": ctx["userMessageId"],
             "projectKey": ctx["projectKey"]}
     meta.update(out.get("meta") or {})
+    _ud_ua_meta(ctx, meta)
     return _ud_envelope(norm, view, status=status, items=items, warnings=warnings,
                         meta=meta, next_cursor=out.get("nextCursor"),
                         total_count=out.get("totalCount"),
                         data_range=out.get("dataRange"), coverage=out.get("coverage"))
+
+
+def _ud_ua_meta(ctx, meta):
+    """Issue #862 P2：统一范围实执行时 meta 带 ua:true 与 coverage（非统一范围
+    不带 ua 键——旧客户端 meta 形状逐字节不变）。coverage 仅 turn 统一范围有值
+    （确认子会话 token 占比）；session 统一范围= None（无轮归属语义，无法证明）；
+    legacy 全无。"""
+    if ctx.get("ua"):
+        meta["ua"] = True
+        meta["coverage"] = ctx.get("uaCoverage")
 
 
 def _ud_query(con, req):
