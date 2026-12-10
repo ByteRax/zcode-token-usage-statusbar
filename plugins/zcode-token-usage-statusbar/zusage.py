@@ -8917,10 +8917,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # 失败按无字段降级，不拖垮整帧（与 provider_fallback 同款口径）
         all_proj = _all_projects_usage_safe(con) if include_all_projects else None
         if all_proj:
-            # 逐帧浅拷：all_projects 基座同样来自 _cached_project 共享对象——任何路径都
-            # 不写共享基座（R3-MAJOR：原先直接挂块，异常帧会残留上一帧的旧块）
-            all_proj = dict(all_proj)
             # 3.2（Issue #862 扩展）：全部项目主+子分区块（增量子桶 Σ全部会话；
+            # 直接挂共享基座但失败/异常必删键——rev/身份稳定性（serve push 去重）与
+            # 不残留旧块兼得（R3-MAJOR 的异常残留由 except 内 pop 根绝，不再逐帧拷贝）
             # 增量不可用时函数内全量 SQL 回退，结果逐项相等）。失败/异常一律省键。
             try:
                 st_au = _incr_get(con)
