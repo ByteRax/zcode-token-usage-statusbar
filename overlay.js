@@ -56928,18 +56928,11 @@ function zuRcTopMenuKey(e) {
       var uaCapable = zuUdUaCapableView(t.view);
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
-      /* v321/F06：按 uaScope 区分「本轮无子」「子代理归属未确认」「无归属证据」
-       * 与真 legacy（旧 Python 无信号）——只有最后者才提示重启 */
-      var sig = String(t.meta.uaScope || "");
-      var legacyText = zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)");
-      var neutralText = zuUdL("范围：仅主代理", "Scope: main agent only");
-      var offText = sig === "no-children" ? zuUdL("范围：仅主代理（本轮无子代理）", "Scope: main agent only (no subagents this turn)")
-        : sig === "children-unconfirmed" ? zuUdL("范围：仅主代理（子代理归属未确认）", "Scope: main agent only (subagent attribution unconfirmed)")
-        : sig === "no-part-evidence" ? zuUdL("范围：仅主代理（无子代理归属证据）", "Scope: main agent only (no attribution evidence)")
-        : (uaCapable ? legacyText : neutralText);
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
         uaOn ? zuUdL("范围：主代理 + 已确认子代理" + cov, "Scope: main agent + confirmed subagents" + cov)
-          : offText));
+          : (uaCapable
+            ? zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")
+            : zuUdL("范围：仅主代理", "Scope: main agent only"))));
     })();
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
@@ -57993,10 +57986,7 @@ function zuRcTopMenuKey(e) {
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
         : ((zuUdKind === "session" || zuUdKind === "turn")
           ? (zuUdUaCapableView(t.view)
-            ? { scope: "main-only",
-                reason: (t && t.meta && t.meta.uaScope)
-                  ? t.meta.uaScope   // v321：children-unconfirmed/no-children/no-part-evidence 可区分
-                  : "unified-pending-restart" }
+            ? { scope: "main-only", reason: "unified-pending-restart" }
             : { scope: "main-only" })
           : undefined),
       pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */
@@ -59257,7 +59247,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v747";   // v746 old → v747 new（建议下一条提示词引擎 2.0 与 UA 3.2.1 归属加固/口径统一同版并入）
+    var VERSION = "v747";   // v746 old → v747 new（建议下一条提示词引擎 2.0 事件驱动改造；同版并行：速度格非窄档放宽 7.6em）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -63758,17 +63748,6 @@ function zuRcTopMenuKey(e) {
       /* 删除回调不能取消 Python；在途槽保留到回包或超时，防止切范围后重叠查询。 */
       statChartState = null;
     }
-    function statChartStampUA(kind, row) {
-      /* v321/F03：turn/session 卡显示 combined（含子代理），指纹若只打基座六字段，
-       * 子代理变化对趋势全盲——把 combined 修订并入指纹（today/project/all 基座
-       * 本已含子，不需要）。 */
-      var base = statChartStamp(row);
-      var au = state.data && state.data.agentUsage;
-      var blk = au && au.v === 1 && (kind === "turn" ? au.turn : kind === "session" ? au.session : null);
-      if (!blk || !blk.combined) return base;   // v321/F12：未知版本不并入指纹
-      var c = blk.combined;
-      return base + "|" + (c.requests || 0) + "|" + (c.total || 0) + "|" + (blk.status || "");
-    }
     function statChartStamp(row) {
       row = row || {};
       /* v642.2（review F-R2-06）：纳入快照价表修订戳（pricingRev）——价表 12h 同步后
@@ -64075,12 +64054,7 @@ function zuRcTopMenuKey(e) {
       /* v737（用户实拍：停留浮层时趋势分析一直自动刷新太耗性能）：指针悬停在浮层
        * 上期间，指纹变化不再自动重查——首开（statChartMount→statChartStart）、手动
        * 「刷新」（manual=true）与重开浮层照常取新数；悬停时图表保持取数时刻的数据。 */
-      if (!manual && statChartTipHoverHold()) {
-        /* v321/F03：悬停中指纹变化→记账不重查（不设 dirty/stale 免「正在更新」假态），
-         * 离悬后 mount/schedule 凭 suppressedRefresh 恢复补查 */
-        if (record.requestStamp !== statChartFingerprint(record.scope.kind)) record.suppressedRefresh = true;
-        return;
-      }
+      if (!manual && statChartTipHoverHold()) return;
       var changed = record.requestStamp !== statChartFingerprint(record.scope.kind);
       if (!changed && !force && !record.dirty && !record.suppressedRefresh) return;
       record.suppressedRefresh = false;
@@ -65153,7 +65127,7 @@ function zuRcTopMenuKey(e) {
           : '<div class="zu-stat-note">' + ttEsc(L("暂无项目数据", "No project data")) + '</div>') +
         '</div>';
       var modelsDetailHtml = (hasModels
-        ? statModelRank(vUA.models, srcModels, vUA.total, vUA.models_total, projTipScope !== "all")
+        ? statModelRank(vUA.models, srcModels, vUA.total, vUA.models_total)
         : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>');
       var anaDetailHtml = (all && anaView === "projects") ? projBlock : modelsDetailHtml;
       var actScope = isAll ? "all_projects" : "project";
@@ -66032,32 +66006,16 @@ function zuRcTopMenuKey(e) {
      * 子代理用量（sub.total>0）时标「仅主」，不把旧桥当无子。 */
     function statUaBlockOf(kind, d) {
       var au = d && d.agentUsage;
-      /* v321/F12：协议版本门——未知/缺失版本一律 legacy 降级（fail-closed），
-       * 不拿未知形状冒充现行统计 */
-      if (!au || au.v !== 1) return null;
-      var blk = kind === "turn" ? (au.turn || null) : au.session;
-      return blk || null;
+      if (!au || !au.session) return null;
+      return kind === "turn" ? (au.turn || null) : au.session;
     }
     function statUaAdapter(p, b, status, childrenCount) {
-      /* v321/F12：标量门（有限非负数才采纳，否则回退基座/0）——负数/NaN/字符串
-       * 不进 KPI（畸形块 fail-closed 到 legacy 观感，不崩溃不误导） */
-      function uaNum(x, fb) {
-        return (typeof x === "number" && isFinite(x) && x >= 0) ? x
-          : ((typeof fb === "number" && isFinite(fb) && fb >= 0) ? fb : 0);
-      }
       var v = {
-        total: uaNum(p.total, b.total), input: uaNum(p.input, b.input),
-        output: uaNum(p.output, b.output),
-        reasoning: uaNum(p.reasoning, b.reasoning),
-        cache_read: uaNum(p.cache_read, b.cache_read),
-        cache_write: uaNum(p.cache_write, b.cache_write),
-        requests: uaNum(p.requests, b.requests), turns: uaNum(p.turns, b.turns),
-        avg_tps: (typeof p.avg_tps === "number" && isFinite(p.avg_tps) && p.avg_tps >= 0)
-          ? p.avg_tps : ((typeof b.avg_tps === "number" && isFinite(b.avg_tps) && b.avg_tps >= 0)
-          ? b.avg_tps : 0),
-        avg_duration_ms: uaNum(p.avg_duration_ms, b.avg_duration_ms),
-        avg_ttft_ms: uaNum(p.avg_ttft_ms, b.avg_ttft_ms),
-        duration_ms: uaNum(p.duration_ms, b.duration_ms),
+        total: p.total, input: p.input, output: p.output,
+        reasoning: p.reasoning, cache_read: p.cache_read, cache_write: p.cache_write,
+        requests: p.requests, turns: p.turns,
+        avg_tps: p.avg_tps, avg_duration_ms: p.avg_duration_ms, avg_ttft_ms: p.avg_ttft_ms,
+        duration_ms: p.duration_ms,
         models: (p.models && p.models.length ? p.models : (b.models || [])),
         models_total: (p.models && p.models.length ? p.models.length : b.models_total),
         provider_count: p.provider_count, provider_unknown: p.provider_unknown,
@@ -66091,9 +66049,7 @@ function zuRcTopMenuKey(e) {
         return { v: base, legacy: true, tag: legacySub ? "main" : "",
           note: legacySub ? { type: "unavailable", reason: "legacy" } : null, blk: null };
       }
-      var st = (blk.status === "complete" || blk.status === "partial" ||
-                blk.status === "unavailable" || blk.status === "error")
-        ? blk.status : "unavailable";   // v321/F12：未知枚举按不可用降级
+      var st = blk.status || "complete";
       var cnt = scopeKind ? (blk.childrenSessions || 0) : (blk.childrenCount || 0);
       if (st === "unavailable" || st === "error") {
         return { v: statUaAdapter(blk.main || base, base, st, 0), legacy: false,
@@ -66458,14 +66414,11 @@ function zuRcTopMenuKey(e) {
         return ttEsc(L("展开已加载 " + n + " 个模型", "Expand loaded " + n + " models")) + " ⌄";
       return ttEsc(L("查看全部 " + n + " 个模型", "View all " + n + " models")) + " ⌄";
     }
-    function statModelRank(models, src, cardTotal, modelsTotal, noTitle) {
+    function statModelRank(models, src, cardTotal, modelsTotal) {
       if (!models || !models.length) return "";
       statSortCtx[src] = { list: models, total: cardTotal, modelsTotal: modelsTotal };
       var fullList = statSorted(src, models, statModelName);
       var multi = fullList.length > 1;
-      /* v321/8.2：单页签视图壳层已有「模型排行」标题——体层不再重复（all_projects
-       * 多 Tab 无壳单标题，体层标题保留） */
-      if (noTitle) multi = false;
       var k = statRankMetricOf(src), dir = statRankDirOf(src);
       var opt = function (v, label) {
         return '<option value="' + v + '"' + (k === v ? ' selected' : '') + '>' + ttEsc(label) + '</option>';
@@ -66766,8 +66719,8 @@ function zuRcTopMenuKey(e) {
       var mobile = isMobile ? d.mobile : null;
       var sess = d.session || {}, lt = d.last_turn || {}, today = d.today || {}, last = d.last || {};
       var chartProject = sess.project || {};
-      statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStampUA("turn", lt) };
-      statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStampUA("session", sess) };
+      statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStamp(lt) };
+      statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStamp(sess) };
       statDetailData.today = { chartStamp: statChartStamp(today) };
       statDetailData.project = { sessionId: sess.sid || "", projectId: chartProject.project_id || "", directory: chartProject.directory || "", chartStamp: statChartStamp(chartProject) };
       statDetailData.all_projects = { chartStamp: statChartStamp(state.data && state.data.all_projects) };
@@ -67030,7 +66983,7 @@ function zuRcTopMenuKey(e) {
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + statTipWidth("turn") + '" data-zu-density="' + zuDensity() + '">' +
           statHead(L("本轮", "Latest turn"), turnScopeBadge, "", "", statDetailBtn("turn"),
             { kind: "turn", text: turnScopeParts.length ? turnScopeParts.join(" · ") : turnScopeBadge }) +
-          (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStampUA("turn", lt) }; return ""; })() +
+          (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStamp(lt) }; return ""; })() +
           statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(turnTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
@@ -67051,7 +67004,7 @@ function zuRcTopMenuKey(e) {
               (tv.tools_source === "turn_usage" && typeof tv.tool_calls === "number" && isFinite(tv.tool_calls)) ? tv.tool_calls : NaN)
           }) +
           statAnalysisShell("turn", statAnaView("turn"), ((tv.models && tv.models.length)
-            ? statModelRank(tv.models, "turn", tv.total, true)
+            ? statModelRank(tv.models, "turn", tv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), turnHeadRight) +
           '</div>');
       }
@@ -67096,7 +67049,7 @@ function zuRcTopMenuKey(e) {
               var full = String(sess.title).replace(/\s+/g, " ").trim();
               return '<span class="zu-st-name" title="' + escAttr(full) + '">' + ttEsc(full) + '</span>';
             })() : ""), "", statDetailBtn("session"), { kind: "session", text: sessScopeText }) +
-          (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStampUA("session", sess) }; return ""; })() +
+          (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStamp(sess) }; return ""; })() +
           statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(sv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(sessTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(sv.input || 0)), "", statCompBar(sv.cache_read, sv.input, "cache")) +
@@ -67121,7 +67074,7 @@ function zuRcTopMenuKey(e) {
               : "")
           }) +
           statAnalysisShell("session", statAnaView("session"), ((sv.models && sv.models.length)
-            ? statModelRank(sv.models, "sess", sv.total, true)
+            ? statModelRank(sv.models, "sess", sv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), sessHeadRight) +
           '</div>');      }
       barItemKey = "today";
@@ -67167,7 +67120,7 @@ function zuRcTopMenuKey(e) {
             toolsHtml: insToolsRow(L("工具调用", "Tool calls"), tv.tool_calls)
           }) +
           statAnalysisShell("today", statAnaView("today"), ((tv.models && tv.models.length)
-            ? statModelRank(tv.models, "today", tv.total, true)
+            ? statModelRank(tv.models, "today", tv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), todayHeadRight) +
           '</div>');      }
       barItemKey = "proj";
@@ -75776,9 +75729,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (!itemCount) {
         txt = L("暂无子代理用量。", "No subagent usage yet.");
       } else {
-        var st = au ? ((au.status === "complete" || au.status === "partial" ||
-                        au.status === "unavailable" || au.status === "error")
-                       ? au.status : "unavailable") : "";   // v321/F12：未知枚举按不可用
+        var st = au ? (au.status || "complete") : "";
         if (!au || st === "unavailable" || st === "error") {
           txt = L("统一统计暂不可用，当前会话累计未完整计入子代理。", "Unified stats are unavailable; the session total does not fully include subagent usage.");
         } else if (st === "partial") {
