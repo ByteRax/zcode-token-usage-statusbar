@@ -111,3 +111,11 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 **真机抓出并回修的真 bug（f29dc049）**：v733 三处 attach 裸挂分区，消费端读 `agentUsage.scope`——真机今日/项目卡恒 legacy。复刻页夹具按 G13 手工带包装所以截图没暴露（假绿族「夹具形状对齐前端期望而非生产挂载」）。修复=三处补 {v,scope} 包装＋快照级形状回归钉（scope 套件 8/8）。
 
 **未验（如实）**：真机 HUD 展开态未操作运行中窗口验证（只读取证约束）；HUD 由 11 例真实浏览器测试＋构建字节佐证保留。v44 落库后运行目录仍需统一部署对齐 main。
+
+## 12. v734 工具/重试/工具错误主+子合计（2026-12-10 17:5x，用户令「改主+子合计再删（仅主）」）
+
+- 后端：子汇总同一条 SELECT 追加 `sum(tool_call_count)/sum(retry_count)`（model_usage，与主侧同源）与 tool_usage `status='error'` 相关子查询（会话主侧 tools.errors 同源），零新增 SQL；分区发布结构/合并器带 tool_calls/retries/tool_errors 三键（旧数据无字段=仅主语义保留）。
+- UI：statUaAdapter 分区值优先、缺字段回退基座；uaToolsCombined 门控——有合计字段时活动摘要/扩展格不再标（仅主），旧 Python 块保留标注（G06 语义不回归）。
+- 测试：A11/A12（会话/轮三键主+子合计，Python 12/12）、G14（合计值+无标注/旧块保留标注，Node 34/34）；scope/issue816/perf_query 回归全绿。
+- 部署：集成 tag `local/integ-20261210-ua34-v44`（=v733 集成⊕v734），运行目录 overlay/zusage 已部署（备份 .pre-ua34-tools-*），gen 19→20、serve 17:46 更替。
+- 真实数据验收（复刻页+真库 sess_99d82820 真实 agentUsage 块）：活动摘要「1470 次工具 · 12 次重试 · 23 次工具错误 · 9 个子代理」=主 914+子 556、主 1+子 11 合计，无（仅主）标注；截图 evidence/ua32/shots-v734/session-real-tools-dark.png（帧数据 real-session-frame.json 同档）。
