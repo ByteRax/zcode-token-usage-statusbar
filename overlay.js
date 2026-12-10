@@ -58420,7 +58420,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v731";   // v728 old → v731 new（环境引擎 D 候选线；v729/v730 为并行线占号未动本常量；本线 Issue 862 构成区/徽标/footer 样式并入同版本）
+    var VERSION = "v744";   // v728 old → v744 new（携带近期会话上下文开启即授权全部增强路由；UA3.2 v732~v738 全链并入同版本）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -59413,7 +59413,7 @@ function zuRcTopMenuKey(e) {
       /* v724 贴底翻转形态：与基础规则同特异性，靠后置生效（规则顺序即优先级，勿前移） */
       ".zu-settings .zu-ep-model-list--up{top:auto;bottom:calc(100% + 4px)}" +
       ".zu-settings .zu-ep-allow{display:flex;align-items:flex-start;gap:10px;padding:0;margin:0}.zu-settings .zu-ep-allow>input{order:0;flex:0 0 28px;margin:2px 0 0}.zu-settings .zu-ep-allow span{flex:1;min-width:0;display:grid;gap:4px}.zu-settings .zu-ep-allow em{font-style:normal;font-weight:400;max-width:none;width:100%;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));line-height:1.5;font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-warning{padding:8px 10px;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#b99445));border-radius:6px;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-remove{border:0;background:transparent;color:inherit}.zu-settings .zu-ep-hosts{min-height:32px;padding:4px 10px}.zu-settings .zu-ep select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#888)));outline-offset:2px}" +
-      /* v521 会话上下文卡与授权对话框（prompt-enhance.md（git 历史）「会话上下文」）：子控件网格随流换行，
+      /* v521 会话上下文卡（prompt-enhance.md（git 历史）「会话上下文」）：子控件网格随流换行，
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
       ".zu-settings .zu-ec-body{display:grid;gap:14px;min-width:0;margin-top:2px;padding:12px 14px}" +
       ".zu-settings .zu-ec-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;min-width:0}" +
@@ -59634,12 +59634,7 @@ function zuRcTopMenuKey(e) {
       ".zu-pet3-dlgbtn.zu-pet3-primary{background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));border-color:transparent}" +
       /* 宠物聊天浮窗（body 级单例根 .zu-pet3-chat）：与 body 级浮层组同权的 no-drag（分片自带内联兜底，这里是登记面的对称） */
       ".zu-pet3-chat,.zu-pet3-chat *{-webkit-app-region:no-drag}" +
-      ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
-      /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
-      /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */
-      ".zu-settings .zu-ec-grant-manage{border:0;background:none;padding:2px 0;font-size:calc(var(--ui-font-size,14px) - 2px);color:inherit;text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer;white-space:nowrap}" +
-      ".zu-settings .zu-ec-grant-manage:hover{color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}.zu-settings .zu-ec-grant-manage:disabled{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));text-decoration:none;cursor:default;opacity:1}" +
-      ".zu-ec-dlg-list{display:grid;gap:6px;margin:2px 0 10px;min-width:0}.zu-ec-dlg-row{display:flex;align-items:baseline;gap:10px;justify-content:space-between;min-width:0}.zu-ec-dlg-name{min-width:0;overflow-wrap:anywhere}.zu-ec-dlg-auth{flex:0 0 auto;font-size:var(--zu-ui-fs-sm);color:var(--zu-ui-c-warning,var(--color-warning,#b99445))}.zu-ec-dlg-auth.zu-ec-dlg-ok{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}.zu-ec-dlg-status{min-height:18px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}.zu-ec-dlg-act{flex:0 0 auto;white-space:nowrap;min-height:28px;padding:2px 10px}.zu-enhance.zu-enote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.55)))}" +
+      ".zu-enhance.zu-enote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.55)))}" +
       ".zusage-enhance-tip .zu-eh-head{padding:14px 18px 6px;display:flex;flex-direction:column;gap:3px}" +
       ".zusage-enhance-tip .zu-eh-head-row{display:flex;align-items:center;gap:8px}.zusage-enhance-tip .zu-eh-head-row .zu-eh-total{margin-left:auto}" +
       ".zusage-enhance-tip .zu-eh-title{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:calc(var(--ui-font-size,14px) + 4px);min-width:0}.zusage-enhance-tip .zu-eh-title svg{flex:0 0 auto}" +
@@ -61364,17 +61359,17 @@ function zuRcTopMenuKey(e) {
       '</div>' +
       /* v521 会话上下文卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」）：总开关卡之后、配置来源之前。
        * 开启后才显示子控件；控件变更即时保存（enhance-context-save，pending → 确认/回滚，主开关同款）；
-       * 授权状态行与「管理或撤销授权」由 09/11 分片驱动（授权状态为 30s 节流的纯 IPC 查询）。 */
+       * enabled 即当前与备用增强路由的全部授权，不再显示第二套授权状态。 */
       '<div class="zu-settings-card zu-ec-card">' +
-      settingRow('<input type="checkbox" class="zu-ec-toggle">', L("携带近期会话上下文", "Include recent conversation context"), L("增强时读取当前会话最近的正式用户与助手消息，帮助模型理解草稿中的指代；只随增强请求发送，不用于其他用途。默认关闭。", "Reads the recent user and assistant messages of this conversation when enhancing, so the model can resolve references in your draft. Sent only with the enhance request and used for nothing else. Off by default.")) +
+      settingRow('<input type="checkbox" class="zu-ec-toggle">', L("携带近期会话上下文", "Include recent conversation context"), L("增强时读取当前会话最近的正式用户与助手消息，帮助模型理解草稿中的指代；只随增强请求发送，不用于其他用途。开启即授权当前及备用增强供应商，关闭即撤销。默认关闭。", "Reads the recent user and assistant messages of this conversation when enhancing, so the model can resolve references in your draft. Sent only with the enhance request and used for nothing else. Turning this on authorizes the current and fallback enhancement providers; turning it off revokes that authorization. Off by default.")) +
+      /* 风险披露必须在开启前可见：授权动作就是打开开关，不能等子控件展开后才显示。 */
+      '<div class="pnote">' + L("近期对话将发送至实际增强供应商，可能包含敏感信息并增加消耗。读取范围仅限当前会话的正式用户与助手消息，不含工具日志、项目文件、记忆与附件正文；不会自动脱敏。", "The recent conversation is sent to the actual enhancement provider and may include sensitive content and extra cost. Only formal user and assistant messages of this conversation are read — never tool logs, project files, memories or attachment bodies; nothing is sanitized automatically.") + '</div>' +
       '<div class="zu-ec-body" hidden>' +
       '<div class="zu-ec-fields">' +
       '<label class="zu-ep-field">' + L("历史对话轮数", "History turns") + '<select class="zu-ec-turns" aria-label="' + L("历史对话轮数", "History turns") + '"><option value="1">' + L("最近 1 轮", "Last 1 turn") + '</option><option value="3">' + L("最近 3 轮", "Last 3 turns") + '</option><option value="5">' + L("最近 5 轮", "Last 5 turns") + '</option><option value="10">' + L("最近 10 轮", "Last 10 turns") + '</option></select></label>' +
       '<label class="zu-ep-field">' + L("上下文长度上限", "Context length cap") + '<select class="zu-ec-chars" aria-label="' + L("上下文长度上限", "Context length cap") + '"><option value="4000">' + L("4,000 字符", "4,000 chars") + '</option><option value="8000">' + L("8,000 字符", "8,000 chars") + '</option><option value="12000">' + L("12,000 字符", "12,000 chars") + '</option><option value="20000">' + L("20,000 字符", "20,000 chars") + '</option></select></label>' +
       '</div>' +
       '<label class="zu-ep-allow"><input type="checkbox" class="zu-ec-fallback"><span>' + L("读取失败时允许仅增强草稿", "Allow draft-only fallback when reading fails") + '<em>' + L("勾选：无法读取近期会话或超出预算时，仅发送草稿完成增强并在按钮上提示；不勾选：直接取消本次增强。任何情况下不会静默发送。", "When checked, enhancement continues with the draft only when recent history cannot be read or exceeds the budget, with a notice on the button. When unchecked, the enhancement is cancelled instead. Nothing is ever sent silently.") + '</em></span></label>' +
-      '<div class="zu-ec-grant"><span class="zu-ec-grant-state" role="status"></span><button type="button" class="zu-ec-grant-manage">' + L("管理或撤销授权", "Manage or revoke consent") + '</button></div>' +
-      '<div class="pnote">' + L("近期对话将发送至实际增强供应商，可能包含敏感信息并增加消耗。读取范围仅限当前会话的正式用户与助手消息，不含工具日志、项目文件、记忆与附件正文；不会自动脱敏。", "The recent conversation is sent to the actual enhancement provider and may include sensitive content and extra cost. Only formal user and assistant messages of this conversation are read — never tool logs, project files, memories or attachment bodies; nothing is sanitized automatically.") + '</div>' +
       '</div>' +
       '<div class="pnote zu-ec-status" role="status" aria-live="polite"></div>' +
       '</div><div class="zu-ep">' +
@@ -69627,7 +69622,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
-      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
       if (state.settingsSec === "accountHub") {
         if (typeof zuAccountHubSecActive === "function") { try { zuAccountHubSecActive(); } catch (eAhAct) { } }
       } else if (typeof zuAccountHubSecStop === "function") {
@@ -69694,8 +69689,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (turns) { turns.value = String((vals && vals.turns) || 3); turns.disabled = lock; }
       if (chars) { chars.value = String((vals && vals.maxChars) || 12000); chars.disabled = lock; }
       if (fb) { fb.checked = !!(vals && vals.allowFallback); fb.disabled = lock; }
-      var manage = panel.querySelector(".zu-ec-grant-manage");
-      if (manage) manage.disabled = lock || !enabledNow;
       var st = panel.querySelector(".zu-ec-status");
       if (st) {
         st.textContent = !c ? L("上下文增强需更新主进程后可用；当前仅增强草稿。", "Context enhancement needs an updated main process; drafts only for now.")
@@ -69703,19 +69696,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           : !c.readable ? L("上下文配置不可读，已按关闭处理；请检查运行目录权限。", "Context settings are unreadable and treated as off; check runtime directory permissions.")
           : mainOff ? L("增强提示词按钮已关闭，上下文设置保留。", "The prompt enhance button is off; context settings are retained.")
           : "";
-      }
-      var gs = panel.querySelector(".zu-ec-grant-state");
-      if (gs && enabledNow && usable) {   // 授权状态行（enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
-        if (pending) gs.textContent = L("保存结果待确认…", "Awaiting save confirmation…");
-        else if (typeof enhanceCtxAuthInfo === "function") {
-          /* 设置面板 DOM 开机即整份构建（分区只是 hidden 切换），不能靠元素存在判断「可见」：只有面板打开且
-           * 停在「提示词增强」分区时才允许按 30s 节流发 enhance-context-targets（纯 IPC）——面板关着时的
-           * syncUpdate 只读缓存，不产生空闲轮询（矩阵 E04；先例：update 分区的 visible 判定） */
-          var shown = false;
-          try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "enhance-provider"); } catch (eEcShown) { shown = false; }
-          var auth = enhanceCtxAuthInfo(shown);
-          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : (shown ? L("授权状态确认中…", "Checking consent…") : "");
-        }
       }
     }
     function ecSaveRequest(values) {
@@ -73169,11 +73149,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
         else if (testButton.classList.contains("zu-ep-test-cancel")) epTestStop(L("测试已取消。", "Test cancelled."));
-        return;
-      }
-      var ecManage = e.target.closest && e.target.closest(".zu-ec-grant-manage");
-      if (ecManage) {
-        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v521：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
       var qdGrantBtn = e.target.closest && e.target.closest(".zu-qd-grant");
@@ -76726,18 +76701,16 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     var enhanceCurSid = function () { return instSid || pickedSid || ""; };
     var enhanceScopeKey = "", enhanceOriginalState = "";
     /* v521 会话上下文（prompt-enhance.md（git 历史）「会话上下文」，issue #553）：能力视图 ready 且开启时，
-     * 点击先异步查目标（授权/容量），必要时弹授权确认，再同步采集近期会话并立即发送（中间零 await）。
-     * enhanceStep 是 enhancing 的子态（collecting|consent|sending）；enhanceNoteText 是结算后的中性提示
+     * 点击先异步查目标容量，再同步采集近期会话并立即发送（中间零 await）；enabled 即全部增强路由授权。
+     * enhanceStep 是 enhancing 的子态（collecting|sending）；enhanceNoteText 是结算后的中性提示
      * （4s 自愈，星形图标，aria-label 跟随）；enhanceCtxGen 是上下文流程代际——取消/新点击/代际变化
-     * 即失效在途回调，迟到的 targets 授权回包不触发请求。 */
+     * 即失效在途回调，迟到的 targets 回包不触发请求。 */
     var enhanceCtxGen = 0;
     var enhanceCtx = null;        // 在途上下文流程 {rev, sent, draftNote}；sent=发送的 context 期望值（null=旧形状草稿请求），draftNote=草稿路径的结算 note 键
     var enhanceScopeObj = null;   // 点击时 readPaneScope 对象（zuEcCollect 的 scope 入参，与 enhanceScopeKey 同源同拍）
-    var enhanceStep = "";         // collecting | consent | sending（""=旧路径或已结算）
+    var enhanceStep = "";         // collecting | sending（""=旧路径或已结算）
     var enhanceNoteText = "";     // 非空 = 中性提示态（4s 自愈）
     var enhanceNoteTimer = 0;
-    var enhanceCtxConsentDlg = null;   // 打开中的授权/管理对话框 {el, close}（取消路径与 dispose 统一关闭）
-    var enhanceCtxTargetsCache = null, enhanceCtxTargetsAt = 0;   // 悬停文案的授权状态（实例级 30s 节流，纯 IPC 无网络）
     function enhanceStateOf(api) {
       try { return api && typeof api.getEditorState === "function" ? JSON.stringify(api.getEditorState()) : ""; } catch (e) { return ""; }
     }
@@ -76953,18 +76926,15 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       return !!(ctx && ctx.capability === 1 && ctx.readable);
     }
     function enhanceCtxOn() { var ctx = enhanceCtxView(); return !!(enhanceCtxReady() && ctx.enabled === true); }
-    function enhanceIdleLabel(hovering) {   // 点击前 tooltip/aria 文案：旧主进程无视图完全现状；有视图只 off/configured(+pending)/unsupported 三态
+    function enhanceIdleLabel() {   // 点击前 tooltip/aria 文案：旧主进程无视图完全现状；有视图只 off/configured/unsupported 三态
       var ctx = enhanceCtxView();
       if (!ctx) return L("增强提示词", "Enhance prompt");
       if (ctx.capability !== 1) return L("上下文增强需更新或重启后可用", "Context enhancement requires an update or restart");
       if (!ctx.readable || ctx.enabled !== true) return L("仅当前草稿", "Draft only");
-      var auth = enhanceCtxAuthInfo(hovering === true);   // 空闲对账只读缓存；悬停中才按节流发查询（E04：无新增 idle 轮询）
-      if (auth && auth.authorized === false) return L("历史发送待授权", "History sharing requires consent");
       return L("上下文感知 · 最近 ", "Context-aware · last ") + ((ctx.turns > 0 && ctx.turns) || 3) + L(" 轮", " turns");
     }
     function enhanceCtxStepLabel() {   // enhancing 子态文案；旧路径（无子态）保持「增强中…」
       if (enhanceStep === "collecting") return L("正在读取当前会话…", "Reading current conversation…");
-      if (enhanceStep === "consent") return L("历史发送待授权", "History sharing requires consent");
       if (enhanceStep === "sending") return L("正在增强…", "Enhancing…");
       return L("增强中…", "Enhancing…");
     }
@@ -76981,7 +76951,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         case "fallback": return L("本次仅增强草稿，未使用历史", "Draft only; history not used");
         case "budget_none": return L("上下文超出预算，本次仅增强草稿", "History over budget; draft only");
         case "changed": return L("会话或草稿已变化，本次结果未应用", "Session or draft changed; result not applied");
-        case "revoked": return L("上下文授权已撤销，本次结果未应用", "Context authorization revoked; result not applied");
+        case "revoked": return L("上下文功能已关闭，本次结果未应用", "Conversation context turned off; result not applied");
         case "meta_missing": return L("增强回执缺少上下文确认，本次结果未应用", "Context receipt missing; result not applied");
       }
       return "";
@@ -76999,233 +76969,32 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       enhanceSetPhase(enhancePhase);
     }
-    function enhanceCtxTargetsKey() {   // 授权状态缓存键：label 跟随增强目标（默认模式=当前会话供应商/模型，custom=已保存配置）与策略代际（授权/策略变更即失效）
-      var ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
-      var ctx = enhanceCtxView();
-      var base = ep && ep.mode === "custom" ? "custom" : "";
-      if (base) return base + "|" + (ctx && ctx.revision || "");
-      var providerId = (quotaSelection && quotaSelection.providerId) ? quotaSelection.providerId : (quotaProvider || "");
-      var modelId = (quotaSelection && quotaSelection.modelId) ? quotaSelection.modelId : (quotaModel || "");
-      return providerId + "|" + modelId + "|" + (ctx && ctx.revision || "");
-    }
-    /* 主目标授权状态（悬停/设置卡文案用）；null=未知（查询中或不可用）。allowQuery 为真（悬停中、设置卡可见）
-     * 且缓存超过 30s 才发 enhance-context-targets（纯 IPC）；其它调用只读有效缓存——空闲对账（100ms/600ms 拍）
-     * 不产生任何轮询/请求（矩阵 E04）。点击路径自带带回调的全新查询，是授权判定的唯一权威，这里的缓存只管文案。 */
-    function enhanceCtxAuthInfo(allowQuery) {
-      var ctx = enhanceCtxView();
-      if (!ctx || ctx.enabled !== true) return null;
-      var key = enhanceCtxTargetsKey();
-      var cached = enhanceCtxTargetsCache && enhanceCtxTargetsCache.key === key ? enhanceCtxTargetsCache.primary : null;
-      if (cached && Date.now() - enhanceCtxTargetsAt <= 30000) return cached;   // 节流窗口内且有有效缓存：直接用，不发查询
-      if (allowQuery !== true) return null;   // 无查询许可（空闲对账/缓存失效）：未知，不冒充、不轮询
-      /* 有查询许可：缓存未命中（授权写入后 revision 变、key 失效）或已过 30s 都发查询。
-       * 原来「窗口内直接 return cached（此时为 null）」会让刚授权后的设置页永远卡在「授权状态确认中…」。 */
-      enhanceCtxTargetsQuery(null);
-      return null;
-    }
-    function enhanceCtxHoverAuth() {   // 悬停/聚焦入口：上下文开启时刷新授权文案（节流 30s），回包经 enhanceSetPhase 刷新 tooltip
-      if (enhanceCtxOn()) enhanceCtxAuthInfo(true);
-    }
-    function enhanceCtxTargetsReq(pid, mid) {   // 纯 IPC 查询入参：默认模式带当前会话供应商/模型与原生上下文容量，custom 由主进程按已保存配置解析。
-      // pid/mid（可缺省）= 点击时将写进增强请求的供应商/模型：目标解析必须与实际请求同一对取值（含快照回退值），悬停查询缺省取实时选择
+    function enhanceCtxTargetsReq(pid, mid) {   // 纯 IPC：默认模式只用点击时将写进请求的供应商/模型；custom 由主进程按已保存配置解析。
       var req = {};
       var ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
       if (!(ep && ep.mode === "custom")) {
-        var p = pid || (quotaSelection && quotaSelection.providerId) || "", m = mid || (quotaSelection && quotaSelection.modelId) || "";
+        var p = pid || "", m = mid || "";
         if (p) req.providerId = p;
         if (m) req.modelId = m;
         if (nativeCtxVal > 0) req.capacityTokens = nativeCtxVal;
       }
       return req;
     }
-    function enhanceCtxTargetsQuery(done, pid, mid) {   // done 可空（悬停文案的节流查询）；回执统一刷新缓存并触发按钮文案重算（签名幂等）
+    function enhanceCtxTargetsQuery(done, pid, mid) {   // 每次点击全新查询目标与容量；enabled 已由主进程视为全部路由授权
       pluginRequest("enhance-context-targets", enhanceCtxTargetsReq(pid, mid), function (res) {
         if (inactive()) return;
-        var ok = !!(res && res.ok && Array.isArray(res.targets) && res.targets.length), primary = null, i;
-        for (i = 0; ok && i < res.targets.length; i++) if (res.targets[i] && res.targets[i].route === "primary") { primary = res.targets[i]; break; }
-        enhanceCtxTargetsCache = ok && primary ? { key: enhanceCtxTargetsKey(), primary: { authorized: primary.authorized === true, label: typeof primary.label === "string" ? primary.label : "" } } : null;
-        enhanceCtxTargetsAt = Date.now();
-        if (done) done(ok ? res : null);
-        else {
-          enhanceSetPhase(enhancePhase);
-          /* 节流查询回包（悬停/设置页）刷新授权状态行：缓存刚写入，若不主动重算，设置面板的
-           * 「授权状态确认中…」会一直挂着——授权成功后 revision 变化使旧缓存失效，而本回包
-           * 只刷新按钮 tooltip，面板不重读缓存（已授权仍显示确认中）。仅成功时刷新：失败时
-           * 缓存仍为空，再刷会重新发查询、形成无限 IPC 循环。 */
-          if (ok && typeof activeSettingsSec === "function" && typeof syncEnhanceCtx === "function") {
-            try {
-              if (panel && panel.classList.contains("open") && activeSettingsSec() === "enhance-provider") syncEnhanceCtx();
-            } catch (eEcSyncAuth) { }
-          }
-        }
+        var ok = !!(res && res.ok && Array.isArray(res.targets) && res.targets.length);
+        done(ok ? res : null);
       });
-    }
-    /* 授权对话框（合同 §6 第 3 条）：复用 zuConfirm 的 zu-compact 外壳；三按钮，默认焦点「取消」，
-     * Esc/点遮罩=取消。done("cancel"|"once"|"grant")；实例停用时静默摘除不回调。 */
-    function enhanceCtxConsentOpen(targets, done) {
-      enhanceCtxConsentClose();
-      var dlg = document.createElement("div");
-      dlg.className = "zu-compact-dlg";
-      var card = document.createElement("div");
-      card.className = "zu-compact-card";
-      var title = document.createElement("div");
-      title.className = "zu-compact-title";
-      title.textContent = L("发送近期会话上下文？", "Send recent conversation context?");
-      var desc = document.createElement("div");
-      desc.className = "zu-compact-desc";
-      desc.textContent = L("增强前先读取当前会话近期的用户与助手正式消息并随请求发送；不读取工具日志、项目文件、记忆与附件正文。你自己输入的历史内容可能包含敏感信息，也不会被自动脱敏。", "Before enhancing, recent user and assistant messages of this conversation are read and sent with the request; tool logs, project files, memories and attachment bodies are never read. History you typed may contain sensitive information and is not sanitized automatically.");
-      var list = document.createElement("div");
-      list.className = "zu-ec-dlg-list";
-      (targets || []).forEach(function (tg) {
-        var row = document.createElement("div");
-        row.className = "zu-ec-dlg-row";
-        var name = document.createElement("span");
-        name.className = "zu-ec-dlg-name";
-        name.textContent = (tg && tg.route === "fallback" ? L("备用 · ", "Fallback · ") : "") + (tg && tg.label ? tg.label + " · " : "") + (tg && tg.protocol ? tg.protocol + " · " : "") + (tg && tg.base ? tg.base : "");
-        var mark = document.createElement("span");
-        mark.className = "zu-ec-dlg-auth" + (tg && tg.authorized ? " zu-ec-dlg-ok" : "");
-        mark.textContent = tg && tg.authorized ? L("已授权", "Authorized") : L("未授权", "Not authorized");
-        row.appendChild(name); row.appendChild(mark);
-        list.appendChild(row);
-      });
-      var foot = document.createElement("div");
-      foot.className = "zu-compact-foot";
-      var closed = false;
-      function close() {
-        document.removeEventListener("keydown", key, true);
-        try { if (dlg.parentElement) dlg.remove(); } catch (e) { }
-        if (enhanceCtxConsentDlg && enhanceCtxConsentDlg.el === dlg) enhanceCtxConsentDlg = null;
-      }
-      function settle(result) { if (closed) return; closed = true; close(); done(result); }
-      function key(e) {
-        if (inactive()) { close(); return; }   // 实例已停用：摘除不回调（迟到回调由代际门丢弃）
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); settle("cancel"); }
-      }
-      function mkButton(text, cls, result) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = cls;
-        b.textContent = text;
-        b.addEventListener("click", function () { settle(result); });
-        return b;
-      }
-      var cancelBtn = mkButton(L("取消", "Cancel"), "zu-compact-cancel", "cancel");
-      foot.appendChild(cancelBtn);
-      foot.appendChild(mkButton(L("仅本次仅草稿", "Draft just this once"), "zu-compact-cancel", "once"));
-      foot.appendChild(mkButton(L("授权并增强", "Authorize and enhance"), "zu-compact-ok", "grant"));
-      dlg.addEventListener("mousedown", function (e) { if (e.target === dlg) settle("cancel"); });   // 点遮罩=取消（卡片内点击不关）
-      document.addEventListener("keydown", key, true);
-      card.appendChild(title); card.appendChild(desc); card.appendChild(list); card.appendChild(foot);
-      dlg.appendChild(card);
-      document.body.appendChild(dlg);
-      enhanceCtxConsentDlg = { el: dlg, close: close };
-      try { cancelBtn.focus(); } catch (e) { }   // 默认焦点在「取消」（合同 §6 第 3 条）
-    }
-    function enhanceCtxConsentClose() {
-      if (enhanceCtxConsentDlg) { try { enhanceCtxConsentDlg.close(); } catch (e) { } enhanceCtxConsentDlg = null; }
-    }
-    /* 设置卡「管理或撤销授权」对话框：逐目标 授权/撤销（授权按当前目标集整组生效，撤销按供应商目标集；
-     * 「撤销全部授权」清空 grants），动作经 enhance-context-grant 由主进程落账。目标列表实时查询。 */
-    function enhanceCtxManageOpen() {
-      if (inactive()) return;
-      var closed = false, dlg = document.createElement("div"), card = document.createElement("div");
-      dlg.className = "zu-compact-dlg";
-      card.className = "zu-compact-card";
-      var title = document.createElement("div");
-      title.className = "zu-compact-title";
-      title.textContent = L("管理上下文授权", "Manage context consent");
-      var list = document.createElement("div");
-      list.className = "zu-ec-dlg-list";
-      var status = document.createElement("div");
-      status.className = "zu-ec-dlg-status";
-      status.setAttribute("role", "status");
-      var foot = document.createElement("div");
-      foot.className = "zu-compact-foot";
-      function close() {
-        document.removeEventListener("keydown", key, true);
-        try { if (dlg.parentElement) dlg.remove(); } catch (e) { }
-        if (enhanceCtxConsentDlg && enhanceCtxConsentDlg.el === dlg) enhanceCtxConsentDlg = null;
-      }
-      function key(e) {
-        if (inactive()) { close(); return; }
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-      }
-      dlg.addEventListener("mousedown", function (e) { if (e.target === dlg) close(); });
-      document.addEventListener("keydown", key, true);
-      function grantReq(revoke, withProvider) {
-        var req = { revoke: !!revoke };
-        var ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
-        if ((!revoke || withProvider) && !(ep && ep.mode === "custom")) {
-          if (quotaSelection && quotaSelection.providerId) req.providerId = quotaSelection.providerId;
-          if (quotaSelection && quotaSelection.modelId) req.modelId = quotaSelection.modelId;
-          if (nativeCtxVal > 0) req.capacityTokens = nativeCtxVal;
-        }
-        return req;
-      }
-      function sendGrant(req, after) {
-        status.textContent = L("正在更新授权…", "Updating consent…");
-        pluginRequest("enhance-context-grant", req, function (res) {
-          if (inactive() || closed) return;
-          if (res && res.ok && res.context && state.pluginUpdate) state.pluginUpdate.enhanceContext = res.context;   // 广播前的本地即时同步（幂等，广播到达即被去重）
-          if (res && res.ok && typeof syncEnhanceCtx === "function") syncEnhanceCtx();
-          status.textContent = res && res.ok ? "" : L("授权更新失败，请重试。", "Failed to update consent; try again.");
-          if (after) after(res);
-        });
-      }
-      function render(targets) {
-        list.textContent = "";
-        ((targets || [])).forEach(function (tg) {
-          var row = document.createElement("div");
-          row.className = "zu-ec-dlg-row";
-          var name = document.createElement("span");
-          name.className = "zu-ec-dlg-name";
-          name.textContent = (tg && tg.route === "fallback" ? L("备用 · ", "Fallback · ") : "") + (tg && tg.label ? tg.label + " · " : "") + (tg && tg.protocol ? tg.protocol + " · " : "") + (tg && tg.base ? tg.base : "");
-          var mark = document.createElement("span");
-          mark.className = "zu-ec-dlg-auth" + (tg && tg.authorized ? " zu-ec-dlg-ok" : "");
-          mark.textContent = tg && tg.authorized ? L("已授权", "Authorized") : L("未授权", "Not authorized");
-          var act = document.createElement("button");
-          act.type = "button";
-          act.className = "zu-ep-secondary zu-ec-dlg-act";
-          act.textContent = tg && tg.authorized ? L("撤销", "Revoke") : L("授权", "Authorize");
-          act.addEventListener("click", function () {
-            if (closed || inactive()) return;
-            sendGrant(grantReq(!!(tg && tg.authorized), true), function (res) { if (res && res.ok && Array.isArray(res.targets)) render(res.targets); });
-          });
-          row.appendChild(name); row.appendChild(mark); row.appendChild(act);
-          list.appendChild(row);
-        });
-        if (!targets || !targets.length) status.textContent = L("暂时无法确认授权目标，请稍后重试。", "Unable to confirm consent targets right now; try again later.");
-      }
-      function mkButton(text, cls, fn) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = cls;
-        b.textContent = text;
-        b.addEventListener("click", function () { if (inactive()) { close(); return; } fn(); });
-        return b;
-      }
-      foot.appendChild(mkButton(L("撤销全部授权", "Revoke all consent"), "zu-compact-cancel", function () {
-        sendGrant({ revoke: true }, function (res) { if (res && res.ok && Array.isArray(res.targets)) render(res.targets); });
-      }));
-      var closeBtn = mkButton(L("关闭", "Close"), "zu-compact-cancel", close);
-      foot.appendChild(closeBtn);
-      card.appendChild(title); card.appendChild(list); card.appendChild(status); card.appendChild(foot);
-      dlg.appendChild(card);
-      document.body.appendChild(dlg);
-      enhanceCtxConsentDlg = { el: dlg, close: close };
-      try { closeBtn.focus(); } catch (e) { }
-      enhanceCtxTargetsQuery(function (res) { if (!closed && !inactive()) render(res ? res.targets : []); });
     }
     /* 在途带上下文的请求遇到策略代际变化（合同 §6 第 9 条）：取消并提示 revoked（总开关/策略关闭、视图不可读）
      * 或 changed（其余变化，如轮数/授权记录变动）。由 09 分片 syncUpdate 调用（跨分片 typeof 守卫先例）。 */
     function enhanceCtxTick() {
       if (!enhanceCtx || enhanceSettled) return;
-      if (enhanceCtx.granting) return;   // 本次「授权并增强」的授权写入在途：它自己就会推高 revision，且广播先于回执到达——不能据此自取消，等回执到达再核
       var ctx = enhanceCtxView();
       if (ctx && ctx.revision === enhanceCtx.rev) return;
       if (enhanceInFlightId) pluginRequest("prompt-enhance-cancel", { requestId: enhanceInFlightId });
       forgetPluginRequest(enhanceInFlightId);
-      enhanceCtxConsentClose();
       enhanceCtxGen++;
       if (enhanceWaitTimer) { clearTimeout(enhanceWaitTimer); enhanceWaitTimer = 0; }
       if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
@@ -77237,12 +77006,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       enhanceSetPhase("idle");
     }
     /* v521 上下文开启时的点击流程（合同 §6 第 1–9 条）。现有同步校验与快照已在上游完成；
-     * 目标查询与授权是异步的，发送前同步复验（身份/草稿/快照/代际），采集与发送之间零 await。
+     * 目标查询是异步的，发送前同步复验（身份/草稿/快照/代际），采集与发送之间零 await。
      * 回包处理链与旧路径同构（守卫全保留），带上下文的请求额外做 contextMeta 全等校验，
      * 历史记录追加 context 字段，成功后出中性提示。 */
     function enhanceCtxRun(api, draft, plan, useCustom, providerId, modelId, ep, ctxAtClick) {
       var myGen = ++enhanceCtxGen;
-      enhanceCtx = { rev: ctxAtClick && ctxAtClick.revision, sent: null, draftNote: "", granting: false };   // granting=本次流程的授权写入在途（tick 不据此自取消）
+      enhanceCtx = { rev: ctxAtClick && ctxAtClick.revision, sent: null, draftNote: "" };
       enhanceStep = "collecting";
       if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = 0; }
       if (enhanceWarnTimer) { clearTimeout(enhanceWarnTimer); enhanceWarnTimer = 0; }
@@ -77250,7 +77019,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       enhanceWarnText = ""; enhanceNoteText = "";
       enhanceSetPhase("enhancing");
       enhanceSettled = false;
-      enhanceStartedAt = Date.now();   // 历史记录 durationMs 起点（含采集与授权等待）
+      enhanceStartedAt = Date.now();   // 历史记录 durationMs 起点（含目标查询与采集）
       enhanceInFlightId = "";
       var myId = "";
       var finish = function (fn) {   // 与旧路径同款回执身份门：只消费当前在途那笔
@@ -77272,11 +77041,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (noteKey) enhanceNoteShow(enhanceCtxNote(noteKey));
         else enhanceSetPhase("idle");
       };
-      enhanceWaitTimer = setTimeout(function () {   // 75s 兜底：采集/授权/发送整体窗口（旧路径同量级）
+      enhanceWaitTimer = setTimeout(function () {   // 75s 兜底：目标查询/采集/发送整体窗口（旧路径同量级）
         enhanceWaitTimer = 0;
         if (enhanceCtxGen !== myGen) return;   // 已被取消/新点击接管：不动现状
-        enhanceSettled = true;   // 超时即结算：迟到的目标/授权回执被各回调门的 settled 位拦下，不得再开对话框或发送（第三轮审查 MINOR）
-        enhanceCtxConsentClose();
+        enhanceSettled = true;   // 超时即结算：迟到的目标回执被 settled 位拦下，不得再发送（第三轮审查 MINOR）
         if (enhanceInFlightId) pluginRequest("prompt-enhance-cancel", { requestId: enhanceInFlightId });
         forgetPluginRequest(enhanceInFlightId);
         enhanceInFlightId = "";
@@ -77470,8 +77238,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
               context_unsupported: L("上下文增强需更新或重启后可用", "Context enhancement requires an update or restart"),
               context_changed: L("上下文配置已变化，请重试", "Context settings changed; try again"),
               context_invalid: L("上下文载荷被拒绝，本次未发送历史", "Context payload rejected; no history sent"),
-              context_consent: L("历史发送待授权", "History sharing requires consent"),
-              context_unauthorized: L("增强目的地未授权，请重新确认后重试", "Enhancement destination not authorized; confirm and retry")
+              /* 新浮层 + 旧主进程混载兜底：旧域仍会返回 context_consent，按能力不足提示。 */
+              context_consent: L("上下文增强需更新或重启后可用", "Context enhancement requires an update or restart"),
+              context_unauthorized: L("增强目的地未通过安全校验，请重试", "Enhancement destination failed route validation; try again")
             };
             var errPhrase = res && res.error ? String(res.error) : "";
             var reason = (errPhrase === "invalid provider" ? L("供应商身份无效，请重试", "Invalid provider identity") : "")
@@ -77483,7 +77252,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           }
         });
       }
-      /* 第 1 步：异步查目标（每次点击全新查询，顺带刷新悬停文案缓存）。回调过代际门。 */
+      /* 第 1 步：按点击时将写入请求的供应商/模型异步查目标与容量。回调过代际门。 */
       enhanceCtxTargetsQuery(function (res) {
         if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
         if (!res || !res.targets || !res.targets.length || !res.revision) {
@@ -77491,54 +77260,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           settleIdle("unavailable");
           return;
         }
-        if (!enhanceCtxView() || enhanceCtxView().revision !== res.revision) { settleIdle("changed"); return; }
-        var primary = null;
-        for (var i = 0; i < res.targets.length; i++) if (res.targets[i] && res.targets[i].route === "primary") { primary = res.targets[i]; break; }
-        if (primary && primary.authorized !== true) {
-          enhanceStep = "consent"; enhanceSetPhase("enhancing");   // 对话框期间按钮文案走 consent 档（「历史发送待授权」），结算路径各自改回 sending/idle
-          enhanceCtxConsentOpen(res.targets, function (act) {   // 对话框期间改草稿/切会话：发送前复验兜住（D11）
-            if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
-            if (act === "cancel") { settleIdle(""); return; }   // 取消 → 回 idle 不发送
-            if (act === "once") { sendDraft("fallback", res); return; }   // 仅本次仅草稿 → 旧形状
-            /* 「授权并增强」：授权写入必然改变策略 revision（revision 哈希含 grants），主进程先广播新视图再回执。
-             * 回执到达时以新视图为基线（载荷的 contextRevision、目标代际与后续 tick 比较都用它）。广播可能被
-             * 推送去重/窗口节流而晚于回执：当前视图仍是本次流程起点（点击时）的代际时以回执为准（广播到达后
-             * 按 JSON 等值去重）；当前视图既不是起点代际、也不是本次授权的结果（等待期间另有变更/被关闭）→
-             * changed/revoked 零发送。第二轮审查 MAJOR：旧实现拿点击时的旧 revision 比对，「授权并增强」恒判
-             * 「会话或草稿已变化」。 */
-            enhanceCtx.granting = true;
-            pluginRequest("enhance-context-grant", grantReqOf(providerId, modelId), function (g) {
-              if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
-              enhanceCtx.granting = false;
-              var nowView = enhanceCtxView();
-              if (!g || !g.ok || !g.context || !nowView || !state.pluginUpdate) { settleIdle("unavailable"); return; }
-              if (nowView.enabled !== true || nowView.readable !== true) { settleIdle("revoked"); return; }   // 等待期间策略被关闭/不可读：先于代际比对
-              if (g.context.revision !== nowView.revision) {
-                if (nowView.revision !== enhanceCtx.rev) { settleIdle("changed"); return; }   // 已不是起点代际：等待期间另有变更
-                nowView = g.context;   // 广播尚未到达：以回执视图为准
-              }
-              state.pluginUpdate.enhanceContext = nowView;   // 本地即时同步（幂等，迟到的广播按 JSON 等值去重）
-              ctxAtClick = nowView;
-              enhanceCtx.rev = nowView.revision;
-              res.revision = nowView.revision;   // 目标查询回执属旧代际：只沿用其目标/容量数据，代际以新视图为准
-              sendContext(res);
-            });
-          });
-          return;
-        }
         sendContext(res);
-      });
-      function grantReqOf(pid, mid) {   // 授权动作不接受任何 URL：默认模式带点击时将写进增强请求的供应商/模型，custom 由主进程按已保存配置解析
-        var req = { revoke: false };
-        var epv = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
-        if (!(epv && epv.mode === "custom")) {
-          var p = pid || (quotaSelection && quotaSelection.providerId) || "", m = mid || (quotaSelection && quotaSelection.modelId) || "";
-          if (p) req.providerId = p;
-          if (m) req.modelId = m;
-          if (nativeCtxVal > 0) req.capacityTokens = nativeCtxVal;
-        }
-        return req;
-      }
+      }, providerId, modelId);
     }
     function onEnhanceClick() {
       if (inactive()) return;
@@ -77548,8 +77271,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         /* v344.1 增强中再点 = 取消：置 settled 丢弃迟到回包（不再应用结果），通知主进程
          * abort 在途请求（prompt-enhance-cancel，fire-and-forget），静默恢复初始可点击态。 */
         enhanceSettled = true;
-        enhanceCtxGen++;   // v521：失效采集/授权在途回调（迟到的 targets 授权回包不触发请求）
-        enhanceCtxConsentClose();
+        enhanceCtxGen++;   // v521：失效采集/目标查询在途回调（迟到的 targets 回包不触发请求）
         enhanceCtx = null; enhanceStep = "";
         if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
         enhanceNoteText = "";
@@ -77622,7 +77344,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return;
       }
       enhanceOriginal = draft;
-      /* v521：能力 ready 且开启 → 上下文流程（异步查目标→授权→同步采集→发送）；否则旧路径
+      /* v521：能力 ready 且开启 → 上下文流程（异步查目标→同步采集→发送）；否则旧路径
        * 逐字节等价，仅请求多 source:"chat"/contextRevision/capacityTokens 三个字段（见下方载荷）。 */
       if (enhanceCtxOn()) { enhanceCtxRun(api, draft, plan, useCustom, providerId, modelId, ep, enhanceCtxView()); return; }
       if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = 0; }
@@ -77819,9 +77541,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             openEnhSettings();
           });
           /* v344 悬停 tooltip（rstTip 同款）：Esc 键盘可达契约 + focus/blur 对齐 */
-          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { enhanceCtxHoverAuth(); showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）；v521：悬停时才查授权文案
+          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）
           b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
-          b.addEventListener("focus", function () { enhanceCtxHoverAuth(); showEnhanceTip(this); });
+          b.addEventListener("focus", function () { showEnhanceTip(this); });
           /* v468（issue #476）：失焦收面板只服务键盘路径。点过按钮后焦点留在按钮上，再去点面板里的「设置」等
            * 按钮——mousedown 把焦点移走，blur 抢在 click 之前把面板收走，click 落到下方页面（issue #474 速度 chip 齿轮同款）。
            * 指针还停在面板上时失焦不收（移开由面板 mouseleave 延迟收起接管）。 */
@@ -77850,12 +77572,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       if (b.nextElementSibling !== ref) wrap.insertBefore(b, ref);
       if (enhanceTipFor && !enhanceTipFor.isConnected) hideEnhanceTip();   // 按钮被宿主重建 detach 的兜底收起（v135 徽标同款）
-      /* v521：警示 > 中性提示 > 相位；签名含文案（授权态回包只改文案不改相位，也要同步） */
+      /* v521：警示 > 中性提示 > 相位；签名含文案（策略视图变化只改文案不改相位，也要同步） */
       var phase = enhanceWarnText ? "warn" : enhanceNoteText ? "note" : enhancePhase;
       var label = phase === "warn" ? enhanceWarnText
         : phase === "note" ? enhanceNoteText
         : phase === "enhancing" ? enhanceCtxStepLabel()
-        : enhanceIdleLabel(enhanceTipFor === b);
+        : enhanceIdleLabel();
       var phaseSig = phase + "\u0001" + label;
       if (b.__zuPhase !== phaseSig) {   // 签名幂等：相位与文案都没变不重写，busy 旋转/悬停不被打断
         b.__zuPhase = phaseSig;
@@ -77880,8 +77602,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (enhanceWaitTimer) { clearTimeout(enhanceWaitTimer); enhanceWaitTimer = 0; }
         if (enhanceWarnTimer) { clearTimeout(enhanceWarnTimer); enhanceWarnTimer = 0; }
         if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
-        enhanceCtxGen++;   // v521：失效采集/授权在途回调
-        enhanceCtxConsentClose();
+        enhanceCtxGen++;   // v521：失效采集/目标查询在途回调
         enhanceCtx = null; enhanceStep = ""; enhanceNoteText = "";
         enhancePhase = "idle"; enhanceWarnText = "";
         enhanceOriginal = ""; enhanceSid = ""; enhanceScopeKey = ""; enhanceOriginalState = ""; enhanceSettled = true; enhanceInFlightId = "";
