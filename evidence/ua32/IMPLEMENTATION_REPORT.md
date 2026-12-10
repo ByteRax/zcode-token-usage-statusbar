@@ -125,3 +125,8 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 - 删除 turn/session/today 三处 chip 的 statUaTagHtml 调用 + helper 本体 + 06 四条徽标 CSS（含 color-mix 包装变体）；卡内「Token 总用量（主 + 子）」标注、构成区、拆分明细弹层、legacy 注记、子面板 footer 三态全部保留。
 - 测试：G01/G04/G11/G13 改为各态一律无 zu-ua-tag（合法契约变更，非删防线）；Node 34/34 全绿。
 - 部署：集成 tag `local/integ-20261210-ua35-v44`（overlay 单文件，备份 .pre-ua35-notags-*），gen 20→21；真机探针 uaTags=0、badges=[]、今日 chip 纯数值、徽标 CSS 不再注入。
+
+## 14. v736 活动摘要字号降档（2026-12-10 17:5x，用户实拍「换行了」）
+
+- `.zu-ins-meta` 字号 `calc(ui-font-size - 3px)` → `- 4px`（约 11→10px）：主+子合计后活动摘要（请求/轮/模型/供应商/工具/重试/错误/子代理 8 项）单行放下不换行；时间范围行保持独立第二行。真实帧复刻页截图复核（shots-v734/session-real-tools-dark.png 已更新为降档后）。
+- main 40b39911；集成 tag `local/integ-20261210-ua36-v44` 已热重载（gen 21→22）。
