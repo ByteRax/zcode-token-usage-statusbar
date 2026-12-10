@@ -96,6 +96,28 @@ test("performance_overview：days 钳 1..30、granularity 白名单、all 作用
   }
 });
 
+test("V4.4.3 G12：同请求 TTL 内复用缓存不重复 spawn；不同请求各跑各的；并发同请求在途合并", async () => {
+  const { ctx, state } = makeCtx();
+  const handle = await extension.activate(ctx);
+  try {
+    const run = state.views["performance-overview"].tools.performance_overview.run;
+    spawns.length = 0;
+    await run({ days: 7, granularity: "day" }, { view: { id: "v1" } });
+    await run({ days: 7, granularity: "day" }, { view: { id: "v1" } });
+    assert.equal(spawns.length, 1, "TTL 内重复调用命中缓存：只 spawn 一次");
+    await run({ days: 30, granularity: "day" }, { view: { id: "v1" } });
+    assert.equal(spawns.length, 2, "不同请求体各跑各的（缓存键含请求体）");
+    spawns.length = 0;
+    const p1 = run({ days: 14, granularity: "hour" }, { view: { id: "v1" } });
+    const p2 = run({ days: 14, granularity: "hour" }, { view: { id: "v1" } });
+    await Promise.all([p1, p2]);
+    assert.equal(spawns.length, 1, "并发同请求在途合并：只 spawn 一次");
+    assert.equal((await p1).locale, "zh-CN", "缓存/合并路径同样带 locale");
+  } finally {
+    handle.dispose();
+  }
+});
+
 test("performance_recent：无会话回 no-session 不 spawn；performance_diagnostics 会话/全体两形状", async () => {
   const { ctx, state } = makeCtx();
   const handle = await extension.activate(ctx);
@@ -241,10 +263,11 @@ function loadOverviewView(tools) {
     documentElement: { setAttribute() {} },
   };
   const calls = [];
+  const resCallbacks = [];
   const window = {
     zcode: {
       ready: () => Promise.resolve(), hostContext: { theme: "dark" }, locale: "zh-CN",
-      subscribe() {}, onResourceUpdated() {}, subscribeResource() {},
+      subscribe() {}, onResourceUpdated(cb) { resCallbacks.push(cb); }, subscribeResource() {},
       callTool: async (name, input) => { calls.push({ name, input: JSON.parse(JSON.stringify(input || {})) }); return tools[name](input || {}); },
     },
   };
@@ -253,7 +276,7 @@ function loadOverviewView(tools) {
   vm.runInContext(script, sandbox, { filename: "extension-view-perf-overview.js" });
   const flush = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
   return {
-    calls, get, flush,
+    calls, get, flush, resCallbacks,
     kpi: () => get("kpiRow").html, hint: () => get("kpiHint").textContent,
     trend: () => get("trendBody").html, axis: () => get("axisLbl").textContent,
     models: () => get("modelRows").html, diag: () => get("diagRows").html,
@@ -310,6 +333,55 @@ test("概览页：observed 诊断的「看追踪」走 performance_open_trace �
   await page.flush();
   const nav = page.calls.filter((c) => c.name === "performance_open_trace");
   assert.equal(nav.length, 1, "看追踪 → performance_open_trace（宿主侧 views.open）");
+});
+
+test("V4.4.3 G09/G10：未读取桶不进求和且口径改样本均速/已统计；>2^31 计数不截断变负；空档说还没有请求", async () => {
+  // G09：uncovered 桶跳过、partial 口径改称、提示如实
+  const mixed = overviewEnvelope();
+  mixed.data.buckets = [
+    bucket(0, 2), bucket(1, 2),
+    { from_ms: R0 + 2 * DAY, until_ms: R0 + 3 * DAY, requests: 0, eligible: 0, output_tokens: 0, gen_ms: 0, weighted_tps: null, cov: "uncovered" },
+  ];
+  const toolsA = ALL_TOOLS();
+  toolsA.performance_overview = async () => mixed;
+  const pageA = loadOverviewView(toolsA);
+  await pageA.flush();
+  const kpiA = pageA.kpi();
+  assert.ok(/样本均速/.test(kpiA), "有未读取桶：主值口径＝样本均速");
+  assert.ok(/已统计请求/.test(kpiA), "请求列＝已统计请求");
+  assert.ok(/部分时段尚未统计/.test(pageA.hint()), "提示如实说部分时段尚未统计");
+  // G10：>2^31 的请求数不被 `|0` 截断成负数
+  const big = overviewEnvelope();
+  big.data.buckets = [Object.assign(bucket(0, 1), { requests: 3000000000, eligible: 3000000000,
+    output_tokens: 3000000000, gen_ms: 30000000, weighted_tps: 100, cov: "complete" })];
+  const toolsB = ALL_TOOLS();
+  toolsB.performance_overview = async () => big;
+  const pageB = loadOverviewView(toolsB);
+  await pageB.flush();
+  assert.ok(pageB.kpi().includes("3000000000"), "32 位截断不复存在（3e9 原样显示）");
+  // 空档：范围里没有任何请求 → 说「还没有请求」，不冒充覆盖完整
+  const empty = overviewEnvelope();
+  empty.data.buckets = [];
+  const toolsC = ALL_TOOLS();
+  toolsC.performance_overview = async () => empty;
+  const pageC = loadOverviewView(toolsC);
+  await pageC.flush();
+  assert.ok(/这个范围内还没有请求/.test(pageC.hint()), "空档如实说");
+});
+
+test("V4.4.3 G13：单路工具拒绝——收尾段必跑（inFlight 只在全部落定后复位），其余三路照常", async () => {
+  const raw = fs.readFileSync(path.join(PLUGIN, "extension-view-perf-overview.js"), "utf8");
+  assert.match(raw, /\.catch\(function \(\) \{ \}\)\.then/, "Promise.all 后接 catch 归一再收尾：拒绝不会提前复位 inFlight（并行失败不再重叠），dirty 也照常补拉");
+  // 行为钉：models 路抛错，其余三路照常落账渲染
+  const tools = ALL_TOOLS();
+  tools.performance_models = async () => { throw new Error("transport"); };
+  const page = loadOverviewView(tools);
+  await page.flush();
+  assert.ok(page.kpi().includes("窗口均速") || page.kpi().includes("样本均速"), "overview 路不受牵连");
+  assert.ok(/D01/.test(page.diag()), "诊断路不受牵连");
+  assert.ok(/t2|2 次请求/.test(page.recent()) || page.recent() !== "", "recent 路不受牵连");
+  // 事件回调在场：拒绝后的下一轮由资源事件/定时器驱动（收尾段已必跑）
+  assert.ok(typeof page.resCallbacks[0] === "function", "页面注册了资源回调");
 });
 
 test("概览页降级：overview 失败不炸页、recent 无会话说人话", async () => {

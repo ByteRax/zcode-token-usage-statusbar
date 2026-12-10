@@ -711,7 +711,41 @@ async function activate(ctx, deps = {}) {
 
   /* P4 overview 路由页（specs/01-product-ui.md §Extension overview 行）的数据工具：
    * 概览＝perf overview（范围/粒度钳位）＋perf models（可比组排行）＋perf diagnostics
-   * （P5 规则摘要）＋perf recent（会话 KPI/近期执行）。全部一次性只读 CLI，15s 超时同款。 */
+   * （P5 规则摘要）＋perf recent（会话 KPI/近期执行）。全部一次性只读 CLI，15s 超时同款。
+   * G12 查询减负：四路工具的 CLI 结果按 (op+请求体) 做 TTL 缓存＋在途合并——同一份请求
+   * 在 TTL 内重复到达（页面多卡同时拉、资源事件连发）只跑一次 CLI。TTL 与主进程域的
+   * 查询缓存同源（overview 5s、models/diagnostics 60s、recent 2s）；只缓存 ok 信封，
+   * 失败不占位（下次照常重试）；条目上限 64（Map 序即 LRU 序）。 */
+  const perfToolCache = new Map();
+  const perfToolInflight = new Map();
+  const PERF_TOOL_CACHE_MAX = 64;
+  function perfToolTtlMs(op) {
+    return op === "overview" ? 5000 : op === "recent" ? 2000 : 60000;
+  }
+  async function runPerfToolCached(op, makeReq) {
+    const req = makeReq();
+    const key = op + "\u001f" + JSON.stringify(req);
+    const hit = perfToolCache.get(key);
+    if (hit && Date.now() - hit.at < perfToolTtlMs(op)) {
+      perfToolCache.delete(key); perfToolCache.set(key, hit);   // R1-P3：命中重插＝真 LRU（Map 序即逐出序）
+      return { ...JSON.parse(hit.text), locale: currentLocale };
+    }
+    let p = perfToolInflight.get(key);
+    if (!p) {
+      p = runZusageCli(ctx.extension.path, ["perf", op, JSON.stringify(req)]).then((data) => {
+        if (data && data.ok === true) {
+          perfToolCache.set(key, { at: Date.now(), text: JSON.stringify(data) });
+          while (perfToolCache.size > PERF_TOOL_CACHE_MAX) {
+            perfToolCache.delete(perfToolCache.keys().next().value);
+          }
+        }
+        return data;
+      }).finally(() => { perfToolInflight.delete(key); });
+      perfToolInflight.set(key, p);
+    }
+    const data = await p;
+    return { ...data, locale: currentLocale };
+  }
   function perfOverviewOptions(input) {
     const out = { ok: true, opts: {} };
     const days = Number(input && input.days);
@@ -730,36 +764,28 @@ async function activate(ctx, deps = {}) {
     const parsed = perfOverviewOptions(input);
     if (!parsed.ok) return parsed;
     const opts = parsed.opts;
-    const req = opts.sessionId
+    return runPerfToolCached("overview", () => (opts.sessionId
       ? { schema_version: 1, scope: { kind: "project", session_id: opts.sessionId }, granularity: opts.granularity, days: opts.days, tz_offset_min: -new Date().getTimezoneOffset() }
-      : { schema_version: 1, scope: { kind: "all" }, granularity: opts.granularity, days: opts.days, tz_offset_min: -new Date().getTimezoneOffset() };
-    const data = await runZusageCli(ctx.extension.path, ["perf", "overview", JSON.stringify(req)]);
-    return { ...data, locale: currentLocale };
+      : { schema_version: 1, scope: { kind: "all" }, granularity: opts.granularity, days: opts.days, tz_offset_min: -new Date().getTimezoneOffset() }));
   }
   async function buildPerformanceModels(view, input) {
     void input;
-    const req = { schema_version: 1, scope: { kind: "all" } };
-    const data = await runZusageCli(ctx.extension.path, ["perf", "models", JSON.stringify(req)]);
-    return { ...data, locale: currentLocale };
+    return runPerfToolCached("models", () => ({ schema_version: 1, scope: { kind: "all" } }));
   }
   async function buildPerformanceDiagnostics(view, input) {
     const parsed = perfOverviewOptions(input);
     if (!parsed.ok) return parsed;
     const sid = parsed.opts.sessionId || pickTargetSession(view).sessionId;
-    const req = sid
+    return runPerfToolCached("diagnostics", () => (sid
       ? { schema_version: 1, scope: { kind: "session", session_id: sid }, tz_offset_min: -new Date().getTimezoneOffset() }
-      : { schema_version: 1, scope: { kind: "all" }, tz_offset_min: -new Date().getTimezoneOffset() };
-    const data = await runZusageCli(ctx.extension.path, ["perf", "diagnostics", JSON.stringify(req)]);
-    return { ...data, locale: currentLocale };
+      : { schema_version: 1, scope: { kind: "all" }, tz_offset_min: -new Date().getTimezoneOffset() }));
   }
   async function buildPerformanceRecent(view, input) {
     const parsed = perfOverviewOptions(input);
     if (!parsed.ok) return parsed;
     const sid = parsed.opts.sessionId || pickTargetSession(view).sessionId;
     if (!sid) return { ok: false, error: "no-session" };
-    const req = { session_id: sid, tz_offset_min: -new Date().getTimezoneOffset() };
-    const data = await runZusageCli(ctx.extension.path, ["perf", "recent", JSON.stringify(req)]);
-    return { ...data, locale: currentLocale };
+    return runPerfToolCached("recent", () => ({ session_id: sid, tz_offset_min: -new Date().getTimezoneOffset() }));
   }
 
   function notifyAllContextViews() {

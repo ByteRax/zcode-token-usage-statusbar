@@ -66,6 +66,7 @@ function perfCheckIdle() {
   const waiters = Array.from(perfWaiters);
   perfWaiters.clear();
   for (const resolve of waiters) resolve();
+  perfRespawnKick();   // G05：排水完成＝容量事件，等位的换任班此刻才拉起（事件驱动，不再自约定时器空转）
 }
 function perfIdle() {   // 没有在途就立即放行；有则等它们自然结束（时限由监督核把关）
   if (!perfInflight.size) return undefined;
@@ -243,20 +244,25 @@ function perfRespawnArm() {
     perfRespawnArmed = false;
     const list = perfRespawnQueue.splice(0);   // 取走本体：别引用赋值后再清空（那会把待办一起清没）
     for (const f of list) {
-      if (f.finished) continue;
+      if (f.finished) { f.queued = false; continue; }
       /* §8.6：监督核正在排水（quiesce 等待者非空）就不开新 Python——班推回队列，等
-       * 排水结束/正常结算的 release 踢再拉起；否则「排水完成后旧域定时器还能启动查询」。 */
+       * 排水结束（perfCheckIdle 踢）再拉起；否则「排水完成后旧域定时器还能启动查询」。 */
       if (perfWaiters.size) { perfRespawnQueue.push(f); continue; }
       const next = f.waiters[0];
       const bucket = next ? perfInflight.get(next.windowId) : null;
-      if (bucket && bucket.size >= PERF_MAX) { perfRespawnQueue.push(f); continue; }   // 满员：等下一拍，不挤无关查询
+      if (bucket && bucket.size >= PERF_MAX) { perfRespawnQueue.push(f); continue; }   // 满员：等 release/随窗清理踢，不挤无关查询
+      f.queued = false;
       perfFlightRespawn(f);
     }
-    perfRespawnArm();   // 本拍推回的班再约一拍（有 release 踢就不空转）
+    /* G05：不再自约下一拍——推回的班只由容量事件（release/settle/取代/随窗清理/排水完成）
+     * 踢起。事件不来就说明确实没有槽位，定时器空转只会白烧一拍。 */
   });
 }
 function perfRespawnLater(flight) {
-  if (flight.finished) return;
+  /* G05 重复入队防护：queued 标志在队期间为真——同一班不会因挤杀/取代/随窗清理三条路
+   * 同时走到而进队两次（进队两次会让 arm 一拍里对同班 spawn 两回）。 */
+  if (flight.finished || flight.queued) return;
+  flight.queued = true;
   perfRespawnQueue.push(flight);
   perfRespawnArm();
 }
@@ -266,6 +272,7 @@ function perfRespawnKick() {   // 槽位腾出（子进程结算/随窗清理）
 function snapQueueDisband() {   // 解散在队换任班：等待者各回可重试 busy（§8.6 排水边界）
   const queued = perfRespawnQueue.splice(0);
   for (const f of queued) {
+    f.queued = false;   // G05：出队即清标志
     if (f.finished) continue;
     const list = f.waiters; f.waiters = [];
     perfFlightDisband(f);
@@ -396,6 +403,7 @@ function perfQuery(req, wc, op, query) {
 function perfFlightDisband(flight) {   // 解散：清定时器、摘单飞表；不回包（等待者已被取消/随窗走）
   if (flight.finished) return;
   flight.finished = true;
+  flight.queued = false;   // G05：解散时清排队标志（若还在队列里，arm 一拍按 finished 跳过并兜底清标志）
   if (flight.timer) { clearTimeout(flight.timer); flight.timer = null; }
   if (perfFlights.get(flight.fkey) === flight) perfFlights.delete(flight.fkey);
 }
@@ -418,6 +426,7 @@ function perfFlightSpawn(flight, w) {
     const list = flight.waiters; flight.waiters = [];
     perfFlightDisband(flight);
     for (const x of list) deliverPluginRequest(x.wc, x.requestId, { ok: false, status: "error", reason: "spawn_failed" });
+    perfRespawnKick();   // R2 建议：spawn 失败同样腾出了本班槽位，等位的换任班照常拉起（事件驱动不留死角）
     return;
   }
   inflight.set(w.requestId, py);

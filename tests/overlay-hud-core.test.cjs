@@ -203,6 +203,28 @@ test('V4.4 最近完成（轮次主图）：主值轮均 t/s、时间行「本�
   assert.ok(labels.indexOf('生成') >= 0 && labels.indexOf('等待') >= 0 && labels.indexOf('工具') >= 0, '轮块互斥构成直接落耗时区');
 });
 
+test('V4.4.3 G03：最新轮被读取预算截断时主值单位标注「样本」；完整轮保持「轮均 t/s」', () => {
+  const c = makeCtx();
+  const envT = turnEnvelope([
+    turnBlock('t1', NOW - 30000, 120, 3, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 3 }]),
+    turnBlock('t2', NOW - 10000, 160, 2, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 2 }], { reqs_truncated: true }),
+  ]);
+  const mt = c.zuHudModel(doneInput(c, envT));
+  assert.equal(mt.hero, '160.0');
+  assert.equal(mt.unit, '轮均 t/s（样本）', '截断轮的加权只覆盖前 1000 次请求：不冒充全轮均速');
+  // 截断在中间轮、最新轮完整：主值单位回到轮均
+  const envM = turnEnvelope([
+    turnBlock('t1', NOW - 30000, 120, 3, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 3 }], { reqs_truncated: true }),
+    turnBlock('t2', NOW - 10000, 160, 2, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 2 }]),
+  ]);
+  const mm = c.zuHudModel(doneInput(c, envM));
+  assert.equal(mm.unit, '轮均 t/s', '最新轮完整读取：不背前面轮的样本口径');
+  assert.equal(mm.time.includes('≥'), false, '完整轮请求数不加「≥」');
+  // idle 主图选中截断轮：时间行请求数带「≥」（读到 1000 只是下界）
+  const mtTime = mt.time;
+  assert.ok(/≥ 2 次请求/.test(mtTime), '截断轮时间行披露「≥ N 次请求」，实际 ' + mtTime);
+});
+
 test('V4.4 单模型轮基准与"须线退役"纵轴钉：单模型显示较同模型历史、混合不比较；纵轴只按显示点、轮内极值不拉轴', () => {
   const c = makeCtx();
   const single = turnEnvelope([turnBlock('t1', NOW - 10000, 120, 1, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 1 }])]);
@@ -287,6 +309,35 @@ test('F01 部分统计（覆盖披露）：触顶截断时主值改叫样本均�
   assert.match(m3.chart.cap, /部分时段尚未统计/, '扫描范围外不冒充零请求');
 });
 
+test('V4.4.3 G01/G02 资源独立化：聚合范围不被 Recent 就绪阻塞；聚合加载/空档顶部不落回「轮均」语义', () => {
+  const c = makeCtx();
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [];
+  for (let i = 0; i < 7; i++) days.push({ from_ms: day0 - (6 - i) * 86400000, until_ms: day0 - (5 - i) * 86400000,
+    requests: i + 1, eligible: i, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: 100, cov: 'complete' });
+  const lastTurn = turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }]);
+  // G01：overview 已就绪、Recent（enrich）仍在读取——聚合图表照画，不被拖成骨架
+  const g1 = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: '7d',
+    enrich: { state: 'loading', reason: '', data: null },
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } }));
+  assert.equal(g1.chart.mode, 'buckets', 'overview 就绪即画：不等 Recent');
+  assert.equal(g1.chart.skeleton, undefined, '不是骨架');
+  assert.equal(g1.hero, '100.0'); assert.equal(g1.unit, '窗口均速 t/s');
+  // G02a：聚合加载中——主值空缺、单位留白，不偷用「轮均」顶位；作用域行不提前标注
+  const g2 = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: 'today',
+    overview: { state: 'loading', data: null } }));
+  assert.equal(g2.hero, '—');
+  assert.equal(g2.unit, '', '加载中不挂聚合单位标签');
+  assert.equal(g2.line2, '', '没读到数据不标注作用域');
+  assert.equal(g2.sideL, '最近实测', '最近完成轮退到右侧如实标注');
+  // G02b：聚合空档——同样不落回轮均顶位
+  const g3 = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: '30d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [] } } }));
+  assert.equal(g3.hero, '—'); assert.equal(g3.unit, '');
+  assert.ok(/这个范围内还没有请求/.test(g3.chart.cap));
+});
+
 test('F08 底部耗时独立化：聚合加载/失败/空档都不丢最近完成轮；「还没有已完成的轮次」只在真没有时说', () => {
   const c = makeCtx();
   const lastTurn = turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }]);
@@ -313,7 +364,11 @@ test('F03/F04 overview 查询身份：会话换代推进 gen、回包按「代�
   c.zuHudPrepare(hud, inA);
   const ovReq = c.requests.find(r => r.action === 'perf-overview');
   assert.ok(ovReq, 'overview 请求已发（enrich 的 recent 请求不计）');
-  const replyToday = { ok: true, perf: { v: 1, ok: true, op: 'overview', data: { bucket: 'hour', scope_effective: 'project', buckets: [{ from_ms: NOW, until_ms: NOW + 1, requests: 3, eligible: 3, output_tokens: 3000, gen_ms: 30000, weighted_tps: 100.0, ongoing: true, cov: 'complete' }] }, coverage: { truncated: false }, as_of_ms: NOW } };
+  const replyToday = { ok: true, perf: { v: 1, ok: true, op: 'overview', query_id: 'hud-today', data: { bucket: 'hour', scope_effective: 'project', buckets: [{ from_ms: NOW, until_ms: NOW + 1, requests: 3, eligible: 3, output_tokens: 3000, gen_ms: 30000, weighted_tps: 100.0, ongoing: true, cov: 'complete' }] }, coverage: { truncated: false }, as_of_ms: NOW } };
+  // G07：query_id 不匹配的回包（串档/域缓存串键）即使数据形状合法也拒绝落账（数据可区分：999 请求）
+  const alienData = JSON.parse(JSON.stringify(replyToday.perf.data));
+  alienData.buckets[0].requests = 999;
+  const replyAlien = { ok: true, perf: Object.assign({}, replyToday.perf, { query_id: 'hud-7d', data: alienData }) };
   // 会话切换（gen+1、overviews 清空、范围回到 recent）：旧会话的迟到回包必须被丢
   const inB = doneInput(c, turnEnvelope([]), { sid: 'sess-2', enrichWant: true });
   c.zuHudPrepare(hud, inB);
@@ -331,6 +386,15 @@ test('F03/F04 overview 查询身份：会话换代推进 gen、回包按「代�
   ovReq2.done(replyToday);
   assert.equal(hud.overviews.today.state, 'ready');
   assert.equal(hud.overviews.today.data.buckets[0].requests, 3);
+  // G07：query_id 串档（别的档的回包）即使形状合法也拒绝落账
+  hud.overviews.today.at = 0;   // 强制重拉（reqAt 间距也用推进的 now 满足）
+  c.zuHudPrepare(hud, doneInput(c, turnEnvelope([]), { sid: 'sess-2', enrichWant: true, now: NOW + 10000 }));
+  const ovReq3 = c.requests.filter(r => r.action === 'perf-overview')[2];
+  assert.ok(ovReq3, '强制重拉发出第三次请求');
+  ovReq3.done(replyAlien);
+  assert.equal(hud.overviews.today.state, 'error', 'query_id 串档回包拒绝落账');
+  assert.ok(!hud.overviews.today.data || hud.overviews.today.data.buckets[0].requests !== 999,
+    '串档数据（999 请求）不进缓存位');
   // Tab 原子切换：input.overview 同拍换成目标档（没有合法数据=loading），不借今天的桶
   const ok = c.zuHudAct(hud, null, 'range-7d');
   assert.equal(ok, false, '无 root 时 resync 空操作（切换本身已生效）');
@@ -340,6 +404,41 @@ test('F03/F04 overview 查询身份：会话换代推进 gen、回包按「代�
   assert.notEqual(hud.input.overview, hud.overviews.today, '不借用今天档的数据');
   assert.equal(hud.input.overview.state, 'loading', '目标档无数据：固定 loading 位（渲染端画骨架）');
 
+});
+
+test('V4.4.3 G17 降级非粘住：bad_output 回退带 5 分钟冷却（到期自动重试 recent）；真能力信号整会话粘住', () => {
+  const c = makeCtx();
+  const hud = c.zuHudState();
+  hud.selSid = 'sess-1';
+  c.zuHudPrepare(hud, doneInput(c, turnEnvelope([]), { sid: 'sess-1', enrichWant: true }));
+  const r1 = c.requests.find(r => r.action === 'perf-recent');
+  assert.ok(r1, '首拍走 recent');
+  r1.done({ ok: false, reason: 'bad_output' });
+  assert.equal(hud.recentUnsupported, true, 'bad_output：先降级 snapshot 保数据面');
+  assert.ok(hud.recentUnsupportedUntil > NOW, 'bad_output 降级带冷却（非永久）');
+  // 冷却期内：仍走 snapshot
+  hud.enrichPending = false; hud.enrichNextAt = 0;
+  c.zuHudPrepare(hud, doneInput(c, turnEnvelope([]), { sid: 'sess-1', enrichWant: true, now: NOW + 60000 }));
+  assert.ok(c.requests.some(r => r.action === 'perf-snapshot'), '冷却期内继续 snapshot');
+  assert.equal(hud.recentUnsupported, true);
+  // 冷却到期：自动回 recent（自愈探测）
+  hud.enrichPending = false; hud.enrichNextAt = 0;
+  c.zuHudPrepare(hud, doneInput(c, turnEnvelope([]), { sid: 'sess-1', enrichWant: true, now: NOW + 360000 }));
+  assert.equal(hud.recentUnsupported, false, '冷却到期：清降级标记');
+  assert.ok(c.requests.filter(r => r.action === 'perf-recent').length === 2, '重试 recent');
+  // 真能力信号（unknown_action）：不带冷却，整会话粘住
+  const hud2 = c.zuHudState();
+  hud2.selSid = 'sess-1';
+  c.zuHudPrepare(hud2, doneInput(c, turnEnvelope([]), { sid: 'sess-1', enrichWant: true }));
+  const rA = c.requests.filter(r => r.action === 'perf-recent').pop();   // hud2 自己的那条
+  const recentBase = c.requests.filter(r => r.action === 'perf-recent').length;
+  rA.done({ ok: false, status: 'unsupported', reason: 'unknown_action' });
+  assert.equal(hud2.recentUnsupported, true);
+  assert.equal(hud2.recentUnsupportedUntil, 0, '能力事实：无冷却（到不了期）');
+  hud2.enrichPending = false; hud2.enrichNextAt = 0;
+  c.zuHudPrepare(hud2, doneInput(c, turnEnvelope([]), { sid: 'sess-1', enrichWant: true, now: NOW + 3600000 }));
+  assert.equal(hud2.recentUnsupported, true, '一小时后仍是 snapshot：能力缺失不随时间自愈');
+  assert.equal(c.requests.filter(r => r.action === 'perf-recent').length, recentBase, '不再撞 recent');
 });
 
 test('V4.4 图例聚焦（§16.4）：focusModel 高亮含该模型的轮（其余 dim）、当前所述点不降、纯视觉不改统计；混合轮按 models 列表判定', () => {
@@ -395,6 +494,114 @@ test('V4.4 下钻（逐次请求）：多请求轮点击进下钻、每点一请
   assert.equal(hud.selLock, false);
   hud.selId = ''; hud.hoverIdx = -1; hud.lockId = ''; hud.input = doneInput(c, env);
   assert.equal(c.zuHudClearSel(hud, null), false, '没有选择：交给既有收起链');
+});
+
+test('V4.4.3 G04 完整下钻：截断轮按需读全量（turn 作用域＋游标分页＋代次/序号竞态防护＋串轮回包拒绝）', () => {
+  const c = makeCtx();
+  const hud = c.zuHudState();
+  const t1 = turnBlock('t1', NOW - 30000, 100, 24, [{ provider_id: 'p', model_id: 'A', n: 24 }], {
+    preview: [prevItem('a', NOW - 30000, 60), prevItem('z', NOW - 10000, 110)], preview_truncated: true });
+  const env = turnEnvelope([t1]);
+  const opItem = (id, tps) => ({ id, at: NOW - 20000, completed_at: NOW - 20000, status: 'completed',
+    provider_id: 'p', model_id: 'A', tps, ttft_ms: 900, gen_ms: 3000, output_tokens: 300,
+    session_id: 'sess-1', turn_id: 't1', is_child: false, source: 'main' });
+  hud.selSid = 'sess-1'; hud.drillId = 't1';
+  // 预置实例侧 enrich 已就绪（跳过 perf-recent 异步链路：本测试只看下钻分页）
+  hud.enrich = 'ready'; hud.enrichData = env.data; hud.enrichAt = NOW - 100;
+  hud.enrichNextAt = NOW + 3600000; hud.enrichSid = 'sess-1'; hud.enrichPending = false;
+  const inA = c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1' }));
+  const req1 = c.requests.find(r => r.action === 'perf-requests');
+  assert.ok(req1, '预览截断的下钻轮发出 perf-requests');
+  const q1 = req1.extra.query;
+  assert.equal(q1.scope.kind, 'turn'); assert.equal(q1.scope.session_id, 'sess-1'); assert.equal(q1.scope.turn_id, 't1');
+  assert.equal(q1.limit, 200);
+  assert.equal(inA.drillFull.state, 'loading', '首拍：全量未到，先按预览显示');
+  // 同拍重复 prepare：pending 不重复发请求
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1' }));
+  assert.equal(c.requests.filter(r => r.action === 'perf-requests').length, 1, '在途不重复入队');
+  // 首页回包（带 next_cursor）：落账、非 done；图表切全量点
+  req1.done({ ok: true, perf: { v: 1, ok: true, op: 'requests', query_id: 'hud-drill-t1', data: { window: {}, revision: 1,
+    items: [opItem('r1', 70), opItem('r2', 90)] }, next_cursor: 'cur-2', coverage: { truncated: true } } });
+  assert.equal(hud.drills.t1.state, 'ready');
+  assert.equal(hud.drills.t1.items.length, 2);
+  assert.equal(hud.drills.t1.done, false, '还有下一页');
+  const m1 = c.zuHudModel(hud.input);
+  assert.equal(m1.chart.n, 2, '全量页已到：图表画全量点');
+  assert.match(m1.note, /正在读取全部逐次请求/, '分页未完：如实说还在读');
+  // 下一拍：带游标取第二页；最后一页无 next_cursor → done
+  const inB = c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1' }));
+  const req2 = c.requests.filter(r => r.action === 'perf-requests')[1];
+  assert.ok(req2, '续传第二页');
+  assert.equal(req2.extra.query.cursor, 'cur-2', '游标续传');
+  req2.done({ ok: true, perf: { v: 1, ok: true, op: 'requests', query_id: 'hud-drill-t1', data: { window: {}, revision: 1,
+    items: [opItem('r3', 110)] }, coverage: { truncated: false } } });
+  assert.equal(hud.drills.t1.done, true, '无 next_cursor：全量读取完成');
+  const m2 = c.zuHudModel(hud.input);
+  assert.equal(m2.chart.n, 3);
+  assert.match(m2.note, /全量 3 次请求已读取/, '完成提示替代预览标注');
+  // 串轮回包（turn 不匹配）：整包拒绝，不污染已读数据
+  const inC = c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1' }));
+  void inC;
+  assert.equal(c.requests.filter(r => r.action === 'perf-requests').length, 2, 'done 后不再发');
+  // G06 契约补全：回包丢失（如被渲染端 32 条回调表挤掉）→ 看门狗放行重试，分页不悬挂
+  hud.drills.t1.done = false; hud.drills.t1.pending = true; hud.drills.t1.reqAt = NOW - 30000; hud.drills.t1.cursor = 'cur-3';
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1' }));
+  const retry = c.requests.filter(r => r.action === 'perf-requests')[2];
+  assert.ok(retry, '超时在途被看门狗放行：重发分页请求（不永久悬挂）');
+  assert.equal(retry.extra.query.cursor, 'cur-3', '重试带续传游标');
+  // 串轮回包（turn 不匹配）：整包拒绝（fail-closed），不把异轮行混进已读数据
+  retry.done({ ok: true, perf: { v: 1, ok: true, op: 'requests', query_id: 'hud-drill-t1', data: { window: {}, revision: 1,
+    items: [{ id: 'x', at: NOW, status: 'completed', provider_id: 'p', model_id: 'A', tps: 1,
+      session_id: 'sess-OTHER', turn_id: 't1', is_child: false, source: 'main' }] }, coverage: {} } });
+  assert.equal(hud.drills.t1.state, 'error', '串轮回包拒绝落账');
+  assert.equal(hud.drills.t1.items.length, 0, '已读页一并作废（不静默混入异轮行）');
+  // 会话换代：drills 清空，旧回包（若在途）按 gen 丢弃
+  const inD = c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-2', enrichWant: true }));
+  assert.equal(Object.keys(hud.drills).length, 0, '换会话清下钻缓存');
+  assert.equal(inD.drillFull, undefined, '新会话不下钻不注入');
+});
+
+test('V4.4.3 R1 修复：drill 中段错误清空已读页（重读首页不叠读）；2000 封顶如实标注', () => {
+  const c = makeCtx();
+  const hud = c.zuHudState();
+  const t1 = turnBlock('t1', NOW - 30000, 100, 24, [{ provider_id: 'p', model_id: 'A', n: 24 }], {
+    preview: [prevItem('a', NOW - 30000, 60)], preview_truncated: true });
+  const env = turnEnvelope([t1]);
+  const opItem = (id) => ({ id, at: NOW - 20000, completed_at: NOW - 20000, status: 'completed',
+    provider_id: 'p', model_id: 'A', tps: 70, ttft_ms: 900, gen_ms: 3000, output_tokens: 300,
+    session_id: 'sess-1', turn_id: 't1', is_child: false, source: 'main' });
+  hud.selSid = 'sess-1'; hud.drillId = 't1';
+  hud.enrich = 'ready'; hud.enrichData = env.data; hud.enrichAt = NOW - 100;
+  hud.enrichNextAt = NOW + 3600000; hud.enrichSid = 'sess-1';
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1' }));
+  const req1 = c.requests.find(r => r.action === 'perf-requests');
+  req1.done({ ok: true, perf: { v: 1, ok: true, op: 'requests', query_id: 'hud-drill-t1',
+    data: { window: {}, revision: 1, items: [opItem('r1')] }, next_cursor: 'cur-2', coverage: {} } });
+  assert.equal(hud.drills.t1.items.length, 1);
+  // 中段普通错误：已读页一并清空（否则 1s 后从首页重读会 push 成倍重复）
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1', now: NOW }));
+  const req2 = c.requests.filter(r => r.action === 'perf-requests')[1];
+  req2.done({ ok: false, status: 'error', reason: 'io' });
+  assert.equal(hud.drills.t1.state, 'error');
+  assert.equal(hud.drills.t1.items.length, 0, '中段错误清空已读页（R1-P2）');
+  // 退避到期重试：从首页开始（无 cursor），读到的页不与旧页叠加
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1', now: NOW + 1500 }));
+  const req3 = c.requests.filter(r => r.action === 'perf-requests')[2];
+  assert.equal(req3.extra.query.cursor, undefined, '重读从首页开始');
+  req3.done({ ok: true, perf: { v: 1, ok: true, op: 'requests', query_id: 'hud-drill-t1',
+    data: { window: {}, revision: 1, items: [opItem('r1'), opItem('r2')] }, next_cursor: 'cur-2', coverage: {} } });
+  assert.equal(hud.drills.t1.items.length, 2, '重读不与旧页叠加');
+  // 2000 封顶：next_cursor 仍在但条目到顶 → done + capped，注明「前 2000」不冒充全量
+  hud.drills.t1.items = new Array(1999).fill(opItem('fill'));
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-1', enrichWant: true, drillId: 't1', now: NOW + 3000 }));
+  const req4 = c.requests.filter(r => r.action === 'perf-requests')[3];
+  assert.ok(req4, '未 done 继续分页');
+  req4.done({ ok: true, perf: { v: 1, ok: true, op: 'requests', query_id: 'hud-drill-t1',
+    data: { window: {}, revision: 1, items: [opItem('z')], }, next_cursor: 'cur-x', coverage: {} } });
+  assert.equal(hud.drills.t1.done, true);
+  assert.equal(hud.drills.t1.capped, true, '封顶位成立');
+  const mNote = c.zuHudModel(hud.input);
+  assert.match(mNote.note, /前 2000 次请求（封顶）/, 'note 如实说封顶（不冒充全量）');
 });
 
 test('V4.4 交互语义：点击多请求轮＝下钻、单请求轮＝锁定、方向键/Home/End、图例撞色顺延', () => {
@@ -510,6 +717,26 @@ test('V4.4 浮层内容串：四区信息架构（无 metrics 三列、无请求
   const he = c.zuHudHtml(Object.assign({}, en, { center: true }));
   // 英文跟随语言（makeCtx 的 lang 参数在 ctx 级，这里用中文默认即可；只钉结构）
   assert.ok(he.includes('生成性能'));
+});
+
+test('V4.4.3 G15：Lens 点签名覆盖全部渲染字段——reqEligible、全部预览条目、请求模型身份', () => {
+  const c = makeCtx();
+  const turnOf = (over) => ({ turn: Object.assign({
+    id: 't1', at: 1, tps: 100, reqs: 3, wallMs: 20000, ttftP50: 1200, spdGen: 15000, totalOut: 1500,
+    reqsTruncated: false, previewTruncated: false, partial: false,
+    models: [{ provider_id: 'p', model_id: 'A', n: 3 }],
+    preview: [{ id: 'a', at: 10, tps: 90, ttft_ms: 1000 }, { id: 'b', at: 20, tps: 110, ttft_ms: 1400 }],
+  }, over || {}) });
+  const s1 = c.zuHudLensPointSig(turnOf());
+  assert.notEqual(s1, c.zuHudLensPointSig(turnOf({ reqEligible: 2 })), 'reqEligible（有效样本行）入签名');
+  const t3 = turnOf(); t3.turn.preview[0].tps = 95;
+  assert.notEqual(s1, c.zuHudLensPointSig(t3), '非末条预览（迷你图/橙环逐点算）入签名');
+  const reqOf = (m) => ({ req: { id: 'r1', at: 1, tps: 90, ttft_ms: 900, gen_ms: 3000, output_tokens: 300, status: 'completed', provider_id: 'p', model_id: m } });
+  assert.notEqual(c.zuHudLensPointSig(reqOf('A')), c.zuHudLensPointSig(reqOf('B')), '请求模型身份（模型行/点色）入签名');
+  // G14：紧凑档形态类在 CSS 与同步逻辑两处在场（极小视口先降档再定位）
+  assert.match(ui, /zu-hud-lens-compact\{padding:5px 8px;line-height:1\.3\}/, '紧凑档 CSS 在场');
+  assert.match(ui, /zu-hud-lens-compact .zu-hud-lens-mini-wrap\{display:none\}/, '紧凑档隐藏迷你图');
+  assert.match(ui, /zu-hud-lens-compact/, '同步逻辑按视口高度加减形态类');
 });
 
 test('V4.4 就地刷新（最小 DOM 桩）：只改变化的字段；Tab 选中态、图例微图元、洞察入口随能力、Lens 隐藏', () => {

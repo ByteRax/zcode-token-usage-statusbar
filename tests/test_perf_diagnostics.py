@@ -504,7 +504,7 @@ print(json.dumps({"ok": result["ok"], "rules": len(rules), "blocked": blocked}))
         self.assertEqual(d05["severity"], "critical", "限流在场 → critical")
         self.assertEqual(d05["observed"]["by_class"].get("rate_limited"), 6, "error_code 分类 e2e")
         d07 = by_id["D07"]
-        self.assertEqual(d07["observed"]["count"], 5, "D07：5 分钟窗锚最新工具行——4 次快速＋1 次慢工具同类型在窗内")
+        self.assertEqual(d07["observed"]["count"], 4, "D07：5 分钟窗锚 as_of（G11）——4 次快速在窗；6.7 分钟前的慢工具不算「刚刚」")
         # 复审遗留 3：D13 lane 的 errors/cancelled 必须非零（4 元组查 5 元组键的死代码曾让它们恒 0）
         d13 = by_id["D13"]
         lane_main = [l for l in d13["observed"]["lanes"] if l["provider"] == "pa" and l["source"] == "main"]
@@ -516,6 +516,70 @@ print(json.dumps({"ok": result["ok"], "rules": len(rules), "blocked": blocked}))
         self.assertEqual(d03["evidence_status"], "observed", "D03：200s 慢工具被 desc 扫描看到")
         self.assertEqual((d03["severity"], d03["observed"]["dur_ms"] >= 200000), ("info", True),
                          "同工具基准 <30：只描述长时不标相对异常")
+
+    def test_g11_scope_isolation_project(self):
+        """G11：project 作用域不再扩 all——别的项目的样本/工具/轮不进诊断证据；
+        scope_effective 如实报 project，规则引用也带 project。"""
+        import sqlite3 as s3
+        import time as _time
+        db = self.dir / "g11" / "db.sqlite"
+        self.dir.joinpath("g11").mkdir(parents=True, exist_ok=True)
+        con = s3.connect(str(db))
+        con.executescript(fx.SCHEMA)
+        now = int(_time.time() * 1000)
+        for sid, proj in (("sess_a", "proj_a"), ("sess_b", "proj_b")):
+            con.execute("insert into session (id, project_id, slug, directory, title, title_source,"
+                        " version, time_created, time_updated) values (?,?,?,?,?, 'default', ?, ?, ?)",
+                        (sid, proj, "slug-" + proj, "/tmp/" + proj, "t-" + proj, "4.2.0", now, now))
+        rows = []
+        for i in range(40):   # proj_a：40 个慢样本（pa/ModelA，2 天前）
+            st = now - (2 * DAY) + i * 120000
+            rows.append(("a%02d" % i, "la%02d" % i, "sess_a", "ta", "main_turn",
+                         "pa", "ModelA", "completed", st, st + 3000, st + 20000, 500,
+                         3000, 0, 0))
+        for i in range(40):   # proj_b：对照（pb/ModelB）
+            st = now - (2 * DAY) + i * 120000
+            rows.append(("b%02d" % i, "lb%02d" % i, "sess_b", "tb", "main_turn",
+                         "pb", "ModelB", "completed", st, st + 1000, st + 5000, 2000,
+                         1000, 0, 0))
+        con.executemany("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                        " completed_at, output_tokens, time_to_first_token_ms, cache_creation_input_tokens,"
+                        " cache_read_input_tokens) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        # 工具与轮：两项目各一条（sess_a 的轮显著更慢，便于辨认证据来源）
+        con.execute("insert into tool_usage (tool_call_id, session_id, turn_id, tool_name,"
+                    " status, started_at, completed_at) values (?,?,?,?,?,?,?)",
+                    ("ta1", "sess_a", "ta", "Bash", "completed", now - 600000, now - 60000))
+        con.execute("insert into tool_usage (tool_call_id, session_id, turn_id, tool_name,"
+                    " status, started_at, completed_at) values (?,?,?,?,?,?,?)",
+                    ("tb1", "sess_b", "tb", "Bash", "completed", now - 600000, now - 60000))
+        con.execute("insert into turn_usage (turn_id, session_id, status, started_at, completed_at)"
+                    " values ('ta', 'sess_a', 'completed', ?, ?)", (now - 3600000, now - 600000))
+        con.execute("insert into turn_usage (turn_id, session_id, status, started_at, completed_at)"
+                    " values ('tb', 'sess_b', 'completed', ?, ?)", (now - 3600000, now - 1200000))
+        con.commit()
+        con.close()
+        saved = zusage.DB_PATH
+        zusage.DB_PATH = db
+        os.environ["ZCODE_SESSION_DB_PATH"] = str(db)
+        self.addCleanup(setattr, zusage, "DB_PATH", saved)
+        env = zusage._perf_query("diagnostics", zusage.default_context("zcode"), {
+            "schema_version": 1, "scope": {"kind": "project", "project_id": "proj_a"}, "tz_offset_min": 480})
+        self.assertEqual(env["data"]["scope_effective"], "project", "G11：project 如实报 project（不扩 all）")
+        groups = set()
+        for r in env["data"]["rules"]:
+            self.assertEqual(r["scope"]["kind"], "project", "规则引用的作用域＝project")
+            g = r["scope"].get("group")
+            if g:
+                groups.add((g["provider_id"], g["model_id"]))
+        self.assertIn(("pa", "ModelA"), groups, "proj_a 的分组在场")
+        self.assertNotIn(("pb", "ModelB"), groups, "proj_b 的样本不进 proj_a 的诊断")
+        d08 = [r for r in env["data"]["rules"] if r["rule_id"] == "D08"][0]
+        if d08["evidence_status"] != "insufficient":
+            self.assertEqual(d08["observed"]["turn"], "ta", "轮跨度只来自 proj_a 的会话")
+        cov = env["coverage"]
+        self.assertGreater(cov["total"], 0)
+        self.assertEqual(cov["truncated"], False)
 
     def test_caps_lists_diagnostics(self):
         db = fx.build(self.dir / "full", "full")

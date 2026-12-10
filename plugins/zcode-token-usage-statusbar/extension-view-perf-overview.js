@@ -185,13 +185,15 @@
       var PERF_STATE_URI = "ui://zcode-token-usage-statusbar/perf/state";
       var pull = { dirty: false, inFlight: false, lastAt: 0, timer: 0 };
       var PULL_MIN_MS = 8000;
+      /* G10：安全数值读取——不用 `| 0`（32 位截断：日累计 output_tokens 可过 2^31 变负数） */
+      function posNum(v) { return typeof v === "number" && isFinite(v) && v >= 0 ? v : 0; }
       var METRICS = {
         tps: { label: function () { return L("加权均速 t/s", "weighted t/s"); }, unit: "t/s",
                get: function (b) { return typeof b.weighted_tps === "number" && b.weighted_tps >= 0 ? b.weighted_tps : null; } },
         reqs: { label: function () { return L("请求量（次）", "requests"); }, unit: L("次", "req"),
-               get: function (b) { return b.requests | 0; } },
+               get: function (b) { return posNum(b.requests); } },
         eligible: { label: function () { return L("有效速度样本（个）", "valid samples"); }, unit: L("个", "samples"),
-               get: function (b) { return b.eligible | 0; } },
+               get: function (b) { return posNum(b.eligible); } },
       };
 
       function callTools(force) {
@@ -207,7 +209,9 @@
         }
         pull.inFlight = true;
         pull.lastAt = now;
-        /* 并行拉四路（一次性只读 CLI；失败各自降级，不互相堵） */
+        /* 并行拉四路（一次性只读 CLI；失败各自降级，不互相堵）。
+         * G13：任一路拒绝也不能卡死 inFlight——否则本页从此不再刷新。catch 归一后
+         * 收尾段必跑（dirty 合并补拉照常）。 */
         Promise.all([
           window.zcode.callTool("performance_overview", {}).then(function (r) {
             state.ov = r && r.ok === true ? r : null;
@@ -225,23 +229,27 @@
             state.recent = r && r.ok === true ? r : null;
             renderKpi(); renderRecent();
           }),
-        ]).then(function () {
+        ]).catch(function () { }).then(function () {
           pull.inFlight = false;
           if (pull.dirty) { pull.dirty = false; callTools(); }
-        }).catch(function () { pull.inFlight = false; });
+        });
       }
 
       /* ---------- KPI ---------- */
       function renderKpi() {
         var ov = state.ov, rec = state.recent;
         var buckets = ov && ov.data && Array.isArray(ov.data.buckets) ? ov.data.buckets : [];
-        var sumReq = 0, wsum = 0, wgen = 0, i, b;
+        /* G09：桶级覆盖状态由内核输出（uncovered/partial/complete）——未读取的桶不进求和，
+         * 部分统计时主值口径改叫「样本均速/已统计请求」，空态说「还没有请求」不说「—」。 */
+        var sumReq = 0, wsum = 0, wgen = 0, i, b, anyUncovered = false, anyReq = false;
         for (i = 0; i < buckets.length; i++) {
           b = buckets[i];
-          sumReq += b.requests | 0;
-          if (typeof b.weighted_tps === "number" && b.weighted_tps >= 0 && b.gen_ms > 0) {
-            wsum += b.output_tokens | 0;
-            wgen += b.gen_ms | 0;
+          if (b && b.cov === "uncovered") { anyUncovered = true; continue; }
+          sumReq += posNum(b && b.requests);
+          if (sumReq > 0) anyReq = true;
+          if (b && typeof b.weighted_tps === "number" && b.weighted_tps >= 0 && b.gen_ms > 0) {
+            wsum += posNum(b.output_tokens);
+            wgen += posNum(b.gen_ms);
           }
         }
         var avg = wgen > 0 ? wsum * 1000.0 / wgen : null;
@@ -249,17 +257,19 @@
         var lastWall = turns.length && turns[turns.length - 1] ? turns[turns.length - 1].wall_ms : null;
         var sessReq = rec && rec.data && rec.data.session ? rec.data.session.requests : null;
         var cov = ov && ov.coverage ? ov.coverage : null;
-        var partial = cov && cov.truncated;
+        var partial = !!(cov && cov.truncated) || anyUncovered;
         $("kpiRow").innerHTML =
-          '<div class="st"><i>' + esc(L("窗口均速", "window avg")) + "</i><b>" + num(avg) + " t/s</b></div>" +
-          '<div class="st"><i>' + esc(L("范围内请求", "requests in range")) + "</i><b>" + (sumReq || "—") + "</b></div>" +
+          '<div class="st"><i>' + esc(partial ? L("样本均速", "sample avg") : L("窗口均速", "window avg")) + "</i><b>" + num(avg) + " t/s</b></div>" +
+          '<div class="st"><i>' + esc(partial ? L("已统计请求", "requests counted") : L("范围内请求", "requests in range")) + "</i><b>" + (sumReq || "—") + "</b></div>" +
           '<div class="st"><i>' + esc(L("会话请求", "session requests")) + "</i><b>" + (typeof sessReq === "number" ? sessReq : "—") + "</b></div>" +
           '<div class="st"><i>' + esc(L("最近完成轮", "latest turn")) + "</i><b>" + esc(dur(lastWall)) + "</b></div>";
         $("kpiScope").textContent = ov && ov.data && ov.data.scope_effective
           ? (ov.data.scope_effective === "all" ? L("全部项目", "all projects") : L("当前会话", "session")) + " · " + (ov.data.days || 7) + L("天", "d")
           : "";
-        $("kpiHint").textContent = partial
-          ? L("部分统计：触顶截断，均速只代表已扫描样本", "partial: bounded scan; the average covers scanned samples only")
+        $("kpiHint").textContent =
+          anyUncovered ? L("部分时段尚未统计：均速只代表已扫描样本", "part of the range is not covered yet; the average covers scanned samples only")
+          : (cov && cov.truncated) ? L("部分统计：触顶截断，均速只代表已扫描样本", "partial: bounded scan; the average covers scanned samples only")
+          : (ov && !anyReq) ? L("这个范围内还没有请求", "no requests in this range")
           : L("覆盖完整窗口（资格口径见样本说明）", "full window coverage");
       }
 

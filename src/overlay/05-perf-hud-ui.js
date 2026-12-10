@@ -105,6 +105,10 @@
       ".zu-hud-lens .zu-hud-lens-row span:last-child{font-weight:550;white-space:nowrap}" +
       ".zu-hud-lens .zu-hud-lens-foot{display:flex;justify-content:space-between;gap:8px;margin:6px 0 0;border-top:1px solid " + border + ";padding-top:6px;color:" + dim + "}" +
       ".zu-hud-lens .zu-hud-lens-slow{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      "/* G14 极小视口分级：气泡高过视口安全区时降紧凑档（缩内边距/行高、隐迷你图）；同一份缓存 HTML 只换形态类 */" +
+      ".zu-hud-lens.zu-hud-lens-compact{padding:5px 8px;line-height:1.3}" +
+      ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-mini-wrap{display:none}" +
+      ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-rows,.zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-foot{margin-top:4px;padding-top:4px}" +
       "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
       ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
@@ -450,6 +454,59 @@
     if (!hud.overviews[range]) hud.overviews[range] = { state: "loading", data: null, at: 0, pending: false, reqAt: 0, seq: 0, coverage: null, asOfMs: null };
     return hud.overviews[range];
   }
+  /* G04 完整下钻（每拍至多取一页）：预览被采样的轮按需读全量逐次请求。分页＝游标续传
+   * （cursor_expired 就地作废重读首页）；竞态＝会话代次 hud.gen ＋ 本条目请求序号 seq
+   * 双重核对，迟到/换代回包一律丢弃；条目回包身份核验（turn/session 必须匹配）防串轮。 */
+  function zuHudDrillEnsure(hud, sid, turn, now) {
+    if (!hud.drills) hud.drills = {};
+    var tid = String(turn.id);
+    var e = hud.drills[tid];
+    /* 回传条目本体（state/done/items 原位更新）：模型当拍读到的引用在回包 resync 后仍可见 */
+    if (!e) e = hud.drills[tid] = { turnId: tid, state: "loading", items: [], cursor: null, done: false, pending: false, reqAt: 0, seq: 0, reason: "" };
+    /* 每拍至多一页；出错才吃 1s 退避（成功续页不吃——用户正等全量，页数本就有界） */
+    if (!e.pending && !e.done && (e.state !== "error" || now - (e.reqAt || 0) >= 1000)) {
+      var seq = (e.seq = (e.seq | 0) + 1);
+      var gen = hud.gen | 0;
+      e.pending = true; e.reqAt = now;
+      /* G07：query_id 过内核白名单（^[A-Za-z0-9_.:-]{1,64}$）——轮 id 先净化再拼；
+       * 回包身份核验用同一个净化值（信封回显 query_id，串轮回包在入口拦下）。 */
+      var qid = ("hud-drill-" + tid).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 64);
+      var q = { schema_version: 1, scope: { kind: "turn", session_id: sid, turn_id: tid },
+        limit: 200, tz_offset_min: -new Date().getTimezoneOffset(), query_id: qid };
+      if (e.cursor) q.cursor = e.cursor;
+      try {
+        pluginRequest("perf-requests", { query: q }, function (reply) {
+          if ((hud.gen | 0) !== gen) return;             // 会话换代：迟到回包整包丢弃
+          var cur = hud.drills[tid];
+          if (!cur || cur.seq !== seq) return;           // 已有更新的请求：旧回包丢弃
+          cur.pending = false;
+          var perf = reply && reply.perf;
+          if (reply && reply.ok === true && perf && perf.op === "requests" && perf.ok === true &&
+              perf.query_id === qid &&
+              perf.data && Array.isArray(perf.data.items)) {
+            var ok = true, k;
+            for (k = 0; k < perf.data.items.length; k++) {
+              var it = perf.data.items[k];
+              if (!it || it.turn_id !== tid || it.session_id !== sid) { ok = false; break; }
+            }
+            if (ok) {
+              for (k = 0; k < perf.data.items.length; k++) cur.items.push(perf.data.items[k]);
+              cur.state = "ready"; cur.reason = "";
+              if (perf.next_cursor && cur.items.length < 2000) cur.cursor = perf.next_cursor;
+              else { cur.done = true; cur.cursor = null; cur.capped = !!(perf.next_cursor); }   // R1-P3：封顶时如实标注（>2000 请求的轮不再冒充全量）
+            } else { cur.state = "error"; cur.reason = "alien_rows"; cur.cursor = null; cur.items.length = 0; }
+          } else {
+            var code = (perf && perf.error && perf.error.code) || (reply && reply.reason) || "error";
+            if (code === "cursor_expired") {   // 窗内数据变了：整段作废重读（下一拍从首页开始）
+              cur.items.length = 0; cur.cursor = null; cur.done = false; cur.state = "loading"; cur.reason = "";
+            } else { cur.state = "error"; cur.reason = String(code); cur.cursor = null; cur.items.length = 0; }   // R1-P2：中段错误重读首页，旧页不残留（防图点成倍重复）
+          }
+          if (hud.root) zuHudResync(hud, hud.root);   // 回包即刷（§10.4）
+        });
+      } catch (err) { e.pending = false; e.state = "error"; e.reason = "request_failed"; }
+    }
+    return e;
+  }
   function zuHudAct(hud, root, act) {
     if (act === "back" && hud) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
     var m = /^range-(recent|today|7d|30d)$/.exec(String(act || ""));
@@ -632,15 +689,19 @@
   function zuHudLensPointSig(pt) {
     var t = pt.turn, r = pt.req, s;
     if (r) {
-      s = ["r", r.id, r.at, r.tps, r.ttft_ms, r.gen_ms, r.output_tokens, r.status];
+      /* G15：请求签名补模型身份（模型行/点色都取自它） */
+      s = ["r", r.id, r.at, r.tps, r.ttft_ms, r.gen_ms, r.output_tokens, r.status,
+        r.provider_id, r.model_id];
     } else if (t) {
-      s = ["t", t.id, t.at, t.tps, t.reqs, t.wallMs, t.ttftP50, t.spdGen, t.totalOut, t.reqsTruncated ? 1 : 0,
+      /* G15：签名覆盖 Lens 实际渲染的全部字段——reqEligible（有效样本行）、
+       * 全部预览条目（迷你图＋橙环计数逐点算，不再只签末条） */
+      s = ["t", t.id, t.at, t.tps, t.reqs, t.reqEligible, t.wallMs, t.ttftP50, t.spdGen, t.totalOut, t.reqsTruncated ? 1 : 0,
         t.previewTruncated ? 1 : 0, t.preview && t.preview.length, t.partial ? 1 : 0];
       if (t.models) for (var i = 0; i < t.models.length; i++)
         s.push(t.models[i].provider_id, t.models[i].model_id, t.models[i].n);
-      if (t.preview && t.preview.length) {
-        var lastP = t.preview[t.preview.length - 1];
-        s.push(lastP.id, lastP.at, lastP.tps, lastP.ttft_ms);
+      if (t.preview) for (var p2 = 0; p2 < t.preview.length; p2++) {
+        var pp = t.preview[p2];
+        s.push(pp.id, pp.at, pp.tps, pp.ttft_ms);
       }
     } else {
       s = ["b", pt.t, pt.reqs, pt.y, pt.eligible, pt.cov, pt.ongoing ? 1 : 0];
@@ -684,10 +745,19 @@
     var pos = zuHudPtAt(chart, pt);
     var rect = plot.getBoundingClientRect();
     lens.hidden = false;
-    var lw = lens.offsetWidth, lh = lens.offsetHeight;
     var vw = (typeof window !== "undefined" && window.innerWidth) || rect.right + 8, vh = (typeof window !== "undefined" && window.innerHeight) || rect.bottom + 8;   // 沙箱无 window：退绘图区矩形
-    var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     var MG = 8;   // 视口安全边距
+    /* G14 极小视口分级：量出的高度超过视口安全区就降紧凑档（缩内边距/行高、隐迷你图）。
+     * 摘档判据量的是「正常档」的高度（临时摘类量完再决定）——量 compact 态会在
+     * 「compact 可容、normal 超阈」的窗口里每拍加/摘交替翻形态（R1-P2）。同一份缓存 HTML。 */
+    var wasCompact = lens.classList.contains("zu-hud-lens-compact");
+    if (!wasCompact && lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
+    else if (wasCompact) {
+      lens.classList.remove("zu-hud-lens-compact");
+      if (lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
+    }
+    var lw = lens.offsetWidth, lh = lens.offsetHeight;
+    var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     var cands = [
       { x: vx - lw / 2, y: vy - 10 - lh },
       { x: vx - lw / 2, y: vy + 10 },
@@ -1004,6 +1074,12 @@
       return zuHudEnrichView(hud);
     }
     if (now < hud.enrichNextAt) return zuHudEnrichView(hud);
+    /* G17 兼容降级非粘住：bad_output 触发的 snapshot 回退只持续 5 分钟——它可能是瞬时
+     * 坏包而非「不认识 recent」；到期自动再试 recent（仍是能力缺失就再降级，自愈探测）。
+     * 真能力信号（unsupported/unknown_action/unknown op 文案）不带冷却，保持整会话粘住。 */
+    if (hud.recentUnsupported && hud.recentUnsupportedUntil && now >= hud.recentUnsupportedUntil) {
+      hud.recentUnsupported = false; hud.recentUnsupportedUntil = 0;
+    }
     var seq = (hud.enrichSeq = (hud.enrichSeq || 0) + 1);
     hud.enrichPending = true; hud.enrichReqAt = now;
     if (hud.enrich !== "ready") hud.enrich = "loading";
@@ -1018,11 +1094,21 @@
         var at = Date.now();
         /* 旧域（枚举不认 recent）→ unsupported/unknown_action；旧内核（unknown op 退出 2）
          * 经域折成 bad_output——首试 recent 拿到 bad_output 也按「不认识 recent」回退。
-         * 若真是内核对新旧动作都坏，snapshot 同样失败，终态仍是 error，不 worse。 */
+         * 若真是内核对新旧动作都坏，snapshot 同样失败，终态仍是 error，不 worse。
+         * G17：bad_output 与真能力信号分流——前者带 5 分钟冷却（见上方到期重试），
+         * 后者整会话粘住（能力事实不随拍变化）。 */
         if (!hud.recentUnsupported &&
-            ((reply && reply.ok === false && (reply.status === "unsupported" || reply.reason === "unknown_action" || reply.reason === "bad_output")) ||
+            ((reply && reply.ok === false && (reply.status === "unsupported" || reply.reason === "unknown_action")) ||
              (perf && perf.ok === false && perf.error && /unknown op/.test(String(perf.error.message || ""))))) {
           hud.recentUnsupported = true;   // 旧域/旧内核：本次会话内直接用完整 snapshot，不再撞 recent
+          hud.recentUnsupportedUntil = 0;
+          hud.enrichPending = false;
+          hud.enrichNextAt = 0;           // 下一拍立即用 snapshot 重发
+          return;
+        }
+        if (!hud.recentUnsupported && reply && reply.ok === false && reply.reason === "bad_output") {
+          hud.recentUnsupported = true;          // 先降级保数据面
+          hud.recentUnsupportedUntil = now + 300000;   // 5 分钟后自动重试 recent（非永久停留旧 snapshot）
           hud.enrichPending = false;
           hud.enrichNextAt = 0;           // 下一拍立即用 snapshot 重发
           return;
@@ -1070,6 +1156,7 @@
       hud.gen = (hud.gen | 0) + 1;   /* F03：会话（＝数据源）换代——在途 overview 回包按代次丢弃 */
       zuHudResetSel(hud); hud.drillId = ""; hud.range = "recent"; hud.evictedAt = 0;
       hud.overviews = {};   // 跨作用域隔离：换会话清全部 overview 缓存
+      hud.drills = {};      // G04：下钻全量列表同样按会话隔离
     }
     input.range = hud.range; input.drillId = hud.drillId;
     /* WP04 自适应作用域：今天＝当前项目（project 由 session 解析）、7天/30天＝全部项目；
@@ -1092,18 +1179,21 @@
         var ovEntry = ov;                       /* 本档条目本体：会话换代清空 overviews 后必然失配 */
         var ovGen = hud.gen | 0;
         var ovGran = ovSpec.granularity;
+        var ovQid = "hud-" + ovRange;           /* G07：回包必须携带本次请求的 query_id（信封回显） */
         ov.pending = true; ov.reqAt = now;
         if (ov.state !== "ready") ov.state = "loading";
         try {
-          pluginRequest("perf-overview", { query: { schema_version: 1, scope: ovScope, granularity: ovSpec.granularity, days: ovSpec.days, tz_offset_min: -new Date().getTimezoneOffset(), query_id: "hud-" + input.range } }, function (reply) {
+          pluginRequest("perf-overview", { query: { schema_version: 1, scope: ovScope, granularity: ovSpec.granularity, days: ovSpec.days, tz_offset_min: -new Date().getTimezoneOffset(), query_id: ovQid } }, function (reply) {
             /* 三重身份验证（F03）：会话/数据源代次 → 本档条目本体 → 本档请求代次 */
             if ((hud.gen | 0) !== ovGen) return;
             var cur = hud.overviews[ovRange];
             if (!cur || cur !== ovEntry || cur.seq !== ovSeq) return;   // 本档已换对象／已有更新的请求：迟到回包丢弃
             var perf = reply && reply.perf;
-            /* 回包身份核验：op 与粒度都必须是本次请求的，防串档数据 */
+            /* 回包身份核验（G07 补强）：op、粒度、query_id 都必须是本次请求的——
+             * 信封回显 query_id，跨档/跨粒度的回包（含域缓存串键）在这里拦下 */
             if (reply && reply.ok === true && perf && perf.op === "overview" && perf.ok === true &&
-                perf.data && Array.isArray(perf.data.buckets) && perf.data.bucket === ovGran) {
+                perf.data && Array.isArray(perf.data.buckets) && perf.data.bucket === ovGran &&
+                perf.query_id === ovQid) {
               cur.state = "ready"; cur.data = perf.data;
               cur.coverage = perf.coverage || null; cur.asOfMs = perf.as_of_ms || null;
             } else { cur.state = "error"; cur.reason = reply && (reply.reason || (perf && perf.error && perf.error.code)) || "error"; }
@@ -1117,9 +1207,19 @@
     if ((hud.lockId || hud.selId || hud.drillId) && input.enrich.state === "ready") {
       var pool = zuHudPool(input.enrich), turns = zuHudTurnList(input.enrich);
       if (hud.drillId) {
-        var still = false, i;
+        var still = false, i, dTurn = null;
         for (i = 0; i < turns.length; i++) if (turns[i].id === hud.drillId) still = true;
         if (!still) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; }
+        else for (i = 0; i < turns.length; i++) if (turns[i].id === hud.drillId) dTurn = turns[i];
+        /* G04 完整下钻：预览只是确定性摘要——被采样的轮按需读全量逐次请求
+         * （perf-requests turn 作用域、游标分页、代次＋序号双竞态防护）。
+         * G06 契约补全：回包可能被渲染端 32 条回调表挤掉或随窗丢失——在途超过
+         * 看门狗时限就放行重试（与 overview 档同一时限），分页不悬挂。 */
+        if (dTurn && (dTurn.previewTruncated || (dTurn.reqs | 0) > dTurn.preview.length)) {
+          var dEntry = hud.drills && hud.drills[String(dTurn.id)];
+          if (dEntry && dEntry.pending && now - (dEntry.reqAt || 0) > ZU_HUD_OV_TIMEOUT_MS) dEntry.pending = false;
+          input.drillFull = zuHudDrillEnsure(hud, input.sid, dTurn, now);
+        }
       }
       var keep = hud.lockId || hud.selId;
       if (keep) {
@@ -1145,7 +1245,15 @@
     zuHudErrorTrack(hud, input.banner, key);
     var stateKey = zuHudDecide(input);
     /* 轮刚跑完回到「最近完成」：让请求级明细立刻过期，新完成的轮下一次装配就进趋势（刷新期间照常显示旧数据） */
-    if (stateKey === "idle" && hud.state && hud.state !== "idle" && hud.enrich === "ready" && !hud.enrichPending) hud.enrichNextAt = 0;
+    if (stateKey === "idle" && hud.state && hud.state !== "idle" && hud.enrich === "ready" && !hud.enrichPending) {
+      hud.enrichNextAt = 0;
+      /* G08 两级缓存协同失效：轮完成＝底库有新落库——聚合档的渲染端 30s 新鲜度一并归零，
+       * 活动档下一拍就重拉（域缓存 TTL 5s 兜住其余层级；不在途的档才归零，不轰炸）。 */
+      for (var ovK in hud.overviews) {
+        var ovE = hud.overviews[ovK];
+        if (ovE && !ovE.pending) ovE.at = 0;
+      }
+    }
     if (stateKey !== hud.state) { hud.state = stateKey; hud.since = stateKey === "idle" ? 0 : now; }
     input.since = hud.since; input.errCount = hud.errCount; input.errCls = hud.errCls; input.errCode = hud.errCode;
     return input;

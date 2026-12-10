@@ -293,13 +293,17 @@
   }
   /* 轮内请求的图点（下钻用）：preview 条目 → {x 等距, y tps, key 模型身份, t 完成时刻, req 引用}。
    * 无有效速度的请求照常占位（y=null，画「—」点），x 按 completed_at 升序等距铺开。 */
-  function zuHudDrillPoints(turn) {
-    var pts = [], i, n = turn.preview.length;
+  function zuHudDrillPoints(turn, full) {
+    /* G04：下钻优先用 perf-requests（turn 作用域）读到的全量逐次列表；没读到（加载中/
+     * 失败/旧内核）退回轮块自带预览——两份条目字段同源（id/at·completed_at/status/
+     * provider/model/tps），全量条目的完成时刻走 completed_at 兜底。 */
+    var rows = Array.isArray(full) && full.length ? full : turn.preview;
+    var pts = [], i, n = rows.length;
     for (i = 0; i < n; i++) {
-      var p = turn.preview[i];
+      var p = rows[i];
       pts.push({ x: n > 1 ? i / (n - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null,
         key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
-        t: zuHudPos(p.at) || null, req: p });
+        t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null, req: p });
     }
     return pts;
   }
@@ -523,12 +527,17 @@
      * （§12.2 轮内极值不进主图轴）；窗口均速、微柱归一、比例环、逐点标签都在这里算好。 */
     function fillChart() {
       var c = m.chart;
-      if (!en || en.state === "none" || en.state === "loading") {
-        c.cap = L("读取性能趋势…", "Loading performance trend…");
-        c.skeleton = true;   // §10.5：读取中同样占固定高度，数据到达不跳版（先显示、再刷新）
-        return;
+      /* G01 资源独立化：Recent（enrich 轮次池）与聚合（overview 桶）是两份独立资源——
+       * en 门只管 recent 档；聚合范围的图表只被 overview 自身状态门控（下方 else 分支），
+       * 不再被 Recent 未就绪拖成骨架。 */
+      if (range === "recent") {
+        if (!en || en.state === "none" || en.state === "loading") {
+          c.cap = L("读取性能趋势…", "Loading performance trend…");
+          c.skeleton = true;   // §10.5：读取中同样占固定高度，数据到达不跳版（先显示、再刷新）
+          return;
+        }
+        if (!ready) { c.cap = L("趋势需要性能域的数据", "Trend needs the performance domain"); return; }
       }
-      if (!ready) { c.cap = L("趋势需要性能域的数据", "Trend needs the performance domain"); return; }
       var legendKeys = [], seenKey = {}, colorOf = function (k) { return typeof zuHudModelColor === "function" ? zuHudModelColor(k) : ""; };
       function legendPush(provider, model) {
         var k = (provider == null ? "" : String(provider)) + "\x1f" + (model == null ? "" : String(model));
@@ -544,7 +553,9 @@
           if (!drillTurn) drillId = "";   // 下钻的轮已滑出窗口：本拍退回主图（实例侧随后清 drillId）
         }
         if (drillId) {
-          pts = zuHudDrillPoints(drillTurn);
+          var dFull = input.drillFull && input.drillFull.turnId === drillId ? input.drillFull : null;
+          pts = zuHudDrillPoints(drillTurn, dFull && dFull.items);
+          c.drillFull = dFull ? { state: dFull.state, done: !!dFull.done, capped: !!dFull.capped, n: dFull.items ? dFull.items.length : 0 } : null;
         } else {
           for (i = 0; i < turns.length; i++) {
             var t = turns[i];
@@ -684,8 +695,9 @@
       }
     }
     fillChart();
-    if (range !== "recent" && m.chart.mode !== "none") {
-      /* WP04/§6.6：聚合范围顶部主值恒＝窗口均速（不随生成/等待/工具换语义）；右上角仍是真实工作状态 */
+    if (range !== "recent") {
+      /* WP04/§6.6＋G02：聚合范围顶部主值恒＝聚合口径——加载/失败/空档（mode none）不再
+       * 落回「最近完成轮」语义：主值空缺、最近实测退到右侧；作用域行只在读到数据时标注。 */
       var chB = m.chart;
       var partialCov = !!chB.partialCov;   /* F01：部分统计时主值口径改叫「样本均速」，请求列改「已统计请求」 */
       if (chB.avg) {
@@ -697,14 +709,16 @@
         var bandB = tpsBand(chB.avg.tps);
         if (bandB) { m.cap = tpsBandText(bandB); m.capCls = bandB.cls; }
       } else {
-        setHero("—", partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"), "");
+        setHero("—", chB.n ? (partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s")) : "", "");
         var hlB = heroLastTurn();
         side(hlB ? hlB.v : "—", L("最近实测", "last measured"));
       }
-      var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
-        : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
-      m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
-        (partialCov ? L(" · 部分统计", " · partial") : "");
+      if (chB.scopeEffect) {
+        var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
+          : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
+        m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
+          (partialCov ? L(" · 部分统计", " · partial") : "");
+      }
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速（当前会话） ", "session avg (this session) ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
       fillBody();
       return m;
@@ -864,7 +878,8 @@
     } else if (selTurn) {
       var heroTps = selTurn.tps;
       var heroBand = heroTps ? tpsBand(heroTps) : null;
-      setHero(heroTps ? heroTps.toFixed(1) : "—", L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
+      /* G03：截断轮的加权只覆盖预算内样本——单位标注「样本」，请求数加「≥」不冒充全量 */
+      setHero(heroTps ? heroTps.toFixed(1) : "—", selTurn.reqsTruncated ? L("轮均 t/s（样本）", " avg t/s (sample)") : L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
       if (heroBand) { m.cap = tpsBandText(heroBand); m.capCls = heroBand.cls; }
       else m.cap = ready ? (selTurn.reqs > 0 ? L("本轮没有可比的速度样本", "no comparable speed samples this turn") : "") : "";
       /* 右侧：混合轮「N 个模型 · 不比较」；单模型轮＝模型名（R14.1：轮均速度不再与
@@ -877,14 +892,22 @@
       m.line2 = "";
       m.modelsLine = modelsLineOf(selTurn);
       m.time = (zuHudStamp(selTurn.at, now) ? zuHudStamp(selTurn.at, now) + L(" · ", " · ") : "") +
-        L("本轮 ", "turn · ") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
+        L("本轮 ", "turn · ") + (selTurn.reqsTruncated ? "≥ " : "") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
       m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
     } else {
       setHero("—", "", "");
     }
-    if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note)
-      m.note = L("预览最近 ", "previewing the most recent ") + chart.drillTurn.preview.length + L(" 次请求（完整记录按需读取）", " requests of this turn (bounded preview)");
+    if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note) {
+      var dF = chart.drillFull;
+      if (dF && dF.state === "ready" && dF.done)
+        m.note = dF.capped ? L("已读取前 2000 次请求（封顶）", "first 2000 requests loaded (capped)")
+          : L("全量 ", "all ") + dF.n + L(" 次请求已读取", " requests loaded");
+      else if (dF && (dF.state === "loading" || (dF.state === "ready" && !dF.done)))
+        m.note = L("正在读取全部逐次请求…（当前先显示预览）", "loading the full request list… (preview shown for now)");
+      else
+        m.note = L("预览最近 ", "previewing the most recent ") + chart.drillTurn.preview.length + L(" 次请求（完整记录按需读取）", " requests of this turn (bounded preview)");
+    }
     if (evicted) m.note = L("已锁定的轮次超出趋势窗口，已回到最近轮次", "the locked turn left the trend window; back to the latest");
     else if (ready && !selTurn && !selReq && turns.length) m.note = "";
     if (ready && latestNoteOf()) m.note = latestNoteOf();
@@ -895,10 +918,12 @@
         (zuHudClock(en.at) || L("此前", "previous")) + L(" 的最近快照", " snapshot");
     return m;
 
-    /* 最近完成轮的轮均实测（WP01 §6.6）：无完成轮时回退统计帧最近请求速度并如实标注 */
+    /* 最近完成轮的轮均实测（WP01 §6.6）：无完成轮时回退统计帧最近请求速度并如实标注；
+     * G03：该轮被读取预算截断时单位标注「样本」——加权只覆盖前 1000 次请求，不冒充全轮。 */
     function heroLastTurn() {
-      var t = turns.length ? zuHudPos(turns[turns.length - 1].tps) : 0;
-      if (t) return { v: t.toFixed(1), unit: L("轮均 t/s", " avg t/s"), band: tpsBand(t), recent: false };
+      var lt = turns.length ? turns[turns.length - 1] : null;
+      var t = lt ? zuHudPos(lt.tps) : 0;
+      if (t) return { v: t.toFixed(1), unit: lt.reqsTruncated ? L("轮均 t/s（样本）", " avg t/s (sample)") : L("轮均 t/s", " avg t/s"), band: tpsBand(t), recent: false };
       if (frameTps) return { v: frameTps.toFixed(1), unit: L(" t/s（最近请求）", " t/s (latest request)"), band: tpsBand(frameTps), recent: true };
       return null;
     }

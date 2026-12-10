@@ -12164,13 +12164,17 @@ function zuMktSettingsSync(panelEl) {
   }
   /* 轮内请求的图点（下钻用）：preview 条目 → {x 等距, y tps, key 模型身份, t 完成时刻, req 引用}。
    * 无有效速度的请求照常占位（y=null，画「—」点），x 按 completed_at 升序等距铺开。 */
-  function zuHudDrillPoints(turn) {
-    var pts = [], i, n = turn.preview.length;
+  function zuHudDrillPoints(turn, full) {
+    /* G04：下钻优先用 perf-requests（turn 作用域）读到的全量逐次列表；没读到（加载中/
+     * 失败/旧内核）退回轮块自带预览——两份条目字段同源（id/at·completed_at/status/
+     * provider/model/tps），全量条目的完成时刻走 completed_at 兜底。 */
+    var rows = Array.isArray(full) && full.length ? full : turn.preview;
+    var pts = [], i, n = rows.length;
     for (i = 0; i < n; i++) {
-      var p = turn.preview[i];
+      var p = rows[i];
       pts.push({ x: n > 1 ? i / (n - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null,
         key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
-        t: zuHudPos(p.at) || null, req: p });
+        t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null, req: p });
     }
     return pts;
   }
@@ -12394,12 +12398,17 @@ function zuMktSettingsSync(panelEl) {
      * （§12.2 轮内极值不进主图轴）；窗口均速、微柱归一、比例环、逐点标签都在这里算好。 */
     function fillChart() {
       var c = m.chart;
-      if (!en || en.state === "none" || en.state === "loading") {
-        c.cap = L("读取性能趋势…", "Loading performance trend…");
-        c.skeleton = true;   // §10.5：读取中同样占固定高度，数据到达不跳版（先显示、再刷新）
-        return;
+      /* G01 资源独立化：Recent（enrich 轮次池）与聚合（overview 桶）是两份独立资源——
+       * en 门只管 recent 档；聚合范围的图表只被 overview 自身状态门控（下方 else 分支），
+       * 不再被 Recent 未就绪拖成骨架。 */
+      if (range === "recent") {
+        if (!en || en.state === "none" || en.state === "loading") {
+          c.cap = L("读取性能趋势…", "Loading performance trend…");
+          c.skeleton = true;   // §10.5：读取中同样占固定高度，数据到达不跳版（先显示、再刷新）
+          return;
+        }
+        if (!ready) { c.cap = L("趋势需要性能域的数据", "Trend needs the performance domain"); return; }
       }
-      if (!ready) { c.cap = L("趋势需要性能域的数据", "Trend needs the performance domain"); return; }
       var legendKeys = [], seenKey = {}, colorOf = function (k) { return typeof zuHudModelColor === "function" ? zuHudModelColor(k) : ""; };
       function legendPush(provider, model) {
         var k = (provider == null ? "" : String(provider)) + "\x1f" + (model == null ? "" : String(model));
@@ -12415,7 +12424,9 @@ function zuMktSettingsSync(panelEl) {
           if (!drillTurn) drillId = "";   // 下钻的轮已滑出窗口：本拍退回主图（实例侧随后清 drillId）
         }
         if (drillId) {
-          pts = zuHudDrillPoints(drillTurn);
+          var dFull = input.drillFull && input.drillFull.turnId === drillId ? input.drillFull : null;
+          pts = zuHudDrillPoints(drillTurn, dFull && dFull.items);
+          c.drillFull = dFull ? { state: dFull.state, done: !!dFull.done, capped: !!dFull.capped, n: dFull.items ? dFull.items.length : 0 } : null;
         } else {
           for (i = 0; i < turns.length; i++) {
             var t = turns[i];
@@ -12555,8 +12566,9 @@ function zuMktSettingsSync(panelEl) {
       }
     }
     fillChart();
-    if (range !== "recent" && m.chart.mode !== "none") {
-      /* WP04/§6.6：聚合范围顶部主值恒＝窗口均速（不随生成/等待/工具换语义）；右上角仍是真实工作状态 */
+    if (range !== "recent") {
+      /* WP04/§6.6＋G02：聚合范围顶部主值恒＝聚合口径——加载/失败/空档（mode none）不再
+       * 落回「最近完成轮」语义：主值空缺、最近实测退到右侧；作用域行只在读到数据时标注。 */
       var chB = m.chart;
       var partialCov = !!chB.partialCov;   /* F01：部分统计时主值口径改叫「样本均速」，请求列改「已统计请求」 */
       if (chB.avg) {
@@ -12568,14 +12580,16 @@ function zuMktSettingsSync(panelEl) {
         var bandB = tpsBand(chB.avg.tps);
         if (bandB) { m.cap = tpsBandText(bandB); m.capCls = bandB.cls; }
       } else {
-        setHero("—", partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"), "");
+        setHero("—", chB.n ? (partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s")) : "", "");
         var hlB = heroLastTurn();
         side(hlB ? hlB.v : "—", L("最近实测", "last measured"));
       }
-      var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
-        : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
-      m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
-        (partialCov ? L(" · 部分统计", " · partial") : "");
+      if (chB.scopeEffect) {
+        var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
+          : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
+        m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
+          (partialCov ? L(" · 部分统计", " · partial") : "");
+      }
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速（当前会话） ", "session avg (this session) ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
       fillBody();
       return m;
@@ -12735,7 +12749,8 @@ function zuMktSettingsSync(panelEl) {
     } else if (selTurn) {
       var heroTps = selTurn.tps;
       var heroBand = heroTps ? tpsBand(heroTps) : null;
-      setHero(heroTps ? heroTps.toFixed(1) : "—", L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
+      /* G03：截断轮的加权只覆盖预算内样本——单位标注「样本」，请求数加「≥」不冒充全量 */
+      setHero(heroTps ? heroTps.toFixed(1) : "—", selTurn.reqsTruncated ? L("轮均 t/s（样本）", " avg t/s (sample)") : L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
       if (heroBand) { m.cap = tpsBandText(heroBand); m.capCls = heroBand.cls; }
       else m.cap = ready ? (selTurn.reqs > 0 ? L("本轮没有可比的速度样本", "no comparable speed samples this turn") : "") : "";
       /* 右侧：混合轮「N 个模型 · 不比较」；单模型轮＝模型名（R14.1：轮均速度不再与
@@ -12748,14 +12763,22 @@ function zuMktSettingsSync(panelEl) {
       m.line2 = "";
       m.modelsLine = modelsLineOf(selTurn);
       m.time = (zuHudStamp(selTurn.at, now) ? zuHudStamp(selTurn.at, now) + L(" · ", " · ") : "") +
-        L("本轮 ", "turn · ") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
+        L("本轮 ", "turn · ") + (selTurn.reqsTruncated ? "≥ " : "") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
       m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
     } else {
       setHero("—", "", "");
     }
-    if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note)
-      m.note = L("预览最近 ", "previewing the most recent ") + chart.drillTurn.preview.length + L(" 次请求（完整记录按需读取）", " requests of this turn (bounded preview)");
+    if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note) {
+      var dF = chart.drillFull;
+      if (dF && dF.state === "ready" && dF.done)
+        m.note = dF.capped ? L("已读取前 2000 次请求（封顶）", "first 2000 requests loaded (capped)")
+          : L("全量 ", "all ") + dF.n + L(" 次请求已读取", " requests loaded");
+      else if (dF && (dF.state === "loading" || (dF.state === "ready" && !dF.done)))
+        m.note = L("正在读取全部逐次请求…（当前先显示预览）", "loading the full request list… (preview shown for now)");
+      else
+        m.note = L("预览最近 ", "previewing the most recent ") + chart.drillTurn.preview.length + L(" 次请求（完整记录按需读取）", " requests of this turn (bounded preview)");
+    }
     if (evicted) m.note = L("已锁定的轮次超出趋势窗口，已回到最近轮次", "the locked turn left the trend window; back to the latest");
     else if (ready && !selTurn && !selReq && turns.length) m.note = "";
     if (ready && latestNoteOf()) m.note = latestNoteOf();
@@ -12766,10 +12789,12 @@ function zuMktSettingsSync(panelEl) {
         (zuHudClock(en.at) || L("此前", "previous")) + L(" 的最近快照", " snapshot");
     return m;
 
-    /* 最近完成轮的轮均实测（WP01 §6.6）：无完成轮时回退统计帧最近请求速度并如实标注 */
+    /* 最近完成轮的轮均实测（WP01 §6.6）：无完成轮时回退统计帧最近请求速度并如实标注；
+     * G03：该轮被读取预算截断时单位标注「样本」——加权只覆盖前 1000 次请求，不冒充全轮。 */
     function heroLastTurn() {
-      var t = turns.length ? zuHudPos(turns[turns.length - 1].tps) : 0;
-      if (t) return { v: t.toFixed(1), unit: L("轮均 t/s", " avg t/s"), band: tpsBand(t), recent: false };
+      var lt = turns.length ? turns[turns.length - 1] : null;
+      var t = lt ? zuHudPos(lt.tps) : 0;
+      if (t) return { v: t.toFixed(1), unit: lt.reqsTruncated ? L("轮均 t/s（样本）", " avg t/s (sample)") : L("轮均 t/s", " avg t/s"), band: tpsBand(t), recent: false };
       if (frameTps) return { v: frameTps.toFixed(1), unit: L(" t/s（最近请求）", " t/s (latest request)"), band: tpsBand(frameTps), recent: true };
       return null;
     }
@@ -12890,6 +12915,10 @@ function zuMktSettingsSync(panelEl) {
       ".zu-hud-lens .zu-hud-lens-row span:last-child{font-weight:550;white-space:nowrap}" +
       ".zu-hud-lens .zu-hud-lens-foot{display:flex;justify-content:space-between;gap:8px;margin:6px 0 0;border-top:1px solid " + border + ";padding-top:6px;color:" + dim + "}" +
       ".zu-hud-lens .zu-hud-lens-slow{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      "/* G14 极小视口分级：气泡高过视口安全区时降紧凑档（缩内边距/行高、隐迷你图）；同一份缓存 HTML 只换形态类 */" +
+      ".zu-hud-lens.zu-hud-lens-compact{padding:5px 8px;line-height:1.3}" +
+      ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-mini-wrap{display:none}" +
+      ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-rows,.zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-foot{margin-top:4px;padding-top:4px}" +
       "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
       ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
@@ -13235,6 +13264,59 @@ function zuMktSettingsSync(panelEl) {
     if (!hud.overviews[range]) hud.overviews[range] = { state: "loading", data: null, at: 0, pending: false, reqAt: 0, seq: 0, coverage: null, asOfMs: null };
     return hud.overviews[range];
   }
+  /* G04 完整下钻（每拍至多取一页）：预览被采样的轮按需读全量逐次请求。分页＝游标续传
+   * （cursor_expired 就地作废重读首页）；竞态＝会话代次 hud.gen ＋ 本条目请求序号 seq
+   * 双重核对，迟到/换代回包一律丢弃；条目回包身份核验（turn/session 必须匹配）防串轮。 */
+  function zuHudDrillEnsure(hud, sid, turn, now) {
+    if (!hud.drills) hud.drills = {};
+    var tid = String(turn.id);
+    var e = hud.drills[tid];
+    /* 回传条目本体（state/done/items 原位更新）：模型当拍读到的引用在回包 resync 后仍可见 */
+    if (!e) e = hud.drills[tid] = { turnId: tid, state: "loading", items: [], cursor: null, done: false, pending: false, reqAt: 0, seq: 0, reason: "" };
+    /* 每拍至多一页；出错才吃 1s 退避（成功续页不吃——用户正等全量，页数本就有界） */
+    if (!e.pending && !e.done && (e.state !== "error" || now - (e.reqAt || 0) >= 1000)) {
+      var seq = (e.seq = (e.seq | 0) + 1);
+      var gen = hud.gen | 0;
+      e.pending = true; e.reqAt = now;
+      /* G07：query_id 过内核白名单（^[A-Za-z0-9_.:-]{1,64}$）——轮 id 先净化再拼；
+       * 回包身份核验用同一个净化值（信封回显 query_id，串轮回包在入口拦下）。 */
+      var qid = ("hud-drill-" + tid).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 64);
+      var q = { schema_version: 1, scope: { kind: "turn", session_id: sid, turn_id: tid },
+        limit: 200, tz_offset_min: -new Date().getTimezoneOffset(), query_id: qid };
+      if (e.cursor) q.cursor = e.cursor;
+      try {
+        pluginRequest("perf-requests", { query: q }, function (reply) {
+          if ((hud.gen | 0) !== gen) return;             // 会话换代：迟到回包整包丢弃
+          var cur = hud.drills[tid];
+          if (!cur || cur.seq !== seq) return;           // 已有更新的请求：旧回包丢弃
+          cur.pending = false;
+          var perf = reply && reply.perf;
+          if (reply && reply.ok === true && perf && perf.op === "requests" && perf.ok === true &&
+              perf.query_id === qid &&
+              perf.data && Array.isArray(perf.data.items)) {
+            var ok = true, k;
+            for (k = 0; k < perf.data.items.length; k++) {
+              var it = perf.data.items[k];
+              if (!it || it.turn_id !== tid || it.session_id !== sid) { ok = false; break; }
+            }
+            if (ok) {
+              for (k = 0; k < perf.data.items.length; k++) cur.items.push(perf.data.items[k]);
+              cur.state = "ready"; cur.reason = "";
+              if (perf.next_cursor && cur.items.length < 2000) cur.cursor = perf.next_cursor;
+              else { cur.done = true; cur.cursor = null; cur.capped = !!(perf.next_cursor); }   // R1-P3：封顶时如实标注（>2000 请求的轮不再冒充全量）
+            } else { cur.state = "error"; cur.reason = "alien_rows"; cur.cursor = null; cur.items.length = 0; }
+          } else {
+            var code = (perf && perf.error && perf.error.code) || (reply && reply.reason) || "error";
+            if (code === "cursor_expired") {   // 窗内数据变了：整段作废重读（下一拍从首页开始）
+              cur.items.length = 0; cur.cursor = null; cur.done = false; cur.state = "loading"; cur.reason = "";
+            } else { cur.state = "error"; cur.reason = String(code); cur.cursor = null; cur.items.length = 0; }   // R1-P2：中段错误重读首页，旧页不残留（防图点成倍重复）
+          }
+          if (hud.root) zuHudResync(hud, hud.root);   // 回包即刷（§10.4）
+        });
+      } catch (err) { e.pending = false; e.state = "error"; e.reason = "request_failed"; }
+    }
+    return e;
+  }
   function zuHudAct(hud, root, act) {
     if (act === "back" && hud) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
     var m = /^range-(recent|today|7d|30d)$/.exec(String(act || ""));
@@ -13417,15 +13499,19 @@ function zuMktSettingsSync(panelEl) {
   function zuHudLensPointSig(pt) {
     var t = pt.turn, r = pt.req, s;
     if (r) {
-      s = ["r", r.id, r.at, r.tps, r.ttft_ms, r.gen_ms, r.output_tokens, r.status];
+      /* G15：请求签名补模型身份（模型行/点色都取自它） */
+      s = ["r", r.id, r.at, r.tps, r.ttft_ms, r.gen_ms, r.output_tokens, r.status,
+        r.provider_id, r.model_id];
     } else if (t) {
-      s = ["t", t.id, t.at, t.tps, t.reqs, t.wallMs, t.ttftP50, t.spdGen, t.totalOut, t.reqsTruncated ? 1 : 0,
+      /* G15：签名覆盖 Lens 实际渲染的全部字段——reqEligible（有效样本行）、
+       * 全部预览条目（迷你图＋橙环计数逐点算，不再只签末条） */
+      s = ["t", t.id, t.at, t.tps, t.reqs, t.reqEligible, t.wallMs, t.ttftP50, t.spdGen, t.totalOut, t.reqsTruncated ? 1 : 0,
         t.previewTruncated ? 1 : 0, t.preview && t.preview.length, t.partial ? 1 : 0];
       if (t.models) for (var i = 0; i < t.models.length; i++)
         s.push(t.models[i].provider_id, t.models[i].model_id, t.models[i].n);
-      if (t.preview && t.preview.length) {
-        var lastP = t.preview[t.preview.length - 1];
-        s.push(lastP.id, lastP.at, lastP.tps, lastP.ttft_ms);
+      if (t.preview) for (var p2 = 0; p2 < t.preview.length; p2++) {
+        var pp = t.preview[p2];
+        s.push(pp.id, pp.at, pp.tps, pp.ttft_ms);
       }
     } else {
       s = ["b", pt.t, pt.reqs, pt.y, pt.eligible, pt.cov, pt.ongoing ? 1 : 0];
@@ -13469,10 +13555,19 @@ function zuMktSettingsSync(panelEl) {
     var pos = zuHudPtAt(chart, pt);
     var rect = plot.getBoundingClientRect();
     lens.hidden = false;
-    var lw = lens.offsetWidth, lh = lens.offsetHeight;
     var vw = (typeof window !== "undefined" && window.innerWidth) || rect.right + 8, vh = (typeof window !== "undefined" && window.innerHeight) || rect.bottom + 8;   // 沙箱无 window：退绘图区矩形
-    var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     var MG = 8;   // 视口安全边距
+    /* G14 极小视口分级：量出的高度超过视口安全区就降紧凑档（缩内边距/行高、隐迷你图）。
+     * 摘档判据量的是「正常档」的高度（临时摘类量完再决定）——量 compact 态会在
+     * 「compact 可容、normal 超阈」的窗口里每拍加/摘交替翻形态（R1-P2）。同一份缓存 HTML。 */
+    var wasCompact = lens.classList.contains("zu-hud-lens-compact");
+    if (!wasCompact && lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
+    else if (wasCompact) {
+      lens.classList.remove("zu-hud-lens-compact");
+      if (lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
+    }
+    var lw = lens.offsetWidth, lh = lens.offsetHeight;
+    var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     var cands = [
       { x: vx - lw / 2, y: vy - 10 - lh },
       { x: vx - lw / 2, y: vy + 10 },
@@ -13789,6 +13884,12 @@ function zuMktSettingsSync(panelEl) {
       return zuHudEnrichView(hud);
     }
     if (now < hud.enrichNextAt) return zuHudEnrichView(hud);
+    /* G17 兼容降级非粘住：bad_output 触发的 snapshot 回退只持续 5 分钟——它可能是瞬时
+     * 坏包而非「不认识 recent」；到期自动再试 recent（仍是能力缺失就再降级，自愈探测）。
+     * 真能力信号（unsupported/unknown_action/unknown op 文案）不带冷却，保持整会话粘住。 */
+    if (hud.recentUnsupported && hud.recentUnsupportedUntil && now >= hud.recentUnsupportedUntil) {
+      hud.recentUnsupported = false; hud.recentUnsupportedUntil = 0;
+    }
     var seq = (hud.enrichSeq = (hud.enrichSeq || 0) + 1);
     hud.enrichPending = true; hud.enrichReqAt = now;
     if (hud.enrich !== "ready") hud.enrich = "loading";
@@ -13803,11 +13904,21 @@ function zuMktSettingsSync(panelEl) {
         var at = Date.now();
         /* 旧域（枚举不认 recent）→ unsupported/unknown_action；旧内核（unknown op 退出 2）
          * 经域折成 bad_output——首试 recent 拿到 bad_output 也按「不认识 recent」回退。
-         * 若真是内核对新旧动作都坏，snapshot 同样失败，终态仍是 error，不 worse。 */
+         * 若真是内核对新旧动作都坏，snapshot 同样失败，终态仍是 error，不 worse。
+         * G17：bad_output 与真能力信号分流——前者带 5 分钟冷却（见上方到期重试），
+         * 后者整会话粘住（能力事实不随拍变化）。 */
         if (!hud.recentUnsupported &&
-            ((reply && reply.ok === false && (reply.status === "unsupported" || reply.reason === "unknown_action" || reply.reason === "bad_output")) ||
+            ((reply && reply.ok === false && (reply.status === "unsupported" || reply.reason === "unknown_action")) ||
              (perf && perf.ok === false && perf.error && /unknown op/.test(String(perf.error.message || ""))))) {
           hud.recentUnsupported = true;   // 旧域/旧内核：本次会话内直接用完整 snapshot，不再撞 recent
+          hud.recentUnsupportedUntil = 0;
+          hud.enrichPending = false;
+          hud.enrichNextAt = 0;           // 下一拍立即用 snapshot 重发
+          return;
+        }
+        if (!hud.recentUnsupported && reply && reply.ok === false && reply.reason === "bad_output") {
+          hud.recentUnsupported = true;          // 先降级保数据面
+          hud.recentUnsupportedUntil = now + 300000;   // 5 分钟后自动重试 recent（非永久停留旧 snapshot）
           hud.enrichPending = false;
           hud.enrichNextAt = 0;           // 下一拍立即用 snapshot 重发
           return;
@@ -13855,6 +13966,7 @@ function zuMktSettingsSync(panelEl) {
       hud.gen = (hud.gen | 0) + 1;   /* F03：会话（＝数据源）换代——在途 overview 回包按代次丢弃 */
       zuHudResetSel(hud); hud.drillId = ""; hud.range = "recent"; hud.evictedAt = 0;
       hud.overviews = {};   // 跨作用域隔离：换会话清全部 overview 缓存
+      hud.drills = {};      // G04：下钻全量列表同样按会话隔离
     }
     input.range = hud.range; input.drillId = hud.drillId;
     /* WP04 自适应作用域：今天＝当前项目（project 由 session 解析）、7天/30天＝全部项目；
@@ -13877,18 +13989,21 @@ function zuMktSettingsSync(panelEl) {
         var ovEntry = ov;                       /* 本档条目本体：会话换代清空 overviews 后必然失配 */
         var ovGen = hud.gen | 0;
         var ovGran = ovSpec.granularity;
+        var ovQid = "hud-" + ovRange;           /* G07：回包必须携带本次请求的 query_id（信封回显） */
         ov.pending = true; ov.reqAt = now;
         if (ov.state !== "ready") ov.state = "loading";
         try {
-          pluginRequest("perf-overview", { query: { schema_version: 1, scope: ovScope, granularity: ovSpec.granularity, days: ovSpec.days, tz_offset_min: -new Date().getTimezoneOffset(), query_id: "hud-" + input.range } }, function (reply) {
+          pluginRequest("perf-overview", { query: { schema_version: 1, scope: ovScope, granularity: ovSpec.granularity, days: ovSpec.days, tz_offset_min: -new Date().getTimezoneOffset(), query_id: ovQid } }, function (reply) {
             /* 三重身份验证（F03）：会话/数据源代次 → 本档条目本体 → 本档请求代次 */
             if ((hud.gen | 0) !== ovGen) return;
             var cur = hud.overviews[ovRange];
             if (!cur || cur !== ovEntry || cur.seq !== ovSeq) return;   // 本档已换对象／已有更新的请求：迟到回包丢弃
             var perf = reply && reply.perf;
-            /* 回包身份核验：op 与粒度都必须是本次请求的，防串档数据 */
+            /* 回包身份核验（G07 补强）：op、粒度、query_id 都必须是本次请求的——
+             * 信封回显 query_id，跨档/跨粒度的回包（含域缓存串键）在这里拦下 */
             if (reply && reply.ok === true && perf && perf.op === "overview" && perf.ok === true &&
-                perf.data && Array.isArray(perf.data.buckets) && perf.data.bucket === ovGran) {
+                perf.data && Array.isArray(perf.data.buckets) && perf.data.bucket === ovGran &&
+                perf.query_id === ovQid) {
               cur.state = "ready"; cur.data = perf.data;
               cur.coverage = perf.coverage || null; cur.asOfMs = perf.as_of_ms || null;
             } else { cur.state = "error"; cur.reason = reply && (reply.reason || (perf && perf.error && perf.error.code)) || "error"; }
@@ -13902,9 +14017,19 @@ function zuMktSettingsSync(panelEl) {
     if ((hud.lockId || hud.selId || hud.drillId) && input.enrich.state === "ready") {
       var pool = zuHudPool(input.enrich), turns = zuHudTurnList(input.enrich);
       if (hud.drillId) {
-        var still = false, i;
+        var still = false, i, dTurn = null;
         for (i = 0; i < turns.length; i++) if (turns[i].id === hud.drillId) still = true;
         if (!still) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; }
+        else for (i = 0; i < turns.length; i++) if (turns[i].id === hud.drillId) dTurn = turns[i];
+        /* G04 完整下钻：预览只是确定性摘要——被采样的轮按需读全量逐次请求
+         * （perf-requests turn 作用域、游标分页、代次＋序号双竞态防护）。
+         * G06 契约补全：回包可能被渲染端 32 条回调表挤掉或随窗丢失——在途超过
+         * 看门狗时限就放行重试（与 overview 档同一时限），分页不悬挂。 */
+        if (dTurn && (dTurn.previewTruncated || (dTurn.reqs | 0) > dTurn.preview.length)) {
+          var dEntry = hud.drills && hud.drills[String(dTurn.id)];
+          if (dEntry && dEntry.pending && now - (dEntry.reqAt || 0) > ZU_HUD_OV_TIMEOUT_MS) dEntry.pending = false;
+          input.drillFull = zuHudDrillEnsure(hud, input.sid, dTurn, now);
+        }
       }
       var keep = hud.lockId || hud.selId;
       if (keep) {
@@ -13930,7 +14055,15 @@ function zuMktSettingsSync(panelEl) {
     zuHudErrorTrack(hud, input.banner, key);
     var stateKey = zuHudDecide(input);
     /* 轮刚跑完回到「最近完成」：让请求级明细立刻过期，新完成的轮下一次装配就进趋势（刷新期间照常显示旧数据） */
-    if (stateKey === "idle" && hud.state && hud.state !== "idle" && hud.enrich === "ready" && !hud.enrichPending) hud.enrichNextAt = 0;
+    if (stateKey === "idle" && hud.state && hud.state !== "idle" && hud.enrich === "ready" && !hud.enrichPending) {
+      hud.enrichNextAt = 0;
+      /* G08 两级缓存协同失效：轮完成＝底库有新落库——聚合档的渲染端 30s 新鲜度一并归零，
+       * 活动档下一拍就重拉（域缓存 TTL 5s 兜住其余层级；不在途的档才归零，不轰炸）。 */
+      for (var ovK in hud.overviews) {
+        var ovE = hud.overviews[ovK];
+        if (ovE && !ovE.pending) ovE.at = 0;
+      }
+    }
     if (stateKey !== hud.state) { hud.state = stateKey; hud.since = stateKey === "idle" ? 0 : now; }
     input.since = hud.since; input.errCount = hud.errCount; input.errCls = hud.errCls; input.errCode = hud.errCode;
     return input;

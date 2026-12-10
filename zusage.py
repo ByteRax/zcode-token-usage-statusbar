@@ -2244,29 +2244,35 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
             def turn_block(turn_row):
                 # 一个轮行 → 轮块：请求与工具各 ≤1000 行（每轮独立预算），时间归因公式与
                 # 顶层 turn 完全一致；同一轮只算一次（顶层 turn 那一轮在耗时构成池里复用，
-                # 不重复查询）。截断披露：宿主记录的真实数量大于读到行数＝预算截断。
+                # 不重复查询）。截断披露只认探测（R2-P3 注释对齐）：读满预算仍不够＝截断。
                 if turn_row["turn_id"] in blocks:
                     return blocks[turn_row["turn_id"]]
-                reqs = session.read(
+                # G03：读满预算+1 行作截断证据（第 1001 行只作探测，不入统计）；
+                # 宿主计数不参与判定（可能含主条件外行，R1-P2 契约禁止据此虚报）。
+                reqs_all = session.read(
                     "select %s from model_usage where session_id = ? and turn_id = ? and %s"
-                    " order by completed_at, rowid limit 1000"
+                    " order by completed_at, rowid limit 1001"
                     % (", ".join(_perf_request_columns(mu_cols)),
                        _perf_main_condition(is_child)), (session_id, turn_row["turn_id"]))
-                tool_rows = []
+                req_trunc = len(reqs_all) > 1000
+                reqs = reqs_all[:1000]
+                tool_all = []
                 if "tool_usage" in tables:
                     tt_cols = _perf_columns(con, "tool_usage")
                     want_t = ("tool_name", "status", "started_at", "completed_at")
                     tt_sel = [c for c in want_t if c in tt_cols]
                     if {"tool_name", "started_at", "completed_at"} <= set(tt_sel):
-                        tool_rows = session.read(
+                        tool_all = session.read(
                             "select %s from tool_usage where session_id = ? and turn_id = ?"
-                            " order by started_at, rowid limit 1000" % ", ".join(tt_sel),
+                            " order by started_at, rowid limit 1001" % ", ".join(tt_sel),
                             (session_id, turn_row["turn_id"]))
+                tool_trunc = len(tool_all) > 1000
+                tool_rows = tool_all[:1000]
                 blk = _perf_turn_block(turn_row, reqs, tool_rows, covers)
-                req_cnt = turn_row["model_request_count"] if "model_request_count" in turn_row.keys() else None
-                tool_cnt = turn_row["tool_call_count"] if "tool_call_count" in turn_row.keys() else None
-                blk["reqs_truncated"] = bool(isinstance(req_cnt, int) and len(reqs) >= 1000 and req_cnt > len(reqs))
-                blk["tools_truncated"] = bool(isinstance(tool_cnt, int) and len(tool_rows) >= 1000 and tool_cnt > len(tool_rows))
+                # 截断只认探测（G03，R1 终审对齐）：读满 1001 必触发探测；读不满预算时宿主
+                # 计数可能含主条件外行（R1-P2 契约）——不虚报，与池化路径同口径。
+                blk["reqs_truncated"] = bool(req_trunc)
+                blk["tools_truncated"] = bool(tool_trunc)
                 blocks[turn_row["turn_id"]] = blk
                 return blocks[turn_row["turn_id"]]
 
@@ -2285,32 +2291,41 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
             pool_ids = [r["turn_id"] for r in trows]
             pool_reqs = {}
             pool_tools = {}
+            req_probe = {}     # N+1 截断探测（G03）：该轮读到过预算+1 的行
+            tool_probe = {}
             # 每轮独立预算（§F02）：窗口函数按 turn_id 分区编号，每轮只取升序前 1000——
             # 一个超大轮次不再挤占其它轮次（旧的全局 LIMIT cap=轮数×1000 会被单轮吃光）。
-            # 排序键 completed_at + rowid（同刻稳定）；SQLite < 3.25（无窗口函数）回退
-            # 有界逐轮查询（每轮各自 limit 1000，与旧逐轮语义一致，只是查询次数多）。
+            # 排序键 completed_at + rowid（同刻稳定）；G03 截断探测读第 1001 行（只作
+            # 证据不入统计）；SQLite < 3.25（无窗口函数）回退有界逐轮查询（每轮各自
+            # limit 1001，同样带探测）。
             if pool_ids:
                 ph = ", ".join("?" * len(pool_ids))
                 if _perf_sqlite_window_ok():
                     pool_req_rows = session.read(
-                        "select %s from (select %s, rowid as __rid, row_number() over"
+                        "select %s, __rn from (select %s, rowid as __rid, row_number() over"
                         " (partition by turn_id order by completed_at, rowid) as __rn"
                         " from model_usage where session_id = ? and turn_id in (%s) and %s)"
-                        " where __rn <= 1000 order by completed_at, __rid"
+                        " where __rn <= 1001 order by completed_at, __rid"
                         % (", ".join(_perf_request_columns(mu_cols)),
                            ", ".join(_perf_request_columns(mu_cols)), ph,
                            _perf_main_condition(is_child)),
                         (session_id,) + tuple(pool_ids))
+                    for r in pool_req_rows:
+                        if r["__rn"] <= 1000:
+                            pool_reqs.setdefault(r["turn_id"], []).append(r)
+                        else:
+                            req_probe[r["turn_id"]] = True   # 第 1001 行：截断证据，不入统计
                 else:
-                    pool_req_rows = []
                     for tid in pool_ids:
-                        pool_req_rows.extend(session.read(
+                        batch = session.read(
                             "select %s from model_usage where session_id = ? and turn_id = ? and %s"
-                            " order by completed_at, rowid limit 1000"
+                            " order by completed_at, rowid limit 1001"
                             % (", ".join(_perf_request_columns(mu_cols)),
-                               _perf_main_condition(is_child)), (session_id, tid)))
-                for r in pool_req_rows:
-                    pool_reqs.setdefault(r["turn_id"], []).append(r)
+                               _perf_main_condition(is_child)), (session_id, tid))
+                        for r in batch[:1000]:
+                            pool_reqs.setdefault(r["turn_id"], []).append(r)
+                        if len(batch) > 1000:
+                            req_probe[tid] = True
                 if "tool_usage" in tables:
                     tt_cols_b = _perf_columns(con, "tool_usage")
                     want_tb = ("turn_id", "tool_name", "status", "started_at", "completed_at")
@@ -2318,35 +2333,38 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
                     if {"tool_name", "started_at", "completed_at"} <= set(tt_sel_b):
                         if _perf_sqlite_window_ok():
                             pool_tool_rows = session.read(
-                                "select %s from (select %s, rowid as __rid, row_number() over"
+                                "select %s, __rn from (select %s, rowid as __rid, row_number() over"
                                 " (partition by turn_id order by started_at, rowid) as __rn"
                                 " from tool_usage where session_id = ? and turn_id in (%s))"
-                                " where __rn <= 1000 order by started_at, __rid"
+                                " where __rn <= 1001 order by started_at, __rid"
                                 % (", ".join(tt_sel_b), ", ".join(tt_sel_b), ph),
                                 (session_id,) + tuple(pool_ids))
+                            for r in pool_tool_rows:
+                                if r["__rn"] <= 1000:
+                                    pool_tools.setdefault(r["turn_id"], []).append(r)
+                                else:
+                                    tool_probe[r["turn_id"]] = True   # 第 1001 行：截断证据
                         else:
-                            pool_tool_rows = []
                             for tid in pool_ids:
-                                pool_tool_rows.extend(session.read(
+                                batch = session.read(
                                     "select %s from tool_usage where session_id = ? and turn_id = ?"
-                                    " order by started_at, rowid limit 1000" % ", ".join(tt_sel_b),
-                                    (session_id, tid)))
-                        for r in pool_tool_rows:
-                            pool_tools.setdefault(r["turn_id"], []).append(r)
+                                    " order by started_at, rowid limit 1001" % ", ".join(tt_sel_b),
+                                    (session_id, tid))
+                                for r in batch[:1000]:
+                                    pool_tools.setdefault(r["turn_id"], []).append(r)
+                                if len(batch) > 1000:
+                                    tool_probe[tid] = True
 
             def turn_block_fast(turn_row):
                 tid = turn_row["turn_id"]
                 if tid in blocks:
                     return blocks[tid]
-                # 与逐轮路径同一预算语义：池里每轮已是前 1000，截断用宿主真实数量披露
-                req_cnt = turn_row["model_request_count"] if "model_request_count" in turn_row.keys() else None
-                tool_cnt = turn_row["tool_call_count"] if "tool_call_count" in turn_row.keys() else None
+                # 三类截断分立（G03）：请求扫描截断（聚合口径）/工具扫描截断（归因口径）/
+                # 预览截断（展示口径）互不混用；N+1 探测行只作证据，宿主计数仅辅助对账
                 blk = _perf_turn_block(turn_row, pool_reqs.get(tid, []),
                                        pool_tools.get(tid, []), covers)
-                # 只有把预算读满（≥1000 行）而宿主数量仍更大才断言「被预算截断」；
-                # 宿主数量口径若含主条件外的行（如子代理），读不满预算时不误报
-                blk["reqs_truncated"] = bool(isinstance(req_cnt, int) and len(pool_reqs.get(tid, [])) >= 1000 and req_cnt > len(pool_reqs.get(tid, [])))
-                blk["tools_truncated"] = bool(isinstance(tool_cnt, int) and len(pool_tools.get(tid, [])) >= 1000 and tool_cnt > len(pool_tools.get(tid, [])))
+                blk["reqs_truncated"] = bool(req_probe.get(tid))
+                blk["tools_truncated"] = bool(tool_probe.get(tid))
                 blocks[tid] = blk
                 return blk
 
@@ -3724,9 +3742,12 @@ def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
     if opts.get("cursor") is not None:
         raise PerfFailure("INVALID_REQUEST", "cursor is not valid for diagnostics (it is not paginated)")
     scope = opts["scope"]
-    scope_effective = "all" if scope["kind"] == "project" else scope["kind"]
+    # G11 作用域如实：project 不再扩成 all（扩大会把别的项目的样本混进诊断证据）；
+    # _perf_op_filter 原生支持 session/turn/project/all（project 需要 session 表，缺席
+    # 时 UNSUPPORTED fail-closed，不静默降级）。
+    scope_effective = scope["kind"]
     win = {"since_ms": as_of - 30 * _PERF_DAY_MS, "until_ms": as_of}
-    paged = dict(opts, window=win, scope=dict(scope, kind="all" if scope["kind"] == "project" else scope["kind"]))
+    paged = dict(opts, window=win)
     join, where, args, has_session = _perf_op_filter(paged, "completed_at", tables)
     rev = _perf_revision(session, join, where, args)
     rows, truncated = _perf_scan_desc(session, tables, mu_cols, join, where, args, has_session)
@@ -3763,20 +3784,21 @@ def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
         sc = scanned_by_group.get(key, 0)
         return (group_eligible.get(key, 0) / float(sc)) if sc else None
 
-    # 错误样本（P1 修复：独立有界查询，读宿主标准 error_code/error_type，缺列落 message）
+    # 错误样本（P1 修复：独立有界查询，读宿主标准 error_code/error_type，缺列落 message）。
+    # G11：作用域过滤与主扫面同源（_perf_op_filter），session/turn/project 各自隔离，
+    # 不再只在 session 档过滤、其余档全库混采。
     err_rows = []
     err_cols = [c for c in ("error_code", "error_type", "error_message") if c in mu_cols]
     if err_cols:
-        econd = "m.status = 'error' and m.completed_at >= ? and m.completed_at < ?"
-        eparams = [as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, as_of]
-        if scope_effective == "session":
-            econd += " and m.session_id = ?"
-            eparams.append(scope.get("session_id"))
+        epaged = dict(opts, window={"since_ms": as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS,
+                                    "until_ms": as_of})
+        ejoin, ewhere, eargs, _ehas = _perf_op_filter(epaged, "completed_at", tables)
+        econd = (ewhere + " and m.status = 'error'") if ewhere else " where m.status = 'error'"
         erows = session.read(
-            "select m.completed_at, %s from model_usage m where %s"
+            "select m.completed_at, %s from model_usage m%s%s"
             " order by m.completed_at desc limit %d"
-            % (", ".join("m." + c for c in err_cols), econd, _PERF_DIAG_ERR_CAP),
-            eparams, limit=_PERF_DIAG_ERR_CAP)
+            % (", ".join("m." + c for c in err_cols), ejoin, econd, _PERF_DIAG_ERR_CAP),
+            eargs, limit=_PERF_DIAG_ERR_CAP)
         for r in erows:
             if r["completed_at"] is None:
                 continue
@@ -3791,12 +3813,20 @@ def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
     if "tool_usage" in tables:
         tt_cols = _perf_columns(session._con, "tool_usage")
         if {"tool_name", "started_at", "completed_at", "status"} <= tt_cols:
+            # G11：工具样本同样按作用域隔离（session/turn 按会话、project 经 session 表）
+            tscope_where, tscope_args = "", []
+            if scope_effective in ("session", "turn"):
+                tscope_where = " and session_id = ?"
+                tscope_args = [scope.get("session_id") or ""]
+            elif scope_effective == "project" and has_session:
+                tscope_where = " and session_id in (select id from session where project_id = ?)"
+                tscope_args = [scope.get("project_id")]
             trows = session.read(
                 "select tool_name, status, started_at, completed_at from tool_usage"
-                " where completed_at >= ? and completed_at < ? and status in ('completed','error')"
+                " where completed_at >= ? and completed_at < ? and status in ('completed','error')%s"
                 " order by completed_at desc limit %d"
-                % (_PERF_DIAG_TOOL_CAP,),
-                (as_of - 2 * _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, as_of))
+                % (tscope_where, _PERF_DIAG_TOOL_CAP,),
+                tuple([as_of - 2 * _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS, as_of] + tscope_args))
             diag_cur_from = as_of - _PERF_DIAG_BASE_DAYS * _PERF_DAY_MS
             for r in reversed(trows):
                 if r["started_at"] is None or r["completed_at"] is None or r["completed_at"] < r["started_at"]:
@@ -3807,18 +3837,26 @@ def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
                     tool_rows.append(ent)
                 else:
                     base_tool_rows.append(ent)
-    recent5 = [r for r in tool_rows if r["at"] >= (tool_rows[-1]["at"] - 5 * 60000)] if tool_rows else []
+    # G11/D07：最近 5 分钟窗口锚在 as_of（op 负责切窗）——不再锚在最后一条样本上
+    # （样本整体变旧时窗口会跟着漂，规则把旧活动误当「刚刚」）。
+    recent5 = [r for r in tool_rows if r["at"] >= as_of - 5 * 60000] if tool_rows else []
 
-    # 轮跨度（D08 观测）：会话作用域按会话；all 作用域跨会话（各有界 10）
+    # 轮跨度（D08 观测）：session/turn 按会话、project 经 session 表、all 跨会话（各有界 10）
     turn_spans = []
     if "turn_usage" in tables:
         tu_cols = _perf_columns(session._con, "turn_usage")
         if {"turn_id", "started_at", "completed_at"} <= tu_cols:
-            if scope_effective == "session":
+            if scope_effective in ("session", "turn"):
                 tuspans = session.read(
                     "select turn_id, started_at, completed_at from turn_usage where session_id = ?"
                     " and completed_at is not null and started_at is not null order by completed_at desc limit 10",
                     (scope.get("session_id") or "",))
+            elif scope_effective == "project" and has_session:
+                tuspans = session.read(
+                    "select turn_id, started_at, completed_at from turn_usage where session_id in"
+                    " (select id from session where project_id = ?)"
+                    " and completed_at is not null and started_at is not null order by completed_at desc limit 10",
+                    (scope.get("project_id"),))
             else:
                 tuspans = session.read(
                     "select turn_id, started_at, completed_at from turn_usage"
@@ -3834,11 +3872,15 @@ def _perf_op_diagnostics(context, session, tables, mu_cols, opts, as_of):
         return [ref]
 
     rules = []
-    all_scope = {"kind": scope_effective, "session_id": scope.get("session_id") if scope_effective == "session" else None}
+    all_scope = {"kind": scope_effective,
+                 "session_id": scope.get("session_id") if scope_effective in ("session", "turn") else None,
+                 "turn_id": scope.get("turn_id") if scope_effective == "turn" else None}
     for key in sorted(samples_by_group, key=lambda k: -len(samples_by_group[k]))[:_PERF_DIAG_FINDINGS_PER_RULE]:
         samples = sorted(samples_by_group[key], key=lambda x: x["at"])
         cur, base, cur_win, base_win = _perf_diag_windows(samples)
-        gscope = {"kind": scope_effective, "session_id": scope.get("session_id") if scope_effective == "session" else None,
+        gscope = {"kind": scope_effective,
+                  "session_id": scope.get("session_id") if scope_effective in ("session", "turn") else None,
+                  "turn_id": scope.get("turn_id") if scope_effective == "turn" else None,
                   "group": {"provider_id": key[0], "model_id": key[1], "window_from": key[2],
                             "source": key[3], "is_child": bool(key[4])}}
         refs = refs_for("trace", {"group": {"provider_id": key[0], "model_id": key[1]}})
