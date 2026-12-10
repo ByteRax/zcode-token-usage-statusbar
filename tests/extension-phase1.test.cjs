@@ -631,8 +631,8 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
     try {
       handle = await activate(ctx);
       assert.deepEqual(slotUpdates.filter((u) => u.itemId === "insights"), [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "插槽抛错后激活继续走到蓝点");
-      // 行情视图在上下文两个视图之后注册；它的两条 visible 补丁同样被上面的桩拒掉，不影响注册
-      assert.deepEqual(registeredViews, ["insights", "context", "performance", "market"], "插槽抛错后视图照常注册（性能视图在上下文之后、行情挂载之前）");
+      // 行情视图在上下文与性能三个视图之后注册；它的两条 visible 补丁同样被上面的桩拒掉，不影响注册
+      assert.deepEqual(registeredViews, ["insights", "context", "performance", "performance-overview", "performance-models", "market"], "插槽抛错后视图照常注册（性能三页在上下文之后、行情挂载之前）");
     } finally {
       if (handle) handle.dispose();
       ctx.slots = acceptingSlots;
