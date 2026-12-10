@@ -409,9 +409,10 @@ test('G09 view 层：显示名/色类映射 + choices 门控 + 下钻守卫源�
 /* ---------- G10 子面板 footer ---------- */
 test('G10 子面板 footer：三态文案 + 查看会话累计入口（无任务不给入口）', () => {
   const slice = sliceOverlay('    function subPopFooterHtml(', '    function positionSubPop(');
-  const mk = (stateData) => {
+  const mk = (auSession) => {
+    // footer 读渲染视图 lastView.agentUsage（08 透传 p.agentUsage），不是顶层 state.data
     const seed = {
-      state: { data: stateData || {} },
+      lastView: auSession === undefined ? undefined : { agentUsage: { session: auSession } },
       L: (zh) => zh,
       subPopIco: () => '<svg/>',
       ttEsc: (v) => String(v == null ? '' : v),
@@ -422,7 +423,7 @@ test('G10 子面板 footer：三态文案 + 查看会话累计入口（无任务
     vm.runInContext(slice, ctx, { filename: '32-subfooter.js' });
     return ctx;
   };
-  const au = (status, childrenCount) => ({ agentUsage: { session: { status, childrenCount } } });
+  const au = (status, childrenCount) => ({ status, childrenCount });
   const c1 = mk(au('complete', 3));
   const h1 = c1.subPopFooterHtml({ list: [{ sid: 'a' }] }, 1);
   assert.ok(h1.includes('子代理用量已计入会话累计；此处为拆分明细，不重复相加。'), 'complete 文案');
@@ -431,7 +432,7 @@ test('G10 子面板 footer：三态文案 + 查看会话累计入口（无任务
   assert.ok(c2.subPopFooterHtml({ list: [{ sid: 'a' }] }, 1).includes('已确认的子代理用量已计入会话累计，部分归属待确认。'), 'partial 文案');
   const c3 = mk(au('unavailable', 0));
   assert.ok(c3.subPopFooterHtml({ list: [{ sid: 'a' }] }, 1).includes('统一统计暂不可用，当前会话累计未完整计入子代理。'), 'unavailable 文案');
-  const c4 = mk({});
+  const c4 = mk(undefined);   // 缺 lastView（旧端/沙箱守卫）→ 按不可用口径
   assert.ok(c4.subPopFooterHtml({ list: [{ sid: 'a' }] }, 1).includes('统一统计暂不可用'), '缺块（旧宿主）按不可用口径');
   const c5 = mk(au('complete', 0));
   const h5 = c5.subPopFooterHtml({ list: [] }, 0);

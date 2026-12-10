@@ -224,7 +224,10 @@
      * 不计入」文案）。会话归集状态取快照 agentUsage.session；缺块（旧宿主/轻量行）
      * 且确有子代理用量 → 按不可用口径如实提示，不冒充完整。 */
     function subPopFooterHtml(sub, itemCount) {
-      var au = (state.data && state.data.agentUsage && state.data.agentUsage.session) || null;
+      /* 归集状态取渲染视图（08 透传 p.agentUsage）——不是顶层 state.data（生产帧里
+       * agentUsage 长在会话行/视图对象上）；typeof 守卫兼容切片沙箱缺 lastView。 */
+      var au = (typeof lastView !== "undefined" && lastView && lastView.agentUsage &&
+        lastView.agentUsage.session) || null;
       var txt;
       if (!itemCount) {
         txt = L("暂无子代理用量。", "No subagent usage yet.");
