@@ -229,8 +229,16 @@ test('REPRO-03：宿主工作区 inert（原生设置激活）→ 生产环境�
 /* ---------- D+3A 预览统一语义：四相/预算单次/事件池/雷闪 ---------- */
 function bootHubFx(o = {}) {
   const { doc } = makeDoc();
-  const recCtx = { clears: 0, moves: [], ellipses: [], strokes: 0, globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1 };
-  for (const n of ['beginPath', 'lineTo', 'stroke', 'fill', 'arc', 'quadraticCurveTo', 'setTransform', 'save', 'restore', 'rect']) recCtx[n] = function () { if (n === 'stroke') recCtx.strokes++; };
+  const recCtx = { clears: 0, moves: [], ellipses: [], strokes: 0, multiSegmentStrokes: 0, __lineTos: 0, globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1 };
+  for (const n of ['beginPath', 'lineTo', 'stroke', 'fill', 'arc', 'quadraticCurveTo', 'setTransform', 'save', 'restore', 'rect']) {
+    recCtx[n] = function () {
+      if (n === 'beginPath') recCtx.__lineTos = 0;
+      if (n === 'lineTo') recCtx.__lineTos++;
+      // 雷闪真实绘制语义：主枝 4 段 + 侧枝 2 段折线；普通雨线只有 1 段 lineTo
+      if (n === 'stroke' && recCtx.__lineTos >= 2) recCtx.multiSegmentStrokes++;
+      if (n === 'stroke') recCtx.strokes++;
+    };
+  }
   recCtx.clearRect = function () { recCtx.clears++; };
   recCtx.moveTo = function (x, y) { recCtx.moves.push([x, y]); };
   recCtx.ellipse = function (x, y, rx, ry) { recCtx.ellipses.push([x, y, rx, ry]); };
@@ -240,7 +248,9 @@ function bootHubFx(o = {}) {
     zuPetClient: { pc4WeatherGet: (p, done) => done({ ok: true, snapshot: null }), pc4Get: (done) => done({ ok: true, doc: null }) },
     rafQueue: [],
     __recCtx: recCtx,
+    __monoT: 0,
   };
+  sandbox.performance = { now: () => sandbox.__monoT };   // 单调钟：雷闪排期（2.6s~8.6s）才可真实发生
   sandbox.requestAnimationFrame = (cb) => (sandbox.rafQueue.push(cb), sandbox.rafQueue.length);
   sandbox.cancelAnimationFrame = () => { sandbox.rafQueue.length = 0; };
   if (o.hour !== undefined) sandbox.Date = class { constructor() {} getHours() { return o.hour; } static now() { return 0; } };
@@ -285,6 +295,7 @@ function bootHubFx(o = {}) {
 
 function pumpTicks(sandbox, n, stepMs = 100) {
   for (let i = 0; i < n; i++) {
+    sandbox.__monoT = (i + 1) * stepMs;   // 单调钟随泵推进（雷闪排期窗可真实到达）
     const q = sandbox.rafQueue.splice(0);
     for (const cb of q) cb((i + 1) * stepMs);
   }
@@ -301,16 +312,17 @@ test('D+ §8.4 预览四时相：晨/日/暮/夜与生产同一函数（含跨�
   }
 });
 
-test('D+ §8.2 预览雷雨预算只应用一次：local idle 24 → 预览 12（不二次减半）', () => {
+test('D+ §8.2 预览雷雨预算只应用一次：local idle 24 → 预览实际 12 颗（不二次减半；断言实际数组长度）', () => {
   const { sandbox } = bootHubFx();
   const counts = [];
   const realBuild = sandbox.pc4EnvFxBuildParticles;
-  sandbox.pc4EnvFxBuildParticles = function (cat, w, h, n, rng) { counts.push({ cat, n }); return realBuild(cat, w, h, n, rng); };
+  sandbox.pc4EnvFxBuildParticles = function (cat, w, h, n, rng) { const out = realBuild(cat, w, h, n, rng); counts.push({ cat, n, len: out.length }); return out; };
   // 点选「雷雨」chip（idx=3）
   const chips = sandbox.zuPetCenterSec.querySelectorAll('.zu-pe4-prev-chip');
   chips[3].fire('click');
   assert.equal(counts[counts.length - 1].cat, 'thunder');
-  assert.equal(counts[counts.length - 1].n, 12, '预览雷雨 12（24 只应用一次减半，不再到 6）');
+  assert.equal(counts[counts.length - 1].n, 24, '构建函数收基础预算 24（生产同款：内部规则只生效一次）');
+  assert.equal(counts[counts.length - 1].len, 12, '实际返回数组长度 12（禁止只查参数 n）');
   sandbox.zuPetEnv.dispose();
 });
 
@@ -325,22 +337,22 @@ test('D+ §8.3 预览雨溅事件：动态帧落地横越产生独立溅环；�
   sandbox.zuPetEnv.dispose();
 });
 
-test('D+ §8.3 预览雷闪：非固定周期出现局部雷闪；reduced 不闪', () => {
+test('D+ §8.3 预览雷闪：真实雷闪折线（≥2 段 lineTo 的 stroke，雨线 1 段不算）；reduced 零雷闪零动态帧', () => {
   const { sandbox, recCtx } = bootHubFx();
   const chips = sandbox.zuPetCenterSec.querySelectorAll('.zu-pe4-prev-chip');
   chips[3].fire('click');   // 雷雨
   pumpTicks(sandbox, 300, 100);   // 30s 动态帧
-  const boltStrokes = recCtx.strokes;
-  assert.ok(boltStrokes > 0, '雷雨预览有绘制');
-  // reduced 场景：reduced-motion 时 dt=0 → 不排期不闪（事件池 strikeUntil 恒 0 由 dt 门控）
+  // 真实雷闪绘制语义：主枝（4 段 lineTo）+ 侧枝（2 段）折线；普通雨线只有 1 段 lineTo
+  assert.ok(recCtx.multiSegmentStrokes >= 2, '雷雨预览画出真实雷闪主/侧枝折线（不再把雨线 stroke 误当雷闪）');
+  // reduced 场景：reduced-motion 时全部帧 dt=0 → 不排期不闪（严格计数，不是 assert.ok(true)）
   sandbox.zuPetEnv.dispose();
-  const { sandbox: sb2 } = bootHubFx();
-  // reduce 由 prevReduceMotion 控制——注入 matchMedia
+  const { sandbox: sb2, recCtx: recCtx2 } = bootHubFx();
   sb2.matchMedia = () => ({ matches: true });
   const chips2 = sb2.zuPetCenterSec.querySelectorAll('.zu-pe4-prev-chip');
   chips2[3].fire('click');
   pumpTicks(sb2, 50, 100);
-  assert.ok(true, 'reduced 预览静态帧安全（无雷闪排期异常）');
+  assert.equal(recCtx2.multiSegmentStrokes, 0, 'reduced 无雷闪折线');
+  assert.ok(recCtx2.strokes > 0, 'reduced 静态帧画冻结雨相（dt=0 不推进、不排期）');
   sb2.zuPetEnv.dispose();
 });
 
