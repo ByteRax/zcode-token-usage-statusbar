@@ -98,7 +98,7 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
-      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
       if (state.settingsSec === "accountHub") {
         if (typeof zuAccountHubSecActive === "function") { try { zuAccountHubSecActive(); } catch (eAhAct) { } }
       } else if (typeof zuAccountHubSecStop === "function") {
@@ -165,8 +165,6 @@
       if (turns) { turns.value = String((vals && vals.turns) || 3); turns.disabled = lock; }
       if (chars) { chars.value = String((vals && vals.maxChars) || 12000); chars.disabled = lock; }
       if (fb) { fb.checked = !!(vals && vals.allowFallback); fb.disabled = lock; }
-      var manage = panel.querySelector(".zu-ec-grant-manage");
-      if (manage) manage.disabled = lock || !enabledNow;
       var st = panel.querySelector(".zu-ec-status");
       if (st) {
         st.textContent = !c ? L("上下文增强需更新主进程后可用；当前仅增强草稿。", "Context enhancement needs an updated main process; drafts only for now.")
@@ -174,19 +172,6 @@
           : !c.readable ? L("上下文配置不可读，已按关闭处理；请检查运行目录权限。", "Context settings are unreadable and treated as off; check runtime directory permissions.")
           : mainOff ? L("增强提示词按钮已关闭，上下文设置保留。", "The prompt enhance button is off; context settings are retained.")
           : "";
-      }
-      var gs = panel.querySelector(".zu-ec-grant-state");
-      if (gs && enabledNow && usable) {   // 授权状态行（enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
-        if (pending) gs.textContent = L("保存结果待确认…", "Awaiting save confirmation…");
-        else if (typeof enhanceCtxAuthInfo === "function") {
-          /* 设置面板 DOM 开机即整份构建（分区只是 hidden 切换），不能靠元素存在判断「可见」：只有面板打开且
-           * 停在「提示词增强」分区时才允许按 30s 节流发 enhance-context-targets（纯 IPC）——面板关着时的
-           * syncUpdate 只读缓存，不产生空闲轮询（矩阵 E04；先例：update 分区的 visible 判定） */
-          var shown = false;
-          try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "enhance-provider"); } catch (eEcShown) { shown = false; }
-          var auth = enhanceCtxAuthInfo(shown);
-          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : (shown ? L("授权状态确认中…", "Checking consent…") : "");
-        }
       }
     }
     function ecSaveRequest(values) {
@@ -3640,11 +3625,6 @@
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
         else if (testButton.classList.contains("zu-ep-test-cancel")) epTestStop(L("测试已取消。", "Test cancelled."));
-        return;
-      }
-      var ecManage = e.target.closest && e.target.closest(".zu-ec-grant-manage");
-      if (ecManage) {
-        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v521：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
       var qdGrantBtn = e.target.closest && e.target.closest(".zu-qd-grant");
