@@ -3009,8 +3009,7 @@ test('v738 导出 attribution：session/requests 带 unified-pending-restart；s
     await tick();
     l.body.querySelectorAll('[role="tab"]').find((t) => t.textContent.includes(view === 'requests' ? '请求' : '会话')).dispatch('click');
     await tick();
-    const metaExtra = view === 'requests' ? {} : {};
-    l.req.deliver(l.req.sent.length - 1, okEnv(l.req, l.req.sent.length - 1, Object.assign({ view: view, scopeKey: scopeKey, asOfMs: 1700000000000, items: [{ modelId: 'm1', total: 7 }] }, metaExtra)));
+    l.req.deliver(l.req.sent.length - 1, okEnv(l.req, l.req.sent.length - 1, { view: view, scopeKey: scopeKey, asOfMs: 1700000000000, items: [{ modelId: 'm1', total: 7 }] }));
     await tick();
     const jsonBtn = l.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 JSON');
     assert.ok(jsonBtn, view + ' 页脚 JSON 入口');
@@ -3025,6 +3024,5 @@ test('v738 导出 attribution：session/requests 带 unified-pending-restart；s
   const legacy = await exportJsonWithView('sessions', 'local:session:sess_x');
   assert.equal(legacy.attribution.scope, 'main-only');
   assert.equal(legacy.attribution.reason, undefined, 'sessions 为设计 legacy，不写重启原因');
-  const srowText = (body2Text) => body2Text;
 });
 
