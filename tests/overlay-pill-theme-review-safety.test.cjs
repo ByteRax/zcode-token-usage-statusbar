@@ -139,17 +139,34 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
   await t.test('Escape keeps a focused turn tooltip closed across a data rebuild', async () => {
     await reset(b, { stored: 'pill' });
     await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+    /* 性能 HUD（V4.4，specs/raxbox-performance.md「固定与键盘」）接住了速度格的浮层：键盘从速度格 Tab 进的是
+     * 浮层的第一个控件（不再是轮次格），走出浮层两端回到速度格，Escape 收起并把焦点还回速度格。
+     * 所以「用键盘走到轮次格」的路径是 速度格 → Tab（进 HUD）→ Escape（收起、还焦）→ Tab。 */
     const setup = await b.evaluate(`(() => {
       const main = document.querySelector('.zusage-root .zu-main');
       const items = [...main.querySelectorAll('.it')];
       const index = items.findIndex(item => item.textContent.includes('12.5万'));
       if (index < 1) throw new Error('turn item or previous keyboard stop missing');
       items[index - 1].focus();
+      window.__escapePrevItem = items[index - 1];
       window.__escapeOldItem = items[index];
       window.__escapeTip = document.querySelector('.zusage-tip-root');
       return { previousFocused: document.activeElement === items[index - 1], index };
     })()`);
     assert.equal(setup.previousFocused, true, JSON.stringify(setup));
+    await b.waitFor(`(() => { const tip = window.__escapeTip; return !!(tip && getComputedStyle(tip).display !== 'none' && tip.querySelector('.zu-perf-hud button:not([hidden])')); })()`, 'focusing the speed chip did not open the perf HUD');
+    await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
+    await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
+    const enteredHud = await b.evaluate(`(() => { const a = document.activeElement; return { inHud: !!(a.closest && a.closest('.zu-perf-hud')), onTurn: a === window.__escapeOldItem }; })()`);
+    assert.ok(enteredHud.inHud && !enteredHud.onTurn, 'Tab from the speed chip enters the perf HUD first: ' + JSON.stringify(enteredHud));
+    await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+    await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+    await b.waitFor(`(() => { const tip = window.__escapeTip; return !tip || getComputedStyle(tip).display === 'none'; })()`, 'Escape did not collapse the perf HUD');
+    const leftHud = await b.evaluate(`({ focused: document.activeElement === window.__escapePrevItem })`);
+    assert.ok(leftHud.focused, 'Escape returns focus to the speed chip: ' + JSON.stringify(leftHud));
+    /* Escape 链的「还焦中」标志在一个 0ms 定时器上才清（06 分片）；合成输入能在同一拍里把 Tab 送进去，
+     * 那次 focusin 会被当成还焦抖动吞掉（人手够不到这个间隔）。等浏览器把在途的定时器任务跑完再走下一步。 */
+    await b.evaluate('new Promise(resolve => setTimeout(() => requestAnimationFrame(() => setTimeout(resolve, 0))))');
     await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
     await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
     const focused = await b.evaluate(`({ focused: document.activeElement === window.__escapeOldItem,
