@@ -79,3 +79,23 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 - 第二轮（UI 几何/主题/交互竞态/热重载/性能/门禁真实性，独立 Agent）：1 MAJOR、2 MINOR。MAJOR：拆分弹层「查看子代理面板」真鼠标死按钮（pointerdown 只记账未执行）→对齐 v659 模板补执行半边 + G03b 真实指针序列断言。MINOR：win 格折叠时 footer 回退「···」菜单（subPopClose 同款兜底）；证据目录 2 张错尺寸图清理。观察项采纳：statUaView 畸形帧回退 base 不 throw。另：363+ Node 用例全绿、热重载混布矩阵（新 overlay+旧快照/旧 overlay+新快照真机实跑）通过、门禁真实性属实。
 - 修复批次复审：独立复审员逐项反例验证（见复审报告，交付时附）。
 - 审查后复验：test_unified_agent_usage 10 OK、test_usage_detail_unified 20 OK、Node 15 套件 363+ 例全绿。
+
+## 10. v733 扩展：今日合计/项目累计/全部项目卡主+子拆分（2026-12-10 追加）
+
+**用户裁决**：「本轮、今日合计、项目累计也拆分展示，并且改总量」。口径=今日/项目/全部项目老语义本已含子（不二次叠加），统一「主 + 子」标注+构成区+拆分弹层+chip 含子徽标，**总量数字守恒不变**。
+
+**后端**：增量逐会话子桶 `ap_sess_sub_agg`（16 槽）/`ap_sess_sub_groups`（与 ap_sess_* 同扫描零额外查询；懒态遇子行主动 AttributeError 弃态重建）；`_scope_agent_usage_scope`（today=当日有界直查+水位缓存；project/all_projects=增量子桶 Σ成员，主分区=总量−子量，与 ap_sess_agg 同口径含 compact）；快照三处挂载（today.agentUsage.scope、recent 行 project.agentUsage.scope、all_projects.agentUsage.scope）。均值/轮数/会话数/项目桶列表/工具数保持基座语义（v301 今日均值主轮过滤等不动）。
+
+**降级路径（issue816 不变量修复）**：issue816 用 `_incr_get→None` 构造全量参照，要求增量==全量逐字段相等。新增 `_full_scope_partitions` 全量 SQL 回退（仅内存库/桩/列漂移等降级时走 4 条聚合 SQL；生产增量路径零新增查询），all_projects attach 在增量不可用时同样产出。同步修两真 bug：①子桶 `[0]*16` 初始化使 `sub[14] is None` 恒假→children.started 恒 0，改 `[0]*14+[None,None]`（统一冷建+_apply_all_projects 两处）；②`_incr_scope_sub_totals` 组行每会话一行导致 sub_map 同 (model,provider) 键跨会话覆盖（多子会话同模型丢行、主分区多减），改跨会话合并，started/ended 由求和改 min/max。
+
+**UI（07）**：`statUaView` 增 scopeKind（today/project/all_projects 读基座 agentUsage.scope）；今日卡三态标签+构成区+拆分弹层+chip 含子徽标；项目卡 buildProjectTipHTML 双 Tab（当前项目/全部项目）combined 核心+构成区+注记，活动摘要与排行同源，项目桶占比分母=combined；缺块回退旧口径（无标注无构成区）。
+
+**测试**：test_scope_agent_usage 7 例（今日守恒与互斥/窗口外隔离/全部项目增量分区/项目成员过滤/增量子桶直查/会话块不受影响/**全量回退==增量+同模型两子会话合并+min/max**）；G13 今日卡/项目卡两例；ZCODE_TODAY_KEYS 与 zc_only 差异集登记 agentUsage；a01 费用改守恒断言（价表刷新无关）。修复链：懒态 None 初始化（watermark 44 OK）、issue816 两红（44 OK）、unified 10 OK。
+
+**门禁**：`--gate --run-timeout 0` **GATE PASS** run-id=20261210T165717-2e2d3bfd（node 7896 失败 0 + python 3854 失败 0；首轮 fastfetch S-m3 一条负载敏感红，单跑 134/134 绿，--rerun-failed 复跑全绿）。合并后 main（34e2b8a6）定向五套件+Node 33 例全绿；主树 QUICK 仅 CV-65×3 指向另一会话未跟踪归档目录（pre-existing，见 v732 记录）。
+
+**截图（QA 宿主复刻页+真实 overlay.js+合成帧，真实 CDP 鼠标事件）**：evidence/ua32/shots-v733/ 11 张——今日卡深/浅、今日拆分弹层、项目卡深/浅、项目拆分弹层、全部项目 Tab 卡+拆分弹层、状态条全景（今日 chip 含子徽标、会话 chip 已计入）。装置 capture-shots-v733.cjs。验收点逐项目视通过：「Token 总用量（主 + 子）」标注、主/子双色构成轨与百分比、主子代理拆分明细弹层（Token/输入/输出/请求/估价）、活动摘要子代理数、chip 徽标、全部项目桶占比分母=combined。
+
+**真机后端实证**：运行目录 zusage.py 已部署（备份 .pre-ua32-scope-v733-20261210-170416），常驻 serve 17:04 更替（PID 30163）；真实 db.sqlite 只读探针：今日 main 1,135,303,709 + children 75,730,120 = combined 1,211,033,829（21 个子会话，892 子请求，守恒 True）。
+
+**部署四态（如实）**：①仓库/双插件副本已同步（merge commit 34e2b8a6；06 注释冲突取本线、overlay/ui-lab 产物重建）；②运行目录 zusage.py 已部署+热重载实证；③运行目录 overlay.js **未部署**——被 v44 HUD 线未提交集成构建占用（VERSION 标记同名 v733 但无 ua32 内容），按统一部署纪律不顶替、不造新集成件，待 v44 落库后统一部署对齐；④无冷文件改动（inject-main/main-supervisor 零改动，无需完全重启）。真机窗口 UI 截图因③未做，以复刻页真实渲染截图验收。
