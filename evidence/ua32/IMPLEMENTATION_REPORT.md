@@ -147,5 +147,5 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 
 ## 17. 收口终态（2026-12-10 18:53）
 
-- **GATE PASS**：run-id=20261210T185348-294fa4f7（node 7906 失败 0 + python 3861 失败 0；首轮 extension-phase1 一条负载敏感红，单跑 21/21 绿，--rerun-failed 复跑全绿）。候选 raxbox/ua32-full-chain=ce6f6f0d，报告 evidence/ua32/gate-report.json。
+- **GATE PASS**：run-id=20261210T190110-70aebad7（node 7913 失败 0 + python 3861 失败 0）。候选 raxbox/ua32-full-chain=a32e6768（合并 fork/main #867 v744 + VERSION v745），R7 合并复审通过，报告 evidence/ua32/gate-report.json。
 - 审查链 R1~R6 全部收敛：R5 无新增 BLOCKER/MAJOR；R6 rev 身份修复通过（MINOR 观察：serve 端降级信号滞后到下次数据变化，数值本身不误导，在案）。
