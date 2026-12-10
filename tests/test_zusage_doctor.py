@@ -431,6 +431,19 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("卸载待收尾，属预期", line)
         self.assertNotIn("已豁免自动安装", line)
 
+    def test_staged_removal_row_names_who_finishes_it(self):
+        # issue #860：卸载待收尾时收尾监控在不在，决定用户下一步是「退出即可」还是「补拉／重跑」——
+        # 与安装待收尾那一行同口径，没人收尾时不能还说「让收尾监控完成卸载」。
+        self.stage("remove")   # 夹具里实例锁空闲：没有收尾监控
+        report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "待替换包", "卸载在等客户端退出（收尾监控没在运行）")
+        self.assertRegex(self.actions(report)[0], r"^1\. 卸载已排定，但现在没有收尾监控")
+        with mock.patch.object(PLUGIN_ASAR, "monitor_instance_lock",
+                               side_effect=lambda: contextlib.nullcontext(False)):
+            report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "待替换包", "收尾监控在运行")
+        self.assertRegex(self.actions(report)[0], r"^1\. 完全退出 ZCode（从托盘退出，只关窗口不算）让收尾监控完成卸载")
+
     def test_disabled_plugin_and_missing_record_are_fatal(self):
         self.config.write_text(json.dumps({"plugins": {"enabledPlugins": {ID: False}}}), encoding="utf-8")
         report, _ = self.run_doctor()

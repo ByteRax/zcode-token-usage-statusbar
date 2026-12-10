@@ -1163,6 +1163,141 @@ class PlanDeployTests(unittest.TestCase):
         self.assertIn(self.pi.INJECT_LINE.encode(), self.pi.entry_bytes_of(self.target))
 
 
+class PlanRemoveTests(unittest.TestCase):
+    """并入钩子 renderer_bridge.plan_remove：loader 卸载与剥桥落进同一份（待替换）包
+    （issue #860——收尾监控完成的卸载与当场成功的结果一致）；桥在任何不利情形下都只是不并入。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='bridge-remove-plan-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.target = self.root / 'app.asar'
+        archive(self.target)
+        self.pin = patch.object(bridge, 'HOST_TARGETS', [synthetic_target(bridge.NEWEST, MINI)])
+        self.pin.start()
+        self.addCleanup(self.pin.stop)
+        spec = importlib.util.spec_from_file_location(
+            'plan_remove_patch_install', Path(__file__).resolve().parents[1] / 'patch_install.py')
+        self.pi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.pi)
+        runtime = self.root / 'runtime'
+        runtime.mkdir()
+        (runtime / 'inject-main.cjs').write_text('// fixture', encoding='utf-8')
+        self.pi.set_target(self.target)
+        self.pi.set_runtime(runtime)
+        self.pi._LANG = 'en'
+        environment = patch.dict(os.environ, {'ZUSAGE_NO_MONITOR': '1', 'ZUSAGE_MONITOR_QUIET': ''})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for target, kwargs in (('client_running', {'return_value': False}),
+                               ('syntax_check', {'return_value': True}),
+                               ('launch_monitor', {'return_value': None})):
+            patched = patch.object(self.pi, target, **kwargs)
+            patched.start()
+            self.addCleanup(patched.stop)
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+
+    def install_with_loader_and_bridge(self):
+        """「已装好」的归档：带注入行的主入口（指向夹具运行目录）+ 已打上的桥。"""
+        archive(self.target, extra={'/out/main/index.js':
+                                    b"console.log('official v1');\n" + self.pi.INJECT_LINE.encode()})
+        self.assertEqual(bridge.ensure_deployed(self.target)['status'], 'patched')
+        self.assertIn(bridge.MARKER, read(self.target))
+
+    def remove_with_plan(self):
+        return self.pi.remove(extra_modify=lambda: bridge.plan_remove(self.target))
+
+    def test_deployed_bridge_is_planned_without_touching_the_archive(self):
+        self.install_with_loader_and_bridge()
+        before, mtime = self.target.read_bytes(), self.target.stat().st_mtime_ns
+        planned = bridge.plan_remove(self.target)
+        self.assertEqual(sorted(planned), ['modify', 'source'])
+        self.assertEqual(planned['source'], asar.source_fingerprint(self.target))
+        self.assertEqual(list(planned['modify']), [bridge.ASSET])
+        self.assertEqual(planned['modify'][bridge.ASSET], MINI, '剥桥后还原成打桥前的模块')
+        self.assertEqual((self.target.read_bytes(), self.target.stat().st_mtime_ns), (before, mtime),
+                         'plan_remove 只读')
+
+    def test_absent_bridge_is_not_planned(self):
+        self.install_with_loader_and_bridge()
+        self.assertEqual(bridge.remove_deployed(self.target)['status'], 'removed')
+        self.assertIsNone(bridge.plan_remove(self.target))
+
+    def test_unknown_host_layout_and_unreadable_archive_are_not_planned(self):
+        archive(self.target, version='9.9.9', module=b'console.log("no renderer shape here");')
+        self.assertIsNone(bridge.plan_remove(self.target))
+        self.assertIsNone(bridge.plan_remove(self.root / 'missing.asar'))
+
+    def test_loader_removal_and_bridge_strip_land_in_one_repack(self):
+        self.install_with_loader_and_bridge()
+        with patch.object(self.pi, 'repack', wraps=self.pi.repack) as repack:
+            self.assertTrue(self.remove_with_plan())
+        self.assertEqual(repack.call_count, 1, 'loader 与桥只重打包一次')
+        self.assertIs(self.pi.injected_state(), False)
+        self.assertNotIn(bridge.MARKER, read(self.target))
+        self.assertEqual(read(self.target), MINI)
+        self.assertEqual(read(self.target, '/other.txt'), b'third party bytes\0\xff', '第三方资产原样保留')
+        self.assertEqual(bridge.remove_deployed(self.target)['status'], 'absent', '卸载链事后的独立剥离成了空操作')
+
+    def test_merged_package_survives_a_pending_removal(self):
+        # issue #860 的场景：客户端运行中卸载 → 待收尾包里已经没有桥 → 监控收尾后桥也没了
+        self.install_with_loader_and_bridge()
+        real_replace = os.replace
+
+        def locked(src, dst):
+            if Path(dst) == self.target:
+                raise PermissionError(13, 'The process cannot access the file')
+            return real_replace(src, dst)
+        with patch.object(self.pi, 'client_running', return_value=True), \
+                patch.object(self.pi.os, 'replace', side_effect=locked), \
+                patch.object(self.pi, 'repack', wraps=self.pi.repack) as repack:
+            self.assertFalse(self.remove_with_plan())
+            self.assertEqual(self.pi.pending_tmp('remove')['operation'], 'remove')
+            self.assertNotIn(bridge.MARKER, read(self.pi.TMP), '待收尾包里没有桥')
+            self.assertNotIn(self.pi.INJECT_LINE.encode(), self.pi.entry_bytes_of(self.pi.TMP))
+        # 客户端退出后收尾（client_running 回到夹具默认的 False）：监控所在的另一进程完整验包
+        with patch.object(self.pi, 'repack', wraps=self.pi.repack) as repack:
+            self.assertTrue(self.pi.finalize_tmp(operation='remove'))
+        self.assertEqual(repack.call_count, 0, '排定与收尾之间没有第二次重打包')
+        self.assertIs(self.pi.injected_state(), False)
+        self.assertNotIn(bridge.MARKER, read(self.target))
+
+    def test_stale_plan_is_not_merged_and_the_bridge_outlives_the_loader(self):
+        # 计划之后归档变了（身份戳不符）：不并入，只剥 loader；桥留给卸载链事后的独立剥离，绝不写坏归档
+        self.install_with_loader_and_bridge()
+        planned = bridge.plan_remove(self.target)
+        current = self.target.stat()
+        os.utime(self.target, ns=(current.st_atime_ns, current.st_mtime_ns + 2_000_000_000))
+        self.assertTrue(self.pi.remove(extra_modify=lambda: planned))
+        self.assertIs(self.pi.injected_state(), False)
+        self.assertIn(bridge.MARKER, read(self.target))
+        self.assertEqual(bridge.remove_deployed(self.target)['status'], 'removed')
+
+    def test_without_the_hook_the_bridge_outlives_a_staged_removal(self):
+        # 对照：卸载器不接钩子（独立链／旧调用形状）时待收尾包只剥 loader——这正是 #860 里
+        # 监控收尾的卸载会留桥的原因，插件链由 overlay_install._remove_overlay 接上钩子。
+        self.install_with_loader_and_bridge()
+        with patch.object(self.pi, 'client_running', return_value=True), \
+                self.locked_target():
+            self.assertFalse(self.pi.remove())
+            self.assertIn(bridge.MARKER, read(self.pi.TMP))
+        self.assertTrue(self.pi.finalize_tmp(operation='remove'))
+        self.assertIs(self.pi.injected_state(), False)
+        self.assertIn(bridge.MARKER, read(self.target))
+
+    def locked_target(self):
+        """客户端占用：只拒绝落到目标 asar 的替换，其余 os.replace 照常。"""
+        real_replace = os.replace
+
+        def locked(src, dst):
+            if Path(dst) == self.target:
+                raise PermissionError(13, 'The process cannot access the file')
+            return real_replace(src, dst)
+        return patch.object(self.pi.os, 'replace', side_effect=locked)
+
+
 class BridgeApplicableTests(unittest.TestCase):
     """只读预判 renderer_bridge.bridge_applicable：
     与安装链打桥同一套判定，不算整包摘要、不写盘、不取锁。"""
