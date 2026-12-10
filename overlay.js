@@ -27213,8 +27213,9 @@ function pc4CreateEnvFx(opts) {
 var ZU_PET_ENV_ATTR = "Weather data by Open-Meteo.com";   // CC BY 4.0 署名（常驻链接文字；无常量时的兜底）
 
 /* 预览轮播（PC4 Beta）：七类天气，与正式层同一套绘制（05-pet-env-fx 共享函数）。
- * v729 起昼夜像素摆件回归独立 DOM 道具链（真实摆件本身就是预览，点击可换款、拖拽可挪位），
- * 不再进本轮播。自管 rAF（零定时器纪律），不占 PC4_ENV_FX_SLOT；替身环境（无 canvas 上下文）全链守卫空转。 */
+ * v744 与 main D 候选合流：首场景「昼夜摆件」展示 env-fx 四相天空（dayNight 驱动）；
+ * 前景十一款道具为 05-pixel-mascot 独立 DOM 链（真实摆件本身即预览）。自管 rAF（零定时器纪律），
+ * 不占 PC4_ENV_FX_SLOT；替身环境（无 canvas 上下文）全链守卫空转。 */
 var ZU_PE4_PREV_DEMOS = [
   { id: "daynight", zh: "昼夜摆件", en: "Day/night prop" },
   { id: "rain", zh: "雨", en: "Rain" },
@@ -33665,7 +33666,7 @@ var zuPetCompanion = (function () {
     }
     rec.targetLeft = targetLeft; rec.targetRight = targetRight;
     if (liftChanged && rec.habSyncGround) rec.habSyncGround();   // v571 摆件随新地面落位（数据就绪后）
-    if (rec.habWrap && rec === zuMascotStages.get(rec.host)) habGeomInvalidateFor(rec);   // v745（P1-04）：舞台几何变化失效摆件几何缓存
+    if (rec.habWrap) habGeomInvalidateFor(rec);   // v748（MINOR-6）：free 舞台同样失效（habGeomInvalidateFor 自带判空）
     /* v705 dock 重映射只认结构性变化（可见胶囊增减 / 行左缘移动 >8px / 新舞台首见自举），且除首见外
      * 单只演员位移 >24px 不搬：ZCode 4.2 会话胶囊宽度随内容抖动（处理中/文件变更计数）、胶囊还会短瞬
      * 消失重现（活体 11 秒采样 0↔161px 闪变实证），旧门（右缘 >8px ＋ dockLeft 复位后首见无条件重映射）
@@ -35094,7 +35095,13 @@ var zuPetCompanion = (function () {
           try { var rI = inputEl.getBoundingClientRect(); irC = rI && rI.height ? { left: rI.left, right: rI.right, top: rI.top, bottom: rI.bottom, height: rI.height } : null; } catch (eI2) { }
         }
         var originX = null, originY = null;
-        if (cr) { originX = cr.left + (wrap.offsetLeft || 0); originY = cr.top + (wrap.offsetTop || 0); }
+        if (cr) {
+          /* P0 修复（复审三）：offsetParent=stage（wrap 的 absolute 祖先）——origin 须经
+           * stage 偏移换算到视口（stage left:14px/bottom:100%+lift），漏加本层=dock 模式
+           * 水平错 ~14px、垂直错 ~56px+lift（CDP 实测 (−14,+56) 误差）。 */
+          originX = cr.left + (stage.offsetLeft || 0) + (wrap.offsetLeft || 0);
+          originY = cr.top + (stage.offsetTop || 0) + (wrap.offsetTop || 0);
+        }
         habGeom.hostRect = cr ? { left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom, width: cr.width } : null;
         habGeom.inputRect = irC;
         habGeom.inputTop = irC ? irC.top : null;
@@ -35163,9 +35170,15 @@ var zuPetCompanion = (function () {
           habOff.x = habSpring.x; habOff.y = habSpring.y;
           wrap.style.transform = "translate(" + Math.round(habSpring.x) + "px," + habSpring.y + "px)";
           habSpringStop(); habSpring = null;
-          if (habDrop.impactVy) habSquashStart(habDrop.impactVy, preset);   // v746（P2-2）：无峰值冲击（轻落地）不伪造冲击速度——尊重软阈语义
-          habDrop = null; rec.habDrop = null;
-          habPhase = ZU_HAB_PHASE.SQUASHING; rec.habPhase = habPhase;
+          if (habDrop.impactVy) {
+            habSquashStart(habDrop.impactVy, preset);   // 有峰值冲击才进 SQUASHING（done 由 sq 收尾发射）
+            habDrop = null; rec.habDrop = null;
+            habPhase = ZU_HAB_PHASE.SQUASHING; rec.habPhase = habPhase;
+          } else {
+            /* 轻落地无 squash 动画——置 SQUASHING 将永等不到 done（相卡死），直接回 IDLE。 */
+            habDrop = null; rec.habDrop = null;
+            habPhase = ZU_HAB_PHASE.IDLE; rec.habPhase = habPhase;
+          }
           if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
           if (typeof persist === "function") try { persist(); } catch (eP3) { }
           return;
@@ -35242,6 +35255,7 @@ var zuPetCompanion = (function () {
     };
     var habMove = function (ev) {
       if (!dragSt) return;
+      if (ev.pointerId != null && dragSt.pid != null && ev.pointerId !== dragSt.pid) return;   // v748（MINOR-5）：异指针 move 不驱动手势
       var dx = ev.clientX - dragSt.x, dy = ev.clientY - dragSt.y;
       if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
       if (!dragSt.moved) {
@@ -35290,6 +35304,7 @@ var zuPetCompanion = (function () {
       wrap.removeEventListener("pointermove", habMove);
       wrap.removeEventListener("pointerup", habUp);
       wrap.removeEventListener("pointercancel", habCancel);
+      wrap.removeEventListener("lostpointercapture", habCancel);   // P1 修复：up 后隐式释放必发 lostpointercapture，不摘则假 up 走轻点分支误触换款
       window.removeEventListener("blur", habWinBlur);
       var wasMoved = !!dragSt.moved;
       var pid = dragSt.pid;
@@ -35310,12 +35325,14 @@ var zuPetCompanion = (function () {
     var habFinish = function (ev, cancelled) {
       var r = habFinishGesture(cancelled ? "cancel" : "up", ev && ev.pointerId);   // v745：reason 与活动 pointerId 按签名传入
       if (r === true) return;   // 弹簧落体态：后续动画由 habSpringTick 驱动
+      if (r === false) return;   // P1 修复：迟到事件（无活动手势）——不得落入轻点分支误触换款
       /* v745：r 为 habFinishGesture 返回（{moved,pid,cancelled}）——dragSt 已在内部清空，
        * 落体态返回 true 由 habSpringTick 接管；此处只处理直跟（物理 off/无弹簧）路径。 */
       if (r === null) return;   // v746（P2-1）：异指针拒绝——不得落入轻点分支误触换款
       var wasMoved = !!(r && r.moved);
       var wasCancelled = !!(r && r.cancelled);
       if (wasMoved && !wasCancelled && !habSpring) {
+        habPhase = ZU_HAB_PHASE.IDLE; rec.habPhase = habPhase;   // v746（第三轮 P2-2）：直跟落位后观测相回 IDLE
         habOff.y = habGroundY();
         if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
         if (typeof persist === "function") try { persist(); } catch (e) { }

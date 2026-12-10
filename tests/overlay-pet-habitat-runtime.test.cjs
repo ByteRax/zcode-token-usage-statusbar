@@ -239,6 +239,16 @@ function createOrnamentHarness(opts = {}) {
   const rec = [...h.ctx.zuMascotStages.values()][0];
   h.ctx.zuMascotRenderStage(rec);
   const wrap = rec.habWrap;
+  // v748 复审：补几何接口——habGeomRefresh 的 offsetLeft/getBoundingClientRect 依赖（否则换算零覆盖）
+  wrap.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128, width: 28, height: 28 });
+  wrap.offsetLeft = 172; wrap.offsetTop = 0;
+  if (rec.stage) {
+    rec.stage.getBoundingClientRect = rec.stage.getBoundingClientRect || (() => ({ left: 86, top: 100, right: 1186, bottom: 244, width: 1100, height: 144 }));
+    rec.stage.offsetLeft = 14; rec.stage.offsetTop = -56;
+  }
+  if (rec.stage && rec.stage.parentElement) {
+    rec.stage.parentElement.getBoundingClientRect = rec.stage.parentElement.getBoundingClientRect || (() => ({ left: 86, top: 100, right: 1186, bottom: 244, width: 1100, height: 144 }));
+  }
   const habDown = wrap._listeners.find((e) => e.type === 'pointerdown').fn;
   // v745：pointermove/up/cancel 在 habDown 时才挂（idle 态零监听纪律）——down 后动态取
   const grab = () => ({
