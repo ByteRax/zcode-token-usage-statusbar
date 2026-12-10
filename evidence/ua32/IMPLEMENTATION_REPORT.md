@@ -99,3 +99,15 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 **真机后端实证**：运行目录 zusage.py 已部署（备份 .pre-ua32-scope-v733-20261210-170416），常驻 serve 17:04 更替（PID 30163）；真实 db.sqlite 只读探针：今日 main 1,135,303,709 + children 75,730,120 = combined 1,211,033,829（21 个子会话，892 子请求，守恒 True）。
 
 **部署四态（如实）**：①仓库/双插件副本已同步（merge commit 34e2b8a6；06 注释冲突取本线、overlay/ui-lab 产物重建）；②运行目录 zusage.py 已部署+热重载实证；③运行目录 overlay.js **未部署**——被 v44 HUD 线未提交集成构建占用（VERSION 标记同名 v733 但无 ua32 内容），按统一部署纪律不顶替、不造新集成件，待 v44 落库后统一部署对齐；④无冷文件改动（inject-main/main-supervisor 零改动，无需完全重启）。真机窗口 UI 截图因③未做，以复刻页真实渲染截图验收。
+
+## 11. 集成构建热重载与真机回修（2026-12-10 17:3x，用户令「热重载」选集成方式）
+
+**集成构成**（tag `local/integ-20261210-ua33-v44` = beff0970，worktree `~/.zcode/worktrees/main/ua33-integ-v44`）：main UA3.2（v732+v733+wrapper 修复 f29dc049）⊕ P1-P3 恢复（先 revert main 的回删 023ef7d5，否则 merge 把回删当本侧意图、v44 依赖的 perf 辅助函数被静默删除）⊕ V4.4 Turn Lens 已提交 fe9a00e7＋其 worktree 未提交全部改动（src/overlay、tests、domain-performance、zusage perf 段）。冲突仅 06 VERSION（并集注释）与 tps-chip 测试；zusage 由 ort 自动合并＋未提交补丁干净套用。运行目录 domain-performance.cjs 未动（v44 线自己部署的代际保留）。
+
+**验证**：Python 五套件 182 例全绿（scope 7/issue816 44/unified 10/perf_query 63/perf_ops 58）；Node 75＋HUD 真实浏览器 11 全绿；overlay 92 模块构建、node --check 通过。
+
+**真机热重载证据**：gen 18→19（同一 renderer 未导航）；win chip「已计入」＋今日 chip「含子」徽标 visible=true；python serve 17:30（PID 5266）与 17:33（PID 8587）两次随部署更替；运行目录 overlay.js/zusage.py 字节==tag 构建（备份 .pre-ua33-integ-v44-20261210-173048、.pre-ua33-wrapper-*）。
+
+**真机抓出并回修的真 bug（f29dc049）**：v733 三处 attach 裸挂分区，消费端读 `agentUsage.scope`——真机今日/项目卡恒 legacy。复刻页夹具按 G13 手工带包装所以截图没暴露（假绿族「夹具形状对齐前端期望而非生产挂载」）。修复=三处补 {v,scope} 包装＋快照级形状回归钉（scope 套件 8/8）。
+
+**未验（如实）**：真机 HUD 展开态未操作运行中窗口验证（只读取证约束）；HUD 由 11 例真实浏览器测试＋构建字节佐证保留。v44 落库后运行目录仍需统一部署对齐 main。
