@@ -166,3 +166,35 @@
 ### 10.6 继续有效声明
 
 §1 数据口径（真实 0/缺失严格区分、禁止 COALESCE/`||0`）与**费用 fail-closed**（T21）、§5 图表契约（两档显式优先级、失效指纹、Canvas 绘制、Escape 链；stat-model-chart-migration.md 数据契约不得放松）、§6 Metric Registry（REUSE/EXTEND/CONDITIONAL/HOLD 及 A3/A4 口径）、§7 性能安全预算（首开零图表查询 T22、有界通道、缓存键）、§8 HOLD 审计**全部继续有效**，本节条款不得放松其任何门禁。
+
+## 11. Usage Inspector 3.2 增量修订（v732，Issue #862 主+子代理统一用量，显式 supersede）
+
+依据 RaxBox-862 工作包（GOAL.md 数据契约 + DESIGN_SPEC.md + ACCEPTANCE.md）。本节只改「本轮/会话累计」两卡与同 scope 消费链的统计范围；§1 口径不变量、§4 尺寸响应式、§5 图表契约、§10 各条**继续生效**，冲突处以本节为准。
+
+### 11.1 统一范围与零配置（supersedes §2 中本轮/会话行的数据范围）
+
+- **最终产品裁决**：本轮、会话累计固定采用「主 + 已确认子代理」口径（Combined = unique(M ∪ C)），零配置——不新增合并开关、设置项、口径偏好、第六 KPI 或额外统计 Chip。主/子拆分（构成区、拆分弹层）是观察维度，不是口径切换。
+- 单一事实来源：Python 快照每会话新增版本化 `agentUsage` 块（`{v, session:{status,childrenCount,main,children,combined}, turn:{status,anchor,main,children,combined,unconfirmed?,coverage}}`）；渲染端不得自行拼接 `sess.total + sub.total`。会话合并零新增 SQL（M=既有 session_usage 集合、C=既有 sub 汇总契约，两分区按 session_id 天然互斥）；`combined` 由同一 reducer 产生，avg 一律 Σ分子÷Σ分母复算（可加中间量 `_rated_output/_gen_ms/_dur_*/_ttft_*/_model_gen/_prov_set` 随块下发）。
+- **轮次归属权威链**：父会话 Agent part 的 `metadata.childSessionId`（旧宿主回退 `state.output` 的 agentId 回执→`sess_subagent_<agentId>` 既有硬关联）→ `part.callID = tool_usage.tool_call_id`（UNIQUE）→ `tool_usage.turn_id`。禁用时间最近邻/任务名/prompt 相似度。同一子会话映射多个父轮次=复用冲突：只作各候选轮的 `unconfirmed` 候选（可证明与本轮相关才给量）；无任何 part 证据→`partial(reason=evidence)`；`tool_usage` 缺列→`unavailable(reason=schema)`（会话合并不受影响，仍 complete）。
+- 今日/项目/全部项目、上下文、速度槽、额度、宠物等非目标能力零改动（其总量本已含子代理，不二次叠加）。
+- 快照缺块（轻量行/旧宿主/WorkBuddy/远端）＝legacy：回退旧主统计；仅在能证明存在未计入子代理用量（`sub.total>0`）时标「仅主 · 不完整」，不把旧桥当无子（A04）。
+
+### 11.2 卡片增量（supersedes §3.2/§10.2/§10.3 的部分条款）
+
+- 核心摘要仍为五指标；总用量标签三态：「Token 总用量（主 + 子）」/「（已确认）」（partial）/「Token 用量（仅主，未完整统计）」（unavailable 与 legacy-with-sub）；无子且 complete 恢复原「Token 总用量」标签、零附加空间（§10.2 「不新增第 6 个核心 KPI」继续）。
+- 核心摘要与活动摘要之间新增唯一**主子构成区**（有已确认子用量才渲染）：3px 分段轨（主蓝灰 `ZU_TOKENS.agent.main`、子紫 `.child`，深 #93A5BA/#A99BF0、浅 #71869E/#7864C4，纯常量表同 cache 族）+ 一行低强调图例（真实百分比；<1% 规则沿用；>0 侧视觉最小宽 2% 与真实比例明确区分，title 恒给精确值）+「拆分明细 ›」锚点弹层。弹层复用 v711 范围说明机制（pointerdown 提交 + click 幂等吞、Esc 先收子层并归还焦点、键盘可达、零监听新增）；会话弹层带「查看子代理面板」（经 `.zu-sub` 既有入口触发，一次激活一次提交）；本轮弹层不带（避免误导为全会话范围）。弹层明细行：Token/输入/输出/请求/估价（估价行随 `state.cost` 与分区计价门控；combined 缺价不回落主费用）。
+- 状态条 chip：本轮/会话次级槽尾部追加归属徽标（含子/已计入/部分/仅主；`.zu-ua-tag` 低强调胶囊，warn 变体用于部分/仅主）；`.zu-narrow` 既有次级槽隐藏规则整体收起，不新增宽度设置。
+- 活动摘要：combined 口径下追加「N 个子代理」（本轮=该轮已确认子会话数、会话=childrenCount）；会话卡右侧低强调「当前 N 个运行中」（sub.list active 计数；本轮卡不显示）；工具/重试/错误在 combined 口径下标「（仅主）」。
+- 扩展区：「累计请求耗时」消费 combined duration_ms（title 既有并行≠墙钟说明沿用）；工具/重试/错误瓦片标「（仅主）」；其余瓦片照旧。
+- 部分归属注记（warn token 低强调单行，仅真实异常出现）：partial→「部分归属 · 仅计入已确认子代理用量」（+unconfirmed 可证明候选量）；reason=evidence→「部分子代理请求归属未确认 · 已确认部分已计入」；unavailable/schema→「子代理归属数据不可用 · 当前数值仅含主代理，不能视为完整合计」；legacy→「当前仅主代理口径，子代理用量未计入（旧版数据）」。
+- 独立子代理面板（非本规格四卡，配套改动）：footer 由固定「独立统计」改为按真实归集状态三态动态文案；complete 且有任务→「子代理用量已计入会话累计；此处为拆分明细，不重复相加。」+「查看会话累计 ›」入口（showTipFor 真实打开链）；partial→「已确认的…部分归属待确认」；unavailable/缺块→「统一统计暂不可用…」；空态照旧。
+
+### 11.3 同口径消费链（详情/图表/导出）
+
+- 详情中心与图表的 session/turn 范围请求携带内部标记 `ua:true`（能力标记，不是用户开关；CJS/Python 白名单逐键校验）。统一范围 = session 自身全部来源 ∪ 确认子（`query_source in ('subagent','workflow_child')`）；turn 用 §11.1 权威链的确认子集合；响应 `meta.ua:true` + `coverage`（turn=确认子 token 占比）；游标指纹含 ua，双口径游标互拒（cursor_stale）。query_source 谓词加一元 `+` 抑制索引资格，统一范围恒由 session_id 索引驱动（EXPLAIN 断言钉住）。
+- 图表分析新增「代理归属」拆分（`agentUa`）：仅 `meta.ua===true` 且分组带 ua 字段时可选；分组键 row.ua（0=本会话行、1=子会话行、2=混合、缺字段=unknown 不冒充主）；主/子用归属专属色（不从模型色反推）；归属不是请求筛选键，不下钻。默认仍为模型拆分（§10.5 继续）。
+- 详情弹框 scope 行按 `meta.ua` 如实标注「范围：主代理 + 已确认子代理」/「范围：仅主代理（统一统计未生效，完全重启后重试）」（warn 变体），不把 combined 卡与 main-only 明细混展；导出 meta 增 `attribution`（main+confirmed-subagents / main-only）。
+
+### 11.4 验收映射（并入 §9）
+
+- tests/test_unified_agent_usage.py（10 例）、tests/test_usage_detail_unified.py（20 例）、tests/overlay-usage-inspector-32.test.cjs（16 例 G 矩阵）为本节直接守护；既有 G0/G1 套件按合法契约变更更新断言（buildRequest 带 ua、agentUa 入拆分白名单），不降低断言。覆盖 A01–A24 核心行的执行记录见交付报告；真机趋势归属截图与未测平台按 NOT_RUN 如实标注（不冒充通过）。
