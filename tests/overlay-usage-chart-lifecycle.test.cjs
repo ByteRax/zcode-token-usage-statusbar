@@ -874,6 +874,39 @@ test('v737 悬停浮层期间指纹变化不自动重查；手动刷新与离开
   assert.equal(requests.length, 3, '离开悬停后指纹变化恢复自动补查');
 });
 
+test('v738 图表请求 session/turn 带 ua:true，project 不带（统一范围接线）', () => {
+  const a = fixture('session');
+  a.ctx.statChartMount();
+  assert.equal(a.requests[0].payload.ua, true, 'session 图表请求带统一范围标记');
+  const b = fixture('project');
+  b.ctx.statChartMount();
+  assert.equal(b.requests[0].payload.ua, undefined, 'project 为设计 legacy 不带 ua');
+});
+
+test('v738 悬停中手动刷新不被计时器吞掉；自动补查被抑制后清脏态', () => {
+  const { ctx, host, requests, timers } = fixture('session');
+  ctx.statDetailData.session.chartStamp = 'a'; ctx.statChartMount(); reply(requests[0], 'local:session:s1');
+  ctx.tip.matches = sel => sel === ':hover';
+  ctx.statChartState.lastStarted = Date.now();
+  const refreshBtn = { disabled: false };
+  ctx.statChartActivate({ type: 'click', target: { closest(sel) { return sel === 'button[data-zu-chart-refresh]' ? refreshBtn : null; } },
+    preventDefault() {}, stopPropagation() {} });
+  assert.equal(ctx.statChartState.manualRefresh, true, '手动意图已记账');
+  timers[timers.length - 1].fn();
+  assert.equal(requests.length, 2, '悬停中手动刷新照样发出');
+  reply(requests[1], 'local:session:s1', 2);
+  ctx.tip.matches = () => false;
+  ctx.statDetailData.session.chartStamp = 'b';
+  ctx.statChartState.lastStarted = Date.now();
+  ctx.statChartMount();
+  const auto = timers[timers.length - 1];
+  ctx.tip.matches = sel => sel === ':hover';
+  auto.fn();
+  assert.equal(requests.length, 2, '悬停中自动补查被抑制');
+  assert.equal(ctx.statChartState.dirty, false, '抑制后不留 dirty');
+  assert.equal(ctx.statChartState.stale, false, '抑制后不留 stale（不冒充正在更新）');
+});
+
 test('选区存在时项目身份变化优先清除旧范围', () => {
   const { ctx, host, requests } = fixture('project');
   ctx.statChartMount(); reply(requests[0], 'local:project:/project');

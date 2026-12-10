@@ -349,7 +349,6 @@ const GOLD_FORMS = {
     'var(--color-warning,#d97706)',
     'var(--color-warning,#e5b94e)',
     'var(--color-warning,#e0ae76)',   // 联系与支持弹窗（06 v652）：打赏卡图标强调色 = 主题暖金（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
-    'var(--color-warning,#a86918)',   // 3.2 状态条归属徽标浅色变体（Issue #862，06 v729）：部分/仅主标签 = 警示色浅色回退（深色用 #d3a84c 已在册）
   ],
 };
 

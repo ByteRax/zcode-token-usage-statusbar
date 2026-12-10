@@ -1907,10 +1907,11 @@ class _IncrState:
                                            for value in agg]
                                       for sid, agg in self.ap_sess_agg.items()}
             if self.ap_sess_sub_agg is not None:
-                shadow.ap_sess_sub_agg = {sid: sub[:] for sid, sub in self.ap_sess_sub_agg.items()}
+                # 与主分组同款：浅拷外层，只有脏会话在 dirty_sids 循环里深拷（原先每批
+                # delta 全量深拷＋脏会话再拷一遍，成本随全历史子代理数增长）
+                shadow.ap_sess_sub_agg = dict(self.ap_sess_sub_agg)
             if self.ap_sess_sub_groups is not None:
-                shadow.ap_sess_sub_groups = {sid: {key: value[:]
-                                                   for key, value in groups.items()}
+                shadow.ap_sess_sub_groups = {sid: dict(groups)
                                              for sid, groups in self.ap_sess_sub_groups.items()}
             dirty_sids = {r[2] for r in delta}
             for dirty_sid in dirty_sids:
@@ -5701,9 +5702,9 @@ def _incr_scope_sub_totals(con, sids=None):
             if sub[i]:
                 sums[i] += sub[i]
         # started/ended 取跨会话 min/max（原先求和既无意义也与全量 SQL 回退不等）
-        if sub[14] and (sums[14] is None or sub[14] < sums[14]):
+        if sub[14] is not None and (sums[14] is None or sub[14] < sums[14]):
             sums[14] = sub[14]
-        if sub[15] and (sums[15] is None or sub[15] > sums[15]):
+        if sub[15] is not None and (sums[15] is None or sub[15] > sums[15]):
             sums[15] = sub[15]
     for sid, groups in (st.ap_sess_sub_groups or {}).items():
         if sset is not None and sid not in sset:
@@ -5740,19 +5741,25 @@ def _full_scope_partitions(con, sids=None):
         "select " + _SUB_SUM_COLS + ", count(distinct session_id) from model_usage"
         " where status='completed' and query_source in " + _SUB_QS + flt,
         params).fetchone()
-    grp_cols = """lower(coalesce(model_id,'')), coalesce(provider_id,''), count(*),
+    grp_cols = """coalesce(model_id,''), coalesce(provider_id,''), count(*),
                   coalesce(sum(computed_total_tokens),0), coalesce(sum(input_tokens),0),
                   coalesce(sum(output_tokens),0), coalesce(sum(cache_read_input_tokens),0),
                   coalesce(sum(cache_creation_input_tokens),0)"""
+    # 分组键在 Python 侧 lower() 并累加（SQLite lower 只折 ASCII；与增量桶逐键相等）
     t_rows_map = {}
-    for r in con.execute(
-            "select " + grp_cols + " from model_usage where status='completed'" + flt
-            + " group by 1, 2", params).fetchall():
-        # 值序=count,tot,inp,out,cr,cw（与增量的 t_rows_map 累加顺序一致）
-        t_rows_map[(r[0], r[1])] = [r[2], r[3], r[4], r[5], r[6], r[7]]
-    sub_rows = [tuple(r) for r in con.execute(
-        "select " + grp_cols + " from model_usage where status='completed'"
-        " and query_source in " + _SUB_QS + flt + " group by 1, 2", params).fetchall()]
+    sub_map = {}
+    for target, where in ((t_rows_map, "status='completed'" + flt),
+                          (sub_map, "status='completed' and query_source in " + _SUB_QS + flt)):
+        for r in con.execute(
+                "select " + grp_cols + " from model_usage where " + where + " group by 1, 2",
+                params).fetchall():
+            key = ((r[0] or "").lower(), r[1])
+            acc = target.setdefault(key, [0, 0, 0, 0, 0, 0])
+            # 值序=count,tot,inp,out,cr,cw（与增量的 t_rows_map 累加顺序一致）
+            for i in range(6):
+                acc[i] += r[2 + i] or 0
+    sub_rows = [(mk, prov, acc[0], acc[1], acc[2], acc[3], acc[4], acc[5])
+                for (mk, prov), acc in sub_map.items()]
     return list(s_row[:16]), sub_rows, s_row[16], list(t_row[:14]), t_rows_map
 
 
@@ -5812,6 +5819,7 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
             sessions_c = c_row[8] or 0
         else:
             sids = None if kind == "all_projects" else sids
+            sset = set(sids) if sids is not None else None
             sub = _incr_scope_sub_totals(con, sids)
             if kind == "all_projects":
                 tot_agg, tot_groups = all_agg, all_groups
@@ -5828,13 +5836,13 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                 t_sums = [0] * 14
                 t_rows_map = {}
                 for sid, agg in tot_agg.items():
-                    if sids is not None and sid not in sids:
+                    if sset is not None and sid not in sset:
                         continue
                     for i in range(14):
                         if agg[1 + i]:
                             t_sums[i] += agg[1 + i]
                 for sid, groups in tot_groups.items():
-                    if sids is not None and sid not in sids:
+                    if sset is not None and sid not in sset:
                         continue
                     for (mk, prov_id), v in groups.items():
                         acc = t_rows_map.setdefault((mk, prov_id), [0, 0, 0, 0, 0, 0])
@@ -5869,7 +5877,7 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                                 if m_rows and _pricing is not None else (None, None))
             c_part = _agent_partition_pub(
                 sums[0], sums[1], sums[2], sums[6], sums[3], sums[4], sums[5],
-                0, 0, 0, sums[9], sums[10], sums[11], sums[12], sums[13],
+                0, 0, 0, sums[10], sums[11], sums[9], sums[12], sums[13],
                 started=sums[14] or 0, ended=sums[15] or 0,
                 cost=c_cost, models=c_models,
                 provider_count=prov_c.get("count") if c_models is not None else None,
@@ -5879,7 +5887,7 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                 t_sums[0] - sums[0], t_sums[1] - sums[1], t_sums[2] - sums[2],
                 t_sums[6] - sums[6], t_sums[3] - sums[3], t_sums[4] - sums[4],
                 t_sums[5] - sums[5], 0, 0, 0,
-                t_sums[9] - sums[9], t_sums[10] - sums[10], t_sums[11] - sums[11],
+                t_sums[10] - sums[10], t_sums[11] - sums[11], t_sums[9] - sums[9],
                 t_sums[12] - sums[12], t_sums[13] - sums[13],
                 started=(base or {}).get("started", 0) or 0,
                 ended=(base or {}).get("last_at", 0) or 0,
@@ -7501,9 +7509,10 @@ def _session_snapshot(con, sid, cfg):
                       coalesce(sum(m.cache_creation_input_tokens),0), max(m.completed_at), s2.time_created,
                       min(m.started_at),
                       coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
-                      (select count(*) from tool_usage tu
-                        where tu.session_id=m.session_id and tu.status='error')
+                      coalesce(te.err,0)
                from model_usage m join session s2 on m.session_id = s2.id
+               left join (select session_id, count(*) as err from tool_usage
+                           where status='error' group by session_id) te on te.session_id=m.session_id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
                group by m.session_id order by max(m.completed_at) desc""",
             (sid,),
@@ -8845,6 +8854,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # 可选增强字段：任何失败按无字段降级，不拖垮整帧（同 provider_fallback 口径）。
         if con is not None:
             proj_cache = {}
+            pj_au_cache = {}
             for row in rec:
                 psid = row.get("sid")
                 if not psid or row.get("remote") or "project" in row:
@@ -8860,19 +8870,23 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                         # 本 except 导致 snapshot 整体失败。
                         proj_cache[psid] = None
                 if proj_cache[psid]:
-                    # 3.2（Issue #862 扩展）：项目主+子分区块（增量子桶 Σ成员，零额外
-                    # 查询；总量不变只喂拆分展示）。失败省键不拖垮整帧。
+                    # 3.2（Issue #862 扩展）：项目主+子分区块。按项目身份缓存（同项目多行
+                    # 只算一次）；轻量行跳过（与 v159 models 粒度一致，不为块把轻行变重）。
                     try:
-                        prow2 = con.execute(
-                            "select project_id, directory from session where id=?", (psid,)).fetchone()
-                        if prow2 and prow2[0]:
-                            pkey2 = _norm_path_key((prow2[1] or "").replace("\\", "/").rstrip("/"))
-                            members2 = _project_members(con, prow2[0], pkey2)["members"]
-                            _pj_au = _scope_agent_usage_scope(
-                                con, "project", sids=sorted(members2), base=proj_cache[psid])
-                            # 消费端读 agentUsage.scope（07 statUaView scopeKind）——必须带版本化包装
-                            proj_cache[psid]["agentUsage"] = ({"v": _AGENT_USAGE_VERSION, "scope": _pj_au}
-                                                              if _pj_au is not None else None)
+                        if "models" in row:
+                            prow2 = con.execute(
+                                "select project_id, directory from session where id=?", (psid,)).fetchone()
+                            if prow2 and prow2[0]:
+                                pkey2 = _norm_path_key((prow2[1] or "").replace("\\", "/").rstrip("/"))
+                                pj_key = (prow2[0], pkey2)
+                                if pj_key not in pj_au_cache:
+                                    members2 = _project_members(con, prow2[0], pkey2)["members"]
+                                    pj_au_cache[pj_key] = _scope_agent_usage_scope(
+                                        con, "project", sids=sorted(members2), base=proj_cache[psid])
+                                _pj_au = pj_au_cache[pj_key]
+                                if _pj_au is not None:
+                                    # 消费端读 agentUsage.scope（07 statUaView scopeKind）——必须带版本化包装；失败省键
+                                    proj_cache[psid]["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": _pj_au}
                     except Exception:
                         pass
                     row["project"] = proj_cache[psid]
@@ -8898,7 +8912,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                     con, "all_projects", base=all_proj,
                     all_agg=st_au.ap_sess_agg if st_au is not None else None,
                     all_groups=st_au.ap_sess_groups if st_au is not None else None)
-                if all_proj["agentUsage"] is not None:
+                if all_proj["agentUsage"] is None:
+                    all_proj.pop("agentUsage", None)   # 失败省键（与今日/项目一致）
+                else:
                     # 消费端读 agentUsage.scope（同今日/项目块）
                     all_proj["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": all_proj["agentUsage"]}
             except Exception:
@@ -8951,9 +8967,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 # 供应商统计（usage-inspector 3.1）：今日去重非空 provider 数 + 未知标记，
                 # 随 today_detail 透传（明细早退/失败省键，不伪造 0）
                 # 3.2（Issue #862 扩展）：今日主+子分区块（combined==既有总量，守恒）；
-                # 消费端读 agentUsage.scope（07 statUaView scopeKind），必须带版本化包装
-                "agentUsage": ({"v": _AGENT_USAGE_VERSION, "scope": today_au}
-                               if today_au is not None else None),
+                # 消费端读 agentUsage.scope（07 statUaView scopeKind），必须带版本化包装；失败省键
+                **({"agentUsage": {"v": _AGENT_USAGE_VERSION, "scope": today_au}}
+                   if today_au is not None else {}),
                 **({"provider_count": today_detail["provider_count"]}
                    if today_detail and "provider_count" in today_detail else {}),
                 **({"provider_unknown": True}

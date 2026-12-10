@@ -178,6 +178,33 @@ class ScopeAgentUsageTests(unittest.TestCase):
         self.assertIn("session", au)
         self.assertIn("turn", au)
 
+    def test_scope_partition_duration_slots_not_shifted(self):
+        # A 审查 BLOCKER：dur_pos_ms/dur_n/dur_ms_all 槽位顺移——项目/全部项目子分区与
+        # combined 的耗时总量和均值必须来自正确槽位；全量回退与增量同错路径一起钉。
+        self.con.execute("update model_usage set duration_ms=1000, time_to_first_token_ms=100 where id='r1'")
+        self.con.execute("update model_usage set duration_ms=2000, time_to_first_token_ms=200 where id='r3'")
+        self.con.commit()
+        st = zusage._incr_get(self.con)
+        st._ensure_all_projects(self.con)
+        base = {"started": T, "last_at": T + 9000}
+        au = zusage._scope_agent_usage_scope(
+            self.con, "all_projects", base=dict(base),
+            all_agg=st.ap_sess_agg, all_groups=st.ap_sess_groups)
+        ch = au["children"]
+        self.assertEqual(ch["duration_ms"], 2000)        # dur_all 总量（不取样本数）
+        self.assertEqual(ch["avg_duration_ms"], 2000)    # dur_pos/dur_n=2000/1（不取 dur_all/dur_pos）
+        self.assertEqual(ch["avg_ttft_ms"], 200)
+        self.assertEqual(au["main"]["duration_ms"], 1000)
+        self.assertEqual(au["main"]["avg_duration_ms"], 1000)
+        comb = au["combined"]
+        self.assertEqual(comb["duration_ms"], 3000)
+        self.assertEqual(comb["avg_duration_ms"], 1500)  # (1000+2000)/(1+1)
+        self.assertEqual(comb["avg_ttft_ms"], 150)
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            au_full = zusage._scope_agent_usage_scope(
+                self.con, "all_projects", base=dict(base), all_agg=None, all_groups=None)
+        self.assertEqual(au, au_full, "非零耗时下全量回退与增量逐项相等")
+
     def test_snapshot_scope_blocks_carry_versioned_scope_wrapper(self):
         # 真机回归钉：消费端读 agentUsage.scope（07 statUaView scopeKind）——三处
         # attach 必须带 {v, scope} 包装。初版裸挂分区导致真机今日/项目卡恒 legacy；
@@ -198,6 +225,11 @@ class ScopeAgentUsageTests(unittest.TestCase):
         pj_au = (rows[0].get("project") or {}).get("agentUsage") or {}
         self.assertEqual(pj_au.get("v"), 1)
         self.assertIn("scope", pj_au)
+        for tag, au in (("today", today_au), ("all_projects", all_au), ("project", pj_au)):
+            scope = au["scope"]
+            self.assertIsInstance(scope, dict, tag + " scope 必须是非空字典")
+            for key in ("status", "main", "children", "combined"):
+                self.assertIn(key, scope, tag + " scope 缺 " + key)
 
     def test_full_sql_fallback_matches_incremental_with_shared_model_children(self):
         # 回修钉：两个子会话共用同一模型——增量组行必须跨会话合并（原先 sub_map
@@ -209,10 +241,19 @@ class ScopeAgentUsageTests(unittest.TestCase):
             " time_created, time_updated, parent_id) values (?,?,?,?,?,?,?,?,?)",
             (sub2, "p1", "s2", "/w", "s2", "3.19.0", T, T, MAIN))
         _mu(self.con, "r5", sub2, "subagent", 1000, 500, DAY_START + 400)  # 同 M-A/p1
+        self.con.execute("update model_usage set tool_call_count=7, retry_count=1 where id='r3'")
+        self.con.execute("update model_usage set tool_call_count=5, retry_count=2 where id='r5'")
         self.con.commit()
         st = zusage._incr_get(self.con)
         st._ensure_all_projects(self.con)
         base = {"started": T, "last_at": T + 9000}
+        sub_incr = zusage._incr_scope_sub_totals(self.con, None)
+        sub_full = zusage._full_scope_partitions(self.con, None)
+        self.assertEqual(sub_incr[0], sub_full[0], "16 槽逐项相等（含 tool_call_count/retry_count）")
+        self.assertEqual(sub_incr[0][7], 12)
+        self.assertEqual(sub_incr[0][8], 3)
+        self.assertEqual(sorted(sub_incr[1]), sorted(sub_full[1]), "子组行合并后相等")
+        self.assertEqual(sub_incr[2], sub_full[2], "子会话数相等")
         au_incr = zusage._scope_agent_usage_scope(
             self.con, "all_projects", base=dict(base),
             all_agg=st.ap_sess_agg, all_groups=st.ap_sess_groups)

@@ -198,3 +198,12 @@
 ### 11.4 验收映射（并入 §9）
 
 - tests/test_unified_agent_usage.py（10 例）、tests/test_usage_detail_unified.py（20 例）、tests/overlay-usage-inspector-32.test.cjs（16 例 G 矩阵）为本节直接守护；既有 G0/G1 套件按合法契约变更更新断言（buildRequest 带 ua、agentUa 入拆分白名单），不降低断言。覆盖 A01–A24 核心行的执行记录见交付报告；真机趋势归属截图与未测平台按 NOT_RUN 如实标注（不冒充通过）。
+
+### 11.5 v733–v737 显式 supersede（最终验收契约，冲突处以本节为准）
+
+- **scope 拆分（v733）**：今日合计/项目累计/全部项目卡同样展示主+子构成区与拆分明细弹层；**总量数字守恒不变**（三类总量本已含子，不二次叠加）。分区块挂在各基座自身的 `agentUsage = {v, scope:{status,childrenSessions,main,children,combined}}`（**必须带 {v,scope} 包装**，前端 `statUaView scopeKind` 只读这个形状）；均值/轮数/会话数/项目桶列表/工具数保持基座语义（v301 今日均值主轮过滤等不动）。后端=增量子桶 `ap_sess_sub_agg`（16 槽）/`ap_sess_sub_groups`（与 ap_sess_* 同扫描零额外查询；懒态遇子行弃态重建）；增量不可用时 `_full_scope_partitions` 全量 SQL 回退，与增量子桶**逐字段相等**（issue816 不变量）；子 started/ended 取跨会话 min/max，模型组行跨会话按 (model.lower(),provider) 合并。
+- **工具/重试/工具错误（v734）**：子汇总同一条 SELECT 追加 `sum(tool_call_count)`/`sum(retry_count)`（model_usage，与主侧同源）与 tool_usage `status='error'` 相关子查询（会话主侧 tools.errors 同源），零新增 SQL；分区发布结构与合并器携带三键，combined=主+子求和；**活动摘要与扩展格在合计字段在场时不再标「（仅主）」**，旧 Python 分区无字段时回退基座主侧值并保留标注（uaToolsCombined 门控）。§11.2 的「工具/重试/错误标（仅主）」条款仅适用于无字段旧数据。
+- **chip 徽标退役（v735）**：turn/session/today 三处 chip 的 `.zu-ua-tag` 元素、helper 与 06 四条徽标 CSS 全部删除；§11.2 的 chip 归属徽标条款废止。卡内构成区/注记/拆分弹层/子面板 footer 三态保留。
+- **活动摘要字号（v736）**：`.zu-ins-meta` 字号 `calc(var(--ui-font-size,14px) - 4px)`（合计后 8 项单行不换行）。
+- **标签与趋势刷新（v737）**：三卡 combined 标签统一回「Token 总用量」（不再有「（主 + 子）」后缀；partial/unavailable/legacy 标签照旧）；新增 `statChartTipHoverHold()`——指针悬停浮层期间指纹变化不再自动重查趋势图（statChartSchedule 入口与已排程计时器双闸），首开/手动「刷新」（manual=true）/重开浮层/离开悬停照常；测试桩无 `tip.matches` 时保持旧行为。
+- **守护测试（最终）**：test_unified_agent_usage 12 例（含 A11/A12 三键合计）、test_usage_detail_unified 20 例、overlay-usage-inspector-32 20 例（G01–G14，G04=各态无徽标、G13=scope 卡、G14=工具合计）、overlay-usage-chart-lifecycle 51 例（含悬停抑制专项）、test_scope_agent_usage 8 例（守恒/回退相等/快照包装形状）。§11.4 的数量以本节为准。

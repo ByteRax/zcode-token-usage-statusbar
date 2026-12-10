@@ -56092,11 +56092,16 @@ function zuRcTopMenuKey(e) {
       var t = zuUdTabState(zuUdTab);
       if (!t || t.st === "loading" || !t.meta) return;
       var uaOn = t.meta.ua === true;
+      /* v738：sessions/projects/turns/trend 等页签是设计上的 legacy（统一范围只覆盖
+       * overview/requests/models/cost/chart/percentiles），不是部署未完成——不给重启误导 */
+      var uaCapable = { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1;
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
         uaOn ? zuUdL("范围：主代理 + 已确认子代理" + cov, "Scope: main agent + confirmed subagents" + cov)
-          : zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")));
+          : (uaCapable
+            ? zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")
+            : zuUdL("范围：仅主代理", "Scope: main agent only"))));
     })();
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
@@ -57148,7 +57153,11 @@ function zuRcTopMenuKey(e) {
       /* 3.2（Issue #862）：导出元信息标明归属口径（统一范围 vs 仅主），不冒充全量 */
       attribution: (t.meta && t.meta.ua === true)
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
-        : ((zuUdKind === "session" || zuUdKind === "turn") ? { scope: "main-only", reason: "unified-pending-restart" } : undefined),
+        : ((zuUdKind === "session" || zuUdKind === "turn")
+          ? (({ overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1)
+            ? { scope: "main-only", reason: "unified-pending-restart" }
+            : { scope: "main-only" })
+          : undefined),
       pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */
       note: zuUdL("仅含当前已加载行；费用为当前牌价估算，非账单。", "Only currently loaded rows; costs are current-price estimates, not bills.")
     };
@@ -58733,10 +58742,9 @@ function zuRcTopMenuKey(e) {
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-label.zu-sp-glue,.zu-tsb>.zu-live>.zu-sp-label.zu-sp-glue{margin-right:-5px}" +
       /* v485 子代理面单位贴紧（用户规格「展示得下的时候不要隐藏 t/s」）；v713（用户规格「数值与单位留
        * 3px 间距」）：抵消量 5px→2px、留 3px 间距——条面无数量面腾出旧标签位
-       * （≤6 字符带单位）、带数量面 ≤5 字符带单位；药丸左内边距（宽裕 7px、中等/紧张 4px）吃掉余量
-       * ——五字符面带单位裁尾（宽裕 -3.5px、中等 -6.5px），药丸上隐藏单位。 */
+       * （≤6 字符带单位）、带数量面 ≤5 字符带单位。2026-12-10 用户实报药丸上数值后仍有空间：撤掉 v713
+       * 「药丸上隐藏单位」的规则，放不下的余量由 .zu-speed 的 overflow:hidden 兜底裁尾、不推邻格。 */
       ".zusage-root .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue,.zu-tsb>.zu-live>.zu-sp-unit.zu-sp-unit-glue{margin-left:-2px}" +
-      ".zusage-root.zu-pill .it.zu-speed>.zu-live>.zu-sp-unit.zu-sp-unit-glue{display:none}" +
       /* v478：窄档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面）——只有状态词、没有数值的面
        * （后台智能体合成的「正在派发」、工具未开跑的「正在执行」等）无条件去标签会剩图标+全空
        * （格面没有任何承载状态的内容），用户实报截图；数值在时仍去标签留数值（原窄档语义不变）。 */
@@ -62544,9 +62552,9 @@ function zuRcTopMenuKey(e) {
          * 单子代理=机器人图标 + 数值 + 单位；并行 ≥2 的数量改走正常基线排列（标签槽出低强调
          * xN 计数，不再是图标角标/悬浮上标），与速度不粘连。单位按 v485 口径放得下就带：无数量面腾出了
          * 旧标签位（≤6 字符带，无头 Chrome 按真函数+宿主 CSS 量宽：1286.5+t/s 三 item 63.0px ≤
-         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面 ≤4 字符
-         * （xN 两字符进标签槽后 5 字符 181.5+单位超出：实量 x2+181.5+t/s=74.5px > 73.4px，
-         * label 被省略成「x…」数量反而丢——按 §5 顺序先让单位，与六字符 1286.5 让位同则）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
+         * .zu-live 73.4px 余 10.4px，与完成态「250.0 t/s」同形同源）；带数量面 ≤5 字符
+         * （v713 原按无头实量 x2+181.5+t/s=74.5px > 73.4px 收到 ≤4；2026-12-10 用户实报真机数值后
+         * 仍有空间，放宽到五字符也带单位，六字符 1286.5 起才让位）。数值为空的兜底（生产端已保证新鲜有效，非有限值才会到这里）保留
          * 「子」标识、不显数量、不伪造 0。精简 chip（autoWidth、无图标）保留「子」语义标识：
          * 单子=「子·」/「子」贴紧（沿用 v461 长度制）、多子改基线「子×N」（v683 上标退役）。 */
         val = zuSpNum(view.speedValue, true);   // v452：格面不带 ≈（估算靠流光与全称区分）
@@ -62556,7 +62564,7 @@ function zuRcTopMenuKey(e) {
           else { lab = val.length < 6 ? L("子·", "Ag·") : L("子", "A"); glue = true; }   // 标签与数值贴紧：zuSpeedFaceHtml 给标签加 zu-sp-glue
           if (val) { unit = "t/s"; unitGlue = true; }   // chip 按内容定宽：恒带单位
         } else if (val) {
-          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (val.length <= 4) { unit = "t/s"; unitGlue = true; } }
+          if (subCnt) { lab = "x" + subCnt; cntFace = true; if (val.length <= 5) { unit = "t/s"; unitGlue = true; } }
           else if (val.length <= 6) { unit = "t/s"; unitGlue = true; }
         } else {
           lab = L("子", "A");
@@ -63200,14 +63208,21 @@ function zuRcTopMenuKey(e) {
       }
       if (record.requestId || record.waiting) { if (!wasDirty) statChartRender(); return; }
       if (force) record.dirty = true;
-      if (record.refreshTimer) return;
+      if (record.refreshTimer && !manual) return;
+      if (manual && record.refreshTimer) { clearTimeout(record.refreshTimer); record.refreshTimer = 0; }   // v738：手动刷新不被旧计时器吞掉
+      record.manualRefresh = !!manual;
       var delay = Math.max(0, 5000 - (Date.now() - record.lastStarted));
       if (delay && typeof setTimeout === "function") {
         record.refreshTimer = setTimeout(function () {
           record.refreshTimer = 0;
+          var manualFire = record.manualRefresh;
+          record.manualRefresh = false;
           if (statChartState !== record || !tip || tip.style.display !== "block" ||
               (typeof tip.isConnected === "boolean" && !tip.isConnected)) return;
-          if (statChartTipHoverHold()) return;   // v737：已排程的自动补查在悬停期间同样不发射
+          if (!manualFire && statChartTipHoverHold()) {
+            // v737/v738：悬停期自动补查不发射；清脏态以免「正在更新」假状态，离悬后下帧重排
+            record.dirty = false; record.stale = false; statChartRender(); return;
+          }
           if (statDetailRemoteNow() || !statChartScopeMatches(record)) { statChartMount(); return; }
           statChartStart(record);
         }, delay);
@@ -63242,7 +63257,9 @@ function zuRcTopMenuKey(e) {
       var flight = { record: record, requestId: "", timer: 0 };
       statChartFlight = flight;
       try {
-        flight.requestId = pluginRequest("usage-detail-chart", { view: "chart", scope: scope, filters: {}, limit: 50, cursor: null }, function (result) {
+        var chartReq = { view: "chart", scope: scope, filters: {}, limit: 50, cursor: null };
+        if (scope.kind === "session" || scope.kind === "turn") chartReq.ua = true;   // v738：统一范围标记此前漏带，趋势与「代理归属」在生产不可达（UI 审查 BLOCKER）
+        flight.requestId = pluginRequest("usage-detail-chart", chartReq, function (result) {
           if (!statChartRelease(flight)) return;
           if (gen !== statChartGeneration || statChartState !== record || seq !== record.sequence) { statChartWake(); return; }
           if ((typeof stale === "function" && stale()) || !tip || tip.style.display !== "block" ||
@@ -63714,7 +63731,7 @@ function zuRcTopMenuKey(e) {
       if (e.type === "pointerdown" && e.button) return true;
       e.stopPropagation();
       if (e.preventDefault) e.preventDefault();
-      var id = btn.getAttribute("data-zu-scope-toggle") || "";
+      var id = btn.getAttribute("data-zu-scope-toggle") || btn.getAttribute("data-zu-ua-toggle") || "";
       if (e.type === "pointerdown") {
         statScopeCommit(btn, false);
         lastScopeToggleId = id;

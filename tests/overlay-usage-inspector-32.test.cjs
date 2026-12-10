@@ -43,6 +43,7 @@ const SRC00 = readOverlayPart('00-ui-a-tokens-and-icons.js');
 const SRC05CORE = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '05-usage-chart-core.js'), 'utf8');
 const SRC05VIEW = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '05-usage-chart-view.js'), 'utf8');
 const SRC05UDCORE = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '05-usage-detail-core.js'), 'utf8');
+const SRC05UDDIALOG = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '05-usage-detail-dialog.js'), 'utf8');
 
 /* ---------- 夹具 ---------- */
 const T0 = 1690000000000;
@@ -194,11 +195,13 @@ test('G01 combined：会话/本轮卡消费 agentUsage.combined（v737 起标签
   const sess = tipOf(sbx, d, 'session');
   assert.ok(sess.includes('>124800<'), '会话卡总用量=combined 124800');
   assert.ok(sess.includes('Token 总用量'), 'combined 标签（无后缀）');
+  assert.ok(!sess.includes('（主 + 子）'), '会话卡不得恢复（主 + 子）后缀');
   assert.ok(sess.includes('>112000<'), 'combined input');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const turn = tipOf(sbx, d, 'turn');
   assert.ok(turn.includes('>40800<'), '本轮卡总用量=turn combined 40800');
   assert.ok(turn.includes('Token 总用量'), '本轮 combined 标签（无后缀）');
+  assert.ok(!turn.includes('（主 + 子）'), '本轮卡不得恢复（主 + 子）后缀');
   assert.ok(turn.includes('data-zu-ua-toggle="ua:turn"'), '本轮拆分按钮');
 });
 
@@ -479,6 +482,7 @@ test('G13 今日卡 scope：combined 守恒标注 + 构成区 + chip 含子；�
   const sess = tipOf(sbx, d, 'today');
   assert.ok(sess.includes('>124800<'), '今日 combined 124800（守恒）');
   assert.ok(sess.includes('Token 总用量'), 'combined 标注（无后缀）');
+  assert.ok(!sess.includes('（主 + 子）'), '今日卡不得恢复（主 + 子）后缀');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const bar = barOf(sbx, d);
   assert.ok(!bar.includes('zu-ua-tag'), 'v735 今日 chip 不再渲染含子徽标（卡内构成区保留）');
@@ -508,6 +512,7 @@ test('G13 项目卡 scope：双 Tab combined 标注 + 构成区（buildProjectTi
   const noStyleTip = noStyle(tip).replace(/^\x01/, '');
   assert.ok(noStyleTip.includes('>124800<'), '项目 combined 124800');
   assert.ok(noStyleTip.includes('Token 总用量'), 'combined 标注（无后缀）');
+  assert.ok(!noStyleTip.includes('（主 + 子）'), '项目卡不得恢复（主 + 子）后缀');
   assert.ok(noStyleTip.includes('zu-ua-split'), '项目卡构成区');
   assert.ok(noStyleTip.includes('拆分明细'), '拆分入口');
 });
@@ -545,6 +550,10 @@ test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物�
   assert.ok(SRC07.includes('statUaSplitHtml("turn", turnUa)') && SRC07.includes('statUaSplitHtml("session", sessUa)'), '两卡构成区装配');
   assert.ok(SRC07.includes('statUaNoteHtml(turnUa)') && SRC07.includes('statUaNoteHtml(sessUa)'), '两卡注记装配');
   assert.ok(SRC05UDCORE.includes('if (scopeNorm.kind === "session" || scopeNorm.kind === "turn") out.ua = true;'), 'session/turn 请求带 ua');
+  assert.ok(SRC05UDDIALOG.includes('uaCapable'), 'v738 详情按页签统一能力区分设计 legacy');
+  assert.ok(SRC05UDDIALOG.includes('zuUdL("范围：仅主代理", "Scope: main agent only")'), '设计 legacy 页签中性仅主文案（不给重启误导）');
+  assert.ok(SRC07.includes('chartReq.ua = true'), 'v738 图表请求 session/turn 带 ua');
+  assert.ok(SRC07.includes('record.manualRefresh = !!manual'), '手动刷新记账不被计时器吞掉');
   // 构成区样式在 statGroupCore（四卡作用域），tools 变体零波及由既有逐字节基线测试钉住
   assert.ok(SRC07.includes(".zu-ua-track{"), '构成轨样式');
 });

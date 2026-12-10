@@ -703,11 +703,16 @@
       var t = zuUdTabState(zuUdTab);
       if (!t || t.st === "loading" || !t.meta) return;
       var uaOn = t.meta.ua === true;
+      /* v738：sessions/projects/turns/trend 等页签是设计上的 legacy（统一范围只覆盖
+       * overview/requests/models/cost/chart/percentiles），不是部署未完成——不给重启误导 */
+      var uaCapable = { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1;
       var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
         ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
       srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
         uaOn ? zuUdL("范围：主代理 + 已确认子代理" + cov, "Scope: main agent + confirmed subagents" + cov)
-          : zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")));
+          : (uaCapable
+            ? zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")
+            : zuUdL("范围：仅主代理", "Scope: main agent only"))));
     })();
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
@@ -1759,7 +1764,11 @@
       /* 3.2（Issue #862）：导出元信息标明归属口径（统一范围 vs 仅主），不冒充全量 */
       attribution: (t.meta && t.meta.ua === true)
         ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
-        : ((zuUdKind === "session" || zuUdKind === "turn") ? { scope: "main-only", reason: "unified-pending-restart" } : undefined),
+        : ((zuUdKind === "session" || zuUdKind === "turn")
+          ? (({ overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(t.view || "")] === 1)
+            ? { scope: "main-only", reason: "unified-pending-restart" }
+            : { scope: "main-only" })
+          : undefined),
       pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */
       note: zuUdL("仅含当前已加载行；费用为当前牌价估算，非账单。", "Only currently loaded rows; costs are current-price estimates, not bills.")
     };
