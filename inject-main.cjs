@@ -2940,8 +2940,11 @@ function domainActionRoute(action) {
   return null;
 }
 function quotaDetailLocateCaps() {   // 同步视图：域不在用时与域内「扩展不可用」的形状一致（locate false，不自动放开定位与授权）
-  return mainRuntime && mainRuntime.ready("quota-detail") ? mainRuntime.callSync("quota-detail", "quotaDetailLocateCaps")
-    : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
+  var fallback = { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
+  if (!mainRuntime || !mainRuntime.ready("quota-detail")) return fallback;
+  /* 域 ready 但在用代没有该方法（回退到上一代、或磁盘上混装着旧域文件）时 callSync 同步抛错：与上方三个
+   * 增强视图同款兜底——同样回「不可用」形状，不让每帧的 pushPluginState 整帧失败（不自动放开定位与授权）。 */
+  try { return mainRuntime.callSync("quota-detail", "quotaDetailLocateCaps"); } catch (e) { return fallback; }
 }
 
 /* ---------- 会话资源中心 P2：assets-open 动作（specs/session-assets-invoke.md §4，冷文件接线） ----------

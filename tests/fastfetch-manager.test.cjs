@@ -2451,9 +2451,15 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
         signal: ac.signal,
       });
       /* 等 helper 真被派生再中止：有界轮询，不用固定 sleep——全量并发时 60ms 等不到派生，
-       * 固定 sleep 会让下一句断言满载假红（断言与后续预算原样不动）。 */
+       * 固定 sleep 会让下一句断言满载假红（断言与后续预算原样不动）。acquire 若没派生就自己
+       * 收场了，不再空等到上限，直接按「提前收场」报出来。 */
+      let settledWithoutHelper = false;
+      pending.then(() => { settledWithoutHelper = !helper; }, () => { settledWithoutHelper = !helper; });
       const spawnDeadline = Date.now() + 3000;
-      while (!helper && Date.now() < spawnDeadline) await new Promise((r) => setTimeout(r, 10));
+      while (!helper && !settledWithoutHelper && Date.now() < spawnDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(!settledWithoutHelper, "acquire settled before the helper was spawned");
       assert.ok(helper, "the helper is already spawned");
       const t0 = Date.now();
       ac.abort();
