@@ -407,13 +407,12 @@ test('env: 挂载/卸载无泄漏——重复 mount 先摘旧根；unmount 后�
   assert.equal(w.hubPatches.length, n + 1, '每次 change 恰一条提交');
 });
 
-test('env: 预览轮播——挂载入队 rAF、dayNight=false 时昼夜场景标注「（摆件已关）」', () => {
+test('env: 预览轮播——挂载入队 rAF、首场景为昼夜摆件（v744 合并：恢复 env-fx 四相天空场景）', () => {
   const w = makeWorld({ preview: true });
-  w.setDoc((d) => { d.environment.dayNight = false; });
   const { root } = mountEnv(w);
   const name = q(root, 'zu-pe4-prev-name');
   assert.ok(name, '预览标注节点存在');
-  assert.equal(name.textContent, '昼夜摆件（摆件已关）', '首场景昼夜 + 开关关闭标注');
+  assert.equal(name.textContent, '昼夜摆件', '首场景为昼夜摆件（env-fx 四相天空）');
   const canvas = root.querySelector('.zu-pe4-prev-canvas');
   assert.ok(canvas && typeof canvas.getContext === 'function', 'canvas 可取 2d 上下文（prevStart 不再空转）');
   assert.equal(w.rafQueue.length, 1, 'rAF 循环已入队（挂载即启动）');
@@ -425,7 +424,7 @@ test('env: 预览轮播——chip 点选固定/再点恢复，aria-pressed 与�
   const w = makeWorld({ preview: true });
   const { root } = mountEnv(w);
   const chips = root.querySelectorAll('.zu-pe4-prev-chip');
-  assert.equal(chips.length, 8, '八个场景 chip');
+  assert.equal(chips.length, 8, '八个场景 chip（昼夜四相＋七类天气）');
   chips[3].fire('click');   // 雷雨
   assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雷雨', '固定到点选场景');
   assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已固定 · 再点一次恢复轮播', '模式小字切固定态');

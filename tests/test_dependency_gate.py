@@ -89,6 +89,8 @@ ZCODE_TODAY_KEYS = frozenset({
     "cache_write", "started", "last_at", "turns", "avg_duration_ms", "avg_ttft_ms",
     "avg_tps", "sessions", "duration_ms", "tool_calls", "cost_usd", "models",
     "provider_count",
+    # v733（Issue #862 扩展）：今日主+子分区块（agentUsage.scope 显式登记，spec §11.3-ext）
+    "agentUsage",
 })
 
 # 钉死的判定日（_day_start 打桩目标）：夹具时间戳全部落在这一天内，与墙钟无关
@@ -478,8 +480,10 @@ class Gate3FrameRatchetTests(_Gate3Base):
         zc_only = ZCODE_TODAY_KEYS - WB_TODAY_KEYS
         self.assertEqual(wb_only, {"new_sessions", "credits", "first_at", "ctx_max",
                                    "cost_partial", "cost_unknown", "tool_errors"})
+        # v733（Issue #862 扩展）：agentUsage=zcode 侧主+子分区块（spec §11.3-ext；
+        # WB 侧此口径由宿主自算不经本层），差异语义显式登记
         self.assertEqual(zc_only, {"turns", "avg_duration_ms", "avg_ttft_ms", "avg_tps",
-                                   "duration_ms", "provider_count"})
+                                   "duration_ms", "provider_count", "agentUsage"})
 
 
 if __name__ == "__main__":

@@ -469,8 +469,12 @@ async function compareSurface(browser, barIndex, selector) {
    右缘超过速度格内容区右缘（亚像素）——scrollWidth/clientWidth 是取整整数，会掩盖 1~3px 的越界
    （紧张档 6.4em 时期「思考 23:59:59」实测越界 1.5px 即被掩盖）。量完全部还原。带状态词的面与完成态（无状态词）分开记：前者用档位占位
    （speedW/turnL），后者用紧凑占位（plainW/plainTurnL），同一类内宽度与邻格位置必须唯一。 */
-/* v459 速度格固定宽，与 CSS width:6.6em 同源（全部格面同宽，随格字号缩放）；其后分隔线间隙 10px */
-const ZU_SLOT_PX = fs => 6.6 * fs;
+/* v459 速度格固定宽，与 CSS 同源（全部格面同宽，随格字号缩放）；其后分隔线间隙 10px。
+ * v746：默认条非窄档 7.6em（数量面的单位放得下）；窄档与药丸维持 6.6em（这两档隐藏数量面的单位）。
+ * 判据按档位名分支——名里带「紧张」= 窄档（类 zu-narrow；bar-chain 快照的 tier 是 'narrow'）、带「药丸」或
+ * 'pill' = 药丸 → 6.6em；其余（「默认 宽裕」「默认 中等」= 类 zu-tight；快照 tier 'wide'/'tight'）→ 7.6em。
+ * 两套档位名不要混：探针的「默认 中等」= zu-tight，「默认 紧张」= zu-tight + zu-narrow。 */
+const ZU_SLOT_PX = (fs, tier) => (/narrow|紧张|药丸|pill/.test(String(tier || '')) ? 6.6 : 7.6) * fs;
 const ZU_SPEED_GAP_PX = 10;
 
 function speedSlotProbe() {
@@ -479,12 +483,15 @@ function speedSlotProbe() {
   if (!speed) return { error: 'speed cell missing' };
   const F = (label, val, unit) => '<span class="zu-sp-label">' + label + '</span><span class="zu-sp-val">' + val + '</span>' + (unit ? '<span class="zu-sp-unit dim">' + unit + '</span>' : '');
   const G = (label, val, unit) => '<span class="zu-sp-label zu-sp-glue">' + label + '</span><span class="zu-sp-val">' + val + '</span>' + (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');   // v461+v485 子代理面：标签与数值贴紧，放得下带贴紧单位（药丸档由 CSS 隐藏单位、维持 v461 面）
+  const C = (cnt, val, unit) => '<span class="zu-sp-label zu-sp-cnt dim">' + cnt + '</span><span class="zu-sp-val">' + val + '</span>' + (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');   // v713/v746 条面并行数量面：与 zuSpeedFaceHtml 对「xN + 数值 (+ 单位)」的产出同构
   const faces = {
     real201: F('', '201', 't/s'), hist: F('', '201.4', 't/s'), real99: F('', '9.9', 't/s'), real250: F('', '250.0', 't/s'),
     est: F('生成', '128.6', 't/s'), estMax: F('生成', '9999.9', 't/s'), estK: F('生成', '12.9k', 't/s'),
     thinkHalf: F('思考', '0.5s'), think: F('思考', '6:33'), thinkHour: F('思考', '1:05:00'), thinkDay: F('思考', '23:59:59'), thinkOver: F('思考', '1天3时'),
     tool: F('读取', '01s'), group: F('查阅', '03s'), skill: F('代码审查与修复', '12s'),
     sub1: G('子', '128.6', 't/s'), sub3: G('子·', '28.8', 't/s'), sub12: G('子', '1286.5'),
+    /* v746 数量面预算边界：前两条「计数标签+数值」合计 7 字符带单位（07 分片预算放行），第三条 8 字符让单位 */
+    cnt2v5: C('x2', '435.9', 't/s'), cnt12v4: C('x12', '45.2', 't/s'), cnt12v5: C('x12', '435.9', ''),
     enThink: F('Think', '23:59:59'), enOver: F('Think', '1d 3h'), enAgt: G('A', '128.6', 't/s'), enAgt4: G('Ag·', '28.8', 't/s'), enAgtLong: G('A', '1286.5'), enGen: F('Gen', '9999.9', 't/s'), enSkill: F('code-review-and-fix', '12s'),
     /* v463 无计时面：四字说法（与 zuSpeedFace 的 ZU_SPEED_NAKED 同文案；中文四字等宽，取表里最宽的英文说法；Thinking 等更宽的词实测在最紧的档放不下，不入表） */
     nakedRun: F('正在执行', ''), nakedCtx: F('正在读取', ''), nakedEn: F('Running', ''), nakedEnWide: F('Sending', ''),
@@ -517,7 +524,7 @@ function speedSlotProbe() {
         bar.style.minWidth = lock; bar.style.maxWidth = lock;
         if (min) speed.dataset.zuSpeedMin = min; else delete speed.dataset.zuSpeedMin;
         const turn = main.querySelector('.it[data-zu-key="turn"]');
-        const row = { fs: getComputedStyle(speed).fontSize, speedW: [], plainW: [], turnL: [], plainTurnL: [], overflow: [], minSlack: Infinity, minLead: Infinity, nakedClip: [] , glueVis: [] };
+        const row = { fs: getComputedStyle(speed).fontSize, speedW: [], plainW: [], turnL: [], plainTurnL: [], overflow: [], minSlack: Infinity, minLead: Infinity, nakedClip: [] , glueVis: [], cntClip: [] };
         res[(ui || 'default') + ' ' + name] = row;
         row.padL = Math.round(parseFloat(getComputedStyle(speed).paddingLeft) * 100) / 100;   // v462：默认条非仅图标档为 0（图标贴格左缘），药丸与仅图标档保留
         row.iconInset = speed.querySelector('.ico') ? Math.round((R(speed.querySelector('.ico')).left - R(speed).left) * 100) / 100 : null;
@@ -547,6 +554,14 @@ function speedSlotProbe() {
             const range = document.createRange();
             range.selectNodeContents(nakedLab);
             if (range.getBoundingClientRect().width > nakedLab.getBoundingClientRect().width + 0.25) row.nakedClip.push(key);
+          }
+          /* v746：数量面的 xN 计数不得被省略（标签槽是唯一可收缩项，单位放不下时先丢的就是计数）。判据同上：
+           * 自然桩宽 > 桩收缩盒；标签被档位规则隐藏时不判 */
+          const cntLab = speed.querySelector('.zu-live > .zu-sp-cnt');
+          if (cntLab && getComputedStyle(cntLab).display !== 'none') {
+            const range = document.createRange();
+            range.selectNodeContents(cntLab);
+            if (range.getBoundingClientRect().width > cntLab.getBoundingClientRect().width + 0.25) row.cntClip.push(key);
           }
           if (slack < -0.05) row.overflow.push(key);
           /* v485：子代理贴紧单位在默认条可见、药丸三档（宽裕/中等/紧张）由 .zu-pill 规则隐藏；
@@ -637,6 +652,56 @@ function tsbFaceProbe(faces) {
  * 消费方一律用这两个常量 b.evaluate(SPEED_SLOT_PROBE_SRC)——直接 toString() 探针函数会缺桩化宿主自由变量
  * 自由变量。纯函数同时导出，供自检用例在 Node 侧喂三平台度量样本直测（不依赖 runner 字体）。 */
 const SPEED_SLOT_PROBE_SRC = inFitEnv(speedSlotProbe);
+
+/* v746 窄档有余量（zu-tight + zu-narrow + zu-sp-roomy）下的数量面：窄档格宽仍是 6.6em，06 分片规则隐藏数量面的单位
+ * （否则可收缩的标签槽会把 xN 计数挤成省略号——审查 MAJOR）。面表与 zuSpeedFaceHtml 对「x2 + 五字符」的产出同构：
+ * 带单位（预算放行时的真实 DOM）与不带单位各一，三种界面字号各量一遍。量完全部还原。 */
+function speedSlotRoomyCountProbe() {
+  const bar = document.querySelector('#pane-a .zusage-root'), main = bar && bar.querySelector('.zu-main');
+  const speed = main && main.querySelector('.it.zu-speed');
+  if (!speed) return { error: 'speed cell missing' };
+  const C = (val, unit) => '<span class="zu-sp-label zu-sp-cnt dim">x2</span><span class="zu-sp-val">' + val + '</span>' + (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');
+  const P = '<span class="zu-sp-label"></span><span class="zu-sp-val">435.9</span><span class="zu-sp-unit dim">t/s</span>';   // 完成态（无状态词）面：反向对照——隐藏规则只许作用于数量面，非数量面的单位在这里必须还在
+  const faces = { cntUnit: C('435.9', 't/s'), cntNoUnit: C('435.9', ''), plainUnit: P };
+  const first = speed.querySelector('.zu-live');
+  const origLive = first && first.outerHTML;
+  const save = { barStyle: bar.getAttribute('style'), barCls: bar.className, rootVar: document.documentElement.style.getPropertyValue('--ui-font-size') };
+  const R = e => e.getBoundingClientRect();
+  const nat = el => { const range = document.createRange(); range.selectNodeContents(el); return Math.round(range.getBoundingClientRect().width * 100) / 100; };
+  const setFace = html => {
+    const cur = speed.querySelector('.zu-live'), next = '<span class="zu-live zu-sky">' + html + '</span>';
+    if (cur) cur.outerHTML = next; else speed.insertAdjacentHTML('beforeend', next);
+  };
+  const setVar = v => { if (v) document.documentElement.style.setProperty('--ui-font-size', v); else document.documentElement.style.removeProperty('--ui-font-size'); };
+  const res = {};
+  const stub = zuFitStubHost();
+  try {
+    stub.begin(speed);
+    const lockBase = Math.round(R(bar.parentElement).width) + 'px';
+    for (const ui of ['', '11px', '20px']) {
+      setVar(ui || save.rootVar);
+      bar.className = 'zusage-root zu-in zu-tight zu-narrow zu-sp-roomy';
+      bar.style.minWidth = lockBase; bar.style.maxWidth = lockBase;
+      const row = { fs: getComputedStyle(speed).fontSize, cellW: Math.round(R(speed).width * 100) / 100, roomy: bar.classList.contains('zu-sp-roomy'), faces: {} };
+      res[(ui || 'default')] = row;
+      for (const [key, html] of Object.entries(faces)) {
+        setFace(html);
+        const liveEl = speed.querySelector('.zu-live'), lab = speed.querySelector('.zu-live > .zu-sp-label'), val = speed.querySelector('.zu-live > .zu-sp-val'), unit = speed.querySelector('.zu-live > .zu-sp-unit');
+        row.faces[key] = { label: lab.textContent, counted: !!speed.querySelector('.zu-live > .zu-sp-cnt'), value: val.textContent,
+          liveShown: getComputedStyle(liveEl).display !== 'none', labelShown: getComputedStyle(lab).display !== 'none',
+          labBox: Math.round(R(lab).width * 100) / 100, labNat: nat(lab), valBox: Math.round(R(val).width * 100) / 100, valNat: nat(val),
+          unitShown: !!unit && getComputedStyle(unit).display !== 'none' };
+      }
+    }
+  } finally {
+    stub.end(speed);
+    setVar(save.rootVar);
+    bar.setAttribute('style', save.barStyle || ''); bar.className = save.barCls;
+    if (origLive && speed.querySelector('.zu-live')) setFace(origLive.replace(/^<span class="zu-live[^"]*">/, '').replace(/<\/span>$/, ''));
+  }
+  return res;
+}
+const SPEED_SLOT_ROOMY_CNT_SRC = inFitEnv(speedSlotRoomyCountProbe);
 const LIVE_GEO_SRC = inFitEnv(liveGeo);
 
 /* ---------- 残留浏览器自愈清扫 ---------- */
@@ -741,6 +806,7 @@ module.exports = {
   ZU_SPEED_GAP_PX,
   speedSlotProbe,
   SPEED_SLOT_PROBE_SRC,
+  SPEED_SLOT_ROOMY_CNT_SRC,
   LIVE_GEO_SRC,
   ZU_FIT_ADV,
   zuCanonPx,

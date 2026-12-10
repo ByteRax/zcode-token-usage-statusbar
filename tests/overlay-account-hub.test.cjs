@@ -334,7 +334,10 @@ test("the boot fragment keeps account-hub callbacks per generation and never re-
   const boot = fs.readFileSync(path.join(__dirname, "..", "src", "overlay", "00-boot-state-i18n.js"), "utf8");
   assert.equal(boot.includes("__zuAhRequestCallbacks"), false);   // 回调表不再挂在 window 上跨代存活
   assert.equal(boot.includes("/^account-hub-/.test(prevRequests[ci].action)"), false);
-  assert.ok(boot.includes('prevRequests[ci] && prevRequests[ci].action === "prompt-enhance-cancel" && typeof prevRequests[ci].requestId === "string"'));
+  /* 跨代只保留取消类动作（增强 + 建议）：旧代的取消若被丢弃，主进程在途请求会跑到自然结算；
+   * 其余动作（尤其 account-hub-*）一律不带入新代重发。 */
+  assert.ok(boot.includes('prevReq.action === "prompt-enhance-cancel" || prevReq.action === "prompt-suggest-cancel"'));
+  assert.ok(boot.includes('typeof prevReq.requestId === "string"'));
   assert.ok(boot.includes('"#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]"'));   // 旧代节点启动自清
   assert.ok(boot.includes("delete accountHubCallbacks[id]"));
 });

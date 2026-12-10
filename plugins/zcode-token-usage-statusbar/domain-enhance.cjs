@@ -128,8 +128,8 @@ function resolveEnhanceProvider(d) {
  * 先例 mobile_relay）；读取经 readCfgCached() 归一：缺失/非法逐字段取默认，任何非法值 →
  * readable:false 且 enabled 强制 false（状态可见，绝不自动开启）。
  * contextRevision = sha256(规范化 JSON{enabled,turns,maxChars,allowFallback,grants 键排序}).hex 前 16 位。
- * 授权记录 grants 只含 routeId → grantedAtMs（routeId = JSON.stringify([account, protocol, base])），
- * 不含 Key/URL 明文凭据；授权动作不接受任何 URL 形字段。 */
+ * enabled 是唯一授权开关：开启即授权当前及备用增强路由，关闭即撤销；旧版 grants 仅为兼容保留，
+ * 不再参与授权判定。routeId = JSON.stringify([account, protocol, base])，不含 Key/URL 明文凭据。 */
 const ENHANCE_CONTEXT_TURNS = [1, 3, 5, 10];
 const ENHANCE_CONTEXT_CHARS = [4000, 8000, 12000, 20000];
 function enhanceContextRevisionOf(policy) {
@@ -227,18 +227,27 @@ function resolveEnhanceContextTargets(req) {
      * manual 主进程只回 kind，由渲染端本地化「自定义/Custom」。 */
     const hostId = settings.mode === "custom" ? String(settings.providerId || "") : String(req.providerId || "");
     const label = planLabel || (kind === "host" ? hostId : kind === "plan" ? account.slice(5) : "");
-    targets.push({ id: id, route: r.route === "fallback" ? "fallback" : "primary", account: account, protocol: protocol, base: base, url: url, label: label, kind: kind, authorized: Object.prototype.hasOwnProperty.call(policy.grants, id) });
+    targets.push({ id: id, route: r.route === "fallback" ? "fallback" : "primary", account: account, protocol: protocol, base: base, url: url, label: label, kind: kind, authorized: policy.enabled === true });
   }
   if (!targets.length) return { ok: false, error: "enhance provider unavailable" };
   return { ok: true, mode: settings.mode, targets: targets, routeUrls: routeUrls, capacityTokens: routes.capacityTokens, primary: targets.find(t => t.route === "primary") || null };
 }
-/* 上下文写动作进程内串行化（promise 链）防并发读改写 grants；跨进程由 runtime_lock 配置锁兜底。
- * 策略变化/撤销授权 → abort 全部上下文在途请求；新增授权不 abort。 */
+/* 上下文写动作进程内串行化（promise 链）；跨进程由 runtime_lock 配置锁兜底。
+ * 策略变化/关闭总开关 → abort 全部上下文在途请求。 */
 let enhanceContextWriteChain = Promise.resolve();
 function abortEnhanceContextRequests() {
   for (const entries of enhanceInFlight.values()) {
     for (const item of entries.values()) {
       if (item.hasContext) { try { item.controller.abort(); } catch (e) { } }
+    }
+  }
+}
+/* 只中止建议通道（自动建议 + 其测试入口）的在途请求：关建议开关/撤销建议用途授权
+ * 不应连带取消用户刚点的手动增强（手动增强不依赖 suggest_context.autoConsent）。 */
+function abortSuggestRequests() {
+  for (const entries of enhanceInFlight.values()) {
+    for (const item of entries.values()) {
+      if (item.isSuggest) { try { item.controller.abort(); } catch (e) { } }
     }
   }
 }
@@ -277,39 +286,37 @@ async function handleEnhanceContextActionInner(req, wc, reply) {
     return;
   }
   if (req.action !== "enhance-context-grant") return;
+  /* 旧浮层兼容：enabled 是唯一授权开关。旧「授权」动作不再写 grants；旧「撤销」动作必须真实关闭总开关，
+   * 否则混载时用户点了撤销仍会继续发送上下文。撤销不能被目标解析阻断：解析只服务回执里的 targets。 */
   const revoke = req.revoke === true;
   const before = enhanceContextPolicy();
-  let resolved = null, nextGrants = before.grants, removed = false;
-  if (!revoke || req.providerId !== undefined || req.modelId !== undefined || req.capacityTokens !== undefined) {
-    if (!modelPullerNow() || typeof modelPullerNow().enhanceContextRoutes !== "function") { reply({ ok: false, error: "restart required" }); return; }
-    resolved = resolveEnhanceContextTargets(req);
-    if (!resolved.ok) { reply({ ok: false, error: resolved.error }); return; }
-  }
-  if (!revoke) {   // 授权：把当前目标集全部 routeId 写入 grants
-    nextGrants = Object.assign({}, before.grants);
-    const now = Date.now();
-    for (const t of resolved.targets) nextGrants[t.id] = now;
-  } else if (resolved) {   // 撤销带 provider 入参：只删该目标集
-    nextGrants = Object.assign({}, before.grants);
-    for (const t of resolved.targets) {
-      if (Object.prototype.hasOwnProperty.call(nextGrants, t.id)) { delete nextGrants[t.id]; removed = true; }
+  let resolved = null;
+  const wantsTargets = req.providerId !== undefined || req.modelId !== undefined || req.capacityTokens !== undefined;
+  if (!revoke || wantsTargets) {
+    let targetError = "";
+    if (!modelPullerNow() || typeof modelPullerNow().enhanceContextRoutes !== "function") targetError = "restart required";
+    else {
+      try { resolved = resolveEnhanceContextTargets(req); } catch (e) { resolved = null; }
+      if (!resolved || !resolved.ok) { targetError = (resolved && resolved.error) || "enhance provider unavailable"; resolved = null; }
     }
-  } else {   // 撤销无入参：清空 grants
-    nextGrants = {};
-    removed = Object.keys(before.grants).length > 0;
+    if (targetError && !revoke) { reply({ ok: false, error: targetError }); return; }
   }
-  const keySet = (g) => Object.keys(g).sort().join("\n");
-  if (keySet(nextGrants) !== keySet(before.grants)) {
-    const { updateConfig } = pluginUpdaterModule();
-    await updateConfig(HERE, {}, pythonArgv(), undefined, { enhance_context: { enabled: before.enabled, turns: before.turns, maxChars: before.maxChars, allowFallback: before.allowFallback, grants: nextGrants } });
-    invalidateCfgCache();
-    const after = enhanceContextPolicy();
-    if (!after.readable) throw new Error("enhance_context configuration was not saved; update or restart the desktop plugin");
+  if (revoke) {
+    try {
+      if (before.enabled !== false || Object.keys(before.grants).length > 0) {
+        const { updateConfig } = pluginUpdaterModule();
+        await updateConfig(HERE, {}, pythonArgv(), undefined, { enhance_context: { enabled: false, turns: before.turns, maxChars: before.maxChars, allowFallback: before.allowFallback, grants: {} } });
+        invalidateCfgCache();
+        const after = enhanceContextPolicy();
+        if (!after.readable || after.enabled !== false) throw new Error("enhance_context configuration was not saved; update or restart the desktop plugin");
+      }
+    } finally {
+      abortEnhanceContextRequests();   // 用户已明确撤销：即使配置写失败，也先停掉全部在途上下文请求
+    }
   }
-  if (removed) abortEnhanceContextRequests();   // 撤销 → abort 在途；新增授权不 abort
   broadcastPluginState();
-  const targets = resolved ? resolved.targets.map(t => Object.assign({}, t, { authorized: Object.prototype.hasOwnProperty.call(enhanceContextPolicy().grants, t.id) })) : [];
-  reply({ ok: true, context: enhanceContextView(), targets: targets });
+  const authorized = enhanceContextPolicy().enabled === true;
+  reply({ ok: true, context: enhanceContextView(), targets: resolved ? resolved.targets.map(t => Object.assign({}, t, { authorized: authorized })) : [] });
 }
 function handleEnhanceContextAction(req, wc) {
   const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
@@ -353,8 +360,8 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (typeof req.requestId !== "string" || !req.requestId) { respond({ ok: false, kind: "invalid_input", error: "invalid requestId" }); return; }   // 与 cancel 分支口径一致
   /* v521 issue #553：context 字段存在（≠ undefined）即默认拒绝，白名单全过才接受——
    * source==="chat" ∧ 无 form/formApiKey ∧ contextCapability===1 ∧ 策略可读且启用 ∧
-   * contextRevision 相符 ∧ 路由可解析 ∧ primary 已授权 ∧ reason 规则与 enhanceContextCheck 通过。
-   * 固定错误码顺序，全部零网络、无 detail。 */
+   * contextRevision 相符 ∧ 路由可解析 ∧ reason 规则与 enhanceContextCheck 通过。
+   * enabled 即全部路由授权；固定错误码顺序，全部零网络、无 detail。 */
   let contextPlan = null;
   if (req.context !== undefined) {
     try {   // 有界拒绝：校验链任何意外抛错都按 context_invalid 收口，绝不外抛
@@ -364,7 +371,7 @@ async function handlePromptEnhanceRequest(req, wc) {
       if (!policy.readable || !policy.enabled || req.contextRevision !== policy.revision) { respond({ ok: false, kind: "context_changed", error: "context policy changed" }); return; }
       const resolved = resolveEnhanceContextTargets(req);
       if (!resolved.ok) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
-      if (!resolved.primary || !Object.prototype.hasOwnProperty.call(policy.grants, resolved.primary.id)) { respond({ ok: false, kind: "context_consent", error: "context consent required", targets: resolved.targets }); return; }
+      if (!resolved.primary) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
       if (!enhanceContextReasonOk(req.context)) { respond({ ok: false, kind: "context_invalid", error: "context reason" }); return; }   // 合同 v1.1：reason 收口
       const check = enhanceContextPullerFn("enhanceContextCheck")(req.context, req.text, resolved.capacityTokens, policy.maxChars);
       if (!check || check.ok !== true) { respond({ ok: false, kind: "context_invalid", error: check && typeof check.error === "string" ? check.error : "context invalid" }); return; }
@@ -403,19 +410,20 @@ async function handlePromptEnhanceRequest(req, wc) {
   enhanceTrack(modelPullerNow().enhanceText(custom ? "enhance-custom" : req.providerId, model, req.text, {
     signal: controller.signal,
     ...(custom ? { enhanceProvider: provider } : {}),
-    ...(contextPlan ? {   // v521 issue #553：上下文载荷原样透传 + 逐腿授权守卫 + 容量
+    ...(contextPlan ? {   // v521 issue #553：上下文载荷原样透传 + 逐腿路由守卫 + 容量
       context: req.context,
       capacityTokens: contextPlan.resolved.capacityTokens,
       contextGuard: async (leg) => {
         const policy = enhanceContextPolicy();   // 每腿复读策略：revision 变或关闭 → 拒
         if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision) return false;
-        const routeId = leg && typeof leg.url === "string" ? entry.contextRouteUrls.get(leg.url) : null;   // 按实际 leg.url 精确匹配预解析 routes（含备用腿）
-        if (!routeId || !Object.prototype.hasOwnProperty.call(policy.grants, routeId)) return false;
+        const routeId = leg && typeof leg.url === "string" ? entry.contextRouteUrls.get(leg.url) : null;   // enabled 授权全部预解析路由；未知 URL 仍拒
+        if (!routeId) return false;
         return !controller.signal.aborted;
       },
     } : {}),
   })
     .then((result) => {
+      if (controller.signal.aborted) { respond({ ok: false, kind: "cancelled" }); return; }   // 撤销/取消后即使 puller 忽略 signal 仍返回，也不得结算成功
       const current = readEnhanceProvider();
       if (!current || current.revision !== settings.revision || current.mode !== settings.mode) { respond({ ok: false, kind: "cancelled" }); return; }
       if (entry.hasContext) {   // v521：结算前复读策略 revision，变了按取消收口
@@ -631,6 +639,9 @@ async function setSuggestEnabled(enabled, wc, requestId) {
     const { updateConfig } = pluginUpdaterModule();
     await updateConfig(HERE, { suggest_enabled: !!enabled }, pythonArgv());   // 与其余 updateConfig 调用点同走统一解析器（R3-F1）
     invalidateCfgCache();
+    /* 关闭开关必须中止在途建议请求：渲染端的取消是 best-effort（换代时还会丢），
+     * 主进程自己按开关收口才是权威；只中止建议通道，不波及用户手动增强。 */
+    if (!enabled) abortSuggestRequests();
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true });
   } catch (e) {
@@ -639,9 +650,47 @@ async function setSuggestEnabled(enabled, wc, requestId) {
   }
 }
 
+/* 自动建议的用途授权：与「用户点增强按钮」是不同行为，必须单独确认。
+ * 历史 suggest_enabled 默认开启不等于已授权——未授权时建议通道零网络。 */
+function suggestContextConsent() {
+  const raw = readCfgCached().suggest_context;
+  if (raw === undefined || raw === null) return { readable: true, autoConsent: false };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { readable: false, autoConsent: false };
+  const v = raw.autoConsent;
+  if (v !== undefined && typeof v !== "boolean") return { readable: false, autoConsent: false };
+  return { readable: true, autoConsent: v === true };
+}
+
+function suggestContextView() {
+  const c = suggestContextConsent();
+  const p = enhanceContextPolicy();
+  return { readable: c.readable, autoConsent: c.autoConsent, revision: p.revision, enabled: p.readable && p.enabled, grantCount: Object.keys(p.grants).length };
+}
+
+async function handleSuggestContextAction(req, wc) {
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  if (req.action !== "suggest-context-consent") return;
+  /* 授权动作不接受任何 URL 形字段（fail-closed 结构拒绝） */
+  if (req.baseUrl !== undefined || req.url !== undefined || req.target !== undefined || req.form !== undefined || req.formApiKey !== undefined) { reply({ ok: false, error: "invalid request" }); return; }
+  if (typeof req.consent !== "boolean") { reply({ ok: false, error: "invalid request" }); return; }
+  const run = enhanceContextWriteChain.then(async () => {
+    const { updateConfig } = pluginUpdaterModule();
+    await updateConfig(HERE, {}, pythonArgv(), undefined, { suggest_context: { autoConsent: req.consent } });
+    invalidateCfgCache();
+    const after = suggestContextConsent();
+    if (!after.readable || after.autoConsent !== req.consent) throw new Error("suggest context configuration was not saved");
+    if (!req.consent) abortSuggestRequests();   // 撤销建议用途授权 → 只中止建议通道（手动增强不依赖它）
+    broadcastPluginState();
+    reply({ ok: true, suggestContext: suggestContextView() });
+  });
+  enhanceContextWriteChain = run.then(() => { }, () => { });
+  return run.catch((e) => { LOG("suggest context action failed:", e.message); reply({ ok: false, error: "suggest context save failed; refresh settings" }); });
+}
+
 async function handlePromptSuggestRequest(req, wc) {
   let entry = null;
   let entries = enhanceInFlight.get(wc);
+  if (entries && entries.has(req.requestId)) return;   // 重复 ID 会覆盖原请求并让其永不回执
   const respond = (result) => {
     let owned = false;
     if (entry && entries && entries.get(req.requestId) === entry) {
@@ -664,9 +713,19 @@ async function handlePromptSuggestRequest(req, wc) {
       respond({ ok: false, kind: "invalid_input", error: "invalid turn item" }); return;
     }
     const c = t.content.trim();
-    if (c) turns.push({ role: t.role, content: c.slice(0, 4000) });
+    /* SUG21-m2：控制符拒收（渲染端采集层已滤，此处兜底直连 IPC 伪造；JSON 转义会放大线上体积） */
+    if (c && /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(c)) { respond({ ok: false, kind: "invalid_input", error: "invalid characters" }); return; }
+    /* 助手正文保结尾（结论与待确认问题在结尾），用户正文保开头；与渲染端采集同向，不做二次头部截断 */
+    if (c) turns.push({ role: t.role, content: t.role === "assistant" ? c.slice(-4000) : c.slice(0, 4000) });
   }
   if (!turns.length || turns[turns.length - 1].role !== "assistant") { respond({ ok: false, kind: "invalid_input", error: "turns must end with assistant message" }); return; }
+  /* SUG21-P1-01：完整轮次形状契约——首条 user、严格 user/assistant 交替、偶数条。
+   * 渲染端不是安全边界：超出授权预算的请求明确拒绝（零网络），不静默截断伪装合法。 */
+  if (turns.length % 2 !== 0 || turns[0].role !== "user") { respond({ ok: false, kind: "invalid_input", error: "turns must be complete user/assistant pairs" }); return; }
+  for (let i = 0; i < turns.length; i++) {
+    if (turns[i].role !== (i % 2 === 0 ? "user" : "assistant")) { respond({ ok: false, kind: "invalid_input", error: "turns must alternate user/assistant" }); return; }
+  }
+  /* SUG21-P1-05：风险端点对默认模式与 custom 同规则——在解析路由后统一判定（见下方 riskTargets）。 */
   const settings = readEnhanceProvider();
   const custom = !settings.unreadable && settings.mode === "custom";
   const provider = custom ? resolveEnhanceProvider(settings) : null;
@@ -675,9 +734,44 @@ async function handlePromptSuggestRequest(req, wc) {
   if (!custom && !modelPullerProviderOk(req.providerId)) { respond({ ok: false, kind: "invalid_input", error: "invalid provider" }); return; }
   const model = custom ? settings.model : (typeof req.modelId === "string" && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? req.modelId : "");
   if (!model) { respond({ ok: false, kind: "invalid_model", error: "invalid model" }); return; }
+  /* 上下文外发授权链（零网络前全部完成）：能力 → 策略可读且启用 → revision 相符 →
+   * 自动建议用途已单独授权 → 目标路由已授权。任一不满足即固定码回执，绝不发请求。 */
+  let contextPlan = null;
+  try {
+    if (!modelPullerNow() || modelPullerNow().contextCapability !== 1 || typeof modelPullerNow().enhanceContextRoutes !== "function") { respond({ ok: false, kind: "context_unsupported", error: "context unsupported" }); return; }
+    const policy = enhanceContextPolicy();
+    if (!policy.readable) { respond({ ok: false, kind: "context_changed", error: "context policy unreadable" }); return; }
+    if (req.contextRevision !== policy.revision) { respond({ ok: false, kind: "context_changed", error: "context policy changed" }); return; }
+    if (!policy.enabled) { respond({ ok: false, kind: "context_policy_disabled", error: "context policy disabled" }); return; }
+    const consent = suggestContextConsent();
+    if (!consent.readable || consent.autoConsent !== true) { respond({ ok: false, kind: "context_consent_required", error: "suggest context consent required" }); return; }
+    /* v744 起 enabled 即授权全部预解析增强路由（grants 只留兼容）：建议通道与增强通道同规则，
+     * 用途授权（suggest_context.autoConsent）是本通道额外的独立闸。 */
+    const resolved = resolveEnhanceContextTargets(req);
+    if (!resolved.ok) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
+    if (!resolved.primary) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
+    /* 预算独立校验：轮数不得超过策略 turns，总 UTF-16 字符不得超过策略 maxChars
+     * （policy.maxChars ≤ 20000 ⇒ 原始正文 UTF-8 上界约 60KB，JSON 转义放大有限且控制符已拒）。 */
+    const maxTurns = ENHANCE_CONTEXT_TURNS.includes(policy.turns) ? policy.turns : 3;
+    const maxChars = ENHANCE_CONTEXT_CHARS.includes(policy.maxChars) ? policy.maxChars : 12000;
+    if (turns.length / 2 > maxTurns) { respond({ ok: false, kind: "context_budget_exceeded", error: "turns exceed context policy" }); return; }
+    let totalChars = 0;
+    for (const t of turns) totalChars += t.content.length;
+    if (totalChars > maxChars) { respond({ ok: false, kind: "context_budget_exceeded", error: "context exceeds policy maxChars" }); return; }
+    /* SUG21-P1-05：实际候选路由（主+备）统一风险判定——默认模式与 custom 同规则。 */
+    for (const t of resolved.targets) {
+      if (t && typeof t.base === "string" && enhanceTargetRisk(t.base)) { respond({ ok: false, kind: "risk_target", error: "refusing auto-suggest to local or insecure endpoint" }); return; }
+    }
+    contextPlan = { policy: policy, resolved: resolved };
+  } catch (e) {
+    LOG("prompt suggest context rejected");
+    respond({ ok: false, kind: "context_invalid", error: "context invalid" });
+    return;
+  }
   if (!entries) { entries = new Map(); enhanceInFlight.set(wc, entries); }
   const controller = new AbortController();
-  entry = { controller: controller, wc: wc, onDestroyed: null };
+  entry = { controller: controller, wc: wc, onDestroyed: null, hasContext: true, isSuggest: true,
+            contextRevision: contextPlan.policy.revision, contextRouteUrls: contextPlan.resolved.routeUrls };
   entry.onDestroyed = () => {
     const current = enhanceInFlight.get(wc);
     if (current && current.get(req.requestId) === entry) {
@@ -692,8 +786,34 @@ async function handlePromptSuggestRequest(req, wc) {
     signal: controller.signal,
     lang: req.lang === "en" ? "en" : "zh-CN",
     ...(custom ? { enhanceProvider: provider } : {}),
+    hasContext: true,   // 逐腿授权守卫（含重试腿与降级腿）在 puller 内生效
+    contextGuard: async (leg) => {
+      const policy = enhanceContextPolicy();
+      if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision) return false;
+      if (suggestContextConsent().autoConsent !== true) return false;
+      const routeId = leg && typeof leg.url === "string" ? entry.contextRouteUrls.get(leg.url) : null;   // enabled 授权全部预解析路由；未知 URL 仍拒（v744 同款）
+      if (!routeId) return false;
+      return !controller.signal.aborted;
+    },
   })
-    .then((result) => respond(result))
+    .then((result) => {
+      /* 结算前复读策略、用途授权与供应商配置身份：任一变化按取消收口 */
+      const policy = enhanceContextPolicy();
+      if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision || suggestContextConsent().autoConsent !== true) { respond({ ok: false, kind: "cancelled" }); return; }
+      const currentSettings = readEnhanceProvider();
+      if (currentSettings.unreadable || currentSettings.revision !== settings.revision || currentSettings.mode !== settings.mode) { respond({ ok: false, kind: "cancelled" }); return; }
+      if (!result || result.ok !== true) {
+        /* 安全回执：按允许字段构建，不透传上游对象（上下文请求的失败回执一律不带 detail/正文） */
+        const failed = { ok: false, kind: (result && typeof result.kind === "string" && result.kind) || "network" };
+        if (typeof result.error === "string") failed.error = result.error.slice(0, 200);
+        respond(failed);
+        return;
+      }
+      /* SUG21-P1-05 §7.4：沿用普通增强的 allowDowngrade 语义——不允许降级时，供应商实报模型
+       * 与要求模型不一致即拒绝（未报告 serverModel 不视为已证明未降级，仅跳过该判定）。 */
+      if (currentSettings.allowDowngrade === false && typeof result.serverModel === "string" && result.serverModel && result.serverModel !== model) { respond({ ok: false, kind: "downgraded", error: "model downgraded", serverModel: result.serverModel }); return; }
+      respond(result);
+    })
     .catch(() => respond({ ok: false, kind: "network", error: "suggest failed" })));
 }
 
@@ -732,7 +852,8 @@ module.exports = { id: "enhance", abi: 1, dependencies: [], stateVersion: 1,
         }
       },
       api: { handleModelPullRequest, handleEnhanceContextAction, handlePromptEnhanceRequest, handlePromptEnhanceCancel, handleEnhanceHistoryAction,
-        handleEnhanceProviderAction, setEnhanceEnabled, setSuggestEnabled, handlePromptSuggestRequest, enhanceProviderView, enhanceContextView,
+        handleEnhanceProviderAction, setEnhanceEnabled, setSuggestEnabled, handlePromptSuggestRequest, handleSuggestContextAction,
+        enhanceProviderView, enhanceContextView, suggestContextView,
         state: () => ({ inflight: Array.from(enhanceInFlight.values()).reduce((n, entries) => n + entries.size, 0), settling: enhanceSettling.size, history: enhanceHistory.length }) },
     };
   },

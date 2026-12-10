@@ -564,23 +564,20 @@ test('D08e2e: mismatched contextMeta blocks write-back and history', () => {
   assert.equal(h.ofAction(h.takeRequests(), 'enhance-history-add').length, 0, 'no history recorded');
 });
 
-/* ---------- D11：授权对话框期间改草稿 → 零 prompt-enhance 请求 ---------- */
-test('D11e2e: editing the draft while the consent dialog is open sends nothing', () => {
+/* ---------- D11：目标查询期间改草稿 → 零 prompt-enhance 请求 ---------- */
+test('D11e2e: editing the draft during the target query sends nothing', () => {
   const h = harness();
-  const ui = h.buildComposer('workspace-main', 'sess_synth_b', { draft: '对话框前的草稿', ws: '/synth/ws-b' });
+  const ui = h.buildComposer('workspace-main', 'sess_synth_b', { draft: '查询前的草稿', ws: '/synth/ws-b' });
   h.addStore('sess_synth_b', '/synth/ws-b', snapshotB('sess_synth_b'));
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sess_synth_b', 0);
   h.window.__zusageUpdate(h.payload()); h.tick();
   clickButton(h.enhOf(ui.wrap));
-  h.respondTargets(h, TARGETS_OK(false));   // 未授权 → 对话框
-  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
-  assert.ok(dlg, 'consent dialog opens');
-  ui.editor.__zuDraft = '对话框期间的新编辑';   // D11：授权等待期间草稿变化
-  const once = dlg.children[0].children[3].children[1];
-  once.listeners.get('click')[0]();
+  ui.editor.__zuDraft = '查询期间的新编辑';
+  h.respondTargets(h, TARGETS_OK(false));
   const all = h.takeRequests();
-  assert.equal(all.filter(r => r.action === 'prompt-enhance').length, 0, 'draft changed during await: zero enhance requests');
+  assert.equal(all.filter(r => r.action === 'prompt-enhance').length, 0);
   assert.equal(all.filter(r => r.action === 'enhance-context-grant').length, 0);
+  assert.equal(h.body.children.filter(e => e.classList.contains('zu-compact-dlg')).length, 0);
 });
 
 /* ---------- C12：设置卡测试区请求带 source:"test" 且无 context（09 分片切片） ---------- */
