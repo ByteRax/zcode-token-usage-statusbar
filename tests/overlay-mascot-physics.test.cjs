@@ -593,22 +593,25 @@ test('mid-flight cancel (blur) settles at ground without saving', () => {
   h.ctx.zuMascotDispose();
 });
 
-test('reduced motion: dragging stays usable (direct follow), no throw, no sling conversion, no squash scale', () => {
-  const h = createHarness({ roster: { g: 1 }, reduced: true });
+test('v733: 宠物系统整体忽略系统减少动态——OS reduce 开着，弹簧/甩抛/弹弓全照常', () => {
+  const h = createHarness({ roster: { g: 1 }, reduced: true, raf: true });
   const { actor } = boot(h);
   const { down, move, up } = listeners(h, actor);
   down({ button: 0, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });
-  move({ clientX: 80, clientY: 0 });
-  assert.equal(actor.x, 80, 'direct pointer follow under reduced motion');
-  for (let i = 1; i <= 4; i++) { h.setNow(1000 + i * 16); move({ clientX: 80 + i * 30, clientY: 0 }); }
-  up({ clientX: 200, clientY: 0 });
-  assert.equal(actor.flying, false, 'reduced motion disables throwing');
+  assert.equal(actor.springMode, true, 'spring drag armed even with OS reduced motion (ignored)');
+  move({ clientX: 60, clientY: 0 });
+  assert.notEqual(actor.x, 60, 'spring target-only write (not direct follow)');
+  // 斜上甩：撞墙回弹本就发生在滞空段（贴地横甩 vy=0 起飞即落地，两版物理同构，非回归）
+  for (let i = 1; i <= 4; i++) { h.setNow(1000 + i * 16); move({ clientX: 60 + i * 30, clientY: -20 - i * 10 }); }
+  up({ clientX: 150, clientY: -60 });
+  assert.equal(actor.flying, true, 'throw fires under OS reduced motion');
+  assert.ok(actor.vy < 0, 'upward component kept (flight can reach walls): vy=' + actor.vy);
   assert.equal(actor.dragMoved, true);
-  // 第二次按下不形成弹弓
+  // 第二次按下 280ms 内且 ≤12px（弹弓双按容差）→ 候选照常形成
   h.setNow(1200);
-  down({ button: 0, pointerId: 2, clientX: 200, clientY: 0, preventDefault() {} });
-  assert.equal(actor.slingCandidate, false, 'no sling candidate under reduced motion');
-  up({ clientX: 200, clientY: 0 });
+  down({ button: 0, pointerId: 2, clientX: 5, clientY: 0, preventDefault() {} });
+  assert.equal(actor.slingCandidate, true, 'sling candidate forms under OS reduced motion');
+  up({ clientX: 205, clientY: 0 });
   h.ctx.zuMascotDispose();
 });
 

@@ -171,7 +171,7 @@ test("帧率节流：空闲 ≤30fps、工作 ≤15fps（rAF 自调度，无定�
   const idle = makeFx();
   const hostI = makeHost(300, 200);
   idle.fx.mount(hostI);
-  idle.fx.update({ view: RAIN_VIEW, scope: "local", dayNight: false });
+  idle.fx.update({ view: RAIN_VIEW, scope: "local" });
   const cI = ctxOf(idle).clears;
   for (let i = 0; i < 30; i++) { idle.clock.advance(10); idle.rafh.pump(); }   // 300ms
   const idlePaints = ctxOf(idle).clears - cI;
@@ -366,18 +366,18 @@ test("无有效快照清层停车：scope off / 视图过期 / 视图缺失；�
   m.fx.dispose();
 });
 
-test("dayNight 与天气独立：scope off / 无快照不禁合法本地昼夜；dayNight=false 不禁天气", () => {
+test("纯天气层：scope off 不进循环；有类目才 armed（v729 起摆件回归独立 DOM 链，日月退役）", () => {
   const m = makeFx();
   const host = makeHost(300, 200);
   m.fx.mount(host);
-  m.fx.update({ scope: "off", dayNight: true });
+  m.fx.update({ scope: "off" });
   assert.equal(m.fx.status().category, null, "off 禁天气层");
-  /* D7 硬门「关天气动态循环 0」：昼夜摆件静态重画（update/mount/resize/整点翻转路径），不进 rAF 循环 */
-  assert.equal(m.fx.status().armed, false, "无天气类目循环停车（昼夜摆件静态）");
+  /* D7 硬门「关天气动态循环 0」：无类目不进 rAF 循环 */
+  assert.equal(m.fx.status().armed, false, "无天气类目循环停车");
   const m2 = makeFx();
   m2.fx.mount(makeHost(300, 200));
-  m2.fx.update({ view: RAIN_VIEW, scope: "local", dayNight: false });
-  assert.equal(m2.fx.status().category, "rain", "dayNight=false 不禁天气");
+  m2.fx.update({ view: RAIN_VIEW, scope: "local" });
+  assert.equal(m2.fx.status().category, "rain", "rain view classifies");
   assert.equal(m2.fx.status().armed, true, "有天气类目才进 rAF 循环");
   m.fx.dispose();
   m2.fx.dispose();
@@ -405,7 +405,7 @@ test("F-P1-1 喂入契约：有效 view+scope=local → weatherEligible true（�
 test("F-P2②③：持方总拍同值全键 update 不清 longStreak——长帧序列中间夹同值 update 仍降静态", () => {
   const m = makeFx();
   m.fx.mount(makeHost(300, 200));
-  const beat = { view: RAIN_VIEW, scope: "local", dayNight: false, busy: false, reduceMotion: false, hidden: false };
+  const beat = { view: RAIN_VIEW, scope: "local", busy: false, reduceMotion: false, hidden: false };
   m.fx.update(beat);   // 键全在、值同基线（view 同一对象引用——mascot 每拍喂同一快照对象）
   /* 一次动态长帧 → longStreak=1（每 tick 消耗 3 个 scripted 值：tick 时刻、新鲜度复核、paint 测量） */
   m.clock.script([T0 + 100, T0 + 100, T0 + 180]);

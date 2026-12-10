@@ -30,7 +30,7 @@ const FROZEN_DEFAULTS = {
   quietHours: { enabled: true, start: '23:00', end: '06:00' },
   sleep: { autoDoze: true, dreamMode: 'normal', defaultPose: 'random' },
   appearance: { placement: 'composer', scalePercent: 100, freePositions: {} },
-  environment: { dayNight: false, weather: { city: null, consent: false, refreshMode: 'manual', effectScope: 'off', chatContextConsent: false } },
+  environment: { dayNight: true, weather: { city: null, consent: false, refreshMode: 'manual', effectScope: 'off', chatContextConsent: false } },
   interaction: { hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: 'bouncy', slingshot: true, collide: true, freeThrow: false, freeGravity: false },
   chat: { mode: 'follow', providerId: null, modelId: null, historyRounds: 6, outputLimit: 512, dailyLimit: 20 },
   roster: { primaryPetKey: null, enabledKeys: ['native:g'] },
