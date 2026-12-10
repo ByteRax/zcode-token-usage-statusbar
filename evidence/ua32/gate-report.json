@@ -1,0 +1,1401 @@
+{
+  "schema_version": 1,
+  "run_id": "20261210T142107-3bd2aece",
+  "requested_mode": "gate",
+  "effective_mode": "full",
+  "verdict": "GATE_PASS",
+  "complete": true,
+  "executed": true,
+  "reused": false,
+  "reused_from": null,
+  "baseline_diff": null,
+  "rerun": null,
+  "worktree": "raxbox-usage-32",
+  "head_sha": "c9c6293b5ff69dc186f76e275fbf52c629bdb7dd",
+  "base_sha": "6fa0d8fa37ad3078682ae09d02b23aef78567821",
+  "dirty_paths": [
+    "evidence/ua32/shots-390/bar-full-dark.png",
+    "evidence/ua32/shots-390/legacy-dark.png",
+    "evidence/ua32/shots-390/no-children-dark.png",
+    "evidence/ua32/shots-390/session-full-dark.png",
+    "evidence/ua32/shots-390/session-full-light.png",
+    "evidence/ua32/shots-390/subpanel-dark.png",
+    "evidence/ua32/shots-390/turn-full-dark.png",
+    "evidence/ua32/shots-390/turn-partial-dark.png",
+    "evidence/ua32/shots-390/turn-partial-light.png",
+    "evidence/ua32/shots/bar-full-dark.png",
+    "evidence/ua32/shots/legacy-dark.png",
+    "evidence/ua32/shots/no-children-dark.png",
+    "evidence/ua32/shots/session-full-dark-split.png",
+    "evidence/ua32/shots/session-full-dark.png",
+    "evidence/ua32/shots/session-full-light.png",
+    "evidence/ua32/shots/subpanel-dark.png",
+    "evidence/ua32/shots/turn-full-dark.png",
+    "evidence/ua32/shots/turn-partial-dark.png",
+    "evidence/ua32/shots/turn-partial-light.png",
+    "evidence/ua32/visual-accept/diff/dark-sec-rotator.png",
+    "evidence/ua32/visual-accept/diff/dark-sub-pop.png",
+    "evidence/ua32/visual-accept/diff/light-sec-rotator.png",
+    "evidence/ua32/visual-accept/diff/light-sub-pop.png",
+    "evidence/ua32/visual-accept/shots/after-dark-bar-error.png",
+    "evidence/ua32/visual-accept/shots/after-dark-bar-long.png",
+    "evidence/ua32/visual-accept/shots/after-dark-bar-normal.png",
+    "evidence/ua32/visual-accept/shots/after-dark-dlg-contact.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-about.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-display.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-enhance-provider.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-general.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-mobile.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-quota.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-quotaDetail.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-resmon.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-rotator.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-stats.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sec-update.png",
+    "evidence/ua32/visual-accept/shots/after-dark-stat-tip.png",
+    "evidence/ua32/visual-accept/shots/after-dark-sub-pop.png",
+    "evidence/ua32/visual-accept/shots/after-light-bar-error.png",
+    "evidence/ua32/visual-accept/shots/after-light-bar-long.png",
+    "evidence/ua32/visual-accept/shots/after-light-bar-normal.png",
+    "evidence/ua32/visual-accept/shots/after-light-dlg-contact.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-about.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-display.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-enhance-provider.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-general.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-mobile.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-quota.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-quotaDetail.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-resmon.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-rotator.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-stats.png",
+    "evidence/ua32/visual-accept/shots/after-light-sec-update.png",
+    "evidence/ua32/visual-accept/shots/after-light-stat-tip.png",
+    "evidence/ua32/visual-accept/shots/after-light-sub-pop.png",
+    "evidence/ua32/visual-accept/shots/before-dark-bar-error.png",
+    "evidence/ua32/visual-accept/shots/before-dark-bar-long.png",
+    "evidence/ua32/visual-accept/shots/before-dark-bar-normal.png",
+    "evidence/ua32/visual-accept/shots/before-dark-dlg-contact.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-about.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-display.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-enhance-provider.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-general.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-mobile.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-quota.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-quotaDetail.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-resmon.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-rotator.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-stats.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sec-update.png",
+    "evidence/ua32/visual-accept/shots/before-dark-stat-tip.png",
+    "evidence/ua32/visual-accept/shots/before-dark-sub-pop.png",
+    "evidence/ua32/visual-accept/shots/before-light-bar-error.png",
+    "evidence/ua32/visual-accept/shots/before-light-bar-long.png",
+    "evidence/ua32/visual-accept/shots/before-light-bar-normal.png",
+    "evidence/ua32/visual-accept/shots/before-light-dlg-contact.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-about.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-display.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-enhance-provider.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-general.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-mobile.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-quota.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-quotaDetail.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-resmon.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-rotator.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-stats.png",
+    "evidence/ua32/visual-accept/shots/before-light-sec-update.png",
+    "evidence/ua32/visual-accept/shots/before-light-stat-tip.png",
+    "evidence/ua32/visual-accept/shots/before-light-sub-pop.png",
+    "evidence/ua32/visual-accept/summary.json",
+    "evidence/ua32/visual-accept/summary.md"
+  ],
+  "selection": {
+    "decision": "FULL_FALLBACK",
+    "fallback_reason": "unmapped_path:evidence/ua32/IMPLEMENTATION_REPORT.md",
+    "base_ref": "refs/remotes/fork/main",
+    "base_sha": "6fa0d8fa37ad3078682ae09d02b23aef78567821",
+    "merge_base": "6fa0d8fa37ad3078682ae09d02b23aef78567821",
+    "head_sha": "c9c6293b5ff69dc186f76e275fbf52c629bdb7dd",
+    "matched_rules": [],
+    "dependency_groups": [],
+    "required_quick_ids": [],
+    "changed_files": [
+      {
+        "path": "docs/ui/ui-lab.html",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "domain-usage-detail.cjs",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "evidence/ua32/IMPLEMENTATION_REPORT.md",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "evidence/ua32/PR-BODY.md",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "evidence/ua32/README.md",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "evidence/ua32/bench-impl.json",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "evidence/ua32/bench_unified.py",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "evidence/ua32/capture-shots.cjs",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/bar-full-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/legacy-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/no-children-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/session-full-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/session-full-light.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/subpanel-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/turn-full-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/turn-partial-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots-390/turn-partial-light.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/bar-full-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/legacy-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/no-children-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/session-full-dark-split.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/session-full-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/session-full-light.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/subpanel-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/turn-full-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/turn-partial-dark.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/shots/turn-partial-light.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/diff/dark-sec-rotator.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/diff/dark-sub-pop.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/diff/light-sec-rotator.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/diff/light-sub-pop.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-bar-error.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-bar-long.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-bar-normal.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-dlg-contact.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-about.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-display.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-enhance-provider.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-general.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-mobile.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-quota.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-quotaDetail.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-resmon.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-rotator.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-stats.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sec-update.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-stat-tip.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-dark-sub-pop.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-bar-error.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-bar-long.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-bar-normal.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-dlg-contact.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-about.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-display.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-enhance-provider.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-general.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-mobile.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-quota.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-quotaDetail.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-resmon.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-rotator.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-stats.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sec-update.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-stat-tip.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/after-light-sub-pop.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-bar-error.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-bar-long.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-bar-normal.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-dlg-contact.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-about.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-display.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-enhance-provider.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-general.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-mobile.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-quota.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-quotaDetail.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-resmon.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-rotator.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-stats.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sec-update.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-stat-tip.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-dark-sub-pop.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-bar-error.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-bar-long.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-bar-normal.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-dlg-contact.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-about.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-display.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-enhance-provider.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-general.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-mobile.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-quota.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-quotaDetail.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-resmon.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-rotator.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-stats.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sec-update.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-stat-tip.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/shots/before-light-sub-pop.png",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/summary.json",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "evidence/ua32/visual-accept/summary.md",
+        "statuses": [
+          "?"
+        ]
+      },
+      {
+        "path": "overlay.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "plugins/workbuddy-token-usage/zusage.py",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "plugins/zcode-token-usage-statusbar/domain-usage-detail.cjs",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "plugins/zcode-token-usage-statusbar/overlay.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "plugins/zcode-token-usage-statusbar/zusage.py",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "specs/stat-inspector-3.md",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/00-ui-a-tokens-and-icons.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/05-usage-chart-core.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/05-usage-chart-view.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/05-usage-detail-core.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/05-usage-detail-dialog.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/06-instance-dom-and-styles.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/07-instance-render-and-tips.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/08-instance-bridge-and-subrate.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "src/overlay/10-instance-subpanel-and-composer.js",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "tests/inject-usage-detail.test.cjs",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "tests/overlay-subpanel.test.cjs",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "tests/overlay-ui-token-wraps.test.cjs",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "tests/overlay-usage-detail-core.test.cjs",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "tests/overlay-usage-inspector-32.test.cjs",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "tests/test_unified_agent_usage.py",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "tests/test_usage_detail_unified.py",
+        "statuses": [
+          "A"
+        ]
+      },
+      {
+        "path": "tests/test_usage_watermark_cache.py",
+        "statuses": [
+          "M"
+        ]
+      },
+      {
+        "path": "zusage.py",
+        "statuses": [
+          "M"
+        ]
+      }
+    ],
+    "refined_out_node": [],
+    "refine": null,
+    "risk_level": "L3",
+    "dev": {
+      "complete": false,
+      "threshold_exceeded": false,
+      "blockers": [
+        {
+          "path": "evidence/ua32/IMPLEMENTATION_REPORT.md",
+          "rule": "FULL_FALLBACK",
+          "reason": "unmapped_path:evidence/ua32/IMPLEMENTATION_REPORT.md"
+        }
+      ],
+      "selected_node_files": [],
+      "selected_python_files": [],
+      "required_quick_ids": [],
+      "dependency_groups": [],
+      "explain": [
+        {
+          "path": "docs/ui/ui-lab.html",
+          "rule": "fam_docs_ui",
+          "reason": "UI Lab 复刻页、视觉回归与 host.html 夹具"
+        },
+        {
+          "path": "domain-usage-detail.cjs",
+          "rule": "fam_main_domain",
+          "reason": "主进程监督核、业务域文件与域夹具：监督核单测、内核级热换集成测试、域消费者与分发清单"
+        },
+        {
+          "path": "evidence/ua32/IMPLEMENTATION_REPORT.md",
+          "rule": "FULL_FALLBACK",
+          "reason": "unmapped_path:evidence/ua32/IMPLEMENTATION_REPORT.md"
+        }
+      ]
+    }
+  },
+  "skipped_live_suites": [
+    "tests/overlay-git-geometry.test.cjs",
+    "tests/overlay-quota-geometry.test.cjs"
+  ],
+  "phase": "gate",
+  "risk_level": "L3",
+  "merge_evidence": false,
+  "full_required_reasons": [],
+  "timing": {
+    "wall_total": 164.543,
+    "plan": 0.231,
+    "preflight": 5.774,
+    "lock_wait": 0.0,
+    "test": 156.844,
+    "cleanup": 0.45
+  },
+  "preflight": {
+    "scope": "full",
+    "required_quick_ids": [],
+    "ran": [
+      "node-check-overlay.js",
+      "node-check-inject-main.cjs",
+      "node-check-main-supervisor.cjs",
+      "node-check-domain-git.cjs",
+      "node-check-domain-turn-text.cjs",
+      "node-check-domain-release-notes.cjs",
+      "node-check-domain-usage-detail.cjs",
+      "node-check-domain-project-icons.cjs",
+      "node-check-domain-market-settings.cjs",
+      "node-check-domain-resmon.cjs",
+      "node-check-domain-enhance.cjs",
+      "node-check-domain-quota-detail.cjs",
+      "node-check-domain-settings.cjs",
+      "node-check-domain-sysmon.cjs",
+      "node-check-domain-supporters.cjs",
+      "node-check-domain-stats-pump.cjs",
+      "node-check-quota-client.cjs",
+      "node-check-model-puller.cjs",
+      "node-check-sysmon-client.cjs",
+      "node-check-pet-library.cjs",
+      "node-check-fastfetch-manager.cjs",
+      "node-check-plugins__zcode-token-usage-statusbar__market-engine.cjs",
+      "node-check-plugins__zcode-token-usage-statusbar__extension-market.cjs",
+      "sync_plugin",
+      "sync_workbuddy_plugin",
+      "check_ui_consistency",
+      "ui_lab_build",
+      "check_conventions",
+      "agent_docs",
+      "check_overlay_version",
+      "build_mobile_userscript",
+      "node-check-zusage-mobile.user.js",
+      "node-check-zusage-mobile.debug.user.js",
+      "build_mobile_userscript_check"
+    ],
+    "skipped": [],
+    "reasons": {}
+  },
+  "coverage": {
+    "preflight": "full",
+    "tests": "full",
+    "unverified": {
+      "preflight_steps": [],
+      "node_files": 2,
+      "python_files": 0
+    }
+  },
+  "snapshot_chain": {
+    "replans": 0,
+    "plan": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049",
+    "reuse": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049",
+    "preflight": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049",
+    "lock": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049",
+    "final": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049"
+  },
+  "stale_at": null,
+  "failure_stage": null,
+  "failed_steps": [],
+  "discovered": {
+    "node": 339,
+    "python": 136
+  },
+  "selected": {
+    "node": 337,
+    "python": 136
+  },
+  "steps": [
+    {
+      "id": "node-check-overlay.js",
+      "name": "node --check overlay.js",
+      "exit_code": 0,
+      "seconds": 0.152,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-overlay.js.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-inject-main.cjs",
+      "name": "node --check inject-main.cjs",
+      "exit_code": 0,
+      "seconds": 0.122,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-inject-main.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-main-supervisor.cjs",
+      "name": "node --check main-supervisor.cjs",
+      "exit_code": 0,
+      "seconds": 0.101,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-main-supervisor.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-git.cjs",
+      "name": "node --check domain-git.cjs",
+      "exit_code": 0,
+      "seconds": 0.103,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-git.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-turn-text.cjs",
+      "name": "node --check domain-turn-text.cjs",
+      "exit_code": 0,
+      "seconds": 0.11,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-turn-text.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-release-notes.cjs",
+      "name": "node --check domain-release-notes.cjs",
+      "exit_code": 0,
+      "seconds": 0.131,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-release-notes.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-usage-detail.cjs",
+      "name": "node --check domain-usage-detail.cjs",
+      "exit_code": 0,
+      "seconds": 0.114,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-usage-detail.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-project-icons.cjs",
+      "name": "node --check domain-project-icons.cjs",
+      "exit_code": 0,
+      "seconds": 0.117,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-project-icons.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-market-settings.cjs",
+      "name": "node --check domain-market-settings.cjs",
+      "exit_code": 0,
+      "seconds": 0.142,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-market-settings.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-resmon.cjs",
+      "name": "node --check domain-resmon.cjs",
+      "exit_code": 0,
+      "seconds": 0.12,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-resmon.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-enhance.cjs",
+      "name": "node --check domain-enhance.cjs",
+      "exit_code": 0,
+      "seconds": 0.1,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-enhance.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-quota-detail.cjs",
+      "name": "node --check domain-quota-detail.cjs",
+      "exit_code": 0,
+      "seconds": 0.1,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-quota-detail.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-settings.cjs",
+      "name": "node --check domain-settings.cjs",
+      "exit_code": 0,
+      "seconds": 0.146,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-settings.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-sysmon.cjs",
+      "name": "node --check domain-sysmon.cjs",
+      "exit_code": 0,
+      "seconds": 0.119,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-sysmon.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-supporters.cjs",
+      "name": "node --check domain-supporters.cjs",
+      "exit_code": 0,
+      "seconds": 0.101,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-supporters.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-domain-stats-pump.cjs",
+      "name": "node --check domain-stats-pump.cjs",
+      "exit_code": 0,
+      "seconds": 0.098,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-domain-stats-pump.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-quota-client.cjs",
+      "name": "node --check quota-client.cjs",
+      "exit_code": 0,
+      "seconds": 0.171,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-quota-client.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-model-puller.cjs",
+      "name": "node --check model-puller.cjs",
+      "exit_code": 0,
+      "seconds": 0.169,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-model-puller.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-sysmon-client.cjs",
+      "name": "node --check sysmon-client.cjs",
+      "exit_code": 0,
+      "seconds": 0.1,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-sysmon-client.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-pet-library.cjs",
+      "name": "node --check pet-library.cjs",
+      "exit_code": 0,
+      "seconds": 0.098,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-pet-library.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-fastfetch-manager.cjs",
+      "name": "node --check fastfetch-manager.cjs",
+      "exit_code": 0,
+      "seconds": 0.142,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-fastfetch-manager.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-plugins__zcode-token-usage-statusbar__market-engine.cjs",
+      "name": "node --check plugins/zcode-token-usage-statusbar/market-engine.cjs",
+      "exit_code": 0,
+      "seconds": 0.14,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-plugins__zcode-token-usage-statusbar__market-engine.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-plugins__zcode-token-usage-statusbar__extension-market.cjs",
+      "name": "node --check plugins/zcode-token-usage-statusbar/extension-market.cjs",
+      "exit_code": 0,
+      "seconds": 0.097,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-plugins__zcode-token-usage-statusbar__extension-market.cjs.log",
+      "degraded": null
+    },
+    {
+      "id": "sync_plugin",
+      "name": "sync_plugin.py --check",
+      "exit_code": 0,
+      "seconds": 0.125,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/sync_plugin.log",
+      "degraded": null
+    },
+    {
+      "id": "sync_workbuddy_plugin",
+      "name": "sync_workbuddy_plugin.py --check",
+      "exit_code": 0,
+      "seconds": 0.072,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/sync_workbuddy_plugin.log",
+      "degraded": null
+    },
+    {
+      "id": "check_ui_consistency",
+      "name": "check_ui_consistency.py --check",
+      "exit_code": 0,
+      "seconds": 1.328,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/check_ui_consistency.log",
+      "degraded": null
+    },
+    {
+      "id": "ui_lab_build",
+      "name": "ui_lab_build.py --check",
+      "exit_code": 0,
+      "seconds": 0.323,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/ui_lab_build.log",
+      "degraded": null
+    },
+    {
+      "id": "check_conventions",
+      "name": "check_conventions.py",
+      "exit_code": 0,
+      "seconds": 3.468,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/check_conventions.log",
+      "degraded": null
+    },
+    {
+      "id": "agent_docs",
+      "name": "check_agent_docs.py",
+      "exit_code": 0,
+      "seconds": 0.783,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/agent_docs.log",
+      "degraded": null
+    },
+    {
+      "id": "check_overlay_version",
+      "name": "check_overlay_version.py",
+      "exit_code": 0,
+      "seconds": 0.515,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/check_overlay_version.log",
+      "degraded": null
+    },
+    {
+      "id": "build_mobile_userscript",
+      "name": "build_mobile_userscript.py --out-dir /var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/userscripts",
+      "exit_code": 0,
+      "seconds": 0.117,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/build_mobile_userscript.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-zusage-mobile.user.js",
+      "name": "node --check zusage-mobile.user.js",
+      "exit_code": 0,
+      "seconds": 0.144,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-zusage-mobile.user.js.log",
+      "degraded": null
+    },
+    {
+      "id": "node-check-zusage-mobile.debug.user.js",
+      "name": "node --check zusage-mobile.debug.user.js",
+      "exit_code": 0,
+      "seconds": 0.142,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-check-zusage-mobile.debug.user.js.log",
+      "degraded": null
+    },
+    {
+      "id": "build_mobile_userscript_check",
+      "name": "build_mobile_userscript.py --check --out-dir /var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/userscripts",
+      "exit_code": 0,
+      "seconds": 0.097,
+      "terminated": null,
+      "log": "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/build_mobile_userscript_check.log",
+      "degraded": null
+    }
+  ],
+  "suites": [
+    {
+      "name": "node --test",
+      "ok": true,
+      "complete": true,
+      "why": "",
+      "batches_planned": 1,
+      "batches_executed": 1,
+      "tests": 7873,
+      "failures": 0,
+      "runtime_skips": 7,
+      "failed_names": [],
+      "failed_files": [],
+      "seconds": 94.364,
+      "exit_code": 0,
+      "peak_single_rss_mb": 464,
+      "peak_aggregate_rss_mb": 8934.1,
+      "terminated": [],
+      "logs": [
+        "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/node-test.log"
+      ]
+    },
+    {
+      "name": "python -m unittest",
+      "ok": true,
+      "complete": true,
+      "why": "",
+      "batches_planned": 5,
+      "batches_executed": 5,
+      "tests": 3847,
+      "failures": 0,
+      "runtime_skips": 27,
+      "failed_names": [],
+      "failed_files": [],
+      "seconds": 156.122,
+      "exit_code": 0,
+      "peak_single_rss_mb": 815,
+      "peak_aggregate_rss_mb": 846.3,
+      "terminated": [],
+      "logs": [
+        "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/python-test-01.log",
+        "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/python-test-02.log",
+        "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/python-test-03.log",
+        "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/python-test-04.log",
+        "/var/folders/d_/9fr_fdvj0mgfhy53yx5qvzy80000gn/T/zusage-check-fb891a8fa5929269/python-test-05.log"
+      ]
+    }
+  ],
+  "profile": {
+    "quick": [],
+    "node": [],
+    "python": []
+  },
+  "resources": {
+    "jobs": 7,
+    "jobs_hard_cap": 8,
+    "jobs_recommended": 7,
+    "jobs_clamped": false,
+    "cpu_available": 14,
+    "cpu_source": "os.cpu_count()=14",
+    "ram_available_mb": 15889,
+    "ram_source": "vm_stat (free+inactive+speculative+purgeable) x page_size",
+    "node_version": "v26.13.0",
+    "node_concurrency_flag": true,
+    "python_jobs": 5,
+    "python_jobs_recommended": 5,
+    "python_jobs_clamped": false,
+    "lock_waited_seconds": 0.0,
+    "lock_file": "zusage-check-heavy.lock",
+    "machine_lock_file": "zusage-check-heavy-501-2e82b27763ba63b5.lock",
+    "watchdog": "full",
+    "degraded": []
+  },
+  "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+  "python_version": "3.13.15",
+  "locale": "utf-8",
+  "timezone": "+0800",
+  "run_timeout_seconds": 0.0,
+  "test_file_timeout_seconds": 300.0,
+  "node_batch_timeout_seconds": 900.0,
+  "fingerprint_pre": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049",
+  "fingerprint_post": "4b060e6fe7d283b207acd4db8bbe7693d20a3606ab6bfabebbd5fb84cddcd049",
+  "total_seconds": 157.294,
+  "gate": {
+    "via": "full",
+    "fast_gate": {
+      "mode": "shadow",
+      "enabled": false,
+      "eligible": false,
+      "reasons": [
+        "blocker:unmapped_path:evidence/ua32/IMPLEMENTATION_REPORT.md",
+        "risk:L3",
+        "fast_gate_disabled:shadow"
+      ],
+      "scoped_allowed": false
+    }
+  },
+  "fingerprint_full_post": "066647b06d63c942e617ab3c33e13775cd35521c537d0cd4874e60fa2882b223"
+}

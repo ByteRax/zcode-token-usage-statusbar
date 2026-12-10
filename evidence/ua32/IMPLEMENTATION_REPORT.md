@@ -65,7 +65,8 @@ CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
 ## 8. 门禁结果与未测事项
 
 - `--quick`：PASS（构建/副本/版本顺延/一致性）。
-- `--gate`：见交付时记录（busy 日按 --run-timeout 0 协议）。
+- `--gate --run-timeout 0`（完整检查）：**GATE PASS**，run-id=20261210T142107-3bd2aece，node 7873（失败 0，跳过 7——真机几何 2 套件因 9229 在听自动摘除）+ python 3847（失败 0，跳过 27），2 分 37 秒；JSON 报告 evidence/ua32/gate-report.json。
+- 门禁两轮：首轮 2 条契约钉旧断言红（sess_av 七元组、footer 三态文案），按 §11 合法契约变更更新断言后复跑全绿；无删除测试、无 skip、无阈值放宽。
 - NOT RUN / 未测（如实标注，不冒充通过）：
   - 真机 Electron 宿主截图（含趋势「代理归属」实拍）——复刻页无 usage-detail 查询桥，契约由单元矩阵钉住；真机归统一部署会话采集。
   - Windows/Linux 平台、arm64 CI——未实测。
