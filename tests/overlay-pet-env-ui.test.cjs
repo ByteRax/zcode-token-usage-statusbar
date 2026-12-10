@@ -483,6 +483,7 @@ test('P2 预览: reduce-motion 暂停自动轮播、文案如实说明；手动�
   const w = makeWorld({ preview: true, reduce: true });
   const { root } = mountEnv(w);
   await flush();
+  root.querySelector('.zu-pe4-prev-canvas').offsetParent = {};      // 面板可见（RM 停车后手动固定仍需真实可见门）
   assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已按减少动态暂停轮播，点上方场景可固定查看', '模式小字说明随状态变');
   // 自动轮播不走页：时间推进只重排队列，idx 不变
   let frames = w.rafQueue.splice(0);
@@ -504,7 +505,7 @@ test('QA-P2b 预览: 夜间时段（20 点）预览画月牙（phase="night"）�
   const mk = (hour) => {
     const w = makeWorld({ preview: true, drawStubs: true, dateCtor: class { constructor() {} getHours() { return hour; } static now() { return 0; } } });
     const { root } = mountEnv(w);
-    const canvas = root.querySelector('.zu-pe4-prev-canvas');
+      const canvas = root.querySelector('.zu-pe4-prev-canvas');
     canvas.offsetParent = {};            // 可见（真实 DOM 语义）
     let frames = w.rafQueue.splice(0);
     for (const cb of frames) cb(0);      // 首帧：lastPaint=0 → 直画

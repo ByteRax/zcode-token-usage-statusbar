@@ -31,6 +31,215 @@ var ZU_PE4_PREV_DEMOS = [
   { id: "wind", zh: "大风", en: "Wind" }
 ];
 
+/* ---------- D+1 F08 公共场景运行时（生产引擎语义的单源镜像；预览与测试共用） ----------
+ * 分类（zuPetEnvFxCategory）/预算仲裁（local 24 / window 64，工作档 ×1/3）/构建键/场景初始化
+ * （pc4EnvFxBuildParticles 收**基础预算**——F07 契约：类目规则在共享构建函数内唯一一次生效）/
+ * 四时相（pc4EnvDnPhaseOf）/雷闪推进（首闪 2.6~8.6s、窗 0.5s、后续 4.35~13.05s，仅 dt>0 排期）/
+ * 雨溅（落地横越事件池）/静态动态资格（RM 恒静态 dt=0；scope off/快照失效 → 清一次即停）/
+ * 动画时钟与随机源接缝 / 帧提交策略（期限漂移校正，镜像引擎 PE-020）全部消费 fx / env-core
+ * 分片共享入口；粒子/溅落/雷闪时刻为实例私有（不共享可变数组，防污染）。
+ * 注入 {now,rng,ctx,view,fixedCat,prop,scope,tier,reduceMotion,hidden,w,h,d}——测试可钉种子/
+ * 时钟/几何，与生产 pc4CreateEnvFx 同输入逐项比对。顶层零副作用（只 var/function）。 */
+function zuPetEnvPrevRuntime(o) {
+  var q = o || {};
+  var nowF = typeof q.now === "function" ? q.now : function () { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); };
+  var rngF = typeof q.rng === "function" ? q.rng : Math.random;
+  function bud(k, fb) {
+    try { if (typeof ZU_PC4_ENV_BUDGET === "object" && ZU_PC4_ENV_BUDGET && typeof ZU_PC4_ENV_BUDGET[k] === "number") return ZU_PC4_ENV_BUDGET[k]; } catch (eB) { }
+    return fb;
+  }
+  function classifyOf(view) {
+    if (typeof q.classify === "function") return q.classify(view);
+    return typeof zuPetEnvFxCategory === "function" ? zuPetEnvFxCategory(view) : null;
+  }
+  function freshOf(view) {
+    if (typeof zuPetEnvIsFresh === "function") { try { return zuPetEnvIsFresh(view, nowF()); } catch (eF) { return false; } }
+    return !!(view && typeof view === "object" && typeof view.expiresAt === "number" && nowF() < view.expiresAt && view.stale !== true);
+  }
+  var s = {
+    view: q.view && typeof q.view === "object" ? q.view : null,
+    /* fixedCat===undefined → 按 view 分类（生产语义）；null=纯摆件页；字符串=预览演示页 */
+    fixedCat: q.fixedCat === undefined ? undefined : (typeof q.fixedCat === "string" && q.fixedCat ? q.fixedCat : null),
+    prop: q.prop === true,
+    scope: q.scope === "window" ? "window" : "local",
+    tier: q.tier === "work" ? "work" : "idle",
+    reduce: q.reduceMotion === true,
+    hidden: q.hidden === true,
+    w: Number(q.w) > 0 ? Number(q.w) : 0,
+    h: Number(q.h) > 0 ? Number(q.h) : 0,
+    d: Number(q.d) > 0 ? Math.min(Number(q.d), 2) : 1,
+    ctx: typeof q.ctx !== "undefined" ? q.ctx : null,
+    cat: null, particles: [], splashes: [], builtKey: "",
+    strikeNextAt: 0, strikeUntil: 0, lastPaint: 0, nextPaintAt: 0, lastDt: 0, lastPhase: "",
+    needsStatic: true, dirty: false, inactiveCleared: false,
+    stats: { paints: 0, staticPaints: 0, clears: 0, rebuilds: 0 }
+  };
+  function frameInterval() { return 1000 / (s.tier === "work" ? bud("fpsWork", 15) : bud("fpsIdle", 30)); }
+  function baseBudget() {   /* 预算仲裁：与生产 particleBudget 同规则 */
+    var base = s.scope === "window" ? bud("particlesWindow", 64) : bud("particlesLocal", 24);
+    if (s.tier === "work") base = Math.floor(base * bud("workScale", 1 / 3));
+    return Math.max(0, Math.floor(base));
+  }
+  function expectedOf(cat) { return typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(cat, baseBudget()) : baseBudget(); }
+  function activeCat() {
+    if (s.fixedCat !== undefined) return s.fixedCat;
+    if (!(s.scope === "local" || s.scope === "window")) return null;
+    if (!s.view || !freshOf(s.view)) return null;
+    return classifyOf(s.view);
+  }
+  function sceneOn() { return activeCat() != null || s.prop; }
+  function staticScene() { return s.prop || s.cat === "frost"; }   // 摆件/霜=无 dt 推进的静态内容
+  function phaseOf() {
+    if (typeof pc4EnvDnPhaseOf === "function") { try { return pc4EnvDnPhaseOf(nowF()); } catch (eP) { return "day"; } }
+    try {
+      var hr = new Date(nowF()).getHours();
+      if (hr >= 6 && hr < 9) return "dawn";
+      if (hr >= 9 && hr < 17) return "day";
+      if (hr >= 17 && hr < 19) return "dusk";
+      return "night";
+    } catch (e) { return "day"; }
+  }
+  function rebuild() {   /* 场景初始化（镜像引擎 rebuildParticles） */
+    s.cat = activeCat();
+    s.builtKey = (s.cat || "") + ":" + expectedOf(s.cat);
+    s.particles = typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(s.cat, s.w, s.h, baseBudget(), rngF) : [];
+    s.splashes = [];   // 场景重建=旧溅落事件作废（实例私有池）
+    if (s.cat === "thunder") {
+      s.strikeUntil = 0;
+      s.strikeNextAt = nowF() + 2600 + rngF() * 6000;   // 首闪 2.6s~8.6s（消费同一条随机缝）
+    }
+    s.needsStatic = true;
+    s.stats.rebuilds++;
+  }
+  function checkRebuild() {   /* 构建键核对（镜像引擎 rebuildParticlesIfNeeded） */
+    var cat = activeCat();
+    var want = expectedOf(cat);
+    var key = (cat || "") + ":" + want;
+    if (s.particles.length !== want || s.builtKey !== key) rebuild();
+    else s.cat = cat;
+  }
+  function backingW() { return Math.max(1, Math.floor(s.w * (s.d || 1))); }
+  function backingH() { return Math.max(1, Math.floor(s.h * (s.d || 1))); }
+  function paint(n, staticFrame) {
+    var prev = s.lastPaint;
+    s.lastPaint = n;
+    s.needsStatic = false;
+    s.dirty = false;
+    s.inactiveCleared = false;
+    if (!s.ctx || !(s.w > 0) || !(s.h > 0)) return false;
+    try {
+      if (s.ctx.setTransform) s.ctx.setTransform(s.d || 1, 0, 0, s.d || 1, 0, 0);
+      s.ctx.clearRect(0, 0, backingW(), backingH());
+    } catch (eC) { return false; }
+    s.stats.clears++;
+    /* F-P2④ 同款：静态帧 dt 恒 0——补帧不推进粒子（dt 上限 0.5s，恢复不追债由 resetTiming 兜底） */
+    var dt = !staticFrame && prev > 0 && n > prev ? Math.min((n - prev) / 1000, 0.5) : 0;
+    s.lastDt = dt;
+    if (dt > 0 && s.cat === "thunder") {
+      /* PE-026 非周期雷闪排期：只随动态帧推进（与生产同窗同时钟缝） */
+      if (n >= s.strikeNextAt) {
+        s.strikeUntil = n + 500;
+        s.strikeNextAt = n + 4350 + rngF() * 8700;
+      }
+    }
+    if (s.splashes) s.splashes.__strikeUntil = s.strikeUntil || 0;
+    if (s.prop && typeof pc4EnvFxDrawDayNight === "function") {
+      var ph = phaseOf();
+      s.lastPhase = ph;
+      pc4EnvFxDrawDayNight(s.ctx, s.w, s.h, ph);
+    }
+    if (s.cat && typeof pc4EnvFxDrawCategory === "function") pc4EnvFxDrawCategory(s.ctx, s.w, s.h, s.cat, s.particles, dt, n, s.splashes);
+    s.stats.paints++;
+    if (staticFrame) s.stats.staticPaints++;
+    return true;
+  }
+  function frame(n) {   /* 一次帧机会（镜像引擎 tick→paint 提交策略；调用方决定是否续排） */
+    if (s.hidden) return { parked: "hidden" };
+    if (s.reduce) {
+      if (s.needsStatic || s.dirty) { return paint(n, true) ? { painted: true, staticFrame: true, dt: 0, parked: "static" } : { parked: "static" }; }
+      return { parked: "static" };
+    }
+    if (!sceneOn()) {
+      if (!s.inactiveCleared && s.ctx) {   // D+ §10.5 同款：失效场景只清一次
+        try { s.ctx.clearRect(0, 0, backingW(), backingH()); } catch (eI) { }
+        s.stats.clears++;
+        s.inactiveCleared = true;
+        return { cleared: true, parked: "inactive" };
+      }
+      return { parked: "inactive" };
+    }
+    checkRebuild();
+    if (staticScene()) {
+      if (s.needsStatic || s.dirty) { return paint(n, true) ? { painted: true, staticFrame: true, dt: 0, parked: "static" } : { parked: "static" }; }
+      return { parked: "static" };
+    }
+    if (s.dirty || n >= s.nextPaintAt) {
+      paint(n, false);
+      var iv = frameInterval();
+      s.nextPaintAt = Math.max(s.nextPaintAt + iv, n - iv / 2);   // PE-020 漂移校正
+      return { painted: true, armed: true, dt: s.lastDt };
+    }
+    return { armed: true };
+  }
+  function arm(n) {   /* 首帧（镜像引擎 mount：立即一帧 + 期限排期） */
+    checkRebuild();
+    paint(n, s.reduce || staticScene());
+    s.nextPaintAt = n + frameInterval();
+    return { painted: true };
+  }
+  function setGeometry(w, h, d) {   /* 镜像引擎 applyGeometry：同值零动作；变值重量测+重建 */
+    w = Math.max(0, Number(w) || 0);
+    h = Math.max(0, Number(h) || 0);
+    d = Math.min(Math.max(1, Number(d) || 1), bud("dprMax", 2));
+    if (w === s.w && h === s.h && d === s.d) return false;
+    s.w = w; s.h = h; s.d = d;
+    s.needsStatic = true;
+    if (!(w > 0 && h > 0)) { s.particles = []; s.splashes = []; return true; }
+    rebuild();
+    return true;
+  }
+  function setScene(next) {
+    var nx = next || {};
+    var changed = false, nv;
+    if ("fixedCat" in nx) {
+      nv = nx.fixedCat === undefined ? undefined : (typeof nx.fixedCat === "string" && nx.fixedCat ? nx.fixedCat : null);
+      if (nv !== s.fixedCat) { s.fixedCat = nv; changed = true; }
+    }
+    if ("prop" in nx) { nv = nx.prop === true; if (nv !== s.prop) { s.prop = nv; changed = true; } }
+    if ("view" in nx) { nv = nx.view && typeof nx.view === "object" ? nx.view : null; if (nv !== s.view) { s.view = nv; changed = true; } }
+    if ("scope" in nx) { nv = nx.scope === "window" ? "window" : "local"; if (nv !== s.scope) { s.scope = nv; changed = true; } }
+    if ("tier" in nx) { nv = nx.tier === "work" ? "work" : "idle"; if (nv !== s.tier) { s.tier = nv; changed = true; } }
+    if ("reduceMotion" in nx) { nv = nx.reduceMotion === true; if (nv !== s.reduce) { s.reduce = nv; changed = true; } }
+    if ("hidden" in nx) s.hidden = nx.hidden === true;
+    if (changed) { s.dirty = true; checkRebuild(); }
+    return changed;
+  }
+  function setCtx(ctx) { s.ctx = typeof ctx !== "undefined" ? ctx : null; }
+  function setHidden(b) { s.hidden = b === true; }
+  function touch() { s.dirty = true; checkRebuild(); }
+  function resetTiming() { s.lastPaint = 0; s.nextPaintAt = 0; s.lastDt = 0; }   // 恢复不追债
+  function refreshStatic() {   // 昼夜时相桶变化 → 静态补帧需求（无轮询，由调用方边沿驱动）
+    if (!s.prop || !(s.w > 0)) return false;
+    if (phaseOf() !== s.lastPhase) { s.needsStatic = true; return true; }
+    return false;
+  }
+  function particles() { return s.particles; }
+  function status() {
+    return {
+      cat: s.cat, prop: s.prop, scope: s.scope, tier: s.tier, reduce: s.reduce, hidden: s.hidden,
+      w: s.w, h: s.h, d: s.d, particles: s.particles.length, builtKey: s.builtKey,
+      strikeNextAt: s.strikeNextAt, strikeUntil: s.strikeUntil, lastPaint: s.lastPaint, nextPaintAt: s.nextPaintAt,
+      phase: s.prop ? (s.lastPhase || phaseOf()) : "", pending: s.needsStatic || s.dirty,
+      stats: { paints: s.stats.paints, staticPaints: s.stats.staticPaints, clears: s.stats.clears, rebuilds: s.stats.rebuilds }
+    };
+  }
+  return {
+    arm: arm, frame: frame, touch: touch, resetTiming: resetTiming, refreshStatic: refreshStatic,
+    setGeometry: setGeometry, setScene: setScene, setCtx: setCtx, setHidden: setHidden,
+    particles: particles, status: status
+  };
+}
+
 var zuPetEnv = (function () {
   var st = {
     host: null, hub: null, root: null,
@@ -410,7 +619,8 @@ var zuPetEnv = (function () {
     render();
     hub.submit(function (out) {
       st.saveBusy = false;
-      prevCaption();   /* 配置生效后即时刷新预览标注（不等下一次轮播换页） */
+      prevCaption();     /* dayNight 等配置生效后即时刷新预览标注（不等下一次轮播换页） */
+      prevNudgeStatic(); /* 摆件开关/时相桶变化 → 静态补一帧（停车态补完仍停；D+1 F10） */
       var msg = "";
       if (out && out.ok !== true) {
         if (out.error === "revision_conflict") msg = t("配置刚被其他窗口修改，已回填最新值，请重试。", "The config changed in another window; latest values restored — please retry.");
@@ -436,20 +646,6 @@ var zuPetEnv = (function () {
     } catch (e) { }
     return false;
   }
-  /* D+ §8.4：预览与生产共用四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜），删除二元 day/night 语义。
-   * 直接委托生产 pc4EnvDnPhaseOf（单一函数）；分片缺席（隔离沙箱）用同边界兜底。 */
-  function prevPhase() {
-    if (typeof pc4EnvDnPhaseOf === "function") {
-      try { return pc4EnvDnPhaseOf(Date.now()); } catch (e0) { }
-    }
-    try {
-      var hr = new Date().getHours();
-      if (hr >= 6 && hr < 9) return "dawn";
-      if (hr >= 9 && hr < 17) return "day";
-      if (hr >= 17 && hr < 19) return "dusk";
-      return "night";
-    } catch (e) { return "day"; }
-  }
   function prevStop() {
     var pv = st.prev;
     st.prev = null;
@@ -457,6 +653,68 @@ var zuPetEnv = (function () {
     if (pv && pv.raf !== 0 && typeof cancelAnimationFrame === "function") {
       try { cancelAnimationFrame(pv.raf); } catch (e) { }
     }
+  }
+  /* 软停（F10 静态停车）：撤句柄、留状态——固定霜/摆件与 RM 的补帧后停车；
+   * 唤醒只走既有边沿（chip 点选 / applyTab/watchPanel/sync 门 / visibilitychange），零巡检。 */
+  function prevSoftPark() {
+    var pv = st.prev;
+    if (!pv) return;
+    if (pv.raf !== 0 && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(pv.raf); } catch (e) { } }
+    pv.raf = 0;
+  }
+  /* F09：帧内兜底可见门（DOM 祖先链缺席不否决——独立沙箱/夹具直挂时无协调上下文） */
+  function prevFrameVisible(pv) {
+    try { if (pv.canvas.offsetParent == null) return false; } catch (e) { }
+    try {
+      if (typeof pv.canvas.closest === "function") {
+        var sec = pv.canvas.closest(".zu-settings-section");
+        if (sec && sec.hidden === true) return false;
+        var panel = pv.canvas.closest(".zu-settings");
+        if (panel && panel.classList && !panel.classList.contains("open")) return false;
+        var pane = pv.canvas.closest(".zu-pet3-pane");
+        if (pane && pane.hidden === true) return false;
+      }
+    } catch (e2) { }
+    return true;
+  }
+  function prevSceneId(pv) { return prevDemoOf(pv.idx).id; }
+  function prevSyncScene(pv) {
+    if (!pv.rt) return;
+    var id = prevSceneId(pv);
+    pv.rt.setScene({
+      fixedCat: id === "daynight" ? null : id,
+      prop: id === "daynight" && cfgVal("environment.dayNight") === true,
+    });
+    pv.rt.refreshStatic();   // 时相桶变化（钟走字）→ 静态补帧需求
+  }
+  function prevMeasure(pv) {
+    var wrap = pv.canvas.parentNode;
+    var w = 0;
+    try { w = wrap && typeof wrap.offsetWidth === "number" ? wrap.offsetWidth : 0; } catch (e) { }
+    if (w <= 0) w = 240;
+    var h = 56;
+    var d = 1;
+    try {
+      if (typeof devicePixelRatio === "number" && isFinite(devicePixelRatio) && devicePixelRatio > 0) d = Math.min(devicePixelRatio, 2);
+    } catch (e2) { }
+    /* F10：backing 同值零写（PE-010 同款），变值才真写 */
+    var bw = Math.max(1, Math.floor(w * d));
+    var bh = Math.max(1, Math.floor(h * d));
+    try {
+      if (pv.canvas.width !== bw) pv.canvas.width = bw;
+      if (pv.canvas.height !== bh) pv.canvas.height = bh;
+    } catch (e3) { }
+    pv.canvas.style.width = "100%";
+    pv.canvas.style.height = h + "px";
+    pv.w = w; pv.h = h; pv.d = d;
+    if (!pv.rt) {
+      /* F07/F08：构建契约=收基础预算（生产 particleBudget 同语义，类目规则在共享构建函数内唯一一次生效） */
+      pv.rt = zuPetEnvPrevRuntime({ ctx: pv.ctx, rng: Math.random, w: w, h: h, d: d });
+    } else {
+      pv.rt.setCtx(pv.ctx);
+      pv.rt.setGeometry(w, h, d);
+    }
+    prevSyncScene(pv);
   }
   function prevCaption() {
     var root = st.root;
@@ -469,6 +727,19 @@ var zuPetEnv = (function () {
       if (el.textContent !== name) el.textContent = name;
     }
     prevChipSync();
+  }
+  /* 配置/主题/时相变化的按需补帧（F10）：只由既有 sync 拍（submitField→prevCaption 调用点）驱动，
+   * 零轮询；停车态补一帧后仍停车（prevTickFor 静态停车策略接管）。 */
+  function prevNudgeStatic() {
+    var pv = st.prev;
+    if (!pv || pv.raf !== 0 || !pv.rt || st.disposed) return;
+    if (typeof requestAnimationFrame !== "function") return;
+    if (typeof document !== "undefined" && document.hidden === true) return;
+    if (!prevFrameVisible(pv)) return;
+    var sceneChanged = prevSyncScene(pv);
+    if (sceneChanged || pv.rt.status().pending === true) {
+      pv.raf = requestAnimationFrame(function (tC) { prevTickFor(pv, tC); });
+    }
   }
   /* chip 高亮与模式小字：hold>=0 固定态 / 轮播态。 */
   function prevChipSync() {
@@ -496,92 +767,48 @@ var zuPetEnv = (function () {
     if (!pv) return;
     pv.hold = pv.hold === idx ? -1 : idx;
     pv.since = 0;
-    pv.lastPaint = 0;
     if (pv.hold >= 0) pv.idx = pv.hold;
-    prevMeasure(pv, true);
+    st.prevHold = pv.hold;
+    st.prevIdx = pv.idx;
+    prevMeasure(pv);
     prevCaption();
-    prevPaintFrame(pv, 0, 0);   // 立即出一帧静态底，动态帧随后接管
-  }
-  function prevMeasure(pv, rebuild) {
-    var wrap = pv.canvas.parentNode;
-    var w = 0;
-    try { w = wrap && typeof wrap.offsetWidth === "number" ? wrap.offsetWidth : 0; } catch (e) { }
-    if (w <= 0) w = 240;
-    var h = 56;
-    var d = 1;
-    try {
-      if (typeof devicePixelRatio === "number" && isFinite(devicePixelRatio) && devicePixelRatio > 0) d = Math.min(devicePixelRatio, 2);
-    } catch (e2) { }
-    pv.d = d;
-    try { pv.canvas.width = Math.max(1, Math.floor(w * d)); pv.canvas.height = Math.floor(h * d); } catch (e3) { }
-    pv.canvas.style.width = "100%";
-    pv.canvas.style.height = h + "px";
-    pv.w = w; pv.h = h;
-    var demo = prevDemoOf(pv.idx);
-    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021+D+§8.2：预算只应用一次（local idle 24→雷雨 12，不再二次减半）
-    pv.particles = demo.id === "daynight" ? [] :
-      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, want, Math.random) : []);
-    /* D+ §8.3：预览独立事件池（不共享生产可变数组） */
-    pv.splashes = [];
-    pv.strikeUntil = 0;
-    pv.strikeNextAt = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) + 2600 + Math.random() * 6000;
-  }
-  function prevPaintFrame(pv, dt, ts) {
-    var ctx = pv.ctx;
-    if (!ctx) return;
-    var demo = prevDemoOf(pv.idx);
-    try {
-      if (ctx.setTransform) ctx.setTransform(pv.d || 1, 0, 0, pv.d || 1, 0, 0);
-      ctx.clearRect(0, 0, pv.canvas.width, pv.canvas.height);
-    } catch (e) { return; }
-    if (demo.id === "daynight") {
-      if (cfgVal("environment.dayNight") === true && typeof pc4EnvFxDrawDayNight === "function") {
-        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevPhase());   // QA-P2b+D+§8.4：预览与生产同一四时相函数
-      }
-    } else if (typeof pc4EnvFxDrawCategory === "function") {
-      /* D+ §8.3：预览雷闪与雨溅与生产同一事件推进逻辑——dt>0 才排期/推进，静态/reduced 不闪不溅 */
-      if (dt > 0 && demo.id === "thunder") {
-        if (ts >= pv.strikeNextAt) {
-          pv.strikeUntil = ts + 500;
-          pv.strikeNextAt = ts + 4350 + Math.random() * 8700;   // 非周期（4.35~13.05s）
-        }
-      }
-      if (pv.splashes) pv.splashes.__strikeUntil = pv.strikeUntil || 0;
-      pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts, pv.splashes);
+    if (pv.rt) { pv.rt.touch(); pv.rt.resetTiming(); }   // 立即出一帧静态底（dt=0），动态帧随后接管
+    if (pv.raf === 0 && typeof requestAnimationFrame === "function" &&
+        !(typeof document !== "undefined" && document.hidden === true) && prevFrameVisible(pv)) {
+      pv.raf = requestAnimationFrame(function (tH) { prevTickFor(pv, tH); });   // 用户操作按需补帧
     }
+  }
+  /* F09 代际：回调闭包钉住自己的 pv——旧实例在途回调对不上 st.prev 即作废，不驱动新实例 */
+  function prevTickFor(pv, ts) {
+    if (st.prev !== pv) return;
+    pv.raf = 0;
+    if (st.disposed || !st.root || st.root.parentNode == null) return;   // 面板已摘：停车
+    if (typeof document !== "undefined" && document.hidden === true) { prevStop(); prevArmVisibility(); return; }
+    if (!prevFrameVisible(pv)) { prevStop(); prevArmVisibility(); return; }   // P1：不可见撤句柄撤登记外的空转；恢复走边沿
+    if (!pv.rt) return;
+    if (!pv.since) pv.since = ts;
+    if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
+    if (pv.hold < 0 && !prevReduceMotion() && ts - pv.since >= 2800) {   // PE-018：reduce 暂停自动轮播；期限由本循环承载（零新增定时器）
+      pv.since = ts;
+      pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
+      st.prevIdx = pv.idx;
+      prevMeasure(pv);
+      prevCaption();
+    }
+    var out = pv.rt.frame(ts);
+    /* F10 静态停车：RM 恒静态；固定态下静态/无效场景补一帧即停（唤醒走 chip/门/边沿）。
+     * 轮播中（hold<0）保留循环——它是 2.8s 走页期限的既有调度机会（不删轮播换零回调）。 */
+    if (prevReduceMotion() || (pv.hold >= 0 && out && (out.parked === "static" || out.parked === "inactive"))) {
+      prevSoftPark();
+      return;
+    }
+    if (typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(function (t2) { prevTickFor(pv, t2); });
   }
   function prevTick(ts) {
     var pv = st.prev;
-    if (!pv) return;
-    pv.raf = 0;
-    if (st.disposed || !st.root || st.root.parentNode == null) return;   // 面板已摘：停车
-    var gone = false;
-    try { gone = pv.canvas.offsetParent == null; } catch (e) { }          // 面板 hidden：保活不画
-    if (typeof document !== "undefined" && document.hidden === true) gone = true;
-    if (gone) {
-      /* P1 预览停车：不可见不再每帧空转 rearm；恢复由 visibilitychange（页隐藏解除）或面板重开
-       * （mountHub→prevStart）拉起。面板 display:none 但页面可见的场景不自动续（无事件源），由重开路径负责。 */
-      prevArmVisibility();
-      return;
-    }
-    if (!pv.since) pv.since = ts;
-    if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
-    if (pv.hold < 0 && !prevReduceMotion() && ts - pv.since >= 2800) {   // PE-018：reduce 暂停自动轮播（手动点选仍可固定/切换）
-      pv.since = ts;
-      pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
-      pv.lastPaint = 0;
-      prevCaption();
-      prevMeasure(pv, true);
-    }
-    var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
-    if (!throttle) {
-      var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
-      prevPaintFrame(pv, dt, ts);
-      pv.lastPaint = ts;
-    }
-    if (typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
+    if (pv) prevTickFor(pv, ts);
   }
-  /* 页隐藏解除拉起（P1 预览停车配套）：只在登记过且当前可见时续一帧。 */
+  /* 页隐藏解除拉起（P1 预览停车配套）：prevStart 全量重建——重校尺寸/DPR/时相，首帧 dt=0 不追债。 */
   function prevArmVisibility() {
     if (st.prevVisArm || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
     st.prevVisArm = true;
@@ -596,10 +823,10 @@ var zuPetEnv = (function () {
   function prevVisResume() {
     if (typeof document !== "undefined" && document.hidden === true) return;
     prevDisarmVisibility();
-    var pv = st.prev;
-    if (!pv || st.disposed || !st.root || st.root.parentNode == null) return;
-    try { if (pv.canvas.offsetParent == null) return; } catch (e) { }
-    if (pv.raf === 0 && typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
+    if (st.disposed || !st.root || st.root.parentNode == null) return;
+    var canvas = st.root.querySelector(".zu-pe4-prev-canvas");
+    try { if (!canvas || canvas.offsetParent == null) return; } catch (e) { }
+    prevStart();   // 恢复=重校后全新一帧
   }
   function prevStart() {
     prevStop();
@@ -611,10 +838,14 @@ var zuPetEnv = (function () {
     try { ctx = canvas.getContext("2d"); } catch (e) { }
     if (!ctx) return;
     if (typeof requestAnimationFrame !== "function") return;
-    st.prev = { canvas: canvas, ctx: ctx, raf: 0, idx: 0, since: 0, lastPaint: 0, particles: [], w: 0, h: 56, d: 1, hold: -1, splashes: [], strikeNextAt: 0, strikeUntil: 0 };
-    prevMeasure(st.prev, true);
+    st.prevGen = (st.prevGen || 0) + 1;
+    /* 会话态跨停车保留（隐藏恢复/面板重开不丢固定场景；D+1 F09 恢复重校=几何/DPR/时相，不动用户选择） */
+    var pv = { gen: st.prevGen, canvas: canvas, ctx: ctx, raf: 0, idx: st.prevIdx || 0,
+      since: 0, hold: typeof st.prevHold === "number" ? st.prevHold : -1, w: 0, h: 56, d: 1, rt: null };
+    st.prev = pv;
+    prevMeasure(pv);
     prevCaption();
-    st.prev.raf = requestAnimationFrame(prevTick);
+    pv.raf = requestAnimationFrame(function (t) { prevTickFor(pv, t); });
   }
 
   /* ---------- 面板挂载 ---------- */
@@ -713,21 +944,21 @@ var zuPetEnv = (function () {
     });
   }
 
-  /* D+ 预览可见性接缝（REPRO-04）：Tab 切走/面板关闭停车，切回/重开按真实可见性恢复——
-   * 不依赖整个 Hub 重新 mount；恢复时重校宽度/DPR/时相（prevMeasure/prevCaption 已含）。 */
+  /* D+1 F09 预览生命周期应用（REPRO-04 接缝升级）：visible=期望态。
+   * false（Tab 切走/分区隐藏/closeSettings→endPeek/owner 切换）→ 完整停车（撤句柄撤登记）；
+   * true → 完整门校验后武装/恢复：重校尺寸/DPR/场景/时相（prevMeasure），隐藏时不武装。
+   * 乐观臂（mountHub→prevStart）被同任务内的门纠正，零帧浪费。 */
   function setPreviewVisible(visible) {
     if (st.disposed) return;
-    if (visible) {
-      if (!st.root) return;   // 未挂载不擅自建（mountHub 负责首建）
-      if (st.prev && st.prev.raf === 0 && typeof requestAnimationFrame === "function") {
-        prevMeasure(st.prev, true);
-        prevCaption();
-        st.prev.raf = requestAnimationFrame(prevTick);
-      } else if (!st.prev) {
-        prevStart();
-      }
-    } else {
-      prevStop();
+    if (!visible) { prevStop(); return; }
+    if (!st.root) return;   // 未挂载不擅自建（mountHub 负责首建）
+    if (typeof document !== "undefined" && document.hidden === true) return;
+    if (!st.prev) { prevStart(); return; }
+    var pv = st.prev;
+    prevMeasure(pv);          // 恢复重校尺寸/DPR/场景（backing 同值零写）
+    prevCaption();
+    if (pv.raf === 0 && typeof requestAnimationFrame === "function" && prevFrameVisible(pv)) {
+      pv.raf = requestAnimationFrame(function (t) { prevTickFor(pv, t); });
     }
   }
 

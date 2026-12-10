@@ -236,7 +236,7 @@ test('PC4 F-P1-1: every env-fx update from the mascot render beat carries all fi
   const h = createHarness({ mascotRoster: { g: 1 } });
   const env = captureEnvFx(h);   // 无 zuPetClient：feed 走「无配置」分支（scope off、view null）
   const rec = bootStage(h);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
 
   assert.ok(env.updates.length >= 1, 'update drives on the first render beat');
   const p = env.updates[env.updates.length - 1];
@@ -260,7 +260,7 @@ test('PC4 F-P1-1: view is strictly null before the receipt, then the fresh snaps
   const env = captureEnvFx(h);
   const rec = bootStage(h);
 
-  h.ctx.zuMascotRenderStage(rec);   // 配置可喂、快照未回：请求已发出、view 严格 null
+  h.ctx.zuMascotTick();   // 配置可喂、快照未回：请求已发出、view 严格 null
   let p = env.updates[env.updates.length - 1];
   assert.equal(p.view, null, 'no snapshot yet: view is strictly null (never a stale value or undefined)');
   assert.ok(Object.prototype.hasOwnProperty.call(p, 'view'), 'the view key is present even when null');
@@ -273,7 +273,7 @@ test('PC4 F-P1-1: view is strictly null before the receipt, then the fresh snaps
 
   const S = snap({ fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flush(true, S);
-  h.ctx.zuMascotRenderStage(rec);   // 新鲜快照：原对象直喂
+  h.ctx.zuMascotTick();   // 新鲜快照：原对象直喂
   p = env.updates[env.updates.length - 1];
   assert.equal(p.view, S, 'fresh snapshot is fed by identity');
   assert.equal(p.scope, 'local', 'scope is the effectScope string');
@@ -290,31 +290,31 @@ test('PC4 F-P1-1: an expired snapshot falls back to view=null and refresh attemp
   const env = captureEnvFx(h);
   const rec = bootStage(h);
 
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   // 短 TTL（30s）：过期点落在 60s 发起节流窗内，可同时覆盖「过期回落」与「窗内不重发」
   const S = snap({ fetchedAt: clock.now, expiresAt: clock.now + 30000 });
   client.flush(true, S);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S, 'fresh baseline feeds the snapshot');
   assert.equal(client.requests.length, 1);
 
   clock.advance(31000);   // 已过 expiresAt（+31s），仍在上次发起的 60s 节流窗内
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, 'expired snapshot feeds null, not the stale cache');
   assert.equal(client.requests.length, 1, 'inside the 60s attempt throttle: no re-request');
 
   clock.advance(30000);   // 距上次发起 61s：节流窗已过，恰好一次续期尝试
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, 'refresh is async: view stays null until the receipt lands');
   assert.equal(client.requests.length, 2, 'exactly one refresh attempt after the throttle window');
 
-  h.ctx.zuMascotRenderStage(rec);   // 同一节流窗内再渲染：不重复重发
+  h.ctx.zuMascotTick();   // 同一节流窗内再渲染：不重复重发
   assert.equal(env.updates[env.updates.length - 1].view, null);
   assert.equal(client.requests.length, 2, 'a beat inside the throttle window never re-sends');
 
   const S2 = snap({ fetchedAt: clock.now, expiresAt: clock.now + 120000 });
   client.flush(true, S2);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S2, 'the renewed snapshot resumes feeding');
   assert.equal(client.requests.length, 2, 'a fresh renewed snapshot suppresses further requests');
   h.ctx.zuMascotDispose();
@@ -329,21 +329,21 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
   const env = captureEnvFx(h);
   const rec = bootStage(h);
 
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   const S = snap({ city: '上海', fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flush(true, S);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S, 'baseline: the consented feed delivers the snapshot');
   assert.equal(client.requests.length, 1);
 
   client.pc4View = () => ({ environment: { weather: { effectScope: 'window', consent: false, city: '上海' } } });
-  h.ctx.zuMascotRenderStage(rec);   // 撤权：缓存即弃、view 恒 null、不再发请求
+  h.ctx.zuMascotTick();   // 撤权：缓存即弃、view 恒 null、不再发请求
   let p = env.updates[env.updates.length - 1];
   assert.equal(p.view, null, 'revoked consent feeds null immediately (cached snapshot dropped)');
   assert.equal(p.scope, 'window', 'scope stays the configured effectScope (eligibility belongs to env-fx)');
   assert.equal(client.requests.length, 1, 'no new request after revocation');
 
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, 'view stays null on every later beat');
   assert.equal(client.requests.length, 1);
   assert.ok(client.requests.every((r) => r.params.consent === true), 'every issued request was consented');
@@ -357,8 +357,8 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
   h2.ctx.zuPetClient = client2;
   const env2 = captureEnvFx(h2);
   const rec2 = bootStage(h2);
-  h2.ctx.zuMascotRenderStage(rec2);
-  h2.ctx.zuMascotRenderStage(rec2);
+  h2.ctx.zuMascotTick();
+  h2.ctx.zuMascotTick();
   assert.equal(client2.requests.length, 0, 'never-consented: zero weather-get requests');
   assert.equal(env2.updates[env2.updates.length - 1].view, null, 'never-consented: view stays null');
   assert.equal(env2.updates[env2.updates.length - 1].scope, 'window');
@@ -394,28 +394,28 @@ test('PE-011a: 同名不同 placeId 换点即弃缓存；在途回包迟到不�
   const env = captureEnvFx(h);
   const rec = bootStage(h);
 
-  h.ctx.zuMascotRenderStage(rec);   // 地点 a：请求在途（未回）
+  h.ctx.zuMascotTick();   // 地点 a：请求在途（未回）
   assert.equal(client.requests.length, 1, '恰好一次发起');
 
   // 同名换点（city 字符串相同、placeId a→b、对象引用换新）：在途回包未到，缓存本为空
   client.setCity('b');
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, '换点后 view null');
   assert.equal(client.requests.length, 1, '60s 发起节流窗内不重发');
 
   // 迟到回包：地点 a 的回执在换点后落地——守卫重读当前配置，a≠b 一律弃
   const S_A = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushSnapshot(S_A, { placeEpoch: 1 });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, '旧点回包迟到不可画');
 
   // 节流窗过，地点 b 重新取数：新回包正常喂
   clock.advance(61000);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(client.requests.length, 2, '窗过后恰好一次恢复取');
   const S_B = snap({ placeId: 'b', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushSnapshot(S_B, { placeEpoch: 2 });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_B, '新点新纪元快照恢复喂入');
   h.ctx.zuMascotDispose();
 });
@@ -429,11 +429,11 @@ test('PE-011b: 回执纪元与快照纪元不一致（撤权/换点竞态）不�
   const env = captureEnvFx(h);
   const rec = bootStage(h);
 
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   const S_OLD = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   // 回执 top-level placeEpoch=2 与快照 epoch=1 不一致：旧纪元快照弃（errResult fallbackSnap 形态）
   client.flushSnapshot(S_OLD, { placeEpoch: 2 });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, '纪元不一致的回包不喂不缓存');
   h.ctx.zuMascotDispose();
 });
@@ -461,7 +461,7 @@ test('D+ 环境所有权: 多舞台逐拍宿主切换——mount 一次、稳态
 
   // 稳态 100 拍宿主交替渲染：环境所有者稳定，不随遍历/RenderStage 宿主切换迁挂
   for (let i = 0; i < 100; i++) {
-    h.ctx.zuMascotRenderStage(recs[i % recs.length]);
+    h.ctx.zuMascotTick();
   }
   assert.equal(env.mounts.length, 1, '整段稳态只 mount 一次');
   assert.equal(env.reattachs, 0, '稳态零迁挂（§15.1 deltaReattaches==0）');
@@ -497,7 +497,7 @@ test('D+ 环境所有权: 宿主舞台真实断连→总拍 sweep 释放一次�
   clock.advance(1100);   // 过 1s 重试节流
   const remaining = [...h.ctx.zuMascotStages.values()];
   assert.ok(remaining.length >= 1, '断连舞台已从注册表清除');
-  h.ctx.zuMascotRenderStage(remaining[0]);
+  h.ctx.zuMascotTick();
   assert.equal(env.mounts.length, 2, '另一合法舞台接管 mount 一次');
   h.ctx.zuMascotDispose();
 });
@@ -600,7 +600,7 @@ test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不
   });
   const rec = bootStage(h);
   client.setScope('off');
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.ok(env.cleared >= 1, 'off 时 composer 复位铺满（QA-P2 回归）');
   const last = env.updates[env.updates.length - 1];
   assert.equal(last.scope, 'off', 'off 喂入不变');
@@ -608,29 +608,32 @@ test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不
   h.ctx.zuMascotDispose();
 });
 
-/* ---------- D+3B 天气请求代际（reqSeq + 授权/scope 复核） ---------- */
+/* ---------- D+3B 天气请求代际（reqSeq + 授权/scope/代际/revision 复核） ---------- */
 
+// 可寻址请求客户端替身：flushAt(i) 真正完成第 i 个「发起」的请求（严格下标、可乱序、
+// 重复完成抛错），每次完成记录 receipt——测试据此断言实际完成的请求身份与数量，
+// 不再依赖「总是取首个 pending」的旧夹具（其会掩盖乱序完成顺序）。
 function makeSeqClient() {
   let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
   const client = {
-    requests: [],
-    pending: [],
+    requests: [],   // { params, cb, done, receipt }
     pc4View() { return { environment: { weather } }; },
-    pc4WeatherGet(params, cb) { this.requests.push({ params }); this.pending.push(cb); },
+    pc4WeatherGet(params, cb) { this.requests.push({ params, cb, done: false, receipt: null }); },
     setWeather(w) { weather = w; },
+    flushAt(i, snapshot, extra) {
+      const r = this.requests[i];
+      if (!r || r.done) throw new Error('no pending request #' + i);
+      r.done = true;
+      r.receipt = Object.assign({ ok: true, snapshot }, extra || {});
+      r.cb(r.receipt);
+    },
     flushLast(snapshot, extra) {
       let idx = -1;
-      for (let k = this.pending.length - 1; k >= 0; k--) if (this.pending[k]) { idx = k; break; }
-      if (idx < 0) throw new Error('no pending callback');
-      const cb = this.pending.splice(idx, 1)[0];
-      cb(Object.assign({ ok: true, snapshot }, extra || {}));
+      for (let k = this.requests.length - 1; k >= 0; k--) if (!this.requests[k].done) { idx = k; break; }
+      if (idx < 0) throw new Error('no pending request');
+      this.flushAt(idx, snapshot, extra);
     },
-    flushAt(i, snapshot, extra) {
-      const idx = this.pending.findIndex((c) => c);
-      if (idx < 0) throw new Error('no pending callback');
-      const cb = this.pending.splice(idx, 1)[0];
-      cb(Object.assign({ ok: true, snapshot }, extra || {}));
-    },
+    doneCount() { return this.requests.filter((r) => r.done).length; },
   };
   return client;
 }
@@ -644,23 +647,26 @@ test('D+3B-1：撤权后重新授权——上一授权代际回包不得复活�
   const env = { updates: [] };
   h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
   const rec = bootStage(h);
-  h.ctx.zuMascotRenderStage(rec);   // 授权代际 1：发起请求
+  h.ctx.zuMascotTick();   // 授权代际 1：发起请求
   // 撤权（consent=false、scope off）→ 再授权（同地、scope local）→ 旧回包落地
   client.setWeather({ effectScope: 'off', consent: false, city: null });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();   // 指纹变化：有效配置代际立即失效
   client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
   const S_OLD = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushAt(0, S_OLD, { placeEpoch: 1 });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, '撤权重授权后旧回包不喂不缓存');
-  // 新请求（代际递增）正常回包可喂
+  assert.equal(client.requests.length, 1, '60s 节流窗内：代际失效不立即联网');
+  assert.equal(client.doneCount(), 1, '只有旧请求被完成');
+  // 新请求（新配置代际）正常回包可喂
   clock.advance(61000);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
+  assert.equal(client.requests.length, 2, '节流窗过后恰好一次恢复取');
   const S_NEW = snap({ placeId: 'a', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
-  const pendingIdx = client.pending.findIndex((c) => c);
-  client.flushAt(pendingIdx, S_NEW, { placeEpoch: 2 });
-  h.ctx.zuMascotRenderStage(rec);
+  client.flushAt(1, S_NEW, { placeEpoch: 2 });
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_NEW, '新授权代际回包正常喂');
+  assert.equal(client.doneCount(), 2);
   h.ctx.zuMascotDispose();
 });
 
@@ -673,14 +679,15 @@ test('D+3B-2：scope local→off→local 在途回包——off 期间落地一�
   const env = { updates: [] };
   h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
   const rec = bootStage(h);
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   client.setWeather({ effectScope: 'off', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();   // scope 允许→off：代际失效
   const S = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushAt(0, S, { placeEpoch: 1 });
   client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, 'off 期间落地的回包即使回到 local 也不复活');
+  assert.equal(client.requests.length, 1, '窗内不重发（代际失效≠立即联网）');
   h.ctx.zuMascotDispose();
 });
 
@@ -693,19 +700,20 @@ test('D+3B-3：乱序回包——新请求先接纳，旧请求后落地失效',
   const env = { updates: [] };
   h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
   const rec = bootStage(h);
-  h.ctx.zuMascotRenderStage(rec);   // req#1（place a）
+  h.ctx.zuMascotTick();   // req#0（place a）
   const S_A = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
-  client.flushAt(0, S_A, { placeEpoch: 1 });   // req#1 回包接纳（当前地点 a 匹配）
-  h.ctx.zuMascotRenderStage(rec);
+  client.flushAt(0, S_A, { placeEpoch: 1 });   // req#0 回包接纳（当前地点 a 匹配）
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_A);
-  // 换地点 b → 新请求发出（req#2），其回包先于 req#1 的「迟到补充」到达语义：此处用 A→B→A 变体
+  // 换地点 b → 新请求发出（req#1，60s 窗过后）
   client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
   clock.advance(61000);
-  h.ctx.zuMascotRenderStage(rec);   // req#2（place b）
+  h.ctx.zuMascotTick();   // req#1（place b）
   const S_B = snap({ placeId: 'b', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
-  client.flushAt(0, S_B, { placeEpoch: 2 });   // req#2 回包
-  h.ctx.zuMascotRenderStage(rec);
+  client.flushAt(1, S_B, { placeEpoch: 2 });   // req#1 回包（严格第 1 号）
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_B, '新地点新回包接纳');
+  assert.equal(client.requests[1].receipt.snapshot, S_B, '完成身份可断言：1 号请求收到 b 快照');
   h.ctx.zuMascotDispose();
 });
 
@@ -718,24 +726,24 @@ test('D+3B-4：A→B→A 且纪元自洽——reqSeq 挡旧代际回包（placeI
   const env = { updates: [] };
   h.ctx.pc4CreateEnvFx = () => ({ mount: () => ({ ok: true }), update: (s) => env.updates.push(s), dispose: () => {}, reattach: () => ({ ok: true }) });
   const rec = bootStage(h);
-  // req#1：place a（epoch 1）
-  h.ctx.zuMascotRenderStage(rec);
-  // 换 B（epoch 2）→ 回 A（epoch 3）：req#2 与 req#3
+  // req#0：place a（epoch 1）
+  h.ctx.zuMascotTick();
+  // 换 B（epoch 2）→ 回 A（epoch 3）：req#1 与 req#2
   client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
   clock.advance(61000);
-  h.ctx.zuMascotRenderStage(rec);   // req#2（place b）
+  h.ctx.zuMascotTick();   // req#1（place b）
   client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
   clock.advance(61000);
-  h.ctx.zuMascotRenderStage(rec);   // req#3（place a，epoch 3）
-  // 先接纳 req#3（最新 A/epoch3）的回包
+  h.ctx.zuMascotTick();   // req#2（place a，epoch 3）
+  // 先接纳 req#2（最新 A/epoch3）的回包
   const S_A3 = snap({ placeId: 'a', placeEpoch: 3, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushLast(S_A3, { placeEpoch: 3 });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_A3, '最新代际回包接纳');
-  // 再落 req#1（旧 A/epoch1）的回包：placeId 匹配、scope/consent 合法、回执与快照 epoch 自洽(1=1)
+  // 再落 req#0（旧 A/epoch1）的回包：placeId 匹配、scope/consent 合法、回执与快照 epoch 自洽(1=1)
   const S_A1 = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushAt(0, S_A1, { placeEpoch: 1 });
-  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_A3, '旧代际回包被 reqSeq 丢弃，不覆盖新缓存');
   h.ctx.zuMascotDispose();
 });
