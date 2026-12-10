@@ -107,116 +107,116 @@
       "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "0f68ae7038d6da9c624914e52fcaba81243aa7fd",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "104477e336f433afb10de5d03504de47500705b5",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "209800c97fb7f49add3d87274d01b9dde76805da",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "24d5cc991cc438391eaff7f20960f9e64d60065d",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "75bd2cd168aa398a23ab15481cf619245f3af9d6",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "80da6f645e726331f53e4233f5ef2eb0a23dcc3b",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "95d004eceabf2e5a948275b01b75bd7f6c5c71cd",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "9d93bddccf0e2e9c449ad38c7fe4a12d963bef06",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "aa92902950119a2dbd4c3c2aad1f6f907a475f49",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "aaef9612467bd8e5d86f6b1abf609c6ac9b0218d",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "ab09695bab9fd4758b12a6a5674d438441c5657b",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "c650d7fa0a4bd6abf5a05c539de2e9946d529d10",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "e2e47ee9e34fee0e60f15d7acf769ab59b1cb568",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "ed6423ccf1533fac7a68eb70e5dc35f8bcd3ba6e",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "f24b5b297b8e4ba4488ef9693ec2b673a9ba30e3",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     },
     {
-      "path": "src/overlay/09-instance-settings-and-notes.js",
-      "rule": "raw-color",
       "fingerprint": "f37bb974c9e4e119384e4a6ade8088096bccf67a",
+      "owner": "feat/supporters-dialog (specs/supporters.md)",
+      "path": "src/overlay/09-instance-settings-and-notes.js",
       "reason": "鸣谢名单头像四色低饱和双主题对是工作包设计业务色（specs/supporters.md §2，原型实核定色），不并入宿主语义 Token（同 quota-detail 分类色先例）；仅用于头像背景/前景，textContent 渲染无注入面",
-      "owner": "feat/supporters-dialog (specs/supporters.md)"
+      "rule": "raw-color"
     }
   ],
   "files": {
@@ -729,10 +729,10 @@
         "58cbfd37eeb026486415abed246f6037bb5d1b13": 5,
         "591b566ec6b6ff07dda2ea403ae1d3e43f2a173a": 1,
         "5af93c8bdc19f065d1a1afcb8007158fa55beac1": 14,
-        "5b08f2852d625c75d9373e07d4887cc45acd8da4": 10,
+        "5b08f2852d625c75d9373e07d4887cc45acd8da4": 9,
         "5c418ee2be5564d20180c5356bbb821762169f29": 4,
         "5c56ec99c0620b61bc0d9dee8d207db7bd46902f": 6,
-        "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 5,
+        "60c9d37880adf0c9c385805a9fa08af01ddc6c37": 4,
         "62a7d113d38adad75d4103c7bfb71d984cc54819": 1,
         "653b32fe7d32e49e654237ce048e2ab5581dccd7": 2,
         "65442610fa9200c9b9811f38acf5efe9e3894fe2": 1,
@@ -832,7 +832,6 @@
     },
     "src/overlay/08-instance-bridge-and-subrate.js": {
       "raw-color": {
-        "abaa362e2ef0a5a06791592577d584a9cdc6236f": 1,
         "f4549d10e18c5e2e1cc7f9cc3ed2151abc25f939": 3
       }
     },
@@ -963,7 +962,7 @@
       }
     }
   },
-  "generated_at": "2026-12-01T00:45:26",
+  "generated_at": "2026-12-10T15:46:58",
   "rules_version": 2,
   "schema": 1,
   "tool": "scripts/check_ui_consistency.py"

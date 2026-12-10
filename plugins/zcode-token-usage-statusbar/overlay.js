@@ -1748,15 +1748,32 @@ var ZU_TOKENS = {
    * 分片内零散落色（UI 一致性棘轮）。 */
   scene: {
     "env-sun": "#f6b73c",
+    "env-sun-dawn": "#f6d5aa",
+    "env-sun-dusk": "#f4b17d",
     "env-moon": "#c8ccd4",
     "env-moon-crater": "rgba(0,0,0,0.35)",
+    "env-star": "#e7e9e4",
     "env-rain": "#7aa7d9",
+    "env-cloud": "#8699ad",
+    "env-cloud-storm": "#455670",
+    "env-splash": "#c0e6f5",
+    "env-ripple": "#a8d6e6",
     "env-bolt": "#e8c34a",
+    "env-bolt-core": "#d5e8ff",
+    "env-bolt-branch": "#b4d4f6",
     "env-snow": "#dfe7ef",
+    "env-snow-crystal": "#e9f5f9",
+    "env-snow-ground": "#e6eff6",
     "env-frost": "#bcd8e8",
+    "env-frost-line": "#d2ebf7",
+    "env-frost-edge": "#e6f3ff",
     "env-fog": "#aeb6bf",
+    "env-fog-band": "#cbdce7",
     "env-heat": "#e2a23c",
+    "env-heat-glow": "#ffc47c",
+    "env-heat-wisp": "#f9d3a3",
     "env-wind": "#9db8a2",
+    "env-wind-line": "#d1e3ed",
     "env-leaf": "#8fae7e"
   },
   /* Usage Inspector 3.1 缓存命中率四档语义色（WCAG 2.1 四宿主主题实测 ≥4.5:1；纯常量表，
@@ -1766,6 +1783,12 @@ var ZU_TOKENS = {
     good: { light: "#806000", dark: "#d9ce76" },
     low: { light: "#985209", dark: "#f1b35c" },
     vlow: { light: "#a62b25", dark: "#ed8b81" }
+  },
+  /* Issue #862 主/子代理归属双色（Usage Inspector 3.2；纯常量表，同 cache 族，
+   * 不进 zuUiDecl）。只表达归属分区，不与模型色/速度档色/缓存档位混用。 */
+  agent: {
+    main: { light: "#71869e", dark: "#93a5ba" },
+    child: { light: "#7864c4", dark: "#a99bf0" }
   },
   /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
   fs: {
@@ -26113,7 +26136,8 @@ function pc4EnvFxExpectedCount(cat, want) {
   if (cat === "thunder") return Math.max(1, Math.floor(want / 2));
   if (cat === "heat") return Math.min(want, 8);
   if (cat === "frost") return Math.min(want, 16);
-  return want;   // rain/snow/wind；fog 不用粒子（雾带按几何直接画）
+  if (cat === "fog") return 0;   // 雾带按几何直接画（PE-006：期望值=实际值，等值守卫不再每拍重建）
+  return want;   // rain/snow/wind
 }
 
 /* 粒子构建：字段随观感扩展（near=雨近批、splash=雨溅落计时、big=雪近层星芒、phase=风叶旋转），
@@ -26129,7 +26153,7 @@ function pc4EnvFxBuildParticles(cat, w, h, n, rng) {
         x: rng() * w, y: rng() * h,
         vy: 90 + rng() * 120, vx: 18 + rng() * 14,
         len: 7 + rng() * 9, seed: rng(),
-        near: rng() < 0.45, splash: 0
+        near: rng() < 0.45
       });
     }
   } else if (cat === "snow") {
@@ -26169,128 +26193,247 @@ function pc4EnvFxBuildParticles(cat, w, h, n, rng) {
   return out;
 }
 
-/* 昼夜摆件（右上角 w-26,26）：太阳=核心圆+双层微光晕+八向光芒；月亮=月牙 path+双星。
- * 纯静态装饰（不闪不转），静态帧与动态帧同形。 */
-function pc4EnvFxDrawDayNight(ctx, w, h, isDay) {
-  if (!ctx || w <= 0 || h <= 0) return;
-  var cx = w - 26, cy = Math.min(26, h * 0.5), r = 9;   /* 矮画布自适应：光晕（r*2.2）在 h<52 时上下贴边内收 */
-  var col = isDay ? pc4EnvSceneCol("env-sun") : pc4EnvSceneCol("env-moon");
-  if (!col) return;
-  var i, ang;
-  ctx.save();
-  if (isDay) {
-    /* 双层微光晕（低 alpha 同心圆，替代径向渐变：替身 ctx 无 createRadialGradient 也可画） */
-    ctx.globalAlpha = 0.10;
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(cx, cy, r * 2.2, 0, 6.2832); ctx.fill();
-    ctx.globalAlpha = 0.16;
-    ctx.beginPath(); ctx.arc(cx, cy, r * 1.55, 0, 6.2832); ctx.fill();
-    /* 核心圆 */
-    ctx.globalAlpha = 0.62;
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.2832); ctx.fill();
-    /* 八向光芒（圆帽短线） */
-    ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (i = 0; i < 8; i++) {
-      ang = i * 0.7854;   // π/4
-      ctx.moveTo(cx + Math.cos(ang) * r * 1.35, cy + Math.sin(ang) * r * 1.35);
-      ctx.lineTo(cx + Math.cos(ang) * r * 1.95, cy + Math.sin(ang) * r * 1.95);
-    }
-    ctx.stroke();
-  } else {
-    /* 月牙：外弧（朝右开口）+ 偏移内弧反向闭合（fill 隐式闭合，替身 ctx 无 closePath 也可画） */
-    ctx.globalAlpha = 0.72;
+/* ---------- P3 视觉层（Pixel Habitat 冻结合同：design/visual-contract.json + specs/03）----------
+ * 构图对齐 scene-lab 原型：云层/近远层/地面装饰/柔边，全部经 pc4EnvSceneCol（ZU_TOKENS.scene）取色。
+ * 替身 ctx 兼容：createRadialGradient/ellipse/translate/rotate/scale 缺席时逐级回退（既有合同）。
+ * 周期内容（雾漂/热纹/涟漪/闪）只在 dt>0 动态帧生效；静态帧画冻结相位（雷静态不闪）。 */
+
+/* 软光晕：优先径向渐变；替身回退三层同心圆（dayNight 同款套路）。 */
+function pc4EnvFxSoftGlow(ctx, x, y, r, col, alpha) {
+  if (typeof ctx.createRadialGradient === "function") {
+    try {
+      var g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, col);
+      g.addColorStop(1, col.length === 7 && col.charAt(0) === "#" ? col + "00" : col);   // 渐隐到透明（替 col 常量即 8 位 hex 时原样）
+      ctx.save();
+      ctx.globalAlpha = (alpha || 0.2) * 0.5;
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.restore();
+      return;
+    } catch (eG) { /* 落回同心圆 */ }
+  }
+  var rings = [[1, 0.05], [0.62, 0.09], [0.3, 0.14]];
+  for (var i = 0; i < 3; i++) {
+    ctx.save();
+    ctx.globalAlpha = (alpha || 0.2) * (rings[i][1] / 0.14) * 0.5;
     ctx.fillStyle = col;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, -1.05, 1.05, false);
-    ctx.arc(cx - 4.5, cy, r * 0.86, 0.92, -0.92, true);
+    if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, r * rings[i][0], r * rings[i][0], 0, 0, 6.2832);
+    else ctx.arc(x, y, r * rings[i][0], 0, 6.2832);
     ctx.fill();
-    /* 双星（小十字）点缀在左侧 */
-    ctx.globalAlpha = 0.55;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    ctx.lineCap = "round";
-    var stars = [[cx - 15, cy - 9, 2.4], [cx - 9, cy + 10, 1.8]];
-    for (i = 0; i < stars.length; i++) {
-      var sx = stars[i][0], sy = stars[i][1], sl = stars[i][2];
-      ctx.beginPath();
-      ctx.moveTo(sx - sl, sy); ctx.lineTo(sx + sl, sy);
-      ctx.moveTo(sx, sy - sl); ctx.lineTo(sx, sy + sl);
-      ctx.stroke();
-    }
+    ctx.restore();
+  }
+}
+
+/* 三轴晶片（雪近层/霜晶纹共用）。 */
+function pc4EnvFxCrystal(ctx, x, y, r, col, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 0.8;
+  ctx.lineCap = "round";
+  for (var k = 0; k < 3; k++) {
+    var ang = k * 1.0472, dx = Math.cos(ang) * r, dy = Math.sin(ang) * r;
+    ctx.beginPath();
+    ctx.moveTo(x - dx, y - dy);
+    ctx.lineTo(x + dx, y + dy);
+    ctx.stroke();
   }
   ctx.restore();
 }
 
-/* 七类天气观感（dt>0 时推进粒子并做周期内容；dt=0 静态帧只画不推进、不闪、不漂）。 */
-function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
+/* 折线（风流线/热纹共用；替身 ctx 无 lineJoin 只影响观感不拦截）。 */
+function pc4EnvFxPoly(ctx, pts, col, width, alpha) {
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* 云簇（雨/雷/雪共用；storm=冷云）。 */
+function pc4EnvFxCloud(ctx, x, y, w, alpha, storm) {
+  var col = pc4EnvSceneCol(storm ? "env-cloud-storm" : "env-cloud");
+  if (!col) return;
+  var puffs = [[-0.22, 0, 0.26, 6], [0, -3, 0.29, 8], [0.24, 1, 0.25, 6], [0, 3, 0.47, 4]];
+  for (var i = 0; i < puffs.length; i++) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    var px = x + w * puffs[i][0], py = y + puffs[i][1], prx = w * puffs[i][2], pry = puffs[i][3];
+    if (typeof ctx.ellipse === "function") ctx.ellipse(px, py, prx, pry, 0, 0, 6.2832);
+    else ctx.arc(px, py, Math.min(prx, pry), 0, 6.2832);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* 昼夜摆件（右上角）：四时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜，本地墙钟，仅装饰）。
+ * 晨/暮太阳暖色变体；夜=月牙+四星。纯静态装饰（不闪不转），静态帧与动态帧同形。 */
+function pc4EnvFxDrawDayNight(ctx, w, h, phase) {
+  if (!ctx || w <= 0 || h <= 0) return;
+  var cx = w - 21, cy = Math.min(22, h * 0.5), r = 8;
+  var i, ang;
+  ctx.save();
+  if (phase === "night") {
+    var mcol = pc4EnvSceneCol("env-moon");
+    if (!mcol) { ctx.restore(); return; }
+    pc4EnvFxSoftGlow(ctx, cx, cy, 26, mcol, 0.18);
+    /* 月牙：外弧+偏移内弧反向闭合（fill 隐式闭合，替身 ctx 无 closePath 也可画） */
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = mcol;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -1.05, 1.05, false);
+    ctx.arc(cx - 4.5, cy, r * 0.86, 0.92, -0.92, true);
+    ctx.fill();
+    var scol = pc4EnvSceneCol("env-star");
+    if (scol) {
+      ctx.globalAlpha = 0.65;
+      ctx.fillStyle = scol;
+      for (i = 0; i < 4; i++) {
+        var sx = w - 45 - i * 10, sy = 9 + (i * 7) % 15;
+        ctx.fillRect(sx, sy, 1.5, 1.5);
+      }
+    }
+  } else {
+    var col = pc4EnvSceneCol(phase === "dusk" ? "env-sun-dusk" : phase === "dawn" ? "env-sun-dawn" : "env-sun");
+    if (!col) { ctx.restore(); return; }
+    pc4EnvFxSoftGlow(ctx, cx, cy, 24, col, 0.2);
+    ctx.globalAlpha = 0.96;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    if (typeof ctx.ellipse === "function") ctx.ellipse(cx, cy, 6.5, 6.5, 0, 0, 6.2832);
+    else ctx.arc(cx, cy, 6.5, 0, 6.2832);
+    ctx.fill();
+    ctx.globalAlpha = 0.75;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (i = 0; i < 8; i++) {
+      ang = i * 0.7854;
+      ctx.moveTo(cx + 9 * Math.cos(ang), cy + 9 * Math.sin(ang));
+      ctx.lineTo(cx + 12 * Math.cos(ang), cy + 12 * Math.sin(ang));
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* 溅落/涟漪环（PE-007 事件池的 D 观感）：落地椭圆环扩散渐隐（q: 0→1 生命周期归一）。 */
+function pc4EnvFxSplashRing(ctx, x, groundY, q, col) {
+  ctx.save();
+  ctx.globalAlpha = 0.54 * (1 - q);
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (typeof ctx.ellipse === "function") ctx.ellipse(x, groundY, 2 + q * 6, 1 + q, 0, 0, 6.2832);
+  else ctx.arc(x, groundY, 2 + q * 3, 0, 6.2832);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* 雨溅落事件池步进（PE-007）：dt>0 递减寿命，静态帧冻结不推进。 */
+function pc4EnvFxStepSplashes(splashes, dt) {
+  var n = 0;
+  for (var i = splashes.length - 1; i >= 0; i--) {
+    var sp = splashes[i];
+    if (dt > 0) {
+      sp.t -= dt;
+      if (!(sp.t > 0)) { splashes.splice(i, 1); continue; }
+    }
+    n++;
+  }
+  return n;
+}
+
+/* 七类天气观感（dt>0 推进粒子与周期内容；dt=0 静态帧只画冻结相位：不闪、不漂、不升）。
+ * groundY：地面线（演员脚线；区域模式 112 高时 = h-8）。 */
+function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs, splashes) {
   if (!ctx || !cat || w <= 0 || h <= 0) return;
   var i, p, col;
+  var groundY = h - Math.max(8, Math.round(h * 0.07));
+  var span = Math.min(w - 8, 216);
+  var left = Math.max(4, (w - span) / 2);
+  var mod = function (x, n2) { return ((x % n2) + n2) % n2; };
   if (cat === "rain" || cat === "thunder") {
-    /* 雨：近/远两批（近批粗长亮）；落地短溅弧。雷雨同层雨略淡，闪电按伪随机窗闪现。 */
+    /* 雨/雷：低亮云层 + 近/远两批雨线（不同宽长透明度）+ 落地溅环/涟漪；
+     * 雷=疏雨淡线+冷云+局部枝闪（非周期独立事件，静态/reduced 不闪，不闪全屏）。 */
+    var storm = cat === "thunder";
+    pc4EnvFxCloud(ctx, left + span * 0.26, 21, span * 0.39, storm ? 0.64 : 0.35, storm);
+    pc4EnvFxCloud(ctx, left + span * 0.65, 16, span * 0.32, 0.28, storm);
+    var rcol = pc4EnvSceneCol("env-rain");
+    var scol = pc4EnvSceneCol("env-splash");
     ctx.lineCap = "round";
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
+      var prevY = p.y;
       if (dt > 0) {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        if (p.splash > 0) p.splash -= dt;
       }
-      if (p.y > h + 12) { p.y = -12; p.x = p.seed * w; if (dt > 0) p.splash = 0.3; }
+      var crossed = dt > 0 && p.near && prevY <= groundY && p.y > groundY;   // 落地横越（wrap 前，位置真实）
+      if (p.y > h + 12) { p.y = -12; p.x = p.seed * w; }
       if (p.x > w + 12) p.x = -12;
-      ctx.globalAlpha = (cat === "thunder" ? 0.22 : 0.3) * (p.near ? 1.35 : 0.7);
-      if (ctx.globalAlpha > 0.42) ctx.globalAlpha = 0.42;
-      ctx.strokeStyle = pc4EnvSceneCol("env-rain");
-      ctx.lineWidth = p.near ? 1.5 : 1;
+      ctx.globalAlpha = (storm ? 0.5 : 1) * (p.near ? 0.69 : 0.32);
+      ctx.strokeStyle = rcol;
+      ctx.lineWidth = p.near ? 1.35 : 0.7;
+      var ln = p.near ? 10 + p.seed * 6 : 5 + p.seed * 5;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x - p.vx * 0.06 * (p.near ? 1.25 : 0.8), p.y - p.len * (p.near ? 1.3 : 0.75));
+      ctx.lineTo(p.x - p.vx * 0.06 * (p.near ? 1.1 : 0.75), p.y - ln * (p.near ? 1.2 : 0.8));
       ctx.stroke();
-      /* 溅落小弧（近批且在层底才画） */
-      if (p.near && p.splash > 0 && p.y > h - 10) {
-        ctx.globalAlpha = 0.3 * (p.splash / 0.3);
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(p.x, h - 2, 2.4, 3.34, 6.1);
-        ctx.stroke();
+      if (crossed && splashes && splashes.length >= 16) splashes.shift();
+      if (crossed && splashes) splashes.push({ x: p.x, t: 0.3 });
+    }
+    if (splashes && splashes.length) {
+      pc4EnvFxStepSplashes(splashes, dt);
+      for (i = 0; i < splashes.length; i++) {
+        var sp = splashes[i];
+        if (sp.x > left - 8 && sp.x < left + span + 8) {
+          pc4EnvFxSplashRing(ctx, sp.x, groundY, 1 - sp.t / 0.3, scol || rcol);
+        }
       }
     }
-    if (cat === "thunder" && dt > 0) {
-      /* 闪电：6s 伪随机窗闪 0.18s（局部小区域，不闪全屏）；分叉锯齿+底部光晕 */
-      var tphase = (tMs / 1000 + 2.1) % 6;
-      if (tphase < 0.18) {
-        var bx = w * 0.5, by = h * 0.22;
-        var bcol = pc4EnvSceneCol("env-bolt");
-        ctx.globalAlpha = 0.16;
-        ctx.fillStyle = bcol;
-        ctx.beginPath();
-        if (typeof ctx.ellipse === "function") ctx.ellipse(bx, by + 14, 34, 16, 0, 0, 6.2832);
-        else ctx.arc(bx, by + 14, 22, 0, 6.2832);
-        ctx.fill();
-        ctx.globalAlpha = 0.9;
-        ctx.strokeStyle = bcol;
-        ctx.lineWidth = 2;
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        ctx.moveTo(bx, by);
-        ctx.lineTo(bx - 5, by + 9);
-        ctx.lineTo(bx + 1, by + 11);
-        ctx.lineTo(bx - 4, by + 21);
-        ctx.stroke();
-        /* 侧支 */
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(bx - 2, by + 10);
-        ctx.lineTo(bx + 5, by + 16);
-        ctx.stroke();
+    if (cat === "rain") {
+      /* 地面周期涟漪（≤3 道循环扩散；静态冻结相位） */
+      if (scol) {
+        var nr = Math.min(3, Math.floor(particles.length / 4));
+        for (i = 0; i < nr; i++) {
+          var xx = left + span * (0.18 + i * 0.31);
+          var q = dt > 0 ? mod(tMs * 0.0009 + i * 0.28, 1) : 0.35;
+          ctx.save();
+          ctx.globalAlpha = 0.31 * (1 - q);
+          ctx.strokeStyle = scol;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (typeof ctx.ellipse === "function") ctx.ellipse(xx, groundY + 2, 3 + q * 8, 1 + q * 2, 0, 0, 6.2832);
+          else ctx.arc(xx, groundY + 2, 3 + q * 4, 0, 6.2832);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
+    } else if (dt > 0 && tMs >= 0 && splashes && splashes.__strikeUntil > tMs) {
+      /* 非周期枝闪（实例排期；不闪全屏；局部光晕+主枝+侧枝） */
+      var bx = left + span * 0.70, by = h * 0.2;
+      pc4EnvFxSoftGlow(ctx, bx, by + 18, 24, pc4EnvSceneCol("env-bolt-core") || pc4EnvSceneCol("env-bolt"), 0.21);
+      var bcol = pc4EnvSceneCol("env-bolt-core") || pc4EnvSceneCol("env-bolt");
+      var brcol = pc4EnvSceneCol("env-bolt-branch") || bcol;
+      pc4EnvFxPoly(ctx, [[bx - 5, by], [bx + 4, by + 13], [bx - 1, by + 14], [bx + 7, by + 28], [bx + 3, by + 37]], bcol, 1.6, 0.95);
+      pc4EnvFxPoly(ctx, [[bx + 1, by + 13], [bx + 13, by + 18], [bx + 17, by + 26]], brcol, 0.8, 0.8);
     }
   } else if (cat === "snow") {
-    /* 雪：远层小点慢、近层大点带六角星芒（big），sway 摇摆 */
+    /* 雪：云层 + 近层晶片/远层小点（sway 摇摆）+ 地面装饰雪粒（静态点缀，不虚构积雪） */
+    pc4EnvFxCloud(ctx, left + span * 0.43, 19, span * 0.55, 0.23, false);
     col = pc4EnvSceneCol("env-snow");
+    var crystalCol = pc4EnvSceneCol("env-snow-crystal") || col;
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
       if (dt > 0) {
@@ -26299,88 +26442,103 @@ function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
         p.x += Math.sin(p.phase) * p.sway * dt;
       }
       if (p.y > h + 4) { p.y = -4; p.x = p.seed * w; }
-      ctx.globalAlpha = p.big ? 0.6 : 0.34;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, 6.2832);
-      ctx.fill();
-      if (p.big) {
-        ctx.globalAlpha = 0.4;
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 0.8;
-        var kr = p.r * 1.6;
+      if (p.big) pc4EnvFxCrystal(ctx, p.x, p.y, 2.8, crystalCol, 0.85);
+      else {
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.moveTo(p.x - kr, p.y); ctx.lineTo(p.x + kr, p.y);
-        ctx.moveTo(p.x, p.y - kr); ctx.lineTo(p.x, p.y + kr);
-        ctx.moveTo(p.x - kr * 0.7, p.y - kr * 0.7); ctx.lineTo(p.x + kr * 0.7, p.y + kr * 0.7);
-        ctx.moveTo(p.x - kr * 0.7, p.y + kr * 0.7); ctx.lineTo(p.x + kr * 0.7, p.y - kr * 0.7);
-        ctx.stroke();
+        ctx.arc(p.x, p.y, 0.8 + (p.r - 1) * 0.47, 0, 6.2832);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    var gcol = pc4EnvSceneCol("env-snow-ground");
+    if (gcol) {
+      for (i = 0; i < 8; i++) {
+        ctx.save();
+        ctx.globalAlpha = 0.58;
+        ctx.fillStyle = gcol;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === "function") ctx.ellipse(left + span * (i + 0.5) / 8, groundY + 1, 2 + (i % 3), 0.9, 0, 0, 6.2832);
+        else ctx.arc(left + span * (i + 0.5) / 8, groundY + 1, 2, 0, 6.2832);
+        ctx.fill();
+        ctx.restore();
       }
     }
   } else if (cat === "frost") {
-    /* 霜：四边渐弱霜环（上重下轻；替身 ctx 无 fillRect 时跳过霜环只画晶粒）+ 贴边菱形晶粒 */
+    /* 霜：贴边晶纹（上边一行+地面一行）+ 地面亮线 + 左缘斜纹；无矩形框、不落雪、静态结霜 */
     col = pc4EnvSceneCol("env-frost");
-    if (typeof ctx.fillRect === "function") {
-      var edge = Math.min(12, h * 0.28);
-      ctx.fillStyle = col;
-      ctx.globalAlpha = 0.3;
-      ctx.fillRect(0, 0, w, edge);                 /* 上边重 */
-      ctx.globalAlpha = 0.2;
-      ctx.fillRect(0, h - edge * 0.6, w, edge * 0.6);   /* 下边轻 */
-      ctx.fillRect(0, 0, edge * 0.7, h);           /* 左 */
-      ctx.fillRect(w - edge * 0.7, 0, edge * 0.7, h);   /* 右 */
-    }
+    var fcol = pc4EnvSceneCol("env-frost-line") || col;
+    var ecol = pc4EnvSceneCol("env-frost-edge") || col;
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
-      ctx.globalAlpha = 0.5;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y - p.r);
-      ctx.lineTo(p.x + p.r * 0.7, p.y);
-      ctx.lineTo(p.x, p.y + p.r);
-      ctx.lineTo(p.x - p.r * 0.7, p.y);
-      ctx.fill();   /* fill 隐式闭合（替身 ctx 无 closePath） */
+      var topRow = i % 3 === 0;
+      var fy = topRow ? h * 0.12 + (p.seed * h * 0.1) : groundY - 2 - ((p.seed * 97) % 1) * 4;
+      pc4EnvFxCrystal(ctx, p.x, fy, 2 + ((p.seed * 61) % 1) * 3, col, 0.58 + ((p.seed * 23) % 1) * 0.25);
+    }
+    pc4EnvFxPoly(ctx, [[left, groundY], [left + span, groundY]], fcol, 1.3, 0.48);
+    for (i = 0; i < 5; i++) {
+      pc4EnvFxPoly(ctx, [[left + i * 3, groundY - 11 - i], [left + 9 + i * 3, groundY - 3]], ecol, 0.65, 0.31);
     }
   } else if (cat === "fog") {
-    /* 三条水平雾带（左右渐隐椭圆），动态帧极慢漂移；静态帧固定相位 */
-    col = pc4EnvSceneCol("env-fog");
+    /* 雾：2–3 层柔边半透明带（径向渐隐；替身回退三层同心椭圆），动态帧极慢漂移 */
+    col = pc4EnvSceneCol("env-fog-band") || pc4EnvSceneCol("env-fog");
     for (i = 0; i < 3; i++) {
       var drift = dt > 0 ? Math.sin(tMs * 0.00008 + i * 2.1) * w * 0.03 : 0;
-      var fx = w * (0.22 + 0.28 * i) + drift;
-      var fy = h * (0.45 + 0.14 * i);
-      ctx.globalAlpha = 0.15 + i * 0.02;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, w * 0.24, h * 0.1, 0, 0, 6.2832);
-      else ctx.arc(fx, fy, h * 0.09, 0, 6.2832);
-      ctx.fill();
+      var fx = left + span / 2 + (i - 1) * 6 + drift;
+      var fy = h * (0.35 + 0.16 * i);
+      var rx = span * 0.49, ry = Math.max(6, h * 0.13);
+      var aBase = i === 2 ? 0.29 : 0.2;
+      if (typeof ctx.createRadialGradient === "function") {
+        try {
+          ctx.save();
+          ctx.translate(fx, fy);
+          if (typeof ctx.scale === "function") ctx.scale(rx / ry, 1);
+          var gg = ctx.createRadialGradient(0, 0, 0, 0, 0, ry);
+          var colA = col.length === 7 && col.charAt(0) === "#" ? col + "cc" : col;
+          var colB = col.length === 7 && col.charAt(0) === "#" ? col + "00" : col;
+          gg.addColorStop(0, colA);
+          gg.addColorStop(0.55, col.length === 7 && col.charAt(0) === "#" ? col + "55" : col);
+          gg.addColorStop(1, colB);
+          ctx.globalAlpha = aBase;
+          ctx.fillStyle = gg;
+          ctx.beginPath();
+          ctx.arc(0, 0, ry, 0, 6.2832);
+          ctx.fill();
+          ctx.restore();
+          continue;
+        } catch (eF) { /* 落回同心椭圆 */ }
+      }
+      var ringsF = [[1, aBase * 0.35], [0.6, aBase * 0.6], [0.3, aBase]];
+      for (var kF = 0; kF < 3; kF++) {
+        ctx.save();
+        ctx.globalAlpha = ringsF[kF][1];
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === "function") ctx.ellipse(fx, fy, rx * ringsF[kF][0], ry * ringsF[kF][0], 0, 0, 6.2832);
+        else ctx.arc(fx, fy, ry * ringsF[kF][0], 0, 6.2832);
+        ctx.fill();
+        ctx.restore();
+      }
     }
   } else if (cat === "heat") {
-    /* 热浪：下半区双层细波纹 + 缓慢上升小气泡（升顶渐隐循环） */
-    col = pc4EnvSceneCol("env-heat");
+    /* 热：局部暖光 + 稀疏上行热纹（细波纹折线，升顶循环；静态冻结） */
+    col = pc4EnvSceneCol("env-heat-glow") || pc4EnvSceneCol("env-heat");
+    var wispCol = pc4EnvSceneCol("env-heat-wisp") || col;
+    pc4EnvFxSoftGlow(ctx, w * 0.51, groundY - h * 0.16, Math.max(28, h * 0.55), col, 0.24);
+    var wc = pc4EnvSceneCol("env-heat");
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
       if (dt > 0) p.phase += dt * 2.4;
-      ctx.globalAlpha = 0.18;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.base);
-      ctx.quadraticCurveTo(p.x + 8, p.base - p.amp, p.x + 16, p.base);
-      ctx.quadraticCurveTo(p.x + 24, p.base + p.amp * (0.5 + 0.5 * Math.sin(p.phase)), p.x + 32, p.base);
-      ctx.stroke();
-      /* 上升气泡 */
-      var cycle = ((dt > 0 ? tMs * 0.012 : 0) + p.rise) % 30;
-      var byy = p.base - 4 - cycle;
-      ctx.globalAlpha = 0.26 * (1 - cycle / 30);
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(p.x + 6 + Math.sin(p.phase) * 3, byy, 1.4, 0, 6.2832);
-      ctx.fill();
+      var wy = groundY - mod((dt > 0 ? tMs * 0.008 : 0) + p.rise, Math.max(20, h * 0.42));
+      var wob = Math.sin(p.phase) * 1.5;
+      pc4EnvFxPoly(ctx, [[p.x, wy + 9], [p.x - 2, wy + 5], [p.x + 2 + wob * 0.4, wy], [p.x - 1 + wob, wy - 5]], wispCol, 0.85, 0.32 + ((p.seed * 41) % 1) * 0.16);
     }
   } else if (cat === "wind") {
-    /* 风：两层弧形流线（quadratic 上扬）+ 旋转小叶（椭圆自转） */
-    col = pc4EnvSceneCol("env-wind");
+    /* 风：远近方向一致的轻柔流线（四点折线）+ 少数自转装饰叶片（不表示真实风向） */
+    var lcol = pc4EnvSceneCol("env-wind-line") || pc4EnvSceneCol("env-wind");
+    var leafCol = pc4EnvSceneCol("env-leaf");
     ctx.lineCap = "round";
     for (i = 0; i < particles.length; i++) {
       p = particles[i];
@@ -26389,29 +26547,27 @@ function pc4EnvFxDrawCategory(ctx, w, h, cat, particles, dt, tMs) {
         p.phase += dt * 3;
       }
       if (p.x > w + 20) { p.x = -20; p.y = p.seed * h; }
-      ctx.globalAlpha = i % 2 === 0 ? 0.32 : 0.18;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = i % 2 === 0 ? 1.4 : 1;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.quadraticCurveTo(p.x - p.len * 0.5, p.y - 3, p.x - p.len, p.y - 1);
-      ctx.stroke();
-      if (p.leaf) {
-        ctx.globalAlpha = 0.5;
-        ctx.fillStyle = pc4EnvSceneCol("env-leaf");
+      pc4EnvFxPoly(ctx, [[p.x - 12, p.y + 2], [p.x - 5, p.y], [p.x + 5, p.y], [p.x + 10, p.y - 2]], lcol, 0.8 + ((p.seed * 13) % 1) * 0.5, 0.3 + ((p.seed * 7) % 1) * 0.21);
+      if (p.leaf && leafCol) {
         if (typeof ctx.translate === "function" && typeof ctx.rotate === "function") {
           ctx.save();
-          ctx.translate(p.x - p.len * 0.5, p.y + 2);
+          ctx.translate(p.x, p.y);
           ctx.rotate(Math.sin(p.phase) * 0.9);
+          ctx.globalAlpha = 0.8;
+          ctx.fillStyle = leafCol;
           ctx.beginPath();
-          if (typeof ctx.ellipse === "function") ctx.ellipse(0, 0, 2.6, 1.1, 0, 0, 6.2832);
-          else ctx.arc(0, 0, 1.8, 0, 6.2832);
+          if (typeof ctx.ellipse === "function") ctx.ellipse(0, 0, 3.4, 1.5, 0, 0, 6.2832);
+          else ctx.arc(0, 0, 2, 0, 6.2832);
           ctx.fill();
           ctx.restore();
         } else {   /* 替身 ctx 无变换：退化画圆点叶 */
+          ctx.save();
+          ctx.globalAlpha = 0.8;
+          ctx.fillStyle = leafCol;
           ctx.beginPath();
-          ctx.arc(p.x - p.len * 0.5, p.y + 2, 1.8, 0, 6.2832);
+          ctx.arc(p.x, p.y, 2, 0, 6.2832);
           ctx.fill();
+          ctx.restore();
         }
       }
     }
@@ -26455,6 +26611,8 @@ function pc4CreateEnvFx(opts) {
   var needsStaticRepaint = false;
 
   var geo = { w: 0, h: 0, dpr: 1 };
+  var regionX = 0, regionY = 0;  // 区域模式原点（stage 本地 CSS px；自由停放舞台由持方按演员锚点下发）
+  var regionMode = false;        // 区域模式：几何由 setRegion 权威下发，宿主 RO 不再覆盖（QA-修复：RO 竞态把整舞台 backing 塞回区域 CSS 盒 → 太阳等被非均匀拉伸）
   var state = {
     view: null,
     scope: "off",
@@ -26470,8 +26628,22 @@ function pc4CreateEnvFx(opts) {
   var degradedSince = 0;
   var longStreak = 0;
   var lastPaint = 0;
-  var lastDnBucket = -1;         // 上帧昼夜桶（1=昼 0=夜 -1=未画/关闭）：update 值比较的钟控分量
+  var nextPaintAt = 0;           // PE-020：下一帧期限（漂移校正调度）
+  var strikeNextAt = 0;          // PE-026：下一次雷闪时刻（非周期：4.35s~13s 随机间隔，dt 推进）
+  var strikeUntil = 0;           // 当前闪窗结束时刻（0.5s）
+  var lastDnBucket = "";         // 上帧昼夜时相（""=未画/关闭）：update 值比较的钟控分量
   var particles = [];
+  var builtKey = null;          // 构建键 "类:数"（PE-005）：等数量换类不复用旧 schema；同类同键不重建
+  var viewSig = "";             // 语义签名（PE-009）：快照按值域比较，不用对象引用等价
+  var splashes = [];            // 雨溅落事件池（有界 ≤16，PE-007）
+
+  /* 快照语义签名：只取渲染/资格相关值域（身份、纪元、类目来源、新鲜度来源）。
+   * 缺对象回 ""；与引用比较解耦——同值新对象不重画，新值同对象必重画。 */
+  function viewSigOf(v) {
+    if (!v || typeof v !== "object") return "";
+    return [v.placeId, v.placeEpoch, v.weatherCode, v.temperatureC, v.apparentC,
+      v.windKph, v.humidityPercent, v.stale === true, v.expiresAt, v.fetchedAt].join("|");
+  }
 
   /* ---------- 计划与资格 ---------- */
 
@@ -26500,12 +26672,19 @@ function pc4CreateEnvFx(opts) {
   }
 
   function rebuildParticles() {
+    builtKey = (category || "") + ":" + pc4EnvFxExpectedCount(category, particleBudget());
     particles = pc4EnvFxBuildParticles(category, geo.w, geo.h, particleBudget(), rng);
+    splashes = [];   // 场景重建 = 旧溅落事件一并作废（落点属于旧几何）
+    if (category === "thunder") {
+      strikeUntil = 0;
+      strikeNextAt = now() + 2600 + rng() * 6000;   // 进雷首次闪：2.6s~8.6s 后
+    }
   }
 
   function rebuildParticlesIfNeeded() {
     var want = expectedParticleCount(category, particleBudget());
-    if (particles.length !== want) rebuildParticles();
+    var key = (category || "") + ":" + want;
+    if (particles.length !== want || builtKey !== key) rebuildParticles();
   }
 
   /* ---------- 几何（缓存；只在挂载/resize 时读，帧内绝不读布局） ---------- */
@@ -26518,6 +26697,13 @@ function pc4CreateEnvFx(opts) {
     d = Math.min(d, B.dprMax);
     if (w > 0 && h > 0 && w * h * d * d > B.backingPixelsMax) {
       d = Math.sqrt(B.backingPixelsMax / (w * h));   // 不设下限：极端大宿主仍保 ≤2M backing
+    }
+    if (w === geo.w && h === geo.h && d === geo.dpr) return;   // 同值 resize：零 backing 写入、零重建（PE-010）
+    if (!(w > 0 && h > 0)) {   // 零几何：不写 backing、不重建粒子；真实尺寸由下次 RO/update 拉起
+      geo = { w: 0, h: 0, dpr: d };
+      particles = [];
+      splashes = [];
+      return;
     }
     geo = { w: w, h: h, dpr: d };
     if (canvas) {
@@ -26537,41 +26723,49 @@ function pc4CreateEnvFx(opts) {
 
   function onResize(entries) {
     if (disposed || !mounted) return;
+    if (regionMode) return;   // 区域模式：几何权威在 setRegion（演员锚点每拍下发），宿主 RO 尺寸不覆盖
     var rect = null;
     if (entries && entries.length && entries[0] && entries[0].contentRect) rect = entries[0].contentRect;
     if (rect) applyGeometry(rect.width, rect.height);
     else measureFromHost();
     if (parkedForHidden || effectiveHidden()) return;
     if (!recomputePlan()) { clearLayer(); return; }
-    /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子）；恒静态 schedule 自行空转 */
-    paint(now(), degraded || staticPermanent);
+    /* F-P2①：降级/恒静态的 resize 补帧走静态路径（dt=0，不推进粒子） */
+    var rn = now();
+    paint(rn, degraded || staticPermanent);
+    nextPaintAt = rn + frameInterval();
     schedule();
   }
 
   /* ---------- 绘制 ---------- */
 
-  /* 昼夜桶（6:00/18:00 翻转）：drawDayNight 与 update 的值比较共用同一取值，钟不可得按正午。 */
-  function dnBucketNow() {
+  /* 昼夜时相（06–09 晨 / 09–17 日 / 17–19 暮 / 19–06 夜；本地墙钟，仅装饰不冒充天文）。
+   * drawDayNight 与 update 的值比较共用同一取值；钟不可得按正午。 */
+  function dnPhaseNow() {
     var hr = 12;
     try { hr = new Date(now()).getHours(); } catch (e) { /* 钟不可得按正午 */ }
-    return hr >= 6 && hr < 18 ? 1 : 0;
+    if (hr >= 6 && hr < 9) return "dawn";
+    if (hr >= 9 && hr < 17) return "day";
+    if (hr >= 17 && hr < 19) return "dusk";
+    return "night";
   }
 
   function drawDayNight() {
     if (!ctx || state.dayNight !== true || geo.w <= 0) return;
-    var isDay = dnBucketNow() === 1;
-    lastDnBucket = isDay ? 1 : 0;
-    pc4EnvFxDrawDayNight(ctx, geo.w, geo.h, isDay);
+    var ph = dnPhaseNow();
+    lastDnBucket = ph;
+    pc4EnvFxDrawDayNight(ctx, geo.w, geo.h, ph);
   }
 
   function drawCategory(dt, tMs) {
     if (!ctx || !category) return;
     /* tMs 由 paint 传入（不在此调 now()：时间桩序列的消耗次数是测试合同的一部分） */
-    pc4EnvFxDrawCategory(ctx, geo.w, geo.h, category, particles, dt, typeof tMs === "number" ? tMs : 0);
+    pc4EnvFxDrawCategory(ctx, geo.w, geo.h, category, particles, dt, typeof tMs === "number" ? tMs : 0, splashes);
   }
 
   function paint(n, staticFrame) {
     if (disposed || !mounted || !canvas || !ctx) return;
+    if (geo.w <= 0 || geo.h <= 0) return;   // 零几何：零可见面积零成本（不清旧 backing、不画、不测长帧）
     var t0 = n;
     if (ctx.setTransform) {
       try { ctx.setTransform(geo.dpr, 0, 0, geo.dpr, 0, 0); } catch (e) { /* 替身无变换也不拦 */ }
@@ -26579,6 +26773,14 @@ function pc4CreateEnvFx(opts) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     /* F-P2④：静态帧 dt 恒 0——reduced-motion/降级的补帧不推进粒子（逐拍 update 不得把静态层动画化） */
     var dt = !staticFrame && lastPaint > 0 && n > lastPaint ? Math.min((n - lastPaint) / 1000, 0.5) : 0;
+    if (dt > 0 && category === "thunder") {
+      /* PE-026 非周期雷闪排期：只随动态帧推进；间隔 4.35s~13.05s 随机，闪窗 0.5s */
+      if (n >= strikeNextAt) {
+        strikeUntil = n + 500;
+        strikeNextAt = n + 4350 + rng() * 8700;
+      }
+    }
+    if (splashes) splashes.__strikeUntil = strikeUntil;
     drawDayNight();
     drawCategory(dt, n);
     lastPaint = n;
@@ -26606,12 +26808,17 @@ function pc4CreateEnvFx(opts) {
 
   /* ---------- 循环（rAF 自调度；隐藏/无场景即停车，绝不空转） ---------- */
 
+  function frameInterval() {
+    return 1000 / (tier === "work" ? B.fpsWork : B.fpsIdle);
+  }
+
   function schedule() {
     if (disposed || !mounted || rafHandle !== null || parkedForHidden) return;
     if (staticPermanent) return;   // 恒静态：不进循环
     /* D7 硬门「关天气动态循环 0」：昼夜摆件是静态装饰（小时粒度才变），无天气类目即不进循环——
      * 重画只发生在 mount/update/resize/持方整点刷新（05-pixel-mascot 总拍 hourly 检查）。 */
     if (!category) return;
+    if (geo.w <= 0 || geo.h <= 0) return;   // 零几何不空转：真实尺寸由 onResize/update 拉起
     rafHandle = raf(tick);
   }
 
@@ -26632,16 +26839,25 @@ function pc4CreateEnvFx(opts) {
       return;
     }
     if (degraded) {
+      /* PE-019：降级静态无 rAF 巡检——30s 迟滞恢复由持方既有拍（update）驱动；
+       * 若恢复点恰有在途帧，就地补一次动态帧后停车。 */
       if (n - degradedSince >= B.staticRecoverMs) {
-        degraded = false;          // 稳定 30s 迟滞恢复（防振荡）
+        degraded = false;
         lastPaint = 0;
-        paint(n);                  // 恢复首帧走动态路径；longStreak 由 paint 按帧耗重记（F-P2③）
+        nextPaintAt = n;
+        paint(n);
+        schedule();
       }
-      schedule();                  // 降级巡检：只比时间戳，不重画
       return;
     }
-    var iv = Math.ceil(1000 / (tier === "work" ? B.fpsWork : B.fpsIdle));
-    if (n - lastPaint >= iv) paint(n);
+    /* PE-020：漂移校正期限调度（nextPaintAt 累计），替代 ceil 单阈值——
+     * 60Hz 下 30fps 目标实得 ~30fps（旧 ceil(34ms) 只得 20）；落后超半帧只回半帧间隔防 burst。 */
+    if (n >= nextPaintAt) {
+      paint(n);
+      var iv = frameInterval();
+      nextPaintAt = Math.max(nextPaintAt + iv, n - iv / 2);
+      if (degraded) return;   // 本帧触发降级（3 连长帧）：循环停车，恢复走持方拍（PE-019）
+    }
     schedule();
   }
 
@@ -26676,7 +26892,9 @@ function pc4CreateEnvFx(opts) {
     mounted = true;
     recomputePlan();
     rebuildParticles();
-    paint(now(), degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
+    var mn = now();
+    paint(mn, degraded || staticPermanent);   // F-P2①：首帧同样过降级/恒静态门
+    nextPaintAt = mn + frameInterval();
     schedule();
     return { ok: true };
   }
@@ -26688,13 +26906,19 @@ function pc4CreateEnvFx(opts) {
      * 不置 changed。dayNight 开着时把昼夜桶（6:00/18:00 翻转）并进比较：钟控内容变化也是
      * 真变化，下面的「无变化不重画」才不冻结摆件。 */
     var changed = false, nv;
-    if ("view" in s) { nv = s.view || null; if (nv !== state.view) changed = true; state.view = nv; }
+    if ("view" in s) {
+      nv = s.view || null;
+      var ns = viewSigOf(nv);
+      if (ns !== viewSig) changed = true;   // PE-009：语义同值（不同引用）不重画；值变（含新 expiresAt/fetchedAt）必重画
+      state.view = nv;
+      viewSig = ns;
+    }
     if ("scope" in s) { nv = s.scope === "local" || s.scope === "window" ? s.scope : "off"; if (nv !== state.scope) changed = true; state.scope = nv; }
     if ("dayNight" in s) { nv = s.dayNight === true; if (nv !== state.dayNight) changed = true; state.dayNight = nv; }
     if ("busy" in s) { nv = s.busy === true; if (nv !== state.busy) changed = true; state.busy = nv; }
     if ("reduceMotion" in s) { nv = s.reduceMotion === true; if (nv !== state.reduceMotion) changed = true; state.reduceMotion = nv; }
     if ("hidden" in s) { nv = s.hidden === true; if (nv !== state.hidden) changed = true; state.hidden = nv; }
-    if (state.dayNight === true && lastDnBucket >= 0 && dnBucketNow() !== lastDnBucket) changed = true;
+    if (state.dayNight === true && lastDnBucket !== "" && dnPhaseNow() !== lastDnBucket) changed = true;
     staticPermanent = state.reduceMotion;
     needsStaticRepaint = staticPermanent;
     /* F-P2③：longStreak 清零只随真实动态帧推进（paint 内测量路径），update 入口一律不清——
@@ -26713,15 +26937,109 @@ function pc4CreateEnvFx(opts) {
       if (changed || wasParked) paint(now(), true);
       return status();
     }
-    /* F-P2①②：降级期 update 只补静态帧（dt=0，不推进粒子、不计长帧），同值总拍只保巡检；
-     * 动态恢复仍由 tick 的 30s 迟滞判定 */
+    /* PE-019：降级期 update 只补静态帧（dt=0），动态恢复由既有拍的 30s 迟滞判定在此驱动；
+     * 降级期循环已停车（无 rAF 巡检），恢复拍就地补动态帧并重新武装。 */
     if (degraded) {
-      if (changed || wasParked) paint(now(), true);
-      schedule();
+      var dn = now();
+      if (dn - degradedSince >= B.staticRecoverMs) {
+        degraded = false;
+        lastPaint = 0;
+        nextPaintAt = dn;
+        paint(dn);
+        schedule();
+        return status();
+      }
+      if (changed || wasParked) paint(dn, true);
       return status();
     }
     if (!changed && !wasParked) { schedule(); return status(); }   // 同值总拍：循环保活即可，不重复帧
-    paint(now());
+    var pn = now();
+    paint(pn);
+    nextPaintAt = pn + frameInterval();
+    schedule();
+    return status();
+  }
+
+  /* 换宿主复用（P1 复用 owner）：canvas 迁挂新宿主 + 重挂 observer + 重量测；槽位归属不变。
+   * 失败（宿主非法/迁挂异常）回 {ok:false}——调用方走既有 dispose+重建链。 */
+  function reattach(hostEl) {
+    if (disposed) return { ok: false, reason: "disposed" };
+    if (!mounted) return { ok: false, reason: "not-mounted" };
+    if (!hostEl || typeof hostEl.appendChild !== "function") return { ok: false, reason: "invalid-host" };
+    if (host === hostEl) return { ok: true };
+    if (canvas && host && typeof host.removeChild === "function") {
+      try { host.removeChild(canvas); } catch (e0) { /* 旧宿主已摘 */ }
+    }
+    host = hostEl;
+    try { host.appendChild(canvas); } catch (e1) { return { ok: false, reason: "adopt-failed" }; }
+    if (observer) {
+      if (typeof observer.disconnect === "function") { try { observer.disconnect(); } catch (e2) { } }
+      if (typeof observer.observe === "function") { try { observer.observe(hostEl); } catch (e3) { } }
+    }
+    regionMode = false;
+    regionX = 0;
+    regionY = 0;
+    if (canvas && canvas.style) {   // 回默认铺满模式（区域模式由 setRegion 重新下发）
+      canvas.style.left = "0";
+      canvas.style.top = "0";
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+    }
+    measureFromHost();
+    return { ok: true };
+  }
+
+  /* 复位为铺满模式（window 作用域/整舞台层）：清区域偏移并按宿主重量测。 */
+  function clearRegion() {
+    if (disposed || !mounted) return status();
+    if (!regionMode && regionX === 0 && regionY === 0) return status();
+    regionMode = false;
+    regionX = 0;
+    regionY = 0;
+    if (canvas && canvas.style) {
+      canvas.style.left = "0";
+      canvas.style.top = "0";
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+    }
+    measureFromHost();
+    if (parkedForHidden || effectiveHidden()) return status();
+    if (!recomputePlan()) { clearLayer(); return status(); }
+    if (geo.w <= 0 || geo.h <= 0) return status();
+    var n = now();
+    paint(n, degraded || staticPermanent);
+    nextPaintAt = n + frameInterval();
+    schedule();
+    return status();
+  }
+
+  /* 区域模式（PE-014/PE-016）：持方（自由停放舞台）按演员锚点下发有限区域（stage 本地 CSS px）。
+   * 同尺寸移动只改 canvas 偏移（零 backing 写入、零粒子重建）；尺寸变化走 applyGeometry（同值零写入）。
+   * region=null/零面积 → 零几何停车。 */
+  function setRegion(r) {
+    if (disposed || !mounted) return status();
+    var x = Math.max(0, Math.floor(Number(r && r.x) || 0));
+    var y = Math.max(0, Math.floor(Number(r && r.y) || 0));
+    var w = Math.max(0, Math.floor(Number(r && r.w) || 0));
+    var h = Math.max(0, Math.floor(Number(r && r.h) || 0));
+    if (w === geo.w && h === geo.h && x === regionX && y === regionY && regionMode) return status();
+    var movedOnly = (w === geo.w && h === geo.h);
+    regionMode = true;
+    applyGeometry(w, h);
+    regionX = x;
+    regionY = y;
+    if (canvas && canvas.style) {
+      canvas.style.left = x + "px";
+      canvas.style.top = y + "px";
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+    }
+    if (parkedForHidden || effectiveHidden()) return status();
+    if (!recomputePlan()) { clearLayer(); return status(); }
+    if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
+    var n = now();
+    paint(n, degraded || staticPermanent);
+    nextPaintAt = n + frameInterval();
     schedule();
     return status();
   }
@@ -26739,6 +27057,7 @@ function pc4CreateEnvFx(opts) {
     ctx = null;
     host = null;
     particles = [];
+    splashes = [];
     if (PC4_ENV_FX_SLOT.holder === self) PC4_ENV_FX_SLOT.holder = null;
   }
 
@@ -26756,12 +27075,16 @@ function pc4CreateEnvFx(opts) {
       backingPixels: canvas ? canvas.width * canvas.height : 0,
       static: degraded || staticPermanent,
       parked: parkedForHidden,
-      armed: rafHandle !== null
+      armed: rafHandle !== null,
+      strikeIn: category === "thunder" && strikeUntil > now()   // 只读诊断（PE-026 非周期性观测面）
     };
   }
 
   return {
     mount: mount,
+    reattach: reattach,
+    setRegion: setRegion,
+    clearRegion: clearRegion,
     update: update,
     dispose: dispose,
     status: status
@@ -27209,6 +27532,7 @@ var zuPetEnv = (function () {
   function prevStop() {
     var pv = st.prev;
     st.prev = null;
+    prevDisarmVisibility();
     if (pv && pv.raf !== 0 && typeof cancelAnimationFrame === "function") {
       try { cancelAnimationFrame(pv.raf); } catch (e) { }
     }
@@ -27240,7 +27564,9 @@ var zuPetEnv = (function () {
     }
     var hint = root.querySelector(".zu-pe4-prev-mode");
     if (hint) {
-      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume") : t("自动轮播", "Auto rotating");
+      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume")
+        : (prevReduceMotion() ? t("已按减少动态暂停轮播，点上方场景可固定查看", "Rotation paused for reduced motion — pick a scene above to pin it")
+        : t("自动轮播", "Auto rotating"));
       if (hint.textContent !== txt) hint.textContent = txt;
     }
   }
@@ -27272,8 +27598,9 @@ var zuPetEnv = (function () {
     pv.canvas.style.height = h + "px";
     pv.w = w; pv.h = h;
     var demo = prevDemoOf(pv.idx);
+    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021：与正式层同规则（thunder 减半/heat 8/frost 16/fog 0）
     pv.particles = demo.id === "daynight" ? [] :
-      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, 24, Math.random) : []);
+      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, want, Math.random) : []);
   }
   function prevPaintFrame(pv, dt, ts) {
     var ctx = pv.ctx;
@@ -27285,7 +27612,7 @@ var zuPetEnv = (function () {
     } catch (e) { return; }
     if (demo.id === "daynight") {
       if (cfgVal("environment.dayNight") === true && typeof pc4EnvFxDrawDayNight === "function") {
-        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay());
+        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay() ? "day" : "night");   // QA-P2b：四相签名漏迁修复（布尔误入严格等值分支）
       }
     } else if (typeof pc4EnvFxDrawCategory === "function") {
       pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts);
@@ -27299,24 +27626,48 @@ var zuPetEnv = (function () {
     var gone = false;
     try { gone = pv.canvas.offsetParent == null; } catch (e) { }          // 面板 hidden：保活不画
     if (typeof document !== "undefined" && document.hidden === true) gone = true;
-    if (!gone) {
-      if (!pv.since) pv.since = ts;
-      if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
-      if (pv.hold < 0 && ts - pv.since >= 2800) {   // 轮播换页（rAF 时间戳驱动，零定时器）
-        pv.since = ts;
-        pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
-        pv.lastPaint = 0;
-        prevCaption();
-        prevMeasure(pv, true);
-      }
-      var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
-      if (!throttle) {
-        var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
-        prevPaintFrame(pv, dt, ts);
-        pv.lastPaint = ts;
-      }
+    if (gone) {
+      /* P1 预览停车：不可见不再每帧空转 rearm；恢复由 visibilitychange（页隐藏解除）或面板重开
+       * （mountHub→prevStart）拉起。面板 display:none 但页面可见的场景不自动续（无事件源），由重开路径负责。 */
+      prevArmVisibility();
+      return;
+    }
+    if (!pv.since) pv.since = ts;
+    if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
+    if (pv.hold < 0 && !prevReduceMotion() && ts - pv.since >= 2800) {   // PE-018：reduce 暂停自动轮播（手动点选仍可固定/切换）
+      pv.since = ts;
+      pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
+      pv.lastPaint = 0;
+      prevCaption();
+      prevMeasure(pv, true);
+    }
+    var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
+    if (!throttle) {
+      var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
+      prevPaintFrame(pv, dt, ts);
+      pv.lastPaint = ts;
     }
     if (typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
+  }
+  /* 页隐藏解除拉起（P1 预览停车配套）：只在登记过且当前可见时续一帧。 */
+  function prevArmVisibility() {
+    if (st.prevVisArm || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    st.prevVisArm = true;
+    document.addEventListener("visibilitychange", prevVisResume);
+  }
+  function prevDisarmVisibility() {
+    if (st.prevVisArm && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", prevVisResume);
+    }
+    st.prevVisArm = false;
+  }
+  function prevVisResume() {
+    if (typeof document !== "undefined" && document.hidden === true) return;
+    prevDisarmVisibility();
+    var pv = st.prev;
+    if (!pv || st.disposed || !st.root || st.root.parentNode == null) return;
+    try { if (pv.canvas.offsetParent == null) return; } catch (e) { }
+    if (pv.raf === 0 && typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
   }
   function prevStart() {
     prevStop();
@@ -32491,7 +32842,8 @@ var zuPetCompanion = (function () {
   var zuMascotEnvFxHost = null;        // 当前挂载宿主舞台（free↔composer 切换时换宿主重建）
   var zuMascotEnvFxRetryAt = 0;        // 挂载失败（layer-busy 等）的 1s 重试节流
   var zuMascotEnvFxWx = null;          // F-P1-1：最近一次 weather-get 快照（env-fx 的 view 喂入源；D4 snapshot 形状）
-  var zuMascotEnvFxWxCity = null;      // 快照对应城市（换城/撤权即弃，防旧城天气入画）
+  var zuMascotEnvFxWxCity = null;      // 快照对应城市对象/名（换城/撤权即弃，防旧城天气入画）
+  var zuMascotEnvFxWxPlaceKey = null;  // PE-011：快照对应地点身份键（placeId 优先，字符串城市兜底；同名换点即弃）
   var zuMascotEnvFxWxAttemptAt = 0;    // 上次 weather-get 发起时刻（到期前 60s 内或失败后 60s 节流）
   var zuMascotFact = { };              // petKey → { el, until }（事实气泡；每 petKey 至多一颗，拍内到期摘除）
   var ZU_MASCOT_PC4_SLP_PHASES = ["awake", "doze", "enter", "loop", "exit"];   // contracts/state-machine.json 词表镜像
@@ -34260,7 +34612,7 @@ var zuPetCompanion = (function () {
     rec.targetLeft = rec.targetRight = rec.dockLeft = rec.dockRight = null;
     rec.dockSeen = false; rec.dockN = 0;   // v705 重铺＝新演员集新自举（与 dock 重映射注释的「舞台重建」口径一致）
     rec.liftCheckAt = 0;
-    zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走环境层画布，dispose 让下一拍换宿主重建
+    if (zuMascotEnvFx && zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走本舞台的环境层画布；只清本舞台拥有的层（P1 复用 owner：不殃及挂在他舞台的层，下一拍 EnvFxSync reattach 补挂）
     rec.stage.innerHTML = "";
     // placement:"free" 时全部启用键迁往窗口级舞台，composer 舞台保持空壳（切回即恢复，§9.5）
     var list = rec.isFree ? [] : (zuMascotPlacement() === "free" ? [] : zuMascotActiveList());
@@ -35548,10 +35900,14 @@ var zuPetCompanion = (function () {
     } catch (eWv) { envWx = null; }
     var scope = envWx && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
     var feedable = !!(scope !== "off" && envWx && envWx.consent === true && envWx.city);
+    /* PE-011 地点身份键：placeId（对象城市）或城市名（字符串兜底，测试桩/旧视图形状）。 */
+    var placeKey = typeof envWx === "object" && envWx && envWx.city && typeof envWx.city === "object"
+      ? String(envWx.city.placeId || "") : String(envWx && envWx.city ? envWx.city : "");
     var n = Date.now();
-    if (!feedable || envWx.city !== zuMascotEnvFxWxCity) {
-      zuMascotEnvFxWx = null;            // 撤权/清城/换城：缓存即弃（重新可喂时按节流窗重取）
+    if (!feedable || envWx.city !== zuMascotEnvFxWxCity || placeKey !== zuMascotEnvFxWxPlaceKey) {
+      zuMascotEnvFxWx = null;            // 撤权/清城/换城/换点（含同名不同 placeId）：缓存即弃（重新可喂时按节流窗重取）
       zuMascotEnvFxWxCity = null;
+      zuMascotEnvFxWxPlaceKey = null;
     }
     if (feedable && typeof zuPetClient !== "undefined" && zuPetClient &&
         typeof zuPetClient.pc4WeatherGet === "function" &&
@@ -35561,7 +35917,23 @@ var zuPetCompanion = (function () {
       try {
         zuPetClient.pc4WeatherGet({ consent: true, city: envWx.city }, function (r) {
           var s = r && r.ok === true && r.snapshot && typeof r.snapshot === "object" ? r.snapshot : null;
-          if (s) { zuMascotEnvFxWx = s; zuMascotEnvFxWxCity = envWx.city; }   // 失败保留旧值到自然过期，60s 后由下一拍重试
+          if (!s) return;
+          /* PE-011 迟到回包守卫：回执落地时重读当前配置——发起时的地点已不是当前地点
+           * （换城/同名换点/撤权/清城后到达）一律弃，不喂不缓存；回执纪元与快照纪元不一致也弃。 */
+          var cur = null;
+          try {
+            var curV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
+            cur = curV && curV.environment && curV.environment.weather ? curV.environment.weather.city : null;
+          } catch (eCur) { cur = null; }
+          var reqPid = envWx.city && typeof envWx.city === "object" ? String(envWx.city.placeId || "") : String(envWx.city || "");
+          var curPid = cur && typeof cur === "object" ? String(cur.placeId || "") : String(cur || "");
+          if (curPid !== reqPid) return;
+          var repEpoch = r && typeof r.placeEpoch === "number" ? r.placeEpoch : null;
+          var snapEpoch = typeof s.placeEpoch === "number" ? s.placeEpoch : null;
+          if (repEpoch !== null && snapEpoch !== null && repEpoch !== snapEpoch) return;
+          zuMascotEnvFxWx = s;
+          zuMascotEnvFxWxCity = envWx.city;
+          zuMascotEnvFxWxPlaceKey = placeKey;
         });
       } catch (eWg) { }
     }
@@ -35571,10 +35943,47 @@ var zuPetCompanion = (function () {
     return { view: feedable && fresh ? zuMascotEnvFxWx : null, scope: scope };
   }
 
+  /* PE-014：自由停放舞台的环境区域——按演员锚点（actor.x/y/w/boxH 缓存，零布局读）计算有限
+   * 区域（参考 216×112 CSS px：中心 ±108、地面线上 104/下 4）。多演员取并集（单层单画布）；
+   * 无有效演员几何回 null（env 层停车，不撑全窗）。 */
+  function zuMascotEnvFxRegion(rec) {
+    if (!rec || !rec.actors || !rec.actors.length) return null;
+    var RW = 216, RH = 112;
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
+    for (var i = 0; i < rec.actors.length; i++) {
+      var a = rec.actors[i];
+      if (!a || typeof a.x !== "number" || !isFinite(a.x) || typeof a.y !== "number" || !isFinite(a.y)) return null;
+      var w = (typeof a.w === "number" && a.w > 0 && isFinite(a.w)) ? a.w : 48;
+      var h = (typeof a.boxH === "number" && a.boxH > 0 && isFinite(a.boxH)) ? a.boxH : 56;
+      var cx = a.x + w / 2, gy = a.y + h;
+      var rx0 = Math.round(cx - RW / 2), rx1 = Math.round(cx + RW / 2);
+      var ry0 = Math.round(gy - RH + 8), ry1 = Math.round(gy + 8);   // 线上 104 / 线下 8 = 112
+      if (rx0 < x0) x0 = rx0;
+      if (ry0 < y0) y0 = ry0;
+      if (rx1 > x1) x1 = rx1;
+      if (ry1 > y1) y1 = ry1;
+      n++;
+    }
+    if (!n) return null;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
   function zuMascotEnvFxSync(rec, reduced, hiddenStage) {
     if (typeof pc4CreateEnvFx !== "function") return;   // env-fx 分片缺席：空转守卫（不回退本地自绘）
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return;
-    if (zuMascotEnvFx && zuMascotEnvFxHost !== rec.stage) zuMascotEnvFxDispose();   // free↔composer 换宿主：让出槽位重建
+    if (zuMascotEnvFx && zuMascotEnvFxHost !== rec.stage) {
+      /* P1 复用 owner：多 stage 换宿主走 reattach（canvas 迁挂+observer 重挂），不再 dispose+重建
+       * 每拍乒乓；迁挂失败（旧环境/异常宿主）才回退既有 dispose+1s 节流重建链。 */
+      var rrs = null;
+      try { rrs = zuMascotEnvFx.reattach ? zuMascotEnvFx.reattach(rec.stage) : null; } catch (eR) { rrs = null; }
+      if (rrs && rrs.ok === true) {
+        zuMascotEnvFxHost = rec.stage;
+      } else {
+        zuMascotEnvFxDispose();
+        zuMascotEnvFxRetryAt = Date.now() + 1000;
+        return;
+      }
+    }
     if (!zuMascotEnvFx) {
       if (Date.now() < zuMascotEnvFxRetryAt) return;   // 挂载失败（如 layer-busy）：1s 节流重试
       try { zuMascotEnvFx = pc4CreateEnvFx({ hidden: function () { return zuDocHidden(); } }); } catch (eC) { zuMascotEnvFx = null; }
@@ -35585,6 +35994,25 @@ var zuPetCompanion = (function () {
       zuMascotEnvFxHost = rec.stage;
     }
     var feed = zuMascotEnvFxFeed();   // F-P1-1：view/scope 与既有四维一起喂入（资格判定归 env-fx）
+    /* PE-014/015/016：区域几何在 feed 之后按 scope 下发——
+     * local：演员锚点 216×112 有限区域（free 舞台零高恒需区域；composer 同样锚定演员）；
+     * window：composer 复位铺满舞台（安全视口的宿主验收在 P3 真机批）；free 用窗口宽横带；
+     * off：free 仍需区域（零高宿主）；composer 复位铺满（QA-P2：昼夜摆件不钉死在过期演员区域）。 */
+    try {
+      if (feed.scope === "local") {
+        if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(zuMascotEnvFxRegion(rec));
+      } else if (feed.scope === "window") {
+        if (rec.isFree) {
+          var wreg = zuMascotEnvFxRegion(rec);
+          var wsz = zuMascotWinSize();
+          if (wreg) { wreg.x = 0; wreg.w = wsz.w; if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(wreg); }
+        } else if (zuMascotEnvFx.clearRegion) zuMascotEnvFx.clearRegion();
+      } else if (rec.isFree) {
+        if (zuMascotEnvFx.setRegion) zuMascotEnvFx.setRegion(zuMascotEnvFxRegion(rec));
+      } else if (zuMascotEnvFx.clearRegion) {
+        zuMascotEnvFx.clearRegion();   // QA-P2 修复：composer off/撤权复位铺满——昼夜摆件不被钉死在过期演员区域
+      }
+    } catch (eReg) { }
     try {
       zuMascotEnvFx.update({
         view: feed.view,
@@ -54137,8 +54565,11 @@ function zuRcTopMenuKey(e) {
   /* 统计图纯计算：按身份重组同一批时间桶，保留速度和延迟的分子分母。 */
   function zuChartGroup(items, split, metric) {
     /* v642 曾加 source 拆分与 7 个扩展指标；v715 紧凑化收掉「更多指标」入口后
-     * 图表只保留 6 个快捷指标，旧偏好里的扩展指标名过不了白名单=安全回退。 */
-    if (!Array.isArray(items) || ["model", "modelAt", "provider", "agent", "source"].indexOf(split) < 0 ||
+     * 图表只保留 6 个快捷指标，旧偏好里的扩展指标名过不了白名单=安全回退。
+     * 3.2（Issue #862）：agentUa=代理归属拆分（统一范围请求 meta.ua=true 才可选），
+     * 分组键 row.ua：0=主会话行、1=子会话行、2=混合；无 ua 字段的行归 unknown
+     * （诚实未知，不冒充主）。归属不是请求筛选键，该拆分不下钻（noDrill）。 */
+    if (!Array.isArray(items) || ["model", "modelAt", "provider", "agent", "source", "agentUa"].indexOf(split) < 0 ||
         ["tokens", "cost", "calls", "speed", "ttft", "traffic"].indexOf(metric) < 0) return null;
     var groups = Object.create(null), bins = Object.create(null), all = [];
     function number(v) { return typeof v === "number" && isFinite(v) ? v : 0; }
@@ -54172,13 +54603,17 @@ function zuRcTopMenuKey(e) {
       var provider = typeof row.providerId === "string" ? row.providerId : "";
       var agent = typeof row.agent === "string" ? row.agent : "";
       var sourceKey = typeof row.sourceKey === "string" && row.sourceKey ? row.sourceKey : "unknown";
+      var uaKey = row.ua === 1 ? "sub" : row.ua === 2 ? "mixed" : row.ua === 0 ? "main" : "unknown";
       var parts = split === "modelAt" ? [model, provider] :
         split === "source" ? [sourceKey] :
+        split === "agentUa" ? [uaKey] :
         [split === "model" ? model : split === "provider" ? provider : agent];
       var colorParts = split === "modelAt" ? [modelKey, provider] : split === "model" ? [modelKey] : parts;
       var key = JSON.stringify(parts), start = row.bucketStartMs, bkey = String(start);
       if (!groups[key]) { groups[key] = blank(); groups[key].key = key; groups[key].parts = parts;
-        groups[key].colorKey = JSON.stringify(colorParts); all.push(groups[key]); }
+        groups[key].colorKey = JSON.stringify(colorParts);
+        if (split === "agentUa") groups[key].noDrill = true;
+        all.push(groups[key]); }
       if (!bins[bkey]) bins[bkey] = { startMs: start, endMs: row.bucketEndMs,
         clipped: row.bucketClipped === true, drillable: row.bucketDrillable !== false, values: Object.create(null) };
       else {
@@ -54265,6 +54700,20 @@ function zuRcTopMenuKey(e) {
     return Math.abs(x - layout.xpos(nearest)) <= reach ? bins[nearest] : null;
   }
 
+  /* 3.2（Issue #862）：代理归属拆分的显示名与专属色类（分片顶层，tooltip/工具栏共用）。
+   * split!=="agentUa" 返回 null = 走既有模型/供应商路径。 */
+  function zuChartUaGroupName(split, g, label) {
+    if (split !== "agentUa") return null;
+    var k = g && g.parts && g.parts[0];
+    return k === "main" ? label("主代理", "Main agent") : k === "sub" ? label("子代理", "Subagents")
+      : k === "mixed" ? label("主 + 子混合", "Main + sub mixed") : label("未知归属", "Unknown attribution");
+  }
+  function zuChartUaColorCls(split, g) {
+    if (split !== "agentUa") return null;
+    var k = g && g.parts && g.parts[0];
+    return k === "main" ? "zu-ua-color-main" : k === "sub" ? "zu-ua-color-child" : "zu-ua-mixed";
+  }
+
   /* 与图上可见序列一致：可加指标的第七组起合并为“其他”。 */
   function zuChartTooltip(grouped, bin, options, tr, format) {
     if (!grouped || !bin) return "";
@@ -54293,8 +54742,9 @@ function zuRcTopMenuKey(e) {
     if (bin.clipped) html += '<div class="zu-chart-meta">' + text(label("时段起点受时间范围限制", "Bucket start is limited by the time range")) + '</div>';
     top.forEach(function (g) {
       if (!bin.parts[g.key]) return;
-      var name = g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · ");
-      html += line(name, bin.values[g.key], "zu-chart-color-" + zuChartColor(split, g.colorKey));
+      var name = zuChartUaGroupName(split, g, label) !== null ? zuChartUaGroupName(split, g, label)
+        : g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · ");
+      html += line(name, bin.values[g.key], zuChartUaColorCls(split, g) || ("zu-chart-color-" + zuChartColor(split, g.colorKey)));
     });
     if (rest.length && grouped.additive) {
       var other = 0, seen = false, known = true;
@@ -54354,7 +54804,12 @@ function zuRcTopMenuKey(e) {
     function text(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
     function label(zh, en) { return typeof tr === "function" ? tr(zh, en) : zh; }
     function value(v, kind) { return v == null || !isFinite(v) ? "—" : (typeof format === "function" ? format(v, kind || metric) : String(Math.round(v * 100) / 100)); }
-    function keyName(g) { return g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · "); }
+    function keyName(g) {
+      /* 3.2（Issue #862）：代理归属拆分显示名（主/子/混合/未知），其余维度 parts 直拼 */
+      var ua = zuChartUaGroupName(split, g, label);
+      if (ua !== null) return ua;
+      return g.parts.map(function (p) { return p || label("未知", "Unknown"); }).join(" · ");
+    }
     function color(key) { return zuChartColor(split, key); }
     function choices(group, entries, current) {
       var groupLabel = group === "metric" ? label("图表指标", "Chart metric") : group === "mode" ? label("图表类型", "Chart type") : label("拆分维度", "Split by");
@@ -54375,7 +54830,8 @@ function zuRcTopMenuKey(e) {
       ["traffic", "流量", "Traffic", !options.trafficAvailable]], metric) +
       choices("split", [["model", "模型", "Model"], ["modelAt", "模型·供应商", "Model · provider"],
         ["provider", "供应商", "Provider"], ["agent", "Agent", "Agent", !options.agentAvailable],
-        ["source", "请求来源", "Source", !options.sourceAvailable]], split) +
+        ["source", "请求来源", "Source", !options.sourceAvailable],
+        ["agentUa", "代理归属", "Agent attribution", !options.agentUaAvailable]], split) +
       '<span class="zu-chart-spring"></span>' +
       choices("mode", [["bars", "柱状", "Bars"], ["line", "折线", "Line"]], mode);
     /* v716 State D：查询成功但无分组 → 统一中性空态终态（图标+文案，无虚构零值、
@@ -54398,7 +54854,7 @@ function zuRcTopMenuKey(e) {
         selChips += '<span class="zu-chart-sel-chip">' + text(keyName(pickedGroup)) +
           '<button type="button" data-zu-chart-unpick="group" aria-label="' + text(label("清除分组选择", "Clear group selection")) + '">×</button></span>';
       }
-      var drillablePick = (!pickedGroup || zuChartPartsFilterable(pickedGroup.parts)) &&
+      var drillablePick = (!pickedGroup || (pickedGroup.noDrill !== true && zuChartPartsFilterable(pickedGroup.parts))) &&
         (picked.bucketStartMs == null || zuChartBucketDrillable({ startMs: picked.bucketStartMs, endMs: picked.bucketEndMs }));
       selChips += '<button type="button" data-zu-chart-drill' + (drillablePick && options.rankDrillable !== false ? '' : ' disabled') + '>' + text(label("查看请求", "View requests")) + '</button>' +
         '<button type="button" data-zu-chart-unpick="all">' + text(label("清除选择", "Clear")) + '</button></div>';
@@ -54423,12 +54879,13 @@ function zuRcTopMenuKey(e) {
           : text(tpsTxt + ' t/s');
       }
       if (costAvailable && metric !== "cost" && g.costKnown) more += ' · ' + (typeof format === "function" ? format(g.cost, "cost") : g.cost);
-      var canFilter = options.rankDrillable !== false && zuChartPartsFilterable(g.parts);
+      var canFilter = options.rankDrillable !== false && g.noDrill !== true && zuChartPartsFilterable(g.parts);
       var primary = value(g.value) + (metric === "speed" && g.value != null ? " t/s" : "");
+      var rankCls = zuChartUaColorCls(split, g) || ("zu-chart-color-" + color(g.colorKey));
       return '<button type="button" class="zu-chart-rank" data-zu-chart-pick="' + text(g.key) + '" title="' + text(name) + '"' + (canFilter ? '' : ' disabled') +
         (pickedGroup && pickedGroup.key === g.key ? ' aria-pressed="true"' : ' aria-pressed="false"') + '>' +
-        '<span class="zu-chart-rank-head"><i class="zu-chart-swatch zu-chart-color-' + color(g.colorKey) + '"></i><b>' + text(name) + '</b><strong>' + text(primary) + '</strong></span>' +
-        '<span class="zu-chart-track"><i class="zu-chart-color-' + color(g.colorKey) + '" style="width:' + (g.bar == null ? 0 : Math.round(g.bar * 1000) / 10) + '%"></i></span>' +
+        '<span class="zu-chart-rank-head"><i class="zu-chart-swatch ' + rankCls + '"></i><b>' + text(name) + '</b><strong>' + text(primary) + '</strong></span>' +
+        '<span class="zu-chart-track"><i class="' + rankCls + '" style="width:' + (g.bar == null ? 0 : Math.round(g.bar * 1000) / 10) + '%"></i></span>' +
         '<span class="zu-chart-meta">' + text(more) + (tpsHtml ? text(' · ') + tpsHtml : "") + text(share) + '</span></button>';
     }).join("");
     /* v717：气泡定位层与 Canvas 滚动层分离——plot 保留 overflow-x:auto（窄屏滚动），
@@ -54553,6 +55010,19 @@ function zuRcTopMenuKey(e) {
     }
     var textToken = tokenColors["c-tooltip-tag-text"] || {};
     var otherColor = style && textToken.host && style.getPropertyValue(textToken.host).trim() || textToken.fallback || "gray";
+    /* 3.2（Issue #862）：代理归属拆分的画布系列色——主/子用归属专属色（归属不是
+     * 模型身份，不得从模型色反推）；混合/未知用中性次级色。 */
+    var uaSplit = options.split === "agentUa";
+    var uaLight = false;
+    try { uaLight = !!(canvas.closest && canvas.closest(".zu-light")); } catch (_) { }
+    function uaSeriesColor(j) {
+      if (!uaSplit || j >= top.length) return null;
+      var k = top[j].parts && top[j].parts[0];
+      var ag = typeof ZU_TOKENS !== "undefined" && ZU_TOKENS && ZU_TOKENS.agent || {};
+      var pick = k === "sub" ? ag.child : k === "main" ? ag.main : null;
+      if (!pick) return null;
+      return (uaLight ? pick.light : pick.dark) || null;
+    }
     /* v640.1（review F-R2-01）：此处残留的旧 `var w=canvas.width` 重复声明会以物理像素
      * 胜出（dpr>1 时布局双倍缩放、右半柱裁切、命中错位）——w/h 只用 setup 的 CSS 尺寸 */
     var data = bins.map(function (b) {
@@ -54635,7 +55105,7 @@ function zuRcTopMenuKey(e) {
           var width = grouped.additive ? barWidth : barWidth / values.length * .8;
           y = grouped.additive ? y - ht : h - ht;
           ctx.globalAlpha = options.highlight && (j >= top.length || top[j].key !== options.highlight) ? .2 : 1;
-          ctx.fillStyle = j < top.length ? colors[zuChartColor(options.split || "model", top[j].colorKey)] : otherColor;
+          ctx.fillStyle = j < top.length ? (uaSeriesColor(j) || colors[zuChartColor(options.split || "model", top[j].colorKey)]) : otherColor;
           ctx.fillRect(x, y, width, ht);
         });
       });
@@ -54649,7 +55119,7 @@ function zuRcTopMenuKey(e) {
           if (!drawing) { ctx.moveTo(x, y); drawing = true; } else ctx.lineTo(x, y);
         });
         ctx.globalAlpha = options.highlight && (j >= top.length || top[j].key !== options.highlight) ? .2 : 1;
-        ctx.strokeStyle = j < top.length ? colors[zuChartColor(options.split || "model", top[j].colorKey)] : otherColor;
+        ctx.strokeStyle = j < top.length ? (uaSeriesColor(j) || colors[zuChartColor(options.split || "model", top[j].colorKey)]) : otherColor;
         ctx.stroke();
         if (typeof ctx.arc === "function" && typeof ctx.fill === "function") {
           ctx.fillStyle = ctx.strokeStyle;
@@ -54786,7 +55256,7 @@ function zuRcTopMenuKey(e) {
     if (sort) filtersOut.sort = sort;
     if (ZU_UD_LIMITS.indexOf(limit) < 0) return null;
     if (cursor != null && (typeof cursor !== "string" || cursor.length > 256)) return null;
-    return {
+    var out = {
       v: 1,
       action: "usage-detail-" + view,
       requestId: "zusage-" + gen + "-" + seq,
@@ -54796,6 +55266,11 @@ function zuRcTopMenuKey(e) {
       limit: limit,
       cursor: cursor == null ? null : cursor
     };
+    /* 3.2（Issue #862）：session/turn 范围请求带统一口径标记（内部能力标记，不是
+     * 用户开关）。旧 CJS 白名单先丢弃 → 旧 Python 收不到=legacy 范围；旧 Python +
+     * 新 CJS 组合会收到 bad_request（过渡期重试提示），不静默混口径。 */
+    if (scopeNorm.kind === "session" || scopeNorm.kind === "turn") out.ua = true;
+    return out;
   }
   /* 回包信封校验（usage-detail-query.md §6/§7 + 修订 v2）：结构不符一律 {ok:false, reason:"bad_output"}；
    * requestId 绑定 seq；gen 在场时升级为 "zusage-<gen>-<seq>" 全等匹配（A09-F5：热重载换代后旧代际
@@ -55458,6 +55933,7 @@ function zuRcTopMenuKey(e) {
     ".zu-ud-hbtn:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fff));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
     ".zu-ud-srow{display:flex;align-items:center;gap:8px;padding:8px 16px 0;flex:none;flex-wrap:wrap;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad))}" +
     ".zu-ud-src{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));white-space:nowrap}" +
+    ".zu-ud-src.zu-ud-ua-legacy{color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-color:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d3a84c)) 55%,transparent)}" +
     ".zu-ud-tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));flex:none;flex-wrap:wrap}" +
     ".zu-ud-tab{appearance:none;border:none;background:none;padding:8px 10px 7px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));font-size:calc(var(--ui-font-size,14px) - 1px);font-family:inherit;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}" +
     ".zu-ud-tab:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
@@ -55561,6 +56037,10 @@ function zuRcTopMenuKey(e) {
   }
 
   /* ---------- 渲染 ---------- */
+    function zuUdUaCapableView(view) {
+      /* v738：统一范围只覆盖这些页签；sessions/projects/turns/trend 是设计 legacy（非部署未完成） */
+      return { overview: 1, requests: 1, models: 1, cost: 1, chart: 1, percentiles: 1 }[String(view || "")] === 1;
+    }
   function zuUdRender() {
     var doc = zuUdDoc();
     if (!doc || !zuUdCard) return;
@@ -55607,6 +56087,26 @@ function zuRcTopMenuKey(e) {
     /* scope 行：数据源「本机」/ 范围描述 */
     var srow = zuUdEl("div", "zu-ud-srow");
     srow.appendChild(zuUdEl("span", "zu-ud-src", zuUdScopeDesc()));
+    /* 3.2（Issue #862）：统一口径注记——session/turn 范围按当前页签 meta.ua 如实标注
+     * 「主 + 已确认子代理」或「仅主（统一统计未生效）」；legacy 回包无 ua 键=后者，
+     * 不把 combined 卡与 main-only 明细混展。 */
+    (function () {
+      var kind = String(zuUdKind || "");
+      if (kind !== "session" && kind !== "turn") return;
+      var t = zuUdTabState(zuUdTab);
+      if (!t || t.st === "loading" || !t.meta) return;
+      var uaOn = t.meta.ua === true;
+      /* v738：sessions/projects/turns/trend 等页签是设计上的 legacy（统一范围只覆盖
+       * overview/requests/models/cost/chart/percentiles），不是部署未完成——不给重启误导 */
+      var uaCapable = zuUdUaCapableView(t.view);
+      var cov = (uaOn && kind === "turn" && typeof t.meta.coverage === "number" && isFinite(t.meta.coverage) && t.meta.coverage < 1)
+        ? zuUdL("（已确认覆盖 " + Math.round(t.meta.coverage * 100) + "%）", " (confirmed coverage " + Math.round(t.meta.coverage * 100) + "%)") : "";
+      srow.appendChild(zuUdEl("span", "zu-ud-src" + (uaOn ? "" : " zu-ud-ua-legacy"),
+        uaOn ? zuUdL("范围：主代理 + 已确认子代理" + cov, "Scope: main agent + confirmed subagents" + cov)
+          : (uaCapable
+            ? zuUdL("范围：仅主代理（统一统计未生效，完全重启后重试）", "Scope: main agent only (unified stats pending full restart)")
+            : zuUdL("范围：仅主代理", "Scope: main agent only"))));
+    })();
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
 
@@ -56654,6 +57154,14 @@ function zuRcTopMenuKey(e) {
       asOfMs: t.asOfMs != null ? t.asOfMs : undefined,
       costEstimate: cost,
       warnings: Array.isArray(t.warnings) ? t.warnings.slice() : [],
+      /* 3.2（Issue #862）：导出元信息标明归属口径（统一范围 vs 仅主），不冒充全量 */
+      attribution: (t.meta && t.meta.ua === true)
+        ? { scope: "main+confirmed-subagents", coverage: typeof t.meta.coverage === "number" ? t.meta.coverage : undefined }
+        : ((zuUdKind === "session" || zuUdKind === "turn")
+          ? (zuUdUaCapableView(t.view)
+            ? { scope: "main-only", reason: "unified-pending-restart" }
+            : { scope: "main-only" })
+          : undefined),
       pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */
       note: zuUdL("仅含当前已加载行；费用为当前牌价估算，非账单。", "Only currently loaded rows; costs are current-price estimates, not bills.")
     };
@@ -57276,6 +57784,13 @@ function zuRcTopMenuKey(e) {
       if (p.priceVersion != null) doc.pricing.priceVersion = p.priceVersion;
     }
     doc.warnings = Array.isArray(m.warnings) ? m.warnings : [];
+    /* v738：归属口径透传（原先序列化丢弃 meta.attribution，导出归属从未落地） */
+    if (m.attribution && typeof m.attribution === "object" && !Array.isArray(m.attribution)) {
+      doc.attribution = {};
+      if (typeof m.attribution.scope === "string") doc.attribution.scope = m.attribution.scope;
+      if (typeof m.attribution.coverage === "number" && isFinite(m.attribution.coverage)) doc.attribution.coverage = m.attribution.coverage;
+      if (typeof m.attribution.reason === "string") doc.attribution.reason = m.attribution.reason;
+    }
     doc.rows = outRows;
     var text = "";
     try { text = JSON.stringify(doc, null, 2); } catch (eJ) { text = ""; }
@@ -57905,7 +58420,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v744";   // v728 old → v744 new（携带近期会话上下文开启即授权全部增强路由）
+    var VERSION = "v745";   // v744 old → v745 new（UA3.2 v732~v738 全链并入；环境 v744 已入档）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -57998,6 +58513,8 @@ function zuRcTopMenuKey(e) {
       ".zusage-root.zu-tight .zu-main>.it{font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)));padding-left:4px;padding-right:4px;gap:3px}" +
       ".zusage-root.zu-tight .zu-main>.it>.ico{width:1em;height:1em}" +
       ".zusage-root.zu-narrow .it>.zu-secondary{position:absolute;left:0;visibility:hidden;pointer-events:none}" +
+      /* Issue 862：主/子归属徽标（3.2）。低强调小胶囊；incl 用归属子色，
+       * partial/main 用既有警示色；窄宽由 .zu-narrow 次级槽隐藏规则整体收起 */
       ".zu-main>.it[data-zu-folded='1'],.zu-main>.sep[data-zu-folded='1']{display:none!important}" +
       ".zu-more{display:none;align-items:center;gap:3px;flex:0 0 auto;justify-content:center;height:26px;min-width:30px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font:inherit;cursor:pointer}" +
       ".zu-more[data-zu-visible='1']{display:inline-flex}.zu-more:hover,.zu-more[aria-expanded='true']{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
@@ -59524,6 +60041,12 @@ function zuRcTopMenuKey(e) {
       ".zu-sp-meta{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-top:10px;padding-top:10px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
       ".zu-sp-meta b{font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-variant-numeric:tabular-nums;font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e6e9ef))}" +
       ".zu-spf{flex:0 0 auto;display:flex;align-items:center;gap:8px;min-height:34px;padding:8px 14px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a8aaae));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      /* Issue 862（3.2）：footer 状态文案 + 「查看会话累计」入口（归属子色，浅色深化） */
+      ".zu-spf .zu-spf-t{flex:1 1 auto;min-width:0}" +
+      ".zu-spf .zu-ua-sessopen{flex:0 0 auto;appearance:none;border:0;background:none;padding:2px 0;margin-left:4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ua-child-d,#a99bf0);cursor:pointer;white-space:nowrap}" +
+      ".zu-spf .zu-ua-sessopen:hover{text-decoration:underline}" +
+      ".zu-spf .zu-ua-sessopen:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:2px;border-radius:3px}" +
+      ".zu-sub-pop.zu-light .zu-ua-sessopen{color:var(--zu-ua-child-l,#7864c4)}" +
       "@media (max-width:700px){.zu-spb{flex-direction:column}.zu-spnav{flex:0 0 auto;max-height:150px;border-right:0;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}.zu-spnav-list{overflow-y:auto}.zu-spbody{flex:1 1 auto}}" +
       /* 自绘 tooltip（v31）：向上弹出（原生 title 方向不可控且会被窗口下缘遮挡），
        * 支持多 tab；white-space:pre-line 保留数据里的 \n 换行。
@@ -62233,7 +62756,7 @@ function zuRcTopMenuKey(e) {
     /* v715 紧凑化：图表只留 6 个快捷指标——「更多指标」下拉与 7 个扩展指标入口退役；
      * 旧偏好里存下的扩展指标名过不了白名单，statChartMount/加载路径按默认回退 Token。 */
     var STAT_ANA_METRICS = ["tokens", "cost", "calls", "speed", "ttft", "traffic"];
-    var STAT_ANA_SPLITS = ["model", "modelAt", "provider", "agent", "source"];
+    var STAT_ANA_SPLITS = ["model", "modelAt", "provider", "agent", "source", "agentUa"];
     var STAT_ANA_MODES = ["bars", "line"];
     function statAnaNormalizeView(anaKind, raw) {
       if (raw === "trend") return "trend";
@@ -62469,6 +62992,9 @@ function zuRcTopMenuKey(e) {
       opts.trafficAvailable = !!(frame.meta && frame.meta.trafficAvailable);
       /* v642：来源拆分可用性按行字段探测（旧主桥/旧 Python 帧无 sourceKey → 不可用） */
       opts.sourceAvailable = Array.isArray(frame.items) && frame.items.length > 0 && frame.items[0].sourceKey !== undefined;
+      /* 3.2（Issue #862）：代理归属拆分仅在统一范围回包（meta.ua=true）且分组带 ua 字段时可选 */
+      opts.agentUaAvailable = !!(frame.meta && frame.meta.ua === true) &&
+        Array.isArray(frame.items) && frame.items.length > 0 && frame.items[0].ua !== undefined;
       opts.bucket = frame.meta && frame.meta.bucket;
       var firstMs = frame.coverage && frame.coverage.firstMs;
       opts.rankDrillable = typeof firstMs === "number" && isFinite(firstMs) && firstMs >= 1 &&
@@ -62477,6 +63003,7 @@ function zuRcTopMenuKey(e) {
       if (!opts.cost && opts.metric === "cost") opts.metric = "tokens";
       if (!opts.agentAvailable && opts.split === "agent") opts.split = "model";
       if (!opts.sourceAvailable && opts.split === "source") opts.split = "model";
+      if (!opts.agentUaAvailable && opts.split === "agentUa") opts.split = "model";   /* 3.2：统一口径回包缺席=legacy，归属拆分诚实回退 */
       opts.formatAxis = function (v, metric) {
         if (metric === "cost") return fmtMoney(v);
         if (metric === "speed") return v.toFixed(1);
@@ -62639,7 +63166,7 @@ function zuRcTopMenuKey(e) {
       var key = JSON.stringify(scope);
       var scopeDay = statChartScopeDay(scope.kind);
       if (statChartState && statChartState.key === key && statChartState.scopeDay === scopeDay) {
-        if (statChartState.requestStamp !== statChartFingerprint(scope.kind)) statChartSchedule(statChartState, false);
+        if (statChartState.requestStamp !== statChartFingerprint(scope.kind) || statChartState.dirty || statChartState.suppressedRefresh) statChartSchedule(statChartState, false);
         if (!host.__zuChartRendered && statChartState.pendingData && !statChartState.dirty) {
           statChartState.data = statChartState.pendingData; statChartState.pendingData = null; statChartState.stale = false;
         }
@@ -62667,10 +63194,19 @@ function zuRcTopMenuKey(e) {
       host.__zuChartRendered = false;
       statChartStart(record);
     }
-    function statChartSchedule(record, force) {
+    function statChartTipHoverHold() {
+      /* v737：指针正悬停在浮层上（真实 DOM :hover；测试桩无 matches 时不成立=旧行为） */
+      return !!(tip && tip.style.display === "block" && typeof tip.matches === "function" && tip.matches(":hover"));
+    }
+    function statChartSchedule(record, force, manual) {
       if (statChartState !== record) return;
+      /* v737（用户实拍：停留浮层时趋势分析一直自动刷新太耗性能）：指针悬停在浮层
+       * 上期间，指纹变化不再自动重查——首开（statChartMount→statChartStart）、手动
+       * 「刷新」（manual=true）与重开浮层照常取新数；悬停时图表保持取数时刻的数据。 */
+      if (!manual && statChartTipHoverHold()) return;
       var changed = record.requestStamp !== statChartFingerprint(record.scope.kind);
-      if (!changed && !force && !record.dirty) return;
+      if (!changed && !force && !record.dirty && !record.suppressedRefresh) return;
+      record.suppressedRefresh = false;
       var wasDirty = record.dirty;
       if (changed) {
         record.stale = !!record.data;
@@ -62680,13 +63216,22 @@ function zuRcTopMenuKey(e) {
       }
       if (record.requestId || record.waiting) { if (!wasDirty) statChartRender(); return; }
       if (force) record.dirty = true;
-      if (record.refreshTimer) return;
+      if (record.refreshTimer && !manual) return;
+      if (manual && record.refreshTimer) { clearTimeout(record.refreshTimer); record.refreshTimer = 0; }   // v738：手动刷新不被旧计时器吞掉
+      record.manualRefresh = !!manual;
       var delay = Math.max(0, 5000 - (Date.now() - record.lastStarted));
       if (delay && typeof setTimeout === "function") {
         record.refreshTimer = setTimeout(function () {
           record.refreshTimer = 0;
+          var manualFire = record.manualRefresh;
+          record.manualRefresh = false;
           if (statChartState !== record || !tip || tip.style.display !== "block" ||
               (typeof tip.isConnected === "boolean" && !tip.isConnected)) return;
+          if (!manualFire && statChartTipHoverHold()) {
+            // v737/v738：悬停期自动补查不发射；清脏态以免「正在更新」假状态；
+            // suppressedRefresh 记账——同指纹的强制补查离悬后也能恢复（复审 R2-UI-MAJOR）
+            record.dirty = false; record.stale = false; record.suppressedRefresh = true; statChartRender(); return;
+          }
           if (statDetailRemoteNow() || !statChartScopeMatches(record)) { statChartMount(); return; }
           statChartStart(record);
         }, delay);
@@ -62721,7 +63266,9 @@ function zuRcTopMenuKey(e) {
       var flight = { record: record, requestId: "", timer: 0 };
       statChartFlight = flight;
       try {
-        flight.requestId = pluginRequest("usage-detail-chart", { view: "chart", scope: scope, filters: {}, limit: 50, cursor: null }, function (result) {
+        var chartReq = { view: "chart", scope: scope, filters: {}, limit: 50, cursor: null };
+        if (scope.kind === "session" || scope.kind === "turn") chartReq.ua = true;   // v738：统一范围标记此前漏带，趋势与「代理归属」在生产不可达（UI 审查 BLOCKER）
+        flight.requestId = pluginRequest("usage-detail-chart", chartReq, function (result) {
           if (!statChartRelease(flight)) return;
           if (gen !== statChartGeneration || statChartState !== record || seq !== record.sequence) { statChartWake(); return; }
           if ((typeof stale === "function" && stale()) || !tip || tip.style.display !== "block" ||
@@ -62800,6 +63347,7 @@ function zuRcTopMenuKey(e) {
           parts = g2 && g2.parts;
         }
         if (!parts || !zuChartPartsFilterable(parts)) return;
+        if (opts.split === "agentUa") return;   /* 3.2：归属不是请求筛选键，不下钻（桶下钻不受影响） */
         if (opts.split === "model" || opts.split === "modelAt") filter.model = parts[0];
         if (opts.split === "provider") filter.provider = parts[0];
         if (opts.split === "modelAt") filter.provider = parts[1];
@@ -62835,7 +63383,7 @@ function zuRcTopMenuKey(e) {
         if (e.type === "pointerdown") { lastChartButton = refresh; lastChartDownAt = Date.now(); }
         else if (lastChartButton === refresh && Date.now() - lastChartDownAt < 1000) { lastChartButton = null; return; }
         statChartState.error = "";
-        statChartSchedule(statChartState, true);
+        statChartSchedule(statChartState, true, true);
         return;
       }
       if (!statChartState.data) return;
@@ -63054,6 +63602,28 @@ function zuRcTopMenuKey(e) {
     function statInspectorActivate(e) {
       /* v711：范围说明弹层（.zu-scope-btn）并入本委托，零新增监听；命中即消费 */
       if (statScopeActivate(e)) return true;
+      /* 3.2：拆分弹层内「查看子代理面板」——v659 同款模板：动作在 pointerdown 执行，
+       * click 只吞「同身份 <1s」重放（审查 R2-MAJOR-1：真实鼠标 click 前必有自家
+       * pointerdown，只记账不执行=死按钮）。键盘 Enter/Space 走原生 click（无
+       * pointerdown 前置）直通执行分支。 */
+      var uaSubBtn = e.target && e.target.closest && e.target.closest("[data-zu-ua-subopen]");
+      if (uaSubBtn) {
+        if (e.type === "pointerdown" && e.button) return true;
+        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        if (e.type === "pointerdown") {
+          statUaSubOpenActivate();
+          lastInspectorId = "ua-subopen";
+          lastInspectorDownAt = Date.now();
+          return true;
+        }
+        if (!e.__zuSyntheticClick && lastInspectorId === "ua-subopen" && Date.now() - lastInspectorDownAt < 1000) {
+          lastInspectorId = "";
+          return true;
+        }
+        lastInspectorId = "";
+        return statUaSubOpenActivate();
+      }
       var el = e.target && e.target.closest && e.target.closest("[data-zu-ana-view]");
       if (!el) return false;
       if (e.type === "pointerdown" && e.button) return true;
@@ -63124,16 +63694,28 @@ function zuRcTopMenuKey(e) {
     /* v711 范围说明可访问弹层（独立于放大镜详情入口，原地切换不重建整卡、零查询；
      * Escape 经 statScopeEsc 先收子弹层不关闭整张统计卡）。 */
     var statScopeOpenKind = "", lastScopeToggleId = "";
+    /* 3.2（Issue #862）：主子拆分弹层（data-zu-ua-toggle，值带 ua: 命名空间）并入
+     * 同一套提交/Esc/焦点机制——零新增监听、Esc 先收子弹层不关整卡、键盘可达。
+     * 兼容纪律：极小 DOM 桩与旧 Chromium 都按逐属性双查询（不用逗号选择器列表）。 */
+    function statScopeQSA(name) {
+      var a = tip.querySelectorAll("[data-zu-scope-" + name + "]");
+      var b = tip.querySelectorAll("[data-zu-ua-" + name + "]");
+      var out = [];
+      for (var i = 0; i < a.length; i++) out.push(a[i]);
+      for (var j = 0; j < b.length; j++) out.push(b[j]);
+      return out;
+    }
     function statScopeCommit(btn, restoreFocus) {
       if (!btn || typeof tip === "undefined" || !tip) return false;
-      var kind = btn.getAttribute("data-zu-scope-toggle") || "";
+      var kind = btn.getAttribute("data-zu-scope-toggle") || btn.getAttribute("data-zu-ua-toggle") || "";
       if (!kind) return false;
-      var pop = tip.querySelector ? tip.querySelector('[data-zu-scope-pop="' + kind + '"]') : null;
+      var pop = tip.querySelector ? (tip.querySelector('[data-zu-scope-pop="' + kind + '"]') || tip.querySelector('[data-zu-ua-pop="' + kind + '"]')) : null;
       if (!pop) return false;
       var willOpen = !!pop.hidden;
-      var allPops = tip.querySelectorAll ? tip.querySelectorAll("[data-zu-scope-pop]") : [];
-      for (var i = 0; i < allPops.length; i++) allPops[i].hidden = true;
-      var allBtns = tip.querySelectorAll ? tip.querySelectorAll("[data-zu-scope-toggle]") : [];
+      var allPops = statScopeQSA("pop");
+      var i;
+      for (i = 0; i < allPops.length; i++) allPops[i].hidden = true;
+      var allBtns = statScopeQSA("toggle");
       for (var j = 0; j < allBtns.length; j++) {
         if (allBtns[j].setAttribute) allBtns[j].setAttribute("aria-expanded", "false");
       }
@@ -63147,13 +63729,18 @@ function zuRcTopMenuKey(e) {
       if (restoreFocus && btn.focus) btn.focus();
       return true;
     }
+    function statScopeToggleOf(e) {
+      var t = e.target;
+      if (!t || !t.closest) return null;
+      return t.closest("[data-zu-scope-toggle]") || t.closest("[data-zu-ua-toggle]") || null;
+    }
     function statScopeActivate(e) {
-      var btn = e.target && e.target.closest && e.target.closest("[data-zu-scope-toggle]");
+      var btn = statScopeToggleOf(e);
       if (!btn) return false;
       if (e.type === "pointerdown" && e.button) return true;
       e.stopPropagation();
       if (e.preventDefault) e.preventDefault();
-      var id = btn.getAttribute("data-zu-scope-toggle") || "";
+      var id = btn.getAttribute("data-zu-scope-toggle") || btn.getAttribute("data-zu-ua-toggle") || "";
       if (e.type === "pointerdown") {
         statScopeCommit(btn, false);
         lastScopeToggleId = id;
@@ -63169,7 +63756,7 @@ function zuRcTopMenuKey(e) {
     }
     function statScopeKeydown(e) {
       if (e.key !== "Enter" && e.key !== " ") return false;
-      var btn = e.target && e.target.closest && e.target.closest("[data-zu-scope-toggle]");
+      var btn = statScopeToggleOf(e);
       if (!btn) return false;
       e.preventDefault();
       e.stopPropagation();
@@ -63179,19 +63766,20 @@ function zuRcTopMenuKey(e) {
     }
     function statScopeEsc(noFocus) {
       if (typeof tip === "undefined" || !tip || !tip.querySelectorAll) { statScopeOpenKind = ""; return false; }
-      var pops = tip.querySelectorAll("[data-zu-scope-pop]");
+      var pops = statScopeQSA("pop");
       var closed = "";
-      for (var i = 0; i < pops.length; i++) {
+      var i;
+      for (i = 0; i < pops.length; i++) {
         if (!pops[i].hidden) {
-          closed = pops[i].getAttribute("data-zu-scope-pop") || "1";
+          closed = pops[i].getAttribute("data-zu-scope-pop") || pops[i].getAttribute("data-zu-ua-pop") || "1";
           pops[i].hidden = true;
         }
       }
-      var btns = tip.querySelectorAll("[data-zu-scope-toggle]");
+      var btns = statScopeQSA("toggle");
       var backBtn = null;
       for (var j = 0; j < btns.length; j++) {
         if (btns[j].setAttribute) btns[j].setAttribute("aria-expanded", "false");
-        if (!backBtn && (!closed || btns[j].getAttribute("data-zu-scope-toggle") === closed)) backBtn = btns[j];
+        if (!backBtn && (!closed || (btns[j].getAttribute("data-zu-scope-toggle") || btns[j].getAttribute("data-zu-ua-toggle")) === closed)) backBtn = btns[j];
       }
       statScopeOpenKind = "";
       if (!closed) return false;
@@ -63657,12 +64245,17 @@ function zuRcTopMenuKey(e) {
           '<div class="zu-stat-note">' + ttEsc(L("全部项目统计暂不可用", "All-projects stats unavailable")) + '</div></div>';
       }
       var v = all || pj;   // cur=pj；all=全部项目聚合（字段名与 project 行同构，KPI/明细/时间共用）
+      /* 3.2（Issue #862 扩展）：scope 统一视图——两 Tab 总量本已含子（分区守恒），
+       * 变的是「主 + 子」标注、构成区与拆分弹层；均值/项目桶列表保持基座语义。 */
+      var pjUa = statUaView(isAll ? "all_projects" : "project", v, null);
+      var vUA = pjUa.v;
+      var pjTotalLabel = L("Token 总用量", "Total tokens");
       /* v534：模型明细按排序态出全量副本（statSortCache 按「数组引用+排序键」缓存）；
        * 当前 Tab 的数据源 id 供排序点击原地重建与展开态局部更新共用 */
       var srcModels = "pj:" + (isAll ? "all" : "cur") + ":models";
       projTipModelsSrc = srcModels;
-      statSortCtx[srcModels] = { list: (v.models || []), total: v.total, modelsTotal: v.models_total };
-      var fullList = statSorted(srcModels, v.models || [], statModelName);
+      statSortCtx[srcModels] = { list: (vUA.models || []), total: vUA.total, modelsTotal: vUA.models_total };
+      var fullList = statSorted(srcModels, vUA.models || [], statModelName);
       var hasModels = fullList.length > 0;
       var showCost = !!state.cost;   // ⚙ 开关关：核心键值估价项与表头费用列不渲染
       /* v711 Inspector 3.1：全部项目=项目排行/模型排行/趋势分析（两本地视图解耦图表能力，
@@ -63678,16 +64271,19 @@ function zuRcTopMenuKey(e) {
         (v.projects_truncated && plist.length ? '<div class="zu-pj-mhead"><div class="zu-pj-morder zu-pj-mnote">' + ttEsc(L("已加载前 " + plist.length + " 项（共 " + (typeof v.projects_total === "number" && isFinite(v.projects_total) ? v.projects_total : "?") + " 项）", "showing first " + plist.length + " of " + (typeof v.projects_total === "number" && isFinite(v.projects_total) ? v.projects_total : "?") + " loaded")) + '</div></div>' : "") +
         (plist.length
           ? '<table class="zu-pj-table"><thead>' + pjProjHead("pj:all:proj") + '</thead>' +
-            '<tbody data-zu-pj-projects>' + pjProjRowsHTML(pjProjRowsFor(v, projTipProjExpanded, "pj:all:proj"), "pj:all:proj", v.total) + '</tbody></table>' +
+            '<tbody data-zu-pj-projects>' + pjProjRowsHTML(pjProjRowsFor(v, projTipProjExpanded, "pj:all:proj"), "pj:all:proj", vUA.total) + '</tbody></table>' +
             projMoreBtn
           : '<div class="zu-stat-note">' + ttEsc(L("暂无项目数据", "No project data")) + '</div>') +
         '</div>';
       var modelsDetailHtml = (hasModels
-        ? statModelRank(v.models, srcModels, v.total, v.models_total)
+        ? statModelRank(vUA.models, srcModels, vUA.total, vUA.models_total)
         : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>');
       var anaDetailHtml = (all && anaView === "projects") ? projBlock : modelsDetailHtml;
       var actScope = isAll ? "all_projects" : "project";
-      var act = statActivityBuild(actScope, v, { startMs: v.started, endMs: v.last_at });
+      var act = statActivityBuild(actScope, vUA, {
+        startMs: vUA.started,
+        endMs: (typeof vUA.ended === "number" && vUA.ended) ? vUA.ended : v.last_at
+      });
       var pTotal = (typeof v.projects_total === "number" && isFinite(v.projects_total)) ? v.projects_total : (!v.projects_truncated ? plist.length : null);
       var mTotal = (typeof v.models_total === "number" && isFinite(v.models_total)) ? v.models_total : (!v.models_truncated ? fullList.length : null);
       var anaCountTxt = (all && anaView === "projects")
@@ -63699,20 +64295,22 @@ function zuRcTopMenuKey(e) {
         '<div class="zu-project-tip zu-stat-tip zu-stat-tip--project" data-zu-w="' + statTipWidth("project") + '" data-zu-density="' + zuDensity() + '" data-key="' + escAttr(ownerKey) + '">' +
         head +
         statInspectorCore(
-          '<div class="zu-ins-tval">' + ttEsc(fmt(v.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
-          insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(v.input || 0)), "", statCompBar(v.cache_read, v.input, "cache")) +
-          insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(v.output || 0)), "", statCompBar(v.reasoning, v.output, "think")) +
+          '<div class="zu-ins-tval">' + ttEsc(fmt(vUA.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(pjTotalLabel) + '</div>',
+          insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(vUA.input || 0)), "", statCompBar(vUA.cache_read, vUA.input, "cache")) +
+          insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(vUA.output || 0)), "", statCompBar(vUA.reasoning, vUA.output, "think")) +
           insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
-            (typeof v.avg_tps === "number" && isFinite(v.avg_tps) && v.avg_tps > 0)
-              ? '<b class="' + tpsBand(v.avg_tps).cls + '">' + ttEsc(v.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
+            (typeof vUA.avg_tps === "number" && isFinite(vUA.avg_tps) && vUA.avg_tps > 0)
+              ? '<b class="' + tpsBand(vUA.avg_tps).cls + '">' + ttEsc(vUA.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
           (showCost
-            ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(v.models, all ? L("全部项目", "all projects") : L("当前项目", "this project")),
-              (typeof v.cost_usd === "number" && isFinite(v.cost_usd)) ? ttEsc(fmtMoney(v.cost_usd)) : "—")
+            ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(vUA.models, all ? L("全部项目", "all projects") : L("当前项目", "this project")),
+              (typeof vUA.cost_usd === "number" && isFinite(vUA.cost_usd)) ? ttEsc(fmtMoney(vUA.cost_usd)) : "—")
             : "")) +
+        statUaSplitHtml(actScope, pjUa) +
+        statUaNoteHtml(pjUa) +
         statInspectorMeta(actScope, act.itemsHtml, act.interval) +
-        statExtGroups("project", v, {
+        statExtGroups("project", vUA, {
           represented: act.represented,
-          toolsHtml: insToolsRow(L("工具调用", "Tool calls"), v.tool_calls)
+          toolsHtml: insToolsRow(L("工具调用", "Tool calls"), vUA.tool_calls)
         }) +
         statAnalysisShell("project", anaView, anaDetailHtml, anaHeadRight) +
         '</div>';
@@ -63885,6 +64483,12 @@ function zuRcTopMenuKey(e) {
       var cGoodL = cb ? ('var(--zu-cache-good-l,' + cb.good.light + ')') : 'var(--zu-cache-good-l,#806000)';
       var cLowL = cb ? ('var(--zu-cache-low-l,' + cb.low.light + ')') : 'var(--zu-cache-low-l,#985209)';
       var cVlowL = cb ? ('var(--zu-cache-vlow-l,' + cb.vlow.light + ')') : 'var(--zu-cache-vlow-l,#a62b25)';
+      /* Issue #862 主/子归属双色（同 cache 族挂载形态：深默认 + 浅覆盖） */
+      var agc = (typeof ZU_TOKENS !== "undefined" && ZU_TOKENS && ZU_TOKENS.agent) || null;
+      var cMainD = agc && agc.main ? ('var(--zu-ua-main-d,' + agc.main.dark + ')') : 'var(--zu-ua-main-d,#93a5ba)';
+      var cChildD = agc && agc.child ? ('var(--zu-ua-child-d,' + agc.child.dark + ')') : 'var(--zu-ua-child-d,#a99bf0)';
+      var cMainL = agc && agc.main ? ('var(--zu-ua-main-l,' + agc.main.light + ')') : 'var(--zu-ua-main-l,#71869e)';
+      var cChildL = agc && agc.child ? ('var(--zu-ua-child-l,' + agc.child.light + ')') : 'var(--zu-ua-child-l,#7864c4)';
       var rankColors = [
         'var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))',
         'var(--zu-ui-c-chart-2,var(--color-usage-chart-2,#46bf72))',
@@ -64072,6 +64676,50 @@ function zuRcTopMenuKey(e) {
         VL1 + ' .zu-comp-fill.zu-cache-good,' + VL2 + ' .zu-comp-fill.zu-cache-good{background:' + cGoodL + '!important}' +
         VL1 + ' .zu-comp-fill.zu-cache-low,' + VL2 + ' .zu-comp-fill.zu-cache-low{background:' + cLowL + '!important}' +
         VL1 + ' .zu-comp-fill.zu-cache-vlow,' + VL2 + ' .zu-comp-fill.zu-cache-vlow{background:' + cVlowL + '!important}' +
+        /* ---------- Issue #862 主子构成区/拆分弹层（Usage Inspector 3.2）----------
+         * 3–4px 分段轨 + 一行低强调图例；绝对定位弹层不挤高主浮层；
+         * 归属色只表达主/子分区（不与模型色/速度档/缓存档混用）。 */
+        V + ' .zu-ua-split{position:relative!important;display:flex!important;flex-direction:column!important;gap:4px!important;padding:6px 0 2px!important}' +
+        V + ' .zu-ua-track{display:flex!important;height:3px!important;border-radius:5px!important;overflow:hidden!important;background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important}' +
+        V + ' .zu-ua-seg{display:block!important;height:100%!important;min-width:0!important}' +
+        V + ' .zu-ua-seg-main{background:' + cMainD + '!important}' +
+        V + ' .zu-ua-seg-child{background:' + cChildD + '!important}' +
+        VL1 + ' .zu-ua-seg-main,' + VL2 + ' .zu-ua-seg-main{background:' + cMainL + '!important}' +
+        VL1 + ' .zu-ua-seg-child,' + VL2 + ' .zu-ua-seg-child{background:' + cChildL + '!important}' +
+        V + ' .zu-ua-legend{display:flex!important;align-items:center!important;flex-wrap:wrap!important;gap:3px 14px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;min-width:0!important}' +
+        V + ' .zu-ua-li{display:inline-flex!important;align-items:center!important;white-space:nowrap!important;min-width:0!important}' +
+        V + ' .zu-ua-li b{font-weight:600!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;font-variant-numeric:tabular-nums!important}' +
+        V + ' .zu-ua-dot{width:7px!important;height:7px!important;border-radius:50%!important;display:inline-block!important;margin-right:5px!important;flex:none!important}' +
+        V + ' .zu-ua-dot-main{background:' + cMainD + '!important}' +
+        V + ' .zu-ua-dot-child{background:' + cChildD + '!important}' +
+        VL1 + ' .zu-ua-dot-main,' + VL2 + ' .zu-ua-dot-main{background:' + cMainL + '!important}' +
+        VL1 + ' .zu-ua-dot-child,' + VL2 + ' .zu-ua-dot-child{background:' + cChildL + '!important}' +
+        /* 3.2 图表「代理归属」拆分专属色（HTML 图例/排行 swatch；画布走 uaSeriesColor） */
+        V + ' .zu-ua-color-main{background:' + cMainD + '!important}' +
+        V + ' .zu-ua-color-child{background:' + cChildD + '!important}' +
+        V + ' .zu-ua-mixed{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
+        VL1 + ' .zu-ua-color-main,' + VL2 + ' .zu-ua-color-main{background:' + cMainL + '!important}' +
+        VL1 + ' .zu-ua-color-child,' + VL2 + ' .zu-ua-color-child{background:' + cChildL + '!important}' +
+        V + ' .zu-ua-sp{flex:1 1 auto!important;min-width:8px!important}' +
+        V + ' .zu-ua-more{appearance:none!important;background:none!important;border:0!important;padding:2px 0!important;margin:0!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:' + cChildD + '!important;cursor:pointer!important;white-space:nowrap!important;flex:none!important}' +
+        VL1 + ' .zu-ua-more,' + VL2 + ' .zu-ua-more{color:' + cChildL + '!important}' +
+        V + ' .zu-ua-more:hover{text-decoration:underline!important}' +
+        V + ' .zu-ua-more:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:2px!important;border-radius:3px!important}' +
+        V + ' .zu-ua-pop{box-sizing:border-box!important;position:absolute!important;right:0!important;top:calc(100% + 4px)!important;width:max-content!important;max-width:100%!important;padding:9px 11px!important;border-radius:8px!important;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))!important;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:1.45!important;z-index:5!important;box-shadow:0 6px 14px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.2)))!important}' +
+        V + ' .zu-ua-pop[hidden]{display:none!important}' +
+        V + ' .zu-ua-pop-t{font-weight:600!important;font-size:calc(var(--ui-font-size,14px) - 1px)!important;margin-bottom:6px!important}' +
+        V + ' .zu-ua-pop-tb{border-collapse:collapse!important;font-variant-numeric:tabular-nums!important}' +
+        V + ' .zu-ua-pop-tb th,.zu-ua-pop-tb td{padding:3px 10px!important;text-align:right!important;border:0!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-pl{text-align:left!important;padding-left:0!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-weight:400!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-ph{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-weight:500!important;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-pv{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;font-weight:600!important}' +
+        V + ' .zu-ua-pop-act{margin-top:7px!important;text-align:right!important}' +
+        V + ' .zu-ua-subopen{appearance:none!important;background:none!important;border:0!important;padding:2px 0!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;color:' + cChildD + '!important;cursor:pointer!important}' +
+        VL1 + ' .zu-ua-subopen,' + VL2 + ' .zu-ua-subopen{color:' + cChildL + '!important}' +
+        V + ' .zu-ua-subopen:hover{text-decoration:underline!important}' +
+        V + ' .zu-ua-subopen:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:2px!important;border-radius:3px!important}' +
+        V + ' .zu-ua-note{margin:4px 0 2px!important;padding:4px 8px!important;border-radius:5px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;line-height:1.45!important;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c))!important;background:var(--zu-ua-note-bg-d,rgba(211,168,76,.10))!important;overflow-wrap:anywhere!important}' +
+        VL1 + ' .zu-ua-note,' + VL2 + ' .zu-ua-note{background:var(--zu-ua-note-bg-l,rgba(168,105,24,.10))!important}' +
         V + ' .zu-c-tok .zu-tok-value{display:inline-flex!important;align-items:baseline!important;justify-content:flex-end!important;flex-wrap:wrap!important;column-gap:4px!important;min-width:0!important;max-width:100%!important}' +
         V + ' .zu-c-tok .zu-tok-share{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important}' +
         V + ' .zu-pj-table .zu-pj-path{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
@@ -64128,11 +64776,12 @@ function zuRcTopMenuKey(e) {
         V + ' .zu-ins-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) - 1px)!important}' +
         V + ' .zu-ins-kvsub{font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;margin-top:1px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}' +
         /* 元信息行（v711 3.1）：左侧原子活动摘要 + 右侧完整时间范围，无竖线无标签，宽够同行、窄屏自然换行 */
-        V + ' .zu-ins-meta{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;gap:3px 10px!important;padding:2px 10px 2px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;min-width:0!important}' +
+        V + ' .zu-ins-meta{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;gap:3px 10px!important;padding:2px 10px 2px!important;font-size:calc(var(--ui-font-size,14px) - 4px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;min-width:0!important}' +
         V + ' .zu-ins-activity{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;row-gap:2px!important;flex:0 1 auto!important;min-width:0!important;max-width:100%!important}' +
         V + ' .zu-ins-mp{white-space:normal!important;overflow-wrap:anywhere!important}' +
         V + ' .zu-ins-act-retry{color:' + cLowD + '!important}' +
         V + ' .zu-ins-act-error{color:' + cVlowD + '!important}' +
+        V + ' .zu-ins-act-run{color:var(--zu-ui-c-success,var(--color-success,#46bf72))!important}' +
         VL1 + ' .zu-ins-act-retry,' + VL2 + ' .zu-ins-act-retry{color:' + cLowL + '!important}' +
         VL1 + ' .zu-ins-act-error,' + VL2 + ' .zu-ins-act-error{color:' + cVlowL + '!important}' +
         V + ' .zu-ins-range-time{margin-inline-start:auto!important;flex:0 0 auto!important;max-width:100%!important;text-align:right!important;font-variant-numeric:tabular-nums!important;white-space:normal!important;overflow-wrap:anywhere!important;user-select:text!important}' +
@@ -64449,27 +65098,36 @@ function zuRcTopMenuKey(e) {
       }
       if (kind === "turn") {
         if (x.tools_source === "turn_usage" && isNonNeg(x.tool_calls)) {
-          pushItem(countFmt(x.tool_calls) + L(" 次工具", " tool calls"));
+          pushItem(countFmt(x.tool_calls) + L(" 次工具", " tool calls") + (opts.uaMainOnly ? L("（仅主）", " (main)") : ""));
           rep.tool_calls = true;
         }
       } else if (isPos(x.tool_calls)) {
-        pushItem(countFmt(x.tool_calls) + L(" 次工具", " tool calls"));
+        pushItem(countFmt(x.tool_calls) + L(" 次工具", " tool calls") + (opts.uaMainOnly ? L("（仅主）", " (main)") : ""));
         rep.tool_calls = true;
       }
       var retryTrusted = kind !== "turn" || x.tools_source === "turn_usage";
       if (retryTrusted && isPos(x.retries)) {
-        pushItem(countFmt(x.retries) + L(" 次重试", " retries"), "zu-ins-act-retry");
+        pushItem(countFmt(x.retries) + L(" 次重试", " retries") + (opts.uaMainOnly ? L("（仅主）", " (main)") : ""), "zu-ins-act-retry");
         rep.retries = true;
       }
       var errVal = kind === "turn" ? (x.tools_source === "turn_usage" ? x.tool_errors : null)
         : (kind === "session" && x.tools && typeof x.tools === "object" ? x.tools.errors : x.tool_errors);
       if (isPos(errVal)) {
-        pushItem(countFmt(errVal) + L(" 次工具错误", " tool errors"), "zu-ins-act-error");
+        pushItem(countFmt(errVal) + L(" 次工具错误", " tool errors") + (opts.uaMainOnly ? L("（仅主）", " (main)") : ""), "zu-ins-act-error");
         rep.tool_errors = true;
       }
-      if (kind === "session" && x.sub && Array.isArray(x.sub.list) && x.sub.list.length > 0) {
-        pushItem(countFmt(x.sub.list.length) + L(" 个子代理", " subagents"));
+      /* 3.2：combined 口径用归属块 childrenCount（本轮=该轮已确认子会话数）；
+       * legacy 回退既有 sub.list 长度（会话卡）。 */
+      var uaCnt = (typeof x.uaChildren === "number" && isFinite(x.uaChildren) && x.uaChildren > 0) ? x.uaChildren
+        : (kind === "session" && x.sub && Array.isArray(x.sub.list) && x.sub.list.length > 0 ? x.sub.list.length : null);
+      if (uaCnt !== null) {
+        pushItem(countFmt(uaCnt) + L(" 个子代理", " subagents"));
         rep.subagents = true;
+      }
+      /* 3.2：可信桥接的实时运行数（仅会话卡装配时传入；本轮卡不显示，避免误称
+       * 历史轮次仍在执行）。 */
+      if (isPos(opts.runCount)) {
+        pushItem(L("当前 " + countFmt(opts.runCount) + " 个运行中", countFmt(opts.runCount) + " running now"), "zu-ins-act-run");
       }
       return {
         itemsHtml: insMetaJoin(items),
@@ -64490,6 +65148,184 @@ function zuRcTopMenuKey(e) {
     function statInspectorCore(totalKvHtml, kvItemsHtml) {
       return '<div class="zu-ins-core"><div class="zu-ins-total">' + totalKvHtml + '</div>' +
         '<div class="zu-ins-kv">' + kvItemsHtml + '</div></div>';
+    }
+    /* ---------- Issue #862 主+子代理统一用量（Usage Inspector 3.2）----------
+     * 范围裁决器（不是用户选项）：快照带 agentUsage 块时本轮/会话卡一律消费
+     * combined 分区；缺块（旧宿主/轻量行）回退旧主统计，且仅在能证明存在未计入
+     * 子代理用量（sub.total>0）时标「仅主」，不把旧桥当无子。 */
+    function statUaBlockOf(kind, d) {
+      var au = d && d.agentUsage;
+      if (!au || !au.session) return null;
+      return kind === "turn" ? (au.turn || null) : au.session;
+    }
+    function statUaAdapter(p, b, status, childrenCount) {
+      var v = {
+        total: p.total, input: p.input, output: p.output,
+        reasoning: p.reasoning, cache_read: p.cache_read, cache_write: p.cache_write,
+        requests: p.requests, turns: p.turns,
+        avg_tps: p.avg_tps, avg_duration_ms: p.avg_duration_ms, avg_ttft_ms: p.avg_ttft_ms,
+        duration_ms: p.duration_ms,
+        models: (p.models && p.models.length ? p.models : (b.models || [])),
+        models_total: (p.models && p.models.length ? p.models.length : b.models_total),
+        provider_count: p.provider_count, provider_unknown: p.provider_unknown,
+        started: p.started, ended: p.ended,
+        /* 工具/重试/错误：分区带合计字段（v734 起主+子同源合并）优先用分区值；
+         * 旧 Python 分区无此字段 → 回退基座主侧值并保留「（仅主）」标注（uaToolsCombined=false） */
+        uaToolsCombined: typeof p.tool_calls === "number",
+        tool_calls: (typeof p.tool_calls === "number" ? p.tool_calls : b.tool_calls),
+        retries: (typeof p.retries === "number" ? p.retries : b.retries),
+        tool_errors: (typeof p.tool_errors === "number" ? p.tool_errors : b.tool_errors),
+        tools_source: b.tools_source,
+        uaChildren: childrenCount || 0,
+        uaStatus: status
+      };
+      /* 费用只取分区值：combined 缺价（任一侧未定价）时缺键 → KPI 按既有门控隐藏，
+       * 绝不回落主代理费用冒充全量（fail-closed）。 */
+      if (p && typeof p.cost_usd === "number" && isFinite(p.cost_usd)) v.cost_usd = p.cost_usd;
+      return v;
+    }
+    function statUaView(kind, base, d) {
+      /* 3.2 扩展：today/project/all_projects 为「scope 类」——分区块挂在基座自身
+       * （agentUsage.scope），且总量本已含子（分区守恒，数字不变）：均值/轮数/
+       * 会话数等非可加语义保持基座（v301 今日均值主轮过滤等），可加标量来自分区。 */
+      var scopeKind = kind === "today" || kind === "project" || kind === "all_projects";
+      var blk = scopeKind
+        ? (base && base.agentUsage && base.agentUsage.scope || null)
+        : statUaBlockOf(kind, d);
+      if (!blk) {
+        var legacySub = scopeKind ? false
+          : (d && d.sub && typeof d.sub.total === "number" && isFinite(d.sub.total) && d.sub.total > 0);
+        return { v: base, legacy: true, tag: legacySub ? "main" : "",
+          note: legacySub ? { type: "unavailable", reason: "legacy" } : null, blk: null };
+      }
+      var st = blk.status || "complete";
+      var cnt = scopeKind ? (blk.childrenSessions || 0) : (blk.childrenCount || 0);
+      if (st === "unavailable" || st === "error") {
+        return { v: statUaAdapter(blk.main || base, base, st, 0), legacy: false,
+          tag: "main", note: { type: "unavailable", reason: blk.reason || "" }, blk: blk };
+      }
+      var v = statUaAdapter(blk.combined || blk.main || base, base, st, cnt);   // || base：畸形帧加固（审查 R2 观察项）
+      if (scopeKind) {
+        /* 均值/轮数/会话数/项目桶列表保持基座既有语义（今日均值的 v301 主轮过滤、
+         * 项目卡项目桶列表等不属主+子拆分面）；工具数今日/项目本已含子（同源）。 */
+        if (typeof base.avg_tps === "number") v.avg_tps = base.avg_tps;
+        if (typeof base.avg_duration_ms === "number") v.avg_duration_ms = base.avg_duration_ms;
+        if (typeof base.avg_ttft_ms === "number") v.avg_ttft_ms = base.avg_ttft_ms;
+        if (typeof base.duration_ms === "number") v.duration_ms = base.duration_ms;
+        if (typeof base.turns === "number") v.turns = base.turns;
+        if (typeof base.sessions === "number") v.sessions = base.sessions;
+        if (typeof base.tool_calls === "number") v.tool_calls = base.tool_calls;
+        if (typeof base.last_at === "number") v.last_at = base.last_at;
+        if (base.projects) v.projects = base.projects;
+        if (base.projects_total != null) v.projects_total = base.projects_total;
+        if (base.projects_truncated != null) v.projects_truncated = base.projects_truncated;
+        if (base.name) v.name = base.name;
+        if (typeof base.models_total === "number" && !(v.models && v.models.length)) v.models_total = base.models_total;
+      }
+      if (st === "partial") {
+        return { v: v, legacy: false, tag: "partial",
+          note: { type: "partial", reason: blk.reason || "", unconfirmed: blk.unconfirmed || null }, blk: blk };
+      }
+      return { v: v, legacy: false, tag: cnt > 0 ? "incl" : "", note: null, blk: blk };
+    }
+    function statUaPctText(part, total) {
+      if (!(total > 0) || !(typeof part === "number") || !isFinite(part) || part < 0) return "—";
+      if (part === 0) return "0%";
+      var r = part / total;
+      if (r < 0.01) return "<1%";
+      return (r * 100).toFixed(1) + "%";
+    }
+    function statUaTrackWidths(mainTotal, childTotal) {
+      var t = mainTotal + childTotal;
+      if (!(t > 0)) return null;
+      var mp = mainTotal / t * 100, cp = childTotal / t * 100;
+      /* 视觉最小可见宽（>0 侧 ≥2%）与真实比例明确区分：图例与 title 恒给真实值 */
+      if (mainTotal > 0 && childTotal > 0) {
+        if (mp < 2) mp = 2;
+        if (cp < 2) cp = 2;
+        var over = mp + cp - 100;
+        if (over > 0) { if (mp >= cp) mp -= over; else cp -= over; }
+      }
+      return { main: mp, child: cp };
+    }
+    function statUaPopRows(m, c, withCost) {
+      var money = function (v) { return (typeof v === "number" && isFinite(v)) ? fmtMoney(v) : "—"; };
+      var row = function (label, mv, cv) {
+        return '<tr><td class="zu-ua-pl">' + ttEsc(label) + '</td>' +
+          '<td class="zu-ua-pv" title="' + escAttr(mv) + '">' + ttEsc(mv) + '</td>' +
+          '<td class="zu-ua-pv" title="' + escAttr(cv) + '">' + ttEsc(cv) + '</td></tr>';
+      };
+      var html = row(L("Token", "Tokens"), fmt(m.total || 0), fmt(c.total || 0)) +
+        row(L("输入", "Input"), fmt(m.input || 0), fmt(c.input || 0)) +
+        row(L("输出", "Output"), fmt(m.output || 0), fmt(c.output || 0)) +
+        row(L("请求", "Requests"), countFmt(m.requests || 0), countFmt(c.requests || 0));
+      if (withCost) html += row(L("估价", "Est."), money(m.cost_usd), money(c.cost_usd));
+      return html;
+    }
+    function statUaSplitHtml(kind, view) {
+      if (!view || view.legacy || !view.blk) return "";
+      var blk = view.blk;
+      var m = blk.main || {}, c = blk.children || {};
+      if (!(c.total > 0)) return "";   /* 无已确认子用量不渲染；不可用态不伪造分区 */
+      var total = (m.total || 0) + (c.total || 0);
+      if (!(total > 0)) return "";
+      var w = statUaTrackWidths(m.total || 0, c.total || 0);
+      if (!w) return "";
+      var uaKind = "ua:" + kind;
+      var open = statScopeOpenKind === uaKind;
+      var aria = L("主代理 " + statUaPctText(m.total, total) + " · 子代理 " + statUaPctText(c.total, total) + "（合计 " + fmt(total) + " tokens）",
+        "Main agent " + statUaPctText(m.total, total) + " · subagents " + statUaPctText(c.total, total) + " (total " + fmt(total) + " tokens)");
+      var popInner = '<div class="zu-ua-pop-t">' + ttEsc(L("主子代理拆分明细", "Main / subagent breakdown")) + '</div>' +
+        '<table class="zu-ua-pop-tb"><thead><tr><th class="zu-ua-pl"></th>' +
+        '<th class="zu-ua-ph">' + ttEsc(L("主", "Main")) + '</th><th class="zu-ua-ph">' + ttEsc(L("子", "Sub")) + '</th></tr></thead>' +
+        '<tbody>' + statUaPopRows(m, c, !!(state.cost && typeof m.cost_usd === "number")) + '</tbody></table>' +
+        (kind === "session" && !mobileMode
+          ? '<div class="zu-ua-pop-act"><button type="button" class="zu-ua-subopen" data-zu-ua-subopen="1">' +
+            ttEsc(L("查看子代理面板", "Open subagents panel")) + ' ›</button></div>'
+          : "");
+      return '<div class="zu-ua-split">' +
+        '<div class="zu-ua-track" role="img" aria-label="' + escAttr(aria) + '" title="' + escAttr(aria) + '">' +
+        '<span class="zu-ua-seg zu-ua-seg-main" style="width:' + w.main.toFixed(3) + '%"></span>' +
+        '<span class="zu-ua-seg zu-ua-seg-child" style="width:' + w.child.toFixed(3) + '%"></span></div>' +
+        '<div class="zu-ua-legend">' +
+        '<span class="zu-ua-li"><i class="zu-ua-dot zu-ua-dot-main"></i>' + ttEsc(L("主代理", "Main agent")) +
+        ' <b title="' + escAttr(String(m.total || 0)) + '">' + ttEsc(fmt(m.total || 0)) + '</b> · ' + ttEsc(statUaPctText(m.total, total)) + '</span>' +
+        '<span class="zu-ua-li"><i class="zu-ua-dot zu-ua-dot-child"></i>' + ttEsc(L("子代理", "Subagents")) +
+        ' <b title="' + escAttr(String(c.total || 0)) + '">' + ttEsc(fmt(c.total || 0)) + '</b> · ' + ttEsc(statUaPctText(c.total, total)) + '</span>' +
+        '<span class="zu-ua-sp"></span>' +
+        '<button type="button" class="zu-ua-more" data-zu-ua-toggle="' + escAttr(uaKind) + '" aria-expanded="' + (open ? "true" : "false") +
+        '" aria-controls="zu-ua-pop-' + escAttr(kind) + '" aria-haspopup="true">' + ttEsc(L("拆分明细", "Usage breakdown")) + ' ›</button>' +
+        '</div>' +
+        '<div class="zu-ua-pop" id="zu-ua-pop-' + escAttr(kind) + '" data-zu-ua-pop="' + escAttr(uaKind) + '"' + (open ? "" : " hidden") + '>' + popInner + '</div>' +
+        '</div>';
+    }
+    function statUaNoteHtml(view) {
+      if (!view || !view.note) return "";
+      var n = view.note;
+      var t = "";
+      if (n.type === "partial") {
+        t = n.reason === "evidence"
+          ? L("部分子代理请求归属未确认 · 已确认部分已计入", "Some subagent requests are unattributed · confirmed usage is included")
+          : L("部分归属 · 仅计入已确认子代理用量", "Partial attribution · confirmed subagent usage only");
+        if (n.unconfirmed && typeof n.unconfirmed.total === "number" && n.unconfirmed.total > 0)
+          t += L("；另有 " + fmt(n.unconfirmed.total) + " tokens 归属待确认", "; " + fmt(n.unconfirmed.total) + " tokens pending attribution");
+      } else if (n.type === "unavailable") {
+        t = n.reason === "legacy"
+          ? L("当前仅主代理口径，子代理用量未计入（旧版数据）", "Main-agent-only scope; subagent usage not included (legacy snapshot)")
+          : L("子代理归属数据不可用 · 当前数值仅含主代理，不能视为完整合计", "Subagent attribution unavailable · main agent only, not a complete total");
+      }
+      if (!t) return "";
+      return '<div class="zu-ua-note">' + ttEsc(t) + '</div>';
+    }
+    /* 拆分弹层内「查看子代理面板」：经状态条既有 .zu-sub 入口触发（同一次用户
+     * 激活只提交一次；面板已 pinned 时不重复点击）。 */
+    function statUaSubOpenActivate() {
+      try {
+        if (typeof subPopMode !== "undefined" && subPopMode === "pinned") return true;
+        var el = (typeof main !== "undefined" && main && main.querySelector) ? main.querySelector(".it.zu-sub") : null;
+        if (el && el.click) el.click();
+      } catch (_) { }
+      return true;
     }
     /* 元信息段收集器：段数组过滤空段后以分隔符连接，消灭段尾悬挂分隔符（v638 review） */
     function insMetaJoin(parts) {
@@ -64559,9 +65395,9 @@ function zuRcTopMenuKey(e) {
       if (state.cost && kind !== "turn") tiles.push(insDetailRow(kind, L("计价覆盖", "Pricing coverage"), "cost"));
       if (extras.toolsHtml && !rep.tool_calls) tiles.push(extras.toolsHtml);
       if (!rep.retries && x.retries > 0 && (kind !== "turn" || x.tools_source === "turn_usage"))
-        tiles.push(insExtRow(ttEsc(L("重试", "Retries")), ttEsc(countFmt(x.retries))));
+        tiles.push(insExtRow(ttEsc(L("重试", "Retries") + (extras.uaMainOnly ? L("（仅主）", " (main)") : "")), ttEsc(countFmt(x.retries))));
       if (!rep.tool_errors && x.tool_errors > 0 && (kind !== "turn" || x.tools_source === "turn_usage"))
-        tiles.push(insExtRow(ttEsc(L("错误", "Errors")), ttEsc(countFmt(x.tool_errors))));
+        tiles.push(insExtRow(ttEsc(L("错误", "Errors") + (extras.uaMainOnly ? L("（仅主）", " (main)") : "")), ttEsc(countFmt(x.tool_errors))));
       if (extras.codeHtml) tiles.push(extras.codeHtml);
       if (!tiles.join("")) return "";
       return '<div class="zu-ins-ext"><div class="zu-ext-grid">' + tiles.join("") + '</div></div>';
@@ -65273,13 +66109,24 @@ function zuRcTopMenuKey(e) {
         : L("最近完成轮次", "Last completed turn");
       barItemKey = "turn";
       if (state.show.turn && hasStats(lt, ["total", "input", "output", "cache_read", "requests"]) && (!isMobile || hasNumber(sess, "turns"))) {
-        var turnAct = statActivityBuild("turn", lt, { startMs: lt.started, endMs: lt.ended });
-        var turnMCnt = (typeof lt.models_total === "number" && isFinite(lt.models_total)) ? lt.models_total : (Array.isArray(lt.models) ? lt.models.length : 0);
+        /* 3.2（Issue #862）：范围裁决器选统一视图；轮锚点（turn_id/ended）与图表
+         * 身份仍取主轮原值（lt），合并数字与拆分来自 agentUsage.turn。 */
+        var turnUa = statUaView("turn", lt, d);
+        var tv = turnUa.v;
+        var turnUaMainOnly = !turnUa.legacy && tv.uaChildren > 0 && !tv.uaToolsCombined;
+        var turnTotalLabel = turnUa.legacy
+          ? (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens"))
+          : (tv.uaChildren > 0
+            ? (turnUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量", "Total tokens"))
+            : (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens")));
+        var turnTps = (typeof tv.tps === "number" && isFinite(tv.tps)) ? tv.tps : tv.avg_tps;
+        var turnAct = statActivityBuild("turn", tv, { startMs: tv.started, endMs: tv.ended, uaMainOnly: turnUaMainOnly });
+        var turnMCnt = (typeof tv.models_total === "number" && isFinite(tv.models_total)) ? tv.models_total : (Array.isArray(tv.models) ? tv.models.length : 0);
         var turnHeadRight = turnMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(turnMCnt) + L(" 个模型", " models")) + '</span>' : "";
         it(ico('<path d="M5 3.5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6.5 4V5.5a2 2 0 0 1 1.5-2z"/><path d="M7.5 8.5h9m-9 4h6"/>') +
-          '<span class="v">' + fmt(lt.total) + "</span>" +
+          '<span class="v">' + fmt(tv.total) + "</span>" +
           (state.theme === "pill" ? "" :
-            '<span class="dim zu-secondary">' + countFmt(lt.requests || 0) + L("次", " req") + "</span>"),
+            '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>"),
           "\x01" +
           statCompactStyle("turn") +
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + statTipWidth("turn") + '" data-zu-density="' + zuDensity() + '">' +
@@ -65287,23 +66134,26 @@ function zuRcTopMenuKey(e) {
             { kind: "turn", text: turnScopeParts.length ? turnScopeParts.join(" · ") : turnScopeBadge }) +
           (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStamp(lt) }; return ""; })() +
           statInspectorCore(
-            '<div class="zu-ins-tval">' + ttEsc(fmt(lt.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
-            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(lt.input || 0)), "", statCompBar(lt.cache_read, lt.input, "cache")) +
-            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(lt.output || 0)), "", statCompBar(lt.reasoning, lt.output, "think")) +
+            '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(turnTotalLabel) + '</div>',
+            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
+            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(tv.output || 0)), "", statCompBar(tv.reasoning, tv.output, "think")) +
             insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
-              (typeof lt.tps === "number" && isFinite(lt.tps) && lt.tps > 0)
-                ? '<b class="' + tpsBand(lt.tps).cls + '">' + ttEsc(lt.tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
-            ((state.cost && typeof lt.cost_usd === "number" && isFinite(lt.cost_usd))
-              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(lt.models, L("本轮", "this turn")), ttEsc(fmtMoney(lt.cost_usd)))
+              (typeof turnTps === "number" && isFinite(turnTps) && turnTps > 0)
+                ? '<b class="' + tpsBand(turnTps).cls + '">' + ttEsc(turnTps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
+            ((state.cost && typeof tv.cost_usd === "number" && isFinite(tv.cost_usd))
+              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(tv.models, L("本轮", "this turn")), ttEsc(fmtMoney(tv.cost_usd)))
               : "")) +
+          statUaSplitHtml("turn", turnUa) +
+          statUaNoteHtml(turnUa) +
           statInspectorMeta("turn", turnAct.itemsHtml, turnAct.interval) +
-          statExtGroups("turn", lt, {
+          statExtGroups("turn", tv, {
             represented: turnAct.represented,
-            toolsHtml: insToolsRow(L("工具调用", "Tool calls"),
-              (lt.tools_source === "turn_usage" && typeof lt.tool_calls === "number" && isFinite(lt.tool_calls)) ? lt.tool_calls : NaN)
+            uaMainOnly: turnUaMainOnly,
+            toolsHtml: insToolsRow(L("工具调用", "Tool calls") + (turnUaMainOnly ? L("（仅主）", " (main)") : ""),
+              (tv.tools_source === "turn_usage" && typeof tv.tool_calls === "number" && isFinite(tv.tool_calls)) ? tv.tool_calls : NaN)
           }) +
-          statAnalysisShell("turn", statAnaView("turn"), ((lt.models && lt.models.length)
-            ? statModelRank(lt.models, "turn", lt.total)
+          statAnalysisShell("turn", statAnaView("turn"), ((tv.models && tv.models.length)
+            ? statModelRank(tv.models, "turn", tv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), turnHeadRight) +
           '</div>');
       }
@@ -65312,13 +66162,35 @@ function zuRcTopMenuKey(e) {
         ? L("所属项目 " + countFmt(sess.project.sessions) + " 个会话", "Project total: " + countFmt(sess.project.sessions) + " sessions")
         : L("当前会话累计统计", "Current session cumulative stats");
       if (state.show.win && hasStats(sess, ["total", "input", "output", "cache_read", "turns", "requests"])) {
-        var sessAct = statActivityBuild("session", sess, { startMs: sess.started, endMs: sess.last_at });
-        var sessMCnt = (typeof sess.models_total === "number" && isFinite(sess.models_total)) ? sess.models_total : (Array.isArray(sess.models) ? sess.models.length : 0);
+        /* 3.2（Issue #862）：会话卡消费 agentUsage.session.combined；运行数只在此卡
+         * 显示（当前会话语义准确），本轮卡不显示。 */
+        var sessUa = statUaView("session", sess, d);
+        var sv = sessUa.v;
+        var sessUaMainOnly = !sessUa.legacy && sv.uaChildren > 0 && !sv.uaToolsCombined;
+        var sessRunCount = (function () {
+          var n = 0;
+          if (sess.sub && Array.isArray(sess.sub.list)) {
+            for (var ri = 0; ri < sess.sub.list.length; ri++) {
+              if (sess.sub.list[ri] && sess.sub.list[ri].active) n++;
+            }
+          }
+          return n;
+        })();
+        var sessTotalLabel = sessUa.legacy
+          ? (sessUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens"))
+          : (sv.uaChildren > 0
+            ? (sessUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量", "Total tokens"))
+            : (sessUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens")));
+        var sessAct = statActivityBuild("session", sv, {
+          startMs: sv.started, endMs: (typeof sv.ended === "number" && sv.ended) ? sv.ended : sv.last_at,
+          uaMainOnly: sessUaMainOnly, runCount: sessRunCount
+        });
+        var sessMCnt = (typeof sv.models_total === "number" && isFinite(sv.models_total)) ? sv.models_total : (Array.isArray(sv.models) ? sv.models.length : 0);
         var sessHeadRight = sessMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(sessMCnt) + L(" 个模型", " models")) + '</span>' : "";
         it(ico('<path d="M7.5 3h12a2 2 0 0 1 2 2v10M4.5 7h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-5.5 2V9a2 2 0 0 1 2-2z"/>') +
-          '<span class="v">' + fmt(sess.total) + "</span>" +
+          '<span class="v">' + fmt(sv.total) + "</span>" +
           (state.theme === "pill" ? "" :
-            '<span class="dim zu-secondary">' + countFmt(sess.turns || 0) + L("轮 ", " turns · ") + countFmt(sess.requests || 0) + L("次", " req") + "</span>"),
+            '<span class="dim zu-secondary">' + countFmt(sv.turns || 0) + L("轮 ", " turns · ") + countFmt(sv.requests || 0) + L("次", " req") + "</span>"),
           "\x01" + statCompactStyle("session") +
           '<div class="zu-stat-tip zu-stat-tip--session" data-zu-w="' + statTipWidth("session") + '" data-zu-density="' + zuDensity() + '">' +
           statHead(L("会话累计", "Session total"), L("当前会话", "Current session"),
@@ -65328,40 +66200,51 @@ function zuRcTopMenuKey(e) {
             })() : ""), "", statDetailBtn("session"), { kind: "session", text: sessScopeText }) +
           (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStamp(sess) }; return ""; })() +
           statInspectorCore(
-            '<div class="zu-ins-tval">' + ttEsc(fmt(sess.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
-            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(sess.input || 0)), "", statCompBar(sess.cache_read, sess.input, "cache")) +
-            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(sess.output || 0)), "", statCompBar(sess.reasoning, sess.output, "think")) +
+            '<div class="zu-ins-tval">' + ttEsc(fmt(sv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(sessTotalLabel) + '</div>',
+            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(sv.input || 0)), "", statCompBar(sv.cache_read, sv.input, "cache")) +
+            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(sv.output || 0)), "", statCompBar(sv.reasoning, sv.output, "think")) +
             insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
-              (typeof sess.avg_tps === "number" && isFinite(sess.avg_tps) && sess.avg_tps > 0)
-                ? '<b class="' + tpsBand(sess.avg_tps).cls + '">' + ttEsc(sess.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
-            ((state.cost && typeof sess.cost_usd === "number" && isFinite(sess.cost_usd))
-              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(sess.models, L("本会话", "this session")), ttEsc(fmtMoney(sess.cost_usd)))
+              (typeof sv.avg_tps === "number" && isFinite(sv.avg_tps) && sv.avg_tps > 0)
+                ? '<b class="' + tpsBand(sv.avg_tps).cls + '">' + ttEsc(sv.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
+            ((state.cost && typeof sv.cost_usd === "number" && isFinite(sv.cost_usd))
+              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(sv.models, L("本会话", "this session")), ttEsc(fmtMoney(sv.cost_usd)))
               : "")) +
+          statUaSplitHtml("session", sessUa) +
+          statUaNoteHtml(sessUa) +
           statInspectorMeta("session", sessAct.itemsHtml, sessAct.interval) +
-          statExtGroups("session", sess, {
+          statExtGroups("session", sv, {
             represented: sessAct.represented,
-            toolsHtml: insToolsRow(L("工具调用", "Tool calls"), sess.tool_calls),
+            uaMainOnly: sessUaMainOnly,
+            toolsHtml: insToolsRow(L("工具调用", "Tool calls") + (sessUaMainOnly ? L("（仅主）", " (main)") : ""), sv.tool_calls),
             codeHtml: (d.code && (d.code.add || d.code.del)
               ? insExtRow(ttEsc(L("代码变更", "Code changes")), ttEsc("+" + (d.code.add || 0) + " / -" + (d.code.del || 0) +
                 (d.code.files ? L("（" + d.code.files + " 文件）", " (" + d.code.files + " files)") : "")),
                 "+" + (d.code.add || 0) + " / -" + (d.code.del || 0))
               : "")
           }) +
-          statAnalysisShell("session", statAnaView("session"), ((sess.models && sess.models.length)
-            ? statModelRank(sess.models, "sess", sess.total)
+          statAnalysisShell("session", statAnaView("session"), ((sv.models && sv.models.length)
+            ? statModelRank(sv.models, "sess", sv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), sessHeadRight) +
           '</div>');      }
       barItemKey = "today";
       if (state.show.today && hasStats(today, ["total", "input", "output", "cache_read", "requests"])) {   // v213 移到会话累计之后
-        var todayAct = statActivityBuild("today", today, { startMs: today.started, endMs: today.last_at });
-        var todayMCnt = (typeof today.models_total === "number" && isFinite(today.models_total)) ? today.models_total : (Array.isArray(today.models) ? today.models.length : 0);
+        /* 3.2（Issue #862 扩展）：今日卡 scope 统一视图——总量数字与既有聚合守恒
+         * （本就含子，spec §11.3-ext），变的是「主 + 子」标注、构成区与拆分弹层。 */
+        var todayUa = statUaView("today", today, d);
+        var tv = todayUa.v;
+        var todayTotalLabel = L("Token 总用量", "Total tokens");
+        var todayAct = statActivityBuild("today", tv, {
+          startMs: tv.started,
+          endMs: (typeof tv.ended === "number" && tv.ended) ? tv.ended : tv.last_at
+        });
+        var todayMCnt = (typeof tv.models_total === "number" && isFinite(tv.models_total)) ? tv.models_total : (Array.isArray(tv.models) ? tv.models.length : 0);
         var todayHeadRight = todayMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(todayMCnt) + L(" 个模型", " models")) + '</span>' : "";
         it(ico('<rect x="3" y="4.5" width="18" height="17" rx="2.5"/><path d="M7.5 2.5v4m9-4v4M3 10h18m-13.5 4h2m5 0h2m-9 4h2m5 0h2"/>') +
-          '<span class="v">' + fmt(today.total) + "</span>" +
+          '<span class="v">' + fmt(tv.total) + "</span>" +
           (state.theme === "pill" ? "" :
-            (today.turns != null
-              ? '<span class="dim zu-secondary">' + countFmt(today.turns) + L("轮 ", " turns · ") + countFmt(today.requests || 0) + L("次", " req") + "</span>"
-              : '<span class="dim zu-secondary">' + countFmt(today.requests || 0) + L("次", " req") + "</span>")),
+            ((tv.turns != null
+              ? '<span class="dim zu-secondary">' + countFmt(tv.turns) + L("轮 ", " turns · ") + countFmt(tv.requests || 0) + L("次", " req") + "</span>"
+              : '<span class="dim zu-secondary">' + countFmt(tv.requests || 0) + L("次", " req") + "</span>"))),
           "\x01" +
           statCompactStyle("today") +
           '<div class="zu-stat-tip zu-stat-tip--today" data-zu-w="' + statTipWidth("today") + '" data-zu-density="' + zuDensity() + '">' +
@@ -65369,22 +66252,24 @@ function zuRcTopMenuKey(e) {
             { kind: "today", text: L("本地今日自然日内全部已完成请求合计", "All completed requests across sessions today (local day)") }) +
           (function () { statDetailData.today = { chartStamp: statChartStamp(today) }; return ""; })() +
           statInspectorCore(
-            '<div class="zu-ins-tval">' + ttEsc(fmt(today.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(L("Token 总用量", "Total tokens")) + '</div>',
-            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(today.input || 0)), "", statCompBar(today.cache_read, today.input, "cache")) +
-            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(today.output || 0)), "", statCompBar(today.reasoning, today.output, "think")) +
+            '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(todayTotalLabel) + '</div>',
+            insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
+            insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(tv.output || 0)), "", statCompBar(tv.reasoning, tv.output, "think")) +
             insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
-              (typeof today.avg_tps === "number" && isFinite(today.avg_tps) && today.avg_tps > 0)
-                ? '<b class="' + tpsBand(today.avg_tps).cls + '">' + ttEsc(today.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
-            ((state.cost && typeof today.cost_usd === "number" && isFinite(today.cost_usd))
-              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(today.models, L("今日", "today")), ttEsc(fmtMoney(today.cost_usd)))
+              (typeof tv.avg_tps === "number" && isFinite(tv.avg_tps) && tv.avg_tps > 0)
+                ? '<b class="' + tpsBand(tv.avg_tps).cls + '">' + ttEsc(tv.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
+            ((state.cost && typeof tv.cost_usd === "number" && isFinite(tv.cost_usd))
+              ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(tv.models, L("今日", "today")), ttEsc(fmtMoney(tv.cost_usd)))
               : "")) +
+          statUaSplitHtml("today", todayUa) +
+          statUaNoteHtml(todayUa) +
           statInspectorMeta("today", todayAct.itemsHtml, todayAct.interval) +
-          statExtGroups("today", today, {
+          statExtGroups("today", tv, {
             represented: todayAct.represented,
-            toolsHtml: insToolsRow(L("工具调用", "Tool calls"), today.tool_calls)
+            toolsHtml: insToolsRow(L("工具调用", "Tool calls"), tv.tool_calls)
           }) +
-          statAnalysisShell("today", statAnaView("today"), ((today.models && today.models.length)
-            ? statModelRank(today.models, "today", today.total)
+          statAnalysisShell("today", statAnaView("today"), ((tv.models && tv.models.length)
+            ? statModelRank(tv.models, "today", tv.total)
             : '<div class="zu-stat-note">' + ttEsc(L("暂无模型明细", "No model details")) + '</div>'), todayHeadRight) +
           '</div>');      }
       barItemKey = "proj";
@@ -67191,6 +68076,9 @@ function zuRcTopMenuKey(e) {
         remote_missing: !!p.remote_missing,
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),
         sub: p.sub || {requests: 0, total: 0, input: 0, output: 0, cache_read: 0, active: false, list: []},
+        /* 3.2（Issue #862）：主+子统一用量块随会话行透传（热文件先于冷文件部署时
+         * 缺键是常态，消费端按缺块回退旧主统计并显「仅主」） */
+        agentUsage: p.agentUsage || null,
       };
       if (mobile) {
         view.mobile = mobile;
@@ -73863,12 +74751,38 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             subPopIco('<path d="M18 6 6 18M6 6l12 12"/>', 15) + "</button></div>" +
         '<div class="zu-spb"><nav class="zu-spnav" aria-label="' + ttEsc(L("任务导航", "Task navigation")) + '">' + nav + "</nav>" +
           '<section class="zu-spbody">' + body + "</section></div>" +
-        '<div class="zu-spf">' + subPopIco('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', 14) +
-          ttEsc(L("独立统计，不计入会话累计。", "Tracked separately, not counted in session total.")) + "</div>";
+        subPopFooterHtml(sub, items.length);
       var nN = subPanel.querySelector(".zu-spnav-list"), bN = subPanel.querySelector(".zu-spbody");
       subPanel.__zuModelFitWidth = 0;   // 重建后模型名 fit 需重跑（positionSubPop 按此门控）
       if (nN) nN.scrollTop = navTop;   // 数据刷新保持左列表滚动位置
       if (bN) bN.scrollTop = bodyTop;
+    }
+    /* 3.2（Issue #862）：面板 footer 按真实归集状态动态显示（不再是固定「独立统计，
+     * 不计入」文案）。会话归集状态取快照 agentUsage.session；缺块（旧宿主/轻量行）
+     * 且确有子代理用量 → 按不可用口径如实提示，不冒充完整。 */
+    function subPopFooterHtml(sub, itemCount) {
+      /* 归集状态取渲染视图（08 透传 p.agentUsage）——不是顶层 state.data（生产帧里
+       * agentUsage 长在会话行/视图对象上）；typeof 守卫兼容切片沙箱缺 lastView。 */
+      var au = (typeof lastView !== "undefined" && lastView && lastView.agentUsage &&
+        lastView.agentUsage.session) || null;
+      var txt;
+      if (!itemCount) {
+        txt = L("暂无子代理用量。", "No subagent usage yet.");
+      } else {
+        var st = au ? (au.status || "complete") : "";
+        if (!au || st === "unavailable" || st === "error") {
+          txt = L("统一统计暂不可用，当前会话累计未完整计入子代理。", "Unified stats are unavailable; the session total does not fully include subagent usage.");
+        } else if (st === "partial") {
+          txt = L("已确认的子代理用量已计入会话累计，部分归属待确认。", "Confirmed subagent usage is included in the session total; some attribution is pending.");
+        } else {
+          txt = L("子代理用量已计入会话累计；此处为拆分明细，不重复相加。", "Subagent usage is included in the session total; this is the breakdown, not an addition.");
+        }
+      }
+      return '<div class="zu-spf">' + subPopIco('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', 14) +
+        '<span class="zu-spf-t">' + ttEsc(txt) + "</span>" +
+        (itemCount ? '<button type="button" class="zu-ua-sessopen" data-zu-ua-sessopen="1">' +
+          ttEsc(L("查看会话累计", "View session total")) + " ›</button>" : "") +
+        "</div>";
     }
     function positionSubPop() {
       if (!subPopOpen()) return;
@@ -73995,6 +74909,26 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (e.target && e.target.closest && e.target.closest(".zu-sph-x")) {
         e.stopPropagation();
         subPopClose(true, "close-btn");
+        return;
+      }
+      /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
+       * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
+       * 「···」或主题无格时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1） */
+      if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
+        e.stopPropagation();
+        subPopClose(false, "ua-session-link");
+        var winEl = null;
+        try {
+          var its = main.querySelectorAll('.it[data-zu-key="win"]');
+          for (var si = 0; si < its.length; si++) {
+            if (its[si].offsetParent) { winEl = its[si]; break; }
+          }
+        } catch (_) { }
+        if (winEl && typeof showTipFor === "function") {
+          showTipFor(winEl);
+        } else if (typeof moreButton !== "undefined" && moreButton && moreButton.isConnected && moreButton.click) {
+          moreButton.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
+        }
         return;
       }
       if (subPopMode === "preview") subPopMode = "pinned";   // 面板内任意点击即固定

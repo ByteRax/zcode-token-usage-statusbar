@@ -1685,6 +1685,7 @@ class _IncrState:
         "ap_sess_agg", "ap_sess_groups", "ap_sess_raw_groups", "ap_sess_mnames",
         "ap_rate_out", "ap_rate_ms", "ap_per_model",
         "ap_sess_rate", "ap_sess_main",
+        "ap_sess_sub_agg", "ap_sess_sub_groups",   # 3.2（Issue #862 扩展）子代理子桶
         "ap_sess_last_input", "ap_sess_last_main", "ap_compact_sids", "sess_time_exc",
         "sh_turns", "sh_truncated", "sh_all_turn_keys",
         "sd_days", "sd_truncated", "sd_start_ms", "sd_start_date", "sd_today_date",
@@ -1734,6 +1735,10 @@ class _IncrState:
         self.ap_per_model = None
         self.ap_sess_rate = None
         self.ap_sess_main = None
+        # 3.2 子代理子桶：懒态置 None（delta 应用遇子行→AttributeError→弃态重建，
+        # 与旧桶懒态语义一致；统一冷建后在 _ensure_unified 尾部赋真实桶）
+        self.ap_sess_sub_agg = None
+        self.ap_sess_sub_groups = None
         self.ap_sess_last_input = None
         self.ap_sess_last_main = None
         self.ap_compact_sids = None
@@ -1901,6 +1906,13 @@ class _IncrState:
                 shadow.ap_sess_agg = {sid: [value.copy() if isinstance(value, set) else value
                                            for value in agg]
                                       for sid, agg in self.ap_sess_agg.items()}
+            if self.ap_sess_sub_agg is not None:
+                # 与主分组同款：浅拷外层，只有脏会话在 dirty_sids 循环里深拷（原先每批
+                # delta 全量深拷＋脏会话再拷一遍，成本随全历史子代理数增长）
+                shadow.ap_sess_sub_agg = dict(self.ap_sess_sub_agg)
+            if self.ap_sess_sub_groups is not None:
+                shadow.ap_sess_sub_groups = {sid: dict(groups)
+                                             for sid, groups in self.ap_sess_sub_groups.items()}
             dirty_sids = {r[2] for r in delta}
             for dirty_sid in dirty_sids:
                 if self.sess_time_exc is not None and dirty_sid in self.sess_time_exc:
@@ -1918,6 +1930,11 @@ class _IncrState:
                                                            for key, value in self.ap_sess_raw_groups[dirty_sid].items()}
                 if self.ap_sess_mnames is not None and dirty_sid in self.ap_sess_mnames:
                     shadow.ap_sess_mnames[dirty_sid] = self.ap_sess_mnames[dirty_sid].copy()
+                if self.ap_sess_sub_agg is not None and dirty_sid in self.ap_sess_sub_agg:
+                    shadow.ap_sess_sub_agg[dirty_sid] = self.ap_sess_sub_agg[dirty_sid][:]   # 3.2 子桶影子克隆
+                if self.ap_sess_sub_groups is not None and dirty_sid in self.ap_sess_sub_groups:
+                    shadow.ap_sess_sub_groups[dirty_sid] = {key: value[:]
+                                                            for key, value in self.ap_sess_sub_groups[dirty_sid].items()}
             if self.sh_turns is not None:
                 for key in {(r[2], r[3]) for r in delta}:
                     value = self.sh_turns.get(key)
@@ -2035,6 +2052,8 @@ class _IncrState:
         ap_per_model = {}
         ap_sess_rate = {}
         ap_sess_main = {}
+        ap_sess_sub_agg = {}    # 3.2（Issue #862 扩展）：逐会话子代理子桶（同扫描顺带累加）
+        ap_sess_sub_groups = {}
         ap_sess_last_input = {}
         ap_sess_last_main = {}
         ap_compact_sids = set()
@@ -2191,6 +2210,44 @@ class _IncrState:
                 ga[3] += cw
                 ga[4] += 1
                 ga[5] += tot
+
+                if qs in ("subagent", "workflow_child"):
+                    # 3.2 子代理子桶（与 _apply_all_projects delta 写入方逐字段同构）
+                    sub = ap_sess_sub_agg.get(sid)
+                    if sub is None:
+                        sub = ap_sess_sub_agg[sid] = [0] * 14 + [None, None]
+                    sub[0] += 1
+                    sub[1] += inp
+                    sub[2] += outp
+                    sub[3] += reas
+                    sub[4] += cr
+                    sub[5] += cw
+                    sub[6] += tot
+                    sub[7] += tc
+                    sub[8] += ret
+                    sub[9] += dur
+                    if dur > 0:
+                        sub[10] += dur
+                        sub[11] += 1
+                    if ttft > 0:
+                        sub[12] += ttft
+                        sub[13] += 1
+                    if st is not None and (sub[14] is None or st < sub[14]):
+                        sub[14] = st
+                    if ct is not None and (sub[15] is None or ct > sub[15]):
+                        sub[15] = ct
+                    sg_sub = ap_sess_sub_groups.get(sid)
+                    if sg_sub is None:
+                        sg_sub = ap_sess_sub_groups[sid] = {}
+                    gsub = sg_sub.get((m_key, prov))
+                    if gsub is None:
+                        gsub = sg_sub[(m_key, prov)] = [0, 0, 0, 0, 0, 0]
+                    gsub[0] += 1
+                    gsub[1] += tot
+                    gsub[2] += inp
+                    gsub[3] += outp
+                    gsub[4] += cr
+                    gsub[5] += cw
 
                 is_main = (qs is None or qs == "main_turn")
                 gen_ms = None
@@ -2390,6 +2447,8 @@ class _IncrState:
         self.ap_per_model = ap_per_model
         self.ap_sess_rate = ap_sess_rate
         self.ap_sess_main = ap_sess_main
+        self.ap_sess_sub_agg = ap_sess_sub_agg
+        self.ap_sess_sub_groups = ap_sess_sub_groups
         self.ap_sess_last_input = ap_sess_last_input
         self.ap_sess_last_main = ap_sess_last_main
         self.ap_compact_sids = ap_compact_sids
@@ -2640,6 +2699,10 @@ class _IncrState:
         self.ap_sess_last_input = {}
         self.ap_sess_last_main = {}
         self.ap_compact_sids = set()
+        # 3.2（Issue #862 扩展）：逐会话子代理子桶（qs∈subagent/workflow_child 行）——
+        # 项目/全部项目的主+子分区零额外查询；粒度与会话行同构（spec §11.3-ext）
+        self.ap_sess_sub_agg = {}
+        self.ap_sess_sub_groups = {}
         self.covers_agg = {}
         self.covers_agg_valid = False
         rows = con.execute(
@@ -2663,6 +2726,8 @@ class _IncrState:
         s_li = self.ap_sess_last_input
         s_lm = self.ap_sess_last_main
         c_sids = self.ap_compact_sids
+        s_sub_agg = self.ap_sess_sub_agg
+        s_sub_grp = self.ap_sess_sub_groups
         c_agg = self.covers_agg if (self.covers_agg is not None and "all_projects" not in self.ready) else None
         pm = self.ap_per_model
         covers = self.covers
@@ -2759,6 +2824,45 @@ class _IncrState:
             qs = r[7]
             if qs == "compact" and c_sids is not None:
                 c_sids.add(sid)
+            if qs in ("subagent", "workflow_child"):
+                # 3.2 子代理子桶：与会话行同构的可加中间量（供项目/全部项目分区）。
+                # 懒态（all_projects 未冷建）遇子行→主动抛同款 AttributeError，交由
+                # _incr_get 的 except 弃态重建（与 ap_sess_* 桶既有语义一致，勿静默跳过）。
+                if s_sub_agg is None or s_sub_grp is None:
+                    raise AttributeError("ap_sess_sub_agg")
+                sub = s_sub_agg.get(sid)
+                if sub is None:
+                    sub = s_sub_agg[sid] = [0] * 14 + [None, None]
+                sub[0] += 1
+                sub[1] += inp
+                sub[2] += outp
+                sub[3] += reas
+                sub[4] += cr
+                sub[5] += cw
+                sub[6] += tot
+                sub[7] += r[14] or 0
+                sub[8] += r[15] or 0
+                sub[9] += dur
+                if dur > 0:
+                    sub[10] += dur
+                    sub[11] += 1
+                if ttft > 0:
+                    sub[12] += ttft
+                    sub[13] += 1
+                if st is not None and (sub[14] is None or st < sub[14]):
+                    sub[14] = st
+                if ct is not None and (sub[15] is None or ct > sub[15]):
+                    sub[15] = ct
+                sg_sub = s_sub_grp.setdefault(sid, {})
+                gsub = sg_sub.get((m_key, prov))
+                if gsub is None:
+                    gsub = sg_sub[(m_key, prov)] = [0, 0, 0, 0, 0, 0]
+                gsub[0] += 1
+                gsub[1] += tot
+                gsub[2] += inp
+                gsub[3] += outp
+                gsub[4] += cr
+                gsub[5] += cw
             if qs is None or qs == "main_turn":
                 if s_lm is not None:
                     lm_key = (ct is not None, ct if ct is not None else 0)
@@ -5083,6 +5187,735 @@ def _sub_agent_tasks_hot(con, sid):
     return _sub_agent_tasks(con, sid)
 
 
+# ---------------------------------------------------------------------------
+# Issue #862 主+子代理统一用量（Usage Inspector 3.2）。
+# 单一事实来源：快照内版本化 agentUsage 块；combined 由同一 reducer 产生，
+# 渲染端不得自行拼接 sess.total + sub.total。会话合并零新增 SQL——M(S)=既有
+# session_usage 集合、C(S)=既有 sub 汇总契约（query_source in
+# ('subagent','workflow_child') and session.parent_id=? and completed），
+# 两分区按 session_id 天然互斥。轮归属只走权威链：
+#   父会话 part(tool='Agent') 的 metadata.childSessionId（旧宿主回退 state.output
+#   的 agentId 回执 → sess_subagent_<agentId> 既有硬关联）
+#   → part.callID = tool_usage.tool_call_id（UNIQUE 键）
+#   → tool_usage.turn_id（父轮次）
+# 不用时间最近邻/任务名/prompt 相似度。同一子会话映射多个父轮次=复用冲突，
+# 只作各候选轮的「未确认候选」；无任何 part 证据的子会话不进任何轮次数字。
+# ---------------------------------------------------------------------------
+
+_AGENT_USAGE_VERSION = 1
+_AGENT_LINK_RESCAN_MS = 3000          # 同 _TASK_RESCAN_MS：part/tool_usage 戳节流
+_AGENT_LINK_CACHE = {}                # sid -> (cand, capability)
+_AGENT_LINK_STAMP = {}                # sid -> 失效键
+_AGENT_LINK_AT = {}                   # sid -> 上次戳核对时刻
+
+
+def _tool_usage_turn_capable(con):
+    """轮归属链的 schema 能力：tool_usage 是否带 tool_call_id/turn_id 两列。
+    旧宿主缺列 → False（turn 标 unavailable/schema；会话合并不依赖此链）。"""
+    try:
+        cols = {r[1] for r in con.execute("pragma table_info(tool_usage)")}
+    except sqlite3.Error:
+        return False
+    return "tool_call_id" in cols and "turn_id" in cols
+
+
+def _agent_turn_links(con, sid):
+    """轮归属权威链 → (cand, capability)。
+    cand: {子会话 id: set(父 turn_id)}；单元素=已确认归属，多元素=复用冲突。
+    capability=False：schema 缺列或查询失败（消费端按 unavailable 降级，
+    不假装空集合）。part.data 解析失败逐行跳过（同 _sub_agent_tasks 纪律）。"""
+    if not _tool_usage_turn_capable(con):
+        return {}, False
+    call_child = {}
+    try:
+        for prow in con.execute(
+            """select data from part
+               where session_id=? and data like '%"tool":"Agent"%'""", (sid,)
+        ):
+            try:
+                o = json.loads(prow[0])
+            except Exception:
+                continue
+            call_id = o.get("callID")
+            if not call_id:
+                continue
+            child = str((o.get("metadata") or {}).get("childSessionId") or "")
+            if not child:
+                # 旧宿主兜底：state.output 的 agentId 回执（客户端自己的硬关联，
+                # 与 _sub_agent_tasks 同源；仍配对同一 part.callID，链路完整才收）
+                m = re.search(r"(?:^|\n)agentId:\s*([^\s(]+)",
+                              str((o.get("state") or {}).get("output") or ""))
+                if m:
+                    child = "sess_subagent_" + m.group(1)
+            if child:
+                call_child.setdefault(str(call_id), child)
+        if not call_child:
+            return {}, True
+        ids = list(call_child)
+        cand = {}
+        for i in range(0, len(ids), _SUB_COST_BATCH):
+            chunk = ids[i:i + _SUB_COST_BATCH]
+            for cid, tid in con.execute(
+                """select tool_call_id, turn_id from tool_usage
+                   where session_id=? and tool_call_id in (%s)"""
+                % ",".join("?" * len(chunk)), [sid] + chunk
+            ):
+                child = call_child.get(cid)
+                if child and tid:
+                    cand.setdefault(child, set()).add(str(tid))
+    except sqlite3.Error:
+        return {}, False
+    return cand, True
+
+
+def _agent_link_stamp(con, sid):
+    """失效键：part 新增/更新（count + max(time_updated) + Σlen(data) 规模指纹——
+    宿主不保证 time_updated 随内容更新（_turn_state_version 同款假设），原地改写
+    part.data.metadata 的形态靠规模指纹兜住）+ tool_usage 新增（max(rowid) 单调）。
+    查询失败返回 None → 上层照常重算（fail-closed toward 重算，不缓存陈旧链）。"""
+    try:
+        p = con.execute(
+            "select count(*), coalesce(max(time_updated),0), coalesce(sum(length(data)),0)"
+            " from part where session_id=?", (sid,)).fetchone()
+        t = con.execute(
+            "select count(*), coalesce(max(rowid),0) from tool_usage where session_id=?",
+            (sid,)).fetchone()
+        return (p[0], p[1], p[2], t[0], t[1])
+    except sqlite3.Error:
+        return None
+
+
+def _agent_turn_links_hot(con, sid):
+    """_agent_turn_links 的快照热路径包装（同 _sub_agent_tasks_hot 节流纪律）：
+    3s 内直接复用；过期先对失效键，键未变只更新时间不走链查询。
+    缓存键含库身份（_db_cache_key，同 _cached_session 纪律）——跨库/跨连接
+    串数据反例（审查 R1-MAJOR-2）由此挡住；取不到库身份时不缓存每次真算。"""
+    dbkey = _db_cache_key(con)
+    if dbkey is None:
+        return _agent_turn_links(con, sid)
+    now = int(time.time() * 1000)
+    key = (dbkey, sid)
+    hit = _AGENT_LINK_CACHE.get(key)
+    at = _AGENT_LINK_AT.get(key)
+    if hit is not None and at is not None and now - at < _AGENT_LINK_RESCAN_MS:
+        return hit
+    stamp = _agent_link_stamp(con, sid)
+    if hit is not None and stamp is not None and stamp == _AGENT_LINK_STAMP.get(key):
+        _AGENT_LINK_AT[key] = now
+        return hit
+    val = _agent_turn_links(con, sid)
+    if len(_AGENT_LINK_CACHE) > 64:
+        _AGENT_LINK_CACHE.clear()
+        _AGENT_LINK_STAMP.clear()
+        _AGENT_LINK_AT.clear()
+    _AGENT_LINK_CACHE[key] = val
+    _AGENT_LINK_STAMP[key] = stamp
+    _AGENT_LINK_AT[key] = now
+    return val
+
+
+def _agent_partition_pub(requests, input_toks, output_toks, total, reasoning,
+                         cache_read, cache_write, turns, rated_output, gen_ms,
+                         dur_pos_ms, dur_n, dur_ms_all, ttft_pos_ms, ttft_n,
+                         model_gen=None, started=0, ended=0, cost=None,
+                         models=None, provider_count=None, provider_unknown=False,
+                         prov_set=None, tool_calls=None, retries=None, tool_errors=None):
+    """分区发布结构：展示标量 + 可加中间量（_rated_output/_gen_ms/_dur_*/_ttft_*/
+    _model_gen/_prov_set）。avg 一律 Σ分子÷Σ分母 复算；无样本显 0，消费端按既有
+    >0 门控降级。全部值 JSON 可序列化（集合转有序列表）。"""
+    pub = {
+        "requests": int(requests or 0),
+        "input": int(input_toks or 0),
+        "output": int(output_toks or 0),
+        "total": int(total or 0),
+        "reasoning": int(reasoning or 0),
+        "cache_read": int(cache_read or 0),
+        "cache_write": int(cache_write or 0),
+        "turns": int(turns or 0),
+        "avg_tps": _rated_tps(rated_output, gen_ms),
+        "avg_duration_ms": round(dur_pos_ms / dur_n) if dur_n else 0,
+        "avg_ttft_ms": round(ttft_pos_ms / ttft_n) if ttft_n else 0,
+        "duration_ms": int(dur_ms_all or 0),
+        "started": int(started or 0),
+        "ended": int(ended or 0),
+        "_rated_output": int(rated_output or 0),
+        "_gen_ms": int(gen_ms or 0),
+        "_dur_pos_ms": int(dur_pos_ms or 0),
+        "_dur_n": int(dur_n or 0),
+        "_ttft_pos_ms": int(ttft_pos_ms or 0),
+        "_ttft_n": int(ttft_n or 0),
+    }
+    if model_gen:
+        pub["_model_gen"] = {k: [v[0], v[1]] for k, v in model_gen.items()}
+    if cost is not None:
+        pub["cost_usd"] = cost
+    if models:
+        pub["models"] = models
+    if provider_count is not None:
+        pub["provider_count"] = int(provider_count)
+        if provider_unknown:
+            pub["provider_unknown"] = True
+    if prov_set:
+        pub["_prov_set"] = sorted(prov_set)
+    for _k, _v in (("tool_calls", tool_calls), ("retries", retries), ("tool_errors", tool_errors)):
+        if _v is not None:
+            pub[_k] = int(_v or 0)
+    return pub
+
+
+def _agent_partition_zero(model_gen=None):
+    """已证实空的子分区（no_children / 该轮无已确认子）。"""
+    return _agent_partition_pub(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                model_gen=model_gen, tool_calls=0, retries=0, tool_errors=0)
+
+
+def _agent_merge_model_rows(rows_a, rows_b, gen_merged):
+    """模型行按小写身份归并（同名同身份合并，主/子同模型不重复显示）。
+    per-model 均速由合并后的 gen_merged 复算；费用逐行求和（同一价表模块下
+    同模型两侧同价状态，缺价整块缺键）。providers 计数涉及跨范围集合语义，
+    归并行不保留（单侧独有行透传保留）。"""
+    acc = {}
+    order = []
+    for rows in (rows_a, rows_b):
+        for m in rows or []:
+            key = (m.get("model") or "").lower()
+            e = acc.get(key)
+            if e is None:
+                e = acc[key] = {"model": m.get("model") or "", "requests": 0, "total": 0}
+                order.append(key)
+                if "providers" in m:
+                    e["providers"] = m["providers"]
+            elif "providers" in e and "providers" in m and m["providers"] != e["providers"]:
+                e["providers"] = max(e["providers"], m["providers"])
+            e["requests"] += m.get("requests") or 0
+            e["total"] += m.get("total") or 0
+            if "cost_usd" in m:
+                e["cost_usd"] = round(e.get("cost_usd", 0.0) + m["cost_usd"], 8)
+            if "rates" in m and "rates" not in e:
+                e["rates"] = m.get("rates")
+    out = [acc[k] for k in order]
+    _attach_model_tps(out, gen_merged or {})
+    out.sort(key=lambda m: -m["total"])
+    return out
+
+
+def _agent_merge_partitions(main, children):
+    """两分区 → combined 发布结构。avg 由中间量复算（绝不平均已舍入均值）；
+    费用两侧齐备才合并（任一侧有请求但缺价不能把已知部分称作全量）；
+    turns 恒取主分区（主轮数不加子代理内部轮数）。"""
+    gen = main["_gen_ms"] + children["_gen_ms"]
+    mg = {}
+    for src in (main.get("_model_gen"), children.get("_model_gen")):
+        for k, v in (src or {}).items():
+            e = mg.setdefault(k, [0, 0])
+            e[0] += v[0]
+            e[1] += v[1]
+    m_cost = main.get("cost_usd")
+    c_cost = children.get("cost_usd")
+    cost = None
+    if m_cost is not None and c_cost is not None:
+        cost = round(m_cost + c_cost, 8)   # 审查 R1-MINOR-3：与 merge_model_costs 同 8 位舍入
+    elif c_cost is not None and main["requests"] == 0:
+        cost = c_cost
+    elif m_cost is not None and children["requests"] == 0:
+        cost = m_cost
+    provider_count = None
+    provider_unknown = False
+    mset = main.get("_prov_set")
+    cset = children.get("_prov_set")
+    if mset is not None and cset is not None:
+        provider_count = len(set(mset) | set(cset))
+        provider_unknown = bool(main.get("provider_unknown") or children.get("provider_unknown"))
+    starts = [x for x in (main["started"], children["started"]) if x]
+    comb = _agent_partition_pub(
+        main["requests"] + children["requests"],
+        main["input"] + children["input"],
+        main["output"] + children["output"],
+        main["total"] + children["total"],
+        main["reasoning"] + children["reasoning"],
+        main["cache_read"] + children["cache_read"],
+        main["cache_write"] + children["cache_write"],
+        main["turns"],
+        main["_rated_output"] + children["_rated_output"],
+        gen,
+        main["_dur_pos_ms"] + children["_dur_pos_ms"],
+        main["_dur_n"] + children["_dur_n"],
+        main["duration_ms"] + children["duration_ms"],
+        main["_ttft_pos_ms"] + children["_ttft_pos_ms"],
+        main["_ttft_n"] + children["_ttft_n"],
+        model_gen=mg,
+        started=min(starts) if starts else 0,
+        ended=max(main["ended"], children["ended"]),
+        cost=cost,
+        provider_count=provider_count,
+        provider_unknown=provider_unknown,
+    )
+    models = _agent_merge_model_rows(main.get("models"), children.get("models"), mg)
+    if models:
+        comb["models"] = models
+    for _tk in ("tool_calls", "retries", "tool_errors"):
+        if _tk in main or _tk in children:
+            comb[_tk] = int(main.get(_tk, 0) or 0) + int(children.get(_tk, 0) or 0)
+    return comb
+
+
+def _agent_children_pub(sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
+                        sid_gen_by_sid, sub_models_cost_fn, scan_model_rows_by_sid=None):
+    """按已确认子会话集合聚合子分区（数据全部来自既有 sub 扫描的内存结构，
+    零新增 SQL）。sid_gen_by_sid=已按子会话预索引的 (model→[out,gen]) 映射
+    （装配入口一次性建索引，避免同帧多个分区重复扫全字典）。
+    sub_models_cost_fn(cost_rows, per_model) 产出该集合的 (models, cost)；
+    计价失败返回 (None, None)，字段按缺省略。"""
+    sset = set(sids)
+    rows = [r for r in sub_rows if r[0] in sset]
+    if not rows:
+        return None
+    c_dur = [sub_timing[r[0]] for r in rows if r[0] in sub_timing]
+    rated = sum(sub_gen.get(r[0], (0, 0))[0] for r in rows)
+    gen = sum(sub_gen.get(r[0], (0, 0))[1] for r in rows)
+    mgen = {}
+    for sid in sids:
+        for mkey, v in (sid_gen_by_sid.get(sid) or {}).items():
+            e = mgen.setdefault(mkey, [0, 0])
+            e[0] += v[0]
+            e[1] += v[1]
+    # 模型/费用行取既有 sub 扫描的逐行累计（scan_model_rows：与父级汇总同
+    # query_source 过滤，审查 R1-MINOR-2——子会话自身的 compact/main_turn 行
+    # 不再经 _sub_models_cost_rows 混入轮分区模型明细）
+    cost_rows = []
+    for sid in sids:
+        cost_rows.extend((scan_model_rows_by_sid.get(sid) or [])
+                         if scan_model_rows_by_sid is not None
+                         else (sub_cost_rows.get(sid) or []))
+    prov = {}
+    models, cost = sub_models_cost_fn(cost_rows, mgen or None, prov)
+    return _agent_partition_pub(
+        sum(r[3] for r in rows), sum(r[5] for r in rows),
+        sum(r[6] for r in rows), sum(r[4] for r in rows),
+        sum(r[8] for r in rows), sum(r[7] for r in rows),
+        sum(r[9] for r in rows),
+        sum(len(sub_timing[r[0]][5]) for r in rows if r[0] in sub_timing),
+        rated, gen,
+        sum(t[1] for t in c_dur), sum(t[2] for t in c_dur),
+        sum(t[0] for t in c_dur), sum(t[3] for t in c_dur), sum(t[4] for t in c_dur),
+        model_gen=mgen,
+        started=min((r[12] or 0) for r in rows),
+        ended=max((r[10] or 0) for r in rows),
+        cost=cost, models=models,
+        provider_count=prov.get("count") if models is not None else None,
+        provider_unknown=bool(prov.get("unknown")) if models is not None else False,
+        prov_set=prov.get("set"),
+        tool_calls=sum((r[13] or 0) if len(r) > 13 else 0 for r in rows),
+        retries=sum((r[14] or 0) if len(r) > 14 else 0 for r in rows),
+        tool_errors=sum((r[15] or 0) if len(r) > 15 else 0 for r in rows),
+    )
+
+
+def _agent_usage_build(u, sess_av, sess_rate, sess_prov, sess_models, sess_cost,
+                       lt, started_ms, latest_at, sub_rows, sub_turns_n,
+                       sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
+                       sub_models_fn, cand, capable, scan_model_rows=None,
+                       sess_tool_errors=0):
+    """装配 agentUsage 块（Issue #862，Usage Inspector 3.2）。全部输入来自本帧
+    已取回的内存结构，零新增 SQL。session：M/C 分区 + reducer 合并；
+    turn：权威链归属 + 复用冲突降级 + 证据缺失 partial。"""
+    m_rated = sum(v[0] for v in (sess_rate.get("per_model") or {}).values())
+    m_gen = sum(v[1] for v in (sess_rate.get("per_model") or {}).values())
+    main_sess = _agent_partition_pub(
+        u["requests"], u["input"], u["output"], u["total"], u["reasoning"],
+        u["cache_read"], u["cache_write"], u["turns"], m_rated, m_gen,
+        sess_av[3], sess_av[4], sess_av[2], sess_av[5], sess_av[6],
+        model_gen=sess_rate.get("per_model") or None,
+        started=started_ms, ended=latest_at,
+        cost=sess_cost, models=sess_models,
+        provider_count=sess_prov.get("count") if isinstance(sess_prov, dict) else None,
+        provider_unknown=bool(sess_prov.get("unknown")) if isinstance(sess_prov, dict) else False,
+        prov_set=sess_prov.get("set") if isinstance(sess_prov, dict) else None,
+        tool_calls=u.get("tool_calls"), retries=u.get("retries"),
+        tool_errors=sess_tool_errors,
+    )
+
+    def children_cost_fn(cost_rows, per_model, prov):
+        return sub_models_fn(cost_rows, per_model, prov)
+
+    # 逐子会话预索引（同帧会话/轮两个分区共用，避免重复扫全字典）
+    sid_gen_by_sid = {}
+    for (sid, mkey), v in sub_sid_model_gen.items():
+        g = sid_gen_by_sid.setdefault(sid, {})
+        g[mkey] = v
+
+    if not sub_rows:
+        children = _agent_partition_zero()
+        combined = dict(main_sess)
+        for k in ("_prov_set", "_model_gen"):
+            combined.pop(k, None)
+        session_block = {
+            "status": "complete",
+            "childrenCount": 0,
+            "main": main_sess,
+            "children": children,
+            "combined": combined,
+        }
+    else:
+        children = _agent_children_pub(
+            [r[0] for r in sub_rows], sub_rows, sub_gen, sub_timing,
+            sub_cost_rows, sid_gen_by_sid, children_cost_fn,
+            scan_model_rows_by_sid=scan_model_rows)
+        combined = _agent_merge_partitions(main_sess, children)
+        session_block = {
+            "status": "complete",
+            "childrenCount": len(sub_rows),
+            "main": main_sess,
+            "children": children,
+            "combined": combined,
+        }
+
+    # ---- 轮块：权威链归属 ----
+    anchor = {"turnId": lt.get("turn_id"), "ended": int(lt.get("ended") or 0)}
+    turn_main = _agent_partition_pub(
+        lt.get("requests", 0), lt.get("input", 0), lt.get("output", 0),
+        lt.get("total", 0), lt.get("reasoning", 0), lt.get("cache_read", 0),
+        lt.get("cache_write", 0), 1, lt.get("rated_output", 0),
+        lt.get("gen_ms", 0), lt.get("dur_pos_ms", 0), lt.get("dur_n", 0),
+        lt.get("duration_ms", 0), lt.get("ttft_pos_ms", 0), lt.get("ttft_n", 0),
+        model_gen=lt.get("_model_gen") or None,
+        started=int(lt.get("started") or 0), ended=int(lt.get("ended") or 0),
+        cost=lt.get("cost_usd"), models=lt.get("models"),
+        tool_calls=lt.get("tool_calls"), retries=lt.get("retries"),
+        tool_errors=lt.get("tool_errors"))
+    if not capable:
+        turn_block = {"status": "unavailable", "reason": "schema",
+                      "anchor": anchor, "main": turn_main}
+    elif not sub_rows:
+        zero = _agent_partition_zero()
+        comb = dict(turn_main)
+        for k in ("_prov_set", "_model_gen"):
+            comb.pop(k, None)
+        turn_block = {"status": "complete", "anchor": anchor, "main": turn_main,
+                      "children": zero, "combined": comb}
+    elif not cand:
+        # 有子会话但链上无任何 part 证据（parts 清理/更旧宿主）：本轮不臆测
+        turn_block = {"status": "partial", "reason": "evidence", "anchor": anchor,
+                      "main": turn_main, "coverage": 0.0}
+    else:
+        conf_map = {}
+        unconf_map = {}
+        covered_linked = 0    # 有链证据的子会话 token（complete/partial 判定用）
+        covered_turn = 0      # 单链确认到「本轮」的子会话 token（coverage 字段，与
+                              # 详情 ua 侧 meta.coverage 同口径，审查 R1-MAJOR-1）
+        total_children = sum(r[4] for r in sub_rows)
+        for r in sub_rows:
+            tset = cand.get(r[0])
+            if not tset:
+                continue
+            covered_linked += r[4]
+            if len(tset) == 1:
+                only = next(iter(tset))
+                conf_map.setdefault(only, []).append(r[0])
+                if only == anchor["turnId"]:
+                    covered_turn += r[4]
+            else:
+                for t in tset:
+                    unconf_map.setdefault(t, set()).add(r[0])
+        tid = anchor["turnId"]
+        conf_sids = conf_map.get(tid) if tid else None
+        turn_block = {"anchor": anchor, "main": turn_main,
+                      # 已确认归属本轮的去重子会话数（活动摘要「N 个子代理」用）
+                      "childrenCount": len(conf_sids) if conf_sids else 0}
+        if conf_sids:
+            children_t = _agent_children_pub(
+                conf_sids, sub_rows, sub_gen, sub_timing, sub_cost_rows,
+                sid_gen_by_sid, children_cost_fn,
+                scan_model_rows_by_sid=scan_model_rows)
+            turn_block["children"] = children_t or _agent_partition_zero()
+            turn_block["combined"] = _agent_merge_partitions(turn_main,
+                                                             turn_block["children"])
+        else:
+            turn_block["children"] = _agent_partition_zero()
+            comb = dict(turn_main)
+            for k in ("_prov_set", "_model_gen"):
+                comb.pop(k, None)
+            turn_block["combined"] = comb
+        unconf_sids = sorted(unconf_map.get(tid)) if (tid and tid in unconf_map) else []
+        if unconf_sids:
+            urecs = [r for r in sub_rows if r[0] in set(unconf_sids)]
+            turn_block["unconfirmed"] = {
+                "requests": sum(r[3] for r in urecs),
+                "total": sum(r[4] for r in urecs),
+            }
+        # coverage=本轮确认子 token 占全部子 token（与详情 ua 侧同名同义）；
+        # complete/partial 判定用「有链证据占比」（其余轮的确认子不拖累本轮完整性）
+        turn_block["coverage"] = round(covered_turn / total_children, 4) if total_children else 1.0
+        turn_block["status"] = ("complete" if not unconf_sids and covered_linked == total_children
+                                else "partial")
+    return {"v": _AGENT_USAGE_VERSION, "session": session_block, "turn": turn_block}
+
+
+# ---------------------------------------------------------------------------
+# Issue #862 扩展（Usage Inspector 3.2）：今日合计/项目累计/全部项目的主+子
+# 分区。总量恒等既有聚合（今日=全部来源行、项目=主会话+派生会话、全部项目
+# 每请求一次——本层不改变任何总量数字），只把同一总量拆成 main/children 两
+# 分区并经同一 reducer 产生 combined（与快照会话块同源同义）。项目/全部项目
+# 的子桶来自增量逐会话累加（零额外查询）；今日走当日有界查询（_WmFn 水位
+# 缓存，由调用方挂）。增量态不可用时返回 None（消费端按缺块回退旧口径）。
+# ---------------------------------------------------------------------------
+
+_SUB_QS = "('subagent','workflow_child')"
+_SUB_QS_NOT = "(query_source is null or query_source not in ('subagent','workflow_child'))"
+# 分区合计列（与 ap_sess_agg/ap_sess_sub_agg 16 槽逐位同序）：
+# count,inp,out,reas,cr,cw,tot,tool_calls,retries,dur_all,dur_pos,dur_n,ttft_pos,ttft_n,
+# min(started_at),max(completed_at)
+_SUB_SUM_COLS = """count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                  coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                  coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                  coalesce(sum(tool_call_count),0), coalesce(sum(retry_count),0),
+                  coalesce(sum(duration_ms),0),
+                  coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                  coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                  coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                  coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0),
+                  min(started_at), max(completed_at)"""
+
+
+def _incr_scope_sub_totals(con, sids=None):
+    """增量逐会话子桶合计。sids=None 合计全部会话（全部项目分区）；
+    传成员 id 列表=项目分区。返回 (sums16, group_rows, sessions) 或 None。
+    group_rows 行形如 _models_cost_from_rows 输入：(model, provider, n, tot, inp, out, cr, cw)。"""
+    st = _incr_get(con)
+    if st is None:
+        return None
+    try:
+        st._ensure_all_projects(con)
+    except sqlite3.Error:
+        return None
+    if "all_projects" not in st.ready or st.ap_sess_sub_agg is None:
+        return None
+    sums = [0] * 14 + [None, None]
+    sset = set(sids) if sids is not None else None
+    sessions = 0
+    gmap = {}
+    for sid, sub in (st.ap_sess_sub_agg or {}).items():
+        if sset is not None and sid not in sset:
+            continue
+        sessions += 1
+        for i in range(14):
+            if sub[i]:
+                sums[i] += sub[i]
+        # started/ended 取跨会话 min/max（原先求和既无意义也与全量 SQL 回退不等）
+        if sub[14] is not None and (sums[14] is None or sub[14] < sums[14]):
+            sums[14] = sub[14]
+        if sub[15] is not None and (sums[15] is None or sub[15] > sums[15]):
+            sums[15] = sub[15]
+    for sid, groups in (st.ap_sess_sub_groups or {}).items():
+        if sset is not None and sid not in sset:
+            continue
+        for (mk, prov), v in groups.items():
+            # 组行按 (model,provider) 跨会话合并；原先每会话一行会让下游 sub_map
+            # 同键互相覆盖（多子会话同模型时子模型行丢失、主分区多减）
+            acc = gmap.setdefault((mk, prov), [0, 0, 0, 0, 0, 0])
+            for i in range(6):
+                acc[i] += v[i]
+    rows = [(mk, prov, acc[0], acc[1], acc[2], acc[3], acc[4], acc[5])
+            for (mk, prov), acc in gmap.items()]
+    return sums, rows, sessions
+
+
+def _full_scope_partitions(con, sids=None):
+    """project/all_projects 分区的全量 SQL 回退（增量状态不可用：内存库/桩连接/
+    列漂移/测试降级桩）。与增量子桶路径逐项相等：总量=全部 completed 行（含 compact
+    等其他来源，同 ap_sess_agg 口径），主分区由下游减子行得到；子组行按
+    (model,provider) 跨会话合并，子 started/ended 取 min/max。
+    返回 (sub_sums16, sub_group_rows, sub_sessions, total_sums14, total_rows_map)。"""
+    flt = ""
+    params = ()
+    if sids is not None:
+        if not sids:
+            flt = " and 0"
+        else:
+            flt = " and session_id in (" + ",".join("?" * len(sids)) + ")"
+            params = tuple(sids)
+    t_row = con.execute(
+        "select " + _SUB_SUM_COLS + " from model_usage where status='completed'" + flt,
+        params).fetchone()
+    s_row = con.execute(
+        "select " + _SUB_SUM_COLS + ", count(distinct session_id) from model_usage"
+        " where status='completed' and query_source in " + _SUB_QS + flt,
+        params).fetchone()
+    grp_cols = """coalesce(model_id,''), coalesce(provider_id,''), count(*),
+                  coalesce(sum(computed_total_tokens),0), coalesce(sum(input_tokens),0),
+                  coalesce(sum(output_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                  coalesce(sum(cache_creation_input_tokens),0)"""
+    # 分组键在 Python 侧 lower() 并累加（SQLite lower 只折 ASCII；与增量桶逐键相等）
+    t_rows_map = {}
+    sub_map = {}
+    for target, where in ((t_rows_map, "status='completed'" + flt),
+                          (sub_map, "status='completed' and query_source in " + _SUB_QS + flt)):
+        for r in con.execute(
+                "select " + grp_cols + " from model_usage where " + where + " group by 1, 2",
+                params).fetchall():
+            key = ((r[0] or "").lower(), r[1])
+            acc = target.setdefault(key, [0, 0, 0, 0, 0, 0])
+            # 值序=count,tot,inp,out,cr,cw（与增量的 t_rows_map 累加顺序一致）
+            for i in range(6):
+                acc[i] += r[2 + i] or 0
+    sub_rows = [(mk, prov, acc[0], acc[1], acc[2], acc[3], acc[4], acc[5])
+                for (mk, prov), acc in sub_map.items()]
+    return list(s_row[:16]), sub_rows, s_row[16], list(t_row[:14]), t_rows_map
+
+
+def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
+                             all_groups=None, start_ms=None, end_ms=None):
+    """今日/项目/全部项目的主+子分区块（agentUsage.scope）。
+    kind: "today"（当日有界查询）| "project"/"all_projects"（增量子桶）。
+    base=既有卡 dict（avg_tps/turns/sessions/started 等既有语义保持不变）；
+    all_agg/all_groups=全部项目的增量全量桶（由调用方传入避免二次扫描）。
+    任何失败返回 None（消费端按缺块回退旧口径，不伪造分区）。"""
+    try:
+        prov = {}
+        if kind == "today":
+            c_row = con.execute(
+                """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                          coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                          coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                          count(distinct turn_id), count(distinct session_id),
+                          min(started_at), max(completed_at),
+                          coalesce(sum(duration_ms),0),
+                          coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                          coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
+                   from model_usage where status='completed' and completed_at between ? and ?
+                     and query_source in """ + _SUB_QS,
+                (start_ms, end_ms)).fetchone()
+            m_row = con.execute(
+                """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                          coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                          coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                          count(distinct turn_id), count(distinct session_id),
+                          min(started_at), max(completed_at),
+                          coalesce(sum(duration_ms),0),
+                          coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                          coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                          coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
+                   from model_usage where status='completed' and completed_at between ? and ?
+                     and """ + _SUB_QS_NOT,
+                (start_ms, end_ms)).fetchone()
+            if c_row is None or m_row is None:
+                return None
+            c_models, c_cost = _scope_models_cost(
+                con, "completed_at between ? and ? and query_source in " + _SUB_QS,
+                (start_ms, end_ms), None, prov_out=prov)
+            prov_m = {}
+            m_models, m_cost = _scope_models_cost(
+                con, "completed_at between ? and ? and " + _SUB_QS_NOT,
+                (start_ms, end_ms), None, prov_out=prov_m)
+            c_part = _agent_partition_pub(
+                c_row[0], c_row[1], c_row[2], c_row[6], c_row[3], c_row[4], c_row[5],
+                c_row[7], 0, 0, c_row[12], c_row[13], c_row[11], c_row[14], c_row[15],
+                started=c_row[9] or 0, ended=c_row[10] or 0,
+                cost=c_cost, models=c_models,
+                provider_count=prov.get("count") if c_models is not None else None,
+                provider_unknown=bool(prov.get("unknown")) if c_models is not None else False,
+                prov_set=prov.get("set"))
+            m_part = _agent_partition_pub(
+                m_row[0], m_row[1], m_row[2], m_row[6], m_row[3], m_row[4], m_row[5],
+                m_row[7], 0, 0, m_row[12], m_row[13], m_row[11], m_row[14], m_row[15],
+                started=m_row[9] or 0, ended=m_row[10] or 0,
+                cost=m_cost, models=m_models,
+                provider_count=prov_m.get("count") if m_models is not None else None,
+                provider_unknown=bool(prov_m.get("unknown")) if m_models is not None else False,
+                prov_set=prov_m.get("set"))
+            sessions_c = c_row[8] or 0
+        else:
+            sids = None if kind == "all_projects" else sids
+            sset = set(sids) if sids is not None else None
+            sub = _incr_scope_sub_totals(con, sids)
+            if kind == "all_projects":
+                tot_agg, tot_groups = all_agg, all_groups
+            else:
+                st = _incr_get(con)
+                tot_agg = (st.ap_sess_agg if st is not None else None) or {}
+                tot_groups = (st.ap_sess_groups if st is not None else None) or {}
+            if sub is None or tot_agg is None or tot_groups is None:
+                # 全量 SQL 回退（增量不可用：内存库/桩连接/列漂移/测试降级桩），
+                # 与增量子桶路径逐项相等（issue816 增量==全量不变量）
+                sums, sub_rows, sessions_c, t_sums, t_rows_map = _full_scope_partitions(con, sids)
+            else:
+                sums, sub_rows, sessions_c = sub
+                t_sums = [0] * 14
+                t_rows_map = {}
+                for sid, agg in tot_agg.items():
+                    if sset is not None and sid not in sset:
+                        continue
+                    for i in range(14):
+                        if agg[1 + i]:
+                            t_sums[i] += agg[1 + i]
+                for sid, groups in tot_groups.items():
+                    if sset is not None and sid not in sset:
+                        continue
+                    for (mk, prov_id), v in groups.items():
+                        acc = t_rows_map.setdefault((mk, prov_id), [0, 0, 0, 0, 0, 0])
+                        acc[0] += v[4]   # count
+                        acc[1] += v[5]   # tot
+                        acc[2] += v[0]   # inp
+                        acc[3] += v[1]   # out
+                        acc[4] += v[2]   # cr
+                        acc[5] += v[3]   # cw
+            sub_map = {}
+            for (mk, prov_id, n, tot, inp, out, cr, cw) in sub_rows:
+                sub_map[(mk, prov_id)] = [n, tot, inp, out, cr, cw]
+            m_rows = []
+            c_rows = []
+            for key, tacc in t_rows_map.items():
+                sc = sub_map.get(key)
+                if sc is None:
+                    m_rows.append((key[0], key[1], tacc[0], tacc[1], tacc[2], tacc[3], tacc[4], tacc[5]))
+                    continue
+                c_rows.append((key[0], key[1], sc[0], sc[1], sc[2], sc[3], sc[4], sc[5]))
+                m_rows.append((key[0], key[1],
+                               tacc[0] - sc[0], tacc[1] - sc[1], tacc[2] - sc[2],
+                               tacc[3] - sc[3], tacc[4] - sc[4], tacc[5] - sc[5]))
+            for (mk, prov_id, n, tot, inp, out, cr, cw) in sub_rows:
+                if (mk, prov_id) not in t_rows_map:
+                    c_rows.append((mk, prov_id, n, tot, inp, out, cr, cw))
+            prov_c = {}
+            c_models, c_cost = (_models_cost_from_rows(c_rows, None, prov_c)
+                                if c_rows and _pricing is not None else (None, None))
+            prov_m = {}
+            m_models, m_cost = (_models_cost_from_rows(m_rows, None, prov_m)
+                                if m_rows and _pricing is not None else (None, None))
+            c_part = _agent_partition_pub(
+                sums[0], sums[1], sums[2], sums[6], sums[3], sums[4], sums[5],
+                0, 0, 0, sums[10], sums[11], sums[9], sums[12], sums[13],
+                started=sums[14] or 0, ended=sums[15] or 0,
+                cost=c_cost, models=c_models,
+                provider_count=prov_c.get("count") if c_models is not None else None,
+                provider_unknown=bool(prov_c.get("unknown")) if c_models is not None else False,
+                prov_set=prov_c.get("set"))
+            m_part = _agent_partition_pub(
+                t_sums[0] - sums[0], t_sums[1] - sums[1], t_sums[2] - sums[2],
+                t_sums[6] - sums[6], t_sums[3] - sums[3], t_sums[4] - sums[4],
+                t_sums[5] - sums[5], 0, 0, 0,
+                t_sums[10] - sums[10], t_sums[11] - sums[11], t_sums[9] - sums[9],
+                t_sums[12] - sums[12], t_sums[13] - sums[13],
+                started=(base or {}).get("started", 0) or 0,
+                ended=(base or {}).get("last_at", 0) or 0,
+                cost=m_cost, models=m_models,
+                provider_count=prov_m.get("count") if m_models is not None else None,
+                provider_unknown=bool(prov_m.get("unknown")) if m_models is not None else False,
+                prov_set=prov_m.get("set"))
+        combined = _agent_merge_partitions(m_part, c_part)
+        combined.pop("turns", None)   # 分区轮数不在此层计算（子桶未记轮集合）；UI 从基座取
+        return {
+            "status": "complete",
+            "childrenSessions": sessions_c,
+            "main": m_part, "children": c_part, "combined": combined,
+        }
+    except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError, OverflowError, AttributeError):
+        return None
+
+
 def render_session_detail(con, prefix):
     """session:<id前缀>：会话总量 + 按模型 + 子代理明细（任务名与状态条"子智能体目录"同源）。"""
     if host_of(con) == HOST_WORKBUDDY:
@@ -5236,7 +6069,7 @@ def _session_models_cost(con, sid, per_model=None, prov_out=None):
             if _pricing is None:
                 # 价表缺失降级：groups 键 (model, provider) 仍恒在——与慢路径同口径写 prov_out
                 if prov_out is not None:
-                    prov_out["count"], prov_out["unknown"] = _scope_provider_stats(groups)
+                    prov_out["count"], prov_out["unknown"] = _scope_provider_stats(groups, prov_out)
                 models.sort(key=lambda m: -m["total"])
                 return models, None
             raw_groups = st.ap_sess_raw_groups[sid]
@@ -5248,7 +6081,7 @@ def _session_models_cost(con, sid, per_model=None, prov_out=None):
                 prov_of.setdefault(model, prov)
             prov_n = _provider_counts(costs)
             if prov_out is not None:
-                prov_out["count"], prov_out["unknown"] = _scope_provider_stats(costs)
+                prov_out["count"], prov_out["unknown"] = _scope_provider_stats(costs, prov_out)
             for model in models:
                 model["cost_usd"] = per.get(model["model"], 0.0)
                 model["rates"] = _model_rates(model["model"], prov_of.get(model["model"], "")).get("rates")
@@ -5275,7 +6108,7 @@ def _session_models_cost(con, sid, per_model=None, prov_out=None):
         a[1] += r[3]
         raw_groups.append((raw_m, r[1] or "", r[4], r[5], r[6], r[7]))
     if prov_out is not None:
-        prov_out["count"], prov_out["unknown"] = _scope_provider_stats(raw_groups)
+        prov_out["count"], prov_out["unknown"] = _scope_provider_stats(raw_groups, prov_out)
     models = [{"model": model_names[k], "requests": v[0], "total": v[1]} for k, v in models_acc.items()]
     _attach_model_tps(models, per_model)
     if _pricing is None:
@@ -5323,13 +6156,15 @@ def _provider_counts(groups):
     return {k: len(v) for k, v in provs.items()}
 
 
-def _scope_provider_stats(groups):
+def _scope_provider_stats(groups, prov_out=None):
     """范围级供应商统计（usage-inspector 3.1）：整个范围的 distinct 非空 provider
     数与是否存在未知/未归属 provider，返回 (provider_count, has_unknown)。
     groups: (model, provider, ...) 迭代（字典键 (model, provider) 同构）——沿用各链
     已取回内存的分组行派生，不新增 SQL。与 _provider_counts（每模型 providers 数）
     同源不同口径：count 绝不是各模型 providers 相加，空串/NULL 不计入 count，
-    仅以 has_unknown 单独说明（下发端只把 True 写成可选 provider_unknown 键）。"""
+    仅以 has_unknown 单独说明（下发端只把 True 写成可选 provider_unknown 键）。
+    prov_out 传入时旁路写出 ["set"]（3.2 主+子 combined 供应商数按集合去重用，
+    JSON 序列化前由消费端转有序列表）。"""
     provs = set()
     unknown = False
     for g in groups:
@@ -5338,6 +6173,8 @@ def _scope_provider_stats(groups):
             provs.add(p)
         else:
             unknown = True
+    if prov_out is not None:
+        prov_out["set"] = provs
     return len(provs), unknown
 
 
@@ -5367,7 +6204,7 @@ def _models_cost_from_rows(rows, per_model=None, prov_out=None):
     except Exception:
         return None, None
     if prov_out is not None:
-        prov_out["count"], prov_out["unknown"] = _scope_provider_stats(groups)
+        prov_out["count"], prov_out["unknown"] = _scope_provider_stats(groups, prov_out)
     prov_of = {}
     for model, prov, *_ in groups:
         prov_of.setdefault(model, prov)
@@ -6428,15 +7265,22 @@ def _session_snapshot(con, sid, cfg):
             value = st.ap_sess_main.get(sid)
             av_from_incr[0] = True
             if value is None:
-                return (None, None, 0)
+                return (None, None, 0, 0, 0, 0, 0)
+            # 3.2 主+子合并（Issue #862）：七元组补可加中间量——[3]=>0 耗时样本数、
+            # [4]=>0 首字样本分子、[5]=>0 首字样本分母（combined 均值合并用，绝不再平均均值）
             return (value[2] / value[3] if value[3] else None,
-                    value[4] / value[5] if value[5] else None, value[1])
+                    value[4] / value[5] if value[5] else None, value[1],
+                    value[2], value[3], value[4], value[5])
         except (AttributeError, KeyError, TypeError):
             pass
         return con.execute(
             """select avg(case when duration_ms > 0 then duration_ms end),
                       avg(case when time_to_first_token_ms > 0 then time_to_first_token_ms end),
-                      coalesce(sum(duration_ms),0)
+                      coalesce(sum(duration_ms),0),
+                      coalesce(sum(case when duration_ms > 0 then duration_ms end),0),
+                      count(case when duration_ms > 0 then 1 end),
+                      coalesce(sum(case when time_to_first_token_ms > 0 then time_to_first_token_ms end),0),
+                      count(case when time_to_first_token_ms > 0 then 1 end)
                from model_usage where session_id=? and status='completed'
                  and (query_source is null or query_source='main_turn')""", (sid,)).fetchone()
     _sess_av._skip_verify_after = lambda: av_from_incr[0]
@@ -6448,7 +7292,10 @@ def _session_snapshot(con, sid, cfg):
               "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0,
               "total": 0, "duration_ms": 0, "ttft_ms": 0, "avg_duration_ms": 0, "avg_ttft_ms": 0,
               "started": 0, "ended": 0,
-              "tps": 0, "rated_output": 0, "unrated_output": 0, "gen_ms": 0}
+              "tps": 0, "rated_output": 0, "unrated_output": 0, "gen_ms": 0,
+              # 3.2 主+子合并（Issue #862）：可加中间量（combined 均值合并用）
+              "dur_pos_ms": 0, "dur_n": 0, "ttft_pos_ms": 0, "ttft_n": 0,
+              "_model_gen": {}}
         if not last or not last["turn_id"]:
             return lt
         tid = last["turn_id"]
@@ -6532,8 +7379,14 @@ def _session_snapshot(con, sid, cfg):
                     acc[5] += r[7] or 0
             lt["avg_duration_ms"] = round((dur_sum / dur_n) if dur_n else 0)
             lt["avg_ttft_ms"] = round((ttft_sum / ttft_n) if ttft_n else 0)
+            # 3.2 主+子合并（Issue #862）：可加中间量下发
+            lt["dur_pos_ms"] = dur_sum
+            lt["dur_n"] = dur_n
+            lt["ttft_pos_ms"] = ttft_sum
+            lt["ttft_n"] = ttft_n
             turn_per_model = {}
             lt.update(_turn_rate(rate_rows, covers, turn_per_model))
+            lt["_model_gen"] = turn_per_model
             turn_prov = {}
             if _pricing is not None:
                 grouped = [
@@ -6599,13 +7452,22 @@ def _session_snapshot(con, sid, cfg):
         # >0 过滤无效样本（缺首字/零耗时行不进均值，同测速无效段哲学）
         av = con.execute(
             """select avg(case when duration_ms > 0 then duration_ms end),
-                      avg(case when time_to_first_token_ms > 0 then time_to_first_token_ms end)
+                      avg(case when time_to_first_token_ms > 0 then time_to_first_token_ms end),
+                      coalesce(sum(case when duration_ms > 0 then duration_ms end),0),
+                      count(case when duration_ms > 0 then 1 end),
+                      coalesce(sum(case when time_to_first_token_ms > 0 then time_to_first_token_ms end),0),
+                      count(case when time_to_first_token_ms > 0 then 1 end)
                from model_usage where session_id=? and turn_id=? and status='completed'
                  and (query_source is null or query_source='main_turn')""",
             (sid, tid),
         ).fetchone()
         lt["avg_duration_ms"] = round(av[0] or 0)
         lt["avg_ttft_ms"] = round(av[1] or 0)
+        # 3.2 主+子合并（Issue #862）：列漂移降级路径同样下发可加中间量
+        lt["dur_pos_ms"] = av[2] or 0
+        lt["dur_n"] = av[3] or 0
+        lt["ttft_pos_ms"] = av[4] or 0
+        lt["ttft_n"] = av[5] or 0
         lt_src_cond = (
             "(query_source is null or query_source in ('subagent','workflow_child'))"
             if is_child else
@@ -6618,6 +7480,7 @@ def _session_snapshot(con, sid, cfg):
                  and {lt_src_cond}""",
             (sid, tid),
         ).fetchall(), covers, turn_per_model))
+        lt["_model_gen"] = turn_per_model
         # v202 本轮预估费用（列漂移降级路径，review F4）：turn_rows 不可用时退回原
         # _scope_models_cost 兜底（无 query_source 依赖可成功）；models/cost_usd/
         # provider 统计与主路径同门控，prov_out 同口径填充。
@@ -6654,8 +7517,12 @@ def _session_snapshot(con, sid, cfg):
                       coalesce(sum(m.input_tokens),0), coalesce(sum(m.output_tokens),0),
                       coalesce(sum(m.cache_read_input_tokens),0), coalesce(sum(m.reasoning_tokens),0),
                       coalesce(sum(m.cache_creation_input_tokens),0), max(m.completed_at), s2.time_created,
-                      min(m.started_at)
+                      min(m.started_at),
+                      coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
+                      coalesce(te.err,0)
                from model_usage m join session s2 on m.session_id = s2.id
+               left join (select session_id, count(*) as err from tool_usage
+                           where status='error' group by session_id) te on te.session_id=m.session_id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
                group by m.session_id order by max(m.completed_at) desc""",
             (sid,),
@@ -6679,15 +7546,26 @@ def _session_snapshot(con, sid, cfg):
     # 全部 completed 行）+ distinct turn_id（请求轮数，轮=turn_id 分组）。全部在既有
     # sub_gen 扫描内顺带完成，零额外查询；旧快照缺字段消费端按 >0 门控降级。
     sub_timing = {}
+    # 3.2（Issue #862，审查 R1-MINOR-2）：逐行模型费用行（与父级汇总同 query_source
+    # 过滤）——轮分区模型明细不再经 _sub_models_cost_rows 混入子会话自身的
+    # compact/main_turn 行；零新增查询（既有扫描加 4 列）。
+    scan_model_rows = {}
     if sub_rows:
         for r in con.execute(
             """select m.session_id, m.output_tokens, m.first_token_at, m.completed_at,
                       m.started_at, m.reasoning_tokens, m.model_id, m.provider_id,
-                      m.duration_ms, m.time_to_first_token_ms, m.turn_id
+                      m.duration_ms, m.time_to_first_token_ms, m.turn_id,
+                      m.input_tokens, m.cache_read_input_tokens,
+                      m.cache_creation_input_tokens, m.computed_total_tokens
                from model_usage m join session s2 on m.session_id = s2.id
                where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'""",
             (sid,),
         ):
+            scan_model_rows.setdefault(r["session_id"], []).append(
+                (r["model_id"] or "", r["provider_id"] or "", 1,
+                 r["computed_total_tokens"] or 0, r["input_tokens"] or 0,
+                 r["output_tokens"] or 0, r["cache_read_input_tokens"] or 0,
+                 r["cache_creation_input_tokens"] or 0))
             g = sub_gen.setdefault(r["session_id"], [0, 0])
             tokens = r["output_tokens"] or 0
             gen_ms = _row_gen_ms(r, covers)
@@ -6722,10 +7600,11 @@ def _session_snapshot(con, sid, cfg):
     sub_ttft_pos = sum(t[3] for t in sub_timing.values())
     sub_avg_dur = round(sub_dur_pos / sub_dur_n) if sub_dur_n else 0
     sub_avg_ttft = round(sub_ttft_pos / sub_ttft_n) if sub_ttft_n else 0
+    child_prov = {}   # 3.2：子分区供应商统计（combined 供应商数按集合去重用）
     if sub_rows:
         sub_models, sub_cost = _scope_models_cost(
             con, "query_source in ('subagent','workflow_child') and session_id in (select id from session where parent_id=?)", (sid,),
-            sub_model_gen)
+            sub_model_gen, prov_out=child_prov)
     else:
         sub_models, sub_cost = (_models_cost_from_rows([], sub_model_gen)
                                 if _pricing is not None else (None, None))
@@ -6795,6 +7674,21 @@ def _session_snapshot(con, sid, cfg):
     # v202 起同一条 GROUP BY (model_id, provider_id) 查询顺带产出预估费用。
     sess_prov = {}
     models, sess_cost = _session_models_cost(con, sid, sess_rate["per_model"], prov_out=sess_prov)
+    # ---- Issue #862 主+子代理统一用量（Usage Inspector 3.2）----
+    # 会话合并零新增 SQL（M=既有 session_usage、C=既有 sub 扫描内存结构）；
+    # 轮归属走权威链（part.metadata.childSessionId|agentId 回执 → part.callID =
+    # tool_usage.tool_call_id → tool_usage.turn_id），复用冲突只作未确认候选。
+    # 装配异常不拖垮快照：消费端按缺块走旧主统计（honest legacy 降级）。
+    try:
+        cand, link_cap = _agent_turn_links_hot(con, sid)
+        agent_usage = _agent_usage_build(
+            u, sess_av, sess_rate, sess_prov, models, sess_cost,
+            lt, started_ms, latest_at, sub_rows, sub_turns,
+            sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
+            _models_cost_from_rows, cand, link_cap, scan_model_rows,
+            sess_tool_errors=tools["errors"])
+    except Exception:
+        agent_usage = None
     return {
         "sid": sid,
         "title": (srow["title"] if srow is not None else "") or "",
@@ -6856,6 +7750,9 @@ def _session_snapshot(con, sid, cfg):
         "is_sub": _is_sub_sid(sid),
         "sub_kind": _sub_kind_of(sid),   # 工作流支持：agent/workflow/空串，消费端按缺省容错
         "parent": (srow["parent_id"] if srow is not None else None),
+        # 3.2 主+子代理统一用量（Issue #862）：版本化块；轻量行/旧宿主缺块，
+        # 渲染端按缺块回退旧主统计并显「仅主」
+        "agentUsage": agent_usage,
     }
 
 
@@ -7967,6 +8864,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # 可选增强字段：任何失败按无字段降级，不拖垮整帧（同 provider_fallback 口径）。
         if con is not None:
             proj_cache = {}
+            pj_au_cache = {}
             for row in rec:
                 psid = row.get("sid")
                 if not psid or row.get("remote") or "project" in row:
@@ -7982,7 +8880,31 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                         # 本 except 导致 snapshot 整体失败。
                         proj_cache[psid] = None
                 if proj_cache[psid]:
-                    row["project"] = proj_cache[psid]
+                    # 3.2（Issue #862 扩展）：项目主+子分区块。按项目身份缓存（同项目多行
+                    # 只算一次）；轻量行跳过（与 v159 models 粒度一致，不为块把轻行变重）。
+                    try:
+                        if "models" in row:
+                            prow2 = con.execute(
+                                "select project_id, directory from session where id=?", (psid,)).fetchone()
+                            if prow2 and prow2[0]:
+                                pkey2 = _norm_path_key((prow2[1] or "").replace("\\", "/").rstrip("/"))
+                                pj_key = (prow2[0], pkey2)
+                                if pj_key not in pj_au_cache:
+                                    members2 = _project_members(con, prow2[0], pkey2)["members"]
+                                    pj_au_cache[pj_key] = _scope_agent_usage_scope(
+                                        con, "project", sids=sorted(members2), base=proj_cache[psid])
+                                _pj_au = pj_au_cache[pj_key]
+                                # 不写共享缓存基座（复审 R2-MAJOR：写进 _PROJ_CACHE 会让旧块跨帧
+                                # 残留、轻量行继承，失败/跳过时残留旧数字）——逐行浅拷挂块；
+                                # 失败/跳过时行基座不含块=legacy 降级。失败省键同今日/全部项目。
+                                pj_row = dict(proj_cache[psid])
+                                if _pj_au is not None:
+                                    pj_row["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": _pj_au}
+                                row["project"] = pj_row
+                    except Exception:
+                        pass
+                    if "project" not in row:
+                        row["project"] = proj_cache[psid]
         # rec 建好后把远端快照挂到池首：overlay 按 sid 匹配 mine，顺序只影响兜底展示
         rec = ([remote_by[s] for s in reversed(remote_ids)] + rec) if scopes is None else (
             [{**_empty_snapshot(sid, cfg), **row} for (sid, _), row in remote_by.items()] + rec)
@@ -7994,6 +8916,26 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # v331 全部项目聚合：桌面快照链显式开启；
         # 失败按无字段降级，不拖垮整帧（与 provider_fallback 同款口径）
         all_proj = _all_projects_usage_safe(con) if include_all_projects else None
+        if all_proj:
+            # 3.2（Issue #862 扩展）：全部项目主+子分区块（增量子桶 Σ全部会话；
+            # 直接挂共享基座但失败/异常必删键——rev/身份稳定性（serve push 去重）与
+            # 不残留旧块兼得（R3-MAJOR 的异常残留由 except 内 pop 根绝，不再逐帧拷贝）
+            # 增量不可用时函数内全量 SQL 回退，结果逐项相等）。失败/异常一律省键。
+            try:
+                st_au = _incr_get(con)
+                if st_au is not None:
+                    st_au._ensure_all_projects(con)
+                all_proj["agentUsage"] = _scope_agent_usage_scope(
+                    con, "all_projects", base=all_proj,
+                    all_agg=st_au.ap_sess_agg if st_au is not None else None,
+                    all_groups=st_au.ap_sess_groups if st_au is not None else None)
+                if all_proj["agentUsage"] is None:
+                    all_proj.pop("agentUsage", None)   # 失败省键（与今日/项目一致）
+                else:
+                    # 消费端读 agentUsage.scope（同今日/项目块）
+                    all_proj["agentUsage"] = {"v": _AGENT_USAGE_VERSION, "scope": all_proj["agentUsage"]}
+            except Exception:
+                all_proj.pop("agentUsage", None)   # 异常同样省键，不残留旧块
         qi_list = _quota_interrupted_safe(con) if include_quota_interrupted and con is not None else None
         wt_facts = _worktree_facts_safe(con, force_sids) if include_worktree else None
         # v421：压缩边界表候选=最新会话 + force_sid（去重保序）——时间线标注只关心
@@ -8001,6 +8943,15 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         cmp_map = (_session_compactions_safe(
             con, list(dict.fromkeys(([latest_sid] if latest_sid else []) + list(force_sids))))
             if include_compactions else None)
+        # 3.2（Issue #862 扩展）：今日主+子分区（当日有界查询，_WmFn 水位缓存同
+        # today_detail 口径；总量走既有精确路径不变，分区只喂拆分展示）。失败省键。
+        today_au = None
+        if con:
+            try:
+                today_au = _cached_agg(("todayua", start_ms), _WmFn(lambda: _scope_agent_usage_scope(
+                    con, "today", base=None, start_ms=start_ms, end_ms=end_ms), con))
+            except Exception:
+                today_au = None
         return {
             # 宿主与能力声明（v241）：消费端据此选择可用指标，不再靠字段缺失猜数据源；
             # 旧消费端忽略未知键，不影响既有渲染。
@@ -8032,6 +8983,10 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                 **({"models": today_detail["models"]} if today_detail and today_detail["models"] else {}),
                 # 供应商统计（usage-inspector 3.1）：今日去重非空 provider 数 + 未知标记，
                 # 随 today_detail 透传（明细早退/失败省键，不伪造 0）
+                # 3.2（Issue #862 扩展）：今日主+子分区块（combined==既有总量，守恒）；
+                # 消费端读 agentUsage.scope（07 statUaView scopeKind），必须带版本化包装；失败省键
+                **({"agentUsage": {"v": _AGENT_USAGE_VERSION, "scope": today_au}}
+                   if today_au is not None else {}),
                 **({"provider_count": today_detail["provider_count"]}
                    if today_detail and "provider_count" in today_detail else {}),
                 **({"provider_unknown": True}
@@ -11776,6 +12731,14 @@ _UD_CHART_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_CHART_PROJ_MAIN_
 
 _UD_MS_MAX = 32503680000000   # 毫秒值跨平台安全整数上界（3000-01-01T00:00:00Z，防 Windows CRT localtime/mktime 溢出）
 
+# Issue #862 P2：ua:true 统一范围（主会话 + C(S)/C(T) 子会话分区，口径同快照
+# agentUsage 块）。内部能力键，不是用户开关。跟随统一范围的视图只有五视图
+# （overview/requests/models/cost/chart）+ 复用同一 WHERE 的 percentiles；
+# sessions/projects/turns/trend 保持 legacy（scope 集合语义不变）。
+_UD_UA_VIEWS = frozenset(("overview", "requests", "models", "cost", "chart", "percentiles"))
+_UD_UA_CHILD_MAX = _UD_IN_CHUNK   # 统一范围 children 有界 IN 上限（同 project 会话集 IN 纪律）；超出走等价 parent_id 子查询，capability/证据不足回退 legacy
+_UD_UA_SOURCE_IN = ("+{a}.query_source IN ('subagent','workflow_child')")   # 一元 + 抑制该列索引资格：统一范围恒由 session_id 索引驱动（EXPLAIN 取证：query_source 索引分支会全库游走子代理行）
+
 
 def _ud_is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
@@ -11808,7 +12771,7 @@ def _ud_parse(req):
     if not isinstance(req, dict):
         return None, "bad_request"
     for key in req:
-        if key not in ("v", "view", "requestId", "scope", "filters", "limit", "cursor"):
+        if key not in ("v", "view", "requestId", "scope", "filters", "limit", "cursor", "ua"):
             return None, "bad_request"
     if not _ud_is_int(req.get("v", 1)) or req.get("v", 1) != 1:
         return None, "bad_request"
@@ -11936,6 +12899,9 @@ def _ud_parse(req):
         sort = _UD_SORTS[view][0] if _UD_SORTS[view] else ""
     elif not isinstance(sort, str) or sort not in _UD_SORTS[view]:
         return None, "bad_request"   # 每视图排序白名单（§4.3）
+    raw_ua = req.get("ua")
+    if raw_ua is not None and not isinstance(raw_ua, bool):
+        return None, "bad_request"   # Issue #862 P2：ua 只收布尔（chartRange 同风格），非布尔绝不猜
     limit = req.get("limit")
     limit = 50 if limit is None else limit
     if not _ud_is_int(limit) or limit not in _UD_LIMITS:
@@ -11949,7 +12915,7 @@ def _ud_parse(req):
     return {
         "view": view, "requestId": request_id, "kind": kind, "sessionId": sid,
         "anchor": anchor, "projectId": project_id, "turnEndedMs": turn_ended, "chartTurnId": chart_turn_id,
-        "chartProjectExact": chart_project_exact,
+        "chartProjectExact": chart_project_exact, "ua": raw_ua is True,
         "fromMs": fm, "toMs": tm, "q": q, "model": model, "provider": exact["provider"], "agent": exact["agent"], "source": exact["source"], "chartRange": chart_range, "sort": sort,
         "limit": limit, "cursor": cur,
     }, None
@@ -11974,17 +12940,20 @@ def _ud_scope_key(norm):
     return "local:" + norm["kind"] + ":" + key
 
 
-def _ud_fingerprint(norm, win, turn_id=None):
+def _ud_fingerprint(norm, win, turn_id=None, ua=False):
     """修订 v2 §2（补充 §1）：f = hash(view + scope + 解析后窗口 + 其余 filters
     + sort + limit + 生效 turnId)。窗口先做缺省填充（end=首页 asOfMs，写入游标
     endMs）与 clamp（366 天）再入指纹——默认 7 天窗/跨零点续页不漂移、必不
     cursor_stale；生效 turnId（首页推导值 / 续页游标值）一并入指纹，防篡改
     游标 turnId 跨轮读数。不含 pricing/fx 版本（计价中途刷新不打断翻页；费用按
-    取数时点现价）。"""
+    取数时点现价）。ua 入指纹取「实际按统一范围执行」（ctx，非请求键）：legacy
+    回退与统一范围两种口径不共用游标（Issue #862 P2）。"""
     scope_part = [norm["kind"], norm["sessionId"], norm["anchor"],
                   norm["projectId"], norm["turnEndedMs"], turn_id]
     if norm.get("chartProjectExact"):
         scope_part.append("chartProjectExact")   # 精确项目身份不能借用普通详情的游标
+    if ua:
+        scope_part.append("ua")   # 统一范围游标不与 legacy 互通；ua 缺省时指纹字节与旧版逐字节一致
     filters_part = {"q": norm["q"], "model": norm["model"],
                     "fromMs": win[0], "toMs": win[1]}
     if norm.get("provider"):
@@ -12026,11 +12995,12 @@ def _ud_parse_cursor(cur_str):
     return c, None
 
 
-def _ud_make_cursor(norm, win, tv, key, turn_id=None):
+def _ud_make_cursor(norm, win, tv, key, turn_id=None, ua=False):
     """修订 v2 §2：{tv,key,f,endMs,turnId}；endMs 钉住首页生效窗端（解析后窗
     口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）并纳入 f。key 与校验侧
-    对称归一为字符串（宿主 model_usage.id 为 TEXT 主键）。"""
-    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id),
+    对称归一为字符串（宿主 model_usage.id 为 TEXT 主键）。ua=统一范围实执行
+    （Issue #862 P2），随 f 入哈希。"""
+    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id, ua=ua),
                        "endMs": win[1], "turnId": turn_id},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -12156,7 +13126,8 @@ def _ud_resolve(con, norm, pinned_turn, now_ms):
     索引，禁止裸查全表扫，修订 v2 补充 §3）。返回 (ctx, None) 或 (None, reason)。"""
     kind = norm["kind"]
     ctx = {"kind": kind, "turnId": None, "userMessageId": None, "turnFallback": False,
-           "noTurn": False, "projectKey": None, "projIds": None}
+           "noTurn": False, "projectKey": None, "projIds": None,
+           "ua": False, "uaChildren": None, "uaSub": False, "uaCoverage": None}
     tables = _tool_usage_tables(con)
     if "model_usage" not in tables:
         return None, "db_missing"
@@ -12234,24 +13205,107 @@ def _ud_resolve(con, norm, pinned_turn, now_ms):
                 "SELECT id FROM session WHERE parent_id IN (" + qm + ")", part).fetchall()]
         ctx["projIds"] = ids
         ctx["projectKey"] = {"projectId": norm["projectId"], "directoryKey": norm["anchor"]}
+    _ud_ua_setup(con, norm, ctx)
     return ctx, None
+
+
+def _ud_ua_setup(con, norm, ctx):
+    """Issue #862 P2：ua:true 统一范围准备（session/turn + _UD_UA_VIEWS）。
+    ctx["ua"] 只在该请求真按统一范围执行时置 True（capability/证据不足一律保持
+    False 回 legacy，fail-closed 不降口径）；游标指纹按 ctx["ua"] 入哈希，同一
+    scope 两种口径不共用游标。children 有界 IN（session_parent_idx；超帽走等价
+    parent_id 子查询），turn 只收候选集合恰为 {本轮} 的确认子会话（复用冲突不入
+    查询集合，与快照 C(T) 同口径）。uaCoverage：turn=确认子会话 token ÷ 全部
+    子会话 token（round4，同快照）；无子行=1；查不出（sqlite 异常/非 turn
+    统一范围）=None。"""
+    kind = ctx["kind"]
+    if not norm.get("ua") or kind not in ("session", "turn") or norm["view"] not in _UD_UA_VIEWS:
+        return
+    if "parent_id" not in _tool_usage_columns(con, "session"):
+        return   # 旧宿主 session 缺 parent_id 列：C(S) 集合不可表达 → legacy
+    sid = norm["sessionId"]
+    if kind == "session":
+        rows = con.execute("SELECT id FROM session WHERE parent_id=? LIMIT ?",
+                           (sid, _UD_UA_CHILD_MAX + 1)).fetchall()
+        if rows is None:
+            return
+        if len(rows) > _UD_UA_CHILD_MAX:
+            ctx["uaSub"] = True   # 超帽：等价 parent_id 子查询（同一集合语义，EXPLAIN 仍走索引）
+        else:
+            ctx["uaChildren"] = [r[0] for r in rows]
+        ctx["ua"] = True
+        return
+    if not _tool_usage_turn_capable(con):
+        return   # tool_usage 缺链路列（旧宿主）：快照同款 unavailable(schema) → legacy
+    if ctx.get("noTurn") or not ctx["turnId"]:
+        return   # 无已完成主轮：查询本就空集，无统一口径可言
+    cand, _capable = _agent_turn_links_hot(con, sid)
+    if not cand:
+        return   # 链路不可用或无任何 part 证据（快照 partial/unavailable 同源）→ legacy
+    tid = ctx["turnId"]
+    # 确认子集合必须与 parent_id 直子相交（审查 R1-MINOR-1）：畸形 childSessionId
+    # 指向非本父子会话时不入轮 scope（快照侧 sub_rows 有同款守卫）
+    child_set = {r[0] for r in con.execute("SELECT id FROM session WHERE parent_id=?", (sid,))}
+    confirmed = sorted(c for c, tset in cand.items() if tset == {tid} and c in child_set)
+    if not confirmed or len(confirmed) > _UD_UA_CHILD_MAX:
+        return   # 本轮无确认子会话（或病态超帽）→ 保持原 WHERE
+    ctx["uaChildren"] = confirmed
+    ctx["ua"] = True
+    try:
+        row = con.execute(
+            "SELECT coalesce(sum(computed_total_tokens),0),"
+            " coalesce(sum(case when session_id IN (" + ",".join("?" * len(confirmed)) + ")"
+            " then computed_total_tokens else 0 end),0)"
+            " FROM model_usage WHERE status='completed'"
+            " AND query_source IN ('subagent','workflow_child')"
+            " AND session_id IN (SELECT id FROM session WHERE parent_id=?)",
+            confirmed + [sid]).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is None:
+        ctx["uaCoverage"] = None   # 无法证明（查询失败）→ null，不冒充 0/1
+    else:
+        total, conf_tok = row[0] or 0, row[1] or 0
+        ctx["uaCoverage"] = round(conf_tok / total, 4) if total > 0 else 1.0   # 无子行=1
 
 
 def _ud_scope_frag(ctx, norm, alias="m", with_turn=True):
     """per-scope 必选谓词（修订 v2 §5）→ (SQL 片段含前导 AND, params)。
     turn → turn_id=?（不限 query_source，行带 querySource）；session → session_id=?；
     project → 会话集 IN（≤200 字面单块；更大走等价子查询，同一集合语义）；
-    today/all_projects → 仅范围窗（无片段）。"""
+    today/all_projects → 仅范围窗（无片段）。
+    ua 统一范围（Issue #862 P2，仅 _UD_UA_VIEWS）：session → 本会话 ∪ C(S) 子
+    会话（query_source IN ('subagent','workflow_child')，与快照同口径）；turn →
+    本轮主行 ∪ 确认子会话整会话行（子会话行不带父 turn_id，按会话计入）。两处
+    query_source 谓词都带一元 +（抑制该列索引资格）：EXPLAIN 取证统一范围恒由
+    session_id 索引驱动（session_turn / session_parent_idx），否则规划器选
+    query_source 索引分支会全库游走子代理行。"""
     col = alias + ".session_id"
     kind = ctx["kind"]
     if kind == "turn":
         if ctx.get("noTurn"):
             return " AND 1=0", []
         if with_turn and ctx["turnId"]:
+            if ctx.get("ua"):
+                children = ctx.get("uaChildren") or []
+                return (" AND ((" + col + "=? AND " + alias + ".turn_id=?)"
+                        " OR (" + col + " IN (" + ",".join("?" * len(children)) + ")"
+                        " AND " + _UD_UA_SOURCE_IN.format(a=alias) + "))",
+                        [norm["sessionId"], ctx["turnId"]] + children)
             return (" AND " + col + "=? AND " + alias + ".turn_id=?",
                     [norm["sessionId"], ctx["turnId"]])
         return " AND " + col + "=?", [norm["sessionId"]]
     if kind == "session":
+        if ctx.get("ua"):
+            if ctx.get("uaSub"):
+                return (" AND (" + col + "=? OR (" + col +
+                        " IN (SELECT id FROM session WHERE parent_id=?)"
+                        " AND " + _UD_UA_SOURCE_IN.format(a=alias) + "))",
+                        [norm["sessionId"], norm["sessionId"]])
+            children = ctx.get("uaChildren") or []
+            return (" AND " + col + " IN (" + ",".join("?" * (len(children) + 1)) + ")"
+                    " AND (+" + col + "=? OR " + _UD_UA_SOURCE_IN.format(a=alias) + ")",
+                    [norm["sessionId"]] + children + [norm["sessionId"]])
         return " AND " + col + "=?", [norm["sessionId"]]
     if kind == "project":
         ids = ctx.get("projIds") or []
@@ -12689,7 +13743,7 @@ def _ud_chart_time_range(ts, bucket):
 
 
 def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, cost_status=None,
-                        cost_kind=None, project_chunks=None, child_turn=False):
+                        cost_kind=None, project_chunks=None, child_turn=False, ua_sid=None):
     """按时间、模型、供应商、Agent、query_source（NULL/空 → "unknown" 桶）合并
     真实请求；不丢弃超限组。
 
@@ -12697,6 +13751,8 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
     不先平均速度或首字延迟。费用按每个桶中的模型/供应商组统一估算；
     每行带 inputKnown/cacheReadKnown/cacheWriteKnown/reasoningKnown 独立
     已知标志（组内 NULL/非数值行计数=0 才 known，不复用 tokensKnown 等）。
+    ua_sid（Issue #862 P2，统一范围时=scope sessionId）：每组输出 ua 字段——
+    组内全部行来自子会话=1、全部来自本会话=0、混合=2；legacy 不带该键。
     """
     groups = {}
     model_names = {}
@@ -12754,9 +13810,15 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
                            "ttftSumMs": 0, "ttftSamples": 0, "tokensKnown": True,
                            "cacheKnown": True, "costKnown": True,
                            "inputMissing": 0, "cacheReadMissing": 0,
-                           "cacheWriteMissing": 0, "reasoningMissing": 0}
+                           "cacheWriteMissing": 0, "reasoningMissing": 0,
+                           "uaMain": 0, "uaChild": 0}
         item = groups[key]
         item["requests"] += 1
+        if ua_sid is not None:
+            if row.get("session_id") == ua_sid:
+                item["uaMain"] += 1
+            else:
+                item["uaChild"] += 1
         for field, column in (("total", "computed_total_tokens"), ("input", "input_tokens"),
                               ("output", "output_tokens"), ("cacheRead", "cache_read_input_tokens"),
                               ("cacheWrite", "cache_creation_input_tokens")):
@@ -12820,6 +13882,12 @@ def _ud_chart_aggregate(rows, covers, bucket, max_groups=2000, ttft_all=False, c
     for key in sorted(groups):
         item = groups[key]
         item["modelId"] = model_names[key[1]]
+        if ua_sid is not None:
+            ua_main, ua_child = item.pop("uaMain"), item.pop("uaChild")
+            item["ua"] = 1 if ua_main == 0 else (0 if ua_child == 0 else 2)
+        else:
+            item.pop("uaMain", None)
+            item.pop("uaChild", None)
         # 每字段独立已知标志按本组缺失计数产出（缺失计数=0 才 known），
         # 不得被任何跨组聚合 SUM 抹平；内部计数键不随 frame 外发。
         item["inputKnown"] = item.pop("inputMissing") == 0
@@ -12873,6 +13941,34 @@ def _ud_chart_card_cost(con, norm, ctx, win):
         return total, {key: per.get(name, 0.0) for key, name in names.items()}
 
     try:
+        if ctx.get("ua") and kind in ("session", "turn"):
+            # Issue #862 P2 统一范围锚点：统一集合（主 ∪ C(S)/确认子）单次
+            # (model,provider) GROUP BY 复算——与图表 raw 基组同一聚合形状与舍入
+            # 序（按分区各自 merge 再相加会在 1e-8 位漂移，units 精确核对必炸）。
+            # 门控强度不变：仍是独立于分桶聚合的整卡复算，任一环不可计价 → None
+            # （cost_mismatch）。
+            if kind == "session":
+                if ctx.get("uaSub"):
+                    cond = ("(session_id=? OR (query_source in"
+                            " ('subagent','workflow_child') AND session_id IN"
+                            " (SELECT id FROM session WHERE parent_id=?)))")
+                    args = [norm["sessionId"], norm["sessionId"]]
+                else:
+                    children = ctx.get("uaChildren") or []
+                    if children:
+                        cond = ("(session_id=? OR (query_source in"
+                                " ('subagent','workflow_child') AND session_id IN ("
+                                + ",".join("?" * len(children)) + ")))")
+                        args = [norm["sessionId"]] + children
+                    else:
+                        cond, args = "session_id=?", [norm["sessionId"]]   # 空子分区=主卡
+            else:
+                children = ctx.get("uaChildren") or []
+                cond = ("((session_id=? AND turn_id=?) OR (query_source in"
+                        " ('subagent','workflow_child') AND session_id IN ("
+                        + ",".join("?" * len(children)) + ")))")
+                args = [norm["sessionId"], ctx["turnId"]] + children
+            return from_models(_scope_models_cost(con, cond, args))
         if kind == "turn":
             return from_models(_scope_models_cost(con, "session_id=? and turn_id=?",
                                                 (norm["sessionId"], ctx["turnId"])))
@@ -12992,7 +14088,8 @@ def _ud_view_chart(con, norm, ctx, win, cur, warnings):
     try:
         items = _ud_chart_aggregate(stream(), covers, bucket, ttft_all=ctx["kind"] in ("project", "all_projects"),
                                     cost_status=cost_status, cost_kind=ctx["kind"], project_chunks=project_chunks,
-                                    child_turn=child_turn)
+                                    child_turn=child_turn,
+                                    ua_sid=norm["sessionId"] if ctx.get("ua") else None)
     except ChartLimitExceeded:
         return {"error": "sample_capped", "meta": {"candidateRows": info["count"]}}
     except _UdChartBoundaryUnavailable:
@@ -13269,7 +14366,8 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
         tv = (last["completed_at"] or 0) if norm["sort"] == "time_desc" \
             else (last["computed_total_tokens"] or 0)
         next_cursor = _ud_make_cursor(norm, win, tv, last["id"],
-                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None,
+                                      ua=ctx.get("ua", False))
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     total_count = None
@@ -13402,7 +14500,8 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
         last = page[-1]
         tv = last["total"] if norm["sort"] == "token_desc" else last["requests"]
         next_cursor = _ud_make_cursor(norm, win, tv, last["modelId"],
-                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None,
+                                      ua=ctx.get("ua", False))
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
@@ -13753,7 +14852,8 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
         last = page[-1]
         next_cursor = _ud_make_cursor(norm, win, last["total"],
                                       last["modelId"] + "\x1f" + (last["provider_id"] or ""),
-                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None,
+                                      ua=ctx.get("ua", False))
     out_meta = {"rangeTotal": range_total}
     cov = _ud_cost_pricing_coverage(all_groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
     if cov:
@@ -13863,13 +14963,14 @@ def _ud_query_inner(con, req):
         # §4.2「start 不得晚于 end−1ms」：toMs 早于缺省起点等倒置窗 → bad_request，
         # 不回空集冒充「无数据」。
         return _ud_envelope(norm, view, reason="bad_request")
-    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"]):
+    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"], ua=ctx.get("ua", False)):
         return _ud_envelope(norm, view, reason="cursor_stale")
     out = _UD_HANDLERS[view](con, norm, ctx, win, cur, warnings)
     if "error" in out:
         meta = {"turnId": ctx["turnId"], "userMessageId": ctx["userMessageId"],
                 "projectKey": ctx["projectKey"]}
         meta.update(out.get("meta") or {})   # sample_capped 携带 meta.candidateRows
+        _ud_ua_meta(ctx, meta)
         return _ud_envelope(norm, view, reason=out["error"], meta=meta)
     items = out["items"]
     if items:
@@ -13881,10 +14982,21 @@ def _ud_query_inner(con, req):
     meta = {"turnId": ctx["turnId"], "userMessageId": ctx["userMessageId"],
             "projectKey": ctx["projectKey"]}
     meta.update(out.get("meta") or {})
+    _ud_ua_meta(ctx, meta)
     return _ud_envelope(norm, view, status=status, items=items, warnings=warnings,
                         meta=meta, next_cursor=out.get("nextCursor"),
                         total_count=out.get("totalCount"),
                         data_range=out.get("dataRange"), coverage=out.get("coverage"))
+
+
+def _ud_ua_meta(ctx, meta):
+    """Issue #862 P2：统一范围实执行时 meta 带 ua:true 与 coverage（非统一范围
+    不带 ua 键——旧客户端 meta 形状逐字节不变）。coverage 仅 turn 统一范围有值
+    （确认子会话 token 占比）；session 统一范围= None（无轮归属语义，无法证明）；
+    legacy 全无。"""
+    if ctx.get("ua"):
+        meta["ua"] = True
+        meta["coverage"] = ctx.get("uaCoverage")
 
 
 def _ud_query(con, req):

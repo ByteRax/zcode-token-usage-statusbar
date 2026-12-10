@@ -228,6 +228,7 @@ const GOLD_FORMS = {
     // 登记于 ZU_TOKENS.cache，不再借用 c-success；specs/stat-inspector-3.md §10.2）。
     'var(--color-success,#3ccf9a)',   // 联系与支持弹窗（06 v652）：联系卡图标强调色 = 主题绿（与二维码艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
     'var(--color-success,inherit)',
+    'var(--color-success,#46bf72)',   // 3.2 活动摘要运行态（Issue #862，06 v729）：会话卡「当前 N 个运行中」= 主题绿（ZU_TOKENS.color['c-success'] 回退值）
   ],
   'c-surface': [
     'var(--color-card,#13161e)',

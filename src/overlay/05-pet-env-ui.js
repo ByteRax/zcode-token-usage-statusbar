@@ -440,6 +440,7 @@ var zuPetEnv = (function () {
   function prevStop() {
     var pv = st.prev;
     st.prev = null;
+    prevDisarmVisibility();
     if (pv && pv.raf !== 0 && typeof cancelAnimationFrame === "function") {
       try { cancelAnimationFrame(pv.raf); } catch (e) { }
     }
@@ -471,7 +472,9 @@ var zuPetEnv = (function () {
     }
     var hint = root.querySelector(".zu-pe4-prev-mode");
     if (hint) {
-      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume") : t("自动轮播", "Auto rotating");
+      var txt = holding ? t("已固定 · 再点一次恢复轮播", "Pinned · click again to resume")
+        : (prevReduceMotion() ? t("已按减少动态暂停轮播，点上方场景可固定查看", "Rotation paused for reduced motion — pick a scene above to pin it")
+        : t("自动轮播", "Auto rotating"));
       if (hint.textContent !== txt) hint.textContent = txt;
     }
   }
@@ -503,8 +506,9 @@ var zuPetEnv = (function () {
     pv.canvas.style.height = h + "px";
     pv.w = w; pv.h = h;
     var demo = prevDemoOf(pv.idx);
+    var want = (typeof pc4EnvFxExpectedCount === "function" ? pc4EnvFxExpectedCount(demo.id, 24) : 24);   // PE-021：与正式层同规则（thunder 减半/heat 8/frost 16/fog 0）
     pv.particles = demo.id === "daynight" ? [] :
-      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, 24, Math.random) : []);
+      (typeof pc4EnvFxBuildParticles === "function" ? pc4EnvFxBuildParticles(demo.id, w, h, want, Math.random) : []);
   }
   function prevPaintFrame(pv, dt, ts) {
     var ctx = pv.ctx;
@@ -516,7 +520,7 @@ var zuPetEnv = (function () {
     } catch (e) { return; }
     if (demo.id === "daynight") {
       if (cfgVal("environment.dayNight") === true && typeof pc4EnvFxDrawDayNight === "function") {
-        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay());
+        pc4EnvFxDrawDayNight(ctx, pv.w || 240, pv.h || 56, prevIsDay() ? "day" : "night");   // QA-P2b：四相签名漏迁修复（布尔误入严格等值分支）
       }
     } else if (typeof pc4EnvFxDrawCategory === "function") {
       pc4EnvFxDrawCategory(ctx, pv.w || 240, pv.h || 56, demo.id, pv.particles || [], dt, ts);
@@ -530,24 +534,48 @@ var zuPetEnv = (function () {
     var gone = false;
     try { gone = pv.canvas.offsetParent == null; } catch (e) { }          // 面板 hidden：保活不画
     if (typeof document !== "undefined" && document.hidden === true) gone = true;
-    if (!gone) {
-      if (!pv.since) pv.since = ts;
-      if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
-      if (pv.hold < 0 && ts - pv.since >= 2800) {   // 轮播换页（rAF 时间戳驱动，零定时器）
-        pv.since = ts;
-        pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
-        pv.lastPaint = 0;
-        prevCaption();
-        prevMeasure(pv, true);
-      }
-      var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
-      if (!throttle) {
-        var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
-        prevPaintFrame(pv, dt, ts);
-        pv.lastPaint = ts;
-      }
+    if (gone) {
+      /* P1 预览停车：不可见不再每帧空转 rearm；恢复由 visibilitychange（页隐藏解除）或面板重开
+       * （mountHub→prevStart）拉起。面板 display:none 但页面可见的场景不自动续（无事件源），由重开路径负责。 */
+      prevArmVisibility();
+      return;
+    }
+    if (!pv.since) pv.since = ts;
+    if (pv.hold >= 0) pv.since = ts;   // 固定态不累积轮播计时
+    if (pv.hold < 0 && !prevReduceMotion() && ts - pv.since >= 2800) {   // PE-018：reduce 暂停自动轮播（手动点选仍可固定/切换）
+      pv.since = ts;
+      pv.idx = (pv.idx + 1) % ZU_PE4_PREV_DEMOS.length;
+      pv.lastPaint = 0;
+      prevCaption();
+      prevMeasure(pv, true);
+    }
+    var throttle = pv.lastPaint > 0 && ts - pv.lastPaint < 33;   // ≤30fps（ZU_PC4_ENV_BUDGET.fpsIdle 同值）
+    if (!throttle) {
+      var dt = prevReduceMotion() ? 0 : (pv.lastPaint > 0 && ts > pv.lastPaint ? Math.min((ts - pv.lastPaint) / 1000, 0.5) : 0);
+      prevPaintFrame(pv, dt, ts);
+      pv.lastPaint = ts;
     }
     if (typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
+  }
+  /* 页隐藏解除拉起（P1 预览停车配套）：只在登记过且当前可见时续一帧。 */
+  function prevArmVisibility() {
+    if (st.prevVisArm || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    st.prevVisArm = true;
+    document.addEventListener("visibilitychange", prevVisResume);
+  }
+  function prevDisarmVisibility() {
+    if (st.prevVisArm && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", prevVisResume);
+    }
+    st.prevVisArm = false;
+  }
+  function prevVisResume() {
+    if (typeof document !== "undefined" && document.hidden === true) return;
+    prevDisarmVisibility();
+    var pv = st.prev;
+    if (!pv || st.disposed || !st.root || st.root.parentNode == null) return;
+    try { if (pv.canvas.offsetParent == null) return; } catch (e) { }
+    if (pv.raf === 0 && typeof requestAnimationFrame === "function") pv.raf = requestAnimationFrame(prevTick);
   }
   function prevStart() {
     prevStop();

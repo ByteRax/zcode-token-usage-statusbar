@@ -214,12 +214,38 @@
             subPopIco('<path d="M18 6 6 18M6 6l12 12"/>', 15) + "</button></div>" +
         '<div class="zu-spb"><nav class="zu-spnav" aria-label="' + ttEsc(L("任务导航", "Task navigation")) + '">' + nav + "</nav>" +
           '<section class="zu-spbody">' + body + "</section></div>" +
-        '<div class="zu-spf">' + subPopIco('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', 14) +
-          ttEsc(L("独立统计，不计入会话累计。", "Tracked separately, not counted in session total.")) + "</div>";
+        subPopFooterHtml(sub, items.length);
       var nN = subPanel.querySelector(".zu-spnav-list"), bN = subPanel.querySelector(".zu-spbody");
       subPanel.__zuModelFitWidth = 0;   // 重建后模型名 fit 需重跑（positionSubPop 按此门控）
       if (nN) nN.scrollTop = navTop;   // 数据刷新保持左列表滚动位置
       if (bN) bN.scrollTop = bodyTop;
+    }
+    /* 3.2（Issue #862）：面板 footer 按真实归集状态动态显示（不再是固定「独立统计，
+     * 不计入」文案）。会话归集状态取快照 agentUsage.session；缺块（旧宿主/轻量行）
+     * 且确有子代理用量 → 按不可用口径如实提示，不冒充完整。 */
+    function subPopFooterHtml(sub, itemCount) {
+      /* 归集状态取渲染视图（08 透传 p.agentUsage）——不是顶层 state.data（生产帧里
+       * agentUsage 长在会话行/视图对象上）；typeof 守卫兼容切片沙箱缺 lastView。 */
+      var au = (typeof lastView !== "undefined" && lastView && lastView.agentUsage &&
+        lastView.agentUsage.session) || null;
+      var txt;
+      if (!itemCount) {
+        txt = L("暂无子代理用量。", "No subagent usage yet.");
+      } else {
+        var st = au ? (au.status || "complete") : "";
+        if (!au || st === "unavailable" || st === "error") {
+          txt = L("统一统计暂不可用，当前会话累计未完整计入子代理。", "Unified stats are unavailable; the session total does not fully include subagent usage.");
+        } else if (st === "partial") {
+          txt = L("已确认的子代理用量已计入会话累计，部分归属待确认。", "Confirmed subagent usage is included in the session total; some attribution is pending.");
+        } else {
+          txt = L("子代理用量已计入会话累计；此处为拆分明细，不重复相加。", "Subagent usage is included in the session total; this is the breakdown, not an addition.");
+        }
+      }
+      return '<div class="zu-spf">' + subPopIco('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', 14) +
+        '<span class="zu-spf-t">' + ttEsc(txt) + "</span>" +
+        (itemCount ? '<button type="button" class="zu-ua-sessopen" data-zu-ua-sessopen="1">' +
+          ttEsc(L("查看会话累计", "View session total")) + " ›</button>" : "") +
+        "</div>";
     }
     function positionSubPop() {
       if (!subPopOpen()) return;
@@ -346,6 +372,26 @@
       if (e.target && e.target.closest && e.target.closest(".zu-sph-x")) {
         e.stopPropagation();
         subPopClose(true, "close-btn");
+        return;
+      }
+      /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
+       * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
+       * 「···」或主题无格时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1） */
+      if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
+        e.stopPropagation();
+        subPopClose(false, "ua-session-link");
+        var winEl = null;
+        try {
+          var its = main.querySelectorAll('.it[data-zu-key="win"]');
+          for (var si = 0; si < its.length; si++) {
+            if (its[si].offsetParent) { winEl = its[si]; break; }
+          }
+        } catch (_) { }
+        if (winEl && typeof showTipFor === "function") {
+          showTipFor(winEl);
+        } else if (typeof moreButton !== "undefined" && moreButton && moreButton.isConnected && moreButton.click) {
+          moreButton.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
+        }
         return;
       }
       if (subPopMode === "preview") subPopMode = "pinned";   // 面板内任意点击即固定

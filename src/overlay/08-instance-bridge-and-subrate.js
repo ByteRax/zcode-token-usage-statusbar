@@ -1505,6 +1505,9 @@
         remote_missing: !!p.remote_missing,
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),
         sub: p.sub || {requests: 0, total: 0, input: 0, output: 0, cache_read: 0, active: false, list: []},
+        /* 3.2（Issue #862）：主+子统一用量块随会话行透传（热文件先于冷文件部署时
+         * 缺键是常态，消费端按缺块回退旧主统计并显「仅主」） */
+        agentUsage: p.agentUsage || null,
       };
       if (mobile) {
         view.mobile = mobile;

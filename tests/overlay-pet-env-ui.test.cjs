@@ -132,6 +132,13 @@ function makeWorld(opts) {
     sb.requestAnimationFrame = (cb) => (w.rafQueue.push(cb), w.rafQueue.length);
     sb.cancelAnimationFrame = () => {};
   }
+  if (o.reduce) sb.matchMedia = () => ({ matches: true });   /* PE-018：reduce-motion 注入 */
+  if (o.dateCtor) sb.Date = o.dateCtor;                       /* 时钟注入（预览昼夜相位） */
+  if (o.drawStubs) {                                          /* 生产绘制函数注入（记录调用相位） */
+    w.drawPhases = [];
+    sb.pc4EnvFxDrawDayNight = (ctx, w2, h2, phase) => { w.drawPhases.push(phase); };
+    sb.pc4EnvFxDrawCategory = () => {};
+  }
   if (o.attribution) sb.PC4_WEATHER_ATTRIBUTION = o.attribution;
   for (const p of ['05-pet-env-ui.js']) {
     // eslint-disable-next-line no-unsanitized/method
@@ -434,4 +441,79 @@ test('env: 经典伙伴卡容器 padding 与下间距存在（v671 间距修复�
   assert.match(src, /\.zu-pet3-classic-card\{container-type:inline-size;container-name:zu-pet3classic;margin:0 0 12px;padding:12px\}/, 'classic-card 有容器内边距与卡片下间距');
   assert.match(src, /\.zu-settings \.zu-mascot-roster-grid\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(108px,1fr\)\);gap:8px;margin-bottom:10px\}/, 'roster-grid 不再自补 padding（由容器统一）');
   assert.match(src, /\.zu-settings \.zu-mascot-presets\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(108px,1fr\)\);gap:8px\}/, 'presets 行不再自补 padding/margin');
+});
+
+/* ---------- P1 预览停车（PE-018 前置：不可见零空转 rearm） ---------- */
+test('P1 预览停车: 页面隐藏/面板隐藏不再逐帧空转 rearm；visibilitychange 解除拉起一帧', async () => {
+  const w = makeWorld({ preview: true });
+  const { root } = mountEnv(w);
+  await flush();
+  const canvas = root.querySelector('.zu-pe4-prev-canvas');
+  assert.ok(canvas, '预览 canvas 在');
+  const visListeners = () => (w.doc.docListeners['visibilitychange'] || []);
+  // 常驻可见：跑一帧 → 正常续排
+  canvas.offsetParent = {};            // 模拟可见（真实 DOM 有 offsetParent）
+  let q = w.rafQueue.splice(0);
+  assert.ok(q.length >= 1, '初始帧已排');
+  for (const cb of q) cb(1000);
+  assert.equal(w.rafQueue.length, 1, '可见帧续排');
+  // 页面隐藏：tick 停车不 rearm，登记可见性拉起
+  w.doc.hidden = true;
+  q = w.rafQueue.splice(0);
+  for (const cb of q) cb(1100);
+  assert.equal(w.rafQueue.length, 0, '隐藏帧零 rearm（旧实现每帧续排空转）');
+  assert.equal(visListeners().length, 1, '已登记 visibilitychange 拉起');
+  // 解除隐藏 → 拉起一帧
+  w.doc.hidden = false;
+  for (const f of visListeners().slice()) f();
+  assert.equal(w.rafQueue.length, 1, '解除隐藏拉起一帧');
+  assert.equal(visListeners().length, 0, '拉起后撤销登记');
+  // 面板隐藏（offsetParent null）同样停车
+  canvas.offsetParent = null;
+  q = w.rafQueue.splice(0);
+  for (const cb of q) cb(1200);
+  assert.equal(w.rafQueue.length, 0, '面板隐藏零 rearm');
+  assert.equal(visListeners().length, 1, '面板隐藏也登记可见性兜底');
+  // 卸载（unmountHub→prevStop）撤销登记与队列
+  w.env.unmountHub();
+  assert.equal((w.doc.docListeners['visibilitychange'] || []).length, 0, '卸载撤销登记');
+});
+
+/* ---------- P2 预览批（PE-018 reduce 暂停轮播+说明随状态变） ---------- */
+test('P2 预览: reduce-motion 暂停自动轮播、文案如实说明；手动固定/切换保留', async () => {
+  const w = makeWorld({ preview: true, reduce: true });
+  const { root } = mountEnv(w);
+  await flush();
+  assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已按减少动态暂停轮播，点上方场景可固定查看', '模式小字说明随状态变');
+  // 自动轮播不走页：时间推进只重排队列，idx 不变
+  let frames = w.rafQueue.splice(0);
+  for (const cb of frames) cb(0);
+  frames = w.rafQueue.splice(0);
+  for (const cb of frames) cb(2900);
+  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '昼夜摆件', 'reduce 下轮播不走页（仍停在第 0 场景）');
+  // 手动固定保留：点 chip 1 → 固定到「雨」
+  const chips = root.querySelectorAll('.zu-pe4-prev-chip');
+  chips[1].fire('click');
+  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雨', '手动固定可用');
+  assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已固定 · 再点一次恢复轮播', '固定态文案');
+  chips[1].fire('click');
+  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雨', '解除固定后停在当前场景（不自动走页）');
+});
+
+/* ---------- QA-P2 修复验证（PR-REVIEW-v731）：预览昼夜相位四相签名漏迁 ---------- */
+test('QA-P2b 预览: 夜间时段（20 点）预览画月牙（phase="night"）而非太阳；白天仍为 "day"', async () => {
+  const mk = (hour) => {
+    const w = makeWorld({ preview: true, drawStubs: true, dateCtor: class { constructor() {} getHours() { return hour; } static now() { return 0; } } });
+    const { root } = mountEnv(w);
+    const canvas = root.querySelector('.zu-pe4-prev-canvas');
+    canvas.offsetParent = {};            // 可见（真实 DOM 语义）
+    let frames = w.rafQueue.splice(0);
+    for (const cb of frames) cb(0);      // 首帧：lastPaint=0 → 直画
+    return w.drawPhases;
+  };
+  const nightPhases = mk(20);
+  assert.ok(nightPhases.length >= 1, '夜间帧有绘制调用');
+  assert.equal(nightPhases[nightPhases.length - 1], 'night', '夜间画月牙（修复前传布尔 false 误入白昼分支画太阳）');
+  const dayPhases = mk(12);
+  assert.equal(dayPhases[dayPhases.length - 1], 'day', '白天画太阳');
 });

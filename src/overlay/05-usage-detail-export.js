@@ -225,6 +225,13 @@
       if (p.priceVersion != null) doc.pricing.priceVersion = p.priceVersion;
     }
     doc.warnings = Array.isArray(m.warnings) ? m.warnings : [];
+    /* v738：归属口径透传（原先序列化丢弃 meta.attribution，导出归属从未落地） */
+    if (m.attribution && typeof m.attribution === "object" && !Array.isArray(m.attribution)) {
+      doc.attribution = {};
+      if (typeof m.attribution.scope === "string") doc.attribution.scope = m.attribution.scope;
+      if (typeof m.attribution.coverage === "number" && isFinite(m.attribution.coverage)) doc.attribution.coverage = m.attribution.coverage;
+      if (typeof m.attribution.reason === "string") doc.attribution.reason = m.attribution.reason;
+    }
     doc.rows = outRows;
     var text = "";
     try { text = JSON.stringify(doc, null, 2); } catch (eJ) { text = ""; }
