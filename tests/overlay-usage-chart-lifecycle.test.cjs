@@ -942,14 +942,18 @@ test('v738 被抑制的强制补查在同指纹下离悬后可恢复（suppresse
   ctx.statChartMount();
   reply(requests[0], 'local:session:s1');        // 生产回包链：dirty=true → schedule(force) 强制补查
   ctx.tip.matches = sel => sel === ':hover';
-  timers[timers.length - 1].fn();       // 悬停中抑制：清脏态 + suppressedRefresh 记账
+  const suppressedTimer = timers[timers.length - 1];
+  suppressedTimer.fn();                 // 悬停中抑制：清脏态 + suppressedRefresh 记账
   assert.equal(requests.length, 1, '悬停中自动补查被抑制');
   assert.equal(ctx.statChartState.dirty, false);
   assert.equal(ctx.statChartState.stale, false);
   assert.equal(ctx.statChartState.suppressedRefresh, true);
   ctx.tip.matches = () => false;
+  const timersBefore = timers.length;
   ctx.statChartMount();                 // 同指纹（requestStamp 已是 a）也能经 suppressedRefresh 重排
+  assert.ok(timers.length > timersBefore, '离悬后真的新建了恢复计时器（非重放旧计时器）');
   const resumeTimer = timers[timers.length - 1];
+  assert.notEqual(resumeTimer, suppressedTimer, '恢复计时器是新建引用');
   resumeTimer.fn();
   assert.equal(requests.length, 2, '同指纹下离悬仍恢复补查（生产回包强制链）');
   assert.equal(ctx.statChartState.suppressedRefresh, false, '恢复后记账清掉');

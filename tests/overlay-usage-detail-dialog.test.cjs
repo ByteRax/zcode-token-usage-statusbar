@@ -2994,3 +2994,37 @@ test('zuUdUaCapableView：overview/requests/models/cost/chart/percentiles 支持
   assert.ok((dialogSrc.match(/zuUdUaCapableView\(t\.view\)/g) || []).length >= 2, 'scope 行与导出 attribution 共用同一判定');
 });
 
+
+/* v738 R3-BLOCKER 回归：session/turn 导出真实经过 zuUdUaCapableView（原嵌套作用域时这里必抛 ReferenceError） */
+test('v738 导出 attribution：session/requests 带 unified-pending-restart；sessions 设计 legacy 中性无 reason', async () => {
+  async function exportJsonWithView(view, scopeKey) {
+    const created = [];
+    const l = load({
+      Blob: function (parts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; },
+      URL: { createObjectURL: function (b) { l.__blob = b; return 'blob:u'; }, revokeObjectURL: function () { } }
+    });
+    const origCreate = l.doc.createElement;
+    l.doc.createElement = (t) => { const el = origCreate(t); if (String(t).toLowerCase() === 'a') created.push(el); return el; };
+    openDlg(l.ctx, l.doc, { kind: 'session', scope: { sessionId: 'sess_x' } });
+    await tick();
+    l.body.querySelectorAll('[role="tab"]').find((t) => t.textContent.includes(view === 'requests' ? '请求' : '会话')).dispatch('click');
+    await tick();
+    l.req.deliver(l.req.sent.length - 1, okEnv(l.req, l.req.sent.length - 1, { view: view, scopeKey: scopeKey, asOfMs: 1700000000000, items: [{ modelId: 'm1', total: 7 }] }));
+    await tick();
+    const jsonBtn = l.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 JSON');
+    assert.ok(jsonBtn, view + ' 页脚 JSON 入口');
+    jsonBtn.dispatch('click');
+    await tick();
+    assert.equal(created.length, 1, view + ' 导出触发 <a download>');
+    const parsed = JSON.parse(l.__blob.text);
+    console.log('DBG parsed', view, Object.keys(parsed), JSON.stringify(parsed.attribution));
+    return parsed;
+  }
+  const capable = await exportJsonWithView('requests', 'local:session:sess_x');
+  assert.equal(capable.attribution.scope, 'main-only');
+  assert.equal(capable.attribution.reason, 'unified-pending-restart', '能力页签未统一时给重启原因');
+  const legacy = await exportJsonWithView('sessions', 'local:session:sess_x');
+  assert.equal(legacy.attribution.scope, 'main-only');
+  assert.equal(legacy.attribution.reason, undefined, 'sessions 为设计 legacy，不写重启原因');
+});
+
