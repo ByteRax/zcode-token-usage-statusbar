@@ -760,6 +760,42 @@ test('SUG21-P1-02: a context policy revision change invalidates cache, overlay a
   assert.equal(h.suggestRequests().length, before + 1, '新配置下可重新请求');
 });
 
+test('SUG21-M1: an accepted suggestion stays accepted after LRU eviction (no paid re-request, no revival)', async () => {
+  const h = createHarness({ twoPanes: true, sidB: 'session_abc' });   // 同会话两个 pane
+  h.ctx.zuSuggestBoot();
+  completeTurn(h, h.paneA);   // K1 完成 → 请求 → 采纳
+  await h.settle();
+  h.lastRequest().cb({ ok: true, kind: 'suggestion', suggestion: 'K1 的建议' });
+  const ev = { key: 'Tab', target: h.paneA.ed, prevented: false, stopPropagation() {}, preventDefault() { this.prevented = true; } };
+  h.dispatchDoc('keydown', ev);
+  assert.equal(h.paneA.draft.text, 'K1 的建议', '已采纳写入草稿');
+  h.paneA.draft.text = '';   // 用户随后编辑清空草稿（真实场景常态）
+  const before = h.suggestRequests().length;
+  /* 灌满 24 条内容缓存挤掉 K1：每个新轮各发一次请求并结算为合法无建议 */
+  for (let i = 1; i <= 24; i++) {
+    const rows = [
+      { rowId: 100 + i * 3, kind: 'turnHeader', turnId: 'tx' + i, productTurnId: 'px' + i, origin: 'userInput', state: 'completedSuccess' },
+      { rowId: 101 + i * 3, kind: 'userInput', turnId: 'tx' + i, productTurnId: 'px' + i, origin: 'realUser', text: 'u' + i },
+      { rowId: 102 + i * 3, kind: 'assistantText', turnId: 'tx' + i, productTurnId: 'px' + i, state: 'complete', text: 'a' + i },
+    ];
+    completeTurn(h, h.paneA, { rows });
+    await h.settle();
+    h.lastRequest().cb({ ok: true, kind: 'no_suggestion' });
+  }
+  assert.equal(h.suggestRequests().length, before + 24);
+  /* 同轮 K1 的完成边沿在第二 pane 再现（宿主对同 productTurnId 重发边沿的场景）：不得重发付费请求 */
+  h.ctx.zuSuggestObserve(h.paneB.inst, st(snapshot({ sid: h.paneB.sid, phase: 'running', rows: h.paneA ? undefined : undefined })));
+  const rowsK1 = [
+    { rowId: 1, kind: 'turnHeader', turnId: 't1', productTurnId: 'p1', origin: 'userInput', state: 'completedSuccess' },
+    { rowId: 2, kind: 'userInput', turnId: 't1', productTurnId: 'p1', origin: 'realUser', text: '修一下这个 bug' },
+    { rowId: 3, kind: 'assistantText', turnId: 't1', productTurnId: 'p1', state: 'complete', text: '已修复，要跑测试吗？' },
+  ];
+  h.ctx.zuSuggestObserve(h.paneB.inst, st(snapshot({ sid: h.paneB.sid, phase: 'completedSuccess', rows: rowsK1 })));
+  await h.settle();
+  assert.equal(h.suggestRequests().length, before + 24, '已采纳且被淘汰的轮次不得重发付费请求');
+  assert.ok(!h.paneB.host.querySelector('.zu-ghost-overlay'), '不得在其它 pane 复活幽灵');
+});
+
 test('C02: context whose newest turn is not the target turn never reaches the network', async () => {
   const h = createHarness({ collect: () => ({ state: 'used', messages: [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }], turnKeys: ['p-other'] }) });
   h.ctx.zuSuggestBoot();

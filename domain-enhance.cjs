@@ -713,6 +713,8 @@ async function handlePromptSuggestRequest(req, wc) {
       respond({ ok: false, kind: "invalid_input", error: "invalid turn item" }); return;
     }
     const c = t.content.trim();
+    /* SUG21-m2：控制符拒收（渲染端采集层已滤，此处兜底直连 IPC 伪造；JSON 转义会放大线上体积） */
+    if (c && /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(c)) { respond({ ok: false, kind: "invalid_input", error: "invalid characters" }); return; }
     /* 助手正文保结尾（结论与待确认问题在结尾），用户正文保开头；与渲染端采集同向，不做二次头部截断 */
     if (c) turns.push({ role: t.role, content: t.role === "assistant" ? c.slice(-4000) : c.slice(0, 4000) });
   }
@@ -749,7 +751,7 @@ async function handlePromptSuggestRequest(req, wc) {
     if (!resolved.ok) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
     if (!resolved.primary) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
     /* 预算独立校验：轮数不得超过策略 turns，总 UTF-16 字符不得超过策略 maxChars
-     * （policy.maxChars ≤ 20000 ⇒ 字节总量必低于既有 80000 安全上限，无需另计字节）。 */
+     * （policy.maxChars ≤ 20000 ⇒ 原始正文 UTF-8 上界约 60KB，JSON 转义放大有限且控制符已拒）。 */
     const maxTurns = ENHANCE_CONTEXT_TURNS.includes(policy.turns) ? policy.turns : 3;
     const maxChars = ENHANCE_CONTEXT_CHARS.includes(policy.maxChars) ? policy.maxChars : 12000;
     if (turns.length / 2 > maxTurns) { respond({ ok: false, kind: "context_budget_exceeded", error: "turns exceed context policy" }); return; }

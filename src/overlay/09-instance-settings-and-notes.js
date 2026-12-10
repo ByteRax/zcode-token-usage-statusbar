@@ -152,6 +152,7 @@
         context_budget_exceeded: "本轮上下文超出预算", configuration_changed: "配置已变化，请重试",
         ipc_rejected: "请求未能入队", ipc_timeout: "请求超时", model_timeout: "模型超时", model_rate_limited: "模型限流",
         model_balance_insufficient: "套餐额度不足", model_invalid_response: "模型返回无效", request_cancelled: "请求已取消",
+        model_downgraded: "供应商返回了未授权的降级模型",
         network_error: "网络请求失败", turn_started: "等待会话完成", session_changed: "会话已切换", ready: "已就绪"
       };
       var en = {
@@ -169,6 +170,7 @@
         context_budget_exceeded: "Context over budget", configuration_changed: "Configuration changed",
         ipc_rejected: "Request rejected", ipc_timeout: "Request timed out", model_timeout: "Model timed out", model_rate_limited: "Rate limited",
         model_balance_insufficient: "Insufficient balance", model_invalid_response: "Invalid model response", request_cancelled: "Request cancelled",
+        model_downgraded: "Provider returned a downgraded model",
         network_error: "Network request failed", turn_started: "Waiting for the turn to finish", session_changed: "Session changed", ready: "Ready"
       };
       return L(zh[code] || code, en[code] || code);

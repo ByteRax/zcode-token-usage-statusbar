@@ -55,6 +55,8 @@
       while (zuSuggestTurnRecords.size > ZU_SUGGEST_TURN_REC_MAX) {
         var oldest = zuSuggestTurnRecords.keys().next().value;
         if (oldest === undefined) break;
+        /* m3：在途条目引用的记录不淘汰（否则结算写落在孤儿对象上，预算被重置） */
+        if (zuSuggestInflight && zuSuggestInflight.key === oldest) break;
         zuSuggestTurnRecords.delete(oldest);
       }
     }
@@ -415,6 +417,7 @@
       try { back = String(api.getText() || ""); } catch (e) { back = ""; }
       var cached = zuSuggestCacheGet(key);
       if (cached) { cached.accepted = true; zuSuggestCachePut(key, cached); }   /* 无论校验结果都标记已处理，不再复活 */
+      zuSuggestTurnRecordOf(key).done = true;   /* M1：采纳即终态（异步回调里记录可能换代，重取） */
       zuSuggestSetDiag(norm(back) === norm(text) ? "suggestion_accepted" : "accept_failed");
     };
     if (typeof setTimeout === "function") { try { setTimeout(verify, 0); } catch (e) { verify(); } } else verify();
@@ -782,6 +785,7 @@
       case "parse": case "empty": case "invalid_response": return "model_invalid_response";
       case "rate_limited": case "rate": return "model_rate_limited";
       case "cancelled": return "request_cancelled";
+      case "downgraded": return "model_downgraded";
       default: return "network_error";
     }
   }
@@ -833,14 +837,16 @@
       zuSuggestFlushDeferred();
       return;
     }
-    zuSuggestCachePut(entry.key, { state: "ready", suggestion: suggestion, createdAt: Date.now(), dismissed: false, accepted: false, reason: "suggestion_rendered", identity: entry.identity });
-    if (pane) pane.doneKey = entry.key;   /* ready 也是终态：LRU 淘汰后同键不得重发 */
+    zuSuggestCachePut(entry.key, { state: "ready", suggestion: suggestion, createdAt: Date.now(), dismissed: false, accepted: false, reason: "suggestion_generated", identity: entry.identity });
+    if (entry.rec) entry.rec.done = true;   /* M1：ready 也是终态——LRU 淘汰内容后同键不得重发付费请求 */
+    if (pane) pane.doneKey = entry.key;
     var stillMine = !!pane && !!pane.identity && zuSuggestIdentityKey(pane.identity) === entry.key &&
       pane.identity.sessionId === zuSuggestSidOf(pane.inst);
-    if (stillMine && !stale() && zuSuggestIsEnabled()) {
+    var rendered = stillMine && !stale() && zuSuggestIsEnabled() &&
       zuSuggestTryRender(pane, entry.key, suggestion, ZU_SUGGEST_TTL_MS);
-    }
-    zuSuggestSetDiag("suggestion_rendered", elapsed);
+    /* SUG21 诊断：generated（模型已产出）与 rendered（确实挂上输入框）分开报，不虚报 */
+    if (rendered) zuSuggestSetDiag("suggestion_rendered", elapsed);
+    else zuSuggestSetDiag("suggestion_blocked", elapsed);
     zuSuggestFlushDeferred();
   }
 
