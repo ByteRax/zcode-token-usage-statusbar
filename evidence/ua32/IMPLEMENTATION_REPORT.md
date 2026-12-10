@@ -1,0 +1,80 @@
+# Usage Inspector 3.2 · Unified Agent Usage 实施报告（Issue #862，v732）
+
+结论：**PARTIAL→见 §8 门禁与未测事项**（本地全链实现+定向验收完成；真机趋势归属截图与未测平台如实标注，见 §6/§7）。分支 `raxbox/unified-agent-usage`（基线 `main@6fa0d8fa`），未推送、未开 PR、未合并、未发版、未部署运行目录（按维护者统一部署铁律：落库合并后由单一会话统一部署）。
+
+## 1. 基线与实施提交
+
+- 基线：`main@6fa0d8fa37ad`（= 工作包设计基线，执行时重验 fork/main 一致；本地 main 领先的 3 个宠物引擎候选提交属并行线，未触碰）。
+- 实施提交（顺序）：P0 数据域 → P1+P2 UI/查询闭环 → 专题测试矩阵 → 性能预索引+证据 → footer 数据源修复+06 VERSION 顺延 → render view 透传 → Token 形态登记。逐提交见 `git log --oneline 6fa0d8fa..HEAD`。
+
+## 2. 归属证据与覆盖边界（P0 核心）
+
+**可证明的层级**（宿主 `/Users/smzdm/.zcode/cli/db/db.sqlite` 只读取证，5/5 抽样覆盖）：
+1. 子会话→父会话：`session.parent_id`（索引 `session_parent_idx`）+ `task_type='subagent_child'`。
+2. 父轮次→子会话：父会话 Agent part `$.metadata.childSessionId` + `$.callID` = `tool_usage.tool_call_id`（UNIQUE，样本 59/59 turn_id 填充）→ `tool_usage.turn_id`。
+3. 旧宿主兜底：part `state.output` 的 `agentId:` 回执 → `sess_subagent_<agentId>`（与既有 `_sub_agent_tasks` 同源的客户端硬关联），仍须配对同一 part.callID 才成链。
+4. 父轮次本体：`turn_usage(session_id, turn_id)`；`model_usage.turn_id` 填充率 99.76%。
+
+**不能证明的情形**（全部显式降级，不猜测）：
+- parts 被清理/更旧宿主无 metadata 且无回执 → `turn.status=partial(reason=evidence)`，本轮不臆测任何归属数字（coverage=0）。
+- `tool_usage` 缺 `tool_call_id/turn_id` 列（旧 schema）→ `unavailable(reason=schema)`，仅主显示；会话合并不受影响（只依赖 parent_id）。
+- 同一子会话被多轮复用（多个 part 指向不同 turn）→ 冲突子会话不入任何轮的 confirmed 集合，仅作各候选轮 `unconfirmed` 候选（可证明相关才给量）；会话级仍完整计入一次。
+- `trace_id` 是会话树级标识（单 trace 最多 86 会话/223 轮），不作轮归属键；`session_task_link/workflow_activity` 现网对常规子代理零覆盖，不使用。
+
+## 3. 口径矩阵（agentUsage 块，v=1）
+
+| 指标 | 口径 | 源码 |
+|---|---|---|
+| combined=主+确认子 | 会话：M=session_usage 既有集合，C=既有 sub 汇总契约（subagent/workflow_child+parent_id+completed），session_id 天然互斥；轮：M=last_turn，C=权威链确认子集合 | `zusage.py _agent_usage_build` |
+| avg_tps/耗时/首字 | Σ分子÷Σ分母 复算（可加中间量随块下发），绝不平均已舍入均值；>0 样本门控沿用 | `_agent_partition_pub/_agent_merge_partitions` |
+| 费用 | 两侧齐备才合并（任一侧有请求但缺价→combined 无费用键，fail-closed 不回落主费用） | `_agent_merge_partitions` |
+| 模型/供应商 | 小写身份归并单行；per-model 均速由合并 gen 复算；供应商数按集合去重（prov set 旁路） | `_agent_merge_model_rows` |
+| 轮数 | 恒取主分区（主轮数不加子代理内部轮数）；子内轮数保留在 children 分区 | 同上 |
+| 工具/重试/错误 | 主代理字段原值保留，combined 展示层标「（仅主）」 | `07 statUaAdapter` |
+| 时间 | 轮锚点 turn_id/turnEndedMs 稳定；合并区间右端可晚于主轮结束（晚到子请求），绝不 Date.now 补历史 | `_agent_usage_build turn_block` |
+
+## 4. 源码位置索引
+
+后端：`zusage.py` `_AGENT_USAGE_VERSION`/`_agent_turn_links*`/`_agent_partition_pub`/`_agent_merge_*`/`_agent_children_pub`/`_agent_usage_build`（≈5085–5560）；`_sess_av` 七元组；`last_turn` 中间量；`_scope_provider_stats` prov set；`_ud_*` ua 查询契约（≈12251+）。
+渲染：`07 statUa*`（裁决器/构成区/弹层/注记/徽标）、`statScope*` 泛化双属性、`08` view 透传 `agentUsage`、`10 subPopFooterHtml`、`00 ZU_TOKENS.agent`、`06` 徽标与 footer 按钮 CSS、`05-chart` agentUa 拆分、`05-detail-core` ua 请求、`05-detail-dialog` 口径徽标+导出 attribution。
+CJS：`domain-usage-detail.cjs` ua 白名单+布尔校验。
+
+## 5. 关键取舍
+
+1. **渲染端不拼接**：combined 全部由 Python reducer 产生（GOAL §2.1 硬约束）；渲染端只消费分区。
+2. **拆分弹层机制**复用 v711 范围说明（绝对定位、pointerdown/click 幂等、Esc 先收子层、焦点归还、零新增监听），放弃原型的装饰性气泡（DESIGN_SPEC §5 允许）。
+3. **08 view 对象透传**：新帧字段登记进 render 视图（overlay-ui §1 规则）——自审查抓出缺失，已修。
+4. **agentUa 图表拆分**不下钻（归属非筛选键）；默认仍模型拆分；legacy 回包诚实回退模型拆分。
+5. **会话合并零新增 SQL**；轮归属链查询按失效戳 3s 节流（同 _TASK 纪律）；稳态 SQL/帧零新增（基准 §B）。
+
+## 6. 兼容策略
+
+- 旧 Python + 新 overlay：请求 ua 键被旧 CJS 白名单丢弃 → 旧口径范围；卡片亦为旧版 → 一致。
+- 新 overlay + 旧 Python：ua 键 bad_request（过渡期，详情弹框报错可重试；zusage.py 与 domain 同批热部署窗口秒级）。
+- 快照缺块（轻量行/WorkBuddy/远端/移动）：legacy 渲染 + `sub.total>0` 时「仅主 · 不完整」标注；不把旧桥当无子。
+- `render` view 判空不渲染（热文件先于冷文件部署常态）。
+
+## 7. 测试与证据
+
+- Python：test_unified_agent_usage（10 例）、test_usage_detail_unified（20 例）+ 既有 8 套件回归全绿。
+- Node：overlay-usage-inspector-32（16 例 G 矩阵）+ stat/chart/detail/sub 面板家族（500+ 用例）全绿。
+- 截图：evidence/ua32/shots（11 场景，真实 CDP 鼠标事件渲染）+ shots-390（窄屏折叠链）。
+- 性能：evidence/ua32/bench-impl.json + README §B（SQL/帧零新增；≤8 子代理 +≤0.13ms；100 子代理 +1.4ms/帧）。
+- 像素回归：evidence/ua32/visual-accept（ui_visual_accept 基线 6fa0d8fa overlay.js vs 实现，行为/样式/像素三层）。
+
+## 8. 门禁结果与未测事项
+
+- `--quick`：PASS（构建/副本/版本顺延/一致性）。
+- `--gate`：见交付时记录（busy 日按 --run-timeout 0 协议）。
+- NOT RUN / 未测（如实标注，不冒充通过）：
+  - 真机 Electron 宿主截图（含趋势「代理归属」实拍）——复刻页无 usage-detail 查询桥，契约由单元矩阵钉住；真机归统一部署会话采集。
+  - Windows/Linux 平台、arm64 CI——未实测。
+  - `remote_evidence` 拓扑下的远端窗格实机行为（本地 fail-closed 已测，远端实机未测）。
+
+## 9. 对抗审查闭环
+
+- 自审查（实现者先行）：08 view 透传缺失（BLOCKER→已修）、子面板 footer 数据源顶层键错误（BLOCKER→已修）、zu-ua-color-mixed 类名撞棘轮正则（MAJOR→改名）、06 VERSION 顺延（MAJOR→补）、Token 形态快照登记（MINOR→登记）。
+- 第一轮（归属/重复/跨轮/安全/缓存，独立 Agent）：0 BLOCKER、3 MAJOR、4 MINOR；非目标面零波及（基线 vs HEAD 双进程逐字段 diff 证实）、安全面干净。MAJOR：①turn coverage 快照/详情双口径→统一为「本轮确认子 token 占比」；②链接缓存缺库身份键→补 _db_cache_key；③失效戳对 part 原地更新盲→补 Σlen(data) 规模指纹。MINOR：详情确认子∩直子、轮分区模型行与扫描同源（sub 扫描加 4 列）、合并费用 8 位舍入、mixed-evidence 无 reason（有据保留：渲染端通用 partial 文案不误导）。全部修复。
+- 第二轮（UI 几何/主题/交互竞态/热重载/性能/门禁真实性，独立 Agent）：1 MAJOR、2 MINOR。MAJOR：拆分弹层「查看子代理面板」真鼠标死按钮（pointerdown 只记账未执行）→对齐 v659 模板补执行半边 + G03b 真实指针序列断言。MINOR：win 格折叠时 footer 回退「···」菜单（subPopClose 同款兜底）；证据目录 2 张错尺寸图清理。观察项采纳：statUaView 畸形帧回退 base 不 throw。另：363+ Node 用例全绿、热重载混布矩阵（新 overlay+旧快照/旧 overlay+新快照真机实跑）通过、门禁真实性属实。
+- 修复批次复审：独立复审员逐项反例验证（见复审报告，交付时附）。
+- 审查后复验：test_unified_agent_usage 10 OK、test_usage_detail_unified 20 OK、Node 15 套件 363+ 例全绿。
