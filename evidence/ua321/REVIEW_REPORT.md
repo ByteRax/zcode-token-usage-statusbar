@@ -11,3 +11,6 @@
 
 ## 收敛判定
 R1 的 3 BLOCKER + 2 MAJOR 全部修复并经 R2 独立复核通过；R2 仅余 MINOR（已清卫生项+在案观察）。**BLOCKER/MAJOR 清零。**
+
+## 终版门禁
+GATE PASS run-id=20261210T212750-26db50e5（node 7915 失败 0 + python 3869 失败 0；sha 见 gate-report.json；其后仅 evidence 文档提交）。R5/R6 复核口径：本批无新增 BLOCKER/MAJOR。
