@@ -134,8 +134,8 @@ test('notice styling cleans recycled nodes, detached nodes and previous injectio
   h.inject();
   assert.equal(previous.parentElement, null);
   assert.equal(n.strong.dataset.zusageNotice, String(h.window.__zusageGen));
-  // 两个桌面循环：rate-line scan + deterministic-line scan（回退态，经可见性门控）；rotator 关闭态零挂载（规则 30）。
-  assert.equal(h.intervals.size, 2);
+  // 三个桌面循环：rate-line scan + deterministic-line scan（回退态，经可见性门控）+ v750 世界存活心跳 60s 续期拍；rotator 关闭态零挂载（规则 30）。
+  assert.equal(h.intervals.size, 3);
   assert.equal([...h.intervals.values()].some(timer => timer.ms === 1000), false);
   n.strong.textContent = 'ordinary reply'; h.scan();
   assert.equal(n.strong.dataset.zusageNotice, undefined);
@@ -176,8 +176,8 @@ test('R10: reinjection rebinds existing nodes and removes old listeners, scan in
     assert.equal(h.tip().style.display, 'block');
     assert.equal(h.line.count('mouseenter'), 1); assert.equal(h.line.count('mouseleave'), 1);
     assert.equal(h.quote.count('mouseenter'), 0);
-    assert.equal(h.window.count('scroll'), 1); assert.equal(h.intervals.size, 2);
-    oldTips.push(h.tip()); oldScans.push([...h.intervals.values()][0].fn);
+    assert.equal(h.window.count('scroll'), 1); assert.equal(h.intervals.size, 3);   // v750：+心跳 60s 续期拍
+    oldTips.push(h.tip()); oldScans.push(...[...h.intervals.values()].filter(t => t.ms !== 60000).map(t => t.fn));   // v750：排除心跳拍，旧代真实扫描回调仍须逐个过 stale 验证
     h.inject();
     assert.equal(oldTips.at(-1).parentElement, null);
     assert.equal(oldTips.at(-1).style.display, 'none');
