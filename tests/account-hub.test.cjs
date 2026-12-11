@@ -228,6 +228,27 @@ test("manual verification requires project ownership before querying with a new 
   assert.equal(seen.at(-1).auth, ownedKey);
 });
 
+test("dead login token falls back to quota-only manual key verification", async (t) => {
+  const { core, quota } = fixture(t);
+  const channel = core.readChannel(JSON.parse(identity("bigmodel", "a", { "oauth:bigmodel:access_token": "fixture-login" })));
+  const ownId = "a".repeat(32);
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    seen.push({ url, auth: request.headers.authorization });
+    // 登录侧已死：getCustomerInfo 返回业务失败（服务端拒绝后台账号的旧登录 token）
+    if (url.endsWith("/getCustomerInfo")) return { ok: true, text: async () => JSON.stringify({ code: 401, msg: "token expired" }) };
+    // 额度监控端点用粘贴的 key 查询成功
+    return { ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "Pro" } }) };
+  });
+  const pasted = ownId + "." + "e".repeat(16);
+  const r = await quota.verifyManualKey(channel, pasted);
+  assert.equal(r.level, "Pro");
+  assert.equal(r.ownershipSkipped, true, "登录侧不可用时应跳过归属校验并在结果中如实标记");
+  assert.equal(seen.some((s) => s.url.includes("api_keys")), false, "登录侧失败后不应再尝试 api_keys 归属对账");
+  assert.equal(seen.at(-1).auth, pasted, "额度查询应使用粘贴的 key");
+  // 登录侧可用的对照：外部 key 仍然严格拒绝（上一条测试已覆盖），这里不再重复
+});
+
 function mainFixture(t) {
   const paths = fixture(t);
   const { core, quota } = paths;
