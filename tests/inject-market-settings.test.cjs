@@ -928,8 +928,9 @@ test("open-ext-view：viewId 白名单落进 ext-open-request.json（Phase 1 原
 /* 模拟挂载侧回执：等「这一笔」请求文件真的落盘（内容相对调用前变了）再按 id 回 ack。
  * 原先固定等 150ms：慢盘 / 杀软实时扫描下新请求可能还没写完——读到的还是上一笔（ack 的 id 对不上，
  * 本笔干等到超时）或文件还不存在（ENOENT 未捕获，整文件报错）。仓库规则：等异步效果用有界等待，
- * 不用固定 sleep。reply 抛错（含断言失败）照旧冒成未捕获异常；等不到落盘就不回 ack，由被测的超时路径报错。 */
-function ackNextCredentialRequest(reqPath, ackPath, reply, waitMs = 5000) {
+ * 不用固定 sleep。reply 抛错（含断言失败）照旧冒成未捕获异常；等不到落盘就不回 ack，由被测的超时路径报错。
+ * 轮询上限 4 秒：域侧等 ack 的上限是 5 秒（MARKET_CRED_ACK_WAIT_MS），留一秒余量，免得两边的期限贴在一起。 */
+function ackNextCredentialRequest(reqPath, ackPath, reply, waitMs = 4000) {
   let before = null;
   try { before = fs.readFileSync(reqPath, "utf8"); } catch (e) { before = null; }
   const deadline = Date.now() + waitMs;
