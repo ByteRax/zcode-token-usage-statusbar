@@ -250,7 +250,8 @@ test("[V4-RED-R11/R12/R21/G25/G26] V4 核心能力：动态日历 TTL、交易�
   const admIds = scope.MARKET_PROVIDER_ADMISSION.map((x) => x.id);
   assert.ok(admIds.includes("coingecko") && admIds.includes("fred") && admIds.includes("frankfurter"), `必须包含新增合规数据源适配器，当前=${admIds.join(",")} (G25)`);
   const jin10 = scope.MARKET_PROVIDER_ADMISSION.find((x) => x.id === "jin10");
-  assert.ok(!jin10 || jin10.admission === "BLOCKED", "上游 MCP-only 的 jin10 不得保持活动 APPROVED (NO_MCP)");
+  assert.ok(jin10 && jin10.admission === "APPROVED" && jin10.needsCredential === true,
+    "金十 2026-12-12 解禁：jin10 为 APPROVED 且 needsCredential（无 Token 不登记）");
   const engMod = require(ENGINE_PATH);
   assert.equal(engMod.PROTOCOL_VERSION, 2, "V4 网关协议应升级至 v2 并移除 mcp 角色 (G12)");
 });

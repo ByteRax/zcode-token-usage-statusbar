@@ -9,6 +9,8 @@ const MKT_PROTOCOL_VERSION = 2;
 /* 出站主机白名单：在册数据源的端点主机，且仅此清单。
  * 其余主机一律拒绝（network + detail="host-not-allowed"），不发请求。
  * V4（2026-12-09）：mcp.jin10.com 随金十退役（上游 MCP-only，NO_MCP）移出；新增 CoinGecko、
+ * 2026-12-12：金十解禁（登记表 APPROVED、需凭据、默认关闭），mcp.jin10.com 重新入册——适配器自己讲 MCP，
+ * 与网关协议去掉 mcp 角色无关（NO_MCP 约束的是网关协议，不是某个上游的接口形态）。
  * Coinbase Exchange、Frankfurter、美国财政部收益率曲线、FRED（官方 API + 公开图表端点）、美联储官方 RSS；
  * 凭据门控的 tickflow / twelvedata / finnhub 主机在册但默认关闭且缺凭据不登记。BLS 日程源被上游反爬
  * 拒绝（403）→ BLOCKED，主机不入册。
@@ -31,6 +33,7 @@ const MKT_HOSTS = [
   "api.tickflow.org",
   "api.twelvedata.com",
   "finnhub.io",
+  "mcp.jin10.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -43,7 +46,8 @@ function mktIsOwn(table, key) {
     : undefined;
 }
 
-/* 金十 MCP 端点：仅离线分析参考（providers/05-jin10.cjs），已退役——不进主机白名单、不登记、零请求。 */
+/* 金十 MCP 端点（providers/05-jin10.cjs）：Streamable HTTP，Bearer Token 只走 Authorization 头。
+ * 2026-12-12 解禁：主机在册；缺 Token 不登记、不发请求。 */
 const MARKET_JIN10_URL = "https://mcp.jin10.com/mcp";
 
 /* 限额（总纲 §6 表逐项） */
@@ -113,7 +117,7 @@ const MKT_TTL = {
 const MKT_DAILY_BUDGET = {
   global: 5000,
   freePerCapability: 3000,
-  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },   // 退役源，仅离线参考用例沿用
+  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },   // 金十真实日额度未查证（tools/list 无额度说明）：沿用保守自设硬顶
   /* V4 各源每能力本地日预算：不采信营销额度，按「够一个工作区用一天」的保守值自设硬顶（超限静默让位）。 */
   perProvider: {
     coingecko: 480,     // 公开档按 IP 共享限流：每 3 分钟一次的上限
@@ -199,8 +203,9 @@ const MKT_QUERY_PARAMS = {
 };
 
 /* 凭据档（引擎分册 §2.4）：用户自备 Key 的源各占一档（换 Key 只重置该档代际）；免 Key 源一律 "anon"。
- * jin10 档随金十退役移除（旧凭据文件不读不删）。 */
+ * 2026-12-12 金十解禁：jin10 档恢复。 */
 const MKT_CREDENTIAL_PROFILES = {
+  jin10: "jin10",
   coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub",
   sina: "anon", tencent: "anon", eastmoney: "anon", coinbase: "anon", frankfurter: "anon",
   ustreasury: "anon", "fednews": "anon", "builtin-calendar": "anon",
@@ -548,26 +553,26 @@ function mktTradingDate(timezone, epochMs) {
 "use strict";
 
 const MKT_INSTRUMENTS = [
-  { id: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: { zh: "现货黄金", en: "Spot Gold" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: { sina: "hf_XAU", tencent: "hf_XAU" }, defaultWatch: true },
-  { id: "commodity:spot:XAGUSD", symbol: "XAGUSD", name: { zh: "现货白银", en: "Spot Silver" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 3, providerSymbols: { sina: "hf_XAG", tencent: "hf_XAG" }, defaultWatch: true },
-  { id: "commodity:spot:XPTUSD", symbol: "XPTUSD", name: { zh: "现货铂金", en: "Spot Platinum" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: { sina: "hf_XPT", tencent: "hf_XPT" } },
-  { id: "commodity:spot:XPDUSD", symbol: "XPDUSD", name: { zh: "现货钯金", en: "Spot Palladium" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: { sina: "hf_XPD", tencent: "hf_XPD" } },
-  { id: "commodity:spot:COPPER", symbol: "COPPER", name: { zh: "现货铜", en: "Spot Copper" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: null, kind: "spot", group: "commodity", region: "GLOBAL", precision: 4, providerSymbols: {  }, unitUnverified: true },
+  { id: "commodity:spot:XAUUSD", symbol: "XAUUSD", name: { zh: "现货黄金", en: "Spot Gold" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: {  sina: "hf_XAU", tencent: "hf_XAU", jin10: "XAUUSD" }, defaultWatch: true },
+  { id: "commodity:spot:XAGUSD", symbol: "XAGUSD", name: { zh: "现货白银", en: "Spot Silver" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 3, providerSymbols: {  sina: "hf_XAG", tencent: "hf_XAG", jin10: "XAGUSD" }, defaultWatch: true },
+  { id: "commodity:spot:XPTUSD", symbol: "XPTUSD", name: { zh: "现货铂金", en: "Spot Platinum" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: {  sina: "hf_XPT", tencent: "hf_XPT", jin10: "XPTUSD" } },
+  { id: "commodity:spot:XPDUSD", symbol: "XPDUSD", name: { zh: "现货钯金", en: "Spot Palladium" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "USD/oz", kind: "spot", group: "commodity", region: "GLOBAL", precision: 2, providerSymbols: {  sina: "hf_XPD", tencent: "hf_XPD", jin10: "XPDUSD" } },
+  { id: "commodity:spot:COPPER", symbol: "COPPER", name: { zh: "现货铜", en: "Spot Copper" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: null, kind: "spot", group: "commodity", region: "GLOBAL", precision: 4, providerSymbols: { jin10: "COPPER" }, unitUnverified: true },
   { id: "futures:NYMEX:CL:continuous", symbol: "CL:continuous", name: { zh: "WTI原油连续", en: "WTI Crude" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", group: "futures", region: "US", precision: 2, providerSymbols: { sina: "hf_CL", tencent: "hf_CL" } },
   { id: "futures:ICE:BRN:continuous", symbol: "BRN:continuous", name: { zh: "布伦特原油连续", en: "Brent Crude" }, exchange: "ICE", timezone: "Europe/London", currency: "USD", quoteUnit: "USD/bbl", kind: "future_continuous", group: "futures", region: "GLOBAL", precision: 2, providerSymbols: { sina: "hf_OIL", tencent: "hf_OIL" } },
   { id: "futures:NYMEX:NG:continuous", symbol: "NG:continuous", name: { zh: "天然气连续", en: "Natural Gas" }, exchange: "NYMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USD/MMBtu", kind: "future_continuous", group: "futures", region: "US", precision: 3, providerSymbols: { sina: "hf_NG", tencent: "hf_NG" } },
   { id: "futures:COMEX:HG:continuous", symbol: "HG:continuous", name: { zh: "美铜连续", en: "COMEX Copper" }, exchange: "COMEX", timezone: "America/New_York", currency: "USD", quoteUnit: "USc/lb", kind: "future_continuous", group: "futures", region: "US", precision: 4, providerSymbols: { sina: "hf_HG", tencent: "hf_HG" }, unitUnverified: true },
   /* 外汇 ID 形态 fx:<基础币>:<计价币>（market=基础币、symbol 段=计价币，与 index:SSE:000001 同构；symbol 字段是货币对串）。
      沿用 V3 的 9 个 ID 不改名；V4 新增 8 对同一形态。 */
-  { id: "fx:EUR:USD", symbol: "EURUSD", name: { zh: "欧元/美元", en: "EUR/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_seurusd", tencent: "whEURUSD", frankfurter: "EUR/USD" } },
-  { id: "fx:USD:JPY", symbol: "USDJPY", name: { zh: "美元/日元", en: "USD/JPY" }, exchange: "OTC", timezone: "UTC", currency: "JPY", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 2, providerSymbols: { sina: "fx_susdjpy", tencent: "whUSDJPY", frankfurter: "USD/JPY" }, defaultWatch: true },
-  { id: "fx:GBP:USD", symbol: "GBPUSD", name: { zh: "英镑/美元", en: "GBP/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_sgbpusd", tencent: "whGBPUSD", frankfurter: "GBP/USD" } },
+  { id: "fx:EUR:USD", symbol: "EURUSD", name: { zh: "欧元/美元", en: "EUR/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_seurusd", tencent: "whEURUSD", frankfurter: "EUR/USD", jin10: "EURUSD" } },
+  { id: "fx:USD:JPY", symbol: "USDJPY", name: { zh: "美元/日元", en: "USD/JPY" }, exchange: "OTC", timezone: "UTC", currency: "JPY", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 2, providerSymbols: {  sina: "fx_susdjpy", tencent: "whUSDJPY", frankfurter: "USD/JPY", jin10: "USDJPY" }, defaultWatch: true },
+  { id: "fx:GBP:USD", symbol: "GBPUSD", name: { zh: "英镑/美元", en: "GBP/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_sgbpusd", tencent: "whGBPUSD", frankfurter: "GBP/USD", jin10: "GBPUSD" } },
   { id: "fx:USD:CNH", symbol: "USDCNH", name: { zh: "美元/离岸人民币", en: "USD/CNH" }, exchange: "OTC", timezone: "UTC", currency: "CNH", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_susdcnh" } },
-  { id: "fx:USD:CHF", symbol: "USDCHF", name: { zh: "美元/瑞郎", en: "USD/CHF" }, exchange: "OTC", timezone: "UTC", currency: "CHF", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_susdchf", tencent: "whUSDCHF", frankfurter: "USD/CHF" } },
-  { id: "fx:AUD:USD", symbol: "AUDUSD", name: { zh: "澳元/美元", en: "AUD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_saudusd", tencent: "whAUDUSD", frankfurter: "AUD/USD" } },
-  { id: "fx:USD:CAD", symbol: "USDCAD", name: { zh: "美元/加元", en: "USD/CAD" }, exchange: "OTC", timezone: "UTC", currency: "CAD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_susdcad", tencent: "whUSDCAD", frankfurter: "USD/CAD" } },
-  { id: "fx:NZD:USD", symbol: "NZDUSD", name: { zh: "纽元/美元", en: "NZD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_snzdusd", tencent: "whNZDUSD", frankfurter: "NZD/USD" } },
-  { id: "fx:USD:HKD", symbol: "USDHKD", name: { zh: "美元/港元", en: "USD/HKD" }, exchange: "OTC", timezone: "UTC", currency: "HKD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { sina: "fx_susdhkd", tencent: "whUSDHKD", frankfurter: "USD/HKD" } },
+  { id: "fx:USD:CHF", symbol: "USDCHF", name: { zh: "美元/瑞郎", en: "USD/CHF" }, exchange: "OTC", timezone: "UTC", currency: "CHF", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_susdchf", tencent: "whUSDCHF", frankfurter: "USD/CHF", jin10: "USDCHF" } },
+  { id: "fx:AUD:USD", symbol: "AUDUSD", name: { zh: "澳元/美元", en: "AUD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_saudusd", tencent: "whAUDUSD", frankfurter: "AUD/USD", jin10: "AUDUSD" } },
+  { id: "fx:USD:CAD", symbol: "USDCAD", name: { zh: "美元/加元", en: "USD/CAD" }, exchange: "OTC", timezone: "UTC", currency: "CAD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_susdcad", tencent: "whUSDCAD", frankfurter: "USD/CAD", jin10: "USDCAD" } },
+  { id: "fx:NZD:USD", symbol: "NZDUSD", name: { zh: "纽元/美元", en: "NZD/USD" }, exchange: "OTC", timezone: "UTC", currency: "USD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_snzdusd", tencent: "whNZDUSD", frankfurter: "NZD/USD", jin10: "NZDUSD" } },
+  { id: "fx:USD:HKD", symbol: "USDHKD", name: { zh: "美元/港元", en: "USD/HKD" }, exchange: "OTC", timezone: "UTC", currency: "HKD", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: {  sina: "fx_susdhkd", tencent: "whUSDHKD", frankfurter: "USD/HKD", jin10: "USDHKD" } },
   { id: "fx:EUR:JPY", symbol: "EURJPY", name: { zh: "欧元/日元", en: "EUR/JPY" }, exchange: "OTC", timezone: "UTC", currency: "JPY", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 2, providerSymbols: { frankfurter: "EUR/JPY" } },
   { id: "fx:EUR:GBP", symbol: "EURGBP", name: { zh: "欧元/英镑", en: "EUR/GBP" }, exchange: "OTC", timezone: "UTC", currency: "GBP", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { frankfurter: "EUR/GBP" } },
   { id: "fx:EUR:CNY", symbol: "EURCNY", name: { zh: "欧元/人民币", en: "EUR/CNY" }, exchange: "OTC", timezone: "UTC", currency: "CNY", quoteUnit: "rate", kind: "fx_pair", group: "fx", region: "GLOBAL", precision: 4, providerSymbols: { frankfurter: "EUR/CNY" } },
@@ -591,25 +596,25 @@ const MKT_INSTRUMENTS = [
   { id: "crypto:spot:HYPEUSD", symbol: "HYPEUSD", name: { zh: "Hyperliquid", en: "Hyperliquid" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 3, providerSymbols: { coingecko: "hyperliquid", coinbase: "HYPE-USD" } },
   { id: "crypto:spot:POLUSD", symbol: "POLUSD", name: { zh: "Polygon", en: "Polygon" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 4, providerSymbols: { coingecko: "polygon-ecosystem-token", coinbase: "POL-USD" } },
   { id: "crypto:spot:SHIBUSD", symbol: "SHIBUSD", name: { zh: "柴犬币", en: "Shiba Inu" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 7, providerSymbols: { coingecko: "shiba-inu", coinbase: "SHIB-USD" } },
-  { id: "index:SSE:000001", symbol: "000001", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000001", tencent: "sh000001" }, defaultWatch: true },
-  { id: "index:CSI:000300", symbol: "000300", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000300", tencent: "sh000300" } },
+  { id: "index:SSE:000001", symbol: "000001", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000001", tencent: "sh000001", jin10: "000001" }, defaultWatch: true },
+  { id: "index:CSI:000300", symbol: "000300", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000300", tencent: "sh000300", jin10: "000300" } },
   { id: "index:CSI:000905", symbol: "000905", name: { zh: "中证500", en: "CSI 500" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000905", tencent: "sh000905" } },
   { id: "index:SSE:000688", symbol: "000688", name: { zh: "科创50", en: "STAR 50" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000688", tencent: "sh000688" } },
-  { id: "index:SZSE:399001", symbol: "399001", name: { zh: "深证成指", en: "SZSE Component" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sz399001", tencent: "sz399001" } },
-  { id: "index:SZSE:399006", symbol: "399006", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sz399006", tencent: "sz399006" } },
-  { id: "index:HKEX:HSI", symbol: "HSI", name: { zh: "恒生指数", en: "Hang Seng" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSI", tencent: "hkHSI" }, defaultWatch: true },
+  { id: "index:SZSE:399001", symbol: "399001", name: { zh: "深证成指", en: "SZSE Component" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399001", tencent: "sz399001", jin10: "399001" } },
+  { id: "index:SZSE:399006", symbol: "399006", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399006", tencent: "sz399006", jin10: "399006" } },
+  { id: "index:HKEX:HSI", symbol: "HSI", name: { zh: "恒生指数", en: "Hang Seng" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: {  sina: "rt_hkHSI", tencent: "hkHSI", jin10: "HSI" }, defaultWatch: true },
   { id: "index:HKEX:HSTECH", symbol: "HSTECH", name: { zh: "恒生科技", en: "Hang Seng Tech" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSTECH", tencent: "hkHSTECH" } },
   { id: "index:HKEX:HSCEI", symbol: "HSCEI", name: { zh: "国企指数", en: "Hang Seng CEI" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSCEI", tencent: "hkHSCEI" } },
-  { id: "index:US:DJI", symbol: "DJI", name: { zh: "道琼斯", en: "Dow Jones" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", group: "index", region: "US", precision: 2, providerSymbols: { tencent: "usDJI" } },
-  { id: "index:US:SPX", symbol: "SPX", name: { zh: "标普500", en: "S&P 500" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", group: "index", region: "US", precision: 2, providerSymbols: { tencent: "usINX" }, defaultWatch: true },
+  { id: "index:US:DJI", symbol: "DJI", name: { zh: "道琼斯", en: "Dow Jones" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", group: "index", region: "US", precision: 2, providerSymbols: {  tencent: "usDJI", jin10: "DJI" } },
+  { id: "index:US:SPX", symbol: "SPX", name: { zh: "标普500", en: "S&P 500" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", group: "index", region: "US", precision: 2, providerSymbols: {  tencent: "usINX", jin10: "SPX" }, defaultWatch: true },
   { id: "index:US:NDX", symbol: "NDX", name: { zh: "纳斯达克100", en: "Nasdaq 100" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "点", kind: "index", group: "index", region: "US", precision: 2, providerSymbols: { tencent: "usNDX" } },
-  { id: "index:JP:N225", symbol: "N225", name: { zh: "日经225", en: "Nikkei 225" }, exchange: "TSE", timezone: "Asia/Tokyo", currency: "JPY", quoteUnit: "点", kind: "index", group: "index", region: "JP", precision: 2, providerSymbols: {  } },
-  { id: "index:UK:FTSE", symbol: "FTSE", name: { zh: "富时100", en: "FTSE 100" }, exchange: "LSE", timezone: "Europe/London", currency: "GBp", quoteUnit: "点", kind: "index", group: "index", region: "UK", precision: 2, providerSymbols: {  }, unitUnverified: true },
-  { id: "index:DE:GDAXI", symbol: "GDAXI", name: { zh: "德国DAX", en: "DAX" }, exchange: "XETR", timezone: "Europe/Berlin", currency: "EUR", quoteUnit: "点", kind: "index", group: "index", region: "EU", precision: 2, providerSymbols: {  } },
-  { id: "index:FR:FCHI", symbol: "FCHI", name: { zh: "法国CAC40", en: "CAC 40" }, exchange: "EURONEXT", timezone: "Europe/Paris", currency: "EUR", quoteUnit: "点", kind: "index", group: "index", region: "EU", precision: 2, providerSymbols: {  } },
-  { id: "index:KR:KS11", symbol: "KS11", name: { zh: "韩国KOSPI", en: "KOSPI" }, exchange: "KRX", timezone: "Asia/Seoul", currency: "KRW", quoteUnit: "点", kind: "index", group: "index", region: "KR", precision: 2, providerSymbols: {  } },
-  { id: "index:AU:AXJO", symbol: "AXJO", name: { zh: "澳洲ASX200", en: "ASX 200" }, exchange: "ASX", timezone: "Australia/Sydney", currency: "AUD", quoteUnit: "点", kind: "index", group: "index", region: "AU", precision: 2, providerSymbols: {  } },
-  { id: "index:BR:BVSP", symbol: "BVSP", name: { zh: "巴西Bovespa", en: "Bovespa" }, exchange: "B3", timezone: "America/Sao_Paulo", currency: "BRL", quoteUnit: "点", kind: "index", group: "index", region: "BR", precision: 2, providerSymbols: {  } },
+  { id: "index:JP:N225", symbol: "N225", name: { zh: "日经225", en: "Nikkei 225" }, exchange: "TSE", timezone: "Asia/Tokyo", currency: "JPY", quoteUnit: "点", kind: "index", group: "index", region: "JP", precision: 2, providerSymbols: { jin10: "N225" } },
+  { id: "index:UK:FTSE", symbol: "FTSE", name: { zh: "富时100", en: "FTSE 100" }, exchange: "LSE", timezone: "Europe/London", currency: "GBp", quoteUnit: "点", kind: "index", group: "index", region: "UK", precision: 2, providerSymbols: { jin10: "FTSE" }, unitUnverified: true },
+  { id: "index:DE:GDAXI", symbol: "GDAXI", name: { zh: "德国DAX", en: "DAX" }, exchange: "XETR", timezone: "Europe/Berlin", currency: "EUR", quoteUnit: "点", kind: "index", group: "index", region: "EU", precision: 2, providerSymbols: { jin10: "GDAXI" } },
+  { id: "index:FR:FCHI", symbol: "FCHI", name: { zh: "法国CAC40", en: "CAC 40" }, exchange: "EURONEXT", timezone: "Europe/Paris", currency: "EUR", quoteUnit: "点", kind: "index", group: "index", region: "EU", precision: 2, providerSymbols: { jin10: "FCHI" } },
+  { id: "index:KR:KS11", symbol: "KS11", name: { zh: "韩国KOSPI", en: "KOSPI" }, exchange: "KRX", timezone: "Asia/Seoul", currency: "KRW", quoteUnit: "点", kind: "index", group: "index", region: "KR", precision: 2, providerSymbols: { jin10: "KS11" } },
+  { id: "index:AU:AXJO", symbol: "AXJO", name: { zh: "澳洲ASX200", en: "ASX 200" }, exchange: "ASX", timezone: "Australia/Sydney", currency: "AUD", quoteUnit: "点", kind: "index", group: "index", region: "AU", precision: 2, providerSymbols: { jin10: "AXJO" } },
+  { id: "index:BR:BVSP", symbol: "BVSP", name: { zh: "巴西Bovespa", en: "Bovespa" }, exchange: "B3", timezone: "America/Sao_Paulo", currency: "BRL", quoteUnit: "点", kind: "index", group: "index", region: "BR", precision: 2, providerSymbols: { jin10: "BVSP" } },
   { id: "equity:US:AAPL", symbol: "AAPL", name: { zh: "苹果", en: "Apple" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "equity", group: "equity", region: "US", precision: 2, providerSymbols: { finnhub: "AAPL", tickflow: "AAPL.US" } },
   { id: "equity:US:MSFT", symbol: "MSFT", name: { zh: "微软", en: "Microsoft" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "equity", group: "equity", region: "US", precision: 2, providerSymbols: { finnhub: "MSFT", tickflow: "MSFT.US" } },
   { id: "equity:US:NVDA", symbol: "NVDA", name: { zh: "英伟达", en: "NVIDIA" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "equity", group: "equity", region: "US", precision: 2, providerSymbols: { finnhub: "NVDA", tickflow: "NVDA.US" } },
@@ -3236,7 +3241,8 @@ function provCapabilityEntry(manifest, capability) {
  *   「严禁为达数量启用未经验证接口」。免 key 且接口实测通过的源默认开启；只有官方规范、没有线上实测的源
  *   （需用户自备 key，本任务不注册账号、不使用用户 Token）→ APPROVED + needsCredential + 默认关闭；
  *   接口无法核实的源 BLOCKED。
- * - 金十（上游 MCP-only）退役：登记保留为 BLOCKED 离线参考，不登记、不路由、主机不在白名单。 */
+ * - 2026-12-12 金十解禁：上游 MCP-only 不再构成退役理由（NO_MCP 约束网关协议；金十由适配器自己讲 MCP）。
+ *   用用户提供的 Token 做了真实冒烟并留存样本，登记为「需凭据、默认关闭」。 */
 "use strict";
 
 /* 各源默认启用状态：全新安装开总开关后在册的源。凭据门控源恒为 false（设 key 后仍须用户显式开启）。 */
@@ -3411,13 +3417,22 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["适配器保留为候选实现；严禁为达数量启用未经验证接口——核实响应形状并留存样本后方可改判"],
     maintainerNeeds: ["取得官方规范或合法账号样本，逐端点校准适配器"],
   },
+  /* ================= 2026-12-12 解禁：真实冒烟已做 ================= */
   {
-    id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
+    id: "jin10", admission: "APPROVED", approvedAt: "2026-12-12", updatedAt: "2026-12-12", needsCredential: true,
     evidence: [
-      { kind: "retired", note: "上游为 MCP-only（mcp.jin10.com）：V4 NO_MCP 起移除该依赖，代码仅作离线分析参考", date: "2026-12-09" },
+      { kind: "spec", note: "mcp.jin10.com/app 接入页：标准 MCP（Streamable HTTP）、Bearer Token、覆盖贵金属/外汇/期货/股市/快讯；页面为脚本渲染单页，无服务条款正文", date: "2026-12-12" },
+      { kind: "smoke", note: "无 Token 的 initialize / tools/list 一律 HTTP 401「no bearer token」（2026-12-11 两次）：无匿名通路", date: "2026-12-11" },
+      { kind: "smoke", note: "用户提供的 Token 真实冒烟（样本留存，Token 不入库）：initialize 回 serverInfo jin10-mcp 1.0.0、协议版本协商接受 2025-03-26；tools/list 共 8 个工具，适配器要求的 get_quote / get_kline / list_calendar / list_flash / search_flash 全部在册且参数名一致", date: "2026-12-12" },
+      { kind: "smoke", note: "get_quote 实测 XAUUSD / XAGUSD / EURUSD / USDJPY / COPPER / 000001 / SPX / HSI 均返回 close / open / high / low / ups_price / ups_percent / volume / time（+08:00）；不支持的品种回 status 400 + 说明", date: "2026-12-12" },
+      { kind: "smoke", note: "get_kline 实测：time 为截止时点、返回该时点之前最新在前的分钟 K，count 上限 100（101 被钳到 100），只回溯 24 小时——与适配器翻页写法一致；list_flash 游标翻页与 has_more 正常；list_calendar 238 条，star 1–5、affect_txt 取值 利多/利空/影响较小/未公布/空", date: "2026-12-12" },
+      { kind: "catalog", note: "金十官方品种表 quote://codes 共 97 项，与内置目录按代码＋名称对上 27 项（贵金属 5、外汇 8、指数 14）写入 providerSymbols；USDCNH 在金十标注「美元/人民币」，在岸离岸不明，不进表", date: "2026-12-12" },
+      { kind: "terms-missing", note: "服务条款与数据授权正文未归档（接入页没有，站内未找到）；按用户自备 Token 的客户端模式登记", date: "2026-12-12" },
+      { kind: "quota-unknown", note: "真实日额度未查证：本地预算沿用保守自设硬顶（报价 50 / 分时 30 / 搜索 30）", date: "2026-12-12" },
+      { kind: "decision", note: "维护者决定准入（2026-12-11 用户发令解禁并提供 Token 做冒烟）：没有供应方书面许可；按用户自备 Token 的客户端模式登记，默认关闭，设 Token 后仍须显式开启才发请求", date: "2026-12-12" },
     ],
-    conditions: ["不登记、不路由、主机不在白名单；旧凭据文件不读不删"],
-    maintainerNeeds: [],
+    conditions: ["用户自备 Token（只走 Authorization 头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Token 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "报价路由排在免费源之后（优先级 9）：免费源失败时才兜底；资讯流上显式启用后会排在东财之前先被调用，受本地日预算封顶"],
+    maintainerNeeds: ["归档服务条款原文并回填 evidence", "查证真实日额度后校准 MKT_DAILY_BUDGET.jin10"],
   },
 ];
 
@@ -3456,6 +3471,7 @@ function mktBuildRegistry(opts) {
     tickflow: mktTickflowCreate,
     twelvedata: mktTwelveDataCreate,
     finnhub: mktFinnhubCreate,
+    jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,
   };
@@ -4277,7 +4293,9 @@ function mktEastmoneyCreate(instruments) {
  * 数据整理 + 适配器。协议：POST initialize → 取 Mcp-Session-Id → POST
  * notifications/initialized（失败不阻塞）→ POST tools/call（回带 Session-Id）；
  * JSON-RPC 2.0；响应可能是 JSON 或 SSE（逐行 data: 前缀抽 JSON-RPC）。
- * 【未验证，待准入后真实账号校准】——测试用注入传输的合成响应覆盖 JSON/SSE 双形态。
+ * 2026-12-12 已用真实 Token 校准（样本见登记表 evidence）：响应为 SSE（data: 行内 JSON-RPC），工具入参
+ * get_quote/get_kline 用 code、search_flash 用 keyword、list_flash 用 cursor；get_kline 的 time 是截止时点、
+ * 最新在前、count ≤100、只回溯 24 小时。测试用注入传输的合成响应覆盖 JSON/SSE 双形态。
  * 首次 tools/call 前做一次 tools/list 比对：缺工具 → unsupported + detail="tool-missing"。
  * 错误特征：额度文案 /上限|额度|调用次数/ → quota；HTTP 401/403 → auth。
  * Token 只作为 Authorization 头存在于内存；错误/日志/导出一律不含 Token。 */
@@ -4309,7 +4327,7 @@ function provSseExtract(text) {
 /* 从响应字节抽 JSON-RPC 消息：整体是 JSON 或 SSE 两种形态。 */
 function provRpcFromBytes(bytes) {
   const text = bytes == null ? "" : Buffer.from(bytes).toString("utf8");
-  if (text.slice(0, 1) === "{") return provParseJson(text, "jin10 响应 JSON 解析失败");
+  if (text.trimStart().slice(0, 1) === "{") return provParseJson(text, "jin10 响应 JSON 解析失败");
   return provSseExtract(text);
 }
 
@@ -4473,8 +4491,7 @@ function mktJin10SourceCreate(instruments) {
     authType: "bearer",
     priority: PROV_DEFAULT_PRIORITY.jin10,
     attribution: "金十数据",
-    admission: "BLOCKED",    /* V4（2026-12-09 NO_MCP）：上游 MCP-only → 退役，登记表 BLOCKED、不注册工厂、主机不在白名单。
-                                本文件只作离线分析参考（解析逻辑的离线用例仍可驱动它），自述与登记表保持一致。 */
+    admission: "APPROVED",   /* 2026-12-12 解禁：登记表 APPROVED、需凭据、默认关闭；自述与登记表保持一致。 */
     rateLimit: { kind: "daily-tool-quota", verified: false },
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [
@@ -4495,7 +4512,11 @@ function mktJin10SourceCreate(instruments) {
     const o = d == null ? {} : d;
     const price = provNum(o.close);
     if (price == null) throw mktErr("invalid_data", "jin10 quote: no close");
-    const ts = provParseBj(String(o.time == null ? "" : o.time).slice(0, 10), String(o.time == null ? "" : o.time).slice(11, 16));
+    /* 线上 time 是带秒与 +08:00 的 ISO（2026-12-12 实测）：能整体解析就整体解析，保住秒；
+     * 旧形态「2026-12-04 15:30」仍走日期＋时分（不交给 Date.parse：它按本地时区解析，非东八区会偏移）。 */
+    const timeText = String(o.time == null ? "" : o.time);
+    const isoTs = /^\d{4}-\d\d-\d\dT/.test(timeText) ? Date.parse(timeText) : NaN;
+    const ts = Number.isFinite(isoTs) ? isoTs : provParseBj(timeText.slice(0, 10), timeText.slice(11, 16));
     const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
     if (bad) throw bad;
     return provQuote({
@@ -7843,8 +7864,8 @@ function mktCreateBudget(opts) {
     }
   }
 
-  /* 金十按工具日额度（报价 50 / 分时 30 / 搜索 30；日历与快讯无可替代能力不设预算）——退役源，仅离线
-   * 参考用例沿用；V4 各源按 MKT_DAILY_BUDGET.perProvider 的保守硬顶（预算按「源 × 能力 × 日」分桶：该源的每个能力
+  /* 金十按工具日额度（报价 50 / 分时 30 / 搜索 30；日历与快讯无可替代能力不设预算）——真实额度未查证，
+   * 沿用保守自设硬顶（2026-12-12 解禁后生效）；V4 各源按 MKT_DAILY_BUDGET.perProvider 的保守硬顶（预算按「源 × 能力 × 日」分桶：该源的每个能力
    * 各有一份这个上限，源级日上限＝各能力限额之和，与 core/00-const.cjs 的「每能力」口径一致）；
    * 其余免费源每能力 3000。返回 null 表示该能力不设本地预算。 */
   function limitOf(providerId, capability) {

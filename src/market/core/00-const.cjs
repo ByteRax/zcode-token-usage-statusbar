@@ -9,6 +9,8 @@ const MKT_PROTOCOL_VERSION = 2;
 /* 出站主机白名单：在册数据源的端点主机，且仅此清单。
  * 其余主机一律拒绝（network + detail="host-not-allowed"），不发请求。
  * V4（2026-12-09）：mcp.jin10.com 随金十退役（上游 MCP-only，NO_MCP）移出；新增 CoinGecko、
+ * 2026-12-12：金十解禁（登记表 APPROVED、需凭据、默认关闭），mcp.jin10.com 重新入册——适配器自己讲 MCP，
+ * 与网关协议去掉 mcp 角色无关（NO_MCP 约束的是网关协议，不是某个上游的接口形态）。
  * Coinbase Exchange、Frankfurter、美国财政部收益率曲线、FRED（官方 API + 公开图表端点）、美联储官方 RSS；
  * 凭据门控的 tickflow / twelvedata / finnhub 主机在册但默认关闭且缺凭据不登记。BLS 日程源被上游反爬
  * 拒绝（403）→ BLOCKED，主机不入册。
@@ -31,6 +33,7 @@ const MKT_HOSTS = [
   "api.tickflow.org",
   "api.twelvedata.com",
   "finnhub.io",
+  "mcp.jin10.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -43,7 +46,8 @@ function mktIsOwn(table, key) {
     : undefined;
 }
 
-/* 金十 MCP 端点：仅离线分析参考（providers/05-jin10.cjs），已退役——不进主机白名单、不登记、零请求。 */
+/* 金十 MCP 端点（providers/05-jin10.cjs）：Streamable HTTP，Bearer Token 只走 Authorization 头。
+ * 2026-12-12 解禁：主机在册；缺 Token 不登记、不发请求。 */
 const MARKET_JIN10_URL = "https://mcp.jin10.com/mcp";
 
 /* 限额（总纲 §6 表逐项） */
@@ -113,7 +117,7 @@ const MKT_TTL = {
 const MKT_DAILY_BUDGET = {
   global: 5000,
   freePerCapability: 3000,
-  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },   // 退役源，仅离线参考用例沿用
+  jin10: { "quote.latest": 50, "chart.intraday": 30, "news.search": 30 },   // 金十真实日额度未查证（tools/list 无额度说明）：沿用保守自设硬顶
   /* V4 各源每能力本地日预算：不采信营销额度，按「够一个工作区用一天」的保守值自设硬顶（超限静默让位）。 */
   perProvider: {
     coingecko: 480,     // 公开档按 IP 共享限流：每 3 分钟一次的上限
@@ -199,8 +203,9 @@ const MKT_QUERY_PARAMS = {
 };
 
 /* 凭据档（引擎分册 §2.4）：用户自备 Key 的源各占一档（换 Key 只重置该档代际）；免 Key 源一律 "anon"。
- * jin10 档随金十退役移除（旧凭据文件不读不删）。 */
+ * 2026-12-12 金十解禁：jin10 档恢复。 */
 const MKT_CREDENTIAL_PROFILES = {
+  jin10: "jin10",
   coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub",
   sina: "anon", tencent: "anon", eastmoney: "anon", coinbase: "anon", frankfurter: "anon",
   ustreasury: "anon", "fednews": "anon", "builtin-calendar": "anon",

@@ -206,7 +206,7 @@ rejected, listening}`（快拒计数，架构分册 §6）。
 
 `ProviderManifest {id, version, authType, capabilities:[{capability, markets, instrumentKinds, quality,
 limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` 纯查表无网络；`execute`
-经受控 transport。**market × capability 逐项列出，不做笛卡尔积**。`admission` 与登记表同步：新浪 / 腾讯 / 东财为 `APPROVED`（维护者决定，见 §6），金十为 `BLOCKED`——
+经受控 transport。**market × capability 逐项列出，不做笛卡尔积**。`admission` 与登记表同步：新浪 / 腾讯 / 东财为 `APPROVED`（维护者决定，见 §6），金十为 `BLOCKED`——（2026-12-12 更正：金十已解禁为 APPROVED＋needsCredential，见 §6.4 与「金十解禁」）
 不注册、不路由、不发请求。下表的能力覆盖只在该源已准入**且用户已启用**时生效。
 
 ### 4.1 sina
@@ -254,7 +254,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 错误特征 | 额度文案 `/上限|额度|调用次数/` → `quota`；HTTP 401/403 → `auth`（MCP 层 `-32000` 包裹同判） |
 | capabilities | `quote.latest` × **目录里登记了金十代码的 32 项**（全表 37 项；2026-12-05 新增的 5 项暂无金十代码）；`chart.intraday` × 同全表（1–100 根/页翻页）；`calendar.economic` × 全局（唯一来源）；`news.feed` × 全局快讯；`news.search` × 全局（唯一来源）。**无 `quote.batch`**（逐个调用烧额度，不声明） |
 | quality / limits | `live`（未实测——S0 无合法 Token，未验证）；按工具每日额度，真实数值与 reset 规则**未验证** |
-| rateLimit / cachePolicy / attribution / admission | 服务端额度未知 → 本地预算 quote 50 / intraday 30 / search 30（总纲 §6）＋ `quota` 暂停机制；缓存依条款（未取得）→ 最严执行；「金十数据」；**BLOCKED**（见 §6） |
+| rateLimit / cachePolicy / attribution / admission | 服务端额度未知 → 本地预算 quote 50 / intraday 30 / search 30（总纲 §6）＋ `quota` 暂停机制；缓存依条款（未取得）→ 最严执行；「金十数据」；**BLOCKED**（见 §6）（2026-12-12 更正：金十已解禁为 APPROVED＋needsCredential，见 §6.4 与「金十解禁」） |
 
 ## 5. 默认路由顺序
 
@@ -275,7 +275,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 已准入源（现状）→ 不发请求，`error=unavailable`、`detail="no-approved-provider"`。
 `unsupported`（资产/能力不在 manifest）不计入全源故障，也不触发熔断。
 
-## 6. 准入登记（新浪 / 腾讯 / 东财 APPROVED · 金十 BLOCKED）
+## 6. 准入登记（新浪 / 腾讯 / 东财 APPROVED · 金十 2026-12-12 解禁为 APPROVED＋needsCredential，见 §6.4）
 
 原则一句话：**代码 MIT 不等于数据权利**——参考仓库的 MIT 只许可代码，各源数据权利以本节记录为准；
 无确认不得默认或自动请求；Mock 只用于测试。状态只允许 `APPROVED | BLOCKED` 两值，只由受审登记表
@@ -283,7 +283,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 
 ### 6.0 准入决定记录（2026-12-05）
 
-- **决定**：维护者以维护者身份决定新浪、腾讯、东财三源准入（`admission="APPROVED"`、`approvedAt="2026-12-05"`）。金十不在这次决定里，仍为 `BLOCKED`。
+- **决定**：维护者以维护者身份决定新浪、腾讯、东财三源准入（`admission="APPROVED"`、`approvedAt="2026-12-05"`）。金十不在这次决定里，仍为 `BLOCKED`（2026-12-12 更正：金十已解禁为 APPROVED＋needsCredential，见 §6.4 与「金十解禁」）。
 - **依据与限度**：这个决定**不是供应方许可**。三源用的都是对方网页自用的非公开接口，没有拿到任何一家的书面许可或条款授权（§6.1–6.3「条款证据」与「风险」两行原样保留）。决定的依据是本机实测：接口可用，字段经真实样本核对（PR #682 正文的「真实数据验证」）。风险——接口随时变更或被限制、条款风险——由项目与维护者承担。
 - **没有改变的边界**：登记表仍只由受审变更写入，用户不能覆盖；模块默认关闭、数据源默认全关。用户显式启用某个已准入的源之后，才会有该源的网络请求（总纲 §5.1）。
 - **仍然欠着**：§6.1–6.3「供应方许可（准入后仍待补）」一行是取得供应方许可的路径；拿到书面许可后补登证据。
@@ -337,7 +337,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 脱敏 fixture | 暂无；探测仅样本片段与计数 |
 | 真实 smoke | TECH-VERIFICATION：200（9673B，20 条，sortEnd=1796317030053210）；LIVE-SMOKE：翻页 20→40 条（游标 16 位数字） |
 | 风险 | 未授权调用内部接口（P0，违反其内容所有权条款的风险）；文本版权；importance 启发式无原始依据（本契约已置 null） |
-| 供应方许可（准入后仍待补） | **未取得**。取得路径：东财官方授权或改走 Choice 接口并留存证据；金十快讯是其授权替代（但金十当前同样 BLOCKED） |
+| 供应方许可（准入后仍待补） | **未取得**。取得路径：东财官方授权或改走 Choice 接口并留存证据；金十快讯是其授权替代（但金十当前同样 BLOCKED）（2026-12-12 更正：金十已解禁为 APPROVED＋needsCredential，见 §6.4 与「金十解禁」） |
 
 ### 6.4 金十（jin10）——APPROVED（needsCredential：用户自备 Token 模式，2026-12-07）
 
@@ -368,19 +368,28 @@ MARKET_PROVIDER_ADMISSION = [
                { kind: "maintainer-decision", note: "维护者决定准入：没有供应方书面许可……", date: "2026-12-05" }],
     conditions: [], maintainerNeeds: ["准入后仍待补：官方授权或智研平台 API 证据"] },
   // tencent / eastmoney 同形（同样 APPROVED）；
-  { id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",   // V4（2026-12-10 更正）：上游 MCP-only，随 NO_MCP 退役为 BLOCKED 离线参考；不登记、不路由、主机不在白名单。V3 的「用户自备 Token 模式（ADR D32）」已作废
-    evidence: [{ kind: "maintainer-decision", note: "官方客户端模式，没有供应方书面许可……", date: "2026-12-07" }],
-    conditions: ["凭用户自备 Token 按其开通协议；不再分发；署名「金十数据」"],
-    maintainerNeeds: ["准入后仍待补：条款归档、真实 smoke 与额度记录（§6.4）"] },
+  { id: "jin10", admission: "APPROVED", approvedAt: "2026-12-12", updatedAt: "2026-12-12", needsCredential: true,   // 2026-12-12 解禁（见下方「金十解禁」）；曾于 V4（2026-12-09）随 NO_MCP 退为 BLOCKED
+    evidence: [{ kind: "smoke", note: "真实 Token 冒烟：握手、8 个工具清单、报价/K 线/快讯/日历逐项取回样本", date: "2026-12-12" },
+               { kind: "terms-missing", note: "服务条款与数据授权正文未归档", date: "2026-12-12" },
+               { kind: "quota-unknown", note: "真实日额度未查证", date: "2026-12-12" },
+               { kind: "decision", note: "维护者决定准入：没有供应方书面许可……默认关闭", date: "2026-12-12" }],
+    conditions: ["用户自备 Token（只走 Authorization 头）", "默认关闭：设 Token 后仍须显式开启", "条款未归档前缓存按最严", "路由排在免费源之后"],
+    maintainerNeeds: ["归档服务条款原文", "查证真实日额度后校准本地预算"] },
 ];
-```
+
+**金十解禁（2026-12-12）**：V4-02 曾以上游 MCP-only 为由让 `jin10` 退役。该理由不成立——`NO_MCP` 约束的是网关协议
+（宿主不再挂 MCP 角色），金十由适配器自己讲 Streamable HTTP MCP，与网关协议无关。用用户提供的 Token 做了真实冒烟
+（无 Token 一律 401；`tools/list` 8 个工具，适配器要求的 5 个全部在册且参数名一致；`get_kline` 的 `time` 是截止时点、
+最新在前、单次 ≤100 根、只回溯 24 小时），登记改回 `APPROVED + needsCredential`、默认关、`mcp.jin10.com` 重新入白名单。
+内置目录按金十官方品种表 `quote://codes`（97 项）写入 27 个品种的 `providerSymbols.jin10`（代码与名称都对得上；
+`USDCNH` 在金十标「美元/人民币」，在岸离岸不明，不进表）。条款正文仍未归档、真实日额度仍未查证，如实记在 evidence 里。
 
 装配登记表时校验（服务层的 `mktBuildRegistry`，登记表归服务所有；引擎只交配置与准入表）：`admission !== "APPROVED"`
 的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；`needsCredential` 的源（金十）还要
 `credentialGet(id)` 真值才登记（无 Token 不进路由链，查询不空转；`setCredential` 变更后按指纹即刻重建，MC-SVC-84）。
 已准入的源还要配置里启用（`providers[id].enabled === true`；2026-12-07 起三源默认开启，文件显式值覆盖默认）才登记。
 生产登记表的内容（四源 APPROVED、批准带日期与证据、金十 needsCredential）由 MC-PROV-36 / MC-PROD-01 锁定；
-它与挂载层镜像的一致由 MC-PROD-05 锁定（镜像按生效准入呈现：金十未设 Token 为 BLOCKED）。
+它与挂载层镜像的一致由 MC-PROD-05 锁定。
 `admission` 入参**没传时**才用受审登记表；传了但不是非空数组（空数组、字符串、`null`）一个都不登记——
 畸形入参不得静默换成生产登记表（登记门与服务层同口径，MC-PROV-22 / MC-SVC-54）。
 

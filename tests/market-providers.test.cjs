@@ -78,7 +78,7 @@ function jsonpText(rows) {
 const sina = m.mktSinaCreate(m.MKT_INSTRUMENTS);
 const tencent = m.mktTencentCreate(m.MKT_INSTRUMENTS);
 const east = m.mktEastmoneyCreate(m.MKT_INSTRUMENTS);
-/* 金十离线参考夹具（V4 变更：金十退役，目录 117 项已不含任何 providerSymbols.jin10——
+/* 金十最小目录夹具（2026-12-12 解禁后内置目录已有 27 项 providerSymbols.jin10，见 MC-PROV-39；这里的离线用例仍用最小目录——
  * 「XAUUSD 有金十符号」旧前提失效）。适配器文件保留为离线参考，其解析逻辑仍按
  * 「传入目录里的 providerSymbols.jin10」工作（MC-PROV-35 同款：不偷用全局目录），
  * 针对适配器本身的离线用例改用这份最小目录驱动。 */
@@ -856,8 +856,8 @@ test("[MC-PROV-27] 新浪 sh/sz（A 股指数）：今开 [1] 昨收 [2] 现价 
   assert.deepEqual(rb.quotes.map((x) => x.instrumentId).sort(), ["index:SSE:000688", "index:SZSE:399001"]);
 });
 
-test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不丢、金十符号全部移除）；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
-  // V4 变更：目录 37 → 126 项；providerSymbols 里的 jin10 键随金十退役全部移除（含原 jin10:null 占位）
+test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不丢、金十映射恰 27 项且符号与品种 symbol 一致）；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
+  // 2026-12-12 变更：金十解禁，官方品种表对上的 27 项（贵金属 5 / 外汇 8 / 指数 14）写入 providerSymbols.jin10
   assert.equal(m.MKT_INSTRUMENTS.length, 126);
   const sym = (id) => m.MKT_INSTRUMENTS.find((i) => i.id === id).providerSymbols;
   assert.deepEqual(sym("index:HKEX:HSTECH"), { sina: "rt_hkHSTECH", tencent: "hkHSTECH" });
@@ -865,15 +865,23 @@ test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不
   assert.deepEqual(sym("index:SSE:000688"), { sina: "sh000688", tencent: "sh000688" });
   assert.deepEqual(sym("index:CSI:000905"), { sina: "sh000905", tencent: "sh000905" });
   assert.deepEqual(sym("futures:COMEX:HG:continuous"), { sina: "hf_HG", tencent: "hf_HG" });
-  assert.deepEqual(sym("commodity:spot:XPDUSD"), { sina: "hf_XPD", tencent: "hf_XPD" });
+  assert.deepEqual(sym("commodity:spot:XPDUSD"), { sina: "hf_XPD", tencent: "hf_XPD", jin10: "XPDUSD" });
   assert.equal(sym("commodity:spot:XAUUSD").tencent, "hf_XAU", "默认芯片品种黄金有第二来源");
-  for (const id of ["index:HKEX:HSTECH", "index:HKEX:HSCEI", "index:SSE:000688", "index:CSI:000905", "futures:COMEX:HG:continuous", "commodity:spot:XPDUSD", "commodity:spot:XAUUSD"]) {
-    assert.equal(sym(id).jin10, undefined, id + "：金十符号已随退役移除");
+  for (const id of ["index:HKEX:HSTECH", "index:HKEX:HSCEI", "index:SSE:000688", "index:CSI:000905", "futures:COMEX:HG:continuous"]) {
+    assert.equal(sym(id).jin10, undefined, id + "：不在金十 27 项映射里（V4 省键而非 null 占位）");
   }
-  assert.ok(!m.MKT_INSTRUMENTS.some((i) => i.providerSymbols && i.providerSymbols.jin10), "全目录无任何金十符号");
+  const jin10Mapped = m.MKT_INSTRUMENTS.filter((i) => i.providerSymbols && i.providerSymbols.jin10 !== undefined);
+  assert.deepEqual(jin10Mapped.map((i) => i.id).sort(), [
+    "commodity:spot:COPPER", "commodity:spot:XAGUSD", "commodity:spot:XAUUSD", "commodity:spot:XPDUSD", "commodity:spot:XPTUSD",
+    "fx:AUD:USD", "fx:EUR:USD", "fx:GBP:USD", "fx:NZD:USD", "fx:USD:CAD", "fx:USD:CHF", "fx:USD:HKD", "fx:USD:JPY",
+    "index:AU:AXJO", "index:BR:BVSP", "index:CSI:000300", "index:DE:GDAXI", "index:FR:FCHI", "index:HKEX:HSI", "index:JP:N225",
+    "index:KR:KS11", "index:SSE:000001", "index:SZSE:399001", "index:SZSE:399006", "index:UK:FTSE", "index:US:DJI", "index:US:SPX",
+  ].sort(), "金十映射恰好是官方品种表对上的 27 项（贵金属 5 / 外汇 8 / 指数 14）");
+  for (const i of jin10Mapped) assert.equal(i.providerSymbols.jin10, i.symbol, i.id + "：金十符号与品种 symbol 一致");
   assert.equal(sym("fx:USD:CNH").tencent, undefined, "腾讯 whUSDCNH 不返回：保持只有新浪（V4 省键而非 null 占位）");
+  assert.equal(sym("fx:USD:CNH").jin10, undefined, "USDCNH 在金十标注「美元/人民币」、在岸离岸不明：故意不映射");
   assert.equal(sym("fx:USD:CHF").sina, "fx_susdchf", "美元/瑞郎的新浪代码更正（fx_suschf 上游返回空）");
-  // 取不到 / 无法核实的候选：不登记（DAX 等全球指数暂无在册源，目录可检索但不路由）
+  // 免费源取不到 / 无法核实的候选：不登记（DAX 等全球指数没有免费源；金十虽映射但需凭据且默认关，不进免费路由）
   assert.equal(sym("index:DE:GDAXI").sina, undefined);
   assert.equal(sym("index:DE:GDAXI").tencent, undefined);
   assert.ok(!m.MKT_INSTRUMENTS.some((i) => /DXY|VIX/.test(i.symbol)));
@@ -1037,9 +1045,9 @@ test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品�
   assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
 });
 
-test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十退役为 BLOCKED 离线参考；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
+test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十 2026-12-12 解禁为 APPROVED（需凭据、真实 Token 冒烟）；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
   const byId = Object.fromEntries(m.MARKET_PROVIDER_ADMISSION.map((r) => [r.id, r]));
-  // V4 变更：4 → 15 条；金十从 APPROVED+needsCredential 改判 BLOCKED（上游 MCP-only，退为离线参考）
+  // 2026-12-12 变更：金十解禁回 APPROVED + needsCredential（用户自备 Token 的客户端模式，真实冒烟已做）
   assert.deepEqual(Object.keys(byId).sort(),
     ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "finnhub", "frankfurter", "fred", "jin10", "sina", "tencent", "tickflow", "twelvedata", "ustreasury"]);
   // 全表公共形状：准入状态只允许 APPROVED | BLOCKED，且都带登记日期与证据
@@ -1077,15 +1085,28 @@ test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取�
     assert.equal(byId[id].admission, "APPROVED", id + "：官方规范已核 → APPROVED");
     assert.equal(byId[id].needsCredential, true, id + " needsCredential：用户自备 key，无 key 不登记");
   }
-  for (const id of ["bls", "twelvedata", "jin10"]) {
+  // 金十（2026-12-12 解禁）：APPROVED 且 needsCredential，批准日期钉为解禁日；真实 Token 冒烟已做
+  //（区别于 tickflow / finnhub 的 smoke-missing 候选模式），条款未归档与额度未查证照实入档
+  assert.equal(byId.jin10.admission, "APPROVED", "jin10：解禁准入");
+  assert.equal(byId.jin10.needsCredential, true, "jin10 needsCredential：用户自备 Token，无 Token 不登记");
+  assert.equal(byId.jin10.approvedAt, "2026-12-12", "jin10：批准日期＝解禁日");
+  const jKinds = byId.jin10.evidence.map((e) => e && e.kind);
+  assert.ok(jKinds.includes("smoke") && !jKinds.includes("smoke-missing"), "jin10：真实 Token 冒烟在档，不是 smoke-missing 的候选模式");
+  assert.ok(jKinds.includes("terms-missing"), "jin10：服务条款未归档照实入档");
+  assert.ok(jKinds.includes("quota-unknown"), "jin10：真实日额度未查证照实入档");
+  const jDecision = byId.jin10.evidence.filter((e) => e && e.kind === "decision");
+  assert.ok(jDecision.length === 1 && String(jDecision[0].note).includes("没有供应方书面许可") && String(jDecision[0].note).includes("默认关闭"),
+    "jin10：准入依据写明维护者决定、无供应方书面许可、默认关闭");
+  // 快照口径：13 准入 / 2 未准入
+  assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "APPROVED").length, 13, "13 条 APPROVED");
+  assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "BLOCKED").length, 2, "2 条 BLOCKED");
+  for (const id of ["bls", "twelvedata"]) {
     assert.equal(byId[id].admission, "BLOCKED", id + "：V4 判 BLOCKED");
     assert.equal(byId[id].approvedAt, null, id + "：BLOCKED 无批准日期");
   }
-  assert.ok(byId.jin10.evidence.some((e) => e && e.kind === "retired"), "金十退役原因入档（上游 MCP-only，退为离线参考）");
   // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）。
-  // V4 变更：金十适配器保留为离线参考，其 manifest 自述停在退役前（2026-12-07 准入）不再同步登记表——
-  // 登记门只认登记表（01-admission.cjs 里 rec.admission !== "APPROVED" 即拒），同步断言只钉在册三源。
-  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"]]) {
+  // 2026-12-12 变更：金十解禁回登记表（工厂也重新登记），适配器自述改回 APPROVED 与登记表同步；四个在册抓取源全钉。
+  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"]]) {
     assert.equal(create(m.MKT_INSTRUMENTS).manifest.admission, byId[id].admission, id + "：manifest 自述与登记表一致");
   }
 });
@@ -1118,4 +1139,85 @@ test("[MC-PROV-37] 报价单点守卫对齐 16 自然日（ADR D30）：长假�
   } finally {
     svc.dispose();   // 断言失败也要收掉真实服务的定时器，不漏进同进程后面的用例
   }
+});
+
+test("[MC-PROV-39] 金十线上样本回放（2026-12-12 真实 Token 冒烟取回的形状，Token 不入库）：SSE＋会话头、8 个工具的真实清单、报价/分钟K/快讯翻页/日历/错误码逐项解析；内置目录的金十映射让适配器对 27 个品种声明报价", { timeout: 10000 }, async () => {
+  // 线上实测：响应一律 text/event-stream，data: 行内是 JSON-RPC；initialize 回 serverInfo jin10-mcp 1.0.0
+  const sse = (id, result) => Buffer.from("event: message\ndata: " + JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n\n", "utf8");
+  const text = (payload) => sse(0, { content: [{ type: "text", text: JSON.stringify(payload) }], isError: false });
+  const TOOLS = ["get_kline", "get_news", "get_quote", "list_calendar", "list_flash", "list_news", "search_flash", "search_news"].map((name) => ({ name }));
+  // 以下 data 均为线上原样（字段名与类型不变，快讯正文截短）
+  const QUOTE = { status: 200, message: "", data: { close: "3693.80", code: "XAUUSD", high: "3740.13", low: "3641.50", name: "现货黄金", open: "3684.03", time: "2026-12-11T23:59:07+08:00", ups_percent: "0.29", ups_price: "10.76", volume: 308615 } };
+  const BAD = { data: null, message: '不支持该品种 "NOT_A_CODE"，请通过 quote://codes 资源查询支持的品种列表', status: 400 };
+  const KLINE = { data: { code: "XAUUSD", name: "现货黄金", klines: [
+    { close: "3693.64", high: "3694.74", low: "3693.29", open: "3694.49", time: 1797004740, volume: 116 },
+    { close: "3694.43", high: "3696.57", low: "3693.82", open: "3695.49", time: 1797004680, volume: 363 },
+    { close: "3695.49", high: "3698.41", low: "3695.49", open: "3697.56", time: 1797004620, volume: 368 },
+    { close: "3697.72", high: "3698.96", low: "3696.83", open: "3698.69", time: 1797004560, volume: 368 },
+    { close: "3698.76", high: "3700.48", low: "3697.98", open: "3698.98", time: 1797004500, volume: 371 },
+  ] }, message: "", status: 200 };
+  const FLASH1 = { data: { has_more: true, items: [
+    { content: "俄罗斯外长与挪威外交大臣讨论双边关系。", time: "2026-12-11T23:47:03+08:00", url: "https://flash.jin10.com/detail/20261211234703890800" },
+    { content: "美国众议院民主党领袖杰弗里斯发表讲话。", time: "2026-12-11T23:25:07+08:00", url: "https://flash.jin10.com/detail/20261211232507275800" },
+  ], next_cursor: "1797002707075" }, message: "", status: 200 };
+  const FLASH2 = { data: { has_more: true, items: [
+    { content: "下一条快讯。", time: "2026-12-11T23:24:54+08:00", url: "https://flash.jin10.com/detail/20261211232454000000" },
+  ], next_cursor: "1797002694000" }, message: "", status: 200 };
+  const SEARCH = { data: { items: [
+    { content: "港股黄金股走强。", time: "2026-12-11T20:16:29+08:00", url: "https://flash.jin10.com/detail/20261211201629503800" },
+    { content: "港股黄金股午盘走势。", time: "2026-12-07T09:34:46+08:00", url: "https://flash.jin10.com/detail/20261207093446397800" },
+  ] }, message: "", status: 200 };
+  const CAL = { data: [
+    { actual: "11685", affect_txt: "利空", consensus: null, previous: "11791", pub_time: "2026-12-07 07:50", revised: null, star: 2, title: "日本11月外汇储备(亿美元)" },
+    { actual: null, affect_txt: "", consensus: "3.2", previous: "3.1", pub_time: "2026-12-14 21:30", revised: null, star: 3, title: "某国11月CPI年率(%)" },
+  ], message: "", status: 200 };
+  const seen = [];
+  const net = fakeNet((url, opts) => {
+    const body = JSON.parse(opts.body);
+    seen.push(body.method + (body.params && body.params.name ? ":" + body.params.name : ""));
+    if (body.method === "initialize") return { statusCode: 200, headers: { "mcp-session-id": "sess-real" }, bytes: sse(body.id, { capabilities: { logging: {}, resources: {}, tools: {} }, protocolVersion: "2025-03-26", serverInfo: { name: "jin10-mcp", title: "金十数据智能开放平台", version: "1.0.0" } }) };
+    if (body.method === "notifications/initialized") return { statusCode: 202, headers: {}, bytes: Buffer.from("") };
+    if (body.method === "tools/list") return { statusCode: 200, headers: {}, bytes: sse(body.id, { ttlMs: 0, cacheScope: "public", tools: TOOLS }) };
+    assert.equal(opts.headers["Mcp-Session-Id"], "sess-real", "tools/call 回带会话头");
+    const name = body.params.name;
+    if (name === "get_quote") return { statusCode: 200, headers: {}, bytes: text(body.params.arguments.code === "XAUUSD" ? QUOTE : BAD) };
+    if (name === "get_kline") return { statusCode: 200, headers: {}, bytes: text(KLINE) };
+    if (name === "list_flash") return { statusCode: 200, headers: {}, bytes: text(body.params.arguments.cursor ? FLASH2 : FLASH1) };
+    if (name === "search_flash") return { statusCode: 200, headers: {}, bytes: text(SEARCH) };
+    if (name === "list_calendar") return { statusCode: 200, headers: {}, bytes: text(CAL) };
+    throw new Error("unexpected tool " + name);
+  });
+  const NOW = Date.parse("2026-12-11T23:59:30+08:00");
+  const src = m.mktJin10SourceCreate(m.MKT_INSTRUMENTS);   // 生产目录：27 个品种带 providerSymbols.jin10
+  const c = call(net, { credential: "tok-sample", profile: "jin10", now: NOW });
+  const declared = src.manifest.capabilities.find((x) => x.capability === "quote.latest").instrumentIds;
+  assert.equal(declared.length, 27, "内置目录的金十映射恰好 27 项（贵金属 5、外汇 8、指数 14）");
+  assert.equal(src.symbolFor("commodity:spot:XAUUSD"), "XAUUSD");
+  assert.equal(src.symbolFor("fx:USD:CNH"), null, "USDCNH 在岸离岸不明：故意不映射");
+  // 报价：字符串数值 → 数值；昨收上游没有 → null；时间是带 +08:00 的 ISO
+  const q = (await src.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAUUSD", params: {} }, c)).quotes[0];
+  assert.deepEqual([q.price, q.open, q.high, q.low, q.change, q.changePercent, q.volume, q.previousClose], [3693.8, 3684.03, 3740.13, 3641.5, 10.76, 0.29, 308615, null]);
+  assert.equal(q.providerTimestamp, Date.parse("2026-12-11T23:59:07+08:00"));
+  // 分钟 K：最新在前 → 升序；秒级 time → ms
+  const k = await src.execute({ capability: "chart.intraday", instrumentId: "commodity:spot:XAUUSD", params: { points: 5 } }, c);
+  assert.deepEqual(k.points.map((p) => p.timestamp), KLINE.data.klines.map((r) => r.time).reverse().map((s) => s * 1000));
+  assert.deepEqual(k.points.map((p) => p.price), ["3698.76", "3697.72", "3695.49", "3694.43", "3693.64"].map(Number));
+  assert.deepEqual([k.points[4].price, k.points[4].volume], [3693.64, 116]);
+  // 快讯：游标翻页原样透传
+  const f1 = await src.execute({ capability: "news.feed", params: { limit: 2 } }, c);
+  assert.deepEqual([f1.hasMore, f1.cursor, f1.items.length], [true, "1797002707075", 2]);
+  assert.equal(f1.items[0].url, "https://flash.jin10.com/detail/20261211234703890800");
+  const f2 = await src.execute({ capability: "news.feed", params: { cursor: f1.cursor } }, c);
+  assert.deepEqual([f2.hasMore, f2.items.length, f2.cursor], [true, 1, "1797002694000"]);
+  const s = await src.execute({ capability: "news.search", params: { keyword: "黄金" } }, c);
+  assert.deepEqual([s.items.length, s.hasMore, s.items[1].publishedAt], [2, false, Date.parse("2026-12-07T09:34:46+08:00")]);
+  // 日历：consensus → forecast；无 actual → scheduled；「利空」→ bearish、空串 → 不猜
+  const cal = await src.execute({ capability: "calendar.economic", params: {} }, c);
+  assert.deepEqual(cal.events.map((e) => [e.status, e.affect, e.importance, e.forecast, e.previous]), [["released", "bearish", 2, null, "11791"], ["scheduled", null, 3, "3.2", "3.1"]]);
+  // 错误码：不支持的品种 → 上游 status 400 + 说明，归 invalid_data
+  await assert.rejects(() => src.execute({ capability: "quote.latest", instrumentId: "commodity:spot:XAGUSD", params: {} }, c),
+    (e) => e.code === "invalid_data" && /不支持该品种/.test(e.message));
+  assert.equal(seen[0], "initialize");
+  assert.equal(seen.filter((x) => x === "tools/list").length, 1, "工具清单只在首次调用前比对一次");
+  assert.equal(JSON.stringify(net.state.requests.map((r) => r.body)).indexOf("tok-sample") < 0, true, "Token 只在请求头里，不进请求体");
 });

@@ -106,7 +106,7 @@ const PROVIDER_MIRROR = Object.freeze([
   ["finnhub", "APPROVED", "required", false, "Finnhub", "Finnhub"],
   ["bls", "BLOCKED", "none", false, "美国劳工统计局", "U.S. BLS"],
   ["twelvedata", "BLOCKED", "none", false, "Twelve Data", "Twelve Data"],
-  ["jin10", "BLOCKED", "none", false, "金十数据", "Jin10"],
+  ["jin10", "APPROVED", "required", false, "金十数据", "Jin10"],   /* 2026-12-12 解禁：需 Token、默认关 */
 ].map((row) => Object.freeze({ id: row[0], admission: row[1], credentialMode: row[2], defaultEnabled: row[3], zh: row[4], en: row[5] })));
 const PROVIDER_IDS = Object.freeze(PROVIDER_MIRROR.map((p) => p.id));
 const MIRROR_BY_ID = Object.create(null);
@@ -648,12 +648,12 @@ function buildChipText(opts) {
     text = zh ? `${label.short} ${phrase}` : `${label.symbol} ${phrase}`;
   } else {
     const p = formatPrice(price, label.decimals);
+    const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";   // 紧凑档同样要标旧价：离线回退的最近一次好报价不能看起来像实价
     if (mode === "compact") {
-      text = `${label.symbol} ${p}`;
+      text = `${label.symbol} ${p}${staleMark}`;
     } else {
       const pct = formatPct(q.changePercent);
       const name = zh ? label.short.slice(0, 4) : label.symbol.slice(0, 6);
-      const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";
       text = `${name} ${p}${pct ? " " + pct : ""}${staleMark}`;
       /* detail 档：标准文案追加当日高低；40 字符预算放不下（长名称/长价格）就整体回落标准段——
        * 不做中间态截断（截出来的「低3,63」比没有更难看，裁剪顺序在 detail 档改为整段取舍） */
@@ -1475,6 +1475,16 @@ function createMarketMount(ctx, deps) {
       }),
       credentialSet,
       chip: chipBrief(),
+      /* 面板「行情芯片资产」下拉的选项（v800 设置对齐）：自选顺序＋当前芯片品种（去重），名字取目录本语名；
+       * 引擎未加载（目录取不到）时名字回落 id 尾段——如实显示，不造名。 */
+      chipChoices: (() => {
+        const ids = cfg.market_watchlist.items.slice();
+        if (cfg.market_chip_instrument && ids.indexOf(cfg.market_chip_instrument) < 0) ids.unshift(cfg.market_chip_instrument);
+        return ids.slice(0, 40).map((id) => {
+          const nm = nameOf(instrumentOf(id), id);
+          return { id, name: locale === "en-US" ? nm.en : nm.zh };
+        });
+      })(),
       limits: { watchlistMax: WATCHLIST_MAX, highFreqMax: HIGH_FREQ_MAX },
     };
   }
@@ -1929,7 +1939,11 @@ function createMarketMount(ctx, deps) {
     const ids = hotIds();
     if (ids.length) {
       const envs = await fetchQuoteRows(ids);
-      const chipEnv = envs.get(chipDisplayId());
+      const chipId = chipDisplayId();
+      let chipEnv = envs.get(chipId);
+      if (chipEnv && chipEnv.quote == null && chipEnv.error && errOf(chipEnv.error).code !== "cancelled") {
+        chipEnv = lastGoodQuoteOf(chipId, errOf(chipEnv.error)) || chipEnv;
+      }
       if (chipLive() && chipEnv) updateChipFromResult(chipResultOf(chipEnv));
       feedAlerts(envs, true);
     }
@@ -1978,6 +1992,7 @@ function createMarketMount(ctx, deps) {
   function syncEngineRole() {
     const changed = syncEngineState();
     if (changed) {
+      quoteLastGood.clear();   // 新引擎实例＝新 last-good：旧代的报价不再顶上
       if (alertEngine) alertEngine.onGenerationChange(engine.generation);   // 代际变更：全部规则退回 ARMING 重建基线
       writeStatusFile(false);   // 状态文件里的引擎角色跟上
       scheduleNotify();
@@ -2182,6 +2197,28 @@ function createMarketMount(ctx, deps) {
     return { instrumentId: id, quote: null, error: errOf(res && res.error) || { code: "unavailable", message: "no data" }, source: srcOf(res && res.source),
       timing: timingOf(res && res.timing), quality: (res && res.quality) || UNKNOWN_QUALITY() };
   }
+  /* 逐品种最后有效报价（挂载内存，仅带 quote 的项）。引擎的 last-good 对 quote.batch 按整批 id 列表存键：
+   * 列表批（多品种）离线回得了保底，芯片后台批（单品种）键不同、可能从未成功过 → 引擎回 unavailable →
+   * 芯片显示「无可用数据源」，而同一品种在列表里明明有缓存价（2026-12-11 用户现场）。
+   * 这里按品种记引擎成功返回过的信封；只在「引擎本次失败且没给保底」时顶上，并逐项重标 stale＋last-good
+   * （与引擎 restampLastGoodBatch 同口径：错误＝这一次的失败，只重标带数据的项）。
+   * 寿命与引擎 last-good 对齐：引擎代际变更、诊断清缓存时清空——不越过引擎重启沿用。 */
+  const quoteLastGood = new Map();
+  const QUOTE_LAST_GOOD_MAX = 256;
+  function rememberGoodQuote(id, env) {
+    if (typeof id !== "string" || !id || !isPlainObject(env) || env.quote == null || env.error) return;
+    if (quoteLastGood.has(id)) quoteLastGood.delete(id);
+    quoteLastGood.set(id, { quote: env.quote, source: env.source, timing: env.timing, quality: env.quality });
+    if (quoteLastGood.size > QUOTE_LAST_GOOD_MAX) quoteLastGood.delete(quoteLastGood.keys().next().value);   // 最久未记的先出
+  }
+  function lastGoodQuoteOf(id, failure) {
+    const g = quoteLastGood.get(id);
+    if (!g) return null;
+    const q = isPlainObject(g.quality) ? g.quality : {};
+    return { instrumentId: id, quote: g.quote, source: g.source, timing: g.timing,
+      quality: Object.assign({}, q, { status: "partial", freshness: "stale", warnings: (Array.isArray(q.warnings) ? q.warnings : []).concat(["last-good"]) }),
+      error: failure || { code: "unavailable", message: "all candidates failed" } };
+  }
   async function fetchQuoteRows(ids) {
     const out = new Map();
     const ask = [];
@@ -2198,7 +2235,10 @@ function createMarketMount(ctx, deps) {
         for (const id of part) out.set(id, batchFailEnvelope(id, res));   // error 与数组 data 并存时保留数据；整批错误落到每个品种
       }
     }
-    for (const [id, env] of out) if (!env) out.set(id, batchFailEnvelope(id, null));
+    for (const [id, env] of out) {
+      if (!env) out.set(id, batchFailEnvelope(id, null));
+      else rememberGoodQuote(id, env);
+    }
     return out;
   }
   const groupsOf = (id) => cfg.market_watchlist.groups.map((g) => g.id).filter((gid) => (cfg.market_watchlist.memberships[gid] || []).indexOf(id) >= 0);
@@ -2406,12 +2446,17 @@ function createMarketMount(ctx, deps) {
         : { capability: "chart.intraday", instrumentId: target, params: { range } });
     const cmpIns = p.compare ? instrumentOf(p.compare) : null;
     const cmpQueried = !!(p.compare && cmpIns && cmpIns.kind !== "macro" && cmpIns.id !== id);
-    const [quoteRes, chartRes, clockRes, cmpRes] = await Promise.all([
+    let [quoteRes, chartRes, clockRes, cmpRes] = await Promise.all([
       queryEngine({ capability: "quote.latest", instrumentId: id, params: {} }),
       queryEngine(chartQuery(id)),
       queryEngine({ capability: "trading.clock", params: ins.exchange ? { exchange: String(ins.exchange).slice(0, 12) } : {} }),
       cmpQueried ? queryEngine(chartQuery(cmpIns.id)) : Promise.resolve(null),
     ]);
+    // 单品种报价无保底时：用逐品种最后有效报价顶上（quote.latest 的 last-good 只在它自己成功过才有；芯片后台批同理）
+    if (quoteRes && !(isPlainObject(quoteRes.data) && quoteRes.data) && quoteRes.error && errOf(quoteRes.error).code !== "cancelled") {
+      const lg = lastGoodQuoteOf(id, errOf(quoteRes.error));
+      if (lg) quoteRes = { data: lg.quote, error: lg.error, source: lg.source, timing: lg.timing, quality: lg.quality };
+    }
     // 保底报价：error 与 data 并存时保留数据（过期质量随 quality 下发，R03）
     const quote = quoteRes && isPlainObject(quoteRes.data) ? quoteRes.data : null;
     const quoteError = quoteRes && quoteRes.error ? errOf(quoteRes.error) : (quote ? null : { code: "unavailable", message: "no quote" });
@@ -3480,7 +3525,7 @@ function createMarketMount(ctx, deps) {
         const gate = absentGate();
         if (gate) return { ok: false, error: gate };
         if (typeof engine.L.clearCache !== "function") return { ok: false, error: { code: "unsupported" } };
-        try { engine.L.clearCache(); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
+        try { engine.L.clearCache(); quoteLastGood.clear(); } catch (e) { return { ok: false, error: { code: e && e.code ? e.code : "unavailable" } }; }
         sparks.clear();          // 挂载内存缓存一并清
         catalogCache = null;
         importToken = null;
