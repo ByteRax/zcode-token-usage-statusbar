@@ -1050,6 +1050,14 @@
          * 的 v728 同款处理见上），不让欠账滞留到时钟追回 */
         if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt ||
             (trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS && (contentStale || fontsLoading))) {
+          /* v757：探针挂进常驻容器 probeHost（06 分片随实例创建），不再挂 bar.parentElement。探针是条面的克隆、必须进
+           * 文档才量得出宽：挂在宿主主区域容器里每插一次整棵主区域重算样式（真机 trace：可见期 40 秒 52 次测量，
+           * 每次强制重算 300～1400 个元素，是可见期最大的单项开销）；直接挂 body 则是移除后 body 的全部子树在下一帧
+           * 重算（成本只是被推迟）。挂进常驻容器后一次测量全程 5～10ms，三种挂法量出的宽度逐格相等（同机 A/B）。
+           * 切片沙箱 / 容器不可用时退回原挂法，行为与此前一致。 */
+          var probeHostEl = typeof probeHost !== "undefined" ? probeHost : null;
+          if (probeHostEl && !probeHostEl.isConnected && document.body) { try { document.body.appendChild(probeHostEl); } catch (eH) { } }   // 被外部摘掉：挂回去
+          var probeMount = (probeHostEl && probeHostEl.isConnected) ? probeHostEl : bar.parentElement;
           /* 三档各带终态类的一次性探针：三个克隆先全部构建并插入，再统一读取——每次重测至多一次
            * 强制布局（旧实现写→读→写→读→写→读至少三次）。窄档与真实布局同形（zu-tight+zu-narrow）。 */
           var zuProbeClone = function (cls, cls2) {
@@ -1086,12 +1094,51 @@
             probe.appendChild(probeMain);
             return { wrap: probe, main: probeMain };
           };
+          /* v757：继承抄写。容器在 body 下，探针不再继承条面的祖先。外壳带着条的类名（条根规则自带的字体 / 令牌照常生效），
+           * 这里只补「外壳在容器里实际算出的」与条面不同的那几项：影响文字宽度的可继承属性（字重 / 字距 / 字体特性……）、
+           * 自定义属性（宿主字号令牌 --ui-font-size 若定义在比 body 更深的祖先上，格面字号会走回退值、档位判错），以及
+           * lang（影响中日韩字形回退）。外壳此时已在容器里，直接拿它的计算样式比；当前宿主一笔不抄。
+           * 先比后读宽度：没有差异时不多出一次样式计算，有差异时读到的是补齐后的宽。
+           * 属性名一律写 CSS 的连字符形式：CSSStyleDeclaration 的 getPropertyValue 对非自定义属性名先整体转小写再查、
+           * setProperty 不认带大写字母的属性名——驼峰写法两头都是空操作、不报错（真实浏览器实测踩到；桩不照 CSSOM 写就查不出）。 */
+          var zuProbeInherit = function (wraps) {
+            var inherit = ["font-weight", "font-style", "font-stretch", "font-variant-caps", "font-variant-numeric", "font-variant-ligatures",
+              "font-variant-east-asian", "font-variant-position", "font-variant-emoji", "font-feature-settings", "font-kerning", "font-optical-sizing",
+              "font-variation-settings", "font-palette", "letter-spacing", "word-spacing", "text-transform", "font-synthesis", "font-synthesis-weight",
+              "font-synthesis-style", "font-synthesis-small-caps", "text-rendering", "text-autospace", "text-spacing-trim", "direction",
+              "word-break", "overflow-wrap", "line-break", "hyphens", "writing-mode", "tab-size", "text-wrap"];   // 后七项管换行与制表宽：条面格现在都是 nowrap，先比后抄、一致时不花钱
+            var diff = [], wrapStyle, i, k, v, w, d;
+            try {
+              wrapStyle = getComputedStyle(wraps[0]);
+              for (i = 0; i < inherit.length; i++) {
+                k = inherit[i]; v = mainStyle.getPropertyValue(k);
+                if (v && v !== wrapStyle.getPropertyValue(k)) diff.push([k, v]);
+              }
+              for (i = 0; i < mainStyle.length; i++) {   // 自定义属性随计算样式的下标枚举（不支持的引擎枚举不到：循环体不执行）
+                k = mainStyle[i];
+                if (k.indexOf("--") !== 0) continue;
+                v = mainStyle.getPropertyValue(k);
+                if (v && v !== wrapStyle.getPropertyValue(k)) diff.push([k, v]);
+              }
+              var langEl = main.closest ? main.closest("[lang]") : null;
+              var lang = (langEl && !(langEl.contains && langEl.contains(wraps[0])) ? (langEl.getAttribute("lang") || "") : "");
+              for (w = 0; w < wraps.length; w++) {
+                for (d = 0; d < diff.length; d++) wraps[w].style.setProperty(diff[d][0], diff[d][1]);
+                if (lang) wraps[w].lang = lang;
+              }
+              return diff.length + (lang ? 1 : 0);
+            } catch (e) {   // 静默退化成「不抄继承」会让继承不一致的宿主档位判错而无从查起：留痕（只加不改，随 FATAL 落 diag）
+              try { FATAL.probeInheritErr = String((e && e.stack) || e); } catch (e2) { }
+              return -1;
+            }
+          };
           var probeFull = zuProbeClone("", "");
           var probeTight = zuProbeClone("zu-tight", "");
           var probeNarrow = zuProbeClone("zu-tight", "zu-narrow");
-          bar.parentElement.appendChild(probeFull.wrap);
-          bar.parentElement.appendChild(probeTight.wrap);
-          bar.parentElement.appendChild(probeNarrow.wrap);
+          probeMount.appendChild(probeFull.wrap);
+          probeMount.appendChild(probeTight.wrap);
+          probeMount.appendChild(probeNarrow.wrap);
+          if (probeMount === probeHostEl) zuProbeInherit([probeFull.wrap, probeTight.wrap, probeNarrow.wrap]);
           try {
             var fullWidth = probeFull.main.getBoundingClientRect().width;
             var tightWidth = probeTight.main.getBoundingClientRect().width;
@@ -1629,6 +1676,7 @@
       wantedEl = composer = cardCache = null;
       closeMore(false);
       morePanel.remove();
+      if (typeof probeHost !== "undefined" && probeHost) probeHost.remove();   // v757：窄宽探针的常驻容器随实例摘除
       bar.remove();
       panel.remove();   // v80：面板挂 body，dispose 需单独摘除
       var arcBodyDlg = typeof arcLogDlgFind === "function" ? arcLogDlgFind() : null;
