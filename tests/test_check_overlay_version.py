@@ -205,7 +205,7 @@ class RepoCase(unittest.TestCase):
 
     def test_explicit_stale_base_is_told_to_change_the_base_not_to_fetch(self):
         # 显式 --base 多是提交号，fetch 不会让它移动：提示不能让人去 fetch
-        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
         self.write({SHARD: "    function a() { return 2; }\n"})
         self.commit("own change without bump")
         code, out = self.run_check("--base", self.base)
@@ -216,7 +216,6 @@ class RepoCase(unittest.TestCase):
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
         self.assertIn("先 git fetch 刷新基线再查", out)
-        _git(self.repo, "update-ref", "refs/remotes/fork/main", landed)   # 留给后续用例的干净状态
 
     def test_stale_remote_tracking_base_does_not_lend_main_s_own_bump_to_the_branch(self):
         # 本地 refs/remotes/fork/main 没 fetch、停在 v10；真正的合并目标已经是 v11。分支 rebase 到它之上、
@@ -268,14 +267,31 @@ class RepoCase(unittest.TestCase):
         self.assertNotIn("主线合并点", out)
 
     def test_head_being_the_pr_merge_commit_itself_is_not_an_anchor(self):
-        # 本地 main 刚合入一个自己升了号的 PR、fork/main 还没刷新（gh pr merge 后的常态）：
-        # HEAD 自己就是那处 PR 合并提交，不能拿它当「其后的改动都是本分支的」的主线合并点
+        # 本地 main 刚合入一个自己升了号的 PR、fork/main 还没刷新（gh pr merge 后的常态）：HEAD 带着合并主题，
+        # 应当通过（v10 → v12）。注意这条夹具的 HEAD 是单亲提交——它钉的是「不误伤」，钉不住「排除 HEAD」；
+        # 后者由 test_a_pr_merge_commit_on_main_that_forgot_to_bump_is_still_caught 用真的合并提交来钉。
         _git(self.repo, "checkout", "--quiet", "-B", "mainline", self.base)
         self.write({SHARD: "    function a() { return 30; }\n", HOME: _bumped("v12")})
         self.commit("Merge pull request #51 from owner/feat-y")
         code, out = self.run_check()
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v10 → v12")
+
+    def test_a_pr_merge_commit_on_main_that_forgot_to_bump_is_still_caught(self):
+        # 「排除 HEAD」真正起作用的场景：HEAD 自己是一处真的 PR 合并提交（两个父），它并入的分片改动没升号，
+        # 下方还有更早的主线合并点。不排除 HEAD 时锚点就是它自己、「其后的改动」恒为空，这次漏升号就看不见。
+        # （上一条用例的 HEAD 是带合并主题的单亲提交，去掉排除后结局不变，钉不住这个条件。）
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()   # 主线合并点：v11
+        _git(self.repo, "checkout", "--quiet", "-b", "feat-y", landed)
+        self.write({SHARD: "    function a() { return 31; }\n"})
+        self.commit("feat-y change without bump")
+        _git(self.repo, "checkout", "--quiet", "landed")
+        _git(self.repo, "merge", "--quiet", "--no-ff", "-m", "Merge pull request #51 from owner/feat-y", "feat-y")
+        self.assertEqual(len(_git(self.repo, "rev-parse", "HEAD^@").split()), 2, "HEAD 是真的合并提交")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("没离开主线合并点", out)
+        self.assertIn("VERSION 仍是 v11", out)
 
     def test_version_lower_than_base_is_a_violation(self):
         self.write({SHARD: "    function a() { return 2; }\n", HOME: HOME_BASE.replace('"v10"', '"v9.1"')})
