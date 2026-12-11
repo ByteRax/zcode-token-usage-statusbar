@@ -362,7 +362,9 @@ test('D+ §8.3 预览雷闪：真实雷闪折线（≥2 段 lineTo 的 stroke，
 
 test('D+ §6.3 统一场景：宿主清空演员不迁挂，挂载点无关（聚合覆盖在 W2 F03 套件）', () => {
   const { h, factory } = boot({ mascotRoster: { g: 1 } });
-  h.ctx.zuPetClient = { pc4View: () => ({ environment: { weather: { effectScope: 'local', consent: true, city: { placeId: 'bench', city: 'B', admin1: '', countryCode: 'CN' } } } }), pc4WeatherGet: () => {} };
+  // v764 天气总开关默认关：本用例的夹具是「天气开」形状，必须显式带 enabled=true，否则 scope 被压 off、
+  // 下面的统一场景断言全在无天气的形态下空转（用例仍绿，天气开路径却失去覆盖）
+  h.ctx.zuPetClient = { pc4View: () => ({ environment: { weather: { enabled: true, effectScope: 'local', consent: true, city: { placeId: 'bench', city: 'B', admin1: '', countryCode: 'CN' } } } }), pc4WeatherGet: () => {} };
   const env = fxCounter(h);
   const regions = [];
   h.ctx.pc4CreateEnvFx = () => ({
@@ -375,6 +377,7 @@ test('D+ §6.3 统一场景：宿主清空演员不迁挂，挂载点无关（�
   });
   const rec = bootComposer(h);
   h.ctx.zuMascotTick();
+  assert.ok(regions.length > 0, '天气开夹具：scope=local 才登记局部区域（防再次静默降级为天气关）');
   const mounts0 = env.mounts;
   // 第二合法可见舞台（真实 Notify 链；makeEl clientWidth=400 模拟有效布局）
   const surface2 = factory.makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
