@@ -12,7 +12,8 @@
  *   「严禁为达数量启用未经验证接口」。免 key 且接口实测通过的源默认开启；只有官方规范、没有线上实测的源
  *   （需用户自备 key，本任务不注册账号、不使用用户 Token）→ APPROVED + needsCredential + 默认关闭；
  *   接口无法核实的源 BLOCKED。
- * - 金十（上游 MCP-only）退役：登记保留为 BLOCKED 离线参考，不登记、不路由、主机不在白名单。 */
+ * - 2026-12-12 金十解禁：上游 MCP-only 不再构成退役理由（NO_MCP 约束网关协议；金十由适配器自己讲 MCP）。
+ *   用用户提供的 Token 做了真实冒烟并留存样本，登记为「需凭据、默认关闭」。 */
 "use strict";
 
 /* 各源默认启用状态：全新安装开总开关后在册的源。凭据门控源恒为 false（设 key 后仍须用户显式开启）。 */
@@ -187,13 +188,22 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["适配器保留为候选实现；严禁为达数量启用未经验证接口——核实响应形状并留存样本后方可改判"],
     maintainerNeeds: ["取得官方规范或合法账号样本，逐端点校准适配器"],
   },
+  /* ================= 2026-12-12 解禁：真实冒烟已做 ================= */
   {
-    id: "jin10", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
+    id: "jin10", admission: "APPROVED", approvedAt: "2026-12-12", updatedAt: "2026-12-12", needsCredential: true,
     evidence: [
-      { kind: "retired", note: "上游为 MCP-only（mcp.jin10.com）：V4 NO_MCP 起移除该依赖，代码仅作离线分析参考", date: "2026-12-09" },
+      { kind: "spec", note: "mcp.jin10.com/app 接入页：标准 MCP（Streamable HTTP）、Bearer Token、覆盖贵金属/外汇/期货/股市/快讯；页面为脚本渲染单页，无服务条款正文", date: "2026-12-12" },
+      { kind: "smoke", note: "无 Token 的 initialize / tools/list 一律 HTTP 401「no bearer token」（2026-12-11 两次）：无匿名通路", date: "2026-12-11" },
+      { kind: "smoke", note: "用户提供的 Token 真实冒烟（样本留存，Token 不入库）：initialize 回 serverInfo jin10-mcp 1.0.0、协议版本协商接受 2025-03-26；tools/list 共 8 个工具，适配器要求的 get_quote / get_kline / list_calendar / list_flash / search_flash 全部在册且参数名一致", date: "2026-12-12" },
+      { kind: "smoke", note: "get_quote 实测 XAUUSD / XAGUSD / EURUSD / USDJPY / COPPER / 000001 / SPX / HSI 均返回 close / open / high / low / ups_price / ups_percent / volume / time（+08:00）；不支持的品种回 status 400 + 说明", date: "2026-12-12" },
+      { kind: "smoke", note: "get_kline 实测：time 为截止时点、返回该时点之前最新在前的分钟 K，count 上限 100（101 被钳到 100），只回溯 24 小时——与适配器翻页写法一致；list_flash 游标翻页与 has_more 正常；list_calendar 238 条，star 1–5、affect_txt 取值 利多/利空/影响较小/未公布/空", date: "2026-12-12" },
+      { kind: "catalog", note: "金十官方品种表 quote://codes 共 97 项，与内置目录按代码＋名称对上 27 项（贵金属 5、外汇 8、指数 14）写入 providerSymbols；USDCNH 在金十标注「美元/人民币」，在岸离岸不明，不进表", date: "2026-12-12" },
+      { kind: "terms-missing", note: "服务条款与数据授权正文未归档（接入页没有，站内未找到）；按用户自备 Token 的客户端模式登记", date: "2026-12-12" },
+      { kind: "quota-unknown", note: "真实日额度未查证：本地预算沿用保守自设硬顶（报价 50 / 分时 30 / 搜索 30）", date: "2026-12-12" },
+      { kind: "decision", note: "维护者决定准入（2026-12-11 用户发令解禁并提供 Token 做冒烟）：没有供应方书面许可；按用户自备 Token 的客户端模式登记，默认关闭，设 Token 后仍须显式开启才发请求", date: "2026-12-12" },
     ],
-    conditions: ["不登记、不路由、主机不在白名单；旧凭据文件不读不删"],
-    maintainerNeeds: [],
+    conditions: ["用户自备 Token（只走 Authorization 头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Token 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "报价路由排在免费源之后（优先级 9）：免费源失败时才兜底；资讯流上显式启用后会排在东财之前先被调用，受本地日预算封顶"],
+    maintainerNeeds: ["归档服务条款原文并回填 evidence", "查证真实日额度后校准 MKT_DAILY_BUDGET.jin10"],
   },
 ];
 
@@ -232,6 +242,7 @@ function mktBuildRegistry(opts) {
     tickflow: mktTickflowCreate,
     twelvedata: mktTwelveDataCreate,
     finnhub: mktFinnhubCreate,
+    jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,
   };

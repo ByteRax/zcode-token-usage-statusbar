@@ -1027,10 +1027,10 @@ test("[V4-MENU] row context menu offers watch/alert/chip/group actions with real
   const menu = v.overlay().querySelector(".menu");
   assert.ok(menu, "菜单打开");
   const labels = menu.all("button").map((b) => b.textContent);
-  assert.ok(labels.some((l) => l === "设为 Chip"), "设为 Chip");
+  assert.ok(labels.some((l) => l === "设为输入框行情芯片"), "设为输入框行情芯片");
   assert.ok(labels.some((l) => l.indexOf("加入分组") === 0), "加入分组");
   assert.ok(labels.some((l) => l === "创建预警"), "创建预警");
-  const chip = menu.all("button").find((b) => b.textContent === "设为 Chip");
+  const chip = menu.all("button").find((b) => b.textContent === "设为输入框行情芯片");
   chip.click();
   await v.flush();
   assert.ok(receipts.some((x) => x.action === "watch.setChip" && x.instrumentId === A), "watch.setChip 动作");
@@ -5082,4 +5082,41 @@ test("[V4-BRIDGE-REJECT-PROBE] 诊断页探测的桥调用被拒：提示通信�
   assert.ok(v.toast().textContent.includes(BRIDGE_ERR_ZH), "提示如实：" + v.toast().textContent);
   await v.flush();
   assert.deepEqual(unhandled, [], "无未处理 rejection");
+});
+
+/* ============================ S8 后续修复（用户真机反馈） ============================ */
+test("[V4-MENU-SOURCES] ···菜单「管理数据源」跳到设置次级页（settings 是次级页，gotoPage 的 PAGES 不收它——曾静默无反应）", { timeout: 10000 }, async () => {
+  const v = await boot();
+  const more = v.content().querySelector('[data-tool="listmenu"]');
+  assert.ok(more, "「···」菜单锚点存在");
+  more.click();
+  await v.flush();
+  const item = v.overlay().all("button").find((b) => b.textContent === "管理数据源");
+  assert.ok(item, "「管理数据源」菜单项存在");
+  item.click();
+  await v.flush();
+  assert.ok(v.content().querySelector('[data-pkey="set-diag"]'), "点击后应切到设置次级页（有「运行诊断 ›」入口）：" + (v.content().text() || "").replace(/\s+/g, " ").slice(0, 120));
+  assert.ok(v.content().text().indexOf("管理数据源") < 0 || !v.overlay().querySelector(".menu"), "菜单已收起");
+});
+
+test("[V4-ALERTS-OFFNOTE] 「预警默认关闭」只在预警确实没开时显示：预警开关已开后，预警页与设置页的开关旁边不再出现这句（2026-12-12 写死状态文案自查）", { timeout: 10000 }, async () => {
+  // 关着：照显（提醒用户还有一步）
+  const v1 = await boot({ action: () => ({ ok: true, data: {} }) });
+  v1.navButton("alerts").click();
+  await v1.flush();
+  assert.ok(v1.htmlText().includes("预警默认关闭"), "预警未开：预警页显示「预警默认关闭」");
+  v1.toolButton("settings").click();
+  await v1.flush();
+  assert.ok(v1.htmlText().includes("预警默认关闭"), "预警未开：设置页显示「预警默认关闭」");
+  // 开着：两页都不再显示
+  const on = alertsData();
+  on.settings.enabled = true;
+  const v2 = await boot({ action: () => ({ ok: true, data: {} }), alerts: () => snap("alerts", on) });
+  v2.navButton("alerts").click();
+  await v2.flush();
+  assert.equal(v2.htmlText().includes("预警默认关闭"), false, "预警已开：预警页不再写「默认关闭」（否则与开关状态自相矛盾）");
+  v2.toolButton("settings").click();
+  await v2.flush();
+  assert.equal(v2.htmlText().includes("预警默认关闭"), false, "预警已开：设置页不再写「默认关闭」");
+  assert.ok(v2.htmlText().includes("启用预警"), "开关本身还在");
 });

@@ -26,18 +26,18 @@ var MARKET_CFG_NAME = "market-v4-config.json";
 var MARKET_STATUS_NAME = "market-v4-status.json";
 var MARKET_LOCK_NAME = "market-v4-config.json.lock";
 /* 准入登记镜像（V4-03）：与 src/market/providers/01-admission.cjs 的 15 条登记表同源——
- * 10 个免 key 且实测通过的 APPROVED 源、2 个需凭据的 APPROVED 源（tickflow/finnhub）、3 个 BLOCKED 源
- * （bls/twelvedata/jin10，金十随 NO_MCP 退役为 BLOCKED 离线参考）。
+ * 10 个免 key 且实测通过的 APPROVED 源、3 个需凭据的 APPROVED 源（tickflow/finnhub/jin10，金十 2026-12-12
+ * 解禁）、2 个 BLOCKED 源（bls/twelvedata）。
  * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
 var MARKET_PROVIDER_ADMISSION_MIRROR = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED",
   coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED", ustreasury: "APPROVED",
   fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED",
-  tickflow: "APPROVED", finnhub: "APPROVED",
-  bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "BLOCKED",
+  tickflow: "APPROVED", finnhub: "APPROVED", jin10: "APPROVED",
+  bls: "BLOCKED", twelvedata: "BLOCKED",
 };
-/* 「APPROVED 且需凭据」的源：market-credential-write 只认这两个 id，其它 → invalid-input（契约 §4 credential.set）。 */
-var MARKET_PROVIDER_NEEDS_CREDENTIAL = { tickflow: true, finnhub: true };
+/* 「APPROVED 且需凭据」的源：market-credential-write 只认这三个 id，其它 → invalid-input（契约 §4 credential.set）。 */
+var MARKET_PROVIDER_NEEDS_CREDENTIAL = { tickflow: true, finnhub: true, jin10: true };
 /* 引擎 13 个能力（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A）：market_routes 能力名白名单。 */
 var MARKET_CAPABILITIES = ["instrument.search", "quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "chart.ohlc", "macro.series", "fundamental.snapshot",
@@ -303,7 +303,7 @@ function zuMarketNormalizeConfig(raw) {
     if (v === "events") return "fixed";   // V3 档位降级为 fixed（契约 §8.1）；rotate 自 V4 起是合法的轮播档
     return "detail";
   })();
-  /* 数据源默认启用（PROVIDER_DEFAULTS 同口径）：10 个免 key APPROVED 源开，tickflow/finnhub（需凭据）
+  /* 数据源默认启用（PROVIDER_DEFAULTS 同口径）：10 个免 key APPROVED 源开，tickflow/finnhub/jin10（需凭据）
    * 与 BLOCKED 源关；文件里的显式值照旧覆盖默认，手动关过的源不受影响。只认登记内 id，未知 id 忽略。 */
   const providers = {};
   for (const id of MARKET_PROVIDER_IDS) {
@@ -523,7 +523,7 @@ async function handleMarketSettingsRequest(req, wc) {
   }
   if (a === "market-credential-write") {   // V4 面板「按数据源凭据」：凭据不进配置（patch 白名单外），走请求文件交挂载执行
     const b = req.credential;
-    /* providerId 必须是「APPROVED 且需凭据」的源（tickflow/finnhub），其它 → invalid-input（契约 §8 动作 5）；
+    /* providerId 必须是「APPROVED 且需凭据」的源（tickflow/finnhub/jin10），其它 → invalid-input（契约 §8 动作 5）；
      * token 8–256 字符。回执/超时逻辑不变。 */
     const okShape = !!b && typeof b === "object" && !Array.isArray(b) &&
       typeof b.providerId === "string" &&

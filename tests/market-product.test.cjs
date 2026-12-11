@@ -3,15 +3,16 @@
  * 整份产物：真实的 core → transport → providers → services → gateway → lifecycle 接在一起跑
  * （零桩），锁定的是「层与层的接缝」：导出形状、准入快照的内容与挂载层镜像的一致、
  * 不启用数据源时的 fail-closed、真本机套接字网关的握手 / 认证、命令行退出码。
- * 全部离线：登记表里 12 个源已准入，但用例一律不启用任何数据源——登记表为空，任何查询都不碰
+ * 全部离线：登记表里 13 个源已准入，但用例一律不启用任何数据源——登记表为空，任何查询都不碰
  * 传输层。挂载层 + 真实引擎的用例必须显式把 15 个源全部关掉：挂载对缺失的源取缺省，10 个免凭据
  * 源缺省是开的，只开总开关接真实引擎会真的联网（MC-PROD-05/07/08 末尾都断言上游请求为 0）。
  * 别在产物用例里启用数据源：产物自建真实传输层，启用后会真的联网。
  * 产物由 scripts/build_market.py 从 src/market/ 生成；改了分片要先重建再跑本文件。
  *
  * V3 → V4 迁移（2026-12-09，Market V4.0 Native Market Workspace；用例编号不变，旧断言逐条对应如下）：
- *  PROD-01  五个键 / 协议 1 / 四源全准入 → 14 个键 / 协议 2 / 15 条准入记录（12 APPROVED，bls・twelvedata・
- *           jin10 BLOCKED）＋缺省启用表＋能力清单；新增 describeRegistry 的静态登记结论（纯计算，零联网）
+ *  PROD-01  五个键 / 协议 1 / 四源全准入 → 14 个键 / 协议 2 / 15 条准入记录（2026-12-09 迁移时 12 APPROVED，
+ *           bls・twelvedata・jin10 BLOCKED；2026-12-12 jin10 解禁 → 13 APPROVED，bls・twelvedata BLOCKED）
+ *           ＋缺省启用表＋能力清单；新增 describeRegistry 的静态登记结论（纯计算，零联网）
  *  PROD-02  四源探测 → 15 源探测；查询清单补 chart.ohlc / chart.sparkline / macro.series；日历参数
  *           range:"today" → fromMs/toMs；clearCache「返回 undefined」→「是函数且返回 undefined」
  *  PROD-03  删「mcp 角色受能力白名单约束」两段（V4 NO_MCP：网关只有 peer，角色白名单随 MCP 一起退役）；
@@ -45,19 +46,19 @@ const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "f
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
-  bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "BLOCKED",
+  bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "APPROVED",   // 2026-12-12 解禁：需凭据、默认关
 };
-// 缺省启用：免 key 且实测通过的源开；需凭据与 BLOCKED 的关
+// 缺省启用：免 key 且实测通过的源开；需凭据与 BLOCKED 的关（jin10 虽解禁仍默认关）
 const DEFAULT_ENABLED = {
   sina: true, tencent: true, eastmoney: true, coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true,
   fednews: true, "builtin-calendar": true, tickflow: false, finnhub: false, bls: false, twelvedata: false, jin10: false,
 };
 const CREDENTIAL_MODE = {
   sina: "none", tencent: "none", eastmoney: "none", coingecko: "optional", coinbase: "none", frankfurter: "none", ustreasury: "none",
-  fred: "optional", fednews: "none", "builtin-calendar": "none", tickflow: "required", finnhub: "required", bls: "none", twelvedata: "none", jin10: "none",
+  fred: "optional", fednews: "none", "builtin-calendar": "none", tickflow: "required", finnhub: "required", bls: "none", twelvedata: "none", jin10: "required",
 };
 const FREE_IDS = PRODUCT_IDS.filter((id) => DEFAULT_ENABLED[id]);           // 10 个免凭据源
-const CRED_IDS = PRODUCT_IDS.filter((id) => CREDENTIAL_MODE[id] === "required");   // tickflow / finnhub
+const CRED_IDS = ["tickflow", "finnhub"];   // 按官方规范准入、未做真实冒烟的两个需凭据源（jin10 同为 required，但有真实 Token 冒烟，PROD-01 单列）
 const ALL_OFF = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: false }]));   // 显式全关：接真实引擎的用例一律用它
 const CATALOG_TOTAL = 126;                                                  // 目录全表（契约 §3.1）
 const QUOTABLE_FREE = { commodity: 4, futures: 4, fx: 17, crypto: 15, index: 12, equity: 0, etf: 0, sector: 0, macro: 19 };   // 免凭据源全开：71
@@ -131,7 +132,7 @@ function runNode(args, timeoutMs) {
   });
 }
 
-test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 15 条如实反映登记表（12 准入 / 3 未准入，证据照实）；静态登记结论；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
+test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 15 条如实反映登记表（13 准入 / 2 未准入，证据照实）；静态登记结论；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
   const before = handleKinds();
   const mod = require(PRODUCT);
   const after = handleKinds();
@@ -196,17 +197,24 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   for (const id of ["ustreasury", "fednews"]) assert.ok(kindsOf(id).includes("rights"), id + "：官方数据的权利依据已归档");
   assert.ok(kindsOf("builtin-calendar").includes("verify") && recOf("builtin-calendar").evidence.some((e) => e.kind === "note" && String(e.note).includes("timeVerified:false")),
     "内置央行日程：官方页面核对 + 决议时刻未核实照实标注");
-  // 需凭据的两个源：规范依据 + 无 key 401 + 未做真实冒烟
+  // tickflow / finnhub：规范依据 + 无 key 401 + 未做真实冒烟（jin10 同为需凭据，但有真实 Token 冒烟，下面单列）
   for (const id of CRED_IDS) {
     assert.strictEqual(recOf(id).needsCredential, true, id + "：带 needsCredential，登记门按凭据在场与否放行");
     assert.ok(kindsOf(id).includes("spec") && kindsOf(id).includes("smoke-missing"), id + "：按官方规范登记，无合法 key 未做真实冒烟");
     assert.ok(recOf(id).evidence.some((e) => e.kind === "decision" && String(e.note).includes("没有供应方书面许可") && String(e.note).includes("默认关闭")), id + "：准入依据写明是维护者决定、无书面许可、默认关闭");
   }
-  // 未准入的三个：原因各异，照实
+  // 未准入的两个：原因各异，照实
   assert.ok(recOf("bls").evidence.some((e) => e.kind === "note" && String(e.note).includes("不靠伪装浏览器 UA")), "BLS：403 推翻早先的冒烟通过，不伪装 UA 绕访问控制");
   assert.ok(kindsOf("twelvedata").includes("spec-missing") && kindsOf("twelvedata").includes("smoke-missing"), "Twelve Data：无可取规范、未做冒烟");
-  assert.deepStrictEqual(kindsOf("jin10"), ["retired"], "金十：上游 MCP-only，V4 NO_MCP 起退役");
-  assert.deepStrictEqual(Object.fromEntries(adm.filter((r) => r.needsCredential === true).map((r) => [r.id, true])), { tickflow: true, finnhub: true });
+  // jin10（2026-12-12 解禁）：APPROVED 且需凭据；真实 Token 冒烟在档（不是 smoke-missing 的候选模式），
+  // 条款未归档 / 额度未查证照实入档；准入依据写明维护者决定、无书面许可、默认关闭
+  assert.strictEqual(recOf("jin10").admission, "APPROVED", "jin10：解禁准入（13 准入 / 2 未准入）");
+  assert.strictEqual(recOf("jin10").needsCredential, true, "jin10：用户自备 Token 的客户端模式");
+  const jKinds = kindsOf("jin10");
+  assert.ok(jKinds.includes("spec") && jKinds.includes("smoke") && !jKinds.includes("smoke-missing"), "jin10：官方接入页核对 + 真实 Token 冒烟在档");
+  assert.ok(jKinds.includes("terms-missing") && jKinds.includes("quota-unknown"), "jin10：条款未归档、真实日额度未查证照实入档");
+  assert.ok(recOf("jin10").evidence.some((e) => e.kind === "decision" && String(e.note).includes("没有供应方书面许可") && String(e.note).includes("默认关闭")), "jin10：准入依据写明是维护者决定、无书面许可、默认关闭");
+  assert.deepStrictEqual(Object.fromEntries(adm.filter((r) => r.needsCredential === true).map((r) => [r.id, true])), { tickflow: true, finnhub: true, jin10: true });
   assert.deepStrictEqual(mod.PROVIDER_DEFAULTS, DEFAULT_ENABLED, "缺省启用表：免 key 且实测通过的源开，需凭据与 BLOCKED 的关");
 
   // describeRegistry：纯计算（登记表 × 门），不建句柄——「目录可用 ≠ 报价可用」的唯一口径来源
@@ -225,8 +233,12 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   assert.deepStrictEqual(quotableByGroup(mod.core.instruments.all(), withCred({ finnhub: true, tickflow: true }).coverage), QUOTABLE_ALL,
     "再用上用户自备凭据的两个源：股票 / ETF / 板块可报价（118）");
   assert.deepStrictEqual(withCred({}).providers.map((p) => p.id).sort(), FREE_IDS.slice().sort(), "开了需凭据的源但没有凭据：不进登记表（凭据门）");
-  assert.deepStrictEqual(mod.describeRegistry({ providers: { bls: { enabled: true }, twelvedata: { enabled: true }, jin10: { enabled: true } }, credentials: {}, consents: {} }).providers,
-    [], "未准入的源即使配置里开了也不登记（准入门先于启用）");
+  assert.deepStrictEqual(mod.describeRegistry({ providers: { bls: { enabled: true }, twelvedata: { enabled: true } }, credentials: {}, consents: {} }).providers,
+    [], "BLOCKED 的两个源即使配置里开了也不登记（准入门先于启用）");
+  assert.deepStrictEqual(mod.describeRegistry({ providers: { jin10: { enabled: true } }, credentials: {}, consents: {} }).providers,
+    [], "jin10 已准入但需凭据：无 Token 不登记（凭据门先于启用）");
+  assert.deepStrictEqual(mod.describeRegistry({ providers: { jin10: { enabled: true } }, credentials: { jin10: true }, consents: {} }).providers.map((p) => p.id),
+    ["jin10"], "jin10 设 Token 并显式开启：进登记表（默认关的源不随解禁自动开）");
   const all = withCred({ finnhub: true, tickflow: true });
   assert.deepStrictEqual(all.routes["fundamental.snapshot"], CRED_IDS, "基本面快照只有需凭据的源提供");
   assert.deepStrictEqual(all.routes["news.search"], ["finnhub"], "资讯检索只有 finnhub 提供（缺省关 → 检索块回 disabled）");
@@ -503,14 +515,14 @@ test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner �
     const sp = byId(settings.data.providers);
     assert.ok(settings.data.providers.every((p) => p.enabled === false), "数据源显式全关：准入不等于启用（缺省开的口径见 MC-EXT-02/47）");
     assert.deepStrictEqual(Object.fromEntries(settings.data.providers.map((p) => [p.id, p.defaultEnabled])), DEFAULT_ENABLED, "缺省启用与产物导出一致");
-    assert.deepStrictEqual(Object.fromEntries(settings.data.providers.map((p) => [p.id, p.credentialMode])), CREDENTIAL_MODE, "凭据模式：coingecko / fred 可选，tickflow / finnhub 必需");
+    assert.deepStrictEqual(Object.fromEntries(settings.data.providers.map((p) => [p.id, p.credentialMode])), CREDENTIAL_MODE, "凭据模式：coingecko / fred 可选，tickflow / finnhub / jin10 必需");
     assert.ok(settings.data.providers.every((p) => p.credentialSet === false && p.registered === false), "没启用就没登记、没凭据");
     assert.deepStrictEqual(Object.fromEntries(settings.data.providers.map((p) => [p.id, p.gateReason])),
       Object.fromEntries(PRODUCT_IDS.map((id) => [id, ADMISSION[id] === "APPROVED" ? "disabled" : "admission"])), "拦住每个源的那道门：已准入的卡在「未启用」，未准入的卡在准入");
     assert.ok(sp.sina.capabilities.includes("quote.latest") && sp.finnhub.capabilities.includes("news.search"), "逐源能力清单取自登记表（不随启用状态变）");
     assert.ok(settings.data.providers.every((p) => typeof p.attribution === "string" && p.attribution.length > 0), "逐源署名");
     assert.deepStrictEqual([sp.ustreasury.rights, sp.fednews.rights, sp.sina.rights, sp.coingecko.rights, sp.bls.rights, sp.jin10.rights],
-      ["rights-recorded", "rights-recorded", "maintainer-decision", "maintainer-decision", "not-admitted", "retired"], "权利依据按证据类别如实给");
+      ["rights-recorded", "rights-recorded", "maintainer-decision", "maintainer-decision", "not-admitted", "maintainer-decision"], "权利依据按证据类别如实给（jin10 解禁后按 decision 证据归维护者决定）");
     assert.deepStrictEqual(settings.data.legacy, { configPresent: false, credentialPresent: false }, "V3 的旧配置 / 旧凭据文件不存在");
     assert.deepStrictEqual(settings.data.watchlist, { count: 8, max: 200, highFreq: 1, highFreqMax: 12, groups: 3, groupsMax: 24, revision: 0 }, "首次启动落缺省精选自选：" + JSON.stringify(settings.data.watchlist));
 

@@ -458,7 +458,7 @@ test("[MC-SVC-12] auth 冻结到凭据变更；期间零请求、不自动重试
   const svc = buildService([jn], { now: () => clock });
   // V4 变更：金十移出凭据档表（MKT_CREDENTIAL_PROFILES）——夹具源 id 仍叫 jin10，但引擎解析的凭据档是
   // 兜底 "anon"；凭据冻结/解除的不变量不变，只是 setCredential 的档名改为 anon
-  svc.setCredential("anon", "bad");
+  svc.setCredential("jin10", "bad");
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "auth");
   assert.equal(jn.state.calls, 1);
@@ -467,7 +467,7 @@ test("[MC-SVC-12] auth 冻结到凭据变更；期间零请求、不自动重试
   assert.equal(jn.state.calls, 1, "冻结期间零请求、不自动重试");
   assert.notEqual(r2.error, null);
   const usedBefore = svc.__internals().budget.usageOf("jin10").used;
-  svc.setCredential("anon", "good");           // 凭据变更解除冻结
+  svc.setCredential("jin10", "good");           // 凭据变更解除冻结
   const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a3" }, { bypassTtl: true });
   assert.equal(r3.error, null);
   assert.equal(jn.state.calls, 2);
@@ -507,14 +507,14 @@ test("[MC-SVC-14] quota 暂停到明确恢复（凭据变更）；无自动换�
     },
   });
   const svc = buildService([jn], { now: () => clock });
-  svc.setCredential("anon", "bad");            // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+  svc.setCredential("jin10", "bad");            // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "quota");
   assert.equal(jn.state.calls, 1);
   clock += 24 * 3600 * 1000;                   // 跨日也不自动解锁（旧「北京 0 点自动解除」已删除）
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q2" }, { bypassTtl: true });
   assert.equal(jn.state.calls, 1, "quota 暂停无自动解锁");
-  svc.setCredential("anon", "good");           // 凭据变更 → 明确恢复
+  svc.setCredential("jin10", "good");           // 凭据变更 → 明确恢复
   const r3 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q3" }, { bypassTtl: true });
   assert.equal(r3.error, null);
   assert.equal(jn.state.calls, 2);
@@ -735,12 +735,12 @@ test("[MC-SVC-22] 换凭据代际 fence：旧 Key 迟到成功/失败结算不�
     async execute(request, call) { return quotePayload(XAU, call.credential === "old" ? 111 : 222, clock); },
   });
   const svc = buildService([jn], { now: () => clock, onEvent: (e) => events.push(e) });
-  svc.setCredential("anon", "old");            // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+  svc.setCredential("jin10", "old");            // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
   const dm = svc.subscribe({ subscriberId: "s", generation: 1, visibility: "visible", capabilities: ["quote.latest"], ids: [XAU], priority: 0, expiresAt: null });
   jn.state.hold = true;
   const q1 = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "k1" });
   await settle();
-  svc.setCredential("anon", "new");            // 旧 Key 迟到前的 fence
+  svc.setCredential("jin10", "new");            // 旧 Key 迟到前的 fence
   const eventsBefore = events.length;
   jn.release();                                // 旧 Key 迟到结算（成功）
   await q1;
@@ -816,7 +816,7 @@ test("[MC-SVC-24] 预算发起即计、失败也计；换凭据不清零；超�
     async execute() { return quotePayload(XAU, 2, clock); },
   });
   const svc = buildService([jn, free], { now: () => clock });
-  svc.setCredential("anon", "k");              // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+  svc.setCredential("jin10", "k");              // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
   let attempts = 0;
   for (;;) {
     clock += 121 * 1000;                       // 每轮过 TTL，强制走上游
@@ -1052,7 +1052,7 @@ test("[MC-SVC-31] probe：quota 暂停的第二条恢复路径——上游恢复
     },
   });
   const svc = buildService([jn], { now: () => clock });
-  svc.setCredential("anon", "k");              // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+  svc.setCredential("jin10", "k");              // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "q1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "quota");
   assert.equal(svc.health().providers[0].circuit.state, "frozen-quota");
@@ -1093,7 +1093,7 @@ test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预�
   assert.equal((await svc.probe("nope", "quote.latest")).error.code, "unsupported");
   assert.equal((await svc.probe("jin10", "quote.batch")).error.code, "unsupported");
   // auth 冻结不绕过：零额外请求
-  svc.setCredential("anon", "bad");
+  svc.setCredential("jin10", "bad");
   const r1 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a1" }, { bypassTtl: true });
   assert.equal(r1.error.code, "auth");
   assert.equal(svc.health().providers[0].circuit.state, "frozen-auth");
@@ -1102,7 +1102,7 @@ test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预�
   assert.equal(pa.state.calls, 1, "auth 冻结期间 probe 零请求");
   assert.equal(svc.health().providers[0].circuit.state, "frozen-auth");
   // 换凭据解除后：429 冻结同样不绕过
-  svc.setCredential("anon", "good");
+  svc.setCredential("jin10", "good");
   clock += 60 * 1000;
   pa.state.failCode = "rate_limit";
   const r2 = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "a2" }, { bypassTtl: true });
@@ -1116,7 +1116,7 @@ test("[MC-SVC-32] probe 的边界：不绕过 auth 冻结 / 限流冻结 / 预�
   budgetStore.loaded = { day: new Date(clock + 8 * 3600e3).toISOString().slice(0, 10), global: 5000, providers: {} };
   svc.dispose();
   const svc2 = buildService([pa], { now: () => clock, budgetStore });
-  svc2.setCredential("anon", "good");
+  svc2.setCredential("jin10", "good");
   assert.equal(svc2.__internals().budget.totalUsed(), 5000);
   const p3 = await svc2.probe("jin10", "quote.latest");
   assert.equal(p3.error.code, "unavailable");
@@ -1265,7 +1265,7 @@ test("[MC-SVC-37] 探针槽位归还——预算用尽这条提前退出路径�
     async execute() { return quotePayload(XAU, 100, clock); },
   });
   const svc = buildService([jn], { now: () => clock });
-  const key = "jin10|quote.latest|OTC|anon";      // 凭据档按 providerId 查 MKT_CREDENTIAL_PROFILES（V4：jin10 移出表 → 兜底 anon），market 维取资产的 exchange
+  const key = "jin10|quote.latest|OTC|jin10";      // 凭据档按 providerId 查 MKT_CREDENTIAL_PROFILES（2026-12-12 金十解禁后 jin10 档恢复），market 维取资产的 exchange
   const internal = svc.__internals();
   jn.state.ok = false;
   for (let i = 0; i < 3; i++) {
@@ -2230,7 +2230,7 @@ test("[MC-SVC-62] 预算按真实出网 HTTP 计（D22）：一次 execute 内�
     config: { providers: { jin10: { enabled: true } } },
     transport: { fetch() { throw new Error("no real network"); } },
   });
-  svc1.setCredential("anon", "k");             // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+  svc1.setCredential("jin10", "k");             // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
   svc1.enable();
   const r1 = await svc1.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "h1" });
   assert.equal(r1.error, null);
@@ -2252,7 +2252,7 @@ test("[MC-SVC-62] 预算按真实出网 HTTP 计（D22）：一次 execute 内�
     config: { providers: { jin10: { enabled: true } } },
     transport: { fetch() { throw new Error("no real network"); } },
   });
-  svc2.setCredential("anon", "k");
+  svc2.setCredential("jin10", "k");
   svc2.enable();
   const r2 = await svc2.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "h2" });
   assert.notEqual(r2.error, null, "第二次 HTTP 被预算拒 → 链尾 unavailable");
@@ -2477,7 +2477,7 @@ function mixedChainFixture(onEvent) {
     async execute(request, call) { return quotePayload(XAU, call.credential === "old" ? 111 : 222, clock); },
   });
   const svc = buildService([sina, tencent, jn], { now: () => clock, onEvent: onEvent || null });
-  svc.setCredential("anon", "old");              // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
+  svc.setCredential("jin10", "old");              // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
   return { svc, sina, tencent, jn, clockRef: () => clock };
 }
 
@@ -2489,7 +2489,7 @@ test("[MC-SVC-68] 混档链逐候选 fence（D24）：sina+tencent+jin10 在途�
     const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "f1" }, { bypassTtl: true });
     await settle();
     assert.equal(jn.state.calls, 1, "sina/tencent 失败后轮到 jin10 在途");
-    svc.setCredential("anon", "new");            // fence：混档链下逐候选记代际（旧实现按链坍缩成 anon 查不到）
+    svc.setCredential("jin10", "new");            // fence：混档链下逐候选记代际（旧实现按链坍缩成 anon 查不到）
     const updatesBefore = events.filter((e) => e.type === "update").length;
     jn.state.hold = false;
     jn.release();                                // jin10 迟到成功（旧 Key）
@@ -2497,7 +2497,7 @@ test("[MC-SVC-68] 混档链逐候选 fence（D24）：sina+tencent+jin10 在途�
     assert.equal(r.error, null, "旧调用方拿到自己那代的结果（MC-SVC-02 语义保持）");
     assert.equal(svc.__internals().cache.sizes().quote, 0, "jin10 迟到成功不写缓存（旧实现按链坍缩成 anon → 照写）");
     assert.equal(events.filter((e) => e.type === "update").length, updatesBefore, "jin10 迟到成功不发事件");
-    const key = "jin10|quote.latest|OTC|anon";   // 凭据档按 MKT_CREDENTIAL_PROFILES（V4：jin10 兜底 anon）
+    const key = "jin10|quote.latest|OTC|jin10";   // 凭据档按 MKT_CREDENTIAL_PROFILES（2026-12-12 金十解禁后 jin10 档恢复）
     assert.deepEqual(svc.__internals().breaker.snapshotFor(key), { state: "closed", openUntil: null, halfOpenProbe: false, freeze: null }, "不记熔断成功");
     assert.ok(svc.__internals().metrics.counters.failures >= 2, "anon 候选照常结算（sina/tencent 失败计瞬败）");
   } finally {
@@ -2517,21 +2517,21 @@ test("[MC-SVC-69] 旧代失败不推进熔断（D24）：连续三轮「在途�
   });
   const svc = buildService([jn], { now: () => clock });
   try {
-    svc.setCredential("anon", "k0");                 // V4 变更：jin10 移出凭据档表，夹具源凭据走兜底 anon 档
-    const key = "jin10|quote.latest|OTC|anon";
+    svc.setCredential("jin10", "k0");                 // 2026-12-12 金十解禁：夹具源 jin10 有自己的凭据档
+    const key = "jin10|quote.latest|OTC|jin10";
     for (let round = 0; round < 3; round++) {
       jn.state.hold = true;                          // 真正在途
       const q = svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "sf" + round }, { bypassTtl: true });
       await settle();
       assert.equal(jn.state.calls, round + 1);
-      svc.setCredential("anon", "k" + (round + 1));    // 在途时 fence：这次失败属于旧代
+      svc.setCredential("jin10", "k" + (round + 1));    // 在途时 fence：这次失败属于旧代
       jn.state.hold = false;
       jn.release();                                     // 迟到超时失败（若撤快照校验会 recordFailure 计瞬败）
       await q;
     }
     assert.deepEqual(svc.__internals().breaker.snapshotFor(key), { state: "closed", openUntil: null, halfOpenProbe: false, freeze: null },
       "旧代失败不推进熔断：3 次迟到超时后仍是 CLOSED（旧实现已 OPEN）");
-    svc.setCredential("anon", "good");
+    svc.setCredential("jin10", "good");
     const r = await svc.query({ capability: "quote.latest", instrumentId: XAU, params: {}, requestId: "ok" }, { bypassTtl: true });
     assert.equal(r.error, null, "新代请求照常发出并成功");
     assert.equal(jn.state.calls, 4);

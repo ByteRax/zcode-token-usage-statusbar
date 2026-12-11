@@ -2,7 +2,9 @@
  * 数据整理 + 适配器。协议：POST initialize → 取 Mcp-Session-Id → POST
  * notifications/initialized（失败不阻塞）→ POST tools/call（回带 Session-Id）；
  * JSON-RPC 2.0；响应可能是 JSON 或 SSE（逐行 data: 前缀抽 JSON-RPC）。
- * 【未验证，待准入后真实账号校准】——测试用注入传输的合成响应覆盖 JSON/SSE 双形态。
+ * 2026-12-12 已用真实 Token 校准（样本见登记表 evidence）：响应为 SSE（data: 行内 JSON-RPC），工具入参
+ * get_quote/get_kline 用 code、search_flash 用 keyword、list_flash 用 cursor；get_kline 的 time 是截止时点、
+ * 最新在前、count ≤100、只回溯 24 小时。测试用注入传输的合成响应覆盖 JSON/SSE 双形态。
  * 首次 tools/call 前做一次 tools/list 比对：缺工具 → unsupported + detail="tool-missing"。
  * 错误特征：额度文案 /上限|额度|调用次数/ → quota；HTTP 401/403 → auth。
  * Token 只作为 Authorization 头存在于内存；错误/日志/导出一律不含 Token。 */
@@ -34,7 +36,7 @@ function provSseExtract(text) {
 /* 从响应字节抽 JSON-RPC 消息：整体是 JSON 或 SSE 两种形态。 */
 function provRpcFromBytes(bytes) {
   const text = bytes == null ? "" : Buffer.from(bytes).toString("utf8");
-  if (text.slice(0, 1) === "{") return provParseJson(text, "jin10 响应 JSON 解析失败");
+  if (text.trimStart().slice(0, 1) === "{") return provParseJson(text, "jin10 响应 JSON 解析失败");
   return provSseExtract(text);
 }
 
@@ -198,8 +200,7 @@ function mktJin10SourceCreate(instruments) {
     authType: "bearer",
     priority: PROV_DEFAULT_PRIORITY.jin10,
     attribution: "金十数据",
-    admission: "BLOCKED",    /* V4（2026-12-09 NO_MCP）：上游 MCP-only → 退役，登记表 BLOCKED、不注册工厂、主机不在白名单。
-                                本文件只作离线分析参考（解析逻辑的离线用例仍可驱动它），自述与登记表保持一致。 */
+    admission: "APPROVED",   /* 2026-12-12 解禁：登记表 APPROVED、需凭据、默认关闭；自述与登记表保持一致。 */
     rateLimit: { kind: "daily-tool-quota", verified: false },
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [
@@ -220,7 +221,11 @@ function mktJin10SourceCreate(instruments) {
     const o = d == null ? {} : d;
     const price = provNum(o.close);
     if (price == null) throw mktErr("invalid_data", "jin10 quote: no close");
-    const ts = provParseBj(String(o.time == null ? "" : o.time).slice(0, 10), String(o.time == null ? "" : o.time).slice(11, 16));
+    /* 线上 time 是带秒与 +08:00 的 ISO（2026-12-12 实测）：能整体解析就整体解析，保住秒；
+     * 旧形态「2026-12-04 15:30」仍走日期＋时分（不交给 Date.parse：它按本地时区解析，非东八区会偏移）。 */
+    const timeText = String(o.time == null ? "" : o.time);
+    const isoTs = /^\d{4}-\d\d-\d\dT/.test(timeText) ? Date.parse(timeText) : NaN;
+    const ts = Number.isFinite(isoTs) ? isoTs : provParseBj(timeText.slice(0, 10), timeText.slice(11, 16));
     const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
     if (bad) throw bad;
     return provQuote({

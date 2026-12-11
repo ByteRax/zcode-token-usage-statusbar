@@ -892,7 +892,7 @@ test("[V4-PROV-FH-03] 搜索 /search?q= 原样映射（不猜交易所）；交�
 });
 
 /* ============================================================ 准入登记表 · 登记门 · 主机白名单 ============================================ */
-test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 2 家 APPROVED+needsCredential 且默认关；bls/twelvedata/jin10 BLOCKED", () => {
+test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 3 家（tickflow/finnhub/jin10）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
   const table = scope.MARKET_PROVIDER_ADMISSION;
   assert.equal(table.length, 15);
   const by = Object.fromEntries(table.map((r) => [r.id, r]));
@@ -902,12 +902,12 @@ test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实
     assert.equal(by[id].needsCredential, undefined, id);
     assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], true, id + " 默认启用");
   }
-  for (const id of ["tickflow", "finnhub"]) {
+  for (const id of ["tickflow", "finnhub", "jin10"]) {
     assert.equal(by[id].admission, "APPROVED", id);
     assert.equal(by[id].needsCredential, true, id);
     assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], false, id + " 默认关闭");
   }
-  for (const id of ["bls", "twelvedata", "jin10"]) {
+  for (const id of ["bls", "twelvedata"]) {
     assert.equal(by[id].admission, "BLOCKED", id);
     assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], false, id);
   }
@@ -923,7 +923,15 @@ test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实
   assert.ok(by.fred.evidence.some((e) => /ua-matrix\.log/.test(e.ref || "")), "FRED 须留 UA 判别矩阵证据");
   assert.ok(by.ustreasury.evidence.some((e) => /ust-fred-compare\.json/.test(e.ref || "")), "财政部源须留与 FRED 逐观察日对比证据");
   assert.ok(by.ustreasury.evidence.some((e) => e.kind === "rights"), "财政部源须有权利依据");
-  assert.equal(by.jin10.admission, "BLOCKED", "金十上游 MCP-only：NO_MCP 下退为离线参考");
+  /* 金十解禁（2026-12-12）：适配器自讲 MCP、不受网关 NO_MCP 约束，真实 Token 冒烟通过后准入；
+   * needsCredential + 默认关；条款未归档与真实额度未查证如实留痕 */
+  assert.equal(by.jin10.admission, "APPROVED", "金十真实冒烟通过后解禁准入");
+  assert.equal(by.jin10.needsCredential, true, "jin10 需用户自备 Token");
+  assert.equal(by.jin10.approvedAt, "2026-12-12", "jin10 解禁批准日");
+  assert.equal(scope.MKT_PROVIDER_DEFAULTS.jin10, false, "jin10 默认关闭：设 Token 后仍须显式开启");
+  assert.ok(by.jin10.evidence.some((e) => e.kind === "terms-missing"), "jin10 须留「服务条款未归档」证据");
+  assert.ok(by.jin10.evidence.some((e) => e.kind === "quota-unknown"), "jin10 须留「真实日额度未查证」证据");
+  assert.ok(by.jin10.evidence.some((e) => e.kind === "smoke" && /serverInfo jin10-mcp/.test(e.note)), "jin10 须留带 Token 的真实冒烟证据（initialize 回 serverInfo jin10-mcp）");
 });
 
 test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册；需凭据源有凭据才在册；BLOCKED 源即使配置里显式启用也不登记；凭据模式三档", () => {
@@ -958,14 +966,15 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
     ["none", "optional", "optional", "required", "required"]);
 });
 
-test("[V4-PROV-ADM-03] 主机白名单：退役与被拒的源不在册（mcp.jin10.com / www.bls.gov 零请求面）；新增官方源逐个放行；非 https 与私网仍拒", () => {
-  for (const bad of ["https://mcp.jin10.com/mcp", "https://www.bls.gov/feed/empsit.rss"]) {
+test("[V4-PROV-ADM-03] 主机白名单：被拒的源不在册（www.bls.gov 零请求面）；金十解禁后 mcp.jin10.com 在册放行；新增官方源逐个放行；非 https 与私网仍拒", () => {
+  for (const bad of ["https://www.bls.gov/feed/empsit.rss"]) {
     let err = null;
     try { scope.mktAssertAllowedUrl(bad, false); } catch (e) { err = e; }
     assert.equal(err && err.code, "network", bad);
     assert.equal(err && err.detail, "host-not-allowed", bad);
   }
-  const allowed = ["https://api.coingecko.com/api/v3/ping", "https://api.exchange.coinbase.com/products/BTC-USD/stats",
+  assert.ok(scope.MKT_HOSTS.includes("mcp.jin10.com"), "金十解禁：mcp.jin10.com 回到白名单");
+  const allowed = ["https://mcp.jin10.com/mcp", "https://api.coingecko.com/api/v3/ping", "https://api.exchange.coinbase.com/products/BTC-USD/stats",
     "https://api.frankfurter.dev/v1/latest?base=EUR",
     "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?type=daily_treasury_yield_curve&field_tdr_date_value=2026&page&_format=csv",
     "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10",

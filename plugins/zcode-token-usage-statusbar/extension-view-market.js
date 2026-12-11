@@ -547,8 +547,8 @@
           railNoEvent: "暂无临近的重要事件", railNews: "关注资讯", railAllNews: "查看全部资讯", railStale: "缓存数据",
           city_SSE: "上海", city_HKEX: "香港", city_LSE: "伦敦", city_US: "纽约",
           // 市场/自选操作
-          setChip: "设为 Chip", addToGroup: "加入分组", removeFromGroup: "移出分组", noGroups: "还没有分组", favorite: "收藏 / 移除",
-          added: "已在自选", removed: "已移出", chipSet: "已设为 Chip 资产", groupAssigned: "已加入分组", groupRemoved: "已移出分组",
+          setChip: "设为输入框行情芯片", addToGroup: "加入分组", removeFromGroup: "移出分组", noGroups: "还没有分组", favorite: "收藏 / 移除",
+          added: "已在自选", removed: "已移出", chipSet: "已设为输入框行情芯片", groupAssigned: "已加入分组", groupRemoved: "已移出分组",
           // 自选管理
           addAsset: "添加资产", newGroup: "新建分组", renameGroup: "重命名", deleteGroup: "删除分组",
           assignGroup: "指派分组", importJson: "导入 JSON", exportJson: "导出", groupName: "分组名称",
@@ -585,7 +585,7 @@
           setTitle: "行情设置", diagEntry: "运行诊断", grpDisplay: "显示与交互", grpSources: "数据源中心",
           grpAlertsSet: "预警", grpDanger: "维护",
           setEnabled: "启用行情", setEnabledD: "开启后引擎按需求采集；关闭立即停采并清空页面缓存。",
-          setChipMode: "Chip 模式", setChipAsset: "Chip 资产", setColor: "涨跌配色", colorCn: "红涨绿跌（中）",
+          setChipMode: "行情芯片模式", setChipAsset: "行情芯片资产", setColor: "涨跌配色", colorCn: "红涨绿跌（中）",
           colorIntl: "绿涨红跌（国际）", setRefresh: "刷新间隔（秒）", setRefreshD: "30–120",
           chip_fixed: "固定", chip_compact: "精简", chip_detail: "详情", chip_hidden: "隐藏",
           pickChipAsset: "选择资产…",
@@ -731,7 +731,7 @@
           heatNeutral: "中性", heatLegend: "分档：｜涨跌幅｜<@1% 浅、<@2% 中、≥@2% 深；过期或不可用显示中性",
           searchOnlineTgl: "在线搜索", customAdd: "添加为自定义资产", customAdded: "已添加自定义资产，可加入自选",
           searchMore: "更多结果", searchOnlineOff: "在线搜索未开启",
-          chipEnable: "启用 Chip", customList: "自定义资产", customRemove: "移除",
+          chipEnable: "启用行情芯片", customList: "自定义资产", customRemove: "移除",
           corruptNote: "配置文件损坏，已按默认设置运行（原文件已留证）",
           consentOk: "已记录同意", consentNo: "未记录同意", rightsLabel: "权利", attributionLabel: "署名",
           // 准入登记表给每个源的权利分类码（settings.providers[].rights）说成人话
@@ -791,8 +791,8 @@
           railTitle: "Market pulse", railClocks: "Global clocks", railUnverified: "unverified", railNext: "Next key event",
           railNoEvent: "No upcoming key event", railNews: "Followed news", railAllNews: "All news", railStale: "cached",
           city_SSE: "Shanghai", city_HKEX: "Hong Kong", city_LSE: "London", city_US: "New York",
-          setChip: "Set as chip", addToGroup: "Add to group", removeFromGroup: "Remove from group", noGroups: "No groups yet", favorite: "Watch / unwatch",
-          added: "Already watched", removed: "Removed", chipSet: "Chip instrument set", groupAssigned: "Added to group", groupRemoved: "Removed from group",
+          setChip: "Set as composer chip", addToGroup: "Add to group", removeFromGroup: "Remove from group", noGroups: "No groups yet", favorite: "Watch / unwatch",
+          added: "Already watched", removed: "Removed", chipSet: "Composer market chip set", groupAssigned: "Added to group", groupRemoved: "Removed from group",
           addAsset: "Add", newGroup: "New group", renameGroup: "Rename", deleteGroup: "Delete",
           assignGroup: "Assign to group", importJson: "Import JSON", exportJson: "Export", groupName: "Group name",
           groupCreate: "Create", groupRenamed: "Renamed", groupDeleted: "Deleted", groupAll: "All",
@@ -824,7 +824,7 @@
           setTitle: "Market settings", diagEntry: "Diagnostics", grpDisplay: "Display", grpSources: "Data sources",
           grpAlertsSet: "Alerts", grpDanger: "Maintenance",
           setEnabled: "Enable market", setEnabledD: "On: engine collects on demand; off stops everything and clears the page cache.",
-          setChipMode: "Chip mode", setChipAsset: "Chip instrument", setColor: "Rise/fall colors", colorCn: "Red up (CN)",
+          setChipMode: "Market chip mode", setChipAsset: "Market chip instrument", setColor: "Rise/fall colors", colorCn: "Red up (CN)",
           colorIntl: "Green up (Intl)", setRefresh: "Refresh interval (s)", setRefreshD: "30–120",
           chip_fixed: "Fixed", chip_compact: "Compact", chip_detail: "Detail", chip_hidden: "Hidden",
           pickChipAsset: "Pick an instrument…",
@@ -964,7 +964,7 @@
           heatNeutral: "neutral", heatLegend: "Tiers: |chg|<@1% light, <@2% mid, ≥@2% deep; stale/unavailable stay neutral",
           searchOnlineTgl: "Online search", customAdd: "Add as custom instrument", customAdded: "Custom instrument added; you can watch it now",
           searchMore: "More results", searchOnlineOff: "Online search is off",
-          chipEnable: "Enable chip", customList: "Custom instruments", customRemove: "Remove",
+          chipEnable: "Enable market chip", customList: "Custom instruments", customRemove: "Remove",
           corruptNote: "Config file was corrupt; defaults are in effect (original kept as evidence)",
           consentOk: "consent recorded", consentNo: "consent not recorded", rightsLabel: "Rights", attributionLabel: "Attribution",
           rights_unknown: "unknown", "rights_not-admitted": "not admitted", rights_retired: "retired",
@@ -2341,7 +2341,7 @@
           });
       }
 
-      /* ---------- 右键菜单（收藏/移除、创建预警、设为 Chip、加入分组） ---------- */
+      /* ---------- 右键菜单（收藏/移除、创建预警、设为输入框行情芯片、加入分组） ---------- */
       function openRowMenu(ev, id) {
         var row = rowById(id);
         var items = [];
@@ -2413,7 +2413,7 @@
           items.push({ label: t("importJson"), run: openImportDialog });
           items.push({ label: t("exportJson"), run: exportWatch });
         }
-        items.push({ label: t("manageSources"), run: function () { gotoPage("settings"); } });
+        items.push({ label: t("manageSources"), run: function () { gotoSecondary("settings"); } });   /* settings 是次级页：不在 PAGES，gotoPage 会静默 return（v800 真机反馈修复） */
         openMenu(anchor, items);
       }
 
@@ -4066,7 +4066,10 @@
         body.appendChild(optRow);
         var hint = el("div", "small muted");
         var actions = el("div", "form-row");
-        actions.appendChild(el("span", "small muted", t("alertOffNote")));
+        {   // 「预警默认关闭」只在预警确实没开时显示（开着时还写这句与开关自相矛盾）
+          var aOff0 = S.snaps.alerts && S.snaps.alerts.data && S.snaps.alerts.data.settings;
+          if (!(aOff0 && aOff0.enabled)) actions.appendChild(el("span", "small muted", t("alertOffNote")));
+        }
         actions.appendChild(el("div", "grow"));
         var ok = el("button", "primary", t("alertCreate"));
         ok.setAttribute("type", "button");
@@ -4636,7 +4639,7 @@
         page.appendChild(el("h3", null, t("grpAlertsSet")));
         var a = S.snaps.alerts && S.snaps.alerts.data && S.snaps.alerts.data.settings
           ? S.snaps.alerts.data.settings : null;
-        page.appendChild(setRow(t("setAlertOn"), t("alertOffNote"),
+        page.appendChild(setRow(t("setAlertOn"), a && a.enabled ? "" : t("alertOffNote"),   // 开着时不再写「默认关闭」
           makeSwitch(!!(a && a.enabled), t("setAlertOn"), function () {
             void doAction({ action: "alert.settings", enabled: !(a && a.enabled) });
           }, "set-alert-on")));
@@ -5729,7 +5732,10 @@
         if (channel.available === false) {
           disableWithReason(master, t("alertChanOff"), "alerts-master");
         }
-        page.appendChild(setRow(t("setAlertOn"), t("alertOffNote"), master));
+        {   // 同上：预警总开关已开时，旁边不再显示「预警默认关闭」
+          var aOff1 = S.snaps.alerts && S.snaps.alerts.data && S.snaps.alerts.data.settings;
+          page.appendChild(setRow(t("setAlertOn"), aOff1 && aOff1.enabled ? "" : t("alertOffNote"), master));
+        }
         var qs = el("input");
         qs.setAttribute("type", "text");
         qs.setAttribute("aria-label", t("quietStart"));

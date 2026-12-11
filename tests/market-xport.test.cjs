@@ -46,17 +46,17 @@ test("[MC-XPORT-01] 白名单外主机零请求；策略拒绝归 network + 脱�
   await assert.rejects(() => t.fetch("https://hq.sinajs.cn.a.example/x", {}, {}), (e) => e.code === "network" && e.detail === "host-not-allowed");
   await assert.rejects(() => t.fetch("https://8.8.8.8/x", {}, {}), (e) => e.code === "network" && e.detail === "ip-literal");
   assert.equal(dnsCalled, 0, "白名单外不发 DNS");
-  // V4 变更：白名单 8 → 17 主机（新增 coingecko / coinbase / frankfurter / home.treasury.gov / fred /
-  // stlouisfed / federalreserve / tickflow / twelvedata / finnhub；mcp.jin10.com 随金十退役、www.bls.gov
-  // 403 BLOCKED，两者已移出）。新主机要有正例与反例，不能只数个数
-  assert.equal(x.MKT_HOSTS.length, 17);
+  // V4 变更：白名单 8 → 18 主机（新增 coingecko / coinbase / frankfurter / home.treasury.gov / fred /
+  // stlouisfed / federalreserve / tickflow / twelvedata / finnhub；金十 2026-12-12 解禁后 mcp.jin10.com
+  // 回到在册；www.bls.gov 403 BLOCKED 仍移出）。新主机要有正例与反例，不能只数个数
+  assert.equal(x.MKT_HOSTS.length, 18);
   x.mktAssertAllowedUrl("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=sh000001&scale=240&ma=no&datalen=10");
   x.mktAssertAllowedUrl("https://api.coingecko.com/api/v3/coins/markets");       // V4 新增正例
   x.mktAssertAllowedUrl("https://api.frankfurter.dev/v1/latest?base=EUR");       // V4 新增正例
   x.mktAssertAllowedUrl("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?type=daily_treasury_yield_curve&field_tdr_date_value=2026&page&_format=csv"); // V4 新增正例（美国财政部）
   x.mktAssertAllowedUrl("https://www.federalreserve.gov/newsevents/pressreleases"); // V4 新增正例
-  // 退役主机（金十 MCP）与 BLOCKED 主机（bls）不入册：一律 host-not-allowed
-  assert.throws(() => x.mktAssertAllowedUrl("https://mcp.jin10.com/mcp"), (e) => e.code === "network" && e.detail === "host-not-allowed");
+  // 金十解禁（2026-12-12）：MCP 上游 mcp.jin10.com 回到白名单；BLOCKED 主机（bls）仍不入册：host-not-allowed
+  x.mktAssertAllowedUrl("https://mcp.jin10.com/mcp"); // 金十解禁正例
   assert.throws(() => x.mktAssertAllowedUrl("https://www.bls.gov/schedule/news_release/cpi.htm"), (e) => e.code === "network" && e.detail === "host-not-allowed");
   assert.throws(() => x.mktAssertAllowedUrl("https://quotes.sina.cn.evil.example/x"), (e) => e.code === "network" && e.detail === "host-not-allowed");
   assert.throws(() => x.mktAssertAllowedUrl("https://quotes.sina.cn:443/x"), (e) => e.detail === "explicit-port");

@@ -47,8 +47,8 @@ const SCHEMA = "raxbox.market.config/4";
 
 /* 准入镜像（与 src/market/providers/01-admission.cjs 的 15 条登记同源；一致性另有专项用例对构建产物锁定） */
 const APPROVED_FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
-const APPROVED_CRED = ["tickflow", "finnhub"];
-const BLOCKED = ["bls", "twelvedata", "jin10"];
+const APPROVED_CRED = ["tickflow", "finnhub", "jin10"];   // 2026-12-12 金十解禁进需凭据组
+const BLOCKED = ["bls", "twelvedata"];
 
 /* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；15 源按 PROVIDER_DEFAULTS；
  * 自选缺失 → 精选预设 8 项 + 内置组 indices/metals/crypto） */
@@ -131,7 +131,7 @@ test("准入镜像一致性：域内 15 条镜像 ↔ 构建产物 PROVIDER_ADMI
   /* 「APPROVED 且需凭据」的源（market-credential-write 门）：与引擎 needsCredential 标记一致 */
   const credIds = Object.keys(sb.MARKET_PROVIDER_NEEDS_CREDENTIAL);
   const engineCred = engine.PROVIDER_ADMISSION.filter((r) => r.needsCredential === true && r.admission === "APPROVED").map((r) => r.id).sort();
-  assert.deepEqual(credIds.sort(), engineCred, "需凭据源 = 引擎 APPROVED + needsCredential（tickflow/finnhub）");
+  assert.deepEqual(credIds.sort(), engineCred, "需凭据源 = 引擎 APPROVED + needsCredential（tickflow/finnhub/jin10）");
   /* 默认启用表逐源等于 PROVIDER_DEFAULTS（经归一输出对照，覆盖「免 key APPROVED 开、其余关」口径） */
   const norm = sb.zuMarketNormalizeConfig(null);
   const gotDefaults = {};
@@ -435,7 +435,7 @@ test("芯片档位枚举：rotate 是合法档——原样落盘、读回不变�
   assert.equal(sb.zuMarketNormalizeConfig({ version: 4, market_chip_mode: "events" }).market_chip_mode, "fixed", "events 仍降级");
 });
 
-test("market-config-set：market_providers 只带一个源按源合并，不冲掉别处刚改的源（对照组：点名 false 会翻；BLOCKED 源也能显式落值但默认关）", { timeout: 5000 }, async () => {
+test("market-config-set：market_providers 只带一个源按源合并，不冲掉别处刚改的源（对照组：点名 false 会翻；需凭据源与 BLOCKED 源默认关）", { timeout: 5000 }, async () => {
   const dir = tmp();
   fs.writeFileSync(cfgPath(dir), JSON.stringify({ schema: SCHEMA, version: 4, market_providers: { sina: { enabled: false }, tencent: { enabled: true } } }));
   const env = makeEnv({ dir });
@@ -448,7 +448,8 @@ test("market-config-set：market_providers 只带一个源按源合并，不冲�
   assert.equal(prov["builtin-calendar"].enabled, true);
   assert.equal(prov.tickflow.enabled, false, "需凭据源默认关");
   assert.equal(prov.finnhub.enabled, false);
-  assert.equal(prov.jin10.enabled, false, "BLOCKED 源默认关");
+  assert.equal(prov.jin10.enabled, false, "需凭据源 jin10 默认关（2026-12-12 解禁进需凭据组）");
+  assert.equal(prov.bls.enabled, false, "BLOCKED 源默认关");
   // 对照组：同一路径点名 tencent:false → 只有它翻
   await env.call({ action: "market-config-set", requestId: "p2", patch: { market_providers: { tencent: { enabled: false } } } });
   const cfg = resultOf(env).config.market_providers;
@@ -937,7 +938,7 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
   // providerId 门（契约 §8 动作 5）：非「APPROVED 且需凭据」的源 → invalid-input，请求文件不落
   for (const [label, credential] of [
     ["免 key 源 sina", { action: "set", providerId: "sina", token: "tok-1234567890" }],
-    ["BLOCKED 源 jin10", { action: "set", providerId: "jin10", token: "tok-1234567890" }],
+    ["BLOCKED 源 bls", { action: "set", providerId: "bls", token: "tok-1234567890" }],
     ["未登记源 ghost", { action: "set", providerId: "ghost", token: "tok-1234567890" }],
     ["缺 providerId", { action: "set", token: "tok-1234567890" }],
     ["短 token", { action: "set", providerId: "finnhub", token: "short" }],
@@ -947,6 +948,17 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
     assert.deepEqual(resultOf(env), { ok: false, status: "invalid-input", keys: ["credential"] }, label);
     assert.equal(fs.existsSync(reqPath), false, label + "：形状不对不落请求文件");
   }
+  // 正向：2026-12-12 金十解禁（BLOCKED → APPROVED 且需凭据），providerId 为 jin10、token 形态合法的 set
+  // 不再被门拒——与 finnhub/tickflow 同走请求/回执事务
+  setTimeout(() => {
+    const reqBody = JSON.parse(fs.readFileSync(reqPath, "utf8"));
+    assert.equal(reqBody.providerId, "jin10");
+    assert.equal(reqBody.token, "tok-1234567890", "jin10 的 set 请求带 token 原文（仅此一处短暂落盘）");
+    fs.writeFileSync(ackPath, JSON.stringify({ id: reqBody.id, ok: true }), "utf8");
+  }, 150);
+  await env.call({ action: "market-credential-write", requestId: "cw0-jin10-set", credential: { action: "set", providerId: "jin10", token: "tok-1234567890" } });
+  assert.deepEqual(resultOf(env), { ok: true }, "jin10 已准入：合法 set 请求正常落请求文件并拿到挂载 ack，不再 invalid-input");
+  assert.equal(fs.existsSync(ackPath), false, "jin10 的 ack 消费后删除");
   // 清除：请求文件 {action:'clear', providerId}（无 token），ack 立即回 ok
   setTimeout(() => {
     const reqBody = JSON.parse(fs.readFileSync(reqPath, "utf8"));
