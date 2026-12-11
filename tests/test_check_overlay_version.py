@@ -183,6 +183,64 @@ class RepoCase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"VERSION v10 → v11")
 
+    def _land_a_bumped_pr_on_main_then_rebase_work_onto_it(self):
+        """主线合入一个升到 v11 的 PR（GitHub 合并提交），再把 work 分支挪到它之上；fork/main 仍停在 base。"""
+        _git(self.repo, "checkout", "--quiet", "-b", "landed", self.base)
+        self.write({HOME: _bumped()})
+        self.commit("Merge pull request #50 from owner/feat-x")
+        landed = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "--quiet", "-B", "work", landed)
+        return landed
+
+    def test_stale_remote_tracking_base_does_not_lend_main_s_own_bump_to_the_branch(self):
+        # 本地 refs/remotes/fork/main 没 fetch、停在 v10；真正的合并目标已经是 v11。分支 rebase 到它之上、
+        # 改了分片代码却没升号：VERSION(v11) > 基线(v10) 只是主线自己的升号，不能算成本分支的。
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: "    function a() { return 2; }\n"})
+        self.commit("own change without bump")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("[违规]", out)
+        self.assertIn("VERSION 仍是 v11", out)
+        self.assertIn("主线合并点", out)
+        self.assertIn("fork/main 停在", out)
+        self.assertIn(SHARD, out)
+
+    def test_branch_rebased_onto_new_main_with_its_own_bump_still_passes(self):
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: "    function a() { return 2; }\n", HOME: _bumped("v12")})
+        self.commit("own change with bump")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v10 → v12")
+        # 基线刷新到真正的合并目标之后，走原来的口径，同样通过
+        _git(self.repo, "update-ref", "refs/remotes/fork/main", landed)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v11 → v12")
+
+    def test_rebased_branch_with_no_code_change_of_its_own_is_not_flagged(self):
+        # 挪到新主线之上后只改了注释：没有自己的代码改动，不算违规
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: SHARD_BASE + "    // 只是注释\n"})
+        self.commit("comment only")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\].*VERSION v10 → v11")
+
+    def test_merging_main_into_the_branch_is_not_a_main_line_anchor(self):
+        # 把新主线并进分支（合并提交在分支这一侧）：不算「分支基于主线合并点」，仍按原口径
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        _git(self.repo, "checkout", "--quiet", "-B", "side", self.base)
+        self.write({SHARD: "    function a() { return 7; }\n"})
+        self.commit("side change")
+        _git(self.repo, "merge", "--quiet", "--no-ff", "-m", "Merge remote-tracking branch 'fork/main' into side", landed)
+        self.write({SHARD: "    function a() { return 8; }\n"})
+        self.commit("side change after merge")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("主线合并点", out)
+
     def test_version_lower_than_base_is_a_violation(self):
         self.write({SHARD: "    function a() { return 2; }\n", HOME: HOME_BASE.replace('"v10"', '"v9.1"')})
         self.commit()
