@@ -66,6 +66,10 @@ def _init_mini_repo(base_dir):
         "plugins/zcode-token-usage-statusbar/pet-library.cjs": "// pet\n",
         "inject-main.cjs": "// main\n",
         "scripts/deploy_hot.py": "# deploy\n",
+        # fam_single_script_jin10_smoke（金十准入冒烟脚本）的消费者桩：脚本曾不在任何规则里，
+        # --dev 一碰就按未映射路径回退全量，它的退出码回归也不会被自动选中
+        "scripts/jin10_smoke.mjs": "// smoke\n",
+        "tests/jin10-smoke-exit.test.cjs": "// t\n",
         "tests/pet-parse.test.cjs": "// t\n",
         "tests/overlay-pet-client.test.cjs": "// t\n",
         "tests/overlay-mascot-pet-wiring.test.cjs": "// t\n",
@@ -340,6 +344,15 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertEqual(plan["decision"], "CHANGED")
         self.assertIn("fam_skill", plan["matched_rules"])
         self.assertIn("tests/test_skill_asset.py", plan["selected_python_files"])
+
+    def test_jin10_smoke_script_change_selects_its_exit_code_regression(self):
+        # scripts/jin10_smoke.mjs 此前不在任何规则里：--dev 一碰就按未映射路径回退全量，
+        # 而「失败必须非零退出」只有 tests/jin10-smoke-exit.test.cjs 守着（不联网，fetch 替身）
+        (self.repo / "scripts" / "jin10_smoke.mjs").write_text("// edited\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("fam_single_script_jin10_smoke", plan["matched_rules"])
+        self.assertIn("tests/jin10-smoke-exit.test.cjs", plan["selected_node_files"])
 
     def test_agent_facing_text_change_selects_the_doc_contract_tests(self):
         # AGENTS.md、分层规则、技能与子代理定义受 check_agent_docs.py（预检）和两份回归守护：
