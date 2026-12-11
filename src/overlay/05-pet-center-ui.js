@@ -279,7 +279,7 @@ var ZU_PET_CENTER_HUB_CSS =
   /* 没有点击行为的行不显示手型（06 给所有 .zu-pet3-row 设了 pointer，那本是给 label 行的） */
   ".zu-settings .zu-pet4-hub div.zu-pet3-row{cursor:default}" +
   /* 环境区·天气：行内范式与卡片其余行一致——左标签（占满）、右控件组（按内容宽、贴右缘、放不下才换行） */
-  ".zu-settings .zu-pet3-row.zu-pe4-cityrow,.zu-settings .zu-pet3-row.zu-pe4-pickedrow{flex-wrap:wrap}" +
+  ".zu-settings .zu-pet3-row.zu-pe4-cityrow,.zu-settings .zu-pet3-row.zu-pe4-pickedrow{flex-wrap:wrap;justify-content:flex-end}" +
   ".zu-settings .zu-pet3-row.zu-pe4-cityrow>span:first-child,.zu-settings .zu-pet3-row.zu-pe4-pickedrow>span:first-child{min-width:max-content}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-citypair{display:flex;gap:8px;align-items:center;flex:0 1 auto;min-width:0;flex-wrap:wrap;justify-content:flex-end}" +
   ".zu-settings .zu-pet3-row input.zu-pe4-city{flex:0 1 220px;width:220px;max-width:100%;min-width:0;box-sizing:border-box}" +
@@ -305,7 +305,8 @@ var ZU_PET_CENTER_HUB_CSS =
   ".zu-settings .zu-pe4-prev-canvas{display:block;width:100%;height:56px}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-prev-name{display:inline-block;margin-top:4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-prev-mode{display:block;float:right;margin-top:4px;color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
-  ".zu-settings .zu-pe4-prev-chips{display:flex;gap:6px;flex-wrap:wrap}" +
+  /* chips 间距写 8px（v762 归一）：原 6px 与 06 行规则同特异性而恒被压掉，是死声明；8px=实际生效值，样式表先后不再影响结果 */
+  ".zu-settings .zu-pe4-prev-chips{display:flex;gap:8px;flex-wrap:wrap}" +
   ".zu-settings .zu-pe4-prev-chip{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)));cursor:pointer}" +
   ".zu-settings .zu-pe4-prev-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5))}" +
   ".zu-settings .zu-pe4-prev-chip:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +

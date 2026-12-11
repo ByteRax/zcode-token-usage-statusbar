@@ -139,6 +139,8 @@ test('pet center hub layout (isolated fixture)', { skip: skipReason, timeout: 18
       assert.ok(g.title.w >= g.host.w - 1, `标题独占一行（${g.title.w} 对 ${g.host.w}）`);
       for (const ln of g.lines) sameRow(g.lines[0], ln, '各项指标');
       assert.ok(g.lines[0].t > g.title.b - 1, '指标排在标题下一行');
+      // 探针自清：上面补的实况节点用完即删，免得同视口后续子用例（溢出、控件清点）依赖出现顺序
+      await b.evaluate(`(() => { const host = document.querySelector('.zu-pe4-view'); while (host.firstChild) host.removeChild(host.firstChild); })()`);
     });
 
     await t.test(`${view} 环境页·行右侧控件左缘对齐，不可点的行不显示手型，卡片无横向溢出`, async () => {

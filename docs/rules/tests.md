@@ -1,5 +1,5 @@
 # 测试与实机验证方法
-测试触发口径见 `AGENTS.md` 与 `specs/dev-loop-speed.md`（经 `python3 -B scripts/check_all.py --quick`／`--dev`／`--gate`／`--full --fresh` 执行，`--plan --phase` 预览）；合入收口与视觉合同验收见 `docs/rules/aqe-zero-waste.md`，宿主沙箱测试见 [tests/README.md](../../tests/README.md)。本文只写方法论与替身陷阱；机械约定由 `scripts/check_conventions.py` 执行。纪律：失败→定位根因→修复→重测；禁带红完成；修不了如实报告。
+测试触发口径见 `AGENTS.md` 与 `specs/dev-loop-speed.md`（经 `python3 -B scripts/check_all.py --quick`／`--dev`／`--gate`／`--full --fresh` 执行，`--plan --phase` 预览）；发版全量与视觉合同验收见 `docs/rules/aqe-zero-waste.md`，宿主沙箱测试见 [tests/README.md](../../tests/README.md)。本文只写方法论与替身陷阱；机械约定由 `scripts/check_conventions.py` 执行。纪律：失败→定位根因→修复→重测；禁带红完成；修不了如实报告。
 
 ## 1. 运行约定
 - 夹具清洗 env 要透传 `ELECTRON_RUN_AS_NODE`，否则替身以客户端身份启动后静默退出、用例假红。
