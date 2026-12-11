@@ -2,8 +2,10 @@
 
 分片 src/overlay/05-contact-support-assets.js 以构建期内嵌 data URI 携带六张 PNG（联系/打赏 ×
 深浅艺术码 + 各自黑白标准码）。本测试钉三条线：
-1. 字节身份：解码后的 PNG SHA-256 逐字节等于工作包 assets/qr 的权威清单（维护者提供的已验证
-   资源，324/324 离线解码通过；payload 等价性由该清单传递，不在本测试重复解码）。
+1. 字节身份：解码后的 PNG SHA-256 逐字节等于权威清单（contact 三张＝维护者工作包 assets/qr，
+   2026-12-06，324/324 离线解码通过；support 三张＝2026-12-11 维护者换新微信收款码后的原地
+   重生成，同几何同风格、纠错 H→Q，cv2 离线解码 7/7 含 196px 展示尺寸；payload 等价性由
+   PAYLOAD_PROVENANCE 传递，不在本测试重复解码）。
 2. PNG 形状：980×980 RGBA；艺术码四边 4 模块安静区（80px）全透明、图内存在透明像素；
    标准码完全不透明白底（保存导出物在未知底色上仍可扫）。
 3. 分片卫生：除六条 data URI 外无其他网络/脚本面。
@@ -20,19 +22,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SHARD = ROOT / "src" / "overlay" / "05-contact-support-assets.js"
 
-# 工作包 assets/qr/manifest.json 的逐字节拷贝（2026-12-06 版本 1.1，透明背景艺术码）。
-# SVG 六条为矢量源记录，不随产物分发、本测试不校验；PNG 六条是硬契约。
+# 权威清单：contact 三条＝工作包 assets/qr/manifest.json（2026-12-06 版本 1.1，透明背景艺术码）；
+# support 三条＝2026-12-11 维护者换新微信收款码后的原地重生成（v6-Q，同 980px/41 模块几何与
+# 单色艺术码设计，cv2 离线解码 7/7）。SVG 矢量源不随产物分发、本测试不校验；PNG 六条是硬契约。
 MANIFEST_SHA256 = {
     "contact-art-dark.png": "46ecc7a83e217751e61db6a504a49eebfa4a45ae4ddfe8b14979e790031d313b",
     "contact-art-light.png": "d4d0a070a22845d8bbe6a80caccdd9fd8a8ab60e3e649c5270491be1b08e1c3c",
     "contact-standard.png": "cb6eca4b04e9f218d6d58717f82713c6f45fdab1f4b6128aaadc2a12165eca21",
-    "support-art-dark.png": "58f273a81dfd00a3e75228dbdddf44a82f80785166ac14ff745d6ba4985c4951",
-    "support-art-light.png": "062fd0a46078b1ca740ecc52ef6b800b6bf7c6186afb2c10d121a34a8e11a724",
-    "support-standard.png": "87ed75a12b485755be460b35cffdaf6f522c557ef34d8298b9a6f7747a4926ad",
+    "support-art-dark.png": "454a26f39fe9ad0e229ff5c67719afd539ee4c388ebb93d1960d261b747b3502",
+    "support-art-light.png": "b36594e29081c48690ddd87fe646ff29debb8251b9095a8710f3cf198d32c443",
+    "support-standard.png": "0ec630773612fdf7193579272d3d552847aeca2e4e7e569f9333ffbba66db5b7",
 }
 PAYLOAD_PROVENANCE = {
     "contact": "https://u.wechat.com/EIg1VB_D-bOgyUCDrrKuqhE?s=3",
-    "support": "wxp://f2f06Yg7Tz3b-H3kQDl3EWoU62HGiqJZe4EYE7vulCdIMAA",
+    "support": "https://payapp.wechatpay.cn/sjt/qr/AQFbKTZRdIPcT7xzW_9GJg2N",
 }
 FILE_FOR = {
     ("contact", "artDark"): "contact-art-dark.png",
@@ -73,7 +76,7 @@ class ContactQrAssetsTest(unittest.TestCase):
                 self.assertRegex(uri, r"^data:image/png;base64,[A-Za-z0-9+/=]+$")
 
     def test_payload_provenance_recorded(self):
-        """payload 原文入档（离线解码等价由工作包 324/324 报告传递；运行时不得出现可点击链接）。"""
+        """payload 原文入档（离线解码等价由各清单生成时的解码报告传递；运行时不得出现可点击链接）。"""
         for payload in PAYLOAD_PROVENANCE.values():
             self.assertNotIn(payload, self.text, "payload 原文不得进入运行时分片")
 
