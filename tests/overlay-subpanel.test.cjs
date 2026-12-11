@@ -261,3 +261,44 @@ test('footer copy is state-driven three-state wording in both languages (3.2: in
   assert.match(src, /查看会话累计/);
   assert.match(src, /View session total/);
 });
+
+/* ---------- 「查看会话累计」的唤起目标（每日巡检 2026-12-11 WDA-172） ---------- */
+/* 子面板 footer 的入口按真实打开方式唤起会话卡：win 格可见就开它的 tooltip；被折叠链收进「···」才还菜单。
+ * 曾在 win 格不可见时无条件回退 moreButton.click()——精简主题（条不显示）或主题里根本没有会话格时，那个按钮
+ * 自己也不可见、菜单零条目，结果收掉子面板后弹出一个钉在屏幕左上角 (8,8) 的空菜单。 */
+const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const sessOpenSource = sliceOverlay(
+  'if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {',
+  '\n      if (subPopMode === "preview")',
+  { file: 'src/overlay/10-instance-subpanel-and-composer.js' });
+function runSessOpen({ winVisible, moreVisible, hasMore = true } = {}) {
+  const log = [];
+  const winCell = { offsetParent: winVisible ? {} : null };
+  const more = hasMore ? { isConnected: true, offsetParent: moreVisible ? {} : null, click: () => { log.push('more.click'); } } : undefined;
+  const ctx = {
+    inactive: () => false,
+    subPopClose: (restore, cause) => { log.push('subPopClose:' + cause); },
+    main: { querySelectorAll: (sel) => { log.push('q:' + sel); return [winCell]; } },
+    showTipFor: (el) => { log.push('showTipFor:' + (el === winCell)); },
+    subPopMode: 'pinned',
+    e: { target: { closest: (sel) => (sel === '[data-zu-ua-sessopen]' ? {} : null) }, stopPropagation: () => { log.push('stop'); } },
+  };
+  if (more) ctx.moreButton = more;
+  vm.runInNewContext('(function () {' + sessOpenSource + '\n})();', ctx);   // 切片里有顶层 return：包进函数再跑
+  return log;
+}
+
+test('session-total entry: win 格可见 → 收面板并直接开它的 tooltip，不碰「···」', () => {
+  assert.deepEqual(runSessOpen({ winVisible: true, moreVisible: true }),
+    ['stop', 'q:.it[data-zu-key="win"]', 'subPopClose:ua-session-link', 'showTipFor:true']);
+});
+test('session-total entry: win 格被折叠进「···」且按钮可见 → 收面板并还菜单（既有兜底保留）', () => {
+  assert.deepEqual(runSessOpen({ winVisible: false, moreVisible: true }),
+    ['stop', 'q:.it[data-zu-key="win"]', 'subPopClose:ua-session-link', 'more.click']);
+});
+test('session-total entry: win 格与「···」都不可见（精简主题 / 关掉会话格）→ 没有可唤起的入口：不收面板、不点隐藏按钮', () => {
+  assert.deepEqual(runSessOpen({ winVisible: false, moreVisible: false }), ['stop', 'q:.it[data-zu-key="win"]']);
+});
+test('session-total entry: 没有 moreButton 变量且 win 格不可见 → 不抛、不收面板', () => {
+  assert.deepEqual(runSessOpen({ winVisible: false, hasMore: false }), ['stop', 'q:.it[data-zu-key="win"]']);
+});

@@ -213,6 +213,13 @@
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v758：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
+   * （globalThis 上的 wire，此刻还是上一代的对象）先解除对旧 store 的订阅——本代 05 分片随后才换上新对象。 */
+  try { document.querySelectorAll(".zu-hud-lens").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  try { if (globalThis.ZUsagePerfProjectionWire) globalThis.ZUsagePerfProjectionWire.detachAll(); } catch (e) { }
+  /* 事件归约 wire（05-event-reducer-wire）与上面的投影挂载同构：每条 store 一个裸订阅加旁路 tracker，缺省开启，
+   * 重注入后同样只剩这里的解除（另一个调用方只有设置页的显式关闭）；不清则旧代每次推送白算一遍、tracker 行对象不释放。 */
+  try { if (globalThis.ZUsageEventReducerWire) globalThis.ZUsageEventReducerWire.detachAll(); } catch (e) { }
   /* v536：账号管家旧代节点自清（顶栏胶囊、轻面板、全局样式；外层单例正常热更新先走 zuAhDispose，这里是兜底） */
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */

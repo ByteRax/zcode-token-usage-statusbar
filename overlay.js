@@ -213,6 +213,13 @@
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v758：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
+   * （globalThis 上的 wire，此刻还是上一代的对象）先解除对旧 store 的订阅——本代 05 分片随后才换上新对象。 */
+  try { document.querySelectorAll(".zu-hud-lens").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  try { if (globalThis.ZUsagePerfProjectionWire) globalThis.ZUsagePerfProjectionWire.detachAll(); } catch (e) { }
+  /* 事件归约 wire（05-event-reducer-wire）与上面的投影挂载同构：每条 store 一个裸订阅加旁路 tracker，缺省开启，
+   * 重注入后同样只剩这里的解除（另一个调用方只有设置页的显式关闭）；不清则旧代每次推送白算一遍、tracker 行对象不释放。 */
+  try { if (globalThis.ZUsageEventReducerWire) globalThis.ZUsageEventReducerWire.detachAll(); } catch (e) { }
   /* v536：账号管家旧代节点自清（顶栏胶囊、轻面板、全局样式；外层单例正常热更新先走 zuAhDispose，这里是兜底） */
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
@@ -20227,8 +20234,23 @@ function zuPatchTeardownDispose() {
     var f = zuTraceFields(root);
     var ready = !!(st.good && st.good.rows);
     var live = st.follow ? zuTraceLiveBranch() : null;   // 暂停时不取投影：视图冻结在暂停那一拍
-    var liveRows = live ? zuTraceLiveRows(live, Date.now(), ZU_TRACE_LIVE_MAX) : null;
-    var liveSig = liveRows ? liveRows.rows.length + "@" + (liveRows.win ? liveRows.win.until : 0) : "off";
+    var nowMs = Date.now();
+    var liveRows = live ? zuTraceLiveRows(live, nowMs, ZU_TRACE_LIVE_MAX) : null;
+    /* 实时签名只认画出来的数据：画面上每一行的 id 与终点。win.until 含当前时刻（窗口右端始终跟着 now 走），直接
+     * 进签名会让它每拍必变——流式期间每次 store 推送都把 body 整段重建。只在画面上有开口跨度时带一个秒级时间桶
+     * （openNow 只数画出来的行）：开口还在时实时区的时间尺度按秒重算；画面上没有开口跨度时不随时间重建、几何
+     * 冻结在最后一次重建那一拍，重建只由数据变化触发——开口跨度全在上限之外时同样冻结（条带比例保持到下一次
+     * 重建，行集与时长数值不受影响，画内行下一次变化即自愈）。行的总数（liveRows.total，含上限之外没画出来的
+     * 行）不进签名：画面没变的重建是白重建。 */
+    var liveSig = "off", openNow = 0, sigRows = [], li, lrow;
+    if (liveRows) {
+      for (li = 0; li < liveRows.rows.length; li++) {
+        lrow = liveRows.rows[li];
+        if (lrow.end == null) openNow++;
+        sigRows.push(lrow.id + ":" + (lrow.end == null ? "" : lrow.end));
+      }
+      liveSig = sigRows.join(",") + (openNow ? "~" + Math.floor(nowMs / 1000) : "");
+    }
     st.live = liveRows;
     var sig = [st.view ? st.view.state : "", st.view ? st.view.reason : "", ready ? st.good.rows.length : -1,
       st.nextCursor ? "1" : "", st.morePending ? "1" : "", st.detailId, liveSig, Object.keys(st.collapsed).length, st.sentAt].join("|");
@@ -61531,7 +61553,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v757";   // v756 old → v757 new（已挂载内容不换节点：条面树同步、文字节点原地更新、窄宽探针常驻容器）
+    var VERSION = "v758";   // v757 old → v758 new（每日巡检 WDA-171/172/176/177；上一跳 v757=PR883 已挂载内容不换节点）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -78389,21 +78411,26 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
        * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
-       * 「···」或主题无格时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1） */
+       * 「···」时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1）。
+       * v758：只有菜单按钮自己也看得见才回退——精简主题条不显示、或主题里根本没有会话格时，
+       * 它不可见、菜单零条目，点了会把一个空菜单钉到屏幕左上角；这时没有可唤起的入口，面板保持开启。 */
       if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
         e.stopPropagation();
-        subPopClose(false, "ua-session-link");
-        var winEl = null;
+        var winEl = null, moreEl = null;
         try {
           var its = main.querySelectorAll('.it[data-zu-key="win"]');
           for (var si = 0; si < its.length; si++) {
             if (its[si].offsetParent) { winEl = its[si]; break; }
           }
         } catch (_) { }
+        if (!winEl && typeof moreButton !== "undefined" && moreButton && moreButton.isConnected &&
+            moreButton.click && moreButton.offsetParent) moreEl = moreButton;
+        if (!winEl && !moreEl) return;
+        subPopClose(false, "ua-session-link");
         if (winEl && typeof showTipFor === "function") {
           showTipFor(winEl);
-        } else if (typeof moreButton !== "undefined" && moreButton && moreButton.isConnected && moreButton.click) {
-          moreButton.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
+        } else if (moreEl) {
+          moreEl.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
         }
         return;
       }

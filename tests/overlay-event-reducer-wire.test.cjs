@@ -13,6 +13,7 @@ require('../src/overlay/05-event-reducer-wire.js');
 // UMD 走 module.exports，wire 按页面形态读 globalThis，此处显式镜像。
 globalThis.ZUsageTurnStats = TURN_STATS;
 const Wire = globalThis.ZUsageEventReducerWire;
+const ORIG_WIRE_LIVE_RATE_FOR = Wire.liveRateFor;   // 收尾用例的快照：用例里对全局入口的覆盖必须全部还原
 
 function makeStore(frames) {
   const subs = new Set();
@@ -112,6 +113,9 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
   const RD = globalThis.ZUsageEventReducer.createReducer({ now: () => (clock += 300) });
   RD.ingest({ schema_version: '1.0', kind: 'stream.epoch', eventId: 'ep',
               streamId: '*', epoch: 'e1' });
+  // 全局入口的原函数：finally 里必须还原。此前「旁路成 null」的那处覆盖从不还原，本文件后面所有用例
+  // 见到的全局入口都是这个桩——「已挂载但没有速率时全局入口返回 null」这条断言因此形同虚设。
+  const saved = globalThis.ZUsageEventReducerWire.liveRateFor;
   try {
     RD.ingest({ schema_version: '1.0', kind: 'model.output.delta',
                 eventId: 'd1', streamId: 't', epoch: 'e1', sequence: 1,
@@ -122,7 +126,6 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
     const live = RD.getLiveRate('t');
     assert.ok(live != null && live.rate > 0, '受控时钟下速率窗达成（跨度 300ms）');
     // 消费表达式（08 同款）在归约器有速率时必须 source=reducer
-    const saved = globalThis.ZUsageEventReducerWire.liveRateFor;
     globalThis.ZUsageEventReducerWire.liveRateFor = () => live.rate;
     const consumed = consumerRate({ complete: false, characterRate: 999 }, 2);
     globalThis.ZUsageEventReducerWire.liveRateFor = saved;
@@ -134,6 +137,7 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
     assert.equal(bypassed.source, 'legacy');
   } finally {
     // Date.now 未被改动（受控时钟在 reducer 注入），无需恢复
+    globalThis.ZUsageEventReducerWire.liveRateFor = saved;
   }
 });
 
@@ -254,4 +258,126 @@ test('E16: wire 是旁路——同帧下 legacy tracker 输出与有 wire 时逐
   assert.equal(a.characterRate, b.characterRate, 'wire 不改变 tracker 输入输出（旁路）');
   assert.equal(a.complete, b.complete);
   Wire.detachAll();
+});
+
+/* 两代重注入（每日巡检 2026-12-11 WDA-177 同族，审查修复）：热重注入是同一 realm 重新求值整份 overlay，
+ * globalThis 上上一代的 wire 还在；00 分片顶层的启动自清对它调 detachAll，本代 05 分片随后才换上新对象。
+ * 这里在同一个 vm context 里按真实顺序跑两遍 wire 分片，中间插入启动自清那一行原文，数 store 上的活跃订阅。 */
+function makeReinjectBox(evSpeed) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+  const boot = read('src/overlay/00-boot-state-i18n.js');
+  const at = boot.indexOf('globalThis.ZUsageEventReducerWire');
+  assert.ok(at > 0, '00 分片启动自清里有旧代归约 wire 的自清语句');
+  const line = boot.slice(boot.lastIndexOf('\n', at) + 1, boot.indexOf('\n', at));
+  const box = vm.createContext({
+    document: { querySelectorAll: () => ({ forEach() {} }) },
+    localStorage: { getItem: (k) => (k === 'zusage3' ? JSON.stringify({ evSpeed }) : null) },
+  });
+  const run = (rel) => vm.runInContext(read(rel), box);
+  run('turn-stats.js');
+  run('src/overlay/05-event-reducer-core.js');
+  const subs = new Set();
+  const store = {
+    getState() { return { snapshot: frame(1, [header(), text('abcd')]) }; },
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+  };
+  return { box, store, subs,
+    loadWire: () => run('src/overlay/05-event-reducer-wire.js'),
+    runBootLine: () => vm.runInContext(line, box) };
+}
+
+test('两代重注入：启动自清解除上一代 wire 的订阅，本代重新挂载后 store 上恰好一条', () => {
+  const r = makeReinjectBox(true);
+  r.loadWire();                                   // 上一代
+  const prev = r.box.ZUsageEventReducerWire;
+  assert.ok(prev && typeof prev.detachAll === 'function', '上一代 wire 在 globalThis 上');
+  assert.ok(prev.ensure(r.store) != null, '上一代挂上 store');
+  assert.equal(r.subs.size, 1);
+  r.runBootLine();                                // 本代 00 分片顶层的启动自清
+  assert.equal(r.subs.size, 0, '上一代的订阅已解除');
+  assert.equal(prev.stats().length, 0, '上一代的登记已清空');
+  r.loadWire();                                   // 本代 05 分片：同一 realm 重新求值
+  const cur = r.box.ZUsageEventReducerWire;
+  assert.notEqual(cur, prev, 'globalThis 上换成本代的对象');
+  assert.equal(r.subs.size, 0, '分片顶层零副作用：求值本身不挂订阅');
+  assert.ok(cur.ensure(r.store) != null, '本代重新挂上同一个 store');
+  assert.equal(r.subs.size, 1, 'store 上恰好一条订阅');
+  assert.equal(cur.stats().length, 1);
+  r.runBootLine();                                // 再注入一代：不抛、不双重释放
+  assert.equal(r.subs.size, 0);
+  r.loadWire();
+  r.box.ZUsageEventReducerWire.ensure(r.store);
+  assert.equal(r.subs.size, 1, '第三代同样恰好一条');
+});
+
+test('两代重注入（显式关闭 evSpeed）：两代都不挂载，启动自清不改变关闭用户的行为', () => {
+  const r = makeReinjectBox(false);
+  r.loadWire();
+  const prev = r.box.ZUsageEventReducerWire;
+  assert.equal(prev.ensure(r.store), null, '显式关闭：上一代不挂');
+  assert.equal(prev.liveRateFor('t'), null);
+  r.runBootLine();
+  r.loadWire();
+  assert.equal(r.box.ZUsageEventReducerWire.ensure(r.store), null, '显式关闭：本代不挂');
+  assert.equal(r.subs.size, 0);
+  assert.equal(r.box.ZUsageEventReducerWire.liveRateFor('t'), null);
+});
+
+/* detachAll 的三个既有行为（第三轮审查 B9：对应变异此前都能幸存）。它现在每次重注入都会被启动自清调用，
+ * 多 store、自回收、空速率这三条必须有常驻用例。 */
+function makeCountingStore(getState) {
+  const subs = new Set();
+  return { subs,
+    getState,
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    notify() { for (const fn of [...subs]) fn(); } };
+}
+
+test('detachAll 清掉每一条 store 的订阅：两条 store 都归零、登记清空（逐条摘除不得跳条）', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const s1 = makeCountingStore(() => ({ snapshot: frame(1, [header(), text('abcd')]) }));
+  const s2 = makeCountingStore(() => ({ snapshot: frame(1, [header()]) }));
+  assert.ok(Wire.ensure(s1) != null && Wire.ensure(s2) != null, '前提：两条 store 都挂上');
+  assert.equal(Wire.stats().length, 2);
+  assert.equal(s1.subs.size + s2.subs.size, 2);
+  Wire.detachAll();
+  assert.equal(s1.subs.size, 0, '第一条 store 的订阅已解除');
+  assert.equal(s2.subs.size, 0, '第二条 store 的订阅也解除');
+  assert.equal(Wire.stats().length, 0);
+});
+
+test('wrap 层发出 null state 时 wire 自回收：订阅解除、从登记里摘除，同一 store 可以重新挂载', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  let state = { snapshot: frame(1, [header(), text('abcd')]) };
+  const store = makeCountingStore(() => state);
+  assert.ok(Wire.ensure(store) != null && store.subs.size === 1 && Wire.stats().length === 1, '前提：已挂载');
+  state = null;
+  store.notify();
+  assert.equal(store.subs.size, 0, '自回收：订阅解除');
+  assert.equal(Wire.stats().length, 0, '自回收：从登记里摘除，不留已死的 wire');
+  assert.ok(Wire.ensure(store) != null && Wire.stats().length === 1, '摘除后同一 store 可以重新挂载');
+  Wire.detachAll();
+});
+
+test('没喂帧时速率是 null：消费端据此回退 legacy，不会把 0 当成归约器速率', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const store = makeCountingStore(() => ({ snapshot: frame(1, [header(), text('abcd')]) }));
+  const record = Wire.ensure(store);
+  assert.ok(record != null, '前提：已挂载');
+  assert.equal(record.liveRateFor('t'), null);
+  assert.equal(Wire.liveRateFor('t'), null);
+  Wire.detachAll();
+});
+
+/* 收尾（本文件按定义顺序跑，这条在最后）：E11b 曾把全局入口覆盖成桩后不还原，后面所有用例对全局入口的断言
+ * 都跑在桩上而无人察觉。这里钉住「跑完之后全局入口还是模块加载时的那个函数」——还原行被删掉即红。 */
+test('收尾：全局入口 liveRateFor 已还原为模块加载时的函数', () => {
+  assert.equal(globalThis.ZUsageEventReducerWire.liveRateFor, ORIG_WIRE_LIVE_RATE_FOR,
+    '有用例覆盖了全局入口却没有还原（此前的用例都跑在桩上）');
 });
