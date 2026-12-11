@@ -112,6 +112,9 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
   const RD = globalThis.ZUsageEventReducer.createReducer({ now: () => (clock += 300) });
   RD.ingest({ schema_version: '1.0', kind: 'stream.epoch', eventId: 'ep',
               streamId: '*', epoch: 'e1' });
+  // 全局入口的原函数：finally 里必须还原。此前「旁路成 null」的那处覆盖从不还原，本文件后面所有用例
+  // 见到的全局入口都是这个桩——「已挂载但没有速率时全局入口返回 null」这条断言因此形同虚设。
+  const saved = globalThis.ZUsageEventReducerWire.liveRateFor;
   try {
     RD.ingest({ schema_version: '1.0', kind: 'model.output.delta',
                 eventId: 'd1', streamId: 't', epoch: 'e1', sequence: 1,
@@ -122,7 +125,6 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
     const live = RD.getLiveRate('t');
     assert.ok(live != null && live.rate > 0, '受控时钟下速率窗达成（跨度 300ms）');
     // 消费表达式（08 同款）在归约器有速率时必须 source=reducer
-    const saved = globalThis.ZUsageEventReducerWire.liveRateFor;
     globalThis.ZUsageEventReducerWire.liveRateFor = () => live.rate;
     const consumed = consumerRate({ complete: false, characterRate: 999 }, 2);
     globalThis.ZUsageEventReducerWire.liveRateFor = saved;
@@ -134,6 +136,7 @@ test('E11b: reducer 有实时速率时消费必须走归约器（bypass=legacy �
     assert.equal(bypassed.source, 'legacy');
   } finally {
     // Date.now 未被改动（受控时钟在 reducer 注入），无需恢复
+    globalThis.ZUsageEventReducerWire.liveRateFor = saved;
   }
 });
 
