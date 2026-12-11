@@ -6,10 +6,44 @@
    * 关闭态零样式、零监听、零定时器、零订阅、零网络。
    * 请求生命周期以 pluginRequest 返回的真实 transportRequestId 为准（公共层会覆写调用方
    * 自造的 requestId）；渲染端设总 deadline，任何异常路径都释放 inflight。
+   * 交互四操作（UX 2.2）：HIDE 暂时隐藏（IME 组合 / 宿主菜单 / 临时阻塞 / 编辑器重建）、
+   * DISMISS 主动忽略（Esc / 用户真实输入 / 粘贴 / 附件 / 拖入）、ACCEPT 明确采纳（Tab / 点标签 /
+   * 右方向键）、INVALIDATE 生命周期失效（新轮 / 换代 / 配置 / 授权 / 关闭 / 销毁）。
+   * 轮次级共享记录承载终态：已忽略 / 已采纳 / 已失效不因浮层销毁、内容缓存淘汰或 pane 切换而丢失，
+   * 迟到回执遇终态直接丢弃。
    * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuSuggestBoot() 启动。 */
   var ZU_SUGGEST_STYLE_CLS = "zu-suggest-style";
   var ZU_SUGGEST_OVERLAY_CLS = "zu-ghost-overlay";
   var ZU_SUGGEST_ACTIVE_ATTR = "data-zu-ghost-active";
+  /* pane 内抢占输入框的宿主浮层（只认真实标记；新增只追加，不删既有项）。
+   * 12-11 真机核查：本宿主版本里 slash / mention / 命令补全是同一个组件 prompt-suggestion-panel，
+   * 模型面板是 composer-model-panel，审批/提问卡是 data-elicitation-dialog-card，
+   * 权限对话框是 data-permission-dialog-scroll；旧三项在本版本已不存在，保留只为兼容旧宿主。 */
+  /* pane 根内的旧版宿主浮层标记（本宿主版本已不存在，保留只为兼容旧宿主）。 */
+  var ZU_SUGGEST_PANE_MENUS = '[data-testid="slash-command-menu"],[data-testid="model-selector-panel"],[data-testid="interaction-takeover-card"]';
+  /* 12-11 真机复核（app.asar + CDP）：slash / mention / 命令补全面板是 createPortal 挂出去的，
+   * 模型面板是 Radix Popover（同样 portal），都不在 composer / pane 根内；它们用 Lexical priority 4
+   * 接管 KEY_TAB / KEY_ENTER / KEY_ESCAPE / 上下键并 preventDefault + stopPropagation——而我们的
+   * keydown 在 document 捕获阶段，**早于**这些处理器。只做 pane 内查询等于没有任何菜单退让，
+   * Tab / Esc / 右方向键会抢宿主菜单。故这三项一律全文档查 + 可见性复核（别的分栏开着菜单时
+   * 本 pane 也让位：保守，但绝不能抢宿主）。 */
+  var ZU_SUGGEST_DOC_MENUS = '[data-testid="prompt-suggestion-panel"],[data-testid="composer-model-panel"],' +
+    '[data-elicitation-dialog-card],[data-permission-dialog-scroll]';
+  /* 附件 / 引用等非文本草稿：只在 composer 根内读，绝不遍历整个会话 DOM。
+   * 宿主只在真有附件时才渲染这些标记（12-11 真机核查：composer 根上没有任何附件状态属性）。 */
+  var ZU_SUGGEST_ATTACH_SEL = '[data-composer-attachment-kind],[data-composer-file-attachments-row],[data-composer-context-attachments-row]';
+  /* 「附件数量增加＝用户构建了草稿」只认逐项标记：行容器出现不重复计数，宿主轮次完成后自动挂上的
+   * context chip 也不会被误判成用户动作而把整轮建议静默忽略。 */
+  var ZU_SUGGEST_ATTACH_ITEM_SEL = '[data-composer-attachment-kind]';
+  /* 手势归属：12-11 真机实证——本宿主键入只发 keydown + beforeinput（宿主取消 beforeinput 后走
+   * Lexical update 落字），**不发 input**；粘贴只有 paste 事件。所以「用户真的改了草稿」不能押在
+   * input 事件上，改为「手势（beforeinput / paste / drop / cut / compositionend）+ 手势前后草稿基线
+   * 确实变了」。宿主程序化写草稿（历史回填 / @ 插入 / 编辑重发预填）不发这些事件，因此仍只 HIDE。 */
+  var ZU_SUGGEST_GESTURE_MS = 1200;        /* 归属窗口：窗口内草稿变了才算用户输入，否则手势作废 */
+  var ZU_SUGGEST_GESTURE_CHECK_MS = 150;   /* 手势后首次裁决延时：等宿主 Lexical 异步落字 / rAF 延帧 */
+  /* 右方向键采纳：仅在「幽灵层可见 + 草稿为空 + 无文本选区 + 无修饰键 + 非组合 + 无宿主菜单」时启用。
+   * 空草稿里没有可供原生导航移动的对象；一旦证明与宿主冲突，把本开关置 false 即整条退回原生行为。 */
+  var ZU_SUGGEST_ARROW_ACCEPT = true;
   var ZU_SUGGEST_TTL_MS = 15 * 60 * 1000;
   var ZU_SUGGEST_SETTLE_MS = 350;          /* 完成稳定窗：吸收 React 合批与连续完成事件 */
   var ZU_SUGGEST_DEADLINE_MS = 45000;      /* 渲染端总 deadline：覆盖凭据解析/路由/重试/解析 */
@@ -47,20 +81,47 @@
   var ZU_SUGGEST_TURN_REC_MAX = 128;
 
   function zuSuggestTurnRecordOf(key) {
-    if (!zuSuggestTurnRecords || !key) return { attempt: 1, deadlineAt: 0, collectFails: 0, done: false };
+    if (!zuSuggestTurnRecords || !key) return { attempt: 1, deadlineAt: 0, collectFails: 0, done: false, state: "" };
     var rec = zuSuggestTurnRecords.get(key);
     if (!rec) {
-      rec = { attempt: 1, deadlineAt: 0, collectFails: 0, done: false };
+      rec = { attempt: 1, deadlineAt: 0, collectFails: 0, done: false, state: "" };
       zuSuggestTurnRecords.set(key, rec);
       while (zuSuggestTurnRecords.size > ZU_SUGGEST_TURN_REC_MAX) {
-        var oldest = zuSuggestTurnRecords.keys().next().value;
-        if (oldest === undefined) break;
-        /* m3：在途条目引用的记录不淘汰（否则结算写落在孤儿对象上，预算被重置） */
-        if (zuSuggestInflight && zuSuggestInflight.key === oldest) break;
-        zuSuggestTurnRecords.delete(oldest);
+        /* m3：在途条目引用的记录不淘汰（否则结算写落在孤儿对象上，预算被重置）；
+         * 但不能因此整段停止淘汰——跳过在途键继续找下一个，否则 Map 会越过上限无界增长。 */
+        var victim = "";
+        zuSuggestTurnRecords.forEach(function (r, k) {
+          if (victim) return;
+          if (zuSuggestInflight && zuSuggestInflight.key === k) return;
+          victim = k;
+        });
+        if (!victim) break;
+        zuSuggestTurnRecords.delete(victim);
       }
     }
     return rec;
+  }
+
+  /* 轮次终态（UX 2.2）：状态挂在共享记录上，跨 pane、跨浮层销毁、跨内容缓存淘汰都还在。
+   * settled 集合里的状态一律禁止渲染、禁止采纳、丢弃迟到回执——「已忽略」因此不会因为
+   * 用户删空草稿或浮层被宿主摘掉而复活。parked 只挡新请求（切走会话），不挡缓存恢复。 */
+  function zuSuggestTurnStateOf(key) {
+    if (!zuSuggestTurnRecords || !key) return "";
+    var rec = zuSuggestTurnRecords.get(key);
+    return rec && typeof rec.state === "string" ? rec.state : "";
+  }
+
+  function zuSuggestTurnSettled(key) {
+    var s = zuSuggestTurnStateOf(key);
+    return s === "dismissed" || s === "accepting" || s === "accepted" ||
+      s === "accept_failed" || s === "invalidated";
+  }
+
+  function zuSuggestMarkTurn(key, state) {
+    if (!key) return;
+    var rec = zuSuggestTurnRecordOf(key);
+    rec.state = state;
+    rec.done = true;
   }
 
   function zuSuggestIsEnabled() {
@@ -131,25 +192,67 @@
         var dg = dialogs[di];
         if (dg.getClientRects && dg.getClientRects().length > 0) return true;
       }
+      /* 补全面板 / 模型面板 / 审批卡 / 权限框：portal 挂在 pane 根之外，必须全文档查。
+       * 可见性读不到（无 getClientRects 的环境）一律按「在场」处理：宁可让位宿主，绝不抢菜单。 */
+      var cards = document.querySelectorAll(ZU_SUGGEST_DOC_MENUS);
+      for (var ci = 0; ci < cards.length; ci++) {
+        var card = cards[ci];
+        if (!card) continue;
+        if (typeof card.getClientRects !== "function") return true;
+        try { if (card.getClientRects().length > 0) return true; } catch (eC) { return true; }
+      }
       var root = pane && pane.inst ? zuSuggestComposerOf(pane.inst) : null;
       if (!root || typeof root.closest !== "function") return false;
       var paneRoot = root.closest("[data-session-pane-root]") || root.closest("[data-session-id]");
       if (!paneRoot || typeof paneRoot.querySelector !== "function") return false;
-      return !!paneRoot.querySelector('[data-testid="slash-command-menu"],[data-testid="model-selector-panel"],[data-testid="interaction-takeover-card"]');
+      return !!paneRoot.querySelector(ZU_SUGGEST_PANE_MENUS);
     } catch (e) { return false; }
   }
 
   /* IME 组合态按 pane 归属判定：别的输入框（设置页搜索框、别的 pane）的组合同样会触发
-   * compositionstart，但不该阻塞本 pane；组合目标被摘除导致收不到 compositionend 时，
-   * 超过 5s 视为已结束，避免标志永久卡死。 */
-  var zuSuggestComposing = false, zuSuggestComposingTarget = null, zuSuggestComposingAt = 0;
-  function zuSuggestComposingOf(pane) {
+   * compositionstart，但不该阻塞本 pane。
+   * 组合结束只认三件事：compositionend、组合目标节点被摘除（宿主重建编辑器 / 目标切换）、
+   * 新的 compositionstart 顶替。**不设任何固定时长**——组合 5 秒、30 秒都不能误判成已结束
+   * 而把幽灵文本恢复出来（UX 2.2 第十节）。 */
+  var zuSuggestComposing = false, zuSuggestComposingTarget = null;
+  function zuSuggestComposingAlive() {
     if (!zuSuggestComposing) return false;
-    if (Date.now() - zuSuggestComposingAt > 5000) { zuSuggestComposing = false; zuSuggestComposingTarget = null; return false; }
+    var t = zuSuggestComposingTarget;
+    if (t && typeof t.isConnected === "boolean" && !t.isConnected) {
+      zuSuggestComposing = false;
+      zuSuggestComposingTarget = null;
+      return false;
+    }
+    return true;
+  }
+
+  function zuSuggestComposingOf(pane) {
+    var ed = pane ? (zuSuggestEditorOf(zuSuggestComposerOf(pane.inst)) || (pane.active ? pane.active.ed : null)) : null;
+    if (ed) {
+      var host = zuSuggestHostComposingState(ed);
+      if (host === true) return true;   /* 宿主自报组合中：漏听 compositionstart 也不误渲染 */
+      if (host === false) {
+        /* 宿主自报未组合 ⇒ 我们的全局标志已过期（漏听 compositionend / 目标未被摘除）。
+         * 去掉固定时长后这是唯一的兜底解除路径，不清就会让该 pane 永久卡在 ime_composing。 */
+        zuSuggestComposing = false;
+        zuSuggestComposingTarget = null;
+        return false;
+      }
+    }
+    if (!zuSuggestComposingAlive()) return false;
     if (!pane || !zuSuggestComposingTarget) return zuSuggestComposing;
-    var ed = pane.active ? pane.active.ed : zuSuggestEditorOf(zuSuggestComposerOf(pane.inst));
     if (!ed) return false;
     return zuSuggestComposingTarget === ed || (ed.contains && ed.contains(zuSuggestComposingTarget));
+  }
+
+  /* 宿主编辑器自报组合态（私有 API）：true / false / null＝不可知（桥缺席或抛错时按不可知处理，
+   * 此时才退回我们自己的 composition 事件标志）。 */
+  function zuSuggestHostComposingState(ed) {
+    try {
+      var lex = ed && ed.__lexicalEditor;
+      if (!lex || typeof lex.isComposing !== "function") return null;
+      return lex.isComposing() === true;
+    } catch (e) { return null; }
   }
 
   function zuSuggestEditorOf(composer) {
@@ -165,6 +268,133 @@
       if (api && typeof api.getText === "function") return !String(api.getText() || "").trim();
     } catch (e) { }
     return !String(ed.textContent || "").replace(/[\u200b\ufeff\s]/g, "");
+  }
+
+  /* 严格空：连空白字符都没有。采纳与右方向键用它——只打了空格的草稿也是用户已有内容，
+   * 不得被建议整段覆盖（UX 2.2 第八节：证明不了安全就退回原生行为）。 */
+  function zuSuggestIsStrictlyEmpty(ed) {
+    if (!ed) return false;
+    try {
+      var api = ed.__zcodeLexicalInputE2E;
+      if (api && typeof api.getText === "function") return String(api.getText() || "") === "";
+    } catch (e) { }
+    return String(ed.textContent || "").replace(/[\u200b\ufeff]/g, "") === "";
+  }
+
+  /* 草稿正文原文（手势基线用）：读不到返回 null＝不可知，不可知时绝不做归属裁决。 */
+  function zuSuggestDraftTextOf(ed) {
+    if (!ed) return null;
+    try {
+      var api = ed.__zcodeLexicalInputE2E;
+      if (api && typeof api.getText === "function") return String(api.getText() || "");
+    } catch (e) { return null; }
+    try { return String(ed.textContent || ""); } catch (e2) { return null; }
+  }
+
+  /* 附件逐项计数（用于「数量增加＝用户构建了草稿」的基线比较）：读不到返回 -1＝不可知。 */
+  function zuSuggestAttachmentCount(pane) {
+    var composer = pane && pane.inst ? zuSuggestComposerOf(pane.inst) : null;
+    if (!composer || typeof composer.querySelectorAll !== "function") return -1;
+    try {
+      var nodes = composer.querySelectorAll(ZU_SUGGEST_ATTACH_ITEM_SEL);
+      return nodes && typeof nodes.length === "number" ? nodes.length : -1;
+    } catch (e) { return -1; }
+  }
+
+  /* 是否已有非文本草稿（附件 / 引用）：存在性判定，渲染与采纳门用；不可知一律按「无附件」处理。 */
+  function zuSuggestHasNonTextDraft(pane) {
+    var composer = pane && pane.inst ? zuSuggestComposerOf(pane.inst) : null;
+    if (!composer || typeof composer.querySelector !== "function") return false;
+    try { return !!composer.querySelector(ZU_SUGGEST_ATTACH_SEL); } catch (e) { return false; }
+  }
+
+  /* 本 pane 是否已有真实草稿内容（正文或附件 / 引用）。
+   * 编辑器暂不可见 / 重建中时返回 false：证明不了草稿变化，就绝不据此把本轮判成已忽略。 */
+  function zuSuggestDraftDirty(pane) {
+    if (!pane) return false;
+    var composer = zuSuggestComposerOf(pane.inst);
+    var ed = zuSuggestEditorOf(composer) || (pane.active ? pane.active.ed : null);
+    if (!ed) return false;
+    return !zuSuggestIsEmpty(ed) || zuSuggestHasNonTextDraft(pane);
+  }
+
+  /* 本 pane 当前可被忽略的轮次键（去重）：浮层在办 > 挂起中 > 最近一次渲染/发起的轮 > pane 身份 > 快照身份。
+   * 12-11 真机实证：HIDE 之后 pane.active 已是空，只看 active / pendingKey 会拿不到键，
+   * 于是「用户输入」只 HIDE 不 DISMISS，清空草稿后旧建议复活。 */
+  function zuSuggestDismissableKeys(pane) {
+    var keys = [];
+    if (!pane) return keys;
+    var push = function (k) { if (k && keys.indexOf(k) < 0) keys.push(k); };
+    if (pane.active && pane.active.key) push(pane.active.key);
+    if (pane.pendingKey) push(pane.pendingKey);
+    if (pane.lastKey) push(pane.lastKey);
+    var sid = zuSuggestSidOf(pane.inst);
+    if (pane.identity && pane.identity.sessionId === sid) push(zuSuggestIdentityKey(pane.identity));
+    var snapId = zuSuggestIdentityFromSnap(pane);
+    if (snapId && snapId.sessionId === sid) push(zuSuggestIdentityKey(snapId));
+    return keys;
+  }
+
+  /* 本轮 DISMISS：键解析不出来时只 HIDE（证明不了是哪一轮，就绝不误杀）。 */
+  function zuSuggestDismissPaneKeys(pane, reason) {
+    var keys = zuSuggestDismissableKeys(pane);
+    if (!keys.length) { zuSuggestHide(pane, "draft_not_empty"); return false; }
+    for (var i = 0; i < keys.length; i++) zuSuggestDismissTurn(keys[i], reason || "suggestion_dismissed");
+    return true;
+  }
+
+  /* 真实草稿变化后的统一裁决：有内容 → 本轮 DISMISS（取消在途、清延后、同步其它 pane、禁止复活）；
+   * 仍为空 → 返回 false，交给调用方重评。宿主程序化写草稿（历史回填 / @ 插入 / 编辑重发预填）
+   * 不派发 beforeinput / paste / drop，因此不会被误判成用户主动输入。 */
+  function zuSuggestSettleDraft(pane, reason) {
+    if (!pane || !zuSuggestDraftDirty(pane)) return false;
+    return zuSuggestDismissPaneKeys(pane, reason || "suggestion_dismissed");
+  }
+
+  /* ---------- 手势归属（12-11 真机：键入/粘贴都不发 input） ---------- */
+  function zuSuggestEditorOfPane(pane) {
+    if (!pane) return null;
+    return zuSuggestEditorOf(zuSuggestComposerOf(pane.inst)) || (pane.active ? pane.active.ed : null);
+  }
+
+  function zuSuggestMarkGesture(pane, kind, baseline) {
+    if (!pane) return false;
+    var draft = typeof baseline === "string" ? baseline : zuSuggestDraftTextOf(zuSuggestEditorOfPane(pane));
+    if (draft === null) return false;   /* 读不到基线：不做归属（宁可少一次忽略，也不误杀整轮） */
+    pane.gesture = { at: Date.now(), draft: draft, kind: kind || "input", checked: false };
+    if (pane.gestureTimer) { try { clearTimeout(pane.gestureTimer); } catch (e) { } pane.gestureTimer = 0; }
+    if (typeof setTimeout === "function") {
+      pane.gestureTimer = setTimeout(function () { pane.gestureTimer = 0; zuSuggestResolveGesture(pane); }, ZU_SUGGEST_GESTURE_CHECK_MS);
+      if (pane.gestureTimer && typeof pane.gestureTimer.unref === "function") pane.gestureTimer.unref();
+    }
+    return true;
+  }
+
+  /* 手势裁决：草稿确实变了 → 本轮 DISMISS；没变（空草稿上按退格、宿主取消了粘贴、取消组合）→ 不忽略。
+   * 组合进行中不裁决（组合提交与取消都要等 compositionend 才能分清）。
+   * 首次核验无变化即放行恢复（不为了极小概率的延帧把幽灵文本压住一整窗）；窗口内仍继续复核，
+   * 延帧落下的正文照样判为本轮用户输入。 */
+  function zuSuggestResolveGesture(pane) {
+    var g = pane && pane.gesture;
+    if (!g) return false;
+    if (stale() || !zuSuggestIsEnabled()) { pane.gesture = null; return false; }
+    if (zuSuggestComposingOf(pane)) return false;
+    var ed = zuSuggestEditorOfPane(pane);
+    if (!ed) {
+      /* 编辑器暂时解析不到（宿主重渲染把 composer 摘了）：不裁决也不丢，等窗口内编辑器回来再比；
+       * 窗口到期仍读不到才作废。此刻就丢掉，「刚输入就赶上重渲染」的那次输入会漏判成未忽略。 */
+      if (Date.now() - g.at >= ZU_SUGGEST_GESTURE_MS) pane.gesture = null;
+      return false;
+    }
+    var draft = zuSuggestDraftTextOf(ed);
+    if (draft === null) { pane.gesture = null; return false; }
+    if (draft !== g.draft) {
+      pane.gesture = null;
+      return zuSuggestDismissPaneKeys(pane, "suggestion_dismissed");
+    }
+    g.checked = true;
+    if (Date.now() - g.at >= ZU_SUGGEST_GESTURE_MS) pane.gesture = null;   /* 窗口内没变：手势作废 */
+    return false;
   }
 
   /* 模型身份只从本 pane 内解析：先 pane 根，再该 pane 内的 composer，最后该 composer 的
@@ -255,13 +485,75 @@
     var pane = zuSuggestPanes.get(id);
     if (!pane) {
       pane = { id: id, inst: inst, prev: null, lastSnap: null, sharedAt: 0, identity: null, pendingKey: "",
-               doneKey: "", attempt: 1, collectFails: 0, turnDeadlineAt: 0,
-               timer: 0, retryTimer: 0, store: null, off: null, storeSid: "", storeCheckAt: 0, active: null };
+               doneKey: "", lastKey: "", attempt: 1, collectFails: 0, turnDeadlineAt: 0,
+               timer: 0, retryTimer: 0, recheckTimer: 0, gestureTimer: 0, store: null, off: null, storeSid: "", storeCheckAt: 0,
+               active: null, attachSeen: undefined,
+               gesture: null, compBaseline: null, snapIdSig: "", snapId: null };
       zuSuggestPanes.set(id, pane);
     } else {
       pane.inst = inst;
     }
     return pane;
+  }
+
+  /* 当前轮身份：优先 pane 挂着的在办身份；会话切走再切回时 pane.identity 已被清空，
+   * 按最近一次快照重建——只在空闲完成态重建，且只用于「从缓存恢复」，绝不为历史轮发新请求
+   * （UX 2.2 第十二节：切回会话不重新调用模型）。 */
+  function zuSuggestIdentityFromSnap(pane) {
+    if (!pane) return null;
+    var snap = pane.lastSnap;
+    var sid = zuSuggestSidOf(pane.inst);
+    if (!snap || !sid || snap.sessionId !== sid) return null;
+    if (!snap.control || snap.control.phase !== "completedSuccess") return null;
+    var scope = zuSuggestScopeOf(pane.inst);
+    if (!scope || scope.remoteSessionId !== "") return null;
+    /* 同一快照只做一次整窗分组：输入事件会高频走到这里，按 seq/会话/代际/窗口长度签名缓存
+     * （seq 不可知时不缓存——宁可多算一次，也不拿陈旧身份做裁决）。 */
+    var rows = snap.rows && Array.isArray(snap.rows.window) ? snap.rows.window : [];
+    var sig = typeof snap.seq === "number" ? [snap.seq, sid, snap.logEpoch || "", rows.length].join("|") : "";
+    if (sig && pane.snapIdSig === sig) return pane.snapId || null;
+    var target = zuSuggestTargetTurnKey(snap);
+    var identity = target ? {
+      workspaceKey: (scope.identity || scope.workspacePath) || "",
+      remoteSessionId: scope.remoteSessionId || "",
+      sessionId: sid,
+      logEpoch: typeof snap.logEpoch === "string" ? snap.logEpoch : "",
+      productTurnId: target
+    } : null;
+    if (sig) { pane.snapIdSig = sig; pane.snapId = identity; }
+    return identity;
+  }
+
+  /* 事件目标 → pane：先全量精确匹配输入框（内层 pane 的输入框绝不能算给外层 composer），再退到 composer 根包含。 */
+  function zuSuggestPaneForNode(target) {
+    if (!zuSuggestPanes || !target) return null;
+    var found = null;
+    zuSuggestPanes.forEach(function (pane) {
+      if (found) return;
+      var ed = zuSuggestEditorOfPane(pane);
+      if (ed && (target === ed || (ed.contains && ed.contains(target)))) found = pane;
+    });
+    if (found) return found;
+    zuSuggestPanes.forEach(function (pane) {
+      if (found) return;
+      var composer = zuSuggestComposerOf(pane.inst);
+      if (composer && (target === composer || (composer.contains && composer.contains(target)))) found = pane;
+    });
+    return found;
+  }
+
+  /* 严格按输入框归属：input / beforeinput / composition 只认 Lexical 输入框内的目标。
+   * composer 根内还有模型面板搜索框、隐藏 file input 等其它可输入节点——把它们的输入算到本 pane
+   * 会误判成「用户主动输入」而永久忽略本轮建议（UX 2.2 第五节）。 */
+  function zuSuggestPaneForEditor(target) {
+    if (!zuSuggestPanes || !target) return null;
+    var found = null;
+    zuSuggestPanes.forEach(function (pane) {
+      if (found) return;
+      var ed = zuSuggestEditorOfPane(pane);
+      if (ed && (target === ed || (ed.contains && ed.contains(target)))) found = pane;
+    });
+    return found;
   }
 
   /* ---------- 身份与缓存 ---------- */
@@ -311,10 +603,13 @@
     if (ed.getAttribute && ed.getAttribute("contenteditable") === "false") { zuSuggestSetDiag("editor_not_ready"); return false; }
     if (zuSuggestComposingOf(pane)) { zuSuggestSetDiag("ime_composing"); return false; }
     if (!zuSuggestIsEmpty(ed)) { zuSuggestSetDiag("draft_not_empty"); return false; }
+    if (zuSuggestHasNonTextDraft(pane)) { zuSuggestSetDiag("draft_not_empty"); return false; }   /* 附件/引用在位：不压幽灵文本 */
     if (zuSuggestBlockingOpen(pane)) { zuSuggestSetDiag("interaction_blocked"); return false; }
     var paneRoot2 = null;
     try { paneRoot2 = ed.closest("[data-session-pane-root]") || ed.closest("[data-session-id]"); } catch (eA) { paneRoot2 = null; }
     if (paneRoot2 && typeof paneRoot2.getAttribute === "function" && paneRoot2.getAttribute("aria-hidden") === "true") { zuSuggestSetDiag("interaction_blocked"); return false; }
+    /* 本轮已忽略 / 已采纳 / 已失效：任何路径都不得再渲染（终态挂在共享记录上，不怕浮层被摘） */
+    if (zuSuggestTurnSettled(key)) return false;
     var cached = zuSuggestCacheGet(key);
     if (!cached || cached.state !== "ready" || cached.dismissed || cached.accepted) return false;
     /* 缓存条目的会话身份必须仍是当前会话：在途的旧会话回执绝不能渲染进新会话输入框 */
@@ -338,12 +633,16 @@
     btn.tabIndex = -1;
     btn.className = "zu-ghost-tab-btn";
     btn.setAttribute("aria-label", L("使用建议的提示词", "Use suggested prompt"));
+    /* 悬停才出现的原生 tooltip：不占输入框默认视觉空间（UX 2.2 第四节） */
+    btn.title = L("Tab 采纳 · Esc 忽略", "Tab to accept · Esc to dismiss");
     btn.addEventListener("pointerdown", function (ev) { ev.preventDefault(); });
     btn.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
     btn.addEventListener("click", function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
-      zuSuggestAccept(pane);
+      /* 渲染期捕获的 pane 可能已被宿主重建换成新记录：认不出就什么都不做，绝不写进孤儿输入框 */
+      var live = (zuSuggestPanes && zuSuggestPanes.get(pane.id) === pane) ? pane : null;
+      if (live) zuSuggestAccept(live);
     });
     var kbd = document.createElement("kbd");
     kbd.className = "zu-ghost-kbd";
@@ -366,6 +665,8 @@
     host.appendChild(ov);
     host.setAttribute(ZU_SUGGEST_ACTIVE_ATTR, "1");
     pane.active = { key: key, sid: zuSuggestSidOf(inst), ed: ed, host: host, ov: ov, suggestion: suggestion, ttl: 0 };
+    pane.lastKey = key;   /* HIDE 之后仍要能定位本轮：手势裁决与附件增量都靠它 */
+    pane.attachSeen = zuSuggestAttachmentCount(pane);   /* 展示时刻的附件基线：此后增加＝用户构建了草稿 */
     if (typeof setTimeout === "function") {
       pane.active.ttl = setTimeout(function () {
         if (pane.active && pane.active.key === key) zuSuggestRemoveOverlay(pane);
@@ -389,15 +690,25 @@
     var api = ed.__zcodeLexicalInputE2E;
     if (!api || typeof api.setText !== "function" || typeof api.getText !== "function") return false;
     if (zuSuggestComposingOf(pane) || zuSuggestBlockingOpen(pane)) return false;
-    if (!zuSuggestIsEmpty(ed)) return false;
+    if (!zuSuggestIsStrictlyEmpty(ed)) return false;   /* 只打空格的草稿也是用户内容：不得被建议覆盖 */
+    if (zuSuggestHasNonTextDraft(pane)) return false;   /* 附件 / 引用等非文本草稿在位：Tab 让位宿主 */
     if (zuSuggestSidOf(pane.inst) !== act.sid) return false;
     if (!zuSuggestPaneRootMatches(pane, act.sid)) return false;   /* DOM 真值复核（pickedSid 会滞后） */
+    if (zuSuggestTurnSettled(act.key)) return false;              /* 已忽略 / 已采纳 / 已失效 */
+    /* 配置与用途授权必须仍然有效，且不得跨策略代际采纳旧建议 */
+    var ctxNow = zuSuggestContextView();
+    if (!ctxNow.revision || ctxNow.enabled !== true || !zuSuggestAutoConsentNow()) return false;
     var cached = zuSuggestCacheGet(act.key);
     if (!cached || cached.state !== "ready" || cached.dismissed || cached.accepted) return false;
+    if (cached.contextRevision && cached.contextRevision !== ctxNow.revision) return false;
     if (cached.identity && cached.identity.sessionId && cached.identity.sessionId !== zuSuggestSidOf(pane.inst)) return false;
     return true;
   }
 
+  /* ACCEPT：先写入、成功才让调用方吞键（UX 2.2 第七节）。
+   * 同步抛错 → 返回 false，宿主原生 Tab / 方向键行为保持不变，浮层留在原地可重试；
+   * 写入已发出 → 进入 accepting（撤浮层、同轮其它 pane 同步撤、本轮不再接受新请求），
+   * 终态要等写后回读：一致＝accepted，不一致＝accept_failed（记录真实失败，绝不假装已采纳）。 */
   function zuSuggestAccept(pane) {
     if (!pane) {
       if (!zuSuggestPanes) return false;
@@ -407,25 +718,35 @@
     if (!zuSuggestCanAccept(pane)) return false;
     var act = pane.active, ed = act.ed, text = act.suggestion, key = act.key;
     var api = ed.__zcodeLexicalInputE2E;
-    var wrote = false;
-    try { api.setText(text); wrote = true; } catch (e) { wrote = false; }
-    if (!wrote) { zuSuggestSetDiag("accept_failed"); return false; }   /* 浮层保留，用户可重试 */
-    /* 写入已发出：立刻撤浮层（草稿即将非空，浮层不得压住正文）并标记本轮已处理，
-     * 避免用户删稿后同一条建议从缓存复活。 */
-    zuSuggestRemoveOverlay(pane);
+    try { api.setText(text); } catch (e) { zuSuggestSetDiag("accept_failed"); return false; }
+    zuSuggestMarkTurn(key, "accepting");
+    /* 撤浮层（草稿即将非空，浮层不得压住正文）+ 同轮其它 pane 同步撤 + 清本轮挂起与延后 */
+    zuSuggestReleaseTurn(key, "suggestion_accepted");
     pane.doneKey = key;
     try { if (typeof ed.focus === "function") ed.focus(); } catch (e) { }
     /* 写后校验必须异步：宿主 replaceEditorText 走 editor.update（非 discrete），
-     * 提交落在 microtask，同步 getText 读到的是写入前的旧状态——同步回读会恒判失败。
-     * 校验只影响诊断与缓存标记，不影响已写入的草稿。 */
+     * 提交落在 microtask，同步 getText 读到的是写入前的旧状态——同步回读会恒判失败。 */
     var norm = function (s) { return String(s || "").replace(/\\([\\`*_{}\[\]()#+\-.!>])/g, "$1").replace(/\s+/g, " ").trim(); };
     var verify = function () {
+      /* 已销毁 / 已关闭：不再写任何状态（记录与缓存都已清零） */
+      if (stale() || !zuSuggestIsEnabled()) return;
+      /* 复验必须用「此刻」的桥与编辑器，不用采纳时捕获的旧句柄：宿主可能已重建编辑器，
+       * 旧句柄回读成功不代表写进了当前草稿。编辑器已断开或桥已缺席一律记 accept_failed，
+       * 绝不假装已采纳；桥对象被宿主换过但当前草稿确实有这段正文，仍按真实结果记 accepted。 */
+      var edNow = act.ed;
+      var apiNow = edNow && edNow.__zcodeLexicalInputE2E;
+      var gone = !edNow || (typeof edNow.isConnected === "boolean" && !edNow.isConnected) ||
+        !apiNow || typeof apiNow.getText !== "function";
       var back = "";
-      try { back = String(api.getText() || ""); } catch (e) { back = ""; }
-      var cached = zuSuggestCacheGet(key);
-      if (cached) { cached.accepted = true; zuSuggestCachePut(key, cached); }   /* 无论校验结果都标记已处理，不再复活 */
-      zuSuggestTurnRecordOf(key).done = true;   /* M1：采纳即终态（异步回调里记录可能换代，重取） */
-      zuSuggestSetDiag(norm(back) === norm(text) ? "suggestion_accepted" : "accept_failed");
+      if (!gone) { try { back = String(apiNow.getText() || ""); } catch (e) { back = ""; gone = true; } }
+      var ok = !gone && norm(back) === norm(text);
+      var rec = zuSuggestTurnRecordOf(key);
+      if (rec.state === "accepting") rec.state = ok ? "accepted" : "accept_failed";
+      if (ok) {
+        var cached = zuSuggestCacheGet(key);
+        if (cached) { cached.accepted = true; zuSuggestCachePut(key, cached); }
+      }
+      zuSuggestSetDiag(ok ? "suggestion_accepted" : "accept_failed");
     };
     if (typeof setTimeout === "function") { try { setTimeout(verify, 0); } catch (e) { verify(); } } else verify();
     return true;
@@ -458,6 +779,8 @@
     if (pane.timer) { try { clearTimeout(pane.timer); } catch (e) { } pane.timer = 0; }
     if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } pane.retryTimer = 0; }
     if (pane.recheckTimer) { try { clearTimeout(pane.recheckTimer); } catch (e) { } pane.recheckTimer = 0; }
+    if (pane.gestureTimer) { try { clearTimeout(pane.gestureTimer); } catch (e) { } pane.gestureTimer = 0; }
+    pane.gesture = null;
     pane.pendingKey = "";
     /* 本轮作废时同步清掉延后条目：否则旧轮会在下一轮开跑后经 flush 复活，为已被取代的轮次发真请求 */
     for (var di = zuSuggestDeferred.length - 1; di >= 0; di--) {
@@ -470,16 +793,112 @@
     else zuSuggestFlushDeferred();
   }
 
-  function zuSuggestDismiss(pane, markDismissed) {
+  /* ---------- 四类操作：HIDE / DISMISS / ACCEPT / INVALIDATE ---------- */
+  /* HIDE：只撤浮层，不动缓存、不动轮次终态、不动在途与延后。阻塞解除后由 restore 重新评估
+   * 展示资格，绝不因此重新调用模型。 */
+  function zuSuggestHide(pane, reason) {
+    if (!pane || !pane.active) return;
+    zuSuggestRemoveOverlay(pane);
+    if (reason) zuSuggestSetDiag(reason);
+  }
+
+  /* 按轮次键释放活动资源：在途请求、延后条目、各 pane 的定时器与挂起键、各 pane 的浮层。
+   * 同轮多个 pane 一起清——共享终态必须同步到每个分栏（UX 2.2 第十二节）。 */
+  function zuSuggestReleaseTurn(key, reason) {
+    if (!key) return;
+    if (zuSuggestInflight && zuSuggestInflight.key === key) zuSuggestCancelInflight(reason || "request_cancelled");
+    for (var di = zuSuggestDeferred.length - 1; di >= 0; di--) {
+      if (zuSuggestDeferred[di].key === key) zuSuggestDeferred.splice(di, 1);
+    }
+    if (!zuSuggestPanes) return;
+    zuSuggestPanes.forEach(function (pane) {
+      var mine = (pane.active && pane.active.key === key) || pane.pendingKey === key;
+      if (!mine) return;
+      if (pane.timer) { try { clearTimeout(pane.timer); } catch (e) { } pane.timer = 0; }
+      if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } pane.retryTimer = 0; }
+      if (pane.recheckTimer) { try { clearTimeout(pane.recheckTimer); } catch (e) { } pane.recheckTimer = 0; }
+      pane.pendingKey = "";
+      pane.doneKey = key;
+      zuSuggestRemoveOverlay(pane);
+    });
+  }
+
+  /* DISMISS：主动忽略本轮（Esc / 用户真实输入 / 粘贴 / 附件 / 拖入）。
+   * 轮次级终态 + 清本轮全部活动资源 + 同步撤同轮其它 pane；迟到回执遇终态直接丢弃。 */
+  function zuSuggestDismissTurn(key, reason) {
+    if (!key) return;
+    if (zuSuggestTurnSettled(key)) return;   /* 已采纳 / 已忽略 / 已失效：不得改写终态 */
+    zuSuggestMarkTurn(key, "dismissed");
+    var cached = zuSuggestCacheGet(key);
+    if (cached) { cached.dismissed = true; zuSuggestCachePut(key, cached); }
+    zuSuggestReleaseTurn(key, reason || "suggestion_dismissed");
+    zuSuggestSetDiag(reason || "suggestion_dismissed");
+  }
+
+  /* INVALIDATE：生命周期失效（新轮开始 / 被取代 / 换代 / 配置 / 授权 / 关闭 / 销毁）——
+   * 旧建议与活动资源一起清，迟到回执不得重新激活。 */
+  function zuSuggestInvalidateTurn(key, reason) {
+    if (!key) return;
+    if (!zuSuggestTurnSettled(key)) zuSuggestMarkTurn(key, "invalidated");   /* 已结算的终态不得被改写 */
+    if (zuSuggestCache && typeof zuSuggestCache.delete === "function") {
+      try { zuSuggestCache.delete(key); } catch (e) { }
+    }
+    zuSuggestReleaseTurn(key, reason || "configuration_changed");
+    if (reason) zuSuggestSetDiag(reason);
+  }
+
+  /* 会话切走：只清本 pane 浮层与在途，**不**标记为用户主动忽略（UX 2.2 第十二节）。
+   * 本轮若还没有终态则记 parked：切回后不得为历史轮补发模型请求，但仍可从缓存恢复显示。
+   * 只有 pane 根的 data-session-id（DOM 真值）也换了才算真的切走——store / 泵帧的瞬时错位
+   * 不得把本轮打成终态，否则一次滞后就让整轮再也发不出建议（12-11 真机实证 pickedSid 会滞后）。 */
+  function zuSuggestParkPane(pane, reason) {
     if (!pane) return;
     var key = pane.active ? pane.active.key : (pane.pendingKey || "");
-    if (markDismissed && key) {
-      var cached = zuSuggestCacheGet(key);
-      if (cached) { cached.dismissed = true; zuSuggestCachePut(key, cached); }
-      pane.doneKey = key;
-      zuSuggestTurnRecordOf(key).done = true;
+    var sidNow = zuSuggestSidOf(pane.inst);
+    var reallySwitched = !!sidNow && !zuSuggestPaneRootMatches(pane, sidNow);
+    if (key && reallySwitched) {
+      var rec = zuSuggestTurnRecordOf(key);
+      if (!rec.state) { rec.state = "parked"; rec.done = true; }
     }
-    zuSuggestAbortPane(pane, "suggestion_dismissed");
+    pane.identity = null;
+    pane.lastKey = "";
+    pane.attachSeen = undefined;
+    pane.gesture = null;
+    pane.compBaseline = null;
+    zuSuggestAbortPane(pane, reason || "session_changed");
+  }
+
+  /* pane 级失效：本轮（旧建议 + 活动资源）整体作废，迟到回执不得重新激活 */
+  function zuSuggestInvalidatePane(pane, reason) {
+    if (!pane) return;
+    var key = pane.active ? pane.active.key : (pane.pendingKey || "");
+    if (key) zuSuggestInvalidateTurn(key, reason);
+    pane.identity = null;
+    pane.lastKey = "";
+    pane.attachSeen = undefined;
+    pane.gesture = null;
+    pane.compBaseline = null;
+    zuSuggestAbortPane(pane, reason);
+  }
+
+  /* 新一轮开跑：旧建议与活动资源立刻作废（F06），但轮次记录保持原样——
+   * 仍是挂起态（尚无终态）时，同键在新的完成边沿后可以重新请求（重跑/回滚的同一轮仍能出建议）；
+   * 已有终态（ready / failed / no_suggestion / dismissed / accepted）则继续被 done 挡住，不重复付费请求。 */
+  function zuSuggestSupersedePane(pane, reason) {
+    if (!pane) return;
+    var key = pane.active ? pane.active.key : (pane.pendingKey || "");
+    if (key) {
+      if (zuSuggestCache && typeof zuSuggestCache.delete === "function") {
+        try { zuSuggestCache.delete(key); } catch (e) { }
+      }
+      zuSuggestReleaseTurn(key, reason || "turn_started");
+    }
+    pane.identity = null;
+    pane.lastKey = "";
+    pane.attachSeen = undefined;
+    pane.gesture = null;
+    pane.compBaseline = null;
+    zuSuggestAbortPane(pane, reason || "turn_started");
   }
 
   /* ---------- 生命周期适配 ---------- */
@@ -533,16 +952,15 @@
     /* seq 回退 = 投影被重置/回滚：只更新基线并作废在途，绝不与旧基线拼完成边沿 */
     if (prev && prev.seq != null && next.seq != null && next.seq < prev.seq) {
       pane.prev = next;
-      pane.identity = null;
-      zuSuggestAbortPane(pane, "configuration_changed");
+      zuSuggestInvalidatePane(pane, "configuration_changed");
       return;
     }
     pane.prev = next;
-    if (!snap || !sid || next.sessionId !== sid) { pane.identity = null; zuSuggestAbortPane(pane, "session_changed"); return; }
+    if (!snap || !sid || next.sessionId !== sid) { zuSuggestParkPane(pane, "session_changed"); return; }
     /* 会话身份变了（pane 内切会话）必须立刻作废：否则在途的旧会话回执会把建议渲染进新会话输入框 */
-    if (prev && prev.sessionId && next.sessionId && prev.sessionId !== next.sessionId) { pane.identity = null; zuSuggestAbortPane(pane, "session_changed"); return; }
-    if (prev && prev.logEpoch && next.logEpoch && prev.logEpoch !== next.logEpoch) { pane.identity = null; zuSuggestAbortPane(pane, "configuration_changed"); return; }
-    if (next.phase === "running" || next.phase === "prewarming") { zuSuggestAbortPane(pane, "turn_started"); return; }
+    if (prev && prev.sessionId && next.sessionId && prev.sessionId !== next.sessionId) { zuSuggestParkPane(pane, "session_changed"); return; }
+    if (prev && prev.logEpoch && next.logEpoch && prev.logEpoch !== next.logEpoch) { zuSuggestInvalidatePane(pane, "configuration_changed"); return; }
+    if (next.phase === "running" || next.phase === "prewarming") { zuSuggestSupersedePane(pane, "turn_started"); return; }
     /* 完成边沿判定与宿主 SessionPane 同款：live→live、同会话、同日志代际、running→completedSuccess。
      * 首次挂载（prev 为空）、重连、换代只更新基线，不冒充新完成。 */
     var completed = !!prev && prev.status === "live" && next.status === "live" &&
@@ -569,6 +987,7 @@
       productTurnId: target
     };
     var key = zuSuggestIdentityKey(identity);
+    if (zuSuggestTurnSettled(key)) return;   /* 本轮已忽略 / 已采纳 / 已失效：重复边沿不得复活 */
     var cached = zuSuggestCacheGet(key);
     if (cached) {
       /* 本轮已有终态（建议/无建议/失败/已忽略/已采纳）：不重复请求；建议仍有效则原地恢复显示 */
@@ -581,7 +1000,9 @@
     if (zuSuggestTurnRecordOf(key).done) return;   /* 本轮已终态（内容缓存可能被 LRU 淘汰）：不重发 */
     pane.pendingKey = key;
     pane.identity = identity;
+    pane.lastKey = key;
     pane.recheckAt = 0;
+    pane.attachSeen = zuSuggestAttachmentCount(pane);   /* 本轮起点基线：此后附件增加＝用户构建了草稿 */
     /* 宿主态阻塞（Goal/队列/主轮在途）与 scope 暂缺都留给 zuSuggestRun 重评：
      * 完成边沿那一帧可能仍残留上一拍的 activeWorks，判定为永久放弃会丢整轮建议。 */
     if (typeof setTimeout !== "function") { zuSuggestRun(pane, key, 1); return; }
@@ -605,6 +1026,7 @@
     if (!ed) { zuSuggestSetDiag("editor_not_ready"); return; }
     if (zuSuggestComposingOf(pane)) { zuSuggestSetDiag("ime_composing"); return; }
     if (!zuSuggestIsEmpty(ed)) { zuSuggestSetDiag("draft_not_empty"); return; }
+    if (zuSuggestHasNonTextDraft(pane)) { zuSuggestSetDiag("draft_not_empty"); return; }   /* 附件/引用在位：发出去也渲染不了，不白付费 */
     if (zuSuggestBlockingOpen(pane)) { zuSuggestSetDiag("interaction_blocked"); return; }
     if (typeof zuDocHidden === "function" && zuDocHidden()) { zuSuggestSetDiag("projection_not_ready"); return; }
     var identity = pane.identity;
@@ -668,22 +1090,29 @@
   /* 宿主重渲染（composer/输入框重建）会把幽灵层一起摘掉：结果仍在缓存里且本轮未开始新任务时，
    * 原地恢复显示——不重新调用模型，也不新建节点之外的东西。 */
   function zuSuggestRestore(pane) {
-    if (!pane || !pane.identity) return;
+    if (!pane) return;
     var nowT = Date.now();
     if (pane.restoreAt && nowT - pane.restoreAt < 500) return;
     pane.restoreAt = nowT;
+    /* 手势尚未首次核验前不恢复：组合提交延帧 / 粘贴落字期间把幽灵文本放出来会压在正文上（UX 2.2 D07） */
+    if (pane.gesture && !pane.gesture.checked) return;
     if (pane.active) {
       var ov = pane.active.ov;
       if (!(ov && typeof ov.isConnected === "boolean" && !ov.isConnected)) return;   /* 浮层仍在位：无需恢复 */
       zuSuggestRemoveOverlay(pane);                                                  /* 被宿主重渲染摘掉：清状态后恢复 */
     }
     if (pane.prev && (pane.prev.phase === "running" || pane.prev.phase === "prewarming")) return;
-    /* 身份必须仍属于当前会话与日志代际：换会话/换代后绝不把旧会话的建议渲染进新输入框 */
-    if (pane.identity.sessionId !== zuSuggestSidOf(pane.inst)) return;
-    if (pane.prev && pane.prev.logEpoch && pane.identity.logEpoch !== pane.prev.logEpoch) return;
+    var sid = zuSuggestSidOf(pane.inst);
+    /* 身份必须仍属于当前会话与日志代际：换会话/换代后绝不把旧会话的建议渲染进新输入框。
+     * pane.identity 被清空（会话切走再切回）时按快照重建——只读缓存，绝不补发模型请求。 */
+    var identity = pane.identity;
+    if (!identity || identity.sessionId !== sid) identity = zuSuggestIdentityFromSnap(pane);
+    if (!identity || identity.sessionId !== sid) return;
+    if (pane.prev && pane.prev.logEpoch && identity.logEpoch && identity.logEpoch !== pane.prev.logEpoch) return;
     /* 目标轮必须仍是窗口最新一轮：它若已被更新/中断的轮次取代，旧建议不得恢复显示 */
-    if (pane.lastSnap && zuSuggestTargetTurnKey(pane.lastSnap) !== pane.identity.productTurnId) return;
-    var key = zuSuggestIdentityKey(pane.identity);
+    if (pane.lastSnap && zuSuggestTargetTurnKey(pane.lastSnap) !== identity.productTurnId) return;
+    var key = zuSuggestIdentityKey(identity);
+    if (zuSuggestTurnSettled(key)) return;   /* 已忽略 / 已采纳 / 已失效：任何恢复路径都不得复活 */
     var cached = zuSuggestCacheGet(key);
     if (!cached || cached.state !== "ready" || !cached.suggestion || cached.dismissed || cached.accepted) return;
     zuSuggestTryRender(pane, key, cached.suggestion, ZU_SUGGEST_TTL_MS - (Date.now() - cached.createdAt));
@@ -811,6 +1240,12 @@
     if (zuSuggestInflight === entry) zuSuggestInflight = null;
     var elapsed = Date.now() - entry.startedAt;
     var pane = entry.pane;
+    /* 迟到回执：本轮已被忽略 / 采纳 / 失效 → 直接丢弃，不写缓存、不渲染（UX 2.2 B09） */
+    if (zuSuggestTurnSettled(entry.key)) {
+      zuSuggestSetDiag("request_cancelled", elapsed);
+      zuSuggestFlushDeferred();
+      return;
+    }
     if (!res || res.ok !== true) {
       var kind = (res && typeof res.kind === "string" && res.kind) || "network";
       var rec2 = pane ? zuSuggestTurnRecordOf(entry.key) : null;
@@ -829,7 +1264,7 @@
       }
       var code = zuSuggestReasonOf(kind);
       zuSuggestCachePut(entry.key, { state: "failed", suggestion: "", createdAt: Date.now(), dismissed: false, accepted: false, reason: code, identity: entry.identity });
-      if (entry.rec) entry.rec.done = true;
+      zuSuggestMarkTurn(entry.key, "failed");
       if (pane) pane.doneKey = entry.key;
       zuSuggestSetDiag(code, elapsed);
       zuSuggestFlushDeferred();
@@ -838,14 +1273,14 @@
     var suggestion = res.kind === "no_suggestion" ? "" : (typeof res.suggestion === "string" ? res.suggestion.trim() : "");
     if (!suggestion) {
       zuSuggestCachePut(entry.key, { state: "no_suggestion", suggestion: "", createdAt: Date.now(), dismissed: false, accepted: false, reason: "no_suggestion", identity: entry.identity });
-      if (entry.rec) entry.rec.done = true;
+      zuSuggestMarkTurn(entry.key, "no_suggestion");
       if (pane) pane.doneKey = entry.key;
       zuSuggestSetDiag("no_suggestion", elapsed);
       zuSuggestFlushDeferred();
       return;
     }
-    zuSuggestCachePut(entry.key, { state: "ready", suggestion: suggestion, createdAt: Date.now(), dismissed: false, accepted: false, reason: "suggestion_generated", identity: entry.identity });
-    if (entry.rec) entry.rec.done = true;   /* M1：ready 也是终态——LRU 淘汰内容后同键不得重发付费请求 */
+    zuSuggestCachePut(entry.key, { state: "ready", suggestion: suggestion, createdAt: Date.now(), dismissed: false, accepted: false, reason: "suggestion_generated", identity: entry.identity, contextRevision: zuSuggestContextRevision() });
+    zuSuggestMarkTurn(entry.key, "ready");   /* M1：ready 也是终态——LRU 淘汰内容后同键不得重发付费请求 */
     if (pane) pane.doneKey = entry.key;
     var stillMine = !!pane && !!pane.identity && zuSuggestIdentityKey(pane.identity) === entry.key &&
       pane.identity.sessionId === zuSuggestSidOf(pane.inst);
@@ -926,6 +1361,9 @@
     if (pane.timer) { try { clearTimeout(pane.timer); } catch (e) { } pane.timer = 0; }
     if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } pane.retryTimer = 0; }
     if (pane.recheckTimer) { try { clearTimeout(pane.recheckTimer); } catch (e) { } pane.recheckTimer = 0; }
+    if (pane.gestureTimer) { try { clearTimeout(pane.gestureTimer); } catch (e) { } pane.gestureTimer = 0; }
+    pane.gesture = null;
+    pane.compBaseline = null;
     if (zuSuggestInflight && zuSuggestInflight.pane === pane) zuSuggestCancelInflight("request_cancelled");
     zuSuggestUnbindStore(pane);
     zuSuggestRemoveOverlay(pane);
@@ -940,7 +1378,7 @@
     if (!pane) return;
     var composer = zuSuggestComposerOf(inst);
     var busy = !!pane.active || !!pane.timer || !!pane.retryTimer || !!pane.recheckTimer ||
-      (zuSuggestInflight && zuSuggestInflight.pane === pane);
+      !!pane.gesture || (zuSuggestInflight && zuSuggestInflight.pane === pane);
     if (!composer && !busy) {
       zuSuggestUnbindStore(pane);
       zuSuggestPanes.delete(pane.id);
@@ -950,10 +1388,31 @@
     /* 宿主程序化写草稿（历史回填、@ 插入、编辑重发预填）不发 input 事件：
      * 每 500ms 复核一次浮层是否仍压在非空草稿上，避免幽灵文本盖住正文。 */
     var now = Date.now();
-    if (pane.active && (!pane.verifyAt || now - pane.verifyAt > 500)) {
+    /* 手势裁决（键入 / 粘贴 / 拖入 / 组合提交）：草稿确实变了才算用户输入 → 本轮 DISMISS。
+     * 首次核验只由 150ms 定时器做：更早的心跳既不裁决也不恢复（zuSuggestRestore 的手势门），
+     * 「组合刚结束、正文延帧未落地」时浮层不会闪一下；窗口内 composer 短暂缺席时手势不丢（见 busy）。 */
+    if (pane.gesture && now - pane.gesture.at >= ZU_SUGGEST_GESTURE_CHECK_MS) zuSuggestResolveGesture(pane);
+    if (!pane.verifyAt || now - pane.verifyAt > 500) {
       pane.verifyAt = now;
-      if (zuSuggestComposingOf(pane) || !zuSuggestIsEmpty(pane.active.ed)) zuSuggestRemoveOverlay(pane);
-      else if (!zuSuggestPaneRootMatches(pane, pane.active.sid)) zuSuggestRemoveOverlay(pane);   /* pane 根的 data-session-id 才是 DOM 真值 */
+      if (pane.active) {
+        if (zuSuggestComposingOf(pane)) zuSuggestHide(pane, "ime_composing");
+        else if (zuSuggestDraftDirty(pane)) zuSuggestHide(pane, "draft_not_empty");
+        else if (!zuSuggestPaneRootMatches(pane, pane.active.sid)) zuSuggestHide(pane, "session_changed");   /* pane 根的 data-session-id 才是 DOM 真值 */
+        else if (zuSuggestBlockingOpen(pane)) zuSuggestHide(pane, "interaction_blocked");   /* 宿主菜单/模态暂时占用：HIDE，解除后由 restore 恢复 */
+      }
+    }
+    /* 附件 / 引用数量增加＝用户真实构建了草稿 → 本轮 DISMISS（只打开选择器、取消选择不算）。
+     * 读的是 composer 根内的有界查询，与浮层复核同频（500ms），不新增高频轮询。 */
+    if (!pane.attachAt || now - pane.attachAt > 500) {
+      pane.attachAt = now;
+      var att = zuSuggestAttachmentCount(pane);
+      if (att >= 0) {
+        if (typeof pane.attachSeen !== "number" || pane.attachSeen < 0 || att < pane.attachSeen) pane.attachSeen = att;
+        else if (att > pane.attachSeen) {
+          pane.attachSeen = att;
+          zuSuggestDismissPaneKeys(pane, "suggestion_dismissed");
+        }
+      }
     }
     zuSuggestRestore(pane);
     zuSuggestRecheck(pane);
@@ -971,6 +1430,24 @@
     return found;
   }
 
+  /* 右方向键采纳的安全条件（UX 2.2 第八节）：草稿为空（没有可移动的原生导航对象）、
+   * 无文本选区（选区调整必须让位宿主）、光标确实在本输入框内、无附件。证明不了就退回原生行为。 */
+  function zuSuggestArrowSafe(pane) {
+    var act = pane && pane.active;
+    if (!act || !act.ed) return false;
+    if (!zuSuggestIsStrictlyEmpty(act.ed)) return false;   /* 空白草稿里也有可移动的原生导航对象 */
+    if (zuSuggestHasNonTextDraft(pane)) return false;
+    try {
+      var sel = (typeof window === "object" && window && typeof window.getSelection === "function") ? window.getSelection() : null;
+      if (sel) {
+        if (sel.isCollapsed === false) return false;   /* 有选区：方向键是选区调整 */
+        var node = sel.anchorNode;
+        if (node && !(node === act.ed || (act.ed.contains && act.ed.contains(node)))) return false;
+      }
+    } catch (e) { return false; }
+    return true;
+  }
+
   function zuSuggestBindEvents() {
     if (zuSuggestListeners.length || typeof document === "undefined") return;
     var add = function (target, type, fn, cap) {
@@ -978,60 +1455,144 @@
       target.addEventListener(type, fn, !!cap);
       zuSuggestListeners.push([target, type, fn, !!cap]);
     };
+    /* 真实草稿变化后的统一裁决在模块级 zuSuggestSettleDraft：草稿非空或出现附件 → 本轮 DISMISS；
+     * 仍为空 → 交给重评。程序化写草稿不发 beforeinput / paste / drop，不会被误判成用户主动输入。 */
     var onKeyDown = function (ev) {
       if (stale() || !zuSuggestIsEnabled()) return;
       var pane = zuSuggestPaneForTarget(ev && ev.target);
       if (!pane) return;
-      if (zuSuggestBlockingOpen(pane)) { zuSuggestRemoveOverlay(pane); return; }
       var plain = !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+      /* 组合中：Tab / Esc / 方向键全部让位输入法候选（UX 2.2 第十节） */
+      if (ev.isComposing === true || zuSuggestComposingOf(pane)) return;
+      if (zuSuggestBlockingOpen(pane)) { zuSuggestHide(pane, "interaction_blocked"); return; }
       if (ev.key === "Enter" && plain) {
-        /* 发送键：宿主发送后没有 input 事件可触发清理，此刻就让位（不拦不吞） */
-        zuSuggestRemoveOverlay(pane);
+        /* 发送键：宿主发送后没有 input 事件可触发清理，此刻就让位（不拦不吞，也不自动采纳） */
+        zuSuggestHide(pane, "");
         return;
       }
-      if (ev.key === "Tab" && plain) {
-        /* 只在确实可写入时才拦截；桥缺席/草稿非空/已失效/宿主已处理/IME 组合中一律让位宿主 */
-        if (ev.defaultPrevented || ev.isComposing === true) return;
-        if (!zuSuggestCanAccept(pane)) return;
+      if ((ev.key === "Tab" || (ZU_SUGGEST_ARROW_ACCEPT && ev.key === "ArrowRight")) && plain) {
+        if (ev.defaultPrevented) return;   /* 宿主已处理：让位 */
+        /* 焦点必须就在输入框本身：落在输入框里的可聚焦节点（引用卡等装饰节点）上时，
+         * 此刻的 Tab / 方向键是焦点导航与控件操作，既不采纳也不吞键。 */
+        if (!pane.active || ev.target !== pane.active.ed) return;
+        if (ev.key === "ArrowRight" && !zuSuggestArrowSafe(pane)) return;
+        /* 先写入、成功才吞键：写不进去（桥缺席 / 草稿非空 / 抛错）时宿主原生行为保持不变 */
+        if (!zuSuggestAccept(pane)) return;
         ev.preventDefault();
         ev.stopPropagation();
         if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
-        zuSuggestAccept(pane);
         return;
       }
       if (ev.key === "Escape") {
-        /* 宿主把 Escape 当「停止运行 / 取消审批」：只有确认宿主处于完成空闲态才吞键，
-         * 运行中、审批中、菜单操作中、相位未知（未订阅到投影）一律让位宿主。 */
+        /* 只撤自己的浮层，**绝不吞键**：宿主把 Escape 当「停止运行 / 取消审批 / 关菜单 / 取消组合」，
+         * 我们一旦 preventDefault 就会让宿主的「停止生成」失效（宿主 onKeyDown 带 defaultPrevented 守卫）。
+         * 不吞键 = 宿主原生语义一律不受影响（UX 2.2 第九节）；本轮建议照常进入已忽略态。 */
+        if (ev.defaultPrevented) return;
         if (!pane.prev || pane.prev.phase !== "completedSuccess") return;
         if (zuSuggestBlockingOpen(pane)) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        zuSuggestDismiss(pane, true);
+        var key = pane.active ? pane.active.key : "";
+        if (!key) return;
+        zuSuggestDismissTurn(key, "suggestion_dismissed");
+        return;
+      }
+      /* 撤销 / 重做由宿主 Lexical 命令处理（不发 beforeinput）：记手势，草稿真变了才忽略 */
+      if ((ev.key === "z" || ev.key === "y") && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+        zuSuggestHide(pane, "");
+        zuSuggestMarkGesture(pane, "history");
       }
     };
-    var onInput = function (ev, all) {
+    /* beforeinput：用户即将改草稿——立刻 HIDE（绝不 preventDefault），并记手势基线；
+     * 是否永久忽略由「手势前后草稿是否真的变了」裁决（12-11 真机：本宿主键入只发 beforeinput）。 */
+    var onBeforeInput = function (ev) {
+      if (stale() || !zuSuggestIsEnabled()) return;
+      var pane = zuSuggestPaneForEditor(ev && ev.target);
+      if (!pane) return;
+      var it = (ev && typeof ev.inputType === "string") ? ev.inputType : "";
+      if ((ev && ev.isComposing === true) || zuSuggestComposingOf(pane) || /Composition/.test(it)) {
+        zuSuggestHide(pane, "");   /* 组合相关：只隐藏，裁决交给 compositionend 的手势 */
+        return;
+      }
+      /* 空草稿上的删除不改变任何内容：既不隐藏也不记手势（避免幽灵文本闪一下） */
+      if (/^delete/.test(it) && zuSuggestIsStrictlyEmpty(zuSuggestEditorOfPane(pane))) return;
+      zuSuggestHide(pane, "");
+      zuSuggestMarkGesture(pane, it || "beforeinput");
+    };
+    var onInput = function (ev) {
       if (stale() || !zuSuggestIsEnabled() || !zuSuggestPanes) return;
-      /* 只处理事件目标所属的 pane：别的分栏/设置页输入框的按键不该触发本 pane 的重评与采集。
-       * 组合结束后（all=true）没有可靠目标，才对所有 pane 走一遍（重评本身有 400ms 节流）。 */
-      var target = ev && ev.target;
-      zuSuggestPanes.forEach(function (pane) {
-        var ed = pane.active ? pane.active.ed : zuSuggestEditorOf(zuSuggestComposerOf(pane.inst));
-        var mine = !!all || (!!target && !!ed && (target === ed || (ed.contains && ed.contains(target))));
-        if (!mine) return;
-        if (pane.active && (zuSuggestComposingOf(pane) || !zuSuggestIsEmpty(pane.active.ed))) zuSuggestRemoveOverlay(pane);
-        zuSuggestRecheck(pane);   // 草稿清空后重评本轮资格（不重复请求：已有终态/在途时直接返回）
-      });
+      var pane = zuSuggestPaneForEditor(ev && ev.target);
+      if (!pane) return;   /* 别的分栏 / 设置页 / composer 内其它输入框的输入不该影响本 pane */
+      if (zuSuggestComposingOf(pane)) { zuSuggestHide(pane, "ime_composing"); return; }   /* 组合中只隐藏 */
+      /* 会发 input 的宿主：直接按真实草稿裁决（手势基线到此为止） */
+      pane.gesture = null;
+      if (zuSuggestSettleDraft(pane, "suggestion_dismissed")) return;
+      zuSuggestRecheck(pane);   /* 草稿仍为空：重评本轮资格（已有终态 / 在途时直接返回，不重复请求） */
+    };
+    /* 粘贴 / 拖入 / 剪切：12-11 真机实证宿主 Lexical 拦截后只发 paste（不发 beforeinput 也不发 input），
+     * 所以这里必须自己记手势基线；被宿主取消或未落字的手势不会导致忽略。 */
+    var onPasteOrDrop = function (ev) {
+      if (stale() || !zuSuggestIsEnabled()) return;
+      var pane = zuSuggestPaneForNode(ev && ev.target);
+      if (!pane) return;
+      zuSuggestHide(pane, "");
+      zuSuggestMarkGesture(pane, (ev && ev.type) || "paste");
     };
     var onCompStart = function (ev) {
+      var target = (ev && ev.target) || null;
+      var owner = zuSuggestPaneForEditor(target);
+      /* 先裁决这个 pane 上还没做过首次核验的手势（150ms 内）：用户刚键入（宿主不发 input）就接着开组合时，
+       * 那次键入不能被下面的组合基线吞掉——否则取消组合后正文与基线相同，真实输入就漏判成未忽略。
+       * 已核验过且无变化的手势不在此列：它之后的草稿变化多半是宿主程序化写入，不能算到那次输入头上。 */
+      if (owner && owner.gesture && !owner.gesture.checked) {
+        zuSuggestComposing = false;   /* 裁决不看组合态：此刻要判的是组合开始之前那次输入 */
+        zuSuggestResolveGesture(owner);
+      }
       zuSuggestComposing = true;
-      zuSuggestComposingTarget = (ev && ev.target) || null;
-      zuSuggestComposingAt = Date.now();
-      if (zuSuggestPanes) zuSuggestPanes.forEach(function (pane) { if (zuSuggestComposingOf(pane)) zuSuggestRemoveOverlay(pane); });
+      zuSuggestComposingTarget = target;
+      if (owner) {
+        /* 组合开始前的草稿＝裁决基线（提交后正文与它不同；取消后与它相同）。
+         * 预裁决若被宿主桥自报的组合态拦下（组合顶替组合、没有上一个 compositionend），
+         * 手势仍未核验：沿用它的基线，让那次输入在这次组合结束时仍能被判出来。 */
+        var pending = owner.gesture && !owner.gesture.checked ? owner.gesture : null;
+        owner.compBaseline = pending && typeof pending.draft === "string" ? pending.draft
+          : zuSuggestDraftTextOf(zuSuggestEditorOfPane(owner));
+        owner.gesture = null;   /* 组合期间的 beforeinput 不得另立基线 */
+        /* 此刻宿主桥可能还没进入组合态（我们的捕获监听早于 Lexical 自己的处理器），
+         * 所以这里按事件本身隐藏，不看 zuSuggestComposingOf。 */
+        zuSuggestHide(owner, "ime_composing");
+      }
     };
-    var onCompEnd = function () { zuSuggestComposing = false; zuSuggestComposingTarget = null; onInput(null, true); };
+    var onCompUpdate = function (ev) {
+      /* 组合仍在进行：只跟随目标节点（输入法可能换目标），不设任何超时——组合多久都不算结束 */
+      if (!zuSuggestComposing) return;
+      if (ev && ev.target) zuSuggestComposingTarget = ev.target;
+    };
+    var onCompEnd = function (ev) {
+      var target = (ev && ev.target) || zuSuggestComposingTarget;
+      zuSuggestComposing = false;
+      zuSuggestComposingTarget = null;
+      var pane = zuSuggestPaneForEditor(target);
+      if (!pane) return;
+      var base = typeof pane.compBaseline === "string" ? pane.compBaseline : null;
+      pane.compBaseline = null;
+      /* 正文已随 compositionend 落地（Chromium 分支）：与组合开始前的草稿不同即为本轮提交，立即忽略；
+       * 取消组合时草稿与基线一致，不忽略。 */
+      if (base !== null && zuSuggestDraftTextOf(zuSuggestEditorOfPane(pane)) !== base) {
+        pane.gesture = null;
+        zuSuggestDismissPaneKeys(pane, "suggestion_dismissed");
+        return;
+      }
+      /* 宿主在 compositionend 之后还会延一帧才发布正文（WebKit 分支，且不发 input）：
+       * 记手势（基线＝组合开始前），由 150ms 定时器与 tick 裁决；裁决落定前 restore 不恢复（不闪烁）。 */
+      if (!zuSuggestMarkGesture(pane, "composition", base === null ? undefined : base)) return;
+    };
     add(document, "keydown", onKeyDown, true);
+    add(document, "beforeinput", onBeforeInput, true);
     add(document, "input", onInput, true);
+    add(document, "paste", onPasteOrDrop, true);
+    add(document, "drop", onPasteOrDrop, true);
+    add(document, "cut", onPasteOrDrop, true);
     add(document, "compositionstart", onCompStart, true);
+    add(document, "compositionupdate", onCompUpdate, true);
     add(document, "compositionend", onCompEnd, true);
   }
 
@@ -1061,12 +1622,17 @@
         if (pane.timer) { try { clearTimeout(pane.timer); } catch (e) { } pane.timer = 0; }
         if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } pane.retryTimer = 0; }
         if (pane.recheckTimer) { try { clearTimeout(pane.recheckTimer); } catch (e) { } pane.recheckTimer = 0; }
+        if (pane.gestureTimer) { try { clearTimeout(pane.gestureTimer); } catch (e) { } pane.gestureTimer = 0; }
+        pane.gesture = null;
+        pane.compBaseline = null;
         zuSuggestUnbindStore(pane);
         zuSuggestRemoveOverlay(pane);
       });
       zuSuggestPanes.clear();
     }
     if (zuSuggestCache) zuSuggestCache.clear();
+    if (zuSuggestTurnRecords) zuSuggestTurnRecords.clear();   /* 关闭功能＝全部相关资源清零（UX 2.2 第六节） */
+    zuSuggestConfigSig = "";   /* 关闭后再开：下次配置到达按「首次建立基线」处理，不误判成换代 */
     zuSuggestUnbindEvents();
     zuSuggestRemoveStyle();
     zuSuggestComposing = false;
@@ -1095,14 +1661,26 @@
     zuSuggestCancelInflight("configuration_changed");
     zuSuggestDeferred = [];
     if (zuSuggestCache) zuSuggestCache.clear();
-    if (zuSuggestTurnRecords) zuSuggestTurnRecords.clear();
+    if (zuSuggestTurnRecords) {
+      /* 只清未决状态：用户已决定的终态（已忽略 / 采纳中 / 已采纳 / 采纳失败 / 已失效）不得被配置换代
+       * 复活——否则同一条已忽略的建议会在换代后重新付费请求并重新显示。未决状态（ready / failed /
+       * no_suggestion / parked / 空）随缓存一起作废，换代后允许按新上下文重新请求。 */
+      var keep = { dismissed: 1, accepting: 1, accepted: 1, accept_failed: 1, invalidated: 1 };
+      var dropKeys = [];
+      zuSuggestTurnRecords.forEach(function (rec, k) { if (!rec || !keep[rec.state]) dropKeys.push(k); });
+      for (var di = 0; di < dropKeys.length; di++) zuSuggestTurnRecords.delete(dropKeys[di]);
+    }
     if (zuSuggestPanes) zuSuggestPanes.forEach(function (pane) {
       pane.pendingKey = "";
       pane.identity = null;
+      pane.lastKey = "";
+      pane.gesture = null;
+      pane.compBaseline = null;
       pane.prev = null;   /* 配置代际切换：旧基线不参与后续完成边沿判定 */
       if (pane.timer) { try { clearTimeout(pane.timer); } catch (e) { } pane.timer = 0; }
       if (pane.retryTimer) { try { clearTimeout(pane.retryTimer); } catch (e) { } pane.retryTimer = 0; }
       if (pane.recheckTimer) { try { clearTimeout(pane.recheckTimer); } catch (e) { } pane.recheckTimer = 0; }
+      if (pane.gestureTimer) { try { clearTimeout(pane.gestureTimer); } catch (e) { } pane.gestureTimer = 0; }
       zuSuggestRemoveOverlay(pane);
     });
     zuSuggestSetDiag("configuration_changed");
