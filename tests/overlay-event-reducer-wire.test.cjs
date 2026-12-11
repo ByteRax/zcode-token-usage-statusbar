@@ -13,6 +13,7 @@ require('../src/overlay/05-event-reducer-wire.js');
 // UMD 走 module.exports，wire 按页面形态读 globalThis，此处显式镜像。
 globalThis.ZUsageTurnStats = TURN_STATS;
 const Wire = globalThis.ZUsageEventReducerWire;
+const ORIG_WIRE_LIVE_RATE_FOR = Wire.liveRateFor;   // 收尾用例的快照：用例里对全局入口的覆盖必须全部还原
 
 function makeStore(frames) {
   const subs = new Set();
@@ -372,4 +373,11 @@ test('没喂帧时速率是 null：消费端据此回退 legacy，不会把 0 �
   assert.equal(record.liveRateFor('t'), null);
   assert.equal(Wire.liveRateFor('t'), null);
   Wire.detachAll();
+});
+
+/* 收尾（本文件按定义顺序跑，这条在最后）：E11b 曾把全局入口覆盖成桩后不还原，后面所有用例对全局入口的断言
+ * 都跑在桩上而无人察觉。这里钉住「跑完之后全局入口还是模块加载时的那个函数」——还原行被删掉即红。 */
+test('收尾：全局入口 liveRateFor 已还原为模块加载时的函数', () => {
+  assert.equal(globalThis.ZUsageEventReducerWire.liveRateFor, ORIG_WIRE_LIVE_RATE_FOR,
+    '有用例覆盖了全局入口却没有还原（此前的用例都跑在桩上）');
 });
