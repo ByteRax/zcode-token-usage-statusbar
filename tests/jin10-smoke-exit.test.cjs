@@ -19,6 +19,9 @@ globalThis.fetch = async (url, init) => {
   if (mode === 'netfail') throw new Error('stub: network down ' + init.headers.Authorization);
   const { id, method } = JSON.parse(init.body);
   if (mode === 'unauth') return new Response('unauthorized for ' + init.headers.Authorization, { status: 401 });
+  /* 401 配一个能解析成 JSON、但没有 JSON-RPC error 字段的响应体：只有「状态不是 2xx」这一条能判它没过 */
+  if (mode === 'unauth-json') return new Response(JSON.stringify({ code: 401, msg: 'stub: unauthorized ' + init.headers.Authorization, success: false }),
+    { status: 401, headers: { 'content-type': 'application/json' } });
   if (mode === 'nonjson') return new Response('<html>gateway maintenance</html>', { status: 200, headers: { 'content-type': 'text/html' } });
   const result = method === 'initialize' ? { protocolVersion: '2025-06-18' }
     : method === 'tools/list' ? { tools: [{ name: 'get_quote' }] }
@@ -56,7 +59,7 @@ test('jin10 smoke: a passing run exits 0 and records ok:true', (t) => {
   assert.ok(!/冒烟未通过/.test(r.stderr), '通过时不报失败');
 });
 
-for (const [stub, why] of [['unauth', 'HTTP 401'], ['netfail', '网络失败'], ['nonjson', '回包不是 JSON'], ['rpcerror', 'JSON-RPC 报错']]) {
+for (const [stub, why] of [['unauth', 'HTTP 401'], ['unauth-json', 'HTTP 401 + JSON 体（无 JSON-RPC error）'], ['netfail', '网络失败'], ['nonjson', '回包不是 JSON'], ['rpcerror', 'JSON-RPC 报错']]) {
   test(`jin10 smoke: ${why} exits 1 and still writes the evidence`, (t) => {
     const r = run(t, { stub });
     assert.equal(r.status, 1, '失败冒烟不得与成功同码\n' + r.stdout + r.stderr);
