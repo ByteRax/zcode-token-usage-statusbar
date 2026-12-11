@@ -2,7 +2,8 @@
  * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
  * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
  * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v754 起缺省开——时读 liveRateFor）。
- * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker。
+ * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker；release 放掉单个
+ * 句柄的 wire（实例桥每次重绑拿到的都是新的租约句柄，桥解除句柄时须随之放掉——WDA-192）。
  * legacy 链路（tracker 直读）逐字节不变——wire 是旁路 tap，不改变 tracker 输入输出。 */
 (function () {
   var reducerApi = null;   // 延迟解析：本分片先于 05-event-reducer-core 加载时也无碍
@@ -142,6 +143,16 @@
       },
       stats: function () {
         return allWires.map(function (w) { return w.reducer.stats(); });
+      },
+      /* v763：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：放掉绑在这个句柄上的 wire（订阅、旁路
+       * tracker、归约器）。桥每次重绑拿到的都是新的租约句柄，ensure 的按对象判重挡不住「同一会话、
+       * 新句柄」——不在这里放，每次重绑就多一条再也收不到通知的 wire（每日巡检 WDA-192）。
+       * 返回是否确有释放；没绑过或已释放返回 false。 */
+      release: function (store) {
+        for (var i = allWires.length - 1; i >= 0; i--) {
+          if (allWires[i].store === store) { allWires[i].detach(); return true; }
+        }
+        return false;
       },
       detachAll: function () {
         for (var i = allWires.length - 1; i >= 0; i--) {

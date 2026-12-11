@@ -352,6 +352,35 @@ test('无消费者零订阅：bind 只登记——零订阅、零定时器、派
   assert.deepEqual(plain(Wire.stats()), { bound: 0, mounted: 0, refs: 0 });
 });
 
+/* WDA-192：实例桥每次重绑拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新包装），
+ * bind 的按对象登记在「同一会话、新句柄」面前每次都多一条，bound 计数只增不减（冷启动后宿主的活动任务
+ * 来回变，95 秒内重绑 25 次）。桥解除旧句柄时经 unbind 撤回登记。 */
+test('unbind：实例桥解除租约句柄时撤回登记，bound 计数随之回落；重复或未登记返回 false，消费者仍持有的挂载不受影响', () => {
+  const { Wire } = makeCtx(true);
+  const a = makeStore([frame(1, [header(), text('abcd')])]);
+  const b = makeStore([frame(1, [header(), text('abcd')])]);
+  assert.equal(Wire.bind(a), true);
+  assert.equal(Wire.bind(b), true);
+  assert.deepEqual(plain(Wire.stats()), { bound: 2, mounted: 0, refs: 0 });
+  assert.equal(Wire.unbind(a), true, '确有撤回');
+  assert.deepEqual(plain(Wire.stats()), { bound: 1, mounted: 0, refs: 0 }, '重绑换新句柄：旧句柄的登记不残留');
+  assert.equal(Wire.unbind(a), false, '重复撤回：没有可撤的');
+  assert.equal(Wire.stats().bound, 1, '计数不因重复撤回变负');
+  assert.equal(Wire.unbind({}), false, '从未登记的句柄');
+  assert.equal(Wire.bind(a), true, '撤回后同一句柄可以重新登记');
+  assert.equal(Wire.stats().bound, 2);
+  const projection = Wire.acquire(a);   // 消费者仍持有这个句柄
+  assert.ok(projection);
+  assert.equal(Wire.unbind(a), true, '撤回登记');
+  assert.deepEqual(plain(Wire.stats()), { bound: 1, mounted: 1, refs: 1 }, '消费者的引用计数与挂载不动');
+  assert.equal(Wire.projectionFor(a), projection, '挂载不受影响');
+  assert.equal(a.subs.size, 1, '订阅保留到消费者 release');
+  Wire.release(a);
+  assert.deepEqual(plain(Wire.stats()), { bound: 1, mounted: 0, refs: 0 });
+  assert.equal(Wire.unbind(null), false, 'null 不是登记过的句柄');
+  Wire.detachAll();
+});
+
 test('acquire/release 引用计数：0→1 裸订阅挂载、归 0 退订并 dispose；未 bind 的 store 先补登记', () => {
   const { Wire } = makeCtx(true);
   const store = makeStore([frame(1, [header(), text('abcd')]), frame(2, [header(), text('abcdef')])]);

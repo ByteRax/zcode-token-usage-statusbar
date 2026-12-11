@@ -375,6 +375,71 @@ test('没喂帧时速率是 null：消费端据此回退 legacy，不会把 0 �
   Wire.detachAll();
 });
 
+/* WDA-192：实例桥每次重绑拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新的冻结包装），
+ * ensure 的按对象判重挡不住「同一会话、新句柄」。桥解除旧句柄时（08 分片 bridgeDetach）经 release 放掉
+ * 绑在它上面的 wire——不放，每次重绑就多一条再也收不到通知的 wire（订阅、旁路 tracker、归约器都留着）。 */
+test('release：桥解除某个租约句柄时，绑在它上面的 wire 一并释放；没绑过或已释放返回 false', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const a = makeCountingStore(() => ({ snapshot: frame(1, [header(), text('abcd')]) }));
+  const b = makeCountingStore(() => ({ snapshot: frame(1, [header(), text('abcd')]) }));
+  assert.ok(Wire.ensure(a) != null && Wire.ensure(b) != null, '前提：两条都挂上');
+  assert.equal(Wire.stats().length, 2);
+  assert.equal(Wire.release(a), true, '确有释放');
+  assert.equal(Wire.stats().length, 1, '只剩另一条');
+  assert.equal(a.subs.size, 0, '旧句柄上的订阅已撤');
+  assert.equal(b.subs.size, 1, '别的句柄不受影响');
+  assert.equal(Wire.release(a), false, '重复释放：没有可释放的');
+  assert.equal(Wire.release({}), false, '没绑过的句柄');
+  assert.equal(Wire.stats().length, 1);
+  assert.ok(Wire.ensure(a) != null, '释放后同一句柄可以重新挂上（设置页关了再开的语义不变）');
+  assert.equal(Wire.stats().length, 2);
+  Wire.detachAll();
+});
+
+test('同一会话换新租约句柄再 ensure 不累积：旧句柄释放后只剩新句柄那一条，新句柄照常出速率', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  let clock = 0;
+  const origNow = Date.now;
+  Date.now = () => (clock += 300);   // 受控时钟：每读推进 300ms，两帧即满足 ≥200ms 的样本跨度
+  try {
+    const underlying = makeStore([
+      frame(1, [header(), text('abcd')]),
+      frame(2, [header(), text('abcd'), text('efghij', 3)]),
+      frame(3, [header(), text('abcd'), text('efghij', 3), text('klmnopqr', 4)]),
+    ]);
+    const lease = () => {            // 两个租约句柄包同一条底层会话 store（真实桥 zuWrapStore 的形状）
+      const subs = new Set();
+      return { subs,
+        getState: () => underlying.getState(),
+        subscribe(fn) { const off = underlying.subscribe(fn); subs.add(off); return () => { subs.delete(off); off(); }; },
+        off() { for (const off of [...subs]) off(); subs.clear(); } };  // 真实包装：off 后不再转发
+    };
+    const first = lease();
+    const rec1 = Wire.ensure(first);
+    assert.ok(rec1 != null);
+    underlying.notify();   // 帧 1
+    underlying.push();     // 帧 2
+    assert.ok(rec1.liveRateFor('t') > 0, '前提：第一个句柄的 wire 照常出速率');
+    first.off();           // 桥解除旧租约
+    Wire.release(first);   // bridgeDetach 随后放掉它的 wire
+    const second = lease();
+    const rec2 = Wire.ensure(second);
+    assert.ok(rec2 != null);
+    assert.equal(Wire.stats().length, 1, '同一会话换了句柄：只剩新句柄这一条');
+    assert.equal(Wire.liveRateFor('t'), null, '新 wire 刚挂上、还没见到两帧：没有速率，消费端走既有回退');
+    underlying.notify();   // 帧 2
+    underlying.push();     // 帧 3
+    assert.ok(rec2.liveRateFor('t') > 0, '新句柄的 wire 照常出速率');
+    assert.equal(Wire.liveRateFor('t'), rec2.liveRateFor('t'), '全局入口读的是新句柄');
+    assert.equal(first.subs.size, 0, '旧句柄上没有残留订阅');
+  } finally {
+    Date.now = origNow;
+    Wire.detachAll();
+  }
+});
+
 /* 收尾（本文件按定义顺序跑，这条在最后）：E11b 曾把全局入口覆盖成桩后不还原，后面所有用例对全局入口的断言
  * 都跑在桩上而无人察觉。这里钉住「跑完之后全局入口还是模块加载时的那个函数」——还原行被删掉即红。 */
 test('收尾：全局入口 liveRateFor 已还原为模块加载时的函数', () => {
