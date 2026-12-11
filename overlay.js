@@ -3722,6 +3722,146 @@ function zuPctOf(a, b) {
     name = String(name || "");
     return EH_PLAN_LABELS[name] || name;
   }
+  /* ---------- v762 增强历史浮层：生命周期契约（issue #879） ----------
+   * 职责分离：打开 ehOpen / 内容刷新 ehRefresh / 调度关闭 scheduleEnhHide / 取消关闭 cancelEnhHide /
+   * 主动关闭 ehClose。显式管理「所属入口、打开代际、指针位置、按压归属、待执行定时器、关闭原因」。
+   *
+   * 代际 ehLife.gen 是隐藏定时器的作废闸：定时器到期按代际复核，旧代定时器不得关新入口或新一代浮层。
+   * 回包不走代际——迟到回包按「面板是否还开着」判定（ehRender 从不改 display，结构上不会重开）；
+   * 相位 tick 走 ehRefresh（只刷新内容），不再经 showEnhanceTip 重开面板。
+   * 关闭原因（ehLife.reason）只作诊断，不参与判定。
+   *
+   * 本块声明在两支切片夹具（enhance-history-table / enhance-history-context）的起点之后——
+   * 切片自带本块，夹具无需补桩。 */
+  var EH_PRESS_KEEP_MS = 1200;   // 面板内按压硬保活窗（对齐主卡 lastTipDownAt 口径）
+  var ehLife = { gen: 0, entry: null, pointerIn: false, pressAt: 0, reason: "", openedBy: "" };
+  function ehStale() { return typeof stale === "function" && stale(); }
+  function ehFeatureOff() { return typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"); }
+  function ehIsHovered() {
+    try { return typeof enhanceTip.matches === "function" && enhanceTip.matches(":hover"); } catch (e) { return false; }
+  }
+  function ehPressHot() { return ehLife.pressAt > 0 && Date.now() - ehLife.pressAt < EH_PRESS_KEEP_MS; }
+  function ehCancelHide() { if (ehHideTimer) { clearTimeout(ehHideTimer); ehHideTimer = 0; } }
+  function cancelEnhHide() { ehCancelHide(); }
+  /* 主动关闭必须撤销所属入口的待执行打开任务——否则关闭后会被悬停门槛到点的回调重新弹出。
+   * 只撤「就是这一个入口」的排程（zuChipHoverDisarm 带 key 时只清同 key 的槽），不误伤别的 chip。
+   * 只有用户显式关闭（X / Escape / 外点 / 交接到设置或全量历史）才撤：被动关闭（定时器到期、
+   * 窗口失焦、入口被摘除）时指针可能刚回到按钮上，那次悬停是用户的新意图，撤掉等于吞掉它。 */
+  var EH_MANUAL_REASONS = { x: 1, escape: 1, outside: 1, settings: 1, "handoff-full": 1 };
+  function ehRevokeOpen(entry) {
+    var el = entry || ehLife.entry;
+    if (!el) return;
+    try { if (typeof zuChipHoverDisarm === "function") zuChipHoverDisarm(el); } catch (e) { }
+  }
+  /* 唯一关闭出口。X / Escape / 外点 / 窗口失焦 / 定时器 / 交接 / 销毁全部走这里，
+   * 保证「撤定时器 + 清入口 + 代际前进」永远同时发生；撤待打开任务按关闭原因区分。 */
+  function ehClose(reason) {
+    var why = reason || "hide";
+    ehCancelHide();
+    var entry = enhanceTipFor;
+    if (EH_MANUAL_REASONS[why]) ehRevokeOpen(entry);
+    enhanceTip.style.display = "none";
+    enhanceTipFor = null;
+    ehLife.entry = null; ehLife.pointerIn = false; ehLife.pressAt = 0;
+    ehLife.reason = why;
+    ehLife.openedBy = "";
+    ehLife.gen++;   // 代际前进：在途定时器与迟到回包一律作废
+  }
+  function hideEnhanceTip() { ehClose("hide"); }
+  /* 内容刷新：只改内容不改显隐。面板已关时直接返回——历史加载、错误重试、相位变化都不得重开。 */
+  function ehRefresh() {
+    if (!enhanceTipFor || ehStale()) return;
+    if ((!ehCache || Date.now() - ehCacheAt > 5000) && !ehLoading) ehFetch();
+    ehRender();
+  }
+  /* 打开：先撤在途收起（重入不留旧定时器），再换代挂入口，最后走刷新。 */
+  function ehOpen(el, why) {
+    if (ehStale() || ehFeatureOff()) { ehClose("invalid"); return false; }
+    if (!el || el.isConnected === false) {
+      /* 失效入口只在自己就是当前入口时收面板；别的入口失效不得关掉当前有效入口的面板。 */
+      if (enhanceTipFor && enhanceTipFor === el) ehClose("invalid");
+      return false;
+    }
+    ehCancelHide();
+    var switching = enhanceTipFor !== el;
+    if (switching) ehLife.gen++;   // 换入口才换代；同入口重入沿用代际（在途定时器仍有效）
+    enhanceTipFor = el;
+    ehLife.entry = el;
+    /* 指针/按压归属只在换入口时清零：同入口重入（相位 tick / 焦点回到按钮）时指针可能仍停在
+     * 面板里，mouseenter 不会补发，清零会让到期复核失去归属、面板在指针下被收走。 */
+    if (switching) { ehLife.pointerIn = false; ehLife.pressAt = 0; }
+    ehLife.reason = ""; ehLife.openedBy = why || "";
+    var dark = true;
+    try { dark = document.documentElement.classList.contains("dark"); } catch (e) { }
+    enhanceTip.classList.toggle("zu-light", !dark);
+    enhanceTip.style.display = "flex";
+    ehRefresh();
+    return true;
+  }
+  function showEnhanceTip(el) { return ehOpen(el, "show"); }
+  /* 调度关闭：默认 220ms 宽限（EH_HIDE_DELAY_MS，保留）。到期再校验——代际、入口、指针、
+   * 按压保活窗、常驻开关与 overlay 代际，任何一项不满足都不关。 */
+  function scheduleEnhHide() {
+    if (state.devKeepTip) return;   // 开发者常驻：被动移出不收；X/Escape/外点/销毁仍有效
+    ehCancelHide();
+    var gen = ehLife.gen, entry = enhanceTipFor;
+    ehHideTimer = setTimeout(function () {
+      ehHideTimer = 0;
+      if (gen !== ehLife.gen) return;                                    // 旧代定时器不得关新入口/新代
+      if (!enhanceTipFor || enhanceTipFor !== entry) return;             // 入口已换或已关
+      if (entry && entry.isConnected === false) { ehClose("entry-detached"); return; }
+      if (ehStale()) return;
+      if (state.devKeepTip) return;                                      // 到点复核常驻（期间可能被打开）
+      if (ehLife.pointerIn || ehIsHovered()) return;                     // 指针回到面板：交给 mouseleave 再排
+      if (ehPressHot()) { scheduleEnhHide(); return; }                   // 按压保活窗内不收，窗后重排
+      ehClose("timeout");
+    }, EH_HIDE_DELAY_MS);
+  }
+  /* #476 失焦守卫：焦点要落到面板里（relatedTarget）、指针在面板内、或面板内刚按压过——这三种
+   * 归属都不收面板；其余（含 matches 不可用的降级环境）照旧即收。调用方先判入口归属，跨实例不误关。 */
+  function ehKeepOnBlur(e) {
+    var rt = e && e.relatedTarget;
+    try { if (rt && typeof enhanceTip.contains === "function" && enhanceTip.contains(rt)) return true; } catch (e1) { }
+    if (ehLife.pointerIn) return true;
+    try { if (typeof enhanceTip.matches === "function" && enhanceTip.matches(":hover")) return true; } catch (e2) { }
+    if (ehPressHot()) return true;
+    return false;
+  }
+  /* 开发者常驻开关切换：立即协调当前浮层与定时器（转常驻撤在途收起并补状态提示；转普通且指针
+   * 不在面板内即排收起）。手动关闭浮层不改这个开关——两者互不牵连。 */
+  function ehDevKeepChanged() {
+    if (!enhanceTipFor || ehStale()) return;
+    if (state.devKeepTip) { ehCancelHide(); ehRender(); return; }
+    ehRender();
+    if (!ehLife.pointerIn && !ehIsHovered() && !ehPressHot()) scheduleEnhHide();
+  }
+  /* 全局关闭契约（document/window 级单例，模块级只挂一次——多实例下不存在重复监听）：
+   * Escape 挂冒泡，确认框与全量历史面板的捕获监听先行；不 preventDefault/stopPropagation，不吞宿主快捷键；
+   * 外点挂捕获（宿主可能在冒泡路 stopPropagation），面板内部与当前所属入口不算外点。 */
+  function ehGlobalKeydown(e) {
+    if (!enhanceTipFor || !e || e.key !== "Escape") return;
+    if (e.isComposing || e.keyCode === 229) return;   // IME 组合中不吞
+    if (ehStale()) return;
+    ehClose("escape");
+  }
+  function ehOutsideDown(e) {
+    if (!enhanceTipFor || ehStale()) return;
+    var t = e && e.target;
+    if (!t || !t.closest) return;
+    try { if (typeof enhanceTip.contains === "function" && enhanceTip.contains(t)) return; } catch (e1) { }   // 面板内部
+    var entry = ehLife.entry || enhanceTipFor;
+    try { if (entry && typeof entry.contains === "function" && entry.contains(t)) return; } catch (e2) { }   // 所属入口
+    if (t.closest(".zu-compact-dlg,.zusage-enhance-full,.zu-settings-backdrop,.zusage-panel,.zu-settings")) return;   // 确认框 / 全量历史 / 设置遮罩与设置面板内部（点「开发者常驻」复选框不得先收面板）
+    ehClose("outside");
+  }
+  function ehWinBlur() {
+    if (!enhanceTipFor || ehStale()) return;
+    if (state.devKeepTip) return;   // 常驻模式豁免被动失焦
+    ehClose("win-blur");
+  }
+  document.addEventListener("keydown", ehGlobalKeydown);
+  document.addEventListener("mousedown", ehOutsideDown, true);
+  window.addEventListener("blur", ehWinBlur);
   /* ---------- v521 上下文元数据标签（prompt-enhance.md（git 历史）「会话上下文」）。
    * 记录可选 context 字段由 A05 主进程白名单清洗后落盘；本层只读白名单七字段
    * （mode/state/requestedTurns/actualTurns/messageCount/contextChars/truncated），
@@ -3780,7 +3920,11 @@ function zuPctOf(a, b) {
     ehFullCache = null;   // 全量面板缓存同样失效（打开中下次交互重建）
   }
   function ehEsc(v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
-  function ehFetch(done) {
+  /* 只负责「取数 + 写缓存」，回包后**只重画不重取**——重取会让读取失败变成无延迟自旋
+   * （审查 B-1：失败回包 → 再发请求 → 再失败，面板永远停在加载态、重试按钮点不到）。
+   * 迟到回包按「面板是否还开着」判定而不是按代际丢弃：面板已关就不重画（也不重开，ehRender
+   * 从不改 display）；面板还开着就把新缓存画出来——按代际丢弃会让面板永久卡在加载态（审查 M-1）。 */
+  function ehFetch() {
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
     ehLoading = true;
     pluginRequest("enhance-history-list", { limit: 3 }, function (res) {
@@ -3788,7 +3932,8 @@ function zuPctOf(a, b) {
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
       if (res && res.ok && Array.isArray(res.records)) { ehCache = res; ehCacheAt = Date.now(); ehError = false; }
       else ehError = true;
-      done();
+      if (!enhanceTipFor) return;   // 面板已关：只写缓存，不重画、不重开
+      ehRender();
     });
   }
   function ehFmtWhen(iso) {
@@ -3830,17 +3975,32 @@ function zuPctOf(a, b) {
       '<span class="zu-eh-stat">' + EH_ICON.timer + '<span class="zu-eh-lab-k">' + L("耗时：", "Duration: ") + '</span>' + ehEsc(ehFmtDur(r.durationMs)) + '</span>' +
       ehCtxStatHTML(r) + '</div></div>';
   }
+  /* v762：头/尾/关闭钮是稳定节点（data-zu-key 配对），内容区按实际变化局部更新——
+   * 走既有 zuHtmlSync 原语（对得上的节点原地改文字/属性，对不上的才插入/摘除），避免每次相位 tick
+   * 整面板重建把关闭钮或 footer 按钮从 mousedown 与 click 之间拆掉（issue #879「按钮点不到」）。
+   * 切片夹具无同步原语时退回整写，结果与同步等价（zuHtmlSync 自身也是这个兜底）。 */
+  function ehWrite(html) {
+    if (typeof zuHtmlSync === "function") { zuHtmlSync(enhanceTip, html); return; }
+    enhanceTip.innerHTML = html;
+  }
   function ehRender() {
     var el = enhanceTipFor;
-    var phase = el && el.__zuEnhTip ? '<span class="zu-eh-phase">' + ehEsc(el.__zuEnhTip) + "</span>" : "";
+    var phase = el && el.__zuEnhTip ? String(el.__zuEnhTip) : "";
     var body;
     if (ehLoading && !ehCache) body = '<div class="zu-eh-empty">' + L("正在读取历史…", "Loading history…") + "</div>";
     else if (ehError) body = '<div class="zu-eh-empty">' + L("读取历史记录失败", "Failed to load history") + '<button type="button" class="zu-eh-retry zu-eh-act">' + L("重试", "Retry") + "</button><small>" + L("如果重试仍失败，请完全重启 ZCode 后再试。", "If retry fails, fully restart ZCode.") + "</small></div>";
     else if (!ehCache || !ehCache.records || !ehCache.records.length) body = '<div class="zu-eh-empty">' + EH_ICON.empty + '<div>' + L("暂无增强历史", "No enhancement history yet") + '</div><small>' + L("成功增强提示词后，记录会显示在这里。", "Records appear here after a successful enhancement.") + "</small></div>";
-    else body = '<div class="zu-eh-scroll">' + ehCache.records.map(function (r) { return ehCardHTML(r, false); }).join("") + "</div>";
-    var footer = '<div class="zu-eh-footer"><button type="button" class="zu-eh-act zu-eh-all" data-all>' + EH_ICON.list + L("查看全部历史", "View all history") + '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" class="zu-eh-act zu-eh-clear" data-clear>' + EH_ICON.trash + L("清空记录", "Clear records") + '</button><button type="button" class="zu-eh-act" data-ehset title="' + L("提示词增强设置", "Prompt enhancement settings") + '">' + EH_ICON.gear + L("设置", "Settings") + "</button></div>";
+    else body = '<div class="zu-eh-scroll" data-zu-key="scroll">' + ehCache.records.map(function (r) { return ehCardHTML(r, false); }).join("") + "</div>";
+    var footer = '<div class="zu-eh-footer" data-zu-key="footer"><button type="button" class="zu-eh-act zu-eh-all" data-all data-zu-key="f-all">' + EH_ICON.list + L("查看全部历史", "View all history") + '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button><button type="button" class="zu-eh-act zu-eh-clear" data-clear data-zu-key="f-clear">' + EH_ICON.trash + L("清空记录", "Clear records") + '</button><button type="button" class="zu-eh-act" data-ehset data-zu-key="f-set" title="' + L("提示词增强设置", "Prompt enhancement settings") + '">' + EH_ICON.gear + L("设置", "Settings") + "</button></div>";
     var total = ehCache && ehCache.total != null ? L("共 ", "total ") + ehCache.total + L(" 条", "") : "";
-    enhanceTip.innerHTML = '<div class="zu-eh-head"><div class="zu-eh-head-row"><span class="zu-eh-title">' + EH_ICON.history + L("最近增强记录", "Recent enhancements") + phase + '</span>' + (total ? '<span class="zu-eh-total">' + total + '</span>' : "") + '</div></div>' + body + '<div class="zu-eh-arrow"></div>' + footer;
+    /* 相位/总数/常驻提示三处恒渲染（空串由 CSS :empty 收起）——头行形状恒定，关闭钮才不会被挤位重建 */
+    var head = '<div class="zu-eh-head" data-zu-key="head"><div class="zu-eh-head-row" data-zu-key="head-row">' +
+      '<span class="zu-eh-title" data-zu-key="title">' + EH_ICON.history + '<span data-zu-key="title-text">' + L("最近增强记录", "Recent enhancements") + '</span><span class="zu-eh-phase" data-zu-key="phase">' + ehEsc(phase) + "</span></span>" +
+      '<span class="zu-eh-total" data-zu-key="total">' + ehEsc(total) + "</span>" +
+      '<button type="button" class="zu-eh-x" data-ehx data-zu-key="x" title="' + L("关闭", "Close") + '" aria-label="' + L("关闭最近增强记录", "Close recent enhancements") + '">' + EH_ICON.close + "</button>" +
+      "</div>" +
+      '<div class="zu-eh-keep" data-zu-key="keep">' + ehEsc(state.devKeepTip ? L("常驻模式：鼠标移出不自动收起", "Pinned: stays open when the pointer leaves") : "") + "</div></div>";
+    ehWrite(head + '<div class="zu-eh-main" data-zu-key="body">' + body + "</div>" + '<div class="zu-eh-arrow" data-zu-key="arrow"></div>' + footer);
     placeEnhanceTip();   // v355：内容高度变化（加载完成/清空/删除）后重钳视口位置
   }
   /* v355 视口钳位（用户实报截图：多条卡片时面板顶缘越出窗口顶部被裁剪）——bottom 锚定
@@ -3874,44 +4034,26 @@ function zuPctOf(a, b) {
       enhanceTip.classList.remove("zu-eh-flip");
     }
   }
-  function showEnhanceTip(el) {
-    if (stale() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) || !el || !el.isConnected) { hideEnhanceTip(); return; }
-    var dark = true;
-    try { dark = document.documentElement.classList.contains("dark"); } catch (e) { }
-    enhanceTip.classList.toggle("zu-light", !dark);
-    enhanceTip.style.display = "flex";
-    enhanceTipFor = el;
-    if (!ehCache || Date.now() - ehCacheAt > 5000) { if (!ehLoading) ehFetch(ehRender); }
-    ehRender();
-  }
-  function scheduleEnhHide() {
-    if (state.devKeepTip) return;   // 开发者常驻开关：不自动收，仅 Escape 手动关
-    if (ehHideTimer) clearTimeout(ehHideTimer);
-    ehHideTimer = setTimeout(function () { ehHideTimer = 0; hideEnhanceTip(); }, EH_HIDE_DELAY_MS);
-  }
-  function cancelEnhHide() {
-    if (ehHideTimer) { clearTimeout(ehHideTimer); ehHideTimer = 0; }
-  }
-  function hideEnhanceTip() {
-    cancelEnhHide();
-    enhanceTip.style.display = "none";
-    enhanceTipFor = null;
-  }
-  enhanceTip.addEventListener("mouseenter", cancelEnhHide);
-  enhanceTip.addEventListener("mouseleave", scheduleEnhHide);
-  enhanceTip.addEventListener("keydown", function (e) { if (e.key === "Escape") hideEnhanceTip(); });
+  /* 面板本体监听：指针进出维护 ehLife.pointerIn（定时器到点复核用），按压记 pressAt（#476 真实
+   * 事件顺序 mousedown→blur→mouseup→click），Escape 与全局兜底同走 ehClose。 */
+  enhanceTip.addEventListener("mouseenter", function () { ehLife.pointerIn = true; ehCancelHide(); });
+  enhanceTip.addEventListener("mouseleave", function () { ehLife.pointerIn = false; scheduleEnhHide(); });
+  enhanceTip.addEventListener("pointerdown", function () { ehLife.pressAt = Date.now(); });
+  enhanceTip.addEventListener("mousedown", function () { ehLife.pressAt = Date.now(); });
+  enhanceTip.addEventListener("keydown", function (e) { if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) ehClose("escape"); });
   enhanceTip.addEventListener("click", function (e) {
     var btn = e.target && e.target.closest && e.target.closest("button");
     if (!btn) return;
+    if (btn.hasAttribute("data-ehx")) { ehClose("x"); return; }
     if (btn.hasAttribute("data-all")) { openEnhanceHistoryFull(); return; }
     if (btn.hasAttribute("data-ehset")) { openEnhanceSettings(); return; }
     if (btn.hasAttribute("data-clear")) {
       zuConfirm(L("清空增强历史", "Clear enhancement history"), L("确定清空全部增强历史吗？此操作无法撤销。", "Clear all enhancement history? This cannot be undone."), L("清空", "Clear"), function () {
-        pluginRequest("enhance-history-clear", {}, function () { ehCache = null; ehRender(); });
+        pluginRequest("enhance-history-clear", {}, function () { ehCache = null; ehRefresh(); });
       });
       return;
     }
-    if (btn.classList.contains("zu-eh-retry")) { ehFetch(ehRender); return; }
+    if (btn.classList.contains("zu-eh-retry")) { if (enhanceTipFor) ehFetch(); return; }   // 重试必须强制重取（ehRefresh 会被新鲜缓存挡住）
     var card = btn.closest(".zu-eh-card");
     if (btn.hasAttribute("data-expand") && card) {
       card.querySelectorAll("[data-eh-prev]").forEach(function (pre) { pre.classList.toggle("open"); });
@@ -3922,7 +4064,7 @@ function zuPctOf(a, b) {
       var delCardId = card.getAttribute("data-id");
       zuConfirm(L("删除记录", "Delete record"), L("确定删除这条增强记录？删除后无法恢复。", "Delete this enhancement record? This cannot be undone."), L("删除", "Delete"), function () {
         pluginRequest("enhance-history-delete", { id: delCardId }, function (res) {
-          if (res && res.ok) { ehCache = null; ehFetch(ehRender); }
+          if (res && res.ok) { ehCache = null; if (enhanceTipFor) ehFetch(); }   // 面板已关：不发白费请求
         });
       });
       return;
@@ -4081,8 +4223,8 @@ function zuPctOf(a, b) {
    * 挂的 __zuOpenEnhSettings 钩子分发（chip.__zuOpenSub 先例）；全量历史面板的设置入口在
    * tip 已收时用打开面板那一刻记录的入口。 */
   function openEnhanceSettings() {
-    var entry = enhanceTipFor;   // 先取入口再收 tip：hideEnhanceTip 会清 enhanceTipFor
-    hideEnhanceTip();
+    var entry = enhanceTipFor;   // 先取入口再收 tip：ehClose 会清 enhanceTipFor
+    ehClose("settings");
     closeEnhanceHistoryFull();
     var fn = entry && typeof entry.__zuOpenEnhSettings === "function" ? entry.__zuOpenEnhSettings : null;
     if (!fn && ehFull && typeof ehFull.__zuOpenEnhSettings === "function") fn = ehFull.__zuOpenEnhSettings;
@@ -4101,6 +4243,11 @@ function zuPctOf(a, b) {
   }
   function openEnhanceHistoryFull() {
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
+    /* v762 浮层交接：先保存当前入口与设置回调，再关闭最近记录浮层，最后打开全量历史。
+     * 顺序不能反——ehClose 会清 enhanceTipFor，先关再取就取不到入口钩子了。 */
+    var entryAtOpen = enhanceTipFor;
+    var hookAtOpen = entryAtOpen && entryAtOpen.__zuOpenEnhSettings ? entryAtOpen.__zuOpenEnhSettings : null;
+    ehClose("handoff-full");
     if (!ehFull) {
       ehFull = document.createElement("div");
       ehFull.className = "tip zusage-quota-tip zusage-enhance-full";
@@ -4118,7 +4265,7 @@ function zuPctOf(a, b) {
       document.body.appendChild(ehFull);
     }
     ehFull.style.display = "flex";
-    if (enhanceTipFor && enhanceTipFor.__zuOpenEnhSettings) ehFull.__zuOpenEnhSettings = enhanceTipFor.__zuOpenEnhSettings;   // v417：面板内设置按钮按打开时的入口分发（此后 tip 随 mouseleave 已收）
+    ehFull.__zuOpenEnhSettings = hookAtOpen || null;   // v417：面板内设置按钮按打开时的入口分发；恒赋值——tip 未开时清掉上一次那个实例的闭包（跨实例错发）
     renderEnhanceHistoryFull(true);
     document.addEventListener("keydown", ehFullKeydown, true);
     window.addEventListener("resize", ehFullOnResize);
@@ -5025,6 +5172,9 @@ function zuPctOf(a, b) {
     ctxBkdTip.remove();   // v487：上下文分项构成说明小气泡同链清理
     hideEnhanceTip();
     enhanceTip.remove();   // v344：增强按钮 tooltip 同链清理（dispose 不留 body 孤儿浮层）
+    document.removeEventListener("keydown", ehGlobalKeydown);   // v762：全局关闭契约的三个单例监听随浮层一起摘
+    document.removeEventListener("mousedown", ehOutsideDown, true);
+    window.removeEventListener("blur", ehWinBlur);
     hideUpdNoteTip();
     updNoteTip.remove();   // v413：齿轮悬停更新日志卡同链清理（dispose/热更不留 body 孤儿浮层）
     hideMktTip();
@@ -62269,7 +62419,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v771";   // v767 old → v771 new（建议诊断区删除与授权并进「建议下一条提示词」开关；原编 v765 撞号顺延，v765 至 v770 均已被在途或本地线占用；上一跳 v767=建议下一条提示词 UX 2.2）
+    var VERSION = "v771";   // v769 old → v771 new（建议诊断区删除与授权并进「建议下一条提示词」开关；原编 v765 撞号顺延，v765 至 v770 均已被占用；上一跳 v769=增强历史浮层生命周期契约）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -63525,6 +63675,17 @@ function zuRcTopMenuKey(e) {
       ".zusage-enhance-tip.zu-eh-flip .zu-eh-arrow{order:-1;border-top-width:0;border-bottom:8px solid var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#1a1d24));margin:-1px auto 0}" +
       ".zusage-enhance-tip .zu-eh-retry{margin-top:4px}" +
       ".zusage-enhance-tip .zu-eh-savehint{padding:6px 18px;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      /* v762（issue #879）：关闭钮 + 稳定壳层。头/尾/关闭钮是稳定节点，只有内容区随数据局部更新；
+       * 关闭钮恒在（加载/空/错误/增强中/警告各态都可用），长相位文案靠标题可收缩省略，不挤关闭钮。 */
+      ".zusage-enhance-tip .zu-eh-head-row .zu-eh-title{flex:1 1 auto;min-width:0}" +
+      ".zusage-enhance-tip .zu-eh-phase:empty,.zusage-enhance-tip .zu-eh-total:empty,.zusage-enhance-tip .zu-eh-keep:empty{display:none}" +
+      ".zusage-enhance-tip .zu-eh-x{flex:0 0 auto;width:28px;height:28px;margin:-4px -8px -4px 0;padding:0;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer}" +
+      ".zusage-enhance-tip .zu-eh-x:hover{background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zusage-enhance-tip .zu-eh-x:focus-visible{outline:2px solid var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));outline-offset:2px}" +
+      ".zusage-enhance-tip .zu-eh-x svg{flex:0 0 auto;display:block}" +
+      /* 壳层内容区：类名不能叫 .zu-eh-body——那是卡片正文的两行截断类（display:-webkit-box），同名会同特异性覆盖 */
+      ".zusage-enhance-tip .zu-eh-main{flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column}" +
+      ".zusage-enhance-tip .zu-eh-keep{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4}" +
       /* 查看全部历史浮层：高度随内容自适应（数据少时紧凑、多时表区独立滚动），容器查询按面板实际宽度响应 */
       ".zusage-enhance-full{position:fixed;width:min(1200px,calc(100vw - 32px));height:auto;min-height:60vh;max-height:min(85vh,760px);max-height:min(85dvh,760px);flex-direction:column;overflow:hidden;padding:0;z-index:2147483647;container-type:inline-size}" +
       ".zusage-enhance-full .zu-eh-full-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 12px 12px 16px;min-height:56px;box-sizing:border-box;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#666))}" +
@@ -78568,9 +78729,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         return;
       }
       if (t2.classList.contains("zu-dev-keep-tip")) {
-        /* v297.3：开发者调试开关，即时生效（下一次收起判定即按新模式） */
+        /* v297.3：开发者调试开关，即时生效（下一次收起判定即按新模式）；
+         * v762（issue #879）：切换时立即协调增强历史浮层——转常驻撤在途收起并补状态提示，
+         * 转普通且指针不在面板内即排收起。开关本身不因手动关闭浮层而改变。 */
         state.devKeepTip = t2.checked ? 1 : 0;
         persist();
+        if (typeof ehDevKeepChanged === "function") ehDevKeepChanged();
         return;
       }
       if (t2.name === "zu-lang") {
@@ -81781,16 +81945,25 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           });
           /* v344 悬停 tooltip（rstTip 同款）：Esc 键盘可达契约 + focus/blur 对齐 */
           b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）
-          b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
+          /* v762：enhanceTip 是文档级单例——只对自己入口的面板排收起，别的实例的按钮移出不得关本面板 */
+          b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); if (enhanceTipFor === b) scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
           b.addEventListener("focus", function () { showEnhanceTip(this); });
           /* v468（issue #476）：失焦收面板只服务键盘路径。点过按钮后焦点留在按钮上，再去点面板里的「设置」等
            * 按钮——mousedown 把焦点移走，blur 抢在 click 之前把面板收走，click 落到下方页面（issue #474 速度 chip 齿轮同款）。
-           * 指针还停在面板上时失焦不收（移开由面板 mouseleave 延迟收起接管）。 */
-          b.addEventListener("blur", function () {
-            try { if (typeof enhanceTip !== "undefined" && enhanceTip && typeof enhanceTip.matches === "function" && enhanceTip.matches(":hover")) return; } catch (eHover) { }
+           * 指针还停在面板上时失焦不收（移开由面板 mouseleave 延迟收起接管）。
+           * v762：守卫从单一 :hover 升级为 relatedTarget / 指针 / 按压三归属（ehKeepOnBlur），并加入口归属判定
+           * ——别的实例的按钮失焦不得关本实例入口的面板。 */
+          b.addEventListener("blur", function (e) {
+            if (enhanceTipFor !== b) return;
+            if (state.devKeepTip) return;   // v762：常驻模式只豁免被动关闭——失焦同属被动（git chip 11:2801 同款），X/Escape/外点仍有效
+            if (ehKeepOnBlur(e)) return;
             hideEnhanceTip();
           });
-          b.addEventListener("keydown", function (e) { if (e.key === "Escape") hideEnhanceTip(); });
+          b.addEventListener("keydown", function (e) {
+            if (e.key !== "Escape" || enhanceTipFor !== b) return;
+            if (e.isComposing || e.keyCode === 229) return;   // IME 组合中不吞（与全局契约一致）
+            ehClose("escape");
+          });
         }
         enhanceBtnCache = b;
       }
@@ -81826,7 +81999,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         b.setAttribute("aria-label", label);
         b.setAttribute("aria-busy", phase === "enhancing" ? "true" : "false");
         b.__zuEnhTip = label;   // tooltip 文案包（showEnhanceTip 读，实例闭包算好双语/相位）
-        if (enhanceTipFor === b) showEnhanceTip(b);   // 悬停中相位变化：文案跟随（额度 chip 同款）
+        if (enhanceTipFor === b) ehRefresh();   // v762：悬停中相位变化只刷新内容，不再经 showEnhanceTip 重开面板
       }
     }
     function restoreEnhanceBtn(alsoCancel) {

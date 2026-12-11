@@ -2257,16 +2257,25 @@
           });
           /* v344 悬停 tooltip（rstTip 同款）：Esc 键盘可达契约 + focus/blur 对齐 */
           b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）
-          b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
+          /* v762：enhanceTip 是文档级单例——只对自己入口的面板排收起，别的实例的按钮移出不得关本面板 */
+          b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); if (enhanceTipFor === b) scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
           b.addEventListener("focus", function () { showEnhanceTip(this); });
           /* v468（issue #476）：失焦收面板只服务键盘路径。点过按钮后焦点留在按钮上，再去点面板里的「设置」等
            * 按钮——mousedown 把焦点移走，blur 抢在 click 之前把面板收走，click 落到下方页面（issue #474 速度 chip 齿轮同款）。
-           * 指针还停在面板上时失焦不收（移开由面板 mouseleave 延迟收起接管）。 */
-          b.addEventListener("blur", function () {
-            try { if (typeof enhanceTip !== "undefined" && enhanceTip && typeof enhanceTip.matches === "function" && enhanceTip.matches(":hover")) return; } catch (eHover) { }
+           * 指针还停在面板上时失焦不收（移开由面板 mouseleave 延迟收起接管）。
+           * v762：守卫从单一 :hover 升级为 relatedTarget / 指针 / 按压三归属（ehKeepOnBlur），并加入口归属判定
+           * ——别的实例的按钮失焦不得关本实例入口的面板。 */
+          b.addEventListener("blur", function (e) {
+            if (enhanceTipFor !== b) return;
+            if (state.devKeepTip) return;   // v762：常驻模式只豁免被动关闭——失焦同属被动（git chip 11:2801 同款），X/Escape/外点仍有效
+            if (ehKeepOnBlur(e)) return;
             hideEnhanceTip();
           });
-          b.addEventListener("keydown", function (e) { if (e.key === "Escape") hideEnhanceTip(); });
+          b.addEventListener("keydown", function (e) {
+            if (e.key !== "Escape" || enhanceTipFor !== b) return;
+            if (e.isComposing || e.keyCode === 229) return;   // IME 组合中不吞（与全局契约一致）
+            ehClose("escape");
+          });
         }
         enhanceBtnCache = b;
       }
@@ -2302,7 +2311,7 @@
         b.setAttribute("aria-label", label);
         b.setAttribute("aria-busy", phase === "enhancing" ? "true" : "false");
         b.__zuEnhTip = label;   // tooltip 文案包（showEnhanceTip 读，实例闭包算好双语/相位）
-        if (enhanceTipFor === b) showEnhanceTip(b);   // 悬停中相位变化：文案跟随（额度 chip 同款）
+        if (enhanceTipFor === b) ehRefresh();   // v762：悬停中相位变化只刷新内容，不再经 showEnhanceTip 重开面板
       }
     }
     function restoreEnhanceBtn(alsoCancel) {

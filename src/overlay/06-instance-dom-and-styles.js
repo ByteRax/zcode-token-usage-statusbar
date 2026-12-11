@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v771";   // v767 old → v771 new（建议诊断区删除与授权并进「建议下一条提示词」开关；原编 v765 撞号顺延，v765 至 v770 均已被在途或本地线占用；上一跳 v767=建议下一条提示词 UX 2.2）
+    var VERSION = "v771";   // v769 old → v771 new（建议诊断区删除与授权并进「建议下一条提示词」开关；原编 v765 撞号顺延，v765 至 v770 均已被占用；上一跳 v769=增强历史浮层生命周期契约）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1258,6 +1258,17 @@
       ".zusage-enhance-tip.zu-eh-flip .zu-eh-arrow{order:-1;border-top-width:0;border-bottom:8px solid var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#1a1d24));margin:-1px auto 0}" +
       ".zusage-enhance-tip .zu-eh-retry{margin-top:4px}" +
       ".zusage-enhance-tip .zu-eh-savehint{padding:6px 18px;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      /* v762（issue #879）：关闭钮 + 稳定壳层。头/尾/关闭钮是稳定节点，只有内容区随数据局部更新；
+       * 关闭钮恒在（加载/空/错误/增强中/警告各态都可用），长相位文案靠标题可收缩省略，不挤关闭钮。 */
+      ".zusage-enhance-tip .zu-eh-head-row .zu-eh-title{flex:1 1 auto;min-width:0}" +
+      ".zusage-enhance-tip .zu-eh-phase:empty,.zusage-enhance-tip .zu-eh-total:empty,.zusage-enhance-tip .zu-eh-keep:empty{display:none}" +
+      ".zusage-enhance-tip .zu-eh-x{flex:0 0 auto;width:28px;height:28px;margin:-4px -8px -4px 0;padding:0;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:pointer}" +
+      ".zusage-enhance-tip .zu-eh-x:hover{background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zusage-enhance-tip .zu-eh-x:focus-visible{outline:2px solid var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));outline-offset:2px}" +
+      ".zusage-enhance-tip .zu-eh-x svg{flex:0 0 auto;display:block}" +
+      /* 壳层内容区：类名不能叫 .zu-eh-body——那是卡片正文的两行截断类（display:-webkit-box），同名会同特异性覆盖 */
+      ".zusage-enhance-tip .zu-eh-main{flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column}" +
+      ".zusage-enhance-tip .zu-eh-keep{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4}" +
       /* 查看全部历史浮层：高度随内容自适应（数据少时紧凑、多时表区独立滚动），容器查询按面板实际宽度响应 */
       ".zusage-enhance-full{position:fixed;width:min(1200px,calc(100vw - 32px));height:auto;min-height:60vh;max-height:min(85vh,760px);max-height:min(85dvh,760px);flex-direction:column;overflow:hidden;padding:0;z-index:2147483647;container-type:inline-size}" +
       ".zusage-enhance-full .zu-eh-full-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 12px 12px 16px;min-height:56px;box-sizing:border-box;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#666))}" +

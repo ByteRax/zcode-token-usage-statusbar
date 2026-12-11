@@ -462,11 +462,16 @@ test('v440 wiring: six toolbar chips gate mouseenter and disarm on mouseleave (k
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var qT = this; zuChipHoverArm\(qT, function \(\) \{ onQuotaEnter\.call\(qT\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); hideQuotaTip\(\); \}\)/);
   assert.match(source, /b\.addEventListener\("mouseenter", function \(\) \{ var bT = this; zuChipHoverArm\(bT, function \(\) \{ (?:enhanceCtxHoverAuth\(\); )?showEnhanceTip\(bT\); \}\); \}\)/);   // v521：悬停入口可先刷新授权文案（节流 IPC）
-  assert.match(source, /b\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(b\); scheduleEnhHide\(\); \}\)/);
+  /* v762（issue #879）：增强面板是文档级单例，移出只对自己入口的面板排收起——别的实例的按钮
+   * 移出不得关本实例入口的面板（跨实例误关闭）。 */
+  assert.match(source, /b\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(b\); if \(enhanceTipFor === b\) scheduleEnhHide\(\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var gT = this; zuChipHoverArm\(gT, function \(\) \{ onGitEnter\.call\(gT\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); hideGitTipSoon\(\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var sT = this; zuChipHoverArm\(sT, function \(\) \{ onSysChipEnter\.call\(sT\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); hideSysTipSoon\(\); \}\)/);
+  /* v762（issue #879）：相位 tick 只能刷新内容，不得重开面板——刷新职责与显示职责分离。 */
+  assert.match(source, /if \(enhanceTipFor === b\) ehRefresh\(\);/);
+  assert.doesNotMatch(source, /if \(enhanceTipFor === b\) showEnhanceTip\(b\);/);
   /* 键盘路径不进门：focus 仍直呼原处理器（issue #445 语义 = 悬停门槛，不挡键盘） */
   assert.match(source, /chip\.addEventListener\("focus", onQuotaEnter\)/);
   assert.match(source, /chip\.addEventListener\("focus", onGitEnter\)/);

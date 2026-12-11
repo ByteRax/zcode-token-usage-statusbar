@@ -4975,9 +4975,12 @@
         return;
       }
       if (t2.classList.contains("zu-dev-keep-tip")) {
-        /* v297.3：开发者调试开关，即时生效（下一次收起判定即按新模式） */
+        /* v297.3：开发者调试开关，即时生效（下一次收起判定即按新模式）；
+         * v762（issue #879）：切换时立即协调增强历史浮层——转常驻撤在途收起并补状态提示，
+         * 转普通且指针不在面板内即排收起。开关本身不因手动关闭浮层而改变。 */
         state.devKeepTip = t2.checked ? 1 : 0;
         persist();
+        if (typeof ehDevKeepChanged === "function") ehDevKeepChanged();
         return;
       }
       if (t2.name === "zu-lang") {
