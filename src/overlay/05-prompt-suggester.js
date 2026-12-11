@@ -118,12 +118,19 @@
     }
   }
 
-  /* 宿主阻塞门：全局模态（对话框 / 插件面板）一律挡；pane 内的斜杠菜单、模型面板、接管卡
-   * 只挡本 pane——别的分栏的浮层不该被本 pane 的菜单挡掉。 */
+  /* 宿主阻塞门：可见的全局模态（对话框 / 插件面板）一律挡；pane 内的斜杠菜单、模型面板、接管卡
+   * 只挡本 pane——别的分栏的浮层不该被本 pane 的菜单挡掉。
+   * role="dialog" 必须可见才算占用：自家 zu-sub-pop 子弹层关而不卸（display:none 仍挂
+   * role="dialog"），裸存在性检查会把它误当宿主模态，建议被永久否决（12-11 真机实锤）。 */
   function zuSuggestBlockingOpen(pane) {
     if (typeof document === "undefined") return false;
     try {
-      if (document.querySelector('[role="dialog"],.zusage-panel.open')) return true;
+      if (document.querySelector('.zusage-panel.open')) return true;
+      var dialogs = document.querySelectorAll('[role="dialog"]');
+      for (var di = 0; di < dialogs.length; di++) {
+        var dg = dialogs[di];
+        if (dg.getClientRects && dg.getClientRects().length > 0) return true;
+      }
       var root = pane && pane.inst ? zuSuggestComposerOf(pane.inst) : null;
       if (!root || typeof root.closest !== "function") return false;
       var paneRoot = root.closest("[data-session-pane-root]") || root.closest("[data-session-id]");

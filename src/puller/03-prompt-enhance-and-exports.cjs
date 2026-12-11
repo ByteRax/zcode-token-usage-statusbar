@@ -303,8 +303,10 @@
       /* 自动建议属会话上下文外发：逐腿授权守卫必须生效（含重试腿与降级腿） */
       hasContext: o.hasContext === true,
       ...(typeof o.contextGuard === "function" ? { contextGuard: o.contextGuard } : {}),
-      /* 短输出但留足推理余量：160 会让部分推理模型把预算耗在思考上、正文为空 */
-      maxTokens: Number.isFinite(o.maxTokens) && o.maxTokens > 0 ? o.maxTokens : 320,
+      /* 短输出但留足推理余量：160 会让部分推理模型把预算耗在思考上、正文为空；
+       * 320→512（12-11 维护者拍板）：GLM-5.3-FlashX 等思考型模型在长技术上下文里
+       * 320 仍会推理耗尽、正文为空（真机连撞「模型返回无效」）。 */
+      maxTokens: Number.isFinite(o.maxTokens) && o.maxTokens > 0 ? o.maxTokens : 512,
       maxAttempts: 1,   // 瞬时错误的有界重试由渲染端统一裁决（避免主进程与渲染端各自重试叠加）
       rawReturn: true,
       allowEmpty: true,
@@ -320,8 +322,9 @@
     /* 非空但被解析器拒绝（助手口吻/占位符/多条/格式非法）= invalid_response，不得伪装成合法无建议 */
     if (!suggestion) return { ok: false, kind: "invalid_response", error: "unacceptable suggestion output" };
     /* 建议必须是一条短指令：超长输出是模型没遵守格式，按无效响应收口（渲染端会显示「模型返回无效」），
-     * 不把多行长文塞进幽灵文本。 */
-    if (suggestion.length > 60) return { ok: false, kind: "invalid_response", error: "suggestion too long" };
+     * 不把多行长文塞进幽灵文本。60→90（12-11 维护者拍板）：长技术上下文里模型倾向产出较长预测，
+     * 60 字门把有效建议静默拒掉（真机连续三轮「模型返回无效」）；90 字仍封顶垃圾体验。 */
+    if (suggestion.length > 90) return { ok: false, kind: "invalid_response", error: "suggestion too long" };
     return { ok: true, kind: "suggestion", suggestion: suggestion, model: res.model, serverModel: res.serverModel };
   }
 

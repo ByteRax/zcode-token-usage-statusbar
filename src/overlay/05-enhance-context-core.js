@@ -279,6 +279,12 @@
     if (strictKey) {
       var targetIdx = -1;
       for (i = groups.length - 1; i >= 0; i--) {
+        /* 内部轮（后台结果 / Goal 续跑 / 工作流启动）与 controlOnly 不是用户轮，不占「最新一轮」名额：
+         * 它们紧跟在目标轮之后落进窗口时（后台任务完成通知即如此，12-11 真机实证）不得把目标轮判成
+         * 「非最新」。遇到更新的**用户轮**仍立即拒绝——绝不回退用更早的成功轮；目标轮自身是内部轮时
+         * 会被 continue 跳过、targetIdx 保持 -1，同样落 mismatch，不会借旧轮冒充本轮。 */
+        var gh = groups[i] && groups[i].header;
+        if (gh && (ZU_EC_INTERNAL_ORIGIN[gh.origin] || gh.executionKind === "controlOnly")) continue;
         if (groups[i] && groups[i].key === strictKey) { targetIdx = i; break; }
         return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
       }
