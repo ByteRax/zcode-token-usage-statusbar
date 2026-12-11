@@ -123,7 +123,9 @@ var zuPetCompanion = (function () {
     h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("免打扰", "Do not disturb")) + "</strong></div><div class=\"zu-pet3-rows\">" +
       rowChk("quietHours.enabled", t("免打扰", "Do not disturb"), t("时段内静默（深夜关怀例外另见上方）。", "Quiet during the window (see the late-night care exception above).")) +
       '<div class="zu-pet3-row zu-pc3-dndrow"><span>' + escHtml(t("起止", "Window")) + "</span>" +
-      '<span class="zu-pc3-dndpair">' + hmSelect("quietHours.start") + '<span aria-hidden="true">–</span>' + hmSelect("quietHours.end") + "</span></div>" +
+      /* v760：两个时间下拉原被一个无样式的 span（zu-pc3-dndpair）包着，被 06 的通用 span 规则压成 grid
+         （各占一行、拉到半行宽）且套不上 .zu-pet3-row>select 的外观；去掉包装回到行的直接子位（样式见 hub 注入层）。 */
+      hmSelect("quietHours.start") + '<span class="zu-pc3-dndsep" aria-hidden="true">–</span>' + hmSelect("quietHours.end") + "</div>" +
       '<div class="zu-pc3-dndnote zu-pet3-hint" hidden>' + escHtml(t("起止相同不构成有效时段，请调整后再保存。", "Start and end can't be equal; adjust before saving.")) + "</div>" +
       "</div></div>";
     /* 额度与系统通知 */
