@@ -171,10 +171,11 @@ function showListbox(surface) {
 }
 
 // 最小天气客户端：只定 scope、不回快照（区域/资格路径驱动）；free=true 切 free placement
+// v764 天气总开关默认关：夹具显式 enabled=true——本套件钉的是总开关打开后的区域归属（总开关本身见 F03-E 与 overlay-mascot-envfx-feed）
 function makeScopeClient(scope, opts = {}) {
   return {
     free: false,
-    pc4View() { return { environment: { dayNight: opts.dayNight === true, weather: { effectScope: scope, consent: true, city: CITY_A } } }; },   // #864 合流：昼夜开关迁 V2 配置（旧 localStorage 死键废弃）；需要昼夜场景的用例显式 opts.dayNight
+    pc4View() { return { environment: { dayNight: opts.dayNight === true, weather: { enabled: true, effectScope: scope, consent: true, city: CITY_A } } }; },   // #864 合流：昼夜开关迁 V2 配置（旧 localStorage 死键废弃）；需要昼夜场景的用例显式 opts.dayNight
     pc4WeatherGet() {},
     get() { return { probed: true, pc4Revision: 1, config: this.free ? { placement: 'free' } : null }; },
     probe() {},
@@ -234,7 +235,7 @@ const snapAt = (clock, over = {}) => Object.assign({}, SNAP_BASE, {
 
 // F11 用可控客户端：weather 配置 + 订阅通道（pc4-evt 推送缝）+ pc4Revision 吸收对账
 function makeWxClient(clock) {
-  let weather = { effectScope: 'local', consent: true, city: CITY_A };
+  let weather = { enabled: true, effectScope: 'local', consent: true, city: CITY_A };
   const client = {
     subs: [],
     rev: 1,
@@ -435,6 +436,36 @@ test('F03-D 重复锚点去重：两舞台同位演员只计一次，区域不�
   assert.deepEqual(r, { x: 28, y: -47, w: 216, h: 112 }, '视口带 [53,165] 减宿主 A 原点（0,100）');
   h.ctx.zuMascotDispose();
 });
+test('F03-E 天气总开关（v764 默认关）：enabled 为 false 或缺席时 scope 压 off——零区域登记、改走复位铺满；打开后下一拍恢复局部区域', () => {
+  const clock = makeClock();
+  const h = createHarness({ winW: 1200, winH: 800 });
+  h.ctx.Date = clock.ctor;
+  const env = fxCounter(h);
+  const client = makeScopeClient('local');
+  h.ctx.zuPetClient = client;
+  const A = addPane(h, 'A');
+  // 总开关关（出厂默认态）：宠物在开关关闭时就入场——scope 被 enabled 一票压 off，不随夹具写的 local 登记 216 带
+  client.pc4View = () => ({ environment: { weather: { enabled: false, effectScope: 'local', consent: true, city: CITY_A } } });
+  const recA = bootPane(h, A.composer);
+  setActor(recA, 100);
+  h.ctx.zuMascotTick();
+  h.ctx.zuMascotTick();
+  assert.equal(env.mounts, 1, '环境面照常挂载（昼夜摆件不受总开关影响）');
+  assert.equal(lastUpdate(env).scope, 'off', '总开关关：喂入 scope=off');
+  assert.equal(env.regions.length, 0, '总开关关：零区域登记');
+  assert.ok(env.clears >= 1, '总开关关 + composer 宿主：走 clearRegion 复位铺满');
+  // 存量视图（enabled 键缺席）：按默认关读
+  client.pc4View = () => ({ environment: { weather: { effectScope: 'local', consent: true, city: CITY_A } } });
+  h.ctx.zuMascotTick();
+  assert.equal(lastUpdate(env).scope, 'off', '存量视图缺席 enabled：默认关');
+  assert.equal(env.regions.length, 0, '存量视图：零区域登记');
+  // 打开总开关：下一拍 scope 恢复 local，登记局部带（foot=57 → 视口带 [−47,65] 钳 [48,65]）
+  client.pc4View = () => ({ environment: { weather: { enabled: true, effectScope: 'local', consent: true, city: CITY_A } } });
+  h.ctx.zuMascotTick();
+  assert.equal(lastUpdate(env).scope, 'local', '总开关开：scope=local');
+  assert.deepEqual(lastRegion(env), { x: 28, y: 48, w: 216, h: 17 }, '打开后下一拍恢复局部区域（钳标题栏下沿）');
+  h.ctx.zuMascotDispose();
+});
 
 /* ================= F04 宿主身份 / 可见性 / 焦点 ================= */
 
@@ -588,7 +619,7 @@ test('F06-C 标题栏实测（不写死 48）：Window Scope 上沿与 free 安�
   // 挂载宿主为 composer 舞台（无 rect → 原点 0,0）；无 client → scope off + composer 宿主 → 复位铺满，
   // 改喂 window scope 验证投影：需要一个可喂配置
   const client = {
-    pc4View() { return { environment: { weather: { effectScope: 'window', consent: true, city: CITY_A } } }; },
+    pc4View() { return { environment: { weather: { enabled: true, effectScope: 'window', consent: true, city: CITY_A } } }; },
     pc4WeatherGet() {},
     get() { return { probed: true, pc4Revision: 1 }; },
     probe() {},
@@ -636,8 +667,8 @@ test('F11-A 拍间 A→B→A（推送接缝捕获）：旧回包拒收，revisio
   h.ctx.zuMascotTick();   // req#0（gen1，rev1）
   assert.equal(client.issued(), 1);
   // 拍间（无 tick）：A→B→A 三次推送，rev 1→2→3，最终视图回 A
-  client.setWeather({ effectScope: 'local', consent: true, city: CITY_B }, ['environment.weather.city'], 2);
-  client.setWeather({ effectScope: 'local', consent: true, city: CITY_A }, ['environment.weather.city'], 3);
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: CITY_B }, ['environment.weather.city'], 2);
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: CITY_A }, ['environment.weather.city'], 3);
   // 旧回包（gen1/rev1 时的 A 快照）此时落地：代际已两次失效 → 拒收
   client.flushAt(0, snapAt(clock, { placeId: 'a', placeEpoch: 1 }), { placeEpoch: 1 });
   h.ctx.zuMascotTick();
@@ -663,8 +694,8 @@ test('F11-B 撤权→重授权推送（<60s 窗）：旧回包拒收；scope off
   bootPane(h, addPane(h, 'A').composer);
   h.ctx.zuMascotTick();
   // 拍间撤权→重授权（同地）：两次推送，最终视图=授权+local+city A
-  client.setWeather({ effectScope: 'off', consent: false, city: CITY_A }, ['environment.weather.consent', 'environment.weather.effectScope'], 2);
-  client.setWeather({ effectScope: 'local', consent: true, city: CITY_A }, ['environment.weather.consent', 'environment.weather.effectScope'], 3);
+  client.setWeather({ enabled: true, effectScope: 'off', consent: false, city: CITY_A }, ['environment.weather.consent', 'environment.weather.effectScope'], 2);
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: CITY_A }, ['environment.weather.consent', 'environment.weather.effectScope'], 3);
   client.flushAt(0, snapAt(clock, { placeId: 'a', placeEpoch: 1 }), { placeEpoch: 1 });
   h.ctx.zuMascotTick();
   assert.equal(lastUpdate(env).view, null, '重授权后旧授权代际回包拒收');
@@ -689,7 +720,7 @@ test('F11-C 静默吸收（无推送的 patch 回声）：revision 前进兜底�
   h.ctx.zuMascotTick();   // req#0（rev1）
   // 无推送：直接改视图与 revision（模拟 patch 回执吸收在两拍之间完成 A→B→A）
   client.rev = 3;
-  client.setWeather({ effectScope: 'local', consent: true, city: CITY_A }, null);   // 不推送
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: CITY_A }, null);   // 不推送
   client.flushAt(0, snapAt(clock, { placeId: 'a', placeEpoch: 1 }), { placeEpoch: 1 });
   h.ctx.zuMascotTick();
   assert.equal(lastUpdate(env).view, null, '在途期 revision 前进（1→3）：回包拒收');
@@ -710,7 +741,7 @@ test('F11-D 同地点新对象引用：不清缓存、不重复联网（placeId 
   h.ctx.zuMascotTick();
   assert.equal(lastUpdate(env).view, S);
   // 同 placeId 新引用（React 重渲染产生新对象）：无 bump 无重取
-  client.setWeather({ effectScope: 'local', consent: true, city: Object.assign({}, CITY_A) }, null);
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: Object.assign({}, CITY_A) }, null);
   h.ctx.zuMascotTick();
   assert.equal(client.issued(), 1, '同地点新引用零重取');
   assert.equal(lastUpdate(env).view, S, '有效缓存按身份直喂（未被作废）');
@@ -732,7 +763,7 @@ test('F11-E 回包闸门：地点不匹配 / 落地即过期 / stale 一律拒�
   // 地点不匹配（配置 b、回包 a 快照）
   {
     const { clock, h, client, env } = mk();
-    client.setWeather({ effectScope: 'local', consent: true, city: CITY_B }, ['environment.weather.city'], 2);
+    client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: CITY_B }, ['environment.weather.city'], 2);
     client.flushAt(0, snapAt(clock, { placeId: 'a', placeEpoch: 1 }), { placeEpoch: 1 });
     h.ctx.zuMascotTick();
     assert.equal(lastUpdate(env).view, null, '回包地点与当前配置不符：拒');

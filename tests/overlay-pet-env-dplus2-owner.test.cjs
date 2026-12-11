@@ -153,9 +153,10 @@ function addPane(h, name, opts = {}) {
 }
 
 // 只定 scope、不回快照（区域几何路径驱动）
+// v764 天气总开关默认关：夹具显式 enabled=true——本套件钉的是总开关打开后的多区域几何
 function makeScopeClient(scope) {
   return {
-    pc4View() { return { environment: { weather: { effectScope: scope, consent: true, city: CITY_A } } }; },
+    pc4View() { return { environment: { weather: { enabled: true, effectScope: scope, consent: true, city: CITY_A } } }; },
     pc4WeatherGet() {},
     get() { return { probed: true, pc4Revision: 1 }; },
     probe() {},

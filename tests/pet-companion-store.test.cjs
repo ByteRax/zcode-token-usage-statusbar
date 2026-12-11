@@ -157,6 +157,25 @@ test('pc4 store: CAS 写 revision 单调；冲突回 {ok:false,revision_conflict
   if (process.platform !== 'win32') assert.equal(fs.statSync(h.file).mode & 0o777, 0o600);
 });
 
+test('pc4 store: 存量 5 键 weather 文档（v763 及更早落盘）——读取补 enabled=false 且不改盘；下一次 CAS 随整文档固化', async (t) => {
+  const h = makeStore(t, 'wx5');
+  const legacy = pet.pc4Defaults();
+  delete legacy.environment.weather.enabled;   // v764 之前落盘的形状：没有天气总开关这个键
+  legacy.revision = 4;
+  fs.writeFileSync(h.file, JSON.stringify(legacy), 'utf8');
+  const bytes = fs.readFileSync(h.file, 'utf8');
+  assert.equal(h.store.peek().doc.environment.weather.enabled, false, '缺键按默认关读（不是当作开）');
+  assert.equal(Object.keys(h.store.peek().doc.environment.weather).length, 6, '下游恒见 6 键形态');
+  assert.equal(fs.readFileSync(h.file, 'utf8'), bytes, '读取本身不回写盘（纯内存归一）');
+  const seen = await h.store.set(4, { 'interaction.lookAround': false });
+  assert.equal(seen.ok, true, '5 键文档仍是合法的 CAS 基线');
+  const onDisk = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  assert.equal(onDisk.revision, 5);
+  assert.equal(onDisk.interaction.lookAround, false, '补键不吞掉本次 patch');
+  assert.equal(onDisk.environment.weather.enabled, false, '下一次整文档 CAS 把默认值固化成显式 false（与缺键语义一致）');
+  assert.equal(h.store.peek().doc.environment.weather.enabled, false);
+});
+
 test('pc4 store: 原子替换失败（tmp 写入 EACCES 注入）→ set 恒 resolve io_error，旧完整文档保留', async (t) => {
   const h = makeStore(t, 'ioerr');
   h.store.get();
