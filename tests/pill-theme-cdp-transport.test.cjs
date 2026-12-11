@@ -32,8 +32,9 @@ function harness(opts) {
   return { socket, transport, timers, fireTimers };
 }
 const settle = (p) => p.then(() => 'resolved', (e) => 'rejected: ' + e.message);
+/* 每条用例自带超时：传输层被改坏时，回归用例的是挂死而不是失败（变异批实测）——所以每条都限时，被改坏时报失败而不是挂住进程。 */
 
-test('CDP transport: a matching reply settles the call and clears its timer; unknown ids are ignored; error replies reject', async () => {
+test('CDP transport: a matching reply settles the call and clears its timer; unknown ids are ignored; error replies reject', { timeout: 10000 }, async () => {
   const h = harness();
   const a = h.transport.call('Runtime.evaluate', { expression: '1' });
   const b = h.transport.call('Page.enable');
@@ -50,7 +51,7 @@ test('CDP transport: a matching reply settles the call and clears its timer; unk
   assert.equal(h.timers.size, 0, '结算后不留定时器');
 });
 
-test('CDP transport: the socket closing rejects every in-flight call; nothing is left pending', async () => {
+test('CDP transport: the socket closing rejects every in-flight call; nothing is left pending', { timeout: 10000 }, async () => {
   const h = harness();
   const a = settle(h.transport.call('Runtime.evaluate', { expression: 'new Promise(() => {})' }));
   const b = settle(h.transport.call('Page.enable'));
@@ -63,7 +64,7 @@ test('CDP transport: the socket closing rejects every in-flight call; nothing is
   assert.equal(h.transport.pendingSize(), 0);
 });
 
-test('CDP transport: a socket error rejects every in-flight call', async () => {
+test('CDP transport: a socket error rejects every in-flight call', { timeout: 10000 }, async () => {
   const h = harness();
   const a = settle(h.transport.call('Page.enable'));
   h.socket.emit('error');
@@ -71,7 +72,7 @@ test('CDP transport: a socket error rejects every in-flight call', async () => {
   assert.equal(h.timers.size, 0);
 });
 
-test('CDP transport: a call that never gets a reply is rejected when its timeout fires; the timer is unref-ed', async () => {
+test('CDP transport: a call that never gets a reply is rejected when its timeout fires; the timer is unref-ed', { timeout: 10000 }, async () => {
   const h = harness();
   const p = settle(h.transport.call('Runtime.evaluate', { expression: 'never' }));
   const entry = [...h.timers.values()][0];
@@ -83,7 +84,7 @@ test('CDP transport: a call that never gets a reply is rejected when its timeout
   assert.equal(h.timers.size, 0);
 });
 
-test('CDP transport: sending on a socket that already closed rejects instead of hanging', async () => {
+test('CDP transport: sending on a socket that already closed rejects instead of hanging', { timeout: 10000 }, async () => {
   const h = harness();
   h.socket.open = false;
   assert.equal(await settle(h.transport.call('Page.enable')), 'rejected: sent after the socket closed');
@@ -91,7 +92,7 @@ test('CDP transport: sending on a socket that already closed rejects instead of 
   assert.equal(h.timers.size, 0);
 });
 
-test('CDP transport: the default per-call ceiling sits far above any page-side wait', () => {
+test('CDP transport: the default per-call ceiling sits far above any page-side wait', { timeout: 10000 }, () => {
   const seen = [];
   const socket = new FakeSocket();
   const transport = createCdpTransport(socket, {
