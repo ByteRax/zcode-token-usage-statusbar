@@ -530,8 +530,8 @@ test('suggest toggle: the consent hop gets its own 20s budget — a slow first w
     panel: { addEventListener: (ev, fn) => { if (ev === 'change') changeHandler = fn; }, querySelector: () => null, querySelectorAll: () => [] },
     gear: { querySelector: () => null }, syncEnhanceControls() {}, syncUpdate() {}, renderAll() {},
     showSettingsFeedback: (bad, busy) => feedback.push([now, bad, busy]),
-    setTimeout: (fn, ms) => { timers.set(++seq, { fn, at: now + ms }); return seq; },
-    clearTimeout: id => timers.delete(id),
+    setTimeout: (fn, ms) => { const handle = { id: ++seq, unrefCalls: 0, unref() { this.unrefCalls++; } }; timers.set(handle.id, { handle, fn, at: now + ms }); return handle; },
+    clearTimeout: id => { if (id && id.id) timers.delete(id.id); else timers.delete(id); },
   };
   vm.createContext(context);
   vm.runInContext(bootSource + '\n' + consentSource + '\n' + changeSource, context);
@@ -544,6 +544,9 @@ test('suggest toggle: the consent hop gets its own 20s budget — a slow first w
   assert.equal(context.state.suggestPending && context.state.suggestPending.id, context.window.__zusagePluginRequests[0].requestId, 'first hop still pending at its own ceiling');
   context.window.__zusagePluginResult({ id: context.window.__zusagePluginRequests[0].requestId, ok: true });
   assert.deepEqual(actions(), ['suggest', 'suggest-context-consent'], 'second hop: write the consent');
+  assert.equal(timers.size, 1, 'only the second hop’s timer is live (the first hop’s was cleared)');
+  assert.equal([...timers.values()][0].at, 15000 + 20000, 'the second hop’s budget starts when it is sent');
+  assert.equal([...timers.values()][0].handle.unrefCalls, 1, 'the fallback timer is unref-ed (docs/rules/tests.md §6)');
   advance(19000);   /* t = 34s：共用首跳定时器的旧实现在 t = 20s 就已塌缩 */
   assert.ok(context.state.suggestPending, 'the consent hop is still pending 19s into its own 20s budget');
   assert.equal(feedback.at(-1)[1], false, 'no failure feedback while the second hop is still within budget');
