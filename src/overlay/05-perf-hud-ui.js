@@ -91,9 +91,10 @@
       ".zu-perf-hud .zu-hud-ax-min{bottom:14px;left:0}" +
       ".zu-perf-hud .zu-hud-ax-x{bottom:0;transform:translateX(-50%)}" +
       ".zu-perf-hud .zu-hud-chart-cap{margin-top:2px}" +
-      "/* Hover Lens：轮次放大镜（§17）——非交互覆盖层，不拦截主图指针事件 */" +
+      "/* Hover Lens：轮次放大镜（§17）——可停留可点击（v761）；指针进出守卫见 zuHudWire 与本块 pointerleave */" +
       "/* Lens＝body 级 Portal（WP02）：fixed 视口坐标、不进 HUD 文档流、不被 overflow:hidden 裁剪 */" +
-      ".zu-hud-lens{position:fixed;width:232px;max-width:min(232px,calc(100vw - 16px));padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:none;z-index:2147483647;font-size:var(--zu-ui-fs-sm);line-height:1.45}" +
+      ".zu-hud-lens{position:fixed;width:268px;max-width:min(268px,calc(100vw - 16px));padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:auto;cursor:default;-webkit-app-region:no-drag;z-index:2147483647;font-size:var(--zu-ui-fs-sm);line-height:1.45}" +
+      ".zu-hud-lens.zu-hud-click{cursor:pointer}" +
       ".zu-hud-lens .zu-hud-lens-h{display:flex;justify-content:space-between;gap:8px;font-weight:650}" +
       ".zu-hud-lens .zu-hud-lens-models{display:flex;flex-wrap:wrap;gap:4px 10px;margin:4px 0 0;color:" + dim + "}" +
       ".zu-hud-lens .zu-hud-lens-models .zu-hud-dot{width:6px;height:6px}" +
@@ -306,13 +307,12 @@
         svg.appendChild(rect);
       }
     }
-    /* 曲线与面积：按「连续有效段」分组（y=null 断开），段内 ≥3 点走保形曲线、2 点直线、
-     * 1 点只画点（HTML 点层负责）。面积按每段单独闭合到 100。 */
+    /* 曲线与面积：有效点连成一条（y=null 的空桶/空速点只跳过不切断——跨空档直连，点层照旧在
+     * 实际点上），段内 ≥3 点走保形曲线、2 点直线、1 点只画点（HTML 点层负责）。面积整条闭合到 100。 */
     var segs = [], cur = [];
     for (k = 0; k < chart.pts.length; k++) {
       var p = chart.pts[k];
       if (p.y != null && isFinite(p.y)) cur.push(p);
-      else if (cur.length) { segs.push(cur); cur = []; }
     }
     if (cur.length) segs.push(cur);
     for (k = 0; k < segs.length; k++) {
@@ -534,7 +534,10 @@
       pendingX = e.clientX; gen = hud.selGen | 0;
       if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
     });
-    plot.addEventListener("pointerleave", function () {
+    plot.addEventListener("pointerleave", function (e) {
+      /* 指针移进气泡（relatedTarget 落在 lens 内）：悬停保持——气泡盖住的 leave 不清悬停，
+       * 否则「压上气泡→气泡藏→又露出绘图区→再显示」闪没（用户报：一悬停气泡就关闭）。 */
+      if (e.relatedTarget && ZU_HUD_LENS && ZU_HUD_LENS.el && ZU_HUD_LENS.el.contains(e.relatedTarget)) return;
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
       frame = 0; zuHudHover(hud, plot, -1);
     });
@@ -566,7 +569,10 @@
       for (j = 0; j < chart.legend.length; j++) colors[chart.legend[j].key] = chart.legend[j].color;
       var ns = "http://www.w3.org/2000/svg";
       for (j = 0; j < chart.pts.length; j++) {
-        if (chart.pts[j].cov === "uncovered") continue;   // F01：未读取的桶连占位点都不画（留真实空档）
+        /* F01：未读取的桶连占位点都不画（留真实空档）；桶模式无有效速度的点也不画——
+         * 坐标投影对 y=null 兜底垂直中线，画出来就是悬空在中线、不在折线上（用户报的错位点）。
+         * drill 的「—」占位点不受影响（有意的空速标记，非桶空档语义）。 */
+        if (chart.pts[j].cov === "uncovered" || (chart.mode === "buckets" && chart.pts[j].y == null)) continue;
         var q = zuHudPtAt(chart, chart.pts[j]);
         if (chart.pts[j].segs) {   // 混合模型比例环（§14）：SVG 圆弧分段，先画环再叠点
           var ring = document.createElementNS(ns, "svg");
@@ -593,7 +599,7 @@
         dot.className = "zu-hud-pt"; dot.setAttribute("data-zu-hud-i", String(j)); dot.setAttribute("aria-hidden", "true");
         dot.style.left = q.x.toFixed(2) + "%"; dot.style.top = q.y.toFixed(2) + "%";
         var col = chart.pts[j].key ? colors[chart.pts[j].key] : "";
-        if (col) dot.style.background = col;
+        dot.style.background = col || "currentColor";   // 桶点无 key：兜底与折线同色，免得透明点只剩选中环（空心黑点）
         plot.appendChild(dot);
       }
       if (!plot.__zuHudXh) {
@@ -648,7 +654,7 @@
     holder.innerHTML = "";
     if (chart.mode === "none" || !chart.xLabels.length) return;
     var n = chart.xLabels.length;
-    var half = function (i2) { return (chart.xLabels[i2].text.length * 6.4 + 8) / 2; };   // 近似文本半宽（10px tabular 数字 ≈6px/字符）
+    var half = function (i2) { return (chart.xLabels[i2].text.length * 6 + 2) / 2; };   // 近似文本半宽（10px tabular 数字 0.6em≈6px/字符＋2px 总余量；标点更窄，恒保守于真实）
     var keep = new Array(n);
     for (i = 0; i < n; i++) keep[i] = false;
     keep[0] = true; keep[n - 1] = true;
@@ -714,14 +720,35 @@
     return chart.mode + "\x1f" + (chart.range || "") + "\x1f" + (id == null ? "" : String(id)) + "\x1f" +
       zuHudLensPointSig(pt) + "\x1f" + lang + "\x1f" + zuHudDayStart(new Date());
   }
-  /* Hover Lens（§17）：悬停零点击看轮内细节。非交互覆盖层（pointer-events:none），悬停不查询、
-   * 不发 IPC、不重建主图；内容按当前所述点现拼（≤10 轮 × 有界字段，纯字符串），命中缓存则整段复用。 */
+  /* Hover Lens（§17）：悬停零点击看轮内细节。悬停不查询、
+   * 不发 IPC、不重建主图；内容按当前所述点现拼（≤10 轮 × 有界字段，纯字符串），命中缓存则整段复用。
+   * 气泡本体可停留可点击（v761）：指针压在气泡上时主图悬停冻结（回绘图区无缝续看，移到气泡外空档即收），
+   * 点击气泡＝点击当前所述点（下钻/锁定，foot 文案「点击展开逐次」的字面落实）。 */
   function zuHudLensSync(plot, chart, sel, colors) {
     if (!ZU_HUD_LENS) {
       var el = document.createElement("div");
       el.className = "zu-hud-lens";
       el.hidden = true;
       el.setAttribute("aria-hidden", "true");
+      el.addEventListener("mousedown", function (e) { e.preventDefault(); });   // 点气泡不夺焦点：图表 focusout 不被触发，「点击＝下钻/锁定」在图表持焦且纯悬停无锁定的窗口也成立
+      el.addEventListener("click", function () {   // 点击气泡＝点击当前所述点：多请求轮下钻（「点击展开逐次」）、其余锁定该点
+        var owner = ZU_HUD_LENS ? ZU_HUD_LENS.plot : null;
+        var hudO = owner && owner.__zuHudHud;
+        var chartO = hudO && hudO.model && hudO.model.chart ? hudO.model.chart : null;
+        if (chartO && chartO.selIdx >= 0) zuHudLockAt(hudO, owner, chartO.selIdx);
+      });
+      el.addEventListener("pointerleave", function (e) {   // 气泡→绘图区外：与移出绘图区同款清悬停（锁定不受影响）；plot→气泡的离开由 zuHudWire 守卫放行，这里补「气泡→空档」的收尾
+        var own = ZU_HUD_LENS ? ZU_HUD_LENS.plot : null;
+        var rt = e.relatedTarget;
+        if (own && rt && own.contains(rt)) return;   // 直接回绘图区：交给 pointermove 无缝接管，避免藏了又闪现
+        /* 合成边界事件不收：布局把气泡从静止指针下挪走（键盘方向键换点）时 Chromium 会补发
+         * pointerleave，relatedTarget 落在卡面内——指针没真离开，清了悬停会让键盘每步弹回
+         * 最新点（浏览器用例「热重载等价」实证）。只有指针真离卡（rt 出卡/出窗）才算空档。 */
+        var card = own && own.closest ? own.closest(".tip") : null;
+        if (rt && card && card.contains(rt)) return;
+        var hudO = own && own.__zuHudHud;
+        if (hudO) zuHudHover(hudO, own, -1);
+      });
       (document.body || document.documentElement).appendChild(el);
       ZU_HUD_LENS = { el: el, plot: null, cache: {}, order: [] };
     }
@@ -752,10 +779,11 @@
      * 「compact 可容、normal 超阈」的窗口里每拍加/摘交替翻形态（R1-P2）。同一份缓存 HTML。 */
     var wasCompact = lens.classList.contains("zu-hud-lens-compact");
     if (!wasCompact && lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
-    else if (wasCompact) {
+    else if (wasCompact) {   // R1-P2：摘档判据量「正常档」高度（临时摘类量完再决定），非紧凑档每拍不重测（v761 恢复既有形式）
       lens.classList.remove("zu-hud-lens-compact");
       if (lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
     }
+    lens.classList.toggle("zu-hud-click", !!zuHudPointSelId(chart, sel));   // turns/drill 点有 id 才承诺可点（下钻/锁定）；桶点无可点对象不撒 cursor 的谎
     var lw = lens.offsetWidth, lh = lens.offsetHeight;
     var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     var cands = [
@@ -802,12 +830,13 @@
       if (pt.ongoing) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("当前时段统计中", "period still counting")) + "</span></div>";
     } else if (pt.turn) {
       var t = pt.turn;
-      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudPreciseClock(t.at)) + '</span><span class="zu-hud-dim">' + zuHudEsc(L("本轮 ", "turn · ") + (t.reqs | 0) + L(" 次请求", " request(s)")) + "</span></div>";
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudFullStamp(t.at)) + '</span><span class="zu-hud-dim">' + zuHudEsc(L("本轮 ", "turn · ") + (t.reqs | 0) + L(" 次请求", " request(s)")) + "</span></div>";
       var pairs = [], pi;
       for (pi = 0; pi < t.models.length; pi++) pairs.push({ provider: t.models[pi].provider_id, model: t.models[pi].model_id });
       h += '<div class="zu-hud-lens-models">' + zuHudChipsHtml(zuHudLegend(pairs)) + "</div>";
       /* 轮内迷你图（§17.2）：多请求且 ≥2 个有效样本才画；保形曲线＋渐变＋本轮均速线；
-       * 独立小坐标系（viewBox 保持比例，preserveAspectRatio 默认 meet 不拉伸成椭圆） */
+       * 独立小坐标系（viewBox 保持比例，preserveAspectRatio 默认 meet 不拉伸成椭圆）。
+       * 左列 32px 给 Y 轴数值（左上＝图内峰值、左下＝图内最低值，整数、弱化色）——光一条曲线没标尺看不懂（用户口径）。 */
       var dp = zuHudDrillPoints(t), valid = [];
       for (pi = 0; pi < dp.length; pi++) if (dp[pi].y != null) valid.push(dp[pi]);
       if (valid.length >= 2 && t.reqs > 1) {
@@ -817,8 +846,8 @@
         if (!(hi2 > lo)) { lo -= 1; hi2 += 1; }
         var ns = "http://www.w3.org/2000/svg";
         var mini = document.createElementNS(ns, "svg");
-        mini.setAttribute("class", "zu-hud-lens-mini"); mini.setAttribute("width", "212"); mini.setAttribute("height", "44");
-        mini.setAttribute("viewBox", "0 0 212 44");
+        mini.setAttribute("class", "zu-hud-lens-mini"); mini.setAttribute("width", "248"); mini.setAttribute("height", "44");
+        mini.setAttribute("viewBox", "0 0 248 44");
         mini.setAttribute("aria-hidden", "true");
         var mg = document.createElementNS(ns, "linearGradient");
         var mid = "zuLensGrad" + (plot.__zuHudLensSeq = (plot.__zuHudLensSeq | 0) + 1);
@@ -829,14 +858,23 @@
         ms2.setAttribute("offset", "1"); ms2.setAttribute("stop-color", "currentColor"); ms2.setAttribute("stop-opacity", "0");
         mg.appendChild(ms1); mg.appendChild(ms2);
         var mdefs = document.createElementNS(ns, "defs"); mdefs.appendChild(mg); mini.appendChild(mdefs);
-        var mapP = function (p) { return { x: 4 + p.x * 204, y: 6 + (1 - (p.y - lo) / (hi2 - lo)) * 32 }; };
+        var mapP = function (p) { return { x: 34 + p.x * 210, y: 6 + (1 - (p.y - lo) / (hi2 - lo)) * 32 }; };
+        var mtx = function (v, y) {   // Y 轴数值（9px 弱化文本，只占左列、不压曲线区）
+          var mt = document.createElementNS(ns, "text");
+          mt.setAttribute("x", "2"); mt.setAttribute("y", String(y));
+          mt.setAttribute("font-size", "9"); mt.setAttribute("fill", "currentColor"); mt.setAttribute("fill-opacity", "0.55");
+          mt.textContent = String(Math.round(v));
+          return mt;
+        };
+        mini.appendChild(mtx(hi2, 9));
+        mini.appendChild(mtx(lo, 41));
         var mp = valid.map(mapP), mon = zuHudMonotone(mp), md = "M" + mp[0].x.toFixed(1) + " " + mp[0].y.toFixed(1);
         if (mon) for (pi = 0; pi < mon.length; pi++) md += "C" + mon[pi].cx1.toFixed(1) + " " + mon[pi].cy1.toFixed(1) + " " + mon[pi].cx2.toFixed(1) + " " + mon[pi].cy2.toFixed(1) + " " + mon[pi].x.toFixed(1) + " " + mon[pi].y.toFixed(1);
         else md += "L" + mp[1].x.toFixed(1) + " " + mp[1].y.toFixed(1);
         if (avg) {
           var my = 6 + (1 - (avg.tps - lo) / (hi2 - lo)) * 32;
           var mln = document.createElementNS(ns, "line");
-          mln.setAttribute("x1", "4"); mln.setAttribute("x2", "208"); mln.setAttribute("y1", my.toFixed(1)); mln.setAttribute("y2", my.toFixed(1));
+          mln.setAttribute("x1", "34"); mln.setAttribute("x2", "244"); mln.setAttribute("y1", my.toFixed(1)); mln.setAttribute("y2", my.toFixed(1));
           mln.setAttribute("stroke", "currentColor"); mln.setAttribute("stroke-width", "1"); mln.setAttribute("stroke-dasharray", "2 3"); mln.setAttribute("opacity", "0.32");
           mini.appendChild(mln);
         }
@@ -880,9 +918,8 @@
         if (dp[pi].y != null && zuHudIsNum(t.tps) && t.tps > 0 && dp[pi].y < t.tps * ZU_HUD_SLOW_FRAC) slow++;
       }
       if (slow) h += '<div class="zu-hud-lens-foot"><span class="zu-hud-lens-slow">' + zuHudEsc(L("橙环提示：轮内偏慢", "slower-than-turn markers")) + " " + slow + '</span><span>' + zuHudEsc(t.reqs > 1 ? L("点击展开逐次 ›", "click to expand ›") : "") + "</span></div>";
-      else if (t.reqs > 1 && t.previewTruncated) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("预览有界 · 完整记录按需读取", "bounded preview · full records on demand")) + '</span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";
       if (t.reqsTruncated) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("该轮超出读取预算，仅统计前 1000 次请求", "turn beyond the read budget; first 1000 requests counted")) + "</span></div>";
-      else if (t.reqs > 1) h += '<div class="zu-hud-lens-foot"><span></span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";
+      else if (t.reqs > 1 && !slow) h += '<div class="zu-hud-lens-foot"><span></span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";   // 补位：没有橙环提示行才补展开提示（防重复；「预览有界」披露行已按用户口径删除）
     }
     return h;
   }

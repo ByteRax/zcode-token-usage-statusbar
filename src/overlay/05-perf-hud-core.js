@@ -203,6 +203,12 @@
     return t;
   }
   function zuHudSec(ms) { return zuHudPos(ms) ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s" : null; }
+  /* 完整时刻（用户口径）：yyyy-MM-dd HH:mm:ss 精确到秒；未知时间如实 —（不伪造）。 */
+  function zuHudFullStamp(ms) {
+    if (!zuHudPos(ms)) return "—";
+    var dt = new Date(ms), p2 = function (x) { return (x < 10 ? "0" : "") + x; };
+    return dt.getFullYear() + "-" + p2(dt.getMonth() + 1) + "-" + p2(dt.getDate()) + " " + zuHudClock(ms) + ":" + p2(dt.getSeconds());
+  }
   function zuHudTpsText(v) { return zuHudPos(v) ? v.toFixed(1) + L(" t/s", " t/s") : null; }
   /* 最近一轮耗时构成：六桶里只画有值的桶；性能域给的是互斥分桶（之和＝墙钟）。 */
   /* 最近一轮耗时构成：性能域的互斥分桶归成五段（生成／等待／工具／重叠／其他与未知），之和＝墙钟。 */
@@ -308,7 +314,7 @@
     return pts;
   }
   /* 时间桶序列（§10）：range=today 用小时桶（今天 00:00 起 24 槽），7d/30d 用日桶（含今天
-   * 的最近 N 天）。缺桶/空桶占位 y=null（断线不补零），有请求无有效速度的桶保留柱。 */
+   * 的最近 N 天）。缺桶/空桶占位 y=null（绘制端跨空档直连，不补零不截线），有请求无有效速度的桶保留柱。 */
   function zuHudBucketSeries(buckets, range, now) {
     var axis = zuHudRangeAxis(range, now);
     var src = buckets && (range === "today" ? buckets.hours : buckets.days);
@@ -796,7 +802,7 @@
       m.line2 = L("当前轮由用户取消", "Turn cancelled by the user");
       m.cap = L("取消不计服务端失败", "cancellations are not provider failures");
       m.cap2 = L("已完成的请求留在历史里", "completed requests remain in history");
-      m.time = zuHudClock(st && st.endedAt);
+      m.time = zuHudFullStamp(st && st.endedAt);
       m.body = { kind: "notice", tone: "", text: L("取消是独立终态：不进失败率，也不伪造速度。", "Cancelled is its own terminal state: not a failure, and no speed is invented.") };
       m.chart.mode = m.chart.pts.length ? m.chart.mode : "none";
       return m;

@@ -2186,6 +2186,14 @@
         subPopCancelHide();
         return;
       }
+      /* v761：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与 fxTip 同款保活：指针停在气泡上视同
+       * 仍在条面——气泡伸出卡矩形时不再被走廊/列宽限/left-bar 判定收掉；移出气泡后下一个
+       * 采样点落回既有分支自愈（该收照收）。 */
+      if (mt && mt.closest && mt.closest(".zu-hud-lens")) {
+        mouseInBar = true;
+        cancelTipGrace();
+        return;
+      }
       /* v217 统一子代理浮层：进出判定先于 150ms 节流（preview 离开要跟手）；
        * pinned 不受鼠标影响，浮层/入口内移动取消延迟关闭 */
       if (subPopOpen()) {
@@ -2445,7 +2453,7 @@
           fxTip.style.display !== "block" && spdLegendTip.style.display !== "block") return;
       if (!t || !t.closest) return;
       /* 各弹框与统一子代理浮层内部不算外点：各自已有 outside/关闭链，点弹框不联动收 */
-      if (t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop")) return;
+      if (t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-hud-lens,.zu-pico-ov,.zu-settings-backdrop")) return;
       if (panel.classList.contains("open") && panel.contains(t)) return;   // 设置面板内部
       /* 悬停浮层本体内部按压是交互不是关闭（切 Tab/选维度/看图表）；
        * v362：sysmon 浮层（sysTip）同理——点 ⓘ 不联动收其它浮层 */
