@@ -21284,7 +21284,7 @@ var ZU_PET_CENTER_HUB_CSS =
   /* 没有点击行为的行不显示手型（06 给所有 .zu-pet3-row 设了 pointer，那本是给 label 行的） */
   ".zu-settings .zu-pet4-hub div.zu-pet3-row{cursor:default}" +
   /* 环境区·天气：行内范式与卡片其余行一致——左标签（占满）、右控件组（按内容宽、贴右缘、放不下才换行） */
-  ".zu-settings .zu-pet3-row.zu-pe4-cityrow,.zu-settings .zu-pet3-row.zu-pe4-pickedrow{flex-wrap:wrap}" +
+  ".zu-settings .zu-pet3-row.zu-pe4-cityrow,.zu-settings .zu-pet3-row.zu-pe4-pickedrow{flex-wrap:wrap;justify-content:flex-end}" +
   ".zu-settings .zu-pet3-row.zu-pe4-cityrow>span:first-child,.zu-settings .zu-pet3-row.zu-pe4-pickedrow>span:first-child{min-width:max-content}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-citypair{display:flex;gap:8px;align-items:center;flex:0 1 auto;min-width:0;flex-wrap:wrap;justify-content:flex-end}" +
   ".zu-settings .zu-pet3-row input.zu-pe4-city{flex:0 1 220px;width:220px;max-width:100%;min-width:0;box-sizing:border-box}" +
@@ -21310,7 +21310,8 @@ var ZU_PET_CENTER_HUB_CSS =
   ".zu-settings .zu-pe4-prev-canvas{display:block;width:100%;height:56px}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-prev-name{display:inline-block;margin-top:4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-prev-mode{display:block;float:right;margin-top:4px;color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
-  ".zu-settings .zu-pe4-prev-chips{display:flex;gap:6px;flex-wrap:wrap}" +
+  /* chips 间距写 8px（v762 归一）：原 6px 与 06 行规则同特异性而恒被压掉，是死声明；8px=实际生效值，样式表先后不再影响结果 */
+  ".zu-settings .zu-pe4-prev-chips{display:flex;gap:8px;flex-wrap:wrap}" +
   ".zu-settings .zu-pe4-prev-chip{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)));cursor:pointer}" +
   ".zu-settings .zu-pe4-prev-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5))}" +
   ".zu-settings .zu-pe4-prev-chip:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
@@ -61642,7 +61643,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v761";   // v760 old → v761 new（HUD 镜头气泡可停留可点击收口：指针进出守卫与合成边界事件免疫、外点/遮挡/自清豁免登记、趋势跨空档直连、桶点色兜底与错位点不画；上一跳 v760=伙伴中心布局）
+    var VERSION = "v762";   // v761 old → v762 new（复审收尾批：specs/rules 门禁残留对齐 12-11 明令、伙伴中心 chips 间距归一与窄行换行贴右；上一跳 v761=HUD 镜头气泡收口）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

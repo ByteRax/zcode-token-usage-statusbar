@@ -77,4 +77,4 @@ python3 -B scripts/manage_supporters.py prepare --file work.json --out candidate
 | UI03 返回链 + REG01（二维码零回归） | `tests/overlay-contact-support.test.cjs`、`tests/test_contact_qr_assets.py`（资产 hash 不变；v685 导航节见 specs/contact-support.md） |
 | NET01–NET05 / CACHE01–03 / IPC01–02 / HOT01–03（域请求白名单、TTL、single-flight、原子缓存、信任门、热更） | `tests/domain-supporters.test.cjs`（域侧并行角色落地，冷边界「待完全重启」按域规则报告） |
 | REG02（分发/构建登记） | `tests/test_plugin_package.py` + check_deps/impact/conventions 按现行规则 |
-| GATE01 | `python3 -B scripts/check_all.py --dev` 定向 → 最终 `--gate` 收口（本数据层文件不改变运行链，按门禁实际输出为准） |
+| GATE01 | `python3 -B scripts/check_all.py --dev` 定向收口（本数据层文件不改变运行链；提交/合并前不跑全量门禁，2026-12-11 明令，发版才跑 `--full --fresh`） |
