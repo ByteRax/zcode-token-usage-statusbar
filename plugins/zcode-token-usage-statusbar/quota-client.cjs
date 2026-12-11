@@ -895,8 +895,16 @@ for (const fam of ["bigmodel", "zai"]) {
       const altFirst = !!(j.altPreferredFams && j.altPreferredFams.has(fam));
       const hit = hostCredDecrypt(raw, fam, conf.credKey, j.env, undefined, altFirst);
       if (!hit) return null;
-      if (!hit.token) return { decryptFailed: true, fingerprint: "host:" + sha16(hit.enc) };
-      return { token: hit.token, fingerprint: "host:" + sha16(hit.enc), source: "host", key: hit.key };
+      /* 指纹并上新式键信封（每日巡检 WDA-208）：auth_failed 的冻结按「凭据指纹没变」判定，而宿主 4.x 只刷新
+       * 新式键、旧键停更——双键同轮俱死后若指纹只含旧键，宿主刷新多少次都不解冻，只能手动强刷或重启。
+       * 并进来之后任一键被刷新都会解冻重查，下一拍的回退随即命中新式键；没有新式键的家族指纹不变。 */
+      let altTail = "";
+      for (const alt of HOST_ALT_CRED_KEYS[fam] || []) {
+        const e = raw[alt.key];
+        if (typeof e === "string" && e) { altTail = "|" + sha16(e); break; }
+      }
+      if (!hit.token) return { decryptFailed: true, fingerprint: "host:" + sha16(hit.enc) + altTail };
+      return { token: hit.token, fingerprint: "host:" + sha16(hit.enc) + altTail, source: "host", key: hit.key };
     },
     async fetchOne(j, ctx, cred, ctl) {
       const url = (conf.envUrl && j.env[conf.envUrl]) || conf.origin + QUOTA_PATH;

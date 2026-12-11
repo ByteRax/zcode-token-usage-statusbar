@@ -511,6 +511,55 @@ test("client: 宿主 4.x 旧键在场但被服务端判死（HTTP 200+code 401 �
     (err) => err.code === "network_error");
 });
 
+test("client: 双键同轮俱死后冻结——宿主只刷新新式键（旧键停更）也要解冻，下一轮回退即命中（每日巡检 WDA-208）", async () => {
+  const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
+  const DEAD_BODY = JSON.stringify({ code: 401, msg: "登录状态已过期", success: false });
+  /* 「键没变」必须复用同一份密文：encryptValue 每次产生新密文，重新加密等于换了一把键 */
+  const legacyEnc = encryptValue("legacy.dead.tok");
+  const linkedDeadEnc = encryptValue(linkedJson("linked.dead.tok"));
+  const a = makeClient({ creds: {
+    "oauth:bigmodel:access_token": legacyEnc,
+    "oauth:linked_bigmodel": linkedDeadEnc,
+  } });
+  a.client.noteProvider("account:bigmodel-individual-coding-plan");
+  a.client.tick();
+  a.calls[0].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  a.calls[1].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(a.client.view().status, "auth_failed");
+  assert.equal(a.calls.length, 2);
+  /* 冻结期间只动了别的家族的凭据：本族两把键的密文都没变，不得解冻空转 */
+  a.clock.t += 60 * 60 * 1000;
+  a.credsRef.value = {
+    "oauth:bigmodel:access_token": legacyEnc,
+    "oauth:linked_bigmodel": linkedDeadEnc,
+    "oauth:zai:access_token": encryptValue("zai.somewhere.tok"),
+  };
+  a.client.credentialsChanged();
+  a.client.tick();
+  assert.equal(a.calls.length, 2, "无关凭据变化不解冻");
+  /* 离线数日后回来：宿主刷新了登录态——4.x 只写新式键，旧键一个字节都没变 */
+  a.clock.t += 3 * 24 * 3600 * 1000;
+  a.credsRef.value["oauth:linked_bigmodel"] = encryptValue(linkedJson("linked.renewed.tok"));
+  a.client.credentialsChanged();
+  a.client.tick();
+  assert.equal(a.calls.length, 3, "新式键被宿主刷新即解冻重查");
+  assert.equal(a.calls[2].auth, "legacy.dead.tok", "冻结前没记住偏好：第一枪仍是旧键");
+  a.calls[2].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(a.calls.length, 4, "旧键判死 → 回退新式键");
+  assert.equal(a.calls[3].auth, "linked.renewed.tok");
+  a.calls[3].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(a.client.view().status, "ok");
+  a.clock.t += Q.TTL_MS + 1;
+  a.client.tick();
+  assert.equal(a.calls[4].auth, "linked.renewed.tok", "偏好记住：后续轮直接走新式键");
+  a.calls[4].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+});
+
 test("client: no-plan freezes; manual refresh forces; env key overrides decrypt", async () => {
   const { client, calls } = makeClient({
     creds: null,
