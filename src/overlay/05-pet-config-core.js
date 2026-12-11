@@ -22,7 +22,7 @@ var PC4_CFG_DEFAULTS = {
   appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
   environment: {
     dayNight: true,   /* v729 恢复十一款昼夜摆件：默认开（恢复语义；旧版关过的用户在新开关关一次即写入本配置） */
-    weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
+    weather: { enabled: false, city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },   /* v764 enabled=天气总开关，默认关（12-11 用户明令；与引擎 08 默认逐字镜像；存量文档缺席按关读，引擎读路径补显式 false） */
   },
   interaction: {
     hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: "bouncy",
@@ -214,6 +214,7 @@ var PC4_CFG_FIELDS = {
   "environment.weather.refreshMode": { kind: "enum", enum: ["manual", "auto"], zh: "刷新方式", en: "Refresh" },
   "environment.weather.effectScope": { kind: "enum", enum: ["off", "local", "window"], zh: "效果范围", en: "Effect scope" },
   "environment.weather.chatContextConsent": { kind: "bool", zh: "聊天附带天气", en: "Weather in chat context" },
+  "environment.weather.enabled": { kind: "bool", zh: "天气效果", en: "Weather effects" },   /* v764 天气总开关 */
   "interaction.hoverFeedback": { kind: "bool", zh: "悬停打招呼", en: "Hover greeting" },
   "interaction.lookAround": { kind: "bool", zh: "环视", en: "Look around" },
   "interaction.lookRadius": { kind: "int", min: 100, max: 500, zh: "环视半径（px）", en: "Look radius (px)" },

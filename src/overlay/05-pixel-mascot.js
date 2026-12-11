@@ -831,8 +831,12 @@
       zuMascotCreateHabitatEl(rec, rec.stage);
       if (rec.habWrap && rec.habSyncGround) rec.habSyncGround();   // v743：lift 态新建即对齐当前地面（不等下一次 lift 变化）
     } else if (!want && rec.habWrap) {
+      /* v764：habitatCleanup（v745 P1-03 统一 Dispose）内部先置空 rec.habWrap——旧写法随后
+       * rec.habWrap.remove 读到 null 抛错被 catch 吞掉，DOM 摘除永不执行（真机实证：开关一次
+       * 多一枚孤儿摆件）。先摘局部引用再清，摘 DOM 按局部引用走。 */
+      var deadWrap = rec.habWrap;
       if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
-      try { if (rec.habWrap.remove) rec.habWrap.remove(); } catch (e) { }
+      try { if (deadWrap.remove) deadWrap.remove(); } catch (e) { }
       rec.habWrap = null;
       rec.habitat = null;
       rec.habitatCtx = null;
@@ -4405,7 +4409,10 @@
       var envV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
       envWx = envV && envV.environment && envV.environment.weather ? envV.environment.weather : null;
     } catch (eWv) { envWx = null; }
-    var scope = envWx && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
+    /* v764 天气总开关（默认关）：只有 enabled === true 才放行——scope 否则压 off（env-core 资格
+     * 纯函数只认 local|window），feedable 的取数与渲染随之全停；视图缺席 enabled 键按默认关读
+     * （引擎读路径已对存量文档补显式值，此兜底只服务测试桩/极端形状）。 */
+    var scope = envWx && envWx.enabled === true && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
     var feedable = !!(scope !== "off" && envWx && envWx.consent === true && envWx.city);
     /* PE-011 地点身份键：placeId（对象城市）或城市名（字符串兜底，测试桩/旧视图形状）。 */
     var placeKey = envWx && envWx.city && typeof envWx.city === "object"
@@ -4448,7 +4455,7 @@
             var curV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
             curWx = curV && curV.environment && curV.environment.weather ? curV.environment.weather : null;
           } catch (eCur) { curWx = null; }
-          var curScope = curWx && (curWx.effectScope === "local" || curWx.effectScope === "window") ? curWx.effectScope : "off";
+          var curScope = curWx && curWx.enabled === true && (curWx.effectScope === "local" || curWx.effectScope === "window") ? curWx.effectScope : "off";
           if (!(curScope !== "off" && curWx && curWx.consent === true && curWx.city)) return;
           var curObj = !!(curWx.city && typeof curWx.city === "object");
           var curPid = curObj ? String(curWx.city.placeId || "") : String(curWx.city || "");

@@ -300,6 +300,8 @@ var ZU_PET_CENTER_HUB_CSS =
   ".zu-settings .zu-pet4-hub .zu-pet3-row.zu-pc3-dndrow>select{min-width:0}" +
   ".zu-settings .zu-pe4-attrlink{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
   ".zu-settings .zu-pe4-attrlink:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  /* v764：天气卡头部改「标题兼开关」——标题左、checkbox 靠右并垂直居中（配套 HTML 在 05-pet-env-ui hubHtml） */
+  ".zu-settings .zu-pe4-weather .zu-pet3-sec{display:flex;gap:12px;align-items:center;justify-content:space-between}" +
   ".zu-settings .zu-pet3-row.zu-pe4-prevrow{display:block}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-prevwrap{display:block;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));padding:6px 8px;position:relative;overflow:hidden}" +
   ".zu-settings .zu-pe4-prev-canvas{display:block;width:100%;height:56px}" +

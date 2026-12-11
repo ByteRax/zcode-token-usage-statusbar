@@ -255,7 +255,7 @@ test('PC4 F-P1-1: view is strictly null before the receipt, then the fresh snaps
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
-  const client = makePetClient({ effectScope: 'local', consent: true, city: '北京' });
+  const client = makePetClient({ enabled: true, effectScope: 'local', consent: true, city: '北京' });
   h.ctx.zuPetClient = client;
   const env = captureEnvFx(h);
   const rec = bootStage(h);
@@ -281,11 +281,62 @@ test('PC4 F-P1-1: view is strictly null before the receipt, then the fresh snaps
   h.ctx.zuMascotDispose();
 });
 
+test('PC4 v761: 天气总开关（默认关）——enabled=false 一票关闭；存量视图缺席 enabled 键按默认关读', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makePetClient({ enabled: false, effectScope: 'local', consent: true, city: '北京' });
+  h.ctx.zuPetClient = client;
+  const env = captureEnvFx(h);
+  bootStage(h);
+
+  h.ctx.zuMascotTick();
+  const p = env.updates[env.updates.length - 1];
+  assert.equal(p.scope, 'off', 'master off forces scope off regardless of effectScope');
+  assert.equal(p.view, null, 'nothing feeds with the master switch off');
+  assert.equal(client.requests.length, 0, 'no weather-get when the master switch is off');
+  h.ctx.zuMascotDispose();
+
+  /* 存量视图（enabled 键缺席）：默认关语义——scope 压 off、不取数（引擎读路径会给存量文档补显式 false） */
+  const h2 = createHarness({ mascotRoster: { g: 1 } });
+  h2.ctx.Date = clock.ctor;
+  const client2 = makePetClient({ effectScope: 'local', consent: true, city: '北京' });
+  h2.ctx.zuPetClient = client2;
+  const env2 = captureEnvFx(h2);
+  bootStage(h2);
+  h2.ctx.zuMascotTick();
+  assert.equal(env2.updates[env2.updates.length - 1].scope, 'off', 'view without the enabled key reads as the default (off)');
+  assert.equal(client2.requests.length, 0, 'legacy-shaped view fetches nothing until enabled arrives');
+  h2.ctx.zuMascotDispose();
+});
+
+test('PC4 v761: 运行中关闭总开关——scope 立即压 off，已获快照停止喂入（view 归 null）', () => {
+  const clock = makeClock();
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.Date = clock.ctor;
+  const client = makePetClient({ enabled: true, effectScope: 'local', consent: true, city: '北京' });
+  h.ctx.zuPetClient = client;
+  const env = captureEnvFx(h);
+  bootStage(h);
+  h.ctx.zuMascotTick();
+  const S = snap({ fetchedAt: clock.now, expiresAt: clock.now + 300000 });
+  client.flush(true, S);
+  h.ctx.zuMascotTick();
+  assert.equal(env.updates[env.updates.length - 1].view, S, 'baseline: fresh snapshot feeds');
+
+  client.pc4View = () => ({ environment: { weather: { enabled: false, effectScope: 'local', consent: true, city: '北京' } } });
+  h.ctx.zuMascotTick();
+  const p = env.updates[env.updates.length - 1];
+  assert.equal(p.scope, 'off', 'flip to off mirrors on the next beat');
+  assert.equal(p.view, null, 'the snapshot no longer feeds with the master off');
+  h.ctx.zuMascotDispose();
+});
+
 test('PC4 F-P1-1: an expired snapshot falls back to view=null and refresh attempts stay inside the 60s throttle', () => {
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
-  const client = makePetClient({ effectScope: 'local', consent: true, city: '北京' });
+  const client = makePetClient({ enabled: true, effectScope: 'local', consent: true, city: '北京' });
   h.ctx.zuPetClient = client;
   const env = captureEnvFx(h);
   const rec = bootStage(h);
@@ -324,7 +375,7 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
-  const client = makePetClient({ effectScope: 'window', consent: true, city: '上海' });
+  const client = makePetClient({ enabled: true, effectScope: 'window', consent: true, city: '上海' });
   h.ctx.zuPetClient = client;
   const env = captureEnvFx(h);
   const rec = bootStage(h);
@@ -336,7 +387,7 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
   assert.equal(env.updates[env.updates.length - 1].view, S, 'baseline: the consented feed delivers the snapshot');
   assert.equal(client.requests.length, 1);
 
-  client.pc4View = () => ({ environment: { weather: { effectScope: 'window', consent: false, city: '上海' } } });
+  client.pc4View = () => ({ environment: { weather: { enabled: true, effectScope: 'window', consent: false, city: '上海' } } });
   h.ctx.zuMascotTick();   // 撤权：缓存即弃、view 恒 null、不再发请求
   let p = env.updates[env.updates.length - 1];
   assert.equal(p.view, null, 'revoked consent feeds null immediately (cached snapshot dropped)');
@@ -353,7 +404,7 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
   // 从未授权：全程零 weather-get（D4「consent!==true 全程零网络」的喂入端面）
   const h2 = createHarness({ mascotRoster: { g: 1 } });
   h2.ctx.Date = makeClock().ctor;
-  const client2 = makePetClient({ effectScope: 'window', consent: false, city: '上海' });
+  const client2 = makePetClient({ enabled: true, effectScope: 'window', consent: false, city: '上海' });
   h2.ctx.zuPetClient = client2;
   const env2 = captureEnvFx(h2);
   const rec2 = bootStage(h2);
@@ -369,13 +420,13 @@ test('PC4 F-P1-1: revoked consent keeps view permanently null and never issues a
 
 // 城市为对象形状（与真实 pc4View 一致：city 去坐标留 placeId）的可控客户端替身
 function makeObjCityClient() {
-  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  let weather = { enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
   const client = {
     requests: [],
     pending: [],
     pc4View() { return { environment: { weather } }; },
     pc4WeatherGet(params, cb) { this.requests.push({ params }); this.pending.push(cb); },
-    setCity(placeId) { weather = { effectScope: 'local', consent: true, city: { placeId, city: '北京', admin1: '', countryCode: 'CN' } }; },
+    setCity(placeId) { weather = { enabled: true, effectScope: 'local', consent: true, city: { placeId, city: '北京', admin1: '', countryCode: 'CN' } }; },
     flushSnapshot(snapshot, replyExtra) {
       const cb = this.pending.shift();
       if (!cb) throw new Error('no pending');
@@ -549,11 +600,11 @@ test('D+ §7.6 Window Scope：composer 视口矩形投影（负 stage 偏移合�
   h.ctx.Date = clock.ctor;
   h.ctx.window.innerWidth = 1200;
   h.ctx.window.innerHeight = 800;
-  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  let weather = { enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
   const client = {
     pc4View() { return { environment: { weather } }; },
     pc4WeatherGet() {},
-    setScope(s2) { weather = { effectScope: s2, consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
+    setScope(s2) { weather = { enabled: true, effectScope: s2, consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
   };
   h.ctx.zuPetClient = client;
   const env = { regions: [], cleared: 0 };
@@ -582,11 +633,11 @@ test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不
   const clock = makeClock();
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.Date = clock.ctor;
-  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  let weather = { enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
   const client = {
     pc4View() { return { environment: { weather } }; },
     pc4WeatherGet() {},
-    setScope(s) { weather = { effectScope: s, consent: s !== 'off' ? true : false, city: s === 'off' ? null : { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
+    setScope(s) { weather = { enabled: true, effectScope: s, consent: s !== 'off' ? true : false, city: s === 'off' ? null : { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } }; },
   };
   h.ctx.zuPetClient = client;
   const env = { regions: [], cleared: 0, updates: [] };
@@ -614,7 +665,7 @@ test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不
 // 重复完成抛错），每次完成记录 receipt——测试据此断言实际完成的请求身份与数量，
 // 不再依赖「总是取首个 pending」的旧夹具（其会掩盖乱序完成顺序）。
 function makeSeqClient() {
-  let weather = { effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
+  let weather = { enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } };
   const client = {
     requests: [],   // { params, cb, done, receipt }
     pc4View() { return { environment: { weather } }; },
@@ -651,7 +702,7 @@ test('D+3B-1：撤权后重新授权——上一授权代际回包不得复活�
   // 撤权（consent=false、scope off）→ 再授权（同地、scope local）→ 旧回包落地
   client.setWeather({ effectScope: 'off', consent: false, city: null });
   h.ctx.zuMascotTick();   // 指纹变化：有效配置代际立即失效
-  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
   const S_OLD = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushAt(0, S_OLD, { placeEpoch: 1 });
   h.ctx.zuMascotTick();
@@ -684,7 +735,7 @@ test('D+3B-2：scope local→off→local 在途回包——off 期间落地一�
   h.ctx.zuMascotTick();   // scope 允许→off：代际失效
   const S = snap({ placeId: 'a', placeEpoch: 1, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
   client.flushAt(0, S, { placeEpoch: 1 });
-  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
   h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, null, 'off 期间落地的回包即使回到 local 也不复活');
   assert.equal(client.requests.length, 1, '窗内不重发（代际失效≠立即联网）');
@@ -706,7 +757,7 @@ test('D+3B-3：乱序回包——新请求先接纳，旧请求后落地失效',
   h.ctx.zuMascotTick();
   assert.equal(env.updates[env.updates.length - 1].view, S_A);
   // 换地点 b → 新请求发出（req#1，60s 窗过后）
-  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
   clock.advance(61000);
   h.ctx.zuMascotTick();   // req#1（place b）
   const S_B = snap({ placeId: 'b', placeEpoch: 2, fetchedAt: clock.now, expiresAt: clock.now + 300000 });
@@ -729,10 +780,10 @@ test('D+3B-4：A→B→A 且纪元自洽——reqSeq 挡旧代际回包（placeI
   // req#0：place a（epoch 1）
   h.ctx.zuMascotTick();
   // 换 B（epoch 2）→ 回 A（epoch 3）：req#1 与 req#2
-  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: { placeId: 'b', city: '北京', admin1: '', countryCode: 'CN' } });
   clock.advance(61000);
   h.ctx.zuMascotTick();   // req#1（place b）
-  client.setWeather({ effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
+  client.setWeather({ enabled: true, effectScope: 'local', consent: true, city: { placeId: 'a', city: '北京', admin1: '', countryCode: 'CN' } });
   clock.advance(61000);
   h.ctx.zuMascotTick();   // req#2（place a，epoch 3）
   // 先接纳 req#2（最新 A/epoch3）的回包

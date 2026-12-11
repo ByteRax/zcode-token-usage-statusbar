@@ -29,7 +29,7 @@ const FROZEN_DEFAULTS = {
   appearance: { placement: 'composer', scalePercent: 100, freePositions: {} },
   environment: {
     dayNight: true,
-    weather: { city: null, consent: false, refreshMode: 'manual', effectScope: 'off', chatContextConsent: false },
+    weather: { enabled: false, city: null, consent: false, refreshMode: 'manual', effectScope: 'off', chatContextConsent: false },
   },
   interaction: {
     hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: 'bouncy',
@@ -132,6 +132,35 @@ test('pc4 cfg: validateDoc 跨字段（fixed 身份、DND 起止相同）与 pet
   assert.equal(pet.pc4ValidateDoc(city).ok, true, '完整城市对象过');
   city.environment.weather.city.latitude = 91;
   assert.equal(pet.pc4ValidateDoc(city).ok, false, '纬度越界拒');
+});
+
+test('pc4 cfg: v761 天气总开关 enabled——存量 5 键文档放行（缺席按默认关读）、6 键 boolean 双态过、非布尔与多余键拒、patch 路径可写', () => {
+  /* 存量形态：weather 无 enabled（5 键）——lenient 读，缺席语义=默认关（由 store 读路径补显式 false） */
+  const legacy = pet.pc4Defaults();
+  delete legacy.environment.weather.enabled;
+  const okLegacy = pet.pc4ValidateDoc(legacy);
+  assert.equal(okLegacy.ok, true, '存量 5 键 weather 文档过严格校验');
+  /* 新形态：6 键 boolean 双态都过 */
+  const off = pet.pc4Defaults();
+  assert.equal(pet.pc4ValidateDoc(off).ok, true, 'enabled=false（默认）过');
+  const on = pet.pc4Defaults();
+  on.environment.weather.enabled = true;
+  assert.equal(pet.pc4ValidateDoc(on).ok, true, 'enabled=true 过');
+  /* 非布尔拒 */
+  const badType = pet.pc4Defaults();
+  badType.environment.weather.enabled = 'yes';
+  assert.equal(pet.pc4ValidateDoc(badType).ok, false, 'enabled 非布尔拒');
+  /* 键数护栏：5/6 之外都拒（删业务键或加未知键） */
+  const missingCity = pet.pc4Defaults();
+  delete missingCity.environment.weather.city;
+  assert.equal(pet.pc4ValidateDoc(missingCity).ok, false, '6 键但缺 city 拒');
+  const extraKey = pet.pc4Defaults();
+  extraKey.environment.weather.scope2 = 'window';
+  assert.equal(pet.pc4ValidateDoc(extraKey).ok, false, '7 键多余键拒');
+  /* patch 白名单路径可写 */
+  const norm = pet.pc4NormalizePatch({ 'environment.weather.enabled': false });
+  assert.equal(norm.ok, true, 'enabled patch 路径注册');
+  assert.deepEqual(norm.patch, { 'environment.weather.enabled': false });
 });
 
 test('pc4 cfg: normalizePatch 扁平/嵌套混合归一、重复目标拒、危险键与未知路径拒、非有限数拒', () => {

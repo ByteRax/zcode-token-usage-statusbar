@@ -137,8 +137,11 @@ var zuPetEnv = (function () {
       rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
       rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it.")) +
       "</div></div>";
-    /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播） */
-    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+    /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播）。
+     * v764：标题兼开关——「天气效果」进卡片头、checkbox 嵌同一行靠右，说明缩成其下小字行（消除标题/开关重复感）。 */
+    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气效果", "Weather effects")) + '</strong>' +
+      '<input type="checkbox" class="zu-pet3-chk" data-cfg="environment.weather.enabled" aria-label="' + escHtml(t("天气效果", "Weather effects")) + '"></div><div class="zu-pet3-rows">' +
+      '<div class="zu-pet3-row"><span><em>' + escHtml(t("总开关，默认关：开启后才渲染雨雪等天气效果并自动获取天气数据；昼夜像素摆件不受影响。", "Master switch, off by default: turn on to render weather effects and fetch weather; the day/night prop is unaffected.")) + '</em></span></div>' +
       '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
       '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
       '<span class="zu-pe4-prev-name"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
