@@ -30,9 +30,11 @@ async function rpc(method, params, id) {
 
 const steps = [];
 let failed = false;
-/* 结论进退出码：任一步不是 2xx、回包不是 JSON、或 JSON-RPC 报错，都算没过。证据照常落盘（含失败现场），
+/* 结论进退出码：任一步不是 2xx、回包不是 JSON、JSON-RPC 报错、或工具调用回了 isError，都算没过
+ * （MCP 的工具级错误载荷在 result.isError 里，不在 JSON-RPC error 字段）。证据照常落盘（含失败现场），
  * 但自动化与存档流程据退出码判定——以前除缺 Token（2）外一律 0，失败冒烟与成功不可区分。 */
-const stepFailed = (r) => !(r.status >= 200 && r.status < 300) || !r.msg || !!r.msg.error;
+const stepFailed = (r) => !(r.status >= 200 && r.status < 300) || !r.msg || !!r.msg.error
+  || !!(r.msg.result && r.msg.result.isError === true);
 const step = (name, r) => {
   if (stepFailed(r)) failed = true;
   steps.push({ name, status: r.status, ms: r.ms, contentType: r.contentType, body: r.msg || r.raw });

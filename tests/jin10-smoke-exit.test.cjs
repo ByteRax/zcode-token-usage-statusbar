@@ -25,7 +25,9 @@ globalThis.fetch = async (url, init) => {
   if (mode === 'nonjson') return new Response('<html>gateway maintenance</html>', { status: 200, headers: { 'content-type': 'text/html' } });
   const result = method === 'initialize' ? { protocolVersion: '2025-06-18' }
     : method === 'tools/list' ? { tools: [{ name: 'get_quote' }] }
-    : { content: [{ type: 'text', text: 'XAUUSD 2400' }] };
+    /* MCP 工具级错误：载荷在 result.isError 里，不在 JSON-RPC error 字段 */
+    : (mode === 'toolerror' ? { content: [{ type: 'text', text: 'stub: quota exceeded' }], isError: true }
+      : { content: [{ type: 'text', text: 'XAUUSD 2400' }] });
   if (mode === 'rpcerror' && method === 'tools/list') {
     return new Response('data: ' + JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'stub rpc failure' } }) + '\\n\\n',
       { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -68,6 +70,13 @@ for (const [stub, why] of [['unauth', 'HTTP 401'], ['unauth-json', 'HTTP 401 + J
     assert.equal(JSON.parse(r.saved[0]).ok, false);
   });
 }
+
+test('jin10 smoke: a tool-level error (result.isError on get_quote) exits 1', (t) => {
+  const r = run(t, { stub: 'toolerror', quote: true });
+  assert.equal(r.status, 1, '工具级失败不得当成功\n' + r.stdout + r.stderr);
+  assert.match(r.stderr, /冒烟未通过/);
+  assert.equal(JSON.parse(r.saved[0]).ok, false);
+});
 
 test('jin10 smoke: a missing token still exits 2 without touching the network', (t) => {
   const r = run(t, { token: '' });
