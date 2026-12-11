@@ -428,6 +428,89 @@ test("client: 宿主 3.18+ 新式登录态键回退（issue #391）——旧键�
   await flush();
 });
 
+test("client: 宿主 4.x 旧键在场但被服务端判死（HTTP 200+code 401 登录状态已过期）——自动改用新式键重试并记住偏好；业务 auth 改判 auth_failed（2026-12-10 现场）", async () => {
+  const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
+  const DEAD_BODY = JSON.stringify({ code: 401, msg: "登录状态已过期", success: false });
+  /* ① 旧键发第一枪 → 业务 401 → 新式键重试命中 → ok；下一轮直接走新式键（偏好记住，不再打旧键） */
+  const a = makeClient({ creds: {
+    "oauth:bigmodel:access_token": encryptValue("legacy.dead.tok"),
+    "oauth:linked_bigmodel": encryptValue(linkedJson("linked.live.tok")),
+  } });
+  a.client.noteProvider("account:bigmodel-individual-coding-plan");
+  a.client.tick();
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0].auth, "legacy.dead.tok");
+  a.calls[0].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(a.calls.length, 2, "auth 判死自动用新式键重试");
+  assert.equal(a.calls[1].auth, "linked.live.tok");
+  a.calls[1].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(a.client.view().status, "ok");
+  a.clock.t += Q.TTL_MS + 1;
+  a.client.tick();
+  assert.equal(a.calls.length, 3);
+  assert.equal(a.calls[2].auth, "linked.live.tok", "偏好记住：后续轮直接走新式键");
+  a.calls[2].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  /* ② 新式键也判死：错误按其分类结算（auth_failed 冻结），不陷旧键循环 */
+  const b = makeClient({ creds: {
+    "oauth:bigmodel:access_token": encryptValue("legacy.dead.tok"),
+    "oauth:linked_bigmodel": encryptValue(linkedJson("linked.dead.tok")),
+  } });
+  b.client.noteProvider("account:bigmodel-individual-coding-plan");
+  b.client.tick();
+  b.calls[0].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(b.calls.length, 2);
+  b.calls[1].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(b.client.view().status, "auth_failed");
+  /* ③ 只有旧键：业务 401 判 auth_failed（原 network_error 文案误导「网络错误」），无新式键可试不空转 */
+  const c = makeClient({ creds: CRED_FILE("legacy.dead.tok") });
+  c.client.noteProvider("account:bigmodel-individual-coding-plan");
+  c.client.tick();
+  c.calls[0].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(c.client.view().status, "auth_failed");
+  assert.equal(c.client.view().error, "business 401: 登录状态已过期");
+  assert.equal(c.calls.length, 1);
+  /* ④ 新式键信封解不出 token：failover 不发第二次请求 */
+  const f = makeClient({ creds: {
+    "oauth:bigmodel:access_token": encryptValue("legacy.dead.tok"),
+    "oauth:linked_bigmodel": encryptValue("not-json{"),
+  } });
+  f.client.noteProvider("account:bigmodel-individual-coding-plan");
+  f.client.tick();
+  f.calls[0].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.client.view().status, "auth_failed");
+  /* ⑤ zai 家族同链：旧键死 → zai_cn 键接上（Bearer 头） */
+  const g = makeClient({ creds: {
+    "oauth:zai:access_token": encryptValue("zai.dead.tok"),
+    "oauth:zai_cn:access_token": encryptValue("zai.cn.live.tok"),
+  } });
+  g.client.noteProvider("account:zai-pro-coding-plan");
+  g.client.tick();
+  assert.equal(g.calls.length, 1);
+  assert.equal(g.calls[0].auth, "Bearer zai.dead.tok");
+  g.calls[0].d.resolve(fakeRes(200, DEAD_BODY));
+  await flush();
+  assert.equal(g.calls.length, 2);
+  assert.equal(g.calls[1].auth, "Bearer zai.cn.live.tok");
+  g.calls[1].d.resolve(fakeRes(200, OK_BODY));
+  await flush();
+  assert.equal(g.client.view().status, "ok");
+  /* ⑥ normalize 层：业务 401/登录态失效改判 auth_failed；普通业务错误维持 network_error */
+  assert.throws(() => Q.normalizeQuotaBody({ code: 401, msg: "登录状态已过期", success: false }),
+    (err) => err.code === "auth_failed" && /登录状态已过期/.test(err.message));
+  assert.throws(() => Q.normalizeQuotaBody({ msg: "请先登录", success: false }),
+    (err) => err.code === "auth_failed");
+  assert.throws(() => Q.normalizeQuotaBody({ code: 500, msg: "内部服务错误", success: false }),
+    (err) => err.code === "network_error");
+});
+
 test("client: no-plan freezes; manual refresh forces; env key overrides decrypt", async () => {
   const { client, calls } = makeClient({
     creds: null,
