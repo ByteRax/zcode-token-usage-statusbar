@@ -907,6 +907,20 @@ class PerfStrictReaderTests(EnvCase):
         con.close()
         self.assertEqual(seen, [3, 3.0, 0.03], "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效")
 
+    def test_busy_budget_is_reset_when_the_open_raises(self):
+        """打开会话抛错时预算也必须复位（finally 里 reset）。异常路径上泄漏的值恒是常量 5000、
+        与「未指定」行为等价，在别的用例里看不出差别，所以在这里直接断言复位本身。"""
+        saved_open = zusage._perf_open
+
+        def boom(context):
+            raise sqlite3.OperationalError("database is locked")
+        zusage._perf_open = boom
+        self.addCleanup(setattr, zusage, "_perf_open", saved_open)
+        self.assertIsNone(zusage._STRICT_OPEN_BUSY_MS.get(), "前提：进入本用例时没有残留的预算")
+        with self.assertRaises(sqlite3.OperationalError):
+            zusage._perf_query_session(object())
+        self.assertIsNone(zusage._STRICT_OPEN_BUSY_MS.get(), "打开抛错后预算必须复位，不能泄漏给后续的严格打开")
+
     def test_missing_required_column_is_unsupported(self):
         def rebuild_without(gone):
             db = fx.build(self.dir / ("nocol-%s" % (gone or "table")), "full")
