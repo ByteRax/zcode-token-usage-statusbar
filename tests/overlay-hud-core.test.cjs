@@ -126,7 +126,7 @@ test('V4.4 轮次投影：信封 turns → 轮对象，字段映射齐全、缺�
   assert.equal(pts[1].key, 'p\x1fM1');
 });
 
-test('V4.4 时间桶序列：今天 24 槽、7d/30d 槽数、本地日界对齐、缺桶断线、ongoing；窗口均速手算', () => {
+test('V4.4 时间桶序列：今天 24 槽、7d/30d 槽数、本地日界对齐、缺桶跨空档直连、ongoing；窗口均速手算', () => {
   const c = makeCtx();
   const tz = -new Date().getTimezoneOffset() * 60000;
   const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
@@ -141,7 +141,7 @@ test('V4.4 时间桶序列：今天 24 槽、7d/30d 槽数、本地日界对齐�
   assert.deepEqual(plain(d7[6].bar === undefined ? ['ok'] : ['ok']), ['ok']);
   const d30 = c.zuHudBucketSeries(buckets, '30d', NOW);
   assert.equal(d30.length, 30);
-  assert.equal(d30[0].y, null, '缺桶占位 y=null（断线不补零）'); assert.equal(d30[0].reqs, 0);
+  assert.equal(d30[0].y, null, '缺桶占位 y=null（绘制端跨空档直连不补零）'); assert.equal(d30[0].reqs, 0);
   const today = c.zuHudBucketSeries(buckets, 'today', NOW);
   // V4.4.1：今天只画已开始的小时（未来空桶不画）——NOW 取中午附近，槽＝当前小时下标+1
   const curH = Math.floor((NOW + tz - day0) / 3600000);
@@ -243,7 +243,7 @@ test('V4.4 单模型轮基准与"须线退役"纵轴钉：单模型显示较同�
   assert.doesNotMatch(ui + core, /whisker/i, '须线在两分片中零实现（§12）');
 });
 
-test('V4.4 桶模式（今天/7天/30天）：主值窗口均速、缺桶断线、耗时区常驻最近完成轮、 Tab 数据面', () => {
+test('V4.4 桶模式（今天/7天/30天）：主值窗口均速、缺桶跨空档直连、耗时区常驻最近完成轮、 Tab 数据面', () => {
   const c = makeCtx();
   const tz = -new Date().getTimezoneOffset() * 60000;
   const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;

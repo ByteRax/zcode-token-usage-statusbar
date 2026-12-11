@@ -766,8 +766,26 @@
   function cancelTpsHide() {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
+  /* v760：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与卡面同进退：指针从卡面直接压上气泡时不排
+   * 180ms 收起（气泡伸出卡矩形，卡面 mouseleave 必先触发）；气泡侧的 mouseenter/mouseleave 接管
+   * 同一条取消/续排链——移出气泡回卡面由卡面 mouseenter 取消，移到空档照常收起，固定态不受影响。 */
+  function zuTpsWireLens() {
+    var lens = document.querySelector(".zu-hud-lens");
+    if (!lens || lens.__zuTpsWired) return;
+    lens.__zuTpsWired = true;
+    lens.addEventListener("mouseenter", cancelTpsHide);
+    lens.addEventListener("mouseleave", function (e) {
+      var rt = e.relatedTarget;
+      if (rt && tpsTip.contains(rt)) return;   // 合成边界事件（键盘导航换点把气泡挪走）不排收起，同 05 侧口径
+      scheduleTpsHide();
+    });
+  }
   tpsTip.addEventListener("mouseenter", cancelTpsHide);
-  tpsTip.addEventListener("mouseleave", scheduleTpsHide);
+  tpsTip.addEventListener("mouseleave", function (e) {
+    var rt = e.relatedTarget;
+    if (rt && rt.closest && rt.closest(".zu-hud-lens")) { zuTpsWireLens(); return; }
+    scheduleTpsHide();
+  });
   /* ---------- v281 档位说明浮层（底部常驻图例移除后的承载） ----------
    * 图表标题栏「单位：t/s」旁问号按钮 hover/focus 即显（不点击）；body 级浮层脱离
    * overflow 裁剪、显示即移尾（B1 同款）；十档内容 spdLegendCardHTML 自 TPS_BANDS

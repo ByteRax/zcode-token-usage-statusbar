@@ -296,6 +296,8 @@ test('启动链接线：每个实例创建时幂等注入 Token 样式表（恰�
   const cleanLine = 'try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }';
   const boot = readOverlayPart('00-boot-state-i18n.js');
   assert.equal(boot.split('\n').filter((l) => l.trim() === cleanLine).length, 1, '启动自清恰一处清旧代 Token 样式表');
+  const lensCleanLine = 'try { document.querySelectorAll(".zu-hud-lens").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }';
+  assert.equal(boot.split('\n').filter((l) => l.trim() === lensCleanLine).length, 1, '启动自清恰一处清 HUD 镜头气泡');
   const v500Line = 'try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }';
   const v500 = boot.indexOf(v500Line);
   assert.ok(v500 >= 0, '既有 v500 清理语句原文未改写');

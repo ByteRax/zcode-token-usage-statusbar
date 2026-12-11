@@ -219,6 +219,8 @@
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v757：窄宽探针的常驻容器旧代自清（随实例 dispose 摘除，这里是兜底；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-probe-host").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v760：HUD 悬停镜头气泡（.zu-hud-lens）挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清（另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-hud-lens").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {
