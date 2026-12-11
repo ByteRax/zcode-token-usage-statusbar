@@ -255,3 +255,69 @@ test('E16: wire 是旁路——同帧下 legacy tracker 输出与有 wire 时逐
   assert.equal(a.complete, b.complete);
   Wire.detachAll();
 });
+
+/* 两代重注入（每日巡检 2026-12-11 WDA-177 同族，审查修复）：热重注入是同一 realm 重新求值整份 overlay，
+ * globalThis 上上一代的 wire 还在；00 分片顶层的启动自清对它调 detachAll，本代 05 分片随后才换上新对象。
+ * 这里在同一个 vm context 里按真实顺序跑两遍 wire 分片，中间插入启动自清那一行原文，数 store 上的活跃订阅。 */
+function makeReinjectBox(evSpeed) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+  const boot = read('src/overlay/00-boot-state-i18n.js');
+  const at = boot.indexOf('globalThis.ZUsageEventReducerWire');
+  assert.ok(at > 0, '00 分片启动自清里有旧代归约 wire 的自清语句');
+  const line = boot.slice(boot.lastIndexOf('\n', at) + 1, boot.indexOf('\n', at));
+  const box = vm.createContext({
+    document: { querySelectorAll: () => ({ forEach() {} }) },
+    localStorage: { getItem: (k) => (k === 'zusage3' ? JSON.stringify({ evSpeed }) : null) },
+  });
+  const run = (rel) => vm.runInContext(read(rel), box);
+  run('turn-stats.js');
+  run('src/overlay/05-event-reducer-core.js');
+  const subs = new Set();
+  const store = {
+    getState() { return { snapshot: frame(1, [header(), text('abcd')]) }; },
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+  };
+  return { box, store, subs,
+    loadWire: () => run('src/overlay/05-event-reducer-wire.js'),
+    runBootLine: () => vm.runInContext(line, box) };
+}
+
+test('两代重注入：启动自清解除上一代 wire 的订阅，本代重新挂载后 store 上恰好一条', () => {
+  const r = makeReinjectBox(true);
+  r.loadWire();                                   // 上一代
+  const prev = r.box.ZUsageEventReducerWire;
+  assert.ok(prev && typeof prev.detachAll === 'function', '上一代 wire 在 globalThis 上');
+  assert.ok(prev.ensure(r.store) != null, '上一代挂上 store');
+  assert.equal(r.subs.size, 1);
+  r.runBootLine();                                // 本代 00 分片顶层的启动自清
+  assert.equal(r.subs.size, 0, '上一代的订阅已解除');
+  assert.equal(prev.stats().length, 0, '上一代的登记已清空');
+  r.loadWire();                                   // 本代 05 分片：同一 realm 重新求值
+  const cur = r.box.ZUsageEventReducerWire;
+  assert.notEqual(cur, prev, 'globalThis 上换成本代的对象');
+  assert.equal(r.subs.size, 0, '分片顶层零副作用：求值本身不挂订阅');
+  assert.ok(cur.ensure(r.store) != null, '本代重新挂上同一个 store');
+  assert.equal(r.subs.size, 1, 'store 上恰好一条订阅');
+  assert.equal(cur.stats().length, 1);
+  r.runBootLine();                                // 再注入一代：不抛、不双重释放
+  assert.equal(r.subs.size, 0);
+  r.loadWire();
+  r.box.ZUsageEventReducerWire.ensure(r.store);
+  assert.equal(r.subs.size, 1, '第三代同样恰好一条');
+});
+
+test('两代重注入（显式关闭 evSpeed）：两代都不挂载，启动自清不改变关闭用户的行为', () => {
+  const r = makeReinjectBox(false);
+  r.loadWire();
+  const prev = r.box.ZUsageEventReducerWire;
+  assert.equal(prev.ensure(r.store), null, '显式关闭：上一代不挂');
+  assert.equal(prev.liveRateFor('t'), null);
+  r.runBootLine();
+  r.loadWire();
+  assert.equal(r.box.ZUsageEventReducerWire.ensure(r.store), null, '显式关闭：本代不挂');
+  assert.equal(r.subs.size, 0);
+  assert.equal(r.box.ZUsageEventReducerWire.liveRateFor('t'), null);
+});

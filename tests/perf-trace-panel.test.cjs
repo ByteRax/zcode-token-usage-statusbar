@@ -385,9 +385,10 @@ function makeRenderHost(now0) {
   return host;
 }
 
-/* 没有开口跨度时不随时间重建、几何冻结在快照上，是有意的：窗口右端虽然仍跟着 now 走，但重建只由数据变化
- * 触发（原实现把 win.until 放进签名，没有开口跨度时也每拍重建，正是要修的浪费）。 */
-test('就地刷新的签名只认数据：没有开口跨度时，时刻走了也不重建 body', () => {
+/* 画面上没有开口跨度时不随时间重建、几何冻结在快照上，是有意的：窗口右端虽然仍跟着 now 走，但重建只由数据变化
+ * 触发（原实现把 win.until 放进签名，没有开口跨度时也每拍重建，正是要修的浪费）。秒级时间桶只在画面上有开口
+ * 跨度时才进签名——所以这里必须跨秒推进：桶若无条件进签名，只在同一秒内推进的断言看不出来。 */
+test('就地刷新的签名只认数据：画面上没有开口跨度时，时刻走了（跨秒也一样）也不重建 body', () => {
   const h = makeRenderHost(100000);
   h.ctx.zuTraceRender();
   assert.equal(h.body.writes, 1, '首帧写一次');
@@ -397,9 +398,14 @@ test('就地刷新的签名只认数据：没有开口跨度时，时刻走了�
   h.setNow(100500);
   h.ctx.zuTraceRender();
   assert.equal(h.body.writes, 1, '数据未变：签名不得随 Date.now() 变化（win.until 含当前时刻，不能进签名）');
+  h.setNow(101200);   // 跨秒
+  h.ctx.zuTraceRender();
+  h.setNow(104900);   // 再跨几秒
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '画面上没有开口跨度：秒级时间桶不进签名，跨秒也不重建');
 });
 
-test('有开口跨度时：同一秒内的多次推送不重建，跨秒才重建一次（实时区的时间尺度按秒重算）', () => {
+test('画面上有开口跨度时：同一秒内的多次推送不重建，跨秒才重建一次（实时区的时间尺度按秒重算）', () => {
   const h = makeRenderHost(100000);
   h.setSpans([{ activity: 'generation', start: 1000, end: null }]);
   h.ctx.zuTraceRender();
@@ -457,6 +463,45 @@ test('实时行超过上限：不进画面的新跨度不触发重建，画面�
   h.setSpans(shifted.map((s, i) => (i === 0 ? { activity: s.activity, start: s.start, end: 1900 } : s)));
   h.ctx.zuTraceRender();
   assert.equal(h.body.writes, 3, '画面上一行的终点变了：重建');
+});
+
+/* 开口计数只数画出来的行：上限之外才是开口跨度时，画面上没有开口行，不因为它而逐秒重算——条带比例保持到下一次
+ * 重建，行集与时长数值不受影响，画内行下一次变化即自愈（冻结口径见 zuTraceRender 上方的注释）。 */
+test('上限之外的开口跨度不进画面：画面上没有开口行时，跨秒也不重建', () => {
+  const h = makeRenderHost(100000);
+  const eight = [];
+  for (let i = 0; i < 8; i++) eight.push({ activity: 'tool', start: 1000 + i * 10, end: 1500 + i * 10 });
+  h.setSpans(eight.concat([{ activity: 'generation', start: 1100, end: null }]));   // 第 9 条：开口，但在上限之外
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '首帧写一次');
+  assert.ok(!h.body.html.includes('zu-trace-bar open'), '前提：开口的那条不在画面上');
+  h.setNow(101000); h.ctx.zuTraceRender();
+  h.setNow(102500); h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '开口计数只数画出来的行：画面上没有开口行，秒级时间桶不进签名');
+});
+
+/* 折叠计数在签名里（既有逻辑）：再折叠一个容器，计数 1→2，画面变了就得重建。计数若被写成布尔，第二次折叠就
+ * 不再重建，被折叠的孩子还留在画面上。 */
+test('历史区的折叠状态在签名里：再折叠一个容器，画面随之重建', () => {
+  const h = makeRenderHost(100000);
+  h.setSpans([]);
+  const agent = (id, start, end) => ({ id, kind: 'agent', category: 'agent', start, end });
+  const tool = (id, start, end) => ({ id, kind: 'tool', category: 'tool', start, end });
+  h.st.good = { raw: [], kpi: null, path: null, win: { from: 1000, until: 4000, span: 3000 }, rows: [
+    { span: agent('a', 1000, 2000), depth: 0 }, { span: tool('a1', 1100, 1500), depth: 1 },
+    { span: agent('b', 2500, 3500), depth: 0 }, { span: tool('b1', 2600, 3000), depth: 1 }] };
+  const drawn = (id) => h.body.html.includes('data-zu-tr-id="' + id + '"');
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '首帧写一次');
+  assert.ok(drawn('a1') && drawn('b1'), '前提：两个容器的孩子都在画面上');
+  h.st.collapsed = { a: 1 };
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 2, '折叠第一个容器：重建');
+  assert.ok(!drawn('a1') && drawn('b1'), 'a 的孩子收起，b 的孩子还在');
+  h.st.collapsed = { a: 1, b: 1 };
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 3, '再折叠第二个容器：计数 1→2，重建');
+  assert.ok(!drawn('b1'), 'b 的孩子收起');
 });
 
 /* ---------- V4.4 Lens Portal 与旧代投影挂载的启动自清（每日巡检 2026-12-11 WDA-176/177） ---------- */
