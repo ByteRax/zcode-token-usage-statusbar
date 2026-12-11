@@ -42283,8 +42283,11 @@ var zuPetCompanion = (function () {
         zuSuggestDismissTurn(key, "suggestion_dismissed");
         return;
       }
-      /* 撤销 / 重做由宿主 Lexical 命令处理（不发 beforeinput）：记手势，草稿真变了才忽略 */
-      if ((ev.key === "z" || ev.key === "y") && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+      /* 撤销 / 重做由宿主 Lexical 命令处理（不发 beforeinput）：记手势，草稿真变了才忽略。
+       * ev.key 大小写无关：Shift 组合（Ctrl+Shift+Z 是 Lexical 默认的重做键之一）与 CapsLock 下是大写 Z / Y，
+       * 只认小写会让重做落字只隐藏不忽略——删空草稿后同一条建议复活。 */
+      var hk = String(ev.key || "").toLowerCase();
+      if ((hk === "z" || hk === "y") && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
         zuSuggestHide(pane, "");
         zuSuggestMarkGesture(pane, "history");
       }
@@ -42472,81 +42475,6 @@ var zuPetCompanion = (function () {
       zuSuggestRemoveOverlay(pane);
     });
     zuSuggestSetDiag("configuration_changed");
-  }
-
-  /* ---------- 设置页：本地链路自检与真实供应商测试 ---------- */
-  function zuSuggestSelfCheck(inst) {
-    var out = { ok: false, code: "host_unsupported", detail: "" };
-    try {
-      if (!zuSuggestIsEnabled()) { out.code = "suggest_disabled"; return Object.freeze(out); }
-      var scope = zuSuggestScopeOf(inst);
-      var composer = zuSuggestComposerOf(inst);
-      var ed = zuSuggestEditorOf(composer);
-      if (!scope) { out.code = "scope_unknown"; return Object.freeze(out); }
-      if (!ed) { out.code = "editor_not_ready"; return Object.freeze(out); }
-      if (typeof zuEcBridgePresent === "function" && !zuEcBridgePresent()) { out.code = "bridge_missing"; return Object.freeze(out); }
-      if (!zuSuggestReadModel(composer)) { out.code = "provider_unavailable"; return Object.freeze(out); }
-      var ctxView = zuSuggestContextView();
-      if (!ctxView.revision) { out.code = "configuration_changed"; return Object.freeze(out); }
-      if (ctxView.enabled !== true) { out.code = "context_policy_disabled"; return Object.freeze(out); }
-      out.ok = true;
-      out.code = "ready";
-      return Object.freeze(out);
-    } catch (e) {
-      out.code = "bridge_missing";
-      return Object.freeze(out);
-    }
-  }
-
-  /* 真实供应商测试：固定非敏感合成对话；仍受主进程授权链约束（未授权零网络）。
-   * 与自动建议同款纪律：单次结算、总 deadline、超时取消主进程在途请求并释放回调表槽位。 */
-  function zuSuggestTestRequest(inst, done) {
-    var settled = false, deadline = 0, transportId = "";
-    var finish = function (res) {
-      if (settled) return;
-      settled = true;
-      if (deadline) { try { clearTimeout(deadline); } catch (e) { } deadline = 0; }
-      if (transportId && typeof forgetPluginRequest === "function") { try { forgetPluginRequest(transportId); } catch (e) { } }
-      if (typeof done === "function") { try { done(res); } catch (e) { } }
-    };
-    if (typeof pluginRequest !== "function") { finish({ ok: false, kind: "ipc_rejected" }); return ""; }
-    var composer = zuSuggestComposerOf(inst);
-    var model = zuSuggestReadModel(composer);
-    if (!model) { finish({ ok: false, kind: "provider" }); return ""; }
-    var ctxView = zuSuggestContextView();
-    if (!ctxView.revision) { finish({ ok: false, kind: "context_changed" }); return ""; }
-    if (ctxView.enabled !== true) { finish({ ok: false, kind: "context_policy_disabled" }); return ""; }
-    var startedAt = Date.now();
-    var id = "";
-    try {
-      id = pluginRequest("prompt-suggest", {
-        requestId: "sgtest_" + (++zuSuggestReqSeq) + "_" + Date.now().toString(36),
-        providerId: model.providerId,
-        modelId: model.modelId,
-        turns: [
-          { role: "user", content: "修复当前功能中的 Bug。" },
-          { role: "assistant", content: "Bug 已修复，是否继续运行测试验证？" }
-        ],
-        lang: (typeof state === "object" && state && state.lang === "en") ? "en" : "zh-CN",
-        contextRevision: ctxView.revision,
-        test: true
-      }, function (res) {
-        var out = res && typeof res === "object" ? res : { ok: false, kind: "network" };
-        if (out.ok === true && typeof out.suggestion === "string") out = Object.assign({}, out, { elapsedMs: Date.now() - startedAt });
-        finish(out);
-      }) || "";
-    } catch (e) { id = ""; }
-    if (!id) { finish({ ok: false, kind: "ipc_rejected" }); return ""; }
-    transportId = id;
-    if (typeof setTimeout === "function") {
-      deadline = setTimeout(function () {
-        if (settled) return;
-        try { pluginRequest("prompt-suggest-cancel", { requestId: transportId }); } catch (e) { }
-        finish({ ok: false, kind: "ipc_timeout" });
-      }, ZU_SUGGEST_DEADLINE_MS);
-      if (deadline && typeof deadline.unref === "function") deadline.unref();
-    }
-    return id;
   }
   /* ---------- v603 套餐限额恢复自动续跑 ----------
    * 会话因 5 小时套餐限额中断（宿主横幅 data-testid="v4-session-quota-banner"）时记录该
@@ -62462,7 +62390,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v771";   // v769 old → v771 new（建议诊断区删除与授权并进「建议下一条提示词」开关；原编 v765 撞号顺延，v765 至 v770 均已被占用；上一跳 v769=增强历史浮层生命周期契约）
+    var VERSION = "v772";   // v771 old → v772 new（每日巡检浮层修复批：撤销/重做手势大小写无关、建议开关保存链第二跳另起 20s 预算、删零调用的自检与测试请求；补记 v771 还覆盖行情面板清理与金十解禁，该落点改了 05-market-settings.js 代码但未升号，v768 无持有者；上一跳 v771=建议诊断区删除与授权并入开关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -78411,6 +78339,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           var wantConsent = suggestSave.enabled;
           if (wantConsent === suggestConsentNow()) { finishSuggestSave(result); return; }
           suggestSave.id = "";
+          /* 第二跳另起一份 20s 预算：两跳各是一次主进程配置写入（各至多 15s）。沿用首跳发起时的定时器，
+           * 首跳慢时第二跳只剩「20s − 首跳耗时」，会先被判失败；随后授权写成功、广播又把开关翻成磁盘真值。 */
+          clearTimeout(suggestSave.timer);
+          suggestSave.timer = setTimeout(finishSuggestSave, 20000);
+          if (suggestSave.timer && typeof suggestSave.timer.unref === "function") suggestSave.timer.unref();
           suggestSave.consentId = pluginRequest("suggest-context-consent", { consent: wantConsent }, function (cres) {
             if (stale() || state.suggestPending !== suggestSave) return;
             if (cres && cres.ok === true && cres.suggestContext && state.pluginUpdate) state.pluginUpdate.suggestContext = cres.suggestContext;

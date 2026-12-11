@@ -4614,6 +4614,11 @@
           var wantConsent = suggestSave.enabled;
           if (wantConsent === suggestConsentNow()) { finishSuggestSave(result); return; }
           suggestSave.id = "";
+          /* 第二跳另起一份 20s 预算：两跳各是一次主进程配置写入（各至多 15s）。沿用首跳发起时的定时器，
+           * 首跳慢时第二跳只剩「20s − 首跳耗时」，会先被判失败；随后授权写成功、广播又把开关翻成磁盘真值。 */
+          clearTimeout(suggestSave.timer);
+          suggestSave.timer = setTimeout(finishSuggestSave, 20000);
+          if (suggestSave.timer && typeof suggestSave.timer.unref === "function") suggestSave.timer.unref();
           suggestSave.consentId = pluginRequest("suggest-context-consent", { consent: wantConsent }, function (cres) {
             if (stale() || state.suggestPending !== suggestSave) return;
             if (cres && cres.ok === true && cres.suggestContext && state.pluginUpdate) state.pluginUpdate.suggestContext = cres.suggestContext;

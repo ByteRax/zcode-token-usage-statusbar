@@ -1909,6 +1909,30 @@ test('UX22-R15: 剪切、撤销真实改变了草稿才算用户输入', async (
   assert.ok(!h.ghost(), '删空草稿不得复活');
 });
 
+test('UX22-R17: 撤销 / 重做手势大小写无关——Shift 组合（Ctrl+Shift+Z）与大写 Y 同样记手势，重做落字后删空不复活', async () => {
+  /* 每日巡检 WDA-198：Chromium 对 Shift 组合键给出大写 ev.key（Ctrl+Shift+Z 是 Lexical 默认的重做键之一，
+   * CapsLock 开着按 Ctrl+Z / Ctrl+Y 同理）。只认小写会让重做落字只隐藏不忽略——删空草稿后同一条建议复活。 */
+  const h = createHarness();
+  h.ctx.zuSuggestBoot();
+  await readyGhost(h);
+  h.dispatchDoc('keydown', keyEv(h.paneA, 'Z', { ctrlKey: true, shiftKey: true }));
+  h.paneA.draft.text = '重做回来的正文';
+  await h.settle(200);
+  assert.equal(h.ctx.zuSuggestDiagnostics().code, 'suggestion_dismissed', '大写 Z 的重做手势 + 草稿变化 → 本轮已忽略');
+  h.paneA.draft.text = '';
+  await h.settle(600);
+  h.ctx.zuSuggestTick(h.paneA.inst);
+  assert.ok(!h.ghost(), '删空草稿不得复活');
+
+  const g = createHarness();
+  g.ctx.zuSuggestBoot();
+  await readyGhost(g);
+  g.dispatchDoc('keydown', keyEv(g.paneA, 'Y', { ctrlKey: true }));
+  g.paneA.draft.text = '重做 2';
+  await g.settle(200);
+  assert.equal(g.ctx.zuSuggestDiagnostics().code, 'suggestion_dismissed', '大写 Y 同样记手势');
+});
+
 test('UX22-R16: 嵌套分栏里向内层输入框粘贴，忽略的是内层那一轮，不牵连外层', async () => {
   const h = createHarness({ twoPanes: true, sidB: 'session_xyz' });
   h.ctx.zuSuggestBoot();

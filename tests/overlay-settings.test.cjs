@@ -495,6 +495,76 @@ test('promptEnhance keeps secondary controls disabled and blocks draft input whi
   assert.equal(epTest.draft, 'after-unlock', 'draft input works after unlock');
 });
 
+test('suggest toggle: the consent hop gets its own 20s budget — a slow first write must not collapse the second one', () => {
+  /* 每日巡检 WDA-200（PR #892）：打开「建议下一条提示词」＝先写 suggest、成功后再写 suggest-context-consent，
+   * 是两次主进程配置写入（各至多 15s）。原先两跳共用首跳发起时的 20s 定时器：首跳慢（12–15s）时第二跳
+   * 只剩几秒预算，先被判「保存失败」，随后授权写成功、广播又把开关翻成磁盘真值——失败提示与最终显示自相矛盾。 */
+  const bootSource = extract('  var disposed = false, coordinatorTimer = 0, bootTimer = 0;', '  /* v268：粘性升级 window 级跨代际') +
+    '\nvar instances = [];\n' + sliceOverlay('  var pluginRequestSeq = 0', '\n  };\n', { file: 'src/overlay/00-boot-state-i18n.js', includeEnd: true });
+  const changeSource = extract('    panel.addEventListener("change",', '    listenGlobal(document, "mousedown",');
+  /* suggestConsentNow 定义在实例闭包里、位于 bootSource 切片起点之前：单独取出来，否则第二跳的回调抛
+     ReferenceError 被 __zusagePluginResult 吞进 FATAL.pluginResultErr，用例会在错的地方红 */
+  const consentSource = sliceOverlay('    function suggestConsentNow() {', '\n', { file: 'src/overlay/09-instance-settings-and-notes.js', includeEnd: true });
+  let now = 0, seq = 0;
+  const timers = new Map();
+  const advance = (ms) => {
+    const target = now + ms;
+    for (;;) {
+      const due = [...timers].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      now = due[1].at;
+      timers.delete(due[0]);
+      due[1].fn();
+    }
+    now = target;
+  };
+  const feedback = [];
+  let changeHandler = null;
+  const context = {
+    window: { __zusageMobileMode: false, __zusagePluginState: { enhanceEnabled: true, suggestEnabled: false, suggestContext: { autoConsent: false } }, __zusagePluginRequests: [] },
+    document: { currentScript: { __zusagePlatformApi: { apiVersion: 1, functions: {
+      supportsFeature: id => id === 'promptEnhance', prepareFrame: d => d, selectView: () => null, publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {},
+    } } } },
+    MY_GEN: 1, FATAL: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    stale: () => false, inactive: () => false, L: zh => zh,
+    panel: { addEventListener: (ev, fn) => { if (ev === 'change') changeHandler = fn; }, querySelector: () => null, querySelectorAll: () => [] },
+    gear: { querySelector: () => null }, syncEnhanceControls() {}, syncUpdate() {}, renderAll() {},
+    showSettingsFeedback: (bad, busy) => feedback.push([now, bad, busy]),
+    setTimeout: (fn, ms) => { timers.set(++seq, { fn, at: now + ms }); return seq; },
+    clearTimeout: id => timers.delete(id),
+  };
+  vm.createContext(context);
+  vm.runInContext(bootSource + '\n' + consentSource + '\n' + changeSource, context);
+  context.instances.push({ syncUpdate: context.syncUpdate });
+  const target = { type: 'checkbox', checked: true, dataset: {}, classList: { contains: name => name === 'zu-suggest-enable' }, closest: sel => sel === '[data-sec="enhance-provider"]' ? {} : null };
+  const actions = () => context.window.__zusagePluginRequests.map(r => r.action);
+  changeHandler({ target });
+  assert.deepEqual(actions(), ['suggest'], 'first hop: write suggest');
+  advance(15000);   /* 首跳用满了单次写入的 15s 上限 */
+  assert.equal(context.state.suggestPending && context.state.suggestPending.id, context.window.__zusagePluginRequests[0].requestId, 'first hop still pending at its own ceiling');
+  context.window.__zusagePluginResult({ id: context.window.__zusagePluginRequests[0].requestId, ok: true });
+  assert.deepEqual(actions(), ['suggest', 'suggest-context-consent'], 'second hop: write the consent');
+  advance(19000);   /* t = 34s：共用首跳定时器的旧实现在 t = 20s 就已塌缩 */
+  assert.ok(context.state.suggestPending, 'the consent hop is still pending 19s into its own 20s budget');
+  assert.equal(feedback.at(-1)[1], false, 'no failure feedback while the second hop is still within budget');
+  context.window.__zusagePluginResult({ id: context.window.__zusagePluginRequests[1].requestId, ok: true, suggestContext: { autoConsent: true } });
+  assert.equal(context.state.suggestPending, null, 'consent ack settles the save');
+  assert.equal(context.state.suggestEnabled, true);
+  assert.deepEqual(feedback.at(-1), [34000, false, false], 'settles as success');
+  assert.equal(timers.size, 0, 'no timer left behind');
+  /* 对照：第二跳真的没有回包时，它自己的 20s 预算到期即收口（不无限等） */
+  target.checked = false;
+  changeHandler({ target });
+  context.window.__zusagePluginResult({ id: context.window.__zusagePluginRequests[2].requestId, ok: true });
+  assert.equal(actions().at(-1), 'suggest-context-consent');
+  advance(19999);
+  assert.ok(context.state.suggestPending, 'still pending one tick before its own budget ends');
+  advance(1);
+  assert.equal(context.state.suggestPending, null, 'collapses when its own 20s budget is exhausted');
+  assert.deepEqual(feedback.at(-1).slice(1), [true, false], 'and reports failure');
+  assert.equal(timers.size, 0);
+});
+
 test('panel click delegate blocks locked update and enhance actions even when nested inside a label', () => {
   /* v545 审查修复（MAJOR-3 / M9）：真实 panel click 委托在未解锁态拦住整个 update/enhance-provider 分区，
    * 不放宽 ",label" 例外，防止包在 label 内的按钮触发 epTestStart/update 请求。 */
