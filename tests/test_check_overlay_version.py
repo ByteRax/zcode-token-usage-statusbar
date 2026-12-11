@@ -183,14 +183,40 @@ class RepoCase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"VERSION v10 → v11")
 
-    def _land_a_bumped_pr_on_main_then_rebase_work_onto_it(self):
+    def _land_a_bumped_pr_on_main_then_rebase_work_onto_it(self, subject="Merge pull request #50 from owner/feat-x"):
         """主线合入一个升到 v11 的 PR（GitHub 合并提交），再把 work 分支挪到它之上；fork/main 仍停在 base。"""
         _git(self.repo, "checkout", "--quiet", "-b", "landed", self.base)
         self.write({HOME: _bumped()})
-        self.commit("Merge pull request #50 from owner/feat-x")
+        self.commit(subject)
         landed = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "--quiet", "-B", "work", landed)
         return landed
+
+    def test_pr_merge_subject_without_a_from_clause_is_still_an_anchor(self):
+        # 头分支合并后被删，GitHub 的合并提交主题只剩「Merge pull request #890」——本仓主线第一父链上
+        # 约七分之一的合并提交是这种形态。识别条件不能依赖「from …」，否则守卫在这种合并点上静默失效。
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it("Merge pull request #890")
+        self.write({SHARD: "    function a() { return 2; }\n"})
+        self.commit("own change without bump")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("没离开主线合并点", out)
+        self.assertIn("VERSION 仍是 v11", out)
+
+    def test_explicit_stale_base_is_told_to_change_the_base_not_to_fetch(self):
+        # 显式 --base 多是提交号，fetch 不会让它移动：提示不能让人去 fetch
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: "    function a() { return 2; }\n"})
+        self.commit("own change without bump")
+        code, out = self.run_check("--base", self.base)
+        self.assertEqual(code, 1, out)
+        self.assertIn("--base 换成真正的合并目标提交", out)
+        self.assertNotIn("git fetch", out)
+        # 缺省基线是远端跟踪引用：刷新它要 fetch
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("先 git fetch 刷新基线再查", out)
+        _git(self.repo, "update-ref", "refs/remotes/fork/main", landed)   # 留给后续用例的干净状态
 
     def test_stale_remote_tracking_base_does_not_lend_main_s_own_bump_to_the_branch(self):
         # 本地 refs/remotes/fork/main 没 fetch、停在 v10；真正的合并目标已经是 v11。分支 rebase 到它之上、

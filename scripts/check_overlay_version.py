@@ -92,7 +92,9 @@ def code_changes(helpers, root, base_sha, head_sha):
     return changed
 
 
-MAIN_LINE_MERGE_RE = re.compile(r"^Merge pull request #\d+ from \S+(?: into \S+)?")
+# GitHub 合并 PR 的提交主题。头分支被删后主题只剩「Merge pull request #890」、没有「from …」——本仓主线第一父链上
+# 约七分之一的合并提交是这种形态，所以「from / into」一律当可选后缀，不作为识别条件。
+MAIN_LINE_MERGE_RE = re.compile(r"^Merge pull request #\d+\b")
 
 
 def main_line_anchor(helpers, root, base_sha, head_sha):
@@ -152,12 +154,14 @@ def check(root=None, base_ref=None):
                     and version_key(new_version) <= version_key(anchor_version):
                 own = code_changes(helpers, root, anchor, head_sha)
                 if own:
+                    # 缺省基线是远端跟踪引用，刷新它要 fetch；显式 --base（多是提交号）不会因 fetch 移动，只能换基线
+                    remedy = ("先 git fetch 刷新基线再查，或 --base <合并目标提交>" if base_ref is None
+                              else "--base 换成真正的合并目标提交")
                     return 1, [
                         "[违规] 分片有已提交的代码改动，VERSION 仍是 %s（没离开主线合并点 %s 的 %s）：%s"
                         % (new_version, anchor[:12], anchor_version, "、".join(own)),
-                        "        缺省基线 %s 停在 %s（%s），比合并目标旧：主线自己的升号被算到了本分支头上；"
-                        "先 git fetch 刷新基线再查，或 --base <合并目标提交>"
-                        % (info["base_ref"], base_sha[:12], old_version),
+                        "        基线 %s 停在 %s（%s），比合并目标旧：主线自己的升号被算到了本分支头上；%s"
+                        % (info["base_ref"], base_sha[:12], old_version, remedy),
                         "        修法：升 %s 的 VERSION 并补台账末条，运行 python3 -B sync_plugin.py 重建，版本锁用例会点名其余要同步的地方" % VERSION_HOME,
                     ]
     except RuntimeError as exc:
