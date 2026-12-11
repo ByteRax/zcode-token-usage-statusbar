@@ -1,7 +1,8 @@
 /* RaxBox Performance 2.0 · P2 ADR-P03：实时投影生产接线。
  * 从真实会话 store 快照流派生性能事件喂给 ZUsagePerfProjection（05-perf-projection-core，
  * 姊妹归约器的同构 wire——状态不共用、代码不 import）。生命周期按需挂载：bind 只登记
- * （WeakSet，不持强引用、零订阅，无消费者可被 GC）；acquire 引用计数 0→1 才对 store 裸
+ * （WeakSet，不持强引用、零订阅，无消费者可被 GC；unbind 撤回登记——实例桥解除租约句柄时调用，
+ * 桥每次重绑都是新句柄，不撤回计数只增不减，WDA-192）；acquire 引用计数 0→1 才对 store 裸
  * 订阅（不经 subscribeStore 的合并批定时器——派生是同步轻量差分）并建投影与旁路 tap
  * tracker；release 归 0 即退订并 dispose。store 的 state 为 null（wrap 层 inactive 信号）
  * 时自回收。P2 无界面消费者时全程零订阅零成本（HUD 曲线仍走自己的采样环；第一个消费者
@@ -272,6 +273,15 @@
         if (bound) {
           if (!bound.has(store)) { bound.add(store); boundCount++; }
         }
+        return true;
+      },
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：撤回 bind 的登记。桥每次重绑都是
+       * 新句柄，不撤回则 bound 计数只增不减（每日巡检 WDA-192）。只动登记；消费者仍持有引用的
+       * 挂载由它们自己 release。返回是否确有撤回；没登记过或已撤回返回 false。 */
+      unbind: function (store) {
+        if (!bound || !bound.has(store)) return false;
+        bound.delete(store);
+        boundCount--;
         return true;
       },
       /* 消费者入口：引用计数 0→1 挂载（未 bind 过的 store 先补登记），返回投影或 null。 */
