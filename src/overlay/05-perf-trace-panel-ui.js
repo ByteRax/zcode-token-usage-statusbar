@@ -263,9 +263,10 @@
     var live = st.follow ? zuTraceLiveBranch() : null;   // 暂停时不取投影：视图冻结在暂停那一拍
     var nowMs = Date.now();
     var liveRows = live ? zuTraceLiveRows(live, nowMs, ZU_TRACE_LIVE_MAX) : null;
-    /* 实时签名只认数据：行数、每行的 id 与终点。win.until 含当前时刻（窗口右端始终跟着 now 走），直接进签名
-     * 会让它每拍必变——流式期间每次 store 推送都把 body 整段重建。只在有开口跨度时带一个秒级时间桶：开口
-     * 还在时实时区的时间尺度按秒重算；没有开口跨度时不随时间重建、几何冻结在快照上，重建只由数据变化触发。 */
+    /* 实时签名只认画出来的数据：画面上每一行的 id 与终点。win.until 含当前时刻（窗口右端始终跟着 now 走），直接
+     * 进签名会让它每拍必变——流式期间每次 store 推送都把 body 整段重建。只在有开口跨度时带一个秒级时间桶：开口
+     * 还在时实时区的时间尺度按秒重算；没有开口跨度时不随时间重建、几何冻结在快照上，重建只由数据变化触发。
+     * 行的总数（liveRows.total，含上限之外没画出来的行）不进签名：画面没变的重建是白重建。 */
     var liveSig = "off", openNow = 0, sigRows = [], li, lrow;
     if (liveRows) {
       for (li = 0; li < liveRows.rows.length; li++) {
@@ -273,7 +274,7 @@
         if (lrow.end == null) openNow++;
         sigRows.push(lrow.id + ":" + (lrow.end == null ? "" : lrow.end));
       }
-      liveSig = liveRows.total + "@" + sigRows.join(",") + (openNow ? "~" + Math.floor(nowMs / 1000) : "");
+      liveSig = sigRows.join(",") + (openNow ? "~" + Math.floor(nowMs / 1000) : "");
     }
     st.live = liveRows;
     var sig = [st.view ? st.view.state : "", st.view ? st.view.reason : "", ready ? st.good.rows.length : -1,

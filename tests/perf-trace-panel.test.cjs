@@ -427,6 +427,38 @@ test('行数据变化立即重建：新跨度出现、开口合上', () => {
   assert.ok(!h.body.html.includes('zu-trace-bar open'), '合上后不再带开口标记');
 });
 
+/* 实时行有上限（ZU_TRACE_LIVE_MAX＝8，取 start 最早的 8 行）。上限之外的新跨度不进画面，签名不得因为它而变——
+ * 签名里带上行的总数时，满 8 行以后每来一条新跨度都白重建一次。 */
+test('实时行超过上限：不进画面的新跨度不触发重建，画面上的行变了才重建', () => {
+  const h = makeRenderHost(100000);
+  const span = (i) => ({ activity: 'tool', start: 1000 + i * 10, end: 1500 + i * 10 });
+  const rowsDrawn = () => h.body.html.split('class="zu-trace-row').length - 1;
+  const eight = [];
+  for (let i = 0; i < 8; i++) eight.push(span(i));
+  h.setSpans(eight);
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '首帧写一次');
+  assert.equal(rowsDrawn(), 8, '前提：8 行都在画面上');
+  const before = h.body.html;
+  h.setSpans(eight.concat([span(8)]));   // 第 9 条：上限之外
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '第 9 条不进画面：画面没变，签名也不变，不重建');
+  h.setSpans(eight.concat([span(8), span(9)]));
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 1, '第 10 条同理');
+  assert.equal(h.body.html, before, '画面逐字节没变');
+  const shifted = eight.slice(1).concat([span(8), span(9)]);   // 最早一条退场，原第 9 条进画面
+  h.setSpans(shifted);
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 2, '画面上的行换了：立即重建');
+  assert.equal(rowsDrawn(), 8, '行数仍以上限为界');
+  assert.ok(h.body.html.includes('data-zu-tr-id="live:tool:1080"'), '进画面的是原先上限之外的那条');
+  assert.ok(!h.body.html.includes('data-zu-tr-id="live:tool:1000"'), '退场的那条不在了');
+  h.setSpans(shifted.map((s, i) => (i === 0 ? { activity: s.activity, start: s.start, end: 1900 } : s)));
+  h.ctx.zuTraceRender();
+  assert.equal(h.body.writes, 3, '画面上一行的终点变了：重建');
+});
+
 /* ---------- V4.4 Lens Portal 与旧代投影挂载的启动自清（每日巡检 2026-12-11 WDA-176/177） ---------- */
 test('登记点：.zu-hud-lens 进启动自清；启动自清对 globalThis 上尚在的旧性能投影 wire 调 detachAll', () => {
   const boot = rd('00-boot-state-i18n.js');
@@ -444,6 +476,30 @@ test('登记点：.zu-hud-lens 进启动自清；启动自清对 globalThis 上�
     let calls = 0;
     const box = { document: { querySelectorAll: () => ({ forEach() {} }) } };
     if (wire) box.ZUsagePerfProjectionWire = Object.assign({ detachAll: () => { calls++; } }, wire);
+    vm.runInNewContext(line, box);
+    return calls;
+  };
+  assert.equal(run({}), 1, '有旧 wire：调一次 detachAll');
+  assert.equal(run(null), 0, '首次注入没有旧 wire：不抛、不调');
+  assert.equal(run({ detachAll: null }), 0, '旧 wire 没有 detachAll（更早的版本）：异常被外层 try 吞掉，等效于没调');
+});
+
+/* 事件归约 wire（05-event-reducer-wire）与性能投影 wire 同构：每条 store 一个裸订阅加旁路 tracker，缺省开启；
+ * 旧代的解除同样只能在启动自清里做（另一个调用方只有设置页的显式关闭）。 */
+test('登记点：启动自清对 globalThis 上尚在的旧事件归约 wire 调 detachAll，且先于本代换上新 wire', () => {
+  const boot = rd('00-boot-state-i18n.js');
+  const at = boot.indexOf('globalThis.ZUsageEventReducerWire');
+  assert.ok(at > 0, '启动自清里旧代事件归约 wire 的自清语句在场');
+  const line = boot.slice(boot.lastIndexOf('\n', at) + 1, boot.indexOf('\n', at));
+  assert.ok(line.includes('.detachAll()'), '语句是 detachAll 的调用');
+  const built = fs.readFileSync(path.join(ROOT, 'overlay.js'), 'utf8');
+  const stmtAt = built.indexOf(line.trim());
+  const wireAt = built.indexOf('globalThis.ZUsageEventReducerWire = {');
+  assert.ok(stmtAt > 0 && wireAt > stmtAt, '构建产物里：旧 wire 自清语句（' + stmtAt + '）先于 wire 赋值（' + wireAt + '）');
+  const run = (wire) => {
+    let calls = 0;
+    const box = { document: { querySelectorAll: () => ({ forEach() {} }) } };
+    if (wire) box.ZUsageEventReducerWire = Object.assign({ detachAll: () => { calls++; } }, wire);
     vm.runInNewContext(line, box);
     return calls;
   };
