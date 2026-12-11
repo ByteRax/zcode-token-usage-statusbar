@@ -883,7 +883,7 @@ class PerfStrictReaderTests(EnvCase):
 
     def test_open_phase_budget_is_capped_at_the_legacy_connect_timeout(self):
         """打开阶段的预算封顶在既有的 3 秒：缺省 5 秒预算下连接参数与修复前一致（生产行为不变），
-        调短的预算才前移到建连；没有调用方指定时保持原样。"""
+        调短的预算才前移到建连；没有调用方指定时保持原样；负预算钳到 0（防御：今天的调用方只传常量）。"""
         db = self.use_db("full")
         seen = []
         real_connect = zusage.sqlite3.connect
@@ -905,11 +905,34 @@ class PerfStrictReaderTests(EnvCase):
         con = zusage._open_ro_strict(db, probe)
         self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 30, "调短的预算在建连后立即下发")
         con.close()
-        self.assertEqual(seen, [3, 3.0, 0.03], "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效")
+        zusage._STRICT_OPEN_BUSY_MS.set(-1)
+        con = zusage._open_ro_strict(db, probe)
+        con.close()
+        self.assertEqual(seen, [3, 3.0, 0.03, 0.0],
+                         "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效、负预算＝钳到 0")
+
+    def test_open_phase_cap_does_not_clip_the_post_open_budget(self):
+        """3 秒封顶只管「打开」阶段：打开之后对整条连接下发的仍是完整预算（缺省 5 秒就是 5 秒）。
+        把封顶漏到打开之后的回归（缺省预算下短锁等待从 5 秒缩到 3 秒）此前没有任何用例拦截。"""
+        self.use_db("full")
+        for budget in (5000, 30000):
+            saved = zusage._PERF_BUSY_TIMEOUT_MS
+            zusage._PERF_BUSY_TIMEOUT_MS = budget
+            try:
+                session = zusage._perf_query_session(self.ctx())
+            finally:
+                zusage._PERF_BUSY_TIMEOUT_MS = saved
+            try:
+                self.assertEqual(session._con.execute("PRAGMA busy_timeout").fetchone()[0], budget,
+                                 "打开之后的 busy_timeout 必须是完整预算，不受打开阶段 3 秒封顶影响")
+            finally:
+                session.close()
 
     def test_busy_budget_is_reset_when_the_open_raises(self):
-        """打开会话抛错时预算也必须复位（finally 里 reset）。异常路径上泄漏的值恒是常量 5000、
-        与「未指定」行为等价，在别的用例里看不出差别，所以在这里直接断言复位本身。"""
+        """打开会话抛错时预算也必须复位（finally 里 reset）。泄漏出来的是抛错当时的预算值；现有套件里会让
+        打开抛错的用例用的都是缺省预算，泄漏的 5000 经 3 秒封顶后与「未指定」等价，后续用例看不出差别
+        （把这条用例拿掉，「reset 挪出 finally」的变异在整份文件里是绿的）。所以在这里打桩让打开抛错，
+        直接断言复位本身。"""
         saved_open = zusage._perf_open
 
         def boom(context):
