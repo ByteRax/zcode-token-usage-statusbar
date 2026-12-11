@@ -662,6 +662,34 @@ test('建议严格模式：目标轮仍在运行 / 缺助手正文 → turn_iden
   assert.equal(build(noAssistant, { requestedTurns: 3, targetTurnKey: 't2' }).reason, 'turn_identity_mismatch');
 });
 
+test('建议严格模式：目标轮之后紧跟内部轮（后台结果）不算「非最新」→ used', () => {
+  /* 12-11 真机：后台任务完成通知被宿主写成独立 backgroundResult 轮，紧跟真用户轮落进窗口，
+   * 严格模式把目标轮误判成非最新而整轮作废。内部轮不占「最新一轮」名额。 */
+  const rows = [
+    ...turn('t1', '问1', '答1'),
+    ...turn('t2', '问2', '答2'),
+    hdr('t3', { origin: 'backgroundResult' }),
+    arow('t3', '后台任务完成通知'),
+  ];
+  const res = build(rows, { requestedTurns: 3, targetTurnKey: 't2' });
+  assert.equal(res.state, 'used');
+  assert.equal(res.targetTurnKey, 't2');
+  assert.deepEqual(res.turnKeys, ['t1', 't2'], '内部轮不得混进采集结果');
+  assert.equal(res.messages[res.messages.length - 1].role, 'assistant');
+});
+
+test('建议严格模式：目标轮自身是内部轮 → 仍 turn_identity_mismatch（不借旧轮冒充本轮）', () => {
+  const rows = [
+    ...turn('t1', '问1', '答1'),
+    hdr('t2', { origin: 'backgroundResult' }),
+    arow('t2', '后台任务完成通知'),
+  ];
+  const res = build(rows, { requestedTurns: 3, targetTurnKey: 't2' });
+  assert.equal(res.state, 'unavailable');
+  assert.equal(res.reason, 'turn_identity_mismatch');
+  assert.equal(res.messages.length, 0);
+});
+
 test('keepTail：超长助手正文保留结尾（结论与待确认问题在结尾）', () => {
   const head = 'A'.repeat(6000);
   const tail = '结论：已修复。是否继续运行测试验证？';

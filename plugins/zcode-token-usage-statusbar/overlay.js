@@ -10819,6 +10819,12 @@ var __perfDiag = (function () {
     if (strictKey) {
       var targetIdx = -1;
       for (i = groups.length - 1; i >= 0; i--) {
+        /* 内部轮（后台结果 / Goal 续跑 / 工作流启动）与 controlOnly 不是用户轮，不占「最新一轮」名额：
+         * 它们紧跟在目标轮之后落进窗口时（后台任务完成通知即如此，12-11 真机实证）不得把目标轮判成
+         * 「非最新」。遇到更新的**用户轮**仍立即拒绝——绝不回退用更早的成功轮；目标轮自身是内部轮时
+         * 会被 continue 跳过、targetIdx 保持 -1，同样落 mismatch，不会借旧轮冒充本轮。 */
+        var gh = groups[i] && groups[i].header;
+        if (gh && (ZU_EC_INTERNAL_ORIGIN[gh.origin] || gh.executionKind === "controlOnly")) continue;
         if (groups[i] && groups[i].key === strictKey) { targetIdx = i; break; }
         return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
       }
@@ -61649,7 +61655,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v763";   // v762 old → v763 new（建议引擎质量门放宽：输出预算 320→512、建议长度硬顶 60→90，长技术上下文里思考型模型不再推理耗尽或因超长被静默拒；上一跳 v762=宿主阻塞门可见性判断）
+    var VERSION = "v764";   // v763 old → v764 new（建议严格模式扫描跳过内部轮：后台结果/Goal 续跑/工作流启动/controlOnly 不占「最新一轮」名额，后台通知紧跟真用户轮落进窗口不再把目标轮误判成非最新；上一跳 v763=质量门放宽）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
