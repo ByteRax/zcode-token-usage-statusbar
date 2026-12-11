@@ -321,3 +321,52 @@ test('两代重注入（显式关闭 evSpeed）：两代都不挂载，启动自
   assert.equal(r.subs.size, 0);
   assert.equal(r.box.ZUsageEventReducerWire.liveRateFor('t'), null);
 });
+
+/* detachAll 的三个既有行为（第三轮审查 B9：对应变异此前都能幸存）。它现在每次重注入都会被启动自清调用，
+ * 多 store、自回收、空速率这三条必须有常驻用例。 */
+function makeCountingStore(getState) {
+  const subs = new Set();
+  return { subs,
+    getState,
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    notify() { for (const fn of [...subs]) fn(); } };
+}
+
+test('detachAll 清掉每一条 store 的订阅：两条 store 都归零、登记清空（逐条摘除不得跳条）', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const s1 = makeCountingStore(() => ({ snapshot: frame(1, [header(), text('abcd')]) }));
+  const s2 = makeCountingStore(() => ({ snapshot: frame(1, [header()]) }));
+  assert.ok(Wire.ensure(s1) != null && Wire.ensure(s2) != null, '前提：两条 store 都挂上');
+  assert.equal(Wire.stats().length, 2);
+  assert.equal(s1.subs.size + s2.subs.size, 2);
+  Wire.detachAll();
+  assert.equal(s1.subs.size, 0, '第一条 store 的订阅已解除');
+  assert.equal(s2.subs.size, 0, '第二条 store 的订阅也解除');
+  assert.equal(Wire.stats().length, 0);
+});
+
+test('wrap 层发出 null state 时 wire 自回收：订阅解除、从登记里摘除，同一 store 可以重新挂载', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  let state = { snapshot: frame(1, [header(), text('abcd')]) };
+  const store = makeCountingStore(() => state);
+  assert.ok(Wire.ensure(store) != null && store.subs.size === 1 && Wire.stats().length === 1, '前提：已挂载');
+  state = null;
+  store.notify();
+  assert.equal(store.subs.size, 0, '自回收：订阅解除');
+  assert.equal(Wire.stats().length, 0, '自回收：从登记里摘除，不留已死的 wire');
+  assert.ok(Wire.ensure(store) != null && Wire.stats().length === 1, '摘除后同一 store 可以重新挂载');
+  Wire.detachAll();
+});
+
+test('没喂帧时速率是 null：消费端据此回退 legacy，不会把 0 当成归约器速率', () => {
+  setOptIn(true);
+  Wire.detachAll();
+  const store = makeCountingStore(() => ({ snapshot: frame(1, [header(), text('abcd')]) }));
+  const record = Wire.ensure(store);
+  assert.ok(record != null, '前提：已挂载');
+  assert.equal(record.liveRateFor('t'), null);
+  assert.equal(Wire.liveRateFor('t'), null);
+  Wire.detachAll();
+});
