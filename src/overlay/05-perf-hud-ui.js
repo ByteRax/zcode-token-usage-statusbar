@@ -91,7 +91,7 @@
       ".zu-perf-hud .zu-hud-ax-min{bottom:14px;left:0}" +
       ".zu-perf-hud .zu-hud-ax-x{bottom:0;transform:translateX(-50%)}" +
       ".zu-perf-hud .zu-hud-chart-cap{margin-top:2px}" +
-      "/* Hover Lens：轮次放大镜（§17）——可停留可点击（v760）；指针进出守卫见 zuHudWire 与本块 pointerleave */" +
+      "/* Hover Lens：轮次放大镜（§17）——可停留可点击（v761）；指针进出守卫见 zuHudWire 与本块 pointerleave */" +
       "/* Lens＝body 级 Portal（WP02）：fixed 视口坐标、不进 HUD 文档流、不被 overflow:hidden 裁剪 */" +
       ".zu-hud-lens{position:fixed;width:268px;max-width:min(268px,calc(100vw - 16px));padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:auto;cursor:default;-webkit-app-region:no-drag;z-index:2147483647;font-size:var(--zu-ui-fs-sm);line-height:1.45}" +
       ".zu-hud-lens.zu-hud-click{cursor:pointer}" +
@@ -722,7 +722,7 @@
   }
   /* Hover Lens（§17）：悬停零点击看轮内细节。悬停不查询、
    * 不发 IPC、不重建主图；内容按当前所述点现拼（≤10 轮 × 有界字段，纯字符串），命中缓存则整段复用。
-   * 气泡本体可停留可点击（v760）：指针压在气泡上时主图悬停冻结（回绘图区无缝续看，移到气泡外空档即收），
+   * 气泡本体可停留可点击（v761）：指针压在气泡上时主图悬停冻结（回绘图区无缝续看，移到气泡外空档即收），
    * 点击气泡＝点击当前所述点（下钻/锁定，foot 文案「点击展开逐次」的字面落实）。 */
   function zuHudLensSync(plot, chart, sel, colors) {
     if (!ZU_HUD_LENS) {
@@ -779,7 +779,7 @@
      * 「compact 可容、normal 超阈」的窗口里每拍加/摘交替翻形态（R1-P2）。同一份缓存 HTML。 */
     var wasCompact = lens.classList.contains("zu-hud-lens-compact");
     if (!wasCompact && lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
-    else if (wasCompact) {   // R1-P2：摘档判据量「正常档」高度（临时摘类量完再决定），非紧凑档每拍不重测（v760 恢复既有形式）
+    else if (wasCompact) {   // R1-P2：摘档判据量「正常档」高度（临时摘类量完再决定），非紧凑档每拍不重测（v761 恢复既有形式）
       lens.classList.remove("zu-hud-lens-compact");
       if (lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
     }

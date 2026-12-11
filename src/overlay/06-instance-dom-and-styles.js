@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v760";   // v757 old → v760 new（HUD 观感三修收口：镜头气泡可停留可点击与指针进出守卫、外点/遮挡/自清登记、趋势图跨空档直连、桶点色兜底）
+    var VERSION = "v761";   // v760 old → v761 new（HUD 镜头气泡可停留可点击收口：指针进出守卫与合成边界事件免疫、外点/遮挡/自清豁免登记、趋势跨空档直连、桶点色兜底与错位点不画；上一跳 v760=伙伴中心布局）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -815,7 +815,7 @@
       /* P3（RaxBox Performance）：固定任务面板（执行追踪 .zu-trace-panel）同为文档级单例，no-drag 另起一条规则
        * （不并入上方联合规则锁；面板自身的布局样式随 05-perf-trace-panel-ui 分片走） */
       ".zu-trace-panel{-webkit-app-region:no-drag}" +
-      /* v760：HUD 悬停镜头气泡（.zu-hud-lens）可停留可点击，同款 no-drag 另起一条规则
+      /* v761：HUD 悬停镜头气泡（.zu-hud-lens）可停留可点击，同款 no-drag 另起一条规则
        * （不并入上方联合规则锁；气泡自身的布局样式随 05-perf-hud-ui 分片走） */
       ".zu-hud-lens{-webkit-app-region:no-drag}" +
       /* v566：设置中心 V2 单例模态遮罩独立 no-drag，不扰动上方既有联合规则锁；无 backdrop-filter blur */

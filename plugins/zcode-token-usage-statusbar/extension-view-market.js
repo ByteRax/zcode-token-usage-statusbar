@@ -3848,6 +3848,9 @@
             }
             if (!local.length && !(online && online.length)) results.appendChild(el("div", "empty", t("searchEmpty")));
             if (append && results.firstChild) results.scrollTop = results.scrollHeight;
+          }).catch(function () {   // 桥被拒（扩展重载 / 宿主桥断 / 回执丢失）：撤掉加载占位、如实报通信失败，不停在「加载中…」
+            dropTail();
+            results.appendChild(el("div", "empty", errText({ code: "bridge" })));
           });
         }
         function searchRow(row, addId, isLocal) {
@@ -4220,6 +4223,10 @@
             S.importDraft = { json: json, token: res.data ? res.data.token : null, summary: s };
             if (S.importDraft.token) enableNoReason(confirm);
             else disableWithReason(confirm, t("importNeedPreview"), "import-confirm");
+          }).catch(function () {   // 桥被拒：与回执失败同一条降级——没有令牌就不能确认，摘要如实报通信失败
+            summary.textContent = errText({ code: "bridge" });
+            S.importDraft = { json: json, token: null, summary: null };
+            disableWithReason(confirm, t("importNeedPreview"), "import-confirm");
           });
         });
         confirm.addEventListener("click", function () {
@@ -4279,6 +4286,8 @@
           if (window.zcode && typeof window.zcode.downloadFile === "function") {
             window.zcode.downloadFile({ name: "raxbox-market-watch.json", content: res.data.json, mediaType: "application/json" });
           }
+        }).catch(function () {   // 桥被拒：如实提示，不静默无反应
+          showToast(errText({ code: "bridge" }));
         });
       }
 
@@ -4912,6 +4921,8 @@
                 void callTool("market_action", { action: "probe", providerId: p.id, capability: "quote.latest" }).then(function (raw) {
                   var res = parseRes(raw);
                   showToast(res && res.ok ? t("probeOk") : (res && res.error ? errText(res.error) : t("probeFail")));
+                }).catch(function () {   // 桥被拒：同样给回执提示（冷却照常，由倒计时恢复）
+                  showToast(errText({ code: "bridge" }));
                 });
               });
             }

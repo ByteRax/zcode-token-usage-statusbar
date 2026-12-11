@@ -391,21 +391,26 @@
       }
       /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
        * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
-       * 「···」或主题无格时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1） */
+       * 「···」时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1）。
+       * v758：只有菜单按钮自己也看得见才回退——精简主题条不显示、或主题里根本没有会话格时，
+       * 它不可见、菜单零条目，点了会把一个空菜单钉到屏幕左上角；这时没有可唤起的入口，面板保持开启。 */
       if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
         e.stopPropagation();
-        subPopClose(false, "ua-session-link");
-        var winEl = null;
+        var winEl = null, moreEl = null;
         try {
           var its = main.querySelectorAll('.it[data-zu-key="win"]');
           for (var si = 0; si < its.length; si++) {
             if (its[si].offsetParent) { winEl = its[si]; break; }
           }
         } catch (_) { }
+        if (!winEl && typeof moreButton !== "undefined" && moreButton && moreButton.isConnected &&
+            moreButton.click && moreButton.offsetParent) moreEl = moreButton;
+        if (!winEl && !moreEl) return;
+        subPopClose(false, "ua-session-link");
         if (winEl && typeof showTipFor === "function") {
           showTipFor(winEl);
-        } else if (typeof moreButton !== "undefined" && moreButton && moreButton.isConnected && moreButton.click) {
-          moreButton.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
+        } else if (moreEl) {
+          moreEl.click();   // 折叠窗格：会话入口在「···」菜单内，还菜单
         }
         return;
       }
@@ -466,7 +471,7 @@
        * v445 补齿轮更新日志卡（.zusage-upd-note-tip，v413 文档级单例、不挂 .zusage-tip-root）：
        * 384px 卡在窄分栏里会整体盖住输入框，不豁免则 400ms 后收条→卡收起→条复显 循环闪烁
        * v495 补上下文明细气泡（.zusage-ctx-bkd-tip，v487 同为文档级单例、不挂 .zusage-tip-root）：同一形态
-       * v760 补 HUD 悬停镜头气泡（.zu-hud-lens，可点击后指针可命中）：盖住输入框不再误判「被整体罩住」 */
+       * v761 补 HUD 悬停镜头气泡（.zu-hud-lens，可点击后指针可命中）：盖住输入框不再误判「被整体罩住」 */
       try { return !!(el && el.closest && el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,.zusage-exc,.zu-trace-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-hud-lens,.zu-pico-ov,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop")); } catch (e) { return false; }
     }
     /* 幽灵子树检测（v61，取代 v58/v59 的 coverLock + 穿透特判）：

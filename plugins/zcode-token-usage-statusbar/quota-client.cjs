@@ -300,14 +300,25 @@ const HOST_ALT_CRED_KEYS = {
   bigmodel: [{ key: "oauth:linked_bigmodel", field: "accessToken" }],
   zai: [{ key: "oauth:zai_cn:access_token" }],
 };
-function hostCredDecrypt(raw, fam, credKey, env, decrypt) {
+/* altFirst（2026-12-10，宿主 4.x 登录态停更现场）：旧键在场但 token 已被服务端判死
+ * （monitor 实测 HTTP 200 + {"code":401,"msg":"登录状态已过期"}，宿主把刷新后的登录态
+ * 写 linked 键、旧键不再更新，重启也不恢复）。键的死活只有服务端能判，故查询链遇业务
+ * auth 失败时按 altFirst=true 重解一次：新式键优先，缺席/空串回落旧键；返回带 key
+ * （实际命中的键名）供调用方识别来源与记忆偏好。默认 false 维持 issue #391 旧键优先。 */
+function hostCredDecrypt(raw, fam, credKey, env, decrypt, altFirst) {
   if (!raw || typeof raw !== "object") return null;
-  let enc = raw[credKey], field = null;
-  if (typeof enc !== "string" || !enc) {
-    enc = null;
+  let enc = null, field = null, usedKey = credKey;
+  if (altFirst) {
     for (const alt of HOST_ALT_CRED_KEYS[fam] || []) {
       const e = raw[alt.key];
-      if (typeof e === "string" && e) { enc = e; field = alt.field || null; break; }
+      if (typeof e === "string" && e) { enc = e; field = alt.field || null; usedKey = alt.key; break; }
+    }
+  }
+  if (!enc && typeof raw[credKey] === "string" && raw[credKey]) { enc = raw[credKey]; usedKey = credKey; field = null; }
+  if (!enc && !altFirst) {
+    for (const alt of HOST_ALT_CRED_KEYS[fam] || []) {
+      const e = raw[alt.key];
+      if (typeof e === "string" && e) { enc = e; field = alt.field || null; usedKey = alt.key; break; }
     }
   }
   if (!enc) return null;   // 旧键与新式键均缺席：未配置
@@ -319,7 +330,7 @@ function hostCredDecrypt(raw, fam, credKey, env, decrypt) {
       token = typeof obj[field] === "string" && obj[field] ? obj[field] : null;
     } catch (e) { token = null; }
   }
-  return { token: token || null, enc };   // token null = decryptFailed 语义（信封在但取不出可用 token）
+  return { token: token || null, enc, key: usedKey };   // token null = decryptFailed 语义（信封在但取不出可用 token）
 }
 
 /* ---------- BigModel/Z.ai monitor 归一化（v96 口径不变） ---------- */
@@ -363,11 +374,22 @@ function usageDetailsOf(limit) {
   }
   return out;
 }
+/* 业务信封的登录态失效（2026-12-10 现场实测：HTTP 200 + {"code":401,"msg":"登录状态已过期"}，
+ * 旧分类 network_error 让 tooltip 显示「网络错误」误导排障方向，且短退避反复打）。判定取
+ * 业务 code（信封 code 字段沿用 HTTP 语义）+ 常见 msg 关键词双通道，宽严与 isNoPlanMessage
+ * 同风格（命中才改判，其余业务错误维持 network_error 退避）。 */
+function isAuthExpiredEnvelope(body, msg) {
+  if (body && body.code === 401) return true;
+  const m = String(msg || "").toLowerCase();
+  return ["登录状态已过期", "登录已过期", "请先登录", "未登录", "登录失效", "token已过期", "token 已过期",
+    "not logged in", "login expired", "login state expired", "unauthorized"].some((kw) => m.indexOf(kw) >= 0);
+}
 function normalizeQuotaBody(body) {
   if (!body || typeof body !== "object") throw qErr("parse_error", "non-object body");
   if (body.success === false) {
     const msg = String(body.msg || "");
     if (isNoPlanMessage(msg)) return { noPlan: true };
+    if (isAuthExpiredEnvelope(body, msg)) throw qErr("auth_failed", "business " + num(body.code) + ": " + msg.slice(0, 80));
     throw qErr("network_error", "business error: " + msg.slice(0, 80));
   }
   const data = body.data;
@@ -867,23 +889,52 @@ for (const fam of ["bigmodel", "zai"]) {
       }
       let raw = null;
       try { raw = j.readFile(j.credsPath); } catch (e) { return null; }
-      const hit = hostCredDecrypt(raw, fam, conf.credKey, j.env);   // 旧平铺键缺席回退新式登录态键（issue #391）
+      /* 旧平铺键缺席回退新式登录态键（issue #391）；判死后按实例偏好 altFirst
+       * （2026-12-10 宿主 4.x 现场见 fetchOne failover 注释；偏好存 j.altPreferredFams，
+       * ADAPTERS 是模块级单例、闭包变量会跨 createQuotaClient 实例泄漏，不能放这里）。 */
+      const altFirst = !!(j.altPreferredFams && j.altPreferredFams.has(fam));
+      const hit = hostCredDecrypt(raw, fam, conf.credKey, j.env, undefined, altFirst);
       if (!hit) return null;
       if (!hit.token) return { decryptFailed: true, fingerprint: "host:" + sha16(hit.enc) };
-      return { token: hit.token, fingerprint: "host:" + sha16(hit.enc), source: "host" };
+      return { token: hit.token, fingerprint: "host:" + sha16(hit.enc), source: "host", key: hit.key };
     },
     async fetchOne(j, ctx, cred, ctl) {
       const url = (conf.envUrl && j.env[conf.envUrl]) || conf.origin + QUOTA_PATH;
-      /* 订阅元数据与额度并行（仅 bigmodel）；失败静默降级不拖累额度 */
-      const subFetch = (conf.subPath && ctx.family === "bigmodel")
-        ? j.http.maybeGetJson(conf.origin + conf.subPath, { authorization: cred.token }, ctl) : Promise.resolve(null);
-      subFetch.catch(() => { });
-      const body = await j.http.getJson(url, { authorization: (conf.bearer ? "Bearer " : "") + cred.token }, ctl);
-      const value = normalizeQuotaBody(body);
-      if (value && value.noPlan) return { noPlan: true };
-      const plan = await subFetch;
-      const sub = plan ? normalizeSubscriptionPlan(plan, j.now()) : null;
-      return sub ? Object.assign({}, value, { plan: sub }) : value;
+      const queryWith = async (tok) => {
+        /* 订阅元数据与额度并行（仅 bigmodel）；失败静默降级不拖累额度 */
+        const subFetch = (conf.subPath && ctx.family === "bigmodel")
+          ? j.http.maybeGetJson(conf.origin + conf.subPath, { authorization: tok }, ctl) : Promise.resolve(null);
+        subFetch.catch(() => { });
+        const body = await j.http.getJson(url, { authorization: (conf.bearer ? "Bearer " : "") + tok }, ctl);
+        const value = normalizeQuotaBody(body);
+        if (value && value.noPlan) return { noPlan: true };
+        const plan = await subFetch;
+        const sub = plan ? normalizeSubscriptionPlan(plan, j.now()) : null;
+        return sub ? Object.assign({}, value, { plan: sub }) : value;
+      };
+      try {
+        return await queryWith(cred.token);
+      } catch (e) {
+        /* 旧键 token 被服务端判登录态失效（HTTP 200 + code 401「登录状态已过期」实测现场）：
+         * 宿主 4.x 把刷新后的登录态写 oauth:linked_bigmodel、旧键停更，重启也不恢复——键的死活
+         * 只有服务端能判，这里按 auth_failed 改用新式键重试一次（仅宿主凭据主键、非团队链），
+         * 命中即把家族记入实例偏好（j.altPreferredFams；指纹随之变化，调度器自动解冻退避），
+         * 后续 resolveCred 直接读新式键——宿主刷新写新式键，跟随始终是活 token。
+         * 新式键也失败则原错误照抛。 */
+        if (e && e.code === "auth_failed" && cred.source === "host" && cred.key === conf.credKey &&
+            !ctx.team && !(j.altPreferredFams && j.altPreferredFams.has(fam))) {
+          let raw = null;
+          try { raw = j.readFile(j.credsPath); } catch (err) { raw = null; }
+          const hit = raw ? hostCredDecrypt(raw, fam, conf.credKey, j.env, undefined, true) : null;
+          if (hit && hit.token && hit.key !== cred.key) {
+            const value = await queryWith(hit.token);
+            if (!j.altPreferredFams) j.altPreferredFams = new Set();
+            j.altPreferredFams.add(fam);
+            return value;
+          }
+        }
+        throw e;
+      }
     },
   });
 }
@@ -3626,6 +3677,7 @@ function createQuotaClient(opts) {
     credsPath, settingPath,
     customProviderOf: (pid) => resolveCustomProvider(pid, readFile, customCfgPath, builtinCfgPath),
     familyApiKeyOf: (family, pid) => resolveFamilyApiKey(family, pid, readFile, customCfgPath, builtinCfgPath),
+    altPreferredFams: new Set(),   // 实例级：宿主旧键判死后改读新式键的家族偏好（03 适配器 failover 写入）
   };
 
   /* 源状态：id → st（v96 单源状态机的每源实例） */

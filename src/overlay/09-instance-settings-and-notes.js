@@ -5135,7 +5135,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-hud-lens,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩，v704 补执行追踪面板，v760 补 HUD 镜头气泡
+      var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-hud-lens,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩，v704 补执行追踪面板，v761 补 HUD 镜头气泡
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {

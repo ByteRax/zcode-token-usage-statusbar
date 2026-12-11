@@ -15,7 +15,7 @@
 ## 2. 资产（严格）
 
 - 六张 PNG 以构建期内嵌 data URI 随 overlay.js 分发（分片约 165KB）：`{contact,support}-art-{dark,light}.png`（透明底艺术码，默认按宿主主题 `themeDark` 取对应版本）+ `{contact,support}-standard.png`（不透明白底黑白标准码：仅作加载失败降级）。SVG 源不进运行时。
-- 资产来源为维护者提供的工作包（payload：contact = `https://u.wechat.com/EIg1VB_D-bOgyUCDrrKuqhE?s=3`、support = `wxp://f2f06Yg7Tz3b-H3kQDl3EWoU62HGiqJZe4EYE7vulCdIMAA`），字节 SHA-256 逐个钉死在 `tests/test_contact_qr_assets.py`（MANIFEST_SHA256）；工作包离线解码 324/324（深色码为亮模块/暗背景反色极性，离线反相预处理解码不等于微信实机可扫——实机验收见 §5）。严禁改 payload、重绘或换远程图床；payload 原文不得进入运行时字符串。
+- 资产来源：contact 三张为维护者提供的工作包 `assets/qr`（payload `https://u.wechat.com/EIg1VB_D-bOgyUCDrrKuqhE?s=3`，离线解码 324/324）；support 三张为 2026-12-11 维护者换新微信收款码后的**原地重生成**（payload `https://payapp.wechatpay.cn/sjt/qr/AQFbKTZRdIPcT7xzW_9GJg2N`）——沿用同一设计系统（v6-41 模块、980×980、4 模块透明安静区、透明底单色艺术码＋居中杯形 logo、白底黑白标准码），纠错级 H→Q（新 payload 59 字节超 v6-H 容量 1 码字；Q 级纠错对该 7×7 logo 区掏空余量仍足），cv2 离线解码 7/7：全尺寸＋196px 展示尺寸、深色码反相预处理。字节 SHA-256 逐个钉死在 `tests/test_contact_qr_assets.py`（MANIFEST_SHA256）；深色码为亮模块/暗背景反色极性，离线反相预处理解码不等于微信实机可扫——实机验收见 §5。严禁改 payload、重绘或换远程图床；payload 原文不得进入运行时字符串。
 - 弹窗展示零网络请求；不触发 `wxp://` 协议；不暴露可点击链接。
 
 ## 3. 交互与状态机

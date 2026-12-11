@@ -2186,7 +2186,7 @@
         subPopCancelHide();
         return;
       }
-      /* v760：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与 fxTip 同款保活：指针停在气泡上视同
+      /* v761：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与 fxTip 同款保活：指针停在气泡上视同
        * 仍在条面——气泡伸出卡矩形时不再被走廊/列宽限/left-bar 判定收掉；移出气泡后下一个
        * 采样点落回既有分支自愈（该收照收）。 */
       if (mt && mt.closest && mt.closest(".zu-hud-lens")) {

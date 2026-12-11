@@ -766,7 +766,7 @@
   function cancelTpsHide() {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
-  /* v760：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与卡面同进退：指针从卡面直接压上气泡时不排
+  /* v761：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与卡面同进退：指针从卡面直接压上气泡时不排
    * 180ms 收起（气泡伸出卡矩形，卡面 mouseleave 必先触发）；气泡侧的 mouseenter/mouseleave 接管
    * 同一条取消/续排链——移出气泡回卡面由卡面 mouseenter 取消，移到空档照常收起，固定态不受影响。 */
   function zuTpsWireLens() {

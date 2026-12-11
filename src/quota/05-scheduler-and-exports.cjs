@@ -140,6 +140,7 @@ function createQuotaClient(opts) {
     credsPath, settingPath,
     customProviderOf: (pid) => resolveCustomProvider(pid, readFile, customCfgPath, builtinCfgPath),
     familyApiKeyOf: (family, pid) => resolveFamilyApiKey(family, pid, readFile, customCfgPath, builtinCfgPath),
+    altPreferredFams: new Set(),   // 实例级：宿主旧键判死后改读新式键的家族偏好（03 适配器 failover 写入）
   };
 
   /* 源状态：id → st（v96 单源状态机的每源实例） */

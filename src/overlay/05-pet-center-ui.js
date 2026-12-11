@@ -272,16 +272,39 @@ var ZU_PET_CENTER_HUB_CSS =
   ".zu-settings .zu-pc3-sub{display:flex;flex-direction:column;gap:4px;margin-top:8px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
   ".zu-settings .zu-pc3-custom{color:var(--zu-ui-c-warning,var(--color-warning,#d97706))}" +
   ".zu-settings .zu-pc3-busy{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
-  ".zu-settings .zu-pe4-citypair{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
-  ".zu-settings .zu-pe4-picked{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
-  ".zu-settings .zu-pe4-statusrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}" +
+  /* 伙伴中心布局（v760）。06 分片的通用行规则 .zu-pet3-row（0,2,0）与 .zu-pet3-row span{flex:1 1 auto;display:grid}
+     （0,2,1）晚于本样式表生效：同优先级后者赢、带 span 的更高，早期 .zu-pe4-* 规则（0,2,0）因此被整片压掉——
+     充当控件容器的 span 被改成 grid 并与标签平分行宽（输入框/搜索/取消各占一行、地点名与清空按钮上下叠、
+     预览名称与模式小字分两行、状态行按钮不垂直居中）。凡要盖过行规则的选择器一律抬到 (0,3,1)，不依赖样式表先后。 */
+  /* 没有点击行为的行不显示手型（06 给所有 .zu-pet3-row 设了 pointer，那本是给 label 行的） */
+  ".zu-settings .zu-pet4-hub div.zu-pet3-row{cursor:default}" +
+  /* 环境区·天气：行内范式与卡片其余行一致——左标签（占满）、右控件组（按内容宽、贴右缘、放不下才换行） */
+  ".zu-settings .zu-pet3-row.zu-pe4-cityrow,.zu-settings .zu-pet3-row.zu-pe4-pickedrow{flex-wrap:wrap}" +
+  ".zu-settings .zu-pet3-row.zu-pe4-cityrow>span:first-child,.zu-settings .zu-pet3-row.zu-pe4-pickedrow>span:first-child{min-width:max-content}" +
+  ".zu-settings .zu-pet3-row span.zu-pe4-citypair{display:flex;gap:8px;align-items:center;flex:0 1 auto;min-width:0;flex-wrap:wrap;justify-content:flex-end}" +
+  ".zu-settings .zu-pet3-row input.zu-pe4-city{flex:0 1 220px;width:220px;max-width:100%;min-width:0;box-sizing:border-box}" +
+  ".zu-settings .zu-pet3-row span.zu-pe4-picked{display:flex;gap:8px;align-items:center;flex:0 1 auto;min-width:0;flex-wrap:wrap;justify-content:flex-end}" +
+  ".zu-settings .zu-pet3-row span.zu-pe4-picked-label{overflow-wrap:anywhere}" +
+  ".zu-settings .zu-pet3-row.zu-pe4-statusrow{align-items:center}" +
+  /* 天气实况：标题独占一行，四项指标横排（放不下才换行）——竖排四行右侧全空、与行内范式不搭 */
+  ".zu-settings .zu-pe4-weather .zu-pe4-view{flex-direction:row;flex-wrap:wrap;gap:2px 14px}" +
+  ".zu-settings .zu-pe4-weather .zu-pet3-env-view-title{flex:0 0 100%}" +
+  /* 陪伴区·免打扰「起止」：两个时间下拉原被无样式的 span 包着，同样被压成 grid（各占一行、拉到半行宽）且套不上
+     .zu-pet3-row>select 的外观；包装已去掉，它们回到行内直接子位（外观与不伸缩由既有规则接管），这里只补行的
+     垂直居中与连字符不伸长（通用 span 规则会给它 flex:1 1 auto）。 */
+  ".zu-settings .zu-pet3-row.zu-pc3-dndrow{align-items:center}" +
+  ".zu-settings .zu-pet3-row span.zu-pc3-dndsep{flex:0 0 auto}" +
+  /* 行右侧控件统一宽度下限：各页签下拉框与「固定来源键」原按内容宽（38–174px 参差，右缘齐、左缘乱），统一到
+     140px 下限（内容更长时自然伸展；极窄行随行宽收缩）。时间对、搜索框旁筛选与城市输入框不在此列。 */
+  ".zu-settings .zu-pet4-hub .zu-pet3-row>select,.zu-settings .zu-pet4-hub .zu-pet3-row>input.zu-pet3-text{min-width:min(140px,60%)}" +
+  ".zu-settings .zu-pet4-hub .zu-pet3-row.zu-pc3-dndrow>select{min-width:0}" +
   ".zu-settings .zu-pe4-attrlink{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
   ".zu-settings .zu-pe4-attrlink:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
-  ".zu-settings .zu-pe4-prevrow{display:block}" +
-  ".zu-settings .zu-pe4-prevwrap{display:block;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));padding:6px 8px;position:relative;overflow:hidden}" +
+  ".zu-settings .zu-pet3-row.zu-pe4-prevrow{display:block}" +
+  ".zu-settings .zu-pet3-row span.zu-pe4-prevwrap{display:block;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));padding:6px 8px;position:relative;overflow:hidden}" +
   ".zu-settings .zu-pe4-prev-canvas{display:block;width:100%;height:56px}" +
-  ".zu-settings .zu-pe4-prev-name{display:inline-block;margin-top:4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
-  ".zu-settings .zu-pe4-prev-mode{float:right;margin-top:4px;color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
+  ".zu-settings .zu-pet3-row span.zu-pe4-prev-name{display:inline-block;margin-top:4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
+  ".zu-settings .zu-pet3-row span.zu-pe4-prev-mode{display:block;float:right;margin-top:4px;color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)))}" +
   ".zu-settings .zu-pe4-prev-chips{display:flex;gap:6px;flex-wrap:wrap}" +
   ".zu-settings .zu-pe4-prev-chip{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:var(--zu-ui-fs-caption,var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px)));cursor:pointer}" +
   ".zu-settings .zu-pe4-prev-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5))}" +

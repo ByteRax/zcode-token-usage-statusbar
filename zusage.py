@@ -771,6 +771,14 @@ def adapter_capabilities(host_id):
             "health": "ok", "permission": "granted"}
 
 
+# 严格只读「打开」阶段的忙锁预算（毫秒；None＝没有调用方指定）。perf 查询族在打开会话前把它设成
+# _PERF_BUSY_TIMEOUT_MS：打开阶段的探测查询同样要吃忙锁，预算只在会话打开之后才下发的话，忙库下每次
+# 尝试都会先在探测上等满连接超时（实测约 4.7 秒一次），调短的预算对忙锁形同虚设。
+# 打开阶段仍封顶在既有的 3 秒：缺省预算 5 秒时生产行为不变，只有调短的预算（测试 / 以后调参）前移生效。
+_STRICT_OPEN_TIMEOUT_CAP_MS = 3000
+_STRICT_OPEN_BUSY_MS = contextvars.ContextVar("zusage_strict_open_busy_ms", default=None)
+
+
 def _open_ro_strict(path, probe):
     """严格只读连接（S03 C02）：mode=ro + PRAGMA query_only=ON + 打开前存在性预检；
     绝无普通连接 fallback（legacy _open_ro 的 WAL shm 降级不适用于新路径）；
@@ -778,7 +786,10 @@ def _open_ro_strict(path, probe):
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"database not found: {path.name}")
-    con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3, factory=_HostConn)
+    budget = _STRICT_OPEN_BUSY_MS.get()
+    open_ms = _STRICT_OPEN_TIMEOUT_CAP_MS if budget is None else min(max(budget, 0), _STRICT_OPEN_TIMEOUT_CAP_MS)
+    con = sqlite3.connect(_ro_db_uri(path), uri=True,
+                          timeout=3 if budget is None else open_ms / 1000.0, factory=_HostConn)
     try:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA query_only = ON")
@@ -2821,8 +2832,13 @@ def _perf_cursor_decode(token, op, src16, scope, filt, tz):
 
 def _perf_query_session(context):
     """新操作的严格打开（无普通连接回退）+ 忙锁预算：busy_timeout 5 秒让短锁等待，
-    之后仍锁着由 _perf_cli 对忙锁整体重试一次、再失败回 SOURCE_UNAVAILABLE。"""
-    session = _perf_open(context)
+    之后仍锁着由 _perf_cli 对忙锁整体重试一次、再失败回 SOURCE_UNAVAILABLE。
+    预算从建连起生效（_STRICT_OPEN_BUSY_MS 管住打开阶段的探测查询），打开之后再对整条连接下发一次。"""
+    token = _STRICT_OPEN_BUSY_MS.set(_PERF_BUSY_TIMEOUT_MS)
+    try:
+        session = _perf_open(context)
+    finally:
+        _STRICT_OPEN_BUSY_MS.reset(token)
     try:
         session._con.execute("PRAGMA busy_timeout = %d" % _PERF_BUSY_TIMEOUT_MS)
     except sqlite3.Error:

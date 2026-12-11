@@ -4998,3 +4998,88 @@ test("[V4-DICT-PLACEHOLDER] 词典值里的占位符必须是 @数字：tf 只�
   }
   assert.deepEqual(bad, [], "词典里不允许 @字母 占位符（应改用 @1..@N）：" + bad.join(" | "));
 });
+
+/* ============================ 每日巡检 2026-12-11（WDA-173）：桥被拒不留悬挂 ============================ */
+/* window.zcode.callTool 的 Promise 被拒（扩展重载、宿主桥断、回执丢失）时，四处 fire-and-forget 调用曾没有
+ * .catch：除了未处理 rejection，界面还会卡死——检索停在「加载中…」、导入预览与导出没有任何反馈、探测没有
+ * 回执提示。这里让桥对指定动作直接 reject，钉住：无未处理 rejection、界面给出「与行情扩展通信失败」
+ * （契约错误码 bridge 的词条）并回到可操作态。同文件 fetchSection / 资讯检索早有同款守卫。 */
+const BRIDGE_ERR_ZH = "与行情扩展通信失败";
+function trackUnhandled(t) {
+  const seen = [];
+  const onUnhandled = (reason) => { seen.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => { process.off("unhandledRejection", onUnhandled); });
+  return seen;
+}
+const rejectActions = (actions) => (input) => (actions.includes(input.action) ? Promise.reject(new Error("bridge gone")) : { ok: true, data: {} });
+
+test("[V4-BRIDGE-REJECT-SEARCH] 检索的桥调用被拒：撤掉加载占位、如实报通信失败，不停在「加载中…」", { timeout: 10000 }, async (t) => {
+  const unhandled = trackUnhandled(t);
+  const v = await boot({ action: rejectActions(["search.instruments"]) });
+  const dlg = await openSearchDialog(v);
+  assert.ok(dlg, "检索弹层打开");
+  await v.until(() => dlg.textContent.includes(BRIDGE_ERR_ZH), 2000);
+  assert.ok(dlg.textContent.includes(BRIDGE_ERR_ZH), "通信失败如实可见：" + dlg.textContent.slice(0, 200));
+  assert.ok(!dlg.textContent.includes("加载中…"), "加载占位已撤：" + dlg.textContent.slice(0, 200));
+  await v.flush();
+  assert.deepEqual(unhandled, [], "无未处理 rejection");
+});
+
+test("[V4-BRIDGE-REJECT-IMPORT] 导入预览的桥调用被拒：摘要给通信失败，上一次预览留下的令牌作废（确认键回到不可点）", { timeout: 10000 }, async (t) => {
+  const unhandled = trackUnhandled(t);
+  let bridgeDown = false;
+  const v = await boot({
+    action: (input) => {
+      if (input.action !== "watch.import.preview") return { ok: true, data: {} };
+      return bridgeDown ? Promise.reject(new Error("bridge gone"))
+        : { ok: true, data: { token: "tok-1", summary: { items: 1, highFreq: 0, groups: 0, unknownIds: [], rejected: [] } } };
+    },
+  });
+  v.navButton("watch").click();
+  await v.flush();
+  btnByLabel(v.content(), "更多操作").click();
+  await v.flush();
+  v.overlay().all("button").find((b) => b.textContent === "导入 JSON").click();
+  await v.flush();
+  const ta = v.overlay().querySelector('[data-pkey="import-json"]');
+  const confirm = v.overlay().all("button").find((b) => b.textContent === "确认导入");
+  ta.value = "{}";
+  v.overlay().all("button").find((b) => b.textContent === "预览").click();
+  await v.until(() => confirm.disabled === false, 2000);
+  assert.equal(confirm.disabled, false, "前提：上一次预览通过，确认键已解锁（持有令牌）");
+  bridgeDown = true;   // 用户改了内容再点预览，这次桥被拒：旧令牌不得继续有效
+  ta.value = '{"items":[]}';
+  v.overlay().all("button").find((b) => b.textContent === "预览").click();
+  await v.until(() => v.overlay().textContent.includes(BRIDGE_ERR_ZH), 2000);
+  assert.ok(v.overlay().textContent.includes(BRIDGE_ERR_ZH), "摘要如实给通信失败：" + v.overlay().textContent.slice(0, 200));
+  await v.flush();
+  assert.equal(confirm.disabled, true, "这次预览没拿到令牌：确认键回到不可点（旧令牌作废）");
+  assert.deepEqual(unhandled, [], "无未处理 rejection");
+});
+
+test("[V4-BRIDGE-REJECT-EXPORT] 导出的桥调用被拒：提示通信失败，不下载任何文件", { timeout: 10000 }, async (t) => {
+  const unhandled = trackUnhandled(t);
+  const v = await boot({ action: rejectActions(["watch.export"]) });
+  v.navButton("watch").click();
+  await v.flush();
+  btnByLabel(v.content(), "更多操作").click();
+  await v.flush();
+  v.overlay().all("button").find((b) => b.textContent === "导出").click();
+  await v.until(() => v.toast().textContent.includes(BRIDGE_ERR_ZH), 2000);
+  assert.ok(v.toast().textContent.includes(BRIDGE_ERR_ZH), "提示如实：" + v.toast().textContent);
+  assert.deepEqual(v.window.zcode.__downloads, [], "没有可下载的内容就不下载");
+  await v.flush();
+  assert.deepEqual(unhandled, [], "无未处理 rejection");
+});
+
+test("[V4-BRIDGE-REJECT-PROBE] 诊断页探测的桥调用被拒：提示通信失败（冷却照常，由既有倒计时恢复）", { timeout: 10000 }, async (t) => {
+  const unhandled = trackUnhandled(t);
+  const v = await boot({ action: rejectActions(["probe"]), diagnostics: () => prodFrame(snap("diagnostics", diagWithProviders([APPROVED_PROV("sina"), APPROVED_PROV("tencent")]))) });
+  await openDiagPage(v);
+  v.content().querySelector('[data-pkey="probe:sina"]').click();
+  await v.until(() => v.toast().textContent.includes(BRIDGE_ERR_ZH), 2000);
+  assert.ok(v.toast().textContent.includes(BRIDGE_ERR_ZH), "提示如实：" + v.toast().textContent);
+  await v.flush();
+  assert.deepEqual(unhandled, [], "无未处理 rejection");
+});

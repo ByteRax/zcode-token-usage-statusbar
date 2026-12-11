@@ -50,6 +50,7 @@
   "tests/inject-speed-dedup.test.cjs",
   "tests/inject-stats-failure.test.cjs",
   "tests/inject-subagent-turn-text.test.cjs",
+  "tests/inject-sync-view-fallback.test.cjs",
   "tests/inject-sysmon.test.cjs",
   "tests/inject-usage-detail.test.cjs",
   "tests/main-supervisor.test.cjs",

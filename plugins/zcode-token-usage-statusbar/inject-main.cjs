@@ -2196,19 +2196,24 @@ function handleSuggestContextAction(req, wc) {   // 自动建议的上下文外�
   return enhanceRoute("handleSuggestContextAction", req, wc, { ok: false, error: "restart required" });
 }
 /* 同步视图（pushPluginState 每帧要读）：域不在用时回「不可用」视图——供应商设置按「读不到」、上下文策略按
- * 「不可读且不开启」，与 readEnhanceProvider / enhanceContextPolicy 读失败时的形状同款（不自动开启）。 */
+ * 「不可读且不开启」，与 readEnhanceProvider / enhanceContextPolicy 读失败时的形状同款（不自动开启）。
+ * 域 ready 但在用代没有该方法时（回退到上一代、或磁盘上混装着旧域文件）callSync 同步抛错：同样回不可用
+ * 视图——读不到绝不自动放行，也不让一次状态广播整帧失败。 */
 function enhanceProviderView() {
-  return mainRuntime && mainRuntime.ready("enhance") ? mainRuntime.callSync("enhance", "enhanceProviderView")
-    : { capability: 1, allowDowngrade: true, saveHistory: true, available: false, platformLimited: false, version: 1, revision: 0, mode: "default", unreadable: true, source: "manual", providerId: "", target: "", baseUrl: "", protocol: "openai-chat-completions", model: "", keyConfigured: false };
+  var fallback = { capability: 1, allowDowngrade: true, saveHistory: true, available: false, platformLimited: false, version: 1, revision: 0, mode: "default", unreadable: true, source: "manual", providerId: "", target: "", baseUrl: "", protocol: "openai-chat-completions", model: "", keyConfigured: false };
+  if (!mainRuntime || !mainRuntime.ready("enhance")) return fallback;
+  try { return mainRuntime.callSync("enhance", "enhanceProviderView"); } catch (e) { return fallback; }
 }
 function enhanceContextView() {
-  return mainRuntime && mainRuntime.ready("enhance") ? mainRuntime.callSync("enhance", "enhanceContextView")
-    : { capability: 0, readable: false, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "", grantCount: 0 };
+  var fallback = { capability: 0, readable: false, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "", grantCount: 0 };
+  if (!mainRuntime || !mainRuntime.ready("enhance")) return fallback;
+  try { return mainRuntime.callSync("enhance", "enhanceContextView"); } catch (e) { return fallback; }
 }
 /* 自动建议用途授权视图：域不在用时按「未授权」回（绝不因读不到而自动放行）。 */
 function suggestContextView() {
-  return mainRuntime && mainRuntime.ready("enhance") ? mainRuntime.callSync("enhance", "suggestContextView")
-    : { readable: false, autoConsent: false, revision: "", enabled: false, grantCount: 0 };
+  var fallback = { readable: false, autoConsent: false, revision: "", enabled: false, grantCount: 0 };
+  if (!mainRuntime || !mainRuntime.ready("enhance")) return fallback;
+  try { return mainRuntime.callSync("enhance", "suggestContextView"); } catch (e) { return fallback; }
 }
 
 /* 渠道门控、发布说明拉取与缓存已随实现迁入 domain-release-notes.cjs（主进程业务域，由 main-supervisor.cjs
@@ -2938,8 +2943,11 @@ function domainActionRoute(action) {
   return null;
 }
 function quotaDetailLocateCaps() {   // 同步视图：域不在用时与域内「扩展不可用」的形状一致（locate false，不自动放开定位与授权）
-  return mainRuntime && mainRuntime.ready("quota-detail") ? mainRuntime.callSync("quota-detail", "quotaDetailLocateCaps")
-    : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
+  var fallback = { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
+  if (!mainRuntime || !mainRuntime.ready("quota-detail")) return fallback;
+  /* 域 ready 但在用代没有该方法（回退到上一代、或磁盘上混装着旧域文件）时 callSync 同步抛错：与上方三个
+   * 增强视图同款兜底——同样回「不可用」形状，不让每帧的 pushPluginState 整帧失败（不自动放开定位与授权）。 */
+  try { return mainRuntime.callSync("quota-detail", "quotaDetailLocateCaps"); } catch (e) { return fallback; }
 }
 
 /* ---------- 会话资源中心 P2：assets-open 动作（specs/session-assets-invoke.md §4，冷文件接线） ----------
