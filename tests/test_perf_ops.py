@@ -883,17 +883,28 @@ class PerfStrictReaderTests(EnvCase):
 
     def test_open_phase_budget_is_capped_at_the_legacy_connect_timeout(self):
         """打开阶段的预算封顶在既有的 3 秒：缺省 5 秒预算下连接参数与修复前一致（生产行为不变），
-        调短的预算才前移到建连；没有调用方指定时保持原样；负预算钳到 0（防御：今天的调用方只传常量）。"""
+        调短的预算才前移到建连；没有调用方指定时保持原样；负预算钳到 0、0 就是 0（防御：今天的调用方
+        只传常量）。封顶必须只管打开阶段——探测查询那一刻连接上的忙等上限同样不得超过 3 秒，不管它是经
+        建连参数还是经别的通道落下去的。"""
         db = self.use_db("full")
         seen = []
+        at_probe = []
         real_connect = zusage.sqlite3.connect
+        probe = "select 1 from model_usage limit 1"
 
         def spy(*args, **kwargs):
             seen.append(kwargs.get("timeout"))
-            return real_connect(*args, **kwargs)
+            con = real_connect(*args, **kwargs)
+            real_execute = con.execute
+
+            def execute(sql, *a, **kw):
+                if sql == probe:
+                    at_probe.append(real_execute("PRAGMA busy_timeout").fetchone()[0])
+                return real_execute(sql, *a, **kw)
+            con.execute = execute
+            return con
         zusage.sqlite3.connect = spy
         self.addCleanup(setattr, zusage.sqlite3, "connect", real_connect)
-        probe = "select 1 from model_usage limit 1"
         token = None
         self.addCleanup(lambda: token is not None and zusage._STRICT_OPEN_BUSY_MS.reset(token))
         con = zusage._open_ro_strict(db, probe)
@@ -905,11 +916,14 @@ class PerfStrictReaderTests(EnvCase):
         con = zusage._open_ro_strict(db, probe)
         self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 30, "调短的预算在建连后立即下发")
         con.close()
-        zusage._STRICT_OPEN_BUSY_MS.set(-1)
-        con = zusage._open_ro_strict(db, probe)
-        con.close()
-        self.assertEqual(seen, [3, 3.0, 0.03, 0.0],
-                         "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效、负预算＝钳到 0")
+        for budget in (0, -1):
+            zusage._STRICT_OPEN_BUSY_MS.set(budget)
+            con = zusage._open_ro_strict(db, probe)
+            con.close()
+        self.assertEqual(seen, [3, 3.0, 0.03, 0.0, 0.0],
+                         "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效、0＝0、负预算＝钳到 0")
+        self.assertEqual(at_probe, [3000, 3000, 30, 0, 0],
+                         "探测那一刻的忙等上限：5 秒预算不得超过打开阶段的 3 秒封顶（不管经哪条通道落地）")
 
     def test_open_phase_cap_does_not_clip_the_post_open_budget(self):
         """3 秒封顶只管「打开」阶段：打开之后对整条连接下发的仍是完整预算（缺省 5 秒就是 5 秒）。
@@ -929,9 +943,10 @@ class PerfStrictReaderTests(EnvCase):
                 session.close()
 
     def test_busy_budget_is_reset_when_the_open_raises(self):
-        """打开会话抛错时预算也必须复位（finally 里 reset）。泄漏出来的是抛错当时的预算值；现有套件里会让
-        打开抛错的用例用的都是缺省预算，泄漏的 5000 经 3 秒封顶后与「未指定」等价，后续用例看不出差别
-        （把这条用例拿掉，「reset 挪出 finally」的变异在整份文件里是绿的）。所以在这里打桩让打开抛错，
+        """打开会话抛错时预算也必须复位（finally 里 reset）。这条断言靠别的用例间接看不住：会让打开抛错的
+        用例不止一处、用的预算也不一样（30ms 的忙锁用例泄漏的是 30），只是整份文件按方法名排序跑时，抛错时
+        的预算值会被后面的用例（缺列用例末尾那段整表缺失）覆盖回缺省的 5000——把 reset 挪出 finally 再拿掉
+        这条用例，整份文件照样全绿（只跑「忙锁预算 → 封顶」相邻两条才会红）。所以在这里打桩让打开抛错，
         直接断言复位本身。"""
         saved_open = zusage._perf_open
 
