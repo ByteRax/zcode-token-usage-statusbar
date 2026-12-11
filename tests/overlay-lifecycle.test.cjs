@@ -1393,3 +1393,34 @@ test('v750 instHB 世界存活心跳：boot 记账并清过期键、live 计并�
   assert.equal([...store.keys()].filter(k => k.indexOf('zusage3.instHB.') === 0).length, 0, 'dispose 删除自键');
   assert.equal(h.timers.has(hb[0]), false, 'dispose 清掉心跳续期拍');
 });
+
+/* v762（issue #879）：热更新/卸载时，增强历史浮层的 DOM 与它那三个 document/window 级单例关闭监听
+ * 必须随代际一起释放——旧代不得再对新一代浮层动作（Escape/外点/窗口失焦），也不留 body 孤儿浮层。 */
+test('v762: dispose removes the enhance-history popover and its document-level close listeners', () => {
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  const tip = h.body.children.find(e => String(e.className || '').indexOf('zusage-enhance-tip') >= 0);   // 本夹具 Element 无 className 访问器，按类名串找
+  assert.ok(tip, '模块级单例浮层在 boot 时创建');
+  const count = (el, type) => (el.listeners.get(type) || []).length;
+  const keydownBefore = count(h.document, 'keydown');
+  const mousedownBefore = count(h.document, 'mousedown');
+  const winBlurBefore = count(h.window, 'blur');
+  assert.ok(keydownBefore > 0 && mousedownBefore > 0 && winBlurBefore > 0, '关闭契约的三个单例监听已挂');
+  h.window.__zusageDispose();
+  assert.ok(!h.body.children.includes(tip), '浮层 DOM 已从 body 摘除（不留孤儿浮层）');
+  assert.ok(count(h.document, 'keydown') < keydownBefore, 'Escape 监听已摘');
+  assert.ok(count(h.document, 'mousedown') < mousedownBefore, '外点监听已摘');
+  assert.ok(count(h.window, 'blur') < winBlurBefore, '窗口失焦监听已摘');
+});
+
+/* v762：热更新重注入后，旧代的关闭监听不得再动新一代浮层（stale 自卫 + 监听已摘双保险）。 */
+test('v762: reinjection leaves exactly one live popover on body (旧代浮层随启动自清摘除)', () => {
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  h.inject(); h.boot();   // 第二代：boot 前的启动自清先跑上一代的 cleanupRateTip
+  const tips = h.body.children.filter(e => String(e.className || '').indexOf('zusage-enhance-tip') >= 0);
+  assert.equal(tips.length, 1, 'body 上只剩新一代的一个浮层');
+  assert.equal(h.window.__zusageGen, 2, '已换代');
+});

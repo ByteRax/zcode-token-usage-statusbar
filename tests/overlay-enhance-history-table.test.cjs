@@ -246,6 +246,8 @@ test('full panel header settings button dispatches via the entry hook recorded a
   h.ctx.enhanceTipFor = entry;
   h.ctx.openFull();   // 从 tip 打开全量面板：此刻记录入口钩子
   assert.equal(h.ctx.ehFull.__zuOpenEnhSettings, entry.__zuOpenEnhSettings, 'hook recorded at open time');
+  assert.equal(h.ctx.enhanceTipFor, null, 'v762 交接：打开全量历史前先关掉最近记录浮层');
+  assert.equal(h.enhanceTip.style.display, 'none', 'v762 交接：最近记录浮层已收起');
   h.ctx.enhanceTipFor = null;   // mouseleave 后 tip 已收的真实时序
   const btn = {
     hasAttribute: a => a === 'data-ehset',
@@ -285,6 +287,36 @@ test('hover tip footer renders a settings entry', () => {
   assert.ok(h.enhanceTip._html.includes('设置'), 'settings label localized');
 });
 
+/* v762（issue #879）：关闭钮与稳定壳层。头/尾/关闭钮带 data-zu-key（zuHtmlSync 按键配对，
+ * 内容变化时原地更新而不整面板重建——避免 mousedown 与 click 之间把按钮拆掉）。 */
+test('v762: recent tip renders a close button with bilingual title/aria-label and keyed stable shell', () => {
+  const h = harness([rec('r1')]);
+  h.ctx.ehRender();
+  const html = h.enhanceTip._html;
+  assert.ok(html.includes('data-ehx'), 'close button present');
+  assert.ok(html.includes('class="zu-eh-x"'), 'close button class');
+  assert.ok(html.includes('title="关闭"'), 'Chinese title');
+  assert.ok(html.includes('aria-label="关闭最近增强记录"'), 'Chinese aria-label');
+  assert.ok(html.includes('data-zu-key="x"'), 'close button keyed for in-place sync');
+  for (const key of ['head', 'head-row', 'title', 'phase', 'total', 'body', 'arrow', 'footer']) {
+    assert.ok(html.includes('data-zu-key="' + key + '"'), 'stable shell node: ' + key);
+  }
+  /* 相位/总数/常驻提示三处恒渲染（空串由 CSS :empty 收起）——头行形状恒定，关闭钮不被挤位重建 */
+  assert.ok(html.includes('<span class="zu-eh-phase" data-zu-key="phase"></span>'), 'phase span always rendered');
+  assert.ok(html.includes('<span class="zu-eh-total" data-zu-key="total"></span>'), 'total span always rendered');
+  assert.ok(html.includes('<div class="zu-eh-keep" data-zu-key="keep"></div>'), 'keep hint always rendered');
+});
+
+test('v762: developer keep mode renders a low-weight status hint in the header', () => {
+  const h = harness([rec('r1')]);
+  h.ctx.state = { devKeepTip: 1 };
+  h.ctx.ehRender();
+  assert.ok(h.enhanceTip._html.includes('常驻模式'), 'keep hint shown when devKeepTip is on');
+  h.ctx.state = { devKeepTip: 0 };
+  h.ctx.ehRender();
+  assert.ok(!h.enhanceTip._html.includes('常驻模式'), 'keep hint gone when devKeepTip is off');
+});
+
 test('v371: 相位警示长错误文案原样进 zu-eh-phase（CSS 收缩+省略号，不预截断不撑破头部）', () => {
   const h = harness([rec('r1')]);
   const longErr = 'upstream rejected: https://example.invalid/v1/' + 'x'.repeat(160);
@@ -293,8 +325,9 @@ test('v371: 相位警示长错误文案原样进 zu-eh-phase（CSS 收缩+省略
   h.ctx.ehCache = { records: [rec('r1')], total: 1 };   // 有数据才有总数兄弟项
   h.ctx.ehRender();
   const html = h.enhanceTip._html;
-  assert.ok(html.includes('<span class="zu-eh-phase">' + longErr + '</span>'), '长错误文案全文渲染（截断交给 CSS ellipsis）');
+  assert.ok(html.includes('<span class="zu-eh-phase" data-zu-key="phase">' + longErr + '</span>'), '长错误文案全文渲染（截断交给 CSS ellipsis）');
   assert.ok(html.includes('zu-eh-total'), '总数兄弟项仍在（不被相位挤出）');
+  assert.ok(html.includes('data-ehx'), '关闭钮仍在（长相位文案不挤压关闭钮）');
 });
 
 test('new history records invalidate the full-panel cache', () => {
@@ -374,4 +407,430 @@ test('search keeps IME composition and restores focus across debounced rebuilds'
   for (const token of ['e.isComposing || ehFullSearchHold', 'oncompositionstart', 'oncompositionend',
     'var searchFocus = document.activeElement', 'searchEl.setSelectionRange(searchCaret, searchCaret)'])
     assert.ok(slice.includes(token), token);
+});
+
+/* ================= v762（issue #879）：增强历史浮层生命周期契约 =================
+ * 同一切片区间自带全部生命周期函数（ehLife / ehOpen / ehClose / scheduleEnhHide / ehRefresh /
+ * ehKeepOnBlur / ehDevKeepChanged / ehGlobalKeydown / ehOutsideDown / ehWinBlur），这里用可控桩
+ * 直接驱动它们——比整份 overlay 夹具更精确地钉住「代际、入口归属、指针、按压、定时器、关闭原因」。 */
+function lifeHarness(opts = {}) {
+  const timers = []; let tid = 0;
+  const docL = [], winL = [], disarmCalls = [], requests = [];
+  const classes = new Set();
+  const tip = {
+    style: { display: 'none' }, _html: '', listeners: {}, __hover: false, offsetHeight: 0,
+    set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; },
+    classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c),
+      toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } },
+    contains: t => !!t && t.__inTip === true,
+    matches: sel => sel === ':hover' && tip.__hover === true,
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener() {}
+  };
+  /* 入口桩：contains 必须自指（比的是「这个实例自己」而不是工厂函数）——
+   * 早先写成 `t => t === entry`（工厂）恒为假，「所属入口不是外点」那条断言一直是假绿。 */
+  const entry = (over = {}) => {
+    const el = Object.assign({
+      isConnected: true, __zuEnhTip: '', __zuOpenEnhSettings: () => {},
+      getBoundingClientRect: () => ({ left: 100, top: 400, bottom: 440, width: 40, height: 40 }),
+      closest: () => null   // 缺它会让 ehOutsideDown 在 `!t.closest` 早退
+    }, over);
+    el.contains = t => t === el;
+    return el;
+  };
+  const ctx = {
+    L: (zh, en) => (opts.lang === 'en' ? en : zh),
+    EH_ICON: { history: '<i>h</i>', close: '<i>x</i>', list: '<i>l</i>', trash: '<i>t</i>', gear: '<i>g</i>',
+      empty: '<i>e</i>', server: '<i>s</i>', chip: '<i>c</i>', doc: '<i>d</i>', spark: '<i>p</i>',
+      db: '<i>b</i>', cal: '<i>a</i>', timer: '<i>m</i>', layers: '<i>y</i>' },
+    state: Object.assign({}, opts.state),
+    enhanceTip: tip,
+    EH_HIDE_DELAY_MS: 220,   // 声明在切片起点之前（01 分片更靠前处），切片外补桩
+    ehHideTimer: 0, ehCache: null, ehError: false, ehLoading: false, ehCacheAt: 0, enhanceTipFor: null,
+    zuChipHoverDisarm: el => { disarmCalls.push(el); },
+    document: {
+      createElement: () => ({ style: {}, className: '', innerHTML: '', appendChild() {}, addEventListener() {} }),
+      body: { appendChild() {} },
+      addEventListener: (t, fn, cap) => docL.push({ t, fn, cap: !!cap }),
+      removeEventListener() {},
+      documentElement: { classList: { contains: () => true } }
+    },
+    window: { innerWidth: 1400, innerHeight: 900, addEventListener: (t, fn) => winL.push({ t, fn }), removeEventListener() {} },
+    navigator: { clipboard: { writeText: () => Promise.resolve() } },
+    setTimeout: (fn, ms) => { timers.push({ id: ++tid, fn, ms }); return tid; },
+    clearTimeout: id => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); },
+    pluginRequest: (name, o, done) => { requests.push({ name, opts: o, done }); }
+  };
+  vm.runInNewContext(slice, ctx);
+  ctx.zuConfirm = () => {};
+  const fire = ms => { const due = timers.filter(t => t.ms === ms); for (const t of due) { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); t.fn(); } };
+  const takeTimer = ms => { const i = timers.findIndex(t => t.ms === ms); if (i < 0) return null; return timers.splice(i, 1)[0]; };
+  const pending = ms => timers.filter(t => t.ms === ms).length;
+  const clickButton = attr => {
+    const btn = { hasAttribute: a => a === attr, classList: { contains: () => false }, closest: sel => (sel === 'button' ? btn : null), innerHTML: '' };
+    tip.listeners.click[0]({ target: btn });
+  };
+  const fireTip = type => (tip.listeners[type] || []).forEach(fn => fn({}));
+  return {
+    ctx, tip, entry, disarmCalls, requests, fire, takeTimer, pending, clickButton, fireTip,
+    keydown: e => docL.filter(l => l.t === 'keydown' && !l.cap).forEach(l => l.fn(e)),
+    mousedown: e => docL.filter(l => l.t === 'mousedown').forEach(l => l.fn(e)),
+    winBlur: () => winL.filter(l => l.t === 'blur').forEach(l => l.fn({})),
+    open: el => ctx.showEnhanceTip(el)
+  };
+}
+
+test('v762: X 关闭钮立即收起、清空入口归属并记录关闭原因', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  assert.equal(h.tip.style.display, 'flex');
+  h.clickButton('data-ehx');
+  assert.equal(h.tip.style.display, 'none', 'X 立即关闭');
+  assert.equal(h.ctx.enhanceTipFor, null, '入口归属清空');
+  assert.equal(h.ctx.ehLife.reason, 'x', '关闭原因记录');
+});
+
+test('v762: 主动关闭撤销所属入口的待执行打开任务（关闭后不被悬停门槛重新弹出）', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.clickButton('data-ehx');
+  assert.deepEqual(h.disarmCalls, [e], '撤的是这一个入口的排程，不是别人的');
+});
+
+/* 被动关闭不撤待打开任务：定时器到期时指针可能刚回到按钮上，那次悬停是用户的新意图——
+ * 撤掉等于吞掉它（真机快速重入实测：撤了会「移出后回不到面板」）。 */
+test('v762: 被动关闭（定时器到期 / 窗口失焦 / 入口摘除）不撤销待执行打开任务', () => {
+  for (const [name, drive] of [
+    ['timeout', h => { h.fireTip('mouseleave'); h.fire(220); }],
+    ['win-blur', h => { h.winBlur(); }],
+    ['entry-detached', h => { h.fireTip('mouseleave'); h.ctx.enhanceTipFor.isConnected = false; h.fire(220); }]
+  ]) {
+    const h = lifeHarness();
+    const e = h.entry();
+    h.open(e);
+    drive(h);
+    assert.equal(h.tip.style.display, 'none', name + ' 已关闭');
+    assert.deepEqual(h.disarmCalls, [], name + ' 不得撤用户的待执行悬停');
+  }
+});
+
+test('v762: 全局 Escape 关闭（焦点不在面板内也生效），非 Escape 与 IME 组合不吞', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.keydown({ key: 'Enter' });
+  assert.equal(h.tip.style.display, 'flex', '非 Escape 不动作');
+  h.keydown({ key: 'Escape', isComposing: true });
+  assert.equal(h.tip.style.display, 'flex', 'IME 组合中不吞');
+  h.keydown({ key: 'Escape' });
+  assert.equal(h.tip.style.display, 'none');
+  assert.equal(h.ctx.ehLife.reason, 'escape');
+});
+
+test('v762: 外点关闭；面板内部与当前所属入口不算外点', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.mousedown({ target: { closest: () => null, __inTip: true } });
+  assert.equal(h.tip.style.display, 'flex', '面板内部不是外点');
+  h.mousedown({ target: e });
+  assert.equal(h.tip.style.display, 'flex', '所属入口不是外点');
+  h.mousedown({ target: { closest: () => null } });
+  assert.equal(h.tip.style.display, 'none', '面板外的按下立即收起');
+  assert.equal(h.ctx.ehLife.reason, 'outside');
+});
+
+test('v762: 窗口失焦在普通模式收起、在开发者常驻模式豁免', () => {
+  const normal = lifeHarness();
+  normal.open(normal.entry());
+  normal.winBlur();
+  assert.equal(normal.tip.style.display, 'none', '普通模式失焦收起');
+
+  const keep = lifeHarness({ state: { devKeepTip: 1 } });
+  keep.open(keep.entry());
+  keep.winBlur();
+  assert.equal(keep.tip.style.display, 'flex', '常驻模式豁免被动失焦');
+  keep.clickButton('data-ehx');
+  assert.equal(keep.tip.style.display, 'none', '常驻模式下 X 仍然有效');
+  assert.equal(keep.ctx.state.devKeepTip, 1, '手动关闭不改全局常驻设置');
+});
+
+test('v762: 开发者常驻只豁免被动移出——X / Escape / 外点始终有效', () => {
+  const h = lifeHarness({ state: { devKeepTip: 1 } });
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'flex', '常驻模式鼠标移出不收');
+  h.keydown({ key: 'Escape' });
+  assert.equal(h.tip.style.display, 'none', 'Escape 仍关');
+});
+
+test('v762: 同入口重入立即取消隐藏定时器；旧定时器迟到不得关新入口', () => {
+  const h = lifeHarness();
+  const a = h.entry(), b = h.entry();
+  h.open(a);
+  h.fireTip('mouseleave');                      // 排一个 220ms 收起
+  const stale = h.takeTimer(220);               // 取出但不执行，模拟「取消失败」的迟到回调
+  assert.ok(stale, '已排程');
+  h.open(b);                                    // 换入口
+  assert.equal(h.pending(220), 0, '重入已撤在途收起');
+  stale.fn();                                   // 旧定时器迟到执行
+  assert.equal(h.tip.style.display, 'flex', '旧定时器不得关新入口');
+  assert.equal(h.ctx.enhanceTipFor, b);
+});
+
+test('v762: 定时器到期复核——指针回到面板不收，按压保活窗内不收而是重排', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');
+  h.fireTip('mouseenter');                      // 指针回到面板
+  assert.equal(h.pending(220), 0, '进入面板取消在途收起');
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'flex');
+
+  h.fireTip('mouseleave');                      // 指针离开 → 排程
+  h.fireTip('mousedown');                       // 面板内按压（#476 真实顺序：mousedown 先于 blur）
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'flex', '按压保活窗内不收');
+  assert.equal(h.pending(220), 1, '窗后重排，不会永久保活');
+});
+
+test('v762: 迟到回包只写缓存，不重开已关闭的面板', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  const req = h.requests.find(r => r.name === 'enhance-history-list');
+  assert.ok(req, '打开时发起历史请求');
+  h.clickButton('data-ehx');                    // 用户先关掉
+  req.done({ ok: true, records: [rec('late')], total: 1 });   // 回包迟到
+  assert.equal(h.tip.style.display, 'none', '迟到回包不得重开面板');
+  assert.equal(h.ctx.enhanceTipFor, null, '入口归属仍为空');
+  assert.equal(h.ctx.ehCache.total, 1, '缓存照常更新（下次打开直接命中）');
+});
+
+test('v762: 刷新职责不得重开——相位 tick / 重试 / 删除回包在面板已关时都不显示', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.clickButton('data-ehx');
+  h.ctx.ehRefresh();                            // 模拟 11 分片相位 tick
+  assert.equal(h.tip.style.display, 'none', '刷新不重开');
+  assert.equal(h.ctx.enhanceTipFor, null);
+});
+
+test('v762: 失焦守卫三归属——relatedTarget 落面板内 / 指针在面板内 / 面板内刚按压', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  assert.equal(h.ctx.ehKeepOnBlur({ relatedTarget: { __inTip: true } }), true, '焦点要落到面板里');
+  assert.equal(h.ctx.ehKeepOnBlur({ relatedTarget: null }), false, '焦点逸出面板');
+  h.fireTip('mouseenter');
+  assert.equal(h.ctx.ehKeepOnBlur({ relatedTarget: null }), true, '指针在面板内');
+  h.fireTip('mouseleave');
+  h.fireTip('mousedown');
+  assert.equal(h.ctx.ehKeepOnBlur({ relatedTarget: null }), true, '面板内刚按压过');
+});
+
+test('v762: 常驻开关切换立即协调浮层与定时器', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');                      // 普通模式：已排收起
+  assert.equal(h.pending(220), 1);
+  h.ctx.state.devKeepTip = 1;
+  h.ctx.ehDevKeepChanged();
+  assert.equal(h.pending(220), 0, '转常驻：撤在途收起');
+  assert.ok(h.tip._html.includes('常驻模式'), '转常驻：补状态提示');
+  h.ctx.state.devKeepTip = 0;
+  h.ctx.ehDevKeepChanged();
+  assert.equal(h.pending(220), 1, '转普通：指针不在面板内即排收起');
+});
+
+test('v762: 入口被宿主摘除时定时器到期按 detach 收起（不留孤儿面板）', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');
+  e.isConnected = false;
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'none');
+  assert.equal(h.ctx.ehLife.reason, 'entry-detached');
+});
+
+/* ---------- v762 对抗审查修复的回归锁 ---------- */
+test('v762 回归锁（B-1）：读取失败只渲染错误态，不得自旋重发请求', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  const req = h.requests.find(r => r.name === 'enhance-history-list');
+  assert.ok(req, '打开时发起一次历史请求');
+  req.done({ ok: false });                                   // 失败回包
+  assert.equal(h.requests.filter(r => r.name === 'enhance-history-list').length, 1, '失败回包不得触发重发（否则无延迟自旋）');
+  assert.ok(h.tip._html.includes('读取历史记录失败'), '错误态可见');
+  assert.ok(h.tip._html.includes('zu-eh-retry'), '重试按钮可点');
+});
+
+test('v762 回归锁（M-1）：迟到回包到达时面板仍开着 → 画出新数据，不卡加载态', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  const req = h.requests.find(r => r.name === 'enhance-history-list');
+  h.clickButton('data-ehx');                                 // 先关掉
+  h.open(e);                                                 // 再重开（上一轮请求仍在途）
+  assert.ok(h.tip._html.includes('正在读取历史'), '重开时在途请求未回 → 加载态');
+  req.done({ ok: true, records: [rec('late')], total: 1 });  // 上一轮的迟到回包
+  assert.equal(h.tip.style.display, 'flex');
+  assert.ok(h.tip._html.includes('orig-late'), '迟到回包的数据画进开着的面板');
+  assert.ok(!h.tip._html.includes('正在读取历史'), '不再卡加载态');
+});
+
+test('v762：面板已关时删除回调不发白费请求', () => {
+  const h = lifeHarness();
+  h.ctx.zuConfirm = (t, d, ok, onOk) => onOk();
+  const e = h.entry();
+  h.open(e);
+  h.clickButton('data-ehx');
+  const card = { getAttribute: () => 'r1' };
+  const btn = { hasAttribute: a => a === 'data-del', classList: { contains: () => false },
+    closest: sel => (sel === 'button' ? btn : sel === '.zu-eh-card' ? card : null), innerHTML: '' };
+  h.tip.listeners.click[0]({ target: btn });
+  const del = h.requests.find(r => r.name === 'enhance-history-delete');
+  assert.ok(del, '删除请求已发');
+  const listBefore = h.requests.filter(r => r.name === 'enhance-history-list').length;
+  del.done({ ok: true });
+  assert.equal(h.requests.filter(r => r.name === 'enhance-history-list').length, listBefore, '面板已关：不补发历史请求');
+});
+
+test('v762（D8）：同入口重入不清指针归属（指针仍停在面板里时不得在指针下收走）', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseenter');                                   // 指针在面板内
+  h.open(e);                                                 // 同入口重入（相位 tick / 焦点回到按钮）
+  assert.equal(h.ctx.ehLife.pointerIn, true, '指针归属不被清零');
+});
+
+test('v762：面板自身的 Escape 在 IME 组合中不收（与全局契约一致）', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.tip.listeners.keydown[0]({ key: 'Escape', isComposing: true });
+  assert.equal(h.tip.style.display, 'flex', 'IME 组合中不收');
+  h.tip.listeners.keydown[0]({ key: 'Escape' });
+  assert.equal(h.tip.style.display, 'none');
+});
+
+test('v762（D10）：ehRender 优先走 zuHtmlSync 稳定节点同步，缺原语才整写', () => {
+  const h = lifeHarness();
+  const calls = [];
+  h.ctx.zuHtmlSync = (el, html) => { calls.push(html); el.innerHTML = html; return true; };
+  h.open(h.entry());
+  assert.equal(calls.length, 1, '走同步原语而不是直接 innerHTML');
+  assert.ok(calls[0].includes('data-zu-key="x"'), '关闭钮带键（按 key 配对才保得住节点）');
+  assert.ok(calls[0].includes('data-zu-key="footer"'), 'footer 带键');
+});
+
+test('v762：失效入口不得关掉别的入口的面板', () => {
+  const h = lifeHarness();
+  const a = h.entry(), b = h.entry();
+  h.open(a);
+  h.ctx.showEnhanceTip(b);
+  assert.equal(h.tip.style.display, 'flex', '已切到 B 的入口');
+  const gone = h.entry({ isConnected: false });
+  h.ctx.showEnhanceTip(gone);                                // 失效入口的迟到回调
+  assert.equal(h.tip.style.display, 'flex', '别的入口失效不影响当前面板');
+  assert.equal(h.ctx.enhanceTipFor, b);
+});
+
+/* ---------- v762 第二/三轮对抗审查补的回归锁 ---------- */
+test('v762 回归锁：壳层内容区类名不得与卡片正文 .zu-eh-body 撞车', () => {
+  const h = harness([rec('r1')]);
+  h.ctx.ehCache = { records: [rec('r1')], total: 1 };   // 有卡片才看得到卡片正文
+  h.ctx.ehRender();
+  const html = h.enhanceTip._html;
+  assert.ok(html.includes('<div class="zu-eh-main" data-zu-key="body">'), '壳层内容区用 .zu-eh-main');
+  assert.ok(!html.includes('<div class="zu-eh-body"'), '壳层不得用 .zu-eh-body（那是卡片正文的两行截断类，同名会同特异性覆盖）');
+  assert.ok(html.includes('<span class="zu-eh-body">'), '卡片正文仍用 .zu-eh-body');
+  const css = fs.readFileSync(path.join(__dirname, '../src/overlay/06-instance-dom-and-styles.js'), 'utf8');
+  const cardBody = css.slice(css.indexOf('".zusage-enhance-tip .zu-eh-body{min-width:0'), css.indexOf('}', css.indexOf('".zusage-enhance-tip .zu-eh-body{min-width:0')));
+  assert.ok(cardBody.includes('-webkit-line-clamp:2'), '卡片正文两行截断声明仍在');
+  assert.ok(!/zusage-enhance-tip \.zu-eh-body\{flex:1 1 auto/.test(css), '不得再用 .zu-eh-body 写壳层 flex 规则');
+});
+
+test('v762 回归锁：关掉后同入口重开，旧代定时器迟到不得关新代', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');
+  const stale = h.takeTimer(220);          // 旧代定时器（取出但先不执行）
+  assert.ok(stale, '已排程');
+  h.clickButton('data-ehx');               // 关（代际前进）
+  h.open(e);                               // 同入口重开
+  stale.fn();                              // 旧定时器迟到执行
+  assert.equal(h.tip.style.display, 'flex', '旧代定时器不得关新代');
+});
+
+test('v762 回归锁：定时器到点复核指针与 :hover 兜底', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');
+  h.ctx.ehLife.pointerIn = true;           // mouseenter 缺席的降级场景：指针其实回到了面板
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'flex', 'pointerIn 到点复核不收');
+  h.ctx.ehLife.pointerIn = false;
+  h.fireTip('mouseleave');
+  h.tip.__hover = true;                    // 只剩 :hover 兜底
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'flex', ':hover 兜底不收');
+});
+
+test('v762 回归锁：定时器到点复核常驻开关（排程期间被打开则不收）', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  h.fireTip('mouseleave');                 // 普通模式排收起
+  h.ctx.state.devKeepTip = 1;              // 排程期间切到常驻
+  h.fire(220);
+  assert.equal(h.tip.style.display, 'flex', '到点复核常驻：不收');
+});
+
+test('v762 回归锁：失焦守卫的 :hover 兜底分支', () => {
+  const h = lifeHarness();
+  h.open(h.entry());
+  h.tip.__hover = true;
+  assert.equal(h.ctx.ehKeepOnBlur({ relatedTarget: null }), true, ':hover 兜底（pointerIn/pressAt 均为假）');
+});
+
+test('v762 回归锁：点在确认框 / 全量历史 / 设置面板内部不算外点', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  const sel = '.zu-compact-dlg,.zusage-enhance-full,.zu-settings-backdrop,.zusage-panel,.zu-settings';
+  h.open(e);
+  h.mousedown({ target: { closest: s => (s === sel ? {} : null) } });
+  assert.equal(h.tip.style.display, 'flex', '弹框内部不是外点');
+  h.mousedown({ target: { closest: () => null } });
+  assert.equal(h.tip.style.display, 'none', '面板外仍收起');
+});
+
+test('v762 回归锁：面板已关时刷新不发请求', () => {
+  const h = lifeHarness();
+  const e = h.entry();
+  h.open(e);
+  const n = h.requests.length;
+  h.clickButton('data-ehx');
+  h.ctx.ehRefresh();
+  assert.equal(h.requests.length, n, '闭面板刷新不发请求');
+});
+
+test('v762 回归锁：别的实例的按钮不是「所属入口」，点它算外点', () => {
+  const h = lifeHarness();
+  const a = h.entry(), other = h.entry();
+  h.open(a);
+  h.mousedown({ target: other });
+  assert.equal(h.tip.style.display, 'none', '别的入口算外点');
 });
