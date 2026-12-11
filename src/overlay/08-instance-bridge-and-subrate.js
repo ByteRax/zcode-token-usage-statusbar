@@ -243,7 +243,9 @@
         if (chip.__zuSig !== sig) {
           chip.__zuSig = sig;
           chip.className = cls;
-          chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
+          /* v757：内容刷新走树同步（只改文字节点与档位类，不删内层 span 重建——每次重建都是在宿主主区域里插节点） */
+          if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>");
+          else chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         chip.setAttribute("data-zusage-csid", csid);
         /* tooltip 数据包（buildTip 收包不收元素，见 subRowTipHTML 注释）：
@@ -407,7 +409,9 @@
         if (chip.__zuSig !== sig) {
           chip.__zuSig = sig;
           chip.className = cls;
-          chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
+          /* v757：内容刷新走树同步（只改文字节点与档位类，不删内层 span 重建——每次重建都是在宿主主区域里插节点） */
+          if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>");
+          else chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         /* tooltip 包每拍重写（v334）：requests/actor 名只进包不进 sig——ask 空结算或
          * 任务名后补时保持「打开瞬间内容最新」。 */
@@ -548,7 +552,9 @@
         if (chip.__zuSig !== sig) {
           chip.__zuSig = sig;
           chip.className = cls;
-          chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
+          /* v757：内容刷新走树同步（只改文字节点与档位类，不删内层 span 重建——每次重建都是在宿主主区域里插节点） */
+          if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>");
+          else chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         chip.setAttribute("data-zusage-csid", csid);
         chip.__zuT = { buildTip: subRowTipHTML, csid: csid, mode: mode,
@@ -937,8 +943,13 @@
            * 原地保留——此前每次相位切换都整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽
            * 探针重测）。找不到格元素（VM 字符串回放夹具）时回退整条渲染。 */
           if (!liveCell) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
-          liveCell.innerHTML = zuSpeedIconHtml(view) +
+          /* v757：整格重写改走树同步——svg 外壳、zu-live、标签 / 数值 / 单位 span 对得上的都原地改属性与文字，
+           * 只有图标形状真的变了（脑↔扳手↔机器人↔层叠）才增删 path / g；此前每次切换都 innerHTML 拆掉重插
+           * 整格（每轮若干次，每次都让宿主主区域重算样式，见 01 分片）。切片沙箱无 01 分片时退回整写。 */
+          var cellHtml = zuSpeedIconHtml(view) +
             '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
+          if (typeof zuHtmlSync === "function") zuHtmlSync(liveCell, cellHtml);
+          else liveCell.innerHTML = cellHtml;
           liveEl = liveCell.querySelector(".zu-live");
           livePhaseCur = phaseSig;
           liveEl.__zuSpLabel = null;
@@ -1410,6 +1421,12 @@
         session: p, today: p.remote ? (remoteToday || {}) : d.today,
         mobile: null, pickedSid: picked, want: want };
     }
+    /* v757：条面折叠标注（data-zu-folded / data-zu-endlead / data-zu-speed-min）归 12 分片的溢出对账段管，每轮从头
+     * 重算。条面内容同步时不把它们收回：收回等于每次内容变化都把折着的格全部展开，等下一趟对账再折回去，窄宽下
+     * 流式期每秒闪一次。留在节点上与 foldedKeys 等状态一致；对账段照旧由 foldDirty 置脏重算（见 render）。 */
+    function zuBarKeepAttr(n) {
+      return n === "data-zu-folded" || n === "data-zu-endlead" || n === "data-zu-speed-min";
+    }
     function render(d) {
       if (typeof zuHbReg === "function") zuHbReg();   // 首渲染补登记隐藏启动时的唤醒钩子（api 此时已赋值）
       /* 规则 19 信号驱动批：置脏挪到下方 didRebuild 分支——条面真正重建（内容签名变化）才触发下一帧
@@ -1566,12 +1583,20 @@
        * 动画+触发 tooltip 重画 = 悬停时周期性闪烁（v33 修复）。变化时才重建。 */
       var focusedIndex = -1;
       if (document.activeElement && main.contains(document.activeElement)) focusedIndex = Array.prototype.indexOf.call(main.querySelectorAll(".it"), document.activeElement);
+      var focusedChip = focusedIndex >= 0 ? main.querySelectorAll(".it")[focusedIndex] : null;   // v757：记下聚焦的那个节点本身，同步后看它是否还在
       var restoreFocusTip = focusedIndex >= 0 && tipFor === document.activeElement;
       var previousTip = tipFor;
       var didRebuild = h.s !== lastHtml;
       if (didRebuild) {
         lastHtml = h.s;
-        main.innerHTML = h.s;
+        /* v757：条面内容变化不再整条 innerHTML 重建。重建会把几十个节点拆掉重插，宿主主区域整棵子树随之重算样式
+         * （规则 35；流式期约每秒一次）。改走树同步：对得上的节点原地改文字与属性，只有真正新增 / 消失的节点
+         * 才插入 / 摘除；同步不了（切片沙箱不解析 HTML、中途抛错）退回整写。节点上的属性一律对齐到新 HTML（格上的
+         * 全称 data-zu-full、tooltip 接管用的 aria-describedby 等照旧随内容变化被收回），只有三个折叠标注经
+         * zuBarKeepAttr 留下（对账段由 foldDirty 置脏后从头重算）。 */
+        var barMorphed = false;
+        if (typeof zuDomMorph === "function") { try { barMorphed = zuDomMorph(main, h.s, zuBarKeepAttr); } catch (e) { barMorphed = false; } }
+        if (!barMorphed) main.innerHTML = h.s;
         foldDirty = true;
         /* v444（规则 19）：条面重建后要对账溢出（宽度/溢出可能已变）。v728 起内嵌形态下改记溢出欠账：
          * 条随卡片排版，显隐只取决于输入框可见性、与条面内容无关——纯内容变化由届满的轻量帧在浏览器
@@ -1590,6 +1615,11 @@
       for (var i = 0; i < els.length; i++) els[i].__tip = h.tips[i] || null;
       for (var iz = 0; iz < els.length; iz++) els[iz].__zuTipStale = false;   // 整条渲染已按当前 view 重建 __tip，懒构建的失鲜标记作废（独立语句：测试 harness 按上一行源码锚点打补丁）
       if (didRebuild && focusedIndex >= 0) {
+        /* v757：树同步下聚焦格多半还是同一个节点（焦点从未丢）——这时不走「把焦点搬回同位新节点」的那一套：
+         * 对已聚焦的节点再 focus 不派发 focusin，而那一套会先把焦点态 tooltip 的宿主置空、指望 focusin 重开。
+         * 节点被整写换掉或被摘除时（parentNode 不再是条面）照旧搬回。 */
+        var focusNodeKept = !!(focusedChip && focusedChip.parentNode === main && focusedChip.isConnected !== false);
+        if (!focusNodeKept) {
         var nextFocus = els[focusedIndex];
         if (nextFocus && nextFocus.focus) {
           restoringFocus = !restoreFocusTip;
@@ -1597,6 +1627,7 @@
           try { nextFocus.focus(); } finally { restoringFocus = false; }
         }
         if (!restoreFocusTip && previousTip) tipFor = previousTip;
+        }
       }
       liveEl = main.querySelector(".zu-live");   // v71：条面重建后实时段节点重挂（原地更新用）
       if (didRebuild && typeof rotatorMasterTick === "function") rotatorMasterTick();

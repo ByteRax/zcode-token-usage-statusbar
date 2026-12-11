@@ -1019,7 +1019,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.doesNotMatch(afterRequests.tip, /本轮[\s\S]*?3\s*次请求/);
   });
 
-  await t.test('focused item replacement retains focus and its updated tooltip relationship', async () => {
+  await t.test('focused item keeps focus and its updated tooltip relationship across a content change', async () => {
     await reset(b, { stored: 'pill' });
     const before = await b.evaluate(`(() => {
       const bar = document.querySelector('.zusage-root');
@@ -1044,15 +1044,53 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
       const bar = document.querySelector('.zusage-root');
       const item = [...bar.querySelectorAll('.zu-main .it')].find(el => el.textContent.includes('23万'));
       const id = item && item.getAttribute('aria-describedby'), tip = id && document.getElementById(id);
-      return { replaced: !!item && item !== window.__oldFocusedItem && !window.__oldFocusedItem.isConnected,
+      return { kept: !!item && item === window.__oldFocusedItem && window.__oldFocusedItem.isConnected,
         focused: document.activeElement === item, id, tip: tip && tip.textContent,
         visible: !!tip && getComputedStyle(tip).display !== 'none' };
     })()`);
-    assert.equal(after.replaced, true, 'fixture must actually rebuild the focused item');
-    assert.equal(after.focused, true, 'focus should follow the replacement item');
+    /* v757（specs/perf-lag-reduction.md 规则 35）：条面内容变化走树同步，聚焦的格还是原来那个节点——此前每次内容变化都
+     * innerHTML 整条重建，聚焦节点被换掉、再由 render 把焦点搬到同位的新节点上。节点不换，焦点与 aria-describedby
+     * 都留在原地；tooltip 内容照旧随数据刷新。节点确实被摘除时（下一例）才走搬焦点那条路。 */
+    assert.equal(after.kept, true, 'content change must keep the focused item node (tree sync, not a rebuild)');
+    assert.equal(after.focused, true, 'focus stays on the item');
     assert.ok(after.id && after.visible, JSON.stringify(after));
-    assert.match(after.tip, /20万/, 'replacement tooltip must reflect the updated input');
-    assert.match(after.tip, /缓存命中率\s*25%/, 'replacement tooltip must reflect updated cache ratio in Tile #1 (v711 §10.2)');
+    assert.match(after.tip, /20万/, 'tooltip must reflect the updated input');
+    assert.match(after.tip, /缓存命中率\s*25%/, 'tooltip must reflect updated cache ratio in Tile #1 (v711 §10.2)');
+  });
+
+  await t.test('focused item removed by a data change hands focus to the item now at that position', async () => {
+    await reset(b, { stored: 'pill' });
+    // 夹具里有两个窗格、两条条：只看第一条（聚焦的那条）
+    const before = await b.evaluate(`(() => {
+      const items = [...document.querySelector('.zusage-root .zu-main').querySelectorAll(':scope > .it')];
+      const item = items.find(el => el.classList.contains('zu-speed'));
+      if (!item) throw new Error('speed item missing');
+      item.focus();
+      window.__goneItem = item;
+      return { index: items.indexOf(item), count: items.length, focused: document.activeElement === item };
+    })()`);
+    assert.equal(before.focused, true, JSON.stringify(before));
+    assert.ok(before.count >= 2, JSON.stringify(before));
+    const updated = JSON.parse(JSON.stringify(payload));
+    for (const row of updated.recent) { row.last.tps = 0; delete row.avg_tps; }   // 没有任何可用速度 → 速度格整格不渲染
+    await b.evaluate(`window.__zusageUpdate(${JSON.stringify(updated)})`);
+    await b.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const after = await b.evaluate(`(() => {
+      const items = [...document.querySelector('.zusage-root .zu-main').querySelectorAll(':scope > .it')];
+      const active = document.activeElement;
+      return { gone: !window.__goneItem.isConnected, speedGone: !items.some(el => el.classList.contains('zu-speed')),
+        count: items.length, focusIndex: items.indexOf(active), active: active && (active.className || active.tagName) };
+    })()`);
+    assert.ok(after.gone && after.speedGone, 'the focused item must actually be removed: ' + JSON.stringify(after));
+    assert.equal(after.count, before.count - 1, JSON.stringify(after));
+    /* 聚焦的格被摘除时节点留不住：render 把焦点搬到同一位置的格（同位数不够就没有可搬的，焦点回落 body）。 */
+    if (before.index < after.count) {
+      assert.equal(after.focusIndex, before.index, 'focus should move to the item now at the same position: ' + JSON.stringify(after));
+      assert.notEqual(after.focusIndex, -1);
+    } else {
+      assert.equal(after.focusIndex, -1, 'no item at that position: nothing to restore to: ' + JSON.stringify(after));
+      assert.equal(after.active, 'BODY', JSON.stringify(after));
+    }
   });
 
   await t.test('compact display keeps values, detail tooltip, units and quota across round trip', async () => {
