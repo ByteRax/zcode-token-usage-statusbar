@@ -11227,7 +11227,8 @@ var __perfDiag = (function () {
  * 从真实 producer（宿主 store 快照流，经 turn-stats tracker 的同一订阅机制）派生最小
  * metadata 事件（仅计数与身份，无正文/参数/路径），喂给 ZUsageEventReducer；消费方是
  * 状态条主 chip 的生成中速率（08 分片在 zusage3.evSpeed 非显式 false——v754 起缺省开——时读 liveRateFor）。
- * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker。
+ * 顶层零副作用；每 store 至多一条 wire（幂等）；detachAll 释放订阅与 tracker；release 放掉单个
+ * 句柄的 wire（实例桥每次重绑拿到的都是新的租约句柄，桥解除句柄时须随之放掉——WDA-192）。
  * legacy 链路（tracker 直读）逐字节不变——wire 是旁路 tap，不改变 tracker 输入输出。 */
 (function () {
   var reducerApi = null;   // 延迟解析：本分片先于 05-event-reducer-core 加载时也无碍
@@ -11367,6 +11368,17 @@ var __perfDiag = (function () {
       },
       stats: function () {
         return allWires.map(function (w) { return w.reducer.stats(); });
+      },
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：放掉绑在这个句柄上的 wire（订阅、旁路
+       * tracker、归约器）。桥每次重绑拿到的都是新的租约句柄，ensure 的按对象判重挡不住「同一会话、
+       * 新句柄」——不在这里放，每次重绑就多一条再也收不到通知的 wire（每日巡检 WDA-192）。
+       * 返回是否确有释放；没绑过或已释放返回 false。WeakSet 不可用的降级模式下同一句柄可能挂着多条，
+       * 这里只放最后一条（那个模式下「每 store 至多一条」本就不成立；Electron 渲染端恒有 WeakSet）。 */
+      release: function (store) {
+        for (var i = allWires.length - 1; i >= 0; i--) {
+          if (allWires[i].store === store) { allWires[i].detach(); return true; }
+        }
+        return false;
       },
       detachAll: function () {
         for (var i = allWires.length - 1; i >= 0; i--) {
@@ -19477,7 +19489,8 @@ function zuPatchTeardownDispose() {
 /* RaxBox Performance 2.0 · P2 ADR-P03：实时投影生产接线。
  * 从真实会话 store 快照流派生性能事件喂给 ZUsagePerfProjection（05-perf-projection-core，
  * 姊妹归约器的同构 wire——状态不共用、代码不 import）。生命周期按需挂载：bind 只登记
- * （WeakSet，不持强引用、零订阅，无消费者可被 GC）；acquire 引用计数 0→1 才对 store 裸
+ * （WeakSet，不持强引用、零订阅，无消费者可被 GC；unbind 撤回登记——实例桥解除租约句柄时调用，
+ * 桥每次重绑都是新句柄，不撤回计数只增不减，WDA-192）；acquire 引用计数 0→1 才对 store 裸
  * 订阅（不经 subscribeStore 的合并批定时器——派生是同步轻量差分）并建投影与旁路 tap
  * tracker；release 归 0 即退订并 dispose。store 的 state 为 null（wrap 层 inactive 信号）
  * 时自回收。P2 无界面消费者时全程零订阅零成本（HUD 曲线仍走自己的采样环；第一个消费者
@@ -19748,6 +19761,15 @@ function zuPatchTeardownDispose() {
         if (bound) {
           if (!bound.has(store)) { bound.add(store); boundCount++; }
         }
+        return true;
+      },
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：撤回 bind 的登记。桥每次重绑都是
+       * 新句柄，不撤回则 bound 计数只增不减（每日巡检 WDA-192）。只动登记；消费者仍持有引用的
+       * 挂载由它们自己 release。返回是否确有撤回；没登记过或已撤回返回 false。 */
+      unbind: function (store) {
+        if (!bound || !bound.has(store)) return false;
+        bound.delete(store);
+        boundCount--;
         return true;
       },
       /* 消费者入口：引用计数 0→1 挂载（未 bind 过的 store 先补登记），返回投影或 null。 */
@@ -61669,7 +61691,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v764";   // v763 old → v764 new（天气效果总开关默认关与标题兼开关、昼夜摆件开关孤儿修复；上一跳 v763=建议引擎三修）
+    var VERSION = "v766";   // v764 old → v766 new（每日巡检 WDA-192：实例桥重绑时放掉旧租约上的事件归约 wire 与投影登记；v765 已被在途分支占用，让号；上一跳 v764=天气效果总开关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -69860,6 +69882,11 @@ function zuRcTopMenuKey(e) {
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
       try { if (handle.off) handle.off(); } catch (e) { }   // 停订阅 + dispose tracker
       try { handle.store.off(); } catch (e) { }
+      /* v766（每日巡检 WDA-192）：桥每次绑定拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新包装），两个按对象
+       * 判重的 wire 认不出「同一会话、新句柄」。句柄已 off、不再转发通知，绑在它上面的事件归约 wire 与投影登记
+       * 一并放掉——冷启动后宿主上报的活动任务来回变，不放则每次重绑多一条（95 秒 25 次）。 */
+      try { if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire && typeof ZUsageEventReducerWire.release === "function") ZUsageEventReducerWire.release(handle.store); } catch (e) { }
+      try { if (typeof ZUsagePerfProjectionWire !== "undefined" && ZUsagePerfProjectionWire && typeof ZUsagePerfProjectionWire.unbind === "function") ZUsagePerfProjectionWire.unbind(handle.store); } catch (e) { }
       if (bridge.handle === handle) { bridge.handle = null; bridge.turnId = ""; }
       subRateDetach();   // 主桥释放（换代/切换/世代失效）时子代理速率桥一并释放
     }

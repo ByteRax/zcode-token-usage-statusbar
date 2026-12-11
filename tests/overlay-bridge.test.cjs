@@ -244,7 +244,7 @@ function harness(withBridge = true, bootLs = {}, keepDisp = false, observeLiveUp
     });
   }
   return {
-    window, body, timers, frames, inject, boot, runTimers, runHeartbeat, setPanes, clock,
+    window, body, timers, frames, inject, boot, runTimers, runHeartbeat, setPanes, clock, sandbox,
     flushFrame() {
       const batch = [...frames.entries()];
       for (const [frameId] of batch) frames.delete(frameId);
@@ -829,6 +829,52 @@ test('⑤ store generation change detaches and the next probe rebinds the replac
   h.clock.now = 2000;
   fresh.set(snap(2, [header('running'), text('xyz')]));
   assert.equal(instanceOf(h).statsFor('pt1').characterRate, 2);
+});
+
+/* WDA-192：真实桥（turn-stats.js zuWrapStore）每次 __zusageGetExistingConversationStore 都返回一个新的租约句柄，
+ * 本夹具的替身却每次返回同一个 store 对象——按对象判重的 wire 在夹具里恒幂等，线上却每重绑一次多一条
+ * （冷启动后宿主上报的活动任务来回变：95 秒内重绑 25 次，事件归约 wire 也 25 条）。这里让替身按真实形状
+ * 发新句柄，走 ⑤ 同款的换代重绑，断言桥解除句柄时把旧句柄上的 wire 与投影登记一并放掉。 */
+test('WDA-192: every bridge rebind gets a fresh lease; wires bound to the released lease are let go', () => {
+  const h = harness(true, { zusage3: JSON.stringify({ evSpeed: true }) });   // 归约 wire 开启态（v754 缺省开）
+  const realGet = h.window.__zusageGetExistingConversationStore;
+  const leases = [];
+  h.window.__zusageGetExistingConversationStore = scope => {
+    const store = realGet(scope);
+    if (!store) return null;
+    const mine = new Set();
+    const lease = {
+      liveSubs: () => mine.size,
+      getState: () => store.getState(),
+      subscribe(fn) { const off = store.subscribe(fn); mine.add(off); return () => { mine.delete(off); off(); }; },
+      off() { for (const off of [...mine]) off(); mine.clear(); },   // 真实包装：off 后不再转发
+    };
+    leases.push(lease);
+    return lease;
+  };
+  const reducerWires = () => vm.runInContext('ZUsageEventReducerWire.stats().length', h.sandbox);
+  const projectionBound = () => vm.runInContext('ZUsagePerfProjectionWire.stats().bound', h.sandbox);
+  let store = driveStreaming(h);
+  assert.equal(leases.length, 1, '前提：首绑发了句柄');
+  assert.equal(reducerWires(), 1, '前提：首绑后事件归约 wire 1 条');
+  assert.equal(projectionBound(), 1, '前提：投影登记 1 条');
+  for (let i = 0; i < 5; i++) {
+    store.set(snap(5, [header('running')], 'sid_other'));   // 换代（⑤ 同款）
+    const fresh = makeStore(snap(1, [header('running'), text('x')]));
+    h.diagSessions.length = 0;
+    h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store: fresh });
+    h.runTimers(100);                                       // 下一拍重绑
+    store = fresh;
+  }
+  assert.equal(leases.length, 6, '前提：每次绑定都是一个新句柄（与真实桥同形状）');
+  assert.equal(store.subscribers(), 2, '前提：重绑确实生效——当前 store 上是统计订阅 + 归约 wire 订阅');
+  assert.equal(reducerWires(), 1, '重绑 5 次后事件归约 wire 仍只有当前句柄那一条');
+  assert.equal(projectionBound(), 1, '投影登记同样只有 1 条');
+  assert.deepEqual(leases.map(l => l.liveSubs()), [0, 0, 0, 0, 0, 2],
+    '已解除的句柄上不留订阅；当前句柄上是统计订阅 + 归约 wire 订阅两条');
+  h.clock.now = 2000;
+  store.set(snap(2, [header('running'), text('xyz')]));
+  assert.equal(instanceOf(h).statsFor('pt1').characterRate, 2, '重绑后实时统计照常（与 ⑤ 同值）');
 });
 
 test('issue #483: c2t calibration survives a rebind to the same session instead of falling back to the default ratio', () => {
