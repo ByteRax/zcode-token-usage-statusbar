@@ -1162,6 +1162,7 @@ test('v468: after a guarded blur the panel still hides when the pointer leaves i
   enh.listeners.get('blur')[0].call(enh, { relatedTarget: null });   // 按下面板内按钮：mousedown 先移走焦点
   runPending(h.timers, 220);
   assert.equal(tip.style.display, 'flex', 'a guarded blur never turns into a delayed hide');
+  tip.matches = sel => false;   // v762：指针真的离开面板后 :hover 必然为假——到期复核要认这个事实
   tip.listeners.get('mouseleave')[0]();   // 指针离开面板
   assert.equal(tip.style.display, 'flex', 'leaving the panel hides it only after the delay');
   runPending(h.timers, 220);
@@ -2130,4 +2131,57 @@ test('v445: main-process enhance guards — draft cap, settings file 0600 door, 
     assert.equal(sandbox.validEnhanceUrl('https://user:pw@example.com/v1'), false, '带 userinfo 的地址不收');
     assert.equal(sandbox.validEnhanceUrl('https://example.com/v1?x=1'), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* v762（issue #879）：多实例归属——enhanceTip 是文档级单例，别的实例的增强按钮移出/失焦/按 Escape
+ * 都不得关掉本实例入口的面板（跨实例误关闭）。 */
+test('v762: another instance\'s enhance button never closes a panel owned by this instance', () => {
+  const h = harness();
+  const uiA = h.buildComposer('workspace-main', 'sid_main', { provider: 'account:bigmodel-individual-coding-plan', model: 'GLM-5.3-FlashX', draft: '草稿' });
+  const uiB = h.buildComposer('workspace-side', 'sid_side', { provider: 'account:bigmodel-individual-coding-plan', model: 'GLM-5.3-FlashX', draft: '草稿' });
+  h.inject(); h.boot();
+  const insts = h.window.enhanceTest.instances();
+  assert.equal(insts.length, 2, '两个 pane 各一个实例');
+  const attachAt = (idx, ui, sid) => {
+    const inst = insts[idx];
+    ui.editor.parentElement.parentElement.setAttribute('data-zusage-pane-id', inst.pid);
+    ui.editor.setAttribute('data-zusage-pane-id', inst.pid);
+    inst.attach(ui.editor, sid);
+  };
+  attachAt(0, uiA, 'sid_main'); attachAt(1, uiB, 'sid_side');
+  h.window.__zusageUpdate(h.payload());
+  h.tick();
+  const enhA = h.enhOf(uiA.wrap), enhB = h.enhOf(uiB.wrap);
+  assert.ok(enhA && enhB && enhA !== enhB, '两个实例各挂一个增强按钮');
+  const tip = h.body.children.find(e => e.classList.contains('zusage-enhance-tip'));
+  enhA.listeners.get('focus')[0].call(enhA);          // A 的入口打开面板
+  assert.equal(tip.style.display, 'flex');
+  enhB.listeners.get('mouseleave')[0]();              // B 的按钮移出：不得排收起
+  enhB.listeners.get('blur')[0].call(enhB, { relatedTarget: null });
+  enhB.listeners.get('keydown')[0]({ key: 'Escape' });
+  runPending(h.timers, 220);
+  assert.equal(tip.style.display, 'flex', 'B 的按钮动作不得关 A 入口的面板');
+  enhA.listeners.get('mouseleave')[0]();              // A 自己的按钮移出：照常排收起
+  runPending(h.timers, 220);
+  assert.equal(tip.style.display, 'none', 'A 自己的入口移出后照常收起');
+});
+
+/* v762（issue #879）：开发者常驻模式只豁免被动关闭——失焦同属被动（git chip 11:2801 同款），
+ * X / Escape / 外点仍然有效。 */
+test('v762: developer keep mode exempts passive blur too, but Escape still closes', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { provider: 'account:bigmodel-individual-coding-plan', model: 'GLM-5.3-FlashX', draft: '草稿' });
+  h.inject(); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload());
+  h.tick();
+  h.window.enhanceTest.state().devKeepTip = 1;
+  const enh = h.enhOf(ui.wrap);
+  const tip = h.body.children.find(e => e.classList.contains('zusage-enhance-tip'));
+  enh.listeners.get('focus')[0].call(enh);
+  assert.equal(tip.style.display, 'flex');
+  enh.listeners.get('blur')[0].call(enh, { relatedTarget: null });
+  assert.equal(tip.style.display, 'flex', '常驻模式下失焦不收（被动）');
+  enh.listeners.get('keydown')[0]({ key: 'Escape' });
+  assert.equal(tip.style.display, 'none', 'Escape 仍关（显式）');
+  assert.equal(h.window.enhanceTest.state().devKeepTip, 1, '手动关闭不改全局常驻设置');
 });
