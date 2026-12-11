@@ -172,12 +172,7 @@ test("V3 文件隔离：预置 market-config.json / market-status.json / market-
   // credential-write：对 V4 请求文件回 ack（证明读写只落在 V4 名字上）
   const v4Req = path.join(dir, "market-v4-credential-request.json");
   const v4Ack = path.join(dir, "market-v4-credential-ack.json");
-  setTimeout(() => {
-    try {
-      const reqBody = JSON.parse(fs.readFileSync(v4Req, "utf8"));
-      fs.writeFileSync(v4Ack, JSON.stringify({ id: reqBody.id, ok: true }), "utf8");
-    } catch (e) { /* 由超时断言兜底 */ }
-  }, 150);
+  ackNextCredentialRequest(v4Req, v4Ack, (reqBody) => ({ id: reqBody.id, ok: true }));   // 等不到落盘就不回 ack，由下面的超时断言兜底
   await env.call({ action: "market-credential-write", requestId: "i4", credential: { action: "set", providerId: "finnhub", token: "tok-v4-1234567890" } });
   assert.equal(resultOf(env).ok, true, "凭据事务走 V4 请求/回执文件");
   assert.equal(fs.existsSync(v4Ack), false, "V4 回执文件被域消费删除");
@@ -930,6 +925,32 @@ test("open-ext-view：viewId 白名单落进 ext-open-request.json（Phase 1 原
   assert.deepEqual(resultOf(env), { ok: false, error: "invalid viewId" }, "白名单外视图拒绝");
 });
 
+/* 模拟挂载侧回执：等「这一笔」请求文件真的落盘（内容相对调用前变了）再按 id 回 ack。
+ * 原先固定等 150ms：慢盘 / 杀软实时扫描下新请求可能还没写完——读到的还是上一笔（ack 的 id 对不上，
+ * 本笔干等到超时）或文件还不存在（ENOENT 未捕获，整文件报错）。仓库规则：等异步效果用有界等待，
+ * 不用固定 sleep。reply 抛错（含断言失败）照旧冒成未捕获异常；等不到落盘就不回 ack，由被测的超时路径报错。
+ * 轮询上限 4 秒：域侧等 ack 的上限是 5 秒（MARKET_CRED_ACK_WAIT_MS），留一秒余量，免得两边的期限贴在一起。 */
+function ackNextCredentialRequest(reqPath, ackPath, reply, waitMs = 4000) {
+  let before = null;
+  try { before = fs.readFileSync(reqPath, "utf8"); } catch (e) { before = null; }
+  const deadline = Date.now() + waitMs;
+  const poll = () => {
+    let text = null;
+    try { text = fs.readFileSync(reqPath, "utf8"); } catch (e) { text = null; }
+    if (text === null || text === before) {
+      if (Date.now() < deadline) setTimeout(poll, 20);
+      return;
+    }
+    let body;
+    try { body = JSON.parse(text); } catch (e) {
+      if (Date.now() < deadline) { setTimeout(poll, 20); return; }   // 读到了半写文件：再等一拍
+      throw e;
+    }
+    fs.writeFileSync(ackPath, JSON.stringify(reply(body)), "utf8");
+  };
+  setTimeout(poll, 0);
+}
+
 test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack 按 id 匹配、消费后删）；providerId 必须是需凭据源；载荷形状校验；超时回错", { timeout: 20000 }, async () => {
   const dir = tmp();
   const env = makeEnv({ dir });
@@ -950,20 +971,16 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
   }
   // 正向：2026-12-12 金十解禁（BLOCKED → APPROVED 且需凭据），providerId 为 jin10、token 形态合法的 set
   // 不再被门拒——与 finnhub/tickflow 同走请求/回执事务
-  setTimeout(() => {
-    const reqBody = JSON.parse(fs.readFileSync(reqPath, "utf8"));
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => {
     assert.equal(reqBody.providerId, "jin10");
     assert.equal(reqBody.token, "tok-1234567890", "jin10 的 set 请求带 token 原文（仅此一处短暂落盘）");
-    fs.writeFileSync(ackPath, JSON.stringify({ id: reqBody.id, ok: true }), "utf8");
-  }, 150);
+    return { id: reqBody.id, ok: true };
+  });
   await env.call({ action: "market-credential-write", requestId: "cw0-jin10-set", credential: { action: "set", providerId: "jin10", token: "tok-1234567890" } });
   assert.deepEqual(resultOf(env), { ok: true }, "jin10 已准入：合法 set 请求正常落请求文件并拿到挂载 ack，不再 invalid-input");
   assert.equal(fs.existsSync(ackPath), false, "jin10 的 ack 消费后删除");
   // 清除：请求文件 {action:'clear', providerId}（无 token），ack 立即回 ok
-  setTimeout(() => {
-    const reqBody = JSON.parse(fs.readFileSync(reqPath, "utf8"));
-    fs.writeFileSync(ackPath, JSON.stringify({ id: reqBody.id, ok: true }), "utf8");
-  }, 150);
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => ({ id: reqBody.id, ok: true }));
   await env.call({ action: "market-credential-write", requestId: "cw1", credential: { action: "clear", providerId: "finnhub" } });
   assert.deepEqual(resultOf(env), { ok: true }, "清除路径拿到挂载 ack");
   const clearReq = JSON.parse(fs.readFileSync(reqPath, "utf8"));
@@ -976,12 +993,11 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
   assert.equal(fs.existsSync(ackPath), false, "ack 消费后删除");
   if (process.platform !== "win32") assert.equal((fs.statSync(reqPath).mode & 0o777) & 0o077, 0, "请求文件对组/他人无位（0600 族，Token 短暂落盘）");
   // set：请求文件带 token；回执失败原样透传
-  setTimeout(() => {
-    const reqBody = JSON.parse(fs.readFileSync(reqPath, "utf8"));
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => {
     assert.equal(reqBody.providerId, "tickflow");
     assert.equal(reqBody.token, "tok-1234567890", "set 请求带 token 原文（仅此一处短暂落盘）");
-    fs.writeFileSync(ackPath, JSON.stringify({ id: reqBody.id, ok: false, error: "credential-store-failed" }), "utf8");
-  }, 150);
+    return { id: reqBody.id, ok: false, error: "credential-store-failed" };
+  });
   await env.call({ action: "market-credential-write", requestId: "cw2", credential: { action: "set", providerId: "tickflow", token: "tok-1234567890" } });
   assert.deepEqual(resultOf(env), { ok: false, error: "credential-store-failed" }, "挂载侧失败码原样回面板（无前缀，文案归面板专句）");
   // 超时：挂载不在（无 ack）→ 有界等待后回错；更早的旧 ack（id 不匹配）不冒充本笔回执

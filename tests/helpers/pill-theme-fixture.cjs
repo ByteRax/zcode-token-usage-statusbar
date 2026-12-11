@@ -158,6 +158,52 @@ function getJson(port, url) {
   });
 }
 
+/* CDP 传输层：一次调用只在收到同 id 的回包时结算。socket 断开、出错或超时必须把在途调用全部拒收——
+ * 否则任何一次不回包（Chrome 渲染进程卡死或被杀、页面侧 Promise 永不落定）都会让等它的 await 永远
+ * 悬着：node:test 的 timeout 只把用例记失败，不会中止在途的 await，整个测试进程就挂在「已标红但不退出」
+ * （实证：Chrome 退出后 15 秒，未改动的传输层里那条调用仍不结算）。
+ * 单次调用的上限远高于页面侧任何有界等待（最长 20s），只兜「对端不再回话」。 */
+const CDP_CALL_TIMEOUT_MS = 120000;
+function createCdpTransport(socket, opts = {}) {
+  const timeoutMs = opts.timeoutMs === undefined ? CDP_CALL_TIMEOUT_MS : opts.timeoutMs;
+  const setTimer = opts.setTimeout || setTimeout;
+  const clearTimer = opts.clearTimeout || clearTimeout;
+  let id = 0;
+  const pending = new Map();
+  function rejectAll(message) {
+    for (const entry of pending.values()) {
+      clearTimer(entry.timer);
+      entry.reject(new Error(message));
+    }
+    pending.clear();
+  }
+  socket.addEventListener('message', event => {
+    const msg = JSON.parse(String(event.data));
+    if (!msg.id || !pending.has(msg.id)) return;
+    const { resolve, reject, timer } = pending.get(msg.id);
+    pending.delete(msg.id);
+    clearTimer(timer);
+    if (msg.error) reject(new Error(msg.error.message));
+    else resolve(msg.result);
+  });
+  socket.addEventListener('close', () => rejectAll('CDP socket closed'));
+  socket.addEventListener('error', () => rejectAll('CDP socket error'));
+  function call(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const next = ++id;
+      const timer = setTimer(() => {
+        pending.delete(next);
+        reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms without a reply`));
+      }, timeoutMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      pending.set(next, { resolve, reject, timer });
+      try { socket.send(JSON.stringify({ id: next, method, params })); }
+      catch (e) { pending.delete(next); clearTimer(timer); reject(e); }
+    });
+  }
+  return { call, pendingSize: () => pending.size };
+}
+
 async function startBrowser(t) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-pill-test-'));
   const profile = path.join(temp, 'profile');
@@ -230,23 +276,8 @@ async function startBrowser(t) {
     socket.addEventListener('open', resolve, { once: true });
     socket.addEventListener('error', reject, { once: true });
   });
-  let id = 0;
-  const pending = new Map();
-  socket.addEventListener('message', event => {
-    const msg = JSON.parse(String(event.data));
-    if (!msg.id || !pending.has(msg.id)) return;
-    const { resolve, reject } = pending.get(msg.id);
-    pending.delete(msg.id);
-    if (msg.error) reject(new Error(msg.error.message));
-    else resolve(msg.result);
-  });
-  function call(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const next = ++id;
-      pending.set(next, { resolve, reject });
-      socket.send(JSON.stringify({ id: next, method, params }));
-    });
-  }
+  const transport = createCdpTransport(socket);
+  const call = transport.call;
   async function evaluate(expression) {
     const out = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text);
@@ -791,6 +822,7 @@ module.exports = {
   delay,
   getJson,
   startBrowser,
+  createCdpTransport,
   fixtureHtml,
   payload,
   reset,
