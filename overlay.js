@@ -62419,7 +62419,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v769";   // v767 old → v769 new（增强历史浮层生命周期契约：X 关闭钮与稳定壳层、关闭契约补齐 Escape/外点/窗口失焦、迟到回包不重开、跨实例归属判定；上一跳 v767=建议下一条提示词 UX 2.2）
+    var VERSION = "v771";   // v769 old → v771 new（建议诊断区删除与授权并进「建议下一条提示词」开关；原编 v765 撞号顺延，v765 至 v770 均已被占用；上一跳 v769=增强历史浮层生命周期契约）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -65393,16 +65393,7 @@ function zuRcTopMenuKey(e) {
         : L("默认开启。关闭后隐藏输入框工具栏的增强按钮，并禁用新测试。", "On by default. Turning it off hides the composer button and prevents new tests.")) +
       settingRow('<input type="checkbox" class="zu-suggest-enable">', L("建议下一条提示词", "Suggest next prompt"), typeof mobileMode !== "undefined" && mobileMode
         ? L("请在桌面端修改此开关。", "Change this switch on the desktop.")
-        : L("AI 回复完成且输入框为空时，自动在输入框内以幽灵文本预测下一条提示词（按 Tab 填入，Esc 隐藏）。复用下方增强模型配置，默认开启。", "When the AI finishes replying and the input box is empty, predicts your next prompt as ghost text inside the composer (Tab to accept, Esc to dismiss). Reuses the enhance model settings below. On by default.")) +
-      /* 建议诊断区（同分区，不另开页面）：真实状态 + 一次性外发授权 + 测试入口。
-       * 自动建议会把近期会话正文发给增强供应商，与点增强按钮是不同行为，必须单独授权。 */
-      '<div class="zu-suggest-diag" hidden>' +
-      '<div class="pnote zu-suggest-status" role="status"></div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' +
-      '<button type="button" class="zu-suggest-consent"></button>' +
-      '<button type="button" class="zu-suggest-test">' + L("测试建议生成", "Test suggestion") + '</button>' +
-      '<button type="button" class="zu-suggest-selfcheck">' + L("本地链路自检", "Local link check") + '</button>' +
-      '</div></div>' +
+        : L("AI 回复完成且输入框为空时，自动在输入框内以幽灵文本预测下一条提示词（按 Tab 填入，Esc 隐藏）。复用下方增强模型配置。打开即授权把当前会话最近几轮正文发给增强供应商（与手动点增强按钮不同），关闭即撤销。", "When the AI finishes replying and the input box is empty, predicts your next prompt as ghost text inside the composer (Tab to accept, Esc to dismiss). Reuses the enhance model settings below. Turning it on authorizes sending the last few turns of this conversation to the enhance provider (different from clicking the enhance button); turning it off revokes that.")) +
       '</div>' +
       /* v521 会话上下文卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」）：总开关卡之后、配置来源之前。
        * 开启后才显示子控件；控件变更即时保存（enhance-context-save，pending → 确认/回滚，主开关同款）；
@@ -73875,6 +73866,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var supported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
       return supported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance")) && state.enhanceEnabled !== false && !state.enhancePending;
     }
+    /* 授权并进「建议下一条提示词」开关（12-11 维护者拍板）：自动外发授权不再有独立按钮，
+     * 开关的显示态与保存都要同时管 suggest_enabled 与 suggest_context.autoConsent。 */
+    function suggestConsentNow() { var u = state.pluginUpdate; return !!(u && u.suggestContext && u.suggestContext.autoConsent === true); }
     function syncEnhanceControls() {
       /* 平台硬门（supportsFeature）决定主开关只读；恢复支持但专属键未清的待解锁态仅允许
        * 主开关 .zu-enhance-toggle 可点（checked=false, disabled=false），建议提示词与上下文卡保持禁用。 */
@@ -73889,128 +73883,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var suggestToggle = panel.querySelector(".zu-suggest-enable");
       if (suggestToggle) {
         var suggestPending = state.suggestPending;
-        suggestToggle.checked = enabled && (suggestPending ? suggestPending.enabled : state.suggestEnabled !== false);
+        /* 授权并进开关：显示态＝功能开且已授权（历史上「功能开着但没授权」的机器显示为关，
+         * 必须用户亲手打开才算授权，不静默替人授权）；pending 期间按用户刚点的值显示 */
+        suggestToggle.checked = enabled && (suggestPending ? suggestPending.enabled : (state.suggestEnabled !== false && suggestConsentNow()));
         suggestToggle.disabled = !enabled || !!suggestPending;
       }
       var run = panel.querySelector(".zu-ep-test-run");
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
-      syncSuggestDiag(enabled);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
-    }
-    /* ---------- 建议诊断区：真实状态 + 一次性外发授权 + 测试入口 ---------- */
-    function suggestConsentNow() { var u = state.pluginUpdate; return !!(u && u.suggestContext && u.suggestContext.autoConsent === true); }
-    function suggestCodeLabel(code) {
-      var zh = {
-        suggest_disabled: "已关闭", suggestion_rendered: "已生成建议", suggestion_accepted: "已采纳",
-        suggestion_dismissed: "已忽略", suggestion_expired: "建议已过期", accept_failed: "写入输入框失败",
-        suggestion_generated: "已生成建议（待展示）", suggestion_blocked: "已生成但输入框暂不可展示",
-        no_suggestion: "当前无合适建议", context_consent_required: "尚未授权自动发送近期会话",
-        context_policy_disabled: "「携带近期会话上下文」未开启，请先在下方打开",
-        context_unauthorized: "上下文授权已失效", provider_unavailable: "当前供应商不可用", provider_unsupported: "当前供应商不支持",
-        host_unsupported: "宿主能力不支持（可能需要完全重启 ZCode）", bridge_missing: "当前宿主桥未就绪",
-        editor_not_ready: "当前输入框不可用", draft_not_empty: "输入框已有草稿", scope_unknown: "当前会话归属不可信",
-        projection_not_ready: "会话投影未就绪", ime_composing: "输入法组合中", interaction_blocked: "宿主交互占用输入框",
-        queue_pending: "队列有待自动执行任务", goal_continuing: "Goal 正在自动继续",
-        turn_identity_mismatch: "本轮身份无法证明", context_empty: "本轮没有可用上下文",
-        context_budget_exceeded: "本轮上下文超出预算", configuration_changed: "配置已变化，请重试",
-        ipc_rejected: "请求未能入队", ipc_timeout: "请求超时", model_timeout: "模型超时", model_rate_limited: "模型限流",
-        model_balance_insufficient: "套餐额度不足", model_invalid_response: "模型返回无效", request_cancelled: "请求已取消",
-        model_downgraded: "供应商返回了未授权的降级模型",
-        network_error: "网络请求失败", turn_started: "等待会话完成", session_changed: "会话已切换", ready: "已就绪"
-      };
-      var en = {
-        suggest_disabled: "Off", suggestion_rendered: "Suggestion ready", suggestion_accepted: "Accepted",
-        suggestion_dismissed: "Dismissed", suggestion_expired: "Suggestion expired", accept_failed: "Failed to write into the composer",
-        suggestion_generated: "Suggestion generated (pending display)", suggestion_blocked: "Generated but the composer is not ready",
-        no_suggestion: "No suitable next step", context_consent_required: "Auto-send consent required",
-        context_policy_disabled: "\"Include recent conversation context\" is off — turn it on below",
-        context_unauthorized: "Conversation consent revoked", provider_unavailable: "Provider unavailable", provider_unsupported: "Provider unsupported",
-        host_unsupported: "Host capability unsupported (a full ZCode restart may be required)", bridge_missing: "Host bridge not ready",
-        editor_not_ready: "Composer unavailable", draft_not_empty: "Draft not empty", scope_unknown: "Session ownership unprovable",
-        projection_not_ready: "Projection not ready", ime_composing: "IME composing", interaction_blocked: "Host interaction in progress",
-        queue_pending: "Queued task pending", goal_continuing: "Goal continuing",
-        turn_identity_mismatch: "Turn identity unprovable", context_empty: "No usable context this turn",
-        context_budget_exceeded: "Context over budget", configuration_changed: "Configuration changed",
-        ipc_rejected: "Request rejected", ipc_timeout: "Request timed out", model_timeout: "Model timed out", model_rate_limited: "Rate limited",
-        model_balance_insufficient: "Insufficient balance", model_invalid_response: "Invalid model response", request_cancelled: "Request cancelled",
-        model_downgraded: "Provider returned a downgraded model",
-        network_error: "Network request failed", turn_started: "Waiting for the turn to finish", session_changed: "Session changed", ready: "Ready"
-      };
-      return L(zh[code] || code, en[code] || code);
-    }
-    function suggestStatusText(d, consented) {
-      if (!d) return "";
-      var extra = d.elapsedMs > 0 ? L("；最近耗时 ", "; last ") + (d.elapsedMs / 1000).toFixed(2) + "s" : "";
-      return L("当前状态：", "Status: ") + suggestCodeLabel(String(d.code || "")) + extra + (consented ? "" : L("；自动外发尚未授权", "; auto-send not authorized"));
-    }
-    /* 测试与自检必须用设置面板所属实例：多 pane 下取 instances[0] 会把请求发到别的会话的供应商上 */
-    function suggestOwnInst() {
-      if (typeof api !== "undefined" && api) return api;
-      return (typeof instances !== "undefined" && instances && instances.length) ? instances[0] : null;
-    }
-    function toggleSuggestConsent(next) {
-      if (typeof pluginRequest !== "function") return;
-      pluginRequest("suggest-context-consent", { consent: !!next }, function (res) {
-        if (res && res.ok === true && res.suggestContext && state.pluginUpdate) state.pluginUpdate.suggestContext = res.suggestContext;
-        if (inactive()) return;
-        syncEnhanceControls();
-        showSettingsFeedback(!(res && res.ok === true), false);
-      });
-    }
-    function runSuggestTest() {
-      var inst = suggestOwnInst();
-      var statusEl = panel.querySelector(".zu-suggest-status");
-      if (typeof zuSuggestTestRequest !== "function" || !inst) return;
-      if (state.suggestTestPending) return;   /* SUG21 §10.3：进行中不得重复发起付费请求 */
-      state.suggestTestPending = true;
-      if (statusEl) statusEl.textContent = L("正在生成建议…", "Generating suggestion…");
-      zuSuggestTestRequest(inst, function (res) {
-        state.suggestTestPending = false;
-        if (inactive()) return;
-        var txt;
-        if (res && res.ok === true && res.suggestion) {
-          txt = L("测试成功：", "Test OK: ") + res.suggestion + (res.elapsedMs ? " (" + (res.elapsedMs / 1000).toFixed(2) + "s)" : "");
-        } else if (res && res.ok === true) {
-          txt = L("测试完成：模型认为当前没有合适的下一步。", "Test done: the model found no suitable next step.");
-        } else {
-          var code = (typeof zuSuggestReasonOf === "function" && res && res.kind) ? zuSuggestReasonOf(res.kind) : ((res && res.kind) || "unknown");
-          txt = L("测试失败：", "Test failed: ") + suggestCodeLabel(code);
-        }
-        if (statusEl) statusEl.textContent = txt;
-      });
-    }
-    function runSuggestSelfCheck() {
-      var inst = suggestOwnInst();
-      var statusEl = panel.querySelector(".zu-suggest-status");
-      if (typeof zuSuggestSelfCheck !== "function" || !inst) return;
-      var r = zuSuggestSelfCheck(inst);
-      if (statusEl) statusEl.textContent = L("本地链路自检（零网络）：", "Local link check (no network): ") + (r && r.ok ? L("通过", "OK") : suggestCodeLabel((r && r.code) || "unknown"));
-    }
-    function syncSuggestDiag(enabled) {
-      var box = panel.querySelector(".zu-suggest-diag");
-      if (!box || typeof box.querySelector !== "function") return;
-      var on = !!enabled && state.suggestEnabled !== false;
-      box.hidden = !on;
-      if (!on) return;
-      var statusEl = box.querySelector(".zu-suggest-status");
-      var consentBtn = box.querySelector(".zu-suggest-consent");
-      var testBtn = box.querySelector(".zu-suggest-test");
-      var selfBtn = box.querySelector(".zu-suggest-selfcheck");
-      var consented = suggestConsentNow();
-      var d = typeof zuSuggestDiagnostics === "function" ? zuSuggestDiagnostics() : null;
-      if (statusEl) statusEl.textContent = suggestStatusText(d, consented);
-      if (consentBtn) {
-        consentBtn.textContent = consented ? L("撤销自动外发授权", "Revoke auto-send consent") : L("授权自动发送近期会话", "Authorize sending recent conversation");
-        consentBtn.disabled = !enabled;
-      }
-      if (testBtn) testBtn.disabled = !enabled || !consented || !!state.suggestTestPending;
-      if (selfBtn) selfBtn.disabled = !enabled;
-      if (!box.__zuSuggestWired) {
-        box.__zuSuggestWired = true;
-        if (consentBtn && typeof consentBtn.addEventListener === "function") consentBtn.addEventListener("click", function () { if (!consentBtn.disabled) toggleSuggestConsent(!suggestConsentNow()); });
-        if (testBtn && typeof testBtn.addEventListener === "function") testBtn.addEventListener("click", function () { if (!testBtn.disabled) runSuggestTest(); });
-        if (selfBtn && typeof selfBtn.addEventListener === "function") selfBtn.addEventListener("click", function () { if (!selfBtn.disabled) runSuggestSelfCheck(); });
-      }
     }
     /* ---------- v521 会话上下文设置卡（issue #553；prompt-enhance.md（git 历史）「会话上下文」） ----------
      * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
@@ -78462,7 +78342,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         var suggestSupported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
         var suggestEnabledGate = suggestSupported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance"));
         if (!suggestEnabledGate || state.suggestPending) { syncEnhanceControls(); return; }
-        var suggestSave = state.suggestPending = { enabled: !!t2.checked, timer: 0, id: "" };
+        var suggestSave = state.suggestPending = { enabled: !!t2.checked, timer: 0, id: "", consentId: "" };
         function syncSuggestPanels() {
           if (!inactive()) syncEnhanceControls();
           instances.forEach(function (inst) { inst.syncUpdate(); });
@@ -78470,7 +78350,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         function finishSuggestSave(result) {
           if (stale() || state.suggestPending !== suggestSave) return;
           clearTimeout(suggestSave.timer);
-          forgetPluginRequest(suggestSave.id);
+          if (suggestSave.id) forgetPluginRequest(suggestSave.id);
+          if (suggestSave.consentId) forgetPluginRequest(suggestSave.consentId);
           state.suggestPending = null;
           if (result && result.ok === true) {
             state.suggestEnabled = suggestSave.enabled;
@@ -78479,11 +78360,25 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           syncSuggestPanels();
           if (!inactive()) showSettingsFeedback(!(result && result.ok === true), false);
         }
+        /* 授权并进开关：打开＝同时授权自动外发，关闭＝同时撤销。主进程仍按 autoConsent 独立闸，
+         * 授权写失败按整体失败收口——显示态回落到真实配置，不会假装已授权。 */
+        function afterSuggestSave(result) {
+          if (stale() || state.suggestPending !== suggestSave) return;
+          if (!(result && result.ok === true)) { finishSuggestSave(result); return; }
+          var wantConsent = suggestSave.enabled;
+          if (wantConsent === suggestConsentNow()) { finishSuggestSave(result); return; }
+          suggestSave.id = "";
+          suggestSave.consentId = pluginRequest("suggest-context-consent", { consent: wantConsent }, function (cres) {
+            if (stale() || state.suggestPending !== suggestSave) return;
+            if (cres && cres.ok === true && cres.suggestContext && state.pluginUpdate) state.pluginUpdate.suggestContext = cres.suggestContext;
+            finishSuggestSave(cres && cres.ok === true ? result : cres);
+          });
+        }
         syncSuggestPanels();
         showSettingsFeedback(false, true);
         suggestSave.timer = setTimeout(finishSuggestSave, 20000);
         if (suggestSave.timer && typeof suggestSave.timer.unref === "function") suggestSave.timer.unref();
-        suggestSave.id = pluginRequest("suggest", { enabled: suggestSave.enabled }, finishSuggestSave);
+        suggestSave.id = pluginRequest("suggest", { enabled: suggestSave.enabled }, afterSuggestSave);
         return;
       }
       if (t2.classList.contains("zu-rst-enable")) {
