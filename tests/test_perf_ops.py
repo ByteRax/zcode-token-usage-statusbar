@@ -857,6 +857,108 @@ class PerfStrictReaderTests(EnvCase):
         self.assertEqual(json.loads(out.getvalue())["error"]["code"], "SOURCE_UNAVAILABLE")
         self.assertLess(elapsed, 10, "忙锁在 busy_timeout×2 内失败，不挂死")
 
+    def test_busy_budget_bounds_the_open_phase(self):
+        """忙锁预算要管住「打开」阶段：严格打开的探测查询同样吃忙锁。预算调短到 30ms 后，
+        「等一轮 + 整体重试一次」必须在 2 秒内以 SOURCE_UNAVAILABLE 收场——不能每次尝试都先在
+        探测上等满连接级超时（实测约 4.7 秒一次、合计约 9.6 秒，只比上一条用例的 <10 秒上界低一点）。"""
+        db = self.use_db("full")
+        holder = sqlite3.connect(str(db), timeout=0.1)
+        self.addCleanup(holder.close)
+        holder.execute("PRAGMA journal_mode=DELETE")
+        holder.execute("BEGIN EXCLUSIVE")
+        saved = zusage._PERF_BUSY_TIMEOUT_MS
+        zusage._PERF_BUSY_TIMEOUT_MS = 30
+        try:
+            started = time.time()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = zusage._perf_cli(["requests", json.dumps(
+                    {"scope": {"kind": "session", "session_id": fx.SID["a"]}})])
+            elapsed = time.time() - started
+        finally:
+            zusage._PERF_BUSY_TIMEOUT_MS = saved
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())["error"]["code"], "SOURCE_UNAVAILABLE")
+        self.assertLess(elapsed, 2, "预算必须覆盖打开阶段：忙锁在预算×重试次数内失败，不先等满连接超时")
+
+    def test_open_phase_budget_is_capped_at_the_legacy_connect_timeout(self):
+        """打开阶段的预算封顶在既有的 3 秒：缺省 5 秒预算下连接参数与修复前一致（生产行为不变），
+        调短的预算才前移到建连；没有调用方指定时保持原样；负预算钳到 0、0 就是 0（防御：今天的调用方
+        只传常量）。封顶必须只管打开阶段——探测查询那一刻连接上的忙等上限同样不得超过 3 秒，不管它是经
+        建连参数还是经别的通道落下去的。"""
+        db = self.use_db("full")
+        seen = []
+        at_probe = []
+        real_connect = zusage.sqlite3.connect
+        probe = "select 1 from model_usage limit 1"
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            con = real_connect(*args, **kwargs)
+            real_execute = con.execute
+
+            def execute(sql, *a, **kw):
+                if sql == probe:
+                    at_probe.append(real_execute("PRAGMA busy_timeout").fetchone()[0])
+                return real_execute(sql, *a, **kw)
+            con.execute = execute
+            return con
+        zusage.sqlite3.connect = spy
+        self.addCleanup(setattr, zusage.sqlite3, "connect", real_connect)
+        token = None
+        self.addCleanup(lambda: token is not None and zusage._STRICT_OPEN_BUSY_MS.reset(token))
+        con = zusage._open_ro_strict(db, probe)
+        con.close()
+        token = zusage._STRICT_OPEN_BUSY_MS.set(5000)
+        con = zusage._open_ro_strict(db, probe)
+        con.close()
+        zusage._STRICT_OPEN_BUSY_MS.set(30)
+        con = zusage._open_ro_strict(db, probe)
+        self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 30, "调短的预算在建连后立即下发")
+        con.close()
+        for budget in (0, -1):
+            zusage._STRICT_OPEN_BUSY_MS.set(budget)
+            con = zusage._open_ro_strict(db, probe)
+            con.close()
+        self.assertEqual(seen, [3, 3.0, 0.03, 0.0, 0.0],
+                         "连接级超时：未指定＝原样、5 秒预算＝封顶 3 秒、30ms＝前移生效、0＝0、负预算＝钳到 0")
+        self.assertEqual(at_probe, [3000, 3000, 30, 0, 0],
+                         "探测那一刻的忙等上限：5 秒预算不得超过打开阶段的 3 秒封顶（不管经哪条通道落地）")
+
+    def test_open_phase_cap_does_not_clip_the_post_open_budget(self):
+        """3 秒封顶只管「打开」阶段：打开之后对整条连接下发的仍是完整预算（缺省 5 秒就是 5 秒）。
+        把封顶漏到打开之后的回归（缺省预算下短锁等待从 5 秒缩到 3 秒）此前没有任何用例拦截。"""
+        self.use_db("full")
+        for budget in (5000, 30000):
+            saved = zusage._PERF_BUSY_TIMEOUT_MS
+            zusage._PERF_BUSY_TIMEOUT_MS = budget
+            try:
+                session = zusage._perf_query_session(self.ctx())
+            finally:
+                zusage._PERF_BUSY_TIMEOUT_MS = saved
+            try:
+                self.assertEqual(session._con.execute("PRAGMA busy_timeout").fetchone()[0], budget,
+                                 "打开之后的 busy_timeout 必须是完整预算，不受打开阶段 3 秒封顶影响")
+            finally:
+                session.close()
+
+    def test_busy_budget_is_reset_when_the_open_raises(self):
+        """打开会话抛错时预算也必须复位（finally 里 reset）。这条断言靠别的用例间接看不住：会让打开抛错的
+        用例不止一处、用的预算也不一样（30ms 的忙锁用例泄漏的是 30），只是整份文件按方法名排序跑时，抛错时
+        的预算值会被后面的用例（缺列用例末尾那段整表缺失）覆盖回缺省的 5000——把 reset 挪出 finally 再拿掉
+        这条用例，整份文件照样全绿（只跑「忙锁预算」和「封顶」这两条才会红）。所以在这里打桩让打开抛错，
+        直接断言复位本身。"""
+        saved_open = zusage._perf_open
+
+        def boom(context):
+            raise sqlite3.OperationalError("database is locked")
+        zusage._perf_open = boom
+        self.addCleanup(setattr, zusage, "_perf_open", saved_open)
+        self.assertIsNone(zusage._STRICT_OPEN_BUSY_MS.get(), "前提：进入本用例时没有残留的预算")
+        with self.assertRaises(sqlite3.OperationalError):
+            zusage._perf_query_session(object())
+        self.assertIsNone(zusage._STRICT_OPEN_BUSY_MS.get(), "打开抛错后预算必须复位，不能泄漏给后续的严格打开")
+
     def test_missing_required_column_is_unsupported(self):
         def rebuild_without(gone):
             db = fx.build(self.dir / ("nocol-%s" % (gone or "table")), "full")

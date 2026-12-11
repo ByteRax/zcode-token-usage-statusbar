@@ -358,12 +358,15 @@ def hook(event, args):
 sys.addaudithook(hook)
 from tests.helpers.py_test_support import load_module
 from tests.helpers import perf_fixture as fx
-z = load_module("zd", ROOT / "zusage.py")
 d = tempfile.mkdtemp()
 db = fx.build(d, "full")
+# 先指向夹具库与临时 HOME，再加载 zusage：DB_PATH 在模块导入时就解析定了，顺序反了会落到
+# 真实 HOME 下的默认库（开发机上恰好存在，于是用例一直在读真实用量库；HOME 被重定向的干净环境必红）。
 os.environ["ZCODE_SESSION_DB_PATH"] = str(db)
 os.environ["HOME"] = d
 os.environ["USERPROFILE"] = d
+z = load_module("zd", ROOT / "zusage.py")
+assert str(z.DB_PATH) == str(db), (str(z.DB_PATH), str(db))
 ctx = z.default_context("zcode")
 body = {"schema_version": 1, "scope": {"kind": "session", "session_id": fx.SID["a"]}, "tz_offset_min": 480}
 result = z._perf_query("diagnostics", ctx, body)
