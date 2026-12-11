@@ -10,7 +10,7 @@
 
 ```bash
 python3 -B scripts/check_all.py --dev   # 日常迭代：预检 + 按风险选出的必要范围
-python3 -B scripts/check_all.py --gate  # 提交/合并前的门禁
+python3 -B scripts/check_all.py --gate  # 发版/排障用的全量门禁（提交/合并前不跑）
 node --check inject-main.cjs
 python3 sync_plugin.py --check
 ```

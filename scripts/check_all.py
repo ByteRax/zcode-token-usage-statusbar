@@ -22,8 +22,8 @@
 做语法检查，再跑一次只读 --check；仓库根不留 .user.js。
 
 2026-12 起新增显式策略（specs/dev-loop-speed.md「Dev Loop 2.0」）：--dev 是日常迭代，只跑按风险选出的必要范围，
-绝不自动起全量——高风险、未知或基线不可信时执行「必要定向子集」后报 FULL_REQUIRED（退出码 5）；--gate 是提交/合并前
-门禁，快车道启用之前保守走完整检查，通过为 GATE_PASS；--plan --phase dev|gate 只读解释这两种口径。新模式的证据不可用
+绝不自动起全量——高风险、未知或基线不可信时执行「必要定向子集」后报 FULL_REQUIRED（退出码 5）；--gate 是发版与排障用的全量门禁（2026-12-11 起提交/合并前不跑），
+快车道启用之前保守跑完整检查，通过为 GATE_PASS；--plan --phase dev|gate 只读解释这两种口径。新模式的证据不可用
 （检查期间工作树变了、取不到指纹）是 STALE（退出码 6）。旧模式的行为、输出与退出码不变。
 按需预检：--dev 的计划没有任何阻塞项时，预检只跑规则 required_quick 点名的逻辑 id 的依赖闭包，外加每次都跑的根产物
 语法检查与两道静态棘轮；规则点名了注册表不认识的步骤时走完整预检并如实报告。其余模式一律完整预检。
@@ -34,7 +34,7 @@
   python3 -B scripts/check_all.py                          # 完整检查（默认 = --full；同树 30 分钟内的全量通过结果可复用）
   python3 -B scripts/check_all.py --fresh                  # 不复用，强制真实执行
   python3 -B scripts/check_all.py --dev [--base REF]       # 日常迭代：必要范围；证明不了覆盖就 FULL_REQUIRED（退出码 5），不起全量
-  python3 -B scripts/check_all.py --gate [--base REF]      # 提交/合并门禁：完整检查，通过为 GATE_PASS（快车道未启用）
+  python3 -B scripts/check_all.py --gate [--base REF]      # 发版/排障门禁：完整检查，通过为 GATE_PASS（快车道未启用）；提交/合并前不跑
   python3 -B scripts/check_all.py --plan --phase dev|gate  # 只读解释 dev / gate 会跑什么、会得到什么结论
   python3 -B scripts/check_all.py --changed [--base REF]   # 按变更自动保守选测（不确定即回退全量）
   python3 -B scripts/check_all.py --plan [--base REF]      # 只读输出选测计划与理由，不跑测试、不写仓库、不加锁
@@ -1402,7 +1402,7 @@ def _parse(argv):
     parser.add_argument("--dev", action="store_true",
                         help="日常迭代：只跑按风险选出的必要范围，绝不自动起全量；证明不了覆盖就 FULL_REQUIRED（退出码 5）")
     parser.add_argument("--gate", action="store_true",
-                        help="提交/合并前的门禁：快车道启用之前保守跑完整检查，通过为 GATE_PASS（不是 FULL_PASS）")
+                        help="发版与排障用的全量门禁（提交/合并前不跑）：快车道启用之前保守跑完整检查，通过为 GATE_PASS（不是 FULL_PASS）")
     parser.add_argument("--phase", choices=("dev", "gate"), default=None,
                         help="只配合 --plan：按 dev 或 gate 的口径只读解释这次会跑什么、会得到什么结论")
     parser.add_argument("--base", default=None,
