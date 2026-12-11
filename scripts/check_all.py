@@ -2353,7 +2353,7 @@ def _plan_phase(args, report_path, run_id):
             for reason in expected["reasons"][:5]:
                 lines.append(f"[原因] {reason}")
             lines.append("[结论] 通过签 DEV_PASS（只对选中范围有效，不是合并证据）" if proven else
-                         "[结论] 通过也只是 FULL_REQUIRED（退出码 5）：合并/部署前需要 --gate")
+                         "[结论] 通过也只是 FULL_REQUIRED（退出码 5）：--dev 给不出这份改动的合并证据（提交/合并前不跑全量门禁，见 specs/dev-loop-speed.md）")
         quick_ids, unknown = _scoped_quick(plan)
         every = all_quick_steps("node", "<临时目录>", args.base)
         reasons = select_quick_steps(quick_ids, every) if quick_ids is not None else {}
@@ -3073,7 +3073,7 @@ def main(argv=None, popen=subprocess.Popen):
             report.update(complete=True, verdict="FULL_REQUIRED", full_required_reasons=requirements)
             why = requirements[0]["reason"] if requirements else "没有已证明的定向测试"
             print(f"[结果] FULL_REQUIRED（{why}）：没有已证明的定向测试可跑，未运行任何行为测试")
-            print("[全量] 合并/部署前需要 --gate（或 --full --fresh）集中完整验证；--dev 不运行全量")
+            print("[全量] --dev 给不出这份改动的合并证据：全量门禁（--gate 或 --full --fresh）只用于发版与排障，提交/合并前不跑（2026-12-11 口径）；--dev 不运行全量")
             return finish(FULL_REQUIRED_EXIT)
 
         if effective in ("full", "changed", "dev"):
@@ -3335,7 +3335,7 @@ def main(argv=None, popen=subprocess.Popen):
         elif report["verdict"] == "FULL_REQUIRED":
             why = requirements[0]["reason"] if requirements else "覆盖面证明不了"
             print(f"[结果] FULL_REQUIRED（{why}）· run-id={run_id}")
-            print("[全量] 合并/部署前需要 --gate（或 --full --fresh）集中完整验证；--dev 不运行全量")
+            print("[全量] --dev 给不出这份改动的合并证据：全量门禁（--gate 或 --full --fresh）只用于发版与排障，提交/合并前不跑（2026-12-11 口径）；--dev 不运行全量")
         elif report["verdict"] == "STALE":
             why = "检查期间工作树被修改，结果作废" if stale else "取不到工作树指纹，结果不能作为证据"
             print(f"[结果] STALE（{why}）· run-id={run_id}")
