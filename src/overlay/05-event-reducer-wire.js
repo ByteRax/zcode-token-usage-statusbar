@@ -144,10 +144,11 @@
       stats: function () {
         return allWires.map(function (w) { return w.reducer.stats(); });
       },
-      /* v763：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：放掉绑在这个句柄上的 wire（订阅、旁路
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：放掉绑在这个句柄上的 wire（订阅、旁路
        * tracker、归约器）。桥每次重绑拿到的都是新的租约句柄，ensure 的按对象判重挡不住「同一会话、
        * 新句柄」——不在这里放，每次重绑就多一条再也收不到通知的 wire（每日巡检 WDA-192）。
-       * 返回是否确有释放；没绑过或已释放返回 false。 */
+       * 返回是否确有释放；没绑过或已释放返回 false。WeakSet 不可用的降级模式下同一句柄可能挂着多条，
+       * 这里只放最后一条（那个模式下「每 store 至多一条」本就不成立；Electron 渲染端恒有 WeakSet）。 */
       release: function (store) {
         for (var i = allWires.length - 1; i >= 0; i--) {
           if (allWires[i].store === store) { allWires[i].detach(); return true; }

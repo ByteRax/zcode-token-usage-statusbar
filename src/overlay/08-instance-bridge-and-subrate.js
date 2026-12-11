@@ -20,7 +20,7 @@
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
       try { if (handle.off) handle.off(); } catch (e) { }   // 停订阅 + dispose tracker
       try { handle.store.off(); } catch (e) { }
-      /* v763（每日巡检 WDA-192）：桥每次绑定拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新包装），两个按对象
+      /* v766（每日巡检 WDA-192）：桥每次绑定拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新包装），两个按对象
        * 判重的 wire 认不出「同一会话、新句柄」。句柄已 off、不再转发通知，绑在它上面的事件归约 wire 与投影登记
        * 一并放掉——冷启动后宿主上报的活动任务来回变，不放则每次重绑多一条（95 秒 25 次）。 */
       try { if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire && typeof ZUsageEventReducerWire.release === "function") ZUsageEventReducerWire.release(handle.store); } catch (e) { }

@@ -21,7 +21,7 @@ const DEFAULTS = {
   quietHours: { enabled: true, start: '23:00', end: '06:00' },
   sleep: { autoDoze: true, dreamMode: 'normal', defaultPose: 'random' },
   appearance: { placement: 'composer', scalePercent: 100, freePositions: {} },
-  environment: { dayNight: true, weather: { city: null, consent: false, refreshMode: 'manual', effectScope: 'off', chatContextConsent: false } },
+  environment: { dayNight: true, weather: { enabled: false, city: null, consent: false, refreshMode: 'manual', effectScope: 'off', chatContextConsent: false } },
   interaction: { hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: 'bouncy', slingshot: true, collide: true, freeThrow: false, freeGravity: false },
   chat: { mode: 'follow', providerId: null, modelId: null, historyRounds: 6, outputLimit: 512, dailyLimit: 20 },
   roster: { primaryPetKey: null, enabledKeys: ['native:g'] },
@@ -362,6 +362,32 @@ test('env: 配置字段（停放/尺寸/昼夜/互动/物理）经 hub CAS 管�
   phys.fire('change');
   await flush();
   assert.deepEqual(lastPatch(w), { 'interaction.physicsPreset': 'steady' });
+});
+
+test('env: v761 天气总开关（默认关）——天气卡内唯一 checkbox 走 CAS 管道写 enabled；回填随权威文档', async () => {
+  const w = makeWorld({});
+  const { root } = mountEnv(w);
+  await flush();
+  const boxes = root.querySelectorAll('[data-cfg="environment.weather.enabled"]');
+  assert.equal(boxes.length, 1, '总开关存在且唯一');
+  w.env.syncHub();
+  assert.equal(boxes[0].checked, false, '默认权威文档 enabled=false → 勾选态关');
+  boxes[0].checked = true;
+  boxes[0].fire('change');
+  await flush();
+  assert.deepEqual(lastPatch(w), { 'environment.weather.enabled': true });
+  boxes[0].checked = false;
+  boxes[0].fire('change');
+  await flush();
+  assert.deepEqual(lastPatch(w), { 'environment.weather.enabled': false });
+  /* 开档权威文档 → 回填为开 */
+  const w2doc = clone(DEFAULTS);
+  w2doc.environment.weather.enabled = true;
+  const w2 = makeWorld({ doc: w2doc });
+  const r2 = mountEnv(w2);
+  await flush();
+  w2.env.syncHub();
+  assert.equal(r2.root.querySelector('[data-cfg="environment.weather.enabled"]').checked, true, 'enabled=true → 勾选态开');
 });
 
 test('env: V1 门面已删（X14）——status/cached/showBubble/query 不再暴露；聊天天气授权只此一处', async () => {

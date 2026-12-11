@@ -10819,6 +10819,12 @@ var __perfDiag = (function () {
     if (strictKey) {
       var targetIdx = -1;
       for (i = groups.length - 1; i >= 0; i--) {
+        /* 内部轮（后台结果 / Goal 续跑 / 工作流启动）与 controlOnly 不是用户轮，不占「最新一轮」名额：
+         * 它们紧跟在目标轮之后落进窗口时（后台任务完成通知即如此，12-11 真机实证）不得把目标轮判成
+         * 「非最新」。遇到更新的**用户轮**仍立即拒绝——绝不回退用更早的成功轮；目标轮自身是内部轮时
+         * 会被 continue 跳过、targetIdx 保持 -1，同样落 mismatch，不会借旧轮冒充本轮。 */
+        var gh = groups[i] && groups[i].header;
+        if (gh && (ZU_EC_INTERNAL_ORIGIN[gh.origin] || gh.executionKind === "controlOnly")) continue;
         if (groups[i] && groups[i].key === strictKey) { targetIdx = i; break; }
         return zuEcEmptyResult("unavailable", requested, "turn_identity_mismatch", winRows.length);
       }
@@ -11363,10 +11369,11 @@ var __perfDiag = (function () {
       stats: function () {
         return allWires.map(function (w) { return w.reducer.stats(); });
       },
-      /* v763：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：放掉绑在这个句柄上的 wire（订阅、旁路
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：放掉绑在这个句柄上的 wire（订阅、旁路
        * tracker、归约器）。桥每次重绑拿到的都是新的租约句柄，ensure 的按对象判重挡不住「同一会话、
        * 新句柄」——不在这里放，每次重绑就多一条再也收不到通知的 wire（每日巡检 WDA-192）。
-       * 返回是否确有释放；没绑过或已释放返回 false。 */
+       * 返回是否确有释放；没绑过或已释放返回 false。WeakSet 不可用的降级模式下同一句柄可能挂着多条，
+       * 这里只放最后一条（那个模式下「每 store 至多一条」本就不成立；Electron 渲染端恒有 WeakSet）。 */
       release: function (store) {
         for (var i = allWires.length - 1; i >= 0; i--) {
           if (allWires[i].store === store) { allWires[i].detach(); return true; }
@@ -19756,7 +19763,7 @@ function zuPatchTeardownDispose() {
         }
         return true;
       },
-      /* v763：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：撤回 bind 的登记。桥每次重绑都是
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：撤回 bind 的登记。桥每次重绑都是
        * 新句柄，不撤回则 bound 计数只增不减（每日巡检 WDA-192）。只动登记；消费者仍持有引用的
        * 挂载由它们自己 release。返回是否确有撤回；没登记过或已撤回返回 false。 */
       unbind: function (store) {
@@ -21326,6 +21333,8 @@ var ZU_PET_CENTER_HUB_CSS =
   ".zu-settings .zu-pet4-hub .zu-pet3-row.zu-pc3-dndrow>select{min-width:0}" +
   ".zu-settings .zu-pe4-attrlink{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
   ".zu-settings .zu-pe4-attrlink:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+  /* v764：天气卡头部改「标题兼开关」——标题左、checkbox 靠右并垂直居中（配套 HTML 在 05-pet-env-ui hubHtml） */
+  ".zu-settings .zu-pe4-weather .zu-pet3-sec{display:flex;gap:12px;align-items:center;justify-content:space-between}" +
   ".zu-settings .zu-pet3-row.zu-pe4-prevrow{display:block}" +
   ".zu-settings .zu-pet3-row span.zu-pe4-prevwrap{display:block;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,.375rem));padding:6px 8px;position:relative;overflow:hidden}" +
   ".zu-settings .zu-pe4-prev-canvas{display:block;width:100%;height:56px}" +
@@ -25985,7 +25994,7 @@ var PC4_CFG_DEFAULTS = {
   appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
   environment: {
     dayNight: true,   /* v729 恢复十一款昼夜摆件：默认开（恢复语义；旧版关过的用户在新开关关一次即写入本配置） */
-    weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
+    weather: { enabled: false, city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },   /* v764 enabled=天气总开关，默认关（12-11 用户明令；与引擎 08 默认逐字镜像；存量文档缺席按关读，引擎读路径补显式 false） */
   },
   interaction: {
     hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: "bouncy",
@@ -26177,6 +26186,7 @@ var PC4_CFG_FIELDS = {
   "environment.weather.refreshMode": { kind: "enum", enum: ["manual", "auto"], zh: "刷新方式", en: "Refresh" },
   "environment.weather.effectScope": { kind: "enum", enum: ["off", "local", "window"], zh: "效果范围", en: "Effect scope" },
   "environment.weather.chatContextConsent": { kind: "bool", zh: "聊天附带天气", en: "Weather in chat context" },
+  "environment.weather.enabled": { kind: "bool", zh: "天气效果", en: "Weather effects" },   /* v764 天气总开关 */
   "interaction.hoverFeedback": { kind: "bool", zh: "悬停打招呼", en: "Hover greeting" },
   "interaction.lookAround": { kind: "bool", zh: "环视", en: "Look around" },
   "interaction.lookRadius": { kind: "int", min: 100, max: 500, zh: "环视半径（px）", en: "Look radius (px)" },
@@ -28453,8 +28463,11 @@ var zuPetEnv = (function () {
       rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
       rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it.")) +
       "</div></div>";
-    /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播） */
-    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气", "Weather")) + "</strong></div><div class=\"zu-pet3-rows\">" +
+    /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播）。
+     * v764：标题兼开关——「天气效果」进卡片头、checkbox 嵌同一行靠右，说明缩成其下小字行（消除标题/开关重复感）。 */
+    h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气效果", "Weather effects")) + '</strong>' +
+      '<input type="checkbox" class="zu-pet3-chk" data-cfg="environment.weather.enabled" aria-label="' + escHtml(t("天气效果", "Weather effects")) + '"></div><div class="zu-pet3-rows">' +
+      '<div class="zu-pet3-row"><span><em>' + escHtml(t("总开关，默认关：开启后才渲染雨雪等天气效果并自动获取天气数据；昼夜像素摆件不受影响。", "Master switch, off by default: turn on to render weather effects and fetch weather; the day/night prop is unaffected.")) + '</em></span></div>' +
       '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
       '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
       '<span class="zu-pe4-prev-name"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
@@ -34577,8 +34590,12 @@ var zuPetCompanion = (function () {
       zuMascotCreateHabitatEl(rec, rec.stage);
       if (rec.habWrap && rec.habSyncGround) rec.habSyncGround();   // v743：lift 态新建即对齐当前地面（不等下一次 lift 变化）
     } else if (!want && rec.habWrap) {
+      /* v764：habitatCleanup（v745 P1-03 统一 Dispose）内部先置空 rec.habWrap——旧写法随后
+       * rec.habWrap.remove 读到 null 抛错被 catch 吞掉，DOM 摘除永不执行（真机实证：开关一次
+       * 多一枚孤儿摆件）。先摘局部引用再清，摘 DOM 按局部引用走。 */
+      var deadWrap = rec.habWrap;
       if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
-      try { if (rec.habWrap.remove) rec.habWrap.remove(); } catch (e) { }
+      try { if (deadWrap.remove) deadWrap.remove(); } catch (e) { }
       rec.habWrap = null;
       rec.habitat = null;
       rec.habitatCtx = null;
@@ -38151,7 +38168,10 @@ var zuPetCompanion = (function () {
       var envV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
       envWx = envV && envV.environment && envV.environment.weather ? envV.environment.weather : null;
     } catch (eWv) { envWx = null; }
-    var scope = envWx && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
+    /* v764 天气总开关（默认关）：只有 enabled === true 才放行——scope 否则压 off（env-core 资格
+     * 纯函数只认 local|window），feedable 的取数与渲染随之全停；视图缺席 enabled 键按默认关读
+     * （引擎读路径已对存量文档补显式值，此兜底只服务测试桩/极端形状）。 */
+    var scope = envWx && envWx.enabled === true && (envWx.effectScope === "local" || envWx.effectScope === "window") ? envWx.effectScope : "off";
     var feedable = !!(scope !== "off" && envWx && envWx.consent === true && envWx.city);
     /* PE-011 地点身份键：placeId（对象城市）或城市名（字符串兜底，测试桩/旧视图形状）。 */
     var placeKey = envWx && envWx.city && typeof envWx.city === "object"
@@ -38194,7 +38214,7 @@ var zuPetCompanion = (function () {
             var curV = (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4View === "function") ? zuPetClient.pc4View() : null;
             curWx = curV && curV.environment && curV.environment.weather ? curV.environment.weather : null;
           } catch (eCur) { curWx = null; }
-          var curScope = curWx && (curWx.effectScope === "local" || curWx.effectScope === "window") ? curWx.effectScope : "off";
+          var curScope = curWx && curWx.enabled === true && (curWx.effectScope === "local" || curWx.effectScope === "window") ? curWx.effectScope : "off";
           if (!(curScope !== "off" && curWx && curWx.consent === true && curWx.city)) return;
           var curObj = !!(curWx.city && typeof curWx.city === "object");
           var curPid = curObj ? String(curWx.city.placeId || "") : String(curWx.city || "");
@@ -40693,12 +40713,19 @@ var zuPetCompanion = (function () {
     }
   }
 
-  /* 宿主阻塞门：全局模态（对话框 / 插件面板）一律挡；pane 内的斜杠菜单、模型面板、接管卡
-   * 只挡本 pane——别的分栏的浮层不该被本 pane 的菜单挡掉。 */
+  /* 宿主阻塞门：可见的全局模态（对话框 / 插件面板）一律挡；pane 内的斜杠菜单、模型面板、接管卡
+   * 只挡本 pane——别的分栏的浮层不该被本 pane 的菜单挡掉。
+   * role="dialog" 必须可见才算占用：自家 zu-sub-pop 子弹层关而不卸（display:none 仍挂
+   * role="dialog"），裸存在性检查会把它误当宿主模态，建议被永久否决（12-11 真机实锤）。 */
   function zuSuggestBlockingOpen(pane) {
     if (typeof document === "undefined") return false;
     try {
-      if (document.querySelector('[role="dialog"],.zusage-panel.open')) return true;
+      if (document.querySelector('.zusage-panel.open')) return true;
+      var dialogs = document.querySelectorAll('[role="dialog"]');
+      for (var di = 0; di < dialogs.length; di++) {
+        var dg = dialogs[di];
+        if (dg.getClientRects && dg.getClientRects().length > 0) return true;
+      }
       var root = pane && pane.inst ? zuSuggestComposerOf(pane.inst) : null;
       if (!root || typeof root.closest !== "function") return false;
       var paneRoot = root.closest("[data-session-pane-root]") || root.closest("[data-session-id]");
@@ -61664,7 +61691,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v763";   // v762 old → v763 new（每日巡检 WDA-192：实例桥重绑时放掉旧租约上的事件归约 wire 与投影登记；上一跳 v762=复审收尾批）
+    var VERSION = "v766";   // v764 old → v766 new（每日巡检 WDA-192：实例桥重绑时放掉旧租约上的事件归约 wire 与投影登记；v765 已被在途分支占用，让号；上一跳 v764=天气效果总开关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -69855,7 +69882,7 @@ function zuRcTopMenuKey(e) {
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
       try { if (handle.off) handle.off(); } catch (e) { }   // 停订阅 + dispose tracker
       try { handle.store.off(); } catch (e) { }
-      /* v763（每日巡检 WDA-192）：桥每次绑定拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新包装），两个按对象
+      /* v766（每日巡检 WDA-192）：桥每次绑定拿到的都是新的租约句柄（turn-stats.js zuWrapStore 每次调用返回一个新包装），两个按对象
        * 判重的 wire 认不出「同一会话、新句柄」。句柄已 off、不再转发通知，绑在它上面的事件归约 wire 与投影登记
        * 一并放掉——冷启动后宿主上报的活动任务来回变，不放则每次重绑多一条（95 秒 25 次）。 */
       try { if (typeof ZUsageEventReducerWire !== "undefined" && ZUsageEventReducerWire && typeof ZUsageEventReducerWire.release === "function") ZUsageEventReducerWire.release(handle.store); } catch (e) { }

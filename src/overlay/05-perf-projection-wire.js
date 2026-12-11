@@ -275,7 +275,7 @@
         }
         return true;
       },
-      /* v763：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：撤回 bind 的登记。桥每次重绑都是
+      /* v766：实例桥解除某个 store 句柄时调用（08 分片 bridgeDetach）：撤回 bind 的登记。桥每次重绑都是
        * 新句柄，不撤回则 bound 计数只增不减（每日巡检 WDA-192）。只动登记；消费者仍持有引用的
        * 挂载由它们自己 release。返回是否确有撤回；没登记过或已撤回返回 false。 */
       unbind: function (store) {

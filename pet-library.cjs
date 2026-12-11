@@ -3638,7 +3638,7 @@ function pc4Defaults() {
     appearance: { placement: "composer", scalePercent: 100, freePositions: {} },
     environment: {
       dayNight: true,   // v729 恢复十一款昼夜摆件：默认开（与渲染端 PC4_CFG_DEFAULTS 逐字镜像）
-      weather: { city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },
+      weather: { enabled: false, city: null, consent: false, refreshMode: "manual", effectScope: "off", chatContextConsent: false },   // v764 enabled=天气总开关，默认关（12-11 用户明令；与渲染端逐字镜像；存量文档缺席按关读，读路径补显式 false）
     },
     interaction: {
       hoverFeedback: true, lookAround: true, lookRadius: 220, physicsPreset: "bouncy",
@@ -3829,12 +3829,17 @@ function pc4ValidateDoc(doc) {
   const w = doc.environment.weather;
   if (!pc4IsPlainObject(w)) return pc4DocBad("environment.weather");
   const wKeys = Object.keys(w);
-  if (wKeys.length !== 5 || wKeys.indexOf("city") < 0 || wKeys.indexOf("consent") < 0 ||
+  /* v764 增量键 enabled（天气总开关）：读取可选——存量 5 键文档按「缺席=true」语义放行，
+   * 新写 6 键文档必含且必为 boolean；其余键集两侧形态都不得增删（fail-closed 不变）。 */
+  const hasWxEnabled = wKeys.indexOf("enabled") >= 0;
+  if ((hasWxEnabled ? wKeys.length !== 6 : wKeys.length !== 5) ||
+      wKeys.indexOf("city") < 0 || wKeys.indexOf("consent") < 0 ||
       wKeys.indexOf("refreshMode") < 0 || wKeys.indexOf("effectScope") < 0 || wKeys.indexOf("chatContextConsent") < 0) {
     return pc4DocBad("environment.weather");
   }
   if (!pc4CheckValue(PC4_T_WEATHER_CITY, w.city)) return pc4DocBad("environment.weather.city");
   if (typeof w.consent !== "boolean" || typeof w.chatContextConsent !== "boolean") return pc4DocBad("environment.weather");
+  if (hasWxEnabled && typeof w.enabled !== "boolean") return pc4DocBad("environment.weather.enabled");
   if (w.refreshMode !== "manual" && w.refreshMode !== "auto") return pc4DocBad("environment.weather.refreshMode");
   if (w.effectScope !== "off" && w.effectScope !== "local" && w.effectScope !== "window") return pc4DocBad("environment.weather.effectScope");
   /* 跨字段：fixed 模式必须给出身份；DND 起止相同无效（schema 语义由主进程补）。 */
@@ -3870,6 +3875,7 @@ const PC4_PATCH_PATHS = {
   "environment.weather.refreshMode": pc4TEnum(["manual", "auto"]),
   "environment.weather.effectScope": pc4TEnum(["off", "local", "window"]),
   "environment.weather.chatContextConsent": PC4_T_BOOL,
+  "environment.weather.enabled": PC4_T_BOOL,   // v764 天气总开关
   "interaction.hoverFeedback": PC4_T_BOOL, "interaction.lookAround": PC4_T_BOOL,
   "interaction.lookRadius": pc4TInt(100, 500), "interaction.physicsPreset": pc4TEnum(["off", "steady", "bouncy", "playful"]),
   "interaction.slingshot": PC4_T_BOOL, "interaction.collide": PC4_T_BOOL,
@@ -4147,6 +4153,13 @@ function pc4CreateStore(opts) {
     if (!Object.prototype.hasOwnProperty.call(doc, "schemaVersion")) { backupCorrupt(text); fail("corrupt", "no schemaVersion"); }
     if (doc.schemaVersion !== PC4_SCHEMA_VERSION) { backupCorrupt(text); fail("unsupported_schema", String(doc.schemaVersion)); }
     if (!pc4ValidateDoc(doc).ok) { backupCorrupt(text); fail("corrupt", "strict validation"); }
+    /* v764 天气总开关：存量 5 键文档读取即按默认补 enabled=false（默认关，12-11 用户明令；
+     * 纯内存归一、不回写盘）——下游（pc4-get 视图/CAS/面板回填）恒见 6 键形态；
+     * 5 键宽容只存在于本层校验一处。 */
+    if (pc4IsPlainObject(doc.environment) && pc4IsPlainObject(doc.environment.weather) &&
+        !Object.prototype.hasOwnProperty.call(doc.environment.weather, "enabled")) {
+      doc.environment.weather.enabled = false;
+    }
     return { revision: doc.revision, doc: doc };
   }
 

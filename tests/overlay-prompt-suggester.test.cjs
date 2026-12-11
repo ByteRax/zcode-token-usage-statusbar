@@ -18,6 +18,10 @@ function matches(el, sel) {
   for (const p of parts) {
     if (p === '.zu-ghost-overlay' && String(el.className || '').split(/\s+/).includes('zu-ghost-overlay')) return true;
     if (p === 'style.zu-suggest-style' && el.tagName === 'STYLE' && String(el.className || '').split(/\s+/).includes('zu-suggest-style')) return true;
+    if (p.startsWith('.')) {
+      const cls = String(el.className || '').split(/\s+/);
+      return p.slice(1).split('.').every((c) => c && cls.includes(c));
+    }
     if (p === '[data-zu-ghost-active]' && el.hasAttribute('data-zu-ghost-active')) return true;
     const attr = /^\[([a-z-]+)(?:="([^"]*)")?\]$/.exec(p);
     if (attr) {
@@ -876,4 +880,26 @@ test('wires suggest controls and lifecycle across overlay and inject-main', () =
   assert.ok(styleDecl.length > 200, 'ZU_SUGGEST_STYLE declaration located');
   assert.match(styleDecl, /line-height:inherit;/);
   assert.doesNotMatch(styleDecl, /line-height:\s*\d+px/);
+});
+
+test('宿主阻塞门：关而不卸的 role=dialog 残留不挡建议；可见对话框与开着的插件面板才挡', () => {
+  const h = createHarness();
+  h.ctx.zuSuggestBoot();
+  const dlg = h.doc.createElement('div');
+  dlg.setAttribute('role', 'dialog');
+  dlg.getClientRects = () => [{}];
+  h.doc.body.appendChild(dlg);
+  assert.equal(h.ctx.zuSuggestBlockingOpen(h.paneA.inst), true, '可见对话框占用输入框');
+
+  dlg.getClientRects = () => [];
+  assert.equal(h.ctx.zuSuggestBlockingOpen(h.paneA.inst), false, 'display:none 残留挂载（自家 zu-sub-pop 同款）不算占用');
+
+  const openPanel = h.doc.createElement('div');
+  openPanel.className = 'zusage-panel open';
+  h.doc.body.appendChild(openPanel);
+  assert.equal(h.ctx.zuSuggestBlockingOpen(h.paneA.inst), true, '.zusage-panel.open 语义不变');
+
+  openPanel.remove();
+  dlg.remove();
+  assert.equal(h.ctx.zuSuggestBlockingOpen(h.paneA.inst), false, '都收掉后不再挡');
 });

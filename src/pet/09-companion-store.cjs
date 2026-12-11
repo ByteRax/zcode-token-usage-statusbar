@@ -93,6 +93,13 @@ function pc4CreateStore(opts) {
     if (!Object.prototype.hasOwnProperty.call(doc, "schemaVersion")) { backupCorrupt(text); fail("corrupt", "no schemaVersion"); }
     if (doc.schemaVersion !== PC4_SCHEMA_VERSION) { backupCorrupt(text); fail("unsupported_schema", String(doc.schemaVersion)); }
     if (!pc4ValidateDoc(doc).ok) { backupCorrupt(text); fail("corrupt", "strict validation"); }
+    /* v764 天气总开关：存量 5 键文档读取即按默认补 enabled=false（默认关，12-11 用户明令；
+     * 纯内存归一、不回写盘）——下游（pc4-get 视图/CAS/面板回填）恒见 6 键形态；
+     * 5 键宽容只存在于本层校验一处。 */
+    if (pc4IsPlainObject(doc.environment) && pc4IsPlainObject(doc.environment.weather) &&
+        !Object.prototype.hasOwnProperty.call(doc.environment.weather, "enabled")) {
+      doc.environment.weather.enabled = false;
+    }
     return { revision: doc.revision, doc: doc };
   }
 

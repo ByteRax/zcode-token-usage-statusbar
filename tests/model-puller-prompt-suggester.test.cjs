@@ -78,7 +78,7 @@ test("openai chat-completions: a real suggestion comes back as kind=suggestion",
     assert.equal(r.suggestion, "跑一下测试验证");
     const body = JSON.parse(calls[0].opts.body);
     assert.match(body.messages[0].content, /SUGGESTION MODE/);
-    assert.equal(body.max_tokens, 320, "短输出但留足推理余量（不再固定 160）");
+    assert.equal(body.max_tokens, 512, "短输出但留足推理余量（320→512：思考型模型在长上下文里 320 会推理耗尽）");
   });
 });
 
@@ -226,11 +226,30 @@ test("SUG21-D04: parser-rejected non-empty output is invalid_response, never no_
 test("an over-long suggestion is rejected as invalid_response, not rendered", async () => {
   await withCfg(async (file) => {
     const { mp } = createPuller(file, [
-      { url: "https://relay.example.com/chat/completions", body: { choices: [{ finish_reason: "stop", message: { content: "继续".repeat(40) } }] } },
+      { url: "https://relay.example.com/chat/completions", body: { choices: [{ finish_reason: "stop", message: { content: "继续".repeat(46) } }] } },
     ]);
     const r = await mp.suggestNextPrompt("custom-relay", "gpt-4o", TURNS, {});
     assert.equal(r.ok, false);
-    assert.equal(r.kind, "invalid_response", "超过 60 字的输出按无效响应收口");
+    assert.equal(r.kind, "invalid_response", "超过 90 字的输出按无效响应收口");
+  });
+});
+
+test("the length gate boundary is 90: exactly 90 chars pass, 91+ are rejected", async () => {
+  await withCfg(async (file) => {
+    const at90 = createPuller(file, [
+      { url: "https://relay.example.com/chat/completions", body: { choices: [{ finish_reason: "stop", message: { content: "继续".repeat(45) } }] } },
+    ]);
+    const r = await at90.mp.suggestNextPrompt("custom-relay", "gpt-4o", TURNS, {});
+    assert.equal(r.ok, true);
+    assert.equal(r.kind, "suggestion");
+    assert.equal(r.suggestion.length, 90, "90 字整放行");
+
+    const at91 = createPuller(file, [
+      { url: "https://relay.example.com/chat/completions", body: { choices: [{ finish_reason: "stop", message: { content: "继续".repeat(45) + "好" } }] } },
+    ]);
+    const r2 = await at91.mp.suggestNextPrompt("custom-relay", "gpt-4o", TURNS, {});
+    assert.equal(r2.ok, false);
+    assert.equal(r2.kind, "invalid_response", "91 字起按无效响应收口");
   });
 });
 

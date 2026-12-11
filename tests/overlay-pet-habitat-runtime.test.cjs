@@ -339,6 +339,23 @@ test('v745 runtime: 关闭摆件开关→habitatCleanup 全清（监听/弹簧/�
   h.ctx.zuMascotDispose();
 });
 
+test('v764 runtime: 开关循环不叠孤儿——sync 关分支必须真摘 DOM（cleanup 先置空 rec.habWrap 的次序回归）', () => {
+  const { h, rec, wrap } = createOrnamentHarness({});   // dayNight=true 起场
+  const habWraps = () => rec.stage.children.filter((ch) => String(ch.className).includes('zu-mascot-hab-wrap')).length;
+  assert.equal(habWraps(), 1, 'precondition: exactly one wrap mounted');
+  // 关（他窗改配置同款：只翻 pc4View，走 RenderStage→zuMascotSyncHabitatEl 的关分支）
+  h.ctx.zuPetClient.pc4View = () => ({ environment: { dayNight: false }, interaction: { physicsPreset: 'bouncy' } });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(rec.habWrap, null, 'refs released');
+  assert.equal(habWraps(), 0, 'DOM wrap actually removed (old code: cleanup nulled rec.habWrap before .remove(), TypeError swallowed)');
+  assert.equal(wrap.parentNode, null, 'old wrap detached from stage');
+  // 再开：恰好一枚，不叠加孤儿（真机实证：旧代码每轮开关 +1）
+  h.ctx.zuPetClient.pc4View = () => ({ environment: { dayNight: true }, interaction: { physicsPreset: 'bouncy' } });
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(habWraps(), 1, 'exactly one wrap after re-enable (no orphan)');
+  h.ctx.zuMascotDispose();
+});
+
 test('v745 runtime: 舞台重铺→旧摆件实例销毁+新实例按开关重建', () => {
   const { h, rec, wrap } = createOrnamentHarness({});
   assert.ok(rec.habWrap, 'precondition: mounted');
