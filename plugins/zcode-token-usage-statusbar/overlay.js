@@ -40671,12 +40671,19 @@ var zuPetCompanion = (function () {
     }
   }
 
-  /* 宿主阻塞门：全局模态（对话框 / 插件面板）一律挡；pane 内的斜杠菜单、模型面板、接管卡
-   * 只挡本 pane——别的分栏的浮层不该被本 pane 的菜单挡掉。 */
+  /* 宿主阻塞门：可见的全局模态（对话框 / 插件面板）一律挡；pane 内的斜杠菜单、模型面板、接管卡
+   * 只挡本 pane——别的分栏的浮层不该被本 pane 的菜单挡掉。
+   * role="dialog" 必须可见才算占用：自家 zu-sub-pop 子弹层关而不卸（display:none 仍挂
+   * role="dialog"），裸存在性检查会把它误当宿主模态，建议被永久否决（12-11 真机实锤）。 */
   function zuSuggestBlockingOpen(pane) {
     if (typeof document === "undefined") return false;
     try {
-      if (document.querySelector('[role="dialog"],.zusage-panel.open')) return true;
+      if (document.querySelector('.zusage-panel.open')) return true;
+      var dialogs = document.querySelectorAll('[role="dialog"]');
+      for (var di = 0; di < dialogs.length; di++) {
+        var dg = dialogs[di];
+        if (dg.getClientRects && dg.getClientRects().length > 0) return true;
+      }
       var root = pane && pane.inst ? zuSuggestComposerOf(pane.inst) : null;
       if (!root || typeof root.closest !== "function") return false;
       var paneRoot = root.closest("[data-session-pane-root]") || root.closest("[data-session-id]");
@@ -61642,7 +61649,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v761";   // v760 old → v761 new（HUD 镜头气泡可停留可点击收口：指针进出守卫与合成边界事件免疫、外点/遮挡/自清豁免登记、趋势跨空档直连、桶点色兜底与错位点不画；上一跳 v760=伙伴中心布局）
+    var VERSION = "v762";   // v761 old → v762 new（建议引擎宿主阻塞门加可见性判断：关而不卸的 role="dialog" 残留挂载不再被误判「宿主交互占用输入框」，幽灵字恢复渲染；上一跳 v761=HUD 镜头气泡可停留可点击）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
