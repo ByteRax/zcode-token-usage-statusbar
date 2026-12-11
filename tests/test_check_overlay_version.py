@@ -241,6 +241,16 @@ class RepoCase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("主线合并点", out)
 
+    def test_head_being_the_pr_merge_commit_itself_is_not_an_anchor(self):
+        # 本地 main 刚合入一个自己升了号的 PR、fork/main 还没刷新（gh pr merge 后的常态）：
+        # HEAD 自己就是那处 PR 合并提交，不能拿它当「其后的改动都是本分支的」的主线合并点
+        _git(self.repo, "checkout", "--quiet", "-B", "mainline", self.base)
+        self.write({SHARD: "    function a() { return 30; }\n", HOME: _bumped("v12")})
+        self.commit("Merge pull request #51 from owner/feat-y")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v10 → v12")
+
     def test_version_lower_than_base_is_a_violation(self):
         self.write({SHARD: "    function a() { return 2; }\n", HOME: HOME_BASE.replace('"v10"', '"v9.1"')})
         self.commit()
