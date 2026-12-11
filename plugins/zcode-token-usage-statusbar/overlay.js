@@ -38892,7 +38892,9 @@ var zuPetCompanion = (function () {
       typeof zuMascotEnvFxWx.expiresAt === "number" && n < zuMascotEnvFxWx.expiresAt &&
       zuMascotEnvFxWx.stale !== true);
     var valid = !!(fresh && zuMascotEnvFxWxCacheGen === zuMascotEnvFxWxGen && zuMascotEnvFxWxPlaceKey === placeKey);
-    return { view: feedable && valid ? zuMascotEnvFxWx : null, scope: scope };
+    /* v768：wxOn=天气效果总开关态——昼夜天象（太阳/月亮）也是天气的一种，
+     * 总开关关掉时连天象一并停，由 EnvSceneSync 把 dayNight 维度一并压掉。 */
+    return { view: feedable && valid ? zuMascotEnvFxWx : null, scope: scope, wxOn: !!(envWx && envWx.enabled === true) };
   }
 
   /* 统一场景 reconcile：总拍/Notify 在布局·物理·叠塔完成后调用一次（F06：消费已完成的
@@ -39033,7 +39035,7 @@ var zuPetCompanion = (function () {
       zuMascotEnvFx.update({
         view: feed.view,
         scope: scope,
-        dayNight: zuMascotHabitatEnabled() && actors.length > 0,
+        dayNight: zuMascotHabitatEnabled() && actors.length > 0 && feed.wxOn === true,   // v768：昼夜天象同属天气——总开关关则太阳/月亮一并停
         busy: busy,
         reduceMotion: zuMascotSystemReducedMotion(),   // v744/PR864 合流：环境层收真实系统偏好（宠物策略恒 false——zuMascotReducedMotion 收口注释），统一场景层不再消费 reduced 参数
         hidden: actors.length === 0 || zuMascotEnvFxInert
@@ -62849,7 +62851,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v774";   // v773 old → v774 new（HUD 读取中骨架：骨架态摘净旧点层、X 标签与数值标签，一排灰白竖条占位；补记：本改动原先在本地编号 v766、当时没推送，合入时按顺序顺延；上一跳 v773=HUD 趋势图与气泡一批）
+    var VERSION = "v775";   // v774 old → v775 new（昼夜天象归入天气效果总开关：开关关则太阳与月亮一并停；补记：本改动原先在本地编号 v768、当时没推送，合入时按顺序顺延；上一跳 v774=HUD 读取中骨架）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

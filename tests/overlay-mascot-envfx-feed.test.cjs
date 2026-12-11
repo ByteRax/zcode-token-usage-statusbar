@@ -659,6 +659,33 @@ test('QA-P2 修复: composer scope local→off 复位铺满——昼夜摆件不
   h.ctx.zuMascotDispose();
 });
 
+test('PC4 v768: 昼夜天象同属天气——天气总开关关则太阳/月亮一并停；两个开关都开才画', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  let weather = { enabled: false, effectScope: 'off', consent: true, city: '北京' };
+  let dayNightCfg = true;   // 「昼夜像素摆件」开关
+  h.ctx.zuPetClient = {
+    pc4View() { return { environment: { dayNight: dayNightCfg, weather } }; },
+    pc4WeatherGet() {},
+  };
+  const env = captureEnvFx(h);
+  bootStage(h);
+
+  h.ctx.zuMascotTick();
+  assert.equal(env.updates[env.updates.length - 1].dayNight, false,
+    '天气效果总开关关 → 太阳/月亮一并停（天象也是天气的一种）');
+
+  weather = { enabled: true, effectScope: 'off', consent: true, city: '北京' };
+  h.ctx.zuMascotTick();
+  assert.equal(env.updates[env.updates.length - 1].dayNight, true,
+    '天气总开关开 + 昼夜像素摆件开 → 天象照画');
+
+  dayNightCfg = false;
+  h.ctx.zuMascotTick();
+  assert.equal(env.updates[env.updates.length - 1].dayNight, false,
+    '昼夜像素摆件关 → 不画（该开关语义不变）');
+  h.ctx.zuMascotDispose();
+});
+
 /* ---------- D+3B 天气请求代际（reqSeq + 授权/scope/代际/revision 复核） ---------- */
 
 // 可寻址请求客户端替身：flushAt(i) 真正完成第 i 个「发起」的请求（严格下标、可乱序、
