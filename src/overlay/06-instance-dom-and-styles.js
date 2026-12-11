@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v773";   // v772 old → v773 new（HUD 趋势图与气泡一批：自适应数值标签、未固定与固定同宽 560、选中环白色、模型行图标与文字居中、无速度数值的轮不画点；气泡改落所述点上方并可停留、挨着折线才显示、移出即收；三种气泡同规则（头部全格式时间、汇总气泡带模型行与桶内细分迷你图）；切档请求当拍发出；性能查询走专属常驻内核进程、内核改模块方式启动、部署时刷新字节码缓存；上一跳 v772=每日巡检浮层修复批）
+    var VERSION = "v774";   // v773 old → v774 new（HUD 读取中骨架：骨架态摘净旧点层、X 标签与数值标签，一排灰白竖条占位；补记：本改动原先在本地编号 v766、当时没推送，合入时按顺序顺延；上一跳 v773=HUD 趋势图与气泡一批）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
