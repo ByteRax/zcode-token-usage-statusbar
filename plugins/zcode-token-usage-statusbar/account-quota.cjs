@@ -306,15 +306,32 @@ async function verifyManualKey(channel, manualKey) {
   const accountKey = core.planKeyOf(channel);
   if (!accountKey || !core.isApiKey(manualKey)) throw new Error("无法确认账号身份，或 apiKey 格式不正确");
   const id = manualKey.slice(0, 32);
+  let ownershipSkipped = false;
   if (!core.ownsConfigKey(accountKey, manualKey)) {
-    if (!channel.familyMaterial) throw new Error("无法确认 apiKey 的归属，请先重新登录该账号");
-    const customer = await fetchCustomerInfo(channel);
-    const { list } = await listKeys(channel, pickOrgProject(customer));
-    if (!list.some((k) => k && k.apiKey === id)) throw new Error("无法确认此 apiKey 属于该账号的 Coding Plan 项目");
+    /* Bugfix（号2 实测 2026-12-10）：手动 apiKey 的存在意义就是登录凭据失效后的兜底，
+     * 而归属校验恰恰依赖那份已失效的家族（登录）token——用户粘贴有效 key 保存时死锁在
+     * 「获取账号资料失败」。登录侧不可用（家族 token 缺失 / 本地已判过期 / 服务端拒绝）
+     * 时跳过归属校验，直接用粘贴的 key 查额度验证：查得动即保存，成功提示如实标注
+     * 「归属未校验」。key 有效性与额度可用性仍被 fetchMonitorQuota 完整验证；
+     * 登录侧可用时归属校验保持严格（外部 key 一律拒绝）。 */
+    if (channel.familyMaterial) {
+      try {
+        const customer = await fetchCustomerInfo(channel);
+        const { list } = await listKeys(channel, pickOrgProject(customer));
+        if (!list.some((k) => k && k.apiKey === id)) throw new Error("无法确认此 apiKey 属于该账号的 Coding Plan 项目");
+      } catch (e) {
+        if (e.code !== "login_expired" && e.code !== "customer_failed") throw e;
+        ownershipSkipped = true;
+      }
+    } else {
+      ownershipSkipped = true;
+    }
   }
   const overview = await fetchMonitorQuota(channel.host, manualKey);
   if (overview.isEmpty) throw new Error("该 apiKey 没有可用的套餐额度");
-  return decorate(overview, channel, { via: "manual" });
+  const result = decorate(overview, channel, { via: "manual" });
+  result.ownershipSkipped = ownershipSkipped;
+  return result;
 }
 
 /** 把失败原因翻译成可操作的话 */

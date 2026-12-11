@@ -1125,12 +1125,26 @@
     return row.querySelector("span.grid") || row.querySelector("[data-chat-loading-icon]");
   }
 
+  /* v757（specs/perf-lag-reduction.md 规则 35）：loading 行上三个「面」的文字写入点共用。textContent 赋值按 DOM 语义
+   * 是「删掉旧文字节点、插一个新节点」，而 loading 行在宿主主区域容器里——子树里每插一个节点（纯文字也算）
+   * Blink 就把整棵主区域判为需重算样式（真机 trace：可见期 40 秒，打字机逐拍换字 + 附加时长每秒换字共 260 次
+   * 排期，每次重算 300～1400 个元素）。改走 01 分片 zuTextSet：单个文字子节点时原地改 nodeValue，不换节点。
+   * 顺带不再拆掉宿主自己建的那个文字节点——此前第一次接管就把它换掉，宿主之后再经这个节点改写文案，改动落在
+   * 已脱离的节点上：既看不见，也触发不了下面「宿主中途改写同节点」的重新快照，还原时写回的快照停在第一眼。
+   * 切片沙箱无 01 分片时退回 textContent。 */
+  function zuRotTextSet(el, s) {
+    if (typeof zuTextSet === "function") return zuTextSet(el, s);
+    if (!el || el.textContent === s) return false;
+    el.textContent = s;
+    return true;
+  }
+
   function restoreChatLoadingRow(row) {
     if (!row) return;
     try {
       var label = chatLoadingLabelOf(row);
       if (label && label.hasAttribute("data-zu-host-label")) {
-        label.textContent = label.getAttribute("data-zu-host-label") || "";
+        zuRotTextSet(label, label.getAttribute("data-zu-host-label") || "");
         label.removeAttribute("data-zu-host-label");
         label.classList.remove("zu-rotator-active-label");
       }
@@ -1178,7 +1192,7 @@
         span.className = "zu-rotator-elapsed";
         label.insertAdjacentElement("afterend", span);
       }
-      if (span.textContent !== text) span.textContent = text;
+      if (span.textContent !== text) zuRotTextSet(span, text);   // v757：原地改文字节点（见 zuRotTextSet）
     } else if (span) {
       span.remove();
     }
@@ -1248,7 +1262,7 @@
         if (!row.__zuRotSpeed || nowMs - row.__zuRotSpeed.at >= 1000) {
           if (!inner) { inner = document.createElement("span"); spd.appendChild(inner); }
           inner.className = cls;
-          inner.textContent = text;
+          zuRotTextSet(inner, text);   // v757：原地改文字节点（见 zuRotTextSet）
           row.__zuRotSpeed = { at: nowMs };
         }
       }
@@ -1286,10 +1300,10 @@
             label.setAttribute("data-zu-last-text", curText);
           }
           if (rotatorCfg.labelSource === "phrases" && displayStr) {
-            if (label.textContent !== displayStr) { label.textContent = displayStr; label.setAttribute("data-zu-last-text", displayStr); }
+            if (label.textContent !== displayStr) { zuRotTextSet(label, displayStr); label.setAttribute("data-zu-last-text", displayStr); }
           } else if (rotatorCfg.labelSource === "host" && label.hasAttribute("data-zu-host-label")) {
             var hostText = label.getAttribute("data-zu-host-label") || "";
-            if (hostText && label.textContent !== hostText) { label.textContent = hostText; label.setAttribute("data-zu-last-text", hostText); }
+            if (hostText && label.textContent !== hostText) { zuRotTextSet(label, hostText); label.setAttribute("data-zu-last-text", hostText); }
           }
           label.classList.add("zu-rotator-active-label");
         }

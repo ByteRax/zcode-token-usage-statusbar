@@ -40,23 +40,52 @@ for (const fam of ["bigmodel", "zai"]) {
       }
       let raw = null;
       try { raw = j.readFile(j.credsPath); } catch (e) { return null; }
-      const hit = hostCredDecrypt(raw, fam, conf.credKey, j.env);   // 旧平铺键缺席回退新式登录态键（issue #391）
+      /* 旧平铺键缺席回退新式登录态键（issue #391）；判死后按实例偏好 altFirst
+       * （2026-12-10 宿主 4.x 现场见 fetchOne failover 注释；偏好存 j.altPreferredFams，
+       * ADAPTERS 是模块级单例、闭包变量会跨 createQuotaClient 实例泄漏，不能放这里）。 */
+      const altFirst = !!(j.altPreferredFams && j.altPreferredFams.has(fam));
+      const hit = hostCredDecrypt(raw, fam, conf.credKey, j.env, undefined, altFirst);
       if (!hit) return null;
       if (!hit.token) return { decryptFailed: true, fingerprint: "host:" + sha16(hit.enc) };
-      return { token: hit.token, fingerprint: "host:" + sha16(hit.enc), source: "host" };
+      return { token: hit.token, fingerprint: "host:" + sha16(hit.enc), source: "host", key: hit.key };
     },
     async fetchOne(j, ctx, cred, ctl) {
       const url = (conf.envUrl && j.env[conf.envUrl]) || conf.origin + QUOTA_PATH;
-      /* 订阅元数据与额度并行（仅 bigmodel）；失败静默降级不拖累额度 */
-      const subFetch = (conf.subPath && ctx.family === "bigmodel")
-        ? j.http.maybeGetJson(conf.origin + conf.subPath, { authorization: cred.token }, ctl) : Promise.resolve(null);
-      subFetch.catch(() => { });
-      const body = await j.http.getJson(url, { authorization: (conf.bearer ? "Bearer " : "") + cred.token }, ctl);
-      const value = normalizeQuotaBody(body);
-      if (value && value.noPlan) return { noPlan: true };
-      const plan = await subFetch;
-      const sub = plan ? normalizeSubscriptionPlan(plan, j.now()) : null;
-      return sub ? Object.assign({}, value, { plan: sub }) : value;
+      const queryWith = async (tok) => {
+        /* 订阅元数据与额度并行（仅 bigmodel）；失败静默降级不拖累额度 */
+        const subFetch = (conf.subPath && ctx.family === "bigmodel")
+          ? j.http.maybeGetJson(conf.origin + conf.subPath, { authorization: tok }, ctl) : Promise.resolve(null);
+        subFetch.catch(() => { });
+        const body = await j.http.getJson(url, { authorization: (conf.bearer ? "Bearer " : "") + tok }, ctl);
+        const value = normalizeQuotaBody(body);
+        if (value && value.noPlan) return { noPlan: true };
+        const plan = await subFetch;
+        const sub = plan ? normalizeSubscriptionPlan(plan, j.now()) : null;
+        return sub ? Object.assign({}, value, { plan: sub }) : value;
+      };
+      try {
+        return await queryWith(cred.token);
+      } catch (e) {
+        /* 旧键 token 被服务端判登录态失效（HTTP 200 + code 401「登录状态已过期」实测现场）：
+         * 宿主 4.x 把刷新后的登录态写 oauth:linked_bigmodel、旧键停更，重启也不恢复——键的死活
+         * 只有服务端能判，这里按 auth_failed 改用新式键重试一次（仅宿主凭据主键、非团队链），
+         * 命中即把家族记入实例偏好（j.altPreferredFams；指纹随之变化，调度器自动解冻退避），
+         * 后续 resolveCred 直接读新式键——宿主刷新写新式键，跟随始终是活 token。
+         * 新式键也失败则原错误照抛。 */
+        if (e && e.code === "auth_failed" && cred.source === "host" && cred.key === conf.credKey &&
+            !ctx.team && !(j.altPreferredFams && j.altPreferredFams.has(fam))) {
+          let raw = null;
+          try { raw = j.readFile(j.credsPath); } catch (err) { raw = null; }
+          const hit = raw ? hostCredDecrypt(raw, fam, conf.credKey, j.env, undefined, true) : null;
+          if (hit && hit.token && hit.key !== cred.key) {
+            const value = await queryWith(hit.token);
+            if (!j.altPreferredFams) j.altPreferredFams = new Set();
+            j.altPreferredFams.add(fam);
+            return value;
+          }
+        }
+        throw e;
+      }
     },
   });
 }

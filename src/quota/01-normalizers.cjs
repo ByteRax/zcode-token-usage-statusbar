@@ -39,11 +39,22 @@ function usageDetailsOf(limit) {
   }
   return out;
 }
+/* 业务信封的登录态失效（2026-12-10 现场实测：HTTP 200 + {"code":401,"msg":"登录状态已过期"}，
+ * 旧分类 network_error 让 tooltip 显示「网络错误」误导排障方向，且短退避反复打）。判定取
+ * 业务 code（信封 code 字段沿用 HTTP 语义）+ 常见 msg 关键词双通道，宽严与 isNoPlanMessage
+ * 同风格（命中才改判，其余业务错误维持 network_error 退避）。 */
+function isAuthExpiredEnvelope(body, msg) {
+  if (body && body.code === 401) return true;
+  const m = String(msg || "").toLowerCase();
+  return ["登录状态已过期", "登录已过期", "请先登录", "未登录", "登录失效", "token已过期", "token 已过期",
+    "not logged in", "login expired", "login state expired", "unauthorized"].some((kw) => m.indexOf(kw) >= 0);
+}
 function normalizeQuotaBody(body) {
   if (!body || typeof body !== "object") throw qErr("parse_error", "non-object body");
   if (body.success === false) {
     const msg = String(body.msg || "");
     if (isNoPlanMessage(msg)) return { noPlan: true };
+    if (isAuthExpiredEnvelope(body, msg)) throw qErr("auth_failed", "business " + num(body.code) + ": " + msg.slice(0, 80));
     throw qErr("network_error", "business error: " + msg.slice(0, 80));
   }
   const data = body.data;

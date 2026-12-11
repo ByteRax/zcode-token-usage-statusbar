@@ -330,7 +330,12 @@
       var text = String(live || full || "");
       if (cell.dataset && cell.dataset.zuFull !== text) cell.dataset.zuFull = text;
       var aria = zuSpeedAria(String(full || ""));
-      if (cell.setAttribute && cell.__zuSpAria !== aria) { cell.setAttribute("aria-label", aria); cell.__zuSpAria = aria; }
+      /* v757：条件同时对真实属性——条面内容变化不再换节点（08 render 走树同步），格上的 __zuSpAria 可能还是
+       * 上一拍的值而 aria-label 已被同步成渲染时的值；只比缓存会在「展示态 A→B→A」时漏写，属性停在 B。 */
+      if (cell.setAttribute && (cell.__zuSpAria !== aria || (cell.getAttribute && cell.getAttribute("aria-label") !== aria))) {
+        cell.setAttribute("aria-label", aria);
+        cell.__zuSpAria = aria;
+      }
     }
     function ttH(t) { return '<div class="rt-h">' + ttEsc(t) + "</div>"; }
     var RT_ATOM_RE = /(?:[¥$]\d[\d,.]*|\b\d[\d,.]*(?:\s*(?:tok\/s|t\/s|tokens?|requests?|calls?|s|ms|次|轮|万|亿|%))(?=$|[\s，；。·（）()]))/g;

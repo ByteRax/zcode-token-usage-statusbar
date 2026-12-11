@@ -189,12 +189,14 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     const after = await b.evaluate(`(() => {
       const item = [...document.querySelector('.zusage-root .zu-main').querySelectorAll('.it')]
         .find(el => el.textContent.includes('23万'));
-      return { replaced: !!item && item !== window.__escapeOldItem && !window.__escapeOldItem.isConnected,
+      return { kept: !!item && item === window.__escapeOldItem && window.__escapeOldItem.isConnected,
         focused: document.activeElement === item, described: item && item.getAttribute('aria-describedby'),
         visible: getComputedStyle(window.__escapeTip).display !== 'none', tip: window.__escapeTip.textContent };
     })()`);
-    assert.ok(after.replaced && after.focused, JSON.stringify(after));
-    assert.ok(!after.visible && !after.described, `Escape must survive a rebuild: ${JSON.stringify(after)}`);
+    /* v757：内容变化走树同步，聚焦的格不再被换掉（同节点留在原位）；Escape 的关闭状态必须跟着留下来——
+     * 节点确实被摘除时由 render 搬焦点，那条路见 overlay-pill-theme.test.cjs「focused item removed…」。 */
+    assert.ok(after.kept && after.focused, JSON.stringify(after));
+    assert.ok(!after.visible && !after.described, `Escape must survive a data change: ${JSON.stringify(after)}`);
     // Returning via real keyboard navigation is a new request to open the tooltip.
     await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
     await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });

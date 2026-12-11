@@ -213,7 +213,7 @@
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
-  /* v757：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
+  /* v758：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
    * （globalThis 上的 wire，此刻还是上一代的对象）先解除对旧 store 的订阅——本代 05 分片随后才换上新对象。 */
   try { document.querySelectorAll(".zu-hud-lens").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   try { if (globalThis.ZUsagePerfProjectionWire) globalThis.ZUsagePerfProjectionWire.detachAll(); } catch (e) { }
@@ -224,6 +224,8 @@
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v757：窄宽探针的常驻容器旧代自清（随实例 dispose 摘除，这里是兜底；另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-probe-host").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {

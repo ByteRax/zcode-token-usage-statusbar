@@ -213,7 +213,7 @@
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
-  /* v757：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
+  /* v758：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
    * （globalThis 上的 wire，此刻还是上一代的对象）先解除对旧 store 的订阅——本代 05 分片随后才换上新对象。 */
   try { document.querySelectorAll(".zu-hud-lens").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   try { if (globalThis.ZUsagePerfProjectionWire) globalThis.ZUsagePerfProjectionWire.detachAll(); } catch (e) { }
@@ -224,6 +224,8 @@
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v757：窄宽探针的常驻容器旧代自清（随实例 dispose 摘除，这里是兜底；另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-probe-host").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {
@@ -3266,15 +3268,25 @@ function zuPctOf(a, b) {
    * zuHtmlSet(el, s)：同串不重写。对比基准是「上次写入后的序列化结果」，不是拿源串直接比 innerHTML：
    *   带图标的源串是自闭合 <path/>，浏览器序列化成 <path></path>，直接比永远不等，等于每拍都拆重建
    *   （资源中心顶栏图标的真机实证）。外部改写过内容时序列化对不上缓存，照常重写。
-   * zuHtmlSync(el, s)：在 zuHtmlSet 之上优先原地同步——新串先在脱离文档的副本里解析，再逐节点
-   *   改文字 / 属性，节点一个不换；节点数、类型或标签对不上返回前已做的局部改动由调用方的整写覆盖
-   *   （本函数自己回退）。动机：宿主主区域带 Tailwind group-has 规则，子树里只要插入节点（纯文本节点
-   *   也算）Blink 就把整棵主区域判为需重算样式（真机 trace：每次 361～1458 个元素、5～50ms，落在
-   *   下一帧或任何强制同步处）；只改文字节点内容不触发。
-   * 约束：不做布局读取；解析副本不进文档。缓存属性名 __zuHtmlSync——__zuHtml 已被速度悬停 Portal 与额度
-   *   响应式探针用作「字符串」缓存，不能共用。
-   * VM 切片沙箱可能没有 document 或不支持 childNodes——
-   *   对比与同步段的任何异常都退回整写，结果与直接 innerHTML 赋值一致（整写自身抛错照旧外抛）。 */
+   * zuHtmlSync(el, s)：在 zuHtmlSet 之上做树同步——新串先在脱离文档的同名元素里解析成临时树，再把已挂载
+   *   的那棵树改成同样的形状：对得上的节点原地改文字 / 属性并递归，旧有而对不上的摘除，新增的从临时树
+   *   搬入。一次内容变化里只有真正新增 / 消失的节点才发生插入 / 移除（v757 起支持子节点增删；v728 首版只会
+   *   同形修改，结构一变就整写）。动机：宿主主区域带 Tailwind group-has 规则，子树里只要插入节点（纯文本
+   *   节点也算）Blink 就把整棵主区域判为需重算样式（真机 trace：每次 361～1458 个元素、5～50ms，落在
+   *   下一帧或任何强制同步处）；只改文字节点内容与属性不触发。
+   * 节点「对得上」＝文字节点与注释节点按位置配对（内容原地改）；元素须同标签且 data-zu-key / id 一致（任一方带键就必须相等，空串键也算带键）——
+   *   速度格永远不会被当成令牌格改写。其它类型的节点一律对不上（旧有的摘除，新串里的搬入）。注释若不配对，条面标记里只要出现一条，
+   *   每次同步都得把它前后整段摘掉重插——正是这套原语要消灭的插入。
+   *   对齐方式＝公共前缀 + 公共后缀，中间一段整体换（顺序变化不做最小编辑）。
+   * 含 <template> 的串不做树同步、直接整写（它的内容不在 childNodes 里，同步与整写不等价）。
+   * 同步后的树与「整写」的结果只有一处不同：配对上的节点还是原来那个。所以挂在这些节点上的 JS 属性（缓存、
+   *   监听、焦点）会留下来——调用方若用 JS 属性缓存 DOM 状态，缓存条件必须对得上真实 DOM，不能只信属性。
+   * zuDomMorph(el, markup, keep) 第三参可选：keep(属性名) 为真的属性即使源串里没有也不收回——给「由别处维护、
+   *   每轮从头重算」的标注用（条面折叠标注）；不传一律收回，与整写一致。
+   * 约束：不做布局读取；临时树不整体进文档（只搬入新增节点）。缓存属性名 __zuHtmlSync——__zuHtml 已被
+   *   速度悬停 Portal 与额度响应式探针用作「字符串」缓存，不能共用。
+   * VM 切片沙箱可能没有 document 或不支持 childNodes、SVG 等其它命名空间的解析上下文不同——对比与同步段的
+   *   任何异常都退回整写，结果与直接 innerHTML 赋值一致（整写自身抛错照旧外抛）。 */
   function zuHtmlSame(el, s) {
     var c = el.__zuHtmlSync;
     if (!c || c.src !== s) return false;
@@ -3292,30 +3304,73 @@ function zuPctOf(a, b) {
   function zuHtmlSync(el, s) {
     if (!el || zuHtmlSame(el, s)) return false;
     var ok = false;
-    try { ok = !!el.firstChild && zuDomMorph(el, s); } catch (e) { ok = false; }
+    try { ok = zuDomMorph(el, s); } catch (e) { ok = false; }
     if (!ok) el.innerHTML = s;
     zuHtmlRemember(el, s);
     return true;
   }
-  function zuDomMorph(el, html) {
-    if (typeof document === "undefined" || !document.createElement) return false;
+  function zuDomMorph(el, markup, keep) {   // 形参不叫 html（那个名字后面跟逗号时会被 check_ui_consistency 的 root-selector 正则当成 CSS 选择器）
+    if (typeof document === "undefined" || !document.createElement || !el.childNodes) return false;
+    var ns = el.namespaceURI;   // 缺省按 HTML 处理（夹具元素没有这个属性）；SVG 等其它命名空间里标签大小写与解析上下文都不同，不同步
+    if (ns && !/html/i.test(String(ns))) return false;
+    /* <template> 的内容不在 childNodes 里（在 .content 片段中）：树同步看不见也改不到，同步结果与整写不等价——含 template 的串一律整写。
+     * <style> / <textarea> 的文本就是它们的文字子节点，照常同步（思考态图标的内嵌 <style> 即此例）。 */
+    if (/<template[\s/>]/i.test(markup)) return false;
     var t = document.createElement(el.tagName || "div");
-    t.innerHTML = html;
-    return zuDomMorphNode(el, t);
+    t.innerHTML = markup;
+    /* 解析不出任何子节点却不是空串：这个环境不解析 HTML（桩元素），交回调用方整写 */
+    if (t.childNodes && !t.childNodes.length && /\S/.test(markup)) return false;
+    return zuDomMorphNode(el, t, typeof keep === "function" ? keep : null);
   }
-  function zuDomMorphNode(dst, src) {
-    var dc = dst.childNodes, sc = src.childNodes, i;
-    if (!dc || !sc || dc.length !== sc.length) return false;
-    for (i = 0; i < sc.length; i++) {
-      var d = dc[i], s = sc[i];
-      if (d.nodeType !== s.nodeType) return false;
-      if (s.nodeType === 3) { if (d.data !== s.data) d.data = s.data; continue; }   // Text.data 原地改
-      if (s.nodeType !== 1 || d.tagName !== s.tagName) return false;   // 注释等其它节点、标签不同：回退整写
-      var da = d.attributes, sa = s.attributes, j, k;
-      for (j = da.length - 1; j >= 0; j--) { var an = da[j].name; if (!s.hasAttribute(an)) d.removeAttribute(an); }
-      for (k = 0; k < sa.length; k++) { var sn = sa[k].name; if (d.getAttribute(sn) !== sa[k].value) d.setAttribute(sn, sa[k].value); }
-      if (!zuDomMorphNode(d, s)) return false;
+  function zuDomKey(n) {
+    var k = n.getAttribute ? n.getAttribute("data-zu-key") : null;
+    if (k != null) return "k:" + k;   // 带键就是带键：空串键与「没有键」不是一回事，不得互相配对
+    return n.id ? "#" + n.id : "";
+  }
+  function zuDomSame(a, b) {
+    if (a.nodeType !== b.nodeType) return false;
+    if (b.nodeType === 3 || b.nodeType === 8) return true;   // 文字与注释按位置配对，内容在递归里原地改
+    if (b.nodeType !== 1 || a.tagName !== b.tagName) return false;
+    return zuDomKey(a) === zuDomKey(b);
+  }
+  function zuDomAttrs(d, s, keep) {
+    var da = d.attributes, sa = s.attributes, j, k;
+    if (!da || !sa || !d.hasAttribute) return false;
+    for (j = da.length - 1; j >= 0; j--) { var an = da[j].name; if (s.hasAttribute(an) || (keep && keep(an))) continue; d.removeAttribute(an); }   // 倒序摘：live 属性表里摘除不影响更小的小标
+    for (k = 0; k < sa.length; k++) { var sn = sa[k].name; if (d.getAttribute(sn) !== sa[k].value) d.setAttribute(sn, sa[k].value); }
+    return true;
+  }
+  function zuDomMorphNode(dst, src, keep) {
+    if (!dst.childNodes || !src.childNodes) return false;
+    var dArr = Array.prototype.slice.call(dst.childNodes), sArr = Array.prototype.slice.call(src.childNodes), i;
+    var head = 0;
+    while (head < dArr.length && head < sArr.length && zuDomSame(dArr[head], sArr[head])) head++;
+    var tail = 0;
+    while (tail < dArr.length - head && tail < sArr.length - head && zuDomSame(dArr[dArr.length - 1 - tail], sArr[sArr.length - 1 - tail])) tail++;
+    for (i = dArr.length - tail - 1; i >= head; i--) dst.removeChild(dArr[i]);   // 对不上的旧节点摘除
+    if (head + tail < sArr.length) {
+      var anchor = tail ? dArr[dArr.length - tail] : null;   // 新节点插到后缀第一项之前
+      for (i = head; i < sArr.length - tail; i++) dst.insertBefore(sArr[i], anchor);
     }
+    for (i = 0; i < sArr.length; i++) {
+      var s = sArr[i], d;
+      if (i < head) d = dArr[i];
+      else if (tail && i >= sArr.length - tail) d = dArr[dArr.length - (sArr.length - i)];
+      else continue;   // 刚搬入的新节点本身就是目标形态
+      if (s.nodeType === 3 || s.nodeType === 8) { if (d.data !== s.data) d.data = s.data; continue; }   // Text / Comment 的 data 原地改
+      if (!zuDomAttrs(d, s, keep) || !zuDomMorphNode(d, s, keep)) return false;
+    }
+    return true;
+  }
+  /* v757：已挂载元素的单文字更新（同一元素反复换文字的写入点共用）：同串不写；只有一个文字子节点时改它的
+   * nodeValue——textContent 赋值按 DOM 语义是「删掉全部子节点再插一个新文字节点」，每次都触发主区域的
+   * :has() 子树失效（真机 trace：顶栏文字 25 秒 18 次；状态词轮播的打字机逐拍换文字）。没有子节点（首写）
+   * 或子节点不是单个文字节点时退回 textContent。返回是否写过。 */
+  function zuTextSet(el, s) {
+    if (!el || el.textContent === s) return false;
+    var f = el.firstChild;
+    if (f && f.nodeType === 3 && !f.nextSibling) f.nodeValue = s;
+    else el.textContent = s;
     return true;
   }
   function subTipDocOver(e) {
@@ -51590,8 +51645,8 @@ function zuRcSetSync(panelEl) {
     var rBtn = ZU_RC_TIP.querySelector("[data-zu-rc-diag-resume]");
     var changed = false;
     /* innerHTML 对比依赖 zuRcIcon 确定性序列化（属性顺序固定、无动态属性），减少无变化写入。
-     * 注意（v728 复核）：图标源串自闭合、序列化成对标签，带图标的串与 innerHTML 恒不等——恢复按钮在上箭头图标态下
-     * 每拍重写（只在面板打开且不跟实时时发生；面板是 body 级浮层，不在宿主主区域容器内）。 */
+     * 恢复按钮（rBtn）带图标，v757 起改走 zuHtmlSet（见下）；暂停按钮与提示行只有文字，源串即序列化结果。
+     * （面板是 body 级浮层，不在宿主主区域容器内，这里的写入不触发主区域样式失效。） */
     if (pBtn) {
       var pressed = st.held ? "true" : "false";
       var pHtml = zuRcEsc(st.pauseTxt);
@@ -51614,7 +51669,11 @@ function zuRcSetSync(panelEl) {
         changed = true;
       }
       if (rBtn.style) rBtn.style.display = wantHidden ? "none" : "";
-      if (rBtn.innerHTML !== rHtml) { rBtn.innerHTML = rHtml; changed = true; }
+      /* v757：改比「上次写入后的序列化结果」（01 分片 zuHtmlSet）——带图标的源串是自闭合 <path/>、序列化成
+       * <path></path>，拿源串直接比 innerHTML 恒不等：恢复按钮在上箭头图标态下每拍重写，还顺带把整张卡的
+       * 签名清空逼它重绘。切片沙箱无 01 分片时退回直接比较。 */
+      if (typeof zuHtmlSet === "function") { if (zuHtmlSet(rBtn, rHtml)) changed = true; }
+      else if (rBtn.innerHTML !== rHtml) { rBtn.innerHTML = rHtml; changed = true; }
     }
     if (changed) ZU_RC_TIP.__zuTipSig = "";
   }
@@ -56012,12 +56071,26 @@ function zuRcTopMenuKey(e) {
     return row.querySelector("span.grid") || row.querySelector("[data-chat-loading-icon]");
   }
 
+  /* v757（specs/perf-lag-reduction.md 规则 35）：loading 行上三个「面」的文字写入点共用。textContent 赋值按 DOM 语义
+   * 是「删掉旧文字节点、插一个新节点」，而 loading 行在宿主主区域容器里——子树里每插一个节点（纯文字也算）
+   * Blink 就把整棵主区域判为需重算样式（真机 trace：可见期 40 秒，打字机逐拍换字 + 附加时长每秒换字共 260 次
+   * 排期，每次重算 300～1400 个元素）。改走 01 分片 zuTextSet：单个文字子节点时原地改 nodeValue，不换节点。
+   * 顺带不再拆掉宿主自己建的那个文字节点——此前第一次接管就把它换掉，宿主之后再经这个节点改写文案，改动落在
+   * 已脱离的节点上：既看不见，也触发不了下面「宿主中途改写同节点」的重新快照，还原时写回的快照停在第一眼。
+   * 切片沙箱无 01 分片时退回 textContent。 */
+  function zuRotTextSet(el, s) {
+    if (typeof zuTextSet === "function") return zuTextSet(el, s);
+    if (!el || el.textContent === s) return false;
+    el.textContent = s;
+    return true;
+  }
+
   function restoreChatLoadingRow(row) {
     if (!row) return;
     try {
       var label = chatLoadingLabelOf(row);
       if (label && label.hasAttribute("data-zu-host-label")) {
-        label.textContent = label.getAttribute("data-zu-host-label") || "";
+        zuRotTextSet(label, label.getAttribute("data-zu-host-label") || "");
         label.removeAttribute("data-zu-host-label");
         label.classList.remove("zu-rotator-active-label");
       }
@@ -56065,7 +56138,7 @@ function zuRcTopMenuKey(e) {
         span.className = "zu-rotator-elapsed";
         label.insertAdjacentElement("afterend", span);
       }
-      if (span.textContent !== text) span.textContent = text;
+      if (span.textContent !== text) zuRotTextSet(span, text);   // v757：原地改文字节点（见 zuRotTextSet）
     } else if (span) {
       span.remove();
     }
@@ -56135,7 +56208,7 @@ function zuRcTopMenuKey(e) {
         if (!row.__zuRotSpeed || nowMs - row.__zuRotSpeed.at >= 1000) {
           if (!inner) { inner = document.createElement("span"); spd.appendChild(inner); }
           inner.className = cls;
-          inner.textContent = text;
+          zuRotTextSet(inner, text);   // v757：原地改文字节点（见 zuRotTextSet）
           row.__zuRotSpeed = { at: nowMs };
         }
       }
@@ -56173,10 +56246,10 @@ function zuRcTopMenuKey(e) {
             label.setAttribute("data-zu-last-text", curText);
           }
           if (rotatorCfg.labelSource === "phrases" && displayStr) {
-            if (label.textContent !== displayStr) { label.textContent = displayStr; label.setAttribute("data-zu-last-text", displayStr); }
+            if (label.textContent !== displayStr) { zuRotTextSet(label, displayStr); label.setAttribute("data-zu-last-text", displayStr); }
           } else if (rotatorCfg.labelSource === "host" && label.hasAttribute("data-zu-host-label")) {
             var hostText = label.getAttribute("data-zu-host-label") || "";
-            if (hostText && label.textContent !== hostText) { label.textContent = hostText; label.setAttribute("data-zu-last-text", hostText); }
+            if (hostText && label.textContent !== hostText) { zuRotTextSet(label, hostText); label.setAttribute("data-zu-last-text", hostText); }
           }
           label.classList.add("zu-rotator-active-label");
         }
@@ -61480,7 +61553,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v757";   // v756 old → v757 new（每日巡检 WDA-171/172/176/177；上一跳 v756=PR863 重落线集成第二轮）
+    var VERSION = "v758";   // v757 old → v758 new（每日巡检 WDA-171/172/176/177；上一跳 v757=PR883 已挂载内容不换节点）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -63899,6 +63972,16 @@ function zuRcTopMenuKey(e) {
     morePanel.id = "zu-more-panel-" + slot;
     morePanel.setAttribute("role", "menu");
     document.body.appendChild(morePanel);
+    /* v757：窄宽探针的常驻容器（消费在 12 分片 trackOverflowPass）。探针是条面的克隆，要进文档才量得出宽。原实现挂在
+     * bar.parentElement（宿主主区域容器内）：每插一次整棵主区域重算样式；直接挂 body 也不行——移除后 body 的全部
+     * 子树在下一帧重算（真机 A/B：原挂法每次约 48ms；直挂 body 读取只要 7ms、但移除后的刷新 28～39ms；挂进常驻容器
+     * 全程 5～10ms；三种挂法量出的宽度逐格相等）。所以挂进这个随实例创建一次的空容器：测量只在它内部增删节点，
+     * 不触发任何祖先的样式失效。零尺寸、不可见、不接收事件；随实例 dispose 摘除。 */
+    var probeHost = document.createElement("div");
+    probeHost.className = "zu-probe-host";
+    probeHost.setAttribute("aria-hidden", "true");
+    probeHost.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none";
+    document.body.appendChild(probeHost);
     var ariaLiveState = document.createElement("span");
     ariaLiveState.className = "zu-sr-only";
     ariaLiveState.setAttribute("role", "status");
@@ -65649,7 +65732,12 @@ function zuRcTopMenuKey(e) {
       var text = String(live || full || "");
       if (cell.dataset && cell.dataset.zuFull !== text) cell.dataset.zuFull = text;
       var aria = zuSpeedAria(String(full || ""));
-      if (cell.setAttribute && cell.__zuSpAria !== aria) { cell.setAttribute("aria-label", aria); cell.__zuSpAria = aria; }
+      /* v757：条件同时对真实属性——条面内容变化不再换节点（08 render 走树同步），格上的 __zuSpAria 可能还是
+       * 上一拍的值而 aria-label 已被同步成渲染时的值；只比缓存会在「展示态 A→B→A」时漏写，属性停在 B。 */
+      if (cell.setAttribute && (cell.__zuSpAria !== aria || (cell.getAttribute && cell.getAttribute("aria-label") !== aria))) {
+        cell.setAttribute("aria-label", aria);
+        cell.__zuSpAria = aria;
+      }
     }
     function ttH(t) { return '<div class="rt-h">' + ttEsc(t) + "</div>"; }
     var RT_ATOM_RE = /(?:[¥$]\d[\d,.]*|\b\d[\d,.]*(?:\s*(?:tok\/s|t\/s|tokens?|requests?|calls?|s|ms|次|轮|万|亿|%))(?=$|[\s，；。·（）()]))/g;
@@ -69876,7 +69964,9 @@ function zuRcTopMenuKey(e) {
         if (chip.__zuSig !== sig) {
           chip.__zuSig = sig;
           chip.className = cls;
-          chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
+          /* v757：内容刷新走树同步（只改文字节点与档位类，不删内层 span 重建——每次重建都是在宿主主区域里插节点） */
+          if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>");
+          else chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         chip.setAttribute("data-zusage-csid", csid);
         /* tooltip 数据包（buildTip 收包不收元素，见 subRowTipHTML 注释）：
@@ -70040,7 +70130,9 @@ function zuRcTopMenuKey(e) {
         if (chip.__zuSig !== sig) {
           chip.__zuSig = sig;
           chip.className = cls;
-          chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
+          /* v757：内容刷新走树同步（只改文字节点与档位类，不删内层 span 重建——每次重建都是在宿主主区域里插节点） */
+          if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>");
+          else chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         /* tooltip 包每拍重写（v334）：requests/actor 名只进包不进 sig——ask 空结算或
          * 任务名后补时保持「打开瞬间内容最新」。 */
@@ -70181,7 +70273,9 @@ function zuRcTopMenuKey(e) {
         if (chip.__zuSig !== sig) {
           chip.__zuSig = sig;
           chip.className = cls;
-          chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
+          /* v757：内容刷新走树同步（只改文字节点与档位类，不删内层 span 重建——每次重建都是在宿主主区域里插节点） */
+          if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>");
+          else chip.innerHTML = '<span class="' + bandCls + '">' + ttEsc(txt) + "</span>";
         }
         chip.setAttribute("data-zusage-csid", csid);
         chip.__zuT = { buildTip: subRowTipHTML, csid: csid, mode: mode,
@@ -70570,8 +70664,13 @@ function zuRcTopMenuKey(e) {
            * 原地保留——此前每次相位切换都整条 render（重建 .zu-main、重启呼吸灯/红点动画并触发窄宽
            * 探针重测）。找不到格元素（VM 字符串回放夹具）时回退整条渲染。 */
           if (!liveCell) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
-          liveCell.innerHTML = zuSpeedIconHtml(view) +
+          /* v757：整格重写改走树同步——svg 外壳、zu-live、标签 / 数值 / 单位 span 对得上的都原地改属性与文字，
+           * 只有图标形状真的变了（脑↔扳手↔机器人↔层叠）才增删 path / g；此前每次切换都 innerHTML 拆掉重插
+           * 整格（每轮若干次，每次都让宿主主区域重算样式，见 01 分片）。切片沙箱无 01 分片时退回整写。 */
+          var cellHtml = zuSpeedIconHtml(view) +
             '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
+          if (typeof zuHtmlSync === "function") zuHtmlSync(liveCell, cellHtml);
+          else liveCell.innerHTML = cellHtml;
           liveEl = liveCell.querySelector(".zu-live");
           livePhaseCur = phaseSig;
           liveEl.__zuSpLabel = null;
@@ -71043,6 +71142,12 @@ function zuRcTopMenuKey(e) {
         session: p, today: p.remote ? (remoteToday || {}) : d.today,
         mobile: null, pickedSid: picked, want: want };
     }
+    /* v757：条面折叠标注（data-zu-folded / data-zu-endlead / data-zu-speed-min）归 12 分片的溢出对账段管，每轮从头
+     * 重算。条面内容同步时不把它们收回：收回等于每次内容变化都把折着的格全部展开，等下一趟对账再折回去，窄宽下
+     * 流式期每秒闪一次。留在节点上与 foldedKeys 等状态一致；对账段照旧由 foldDirty 置脏重算（见 render）。 */
+    function zuBarKeepAttr(n) {
+      return n === "data-zu-folded" || n === "data-zu-endlead" || n === "data-zu-speed-min";
+    }
     function render(d) {
       if (typeof zuHbReg === "function") zuHbReg();   // 首渲染补登记隐藏启动时的唤醒钩子（api 此时已赋值）
       /* 规则 19 信号驱动批：置脏挪到下方 didRebuild 分支——条面真正重建（内容签名变化）才触发下一帧
@@ -71199,12 +71304,20 @@ function zuRcTopMenuKey(e) {
        * 动画+触发 tooltip 重画 = 悬停时周期性闪烁（v33 修复）。变化时才重建。 */
       var focusedIndex = -1;
       if (document.activeElement && main.contains(document.activeElement)) focusedIndex = Array.prototype.indexOf.call(main.querySelectorAll(".it"), document.activeElement);
+      var focusedChip = focusedIndex >= 0 ? main.querySelectorAll(".it")[focusedIndex] : null;   // v757：记下聚焦的那个节点本身，同步后看它是否还在
       var restoreFocusTip = focusedIndex >= 0 && tipFor === document.activeElement;
       var previousTip = tipFor;
       var didRebuild = h.s !== lastHtml;
       if (didRebuild) {
         lastHtml = h.s;
-        main.innerHTML = h.s;
+        /* v757：条面内容变化不再整条 innerHTML 重建。重建会把几十个节点拆掉重插，宿主主区域整棵子树随之重算样式
+         * （规则 35；流式期约每秒一次）。改走树同步：对得上的节点原地改文字与属性，只有真正新增 / 消失的节点
+         * 才插入 / 摘除；同步不了（切片沙箱不解析 HTML、中途抛错）退回整写。节点上的属性一律对齐到新 HTML（格上的
+         * 全称 data-zu-full、tooltip 接管用的 aria-describedby 等照旧随内容变化被收回），只有三个折叠标注经
+         * zuBarKeepAttr 留下（对账段由 foldDirty 置脏后从头重算）。 */
+        var barMorphed = false;
+        if (typeof zuDomMorph === "function") { try { barMorphed = zuDomMorph(main, h.s, zuBarKeepAttr); } catch (e) { barMorphed = false; } }
+        if (!barMorphed) main.innerHTML = h.s;
         foldDirty = true;
         /* v444（规则 19）：条面重建后要对账溢出（宽度/溢出可能已变）。v728 起内嵌形态下改记溢出欠账：
          * 条随卡片排版，显隐只取决于输入框可见性、与条面内容无关——纯内容变化由届满的轻量帧在浏览器
@@ -71223,6 +71336,11 @@ function zuRcTopMenuKey(e) {
       for (var i = 0; i < els.length; i++) els[i].__tip = h.tips[i] || null;
       for (var iz = 0; iz < els.length; iz++) els[iz].__zuTipStale = false;   // 整条渲染已按当前 view 重建 __tip，懒构建的失鲜标记作废（独立语句：测试 harness 按上一行源码锚点打补丁）
       if (didRebuild && focusedIndex >= 0) {
+        /* v757：树同步下聚焦格多半还是同一个节点（焦点从未丢）——这时不走「把焦点搬回同位新节点」的那一套：
+         * 对已聚焦的节点再 focus 不派发 focusin，而那一套会先把焦点态 tooltip 的宿主置空、指望 focusin 重开。
+         * 节点被整写换掉或被摘除时（parentNode 不再是条面）照旧搬回。 */
+        var focusNodeKept = !!(focusedChip && focusedChip.parentNode === main && focusedChip.isConnected !== false);
+        if (!focusNodeKept) {
         var nextFocus = els[focusedIndex];
         if (nextFocus && nextFocus.focus) {
           restoringFocus = !restoreFocusTip;
@@ -71230,6 +71348,7 @@ function zuRcTopMenuKey(e) {
           try { nextFocus.focus(); } finally { restoringFocus = false; }
         }
         if (!restoreFocusTip && previousTip) tipFor = previousTip;
+        }
       }
       liveEl = main.querySelector(".zu-live");   // v71：条面重建后实时段节点重挂（原地更新用）
       if (didRebuild && typeof rotatorMasterTick === "function") rotatorMasterTick();
@@ -78293,7 +78412,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       /* 3.2：底部「查看会话累计」——收面板并按真实打开方式唤起会话卡
        * （showTipFor 是条目 tooltip 的唯一真实打开入口）。win 格被折叠链收进
        * 「···」时回退菜单按钮（subPopClose 同款兜底，审查 R2-MINOR-1）。
-       * v757：只有菜单按钮自己也看得见才回退——精简主题条不显示、或主题里根本没有会话格时，
+       * v758：只有菜单按钮自己也看得见才回退——精简主题条不显示、或主题里根本没有会话格时，
        * 它不可见、菜单零条目，点了会把一个空菜单钉到屏幕左上角；这时没有可唤起的入口，面板保持开启。 */
       if (e.target && e.target.closest && e.target.closest("[data-zu-ua-sessopen]")) {
         e.stopPropagation();
@@ -78844,7 +78963,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       var txt = band.pct.toFixed(1) + "%";
       var pcls = "zu-ctxpct pct " + band.cls;
-      if (pctEl.textContent !== txt) pctEl.textContent = txt;
+      if (pctEl.textContent !== txt) { if (typeof zuTextSet === "function") zuTextSet(pctEl, txt); else pctEl.textContent = txt; }   // v757：原地改文字节点（见 01 分片 zuTextSet）
       if (pctEl.className !== pcls) pctEl.className = pcls;
       syncResetBadge(btn);
     }
@@ -78950,7 +79069,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       /* lucide refresh-cw：双箭头环形 = 通用「重置」视觉语言；此前卡内嵌箭头的复合图标
        * 在 14px 下墨迹过密显糊（用户反馈 2026-10-28） */
       var html = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg>' + txt;   // 图标↔数字间距走 .zu-ctxrst>svg margin（字面空格在 flex 里渲染不稳定）
-      if (el.__zuSig !== html) { el.innerHTML = html; el.__zuSig = html; }
+      if (el.__zuSig !== html) {
+        /* v757：走树同步——倒计时逐秒变时只改末尾那个文字节点，图标不拆不重建。此前每秒 innerHTML 整段重建：
+         * 徽标在宿主工具行里（主区域容器内），每拆建一次整棵主区域重算样式（真机 trace：可见期 40 秒 148 次排期）。 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(el, html);
+        else el.innerHTML = html;
+        el.__zuSig = html;
+      }
       el.setAttribute("aria-label", L("额度重置卡 ", "Quota reset cards ") + txt);
       var cls = "zu-ctxrst " + v.band + (v.countdown ? " zu-rst-cd" : "");
       if (el.className !== cls) el.className = cls;
@@ -79032,19 +79157,26 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (anchor && mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
       var sig = chip.text;
       if (mktChipEl.__zuSig !== sig) {
-        mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
-        var tEl = mktChipEl.querySelector(".zu-mkt-chip-t");
         /* v671 涨跌幅前加实心三角 ▲/▼ 表达方向并取代正负号（参考 jin10-market 芯片样式，用户规格
          * 2026-12-07；同批曾做涨跌着色，真机验收后应用户要求移除——方向只靠三角，不靠颜色）：
          * 首个带符号百分比段=formatPct 产物（±x.xx%；价格与高低段无 %，不会误命中），
          * 无符号 0.00% 不加三角原样；compact/错误形态无百分比段整段纯文本直写 */
         var pm = chip.text.match(/[+\-]?\d[\d,]*(?:\.\d+)?%/);
+        var mktText = chip.text;
         if (pm && pm.index > 0) {
           var pctPrefix = pm[0].charAt(0) === "-" ? "▼" : pm[0].charAt(0) === "+" ? "▲" : "";
           var shown = pctPrefix ? pctPrefix + pm[0].slice(1) : pm[0];
-          tEl.appendChild(document.createTextNode(chip.text.slice(0, pm.index) + shown + chip.text.slice(pm.index + pm[0].length)));
-        } else {
-          tEl.textContent = chip.text;   // 扩展文案纯文本直写
+          mktText = chip.text.slice(0, pm.index) + shown + chip.text.slice(pm.index + pm[0].length);
+        }
+        /* v757：外壳（图标 + 文字 span）连同新文案一起走树同步——行情文案跳变时只改文字 span 里的那个文字节点，图标与
+         * span 都不拆不重建（工具行在宿主主区域容器内，每插一个节点整棵主区域重算样式）。文案是扩展给的外部文本：
+         * 先转义再拼进串，解析出来仍只是一个文字节点，不会被当成标记。切片沙箱没有 01 分片时退回整写 + 纯文本直写。 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(mktChipEl, ZU_MKT_ICON + '<span class="zu-mkt-chip-t">' + ttEsc(mktText) + "</span>");
+        else {
+          mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
+          var tEl = mktChipEl.querySelector(".zu-mkt-chip-t");
+          if (pm && pm.index > 0) tEl.appendChild(document.createTextNode(mktText));   // 扩展文案纯文本直写
+          else tEl.textContent = chip.text;   // 扩展文案纯文本直写
         }
         mktChipEl.__zuSig = sig;
       }
@@ -79475,8 +79607,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var sig = v.kind + "|" + cls + "|" + face;
       if (chip.__zuSig !== sig) {   // 幂等：内容没变不重建，悬停/焦点态不被打断
         chip.__zuSig = sig;
-        /* 标签/数值/单位三 item 与条内速度格同构（间距由 gap 提供，v326 机制延续） */
-        chip.innerHTML = '<span class="' + cls + '">' + face + "</span>";
+        /* 标签/数值/单位三 item 与条内速度格同构（间距由 gap 提供，v326 机制延续）
+         * v757：走树同步——数值与档位色变化只改文字节点与 class，三个 span 不拆不重建 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + cls + '">' + face + "</span>");
+        else chip.innerHTML = '<span class="' + cls + '">' + face + "</span>";
         chip.setAttribute("aria-label", L("生成速度 ", "Generation speed ") + txt);
       }
       var prevT = chip.__zuT;
@@ -79940,7 +80074,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         chip.__zuSig = sig;
         chip.className = "zu-quota" + (mode.stale ? " zu-qstale" : "") + (qbusy ? " zu-qbusy" : "");
         chip.setAttribute("aria-label", shown.aria);
-        chip.innerHTML = shown.html;
+        /* v757：走树同步——额度数值变化只改文字节点与档位类，段结构不拆不重建 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, shown.html);
+        else chip.innerHTML = shown.html;
       }
       chip.classList.toggle("zu-qbusy", qbusy);
       chip.setAttribute("aria-busy", String(qbusy));
@@ -81612,7 +81748,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         chip.__zuSig = sig;
         chip.className = cls + (busy ? " zu-gbusy" : "");
         chip.setAttribute("aria-label", gitChipAria(view.st, view.stale, view.wt));
-        chip.innerHTML = html;
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, html);   // v757：走树同步，分支/数值变化不拆图标重建
+        else chip.innerHTML = html;
       }
       chip.setAttribute("data-zusage-glevel", level);   // React 不动 data-*；诊断/测试读级
       chip.classList.toggle("zu-gbusy", busy);
@@ -81727,7 +81864,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         chip.__zuSig = sig;
         chip.className = "zu-sysm";
         chip.setAttribute("aria-label", sysmonChipAria());
-        chip.innerHTML = face;
+        /* v757：走树同步（与条面系统状态格 sysmonApplyFace 同款）——每拍数值变化只改文字节点与预警色 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, face);
+        else chip.innerHTML = face;
       }
       if (sysTipFor === chip) showSysTip(chip);   // 悬停中帧刷新：内容跟随
       sysmonWantRecalc();
@@ -84145,6 +84284,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
          * 的 v728 同款处理见上），不让欠账滞留到时钟追回 */
         if (!narrowWidths || fontKey !== narrowFontKey || ovNow0 || trackNow < narrowMeasureAt ||
             (trackNow - narrowMeasureAt >= ZU_NARROW_REMEASURE_MS && (contentStale || fontsLoading))) {
+          /* v757：探针挂进常驻容器 probeHost（06 分片随实例创建），不再挂 bar.parentElement。探针是条面的克隆、必须进
+           * 文档才量得出宽：挂在宿主主区域容器里每插一次整棵主区域重算样式（真机 trace：可见期 40 秒 52 次测量，
+           * 每次强制重算 300～1400 个元素，是可见期最大的单项开销）；直接挂 body 则是移除后 body 的全部子树在下一帧
+           * 重算（成本只是被推迟）。挂进常驻容器后一次测量全程 5～10ms，三种挂法量出的宽度逐格相等（同机 A/B）。
+           * 切片沙箱 / 容器不可用时退回原挂法，行为与此前一致。 */
+          var probeHostEl = typeof probeHost !== "undefined" ? probeHost : null;
+          if (probeHostEl && !probeHostEl.isConnected && document.body) { try { document.body.appendChild(probeHostEl); } catch (eH) { } }   // 被外部摘掉：挂回去
+          var probeMount = (probeHostEl && probeHostEl.isConnected) ? probeHostEl : bar.parentElement;
           /* 三档各带终态类的一次性探针：三个克隆先全部构建并插入，再统一读取——每次重测至多一次
            * 强制布局（旧实现写→读→写→读→写→读至少三次）。窄档与真实布局同形（zu-tight+zu-narrow）。 */
           var zuProbeClone = function (cls, cls2) {
@@ -84181,12 +84328,51 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             probe.appendChild(probeMain);
             return { wrap: probe, main: probeMain };
           };
+          /* v757：继承抄写。容器在 body 下，探针不再继承条面的祖先。外壳带着条的类名（条根规则自带的字体 / 令牌照常生效），
+           * 这里只补「外壳在容器里实际算出的」与条面不同的那几项：影响文字宽度的可继承属性（字重 / 字距 / 字体特性……）、
+           * 自定义属性（宿主字号令牌 --ui-font-size 若定义在比 body 更深的祖先上，格面字号会走回退值、档位判错），以及
+           * lang（影响中日韩字形回退）。外壳此时已在容器里，直接拿它的计算样式比；当前宿主一笔不抄。
+           * 先比后读宽度：没有差异时不多出一次样式计算，有差异时读到的是补齐后的宽。
+           * 属性名一律写 CSS 的连字符形式：CSSStyleDeclaration 的 getPropertyValue 对非自定义属性名先整体转小写再查、
+           * setProperty 不认带大写字母的属性名——驼峰写法两头都是空操作、不报错（真实浏览器实测踩到；桩不照 CSSOM 写就查不出）。 */
+          var zuProbeInherit = function (wraps) {
+            var inherit = ["font-weight", "font-style", "font-stretch", "font-variant-caps", "font-variant-numeric", "font-variant-ligatures",
+              "font-variant-east-asian", "font-variant-position", "font-variant-emoji", "font-feature-settings", "font-kerning", "font-optical-sizing",
+              "font-variation-settings", "font-palette", "letter-spacing", "word-spacing", "text-transform", "font-synthesis", "font-synthesis-weight",
+              "font-synthesis-style", "font-synthesis-small-caps", "text-rendering", "text-autospace", "text-spacing-trim", "direction",
+              "word-break", "overflow-wrap", "line-break", "hyphens", "writing-mode", "tab-size", "text-wrap"];   // 后七项管换行与制表宽：条面格现在都是 nowrap，先比后抄、一致时不花钱
+            var diff = [], wrapStyle, i, k, v, w, d;
+            try {
+              wrapStyle = getComputedStyle(wraps[0]);
+              for (i = 0; i < inherit.length; i++) {
+                k = inherit[i]; v = mainStyle.getPropertyValue(k);
+                if (v && v !== wrapStyle.getPropertyValue(k)) diff.push([k, v]);
+              }
+              for (i = 0; i < mainStyle.length; i++) {   // 自定义属性随计算样式的下标枚举（不支持的引擎枚举不到：循环体不执行）
+                k = mainStyle[i];
+                if (k.indexOf("--") !== 0) continue;
+                v = mainStyle.getPropertyValue(k);
+                if (v && v !== wrapStyle.getPropertyValue(k)) diff.push([k, v]);
+              }
+              var langEl = main.closest ? main.closest("[lang]") : null;
+              var lang = (langEl && !(langEl.contains && langEl.contains(wraps[0])) ? (langEl.getAttribute("lang") || "") : "");
+              for (w = 0; w < wraps.length; w++) {
+                for (d = 0; d < diff.length; d++) wraps[w].style.setProperty(diff[d][0], diff[d][1]);
+                if (lang) wraps[w].lang = lang;
+              }
+              return diff.length + (lang ? 1 : 0);
+            } catch (e) {   // 静默退化成「不抄继承」会让继承不一致的宿主档位判错而无从查起：留痕（只加不改，随 FATAL 落 diag）
+              try { FATAL.probeInheritErr = String((e && e.stack) || e); } catch (e2) { }
+              return -1;
+            }
+          };
           var probeFull = zuProbeClone("", "");
           var probeTight = zuProbeClone("zu-tight", "");
           var probeNarrow = zuProbeClone("zu-tight", "zu-narrow");
-          bar.parentElement.appendChild(probeFull.wrap);
-          bar.parentElement.appendChild(probeTight.wrap);
-          bar.parentElement.appendChild(probeNarrow.wrap);
+          probeMount.appendChild(probeFull.wrap);
+          probeMount.appendChild(probeTight.wrap);
+          probeMount.appendChild(probeNarrow.wrap);
+          if (probeMount === probeHostEl) zuProbeInherit([probeFull.wrap, probeTight.wrap, probeNarrow.wrap]);
           try {
             var fullWidth = probeFull.main.getBoundingClientRect().width;
             var tightWidth = probeTight.main.getBoundingClientRect().width;
@@ -84724,6 +84910,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       wantedEl = composer = cardCache = null;
       closeMore(false);
       morePanel.remove();
+      if (typeof probeHost !== "undefined" && probeHost) probeHost.remove();   // v757：窄宽探针的常驻容器随实例摘除
       bar.remove();
       panel.remove();   // v80：面板挂 body，dispose 需单独摘除
       var arcBodyDlg = typeof arcLogDlgFind === "function" ? arcLogDlgFind() : null;

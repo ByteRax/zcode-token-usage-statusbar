@@ -300,14 +300,25 @@ const HOST_ALT_CRED_KEYS = {
   bigmodel: [{ key: "oauth:linked_bigmodel", field: "accessToken" }],
   zai: [{ key: "oauth:zai_cn:access_token" }],
 };
-function hostCredDecrypt(raw, fam, credKey, env, decrypt) {
+/* altFirst（2026-12-10，宿主 4.x 登录态停更现场）：旧键在场但 token 已被服务端判死
+ * （monitor 实测 HTTP 200 + {"code":401,"msg":"登录状态已过期"}，宿主把刷新后的登录态
+ * 写 linked 键、旧键不再更新，重启也不恢复）。键的死活只有服务端能判，故查询链遇业务
+ * auth 失败时按 altFirst=true 重解一次：新式键优先，缺席/空串回落旧键；返回带 key
+ * （实际命中的键名）供调用方识别来源与记忆偏好。默认 false 维持 issue #391 旧键优先。 */
+function hostCredDecrypt(raw, fam, credKey, env, decrypt, altFirst) {
   if (!raw || typeof raw !== "object") return null;
-  let enc = raw[credKey], field = null;
-  if (typeof enc !== "string" || !enc) {
-    enc = null;
+  let enc = null, field = null, usedKey = credKey;
+  if (altFirst) {
     for (const alt of HOST_ALT_CRED_KEYS[fam] || []) {
       const e = raw[alt.key];
-      if (typeof e === "string" && e) { enc = e; field = alt.field || null; break; }
+      if (typeof e === "string" && e) { enc = e; field = alt.field || null; usedKey = alt.key; break; }
+    }
+  }
+  if (!enc && typeof raw[credKey] === "string" && raw[credKey]) { enc = raw[credKey]; usedKey = credKey; field = null; }
+  if (!enc && !altFirst) {
+    for (const alt of HOST_ALT_CRED_KEYS[fam] || []) {
+      const e = raw[alt.key];
+      if (typeof e === "string" && e) { enc = e; field = alt.field || null; usedKey = alt.key; break; }
     }
   }
   if (!enc) return null;   // 旧键与新式键均缺席：未配置
@@ -319,6 +330,6 @@ function hostCredDecrypt(raw, fam, credKey, env, decrypt) {
       token = typeof obj[field] === "string" && obj[field] ? obj[field] : null;
     } catch (e) { token = null; }
   }
-  return { token: token || null, enc };   // token null = decryptFailed 语义（信封在但取不出可用 token）
+  return { token: token || null, enc, key: usedKey };   // token null = decryptFailed 语义（信封在但取不出可用 token）
 }
 
