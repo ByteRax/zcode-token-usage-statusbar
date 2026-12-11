@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v756";   // v755 old → v756 new（PR863 重落线集成第二轮；上一跳 v755=悬浮形态窄宽探针到期）
+    var VERSION = "v757";   // v756 old → v757 new（已挂载内容不换节点：条面树同步、文字节点原地更新、窄宽探针常驻容器）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2421,6 +2421,16 @@
     morePanel.id = "zu-more-panel-" + slot;
     morePanel.setAttribute("role", "menu");
     document.body.appendChild(morePanel);
+    /* v757：窄宽探针的常驻容器（消费在 12 分片 trackOverflowPass）。探针是条面的克隆，要进文档才量得出宽。原实现挂在
+     * bar.parentElement（宿主主区域容器内）：每插一次整棵主区域重算样式；直接挂 body 也不行——移除后 body 的全部
+     * 子树在下一帧重算（真机 A/B：原挂法每次约 48ms；直挂 body 读取只要 7ms、但移除后的刷新 28～39ms；挂进常驻容器
+     * 全程 5～10ms；三种挂法量出的宽度逐格相等）。所以挂进这个随实例创建一次的空容器：测量只在它内部增删节点，
+     * 不触发任何祖先的样式失效。零尺寸、不可见、不接收事件；随实例 dispose 摘除。 */
+    var probeHost = document.createElement("div");
+    probeHost.className = "zu-probe-host";
+    probeHost.setAttribute("aria-hidden", "true");
+    probeHost.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none";
+    document.body.appendChild(probeHost);
     var ariaLiveState = document.createElement("span");
     ariaLiveState.className = "zu-sr-only";
     ariaLiveState.setAttribute("role", "status");

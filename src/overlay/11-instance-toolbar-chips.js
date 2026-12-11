@@ -67,7 +67,7 @@
       }
       var txt = band.pct.toFixed(1) + "%";
       var pcls = "zu-ctxpct pct " + band.cls;
-      if (pctEl.textContent !== txt) pctEl.textContent = txt;
+      if (pctEl.textContent !== txt) { if (typeof zuTextSet === "function") zuTextSet(pctEl, txt); else pctEl.textContent = txt; }   // v757：原地改文字节点（见 01 分片 zuTextSet）
       if (pctEl.className !== pcls) pctEl.className = pcls;
       syncResetBadge(btn);
     }
@@ -173,7 +173,13 @@
       /* lucide refresh-cw：双箭头环形 = 通用「重置」视觉语言；此前卡内嵌箭头的复合图标
        * 在 14px 下墨迹过密显糊（用户反馈 2026-10-28） */
       var html = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg>' + txt;   // 图标↔数字间距走 .zu-ctxrst>svg margin（字面空格在 flex 里渲染不稳定）
-      if (el.__zuSig !== html) { el.innerHTML = html; el.__zuSig = html; }
+      if (el.__zuSig !== html) {
+        /* v757：走树同步——倒计时逐秒变时只改末尾那个文字节点，图标不拆不重建。此前每秒 innerHTML 整段重建：
+         * 徽标在宿主工具行里（主区域容器内），每拆建一次整棵主区域重算样式（真机 trace：可见期 40 秒 148 次排期）。 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(el, html);
+        else el.innerHTML = html;
+        el.__zuSig = html;
+      }
       el.setAttribute("aria-label", L("额度重置卡 ", "Quota reset cards ") + txt);
       var cls = "zu-ctxrst " + v.band + (v.countdown ? " zu-rst-cd" : "");
       if (el.className !== cls) el.className = cls;
@@ -255,19 +261,26 @@
       if (anchor && mktChipEl.nextSibling !== anchor) host.insertBefore(mktChipEl, anchor);   // 位置兜回（React 兄弟区重建后）
       var sig = chip.text;
       if (mktChipEl.__zuSig !== sig) {
-        mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
-        var tEl = mktChipEl.querySelector(".zu-mkt-chip-t");
         /* v671 涨跌幅前加实心三角 ▲/▼ 表达方向并取代正负号（参考 jin10-market 芯片样式，用户规格
          * 2026-12-07；同批曾做涨跌着色，真机验收后应用户要求移除——方向只靠三角，不靠颜色）：
          * 首个带符号百分比段=formatPct 产物（±x.xx%；价格与高低段无 %，不会误命中），
          * 无符号 0.00% 不加三角原样；compact/错误形态无百分比段整段纯文本直写 */
         var pm = chip.text.match(/[+\-]?\d[\d,]*(?:\.\d+)?%/);
+        var mktText = chip.text;
         if (pm && pm.index > 0) {
           var pctPrefix = pm[0].charAt(0) === "-" ? "▼" : pm[0].charAt(0) === "+" ? "▲" : "";
           var shown = pctPrefix ? pctPrefix + pm[0].slice(1) : pm[0];
-          tEl.appendChild(document.createTextNode(chip.text.slice(0, pm.index) + shown + chip.text.slice(pm.index + pm[0].length)));
-        } else {
-          tEl.textContent = chip.text;   // 扩展文案纯文本直写
+          mktText = chip.text.slice(0, pm.index) + shown + chip.text.slice(pm.index + pm[0].length);
+        }
+        /* v757：外壳（图标 + 文字 span）连同新文案一起走树同步——行情文案跳变时只改文字 span 里的那个文字节点，图标与
+         * span 都不拆不重建（工具行在宿主主区域容器内，每插一个节点整棵主区域重算样式）。文案是扩展给的外部文本：
+         * 先转义再拼进串，解析出来仍只是一个文字节点，不会被当成标记。切片沙箱没有 01 分片时退回整写 + 纯文本直写。 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(mktChipEl, ZU_MKT_ICON + '<span class="zu-mkt-chip-t">' + ttEsc(mktText) + "</span>");
+        else {
+          mktChipEl.innerHTML = ZU_MKT_ICON + '<span class="zu-mkt-chip-t"></span>';
+          var tEl = mktChipEl.querySelector(".zu-mkt-chip-t");
+          if (pm && pm.index > 0) tEl.appendChild(document.createTextNode(mktText));   // 扩展文案纯文本直写
+          else tEl.textContent = chip.text;   // 扩展文案纯文本直写
         }
         mktChipEl.__zuSig = sig;
       }
@@ -698,8 +711,10 @@
       var sig = v.kind + "|" + cls + "|" + face;
       if (chip.__zuSig !== sig) {   // 幂等：内容没变不重建，悬停/焦点态不被打断
         chip.__zuSig = sig;
-        /* 标签/数值/单位三 item 与条内速度格同构（间距由 gap 提供，v326 机制延续） */
-        chip.innerHTML = '<span class="' + cls + '">' + face + "</span>";
+        /* 标签/数值/单位三 item 与条内速度格同构（间距由 gap 提供，v326 机制延续）
+         * v757：走树同步——数值与档位色变化只改文字节点与 class，三个 span 不拆不重建 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="' + cls + '">' + face + "</span>");
+        else chip.innerHTML = '<span class="' + cls + '">' + face + "</span>";
         chip.setAttribute("aria-label", L("生成速度 ", "Generation speed ") + txt);
       }
       var prevT = chip.__zuT;
@@ -1163,7 +1178,9 @@
         chip.__zuSig = sig;
         chip.className = "zu-quota" + (mode.stale ? " zu-qstale" : "") + (qbusy ? " zu-qbusy" : "");
         chip.setAttribute("aria-label", shown.aria);
-        chip.innerHTML = shown.html;
+        /* v757：走树同步——额度数值变化只改文字节点与档位类，段结构不拆不重建 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, shown.html);
+        else chip.innerHTML = shown.html;
       }
       chip.classList.toggle("zu-qbusy", qbusy);
       chip.setAttribute("aria-busy", String(qbusy));
@@ -2835,7 +2852,8 @@
         chip.__zuSig = sig;
         chip.className = cls + (busy ? " zu-gbusy" : "");
         chip.setAttribute("aria-label", gitChipAria(view.st, view.stale, view.wt));
-        chip.innerHTML = html;
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, html);   // v757：走树同步，分支/数值变化不拆图标重建
+        else chip.innerHTML = html;
       }
       chip.setAttribute("data-zusage-glevel", level);   // React 不动 data-*；诊断/测试读级
       chip.classList.toggle("zu-gbusy", busy);
@@ -2950,7 +2968,9 @@
         chip.__zuSig = sig;
         chip.className = "zu-sysm";
         chip.setAttribute("aria-label", sysmonChipAria());
-        chip.innerHTML = face;
+        /* v757：走树同步（与条面系统状态格 sysmonApplyFace 同款）——每拍数值变化只改文字节点与预警色 */
+        if (typeof zuHtmlSync === "function") zuHtmlSync(chip, face);
+        else chip.innerHTML = face;
       }
       if (sysTipFor === chip) showSysTip(chip);   // 悬停中帧刷新：内容跟随
       sysmonWantRecalc();

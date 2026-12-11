@@ -217,6 +217,8 @@
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v757：窄宽探针的常驻容器旧代自清（随实例 dispose 摘除，这里是兜底；另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-probe-host").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {

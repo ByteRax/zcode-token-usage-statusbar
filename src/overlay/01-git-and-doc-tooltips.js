@@ -1105,15 +1105,25 @@
    * zuHtmlSet(el, s)：同串不重写。对比基准是「上次写入后的序列化结果」，不是拿源串直接比 innerHTML：
    *   带图标的源串是自闭合 <path/>，浏览器序列化成 <path></path>，直接比永远不等，等于每拍都拆重建
    *   （资源中心顶栏图标的真机实证）。外部改写过内容时序列化对不上缓存，照常重写。
-   * zuHtmlSync(el, s)：在 zuHtmlSet 之上优先原地同步——新串先在脱离文档的副本里解析，再逐节点
-   *   改文字 / 属性，节点一个不换；节点数、类型或标签对不上返回前已做的局部改动由调用方的整写覆盖
-   *   （本函数自己回退）。动机：宿主主区域带 Tailwind group-has 规则，子树里只要插入节点（纯文本节点
-   *   也算）Blink 就把整棵主区域判为需重算样式（真机 trace：每次 361～1458 个元素、5～50ms，落在
-   *   下一帧或任何强制同步处）；只改文字节点内容不触发。
-   * 约束：不做布局读取；解析副本不进文档。缓存属性名 __zuHtmlSync——__zuHtml 已被速度悬停 Portal 与额度
-   *   响应式探针用作「字符串」缓存，不能共用。
-   * VM 切片沙箱可能没有 document 或不支持 childNodes——
-   *   对比与同步段的任何异常都退回整写，结果与直接 innerHTML 赋值一致（整写自身抛错照旧外抛）。 */
+   * zuHtmlSync(el, s)：在 zuHtmlSet 之上做树同步——新串先在脱离文档的同名元素里解析成临时树，再把已挂载
+   *   的那棵树改成同样的形状：对得上的节点原地改文字 / 属性并递归，旧有而对不上的摘除，新增的从临时树
+   *   搬入。一次内容变化里只有真正新增 / 消失的节点才发生插入 / 移除（v757 起支持子节点增删；v728 首版只会
+   *   同形修改，结构一变就整写）。动机：宿主主区域带 Tailwind group-has 规则，子树里只要插入节点（纯文本
+   *   节点也算）Blink 就把整棵主区域判为需重算样式（真机 trace：每次 361～1458 个元素、5～50ms，落在
+   *   下一帧或任何强制同步处）；只改文字节点内容与属性不触发。
+   * 节点「对得上」＝文字节点与注释节点按位置配对（内容原地改）；元素须同标签且 data-zu-key / id 一致（任一方带键就必须相等，空串键也算带键）——
+   *   速度格永远不会被当成令牌格改写。其它类型的节点一律对不上（旧有的摘除，新串里的搬入）。注释若不配对，条面标记里只要出现一条，
+   *   每次同步都得把它前后整段摘掉重插——正是这套原语要消灭的插入。
+   *   对齐方式＝公共前缀 + 公共后缀，中间一段整体换（顺序变化不做最小编辑）。
+   * 含 <template> 的串不做树同步、直接整写（它的内容不在 childNodes 里，同步与整写不等价）。
+   * 同步后的树与「整写」的结果只有一处不同：配对上的节点还是原来那个。所以挂在这些节点上的 JS 属性（缓存、
+   *   监听、焦点）会留下来——调用方若用 JS 属性缓存 DOM 状态，缓存条件必须对得上真实 DOM，不能只信属性。
+   * zuDomMorph(el, markup, keep) 第三参可选：keep(属性名) 为真的属性即使源串里没有也不收回——给「由别处维护、
+   *   每轮从头重算」的标注用（条面折叠标注）；不传一律收回，与整写一致。
+   * 约束：不做布局读取；临时树不整体进文档（只搬入新增节点）。缓存属性名 __zuHtmlSync——__zuHtml 已被
+   *   速度悬停 Portal 与额度响应式探针用作「字符串」缓存，不能共用。
+   * VM 切片沙箱可能没有 document 或不支持 childNodes、SVG 等其它命名空间的解析上下文不同——对比与同步段的
+   *   任何异常都退回整写，结果与直接 innerHTML 赋值一致（整写自身抛错照旧外抛）。 */
   function zuHtmlSame(el, s) {
     var c = el.__zuHtmlSync;
     if (!c || c.src !== s) return false;
@@ -1131,30 +1141,73 @@
   function zuHtmlSync(el, s) {
     if (!el || zuHtmlSame(el, s)) return false;
     var ok = false;
-    try { ok = !!el.firstChild && zuDomMorph(el, s); } catch (e) { ok = false; }
+    try { ok = zuDomMorph(el, s); } catch (e) { ok = false; }
     if (!ok) el.innerHTML = s;
     zuHtmlRemember(el, s);
     return true;
   }
-  function zuDomMorph(el, html) {
-    if (typeof document === "undefined" || !document.createElement) return false;
+  function zuDomMorph(el, markup, keep) {   // 形参不叫 html（那个名字后面跟逗号时会被 check_ui_consistency 的 root-selector 正则当成 CSS 选择器）
+    if (typeof document === "undefined" || !document.createElement || !el.childNodes) return false;
+    var ns = el.namespaceURI;   // 缺省按 HTML 处理（夹具元素没有这个属性）；SVG 等其它命名空间里标签大小写与解析上下文都不同，不同步
+    if (ns && !/html/i.test(String(ns))) return false;
+    /* <template> 的内容不在 childNodes 里（在 .content 片段中）：树同步看不见也改不到，同步结果与整写不等价——含 template 的串一律整写。
+     * <style> / <textarea> 的文本就是它们的文字子节点，照常同步（思考态图标的内嵌 <style> 即此例）。 */
+    if (/<template[\s/>]/i.test(markup)) return false;
     var t = document.createElement(el.tagName || "div");
-    t.innerHTML = html;
-    return zuDomMorphNode(el, t);
+    t.innerHTML = markup;
+    /* 解析不出任何子节点却不是空串：这个环境不解析 HTML（桩元素），交回调用方整写 */
+    if (t.childNodes && !t.childNodes.length && /\S/.test(markup)) return false;
+    return zuDomMorphNode(el, t, typeof keep === "function" ? keep : null);
   }
-  function zuDomMorphNode(dst, src) {
-    var dc = dst.childNodes, sc = src.childNodes, i;
-    if (!dc || !sc || dc.length !== sc.length) return false;
-    for (i = 0; i < sc.length; i++) {
-      var d = dc[i], s = sc[i];
-      if (d.nodeType !== s.nodeType) return false;
-      if (s.nodeType === 3) { if (d.data !== s.data) d.data = s.data; continue; }   // Text.data 原地改
-      if (s.nodeType !== 1 || d.tagName !== s.tagName) return false;   // 注释等其它节点、标签不同：回退整写
-      var da = d.attributes, sa = s.attributes, j, k;
-      for (j = da.length - 1; j >= 0; j--) { var an = da[j].name; if (!s.hasAttribute(an)) d.removeAttribute(an); }
-      for (k = 0; k < sa.length; k++) { var sn = sa[k].name; if (d.getAttribute(sn) !== sa[k].value) d.setAttribute(sn, sa[k].value); }
-      if (!zuDomMorphNode(d, s)) return false;
+  function zuDomKey(n) {
+    var k = n.getAttribute ? n.getAttribute("data-zu-key") : null;
+    if (k != null) return "k:" + k;   // 带键就是带键：空串键与「没有键」不是一回事，不得互相配对
+    return n.id ? "#" + n.id : "";
+  }
+  function zuDomSame(a, b) {
+    if (a.nodeType !== b.nodeType) return false;
+    if (b.nodeType === 3 || b.nodeType === 8) return true;   // 文字与注释按位置配对，内容在递归里原地改
+    if (b.nodeType !== 1 || a.tagName !== b.tagName) return false;
+    return zuDomKey(a) === zuDomKey(b);
+  }
+  function zuDomAttrs(d, s, keep) {
+    var da = d.attributes, sa = s.attributes, j, k;
+    if (!da || !sa || !d.hasAttribute) return false;
+    for (j = da.length - 1; j >= 0; j--) { var an = da[j].name; if (s.hasAttribute(an) || (keep && keep(an))) continue; d.removeAttribute(an); }   // 倒序摘：live 属性表里摘除不影响更小的小标
+    for (k = 0; k < sa.length; k++) { var sn = sa[k].name; if (d.getAttribute(sn) !== sa[k].value) d.setAttribute(sn, sa[k].value); }
+    return true;
+  }
+  function zuDomMorphNode(dst, src, keep) {
+    if (!dst.childNodes || !src.childNodes) return false;
+    var dArr = Array.prototype.slice.call(dst.childNodes), sArr = Array.prototype.slice.call(src.childNodes), i;
+    var head = 0;
+    while (head < dArr.length && head < sArr.length && zuDomSame(dArr[head], sArr[head])) head++;
+    var tail = 0;
+    while (tail < dArr.length - head && tail < sArr.length - head && zuDomSame(dArr[dArr.length - 1 - tail], sArr[sArr.length - 1 - tail])) tail++;
+    for (i = dArr.length - tail - 1; i >= head; i--) dst.removeChild(dArr[i]);   // 对不上的旧节点摘除
+    if (head + tail < sArr.length) {
+      var anchor = tail ? dArr[dArr.length - tail] : null;   // 新节点插到后缀第一项之前
+      for (i = head; i < sArr.length - tail; i++) dst.insertBefore(sArr[i], anchor);
     }
+    for (i = 0; i < sArr.length; i++) {
+      var s = sArr[i], d;
+      if (i < head) d = dArr[i];
+      else if (tail && i >= sArr.length - tail) d = dArr[dArr.length - (sArr.length - i)];
+      else continue;   // 刚搬入的新节点本身就是目标形态
+      if (s.nodeType === 3 || s.nodeType === 8) { if (d.data !== s.data) d.data = s.data; continue; }   // Text / Comment 的 data 原地改
+      if (!zuDomAttrs(d, s, keep) || !zuDomMorphNode(d, s, keep)) return false;
+    }
+    return true;
+  }
+  /* v757：已挂载元素的单文字更新（同一元素反复换文字的写入点共用）：同串不写；只有一个文字子节点时改它的
+   * nodeValue——textContent 赋值按 DOM 语义是「删掉全部子节点再插一个新文字节点」，每次都触发主区域的
+   * :has() 子树失效（真机 trace：顶栏文字 25 秒 18 次；状态词轮播的打字机逐拍换文字）。没有子节点（首写）
+   * 或子节点不是单个文字节点时退回 textContent。返回是否写过。 */
+  function zuTextSet(el, s) {
+    if (!el || el.textContent === s) return false;
+    var f = el.firstChild;
+    if (f && f.nodeType === 3 && !f.nextSibling) f.nodeValue = s;
+    else el.textContent = s;
     return true;
   }
   function subTipDocOver(e) {

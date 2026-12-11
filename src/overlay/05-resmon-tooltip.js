@@ -1076,8 +1076,8 @@
     var rBtn = ZU_RC_TIP.querySelector("[data-zu-rc-diag-resume]");
     var changed = false;
     /* innerHTML 对比依赖 zuRcIcon 确定性序列化（属性顺序固定、无动态属性），减少无变化写入。
-     * 注意（v728 复核）：图标源串自闭合、序列化成对标签，带图标的串与 innerHTML 恒不等——恢复按钮在上箭头图标态下
-     * 每拍重写（只在面板打开且不跟实时时发生；面板是 body 级浮层，不在宿主主区域容器内）。 */
+     * 恢复按钮（rBtn）带图标，v757 起改走 zuHtmlSet（见下）；暂停按钮与提示行只有文字，源串即序列化结果。
+     * （面板是 body 级浮层，不在宿主主区域容器内，这里的写入不触发主区域样式失效。） */
     if (pBtn) {
       var pressed = st.held ? "true" : "false";
       var pHtml = zuRcEsc(st.pauseTxt);
@@ -1100,7 +1100,11 @@
         changed = true;
       }
       if (rBtn.style) rBtn.style.display = wantHidden ? "none" : "";
-      if (rBtn.innerHTML !== rHtml) { rBtn.innerHTML = rHtml; changed = true; }
+      /* v757：改比「上次写入后的序列化结果」（01 分片 zuHtmlSet）——带图标的源串是自闭合 <path/>、序列化成
+       * <path></path>，拿源串直接比 innerHTML 恒不等：恢复按钮在上箭头图标态下每拍重写，还顺带把整张卡的
+       * 签名清空逼它重绘。切片沙箱无 01 分片时退回直接比较。 */
+      if (typeof zuHtmlSet === "function") { if (zuHtmlSet(rBtn, rHtml)) changed = true; }
+      else if (rBtn.innerHTML !== rHtml) { rBtn.innerHTML = rHtml; changed = true; }
     }
     if (changed) ZU_RC_TIP.__zuTipSig = "";
   }

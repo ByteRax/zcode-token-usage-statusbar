@@ -2867,10 +2867,13 @@ async function handleAccountHubKey(req, wc) {
       } else {
         const key = String(req.key || "").trim();
         if (key.length > 200) throw new Error("apiKey 过长");
-        await accountQuota.withSignal(signal, () => accountQuota.verifyManualKey(channel, key));
+        const verified = await accountQuota.withSignal(signal, () => accountQuota.verifyManualKey(channel, key));
         checkCurrent();
         accountCore.setApiKey(id, key, planKey);
-        message = "已为「" + label + "」验证归属并保存 apiKey";
+        // 登录凭据不可用时的兜底路径：额度查询已验证 key 可用，但归属没法对账，如实告知
+        message = "已为「" + label + "」保存 apiKey" + (verified && verified.ownershipSkipped
+          ? "（该账号登录凭据不可用，跳过归属校验，已按额度查询验证 key 可用）"
+          : "，验证归属通过");
       }
     }
     accountQuota.invalidateDetail(id);
