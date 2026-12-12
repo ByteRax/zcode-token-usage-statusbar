@@ -57,10 +57,16 @@ class _ScopeFixture(base._MainFixture, base._HandlerLeakGuard, unittest.TestCase
         return self._patch("_plan", return_value=plan)
 
     def _preflight(self, calls):
-        """被启动的预检步骤 id，按启动顺序。"""
+        """被启动的预检步骤 id，按启动顺序。根产物的语法检查合并成一个进程启动：那一次启动按它查的文件展开成各文件的步骤 id。"""
         table = {tuple(step[2]): step[3] for step in check_all.all_quick_steps(
             "node", Path(self._tmp.name) / check_all.USERSCRIPT_DIR)}
-        return [table[tuple(cmd)] for cmd in calls if tuple(cmd) in table]
+        ids = []
+        for cmd in calls:
+            if cmd[1:3] == ["-e", check_all.SYNTAX_BATCH_JS]:
+                ids += ["node-check-" + name.replace("/", "__") for name in cmd[3:]]
+            elif tuple(cmd) in table:
+                ids.append(table[tuple(cmd)])
+        return ids
 
     def _dev(self, argv=("--dev",)):
         """跑一次并读回 JSON 报告：参数已经由 _plan 钉好。返回 (退出码, 输出, 被启动的命令, 被启动的套件, 报告)。"""
@@ -189,8 +195,8 @@ class ScopedPreflightTests(_ScopeFixture):
 
     def test_scoped_preflight_failure_stops_before_later_steps_and_tests(self):
         self._plan(gate._dev_plan(risk="L2", quick=("build_pet", "build_mobile_userscript")))
-        # 第 10 个被启动的预检步骤是 sync_plugin（前 9 个是语法检查）：让它失败
-        failing = [(0, "")] * len(check_all.syntax_commands("node")) + [(1, "构建校验失败: scripts/build_pet.py\n")]
+        # 第 2 个被启动的预检步骤是 sync_plugin（第 1 个是合并后的根产物语法检查）：让它失败
+        failing = [(0, ""), (1, "构建校验失败: scripts/build_pet.py\n")]
         target = Path(self._scratch.name) / "report.json"
         code, out, calls, started, _ = self._run(["--dev", "--report-json", str(target)], quick_outputs=failing,
                                                  test_outputs=dict(base.GREEN))

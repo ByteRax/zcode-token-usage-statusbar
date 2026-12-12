@@ -212,6 +212,108 @@ def syntax_commands(node):
     return steps
 
 
+# 根产物的语法检查合并成一个 node 进程来跑：进程启动是这一阶段的主要开销（每个约 0.15 秒，24 个文件），解析本身省不掉。
+# 对外仍是每个文件一条步骤记录——步骤 id、日志文件名、失败归属都不变，只有进程数从 24 变成 1。
+SYNTAX_BATCH_STEM = "node-check-batch"
+_SYNTAX_MARK = "\x01zusage-syntax\x01"    # 合并进程的输出协议：<标记>\t<文件>\t<ok|fail>\t<毫秒>；坏文件的报错正文到 <结束> 行为止
+_SYNTAX_END = "\x01zusage-syntax-end\x01"
+SYNTAX_BATCH_JS = r"""
+"use strict";
+const fs = require("fs"), vm = require("vm"), cp = require("child_process");
+const MARK = "\x01zusage-syntax\x01", END = "\x01zusage-syntax-end\x01";
+let bad = 0;
+for (const file of process.argv.slice(1)) {
+  const began = Date.now();
+  const emit = (verdict, detail) => {
+    process.stdout.write(MARK + "\t" + file + "\t" + verdict + "\t" + (Date.now() - began) + "\n" + detail + (detail ? END + "\n" : ""));
+  };
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    bad++;
+    emit("fail", String((err && err.message) || err));
+    continue;
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);   // BOM
+  if (text.slice(0, 2) === "#!") text = "//" + text.slice(2);   // 首行 shebang：模块加载时会摘掉
+  try {
+    // 与 node --check 同样的包裹：按 CommonJS 模块解析（顶层 return 合法），只编译不执行
+    new vm.Script("(function (exports, require, module, __filename, __dirname) {" + text + "\n})", {filename: file});
+    emit("ok", "");
+  } catch (err) {
+    // 判了失败再用 node --check 复核并以它为准：报错用它带的源码行与插入符（只在真有坏文件时才多起进程）
+    const exact = cp.spawnSync(process.execPath, ["--check", file], {encoding: "utf8"});
+    if (exact.status === 0) { emit("ok", ""); continue; }
+    bad++;
+    emit("fail", exact.stderr || String((err && err.message) || err));
+  }
+}
+process.exitCode = bad ? 1 : 0;
+"""
+
+
+def _is_root_syntax_stage(stage):
+    """预检的第一个阶段：仓库里那批产物的逐文件 node --check。油猴脚本的两条语法检查在别的阶段，查的是临时目录里的构建产物。"""
+    return bool(stage) and all(kind == "语法" and cmd[1:2] == ["--check"] and not os.path.isabs(cmd[2]) for kind, _name, cmd, _stem in stage)
+
+
+def _split_syntax_batch(batch, stage, log_dir):
+    """把合并进程的那一条记录拆回每个文件一条，字段与逐个起进程时相同。输出里带逐文件标记的按标记算；
+    没有逐文件结果可记（进程没起来、中途被杀、退出码非零却没点名任何文件）时记在第一个还没轮到的文件名下，
+    它后面的算没轮到——读出来与合并前「这一步失败，后面的不再启动」一样。"""
+    output = batch["output"] if batch["output"] is not None else decode_output(batch["log"].read_bytes())
+    found, current, lines = {}, None, []
+    for line in output.splitlines():
+        if line.startswith(_SYNTAX_MARK + "\t"):
+            _mark, target, verdict, millis = line.split("\t", 3)
+            found[target] = {"verdict": verdict, "seconds": int(millis) / 1000.0, "detail": []}
+            current, lines = target, found[target]["detail"]
+        elif line == _SYNTAX_END:
+            current, lines = None, []
+        elif current is not None:
+            lines.append(line)
+    records, offset, blamed = [None] * len(stage), 0.0, False
+    for index, (_kind, name, cmd, stem) in enumerate(stage):
+        item = found.get(cmd[2])
+        if item is None:
+            continue
+        code = 0 if item["verdict"] == "ok" else 1
+        blamed = blamed or code != 0
+        log = Path(log_dir) / (stem + ".log")
+        log.write_text("\n".join(item["detail"]), encoding="utf-8", errors="replace")
+        records[index] = {"name": name, "stem": stem, "code": code, "log": log, "seconds": item["seconds"], "began": offset,
+                          "reason": None, "peak": batch["peak"], "agg": batch["agg"], "note": batch["note"], "output": None}
+        offset += item["seconds"]
+    if not blamed and batch["code"] == 0 and batch["reason"] is None:
+        # 退出码 0 却没有逐文件标记（脚本没跑到输出就正常结束）：整批算通过，每个文件仍各占一条记录
+        share = batch["seconds"] / max(len(stage), 1)
+        for index, (_kind, name, _cmd, stem) in enumerate(stage):
+            if records[index] is None:
+                log = Path(log_dir) / (stem + ".log")
+                log.write_text("", encoding="utf-8")
+                records[index] = {"name": name, "stem": stem, "code": 0, "log": log, "seconds": share, "began": offset,
+                                  "reason": None, "peak": batch["peak"], "agg": batch["agg"], "note": batch["note"], "output": None}
+                offset += share
+    if not blamed and (batch["reason"] is not None or batch["code"] != 0):
+        index = next((i for i, record in enumerate(records) if record is None), len(records) - 1)
+        log = Path(log_dir) / (stage[index][3] + ".log")
+        log.write_text(output, encoding="utf-8", errors="replace")
+        records[index] = dict(batch, name=stage[index][1], stem=stage[index][3], log=log, output=output)
+    batch["log"].unlink()
+    return records
+
+
+def _run_quick_stage(stage, popen, work_dir, mem_mb, deadline):
+    """预检的一个阶段。根产物那一批语法检查合并成一个 node 进程跑完，再拆回逐文件记录；其余阶段照旧。"""
+    if not _is_root_syntax_stage(stage):
+        return _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, mem_mb, deadline, stop_on_fail=True)
+    names = [cmd[2] for _kind, _name, cmd, _stem in stage]
+    batch_step = ("语法", "node --check " + " ".join(names), [stage[0][2][0], "-e", SYNTAX_BATCH_JS] + names, SYNTAX_BATCH_STEM)
+    batch = _run_stage([batch_step], 1, popen, work_dir, mem_mb, deadline, stop_on_fail=True)[0]
+    return _split_syntax_batch(batch, stage, work_dir) if batch is not None else [None] * len(stage)
+
+
 def consistency_commands(base_ref=None):
     """构建与副本一致性。六个 build_*.py 的构建校验由 sync_plugin.py --check 在进程内各跑一次（同一个
     main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是哪个构建器，这里据此
@@ -276,7 +378,7 @@ QUICK_SATISFIED = {
 # 依赖闭包：跑了键这一步就必须一起跑值里的步骤。两份插件副本是同一批分发文件的拷贝：核对其中一份时，另一份同样可能过期
 QUICK_REQUIRES = {"sync_plugin": ("sync_workbuddy_plugin",)}
 # 与改了什么无关、每次都跑的步骤：源码约定里有扫 docs/** 的条款，代理面向文本的体量与存量棘轮管着全部指令文档。
-# 根产物的语法检查同样每次都跑（见 select_quick_steps：二十二个文件合计约一秒）
+# 根产物的语法检查同样每次都跑（见 select_quick_steps；它们合并成一个 node 进程执行，见 _run_quick_stage）
 QUICK_ALWAYS = ("agent_docs", "check_conventions")
 # 失败归属：这一步红了该找谁（报告 failed_steps[].owner）；sync_plugin 的失败点名到具体构建器，见 step_owner
 STEP_OWNERS = {
@@ -2983,7 +3085,7 @@ def main(argv=None, popen=subprocess.Popen):
             preflight_mark = _monotonic()
             quick_records = []
             for stage in stages:
-                got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, quick_deadline, stop_on_fail=True)
+                got = _run_quick_stage(stage, popen, work_dir, args.mem_mb, quick_deadline)
                 fresh = [record for record in got if record is not None]
                 quick_records.extend(fresh)
                 all_records.extend(fresh)

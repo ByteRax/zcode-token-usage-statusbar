@@ -243,6 +243,19 @@ def _fake_popen(outputs, raw=None, procs=None, quick=()):
     return popen, started, calls, envs
 
 
+def _syntax_batch_output(failures=None):
+    """合并后的根产物语法检查进程的输出：每个文件一行标记，坏文件的报错正文夹在标记与结束行之间
+    （协议见 check_all.SYNTAX_BATCH_JS）。failures：{文件名: 报错正文}。"""
+    lines = []
+    for name in check_all.SYNTAX_TARGETS:
+        detail = (failures or {}).get(name)
+        lines.append("%s\t%s\t%s\t1" % (check_all._SYNTAX_MARK, name, "fail" if detail is not None else "ok"))
+        if detail is not None:
+            lines.append(detail.rstrip("\n"))
+            lines.append(check_all._SYNTAX_END)
+    return "\n".join(lines) + "\n"
+
+
 def _wait_for_child(ppid, suffix, timeout=10.0):
     """在真实进程表里等 ppid 的、命令以 suffix 结尾的直接子进程出现，返回它的 pid；超时返回 None。"""
     deadline = time.monotonic() + timeout
@@ -1480,11 +1493,64 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
     # ---- 预检 ----
 
     def test_quick_failure_stops_and_exits_non_zero(self):
-        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, ""), (1, "SyntaxError: boom\n")])
+        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(1, _syntax_batch_output({"inject-main.cjs": "SyntaxError: boom\n"}))])
         self.assertEqual(code, 1)
         self.assertIn("[失败] node --check inject-main.cjs", out)
         self.assertIn("SyntaxError: boom", out)
-        self.assertEqual(len(calls), 2, "第一条失败之后不再跑后面的预检")
+        self.assertEqual(len(calls), 1, "语法检查失败之后不再跑后面的预检")
+
+    def test_root_syntax_checks_share_one_node_process(self):
+        # 24 个根产物只起一个 node 进程（进程启动是这一阶段的主要开销）；油猴脚本构建产物那两条仍逐个 --check
+        code, out, calls, started, _ = self._run(["--quick"])
+        self.assertEqual((code, started), (0, []))
+        batch, = [call for call in calls if call[1:2] == ["-e"]]
+        self.assertEqual(batch, ["node", "-e", check_all.SYNTAX_BATCH_JS]
+                         + [name for name in check_all.SYNTAX_TARGETS if (ROOT / name).is_file()])
+        self.assertEqual(sum(1 for call in calls if call[1:2] == ["--check"]), 2, "只剩油猴脚本构建产物的两条语法检查")
+        self.assertIn(f"[通过] 语法检查 {len(check_all.syntax_commands('node')) + 2} 项", out)
+
+    def test_syntax_batch_keeps_one_reported_step_per_file_and_names_the_broken_one(self):
+        # 报告契约不变：每个文件仍是独立的一步（步骤 id、失败归属），坏的那一个被点名，合并进程自己不占一步
+        target = Path(self._scratch.name) / "batch.json"
+        code, out, _, _, _ = self._run(["--quick", "--report-json", str(target)],
+                                       quick_outputs=[(1, _syntax_batch_output({"inject-main.cjs": "SyntaxError: boom\n"}))])
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] node --check inject-main.cjs", out)
+        self.assertNotIn("[失败] node --check overlay.js", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual([step["id"] for step in report["steps"]], [step[3] for step in check_all.syntax_commands("node")])
+        self.assertEqual([step["id"] for step in report["steps"] if step["exit_code"]], ["node-check-inject-main.cjs"])
+        self.assertTrue(Path(next(step for step in report["steps"] if step["exit_code"])["log"]).name, "node-check-inject-main.cjs.log")
+        self.assertEqual(report["failed_steps"], [{"id": "node-check-inject-main.cjs", "owner": "语法检查"}])
+
+    def test_syntax_batch_without_file_verdicts_blames_the_first_file(self):
+        # 合并进程自己没给出逐文件结果（起不来、被杀、异常退出）：记在第一个文件名下，后面的算没轮到
+        target = Path(self._scratch.name) / "batch.json"
+        code, out, _, _, _ = self._run(["--quick", "--report-json", str(target)], quick_outputs=[(1, "bad syntax\n")])
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] node --check overlay.js", out)
+        self.assertIn("bad syntax", out)
+        self.assertEqual([step["id"] for step in json.loads(target.read_text(encoding="utf-8"))["steps"]], ["node-check-overlay.js"])
+
+    def test_syntax_batch_script_agrees_with_node_check_on_real_node(self):
+        # 真 node 跑合并脚本：与 node --check 同义——普通文件与带顶层 return 的文件通过，坏文件失败并带出 node --check 的报错
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, ret, bad, none = (Path(tmp) / name for name in ("ok.cjs", "return.cjs", "bad.cjs", "none.cjs"))
+            ok.write_text("const a = 1;\nmodule.exports = a;\n", encoding="utf-8")
+            ret.write_text("if (!process.env.ZUSAGE_UNSET) { return; }\n", encoding="utf-8")
+            bad.write_text("function ( {\n", encoding="utf-8")
+            for path in (ok, ret):
+                self.assertEqual(subprocess.run(["node", "--check", str(path)], capture_output=True).returncode, 0)
+            self.assertEqual(subprocess.run(["node", "--check", str(bad)], capture_output=True).returncode, 1)
+            proc = subprocess.run(["node", "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none)],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            mark = check_all._SYNTAX_MARK
+            self.assertIn(mark + "\t" + str(ok) + "\tok\t", proc.stdout)
+            self.assertIn(mark + "\t" + str(ret) + "\tok\t", proc.stdout)
+            self.assertIn(mark + "\t" + str(bad) + "\tfail\t", proc.stdout)
+            self.assertIn("SyntaxError", proc.stdout)
+            self.assertIn(mark + "\t" + str(none) + "\tfail\t", proc.stdout)
 
     def test_a_failing_precheck_fails_before_touching_the_lock(self):
         # 预检在拿互斥锁之前跑：注定失败的运行不排队等锁，锁请求一次都不发生
@@ -1558,7 +1624,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         # sync_plugin.py --check 在进程内跑构建器：失败要归到具体构建器名下，诊断不混成一条
         # （语法检查全部通过之后的 sync_plugin.py --check）
         failing = (1, "model-puller.cjs 与 src/puller/ 模块源码不一致\n构建校验失败: scripts/build_puller.py --check\n")
-        code, out, _, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * len(check_all.syntax_commands("node")) + [failing])
+        code, out, _, started, _ = self._run(["--quick"], quick_outputs=[(0, _syntax_batch_output()), failing])
         self.assertEqual(code, 1)
         self.assertIn("[失败] build_puller.py --check（后面的检查没有跑）", out)
         self.assertIn("model-puller.cjs 与 src/puller/ 模块源码不一致", out)
@@ -1596,7 +1662,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
 
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
         # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab / 源码约定）通过后，下一条油猴脚本构建失败
-        prefix = len(check_all.syntax_commands("node")) + len(check_all.consistency_commands())
+        prefix = 1 + len(check_all.consistency_commands())   # 根产物的语法检查合并成一个进程
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)
         self.assertEqual(len(calls), prefix + 1)
@@ -1899,9 +1965,12 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         def popen(cmd, cwd, stdout, stderr, env, creationflags):
             calls.append(cmd)
             if len(calls) == 1:
-                return stuck   # 第一个预检步骤：内存超限被看门狗判停且杀不动
+                stdout.flush()
+                return _FakeProc(0)   # 合并后的根产物语法检查：通过
             if len(calls) == 2:
-                return _FakeProc(0, alive=40)   # 第二个还活着：让循环多转几拍
+                return stuck   # 一致性阶段的第一步：内存超限被看门狗判停且杀不动
+            if len(calls) == 3:
+                return _FakeProc(0, alive=40)   # 同阶段并行的第二步还活着：让循环多转几拍
             stdout.flush()
             return _FakeProc(0)   # 其余预检步骤不会被启动（stop_on_fail 已停）
 
@@ -1911,7 +1980,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = check_all.main(["--quick"], popen=popen)
         self.assertEqual(code, 1)
-        self.assertGreaterEqual(len(calls), 2, "预检至少启动了前两个步骤")
+        self.assertGreaterEqual(len(calls), 3, "预检至少启动到一致性阶段的前两步")
         self.assertLessEqual(stuck.waits, 1, f"判停进程的收尸 wait 只该发生一次，实际 {stuck.waits} 次")
 
     def test_suites_under_the_cap_finish_and_report_their_peak(self):
@@ -2002,7 +2071,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual((code, started), (0, []))
         self.assertIn("[结果] DOCS_ONLY（纯文档改动，只跑了预检；不是全量通过）", out)
         self.assertNotIn("FULL PASS", out)
-        self.assertEqual(len(calls), len(check_all.SYNTAX_TARGETS) + len(check_all.consistency_commands()) + 4)
+        self.assertEqual(len(calls), 1 + len(check_all.consistency_commands()) + 4)   # 根产物的语法检查合并成一个进程
         self.lock_mock.assert_not_called()
 
     def test_changed_with_only_one_language_selected_skips_the_other_runner(self):
