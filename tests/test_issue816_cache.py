@@ -1453,6 +1453,52 @@ class Issue816CacheTests(unittest.TestCase):
             self.assertIsNot(getattr(st, name), old[name], name)
         self.assertEqual(st.today_main[0], 2)
 
+    def test_covers_unchanged_rechecks_unless_cache_watermark_and_rules_both_match(self):
+        """未变路径的 covers 复核（抽成函数后第一次单独钉住）：缓存新鲜、水位对得上、规则也对得上，三者齐备才
+        免查；水位不同或规则不同都回查 SQL。（审查 B 路：去掉水位比较或规则比较，此前都绿。）"""
+        self.session("s1")
+        self.usage("base-1", "s1")
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        self.assertTrue(st.covers_agg_valid)
+        fresh = lambda wm, rules: zusage._COVERS_CACHE.update(ts=time.monotonic(), wm=wm, rules=rules)  # noqa: E731
+        fresh(("another-db", 7), st.covers)                   # 水位不是这个库的这一行
+        with mock.patch.object(zusage, "_provider_first_token_cover_rules", return_value=st.covers) as ask:
+            self.assertTrue(st._covers_unchanged(self.con, st.last_rowid))
+        self.assertEqual(ask.call_count, 1, "水位对不上：必须回查")
+        fresh((st.dbkey, st.last_rowid), object())            # 规则对不上
+        with mock.patch.object(zusage, "_provider_first_token_cover_rules", return_value=st.covers) as ask:
+            self.assertTrue(st._covers_unchanged(self.con, st.last_rowid))
+        self.assertEqual(ask.call_count, 1, "规则对不上：必须回查")
+        fresh((st.dbkey, st.last_rowid), st.covers)           # 三者齐备：免查
+        with mock.patch.object(zusage, "_provider_first_token_cover_rules", side_effect=AssertionError("应当免查")):
+            self.assertTrue(st._covers_unchanged(self.con, st.last_rowid))
+
+    def test_frame_without_a_stamp_probes_and_leaves_no_short_circuit_behind(self):
+        """取不到变化戳的那一帧（替身连接不支持 pragma data_version 之类）：照常走探针、不抛异常，并且不给下一帧
+        留下可短路的戳——下一帧取到了戳，仍要发探针；第三帧才短路。（审查 B 路：去掉 _remember_probe 里
+        「戳取不到」的分支，第一帧在记戳时取 stamp[0] 抛 TypeError。）"""
+        self.session("s1")
+        self.usage("base-1", "s1")
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            with mock.patch.object(zusage, "_db_change_stamp", return_value=None):
+                self.assertTrue(st.sync(self.con))             # 没有戳：不能短路，发探针
+            self.assertEqual((st.probe_dv, st.probe_con, st.probe_changes), (None, None, None))
+            first = sum("select (select max(rowid) from model_usage)" in s for s in stmts)
+            stmts.clear()
+            self.assertTrue(st.sync(self.con))                 # 取到戳：与「没有戳」比对不上，照常发探针
+            second = sum("select (select max(rowid) from model_usage)" in s for s in stmts)
+            stmts.clear()
+            self.assertTrue(st.sync(self.con))                 # 第三帧：上一帧记下了戳，库未变，短路
+            third = sum("select (select max(rowid) from model_usage)" in s for s in stmts)
+        finally:
+            self.con.set_trace_callback(None)
+        self.assertEqual((first, second, third), (1, 1, 0))
+
     def test_snapshot_prefetch_guards_stub_connection_without_row_factory(self):
         # 桩连接（row_factory 非 sqlite3.Row）下帧内预取必须跳过，不触发 tool_usage 批查 KeyError
         class StubCursor(list):

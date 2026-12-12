@@ -477,6 +477,61 @@ class TodayScopeFromIncrementalStateTests(unittest.TestCase):
         self.assertEqual(models[0]["rates"], {"_first_provider": "aa-prov"})
         self.assertIs(zusage._model_rates, real)
 
+    def test_today_block_not_built_yet_falls_back_to_the_partition_sql(self):
+        """today 块还没建出分区桶（懒态：today_main / today_sub 仍是 None）：今日块回退原分区 SQL，结果非 None
+        且与直查相等。（审查 B 路：把 get_today_scope 的懒态返回 None 去掉，这里会整块缺失。）"""
+        self._fixed_row("a1", "alpha-model", "prov-z", 100)
+        self.assertEqual(json.dumps(self._state_scope(), ensure_ascii=False),
+                         json.dumps(self._sql_scope(), ensure_ascii=False))
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        built = (st.today_sub, st.today_main, st.today_sub_raw, st.today_main_raw)
+        try:
+            st.today_sub = st.today_main = None                 # 回到 today 块建出分区桶之前的样子
+            scope = self._state_scope()
+        finally:
+            st.today_sub, st.today_main, st.today_sub_raw, st.today_main_raw = built
+        self.assertIsNotNone(scope, "懒态下今日块整块缺失")
+        self.assertEqual(scope["main"]["requests"], 1)
+
+    def test_today_block_with_another_day_window_uses_the_partition_sql(self):
+        """帧上下文里有状态，但调用方要的日窗口与状态的今天不是同一个（起点差 1 毫秒）：不能用状态的分区，
+        回退原分区 SQL。（审查 B 路：去掉「日窗口等于状态窗口」的判断，本用例变红。）"""
+        self._fixed_row("a1", "alpha-model", "prov-z", 100)
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        with mock.patch.object(zusage._IncrState, "get_today_scope",
+                               side_effect=AssertionError("窗口不同却读了状态的分区")):
+            token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+            try:
+                scope = zusage._scope_agent_usage_scope(self.con, "today", base=None,
+                                                        start_ms=st.today_start_ms + 1, end_ms=st.today_end_ms)
+            finally:
+                zusage._FRAME_CONTEXT.reset(token)
+        self.assertIsNotNone(scope)
+        self.assertEqual(scope["main"]["requests"], 1)          # 那一行在挪动后的窗口里
+
+    def test_today_block_is_never_memoized_across_windows(self):
+        """今日块不进记忆：它的键里没有起止时间，记下之后同一状态版本里换个日窗口就会拿到上一个窗口的结果。
+        夹具：主分区两行，完成时刻在当天起点后 1 小时与 3 小时；窗口起点后挪到 2 小时后只剩一行。
+        （审查 B 路：去掉 _scope_au_memo_key 入口对 kind 的限制，本用例变红。）"""
+        self._fixed_row("a1", "alpha-model", "prov-z", 100)
+        self._fixed_row("a2", "alpha-model", "prov-z", 100)
+        self.con.execute("update model_usage set completed_at=? where id='a2'", (self.s_ms + 3 * 3_600_000,))
+        self.con.commit()
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+        try:
+            whole = zusage._scope_agent_usage_scope(self.con, "today", base=None,
+                                                    start_ms=st.today_start_ms, end_ms=st.today_end_ms)
+            later = zusage._scope_agent_usage_scope(self.con, "today", base=None,
+                                                    start_ms=st.today_start_ms + 2 * 3_600_000, end_ms=st.today_end_ms)
+        finally:
+            zusage._FRAME_CONTEXT.reset(token)
+        self.assertEqual(whole["main"]["requests"], 2)
+        self.assertEqual(later["main"]["requests"], 1, "第二个窗口拿到了上一个窗口的结果（今日块被记忆了）")
+
     def test_state_partition_never_runs_the_full_table_partition_sql(self):
         rng = random.Random(7)
         self._add_rows(self.con, rng, 40, "n")
@@ -536,6 +591,22 @@ class TodayPartAddUnitTests(unittest.TestCase):
         got = [k for k, _v in sorted({p: 1 for p in pairs}.items(), key=zusage._sql_group_key)]
         self.assertEqual(got, expected)
         self.assertEqual(got[:2], [(None, None), (None, "p")], "NULL 在最前")
+
+    def test_group_order_puts_null_before_the_empty_string_like_sqlite(self):
+        """模型名的 NULL 与 '' 是两个组，NULL 排在前面——靠键里「是否为 NULL」那一位，不靠码点序。上面的用例里
+        NULL 恰好先插入，丢掉那一位时排序退化成插入序、结果不变。这里把 '' 放在前面。（审查 B 路）"""
+        pairs = [("", "p"), (None, "p")]
+        con = sqlite3.connect(":memory:")
+        try:
+            con.execute("create table g (model_id, provider_id)")
+            con.executemany("insert into g values (?,?)", pairs)
+            expected = [tuple(r[:2]) for r in con.execute(
+                "select model_id, provider_id, count(*) from g group by model_id, provider_id")]
+        finally:
+            con.close()
+        self.assertEqual(expected, [(None, "p"), ("", "p")], "SQLite 升序：NULL 小于空串")
+        got = [k for k, _v in sorted({p: 1 for p in pairs}.items(), key=zusage._sql_group_key)]
+        self.assertEqual(got, expected)
 
 
 class StateKeyedMemoTests(unittest.TestCase):
@@ -739,6 +810,71 @@ class StateKeyedMemoTests(unittest.TestCase):
         self.assertEqual(self._shape(self._snap(forced))["recent"][0][0], forced, "force 会话进入本帧池首")
         self.assertEqual([r[0] for r in self._shape(self._snap())["recent"]], [r[0] for r in first["recent"]],
                          "force 插入污染了记忆里的会话池")
+
+    def test_recent_pool_first_return_is_a_copy_so_force_inserts_do_not_pollute_the_memo(self):
+        """第一次调用（还没有记忆、现排）返回的 ids 也必须是副本：调用方往里插 force 会话，不能写进刚记下的池。
+        上面那条只比较了第二次与第一次的返回值，把首次返回改成不拷贝的变异存活。（审查 B 路）"""
+        zusage._POOL_LAST[0] = None
+        rows = [("sess_b", 200), ("sess_a", 100)]
+        first = zusage._recent_pool(None, rows)
+        first[1].insert(0, "forced")
+        self.assertEqual(zusage._POOL_LAST[0][1][1], ["sess_b", "sess_a"], "记忆里的池被首次调用的返回值污染")
+        self.assertEqual(zusage._recent_pool(None, rows), ("sess_b", ["sess_b", "sess_a"]))
+
+    def test_scope_memo_hit_returns_a_copy_so_consumer_edits_do_not_write_back(self):
+        """命中记忆返回的也是副本：消费端对顶层键的增删不写回缓存。（审查 B 路：把命中改成直接返回缓存里的
+        字典，本用例变红。）"""
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+        try:
+            base = {"started": 1, "last_at": 2}
+            zusage._scope_agent_usage_scope(self.con, "project", sids=[MAIN, SUB], base=base)
+            children = zusage._scope_agent_usage_scope(self.con, "project", sids=[MAIN, SUB], base=base)["children"]
+            hit = zusage._scope_agent_usage_scope(self.con, "project", sids=[MAIN, SUB], base=base)   # 命中记忆的那一次
+            hit.pop("children")
+            hit["extra"] = 1
+            third = zusage._scope_agent_usage_scope(self.con, "project", sids=[MAIN, SUB], base=base)
+        finally:
+            zusage._FRAME_CONTEXT.reset(token)
+        self.assertEqual(third["children"], children, "命中返回的不是副本：消费端的删除写了回去")
+        self.assertNotIn("extra", third)
+
+    def test_scope_memo_is_not_used_when_the_connection_is_not_the_frame_context_one(self):
+        """帧上下文里记的连接与本次调用的连接不是同一个对象时不记忆：键里不带库身份，别的库的同名成员会命中。
+        （审查 B 路：去掉 _scope_au_memo_key 里对连接对象的校验，本用例变红。）"""
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        other = sqlite3.connect(self.path)
+        other.row_factory = sqlite3.Row
+        try:
+            token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+            try:
+                base = {"started": 1, "last_at": 2}
+                self.assertIsNone(zusage._scope_au_memo_key(other, "project", [MAIN, SUB], base, None, None), "换了连接对象：不记忆")
+                zusage._scope_agent_usage_scope(other, "project", sids=[MAIN, SUB], base=base)
+            finally:
+                zusage._FRAME_CONTEXT.reset(token)
+        finally:
+            other.close()
+        self.assertEqual(len(zusage._SCOPE_AU_CACHE), 0, "别的连接上的调用进了记忆")
+
+    def test_scope_memo_key_needs_the_all_projects_block_to_be_ready(self):
+        """全部项目块没建完（例如重建中途失败，ready 里还没有它）时不记忆：键里的状态版本此时对应的是半成品。
+        （审查 B 路没能跑的一条变异：去掉 _scope_au_memo_key 里对 ready 的校验。）"""
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        self.assertIn("all_projects", st.ready)
+        token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+        try:
+            base = {"started": 1, "last_at": 2}
+            self.assertIsNotNone(zusage._scope_au_memo_key(self.con, "all_projects", None, base, st.ap_sess_agg, st.ap_sess_groups))
+            st.ready.discard("all_projects")
+            self.assertIsNone(zusage._scope_au_memo_key(self.con, "all_projects", None, base, st.ap_sess_agg, st.ap_sess_groups),
+                              "块没建完也记忆")
+        finally:
+            zusage._FRAME_CONTEXT.reset(token)
+            st.ready.add("all_projects")
 
     def test_recent_pool_reranks_when_list_content_changes_at_same_length(self):
         """会话池按会话列表**对象**记忆：两个长度相同、内容不同的列表必须各排各的（按长度记忆是错的）。"""
