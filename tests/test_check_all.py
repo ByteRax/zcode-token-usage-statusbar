@@ -228,7 +228,12 @@ def _fake_popen(outputs, raw=None, procs=None, quick=()):
         elif _is_python_test(cmd):
             key = "python-test"
         else:
-            code, text = queue.pop(0) if queue else (0, "")
+            if queue:
+                code, text = queue.pop(0)
+            elif "-e" in cmd:   # 根产物的合并语法检查：缺省给出每个文件一行「通过」的标记（没有标记＝没有证据，门禁判失败）
+                code, text = 0, _syntax_batch_output()
+            else:
+                code, text = 0, ""
             stdout.write(text)
             stdout.flush()
             return _FakeProc(code)
@@ -1559,16 +1564,33 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             self.assertIn("SyntaxError", proc.stdout)
             self.assertIn(mark + "\t" + str(none) + "\tfail\t", proc.stdout)
 
-    def test_syntax_batch_without_any_file_verdict_counts_every_file_as_checked(self):
-        # 合并进程正常结束却一个逐文件标记都没输出（脚本没跑到输出）：整批算通过，每个文件仍各占一步
+    def test_syntax_batch_without_any_file_verdict_fails_closed_on_the_first_file(self):
+        # 合并进程退出码 0 却一个逐文件标记都没输出（脚本没跑到输出）：没有证据不算通过——记在第一个文件名下
+        # 判失败，后面的算没轮到，与退出码非零的分支同款
         target = Path(self._scratch.name) / "batch.json"
         code, out, calls, started, _ = self._run(["--quick", "--report-json", str(target)], quick_outputs=[(0, "")])
-        self.assertEqual((code, started), (0, []))
-        self.assertEqual(sum(1 for call in calls if call[1:2] == ["-e"]), 1)
-        steps = json.loads(target.read_text(encoding="utf-8"))["steps"]
-        roots = [step[3] for step in check_all.syntax_commands("node")]      # 报告的头一批步骤就是根产物的逐文件语法检查
-        self.assertEqual([step["id"] for step in steps[:len(roots)]], roots)
-        self.assertEqual([step["exit_code"] for step in steps[:len(roots)]], [0] * len(roots))
+        self.assertEqual((code, started), (1, []))
+        self.assertEqual(len(calls), 1, "这一步失败之后不再跑后面的预检")
+        self.assertIn("[失败] node --check overlay.js", out)
+        self.assertIn("没有证据不算通过", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual([step["id"] for step in report["steps"]], ["node-check-overlay.js"])
+        self.assertEqual(report["failed_steps"], [{"id": "node-check-overlay.js", "owner": "语法检查"}])
+        self.assertTrue(report["steps"][0]["terminated"])
+
+    def test_syntax_batch_that_stops_halfway_fails_on_the_first_file_without_a_verdict(self):
+        # 标记只输出了一部分、退出码 0：有结果的照记，第一个没结果的文件判失败
+        lines = _syntax_batch_output().splitlines()
+        first, second = check_all.SYNTAX_TARGETS[0], check_all.SYNTAX_TARGETS[1]
+        cut = next(i for i, line in enumerate(lines) if line.startswith(check_all._SYNTAX_MARK + "\t" + second + "\t"))
+        target = Path(self._scratch.name) / "batch.json"
+        code, out, _, _, _ = self._run(["--quick", "--report-json", str(target)], quick_outputs=[(0, "\n".join(lines[:cut]) + "\n")])
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] node --check " + second, out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual([step["id"] for step in report["steps"]], ["node-check-" + first, "node-check-" + second])
+        self.assertEqual([step["id"] for step in report["steps"] if step["terminated"]], ["node-check-" + second])
+        self.assertEqual([step["exit_code"] for step in report["steps"]], [0, 0])
 
     def test_syntax_batch_error_text_without_trailing_newline_ends_at_the_glued_marker(self):
         # 报错正文末尾没有换行时结束标记会粘在最后一行：拆分器按结束标记截断正文，不把它写进日志，也不吃掉后面的标记
@@ -1612,6 +1634,23 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(checks[:len(check_all.syntax_commands("node"))],
                          [["node", "--check", name] for name in check_all.SYNTAX_TARGETS if (ROOT / name).is_file()])
         self.assertEqual(len(checks), len(check_all.syntax_commands("node")) + 2, "再加上油猴脚本构建产物的两条")
+
+    def test_syntax_batchable_reads_the_nearest_package_json_like_node_even_above_the_repo_root(self):
+        # Node 找 package.json 不限于仓库内：仓库之上的目录声明了 type: module 时，仓库里的 .js 也按 ES 模块解析，
+        # 不交给合并进程。读不懂、顶层不是对象、type 不是字符串的 package.json，Node 直接拒绝——同样不合并
+        root = Path(self._scratch.name)
+        (root / "above" / "repo").mkdir(parents=True)
+        with mock.patch.object(check_all, "ROOT", root / "above" / "repo"):
+            self.assertTrue(check_all._syntax_batchable(["overlay.js"]))
+            (root / "above" / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+            self.assertFalse(check_all._syntax_batchable(["overlay.js"]), "仓库之上的声明也算")
+            (root / "above" / "repo" / "package.json").write_text('{"type": "commonjs"}', encoding="utf-8")
+            self.assertTrue(check_all._syntax_batchable(["overlay.js"]), "就近的那份优先于更外层的")
+            for bad in ("null", "[]", '"module"', "123", '{"type": ["module"]}', ""):
+                (root / "above" / "repo" / "package.json").write_text(bad, encoding="utf-8")
+                self.assertFalse(check_all._syntax_batchable(["overlay.js"]), "Node 会拒绝的 package.json：%r" % bad)
+            (root / "above" / "repo" / "package.json").write_text('{"type": "Module"}', encoding="utf-8")
+            self.assertTrue(check_all._syntax_batchable(["overlay.js"]), "只有小写的 module 才是 ES 模块")
 
     def test_a_failing_precheck_fails_before_touching_the_lock(self):
         # 预检在拿互斥锁之前跑：注定失败的运行不排队等锁，锁请求一次都不发生
@@ -1724,7 +1763,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
         # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab / 源码约定）通过后，下一条油猴脚本构建失败
         prefix = 1 + len(check_all.consistency_commands())   # 根产物的语法检查合并成一个进程
-        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
+        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, _syntax_batch_output())] + [(0, "")] * (prefix - 1)
+                                                                + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)
         self.assertEqual(len(calls), prefix + 1)
         self.assertIn("[失败] build_mobile_userscript.py --out-dir", out)
@@ -1999,6 +2039,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
                 if "--test" in cmd:
                     return first
                 raise OSError(24, "Too many open files")
+            if "-e" in cmd:   # 合并后的根产物语法检查：照常给出逐文件「通过」的标记
+                stdout.write(_syntax_batch_output())
             return _FakeProc(0)   # 预检步骤照常通过
 
         self._patch("_sleep", side_effect=_sleep_guard())
@@ -2026,8 +2068,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         def popen(cmd, cwd, stdout, stderr, env, creationflags):
             calls.append(cmd)
             if len(calls) == 1:
-                stdout.flush()
-                return _FakeProc(0)   # 合并后的根产物语法检查：通过
+                stdout.write(_syntax_batch_output())   # 合并后的根产物语法检查：逐文件「通过」的标记
+                return _FakeProc(0)
             if len(calls) == 2:
                 return stuck   # 一致性阶段的第一步：内存超限被看门狗判停且杀不动
             if len(calls) == 3:
@@ -2268,6 +2310,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
                 stdout.write(GREEN["python-test"][1])
                 stdout.flush()
                 return _FakeProc(0)
+            if "-e" in cmd:
+                stdout.write(_syntax_batch_output())   # 合并后的根产物语法检查：逐文件「通过」的标记
             stdout.flush()
             return _FakeProc(0)
 
@@ -2300,6 +2344,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
                 stdout.write(GREEN["python-test"][1])
                 stdout.flush()
                 return never
+            if "-e" in cmd:
+                stdout.write(_syntax_batch_output())   # 合并后的根产物语法检查：逐文件「通过」的标记
             stdout.flush()
             return _FakeProc(0)   # 预检步骤照常秒过
 

@@ -260,19 +260,19 @@ def _is_root_syntax_stage(stage):
 
 
 def _module_type_dir(path):
-    """从 path 所在目录往上找第一份 package.json：它声明 "type": "module" 时返回 True（其中的 .js 按 ES 模块解析）。
-    读不懂的 package.json 也按 True：宁可不合并。"""
+    """从 path 所在目录一路往上找第一份 package.json（与 Node 的查找范围相同，不限于仓库内）：它声明
+    "type": "module" 时返回 True（其中的 .js 按 ES 模块解析）。Node 会直接拒绝的 package.json——读不懂、顶层
+    不是对象、type 不是字符串——这里也按 True：宁可不合并。"""
     folder = Path(path).resolve().parent
-    root = ROOT.resolve()
     for candidate in [folder] + list(folder.parents):
         pkg = candidate / "package.json"
         if pkg.is_file():
             try:
-                return json.loads(pkg.read_text(encoding="utf-8")).get("type") == "module"
+                doc = json.loads(pkg.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return True
-        if candidate == root:
-            break
+            return (not isinstance(doc, dict) or ("type" in doc and not isinstance(doc["type"], str))
+                    or doc.get("type") == "module")
     return False
 
 
@@ -284,8 +284,9 @@ def _syntax_batchable(names):
 
 def _split_syntax_batch(batch, stage, log_dir):
     """把合并进程的那一条记录拆回每个文件一条，字段与逐个起进程时相同。输出里带逐文件标记的按标记算；
-    没有逐文件结果可记（进程没起来、中途被杀、退出码非零却没点名任何文件）时记在第一个还没轮到的文件名下，
-    它后面的算没轮到——读出来与合并前「这一步失败，后面的不再启动」一样。"""
+    没有逐文件结果可记（进程没起来、中途被杀、退出码非零却没点名任何文件，或者正常结束却有文件没拿到结果）
+    时记在第一个还没轮到的文件名下并判失败——没有证据不算通过；它后面的算没轮到，读出来与合并前
+    「这一步失败，后面的不再启动」一样。"""
     output = batch["output"] if batch["output"] is not None else decode_output(batch["log"].read_bytes())
     found, current, lines = {}, None, []
     for line in output.splitlines():
@@ -311,21 +312,17 @@ def _split_syntax_batch(batch, stage, log_dir):
         records[index] = {"name": name, "stem": stem, "code": code, "log": log, "seconds": item["seconds"], "began": offset,
                           "reason": None, "peak": batch["peak"], "agg": batch["agg"], "note": batch["note"], "output": None}
         offset += item["seconds"]
-    if not blamed and batch["code"] == 0 and batch["reason"] is None:
-        # 退出码 0 却没有逐文件标记（脚本没跑到输出就正常结束）：整批算通过，每个文件仍各占一条记录
-        share = batch["seconds"] / max(len(stage), 1)
-        for index, (_kind, name, _cmd, stem) in enumerate(stage):
-            if records[index] is None:
-                log = Path(log_dir) / (stem + ".log")
-                log.write_text("", encoding="utf-8")
-                records[index] = {"name": name, "stem": stem, "code": 0, "log": log, "seconds": share, "began": offset,
-                                  "reason": None, "peak": batch["peak"], "agg": batch["agg"], "note": batch["note"], "output": None}
-                offset += share
-    if not blamed and (batch["reason"] is not None or batch["code"] != 0):
-        index = next((i for i, record in enumerate(records) if record is None), len(records) - 1)
+    missing = [i for i, record in enumerate(records) if record is None]
+    if not blamed and (batch["reason"] is not None or batch["code"] != 0 or missing):
+        index = missing[0] if missing else len(records) - 1
         log = Path(log_dir) / (stage[index][3] + ".log")
+        if batch["code"] == 0 and batch["reason"] is None:
+            # 进程正常结束，却有文件没拿到结果（一个逐文件标记都没有，或标记只输出了一部分）：没有证据不算通过
+            output = (output.rstrip("\n") + "\n" if output.strip() else "") + (
+                "合并进程结束时没有给出「%s」的结果（退出码 0，逐文件标记不全）：没有证据不算通过\n" % stage[index][1])
         log.write_text(output, encoding="utf-8", errors="replace")
-        records[index] = dict(batch, name=stage[index][1], stem=stage[index][3], log=log, output=output)
+        records[index] = dict(batch, name=stage[index][1], stem=stage[index][3], log=log, output=output,
+                              reason=batch["reason"] or "合并进程结束时没有给出逐文件的语法检查结果")
     batch["log"].unlink()
     return records
 

@@ -196,7 +196,7 @@ class ScopedPreflightTests(_ScopeFixture):
     def test_scoped_preflight_failure_stops_before_later_steps_and_tests(self):
         self._plan(gate._dev_plan(risk="L2", quick=("build_pet", "build_mobile_userscript")))
         # 第 2 个被启动的预检步骤是 sync_plugin（第 1 个是合并后的根产物语法检查）：让它失败
-        failing = [(0, ""), (1, "构建校验失败: scripts/build_pet.py\n")]
+        failing = [(0, base._syntax_batch_output()), (1, "构建校验失败: scripts/build_pet.py\n")]
         target = Path(self._scratch.name) / "report.json"
         code, out, calls, started, _ = self._run(["--dev", "--report-json", str(target)], quick_outputs=failing,
                                                  test_outputs=dict(base.GREEN))
