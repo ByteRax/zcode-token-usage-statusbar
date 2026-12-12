@@ -1539,18 +1539,79 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             ok.write_text("const a = 1;\nmodule.exports = a;\n", encoding="utf-8")
             ret.write_text("if (!process.env.ZUSAGE_UNSET) { return; }\n", encoding="utf-8")
             bad.write_text("function ( {\n", encoding="utf-8")
-            for path in (ok, ret):
-                self.assertEqual(subprocess.run(["node", "--check", str(path)], capture_output=True).returncode, 0)
-            self.assertEqual(subprocess.run(["node", "--check", str(bad)], capture_output=True).returncode, 1)
-            proc = subprocess.run(["node", "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none)],
+            shebang, bomshebang = Path(tmp) / "shebang.cjs", Path(tmp) / "bom-shebang.cjs"
+            shebang.write_text("#!/usr/bin/env node\nconst a = 1;\n", encoding="utf-8")
+            bomshebang.write_bytes(b"\xef\xbb\xbf#!/usr/bin/env node\nconst a = 1;\n")
+            node_verdict = {path: subprocess.run(["node", "--check", str(path)], capture_output=True).returncode
+                            for path in (ok, ret, bad, shebang, bomshebang)}
+            self.assertEqual((node_verdict[ok], node_verdict[ret], node_verdict[bad], node_verdict[shebang]), (0, 0, 1, 0))
+            proc = subprocess.run(["node", "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none), str(shebang), str(bomshebang)],
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 1, proc.stderr)
             mark = check_all._SYNTAX_MARK
             self.assertIn(mark + "\t" + str(ok) + "\tok\t", proc.stdout)
             self.assertIn(mark + "\t" + str(ret) + "\tok\t", proc.stdout)
+            self.assertIn(mark + "\t" + str(shebang) + "\tok\t", proc.stdout)
+            # 带 BOM 再带 shebang：node --check 判失败（不摘 shebang），合并脚本不能因为自己先摘了 BOM 而判通过
+            # （本机 node v26 对它判失败；判定若随版本变化，这条断言仍然要求两边一致）
+            self.assertIn(mark + "\t" + str(bomshebang) + "\t" + ("fail" if node_verdict[bomshebang] else "ok") + "\t", proc.stdout)
             self.assertIn(mark + "\t" + str(bad) + "\tfail\t", proc.stdout)
             self.assertIn("SyntaxError", proc.stdout)
             self.assertIn(mark + "\t" + str(none) + "\tfail\t", proc.stdout)
+
+    def test_syntax_batch_without_any_file_verdict_counts_every_file_as_checked(self):
+        # 合并进程正常结束却一个逐文件标记都没输出（脚本没跑到输出）：整批算通过，每个文件仍各占一步
+        target = Path(self._scratch.name) / "batch.json"
+        code, out, calls, started, _ = self._run(["--quick", "--report-json", str(target)], quick_outputs=[(0, "")])
+        self.assertEqual((code, started), (0, []))
+        self.assertEqual(sum(1 for call in calls if call[1:2] == ["-e"]), 1)
+        steps = json.loads(target.read_text(encoding="utf-8"))["steps"]
+        roots = [step[3] for step in check_all.syntax_commands("node")]      # 报告的头一批步骤就是根产物的逐文件语法检查
+        self.assertEqual([step["id"] for step in steps[:len(roots)]], roots)
+        self.assertEqual([step["exit_code"] for step in steps[:len(roots)]], [0] * len(roots))
+
+    def test_syntax_batch_error_text_without_trailing_newline_ends_at_the_glued_marker(self):
+        # 报错正文末尾没有换行时结束标记会粘在最后一行：拆分器按结束标记截断正文，不把它写进日志，也不吃掉后面的标记
+        lines = _syntax_batch_output({"inject-main.cjs": "SyntaxError: boom"}).splitlines()
+        at = next(i for i, line in enumerate(lines) if line == check_all._SYNTAX_END)
+        lines[at - 1] += lines.pop(at)                  # 把结束行粘到正文最后一行的末尾
+        target = Path(self._scratch.name) / "batch.json"
+        code, out, _, _, _ = self._run(["--quick", "--report-json", str(target)], quick_outputs=[(1, "\n".join(lines) + "\n")])
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] node --check inject-main.cjs", out)
+        self.assertIn("SyntaxError: boom", out)
+        self.assertNotIn(check_all._SYNTAX_END, out)             # 结束标记不进报错正文
+        self.assertNotIn(check_all._SYNTAX_MARK, out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual([step["id"] for step in report["steps"] if step["exit_code"]], ["node-check-inject-main.cjs"])
+
+    def test_syntax_batch_falls_back_to_one_process_per_file_for_es_module_targets(self):
+        # 合并进程按 CommonJS 包裹编译；node --check 会按 ES 模块解析的目标（.mjs，或 package.json 声明 type: module
+        # 的目录下的 .js）不交给它：宽严不同就会漏判。整批退回逐个起进程，与合并之前一样
+        self.assertTrue(check_all._syntax_batchable(["overlay.js", "inject-main.cjs"]))
+        self.assertFalse(check_all._syntax_batchable(["overlay.js", "extra.mjs"]))
+        root = Path(self._scratch.name)
+        (root / "pkg").mkdir()
+        self.assertTrue(check_all._syntax_batchable(["pkg/overlay.js"]))
+        (root / "pkg" / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+        with mock.patch.object(check_all, "ROOT", root):
+            self.assertFalse(check_all._syntax_batchable(["pkg/overlay.js"]))       # 就近的 package.json 声明了 module
+            self.assertTrue(check_all._syntax_batchable(["pkg/overlay.cjs"]))
+            self.assertTrue(check_all._syntax_batchable(["overlay.js"]))            # 更外层目录没有声明
+            (root / "package.json").write_text('{"type": "commonjs"}', encoding="utf-8")
+            self.assertFalse(check_all._syntax_batchable(["pkg/overlay.js"]))       # 就近的那份优先于更外层的
+            (root / "pkg" / "package.json").write_text("{not json", encoding="utf-8")
+            self.assertFalse(check_all._syntax_batchable(["pkg/overlay.js"]))       # 读不懂：宁可不合并
+            (root / "pkg" / "package.json").unlink()
+            self.assertTrue(check_all._syntax_batchable(["pkg/overlay.js"]))
+        with mock.patch.object(check_all, "_syntax_batchable", return_value=False):
+            code, out, calls, started, _ = self._run(["--quick"])
+        self.assertEqual((code, started), (0, []))
+        self.assertEqual([call for call in calls if call[1:2] == ["-e"]], [], "不合并")
+        checks = [call for call in calls if call[1:2] == ["--check"]]
+        self.assertEqual(checks[:len(check_all.syntax_commands("node"))],
+                         [["node", "--check", name] for name in check_all.SYNTAX_TARGETS if (ROOT / name).is_file()])
+        self.assertEqual(len(checks), len(check_all.syntax_commands("node")) + 2, "再加上油猴脚本构建产物的两条")
 
     def test_a_failing_precheck_fails_before_touching_the_lock(self):
         # 预检在拿互斥锁之前跑：注定失败的运行不排队等锁，锁请求一次都不发生

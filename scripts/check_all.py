@@ -225,7 +225,7 @@ let bad = 0;
 for (const file of process.argv.slice(1)) {
   const began = Date.now();
   const emit = (verdict, detail) => {
-    process.stdout.write(MARK + "\t" + file + "\t" + verdict + "\t" + (Date.now() - began) + "\n" + detail + (detail ? END + "\n" : ""));
+    process.stdout.write(MARK + "\t" + file + "\t" + verdict + "\t" + (Date.now() - began) + "\n" + detail + (detail ? (detail.endsWith("\n") ? "" : "\n") + END + "\n" : ""));
   };
   let text;
   try {
@@ -235,8 +235,9 @@ for (const file of process.argv.slice(1)) {
     emit("fail", String((err && err.message) || err));
     continue;
   }
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);   // BOM
-  if (text.slice(0, 2) === "#!") text = "//" + text.slice(2);   // 首行 shebang：模块加载时会摘掉
+  // 首行 shebang 换成注释：node --check 也只在正文以 "#!" 开头时摘掉它。这里不摘 BOM——带 BOM 再带 shebang 的文件
+  // node --check 判失败，先摘 BOM 再换 shebang 就会判成通过（比 node --check 宽）
+  if (text.slice(0, 2) === "#!") text = "//" + text.slice(2);
   try {
     // 与 node --check 同样的包裹：按 CommonJS 模块解析（顶层 return 合法），只编译不执行
     new vm.Script("(function (exports, require, module, __filename, __dirname) {" + text + "\n})", {filename: file});
@@ -258,6 +259,29 @@ def _is_root_syntax_stage(stage):
     return bool(stage) and all(kind == "语法" and cmd[1:2] == ["--check"] and not os.path.isabs(cmd[2]) for kind, _name, cmd, _stem in stage)
 
 
+def _module_type_dir(path):
+    """从 path 所在目录往上找第一份 package.json：它声明 "type": "module" 时返回 True（其中的 .js 按 ES 模块解析）。
+    读不懂的 package.json 也按 True：宁可不合并。"""
+    folder = Path(path).resolve().parent
+    root = ROOT.resolve()
+    for candidate in [folder] + list(folder.parents):
+        pkg = candidate / "package.json"
+        if pkg.is_file():
+            try:
+                return json.loads(pkg.read_text(encoding="utf-8")).get("type") == "module"
+            except (OSError, ValueError):
+                return True
+        if candidate == root:
+            break
+    return False
+
+
+def _syntax_batchable(names):
+    """合并进程按 CommonJS 包裹编译，判定的宽严要与 node --check 相同。node --check 会按 ES 模块解析的目标
+    （.mjs，或 package.json 声明 type: module 的目录下的 .js）不交给它：这一批退回逐个起进程，与合并之前一样。"""
+    return not any(name.endswith(".mjs") or (name.endswith(".js") and _module_type_dir(ROOT / name)) for name in names)
+
+
 def _split_syntax_batch(batch, stage, log_dir):
     """把合并进程的那一条记录拆回每个文件一条，字段与逐个起进程时相同。输出里带逐文件标记的按标记算；
     没有逐文件结果可记（进程没起来、中途被杀、退出码非零却没点名任何文件）时记在第一个还没轮到的文件名下，
@@ -269,7 +293,9 @@ def _split_syntax_batch(batch, stage, log_dir):
             _mark, target, verdict, millis = line.split("\t", 3)
             found[target] = {"verdict": verdict, "seconds": int(millis) / 1000.0, "detail": []}
             current, lines = target, found[target]["detail"]
-        elif line == _SYNTAX_END:
+        elif line == _SYNTAX_END or (current is not None and line.endswith(_SYNTAX_END)):
+            if line != _SYNTAX_END:                      # 结束标记粘在报错正文最后一行的末尾
+                lines.append(line[:-len(_SYNTAX_END)])
             current, lines = None, []
         elif current is not None:
             lines.append(line)
@@ -306,9 +332,9 @@ def _split_syntax_batch(batch, stage, log_dir):
 
 def _run_quick_stage(stage, popen, work_dir, mem_mb, deadline):
     """预检的一个阶段。根产物那一批语法检查合并成一个 node 进程跑完，再拆回逐文件记录；其余阶段照旧。"""
-    if not _is_root_syntax_stage(stage):
-        return _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, mem_mb, deadline, stop_on_fail=True)
     names = [cmd[2] for _kind, _name, cmd, _stem in stage]
+    if not _is_root_syntax_stage(stage) or not _syntax_batchable(names):
+        return _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, mem_mb, deadline, stop_on_fail=True)
     batch_step = ("语法", "node --check " + " ".join(names), [stage[0][2][0], "-e", SYNTAX_BATCH_JS] + names, SYNTAX_BATCH_STEM)
     batch = _run_stage([batch_step], 1, popen, work_dir, mem_mb, deadline, stop_on_fail=True)[0]
     return _split_syntax_batch(batch, stage, work_dir) if batch is not None else [None] * len(stage)
