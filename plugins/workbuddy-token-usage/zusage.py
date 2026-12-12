@@ -11929,6 +11929,7 @@ _EMPTY_TURN = {"requests": 0, "retries": 0, "tool_calls": 0, "tool_errors": 0, "
 _REMOTE_NEG = {}                        # (sid, 目标键) -> [查询时刻ms, 生效TTLms]
 _REMOTE_NEG_TTL_OK = 2 * 60 * 1000      # 远端确认"无此会话"后多久内不再问（远端新会话极少数竞态下最迟 2 分钟自愈）
 _REMOTE_NEG_TTL_ERR = 60 * 1000         # ssh 失败/超时：短退避，尽快自愈
+_REMOTE_BUDGET_S = 6.0                  # 一拍里全部远端目标的总预算：预算用完才轮到的目标不再启动
 _REMOTE_TARGET_KEY_RE = re.compile(r"[a-z][a-z0-9]{0,31}")
 _REMOTE_SID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
@@ -12451,22 +12452,23 @@ def _remote_fetch(force_sids, have_local, setup, routes=None, scopes=None):
         if key is not None and cached and now_ms - cached[0] < cached[1] and len(cached) > 2 and cached[2]:
             errs[key] = cached[2]
     # 各目标独立执行；总预算6秒，排队目标不再启动，避免超过桌面15秒看门狗。
-    deadline = time.monotonic() + 6.0
+    deadline = time.monotonic() + _REMOTE_BUDGET_S
     def bounded_query(item):
         key, sids = item
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return key, sids, ({}, None, "remote query budget exhausted")
+            # 没真正查询：这是本机调度的结果，不是远端事实，不能进负缓存（否则 60 秒内不再重试）
+            return key, sids, ({}, None, "remote query budget exhausted"), True
         rc = dict(setup["targets"][key], timeout_s=min(setup["targets"][key]["timeout_s"], remaining))
         try:
             result = _remote_exec(sids, rc, key)
         except Exception as exc:
             result = ({}, None, "remote query failed: " + str(exc)[:160])
-        return key, sids, result
+        return key, sids, result, False
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(bounded_query, groups.items()))
-    for key, sids, (by_sid, t, err) in results:
+    for key, sids, (by_sid, t, err), unattempted in results:
         per_target[key] = by_sid
         by.update(by_sid)
         if isinstance(t, dict):
@@ -12476,7 +12478,7 @@ def _remote_fetch(force_sids, have_local, setup, routes=None, scopes=None):
         for s in sids:
             if s in by_sid:
                 _REMOTE_NEG.pop((s, key), None)
-            else:
+            elif not unattempted:
                 _REMOTE_NEG[(s, key)] = (int(time.time() * 1000), _REMOTE_NEG_TTL_ERR if err else _REMOTE_NEG_TTL_OK, err)
     if scopes is not None:
         by = {}
