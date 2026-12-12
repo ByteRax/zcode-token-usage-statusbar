@@ -532,6 +532,45 @@ class TodayScopeFromIncrementalStateTests(unittest.TestCase):
         self.assertEqual(whole["main"]["requests"], 2)
         self.assertEqual(later["main"]["requests"], 1, "第二个窗口拿到了上一个窗口的结果（今日块被记忆了）")
 
+    def test_today_block_with_the_same_start_but_another_end_uses_the_partition_sql(self):
+        """日窗口两端的核对各钉一次：上面那条用例的窗口起点不同，只删「终点相等」那半句比较时它仍绿
+        （第二轮审查）。这里起点相同、终点早 1 毫秒。"""
+        self._fixed_row("a1", "alpha-model", "prov-z", 100)
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        with mock.patch.object(zusage._IncrState, "get_today_scope",
+                               side_effect=AssertionError("终点不同却读了状态的分区")):
+            token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+            try:
+                scope = zusage._scope_agent_usage_scope(self.con, "today", base=None,
+                                                        start_ms=st.today_start_ms, end_ms=st.today_end_ms - 1)
+            finally:
+                zusage._FRAME_CONTEXT.reset(token)
+        self.assertIsNotNone(scope)
+        self.assertEqual(scope["main"]["requests"], 1)          # 那一行完成于当天起点后 1 小时，仍在窗口里
+
+    def test_today_block_does_not_read_state_partitions_for_another_connection(self):
+        """帧上下文里记的连接与本次调用的连接不是同一个对象：不读状态的分区（那是另一个连接上建的状态），
+        回退原分区 SQL。（第二轮审查：去掉今日块取帧上下文状态时对连接对象的校验，此前没有用例变红。）"""
+        self._fixed_row("a1", "alpha-model", "prov-z", 100)
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        other = sqlite3.connect(self.path)
+        other.row_factory = sqlite3.Row
+        try:
+            with mock.patch.object(zusage._IncrState, "get_today_scope",
+                                   side_effect=AssertionError("换了连接对象却读了状态的分区")):
+                token = zusage._FRAME_CONTEXT.set([self.con, zusage._FRAME_UNSET, st, {}])
+                try:
+                    scope = zusage._scope_agent_usage_scope(other, "today", base=None,
+                                                            start_ms=st.today_start_ms, end_ms=st.today_end_ms)
+                finally:
+                    zusage._FRAME_CONTEXT.reset(token)
+        finally:
+            other.close()
+        self.assertIsNotNone(scope)
+        self.assertEqual(scope["main"]["requests"], 1)
+
     def test_state_partition_never_runs_the_full_table_partition_sql(self):
         rng = random.Random(7)
         self._add_rows(self.con, rng, 40, "n")
@@ -605,6 +644,22 @@ class TodayPartAddUnitTests(unittest.TestCase):
         finally:
             con.close()
         self.assertEqual(expected, [(None, "p"), ("", "p")], "SQLite 升序：NULL 小于空串")
+        got = [k for k, _v in sorted({p: 1 for p in pairs}.items(), key=zusage._sql_group_key)]
+        self.assertEqual(got, expected)
+
+    def test_group_order_puts_a_null_provider_before_the_empty_string_like_sqlite(self):
+        """供应商那一列同理：NULL 排在 '' 之前。模型名全相同、'' 先插入，只看供应商——只去掉键里供应商的
+        NULL 位时两者键相同，排序退化成插入序。（第二轮审查）"""
+        pairs = [("m", ""), ("m", None)]
+        con = sqlite3.connect(":memory:")
+        try:
+            con.execute("create table g (model_id, provider_id)")
+            con.executemany("insert into g values (?,?)", pairs)
+            expected = [tuple(r[:2]) for r in con.execute(
+                "select model_id, provider_id, count(*) from g group by model_id, provider_id")]
+        finally:
+            con.close()
+        self.assertEqual(expected, [("m", None), ("m", "")], "SQLite 升序：NULL 小于空串")
         got = [k for k, _v in sorted({p: 1 for p in pairs}.items(), key=zusage._sql_group_key)]
         self.assertEqual(got, expected)
 

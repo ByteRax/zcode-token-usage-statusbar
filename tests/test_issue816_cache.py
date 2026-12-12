@@ -1461,6 +1461,8 @@ class Issue816CacheTests(unittest.TestCase):
         st = zusage._incr_get(self.con)
         st._ensure_unified(self.con)
         self.assertTrue(st.covers_agg_valid)
+        saved = dict(zusage._COVERS_CACHE)                  # 本用例往里写了水位与规则：结束前复位（这个类的 setUp 不清它）
+        self.addCleanup(lambda: (zusage._COVERS_CACHE.clear(), zusage._COVERS_CACHE.update(saved)))
         fresh = lambda wm, rules: zusage._COVERS_CACHE.update(ts=time.monotonic(), wm=wm, rules=rules)  # noqa: E731
         fresh(("another-db", 7), st.covers)                   # 水位不是这个库的这一行
         with mock.patch.object(zusage, "_provider_first_token_cover_rules", return_value=st.covers) as ask:
