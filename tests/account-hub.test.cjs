@@ -249,6 +249,49 @@ test("dead login token falls back to quota-only manual key verification", async 
   // 登录侧可用的对照：外部 key 仍然严格拒绝（上一条测试已覆盖），这里不再重复
 });
 
+// 登录侧拒绝的另一种形态：HTTP 状态线 401 / 403（网关、反代），不是 200 + 业务信封。
+// httpJson 给这种错只带 .status 不带 .code；同文件 resolveQueryCredential 早已把它算作 login_expired。
+for (const status of [401, 403]) {
+  test(`manual key verification treats an HTTP ${status} status line from the login side as a dead login`, async (t) => {
+    const { core, quota } = fixture(t);
+    const channel = core.readChannel(JSON.parse(identity("bigmodel", "a", { "oauth:bigmodel:access_token": "fixture-login" })));
+    const ownId = "a".repeat(32);
+    const seen = [];
+    t.mock.method(globalThis, "fetch", async (url, request) => {
+      seen.push({ url, auth: request.headers.authorization });
+      if (url.endsWith("/getCustomerInfo")) return { ok: false, status, text: async () => "" };
+      return { ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "Pro" } }) };
+    });
+    const pasted = ownId + "." + "f".repeat(16);
+    const r = await quota.verifyManualKey(channel, pasted);
+    assert.equal(r.level, "Pro");
+    assert.equal(r.ownershipSkipped, true, `状态线 ${status} 与信封 401 同义：登录侧不可用，跳过归属校验并如实标记`);
+    assert.equal(seen.some((s) => s.url.includes("api_keys")), false, "登录侧失败后不应再尝试 api_keys 归属对账");
+    assert.equal(seen.at(-1).auth, pasted, "额度查询应使用粘贴的 key");
+  });
+}
+
+test("manual key verification still rejects when the login side fails for a non-auth reason", async (t) => {
+  const { core, quota } = fixture(t);
+  const channel = core.readChannel(JSON.parse(identity("bigmodel", "a", { "oauth:bigmodel:access_token": "fixture-login" })));
+  const ownId = "a".repeat(32);
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    seen.push({ url, auth: request.headers.authorization });
+    // 登录侧瞬时不可用（连不上 / 网关 5xx）：不是「登录已失效」，不得借此跳过归属校验
+    if (url.endsWith("/getCustomerInfo")) {
+      if (seen.length % 2) throw new Error("ECONNRESET");
+      return { ok: false, status: 502, text: async () => "" };
+    }
+    return { ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "Pro" } }) };
+  });
+  const pasted = ownId + "." + "9".repeat(16);
+  await assert.rejects(quota.verifyManualKey(channel, pasted), /连接失败/);
+  await assert.rejects(quota.verifyManualKey(channel, pasted), /HTTP 502/);
+  assert.equal(seen.length, 2, "登录侧非鉴权失败：两次都停在 getCustomerInfo，没有拿粘贴的 key 去查额度");
+  assert.ok(seen.every((s) => s.url.endsWith("/getCustomerInfo")));
+});
+
 function mainFixture(t) {
   const paths = fixture(t);
   const { core, quota } = paths;

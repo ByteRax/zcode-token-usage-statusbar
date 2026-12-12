@@ -320,7 +320,10 @@ async function verifyManualKey(channel, manualKey) {
         const { list } = await listKeys(channel, pickOrgProject(customer));
         if (!list.some((k) => k && k.apiKey === id)) throw new Error("无法确认此 apiKey 属于该账号的 Coding Plan 项目");
       } catch (e) {
-        if (e.code !== "login_expired" && e.code !== "customer_failed") throw e;
+        /* 登录侧以 HTTP 状态线 401 / 403 拒绝（网关、反代形态，不是 200 + 业务信封）时，httpJson 抛的错
+         * 只带 .status——与 resolveQueryCredential 同口径算登录已失效。其余失败（网络、5xx、解析）照旧上抛：
+         * 瞬时不可用不是「登录失效」，不得借此跳过归属校验。 */
+        if (e.code !== "login_expired" && e.code !== "customer_failed" && !(e.status === 401 || e.status === 403)) throw e;
         ownershipSkipped = true;
       }
     } else {
