@@ -183,6 +183,116 @@ class RepoCase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"VERSION v10 → v11")
 
+    def _land_a_bumped_pr_on_main_then_rebase_work_onto_it(self, subject="Merge pull request #50 from owner/feat-x"):
+        """主线合入一个升到 v11 的 PR（GitHub 合并提交），再把 work 分支挪到它之上；fork/main 仍停在 base。"""
+        _git(self.repo, "checkout", "--quiet", "-b", "landed", self.base)
+        self.write({HOME: _bumped()})
+        self.commit(subject)
+        landed = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "--quiet", "-B", "work", landed)
+        return landed
+
+    def test_pr_merge_subject_without_a_from_clause_is_still_an_anchor(self):
+        # 头分支合并后被删，GitHub 的合并提交主题只剩「Merge pull request #890」——本仓主线第一父链上
+        # 约七分之一的合并提交是这种形态。识别条件不能依赖「from …」，否则守卫在这种合并点上静默失效。
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it("Merge pull request #890")
+        self.write({SHARD: "    function a() { return 2; }\n"})
+        self.commit("own change without bump")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("没离开主线合并点", out)
+        self.assertIn("VERSION 仍是 v11", out)
+
+    def test_explicit_stale_base_is_told_to_change_the_base_not_to_fetch(self):
+        # 显式 --base 多是提交号，fetch 不会让它移动：提示不能让人去 fetch
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: "    function a() { return 2; }\n"})
+        self.commit("own change without bump")
+        code, out = self.run_check("--base", self.base)
+        self.assertEqual(code, 1, out)
+        self.assertIn("--base 换成真正的合并目标提交", out)
+        self.assertNotIn("git fetch", out)
+        # 缺省基线是远端跟踪引用：刷新它要 fetch
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("先 git fetch 刷新基线再查", out)
+
+    def test_stale_remote_tracking_base_does_not_lend_main_s_own_bump_to_the_branch(self):
+        # 本地 refs/remotes/fork/main 没 fetch、停在 v10；真正的合并目标已经是 v11。分支 rebase 到它之上、
+        # 改了分片代码却没升号：VERSION(v11) > 基线(v10) 只是主线自己的升号，不能算成本分支的。
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: "    function a() { return 2; }\n"})
+        self.commit("own change without bump")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("[违规]", out)
+        self.assertIn("VERSION 仍是 v11", out)
+        self.assertIn("主线合并点", out)
+        self.assertIn("fork/main 停在", out)
+        self.assertIn(SHARD, out)
+
+    def test_branch_rebased_onto_new_main_with_its_own_bump_still_passes(self):
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: "    function a() { return 2; }\n", HOME: _bumped("v12")})
+        self.commit("own change with bump")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v10 → v12")
+        # 基线刷新到真正的合并目标之后，走原来的口径，同样通过
+        _git(self.repo, "update-ref", "refs/remotes/fork/main", landed)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v11 → v12")
+
+    def test_rebased_branch_with_no_code_change_of_its_own_is_not_flagged(self):
+        # 挪到新主线之上后只改了注释：没有自己的代码改动，不算违规
+        self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        self.write({SHARD: SHARD_BASE + "    // 只是注释\n"})
+        self.commit("comment only")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\].*VERSION v10 → v11")
+
+    def test_merging_main_into_the_branch_is_not_a_main_line_anchor(self):
+        # 把新主线并进分支（合并提交在分支这一侧）：不算「分支基于主线合并点」，仍按原口径
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()
+        _git(self.repo, "checkout", "--quiet", "-B", "side", self.base)
+        self.write({SHARD: "    function a() { return 7; }\n"})
+        self.commit("side change")
+        _git(self.repo, "merge", "--quiet", "--no-ff", "-m", "Merge remote-tracking branch 'fork/main' into side", landed)
+        self.write({SHARD: "    function a() { return 8; }\n"})
+        self.commit("side change after merge")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("主线合并点", out)
+
+    def test_head_being_the_pr_merge_commit_itself_is_not_an_anchor(self):
+        # 本地 main 刚合入一个自己升了号的 PR、fork/main 还没刷新（gh pr merge 后的常态）：HEAD 带着合并主题，
+        # 应当通过（v10 → v12）。注意这条夹具的 HEAD 是单亲提交——它钉的是「不误伤」，钉不住「排除 HEAD」；
+        # 后者由 test_a_pr_merge_commit_on_main_that_forgot_to_bump_is_still_caught 用真的合并提交来钉。
+        _git(self.repo, "checkout", "--quiet", "-B", "mainline", self.base)
+        self.write({SHARD: "    function a() { return 30; }\n", HOME: _bumped("v12")})
+        self.commit("Merge pull request #51 from owner/feat-y")
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"\[通过\] 分片代码改动 2 个，VERSION v10 → v12")
+
+    def test_a_pr_merge_commit_on_main_that_forgot_to_bump_is_still_caught(self):
+        # 「排除 HEAD」真正起作用的场景：HEAD 自己是一处真的 PR 合并提交（两个父），它并入的分片改动没升号，
+        # 下方还有更早的主线合并点。不排除 HEAD 时锚点就是它自己、「其后的改动」恒为空，这次漏升号就看不见。
+        # （上一条用例的 HEAD 是带合并主题的单亲提交，去掉排除后结局不变，钉不住这个条件。）
+        landed = self._land_a_bumped_pr_on_main_then_rebase_work_onto_it()   # 主线合并点：v11
+        _git(self.repo, "checkout", "--quiet", "-b", "feat-y", landed)
+        self.write({SHARD: "    function a() { return 31; }\n"})
+        self.commit("feat-y change without bump")
+        _git(self.repo, "checkout", "--quiet", "landed")
+        _git(self.repo, "merge", "--quiet", "--no-ff", "-m", "Merge pull request #51 from owner/feat-y", "feat-y")
+        self.assertEqual(len(_git(self.repo, "rev-parse", "HEAD^@").split()), 2, "HEAD 是真的合并提交")
+        code, out = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("没离开主线合并点", out)
+        self.assertIn("VERSION 仍是 v11", out)
+
     def test_version_lower_than_base_is_a_violation(self):
         self.write({SHARD: "    function a() { return 2; }\n", HOME: HOME_BASE.replace('"v10"', '"v9.1"')})
         self.commit()

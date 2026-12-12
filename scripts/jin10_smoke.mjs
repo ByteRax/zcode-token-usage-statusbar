@@ -29,7 +29,14 @@ async function rpc(method, params, id) {
 }
 
 const steps = [];
+let failed = false;
+/* 结论进退出码：任一步不是 2xx、回包不是 JSON、JSON-RPC 报错、或工具调用回了 isError，都算没过
+ * （MCP 的工具级错误载荷在 result.isError 里，不在 JSON-RPC error 字段）。证据照常落盘（含失败现场），
+ * 但自动化与存档流程据退出码判定——以前除缺 Token（2）外一律 0，失败冒烟与成功不可区分。 */
+const stepFailed = (r) => !(r.status >= 200 && r.status < 300) || !r.msg || !!r.msg.error
+  || !!(r.msg.result && r.msg.result.isError === true);
 const step = (name, r) => {
+  if (stepFailed(r)) failed = true;
   steps.push({ name, status: r.status, ms: r.ms, contentType: r.contentType, body: r.msg || r.raw });
   console.log(`[${name}] http=${r.status} ${r.ms}ms ${r.contentType}`);
   console.log(scrub(JSON.stringify(r.msg || r.raw)).slice(0, 1500));
@@ -41,12 +48,17 @@ try {
     step("tools/call get_quote", await rpc("tools/call", { name: "get_quote", arguments: { symbol: "XAUUSD" } }, 3));
   }
 } catch (e) {
+  failed = true;
   steps.push({ name: "error", message: scrub(e && e.message ? e.message : e) });
   console.log("[error]", scrub(e && e.message ? e.message : e));
 }
 if (outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const file = path.join(outDir, "jin10-smoke-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json");
-  fs.writeFileSync(file, scrub(JSON.stringify({ url: URL_, at: new Date().toISOString(), steps }, null, 2)));
+  fs.writeFileSync(file, scrub(JSON.stringify({ url: URL_, at: new Date().toISOString(), ok: !failed, steps }, null, 2)));
   console.log("saved", file);
+}
+if (failed) {
+  console.error("冒烟未通过（见上方步骤；退出码 1）");
+  process.exitCode = 1;
 }

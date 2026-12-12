@@ -1070,6 +1070,21 @@
       "reason": "单价表同步脚本"
     },
     {
+      "id": "fam_single_script_jin10_smoke",
+      "risk": "L1",
+      "dependency_group": "script_jin10_smoke",
+      "source_globs": [
+        "scripts/jin10_smoke.mjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/jin10-smoke-exit.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "金十准入冒烟脚本及其退出码回归（不联网，fetch 替身）"
+    },
+    {
       "id": "fam_aqe_tools",
       "risk": "L2",
       "dependency_group": "aqe_tools",
