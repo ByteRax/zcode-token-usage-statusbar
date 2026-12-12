@@ -2429,9 +2429,10 @@ def _fast_gate_shadow_row(plan, report):
         failed.extend(item.get("file") for item in ff if item.get("file"))
     missed = sorted({f for f in failed if f not in scoped})
     stage = report.get("failure_stage")
-    # 与主循环同款：退出码非零，或被终止／没有证据（terminated 非空、退出码可能是 0），都算失败的预检步骤
+    # 与主循环同款：退出码非零，或被终止／没有证据（terminated 不是 None、退出码可能是 0），都算失败的预检步骤；
+    # scripts/fast_gate_replay.py 的回放行按同一条判，改这里时一起改
     failed_steps = sorted({s.get("id") for s in report.get("steps") or ()
-                           if s.get("id") and (s.get("exit_code") not in (0, None) or s.get("terminated"))})
+                           if s.get("id") and (s.get("exit_code") not in (0, None) or s.get("terminated") is not None)})
     preflight_missed = []
     if stage == "preflight" and failed_steps:
         every = all_quick_steps("node", "<tmp>")

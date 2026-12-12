@@ -1596,6 +1596,22 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual([step["id"] for step in report["steps"] if step["terminated"]], ["node-check-" + second])
         self.assertEqual([step["exit_code"] for step in report["steps"]], [0, 0])
 
+    def test_syntax_batch_with_every_verdict_ok_but_a_nonzero_exit_blames_no_file(self):
+        # 每个文件都有「通过」的标记、合并进程却以非零退出码结束：说不出是哪个文件，记在最后一个文件名下判失败，
+        # 原因写明「以该退出码结束，却没有点名任何文件」——不是「没有给出逐文件结果」（那是另一回事）
+        target = Path(self._scratch.name) / "batch.json"
+        code, _, calls, started, _ = self._run(["--quick", "--report-json", str(target)], quick_outputs=[(1, _syntax_batch_output())])
+        self.assertEqual((code, started), (1, []))
+        self.assertEqual(len(calls), 1, "这一步失败之后不再跑后面的预检")
+        report = json.loads(target.read_text(encoding="utf-8"))
+        ids = ["node-check-" + name.replace("/", "__") for name in check_all.SYNTAX_TARGETS]   # 步骤 id 的写法与 quick_stages 相同
+        self.assertEqual([step["id"] for step in report["steps"]], ids)
+        self.assertEqual([(step["exit_code"], step["terminated"]) for step in report["steps"][:-1]],
+                         [(0, None)] * (len(ids) - 1), "有结果的文件照常记通过")
+        self.assertEqual((report["steps"][-1]["exit_code"], report["steps"][-1]["terminated"]),
+                         (1, "合并进程以退出码 1 结束，却没有点名任何文件"))
+        self.assertEqual(report["failed_steps"], [{"id": ids[-1], "owner": "语法检查"}])
+
     def test_syntax_batch_error_text_without_trailing_newline_ends_at_the_glued_marker(self):
         # 报错正文末尾没有换行时结束标记会粘在最后一行：拆分器按结束标记截断正文，不把它写进日志，也不吃掉后面的标记
         lines = _syntax_batch_output({"inject-main.cjs": "SyntaxError: boom"}).splitlines()
@@ -1658,14 +1674,16 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
 
     def test_shadow_row_counts_steps_that_failed_with_exit_code_zero(self):
         # 预检步骤的失败不只看退出码：被看门狗终止、或「没有证据」的步骤退出码可能是 0，失败写在 terminated 里。
-        # 影子对照行挑失败步骤必须与主循环同款，否则这类失败不进它的 failed_steps（第三轮审查）
+        # 影子对照行挑失败步骤必须与主循环同款（主循环判的是 terminated is not None，空串也算），否则这类失败
+        # 不进它的 failed_steps（第三轮、第四轮审查）
         report = {"run_id": "r", "verdict": "FAILED", "failure_stage": "preflight", "suites": [],
                   "steps": [{"id": "node-check-overlay.js", "exit_code": 0, "terminated": "合并进程结束时没有给出逐文件的语法检查结果"},
                             {"id": "build_pet", "exit_code": None, "terminated": "spawn-error"},
                             {"id": "sync_plugin", "exit_code": 0, "terminated": None},
-                            {"id": "ui_lab_build", "exit_code": 1, "terminated": None}]}
+                            {"id": "ui_lab_build", "exit_code": 1, "terminated": None},
+                            {"id": "agent_docs", "exit_code": 0, "terminated": ""}]}
         row = check_all._fast_gate_shadow_row({"dev": {"required_quick_ids": []}}, report)
-        self.assertEqual(row["failed_steps"], ["build_pet", "node-check-overlay.js", "ui_lab_build"])
+        self.assertEqual(row["failed_steps"], ["agent_docs", "build_pet", "node-check-overlay.js", "ui_lab_build"])
 
     def test_a_failing_precheck_fails_before_touching_the_lock(self):
         # 预检在拿互斥锁之前跑：注定失败的运行不排队等锁，锁请求一次都不发生

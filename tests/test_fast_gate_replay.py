@@ -231,6 +231,20 @@ class CohortAttributionTests(unittest.TestCase):
         self.assertEqual(row2["cohorts_tested"], ["fam_aqe_tools"])
         self.assertEqual(row2["eligible_cohorts"], [], "scoped 没签：没有可归因的 eligible cohort")
 
+    def test_step_that_failed_with_exit_code_zero_counts_as_a_failed_precheck_step(self):
+        # 与 check_all._fast_gate_shadow_row 同款：退出码 0 但被终止／没有证据的预检步骤也算失败（合并语法检查
+        # 「没有给出逐文件结果」的失败就是这个形状），否则这类击杀不进 failed_steps，也不进 preflight_risk
+        report = {"verdict": "FAILED", "failure_stage": "preflight", "suites": [],
+                  "steps": [{"id": "sync_plugin", "exit_code": 0, "terminated": None},
+                            {"id": "agent_docs", "exit_code": 0, "terminated": ""},
+                            {"id": "node-check-overlay.js", "exit_code": 0, "terminated": "合并进程结束时没有给出逐文件的语法检查结果"}]}
+        row = replay.build_shadow_row(self._plan_payload(), report, "c" * 40, "b" * 40)
+        self.assertEqual(row["failed_steps"], ["agent_docs", "node-check-overlay.js"])
+        self.assertTrue(row["preflight_caught"])
+        self.assertFalse(row["preflight_covered_by_scoped"], "scoped 预检集是空的：这个击杀在快车道上抓不到")
+        s = replay.aggregate([dict(row, candidate_kind="mutation", eligible_plan=True)], base_failed=set())
+        self.assertEqual((s["adversarial"], len(s["preflight_risk"])), (0, 1), "进 preflight_risk，不算对抗证据")
+
     def test_aggregate_collects_the_cohort_unions_into_the_proof(self):
         rows = [
             _row(candidate_kind="l1", cohorts_tested=["single_test"], eligible_cohorts=["single_test"]),

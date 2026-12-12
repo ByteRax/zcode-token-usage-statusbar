@@ -242,8 +242,9 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
     # 预检层失败（如构建一致性 sync_plugin）：full 的预检是完整 34 项；scoped 门禁只跑规则点名
     # 的子集——失败步骤在不在 scoped 预检集里，决定这类候选在快车道上会不会被抓到（2026-12-08
     # 回放实测：源码变异全部被 sync_plugin 秒抓——这正是「生成物必须一致」政策要抓的东西）
+    # 与 check_all._fast_gate_shadow_row 同款：退出码非零，或被终止／没有证据（terminated 不是 None，退出码可能是 0）
     failed_steps = sorted({s.get("id") for s in (full_report or {}).get("steps") or []
-                           if s.get("exit_code") not in (0, None) and s.get("id")})
+                           if s.get("id") and (s.get("exit_code") not in (0, None) or s.get("terminated") is not None)})
     stage = (full_report or {}).get("failure_stage")
     # 资格按候选自己（历史版本）的影子判定记：只有「有资格走 scoped」的候选，其 scoped_missed
     # 才构成假放行样本——没资格的候选 gate 本来就跑完整检查，不存在快车道放行这回事
