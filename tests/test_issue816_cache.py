@@ -1396,6 +1396,35 @@ class Issue816CacheTests(unittest.TestCase):
         self.assertTrue(st.sync(self.con))
         self.assertEqual((st.today_sub[0], st.today_main[0]), (2, 2))
 
+    def test_today_scope_is_not_served_until_the_today_block_is_ready(self):
+        """_ensure_today 先建出空的分区桶、累加完才把 today 放进 ready。它在已发布的状态上重建 today 块时
+        中途抛 Python 异常：桶已经存在但没建完，get_today_scope 必须返回 None 让调用方回退分区 SQL，不能把
+        空分区当成「今天 0 次请求」。（变异：把 ready 那个判断去掉，本用例变红。）"""
+        self.session("s1")
+        now_ms = int(time.time() * 1000)
+        day = zusage._day_start()
+        s_ms, e_ms = zusage._epoch_ms(day), zusage._epoch_ms(day + timedelta(days=1))
+        self._today_row("t-main-1", "s1", "main_turn", 40, max(s_ms, now_ms - 3600_000))
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        self.assertEqual(st.get_today_scope()[1][0][0], 1, "建完之后：主分区 1 次请求")
+        real = zusage._IncrState._apply_today
+        calls = []
+
+        def flaky(self_, rows):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("injected into the first today apply")
+            return real(self_, rows)
+
+        st.ready.discard("today")                      # 例如跨日之后 today 块要在已发布的状态上重建
+        with mock.patch.object(zusage._IncrState, "_apply_today", flaky):
+            with self.assertRaises(RuntimeError):
+                st._ensure_today(self.con)
+        self.assertNotIn("today", st.ready)
+        self.assertIsNotNone(st.today_main, "桶已经建出来了")
+        self.assertIsNone(st.get_today_scope(), "没建完的 today 块不能当结果")
+
     def test_sync_success_leaves_published_model_level_nodes_untouched(self):
         """成功的 delta sync 之后，上一帧已发布的模型级节点（今日模型分组、今日逐模型速率、全部项目逐模型
         速率）内容不变、且与新状态里的节点不是同一对象；今日主/子分区桶同理。"""

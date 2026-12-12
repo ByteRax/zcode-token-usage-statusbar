@@ -6457,8 +6457,10 @@ class _IncrState:
         「今天」全表扫描）：((子分区 16 标量, 子分组行), (主分区 16 标量, 主分组行))。
         16 标量与分区 SQL 的列逐位同序；分组行形如 _models_cost_from_rows 的输入，按 (原始模型名,
         供应商) 升序给行——与分区 SQL 的 GROUP BY 输出序一致（NULL 在前；下游 models 明细的同 total
-        平局依赖行序）。today 块还没建出分区桶时返回 None，调用方回退原分区 SQL。"""
-        if self.today_sub is None or self.today_main is None:
+        平局依赖行序）。today 块还没建完（没进 ready）或还没建出分区桶时返回 None，调用方回退原分区 SQL。"""
+        # today 块没建完就不当作结果：_ensure_today 先建出空桶再累加，最后才把 today 放进 ready；冷建中途
+        # 抛 Python 异常时桶已存在但没建完，只判桶不是 None 会把空分区当成「今天 0 次请求」交给调用方
+        if "today" not in self.ready or self.today_sub is None or self.today_main is None:
             return None
         out = []
         for part, groups in ((self.today_sub, self.today_sub_raw),
