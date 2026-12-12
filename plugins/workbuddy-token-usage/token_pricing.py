@@ -21,7 +21,6 @@ import os
 import re
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 PRICING_URL = "https://models.dev/api.json"
@@ -885,6 +884,9 @@ def _write_cache(payload):
 
 
 def _fetch_json(url):
+    # 惰性导入：只有真正联网拉价表/汇率时才需要 urllib.request（它会带起 http.client / email / ssl，
+    # 冷启动实测多约 20ms）；一次性 CLI、hook 路径与绝大多数 serve 请求从不走到这里。
+    import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "zcode-token-usage-statusbar-pricing/1"})
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
         if resp.status != 200:

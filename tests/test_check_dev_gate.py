@@ -384,7 +384,7 @@ class DevGateModeTests(base._MainFixture, base._HandlerLeakGuard, unittest.TestC
         code, out, calls, started, _ = self._run(["--dev"], test_outputs=dict(base.GREEN))
         self.assertEqual((code, started), (5, []), out)
         self.assertFalse([c for c in calls if "--test" in c or base._is_python_test(c)], "没有已证明的测试就不起测试进程")
-        self.assertEqual(len(calls), len(check_all.SYNTAX_TARGETS) + len(check_all.consistency_commands()) + 4, "预检照常全跑")
+        self.assertEqual(len(calls), 1 + len(check_all.consistency_commands()) + 4, "预检照常全跑（根产物的语法检查合并成一个进程）")
         self.lock_mock.assert_not_called()
         self.assertIn("[结果] FULL_REQUIRED（high_risk_path:inject-main.cjs (matched inject-main.cjs)）：没有已证明的定向测试可跑", out)
         self.assertNotIn("FULL PASS", out)
@@ -425,9 +425,9 @@ class DevGateModeTests(base._MainFixture, base._HandlerLeakGuard, unittest.TestC
         target = Path(self._scratch.name) / "docs.json"
         code, out, calls, started, _ = self._run(["--dev", "--report-json", str(target)])
         self.assertEqual((code, started), (0, []), out)
-        # 只跑预检；范围按计划点名的预检来（这份替身计划点名 sync_plugin）：九个语法检查 + sync_plugin 及其依赖
-        # sync_workbuddy_plugin + 两道常跑的静态棘轮。按需预检的规则见 test_check_dev_scope
-        self.assertEqual(len(calls), len(check_all.SYNTAX_TARGETS) + 4)
+        # 只跑预检；范围按计划点名的预检来（这份替身计划点名 sync_plugin）：根产物的语法检查（合并成一个进程）
+        # + sync_plugin 及其依赖 sync_workbuddy_plugin + 两道常跑的静态棘轮。按需预检的规则见 test_check_dev_scope
+        self.assertEqual(len(calls), 1 + 4)
         self.lock_mock.assert_not_called()
         self.assertIn("[风险] L0", out)
         self.assertIn("[结果] DEV PASS（L0 纯文档：只跑了预检；不是行为回归，不是全量通过）", out)

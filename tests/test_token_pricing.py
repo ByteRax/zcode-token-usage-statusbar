@@ -11,6 +11,7 @@ import calendar
 import json
 import sys
 import tempfile
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -616,6 +617,36 @@ class PeakValleyTests(unittest.TestCase):
         # 非法时刻按契约向上抛（zusage 侧 _peak_segment_safe 宽捕获后省略），本函数不吞
         with self.assertRaises(ValueError):
             tp.peak_snapshot_segment("abc")
+
+
+class LazyUrllibImportTests(unittest.TestCase):
+    """导入 token_pricing 不再带起 urllib.request（它会加载 http.client / email / ssl，冷启动多约
+    20ms）；真正调用 _fetch_json 时才加载。子进程里断言，不受本进程其它用例已导入的影响；
+    联网入口被桩掉，零网络请求（变异：把 import urllib.request 挪回模块顶层，首个断言变红）。"""
+
+    def _run(self, body):
+        code = "import socket, sys, token_pricing\n" + body
+        proc = subprocess.run([sys.executable, "-B", "-c", code], cwd=str(REPO),
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.split()
+
+    def test_import_does_not_load_urllib_request(self):
+        self.assertEqual(self._run("print(int('urllib.request' in sys.modules), int('http.client' in sys.modules))"),
+                         ["0", "0"])
+
+    def test_fetch_json_loads_it_on_first_use_without_network(self):
+        # 审计钩子在 socket.getaddrinfo / socket.connect 事件上抛错：导入不受影响，连接在建立前被拦
+        out = self._run(
+            "print(int('urllib.request' in sys.modules))\n"
+            "def _audit(event, args):\n"
+            "    if event in ('socket.getaddrinfo', 'socket.connect', 'socket.sendto'):\n"
+            "        raise OSError('network disabled in test')\n"
+            "sys.addaudithook(_audit)\n"
+            "try:\n    token_pricing._fetch_json('http://127.0.0.1:9/x')\n"
+            "except OSError:\n    print('blocked')\n"
+            "print(int('urllib.request' in sys.modules))\n")
+        self.assertEqual(out, ["0", "blocked", "1"])
 
 
 if __name__ == "__main__":

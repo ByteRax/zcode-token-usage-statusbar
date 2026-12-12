@@ -5326,6 +5326,82 @@ def _new_sh_turn(sid, ct=0):
     }
 
 
+def _db_change_stamp(con):
+    """库变化戳 (pragma data_version, 本连接累计写行数)；取不到返回 None。
+    同一连接上先后两次取到的戳完全相同 ⇔ 这段时间没有任何别的连接提交过、本连接也没写过
+    （data_version 只随「别的连接的提交」变化——同连接的提交不变，所以并上 total_changes），
+    即库内容逐字节未变。不同连接的 data_version 不可比（两个新连接的值可以恰好相等），
+    调用方必须连同连接对象一起比对。桩/代理连接取不到或抛任何异常一律返回 None，调用方按未知处理。
+    前提：调用方连接只读（生产走 _open_ro 的 mode=ro，退路连接全程只 SELECT）。同一连接自己执行 DDL
+    不改变戳；同一连接被 sqlite3 backup() 覆盖时戳不变而探针会变——两者在生产路径上都不可达，不在覆盖范围。"""
+    try:
+        changes = con.total_changes     # 先读属性：桩/代理连接没有它就不必再多一次 SQL 往返
+        if not isinstance(changes, int) or isinstance(changes, bool):
+            return None
+        dv = con.execute("pragma data_version").fetchone()[0]
+    except Exception:   # 桩/代理连接什么都可能抛（含属性转发递归）：一律按「取不到」处理
+        return None
+    if not isinstance(dv, int) or isinstance(dv, bool):
+        return None
+    return dv, changes
+
+
+def _sql_group_key(item):
+    """(model_id, provider_id) 分组键的排序：与分区 SQL 的 GROUP BY 输出序一致——NULL 在最前
+    （SQLite 升序里 NULL 小于任何值），其余按文本二进制序（SQLite BINARY 排序与 Python 码点序同序）。"""
+    m, p = item[0]
+    return (m is not None, m or "", p is not None, p or "")
+
+
+def _new_today_part():
+    """今日分区桶（主、子各一）。下标 0–6、9–15 与 _scope_agent_usage_scope 今日分区的 16 个 SQL 标量
+    逐位同序：[请求数, in, out, reas, cr, cw, tot, turn-id 集合, 会话集合, 最早 started_at,
+    最晚 completed_at, Σduration, Σ(duration>0 的 duration), (duration>0 的行数),
+    Σ(ttft>0 的 ttft), (ttft>0 的行数)]；槽 7、8 是集合，发布时取 len（= count(distinct …)）。"""
+    return [0, 0, 0, 0, 0, 0, 0, set(), set(), None, None, 0, 0, 0, 0, 0]
+
+
+def _today_part_add(part, groups, r, inp, outp, reas, cr, cw, tot, dur, ttft):
+    """把一条今日 completed 行累进分区桶，并累加它的 (原始模型名, 供应商) 分组
+    （行形 [count, Σtotal, Σin, Σout, Σcache_read, Σcache_creation]，与 _models_cost_from_rows
+    的输入分组同形）。口径与分区 SQL 一致：duration>0 / ttft>0 才进各自分子分母，turn_id 为
+    NULL 的不进 turn 集合，started_at 为 NULL 的不参与取最早。"""
+    part[0] += 1
+    part[1] += inp
+    part[2] += outp
+    part[3] += reas
+    part[4] += cr
+    part[5] += cw
+    part[6] += tot
+    part[11] += dur
+    if dur > 0:
+        part[12] += dur
+        part[13] += 1
+    if ttft > 0:
+        part[14] += ttft
+        part[15] += 1
+    st = r[18]
+    if st is not None and (part[9] is None or st < part[9]):
+        part[9] = st
+    ct = r[20]
+    if part[10] is None or ct > part[10]:
+        part[10] = ct
+    if r[3] is not None:
+        part[7].add(r[3])
+    if r[2] is not None:          # count(distinct session_id) 不数 NULL（宿主 schema 该列 NOT NULL，此处只为逐项等价）
+        part[8].add(r[2])
+    key = (r[4], r[5])          # 原值入键：SQL 的 GROUP BY 把 NULL 与 '' 算两个组，这里不能并
+    acc = groups.get(key)
+    if acc is None:
+        acc = groups[key] = [0, 0, 0, 0, 0, 0]
+    acc[0] += 1
+    acc[1] += tot
+    acc[2] += inp
+    acc[3] += outp
+    acc[4] += cr
+    acc[5] += cw
+
+
 class _IncrState:
     __slots__ = (
         "dbkey", "built_at", "last_rowid", "last_rowid_id", "row_count",
@@ -5343,6 +5419,10 @@ class _IncrState:
         "sd_days", "sd_truncated", "sd_start_ms", "sd_start_date", "sd_today_date",
         "sd_bounds", "epoch", "sync_seq", "sess_rev", "sess_rev_complete",
         "unknown_membership",
+        "probe_dv", "probe_con", "probe_changes",   # 上次探针时的库变化戳（见 _db_change_stamp）
+        "today_sub", "today_sub_raw", "today_main", "today_main_raw",   # 今日主/子分区桶（见 _new_today_part）
+        # 周期重建跳过的凭据：建态探针前、全表扫描前的库变化戳，以及本状态是否应用过增量行
+        "create_dv", "create_changes", "scan_dv", "scan_changes", "scan_con", "delta_applied",
     )
 
     def __init__(self, dbkey, now_ms, last_rowid, last_rowid_id, row_count,
@@ -5404,9 +5484,49 @@ class _IncrState:
         self.sd_start_date = None
         self.sd_today_date = None
         self.sd_bounds = None
+        self.probe_dv = None
+        self.probe_con = None
+        self.probe_changes = None
+        # 今日主/子分区桶：懒态置 None，由 today 块的两种建法（_ensure_today / _ensure_unified）赋真值；
+        # 读取方（get_today_scope）见到 None 就回退原分区 SQL。
+        self.today_sub = None
+        self.today_sub_raw = None
+        self.today_main = None
+        self.today_main_raw = None
+        self.create_dv = None
+        self.create_changes = None
+        self.scan_dv = None
+        self.scan_changes = None
+        self.scan_con = None
+        self.delta_applied = False
+
+    def _untouched_since_full_scan(self, con, stamp):
+        """自本状态建态探针之前以来，库是否逐字节未变且本状态没应用过任何增量行。
+        成立 ⇔ 现在真做一次全量重建，读到的行、探针三项、covers 都与当初一模一样，重建结果必然
+        等于当前状态——那次重建是纯重复。三处变化戳（建态前、全表扫描前、此刻）缺任何一处、或
+        换过连接对象，都按「不成立」处理（保守：照旧重建）。delta_applied 相对变化戳是防御性冗余
+        （应用过增量 ⇒ 库变过 ⇒ 戳必变），留着是为了让「没应用过增量」这个前提在代码里显式成立。"""
+        return (stamp is not None and self.create_dv is not None and self.scan_dv is not None
+                and con is self.scan_con and not self.delta_applied
+                and stamp[0] == self.create_dv and stamp[1] == self.create_changes
+                and stamp[0] == self.scan_dv and stamp[1] == self.scan_changes)
 
     def _delta_cols(self):
         return _INCR_DELTA_COLS_EXC if self.has_ctx_exc else _INCR_DELTA_COLS
+
+    def _remember_probe(self, con, stamp):
+        self.probe_dv, self.probe_con, self.probe_changes = (
+            (stamp[0], con, stamp[1]) if stamp is not None else (None, None, None))
+
+    def _covers_unchanged(self, con, max_rid):
+        """未变路径的 covers 复核（时间门，与库是否变化无关）：缓存新鲜且水位、规则都对得上就免查；
+        否则回查 SQL，规则翻转要重建。"""
+        if (self.covers_agg_valid and _COVERS_CACHE["ts"] > 0.0
+                and time.monotonic() - _COVERS_CACHE["ts"] < _COVERS_TTL_S
+                and _COVERS_CACHE.get("wm") == (self.dbkey, max_rid)
+                and _COVERS_CACHE.get("rules") == self.covers):
+            return True
+        return _provider_first_token_cover_rules(con, wm=(self.dbkey, max_rid)) == self.covers
 
     def _probe(self, con, anchor_rowid=None):
         """一致性探针：max(rowid) / count(*) / 锚点 id 三标量子查询合并为一条语句
@@ -5459,10 +5579,26 @@ class _IncrState:
         t_start = _epoch_ms(day)
         t_end = _epoch_ms(day + timedelta(days=1))
         t_date = day.date()
-        if (now_ms - self.built_at >= _INCR_REBUILD_MS
-                or t_date != self.today_date
-                or t_start != self.today_start_ms):
+        stamp = _db_change_stamp(con)
+        if t_date != self.today_date or t_start != self.today_start_ms:
+            # 跨自然日 / 日边界（时区、夏令时）变化：今日窗口、按日速度桶都按新一天重算，照旧重建，
+            # 不在下面「未触碰则跳过」之列。
             return False
+        if now_ms - self.built_at >= _INCR_REBUILD_MS:
+            # 周期重建兜的是「探针看不见的改动」（旧行原地改写、删一行再补一行等）。库自建态探针之前
+            # 以来没有任何连接提交过、本连接没写过、本状态也没应用过增量行时，这种改动不可能发生，
+            # 此刻全量重建的结果必然等于当前状态——这次重建是纯重复，续期跳过。只要有过提交或增量
+            # （哪怕只是一次、哪怕改的是别的表），或者换了连接对象，就照旧重建：5 分钟的陈旧上界
+            # 对所有改动类型原样保留。
+            if not self._untouched_since_full_scan(con, stamp):
+                return False
+            self.built_at = now_ms
+        if (stamp is not None and stamp[0] == self.probe_dv and stamp[1] == self.probe_changes
+                and con is self.probe_con):
+            # 上次探针之后库逐字节未变（别的连接没提交过、本连接没写过，见 _db_change_stamp）：
+            # max(rowid)/count(*)/锚点三项必然等于上次探针的结果，状态与那次一样一致，整条探针
+            # （count(*) 是随总行数线性增长的覆盖索引扫描）可以不做。covers 的 TTL 复核照旧。
+            return self._covers_unchanged(con, self.last_rowid)
 
         max_rid, cnt, anchor_id = self._probe(con, self.last_rowid)
         if max_rid < self.last_rowid:
@@ -5472,13 +5608,9 @@ class _IncrState:
                 return False
             if self.last_rowid > 0 and (anchor_id is None or anchor_id != self.last_rowid_id):
                 return False
-            if not (self.covers_agg_valid and _COVERS_CACHE["ts"] > 0.0
-                    and time.monotonic() - _COVERS_CACHE["ts"] < _COVERS_TTL_S
-                    and _COVERS_CACHE.get("wm") == (self.dbkey, max_rid)
-                    and _COVERS_CACHE.get("rules") == self.covers):
-                covers = _provider_first_token_cover_rules(con, wm=(self.dbkey, max_rid))
-                if covers != self.covers:
-                    return False
+            if not self._covers_unchanged(con, max_rid):
+                return False
+            self._remember_probe(con, stamp)
             return True
 
         # max_rid > self.last_rowid: 校验旧水位锚点并拉取增量行
@@ -5554,6 +5686,13 @@ class _IncrState:
             if self.today_agg is not None:
                 shadow.today_agg = [value.copy() if isinstance(value, set) else value
                                     for value in self.today_agg]
+            for _part, _raws in (("today_sub", "today_sub_raw"), ("today_main", "today_main_raw")):
+                _value = getattr(self, _part)
+                if _value is not None:
+                    setattr(shadow, _part, [v.copy() if isinstance(v, set) else v for v in _value])
+                _groups = getattr(self, _raws)
+                if _groups is not None:
+                    setattr(shadow, _raws, {key: stats.copy() for key, stats in _groups.items()})
             if self.ap_sess_agg is not None:
                 shadow.ap_sess_agg = {sid: [value.copy() if isinstance(value, set) else value
                                            for value in agg]
@@ -5632,6 +5771,7 @@ class _IncrState:
             if "speed_days" in shadow.ready:
                 shadow._apply_speed_days(delta)
             shadow.sync_seq += 1
+            shadow.delta_applied = True
             if len(dirty_sids) > 500:
                 shadow.unknown_membership = True
             elif dirty_sids:
@@ -5662,6 +5802,7 @@ class _IncrState:
                     self.sess_rev.setdefault(sid, 0)
                 self.sess_rev_complete = True
             self.unknown_membership = False
+        self._remember_probe(con, stamp)
         return True
 
     def _ensure_unified(self, con, need_speed_history=False, need_speed_days=False):
@@ -5694,6 +5835,10 @@ class _IncrState:
         today_per_model = {}
         today_models = {}
         today_mnames = {}
+        today_sub = _new_today_part()
+        today_sub_raw = {}
+        today_main = _new_today_part()
+        today_main_raw = {}
 
         ap_sess_agg = {}
         ap_sess_groups = {}
@@ -5736,6 +5881,7 @@ class _IncrState:
             "first_token_at": None, "completed_at": None, "started_at": None,
             "reasoning_tokens": 0, "model_id": None, "provider_id": None,
         }
+        scan_stamp = _db_change_stamp(con)   # 必须在开游标之前读：扫描期间的提交只会让戳偏旧→照旧重建（安全方向）
         cur = con.execute(
             f"select {self._delta_cols()} from model_usage where rowid <= ?",
             (self.last_rowid,),
@@ -5969,6 +6115,12 @@ class _IncrState:
                         today_turns_set.add(tid)
                     today_sess_set.add(sid)
                     today_agg[17] += tc
+                    # 今日主/子分区（_scope_agent_usage_scope 的今日块）顺带累加：子=query_source 属
+                    # subagent/workflow_child，主=其余全部来源（与分区 SQL 的两个 WHERE 逐字同口径）
+                    if qs in ("subagent", "workflow_child"):
+                        _today_part_add(today_sub, today_sub_raw, r, inp, outp, reas, cr, cw, tot, dur, ttft)
+                    else:
+                        _today_part_add(today_main, today_main_raw, r, inp, outp, reas, cr, cw, tot, dur, ttft)
                     if is_main:
                         if dur > 0:
                             today_agg[12] += dur
@@ -6090,6 +6242,10 @@ class _IncrState:
         self.today_per_model = today_per_model
         self.today_models = today_models
         self.today_mnames = today_mnames
+        self.today_sub = today_sub
+        self.today_sub_raw = today_sub_raw
+        self.today_main = today_main
+        self.today_main_raw = today_main_raw
         self.ap_sess_agg = ap_sess_agg
         self.ap_sess_groups = ap_sess_groups
         self.ap_sess_raw_groups = ap_sess_raw_groups
@@ -6106,6 +6262,11 @@ class _IncrState:
         self.ap_compact_sids = ap_compact_sids
         self.covers_agg = covers_agg
         self.covers_agg_valid = (_cover_rules_from_agg(covers_agg) == self.covers)
+        self.scan_con = con
+        self.scan_dv, self.scan_changes = scan_stamp if scan_stamp is not None else (None, None)
+        # 不在这里重置 delta_applied：它只在建态时为 False。核心块若在应用过增量之后被重新全量扫描
+        # （正常流程不会发生），速度历史/按日两块仍是「首扫＋增量」的结果，标记必须保持 True，
+        # 到期的周期重建照旧执行。
         self.ready.update(("scan", "provfbk", "time_exc", "today", "all_projects"))
         if want_sh and not sh_overflow:
             self.sh_turns = sh_turns
@@ -6189,6 +6350,10 @@ class _IncrState:
         self.today_per_model = {}
         self.today_models = {}
         self.today_mnames = {}
+        self.today_sub = _new_today_part()
+        self.today_sub_raw = {}
+        self.today_main = _new_today_part()
+        self.today_main_raw = {}
         self._apply_today(rows)
         self.ready.add("today")
 
@@ -6241,6 +6406,12 @@ class _IncrState:
             a[17] += tc
 
             qs = r[7]
+            if self.today_sub is not None:
+                # 今日主/子分区桶随 delta 同步维护（子=子代理/工作流子行，主=其余全部来源）
+                if qs in ("subagent", "workflow_child"):
+                    _today_part_add(self.today_sub, self.today_sub_raw, r, inp, outp, reas, cr, cw, tot, dur, ttft)
+                else:
+                    _today_part_add(self.today_main, self.today_main_raw, r, inp, outp, reas, cr, cw, tot, dur, ttft)
             is_main = (qs is None or qs == "main_turn")
             if is_main:
                 if dur > 0:
@@ -6280,6 +6451,26 @@ class _IncrState:
             ga[3] += outp
             ga[4] += cr
             ga[5] += cw
+
+    def get_today_scope(self):
+        """今日主/子分区所需的全部输入，取自增量状态（冷建那一遍扫描与后续 delta 顺带累加，不再为
+        「今天」全表扫描）：((子分区 16 标量, 子分组行), (主分区 16 标量, 主分组行))。
+        16 标量与分区 SQL 的列逐位同序；分组行形如 _models_cost_from_rows 的输入，按 (原始模型名,
+        供应商) 升序给行——与分区 SQL 的 GROUP BY 输出序一致（NULL 在前；下游 models 明细的同 total
+        平局依赖行序）。today 块还没建完（没进 ready）或还没建出分区桶时返回 None，调用方回退原分区 SQL。"""
+        # today 块没建完就不当作结果：_ensure_today 先建出空桶再累加，最后才把 today 放进 ready；冷建中途
+        # 抛 Python 异常时桶已存在但没建完，只判桶不是 None 会把空分区当成「今天 0 次请求」交给调用方
+        if "today" not in self.ready or self.today_sub is None or self.today_main is None:
+            return None
+        out = []
+        for part, groups in ((self.today_sub, self.today_sub_raw),
+                             (self.today_main, self.today_main_raw)):
+            row = (part[0], part[1], part[2], part[3], part[4], part[5], part[6],
+                   len(part[7]), len(part[8]), part[9], part[10], part[11], part[12], part[13],
+                   part[14], part[15])
+            out.append((row, [(m, p, v[0], v[1], v[2], v[3], v[4], v[5])
+                              for (m, p), v in sorted(groups.items(), key=_sql_group_key)]))
+        return out[0], out[1]
 
     def get_today_usage(self, con):
         self._ensure_today(con)
@@ -7271,6 +7462,7 @@ def _incr_get(con, force_sync=False):
             return None
         day = _day_start()
         now_ms = int(time.time() * 1000)
+        create_stamp = _db_change_stamp(con)   # 必须在建态探针之前读
         max_rid, cnt, rid_id = _probe_state(con)
         st = _IncrState(
             dbkey, now_ms, max_rid, rid_id, cnt,
@@ -7278,6 +7470,8 @@ def _incr_get(con, force_sync=False):
             _provider_first_token_cover_rules(con, wm=(dbkey, max_rid)),
             has_ctx_exc=("context_exceeded" in cols),
         )
+        if create_stamp is not None:
+            st.create_dv, st.create_changes = create_stamp
         if st.row_count:
             touched = {r[0] for r in con.execute("select distinct session_id from model_usage")}
             if len(touched) <= _INCR_MAX_SESS_REVS:
@@ -8488,6 +8682,41 @@ _SUB_PREFIX_LEN = 13   # len("sess_subagent")
 _WF_PREFIX = "sess_dwf-"
 
 
+_POOL_LAST = [None]   # [0] = (会话列表对象, (latest_sid, ids))：整体替换，见 _recent_pool
+
+
+def _rank_pool(rows):
+    """全库 (sid, max(completed_at)) → (最新会话 id, recent 池 ids)。"""
+    ranked = sorted((r for r in rows if not _is_sub_kind_workflow(r[0])),
+                    key=lambda r: -r[1])
+    latest_sid = ranked[0][0] if ranked else None
+    # 池分桶：normal 恒为主会话独占（子代理放进来会挤占主会话 top-6 甚至把主会话
+    # 挤出完整快照层——issue #22 症状面）；sess_dwf 与普通子代理同入子代理桶。
+    normal = [r for r in ranked if not _is_sub_sid(r[0])][:6]
+    suba = sorted((r for r in rows if _is_sub_sid(r[0])),
+                  key=lambda r: -r[1])[:6]
+    ids = [r[0] for r in normal] + [r[0] for r in suba]
+    seen = set()
+    ids = [x for x in ids if not (x in seen or seen.add(x))]
+    if latest_sid and latest_sid not in ids:
+        ids.insert(0, latest_sid)
+    return latest_sid, ids
+
+
+def _recent_pool(con, rows):
+    """最新会话与 recent 池分桶，按传入的会话列表对象记忆。
+    rows 来自 _scan_session_ids 的聚合缓存：有效期（2s TTL，水位未变时最长 20s）内返回的是同一个
+    列表对象，分桶结果必然相同，不必每帧重排全库会话（O(S log S)，会话越多每帧越贵）；缓存重算出
+    新的列表对象就重排。所以换池时机与此前逐帧重排完全一致，只是省掉了中间那些重复排序。
+    返回的 ids 是副本（snapshot 会往里插 force 会话）。"""
+    slot = _POOL_LAST[0]
+    if slot is not None and slot[0] is rows:
+        return slot[1][0], list(slot[1][1])
+    hit = _rank_pool(rows)
+    _POOL_LAST[0] = (rows, hit)
+    return hit[0], list(hit[1])
+
+
 def _is_sub_sid(sid):
     """子代理类会话判定：普通子代理（sess_subagent_*）+ 工作流 actor（sess_dwf-*）。"""
     s = str(sid)
@@ -9468,53 +9697,106 @@ def _full_scope_partitions(con, sids=None):
     return list(s_row[:16]), sub_rows, s_row[16], list(t_row[:14]), t_rows_map
 
 
+_SCOPE_AU_CACHE = {}      # 见 _scope_au_memo_key
+_SCOPE_AU_CACHE_MAX = 64  # 保险上限：同一状态版本内不同成员列表的条目数（正常到不了）
+_SCOPE_AU_CACHE_GEN = [None]   # [0] = 缓存里现有条目所属的状态版本 (epoch, sync_seq)，见 _scope_agent_usage_scope
+
+
+def _scope_au_memo_key(con, kind, sids, base, all_agg, all_groups):
+    """项目/全部项目主+子分区块的记忆键；不可记忆时返回 None（调用方照常现算）。
+    这两块的每个输出只取决于：增量状态版本 (epoch, sync_seq)、成员 id 列表（全部项目为 None）、
+    基座的 started/last_at 两个标量、价表代际。只在增量态可用、传入的 all_agg/all_groups 正是
+    状态自己的桶（snapshot 的传法）时记忆；回退/测试路径传别的对象一律不记忆。"""
+    if kind not in ("project", "all_projects"):
+        return None
+    if sids is not None and not isinstance(sids, (list, tuple)):
+        return None          # 迭代器/生成器会被 tuple(sids) 耗尽：不记忆，也不在键里碰它（审查 R3 m1）
+    scope = _FRAME_CONTEXT.get()
+    st = (scope[2] if scope is not None and scope[0] is con and scope[2] is not _FRAME_UNSET else None)
+    if st is None or "all_projects" not in st.ready:
+        return None
+    if kind == "all_projects" and not (all_agg is st.ap_sess_agg and all_groups is st.ap_sess_groups):
+        return None
+    try:
+        return (st.epoch, st.sync_seq, kind, None if sids is None else tuple(sids),
+                (base or {}).get("started"), (base or {}).get("last_at"), _speed_pricing_gen())
+    except (TypeError, AttributeError, ValueError):
+        return None
+
+
 def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                              all_groups=None, start_ms=None, end_ms=None):
     """今日/项目/全部项目的主+子分区块（agentUsage.scope）。
     kind: "today"（当日有界查询）| "project"/"all_projects"（增量子桶）。
     base=既有卡 dict（avg_tps/turns/sessions/started 等既有语义保持不变）；
     all_agg/all_groups=全部项目的增量全量桶（由调用方传入避免二次扫描）。
-    任何失败返回 None（消费端按缺块回退旧口径，不伪造分区）。"""
+    任何失败返回 None（消费端按缺块回退旧口径，不伪造分区）。
+    project / all_projects 两块按 _scope_au_memo_key 记忆：原先每帧对全库会话重算一遍主+子合计，
+    会话越多每帧越贵，而它的输入只在有新行（状态版本前进）、项目成员变化或价表换代时才变。"""
+    memo_key = _scope_au_memo_key(con, kind, sids, base, all_agg, all_groups)
+    if memo_key is not None:
+        hit = _SCOPE_AU_CACHE.get(memo_key)
+        if hit is not None:
+            return dict(hit)   # 与 session_usage 同款：浅拷贝出缓存，顶层键的增删不污染缓存
     try:
         prov = {}
         if kind == "today":
-            c_row = con.execute(
-                """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
-                          coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
-                          coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
-                          count(distinct turn_id), count(distinct session_id),
-                          min(started_at), max(completed_at),
-                          coalesce(sum(duration_ms),0),
-                          coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
-                          coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
-                          coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
-                          coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
-                   from model_usage where status='completed' and completed_at between ? and ?
-                     and query_source in """ + _SUB_QS,
-                (start_ms, end_ms)).fetchone()
-            m_row = con.execute(
-                """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
-                          coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
-                          coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
-                          count(distinct turn_id), count(distinct session_id),
-                          min(started_at), max(completed_at),
-                          coalesce(sum(duration_ms),0),
-                          coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
-                          coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
-                          coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
-                          coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
-                   from model_usage where status='completed' and completed_at between ? and ?
-                     and """ + _SUB_QS_NOT,
-                (start_ms, end_ms)).fetchone()
+            # 优先用增量状态里的今日分区（冷建那一遍扫描与后续 delta 顺带累加，成本 O(今日行数)）；
+            # 增量不可用、日窗口对不上、或 today 块还没建出分区桶时，回退下面的有界直查 SQL
+            # （那两条 WHERE completed_at 的查询没有索引可用，每次都是全表扫描）。
+            # 只认本帧已经取到的状态对象（snapshot 一进门就取好了）：不在这里触发建态，
+            # 帧外直接调用照旧走 SQL。
+            scope = _FRAME_CONTEXT.get()
+            st_today = (scope[2] if scope is not None and scope[0] is con
+                        and scope[2] is not _FRAME_UNSET else None)
+            parts = (st_today.get_today_scope()
+                     if st_today is not None and start_ms == st_today.today_start_ms
+                     and end_ms == st_today.today_end_ms else None)
+            if parts is not None:
+                (c_row, c_group_rows), (m_row, m_group_rows) = parts
+            else:
+                c_row = con.execute(
+                    """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                              coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                              coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                              count(distinct turn_id), count(distinct session_id),
+                              min(started_at), max(completed_at),
+                              coalesce(sum(duration_ms),0),
+                              coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                              coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                              coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                              coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
+                       from model_usage where status='completed' and completed_at between ? and ?
+                         and query_source in """ + _SUB_QS,
+                    (start_ms, end_ms)).fetchone()
+                m_row = con.execute(
+                    """select count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                              coalesce(sum(reasoning_tokens),0), coalesce(sum(cache_read_input_tokens),0),
+                              coalesce(sum(cache_creation_input_tokens),0), coalesce(sum(computed_total_tokens),0),
+                              count(distinct turn_id), count(distinct session_id),
+                              min(started_at), max(completed_at),
+                              coalesce(sum(duration_ms),0),
+                              coalesce(sum(case when duration_ms>0 then duration_ms else 0 end),0),
+                              coalesce(sum(case when duration_ms>0 then 1 else 0 end),0),
+                              coalesce(sum(case when time_to_first_token_ms>0 then time_to_first_token_ms else 0 end),0),
+                              coalesce(sum(case when time_to_first_token_ms>0 then 1 else 0 end),0)
+                       from model_usage where status='completed' and completed_at between ? and ?
+                         and """ + _SUB_QS_NOT,
+                    (start_ms, end_ms)).fetchone()
             if c_row is None or m_row is None:
                 return None
-            c_models, c_cost = _scope_models_cost(
-                con, "completed_at between ? and ? and query_source in " + _SUB_QS,
-                (start_ms, end_ms), None, prov_out=prov)
-            prov_m = {}
-            m_models, m_cost = _scope_models_cost(
-                con, "completed_at between ? and ? and " + _SUB_QS_NOT,
-                (start_ms, end_ms), None, prov_out=prov_m)
+            if parts is not None:
+                c_models, c_cost = _scope_models_cost_rows(c_group_rows, prov)
+                prov_m = {}
+                m_models, m_cost = _scope_models_cost_rows(m_group_rows, prov_m)
+            else:
+                c_models, c_cost = _scope_models_cost(
+                    con, "completed_at between ? and ? and query_source in " + _SUB_QS,
+                    (start_ms, end_ms), None, prov_out=prov)
+                prov_m = {}
+                m_models, m_cost = _scope_models_cost(
+                    con, "completed_at between ? and ? and " + _SUB_QS_NOT,
+                    (start_ms, end_ms), None, prov_out=prov_m)
             c_part = _agent_partition_pub(
                 c_row[0], c_row[1], c_row[2], c_row[6], c_row[3], c_row[4], c_row[5],
                 c_row[7], 0, 0, c_row[12], c_row[13], c_row[11], c_row[14], c_row[15],
@@ -9612,11 +9894,21 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
                 prov_set=prov_m.get("set"))
         combined = _agent_merge_partitions(m_part, c_part)
         combined.pop("turns", None)   # 分区轮数不在此层计算（子桶未记轮集合）；UI 从基座取
-        return {
+        result = {
             "status": "complete",
             "childrenSessions": sessions_c,
             "main": m_part, "children": c_part, "combined": combined,
         }
+        if memo_key is not None:
+            # 键里的状态版本 (epoch, sync_seq) 只增不减：版本一前进，旧条目永远不会再被命中，留着只是占
+            # 内存（project 的键带全部成员 id，大会话库上一条几十 KB）。所以只留当前版本的条目。
+            if _SCOPE_AU_CACHE_GEN[0] != memo_key[:2]:
+                _SCOPE_AU_CACHE.clear()
+                _SCOPE_AU_CACHE_GEN[0] = memo_key[:2]
+            if len(_SCOPE_AU_CACHE) >= _SCOPE_AU_CACHE_MAX:
+                _SCOPE_AU_CACHE.clear()
+            _SCOPE_AU_CACHE[memo_key] = result
+        return dict(result)
     except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError, OverflowError, AttributeError):
         return None
 
@@ -9939,6 +10231,16 @@ def _turn_state_version(con, sid, covers=frozenset(), turn_id=None):
         cover_key = tuple(sorted(covers))
     return (st.epoch, st.sess_rev.get(sid, 0),
             _speed_pricing_gen(), cover_key)
+
+
+def _scope_models_cost_rows(rows, prov_out=None):
+    """_scope_models_cost 的内存行版：输入是已经取回的分组行 (model_id, provider_id, count, Σtotal,
+    Σin, Σout, Σcache_read, Σcache_creation)，省掉那次范围扫描。异常语义与 _scope_models_cost 逐字
+    一致：价表缺失 → (None, None)；后处理异常不在这一层吞（原 SQL 路径只吞查询异常，后处理异常穿到
+    调用方的外层处理；计价失败由 _models_cost_from_rows 自己折成 (None, None)）。"""
+    if _pricing is None:
+        return None, None
+    return _models_cost_from_rows(rows, None, prov_out)
 
 
 def _scope_models_cost(con, where, args, per_model=None, prov_out=None):
@@ -11629,6 +11931,7 @@ _EMPTY_TURN = {"requests": 0, "retries": 0, "tool_calls": 0, "tool_errors": 0, "
 _REMOTE_NEG = {}                        # (sid, 目标键) -> [查询时刻ms, 生效TTLms]
 _REMOTE_NEG_TTL_OK = 2 * 60 * 1000      # 远端确认"无此会话"后多久内不再问（远端新会话极少数竞态下最迟 2 分钟自愈）
 _REMOTE_NEG_TTL_ERR = 60 * 1000         # ssh 失败/超时：短退避，尽快自愈
+_REMOTE_BUDGET_S = 6.0                  # 一拍里全部远端目标的总预算：预算用完才轮到的目标不再启动
 _REMOTE_TARGET_KEY_RE = re.compile(r"[a-z][a-z0-9]{0,31}")
 _REMOTE_SID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
@@ -12151,22 +12454,23 @@ def _remote_fetch(force_sids, have_local, setup, routes=None, scopes=None):
         if key is not None and cached and now_ms - cached[0] < cached[1] and len(cached) > 2 and cached[2]:
             errs[key] = cached[2]
     # 各目标独立执行；总预算6秒，排队目标不再启动，避免超过桌面15秒看门狗。
-    deadline = time.monotonic() + 6.0
+    deadline = time.monotonic() + _REMOTE_BUDGET_S
     def bounded_query(item):
         key, sids = item
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return key, sids, ({}, None, "remote query budget exhausted")
+            # 没真正查询：这是本机调度的结果，不是远端事实，不能进负缓存（否则 60 秒内不再重试）
+            return key, sids, ({}, None, "remote query budget exhausted"), True
         rc = dict(setup["targets"][key], timeout_s=min(setup["targets"][key]["timeout_s"], remaining))
         try:
             result = _remote_exec(sids, rc, key)
         except Exception as exc:
             result = ({}, None, "remote query failed: " + str(exc)[:160])
-        return key, sids, result
+        return key, sids, result, False
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(bounded_query, groups.items()))
-    for key, sids, (by_sid, t, err) in results:
+    for key, sids, (by_sid, t, err), unattempted in results:
         per_target[key] = by_sid
         by.update(by_sid)
         if isinstance(t, dict):
@@ -12176,7 +12480,7 @@ def _remote_fetch(force_sids, have_local, setup, routes=None, scopes=None):
         for s in sids:
             if s in by_sid:
                 _REMOTE_NEG.pop((s, key), None)
-            else:
+            elif not unattempted:
                 _REMOTE_NEG[(s, key)] = (int(time.time() * 1000), _REMOTE_NEG_TTL_ERR if err else _REMOTE_NEG_TTL_OK, err)
     if scopes is not None:
         by = {}
@@ -12492,19 +12796,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
         # 工作流 actor 会话（sess_dwf-*）不进 latest 候选：run 进行中多个 actor 轮流活跃，
         # 全库 max(completed_at) 几乎恒被它们占据，顶层 session/CLI current 会被顶成 run
         # 视角。普通子代理（sess_subagent_*）保持既有候选语义。
-        ranked = sorted((r for r in rows if not _is_sub_kind_workflow(r[0])),
-                        key=lambda r: -r[1])
-        latest_sid = ranked[0][0] if ranked else None
-        # 池分桶：normal 恒为主会话独占（子代理放进来会挤占主会话 top-6 甚至把主会话
-        # 挤出完整快照层——issue #22 症状面）；sess_dwf 与普通子代理同入子代理桶。
-        normal = [r for r in ranked if not _is_sub_sid(r[0])][:6]
-        suba = sorted((r for r in rows if _is_sub_sid(r[0])),
-                      key=lambda r: -r[1])[:6]
-        ids = [r[0] for r in normal] + [r[0] for r in suba]
-        seen = set()
-        ids = [x for x in ids if not (x in seen or seen.add(x))]
-        if latest_sid and latest_sid not in ids:
-            ids.insert(0, latest_sid)
+        latest_sid, ids = _recent_pool(con, rows)
         # 远端命中的会话不进本地 ids 循环（本地 _session_snapshot 查不到只会产出零值行）
         remote_ids = [s for s in force_sids if s in remote_by]
         for fs in reversed(force_sids):

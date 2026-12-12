@@ -242,8 +242,9 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
     # 预检层失败（如构建一致性 sync_plugin）：full 的预检是完整 34 项；scoped 门禁只跑规则点名
     # 的子集——失败步骤在不在 scoped 预检集里，决定这类候选在快车道上会不会被抓到（2026-12-08
     # 回放实测：源码变异全部被 sync_plugin 秒抓——这正是「生成物必须一致」政策要抓的东西）
+    # 与 check_all._fast_gate_shadow_row 同款：退出码非零，或被终止／没有证据（terminated 不是 None，退出码可能是 0）
     failed_steps = sorted({s.get("id") for s in (full_report or {}).get("steps") or []
-                           if s.get("exit_code") not in (0, None) and s.get("id")})
+                           if s.get("id") and (s.get("exit_code") not in (0, None) or s.get("terminated") is not None)})
     stage = (full_report or {}).get("failure_stage")
     # 资格按候选自己（历史版本）的影子判定记：只有「有资格走 scoped」的候选，其 scoped_missed
     # 才构成假放行样本——没资格的候选 gate 本来就跑完整检查，不存在快车道放行这回事
@@ -267,6 +268,9 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
             "failure_stage": stage,
             "failed_steps": failed_steps,
             "preflight_caught": bool(stage == "preflight" and failed_steps),
+            # 这一项按计划里的原始 scoped 预检集比，不做闭包展开；check_all._fast_gate_shadow_row 会展开，且 node-check-* 都是
+            # 常跑步骤。所以同一个预检击杀（比如退出码 0 的语法批失败），影子行记已覆盖，回放行记漏网并进 preflight_risk——
+            # 回放行偏严，不会假放行；这是原有写法，没有改（第五轮审查指出）
             "preflight_covered_by_scoped": bool(stage == "preflight"
                                                 and failed_steps
                                                 and set(failed_steps).issubset(set(scoped_quick))),

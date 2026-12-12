@@ -428,6 +428,50 @@ class FetchTests(IsolatedTests):
         self.assertEqual(zusage._REMOTE_NEG[("s", setup["identities"][A])][1], zusage._REMOTE_NEG_TTL_ERR)
         self.assertEqual(zusage._REMOTE_NEG[("s", setup["identities"][B])][1], zusage._REMOTE_NEG_TTL_OK)
 
+    def _assert_budget_exhausted_target_is_not_cached(self, **path):
+        """总预算被前面的慢目标吃光时，排队的目标并没有真正查询。这一拍照常报「budget exhausted」，但它是本机
+        调度的结果而不是远端事实，不能写进负缓存——否则那个目标 60 秒内不再被查询。变异：把 `unattempted` 的
+        判断去掉（恢复成无条件写负缓存），第二拍的重试断言变红。`scopes` 与 `routes` 两条入参路径共用这一段
+        写负缓存的代码，各钉一次。"""
+        ids = [A, B, "remote:ssh:c:22:u:/p", "remote:ssh:d:22:u:/p", "remote:ssh:e:22:u:/p"]
+        setup = zusage._remote_setup({"remote": {"auto": False, "enabled": True, "targets": [
+            {"ssh": ["ssh", "u@" + host], "identity": ident} for host, ident in zip("abcde", ids)]}})
+        keys = [setup["identities"][i] for i in ids]
+        sids = ["s_" + k for k in "abcde"]
+        calls = []
+
+        def fake(sids_, rc, key):
+            calls.append(key)
+            if key in keys[:4]:
+                time.sleep(rc["timeout_s"] + 0.05)     # 前四个目标占住全部工作线程，直到预算用完
+                return {}, None, "ssh timed out"
+            return {sids_[0]: {"sid": sids_[0], "requests": 7}}, {"requests": 7}, None
+
+        scoped = "scopes" in path
+        row = (lambda by, i: by[(sids[i], ids[i])]) if scoped else (lambda by, i: by[sids[i]])   # 两条路径的返回值键不同
+        with mock.patch.object(zusage, "_REMOTE_BUDGET_S", 0.2), mock.patch.object(zusage, "_remote_exec", side_effect=fake):
+            by, _, errs = zusage._remote_fetch(sids, set(), setup, **path)
+            self.assertEqual(errs[keys[4]], "remote query budget exhausted")
+            if scoped:
+                self.assertTrue(row(by, 4)["remote_missing"])                        # scopes 路径：没查到的会话给一条带标记的行
+            self.assertNotIn((sids[4], keys[4]), zusage._REMOTE_NEG)                 # 没轮到：不进负缓存
+            self.assertEqual(zusage._REMOTE_NEG[(sids[0], keys[0])][1], zusage._REMOTE_NEG_TTL_ERR)   # 真正失败的照常进
+            self.assertEqual(calls.count(keys[4]), 0)
+            by2, _, _ = zusage._remote_fetch(sids, set(), setup, **path)             # 下一拍：第五个目标被重新查询
+            self.assertEqual(calls.count(keys[4]), 1)
+            self.assertEqual(row(by2, 4)["requests"], 7)
+
+    def test_budget_exhausted_target_is_not_cached_as_remote_failure(self):
+        self._assert_budget_exhausted_target_is_not_cached(scopes=list(zip(["s_" + k for k in "abcde"],
+                                                                          [A, B, "remote:ssh:c:22:u:/p", "remote:ssh:d:22:u:/p", "remote:ssh:e:22:u:/p"])))
+
+    def test_budget_exhausted_target_is_not_cached_on_the_routes_path(self):
+        # 旧请求按会话到目标的路由表解析目标（routes）：入参形状不同，写负缓存的代码是同一段，单独钉一次
+        ids = [A, B, "remote:ssh:c:22:u:/p", "remote:ssh:d:22:u:/p", "remote:ssh:e:22:u:/p"]
+        setup = zusage._remote_setup({"remote": {"auto": False, "enabled": True, "targets": [
+            {"ssh": ["ssh", "u@" + host], "identity": ident} for host, ident in zip("abcde", ids)]}})
+        self._assert_budget_exhausted_target_is_not_cached(
+            routes=dict(zip(["s_" + k for k in "abcde"], [setup["identities"][i] for i in ids])))
     def test_unknown_scope_stub_and_legacy_local_precedence(self):
         setup = self.setup_targets()
         with mock.patch.object(zusage, "_remote_exec") as run:
