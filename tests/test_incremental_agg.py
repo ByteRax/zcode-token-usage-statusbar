@@ -169,6 +169,41 @@ class IncrementalAggTests(unittest.TestCase):
         self.assertEqual(incr_res["today"][0], 4)
         self.assertEqual(incr_res["today"][11], 3)  # distinct turns: t1, t_sub, t2
 
+    def test_incremental_matches_full_over_many_rounds_with_untouched_sessions(self):
+        """多轮追加，每轮只有部分会话有新行（其余会话的累加器节点在增量 sync 里保持共享），含子代理行、
+        新会话与新轮；每一轮都和关闭增量的全量路径逐项相等（会话级深拷只做脏会话之后的不变量守卫）。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 120, 90_000)
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "proj_a", "/tmp/proj_a", None, "one"))
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s2", "proj_a", "/tmp/proj_a", None, "two"))
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)",
+                         ("s3", "proj_a", "/tmp/proj_a", "s1", "sub"))
+        _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 200, ct=t0 + 2200)
+        _insert_usage(self.con, "u2", "s2", "t1", model="glm-4.6", st=t0 + 1000, ft=t0 + 1200, ct=t0 + 3200)
+        _insert_usage(self.con, "u3", "s3", "t_sub", qs="subagent", prov="custom:x",
+                      st=t0 + 2000, ft=t0 + 2200, ct=t0 + 4200)
+        self._snapshot_all(now_ms, t0)
+        st = next(iter(zusage._INCR_STATES.values()))
+        plan = (("s1", "main_turn", "t1"), ("s3", "subagent", "t_sub"), ("s2", "main_turn", "t2"),
+                ("s4", "main_turn", "t1"), ("s1", "main_turn", "t2"), ("s3", "subagent", "t_sub2"),
+                ("s4", "main_turn", "t1"), ("s2", "main_turn", "t1"))
+        for i, (sid, qs, tid) in enumerate(plan):
+            if sid == "s4" and i == 3:
+                self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)",
+                                 ("s4", "proj_b", "/tmp/proj_b", None, "four"))
+            _insert_usage(self.con, "m%d" % i, sid, tid, model="glm-4.5" if i % 2 else "glm-4.6",
+                          prov="custom:x" if qs == "subagent" else "account:glm", qs=qs,
+                          st=t0 + i * 9000, ft=t0 + i * 9000 + 300, ct=t0 + i * 9000 + 2300)
+            self._clear_outer_caches()
+            incr_res = self._snapshot_all(now_ms, t0)
+            self.assertIs(next(iter(zusage._INCR_STATES.values())), st)
+            self._clear_outer_caches()
+            with mock.patch.object(zusage, "_incr_get", return_value=None):
+                full_res = self._snapshot_all(now_ms, t0)
+            self.assertEqual(incr_res, full_res, "round %d (%s)" % (i, sid))
+        self.assertEqual(st.ap_sess_agg["s4"][1], 2)
+        self.assertEqual(len(st.ap_sess_agg["s1"][0]), 2)
+
     def test_delete_triggers_full_rebuild(self):
         now_ms = int(datetime.now().timestamp() * 1000)
         t0 = _anchor(now_ms, 30)
@@ -368,24 +403,288 @@ class IncrementalAggTests(unittest.TestCase):
         self.assertIsNot(st_new, st_old)
         self.assertEqual(res["today"][0], 1, "被删尾行不得残留进今日计数")
 
-    def test_sync_unchanged_is_a_single_merged_probe_statement(self):
-        """未变 sync 的探针合并为一条三标量子查询：除 pragma database_list 外只允许一条同时
-        含 max(rowid) 与 count(*) 的语句（变异：拆回 max+count 与锚点两条，条数断言变红）。"""
+    def test_sync_unchanged_skips_probe_when_database_untouched(self):
+        """库自上次探针以来逐字节未变（同连接的 data_version 与 total_changes 都没动）时，未变 sync 只读
+        变化戳、不再做 max(rowid)/count(*) 探针（count(*) 是随总行数线性增长的覆盖索引扫描）；库一旦
+        变过，合并探针必须照发而且仍是一条（变异：去掉短路，未变 sync 重新出现探针；短路后库变过
+        却不发探针，last_rowid 断言变红）。"""
         now_ms = int(datetime.now().timestamp() * 1000)
         t0 = _anchor(now_ms, 30)
         self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
         _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
         self._snapshot_all(now_ms, t0)
+        st = zusage._incr_get(self.con)            # 新建态后的第一次 sync：完整探针并记下变化戳
         stmts = []
         self.con.set_trace_callback(stmts.append)
         try:
-            self.assertIsNotNone(zusage._incr_get(self.con))
+            self.assertIs(zusage._incr_get(self.con), st)   # 库没变
+            norm = [" ".join(s.split()) for s in stmts]
+            self.assertFalse(any("count(*)" in s or "max(rowid)" in s for s in norm),
+                             "库未变：不得再做 count(*)/max(rowid) 探针")
+            self.assertTrue(any("data_version" in s for s in norm))
+            del stmts[:]
+            _insert_usage(self.con, "u2", "s1", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)
+            self.assertIs(zusage._incr_get(self.con), st)   # 本连接写过（total_changes 前进）
+            norm = [" ".join(s.split()) for s in stmts]
+            probes = [s for s in norm if "max(rowid)" in s and "count(*)" in s]
+            self.assertEqual(len(probes), 1, "库变过：合并探针必须照发，且仍合并为一条")
+            self.assertEqual(st.last_rowid, 2)
+            self.assertEqual(st.ap_sess_agg["s1"][1], 2)
         finally:
             self.con.set_trace_callback(None)
-        norm = [" ".join(s.split()) for s in stmts]
-        self.assertLessEqual(len(norm), 2, "未变 sync = pragma + 合并探针（旧实现 4 条往返）")
-        self.assertTrue(any("max(rowid)" in s and "count(*)" in s for s in norm),
-                        "探针必须合并为单条含 max(rowid)/count(*) 的语句")
+
+    def test_sync_probe_skip_needs_no_external_commit_and_same_connection(self):
+        """短路的两个前提逐个证伪：别的连接提交过（本连接 total_changes 不动，只有 data_version 能
+        发现）、换了连接对象（不同连接的 data_version 不可比），都必须重新探针。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 60)
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        self._snapshot_all(now_ms, t0)
+        st = zusage._incr_get(self.con)
+        other = sqlite3.connect(self.db_path)
+        other.row_factory = sqlite3.Row
+        self.addCleanup(other.close)
+        _insert_usage(other, "u2", "s1", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)   # 别的连接提交
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            self.assertIs(zusage._incr_get(self.con), st)
+            norm = [" ".join(s.split()) for s in stmts]
+            self.assertEqual(len([s for s in norm if "max(rowid)" in s and "count(*)" in s]), 1,
+                             "别的连接提交过：必须重新探针")
+            self.assertEqual(st.last_rowid, 2)
+            self.assertEqual(st.ap_sess_agg["s1"][1], 2)
+            del stmts[:]
+            self.assertIs(zusage._incr_get(self.con), st)   # 此后库未变：短路
+            self.assertFalse(any("count(*)" in s for s in stmts))
+        finally:
+            self.con.set_trace_callback(None)
+        con2 = sqlite3.connect(self.db_path)
+        con2.row_factory = sqlite3.Row
+        self.addCleanup(con2.close)
+        stmts2 = []
+        con2.set_trace_callback(stmts2.append)
+        try:
+            self.assertIs(zusage._incr_get(con2), st)
+            norm2 = [" ".join(s.split()) for s in stmts2]
+            self.assertEqual(len([s for s in norm2 if "max(rowid)" in s and "count(*)" in s]), 1,
+                             "换了连接对象：即使库没变也必须重新探针")
+        finally:
+            con2.set_trace_callback(None)
+
+
+    def _beyond_ttl(self, con=None):
+        """把墙钟拨过周期重建时限再取态（返回取到的状态对象）。"""
+        later = (int(datetime.now().timestamp() * 1000) + zusage._INCR_REBUILD_MS + 1000) / 1000.0
+        with mock.patch.object(zusage.time, "time", return_value=later):
+            return zusage._incr_get(con or self.con)
+
+    def test_untouched_predicate_needs_all_stamps_same_connection_and_no_delta(self):
+        """_untouched_since_full_scan 的五个条件逐个钉死（白盒）。应用过增量、扫描前读到的戳与建态前的戳
+        任何一个对不上、换了连接对象、或根本没读到戳，都必须判「不成立」——照旧重建。
+        （变异：去掉 delta_applied 判断，或只比对建态戳不比对扫描戳，本用例变红。）"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        st = zusage._incr_get(self.con)
+        stamp = zusage._db_change_stamp(self.con)
+        st.create_dv, st.create_changes = stamp
+        st.scan_dv, st.scan_changes = stamp
+        st.scan_con = self.con
+        st.delta_applied = False
+        self.assertTrue(st._untouched_since_full_scan(self.con, stamp))
+        st.delta_applied = True
+        self.assertFalse(st._untouched_since_full_scan(self.con, stamp), "应用过增量就不算未触碰")
+        st.delta_applied = False
+        st.scan_dv -= 1                       # 扫描之后有过提交：现在的戳比扫描前的新
+        self.assertFalse(st._untouched_since_full_scan(self.con, stamp), "必须同时比对扫描前读到的戳")
+        st.scan_dv, st.scan_changes = stamp
+        st.create_changes += 1
+        self.assertFalse(st._untouched_since_full_scan(self.con, stamp), "必须比对建态前读到的戳")
+        st.create_dv, st.create_changes = stamp
+        self.assertFalse(st._untouched_since_full_scan(self.con, (stamp[0] + 1, stamp[1])), "库变过")
+        self.assertFalse(st._untouched_since_full_scan(self.con, None), "没读到戳按未知处理")
+        other = sqlite3.connect(self.db_path)
+        self.addCleanup(other.close)
+        self.assertFalse(st._untouched_since_full_scan(other, stamp), "换了连接对象不算")
+
+    def test_periodic_rebuild_is_skipped_while_database_stays_untouched(self):
+        """库自建态探针之前以来没有任何连接提交、本连接没写过、本状态没应用过增量行：到期的周期重建是
+        纯重复（全量重建读到的行、探针三项、covers 都与当初相同），状态对象续期复用、结果逐项不变
+        （变异：去掉跳过，assertIs 变红——每 5 分钟白付一次全量冷建）。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        self._snapshot_all(now_ms, t0)
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        before = self._snapshot_all(now_ms, t0)
+        for _ in range(3):                      # 连续三个周期都续期
+            self.assertIs(self._beyond_ttl(), st)
+        self._clear_outer_caches()
+        self.assertEqual(self._snapshot_all(now_ms, t0), before)
+        self.assertEqual(self._snapshot_all(now_ms, t0),
+                         self._snapshot_all(now_ms, t0))
+
+    def test_periodic_rebuild_still_happens_after_delta_or_any_commit(self):
+        """跳过的每一个前提被打破都必须照旧重建：应用过增量行、别的连接提交过（哪怕还没同步到）、
+        本连接写过（原地改写旧行这类探针看不见的改动正是周期重建要兜的）、换了连接对象。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+
+        def fresh(tag):
+            for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                         "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM",
+                         "_INCR_STATES"):
+                getattr(zusage, name).clear()
+            zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+            self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", (tag, "p1", "/tmp/p1", None, tag))
+            _insert_usage(self.con, tag + "-u1", tag, "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+            self._snapshot_all(now_ms, t0)
+            st = zusage._incr_get(self.con)
+            st._ensure_unified(self.con)
+            return st
+
+        # 1) 应用过增量行
+        st = fresh("s1")
+        _insert_usage(self.con, "s1-u2", "s1", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)
+        self.assertIs(zusage._incr_get(self.con), st)
+        self.assertEqual(st.last_rowid, 2)
+        self.assertIsNot(self._beyond_ttl(), st, "应用过增量：到期照旧重建")
+        # 2) 别的连接提交过、本状态还没同步到
+        st = fresh("s2")
+        other = sqlite3.connect(self.db_path)
+        other.row_factory = sqlite3.Row
+        self.addCleanup(other.close)
+        _insert_usage(other, "s2-u2", "s2", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)
+        rebuilt = self._beyond_ttl()
+        self.assertIsNot(rebuilt, st, "别的连接提交过：到期照旧重建")
+        self.assertEqual(rebuilt.last_rowid,
+                         self.con.execute("select max(rowid) from model_usage").fetchone()[0])
+        rebuilt._ensure_unified(self.con)
+        self.assertEqual(rebuilt.ap_sess_agg["s2"][1], 2)
+        # 3) 本连接原地改写旧行（探针三项不变，增量路径看不见）→ 到期重建后必须是新值
+        st = fresh("s3")
+        self.con.execute("update model_usage set output_tokens=777 where id=?", ("s3-u1",))
+        self.con.commit()
+        self.assertIs(zusage._incr_get(self.con), st)
+        self.assertEqual(st.ap_sess_agg["s3"][3], 200, "旧行原地改写：增量路径按设计看不见")
+        rebuilt = self._beyond_ttl()
+        self.assertIsNot(rebuilt, st, "本连接写过：到期照旧重建")
+        rebuilt._ensure_unified(self.con)
+        self.assertEqual(rebuilt.ap_sess_agg["s3"][3], 777)
+        # 4) 换了连接对象：不同连接的 data_version 不可比，不做跳过
+        st = fresh("s4")
+        con2 = sqlite3.connect(self.db_path)
+        con2.row_factory = sqlite3.Row
+        self.addCleanup(con2.close)
+        self.assertIsNot(self._beyond_ttl(con2), st, "换了连接对象：照旧重建")
+        # 5) 应用过增量后核心块被重新全量扫描：不得把「应用过增量」的标记清掉（速度历史/按日两块仍是
+        #    首扫＋增量），到期照旧重建
+        st = fresh("s5")
+        _insert_usage(self.con, "s5-u2", "s5", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)
+        self.assertIs(zusage._incr_get(self.con), st)
+        self.assertTrue(st.delta_applied)
+        st.ready.discard("today")
+        st._ensure_unified(self.con)
+        self.assertIn("today", st.ready)
+        self.assertTrue(st.delta_applied, "核心块重扫不得重置增量标记")
+        self.assertIsNot(self._beyond_ttl(), st)
+
+
+    def test_day_rollover_rebuilds_even_when_database_stays_untouched(self):
+        """跨自然日不在「库未触碰则跳过周期重建」之列：库没变也必须重建，否则今日窗口与按日速度桶停在
+        昨天（逐帧输出对拍抓到过一次：跳过分支没把日期闸门排除在外）。变异：把日期闸门并回可跳过的
+        分支，本用例变红。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        self._snapshot_all(now_ms, t0)
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)                      # 走统一冷建，记下全表扫描的变化戳
+        self.assertIs(self._beyond_ttl(), st, "同一天内、库未变：周期重建可以跳过")
+        tomorrow = datetime.fromtimestamp(now_ms / 1000.0) + timedelta(days=1)
+        next_day = datetime(tomorrow.year, tomorrow.month, tomorrow.day)
+        later = (next_day + timedelta(hours=1)).timestamp()
+        with mock.patch.object(zusage, "_day_start", return_value=next_day), \
+                mock.patch.object(zusage.time, "time", return_value=later):
+            st2 = zusage._incr_get(self.con)
+            self._clear_outer_caches()
+            incr = self._snapshot_all(now_ms, t0)
+        self.assertIsNot(st2, st, "跨自然日必须重建，不得沿用昨天的状态")
+        self.assertEqual(st2.today_date, next_day.date())
+        self.assertEqual(incr["today"][0], 0, "新的一天：今日用量从 0 重新开始")
+        self.assertEqual(incr["today"][2], 0)
+        self._clear_outer_caches()
+        with mock.patch.object(zusage, "_day_start", return_value=next_day), \
+                mock.patch.object(zusage, "_incr_get", return_value=None):
+            full = self._snapshot_all(now_ms, t0)
+        self.assertEqual(incr, full, "跨日后的增量结果与关闭增量的全量路径逐项相等")
+
+
+    def _read_only(self):
+        """模拟 serve 的读连接：本连接从不写库（total_changes 恒 0）；夹具连接 self.con 是唯一的写入方。"""
+        con = sqlite3.connect(self.db_path)
+        con.row_factory = sqlite3.Row
+        self.assertEqual(con.total_changes, 0)
+        self.addCleanup(con.close)
+        return con
+
+    def test_probe_skip_requires_same_connection_object_on_read_only_connections(self):
+        """生产形态：泵的连接只读，所有写入走别的连接。读连接记住变化戳之后别的连接提交一行；serve 空闲 60 秒
+        后重连，新连接的 (data_version, total_changes) 与记住的戳**数值完全相同**（新连接从初值起算，
+        没见过那次提交）——此时只剩「同一个连接对象」这一道闸。新连接的第一次 sync 必须重新探针并前进
+        水位。（变异：去掉 `con is self.probe_con`，本用例变红。同文件其余用例的主连接自己写过库，戳靠
+        total_changes 就已经不等，杀不死这个变异。）"""
+        writer = self.con
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 120)
+        writer.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(writer, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        reader = self._read_only()
+        st = zusage._incr_get(reader)
+        st._ensure_unified(reader)
+        self.assertIs(zusage._incr_get(reader), st)             # 建态后的第一次 sync：完整探针并记下变化戳
+        self.assertEqual((st.last_rowid, st.ap_sess_agg["s1"][1]), (1, 1))
+        remembered = (st.probe_dv, st.probe_changes)
+        _insert_usage(writer, "u2", "s1", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)   # 别的连接提交
+        reader2 = self._read_only()                              # serve 空闲回收后的新连接对象
+        self.assertEqual(zusage._db_change_stamp(reader2), remembered,
+                         "前提：新连接的戳与记住的戳数值相同，只有连接对象能区分")
+        stmts = []
+        reader2.set_trace_callback(stmts.append)
+        try:
+            self.assertIs(zusage._incr_get(reader2), st)
+        finally:
+            reader2.set_trace_callback(None)
+        self.assertEqual(len([s for s in stmts if "count(*)" in s]), 1, "新连接的第一次 sync 必须重新探针")
+        self.assertEqual((st.last_rowid, st.ap_sess_agg["s1"][1]), (2, 2), "空闲期间别的连接提交的行必须被看到")
+        self.assertIs(st.probe_con, reader2)
+
+    def test_periodic_rebuild_skip_requires_same_connection_object_on_read_only_connections(self):
+        """同一形态下的周期重建：别的连接原地改写旧行（探针三项不变）→ 换一条新连接 → 到期。周期重建必须照做，
+        5 分钟的陈旧上界对所有改动类型保留。（变异：去掉 `con is self.scan_con`，本用例变红。）"""
+        writer = self.con
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 120)
+        writer.execute("INSERT INTO session VALUES (?,?,?,?,?)", ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(writer, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        reader = self._read_only()
+        st = zusage._incr_get(reader)
+        st._ensure_unified(reader)
+        writer.execute("update model_usage set output_tokens=777 where id=?", ("u1",))   # 原地改写：探针三项不变
+        writer.commit()
+        reader2 = self._read_only()
+        self.assertEqual(zusage._db_change_stamp(reader2), (st.create_dv, st.create_changes),
+                         "前提：新连接的戳与建态/扫描时记下的戳数值相同")
+        rebuilt = self._beyond_ttl(reader2)
+        self.assertIsNot(rebuilt, st, "换过连接对象：到期重建不得跳过")
+        rebuilt._ensure_unified(reader2)
+        self.assertEqual(rebuilt.ap_sess_agg["s1"][3], 777, "旧行的原地改写必须被周期重建兜住")
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 import copy
 import sqlite3
+import time
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -583,6 +585,19 @@ class Issue816CacheTests(unittest.TestCase):
             with self.assertRaises(sqlite3.Error):
                 st.sync(self.con)
         self.assertEqual(st.ap_sess_agg["s1"][1], before)
+
+    def _sub_usage(self, rid, sid, model="GLM-5.3"):
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,computed_total_tokens)
+               values (?,?,?,'subagent','account:test',?,'completed',
+                       2500,2700,3200,700,200,40,20,60)""", (rid, sid, rid, model))
+        self.con.commit()
+
+    @staticmethod
+    def _agg_view(agg):
+        return (sorted(agg[0]), list(agg[1:]))
 
     def test_owned_connection_gets_frame_scope(self):
         self.session("s1")
@@ -1230,6 +1245,184 @@ class Issue816CacheTests(unittest.TestCase):
             st_delta = zusage._incr_get(self.con)
         self.assertIsNot(st_delta, st_after)
         self.assertTrue(st_delta.covers.covers("prov-ttl", "m1"))
+
+    def test_covers_ttl_recheck_survives_untouched_database_probe_skip(self):
+        """「库未变则跳过探针」的短路不得绕过 covers 的 TTL 复核：别的连接原地改写（rowid/count 不变）
+        把斜率翻转，超过 _COVERS_TTL_S 后必须重建。先让未变 sync 走一次短路记下变化戳，再由另一个
+        连接提交改写（本连接 total_changes 不动，只有 data_version 能发现）（变异：短路路径不认
+        data_version 或漏掉 covers 复核，本用例变红）。"""
+        self.session("s1")
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+        for i in range(6):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,reasoning_tokens,computed_total_tokens)
+                   values (?,'s1',?,'main_turn','prov-ttl','m1','completed',?,?,?,8000,3000,10,500,?,510)""",
+                ("skip%d" % i, "t%d" % i, 10000 + i * 10000, 13000 + i * 10000, 18000 + i * 10000, 100 + 50 * i))
+        self.con.commit()
+        other = sqlite3.connect(self.db)
+        self.addCleanup(other.close)
+        mono = [1000.0]
+        with mock.patch.object(zusage.time, "monotonic", side_effect=lambda: mono[0]):
+            st = zusage._incr_get(self.con)
+            st._ensure_unified(self.con)
+            self.assertTrue(st.covers.covers("prov-ttl", "m1"))
+            stmts = []
+            self.con.set_trace_callback(stmts.append)
+            try:
+                self.assertIs(zusage._incr_get(self.con), st)   # 未变：完整探针，记下变化戳
+                self.assertIs(zusage._incr_get(self.con), st)   # 再来一次：走短路
+                self.assertEqual(len([s for s in stmts if "count(*)" in s]), 1, "第二次未变 sync 不再做 count(*) 探针")
+            finally:
+                self.con.set_trace_callback(None)
+            for i in range(6):
+                r = 100 + 50 * i
+                other.execute("update model_usage set time_to_first_token_ms=? where id=?", (20 * r, "skip%d" % i))
+            other.commit()
+            mono[0] += zusage._COVERS_TTL_S + 1.0
+            st_after = zusage._incr_get(self.con)
+        self.assertIsNot(st_after, st)
+        self.assertFalse(st_after.covers.covers("prov-ttl", "m1"))
+
+    def test_covers_ttl_recheck_runs_on_the_untouched_probe_skip_path(self):
+        """「库未变则跳过探针」的短路路径上，covers 的 TTL 复核不是恒真：别的连接在 covers 缓存新鲜期内原地
+        改写把斜率翻转（探针三项不变，那一次 sync 因缓存未到期而没有回查 SQL），此后库再无变化；缓存
+        到期后的下一帧走的是短路路径，必须在那里回查 SQL 并重建。（变异：短路路径直接 return True，
+        本用例变红。）"""
+        self.session("s1")
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+        for i in range(6):
+            self.con.execute(
+                """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+                   started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+                   input_tokens,output_tokens,reasoning_tokens,computed_total_tokens)
+                   values (?,'s1',?,'main_turn','prov-skip2','m1','completed',?,?,?,8000,3000,10,500,?,510)""",
+                ("sk2-%d" % i, "t%d" % i, 10000 + i * 10000, 13000 + i * 10000, 18000 + i * 10000, 100 + 50 * i))
+        self.con.commit()
+        other = sqlite3.connect(self.db)
+        self.addCleanup(other.close)
+        mono = [1000.0]
+        with mock.patch.object(zusage.time, "monotonic", side_effect=lambda: mono[0]):
+            st = zusage._incr_get(self.con)
+            st._ensure_unified(self.con)
+            self.assertTrue(st.covers.covers("prov-skip2", "m1"))
+            self.assertIs(zusage._incr_get(self.con), st)      # 完整探针一次并记下变化戳
+            for i in range(6):
+                r = 100 + 50 * i
+                other.execute("update model_usage set time_to_first_token_ms=? where id=?", (20 * r, "sk2-%d" % i))
+            other.commit()                                      # 缓存新鲜期内的原地改写
+            # 戳变了：完整探针 → 三项未变 → covers 缓存仍新鲜 → 不回查，状态保留（与改动前一致）
+            self.assertIs(zusage._incr_get(self.con), st)
+            self.assertTrue(st.covers.covers("prov-skip2", "m1"))
+            mono[0] += zusage._COVERS_TTL_S + 1.0               # 缓存到期；库自此再无变化
+            stmts = []
+            self.con.set_trace_callback(stmts.append)
+            try:
+                after = zusage._incr_get(self.con)
+            finally:
+                self.con.set_trace_callback(None)
+        norm = [" ".join(s.split()).lower() for s in stmts]
+        covers_at = [i for i, s in enumerate(norm) if "group by provider_id, model_id" in s]
+        self.assertTrue(covers_at, "短路路径上必须回查 covers")
+        self.assertEqual([s.split("(")[0].strip() for s in norm[:covers_at[0]]],
+                         ["pragma database_list", "pragma data_version"],
+                         "回查 covers 之前只许读库身份与变化戳两句，不得出现探针"
+                         "（这一帧走的是短路路径；重建自己的建态探针在它之后）")
+        self.assertIsNot(after, st, "缓存到期后发现斜率翻转：必须重建")
+        self.assertFalse(after.covers.covers("prov-skip2", "m1"))
+
+    def test_delta_branch_remembers_the_stamp_for_the_next_untouched_frame(self):
+        """delta 分支结束时也记变化戳。出活期最常见的序列是「一条新请求落库 → 下一帧库没变」：不记戳的话
+        下一帧永远走不到短路，「库未变则跳过探针」在真实序列里等于没生效。（变异：去掉 delta 分支末尾的
+        _remember_probe，本用例变红。）"""
+        self.session("s1")
+        self.usage("base-1", "s1")
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            self.usage("after-1", "s1")                    # 本连接提交：total_changes 变化
+            st2 = zusage._incr_get(self.con)               # 增量帧：完整探针 + 增量行
+            self.assertIs(st2, st)
+            self.assertIs(zusage._incr_get(self.con), st)  # 下一帧，库未变：必须走短路
+        finally:
+            self.con.set_trace_callback(None)
+        norm = [" ".join(s.split()).lower() for s in stmts]
+        self.assertEqual(sum("pragma data_version" in s for s in norm), 2, "两次 sync 各读一次变化戳")
+        self.assertEqual(sum("count(*)" in s for s in norm), 1, "只有增量帧发探针；其后的无变化帧不再 count(*)")
+        self.assertEqual(st2.row_count, 2)
+
+    def _today_row(self, rid, sid, qs, out, completed):
+        self.con.execute(
+            """insert into model_usage (id,session_id,turn_id,query_source,provider_id,model_id,status,
+               started_at,first_token_at,completed_at,duration_ms,time_to_first_token_ms,
+               input_tokens,output_tokens,computed_total_tokens)
+               values (?,?,?,?,'account:test','GLM-5.3','completed',?,?,?,?,?,?,?,?)""",
+            (rid, sid, rid, qs, completed - 2000, completed - 1000, completed, 2000, 1000, 60, out, 60 + out))
+        self.con.commit()
+
+    def test_sync_failure_after_today_apply_leaves_published_today_partitions_intact(self):
+        """delta 路径对今日主/子分区桶的影子拷贝：今日的子行与主行应用完之后、后一个块应用时抛错，已发布的
+        四个分区结构（两个桶、两个分组表）内容与对象身份都不变。（去掉这段影子拷贝时本用例变红。）"""
+        self.session("s1")
+        self.session("c1", parent="s1")
+        now_ms = int(time.time() * 1000)
+        day = zusage._day_start()
+        s_ms, e_ms = zusage._epoch_ms(day), zusage._epoch_ms(day + timedelta(days=1))
+        self._today_row("t-sub-1", "c1", "subagent", 30, max(s_ms, now_ms - 3600_000))
+        self._today_row("t-main-1", "s1", "main_turn", 40, max(s_ms, now_ms - 3500_000))
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        old = (st.today_sub, st.today_main, st.today_sub_raw, st.today_main_raw)
+        old_view = (list(old[0][:7]) + [sorted(old[0][7]), sorted(old[0][8])] + list(old[0][9:]),
+                    list(old[1][:7]) + [sorted(old[1][7]), sorted(old[1][8])] + list(old[1][9:]),
+                    {k: list(v) for k, v in old[2].items()}, {k: list(v) for k, v in old[3].items()})
+        self._today_row("t-sub-2", "c1", "subagent", 70, max(s_ms, now_ms - 3400_000))
+        self._today_row("t-main-2", "s1", "main_turn", 80, max(s_ms, now_ms - 3300_000))
+        # sync 里块的应用顺序是 … → today → all_projects → …：让 all_projects 一进门就抛，此时 today 已经
+        # 应用在影子上
+        with mock.patch.object(zusage._IncrState, "_apply_all_projects", autospec=True,
+                               side_effect=sqlite3.Error("injected after today partition apply")):
+            with self.assertRaises(sqlite3.Error):
+                st.sync(self.con)
+        new = (st.today_sub, st.today_main, st.today_sub_raw, st.today_main_raw)
+        for a, b in zip(old, new):
+            self.assertIs(a, b)
+        self.assertEqual((list(new[0][:7]) + [sorted(new[0][7]), sorted(new[0][8])] + list(new[0][9:]),
+                          list(new[1][:7]) + [sorted(new[1][7]), sorted(new[1][8])] + list(new[1][9:]),
+                          {k: list(v) for k, v in new[2].items()}, {k: list(v) for k, v in new[3].items()}), old_view)
+        self.assertTrue(st.sync(self.con))
+        self.assertEqual((st.today_sub[0], st.today_main[0]), (2, 2))
+
+    def test_sync_success_leaves_published_model_level_nodes_untouched(self):
+        """成功的 delta sync 之后，上一帧已发布的模型级节点（今日模型分组、今日逐模型速率、全部项目逐模型
+        速率）内容不变、且与新状态里的节点不是同一对象；今日主/子分区桶同理。"""
+        self.session("s1")
+        now_ms = int(time.time() * 1000)
+        day = zusage._day_start()
+        s_ms, e_ms = zusage._epoch_ms(day), zusage._epoch_ms(day + timedelta(days=1))
+        self._today_row("p-main-1", "s1", "main_turn", 40, max(s_ms, now_ms - 3600_000))
+        st = zusage._incr_get(self.con)
+        st._ensure_unified(self.con)
+        self.assertTrue(st.sync(self.con))
+        self.assertGreater(st.today_main[0], 0)
+        old = {name: getattr(st, name) for name in
+               ("today_per_model", "today_models", "ap_per_model", "today_main", "today_main_raw")}
+        old_view = ({k: list(v) for k, v in old["today_per_model"].items()},
+                    {k: list(v) for k, v in old["today_models"].items()},
+                    {k: list(v) for k, v in old["ap_per_model"].items()},
+                    list(old["today_main"]), {k: list(v) for k, v in old["today_main_raw"].items()})
+        self._today_row("p-main-2", "s1", "main_turn", 90, max(s_ms, now_ms - 3500_000))
+        self.assertTrue(st.sync(self.con))
+        self.assertEqual(({k: list(v) for k, v in old["today_per_model"].items()},
+                          {k: list(v) for k, v in old["today_models"].items()},
+                          {k: list(v) for k, v in old["ap_per_model"].items()},
+                          list(old["today_main"]), {k: list(v) for k, v in old["today_main_raw"].items()}), old_view)
+        for name in ("today_per_model", "today_models", "ap_per_model", "today_main", "today_main_raw"):
+            self.assertIsNot(getattr(st, name), old[name], name)
+        self.assertEqual(st.today_main[0], 2)
 
     def test_snapshot_prefetch_guards_stub_connection_without_row_factory(self):
         # 桩连接（row_factory 非 sqlite3.Row）下帧内预取必须跳过，不触发 tool_usage 批查 KeyError
