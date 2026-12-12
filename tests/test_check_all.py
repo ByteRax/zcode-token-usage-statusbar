@@ -1576,7 +1576,11 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         report = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual([step["id"] for step in report["steps"]], ["node-check-overlay.js"])
         self.assertEqual(report["failed_steps"], [{"id": "node-check-overlay.js", "owner": "语法检查"}])
-        self.assertTrue(report["steps"][0]["terminated"])
+        # 记录保持如实：退出码是观测到的 0，失败写在 terminated 里——与被看门狗终止的步骤同一种形状，
+        # 读报告的人要看 terminated，不能只看退出码（下面的影子对照行用例钉住这一点）
+        self.assertEqual((report["steps"][0]["exit_code"], bool(report["steps"][0]["terminated"])), (0, True))
+        row = check_all._fast_gate_shadow_row({"dev": {"required_quick_ids": []}}, report)
+        self.assertEqual(row["failed_steps"], ["node-check-overlay.js"], "影子对照行也要把它记成失败的预检步骤")
 
     def test_syntax_batch_that_stops_halfway_fails_on_the_first_file_without_a_verdict(self):
         # 标记只输出了一部分、退出码 0：有结果的照记，第一个没结果的文件判失败
@@ -1651,6 +1655,17 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
                 self.assertFalse(check_all._syntax_batchable(["overlay.js"]), "Node 会拒绝的 package.json：%r" % bad)
             (root / "above" / "repo" / "package.json").write_text('{"type": "Module"}', encoding="utf-8")
             self.assertTrue(check_all._syntax_batchable(["overlay.js"]), "只有小写的 module 才是 ES 模块")
+
+    def test_shadow_row_counts_steps_that_failed_with_exit_code_zero(self):
+        # 预检步骤的失败不只看退出码：被看门狗终止、或「没有证据」的步骤退出码可能是 0，失败写在 terminated 里。
+        # 影子对照行挑失败步骤必须与主循环同款，否则这类失败不进它的 failed_steps（第三轮审查）
+        report = {"run_id": "r", "verdict": "FAILED", "failure_stage": "preflight", "suites": [],
+                  "steps": [{"id": "node-check-overlay.js", "exit_code": 0, "terminated": "合并进程结束时没有给出逐文件的语法检查结果"},
+                            {"id": "build_pet", "exit_code": None, "terminated": "spawn-error"},
+                            {"id": "sync_plugin", "exit_code": 0, "terminated": None},
+                            {"id": "ui_lab_build", "exit_code": 1, "terminated": None}]}
+        row = check_all._fast_gate_shadow_row({"dev": {"required_quick_ids": []}}, report)
+        self.assertEqual(row["failed_steps"], ["build_pet", "node-check-overlay.js", "ui_lab_build"])
 
     def test_a_failing_precheck_fails_before_touching_the_lock(self):
         # 预检在拿互斥锁之前跑：注定失败的运行不排队等锁，锁请求一次都不发生

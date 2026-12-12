@@ -322,7 +322,9 @@ def _split_syntax_batch(batch, stage, log_dir):
                 "合并进程结束时没有给出「%s」的结果（退出码 0，逐文件标记不全）：没有证据不算通过\n" % stage[index][1])
         log.write_text(output, encoding="utf-8", errors="replace")
         records[index] = dict(batch, name=stage[index][1], stem=stage[index][3], log=log, output=output,
-                              reason=batch["reason"] or "合并进程结束时没有给出逐文件的语法检查结果")
+                              reason=batch["reason"] or (
+                                  "合并进程结束时没有给出逐文件的语法检查结果" if missing
+                                  else "合并进程以退出码 %s 结束，却没有点名任何文件" % batch["code"]))
     batch["log"].unlink()
     return records
 
@@ -2427,8 +2429,9 @@ def _fast_gate_shadow_row(plan, report):
         failed.extend(item.get("file") for item in ff if item.get("file"))
     missed = sorted({f for f in failed if f not in scoped})
     stage = report.get("failure_stage")
+    # 与主循环同款：退出码非零，或被终止／没有证据（terminated 非空、退出码可能是 0），都算失败的预检步骤
     failed_steps = sorted({s.get("id") for s in report.get("steps") or ()
-                           if s.get("exit_code") not in (0, None) and s.get("id")})
+                           if s.get("id") and (s.get("exit_code") not in (0, None) or s.get("terminated"))})
     preflight_missed = []
     if stage == "preflight" and failed_steps:
         every = all_quick_steps("node", "<tmp>")
