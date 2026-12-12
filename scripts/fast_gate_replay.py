@@ -268,6 +268,9 @@ def build_shadow_row(plan_payload, full_report, head_sha, base_sha):
             "failure_stage": stage,
             "failed_steps": failed_steps,
             "preflight_caught": bool(stage == "preflight" and failed_steps),
+            # 这一项按计划里的原始 scoped 预检集比，不做闭包展开；check_all._fast_gate_shadow_row 会展开，且 node-check-* 都是
+            # 常跑步骤。所以同一个预检击杀（比如退出码 0 的语法批失败），影子行记已覆盖，回放行记漏网并进 preflight_risk——
+            # 回放行偏严，不会假放行；这是原有写法，没有改（第五轮审查指出）
             "preflight_covered_by_scoped": bool(stage == "preflight"
                                                 and failed_steps
                                                 and set(failed_steps).issubset(set(scoped_quick))),

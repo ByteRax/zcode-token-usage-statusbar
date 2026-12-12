@@ -241,7 +241,9 @@ class CohortAttributionTests(unittest.TestCase):
         row = replay.build_shadow_row(self._plan_payload(), report, "c" * 40, "b" * 40)
         self.assertEqual(row["failed_steps"], ["agent_docs", "node-check-overlay.js"])
         self.assertTrue(row["preflight_caught"])
-        self.assertFalse(row["preflight_covered_by_scoped"], "scoped 预检集是空的：这个击杀在快车道上抓不到")
+        # 这里的 scoped 预检集是空的，回放行按它原样判为未覆盖（不做闭包展开，比影子行严）——只说明回放行的记法，
+        # 不等于「快车道上抓不到」：影子行会展开，node-check-* 都是常跑步骤
+        self.assertFalse(row["preflight_covered_by_scoped"], "scoped 预检集是空的：回放行按它原样判为未覆盖")
         s = replay.aggregate([dict(row, candidate_kind="mutation", eligible_plan=True)], base_failed=set())
         self.assertEqual((s["adversarial"], len(s["preflight_risk"])), (0, 1), "进 preflight_risk，不算对抗证据")
 
