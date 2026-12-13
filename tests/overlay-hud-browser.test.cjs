@@ -405,6 +405,67 @@ test('WP04 切 Tab 不丢回包：今天与 7 天同时在途时，先到的今�
   assert.equal(skel, false, '今天档不停在骨架');
 });
 
+/* 读取中骨架：切档读取中时图表进入骨架态，上一张图的圆点、比例环、时间刻度、数值标签、十字线与气泡都要摘净
+ * （否则叠在「读取中…」骨架上）；骨架是一排 8 根灰白竖条，颜色走中性文字色 Token 而不是图表的绿色；回包之后
+ * 数据面照常重建、竖条撤掉。v774 原先只落在本地 main，合进来时与 #906 的数值标签层在 zuHudPlotSync 的
+ * 空档分支合成并集——这条用例钉的就是这个并集。 */
+test('读取中骨架：切档后旧圆点/刻度/数值标签/十字线/气泡全部摘净，一排 8 根中性色竖条占位；回包后数据面重建、竖条撤掉', { skip: fx.skipReason, timeout: 240000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  /* 用混合模型三轮的合成信封：其中一轮带比例环（真实夹具是单模型，不出环，那条断言会是恒真的） */
+  await roundTrip(b, domain, reply => { reply.perf.data = synthEnvelope(reply.perf.data.session_id, Date.now()); });
+  const face = () => b.evaluate(`(() => { const root = document.querySelector('.zusage-tip-root .zu-perf-hud'); const plot = root.querySelector('.zu-hud-chart .zu-hud-plot');
+    const lens = document.querySelector('body > .zu-hud-lens'); const xh = plot.querySelector('.zu-hud-xh'); const bar = root.querySelector('.zu-hud-skel-bars > i');
+    const rgba = c => {   // 浏览器把 color-mix 的结果报成 color(srgb r g b / a)（0～1 小数），普通颜色报成 rgb()/rgba()（0～255）：统一成 [r, g, b, a]
+      c = String(c || ''); const a = c.indexOf('('), z = c.lastIndexOf(')'); if (a < 0 || z < a) return null;
+      const p = c.slice(a + 1, z).split(/[ ,]+/).filter(Boolean).map(Number).filter(v => !isNaN(v));
+      const q = c.indexOf('color(srgb') === 0 ? p.slice(0, 3).map(v => v * 255) : p.slice(0, 3);
+      return q.concat(p.length > 3 ? [p[3]] : [1]); };
+    return { skel: !!root.querySelector('.zu-hud-chart-skeleton'), dots: plot.querySelectorAll('.zu-hud-pt').length, prings: plot.querySelectorAll('.zu-hud-pring').length,
+      ticks: plot.querySelectorAll('.zu-hud-ax-x').length, labels: plot.querySelectorAll('.zu-hud-dl').length, xhHidden: xh ? xh.hidden : null,
+      lensShown: !!lens && !lens.hidden, bars: root.querySelectorAll('.zu-hud-skel-bars > i').length, barsNode: !!root.querySelector('.zu-hud-skel-bars'),
+      text: root.querySelector('.zu-hud-chart-skeleton') ? getComputedStyle(root.querySelector('.zu-hud-chart-skeleton'), '::after').content : null,
+      bar: rgba(bar ? getComputedStyle(bar).backgroundColor : null), neutral: rgba(lens ? getComputedStyle(lens).color : null), chart: rgba(getComputedStyle(plot).color) }; })()`);
+  const before = await face();
+  assert.equal(before.skel, false, '前提：最近档有数据，不在骨架');
+  assert.ok(before.dots >= 3 && before.ticks >= 3 && before.labels >= 1, '前提：圆点、时间刻度、数值标签都在 ' + JSON.stringify(before));
+  assert.ok(before.prings >= 1, '前提：有比例环（多模型的那一轮）' + before.prings);
+  assert.equal(before.barsNode, false, '前提：页面上没有骨架竖条');
+  /* 先悬停出一个十字线与气泡，再切档：它们也要一并摘掉 */
+  const dot = await b.evaluate(`(() => { const d = document.querySelector('.zu-perf-hud .zu-hud-pt').getBoundingClientRect(); return { x: Math.round(d.left + d.width / 2), y: Math.round(d.top + d.height / 2) }; })()`);
+  await glide(b, await center(b, CELL), dot); await delay(200);
+  const hover = await face();
+  assert.equal(hover.xhHidden, false, '前提：十字线显示');
+  assert.equal(hover.lensShown, true, '前提：气泡显示');
+  /* 切到 7 天档：回包先不喂，图表停在读取中骨架 */
+  await click(b, await center(b, '[data-zu-hud-act="range-7d"]'));
+  assert.equal(await waitPendingOverviews(b, 1), true, '7 天档请求已发出');
+  await delay(300);
+  const mid = await face();
+  assert.equal(mid.skel, true, '切档后进入读取中骨架');
+  assert.deepEqual([mid.dots, mid.prings, mid.ticks, mid.labels], [0, 0, 0, 0], '上一张图的圆点、比例环、时间刻度、数值标签全部摘净 ' + JSON.stringify(mid));
+  assert.equal(mid.prings, 0, '比例环也摘掉');
+  assert.equal(mid.xhHidden, true, '十字线藏起');
+  assert.equal(mid.lensShown, false, '气泡收起');
+  assert.equal(mid.bars, 8, '骨架是一排 8 根竖条');
+  assert.equal(mid.barsNode, true, '竖条组挂在图上');
+  assert.match(mid.text || '', /读取中/, '骨架自带居中提示 ' + mid.text);
+  assert.ok(mid.bar && mid.neutral, '量得到竖条颜色与中性文字色 ' + JSON.stringify(mid));
+  assert.ok(Math.abs(mid.bar[0] - mid.neutral[0]) <= 1 && Math.abs(mid.bar[1] - mid.neutral[1]) <= 1 && Math.abs(mid.bar[2] - mid.neutral[2]) <= 1, '竖条用的是中性文字色 Token（不是图表的绿色）' + JSON.stringify({ bar: mid.bar, neutral: mid.neutral, chart: mid.chart }));
+  assert.ok(mid.bar[3] > 0.05 && mid.bar[3] < 0.3, '竖条是半透明的' + mid.bar[3]);
+  /* 喂回带三个日桶的回包：数据面重建、竖条撤掉 */
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 9) - 8 * 3600000;
+  assert.equal(await roundTripOverview(b, domain, r => { const d = r && r.perf && r.perf.data;
+    if (d && Array.isArray(d.buckets)) d.buckets = [0, 1, 2].map(i => ({ from_ms: T0 + (i - 2) * DAY, until_ms: T0 + (i - 1) * DAY, requests: 4 + i, eligible: 4 + i,
+      output_tokens: (4 + i) * 1000, gen_ms: (4 + i) * 10000, weighted_tps: 100 + i * 10, cov: 'complete', models: [{ provider_id: 'p', model_id: 'M', n: 4 + i }] })); }), true, '回包已喂回');
+  const after = await face();
+  assert.equal(after.skel, false, '回包后离开骨架');
+  assert.deepEqual([after.dots, after.ticks, after.bars], [3, 3, 0], '三个桶的圆点与时间刻度重建、骨架竖条撤掉 ' + JSON.stringify(after));
+  assert.ok(after.labels >= 1, '数值标签重建 ' + after.labels);
+  assert.equal(after.barsNode, false, '骨架竖条整组从页面里撤掉');
+});
+
 test('V4.4 悬停联动与 Hover Lens（真实指针）：准线/胶囊/Lens 展示轮内详情与迷你图；悬停零额外请求；移出恢复', { skip: fx.skipReason, timeout: 240000 }, async t => {
   const { b, frame, domain } = await setup(t);
   await load(b, { frame, hostTheme: true });
