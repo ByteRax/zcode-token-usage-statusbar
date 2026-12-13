@@ -241,7 +241,18 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", hudMode: "zusage3.hudMode", hudLive: "zusage3.hudLive", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled" };
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled",
+    /* v779（issue 903）：输入框药丸布局三键（归一函数在 00-ui-d 分片，读取失败回缺省 auto）。
+     * 纯渲染端偏好不进主进程 config.json；与既有 theme/barJust 等键并存，迁移零写入。 */
+    csLayout: "zusage3.csLayout", csDivider: "zusage3.csDivider", csPillMode: "zusage3.csPillMode",
+    /* v779 胶囊分界（2026-12-13 设计图定案）：csNativeAfter=「ZCode 原生胶囊」行锚——系统胶囊排在
+     * 该格之后（__start__/__end__＝最前/最后，缺省 __end__＝插件全左的现状）；csDivs=✂ 分界线锚
+     * （数组，渲染在对应格之后，≤4 条）。锚定到格键而非序号：排序卡里拖动格时标记自动跟格。 */
+    csNativeAfter: "zusage3.csNativeAfter", csDivs: "zusage3.csDivs",
+    /* v779 合并速度状态：行并入形态把「生成速度」与其后一格合成一枚胶囊（内联样式实现，morph 保 style） */
+    csMergeSpeed: "zusage3.csMergeSpeed",
+    /* v779 原生胶囊显隐：隐藏宿主状态胶囊的类型表（todo/git/activity…，CSS data 属性抑制，opt-in） */
+    csNativeHide: "zusage3.csNativeHide" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -275,6 +286,26 @@
       result[key] = v === "high" || v === "normal" || v === "low" ? v : ZU_BAR_PRIORITY_DEFAULT[key];
     });
     return result;
+  }
+  /* v779 胶囊分界锚归一：锚键必须在当前 barOrder 里（排序卡共源），非法回缺省；✂ 上限 4 条去重 */
+  function zuCsNativeAfterNormalize(raw, order) {
+    if (raw === "__start__" || raw === "__end__") return raw;
+    return raw && order.indexOf(raw) >= 0 ? raw : "__end__";
+  }
+  function zuCsDivsNormalize(raw, order) {
+    var out = [];
+    if (Array.isArray(raw)) raw.forEach(function (k) {
+      if (k && order.indexOf(k) >= 0 && out.indexOf(k) < 0 && out.length < 4) out.push(k);
+    });
+    return out;
+  }
+  /* v779 原生胶囊隐藏类型归一：任意字符串去重（类型由宿主定义，未知值 CSS 不命中即无害），≤8 */
+  function zuCsNativeHideNormalize(raw) {
+    var out = [];
+    if (Array.isArray(raw)) raw.forEach(function (k) {
+      if (k && typeof k === "string" && out.indexOf(k) < 0 && out.length < 8) out.push(k);
+    });
+    return out;
   }
   function zuBarSortItems(rows, order) {
     var rank = Object.create(null);
@@ -882,6 +913,17 @@
     /* v535：统计卡密度 compact|standard|detail，
      * 缺省/非法回 standard=现状零差异 */
     density: "standard",
+    /* v779（issue 903）输入框药丸布局：csLayout=auto|native|standalone|off（仅默认样式档生效，
+     * auto/native 并入原生工具栏、找不到锚点回退独立行，off=隐藏状态条）；csDivider=auto|show|hide|wide
+     * （插件簇与原生控件之间的弱分界线）；csPillMode=auto|full|icon（空间不足自动降档/恒图文/恒仅图标）。
+     * 仅默认样式档生效，药丸/精简行为不变。 */
+    csLayout: "auto", csDivider: "auto", csPillMode: "auto",
+    /* 胶囊分界锚（仅行并入形态生效）：csNativeAfter=系统胶囊插入点；csDivs=✂ 分界线锚格 */
+    csNativeAfter: "__end__", csDivs: [],
+    /* 合并速度状态（仅行并入形态生效）：速度格与其后一格共一枚胶囊 */
+    csMergeSpeed: 0,
+    /* 原生胶囊显隐（与并入形态无关——宿主胶囊行独立存在）：隐藏类型表 */
+    csNativeHide: [],
     /* v356 系统状态配置（刷新/格式/磁盘目标/阈值）：独立可校验模型，定向持久化
      * zusage3.sysmonCfg（不搭全量 persist），storage 跨窗同步见 06 分片监听器。 */
     sysmonCfg: normalizeSysmonCfg(null),   // v500：加载期只能用 V1 归一化——资源中心分片的 var 此时还未赋值；V2 升级由 05-resmon-zz-boot 顶层完成
@@ -1113,6 +1155,18 @@
     try { state.barOrder = zuBarOrderNormalize(JSON.parse(ls(LS.barOrder, "null"))); } catch (eOrder) { state.barOrder = ZU_BAR_KEYS.slice(); }
     try { state.barPriority = zuBarPriorityNormalize(JSON.parse(ls(LS.barPriority, "null"))); } catch (ePriority) { state.barPriority = zuBarPriorityNormalize(null); }
     state.density = zuDensityNormalize(ls(LS.density, ""));   // v535：读侧归一，缺键/非法=standard
+    /* v779（issue 903）：布局三键读侧归一（归一函数是 00-ui-d 分片的顶层声明，拼接后提升可见） */
+    state.csLayout = zuCsLayoutNormalize(ls(LS.csLayout, ""));
+    state.csDivider = zuCsDividerNormalize(ls(LS.csDivider, ""));
+    state.csPillMode = zuCsPillModeNormalize(ls(LS.csPillMode, ""));
+    var csDivsRaw = null;
+    try { csDivsRaw = JSON.parse(ls(LS.csDivs, "[]")); } catch (eCsDivs) { csDivsRaw = []; }
+    state.csNativeAfter = zuCsNativeAfterNormalize(ls(LS.csNativeAfter, ""), state.barOrder);   // barOrder 已在上面读好
+    state.csDivs = zuCsDivsNormalize(csDivsRaw, state.barOrder);
+    if (ls(LS.csMergeSpeed, "") === "1") state.csMergeSpeed = 1;
+    var csNhRaw = null;
+    try { csNhRaw = JSON.parse(ls(LS.csNativeHide, "[]")); } catch (eCsNh) { csNhRaw = []; }
+    state.csNativeHide = zuCsNativeHideNormalize(csNhRaw);
     state.sysmonCfg = loadSysmonCfg();   // v356：损坏/缺字段经归一化回缺省，不重建对象引用
     state.ctxOv = ls(LS.ctxOv, "");
     if (ls(LS.lang, "") === "en") state.lang = "en";
@@ -1482,6 +1536,47 @@
     state.barJust = v === "start" || v === "end" ? v : "between";
     lsSet(LS.barJust, state.barJust);
     for (var j = 0; j < instances.length; j++) instances[j].applyBarTheme();
+  }
+  /* v779（issue 903）输入框药丸布局三键统一入口：归一、定向持久化、全实例重挂。
+   * kind：layout|divider|pillMode；⚙ 面板 change 委托与未来其他入口都走这里（唯一写入口）。 */
+  function setCsPref(kind, v) {
+    if (kind === "layout") {
+      state.csLayout = zuCsLayoutNormalize(v);
+      lsSet(LS.csLayout, state.csLayout);
+    } else if (kind === "divider") {
+      state.csDivider = zuCsDividerNormalize(v);
+      lsSet(LS.csDivider, state.csDivider);
+    } else if (kind === "pillMode") {
+      state.csPillMode = zuCsPillModeNormalize(v);
+      lsSet(LS.csPillMode, state.csPillMode);
+    } else if (kind === "mergeSpeed") {
+      state.csMergeSpeed = v === 1 || v === true || v === "1" ? 1 : 0;
+      lsSet(LS.csMergeSpeed, state.csMergeSpeed);
+    } else return;
+    for (var c = 0; c < instances.length; c++) instances[c].applyBarTheme();
+  }
+  /* v779 胶囊分界锚：persist＋全实例「排序卡重建＋行布局即时重排」。锚变更不换挂载形态，
+   * 不走 applyBarTheme（那会整条重挂闪一下）；实例侧 csRelayout 只重算 order/分界线与行折叠。 */
+  function persistCsLayoutMarks() {
+    lsSet(LS.csNativeAfter, state.csNativeAfter);
+    lsSet(LS.csDivs, JSON.stringify(state.csDivs));
+  }
+  function setCsNativeAfter(v) {
+    state.csNativeAfter = zuCsNativeAfterNormalize(v, state.barOrder);
+    persistCsLayoutMarks();
+    for (var n = 0; n < instances.length; n++) instances[n].csRelayout();
+  }
+  function setCsDivs(next) {
+    state.csDivs = zuCsDivsNormalize(next, state.barOrder);
+    persistCsLayoutMarks();
+    for (var d = 0; d < instances.length; d++) instances[d].csRelayout();
+  }
+  /* v779 原生胶囊显隐：persist＋全实例重应用（与并入形态无关，实例侧 csNativeHideApply 无条件生效） */
+  function persistCsNativeHide() { lsSet(LS.csNativeHide, JSON.stringify(state.csNativeHide)); }
+  function setCsNativeHide(next) {
+    state.csNativeHide = zuCsNativeHideNormalize(next);
+    persistCsNativeHide();
+    for (var h = 0; h < instances.length; h++) instances[h].csRelayout();
   }
   var remoteCache = {};
   var remoteTodayCache = {};

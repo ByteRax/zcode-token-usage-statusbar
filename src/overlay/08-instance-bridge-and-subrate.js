@@ -1430,7 +1430,10 @@
      * 重算。条面内容同步时不把它们收回：收回等于每次内容变化都把折着的格全部展开，等下一趟对账再折回去，窄宽下
      * 流式期每秒闪一次。留在节点上与 foldedKeys 等状态一致；对账段照旧由 foldDirty 置脏重算（见 render）。 */
     function zuBarKeepAttr(n) {
-      return n === "data-zu-folded" || n === "data-zu-endlead" || n === "data-zu-speed-min";
+      /* v779：style 仅在行并入形态保留——格上的 style.order（胶囊分界侧别）不能被 morph 对齐掉；
+       * 非行形态不保留（否则行时代的 order/合并内联样式泄漏进独立行/悬浮形态，flex order 打乱排布） */
+      if (n === "data-zu-folded" || n === "data-zu-endlead" || n === "data-zu-speed-min") return true;
+      return n === "style" && typeof csMode !== "undefined" && csMode;
     }
     function render(d) {
       if (typeof zuHbReg === "function") zuHbReg();   // 首渲染补登记隐藏启动时的唤醒钩子（api 此时已赋值）
@@ -1608,6 +1611,7 @@
          * 渲染之后只跑溢出段（零显隐读取，也不在 rAF 回调里把宿主留给本帧的重排强制进来）；非内嵌形态
          * （药丸 / 悬浮）条随内容定宽定位，照旧置脏走逐帧几何段。 */
         barRebuildSeq = (typeof barRebuildSeq === "number" ? barRebuildSeq : 0) + 1;
+        if (csMode) csSyncWidth();   // v779：重建/innerHTML 兜底会甩掉格上 style.order，立即补回（幂等；折叠段自带 250ms 节流）
         if (typeof cardMode !== "undefined" && cardMode) {
           trackOvPending = true;
           /* 条处于隐藏态（被盖 / 模态迟滞收条、让位抑制）时保留全量几何段：复显靠它重判显隐——盖层撤走往往

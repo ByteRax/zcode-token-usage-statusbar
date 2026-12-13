@@ -1,0 +1,289 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+
+/* v779（issue #903）并入 Composer 原生工具栏：
+ * 1) 纯函数层（00-ui-d 分片）VM 全覆盖——归一、隐藏壳排除、锚点发现与回退、自测宽帽数学、分界线显隐；
+ * 2) 集成契约钉——配置键/⚙ 面板/change 接线/track 对账/清理在构建产物里的关键锚点。
+ * 挂载行为与几何的端到端验证走真机 CDP（桌面验收通道拍板：真机第一优选）。 */
+
+/* ---------- 1. 纯函数层 ---------- */
+const part = readOverlayPart('00-ui-d-composer-status.js');
+const sandbox = { console };
+vm.createContext(sandbox);
+vm.runInContext(part + '\nthis.__api = { zuCsLayoutNormalize, zuCsDividerNormalize, zuCsPillModeNormalize, zuCsHidden, zuCsPick, zuCsFindAnchor, zuCsFindRowAnchor, zuCsRoom, zuCsDividerVisible, zuCsSideOf };', sandbox);
+const api = sandbox.__api;
+
+/* 迷你节点：只实现 zuCs* 用到的面（closest 链、querySelectorAll、类名）。 */
+function miniEl(tag, attrs, parent) {
+  const classes = new Set(String((attrs && attrs.class) || '').split(/\s+/).filter(Boolean));
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    attributes: Object.assign({}, attrs),
+    parentElement: parent || null,
+    children: [],
+    isConnected: true,
+    classList: {
+      contains: c => classes.has(c),
+      toString: () => [...classes].join(' '),
+    },
+    get firstElementChild() { return el.children[0] || null; },
+    closest(sel) {
+      const parts = String(sel).split(',');
+      for (let p = el; p; p = p.parentElement) {
+        for (const s of parts) {
+          const m = s.trim().match(/^\[([^=\]]+)(?:="([^"]+)")?\]$/);
+          if (m && (m[2] === undefined ? (p.attributes && m[1] in p.attributes) : p.attributes && p.attributes[m[1]] === m[2])) return p;
+        }
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      (function walk(e) { (e.children || []).forEach(c => { out.push(c); walk(c); }); })(el);
+      const parts = String(sel).split(',');
+      return out.filter(n => parts.some(s => {
+        const m = s.trim().match(/^\[([^=\]]+)(?:="([^"]+)")?\]$/);
+        if (!m) return false;
+        return m[2] === undefined ? (n.attributes && m[1] in n.attributes) : n.attributes && n.attributes[m[1]] === m[2];
+      }));
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+  };
+  if (parent) parent.children.push(el);
+  return el;
+}
+
+test('布局三键归一：合法值透传、非法/缺省回 auto', () => {
+  assert.equal(api.zuCsLayoutNormalize('native'), 'native');
+  assert.equal(api.zuCsLayoutNormalize('standalone'), 'standalone');
+  assert.equal(api.zuCsLayoutNormalize('off'), 'off');
+  assert.equal(api.zuCsLayoutNormalize('auto'), 'auto');
+  assert.equal(api.zuCsLayoutNormalize(''), 'auto');
+  assert.equal(api.zuCsLayoutNormalize('bogus'), 'auto');
+  assert.equal(api.zuCsLayoutNormalize(null), 'auto');
+  assert.equal(api.zuCsDividerNormalize('wide'), 'wide');
+  assert.equal(api.zuCsDividerNormalize('nope'), 'auto');
+  assert.equal(api.zuCsPillModeNormalize('icon'), 'icon');
+  assert.equal(api.zuCsPillModeNormalize('full'), 'full');
+  assert.equal(api.zuCsPillModeNormalize(undefined), 'auto');
+});
+
+test('隐藏壳判定：inert/aria-hidden 祖先内的节点被排除（探针/设置页幽灵壳）', () => {
+  const root = miniEl('div');
+  const ghost = miniEl('div', { 'aria-hidden': 'true' }, root);
+  const probe = miniEl('div', { 'data-testid': 'chat-context-usage-trigger' }, ghost);
+  const liveWrap = miniEl('div', { 'data-composer-trailing-actions': 'true' }, root);
+  const live = miniEl('div', { 'data-testid': 'chat-context-usage-trigger' }, liveWrap);
+  assert.equal(api.zuCsHidden(probe), true);
+  assert.equal(api.zuCsHidden(live), false);
+  assert.equal(api.zuCsPick(root, '[data-testid="chat-context-usage-trigger"]'), live);
+  const empty = miniEl('div');
+  assert.equal(api.zuCsPick(empty, '[data-x="1"]'), null);
+});
+
+function buildCard(opts) {
+  opts = opts || {};
+  const card = miniEl('div', { 'data-testid': 'v4-composer' });
+  const toolbar = miniEl('div', { class: 'group/toolbar' }, card);
+  const leading = miniEl('div', { 'data-composer-leading-actions': 'true' }, toolbar);
+  miniEl('div', { 'data-composer-leading-content': 'true' }, leading);
+  const trailing = miniEl('div', { 'data-composer-trailing-actions': 'true' }, toolbar);
+  const row = miniEl('div', { class: 'flex min-w-0' }, trailing);   // plugRow
+  const mkt = miniEl('div', { class: 'zu-mkt-chip' }, row);
+  let ref = null;
+  if (!opts.noCtx) {
+    const ctxWrap = miniEl('span', { class: 'shrink' }, row);
+    miniEl('div', { 'data-testid': 'chat-context-usage-trigger' }, ctxWrap);
+    ref = ctxWrap;
+  }
+  if (opts.ghostTrailing) {
+    ghostify(trailing);
+  }
+  return { card, toolbar, trailing, row, mkt, ref };
+}
+function ghostify(el) {
+  el.attributes['aria-hidden'] = 'true';
+}
+
+test('锚点发现：升到 trailing 直接子层、插在整个 trailing 侧行最前（真实 DOM 多层 span 不挂错深）', () => {
+  const b = buildCard();
+  const a = api.zuCsFindAnchor(b.card);
+  assert.ok(a, '应找到锚点');
+  assert.equal(a.trailing, b.trailing);
+  assert.equal(a.parent, b.trailing, '容器是 trailing 直接子节点');
+  assert.equal(a.before, b.row, 'before=trailing 直接子层（plugRow 之前=最左）');
+});
+
+test('锚点回退①：无上下文环 → 模型选择器升层', () => {
+  const b = buildCard({ noCtx: true });
+  const model = miniEl('div', { 'data-testid': 'chat-model-select-trigger' }, b.row);
+  const wrap = miniEl('span', {}, b.row);
+  wrap.children.push(model); model.parentElement = wrap;
+  const a = api.zuCsFindAnchor(b.card);
+  assert.ok(a);
+  assert.equal(a.parent, b.trailing);
+  assert.equal(a.before, b.row, '同样升到 trailing 直接子层');
+});
+
+test('锚点回退②：环与模型都缺 → trailing 首子节点之前（不挂到 trailing 之外）', () => {
+  const b = buildCard({ noCtx: true });
+  const a = api.zuCsFindAnchor(b.card);
+  assert.ok(a);
+  assert.equal(a.parent, b.trailing);
+  assert.equal(a.before, b.row, 'trailing 首子=plugRow');
+});
+
+test('锚点拒绝：trailing 缺失 / 卡片整体在隐藏壳里 → null（不抛错）', () => {
+  const b = buildCard();
+  b.trailing.parentElement.children = b.trailing.parentElement.children.filter(c => c !== b.trailing);
+  assert.equal(api.zuCsFindAnchor(b.card), null);
+  const b2 = buildCard();
+  ghostify(b2.card);
+  assert.equal(api.zuCsFindAnchor(b2.card), null);
+  assert.equal(api.zuCsFindAnchor(null), null);
+});
+
+test('行并入锚点：原生 composer-status-row 在卡内即命中、插行首之前；缺失/隐藏壳返回 null', () => {
+  const card = miniEl('div', { 'data-testid': 'v4-composer' });
+  const region = miniEl('div', { class: 'chat-composer-region' }, card);
+  const row = miniEl('div', { 'data-testid': 'composer-status-row' }, region);
+  const todo = miniEl('button', { 'data-status-capsule': 'todo' }, row);
+  const a = api.zuCsFindRowAnchor(card);
+  assert.ok(a, '应命中原生胶囊行');
+  assert.equal(a.parent, row);
+  assert.equal(a.before, todo, '插在首枚系统胶囊之前（插件簇在左）');
+  const a2 = api.zuCsFindRowAnchor(miniEl('div'));
+  assert.equal(a2, null, '无行不挂');
+  const ghost = miniEl('div', { 'aria-hidden': 'true' });
+  const grow = miniEl('div', { 'data-testid': 'composer-status-row' }, ghost);
+  assert.equal(api.zuCsFindRowAnchor(ghost), null, '隐藏壳内的行不挂');
+});
+
+test('自测宽帽数学：负值夹 0、默认 gap/safe、boxW 自身不计入', () => {
+  assert.equal(api.zuCsRoom({ rootW: 800, leadContentW: 120, trailW: 300, boxW: 200 }), Math.floor(800 - 120 - 100 - 12 - 8));
+  assert.equal(api.zuCsRoom({ rootW: 100, leadContentW: 120, trailW: 300, boxW: 200 }), 0);
+  assert.equal(api.zuCsRoom({ rootW: 800, leadContentW: 120, trailW: 300, boxW: 200, gap: 6, safe: 2 }), 572);
+  assert.equal(api.zuCsRoom({}), 0);
+});
+
+test('分界线显隐矩阵：hide 恒隐、show 随组、wide 需完整档、auto 随组', () => {
+  assert.equal(api.zuCsDividerVisible('hide', true, true), false);
+  assert.equal(api.zuCsDividerVisible('show', true, false), true);
+  assert.equal(api.zuCsDividerVisible('show', false, true), false, '组不可见时分界线不出现');
+  assert.equal(api.zuCsDividerVisible('wide', true, true), true);
+  assert.equal(api.zuCsDividerVisible('wide', true, false), false);
+  assert.equal(api.zuCsDividerVisible('auto', true, false), true);
+  assert.equal(api.zuCsDividerVisible('auto', false, true), false);
+});
+
+test('胶囊分界侧别：锚上方格 -1（系统胶囊左）、下方格 +1；端点与缺席回退', () => {
+  const order = ['speed', 'turn', 'win', 'today', 'proj', 'tools', 'sub', 'sysmon'];
+  assert.equal(api.zuCsSideOf('speed', 'win', order), -1, '锚上方');
+  assert.equal(api.zuCsSideOf('turn', 'win', order), -1, '锚上（含锚格自身）');
+  assert.equal(api.zuCsSideOf('win', 'win', order), -1, '锚格自身归左（系统胶囊排它之后）');
+  assert.equal(api.zuCsSideOf('today', 'win', order), 1, '锚下方');
+  assert.equal(api.zuCsSideOf('sysmon', 'win', order), 1, '锚下方尾格');
+  assert.equal(api.zuCsSideOf('speed', '__end__', order), -1, '缺省全左（现状）');
+  assert.equal(api.zuCsSideOf('sysmon', '__start__', order), 1, '最前=全右');
+  assert.equal(api.zuCsSideOf('speed', 'notakey', order), -1, '锚缺席回左');
+});
+
+/* ---------- 2. 集成契约钉（构建产物关键锚点） ---------- */
+const overlay = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+
+test('配置键与读取链落位（00-boot）', () => {
+  assert.ok(overlay.includes('csLayout: "zusage3.csLayout"'), 'LS 键');
+  assert.ok(overlay.includes('state.csLayout = zuCsLayoutNormalize(ls(LS.csLayout, ""))'), '读侧归一');
+  assert.ok(overlay.includes('function setCsPref('), '唯一写入口');
+  assert.ok(overlay.includes('instances[c].applyBarTheme()'), '改键即全实例重挂');
+});
+
+test('⚙ 面板布局组精简为两档＋合并开关（用户裁剪定案）', () => {
+  const panelHtml = sliceOverlay('function zuCsPrefsHtml() {', 'function buildPanel() {');
+  for (const v of ['auto', 'standalone']) assert.ok(panelHtml.includes(`"layout", "${v}"`), `布局档 ${v}`);
+  for (const gone of ['"layout", "native"', '"layout", "off"', '"divider", "show"', '"divider", "wide"', '"divider", "hide"', '"divider", "auto"', '"pillMode", "full"', '"pillMode", "icon"', '"pillMode", "auto"']) {
+    assert.ok(!panelHtml.includes(gone), `已裁选项不出现：${gone}`);
+  }
+  assert.ok(panelHtml.includes('合并速度状态'), '合并速度开关保留');
+  assert.ok(overlay.includes('zuCsPrefsHtml() +'), '面板模板接入');
+  assert.ok(overlay.includes('if (t2.classList.contains("zu-cs-choice"))'), 'change 委托分支');
+  assert.ok(overlay.includes('if (t2.checked) setCsPref(String(t2.getAttribute("data-cs") || ""), t2.value)'), '委托走 setCsPref');
+  assert.equal(overlay.split('panel.querySelectorAll(\'.zu-cs-choice\')').length - 1, 2, '两处回填（buildPanel/syncPanel）');
+});
+
+test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊断', () => {
+  assert.ok(overlay.includes('data-raxbox-composer-status'), '容器标记');
+  assert.ok(overlay.includes('data-raxbox-pill-group'), 'pill 组标记');
+  assert.ok(overlay.includes('data-raxbox-composer-divider'), '分界线标记');
+  assert.ok(overlay.includes('function zuCsFindRowAnchor('), '行并入锚点发现');
+  assert.ok(overlay.includes('var kind = state.csLayout === "native" ? "toolbar" : "row";'), 'auto=行并入、native=工具行');
+  assert.ok(overlay.includes('csBox.setAttribute("data-zu-kind", kind)'), 'kind 属性驱动 CSS');
+  assert.ok(overlay.includes('bar.classList.toggle("zu-caps", kind === "row")'), '行形态胶囊皮类');
+  assert.ok(overlay.includes('bar.classList.toggle("zu-cs-icon", state.csPillMode === "icon")'), '显示模式仅图标类');
+  assert.ok(overlay.includes('data-zu-kind") === "row"'), 'csSyncWidth 行形态免宽帽分支');
+  assert.ok(overlay.includes('composer-status-row'), '原生胶囊行选择器');
+  assert.ok(overlay.includes('function csApplyRowLayout('), '行态 order/分界线应用');
+  assert.ok(overlay.includes('function csFoldRow('), '行级折叠');
+  assert.ok(overlay.includes('if (csMode) return;'), 'syncBarOverflow 行态跳过');
+  assert.ok(overlay.includes('csRelayout: function ()'), '锚变更即时重排入口');
+  assert.ok(overlay.includes('function zuCsSideOf('), '侧别纯函数');
+  assert.ok(overlay.includes('csNativeAfter: "zusage3.csNativeAfter"') && overlay.includes('csDivs: "zusage3.csDivs"'), '锚持久化键');
+  assert.ok(overlay.includes('[data-raxbox-composer-status][data-zu-kind=\'row\'] .zusage-root,'), '行态 bar contents 化');
+  assert.ok(overlay.includes('.zu-caps-div'), '✂ 分界线样式');
+  assert.ok(overlay.includes('zu-layout-mark'), '排序卡伪行');
+  assert.ok(overlay.includes('data-zu-csdiv-add'), '✂ 添加按钮');
+  assert.ok(overlay.includes('state.theme === "pill" && (state.csLayout === "auto" || state.csLayout === "native")'), '布局开关绑药丸样式（用户定案）');
+  assert.ok(overlay.includes('.zu-cs-block[data-off=\'1\']{opacity:.45;pointer-events:none}'), '非药丸形态布局块置灰禁点');
+  assert.ok(overlay.includes('function zuCsBlockSync('), '门控同步函数');
+  assert.equal(overlay.split('zuCsBlockSync();').length - 1, 3, '三处调用（buildPanel/syncPanel/切样式）');
+  assert.ok(overlay.includes('function csNativeHideApply('), '原生胶囊显隐应用');
+  assert.ok(overlay.includes('csNativeHide: "zusage3.csNativeHide"'), '显隐持久化键');
+  assert.ok(overlay.includes('data-zu-caps-vis'), '显隐 chips');
+  assert.ok(overlay.includes('zu-native-caps-hide'), '抑制样式元素');
+  assert.ok(overlay.includes('[data-status-capsule="'), 'data 属性抑制规则');
+  assert.ok(overlay.includes('csNativeHideApply();   // v779：启动即应用'), '启动即应用');
+  assert.ok(overlay.includes('function csTrackReconcile('), '帧级对账');
+  assert.ok(overlay.includes('if (csMode) csSyncWidth()'), '对账段尾自帽');
+  assert.ok(overlay.includes('ZU_CS_MIN_W'), '极窄足迹阈值（toolbar 形态）');
+  assert.ok(overlay.includes('csMode ? "composer" : cardMode ? "in-card" : "below-card"'), 'mount 诊断含 composer');
+  assert.ok(overlay.includes('var host = csMode ? (csRow || bar) : (cardHost || cardCache)'), 'RO 观察行本体（contents 化后 bar 无盒）');
+  assert.ok(overlay.includes('if (csMode && state.csPillMode === "full") ns = 0;'), '显示模式 full');
+  assert.ok(overlay.includes('else if (csMode && state.csPillMode === "icon") ns = 2;'), '显示模式 icon');
+  assert.ok(overlay.includes('if (csBox) { try { csBox.remove(); } catch (e) { } }'), 'dispose 摘容器');
+  assert.ok(overlay.includes('FATAL.csMountFail'), '锚点缺失限频诊断');
+  assert.ok(overlay.includes('function csMascotLift('), '宠物舞台让位（行并入后踩胶囊顶）');
+  assert.ok(overlay.includes('csMascotLift();'), '行布局后调用宠物让位');
+  assert.ok(overlay.includes('unliftedBottom = ar.bottom + cur'), '让位量按未抬升脚底收敛（防振荡）');
+  assert.ok(overlay.includes('stg2.style.marginBottom = ""'), 'csDetach 还原舞台');
+  assert.ok(overlay.includes('window.__zuCsMascotTick = csMascotLift'), '05 物理环钩子注册（不新增定时器）');
+  assert.ok(overlay.includes('if (evt && evt.dragging) return;'), '拖拽中豁免（防拖靶漂移）');
+  assert.ok(overlay.includes('getComputedStyle(all[si]).position !== "fixed"'), '自由停放浮窗舞台跳过');
+  assert.ok(overlay.includes('nowT - csLiftAt < 120'), '8Hz 节流（钩子 30Hz）');
+  assert.ok(overlay.includes('window.__zuCsMascotTick({ dragging: zuMascotAnyDragging() === true })'), '05 侧搭车点传拖拽标志');
+});
+
+test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行并入走 display:contents', () => {
+  const css = sliceOverlay('".zusage-root.zu-cs{', '".zusage-root.zu-cs .zu-main{');
+  assert.ok(css.includes('position:static'), '条在 flex 流内非定位');
+  assert.ok(!/position:(fixed|absolute)/.test(css), '禁止 fixed/absolute');
+  assert.ok(css.includes('width:max-content') && css.includes('max-width:100%'), '自然宽+可收缩');
+  const capsCss = sliceOverlay('".zusage-root.zu-caps{', '".zusage-root.zu-caps .zu-more:hover', { includeEnd: true });
+  assert.ok(overlay.includes("[data-zu-kind='row'],[data-raxbox-composer-status][data-zu-kind='row']>[data-raxbox-pill-group]{display:contents}"), '行并入容器 contents 化');
+  assert.ok(!/position:(fixed|absolute)/.test(capsCss), '胶囊皮禁止 fixed/absolute');
+  assert.ok(capsCss.includes('border-radius:9999px') && capsCss.includes('height:32px'), '胶囊解剖对齐宿主原生');
+  assert.ok(capsCss.includes('border:0.5px solid') && capsCss.includes('padding:0 10px 0 8px'), '0.5px 边框＋pl8/pr10 不对称内距（活体基准）');
+  assert.ok(capsCss.includes('min-width:min-content') && capsCss.includes('max-width:256px'), 'min-w-min/max-w-64');
+  assert.ok(!capsCss.includes('backdrop-filter:blur'), '胶囊无 backdrop blur（防合成层排序与宠物 canvas 冲突）');
+  assert.ok(capsCss.includes('color:var(--zu-ui-c-text,var(--color-foreground,#fff))'), 'capsule 文字=foreground（非 subtle）');
+  assert.ok(overlay.includes('[data-raxbox-composer-status]{display:inline-flex;align-items:center;min-width:0;max-width:100%;flex:0 99 auto'), '容器高收缩权重');
+  assert.ok(overlay.includes('[data-raxbox-composer-status][data-zu-off=\'1\']{display:none!important}'), '极窄隐藏压过 contents');
+  assert.ok(overlay.includes('[data-raxbox-composer-divider][data-zu-on=\'1\']{display:block}'), '分界线由 data-zu-on 驱动');
+});
+
+test('VERSION 台账已升版（v780）', () => {
+  assert.ok(overlay.includes('var VERSION = "v780"'));
+});

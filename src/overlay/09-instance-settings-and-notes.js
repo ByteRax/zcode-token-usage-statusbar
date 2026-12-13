@@ -3348,6 +3348,13 @@
       panel.querySelectorAll('.zu-just-choice').forEach(function (r) {
         r.checked = state.barJust === r.value;
       });
+      panel.querySelectorAll('.zu-cs-choice').forEach(function (r) {   // v779（issue 903）：布局三键回填
+        var g = r.getAttribute("data-cs");
+        r.checked = (g === "layout" ? state.csLayout : g === "divider" ? state.csDivider : state.csPillMode) === r.value;
+      });
+      var csMergeBox2 = panel.querySelector(".zu-cs-merge");   // v779：合并速度状态回填
+      if (csMergeBox2) csMergeBox2.checked = !!state.csMergeSpeed;
+      zuCsBlockSync();   // v779：非药丸样式时布局块置灰
       panel.querySelectorAll('.zu-density-choice').forEach(function (r) {
         r.checked = state.density === r.value;
       });
@@ -3550,6 +3557,7 @@
       refreshLayoutEditor(focusKey, focusSelector);
       if (focusKey && focusSelector) announceLayout(focusKey);   // 键盘排序播报；鼠标拖放不还焦点不播报
       foldDirty = true;   // v359：显式联动折叠重算（render 路径经 didRebuild 本会置位，此处防御短路；同级右先折的候选位次跟手）
+      if (csMode) csSyncWidth();   // v779：行态格分侧（order）随 barOrder 即时重排
       renderAll(false);
     }
     panel.addEventListener("dragstart", function (e) {
@@ -3755,6 +3763,57 @@
           var next = state.barOrder.slice();
           next.splice(from, 1); next.splice(to, 0, key);
           applyLayoutOrder(next, key, '[data-zu-shift="' + shift.dataset.zuShift + '"]');
+        }
+        return;
+      }
+      /* v779 胶囊分界锚：添加 / 删除 / 移动（↑↓ 把锚移到相邻格，越端点即最前/最后）。
+       * 改完 refreshLayoutEditor 重建伪行 + csRelayout 即时重排行内 order/分界线 */
+      var capsVis = e.target.closest && e.target.closest("[data-zu-caps-vis]");
+      if (capsVis) {
+        var cvType = capsVis.getAttribute("data-zu-caps-vis");
+        if (cvType) {
+          setCsNativeHide(state.csNativeHide.indexOf(cvType) >= 0
+            ? state.csNativeHide.filter(function (x) { return x !== cvType; })
+            : state.csNativeHide.concat(cvType));
+          refreshLayoutEditor(null, null);
+        }
+        return;
+      }
+      if (e.target.closest && e.target.closest("[data-zu-csdiv-add]")) {
+        var csLast = state.barOrder[state.barOrder.length - 1];
+        if (csLast && state.csDivs.indexOf(csLast) < 0 && state.csDivs.length < 4) {
+          setCsDivs(state.csDivs.concat(csLast));
+          refreshLayoutEditor(null, null);
+        }
+        return;
+      }
+      var csDel = e.target.closest && e.target.closest("[data-zu-csdiv-del]");
+      if (csDel) {
+        var csDelKey = csDel.getAttribute("data-zu-csdiv-del");
+        if (state.csDivs.indexOf(csDelKey) >= 0) {
+          setCsDivs(state.csDivs.filter(function (x) { return x !== csDelKey; }));
+          refreshLayoutEditor(null, null);
+        }
+        return;
+      }
+      var csShiftBtn = e.target.closest && e.target.closest("[data-zu-cs-shift]");
+      if (csShiftBtn) {
+        var csKind = csShiftBtn.getAttribute("data-zu-cs-shift");
+        var csDir = Number(csShiftBtn.getAttribute("data-zu-cs-dir")) || 0;
+        var ord = state.barOrder;
+        if (csKind === "native") {
+          var np = state.csNativeAfter === "__start__" ? -1 : state.csNativeAfter === "__end__" ? ord.length : ord.indexOf(state.csNativeAfter);
+          var nn = Math.max(-1, Math.min(ord.length, np + csDir));
+          setCsNativeAfter(nn < 0 ? "__start__" : nn >= ord.length ? "__end__" : ord[nn]);
+          refreshLayoutEditor(null, null);
+        } else {
+          var dKey = csShiftBtn.getAttribute("data-zu-cs-key");
+          var dp = ord.indexOf(dKey), dn = Math.max(0, Math.min(ord.length - 1, dp + csDir));
+          var dNext = ord[dn];
+          if (dNext && dNext !== dKey && state.csDivs.indexOf(dNext) < 0) {
+            setCsDivs(state.csDivs.map(function (x) { return x === dKey ? dNext : x; }));
+            refreshLayoutEditor(null, null);
+          }
         }
         return;
       }
@@ -4380,11 +4439,20 @@
         if (t2.checked && (t2.value === "default" || t2.value === "pill" || t2.value === "compact")) {
           if (ls(LS.autoCompact, "")) lsSet(LS.autoCompact, "");   // v226：手动改档即解除全关自动精简（无标记不写，保持持久化写面干净）
           setBarTheme(t2.value);
+          zuCsBlockSync();   // v779：输入框药丸布局块仅药丸样式可选，切样式即时置灰/解禁
         }
         return;
       }
       if (t2.classList.contains("zu-just-choice")) {
         if (t2.checked) setBarJust(t2.value);   // v226：默认样式水平对齐（均分/居左/居右）
+        return;
+      }
+      if (t2.classList.contains("zu-cs-choice")) {   // v779（issue 903）：输入框药丸布局三键（唯一写入口 setCsPref）
+        if (t2.checked) setCsPref(String(t2.getAttribute("data-cs") || ""), t2.value);
+        return;
+      }
+      if (t2.classList && t2.classList.contains("zu-cs-merge")) {   // v779：合并速度状态开关
+        setCsPref("mergeSpeed", t2.checked ? "1" : "0");
         return;
       }
       if (t2.classList.contains("zu-density-choice")) {
