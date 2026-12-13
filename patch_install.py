@@ -2289,6 +2289,8 @@ OPTOUT_MARKER_NAME = ".plugin-overlay-optout"
 WATCH_COOLDOWN_SEC = 30.0
 WATCH_LOG_MAX_BYTES = 512 * 1024
 WATCH_LOG_KEEP_BYTES = 64 * 1024
+WATCH_FAIL_BACKOFF_SEC = (600.0, 1800.0, 7200.0)   # 可写却失败：按此退避重试，用尽即停（直到 asar 再变）
+WATCH_NOTIFY_LINGER_SEC = 5.0                      # 托盘气泡的图标停留时间：太短系统会连带收走通知
 
 
 def _watch_state_path():
@@ -2403,10 +2405,118 @@ def _trim_watch_log(log_path=None, max_bytes=WATCH_LOG_MAX_BYTES, keep_bytes=WAT
                 pass
 
 
+def _win_balloon_fields(title, message):
+    """托盘气泡的三个文本字段，按 Shell 的定长缓冲截断：(szInfoTitle 64, szInfo 256, szTip 128)。"""
+    return str(title)[:63], str(message)[:255], str(title)[:127]
+
+
+_WIN_NOTIFYICONDATAW = None
+
+
+def _win_notify_icon_data_type():
+    """NOTIFYICONDATAW 的 ctypes 定义（按需构建并缓存）。长度必须等于 SDK 的 sizeof（x64 968 / x86 952）：
+    尾部 union { GUID guidItem; HICON hBalloonIcon; } 的 16 字节不能省，少了是 952／936 之外的第三种
+    长度。本机 Shell 对截断长度也返回成功，但那不是 SDK 定义的长度，跨版本没有保证。"""
+    global _WIN_NOTIFYICONDATAW
+    if _WIN_NOTIFYICONDATAW is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                        ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT),
+                        ("hIcon", wintypes.HICON), ("szTip", wintypes.WCHAR * 128),
+                        ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                        ("szInfo", wintypes.WCHAR * 256), ("uTimeout", wintypes.UINT),
+                        ("szInfoTitle", wintypes.WCHAR * 64), ("dwInfoFlags", wintypes.DWORD),
+                        ("guidItem", ctypes.c_byte * 16)]
+        _WIN_NOTIFYICONDATAW = NOTIFYICONDATAW
+    return _WIN_NOTIFYICONDATAW
+
+
+def _notify_windows(title, message):
+    """Windows 桌面通知：托盘图标气泡（Win10/11 显示为系统通知）。纯 ctypes、不起子进程、窗口不可见。
+    通知归在发起进程名下（计划任务里是 pythonw.exe），「专注助手」可能抑制，属尽力而为：
+    任何失败都静默返回 False（True 只表示 Shell 收下了这条图标消息，展不展示由系统通知设置决定），
+    绝不影响已经完成的自愈。"""
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+
+        WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                     wintypes.WPARAM, wintypes.LPARAM)
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC),
+                        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+        NOTIFYICONDATAW = _win_notify_icon_data_type()
+
+        NIM_ADD, NIM_DELETE = 0x00, 0x02
+        NIF_ICON, NIF_TIP, NIF_INFO = 0x02, 0x04, 0x10
+        NIIF_INFO = 0x01
+        IDI_APPLICATION = 32512
+        def _window_proc(hwnd, msg, wparam, lparam):
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        wnd_proc = WNDPROC(_window_proc)
+        user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+        user32.RegisterClassW.restype = wintypes.ATOM
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                           ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                           wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+        user32.LoadIconW.restype = wintypes.HICON
+        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+        instance = kernel32.GetModuleHandleW(None)
+        class_name = "zusage-watch-notify"
+        # 注册失败也照试创建窗口：类可能已在（本进程上次没注销干净），创建不出窗口自然返回
+        user32.RegisterClassW(ctypes.byref(WNDCLASSW(
+            lpfnWndProc=wnd_proc, hInstance=instance, lpszClassName=class_name)))
+        hwnd = user32.CreateWindowExW(0, class_name, "", 0, 0, 0, 0, 0, None, None, instance, None)
+        if not hwnd:
+            return False
+        try:
+            info_title, info, tip = _win_balloon_fields(title, message)
+            nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW), hWnd=hwnd,
+                                  uFlags=NIF_ICON | NIF_TIP | NIF_INFO,
+                                  hIcon=user32.LoadIconW(None, ctypes.cast(IDI_APPLICATION, wintypes.LPCWSTR)),
+                                  szInfoTitle=info_title, szInfo=info, szTip=tip,
+                                  uTimeout=int(WATCH_NOTIFY_LINGER_SEC * 1000), dwInfoFlags=NIIF_INFO)
+            added = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)))
+            if added:
+                time.sleep(WATCH_NOTIFY_LINGER_SEC)
+            shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+            return added
+        finally:
+            user32.DestroyWindow(hwnd)
+            user32.UnregisterClassW(class_name, instance)
+    except Exception:
+        return False
+
+
 def _notify_desktop(title, message):
     if os.environ.get("RAXBOX_WATCH_NO_NOTIFY") or os.environ.get("ZUSAGE_WATCH_NO_NOTIFY"):
         return
-    if IS_MAC:
+    if IS_WIN:
+        _notify_windows(title, message)
+    elif IS_MAC:
         # v671：ensure_ascii=False——osascript 源不认 \uXXXX 转义，默认 True 会把中文通知打成乱码字面量
         script = f'display notification {json.dumps(message, ensure_ascii=False)} with title {json.dumps(title, ensure_ascii=False)}'
         try:
@@ -2474,6 +2584,55 @@ def _safe_background_stdio(log_path=None):
             pass
 
 
+def _watch_failures(state):
+    try:
+        return int(state.get("fail_count") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _watch_retry_due(state, now):
+    """failed 状态是否该再试：不可写（permanent）或重试用尽的不再试，直到 asar 再变；旧版状态文件
+    没有 fail_count，按当时的语义（永久退避）处理；其余等到 retry_at。"""
+    failures = _watch_failures(state)
+    if state.get("permanent") or failures <= 0 or failures > len(WATCH_FAIL_BACKOFF_SEC):
+        return False
+    try:
+        return now >= float(state.get("retry_at") or 0)
+    except (TypeError, ValueError):
+        return False
+
+
+def _plan_watch_bridge():
+    """与 overlay_install._install_overlay 同源：把渲染桥改写并入同一次重打包，自愈出的包就不必在
+    下一个会话再排定一次桥补丁（Windows 上那是多一轮重启）。桥是旁路增强：模块缺失、布局未登记
+    或任何读档失败都返回 None，只装 loader。"""
+    try:
+        running = sys.modules.get(__name__)
+        if __name__ == "__main__" and running is not None:
+            # renderer_bridge 以 `import patch_install` 取 asar 工具：计划任务以脚本方式运行本模块时，
+            # 把运行中的这份登记为它，免得二次导入出另一份模块状态。
+            sys.modules.setdefault("patch_install", running)
+        from renderer_bridge import plan_deploy
+        return plan_deploy(ASAR)
+    except Exception:
+        return None
+
+
+def _clear_stale_watch_flags():
+    """注入在位 = 这一版 asar 已经补回，状态文件里遗留的排定／失败标记都是旧账。待替换包是收尾
+    监视进程（或用户手动收尾）换上去的，那条路径不经过本模块的状态机；不销账的话体检会一直报
+    「已排定待替换包」或上一次的失败。只动 RUNTIME 里的状态文件，不碰 asar 及其目录；清一次即稳态。"""
+    try:
+        state = _read_watch_state()
+        if not (state.get("pending") or state.get("failed")):
+            return
+        _write_watch_state({"asar_key": state.get("asar_key"), "last_attempt": state.get("last_attempt"),
+                            "failed": False, "pending": False, "fail_count": 0})
+    except Exception:
+        pass
+
+
 def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
     """One-shot idempotent auto-heal triggered by launchd / systemd / schtasks.
 
@@ -2492,6 +2651,7 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
     except (OSError, ValueError, AssertionError, KeyError, TypeError, OverflowError, struct.error):
         return True
     if ZUSAGE_LINE_RE.search(entry):
+        _clear_stale_watch_flags()
         return True
     if IS_MAC and not client_running():
         # v684：bundle 拿到「首启胜利」前碰都不要碰——更新器换下的新包带 provenance
@@ -2505,7 +2665,7 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
     now = time.time()
     prev = _read_watch_state()
     if prev.get("asar_key") == asar_key:
-        if prev.get("failed"):
+        if prev.get("failed") and not _watch_retry_due(prev, now):
             return True
         # Windows file-lock pending state: TMP is already staged waiting for ZCode to exit.
         # Skip repacking while ZCode is still running; once closed, fall through to finalize TMP.
@@ -2519,7 +2679,7 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
             return True
 
     if not IS_WIN and not (os.access(ASAR, os.W_OK) and os.access(ASAR.parent, os.W_OK)):
-        _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": True})
+        _write_watch_state({"asar_key": asar_key, "last_attempt": now, "failed": True, "permanent": True})
         return False
 
     # v671：状态写不进去（RUNTIME 不可写等）就绝不进 install()——没有 last_attempt/failed
@@ -2532,26 +2692,47 @@ def watch_heal(cooldown_sec=WATCH_COOLDOWN_SEC, notify=True, log_path=None):
     try:
         os.environ["ZUSAGE_MONITOR_QUIET"] = "1"
         with _safe_background_stdio(log_path=log_path):
-            ok = bool(install())
+            bridge_plan = _plan_watch_bridge()
+            # 规划不出桥就不传钩子：install() 的调用形状与旧版一致（旧运行目录模块与替身不认这个参数）
+            ok = bool(install(extra_modify=lambda: bridge_plan) if bridge_plan else install())
     finally:
         if previous_quiet is None:
             os.environ.pop("ZUSAGE_MONITOR_QUIET", None)
         else:
             os.environ["ZUSAGE_MONITOR_QUIET"] = previous_quiet
 
-    if not ok:
-        if TMP.is_file():
-            _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": False, "pending": True})
-        else:
-            _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": True, "pending": False})
+    staged = False
+    if ok:
+        # 成功即清掉失败／排定标记：体检不再报上一轮的旧状态
+        _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": False,
+                            "pending": False, "fail_count": 0})
+    elif TMP.is_file():
+        _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": False, "pending": True})
+        staged = True
+    else:
+        # 没留下待替换包。安装目录不可写是确定性失败（Windows 的 os.access 看不见 ACL，用真实探针
+        # 判定）：直到 asar 再变都不重试。其余（与 hook 争目标锁超时、杀软瞬时占用等）只按退避重试，
+        # 次数有界，一个 asar 版本最多重打包 len(WATCH_FAIL_BACKOFF_SEC)+1 次。
+        failures = _watch_failures(prev) + 1 if prev.get("asar_key") == asar_key else 1
+        backoff = WATCH_FAIL_BACKOFF_SEC[failures - 1] if failures <= len(WATCH_FAIL_BACKOFF_SEC) else 0.0
+        _write_watch_state({"asar_key": asar_key, "last_attempt": time.time(), "failed": True, "pending": False,
+                            "permanent": bool(IS_WIN and not target_writable()),
+                            "fail_count": failures, "retry_at": time.time() + backoff})
 
-    if ok and notify and client_running():
+    if notify and ok and client_running():
         _notify_desktop(
             "RaxBox",
             L("检测到 ZCode 更新并已自动补回注入，重启 ZCode 后状态栏恢复。",
               "ZCode update detected and injection restored; restart ZCode to activate the status bar."),
         )
         _maybe_schedule_second_jump()
+    elif notify and staged and IS_WIN:
+        # Windows 上运行中的客户端锁着 app.asar，排定待替换包是自愈的常见结果；此时没有别的提示
+        _notify_desktop(
+            "RaxBox",
+            L("检测到 ZCode 更新，已排定自动补回：完全退出 ZCode（从托盘退出）后自动完成，重新打开即恢复。",
+              "ZCode update detected; the fix is staged. Fully quit ZCode (from the tray) to finish, then reopen."),
+        )
     return ok
 
 
@@ -3603,8 +3784,57 @@ def _is_valid_win_pythonw(candidate):
         return False
 
 
+_WIN_PY_DLL_RE = re.compile(r"^python(\d)(\d{1,2})\.dll$", re.IGNORECASE)
+
+
+def _managed_release_root():
+    """本进程由宿主托管解释器拉起时返回其发布根（preinstalled-tools/<release>），否则 None。
+    发布根下只有 bin/ 入口目录由宿主逐版重同步；资源版本目录 tools/<工具>/versions/<id>/ 会随宿主
+    更新轮换退役——写进持久化配置的路径随之失效（runtime_lock.stable_managed_python 与 d21eab28 同根因）。"""
+    probe = getattr(runtime_lock, "stable_managed_python", None)
+    entry = probe() if callable(probe) else None
+    if not entry:
+        return None
+    return os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(entry), os.pardir)))
+
+
+def _under_dir(path, directory):
+    try:
+        root = directory.rstrip("\\/") + os.sep
+        return os.path.normcase(os.path.abspath(str(path))).startswith(root)
+    except (TypeError, ValueError):
+        return False
+
+
+def _win_python_floor_ok(py_dir):
+    """不启动进程的版本下限嗅探（hook 每个会话都会走到解释器选择）：patch_install 需要 3.8+。
+    认同目录或上一级的 python3NN.dll，或 venv 根的 pyvenv.cfg version；认不出按不达标。"""
+    py_dir = Path(py_dir)
+    for base in (py_dir, py_dir.parent):
+        try:
+            for child in base.iterdir():
+                match = _WIN_PY_DLL_RE.match(child.name)
+                if match and (int(match.group(1)), int(match.group(2))) >= (3, 8):
+                    return True
+        except OSError:
+            continue
+    try:
+        for line in (py_dir.parent / "pyvenv.cfg").read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "version":
+                parts = value.strip().split(".")
+                return (int(parts[0]), int(parts[1])) >= (3, 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
 def _find_win_pythonw(python_exe=None):
-    """Locate a real windowless pythonw.exe lazily (0 PATH scan on direct hit); never fall back to python.exe."""
+    """Locate a real windowless pythonw.exe lazily (0 PATH scan on direct hit); never fall back to python.exe.
+
+    选中的路径会写进计划任务定义，必须是稳定路径：宿主托管解释器所在的资源版本目录会随宿主更新
+    轮换，任务启动即找不到解释器——恰好是监听唯一能发挥作用的窗口。所以托管目录下的 pythonw 只在
+    没有稳定可用的系统 pythonw（PATH 上、版本嗅探达标）时才作为最后手段。"""
     direct_roots = []
     if python_exe:
         direct_roots.append(Path(python_exe))
@@ -3613,14 +3843,21 @@ def _find_win_pythonw(python_exe=None):
     pref = _preferred_watch_python()
     if pref:
         direct_roots.append(Path(pref))
+    release_root = _managed_release_root()
+    volatile = None
     for root in direct_roots:
         for cand in (root, root.with_name("pythonw.exe")):
             if _is_valid_win_pythonw(cand):
-                return str(cand)
+                if release_root and _under_dir(cand, release_root):
+                    volatile = volatile or str(cand)
+                else:
+                    return str(cand)
     which_pw = shutil.which("pythonw.exe") or shutil.which("pythonw")
-    if which_pw and _is_valid_win_pythonw(which_pw):
+    if (which_pw and _is_valid_win_pythonw(which_pw)
+            and not (release_root and _under_dir(which_pw, release_root))
+            and _win_python_floor_ok(Path(which_pw).parent)):
         return str(Path(which_pw))
-    return None
+    return volatile
 
 
 def _current_win_userid():
@@ -3747,9 +3984,15 @@ def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
     fd, tmp_xml = bounded_mkstemp(prefix=".raxbox-task-", suffix=".xml", dir=target_runtime)
     try:
         try:
-            os.write(fd, xml_text.encode("utf-16"))
+            # 二进制句柄写入：UTF-16 的换行是 0A 00，裸 os.write 落到文本模式 fd（运行目录里被同步链
+            # 保留的旧版 runtime_lock，其 bounded_mkstemp 不带 O_BINARY）会被改写成 0D 0A 00，整份 XML
+            # 从声明后错位，schtasks 报「(1,41) 不正确的文档语法」。
+            with os.fdopen(fd, "wb") as stream:
+                fd = None
+                stream.write(xml_text.encode("utf-16"))
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
         if (sys.platform == "win32" and not os.environ.get("ZUSAGE_NO_MONITOR")) or is_test_home:
             no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             res = subprocess.run(

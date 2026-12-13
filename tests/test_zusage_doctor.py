@@ -444,6 +444,22 @@ class DoctorTests(unittest.TestCase):
         self.assertLine(report, "WARN", "待替换包", "收尾监控在运行")
         self.assertRegex(self.actions(report)[0], r"^1\. 完全退出 ZCode（从托盘退出，只关窗口不算）让收尾监控完成卸载")
 
+
+    def test_watcher_section_distinguishes_scheduled_retry_from_stopped_failure(self):
+        # 后台自愈的 failed 有两种：安装目录可写时失败按退避重试（如实说会自动重试），
+        # 不可写或重试用尽才停止（要给出处理动作）。
+        state = self.runtime / "asar-watch-state.json"
+        state.write_text(json.dumps({"failed": True, "fail_count": 1, "last_attempt": 0.0,
+                                     "retry_at": 9999999999.0}), encoding="utf-8")
+        report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈状态", "已失败 1 次")
+        self.assertLine(report, "WARN", "自愈状态", "退避后会自动重试")
+        state.write_text(json.dumps({"failed": True, "fail_count": 4, "permanent": True,
+                                     "last_attempt": 0.0}), encoding="utf-8")
+        report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈状态", "已停止重试")
+        self.assertTrue(any("写权限" in text for text in self.actions(report)), report)
+
     def test_disabled_plugin_and_missing_record_are_fatal(self):
         self.config.write_text(json.dumps({"plugins": {"enabledPlugins": {ID: False}}}), encoding="utf-8")
         report, _ = self.run_doctor()
