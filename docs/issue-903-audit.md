@@ -178,3 +178,7 @@
 - **节拍双路**：05 物理环 `zuMascotPhysTick` 逐帧搭车钩子 `window.__zuCsMascotTick({dragging})`（30Hz→8Hz 节流，**不新增定时器**）＋ `csApplyRowLayout` 对账兜底（事件驱动，约 1s 一拍——只靠它会「先陷一两秒再弹起」，故加钩子）。
 - **防御**：拖拽中豁免（`evt.dragging`，防拖靶漂移）；自由停放舞台（`position:fixed`）跳过；行高 0（隐藏/未布局）不抬；`csDetach`/dispose 还原 margin、摘钩子。
 - **真机验证法**：CDP 只读轮询 ab（演员脚底）/rt（行顶）/margin 三元组；外置污染 margin=60px 会被对账收敛（证明写通路）；`Input.dispatchMouseEvent` 合成拖拽拉不动宠物（引擎拖拽未接合成事件）——不影响验收，钩子链的实时性已由 1px↔0px 联动证明。
+
+## 13. review-fix-merge 审查修复批（2026-12-14，v781）
+
+四路独立审查（正确性契约/CSS·DOM·morph/变异×16/文档）后修复：3 MAJOR——①行折叠「回展」是死代码（scrollWidth 恒 ≥ clientWidth 量不出富余，折叠集永久冻结）改试摊法：临时回展一格量真实 ov()，放不下收回；②compact→pill 显形恢复点无条件写 display:flex 盖掉行态 contents（同一次 applyBarTheme 里 csMount 先写 contents 被回写）——与 track 恢复点同款分流；③宽限回退 mountInCard 无 pill 守卫（药丸用户退成默认皮进卡）＋回退不摘行态遗留（✂ 线骑进悬浮条、合并 -8px 负 margin 拉扯邻格、胶囊皮混进悬浮态）——csLooseClean 收拢三处调用。MINOR：锚缺失 250ms 冷却（旧宿主无行时每帧全树查询热路径）；自愈重指过 zuCsHidden；合并跨锚侧别不拼（锚移到 speed 紧后时两半被系统胶囊隔开）；超限气泡行态量首个可见格（bar contents 化零矩形钉 (8,8)）；cs 七键跨窗存储同步（v352 排序键同款理由：防陈旧内存值定向写覆盖他窗新值）；dispose 钩子身份守卫（多实例不误摘）。变异 16 处 12 杀，4 幸存者（Math.max 夹取/+2 余量/>= 阈值/Math.floor）补杀伤钉＋小数 room 用例。文档：README 门控措辞「默认样式」→「药丸样式」并同步 zh-CN/en 两份；user-guide 分界控件改「常驻、仅行内显效」、合并速度去重述。**面板最终形态只保留布局两档＋合并速度，native/off/csDivider/csPillMode 退为内部兼容键（存储兼容保留、UI 不提供）。**

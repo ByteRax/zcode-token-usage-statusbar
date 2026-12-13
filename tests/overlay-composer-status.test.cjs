@@ -163,10 +163,12 @@ test('行并入锚点：原生 composer-status-row 在卡内即命中、插行�
   assert.equal(api.zuCsFindRowAnchor(ghost), null, '隐藏壳内的行不挂');
 });
 
-test('自测宽帽数学：负值夹 0、默认 gap/safe、boxW 自身不计入', () => {
+test('自测宽帽数学：负值夹 0、默认 gap/safe、boxW 自身不计入、小数向下取整', () => {
   assert.equal(api.zuCsRoom({ rootW: 800, leadContentW: 120, trailW: 300, boxW: 200 }), Math.floor(800 - 120 - 100 - 12 - 8));
   assert.equal(api.zuCsRoom({ rootW: 100, leadContentW: 120, trailW: 300, boxW: 200 }), 0);
   assert.equal(api.zuCsRoom({ rootW: 800, leadContentW: 120, trailW: 300, boxW: 200, gap: 6, safe: 2 }), 572);
+  assert.equal(api.zuCsRoom({ rootW: 800, leadContentW: 120, trailW: 300, boxW: 200, gap: 6, safe: 2.5 }), Math.floor(800 - 120 - 100 - 6 - 2.5));   // 小数 room 取整（去 Math.floor 会残留 .5）
+  assert.equal(api.zuCsRoom({ rootW: 100.5, leadContentW: 0, trailW: 0, boxW: 0, gap: 0, safe: 0 }), 100);   // floor(100.5)=100
   assert.equal(api.zuCsRoom({}), 0);
 });
 
@@ -264,6 +266,19 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
   assert.ok(overlay.includes('getComputedStyle(all[si]).position !== "fixed"'), '自由停放浮窗舞台跳过');
   assert.ok(overlay.includes('nowT - csLiftAt < 120'), '8Hz 节流（钩子 30Hz）');
   assert.ok(overlay.includes('window.__zuCsMascotTick({ dragging: zuMascotAnyDragging() === true })'), '05 侧搭车点传拖拽标志');
+  assert.ok(overlay.includes('Math.max(0, Math.round(unliftedBottom - rr.top + 2)'), '让位负值夹 0（变异 M5 杀伤钉）＋+2 余量（M6）');
+  assert.ok(overlay.includes('if (room >= ZU_CS_MIN_W)'), '宽帽阈值含等号（变异 M15 杀伤钉）');
+  assert.ok(overlay.includes('function csLooseClean('), '行态遗留物清理（✂/格内联/皮）');
+  assert.ok(overlay.includes('csLooseClean();   // v781：回退前摘行态遗留'), '宽限回退前清理');
+  assert.ok(overlay.includes('if (state.theme === "pill") { cardMode = false; mountBelowCard(); ensureCardPad(); }'), '回退按主题分流（药丸退悬浮不进卡）');
+  assert.ok(overlay.includes('(csMode && csBox && csBox.getAttribute("data-zu-kind") === "row") ? "contents" : "flex"'), 'compact 恢复与 track 恢复同款 contents 分流');
+  assert.ok(overlay.includes('el2.setAttribute("data-zu-folded", "0");   // 试摊'), '行折叠试摊回展（scrollWidth 量不出富余）');
+  assert.ok(overlay.includes('if (rowNow && zuCsHidden(rowNow)) rowNow = null;'), '自愈重指过隐藏壳过滤');
+  assert.ok(overlay.includes('speed.__zuCsSide === sib.__zuCsSide'), '合并跨锚侧别不拼');
+  assert.ok(overlay.includes("br = (visCell || csRow || bar).getBoundingClientRect();"), '行态超限气泡量可见格（零矩形防御）');
+  assert.ok(overlay.includes('window.__zuCsMascotTick === csMascotLift'), 'dispose 钩子身份守卫（多实例不误摘）');
+  assert.ok(overlay.includes('e.key === LS.csNativeAfter || e.key === LS.csDivs || e.key === LS.csNativeHide'), 'cs 键跨窗同步监听');
+  assert.ok(overlay.includes('if (!csTryAt) csTryAt = Date.now();'), '锚缺失冷却降频（旧宿主无行防每帧全树查询）');
 });
 
 test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行并入走 display:contents', () => {
@@ -284,6 +299,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('[data-raxbox-composer-divider][data-zu-on=\'1\']{display:block}'), '分界线由 data-zu-on 驱动');
 });
 
-test('VERSION 台账已升版（v780）', () => {
-  assert.ok(overlay.includes('var VERSION = "v780"'));
+test('VERSION 台账已升版（v781）', () => {
+  assert.ok(overlay.includes('var VERSION = "v781"'));
 });

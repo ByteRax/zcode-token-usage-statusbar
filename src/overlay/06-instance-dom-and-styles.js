@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v780";   // v779 old → v780 new（issue 903：行并入态宠物舞台让位——胶囊行占输入卡上沿后宠物地板若在行带内会陷进胶囊群，05 物理环逐帧钩子＋对账兜底动态抬舞台到行顶（宠物踩胶囊顶）；拖拽豁免/自由停放舞台跳过/8Hz 节流；上一跳 v779=行并入/胶囊皮/分界/显隐/合并速度全量）
+    var VERSION = "v781";   // v780 old → v781 new（issue 903 审查修复批：行折叠试摊回展（scrollWidth 量不出富余＝回展曾是死代码）；compact 恢复显形按行态写 contents；宽限回退按主题分流＋行态遗留物清理（csLooseClean）；锚缺失 250ms 冷却；自愈重指过 zuCsHidden；合并跨锚侧别不拼；超限气泡行态量可见格；cs 七键跨窗同步；dispose 钩子身份守卫；上一跳 v780=宠物舞台让位）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3997,6 +3997,32 @@
           renderAll(false);
           try { sysmonApplyFace(); } catch (eF) { }
           sysmonWantRecalc(true);
+          if (panel.classList.contains("open")) syncPanel();
+        }
+        return;
+      }
+      if (e && (e.key === LS.csLayout || e.key === LS.csDivider || e.key === LS.csPillMode || e.key === LS.csMergeSpeed ||
+                e.key === LS.csNativeAfter || e.key === LS.csDivs || e.key === LS.csNativeHide)) {
+        /* v781：cs 七键跨窗同步（v352 排序键同款理由）——他窗改布局/锚/✂/显隐/合并本窗即时跟进，
+         * 防本窗后续 persistCsLayoutMarks/setCsPref 定向写用陈旧内存值覆盖他窗新值 */
+        var csChanged = false;
+        try { var c1 = zuCsLayoutNormalize(ls(LS.csLayout, "")); if (c1 !== state.csLayout) { state.csLayout = c1; csChanged = true; } } catch (eC1) { }
+        try { var c2 = zuCsDividerNormalize(ls(LS.csDivider, "")); if (c2 !== state.csDivider) { state.csDivider = c2; csChanged = true; } } catch (eC2) { }
+        try { var c3 = zuCsPillModeNormalize(ls(LS.csPillMode, "")); if (c3 !== state.csPillMode) { state.csPillMode = c3; csChanged = true; } } catch (eC3) { }
+        try { var c4 = ls(LS.csMergeSpeed, "") === "1" ? 1 : 0; if (c4 !== state.csMergeSpeed) { state.csMergeSpeed = c4; csChanged = true; } } catch (eC4) { }
+        try { var c5 = zuCsNativeAfterNormalize(ls(LS.csNativeAfter, ""), state.barOrder); if (c5 !== state.csNativeAfter) { state.csNativeAfter = c5; csChanged = true; } } catch (eC5) { }
+        try {
+          var c6 = zuCsDivsNormalize(JSON.parse(ls(LS.csDivs, "[]")), state.barOrder);
+          if (JSON.stringify(c6) !== JSON.stringify(state.csDivs)) { state.csDivs = c6; csChanged = true; }
+        } catch (eC6) { }
+        try {
+          var c7 = zuCsNativeHideNormalize(JSON.parse(ls(LS.csNativeHide, "[]")));
+          if (JSON.stringify(c7) !== JSON.stringify(state.csNativeHide)) { state.csNativeHide = c7; csChanged = true; }
+        } catch (eC7) { }
+        if (csChanged) {
+          csNativeHideApply();   // 显隐与形态无关，无条件先应用
+          csRelayout();          // 锚/✂/合并变更即时重排（不换形态不闪）
+          applyBarTheme();       // 布局/显示模式可能翻形态（内部含 render）
           if (panel.classList.contains("open")) syncPanel();
         }
         return;
