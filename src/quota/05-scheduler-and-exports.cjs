@@ -575,7 +575,14 @@ function createQuotaClient(opts) {
   function resolveResetCred(famConf) {
     let raw = null;
     try { raw = j.readFile(j.credsPath); } catch (e) { return null; }
-    const hit = hostCredDecrypt(raw, famConf.fam, famConf.credKey, j.env);   // 旧平铺键缺席回退新式登录态键（issue #391）
+    /* 旧平铺键缺席回退新式登录态键（issue #391）；额度链已把旧键判死时按实例偏好新式键优先——与个人额度链
+     * resolveCred 同款（j.altPreferredFams 由 03 适配器 fetchOne failover 写入）。2026-12-13 现场：宿主 4.x 只
+     * 刷新新式键，旧键在 bigmodel.cn 被判「登录状态已过期」而 zcode.z.ai 的 reset/status 仍放行——重置卡链
+     * 若照旧取旧键，自动核销第一步复核（额度端点）必得业务 401 → A 类冻结、核销请求发不出去，明细列表端点
+     * 也静默失败。指纹跟随实际命中的信封：偏好翻转即视为凭据变化，syncResetCredential 作废在途结果并按新键
+     * 重查。额度查询关闭时无人替本链判死旧键（照旧旧键优先，明细列表维持降级）。 */
+    const altFirst = !!(j.altPreferredFams && j.altPreferredFams.has(famConf.fam));
+    const hit = hostCredDecrypt(raw, famConf.fam, famConf.credKey, j.env, undefined, altFirst);
     if (!hit) return null;
     const oauthEnc = hit.enc;
     const oauth = hit.token;

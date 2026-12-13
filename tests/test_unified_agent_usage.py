@@ -29,6 +29,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -638,6 +639,117 @@ class F07ProviderUnionTests(UnifiedAgentUsageBase):
         self.assertTrue(mx)
         self.assertEqual(mx[0].get("providers"), 3, "并集 {PA,PB,PC}=3（非 max=2）")
         self.assertEqual(comb["provider_count"], 3, "顶层与每模型同源")
+
+
+def _sqlite_has_octet_length(version=sqlite3.sqlite_version):
+    """octet_length() 自 SQLite 3.43 起内置；版本号读不出按没有处理。"""
+    try:
+        major, minor = (int(x) for x in version.split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (3, 43)
+
+
+class Issue905StampBase(UnifiedAgentUsageBase):
+    """Issue #905 夹具：只铺 session 与 part 行，取 stamp 的 part 规模指纹一列。"""
+
+    def _seed(self, rows):
+        self.con.executescript(SESSION_DDL)
+        _sess(self.con, MAIN)
+        self.con.executemany(
+            "insert into part (id, message_id, session_id, time_created, time_updated,"
+            " data, sequence) values (?,?,?,?,?,?,?)", rows)
+        self.con.commit()
+
+    def _size_sum(self):
+        return self.zs._agent_link_stamp(self.con, MAIN)[2]
+
+
+class Issue905StampSizeFingerprintTests(Issue905StampBase):
+    """Issue #905：_agent_link_stamp 的 part 规模指纹按字节数取，不再为数字符读 data 正文。
+
+    length() 对 TEXT 要逐字符数，SQLite 得把 data 的溢出页整段读进来；长会话的失效键每 3s
+    对拍一次，单次就是秒级。octet_length() 按字节数，只读记录头里的长度。两者都是「原地改写
+    改了大小就会变」的规模指纹，盲区双向：等字符数改字节只有字节数口径看得见，等字节改字符
+    数只有字符数口径看得见（对照组与等字符数改写用例各测一边）。SQLite 低于 3.43 没有
+    octet_length()，回退 length()，行为与原先一致。"""
+
+    def test_part_size_expr_by_sqlite_version(self):
+        expr = self.zs._part_size_expr
+        self.assertEqual(expr("3.43.0"), "octet_length(data)")
+        self.assertEqual(expr("3.50.4"), "octet_length(data)")
+        self.assertEqual(expr("3.42.0"), "length(data)")
+        self.assertEqual(expr("3.25.0"), "length(data)")
+        self.assertEqual(expr("not-a-version"), "length(data)")
+
+    def test_part_size_expr_follows_running_sqlite(self):
+        expected = "octet_length(data)" if _sqlite_has_octet_length() else "length(data)"
+        self.assertEqual(self.zs._part_size_expr(), expected)
+
+    def test_fallback_expression_still_counts_characters(self):
+        # 接线锁：失效键的 SQL 取 _part_size_expr 的结果——按旧版 SQLite 取 length() 时报字符数
+        self._seed([("p-1", "m1", MAIN, T, T, "\u00e9", 1),        # 1 字符 / 2 字节
+                    ("p-2", "m1", MAIN, T + 1, T + 1, "ab", 2)])   # 2 字符 / 2 字节
+        with mock.patch.object(self.zs, "_part_size_expr", lambda version=None: "length(data)"):
+            self.assertEqual(self._size_sum(), 3)
+
+    def test_character_fingerprint_misses_equal_length_rewrite(self):
+        # 对照组：「é」改写成「e」——字符数不变、字节数 2 变 1、time_updated 不动，旧口径看不见
+        self._seed([("p-1", "m1", MAIN, T, T, "\u00e9", 1)])
+        with mock.patch.object(self.zs, "_part_size_expr", lambda version=None: "length(data)"):
+            before = self._size_sum()
+            self.con.execute("update part set data='e' where id='p-1'")
+            self.con.commit()
+            self.assertEqual(self._size_sum(), before)
+
+    def test_stamp_empty_session_is_all_zero(self):
+        # 零 part 会话：coalesce 兜底，stamp 前三列是 (0, 0, 0) 而非含 NULL
+        self._seed([])
+        self.assertEqual(self.zs._agent_link_stamp(self.con, MAIN)[:3], (0, 0, 0))
+
+    def test_stamp_counts_only_own_session_parts(self):
+        # 失效键按会话隔离：另一会话的 part 不得计入本会话的规模指纹
+        # （两口径下 MAIN 的 "ab" 都是 2；若 where 串话则 count/sum/max 全变）
+        other = "sess_ua32_other"
+        self._seed([("p-1", "m1", MAIN, T, T, "ab", 1)])
+        _sess(self.con, other)
+        self.con.executemany(
+            "insert into part (id, message_id, session_id, time_created, time_updated,"
+            " data, sequence) values (?,?,?,?,?,?,?)",
+            [("p-o1", "m2", other, T + 3, T + 3, "\u00e9\u00e9", 1)])
+        self.con.commit()
+        self.assertEqual(self._size_sum(), 2)
+        self.assertEqual(self.zs._agent_link_stamp(self.con, MAIN)[:3], (1, T, 2))
+
+
+@unittest.skipUnless(_sqlite_has_octet_length(),
+                     "运行中的 SQLite 低于 3.43、没有 octet_length()：字节数口径由映射用例覆盖")
+class Issue905StampByteFingerprintTests(Issue905StampBase):
+
+    def test_size_fingerprint_counts_bytes_not_characters(self):
+        # 「é」1 字符 / 2 字节，「ab」2 字符 / 2 字节，NULL data 不计：字节 4（字符口径是 3）
+        self._seed([("p-1", "m1", MAIN, T, T, "\u00e9", 1),
+                    ("p-2", "m1", MAIN, T + 1, T + 1, "ab", 2),
+                    ("p-3", "m1", MAIN, T + 2, T + 2, None, 3)])
+        self.assertEqual(self._size_sum(), 4)
+
+    def test_size_fingerprint_senses_equal_length_rewrite(self):
+        self._seed([("p-1", "m1", MAIN, T, T, "\u00e9", 1)])
+        before = self._size_sum()
+        self.con.execute("update part set data='e' where id='p-1'")
+        self.con.commit()
+        self.assertNotEqual(self._size_sum(), before, "等字符数改写必须改变规模指纹")
+
+    def test_stamp_keeps_count_and_time_columns(self):
+        # 只换长度函数：count 与 max(time_updated) 两列口径不变，新增一行后三者同步变化
+        self._seed([("p-1", "m1", MAIN, T, T + 5, "ab", 1),
+                    ("p-2", "m1", MAIN, T + 1, T + 9, "\u00e9", 2)])
+        self.assertEqual(self.zs._agent_link_stamp(self.con, MAIN)[:3], (2, T + 9, 4))
+        self.con.execute(
+            "insert into part (id, message_id, session_id, time_created, time_updated,"
+            " data, sequence) values (?,?,?,?,?,?,?)", ("p-3", "m1", MAIN, T + 2, T + 2, "abcd", 3))
+        self.con.commit()
+        self.assertEqual(self.zs._agent_link_stamp(self.con, MAIN)[:3], (3, T + 9, 8))
 
 
 if __name__ == "__main__":

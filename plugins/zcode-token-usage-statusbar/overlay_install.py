@@ -2447,8 +2447,24 @@ def doctor(runtime, pi):
         if err:
             add("WARN", "自愈状态", f"asar-watch-state.json {err}")
         elif state and state.get("failed"):
-            add("WARN", "自愈状态", "上次后台自愈重打包失败（已退避防空转）",
-                "检查 ZCode 目录写权限或重跑 /install-overlay")
+            # 与 patch_install.watch_heal 的状态机同义：可写却失败按退避重试，不可写或重试用尽才停止。
+            # 旧版状态文件没有 fail_count（当时的语义是永久退避），按停止处理。计数解析与
+            # watcher 的 _watch_failures 同口径（int() 可解析即计数，布尔/浮点同样落位），
+            # 避免「体检报已停止、watcher 却按退避重试」的展示错位。
+            try:
+                failures = int(state.get("fail_count"))
+            except (TypeError, ValueError):
+                failures = None
+            counted = failures is not None
+            limit = len(getattr(pi, "WATCH_FAIL_BACKOFF_SEC", ()) or ())
+            if state.get("permanent"):
+                add("WARN", "自愈状态", "后台自愈重打包已停止重试（ZCode 安装目录不可写）",
+                    "检查 ZCode 安装目录写权限后重跑 /install-overlay")
+            elif not counted or failures <= 0 or (limit and failures > limit):
+                add("WARN", "自愈状态", "后台自愈重打包多次失败，已停止重试",
+                    "重跑 /install-overlay 手动补回注入，并查看运行目录 asar-watcher.log")
+            else:
+                add("WARN", "自愈状态", f"后台自愈重打包已失败 {failures} 次，退避后会自动重试")
         elif state and state.get("pending"):
             add("OK", "自愈状态", "已排定待替换包，完全退出 ZCode 后自动收尾")
         else:

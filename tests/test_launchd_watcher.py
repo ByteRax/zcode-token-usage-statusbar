@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """macOS launchd app.asar 自愈监听回归（离线临时目录 + mock launchctl）。"""
+import base64
 import contextlib
 import importlib.util
 import json
 import io
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -180,6 +183,26 @@ class LaunchdWatcherTests(unittest.TestCase):
              mock.patch.object(self.pi, "_archive_snapshot",
                                return_value=({"size": 400, "mtime_ns": 555}, b"console.log(1);", {})):
             self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+
+    def test_watch_heal_clears_stale_pending_and_failed_flags_once_archive_is_healed(self):
+        """待替换包由收尾监视进程（或手动）换上去后不经过本模块的状态机：注入已在位时把遗留的
+        排定／失败标记销账，否则体检永远报「已排定待替换包」或上一次的失败。清一次即稳态，不再写。"""
+        healed = b"console.log(1);" + self.pi.INJECT_LINE.encode()
+        for note, stale in (("排定", {"failed": False, "pending": True}),
+                            ("失败", {"failed": True, "permanent": True, "fail_count": 1})):
+            with self.subTest(note):
+                self.pi._write_watch_state(dict({"asar_key": ["older-asar", 1, 2], "last_attempt": 5.0}, **stale))
+                with mock.patch.object(self.pi, "_archive_snapshot",
+                                       return_value=({"size": 300, "mtime_ns": 111}, healed, {})), \
+                     mock.patch.object(self.pi, "install") as m_install:
+                    self.assertTrue(self.pi.watch_heal(notify=False))
+                    m_install.assert_not_called()
+                    state = self.pi._read_watch_state()
+                    self.assertFalse(state.get("pending") or state.get("failed"), note)
+                    with mock.patch.object(self.pi, "_write_watch_state",
+                                           wraps=self.pi._write_watch_state) as m_write:
+                        self.assertTrue(self.pi.watch_heal(notify=False))
+                    m_write.assert_not_called()
 
     def test_watch_log_trimmed_in_place_above_cap(self):
         log_file = self.root / "watcher.log"
@@ -467,6 +490,326 @@ class LaunchdWatcherTests(unittest.TestCase):
                     Path("C:/Z/app.asar"), short_rt, python_exe=short_pyw, quiet=True))
                 self.assertEqual(m_run.call_count, 2)
                 self.assertIn("/SC", m_run.call_args_list[1].args[0])
+
+    def _install_schtasks_and_capture_task_xml(self, *, legacy_mkstemp=False):
+        """跑一遍 install_schtasks_watcher，截获它交给 schtasks /XML 的临时文件原始字节。"""
+        py_dir = self.root / ("LegacyPy" if legacy_mkstemp else "Python312c")
+        py_dir.mkdir()
+        (py_dir / "python.exe").write_bytes(b"MZ-console")
+        real_pyw = py_dir / "pythonw.exe"
+        real_pyw.write_bytes(b"MZ-windowless")
+        expected = self.pi.build_schtasks_xml(self.asar, self.runtime, real_pyw)
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            if "/XML" in cmd:
+                seen["xml"] = Path(cmd[cmd.index("/XML") + 1]).read_bytes()
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        def text_mode_mkstemp(prefix, dir=None, suffix=""):
+            # 被同步链保留的旧 runtime_lock 形态：os.open 不带 O_BINARY（Windows 默认文本模式）
+            name = os.path.join(os.fspath(dir), prefix + "legacy" + suffix)
+            return os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), name
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}))
+            stack.enter_context(mock.patch.object(self.pi.subprocess, "run", side_effect=fake_run))
+            if legacy_mkstemp:
+                stack.enter_context(mock.patch.object(self.pi, "bounded_mkstemp", side_effect=text_mode_mkstemp))
+            self.assertTrue(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=py_dir / "python.exe", quiet=True))
+        return expected, seen["xml"]
+
+    def test_schtasks_task_xml_on_disk_is_exact_utf16(self):
+        """交给 schtasks /XML 的临时文件必须逐字节等于声明的 UTF-16：ElementTree 按声明编码与
+        BOM 解析，内容错位即抛。"""
+        import xml.etree.ElementTree as ET
+        expected, raw = self._install_schtasks_and_capture_task_xml()
+        self.assertTrue(raw.startswith(b"\xff\xfe"))
+        self.assertEqual(raw.decode("utf-16"), expected)
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertEqual(ET.fromstring(raw).find(".//t:Interval", ns).text, "PT10M")
+
+    @unittest.skipUnless(sys.platform == "win32", "os.open 默认文本模式是 Windows 独有语义")
+    def test_schtasks_task_xml_survives_text_mode_mkstemp(self):
+        """Windows 的裸 os.write 落到文本模式 fd 会把换行改写成 CRLF；UTF-16 的换行是 0A 00，一被
+        改写整份 XML 从声明后错位，schtasks 报 (1,41) 语法错误。运行目录里的 runtime_lock 可能是
+        被同步链保留的旧版，计划任务 XML 的写入不能依赖 fd 模式。"""
+        expected, raw = self._install_schtasks_and_capture_task_xml(legacy_mkstemp=True)
+        self.assertEqual(raw, expected.encode("utf-16"))
+
+    @unittest.skipUnless(sys.platform == "win32", "COM Schedule.Service（任务计划程序）只在 Windows 有")
+    def test_schtasks_task_xml_is_accepted_by_task_scheduler_parser(self):
+        """免注册的真实校验：把 install_schtasks_watcher 交给 schtasks /XML 的同一份落盘字节再交给任务
+        计划程序自己的解析器——COM ITaskDefinition.XmlText 赋值即按任务架构校验、不写任务库，报错文本与
+        schtasks 一致。桩掉 schtasks 的用例证明不了「真实接受」。"""
+        powershell = shutil.which("powershell")
+        if not powershell:
+            self.skipTest("powershell 不可用")
+        _, raw = self._install_schtasks_and_capture_task_xml()
+        xml_path = self.root / "task-under-test.xml"
+        xml_path.write_bytes(raw)
+        script = (
+            "$ErrorActionPreference = 'Stop';"
+            "try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect() }"
+            "catch { 'ENV ' + $_.Exception.Message; exit 0 };"
+            "try { $task = $svc.NewTask(0);"
+            "  $task.XmlText = [IO.File]::ReadAllText($env:ZUSAGE_TASK_XML, [Text.Encoding]::Unicode);"
+            "  'OK ' + $task.Triggers.Count + ' ' + $task.Actions.Count }"
+            "catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; 'XML ' + $e.Message }"
+        )
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            capture_output=True, timeout=120,
+            env=dict(os.environ, ZUSAGE_TASK_XML=str(xml_path)),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        lines = [line.strip() for line in result.stdout.decode("ascii", "replace").splitlines()]
+        verdict = next((line for line in lines if line.startswith(("OK ", "XML ", "ENV "))), "")
+        if not verdict.startswith(("OK ", "XML ")):
+            self.skipTest(f"任务计划程序 COM 在本环境不可用：{verdict or result.stderr[-200:]!r}")
+        self.assertEqual(verdict, "OK 2 1", f"任务计划程序拒绝了这个任务 XML：{verdict}")
+
+    # ---------- 计划任务解释器：不把会轮换的托管资源目录写进持久化的任务定义 ----------
+
+    def _managed_python_layout(self):
+        """宿主托管 Python 的目录形态：发布根下的 bin/ 入口稳定，tools/<工具>/versions/<id>/ 随宿主轮换退役。"""
+        release = self.root / "preinstalled-tools" / "production"
+        entry = release / "bin" / "zcode-python.exe"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(b"MZ-console-entry")
+        managed = release / "tools" / "python" / "versions" / "python-3.12.16-x64" / "overlay" / "Scripts" / "python.exe"
+        managed.parent.mkdir(parents=True)
+        managed.write_bytes(b"MZ-console")
+        managed.with_name("pythonw.exe").write_bytes(b"MZ-windowless")
+        return entry, managed
+
+    def _system_pythonw(self, name, marker=None, venv_version=None):
+        py_dir = self.root / name
+        scripts = py_dir / "Scripts" if venv_version else py_dir
+        scripts.mkdir(parents=True)
+        (scripts / "python.exe").write_bytes(b"MZ-console")
+        (scripts / "pythonw.exe").write_bytes(b"MZ-windowless")
+        if marker:
+            (scripts / marker).write_bytes(b"MZ-shared-library")
+        if venv_version:
+            (py_dir / "pyvenv.cfg").write_text("home = C:\\Python311\nversion = %s\n" % venv_version,
+                                               encoding="utf-8")
+        return scripts / "pythonw.exe"
+
+    def test_win_pythonw_skips_managed_resource_dir_when_stable_python_exists(self):
+        """计划任务把解释器路径写进持久化的任务定义。hook 跑在宿主托管解释器下时 sys.executable 位于
+        preinstalled-tools/<release>/tools/python/versions/<id>/…，宿主轮换托管资源后该目录退役
+        （d21eab28 同根因），任务启动即找不到解释器——恰好是监听唯一能发挥作用的窗口。此时改选
+        PATH 上版本达标的系统 pythonw。"""
+        entry, managed = self._managed_python_layout()
+        stable = self._system_pythonw("Python312", marker="python312.dll")
+        with mock.patch.object(self.pi.runtime_lock, "stable_managed_python", return_value=str(entry)), \
+             mock.patch.object(self.pi.sys, "executable", str(managed)), \
+             mock.patch.object(self.pi.shutil, "which", return_value=str(stable)):
+            self.assertEqual(self.pi._find_win_pythonw(), str(stable))
+
+    def test_win_pythonw_keeps_sys_executable_sibling_without_scanning_path(self):
+        pyw = self._system_pythonw("Python313", marker="python313.dll")
+        with mock.patch.object(self.pi.runtime_lock, "stable_managed_python", return_value=None), \
+             mock.patch.object(self.pi.sys, "executable", str(pyw.with_name("python.exe"))), \
+             mock.patch.object(self.pi.shutil, "which",
+                               side_effect=AssertionError("must not scan PATH on direct hit")):
+            self.assertEqual(self.pi._find_win_pythonw(), str(pyw))
+
+    def test_win_pythonw_managed_is_last_resort_without_a_verified_system_python(self):
+        entry, managed = self._managed_python_layout()
+        managed_pyw = str(managed.with_name("pythonw.exe"))
+        cases = {
+            "PATH 上没有 pythonw": None,
+            "版本过旧（python27.dll）": str(self._system_pythonw("Python27", marker="python27.dll")),
+            "认不出版本（无 python3NN.dll 也无 pyvenv.cfg）": str(self._system_pythonw("UnknownPython")),
+        }
+        for note, on_path in cases.items():
+            with self.subTest(note), \
+                 mock.patch.object(self.pi.runtime_lock, "stable_managed_python", return_value=str(entry)), \
+                 mock.patch.object(self.pi.sys, "executable", str(managed)), \
+                 mock.patch.object(self.pi.shutil, "which", return_value=on_path):
+                self.assertEqual(self.pi._find_win_pythonw(), managed_pyw)
+
+    def test_win_pythonw_accepts_venv_launcher_with_pyvenv_version(self):
+        entry, managed = self._managed_python_layout()
+        venv_pyw = self._system_pythonw("venv311", venv_version="3.11.9")
+        with mock.patch.object(self.pi.runtime_lock, "stable_managed_python", return_value=str(entry)), \
+             mock.patch.object(self.pi.sys, "executable", str(managed)), \
+             mock.patch.object(self.pi.shutil, "which", return_value=str(venv_pyw)):
+            self.assertEqual(self.pi._find_win_pythonw(), str(venv_pyw))
+
+    # ---------- 自愈失败：有界退避重试，不可写才永久停止 ----------
+
+    _SNAPSHOT = {"size": 300, "mtime_ns": 111}
+
+    def test_watch_heal_retries_transient_failure_after_backoff_and_clears_state(self):
+        """failed 不再是永久闩锁：安装目录可写却失败（与 hook 争目标锁超时、杀软瞬时占用等）按退避重试，
+        成功后清掉失败状态；退避窗口内不重打包。"""
+        clock = {"now": 1000.0}
+        with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \
+             mock.patch.object(self.pi, "IS_WIN", True), \
+             mock.patch.object(self.pi, "target_writable", return_value=True), \
+             mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", return_value=False) as m_install:
+            self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            state = self.pi._read_watch_state()
+            self.assertEqual(state.get("fail_count"), 1)
+            self.assertFalse(state.get("permanent"))
+            self.assertEqual(state.get("retry_at"), 1000.0 + self.pi.WATCH_FAIL_BACKOFF_SEC[0])
+            clock["now"] = 1000.0 + self.pi.WATCH_FAIL_BACKOFF_SEC[0] - 1
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(m_install.call_count, 1, "退避窗口内不得重打包")
+            clock["now"] += 2
+            m_install.return_value = True
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(m_install.call_count, 2)
+            state = self.pi._read_watch_state()
+            self.assertFalse(state.get("failed"), "成功后清掉失败状态，体检不再报旧失败")
+            self.assertEqual(state.get("fail_count"), 0)
+
+    def test_watch_heal_gives_up_after_bounded_retries(self):
+        clock = {"now": 1000.0}
+        expected_attempts = len(self.pi.WATCH_FAIL_BACKOFF_SEC) + 1
+        with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \
+             mock.patch.object(self.pi, "IS_WIN", True), \
+             mock.patch.object(self.pi, "target_writable", return_value=True), \
+             mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", return_value=False) as m_install:
+            self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            for backoff in self.pi.WATCH_FAIL_BACKOFF_SEC:
+                clock["now"] += backoff + 1
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(m_install.call_count, expected_attempts)
+            self.assertEqual(self.pi._read_watch_state().get("fail_count"), expected_attempts)
+            clock["now"] += 30 * 24 * 3600
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(m_install.call_count, expected_attempts, "用尽重试次数后不得再重打包，直到 asar 再变")
+
+    def test_watch_fail_backoff_schedule_is_pinned(self):
+        # 变异锁：退避测试的期望都从 WATCH_FAIL_BACKOFF_SEC 推导，阶梯值本身没有被钉住——
+        # 表被改成任意值（含恒 600）测试仍自洽全绿。这里钉死具体值。
+        self.assertEqual(self.pi.WATCH_FAIL_BACKOFF_SEC, (600.0, 1800.0, 7200.0))
+
+    def test_watch_heal_resets_fail_count_when_asar_changes_after_exhaustion(self):
+        """用尽重试后 asar 再变：新版本从 fail_count=1 重新起算，旧账不跟到新 asar。"""
+        clock = {"now": 1000.0}
+        with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \
+             mock.patch.object(self.pi, "IS_WIN", True), \
+             mock.patch.object(self.pi, "target_writable", return_value=True), \
+             mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", return_value=False):
+            for backoff in self.pi.WATCH_FAIL_BACKOFF_SEC:
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+                clock["now"] += backoff + 1
+            self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(self.pi._read_watch_state().get("fail_count"),
+                             len(self.pi.WATCH_FAIL_BACKOFF_SEC) + 1)
+            clock["now"] += 30 * 24 * 3600
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False),
+                            "重试用尽后不再重打包")
+            with mock.patch.object(self.pi, "_archive_snapshot",
+                                   return_value=({"size": 301, "mtime_ns": 112}, b"console.log(2);", {})):
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(self.pi._read_watch_state().get("fail_count"), 1,
+                             "asar 再变后 fail_count 从 1 重新起算")
+
+    def test_watch_heal_unwritable_target_is_permanent_until_asar_changes(self):
+        clock = {"now": 1000.0}
+        with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \
+             mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", return_value=False) as m_install:
+            # Windows：os.access 看不见 ACL，install() 失败且没留下 TMP 后用真实写入探针判定
+            with mock.patch.object(self.pi, "IS_WIN", True), \
+                 mock.patch.object(self.pi, "target_writable", return_value=False):
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertTrue(self.pi._read_watch_state().get("permanent"))
+            clock["now"] += 30 * 24 * 3600
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(m_install.call_count, 1, "不可写时重试注定失败：不重打包")
+            # POSIX：os.access 已判不可写，不进 install()。先清掉上一段留下的 permanent 状态——
+            # 同一 asar 的失败状态本来就该在快路径放行，否则测不到 POSIX 自己的分支。
+            self.pi._watch_state_path().unlink()
+            with mock.patch.object(self.pi, "IS_WIN", False), \
+                 mock.patch.object(self.pi.os, "access", return_value=False):
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(m_install.call_count, 1)
+            self.assertTrue(self.pi._read_watch_state().get("permanent"))
+            clock["now"] += 30 * 24 * 3600
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False), "POSIX 不可写同样直到 asar 再变才重试")
+            self.assertEqual(m_install.call_count, 1)
+
+    # ---------- 自愈包并入渲染桥 ----------
+
+    def test_watch_heal_install_carries_renderer_bridge_plan(self):
+        """自愈包并入渲染桥改写（与 hook 的 _install_overlay 同源）：Windows 上运行中的客户端锁着 asar，
+        先到的无桥包会被待收尾复用，之后还得再排定一次桥补丁、多重启一轮。规划不出来（返回 None 或
+        模块缺失）就只装 loader，与此前行为一致。"""
+        plan = {"source": dict(self._SNAPSHOT, sha256="0" * 64), "modify": {"/out/renderer/x.js": b"bridged"}}
+        bridge = types.ModuleType("renderer_bridge")
+        bridge.plan_deploy = mock.Mock(return_value=plan)
+        declined = types.ModuleType("renderer_bridge")
+        declined.plan_deploy = mock.Mock(return_value=None)
+        with mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", return_value=True) as m_install:
+            with mock.patch.dict(sys.modules, {"renderer_bridge": bridge}):
+                self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            hook = m_install.call_args.kwargs["extra_modify"]
+            self.assertEqual(hook(), plan)
+            bridge.plan_deploy.assert_called_once_with(self.pi.ASAR)
+            for note, module in (("布局未登记返回 None", declined), ("模块缺失", None)):
+                with self.subTest(note), mock.patch.dict(sys.modules, {"renderer_bridge": module}):
+                    self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+                # 不传钩子：install() 的调用形状与没有桥时一致，旧运行目录模块与替身都认得
+                self.assertNotIn("extra_modify", m_install.call_args.kwargs)
+
+    # ---------- Windows 桌面通知 ----------
+
+    def test_notify_desktop_has_a_windows_branch_and_honors_opt_out(self):
+        with mock.patch.object(self.pi, "IS_WIN", True), \
+             mock.patch.object(self.pi.sys, "platform", "win32"), \
+             mock.patch.object(self.pi, "_notify_windows") as m_balloon:
+            self.pi._notify_desktop("RaxBox", "hello")
+            m_balloon.assert_called_once_with("RaxBox", "hello")
+            m_balloon.reset_mock()
+            with mock.patch.dict(os.environ, {"RAXBOX_WATCH_NO_NOTIFY": "1"}):
+                self.pi._notify_desktop("RaxBox", "hello")
+            m_balloon.assert_not_called()
+
+    def test_watch_heal_notifies_when_windows_pending_is_staged(self):
+        """Windows 上运行中的客户端锁着 app.asar，自愈的常见结果是排定待替换包；此时没有别的提示
+        （hook 的重启提醒只在它自己发布包时记录），要有一次桌面通知说明完全退出后自动完成。"""
+        def stage_and_leave_pending():
+            self.pi.TMP.write_bytes(b"staged")
+            return False
+        with mock.patch.object(self.pi, "IS_WIN", True), \
+             mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", side_effect=stage_and_leave_pending), \
+             mock.patch.object(self.pi, "client_running", return_value=True), \
+             mock.patch.object(self.pi, "_notify_desktop") as m_notify:
+            self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=True))
+        m_notify.assert_called_once()
+        self.assertEqual(m_notify.call_args.args[0], "RaxBox")
+        self.assertTrue(self.pi._read_watch_state().get("pending"))
+
+    def test_windows_balloon_fields_are_truncated_to_shell_limits(self):
+        self.assertEqual(self.pi._win_balloon_fields("T" * 200, "M" * 1000), ("T" * 63, "M" * 255, "T" * 127))
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 结构体布局只在 Windows 上有定义")
+    def test_windows_notify_icon_data_matches_shell_abi_size(self):
+        """sizeof(NOTIFYICONDATAW)：x64 968、x86 952（含尾部 union 的 16 字节）。少了尾部会是第三种
+        长度（x64 上是 952）：本机 Shell 也接受，但那不是 SDK 定义的长度。"""
+        import ctypes
+        import struct
+        self.assertEqual(ctypes.sizeof(self.pi._win_notify_icon_data_type()),
+                         968 if struct.calcsize("P") == 8 else 952)
 
     def test_install_status_and_remove_launchd_watcher_lifecycle(self):
         fake_ok = mock.Mock(returncode=0, stdout="", stderr="")
