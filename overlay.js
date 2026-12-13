@@ -29113,13 +29113,13 @@ var zuPetEnv = (function () {
     h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("停放与外观", "Placement & looks")) + "</strong></div><div class=\"zu-pet3-rows\">" +
       rowSel("appearance.placement", [["composer", "输入框舞台", "Composer stage"], ["free", "窗口内自由停放", "Free roaming in window"]], t("停放位置", "Placement")) +
       rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
-      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it.")) +
+      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。太阳与月亮还受下方「天气效果」总开关控制。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it. The sun and moon also follow the weather effects master switch below.")) +
       "</div></div>";
     /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播）。
      * v764：标题兼开关——「天气效果」进卡片头、checkbox 嵌同一行靠右，说明缩成其下小字行（消除标题/开关重复感）。 */
     h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气效果", "Weather effects")) + '</strong>' +
       '<input type="checkbox" class="zu-pet3-chk" data-cfg="environment.weather.enabled" aria-label="' + escHtml(t("天气效果", "Weather effects")) + '"></div><div class="zu-pet3-rows">' +
-      '<div class="zu-pet3-row"><span><em>' + escHtml(t("总开关，默认关：开启后才渲染雨雪等天气效果并自动获取天气数据；昼夜像素摆件不受影响。", "Master switch, off by default: turn on to render weather effects and fetch weather; the day/night prop is unaffected.")) + '</em></span></div>' +
+      '<div class="zu-pet3-row"><span><em>' + escHtml(t("总开关，默认关：开启后才渲染雨雪等天气效果与昼夜天象（太阳、月亮），并自动获取天气数据；右上角轮换的像素小摆件不受影响。", "Master switch, off by default: turn on to render weather effects and the day/night sky (sun and moon) and to fetch weather; the pixel props rotating at the habitat's top-right are unaffected.")) + '</em></span></div>' +
       '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
       '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
       '<span class="zu-pe4-prev-name"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
@@ -62851,7 +62851,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v775";   // v774 old → v775 new（昼夜天象归入天气效果总开关：开关关则太阳与月亮一并停；补记：本改动原先在本地编号 v768、当时没推送，合入时按顺序顺延；上一跳 v774=HUD 读取中骨架）
+    var VERSION = "v776";   // v775 old → v776 new（设置页「天气效果」总开关的说明跟上昼夜天象归入总开关：不再说昼夜像素摆件不受影响，写明太阳与月亮随总开关；上一跳 v775=昼夜天象归入天气效果总开关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
