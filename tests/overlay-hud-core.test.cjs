@@ -1039,7 +1039,8 @@ function mkLabelEl(tag, w, h) {
     setAttribute(k, v) { this.attrs[k] = v; if (k === 'class') { set.clear(); String(v).split(/\s+/).filter(Boolean).forEach(x => set.add(x)); } },
     getAttribute(k) { return this.attrs[k]; }, removeAttribute(k) { delete this.attrs[k]; },
     appendChild(x) { this.children.push(x); return x; }, removeChild(x) { const i = this.children.indexOf(x); if (i >= 0) this.children.splice(i, 1); },
-    querySelectorAll(sel) { const cls = String(sel).replace(/^\./, ''); return this.children.filter(x => x.classList && x.classList.contains(cls)); },
+    /* 只认类名选择器，但认逗号分隔的列表（产品代码摘旧点用的就是 ".zu-hud-pt,.zu-hud-pring"——不认列表的话，单测里旧点其实没被摘掉） */
+    querySelectorAll(sel) { const classes = String(sel).split(',').map(x => x.trim().replace(/^\./, '')); return this.children.filter(x => x.classList && classes.some(c => c && x.classList.contains(c))); },
     addEventListener(k, fn) { (this.listeners[k] = this.listeners[k] || []).push(fn); } };
   e.classList = { contains: x => set.has(x), add(x) { set.add(x); }, remove(x) { set.delete(x); },
     toggle(x, on) { if (on === undefined) on = !set.has(x); if (on) set.add(x); else set.delete(x); return on; } };
@@ -1167,17 +1168,35 @@ test('数据标签：骨架/空档态清空标签层；陈旧 chart 的重试链
   const c = makeCtx();
   c.document = { createElement: t => mkLabelEl(t), createElementNS: (ns, t) => mkLabelEl(t), querySelectorAll: () => [], body: mkLabelEl('body') };
   const plot = mkLabelEl('div');
-  const chart = { mode: 'turns', n: 2, range: 'recent', barsOff: false, maxReqs: 1, avg: null, xLabels: [], legend: [], selIdx: 1, hovering: false, locked: false,
-    min: 90, max: 140, lo: 90, hi: 140,
-    pts: [{ x: 0, y: 100, t: 1, reqs: 1, bar: 1, turn: { id: 'a', reqs: 1 } }, { x: 1, y: 140, t: 2, reqs: 1, bar: 1, turn: { id: 'b', reqs: 1 } }] };
+  const chart = { mode: 'turns', n: 2, range: 'recent', barsOff: false, maxReqs: 1, avg: null, legend: [], selIdx: 1, hovering: false, locked: false,
+    min: 90, max: 140, lo: 90, hi: 140, xLabels: [{ x: 0.03, text: '10:00' }, { x: 0.97, text: '11:00' }],
+    pts: [{ x: 0, y: 100, t: 1, reqs: 1, bar: 1, turn: { id: 'a', reqs: 1 } }, { x: 1, y: 140, t: 2, reqs: 1, bar: 1, segs: [{ frac: 1, color: 'x' }], turn: { id: 'b', reqs: 1 } }] };   // 第二轮是混合轮：带比例环
   c.zuHudPlotSync(plot, chart, null);
+  c.zuHudXLabelsSync(plot, chart);
   assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 2, '有数据时出标签');
+  assert.equal(plot.querySelectorAll('.zu-hud-pring').length, 1, '有数据时出比例环');
+  assert.equal(plot.__zuHudAxXs.children.length, 2, '有数据时出时间刻度');
+  const lens = c.document.body.children.filter(x => x.classList.contains('zu-hud-lens')).pop();
+  assert.ok(lens, '气泡已挂在 body 上');
   /* 切档读取中：骨架态必须把标签层一并摘净 */
   assert.equal(plot.__zuHudDls.__zuHudObstacles.length, 2, '有数据时障碍清单在场（这两轮各有标签、各有一根微柱：两根柱是障碍）');
   c.zuHudPlotSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 }, null);
   assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 0, '骨架态标签层为空');
   assert.equal(plot.__zuHudDls.__zuHudObstacles, null, '上一张图的障碍清单一并作废');
+  assert.equal(plot.__zuHudDotsSig, null, '骨架态作废点层签名：数据回来时强制重建（旧的点层已摘掉）');
+  assert.equal(plot.querySelectorAll('.zu-hud-pt').length, 0, '骨架态把旧圆点从页面里摘掉（不只是作废签名）');
+  assert.equal(plot.__zuHudChart, null, '骨架态作废当前图表的引用');
+  assert.equal(plot.__zuHudAxXs.children.length, 0, '骨架态把时间刻度摘掉');
+  assert.equal(plot.querySelectorAll('.zu-hud-pring').length, 0, '骨架态把比例环摘掉');
+  lens.hidden = false;   // 气泡正显示着
+  c.zuHudPlotSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 }, null);
+  assert.equal(lens.hidden, true, '进入骨架态：气泡收起（空档分支自己做的，不靠渲染步兜底）');
+  /* 同一张图原样回来：点层与刻度都要重建——靠的是骨架态作废了它们的签名 */
   c.zuHudPlotSync(plot, chart, null);
+  assert.equal(plot.querySelectorAll('.zu-hud-pt').length, 2, '数据回来：点层重建，恰好两个（旧的已摘掉，不会叠成四个）');
+  c.zuHudXLabelsSync(plot, chart);
+  assert.equal(plot.__zuHudAxXs.children.length, 2, '数据回来：时间刻度重建');
+  assert.equal(plot.querySelectorAll('.zu-hud-pring').length, 1, '数据回来：比例环重建');
   assert.equal(plot.__zuHudDls.__zuHudObstacles.length, 2, '前提：数据回来，障碍清单重建');
   c.zuHudLabelsSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 });   // 直接走标签层的空档分支（排队中的重试链就是从这里进来的）
   assert.equal(plot.__zuHudDls.__zuHudObstacles, null, '标签层自己的空档分支也作废障碍清单');
@@ -1188,6 +1207,38 @@ test('数据标签：骨架/空档态清空标签层；陈旧 chart 的重试链
   const zero = mkLabelEl('div'); zero.clientWidth = 0; zero.clientHeight = 0;   // 假 DOM 的 0 会被 || 兜底成 386，这里显式置 0
   c.zuHudLabelsSync(zero, chart);
   assert.equal(zero.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 0, '0 宽不落位（等下一帧，≤60 次有界重试）');
+});
+
+test('骨架/空档态：作废当前图表引用——排队的两条延迟重绘链回来时，不把上一张图的数值标签与时间刻度画到骨架上', () => {
+  /* 真实链路：上一帧绘图区还没量出尺寸（数值标签、X 标签各排一条「等布局」的延迟重绘），这时切档进入骨架，
+   * 随后布局量出来了、两条链回流。上一条用例是直接把空档 chart 传进去验的，这里走的是真实入口。 */
+  const c = mkDomCtx();
+  const raf = [];
+  c.requestAnimationFrame = fn => { raf.push(fn); return raf.length; };   // 假的 requestAnimationFrame：只收集，不执行
+  const chart = { mode: 'turns', n: 3, range: 'recent', barsOff: false, maxReqs: 1, avg: null, legend: [], selIdx: 2, hovering: false, locked: false,
+    min: 90, max: 140, lo: 90, hi: 140,
+    pts: [{ x: 0, y: 100 }, { x: 0.5, y: 140 }, { x: 1, y: 90 }].map((p, i) => Object.assign({ t: i + 1, reqs: 1, bar: 1, turn: { id: 't' + i, reqs: 1 } }, p)),
+    xLabels: [{ x: 0.03, text: '10:00' }, { x: 0.5, text: '11:00' }, { x: 0.97, text: '12:00' }] };
+  const plot = mkLabelEl('div');
+  plot.clientWidth = 0; plot.clientHeight = 0;   // 还没布局（假 DOM 的 0 会被 || 兜底成 386，这里显式置 0）
+  c.zuHudPlotSync(plot, chart, null);   // 画点；数值标签排进延迟重绘链
+  c.zuHudXLabelsSync(plot, chart);      // X 标签也排进延迟重绘链
+  assert.ok(raf.length >= 2, '前提：两条延迟重绘链都排上了（' + raf.length + '）');
+  assert.equal(plot.__zuHudChart, chart, '前提：当前图表的引用还在');
+  c.zuHudPlotSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 }, null);   // 切档读取中：骨架
+  plot.clientWidth = 386; plot.clientHeight = 70;   // 布局量出尺寸
+  for (const fn of raf.splice(0)) fn();            // 延迟重绘链回流
+  assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 0, '骨架上没有数值标签');
+  assert.equal(plot.__zuHudAxXs.children.length, 0, '骨架上没有时间刻度');
+  assert.equal(plot.querySelectorAll('.zu-hud-pt').length, 0, '骨架上没有圆点');
+  /* 数据回来：三条数据面照常重建（延迟重绘链已清空，不会再补画） */
+  plot.__zuHudDotsSig = null;
+  c.zuHudPlotSync(plot, chart, null);
+  assert.equal(plot.querySelectorAll('.zu-hud-pt').length, 3, '圆点重建');
+  assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 3, '数值标签重建');
+  c.zuHudXLabelsSync(plot, chart);
+  assert.equal(plot.__zuHudAxXs.children.length, 3, '时间刻度重建');
+  assert.equal(raf.length, 0, '布局已有尺寸，不再排延迟重绘');
 });
 
 test('数据标签量宽：字号按 px 词元取（字重在前不误取）；无 canvas 降级；缓存按字体串失效', () => {

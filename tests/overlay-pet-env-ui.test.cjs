@@ -390,6 +390,35 @@ test('env: v761 天气总开关（默认关）——天气卡内唯一 checkbox 
   assert.equal(r2.root.querySelector('[data-cfg="environment.weather.enabled"]').checked, true, 'enabled=true → 勾选态开');
 });
 
+test('env: 天气总开关的说明跟上「昼夜天象同属天气」——不再说昼夜像素摆件不受影响；摆件行写明太阳与月亮还受总开关控制', async () => {
+  const w = makeWorld({});
+  const { root } = mountEnv(w);
+  await flush();
+  const text = root.textContent;
+  assert.ok(text.indexOf('昼夜像素摆件不受影响') < 0, '总开关说明不再说「昼夜像素摆件不受影响」（那个提交之后太阳与月亮随总开关走）');
+  assert.ok(text.indexOf('天气效果与昼夜天象（太阳、月亮）') >= 0, '总开关说明写明太阳与月亮随总开关');
+  assert.ok(text.indexOf('右上角轮换的像素小摆件不受影响') >= 0, '右上角的像素小摆件本身仍不受总开关影响');
+  assert.ok(text.indexOf('太阳与月亮还受下方「天气效果」总开关控制') >= 0, '昼夜像素摆件行写明太阳与月亮还受总开关控制');
+  /* 摆件行的开关本身不因总开关关着而禁用：它管的像素小摆件照常工作。
+     禁用与否是 syncHub 每次同步时重写的（保存忙或配置中心未就绪才禁用），挂载后的初值说明不了
+     什么——两份配置各先同步一遍再断言，并配对照断言证明同步确实执行、写到了摆件开关上 */
+  const dn = root.querySelectorAll('[data-cfg="environment.dayNight"]');
+  assert.equal(dn.length, 1, '昼夜像素摆件开关在场');
+  w.env.syncHub();
+  assert.equal(dn[0].checked, true, '对照：摆件开关默认开，同步写到了它');
+  assert.ok(!dn[0].disabled, '总开关关着时摆件开关仍可操作');
+  const onDoc = clone(DEFAULTS);
+  onDoc.environment.weather.enabled = true;
+  const w2 = makeWorld({ doc: onDoc });
+  const r2 = mountEnv(w2);
+  await flush();
+  const dn2 = r2.root.querySelectorAll('[data-cfg="environment.dayNight"]');
+  w2.env.syncHub();
+  assert.equal(r2.root.querySelector('[data-cfg="environment.weather.enabled"]').checked, true, '对照：总开关开着，同步写到了它');
+  assert.equal(dn2[0].checked, true, '对照：摆件开关默认开，同步写到了它');
+  assert.ok(!dn2[0].disabled, '总开关开着时摆件开关仍可操作');
+});
+
 test('env: V1 门面已删（X14）——status/cached/showBubble/query 不再暴露；聊天天气授权只此一处', async () => {
   const w = makeWorld({});
   const { root } = mountEnv(w);

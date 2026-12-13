@@ -127,8 +127,13 @@
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-timerow .zu-hud-timerow-bar{margin:0}" +
       ".zu-perf-hud .zu-hud-wall{white-space:nowrap;font-weight:650}" +
-      "/* 固定尺寸骨架（§10.5）：读取中不折叠图表区 */" +
-      ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
+      "/* 固定尺寸骨架（§10.5）：读取中不折叠图表区；一排高低错落的灰白竖条作内容轮廓（Skeleton，" +
+      "颜色走中性文字色而非图表绿——骨架是「还没内容」的占位，不该预支图表语义色），相位逐根错开 */" +
+      ".zu-perf-hud .zu-hud-skel-bars{position:absolute;left:18%;right:18%;top:20%;bottom:42%;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-skel-bars i{width:12px;border-radius:6px;background:color-mix(in srgb, var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa)) 13%, transparent);animation:zuHudSkelPulse 1.3s ease-in-out infinite}" +
+      ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
+      "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-perf-hud .zu-hud-skel-bars i{animation:none}}" +
 
       ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
@@ -760,9 +765,23 @@
   /* 数据点、比例环、准线、数值标签、X 轴标签、Hover Lens：数据变了才重建（签名闸）；
    * 选择变化只改类名与位置。X 轴标签碰撞跳标：放一遍 DOM 逐个量，与已接受的重叠就藏。 */
   function zuHudPlotSync(plot, chart, hud) {
-    if (!plot || chart.mode === "none") {   // 空档/骨架：摘掉上一张图留下的数值标签（本层随主图点层走，数据回来按签名重建）
+    if (!plot || chart.mode === "none") {   // 空档/骨架：把上一张图留下的数据面摘净，数据回来按签名重建
       zuHudLensHide();
-      if (plot && plot.__zuHudDls) { plot.__zuHudDls.innerHTML = ""; plot.__zuHudDls.__zuHudSig = null; plot.__zuHudDls.__zuHudObstacles = null; }
+      /* 骨架/空档同样要摘净旧数据面：切档读取中时旧点与 X 标签残留会叠在「读取中…」骨架上（丑之源）。
+       * xh 十字线与标签 holder 是常驻节点（引用保留），只藏线、清内容。 */
+      if (plot) {
+        var olds = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring"), oi;
+        for (oi = olds.length - 1; oi >= 0; oi--) plot.removeChild(olds[oi]);
+        plot.__zuHudDotsSig = null;   // 下次有数据强制重建点层
+        var xs = plot.__zuHudAxXs;
+        if (xs) { xs.innerHTML = ""; xs.__zuHudSig = ""; }
+        if (plot.__zuHudXh) zuHudHidden(plot.__zuHudXh, true);
+        /* 数值标签层同理：摘掉上一张图留下的标签（本层随主图点层走） */
+        if (plot.__zuHudDls) { plot.__zuHudDls.innerHTML = ""; plot.__zuHudDls.__zuHudSig = null; plot.__zuHudDls.__zuHudObstacles = null; }
+        /* 当前图表的引用一并作废：数值标签与 X 标签各有一条「等布局量出尺寸再画」的延迟重绘链，回来时靠这个引用
+         * 决定画不画——留着上一张图的，它们就会把上一张图的标签与刻度画到骨架上 */
+        plot.__zuHudChart = null;
+      }
       return;
     }
     if (hud) plot.__zuHudHud = hud;
@@ -1328,8 +1347,24 @@
       var skel = m.chart.mode === "none" && m.chart.skeleton;
       var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (m.chart.mode === "none" ? "" : " zu-hud-chart-trend") + (skel ? " zu-hud-chart-skeleton" : "");
       if (f.chart.className !== cc) f.chart.className = cc;
-      if (skel) f.chart.setAttribute("data-zu-hud-skel", L("读取中…", "loading"));
-      else if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
+      if (skel) {
+        f.chart.setAttribute("data-zu-hud-skel", L("读取中…", "loading"));
+        if (!f.chart.__zuHudSkelBars) {   // 骨架竖条组：一排高低错落占位（复用同一组节点，幂等）
+          var sb = document.createElement("i");
+          sb.className = "zu-hud-skel-bars"; sb.setAttribute("aria-hidden", "true");
+          var bh = [10, 18, 14, 26, 20, 30, 16, 12];
+          for (var si = 0; si < bh.length; si++) {
+            var sbi = document.createElement("i");
+            sbi.style.height = bh[si] + "px"; sbi.style.animationDelay = (si * 0.12).toFixed(2) + "s";
+            sb.appendChild(sbi);
+          }
+          f.chart.__zuHudSkelBars = sb;
+        }
+        if (f.chart.__zuHudSkelBars.parentNode !== f.chart) f.chart.appendChild(f.chart.__zuHudSkelBars);
+      } else {
+        if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
+        if (f.chart.__zuHudSkelBars && f.chart.__zuHudSkelBars.parentNode === f.chart) f.chart.removeChild(f.chart.__zuHudSkelBars);
+      }
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
       if (m.chart.mode !== "none") {

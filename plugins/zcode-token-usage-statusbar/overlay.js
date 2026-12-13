@@ -13569,8 +13569,13 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-timerow .zu-hud-timerow-bar{margin:0}" +
       ".zu-perf-hud .zu-hud-wall{white-space:nowrap;font-weight:650}" +
-      "/* 固定尺寸骨架（§10.5）：读取中不折叠图表区 */" +
-      ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
+      "/* 固定尺寸骨架（§10.5）：读取中不折叠图表区；一排高低错落的灰白竖条作内容轮廓（Skeleton，" +
+      "颜色走中性文字色而非图表绿——骨架是「还没内容」的占位，不该预支图表语义色），相位逐根错开 */" +
+      ".zu-perf-hud .zu-hud-skel-bars{position:absolute;left:18%;right:18%;top:20%;bottom:42%;display:flex;align-items:flex-end;justify-content:space-between;pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-skel-bars i{width:12px;border-radius:6px;background:color-mix(in srgb, var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa)) 13%, transparent);animation:zuHudSkelPulse 1.3s ease-in-out infinite}" +
+      ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
+      "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-perf-hud .zu-hud-skel-bars i{animation:none}}" +
 
       ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
@@ -14202,9 +14207,23 @@ function zuMktSettingsSync(panelEl) {
   /* 数据点、比例环、准线、数值标签、X 轴标签、Hover Lens：数据变了才重建（签名闸）；
    * 选择变化只改类名与位置。X 轴标签碰撞跳标：放一遍 DOM 逐个量，与已接受的重叠就藏。 */
   function zuHudPlotSync(plot, chart, hud) {
-    if (!plot || chart.mode === "none") {   // 空档/骨架：摘掉上一张图留下的数值标签（本层随主图点层走，数据回来按签名重建）
+    if (!plot || chart.mode === "none") {   // 空档/骨架：把上一张图留下的数据面摘净，数据回来按签名重建
       zuHudLensHide();
-      if (plot && plot.__zuHudDls) { plot.__zuHudDls.innerHTML = ""; plot.__zuHudDls.__zuHudSig = null; plot.__zuHudDls.__zuHudObstacles = null; }
+      /* 骨架/空档同样要摘净旧数据面：切档读取中时旧点与 X 标签残留会叠在「读取中…」骨架上（丑之源）。
+       * xh 十字线与标签 holder 是常驻节点（引用保留），只藏线、清内容。 */
+      if (plot) {
+        var olds = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring"), oi;
+        for (oi = olds.length - 1; oi >= 0; oi--) plot.removeChild(olds[oi]);
+        plot.__zuHudDotsSig = null;   // 下次有数据强制重建点层
+        var xs = plot.__zuHudAxXs;
+        if (xs) { xs.innerHTML = ""; xs.__zuHudSig = ""; }
+        if (plot.__zuHudXh) zuHudHidden(plot.__zuHudXh, true);
+        /* 数值标签层同理：摘掉上一张图留下的标签（本层随主图点层走） */
+        if (plot.__zuHudDls) { plot.__zuHudDls.innerHTML = ""; plot.__zuHudDls.__zuHudSig = null; plot.__zuHudDls.__zuHudObstacles = null; }
+        /* 当前图表的引用一并作废：数值标签与 X 标签各有一条「等布局量出尺寸再画」的延迟重绘链，回来时靠这个引用
+         * 决定画不画——留着上一张图的，它们就会把上一张图的标签与刻度画到骨架上 */
+        plot.__zuHudChart = null;
+      }
       return;
     }
     if (hud) plot.__zuHudHud = hud;
@@ -14770,8 +14789,24 @@ function zuMktSettingsSync(panelEl) {
       var skel = m.chart.mode === "none" && m.chart.skeleton;
       var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (m.chart.mode === "none" ? "" : " zu-hud-chart-trend") + (skel ? " zu-hud-chart-skeleton" : "");
       if (f.chart.className !== cc) f.chart.className = cc;
-      if (skel) f.chart.setAttribute("data-zu-hud-skel", L("读取中…", "loading"));
-      else if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
+      if (skel) {
+        f.chart.setAttribute("data-zu-hud-skel", L("读取中…", "loading"));
+        if (!f.chart.__zuHudSkelBars) {   // 骨架竖条组：一排高低错落占位（复用同一组节点，幂等）
+          var sb = document.createElement("i");
+          sb.className = "zu-hud-skel-bars"; sb.setAttribute("aria-hidden", "true");
+          var bh = [10, 18, 14, 26, 20, 30, 16, 12];
+          for (var si = 0; si < bh.length; si++) {
+            var sbi = document.createElement("i");
+            sbi.style.height = bh[si] + "px"; sbi.style.animationDelay = (si * 0.12).toFixed(2) + "s";
+            sb.appendChild(sbi);
+          }
+          f.chart.__zuHudSkelBars = sb;
+        }
+        if (f.chart.__zuHudSkelBars.parentNode !== f.chart) f.chart.appendChild(f.chart.__zuHudSkelBars);
+      } else {
+        if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
+        if (f.chart.__zuHudSkelBars && f.chart.__zuHudSkelBars.parentNode === f.chart) f.chart.removeChild(f.chart.__zuHudSkelBars);
+      }
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
       if (m.chart.mode !== "none") {
@@ -29078,13 +29113,13 @@ var zuPetEnv = (function () {
     h += '<div class="zu-settings-card zu-pet3-scard"><div class="zu-pet3-sec"><strong>' + escHtml(t("停放与外观", "Placement & looks")) + "</strong></div><div class=\"zu-pet3-rows\">" +
       rowSel("appearance.placement", [["composer", "输入框舞台", "Composer stage"], ["free", "窗口内自由停放", "Free roaming in window"]], t("停放位置", "Placement")) +
       rowRange("appearance.scalePercent", t("尺寸（%）", "Scale (%)"), "", 50, 150) +
-      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it.")) +
+      rowChk("environment.dayNight", t("昼夜像素摆件", "Day/night prop"), t("按本地时段在伙伴小窝右上角轮换十一款像素小摆件；点击摆件可手动换款，拖拽可挪位。太阳与月亮还受下方「天气效果」总开关控制。", "Rotates eleven pixel props by local time at the habitat's top-right; click a prop to cycle, drag to move it. The sun and moon also follow the weather effects master switch below.")) +
       "</div></div>";
     /* 天气（v729 起两种类型分开：摆件＝上面的开关行；天气＝本卡片＋效果预览轮播）。
      * v764：标题兼开关——「天气效果」进卡片头、checkbox 嵌同一行靠右，说明缩成其下小字行（消除标题/开关重复感）。 */
     h += '<div class="zu-settings-card zu-pet3-scard zu-pe4-weather"><div class="zu-pet3-sec"><strong>' + escHtml(t("天气效果", "Weather effects")) + '</strong>' +
       '<input type="checkbox" class="zu-pet3-chk" data-cfg="environment.weather.enabled" aria-label="' + escHtml(t("天气效果", "Weather effects")) + '"></div><div class="zu-pet3-rows">' +
-      '<div class="zu-pet3-row"><span><em>' + escHtml(t("总开关，默认关：开启后才渲染雨雪等天气效果并自动获取天气数据；昼夜像素摆件不受影响。", "Master switch, off by default: turn on to render weather effects and fetch weather; the day/night prop is unaffected.")) + '</em></span></div>' +
+      '<div class="zu-pet3-row"><span><em>' + escHtml(t("总开关，默认关：开启后才渲染雨雪等天气效果与昼夜天象（太阳、月亮），并自动获取天气数据；右上角轮换的像素小摆件不受影响。", "Master switch, off by default: turn on to render weather effects and the day/night sky (sun and moon) and to fetch weather; the pixel props rotating at the habitat's top-right are unaffected.")) + '</em></span></div>' +
       '<div class="zu-pet3-row zu-pe4-prevrow"><span class="zu-pe4-prevwrap">' +
       '<canvas class="zu-pe4-prev-canvas" aria-hidden="true"></canvas>' +
       '<span class="zu-pe4-prev-name"></span><span class="zu-pe4-prev-mode"></span></span></div>' +
@@ -38857,7 +38892,9 @@ var zuPetCompanion = (function () {
       typeof zuMascotEnvFxWx.expiresAt === "number" && n < zuMascotEnvFxWx.expiresAt &&
       zuMascotEnvFxWx.stale !== true);
     var valid = !!(fresh && zuMascotEnvFxWxCacheGen === zuMascotEnvFxWxGen && zuMascotEnvFxWxPlaceKey === placeKey);
-    return { view: feedable && valid ? zuMascotEnvFxWx : null, scope: scope };
+    /* v768：wxOn=天气效果总开关态——昼夜天象（太阳/月亮）也是天气的一种，
+     * 总开关关掉时连天象一并停，由 EnvSceneSync 把 dayNight 维度一并压掉。 */
+    return { view: feedable && valid ? zuMascotEnvFxWx : null, scope: scope, wxOn: !!(envWx && envWx.enabled === true) };
   }
 
   /* 统一场景 reconcile：总拍/Notify 在布局·物理·叠塔完成后调用一次（F06：消费已完成的
@@ -38998,7 +39035,7 @@ var zuPetCompanion = (function () {
       zuMascotEnvFx.update({
         view: feed.view,
         scope: scope,
-        dayNight: zuMascotHabitatEnabled() && actors.length > 0,
+        dayNight: zuMascotHabitatEnabled() && actors.length > 0 && feed.wxOn === true,   // v768：昼夜天象同属天气——总开关关则太阳/月亮一并停
         busy: busy,
         reduceMotion: zuMascotSystemReducedMotion(),   // v744/PR864 合流：环境层收真实系统偏好（宠物策略恒 false——zuMascotReducedMotion 收口注释），统一场景层不再消费 reduced 参数
         hidden: actors.length === 0 || zuMascotEnvFxInert
@@ -62814,7 +62851,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v773";   // v772 old → v773 new（HUD 趋势图与气泡一批：自适应数值标签、未固定与固定同宽 560、选中环白色、模型行图标与文字居中、无速度数值的轮不画点；气泡改落所述点上方并可停留、挨着折线才显示、移出即收；三种气泡同规则（头部全格式时间、汇总气泡带模型行与桶内细分迷你图）；切档请求当拍发出；性能查询走专属常驻内核进程、内核改模块方式启动、部署时刷新字节码缓存；上一跳 v772=每日巡检浮层修复批）
+    var VERSION = "v776";   // v775 old → v776 new（设置页「天气效果」总开关的说明跟上昼夜天象归入总开关：不再说昼夜像素摆件不受影响，写明太阳与月亮随总开关；上一跳 v775=昼夜天象归入天气效果总开关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

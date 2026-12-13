@@ -4481,7 +4481,9 @@
       typeof zuMascotEnvFxWx.expiresAt === "number" && n < zuMascotEnvFxWx.expiresAt &&
       zuMascotEnvFxWx.stale !== true);
     var valid = !!(fresh && zuMascotEnvFxWxCacheGen === zuMascotEnvFxWxGen && zuMascotEnvFxWxPlaceKey === placeKey);
-    return { view: feedable && valid ? zuMascotEnvFxWx : null, scope: scope };
+    /* v768：wxOn=天气效果总开关态——昼夜天象（太阳/月亮）也是天气的一种，
+     * 总开关关掉时连天象一并停，由 EnvSceneSync 把 dayNight 维度一并压掉。 */
+    return { view: feedable && valid ? zuMascotEnvFxWx : null, scope: scope, wxOn: !!(envWx && envWx.enabled === true) };
   }
 
   /* 统一场景 reconcile：总拍/Notify 在布局·物理·叠塔完成后调用一次（F06：消费已完成的
@@ -4622,7 +4624,7 @@
       zuMascotEnvFx.update({
         view: feed.view,
         scope: scope,
-        dayNight: zuMascotHabitatEnabled() && actors.length > 0,
+        dayNight: zuMascotHabitatEnabled() && actors.length > 0 && feed.wxOn === true,   // v768：昼夜天象同属天气——总开关关则太阳/月亮一并停
         busy: busy,
         reduceMotion: zuMascotSystemReducedMotion(),   // v744/PR864 合流：环境层收真实系统偏好（宠物策略恒 false——zuMascotReducedMotion 收口注释），统一场景层不再消费 reduced 参数
         hidden: actors.length === 0 || zuMascotEnvFxInert
