@@ -538,9 +538,13 @@ function perfResidentStart() {   // 起一个新常驻进程；起不来返回 f
     R.bytes += Buffer.byteLength(piece, "utf8");   // 上限按字节算，与飞行班对一次性进程的判法同口径（一个汉字 3 字节）
     let nl;
     while (R.proc === proc && (nl = R.buf.indexOf("\n")) >= 0) {   // 串行：一行回包对应当前这一条查询
-      const line = R.buf.slice(0, nl);
+      const raw = R.buf.slice(0, nl);
+      /* Windows 上内核每一行以 \r\n 结束（文本模式 stdout 把 \n 写成 \r\n；2026-12-14 真实 serve --perf 实测）：
+       * 按 \n 切出来的行带着尾 \r。协议行一律按去掉尾 \r 的内容比较与转交——否则 zusage_stale 认不出来，
+       * 掉进下面「不是性能查询的信封」分支，常驻被停用 10 分钟。字节账仍按原始行记。 */
+      const line = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
       R.buf = R.buf.slice(nl + 1);
-      R.bytes -= Buffer.byteLength(line, "utf8") + 1;
+      R.bytes -= Buffer.byteLength(raw, "utf8") + 1;
       if (line.lastIndexOf(PERF_RESIDENT_RSS_LINE, 0) === 0) {   // 状态行：常驻进程自报内存。不是回包
         const v = parseInt(line.slice(PERF_RESIDENT_RSS_LINE.length, -1), 10);
         if (v > 0) R.rss = v;

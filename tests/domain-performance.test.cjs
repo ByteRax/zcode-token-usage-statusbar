@@ -1289,6 +1289,42 @@ test("内核源码被热更新（zusage_stale）：不计失败，换新进程�
   assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a"]);
 });
 
+test("Windows 内核的行尾是 \\r\\n（文本模式 stdout 把 \\n 写成 \\r\\n；2026-12-14 真实 serve --perf 实测每一行都是）：切行后去掉尾 \\r 再按内容比较", async () => {
+  /* 按字节等值比较协议行时，带尾 \r 的 zusage_stale 认不出来，会掉进「旧内核答非信封」分支：常驻被停用 10 分钟、
+   * 查询退一次性进程——换代自检在 Windows 上恒失效。观测点：包一层 perfResidentEmit，记下交给飞行班的回包行。 */
+  const env = runResident();
+  vm.runInContext("globalThis.__zuEmitted = []; const __zuOrigEmit = perfResidentEmit; perfResidentEmit = function (job, line, code) { globalThis.__zuEmitted.push(line); return __zuOrigEmit(job, line, code); };", env.sandbox);
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_stale":1}\r\n'));
+  await env.settle();
+  assert.equal(vm.runInContext("perfResidentNow() < perfResident.disabledUntil", env.sandbox), false, "认出换代：不掉进「答非信封」分支，常驻不被停用");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 0, "不计失败");
+  assert.equal(env.serve().length, 2, "换新进程");
+  assert.deepEqual(plain(JSON.parse(env.serve()[1].writes[0])), { perf_query: { op: "snapshot", body: { session_id: "sess_a", tz_offset_min: 0 } } }, "同一条重发");
+  /* 新进程按 Windows 内核的真实顺序回：内存状态行、失败时的退出码行、回包，行尾全是 \r\n */
+  env.serve()[1].stdout.emit("data", Buffer.from('{"zusage_rss":31588352}\r\n{"zusage_rc":2}\r\n' + JSON.stringify({ v: 1, ok: false, op: "snapshot", error: { code: "X", message: "m" } }) + "\r\n"));
+  await env.settle();
+  assert.deepEqual(plain(vm.runInContext("globalThis.__zuEmitted", env.sandbox)), [JSON.stringify({ v: 1, ok: false, op: "snapshot", error: { code: "X", message: "m" } })], "交给飞行班的回包行不带尾 \\r（与 LF 协议下逐字节相同）");
+  assert.deepEqual(plain(env.deliveries[0].result), { ok: false, status: "error", reason: "bad_output" }, "退出码行带尾 \\r 也按失败回执");
+  assert.equal(vm.runInContext("perfResident.rss", env.sandbox), 31588352, "内存状态行带尾 \\r 也记下内存");
+  assert.equal(vm.runInContext("perfResidentNow() < perfResident.disabledUntil", env.sandbox), false, "全程不停用常驻");
+  assert.equal(env.serve().length, 2, "回包后继续复用新进程");
+});
+
+test("行尾的 \\r 与 \\n 分在两个数据块里到达：拼成整行后才判定，判定结果与整行到达相同", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_stale":1}\r'));
+  assert.equal(env.serve().length, 1, "半个行尾：还不成行，先不判定");
+  env.serve()[0].stdout.emit("data", Buffer.from("\n"));
+  await env.settle();
+  assert.equal(env.serve().length, 2, "拼成整行后认出换代，换新进程");
+  assert.equal(vm.runInContext("perfResidentNow() < perfResident.disabledUntil", env.sandbox), false, "不掉进「答非信封」分支");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\r\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["a", true]]);
+});
+
 test("换代排水：常驻进程被收掉，本代之后的查询都走一次性进程；正在跑的那条改走一次性进程完成", async () => {
   const env = runResident();
   void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
