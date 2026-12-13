@@ -9196,15 +9196,28 @@ def _agent_turn_links(con, sid):
     return cand, True
 
 
+def _part_size_expr(version=None):
+    """part 规模指纹的长度表达式（Issue #905）。SQLite 不低于 3.43 取 octet_length(data)：
+    按字节数，只读记录头里的长度。length() 对 TEXT 要逐字符数，SQLite 得把 data 的溢出页
+    整段读进来——长会话的失效键每 3s 对拍一次，单次就是秒级（97k 行 / 506 MB 的会话实测
+    1.54s，改后 0.29s）。两者都是「原地改写改了大小就会变」的规模指纹。低于 3.43 没有
+    octet_length()、或版本号读不出时回退 length(data)，行为与原先一致。"""
+    try:
+        major, minor = (int(x) for x in (version or sqlite3.sqlite_version).split(".")[:2])
+    except (ValueError, AttributeError):
+        return "length(data)"
+    return "octet_length(data)" if (major, minor) >= (3, 43) else "length(data)"
+
+
 def _agent_link_stamp(con, sid):
-    """失效键：part 新增/更新（count + max(time_updated) + Σlen(data) 规模指纹——
-    宿主不保证 time_updated 随内容更新（_turn_state_version 同款假设），原地改写
-    part.data.metadata 的形态靠规模指纹兜住）+ tool_usage 新增（max(rowid) 单调）。
+    """失效键：part 新增/更新（count + max(time_updated) + Σdata 规模指纹——表达式见
+    _part_size_expr；宿主不保证 time_updated 随内容更新（_turn_state_version 同款假设），
+    原地改写 part.data.metadata 的形态靠规模指纹兜住）+ tool_usage 新增（max(rowid) 单调）。
     查询失败返回 None → 上层照常重算（fail-closed toward 重算，不缓存陈旧链）。"""
     try:
         p = con.execute(
-            "select count(*), coalesce(max(time_updated),0), coalesce(sum(length(data)),0)"
-            " from part where session_id=?", (sid,)).fetchone()
+            "select count(*), coalesce(max(time_updated),0), coalesce(sum(%s),0)"
+            " from part where session_id=?" % _part_size_expr(), (sid,)).fetchone()
         t = con.execute(
             """select count(*), coalesce(max(rowid),0),
                       (select group_concat(tid) from (
