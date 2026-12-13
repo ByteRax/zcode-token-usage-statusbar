@@ -1805,6 +1805,14 @@ class DeployHotPycTests(DeployHotHarness, unittest.TestCase):
                 os.link(sys.executable, str(link))
             except OSError as exc:
                 self.skipTest("这台机器既建不了符号链接也建不了硬链接：%s" % exc)
+            # 硬链接退路的前提：副本得自己起得来（Python 的 DLL 目录不在 PATH 上时，放在别处的硬链接找不到 DLL）。
+            # 这里直接探这个链接、不经部署工具——「工具不读 config」正是本用例要抓的缺陷，不能被环境跳过盖住。
+            try:
+                starts = subprocess.run([str(link), "-B", "-c", "import sys"], capture_output=True, timeout=60).returncode == 0
+            except OSError:
+                starts = False
+            if not starts:
+                self.skipTest("解释器硬链接在本机起不来（Python 的 DLL 目录不在 PATH 上等环境限制），验不了「config.json 的解释器被调用」")
         (self.run / "config.json").write_text(json.dumps({"python_path": str(link)}), encoding="utf-8")
         seen = []
         real_run = subprocess.run
