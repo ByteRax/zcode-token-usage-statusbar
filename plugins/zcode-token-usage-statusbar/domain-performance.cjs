@@ -541,7 +541,9 @@ function perfResidentStart() {   // 起一个新常驻进程；起不来返回 f
       const raw = R.buf.slice(0, nl);
       /* Windows 上内核每一行以 \r\n 结束（文本模式 stdout 把 \n 写成 \r\n；2026-12-14 真实 serve --perf 实测）：
        * 按 \n 切出来的行带着尾 \r。协议行一律按去掉尾 \r 的内容比较与转交——否则 zusage_stale 认不出来，
-       * 掉进下面「不是性能查询的信封」分支，常驻被停用 10 分钟。字节账仍按原始行记。 */
+       * 掉进下面「不是性能查询的信封」分支，常驻被停用 10 分钟。字节账仍按原始行记。
+       * 只剥一个尾 \r 就够：内核回包是 strip 过的单行紧凑 JSON（zusage.py 的 _perf_serve_handle 回 buf.getvalue().strip()），
+       * 内容里不会带 \r。 */
       const line = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
       R.buf = R.buf.slice(nl + 1);
       R.bytes -= Buffer.byteLength(raw, "utf8") + 1;
