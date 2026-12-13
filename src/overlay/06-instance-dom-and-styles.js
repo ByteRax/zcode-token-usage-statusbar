@@ -4025,9 +4025,10 @@
           if (JSON.stringify(c7) !== JSON.stringify(state.csNativeHide)) { state.csNativeHide = c7; csChanged = true; }
         } catch (eC7) { }
         if (csChanged) {
-          csNativeHideApply();   // 显隐与形态无关，无条件先应用
-          csRelayout();          // 锚/✂/合并变更即时重排（不换形态不闪）
-          applyBarTheme();       // 布局/显示模式可能翻形态（内部含 render）
+          /* v784：三成员皆 12 分片——typeof 守卫（与首批六族同纪律；切片沙箱缺成员时静默跳过） */
+          if (typeof csNativeHideApply === "function") csNativeHideApply();   // 显隐与形态无关，无条件先应用
+          if (typeof csRelayout === "function") csRelayout();          // 锚/✂/合并变更即时重排（不换形态不闪）
+          if (typeof applyBarTheme === "function") applyBarTheme();       // 布局/显示模式可能翻形态（内部含 render）
           if (panel.classList.contains("open")) syncPanel();
         }
         return;
