@@ -5,6 +5,8 @@
 把 docs/rules/install-release.md §2 的「热修纪律」固化成一条命令：逐文件甄别（运行目录里的字节必须
 等于某个基线版本，否则视为领先或被热修、不动）、同目录临时文件过语法检查、写前比对、备份、原子替换
 （目标被瞬时句柄占住时有界重试）并让 mtime 前进、写后回读；随后经本机调试端口比对部署前后的浮层代际，并看常驻 zusage 进程是否更替。
+.py 热文件落地后，用宿主解释器（config.json 的 python_path）刷新它的字节码缓存：状态条与性能查询链拉起内核一律 `python -B`，缓存与源码对不上
+就现场编译 1.9 万行的 zusage.py（实测峰值 101MB/加载 140–290ms；读到缓存 29MB/38ms）。刷新失败不影响部署。
 范围按分发台账（sync_plugin.py 的 FILES ∪ PLUGIN_ONLY_FILES）分类：热文件部署取证、冷文件与可信同步
 文件报告不动、插件缓存面文件（extension host 激活期加载，含沙箱视图页）可点名部署、完全重启生效；
 台账之外的插件目录新代码文件一律「未登记」受阻（install-release.md §1 的部署侧对账）。
@@ -87,6 +89,9 @@ DEPLOYABLE_FILES = tuple(sorted(set(HOT_FILES) | set(COLD_FILES) | set(DOMAIN_FI
                                 | set(PLUGIN_COLD_FILES) | set(PLUGIN_VIEW_FILES)))
 RENDERER_FILES = ("overlay.js", "turn-stats.js")
 PYTHON_DAEMON = "zusage.py"
+# 按命令行认状态条的常驻进程（pgrep -f 的扩展正则）：脚本方式与模块方式两种启动写法，且以 serve 结尾。
+# 行尾空白用 POSIX 字符类 [[:space:]] 而不是 \s：GNU（Linux）与 BSD（macOS）的正则都认前者，后者是各自的扩展。
+_DAEMON_PGREP = r"(zusage\.py|-m zusage) serve[[:space:]]*$"
 DEFAULT_RUNTIME = "~/.zcode/zcode-token-usage-statusbar"
 POLL_S = 5
 # 业务域证据轮询：只读监督核自己落盘的证据文件，开销可忽略，用短间隔；清单由监督核在热更节拍核对
@@ -114,9 +119,12 @@ def _umask():
     return current
 _WINDOWS_POWERSHELL = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "WindowsPowerShell",
                                    "v1.0", "powershell.exe")
-# 常驻进程的命令行形如 …python.exe "…\zusage.py" serve；PowerShell 单引号串里的 ' 写成 ''
+# 要认的是状态条的常驻进程，命令行有两种写法：脚本方式 …python.exe "…\zusage.py" serve，模块方式 …python.exe -B -m zusage serve
+# （2026-12-12 起状态条与性能查询链用模块方式；宠物事件通知那条链仍是脚本方式）。两种都认，且必须以 serve 结尾——
+# 性能浮层专属的常驻实例是同一条子命令、末尾多一个 --perf 标记（闲置 3 分钟才退），不算在这里：否则开关一次 HUD 就会误报「已更替」。
+# PowerShell 单引号串里的 ' 写成 ''
 _WIN_DAEMON_QUERY = ("Get-CimInstance Win32_Process"
-                     " | Where-Object { $_.CommandLine -match 'zusage\\.py[\"'']?\\s+serve' }"
+                     " | Where-Object { $_.CommandLine -match '(zusage\\.py[\"'']?|-m\\s+zusage)\\s+serve\\s*$' }"
                      " | ForEach-Object { $_.ProcessId }")
 
 
@@ -305,6 +313,74 @@ def syntax_check(path, name, node="node"):
         except (SyntaxError, ValueError) as exc:
             return False, str(exc)
     return True, ""
+
+
+_PYC_VERIFY = r"""
+import importlib.util, struct, sys
+src = sys.argv[1]
+pyc = importlib.util.cache_from_source(src)
+with open(pyc, "rb") as f:
+    magic, flags, held = struct.unpack("<4sI8s", f.read(16))   # 头 16 字节：魔数 4、标志 4、源码哈希 8
+with open(src, "rb") as f:
+    data = f.read()
+valid = flags == 0b11 and held == importlib.util.source_hash(data)   # 0b11 = CHECKED_HASH：标志位带「按哈希校验」，缓存头存源码内容的哈希
+print(pyc if valid else "")   # 只在缓存确实与源码内容匹配时输出缓存路径
+"""
+_PYC_CODE = ("import sys, py_compile\n"
+             "py_compile.compile(sys.argv[1], doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)\n"
+             + _PYC_VERIFY)   # 在宿主解释器里跑：先编译（原子写入 __pycache__/<名>.cpython-<版本>.pyc），再核对
+
+
+
+def host_python(run_dir):
+    """宿主启动内核用的解释器：运行目录 config.json 的 python_path（inject-main 解析器的首选候选，与在跑的
+    常驻进程同一个）。配置缺失、路径不存在或跑不起来 → 退回本工具自己的解释器（缓存标签可能对不上宿主：
+    对不上时 Python 自动重新编译，只是慢，不会出错）。返回 (路径或 None, 说明)。"""
+    cfg = Path(run_dir) / "config.json"
+    want = None
+    try:
+        want = json.loads(cfg.read_text(encoding="utf-8")).get("python_path")
+    except (OSError, ValueError, AttributeError):
+        want = None
+    for py, why in ((want, "config.json 的 python_path"), (sys.executable, "本工具自己的解释器")):
+        if not isinstance(py, str) or not py or not os.path.isfile(py):   # 配置损坏（不是字符串）也只是用不了它，不当场崩
+            continue
+        try:
+            proc = subprocess.run([py, "-B", "-c", "import sys; print(sys.implementation.cache_tag)"],
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                                  creationflags=_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode == 0 and proc.stdout.strip():
+            return py, f"{why}，{proc.stdout.strip()}"
+    return None, "找不到能用的 Python 解释器"
+
+
+def refresh_pyc(run_dir, name, py):
+    """给刚部署的 .py 刷新字节码缓存，返回 (是否有效, 说明)。
+
+    为什么要有这一步（2026-12-12 实测）：主进程一律用 `python -B` 起内核（-B 只是不写缓存，有缓存照读）。
+    缓存与源码对不上，Python 就现场把 1.9 万行的 zusage.py 重新编译一遍——峰值内存 101MB、加载 140–290ms；
+    读到有效缓存只要 29MB、38ms。此前部署只换源码不刷新缓存，每次部署内核之后所有内核进程（状态条常驻、
+    HUD 的一次性查询）都退回现场编译，直到有别的不带 -B 的运行碰巧重新生成。失败不影响部署本身。
+
+    缓存用「源码内容哈希」校验（CHECKED_HASH），不用 Python 默认的「修改时间＋文件大小」：默认方式下，
+    同一秒内、长度相同的重新部署会被判成「缓存还有效」，内核就拿着旧字节码跑（2026-12-12 写用例时实测到）。
+    内容哈希只认内容：别的会话手工换装内核后没刷新缓存，Python 也一定重新编译。"""
+    if py is None:
+        return False, "没有可用的 Python 解释器"
+    src = Path(run_dir) / name
+    try:
+        proc = subprocess.run([py, "-B", "-c", _PYC_CODE, str(src)], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=120, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"编译没跑成：{exc}"
+    if proc.returncode != 0:
+        return False, "编译失败：" + (proc.stderr or "").strip()[-300:]
+    pyc = proc.stdout.strip()
+    if not pyc:
+        return False, "缓存已写出但与源码对不上（内容对不上），内核下次启动会现场编译"
+    return True, Path(pyc).name
 
 
 def scan_unregistered(plugin_dir):
@@ -597,7 +673,8 @@ def generation_advanced(before, after):
 
 
 def resident_pids():
-    """常驻 `zusage.py serve` 进程的 pid 集合；本平台查看不了（或查询命令缺失）时返回 None。"""
+    """状态条的常驻内核进程（`zusage.py serve` 或模块方式 `-m zusage serve`，以 serve 结尾）的 pid 集合；
+    性能浮层专属的常驻实例（`serve --perf`）不算。本平台查看不了（或查询命令缺失）时返回 None。"""
     if os.name == "nt":
         if not os.path.isfile(_WINDOWS_POWERSHELL):
             return None
@@ -615,7 +692,7 @@ def resident_pids():
     if os.name != "posix":
         return None
     try:
-        proc = subprocess.run(["pgrep", "-f", f"{PYTHON_DAEMON} serve"], capture_output=True, encoding="utf-8",
+        proc = subprocess.run(["pgrep", "-f", _DAEMON_PGREP], capture_output=True, encoding="utf-8",
                               errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -942,6 +1019,7 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             print("运行目录正被整包可信同步占用（plugin-runtime.lock），这次没有写入任何文件；稍后重试")
             return finish(1)
     published = []   # (组, [文件, …], 清单)：锁内发布，锁外等证据（不等的时候占着锁会挡住更新链）
+    py_info = None   # (解释器路径, 来源说明)：第一次部署 .py 时才解析
     try:
         for step in todo:
             try:
@@ -954,6 +1032,16 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             # 只有运行文件确实没动的状态才标「未动」：error / verify 可能发生在替换之后（回读、改 mtime 时出错）
             untouched = state in ("syntax", "race", "readonly", "locked")
             print(f"{label}  {step['name']}：{detail}" + ("（运行文件未动）" if untouched else ""))
+            if state == "ok" and step["name"].endswith(".py"):
+                # 源码换了，字节码缓存就对不上了：当场刷新（见 refresh_pyc）。只在真有 .py 要部署时才找解释器
+                if py_info is None:
+                    py_info = host_python(target_dir)
+                pyc_ok, pyc_detail = refresh_pyc(target_dir, step["name"], py_info[0])
+                report["files"] = [dict(row, pyc="ok" if pyc_ok else "stale") if row["name"] == step["name"] else row
+                                   for row in report["files"]]
+                # 成功时也写明用的是哪个解释器：配置里那个不可用时退回本工具的解释器，缓存标签可能对不上宿主
+                print(("字节码缓存    " if pyc_ok else "缓存没刷新  ") + f"{step['name']}：{pyc_detail}（{py_info[1]}）" +
+                      ("" if pyc_ok else "——不影响部署，内核下次启动会现场编译"))
             report["files"] = [dict(row, state=state) if row["name"] == step["name"] else row for row in report["files"]]
             if state == "readonly":
                 blocked.append(step["name"])

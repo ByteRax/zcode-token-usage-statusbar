@@ -208,7 +208,7 @@ async function quotaDetailLocal(req, wc) {
   const key = req.requestId;
   let py;
   const pa = pythonArgv();
-  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "tool-usage", arg]), { windowsHide: true }); }
+  try { py = spawn(pa.exe, pa.pre.concat(["-B", "-m", "zusage", "tool-usage", arg]), { windowsHide: true, cwd: kernelDir(ZUSAGE) }); }
   catch (e) {
     if (!inflight.size) quotaDetailLocalInflight.delete(wc.id);
     return deliverPluginRequest(wc, key, { ok: false, status: "unavailable", reason: "spawn_failed" });
@@ -259,6 +259,14 @@ async function quotaDetailLocal(req, wc) {
     try { ep = qc && typeof qc.detailEpoch === "function" ? qc.detailEpoch() : undefined; } catch (e) { ep = undefined; }
     finish(typeof ep === "number" ? Object.assign({}, parsed, { epoch: ep }) : parsed);
   });
+}
+/* 内核启动方式（2026-12-12）：模块方式 `python -B -m zusage <子命令>…`，工作目录＝内核所在目录（兄弟模块
+   token_pricing 等靠它才找得到）。脚本方式 `python zusage.py …` 对主脚本从不用字节码缓存——每次现场编译
+   1.9 万行（实测加载峰值 102MB／一次性查询 292ms）；模块方式读部署时刷新的缓存（29MB／201ms）。
+   域文件不得自行加载 path 模块（内核静态守卫），目录从路径串里切；没有目录分隔符就当当前目录。 */
+function kernelDir(file) {
+  const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
+  return i > 0 ? String(file).slice(0, i) : ".";
 }
 module.exports = { id: "quota-detail", abi: 1, dependencies: [], stateVersion: 1,
   create() {

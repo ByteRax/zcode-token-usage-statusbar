@@ -480,7 +480,7 @@ test("external window IPC is not a trusted auto route", async () => {
 });
 test("one-shot uses JSON protocol and retries after error/close once", async () => {
   const f = loadPump({ resident: false }); await start(f);
-  assert.equal(JSON.parse(f.procs[0].args[2]).scopes[0].workspaceIdentity, A);
+  assert.equal(JSON.parse(f.procs[0].args[4]).scopes[0].workspaceIdentity, A);   // 内核以模块方式启动（python -B -m zusage）：JSON 位置参数在第 5 位
   f.procs[0].emit("error", new Error("ENOENT")); f.procs[0].emit("close");
   await f.advance(1000); assert.equal(f.procs.length, 2);
 });

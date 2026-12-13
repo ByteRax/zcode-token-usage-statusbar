@@ -124,8 +124,9 @@ function harness(t, opts = {}) {
         webContents: { getAllWebContents: () => windows }, ipcMain,
       };
       if (name === "child_process") return {
-        spawn(cmd, args) {
+        spawn(cmd, args, opts) {
           const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
+          p.opts = opts || {};   // 启动选项原样记下（用例核对工作目录、windowsHide 等）
           p.stdin = new EventEmitter(); p.stdin.writable = true; p.killed = 0; p.kill = () => { p.killed++; return true; };
           p.stdin.write = (line, cb) => { (p.lines = p.lines || []).push(String(line)); if (cb) cb(); };   // 常驻查询泵的 JSON 行协议：请求行记在进程上
           p.pid = 40000 + spawned.length; p.args = args; spawned.push(p); return p;   // pid 供资源中心登记 / 注销（常驻查询泵域）

@@ -896,7 +896,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
-    spawn: (cmd, args) => { spawnCalls.push([cmd, args]); return proc; },
+    spawn: (cmd, args, opts) => { spawnCalls.push([cmd, args, opts]); return proc; },
     ZUSAGE: "zusage.py", LOG: () => { }, armResidentIdle: () => { },
     setTimeout, clearTimeout, Date,
   };
@@ -904,6 +904,11 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
   vm.runInNewContext(SERVE_SLICE, sb);
   sb.startResident();
   assert.equal(spawnCalls.length, 1);
+  /* 内核以模块方式启动（2026-12-12）：python -B -m zusage，工作目录＝内核所在目录。脚本方式 python zusage.py 对主脚本
+     从不用字节码缓存、每次现场编译 1.9 万行（加载峰值 102MB）；模块方式读部署时刷新的缓存（29MB）；-B 不让解释器
+     自己写缓存（那种按时间戳校验，同秒同长的重新部署后会跑旧字节码）。 */
+  assert.deepEqual(spawnCalls[0][1].slice(0, 4), ["-B", "-m", "zusage", "serve"], "常驻服务：模块方式启动、带 -B");
+  assert.equal(spawnCalls[0][2] && spawnCalls[0][2].cwd, ".", "内核路径不带目录 → 工作目录就是当前目录");
   assert.equal(tracked.length, 1, "spawn 成功即登记");
   assert.equal(tracked[0][0], proc);
   assert.equal(tracked[0][1].id, "serve");

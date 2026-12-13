@@ -36,9 +36,11 @@ const PY_OK = avail.status === 0;
 const UD_SOURCE = sliceInject('const USAGE_DETAIL_KEYS', '\nmodule.exports = {', { file: 'domain-usage-detail.cjs' });
 const REMOTE_IDENTITY_RE = /^remote:(?:ssh|wsl|docker|server):/;
 
-const STUB_BIG = path.join(ROOT_TMP, 'stub_big.py');
-const STUB_BAD = path.join(ROOT_TMP, 'stub_bad.py');
-const STUB_SLOW = path.join(ROOT_TMP, 'stub_slow.py');
+/* 内核以模块方式启动（python -m zusage，工作目录＝内核所在目录）：桩脚本得叫 zusage.py，各占一个目录 */
+const STUB_BIG = path.join(ROOT_TMP, 'stub_big', 'zusage.py');
+const STUB_BAD = path.join(ROOT_TMP, 'stub_bad', 'zusage.py');
+const STUB_SLOW = path.join(ROOT_TMP, 'stub_slow', 'zusage.py');
+for (const stub of [STUB_BIG, STUB_BAD, STUB_SLOW]) fs.mkdirSync(path.dirname(stub));
 fs.writeFileSync(STUB_BIG, 'import sys\nsys.stdout.write("x" * (5 * 1024 * 1024))\nsys.stdout.flush()\n');
 fs.writeFileSync(STUB_BAD, 'import sys\nsys.stdout.write("not json at all")\nsys.stderr.write("secret-token=abc\\n")\n');
 fs.writeFileSync(STUB_SLOW, 'import sys, time\nsys.stderr.write("busy-stub-secret\\n")\ntime.sleep(0.6)\nsys.stdout.write(\'{"v":1,"ok":true,"status":"ready","items":[],"asOfMs":1}\\n\')\n');

@@ -134,6 +134,97 @@
     }
     return segs;
   }
+  /* ---------- 自适应数值标签（Adaptive Data Labels）：主图与 Hover Lens 迷你图共用 ----------
+   * 纯几何，不碰 DOM：输入已经投影到绘图区局部 CSS 像素的点，输出每个可标注点的标签框。标签只读
+   * 点自己的真实速度（pts.y：轮＝加权 tps、桶＝加权 tps、下钻＝该请求 tps、迷你图＝该请求 tps），
+   * 不取窗口均速、不插值、不补零；无有效速度的点不产生标签（合法的 0 值照常标注，与未知值保持区别）。 */
+  /* 标签文本：一位小数、不带单位（单位只在轴/标题出现一次）。非有限值与负值不是合法速度 → 空串。 */
+  function zuHudLabelText(v) { return zuHudIsNum(v) && v >= 0 ? v.toFixed(1) : ""; }
+  /* 标签优先级（确定性）：选中 > 最新有效 > 全局最高 > 全局最低 > 首个有效 > 局部波峰波谷 > 其余；
+   * 同级由布局按序号升序处理。返回与输入等长的数组，无有效速度的点给 0。 */
+  function zuHudLabelPriority(pts) {
+    var n = pts.length, out = [], i, j, v, lo = Infinity, hi = -Infinity, first = -1, last = -1;
+    for (i = 0; i < n; i++) {
+      out.push(0);
+      v = pts[i].value;
+      if (!zuHudIsNum(v) || v < 0) continue;
+      if (first < 0) first = i;
+      last = i;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    for (i = 0; i < n; i++) {
+      v = pts[i].value;
+      if (!zuHudIsNum(v) || v < 0) continue;
+      out[i] = 40;
+      if (i === first) out[i] = 70;
+      /* 局部极值：与左右最近的「有效」邻居比较，两侧方向相反即波峰/波谷（空档邻居不参与） */
+      var pv = null, nx = null;
+      for (j = i - 1; j >= 0; j--) if (zuHudIsNum(pts[j].value) && pts[j].value >= 0) { pv = pts[j].value; break; }
+      for (j = i + 1; j < n; j++) if (zuHudIsNum(pts[j].value) && pts[j].value >= 0) { nx = pts[j].value; break; }
+      if (pv != null && nx != null && (v - pv) * (nx - v) < 0) out[i] = 60;
+      if (v === hi) out[i] = 80;
+      if (v === lo) out[i] = 79;
+      if (i === last) out[i] = 90;
+      if (pts[i].selected) out[i] = 100;
+    }
+    return out;
+  }
+  /* 标签布局：points=[{ id, x, y, value, radius, priority, selected }]（局部 px，radius＝该点圆点
+   * 实际占位半径，含最新点放大与选中环）、
+   * bounds={ left, top, right, bottom }（标签框必须完整落在其内）、
+   * options={ measure(text)→px 宽, fontPx, gap, pad, maxShift, obstacles:[{left,top,right,bottom}] }。
+   * 候选顺序＝正上方 → 正下方 → 左上方 → 右上方 → 小幅横移（越界时再贴边夹取并换 text-anchor）；
+   * 全部放不下就 hidden（不移动数据点、不截断数字、不缩字号）。
+   * 返回按输入序号升序的 [{ id, index, text, visible, anchor, x, y, w, h, left, top, right, bottom, place }]：
+   * x＝锚点横坐标（anchor 决定 start/middle/end 对齐），y＝文本框顶边；无有效速度的点不进结果。 */
+  function zuHudLayoutDataLabels(points, bounds, options) {
+    var o = options || {}, measure = typeof o.measure === "function" ? o.measure : null,   // 被调用的局部名留在 var 首行：结构锁按首行收局部名
+      fontPx = o.fontPx > 0 ? o.fontPx : 10, gap = o.gap >= 0 ? o.gap : 4,
+      pad = o.pad >= 0 ? o.pad : 2, obstacles = o.obstacles || [], items = [], dots = [], out = [], i, j, k;
+    if (!bounds || !(bounds.right > bounds.left) || !(bounds.bottom > bounds.top)) return out;
+    for (i = 0; i < points.length; i++) {
+      var p = points[i], text = zuHudLabelText(p.value);
+      if (!text) continue;
+      var w = measure ? measure(text) : 0;
+      if (!(w > 0)) w = text.length * fontPx * 0.6;   // 无量宽能力时的保守估算（与 X 轴标签同口径）
+      var r = p.radius > 0 ? p.radius : 0;
+      dots.push({ left: p.x - r, top: p.y - r, right: p.x + r, bottom: p.y + r });
+      items.push({ idx: i, id: p.id, text: text, w: w, h: fontPx, x: p.x, y: p.y, r: r,
+        pr: typeof p.priority === "number" ? p.priority : 40 });
+    }
+    items.sort(function (a, b) { return b.pr - a.pr || a.idx - b.idx; });   // 确定性：优先级降序、同级按序号升序
+    function hit(a, b, m) { return a.left < b.right + m && a.right > b.left - m && a.top < b.bottom + m && a.bottom > b.top - m; }
+    function fits(rc) {
+      if (rc.left < bounds.left - 0.01 || rc.right > bounds.right + 0.01 || rc.top < bounds.top - 0.01 || rc.bottom > bounds.bottom + 0.01) return false;
+      for (var q = 0; q < out.length; q++) if (out[q].visible && hit(rc, out[q], pad)) return false;
+      for (q = 0; q < dots.length; q++) if (hit(rc, dots[q], 0)) return false;
+      for (q = 0; q < obstacles.length; q++) if (hit(rc, obstacles[q], 0)) return false;
+      return true;
+    }
+    for (k = 0; k < items.length; k++) {
+      var it = items[k], D = it.r + gap, d = D * 0.7, cands = [], found = null;
+      /* 正上方 / 正下方：先居中；越界时在有限幅度内横移，仍越界就贴边并换锚点（首尾不裁剪） */
+      for (var side = 0; side < 2; side++) {
+        var top = side ? it.y + D : it.y - D - it.h, name = side ? "below" : "above";
+        var l = it.x - it.w / 2, rr = it.x + it.w / 2, ovL = bounds.left - l, ovR = rr - bounds.right;
+        var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
+        cands.push({ left: l, top: top, right: rr, bottom: top + it.h, anchor: "middle", x: it.x, place: name });
+        if (ovL > 0 && ovL <= ms) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "middle", x: it.x + ovL, place: name + "-shift" });
+        if (ovR > 0 && ovR <= ms) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "middle", x: it.x - ovR, place: name + "-shift" });
+        if (ovL > 0) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "start", x: bounds.left, place: name + "-edge" });
+        if (ovR > 0) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "end", x: bounds.right, place: name + "-edge" });
+      }
+      cands.push({ left: it.x - d - it.w, top: it.y - d - it.h, right: it.x - d, bottom: it.y - d, anchor: "end", x: it.x - d, place: "upleft" });
+      cands.push({ left: it.x + d, top: it.y - d - it.h, right: it.x + d + it.w, bottom: it.y - d, anchor: "start", x: it.x + d, place: "upright" });
+      for (j = 0; j < cands.length; j++) if (fits(cands[j])) { found = cands[j]; break; }
+      var used = found || cands[0];
+      out.push({ id: it.id, index: it.idx, text: it.text, visible: !!found, anchor: used.anchor, x: used.x, y: used.top,
+        w: it.w, h: it.h, left: used.left, top: used.top, right: used.right, bottom: used.bottom, place: found ? found.place : "" });
+    }
+    out.sort(function (a, b) { return a.index - b.index; });   // 回到输入顺序：调用方按下标取标签
+    return out;
+  }
   /* 时间尺度的时间界（§10，本地时区）：today＝今天 00:00 起 24 个小时槽；7d/30d＝含今天在
    * 内的最近 N 个自然日。返回 { t0, count, stepMs, dayMs }。 */
   function zuHudRangeAxis(range, now) {
@@ -600,7 +691,11 @@
               y: zuHudIsNum(bk.weighted_tps) && bk.weighted_tps >= 0 ? bk.weighted_tps : null,
               reqs: bk.requests | 0, eligible: bk.eligible | 0,
               out: zuHudPos(bk.output_tokens), gen: zuHudPos(bk.gen_ms),
-              ongoing: !!bk.ongoing, cov: bk.cov === "partial" ? "partial" : "complete" });
+              ongoing: !!bk.ongoing, cov: bk.cov === "partial" ? "partial" : "complete",
+              /* 气泡用（2026-12-11）：这一时段的模型行与桶内细分速度序列（日桶→小时点、小时桶→5 分钟点）；
+               * 旧信封没有这两个字段就是空数组，气泡照旧不出这两块 */
+              models: Array.isArray(bk.models) ? bk.models : [], modelsOther: bk.models_other_n | 0,
+              samples: Array.isArray(bk.samples) ? bk.samples.filter(function (s) { return s && zuHudIsNum(s.weighted_tps) && s.weighted_tps >= 0 && zuHudIsNum(s.from_ms); }) : [] });
           }
           var anyOv = false;
           for (i = 0; i < pts.length; i++) if (pts[i].reqs > 0) anyOv = true;
@@ -755,11 +850,6 @@
         empty: (m.chart.skeleton || (!ready && en && en.state === "loading")) ? L("读取中…", "loading")
           : (!ready ? "" : (!lastCompleted ? L("还没有已完成的轮次", "no completed turn yet") : "")) };
     }
-    function modelsLineOf(turn) {
-      var pairs = [], i;
-      for (i = 0; i < turn.models.length; i++) pairs.push({ provider: turn.models[i].provider_id, model: turn.models[i].model_id });
-      return zuHudLegend(pairs);
-    }
     if (layout === "empty") {
       m.line2 = L("当前会话还没有可用的计时数据", "No timing data for this session yet");
       m.cap = L("缺失值不当作 0", "Missing values are never shown as 0");
@@ -879,7 +969,7 @@
       m.line2 = (selReq.model_id || L("模型未知", "unknown model")) + L(" · 单次请求", " · single request");
       m.time = (zuHudStamp(selReq.at, now) ? zuHudStamp(selReq.at, now) + L(" · ", " · ") : "") + L("请求 ", "request ") + (chart.selIdx + 1) + "/" + chart.n;
       m.timeFull = selReq.at ? new Date(selReq.at).toLocaleString() : "";
-      m.modelsLine = chart.legend.slice(0, 1);
+      m.modelsLine = chart.legend;   // 下钻同理：列该轮请求点出现过的全部模型
       side("—", L("单次请求无轮内波动", "no intra-turn spread"));
     } else if (selTurn) {
       var heroTps = selTurn.tps;
@@ -896,7 +986,9 @@
         side(selTurn.models[0] ? (selTurn.models[0].model_id || L("模型未知", "unknown model")) : L("模型未知", "unknown model"), L("单模型轮", "single-model turn"));
       }
       m.line2 = "";
-      m.modelsLine = modelsLineOf(selTurn);
+      /* 模型行＝图上出现过的全部模型（与圆点同一份配色表；2026-12-11 用户要求：各轮模型不同时，圆点代表谁要看得出）。
+       * 此前只列所选那一轮的模型，别的轮换了模型就对不上号。 */
+      m.modelsLine = chart.legend;
       m.time = (zuHudStamp(selTurn.at, now) ? zuHudStamp(selTurn.at, now) + L(" · ", " · ") : "") +
         L("本轮 ", "turn · ") + (selTurn.reqsTruncated ? "≥ " : "") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
       m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";

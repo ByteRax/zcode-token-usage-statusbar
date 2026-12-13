@@ -145,10 +145,11 @@ test("local action: whitelisted keys only, single JSON argv, read-only python, e
   const s = env.spawns[0];
   assert.equal(s.py, "py-fixture");
   assert.equal(s.opts.windowsHide, true);
-  assert.deepEqual(Array.from(s.args).slice(0, 3), ["-B", "/fixture-runtime/zusage.py", "tool-usage"]);
-  const arg = JSON.parse(s.args[3]);
+  assert.deepEqual(Array.from(s.args).slice(0, 4), ["-B", "-m", "zusage", "tool-usage"], "模块方式启动内核（读部署时生成的字节码缓存）");
+  assert.equal(s.opts.cwd, "/fixture-runtime", "工作目录＝内核所在目录");
+  const arg = JSON.parse(s.args[4]);
   assert.deepEqual(Array.from(Object.keys(arg)).sort(), ["fromMs", "kind", "limit", "toMs", "v", "view"], "URL / SQL / 路径 / 请求头进不了参数");
-  assert.equal(s.args.length, 4, "单个 JSON 位置参数，无 shell");
+  assert.equal(s.args.length, 5, "单个 JSON 位置参数，无 shell");
   assert.equal(arg.v, 1);
   assert.deepEqual(LOCAL_KEYS.slice().sort(), ["agent", "category", "cursor", "dim", "fromMs", "kind", "limit", "merge", "official", "offset", "project", "q", "rankLimit", "session", "status", "toMs", "view"]);
   s.child.stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"ready","data":{"rows":[]}}\n'));
