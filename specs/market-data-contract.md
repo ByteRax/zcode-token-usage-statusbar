@@ -1,5 +1,5 @@
 # 市场行情中心 · 数据契约与数据源准入（分册）
-> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 被取代的部分：§准入现状与登记表快照（V4 是 15 条三档，以 `src/market/providers/01-admission.cjs` 为准）、能力表里「仅金十声明」的行与 B 阶段冻结意图位（trading.clock／calendar.trading／macro.series 已实现）、`marketStatus` 恒 unknown、日历缓存键与 TTL、`calendar.economic` 的 range 参数（V4 用显式时间窗 fromMs／toMs，重要性／关键词筛选在视图本地）。CalendarEvent 的 id 规则与金十登记两处已就地更正。
+> **【2026-12-10 · V4.0 取代说明】本文件是 V3.x 的规格与决策记录，保留作脉络。V4.0 起行情模块的权威规格是 `specs/market-v4-workspace.md`（产品范围、ADR V4-01…V4-10、V4 配置 schema）与 `specs/market-v4-bridge-contract.md`（视图桥契约 A／B）；本文件与它们冲突处一律以这两份为准。** 被取代的部分：§准入现状与登记表快照（V4 是 16 条三档，以 `src/market/providers/01-admission.cjs` 为准）、能力表里「仅金十声明」的行与 B 阶段冻结意图位（trading.clock／calendar.trading／macro.series 已实现）、`marketStatus` 恒 unknown、日历缓存键与 TTL、`calendar.economic` 的 range 参数（V4 用显式时间窗 fromMs／toMs，重要性／关键词筛选在视图本地）。CalendarEvent 的 id 规则与金十登记两处已就地更正。
 
 > **状态：已实现（主干已合并、未发版；2026-12-06 随 V3.1 批次修订，ADR D17/D20/D23/D27/D30）。** 上位契约：`specs/market-center.md`（唯一真值，下称总纲）。
 > 本文冻结**资产身份、类型、数据源 manifest 与准入**；引擎内部算法见 `specs/market-engine.md`。
@@ -275,7 +275,7 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 已准入源（现状）→ 不发请求，`error=unavailable`、`detail="no-approved-provider"`。
 `unsupported`（资产/能力不在 manifest）不计入全源故障，也不触发熔断。
 
-## 6. 准入登记（新浪 / 腾讯 / 东财 APPROVED · 金十 2026-12-12 解禁为 APPROVED＋needsCredential，见 §6.4）
+## 6. 准入登记（新浪 / 腾讯 / 东财 APPROVED · 金十 2026-12-12 解禁为 APPROVED＋needsCredential，见 §6.4 · 同花顺 2026-12-12 接入为 APPROVED＋needsCredential，见 §6.5）
 
 原则一句话：**代码 MIT 不等于数据权利**——参考仓库的 MIT 只许可代码，各源数据权利以本节记录为准；
 无确认不得默认或自动请求；Mock 只用于测试。状态只允许 `APPROVED | BLOCKED` 两值，只由受审登记表
@@ -357,6 +357,25 @@ limits}], rateLimit, cachePolicy, attribution, admission}`。`supports(query)` �
 | 准入决定（2026-12-07） | **维护者决定 APPROVED（needsCredential）**：官方客户端模式、没有供应方书面许可，凭用户自备 Token 按其开通协议运行，每个用户只动自己账号的额度；登记门按 needsCredential 挡住未设 Token 的源（不登记、零请求），扩展状态文件同步按生效准入降回 BLOCKED，⚙ 面板行内提供「粘贴 Token＋保存＋清除」（ADR D33 写路径，与行情视图设置页同一份凭据）与「如何申请 Token ↗」（https://mcp.jin10.com/app/ ）|
 | 准入后仍待补 | ① 归档 mcp.jin10.com/app 用户协议 / 条款正文（开通流程中取得，含允许用途、缓存、地域）；② 用合法账号实测 `tools/list`、各工具 schema、延迟与字段；③ 记录真实额度数值与 reset 规则；④ 以上补齐后写入本登记表 evidence |
 
+### 6.5 同花顺（hithink）——APPROVED（needsCredential：用户自备 API Key 模式，2026-12-12；准入决定待维护者复核）
+
+| 字段 | 记录 |
+|---|---|
+| 官方文档 | 同花顺金融数据服务 REST：Base URL `https://fuyao.aicubes.cn`，认证 `X-api-key` 请求头，成功＝HTTP 200 且响应 `code == 0`，信封 `{code,message,request_id,data}`，业务错误时 `data` 为 `null`。接口契约取自 Hithink-Tech-Org/Financial-API 快照 `850d0e7` 的 `docs/api`（接口正文由官方文档源确定性同步；参考仓库 README 链接的在线文档 https://fuyao.aicubes.cn/docs/ 本次未抓取），逐端点核对字段名、参数名（基金快照是单数 `thscode`）与错误码表 |
+| 条款证据 | **服务条款与数据授权正文未归档**；文档只写「实际权限、频率和时间范围以账号授权和接口文档为准」（Financial-API README）。参考仓库 LICENSE 是 MIT（只许可代码，不含数据权利） |
+| 允许用途 / 缓存 / 再分发 / 署名 | 凭用户自备 API Key 按其账号授权；不再分发；署名「同花顺金融数据」；缓存条款未取得 → 最严执行 |
+| 地域 / 认证 / HTTPS / 代理 | 面向中国大陆；API Key（经宿主敏感设置，只写不读）；HTTPS；业务错误也回 HTTP 200，要看 `code` |
+| 覆盖与映射 | A 股个股 / ETF / 指数（含同花顺板块指数 `.TI`）的检索、快照、日线；沪深京新股日历并入 `calendar.economic`；A 股栏目快讯（`tag_id=21103`）并入 `news.feed`。端外只有日线 → 不声明 `chart.intraday`；LOF 只有快照没有日线、场外基金只有净值 → 检索只收 `a-share` / `a-share-index` / `fund-etf`，目录里已有的（按规范 id 或已登记的同花顺代码，含记在中证命名空间的沪深 300 / 中证 500）不再给；分钟 K、港股美股行情在该服务的公开接入范围之外。新股日历按 `market` × `status` 各取一次（共 6 个请求，两者都是单值必填）；文档提分页却没有可传的页参数——单次是否全量待实测。内置目录 16 只 A 股资产（指数 6 / 股票 6 / ETF 4）写入 `providerSymbols.hithink`（同花顺代码＝代码＋`.SH` / `.SZ`，与 tickflow 的同花顺代码一致） |
+| 时间 / 延迟 / 单位 | 毫秒 Unix、日期按 Asia/Shanghai；快照只有整批一个数据就绪时间（`data.timestamp`），逐项都记它、缺失记 null；股票成交量单位股（×1，A 股文档写明）；ETF 按示例的量额比推为股（文档没写单位，待实测校准）；指数不给成交量（字段表经引用链说「与 A 股快照一致」即股，指数示例的量额比却隐含「手」——口径对不上就不给）；**真实延迟未测**（没有可用 Key） |
+| 复权 | 股票日线请求一律显式带 `adjust`（上游缺省是 `forward`，不复用；没指定时取 `none`，与 tickflow 同口径）；ETF 历史固定前复权、指数无复权——请求口径兑现不了时 `bars.adjustment` 记实际口径并带 `adjust-forward-only` / `adjust-not-applicable` 警告；周 / 月线多取日线由引擎聚合（时间窗 1805 天，守在 ETF 历史端点 5 个自然年的上限之内） |
+| 限额与 reset | 官方未公布额度；参考实现按约 5 QPS 设客户端间隔（`python/marketdb/providers/rest.py`）。本地预算沿用同类凭据源的保守硬顶（每能力 480 / 日，按真实出网 HTTP 计）；`4001` → `rate_limit` 缺省冻结一档。单次 execute 内串行出网、多跳共用一个请求时限（逐跳只拿剩余时限，用尽即止），未另设客户端间隔；未认证请求的响应头带 `x-ratelimit-limit: 15`（已认证档位未知）。`2xxx` 全族归 `auth` |
+| schema / 游标 | 快讯 `seq` 游标（首屏传 `0`，翻历史传上一页末条的 `seq`，空页＝没有更多）；上游没有页长参数，多给的按 `limit` 截断、游标落在实际交付的末条 |
+| 脱敏 fixture | 无真实响应 fixture；离线夹具取各接口页的响应示例（spec-based） |
+| 真实 smoke | ① **无 Key 探测**（2026-12-12，引擎真实传输＋缺省 UA，不带任何凭据；样本 `wire-samples/probe/hithink-api-nokey-*`）：`/api/meta/tickers/search` 与 `/api/a-share/prices/snapshot` 均 HTTP 200、`application/json`，信封 `{code:2003, message:"Missing X-api-key", data:null, request_id}`——端点可达、缺省 UA 未被拦、鉴权走 `X-api-key` 头。② **用户提供的一枚令牌被拒**（同日，经适配器与引擎真实传输；样本 `hithink-api-rejected-*`）：检索 6 次均 HTTP 200、`{code:2003, message:"Invalid or revoked API key"}`，适配器归 `auth`，令牌未出现在任何 URL 或响应体里。该令牌不是本服务认可的 API Key（头部 `kid` 为 `mcp-api`；MCP 入口的握手与工具清单不验凭据，数据调用同样回 2003）。**带合法 Key 的数据路径仍未实测**，只验证了「带凭据被拒 → auth」这条失败路径 |
+| 风险 | `code=0` 的响应形状只有文档依据（线上首次成功即视为校准）；条款与额度未取得；数据权利无授权证据 |
+| 准入决定（2026-12-12） | 维护者指示「参考 Financial-API 查缺补漏功能」，据此按 tickflow / finnhub 同档登记为 **APPROVED + needsCredential、默认关闭**：没有供应方书面许可、带 Key 的数据路径没有线上实测。**这条准入决定待维护者复核**（登记时维护者只给了「查缺补漏」的指示，未单独明示准入）；⚙ 面板行内提供「粘贴 Token＋保存＋清除」与「如何设置 ↗」（API Key 管理页 https://fuyao.aicubes.cn/admin/ ） |
+| 准入后仍待补 | ① 复核准入决定；② 归档服务条款与数据授权原文；③ 用合法 Key 实测 search / snapshot / historical / ipo / flash 并留存样本，校准字段与量单位（ETF 成交量单位、指数成交量单位、新股日历是否单次全量、快讯 `encoded_url` 主机名、已认证档的限流阈值）；④ 查证真实额度后校准本地预算 |
+
 **登记表的机器可读形状**（`src/market/providers/01-admission.cjs` 内数据，只读常量）：
 
 ```js
@@ -375,6 +394,16 @@ MARKET_PROVIDER_ADMISSION = [
                { kind: "decision", note: "维护者决定准入：没有供应方书面许可……默认关闭", date: "2026-12-12" }],
     conditions: ["用户自备 Token（只走 Authorization 头）", "默认关闭：设 Token 后仍须显式开启", "条款未归档前缓存按最严", "路由排在免费源之后"],
     maintainerNeeds: ["归档服务条款原文", "查证真实日额度后校准本地预算"] },
+  { id: "hithink", admission: "APPROVED", approvedAt: "2026-12-12", updatedAt: "2026-12-12", needsCredential: true,   // 2026-12-12 接入（见 §6.5）；准入决定待维护者复核
+    evidence: [{ kind: "spec", ref: "Financial-API@850d0e7 docs/api（官方 REST 契约镜像）逐端点核对", date: "2026-12-12" },
+               { kind: "smoke", ref: "无 Key 探测：两端点 HTTP 200，信封 code 2003 Missing X-api-key", date: "2026-12-12" },
+               { kind: "smoke", ref: "用户提供的令牌被拒：code 2003 Invalid or revoked API key → auth；数据路径仍未取到", date: "2026-12-12" },
+               { kind: "smoke-missing", note: "带 Key 的数据路径未做真实 smoke", date: "2026-12-12" },
+               { kind: "terms-missing", note: "服务条款与数据授权正文未归档", date: "2026-12-12" },
+               { kind: "quota-unknown", note: "官方未公布额度", date: "2026-12-12" },
+               { kind: "decision", note: "维护者指示「参考 Financial-API 查缺补漏功能」……没有供应方书面许可……默认关闭；准入决定待维护者复核", date: "2026-12-12" }],
+    conditions: ["用户自备 API Key（只走 X-api-key 请求头）", "默认关闭：设 Key 后仍须显式开启", "条款未归档前缓存按最严", "只接 A 股个股 / ETF / 指数的检索、报价、日线，与沪深京新股日历、A 股栏目快讯", "路由排在免费源与 tickflow / finnhub 之后"],
+    maintainerNeeds: ["复核本条准入决定", "归档服务条款与数据授权原文", "用合法 Key 实测并校准字段与量单位", "查证真实额度后校准本地预算"] },
 ];
 
 **金十解禁（2026-12-12）**：V4-02 曾以上游 MCP-only 为由让 `jin10` 退役。该理由不成立——`NO_MCP` 约束的是网关协议
@@ -385,10 +414,10 @@ MARKET_PROVIDER_ADMISSION = [
 `USDCNH` 在金十标「美元/人民币」，在岸离岸不明，不进表）。条款正文仍未归档、真实日额度仍未查证，如实记在 evidence 里。
 
 装配登记表时校验（服务层的 `mktBuildRegistry`，登记表归服务所有；引擎只交配置与准入表）：`admission !== "APPROVED"`
-的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；`needsCredential` 的源（金十）还要
+的 provider 不进 registry、不进路由，transport 层再拦一道（双层 fail-closed）；`needsCredential` 的源（tickflow / finnhub / 金十 / 同花顺）还要
 `credentialGet(id)` 真值才登记（无 Token 不进路由链，查询不空转；`setCredential` 变更后按指纹即刻重建，MC-SVC-84）。
 已准入的源还要配置里启用（`providers[id].enabled === true`；2026-12-07 起三源默认开启，文件显式值覆盖默认）才登记。
-生产登记表的内容（四源 APPROVED、批准带日期与证据、金十 needsCredential）由 MC-PROV-36 / MC-PROD-01 锁定；
+生产登记表的内容（16 条、批准带日期与证据、需凭据四源 tickflow / finnhub / jin10 / hithink 的 needsCredential）由 MC-PROV-36 / MC-PROD-01 / V4-PROV-ADM-01 锁定；
 它与挂载层镜像的一致由 MC-PROD-05 锁定。
 `admission` 入参**没传时**才用受审登记表；传了但不是非空数组（空数组、字符串、`null`）一个都不登记——
 畸形入参不得静默换成生产登记表（登记门与服务层同口径，MC-PROV-22 / MC-SVC-54）。

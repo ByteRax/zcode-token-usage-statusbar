@@ -51,7 +51,7 @@ const { createRequire } = require("node:module");
 const requirePlugin = createRequire(__filename);
 const { createMarketMount, normalizeMarketConfig, buildChipText, validateSnapshotInput,
   withMarketConfigLock, readMarketConfigFile, writeMarketConfigFile, credentialModeOk,
-  PROVIDER_MIRROR, PRESET_WATCHLIST } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  PROVIDER_MIRROR, PRESET_WATCHLIST, safeNewsUrl } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
 const ENGINE = requirePlugin("../plugins/zcode-token-usage-statusbar/market-engine.cjs");
 const { registerLockContract, registerLockWriteFailureContract } = requirePlugin("./helpers/market-config-lock-contract.cjs");
 const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
@@ -63,8 +63,8 @@ const JPY = "fx:USD:JPY";
 const PROV = "finnhub";                      // 用例里的凭据源：已准入、需凭据、缺省关
 const TOKEN = "SEKTOKEN-alpha-9988";
 const FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
-const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10"]);   // 登记表顺序
-const CRED_IDS = ["coingecko", "fred", "tickflow", "finnhub", "jin10"];              // 凭据档（登记表顺序；金十 2026-12-12 解禁后有自己的档）
+const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink"]);   // 登记表顺序（hithink 2026-12-12 接入）
+const CRED_IDS = ["coingecko", "fred", "tickflow", "finnhub", "jin10", "hithink"];              // 凭据档（登记表顺序；金十 2026-12-12 解禁后有自己的档）
 const PRESET = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "index:SSE:000001", "index:HKEX:HSI",
   "index:US:SPX", "fx:USD:JPY", "crypto:spot:BTCUSD", "macro:US:DGS10"];              // 契约 §8.1 的展示序
 const defaultProviders = () => Object.fromEntries(ALL_IDS.map((id) => [id, { enabled: FREE.indexOf(id) >= 0 }]));
@@ -362,7 +362,7 @@ test("[MC-EXT-20] market-v4-status.json：形状、credentialSet 只有布尔、
     assert.equal(st.module.enabled, true);
     assert.equal(st.module.state, "active");
     assert.equal(st.engine.role, "owner");
-    assert.deepEqual(st.providers.map((p) => p.id), ALL_IDS, "15 条登记逐源一行（登记表顺序）");
+    assert.deepEqual(st.providers.map((p) => p.id), ALL_IDS, "16 条登记逐源一行（登记表顺序）");
     assert.ok(st.providers.every((p) => p.admission === "APPROVED" || p.admission === "BLOCKED"));
     assert.deepEqual(Object.keys(st.credentialSet), CRED_IDS, "顶层 credentialSet 只列凭据档");
     assert.ok(Object.values(st.credentialSet).every((v) => typeof v === "boolean"), "凭据只反映为布尔");
@@ -680,7 +680,7 @@ test("[MC-EXT-06] 动作白名单与正常路径（30 个动作：校验、幂�
     // 实测），没有 0600 可言——私有性由运行目录 ACL 继承承担，不断言
     if (process.platform !== "win32") assert.equal(fs.statSync(h.credentialPath).mode & 0o777, 0o600, "凭据文件权限 0600");
     assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { version: 4, providers: { [PROV]: "abcd12345" } }, "按源分桶");
-    assert.equal((await act({ action: "credential.set", providerId: PROV, token: "short" })).error.code, "invalid-input", "8..256 之外拒绝");
+    assert.equal((await act({ action: "credential.set", providerId: PROV, token: "short" })).error.code, "invalid-input", "短于 8 字符拒绝（上限的边界见下方 4096）");
     assert.equal((await act({ action: "credential.set", providerId: "sina", token: "abcd12345" })).error.code, "invalid-input", "免 key 的源没有凭据档");
     assert.equal((await act({ action: "credential.set", providerId: "bls", token: "abcd12345" })).error.code, "invalid-input", "BLOCKED 源不收凭据");
     const settingsProj = await snapOf(h)("settings");
@@ -690,6 +690,33 @@ test("[MC-EXT-06] 动作白名单与正常路径（30 个动作：校验、幂�
     assert.equal((await act({ action: "credential.clear", providerId: PROV, token: "x" })).error.code, "invalid-input", "clear 带多余入参拒绝");
     assert.equal((await act({ action: "credential.clear", providerId: PROV })).ok, true);
     assert.equal(fs.existsSync(h.credentialPath), false, "最后一档清空 → 删除凭据文件");
+    // 凭据上限 4096（2026-12-13 从 256 放宽：同花顺 API Key 是约 900 字符的 JWE，真机输入框里 930——旧上限让「保存」一直灰着）：
+    // 930 与 4096 都能存、原样整串落盘；4097 拒绝且不改凭据
+    const jwe = [96, 342, 16, 450, 22].map((n, i) => String.fromCharCode(97 + i).repeat(n)).join(".");   // 与真机同形的五段（只取各段长度）
+    assert.equal(jwe.length, 930, "前提：930 字符");
+    assert.equal((await act({ action: "credential.set", providerId: PROV, token: jwe })).ok, true, "930 字符可存");
+    assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], jwe, "长 Key 原样整串落盘，不截断");
+    assert.equal((await act({ action: "credential.set", providerId: PROV, token: "x".repeat(4096) })).ok, true, "4096 字符（上限）可存");
+    assert.equal((await act({ action: "credential.set", providerId: PROV, token: "x".repeat(4097) })).error.code, "invalid-input", "4097 字符（超上限）拒绝");
+    assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "x".repeat(4096), "超上限不改凭据");
+    // 凭据字符门（2026-12-13 现场：真机存进去的是一段中文备注，长度门放行，之后每次请求都因为放不进 HTTP 请求头
+    // 在引擎内部被拒）：去掉首尾空白后只收可见 ASCII（无空格）；不合规回 invalid-input 且不改凭据；首尾空白去掉后落盘
+    for (const [label, token] of [
+      ["中文备注（真机现场同形）", "同花顺金融数据（测试）密钥 abc"],
+      ["中间空格", "tok 12345678"],
+      ["换行", "tok-1234\n5678"],
+      ["控制字符", "tok-1234\u00015678"],
+      ["删除符", "tok-1234\u007f5678"],
+      ["非英文字母", "tok-1234é5678"],
+      ["零宽空格", "tok-1234\u200b5678"],
+    ]) {
+      assert.deepEqual((await act({ action: "credential.set", providerId: PROV, token })).error, { code: "invalid-input", detail: "token" }, label);
+      assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "x".repeat(4096), label + "：不改凭据");
+    }
+    assert.equal((await act({ action: "credential.set", providerId: PROV, token: "  tok-1234567890 \t" })).ok, true, "首尾空白去掉后合法");
+    assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "tok-1234567890", "落盘的是去掉首尾空白后的值");
+    assert.equal((await act({ action: "credential.clear", providerId: PROV })).ok, true);
+    assert.equal(fs.existsSync(h.credentialPath), false, "清场：凭据文件删除");
 
     // cache.clear 需确认
     assert.equal((await act({ action: "cache.clear" })).error.code, "invalid-input");
@@ -1375,7 +1402,7 @@ test("[MC-EXT-14] 经设置启用数据源：逐源 enabled 下发引擎 applyCo
       "逐源 enabled 原样下发；需凭据源的准入由引擎登记门把关（用户不能覆盖）");
     const settingsProj = await snapOf(h)("settings");
     assert.deepEqual(settingsProj.data.providers.map((p) => [p.id, p.enabled]), ALL_IDS.map((id) => [id, providers[id].enabled]),
-      "设置快照按归一后的逐源 enabled 回显（15 条登记一行不缺）");
+      "设置快照按归一后的逐源 enabled 回显（16 条登记一行不缺）");
     const finnhub = settingsProj.data.providers.find((p) => p.id === PROV);
     assert.equal(finnhub.admission, "APPROVED");
     assert.equal(finnhub.needsCredential, true);
@@ -2539,6 +2566,45 @@ test("[MC-EXT-48] 凭据请求文件：set 落 0600 凭据并回 ack（请求文
     assert.equal(fs.existsSync(reqPath), false, "无效请求同样消费即删");
     assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "tok-1234567890", "无效请求不改凭据");
     fs.unlinkSync(ackPath);
+    // 长度上限 4096（2026-12-13 从 256 放宽：同花顺 API Key 是约 900 字符的 JWE）：超上限回 invalid-input、凭据不动；合法长 Key 原样落盘
+    writeReq({ id: "cred-2l", action: "set", providerId: PROV, token: "x".repeat(4097), ts: Date.now() });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(ack(), { id: "cred-2l", ok: false, error: "invalid-input" }, "4097 字符（超上限）");
+    assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "tok-1234567890", "超上限不改凭据");
+    fs.unlinkSync(ackPath);
+    // 字符门（凭据要放进 HTTP 请求头：中文、空格、换行、控制字符发不出去）：ack invalid-input、凭据不动；
+    // 首尾空白去掉后合法 → 收下，落盘的是去掉空白的值（面板与视图两条路同一口径）
+    for (const [label, token] of [
+      ["中文备注（真机现场同形）", "同花顺金融数据（测试）密钥 abc"],
+      ["中间空格", "tok 12345678"],
+      ["换行", "tok-1234\n5678"],
+      ["控制字符", "tok-1234\u00015678"],
+      ["删除符", "tok-1234\u007f5678"],
+      ["非英文字母", "tok-1234é5678"],
+      ["零宽空格", "tok-1234\u200b5678"],
+    ]) {
+      const id = "cred-2c-" + label;
+      writeReq({ id, action: "set", providerId: PROV, token, ts: Date.now() });
+      mount.debugProcessCredentialRequest();
+      assert.deepEqual(ack(), { id, ok: false, error: "invalid-input" }, label);
+      assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "tok-1234567890", label + "：不改凭据");
+      fs.unlinkSync(ackPath);
+    }
+    writeReq({ id: "cred-2t", action: "set", providerId: PROV, token: "  tok-1234567890 \t", ts: Date.now() });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(ack(), { id: "cred-2t", ok: true }, "首尾空白去掉后合法：收下");
+    assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], "tok-1234567890", "落盘的是去掉首尾空白后的值");
+    fs.unlinkSync(ackPath);
+    const jwe = [96, 342, 16, 450, 22].map((n, i) => String.fromCharCode(97 + i).repeat(n)).join(".");   // 930 字符，与真机同形
+    writeReq({ id: "cred-2j", action: "set", providerId: PROV, token: jwe, ts: Date.now() });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(ack(), { id: "cred-2j", ok: true }, "930 字符（同花顺 Key 的真实长度）收下");
+    assert.equal(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")).providers[PROV], jwe, "长 Key 原样整串落盘");
+    fs.unlinkSync(ackPath);
+    writeReq({ id: "cred-2r", action: "set", providerId: PROV, token: "tok-1234567890", ts: Date.now() });
+    mount.debugProcessCredentialRequest();
+    assert.deepEqual(ack(), { id: "cred-2r", ok: true }, "恢复原值（后面的断言沿用原 Token）");
+    fs.unlinkSync(ackPath);
     // 未准入的源 / 免 key 的源：回 invalid-input
     writeReq({ id: "cred-2b", action: "set", providerId: "bls", token: "tok-1234567890", ts: Date.now() });
     mount.debugProcessCredentialRequest();
@@ -2755,7 +2821,7 @@ test("[MC-EXT-V4-13] 需求细节：32 秒无续报降后台（图表 / 资讯 /
 /* ---------- 镜像棘轮与周期可达性 ---------- */
 
 test("[MC-EXT-46] 镜像棘轮：挂载层 PROVIDER_MIRROR ＝ 引擎准入表 + 缺省启用表（手抄面的唯一漂移点）；登记表门控的正确性由引擎 describeRegistry 提供", () => {
-  assert.deepEqual(PROVIDER_MIRROR.map((p) => p.id), ENGINE.PROVIDER_ADMISSION.map((r) => r.id), "15 条登记，顺序一致");
+  assert.deepEqual(PROVIDER_MIRROR.map((p) => p.id), ENGINE.PROVIDER_ADMISSION.map((r) => r.id), "16 条登记，顺序一致");
   for (const m of PROVIDER_MIRROR) {
     const rec = ENGINE.PROVIDER_ADMISSION.find((r) => r.id === m.id);
     assert.equal(m.admission, rec.admission, m.id + " 准入状态与引擎同源");
@@ -3016,7 +3082,7 @@ test("[MC-EXT-V4-01] 11 个分节：信封形状（schema / 规范分节名 / ok
       ["news", {}, ["streams", "items", "sources", "search", "bookmarks"]],
       ["alerts", {}, ["settings", "rules", "history", "engine", "channel", "types"]],
       ["macro", { scope: "curve" }, ["curve"]],
-      ["settings", {}, ["schema", "version", "revision", "exists", "corrupt", "config", "chipModes", "colorModes", "providers", "watchlist", "alerts", "limits", "customInstruments", "legacy"]],
+      ["settings", {}, ["schema", "version", "revision", "exists", "corrupt", "config", "chipModes", "colorModes", "chipChoices", "providers", "watchlist", "alerts", "limits", "customInstruments", "legacy"]],
       ["diagnostics", {}, ["module", "engine", "health", "config", "credentialSet", "platform", "counts", "notes"]],
     ];
     for (const [section, params, keys] of cases) {
@@ -3527,7 +3593,7 @@ test("[MC-EXT-V4-09] 资讯：来源可用性与原因逐源给出、safeUrl 白
     const act = actOf(h);
     let n = await snapOf(h)("news", {});
     assert.deepEqual(n.data.sources.map((s) => [s.providerId, s.available, s.reason]),
-      [["eastmoney", true, null], ["fednews", true, null], ["finnhub", false, "disabled"], ["jin10", false, "disabled"]],
+      [["eastmoney", true, null], ["fednews", true, null], ["finnhub", false, "disabled"], ["jin10", false, "disabled"], ["hithink", false, "disabled"]],
       "声明了 news.feed 的源逐个列出可用性（登记顺序）：在册的可用；未启用的带原因（金十解禁后也声明资讯，默认关）");
     assert.deepEqual(n.data.bookmarks, [], "没有收藏时是空数组");
     const byId = Object.fromEntries(n.data.items.map((x) => [x.id, x]));
@@ -3538,6 +3604,13 @@ test("[MC-EXT-V4-09] 资讯：来源可用性与原因逐源给出、safeUrl 白
     assert.equal(byId.f2.safeUrl, null, "非 https 不给可点链接（只出文本）");
     assert.equal(byId.f2.url, "http://www.federalreserve.gov/x", "原始 url 仍透出供识别");
     assert.equal(byId.f3.safeUrl, null, "主机不在白名单 → 不可点");
+    // 同花顺快讯的详情地址（官方文档示例主机 news.10jqka.com.cn）：白名单放行；同主机的 http、仿冒子域、带凭据段与主域本身不放行
+    const ht = "https://news.10jqka.com.cn/20261205/ec85927569519375fa0.shtml";
+    assert.equal(safeNewsUrl(ht), ht, "同花顺快讯外链可点");
+    for (const bad of ["http://news.10jqka.com.cn/20261205/x.shtml", "https://news.10jqka.com.cn.evil.example/x.shtml", "https://10jqka.com.cn/x.shtml",
+      "https://user:pw@news.10jqka.com.cn/x.shtml", "https://fuyao.aicubes.cn/admin/"]) {
+      assert.equal(safeNewsUrl(bad), null, "不放开：" + bad);
+    }
     assert.equal(byId.e1.official, false);
     assert.equal(byId.e1.relevant, true, "标题命中自选资产名称（现货黄金）→ 关注");
     assert.equal(byId.e2.relevant, false);
@@ -3602,7 +3675,7 @@ test("[MC-EXT-V4-09] 资讯：来源可用性与原因逐源给出、safeUrl 白
     await act({ action: "provider.set", providerId: "eastmoney", enabled: false });
     n = await snapOf(h)("news", {});
     assert.deepEqual(n.data.sources.map((s) => [s.providerId, s.available, s.reason]),
-      [["eastmoney", false, "disabled"], ["fednews", true, null], ["finnhub", false, "disabled"], ["jin10", false, "disabled"]], "关掉的源：保留在清单里、标 unavailable＋原因");
+      [["eastmoney", false, "disabled"], ["fednews", true, null], ["finnhub", false, "disabled"], ["jin10", false, "disabled"], ["hithink", false, "disabled"]], "关掉的源：保留在清单里、标 unavailable＋原因");
     assert.deepEqual(n.data.streams.map((s) => s.providerId), ["fednews"], "不可用的源不发查询");
     mount.deactivate();
   } finally {
@@ -3915,12 +3988,35 @@ test("[MC-EXT-V4-16] refresh 七个 scope 映射到引擎 spec；market 用调�
   }
 });
 
-test("[MC-EXT-V4-17] 检索与自定义资产：本地检索透传引擎结果；在线块透传；自定义资产撞内置目录 / 形态不符拒绝；移除连带摘出自选", async () => {
-  const online = { status: "ok", query: "MYCO", sources: [{ providerId: "coingecko", ok: true, items: [
-    { candidateId: "crypto:spot:MYCOUSD", symbol: "MYCO", name: "My Coin", exchange: null, instrumentType: "spot", currency: null, providerSymbol: "myco", providerId: "coingecko" },
-  ] }] };
+test("[MC-EXT-V4-17] 检索与自定义资产：本地检索透传引擎结果；在线块归一成桥契约形状（items 摊平、带 providerSymbols、同 candidateId 并行）；自定义资产撞内置目录 / 形态不符拒绝、币种与时区按市场事实；移除连带摘出自选", async () => {
+  /* 引擎形状的在线块（services/05 svcOnlineItem）：逐源分组、条目只有单数 providerSymbol。2026-12-12 之前挂载把它原样透传，
+   * 视图读的是 online.items[]——在线候选从不渲染（本用例当时断言的正是「透传」，等于把缺陷锁成了期望）。 */
+  const row = (providerId, over) => Object.assign({ candidateId: "equity:SSE:600900", symbol: "600900", name: "长江电力", exchange: "SSE", instrumentType: "equity", currency: "CNY", providerSymbol: "600900.SH", providerId }, over);
+  const online = { status: "ok", query: "600900", sources: [
+    { providerId: "coingecko", ok: false, error: "disabled", items: [] },
+    { providerId: "tickflow", ok: true, items: [row("tickflow")] },
+    { providerId: "hithink", ok: true, items: [row("hithink"), row("hithink", { candidateId: null, symbol: "000300", name: "编号项" })] },
+  ] };
+  const ONLINE_BY_KW = {
+    "600900": online,
+    "SKIPME": { status: "skipped", reason: "keyword-required", sources: [] },
+    "NOSRC": { status: "unavailable", reason: "no-online-source", sources: [] },
+    /* 畸形块：源不是对象、源 id 非法、条目与所在源对不上、空符号、自由文本的 error / reason、超长 query——归一后一个都不往视图带 */
+    "MALFORMED": { status: "ok", query: "x".repeat(65), reason: ["not", "a", "string"], sources: [
+      null, 5,
+      { providerId: "BAD PID!", ok: true, items: [{ providerSymbol: "A", candidateId: "equity:SSE:A" }] },
+      { providerId: "tickflow", ok: "yes", error: "boom at https://evil.example/?key=secret", items: [
+        null, 7, "x",
+        { providerSymbol: "600900.SH" },
+        { providerId: "hithink", providerSymbol: "1.SH", candidateId: "equity:SSE:1" },
+        { providerId: "tickflow", providerSymbol: "", candidateId: "equity:SSE:2" },
+        { providerId: "tickflow", providerSymbol: "constructor", candidateId: "__proto__" },
+      ] },
+    ] },
+    "NOSOURCES": { status: "ok" },
+  };
   const fake = withBase((q) => (q.capability === "instrument.search" && q.params && q.params.online === true
-    ? Object.assign(RESULT(ENGINE.core.instruments.search(q.params.keyword, q.params.market, q.params.limit, q.params.offset).items), { page: { total: 1, offset: 0, limit: 20 }, online })
+    ? Object.assign(RESULT(ENGINE.core.instruments.search(q.params.keyword, q.params.market, q.params.limit, q.params.offset).items), { page: { total: 1, offset: 0, limit: 20 }, online: ONLINE_BY_KW[q.params.keyword] || null })
     : null));
   const h = createCtx({ marketConfig: { market_enabled: true } });
   const MYCO = "equity:US:MYCO";
@@ -3943,11 +4039,29 @@ test("[MC-EXT-V4-17] 检索与自定义资产：本地检索透传引擎结果�
     assert.equal(paged.data.items.length, 3);
     const byMarket = await act({ action: "search.instruments", market: "crypto", limit: 50 });
     assert.ok(byMarket.data.items.length >= 15 && byMarket.data.items.every((x) => x.instrumentId.startsWith("crypto:")), "按市场过滤");
-    // 在线检索：online 块原样透传（在线项带 candidateId；为 null 的不可加入自选——视图侧禁用）
-    const on = await act({ action: "search.instruments", keyword: "MYCO", online: true });
+    // 在线检索：挂载把引擎形状归一成桥契约形状（视图读 online.items[]、把条目的 providerSymbols 原样回传给 instrument.custom.add）
+    const on = await act({ action: "search.instruments", keyword: "600900", online: true });
     assert.equal(on.ok, true);
-    assert.deepEqual(on.data.online, online, "在线块透传");
-    assert.ok(fake.calls.query.some((q) => q.capability === "instrument.search" && q.params.online === true && q.params.keyword === "MYCO"));
+    assert.deepEqual(on.data.online, {
+      status: "ok", query: "600900",
+      items: [
+        { candidateId: "equity:SSE:600900", symbol: "600900", name: "长江电力", exchange: "SSE", instrumentType: "equity", currency: "CNY", providerSymbol: "600900.SH", providerId: "tickflow",
+          providerSymbols: { tickflow: "600900.SH", hithink: "600900.SH" } },
+        { candidateId: null, symbol: "000300", name: "编号项", exchange: "SSE", instrumentType: "equity", currency: "CNY", providerSymbol: "600900.SH", providerId: "hithink",
+          providerSymbols: { hithink: "600900.SH" } },
+      ],
+      sources: [{ providerId: "coingecko", ok: false, error: "disabled" }, { providerId: "tickflow", ok: true, error: null }, { providerId: "hithink", ok: true, error: null }],
+    }, "在线块归一：items 摊平并带 providerSymbols；同 candidateId 并成一行、符号合并；失败源只留概要；candidateId 为 null 的照列（视图侧禁用「添加」）");
+    assert.equal("providerSymbols" in online.sources[1].items[0], false, "不改写引擎结果对象");
+    assert.ok(fake.calls.query.some((q) => q.capability === "instrument.search" && q.params.online === true && q.params.keyword === "600900"));
+    assert.deepEqual((await act({ action: "search.instruments", keyword: "SKIPME", online: true })).data.online, { status: "skipped", reason: "keyword-required", items: [], sources: [] }, "非 ok 状态与原因原样带出（视图据此不给「未开放」提示）");
+    assert.deepEqual((await act({ action: "search.instruments", keyword: "NOSRC", online: true })).data.online, { status: "unavailable", reason: "no-online-source", items: [], sources: [] });
+    assert.deepEqual((await act({ action: "search.instruments", keyword: "MALFORMED", online: true })).data.online, {
+      status: "ok",
+      items: [{ providerId: "tickflow", providerSymbol: "constructor", candidateId: "__proto__", providerSymbols: { tickflow: "constructor" } }],
+      sources: [{ providerId: null, ok: false, error: null }, { providerId: null, ok: false, error: null }, { providerId: null, ok: true, error: null }, { providerId: "tickflow", ok: false, error: null }],
+    }, "畸形在线块不抛错：非法源 id 与对不上源的条目全丢、自由文本的 error / reason 与超长 query 不外带；candidateId 只是数据键");
+    assert.deepEqual((await act({ action: "search.instruments", keyword: "NOSOURCES", online: true })).data.online, { status: "ok", items: [], sources: [] }, "缺 sources 数组");
     for (const bad of [{ keyword: "x".repeat(65) }, { limit: 51 }, { limit: 0 }, { offset: 1001 }, { market: "x".repeat(17) }, { online: "yes" }]) {
       assert.equal((await act({ action: "search.instruments", ...bad })).error.code, "invalid-input", JSON.stringify(bad));
     }
@@ -3962,6 +4076,10 @@ test("[MC-EXT-V4-17] 检索与自定义资产：本地检索透传引擎结果�
     assert.deepEqual(add, { ok: true, data: { instrument: { id: MYCO, name: { zh: "我的公司", en: "My Co" }, providerIds: ["finnhub"], exchange: "US" } } });
     assert.equal(ENGINE.core.instruments.of(MYCO).custom, true, "随配置下发后登记进引擎目录（与引擎同一份实现）");
     assert.equal(ENGINE.core.instruments.of(MYCO).exchange, "US");
+    assert.deepEqual([ENGINE.core.instruments.of(MYCO).currency, ENGINE.core.instruments.of(MYCO).timezone], ["USD", "America/New_York"],
+      "自定义资产的币种 / 时区不再被挂载写死成 USD / UTC：按 ID 市场命名空间的事实（US → 美元 / 纽约时间）");
+    // 旧挂载对所有自定义资产写死 USD / UTC：对现货加密恰好是对的——事实表补上 spot 一档，不因这次改动把它改没
+
     const again = await act({ action: "instrument.custom.add", id: MYCO, name: "我的公司", providerSymbols: { finnhub: "MYCO" } });
     assert.equal(again.ok, false, "重复添加拒绝");
     const found = await act({ action: "search.instruments", keyword: "MYCO" });
@@ -3982,11 +4100,70 @@ test("[MC-EXT-V4-17] 检索与自定义资产：本地检索透传引擎结果�
     assert.equal((await act({ action: "instrument.custom.remove", id: "equity:US:AAPL" })).error.detail, "not-custom", "内置资产不是自定义资产");
     assert.equal((await snapOf(h)("settings", {})).data.customInstruments.length, 0);
     assert.equal((await act({ action: "search.instruments", keyword: "MYCO" })).data.total, 0, "注销后检索不到");
+    // 币种 / 时区按市场事实（旧挂载对每个自定义资产都写死 USD / UTC：A 股会被标成美元、交易日按 UTC 归属）；不在表里的市场不猜
+    for (const [id, sym, symbols, fact] of [
+      ["equity:SSE:600900", "长江电力", { hithink: "600900.SH" }, ["CNY", "Asia/Shanghai"]],
+      ["index:THS:886042", "白酒概念", { hithink: "886042.TI" }, ["CNY", "Asia/Shanghai"]],
+      ["equity:HKEX:00700", "腾讯控股", { finnhub: "00700.HK" }, ["HKD", "Asia/Hong_Kong"]],
+      ["equity:XXXX:ABC", "未知市场", { example: "ABC" }, [null, "UTC"]],
+      ["crypto:spot:NEWCO", "新币", { coingecko: "newco" }, ["USD", "UTC"]],
+    ]) {
+      assert.equal((await act({ action: "instrument.custom.add", id, name: sym, providerSymbols: symbols })).ok, true, id);
+      const ins = ENGINE.core.instruments.of(id);
+      assert.deepEqual([ins.currency, ins.timezone], fact, id);
+      assert.equal(ins.quoteUnit, id.startsWith("index:") ? "点" : fact[0], id + "：指数是点位不是货币金额");
+    }
+    assert.ok(cfgFileOf(h).market_instruments_custom.every((e) => !("currency" in e) && !("timezone" in e)), "落盘条目不写币种 / 时区（由引擎按市场事实补）");
     mount.deactivate();
   } finally {
     ENGINE.core.instruments.registerCustom([]);   // 进程级目录：用例失败也不把自定义资产漏给后面的用例
     h.cleanup();
   }
+});
+
+test("[MC-EXT-V4-CHIPCHOICE] 「行情芯片资产」两处下拉同一条来源：settings 快照与状态文件的 chipChoices 都是「当前品种（不在自选时排第一）＋自选顺序」、完整不截断；真挂载的快照喂给真视图，设置页下拉的选项序逐项等于浮层面板读的那份", async () => {
+  const { loadMarketView } = requirePlugin("./helpers/market-view-harness.cjs");
+  const XAG = "commodity:spot:XAGUSD", BTC = "crypto:spot:BTCUSD", SSE = "index:SSE:000001";
+  const wl = (items) => ({ version: 4, revision: 0, items, highFreq: [], groups: [], memberships: {} });
+  const h = createCtx({ marketConfig: { market_enabled: true, market_chip_instrument: BTC, market_watchlist: wl([XAG, HSI, JPY, SSE]) } });   // 与预设序不同的自选顺序
+  const mount = await mountEnabled(h, createFakeEngine());
+  try {
+    const s = await snapOf(h)("settings", {});
+    assert.deepEqual(s.data.chipChoices, [
+      { id: BTC, name: { zh: "比特币", en: "Bitcoin" }, symbol: "BTCUSD" },
+      { id: XAG, name: { zh: "现货白银", en: "Spot Silver" }, symbol: "XAGUSD" },
+      { id: HSI, name: { zh: "恒生指数", en: "Hang Seng" }, symbol: "HSI" },
+      { id: JPY, name: { zh: "美元/日元", en: "USD/JPY" }, symbol: "USDJPY" },
+      { id: SSE, name: { zh: "上证指数", en: "SSE Composite" }, symbol: "000001" },
+    ], "settings.chipChoices：当前品种不在自选时排第一，其后是自选顺序；双语名＋代码");
+    // 状态文件在引擎转活跃那一拍重写（节流 ≥1 秒，尾随写落最终态）：引擎没加载时目录取不到、名字是 id 尾段，转活跃后才是目录名
+    const st = await waitStatus(h, (x) => x.module && x.module.state === "active" && Array.isArray(x.chipChoices) && x.chipChoices.length === 5
+      && x.chipChoices[1].name === "现货白银");
+    assert.deepEqual(st.chipChoices, s.data.chipChoices.map((c) => ({ id: c.id, name: c.name.zh })),
+      "状态文件给浮层面板的那份：同一份 id 序，只给面板语言的名字");
+    // 接缝：真挂载的快照喂给真视图（所有分节都走真挂载）——2026-12-12 真机上视图设置页只剩当前品种一项，浮层面板却列着整个自选
+    const v = loadMarketView("extension-view-market.js", {
+      market_snapshot: (input) => Promise.resolve(snapOf(h)(input.section, input.params || {})),
+      market_action: (input) => Promise.resolve(actOf(h)(input)),
+    });
+    await v.flush();
+    v.toolButton("settings").click();
+    await v.flush();
+    const sel = v.content().querySelector('[data-pkey="set-chip-asset"]');
+    assert.deepEqual(sel.all("option").map((o) => o.value), st.chipChoices.map((c) => c.id), "视图设置页的选项序＝浮层面板读的那份");
+    assert.equal(sel.all("option").map((o) => o.textContent)[1], "现货白银 XAGUSD", "视图写资产名和代码");
+    assert.equal(sel.value, BTC, "当前芯片品种选中");
+    // 不截断：自选超过 40 只时两处都给全（此前状态文件只给前 40 只）
+    const many = ENGINE.core.instruments.all().map((x) => x.id).filter((id) => id !== BTC).slice(0, 45);
+    const h2 = createCtx({ marketConfig: { market_enabled: true, market_chip_instrument: BTC, market_watchlist: wl(many) } });
+    try {
+      await mountEnabled(h2, createFakeEngine());
+      const s2 = await snapOf(h2)("settings", {});
+      const st2 = await waitStatus(h2, (x) => x.module && x.module.state === "active" && Array.isArray(x.chipChoices) && x.chipChoices.length === 46);
+      assert.deepEqual([s2.data.chipChoices.length, st2.chipChoices.length], [46, 46], "两处都不截断");
+      assert.deepEqual(st2.chipChoices.map((c) => c.id), [BTC].concat(many), "当前品种＋全部 45 只自选");
+    } finally { h2.cleanup(); }
+  } finally { mount.deactivate(); h.cleanup(); }
 });
 
 test("[MC-EXT-V4-18] 设置页与诊断页：字段齐全、legacy 存在性、诊断透出 health / 平台 / 说明行；凭据只出布尔", async () => {

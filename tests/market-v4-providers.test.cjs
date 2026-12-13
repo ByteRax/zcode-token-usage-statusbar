@@ -1,6 +1,6 @@
 "use strict";
 /* Market V4.0 新增数据源离线用例（coingecko / coinbase / frankfurter / ustreasury / fred / fednews /
- * builtin-calendar / tickflow / finnhub）＋ 准入登记表与主机白名单 ＋ 传输层缺省 UA 与重定向请求头白名单。
+ * builtin-calendar / tickflow / finnhub / hithink）＋ 准入登记表与主机白名单 ＋ 传输层缺省 UA 与重定向请求头白名单。
  *
  * 夹具口径（tests/fixtures/market-v4/，由运行现场 s2/tools/gen_fixtures.py 从 2026-12-09 的真实线上采样生成）：
  *  - 结构（字段名、类型、行/列形态、时间戳、日期、响应头 date）取自真实采样；
@@ -8,7 +8,9 @@
  *  - FRED CSV 与美联储新闻稿是美国政府作品（17 U.S.C. §105 公有领域）→ 原样入库（RSS 裁到 6 条）；
  *  - 美国财政部国债票面收益率曲线的 2025 / 2026 两个年度 CSV 是美国联邦政府职务作品（同上，公有领域）→ 原样入库；
  *  - TickFlow / Finnhub 无凭据未做线上采样 → 按官方机器可读规格（OpenAPI / Swagger）合成，标 spec-based，
- *    凭据开通后须按实测校准（适配器头注同此声明）。
+ *    凭据开通后须按实测校准（适配器头注同此声明）；
+ *  - 同花顺金融数据（hithink）无凭据未做线上采样 → 夹具取 Financial-API@850d0e7 docs/api 各接口页的响应示例，
+ *    同样标 spec-based、待凭据校准。
  * 全程零联网：所有出网都打到本文件内的假传输。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -29,7 +31,7 @@ const scope = loadMarket({
     "mktErr", "MarketError", "mktAssertAllowedUrl", "mktFetchBounded", "mktCreateTransport",
     "mktCredentialMode", "mktBuildRegistry",
     "mktCoingeckoCreate", "mktCoinbaseCreate", "mktFrankfurterCreate", "mktUstreasuryCreate", "mktFredCreate",
-    "mktFedNewsCreate", "mktBuiltinCalendarCreate", "mktTickflowCreate", "mktFinnhubCreate",
+    "mktFedNewsCreate", "mktBuiltinCalendarCreate", "mktTickflowCreate", "mktFinnhubCreate", "mktHithinkCreate",
     "mktSinaCreate", "mktTencentCreate", "mktEastmoneyCreate", "mktBlsCreate", "mktTwelveDataCreate", "MKT_USER_AGENT",
   ],
 });
@@ -891,10 +893,402 @@ test("[V4-PROV-FH-03] 搜索 /search?q= 原样映射（不猜交易所）；交�
   assert.equal(fh.declares("quote.latest", "index:SSE:000001"), false, "只声明目录里登记了 finnhub 符号的资产");
 });
 
+/* ============================================================ 同花顺金融数据（spec-based，待凭据校准） ============================================ */
+/* 夹具＝Financial-API@850d0e7 docs/api 各接口页的响应示例（信封、字段名、参数名取自文档，数值沿用示例）。 */
+const HT = "https://fuyao.aicubes.cn";
+const HT_KEY = "ht-key-9f2e7c31";
+const htEnv = (data) => JSON.stringify({ code: 0, message: "success", request_id: "req-1", data });
+const htRow = (over) => Object.assign({ thscode: "600519.SH", ticker: "600519", volume: 3098875, turnover: 3937375200, last_price: 1277.8, price_change: 21.8,
+  price_change_ratio_pct: 1.735669, open_price: 1252.08, high_price: 1282, low_price: 1250.21, prev_price: 1256 }, over);
+/* 第 i 根日线：date_ms 是北京时间的当日零点（2026-12-02 起）。 */
+const htBar = (i, over) => Object.assign({ date_ms: Date.UTC(2026, 11, 2) - 8 * 3600e3 + i * 86400e3, open_price: 100 + i, high_price: 101 + i, low_price: 99 + i,
+  close_price: 100.5 + i, volume: 1000 + i, turnover: 100000 + i }, over);
+
+test("[V4-PROV-HT-01] 凭据自证：缺 Key → unconfigured 零请求；Key 只走 X-api-key 头、不进 URL；关键词里混入 Key（原文或编码形态）→ 拒发；上游回显 Key → 出口 [redacted]", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const e = await errCode(ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" }, mkCall(neverTransport)));
+  assert.equal(e && e.code, "unconfigured");
+  assert.equal(neverTransport.calls.length, 0);
+  const t = fakeTransport([{ test: () => true, respond: async () => ok(htEnv({ timestamp: NOW - 60000, total: 1, item: [htRow()] })) }]);
+  await ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" }, mkCall(t, NOW, HT_KEY));
+  assert.equal(t.calls[0].opts.headers["X-api-key"], HT_KEY);
+  assert.deepEqual(Object.keys(t.calls[0].opts.headers), ["X-api-key"], "请求头里只有凭据头");
+  assert.equal(String(t.calls[0].url).includes(HT_KEY), false);
+  /* 关键词里带 Key 原文：出了网就是把凭据写进 URL 查询串（会进代理日志）——不发这个请求 */
+  const leak = fakeTransport([{ test: () => true, respond: async () => ok(htEnv({ timestamp: 0, item: [] })) }]);
+  const e2 = await errCode(ht.execute({ capability: "instrument.search", params: { keyword: "x " + HT_KEY } }, mkCall(leak, NOW, HT_KEY)));
+  assert.equal(e2 && e2.code, "invalid_data");
+  assert.equal(e2 && e2.detail, "credential-in-input");
+  assert.equal(leak.calls.length, 0);
+  /* Key 带保留字符时，它在 URL 里是编码形态：只比对原文认不出 */
+  const encKey = "sk+ab cd=ef";   // 带空格与加号：编码形态与原文不同，又不是传输层拒收的编码分隔符
+  const leakEnc = fakeTransport([{ test: () => true, respond: async () => ok(htEnv({ timestamp: 0, item: [] })) }]);
+  const e2b = await errCode(ht.execute({ capability: "instrument.search", params: { keyword: encKey } }, mkCall(leakEnc, NOW, encKey)));
+  assert.equal(e2b && e2b.detail, "credential-in-input");
+  assert.equal(leakEnc.calls.length, 0, "编码形态的 Key 也不出网");
+  const echo = fakeTransport([{ test: () => true, respond: async () => { throw scope.mktErr("http", "upstream echoed key " + HT_KEY, { httpStatus: 500 }); } }]);
+  const e3 = await errCode(ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" }, mkCall(echo, NOW, HT_KEY)));
+  assert.equal(String(e3.message).includes(HT_KEY), false);
+  assert.ok(String(e3.message).includes("[redacted]"));
+  const e401 = await errCode(ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" },
+    mkCall(fakeTransport([{ test: () => true, respond: async () => { throw scope.mktErr("auth", "upstream rejected credentials", { httpStatus: 401 }); } }]), NOW, HT_KEY)));
+  assert.equal(e401 && e401.code, "auth", "凭据源的 401 是真认证失败：不吞成 http");
+});
+
+test("[V4-PROV-HT-02] 报价：快照行 → Quote（涨跌额 / 涨跌幅原样、量按股）；时间是整批的数据就绪时间，缺失记 null；0 价行是上游的无数据约定 → unavailable；未声明的资产零请求", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const t = fakeTransport([{ test: () => true, respond: async () => ok(htEnv({ timestamp: NOW - 60000, total: 1, item: [htRow()] })) }]);
+  const out = await ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" }, mkCall(t, NOW, HT_KEY));
+  assert.equal(t.calls[0].url, HT + "/api/a-share/prices/snapshot?thscodes=600519.SH");
+  assert.equal(t.calls[0].opts.method, "GET");
+  assert.equal(out.providerTimestamp, NOW - 60000);
+  assert.deepEqual([out.quotes[0].instrumentId, out.quotes[0].price, out.quotes[0].change, out.quotes[0].changePercent, out.quotes[0].open, out.quotes[0].high,
+    out.quotes[0].low, out.quotes[0].previousClose, out.quotes[0].volume, out.quotes[0].providerTimestamp],
+    ["equity:SSE:600519", 1277.8, 21.8, 1.735669, 1252.08, 1282, 1250.21, 1256, 3098875, NOW - 60000]);
+  const run = (item, ts) => errCode(ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" },
+    mkCall(fakeTransport([{ test: () => true, respond: async () => ok(htEnv({ timestamp: ts, item })) }]), NOW, HT_KEY)));
+  const noTs = await ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" },
+    mkCall(fakeTransport([{ test: () => true, respond: async () => ok(htEnv({ timestamp: null, item: [htRow()] })) }]), NOW, HT_KEY));
+  assert.equal(noTs.quotes[0].providerTimestamp, null, "整批时间缺失：不拿本地钟冒充");
+  assert.equal((await run([htRow({ last_price: 0, price_change: null })], NOW - 60000)).code, "unavailable", "0 价不是有效报价");
+  assert.equal((await run([], NOW - 60000)).code, "unavailable", "响应里缺这一行");
+  const noSym = await errCode(ht.execute({ capability: "quote.latest", instrumentId: "equity:US:AAPL" }, mkCall(neverTransport, NOW, HT_KEY)));
+  assert.equal(noSym && noSym.code, "unsupported", "目录里没登记同花顺代码的资产：零请求");
+});
+
+test("[V4-PROV-HT-03] 批量：按端点族分组出网（股票 / 指数是 thscodes、场内基金是单数 thscode）；指数不给成交量、0 价行与缺行只丢该项；一族端点瞬败只让该族落空；认证 / 限流 / 预算是源级状况 → 整批上抛", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const idx = { thscode: "000001.SH", ticker: "000001", last_price: 3388.06, price_change: 12.21, price_change_ratio_pct: 0.3617, open_price: 3370.25, high_price: 3392.18,
+    low_price: 3365.4, prev_price: 3375.85, volume: 321000000, turnover: 420000000000 };
+  const etf = { thscode: "510300.SH", ticker: "510300", last_price: 4.753, open_price: 4.775, high_price: 4.825, low_price: 4.724, prev_price: 4.838,
+    price_change_ratio_pct: -1.756924, price_change: -0.085, volume: 1657822800, turnover: 7909234100 };
+  const mkT = (fundFail) => {
+    const t = { calls: [], async fetch(url) {
+      t.calls.push(url);
+      if (url.startsWith(HT + "/api/a-share/prices/snapshot?")) return ok(htEnv({ timestamp: NOW - 60000, total: 2, item: [htRow(), htRow({ thscode: "300750.SZ", ticker: "300750", last_price: 0 })] }));
+      if (url.startsWith(HT + "/api/a-share-index/prices/snapshot?")) return ok(htEnv({ timestamp: NOW - 120000, total: 1, item: [idx] }));
+      if (url.startsWith(HT + "/api/fund/market/snapshot?")) {
+        if (fundFail) throw scope.mktErr(fundFail, "upstream status", { httpStatus: 502 });
+        return ok(htEnv({ timestamp: NOW - 60000, item: [etf] }));
+      }
+      throw scope.mktErr("network", "unexpected url " + url);
+    } };
+    return t;
+  };
+  const ids = ["equity:SSE:600519", "etf:SSE:510300", "equity:SSE:601318", "index:SSE:000001", "equity:SZSE:300750"];
+  const t = mkT(null);
+  const out = await ht.execute({ capability: "quote.batch", instrumentIds: ids }, mkCall(t, NOW, HT_KEY));
+  assert.deepEqual(t.calls.map((u) => u.slice(HT.length)), [
+    "/api/a-share/prices/snapshot?thscodes=600519.SH,601318.SH,300750.SZ", "/api/fund/market/snapshot?thscode=510300.SH", "/api/a-share-index/prices/snapshot?thscodes=000001.SH"]);
+  assert.deepEqual(out.quotes.map((q) => q.instrumentId), ["equity:SSE:600519", "etf:SSE:510300", "index:SSE:000001"], "0 价行与上游缺行只丢该项");
+  assert.equal(out.quotes[1].volume, 1657822800);
+  assert.equal(out.quotes[1].changePercent, -1.756924);
+  assert.equal(out.quotes[2].volume, null, "指数成交量口径不明：不给");
+  assert.equal(out.quotes[2].price, 3388.06);
+  assert.equal(out.providerTimestamp, NOW - 60000, "批时间取各族里最新的");
+  const tFail = mkT("http");
+  const partial = await ht.execute({ capability: "quote.batch", instrumentIds: ids }, mkCall(tFail, NOW, HT_KEY));
+  assert.deepEqual(partial.quotes.map((q) => q.instrumentId), ["equity:SSE:600519", "index:SSE:000001"], "场内基金端点瞬败：股票与指数照常交付");
+  const tAuth = mkT("auth");
+  const eAuth = await errCode(ht.execute({ capability: "quote.batch", instrumentIds: ids }, mkCall(tAuth, NOW, HT_KEY)));
+  assert.equal(eAuth && eAuth.code, "auth", "认证失败是源级状况：不拿半批结果收场（要让凭据档冻结）");
+  const tRate = mkT("rate_limit");
+  assert.equal((await errCode(ht.execute({ capability: "quote.batch", instrumentIds: ids }, mkCall(tRate, NOW, HT_KEY)))).code, "rate_limit");
+  const allFail = { calls: [], async fetch(url) { allFail.calls.push(url); throw scope.mktErr("network", "down"); } };
+  const eAll = await errCode(ht.execute({ capability: "quote.batch", instrumentIds: ids }, mkCall(allFail, NOW, HT_KEY)));
+  assert.equal(eAll && eAll.code, "network", "全族都失败：按失败收场");
+  const t32 = mkT(null);
+  await ht.execute({ capability: "quote.batch", instrumentIds: new Array(32).fill("equity:SSE:600519") }, mkCall(t32, NOW, HT_KEY));
+  assert.equal(t32.calls.length, 1, "32 个常规代码一段就装下");
+  const tooMany = { calls: [] };
+  const e33 = await errCode(ht.execute({ capability: "quote.batch", instrumentIds: new Array(33).fill("equity:SSE:600519") }, mkCall(tooMany, NOW, HT_KEY)));
+  assert.equal(e33 && e33.code, "invalid_data");
+  assert.equal(tooMany.calls.length, 0);
+});
+
+test("[V4-PROV-HT-04] 长代码批量按 URL 长度分段（每段 ≤ 传输层硬上限 urlMax），段间串行不并发；同一段里的代码逗号连接", async () => {
+  const longs = Array.from({ length: 20 }, (_, i) => {
+    const code = String(i).padStart(2, "0") + "9".repeat(36) + ".SH";   // 41 字符（自定义资产代码上限 48）
+    return { id: "equity:SSE:" + String(i).padStart(6, "0"), kind: "equity", providerSymbols: { hithink: code } };
+  });
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS.concat(longs));
+  let inFlight = 0;
+  let peak = 0;
+  const t = { calls: [], async fetch(url) {
+    t.calls.push(url);
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await new Promise((r) => setImmediate(r));
+    inFlight--;
+    return ok(htEnv({ timestamp: NOW - 60000, item: url.slice(url.indexOf("=") + 1).split(",").map((c) => htRow({ thscode: c })) }));
+  } };
+  const out = await ht.execute({ capability: "quote.batch", instrumentIds: longs.map((x) => x.id) }, mkCall(t, NOW, HT_KEY));
+  assert.equal(t.calls.length, 2, "20 个长代码装不进一条 URL：分两段");
+  assert.deepEqual(t.calls.map((u) => u.split(",").length), [10, 10]);
+  for (const u of t.calls) assert.ok(u.length <= scope.MKT_LIMITS.urlMax, "段长 " + u.length + " 超过 urlMax");
+  assert.equal(peak, 1, "段间串行");
+  assert.equal(out.quotes.length, 20);
+  assert.deepEqual(out.quotes.map((q) => q.instrumentId), longs.map((x) => x.id));
+});
+
+test("[V4-PROV-HT-05] 日 K：请求显式带 adjust（不复用上游缺省 forward）；date_ms 按上海零点归一成日期、缺价的那根丢弃；裁到条数；ETF 固定前复权、指数无复权——兑现不了时 bars.adjustment 记实际口径并带警告", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const rows = [htBar(0), htBar(1), htBar(2), htBar(3, { close_price: null }), htBar(5)];
+  const mkT = (item) => {
+    const t = { calls: [], async fetch(url) { t.calls.push(url); return ok(htEnv({ timestamp: 0, adjust: null, item })); } };
+    return t;
+  };
+  const t = mkT(rows);
+  const out = await ht.execute({ capability: "chart.ohlc", instrumentId: "equity:SSE:600519", params: { limit: 120, adjust: "backward" } }, mkCall(t, NOW, HT_KEY));
+  const u = new URL(t.calls[0]);
+  assert.equal(u.origin + u.pathname, HT + "/api/a-share/prices/historical");
+  assert.deepEqual([u.searchParams.get("thscode"), u.searchParams.get("interval"), u.searchParams.get("adjust")], ["600519.SH", "1d", "backward"]);
+  assert.equal(Number(u.searchParams.get("end")), NOW);
+  assert.equal(Number(u.searchParams.get("start")), NOW - (Math.ceil(120 * 1.7) + 20) * 86400e3, "时间窗按条数推（一年约 243 个交易日，多给七成余量）");
+  assert.deepEqual(out.bars.map((b) => new Date(b.timestamp).toISOString().slice(0, 10)), ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07"], "北京时间零点的 date_ms 归回当天；收价缺失的那根丢弃，不伪造");
+  assert.deepEqual([out.bars[0].open, out.bars[0].high, out.bars[0].low, out.bars[0].close, out.bars[0].volume, out.bars[0].adjustment, out.bars[0].interval],
+    [100, 101, 99, 100.5, 1000, "backward", "1d"]);
+  assert.equal(out.providerTimestamp, Date.UTC(2026, 11, 7));
+  assert.deepEqual(out.warnings, []);
+  const tDef = mkT(rows);
+  const def = await ht.execute({ capability: "chart.ohlc", instrumentId: "equity:SSE:600519", params: { limit: 2 } }, mkCall(tDef, NOW, HT_KEY));
+  assert.equal(new URL(tDef.calls[0]).searchParams.get("adjust"), "none", "没指定复权＝不复权，且照样显式带（不复用上游缺省 forward）");
+  assert.deepEqual(def.bars.map((b) => b.close), [102.5, 105.5], "裁到条数：取最近的 N 根");
+  assert.equal(def.bars[0].adjustment, "none");
+  /* 周线 / 月线：端外只有日线——按周期放大取数再由引擎聚合，时间窗守在上游「近 5 年」之内 */
+  const tW = mkT(rows);
+  await ht.execute({ capability: "chart.ohlc", instrumentId: "etf:SSE:510300", params: { limit: 180, interval: "1w", adjust: "none" } }, mkCall(tW, NOW, HT_KEY));
+  const uw = new URL(tW.calls[0]);
+  assert.equal(uw.origin + uw.pathname, HT + "/api/fund/market/historical");
+  assert.equal(uw.searchParams.get("adjust"), null, "场内基金历史端点没有 adjust 参数");
+  assert.equal((Number(uw.searchParams.get("end")) - Number(uw.searchParams.get("start"))) / 86400e3, Math.ceil(905 * 1.7) + 20, "180 根周线 ≈ 905 根日线");
+  const tM = mkT(rows);
+  const mon = await ht.execute({ capability: "chart.ohlc", instrumentId: "index:SSE:000001", params: { limit: 30, interval: "1M", adjust: "forward" } }, mkCall(tM, NOW, HT_KEY));
+  const um = new URL(tM.calls[0]);
+  assert.equal(um.origin + um.pathname, HT + "/api/a-share-index/prices/historical");
+  assert.equal(um.searchParams.get("adjust"), null);
+  assert.equal((Number(um.searchParams.get("end")) - Number(um.searchParams.get("start"))) / 86400e3, Math.ceil(670 * 1.7) + 20, "30 根月线 ≈ 670 根日线");
+  assert.equal(mon.bars[0].adjustment, "none");
+  assert.equal(mon.bars[0].volume, null, "指数成交量口径不明：不给");
+  assert.deepEqual(mon.warnings, ["adjust-not-applicable"], "指数无复权语义：请求了前复权 → 照实说兑现不了");
+  const tMax = mkT(rows);
+  await ht.execute({ capability: "chart.ohlc", instrumentId: "index:CSI:000300", params: { limit: 320, interval: "1M" } }, mkCall(tMax, NOW, HT_KEY));
+  const ux = new URL(tMax.calls[0]);
+  assert.ok((Number(ux.searchParams.get("end")) - Number(ux.searchParams.get("start"))) / 86400e3 < 5 * 365.25, "窗口不得超出上游「近 5 年」：" + ux.searchParams.get("start"));
+  const etf = await ht.execute({ capability: "chart.ohlc", instrumentId: "etf:SSE:510300", params: { limit: 5, adjust: "none" } }, mkCall(mkT(rows), NOW, HT_KEY));
+  assert.equal(etf.bars[0].adjustment, "forward", "场内基金历史固定前复权");
+  assert.deepEqual(etf.warnings, ["adjust-forward-only"], "请求的是不复权：照实说兑现不了");
+  const stale = await errCode(ht.execute({ capability: "chart.ohlc", instrumentId: "equity:SSE:600519", params: { limit: 5 } },
+    mkCall(mkT([htBar(0, { date_ms: NOW - 30 * 86400e3 })]), NOW, HT_KEY)));
+  assert.equal(stale && stale.code, "invalid_data");
+  assert.equal(stale && stale.detail, "stale-time", "序列已死（末根离群过期）：不当活数据给出去");
+  const empty = await errCode(ht.execute({ capability: "chart.ohlc", instrumentId: "equity:SSE:600519", params: { limit: 5 } }, mkCall(mkT([]), NOW, HT_KEY)));
+  assert.equal(empty && empty.code, "unavailable");
+  assert.equal(empty && empty.detail, "empty-series");
+});
+
+test("[V4-PROV-HT-06] 检索：按关键词查元信息（代码 / 中英文名称）；只收股票 / 指数 / ETF，LOF、已退市、规范外后缀与坏行不入目录；目录里已有的（内置或已添加的自定义）不再给", async () => {
+  const ht0 = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const item = [
+    { thscode: "600900.SH", ticker: "600900", name: "长江电力", exchange: "SH", asset_type: "a-share", currency: "CNY", list_date: "2003-11-18", end_date: null },
+    { thscode: "600519.SH", ticker: "600519", name: "贵州茅台", exchange: "SH", asset_type: "a-share", currency: "CNY", list_date: "2001-08-27", end_date: null },
+    { thscode: "886042.TI", ticker: "", name: "白酒概念", exchange: null, asset_type: "a-share-index", currency: "CNY", list_date: null, end_date: null },
+    { thscode: "512880.SH", ticker: "512880", name: "国泰中证全指证券公司ETF", exchange: "SH", asset_type: "fund-etf", currency: "CNY", list_date: "2016-08-10", end_date: null },
+    { thscode: "161725.SZ", ticker: "161725", name: "招商中证白酒(LOF)", exchange: "SZ", asset_type: "fund-lof", currency: "CNY", list_date: "2015-05-21", end_date: null },
+    { thscode: "000003.SZ", ticker: "000003", name: "已退市", exchange: "SZ", asset_type: "a-share", currency: "CNY", list_date: null, end_date: "2020-01-01" },
+    { thscode: "00700.HK", ticker: "00700", name: "腾讯控股", exchange: "HK", asset_type: "a-share", currency: "HKD", list_date: null, end_date: null },
+    { thscode: "920285.BJ", ticker: "920285", name: "远大健科", exchange: "BJ", asset_type: "a-share", currency: "CNY", list_date: null, end_date: null },
+    { thscode: "900901.SH", ticker: "900901", name: "沪市 B 股示例", exchange: "SH", asset_type: "a-share", currency: "USD", list_date: null, end_date: null },
+    { thscode: "600028.SH", ticker: "600028", name: "币种缺失", exchange: "SH", asset_type: "a-share", currency: null, list_date: null, end_date: null },
+    { thscode: null, ticker: null, name: "坏行", exchange: null, asset_type: "a-share", currency: "CNY", list_date: null, end_date: null },
+    { thscode: "A1.SS", ticker: "A B", name: "坏代码", exchange: "SS", asset_type: "a-share", currency: "CNY", list_date: null, end_date: null },
+  ];
+  const mkT = () => {
+    const t = { calls: [], async fetch(url) { t.calls.push(url); return ok(htEnv({ timestamp: 1716105600000, item })); } };
+    return t;
+  };
+  const t = mkT();
+  const out = await ht0.execute({ capability: "instrument.search", params: { keyword: "平安", limit: 20 } }, mkCall(t, NOW, HT_KEY));
+  assert.equal(t.calls[0], HT + "/api/meta/tickers/search?q=%E5%B9%B3%E5%AE%89&asset_type=a-share,a-share-index,fund-etf&limit=20");
+  assert.deepEqual(out.items, [
+    { symbol: "600900", name: "长江电力", exchange: "SSE", region: "CN", currency: "CNY", instrumentType: "equity", providerSymbol: "600900.SH", providerId: "hithink" },
+    { symbol: "886042", name: "白酒概念", exchange: "THS", region: "CN", currency: "CNY", instrumentType: "index", providerSymbol: "886042.TI", providerId: "hithink" },
+    { symbol: "512880", name: "国泰中证全指证券公司ETF", exchange: "SSE", region: "CN", currency: "CNY", instrumentType: "etf", providerSymbol: "512880.SH", providerId: "hithink" },
+    { symbol: "920285", name: "远大健科", exchange: "BSE", region: "CN", currency: "CNY", instrumentType: "equity", providerSymbol: "920285.BJ", providerId: "hithink" },
+    { symbol: "900901", name: "沪市 B 股示例", exchange: "SSE", region: "CN", currency: "USD", instrumentType: "equity", providerSymbol: "900901.SH", providerId: "hithink" },
+    { symbol: "600028", name: "币种缺失", exchange: "SSE", region: "CN", currency: "CNY", instrumentType: "equity", providerSymbol: "600028.SH", providerId: "hithink" },
+  ], "内置目录已有的 600519 不重复给；币种照上游字段给（B 股是美元），上游没给才按人民币；LOF、已退市、规范外后缀与坏行不入目录；交易所后缀归到目录的市场命名空间（SH→SSE、BJ→BSE、TI→THS）");
+  assert.equal(out.hasMore, false);
+  const tCap = mkT();
+  await ht0.execute({ capability: "instrument.search", params: { keyword: "平安", limit: 500 } }, mkCall(tCap, NOW, HT_KEY));
+  assert.equal(new URL(tCap.calls[0]).searchParams.get("limit"), "50", "上游上限 50");
+  const blank = { calls: [] };
+  const none = await ht0.execute({ capability: "instrument.search", params: { keyword: "   " } }, mkCall(blank, NOW, HT_KEY));
+  assert.deepEqual(none.items, []);
+  assert.equal(blank.calls.length, 0, "纯空白关键词不出网");
+  /* 已添加为自定义资产的 600900：本地检索已列出，在线检索不再给（再给会撞「已在目录」） */
+  const custom = scope.MKT_INSTRUMENTS.concat([{ id: "equity:SSE:600900", kind: "equity", providerSymbols: { hithink: "600900.SH" }, custom: true }]);
+  const again = await scope.mktHithinkCreate(custom).execute({ capability: "instrument.search", params: { keyword: "长江" } }, mkCall(mkT(), NOW, HT_KEY));
+  assert.equal(again.items.some((it) => it.providerSymbol === "600900.SH"), false);
+  assert.equal(again.items.some((it) => it.providerSymbol === "886042.TI"), true, "只去掉已登记的那一只");
+  /* 内置指数记在 CSI 命名空间（index:CSI:000300 ↔ 000300.SH）：按 id 拼不出这个命名空间，须按已登记的同花顺代码认出来 */
+  const idxHit = [{ thscode: "000300.SH", ticker: "000300", name: "沪深300", exchange: "SH", asset_type: "a-share-index", currency: "CNY", list_date: null, end_date: null },
+    { thscode: "000905.SH", ticker: "000905", name: "中证500", exchange: "SH", asset_type: "a-share-index", currency: "CNY", list_date: null, end_date: null },
+    { thscode: "000688.SH", ticker: "000688", name: "科创50", exchange: "SH", asset_type: "a-share-index", currency: "CNY", list_date: null, end_date: null }];
+  const dup = await ht0.execute({ capability: "instrument.search", params: { keyword: "000" } },
+    mkCall({ async fetch() { return ok(htEnv({ timestamp: 1716105600000, item: idxHit.concat(item) })); } }, NOW, HT_KEY));
+  assert.equal(dup.items.some((it) => /^(000001|000300|000688|000905|600519)\.SH$/.test(it.providerSymbol)), false,
+    "内置目录已有的股票与指数不再给（含记在 CSI 命名空间的沪深 300 / 中证 500）");
+  assert.equal(dup.items.some((it) => it.providerSymbol === "600900.SH"), true, "没登记的照常给");
+  /* 关键词编码后带传输层拒收的编码分隔符（百分号、斜杠、反斜杠、控制符）：不出网、按无匹配收场 */
+  for (const bad of ["50%", "a/b", "a\\b", "\u0000"]) {
+    const tb = { calls: [], async fetch() { throw new Error("must not fetch " + JSON.stringify(bad)); } };
+    const noneB = await ht0.execute({ capability: "instrument.search", params: { keyword: bad } }, mkCall(tb, NOW, HT_KEY));
+    assert.deepEqual([noneB.items.length, noneB.hasMore], [0, false], JSON.stringify(bad));
+  }
+});
+
+test("[V4-PROV-HT-07] 新股日历：沪深、京市 × 三个发行阶段各取一次且串行；同一只新股的多阶段记录按代码合并取信息最全的一条；申购日 / 上市日各出一个全天事件，未定日期与未定价不编", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  let inFlight = 0;
+  let peak = 0;
+  const t = { calls: [], async fetch(url) {
+    t.calls.push(url);
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await new Promise((r) => setImmediate(r));
+    inFlight--;
+    const m = /market=(\w+)&status=(\w+)/.exec(url);
+    let item = [];
+    if (m[1] === "sh_sz" && m[2] === "subscribable") {
+      item = [{ thscode: "001979.SZ", ticker: "001979", name: "某新股", subscription_code: "301979", subscription_date: "2026-12-11", listing_date: "2026-12-16", issue_price: null }];
+    } else if (m[1] === "bj" && m[2] === "subscribable") {
+      item = [{ thscode: "920285.BJ", ticker: "920285", name: "远大健科", subscription_code: "920285", subscription_date: "2026-10-14", listing_date: null, issue_price: 20.3 }];
+    } else if (m[1] === "bj" && m[2] === "upcoming") {
+      item = [{ thscode: "920285.BJ", ticker: "920285", name: null, subscription_code: null, subscription_date: null, listing_date: null, issue_price: null }, { thscode: null, ticker: null }];
+    }
+    return ok(htEnv({ market: m[1], status: m[2], item }));
+  } };
+  const out = await ht.execute({ capability: "calendar.economic", params: {} }, mkCall(t, NOW, HT_KEY));
+  assert.deepEqual(t.calls.map((u) => u.slice(HT.length)), ["/api/a-share/ipo/calendar-list?market=sh_sz&status=upcoming", "/api/a-share/ipo/calendar-list?market=sh_sz&status=subscribable",
+    "/api/a-share/ipo/calendar-list?market=sh_sz&status=awaiting_listing", "/api/a-share/ipo/calendar-list?market=bj&status=upcoming",
+    "/api/a-share/ipo/calendar-list?market=bj&status=subscribable", "/api/a-share/ipo/calendar-list?market=bj&status=awaiting_listing"]);
+  assert.equal(peak, 1, "六次请求串行");
+  assert.deepEqual(out.events.map((e) => [e.id, e.title, e.importance, e.status]), [
+    ["hithink-ipo-sub:920285", "新股申购：远大健科（920285 · 北交所） · 发行价 20.3 元", 2, "awaiting"],
+    ["hithink-ipo-sub:001979", "新股申购：某新股（001979） · 申购代码 301979", 2, "scheduled"],
+    ["hithink-ipo-list:001979", "新股上市：某新股（001979）", 1, "scheduled"],
+  ], "按日期升序；申购日已过的记 awaiting；上市日 / 发行价未定（null）的不编、不补零；北交所那只取信息最全的一条（名称与发行价不被同代码的空记录盖掉）");
+  for (const e of out.events) {
+    assert.equal(e.allDay, true);
+    assert.equal(e.timeVerified, false, "全天事件没有精确时刻");
+    assert.equal(e.timezone, "Asia/Shanghai");
+    assert.equal(e.country, "CN");
+    assert.equal(e.actual, null);
+    assert.equal(e.scopeNote, "ipo-cn");
+  }
+  assert.equal(new Date(out.events[1].scheduledAt).toISOString(), "2026-12-10T16:00:00.000Z", "当地零点作日期标记");
+  assert.equal(new Date(out.events[0].scheduledAt).toISOString(), "2026-10-13T16:00:00.000Z");
+  assert.deepEqual(out.warnings, ["ipo-calendar-cn"]);
+  /* 逐跳剩余时限：6 连发共用一个请求时限，每跳只拿剩余部分；用尽后必超时的请求不再发 */
+  const realNow = Date.now;
+  let clock = realNow();
+  const hops = [];
+  const tSlow = { async fetch(url, opts, call) { hops.push(call.deadlineMs); clock += 2000; return ok(htEnv({ market: "sh_sz", status: "upcoming", item: [] })); } };
+  Date.now = () => clock;
+  let eDl = null;
+  try { eDl = await errCode(ht.execute({ capability: "calendar.economic", params: {} }, mkCall(tSlow, NOW, HT_KEY))); }
+  finally { Date.now = realNow; }
+  assert.deepEqual(hops, [5000, 3000, 1000], "每跳拿剩余时限（路由器的时限夹到单请求 5 秒，每跳耗 2 秒）");
+  assert.equal(eDl && eDl.code, "timeout", "时限用尽：第 4 跳起不出网");
+});
+
+test("[V4-PROV-HT-08] 快讯：A 股栏目首屏 seq=0；id / seq 是十进制字符串原样保留；非 https 的详情地址不出链；limit 截断后游标落在实际交付的末条；空页＝没有更多；非本源发的游标 → invalid_data 零请求", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const flash = (id, seq, over) => Object.assign({ id, seq, title: "标题" + id, encoded_url: "https://news.10jqka.com.cn/20261205/ec85927569519375fa0.shtml", summary: "摘要" + id,
+    tags: [{ id: 21107, name: "美股" }, { id: 21103, name: "A股" }], type: 0, create_time_ms: NOW - 3600e3, update_time_ms: NOW - 3500e3, pic_url: null }, over);
+  const items = [flash("5833519", "682579071"), flash("5833503", "682579051", { encoded_url: "http://news.10jqka.com.cn/20261205/x.shtml", summary: null })];
+  const mkT = (list) => {
+    const t = { calls: [], async fetch(url) { t.calls.push(url); return ok(htEnv({ items: list })); } };
+    return t;
+  };
+  const t = mkT(items);
+  const feed = await ht.execute({ capability: "news.feed", params: { limit: 20 } }, mkCall(t, NOW, HT_KEY));
+  assert.equal(t.calls[0], HT + "/api/news/flash/list?tag_id=21103&seq=0");
+  assert.deepEqual(feed.items.map((it) => [it.id, it.url, it.publishedAt, it.importance]), [
+    ["hithink:5833519", "https://news.10jqka.com.cn/20261205/ec85927569519375fa0.shtml", NOW - 3600e3, null],
+    ["hithink:5833503", null, NOW - 3600e3, null],
+  ], "非 https 的地址不出链；上游没有重要性口径：不猜");
+  assert.equal(feed.items[0].summary, "摘要5833519");
+  assert.equal(feed.items[1].summary, null);
+  assert.deepEqual(feed.items[0].tags, ["美股", "A股"]);
+  assert.deepEqual([feed.cursor, feed.hasMore, feed.providerTimestamp], ["682579051", true, NOW - 3600e3]);
+  const tOne = mkT(items);
+  const one = await ht.execute({ capability: "news.feed", params: { limit: 1 } }, mkCall(tOne, NOW, HT_KEY));
+  assert.deepEqual([one.items.length, one.cursor, one.hasMore], [1, "682579071", true], "上游没有页长参数：多给的截掉，游标落在实际交付的末条");
+  const tCur = mkT(items.slice(1));
+  const next = await ht.execute({ capability: "news.feed", params: { limit: 1, cursor: "682579071" } }, mkCall(tCur, NOW, HT_KEY));
+  assert.equal(tCur.calls[0], HT + "/api/news/flash/list?tag_id=21103&seq=682579071", "翻历史：上一页末条的 seq 原样回传");
+  assert.deepEqual([next.items.length, next.cursor, next.hasMore], [1, "682579051", true]);
+  const tEmpty = mkT([]);
+  const end = await ht.execute({ capability: "news.feed", params: { cursor: "682579051" } }, mkCall(tEmpty, NOW, HT_KEY));
+  assert.deepEqual([end.items, end.cursor, end.hasMore, end.providerTimestamp], [[], null, false, null], "空页＝没有更多历史");
+  const tBad = mkT(items);
+  const e = await errCode(ht.execute({ capability: "news.feed", params: { cursor: "abc" } }, mkCall(tBad, NOW, HT_KEY)));
+  assert.equal(e && e.code, "invalid_data", "不是本源发过的游标：不悄悄回到首屏重发一遍");
+  assert.equal(tBad.calls.length, 0);
+  const tNoId = mkT([Object.assign(flash("5833519", "682579071"), { id: null }), Object.assign(flash("5833503", "682579051"), { title: "" })]);
+  const noId = await ht.execute({ capability: "news.feed", params: { limit: 20 } }, mkCall(tNoId, NOW, HT_KEY));
+  assert.equal(noId.items.length, 1, "没有 id 的行按时间与标题做稳定哈希；没有标题的行丢弃");
+  assert.match(noId.items[0].id, /^hithink:[0-9a-f]{8}$/);
+});
+
+test("[V4-PROV-HT-09] 信封（HTTP 200 且 code==0 才算成功）：2xxx → auth；4001 → rate_limit 带 retryAt；3001 / 3002 → unavailable；3004 → unsupported；5xxx → http；1xxx → invalid_data；无 code / 成功无 data / 非 JSON → parse；时间在未来或离群过期 → invalid_data", async () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const run = async (body) => errCode(ht.execute({ capability: "quote.latest", instrumentId: "equity:SSE:600519" },
+    mkCall(fakeTransport([{ test: () => true, respond: async () => ok(typeof body === "string" ? body : JSON.stringify(body)) }]), NOW, HT_KEY)));
+  for (const [code, expect, detail] of [[2001, "auth"], [2003, "auth"], [2004, "auth"], [4001, "rate_limit"], [3001, "unavailable", "not-found"], [3002, "unavailable", "not-ready"],
+    [3004, "unsupported"], [5002, "http", "upstream-5xxx"], [1001, "invalid_data", "upstream-1001"], [1003, "invalid_data", "upstream-1003"], [7777, "invalid_data", "upstream-7777"],
+    [2002, "auth"], [2999, "auth"]]) {
+    const e = await run({ code, message: "msg " + code, request_id: "r", data: null });
+    assert.equal(e && e.code, expect, "code " + code);
+    if (detail) assert.equal(e && e.detail, detail, "code " + code);
+  }
+  const rl = await run({ code: 4001, message: "rate limited", request_id: "r", data: null });
+  assert.equal(rl.retryAt, NOW + scope.MKT_LIMITS.rateLimitDefaultMs, "限流：缺省冻结一档，retryAt 由本地时钟给");
+  for (const bad of [{ message: "no code", data: {} }, [1, 2], { code: 0, message: "success", data: null }, { code: 0, message: "success", data: [] }, "not json"]) {
+    const eb = await run(bad);
+    assert.equal(eb && eb.code, "parse", JSON.stringify(bad));
+  }
+  assert.equal((await run(htEnv({ timestamp: NOW + 3600e3, item: [htRow()] }))).detail, "future-time");
+  assert.equal((await run(htEnv({ timestamp: NOW - 17 * 86400e3, item: [htRow()] }))).detail, "stale-time");
+});
+
+test("[V4-PROV-HT-10] 声明面：只声明目录里登记了同花顺代码的股票 / ETF / 指数（16 只 A 股目录资产）；端外没有分钟级数据 → 不声明 chart.intraday；manifest 准入 APPROVED、缓存按最严", () => {
+  const ht = scope.mktHithinkCreate(scope.MKT_INSTRUMENTS);
+  const withSym = scope.MKT_INSTRUMENTS.filter((i) => i.providerSymbols && i.providerSymbols.hithink);
+  assert.equal(withSym.length, 16);
+  for (const ins of withSym) {
+    assert.equal(ht.declares("quote.latest", ins.id), true, ins.id);
+    assert.equal(ht.declares("quote.batch", ins.id), true, ins.id);
+    assert.equal(ht.declares("chart.ohlc", ins.id), true, ins.id);
+    assert.match(ins.providerSymbols.hithink, /^[A-Za-z0-9]+\.(SH|SZ|BJ|TI)$/, ins.id);
+  }
+  assert.equal(ht.declares("quote.latest", "equity:US:AAPL"), false);
+  assert.equal(ht.declares("quote.latest", "fx:EUR:USD"), false);
+  assert.equal(ht.declares("chart.intraday", "equity:SSE:600519"), false, "端外没有 A 股分钟级数据");
+  for (const c of ["instrument.search", "calendar.economic", "news.feed"]) assert.equal(ht.declares(c, null), true, c);
+  assert.equal(ht.priority, 9);
+  assert.equal(ht.manifest.authType, "header_api_key");
+  assert.equal(ht.manifest.admission, "APPROVED");
+  assert.deepEqual([ht.manifest.cachePolicy.persist, ht.manifest.cachePolicy.redistribute, ht.manifest.cachePolicy.strictest], [false, false, true]);
+  assert.equal(ht.manifest.capabilities.some((c) => c.capability === "chart.intraday"), false);
+});
+
 /* ============================================================ 准入登记表 · 登记门 · 主机白名单 ============================================ */
-test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 3 家（tickflow/finnhub/jin10）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
+test("[V4-PROV-ADM-01] 准入登记表 16 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
   const table = scope.MARKET_PROVIDER_ADMISSION;
-  assert.equal(table.length, 15);
+  assert.equal(table.length, 16);
   const by = Object.fromEntries(table.map((r) => [r.id, r]));
   const keyless = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
   for (const id of keyless) {
@@ -902,7 +1296,7 @@ test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实
     assert.equal(by[id].needsCredential, undefined, id);
     assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], true, id + " 默认启用");
   }
-  for (const id of ["tickflow", "finnhub", "jin10"]) {
+  for (const id of ["tickflow", "finnhub", "jin10", "hithink"]) {
     assert.equal(by[id].admission, "APPROVED", id);
     assert.equal(by[id].needsCredential, true, id);
     assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], false, id + " 默认关闭");
@@ -932,6 +1326,18 @@ test("[V4-PROV-ADM-01] 准入登记表 15 条如实记录：免 key 且接口实
   assert.ok(by.jin10.evidence.some((e) => e.kind === "terms-missing"), "jin10 须留「服务条款未归档」证据");
   assert.ok(by.jin10.evidence.some((e) => e.kind === "quota-unknown"), "jin10 须留「真实日额度未查证」证据");
   assert.ok(by.jin10.evidence.some((e) => e.kind === "smoke" && /serverInfo jin10-mcp/.test(e.note)), "jin10 须留带 Token 的真实冒烟证据（initialize 回 serverInfo jin10-mcp）");
+  /* 同花顺接入（2026-12-12）：官方 REST 契约已核、本机无 Key 未做线上实测——与 tickflow / finnhub 同档；没有做过冒烟、
+   * 条款与额度未取得都必须如实留痕，准入决定挂「待维护者复核」 */
+  assert.equal(by.hithink.approvedAt, "2026-12-12");
+  const kinds = by.hithink.evidence.map((e) => e.kind);
+  for (const k of ["spec", "smoke-missing", "terms-missing", "quota-unknown", "decision"]) assert.ok(kinds.includes(k), "hithink 须留 " + k + " 证据");
+  const noKey = by.hithink.evidence.find((e) => e.kind === "smoke");
+  assert.ok(noKey && /无 Key/.test((noKey.ref || "") + (noKey.note || "")), "首条 smoke 证据是「无 Key 探测」（端点可达 + 鉴权门控）");
+  assert.ok(by.hithink.evidence.some((e) => e.kind === "smoke" && /Invalid or revoked API key/.test((e.ref || "") + (e.note || "")) && /数据路径仍未取到/.test((e.ref || "") + (e.note || ""))),
+    "带用户令牌的实测只验证了「被拒 → auth」这条失败路径：必须照实写明没取到数据");
+  assert.ok(kinds.includes("smoke-missing"), "带合法 Key 的数据路径没有做过真实冒烟：必须照实留 smoke-missing，不得冒充已实测");
+  assert.ok(by.hithink.evidence.some((e) => e.kind === "decision" && /待维护者复核/.test(e.note)), "准入决定待维护者复核");
+  assert.ok(by.hithink.maintainerNeeds.some((n) => /^复核本条准入决定/.test(n)), "维护者待办里挂「复核准入决定」");
 });
 
 test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册；需凭据源有凭据才在册；BLOCKED 源即使配置里显式启用也不登记；凭据模式三档", () => {
@@ -957,6 +1363,13 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   assert.deepEqual(reg1.routes["instrument.search"], ["coingecko", "tickflow", "finnhub"]);
   assert.deepEqual(reg1.routes["calendar.trading"], ["finnhub"]);
   assert.equal(reg1.routes["news.feed"][0], "fednews");
+  /* 同花顺：两道门——无 Key 不登记（即使配置显式启用）；有 Key 才进各路由链且排在最后（优先级 9） */
+  assert.equal(reg1.providers.some((p) => p.id === "hithink"), false, "配置显式启用但没有 Key：仍不登记");
+  const regHt = scope.mktBuildRegistry({ config: { providers: everything }, credentialGet: (pid) => (pid === "hithink" ? "k" : null) });
+  assert.equal(regHt.routes["instrument.search"].slice(-1)[0], "hithink");
+  assert.deepEqual(regHt.routes["calendar.economic"], ["builtin-calendar", "hithink"]);
+  assert.equal(regHt.routes["quote.batch"].slice(-1)[0], "hithink");
+  assert.equal(Object.prototype.hasOwnProperty.call(regHt.routes, "chart.intraday") && regHt.routes["chart.intraday"].includes("hithink"), false, "端外没有分钟级数据：不进分时路由链");
   const dflt = scope.mktBuildRegistry({ config: { providers: defaults }, credentialGet: () => null });
   assert.equal(dflt.providers.length, 10, "默认配置 = 默认启用表");
   const none = scope.mktBuildRegistry({ config: { providers: everything }, admission: [], credentialGet: () => null });
@@ -974,13 +1387,14 @@ test("[V4-PROV-ADM-03] 主机白名单：被拒的源不在册（www.bls.gov 零
     assert.equal(err && err.detail, "host-not-allowed", bad);
   }
   assert.ok(scope.MKT_HOSTS.includes("mcp.jin10.com"), "金十解禁：mcp.jin10.com 回到白名单");
+  assert.ok(scope.MKT_HOSTS.includes("fuyao.aicubes.cn"), "同花顺接入：官方 REST 主机入白名单");
   const allowed = ["https://mcp.jin10.com/mcp", "https://api.coingecko.com/api/v3/ping", "https://api.exchange.coinbase.com/products/BTC-USD/stats",
     "https://api.frankfurter.dev/v1/latest?base=EUR",
     "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?type=daily_treasury_yield_curve&field_tdr_date_value=2026&page&_format=csv",
     "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10",
     "https://api.stlouisfed.org/fred/series/observations", "https://www.federalreserve.gov/feeds/press_all.xml",
     "https://api.tickflow.org/v1/quotes", "https://api.twelvedata.com/time_series", "https://finnhub.io/api/v1/quote?symbol=AAPL",
-    "https://np-listapi.eastmoney.com/comm/web/getNewsList"];
+    "https://np-listapi.eastmoney.com/comm/web/getNewsList", "https://fuyao.aicubes.cn/api/a-share/prices/snapshot?thscodes=600519.SH"];
   for (const u of allowed) assert.equal(scope.mktAssertAllowedUrl(u, false).protocol, "https:", u);
   for (const bad of ["http://api.coingecko.com/x", "https://127.0.0.1/x", "https://api.coingecko.com.evil.example/x", "https://user:pw@api.coingecko.com/x"]) {
     let err = null;
@@ -1039,7 +1453,7 @@ test("[V4-PROV-ADM-04] 适配器 manifest 的 admission 元数据与登记表一
     coingecko: scope.mktCoingeckoCreate, coinbase: scope.mktCoinbaseCreate, frankfurter: scope.mktFrankfurterCreate,
     ustreasury: scope.mktUstreasuryCreate, fred: scope.mktFredCreate, fednews: scope.mktFedNewsCreate,
     "builtin-calendar": scope.mktBuiltinCalendarCreate, tickflow: scope.mktTickflowCreate, finnhub: scope.mktFinnhubCreate,
-    bls: scope.mktBlsCreate, twelvedata: scope.mktTwelveDataCreate,
+    bls: scope.mktBlsCreate, twelvedata: scope.mktTwelveDataCreate, hithink: scope.mktHithinkCreate,
   };
   for (const [id, factory] of Object.entries(factories)) {
     assert.equal(typeof factory, "function", id + " 工厂在本用例可见");

@@ -45,12 +45,12 @@ const cfgPath = (dir) => path.join(dir, "market-v4-config.json");
 const statusPath = (dir) => path.join(dir, "market-v4-status.json");
 const SCHEMA = "raxbox.market.config/4";
 
-/* 准入镜像（与 src/market/providers/01-admission.cjs 的 15 条登记同源；一致性另有专项用例对构建产物锁定） */
+/* 准入镜像（与 src/market/providers/01-admission.cjs 的 16 条登记同源；一致性另有专项用例对构建产物锁定） */
 const APPROVED_FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
-const APPROVED_CRED = ["tickflow", "finnhub", "jin10"];   // 2026-12-12 金十解禁进需凭据组
+const APPROVED_CRED = ["tickflow", "finnhub", "jin10", "hithink"];   // 2026-12-12 金十解禁进需凭据组；同日同花顺接入（需 API Key）
 const BLOCKED = ["bls", "twelvedata"];
 
-/* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；15 源按 PROVIDER_DEFAULTS；
+/* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；16 源按 PROVIDER_DEFAULTS；
  * 自选缺失 → 精选预设 8 项 + 内置组 indices/metals/crypto） */
 function defaultProviders() {
   const out = {};
@@ -118,7 +118,7 @@ function makeEnv({ dir, mainState = true, localPage = true, extra = {} } = {}) {
 }
 const resultOf = (env) => env.deliveries.length ? env.deliveries[env.deliveries.length - 1].result : undefined;
 
-test("准入镜像一致性：域内 15 条镜像 ↔ 构建产物 PROVIDER_ADMISSION / PROVIDER_DEFAULTS（同源锁定）", () => {
+test("准入镜像一致性：域内 16 条镜像 ↔ 构建产物 PROVIDER_ADMISSION / PROVIDER_DEFAULTS（同源锁定）", () => {
   const engine = require("../plugins/zcode-token-usage-statusbar/market-engine.cjs");
   const sb = { JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout, opTimeout: setTimeout };
   vm.createContext(sb);
@@ -126,12 +126,12 @@ test("准入镜像一致性：域内 15 条镜像 ↔ 构建产物 PROVIDER_ADMI
   const mirror = sb.MARKET_PROVIDER_ADMISSION_MIRROR;
   const engineById = {};
   for (const rec of engine.PROVIDER_ADMISSION) engineById[rec.id] = rec.admission;
-  assert.deepEqual(Object.keys(mirror).sort(), Object.keys(engineById).sort(), "镜像 id 集合 = 引擎登记表 id 集合（15 条）");
+  assert.deepEqual(Object.keys(mirror).sort(), Object.keys(engineById).sort(), "镜像 id 集合 = 引擎登记表 id 集合（16 条）");
   for (const id of Object.keys(engineById)) assert.equal(mirror[id], engineById[id], "镜像准入状态与引擎登记一致: " + id);
   /* 「APPROVED 且需凭据」的源（market-credential-write 门）：与引擎 needsCredential 标记一致 */
   const credIds = Object.keys(sb.MARKET_PROVIDER_NEEDS_CREDENTIAL);
   const engineCred = engine.PROVIDER_ADMISSION.filter((r) => r.needsCredential === true && r.admission === "APPROVED").map((r) => r.id).sort();
-  assert.deepEqual(credIds.sort(), engineCred, "需凭据源 = 引擎 APPROVED + needsCredential（tickflow/finnhub/jin10）");
+  assert.deepEqual(credIds.sort(), engineCred, "需凭据源 = 引擎 APPROVED + needsCredential（tickflow/finnhub/jin10/hithink）");
   /* 默认启用表逐源等于 PROVIDER_DEFAULTS（经归一输出对照，覆盖「免 key APPROVED 开、其余关」口径） */
   const norm = sb.zuMarketNormalizeConfig(null);
   const gotDefaults = {};
@@ -513,7 +513,7 @@ test("market-config-reset：只写配置文件本身——目录里其它文件�
   assert.equal(fs.readFileSync(path.join(credsDir, "credentials.json"), "utf8"), '{"version":4,"providers":{"finnhub":"s3cret"}}', "凭据文件不动");
 });
 
-test("market-config-set 的 consent 记录：源 false→true 同一次写事务内写 {admission,at}（取 15 条登记镜像）；关到 false 保留；白名单键直写被拒", { timeout: 5000 }, async () => {
+test("market-config-set 的 consent 记录：源 false→true 同一次写事务内写 {admission,at}（取 16 条登记镜像）；关到 false 保留；白名单键直写被拒", { timeout: 5000 }, async () => {
   const dir = tmp();
   fs.writeFileSync(cfgPath(dir), JSON.stringify({ schema: SCHEMA, version: 4, market_providers: { sina: { enabled: false }, tencent: { enabled: true } } }));
   const env = makeEnv({ dir });
@@ -963,7 +963,16 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
     ["未登记源 ghost", { action: "set", providerId: "ghost", token: "tok-1234567890" }],
     ["缺 providerId", { action: "set", token: "tok-1234567890" }],
     ["短 token", { action: "set", providerId: "finnhub", token: "short" }],
+    ["4097 字符 token（超上限）", { action: "set", providerId: "finnhub", token: "x".repeat(4097) }],
     ["非字符串 token", { action: "set", providerId: "finnhub", token: 12345678 }],
+    // 字符门（2026-12-13 现场：真机存进去的是一段中文备注，长度门放行，之后每次请求都因为放不进 HTTP 请求头
+    // 在引擎内部被拒）：去掉首尾空白后只收可见 ASCII（无空格），与视图、面板分片、挂载同一口径
+    ["含中文的 token", { action: "set", providerId: "finnhub", token: "同花顺金融数据（测试）密钥 abc" }],
+    ["中间带空格的 token", { action: "set", providerId: "finnhub", token: "tok 12345678" }],
+    ["带换行的 token", { action: "set", providerId: "finnhub", token: "tok-1234\n5678" }],
+    ["带控制字符的 token", { action: "set", providerId: "finnhub", token: "tok-1234\u00015678" }],
+    ["带非英文字母的 token", { action: "set", providerId: "finnhub", token: "tok-1234é5678" }],
+    ["去掉首尾空白后不足 8 字符", { action: "set", providerId: "finnhub", token: "  short  " }],
   ]) {
     await env.call({ action: "market-credential-write", requestId: "cw0-" + label, credential });
     assert.deepEqual(resultOf(env), { ok: false, status: "invalid-input", keys: ["credential"] }, label);
@@ -979,6 +988,35 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
   await env.call({ action: "market-credential-write", requestId: "cw0-jin10-set", credential: { action: "set", providerId: "jin10", token: "tok-1234567890" } });
   assert.deepEqual(resultOf(env), { ok: true }, "jin10 已准入：合法 set 请求正常落请求文件并拿到挂载 ack，不再 invalid-input");
   assert.equal(fs.existsSync(ackPath), false, "jin10 的 ack 消费后删除");
+  // 同花顺（2026-12-12 接入，APPROVED 且需凭据）：与 jin10 同走请求/回执事务，不被门拒
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => {
+    assert.equal(reqBody.providerId, "hithink");
+    return { id: reqBody.id, ok: true };
+  });
+  await env.call({ action: "market-credential-write", requestId: "cw0-hithink-set", credential: { action: "set", providerId: "hithink", token: "tok-1234567890" } });
+  assert.deepEqual(resultOf(env), { ok: true }, "hithink 已准入且需凭据：合法 set 正常落请求文件并拿到挂载 ack");
+  assert.equal(fs.existsSync(ackPath), false, "hithink 的 ack 消费后删除");
+  // 长度上限 4096（2026-12-13 从 256 放宽：同花顺 API Key 是约 900 字符的 JWE，真机输入框里 930）：长 Key 原样整串落请求文件
+  const jwe = [96, 342, 16, 450, 22].map((n, i) => String.fromCharCode(97 + i).repeat(n)).join(".");   // 与真机同形的五段（只取各段长度）
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => {
+    assert.equal(reqBody.providerId, "hithink");
+    assert.equal(reqBody.token, jwe, "930 字符的 Key 原样整串进请求文件，不截断");
+    return { id: reqBody.id, ok: true };
+  });
+  await env.call({ action: "market-credential-write", requestId: "cw0-hithink-long", credential: { action: "set", providerId: "hithink", token: jwe } });
+  assert.deepEqual(resultOf(env), { ok: true }, "930 字符（同花顺 Key 的真实长度）过门");
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => ({ id: reqBody.id, ok: true }));
+  await env.call({ action: "market-credential-write", requestId: "cw0-finnhub-4096", credential: { action: "set", providerId: "finnhub", token: "x".repeat(4096) } });
+  assert.deepEqual(resultOf(env), { ok: true }, "4096 字符（上限）过门");
+  assert.equal(fs.existsSync(ackPath), false, "长 Key 的 ack 消费后删除");
+  // 首尾空白先去掉再判（粘贴常带首尾空格）：去掉后合法就过门；请求文件里是原文，落盘前挂载再去一次空白
+  ackNextCredentialRequest(reqPath, ackPath, (reqBody) => {
+    assert.equal(reqBody.token, "  tok-1234567890 ", "请求文件里是用户贴的原文（仅此一处短暂落盘）");
+    return { id: reqBody.id, ok: true };
+  });
+  await env.call({ action: "market-credential-write", requestId: "cw0-finnhub-trim", credential: { action: "set", providerId: "finnhub", token: "  tok-1234567890 " } });
+  assert.deepEqual(resultOf(env), { ok: true }, "首尾空白去掉后合法：过门");
+  assert.equal(fs.existsSync(ackPath), false, "ack 消费后删除");
   // 清除：请求文件 {action:'clear', providerId}（无 token），ack 立即回 ok
   ackNextCredentialRequest(reqPath, ackPath, (reqBody) => ({ id: reqBody.id, ok: true }));
   await env.call({ action: "market-credential-write", requestId: "cw1", credential: { action: "clear", providerId: "finnhub" } });

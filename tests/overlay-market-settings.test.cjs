@@ -3,7 +3,7 @@
  * 分区渲染与排序（data 组、资源与性能中心之后）；控件 → patch 映射（逐源 market_providers、枚举与
  * 30–120 范围）；12 个 APPROVED 源的数据驱动表与名称镜像（与构建产物 PROVIDER_ADMISSION 同源锁定，
  * BLOCKED 源不显示为可切换项）；按源凭据行（选源 → 粘贴 Token → 保存/清除，providerId 进载荷，
- * 状态读 status.credentialSet[providerId]，Token 只写不读）；「打开行情工作区」复用 05-market-nav 的
+ * 状态读 status.credentialSet[providerId]，Token 只写不读；校验不过的原因也落在凭据行状态字）；「打开行情工作区」复用 05-market-nav 的
  * zuMktNavOpen；三种提示（扩展未运行 / 需重启 / 文件损坏）；推送消费与热重载后重取；文案全过 L()（中英）；
  * 远控页不显示；恢复默认行内二次确认。
  * 00/06/09 分片按冻结接口打桩；跨 realm 对象先 JSON 往返再 deepEqual。 */
@@ -50,13 +50,16 @@ function useCred(P, pid) {
   Object.assign(P.els, { tok: c.tok, credSave: c.save, credClear: c.clear, credState: c.state });
 }
 
-/* 13 个 APPROVED 源（金十 2026-12-12 解禁，需凭据；与分片 ZU_MKT_SOURCES 同表；一致性另有专项用例对构建产物锁定） */
+/* 14 个 APPROVED 源（金十 2026-12-12 解禁、同花顺同日接入，需凭据；与分片 ZU_MKT_SOURCES 同表同序；
+ * 一致性另有专项用例对构建产物锁定）。顺序：金十第一、同花顺第二，其余按登记表顺序 */
 const SOURCES = [
-  ['jin10', true],
+  ['jin10', true], ['hithink', true],
   ['sina', false], ['tencent', false], ['eastmoney', false], ['coingecko', false], ['coinbase', false],
   ['frankfurter', false], ['ustreasury', false], ['fred', false], ['fednews', false], ['builtin-calendar', false],
   ['tickflow', true], ['finnhub', true],
 ];
+/* 需凭据的源（各有「需凭据」徽标与按源凭据行） */
+const CRED_SOURCES = SOURCES.filter(([, need]) => need).map(([id]) => id);
 
 /* 面板桩：控件 closest 选择器感知（动作按钮对 [data-zu-mkt-act] 返回自身、对 .zu-mkt 返回根）；
  * .zu-mkt 根内挂 status/corrupt/note、准入徽标、凭据行（源选择器 + Token 框 + 保存/清除 + 状态字）
@@ -70,21 +73,22 @@ function mkPanel(opts = {}) {
   const badges = {};
   SOURCES.forEach(([id]) => { badges[id] = elStub({ hidden: true }); });
   const needBadges = {}, helpBtns = {}, credNotes = {};
-  ['jin10', 'tickflow', 'finnhub'].forEach((pid) => { needBadges[pid] = elStub({ hidden: false }); helpBtns[pid] = elStub({ hidden: false }); credNotes[pid] = elStub({ hidden: false }); });
+  CRED_SOURCES.forEach((pid) => { needBadges[pid] = elStub({ hidden: false }); helpBtns[pid] = elStub({ hidden: false }); credNotes[pid] = elStub({ hidden: false }); });
   const resetArm = elStub({ attrs: { 'data-zu-mkt-act': 'reset-arm' } });
   const resetGo = elStub({ attrs: { 'data-zu-mkt-act': 'reset-confirm' }, hidden: true });
   const resetNo = elStub({ attrs: { 'data-zu-mkt-act': 'reset-cancel' }, hidden: true });
   const openWs = elStub({ attrs: { 'data-zu-mkt-act': 'open-workspace' } });
-  /* 凭据行按源固定（2026-12-12）：jin10 / tickflow / finnhub 各自一行。tok/credSave/credClear/credState 是
+  /* 凭据行按源固定（2026-12-12）：每个需凭据的源各自一行。tok/credSave/credClear/credState 是
    * tickflow 行的别名（旧用例的缺省）；换源用 useCred(P, pid)。 */
   const cred = {};
-  ['jin10', 'tickflow', 'finnhub'].forEach((pid) => {
+  CRED_SOURCES.forEach((pid) => {
     const blk = elStub({ attrs: { 'data-zu-mkt-cred-pid': pid } });
     const tok = elStub({ cls: 'zu-mkt-tok', attrs: { 'data-zu-mkt-tok': '1' } });
     const save = elStub({ attrs: { 'data-zu-mkt-act': 'cred-save' } });
     const clear = elStub({ attrs: { 'data-zu-mkt-act': 'cred-clear' } });
     const state = elStub({ attrs: { 'data-zu-mkt-cred': '1' }, hidden: true });
     blk.querySelector = (sel) => (sel === '.zu-mkt-tok' ? tok : null);
+    tok.closest = (sel) => (sel === '.zu-mkt-cred' ? blk : sel === '.zu-mkt' ? root : null);   // 真实 DOM：输入框能找到自己所在的凭据行
     const own = (owner) => (sel) => (sel === '[data-zu-mkt-act]' ? owner : (sel === '.zu-mkt-cred' ? blk : (sel === '.zu-mkt' ? root : null)));
     save.closest = own(save);
     clear.closest = own(clear);
@@ -141,7 +145,7 @@ function mkPanel(opts = {}) {
     if (sel === '.zu-mkt-mode') return [mode];
     if (sel === '.zu-mkt-color') return [color];
     if (sel === '.zu-mkt-num') return [num];
-    if (sel === '[data-zu-mkt-cred]') return ['jin10', 'tickflow', 'finnhub'].map((pid) => cred[pid].state);
+    if (sel === '[data-zu-mkt-cred]') return CRED_SOURCES.map((pid) => cred[pid].state);
     return [];
   };
   /* 把本面板登记进 document 桩的「打开中的行情分区」：get/set/reset 回执经 zuMktSyncOpen 重渲本面板 */
@@ -200,7 +204,7 @@ function defaultStatus() {
       { id: 'tickflow', admission: 'APPROVED', enabled: false, credentialSet: false, registered: false, gateReason: 'credential' },
       { id: 'jin10', admission: 'APPROVED', enabled: false, credentialSet: false, registered: false, gateReason: 'credential' }
     ],
-    credentialSet: { tickflow: true, finnhub: false, jin10: false },
+    credentialSet: { tickflow: true, finnhub: false, jin10: false, hithink: false },
     chip: { text: '黄金 1.23', tooltip: 't', mode: 'detail', enabled: true, at: 1, takeover: false },
     limits: { watchlistMax: 200, highFreqMax: 12 }
   };
@@ -235,7 +239,7 @@ test('分区登记与排序：data 组、排在资源与性能中心之后（导
   assert.ok(bodyMarket > bodyResmon && bodyMarket < bodyUpdate, '分区正文在 resmon 与 update 之间');
 });
 
-test('名称镜像一致性：ZU_MKT_SOURCES 覆盖构建产物 PROVIDER_ADMISSION 的全部 APPROVED 源（13 个）、无 BLOCKED 源、需凭据标记与登记一致', () => {
+test('名称镜像一致性：ZU_MKT_SOURCES 覆盖构建产物 PROVIDER_ADMISSION 的全部 APPROVED 源（14 个）、无 BLOCKED 源、需凭据标记与登记一致', () => {
   const engine = require('../plugins/zcode-token-usage-statusbar/market-engine.cjs');
   const m = /var ZU_MKT_SOURCES = \[([\s\S]*?)\];/.exec(SRC);
   assert.ok(m, 'ZU_MKT_SOURCES 表在分片里');
@@ -244,12 +248,13 @@ test('名称镜像一致性：ZU_MKT_SOURCES 覆盖构建产物 PROVIDER_ADMISSI
   let mm;
   while ((mm = re.exec(m[1])) !== null) rows.push([mm[1], mm[2] === 'true']);
   const approved = engine.PROVIDER_ADMISSION.filter((r) => r.admission === 'APPROVED');
-  assert.equal(rows.length, approved.length, '表行数 = APPROVED 源数（13）');
+  assert.equal(rows.length, approved.length, '表行数 = APPROVED 源数（14）');
   const ids = rows.map((r) => r[0]);
   assert.equal(new Set(ids).size, ids.length, '表 id 无重复');
   assert.deepEqual(ids.slice().sort(), approved.map((r) => r.id).slice().sort(), '表 id 集合 = 登记表 APPROVED 集合（无遗漏、无多余）');
   assert.equal(ids[0], 'jin10', '金十固定排在数据源第一位（2026-12-12 用户指定）');
-  assert.deepEqual(ids.slice(1), approved.map((r) => r.id).filter((id) => id !== 'jin10'), '其余源保持登记表顺序');
+  assert.equal(ids[1], 'hithink', '同花顺紧跟金十排第二（2026-12-13：排在末位时用户在设置项里找不到它的配置行）');
+  assert.deepEqual(ids.slice(2), approved.map((r) => r.id).filter((id) => id !== 'jin10' && id !== 'hithink'), '其余源保持登记表顺序');
   const blocked = engine.PROVIDER_ADMISSION.filter((r) => r.admission === 'BLOCKED').map((r) => r.id);
   for (const id of blocked) assert.equal(rows.some((r) => r[0] === id), false, 'BLOCKED 源 ' + id + ' 不显示为可切换项');
   for (const [id, needsCred] of rows) {
@@ -276,10 +281,12 @@ test('分区渲染：状态行/损坏行/反馈行/全部控件/数据驱动源�
   }
   assert.ok(h.includes('data-zu-mkt-src="jin10"'), '金十（解禁后）在可切换表里');
   assert.ok(h.includes('需凭据'), '需凭据标记在源表');
-  for (const pid of ['jin10', 'tickflow', 'finnhub']) assert.ok(h.includes('class="zu-mkt-bad zu-mkt-needcred" data-zu-mkt-needcred="' + pid + '"'), pid + ' 的「需凭据」可按源寻址（凭据设置后收起）');
+  for (const pid of CRED_SOURCES) assert.ok(h.includes('class="zu-mkt-bad zu-mkt-needcred" data-zu-mkt-needcred="' + pid + '"'), pid + ' 的「需凭据」可按源寻址（凭据设置后收起）');
   assert.ok(h.includes('data-zu-mkt-help="jin10"'), '「如何设置」可按源寻址');
-  assert.ok(['jin10', 'tickflow', 'finnhub'].every((pid) => h.includes('data-zu-mkt-cred-pid="' + pid + '"')) && h.includes('data-zu-mkt-cred'), '按源凭据行：三个需凭据的源各有一行（带状态字）');
-  assert.equal((h.match(/class="zu-mkt-tok"/g) || []).length, 3, '三个需凭据的源各有一个 Token 输入框');
+  assert.ok(h.includes('data-zu-mkt-help="hithink"') && h.includes('同花顺金融数据') && h.includes('https://fuyao.aicubes.cn/admin/') === false, '同花顺行带「如何设置」与中文名；地址不写进 HTML（点击时经 openHelpUrl 取表里写死的官方页）');
+  assert.ok(h.includes('data-zu-mkt-help="tickflow"') && h.includes('data-zu-mkt-help="finnhub"') && h.includes('https://tickflow.org/dashboard/keys/') === false && h.includes('https://finnhub.io/dashboard') === false, 'TickFlow、Finnhub 行也带「如何设置」（2026-12-13 用户指定）；地址同样不写进 HTML');
+  assert.ok(CRED_SOURCES.every((pid) => h.includes('data-zu-mkt-cred-pid="' + pid + '"')) && h.includes('data-zu-mkt-cred'), '按源凭据行：四个需凭据的源各有一行（带状态字）');
+  assert.equal((h.match(/class="zu-mkt-tok"/g) || []).length, CRED_SOURCES.length, '四个需凭据的源各有一个 Token 输入框');
   assert.ok(h.includes('type="password"'), 'Token 粘贴框是密码框（只写不读）');
   ['compact', 'fixed', 'detail', 'rotate', 'hidden'].forEach((v) => assert.ok(h.includes('value="' + v + '"'), '芯片样式档 ' + v));
   assert.equal(h.includes('value="events"'), false, 'events 是降级档：下拉里没有');
@@ -292,13 +299,24 @@ test('分区渲染：状态行/损坏行/反馈行/全部控件/数据驱动源�
   assert.ok(h.includes('工作区内管理') || h.includes('工作区'), '说明行指向行情工作区');
   assert.ok(h.includes('data-zu-mkt-act="cred-help"') && !h.includes('data-zu-mkt-act="cred-focus"'), '金十行带「如何设置」；不再用跳转按钮（2026-12-12 用户反馈：输入框离金十行太远）');
   assert.ok(h.indexOf('data-zu-mkt-src="jin10"') < h.indexOf('data-zu-mkt-src="sina"'), '金十行排在新浪财经前面');
-  assert.ok(h.indexOf('data-zu-mkt-src="jin10"') < h.indexOf('data-zu-mkt-act="cred-help"'), '金十行里开关在 DOM 上排在「如何设置」之前（label 点标题要切开关，不能激活按钮；2026-12-12 审查实测点标题会打开外链）');
-  assert.ok(/\.zu-mkt \.zu-mkt-setrow>\.zu-mkt-btn\{[^}]*order:-1/.test(h), '「如何设置」靠 CSS order 视觉上排回开关左边');
+  // 「如何设置」在凭据行里、排在「保存」前面（2026-12-13 用户指定）；标题行（label）里不再有按钮——点标题只会切开关
+  // （2026-12-12 曾靠「开关在 DOM 里排在前」＋CSS order:-1 两道补丁绕开，现在按钮不在 label 里，两道都不需要了）
+  for (const pid of ['jin10', 'hithink', 'tickflow', 'finnhub']) {
+    const blkStart = h.indexOf('class="zu-mkt-cred zu-mkt-cred-own" data-zu-mkt-cred-pid="' + pid + '"');
+    assert.ok(blkStart > 0, pid + ' 有凭据行');
+    const blk = h.slice(blkStart, h.indexOf('</div>', blkStart));
+    assert.ok(blk.indexOf('data-zu-mkt-act="cred-help" data-zu-mkt-help="' + pid + '"') > 0, pid + ' 的「如何设置」在凭据行里');
+    assert.ok(blk.indexOf('data-zu-mkt-help="' + pid + '"') < blk.indexOf('data-zu-mkt-act="cred-save"'), pid + '：「如何设置」排在「保存」前面');
+    assert.ok(blk.indexOf('data-zu-mkt-act="cred-save"') < blk.indexOf('data-zu-mkt-act="cred-clear"'), pid + '：保存 → 清除');
+  }
+  assert.equal((h.match(/data-zu-mkt-act="cred-help"/g) || []).length, 4, '四个需凭据的源（金十、同花顺、TickFlow、Finnhub）都登记了官方页，各有「如何设置」');
+  assert.equal(/<label class="zu-mkt-setrow">(?:(?!<\/label>)[\s\S])*data-zu-mkt-act="cred-help"/.test(h), false, '标题行（label）里没有「如何设置」按钮');
+  assert.equal(h.includes('order:-1'), false, '不再需要 CSS order 把按钮挪回左边');
   const jinRow = h.indexOf('data-zu-mkt-src="jin10"');
   const ownRow = h.indexOf('class="zu-mkt-cred zu-mkt-cred-own" data-zu-mkt-cred-pid="jin10"');
   assert.ok(ownRow > jinRow && ownRow < h.indexOf('data-zu-mkt-src="sina"'), '金十的 Token 输入行紧跟在金十行下面、下一个源之前');
   assert.ok(!h.includes('zu-mkt-cred-src'), '不再有「先选源再粘贴」的共用凭据行（2026-12-12 用户反馈：输入框离源行太远）');
-  for (const pid of ['jin10', 'tickflow', 'finnhub']) {
+  for (const pid of CRED_SOURCES) {
     const row = h.indexOf('data-zu-mkt-src="' + pid + '"');
     const own = h.indexOf('data-zu-mkt-cred-pid="' + pid + '"');
     const nextSrc = SOURCES.map(([id]) => h.indexOf('data-zu-mkt-src="' + id + '"')).filter((x) => x > row).sort((x, y) => x - y)[0];
@@ -504,10 +522,46 @@ test('文案全过 L()：英文界面输出英文分区与状态文案（V4 状�
   ctx.state.marketSettings = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
   ctx.zuMktSettingsSync(P.panel);
   assert.ok(P.els.status.textContent.includes('Module on'), '英文模块词');
-  assert.ok(P.els.status.textContent.includes('Approved sources 4/13'), '英文准入计数（状态 providers 里 4 个 APPROVED / 表 13 行）');
-  assert.ok(P.els.status.textContent.includes('Credentials set 1/3'), '英文凭据计数（credentialSet 里 tickflow=true、finnhub/jin10=false）');
+  assert.ok(P.els.status.textContent.includes('Approved sources 4/14'), '英文准入计数（状态 providers 里 4 个 APPROVED / 表 14 行）');
+  assert.ok(P.els.status.textContent.includes('Credentials set 1/4'), '英文凭据计数（credentialSet 里 tickflow=true、finnhub/jin10/hithink=false）');
   assert.ok(!P.els.status.textContent.includes('模块'), '中文状态词不出现');
   assert.ok(/class="zu-mkt-cred zu-mkt-cred-own" data-zu-mkt-cred-pid="jin10"/.test(ctx.zuMktSettingsHtml()) && ctx.zuMktSettingsHtml().includes('Paste token'), '金十有自己的 Token 行（英文）');
+  assert.ok(h.includes('Hithink Finance Data') && !h.includes('同花顺金融数据'), '同花顺源行用英文名');
+});
+
+test('行内「如何设置」：按被点的源打开写死的官方页（金十自助申请页 / 同花顺 API Key 管理页 / TickFlow 控制台 / Finnhub 控制台）；表里没有的源不开任何地址；标题文案中英各一句', () => {
+  const OFFICIAL = { jin10: 'https://mcp.jin10.com/app/', hithink: 'https://fuyao.aicubes.cn/admin/',
+    // 2026-12-13 用户指定补两家：TickFlow 官网首页「管理 API Keys」指向控制台 /dashboard/keys/（未登录先登录）；
+    // Finnhub 官方文档写「You can find your API Key under Dashboard」，链接 /dashboard（未登录先跳登录页）
+    tickflow: 'https://tickflow.org/dashboard/keys/', finnhub: 'https://finnhub.io/dashboard' };
+  for (const lang of ['zh', 'en']) {
+    const opened = [];
+    const ctx = { window: {}, state: { lang, marketSettings: null }, L: (zh, en) => (lang === 'en' ? en : zh), stale: () => false,
+      Date: { now: () => 1 }, document: { activeElement: null, querySelectorAll: () => [], querySelector: () => null }, setTimeout, clearTimeout };
+    ctx.openHelpUrl = (url) => { opened.push(url); };
+    vm.runInNewContext(SRC, ctx, { filename: '05-market-settings.js' });
+    const mkBtn = (pid) => {
+      const btn = elStub({ attrs: { 'data-zu-mkt-act': 'cred-help', 'data-zu-mkt-help': pid } });
+      btn.closest = (sel) => (sel === '[data-zu-mkt-act]' ? btn : (sel === '.zu-mkt' ? {} : null));
+      return btn;
+    };
+    for (const pid of Object.keys(OFFICIAL)) {
+      opened.length = 0;
+      assert.equal(ctx.zuMktSettingsClick(mkBtn(pid)), true, pid + ' 的「如何设置」被认领');
+      assert.deepEqual(opened, [OFFICIAL[pid]], pid + ' 只打开自己写死的官方页');
+    }
+    for (const pid of ['sina', 'coingecko', 'https://evil.example/', 'constructor', '__proto__', null]) {
+      opened.length = 0;
+      assert.equal(ctx.zuMktSettingsClick(mkBtn(pid)), true, '「如何设置」动作一律被认领：' + pid);
+      assert.deepEqual(opened, [], '表里没有的键名不开任何地址：' + pid);
+    }
+    const title = (pid) => ctx.zuMktSettingsHtml().match(new RegExp('data-zu-mkt-help="' + pid + '" title="([^"]*)"'))[1];
+    assert.equal(title('jin10'), lang === 'en' ? 'Open the Jin10 open platform to get or manage a token' : '打开金十数据开放平台：申请或管理 Token', '金十标题文案逐字保留');
+    assert.equal(title('hithink'), lang === 'en' ? 'Open the Hithink Finance Data console to get or manage an API key' : '打开同花顺金融数据管理页：申请或管理 API Key');
+    assert.equal(title('tickflow'), lang === 'en' ? 'Open the TickFlow console to get or manage an API key' : '打开 TickFlow 控制台：申请或管理 API Key');
+    assert.equal(title('finnhub'), lang === 'en' ? 'Open the Finnhub dashboard to get or manage an API key' : '打开 Finnhub 控制台：申请或管理 API Key');
+    assert.equal(Object.keys(OFFICIAL).some((pid) => ctx.zuMktSettingsHtml().includes(OFFICIAL[pid])), false, '四个官方地址都不进 HTML：只在点击时经 openHelpUrl 取用');
+  }
 });
 
 test('按源凭据只写不读：密码框从不回填凭据值；状态字读 status.credentialSet[providerId] 并随所选源走；不读凭据文件', () => {
@@ -549,13 +603,13 @@ test('按源凭据只写不读：密码框从不回填凭据值；状态字读 s
   const c2b = mkctx({ docSections: P2b.docSections, marketSettings: { config: defaultConfig(), status: st2, statusAt: 2, at: 2 } });
   c2b.ctx.zuMktSettingsSync(P2b.panel);
   assert.equal(P2b.els.needBadges.jin10.hidden, true, '金十设置凭据后：标题上的「需凭据」收起');
-  assert.equal(P2b.els.helpBtns.jin10.hidden, true, '设置后「如何设置」也收起');
+  assert.equal(P2b.els.helpBtns.jin10.hidden, false, '设置后「如何设置」仍在：常驻，不随凭据收起（2026-12-13 用户反馈金十设置后按钮不见了——回官方页续期／重签还要用它）');
   assert.equal(P2b.els.cred.jin10.state.textContent, '已设置 ✓', 'Token 行显示已设置');
   // 同一面板上清除凭据后要恢复显示（只收不放＝同一类写死缺陷，不能靠面板重建才自愈）
   const c2c = mkctx({ docSections: P2b.docSections, marketSettings: { config: defaultConfig(), status: defaultStatus(), statusAt: 3, at: 3 } });
   c2c.ctx.zuMktSettingsSync(P2b.panel);
   assert.equal(P2b.els.needBadges.jin10.hidden, false, '清除凭据后「需凭据」恢复显示');
-  assert.equal(P2b.els.helpBtns.jin10.hidden, false, '清除凭据后「如何设置」恢复显示');
+  assert.equal(P2b.els.helpBtns.jin10.hidden, false, '清除凭据后「如何设置」照显');
   // 状态文件缺席或该源无键 → 状态未知，隐藏（不瞎说）
   const P3 = mkPanel();
   ctx.state.marketSettings = { config: defaultConfig(), status: null, statusAt: null, at: 1 };
@@ -810,11 +864,47 @@ test('按源凭据：保存走 market-credential-write（providerId 进载荷、
   A.els.tok.value = 'short';
   assert.equal(a.ctx.zuMktSettingsClick(A.els.credSave), true);
   assert.equal(a.calls.requests.filter((r) => r.action === 'market-credential-write').length, 0, '长度不足不发请求');
-  assert.match(A.els.note.textContent, /8–256/, '行内报长度错');
+  assert.match(A.els.note.textContent, /8–4096/, '行内报长度错');
   // v777 凭据行状态字同位反馈（v758 重放）：错误落在按钮旁（顶部提示在长面板里滚出视口），着错误色
   assert.equal(A.els.credState.hidden, false, '凭据行反馈可见');
-  assert.match(A.els.credState.textContent, /8–256/, '长度错落在凭据行状态字');
+  assert.match(A.els.credState.textContent, /8–4096/, '长度错落在凭据行状态字');
   assert.equal(A.els.credState.classList.contains('zu-mkt-cred-err'), true, '错误着错误色');
+  // 上限（2026-12-13 从 256 放宽到 4096）：同花顺 API Key 是约 900 字符的 JWE（真机 930），要能原样整串发出；4097 字符才拦
+  const A2 = mkPanel();
+  const a2 = mkctx({
+    docSections: A2.docSections, marketSettings: ms,
+    reply: (action, extra) => { if (action === 'market-credential-write') a2.lastCred = extra; return { ok: true }; }
+  });
+  useCred(A2, 'hithink');
+  const jwe = [96, 342, 16, 450, 22].map((n, i) => String.fromCharCode(97 + i).repeat(n)).join('.');   // 与真机同形的五段（只取各段长度）
+  A2.els.tok.value = jwe;
+  assert.equal(a2.ctx.zuMktSettingsClick(A2.els.credSave), true);
+  assert.deepEqual(j(a2.lastCred), { credential: { action: 'set', providerId: 'hithink', token: jwe } }, '930 字符的 Key 原样整串发出');
+  A2.els.tok.value = 'x'.repeat(4097);
+  a2.lastCred = null;
+  a2.ctx.zuMktSettingsClick(A2.els.credSave);
+  assert.equal(a2.lastCred, null, '4097 字符（超上限）不发请求');
+  assert.match(A2.els.note.textContent, /8–4096/, '超上限行内报长度错');
+  assert.match(A2.els.credState.textContent, /8–4096/, '超上限的原因同样落在凭据行状态字');
+  // 字符校验（2026-12-13 现场：用户贴进去的是一段中文备注，长度门放行、落盘成功，之后每次请求都因为放不进 HTTP 请求头
+  // 在引擎内部被拒，界面只报「网络异常」）：含中文、全角、空格、换行、控制字符的草稿不发请求，行内说明原因。
+  // 与行情视图设置页、挂载、主进程域同一口径（首尾空白已在上面 trim，这里判的是 trim 之后的值）
+  for (const [label, value] of [
+    ['中文备注（真机现场同形）', '同花顺金融数据（测试）密钥 abc'],
+    ['中间空格', 'tok 12345678'],
+    ['换行', 'tok-1234\n5678'],
+    ['控制字符', 'tok-1234\u00015678'],
+    ['删除符', 'tok-1234\u007f5678'],
+    ['非英文字母', 'tok-1234é5678'],
+    ['零宽空格', 'tok-1234\u200b5678'],
+  ]) {
+    A2.els.tok.value = value;
+    a2.lastCred = null;
+    a2.ctx.zuMktSettingsClick(A2.els.credSave);
+    assert.equal(a2.lastCred, null, label + '：不发请求');
+    assert.match(A2.els.note.textContent, /英文字母、数字和符号/, label + '：行内说明字符要求');
+    assert.match(A2.els.credState.textContent, /英文字母、数字和符号/, label + '：原因落在凭据行状态字');
+  }
   // 保存：载荷 {action:'set', providerId, token}；成功回执清空输入并给行内反馈；凭据原文只进这一个请求
   const B = mkPanel();
   const b = mkctx({
@@ -889,6 +979,112 @@ test('按源凭据：保存走 market-credential-write（providerId 进载荷、
   e2.ctx.zuMktSettingsClick(E.els.credSave);
   assert.match(E.els.note.textContent, /需要重启 ZCode/, '旧主进程给需重启提示');
   assert.equal(e2.ctx.zuMktNeedRestart, true);
+});
+
+test('按源凭据：校验不过的原因落在本行状态字；改输入框、再次保存或清除后撤掉', () => {
+  /* 2026-12-13 验收量出来的缺口：操作反馈只有分区顶部一处，凭据行在分区下面——面板里滚到看得见某一行的「保存」时，
+   * 顶部那条提示已经在可见范围外（1280×720 下两者永不同屏）。点「保存」被拦下时用户看不到任何反馈。
+   * 原因走 v777 的凭据行状态字反馈（zuMktCredMsg），与保存／清除的结果同一个位置。 */
+  const ms = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
+  const A = mkPanel();
+  const a = mkctx({
+    docSections: A.docSections, marketSettings: ms,
+    reply: (action, extra) => { if (action !== 'market-credential-write') return { ok: false, error: 'unexpected' }; a.lastCred = extra; return { ok: true }; }
+  });
+  useCred(A, 'hithink');
+  const rowState = A.els.cred.hithink.state;
+  assert.match(SRC, /\.zu-mkt-credstate\.zu-mkt-cred-err\{[^}]*zu-ui-c-danger/, '状态字的报错有报错色的样式规则');
+  // 状态字里也会落保存／清除的结果与校验原因（长句）：放不下整条换行，窄到一条都放不下才在内部折行，不横向溢出
+  assert.match(SRC, /\.zu-mkt-credstate\{[^}]*white-space:normal[^}]*overflow-wrap:anywhere[^}]*max-width:100%/, '状态字长句允许换行、可折行且有宽度上限的样式规则');
+  // 字符不过关：本行状态字可见、写的就是原因；别的凭据行不受影响
+  A.els.tok.value = '同花顺金融数据（测试）密钥 abc';
+  a.ctx.zuMktSettingsClick(A.els.credSave);
+  assert.equal(a.calls.requests.filter((r) => r.action === 'market-credential-write').length, 0, '不发请求');
+  assert.equal(rowState.hidden, false, '本行状态字可见');
+  assert.match(rowState.textContent, /英文字母、数字和符号/, '本行状态字写的就是原因');
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), true, '报错样式');
+  assert.equal(A.els.cred.jin10.state.classList.contains('zu-mkt-cred-err'), false, '别的凭据行不受影响');
+  // 长度不过关同样落在行内
+  A.els.tok.value = 'short';
+  a.ctx.zuMktSettingsClick(A.els.credSave);
+  assert.match(rowState.textContent, /8–4096/, '长度错也落在行内');
+  // 改这一行的输入框：本行报错与分区顶部那一条一并撤掉（下一次保存重新判）
+  A.els.tok.value = 'tok-1234567890';
+  assert.equal(a.ctx.zuMktSettingsChange(A.els.tok), false, 'Token 输入框不是设置项：不当作已处理的改动');
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), false, '行内报错撤掉');
+  assert.equal(rowState.textContent, '未设置', '状态字回到状态文件的如实值');
+  assert.equal(A.els.note.textContent, '', '分区顶部的错误一并撤掉');
+  // 别的行的输入框改动不撤这一行的报错
+  A.els.tok.value = 'tok 12345678';
+  a.ctx.zuMktSettingsClick(A.els.credSave);
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), true, '再次不过关：行内报错');
+  a.ctx.zuMktSettingsChange(A.els.cred.finnhub.tok);
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), true, '改别的行：这一行的报错还在');
+  // 输入框没经过 change（程序化赋值后直接保存）：过了校验发请求，上一次的报错被「已保存」顶掉、不残留
+  A.els.tok.value = 'tok-1234567890';
+  a.ctx.zuMktSettingsClick(A.els.credSave);
+  assert.deepEqual(j(a.lastCred), { credential: { action: 'set', providerId: 'hithink', token: 'tok-1234567890' } }, '合法草稿照常发出');
+  assert.match(rowState.textContent, /已保存/, '保存成功的结果落在状态字');
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), false, '保存请求发出后不着错误色');
+  // 清除同样顶掉
+  A.els.tok.value = 'short';
+  a.ctx.zuMktSettingsClick(A.els.credSave);
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), true, '前提：行内报错');
+  a.ctx.zuMktSettingsClick(A.els.credClear);
+  assert.deepEqual(j(a.lastCred), { credential: { action: 'clear', providerId: 'hithink' } }, '清除不带 Token，照常发出');
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), false, '清除后行内报错撤掉');
+  // 分区 DOM 重建（切换界面语言、热重载后；面板关了再开不重建，草稿与报错都还在——独立页实测）：Token 输入框都是空的，
+  // 行内反馈跟着作废，不对着空输入框留着
+  A.els.tok.value = 'tok 12345678';
+  a.ctx.zuMktSettingsClick(A.els.credSave);
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), true, '前提：行内报错');
+  a.ctx.zuMktSettingsHtml();
+  a.ctx.zuMktSyncOpen();
+  assert.equal(rowState.classList.contains('zu-mkt-cred-err'), false, '分区 DOM 重建后行内报错作废');
+  assert.equal(rowState.textContent, '未设置', '重建后状态字回状态文件的如实值');
+  // 主进程报的错（保存失败）：改这一行的输入框同样撤掉——报错说的是上一次提交的那个值
+  const F = mkPanel();
+  const f = mkctx({
+    docSections: F.docSections, marketSettings: ms,
+    reply: (act) => (act === 'market-credential-write' ? { ok: false, error: 'credential credential-store-failed' } : { ok: false, error: 'unexpected' })
+  });
+  useCred(F, 'hithink');
+  F.els.tok.value = 'tok-1234567890';
+  f.ctx.zuMktSettingsClick(F.els.credSave);
+  assert.equal(F.els.credState.classList.contains('zu-mkt-cred-err'), true, '前提：保存失败落在状态字');
+  f.ctx.zuMktSettingsChange(F.els.cred.finnhub.tok);
+  assert.equal(F.els.credState.classList.contains('zu-mkt-cred-err'), true, '改别的行：保存失败的报错还在');
+  f.ctx.zuMktSettingsChange(F.els.tok);
+  assert.equal(F.els.credState.classList.contains('zu-mkt-cred-err'), false, '改这一行输入框后撤掉');
+  assert.equal(F.els.credState.textContent, '未设置', '回到状态文件的如实值');
+  assert.equal(F.els.note.textContent, '', '分区顶部那条一并撤掉');
+  // 成功反馈不在此列：改输入框不撤（它 4s 后自己让位）
+  const G = mkPanel();
+  const g = mkctx({ docSections: G.docSections, marketSettings: ms, reply: (action) => (action === 'market-credential-write' ? { ok: true } : { ok: false, error: 'unexpected' }) });
+  useCred(G, 'hithink');
+  G.els.tok.value = 'tok-1234567890';
+  g.ctx.zuMktSettingsClick(G.els.credSave);
+  assert.match(G.els.credState.textContent, /已保存/, '前提：成功反馈落在状态字');
+  G.els.tok.value = 'tok-1234567891';
+  g.ctx.zuMktSettingsChange(G.els.tok);
+  assert.match(G.els.credState.textContent, /已保存/, '改输入框不撤成功反馈');
+  // 分区顶部已被别的操作的报错顶替（例如凭据保存失败后又改了配置、配置写入失败）：改这一行输入框只撤行内报错，不动顶部那一条
+  const H = mkPanel();
+  const h = mkctx({
+    docSections: H.docSections, marketSettings: ms,
+    reply: (act) => (act === 'market-credential-write' ? { ok: false, error: 'credential credential-store-failed' } : { ok: false, error: 'unexpected' })
+  });
+  useCred(H, 'hithink');
+  H.els.tok.value = 'tok-1234567890';
+  h.ctx.zuMktSettingsClick(H.els.credSave);
+  assert.match(H.els.note.textContent, /保存失败/, '前提：顶部是凭据保存失败的报错');
+  assert.equal(H.els.credState.classList.contains('zu-mkt-cred-err'), true, '前提：行内报错');
+  h.ctx.zuMktNoteShow('保存行情设置失败', true);
+  h.ctx.zuMktSyncOpen();
+  h.ctx.zuMktSettingsChange(H.els.tok);
+  assert.equal(H.els.credState.classList.contains('zu-mkt-cred-err'), false, '行内报错撤掉');
+  assert.equal(H.els.credState.textContent, '未设置', '行内回到状态文件的如实值');
+  assert.match(H.els.note.textContent, /保存行情设置失败/, '顶部别的操作的报错不撤');
 });
 
 /* ============================ v800 设置对齐：面板「行情芯片资产」下拉 ============================ */

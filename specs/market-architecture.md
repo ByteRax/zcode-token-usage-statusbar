@@ -243,7 +243,7 @@ await ctx.workbench.startDraft({ text, workspace? });   // → undefined
 | `chip.set` | `{ mode, instrumentId? }` | mode ∈ `fixed/compact/hidden`；`events/rotate` → `unsupported`（A 降级） |
 | `refresh` | `{ scope:"chip"|"watchlist"|"quote", instrumentId?, range? }` | 绕过 L2 TTL 不绕熔断 / 预算 / 并发；被拒 `rate_limit/budget`。**完整 spec 透传（ADR D19，2026-12-06）**：挂载层把 `{scope, instrumentId, range}` 原样传给引擎 `L.refresh`，引擎转交 `service.refresh(spec)`——`watchlist` 刷新**配置自选**（`market_watchlist.items`，非硬编码默认表），`quote` 刷新指定 `instrumentId`（含其当前 `range` 的图表），`chip` 刷新芯片品种；`instrumentIds` 一律入 `params`（查询顶层会被参数白名单拒绝）；owner 与 peer 路径同语义 |
 | `settings.update` | `{ values: Record<string, string|number|boolean> }` ≤12 键 | D07′：扩展在配置锁内读改写运行目录 `market-config.json`，不再走宿主 `settings.update`；非法值按 `normalizeMarketConfig` 回默认并记诊断（[specs/market-settings-panel.md](market-settings-panel.md) §2） |
-| `credential.set` | `{ token: 8..256 字符 }`（仅金十） | D07′：写入扩展数据目录 `market/credential.json`（0600，只由行情扩展读写）；成功后投影只含 `hasKey:true` |
+| `credential.set` | `{ token }`：首尾空白去掉后 8..4096 字符，且只含可见 ASCII（英文字母、数字、符号，无空格）——不合规回 `invalid-input`（上限 2026-12-13 从 256 放宽：同花顺 API Key 是约 900 字符的 JWE；同日补字符门：凭据要放进 HTTP 请求头，中文、全角、空格、换行发不出去，视图、面板、挂载、主进程域同一口径） | D07′：写入扩展数据目录 `market/credential.json`（0600，只由行情扩展读写）；成功后投影只含 `hasKey:true` |
 | `credential.clear` | `{}` | D07′：删除 `market/credential.json` |
 | `cache.clear` | `{}` | 清 L2 + last-good（last-good 清除需确认标志 `{confirm:true}`，缺省 `invalid-input`） |
 | `settings.reset` | `{ confirm:true }` | 清行情键（不含凭据；凭据单独 clear）；缺确认 `invalid-input` |

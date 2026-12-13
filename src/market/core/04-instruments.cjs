@@ -17,6 +17,9 @@
  *  - tickflow：标的代码形态取自官方 OpenAPI 的规范示例（600000.SH / 000001.SZ / AAPL.US）；港股 N.HK 与
  *    A 股 ETF 按同一形态推导，线上待用合法 key 校准（凭据门控、默认关闭）。
  *  - finnhub：美股代码＝Ticker（官方 Swagger /quote 参数示例 AAPL）。
+ *  - hithink（2026-12-12）：A 股 6 只个股、4 只 ETF 与 6 只 A 股指数的代码形态取自官方 REST 文档示例
+ *    （600519.SH / 000001.SZ / 510300.SH / 000001.SH / 399001.SZ）；其余按同一形态 <代码>.<SH|SZ> 推导，
+ *    线上待用合法 Key 校准（凭据门控、默认关闭）。
  * 全球指数（日经/富时/DAX/CAC/KOSPI/ASX/Bovespa）与现货铜：金十退役后暂无在册数据源——目录可检索、
  * 可加入自选，报价不可用（界面按「暂无数据源」展示，不编造行情）。 */
 "use strict";
@@ -65,12 +68,12 @@ const MKT_INSTRUMENTS = [
   { id: "crypto:spot:HYPEUSD", symbol: "HYPEUSD", name: { zh: "Hyperliquid", en: "Hyperliquid" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 3, providerSymbols: { coingecko: "hyperliquid", coinbase: "HYPE-USD" } },
   { id: "crypto:spot:POLUSD", symbol: "POLUSD", name: { zh: "Polygon", en: "Polygon" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 4, providerSymbols: { coingecko: "polygon-ecosystem-token", coinbase: "POL-USD" } },
   { id: "crypto:spot:SHIBUSD", symbol: "SHIBUSD", name: { zh: "柴犬币", en: "Shiba Inu" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 7, providerSymbols: { coingecko: "shiba-inu", coinbase: "SHIB-USD" } },
-  { id: "index:SSE:000001", symbol: "000001", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000001", tencent: "sh000001", jin10: "000001" }, defaultWatch: true },
-  { id: "index:CSI:000300", symbol: "000300", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000300", tencent: "sh000300", jin10: "000300" } },
-  { id: "index:CSI:000905", symbol: "000905", name: { zh: "中证500", en: "CSI 500" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000905", tencent: "sh000905" } },
-  { id: "index:SSE:000688", symbol: "000688", name: { zh: "科创50", en: "STAR 50" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000688", tencent: "sh000688" } },
-  { id: "index:SZSE:399001", symbol: "399001", name: { zh: "深证成指", en: "SZSE Component" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399001", tencent: "sz399001", jin10: "399001" } },
-  { id: "index:SZSE:399006", symbol: "399006", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399006", tencent: "sz399006", jin10: "399006" } },
+  { id: "index:SSE:000001", symbol: "000001", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000001", tencent: "sh000001", jin10: "000001", hithink: "000001.SH" }, defaultWatch: true },
+  { id: "index:CSI:000300", symbol: "000300", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000300", tencent: "sh000300", jin10: "000300", hithink: "000300.SH" } },
+  { id: "index:CSI:000905", symbol: "000905", name: { zh: "中证500", en: "CSI 500" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000905", tencent: "sh000905", hithink: "000905.SH" } },
+  { id: "index:SSE:000688", symbol: "000688", name: { zh: "科创50", en: "STAR 50" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000688", tencent: "sh000688", hithink: "000688.SH" } },
+  { id: "index:SZSE:399001", symbol: "399001", name: { zh: "深证成指", en: "SZSE Component" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399001", tencent: "sz399001", jin10: "399001", hithink: "399001.SZ" } },
+  { id: "index:SZSE:399006", symbol: "399006", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399006", tencent: "sz399006", jin10: "399006", hithink: "399006.SZ" } },
   { id: "index:HKEX:HSI", symbol: "HSI", name: { zh: "恒生指数", en: "Hang Seng" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: {  sina: "rt_hkHSI", tencent: "hkHSI", jin10: "HSI" }, defaultWatch: true },
   { id: "index:HKEX:HSTECH", symbol: "HSTECH", name: { zh: "恒生科技", en: "Hang Seng Tech" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSTECH", tencent: "hkHSTECH" } },
   { id: "index:HKEX:HSCEI", symbol: "HSCEI", name: { zh: "国企指数", en: "Hang Seng CEI" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSCEI", tencent: "hkHSCEI" } },
@@ -115,16 +118,16 @@ const MKT_INSTRUMENTS = [
   { id: "etf:US:XLRE", symbol: "XLRE", name: { zh: "房地产板块", en: "Real Estate Select Sector" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "etf", group: "sector", region: "US", precision: 2, providerSymbols: { finnhub: "XLRE", tickflow: "XLRE.US" } },
   { id: "etf:US:XLC", symbol: "XLC", name: { zh: "通信服务板块", en: "Communication Services Select Sector" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "etf", group: "sector", region: "US", precision: 2, providerSymbols: { finnhub: "XLC", tickflow: "XLC.US" } },
   { id: "etf:US:XLB", symbol: "XLB", name: { zh: "原材料板块", en: "Materials Select Sector" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "etf", group: "sector", region: "US", precision: 2, providerSymbols: { finnhub: "XLB", tickflow: "XLB.US" } },
-  { id: "equity:SSE:600519", symbol: "600519", name: { zh: "贵州茅台", en: "Kweichow Moutai" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600519.SH" } },
-  { id: "equity:SZSE:000001", symbol: "000001", name: { zh: "平安银行", en: "Ping An Bank" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000001.SZ" } },
-  { id: "equity:SZSE:300750", symbol: "300750", name: { zh: "宁德时代", en: "CATL" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "300750.SZ" } },
-  { id: "equity:SSE:601318", symbol: "601318", name: { zh: "中国平安", en: "Ping An Insurance" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "601318.SH" } },
-  { id: "equity:SSE:600036", symbol: "600036", name: { zh: "招商银行", en: "China Merchants Bank" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600036.SH" } },
-  { id: "equity:SZSE:000858", symbol: "000858", name: { zh: "五粮液", en: "Wuliangye" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000858.SZ" } },
-  { id: "etf:SSE:510300", symbol: "510300", name: { zh: "沪深300ETF", en: "CSI 300 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510300.SH" } },
-  { id: "etf:SSE:510500", symbol: "510500", name: { zh: "中证500ETF", en: "CSI 500 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510500.SH" } },
-  { id: "etf:SZSE:159915", symbol: "159915", name: { zh: "创业板ETF", en: "ChiNext ETF" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "159915.SZ" } },
-  { id: "etf:SSE:588000", symbol: "588000", name: { zh: "科创50ETF", en: "STAR 50 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "588000.SH" } },
+  { id: "equity:SSE:600519", symbol: "600519", name: { zh: "贵州茅台", en: "Kweichow Moutai" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600519.SH", hithink: "600519.SH" } },
+  { id: "equity:SZSE:000001", symbol: "000001", name: { zh: "平安银行", en: "Ping An Bank" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000001.SZ", hithink: "000001.SZ" } },
+  { id: "equity:SZSE:300750", symbol: "300750", name: { zh: "宁德时代", en: "CATL" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "300750.SZ", hithink: "300750.SZ" } },
+  { id: "equity:SSE:601318", symbol: "601318", name: { zh: "中国平安", en: "Ping An Insurance" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "601318.SH", hithink: "601318.SH" } },
+  { id: "equity:SSE:600036", symbol: "600036", name: { zh: "招商银行", en: "China Merchants Bank" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600036.SH", hithink: "600036.SH" } },
+  { id: "equity:SZSE:000858", symbol: "000858", name: { zh: "五粮液", en: "Wuliangye" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000858.SZ", hithink: "000858.SZ" } },
+  { id: "etf:SSE:510300", symbol: "510300", name: { zh: "沪深300ETF", en: "CSI 300 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510300.SH", hithink: "510300.SH" } },
+  { id: "etf:SSE:510500", symbol: "510500", name: { zh: "中证500ETF", en: "CSI 500 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510500.SH", hithink: "510500.SH" } },
+  { id: "etf:SZSE:159915", symbol: "159915", name: { zh: "创业板ETF", en: "ChiNext ETF" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "159915.SZ", hithink: "159915.SZ" } },
+  { id: "etf:SSE:588000", symbol: "588000", name: { zh: "科创50ETF", en: "STAR 50 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "588000.SH", hithink: "588000.SH" } },
   { id: "equity:HKEX:0700", symbol: "0700", name: { zh: "腾讯控股", en: "Tencent Holdings" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "HKD", kind: "equity", group: "equity", region: "HK", precision: 2, providerSymbols: { tickflow: "0700.HK" } },
   { id: "equity:HKEX:9988", symbol: "9988", name: { zh: "阿里巴巴", en: "Alibaba Group" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "HKD", kind: "equity", group: "equity", region: "HK", precision: 2, providerSymbols: { tickflow: "9988.HK" } },
   { id: "equity:HKEX:0005", symbol: "0005", name: { zh: "汇丰控股", en: "HSBC Holdings" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "HKD", kind: "equity", group: "equity", region: "HK", precision: 2, providerSymbols: { tickflow: "0005.HK" } },
@@ -175,6 +178,18 @@ for (const ins of MKT_INSTRUMENTS) mktIndexProviderSymbols(ins);
 /* ---- 自定义资产（V4：用户经在线搜索添加；只存标识符与显示名，不含任何行情） ---- */
 /* 目录是只读常量，自定义资产登记在独立的运行期索引里：条目形态受 mktNormalizeCustomInstrument 严格校验，
  * 与内置目录同一 ID 即拒绝（内置目录优先），同一进程内幂等。上限 MKT_LIMITS.customInstrumentsMax。 */
+/* 市场命名空间 → 币种 / 时区的事实（ID 第二段是市场命名空间：上交所的股票以人民币计价、按上海时间交易，
+ * 这是市场的事实，不是猜测）。条目没给 currency / timezone 时按它补；不在表里的市场不猜（币种 null、时区 UTC）。
+ * THS 是同花顺指数 / 板块（由 A 股成分股算出）：人民币口径、北京时间，没有对应交易所。 */
+const MKT_CUSTOM_MARKET_FACTS = Object.create(null);
+MKT_CUSTOM_MARKET_FACTS.SSE = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.CSI = { currency: "CNY", timezone: "Asia/Shanghai" };   // 中证指数（目录里沪深 300 / 中证 500 的命名空间）
+MKT_CUSTOM_MARKET_FACTS.SZSE = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.BSE = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.THS = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.HKEX = { currency: "HKD", timezone: "Asia/Hong_Kong" };
+MKT_CUSTOM_MARKET_FACTS.US = { currency: "USD", timezone: "America/New_York" };
+MKT_CUSTOM_MARKET_FACTS.spot = { currency: "USD", timezone: "UTC" };   // 现货加密（coingecko 在线候选拼出的 crypto:spot:*，与内置同口径）
 const MKT_CUSTOM_INSTRUMENTS = Object.create(null);   // id → ins（无原型）
 function mktNormalizeCustomInstrument(raw) {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -197,8 +212,11 @@ function mktNormalizeCustomInstrument(raw) {
     clean[pid] = sym;
   }
   const exchange = typeof raw.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(raw.exchange) ? raw.exchange : market;
-  const currency = typeof raw.currency === "string" && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency : null;
-  const tz = typeof raw.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z_+\-]+){0,2}$/.test(raw.timezone) ? raw.timezone : "UTC";
+  const facts = mktIsOwn(MKT_CUSTOM_MARKET_FACTS, market) || null;
+  const currency = typeof raw.currency === "string" && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency
+    : (facts ? facts.currency : null);                     // 没给：按市场事实补；不在表里的市场不猜
+  const tz = typeof raw.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z_+\-]+){0,2}$/.test(raw.timezone) ? raw.timezone
+    : (facts ? facts.timezone : "UTC");
   return {
     id,
     symbol,
@@ -206,7 +224,7 @@ function mktNormalizeCustomInstrument(raw) {
     exchange,
     timezone: tz,
     currency,
-    quoteUnit: assetType === "fx" ? "rate" : currency,
+    quoteUnit: assetType === "fx" ? "rate" : assetType === "index" ? "点" : currency,   // 指数是点位不是货币金额（与内置指数同口径）
     kind: assetType,
     group: assetType,
     region: market,

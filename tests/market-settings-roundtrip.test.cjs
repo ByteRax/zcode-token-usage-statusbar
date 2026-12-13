@@ -8,11 +8,11 @@
 //  文件名   market-config.json / market-status.json → market-v4-config.json / market-v4-status.json（留证名随文件名）；
 //           V3 文件互不相干（不读、不写、不删除）——各用例顺带锁
 //  version  1 → 4（schema raxbox.market.config/4；version 不对的文件整份按默认）
-//  数据源   4 个（三源准入 + 金十）→ 15 个（13 APPROVED，其中 tickflow / finnhub / jin10 需凭据且默认关，金十
-//           2026-12-12 解禁回 APPROVED；2 个 BLOCKED）
+//  数据源   4 个（三源准入 + 金十）→ 16 个（14 APPROVED，其中 tickflow / finnhub / jin10 / hithink 需凭据且默认关，金十
+//           2026-12-12 解禁回 APPROVED、同花顺同日接入；2 个 BLOCKED）
 //  自选     {items, highFreq, groups} → {version, revision, items, highFreq, groups, memberships}，缺失时落精选预设
 //  字符串   三个对象键的 JSON 字符串形态 V4 起不再接受（V3 用例「两侧都读得出来」→「两侧都按默认读出、口径一致」）
-//  状态行   「金十 Token：未设置」→「已设凭据 n/3」；准入数分母是 13 个已准入源；原因带人话 + 原始代码
+//  状态行   「金十 Token：未设置」→「已设凭据 n/4」；准入数分母是 14 个已准入源；原因带人话 + 原始代码
 //           （V3 的「引擎加载失败 / Windows 上暂不支持」两句在 V4 域改造时曾退回成只显代码，本文件锁定已恢复）
 //  revision 自选修订号随 V4 自选形状；扩展侧 reorder 改走真实挂载动作（视图走的就是它）验 stale expectedRevision
 const test = require("node:test");
@@ -36,14 +36,14 @@ const j = (x) => JSON.parse(JSON.stringify(x));   // VM 域里的对象先落到
 const XAU = "commodity:spot:XAUUSD";
 
 const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
-  "tickflow", "finnhub", "bls", "twelvedata", "jin10"];
+  "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink"];
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
-  bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "APPROVED",
+  bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "APPROVED", hithink: "APPROVED",
 };
-// 需凭据的已准入源（2026-12-12 金十解禁进这一组）；缺省启用：免 key 的 10 个源开，需凭据与 BLOCKED 的关
-const NEEDS_CREDENTIAL = new Set(["tickflow", "finnhub", "jin10"]);
+// 需凭据的已准入源（2026-12-12 金十解禁进这一组，同花顺接入同组）；缺省启用：免 key 的 10 个源开，需凭据与 BLOCKED 的关
+const NEEDS_CREDENTIAL = new Set(["tickflow", "finnhub", "jin10", "hithink"]);
 const DEFAULT_ENABLED = Object.fromEntries(PRODUCT_IDS.map((id) => [id, ADMISSION[id] === "APPROVED" && !NEEDS_CREDENTIAL.has(id)]));
 const providersOf = (overrides) => j(Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: overrides && overrides[id] !== undefined ? overrides[id] : DEFAULT_ENABLED[id] }])));
 const ALL_OFF = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: false }]));
@@ -142,7 +142,7 @@ test("逐源合并在两侧都成立：主进程关一个源、扩展关另一�
   assert.equal(c.coinbase.enabled, false);
   await main.zuMarketApplyPatch(dir, { market_providers: { eastmoney: { enabled: false }, tickflow: { enabled: true } } });
   c = main.zuMarketReadConfig(dir).config.market_providers;
-  assert.deepEqual(j(c), providersOf({ sina: false, coinbase: false, eastmoney: false, tickflow: true }), "15 个源：两侧的三次写入都在，其余取缺省");
+  assert.deepEqual(j(c), providersOf({ sina: false, coinbase: false, eastmoney: false, tickflow: true }), "16 个源：两侧的三次写入都在，其余取缺省");
   assert.deepEqual(j(ext.readMarketConfigFile(dir).config.market_providers), j(c), "扩展读出同一份逐源结果");
   // 关到 false 不删同意记录（保留历史）；重新开启覆盖刷新
   await main.zuMarketApplyPatch(dir, { market_providers: { tickflow: { enabled: false } } });
@@ -258,7 +258,7 @@ const fakeStatus = () => ({
   module: { enabled: true, state: "active", reason: "" }, engine: { role: "owner", status: "active", reason: "", generation: 1 },
   platform: process.platform,
   providers: PRODUCT_IDS.map((id) => ({ id, admission: ADMISSION[id], enabled: DEFAULT_ENABLED[id], registered: DEFAULT_ENABLED[id], gateReason: DEFAULT_ENABLED[id] ? null : (ADMISSION[id] === "APPROVED" ? "credential" : "admission") })),
-  credentialSet: { tickflow: false, finnhub: true, jin10: false }, chip: null, limits: { watchlistMax: 200, highFreqMax: 12 },
+  credentialSet: { tickflow: false, finnhub: true, jin10: false, hithink: false }, chip: null, limits: { watchlistMax: 200, highFreqMax: 12 },
 });
 
 test("主进程真实推帧 → 浮层 __zusagePluginUpdate 的真实消费段 → 05 分片真实回填", { timeout: 10000 }, async () => {
@@ -281,8 +281,8 @@ test("主进程真实推帧 → 浮层 __zusagePluginUpdate 的真实消费段 �
   const line = P.statNode.textContent;
   assert.match(line, /模块开/, "真实消费段 → 真实 zuMktOnPush → 真实回填：状态行显示主进程那一帧里的模块状态");
   assert.match(line, /引擎 运行中/);
-  assert.match(line, /已准入数据源 13\/13/, "13 个已准入源（分母是面板列出的 13 个，BLOCKED 的 2 个不计）");
-  assert.match(line, /已设凭据 1\/3/, "按源凭据：finnhub 已设、tickflow / jin10 未设");
+  assert.match(line, /已准入数据源 14\/14/, "14 个已准入源（分母是面板列出的 14 个，BLOCKED 的 2 个不计）");
+  assert.match(line, /已设凭据 1\/4/, "按源凭据：finnhub 已设、tickflow / jin10 / hithink 未设");
   /* 不带 marketSettings 的普通插件状态帧不会抹掉已有数据 */
   P.feed({ rateLine: true, restartNotice: true });
   assert.equal(P.state.marketSettings.config.market_color_mode, "intl");
@@ -367,12 +367,12 @@ test("真实状态 → 真实状态行：引擎在跑显示「运行中」；开
   assert.deepEqual(j(idle.status.module), { enabled: true, state: "loading", reason: "not_started" }, "没有需求：引擎不启动，模块状态是 loading（契约 §1 四态之一）");
   assert.match(idle.line, /模块开 · 引擎 未启动/, "开关开着、引擎还没被用到：如实说「未启动」，不说「启动中」");
   assert.doesNotMatch(idle.line, /已关闭|运行中|启动中/);
-  assert.match(idle.line, /已准入数据源 13\/13/, "引擎没启动，准入数照状态文件（登记镜像）");
+  assert.match(idle.line, /已准入数据源 14\/14/, "引擎没启动，准入数照状态文件（登记镜像）");
   const off = await realFrame({ market_enabled: false }, false);
   assert.match(off.line, /模块关 · 引擎 已关闭/, "状态文件：" + JSON.stringify(off.status.module));
   /* 准入数与凭据照状态文件原样显示 */
-  assert.match(off.line, /已准入数据源 13\/13/, "13 个已准入源（真实状态文件里的 admission，BLOCKED 的 2 个不计）");
-  assert.match(off.line, /已设凭据 0\/3/, "三个需凭据的源都没设");
+  assert.match(off.line, /已准入数据源 14\/14/, "14 个已准入源（真实状态文件里的 admission，BLOCKED 的 2 个不计）");
+  assert.match(off.line, /已设凭据 0\/4/, "四个需凭据的源都没设");
   /* 主进程真实推帧带的就是这份状态：喂浮层真实消费段，得到同一行文案 */
   const P = overlayPanel();
   P.feed(off.frame);

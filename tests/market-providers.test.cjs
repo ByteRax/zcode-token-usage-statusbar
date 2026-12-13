@@ -10,7 +10,7 @@ const { loadMarket } = require("./helpers/market-slices.cjs");
 const m = loadMarket({
   layers: ["core", "transport", "providers", "services"],
   expose: [
-    "mktSinaCreate", "mktTencentCreate", "mktEastmoneyCreate", "mktJin10SourceCreate", "MKT_DEFAULT_WATCHLIST",
+    "mktSinaCreate", "mktTencentCreate", "mktEastmoneyCreate", "mktJin10SourceCreate", "mktHithinkCreate", "MKT_DEFAULT_WATCHLIST",
     "provJin10ClientCreate", "mktBuildRegistry", "MARKET_PROVIDER_ADMISSION",
     "MKT_INSTRUMENTS", "mktErr", "mktInstrumentOf", "mktCreateService", "MKT_ERRORS",
   ],
@@ -856,14 +856,14 @@ test("[MC-PROV-27] 新浪 sh/sz（A 股指数）：今开 [1] 昨收 [2] 现价 
   assert.deepEqual(rb.quotes.map((x) => x.instrumentId).sort(), ["index:SSE:000688", "index:SZSE:399001"]);
 });
 
-test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不丢、金十映射恰 27 项且符号与品种 symbol 一致）；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
+test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不丢、金十映射恰 27 项且符号与品种 symbol 一致、同花顺映射恰 16 项 A 股）；取不到或无法核实的候选不登记", { timeout: 10000 }, () => {
   // 2026-12-12 变更：金十解禁，官方品种表对上的 27 项（贵金属 5 / 外汇 8 / 指数 14）写入 providerSymbols.jin10
   assert.equal(m.MKT_INSTRUMENTS.length, 126);
   const sym = (id) => m.MKT_INSTRUMENTS.find((i) => i.id === id).providerSymbols;
   assert.deepEqual(sym("index:HKEX:HSTECH"), { sina: "rt_hkHSTECH", tencent: "hkHSTECH" });
   assert.deepEqual(sym("index:HKEX:HSCEI"), { sina: "rt_hkHSCEI", tencent: "hkHSCEI" });
-  assert.deepEqual(sym("index:SSE:000688"), { sina: "sh000688", tencent: "sh000688" });
-  assert.deepEqual(sym("index:CSI:000905"), { sina: "sh000905", tencent: "sh000905" });
+  assert.deepEqual(sym("index:SSE:000688"), { sina: "sh000688", tencent: "sh000688", hithink: "000688.SH" });
+  assert.deepEqual(sym("index:CSI:000905"), { sina: "sh000905", tencent: "sh000905", hithink: "000905.SH" });
   assert.deepEqual(sym("futures:COMEX:HG:continuous"), { sina: "hf_HG", tencent: "hf_HG" });
   assert.deepEqual(sym("commodity:spot:XPDUSD"), { sina: "hf_XPD", tencent: "hf_XPD", jin10: "XPDUSD" });
   assert.equal(sym("commodity:spot:XAUUSD").tencent, "hf_XAU", "默认芯片品种黄金有第二来源");
@@ -878,6 +878,22 @@ test("[MC-PROV-28] 目录映射（V4 126 项：V3 实测登记的符号一个不
     "index:KR:KS11", "index:SSE:000001", "index:SZSE:399001", "index:SZSE:399006", "index:UK:FTSE", "index:US:DJI", "index:US:SPX",
   ].sort(), "金十映射恰好是官方品种表对上的 27 项（贵金属 5 / 外汇 8 / 指数 14）");
   for (const i of jin10Mapped) assert.equal(i.providerSymbols.jin10, i.symbol, i.id + "：金十符号与品种 symbol 一致");
+  // 2026-12-12 变更：同花顺接入，A 股 16 项（指数 6 / 股票 6 / ETF 4）写入 providerSymbols.hithink（同花顺代码＝代码＋.SH / .SZ）
+  const htMapped = m.MKT_INSTRUMENTS.filter((i) => i.providerSymbols && i.providerSymbols.hithink !== undefined);
+  assert.deepEqual(htMapped.map((i) => i.id).sort(), [
+    "equity:SSE:600036", "equity:SSE:600519", "equity:SSE:601318", "equity:SZSE:000001", "equity:SZSE:000858", "equity:SZSE:300750",
+    "etf:SSE:510300", "etf:SSE:510500", "etf:SSE:588000", "etf:SZSE:159915",
+    "index:CSI:000300", "index:CSI:000905", "index:SSE:000001", "index:SSE:000688", "index:SZSE:399001", "index:SZSE:399006",
+  ].sort(), "同花顺映射恰好是 A 股 16 项（指数 6 / 股票 6 / ETF 4）");
+  for (const i of htMapped) {
+    assert.equal(i.providerSymbols.hithink, i.symbol + (i.exchange === "SZSE" ? ".SZ" : ".SH"), i.id + "：同花顺代码＝代码＋市场后缀");
+    if (i.providerSymbols.tickflow !== undefined) assert.equal(i.providerSymbols.hithink, i.providerSymbols.tickflow, i.id + "：与 tickflow 的同花顺代码一致");
+  }
+  assert.equal(htMapped.filter((i) => i.providerSymbols.tickflow === undefined).length, 6, "六只指数此前只有抓取源：现在多一家官方源");
+  assert.equal(htMapped.length, 16);
+  const cnStocks = m.MKT_INSTRUMENTS.filter((i) => (i.group === "equity" || i.group === "etf") && /^(SSE|SZSE|BSE)$/.test(i.exchange));
+  assert.ok(cnStocks.length === 10 && cnStocks.every((i) => i.providerSymbols.hithink !== undefined), "目录里沪深交易所的 10 只股票 / ETF 全部登记了同花顺代码（美股 / 港股不在该源的公开接入范围内，不登记）");
+  assert.ok(m.MKT_INSTRUMENTS.filter((i) => i.group === "equity" && i.exchange !== "SSE" && i.exchange !== "SZSE").every((i) => i.providerSymbols.hithink === undefined), "非 A 股股票不登记同花顺代码");
   assert.equal(sym("fx:USD:CNH").tencent, undefined, "腾讯 whUSDCNH 不返回：保持只有新浪（V4 省键而非 null 占位）");
   assert.equal(sym("fx:USD:CNH").jin10, undefined, "USDCNH 在金十标注「美元/人民币」、在岸离岸不明：故意不映射");
   assert.equal(sym("fx:USD:CHF").sina, "fx_susdchf", "美元/瑞郎的新浪代码更正（fx_suschf 上游返回空）");
@@ -1045,11 +1061,11 @@ test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品�
   assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
 });
 
-test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十 2026-12-12 解禁为 APPROVED（需凭据、真实 Token 冒烟）；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
+test("[MC-PROV-36] 生产登记表如实记录（V4 16 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十 2026-12-12 解禁为 APPROVED（需凭据、真实 Token 冒烟）；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
   const byId = Object.fromEntries(m.MARKET_PROVIDER_ADMISSION.map((r) => [r.id, r]));
   // 2026-12-12 变更：金十解禁回 APPROVED + needsCredential（用户自备 Token 的客户端模式，真实冒烟已做）
   assert.deepEqual(Object.keys(byId).sort(),
-    ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "finnhub", "frankfurter", "fred", "jin10", "sina", "tencent", "tickflow", "twelvedata", "ustreasury"]);
+    ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "tencent", "tickflow", "twelvedata", "ustreasury"]);
   // 全表公共形状：准入状态只允许 APPROVED | BLOCKED，且都带登记日期与证据
   for (const r of m.MARKET_PROVIDER_ADMISSION) {
     assert.ok(r.admission === "APPROVED" || r.admission === "BLOCKED", r.id + "：状态二值");
@@ -1097,8 +1113,20 @@ test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取�
   const jDecision = byId.jin10.evidence.filter((e) => e && e.kind === "decision");
   assert.ok(jDecision.length === 1 && String(jDecision[0].note).includes("没有供应方书面许可") && String(jDecision[0].note).includes("默认关闭"),
     "jin10：准入依据写明维护者决定、无供应方书面许可、默认关闭");
-  // 快照口径：13 准入 / 2 未准入
-  assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "APPROVED").length, 13, "13 条 APPROVED");
+  // 同花顺（2026-12-12 接入）：与 tickflow / finnhub 同档——官方契约 + 无 Key 探测（端点可达、鉴权门控）+ 带 Key 数据路径未实测；
+  // 条款未归档 / 额度未查证照实入档；准入依据写明无书面许可、默认关闭，并挂「待维护者复核」
+  assert.equal(byId.hithink.admission, "APPROVED", "hithink：接入准入");
+  assert.equal(byId.hithink.needsCredential, true, "hithink needsCredential：用户自备 API Key，无 Key 不登记");
+  assert.equal(byId.hithink.approvedAt, "2026-12-12", "hithink：批准日期＝接入日");
+  const hKinds = byId.hithink.evidence.map((e) => e && e.kind);
+  assert.ok(hKinds.includes("spec") && hKinds.includes("smoke") && hKinds.includes("smoke-missing"), "hithink：官方契约 + 无 Key 探测在档，带 Key 的数据路径仍是 smoke-missing");
+  assert.ok(hKinds.includes("terms-missing") && hKinds.includes("quota-unknown"), "hithink：条款未归档、额度未查证照实入档");
+  const hDecision = byId.hithink.evidence.filter((e) => e && e.kind === "decision");
+  assert.ok(hDecision.length === 1 && String(hDecision[0].note).includes("没有供应方书面许可") && String(hDecision[0].note).includes("默认关闭"),
+    "hithink：准入依据写明维护者决定、无供应方书面许可、默认关闭");
+  assert.ok(byId.hithink.maintainerNeeds.some((x) => String(x).startsWith("复核本条准入决定")), "hithink：准入决定待维护者复核");
+  // 快照口径：14 准入 / 2 未准入
+  assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "APPROVED").length, 14, "14 条 APPROVED");
   assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "BLOCKED").length, 2, "2 条 BLOCKED");
   for (const id of ["bls", "twelvedata"]) {
     assert.equal(byId[id].admission, "BLOCKED", id + "：V4 判 BLOCKED");
@@ -1106,7 +1134,7 @@ test("[MC-PROV-36] 生产登记表如实记录（V4 15 条）：3 个 V3 抓取�
   }
   // 准入状态写在三处，这是第二处：适配器 manifest 的 admission 自述（挂载层镜像由 MC-PROD-05 锁定）。
   // 2026-12-12 变更：金十解禁回登记表（工厂也重新登记），适配器自述改回 APPROVED 与登记表同步；四个在册抓取源全钉。
-  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"]]) {
+  for (const [create, id] of [[m.mktSinaCreate, "sina"], [m.mktTencentCreate, "tencent"], [m.mktEastmoneyCreate, "eastmoney"], [m.mktJin10SourceCreate, "jin10"], [m.mktHithinkCreate, "hithink"]]) {
     assert.equal(create(m.MKT_INSTRUMENTS).manifest.admission, byId[id].admission, id + "：manifest 自述与登记表一致");
   }
 });

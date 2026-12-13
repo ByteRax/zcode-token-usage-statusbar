@@ -233,6 +233,7 @@
       border-bottom: 1px solid var(--mkt-border); padding: 9px 0; flex-wrap: wrap;
     }
     .form-row .grow { min-width: 130px; }
+    .cred-hint { flex-basis: 100%; color: var(--mkt-warn); }
     .primary { background: var(--mkt-accent); color: var(--mkt-on-accent); font-weight: 600; }
     .primary:hover { opacity: 0.88; background: var(--mkt-accent); }
     .outline { border: 1px solid var(--mkt-border); }
@@ -592,8 +593,12 @@
           provAdmission: "已准入", provBlocked: "未准入", provEnabled: "已启用", provOff: "未启用",
           provGate: "未生效：@1", gate_admission: "未通过准入审核", gate_disabled: "已被停用",
           gate_consent: "缺少同意记录", gate_credential: "未设置凭据",
-          provCaps: "能力", credFor: "@1 Token", credPh: "粘贴 Token（8–256 字符）", credSave: "保存",
-          credClear: "清除", credSet: "已设置", credUnset: "未设置", credLen: "长度需在 8–256 字符",
+          provCaps: "能力", credFor: "@1 Token", credPh: "粘贴 Token（8–4096 字符）", credSave: "保存",
+          credClear: "清除", credSet: "已设置", credUnset: "未设置", credLen: "长度需在 8–4096 字符",
+          credChars: "Token 只能含英文字母、数字和符号（首尾空白会自动去掉）",
+          credHelp: "如何设置", credHelp_jin10: "打开金十数据开放平台：申请或管理 Token",
+          credHelp_hithink: "打开同花顺金融数据管理页：申请或管理 API Key",
+          credHelp_tickflow: "打开 TickFlow 控制台：申请或管理 API Key", credHelp_finnhub: "打开 Finnhub 控制台：申请或管理 API Key",
           credSaved: "Token 已保存", credCleared: "Token 已清除",
           setQuiet: "静默时段", setCooldown: "默认冷却（分钟）", setAlertOn: "启用预警",
           setReset: "恢复默认设置", resetConfirm: "我确认清除行情配置（不含凭据）", resetNeed: "先勾选确认框才会执行",
@@ -831,8 +836,12 @@
           provAdmission: "Approved", provBlocked: "Blocked", provEnabled: "Enabled", provOff: "Off",
           provGate: "Inactive: @1", gate_admission: "not admitted", gate_disabled: "disabled",
           gate_consent: "consent missing", gate_credential: "credential missing",
-          provCaps: "Capabilities", credFor: "@1 token", credPh: "Paste token (8–256 chars)", credSave: "Save",
-          credClear: "Clear", credSet: "Saved", credUnset: "Not set", credLen: "Length must be 8–256",
+          provCaps: "Capabilities", credFor: "@1 token", credPh: "Paste token (8–4096 chars)", credSave: "Save",
+          credClear: "Clear", credSet: "Saved", credUnset: "Not set", credLen: "Length must be 8–4096",
+          credChars: "Token may contain only letters, digits and symbols (surrounding spaces are trimmed)",
+          credHelp: "How to get one", credHelp_jin10: "Open the Jin10 open platform to get or manage a token",
+          credHelp_hithink: "Open the Hithink Finance Data console to get or manage an API key",
+          credHelp_tickflow: "Open the TickFlow console to get or manage an API key", credHelp_finnhub: "Open the Finnhub dashboard to get or manage an API key",
           credSaved: "Token saved", credCleared: "Token cleared",
           setQuiet: "Quiet hours", setCooldown: "Default cooldown (min)", setAlertOn: "Enable alerts",
           setReset: "Reset settings", resetConfirm: "I confirm clearing market settings (credentials kept)", resetNeed: "Tick the confirmation box first",
@@ -3828,7 +3837,10 @@
             }
             var d = res.data || {};
             var local = Array.isArray(d.items) ? d.items : [];
-            var online = d.online && isPlainObj(d.online) && Array.isArray(d.online.items) ? d.online.items : null;
+            /* 在线段只在首段渲染：引擎的在线检索不分页，「更多结果」带回的是同一批候选，追加段不重复画。
+             * online 块由挂载归一（onlineBlock）：status=ok 才有 items；skipped（没关键词）/ unavailable（模块关）不提示。 */
+            var onl = !append && d.online && isPlainObj(d.online) ? d.online : null;
+            var online = onl && onl.status === "ok" && Array.isArray(onl.items) ? onl.items : null;
             if (local.length && (!append || !results.children.length)) results.appendChild(el("div", "small muted", t("searchLocal")));   // 小标题只在段首写：追加段不重复
             local.forEach(function (row) { results.appendChild(searchRow(row, row.instrumentId, true)); });
             if (online !== null) {
@@ -3836,8 +3848,8 @@
                 results.appendChild(el("div", "small muted", t("searchOnline")));
                 online.forEach(function (row) { results.appendChild(searchRow(row, row.candidateId || null, false)); });
               }   // online 空数组：如实只显示本地段，不伪造在线结果
-            } else if (onlineTgl.checked) {
-              results.appendChild(el("div", "small muted", t("searchOnlineNA")));   // 无已登记在线源：如实说明
+            } else if (onlineTgl.checked && !append && (!onl || onl.reason === "no-online-source")) {
+              results.appendChild(el("div", "small muted", t("searchOnlineNA")));   // 没有可用的在线源：如实说明
             }
             if (local.length >= 20) {
               var more = el("button", "outline", t("searchMore"));
@@ -4506,9 +4518,28 @@
         var snap = S.snaps.settings;
         return snap && snap.data && snap.data.config ? snap.data.config : {};
       }
+      /* 数据源中心的显示顺序：挂载按登记表顺序给（金十数据、同花顺金融数据排在末段），呈现顺序在这里调。
+       * 2026-12-13 用户指定：金十数据排在腾讯财经前面；同花顺金融数据紧跟金十数据（原先垫底、在两个未准入源之后，
+       * 用户反馈在设置项里找不到）。只挪点名的源，其余保持来料顺序——登记表以后新增源不用改这里。
+       * ⚙ 面板的同名列表另有自己的顺序（05-market-settings 分片的 ZU_MKT_SOURCES：金十第一、同花顺第二）。 */
+      var SETTINGS_SOURCE_MOVES = [["jin10", "tencent"], ["hithink", "tencent"]];
       function settingsProviders() {
         var snap = S.snaps.settings;
-        return snap && snap.data && Array.isArray(snap.data.providers) ? snap.data.providers : [];
+        var out = snap && snap.data && Array.isArray(snap.data.providers) ? snap.data.providers.slice() : [];
+        SETTINGS_SOURCE_MOVES.forEach(function (mv) {
+          var from = -1, before = -1;
+          out.forEach(function (p, i) {
+            if (!p) return;
+            if (from < 0 && p.id === mv[0]) from = i;
+            if (before < 0 && p.id === mv[1]) before = i;
+          });
+          if (from < 0 || before < 0 || from === before - 1) return;   // 缺任一端、或已紧挨在前面：不动
+          var row = out.splice(from, 1)[0];
+          before = -1;
+          out.forEach(function (p, i) { if (before < 0 && p && p.id === mv[1]) before = i; });
+          out.splice(before, 0, row);
+        });
+        return out;
       }
       function setRow(label, desc, ctl) {
         var r = el("div", "form-row");
@@ -4579,15 +4610,27 @@
         chipSel.setAttribute("aria-label", t("setChipAsset"));
         pkey(chipSel, "set-chip-asset");
         var chipIds = [];
-        var wSnap0 = S.snaps.watch;
-        var wRows0 = wSnap0 && wSnap0.data && Array.isArray(wSnap0.data.items) ? wSnap0.data.items : [];
-        wRows0.forEach(function (r) { chipIds.push(r.instrumentId); });
+        var named = {};
+        // 选项与浮层面板同一条来源：挂载在 settings 快照里给好的 chipChoices（自选顺序＋当前品种；name 是双语名、symbol 是代码）。
+        // 不从自选页的快照推——设置页不拉自选分节（没进过自选页就没有它），而自选页上次回的还是筛选、排序后的子集：
+        // 2026-12-12 真机上这里只剩当前品种一项，浮层面板却列着整个自选。
+        var choices0 = sSnap0 && sSnap0.data && Array.isArray(sSnap0.data.chipChoices) ? sSnap0.data.chipChoices : null;
+        if (choices0) {
+          choices0.forEach(function (c) {
+            if (!c || typeof c.id !== "string" || !c.id || named[c.id]) return;
+            named[c.id] = { name: c.name, symbol: c.symbol };
+            chipIds.push(c.id);
+          });
+        } else {
+          // 旧挂载（settings 快照里还没有 chipChoices）：沿用旧的推导——自选页的行，叫不出名字的到行情列表里找
+          var wRows0 = S.snaps.watch && S.snaps.watch.data && Array.isArray(S.snaps.watch.data.items) ? S.snaps.watch.data.items : [];
+          var mRows0 = S.snaps.market && S.snaps.market.data && Array.isArray(S.snaps.market.data.items) ? S.snaps.market.data.items : [];
+          wRows0.forEach(function (r) { named[r.instrumentId] = r; });
+          mRows0.forEach(function (r) { if (!named[r.instrumentId]) named[r.instrumentId] = r; });
+          wRows0.forEach(function (r) { chipIds.push(r.instrumentId); });
+        }
         if (vals.market_chip_instrument && chipIds.indexOf(vals.market_chip_instrument) < 0) chipIds.unshift(vals.market_chip_instrument);
         // 选项写资产名（＋代码），不写内部 id；叫不出名字（不在任何已加载列表里）才如实显示 id
-        var named = {};
-        wRows0.forEach(function (r) { named[r.instrumentId] = r; });
-        var mRows0 = S.snaps.market && S.snaps.market.data && Array.isArray(S.snaps.market.data.items) ? S.snaps.market.data.items : [];
-        mRows0.forEach(function (r) { if (!named[r.instrumentId]) named[r.instrumentId] = r; });
         chipIds.forEach(function (cid) {
           var nr = named[cid], nl = nr ? rowLabel(nr) : "";
           var o = el("option", null, nl ? nl + (nr.symbol && nr.symbol !== nl ? " " + nr.symbol : "") : cid);
@@ -4740,6 +4783,20 @@
         var k = "cap_" + code;
         return t(k) !== k ? t(k) : String(code);
       }
+      /* 凭据形状门：与 ⚙ 面板（05-market-settings 分片）、挂载 credential.set／凭据请求文件、主进程域 market-credential-write
+       * 同一口径。2026-12-13 从 256 放宽到 4096：同花顺 API Key 是约 900 字符的 JWE（真机输入框里 930），旧上限让「保存」一直灰着。
+       * 同日补字符门：首尾空白去掉后只含可见 ASCII（0x21–0x7E，无空格）——凭据要放进 HTTP 请求头，中文、全角、空格、换行
+       * 发不出去；只查长度会把一段中文备注当凭据收下，之后每次请求都报含糊的「网络异常」。 */
+      var CRED_TOKEN_MIN = 8, CRED_TOKEN_MAX = 4096;
+      var CRED_TOKEN_RE = /^[\x21-\x7e]+$/;
+      /* 需凭据的源的「如何设置」官方页：与 ⚙ 面板 05-market-settings 分片的 ZU_MKT_HELP_URLS 同表（两表一致由
+       * [V4-CRED-HELP] 锁定），全写死——不读任何来自状态的地址；标题走词典 credHelp_<源>。 */
+      var CRED_HELP_URLS = {
+        jin10: "https://mcp.jin10.com/app/",   // 金十＝开放平台自助申请页
+        hithink: "https://fuyao.aicubes.cn/admin/",   // 同花顺＝API Key 管理页
+        tickflow: "https://tickflow.org/dashboard/keys/",   // TickFlow＝控制台的 API Key 管理页
+        finnhub: "https://finnhub.io/dashboard",   // Finnhub＝控制台（API Key 在这里）
+      };
       function providerRow(p) {
         var left = el("div", "grow");
         left.appendChild(el("div", null, sourceName(p.id)));
@@ -4768,6 +4825,7 @@
         row.appendChild(el("span", "badge " + (p.admission === "APPROVED" ? "badge-ok" : "badge-err"),
           p.admission === "APPROVED" ? t("provAdmission") : t("provBlocked")));
         // 凭据（credentialMode 非 none 才显示；只写不读，Token 不回显，只有 credentialSet 布尔 —— I）
+        var credHint = null;   // 草稿不过关的原因直接写在这一行下面（灰色「保存」的原因只有悬停才看得到）
         if (p.credentialMode !== "none") {
           var cred = el("span", "flex");
           cred.appendChild(el("span", "tiny muted", p.credentialSet ? t("credSet") : t("credUnset")));
@@ -4780,19 +4838,39 @@
           if (S.credDraft[p.id]) pw.value = S.credDraft[p.id];
           pw.addEventListener("input", function () { S.credDraft[p.id] = pw.value; syncSave(); });
           cred.appendChild(pw);
+          // 「如何设置」排在「保存」前面（2026-12-13 用户指定）；只开表里写死的官方页，链接经 openExternal（契约 §7.6）
+          if (Object.prototype.hasOwnProperty.call(CRED_HELP_URLS, p.id)) {
+            var helpB = el("button", null, t("credHelp"));
+            helpB.setAttribute("type", "button");
+            helpB.title = t("credHelp_" + p.id);
+            pkey(helpB, "cred-help:" + p.id);
+            (function (url) {
+              helpB.addEventListener("click", function () {
+                if (window.zcode && typeof window.zcode.openExternal === "function") window.zcode.openExternal({ href: url });
+              });
+            })(CRED_HELP_URLS[p.id]);
+            cred.appendChild(helpB);
+          }
           var saveB = el("button", null, t("credSave"));
           saveB.setAttribute("type", "button");
           pkey(saveB, "cred-save:" + p.id);
-          // 长度门随输入走（V3 不变量：渲染时判一次会让按钮永远停在初始禁用态，必须 input 时重判）
+          // 长度门与字符门随输入走（V3 不变量：渲染时判一次会让按钮永远停在初始禁用态，必须 input 时重判）；首尾空白先去掉
+          credHint = el("div", "small cred-hint");
+          credHint.hidden = true;
           var syncSave = function () {
-            var n = (pw.value || "").length;
-            var ok = n >= 8 && n <= 256;
-            if (ok) enableNoReason(saveB);
-            else disableWithReason(saveB, t("credLen"), "cred:" + p.id);
+            var tok = (pw.value || "").trim();
+            var lenOk = tok.length >= CRED_TOKEN_MIN && tok.length <= CRED_TOKEN_MAX;
+            var why = !lenOk ? t("credLen") : CRED_TOKEN_RE.test(tok) ? "" : t("credChars");
+            credHint.hidden = !tok || !why;   // 空草稿不写原因（每行刚渲染时输入框都是空的；「保存」照旧禁用）
+            credHint.textContent = credHint.hidden ? "" : why;
+            if (why) disableWithReason(saveB, why, "cred:" + p.id);
+            else enableNoReason(saveB);
           };
           saveB.addEventListener("click", function () {
-            var tok = (pw.value || "").slice(0, 256);
-            if (tok.length < 8) { showToast(t("credLen")); return; }
+            // 上限是拒收线不是截断线（按钮平时跟着输入禁用；这里兜住输入框被程序化改值、没经过 input 事件的路径）
+            var tok = (pw.value || "").trim();
+            if (tok.length < CRED_TOKEN_MIN || tok.length > CRED_TOKEN_MAX) { showToast(t("credLen")); return; }
+            if (!CRED_TOKEN_RE.test(tok)) { showToast(t("credChars")); return; }
             S.ui.providerBusy[p.id] = true;
             disableWithReason(saveB, t("credSaving"), "cred:" + p.id);
             void doAction({ action: "credential.set", providerId: p.id, token: tok }).then(function (res) {
@@ -4823,6 +4901,7 @@
           disableWithReason(sw, tf("provGate", t("gate_" + (gate || "admission")) !== "gate_" + (gate || "admission") ? t("gate_" + (gate || "admission")) : t("gate_admission")), "prov:" + p.id);
         }
         row.appendChild(sw);
+        if (credHint) row.appendChild(credHint);
         return row;
       }
       function gotoSecondary(page) {
