@@ -338,10 +338,10 @@ function startResident() {
   if (pyRes || draining || disposed || !residentAllowed()) return;
   let proc;
   const pa = pythonArgv();
-  try { proc = spawn(pa.exe, pa.pre.concat([ZUSAGE, "serve"]), { windowsHide: true }); }
+  try { proc = spawn(pa.exe, pa.pre.concat(["-B", "-m", "zusage", "serve"]), { windowsHide: true, cwd: kernelDir(ZUSAGE) }); }
   catch (e) { LOG("resident spawn failed:", e.message); reprobePython("resident-spawn-throw"); pyFail++; return; }
   proc.on("error", (e) => { reprobePython("resident-spawn-error:" + (e.code || e.message)); });
-  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch };
+  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch, errHead: "" };
   pyRes = state;
   LOG("resident python starting");
   /* 资源中心：登记自有常驻子进程——只记 pid 与出生
@@ -366,7 +366,7 @@ function startResident() {
     }
     if (Date.now() - state.born < 30000) {
       pyFail++;
-      if (pyFail >= 3) { LOG("resident unstable (3 early exits), fallback to one-shot spawn"); return; }
+      if (pyFail >= 3) { LOG("resident unstable (3 early exits), fallback to one-shot spawn" + (state.errHead ? "; stderr: " + state.errHead : "")); return; }
       if (residentAllowed()) {
         if (desktopHidden()) desktopDirty = true;
         else armSlot(slotRestart, pyBackoff);
@@ -408,13 +408,21 @@ function startResident() {
       w(payload);
     }
   });
-  proc.stderr.on("data", () => { });
+  proc.stderr.on("data", (d) => { if (!state.errHead) state.errHead = String(d).trim().slice(0, 200); });   // 只留首段：进程起不来时它是唯一的线索（例：环境里有 PYTHONSAFEPATH 时内核报 No module named zusage）
   armResidentIdle();
   /* 进程级错误处理在 startResident 体内统一走 fail/close（state.finish 带退避重启与
    * intentional 标记），main 侧旧版分段处理不再需要 */
 }
 function killResidentForUpgrade() { stopResident(true); }
 
+/* 内核启动方式（2026-12-12）：模块方式 `python -B -m zusage <子命令>…`，工作目录＝内核所在目录（兄弟模块
+   token_pricing 等靠它才找得到）。脚本方式 `python zusage.py …` 对主脚本从不用字节码缓存——每次现场编译
+   1.9 万行（实测加载峰值 102MB／一次性查询 292ms）；模块方式读部署时刷新的缓存（29MB／201ms）。
+   域文件不得自行加载 path 模块（内核静态守卫），目录从路径串里切；没有目录分隔符就当当前目录。 */
+function kernelDir(file) {
+  const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
+  return i > 0 ? String(file).slice(0, i) : ".";
+}
 /* 统一查询入口：resident 可用走 JSON 行协议（scopes 路由请求），否则一次性 spawn。
  * 每笔请求只结算一次；error 载荷转 pendingSids 由远端重试链兜底。 */
 function runQuery(request) {
@@ -504,12 +512,13 @@ function runQuery(request) {
 
 /* 回退路径：沿用同款 JSON scope 请求（resident=false 不丢隔离），error/close/timeout 共用单次结算。 */
 let legacyAbandon = null;   // 在途的一次性查询进程的回收钩子（至多一个：查询串行）
+let legacyErrLogged = false;   // 一次性查询「没回 JSON」的 stderr 只在本进程里记一次（持续失败不刷屏）
 function legacySpawn(line, done) {
-  const args = [ZUSAGE, "json"];
+  const args = ["-B", "-m", "zusage", "json"];   // -B：不写缓存（缓存只由部署工具按内容哈希生成，见 domain-performance.cjs kernelDir 注释）
   if (line) args.push(line);
   let py;
   const pa = pythonArgv();
-  try { py = spawn(pa.exe, pa.pre.concat(args), { windowsHide: true }); }
+  try { py = spawn(pa.exe, pa.pre.concat(args), { windowsHide: true, cwd: kernelDir(ZUSAGE) }); }
   catch (e) { LOG("spawn failed:", e.message); reprobePython("legacy-spawn-throw"); done(null); return; }
   let out = "", finished = false;   // out 上限 8MB：异常输出止血（15s 超时兜底前不无界累积）
   let abandoned = false;   // 随代回收（dispose）的那次不算查询失败：按「有意作废」结算，不通告
@@ -526,12 +535,14 @@ function legacySpawn(line, done) {
     finish(null);
   }, 15000);
   py.stdout.on("data", (d) => { if (out.length < 8 * 1024 * 1024) out += d; });
-  py.stderr.on("data", () => { });
+  let errHead = "";
+  py.stderr.on("data", (d) => { if (!errHead) errHead = String(d).trim().slice(0, 200); });
   py.on("error", (e) => { LOG("spawn failed:", e.message); reprobePython("legacy-spawn-error:" + (e.code || e.message)); finish(null); });
   py.on("close", () => {
     legacyAbandon = null;
     let payload = null;
     try { payload = JSON.parse(out); } catch (e) { }
+    if (!payload && !abandoned && errHead && !legacyErrLogged) { legacyErrLogged = true; LOG("one-shot query: no JSON; stderr:", errHead); }
     finish(payload, abandoned);
   });
 }

@@ -78,13 +78,14 @@ test("usage-detail: view in body, whitelisted payload, single JSON argv, envelop
   const s = env.spawns[0];
   assert.equal(s.py, "py-fixture");
   assert.equal(s.opts.windowsHide, true);
-  assert.deepEqual(Array.from(s.args).slice(0, 3), ["-B", "/fixture-runtime/zusage.py", "usage-detail"]);
-  const arg = JSON.parse(s.args[3]);
+  assert.deepEqual(Array.from(s.args).slice(0, 4), ["-B", "-m", "zusage", "usage-detail"], "模块方式启动内核（读部署时生成的字节码缓存）");
+  assert.equal(s.opts.cwd, "/fixture-runtime", "工作目录＝内核所在目录");
+  const arg = JSON.parse(s.args[4]);
   assert.deepEqual(Object.keys(arg).sort(), ["cursor", "filters", "limit", "scope", "view"], "action / requestId / v / URL / SQL / 请求头进不了参数；view 原样带上");
   assert.equal(arg.view, "requests");
   assert.deepEqual(Object.keys(arg.scope).sort(), ["kind", "sessionId"], "scope 内部未知键丢弃");
   assert.deepEqual(Object.keys(arg.filters).sort(), ["q", "sort"], "空串与未知 filters 键丢弃");
-  assert.equal(s.args.length, 4, "单个 JSON 位置参数，无 shell");
+  assert.equal(s.args.length, 5, "单个 JSON 位置参数，无 shell");
   s.child.stdout.emit("data", Buffer.from(GOOD_ENV + "\n"));
   s.child.emit("close", 0);
   await env.settle();
@@ -128,11 +129,11 @@ test("usage-detail: trend / percentiles views — per-view sort whitelist, curso
   await env.call({ action: "usage-detail-trend", requestId: "t1", view: "trend", scope: { kind: "today" }, filters: { sort: "time_desc", q: "x" } });
   await env.call({ action: "usage-detail-percentiles", requestId: "p1", view: "percentiles", scope: { kind: "today" }, cursor: "" });
   assert.equal(env.spawns.length, 2);
-  const argT = JSON.parse(env.spawns[0].args[3]);
+  const argT = JSON.parse(env.spawns[0].args[4]);
   assert.equal(argT.view, "trend");
   assert.equal(argT.filters.sort, "time_desc", "trend 唯一合法 sort");
   assert.equal(argT.filters.q, "x", "trend 的 q 接受但忽略由 Python 侧承载（主进程照常透传）");
-  const argP = JSON.parse(env.spawns[1].args[3]);
+  const argP = JSON.parse(env.spawns[1].args[4]);
   assert.equal(argP.view, "percentiles");
   assert.equal(Object.prototype.hasOwnProperty.call(argP, "cursor"), false, "cursor:'' 归一为缺席（单发视图 Python 拒 cursor）");
   assert.equal(Object.prototype.hasOwnProperty.call(argP.filters || {}, "sort"), false, "percentiles 不带 sort");
@@ -207,7 +208,7 @@ test("usage-detail: per-view field gates reject before spawn with bad_request (v
   // turnEndedMs 合法路径：turn + 整数 >0 → 随 scope 透传；null 等同缺席
   const env3 = runHandlers({});
   void env3.call(req7({ action: "usage-detail-overview", view: "overview", scope: { kind: "turn", sessionId: "s1", turnEndedMs: 123, junk: 1 } }));
-  const arg3 = JSON.parse(env3.spawns[0].args[3]);
+  const arg3 = JSON.parse(env3.spawns[0].args[4]);
   assert.equal(arg3.scope.turnEndedMs, 123, "合法 turnEndedMs 原样透传");
   assert.deepEqual(Object.keys(arg3.scope).sort(), ["kind", "sessionId", "turnEndedMs"]);
   void env3.call(req7({ action: "usage-detail-overview", view: "overview", scope: { kind: "today", turnEndedMs: null } }));
@@ -239,7 +240,7 @@ test("chart project paths preserve spaces and exact identity across detail views
     if (marker) scope.chartProjectExact = true;
     void env.call({ action: "usage-detail-" + view, requestId: "p", view, scope, filters });
     assert.equal(env.spawns.length, 1, view);
-    const arg = JSON.parse(env.spawns[0].args[3]);
+    const arg = JSON.parse(env.spawns[0].args[4]);
     assert.equal(arg.scope.directory, scope.directory, view);
     if (marker) assert.equal(arg.scope.chartProjectExact, true);
     env.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV));
@@ -267,7 +268,7 @@ test("usage-detail: ua 统一范围能力键 — true 透传 spawn body，false/
     void env.call({ action: "usage-detail-requests", requestId: "u", view: "requests",
                     scope: { kind: "session", sessionId: "s1" }, ua: raw });
     assert.equal(env.spawns.length, 1, String(raw));
-    const arg = JSON.parse(env.spawns[0].args[3]);
+    const arg = JSON.parse(env.spawns[0].args[4]);
     assert.equal(arg.ua, want, String(raw));
     assert.equal("ua" in arg, want === true, String(raw) + "：legacy 请求 body 不带 ua 键");
     env.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV));
@@ -582,7 +583,7 @@ test("usage-detail: ms fields reject unsafe integers (> MAX_SAFE_INTEGER) withou
   const okEnv = runHandlers({});
   await okEnv.call(req7({ scope: { kind: "turn", sessionId: "s1", turnEndedMs: 1796151731677 } }));
   assert.equal(okEnv.spawns.length, 1, "合法毫秒时间戳正常放行");
-  assert.equal(JSON.parse(okEnv.spawns[0].args[3]).scope.turnEndedMs, 1796151731677);
+  assert.equal(JSON.parse(okEnv.spawns[0].args[4]).scope.turnEndedMs, 1796151731677);
 });
 
 test("usage-detail: turns view rejects sort:\"time_desc\" (aligned with Python empty sort enum; R4-D)", async () => {
@@ -593,7 +594,7 @@ test("usage-detail: turns view rejects sort:\"time_desc\" (aligned with Python e
   const okEnv = runHandlers({});
   await okEnv.call({ action: "usage-detail-turns", requestId: "tr-ok", view: "turns", scope: { kind: "session", sessionId: "s1" }, filters: { sort: "" } });
   assert.equal(okEnv.spawns.length, 1, "turns 传空串 sort 归一为缺席，正常 spawn");
-  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(okEnv.spawns[0].args[3]).filters, "sort"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(okEnv.spawns[0].args[4]).filters, "sort"), false);
 });
 
 test("usage-detail: eviction, duplicate requestId, and window destroy clear 20s killTimer synchronously (R4-G)", async () => {

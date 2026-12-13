@@ -402,7 +402,7 @@ function createMobileRelay(options) {
     if (pyRes && pyRes.pythonCmd === pythonCmd) return pyRes;
     if (pyRes) stopResident();
     let proc;
-    try { proc = spawn(pythonCmd, pythonPre.concat([zusagePath, "serve"]), { windowsHide: true }); }
+    try { proc = spawn(pythonCmd, pythonPre.concat(["-B", "-m", "zusage", "serve"]), { windowsHide: true, cwd: path.dirname(zusagePath) }); }   // 模块方式：读部署时生成的字节码缓存（脚本方式每次现场编译，见 domain-performance.cjs kernelDir 注释）
     catch (e) {
       lastError = "serve spawn: " + e.message;
       noteServeFailure();
@@ -465,7 +465,7 @@ function createMobileRelay(options) {
     }
     let proc;
     const pyOne = (typeof getPythonArgv === "function" && getPythonArgv()) || { exe: getPythonCmd(), pre: [] };
-    try { proc = spawn(pyOne.exe, (Array.isArray(pyOne.pre) ? pyOne.pre : []).concat([zusagePath, "json", request]), { windowsHide: true }); }
+    try { proc = spawn(pyOne.exe, (Array.isArray(pyOne.pre) ? pyOne.pre : []).concat(["-B", "-m", "zusage", "json", request]), { windowsHide: true, cwd: path.dirname(zusagePath) }); }
     catch (e) { lastError = "json spawn: " + e.message; finish(null); return; }
     let out = "";
     const query = { cancel: () => { try { proc.kill(); } catch (e) { } complete(null); } };

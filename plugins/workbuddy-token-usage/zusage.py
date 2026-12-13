@@ -11,6 +11,7 @@
 import base64
 import hashlib
 import fnmatch
+import gc
 import itertools
 import json
 import os
@@ -2068,23 +2069,63 @@ def _perf_turn_preview(rows):
     return [rows[i] for i in order], True   # n 超过预算即如实标记：预览不冒充全量
 
 
+def _perf_bucket_sub_span(span_ms):
+    """桶内细分粒度（HUD 气泡迷你图，2026-12-11）：日桶→小时，小时桶→5 分钟。"""
+    return 3600000 if span_ms >= _PERF_DAY_MS else 300000
+
+
 def _perf_bucket_new(from_ms, span_ms):
     """时间桶累加器（V4.4 §10）：from_ms/until_ms 是 UTC epoch 界（本地日界由调用方
     按 tz 偏移折算后传入）；requests＝已观测请求数，eligible/out/gen_ms 只累计有效
-    速度样本（资格＝_perf_request_metrics，分子分母同一集合）；models 仅在多模型时
-    输出（单模型是常态，省信封字节）。"""
-    return {"from_ms": from_ms, "until_ms": from_ms + span_ms, "requests": 0, "eligible": 0,
-            "out": 0, "gen_ms": 0, "models": {}}
+    速度样本（资格＝_perf_request_metrics，分子分母同一集合）；models 一律累计，
+    输出时始终带出（此前只在多模型时出——HUD 气泡要显示模型行，单模型也得知道是谁）；
+    subs＝桶内细分槽（槽号→有效样本的 out/gen_ms），供气泡迷你图画这一时段内的走势。"""
+    return {"from_ms": from_ms, "span_ms": span_ms, "until_ms": from_ms + span_ms,
+            "requests": 0, "eligible": 0, "out": 0, "gen_ms": 0, "models": {}, "subs": {}}
 
 
-def _perf_bucket_add(bucket, m):
+def _perf_bucket_add(bucket, m, local_ct=None):
+    """local_ct＝本地时区的 epoch 毫秒（completed_at + tz 偏移）；给了才累计细分槽。"""
     bucket["requests"] += 1
     if m["eligible"]:
         bucket["eligible"] += 1
         bucket["out"] += m["output_tokens"]
         bucket["gen_ms"] += m["gen_ms"]
+        if local_ct is not None:
+            k = (local_ct % bucket["span_ms"]) // _perf_bucket_sub_span(bucket["span_ms"])
+            s = bucket["subs"].get(k)
+            if s is None:
+                s = bucket["subs"][k] = {"out": 0, "gen_ms": 0}
+            s["out"] += m["output_tokens"]
+            s["gen_ms"] += m["gen_ms"]
     key = (m["provider_id"], m["model_id"])
     bucket["models"][key] = bucket["models"].get(key, 0) + 1
+
+
+def _perf_models_out(models, requests):
+    """桶的模型明细：按请求数降序最多 4 个，其余并入 models_other_n。"""
+    items = sorted(models.items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
+    known = 0
+    models_out = []
+    for key, n in items:
+        known += n
+        models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
+    out = {"models": models_out}
+    if known < requests:
+        out["models_other_n"] = requests - known
+    return out
+
+
+def _perf_samples_out(from_ms, span_ms, subs):
+    """桶内细分速度序列：只出有速度样本的槽（空槽不补零，渲染端按时间留空档）。"""
+    sub = _perf_bucket_sub_span(span_ms)
+    out = []
+    for k in sorted(subs):
+        s = subs[k]
+        if s["gen_ms"] > 0:
+            out.append({"from_ms": from_ms + k * sub,
+                        "weighted_tps": round(s["out"] * 1000.0 / s["gen_ms"], 1)})
+    return out
 
 
 def _perf_bucket_out(bucket, as_of):
@@ -2094,16 +2135,10 @@ def _perf_bucket_out(bucket, as_of):
            "weighted_tps": (round(bucket["out"] * 1000.0 / bucket["gen_ms"], 1)
                             if bucket["gen_ms"] > 0 else None),
            "ongoing": bucket["until_ms"] > as_of}
-    if len(bucket["models"]) > 1:
-        items = sorted(bucket["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
-        known = 0
-        models_out = []
-        for key, n in items:
-            known += n
-            models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
-        out["models"] = models_out
-        if known < bucket["requests"]:
-            out["models_other_n"] = bucket["requests"] - known
+    out.update(_perf_models_out(bucket["models"], bucket["requests"]))
+    samples = _perf_samples_out(bucket["from_ms"], bucket["span_ms"], bucket["subs"])
+    if samples:
+        out["samples"] = samples
     return out
 
 
@@ -2139,12 +2174,12 @@ def _perf_session_buckets(session, session_id, is_child, mu_cols, covers, as_of,
             b = hmap.get(hk)
             if b is None:
                 b = hmap[hk] = _perf_bucket_new(hk * 3600000 - tz, 3600000)
-            _perf_bucket_add(b, m)
+            _perf_bucket_add(b, m, local_ct)
         dk = local_ct // _PERF_DAY_MS
         b = dmap.get(dk)
         if b is None:
             b = dmap[dk] = _perf_bucket_new(dk * _PERF_DAY_MS - tz, _PERF_DAY_MS)
-        _perf_bucket_add(b, m)
+        _perf_bucket_add(b, m, local_ct)
     hours = [_perf_bucket_out(b, as_of) for _, b in sorted(hmap.items()) if b["from_ms"] >= day0]
     days = [_perf_bucket_out(b, as_of) for _, b in sorted(dmap.items()) if b["from_ms"] >= days0]
     return {"hours": hours, "days": days, "truncated": truncated}
@@ -3198,7 +3233,7 @@ def _perf_op_history(context, session, tables, mu_cols, opts, as_of):
 def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
     """overview（V4.4.1 §11，HUD 时间轴专用投影）：session/project/all 作用域 ×
     hour/day 粒度。桶与 snapshot.buckets 同形（from_ms/until_ms/requests/eligible/
-    output_tokens/gen_ms/weighted_tps/ongoing，多模型带 models/models_other_n），
+    output_tokens/gen_ms/weighted_tps/ongoing，一律带 models，细分速度序列有才带 samples），
     升序、只到当前小时/今天；聚合粒度拿不到原始样本 → aggregates_only:true。
     project 作用域以 scope.session_id 解析项目身份（session 表缺列或 pid 为 null
     时显式降级 session 并带 scope_effective，不悄悄扩大范围，§11.2）；行扫描上限
@@ -3263,12 +3298,19 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
         idx = (int(ct) + tz * 60000) // span
         b = acc.get(idx)
         if b is None:
-            b = acc[idx] = {"requests": 0, "eligible": 0, "out": 0, "gen": 0, "models": {}}
+            b = acc[idx] = {"requests": 0, "eligible": 0, "out": 0, "gen": 0, "models": {}, "subs": {}}
         b["requests"] += 1
         if m["eligible"]:
             b["eligible"] += 1
             b["out"] += m["output_tokens"]
             b["gen"] += m["gen_ms"] or 0
+            local_ms = int(ct) + tz * 60000   # 桶内细分槽（HUD 气泡迷你图）：槽号＝本地时刻对桶跨度取模
+            k = (local_ms % span) // _perf_bucket_sub_span(span)
+            s = b["subs"].get(k)
+            if s is None:
+                s = b["subs"][k] = {"out": 0, "gen_ms": 0}
+            s["out"] += m["output_tokens"]
+            s["gen_ms"] += m["gen_ms"] or 0
         mk = (row.get("provider_id"), row.get("model_id"))
         b["models"][mk] = b["models"].get(mk, 0) + 1
     coverage = {"eligible": eligible, "total": total,
@@ -3304,16 +3346,11 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
                  "weighted_tps": (round(b["out"] * 1000.0 / b["gen"], 1) if b and b["gen"] > 0 else None),
                  "ongoing": from_ms + span > as_of,
                  "cov": cov}
-        if b and len(b["models"]) > 1:
-            items = sorted(b["models"].items(), key=lambda kv: (-kv[1], repr(kv[0])))[:4]
-            known = 0
-            models_out = []
-            for key, n in items:
-                known += n
-                models_out.append({"provider_id": key[0], "model_id": key[1], "n": n})
-            entry["models"] = models_out
-            if known < b["requests"]:
-                entry["models_other_n"] = b["requests"] - known
+        if b:   # 模型行一律带出（HUD 气泡显示模型，单模型也要知道是谁）；细分速度序列有才带
+            entry.update(_perf_models_out(b["models"], b["requests"]))
+            samples = _perf_samples_out(from_ms, span, b["subs"])
+            if samples:
+                entry["samples"] = samples
         out.append(entry)
     data = {"bucket": granularity, "tz_offset_min": tz, "aggregates_only": True,
             "revision": rev, "scope_effective": scope_effective, "days": days,
@@ -13743,6 +13780,98 @@ def describe_host(cfg=None):
 _SERVE_IDLE_S = 60.0   # serve 复用连接的空闲重建阈值（测试把它调成负数即可覆盖回收分支）
 
 
+def _perf_serve_rss_windows():
+    """Windows 没有 /proc 也没有 resource 模块：用 psapi 的 GetProcessMemoryInfo 取当前工作集
+    （标准库 ctypes，结构体按 PROCESS_MEMORY_COUNTERS 的文档布局写死）。任何一步不成返回 None。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetCurrentProcess.argtypes = []
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Counters), wintypes.DWORD]
+        counters = _Counters()
+        counters.cb = ctypes.sizeof(_Counters)
+        if not psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            return None
+        return int(counters.WorkingSetSize)
+    except Exception:
+        return None
+
+
+def _perf_serve_rss_bytes():
+    """常驻进程自己的内存（字节），给主进程做「超过 150MB 就换新」的依据。主进程侧读不到子进程内存
+    （Node 的 ChildProcess 没有这个接口），所以由进程自报。
+    Linux 读 /proc、Windows 走 psapi，都是当前常驻内存；macOS 没有 /proc，取 ru_maxrss——那是峰值，
+    单调不降：一次尖峰会让它此后一直偏高（比瞬时值保守，代价是尖峰过了 150MB 之后每条都会换新）。
+    macOS 的 ru_maxrss 单位是字节，Linux 是 KB。拿不到返回 None（Windows 上 ctypes 不可用等）。"""
+    if sys.platform == "win32":
+        return _perf_serve_rss_windows()
+    try:
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        import resource
+        v = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss or 0)
+    except Exception:
+        return None
+    return v if sys.platform == "darwin" else v * 1024
+
+
+def _perf_serve_request(line):
+    """serve 行里的性能查询请求：{"perf_query": {"op": "overview", "body": {...}}}。
+    不是这个形状（快照请求、坏 JSON）一律返回 None，交回既有的快照路径。"""
+    try:
+        body = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or "perf_query" not in body:
+        return None
+    pq = body.get("perf_query")
+    if not isinstance(pq, dict):
+        return {"op": None, "body": None}
+    return {"op": pq.get("op"), "body": pq.get("body")}
+
+
+def _perf_serve_handle(req):
+    """在常驻进程里跑一次 perf 查询，回包与一次性 `perf <op> <json>` 逐字节一致：
+    直接复用 _perf_cli（解析、错误信封、忙锁重试全在它里面），只把它的 stdout 接到字符串。
+    任何异常都转成错误信封——单次查询失败不杀常驻进程。
+    返回 (回包, 退出码)：退出码就是一次性命令此时的退出码（成功 0、失败信封 2），主进程据此
+    把失败按 bad_output 收，与一次性进程同一口径。"""
+    import io
+    from contextlib import redirect_stdout
+    buf = io.StringIO()
+    try:
+        op, body = req.get("op"), req.get("body")
+        if not isinstance(op, str) or not isinstance(body, dict):
+            with redirect_stdout(buf):
+                rc = _perf_fail("INVALID_REQUEST", "perf_query requires string op and object body", None)
+        else:
+            with redirect_stdout(buf):
+                rc = _perf_cli([op, json.dumps(body, ensure_ascii=False)])
+    except SystemExit:   # _perf_fail 之外仍有裸退出的防御：把已写出的内容照常回掉
+        rc = 2
+    except BaseException as e:   # noqa: BLE001 - 常驻进程边界：不让单次查询把服务带走
+        buf = io.StringIO()
+        print(json.dumps({"v": 1, "ok": False, "op": None,
+                          "error": {"code": "INTERNAL", "message": str(e)[:200]}},
+                         separators=(",", ":"), ensure_ascii=False), file=buf)
+        rc = 2   # 一次性命令遇到未捕获异常是带着栈退出的：这里同样是「没成」
+    return buf.getvalue().strip(), (2 if rc else 0)
+
+
 def serve():
     """常驻查询服务（v8 泵配套）：省每次 ~60-100ms 的解释器启动+模块加载费。
     stdin 每行一个请求（空行 = 无强制会话），stdout 每行一个 JSON 快照。
@@ -13772,6 +13901,15 @@ def serve():
     con = None
     stamp = None
     last_used = 0.0
+    # 性能查询专用实例的换代自查：进程驻内存的是启动那一刻的代码；源码文件被热更新后，下一条性能
+    # 查询不照旧答复，回一行 {"zusage_stale":1} 即退出，由主进程（域文件里不能读文件系统）换新进程重发。
+    def _src_stamp():
+        try:
+            st = os.stat(__file__)
+            return (st.st_mtime, st.st_size, st.st_ino)
+        except (OSError, NameError, TypeError):
+            return None
+    _src_stamp0 = _src_stamp()
 
     def _drop():
         nonlocal con
@@ -13787,6 +13925,26 @@ def serve():
         if not line:
             _drop()
             return
+        perf_req = _perf_serve_request(line)
+        if perf_req is not None:
+            _src_now = _src_stamp()
+            if _src_stamp0 is not None and _src_now != _src_stamp0:   # 修改时间、大小、文件号任一变了（读不到也算变了）
+                sys.stdout.write('{"zusage_stale":1}\n')
+                sys.stdout.flush()
+                _drop()
+                return
+            # 性能查询（HUD 专用常驻实例走这里；快照泵不会发这种行）：不碰上面复用的快照连接。
+            # 它会一次扫上万行——用完立即回收并自报内存，常驻进程不带着陈旧对象（超过 150MB 由主进程侧换新）。
+            out, rc = _perf_serve_handle(perf_req)
+            gc.collect()   # 用完立即回收：常驻进程不带着这条查询的陈旧对象
+            rss = _perf_serve_rss_bytes()   # 回收之后再量（macOS 上量到的是峰值，见函数说明）
+            if rss:
+                sys.stdout.write('{"zusage_rss":%d}\n' % rss)   # 状态行在前、回包在后：主进程据此在下一条查询前决定换不换新
+            if rc:
+                sys.stdout.write('{"zusage_rc":%d}\n' % rc)   # 这条查询失败了：一次性命令此刻以这个码退出
+            sys.stdout.write(out + "\n")
+            sys.stdout.flush()
+            continue
         now = time.monotonic()
         fresh = False
         try:

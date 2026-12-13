@@ -598,8 +598,9 @@ test("[usage-detail] a renderer request reaches the domain through the unchanged
   await h.flush();
   const first = udChildren(h);
   assert.equal(first.length, 1, "一次查询 = 一个一次性子进程");
-  assert.deepEqual(Array.from(first[0].args).slice(0, 3), ["-B", path.join(RT, "zusage.py"), "usage-detail"]);
-  assert.deepEqual(JSON.parse(first[0].args[3]), { view: "overview", scope: { kind: "today" }, filters: {}, limit: 100 }, "单个 JSON 位置参数，无 shell");
+  assert.deepEqual(Array.from(first[0].args).slice(0, 4), ["-B", "-m", "zusage", "usage-detail"], "模块方式启动内核（读部署时生成的字节码缓存）");
+  assert.equal(first[0].opts.cwd, RT, "工作目录＝内核所在目录（兄弟模块靠它才找得到）");
+  assert.deepEqual(JSON.parse(first[0].args[4]), { view: "overview", scope: { kind: "today" }, filters: {}, limit: 100 }, "单个 JSON 位置参数，无 shell");
   assert.equal(watchdogs(h), 1, "20s 看门狗已挂（操作定时器）");
   first[0].stdout.emit("data", Buffer.from(GOOD + "\n"));
   first[0].emit("close", 0);
@@ -626,7 +627,7 @@ test("[usage-detail] a renderer request reaches the domain through the unchanged
   await h.flush();
   assert.equal(udChildren(h).length, 2, "limit=100 在新代不合法：不 spawn");
   assert.deepEqual(parseReply(noteReplies(wc, "ud-2")[0]), { ok: false, status: "bad_request", reason: "bad_request", id: "ud-2" }, "换代后：业务行为真实变化");
-  assert.equal(JSON.parse(udChildren(h)[1].args[3]).limit, 50, "合法的 limit 照常查询");
+  assert.equal(JSON.parse(udChildren(h)[1].args[4]).limit, 50, "合法的 limit 照常查询");
   udChildren(h)[1].emit("close", 0);
   await h.flush();
   assert.deepEqual(h.group("usage-detail").resources, IDLE);
@@ -1225,7 +1226,10 @@ test("[stats-pump] quit reclaims an in-flight one-shot query without announcing 
   const wc = q.addWindow();
   await pumpAsk(q, wc);
   const one = q.spawned[0];
-  assert.deepEqual([...one.args.slice(1)], ["json", JSON.stringify(ASK)], "一次性查询：请求行直接作为参数");   // args 生在 vm realm：展开再比
+  /* 内核一律以模块方式、带 -B 启动：python -B -m zusage（脚本方式对主脚本从不用字节码缓存；-B 不让解释器自己写缓存）。
+     前缀与工作目录都锁住：缺了 cwd，按模块名找不到内核；缺了 -B，会写出按时间戳校验的缓存。 */
+  assert.deepEqual([...one.args], ["-B", "-m", "zusage", "json", JSON.stringify(ASK)], "一次性查询：请求行直接作为参数、无 shell");   // args 生在 vm realm：展开再比
+  assert.equal(one.opts && one.opts.cwd, RT, "工作目录＝内核所在目录");
   assert.equal(q.api.statsState().busy, true);
   assert.equal([...q.timers.values()].some((x) => x.ms === 15000), true, "在途查询受看门狗监管");
   q.api.disposePluginOnQuit();
@@ -1846,8 +1850,9 @@ test("[quota-detail] renderer requests reach the domain through the registered p
   await h.flush();
   const first = qdChildren(h);
   assert.equal(first.length, 1, "服务端类动作不起 Python：只有本机查询起一次性子进程");
-  assert.deepEqual(Array.from(first[0].args).slice(0, 3), ["-B", path.join(RT, "zusage.py"), "tool-usage"]);
-  assert.deepEqual(JSON.parse(first[0].args[3]), { v: 1, kind: "tool", view: "summary", limit: 50 }, "只挑白名单键、单个 JSON 位置参数，无 shell");
+  assert.deepEqual(Array.from(first[0].args).slice(0, 4), ["-B", "-m", "zusage", "tool-usage"], "模块方式启动内核");
+  assert.equal(first[0].opts.cwd, RT, "工作目录＝内核所在目录");
+  assert.deepEqual(JSON.parse(first[0].args[4]), { v: 1, kind: "tool", view: "summary", limit: 50 }, "只挑白名单键、单个 JSON 位置参数，无 shell");
   assert.equal(qdTimers(h, 20000), watchdogs0 + 1, "20s 看门狗已挂（操作定时器）");
   first[0].stdout.emit("data", Buffer.from(QD_GOOD + "\n"));
   first[0].emit("close", 0);
@@ -1874,7 +1879,7 @@ test("[quota-detail] renderer requests reach the domain through the registered p
   qdRequest(wc, "qd-4", { action: "quota-detail-caps" });
   await h.api.pollPluginRequests();
   await h.flush();
-  assert.deepEqual(JSON.parse(qdChildren(h)[1].args[3]), { v: 1, kind: "tool", limit: 50 }, "换代后：view 不再进 Python 参数（业务行为真实变化）");
+  assert.deepEqual(JSON.parse(qdChildren(h)[1].args[4]), { v: 1, kind: "tool", limit: 50 }, "换代后：view 不再进 Python 参数（业务行为真实变化）");
   assert.deepEqual(qdReply(wc, "qd-4").caps, { locate: true, locateReason: null, grantSupported: true, sessionsGranted: false }, "启动时刻随代交接：换代前写入的扩展状态文件在新代眼里仍算新鲜（新代若按自己的启动时刻算，它已过期）");
   qdChildren(h)[1].emit("close", 0);
   await h.flush();
@@ -1904,7 +1909,7 @@ test("[quota-detail] an in-flight local query holds the swap in the drain stage 
   await h.api.pollPluginRequests();
   await h.flush();
   assert.equal(qdChildren(h).length, 2, "新代接手后续请求");
-  assert.deepEqual(JSON.parse(qdChildren(h)[1].args[3]), { v: 1, kind: "tool" }, "新代的白名单已生效（view 不进参数）");
+  assert.deepEqual(JSON.parse(qdChildren(h)[1].args[4]), { v: 1, kind: "tool" }, "新代的白名单已生效（view 不进参数）");
   qdChildren(h)[1].emit("close", 0);
   await h.flush();
   assert.equal(noteReplies(wc, "qd-drain").length, 1);
@@ -2106,7 +2111,7 @@ test("[quota-detail] candidates with a loosened session id shape, an empty query
   qdRequest(wc, "qh-1", { action: "quota-detail-local", kind: "tool", view: "summary" });
   await h.api.pollPluginRequests();
   await h.flush();
-  assert.deepEqual(JSON.parse(qdChildren(h)[0].args[3]), { v: 1, kind: "tool", view: "summary" }, "旧代继续服务：白名单原样");
+  assert.deepEqual(JSON.parse(qdChildren(h)[0].args[4]), { v: 1, kind: "tool", view: "summary" }, "旧代继续服务：白名单原样");
   qdChildren(h)[0].emit("close", 0);
   await h.flush();
   const b = qdHarness(t, { domains: { [QD_FILE]: QD_BAD_SID } });

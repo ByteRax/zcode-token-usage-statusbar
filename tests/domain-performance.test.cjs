@@ -51,7 +51,7 @@ function runHandlers({ spawnImpl, wc, manualTimers } = {}) {
     clearTimeout: manualTimers ? (t) => { cleared.push(t); } : clearTimeout,
     setImmediate,   // P3 F5：换任重开走宿主 setImmediate（沙箱与生产同为宏任务前一拍）
     deliverPluginRequest: (w, requestId, result) => { deliveries.push({ requestId, result: { ...result } }); return Promise.resolve(true); },
-    spawn: (py, args, opts) => { const c = spawnImpl ? spawnImpl() : fakeChild(); spawns.push({ py, args, opts, child: c }); return c; },
+    spawn: (py, args, opts) => { const c = spawnImpl ? spawnImpl(py, args, opts) : fakeChild(); spawns.push({ py, args, opts, child: c }); return c; },
     pythonArgv: () => ({ exe: "py-fixture", pre: [], source: "stub", epoch: 0 }),
     ZUSAGE, REMOTE_IDENTITY_RE, console,
     module: { exports: {} },
@@ -107,18 +107,20 @@ test("perf-snapshot spawns; perf-<其它> → unsupported/unknown_action without
   const envJ = runHandlers({});
   await envJ.call(reqS({ requestId: "j1", junk: "drop", url: "http://evil", sql: "drop table", v: 9, requestId2: 1 }));
   assert.equal(envJ.spawns.length, 1, "未知顶层键忽略");
-  assert.deepEqual(JSON.parse(envJ.spawns[0].args[4]), { session_id: "sess_abc", tz_offset_min: 0 }, "杂键进不了 spawn 参数（tz_offset_min 为 V4.4 固定注入项，缺省 0）");
+  assert.deepEqual(JSON.parse(envJ.spawns[0].args[5]), { session_id: "sess_abc", tz_offset_min: 0 }, "杂键进不了 spawn 参数（tz_offset_min 为 V4.4 固定注入项，缺省 0）");
 });
 
 /* ---------- spawn 参数整串断言 ---------- */
-test("spawn argv is exactly pa.pre + [-B, ZUSAGE, perf, snapshot, JSON({session_id})], windowsHide, no shell", async () => {
+test("spawn argv is exactly pa.pre + [-B, -m, zusage, perf, snapshot, JSON({session_id})], windowsHide, cwd=内核所在目录, no shell", async () => {
   const env = runHandlers({});
   await env.call(reqS({ requestId: "argv", sessionId: "sess_argv_1" }));
   assert.equal(env.spawns.length, 1);
   const s = env.spawns[0];
   assert.equal(s.py, "py-fixture", "exe = pythonArgv().exe");
-  assert.deepEqual(Array.from(s.args), ["-B", ZUSAGE, "perf", "snapshot", JSON.stringify({ session_id: "sess_argv_1", tz_offset_min: 0 })], "整串断言：pre + [-B, ZUSAGE, perf, snapshot, 单 JSON 位置参数（V4.4 起带 tz_offset_min，缺省 0）]");
-  assert.deepEqual(plain(s.opts), { windowsHide: true }, "选项只有 windowsHide，无 shell（vm realm 对象经 plain 转宿主再比）");
+  assert.deepEqual(Array.from(s.args), ["-B", "-m", "zusage", "perf", "snapshot", JSON.stringify({ session_id: "sess_argv_1", tz_offset_min: 0 })], "整串断言：pre + [-B, ZUSAGE, perf, snapshot, 单 JSON 位置参数（V4.4 起带 tz_offset_min，缺省 0）]");
+  /* 模块方式（2026-12-12）：脚本方式 python zusage.py 对主脚本从不用字节码缓存，每次现场编译 1.9 万行；
+     模块方式读部署时刷新的缓存。工作目录＝内核所在目录（兄弟模块靠它才找得到）；不传 shell。 */
+  assert.deepEqual(plain(s.opts), { windowsHide: true, cwd: "/fixture-runtime" }, "选项只有 windowsHide 与内核所在目录，无 shell（vm realm 对象经 plain 转宿主再比）");
 });
 
 /* ---------- 成功路径 ---------- */
@@ -335,8 +337,10 @@ test("drain: quiesce() resolves only when the in-flight count reaches zero", asy
 /* ---------- 端到端：真实 Python 子进程（桩脚本按 argv 原样回显合法信封） ---------- */
 const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const E2E_TMP = fs.mkdtempSync(path.join(os.tmpdir(), "perf-domain-e2e-"));
-const STUB_ECHO = path.join(E2E_TMP, "perf_stub_echo.py");
-const STUB_FAIL = path.join(E2E_TMP, "perf_stub_fail.py");
+/* 内核以模块方式启动（python -m zusage，工作目录＝内核所在目录）：桩脚本得叫 zusage.py，且各占一个目录 */
+const STUB_ECHO = path.join(E2E_TMP, "echo", "zusage.py");
+const STUB_FAIL = path.join(E2E_TMP, "fail", "zusage.py");
+fs.mkdirSync(path.dirname(STUB_ECHO)); fs.mkdirSync(path.dirname(STUB_FAIL));
 fs.writeFileSync(STUB_ECHO, [
   "import json, sys",
   "args = sys.argv[1:]",
@@ -418,7 +422,7 @@ test("P2 query routing: perf-<op> spawns with [perf, <op>, JSON(query)]; non-obj
   void env.call({ action: "perf-requests", requestId: "ok-1", query: { scope: { kind: "all" } } });
   assert.equal(env.spawns.length, 1);
   assert.deepEqual(Array.from(env.spawns[0].args),
-    ["-B", ZUSAGE, "perf", "requests", JSON.stringify({ scope: { kind: "all" } })], "查询与快照同一 spawn 形态");
+    ["-B", "-m", "zusage", "perf", "requests", JSON.stringify({ scope: { kind: "all" } })], "查询与快照同一 spawn 形态");
 
   const bad = runHandlers({});
   const cases = [
@@ -457,8 +461,8 @@ test("P2 query routing: perf-<op> spawns with [perf, <op>, JSON(query)]; non-obj
   const junk = runHandlers({});
   void junk.call({ action: "perf-models", requestId: "j1", junk: 1, query: { limit: 10 }, sql: "drop" });
   assert.equal(junk.spawns.length, 1);
-  assert.deepEqual(JSON.parse(junk.spawns[0].args[4]), { limit: 10 }, "杂键进不了 spawn 参数");
-  assert.equal(junk.spawns[0].args[3], "models");
+  assert.deepEqual(JSON.parse(junk.spawns[0].args[5]), { limit: 10 }, "杂键进不了 spawn 参数");
+  assert.equal(junk.spawns[0].args[4], "models");
 });
 
 test("P2 cache: identical canonical query served from cache without spawn (cached:true, sessionId:null); different scope/filter misses; cursor bypasses cache; query_id does not split the key; ok:false envelopes are not cached; LRU cap 32", async () => {
@@ -708,8 +712,8 @@ test("F05 recent 与 snapshot 同一套生命周期：同会话两动作各自�
   void env.call({ action: "perf-recent", requestId: "r1", sessionId: "sess_abc" });
   void env.call({ action: "perf-recent", requestId: "r2", sessionId: "sess_abc" });
   assert.equal(env.spawns.length, 1, "recent 同键单飞");
-  assert.equal(env.spawns[0].args[3], "recent", "内核子命令是 recent");
-  assert.deepEqual(env.spawns[0].args[4] ? JSON.parse(env.spawns[0].args[4]) : null,
+  assert.equal(env.spawns[0].args[4], "recent", "内核子命令是 recent");
+  assert.deepEqual(env.spawns[0].args[5] ? JSON.parse(env.spawns[0].args[5]) : null,
     { session_id: "sess_abc", tz_offset_min: 0 }, "recent 的 JSON 位置参数与 snapshot 同形");
   env.spawns[0].child.stdout.emit("data", Buffer.from(OK_ENV.replace('"op":"snapshot"', '"op":"recent"') + "\n"));
   env.spawns[0].child.emit("close", 0);
@@ -739,7 +743,7 @@ test("WP04 统一 Flight 换任：owner 窗销毁/被挤杀时等待者不悬挂
   await env.settle();
   assert.equal(env.spawns.length, 2, "owner 窗销毁后换任队列重开一次");
   const re = env.spawns[1];
-  assert.equal(re.args[3], "snapshot", "换任重开的是 snapshot");
+  assert.equal(re.args[4], "snapshot", "换任重开的是 snapshot");
   re.child.stdout.emit("data", Buffer.from(OK_ENV + "\n"));
   re.child.emit("close", 0);
   await env.settle();
@@ -828,7 +832,7 @@ test("P2 single-flight: concurrent identical queries spawn once and each waiter 
   await env2.settle();
   assert.equal(env2.spawns.length, 4, "槽位腾出后：A(o1)+B(s1)+s2 自己+换任重开(o2)");
   const respawned = env2.spawns[env2.spawns.length - 1];
-  assert.equal(respawned.args[3], "trace", "换任重开的是同一班查询");
+  assert.equal(respawned.args[4], "trace", "换任重开的是同一班查询");
   assert.equal(env2.spawns[0].child.killed, 1, "被挤杀的 owner 终止");
   assert.deepEqual(env2.deliveries.filter((d) => d.result.reason === "busy").map((d) => d.requestId),
     ["o1"], "被挤杀的 owner 回 busy 一次；换任没有挤杀别的在途");
@@ -868,7 +872,7 @@ test("P3 F5: 换任链（跨窗等待＋满员窗）不递归、满员不挤人�
     if (!pending.length && env.deliveries.length >= 7) break;
     for (const s of pending) {
       s.child.done = true;
-      s.child.stdout.emit("data", Buffer.from((s.args[3] === "snapshot" ? OK_ENV : OK_QUERY_ENV) + "\n"));
+      s.child.stdout.emit("data", Buffer.from((s.args[4] === "snapshot" ? OK_ENV : OK_QUERY_ENV) + "\n"));
       s.child.emit("close", 0);
     }
   }
@@ -1096,3 +1100,597 @@ test("P2 e2e: a newer result for the same key replaces the cached older one afte
   assert.equal(third.perf.coverage.total, n1 + 1, "缓存里是新结果，不是旧回包");
 });
 
+
+/* ---------- 常驻 Python 进程（2026-12-12）：性能查询的默认通道，一次性进程兜底 ---------- */
+/* 常驻替身：stdin.write 记下请求行；用例往它的 stdout 推一行回包即算一次应答。stdin 是事件源——
+ * 域会给它挂 error 监听，用例可以往里推 error 事件、或把 write 换成会抛错的。 */
+function fakeServe() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.killed = 0;
+  child.kill = () => { child.killed += 1; };
+  child.writes = [];
+  child.stdin = new EventEmitter();
+  child.stdin.write = (line) => { child.writes.push(line); return true; };
+  return child;
+}
+function runResident({ spawnImpl, serveImpl, manualTimers, serveThrows } = {}) {
+  const tries = { serve: 0 };   // 拉起尝试次数（抛错的那次沙箱不记录 spawn，所以单独数）
+  const env = runHandlers({ manualTimers, spawnImpl: (py, args, opts) => {
+    if (args.indexOf("serve") >= 0) { tries.serve++; if (serveThrows) throw new Error("ENOENT serve"); return serveImpl ? serveImpl() : fakeServe(); }
+    return spawnImpl ? spawnImpl(py, args, opts) : fakeChild();
+  } });
+  env.serveTries = () => tries.serve;
+  vm.runInContext("perfResidentHooks.enabled = true", env.sandbox);   // 沙箱无 process：显式打开常驻
+  env.serve = () => env.spawns.filter((s) => s.args.indexOf("serve") >= 0).map((s) => s.child);
+  env.once = () => env.spawns.filter((s) => s.args.indexOf("serve") < 0).map((s) => s.child);
+  return env;
+}
+const RES_OK = JSON.stringify({ v: 1, ok: true, op: "overview", source_key: "zcode", as_of_ms: 1766000000000, data: { bucket: "day", buckets: [] } });
+const OVQ = { schema_version: 1, scope: { kind: "all" }, granularity: "day", days: 7, tz_offset_min: 480, query_id: "hud-7d" };
+
+test("常驻通道：拉起的是 serve（不是一次性 perf 命令）；请求行是 perf_query 形状；第二条查询复用同一进程；回包与一次性进程同款（失败按 bad_output）", async () => {
+  const env = runResident();
+  void env.call({ action: "perf-overview", requestId: "r1", query: OVQ });
+  assert.deepEqual(env.spawns.map((s) => Array.from(s.args)), [["-B", "-m", "zusage", "serve", "--perf"]], "首条查询拉起 serve（模块方式；末尾的 --perf 是命令行标记，内核不解析——scripts/deploy_hot.py 靠它把这个专属实例排除在「状态条常驻进程」之外）");
+  assert.equal(env.spawns[0].opts && env.spawns[0].opts.cwd, "/fixture-runtime", "工作目录＝内核所在目录（按模块名找得到内核、不带 -B 时它写缓存也只写在这里）");
+  const serve = env.serve()[0];
+  assert.deepEqual(plain(JSON.parse(serve.writes[0])), { perf_query: { op: "overview", body: OVQ } }, "请求行＝perf_query 包着 op 与 body");
+  serve.stdout.emit("data", Buffer.from(RES_OK + "\n"));
+  await env.settle();
+  assert.equal(env.deliveries.length, 1, "一行回包 → 一次回执");
+  assert.equal(env.deliveries[0].result.ok, true);
+  assert.deepEqual(plain(env.deliveries[0].result.perf), JSON.parse(RES_OK), "渲染端拿到的 perf 与一次性进程的回包同款");
+  assert.equal(env.inflightOf(7), 0, "回包后在途表清空");
+  /* 第二条（不同查询，缓存不命中）：不再拉进程，写进同一个 serve */
+  void env.call({ action: "perf-overview", requestId: "r2", query: Object.assign({}, OVQ, { days: 30, query_id: "hud-30d" }) });
+  assert.equal(env.spawns.length, 1, "复用常驻进程，不新拉进程");
+  assert.equal(env.serve()[0].writes.length, 2, "写进同一个进程的 stdin");
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_rc":2}\n' + JSON.stringify({ v: 1, ok: false, op: "overview", error: { code: "X", message: "m" } }) + "\n"));   // 与内核一致：失败的查询先回一行退出码
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["r1", true], ["r2", false]], "各回各的 requestId；内核查询失败（退出码 2）→ 回执 ok:false");
+  assert.deepEqual(plain(env.deliveries[1].result), { ok: false, status: "error", reason: "bad_output" }, "失败信封不进 perf：与一次性进程非零退出时同一个形状");
+  assert.equal(env.inflightOf(7), 0, "失败的查询也在途表里清掉");
+  /* 还没带上退出码行的旧内核：失败信封没有先行退出码 → 沿用旧口径（包裹 ok:true + perf.ok:false），不比以前差 */
+  void env.call({ action: "perf-overview", requestId: "r3", query: Object.assign({}, OVQ, { days: 1, query_id: "hud-1d" }) });
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_rc":0}\n' + JSON.stringify({ v: 1, ok: false, op: "overview", error: { code: "X", message: "m" } }) + "\n"));
+  await env.settle();
+  assert.equal(env.deliveries[2].result.ok, true, "退出码 0：不算失败");
+  assert.equal(env.deliveries[2].result.perf.ok, false);
+});
+
+test("常驻起不来：同一条查询当场改走一次性进程完成；连续三次后停用常驻，后续直接走一次性进程", async () => {
+  const env = runResident({ serveThrows: true });
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  assert.deepEqual(env.spawns.map((s) => s.args[4]), ["snapshot"], "serve 没拉起来（抛错的那次沙箱不记录），同一条当场改走一次性 perf");
+  env.once()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  env.once()[0].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a"], "查询照常完成，渲染端无感");
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  assert.equal(env.serveTries(), 3, "三次都尝试拉 serve");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 3, "三次都起不来");
+  assert.equal(vm.runInContext("perfResidentNow() < perfResident.disabledUntil", env.sandbox), true, "停用常驻一段时间");
+  env.once()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n")); env.once()[1].emit("close", 0);
+  env.once()[2].stdout.emit("data", Buffer.from(OK_ENV + "\n")); env.once()[2].emit("close", 0);
+  await env.settle();
+  void env.call(reqS({ requestId: "d", sessionId: "sess_d" }));
+  assert.equal(env.serveTries(), 3, "停用期内不再尝试拉 serve");
+  assert.equal(env.once().length, 4, "直接走一次性进程");
+});
+
+test("常驻崩溃：正在跑的那条换新进程重发一次、不重复回执；连崩到第三次就停用，停用期内全走一次性进程，到期自动恢复", async () => {
+  let now = 1766000000000;
+  const env = runResident();
+  vm.runInContext(`perfResidentHooks.nowOf = () => ${now}`, env.sandbox);
+  const state = () => JSON.parse(vm.runInContext("JSON.stringify({ failures: perfResident.failures, disabled: perfResidentNow() < perfResident.disabledUntil })", env.sandbox));
+  /* 第一次崩溃：换新进程把同一条重发，回执只有一次；成功后崩溃计数清零 */
+  void env.call(reqS({ requestId: "r1", sessionId: "sess_1" }));
+  env.serve()[0].emit("close", 1);
+  assert.equal(env.serve().length, 2, "换新进程");
+  assert.equal(env.serve()[1].writes.length, 1, "同一条重发给新进程");
+  assert.equal(state().failures, 1);
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["r1"], "只回执一次");
+  assert.equal(state().failures, 0, "成功后连续崩溃计数清零");
+  /* 连崩：r2 第一任崩 → 换新重发；第二任又崩 → 这条已重试过一次，改走一次性进程完成 */
+  void env.call(reqS({ requestId: "r2", sessionId: "sess_2" }));
+  env.serve()[1].emit("close", 1);
+  assert.equal(env.serve().length, 3, "崩 1：换新进程重发");
+  env.serve()[2].emit("close", 1);
+  assert.equal(env.once().length, 1, "崩 2：r2 重试过一次仍崩 → 这条走一次性进程");
+  assert.equal(state().failures, 2);
+  env.once()[0].stdout.emit("data", Buffer.from(OK_ENV));
+  env.once()[0].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["r1", "r2"]);
+  /* 第三次崩溃：达到停用阈值——r3 本身仍由一次性进程完成 */
+  void env.call(reqS({ requestId: "r3", sessionId: "sess_3" }));
+  assert.equal(env.serve().length, 4, "还没到阈值：r3 先试常驻");
+  env.serve()[3].emit("close", 1);
+  assert.equal(state().failures, 3);
+  assert.equal(state().disabled, true, "连崩三次：停用常驻");
+  assert.equal(env.once().length, 2, "r3 改走一次性进程");
+  env.once()[1].stdout.emit("data", Buffer.from(OK_ENV));
+  env.once()[1].emit("close", 0);
+  await env.settle();
+  /* 停用期内：直接走一次性进程，不再试常驻 */
+  void env.call(reqS({ requestId: "r4", sessionId: "sess_4" }));
+  assert.equal(env.serve().length, 4, "停用期内不再拉常驻进程");
+  assert.equal(env.once().length, 3, "直接走一次性进程");
+  env.once()[2].stdout.emit("data", Buffer.from(OK_ENV));
+  env.once()[2].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["r1", "r2", "r3", "r4"]);
+  /* 停用期（10 分钟）过：自动恢复常驻 */
+  now += 10 * 60 * 1000 + 1;
+  vm.runInContext(`perfResidentHooks.nowOf = () => ${now}`, env.sandbox);
+  void env.call(reqS({ requestId: "r5", sessionId: "sess_5" }));
+  assert.equal(env.serve().length, 5, "到期自动恢复常驻");
+  assert.equal(env.once().length, 3);
+  env.serve()[4].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["r1", "r2", "r3", "r4", "r5"]);
+});
+
+test("内存到 150MB 就换新进程：下一条查询发给新进程，旧进程被收掉", async () => {
+  let rss = 40 * 1024 * 1024;
+  const env = runResident();
+  vm.runInContext(`perfResidentHooks.rssOf = () => ${rss}`, env.sandbox);
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 1, "40MB：未到限，继续复用");
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  rss = 150 * 1024 * 1024 + 1;
+  vm.runInContext(`perfResidentHooks.rssOf = () => ${rss}`, env.sandbox);
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  assert.equal(env.serve().length, 2, "超过 150MB：换新进程");
+  assert.equal(env.serve()[0].killed, 1, "旧进程被收掉");
+  assert.deepEqual(env.serve().map((s) => s.writes.length), [2, 1], "第三条发给新进程");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a", "b", "c"]);
+});
+
+test("闲置 3 分钟自动退出；之后的第一条查询重新拉起", async () => {
+  const env = runResident({ manualTimers: true });
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  const idle = env.timers.filter((t) => t.ms === 3 * 60 * 1000);
+  assert.equal(idle.length, 1, "回包后排了一个 3 分钟的闲置定时器");
+  assert.ok(env.unrefed.includes(idle[0]), "闲置定时器不拖住进程");
+  idle[0].fn();
+  assert.equal(env.serve()[0].killed, 1, "到点收掉常驻进程，内存还给系统");
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 2, "下一条查询重新拉起");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a", "b"]);
+});
+
+test("内核源码被热更新（zusage_stale）：不计失败，换新进程把同一条重发", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_stale":1}\n'));
+  await env.settle();
+  assert.equal(env.deliveries.length, 0, "那一行不是回执");
+  assert.equal(env.serve().length, 2, "换新进程");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 0, "不算崩溃");
+  assert.deepEqual(plain(JSON.parse(env.serve()[1].writes[0])), { perf_query: { op: "snapshot", body: { session_id: "sess_a", tz_offset_min: 0 } } }, "同一条重发");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a"]);
+});
+
+test("换代排水：常驻进程被收掉，本代之后的查询都走一次性进程；正在跑的那条改走一次性进程完成", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  await env.instance.quiesce();
+  assert.equal(env.serve()[0].killed, 1, "排水时收掉常驻进程");
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 1, "本代不再拉常驻进程");
+  assert.equal(env.once().length, 1, "走一次性进程");
+  /* 排水时恰有一条在常驻进程里跑：被打断的这条由一次性进程完成 */
+  const env2 = runResident();
+  void env2.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  const draining = env2.instance.quiesce();   // 排水等已受理的查询结束：先让它的一次性进程回包，排水才兑现
+  assert.equal(env2.serve()[0].killed, 1);
+  assert.equal(env2.once().length, 1, "被打断的那条换一次性进程重跑");
+  env2.once()[0].stdout.emit("data", Buffer.from(OK_ENV)); env2.once()[0].emit("close", 0);
+  await draining;
+  assert.deepEqual(env2.deliveries.map((d) => d.requestId), ["c"]);
+});
+
+test("取消（perf-cancel）：排队中被取消的查询不再发出也不回执；已发出后被取消的那条，回包到了就丢；通道继续可用", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));   // 排在 a 后面
+  assert.equal(env.serve()[0].writes.length, 1, "串行：同一时刻只有一条在常驻进程里");
+  void env.call({ action: "perf-cancel", requestId: "cancel-b", requestIds: ["b"] });
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));   // a 的回包
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["a"], "被取消的 b 没被发出，也没有回执（取消动作自己的回执不算）");
+  assert.equal(env.serve()[0].writes.length, 1, "b 没有写进常驻进程");
+  assert.equal(env.inflightOf(7), 0, "取消后窗口在途表清空");
+  /* 已发出后取消：常驻进程拦不住正在算的那条，但它的回包到了就丢 */
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  assert.equal(env.serve()[0].writes.length, 2, "c 已写进常驻进程");
+  void env.call({ action: "perf-cancel", requestId: "cancel-c", requestIds: ["c"] });
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));   // c 的回包：丢弃
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["a"], "运行中被取消的 c：回包丢弃");
+  void env.call(reqS({ requestId: "d", sessionId: "sess_d" }));
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["a", "d"], "通道继续可用，d 的回包不会串给别的请求");
+  assert.equal(env.serve().length, 1, "全程只用了一个常驻进程");
+});
+
+test("内存换新按真实协议走：常驻进程每答完一条先回一行内存状态；超过 150MB 后下一条查询发给新进程（不依赖测试钩子）", async () => {
+  const env = runResident();
+  const answer = (serve, rss) => {   // 与内核一致：先状态行、后回包
+    serve.stdout.emit("data", Buffer.from('{"zusage_rss":' + rss + '}\n' + OK_ENV + "\n"));
+  };
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  answer(env.serve()[0], 149 * 1024 * 1024);
+  await env.settle();
+  assert.equal(vm.runInContext("perfResident.rss", env.sandbox), 149 * 1024 * 1024, "记下进程自报的内存");
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 1, "149MB：未到限，继续复用");
+  answer(env.serve()[0], 150 * 1024 * 1024);
+  await env.settle();
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  assert.equal(env.serve().length, 1, "正好 150MB：不超过上限就不换");
+  answer(env.serve()[0], 150 * 1024 * 1024 + 1);
+  await env.settle();
+  void env.call(reqS({ requestId: "d", sessionId: "sess_d" }));
+  assert.equal(env.serve().length, 2, "151MB：换新进程");
+  assert.equal(env.serve()[0].killed, 1, "旧进程被收掉");
+  answer(env.serve()[1], 60 * 1024 * 1024);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["a", true], ["b", true], ["c", true], ["d", true]], "状态行没被当成回包，四条查询各回各的");
+});
+
+test("排着队的前一条连崩两次退回一次性进程：排在后面的查询不干等（它自己走新常驻进程），一次性进程并行、不挡道", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));   // b 排在 a 后面（a 正在常驻进程里）
+  env.serve()[0].emit("close", 1);   // a 崩 1：换新进程重发
+  env.serve()[1].emit("close", 1);   // a 崩 2：a 已重试过一次 → 改走一次性进程
+  assert.equal(env.once().length, 1, "a 退回一次性进程");
+  assert.equal(env.serve().length, 3, "b 不等 a 的一次性进程收尾：当场换新常驻进程接着处理");
+  assert.deepEqual(env.serve().slice(2).map((x) => x.writes.length), [1], "b 发给了新进程");
+  env.serve()[2].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["b"], "b 先完成也只回 b 的回执");
+  env.once()[0].stdout.emit("data", Buffer.from(OK_ENV));
+  env.once()[0].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["b", "a"]);
+});
+
+test("运行中被取消的那条若常驻进程迟迟不回：2 秒后换掉进程，排队的查询接着处理；正常回包则不换", async () => {
+  /* 卡住的情形 */
+  const env = runResident({ manualTimers: true });
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  void env.call({ action: "perf-cancel", requestId: "cancel-a", requestIds: ["a"] });
+  const grace = env.timers.filter((t) => t.ms === 2000);
+  assert.equal(grace.length, 1, "被取消的运行中查询挂了一个 2 秒宽限定时器");
+  grace[0].fn();
+  assert.equal(env.serve()[0].killed, 1, "到点没回：换掉常驻进程");
+  assert.equal(env.serve().length, 2);
+  assert.equal(env.serve()[1].writes.length, 1, "排队的 b 发给新进程");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["b"], "b 完成，被取消的 a 没有回执");
+  /* 不卡的情形：宽限之内回了包 → 宽限定时器清掉，进程不换 */
+  const env2 = runResident({ manualTimers: true });
+  void env2.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  void env2.call({ action: "perf-cancel", requestId: "cancel-c", requestIds: ["c"] });
+  env2.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env2.settle();
+  assert.ok(env2.cleared.some((t) => t.ms === 2000), "回包到了：宽限定时器被清掉");
+  void env2.call(reqS({ requestId: "d", sessionId: "sess_d" }));
+  assert.equal(env2.serve().length, 1, "进程没换，d 发给同一个进程");
+  env2.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env2.settle();
+  assert.deepEqual(env2.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["d"]);
+});
+
+test("取消过的那条在进程崩溃后不重发：不占新进程、也不白起一次性进程；没取消的照常重发", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));   // 正在常驻进程里跑
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));   // 排队
+  void env.call({ action: "perf-cancel", requestId: "cancel-a", requestIds: ["a"] });   // a 被取消（运行中：挂了 2 秒宽限）
+  env.serve()[0].emit("close", 1);   // 宽限之内常驻进程崩溃
+  assert.equal(env.serve().length, 2, "换新进程");
+  assert.deepEqual(env.serve()[1].writes.map((l) => JSON.parse(l).perf_query.body.session_id), ["sess_b"], "新进程只收到 b：被取消的 a 不重发");
+  assert.equal(env.once().length, 0, "也没有为 a 白起一次性进程");
+  assert.equal(vm.runInContext("perfResident.queue.length + (perfResident.running ? 1 : 0)", env.sandbox), 1, "通道里只剩 b 这一条（a 没留下来）");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["b"], "只有 b 有回执");
+  assert.equal(env.inflightOf(7), 0, "在途表清空");
+});
+
+test("写不进常驻进程（stdin.write 抛错）：这一条不丢——那个进程被收掉，换新进程重发后照常完成", async () => {
+  let made = 0;
+  const env = runResident({ serveImpl: () => { const c = fakeServe(); if (++made === 1) c.stdin.write = () => { throw new Error("write failed"); }; return c; } });
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  assert.equal(env.serve().length, 2, "写不进去：按进程已不可用处理，换新进程");
+  assert.equal(env.serve()[0].killed, 1, "写不进去的那个进程被收掉");
+  assert.equal(env.serve()[1].writes.length, 1, "同一条查询重发给新进程");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 1, "记一次失败");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["a", true]], "查询完成，没有弄丢");
+});
+
+test("常驻进程的 stdin 报错（进程刚死、退出事件还没到）：按崩溃处理、不成为主进程的未捕获异常，在跑的那条重发后完成", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  const dead = env.serve()[0];
+  dead.stdin.emit("error", new Error("EPIPE"));   // 没人监听的 error 事件会直接抛：域必须挂着监听
+  assert.equal(env.serve().length, 2, "按崩溃处理：换新进程");
+  assert.equal(dead.killed, 1, "那个进程被收掉");
+  assert.equal(env.serve()[1].writes.length, 1, "在跑的那条重发给新进程");
+  dead.emit("close", 1);   // 它真正的退出事件这时才到：不能重复处理
+  assert.equal(env.serve().length, 2, "同一个进程的退出事件不重复计数");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 1);
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["a", true]]);
+});
+
+test("排水与停用期内：排队的查询并行走一次性进程（与基线一致），不一条等一条", async () => {
+  /* 排水：在跑的 a 与排队的 b 同时换成一次性进程 */
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.once().length, 0, "常驻串行：b 在排队");
+  const draining = env.instance.quiesce();   // 排水要等已受理的查询结束：先让它们的一次性进程回包，排水才兑现（别先 await 它）
+  assert.equal(env.once().length, 2, "a（被打断的）与 b 的一次性进程同时起，谁也不等谁");
+  for (const c of env.once()) { c.stdout.emit("data", Buffer.from(OK_ENV)); c.emit("close", 0); }
+  await draining;
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a", "b"]);
+  /* 停用期内（连崩之后）：直接走一次性进程，同样并行 */
+  const env2 = runResident();
+  vm.runInContext("perfResident.disabledUntil = perfResidentNow() + 600000", env2.sandbox);
+  void env2.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  void env2.call(reqS({ requestId: "d", sessionId: "sess_d" }));
+  assert.equal(env2.serve().length, 0, "停用期内不拉常驻进程");
+  assert.equal(env2.once().length, 2, "两条的一次性进程同时起");
+  for (const c of env2.once()) { c.stdout.emit("data", Buffer.from(OK_ENV)); c.emit("close", 0); }
+  await env2.settle();
+  assert.deepEqual(env2.deliveries.map((d) => d.requestId), ["c", "d"]);
+});
+
+test("回包里跨块的多字节字符不被切成乱码：常驻通道按字符边界解码，一次性代理攒完再整体解码", async () => {
+  const { PassThrough } = require("node:stream");
+  const note = "中文注释：速度与额度。".repeat(3000);
+  const text = JSON.stringify({ v: 1, ok: true, op: "snapshot", source_key: "zcode", as_of_ms: 1, data: { session_id: "sess_abc", note } }) + "\n";
+  const bytes = Buffer.from(text, "utf8");
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 7) chunks.push(bytes.subarray(i, i + 7));   // 7 字节一块：每个三字节汉字都会被切在中间
+  assert.ok(chunks.length > 1000 && bytes.includes(0xE4));
+  /* 常驻通道：stdout 是真流（有 setEncoding） */
+  const env = runResident({ serveImpl: () => { const c = fakeServe(); c.stdout = new PassThrough(); return c; } });
+  void env.call(reqS({ requestId: "r1", sessionId: "sess_abc" }));
+  for (const c of chunks) env.serve()[0].stdout.write(c);
+  env.serve()[0].stdout.end();
+  await env.settle();
+  assert.equal(env.deliveries.length, 1);
+  assert.equal(env.deliveries[0].result.perf.data.note, note, "多字节字符跨块也完整");
+  /* 一次性代理：stdout 是普通事件源，按块给 Buffer */
+  const env2 = runResident({ spawnImpl: () => fakeChild() });
+  vm.runInContext("perfResidentHooks.enabled = false", env2.sandbox);   // 常驻关掉 → 走一次性代理
+  void env2.call(reqS({ requestId: "r2", sessionId: "sess_abc" }));
+  for (const c of chunks) env2.once()[0].stdout.emit("data", c);
+  env2.once()[0].emit("close", 0);
+  await env2.settle();
+  assert.equal(env2.deliveries.length, 1);
+  assert.equal(env2.deliveries[0].result.perf.data.note, note, "一次性代理：攒完再解码，同样完整");
+  assert.equal(JSON.stringify(env2.deliveries[0].result.perf).includes("\uFFFD"), false, "没有替换字符");
+});
+
+test("常驻进程的一行迟迟不结束（失控输出）：超过上限就收掉进程，这一条按 too_large 回，通道随后可用", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  const runaway = env.serve()[0];
+  for (let i = 0; i < 5; i++) runaway.stdout.emit("data", Buffer.alloc(1024 * 1024, 0x78));   // 5MB、没有换行
+  assert.equal(runaway.killed, 1, "失控的进程被收掉");
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, plain(d.result)]), [["a", { ok: false, status: "error", reason: "too_large" }]], "与一次性进程超限同一个回执");
+  assert.equal(env.inflightOf(7), 0);
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 2, "换新进程继续服务");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(1).map((d) => [d.requestId, d.result.ok]), [["b", true]]);
+  /* 上限之内的大回包照常 */
+  const env2 = runResident();
+  void env2.call(reqS({ requestId: "c", sessionId: "sess_abc" }));
+  const big = JSON.stringify({ v: 1, ok: true, op: "snapshot", source_key: "zcode", as_of_ms: 1, data: { session_id: "sess_abc", pad: "x".repeat(1024 * 1024) } }) + "\n";
+  const bb = Buffer.from(big, "utf8");
+  for (let i = 0; i < bb.length; i += 65536) env2.serve()[0].stdout.emit("data", bb.subarray(i, i + 65536));
+  await env2.settle();
+  assert.equal(env2.deliveries[0].result.ok, true, "1MB 的回包完整送到");
+  assert.equal(env2.deliveries[0].result.perf.data.pad.length, 1024 * 1024);
+  /* 上限按字节算：一个汉字 3 字节——160 万个汉字是 4.8MB 字节、只有 160 万个字符 */
+  const env3 = runResident();
+  void env3.call(reqS({ requestId: "e", sessionId: "sess_e" }));
+  const wide = env3.serve()[0];
+  wide.stdout.emit("data", Buffer.from("\u6c49".repeat(1600000), "utf8"));   // 没有换行
+  assert.equal(wide.killed, 1, "按字节已超过 4MB：失控的进程被收掉（按字符数算只有 1.6M，不会触发）");
+  await env3.settle();
+  assert.deepEqual(env3.deliveries.map((d) => [d.requestId, plain(d.result)]), [["e", { ok: false, status: "error", reason: "too_large" }]]);
+});
+
+test("常驻进程登记到资源中心：起来时登记（标识 perf-serve），被收掉或崩溃时注销；采样器没部署时什么都不做", async () => {
+  const mk = () => { const log = []; const env = runResident({ serveImpl: () => { const c = fakeServe(); c.pid = 4242; return c; } });
+    vm.runInContext("globalThis.__zusageResmon = { track: (proc, meta) => __rl.push(['track', proc.pid, meta.id]), untrack: (pid) => __rl.push(['untrack', pid]) }; var __rl = globalThis.__rl = [];", env.sandbox);
+    return { env, log: () => JSON.parse(vm.runInContext("JSON.stringify(globalThis.__rl)", env.sandbox)) }; };
+  let h = mk();
+  void h.env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  h.env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await h.env.settle();
+  vm.runInContext("perfResidentStop()", h.env.sandbox);   // 闲置到点／换新／排水都走它
+  assert.deepEqual(h.log(), [["track", 4242, "perf-serve"], ["untrack", 4242]], "登记与注销成对");
+  h = mk();
+  void h.env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  h.env.serve()[0].emit("close", 1);   // 崩溃：它的退出事件不会再走常道的注销，这里必须注销
+  assert.deepEqual(h.log().filter(x => x[0] === "untrack"), [["untrack", 4242]], "崩溃也注销");
+  h.env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await h.env.settle();
+  /* 采样器没部署（中继缺席）：照常起、照常收，不抛 */
+  const plain = runResident();
+  void plain.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  plain.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await plain.settle();
+  assert.equal(plain.deliveries.length, 1);
+});
+
+test("运行目录里的内核比域文件旧（没有性能查询分支，把请求当快照答）：本代不再用常驻通道，查询改走一次性进程完成", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from(JSON.stringify({ recent: [], scopes: [], ts: 1766000000000 }) + "\n"));   // 旧内核：快照形状的回包
+  assert.equal(env.serve()[0].killed, 1, "常驻进程被收掉");
+  assert.equal(env.once().length, 1, "同一条查询当场改走一次性进程（旧内核的一次性 perf 命令照常可用）");
+  assert.equal(vm.runInContext("perfResidentNow() < perfResident.disabledUntil", env.sandbox), true, "常驻通道停用一段时间");
+  assert.equal(vm.runInContext("perfResident.retired", env.sandbox), false, "不是本代永久停用");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 0, "不算崩溃");
+  env.once()[0].stdout.emit("data", Buffer.from(OK_ENV));
+  env.once()[0].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [["a", true]], "查询照常完成，快照形状的那一行没有被当成回执");
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 1, "后面的查询不再拉常驻进程");
+  assert.equal(env.once().length, 2, "直接走一次性进程");
+  env.once()[1].stdout.emit("data", Buffer.from(OK_ENV));
+  env.once()[1].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a", "b"]);
+  /* 停用期满再试常驻：内核这回是新的 → 回到常驻通道；仍是旧的 → 再停用一期 */
+  const later = vm.runInContext("perfResident.disabledUntil + 1", env.sandbox);
+  vm.runInContext(`perfResidentHooks.nowOf = () => ${later}`, env.sandbox);
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  assert.equal(env.serve().length, 2, "停用期满：重新拉起常驻进程");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(2).map((d) => [d.requestId, d.result.ok]), [["c", true]], "回到常驻通道");
+  assert.equal(env.once().length, 2, "这条没走一次性进程");
+  /* 停用期满再试，内核仍是旧的：再停用一期；那条查询照旧走一次性进程完成 */
+  const env3 = runResident();
+  const T0 = 1766000000000, OLD = JSON.stringify({ recent: [], scopes: [], ts: T0 });
+  vm.runInContext(`perfResidentHooks.nowOf = () => ${T0}`, env3.sandbox);
+  void env3.call(reqS({ requestId: "x", sessionId: "sess_x" }));
+  env3.serve()[0].stdout.emit("data", Buffer.from(OLD + "\n"));
+  env3.once()[0].stdout.emit("data", Buffer.from(OK_ENV)); env3.once()[0].emit("close", 0);
+  await env3.settle();
+  const later3 = T0 + vm.runInContext("PERF_RESIDENT_DISABLE_MS", env3.sandbox) + 1;
+  vm.runInContext(`perfResidentHooks.nowOf = () => ${later3}`, env3.sandbox);
+  void env3.call(reqS({ requestId: "y", sessionId: "sess_y" }));
+  assert.equal(env3.serve().length, 2, "停用期满：再试常驻");
+  env3.serve()[1].stdout.emit("data", Buffer.from(OLD + "\n"));   // 内核还是旧的
+  assert.equal(vm.runInContext("perfResident.disabledUntil", env3.sandbox), later3 + 10 * 60 * 1000, "再停用一期（10 分钟）");
+  assert.equal(env3.serve()[1].killed, 1, "常驻进程被收掉");
+  env3.once()[1].stdout.emit("data", Buffer.from(OK_ENV)); env3.once()[1].emit("close", 0);
+  await env3.settle();
+  assert.deepEqual(env3.deliveries.map((d) => [d.requestId, d.result.ok]), [["x", true], ["y", true]], "两条都照常完成");
+  void env3.call(reqS({ requestId: "z", sessionId: "sess_z" }));
+  assert.equal(env3.serve().length, 2, "停用期内不再拉常驻");
+  env3.once()[2].stdout.emit("data", Buffer.from(OK_ENV)); env3.once()[2].emit("close", 0);
+  await env3.settle();
+  assert.deepEqual(env3.deliveries.map((d) => d.requestId), ["x", "y", "z"]);
+  /* 空行不是回包：跳过，通道照常 */
+  const env2 = runResident();
+  void env2.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  env2.serve()[0].stdout.emit("data", Buffer.from("\n" + OK_ENV + "\n"));
+  await env2.settle();
+  assert.deepEqual(env2.deliveries.map((d) => [d.requestId, d.result.ok]), [["c", true]], "空行被跳过");
+  assert.equal(vm.runInContext("perfResident.retired", env2.sandbox), false, "空行不会被当成「内核太旧」");
+});
+
+test("内核这条查询什么都没打印就退出了（回「退出码行＋空行」）：当场按退出码回 bad_output，不等 20 秒看门狗；连续崩溃计数清零", async () => {
+  const env = runResident();
+  vm.runInContext("perfResident.failures = 2", env.sandbox);   // 之前已连崩两次：再算一次崩溃就会停用 10 分钟
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_rc":2}\n' + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, plain(d.result)]), [["a", { ok: false, status: "error", reason: "bad_output" }]], "与一次性进程非零退出同一个回执");
+  assert.equal(env.serve()[0].killed, 0, "进程没被收：它只是这条查询没打出东西");
+  assert.equal(vm.runInContext("perfResident.failures", env.sandbox), 0, "进程好好答了话：连续崩溃计数清零（与正常回包同口径）");
+  /* 退出码行与空行分两块到达：结果一样 */
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_rc":2}\n'));
+  await env.settle();
+  assert.equal(env.deliveries.length, 1, "只到退出码行：还不算回执");
+  env.serve()[0].stdout.emit("data", Buffer.from("\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(1).map((d) => [d.requestId, plain(d.result)]), [["b", { ok: false, status: "error", reason: "bad_output" }]], "空行随后到了：当场回执");
+  /* 运行中被取消的那条遇到这种回包：没有回执、进程不被收、通道照常 */
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  void env.call({ action: "perf-cancel", requestId: "cancel-c", requestIds: ["c"] });
+  env.serve()[0].stdout.emit("data", Buffer.from('{"zusage_rc":2}\n\n'));
+  await env.settle();
+  assert.deepEqual(env.deliveries.filter((d) => d.requestId.indexOf("cancel-") !== 0).map((d) => d.requestId), ["a", "b"], "被取消的 c 没有回执");
+  assert.equal(env.serve()[0].killed, 0, "进程没被收");
+  void env.call(reqS({ requestId: "d", sessionId: "sess_d" }));
+  assert.equal(env.serve().length, 1, "还是同一个进程");
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(3).map((d) => [d.requestId, d.result.ok]), [["d", true]], "通道照常");
+});
+
+test("输出上限只管正在收的那一行：同一个常驻进程先后回了很多条、合计远超 4MB，只要每条不超限就照常（计数消费一行扣一行）", async () => {
+  const env = runResident();
+  const reply = (sid) => Buffer.from(JSON.stringify({ v: 1, ok: true, op: "snapshot", source_key: "zcode", as_of_ms: 1, data: { session_id: sid, pad: "x".repeat(900 * 1024) } }) + "\n");
+  for (let k = 0; k < 6; k++) {   // 六条、每条约 0.9MB，合计约 5.4MB
+    const sid = "sess_big" + k;
+    void env.call(reqS({ requestId: "r" + k, sessionId: sid }));
+    env.serve()[0].stdout.emit("data", reply(sid));
+    await env.settle();
+  }
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.ok]), [0, 1, 2, 3, 4, 5].map(k => ["r" + k, true]), "六条都完整送到，没有被误判成 too_large");
+  assert.equal(env.deliveries[5].result.perf.data.pad.length, 900 * 1024);
+  assert.equal(env.serve().length, 1, "始终是同一个常驻进程（计数没有累计到上限、没被收掉）");
+  assert.equal(env.serve()[0].killed, 0);
+  assert.equal(vm.runInContext("perfResident.bytes", env.sandbox), 0, "收完之后计数回到 0");
+  /* 上限本身还在：之后一行迟迟不结束照样收 */
+  void env.call(reqS({ requestId: "z", sessionId: "sess_z" }));
+  for (let k = 0; k < 5; k++) env.serve()[0].stdout.emit("data", Buffer.alloc(1024 * 1024, 0x78));
+  assert.equal(env.serve()[0].killed, 1, "失控的一行：收掉进程");
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(6).map((d) => [d.requestId, plain(d.result)]), [["z", { ok: false, status: "error", reason: "too_large" }]]);
+});
+
+test("满 2000 条就换新进程（不看内存）：下一条查询发给新进程、条数从头数；差一条不换", async () => {
+  const env = runResident();
+  void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  vm.runInContext("perfResident.reqs = 1999", env.sandbox);
+  void env.call(reqS({ requestId: "b", sessionId: "sess_b" }));
+  assert.equal(env.serve().length, 1, "第 2000 条：还用原进程");
+  env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  void env.call(reqS({ requestId: "c", sessionId: "sess_c" }));
+  assert.equal(env.serve().length, 2, "满 2000 条：下一条换新进程");
+  assert.equal(env.serve()[0].killed, 1, "旧进程被收掉");
+  assert.equal(vm.runInContext("perfResident.reqs", env.sandbox), 1, "新进程从头数");
+  assert.equal(vm.runInContext("perfResident.rss", env.sandbox), 0, "新进程的内存自报也从头记");
+  env.serve()[1].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a", "b", "c"]);
+});

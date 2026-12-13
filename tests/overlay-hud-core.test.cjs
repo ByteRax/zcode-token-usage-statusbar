@@ -888,3 +888,767 @@ test('V4.4 每拍装配：换会话清选择与下钻并重置范围；下钻的
   assert.equal(hud.lockId, '');
   assert.ok(hud.evictedAt > 0, '释放带时刻（提示保持 ZU_HUD_NOTE_HOLD_MS）');
 });
+
+/* ---------- Adaptive Data Labels：主图与 Hover Lens 迷你图共用的数值标签布局（WP01–WP08） ---------- */
+const labelBounds = (w, h) => ({ left: 0, top: 0, right: w, bottom: h });
+function labelPoints(values, w, h, lo, hi, extra) {
+  const n = values.length;
+  return values.map((v, i) => Object.assign({
+    id: i,
+    x: n > 1 ? 12 + i * ((w - 24) / (n - 1)) : w / 2,
+    y: v == null || !isFinite(v) ? h / 2 : h - 8 - ((v - lo) / ((hi - lo) || 1)) * (h - 16),
+    value: v, radius: 5,
+  }, (extra && extra(i)) || {}));
+}
+/* 不变量：每个标签的值等于该点自己的速度；可见标签不出界、互不重叠、不压任何圆点（含自己的） */
+function assertLabelInvariants(res, pts, bounds, tag) {
+  for (const L of res) {
+    assert.equal(L.text, pts[L.index].value.toFixed(1), `${tag}：标签值必须等于该点自己的速度`);
+    if (!L.visible) continue;
+    assert.ok(L.left >= bounds.left - 0.01 && L.right <= bounds.right + 0.01 && L.top >= bounds.top - 0.01 && L.bottom <= bounds.bottom + 0.01,
+      `${tag}：标签越界 ${JSON.stringify(L)}`);
+    for (const p of pts) {
+      const r = p.radius;
+      assert.ok(!(L.left < p.x + r && L.right > p.x - r && L.top < p.y + r && L.bottom > p.y - r), `${tag}：标签压到数据点 ${L.text}`);
+    }
+  }
+  const vis = res.filter(L => L.visible);
+  for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) {
+    const a = vis[i], b = vis[j];
+    assert.ok(!(a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top), `${tag}：标签互压 ${a.text}/${b.text}`);
+  }
+  return vis;
+}
+
+test('数据标签：文本与优先级——一位小数不带单位；选中 > 最新 > 最高 > 最低 > 首个 > 波峰波谷 > 其余', () => {
+  const c = makeCtx();
+  assert.equal(c.zuHudLabelText(132.4), '132.4');
+  assert.equal(c.zuHudLabelText(0), '0.0', '合法的 0 值照常标注');
+  assert.equal(c.zuHudLabelText(12345.6), '12345.6', '大数值不截断不省略');
+  assert.equal(c.zuHudLabelText(null), ''); assert.equal(c.zuHudLabelText(undefined), '');
+  assert.equal(c.zuHudLabelText(NaN), ''); assert.equal(c.zuHudLabelText(Infinity), ''); assert.equal(c.zuHudLabelText(-1), '');
+  const pts = [
+    { value: 100 }, { value: 160 }, { value: 90 }, { value: 140 }, { value: 60 }, { value: 61 }, { value: null },
+  ];
+  const pr = c.zuHudLabelPriority(pts);
+  assert.equal(pr[6], 0, '无有效速度不给优先级');
+  assert.equal(pr[1], 80, '全局最高');
+  assert.equal(pr[4], 79, '全局最低');
+  assert.equal(pr[0], 70, '首个有效');
+  assert.equal(pr[5], 90, '最新有效（最后一个有效点）');
+  assert.equal(pr[2], 60, '局部波谷（90 在 160 与 140 之间）');
+  assert.equal(pr[3], 60, '局部波峰（140 在 90 与 60 之间）');
+  const sel = c.zuHudLabelPriority([{ value: 10, selected: true }, { value: 20 }]);
+  assert.equal(sel[0], 100, '选中最高');
+});
+
+test('数据标签布局：单点/双点/4 点/10 点全部落位、值与点一一对应、同输入同结果、数据点坐标不被改', () => {
+  const c = makeCtx();
+  const W = 386, H = 70, B = labelBounds(W, H);
+  const run = (values, opts) => {
+    const pts = labelPoints(values, W, H, Math.min(...values), Math.max(...values));
+    const before = plain(pts);
+    const res = c.zuHudLayoutDataLabels(pts, B, Object.assign({ fontPx: 10, gap: 4, pad: 2 }, opts || {}));
+    assert.deepEqual(plain(pts), before, '布局不改数据点坐标');
+    return { pts, res };
+  };
+  for (const values of [[120], [80, 140], [60, 130, 95, 150], [129.5, 119.2, 129.5, 151.4, 129.5, 139.8, 62.4, 68.9, 62.4, 70.1]]) {
+    const { pts, res } = run(values);
+    const vis = assertLabelInvariants(res, pts, B, `${values.length} 点`);
+    assert.equal(vis.length, values.length, `${values.length} 点：间距够宽时全部标注`);
+    assert.deepEqual(plain(c.zuHudLayoutDataLabels(labelPoints(values, W, H, Math.min(...values), Math.max(...values)), B, { fontPx: 10, gap: 4, pad: 2 })), plain(res), '相同输入得到相同布局');
+  }
+  const one = run([120]).res[0];
+  assert.equal(one.visible, true); assert.equal(one.anchor, 'middle'); assert.equal(one.text, '120.0');
+});
+
+test('数据标签布局：平坦/极值/四位五位/碰撞/重复横坐标/首尾贴边/窄绘图区/大字号', () => {
+  const c = makeCtx();
+  const W = 386, H = 70, B = labelBounds(W, H);
+  const lay = (values, w, h, opts, extra) => {
+    const pts = labelPoints(values, w, h, Math.min(...values.filter(v => v != null)), Math.max(...values.filter(v => v != null)), extra);
+    const pr = c.zuHudLabelPriority(pts);   // 与渲染端同一步：先算优先级再布局
+    pts.forEach((p, i) => { p.priority = pr[i]; });
+    const res = c.zuHudLayoutDataLabels(pts, labelBounds(w, h), Object.assign({ fontPx: 10, gap: 4, pad: 2 }, opts || {}));
+    return { pts, res, vis: assertLabelInvariants(res, pts, labelBounds(w, h), `w=${w}`) };
+  };
+  const flat = lay([100, 100, 100, 100, 100], W, H);
+  assert.ok(flat.vis.length >= 2, '全部同速：不堆叠也不全灭');
+  const peak = lay([10, 10, 999, 10, 10], W, H);
+  assert.equal(peak.vis.length, 5, '极端波峰：其余点照常标注');
+  assert.ok(peak.vis.some(L => L.text === '999.0'), '波峰值照常显示');
+  const valley = lay([900, 900, 5, 900, 900], W, H);
+  assert.equal(valley.vis.length, 5, '极端波谷同理');
+  const big = lay([1234.5, 9876.5, 12345.6, 1000], W, H);
+  assert.deepEqual(plain(big.res.map(L => L.text)), ['1234.5', '9876.5', '12345.6', '1000.0'], '四位/五位数值完整显示不截断');
+  assert.equal(big.vis.length, 4);
+  const tight = lay([100, 110], W, H, null, i => ({ x: 100 + i * 4, y: 40 }));   // 横向只差 4px、同一高度
+  assert.equal(tight.vis.length, 2, '相邻点几乎重合：一上一下都落位（不叠在一起）');
+  assert.equal(new Set(tight.vis.map(L => L.place)).size, 2, '两点用不同候选位，互不遮挡');
+  const dup = lay([100, 140], W, H, null, () => ({ x: 120 }));   // 重复时间戳的真实形态：同 x、不同 y
+  assert.equal(dup.vis.length, 2, '重复时间戳：各自落位不互压');
+  const noRoom = lay([100, 110], W, 20, null, () => ({ x: 100, y: 10 }));
+  assert.equal(noRoom.vis.length, 0, '空间不足：标签如实隐藏（不截断、不缩字号、不越界）');
+  const oneRoom = lay([100, 110], W, 44, null, () => ({ x: 100, y: 10 }));
+  assert.equal(oneRoom.vis.length, 1, '只容得下一个：次要标签隐藏');
+  assert.equal(oneRoom.res.filter(L => !L.visible).length, 1, '放不下的那条留 visible:false');
+  const edge = lay([100, 110, 120], W, H, null, i => ({ x: i === 0 ? 2 : (i === 2 ? W - 2 : 190) }));
+  assert.equal(edge.vis.length, 3, '首尾贴边：靠边标签不出界（横移或换锚点）');
+  assert.ok(edge.vis.every(L => L.left >= 0 && L.right <= W));
+  const wide = lay([129.5, 119.2, 129.5, 151.4, 129.5, 139.8, 62.4, 68.9, 62.4, 70.1], W, H);
+  const narrow = lay([129.5, 119.2, 129.5, 151.4, 129.5, 139.8, 62.4, 68.9, 62.4, 70.1], 200, H);
+  assert.equal(wide.vis.length, 10); assert.ok(narrow.vis.length < 10, '窄绘图区：自动减少标签');
+  const bigFont = lay([129.5, 119.2, 129.5, 151.4, 129.5, 139.8, 62.4, 68.9, 62.4, 70.1], W, H, { fontPx: 16 });
+  assert.ok(bigFont.vis.length <= wide.vis.length, '大字号：不多出标签、不越界');
+  const dense = Array.from({ length: 30 }, (_, i) => 100 + 40 * Math.sin(i * 0.7));
+  const d30 = lay(dense, W, H, null, () => ({ radius: 3 }));   // 密集档用真实圆点半径（普通点 3px）
+  assert.ok(d30.vis.length < 30 && d30.vis.length >= 3, `30 天密集档自动稀疏（实得 ${d30.vis.length}）`);
+  /* 优先级真的生效：平时被邻居挤掉的点，一旦成为「选中」就先落位（布局一次算完，悬停不再重排） */
+  const hiddenNormally = d30.res.filter(L => !L.visible).map(L => L.index);
+  let promoted = 0;
+  for (const i of hiddenNormally) {
+    const withSel = lay(dense, W, H, null, k => ({ radius: 3, selected: k === i }));
+    if (withSel.res[i].visible) promoted++;
+  }
+  assert.ok(promoted > 0, '选中优先级能把平时挤掉的标签救回来');
+  assert.ok(d30.vis.every(L => L.text === dense[L.index].toFixed(1)), '稀疏后留下的仍是各自真实速度');
+});
+
+test('数据标签布局：缺失与非法速度不出标签；真实 0 值照常标注', () => {
+  const c = makeCtx();
+  const W = 386, H = 70, B = labelBounds(W, H);
+  const values = [null, 50, NaN, Infinity, -5, 0, undefined];
+  const pts = labelPoints(values, W, H, 0, 50);
+  const res = c.zuHudLayoutDataLabels(pts, B, { fontPx: 10, gap: 4, pad: 2 });
+  assert.deepEqual(plain(res.map(L => L.index)), [1, 5], '只有两个合法速度点进结果');
+  assert.deepEqual(plain(res.map(L => L.text)), ['50.0', '0.0']);
+  assertLabelInvariants(res, pts, B, '缺失值');
+});
+
+/* 带序列化的最小 DOM 桩（innerHTML 读回真实结构，供 Lens 迷你图标签断言） */
+const serEl = (e) => {
+  const tag = String(e.tagName || 'div').toLowerCase();
+  const attrs = Object.keys(e.attrs || {}).map(k => ` ${k}="${e.attrs[k]}"`).join('');
+  return `<${tag}${attrs}>${e._t || ''}${(e.children || []).map(serEl).join('')}</${tag}>`;
+};
+function mkLabelEl(tag, w, h) {
+  const set = new Set();
+  const e = { tagName: String(tag).toUpperCase(), attrs: {}, children: [], hidden: false, style: {}, listeners: {},
+    clientWidth: w || 386, clientHeight: h || 70, offsetWidth: 30, offsetHeight: 17,
+    getBoundingClientRect: () => ({ left: 10, top: 20, right: 10 + (w || 386), bottom: 20 + (h || 70), width: w || 386, height: h || 70 }),
+    setAttribute(k, v) { this.attrs[k] = v; if (k === 'class') { set.clear(); String(v).split(/\s+/).filter(Boolean).forEach(x => set.add(x)); } },
+    getAttribute(k) { return this.attrs[k]; }, removeAttribute(k) { delete this.attrs[k]; },
+    appendChild(x) { this.children.push(x); return x; }, removeChild(x) { const i = this.children.indexOf(x); if (i >= 0) this.children.splice(i, 1); },
+    querySelectorAll(sel) { const cls = String(sel).replace(/^\./, ''); return this.children.filter(x => x.classList && x.classList.contains(cls)); },
+    addEventListener(k, fn) { (this.listeners[k] = this.listeners[k] || []).push(fn); } };
+  e.classList = { contains: x => set.has(x), add(x) { set.add(x); }, remove(x) { set.delete(x); },
+    toggle(x, on) { if (on === undefined) on = !set.has(x); if (on) set.add(x); else set.delete(x); return on; } };
+  Object.defineProperty(e, 'className', { get() { return Array.from(set).join(' '); }, set(v) { set.clear(); String(v).split(/\s+/).filter(Boolean).forEach(x => set.add(x)); } });
+  Object.defineProperty(e, 'textContent', { get() { return this._t || ''; }, set(v) { this._t = String(v); } });
+  Object.defineProperty(e, 'innerHTML', { get() { return serEl(this); }, set(v) { this.children = []; this._h = String(v); } });
+  e.closest = () => null;
+  return e;
+}
+
+test('主图数值标签：标注值＝该轮真实加权 tps；标签层不占布局；悬停只切类名不重排不重建', () => {
+  const c = makeCtx();
+  c.document = { createElement: t => mkLabelEl(t), createElementNS: (ns, t) => mkLabelEl(t), querySelectorAll: () => [], body: mkLabelEl('body') };
+  const speeds = [129.5, 119.2, 129.5, 151.4, 129.5, 139.8, 62.4, 68.9, 62.4];
+  const turns = speeds.map((v, i) => turnBlock('t' + i, NOW - (speeds.length - i) * 60000, v, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }]));
+  const env = turnEnvelope(turns);
+  const hud = c.zuHudState();
+  const input = doneInput(c, env);
+  hud.input = input; hud.model = c.zuHudModel(input);
+  const plot = mkLabelEl('div');
+  const root = mkLabelEl('div'); root.classList.add('zu-perf-hud');
+  const names = ['plot', 'chart', 'ctls', 'ctlsTitle', 'tabs', 'back', 'axMax', 'axMin', 'chartCap', 'bodyTitle', 'barRow', 'wall', 'body', 'title', 'stateLabel', 'pin', 'insight', 'modelsLine', 'line2', 'time', 'hero', 'unit', 'side', 'sideV', 'sideL', 'cap', 'cap2', 'note'];
+  const fields = {};
+  for (const f of names) { fields[f] = f === 'plot' ? plot : mkLabelEl('div'); fields[f].setAttribute('data-zu-hud-f', f); }
+  root.querySelectorAll = sel => (sel === '[data-zu-hud-f]' ? names.map(k => fields[k]) : []);
+  root.querySelector = sel => (sel === '.zu-perf-hud' ? root : null);
+  plot.closest = sel => (sel === '.zu-perf-hud' ? root : null);
+  c.zuHudPlotSync(plot, hud.model.chart, hud);
+  const holder = plot.__zuHudDls;
+  assert.ok(holder, '标签层在场');
+  const labs = holder.querySelectorAll('.zu-hud-dl');
+  assert.equal(labs.length, speeds.length, '最近档 9 点全部标注');
+  assert.deepEqual(labs.map(l => l.textContent), speeds.map(v => v.toFixed(1)), '标签值＝各轮自己的加权 tps（不是窗口均速）');
+  assert.ok(labs.every(l => l.attrs['data-zu-hud-i'] !== undefined), '标签带点序号（悬停/锁定按序号切类名）');
+  assert.equal(plot.__zuHudDls.className, 'zu-hud-dl-holder', '标签层是绝对定位的独立层（不占文档流；高度差由浏览器探针实量）');
+  const nodesBefore = labs.slice();
+  const sigBefore = holder.__zuHudSig;
+  hud.hoverIdx = 0; hud.selId = hud.model.chart.pts[0].turn.id;
+  hud.model = c.zuHudModel(Object.assign({}, input, { hoverIdx: 0, selId: hud.selId }));
+  c.zuHudPlotSync(plot, hud.model.chart, hud);
+  const labsAfter = holder.querySelectorAll('.zu-hud-dl');
+  assert.equal(labsAfter.length, nodesBefore.length, '悬停不重建标签节点');
+  assert.deepEqual(labsAfter.map(l => l.textContent), labs.map(l => l.textContent), '悬停不改变标签内容');
+  assert.equal(holder.__zuHudSig, sigBefore, '悬停不重算布局（几何签名不变）');
+  assert.ok(labsAfter[0].className.includes('zu-hud-dl-on'), '悬停点标签提亮');
+  assert.ok(labsAfter[labsAfter.length - 1].className.includes('zu-hud-dl-last'), '最新点标签加重');
+});
+
+test('Lens 迷你图数值标签：每个实际绘制的有效请求点标自己的 tps（不是轮均速、不按请求数伪造）', () => {
+  const c = makeCtx();
+  c.document = { createElement: t => mkLabelEl(t), createElementNS: (ns, t) => mkLabelEl(t), querySelectorAll: () => [], body: mkLabelEl('body') };
+  const plot = mkLabelEl('div');
+  const prev = (id, at, tps) => ({ id, at, status: 'completed', provider_id: 'p', model_id: 'M1', tps, ttft_ms: 900, gen_ms: 3000, output_tokens: 300 });
+  const turn = { id: 't1', at: NOW, tps: 138.5, reqs: 19, wallMs: 131000, ttftP50: 3400, spdGen: 52000, totalOut: 8129,
+    reqsTruncated: false, previewTruncated: false, partial: false, models: [{ provider_id: 'p', model_id: 'M1', n: 19 }],
+    preview: [prev('a', NOW - 120000, 146.8), prev('b', NOW - 90000, null), prev('c', NOW - 60000, 114.2), prev('d', NOW - 30000, 282.6), prev('e', NOW, 154.3)] };
+  const chart = { mode: 'turns', range: 'recent' };
+  const h = c.zuHudLensBuild(chart, { turn }, {}, plot);
+  const grp = h.slice(h.indexOf('class="zu-hud-mini-data-labels"'), h.indexOf('</g>'));
+  assert.ok(grp, '迷你图标签组在场');
+  const texts = (grp.match(/<text[^>]*>([^<]*)<\/text>/g) || []).map(s => s.replace(/<[^>]*>/g, ''));
+  assert.deepEqual(texts, ['146.8', '114.2', '282.6', '154.3'], '只给 4 个有效样本出标签，值＝各请求自己的 tps');
+  assert.ok(!texts.includes('138.5'), '轮均速不出现在迷你图标签里');
+  assert.equal((h.match(/<circle/g) || []).length, 4, '圆点与标签同源：都是实际绘制的有效点');
+  const all = h.match(/class="zu-hud-mini-data-label"/g) || [];
+  assert.equal(all.length, 4);
+  /* 中间请求速度被修订：点签名必须换新（Lens 缓存失效，标签跟着变） */
+  const turn2 = Object.assign({}, turn, { preview: turn.preview.map(p => (p.id === 'c' ? Object.assign({}, p, { tps: 131.7 }) : p)) });
+  assert.notEqual(c.zuHudLensPointSig({ turn }), c.zuHudLensPointSig({ turn: turn2 }), '中间请求修订 → 缓存键变化');
+  const h2 = c.zuHudLensBuild(chart, { turn: turn2 }, {}, plot);
+  assert.ok(h2.includes('131.7') && !h2.includes('>114.2<'), '修订后标签值同步更新');
+  /* 单位只在纵轴出现一次，不进标签 */
+  assert.equal((h.match(/t\/s/g) || []).length >= 1, true);
+  assert.ok(!/zu-hud-mini-data-label[^>]*>[\d.]+ t\/s/.test(h), '标签不带单位');
+});
+
+test('主图数值标签（桶模式）：跳过未读取桶与无有效速度的桶后，标签序号仍对齐 chart.pts', () => {
+  const c = makeCtx();
+  c.document = { createElement: t => mkLabelEl(t), createElementNS: (ns, t) => mkLabelEl(t), querySelectorAll: () => [], body: mkLabelEl('body') };
+  const plot = mkLabelEl('div');
+  const chart = { mode: 'buckets', n: 5, range: 'today', barsOff: false, maxReqs: 4, avg: null, xLabels: [], legend: [], selIdx: 4, hovering: false, locked: false,
+    min: 90, max: 140, lo: 90, hi: 140,
+    pts: [
+      { x: 0, y: 100, t: 1, reqs: 3, bar: 0.75, cov: 'complete' },
+      { x: 0.25, y: null, t: 2, reqs: 2, bar: 0.5, cov: 'complete' },      // 有请求无有效速度：不画点也不出标签
+      { x: 0.5, y: 140, t: 3, reqs: 4, bar: 1, cov: 'complete' },
+      { x: 0.75, y: null, t: 4, reqs: 0, bar: null, cov: 'uncovered' },    // 未读取的桶：留空档
+      { x: 1, y: 90, t: 5, reqs: 1, bar: 0.25, cov: 'complete' },
+    ] };
+  c.zuHudPlotSync(plot, chart, null);
+  const labs = plot.__zuHudDls.querySelectorAll('.zu-hud-dl');
+  assert.deepEqual(labs.map(l => l.getAttribute('data-zu-hud-i')), ['0', '2', '4'], '标签序号＝chart.pts 下标（跳过的点不让下标错位）');
+  assert.deepEqual(labs.map(l => l.textContent), ['100.0', '140.0', '90.0'], '标签值＝各自桶的加权 tps');
+  assert.equal(plot.querySelectorAll('.zu-hud-pt').length, 3, '点层同样只画三个');
+  chart.selIdx = 2;
+  c.zuHudPlotSync(plot, chart, null);
+  const again = plot.__zuHudDls.querySelectorAll('.zu-hud-dl');
+  assert.equal(again.length, 3, '换选中不重建标签');
+  assert.ok(again[1].className.includes('zu-hud-dl-on'), '选中的是 140.0 那条（序号对齐）');
+});
+
+test('数据标签：显式传进来的障碍确实参与避让（密图：不看障碍时标签会压住微柱，给了障碍就换位置）', () => {
+  const c = makeCtx();
+  const B = labelBounds(200, 70);
+  /* 一个点贴着图底，正上方的标签位与它自己那根微柱相交（微柱底对齐、占图高 18%：只有贴底的点才碰得到） */
+  const pts = [{ id: 0, x: 100, y: 66, value: 100, radius: 4 }];
+  const bar = { left: 98, top: 50, right: 102, bottom: 70 };
+  const hits = (L, o) => L.left < o.right && L.right > o.left && L.top < o.bottom && L.bottom > o.top;
+  const free = c.zuHudLayoutDataLabels(pts, B, { fontPx: 10, gap: 4, pad: 2 });
+  assert.equal(free[0].visible, true, '前提：不看障碍时标签落在正上方');
+  assert.ok(hits(free[0], bar), '前提：那个位置会压住微柱 ' + JSON.stringify(plain(free[0])));
+  const res = c.zuHudLayoutDataLabels(pts, B, { fontPx: 10, gap: 4, pad: 2, obstacles: [bar] });
+  assert.equal(res[0].visible, true, '给了障碍：标签仍然出（挪到别的候选位）');
+  assert.ok(!hits(res[0], bar), '标签避开了障碍 ' + JSON.stringify(plain(res[0])));
+  assert.ok(Math.abs(res[0].left - free[0].left) > 1 || Math.abs(res[0].top - free[0].top) > 1, '位置换了');
+  /* 下钻里照画的「—」请求点：主图把它的占位当障碍传进来，标签不许压住它 */
+  const trio = [{ id: 0, x: 100, y: 60, value: 100, radius: 4 }, { id: 1, x: 100, y: 66, value: null, radius: 4 }, { id: 2, x: 160, y: 40, value: 120, radius: 4 }];
+  const dot = { left: 96, top: 62, right: 104, bottom: 70 };
+  const r2 = c.zuHudLayoutDataLabels(trio, B, { fontPx: 10, gap: 4, pad: 2, obstacles: [dot] });
+  assert.deepEqual(plain(r2.map(L => L.index)), [0, 2], '没有速度的点不出标签');
+  for (const L of r2) assert.ok(!L.visible || !hits(L, dot), '标签 ' + L.text + ' 没压住那个占位点');
+});
+
+test('数据标签：骨架/空档态清空标签层；陈旧 chart 的重试链不许把标签画回骨架', () => {
+  const c = makeCtx();
+  c.document = { createElement: t => mkLabelEl(t), createElementNS: (ns, t) => mkLabelEl(t), querySelectorAll: () => [], body: mkLabelEl('body') };
+  const plot = mkLabelEl('div');
+  const chart = { mode: 'turns', n: 2, range: 'recent', barsOff: false, maxReqs: 1, avg: null, xLabels: [], legend: [], selIdx: 1, hovering: false, locked: false,
+    min: 90, max: 140, lo: 90, hi: 140,
+    pts: [{ x: 0, y: 100, t: 1, reqs: 1, bar: 1, turn: { id: 'a', reqs: 1 } }, { x: 1, y: 140, t: 2, reqs: 1, bar: 1, turn: { id: 'b', reqs: 1 } }] };
+  c.zuHudPlotSync(plot, chart, null);
+  assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 2, '有数据时出标签');
+  /* 切档读取中：骨架态必须把标签层一并摘净 */
+  assert.equal(plot.__zuHudDls.__zuHudObstacles.length, 2, '有数据时障碍清单在场（这两轮各有标签、各有一根微柱：两根柱是障碍）');
+  c.zuHudPlotSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 }, null);
+  assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 0, '骨架态标签层为空');
+  assert.equal(plot.__zuHudDls.__zuHudObstacles, null, '上一张图的障碍清单一并作废');
+  c.zuHudPlotSync(plot, chart, null);
+  assert.equal(plot.__zuHudDls.__zuHudObstacles.length, 2, '前提：数据回来，障碍清单重建');
+  c.zuHudLabelsSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 });   // 直接走标签层的空档分支（排队中的重试链就是从这里进来的）
+  assert.equal(plot.__zuHudDls.__zuHudObstacles, null, '标签层自己的空档分支也作废障碍清单');
+  /* 排队中的 rAF 重试链带着旧 chart 回来：mode=none 时不许复活标签 */
+  c.zuHudLabelsSync(plot, { mode: 'none', pts: [], xLabels: [], n: 0 });
+  assert.equal(plot.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 0, '陈旧重试链不复活标签');
+  /* 绘图区还没布局（0 宽）：不画、不抛错 */
+  const zero = mkLabelEl('div'); zero.clientWidth = 0; zero.clientHeight = 0;   // 假 DOM 的 0 会被 || 兜底成 386，这里显式置 0
+  c.zuHudLabelsSync(zero, chart);
+  assert.equal(zero.__zuHudDls.querySelectorAll('.zu-hud-dl').length, 0, '0 宽不落位（等下一帧，≤60 次有界重试）');
+});
+
+test('数据标签量宽：字号按 px 词元取（字重在前不误取）；无 canvas 降级；缓存按字体串失效', () => {
+  const c = makeCtx();
+  const m1 = c.zuHudTextMeasurer('600 10px sans-serif');
+  assert.equal(m1('132.4'), 4 * 6 + 3, '无 canvas：数字 0.6em、小数点 0.3em（10px）');
+  const m2 = c.zuHudTextMeasurer('450 9px sans-serif');
+  assert.equal(m2('1.0'), 2 * 5.4 + 2.7, '换字体串即重量（9px）');
+  assert.ok(Math.abs(m2('10000.0') - (6 * 5.4 + 2.7)) < 1e-9, '五位数不截断（逐字符累加，浮点末位容差）');
+  /* 有 canvas：量 0–9 取最大步进（等宽数字的真实宽度），不是只量 "0" */
+  const seen = [];
+  c.document = { createElement: () => ({ getContext: () => ({ set font(v) { seen.push('font:' + v); }, measureText: t => { seen.push(t); return { width: t === '1' ? 4 : (t === '8' ? 9 : 6) }; } }) }) };
+  const m3 = c.zuHudTextMeasurer('600 11px Inter');
+  assert.equal(m3('88'), 18, '取最宽数字步进 9（tabular-nums 口径）');
+  assert.equal(seen.filter(x => x.length === 1).length, 11, '每套字体量 0–9 与小数点共 11 次（一次性，不在每次 hover 重量）');
+  const m4 = c.zuHudTextMeasurer('600 11px Inter');
+  assert.equal(m4('88'), 18);
+  assert.equal(seen.length, 12, '同字体串命中缓存：不重复量（只多一次 font 赋值）');
+});
+
+test('Lens 迷你图标签：不压左列 Y 轴刻度与单位（布局矩形左边界 ≥ 曲线区起点）', () => {
+  const c = makeCtx();
+  const pts = [
+    { id: 0, x: 34, y: 31.8, value: 146.8, radius: 4.1 },
+    { id: 1, x: 139, y: 38, value: 114.2, radius: 4.1 },
+    { id: 2, x: 191.5, y: 6, value: 282.6, radius: 4.1 },
+    { id: 3, x: 244, y: 30.4, value: 154.3, radius: 4.1 },
+  ];
+  const pr = c.zuHudLabelPriority(pts);
+  pts.forEach((p, i) => { p.priority = pr[i]; });
+  const res = c.zuHudLayoutDataLabels(pts, { left: 34, top: 0, right: 248, bottom: 44 }, { fontPx: 9, gap: 3, pad: 2 });
+  assert.equal(res.length, 4);
+  for (const L of res) {
+    if (!L.visible) continue;
+    assert.ok(L.left >= 34 - 0.01, `标签 ${L.text} 压进左列刻度区（左 ${L.left}）`);
+    assert.ok(L.right <= 248 + 0.01 && L.top >= -0.01 && L.bottom <= 44 + 0.01, `标签 ${L.text} 越出迷你 SVG`);
+  }
+});
+
+/* ---------- 挨着折线才显示／空速点的去向（2026-12-13 第一轮审查补）：不依赖浏览器 ----------
+ * 规则原本只有 tests/overlay-hud-browser.test.cjs 的真实指针用例在验（docs/rules/tests.md §3：本机依赖测试
+ * 不算守卫）。这里用最小 DOM 桩直接驱动绘图区的指针监听（上下文里没有 requestAnimationFrame → 下一帧的
+ * 合并当场执行），把门本身与几类「没有速度数值的点」的去向钉住。 */
+function mkHudDom(w = 200, h = 100) {
+  const plot = mkLabelEl('div', w, h);
+  plot.getBoundingClientRect = () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h });   // 左上角在 (0,0)：clientX/Y 即绘图区局部坐标
+  const root = mkLabelEl('div', w, h); root.classList.add('zu-perf-hud');
+  const names = ['plot', 'chart', 'lens', 'lgAvgText', 'lgAvg', 'lgSep', 'lgReqs', 'lgReqsText', 'lgModels'];
+  const fields = {};
+  for (const f of names) { fields[f] = f === 'plot' ? plot : mkLabelEl('div', w, h); fields[f].setAttribute('data-zu-hud-f', f); }
+  root.querySelectorAll = sel => (sel === '[data-zu-hud-f]' ? names.map(k => fields[k]) : []);
+  root.querySelector = sel => (sel === '.zu-perf-hud' ? root : null);
+  plot.closest = sel => (sel === '.zu-perf-hud' ? root : null);
+  return { plot, root, fields };
+}
+const ptrMove = (plot, x, y) => { for (const fn of (plot.listeners.pointermove || []).slice()) fn({ clientX: x, clientY: y, relatedTarget: null }); };
+function mkDomCtx() {
+  const c = makeCtx();
+  c.document = { createElement: t => mkLabelEl(t), createElementNS: (ns, t) => mkLabelEl(t), querySelectorAll: () => [], body: mkLabelEl('body') };
+  return c;
+}
+const POS = { top: 12, mid: 50, bottom: 88 };   // 纵向落位（%）：最高速点贴图顶、最低速点贴图底、没有速度的点落中线（ZU_HUD_YPAD=12）
+const turnsOf = (c, speeds) => speeds.map((v, i) => turnBlock('t' + i, NOW - (speeds.length - i) * 60000, v, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }]));
+
+test('贴线门（不依赖浏览器）：指针离折线 16px 内算悬停、17px 不算；按线段插值；没有速度数值的点不算线上的点', () => {
+  const c = makeCtx();
+  const plot = { __zuHudRect: { left: 0, top: 0, width: 200, height: 100 } };
+  const chart = (pts, mode = 'turns') => ({ mode, lo: 50, hi: 150, pts });
+  const yPx = pct => pct;   // 绘图区高 100px：百分比即像素
+  /* 平线（三点的速度都处在纵轴正中）：线在 50px 高 */
+  const flat = chart([{ x: 0, y: 100 }, { x: 0.5, y: 100 }, { x: 1, y: 100 }]);
+  assert.equal(c.zuHudNearCurve(plot, flat, 100, 50), true, '压在线上');
+  assert.equal(c.zuHudNearCurve(plot, flat, 100, 50 + c.ZU_HUD_HOVER_BAND), true, '带内（下缘）');
+  assert.equal(c.zuHudNearCurve(plot, flat, 100, 50 - c.ZU_HUD_HOVER_BAND), true, '带内（上缘）');
+  assert.equal(c.zuHudNearCurve(plot, flat, 100, 50 + c.ZU_HUD_HOVER_BAND + 1), false, '带外 1px');
+  assert.equal(c.zuHudNearCurve(plot, flat, 100, 5), false, '图里但离线很远');
+  assert.equal(c.zuHudNearCurve(plot, flat, 100, 95), false, '图底');
+  /* 线段中点按线性插值：两端点一个贴顶一个贴底，中点在两者正中——离中点 16px 内算，离两端点都远 */
+  const slope = chart([{ x: 0, y: 150 }, { x: 0.5, y: 50 }, { x: 1, y: 50 }]);
+  const mid = (POS.top + POS.bottom) / 2;
+  assert.equal(c.zuHudNearCurve(plot, slope, 50, mid), true, '线段中点上');
+  assert.equal(c.zuHudNearCurve(plot, slope, 50, POS.top), false, '同一横坐标、左端点的高度：离线 38px');
+  /* 中间那个点没有速度：它不在线上，线是两端点连出来的（0.6 处＝从顶往下 60%） */
+  const gapped = chart([{ x: 0, y: 150 }, { x: 0.8, y: null }, { x: 1, y: 50 }]);
+  const at06 = POS.top + 0.6 * (POS.bottom - POS.top);
+  assert.equal(c.zuHudNearCurve(plot, gapped, 120, at06), true, '真实线上的点算带内');
+  assert.equal(c.zuHudNearCurve(plot, gapped, 120, POS.top + 0.375 * (POS.mid - POS.top)), false,
+    '把空速点也当成线上的点会算出另一条线（这里离真实线约 20px）：不算带内');
+  /* 全都没有速度／空图：无处可挨 */
+  assert.equal(c.zuHudNearCurve(plot, chart([{ x: 0, y: null }, { x: 1, y: null }]), 100, 50), false);
+  assert.equal(c.zuHudNearCurve(plot, { mode: 'none', pts: [] }, 100, 50), false);
+});
+
+test('贴线门接进指针监听（不依赖浏览器）：离线远＝没悬停（回到最新一轮）、带内＝悬停；点击不看远近', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 100, 100])));
+  hud.input = input; hud.model = c.zuHudModel(input);
+  const { plot } = mkHudDom();
+  c.zuHudPlotSync(plot, hud.model.chart, hud);
+  assert.equal(hud.hoverIdx, -1, '前提：还没悬停');
+  ptrMove(plot, 100, 8);
+  assert.equal(hud.hoverIdx, -1, '图里但离线 42px：不悬停');
+  assert.equal(hud.model.chart.hovering, false);
+  ptrMove(plot, 100, 50 + c.ZU_HUD_HOVER_BAND + 1);
+  assert.equal(hud.hoverIdx, -1, '带外 1px：不悬停');
+  ptrMove(plot, 100, 50);
+  assert.equal(hud.hoverIdx, 1, '压在线上：命中中间那轮');
+  assert.equal(hud.model.chart.selIdx, 1, '顶部讲的是悬停的那一轮');
+  ptrMove(plot, 100, 90);
+  assert.equal(hud.hoverIdx, -1, '离线远：回到没悬停');
+  assert.equal(hud.model.chart.selIdx, 2, '顶部回到最新一轮');
+  for (const fn of (plot.listeners.click || [])) fn({ clientX: 6 });   // 点击与方向键不走这道门：仍按横坐标
+  assert.equal(hud.lockId, 't0', '离线远的位置点击：照旧按横坐标选中并锁定那一轮');
+});
+
+test('空速点的去向（不依赖浏览器）：轮在图上不出现、悬停让给最近的有效轮；下钻的「—」请求点与汇总档留了微柱的空速桶照旧可悬停', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  /* 轮：[没有速度, 40, 200] */
+  const input = doneInput(c, turnEnvelope(turnsOf(c, [null, 40, 200])));
+  hud.input = input; hud.model = c.zuHudModel(input);
+  let dom = mkHudDom();
+  c.zuHudPlotSync(dom.plot, hud.model.chart, hud);
+  assert.deepEqual(dom.plot.querySelectorAll('.zu-hud-pt').map(d => d.getAttribute('data-zu-hud-i')), ['1', '2'], '没有速度的轮不画点');
+  const pxOf = i => { const p = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[i]); return { x: p.x / 100 * 200, y: p.y / 100 * 100 }; };
+  assert.equal(c.zuHudIndexAt(dom.plot, pxOf(0).x), 1, '没有速度的那一轮那一列：取横向上最近的有速度的轮');
+  ptrMove(dom.plot, pxOf(1).x, pxOf(1).y);
+  assert.equal(hud.hoverIdx, 1, '停在有速度的轮的圆点上：命中它');
+  ptrMove(dom.plot, pxOf(0).x, pxOf(1).y);   // 同一高度、挪到左边那一列（贴着两轮之间的线）
+  assert.equal(hud.hoverIdx, 1, '没有速度的那一轮不出气泡：命中的仍是它旁边的有速度的轮');
+  /* 下钻：turn t2 有三次请求 [有速度, —, 有速度]——「—」请求点照画在中线，是悬停对象 */
+  const drillTurns = turnsOf(c, [null, 40, 200]);
+  drillTurns[2].requests = 3;
+  drillTurns[2].preview = [prevItem('a', NOW - 30000, 100), prevItem('b', NOW - 20000, null), prevItem('c', NOW - 10000, 110)];
+  const dInput = doneInput(c, turnEnvelope(drillTurns), { drillId: 't2' });
+  hud.drillId = 't2';   // 下钻态挂在 hud 上（就地重算时 hud.drillId 写回输入）：只改输入会被当成「已退出下钻」
+  hud.input = dInput; hud.model = c.zuHudModel(dInput);
+  assert.equal(hud.model.chart.mode, 'drill', '前提：进了下钻');
+  assert.deepEqual(plain(hud.model.chart.pts.map(p => p.y)), [100, null, 110], '下钻点：中间那次请求没有速度');
+  dom = mkHudDom();
+  c.zuHudPlotSync(dom.plot, hud.model.chart, hud);
+  assert.deepEqual(dom.plot.querySelectorAll('.zu-hud-pt').map(d => d.getAttribute('data-zu-hud-i')), ['0', '1', '2'], '下钻：「—」请求点照画');
+  const d = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[1]);
+  assert.equal(c.zuHudIndexAt(dom.plot, d.x / 100 * 200), 1, '下钻：按横坐标命中，空速请求点不让给邻点');
+  ptrMove(dom.plot, d.x / 100 * 200, d.y / 100 * 100);
+  assert.equal(hud.hoverIdx, 1, '压在下钻的「—」请求点上：命中它（贴线门不管它——它没有线可挨）');
+  assert.equal(hud.selId, 'b');
+  ptrMove(dom.plot, d.x / 100 * 200, 6);   // 同一列、离谁都远
+  assert.equal(hud.hoverIdx, 1, '下钻的空速请求点：整列都是它');
+  /* 汇总档：留了微柱的空速桶（比如正在进行的这一天）同样是悬停对象，不并给邻桶 */
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [0, 1, 2].map(i => ({ from_ms: day0 - (2 - i) * 86400000, until_ms: day0 - (1 - i) * 86400000,
+    requests: i + 1, eligible: i === 1 ? 0 : i + 1, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: i === 1 ? null : 100 + i * 20, ongoing: i === 2 }));
+  const bInput = doneInput(c, turnEnvelope(turnsOf(c, [100])), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } });
+  hud.drillId = ''; hud.range = '7d';   // 就地重算时 hud.drillId／hud.range 会写回输入：上一段留在下钻态，这里要摆回汇总档
+  hud.input = bInput; hud.model = c.zuHudModel(bInput);
+  assert.equal(hud.model.chart.mode, 'buckets', '前提：汇总档');
+  assert.deepEqual(plain(hud.model.chart.pts.map(p => p.y)), [100, null, 140], '中间那天的桶有请求、没有有效速度');
+  dom = mkHudDom();
+  c.zuHudPlotSync(dom.plot, hud.model.chart, hud);
+  const bx = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[1]).x / 100 * 200;
+  assert.equal(c.zuHudIndexAt(dom.plot, bx), 1, '空速桶不并给邻桶');
+  ptrMove(dom.plot, bx, 20);
+  assert.equal(hud.hoverIdx, 1, '那一列离线再远也是它（它留着微柱，本身就是悬停对象）');
+  assert.equal(hud.model.chart.mode, 'buckets', '命中后就地重算，仍是汇总档');
+  assert.equal(hud.model.chart.selIdx, 1, '所述点就是那个空速桶');
+  assert.equal(dom.plot.querySelectorAll('.zu-hud-pt').some(x => x.getAttribute('data-zu-hud-i') === '1'), false, '空速桶照旧不画圆点');
+});
+
+test('方向键迈过没有速度数值的轮（不依赖浏览器）：Home/End 收到最近的有效轮，那个方向上没有有效轮就不动；下钻与汇总档照旧逐点', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const { plot } = mkHudDom();
+  const use = (input) => { hud.hoverIdx = -1; hud.selId = ''; hud.lockId = ''; hud.drillId = input.drillId || ''; hud.range = input.range; hud.input = input; hud.model = c.zuHudModel(input); c.zuHudPlotSync(plot, hud.model.chart, hud); };;
+  use(doneInput(c, turnEnvelope(turnsOf(c, [null, 40, 200]))));
+  c.zuHudArrow(hud, plot, -1, true);
+  assert.equal(hud.hoverIdx, 1, 'Home：最旧的一轮没有速度 → 停在第一个有速度的轮');
+  c.zuHudArrow(hud, plot, -1);
+  assert.equal(hud.hoverIdx, 1, '再往左没有有速度的轮：不动');
+  c.zuHudArrow(hud, plot, 1, true);
+  assert.equal(hud.hoverIdx, 2, 'End：最新一轮有速度 → 就是它');
+  c.zuHudArrow(hud, plot, 1);
+  assert.equal(hud.hoverIdx, 2, '已在最右：不动');
+  use(doneInput(c, turnEnvelope(turnsOf(c, [40, null, 200]))));
+  c.zuHudArrow(hud, plot, 1, true);
+  c.zuHudArrow(hud, plot, -1);
+  assert.equal(hud.hoverIdx, 0, '左移：迈过中间没有速度的轮');
+  c.zuHudArrow(hud, plot, 1);
+  assert.equal(hud.hoverIdx, 2, '右移：再迈过它');
+  use(doneInput(c, turnEnvelope(turnsOf(c, [null, null, 200]))));
+  c.zuHudArrow(hud, plot, -1, true);
+  assert.equal(hud.hoverIdx, 2, '只有最新一轮有速度：Home 也只能停在它');
+  /* 下钻：「—」请求点是实实在在的点，逐点走 */
+  const drillTurns = turnsOf(c, [40, null, 200]);
+  drillTurns[2].requests = 3;
+  drillTurns[2].preview = [prevItem('a', NOW - 30000, 100), prevItem('b', NOW - 20000, null), prevItem('c', NOW - 10000, 110)];
+  use(doneInput(c, turnEnvelope(drillTurns), { drillId: 't2' }));
+  assert.equal(hud.model.chart.mode, 'drill', '前提：下钻');
+  c.zuHudArrow(hud, plot, -1, true);
+  c.zuHudArrow(hud, plot, 1);
+  assert.equal(hud.hoverIdx, 1, '下钻：「—」请求点照样停');
+  /* 汇总档：留了微柱的空速桶逐点走 */
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [0, 1, 2].map(i => ({ from_ms: day0 - (2 - i) * 86400000, until_ms: day0 - (1 - i) * 86400000,
+    requests: i + 1, eligible: i === 1 ? 0 : i + 1, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: i === 1 ? null : 100 + i * 20, ongoing: i === 2 }));
+  use(doneInput(c, turnEnvelope(turnsOf(c, [100])), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } }));
+  assert.equal(hud.model.chart.mode, 'buckets', '前提：汇总档');
+  c.zuHudArrow(hud, plot, -1, true);
+  c.zuHudArrow(hud, plot, 1);
+  assert.equal(hud.hoverIdx, 1, '汇总档：留了微柱的空速桶照样停');
+});
+
+test('时间刻度落位（不依赖浏览器）：没有速度的轮不出刻度后，留下的首/尾刻度按自己的位置落，不再拽到图的两边；汇总档全出且首尾照旧贴边', () => {
+  const c = mkDomCtx();
+  const W = 200;
+  const tickLefts = (mode, ys) => {
+    const plot = mkLabelEl('div', W, 100);
+    const chart = { mode, range: 'recent', lo: 50, hi: 150, min: 50, max: 150, pts: ys.map(y => ({ x: 0, y })),
+      xLabels: ys.map((y, i) => ({ x: c.zuHudPtAt({ lo: 50, hi: 150 }, { x: i / (ys.length - 1), y: 100 }).x / 100, text: '1' + i + ':00' })) };   // 刻度横向位置＝各点圆点的横向位置
+    c.zuHudXLabelsSync(plot, chart);
+    return { lefts: plot.__zuHudAxXs.children.map(sp => parseFloat(sp.style.left)), xs: chart.xLabels.map(l => l.x * W), texts: plot.__zuHudAxXs.children.map(sp => sp.textContent) };
+  };
+  let r = tickLefts('turns', [null, 100, 100]);   // 最旧一轮没有速度：剩下两枚，首枚对应图中间的点
+  assert.deepEqual(r.texts, ['11:00', '12:00'], '没有速度的轮不出刻度');
+  assert.ok(Math.abs(r.lefts[0] - r.xs[1]) < 0.6, '留下的首枚刻度落在它自己的圆点上方（' + r.lefts[0] + ' vs ' + r.xs[1] + '），不贴左缘');
+  r = tickLefts('turns', [100, 100, null]);       // 最新一轮没有速度
+  assert.ok(Math.abs(r.lefts[1] - r.xs[1]) < 0.6, '留下的尾枚刻度落在它自己的圆点上方（' + r.lefts[1] + ' vs ' + r.xs[1] + '），不贴右缘');
+  r = tickLefts('turns', [null, 100, null]);      // 只剩中间一枚
+  assert.deepEqual(r.texts, ['11:00']);
+  assert.ok(Math.abs(r.lefts[0] - r.xs[1]) < 0.6, '只剩中间一枚：落在中间');
+  r = tickLefts('turns', [100, 100, 100]);        // 没有被滤掉：与从前一样首尾内移贴边（标签整只留在绘图区里）
+  assert.ok(r.lefts[0] > r.xs[0] && r.lefts[2] < r.xs[2], '首枚右移、尾枚左移（内移贴边）');
+  r = tickLefts('buckets', [null, 100, 100]);     // 汇总档：空速桶照旧出刻度
+  assert.deepEqual(r.texts, ['10:00', '11:00', '12:00']);
+  assert.ok(r.lefts[0] > r.xs[0] && r.lefts[2] < r.xs[2], '汇总档首尾照旧内移贴边');
+});
+
+test('微柱（不依赖浏览器）：没有速度的轮不画微柱；汇总档里留了请求的空速桶照旧画', () => {
+  const c = mkDomCtx();
+  const barsOf = (mode) => {
+    const box = mkLabelEl('div', 200, 100);
+    const ys = [{ y: 100, bar: 0.5 }, { y: null, bar: 0.8 }, { y: 150, bar: 1 }];
+    const chart = { mode, range: 'recent', lo: 50, hi: 150, min: 50, max: 150, avg: null, xLabels: [], legend: [], n: 3, barsOff: false,
+      pts: ys.map((p, i) => Object.assign({ x: i / 2, t: i + 1, reqs: 2 }, p)) };
+    c.zuHudSpark(box, chart);
+    const svg = box.children.filter(x => String(x.tagName).toLowerCase() === 'svg').pop();
+    return svg.children.filter(x => x.attrs['data-zu-hud-bar'] !== undefined).map(x => x.attrs['data-zu-hud-bar']);
+  };
+  assert.deepEqual(barsOf('turns'), ['0', '2'], '轮：没有速度的那一轮没有微柱');
+  assert.deepEqual(barsOf('buckets'), ['0', '1', '2'], '汇总档：有请求的空速桶保留微柱（基线读法）');
+});
+
+/* ---------- 第二轮复审的修补（2026-12-13）：同样不依赖浏览器 ---------- */
+test('时间刻度相压（不依赖浏览器）：留下的首尾两枚挤在一个标签宽以内时留最新的那一枚，不叠字；离得远就各留各的', () => {
+  const c = mkDomCtx();
+  const W = 200;
+  const ticks = (ys) => {
+    const plot = mkLabelEl('div', W, 100);
+    const chart = { mode: 'turns', range: 'recent', lo: 50, hi: 150, min: 50, max: 150, pts: ys.map(y => ({ x: 0, y })),
+      xLabels: ys.map((y, i) => ({ x: c.zuHudPtAt({ lo: 50, hi: 150 }, { x: i / (ys.length - 1), y: 100 }).x / 100, text: String(i) })) };
+    c.zuHudXLabelsSync(plot, chart);
+    return plot.__zuHudAxXs.children.map(sp => ({ text: sp.textContent, left: parseFloat(sp.style.left) }));
+  };
+  const spread = (keep) => { const ys = new Array(20).fill(null); for (const i of keep) ys[i] = 100; return ys; };
+  /* 只有第 18、19 轮有速度：两枚刻度只差十来个像素——首枚不再被拽到左缘之后，它们会直接相压 */
+  let r = ticks(spread([18, 19]));
+  assert.deepEqual(r.map(t => t.text), ['19'], '相压：留最新的那一枚 ' + JSON.stringify(r));
+  r = ticks(spread([0, 19]));   // 一首一尾，离得远
+  assert.deepEqual(r.map(t => t.text), ['0', '19'], '离得远：各留各的');
+  r = ticks(spread([9, 10, 19]));   // 中间两枚自己相压：贪心留先到的，尾枚照留
+  assert.deepEqual(r.map(t => t.text), ['9', '19'], '中间相压：留先到的那枚与尾枚');
+  /* 让位要撤到不相压为止：尾枚的标签很宽（带日期的时刻），左边两枚窄标签都已保留、都与它相压 → 两枚都让
+   * （三枚刻度各隔约 15px：窄标签是一位数的时刻、半宽 4，宽标签 10 个字符、半宽 31——两枚窄的都在宽尾枚的范围内） */
+  {
+    const plot = mkLabelEl('div', 300, 100);
+    const ys = spread([4, 5, 6]);
+    const chart = { mode: 'turns', range: 'recent', lo: 50, hi: 150, min: 50, max: 150, pts: ys.map(y => ({ x: 0, y })),
+      xLabels: ys.map((y, i) => ({ x: c.zuHudPtAt({ lo: 50, hi: 150 }, { x: i / 19, y: 100 }).x / 100, text: i === 6 ? 'CCCCCCCCCC' : String(i) })) };
+    c.zuHudXLabelsSync(plot, chart);
+    const kept = plot.__zuHudAxXs.children.map(sp => sp.textContent);
+    const xs = plot.__zuHudAxXs.children.map(sp => parseFloat(sp.style.left));
+    assert.deepEqual(kept, ['CCCCCCCCCC'], '两枚窄标签都与宽尾枚相压：都让位 ' + JSON.stringify(xs));
+  }
+});
+
+test('数值标签的障碍清单（不依赖浏览器）：与点层、微柱层同口径——没有速度的轮既不留点障碍、也不留它并没有画的微柱', () => {
+  const c = mkDomCtx();
+  const chart = (mode, pts, barsOff) => ({ mode, range: 'recent', lo: 50, hi: 150, min: 50, max: 150, avg: null, xLabels: [], legend: [], n: pts.length, barsOff: !!barsOff, selIdx: 0, hovering: false, locked: false, pts });
+  const obstacles = (ch) => { const plot = mkLabelEl('div', 386, 70); c.zuHudPlotSync(plot, ch, null); return plot.__zuHudDls.__zuHudObstacles; };
+  const P = [{ x: 0, y: 100, bar: 0.5, t: 1, reqs: 2, turn: { id: 'a', reqs: 1 } }, { x: 0.5, y: null, bar: 0.8, t: 2, reqs: 3, turn: { id: 'b', reqs: 1 } }, { x: 1, y: 150, bar: 1, t: 3, reqs: 4, turn: { id: 'c', reqs: 1 } }];
+  /* 轮：中间那轮没有速度 → 不画点、不画微柱；两侧的点各有标签，不是障碍 → 只剩两侧两根微柱 */
+  assert.equal(obstacles(chart('turns', P)).length, 2, '轮：空速轮不留障碍（点与微柱都没有画）');
+  /* 汇总档：中间那桶没有有效速度但照旧留着微柱 → 三根微柱都是障碍 */
+  assert.equal(obstacles(chart('buckets', P)).length, 3, '汇总档：空速桶的微柱照留，也是障碍');
+  /* 下钻：「—」请求点照画、没有标签 → 它自己是一条障碍；下钻不画微柱 */
+  const D = [{ x: 0, y: 100, req: { id: 'a' } }, { x: 0.5, y: null, req: { id: 'b' } }, { x: 1, y: 150, req: { id: 'c' } }];
+  assert.equal(obstacles(chart('drill', D, true)).length, 1, '下钻：「—」请求点是障碍');
+});
+
+test('方向键无处可去（不依赖浏览器）：整张图都没有有速度的轮时不动；当前所述点是空速的最新一轮时按右键不把它变成悬停', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const { plot } = mkHudDom();
+  const use = (speeds) => { hud.hoverIdx = -1; hud.selId = ''; hud.lockId = ''; hud.range = 'recent'; hud.input = doneInput(c, turnEnvelope(turnsOf(c, speeds))); hud.model = c.zuHudModel(hud.input); c.zuHudPlotSync(plot, hud.model.chart, hud); };
+  use([null, null, null]);
+  assert.equal(c.zuHudArrow(hud, plot, -1, true), false, 'Home：没有有速度的轮可去');
+  assert.equal(hud.hoverIdx, -1, '不动（不把悬停落到看不见的点上）');
+  assert.equal(c.zuHudArrow(hud, plot, 1, true), false, 'End：同样不动');
+  assert.equal(c.zuHudArrow(hud, plot, 1), false);
+  assert.equal(hud.hoverIdx, -1);
+  assert.equal(hud.model.chart.hovering, false, '没有出「—」气泡所述的那种悬停');
+  use([null, 40, null]);   // 最新一轮没有速度：默认所述点就是它（顶部如实讲这一轮）
+  assert.equal(c.zuHudArrow(hud, plot, 1), false, '按右键：右边没有有速度的轮，不动');
+  assert.equal(hud.hoverIdx, -1, '不把空速的最新一轮变成悬停');
+  c.zuHudArrow(hud, plot, -1);
+  assert.equal(hud.hoverIdx, 1, '按左键：迈过去，停在中间那轮');
+  assert.equal(c.zuHudArrow(hud, plot, -1), false, '再往左没有有速度的轮：不动');
+  assert.equal(hud.hoverIdx, 1);
+  c.zuHudArrow(hud, plot, 1, true);
+  assert.equal(hud.hoverIdx, 1, 'End：最新一轮没有速度 → 往回收到最近的有效轮');
+});
+
+test('气泡停留分支（不依赖浏览器）：同一个点周期拍重算时纵向不动；探入不足 10px、换点、横向不在气泡上时照旧完整定位', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 110, 120])));
+  hud.input = input; hud.model = c.zuHudModel(input);
+  const { plot } = mkHudDom();
+  c.zuHudPlotSync(plot, hud.model.chart, hud);
+  const lens = c.document.body.children.filter(x => x.classList.contains('zu-hud-lens')).pop();
+  assert.ok(lens, '气泡已挂在 body 上');
+  lens.getBoundingClientRect = () => ({ left: 50, top: 0, right: 150, bottom: 60, width: 100, height: 60 });
+  const sync = () => c.zuHudPlotSync(plot, hud.model.chart, hud);
+  ptrMove(plot, 100, 50);
+  assert.equal(hud.hoverIdx, 1, '前提：停在中间那轮');
+  sync();
+  assert.notEqual(lens.style.top, undefined);
+  assert.equal(lens.hidden, false, '气泡显示');
+  const placed = lens.style.top;
+  /* 指针停在气泡里（探入底边 30px）：同一个点重算，纵向不动 */
+  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;
+  lens.style.top = '123px';
+  sync();
+  assert.equal(lens.style.top, '123px', '同一个点、指针停在气泡里：纵向不动');
+  /* 只探入底边 5px：多半是指针上移时刚被盖住 → 完整定位、让开指针 */
+  plot.__zuHudPtrY = 55;
+  lens.style.top = '123px';
+  sync();
+  assert.notEqual(lens.style.top, '123px', '探入不足 10px：完整定位');
+  /* 横向不在气泡上：完整定位 */
+  plot.__zuHudPtrY = 30; plot.__zuHudPtrX = 10;
+  lens.style.top = '123px';
+  sync();
+  assert.notEqual(lens.style.top, '123px', '横向不在气泡上：完整定位');
+  /* 换了点：完整定位（气泡上横向跟手要让开指针） */
+  plot.__zuHudPtrX = 100;
+  lens.style.top = '123px';
+  hud.hoverIdx = 2; hud.selId = 't2';
+  hud.model = c.zuHudModel(Object.assign({}, input, { hoverIdx: 2, selId: 't2' }));
+  sync();
+  assert.notEqual(lens.style.top, '123px', '换点：完整定位');
+  assert.equal(placed !== undefined, true);
+});
+
+test('气泡离开后的指针坐标与按键守卫（不依赖浏览器）：真离开就作废坐标、合成离开不动；只有换点的键才武装守卫', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 110, 120])));
+  hud.input = input; hud.model = c.zuHudModel(input);
+  const dom = mkHudDom();
+  const { plot } = dom;
+  const card = mkLabelEl('div'); card.classList.add('tip');
+  const inCard = mkLabelEl('span');
+  card.contains = x => x === inCard;
+  plot.contains = () => false;
+  const baseClosest = plot.closest;
+  plot.closest = sel => (sel === '.tip' ? card : baseClosest(sel));
+  c.zuHudPlotSync(plot, hud.model.chart, hud);
+  const lens = c.document.body.children.filter(x => x.classList.contains('zu-hud-lens')).pop();
+  ptrMove(plot, 100, 50);
+  assert.equal(hud.hoverIdx, 1, '前提：悬停中');
+  assert.equal(plot.__zuHudPtrX, 100, '绘图区记下指针坐标（气泡定位用）');
+  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;   // 指针停在气泡上
+  const leave = () => { for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: inCard }); };
+  plot.__zuHudSynthAt = Date.now();
+  leave();
+  assert.equal(hud.hoverIdx, 1, '换点的键之后 600ms 内的合成离开：悬停保持');
+  assert.equal(plot.__zuHudPtrY, 30, '坐标也保持（指针其实没动）');
+  plot.__zuHudSynthAt = Date.now() - 700;
+  leave();
+  assert.equal(hud.hoverIdx, -1, '真鼠标从气泡走进卡面空白：收起');
+  assert.equal(plot.__zuHudPtrX, null, '指针坐标作废：其后键盘换点不再按旧坐标重锚');
+  assert.equal(plot.__zuHudPtrY, null);
+  /* 离卡／离窗（relatedTarget 在卡外）：同样作废坐标并收起；但 600ms 内刚换过点的合成离开照样不收——气泡探出卡面时它会落到卡外 */
+  ptrMove(plot, 100, 50);
+  assert.equal(hud.hoverIdx, 1, '前提：又回到悬停');
+  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;
+  plot.__zuHudSynthAt = Date.now();
+  for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: null });   // 落到卡外的合成离开
+  assert.equal(hud.hoverIdx, 1, '刚换过点：落到卡外的合成离开也不收');
+  assert.equal(plot.__zuHudPtrY, 30, '坐标保持');
+  plot.__zuHudSynthAt = Date.now() - 700;
+  for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: null });
+  assert.equal(hud.hoverIdx, -1, '真离开卡面：收起');
+  assert.equal(plot.__zuHudPtrX, null, '坐标作废');
+  assert.equal(plot.__zuHudPtrY, null);
+  /* 按键守卫：只有换点/锁定的键才记时刻 */
+  const key = (k) => { for (const fn of (plot.listeners.keydown || []).slice()) fn({ key: k, shiftKey: false, preventDefault() {}, stopPropagation() {} }); };
+  plot.__zuHudSynthAt = undefined;
+  key('Shift');
+  assert.equal(plot.__zuHudSynthAt, undefined, '与换点无关的键不武装守卫');
+  key('Tab');
+  assert.equal(plot.__zuHudSynthAt, undefined);
+  key('ArrowRight');
+  assert.equal(typeof plot.__zuHudSynthAt, 'number', '方向键换点成功：武装守卫');
+  c.zuHudClearSel(hud, plot);
+  plot.__zuHudSynthAt = undefined;
+  key('End');
+  assert.equal(typeof plot.__zuHudSynthAt, 'number', 'End 武装守卫');
+  /* 没动就不武装：所在点已是最新（再按右键无处可去）时按键，随后真鼠标离开必须收 */
+  c.zuHudClearSel(hud, plot);
+  { const q = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[2]); ptrMove(plot, q.x / 100 * 200, q.y / 100 * 100); }   // 最右一轮（最新）的圆点上
+  assert.equal(hud.hoverIdx, 2, '前提：停在最新一轮');
+  plot.__zuHudSynthAt = undefined;
+  key('ArrowRight');
+  assert.equal(hud.hoverIdx, 2, '已在最右：没动');
+  assert.equal(plot.__zuHudSynthAt, undefined, '没动就不武装守卫');
+  key('End');
+  assert.equal(plot.__zuHudSynthAt, undefined, 'End 也没动：同样不武装');
+  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;
+  for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: inCard });
+  assert.equal(hud.hoverIdx, -1, '随后真鼠标离开气泡：照收（没有被吞掉）');
+  /* 空格／回车：锁定成功才算动了；汇总档的桶点没有可点对象，按了什么都没动 → 不武装 */
+  plot.__zuHudSynthAt = undefined;
+  key(' ');
+  assert.equal(hud.lockId, 't2', '轮模式：空格锁定当前所述点');
+  assert.equal(typeof plot.__zuHudSynthAt, 'number', '锁定成功：武装守卫');
+  assert.equal(c.zuHudLockAt(hud, plot, 2), true, '再按一次解除锁定：也算动了');
+  assert.equal(hud.lockId, '');
+  plot.__zuHudSynthAt = undefined;
+  assert.equal(c.zuHudLockAt(hud, plot, 99), false, '没有这个点：没动');
+  assert.equal(plot.__zuHudSynthAt, undefined);
+  /* 汇总档：桶点没有可点对象 */
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [0, 1, 2].map(i => ({ from_ms: day0 - (2 - i) * 86400000, until_ms: day0 - (1 - i) * 86400000, requests: i + 1, eligible: i + 1, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: 100 + i * 20, ongoing: i === 2 }));
+  hud.drillId = ''; hud.range = '7d'; hud.hoverIdx = -1; hud.selId = ''; hud.lockId = ''; plot.__zuHudPtrX = null; plot.__zuHudPtrY = null;
+  hud.input = doneInput(c, turnEnvelope(turnsOf(c, [100])), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } });
+  hud.model = c.zuHudModel(hud.input);
+  c.zuHudPlotSync(plot, hud.model.chart, hud);
+  assert.equal(hud.model.chart.mode, 'buckets', '前提：汇总档');
+  const bpos = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[1]);
+  ptrMove(plot, bpos.x / 100 * 200, bpos.y / 100 * 100);
+  assert.equal(hud.hoverIdx, 1, '前提：悬停一个桶');
+  plot.__zuHudSynthAt = undefined;
+  key(' ');
+  assert.equal(hud.lockId, '', '桶点没有可点对象：什么都没动');
+  assert.equal(plot.__zuHudSynthAt, undefined, '没动就不武装守卫');
+  key('Enter');
+  assert.equal(plot.__zuHudSynthAt, undefined, '回车同样');
+});

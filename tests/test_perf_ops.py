@@ -1313,8 +1313,8 @@ class PerfTurnV44Tests(EnvCase):
         self.assertLess(len(json.dumps(body).encode()), 32768, "整份信封 ≤32KiB（含病态轮）")
 
     def test_bucket_add_out_pure_hand_computed(self):
-        """桶累加/输出纯函数手算：观测计数与有效样本分开；单模型不出 models；多模型
-        出 top 计数＋other；ongoing 按 until>as_of。"""
+        """桶累加/输出纯函数手算：观测计数与有效样本分开；models 一律出（单模型也出）、
+        多模型出 top 计数＋other；细分序列只出有速度样本的槽；ongoing 按 until>as_of。"""
         b = zusage._perf_bucket_new(1000, 3600000)
         good = {"eligible": True, "output_tokens": 1000, "gen_ms": 4000,
                 "provider_id": "p", "model_id": "m1"}
@@ -1328,13 +1328,50 @@ class PerfTurnV44Tests(EnvCase):
         self.assertEqual(out["gen_ms"], 5000)
         self.assertEqual(out["weighted_tps"], 300.0)   # 1500/5s
         self.assertTrue(out["ongoing"])
+        self.assertIn("models", out, "桶输出带模型行")
+        self.assertNotIn("samples", out, "没给本地时刻就没有细分序列")
         mm = {(m["model_id"]): m["n"] for m in out["models"]}
         self.assertEqual(mm, {"m1": 2, "m2": 1})
         done = zusage._perf_bucket_out(b, 1000 + 3600000 + 5)
         self.assertFalse(done["ongoing"])
         single = zusage._perf_bucket_new(0, 3600000)
         zusage._perf_bucket_add(single, good)
-        self.assertNotIn("models", zusage._perf_bucket_out(single, 1), "单模型不输出分布")
+        s_out = zusage._perf_bucket_out(single, 1)
+        # 2026-12-11：单模型也带 models（HUD 气泡要显示模型行）；没有「其余」就不出 models_other_n
+        self.assertEqual(s_out["models"], [{"provider_id": "p", "model_id": "m1", "n": 1}], "单模型也输出模型明细")
+        self.assertNotIn("models_other_n", s_out)
+        # 一个桶里挤了 5 个模型：按请求数降序留前 4 个，第 5 个的请求数并入 models_other_n
+        five = zusage._perf_bucket_new(0, 3600000)
+        for k in range(5):
+            for _ in range(5 - k):   # m1×5、m2×4、m3×3、m4×2、m5×1
+                zusage._perf_bucket_add(five, dict(good, model_id="m%d" % (k + 1)), 60000)
+        f_out = zusage._perf_bucket_out(five, 3600000 + 5)
+        self.assertEqual([(m["model_id"], m["n"]) for m in f_out["models"]], [("m1", 5), ("m2", 4), ("m3", 3), ("m4", 2)],
+                         "模型行按请求数降序、最多 4 个")
+        self.assertIn("models_other_n", f_out, "有第 5 个模型就要出 models_other_n")
+        self.assertEqual(f_out["models_other_n"], 1, "第 5 个模型的请求数并入 models_other_n")
+        self.assertEqual(f_out["requests"], 15, "桶的请求总数不受模型行截断影响")
+        # 桶内细分速度序列：给了本地时刻才累计；只出有速度样本的槽，槽起点＝桶起点＋槽号×细分粒度
+        self.assertNotIn("samples", s_out, "没给本地时刻就没有细分序列")
+        hour = zusage._perf_bucket_new(0, 3600000)   # 小时桶 → 5 分钟槽
+        zusage._perf_bucket_add(hour, good, 4 * 60000)                    # 槽 0：1000 tok / 4 s = 250
+        zusage._perf_bucket_add(hour, dict(good, output_tokens=500, gen_ms=1000), 13 * 60000)   # 槽 2：500 t/s
+        zusage._perf_bucket_add(hour, dict(good, eligible=False), 20 * 60000)   # 无速度资格：不进序列
+        self.assertEqual(zusage._perf_bucket_out(hour, 1)["samples"],
+                         [{"from_ms": 0, "weighted_tps": 250.0}, {"from_ms": 600000, "weighted_tps": 500.0}])
+        day = zusage._perf_bucket_new(0, zusage._PERF_DAY_MS)   # 日桶 → 小时槽
+        zusage._perf_bucket_add(day, good, 3 * 3600000)
+        self.assertEqual(zusage._perf_bucket_out(day, 1)["samples"], [{"from_ms": 3 * 3600000, "weighted_tps": 250.0}])
+        # 槽号按「桶内偏移」算：本地时刻先对桶跨度取余（65 分钟落在这一小时的第二个 5 分钟槽，不是第 13 个槽）
+        later = zusage._perf_bucket_new(0, 3600000)
+        zusage._perf_bucket_add(later, good, 65 * 60000)
+        self.assertEqual(zusage._perf_bucket_out(later, 1)["samples"], [{"from_ms": 300000, "weighted_tps": 250.0}],
+                         "槽起点＝桶起点＋槽号×细分粒度，桶的跨度是 3600000")
+        # 有速度资格、但生成耗时为 0 的样本：不进序列（否则是除零），也不让整条查询失败
+        zero = zusage._perf_bucket_new(0, 3600000)
+        zusage._perf_bucket_add(zero, dict(good, output_tokens=1000, gen_ms=0), 4 * 60000)
+        self.assertEqual(zusage._perf_samples_out(0, 3600000, zero["subs"]), [], "生成耗时为 0 的槽不出")
+        self.assertNotIn("samples", zusage._perf_bucket_out(zero, 1), "整桶照常输出、不抛，没有可出的细分点就不带 samples 键")
 
 
 class PerfTurnBudgetTests(EnvCase):

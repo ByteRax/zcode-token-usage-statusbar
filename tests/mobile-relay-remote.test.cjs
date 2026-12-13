@@ -72,9 +72,10 @@ async function waitFor(predicate, message) {
 function harness(t, options = {}, setup = {}) {
   const requests = [], spawns = [], frames = [], intervals = [], processes = [], hostCalls = [], fsWrites = [];
   let now = 1000000;
-  function spawnProc(command, args) {
-    spawns.push([command, args]);
-    if (setup.legacy && args[1] === 'serve') throw new Error('serve unavailable');
+  function spawnProc(command, args, opts) {
+    spawns.push([command, args, opts || {}]);
+    const zi = args.indexOf('zusage');   // 内核以模块方式启动：[-B, -m, zusage, <子命令>…]。按模块名定位子命令，不数位置
+    if (setup.legacy && args[zi + 1] === 'serve') throw new Error('serve unavailable');
     const proc = new EventEmitter();
     proc.stdout = new EventEmitter();
     proc.stderr = new EventEmitter();
@@ -83,8 +84,8 @@ function harness(t, options = {}, setup = {}) {
     proc.stdin.write = (line) => { requests.push(JSON.parse(line)); return true; };
     proc.kills = 0;
     proc.kill = () => { proc.kills++; proc.stdin.writable = false; };
-    proc.legacy = args[1] === 'json';
-    if (proc.legacy) requests.push(JSON.parse(args[2]));
+    proc.legacy = args[zi + 1] === 'json';
+    if (proc.legacy) requests.push(JSON.parse(args[zi + 2]));
     processes.push(proc);
     return proc;
   }
@@ -473,12 +474,13 @@ test('常驻查询连续早退后进入冷却，冷却到期重新尝试 serve',
   }
   h.relay.pump();
   await waitFor(() => h.spawns.length === 4, '冷却期应改用一次性 json');
-  assert.equal(h.spawns[3][1][1], 'json');
+  assert.equal(h.spawns[3][1][3], 'json');   // python -B -m zusage json <请求>
+  assert.ok(fs.existsSync(path.join(h.spawns[3][2].cwd, 'zusage.py')), '一次性查询：模块方式，工作目录＝内核所在目录（下能找到 zusage.py）: ' + h.spawns[3][2].cwd);
   h.respond({ error: 'one shot' }, h.processes[3]);
   h.advance(59000);
   h.relay.pump();
   await waitFor(() => h.spawns.length === 5, '冷却到期重新尝试常驻');
-  assert.equal(h.spawns[4][1][1], 'serve');
+  assert.equal(h.spawns[4][1][3], 'serve');   // python -B -m zusage serve
 });
 
 test('v1 裸上行帧被识别但不绑定当前桥，能力公告随之停止', async (t) => {
@@ -591,7 +593,7 @@ test('常驻查询使用 getPythonCmd 返回的解释器', async (t) => {
   h.push(target());
   await waitFor(() => h.spawns.length === 1, '应启动常驻查询');
   assert.equal(h.spawns[0][0], 'custom-python-executable');
-  assert.equal(h.spawns[0][1][1], 'serve');
+  assert.deepEqual([...h.spawns[0][1].slice(0, 3)], ['-B', '-m', 'zusage']);   // -B -m zusage：内核按模块名启动、不写缓存（数组生在 vm realm：展开再比）
 });
 
 for (const [label, getter] of [

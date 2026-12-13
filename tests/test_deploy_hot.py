@@ -211,17 +211,44 @@ class DeployHotInstallTests(unittest.TestCase):
         self.assertIn("node --check 没跑成", state[1])
 
 
+# 假常驻进程的命令行尾巴：脚本方式（旧）与模块方式（2026-12-12 起主进程一律用它）两种启动写法
+_SERVE_SCRIPT_MODE = ["zusage.py", "serve"]
+_SERVE_MODULE_MODE = ["-B", "-m", "zusage", "serve"]
+_NOT_THE_KERNEL = ["-m", "othermod", "serve"]
+_PERF_INSTANCE = ["-B", "-m", "zusage", "serve", "--perf"]   # 性能浮层专属的常驻实例：同一条子命令、末尾多一个标记，不算「状态条常驻进程」
+
+
 class DeployHotResidentPidsTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt" and Path(deploy_hot._WINDOWS_POWERSHELL).is_file(), "需要 Windows PowerShell")
-    def test_windows_finds_the_serve_command_line(self):
-        # 没有 pgrep 的平台按命令行筛进程：一个命令行里带「zusage.py serve」的假常驻进程必须被找到
-        dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "zusage.py", "serve"],
-                                 stdin=subprocess.DEVNULL, creationflags=deploy_hot._NO_WINDOW)
+    """按命令行认常驻进程：两种启动写法都得认（只认脚本方式时，模块方式的常驻进程换没换都看不到），
+    名字相近的别的模块不能被当成它。"""
+
+    @staticmethod
+    def _spawn(tail):
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *tail],
+                                stdin=subprocess.DEVNULL, creationflags=deploy_hot._NO_WINDOW)
+
+    def _check(self):
+        found = [self._spawn(_SERVE_SCRIPT_MODE), self._spawn(_SERVE_MODULE_MODE)]
+        others = [self._spawn(_NOT_THE_KERNEL), self._spawn(_PERF_INSTANCE)]
         try:
-            self.assertIn(dummy.pid, deploy_hot.resident_pids())
+            pids = deploy_hot.resident_pids()
+            self.assertIsNotNone(pids, "本平台能查看进程")
+            for proc in found:
+                self.assertIn(proc.pid, pids, "命令行尾巴 %s 的假常驻进程必须被找到" % proc.args[4:])
+            self.assertNotIn(others[0].pid, pids, "别的模块的 serve 不算")
+            self.assertNotIn(others[1].pid, pids, "性能浮层专属的常驻实例（serve --perf）不算：开关 HUD 不该让「常驻进程已更替」误报")
         finally:
-            dummy.kill()
-            dummy.wait(timeout=10)
+            for proc in found + others:
+                proc.kill()
+                proc.wait(timeout=10)
+
+    @unittest.skipUnless(os.name == "nt" and Path(deploy_hot._WINDOWS_POWERSHELL).is_file(), "需要 Windows PowerShell")
+    def test_windows_finds_both_serve_command_lines(self):
+        self._check()   # 没有 pgrep 的平台按命令行筛进程（CIM 查询）
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("pgrep"), "需要 pgrep")
+    def test_posix_finds_both_serve_command_lines(self):
+        self._check()
 
 
 class DeployHotHarness:
@@ -1631,6 +1658,170 @@ class DeployHotDomainHelpersTests(unittest.TestCase):
         self.assertEqual(deploy_hot.marker_state(run, ["b.cjs"]), ("CLEARED", ["a.cjs", "inject-main.cjs"]))
         marker.write_text(json.dumps({"state": "pending-install", "installation": {}}), encoding="utf-8")
         self.assertEqual(deploy_hot.marker_state(run, ["a.cjs"]), ("LEGACY", []))
+
+
+class DeployHotPycTests(DeployHotHarness, unittest.TestCase):
+    """部署 .py 热文件后刷新字节码缓存（2026-12-12）：内核一律 `python -B` 启动，缓存与源码对不上就现场编译
+    zusage.py（实测峰值 101MB/加载 140–290ms；读到缓存 29MB/38ms）。此前部署只换源码不刷新缓存。"""
+
+    def _cache_state(self, name="zusage.py"):
+        """(缓存文件名, 是否与源码内容匹配)：缓存头里存的是源码内容的哈希（CHECKED_HASH）。"""
+        import importlib.util
+        import struct
+        src = self.run / name
+        pyc = Path(importlib.util.cache_from_source(str(src)))
+        if not pyc.exists():
+            return pyc.name, False
+        with open(pyc, "rb") as f:
+            _, flags, held = struct.unpack("<4sI8s", f.read(16))
+        return pyc.name, flags == 0b11 and held == importlib.util.source_hash(src.read_bytes())
+
+    def _deploy_py(self, baselines=None, config=None, extra=()):
+        if config is not None:
+            (self.run / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        return self._main(["--reason", "pyc", "--files", "zusage.py", *extra], baselines=baselines or {})
+
+    def test_deploying_a_py_file_refreshes_its_bytecode_cache(self):
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        _write(self.run, "zusage.py", b"old base\n")
+        name, valid = self._cache_state()
+        self.assertFalse(valid, "前提：部署前没有有效缓存")
+        code, out = self._deploy_py({"zusage.py": [b"old base\n"]})
+        self.assertEqual(code, 0, out)
+        name, valid = self._cache_state()
+        self.assertRegex(name, r"^zusage\.cpython-\d+\.pyc$")
+        self.assertTrue(valid, "部署后缓存与源码匹配")
+        self.assertIn("字节码缓存    zusage.py：" + name, out)
+
+    def test_redeploy_invalidates_old_cache_and_refreshes_again(self):
+        """内核重新部署后旧缓存必须被新缓存顶掉——这正是此前每次部署之后都退回现场编译的原因。"""
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        self._deploy_py()
+        time.sleep(0.01)
+        _write(self.work, "zusage.py", b"VALUE = 2\n")
+        code, out = self._main(["--reason", "pyc2", "--files", "zusage.py"], baselines={"zusage.py": [b"VALUE = 1\n"]})
+        self.assertEqual(code, 0, out)
+        _, valid = self._cache_state()
+        self.assertTrue(valid, "第二次部署后缓存仍然与源码匹配")
+
+    @staticmethod
+    def _cache_line(out):
+        line = [x for x in out.splitlines() if x.startswith("字节码缓存    zusage.py：")]
+        assert len(line) == 1, out
+        return line[0]
+
+    def test_success_says_which_interpreter_built_the_cache(self):
+        """成功那一行也写明用的是哪个解释器与缓存标签：对不对得上宿主一眼可见。"""
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        code, out = self._deploy_py(config={"python_path": sys.executable})
+        self.assertEqual(code, 0, out)
+        line = self._cache_line(out)
+        self.assertIn("config.json 的 python_path", line, "用的是配置里的解释器，并且说出来")
+        self.assertRegex(line, r"cpython-\d+", "带上缓存标签")
+
+    def test_unusable_config_interpreter_falls_back_to_this_tool_and_says_so(self):
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        code, out = self._deploy_py(config={"python_path": str(self.run / "no-such-python")})
+        self.assertEqual(code, 0, out)
+        _, valid = self._cache_state()
+        self.assertTrue(valid)
+        self.assertIn("本工具自己的解释器", self._cache_line(out), "退回了别的解释器要说出来（缓存标签可能对不上宿主）")
+
+    def test_report_marks_the_bytecode_cache_state_per_file(self):
+        """机读报告里每个 .py 的 pyc 字段如实：刷新成功 ok、没刷成 stale——否则读报告的脚本会把「没刷新」当成成功。"""
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        ok_path = self.run / "report-ok.json"
+        code, out = self._deploy_py(extra=("--report-json", str(ok_path)))
+        self.assertEqual(code, 0, out)
+        rows = [r for r in json.loads(ok_path.read_text(encoding="utf-8"))["files"] if r["name"] == "zusage.py"]
+        self.assertEqual([r.get("pyc") for r in rows], ["ok"], "刷新成功：ok")
+        (self.run / "zusage.py").unlink(missing_ok=True)
+        _write(self.work, "zusage.py", b"VALUE = 2\n")
+        stale_path = self.run / "report-stale.json"
+        with mock.patch.object(deploy_hot, "host_python", lambda _run: (None, "找不到能用的 Python 解释器")):
+            code, out = self._deploy_py(extra=("--report-json", str(stale_path)))
+        self.assertEqual(code, 0, out)
+        rows = [r for r in json.loads(stale_path.read_text(encoding="utf-8"))["files"] if r["name"] == "zusage.py"]
+        self.assertEqual([r.get("pyc") for r in rows], ["stale"], "没刷成：stale")
+
+    def test_non_string_python_path_in_config_is_ignored(self):
+        """config.json 损坏（python_path 不是字符串）：只是不去用它，部署照常走完，不带栈退出。"""
+        for bad in (123, ["python"], {"path": "x"}, True):
+            with self.subTest(bad=bad):
+                (self.run / "zusage.py").unlink(missing_ok=True)   # 每一轮都从「运行目录里没有它」起：前一轮部署的字节不在基线里，会被判受保护
+                _write(self.work, "zusage.py", b"VALUE = %d\n" % len(str(bad)))
+                code, out = self._deploy_py(config={"python_path": bad})
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("Traceback", out)
+                _, valid = self._cache_state()
+                self.assertTrue(valid, "退回本工具的解释器把缓存刷新了")
+
+    def test_dry_run_writes_nothing(self):
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        _write(self.run, "zusage.py", b"old base\n")
+        code, out = self._main(["--dry-run", "--reason", "pyc", "--files", "zusage.py"], baselines={"zusage.py": [b"old base\n"]})
+        self.assertNotIn("字节码缓存", out)
+        self.assertFalse((self.run / "__pycache__").exists(), "干跑不写缓存")
+
+    def test_cache_failure_never_fails_the_deploy(self):
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        _write(self.run, "zusage.py", b"old base\n")
+        with mock.patch.object(deploy_hot, "host_python", lambda _run: (None, "找不到能用的 Python 解释器")):
+            code, out = self._deploy_py({"zusage.py": [b"old base\n"]})
+        self.assertEqual(code, 0, "部署本身照常成功")
+        self.assertEqual((self.run / "zusage.py").read_bytes(), b"VALUE = 1\n")
+        self.assertIn("缓存没刷新  zusage.py：没有可用的 Python 解释器", out)
+        self.assertIn("不影响部署", out)
+
+    def test_refresh_pyc_reports_a_cache_that_does_not_match_the_source(self):
+        """缓存写出来了但与源码对不上（时钟/大小异常）必须如实报失败，不能当成刷新成功。"""
+        _write(self.run, "zusage.py", b"VALUE = 1\n")
+        fake = self.run / "fake-python"   # 一个「编译成功却核对不过」的解释器：什么都不打印
+        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+        ok, detail = deploy_hot.refresh_pyc(self.run, "zusage.py", str(fake))
+        self.assertFalse(ok)
+        self.assertIn("与源码对不上", detail)
+
+    def test_refresh_pyc_reports_compile_failure(self):
+        ok, detail = deploy_hot.refresh_pyc(self.run, "no-such.py", sys.executable)
+        self.assertFalse(ok)
+        self.assertIn("编译失败", detail)
+
+    def test_the_configured_interpreter_is_the_one_actually_invoked(self):
+        """用一条路径不同、指向同一个解释器的链接当宿主解释器：只有真读了 config 才会调到它。"""
+        _write(self.work, "zusage.py", b"VALUE = 1\n")
+        link = self.run / "host-python-link"
+        os.symlink(sys.executable, str(link))
+        (self.run / "config.json").write_text(json.dumps({"python_path": str(link)}), encoding="utf-8")
+        seen = []
+        real_run = subprocess.run
+
+        def spy(argv, *a, **k):
+            seen.append(list(argv))
+            return real_run(argv, *a, **k)
+
+        with mock.patch.object(deploy_hot.subprocess, "run", spy):
+            code, out = self._main(["--reason", "pyc", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        compile_calls = [a for a in seen if a[1:] and a[1] == "-B" and len(a) == 5 and a[3] == deploy_hot._PYC_CODE.replace("\\n", "\n")]
+        self.assertEqual([a[0] for a in compile_calls], [str(link)], "编译用的是 config.json 里的解释器")
+        self.assertIn("字节码缓存    zusage.py：", out)
+
+    def _verify(self, src):
+        return subprocess.run([sys.executable, "-B", "-c", deploy_hot._PYC_VERIFY, str(src)], capture_output=True, encoding="utf-8").stdout.strip()
+
+    def test_verify_snippet_accepts_a_fresh_cache_and_rejects_a_stale_one(self):
+        """核对逻辑单独可执行：刚编译的缓存判有效；源码变了而缓存没跟上判无效（空输出）。"""
+        import importlib.util
+        import py_compile
+        src = _write(self.run, "kmod.py", b"VALUE = 1\n")
+        py_compile.compile(str(src), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        pyc = importlib.util.cache_from_source(str(src))
+        self.assertTrue(os.path.exists(pyc))
+        self.assertEqual(self._verify(src), pyc)
+        src.write_bytes(b"VALUE = 2\n")   # 重新部署了源码、缓存没刷新：长度相同、同一秒内——按「时间＋大小」会误判有效
+        self.assertEqual(self._verify(src), "", "源码内容变了：即使同秒同长也必须判无效")
 
 
 if __name__ == "__main__":
