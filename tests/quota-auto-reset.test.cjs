@@ -341,8 +341,20 @@ function resetStatusBody(cardsMin, lastUsedSec) {
   } });
 }
 const USE_OK = JSON.stringify({ code: 0, msg: "操作成功", data: { used: true }, success: true });
+const KEY_DEAD_BODY = JSON.stringify({ code: 401, msg: "登录状态已过期", success: false });   // 服务端对已被判死登录键的业务信封（HTTP 200 + code 401，2026-12-13 现场实测形状）
+const LIST_LAST_USED = "2023-11-14 18:30:00";
+function resetListBody(cardMin) {   // 网页控制台列表端点形状（服务端 UTC+8 时间串；明细列表与上次重置时间由它补充）
+  const minutes = Array.isArray(cardMin) ? cardMin : [cardMin];
+  return JSON.stringify({ code: 200, msg: "操作成功", success: true, data: {
+    fiveHourResets: minutes.map((m) => ({ expireTime: new Date(T0 + m * 60000 + 8 * HOUR).toISOString().slice(0, 19).replace("T", " "), grantType: "DIRECT", available: true })),
+    weekResets: [], lastFiveHourResetTime: LIST_LAST_USED,
+  } });
+}
 
-function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsInMs = 3 * HOUR, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false, onUpdate = null, dirOverride = null } = {}) {
+/* creds=自定义凭据对象（缺省单例）；resetList=开明细列表端点；deadAuth=一把已被服务端判死的登录键令牌——
+ * bigmodel.cn 的额度与明细列表端点对它回业务 401 信封，zcode.z.ai 的 reset/status 照常放行（2026-12-13 现场） */
+function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsInMs = 3 * HOUR, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false, onUpdate = null, dirOverride = null,
+  creds = null, resetList = false, deadAuth = null } = {}) {
   const dir = dirOverride || fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
   const writeCfg = (obj) => {
     const doc = { auto_reset_card: obj, other_key: 1, pad: ".".repeat(JSON.stringify(obj).length % 7) };   // pad 在 JSON 内部：长度必变且仍可解析
@@ -353,7 +365,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsIn
   const calls = [];
   const state = { quotaPercent, cardMin, usedSec: null, recheckPercent, quotaCalls: 0, useCalls: 0, credsSwapped: false, swapCredsAtQuotaCall: 0,
     resetsIn: quotaResetsInMs, quotaStatus: 200, resetStatus: 200 };   // v656：resetsIn=窗口 nextResetTime 距 T0 毫秒数（默认 3 小时）；quotaStatus=外部重置同步用例把额度源打进错误态用
-  const credsObj = {   // 单例：密文稳定（随机 IV 若每次重建，凭据指纹逐次漂移，reset 结算恒早退）
+  const credsObj = creds || {   // 单例：密文稳定（随机 IV 若每次重建，凭据指纹逐次漂移，reset 结算恒早退）
     "oauth:bigmodel:access_token": encryptValue("oauth.tok"),
     "oauth:zai:access_token": encryptValue("zai.oauth.tok"),
     zcodejwttoken: encryptValue("zcode.jwt.tok"),
@@ -374,6 +386,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsIn
     },
     quotaEnabled: () => quotaGate,
     resetEnabled: () => true,
+    ...(resetList ? { resetList: true } : {}),
     runtimeDir: dir,
     ...(onUpdate ? { onUpdate: () => onUpdate(client) } : {}),   // 推帧探针：收到的就是推给渲染端的那一帧
     fetchImpl: (url, init) => {
@@ -382,13 +395,19 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, quotaResetsIn
         const nth = ++state.quotaCalls;
         if (state.swapCredsAtQuotaCall === nth) state.credsSwapped = true;   // 复核腿上换密文：POST 前凭据指纹复验命中
         const first = nth === 1;
-        calls.push({ kind: "quota", url });
+        calls.push({ kind: "quota", url, auth: init.headers.authorization });
+        if (deadAuth != null && init.headers.authorization === deadAuth) return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => KEY_DEAD_BODY });
         const pct = !first && state.recheckPercent != null ? state.recheckPercent : state.quotaPercent;
         return Promise.resolve({ status: state.quotaStatus, headers: { get: () => null }, text: async () => quotaBody(pct, T0 + state.resetsIn) });
       }
       if (url.indexOf("/api/v1/coding-plan/reset/status") >= 0) {
-        calls.push({ kind: "status", url });
+        calls.push({ kind: "status", url, auth: init.headers["X-Bigmodel-Authorization"] });
         return Promise.resolve({ status: state.resetStatus, headers: { get: () => null }, text: async () => resetStatusBody(state.cardMin, state.usedSec) });
+      }
+      if (url.indexOf("/api/biz/customer-package-reset/list") >= 0) {
+        calls.push({ kind: "list", url, auth: init.headers.authorization });
+        const dead = deadAuth != null && init.headers.authorization === deadAuth;
+        return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => (dead ? KEY_DEAD_BODY : resetListBody(state.cardMin)) });
       }
       if (url.indexOf("/api/v1/coding-plan/reset/use") >= 0) {
         calls.push({ kind: "use", url, method: init.method, headers: init.headers, body: init.body });
@@ -464,6 +483,80 @@ test("auto-reset integration: A-class 401 freezes; credentialsChanged thaws", as
   assert.ok(h.client.view().autoReset.frozenReason);
   h.client.credentialsChanged();
   assert.equal(h.client.view().autoReset.frozen, false);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: legacy key judged dead by the quota chain — reset chain, recheck and /use follow the live linked key instead of freezing on business 401 (2026-12-13)", async () => {
+  /* 宿主 4.x 现场：旧平铺键在场但已被 bigmodel.cn 判「登录状态已过期」，新式键（linked）才是活 token；
+   * zcode.z.ai 的 reset/status 对两把键都放行——重置卡链看起来健康，自动核销照常命中，随后死在
+   * 第一步复核（额度端点）上：业务 401 → A 类冻结，核销请求发不出去（arc-log「判定命中→已冻结」）。 */
+  const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
+  const creds = {
+    "oauth:bigmodel:access_token": encryptValue("legacy.dead.tok"),
+    "oauth:linked_bigmodel": encryptValue(linkedJson("linked.live.tok")),
+    zcodejwttoken: encryptValue("zcode.jwt.tok"),
+  };
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, creds, resetList: true, deadAuth: "legacy.dead.tok" });
+  h.client.tick();
+  for (let i = 0; i < 6 && !h.calls.some((c) => c.kind === "use"); i++) { await flush(); h.client.tick(); }   // 主桥兜底 tick：额度链判死记偏好后，reset 链按新键重查、下一拍评估
+  assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")), "旧键判死后核销照常发出");
+  const use = h.calls.find((c) => c.kind === "use");
+  assert.equal(use.headers["X-Bigmodel-Authorization"], "linked.live.tok", "核销用活的新式键（裸 token）");
+  assert.equal(use.headers.authorization, "Bearer zcode.jwt.tok");
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  assert.equal(h.client.view().autoReset.frozen, false, "不再冻结");
+  assert.equal(h.client.view().autoReset.log.some((e) => e.k === "freeze"), false, "记录里不再有冻结行");
+  const quotaAuths = h.calls.filter((c) => c.kind === "quota").map((c) => c.auth);
+  assert.equal(quotaAuths.filter((a) => a === "legacy.dead.tok").length, 1, "旧键只在额度链第一枪出现（判死即改用新式键重试）");
+  assert.ok(quotaAuths.filter((a) => a === "linked.live.tok").length >= 3, "结算 + 核销前复核 + 成功后刷新都走新式键");
+  assert.ok(await waitFor(() => { const r = h.client.view().resets.bigmodel; return r.status === "ok" && !!r.list; }),
+    "明细列表恢复：偏好翻转＝凭据指纹变化，reset 链作废旧键那轮的结果并按新键重查");
+  assert.equal(h.client.view().resets.bigmodel.list.fiveHour.length, 1);
+  assert.equal(h.client.view().resets.bigmodel.lastFiveHour, LIST_LAST_USED);
+  const lastOf = (kind) => h.calls.filter((c) => c.kind === kind).pop();
+  assert.equal(lastOf("status").auth, "linked.live.tok", "重置卡状态查询改走新式键");
+  assert.equal(lastOf("list").auth, "linked.live.tok", "明细列表改走新式键");
+  const firstLive = h.calls.findIndex((c) => c.auth === "linked.live.tok");
+  assert.ok(firstLive >= 0);
+  assert.equal(h.calls.slice(firstLive).some((c) => c.auth === "legacy.dead.tok"), false, "判死之后任何端点都不再外发旧键");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: legacy key still alive — reset chain keeps it first even with a linked key present (issue #391 contract unchanged)", async () => {
+  const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
+  const creds = {   // deadAuth 缺省：服务端对旧键照常放行，额度链不会记偏好
+    "oauth:bigmodel:access_token": encryptValue("legacy.live.tok"),
+    "oauth:linked_bigmodel": encryptValue(linkedJson("linked.untried.tok")),
+    zcodejwttoken: encryptValue("zcode.jwt.tok"),
+  };
+  const h = makeAutoClient({ cfgObj: BOUNDARY_CFG, creds, resetList: true });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.calls.some((c) => c.kind === "use")));
+  assert.equal(h.calls.find((c) => c.kind === "use").headers["X-Bigmodel-Authorization"], "legacy.live.tok", "旧键没被服务端判死就不换键");
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.ok === true));
+  assert.equal(h.calls.some((c) => c.auth === "linked.untried.tok"), false, "新式键从不外发（旧键在场优先旧键）");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset integration: the preference flip alone retires the reset state fetched with the legacy key — refetched with the linked key on the very next tick, no TTL wait", async () => {
+  const linkedJson = (tok) => JSON.stringify({ userId: "u1", customerId: "c1", accessToken: tok });
+  const creds = {
+    "oauth:bigmodel:access_token": encryptValue("legacy.dead.tok"),
+    "oauth:linked_bigmodel": encryptValue(linkedJson("linked.live.tok")),
+    zcodejwttoken: encryptValue("zcode.jwt.tok"),
+  };
+  const h = makeAutoClient({ cfgObj: { enabled: false }, creds, resetList: true, deadAuth: "legacy.dead.tok" });   // 自动核销关着：只看两条链的取键与失效
+  h.client.tick();
+  await flush();   // 额度链：旧键判死 → 新式键重试 → 记偏好；期间没有第二次 tick
+  const statusCalls = () => h.calls.filter((c) => c.kind === "status");
+  assert.equal(statusCalls().length, 1, "判死前那一轮只查了一次 status");
+  assert.equal(statusCalls()[0].auth, "legacy.dead.tok", "判死之前仍用旧键（status 端点放行，看不出异常）");
+  assert.equal(h.client.view().resets.bigmodel.status, "idle", "偏好翻转＝凭据变化：旧键那轮的 reset 结果立即作废（不等 TTL）");
+  h.client.tick();
+  assert.ok(await waitFor(() => statusCalls().length >= 2), "下一拍即按新键重查");
+  assert.equal(statusCalls()[1].auth, "linked.live.tok");
+  assert.ok(await waitFor(() => { const r = h.client.view().resets.bigmodel; return r.status === "ok" && !!r.list; }), "重查后明细列表到位");
+  assert.equal(h.calls.some((c) => c.kind === "use"), false, "自动核销关着：全程不发核销");
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 
