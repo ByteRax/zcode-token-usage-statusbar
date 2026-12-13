@@ -1155,18 +1155,20 @@
     try { state.barOrder = zuBarOrderNormalize(JSON.parse(ls(LS.barOrder, "null"))); } catch (eOrder) { state.barOrder = ZU_BAR_KEYS.slice(); }
     try { state.barPriority = zuBarPriorityNormalize(JSON.parse(ls(LS.barPriority, "null"))); } catch (ePriority) { state.barPriority = zuBarPriorityNormalize(null); }
     state.density = zuDensityNormalize(ls(LS.density, ""));   // v535：读侧归一，缺键/非法=standard
-    /* v779（issue 903）：布局三键读侧归一（归一函数是 00-ui-d 分片的顶层声明，拼接后提升可见） */
-    state.csLayout = zuCsLayoutNormalize(ls(LS.csLayout, ""));
-    state.csDivider = zuCsDividerNormalize(ls(LS.csDivider, ""));
-    state.csPillMode = zuCsPillModeNormalize(ls(LS.csPillMode, ""));
+    /* v779（issue 903）：布局三键读侧归一。v784：归一函数是 00-ui-d 分片的顶层声明——真包拼接后提升可见，
+     * 但 VM 切片沙箱（settings 等测试抽本分片执行）没有它们，裸调用 ReferenceError 会中止整个 try 块、
+     * 连累 cnNum 等后续读取全部跳过——一律 typeof 守卫，缺失时落各键缺省值 */
+    state.csLayout = (typeof zuCsLayoutNormalize === "function") ? zuCsLayoutNormalize(ls(LS.csLayout, "")) : "auto";
+    state.csDivider = (typeof zuCsDividerNormalize === "function") ? zuCsDividerNormalize(ls(LS.csDivider, "")) : "auto";
+    state.csPillMode = (typeof zuCsPillModeNormalize === "function") ? zuCsPillModeNormalize(ls(LS.csPillMode, "")) : "auto";
     var csDivsRaw = null;
     try { csDivsRaw = JSON.parse(ls(LS.csDivs, "[]")); } catch (eCsDivs) { csDivsRaw = []; }
-    state.csNativeAfter = zuCsNativeAfterNormalize(ls(LS.csNativeAfter, ""), state.barOrder);   // barOrder 已在上面读好
-    state.csDivs = zuCsDivsNormalize(csDivsRaw, state.barOrder);
+    state.csNativeAfter = (typeof zuCsNativeAfterNormalize === "function") ? zuCsNativeAfterNormalize(ls(LS.csNativeAfter, ""), state.barOrder) : "__end__";   // barOrder 已在上面读好
+    state.csDivs = (typeof zuCsDivsNormalize === "function") ? zuCsDivsNormalize(csDivsRaw, state.barOrder) : [];
     if (ls(LS.csMergeSpeed, "") === "1") state.csMergeSpeed = 1;
     var csNhRaw = null;
     try { csNhRaw = JSON.parse(ls(LS.csNativeHide, "[]")); } catch (eCsNh) { csNhRaw = []; }
-    state.csNativeHide = zuCsNativeHideNormalize(csNhRaw);
+    state.csNativeHide = (typeof zuCsNativeHideNormalize === "function") ? zuCsNativeHideNormalize(csNhRaw) : [];
     state.sysmonCfg = loadSysmonCfg();   // v356：损坏/缺字段经归一化回缺省，不重建对象引用
     state.ctxOv = ls(LS.ctxOv, "");
     if (ls(LS.lang, "") === "en") state.lang = "en";

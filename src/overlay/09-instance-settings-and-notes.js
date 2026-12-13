@@ -3348,13 +3348,14 @@
       panel.querySelectorAll('.zu-just-choice').forEach(function (r) {
         r.checked = state.barJust === r.value;
       });
-      panel.querySelectorAll('.zu-cs-choice').forEach(function (r) {   // v779（issue 903）：布局三键回填
+      panel.querySelectorAll('.zu-cs-choice').forEach(function (r) {   // v779（issue 903）：布局三键回填；v784 getAttribute 守卫（VM 切片沙箱桩元素）
+        if (typeof r.getAttribute !== "function") return;
         var g = r.getAttribute("data-cs");
         r.checked = (g === "layout" ? state.csLayout : g === "divider" ? state.csDivider : state.csPillMode) === r.value;
       });
       var csMergeBox2 = panel.querySelector(".zu-cs-merge");   // v779：合并速度状态回填
       if (csMergeBox2) csMergeBox2.checked = !!state.csMergeSpeed;
-      zuCsBlockSync();   // v779：非药丸样式时布局块置灰
+      if (typeof zuCsBlockSync === "function") zuCsBlockSync();   // v779：非药丸样式时布局块置灰；v784 typeof 守卫（VM 切片沙箱）
       panel.querySelectorAll('.zu-density-choice').forEach(function (r) {
         r.checked = state.density === r.value;
       });
@@ -3557,7 +3558,7 @@
       refreshLayoutEditor(focusKey, focusSelector);
       if (focusKey && focusSelector) announceLayout(focusKey);   // 键盘排序播报；鼠标拖放不还焦点不播报
       foldDirty = true;   // v359：显式联动折叠重算（render 路径经 didRebuild 本会置位，此处防御短路；同级右先折的候选位次跟手）
-      if (csMode) csSyncWidth();   // v779：行态格分侧（order）随 barOrder 即时重排
+      if (typeof csMode !== "undefined" && csMode && typeof csSyncWidth === "function") csSyncWidth();   // v779：行态格分侧（order）随 barOrder 即时重排；v784 typeof 守卫
       renderAll(false);
     }
     panel.addEventListener("dragstart", function (e) {
@@ -4439,7 +4440,7 @@
         if (t2.checked && (t2.value === "default" || t2.value === "pill" || t2.value === "compact")) {
           if (ls(LS.autoCompact, "")) lsSet(LS.autoCompact, "");   // v226：手动改档即解除全关自动精简（无标记不写，保持持久化写面干净）
           setBarTheme(t2.value);
-          zuCsBlockSync();   // v779：输入框药丸布局块仅药丸样式可选，切样式即时置灰/解禁
+          if (typeof zuCsBlockSync === "function") zuCsBlockSync();   // v779：输入框药丸布局块仅药丸样式可选，切样式即时置灰/解禁；v784 typeof 守卫
         }
         return;
       }

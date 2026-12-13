@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v783";   // v782 old → v783 new（issue 903 三轮审查收尾：csMount kind 翻转去工具行时 disconnect csRowMo（既有缺口——旧观察器在 csMode 复活后会把工具行形态整只劫回原生行并被就位早退固化）；上一跳 v782=二轮审查返工）
+    var VERSION = "v784";   // v783 old → v784 new（issue 903 审查收口批：VM 切片守卫（csMode/zuCsBlockSync/zuIcon/getAttribute/读侧归一化函数——裸引用会中止 state 读取 try 块连累全部后续读取）；药丸浮动态根修＝摘皮/绑 surface 时机改到真进/真离 cs 形态（spawn 早拍 cardCache 未发现时旧结构丢皮丢垫高，dock gapAbove −8 实证）；mountInCard/mountBelowCard 只清 contents 残留并同步 curDisplay 哨兵（compact 隐藏态被清显实修）；c-input/c-border-hover token 注册形；kind 翻转摘 csRowMo；折叠试摊/冷却门/token 棘轮随批）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -112,7 +112,9 @@
       "[data-raxbox-composer-divider][data-zu-on='1']{display:block}" +
       /* 行并入（kind=row，2026-12-13 用户提供宿主真实 DOM 定案）：容器与组均 display:contents——
        * bar 与分界线直接成为原生胶囊行 [data-testid=composer-status-row] 的 flex 子项，与系统
-       * 胶囊（todo/git 等）肩并肩、共享行 gap；极窄隐藏规则（上方 data-zu-off）按源序压过 contents */
+       * 胶囊（todo/git 等）肩并肩、共享行 gap。源序注意：同特异性下后源的 contents（下方）
+       * 会压过上方 data-zu-off 隐藏规则——极窄隐藏靠组尾的 [data-zu-off='1']{display:none!important}
+       * 压回去，删 !important 会让极窄整组重新露出（勿删） */
       "[data-raxbox-composer-status][data-zu-kind='row'],[data-raxbox-composer-status][data-zu-kind='row']>[data-raxbox-pill-group]{display:contents}" +
       /* 行态胶囊分界（2026-12-13 设计图定案）：bar 与 zu-main 也 contents 化——每格成为原生行的
        * flex 子项，靠 flex order 分到系统胶囊两侧（「ZCode 原生胶囊」锚=分界，上方格 order:-1、
@@ -166,7 +168,7 @@
       /* v779 原生胶囊显隐 chips：on=正常描边、off=半透明删除线 */
       ".zu-settings .zu-caps-vis-row{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}" +
       ".zu-settings .zu-caps-vis{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font:inherit;font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer}" +
-      ".zu-settings .zu-caps-vis:hover{border-color:var(--color-border-hover,var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14))));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
+      ".zu-settings .zu-caps-vis:hover{border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zu-settings .zu-caps-vis-off{opacity:.45;text-decoration:line-through}" +
       /* v779 输入框药丸布局块门控：仅药丸样式可选 */
       ".zu-settings .zu-cs-block[data-off='1']{opacity:.45;pointer-events:none}" +
@@ -2474,7 +2476,7 @@
       ".zusage-root.zu-caps .zu-main>:first-child{margin-left:0}" +
       ".zusage-root.zu-caps .sep{display:none!important}" +
       ".zusage-root.zu-caps .zu-main>.it{display:inline-flex;align-items:center;min-width:min-content;max-width:256px;height:32px;padding:0 10px 0 8px;border-radius:9999px;border:0.5px solid var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent)));background:var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e)));background-clip:border-box;box-shadow:var(--shadow-composer-soft,none);gap:6px;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
-      ".zusage-root.zu-caps .zu-main>.it:hover,.zusage-root.zu-caps .zu-main>.it:focus-visible,.zusage-root.zu-caps .zu-main>.it[aria-expanded='true']{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,#13161e)) 50%,transparent);border-color:var(--color-border-hover,var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent))))}" +
+      ".zusage-root.zu-caps .zu-main>.it:hover,.zusage-root.zu-caps .zu-main>.it:focus-visible,.zusage-root.zu-caps .zu-main>.it[aria-expanded='true']{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e))) 50%,transparent);border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
       ".zusage-root.zu-caps .zu-main>.it .v{overflow:hidden;text-overflow:ellipsis}" +
       ".zusage-root.zu-caps .zu-main>.it .dim{font-size:calc(var(--ui-font-size,14px) - 2px);font-variant-numeric:tabular-nums;flex:0 0 auto}" +
       ".zusage-root.zu-caps .zu-main>.it .ico{width:16px;height:16px}" +
@@ -2484,7 +2486,7 @@
       ".zusage-root.zu-caps .zu-main>.it.zu-speed{justify-content:center}" +
       ".zusage-root.zu-caps .zu-main>.it.zu-speed:not([data-zu-speed-min='1']){padding-left:8px;padding-right:10px}" +
       ".zusage-root.zu-caps .zu-more,.zusage-root.zu-caps .zu-gear{height:32px;min-width:32px;padding:0 10px 0 8px;border-radius:9999px;border:0.5px solid var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent)));background:var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e)));box-shadow:var(--shadow-composer-soft,none);gap:6px;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
-      ".zusage-root.zu-caps .zu-more:hover,.zusage-root.zu-caps .zu-more[aria-expanded='true'],.zusage-root.zu-caps .zu-gear:hover{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,#13161e)) 50%,transparent);border-color:var(--color-border-hover,var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent))))}" +
+      ".zusage-root.zu-caps .zu-more:hover,.zusage-root.zu-caps .zu-more[aria-expanded='true'],.zusage-root.zu-caps .zu-gear:hover{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e))) 50%,transparent);border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
       /* 减少动态偏好：关闭呼吸/闪烁/弹框动画与悬浮过渡。整组必须排在全部受控规则
        * 之后——@media 不增特异性，同特异性按源序后者胜，放前面会被后置基础规则
        * 压成死代码（v316 按钮 transition、v105 弹框 animation 均实证过）。 */
@@ -2703,6 +2705,7 @@
     ];
 
     function barOrderSettingsHtml() {
+      var ico = typeof zuIcon === "function" ? zuIcon : function () { return ""; };   // v784：VM 切片沙箱无 00-ui-a 成员（overlay-ui §1），排序卡图标统一走此别名
       /* 行说明沿用旧六条 settingRow 文案（v352 迁移，不丢失）；图标与条面各格同 path
        * （07 分片 it(ico(...)) 处，两处需同步改）。格名走 00 分片 ZU_BAR_TITLES 共享表。 */
       var descs = {
@@ -2728,7 +2731,7 @@
       var result = '<div class="zu-layout-card">' +
         '<div class="zu-layout-head"><strong>' + L("状态栏项目排序与优先级", "Item order & priority") + '</strong>' +
         '<span class="zu-layout-head-actions">' +
-        '<button type="button" class="zu-csdiv-add" data-zu-csdiv-add="1" title="' + L("在最后一个格后加一条胶囊分界线（仅并入状态胶囊行时显示；最多 4 条，行内可再移）", "Adds a capsule divider after the last item (shown when merged into the status capsule row; up to 4, movable afterwards)") + '">' + zuIcon("scissors", 12) + ' ' + L("胶囊分界", "Divider") + '</button>' +
+        '<button type="button" class="zu-csdiv-add" data-zu-csdiv-add="1" title="' + L("在最后一个格后加一条胶囊分界线（仅并入状态胶囊行时显示；最多 4 条，行内可再移）", "Adds a capsule divider after the last item (shown when merged into the status capsule row; up to 4, movable afterwards)") + '">' + ico("scissors", 12) + ' ' + L("胶囊分界", "Divider") + '</button>' +
         '<button type="button" class="zu-layout-reset" title="' + L("仅还原显示顺序与优先级，不影响显示开关等其它设置", "Restores item order and priority only; display toggles are not touched") + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>' + L("重置", "Reset") + '</button></span></div>' +
         '<div class="zu-layout-note">' + L("拖拽排序；空间不足时优先折叠低优先级项目，仍可通过「···」查看；也可用 ↑↓ 键盘排序。「ZCode 原生胶囊」行是分界锚：它上面的格排系统胶囊之前、下面的排之后；「✂」行在胶囊之间加一条弱分界线。", "Drag to reorder; when space runs short, lower-priority items fold first and stay reachable under More. Arrow buttons sort with the keyboard too. The \"ZCode native capsules\" row is the boundary anchor: items above it render before the system capsules, items below after. A \"✂\" row adds a weak divider between capsules.") + '</div>' +
         '<div class="zu-layout-list" role="list">';
@@ -2736,14 +2739,14 @@
       var priorities = state.barPriority || {};
       /* v779 胶囊分界伪行：「ZCode 原生胶囊」锚行与 ✂ 分界行，锚定到格键、随格移动。
        * ↑↓ 移锚（到相邻格，越端点即最前/最后），× 删除（仅 ✂ 行）。图标走 zuIcon 注册表
-       * （00-ui-a），不在本分片新增 <svg 字面量（UI 棘轮按文件计数） */
+       * （00-ui-a，经 ico 别名守卫），不在本分片新增 svg 字面量（UI 棘轮按文件计数） */
       var csNativeAfter = state.csNativeAfter || "__end__";
       var csDivs = Array.isArray(state.csDivs) ? state.csDivs : [];
       function zuMarkActions(upAttr, downAttr, delAttr) {
         return '<span class="zu-layout-actions">' +
-          '<button type="button" class="zu-layout-action" ' + upAttr + ' aria-label="' + L("上移", "Move up") + '">' + zuIcon("up", 12) + '</button>' +
-          '<button type="button" class="zu-layout-action" ' + downAttr + ' aria-label="' + L("下移", "Move down") + '">' + zuIcon("down", 12) + '</button>' +
-          (delAttr ? '<button type="button" class="zu-layout-action" ' + delAttr + ' aria-label="' + L("删除胶囊分界", "Remove divider") + '">' + zuIcon("x", 12) + '</button>' : '') +
+          '<button type="button" class="zu-layout-action" ' + upAttr + ' aria-label="' + L("上移", "Move up") + '">' + ico("up", 12) + '</button>' +
+          '<button type="button" class="zu-layout-action" ' + downAttr + ' aria-label="' + L("下移", "Move down") + '">' + ico("down", 12) + '</button>' +
+          (delAttr ? '<button type="button" class="zu-layout-action" ' + delAttr + ' aria-label="' + L("删除胶囊分界", "Remove divider") + '">' + ico("x", 12) + '</button>' : '') +
           '</span>';
       }
       function nativeMarkHtml() {
@@ -2752,8 +2755,8 @@
           return '<button type="button" class="zu-caps-vis' + (hidden ? " zu-caps-vis-off" : "") + '" data-zu-caps-vis="' + type + '" aria-pressed="' + (hidden ? "false" : "true") + '" title="' + (hidden ? L("点按显示", "Click to show") : L("点按隐藏", "Click to hide")) + '">' + label + '</button>';
         }
         return '<div class="zu-layout-row zu-layout-mark" role="listitem">' +
-          '<span class="zu-layout-grip" aria-hidden="true">' + zuIcon("scissors", 13) + '</span>' +
-          '<div class="zu-layout-info"><span class="zu-layout-ico" aria-hidden="true">' + zuIcon("capsules", 16) + '</span>' +
+          '<span class="zu-layout-grip" aria-hidden="true">' + ico("scissors", 13) + '</span>' +
+          '<div class="zu-layout-info"><span class="zu-layout-ico" aria-hidden="true">' + ico("capsules", 16) + '</span>' +
           '<span class="zu-layout-name"><b>' + L("ZCode 原生胶囊", "ZCode native capsules") + '</b><small>' + L("点下面的类型可隐藏 / 显示对应的系统胶囊；上面的格排它之前，下面的格排它之后", "Click a type below to hide / show that system capsule; items above render before it, items below after") + '</small>' +
           '<span class="zu-caps-vis-row">' +
           visChip("goal", L("目标", "Goal")) +
@@ -2767,8 +2770,8 @@
       }
       function divMarkHtml(key) {
         return '<div class="zu-layout-row zu-layout-mark" role="listitem">' +
-          '<span class="zu-layout-grip" aria-hidden="true">' + zuIcon("scissors", 13) + '</span>' +
-          '<div class="zu-layout-info"><span class="zu-layout-ico" aria-hidden="true">' + zuIcon("dividerLine", 16) + '</span>' +
+          '<span class="zu-layout-grip" aria-hidden="true">' + ico("scissors", 13) + '</span>' +
+          '<div class="zu-layout-info"><span class="zu-layout-ico" aria-hidden="true">' + ico("dividerLine", 16) + '</span>' +
           '<span class="zu-layout-name"><b>' + L("胶囊分界", "Capsule divider") + '</b><small>' + L("在这里画一条弱分界线，把前后的胶囊群分开", "Draws a weak divider line separating the capsule groups here") + '</small></span></div>' +
           '<span></span><span></span>' +
           zuMarkActions('data-zu-cs-shift="div" data-zu-cs-dir="-1" data-zu-cs-key="' + key + '"', 'data-zu-cs-shift="div" data-zu-cs-dir="1" data-zu-cs-key="' + key + '"', 'data-zu-csdiv-del="' + key + '"') +
@@ -2915,7 +2918,8 @@
     /* v779 胶囊分界/显隐块门控：仅药丸样式可选（非药丸置灰禁点，切样式即时同步） */
     function zuCsBlockSync() {
       var block = panel.querySelector(".zu-cs-block");
-      if (block) block.setAttribute("data-off", state.theme === "pill" ? "0" : "1");
+      /* v784：typeof 守卫——VM 切片沙箱（cmdk-widen 等）的 panel 桩对未知选择器返回非 DOM 对象 */
+      if (block && typeof block.setAttribute === "function") block.setAttribute("data-off", state.theme === "pill" ? "0" : "1");
     }
     function buildPanel() {
       var oldBody = panel.querySelector(".zu-settings-body");
@@ -3306,7 +3310,8 @@
       panel.querySelectorAll('.zu-just-choice').forEach(function (r) {
         r.checked = state.barJust === r.value;
       });
-      panel.querySelectorAll('.zu-cs-choice').forEach(function (r) {   // v779：布局三键回填（语言重建路径）
+      panel.querySelectorAll('.zu-cs-choice').forEach(function (r) {   // v779：布局三键回填（语言重建路径）；v784 getAttribute 守卫（VM 切片沙箱桩元素）
+        if (typeof r.getAttribute !== "function") return;
         var g = r.getAttribute("data-cs");
         r.checked = (g === "layout" ? state.csLayout : g === "divider" ? state.csDivider : state.csPillMode) === r.value;
       });

@@ -199,7 +199,7 @@ const overlay = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8'
 
 test('配置键与读取链落位（00-boot）', () => {
   assert.ok(overlay.includes('csLayout: "zusage3.csLayout"'), 'LS 键');
-  assert.ok(overlay.includes('state.csLayout = zuCsLayoutNormalize(ls(LS.csLayout, ""))'), '读侧归一');
+  assert.ok(overlay.includes('state.csLayout = (typeof zuCsLayoutNormalize === "function") ? zuCsLayoutNormalize(ls(LS.csLayout, "")) : "auto";'), '读侧归一（v784 typeof 守卫，防 VM 切片沙箱中止整个 try 块）');
   assert.ok(overlay.includes('function setCsPref('), '唯一写入口');
   assert.ok(overlay.includes('instances[c].applyBarTheme()'), '改键即全实例重挂');
 });
@@ -249,18 +249,19 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
   assert.ok(overlay.includes('[data-status-capsule="'), 'data 属性抑制规则');
   assert.ok(overlay.includes('csNativeHideApply();   // v779：启动即应用'), '启动即应用');
   assert.ok(overlay.includes('function csTrackReconcile('), '帧级对账');
-  assert.ok(overlay.includes('if (csMode) csSyncWidth()'), '对账段尾自帽');
+  assert.ok(overlay.includes('if (typeof csMode !== "undefined" && csMode && typeof csSyncWidth === "function") csSyncWidth()'), '对账段尾自帽（v784 typeof 守卫）');
   assert.ok(overlay.includes('ZU_CS_MIN_W'), '极窄足迹阈值（toolbar 形态）');
   assert.ok(overlay.includes('csMode ? "composer" : cardMode ? "in-card" : "below-card"'), 'mount 诊断含 composer');
   assert.ok(overlay.includes('var host = csMode ? (csRow || bar) : (cardHost || cardCache)'), 'RO 观察行本体（contents 化后 bar 无盒）');
-  assert.ok(overlay.includes('if (csMode && state.csPillMode === "full") ns = 0;'), '显示模式 full');
-  assert.ok(overlay.includes('else if (csMode && state.csPillMode === "icon") ns = 2;'), '显示模式 icon');
+  assert.ok(!overlay.includes('if (csMode && state.csPillMode === "full") ns = 0;'), '显示模式档位覆盖已删（default 门内死代码，v784 审查移除）');
+  assert.ok(overlay.includes('bar.classList.toggle("zu-pill", true)'), '药丸回退还皮（v784 旧宿主防永久降级）');
+  assert.ok(overlay.includes('bindPillSurface(); ensureCardPad();'), '药丸回退重绑表面');
   assert.ok(overlay.includes('if (csBox) { try { csBox.remove(); } catch (e) { } }'), 'dispose 摘容器');
   assert.ok(overlay.includes('FATAL.csMountFail'), '锚点缺失限频诊断');
   assert.ok(overlay.includes('function csMascotLift('), '宠物舞台让位（行并入后踩胶囊顶）');
   assert.ok(overlay.includes('csMascotLift();'), '行布局后调用宠物让位');
   assert.ok(overlay.includes('unliftedBottom = ar.bottom + cur'), '让位量按未抬升脚底收敛（防振荡）');
-  assert.ok(overlay.includes('stg2.style.marginBottom = ""'), 'csDetach 还原舞台');
+  assert.ok(overlay.includes('if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = "";'), 'csDetach 还原舞台（v784 同款跳过 fixed 舞台）');
   assert.ok(overlay.includes('window.__zuCsMascotTick = csMascotLift'), '05 物理环钩子注册（不新增定时器）');
   assert.ok(overlay.includes('if (evt && evt.dragging) return;'), '拖拽中豁免（防拖靶漂移）');
   assert.ok(overlay.includes('getComputedStyle(all[si]).position !== "fixed"'), '自由停放浮窗舞台跳过');
@@ -270,7 +271,8 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
   assert.ok(overlay.includes('if (room >= ZU_CS_MIN_W)'), '宽帽阈值含等号（变异 M15 杀伤钉）');
   assert.ok(overlay.includes('function csLooseClean('), '行态遗留物清理（✂/格内联/皮）');
   assert.ok(overlay.includes('csLooseClean();   // v781：回退前摘行态遗留'), '宽限回退前清理');
-  assert.ok(overlay.includes('if (state.theme === "pill") { cardMode = false; mountBelowCard(); ensureCardPad(); }'), '回退按主题分流（药丸退悬浮不进卡）');
+  assert.ok(overlay.includes('if (state.theme === "pill") {'), '回退按主题分流（药丸退悬浮不进卡）');
+  assert.equal(overlay.split('bar.classList.toggle("zu-pill", true)').length - 1, 2, '药丸回退还皮恰两处（对账回退＋applyBarTheme 回退）');
   assert.ok(overlay.includes('(csMode && csBox && csBox.getAttribute("data-zu-kind") === "row") ? "contents" : "flex"'), 'compact 恢复与 track 恢复同款 contents 分流');
   assert.ok(overlay.includes('el2.setAttribute("data-zu-folded", "0");   // 试摊'), '行折叠试摊回展（scrollWidth 量不出富余）');
   assert.ok(overlay.includes('if (rowNow && zuCsHidden(rowNow)) rowNow = null;'), '自愈重指过隐藏壳过滤');
@@ -306,6 +308,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('[data-raxbox-composer-divider][data-zu-on=\'1\']{display:block}'), '分界线由 data-zu-on 驱动');
 });
 
-test('VERSION 台账已升版（v783）', () => {
-  assert.ok(overlay.includes('var VERSION = "v783"'));
+test('VERSION 台账已升版（v784）', () => {
+  assert.ok(overlay.includes('var VERSION = "v784"'));
 });

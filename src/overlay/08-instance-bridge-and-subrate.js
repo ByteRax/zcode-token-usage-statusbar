@@ -1611,7 +1611,7 @@
          * 渲染之后只跑溢出段（零显隐读取，也不在 rAF 回调里把宿主留给本帧的重排强制进来）；非内嵌形态
          * （药丸 / 悬浮）条随内容定宽定位，照旧置脏走逐帧几何段。 */
         barRebuildSeq = (typeof barRebuildSeq === "number" ? barRebuildSeq : 0) + 1;
-        if (csMode) csSyncWidth();   // v779：重建/innerHTML 兜底会甩掉格上 style.order，立即补回（幂等；折叠段自带 250ms 节流）
+        if (typeof csMode !== "undefined" && csMode && typeof csSyncWidth === "function") csSyncWidth();   // v779：重建/innerHTML 兜底会甩掉格上 style.order，立即补回（幂等；折叠段自带 250ms 节流）；v784 typeof 守卫（VM 切片沙箱无此跨分片成员，overlay-ui §1）
         if (typeof cardMode !== "undefined" && cardMode) {
           trackOvPending = true;
           /* 条处于隐藏态（被盖 / 模态迟滞收条、让位抑制）时保留全量几何段：复显靠它重判显隐——盖层撤走往往

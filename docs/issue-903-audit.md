@@ -189,3 +189,15 @@
 - 二轮另修：冷却门上移罩住 csMount 本体（v781 只罩回退段，closest+全树查询才是热路径大头）；kind 翻转先 csLooseClean。变异复测 C1-C5＋D1 全杀。
 - **三轮（无 BLOCKER/MAJOR）**：试摊同拍不抖（折叠 while 先跑完、方向互逆 LIFO、scrollWidth 同步回流）、冷却门与 v781 节奏完全等价、kind 翻转剥/穿衣同 turn 同步无撕裂。收尾修＝kind 去工具行分支 disconnect csRowMo（**既有缺口**：旧观察器 csMode 复活后借宿主行 childList 变异把工具行形态劫回原生行并被就位早退固化）。变异 D2（试摊外门）补钉。
 - **验证环境事实**：部署后用户窗口持续 document.hidden（rAF 停摆＝挂载对账不跑、行不挂、bar 潜 BODY display:none）——既有静默语义（「trackFrames=1 是正常态」同款），非回归；可见路径等价性经三轮静态逐路径核实，行挂载活体取证以 v781（gen 41）为准。
+
+### §13.2 四轮（CSS·DOM 路收口）与全家族归零（v784）
+
+CSS·DOM 审查路（超时收口）抓到两类 **BLOCKER**：①裸引用打崩 VM 切片套件——`if (csMode) csSyncWidth()`（08/09/12 三处）、`zuCsBlockSync()`（09 两处＋06 buildPanel）、`zuIcon`（06 排序卡 8 处）、`.zu-cs-choice` 回填 `r.getAttribute`、以及 **00-boot 读侧归一化函数**（zuCsLayoutNormalize 等六函数在 settings/mobile 切片沙箱缺失→ReferenceError 中止整个读配置 try 块→cnNum 等后续读取全跳过）——全部 typeof 守卫（overlay-ui §1 纪律）。②`zuBarKeepAttr` 接线锁（dom-sync:290）未随 v779 新契约更新——改为「三标注恒保＋style 仅行态保」。
+
+**药丸浮动态根修（pill 系 14 例浏览器夹具的共因）**：applyBarTheme 在 spawn 早拍执行时 composer/cardCache 尚未发现，挂载块因 `if (cardCache)` 整块跳过，但 723 行 `toggle("zu-pill", pill && !csNow)` 已把皮摘了，且 applyBarTheme 不自跑＝皮永丢、bindPillSurface 不跑＝垫高目标错（pad=barH 少 16px，dock 场景 gapAbove −8 实证）。根修＝**摘皮/绑 surface 时机改到真进/真离 cs 形态**：723 改 `pill && !csMode`（宽限期/宿主无行保皮，track 药丸支正常定位）、csMount 成功显式摘皮＋clearPillSurface、track 药丸支 `!pillSurface` 懒绑定（稳态零开销）。
+
+**compact 隐藏态实修**：mountInCard/mountBelowCard 的 v779 `display=""` 无条件清显把 compact 的「none」清掉且 curDisplay 哨兵不动，后续隐藏写点判「已是 none」跳过（mobile-context `''!=='none'`）——收窄到只清 contents 残留并同步哨兵（对齐 main 语义）。
+
+**token 棘轮**：三处 `--color-border-hover` 漏包装（注册形 `var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))`）＋color-mix 处 c-input 内层写法未用登记形——棘轮 9/9。变异钉增补（试摊外门/观察器摘除/contents 分流计数/csLooseClean 调用计数/冷却 250）。
+
+**全家族对账**：`node --test tests/overlay-*.test.cjs`（201 文件 4548 例）＝4543 绿＋3 红，3 红与 main 基线逐名相同（pill review-safety 的 macOS 无头 Chrome 既有环境红，自 #880）——**与 main 零 delta**。教训：定向单测＋quick 预检覆盖不到「切片沙箱纪律」与「浏览器夹具形态矩阵」，跨分片改动必须跑全 overlay 家族对基线。

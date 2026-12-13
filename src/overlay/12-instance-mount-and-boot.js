@@ -41,7 +41,10 @@
           /* .zu-in 管不住内联声明：摘掉兜底形态写入的悬浮样式与锁宽；v779：并入形态类一并摘
            * （csMount 失败回退 in-card 时 width:max-content 等规则不能带进卡片行） */
           bar.classList.remove("zu-cs", "zu-cs-icon", "zu-caps");
-          bar.style.position = ""; bar.style.zIndex = ""; bar.style.display = "";   // v779：行态 contents 内联值一并清
+          bar.style.position = ""; bar.style.zIndex = "";
+          /* v785：只清行态 contents 残留并同步哨兵（原无条件清 display 会把 compact 隐藏态的
+           * 「none」清掉且哨兵不动＝后续隐藏写点跳过，mobile-context 实测）——对齐 main 语义 */
+          if (bar.style.display === "contents") { bar.style.display = ""; curDisplay = "flex"; }
           bar.style.left = ""; bar.style.top = ""; bar.style.minWidth = ""; bar.style.maxWidth = "";
           lastPos = [-1, -1];
         }
@@ -53,7 +56,10 @@
       if (!bar.classList.contains("zu-in") && bar.parentElement === document.body) return;
       bar.classList.remove("zu-in");
       bar.classList.remove("zu-cs", "zu-cs-icon", "zu-caps");   // v779：离开并入形态必须摘类（width:max-content 等规则不能带进悬浮形态）
-      bar.style.display = "";   // v779：行态 contents 内联值清掉，交回悬浮链
+      /* v785：只清行态 contents 残留并同步哨兵——原实现无条件清 display，compact 隐藏态经
+       * legacy 链进来会把「none」清成「」且 curDisplay 哨兵不动，之后 applyBarTheme 的隐藏写点
+       * 判「已是 none」跳过＝精简档条永隐失败（mobile-context 实测 ''!=='none'） */
+      if (bar.style.display === "contents") { bar.style.display = ""; curDisplay = "flex"; }
       bar.style.position = "fixed"; bar.style.zIndex = "50";
       document.body.appendChild(bar);
       lastPos = [-1, -1];
@@ -370,7 +376,12 @@
     function csDetach() {   // 摘并入形态（切 standalone/off/药丸/精简）：容器随离场，bar 交回调用方重挂
       csMode = false; csRow = null;
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }   // 先摘观察器再拆容器（防自愈回插）
-      try { var stg2 = document.querySelector(".zu-mascot-stage"); if (stg2 && stg2.style.marginBottom) stg2.style.marginBottom = ""; } catch (eStg) { }   // 宠物舞台抬升还原
+      try {   // v784：还原与 csMascotLift 同款选取（跳过自由停放 fixed 舞台），防锚定舞台抬升残留
+        var stgAll = document.querySelectorAll(".zu-mascot-stage");
+        for (var si2 = 0; si2 < stgAll.length; si2++) {
+          if (getComputedStyle(stgAll[si2]).position !== "fixed") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }
+        }
+      } catch (eStg) { }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
       csLooseClean();   // v781：✂ 线/格内联/形态皮清理收拢一处（宽限回退同款）
       bar.style.display = "";   // v779：行态 contents 内联值清掉
@@ -413,6 +424,8 @@
         if (csBox.parentElement !== a.parent || csBox.nextElementSibling !== a.before) a.parent.insertBefore(csBox, a.before);   // 含就位校正（React 重排邻居后）
         if (bar.parentElement !== csGroup) csGroup.appendChild(bar);
         bar.classList.remove("zu-in");
+        bar.classList.remove("zu-pill");   // v785：进 cs 形态即摘药丸皮（width:max-content 与 zu-caps/contents 打架）
+        if (pillSurface) clearPillSurface();   // v785：离开浮动态同步解绑 surface 观察器（行态不占）
         bar.classList.toggle("zu-cs", kind === "toolbar");   // 工具行形态：28px 扁平格
         bar.classList.toggle("zu-caps", kind === "row");     // 行并入形态：独立胶囊皮（32px 圆角边框底）
         bar.classList.toggle("zu-cs-icon", state.csPillMode === "icon");   // 显示模式=仅图标（两形态共用藏值规则）
@@ -450,7 +463,11 @@
           /* v781：回退按主题分流（与 applyBarTheme 同款）＋先行态遗留物清理——
            * 药丸用户退悬浮胶囊而非默认皮进卡；✂ 线/合并内联/胶囊皮不摘会骑进回退形态 */
           csLooseClean();
-          if (state.theme === "pill") { cardMode = false; mountBelowCard(); ensureCardPad(); }
+          if (state.theme === "pill") {
+            bar.classList.toggle("zu-pill", true);   // v784：csNow 时 :714 已摘药丸皮，回退须还皮（旧版宿主无行时否则永久降级默认皮）
+            bar.style.minWidth = "";
+            cardMode = false; mountBelowCard(); bindPillSurface(); ensureCardPad();
+          }
           else { cardMode = mountInCard(); if (cardMode) releasePads(); else { mountBelowCard(); ensureCardPad(); } }
         }
       }
@@ -711,7 +728,10 @@
       var pill = state.theme === "pill", compact = compactBarHidden();
       var csNow = csWanted();   // v779：药丸样式 + 并入布局 → 条以胶囊皮并入原生行（输入框药丸布局仅药丸形态可选）
       bar.setAttribute("data-zusage-theme", state.theme);
-      bar.classList.toggle("zu-pill", pill && !csNow);   // 并入态不挂药丸皮（width:max-content 等会与 zu-caps 打架）
+      /* v785 根修：摘皮时机＝真进 cs 形态（csMode）。原 pill&&!csNow 在 spawn 早拍 composer 尚未发现时就把皮摘了，
+       * 而挂载块因 cardCache 空整块跳过、applyBarTheme 又不自跑＝皮永丢（回退皮/垫高全错，夹具 gapAbove −8 实证）。
+       * csMode 在此拍才置位由 csMount 成功路径负责（下方显式摘皮），早拍/宽限期保皮由 track 药丸支正常定位 */
+      bar.classList.toggle("zu-pill", pill && !csMode);
       bar.classList.toggle("zu-compact", compact);
       /* v226 水平对齐类只在默认档存在（药丸恒 flex-start、精简条不可见），切档即摘；
        * ⚙ 面板对齐设置块随档显隐（面板高度契约只收紧不放大，重现时转为内容区滚动） */
@@ -760,7 +780,11 @@
             if (csMount()) releasePads();
             else if (Date.now() - csRowOkAt > 1200 || !bar.isConnected) {
               csLooseClean();   // v781：回退前摘行态遗留（✂ 线/合并内联/胶囊皮），防骑进悬浮/独立形态
-              if (pill) { cardMode = false; mountBelowCard(); ensureCardPad(); }
+              if (pill) {
+                bar.classList.toggle("zu-pill", true);   // v784：同 csTrackReconcile 回退——还药丸皮＋重绑表面（:714 在 csNow 时摘过）
+                bar.style.minWidth = "";
+                cardMode = false; mountBelowCard(); bindPillSurface(); ensureCardPad();
+              }
               else { cardMode = mountInCard(); if (cardMode) releasePads(); else { mountBelowCard(); ensureCardPad(); } }
             }
             /* else：锚点瞬态缺失宽限期内——bar 保持原位（行态 contents 已在），下一帧 csTrackReconcile 重试 */
@@ -1601,10 +1625,9 @@
         if (shrink === 0) ns = narrowWidths[0] > room + 1 ? (narrowWidths[1] <= room + 1 ? 1 : 2) : 0;
         else if (shrink === 1) ns = narrowWidths[0] + 24 <= room ? 0 : (narrowWidths[1] > room + 1 ? 2 : 1);
         else ns = narrowWidths[0] + 24 <= room ? 0 : (narrowWidths[1] + 24 <= room ? 1 : 2);
-        /* v779（issue 903）并入态显示模式：full=恒图文（不降档，宽帽+横滚兜底）；
-         * icon=恒仅图标（CSS 藏值面，仍按窄档折叠进一步让位） */
-        if (csMode && state.csPillMode === "full") ns = 0;
-        else if (csMode && state.csPillMode === "icon") ns = 2;
+        /* v784：并入态显示模式（csPillMode full/icon）覆盖曾写在这里，但本窄宽状态机整块被
+         * theme==="default" 门控而 csMode 只在药丸下成立＝死代码；icon 档实际由 csMount 的
+         * zu-cs-icon 类（藏值面）＋行折叠实现，full 档无额外动作，删除 */
         if (ns !== shrink) {
           shrink = ns;
           bar.classList.toggle("zu-tight", shrink > 0);
@@ -1639,7 +1662,7 @@
        * 接管——仅在 shrink===2（次要已藏）仍溢出时启用，宽了先经窄宽状态机恢复，折叠再
        * 按 FOLD_HYS 迟滞回展。全折仍装不下回到上面的横滚+渐隐兜底。 */
       syncBarOverflow();
-      if (csMode) csSyncWidth();   // v779：并入态自测宽帽＋分界线，随对账段节奏（≤250ms；挂载当拍已在 csMount 预帽一次）
+      if (typeof csMode !== "undefined" && csMode && typeof csSyncWidth === "function") csSyncWidth();   // v779：并入态自测宽帽＋分界线，随对账段节奏（≤250ms；挂载当拍已在 csMount 预帽一次）；v784 typeof 守卫（VM 切片沙箱）
     }
     moreButton.addEventListener("click", function (e) {
       e.stopPropagation();
@@ -1858,6 +1881,9 @@
           curDisplay = "flex";
         }
         if (state.theme === "pill" && !csMode) {   // v779：并入态条在原生行内，无让位带/底部跟随/可见性翻转
+          /* v785：药丸浮动态（含并入宽限期/宿主无行回退）必须绑 pillSurface——垫高目标与 margin
+           * floor 都取自它（否则 pad=barH 少 16px，dock 场景 gapAbove −8 实证）；!pillSurface 门＝稳态零开销 */
+          if (!pillSurface) bindPillSurface();
           ensureCardPad();
           adjustPillBottom();
           /* 不安全（无法让位且会盖住输入区）时不整条 display 切换：visibility 隐藏保持
