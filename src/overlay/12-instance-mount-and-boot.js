@@ -422,6 +422,7 @@
         csRow = a.parent; csMode = true; lastPos = [-1, -1];
         csRowOkAt = Date.now();   // 行挂载成功：回退独立行的宽限期起点
         if (kind === "row") csRowMoArm();
+        else if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoK) { } csRowMo = null; }   // v783：翻转去工具行必须摘行观察器——否则宿主行变异把工具行形态整只劫回原生行（就位早退固化，三轮审查指认的既有缺口）
         csSyncWidth();   // 挂载当拍先帽一次（toolbar 形态防自然宽瞬时撑挤原生控件；row 形态仅同步分界线）
         return true;
       } catch (e) {

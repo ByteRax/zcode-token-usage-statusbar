@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v782";   // v781 old → v782 new（issue 903 二轮审查返工：试摊回展收回判定 ov()>1-FOLD_HYS 恒真（FOLD_HYS=24 → ov()>-23）改与折叠外门同口径 ov()>1；锚缺失冷却门上移罩住 csMount 本体；csMount kind 翻转（row↔toolbar）先 csLooseClean 剥行态格内联；上一跳 v781=首轮审查修复批）
+    var VERSION = "v783";   // v782 old → v783 new（issue 903 三轮审查收尾：csMount kind 翻转去工具行时 disconnect csRowMo（既有缺口——旧观察器在 csMode 复活后会把工具行形态整只劫回原生行并被就位早退固化）；上一跳 v782=二轮审查返工）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
