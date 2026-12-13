@@ -1776,9 +1776,13 @@ class DeployHotPycTests(DeployHotHarness, unittest.TestCase):
     def test_refresh_pyc_reports_a_cache_that_does_not_match_the_source(self):
         """缓存写出来了但与源码对不上（时钟/大小异常）必须如实报失败，不能当成刷新成功。"""
         _write(self.run, "zusage.py", b"VALUE = 1\n")
-        fake = self.run / "fake-python"   # 一个「编译成功却核对不过」的解释器：什么都不打印
-        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        fake.chmod(0o755)
+        fake = self.run / "fake-python"   # 一个「编译成功却核对不过」的解释器：什么都不打印、退出码 0
+        if os.name == "nt":   # Windows 不认 shebang、也没有 /bin/sh：批处理当替身（同样什么都不打印、退出码 0）
+            fake = self.run / "fake-python.cmd"
+            fake.write_bytes(b"@exit /b 0\r\n")
+        else:
+            fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake.chmod(0o755)
         ok, detail = deploy_hot.refresh_pyc(self.run, "zusage.py", str(fake))
         self.assertFalse(ok)
         self.assertIn("与源码对不上", detail)
@@ -1792,7 +1796,23 @@ class DeployHotPycTests(DeployHotHarness, unittest.TestCase):
         """用一条路径不同、指向同一个解释器的链接当宿主解释器：只有真读了 config 才会调到它。"""
         _write(self.work, "zusage.py", b"VALUE = 1\n")
         link = self.run / "host-python-link"
-        os.symlink(sys.executable, str(link))
+        try:
+            os.symlink(sys.executable, str(link))
+        except (OSError, NotImplementedError):
+            # Windows 上建文件符号链接要特权（非管理员、未开开发者模式时 WinError 1314）。硬链接同样是
+            # 「路径不同、指向同一个解释器」，本用例要的正是这一点；硬链接也建不了（非 NTFS 临时目录）才跳过。
+            try:
+                os.link(sys.executable, str(link))
+            except OSError as exc:
+                self.skipTest("这台机器既建不了符号链接也建不了硬链接：%s" % exc)
+            # 硬链接退路的前提：副本得自己起得来（Python 的 DLL 目录不在 PATH 上时，放在别处的硬链接找不到 DLL）。
+            # 这里直接探这个链接、不经部署工具——「工具不读 config」正是本用例要抓的缺陷，不能被环境跳过盖住。
+            try:
+                starts = subprocess.run([str(link), "-B", "-c", "import sys"], capture_output=True, timeout=60).returncode == 0
+            except OSError:
+                starts = False
+            if not starts:
+                self.skipTest("解释器硬链接在本机起不来（Python 的 DLL 目录不在 PATH 上等环境限制），验不了「config.json 的解释器被调用」")
         (self.run / "config.json").write_text(json.dumps({"python_path": str(link)}), encoding="utf-8")
         seen = []
         real_run = subprocess.run

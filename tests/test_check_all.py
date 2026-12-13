@@ -36,6 +36,21 @@ from tests.helpers.py_test_support import load_module  # noqa: E402
 check_all = load_module("check_all_under_test", ROOT / "scripts" / "check_all.py")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
+
+def _real_node():
+    """真 node 可执行文件；这台机器上没有就返回 None（用到它的用例跳过，不报错）。
+
+    PATH 上有 node 就用它；没有时取 ZUSAGE_TEST_NODE——Windows 开发机常常只有宿主自带的 ZCode.exe、
+    没有独立 node（check_all 全链靠 --node 指过去），把它指过来，「合并脚本与 node --check 一致」
+    这条用例才验得了真实节点；两个都没有时这台机器验不了真 node，跳过并写明原因。"""
+    return shutil.which("node") or os.environ.get("ZUSAGE_TEST_NODE") or None
+
+
+def _node_env():
+    """与 check_all.child_env 同款：node 指向宿主可执行文件时，带 ELECTRON_RUN_AS_NODE=1 它才是 node；
+    对正式 Node 无影响。"""
+    return dict(os.environ, ELECTRON_RUN_AS_NODE="1")
+
 TAP = """TAP version 13
     ok 1 - first
     ok 2 - skipped one # SKIP
@@ -1537,8 +1552,10 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertIn("bad syntax", out)
         self.assertEqual([step["id"] for step in json.loads(target.read_text(encoding="utf-8"))["steps"]], ["node-check-overlay.js"])
 
+    @unittest.skipIf(_real_node() is None, "需要 PATH 里的 node（或 ZUSAGE_TEST_NODE 指向宿主自带的 node）")
     def test_syntax_batch_script_agrees_with_node_check_on_real_node(self):
         # 真 node 跑合并脚本：与 node --check 同义——普通文件与带顶层 return 的文件通过，坏文件失败并带出 node --check 的报错
+        node, node_env = _real_node(), _node_env()
         with tempfile.TemporaryDirectory() as tmp:
             ok, ret, bad, none = (Path(tmp) / name for name in ("ok.cjs", "return.cjs", "bad.cjs", "none.cjs"))
             ok.write_text("const a = 1;\nmodule.exports = a;\n", encoding="utf-8")
@@ -1547,11 +1564,11 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             shebang, bomshebang = Path(tmp) / "shebang.cjs", Path(tmp) / "bom-shebang.cjs"
             shebang.write_text("#!/usr/bin/env node\nconst a = 1;\n", encoding="utf-8")
             bomshebang.write_bytes(b"\xef\xbb\xbf#!/usr/bin/env node\nconst a = 1;\n")
-            node_verdict = {path: subprocess.run(["node", "--check", str(path)], capture_output=True).returncode
+            node_verdict = {path: subprocess.run([node, "--check", str(path)], capture_output=True, env=node_env).returncode
                             for path in (ok, ret, bad, shebang, bomshebang)}
             self.assertEqual((node_verdict[ok], node_verdict[ret], node_verdict[bad], node_verdict[shebang]), (0, 0, 1, 0))
-            proc = subprocess.run(["node", "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none), str(shebang), str(bomshebang)],
-                                  capture_output=True, text=True, timeout=60)
+            proc = subprocess.run([node, "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none), str(shebang), str(bomshebang)],
+                                  capture_output=True, text=True, timeout=60, env=node_env)
             self.assertEqual(proc.returncode, 1, proc.stderr)
             mark = check_all._SYNTAX_MARK
             self.assertIn(mark + "\t" + str(ok) + "\tok\t", proc.stdout)
