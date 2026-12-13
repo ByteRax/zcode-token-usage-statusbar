@@ -2414,9 +2414,10 @@ _WIN_NOTIFYICONDATAW = None
 
 
 def _win_notify_icon_data_type():
-    """NOTIFYICONDATAW 的 ctypes 定义（按需构建并缓存）。长度必须等于 SDK 的 sizeof（x64 968 / x86 952）：
-    尾部 union { GUID guidItem; HICON hBalloonIcon; } 的 16 字节不能省，少了是 952／936 之外的第三种
-    长度。本机 Shell 对截断长度也返回成功，但那不是 SDK 定义的长度，跨版本没有保证。"""
+    """NOTIFYICONDATAW 的 ctypes 定义（按需构建并缓存）。本结构取「含 16 字节 guidItem、
+    不含尾部 hBalloonIcon」的变体（x64 968 / x86 952；全字段版再多一个 HICON，x64 976 /
+    x86 956），guidItem 那 16 字节不能省——少了是 952／936 之外的第三种长度。本机 Shell 对
+    截断长度也返回成功，但那不是 SDK 定义的长度，跨版本没有保证。"""
     global _WIN_NOTIFYICONDATAW
     if _WIN_NOTIFYICONDATAW is None:
         import ctypes
@@ -2491,6 +2492,9 @@ def _notify_windows(title, message):
             lpfnWndProc=wnd_proc, hInstance=instance, lpszClassName=class_name)))
         hwnd = user32.CreateWindowExW(0, class_name, "", 0, 0, 0, 0, 0, None, None, instance, None)
         if not hwnd:
+            # 不留悬垂类：thunk 随本帧被 GC，同进程下次通知复用「已注册的类」时，建窗期的
+            # WM_NCCREATE 会调进已释放的 thunk（原生回调，except 接不住）。注销失败也照返回。
+            user32.UnregisterClassW(class_name, instance)
             return False
         try:
             info_title, info, tip = _win_balloon_fields(title, message)

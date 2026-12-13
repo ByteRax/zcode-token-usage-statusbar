@@ -460,6 +460,23 @@ class DoctorTests(unittest.TestCase):
         self.assertLine(report, "WARN", "自愈状态", "已停止重试")
         self.assertTrue(any("写权限" in text for text in self.actions(report)), report)
 
+    def test_watcher_section_parses_counts_like_the_watcher(self):
+        # 计数解析与 watcher 的 _watch_failures 同口径：int() 可解析即计数（布尔/浮点同样落位），
+        # 避免「体检报已停止、watcher 却按退避重试」的展示错位；旧版状态没有 fail_count 才按停止。
+        state = self.runtime / "asar-watch-state.json"
+        state.write_text(json.dumps({"failed": True, "fail_count": True, "last_attempt": 0.0,
+                                     "retry_at": 9999999999.0}), encoding="utf-8")
+        report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈状态", "已失败 1 次")
+        self.assertLine(report, "WARN", "自愈状态", "退避后会自动重试")
+        state.write_text(json.dumps({"failed": True, "fail_count": 2.0, "last_attempt": 0.0,
+                                     "retry_at": 9999999999.0}), encoding="utf-8")
+        report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈状态", "已失败 2 次")
+        state.write_text(json.dumps({"failed": True, "last_attempt": 0.0}), encoding="utf-8")
+        report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈状态", "已停止重试")
+
     def test_disabled_plugin_and_missing_record_are_fatal(self):
         self.config.write_text(json.dumps({"plugins": {"enabledPlugins": {ID: False}}}), encoding="utf-8")
         report, _ = self.run_doctor()

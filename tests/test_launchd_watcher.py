@@ -689,6 +689,35 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
             self.assertEqual(m_install.call_count, expected_attempts, "用尽重试次数后不得再重打包，直到 asar 再变")
 
+    def test_watch_fail_backoff_schedule_is_pinned(self):
+        # 变异锁：退避测试的期望都从 WATCH_FAIL_BACKOFF_SEC 推导，阶梯值本身没有被钉住——
+        # 表被改成任意值（含恒 600）测试仍自洽全绿。这里钉死具体值。
+        self.assertEqual(self.pi.WATCH_FAIL_BACKOFF_SEC, (600.0, 1800.0, 7200.0))
+
+    def test_watch_heal_resets_fail_count_when_asar_changes_after_exhaustion(self):
+        """用尽重试后 asar 再变：新版本从 fail_count=1 重新起算，旧账不跟到新 asar。"""
+        clock = {"now": 1000.0}
+        with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \
+             mock.patch.object(self.pi, "IS_WIN", True), \
+             mock.patch.object(self.pi, "target_writable", return_value=True), \
+             mock.patch.object(self.pi, "_archive_snapshot",
+                               return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "install", return_value=False):
+            for backoff in self.pi.WATCH_FAIL_BACKOFF_SEC:
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+                clock["now"] += backoff + 1
+            self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(self.pi._read_watch_state().get("fail_count"),
+                             len(self.pi.WATCH_FAIL_BACKOFF_SEC) + 1)
+            clock["now"] += 30 * 24 * 3600
+            self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False),
+                            "重试用尽后不再重打包")
+            with mock.patch.object(self.pi, "_archive_snapshot",
+                                   return_value=({"size": 301, "mtime_ns": 112}, b"console.log(2);", {})):
+                self.assertFalse(self.pi.watch_heal(cooldown_sec=0.0, notify=False))
+            self.assertEqual(self.pi._read_watch_state().get("fail_count"), 1,
+                             "asar 再变后 fail_count 从 1 重新起算")
+
     def test_watch_heal_unwritable_target_is_permanent_until_asar_changes(self):
         clock = {"now": 1000.0}
         with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \

@@ -2448,9 +2448,14 @@ def doctor(runtime, pi):
             add("WARN", "自愈状态", f"asar-watch-state.json {err}")
         elif state and state.get("failed"):
             # 与 patch_install.watch_heal 的状态机同义：可写却失败按退避重试，不可写或重试用尽才停止。
-            # 旧版状态文件没有 fail_count（当时的语义是永久退避），按停止处理。
-            failures = state.get("fail_count")
-            counted = isinstance(failures, int) and not isinstance(failures, bool)
+            # 旧版状态文件没有 fail_count（当时的语义是永久退避），按停止处理。计数解析与
+            # watcher 的 _watch_failures 同口径（int() 可解析即计数，布尔/浮点同样落位），
+            # 避免「体检报已停止、watcher 却按退避重试」的展示错位。
+            try:
+                failures = int(state.get("fail_count"))
+            except (TypeError, ValueError):
+                failures = None
+            counted = failures is not None
             limit = len(getattr(pi, "WATCH_FAIL_BACKOFF_SEC", ()) or ())
             if state.get("permanent"):
                 add("WARN", "自愈状态", "后台自愈重打包已停止重试（ZCode 安装目录不可写）",
