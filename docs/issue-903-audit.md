@@ -182,3 +182,10 @@
 ## 13. review-fix-merge 审查修复批（2026-12-14，v781）
 
 四路独立审查（正确性契约/CSS·DOM·morph/变异×16/文档）后修复：3 MAJOR——①行折叠「回展」是死代码（scrollWidth 恒 ≥ clientWidth 量不出富余，折叠集永久冻结）改试摊法：临时回展一格量真实 ov()，放不下收回；②compact→pill 显形恢复点无条件写 display:flex 盖掉行态 contents（同一次 applyBarTheme 里 csMount 先写 contents 被回写）——与 track 恢复点同款分流；③宽限回退 mountInCard 无 pill 守卫（药丸用户退成默认皮进卡）＋回退不摘行态遗留（✂ 线骑进悬浮条、合并 -8px 负 margin 拉扯邻格、胶囊皮混进悬浮态）——csLooseClean 收拢三处调用。MINOR：锚缺失 250ms 冷却（旧宿主无行时每帧全树查询热路径）；自愈重指过 zuCsHidden；合并跨锚侧别不拼（锚移到 speed 紧后时两半被系统胶囊隔开）；超限气泡行态量首个可见格（bar contents 化零矩形钉 (8,8)）；cs 七键跨窗存储同步（v352 排序键同款理由：防陈旧内存值定向写覆盖他窗新值）；dispose 钩子身份守卫（多实例不误摘）。变异 16 处 12 杀，4 幸存者（Math.max 夹取/+2 余量/>= 阈值/Math.floor）补杀伤钉＋小数 room 用例。文档：README 门控措辞「默认样式」→「药丸样式」并同步 zh-CN/en 两份；user-guide 分界控件改「常驻、仅行内显效」、合并速度去重述。**面板最终形态只保留布局两档＋合并速度，native/off/csDivider/csPillMode 退为内部兼容键（存储兼容保留、UI 不提供）。**
+
+### §13.1 二/三轮审查与返工（v782/v783）
+
+- **二轮抓到一轮修复无效**：试摊收回判定 `ov() > 1 - FOLD_HYS`（FOLD_HYS=24）即 `ov() > -23` 恒真——试摊每步被立即撤销，回展仍是死代码。返工＝与折叠外门同口径 `ov() > 1`（试摊本身即测量，天然带迟滞）。**教训：给「≥0 恒真的量」写迟滞带不可表示；修死代码要先证明新路径的每个判定都可达。**
+- 二轮另修：冷却门上移罩住 csMount 本体（v781 只罩回退段，closest+全树查询才是热路径大头）；kind 翻转先 csLooseClean。变异复测 C1-C5＋D1 全杀。
+- **三轮（无 BLOCKER/MAJOR）**：试摊同拍不抖（折叠 while 先跑完、方向互逆 LIFO、scrollWidth 同步回流）、冷却门与 v781 节奏完全等价、kind 翻转剥/穿衣同 turn 同步无撕裂。收尾修＝kind 去工具行分支 disconnect csRowMo（**既有缺口**：旧观察器 csMode 复活后借宿主行 childList 变异把工具行形态劫回原生行并被就位早退固化）。变异 D2（试摊外门）补钉。
+- **验证环境事实**：部署后用户窗口持续 document.hidden（rAF 停摆＝挂载对账不跑、行不挂、bar 潜 BODY display:none）——既有静默语义（「trackFrames=1 是正常态」同款），非回归；可见路径等价性经三轮静态逐路径核实，行挂载活体取证以 v781（gen 41）为准。
