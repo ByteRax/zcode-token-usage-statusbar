@@ -9199,12 +9199,15 @@ def _agent_turn_links(con, sid):
 def _part_size_expr(version=None):
     """part 规模指纹的长度表达式（Issue #905）。SQLite 不低于 3.43 取 octet_length(data)：
     按字节数，只读记录头里的长度。length() 对 TEXT 要逐字符数，SQLite 得把 data 的溢出页
-    整段读进来——长会话的失效键每 3s 对拍一次，单次就是秒级（97k 行 / 506 MB 的会话实测
-    1.54s，改后 0.29s）。两者都是「原地改写改了大小就会变」的规模指纹。低于 3.43 没有
-    octet_length()、或版本号读不出时回退 length(data)，行为与原先一致。"""
+    整段读进来——长会话的失效键每 3s 对拍一次，单次就是秒级（97k 行 / 506 MB 的会话实测，
+    改后降到百毫秒级）。两口径都是「原地改写改了大小就会变」的规模指纹，盲区双向：等字符数
+    改字节的改写只有字节数口径看得见，等字节改字符数（如一个三字节字符换成三个单字节字符）
+    只有字符数口径看得见；指纹是启发式兜底，主键仍是 count 与 max(time_updated)，兜不住
+    的形态由 _AGENT_LINK_FORCE_MS 的有界强制重算兜住。低于 3.43 没有 octet_length()、
+    或版本号读不出时回退 length(data)，行为与原先一致。"""
     try:
         major, minor = (int(x) for x in (version or sqlite3.sqlite_version).split(".")[:2])
-    except (ValueError, AttributeError):
+    except (ValueError, TypeError, AttributeError):
         return "length(data)"
     return "octet_length(data)" if (major, minor) >= (3, 43) else "length(data)"
 

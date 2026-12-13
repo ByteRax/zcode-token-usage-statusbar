@@ -670,8 +670,9 @@ class Issue905StampSizeFingerprintTests(Issue905StampBase):
 
     length() 对 TEXT 要逐字符数，SQLite 得把 data 的溢出页整段读进来；长会话的失效键每 3s
     对拍一次，单次就是秒级。octet_length() 按字节数，只读记录头里的长度。两者都是「原地改写
-    改了大小就会变」的规模指纹，差别只在「字符数不变而字节数变」的改写：新口径能看见，旧口径
-    看不见。SQLite 低于 3.43 没有 octet_length()，回退 length()，行为与原先一致。"""
+    改了大小就会变」的规模指纹，盲区双向：等字符数改字节只有字节数口径看得见，等字节改字符
+    数只有字符数口径看得见（对照组与等字符数改写用例各测一边）。SQLite 低于 3.43 没有
+    octet_length()，回退 length()，行为与原先一致。"""
 
     def test_part_size_expr_by_sqlite_version(self):
         expr = self.zs._part_size_expr
@@ -700,6 +701,25 @@ class Issue905StampSizeFingerprintTests(Issue905StampBase):
             self.con.execute("update part set data='e' where id='p-1'")
             self.con.commit()
             self.assertEqual(self._size_sum(), before)
+
+    def test_stamp_empty_session_is_all_zero(self):
+        # 零 part 会话：coalesce 兜底，stamp 前三列是 (0, 0, 0) 而非含 NULL
+        self._seed([])
+        self.assertEqual(self.zs._agent_link_stamp(self.con, MAIN)[:3], (0, 0, 0))
+
+    def test_stamp_counts_only_own_session_parts(self):
+        # 失效键按会话隔离：另一会话的 part 不得计入本会话的规模指纹
+        # （两口径下 MAIN 的 "ab" 都是 2；若 where 串话则 count/sum/max 全变）
+        other = "sess_ua32_other"
+        self._seed([("p-1", "m1", MAIN, T, T, "ab", 1)])
+        _sess(self.con, other)
+        self.con.executemany(
+            "insert into part (id, message_id, session_id, time_created, time_updated,"
+            " data, sequence) values (?,?,?,?,?,?,?)",
+            [("p-o1", "m2", other, T + 3, T + 3, "\u00e9\u00e9", 1)])
+        self.con.commit()
+        self.assertEqual(self._size_sum(), 2)
+        self.assertEqual(self.zs._agent_link_stamp(self.con, MAIN)[:3], (1, T, 2))
 
 
 @unittest.skipUnless(_sqlite_has_octet_length(),
