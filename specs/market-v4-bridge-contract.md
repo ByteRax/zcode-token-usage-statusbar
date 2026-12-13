@@ -252,7 +252,7 @@ data = {
   "bookmarks": [ { "id": "…", "providerId": "eastmoney", "url": "https://…" | null, "safeUrl": "https://…" | null, "at": 0 } ]   // 收藏清单，新的在前
 }
 newsRow = { "id": "eastmoney:…", "providerId": "eastmoney", "publishedAt": 0, "title": "…", "summary": "…" | null,
-            "url": "…" | null, "safeUrl": "https://…" | null,     // safeUrl：仅 https 且主机在挂载白名单才给
+            "url": "…" | null, "safeUrl": "https://…" | null,     // safeUrl：仅 https 且主机在挂载白名单才给（美联储新闻稿与同花顺快讯的主机：www.federalreserve.gov / federalreserve.gov / news.10jqka.com.cn）
             "importance": null, "tags": [], "official": false,     // official：官方机构源（如美联储新闻稿）
             "bookmarked": false, "relevant": false }               // relevant：标题命中自选资产名称/代码（「关注」页签）
 ```
@@ -314,6 +314,7 @@ data = {
               "market_chip_instrument": "commodity:spot:XAUUSD", "market_chip_mode": "detail",
               "market_color_mode": "cn", "market_refresh_base_seconds": 30 },
   "chipModes": ["fixed", "compact", "detail", "rotate", "hidden"], "colorModes": ["cn", "intl"],
+  "chipChoices": [ { "id": "commodity:spot:XAUUSD", "name": { "zh": "现货黄金", "en": "Spot Gold" }, "symbol": "XAUUSD" } ],
   "providers": [ { "id": "sina", "name": { "zh": "新浪财经", "en": "Sina Finance" },
                   "admission": "APPROVED", "enabled": true, "defaultEnabled": true, "needsCredential": false,
                   "credentialMode": "none" | "optional" | "required", "credentialSet": false,
@@ -327,6 +328,12 @@ data = {
   "legacy": { "configPresent": false, "credentialPresent": false }   // 旧 V3 文件只在原处、不读不删（只报存在性）
 }
 ```
+
+`chipChoices`（2026-12-12 增补）＝「行情芯片资产」的可选品种：当前品种（不在自选时排第一）＋自选顺序，不截断。
+两处设置界面共用这一条来源（挂载 `chipChoiceRows`）：浮层面板的下拉读状态文件 `market-v4-status.json` 的同名字段
+（只给面板语言的名字），行情视图设置页的下拉读本字段。此前视图从自选页的快照推选项——设置页不拉自选分节、
+自选页上次回的又是筛选排序后的子集，真机上视图只剩当前品种一项，浮层面板却列着整个自选。视图在旧挂载
+（本字段缺席）下回退旧推导。
 
 `registered/gateReason` 在引擎活跃时取自 `health()` 的真实登记表；否则按门镜像推算。Token 永不回显，只有 `credentialSet` 布尔。`attribution` ＝ 引擎登记表里该源的署名串（没有则回退显示名）。`provider.set` 的面板路径（主进程域 `market-config-set`）没有 `gate` 回执，面板按推送状态文件里的 `providers[].gateReason` 显示同一结论。
 
@@ -381,10 +388,10 @@ data = {
 | `news.bookmark` | `id`, `providerId`, `url?`(≤512), `on:boolean` | |
 | `calendar.bookmark` | `eventId`(≤160), `on:boolean` | |
 | `view.visibility` | `visible:boolean`, `page`, `detail?:{instrumentId, period}`, `rows?:string[]`(≤64), `calendar?:{fromMs,toMs}`, `news?:boolean` | 登记采集需求（§6）；恒 `ok:true` |
-| `search.instruments` | `keyword`(≤64), `market?`(≤16), `limit?`(1–50), `offset?`(0–1000), `online?:boolean` | `data`＝引擎 `instrument.search` 结果 ＋ `online` 块；在线项带 `candidateId`（为 null 的不可加入自选）。视图的「更多结果」是追加（`offset += 20`，上一段的行留着），换关键词从头开始 |
-| `instrument.custom.add` | `id`(＝在线候选 `candidateId`), `name`, `providerSymbols`(对象) | 撞内置目录/形态不符 → `invalid-input` |
+| `search.instruments` | `keyword`(≤64), `market?`(≤16), `limit?`(1–50), `offset?`(0–1000), `online?:boolean` | `data`＝本地检索结果（`items` 带分页回显）＋ `online` 块。`online`＝`null`（没要在线）或 **`{status, query?, reason?, items, sources}`（挂载归一后的桥契约形状；2026-12-12 更正——此前记作「透传引擎结果」，而引擎给的是 `sources[].items[]`、条目只有单数 `providerSymbol`，视图读的是 `items[]`，线上在线候选从不渲染）**：`items[]` 已摊平，每项带 `candidateId`（为 null 的不可加入自选）与 `providerSymbols` 对象（多源给出同一 `candidateId` 并成一行、符号取并集，视图原样回传给 `instrument.custom.add`）；`sources[]` 只留概要 `{providerId, ok, error}`（`error` 是引擎的短错误码）。`status`＝`ok | skipped | unavailable`：`skipped`（`keyword-required`）与 `unavailable`（`disabled`）时 `items` 为空、视图不提示，`unavailable`（`no-online-source`）视图提示「在线搜索未开放」。视图的「更多结果」是追加（`offset += 20`，上一段的行留着；在线段不分页、不随追加重复），换关键词从头开始 |
+| `instrument.custom.add` | `id`(＝在线候选 `candidateId`), `name`, `providerSymbols`(对象) | 撞内置目录/形态不符 → `invalid-input`。落盘条目只有 `id` / `name` / `providerSymbols`（可带 `exchange`）；**币种 / 时区不由挂载写**（2026-12-12 更正：此前对每个自定义资产写死 `USD` / `UTC`，A 股会被标成美元、交易日按 UTC 归属），由引擎按 ID 的市场命名空间补事实（沪深京、中证指数与同花顺板块 → CNY + Asia/Shanghai，HKEX → HKD + Asia/Hong_Kong，US → USD + America/New_York；不在表里的市场币种 null、时区 UTC）。在线条目自带的 `currency`（如 B 股的美元 / 港币）没有入参可传：落盘后一律按市场事实补，B 股自定义资产会被标成人民币（本契约不为此扩入参；A 股个股 / ETF 不受影响） |
 | `instrument.custom.remove` | `id` | |
-| `credential.set` | `providerId`, `token`(8–256) | 落 `<dataPath>/market-v4/credentials.json`（0600）；`data:{ hasKey:true }`。落盘失败回 `credential-store-failed`，`detail` 细分：`unsafe-dir`（凭据目录是链接 / 非本用户 / 非目录）· `unsafe-file`（凭据文件是链接 / 非普通文件 / 非本用户）· `cleanup-unlink-failed`（失败后清场没删掉，明文可能残留——诊断计数 `credential_cleanup_failed` 同步可见） |
+| `credential.set` | `providerId`, `token`（首尾空白去掉后 8–4096 字符且只含可见 ASCII，无空格；不合规 → `invalid-input` / `detail:token`，凭据不动。凭据请求文件里的 set 同一门） | 落 `<dataPath>/market-v4/credentials.json`（0600，落盘的是去掉首尾空白后的值）；`data:{ hasKey:true }`。落盘失败回 `credential-store-failed`，`detail` 细分：`unsafe-dir`（凭据目录是链接 / 非本用户 / 非目录）· `unsafe-file`（凭据文件是链接 / 非普通文件 / 非本用户）· `cleanup-unlink-failed`（失败后清场没删掉，明文可能残留——诊断计数 `credential_cleanup_failed` 同步可见） |
 | `credential.clear` | `providerId` | |
 | `refresh` | `scope` ∈ `market`\|`watch`\|`detail`\|`calendar`\|`news`\|`rail`\|`macro`，`instrumentIds?`(≤64)，`instrumentId?`, `period?`, `fromMs?`, `toMs?`, `source?` | 绕 TTL 不绕预算/熔断；只请求当前页/当前周期（日 K 不发分时，R08）；`data:{ tasks:n, failed:n }`（`failed`＝其中请求级失败的个数，逐项失败看随后的快照） |
 | `cache.clear` | `confirm:true` | 清引擎 L2 与 last-good ＋ 挂载内存缓存 |
@@ -474,7 +481,7 @@ data = {
   "market_routes": { "<capability>": ["<providerId>"] },
   "market_instruments_custom": [ { "id": "…", "name": "…" | { "zh": "…", "en": "…" },
                                   "providerSymbols": { "<providerId>": "<symbol>" },
-                                  "exchange": "…", "currency": "USD", "timezone": "UTC" } ],
+                                  "exchange": "…" } ],   // currency / timezone 可选：缺省由引擎按市场事实补（§4 instrument.custom.add，2026-12-12 起）
   "market_watchlist": {
     "version": 4, "revision": 0,
     "groups": [ { "id": "indices", "name": "指数", "builtin": true } ],   // 只存用户组；系统组 all 隐含
@@ -506,7 +513,7 @@ data = {
   "limits": { "watchlistMax": 200, "highFreqMax": 12 } }
 ```
 
-**主进程域动作名不变**（`inject-main.cjs` 是冷文件，分发层不动）：`market-config-get` → `{ok, config, exists, corrupt, status, statusAt, statusAlive, mountError}`；`market-config-set`（`patch` 浅校验：未知键整体拒绝；`market_providers` 的源 id 以 15 条登记为准；`market_watchlist` 整键透传、`revision` 锁内 +1、丢弃客户端 revision；启用源的同事务写同意记录）；`market-config-reset`；`market-credential-write`（`credential = {action, providerId, token?}`）；`open-ext-view`（`viewId:"market"`）。
+**主进程域动作名不变**（`inject-main.cjs` 是冷文件，分发层不动）：`market-config-get` → `{ok, config, exists, corrupt, status, statusAt, statusAlive, mountError}`；`market-config-set`（`patch` 浅校验：未知键整体拒绝；`market_providers` 的源 id 以 16 条登记为准；`market_watchlist` 整键透传、`revision` 锁内 +1、丢弃客户端 revision；启用源的同事务写同意记录）；`market-config-reset`；`market-credential-write`（`credential = {action, providerId, token?}`）；`open-ext-view`（`viewId:"market"`）。
 
 **浮层消费面**：`state.marketSettings = { config, status, statusAt, mountError, at }`。芯片渲染只读 `status.chip.{text,tooltip,enabled,takeover}` 与 `status.module.enabled`；`takeover:true` 表示预警临时接管文案（中性色、三角不变）。渲染端对新字段一律判空（热文件可能先于冷文件部署）。
 
@@ -514,7 +521,7 @@ data = {
 
 - 判别：文件不存在 / JSON 损坏 / 非对象 / `version !== 4` → **整份默认**（`schema` 键只写不强制读）。单键非法只回该键默认并记诊断，其余键不受影响；未知顶层键写回时原样保留、不回显。
 - 标量键：`market_enabled`(bool，缺省 `false`，非法按关) · `market_nav_enabled`(缺省 `true`) · `market_chip_enabled`(缺省 `true`) · `market_chip_instrument`(ID 形状 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`，缺省 `commodity:spot:XAUUSD`) · `market_chip_mode`(`fixed|compact|detail|rotate|hidden`，缺省 `detail`；`events` 降级为 `fixed` 并记诊断。`rotate`＝轮播档：芯片按自选顺序每 10 秒换一个已关注资产（标准文案），自选为空时只显 `market_chip_instrument`；常热集合只保温 32 项窗口（每 16 步后移），换台不重订；预警接管期间不换台；退出轮播档即停表，其余档没有轮播定时器) · `market_color_mode`(`cn|intl`，缺省 `cn`) · `market_refresh_base_seconds`(钳 30–120，缺省 30)。
-- `market_providers`：`{<id>:{enabled:boolean}}`，只认 15 条登记内的 id；缺失的 id 取 `PROVIDER_DEFAULTS`（10 个免 key 源 `true`，`tickflow`/`finnhub` 与 BLOCKED 源 `false`）；未知 id 忽略。
+- `market_providers`：`{<id>:{enabled:boolean}}`，只认 16 条登记内的 id；缺失的 id 取 `PROVIDER_DEFAULTS`（10 个免 key 源 `true`，`tickflow`/`finnhub`/`jin10`/`hithink` 与 BLOCKED 源 `false`）；未知 id 忽略。
 - `market_provider_consents`：`{<id>:{admission:非空 string ≤16, at:正有限数}}`，只认登记内 id；非法项忽略并记诊断。
 - `market_routes`：`{<capability>:[providerId …]}`，能力名须在引擎 13 个能力内，数组 ≤8 个字符串；其余忽略。数组里出现非字符串 → **该能力键整键忽略**（不猜测意图），并记诊断 `value:<capability>`。
 - `market_instruments_custom`：数组 ≤100，元素为对象（逐条形态由引擎 `mktRegisterCustomInstruments` 在应用时裁决，非法条目丢弃并计数）。

@@ -95,7 +95,7 @@
 | 设置 涨跌色 | 设置页 | `settings.update {values:{market_color_mode}}`（cn/intl），即时反映到页面根 `data-colormode` | — |
 | 设置 刷新间隔 | 设置页 | `settings.update {values:{market_refresh_base_seconds}}`（30–120，输入即时 clamp） | — |
 | 设置 数据源开关 | 设置页 | `settings.update {values:{market_providers}}`：JSON 文本 `{"<源 id>":{"enabled":布尔}}`，四源全量（与 `market-config.json` 默认值同构）。底数 = 设置快照 `providers` 的逐源 `enabled`（`values` 不带这个键），叠加已点出去、快照还没回来的开关，只翻当前这一个——连点两个源不会把前一个冲掉。**不写扁平的 `{"<源 id>":true}`**：挂载层只认逐源 `enabled`，结构不符的条目被逐条忽略，纯扁平写入的结果等同全关（2026-12-05 实机：点了不生效；MC-VIEW-20 / MC-VIEW-21 / MC-VIEW-22 / MC-EXT-14 锁定）。恢复默认成功后清掉还没被快照追上的点击意图；旁边恒显准入状态（BLOCKED 的源开关禁用：`该数据源未通过准入审核，启用开关不生效` / `Provider not admitted; the switch has no effect`） | — |
-| 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}`；旁注「Token 存在插件自己的私密文件里」（状态条设置面板自 2026-12-07 起也有同款输入框，两处同一份凭据，ADR D33） | 输入 <8 或 >256 字符禁用：`长度需在 8–256 字符` / `Length must be 8–256` |
+| 设置 凭据 | 设置页 | 口令输入框提交 `credential.set {token}`；成功后只显示「已设置」；清除按钮 `credential.clear {}`；旁注「Token 存在插件自己的私密文件里」（状态条设置面板自 2026-12-07 起也有同款输入框，两处同一份凭据，ADR D33） | 输入去掉首尾空白后 <8 或 >4096 字符禁用：`长度需在 8–4096 字符` / `Length must be 8–4096`（上限 2026-12-13 从 256 放宽：同花顺 API Key 是约 900 字符的 JWE）；长度合规但含空格、换行、中文或其他非可见 ASCII 字符同样禁用：`Token 只能含英文字母、数字和符号（首尾空白会自动去掉）` / `Token may contain only letters, digits and symbols (surrounding spaces are trimmed)`（2026-12-13：凭据要放进 HTTP 请求头，这类字符发不出去）；草稿非空且不过关时，原因不只放在悬停提示里——同时直接写在该行下方（整行宽一行、警示色；空草稿不显示）；登记了官方页的源（金十、同花顺、TickFlow、Finnhub）在「保存」前有「如何设置」按钮，地址写死、不经状态 |
 | 恢复默认 | 设置页 | `settings.reset {confirm:true}`；**先勾选确认框**，未勾选时按钮禁用：`确认后才会清除行情配置（不含凭据）` | 未确认 |
 | 清除缓存 | 设置页 | `cache.clear {}`；勾选「同时清除保底数据」→ `{confirm:true}` | 未确认复选时只清 L2（按引擎语义），勾选后才带 confirm |
 | 诊断「测试连接」 | 诊断页 | `probe {providerId, capability}`（用户显式触发，有界） | 模块关闭 / 该源 BLOCKED：`数据源未准入` / `Provider not admitted` |
@@ -201,7 +201,7 @@ html[data-colormode="intl"] {                    /* intl：只交换这两个，
 | `[MC-VIEW-12]` 设置页各控件 `market_action` 参数正确；恢复默认与清缓存需确认 | 写路径 | G12 |
 | `[MC-VIEW-13]` 诊断页零样本显示未知，不冒充 | 诊断诚实性 | G13 |
 | `[MC-VIEW-14]` 未配置/额度不足/不支持/引擎加载失败（不说成「数据源不支持」）/离线保底/无已准入源文案可辨 | §2 状态表 | G12 |
-| `[MC-VIEW-15]` 凭据「保存」跟着输入长度走：<8 或 >256 字符禁用并带原因，范围内可点并只提交一次 `credential.set`；提交后输入框清空 | §4 设置凭据 | G12 |
+| `[MC-VIEW-15]` 凭据「保存」跟着输入走：去掉首尾空白后 <8 或 >4096 字符禁用并报长度；长度合规但含空格、换行、中文或其他非可见 ASCII 字符同样禁用并报字符要求（点击处理自己再判一次，不提交）；草稿非空且不过关时原因直接显示在该行下方；都合规时可点并只提交一次 `credential.set`，提交的是去掉首尾空白后的 Token（930 字符的同花顺 Key 原样整串提交）；提交后输入框清空 | §4 设置凭据 | G12 |
 | `[MC-VIEW-16]` 自选目录搜索随输入在本地过滤（名称或代码，大小写不敏感），重渲染后保留输入，「添加」提交对应 `instrumentId` | §4 自选添加 | G12 |
 | `[MC-VIEW-17]` 自选分组以纯文本徽标显示，输入框带出当前分组；改动提交 `watch.group`（带 `instrumentId`，截到 32 字符，清空即清除；去空白在挂载层 MC-EXT-06d） | §4 自选分组 | G12 |
 | `[MC-VIEW-30]` 快讯摘要整行展开：带摘要的行 details 包整行、summary 即行本身（整行可点）、摘要是行外全宽块且不进右侧控件区；无摘要行与过滤态保持普通行 | §3 快讯摘要 | G12 |

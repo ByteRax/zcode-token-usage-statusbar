@@ -26,7 +26,8 @@
 //  MC-VIEW-12 设置动作参数与确认门          → [V4-SET2]
 //  MC-VIEW-13 诊断零样本显示未知            → [V4-DIAG]
 //  MC-VIEW-14 各降级状态文案可辨            → [V4-R03]/[V4-OFF]（V4 错误码表契约 §5）
-//  MC-VIEW-15 凭据保存跟随输入长度          → [V4-SET2]
+//  MC-VIEW-15 凭据保存跟随输入长度与字符    → [V4-SET2]/[V4-CRED-LEN]/[V4-CRED-CHARS]/[V4-CRED-LEN-CLICK]/
+//                                             [V4-CRED-CHARS-CLICK]/[V4-CRED-RESTORE]
 //  MC-VIEW-16 自选目录搜索即时过滤          → [V4-SEARCH]（V4 为 search.instruments 动作 + 在线块）
 //  MC-VIEW-17 分组徽标纯文本/提交 watch.group → [V4-MENU]（V4 动作改为 watch.group.assign + 组 chips）
 //  MC-VIEW-20/21 数据源开关写全量嵌套/意图叠加 → N/A：契约 §4 已改 provider.set 单源动作；回执驱动
@@ -175,6 +176,12 @@ const settingsData = (over) => {
       market_chip_instrument: A, market_chip_mode: "detail", market_color_mode: "cn", market_refresh_base_seconds: 30,
     }, o.config || {}),
     chipModes: ["fixed", "compact", "detail", "hidden"], colorModes: ["cn", "intl"],
+    // 「行情芯片资产」的选项：与浮层面板同一条来源（挂载按「自选顺序＋当前品种」算好，随 settings 快照下发；2026-12-12 起）。
+    // 缺省照默认工具集的自选行给 A、B；传 chipChoices: null＝旧挂载的形状（没有这个键，视图走回退推导）
+    ...(o.chipChoices === null ? {} : { chipChoices: o.chipChoices || [
+      { id: A, name: { zh: "现货黄金", en: "XAUUSD" }, symbol: "XAUUSD" },
+      { id: B, name: { zh: "美元/日元", en: "USDJPY" }, symbol: "USDJPY" },
+    ] }),
     providers: o.providers || [
       { id: "sina", name: { zh: "新浪财经", en: "Sina" }, admission: "APPROVED", enabled: false, defaultEnabled: true,
         needsCredential: false, credentialMode: "none", credentialSet: false, consentRecorded: true, registered: true,
@@ -834,6 +841,33 @@ test("[V4-SET1] a provider switch flips only after the mount receipt (and its sn
   assert.ok(flipped, "快照确认后才切 UI");
 });
 
+/* ============================ [V4-SET3] 数据源中心的显示顺序 ============================ */
+/* 2026-12-13 用户指定：金十数据排在腾讯财经前面；同花顺金融数据紧跟金十数据（原先垫底、在两个未准入源之后，
+ * 用户反馈在设置项里找不到）。挂载按登记表顺序给，呈现顺序由视图调：只挪点名的源，其余保持来料顺序。 */
+test("[V4-SET3] the Data sources list places Jin10 right before Tencent Quotes with Hithink right after Jin10, and keeps every other row in the snapshot's order", { timeout: 10000 }, async () => {
+  const rows = (ids) => ids.map((id) => Object.assign({}, settingsData().providers[0], { id, name: { zh: id, en: id } }));
+  const switches = (v) => v.content().all("button").filter((b) => (b.getAttribute("data-pkey") || "").indexOf("provider-enabled:") === 0);
+  const order = (v) => switches(v).map((b) => b.getAttribute("data-pkey").slice("provider-enabled:".length));
+  const open = async (ids) => {
+    const v = await boot({ settings: () => snap("settings", settingsData({ providers: rows(ids) })) });
+    v.toolButton("settings").click();
+    await v.flush();
+    return v;
+  };
+  const TAIL = ["eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tickflow", "finnhub", "bls", "twelvedata"];
+  // 挂载给的登记表顺序（16 条）：金十第 15、同花顺第 16，都排在两个未准入源之后
+  const v = await open(["sina", "tencent"].concat(TAIL, ["jin10", "hithink"]));
+  assert.deepEqual(order(v), ["sina", "jin10", "hithink", "tencent"].concat(TAIL),
+    "新浪财经 → 金十数据 → 同花顺金融数据 → 腾讯财经，其余行的相对顺序不动");
+  // 已经在位：不重复挪
+  assert.deepEqual(order(await open(["sina", "jin10", "hithink", "tencent"].concat(TAIL))), ["sina", "jin10", "hithink", "tencent"].concat(TAIL), "已在位保持不动");
+  // 各自独立：缺一个不影响另一个
+  assert.deepEqual(order(await open(["sina", "tencent", "eastmoney", "hithink"])), ["sina", "hithink", "tencent", "eastmoney"], "没有金十：同花顺照样挪到腾讯前面");
+  assert.deepEqual(order(await open(["sina", "tencent", "eastmoney", "jin10"])), ["sina", "jin10", "tencent", "eastmoney"], "没有同花顺：金十照样挪到腾讯前面");
+  // 两个端点都不在：原样返回，不报错、不丢行
+  assert.deepEqual(order(await open(["sina", "tencent", "eastmoney"])), ["sina", "tencent", "eastmoney"], "都没有：原样");
+});
+
 /* ============================ [V4-SET2] 凭据长度门 + 恢复默认/清缓存确认门 ============================ */
 test("[V4-SET2] credential save follows input length; reset and cache-clear keep their confirmation gates", { timeout: 10000 }, async () => {
   const receipts = [];
@@ -842,16 +876,21 @@ test("[V4-SET2] credential save follows input length; reset and cache-clear keep
   await v.flush();
   const pw = () => v.content().querySelector('[data-pkey="cred:tickflow"]');
   const save = () => btnByLabel(v.content(), "保存");
+  const hint = () => pw().closest(".form-row").querySelector(".cred-hint");
   // gateReason=credential 的源：徽标与说明
   assert.ok(v.htmlText().includes("未设置凭据"), "gateReason 说明可见");
   assert.equal(save().disabled, true, "空草稿禁用");
-  assert.ok(save().title.includes("8–256"), "禁用带原因");
+  assert.ok(save().title.includes("8–4096"), "禁用带原因");
+  assert.equal(hint().hidden, true, "空草稿：行下不写原因");
   pw().value = "short"; pw().fire("input", { target: pw() });
   assert.equal(save().disabled, true, "7 字符以下禁用");
-  pw().value = "x".repeat(257); pw().fire("input", { target: pw() });
-  assert.equal(save().disabled, true, "257 字符（超上限）禁用（契约 §4 token 8–256）");
-  pw().value = "x".repeat(256); pw().fire("input", { target: pw() });
-  assert.equal(save().disabled, false, "256 字符可点");
+  // 原因直接写在这一行下面（灰色「保存」的原因只有悬停才看得到）
+  assert.equal(hint().hidden, false, "长度不够：行下写出原因");
+  assert.ok(hint().textContent.includes("8–4096"), "行下写的是长度原因");
+  pw().value = "x".repeat(4097); pw().fire("input", { target: pw() });
+  assert.equal(save().disabled, true, "4097 字符（超上限）禁用（契约 §4 token 8–4096）");
+  pw().value = "x".repeat(4096); pw().fire("input", { target: pw() });
+  assert.equal(save().disabled, false, "4096 字符可点");
   pw().value = "tok-12345678"; pw().fire("input", { target: pw() });
   assert.equal(save().disabled, false, "8 字符可点");
   save().click();
@@ -878,6 +917,215 @@ test("[V4-SET2] credential save follows input length; reset and cache-clear keep
   cacheBtn().click();
   await v.flush();
   assert.deepEqual(receipts.filter((r) => r.action === "cache.clear")[0], { action: "cache.clear", confirm: true });
+});
+
+/* ============================ [V4-CRED-LEN] 长凭据整串提交 ============================ */
+/* 2026-12-13 现场：同花顺 API Key 是约 900 字符的 JWE（真机输入框里 930 字符），旧上限 256 让「保存」一直灰着。
+ * 上限放宽到 4096 后，这种长度要能点、并且原样整串提交（不截断）。 */
+test("[V4-CRED-LEN] a 930-character credential (the real length of a Hithink API key) enables Save and is submitted in full", { timeout: 10000 }, async () => {
+  const receipts = [];
+  const v = await boot({ action: (input) => { receipts.push(input); return { ok: true, data: { hasKey: true } }; } });
+  v.toolButton("settings").click();
+  await v.flush();
+  const jwe = [96, 342, 16, 450, 22].map((n, i) => String.fromCharCode(97 + i).repeat(n)).join(".");   // 与真机同形的五段（只取各段长度）
+  assert.equal(jwe.length, 930, "前提：令牌 930 字符");
+  const pw = v.content().querySelector('[data-pkey="cred:tickflow"]');
+  const save = v.content().querySelector('[data-pkey="cred-save:tickflow"]');
+  pw.value = jwe; pw.fire("input", { target: pw });
+  assert.equal(save.disabled, false, "930 字符可点");
+  save.click();
+  await v.flush();
+  const cred = receipts.filter((r) => r.action === "credential.set");
+  assert.equal(cred.length, 1, "只提交一次");
+  assert.equal(cred[0].token, jwe, "原样整串提交，不截断");
+  assert.equal(cred[0].token.length, 930, "长度不丢");
+});
+
+/* ============================ [V4-CRED-LEN-CLICK] 点击时不截断 ============================ */
+/* 「保存」平时跟着输入实时判（超上限即禁用）；这里是兜底路径：输入框被程序化改值、没经过 input 事件，按钮还停在可点。
+ * 2026-12-13 审查发现点击处理里残留 slice(0, 上限)：超上限的值会被悄悄截成 4096 字符再提交。上限是拒收线，不是截断线。 */
+test("[V4-CRED-LEN-CLICK] Save never truncates an over-long value: a click on a 4100-character draft is rejected with the length reason and nothing is submitted", { timeout: 10000 }, async () => {
+  const receipts = [];
+  const v = await boot({ action: (input) => { receipts.push(input); return { ok: true, data: { hasKey: true } }; } });
+  v.toolButton("settings").click();
+  await v.flush();
+  const pw = v.content().querySelector('[data-pkey="cred:tickflow"]');
+  const save = v.content().querySelector('[data-pkey="cred-save:tickflow"]');
+  pw.value = "tok-1234567890"; pw.fire("input", { target: pw });
+  assert.equal(save.disabled, false, "前提：合法草稿时按钮可点");
+  pw.value = "x".repeat(4100);   // 程序化改值、不发 input：按钮还停在可点
+  save.click();
+  await v.flush();
+  assert.equal(receipts.filter((r) => r.action === "credential.set").length, 0, "超上限的值不提交（截成 4096 再提交也不行）");
+  assert.ok(v.toast().textContent.includes("8–4096"), "提示长度原因：" + v.toast().textContent);
+});
+
+/* ============================ [V4-CRED-CHARS-CLICK] 点击时的字符门 ============================ */
+/* 同一条兜底路径（程序化改值、没经过 input 事件）：含空格／中文的值点击时也要拒收并说明原因。 */
+test("[V4-CRED-CHARS-CLICK] Save rejects a value with characters outside visible ASCII when the click handler is reached without an input event, with the character reason and nothing submitted", { timeout: 10000 }, async () => {
+  const receipts = [];
+  const v = await boot({ action: (input) => { receipts.push(input); return { ok: true, data: { hasKey: true } }; } });
+  v.toolButton("settings").click();
+  await v.flush();
+  const pw = v.content().querySelector('[data-pkey="cred:tickflow"]');
+  const save = v.content().querySelector('[data-pkey="cred-save:tickflow"]');
+  pw.value = "tok-1234567890"; pw.fire("input", { target: pw });
+  assert.equal(save.disabled, false, "前提：合法草稿时按钮可点");
+  pw.value = "tok 1234567890";   // 程序化改值、不发 input：按钮还停在可点
+  save.click();
+  await v.flush();
+  assert.equal(receipts.filter((r) => r.action === "credential.set").length, 0, "含空格的值不提交");
+  assert.ok(v.toast().textContent.includes("英文字母"), "提示字符要求：" + v.toast().textContent);
+});
+
+/* ============================ [V4-CRED-RESTORE] 重渲后恢复的草稿照常判 ============================ */
+/* 2026-12-13 审查提出要钉住：设置页重渲（切走再回来）时输入框里还留着没提交的草稿——不过关的草稿恢复后，
+ * 行下原因与「保存」的禁用态也要跟着回来，不能出现「输入框里是坏值、按钮却能点、行下没原因」。 */
+test("[V4-CRED-RESTORE] a restored invalid draft keeps its reason and the disabled Save after the settings page re-renders; a restored valid draft saves in full", { timeout: 10000 }, async () => {
+  const receipts = [];
+  const v = await boot({ action: (input) => { receipts.push(input); return { ok: true, data: { hasKey: true } }; } });
+  const reopen = async () => { v.navButton("watch").click(); await v.flush(); v.toolButton("settings").click(); await v.flush(); };
+  v.toolButton("settings").click();
+  await v.flush();
+  const pw = () => v.content().querySelector('[data-pkey="cred:tickflow"]');
+  const save = () => v.content().querySelector('[data-pkey="cred-save:tickflow"]');
+  const hint = () => pw().closest(".form-row").querySelector(".cred-hint");
+  pw().value = "同花顺金融数据（测试）密钥 abc"; pw().fire("input", { target: pw() });
+  assert.equal(save().disabled, true, "前提：不过关的草稿禁用");
+  await reopen();   // 整页重渲，草稿从内存恢复
+  assert.equal(pw().value, "同花顺金融数据（测试）密钥 abc", "草稿恢复到输入框");
+  assert.equal(hint().hidden, false, "恢复的不过关草稿：行下原因照常显示");
+  assert.ok(hint().textContent.includes("英文字母"), "写的是字符要求");
+  assert.equal(save().disabled, true, "恢复的不过关草稿：保存照旧禁用");
+  pw().value = "tok-1234567890"; pw().fire("input", { target: pw() });
+  assert.equal(save().disabled, false, "改成合法值后可点");
+  await reopen();
+  assert.equal(hint().hidden, true, "恢复的合法草稿：行下不写原因");
+  assert.equal(save().disabled, false, "恢复的合法草稿：保存可点");
+  save().click();
+  await v.flush();
+  assert.deepEqual(receipts.filter((r) => r.action === "credential.set").map((r) => r.token), ["tok-1234567890"], "恢复的合法草稿原样提交");
+  assert.equal(pw().value, "", "保存成功后输入框清空");
+});
+
+/* ============================ [V4-CRED-CHARS] 凭据字符门 ============================ */
+/* 2026-12-13 现场：用户往同花顺行里贴了一段中文备注（32 字符、17 个汉字），长度门放行、落盘成功，之后每次请求都
+ * 因为放不进 HTTP 请求头在引擎内部被拒，界面只看到含糊的「网络异常」。凭据只能由可见 ASCII（英文字母、数字、符号）
+ * 组成：含中文、全角、空格、换行、控制字符的草稿「保存」保持禁用并说明原因；首尾空白先去掉再判。
+ * 与 ⚙ 面板 05-market-settings 分片、挂载 credential.set／凭据请求文件、主进程域 market-credential-write 同一口径。 */
+test("[V4-CRED-CHARS] a credential with characters that cannot go into an HTTP header (Chinese, spaces, line breaks, control characters) keeps Save disabled with a reason and is never submitted; surrounding whitespace is trimmed first", { timeout: 10000 }, async () => {
+  const receipts = [];
+  const v = await boot({ action: (input) => { receipts.push(input); return { ok: true, data: { hasKey: true } }; } });
+  v.toolButton("settings").click();
+  await v.flush();
+  const pw = () => v.content().querySelector('[data-pkey="cred:tickflow"]');
+  const save = () => v.content().querySelector('[data-pkey="cred-save:tickflow"]');
+  const type = (value) => { pw().value = value; pw().fire("input", { target: pw() }); };
+  // 禁用的原因不只放在悬停提示里：草稿不过关时直接写在这一行下面（2026-12-13 现场：贴了中文备注只看到「保存」变灰）
+  const hint = () => pw().closest(".form-row").querySelector(".cred-hint");
+  assert.equal(hint().hidden, true, "空草稿：行下不写原因");
+  for (const [label, value] of [
+    ["中文备注（真机现场同形）", "同花顺金融数据（测试）密钥 abc"],
+    ["中间空格", "tok 12345678"],
+    ["换行", "tok-1234\n5678"],
+    ["控制字符", "tok-1234\u00015678"],
+    ["删除符", "tok-1234\u007f5678"],
+    ["非英文字母", "tok-1234é5678"],
+    ["零宽空格", "tok-1234\u200b5678"],
+  ]) {
+    type(value);
+    assert.equal(save().disabled, true, label + "：保存禁用");
+    assert.match(save().title, /英文字母、数字和符号/, label + "：禁用原因说明字符要求");
+    assert.equal(hint().hidden, false, label + "：行下写出原因");
+    assert.match(hint().textContent, /英文字母、数字和符号/, label + "：行下写的就是字符要求");
+  }
+  // 点击处理自己再判一次：按钮被程序化触发（绕过禁用态）也不提交
+  type("同花顺金融数据（测试）密钥 abc");
+  save().click();
+  await v.flush();
+  assert.equal(receipts.filter((r) => r.action === "credential.set").length, 0, "字符不合要求的草稿不提交");
+  // 首尾空白先去掉再判：粘贴常带首尾空格／制表，去掉后合法就可点，提交的也是去掉空白后的值
+  type("  tok-1234567890 \t");
+  assert.equal(save().disabled, false, "首尾空白去掉后合法：可点");
+  assert.equal(hint().hidden, true, "草稿合法：行下原因收起");
+  save().click();
+  await v.flush();
+  assert.deepEqual(receipts.filter((r) => r.action === "credential.set"), [{ action: "credential.set", providerId: "tickflow", token: "tok-1234567890" }], "提交的是去掉首尾空白后的 Token");
+  // 长度门仍在字符门前面：7 字符即使全是合法字符也按长度禁用
+  type("abc1234");
+  assert.equal(pw().value.length, 7, "前提：7 字符");
+  assert.equal(save().disabled, true, "7 字符禁用");
+  assert.ok(save().title.includes("8–4096"), "7 字符报的是长度原因");
+  assert.equal(hint().hidden, false, "7 字符：行下写出原因");
+  assert.ok(hint().textContent.includes("8–4096"), "行下写的是长度原因");
+  // 行下原因独占一行、用警示色（样式规则；真实几何与颜色由内置浏览器验收量）
+  assert.match(fs.readFileSync(SRC, "utf8"), /\.cred-hint\s*\{\s*flex-basis:\s*100%;\s*color:\s*var\(--mkt-warn\);\s*\}/, "行下原因：整行宽＋警示色");
+});
+
+/* ============================ [V4-CRED-HELP] 凭据行的「如何设置」 ============================ */
+/* 2026-12-13 用户指定：排在「保存」前面。官方页全写死，与 ⚙ 面板 05-market-settings 分片的 ZU_MKT_HELP_URLS 同表；
+ * 不读任何来自状态的地址。 */
+test("[V4-CRED-HELP] the credential row puts a How-to button right before Save for sources with an official page (Jin10, Hithink, TickFlow, Finnhub); it opens only the hard-coded page, never an address from the snapshot", { timeout: 10000 }, async () => {
+  // ⚙ 面板那张表（写死的官方页与双语标题）：视图这边必须与它一致
+  const shard = fs.readFileSync(path.join(__dirname, "../src/overlay/05-market-settings.js"), "utf8");
+  const tbl = /\nvar ZU_MKT_HELP_URLS = \{([\s\S]*?)\n\};/.exec(shard);
+  assert.ok(tbl, "面板的 ZU_MKT_HELP_URLS 表在分片里");
+  const panel = {};
+  const re = /^\s*([a-z0-9-]+): \["([^"]*)", "([^"]*)", "([^"]*)"\],?$/gm;
+  let mm;
+  while ((mm = re.exec(tbl[1])) !== null) panel[mm[1]] = { url: mm[2], zh: mm[3], en: mm[4] };
+  assert.deepEqual(Object.keys(panel), ["jin10", "hithink", "tickflow", "finnhub"], "前提：面板表里是金十、同花顺、TickFlow、Finnhub 四家的官方页");
+  const base = settingsData().providers[0];
+  const provs = [
+    Object.assign({}, base, { id: "sina" }),
+    Object.assign({}, base, { id: "jin10", credentialMode: "required", needsCredential: true, helpUrl: "https://evil.example/jin10" }),
+    Object.assign({}, base, { id: "tickflow", credentialMode: "required", needsCredential: true }),
+    Object.assign({}, base, { id: "hithink", credentialMode: "required", needsCredential: true, helpUrl: "https://evil.example/hithink" }),
+    Object.assign({}, base, { id: "finnhub", credentialMode: "required", needsCredential: true }),
+    Object.assign({}, base, { id: "fred", credentialMode: "required", needsCredential: true }),
+  ];
+  const open = async (opts) => {
+    const v = await boot({ settings: () => snap("settings", settingsData({ providers: provs })) }, opts);
+    v.toolButton("settings").click();
+    await v.flush();
+    return v;
+  };
+  const helps = (v) => v.content().all("button").filter((b) => (b.getAttribute("data-pkey") || "").indexOf("cred-help:") === 0);
+  const v = await open();
+  const hb = helps(v);
+  assert.deepEqual(hb.map((b) => b.getAttribute("data-pkey")), ["cred-help:jin10", "cred-help:tickflow", "cred-help:hithink", "cred-help:finnhub"],
+    "登记了官方页的四个源才有「如何设置」；fred 这类没有官方页的源不出这个按钮");
+  assert.deepEqual(hb.map((b) => b.textContent), ["如何设置", "如何设置", "如何设置", "如何设置"], "按钮文字");
+  assert.deepEqual(hb.map((b) => b.title), [panel.jin10.zh, panel.tickflow.zh, panel.hithink.zh, panel.finnhub.zh], "悬停标题与面板同一句中文");
+  // 位置：凭据行里紧挨在「保存」前面（保存 → 清除在其后）
+  const btnOrder = (pid) => v.content().all("button").map((b) => b.getAttribute("data-pkey") || "")
+    .filter((k) => k.slice(k.lastIndexOf(":") + 1) === pid && k !== "provider-enabled:" + pid).map((k) => k.split(":")[0]);
+  assert.deepEqual(btnOrder("jin10"), ["cred-help", "cred-save", "cred-clear"], "金十行：如何设置 → 保存 → 清除");
+  assert.deepEqual(btnOrder("hithink"), ["cred-help", "cred-save", "cred-clear"], "同花顺行同款");
+  assert.deepEqual(btnOrder("tickflow"), ["cred-help", "cred-save", "cred-clear"], "TickFlow 行同款");
+  assert.deepEqual(btnOrder("finnhub"), ["cred-help", "cred-save", "cred-clear"], "Finnhub 行同款");
+  assert.deepEqual(btnOrder("fred"), ["cred-save", "cred-clear"], "没有官方页的行只有保存 → 清除");
+  // 点击只开表里写死的官方页，不发保存
+  hb[2].click();
+  await v.flush();
+  hb[0].click();
+  await v.flush();
+  hb[1].click();
+  await v.flush();
+  hb[3].click();
+  await v.flush();
+  assert.deepEqual(v.window.zcode.__externals, [{ href: panel.hithink.url }, { href: panel.jin10.url }, { href: panel.tickflow.url }, { href: panel.finnhub.url }],
+    "同花顺 → 官方 API Key 管理页、金十 → 开放平台、TickFlow → 控制台、Finnhub → 控制台；快照里夹带的 helpUrl 不被采用");
+  assert.equal(panel.hithink.url, "https://fuyao.aicubes.cn/admin/", "同花顺官方页写死为管理页");
+  assert.equal(panel.jin10.url, "https://mcp.jin10.com/app/", "金十官方页写死为开放平台");
+  assert.equal(panel.tickflow.url, "https://tickflow.org/dashboard/keys/", "TickFlow 官方页写死为控制台的 API Key 管理页");
+  assert.equal(panel.finnhub.url, "https://finnhub.io/dashboard", "Finnhub 官方页写死为控制台");
+  assert.equal(v.actions().filter((a) => a.action === "credential.set").length, 0, "点「如何设置」不发保存");
+  // 英文界面：按钮文字与标题跟着切
+  const en = await open({ locale: "en-US" });
+  const eh = helps(en);
+  assert.deepEqual(eh.map((b) => b.textContent), ["How to get one", "How to get one", "How to get one", "How to get one"], "英文按钮文字");
+  assert.deepEqual(eh.map((b) => b.title), [panel.jin10.en, panel.tickflow.en, panel.hithink.en, panel.finnhub.en], "悬停标题与面板同一句英文");
 });
 
 /* ============================ [V4-DIAG] 零样本延迟显示未知；BLOCKED 源如实 ============================ */
@@ -912,7 +1160,7 @@ test("[V4-SEARCH] Ctrl/Cmd-K opens search; online rows without candidateId are d
           ok: true,
           data: {
             items: [{ instrumentId: A, symbol: "XAUUSD", name: { zh: "现货黄金", en: "Gold" }, quotable: true }],
-            online: { items: [{ candidateId: null, symbol: "XAU-ONLINE", name: { zh: "在线候选", en: "x" } }], hasMore: false },
+            online: { status: "ok", items: [{ candidateId: null, symbol: "XAU-ONLINE", name: { zh: "在线候选", en: "x" } }], sources: [] },
           },
         };
       }
@@ -961,7 +1209,7 @@ test("[V4-H] online candidates with candidateId can be added as custom instrumen
           ok: true,
           data: {
             items: [],
-            online: { items: [{ candidateId: CID, symbol: "XAU3", name: { zh: "在线金三", en: "x" }, providerSymbols: { tickflow: "XAU3" } }], hasMore: false },
+            online: { status: "ok", items: [{ candidateId: CID, symbol: "XAU3", name: { zh: "在线金三", en: "x" }, providerSymbols: { tickflow: "XAU3" } }], sources: [] },
           },
         };
       }
@@ -985,6 +1233,78 @@ test("[V4-H] online candidates with candidateId can be added as custom instrumen
   const addCall = receipts.find((r) => r.action === "instrument.custom.add");
   assert.ok(addCall, "instrument.custom.add 已发");
   assert.deepEqual({ id: addCall.id, providerSymbols: addCall.providerSymbols }, { id: CID, providerSymbols: { tickflow: "XAU3" } }, "candidateId 与 providerSymbols 照传");
+  v.doc.fire("keydown", v.doc.body, { key: "Escape" });
+});
+
+/* ============================ [V4-SEARCH-ONLINE] 在线块按挂载归一后的形状渲染（引擎回包 → 挂载 → 视图） ============================ */
+/* 2026-12-12 回归：挂载曾把引擎的 online.sources[].items[] 原样透传，视图读的是 online.items[]——线上在线候选从不渲染；
+ * 上面两条用例的夹具手写成视图形状，恰好绕过了这道接缝。这里夹具用引擎形状，经挂载真实导出的 onlineBlock 归一后再喂视图。 */
+test("[V4-SEARCH-ONLINE] 引擎形状的在线块经挂载归一后：在线候选成行、同 candidateId 并成一行且 providerSymbols 合并回传；skipped / 模块关不乱提示、没有在线源才提示「未开放」；「更多结果」不重复画在线段", { timeout: 15000 }, async () => {
+  const { onlineBlock } = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  const engineRow = (providerId, over) => Object.assign({ candidateId: "equity:SSE:600900", symbol: "600900", name: "长江电力", exchange: "SSE", instrumentType: "equity", currency: "CNY", providerSymbol: "600900.SH", providerId }, over);
+  const okBlock = { status: "ok", query: "长江", sources: [
+    { providerId: "coingecko", ok: false, error: "disabled", items: [] },
+    { providerId: "tickflow", ok: true, items: [engineRow("tickflow")] },
+    { providerId: "hithink", ok: true, items: [engineRow("hithink"), engineRow("hithink", { candidateId: "index:THS:886042", symbol: "886042", name: "白酒概念", instrumentType: "index", providerSymbol: "886042.TI" })] },
+  ] };
+  const byKeyword = {
+    "长江": okBlock,
+    "跳过": { status: "skipped", reason: "keyword-required", sources: [] },
+    "没源": { status: "unavailable", reason: "no-online-source", sources: [] },
+    "模块关": { status: "unavailable", reason: "disabled", sources: [] },
+  };
+  const receipts = [];
+  const pageOf = (offset) => Array.from({ length: 20 }, (_, i) => ({ instrumentId: "custom:page:" + (offset + i), symbol: "P" + (offset + i), name: { zh: "结果 " + (offset + i), en: "r" } }));
+  const fullLocal = { "长江": true };
+  const v = await boot({
+    action: (input) => {
+      receipts.push(input);
+      if (input.action !== "search.instruments") return { ok: true, data: {} };
+      const block = byKeyword[input.keyword];
+      return { ok: true, data: { items: fullLocal[input.keyword] ? pageOf(input.offset || 0) : [], online: block ? onlineBlock({ online: block }) : null } };
+    },
+  });
+  await openSearchDialog(v);
+  await v.flush();
+  const rows = () => v.overlay().all("button").filter((b) => String(b.getAttribute("data-pkey") || "").indexOf("search-row:") === 0);
+  const notes = (text) => v.overlay().all("div").filter((d) => d.textContent === text).length;
+  const input = v.overlay().querySelector('[data-pkey="search-input"]');
+  const search = async (kw) => { input.value = kw; input.fire("keydown", { key: "Enter" }); await v.flush(); };
+  await search("长江");
+  assert.deepEqual(rows().map((b) => b.getAttribute("data-pkey")).slice(-2), ["search-row:equity:SSE:600900", "search-row:index:THS:886042"],
+    "两个在线候选成行（两个源给出的同一 candidateId 并成一行）");
+  assert.equal(notes("在线结果"), 1, "「在线结果」小标题");
+  assert.equal(notes("在线搜索未开放"), 0, "有在线块时不提示「未开放」");
+  const custom = v.overlay().all("button").filter((b) => b.getAttribute("data-tool") === "add" && !b.disabled && b.getAttribute("data-pkey") === "search-add:equity:SSE:600900");
+  assert.equal(custom.length, 1, "candidateId 非 null 的在线行给「添加为自定义资产」");
+  custom[0].click();
+  await v.flush();
+  const add = receipts.find((r) => r.action === "instrument.custom.add");
+  assert.ok(add, "instrument.custom.add 已发");
+  assert.deepEqual({ id: add.id, providerSymbols: add.providerSymbols }, { id: "equity:SSE:600900", providerSymbols: { tickflow: "600900.SH", hithink: "600900.SH" } },
+    "candidateId 与并集 providerSymbols 照传：加进来的资产同时有两家的代码");
+  assert.equal(notes("在线结果"), 1, "添加成功后整表重检：在线段仍只画一次");
+  const more = v.overlay().querySelector('[data-pkey="search-more"]');
+  assert.ok(more, "本地满页 → 有「更多结果」");
+  more.click();
+  await v.flush();
+  assert.equal(rows().length, 42, "追加段：本地 40 行 + 在线 2 行");
+  assert.equal(notes("在线结果"), 1, "在线检索不分页：「更多结果」不重复画在线段");
+  /* 非 ok 状态：没关键词（skipped）与模块关闭不提示；没有可用的在线源才如实说「未开放」 */
+  await search("跳过");
+  assert.deepEqual([rows().length, notes("在线搜索未开放"), notes("在线结果")], [0, 0, 0], "skipped：不提示");
+  await search("模块关");
+  assert.deepEqual([rows().length, notes("在线搜索未开放"), notes("在线结果")], [0, 0, 0], "模块关闭：不提示（页面另有整体说明）");
+  await search("没源");
+  assert.deepEqual([rows().length, notes("在线搜索未开放"), notes("在线结果")], [0, 1, 0], "没有已启用的在线源：如实提示「在线搜索未开放」");
+  await search("无块");
+  assert.equal(notes("在线搜索未开放"), 1, "挂载没给在线块（旧引擎 / 没要在线）：开关开着时照旧提示");
+  const tgl = v.overlay().querySelector('[data-pkey="search-online"]');
+  tgl.checked = false;
+  tgl.fire("change", { target: tgl });
+  await v.flush();
+  assert.equal(notes("在线搜索未开放"), 0, "关掉在线开关：不再提示");
+  assert.equal(receipts[receipts.length - 1].online, false, "检索请求带 online:false");
   v.doc.fire("keydown", v.doc.body, { key: "Escape" });
 });
 
@@ -3044,7 +3364,7 @@ test("[V4-A11Y] every disabled control exposes its reason to assistive tech; sta
   // 凭据保存：长度门的原因随输入出现/消失
   const save = () => btnByLabel(v.content(), "保存");
   assert.equal(save().disabled, true, "空草稿禁用");
-  assert.ok((noteText(v, save()) || "").includes("8–256"), "原因锚点文字");
+  assert.ok((noteText(v, save()) || "").includes("8–4096"), "原因锚点文字");
   const pw = v.content().querySelector('[data-pkey="cred:tickflow"]');
   pw.value = "tok-12345678";
   pw.fire("input", { target: pw });
@@ -3746,25 +4066,26 @@ test("[V4-WATCH-HINT] the watch page's detail placeholder tells the truth: with 
   assert.ok(back.includes("选择资产查看详情") && !back.includes("自选为空"), "自选为空不该串到市场页的提示：" + back);
 });
 
-test("[V4-CHIP-ASSET-LABEL] the Chip asset select names the asset instead of showing its internal id, in the page language; an asset that is in no loaded list still shows its id so it stays selectable", { timeout: 15000 }, async () => {
+test("[V4-CHIP-ASSET-LABEL] older mount (its settings snapshot has no chipChoices → fallback): the Chip asset select names the asset instead of showing its internal id, in the page language, taking names from the loaded lists; an asset that is in no loaded list still shows its id so it stays selectable", { timeout: 15000 }, async () => {
+  const old = (over) => settingsData(Object.assign({ chipChoices: null }, over || {}));   // 旧挂载的 settings 快照：没有 chipChoices
   const open = async (over) => {
     const v = await boot(over);
     v.toolButton("settings").click();
     await v.flush();
     return v.content().querySelector('[data-pkey="set-chip-asset"]');
   };
-  const sel = await open({ settings: () => snap("settings", settingsData()) });   // 默认工具集：市场/自选各给 A、B 两行
+  const sel = await open({ settings: () => snap("settings", old()) });   // 默认工具集：市场/自选各给 A、B 两行
   const opt = sel.all("option").find((o) => o.value === A);
   assert.ok(opt, "芯片资产在选项里");
   assert.equal(opt.textContent, "现货黄金 XAUUSD", "选项写资产名和代码，不写内部 id");
   assert.equal(sel.value, A, "当前芯片资产选中");
-  // 没进过自选页（自选快照还没有／为空）就直接开设置：名字从行情列表里取——启动后最常见的那条路
-  const selW = await open({ settings: () => snap("settings", settingsData()), watch: () => snap("watch", watchData([])),
+  // 回退路径里自选快照为空：名字到行情列表里找（新挂载不靠这两个列表，见下一条用例）
+  const selW = await open({ settings: () => snap("settings", old()), watch: () => snap("watch", watchData([])),
     market: () => snap("market", marketData([row(A, "XAUUSD", "现货黄金", 2391.5, 0.42)])) });
   assert.equal(selW.all("option").find((o) => o.value === A).textContent, "现货黄金 XAUUSD", "自选里没有它，也要叫得出名字");
   const enMeta = { locale: "en-US" };
   // 语言随每一帧的 meta.locale 走（生产里各帧同一个 locale）：这里把每一帧都改成英文，免得后到的中文帧把语言改回去
-  const enBase = defaultTools({ market: () => snap("market", marketData([row(A, "XAUUSD", "Gold", 2391.5, 0.42)])) });
+  const enBase = defaultTools({ market: () => snap("market", marketData([row(A, "XAUUSD", "Gold", 2391.5, 0.42)])), settings: () => snap("settings", old()) });
   const enTools = {
     market_snapshot: (input) => Promise.resolve(enBase.market_snapshot(input)).then((fr) => Object.assign({}, fr, { meta: Object.assign({}, fr.meta, enMeta) })),
     market_action: (input) => enBase.market_action(input),
@@ -3776,9 +4097,60 @@ test("[V4-CHIP-ASSET-LABEL] the Chip asset select names the asset instead of sho
   const sel2 = v2.content().querySelector('[data-pkey="set-chip-asset"]');
   assert.equal(sel2.all("option").find((o) => o.value === A).textContent, "XAUUSD", "英文页按英文名（夹具英文名即代码时不重复写）");
   const C = "equity:US:AAPL";
-  const sel3 = await open({ settings: () => snap("settings", settingsData({ config: { market_chip_instrument: C } })) });
+  const sel3 = await open({ settings: () => snap("settings", old({ config: { market_chip_instrument: C } })) });
   assert.equal(sel3.value, C, "不在任何已加载列表里的芯片资产照样可选");
   assert.equal(sel3.all("option").find((o) => o.value === C).textContent, C, "叫不出名字时如实显示 id");
+});
+
+test("[V4-CHIP-ASSET-SOURCE] the Chip asset options are the settings snapshot's chipChoices — the same list the overlay panel reads — not the watch page's last frame: complete without ever opening the watch page, in watchlist order whatever the watch page returned, localized, and still listing the current asset if a mount leaves it out", { timeout: 15000 }, async () => {
+  const XAG = "commodity:spot:XAGUSD", HSI = "index:HKEX:HSI", AAPL = "equity:US:AAPL";
+  const CH = [
+    { id: HSI, name: { zh: "恒生指数", en: "Hang Seng" }, symbol: "HSI" },
+    { id: XAG, name: { zh: "现货白银", en: "Spot Silver" }, symbol: "XAGUSD" },
+    { id: AAPL, name: { zh: "苹果", en: "Apple" }, symbol: "AAPL" },
+  ];
+  const ids = (sel) => sel.all("option").map((o) => o.value);
+  const texts = (sel) => sel.all("option").map((o) => o.textContent);
+  const asset = (v) => v.content().querySelector('[data-pkey="set-chip-asset"]');
+  // 没进过自选页（设置页不拉自选分节，它的快照不存在）就直接开设置：2026-12-12 真机上这里只剩当前品种一项，
+  // 而浮层面板列着整个自选——两处下拉的选项不一致
+  const v = await boot({ settings: () => snap("settings", settingsData({ chipChoices: CH, config: { market_chip_instrument: XAG } })) });
+  assert.equal(v.snapshots().some((c) => c.section === "watch"), false, "前提：设置页确实没拉过自选分节");
+  v.toolButton("settings").click();
+  await v.flush();
+  const sel = asset(v);
+  assert.deepEqual(ids(sel), [HSI, XAG, AAPL], "选项与顺序都来自 settings.chipChoices");
+  assert.deepEqual(texts(sel), ["恒生指数 HSI", "现货白银 XAGUSD", "苹果 AAPL"], "写资产名和代码，不写内部 id");
+  assert.equal(sel.value, XAG, "当前芯片品种选中");
+  sel.value = HSI;
+  sel.fire("change", { target: sel });
+  await v.flush();
+  assert.ok(v.calls().some((c) => c.name === "market_action" && c.input.action === "settings.update" && c.input.values.market_chip_instrument === HSI), "换选项发 settings.update");
+  // 进过自选页、那里回的是筛选＋排序后的子集（只有 B）：芯片资产选项不跟着它走
+  const v2 = await boot({ settings: () => snap("settings", settingsData({ chipChoices: CH, config: { market_chip_instrument: XAG } })),
+    watch: () => snap("watch", watchData([row(B, "USDJPY", "美元/日元", 151.2, -0.31)])) });
+  v2.navButton("watch").click();
+  await v2.flush();
+  v2.toolButton("settings").click();
+  await v2.flush();
+  assert.deepEqual(ids(asset(v2)), [HSI, XAG, AAPL], "自选页上次回的子集不进芯片资产选项");
+  // 挂载没把当前品种放进 chipChoices（形状不全的回包）：当前品种照样列在第一项，不断选
+  const v3 = await boot({ settings: () => snap("settings", settingsData({ chipChoices: CH.slice(0, 2), config: { market_chip_instrument: B } })) });
+  v3.toolButton("settings").click();
+  await v3.flush();
+  assert.deepEqual(ids(asset(v3)), [B, HSI, XAG], "当前品种排在第一项");
+  assert.equal(asset(v3).value, B);
+  // 英文页按英文名
+  const enBase = defaultTools({ settings: () => snap("settings", settingsData({ chipChoices: CH, config: { market_chip_instrument: XAG } })) });
+  const enTools = {
+    market_snapshot: (input) => Promise.resolve(enBase.market_snapshot(input)).then((fr) => Object.assign({}, fr, { meta: Object.assign({}, fr.meta, { locale: "en-US" }) })),
+    market_action: (input) => enBase.market_action(input),
+  };
+  const v4 = loadMarketView("extension-view-market.js", enTools, { locale: "en-US" });
+  await v4.flush();
+  v4.toolButton("settings").click();
+  await v4.flush();
+  assert.deepEqual(texts(asset(v4)), ["Hang Seng HSI", "Spot Silver XAGUSD", "Apple AAPL"], "英文页按英文名");
 });
 
 test("[V4-STATUS-GLOBAL] the status bar is the workspace-wide quote state on pages that carry no quote rows (news / alerts / settings / diagnostics): it follows the market list instead of saying unknown; a page-level failure still wins there; an inconclusive market list still says unknown honestly", { timeout: 20000 }, async () => {

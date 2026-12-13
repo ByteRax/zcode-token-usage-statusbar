@@ -3,15 +3,15 @@
  * 整份产物：真实的 core → transport → providers → services → gateway → lifecycle 接在一起跑
  * （零桩），锁定的是「层与层的接缝」：导出形状、准入快照的内容与挂载层镜像的一致、
  * 不启用数据源时的 fail-closed、真本机套接字网关的握手 / 认证、命令行退出码。
- * 全部离线：登记表里 13 个源已准入，但用例一律不启用任何数据源——登记表为空，任何查询都不碰
- * 传输层。挂载层 + 真实引擎的用例必须显式把 15 个源全部关掉：挂载对缺失的源取缺省，10 个免凭据
+ * 全部离线：登记表里 14 个源已准入，但用例一律不启用任何数据源——登记表为空，任何查询都不碰
+ * 传输层。挂载层 + 真实引擎的用例必须显式把 16 个源全部关掉：挂载对缺失的源取缺省，10 个免凭据
  * 源缺省是开的，只开总开关接真实引擎会真的联网（MC-PROD-05/07/08 末尾都断言上游请求为 0）。
  * 别在产物用例里启用数据源：产物自建真实传输层，启用后会真的联网。
  * 产物由 scripts/build_market.py 从 src/market/ 生成；改了分片要先重建再跑本文件。
  *
  * V3 → V4 迁移（2026-12-09，Market V4.0 Native Market Workspace；用例编号不变，旧断言逐条对应如下）：
- *  PROD-01  五个键 / 协议 1 / 四源全准入 → 14 个键 / 协议 2 / 15 条准入记录（2026-12-09 迁移时 12 APPROVED，
- *           bls・twelvedata・jin10 BLOCKED；2026-12-12 jin10 解禁 → 13 APPROVED，bls・twelvedata BLOCKED）
+ *  PROD-01  五个键 / 协议 1 / 四源全准入 → 14 个键 / 协议 2 / 16 条准入记录（2026-12-09 迁移时 12 APPROVED，
+ *           bls・twelvedata・jin10 BLOCKED；2026-12-12 jin10 解禁、同花顺接入 → 14 APPROVED，bls・twelvedata BLOCKED）
  *           ＋缺省启用表＋能力清单；新增 describeRegistry 的静态登记结论（纯计算，零联网）
  *  PROD-02  四源探测 → 15 源探测；查询清单补 chart.ohlc / chart.sparkline / macro.series；日历参数
  *           range:"today" → fromMs/toMs；clearCache「返回 undefined」→「是函数且返回 undefined」
@@ -42,20 +42,21 @@ const MOUNT = path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extensi
 
 // 登记表顺序（与挂载层 PROVIDER_MIRROR 同序）
 const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
-  "tickflow", "finnhub", "bls", "twelvedata", "jin10"];
+  "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink"];
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
   bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "APPROVED",   // 2026-12-12 解禁：需凭据、默认关
+  hithink: "APPROVED",   // 2026-12-12 接入：需凭据、默认关
 };
 // 缺省启用：免 key 且实测通过的源开；需凭据与 BLOCKED 的关（jin10 虽解禁仍默认关）
 const DEFAULT_ENABLED = {
   sina: true, tencent: true, eastmoney: true, coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true,
-  fednews: true, "builtin-calendar": true, tickflow: false, finnhub: false, bls: false, twelvedata: false, jin10: false,
+  fednews: true, "builtin-calendar": true, tickflow: false, finnhub: false, bls: false, twelvedata: false, jin10: false, hithink: false,
 };
 const CREDENTIAL_MODE = {
   sina: "none", tencent: "none", eastmoney: "none", coingecko: "optional", coinbase: "none", frankfurter: "none", ustreasury: "none",
-  fred: "optional", fednews: "none", "builtin-calendar": "none", tickflow: "required", finnhub: "required", bls: "none", twelvedata: "none", jin10: "required",
+  fred: "optional", fednews: "none", "builtin-calendar": "none", tickflow: "required", finnhub: "required", bls: "none", twelvedata: "none", jin10: "required", hithink: "required",
 };
 const FREE_IDS = PRODUCT_IDS.filter((id) => DEFAULT_ENABLED[id]);           // 10 个免凭据源
 const CRED_IDS = ["tickflow", "finnhub"];   // 按官方规范准入、未做真实冒烟的两个需凭据源（jin10 同为 required，但有真实 Token 冒烟，PROD-01 单列）
@@ -132,7 +133,7 @@ function runNode(args, timeoutMs) {
   });
 }
 
-test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 15 条如实反映登记表（13 准入 / 2 未准入，证据照实）；静态登记结论；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
+test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 16 条如实反映登记表（14 准入 / 2 未准入，证据照实）；静态登记结论；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
   const before = handleKinds();
   const mod = require(PRODUCT);
   const after = handleKinds();
@@ -162,7 +163,7 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   const adm = mod.PROVIDER_ADMISSION;
   assert.ok(Array.isArray(adm), "准入快照是数组形状（挂载层按数组读）");
   assert.ok(Object.isFrozen(adm));
-  assert.deepStrictEqual(adm.map((r) => r.id), PRODUCT_IDS, "准入快照按登记表顺序列出 15 个源");
+  assert.deepStrictEqual(adm.map((r) => r.id), PRODUCT_IDS, "准入快照按登记表顺序列出 16 个源");
   assert.ok(adm.every((r) => Object.isFrozen(r)), "每一项也冻结");
   assert.deepStrictEqual(Object.fromEntries(adm.map((r) => [r.id, r.admission])), ADMISSION, "准入快照如实反映登记表");
   for (const r of adm) {
@@ -208,13 +209,21 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   assert.ok(kindsOf("twelvedata").includes("spec-missing") && kindsOf("twelvedata").includes("smoke-missing"), "Twelve Data：无可取规范、未做冒烟");
   // jin10（2026-12-12 解禁）：APPROVED 且需凭据；真实 Token 冒烟在档（不是 smoke-missing 的候选模式），
   // 条款未归档 / 额度未查证照实入档；准入依据写明维护者决定、无书面许可、默认关闭
-  assert.strictEqual(recOf("jin10").admission, "APPROVED", "jin10：解禁准入（13 准入 / 2 未准入）");
+  assert.strictEqual(recOf("jin10").admission, "APPROVED", "jin10：解禁准入（14 准入 / 2 未准入）");
   assert.strictEqual(recOf("jin10").needsCredential, true, "jin10：用户自备 Token 的客户端模式");
   const jKinds = kindsOf("jin10");
   assert.ok(jKinds.includes("spec") && jKinds.includes("smoke") && !jKinds.includes("smoke-missing"), "jin10：官方接入页核对 + 真实 Token 冒烟在档");
   assert.ok(jKinds.includes("terms-missing") && jKinds.includes("quota-unknown"), "jin10：条款未归档、真实日额度未查证照实入档");
   assert.ok(recOf("jin10").evidence.some((e) => e.kind === "decision" && String(e.note).includes("没有供应方书面许可") && String(e.note).includes("默认关闭")), "jin10：准入依据写明是维护者决定、无书面许可、默认关闭");
-  assert.deepStrictEqual(Object.fromEntries(adm.filter((r) => r.needsCredential === true).map((r) => [r.id, true])), { tickflow: true, finnhub: true, jin10: true });
+  assert.deepStrictEqual(Object.fromEntries(adm.filter((r) => r.needsCredential === true).map((r) => [r.id, true])), { tickflow: true, finnhub: true, jin10: true, hithink: true });
+  // hithink（2026-12-12 接入）：与 tickflow / finnhub 同档——官方契约 + 无 Key 探测 + 带 Key 数据路径未做真实冒烟；
+  // 条款未归档 / 额度未查证照实入档；准入依据写明无书面许可、默认关闭，且挂「待维护者复核」
+  assert.strictEqual(recOf("hithink").needsCredential, true, "hithink：带 needsCredential");
+  const hKinds = kindsOf("hithink");
+  for (const k of ["spec", "smoke", "smoke-missing", "terms-missing", "quota-unknown", "decision"]) assert.ok(hKinds.includes(k), "hithink：证据须含 " + k);
+  assert.ok(recOf("hithink").evidence.some((e) => e.kind === "smoke" && /无 Key/.test(e.ref || "")), "hithink：smoke 只是无 Key 探测（端点可达 + 鉴权门控）");
+  assert.ok(recOf("hithink").evidence.some((e) => e.kind === "decision" && String(e.note).includes("没有供应方书面许可") && String(e.note).includes("默认关闭")),
+    "hithink：准入依据写明是维护者决定、无书面许可、默认关闭");
   assert.deepStrictEqual(mod.PROVIDER_DEFAULTS, DEFAULT_ENABLED, "缺省启用表：免 key 且实测通过的源开，需凭据与 BLOCKED 的关");
 
   // describeRegistry：纯计算（登记表 × 门），不建句柄——「目录可用 ≠ 报价可用」的唯一口径来源
@@ -506,11 +515,11 @@ test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner �
     assert.deepStrictEqual(diag.data.platform, { os: process.platform, endpointKind: "unix" }, "POSIX 上端点是本机套接字");
     for (const n of ["market-mcp-removed", "local-only", "module=active", "engine=owner/active"]) assert.ok(diag.data.notes.includes(n), "诊断说明行含 " + n + "：" + JSON.stringify(diag.data.notes));
 
-    // 设置页（引擎已加载：准入以引擎导出为准）：15 个源逐行给出准入 / 缺省 / 凭据模式 / 门结论
+    // 设置页（引擎已加载：准入以引擎导出为准）：16 个源逐行给出准入 / 缺省 / 凭据模式 / 门结论
     const settings = await run("settings");
     assert.strictEqual(settings.error, null);
     assert.strictEqual(settings.meta.module.state, "active");
-    assert.deepStrictEqual(settings.data.providers.map((p) => p.id).slice().sort(), PRODUCT_IDS.slice().sort(), "设置页逐源列出全部 15 个登记内的源");
+    assert.deepStrictEqual(settings.data.providers.map((p) => p.id).slice().sort(), PRODUCT_IDS.slice().sort(), "设置页逐源列出全部 16 个登记内的源");
     assert.deepStrictEqual(admissionOf(settings.data.providers), ADMISSION, "设置页逐源给出准入状态（引擎已加载：以引擎导出为准）");
     const sp = byId(settings.data.providers);
     assert.ok(settings.data.providers.every((p) => p.enabled === false), "数据源显式全关：准入不等于启用（缺省开的口径见 MC-EXT-02/47）");

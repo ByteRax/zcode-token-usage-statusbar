@@ -11760,18 +11760,21 @@ var __perfDiag = (function () {
  * 本分片无定时器、无监听：数据靠分区激活时的 market-config-get 与主进程文件变化推送 {marketSettings}
  * （00/01 分片消费入 state.marketSettings，zuMktOnPush 跟进回填）两路；热重载后模块状态归零，靠激活/面板
  * 打开重新 get。
- * 数据源表数据驱动：名称表 ZU_MKT_SOURCES 覆盖 13 个 APPROVED 源（[id, zh, en, needsCredential]，与
+ * 数据源表数据驱动：名称表 ZU_MKT_SOURCES 覆盖 14 个 APPROVED 源（[id, zh, en, needsCredential]，与
  * src/market/providers/01-admission.cjs 同源，一致性由 tests/overlay-market-settings.test.cjs 锁定）；
- * BLOCKED 源（bls/twelvedata）不显示为可切换项。需凭据的源（tickflow/finnhub/jin10）走「按数据源」凭据行：
+ * BLOCKED 源（bls/twelvedata）不显示为可切换项。需凭据的源（tickflow/finnhub/jin10/hithink）走「按数据源」凭据行：
  * 选源 → 粘贴 Token → 保存/清除，经主进程 market-credential-write {action, providerId, token} 落请求文件、
  * 挂载执行凭据事务并回执；凭据状态读 status.credentialSet[providerId] 布尔，Token 只写不读、不进日志。
  * 「打开行情工作区」按钮复用 05-market-nav.js 的 zuMktNavOpen（直开优先 + open-ext-view 兜底，跨片 typeof
  * 守卫调用，不新造通道）。顶层只有 var 与 function；远控页（__zusageMobileMode）分区不可见，全部函数早退。 */
-/* 13 个 APPROVED 数据源（id 与 market-v4-config.json 的 market_providers 键一致；第 4 列=需凭据；
- * 名称与 src/market/providers/01-admission.cjs 的 15 条登记表同源——BLOCKED 两源不进表；
- * 金十 2026-12-12 解禁：需 Token、默认关） */
+/* 14 个 APPROVED 数据源（id 与 market-v4-config.json 的 market_providers 键一致；第 4 列=需凭据；
+ * 名称与 src/market/providers/01-admission.cjs 的 16 条登记表同源——BLOCKED 两源不进表；
+ * 金十 2026-12-12 解禁：需 Token、默认关；同花顺 2026-12-12 接入：需 API Key、默认关）。
+ * 表序＝面板里的呈现顺序：金十第一、同花顺第二，其余按登记表顺序。工作区设置页「数据源中心」的顺序
+ * 另由 extension-view-market.js 的 SETTINGS_SOURCE_MOVES 调（金十、同花顺排在腾讯财经前面）。 */
 var ZU_MKT_SOURCES = [
   ["jin10", "金十数据", "Jin10", true],   /* 2026-12-12 用户指定：排在数据源第一位（行内带「Token 设置／如何设置」） */
+  ["hithink", "同花顺金融数据", "Hithink Finance Data", true],   /* 2026-12-13：紧跟金十排第二——原先垫底，用户反馈在设置项里找不到它的配置行 */
   ["sina", "新浪财经", "Sina Finance", false],
   ["tencent", "腾讯财经", "Tencent Quotes", false],
   ["eastmoney", "东方财富", "Eastmoney", false],
@@ -11785,8 +11788,22 @@ var ZU_MKT_SOURCES = [
   ["tickflow", "TickFlow", "TickFlow", true],
   ["finnhub", "Finnhub", "Finnhub", true],
 ];
-/* 金十 Token 的自助申请页（接入说明；页面无服务条款正文） */
-var ZU_MKT_JIN10_HELP_URL = "https://mcp.jin10.com/app/";
+/* 需凭据的源的「如何设置」外链：[官方页, 中文标题, 英文标题]，全写死（不读任何来自状态的地址）。金十＝自助申请页
+ * （接入说明；页面无服务条款正文）；同花顺＝API Key 管理页（Financial-API docs/api/README.md「API Key 管理页」）；
+ * TickFlow＝控制台的 API Key 管理页（官网首页「管理 API Keys」所指）、Finnhub＝控制台（官方文档写明 API Key 在 Dashboard）
+ * ——这两家 2026-12-13 用户指定补上，未登录都会先到登录页。 */
+var ZU_MKT_HELP_URLS = {
+  jin10: ["https://mcp.jin10.com/app/", "打开金十数据开放平台：申请或管理 Token", "Open the Jin10 open platform to get or manage a token"],
+  hithink: ["https://fuyao.aicubes.cn/admin/", "打开同花顺金融数据管理页：申请或管理 API Key", "Open the Hithink Finance Data console to get or manage an API key"],
+  tickflow: ["https://tickflow.org/dashboard/keys/", "打开 TickFlow 控制台：申请或管理 API Key", "Open the TickFlow console to get or manage an API key"],
+  finnhub: ["https://finnhub.io/dashboard", "打开 Finnhub 控制台：申请或管理 API Key", "Open the Finnhub dashboard to get or manage an API key"],
+};
+/* Token 长度上限：与行情视图设置页、挂载 credential.set／凭据请求文件、主进程域 market-credential-write 同一上限。
+ * 2026-12-13 从 256 放宽到 4096：同花顺 API Key 是约 900 字符的 JWE（真机输入框里 930），旧上限让同花顺这类长 Key 存不进去。 */
+var ZU_MKT_CRED_TOKEN_MAX = 4096;
+/* Token 字符门（2026-12-13）：首尾空白去掉后只含可见 ASCII（0x21–0x7E，无空格），与其余四处同一口径——凭据要放进
+ * HTTP 请求头，中文、全角、空格、换行发不出去；只查长度会把一段中文备注当凭据收下，之后每次请求都报「网络异常」。 */
+var ZU_MKT_CRED_TOKEN_RE = /^[\x21-\x7e]+$/;
 var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];
 var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "rotate", "hidden"];   // v661：detail 档（标准文案＋当日高低，放不下自动回落标准）；V4：rotate 档（轮播已关注资产）
 var zuMktGetAt = 0;        /* 上次 market-config-get 发起时刻（激活与面板打开同帧去重；2s 节流） */
@@ -11796,7 +11813,7 @@ var zuMktLastPid = null;    /* 上次见过的状态文件 pid：扩展进程换
 var zuMktCorrupt = false;  /* get 回执 corrupt：配置文件存在但 JSON 解析失败 */
 var zuMktNote = null;      /* 分区自己的操作反馈 {text, err}；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次操作 */
 var zuMktNoteAt = 0;
-var zuMktCredMsg = null;   /* 凭据行自己的行内反馈 {text, err, pid}：落在凭据行状态字里——分区顶部的提示在长面板里常滚出视口，保存/清除的结果要在按钮旁看得见；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次凭据操作 */
+var zuMktCredMsg = null;   /* 凭据行自己的行内反馈 {text, err, pid}：落在凭据行状态字里——分区顶部的提示在长面板里常滚出视口，保存/清除的结果与校验不过的原因都要在按钮旁看得见；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次凭据操作；改这一行的输入框、分区 DOM 重建时一并作废 */
 var zuMktCredMsgAt = 0;
 function zuMktEsc(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -11837,6 +11854,7 @@ function zuMktSetRow(input, title, note) {
 }
 function zuMktSettingsHtml() {
   if (typeof window !== "undefined" && window.__zusageMobileMode) return "";
+  zuMktCredMsg = null;   // 分区 DOM 重建（切换界面语言、热重载后；关了再开不重建）时 Token 输入框都是空的：行内反馈跟着作废，不对着空输入框留着
   var h = '<div class="zu-mkt" data-zu-mkt-root><style>' +
     '.zu-mkt{min-width:0}' +
     '.zu-mkt .zu-mkt-status{padding:8px 2px 2px;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));line-height:1.5;overflow-wrap:anywhere}' +
@@ -11847,7 +11865,6 @@ function zuMktSettingsHtml() {
 '.zu-mkt .zu-mkt-setrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px}' +   /* 左右 14px 与面板通用行同值，勿省 */
     '.zu-mkt .zu-mkt-setrow>span{flex:1;min-width:0}' +
     '.zu-mkt .zu-mkt-setrow>select,.zu-mkt .zu-mkt-setrow>input{flex:none}' +
-    '.zu-mkt .zu-mkt-setrow>.zu-mkt-btn{flex:none;order:-1;padding:3px 8px;font-size:calc(var(--ui-font-size,14px) - 2px)}' +   /* order:-1：DOM 里开关在前，视觉上按钮在开关左边 */
     '.zu-mkt .zu-mkt-bad[hidden],.zu-mkt .zu-mkt-btn[hidden],.zu-mkt .zu-mkt-cred-note[hidden]{display:none}' +
     '.zu-mkt .zu-mkt-setrow.zu-mkt-setrow-off{opacity:.5}' +   /* 前提不成立的行整体置灰（控件同时禁用） */
     '.zu-mkt .zu-mkt-setrow>.zu-mkt-btn+.zu-mkt-btn{margin-left:-4px}' +
@@ -11858,7 +11875,7 @@ function zuMktSettingsHtml() {
     '.zu-mkt .zu-mkt-bad{display:inline-block;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#d3a84c));border-radius:5px;padding:0 5px;margin-right:6px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c));white-space:nowrap}' +
     '.zu-mkt .zu-mkt-cred{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 14px 12px;margin-top:-6px}' +
     '.zu-mkt .zu-mkt-tok{width:210px;height:28px;padding:0 8px;box-sizing:border-box;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
-    '.zu-mkt .zu-mkt-credstate{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));white-space:nowrap}' +
+    '.zu-mkt .zu-mkt-credstate{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));white-space:normal;overflow-wrap:anywhere;flex:0 0 auto;max-width:100%}' +   /* 状态字里也落保存／清除的结果与校验原因（长句）：放得下整条留在按钮旁，放不下整条换行，窄到一条都放不下才在内部折行——不横向溢出 */
     '.zu-mkt .zu-mkt-credstate.zu-mkt-cred-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}' +
     '.zu-mkt .zu-mkt-credstate.zu-mkt-cred-err{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}' +
     '.zu-mkt .zu-mkt-cred-note{min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}' +
@@ -11892,20 +11909,19 @@ function zuMktSettingsHtml() {
     L("行情芯片显示的品种，选项来自自选顺序（在行情工作区的自选页调整）；自选为空时只列当前品种。", "The instrument shown in the composer chip; options follow the watchlist order (edit it on the watch page in the market workspace). With an empty watchlist only the current instrument is listed."));
   for (var i = 0; i < ZU_MKT_SOURCES.length; i++) {
     var src = ZU_MKT_SOURCES[i];
-    var srcCtl = (src[0] === "jin10"
-      ? '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="cred-help" data-zu-mkt-help="jin10" title="' + L("打开金十数据开放平台：申请或管理 Token", "Open the Jin10 open platform to get or manage a token") + '">' + L("如何设置", "How to get one") + '</button>'
-      : "");
-    /* 开关必须在 DOM 里排在按钮之前：label 点文字时激活的是它第一个可标注后代，原来是「如何设置」按钮，
-     * 点标题会打开外链而不切开关（2026-12-12 审查实测）。视觉顺序靠 CSS order 把按钮放回开关左边。 */
-    h += zuMktSetRow('<input type="checkbox" class="zu-mkt-src" data-zu-mkt-src="' + src[0] + '">' + srcCtl,
+    var srcHelp = src[3] === true && Object.prototype.hasOwnProperty.call(ZU_MKT_HELP_URLS, src[0]) ? ZU_MKT_HELP_URLS[src[0]] : null;
+    h += zuMktSetRow('<input type="checkbox" class="zu-mkt-src" data-zu-mkt-src="' + src[0] + '">',
       '<span class="zu-mkt-srcname">' + L(src[1], src[2]) + '</span>' + (src[3] === true ? '<span class="zu-mkt-bad zu-mkt-needcred" data-zu-mkt-needcred="' + src[0] + '">' + L("需凭据", "Needs credential") + '</span>' : '') + '<span class="zu-mkt-bad" data-zu-mkt-bad="' + src[0] + '" hidden>' + L("未准入", "Not approved") + '</span>',
       L("启用后该源参与行情查询；开关逐源保存，不会冲掉别处刚改的源。", "When on, this source serves market queries. Each switch is saved per source and never overwrites changes made elsewhere."));
     /* 需凭据的源：Token 行紧跟在该源行下面（2026-12-12 用户两次反馈：输入框原来集中在卡片最底下、
-     * 还要先在下拉里选源，看不出输入框属于谁）。按源固定的一行，不带源选择器。 */
+     * 还要先在下拉里选源，看不出输入框属于谁）。按源固定的一行，不带源选择器。
+     * 「如何设置」也放在这一行、排在「保存」前面（2026-12-13 用户指定；原先在标题行左侧，离凭据框隔了一行）。
+     * 按钮不在标题行（label）里：点标题只切开关，不会误开外链（2026-12-12 曾为此加过 DOM 次序＋CSS order 两道补丁）。 */
     if (src[3] === true) {
       var ownName = L(src[1], src[2]);
       h += '<div class="zu-mkt-cred zu-mkt-cred-own" data-zu-mkt-cred-pid="' + src[0] + '">' +
-        '<input type="password" class="zu-mkt-tok" placeholder="' + L("粘贴 Token（8–256 字符）", "Paste token (8–256 chars)") + '" aria-label="' + ownName + ' Token" autocomplete="off" spellcheck="false">' +
+        '<input type="password" class="zu-mkt-tok" placeholder="' + L("粘贴 Token（8–4096 字符）", "Paste token (8–4096 chars)") + '" aria-label="' + ownName + ' Token" autocomplete="off" spellcheck="false">' +
+        (srcHelp ? '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="cred-help" data-zu-mkt-help="' + src[0] + '" title="' + L(srcHelp[1], srcHelp[2]) + '">' + L("如何设置", "How to get one") + '</button>' : "") +
         '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="cred-save">' + L("保存", "Save") + '</button>' +
         '<button type="button" class="zu-mkt-btn" data-zu-mkt-act="cred-clear">' + L("清除", "Clear") + '</button>' +
         '<span class="zu-mkt-credstate" data-zu-mkt-cred hidden></span>' +
@@ -12076,8 +12092,14 @@ function zuMktCredentialSend(action, root, fromEl) {
     return;
   }
   var token = input && typeof input.value === "string" ? input.value.replace(/^\s+|\s+$/g, "") : "";   // 粘贴常带首尾空白：trim 后再校验/落盘（工作区设置页同口径）
-  if (action === "set" && (token.length < 8 || token.length > 256)) {
-    credNote(L("Token 长度需在 8–256 字符", "Token must be 8–256 characters"), true);
+  /* 校验不过的原因写两处：分区顶部的反馈，和这一行自己的状态字（面板里滚到凭据行时顶部那条已不在可见范围） */
+  var bad = action === "set" && (token.length < 8 || token.length > ZU_MKT_CRED_TOKEN_MAX)
+    ? L("Token 长度需在 8–4096 字符", "Token must be 8–4096 characters")
+    : action === "set" && !ZU_MKT_CRED_TOKEN_RE.test(token)
+      ? L("Token 只能含英文字母、数字和符号（首尾空白会自动去掉）", "Token may contain only letters, digits and symbols (surrounding spaces are trimmed)")
+      : "";
+  if (bad) {
+    credNote(bad, true);
     zuMktSyncOpen();   // 早退分支也要落行内提示（成功/失败路径末尾各有一次同步，这里补齐）
     return;
   }
@@ -12204,8 +12226,9 @@ function zuMktSettingsClick(el) {
     return true;
   }
   if (k === "cred-help") {
-    /* 行内「如何设置」：只认写死的金十官方页（不读任何来自状态的地址） */
-    if (typeof openHelpUrl === "function") openHelpUrl(ZU_MKT_JIN10_HELP_URL);
+    /* 行内「如何设置」：只认写死的官方页（ZU_MKT_HELP_URLS，不读任何来自状态的地址）；按被点的源取址 */
+    var hid = act.getAttribute("data-zu-mkt-help");
+    if (typeof openHelpUrl === "function" && hid != null && Object.prototype.hasOwnProperty.call(ZU_MKT_HELP_URLS, hid)) openHelpUrl(ZU_MKT_HELP_URLS[hid][0]);
     return true;
   }
   if (k === "cred-save") { zuMktCredentialSend("set", root, act); return true; }
@@ -12216,6 +12239,18 @@ function zuMktSettingsClick(el) {
 function zuMktSettingsChange(el) {
   if (!el || !el.classList || (typeof window !== "undefined" && window.__zusageMobileMode)) return false;
   if (el.closest && !el.closest(".zu-mkt")) return false;
+  if (el.classList.contains("zu-mkt-tok")) {
+    /* 改过这一行的 Token：本行的报错随之撤掉（报错说的是上一次提交的那个值，下一次保存重新判），分区顶部那一条一并撤掉
+     * ——但只在顶部仍是这次凭据报错时；顶部已被别的操作的报错顶替（例如随后改配置、配置写入失败）就不动它。
+     * 输入框不是设置项，不写配置 */
+    var tokBlk = el.closest ? el.closest(".zu-mkt-cred") : null;
+    if (zuMktCredMsg && zuMktCredMsg.err === true && tokBlk && tokBlk.getAttribute && tokBlk.getAttribute("data-zu-mkt-cred-pid") === zuMktCredMsg.pid) {
+      if (zuMktNote && zuMktNote.err === true && zuMktNote.text === zuMktCredMsg.text) zuMktNote = null;
+      zuMktCredMsg = null;
+      zuMktSyncOpen();
+    }
+    return false;
+  }
   var cfg = zuMktCfgOf();
   if (el.classList.contains("zu-mkt-b")) {
     var k = el.getAttribute("data-zu-mkt");
@@ -12328,14 +12363,12 @@ function zuMktSettingsSync(panelEl) {
     try { credBlk = credSpan.closest ? credSpan.closest(".zu-mkt-cred") : null; } catch (eCb) { credBlk = null; }
     var credPid = credBlk && credBlk.getAttribute ? credBlk.getAttribute("data-zu-mkt-cred-pid") : "";
     var credState = credPid ? zuMktCredSetOf(credPid) : null;
-    /* 标题上的「需凭据」只在还没设置时显示；「如何设置」（申请入口）同理收起（2026-12-12 用户反馈：
-     * 保存后仍显示「需凭据」，与下一行的「已设置 ✓」自相矛盾）。状态未知时保持显示。 */
+    /* 标题上的「需凭据」只在还没设置时显示（2026-12-12 用户反馈：保存后仍显示「需凭据」，与下一行的「已设置 ✓」自相矛盾）。
+     * 「如何设置」常驻、不随凭据收起（2026-12-13 用户反馈：金十设置后按钮不见了——回官方页续期／重签还要用它）。 */
     var needSet = credState === true;   /* 双向赋值：保存后收起，清除后恢复（只收不放是同一类写死缺陷，2026-12-12 审查发现） */
     try {
       var needBad = root.querySelector('[data-zu-mkt-needcred="' + credPid + '"]');
       if (needBad) needBad.hidden = needSet;
-      var helpBtn = root.querySelector('[data-zu-mkt-help="' + credPid + '"]');
-      if (helpBtn) helpBtn.hidden = needSet;
     } catch (eNb) { /* 查不到就算了：不阻塞其余回填 */ }
     /* 「保存后仍要打开开关」只在 Token 已设、该源还没启用时显示；已启用或没设 Token 都不显示 */
     try {
@@ -62869,7 +62902,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v777";   // v776 old → v777 new（行情凭据行操作反馈内联 v758 重放：保存/清除的结果落按钮旁状态字，成功 4s 让位、失败保留，按源固定行只亮自己那行；上一跳 v776=设置页「天气效果」总开关的说明跟上昼夜天象归入总开关）
+    var VERSION = "v778";   // v777 old → v778 new（同花顺金融数据源接入；凭据长度 8–4096 并加字符门、校验不过的原因落凭据行状态字；凭据行「如何设置」常驻并补 TickFlow／Finnhub；上一跳 v777=行情凭据行操作反馈内联 v758 重放）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

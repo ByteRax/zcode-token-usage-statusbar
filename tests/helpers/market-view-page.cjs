@@ -102,7 +102,7 @@ function scene(now) {
     ["commodity:spot:PTUSD", "PTUSD", "现货铂金", "Spot Platinum", "commodity", 0, 0, 2, "USD/oz", null, "OTC", "nosource"],
     ["equity:US:AAPL", "AAPL", "苹果", "Apple", "equity", 0, 0, 2, "USD", null, "NASDAQ", "nosource"],
   ];
-  var NAMES = { sina: "新浪财经", tencent: "腾讯财经", frankfurter: "Frankfurter", coingecko: "CoinGecko", coinbase: "Coinbase", ustreasury: "美国财政部", fred: "FRED", eastmoney: "东方财富", jin10: "金十数据", fednews: "美联储官网", "builtin-calendar": "内置央行日程" };
+  var NAMES = { sina: "新浪财经", tencent: "腾讯财经", frankfurter: "Frankfurter", coingecko: "CoinGecko", coinbase: "Coinbase", ustreasury: "美国财政部", fred: "FRED", eastmoney: "东方财富", jin10: "金十数据", hithink: "同花顺金融数据", fednews: "美联储官网", "builtin-calendar": "内置央行日程" };
 
   function rowOf(d) {
     var id = d[0], symbol = d[1], zh = d[2], en = d[3], group = d[4], price = d[5], pct = d[6], note = d[11];
@@ -306,6 +306,7 @@ function scene(now) {
   }
   function settingsFrame() {
     // 能力表与署名取自引擎 describeRegistry 的真实输出；权利分类取自准入登记表（挂载 rightsOf）；未准入的源不在登记表里 → 能力空、署名回落为中文名
+    // 金十 2026-12-12 解禁、同花顺同日接入（都需凭据、默认关；能力表取自引擎登记表）：这两行各带凭据行与「如何设置」——设置页凭据行布局的真实 Chromium 验收靠它们
     function p(id, zh, en, admission, needsCred, credMode, credSet, consent, registered, gate, caps, attribution, rights, enabled) {
       return { id: id, name: { zh: zh, en: en }, admission: admission, enabled: !!enabled, defaultEnabled: admission === "APPROVED" && !needsCred,
         needsCredential: !!needsCred, credentialMode: credMode, credentialSet: !!credSet, consentRecorded: !!consent, registered: !!registered,
@@ -331,7 +332,9 @@ function scene(now) {
         p("finnhub", "Finnhub", "Finnhub", "APPROVED", true, "required", false, false, false, "credential", ["instrument.search", "quote.latest", "news.feed", "news.search", "fundamental.snapshot", "calendar.trading"], "Finnhub", "maintainer-decision", false),
         p("bls", "美国劳工统计局", "U.S. BLS", "BLOCKED", false, "none", false, false, false, "admission", [], "美国劳工统计局", "not-admitted", false),
         p("twelvedata", "Twelve Data", "Twelve Data", "BLOCKED", false, "none", false, false, false, "admission", [], "Twelve Data", "not-admitted", false),
-        p("jin10", "金十数据", "Jin10", "BLOCKED", false, "none", false, false, false, "admission", [], "金十数据", "retired", false),
+        // 金十＝已设凭据但未启用（门结论 disabled，照挂载 providerGate 的判定顺序）；同花顺＝已记录同意、未设凭据（照 2026-12-13 真机设置页）
+        p("jin10", "金十数据", "Jin10", "APPROVED", true, "required", true, true, false, "disabled", ["quote.latest", "chart.intraday", "calendar.economic", "news.feed", "news.search"], "金十数据", "maintainer-decision", false),
+        p("hithink", "同花顺金融数据", "Hithink Finance Data", "APPROVED", true, "required", false, true, false, "credential", ["instrument.search", "quote.latest", "quote.batch", "chart.ohlc", "calendar.economic", "news.feed"], "同花顺金融数据", "maintainer-decision", false),
       ],
       watchlist: { count: 8, max: 200, highFreq: 1, highFreqMax: 12, groups: 3, groupsMax: 24, revision: 7 },
       alerts: { enabled: true, rules: 4, max: 50 },

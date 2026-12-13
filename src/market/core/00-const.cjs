@@ -13,7 +13,8 @@ const MKT_PROTOCOL_VERSION = 2;
  * 与网关协议去掉 mcp 角色无关（NO_MCP 约束的是网关协议，不是某个上游的接口形态）。
  * Coinbase Exchange、Frankfurter、美国财政部收益率曲线、FRED（官方 API + 公开图表端点）、美联储官方 RSS；
  * 凭据门控的 tickflow / twelvedata / finnhub 主机在册但默认关闭且缺凭据不登记。BLS 日程源被上游反爬
- * 拒绝（403）→ BLOCKED，主机不入册。
+ * 拒绝（403）→ BLOCKED，主机不入册。2026-12-12：同花顺金融数据（fuyao.aicubes.cn，官方 REST、用户自备
+ * API Key）随「参考 Financial-API 查缺补漏」入册——需凭据、默认关闭、缺 Key 不登记不发请求。
  * 无原型宿主：查表只认自有属性，"__proto__"/"constructor" 穿透不了。 */
 const MKT_HOSTS = [
   "hq.sinajs.cn",
@@ -34,6 +35,7 @@ const MKT_HOSTS = [
   "api.twelvedata.com",
   "finnhub.io",
   "mcp.jin10.com",
+  "fuyao.aicubes.cn",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -113,7 +115,8 @@ const MKT_TTL = {
 };
 
 /* 本地日预算（发起即计；UTC+8 自然日 0 点换日；只是本地让位预算，不代表服务端余额）。
- * 金十：报价 50 / 分时 30 / 搜索 30；免费源每能力 3000；全局 5000。 */
+ * 金十：报价 50 / 分时 30 / 搜索 30；免费源每能力 3000；全局 5000。
+ * 注意批量的一次 execute 可能发多个 HTTP（同花顺按股票 / 指数 / 场内基金三族端点、按 URL 长度分段）：预算按真实出网计。 */
 const MKT_DAILY_BUDGET = {
   global: 5000,
   freePerCapability: 3000,
@@ -129,6 +132,7 @@ const MKT_DAILY_BUDGET = {
     tickflow: 300,
     finnhub: 480,
     twelvedata: 480,
+    hithink: 480,        // 官方未公布额度（「以账号授权为准」）：与同类凭据源同一保守硬顶
   },
 };
 
@@ -206,7 +210,7 @@ const MKT_QUERY_PARAMS = {
  * 2026-12-12 金十解禁：jin10 档恢复。 */
 const MKT_CREDENTIAL_PROFILES = {
   jin10: "jin10",
-  coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub",
+  coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub", hithink: "hithink",
   sina: "anon", tencent: "anon", eastmoney: "anon", coinbase: "anon", frankfurter: "anon",
   ustreasury: "anon", "fednews": "anon", "builtin-calendar": "anon",
 };

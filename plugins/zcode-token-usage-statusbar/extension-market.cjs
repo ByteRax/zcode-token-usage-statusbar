@@ -47,6 +47,19 @@ const MARKET_CRED_ACK_FILE = "market-v4-credential-ack.json";
 const MARKET_CRED_REQ_TTL_MS = 10 * 60 * 1000;   // 请求文件 TTL：超龄按过期丢弃，明文 Token 不无限期滞留、不迟到生效
 const MARKET_CRED_DIR = "market-v4";             // <dataPath>/market-v4/credentials.json
 const MARKET_CRED_FILE = "credentials.json";
+/* Token 形状门：长度 8..CRED_TOKEN_MAX，且首尾空白去掉后只含可见 ASCII（0x21–0x7E，无空格）——视图 credential.set、面板凭据
+ * 请求文件、主进程域 market-credential-write、两处界面同一口径。
+ * 2026-12-13 上限从 256 放宽到 4096：同花顺 API Key 是约 900 字符的 JWE（真机输入框里 930），旧上限让「保存」一直灰着。
+ * 同日补字符门：凭据要放进 HTTP 请求头，中文、全角、空格、换行发不出去——真机现场贴进去的是一段中文备注，长度门放行、
+ * 落盘成功，之后每次请求都在引擎内部被拒，界面只看到含糊的「网络异常」。 */
+const CRED_TOKEN_MIN = 8;
+const CRED_TOKEN_MAX = 4096;
+const CRED_TOKEN_RE = /^[\x21-\x7e]+$/;
+/* 合法 → 返回去掉首尾空白后、可落盘的 Token；不合法 → null（非字符串同样 null）。 */
+function credTokenNorm(token) {
+  const t = typeof token === "string" ? token.trim() : "";
+  return t.length >= CRED_TOKEN_MIN && t.length <= CRED_TOKEN_MAX && CRED_TOKEN_RE.test(t) ? t : null;
+}
 const MARKET_STATUS_THROTTLE_MS = 1000;   // 状态文件节流下限（≥1 秒）
 const CONFIG_POLL_MS = 10000;             // 配置文件轮询兜底周期
 const CHIP_MODES = ["fixed", "compact", "detail", "rotate", "hidden"];   // detail=标准文案追加当日高低（放不下自动回落标准）；rotate=轮播已关注资产
@@ -84,7 +97,7 @@ const IMPORT_TOKEN_TTL_MS = 5 * 60 * 1000;
 const CALENDAR_MAX_DAYS = 62;
 const DAY_MS = 24 * 3600 * 1000;
 /* 资讯外链白名单：只有 https 且主机在表内的 url 才以 safeUrl 下发（其余条目只出文本、不出链接）。 */
-const SAFE_URL_HOSTS = ["www.federalreserve.gov", "federalreserve.gov"];
+const SAFE_URL_HOSTS = ["www.federalreserve.gov", "federalreserve.gov", "news.10jqka.com.cn"];   /* 同花顺快讯的 encoded_url（官方文档示例主机） */
 const OFFICIAL_NEWS_PROVIDERS = ["fednews"];
 
 /* 准入登记镜像（模块关闭时不 require 引擎，设置页与状态文件靠这份镜像；引擎已加载后以引擎导出为准）。
@@ -107,6 +120,7 @@ const PROVIDER_MIRROR = Object.freeze([
   ["bls", "BLOCKED", "none", false, "美国劳工统计局", "U.S. BLS"],
   ["twelvedata", "BLOCKED", "none", false, "Twelve Data", "Twelve Data"],
   ["jin10", "APPROVED", "required", false, "金十数据", "Jin10"],   /* 2026-12-12 解禁：需 Token、默认关 */
+  ["hithink", "APPROVED", "required", false, "同花顺金融数据", "Hithink Finance Data"],   /* 2026-12-12 接入：需 API Key、默认关 */
 ].map((row) => Object.freeze({ id: row[0], admission: row[1], credentialMode: row[2], defaultEnabled: row[3], zh: row[4], en: row[5] })));
 const PROVIDER_IDS = Object.freeze(PROVIDER_MIRROR.map((p) => p.id));
 const MIRROR_BY_ID = Object.create(null);
@@ -850,6 +864,43 @@ function safeNewsUrl(url) {
   return SAFE_URL_HOSTS.indexOf(u.hostname.toLowerCase()) >= 0 ? url : null;
 }
 
+/* 在线检索块归一成桥契约形状（契约 §4 search.instruments）。引擎给的是 online.sources[].items[]（逐源分组、
+ * 条目只有单数 providerSymbol）；视图按 online.items[] 渲染、并把条目的 providerSymbols 对象原样回传给
+ * instrument.custom.add——2026-12-12 实测：挂载此前原样透传引擎形状，视图读不到 items，在线候选从不渲染
+ * （视图用例的夹具是另一种形状，所以一直是绿的）。这里摊平并补 providerSymbols；多个源给出同一 candidateId
+ * 时并成一行、providerSymbols 合并（否则第二行的「添加」必撞「已在目录」）。引擎没给在线块时为 null。 */
+function onlineBlock(res) {
+  const on = res && res.online;
+  if (!isPlainObject(on)) return null;
+  const out = { status: typeof on.status === "string" ? on.status : "unavailable", items: [] };
+  // query 是调用方给过的关键词（入口已限 64 字）、reason 是引擎的短码：都只放行原样形态，其余不往视图带
+  if (typeof on.query === "string" && on.query.length <= 64) out.query = on.query;
+  if (typeof on.reason === "string" && /^[a-z0-9_-]{1,32}$/.test(on.reason)) out.reason = on.reason;
+  const sources = [];
+  const byCandidate = new Map();
+  for (const src of Array.isArray(on.sources) ? on.sources : []) {
+    const pid = src && typeof src.providerId === "string" && /^[a-z0-9-]{1,24}$/.test(src.providerId) ? src.providerId : null;
+    const items = src && Array.isArray(src.items) ? src.items : [];
+    // 源概要只带引擎给的错误短码（r.error.code）：不带任何自由文本，凭据或上游原文不经这里外泄
+    sources.push({ providerId: pid, ok: !!(src && src.ok === true), error: src && typeof src.error === "string" && /^[a-z_]{1,32}$/.test(src.error) ? src.error : null });
+    for (const it of items) {
+      if (!pid || !isPlainObject(it) || it.providerId !== pid || typeof it.providerSymbol !== "string" || it.providerSymbol === "") continue;
+      const merged = Object.assign({}, it, { providerSymbols: {} });   // 浅拷贝：不改引擎结果对象
+      merged.providerSymbols[pid] = it.providerSymbol;
+      const key = typeof it.candidateId === "string" && it.candidateId !== "" ? it.candidateId : null;
+      const prev = key ? byCandidate.get(key) : null;
+      if (prev) {
+        prev.providerSymbols[pid] = it.providerSymbol;   // 只合并符号；名称等取先到的那家
+      } else {
+        if (key) byCandidate.set(key, merged);
+        out.items.push(merged);
+      }
+    }
+  }
+  out.sources = sources;
+  return out;
+}
+
 /* ---------- 挂载模块 ---------- */
 function createMarketMount(ctx, deps) {
   deps = deps || {};
@@ -1275,7 +1326,8 @@ function createMarketMount(ctx, deps) {
     lastCredReqId = req.id;
     const pid = typeof req.providerId === "string" && PROVIDER_ID_RE.test(req.providerId) ? req.providerId : "";
     const storable = !!pid && credStorable(pid) && admissionOf(pid) === "APPROVED" && !!credPath;
-    const shapedSet = req.action === "set" && storable && typeof req.token === "string" && req.token.length >= 8 && req.token.length <= 256;
+    const token = credTokenNorm(req.token);   // set 的 Token：形状合法 → 去掉首尾空白后可落盘的值；否则 null
+    const shapedSet = req.action === "set" && storable && token !== null;
     const shapedClear = req.action === "clear" && !!pid && credStorable(pid) && !!credPath;
     // 主进程写的请求恒带 ts；缺/超龄都按过期（fail-closed，防伪造滞留生效）
     const expired = !(typeof req.ts === "number" && Number.isFinite(req.ts)) || (Date.now() - req.ts > MARKET_CRED_REQ_TTL_MS);
@@ -1288,7 +1340,7 @@ function createMarketMount(ctx, deps) {
       outcome = { id: req.id, ok: false, error: "expired" };
     } else {
       try {
-        setCredentialValue(pid, shapedSet ? req.token : null);
+        setCredentialValue(pid, shapedSet ? token : null);
         outcome = { id: req.id, ok: true };
       } catch (e) {
         outcome = { id: req.id, ok: false, error: (e && e.code) || "credential-store-failed" };
@@ -1453,6 +1505,17 @@ function createMarketMount(ctx, deps) {
   function engineBrief() {
     return { role: engine.role, status: engine.status || "", reason: engine.statusReason || "" };
   }
+  /* 「行情芯片资产」的可选品种：两处设置界面共用这一条来源（浮层面板读状态文件的 chipChoices，行情视图设置页读
+   * settings 快照的 chipChoices）——自选顺序＋当前芯片品种（去重；自选为空时只有当前品种）。名字取目录的双语名，
+   * 目录里没有（引擎未加载 / 已移除的自定义资产）回落 id 尾段——如实显示，不造名。 */
+  function chipChoiceRows() {
+    const ids = cfg.market_watchlist.items.slice();
+    if (cfg.market_chip_instrument && ids.indexOf(cfg.market_chip_instrument) < 0) ids.unshift(cfg.market_chip_instrument);
+    return ids.map((id) => {
+      const ins = instrumentOf(id);
+      return { id, name: nameOf(ins, id), symbol: ins && typeof ins.symbol === "string" && ins.symbol !== "" ? ins.symbol : null };
+    });
+  }
   function buildStatusFile() {
     const st = moduleState();
     const credentialSet = {};
@@ -1475,16 +1538,9 @@ function createMarketMount(ctx, deps) {
       }),
       credentialSet,
       chip: chipBrief(),
-      /* 面板「行情芯片资产」下拉的选项（v800 设置对齐）：自选顺序＋当前芯片品种（去重），名字取目录本语名；
-       * 引擎未加载（目录取不到）时名字回落 id 尾段——如实显示，不造名。 */
-      chipChoices: (() => {
-        const ids = cfg.market_watchlist.items.slice();
-        if (cfg.market_chip_instrument && ids.indexOf(cfg.market_chip_instrument) < 0) ids.unshift(cfg.market_chip_instrument);
-        return ids.slice(0, 40).map((id) => {
-          const nm = nameOf(instrumentOf(id), id);
-          return { id, name: locale === "en-US" ? nm.en : nm.zh };
-        });
-      })(),
+      /* 面板「行情芯片资产」下拉的选项（v800 设置对齐）：与 settings 快照的 chipChoices 同一条来源（chipChoiceRows），
+       * 这里只给面板语言的名字。 */
+      chipChoices: chipChoiceRows().map((r) => ({ id: r.id, name: locale === "en-US" ? r.name.en : r.name.zh })),
       limits: { watchlistMax: WATCHLIST_MAX, highFreqMax: HIGH_FREQ_MAX },
     };
   }
@@ -2818,6 +2874,7 @@ function createMarketMount(ctx, deps) {
         market_color_mode: cfg.market_color_mode, market_refresh_base_seconds: cfg.market_refresh_base_seconds,
       },
       chipModes: CHIP_MODES.slice(), colorModes: COLOR_MODES.slice(),
+      chipChoices: chipChoiceRows(),   // 「行情芯片资产」的选项：与状态文件同一条来源（视图设置页的下拉读这里）
       providers,
       watchlist: { count: wl.items.length, max: WATCHLIST_MAX, highFreq: wl.highFreq.length, highFreqMax: HIGH_FREQ_MAX, groups: wl.groups.length, groupsMax: GROUPS_MAX, revision: wl.revision },
       alerts: { enabled: cfg.market_alerts.enabled === true, rules: cfg.market_alerts.rules.length, max: ALERT_RULES_MAX },
@@ -3414,7 +3471,7 @@ function createMarketMount(ctx, deps) {
         if (!res || res.error || !Array.isArray(res.data)) return { ok: false, error: (res && res.error) || { code: "unavailable" } };
         return { ok: true, data: { items: res.data, total: res.page && Number.isSafeInteger(res.page.total) ? res.page.total : res.data.length,
           offset: res.page && Number.isSafeInteger(res.page.offset) ? res.page.offset : 0, limit: res.page && Number.isSafeInteger(res.page.limit) ? res.page.limit : res.data.length,
-          online: res.online && isPlainObject(res.online) ? res.online : null } };   // 在线项带 candidateId（为 null 的不可加入自选）
+          online: onlineBlock(res) } };   // 在线块已归一（onlineBlock）：条目带 candidateId（为 null 的不可加入自选）与 providerSymbols
       }
       case "instrument.custom.add": {
         const c = coreOf();
@@ -3428,8 +3485,10 @@ function createMarketMount(ctx, deps) {
         if (builtIn && builtIn.custom !== true) return badInput("id");   // 撞内置目录
         if (cfg.market_instruments_custom.some((x) => x && x.id === a.id)) return badInput("id");
         if (cfg.market_instruments_custom.length >= CUSTOM_INSTRUMENTS_MAX) return { ok: false, error: { code: "invalid-input", detail: "custom-instruments-max" } };
+        /* 币种 / 时区不在这里写死（旧写法恒 USD / UTC：A 股标的加进来会标成美元、交易日按 UTC 归属）——由引擎按
+         * ID 的市场命名空间补事实（core/04 MKT_CUSTOM_MARKET_FACTS），不在表里的市场币种 null、时区 UTC。 */
         const entry = { id: a.id, name: nameOkObj ? { zh: a.name.zh.trim(), en: typeof a.name.en === "string" && a.name.en.trim() ? a.name.en.trim() : a.name.zh.trim() } : a.name.trim(),
-          providerSymbols: JSON.parse(JSON.stringify(a.providerSymbols)), currency: "USD", timezone: "UTC" };
+          providerSymbols: JSON.parse(JSON.stringify(a.providerSymbols)) };
         if (typeof a.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(a.exchange)) entry.exchange = a.exchange;
         /* 先用引擎同一份校验试登记（形态不符 / 撞内置目录由它裁决），再把登记表还原——真正登记随配置下发 */
         const probe = c.instruments.registerCustom(cfg.market_instruments_custom.concat([entry]));
@@ -3457,10 +3516,11 @@ function createMarketMount(ctx, deps) {
       /* ---------- 凭据（按数据源分桶；Token 只写不读） ---------- */
       case "credential.set": {
         if (typeof a.providerId !== "string" || !PROVIDER_ID_RE.test(a.providerId)) return badInput("providerId");
-        if (typeof a.token !== "string" || a.token.length < 8 || a.token.length > 256) return badInput("token");
+        const token = credTokenNorm(a.token);
+        if (token === null) return badInput("token");
         if (!credStorable(a.providerId) || admissionOf(a.providerId) !== "APPROVED") return badInput("providerId");
         if (!credPath) return { ok: false, error: { code: "unavailable" } };
-        try { setCredentialValue(a.providerId, a.token); }   // 落插件自己的私密文件（0600），不进配置
+        try { setCredentialValue(a.providerId, token); }   // 落插件自己的私密文件（0600），不进配置
         catch (e) { return credentialFailure(e); }
         return afterCredentialChange({ ok: true, data: { hasKey: true } });
       }
@@ -3818,6 +3878,7 @@ module.exports = {
   writeMarketConfigFile,
   credentialModeOk,
   safeNewsUrl,
+  onlineBlock,   // 检索在线块归一（视图用例经它喂真实形状，锁住引擎 → 挂载 → 视图这道接缝）
   MARKET_STATE_URI,
   PROVIDER_MIRROR,
   PRESET_WATCHLIST,

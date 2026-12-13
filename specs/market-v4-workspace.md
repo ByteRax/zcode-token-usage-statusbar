@@ -10,7 +10,7 @@
 |---|---|---|
 | V4-01 | 独立 V4 配置与状态命名空间 | 运行目录改用 `market-v4-config.json`（`schema:"raxbox.market.config/4"`, `version:4`）、`market-v4-config.json.lock`、`market-v4-status.json`、`market-v4-credential-request.json`、`market-v4-credential-ack.json`；扩展数据目录改用 `<dataPath>/market-v4/credentials.json`（0600，按 providerId 分桶）。旧文件保留原处不迁移不删除。 |
 | V4-02 | NO_MCP 彻底收口 | `market_mcp.py` 与 `.mcp.json` market 入口保持退役；网关协议升至 `v=2` 并移除 `mcp` 角色（仅保留 `peer`）；`usage_mcp.py` 与其他 MCP 零改动。**2026-12-12 更正**：`jin10` 解禁——`NO_MCP` 约束网关协议，不约束上游接口形态；真实 Token 冒烟通过后登记为 `APPROVED + needsCredential`、默认关（数据契约 §6「金十解禁」）。 |
-| V4-03 | 主动数据源扩展（技术与权利分离） | 准入登记表 15 条，按证据分三档。**免 key 且经引擎真实传输（缺省 UA、生产 5 秒上限）实测通过 → APPROVED、默认开启 7 个新增源**：`coingecko`（公开档 + 可选 Demo key）、`coinbase`（USD 现货 OHLC）、`frankfurter`（承载 ECB 每日参考汇率的社区 API，**非** ECB 官方）、`ustreasury`（美国财政部国债票面收益率曲线年度 CSV，一个文件覆盖 14 个期限、同观察日；联邦政府职务作品公有领域）、`fred`（公开图表端点免 key + 官方 API 需 key；该端点按 UA 放行，引擎以带项目地址的诚实标识通过，不伪装 curl / python / 浏览器）、`fednews`（美联储官方新闻稿 RSS）、`builtin-calendar`（内置央行会议日程，零网络）。**官方规范已核、无凭据未做线上实测 → APPROVED + needsCredential、默认关闭**：`tickflow`、`finnhub`、`jin10`（2026-12-12 更正：原列 BLOCKED 的理由「上游 MCP-only 退役」不成立——NO_MCP 约束的是网关协议，金十由适配器自己讲 MCP；用户自备 Token 实测通过后解禁，条款原文未归档、真实日额度未查证，缓存按最严）。**接口无法核实或被上游拒绝 → BLOCKED**：`bls`（403 Akamai）、`twelvedata`（无机器可读规格）。保留 `sina`/`tencent`/`eastmoney` 但不扩大其抓取面。每个源在 `market_providers` 之外还须有同意记录（`market_provider_consents`，三道门）才登记。 |
+| V4-03 | 主动数据源扩展（技术与权利分离） | 准入登记表 16 条，按证据分三档。**免 key 且经引擎真实传输（缺省 UA、生产 5 秒上限）实测通过 → APPROVED、默认开启 7 个新增源**：`coingecko`（公开档 + 可选 Demo key）、`coinbase`（USD 现货 OHLC）、`frankfurter`（承载 ECB 每日参考汇率的社区 API，**非** ECB 官方）、`ustreasury`（美国财政部国债票面收益率曲线年度 CSV，一个文件覆盖 14 个期限、同观察日；联邦政府职务作品公有领域）、`fred`（公开图表端点免 key + 官方 API 需 key；该端点按 UA 放行，引擎以带项目地址的诚实标识通过，不伪装 curl / python / 浏览器）、`fednews`（美联储官方新闻稿 RSS）、`builtin-calendar`（内置央行会议日程，零网络）。**官方规范已核、无凭据未做线上实测 → APPROVED + needsCredential、默认关闭**：`tickflow`、`finnhub`、`jin10`（2026-12-12 更正：原列 BLOCKED 的理由「上游 MCP-only 退役」不成立——NO_MCP 约束的是网关协议，金十由适配器自己讲 MCP；用户自备 Token 实测通过后解禁，条款原文未归档、真实日额度未查证，缓存按最严）、`hithink`（2026-12-12 接入：同花顺金融数据官方 REST，用户自备 API Key；官方契约已核、只做过无 Key 探测，带 Key 的数据路径未实测，条款与额度未取得，缓存按最严，**准入决定待维护者复核**——数据契约 §6.5；补上 A 股个股 / ETF / 指数的名称检索与带复权日线、沪深京新股日历、A 股栏目快讯）。**接口无法核实或被上游拒绝 → BLOCKED**：`bls`（403 Akamai）、`twelvedata`（无机器可读规格）。保留 `sina`/`tencent`/`eastmoney` 但不扩大其抓取面。每个源在 `market_providers` 之外还须有同意记录（`market_provider_consents`，三道门）才登记。 |
 | V4-04 | 精选跨资产目录与动态搜索 | 内置目录由 37 项扩至 126 项（覆盖股指/股票/ETF/商品/期货/外汇/加密/宏观收益率 19 项），明确区分目录可用与报价可用，严守 `assetType:market:symbol` 唯一身份与 USD≠USDT、spot≠continuous 等价性规则；支持分页本地检索与能力门控在线搜索。 |
 | V4-05 | 跨层投影与单飞/缓存铁律 | `quote.batch` 逐资产透传独立 `source/timing/quality/error`（R02）；详情页 `data+error` 并存时保留保底报价与 stale 标示（R03）；视图缓存改有界内存 LRU（≤128KB），键绑定 `section|asset|range|period|filters|configRevision|providerEpoch|consentEpoch`，禁止未授权跨会话 `localStorage` 持久化行情（R04）；请求按 `queryKey+sequence+generation` 防乱序（R05）。 |
 | V4-06 | 排程 32 分片与按页按周期刷新 | 排程 `collectDue` 对 `quote.batch` 按 32 项分片（R09）；`service.refresh` 支持 `chip/watchlist/quote/calendar/news/macro`，日K/周K/月K 刷新不发隐藏分时请求（R08）；需求按视图可见性与短租约管理，隐藏态停止图表与资讯采集。 |
@@ -18,6 +18,8 @@
 | V4-08 | 经验证交易时钟与动态日历 TTL | `src/market/core/06-trading-clock.cjs` 基于 IANA 时区 `Intl.DateTimeFormat` 实现 DST 感知交易时钟（SSE/SZSE/HKEX/US/LSE/TSE/CRYPTO，含午休/法定节假日/早收盘；未知交易所诚实返回 `unknown`），与报价新鲜度两维独立（R12）；日历采用事件临近动态 TTL（远期 6h、1–6h 15min、10–60min 3min、临近 ≤10min 30s 短窗上限 10min，R11）。 |
 | V4-09 | 预警状态机与低干扰联动 | `src/market/core/07-alerts.cjs` 实现 `DISABLED→ARMING→ARMED→TRIGGERED→COOLDOWN→ARMED` 状态机，断网/换源/代际变更/stale 退回 `ARMING` 建基线；默认关闭，上限 50 规则、15min 默认冷却、5/min 全局速率上限、静默窗只记历史不弹窗、`(ruleId,revision,episode)` 去重。Chip 保持中性三角，宠物联动默认关闭且仅 opt-in。 |
 | V4-10 | 平台安全与短路径候选 | POSIX 长路径自动回退当前用户 `0700` 私有短目录（校验 UID/mode/非 symlink/身份 hash/随机 auth/原子 bind）；Windows Named Pipe 具备候选实现但无实机 ACL 验证前 fail-closed 禁用（G11 BLOCKED）。冷文件严禁冒充热部署。 |
+
+> **实施修正（2026-12-12，随同花顺接入）：** ① `search.instruments` 的 `online` 块由挂载归一成桥契约形状 `{status, query?, reason?, items, sources}`——引擎给的是 `sources[].items[]`、条目只有单数 `providerSymbol`，而视图读 `items[]` 并把条目的 `providerSymbols` 对象回传给 `instrument.custom.add`；挂载此前原样透传引擎形状，线上在线候选从不渲染（视图用例的夹具是另一种形状，所以一直是绿的）。多源给出同一 `candidateId` 并成一行、符号合并；视图只在首段画在线段（在线检索不分页），`skipped` / 模块关闭不提示、没有可用在线源才提示「未开放」。② 自定义资产的币种 / 时区不再由挂载写死 `USD` / `UTC`：落盘条目只有 `id` / `name` / `providerSymbols`，由引擎按 ID 的市场命名空间补事实（沪深京、中证指数与同花顺板块 → CNY + Asia/Shanghai，HKEX → HKD + Asia/Hong_Kong，US → USD + America/New_York；不在表里的市场不猜：币种 null、时区 UTC）。对美股自定义资产只有时区一处变化（UTC → 纽约时间），其余都是更正：沪深京 / 港股自定义资产的币种由美元改为当地货币；现货加密（`crypto:spot:*`）维持 USD / UTC 不变。细则见桥契约 §4 / §8。
 
 ## 2. 独立 V4 配置 Schema（`market-v4-config.json`）
 
@@ -44,7 +46,9 @@
     "fednews": { "enabled": true },
     "builtin-calendar": { "enabled": true },
     "tickflow": { "enabled": false },
-    "finnhub": { "enabled": false }
+    "finnhub": { "enabled": false },
+    "jin10": { "enabled": false },
+    "hithink": { "enabled": false }
   },
   "market_provider_consents": {},
   "market_routes": {},

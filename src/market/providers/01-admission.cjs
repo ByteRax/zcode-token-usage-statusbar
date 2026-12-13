@@ -13,7 +13,10 @@
  *   （需用户自备 key，本任务不注册账号、不使用用户 Token）→ APPROVED + needsCredential + 默认关闭；
  *   接口无法核实的源 BLOCKED。
  * - 2026-12-12 金十解禁：上游 MCP-only 不再构成退役理由（NO_MCP 约束网关协议；金十由适配器自己讲 MCP）。
- *   用用户提供的 Token 做了真实冒烟并留存样本，登记为「需凭据、默认关闭」。 */
+ *   用用户提供的 Token 做了真实冒烟并留存样本，登记为「需凭据、默认关闭」。
+ * - 2026-12-12 同花顺金融数据：随「参考 Financial-API 查缺补漏功能」接入（A 股个股 / ETF / 指数的检索、报价与
+ *   带复权日 K，另带新股日历与 A 股栏目快讯）。官方 REST 契约已核、本机无 Key 未做线上实测 → 与 tickflow /
+ *   finnhub 同档：APPROVED + needsCredential + 默认关闭；准入决定待维护者复核（见该条 evidence）。 */
 "use strict";
 
 /* 各源默认启用状态：全新安装开总开关后在册的源。凭据门控源恒为 false（设 key 后仍须用户显式开启）。 */
@@ -21,7 +24,7 @@ const MKT_PROVIDER_DEFAULTS = {
   sina: true, tencent: true, eastmoney: true,
   coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
   tickflow: false, finnhub: false,
-  bls: false, twelvedata: false, jin10: false,
+  bls: false, twelvedata: false, jin10: false, hithink: false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -205,6 +208,21 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["用户自备 Token（只走 Authorization 头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Token 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "报价路由排在免费源之后（优先级 9）：免费源失败时才兜底；资讯流上显式启用后会排在东财之前先被调用，受本地日预算封顶"],
     maintainerNeeds: ["归档服务条款原文并回填 evidence", "查证真实日额度后校准 MKT_DAILY_BUDGET.jin10"],
   },
+  /* ================= 2026-12-12 接入：官方契约已核、无凭据未做线上实测 ================= */
+  {
+    id: "hithink", admission: "APPROVED", approvedAt: "2026-12-12", updatedAt: "2026-12-12", needsCredential: true,
+    evidence: [
+      { kind: "spec", ref: "Hithink-Tech-Org/Financial-API@850d0e7 docs/api/{README,meta/tickers-search,a-share/prices,index/a-share-index,fund/fund-market,a-share/ipo-calendar-list,news/news-flash}.md：官方 REST 契约镜像（接口正文由官方文档源确定性同步）；逐端点核对信封 {code,message,request_id,data}、字段名、参数名（基金快照是单数 thscode）与错误码表", date: "2026-12-12" },
+      { kind: "smoke", ref: "s2/wire-samples/probe/hithink-api-nokey-search.body / hithink-api-nokey-snapshot.body（2026-12-12 无 Key 探测：引擎真实传输 + 缺省 UA，不带任何凭据）：GET /api/meta/tickers/search?q=600519&limit=1 与 GET /api/a-share/prices/snapshot?thscodes=600519.SH 均 HTTP 200、application/json，信封 {code:2003, message:\"Missing X-api-key\", data:null, request_id}——端点可达、缺省 UA 未被拦、鉴权走 X-api-key 请求头；业务错误也是 HTTP 200，2003 归 auth；响应头 x-ratelimit-limit: 15（未认证请求的档位，已认证档位未知）", date: "2026-12-12" },
+      { kind: "smoke", ref: "s2/wire-samples/probe/hithink-api-rejected-search.body / hithink-api-rejected-smoke-20261212.json（2026-12-12 用户提供的令牌，经适配器与引擎真实传输）：检索 6 次均 HTTP 200、信封 {code:2003, message:\"Invalid or revoked API key\"}，适配器归 auth；令牌未出现在任何 URL 或响应体里。该令牌不是本服务认可的 API Key（头部 kid 为 mcp-api，经查 MCP 入口的握手与工具清单不验凭据，数据调用同样回 2003）——只验证了「带凭据被拒 → auth」这条失败路径，数据路径仍未取到", date: "2026-12-12" },
+      { kind: "smoke-missing", note: "带合法 Key 的数据路径未做真实 smoke（本机没有可用 API Key；2026-12-12 用户提供的令牌被数据层拒绝，见上一条）；code=0 的响应形状只有文档依据，离线夹具按文档示例构造（spec-based）", date: "2026-12-12" },
+      { kind: "terms-missing", note: "服务条款与数据授权正文未归档（文档只写「实际权限、频率和时间范围以账号授权和接口文档为准」）；按用户自备 Key 的客户端模式登记", date: "2026-12-12" },
+      { kind: "quota-unknown", note: "官方未公布额度：本地预算沿用同类凭据源的保守硬顶（每能力 480 / 日，按真实出网 HTTP 计）", date: "2026-12-12" },
+      { kind: "decision", note: "2026-12-12 维护者指示「参考 Financial-API 查缺补漏功能」，据此登记为用户自备 Key 的客户端模式：没有供应方书面许可、带 Key 的数据路径没有线上实测（只做过无 Key 探测与一次被拒的带令牌请求）；默认关闭，设 Key 后仍须显式开启才发请求。准入决定待维护者复核", date: "2026-12-12" },
+    ],
+    conditions: ["用户自备 API Key（只走 X-api-key 请求头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "接入面只有 A 股个股 / ETF / 指数（含同花顺板块指数）的检索、报价、日线，与沪深京新股日历、A 股栏目快讯；LOF 只有快照没有日线、场外基金只有净值（不入目录）；分钟 K、港股美股行情在该服务的公开接入范围之外，不接", "路由排在免费源与 tickflow / finnhub 之后（优先级 9）"],
+    maintainerNeeds: ["复核本条准入决定（登记时维护者只给了「查缺补漏」的指示，未单独明示准入）", "归档服务条款与数据授权原文并回填 evidence", "用合法 Key 实测 search / snapshot / historical / ipo / flash 并留存样本，校准字段与量单位（ETF 文档没写成交量单位；指数文档字段表经引用链是「股」、示例量额比隐含「手」，实测前不给）；确认新股日历单次是否全量（文档提分页但没有可传的页参数）、快讯 encoded_url 的主机名与限流阈值（未认证请求响应头 x-ratelimit-limit 15；参考实现按约 5 QPS 自设客户端间隔）", "查证真实额度后校准 MKT_DAILY_BUDGET.perProvider.hithink"],
+  },
 ];
 
 /* 默认路由优先级（契约分册 §5）：已核对的官方/公开源与轻量免费源在前，延迟数据与凭据源在后。 */
@@ -212,7 +230,7 @@ const PROV_DEFAULT_PRIORITY = {
   "builtin-calendar": 1, sina: 1,
   tencent: 2, ustreasury: 2, coinbase: 3, coingecko: 3, fred: 3,
   fednews: 8, frankfurter: 8, tickflow: 7, finnhub: 8,
-  eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9,
+  eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
 };
 
 /* 登记门：admission 表 × 配置（× 凭据）→ { instruments, providers, routes }。
@@ -242,6 +260,7 @@ function mktBuildRegistry(opts) {
     tickflow: mktTickflowCreate,
     twelvedata: mktTwelveDataCreate,
     finnhub: mktFinnhubCreate,
+    hithink: mktHithinkCreate,
     jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,

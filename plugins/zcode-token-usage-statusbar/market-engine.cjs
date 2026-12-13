@@ -13,7 +13,8 @@ const MKT_PROTOCOL_VERSION = 2;
  * 与网关协议去掉 mcp 角色无关（NO_MCP 约束的是网关协议，不是某个上游的接口形态）。
  * Coinbase Exchange、Frankfurter、美国财政部收益率曲线、FRED（官方 API + 公开图表端点）、美联储官方 RSS；
  * 凭据门控的 tickflow / twelvedata / finnhub 主机在册但默认关闭且缺凭据不登记。BLS 日程源被上游反爬
- * 拒绝（403）→ BLOCKED，主机不入册。
+ * 拒绝（403）→ BLOCKED，主机不入册。2026-12-12：同花顺金融数据（fuyao.aicubes.cn，官方 REST、用户自备
+ * API Key）随「参考 Financial-API 查缺补漏」入册——需凭据、默认关闭、缺 Key 不登记不发请求。
  * 无原型宿主：查表只认自有属性，"__proto__"/"constructor" 穿透不了。 */
 const MKT_HOSTS = [
   "hq.sinajs.cn",
@@ -34,6 +35,7 @@ const MKT_HOSTS = [
   "api.twelvedata.com",
   "finnhub.io",
   "mcp.jin10.com",
+  "fuyao.aicubes.cn",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -113,7 +115,8 @@ const MKT_TTL = {
 };
 
 /* 本地日预算（发起即计；UTC+8 自然日 0 点换日；只是本地让位预算，不代表服务端余额）。
- * 金十：报价 50 / 分时 30 / 搜索 30；免费源每能力 3000；全局 5000。 */
+ * 金十：报价 50 / 分时 30 / 搜索 30；免费源每能力 3000；全局 5000。
+ * 注意批量的一次 execute 可能发多个 HTTP（同花顺按股票 / 指数 / 场内基金三族端点、按 URL 长度分段）：预算按真实出网计。 */
 const MKT_DAILY_BUDGET = {
   global: 5000,
   freePerCapability: 3000,
@@ -129,6 +132,7 @@ const MKT_DAILY_BUDGET = {
     tickflow: 300,
     finnhub: 480,
     twelvedata: 480,
+    hithink: 480,        // 官方未公布额度（「以账号授权为准」）：与同类凭据源同一保守硬顶
   },
 };
 
@@ -206,7 +210,7 @@ const MKT_QUERY_PARAMS = {
  * 2026-12-12 金十解禁：jin10 档恢复。 */
 const MKT_CREDENTIAL_PROFILES = {
   jin10: "jin10",
-  coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub",
+  coingecko: "coingecko", fred: "fred", tickflow: "tickflow", twelvedata: "twelvedata", finnhub: "finnhub", hithink: "hithink",
   sina: "anon", tencent: "anon", eastmoney: "anon", coinbase: "anon", frankfurter: "anon",
   ustreasury: "anon", "fednews": "anon", "builtin-calendar": "anon",
 };
@@ -548,6 +552,9 @@ function mktTradingDate(timezone, epochMs) {
  *  - tickflow：标的代码形态取自官方 OpenAPI 的规范示例（600000.SH / 000001.SZ / AAPL.US）；港股 N.HK 与
  *    A 股 ETF 按同一形态推导，线上待用合法 key 校准（凭据门控、默认关闭）。
  *  - finnhub：美股代码＝Ticker（官方 Swagger /quote 参数示例 AAPL）。
+ *  - hithink（2026-12-12）：A 股 6 只个股、4 只 ETF 与 6 只 A 股指数的代码形态取自官方 REST 文档示例
+ *    （600519.SH / 000001.SZ / 510300.SH / 000001.SH / 399001.SZ）；其余按同一形态 <代码>.<SH|SZ> 推导，
+ *    线上待用合法 Key 校准（凭据门控、默认关闭）。
  * 全球指数（日经/富时/DAX/CAC/KOSPI/ASX/Bovespa）与现货铜：金十退役后暂无在册数据源——目录可检索、
  * 可加入自选，报价不可用（界面按「暂无数据源」展示，不编造行情）。 */
 "use strict";
@@ -596,12 +603,12 @@ const MKT_INSTRUMENTS = [
   { id: "crypto:spot:HYPEUSD", symbol: "HYPEUSD", name: { zh: "Hyperliquid", en: "Hyperliquid" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 3, providerSymbols: { coingecko: "hyperliquid", coinbase: "HYPE-USD" } },
   { id: "crypto:spot:POLUSD", symbol: "POLUSD", name: { zh: "Polygon", en: "Polygon" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 4, providerSymbols: { coingecko: "polygon-ecosystem-token", coinbase: "POL-USD" } },
   { id: "crypto:spot:SHIBUSD", symbol: "SHIBUSD", name: { zh: "柴犬币", en: "Shiba Inu" }, exchange: "CRYPTO", timezone: "UTC", currency: "USD", quoteUnit: "USD", kind: "crypto", group: "crypto", region: "GLOBAL", precision: 7, providerSymbols: { coingecko: "shiba-inu", coinbase: "SHIB-USD" } },
-  { id: "index:SSE:000001", symbol: "000001", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000001", tencent: "sh000001", jin10: "000001" }, defaultWatch: true },
-  { id: "index:CSI:000300", symbol: "000300", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000300", tencent: "sh000300", jin10: "000300" } },
-  { id: "index:CSI:000905", symbol: "000905", name: { zh: "中证500", en: "CSI 500" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000905", tencent: "sh000905" } },
-  { id: "index:SSE:000688", symbol: "000688", name: { zh: "科创50", en: "STAR 50" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000688", tencent: "sh000688" } },
-  { id: "index:SZSE:399001", symbol: "399001", name: { zh: "深证成指", en: "SZSE Component" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399001", tencent: "sz399001", jin10: "399001" } },
-  { id: "index:SZSE:399006", symbol: "399006", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399006", tencent: "sz399006", jin10: "399006" } },
+  { id: "index:SSE:000001", symbol: "000001", name: { zh: "上证指数", en: "SSE Composite" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000001", tencent: "sh000001", jin10: "000001", hithink: "000001.SH" }, defaultWatch: true },
+  { id: "index:CSI:000300", symbol: "000300", name: { zh: "沪深300", en: "CSI 300" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sh000300", tencent: "sh000300", jin10: "000300", hithink: "000300.SH" } },
+  { id: "index:CSI:000905", symbol: "000905", name: { zh: "中证500", en: "CSI 500" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000905", tencent: "sh000905", hithink: "000905.SH" } },
+  { id: "index:SSE:000688", symbol: "000688", name: { zh: "科创50", en: "STAR 50" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: { sina: "sh000688", tencent: "sh000688", hithink: "000688.SH" } },
+  { id: "index:SZSE:399001", symbol: "399001", name: { zh: "深证成指", en: "SZSE Component" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399001", tencent: "sz399001", jin10: "399001", hithink: "399001.SZ" } },
+  { id: "index:SZSE:399006", symbol: "399006", name: { zh: "创业板指", en: "ChiNext" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "点", kind: "index", group: "index", region: "CN", precision: 2, providerSymbols: {  sina: "sz399006", tencent: "sz399006", jin10: "399006", hithink: "399006.SZ" } },
   { id: "index:HKEX:HSI", symbol: "HSI", name: { zh: "恒生指数", en: "Hang Seng" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: {  sina: "rt_hkHSI", tencent: "hkHSI", jin10: "HSI" }, defaultWatch: true },
   { id: "index:HKEX:HSTECH", symbol: "HSTECH", name: { zh: "恒生科技", en: "Hang Seng Tech" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSTECH", tencent: "hkHSTECH" } },
   { id: "index:HKEX:HSCEI", symbol: "HSCEI", name: { zh: "国企指数", en: "Hang Seng CEI" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "点", kind: "index", group: "index", region: "HK", precision: 2, providerSymbols: { sina: "rt_hkHSCEI", tencent: "hkHSCEI" } },
@@ -646,16 +653,16 @@ const MKT_INSTRUMENTS = [
   { id: "etf:US:XLRE", symbol: "XLRE", name: { zh: "房地产板块", en: "Real Estate Select Sector" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "etf", group: "sector", region: "US", precision: 2, providerSymbols: { finnhub: "XLRE", tickflow: "XLRE.US" } },
   { id: "etf:US:XLC", symbol: "XLC", name: { zh: "通信服务板块", en: "Communication Services Select Sector" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "etf", group: "sector", region: "US", precision: 2, providerSymbols: { finnhub: "XLC", tickflow: "XLC.US" } },
   { id: "etf:US:XLB", symbol: "XLB", name: { zh: "原材料板块", en: "Materials Select Sector" }, exchange: "US", timezone: "America/New_York", currency: "USD", quoteUnit: "USD", kind: "etf", group: "sector", region: "US", precision: 2, providerSymbols: { finnhub: "XLB", tickflow: "XLB.US" } },
-  { id: "equity:SSE:600519", symbol: "600519", name: { zh: "贵州茅台", en: "Kweichow Moutai" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600519.SH" } },
-  { id: "equity:SZSE:000001", symbol: "000001", name: { zh: "平安银行", en: "Ping An Bank" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000001.SZ" } },
-  { id: "equity:SZSE:300750", symbol: "300750", name: { zh: "宁德时代", en: "CATL" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "300750.SZ" } },
-  { id: "equity:SSE:601318", symbol: "601318", name: { zh: "中国平安", en: "Ping An Insurance" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "601318.SH" } },
-  { id: "equity:SSE:600036", symbol: "600036", name: { zh: "招商银行", en: "China Merchants Bank" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600036.SH" } },
-  { id: "equity:SZSE:000858", symbol: "000858", name: { zh: "五粮液", en: "Wuliangye" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000858.SZ" } },
-  { id: "etf:SSE:510300", symbol: "510300", name: { zh: "沪深300ETF", en: "CSI 300 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510300.SH" } },
-  { id: "etf:SSE:510500", symbol: "510500", name: { zh: "中证500ETF", en: "CSI 500 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510500.SH" } },
-  { id: "etf:SZSE:159915", symbol: "159915", name: { zh: "创业板ETF", en: "ChiNext ETF" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "159915.SZ" } },
-  { id: "etf:SSE:588000", symbol: "588000", name: { zh: "科创50ETF", en: "STAR 50 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "588000.SH" } },
+  { id: "equity:SSE:600519", symbol: "600519", name: { zh: "贵州茅台", en: "Kweichow Moutai" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600519.SH", hithink: "600519.SH" } },
+  { id: "equity:SZSE:000001", symbol: "000001", name: { zh: "平安银行", en: "Ping An Bank" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000001.SZ", hithink: "000001.SZ" } },
+  { id: "equity:SZSE:300750", symbol: "300750", name: { zh: "宁德时代", en: "CATL" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "300750.SZ", hithink: "300750.SZ" } },
+  { id: "equity:SSE:601318", symbol: "601318", name: { zh: "中国平安", en: "Ping An Insurance" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "601318.SH", hithink: "601318.SH" } },
+  { id: "equity:SSE:600036", symbol: "600036", name: { zh: "招商银行", en: "China Merchants Bank" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "600036.SH", hithink: "600036.SH" } },
+  { id: "equity:SZSE:000858", symbol: "000858", name: { zh: "五粮液", en: "Wuliangye" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "equity", group: "equity", region: "CN", precision: 2, providerSymbols: { tickflow: "000858.SZ", hithink: "000858.SZ" } },
+  { id: "etf:SSE:510300", symbol: "510300", name: { zh: "沪深300ETF", en: "CSI 300 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510300.SH", hithink: "510300.SH" } },
+  { id: "etf:SSE:510500", symbol: "510500", name: { zh: "中证500ETF", en: "CSI 500 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "510500.SH", hithink: "510500.SH" } },
+  { id: "etf:SZSE:159915", symbol: "159915", name: { zh: "创业板ETF", en: "ChiNext ETF" }, exchange: "SZSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "159915.SZ", hithink: "159915.SZ" } },
+  { id: "etf:SSE:588000", symbol: "588000", name: { zh: "科创50ETF", en: "STAR 50 ETF" }, exchange: "SSE", timezone: "Asia/Shanghai", currency: "CNY", quoteUnit: "CNY", kind: "etf", group: "etf", region: "CN", precision: 2, providerSymbols: { tickflow: "588000.SH", hithink: "588000.SH" } },
   { id: "equity:HKEX:0700", symbol: "0700", name: { zh: "腾讯控股", en: "Tencent Holdings" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "HKD", kind: "equity", group: "equity", region: "HK", precision: 2, providerSymbols: { tickflow: "0700.HK" } },
   { id: "equity:HKEX:9988", symbol: "9988", name: { zh: "阿里巴巴", en: "Alibaba Group" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "HKD", kind: "equity", group: "equity", region: "HK", precision: 2, providerSymbols: { tickflow: "9988.HK" } },
   { id: "equity:HKEX:0005", symbol: "0005", name: { zh: "汇丰控股", en: "HSBC Holdings" }, exchange: "HKEX", timezone: "Asia/Hong_Kong", currency: "HKD", quoteUnit: "HKD", kind: "equity", group: "equity", region: "HK", precision: 2, providerSymbols: { tickflow: "0005.HK" } },
@@ -706,6 +713,18 @@ for (const ins of MKT_INSTRUMENTS) mktIndexProviderSymbols(ins);
 /* ---- 自定义资产（V4：用户经在线搜索添加；只存标识符与显示名，不含任何行情） ---- */
 /* 目录是只读常量，自定义资产登记在独立的运行期索引里：条目形态受 mktNormalizeCustomInstrument 严格校验，
  * 与内置目录同一 ID 即拒绝（内置目录优先），同一进程内幂等。上限 MKT_LIMITS.customInstrumentsMax。 */
+/* 市场命名空间 → 币种 / 时区的事实（ID 第二段是市场命名空间：上交所的股票以人民币计价、按上海时间交易，
+ * 这是市场的事实，不是猜测）。条目没给 currency / timezone 时按它补；不在表里的市场不猜（币种 null、时区 UTC）。
+ * THS 是同花顺指数 / 板块（由 A 股成分股算出）：人民币口径、北京时间，没有对应交易所。 */
+const MKT_CUSTOM_MARKET_FACTS = Object.create(null);
+MKT_CUSTOM_MARKET_FACTS.SSE = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.CSI = { currency: "CNY", timezone: "Asia/Shanghai" };   // 中证指数（目录里沪深 300 / 中证 500 的命名空间）
+MKT_CUSTOM_MARKET_FACTS.SZSE = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.BSE = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.THS = { currency: "CNY", timezone: "Asia/Shanghai" };
+MKT_CUSTOM_MARKET_FACTS.HKEX = { currency: "HKD", timezone: "Asia/Hong_Kong" };
+MKT_CUSTOM_MARKET_FACTS.US = { currency: "USD", timezone: "America/New_York" };
+MKT_CUSTOM_MARKET_FACTS.spot = { currency: "USD", timezone: "UTC" };   // 现货加密（coingecko 在线候选拼出的 crypto:spot:*，与内置同口径）
 const MKT_CUSTOM_INSTRUMENTS = Object.create(null);   // id → ins（无原型）
 function mktNormalizeCustomInstrument(raw) {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -728,8 +747,11 @@ function mktNormalizeCustomInstrument(raw) {
     clean[pid] = sym;
   }
   const exchange = typeof raw.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(raw.exchange) ? raw.exchange : market;
-  const currency = typeof raw.currency === "string" && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency : null;
-  const tz = typeof raw.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z_+\-]+){0,2}$/.test(raw.timezone) ? raw.timezone : "UTC";
+  const facts = mktIsOwn(MKT_CUSTOM_MARKET_FACTS, market) || null;
+  const currency = typeof raw.currency === "string" && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency
+    : (facts ? facts.currency : null);                     // 没给：按市场事实补；不在表里的市场不猜
+  const tz = typeof raw.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z_+\-]+){0,2}$/.test(raw.timezone) ? raw.timezone
+    : (facts ? facts.timezone : "UTC");
   return {
     id,
     symbol,
@@ -737,7 +759,7 @@ function mktNormalizeCustomInstrument(raw) {
     exchange,
     timezone: tz,
     currency,
-    quoteUnit: assetType === "fx" ? "rate" : currency,
+    quoteUnit: assetType === "fx" ? "rate" : assetType === "index" ? "点" : currency,   // 指数是点位不是货币金额（与内置指数同口径）
     kind: assetType,
     group: assetType,
     region: market,
@@ -3242,7 +3264,10 @@ function provCapabilityEntry(manifest, capability) {
  *   （需用户自备 key，本任务不注册账号、不使用用户 Token）→ APPROVED + needsCredential + 默认关闭；
  *   接口无法核实的源 BLOCKED。
  * - 2026-12-12 金十解禁：上游 MCP-only 不再构成退役理由（NO_MCP 约束网关协议；金十由适配器自己讲 MCP）。
- *   用用户提供的 Token 做了真实冒烟并留存样本，登记为「需凭据、默认关闭」。 */
+ *   用用户提供的 Token 做了真实冒烟并留存样本，登记为「需凭据、默认关闭」。
+ * - 2026-12-12 同花顺金融数据：随「参考 Financial-API 查缺补漏功能」接入（A 股个股 / ETF / 指数的检索、报价与
+ *   带复权日 K，另带新股日历与 A 股栏目快讯）。官方 REST 契约已核、本机无 Key 未做线上实测 → 与 tickflow /
+ *   finnhub 同档：APPROVED + needsCredential + 默认关闭；准入决定待维护者复核（见该条 evidence）。 */
 "use strict";
 
 /* 各源默认启用状态：全新安装开总开关后在册的源。凭据门控源恒为 false（设 key 后仍须用户显式开启）。 */
@@ -3250,7 +3275,7 @@ const MKT_PROVIDER_DEFAULTS = {
   sina: true, tencent: true, eastmoney: true,
   coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
   tickflow: false, finnhub: false,
-  bls: false, twelvedata: false, jin10: false,
+  bls: false, twelvedata: false, jin10: false, hithink: false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -3434,6 +3459,21 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["用户自备 Token（只走 Authorization 头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Token 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "报价路由排在免费源之后（优先级 9）：免费源失败时才兜底；资讯流上显式启用后会排在东财之前先被调用，受本地日预算封顶"],
     maintainerNeeds: ["归档服务条款原文并回填 evidence", "查证真实日额度后校准 MKT_DAILY_BUDGET.jin10"],
   },
+  /* ================= 2026-12-12 接入：官方契约已核、无凭据未做线上实测 ================= */
+  {
+    id: "hithink", admission: "APPROVED", approvedAt: "2026-12-12", updatedAt: "2026-12-12", needsCredential: true,
+    evidence: [
+      { kind: "spec", ref: "Hithink-Tech-Org/Financial-API@850d0e7 docs/api/{README,meta/tickers-search,a-share/prices,index/a-share-index,fund/fund-market,a-share/ipo-calendar-list,news/news-flash}.md：官方 REST 契约镜像（接口正文由官方文档源确定性同步）；逐端点核对信封 {code,message,request_id,data}、字段名、参数名（基金快照是单数 thscode）与错误码表", date: "2026-12-12" },
+      { kind: "smoke", ref: "s2/wire-samples/probe/hithink-api-nokey-search.body / hithink-api-nokey-snapshot.body（2026-12-12 无 Key 探测：引擎真实传输 + 缺省 UA，不带任何凭据）：GET /api/meta/tickers/search?q=600519&limit=1 与 GET /api/a-share/prices/snapshot?thscodes=600519.SH 均 HTTP 200、application/json，信封 {code:2003, message:\"Missing X-api-key\", data:null, request_id}——端点可达、缺省 UA 未被拦、鉴权走 X-api-key 请求头；业务错误也是 HTTP 200，2003 归 auth；响应头 x-ratelimit-limit: 15（未认证请求的档位，已认证档位未知）", date: "2026-12-12" },
+      { kind: "smoke", ref: "s2/wire-samples/probe/hithink-api-rejected-search.body / hithink-api-rejected-smoke-20261212.json（2026-12-12 用户提供的令牌，经适配器与引擎真实传输）：检索 6 次均 HTTP 200、信封 {code:2003, message:\"Invalid or revoked API key\"}，适配器归 auth；令牌未出现在任何 URL 或响应体里。该令牌不是本服务认可的 API Key（头部 kid 为 mcp-api，经查 MCP 入口的握手与工具清单不验凭据，数据调用同样回 2003）——只验证了「带凭据被拒 → auth」这条失败路径，数据路径仍未取到", date: "2026-12-12" },
+      { kind: "smoke-missing", note: "带合法 Key 的数据路径未做真实 smoke（本机没有可用 API Key；2026-12-12 用户提供的令牌被数据层拒绝，见上一条）；code=0 的响应形状只有文档依据，离线夹具按文档示例构造（spec-based）", date: "2026-12-12" },
+      { kind: "terms-missing", note: "服务条款与数据授权正文未归档（文档只写「实际权限、频率和时间范围以账号授权和接口文档为准」）；按用户自备 Key 的客户端模式登记", date: "2026-12-12" },
+      { kind: "quota-unknown", note: "官方未公布额度：本地预算沿用同类凭据源的保守硬顶（每能力 480 / 日，按真实出网 HTTP 计）", date: "2026-12-12" },
+      { kind: "decision", note: "2026-12-12 维护者指示「参考 Financial-API 查缺补漏功能」，据此登记为用户自备 Key 的客户端模式：没有供应方书面许可、带 Key 的数据路径没有线上实测（只做过无 Key 探测与一次被拒的带令牌请求）；默认关闭，设 Key 后仍须显式开启才发请求。准入决定待维护者复核", date: "2026-12-12" },
+    ],
+    conditions: ["用户自备 API Key（只走 X-api-key 请求头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "接入面只有 A 股个股 / ETF / 指数（含同花顺板块指数）的检索、报价、日线，与沪深京新股日历、A 股栏目快讯；LOF 只有快照没有日线、场外基金只有净值（不入目录）；分钟 K、港股美股行情在该服务的公开接入范围之外，不接", "路由排在免费源与 tickflow / finnhub 之后（优先级 9）"],
+    maintainerNeeds: ["复核本条准入决定（登记时维护者只给了「查缺补漏」的指示，未单独明示准入）", "归档服务条款与数据授权原文并回填 evidence", "用合法 Key 实测 search / snapshot / historical / ipo / flash 并留存样本，校准字段与量单位（ETF 文档没写成交量单位；指数文档字段表经引用链是「股」、示例量额比隐含「手」，实测前不给）；确认新股日历单次是否全量（文档提分页但没有可传的页参数）、快讯 encoded_url 的主机名与限流阈值（未认证请求响应头 x-ratelimit-limit 15；参考实现按约 5 QPS 自设客户端间隔）", "查证真实额度后校准 MKT_DAILY_BUDGET.perProvider.hithink"],
+  },
 ];
 
 /* 默认路由优先级（契约分册 §5）：已核对的官方/公开源与轻量免费源在前，延迟数据与凭据源在后。 */
@@ -3441,7 +3481,7 @@ const PROV_DEFAULT_PRIORITY = {
   "builtin-calendar": 1, sina: 1,
   tencent: 2, ustreasury: 2, coinbase: 3, coingecko: 3, fred: 3,
   fednews: 8, frankfurter: 8, tickflow: 7, finnhub: 8,
-  eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9,
+  eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
 };
 
 /* 登记门：admission 表 × 配置（× 凭据）→ { instruments, providers, routes }。
@@ -3471,6 +3511,7 @@ function mktBuildRegistry(opts) {
     tickflow: mktTickflowCreate,
     twelvedata: mktTwelveDataCreate,
     finnhub: mktFinnhubCreate,
+    hithink: mktHithinkCreate,
     jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,
@@ -7524,6 +7565,491 @@ function mktUstreasuryCreate(instruments) {
 
   return {
     id: "ustreasury",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+/* providers/15-hithink.cjs —— 同花顺金融数据（fuyao.aicubes.cn；用户自备 API Key，X-api-key 请求头）。
+ * 2026-12-12 随「参考 Financial-API 查缺补漏」接入：此前 A 股个股 / ETF 只有 tickflow 一家声明，且没有任何源能按
+ * 名称检索 A 股；本源补上「在线检索任意 A 股 / ETF / 指数（含同花顺板块指数）→ 加为自定义资产 → 报价与带复权日 K」
+ * 这条链路，另把 A 股新股日历并入财经日历、A 股栏目快讯并入资讯流。
+ * 契约依据＝参考仓库 Hithink-Tech-Org/Financial-API 快照 850d0e7 的 docs/api（接口正文由官方文档源确定性同步）：
+ *  - GET /api/meta/tickers/search?q=&asset_type=&limit=      → data:{timestamp,item:[{thscode,ticker,name,exchange,asset_type,currency,list_date,end_date,…}]}
+ *  - GET /api/a-share/prices/snapshot?thscodes=a,b           → data:{timestamp,total,item:[{thscode,last_price,price_change,price_change_ratio_pct,
+ *                                                                    open_price,high_price,low_price,prev_price,volume,turnover}]}
+ *  - GET /api/a-share-index/prices/snapshot?thscodes=a,b     → 同形（必须传 thscodes）
+ *  - GET /api/fund/market/snapshot?thscode=a,b               → 同形（参数名是单数 thscode；ETF / LOF）
+ *  - GET /api/a-share/prices/historical?thscode=&interval=1d&start=&end=&adjust=   → data:{timestamp,item:[{date_ms,open_price,high_price,
+ *                                                                    low_price,close_price,volume,turnover}]}（升序）
+ *  - GET /api/a-share-index/prices/historical?thscode=&interval=1d&start=&end=    → 同形；无 adjust（指数无复权语义）
+ *  - GET /api/fund/market/historical?thscode=&interval=1d&start=&end=             → 同形；仅 ETF，价格固定前复权
+ *  - GET /api/a-share/ipo/calendar-list?market=&status=     → data:{market,status,item:[{thscode,ticker,name,subscription_code,subscription_date,listing_date,issue_price}]}
+ *  - GET /api/news/flash/list?tag_id=&seq=                   → data:{items:[{id,seq,title,encoded_url,summary,tags,type,create_time_ms,update_time_ms}]}
+ * 信封：HTTP 200 且 code==0 才是业务成功；1xxx 参数 / 2xxx 认证与权限 / 3xxx 标的与数据 / 4001 限流 / 5xxx 服务端。
+ * 时间：毫秒 Unix；日期与交易日按 Asia/Shanghai 解释（date_ms 是交易日当地零点，bar 时间戳归一成该日的 UTC 零点）。
+ * 口径纪律：
+ *  - 快照只有整批一个「数据就绪时间」（data.timestamp＝本批最新上游有效时间），没有逐项时间：逐项都记它；它缺失时记 null
+ *    （freshness unknown），不拿本地钟冒充；
+ *  - historical 的 adjust 上游缺省是 forward：请求一律显式带 adjust，不复用上游缺省（没指定时取 none，与 tickflow 同口径）；
+ *    ETF 历史固定前复权、指数无复权——请求口径兑现不了时 bars.adjustment 记实际口径并带 adjust-forward-only 警告（图例照实显示）；
+ *  - 成交量：A 股文档写明是股（目录口径，×1）；ETF 文档没写单位，按示例的量额比推为股（待实测校准）；指数不给——文档字段表
+ *    经引用链说「与 A 股快照一致」（即股），但指数示例的量额比隐含的是手（上证综指 321000000 量对 420000000000 额），
+ *    两处对不上就不给口径不明的数；
+ *  - 端外只有日线：不声明 chart.intraday；周 / 月线多取日线由引擎聚合（时间窗 1805 天，守在 ETF 历史端点 5 个自然年的上限之内）；
+ *  - LOF 只有快照没有日线、场外基金只有净值：检索只收 a-share / a-share-index / fund-etf，不把 LOF 冒充 ETF；
+ *  - 单次 execute 内串行出网、各跳共用一个请求时限（参考实现按约 5 QPS 给上游设客户端间隔，python/marketdb/providers/rest.py）；
+ *    跨 execute 的并发由路由器与调度器决定，未另设客户端间隔。
+ * 线上实测（2026-12-12，样本在 wire-samples/probe/hithink-api-*）：无 Key 探测两端点可达（HTTP 200，code 2003 Missing X-api-key）；
+ * 用户提供的一枚令牌被数据层拒绝（REST 与 MCP 数据调用均 code 2003 Invalid or revoked API key）——code=0 的数据路径仍未实测，
+ * 离线夹具按官方文档示例构造，准入记录标「规范已核、线上待校准」。 */
+"use strict";
+
+const PROV_HT_URL = "https://fuyao.aicubes.cn";
+const PROV_HT_DAY_MS = 86400e3;
+const PROV_HT_FLASH_TAG = 21103;                       // 快讯栏目：A 股（公开六栏目之一）
+const PROV_HT_SEARCH_TYPES = "a-share,a-share-index,fund-etf";
+const PROV_HT_IPO_MARKETS = ["sh_sz", "bj"];           // 新股日历的市场分组：沪深一组、京市一组
+const PROV_HT_IPO_STATUS = ["upcoming", "subscribable", "awaiting_listing"];
+const PROV_HT_ADJUSTS = ["none", "forward", "backward"];
+/* 单次最多取的日线根数：1050 根 ≈ 4.4 年交易日，对应时间窗 1805 天，守在上游指数 / ETF「近 5 年」之内。 */
+const PROV_HT_MAX_DAILY_BARS = 1050;
+
+/* thscode 后缀 → 目录的市场命名空间（ID 第二段）。TI 是同花顺指数／板块：没有对应交易所，市场段记 THS
+ * （交易时钟不认识 → 市况如实 unknown），不冒充沪深交易所指数。 */
+const PROV_HT_MARKET_OF = Object.create(null);
+PROV_HT_MARKET_OF.SH = "SSE";
+PROV_HT_MARKET_OF.SZ = "SZSE";
+PROV_HT_MARKET_OF.BJ = "BSE";
+PROV_HT_MARKET_OF.TI = "THS";
+
+/* 检索结果的 asset_type → 目录资产类型（其余类型没有对应资产类型或没有行情端点：不入目录）。 */
+const PROV_HT_TYPE_OF = Object.create(null);
+PROV_HT_TYPE_OF["a-share"] = "equity";
+PROV_HT_TYPE_OF["a-share-index"] = "index";
+PROV_HT_TYPE_OF["fund-etf"] = "etf";
+
+/* 端点族：股票 / 指数 / 场内基金三类资产各有快照与历史端点（字段同形，路径与参数名不同——基金快照的参数名是单数 thscode）。
+ * adjust：该族历史端点是否接受 adjust 参数。 */
+const PROV_HT_ENDPOINTS = Object.create(null);
+PROV_HT_ENDPOINTS.equity = { snapshot: "/api/a-share/prices/snapshot?thscodes=", historical: "/api/a-share/prices/historical", adjust: true };
+PROV_HT_ENDPOINTS.etf = { snapshot: "/api/fund/market/snapshot?thscode=", historical: "/api/fund/market/historical", adjust: false };
+PROV_HT_ENDPOINTS.index = { snapshot: "/api/a-share-index/prices/snapshot?thscodes=", historical: "/api/a-share-index/prices/historical", adjust: false };
+
+function provHtSuffixOf(thscode) {
+  const s = String(thscode == null ? "" : thscode);
+  const i = s.lastIndexOf(".");
+  return i > 0 ? s.slice(i + 1).toUpperCase() : "";
+}
+
+/* 该资产走哪一族端点：只认股票 / ETF / 指数三类（该源没有别的资产类型的端点）。 */
+function provHtFamilyOf(ins) {
+  return ins && (ins.kind === "equity" || ins.kind === "etf" || ins.kind === "index") ? ins.kind : null;
+}
+
+/* date_ms（交易日的 Asia/Shanghai 零点）→ "YYYY-MM-DD"：加 8 小时后取 UTC 日，落在当地 [00:00, 24:00) 内的时刻都归回当天。 */
+function provHtShanghaiDate(ms) {
+  return ms == null ? null : new Date(ms + 8 * 3600e3).toISOString().slice(0, 10);
+}
+
+/* 数值参数夹取：非有限数回缺省值。 */
+function provHtClamp(v, lo, hi, dflt) {
+  const n = Math.floor(Number(v));
+  return v != null && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+}
+
+/* 信封判定（docs/api/README.md「错误处理」）：HTTP 200 且 code==0 才算成功。
+ * 2xxx → auth（冻结凭据档，不自动重试）；4001 → rate_limit（缺省冻结一档，retryAt 由本地时钟给）；3xxx → 标的不存在 /
+ * 数据未就绪 → unavailable、类型不支持 → unsupported；1xxx → invalid_data（请求形态错，不重试）；5xxx → http（服务端瞬败，
+ * 计熔断）；其余 → invalid_data。message 过脱敏器，凭据原文由出口的 provLicScrubErr 再清一层。 */
+function provHtUnwrap(body, capability, nowMs) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw mktErr("parse", "hithink " + capability + ": unexpected envelope");
+  const code = provNum(body.code);
+  if (code == null) throw mktErr("parse", "hithink " + capability + ": envelope without code");
+  if (code === 0) {
+    if (body.data == null || typeof body.data !== "object") throw mktErr("parse", "hithink " + capability + ": success without data");
+    return body.data;
+  }
+  const note = (c) => mktScrubText(body.message != null ? body.message : "code " + c);
+  if (code >= 2000 && code <= 2999) throw mktErr("auth", "hithink: " + note(code));   // 2xxx 全族是认证与权限（表内 2001 / 2003 / 2004；未列的同族码不降成数据错）
+  if (code === 4001) {
+    const e = mktErr("rate_limit", "hithink: rate limited");
+    e.retryAfterMs = MKT_LIMITS.rateLimitDefaultMs;
+    e.retryAt = nowMs + MKT_LIMITS.rateLimitDefaultMs;
+    throw e;
+  }
+  if (code === 3001) throw mktErr("unavailable", "hithink: instrument not found", { detail: "not-found" });
+  if (code === 3002) throw mktErr("unavailable", "hithink: data not ready", { detail: "not-ready" });
+  if (code === 3004) throw mktErr("unsupported", "hithink: instrument type not supported");
+  if (code >= 5000 && code <= 5999) throw mktErr("http", "hithink: upstream error " + code, { detail: "upstream-5xxx" });
+  throw mktErr("invalid_data", "hithink: " + note(code), { detail: "upstream-" + code });
+}
+
+/* 源级状况（取消 / 认证 / 限流 / 本地预算）：不是某一族端点自己的问题，批量里遇到一律整批上抛，不拿半批结果收场。 */
+function provHtIsProviderLevel(e) {
+  return e instanceof MarketError && (e.code === "cancelled" || e.code === "auth" || e.code === "rate_limit" || e.code === "budget");
+}
+
+function mktHithinkCreate(instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  const byId = Object.create(null);
+  const knownIds = Object.create(null);   // 目录里已有的资产 id（内置＋已添加的自定义）：在线检索不再给——本地检索已列出，再给会撞「已在目录」
+  const knownSymbols = Object.create(null);   // 目录里已登记的同花顺代码（大写）：内置沪深 300 记在 CSI 命名空间，只按 id 比对认不出 000300.SH
+  const ids = [];
+  for (const ins of all) {
+    if (!ins || typeof ins.id !== "string") continue;
+    knownIds[ins.id] = true;
+    if (!ins.providerSymbols || typeof ins.providerSymbols.hithink !== "string") continue;
+    knownSymbols[ins.providerSymbols.hithink.toUpperCase()] = true;
+    if (!provHtFamilyOf(ins) || !mktIsOwn(PROV_HT_MARKET_OF, provHtSuffixOf(ins.providerSymbols.hithink))) continue;   // 只认带市场后缀的股票 / ETF / 指数
+    byId[ins.id] = ins;
+    ids.push(ins.id);
+  }
+  function symbolFor(instrumentId) {
+    const ins = mktIsOwn(byId, instrumentId);
+    return ins && typeof ins.providerSymbols.hithink === "string" ? ins.providerSymbols.hithink : null;
+  }
+
+  const manifest = {
+    id: "hithink",
+    version: "2026.12",
+    authType: "header_api_key",
+    priority: 9,
+    attribution: "同花顺金融数据",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true, volumeUnit: { CN: "股" } },
+    capabilities: [
+      { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "quote.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      { capability: "quote.batch", instrumentIds: ids.slice(), quality: "live", limits: { batchMax: MKT_LIMITS.batchMax, maxBodyBytes: 512 * 1024 } },
+      { capability: "chart.ohlc", instrumentIds: ids.slice(), quality: "live", limits: { maxBars: PROV_HT_MAX_DAILY_BARS, maxBodyBytes: 2 * 1024 * 1024 } },
+      { capability: "calendar.economic", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "news.feed", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 1024 * 1024 } },
+      /* 端外没有 A 股分钟级数据：chart.intraday 不声明（详情页分时周期按「无来源」如实禁用）。 */
+    ],
+  };
+
+  /* 一次 execute 的截止时刻（真实时钟）：路由器给的 call.deadlineMs 已扣掉排队时间，从首次出网起算并按 call 对象记住——
+   * 同一次 execute 的多跳串行共用这一份时限，每跳只拿剩余部分（新股日历 6 连发不会拖成 6 个请求时限）。 */
+  const deadlineOf = new WeakMap();
+  function deadlineAtOf(call) {
+    let at = deadlineOf.get(call);
+    if (at == null) {
+      const dm = call.deadlineMs;
+      at = Date.now() + (Number.isFinite(dm) ? Math.min(MKT_LIMITS.requestMs, Math.max(1, dm)) : MKT_LIMITS.requestMs);
+      deadlineOf.set(call, at);
+    }
+    return at;
+  }
+
+  async function getJson(pathAndQuery, limitBytes, capability, call, key, nowMs) {
+    /* 入参（检索关键词）里混入凭据：出了网就是把凭据写进 URL 查询串——不发这个请求。关键词是编码后拼进 URL 的，
+     * 所以除原文还要查编码形态（Key 带保留字符时两者不同）。 */
+    const encKey = encodeURIComponent(key);
+    if (pathAndQuery.indexOf(key) >= 0 || (encKey !== key && pathAndQuery.indexOf(encKey) >= 0)) {
+      throw mktErr("invalid_data", "hithink: request rejected", { detail: "credential-in-input" });
+    }
+    const left = deadlineAtOf(call) - Date.now();
+    if (left <= 0) throw mktErr("timeout", "hithink: query deadline reached");   // 必超时的请求不发，也不占出网预算
+    const body = await provLicFetchJson(PROV_HT_URL + pathAndQuery, { "X-api-key": key }, limitBytes, "hithink", capability,
+      Object.assign({}, call, { deadlineMs: left }), key);
+    return provHtUnwrap(body, capability, nowMs);
+  }
+
+  /* 快照行 → 规范 Quote。时间是整批的数据就绪时间（上游没有逐项时间）；0 价不是有效报价（未成交 / 无数据）。 */
+  function provHtQuoteFromRow(o, instrumentId, batchTs, withVolume) {
+    const row = o == null || typeof o !== "object" ? {} : o;
+    const price = provNum(row.last_price);
+    if (price == null || price <= 0) throw mktErr("unavailable", "hithink quote: no last_price", { detail: "empty-quote" });
+    return provQuote({
+      instrumentId,
+      name: null,
+      price,
+      change: provNum(row.price_change),
+      changePercent: provNum(row.price_change_ratio_pct),
+      open: provNum(row.open_price),
+      high: provNum(row.high_price),
+      low: provNum(row.low_price),
+      previousClose: provNum(row.prev_price),
+      volume: withVolume ? provNum(row.volume) : null,
+      providerTimestamp: batchTs,
+    });
+  }
+
+  /* 一族端点取一批代码的快照：按 URL 长度分段（urlMax 512 是传输层硬上限，自定义资产代码最长 48 字符），段间串行。
+   * 回 { rows: Map<thscode 大写 → 行>, batchTs }。 */
+  async function fetchSnapshot(family, codes, call, key, capability, nowMs) {
+    const ep = PROV_HT_ENDPOINTS[family];
+    const prefix = PROV_HT_URL + ep.snapshot;
+    const chunks = [];
+    let cur = [];
+    let len = prefix.length;
+    for (const c of codes) {
+      const add = encodeURIComponent(c).length + (cur.length ? 1 : 0);
+      if (cur.length && len + add > MKT_LIMITS.urlMax - 8) { chunks.push(cur); cur = []; len = prefix.length; }
+      cur.push(c);
+      len += add;
+    }
+    if (cur.length) chunks.push(cur);
+    const rows = Object.create(null);
+    let batchTs = null;
+    let seenTs = false;
+    for (const ch of chunks) {
+      const data = await getJson(ep.snapshot + ch.map(encodeURIComponent).join(","), 512 * 1024, capability, call, key, nowMs);
+      if (!Array.isArray(data.item)) throw mktErr("parse", "hithink snapshot: unexpected shape");
+      /* 整批时间守卫：未来 / 离群过期的时间戳不让任何一行冒充实时 */
+      const ts = provNum(data.timestamp);
+      const bad = provCheckTimestamp(ts, nowMs, MKT_LIMITS.quoteMaxAgeMs);
+      if (bad) throw bad;
+      if (ts != null && (!seenTs || ts > batchTs)) { batchTs = ts; seenTs = true; }
+      for (const r of data.item) {
+        if (!r || typeof r.thscode !== "string" || r.thscode === "") continue;
+        const k = r.thscode.toUpperCase();
+        if (!mktIsOwn(rows, k)) rows[k] = r;        // 同一代码多行只认第一行，不拼接
+      }
+    }
+    return { rows, batchTs };
+  }
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    const key = provLicKeyOf(call, "hithink");
+    const nowMs = call && call.now != null ? call.now : Date.now();
+    try {
+      if (cap === "quote.latest") {
+        const id = request.instrumentId;
+        const ins = mktIsOwn(byId, id);
+        if (!ins) throw mktErr("unsupported", "hithink: no symbol for instrument");
+        const sym = ins.providerSymbols.hithink;
+        const { rows, batchTs } = await fetchSnapshot(ins.kind, [sym], call, key, cap, nowMs);
+        const row = mktIsOwn(rows, sym.toUpperCase());
+        if (!row) throw mktErr("unavailable", "hithink quote: symbol missing in response", { detail: "empty-quote" });
+        const q = provHtQuoteFromRow(row, id, batchTs, ins.kind !== "index");
+        return { quotes: [q], providerTimestamp: q.providerTimestamp };
+      }
+      if (cap === "quote.batch") {
+        const idsIn = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+        if (!idsIn.length || idsIn.length > MKT_LIMITS.batchMax) throw mktErr("invalid_data", "hithink: batch size out of range");
+        /* 按端点族分组（路由器按市场分组，同一市场里股票 / ETF / 指数仍可能混在一批） */
+        const byFamily = Object.create(null);
+        for (const id of idsIn) {
+          const ins = mktIsOwn(byId, id);
+          if (!ins) throw mktErr("unsupported", "hithink: no symbol for instrument");
+          (byFamily[ins.kind] || (byFamily[ins.kind] = [])).push(id);
+        }
+        const quotes = [];
+        let latest = null;
+        let firstErr = null;
+        for (const family of Object.keys(byFamily)) {
+          const famIds = byFamily[family];
+          let got = null;
+          try {
+            got = await fetchSnapshot(family, famIds.map((id) => byId[id].providerSymbols.hithink), call, key, cap, nowMs);
+          } catch (e) {
+            /* 一族端点失败只让这一族的项落空（路由器逐项回退到下一候选），别族的行照常交付；全族都失败才按失败收场。 */
+            if (provHtIsProviderLevel(e)) throw e;
+            if (!firstErr) firstErr = e;
+            continue;
+          }
+          for (const id of famIds) {
+            const row = mktIsOwn(got.rows, byId[id].providerSymbols.hithink.toUpperCase());
+            if (!row) continue;                                    // 上游缺行：只丢该项
+            try {
+              const q = provHtQuoteFromRow(row, id, got.batchTs, byId[id].kind !== "index");
+              quotes.push(q);
+              if (q.providerTimestamp != null && (latest == null || q.providerTimestamp > latest)) latest = q.providerTimestamp;
+            } catch (e) {
+              if (e instanceof MarketError && (e.code === "unavailable" || e.code === "invalid_data")) continue;   // 单行缺价只丢该项
+              throw e;
+            }
+          }
+        }
+        if (!quotes.length) throw firstErr || mktErr("unavailable", "hithink batch: no usable rows", { detail: "empty-series" });
+        return { quotes, providerTimestamp: latest };
+      }
+      if (cap === "chart.ohlc") {
+        const id = request.instrumentId;
+        const ins = mktIsOwn(byId, id);
+        if (!ins) throw mktErr("unsupported", "hithink: no symbol for instrument");
+        const params = request.params || {};
+        const interval = params.interval === "1w" || params.interval === "1M" ? params.interval : "1d";
+        const want = provHtClamp(params.limit, 1, 320, 120);
+        /* 端外只有日线：周线一周约 5 根、月线约 22 根，按周期放大取数再由引擎聚合（否则 180 根周线聚合出来只剩 36 根）。 */
+        const limit = interval === "1w" ? Math.min(PROV_HT_MAX_DAILY_BARS, want * 5 + 5)
+          : interval === "1M" ? Math.min(PROV_HT_MAX_DAILY_BARS, want * 22 + 10) : want;
+        const ep = PROV_HT_ENDPOINTS[ins.kind];
+        /* 请求口径与实际口径：股票按请求的 adjust（显式带，不复用上游缺省 forward）；ETF 历史固定前复权；指数无复权。 */
+        const requested = PROV_HT_ADJUSTS.indexOf(params.adjust) >= 0 ? params.adjust : "none";
+        const actual = ep.adjust ? requested : (ins.kind === "etf" ? "forward" : "none");
+        /* 时间窗按条数推：A 股一年约 243 个交易日，多给七成余量吸收长假与停牌。 */
+        const spanDays = Math.ceil(limit * 1.7) + 20;
+        const data = await getJson(ep.historical + "?thscode=" + encodeURIComponent(ins.providerSymbols.hithink) + "&interval=1d" +
+          (ep.adjust ? "&adjust=" + requested : "") + "&start=" + String(nowMs - spanDays * PROV_HT_DAY_MS) + "&end=" + String(nowMs),
+          2 * 1024 * 1024, cap, call, key, nowMs);
+        if (!Array.isArray(data.item)) throw mktErr("parse", "hithink historical: unexpected shape");
+        const withVolume = ins.kind !== "index";
+        const bars = provBars(data.item, (r) => {
+          const d = r && typeof r === "object" ? provHtShanghaiDate(provNum(r.date_ms)) : null;
+          return d ? [d, r.open_price, r.high_price, r.low_price, r.close_price, withVolume ? r.volume : null] : null;
+        }, 1).map((b) => Object.assign({}, b, { adjustment: actual }));
+        if (!bars.length) throw mktErr("unavailable", "hithink historical: empty", { detail: "empty-series" });
+        const outBars = bars.slice(-limit);
+        const bad = provCheckOhlcSeries(outBars, nowMs);
+        if (bad) throw bad;
+        return {
+          bars: outBars,
+          providerTimestamp: outBars[outBars.length - 1].timestamp,
+          warnings: actual === requested ? [] : [ins.kind === "etf" ? "adjust-forward-only" : "adjust-not-applicable"],
+        };
+      }
+      if (cap === "instrument.search") {
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { items: [], hasMore: false, providerTimestamp: nowMs };   // 纯空白不出网
+        const limit = provHtClamp(params.limit, 1, 50, 20);
+        const q = encodeURIComponent(kw);
+        const path = "/api/meta/tickers/search?q=" + q + "&asset_type=" + PROV_HT_SEARCH_TYPES + "&limit=" + String(limit);
+        /* 关键词编码后带传输层拒收的编码分隔符（百分号、斜杠等）或整条 URL 超长：不发必被拒的请求，按无匹配收场。 */
+        if (/%(?:2f|5c|00|25)/i.test(q) || (PROV_HT_URL + path).length > MKT_LIMITS.urlMax) return { items: [], hasMore: false, providerTimestamp: nowMs };
+        const data = await getJson(path, 256 * 1024, cap, call, key, nowMs);
+        if (!Array.isArray(data.item)) throw mktErr("parse", "hithink search: unexpected shape");
+        const items = [];
+        for (const r of data.item) {
+          const o = r == null || typeof r !== "object" ? {} : r;
+          const thscode = typeof o.thscode === "string" ? o.thscode : "";
+          const suffix = provHtSuffixOf(thscode);
+          const ticker = typeof o.ticker === "string" && o.ticker !== "" ? o.ticker : (suffix ? thscode.slice(0, thscode.length - suffix.length - 1) : "");
+          const type = mktIsOwn(PROV_HT_TYPE_OF, String(o.asset_type == null ? "" : o.asset_type));
+          const market = mktIsOwn(PROV_HT_MARKET_OF, suffix);
+          if (!/^[A-Za-z0-9._-]{1,24}$/.test(ticker) || !type || !market) continue;   // 规范外类型 / 后缀：不入目录
+          if (o.end_date != null) continue;                     // 已到期（退市）的不给
+          /* 目录里已有的（内置或已添加的自定义）：本地检索已列出——按规范 id 或已登记的同花顺代码任一命中即跳过 */
+          if (mktIsOwn(knownIds, type + ":" + market + ":" + ticker) || mktIsOwn(knownSymbols, thscode.toUpperCase())) continue;
+          items.push({
+            symbol: ticker,
+            name: o.name == null ? null : String(o.name),
+            exchange: market,
+            region: "CN",
+            currency: typeof o.currency === "string" && /^[A-Z]{3}$/.test(o.currency) ? o.currency : "CNY",   // 币种照上游给（文档字段）；缺了才按人民币
+            instrumentType: type,
+            providerSymbol: thscode,
+            providerId: "hithink",
+          });
+          if (items.length >= limit) break;
+        }
+        return { items, hasMore: false, providerTimestamp: nowMs };
+      }
+      if (cap === "calendar.economic") {
+        /* 新股日历：沪深、京市两个市场 × 三个发行阶段，各取一次（市场与阶段都是单值必填，并不成更少的请求）；上游只给在途记录，
+         * 没有时间窗与可传的分页参数（文档写「分页从 1 开始、实际记录范围以返回值为准」——单次是否全量待实测校准），窗口过滤由服务层做。 */
+        const recs = [];
+        for (const market of PROV_HT_IPO_MARKETS) {
+          for (const status of PROV_HT_IPO_STATUS) {
+            const data = await getJson("/api/a-share/ipo/calendar-list?market=" + market + "&status=" + status, 256 * 1024, cap, call, key, nowMs);
+            if (!Array.isArray(data.item)) throw mktErr("parse", "hithink ipo: unexpected shape");
+            recs.push.apply(recs, data.item);
+          }
+        }
+        /* 同一只新股可能同时出现在多个阶段：按代码合并，字段以信息量最大的一条为准，不拼接两行。 */
+        const best = Object.create(null);
+        for (const r of recs) {
+          const o = r == null || typeof r !== "object" ? {} : r;
+          const code = typeof o.ticker === "string" && o.ticker !== "" ? o.ticker : (typeof o.thscode === "string" ? o.thscode : "");
+          if (!code) continue;
+          const rich = ["name", "subscription_date", "listing_date", "issue_price"].filter((k) => o[k] != null).length;
+          const prev = mktIsOwn(best, code);
+          if (!prev || rich > prev.rich) best[code] = { rich, o };
+        }
+        const events = [];
+        /* 一条发行记录出两个全天事件：申购日（重要性 2）与上市日（重要性 1）。日期未定（上市日常为 null）的不编。 */
+        const push = (kind, rec, dateStr, importance, zh, en) => {
+          const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr == null ? "" : dateStr));
+          if (!m) return;
+          const code = typeof rec.ticker === "string" && rec.ticker !== "" ? rec.ticker : String(rec.thscode);
+          const name = rec.name == null ? code : String(rec.name);
+          const bj = provHtSuffixOf(rec.thscode) === "BJ";
+          const subCode = kind === "sub" && typeof rec.subscription_code === "string" && rec.subscription_code !== "" && rec.subscription_code !== code
+            ? rec.subscription_code : null;
+          const price = rec.issue_price == null ? null : provRound(rec.issue_price, 2);   // 未定价（null）不补零
+          const scheduledAt = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - 8 * 3600e3;   // 当地零点作日期标记
+          events.push({
+            id: "hithink-ipo-" + kind + ":" + code,
+            sourceId: "hithink",
+            scheduledAt,
+            timezone: "Asia/Shanghai",
+            allDay: true,
+            timeVerified: false,                                   // 全天事件：没有精确时刻
+            country: "CN",
+            currency: "CNY",
+            title: zh + "：" + name + "（" + code + (bj ? " · 北交所" : "") + "）" + (subCode ? " · 申购代码 " + subCode : "") + (price != null ? " · 发行价 " + price + " 元" : ""),
+            titleEn: en + ": " + name + " (" + code + (bj ? " · BSE" : "") + ")" + (subCode ? " · code " + subCode : "") + (price != null ? " · issue price " + price + " CNY" : ""),
+            importance,
+            actual: null,
+            forecast: null,
+            previous: null,
+            unit: null,
+            status: scheduledAt > nowMs ? "scheduled" : "awaiting",   // 没有公布值：到点后 awaiting，不伪造
+            affect: null,
+            updatedAt: null,
+            scopeNote: "ipo-cn",
+          });
+        };
+        for (const code of Object.keys(best)) {
+          const rec = best[code].o;
+          push("sub", rec, rec.subscription_date, 2, "新股申购", "IPO subscription");
+          push("list", rec, rec.listing_date, 1, "新股上市", "IPO listing");
+        }
+        events.sort((a, b) => a.scheduledAt - b.scheduledAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        return { events, providerTimestamp: nowMs, warnings: ["ipo-calendar-cn"] };
+      }
+      if (cap === "news.feed") {
+        /* A 股栏目快讯：首屏 seq=0，翻历史传上一页末条的 seq。上游没有页长参数：多给的按 limit 截断，游标记在
+         * 实际交付的末条上（不是上游页末条），续页从它之后接着取；空页＝没有更多历史。 */
+        const params = request.params || {};
+        if (params.cursor != null && !(typeof params.cursor === "string" && /^\d{1,20}$/.test(params.cursor))) {
+          throw mktErr("invalid_data", "hithink flash: bad cursor");   // 不是本源发过的游标：不悄悄回到首屏重发一遍
+        }
+        const cursor = params.cursor == null ? "0" : params.cursor;
+        const limit = provHtClamp(params.limit, 1, 50, 20);
+        const data = await getJson("/api/news/flash/list?tag_id=" + String(PROV_HT_FLASH_TAG) + "&seq=" + cursor, 1024 * 1024, cap, call, key, nowMs);
+        if (!Array.isArray(data.items)) throw mktErr("parse", "hithink flash: unexpected shape");
+        const page = data.items.slice(0, limit);
+        const items = [];
+        for (const r of page) {
+          const o = r == null || typeof r !== "object" ? {} : r;
+          const idv = typeof o.id === "string" && o.id !== "" ? o.id : (o.create_time_ms != null && o.title != null ? provStableHash(String(o.create_time_ms) + "|" + String(o.title)) : "");
+          if (!idv || typeof o.title !== "string" || o.title === "") continue;
+          items.push({
+            id: "hithink:" + idv,
+            providerId: "hithink",
+            publishedAt: provNum(o.create_time_ms),
+            title: o.title,
+            summary: o.summary == null ? null : String(o.summary),
+            url: typeof o.encoded_url === "string" && /^https:\/\//.test(o.encoded_url) ? o.encoded_url : null,
+            importance: null,                                     // 上游没有重要性口径：不猜
+            tags: Array.isArray(o.tags) ? o.tags.map((t) => (t && typeof t.name === "string" ? t.name : null)).filter((x) => x != null) : [],
+          });
+        }
+        const last = page[page.length - 1];
+        const hasMore = page.length > 0 && last != null && typeof last.seq === "string" && /^\d{1,20}$/.test(last.seq);
+        return {
+          items,
+          cursor: hasMore ? String(last.seq) : null,
+          hasMore,
+          providerTimestamp: items.reduce((m, it) => (it.publishedAt != null && (m == null || it.publishedAt > m) ? it.publishedAt : m), null),
+        };
+      }
+      throw mktErr("unsupported", "hithink: capability not declared");
+    } catch (e) {
+      throw provLicScrubErr(provLicWrapErr(e, "hithink", cap), key);
+    }
+  }
+
+  return {
+    id: "hithink",
     manifest,
     priority: manifest.priority,
     declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
