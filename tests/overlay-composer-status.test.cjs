@@ -278,7 +278,12 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
   assert.ok(overlay.includes("br = (visCell || csRow || bar).getBoundingClientRect();"), '行态超限气泡量可见格（零矩形防御）');
   assert.ok(overlay.includes('window.__zuCsMascotTick === csMascotLift'), 'dispose 钩子身份守卫（多实例不误摘）');
   assert.ok(overlay.includes('e.key === LS.csNativeAfter || e.key === LS.csDivs || e.key === LS.csNativeHide'), 'cs 键跨窗同步监听');
-  assert.ok(overlay.includes('if (!csTryAt) csTryAt = Date.now();'), '锚缺失冷却降频（旧宿主无行防每帧全树查询）');
+  assert.ok(overlay.includes('if (csTryAt && Date.now() - csTryAt < 250) return;'), '锚缺失冷却罩住 csMount 本体（v782）');
+  assert.ok(overlay.includes('if (ov() > 1) { el2.setAttribute("data-zu-folded", "1"); break; }'), '试摊收回与折叠外门同口径 ov()>1（v782 恒真式返工钉）');
+  assert.ok(overlay.split('? "contents" : "flex"').length - 1 >= 2, 'contents 分流双位点齐全（compact+track，计数钉防单点变异存活）');
+  assert.equal(overlay.split('csLooseClean();').length - 1, 5, 'csLooseClean 五调用点（csDetach/对账回退/回退分流/非cs分支/kind翻转）');
+  assert.ok(overlay.split('bar.classList.remove("zu-cs", "zu-cs-icon", "zu-caps")').length - 1 >= 3, '形态皮清理在位（csLooseClean＋既有主题链两处；删 csLooseClean 内行会跌破下限）');
+  assert.ok(overlay.includes('csLooseClean(); csBox.setAttribute("data-zu-kind", kind)'), 'kind 翻转先剥行态格内联');
 });
 
 test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行并入走 display:contents', () => {
@@ -299,6 +304,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('[data-raxbox-composer-divider][data-zu-on=\'1\']{display:block}'), '分界线由 data-zu-on 驱动');
 });
 
-test('VERSION 台账已升版（v781）', () => {
-  assert.ok(overlay.includes('var VERSION = "v781"'));
+test('VERSION 台账已升版（v782）', () => {
+  assert.ok(overlay.includes('var VERSION = "v782"'));
 });

@@ -63113,7 +63113,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v781";   // v780 old → v781 new（issue 903 审查修复批：行折叠试摊回展（scrollWidth 量不出富余＝回展曾是死代码）；compact 恢复显形按行态写 contents；宽限回退按主题分流＋行态遗留物清理（csLooseClean）；锚缺失 250ms 冷却；自愈重指过 zuCsHidden；合并跨锚侧别不拼；超限气泡行态量可见格；cs 七键跨窗同步；dispose 钩子身份守卫；上一跳 v780=宠物舞台让位）
+    var VERSION = "v782";   // v781 old → v782 new（issue 903 二轮审查返工：试摊回展收回判定 ov()>1-FOLD_HYS 恒真（FOLD_HYS=24 → ov()>-23）改与折叠外门同口径 ov()>1；锚缺失冷却门上移罩住 csMount 本体；csMount kind 翻转（row↔toolbar）先 csLooseClean 剥行态格内联；上一跳 v781=首轮审查修复批）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -85266,15 +85266,15 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (!foldedOne) break;
       }
       if (ov() <= 1) {
-        /* v781 试摊回展：scrollWidth 恒 ≥ clientWidth（以它为下限量不出富余，回展分支曾是死代码——
-         * 折叠集永久冻结），改为临时回展一格量真实 ov()：放得下（≤1−FOLD_HYS 迟滞带）留展开继续，
-         * 放不下收回即停。每拍至多摊折数次数次回流，节奏 250ms 可控 */
+        /* v782 试摊回展：scrollWidth 恒 ≥ clientWidth 量不出富余（v781 首版收回判定 ov()>1-FOLD_HYS
+         * 即 ov()>-23 恒真，试摊被逐步撤销＝二轮审查抓回）——收回改与折叠外门同口径 ov()>1：
+         * 试摊本身即测量，放不下才收回，天然带迟滞；放得下留展开继续摊下一格 */
         var backs = zuBarFoldOrder(cells.filter(function (c) { return !vis(c); }).map(function (c) { return c.dataset.zuKey || "system"; }), state.barPriority);
         for (var bi = backs.length - 1; bi >= 0; bi--) {
           var el2 = main.querySelector('.it[data-zu-key="' + backs[bi].key + '"]');
           if (!el2 || vis(el2)) continue;
           el2.setAttribute("data-zu-folded", "0");   // 试摊
-          if (ov() > 1 - FOLD_HYS) { el2.setAttribute("data-zu-folded", "1"); break; }
+          if (ov() > 1) { el2.setAttribute("data-zu-folded", "1"); break; }
         }
       }
       var n = cells.filter(function (c) { return !vis(c); }).length;
@@ -85392,7 +85392,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         return false;
       }
       try {
-        if (csBox.getAttribute("data-zu-kind") !== kind) csBox.setAttribute("data-zu-kind", kind);
+        if (csBox.getAttribute("data-zu-kind") !== kind) { csLooseClean(); csBox.setAttribute("data-zu-kind", kind); }   // v782：kind 翻转（row↔toolbar）先剥行态格内联（order/合并对/✂线），防骑进工具行
         if (csBox.parentElement !== a.parent || csBox.nextElementSibling !== a.before) a.parent.insertBefore(csBox, a.before);   // 含就位校正（React 重排邻居后）
         if (bar.parentElement !== csGroup) csGroup.appendChild(bar);
         bar.classList.remove("zu-in");
@@ -85420,11 +85420,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         csMode = false;   // 引用失效：重走挂载（幂等，不重复创建）
       }
       if (!cardCache) return;
+      /* v782 锚点缺失冷却罩住 csMount 本体（v781 只罩了回退段——zuCsFindRowAnchor 的 closest+全树
+       * 查询才是热路径大头）：首试立即、失败后 250ms 一试、成功清零恢复逐拍；就位早退在前面不经过此门 */
+      if (csTryAt && Date.now() - csTryAt < 250) return;
       if (csMount()) { csTryAt = 0; releasePads(); cardMode = false; return; }
-      /* v781 锚点缺失冷却：旧版宿主根本无胶囊行时这里是每帧 closest+全树查询的常驻热路径，
-       * 失败后 250ms 一试即可（成功即清零恢复逐拍）；bar 断连的 1.2s 宽限判定不受影响 */
-      if (!csTryAt) csTryAt = Date.now();
-      else if (Date.now() - csTryAt < 250) return;
       csTryAt = Date.now();
       /* v779：锚点瞬态缺失（宿主胶囊行 React 重建窗口）先握住行形态宽限 1.2s 重试，不翻独立行——
        * 每次翻形态都是整行布局跳变（hover 链重建=用户看到的闪烁）；宽限耗尽才退独立行 */
