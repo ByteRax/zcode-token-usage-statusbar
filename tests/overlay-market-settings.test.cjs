@@ -811,6 +811,10 @@ test('按源凭据：保存走 market-credential-write（providerId 进载荷、
   assert.equal(a.ctx.zuMktSettingsClick(A.els.credSave), true);
   assert.equal(a.calls.requests.filter((r) => r.action === 'market-credential-write').length, 0, '长度不足不发请求');
   assert.match(A.els.note.textContent, /8–256/, '行内报长度错');
+  // v777 凭据行状态字同位反馈（v758 重放）：错误落在按钮旁（顶部提示在长面板里滚出视口），着错误色
+  assert.equal(A.els.credState.hidden, false, '凭据行反馈可见');
+  assert.match(A.els.credState.textContent, /8–256/, '长度错落在凭据行状态字');
+  assert.equal(A.els.credState.classList.contains('zu-mkt-cred-err'), true, '错误着错误色');
   // 保存：载荷 {action:'set', providerId, token}；成功回执清空输入并给行内反馈；凭据原文只进这一个请求
   const B = mkPanel();
   const b = mkctx({
@@ -827,6 +831,13 @@ test('按源凭据：保存走 market-credential-write（providerId 进载荷、
   assert.deepEqual(j(b.lastCred), { credential: { action: 'set', providerId: 'finnhub', token: 'tok-1234567890' } }, '凭据只经请求载荷（带 providerId），不进配置补丁');
   assert.equal(B.els.tok.value, '', '成功后清空输入（只写不读）');
   assert.match(B.els.note.textContent, /已保存 Finnhub Token/, '成功反馈内联带源名');
+  // v777 成功也落凭据行状态字（成功色）；4s 后由下一次同步让位回状态文件的如实状态
+  assert.match(B.els.credState.textContent, /已保存 Finnhub Token/, '成功反馈落凭据行状态字');
+  assert.equal(B.els.credState.classList.contains('zu-mkt-cred-ok'), true, '成功着成功色');
+  b.ctx.__setNow(b.ctx.Date.now() + 4001);
+  b.ctx.zuMktSettingsSync(B.panel);
+  assert.equal(B.els.credState.textContent, '未设置', '成功 4s 后回到状态文件如实值（finnhub 未设置）');
+  assert.equal(B.els.credState.classList.contains('zu-mkt-cred-err'), false, '回落不带错误色');
   // 失败：草稿保留可改了重试
   const C = mkPanel();
   const c = mkctx({
@@ -838,6 +849,13 @@ test('按源凭据：保存走 market-credential-write（providerId 进载荷、
   c.ctx.zuMktSettingsClick(C.els.credSave);
   assert.equal(C.els.tok.value, 'tok-1234567890', '失败保留草稿');
   assert.match(C.els.note.textContent, /保存失败/, '失败反馈内联');
+  // v777 失败落凭据行状态字（错误色）且不过期（保留到下一次凭据操作）；按源固定行只亮自己那行
+  assert.match(C.els.credState.textContent, /保存失败/, '失败反馈落凭据行状态字');
+  assert.equal(C.els.credState.classList.contains('zu-mkt-cred-err'), true, '失败着错误色');
+  c.ctx.zuMktSettingsSync(C.panel);
+  assert.match(C.els.credState.textContent, /保存失败/, '失败反馈随同步保留（无 4s 过期）');
+  assert.ok(!/保存失败/.test(String(C.els.cred.jin10.state.textContent)), '别行文本不是 tickflow 的反馈（pid 只亮匹配行）');
+  assert.equal(C.els.cred.jin10.state.classList.contains('zu-mkt-cred-err'), false, '别行不着 tickflow 的错误色');
   // 清除：载荷 {action:'clear', providerId}
   const D = mkPanel();
   const d = mkctx({

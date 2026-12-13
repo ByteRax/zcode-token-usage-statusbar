@@ -43,6 +43,8 @@ var zuMktLastPid = null;    /* 上次见过的状态文件 pid：扩展进程换
 var zuMktCorrupt = false;  /* get 回执 corrupt：配置文件存在但 JSON 解析失败 */
 var zuMktNote = null;      /* 分区自己的操作反馈 {text, err}；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次操作 */
 var zuMktNoteAt = 0;
+var zuMktCredMsg = null;   /* 凭据行自己的行内反馈 {text, err, pid}：落在凭据行状态字里——分区顶部的提示在长面板里常滚出视口，保存/清除的结果要在按钮旁看得见；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次凭据操作 */
+var zuMktCredMsgAt = 0;
 function zuMktEsc(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -105,6 +107,7 @@ function zuMktSettingsHtml() {
     '.zu-mkt .zu-mkt-tok{width:210px;height:28px;padding:0 8px;box-sizing:border-box;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
     '.zu-mkt .zu-mkt-credstate{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));white-space:nowrap}' +
     '.zu-mkt .zu-mkt-credstate.zu-mkt-cred-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}' +
+    '.zu-mkt .zu-mkt-credstate.zu-mkt-cred-err{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}' +
     '.zu-mkt .zu-mkt-cred-note{min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}' +
     '</style>';
   h += '<div class="zu-mkt-status" role="status" aria-live="polite"></div>' +
@@ -303,24 +306,30 @@ function zuMktCredentialSend(action, root, fromEl) {
   var pid = blk && blk.getAttribute ? blk.getAttribute("data-zu-mkt-cred-pid") : null;
   pid = typeof pid === "string" ? pid : "";
   try { input = blk && blk.querySelector ? blk.querySelector(".zu-mkt-tok") : null; } catch (e1) { input = null; }
+  /* v758 凭据行内反馈：结果除分区顶部提示外，同步落进该行状态字（按钮旁、滚到哪都看得见） */
+  function credNote(text, err) {
+    zuMktNoteShow(text, err);
+    zuMktCredMsg = { text: text, err: err === true, pid: pid };
+    zuMktCredMsgAt = Date.now();
+  }
   /* 源标识必须是登记内需凭据的源：免 key 源 / 畸形 DOM 的凭据行不发请求（主进程域还有一道同款门） */
   var known = false;
   for (var i = 0; i < ZU_MKT_SOURCES.length; i++) {
     if (ZU_MKT_SOURCES[i][0] === pid && ZU_MKT_SOURCES[i][3] === true) { known = true; break; }
   }
   if (!known) {
-    zuMktNoteShow(L("这一行没有对应的数据源", "This credential row has no matching source"), true);
+    credNote(L("这一行没有对应的数据源", "This credential row has no matching source"), true);
     zuMktSyncOpen();
     return;
   }
   var token = input && typeof input.value === "string" ? input.value.replace(/^\s+|\s+$/g, "") : "";   // 粘贴常带首尾空白：trim 后再校验/落盘（工作区设置页同口径）
   if (action === "set" && (token.length < 8 || token.length > 256)) {
-    zuMktNoteShow(L("Token 长度需在 8–256 字符", "Token must be 8–256 characters"), true);
+    credNote(L("Token 长度需在 8–256 字符", "Token must be 8–256 characters"), true);
     zuMktSyncOpen();   // 早退分支也要落行内提示（成功/失败路径末尾各有一次同步，这里补齐）
     return;
   }
   if (typeof pluginRequest !== "function" || (typeof stale === "function" && stale())) return;
-  zuMktNoteShow(action === "set"
+  credNote(action === "set"
     ? L("正在保存 ", "Saving ") + zuMktEsc(zuMktSourceName(pid)) + L(" Token…", " token…")
     : L("正在清除 ", "Clearing ") + zuMktEsc(zuMktSourceName(pid)) + L(" Token…", " token…"), false);
   zuMktSyncOpen();
@@ -328,14 +337,14 @@ function zuMktCredentialSend(action, root, fromEl) {
     if (typeof stale === "function" && stale()) return;
     if (res && res.ok === true) {
       if (action === "set" && input) input.value = "";
-      zuMktNoteShow(action === "set"
+      credNote(action === "set"
         ? L("已保存 ", "Saved ") + zuMktEsc(zuMktSourceName(pid)) + L(" Token", " token")
         : L("已清除 ", "Cleared ") + zuMktEsc(zuMktSourceName(pid)) + L(" Token", " token"), false);
     } else if (res && zuMktIsRestartErr(res)) {
       zuMktNeedRestart = true;
-      zuMktNoteShow(L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here"), true);
+      credNote(L("需要重启 ZCode 后才能在这里改行情设置", "Restart ZCode to edit market quotes settings here"), true);
     } else {
-      zuMktNoteShow(zuMktFailText(res), true);   // invalid-input（带键名）/busy/原始报错各有专句，与配置写路径同口径
+      credNote(zuMktFailText(res), true);   // invalid-input（带键名）/busy/原始报错各有专句，与配置写路径同口径
     }
     zuMktSyncOpen();
   });
@@ -580,12 +589,21 @@ function zuMktSettingsSync(panelEl) {
       var credNote = root.querySelector('[data-zu-mkt-crednote="' + credPid + '"]');
       if (credNote) credNote.hidden = !(credState === true && !(cfg && cfg.market_providers && cfg.market_providers[credPid] && cfg.market_providers[credPid].enabled === true));
     } catch (eCn) { /* 同上 */ }
-    credSpan.hidden = credState === null;
-    if (credState !== null) {
-      credSpan.textContent = credState === true ? L("已设置 ✓", "Set ✓") : L("未设置", "Not set");
+    /* v758 重放：行内操作反馈优先于状态字（只落在 pid 匹配的那一行）；保存/清除的结果就落在按钮旁（分区
+     * 顶部的全局提示在长面板里常滚出视口）；成功 4s 后由下一次同步清掉（无定时器），失败保留到下一次凭据操作。 */
+    if (zuMktCredMsg && zuMktCredMsg.err !== true && Date.now() - zuMktCredMsgAt > 4000) zuMktCredMsg = null;
+    var rowMsg = zuMktCredMsg && zuMktCredMsg.pid === credPid ? zuMktCredMsg : null;
+    credSpan.hidden = !rowMsg && credState === null;
+    if (rowMsg || credState !== null) {
+      credSpan.textContent = rowMsg ? rowMsg.text : (credState === true ? L("已设置 ✓", "Set ✓") : L("未设置", "Not set"));
       if (credSpan.classList && typeof credSpan.classList.add === "function") {
-        if (credState === true) credSpan.classList.add("zu-mkt-cred-ok");
-        else credSpan.classList.remove("zu-mkt-cred-ok");
+        if (rowMsg && rowMsg.err === true) { credSpan.classList.add("zu-mkt-cred-err"); credSpan.classList.remove("zu-mkt-cred-ok"); }
+        else if (rowMsg) { credSpan.classList.add("zu-mkt-cred-ok"); credSpan.classList.remove("zu-mkt-cred-err"); }
+        else {
+          if (credState === true) credSpan.classList.add("zu-mkt-cred-ok");
+          else credSpan.classList.remove("zu-mkt-cred-ok");
+          credSpan.classList.remove("zu-mkt-cred-err");
+        }
       }
     }
   }

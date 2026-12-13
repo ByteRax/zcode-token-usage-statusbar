@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v776";   // v775 old → v776 new（设置页「天气效果」总开关的说明跟上昼夜天象归入总开关：不再说昼夜像素摆件不受影响，写明太阳与月亮随总开关；上一跳 v775=昼夜天象归入天气效果总开关）
+    var VERSION = "v777";   // v776 old → v777 new（行情凭据行操作反馈内联 v758 重放：保存/清除的结果落按钮旁状态字，成功 4s 让位、失败保留，按源固定行只亮自己那行；上一跳 v776=设置页「天气效果」总开关的说明跟上昼夜天象归入总开关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
