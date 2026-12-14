@@ -63115,7 +63115,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v784";   // v783 old → v784 new（issue 903 审查收口批：VM 切片守卫（csMode/zuCsBlockSync/zuIcon/getAttribute/读侧归一化函数——裸引用会中止 state 读取 try 块连累全部后续读取）；药丸浮动态根修＝摘皮/绑 surface 时机改到真进/真离 cs 形态（spawn 早拍 cardCache 未发现时旧结构丢皮丢垫高，dock gapAbove −8 实证）；mountInCard/mountBelowCard 只清 contents 残留并同步 curDisplay 哨兵（compact 隐藏态被清显实修）；c-input/c-border-hover token 注册形；kind 翻转摘 csRowMo；折叠试摊/冷却门/token 棘轮随批）
+    var VERSION = "v785";   // v784 old → v785 new（行并入 ⚙ 甩最左根修：csApplyRowLayout 三处盖章（格/⚙⋯尾件/✂线）由「只比 __zuCsSide 记账」改「记账＋实际 style.order 双核对」——回退独立行一拍里 morph 抹格子内联 order 而记账存活、side 未变，补写被永久跳过，⚙ 独挂 -1 甩到最左且不自愈（2026-12-14 真机探针实证）；胶囊 ⚙ 图标偏左 2px 根修：⚙ 单独对称内距 9/9——共享胶囊皮 8/10 是给「图标+尾文」的格与 ⋯，纯图标钮被连带不对称（真机 leftGap 8.5/rightGap 10.5 实证））
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -65600,6 +65600,10 @@ function zuRcTopMenuKey(e) {
       ".zusage-root.zu-caps .zu-main>.it.zu-speed:not([data-zu-speed-min='1']){padding-left:8px;padding-right:10px}" +
       ".zusage-root.zu-caps .zu-more,.zusage-root.zu-caps .zu-gear{height:32px;min-width:32px;padding:0 10px 0 8px;border-radius:9999px;border:0.5px solid var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent)));background:var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e)));box-shadow:var(--shadow-composer-soft,none);gap:6px;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zusage-root.zu-caps .zu-more:hover,.zusage-root.zu-caps .zu-more[aria-expanded='true'],.zusage-root.zu-caps .zu-gear:hover{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e))) 50%,transparent);border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
+      /* ⚙ 纯图标钮不吃共享的不对称内距：胶囊皮 8/10 是给「图标+尾文」的格与 ⋯（右侧多出的留白给文字），
+       * ⚙ 只有 14px 图标，8/10 会让墨迹偏左 2px（2026-12-14 真机实测 leftGap 8.5 / rightGap 10.5）。
+       * 9/9 恰好 32px 盒居中；须排在共享皮规则之后（同特异性源序取胜） */
+      ".zusage-root.zu-caps .zu-gear{padding:0 9px}" +
       /* 减少动态偏好：关闭呼吸/闪烁/弹框动画与悬浮过渡。整组必须排在全部受控规则
        * 之后——@media 不增特异性，同特异性按源序后者胜，放前面会被后置基础规则
        * 压成死代码（v316 按钮 transition、v105 弹框 animation 均实证过）。 */
@@ -85200,12 +85204,17 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var cells = main.querySelectorAll(":scope > .it");
       for (var i = 0; i < cells.length; i++) {
         var side = zuCsSideOf(cells[i].dataset.zuKey || "system", state.csNativeAfter, order);
-        if (cells[i].__zuCsSide !== side) { cells[i].style.order = side === -1 ? "-1" : "1"; cells[i].__zuCsSide = side; }
+        /* v785：记账须与实际内联值双核对——回退独立行的一拍里 render morph 故意抹掉 style.order
+         * （zuBarKeepAttr 非行态不保 style，防行态内联泄漏进独立形态），而 __zuCsSide 记账在元素上
+         * 存活、side 又没变，只比记账就永远跳过补写：格子退化成 order:0、⚙ 独挂 -1 甩到最左
+         * （2026-12-14 真机两次相隔十分钟探针实证：格 ord 全空、⚙ ord=-1 且持续不自愈）。 */
+        var wantOrd = side === -1 ? "-1" : "1";
+        if (cells[i].__zuCsSide !== side || cells[i].style.order !== wantOrd) { cells[i].style.order = wantOrd; cells[i].__zuCsSide = side; }
       }
       var tailSide = zuCsSideOf(order[order.length - 1] || "system", state.csNativeAfter, order);
       var tailEls = [moreButton, gear];
       for (var t = 0; t < tailEls.length; t++) {
-        if (tailEls[t] && tailEls[t].__zuCsSide !== tailSide) { tailEls[t].style.order = tailSide === -1 ? "-1" : "1"; tailEls[t].__zuCsSide = tailSide; }
+        if (tailEls[t] && (tailEls[t].__zuCsSide !== tailSide || tailEls[t].style.order !== (tailSide === -1 ? "-1" : "1"))) { tailEls[t].style.order = tailSide === -1 ? "-1" : "1"; tailEls[t].__zuCsSide = tailSide; }
       }
       var want = {}, d, k;
       for (d = 0; d < state.csDivs.length; d++) want[state.csDivs[d]] = true;
@@ -85227,7 +85236,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           csDivEls[k] = el;
         }
         var dSide = zuCsSideOf(k, state.csNativeAfter, order);
-        if (el.__zuCsSide !== dSide) { el.style.order = dSide === -1 ? "-1" : "1"; el.__zuCsSide = dSide; }
+        if (el.__zuCsSide !== dSide || el.style.order !== (dSide === -1 ? "-1" : "1")) { el.style.order = dSide === -1 ? "-1" : "1"; el.__zuCsSide = dSide; }   // v785 同款双核对
         if (el.parentElement !== main || el.previousElementSibling !== anchor) main.insertBefore(el, anchor.nextSibling);
       }
       csMergeApply();
