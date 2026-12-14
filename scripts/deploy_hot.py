@@ -946,6 +946,11 @@ def audit_runtime_closure(run_dir, overrides=None):
     have = set(names) | set(overrides)
     view_files = set(PLUGIN_VIEW_FILES)
     for name in scan:
+        # 闭包只看代码：其余文件（锁文件、配置、字节码缓存…）一个字节都不读。业务域部署在
+        # plugin-runtime.lock 锁内做预演，Windows 的 msvcrt 锁是强制锁——读自己正持着的锁文件就是
+        # PermissionError，整批部署带栈中止（每日巡检 WDA-245）
+        if not name.endswith(".py") and not (name.endswith((".cjs", ".js")) and name not in view_files):
+            continue
         data = overrides.get(name)
         if data is None:
             data = read_bytes(run_dir / name)
