@@ -161,7 +161,7 @@
   - `limit`：默认 200、上限 1000；追踪用小页。`cursor`：不透明串，绑定 scope、filter 与数据版本（工作包候选请求里的独立 `revision` 键并入这里，不另设请求键），稳定按 `(started_at, 源行 id)` 排序，过期显式重查，不可跨源复用。
   - `tz_offset_min`：日界按调用方时区偏移计算，响应回写所用偏移；UTC 时刻与本地日界都明确。
 - **响应**：`{v:1, ok:true, op, query_id, source_key, capability, coverage, data, next_cursor, as_of_ms}`。
-  - `coverage`：`{eligible, total, excluded_by_reason, from_ms, to_ms, partial, truncated}`。`total`＝进入该操作扫描统计的行数：requests/trace/models 计全部扫描行（缺端点等坏行也计入并按原因排除）；history 的日桶聚合只计可落日的行（缺 `completed_at` 的行进 `excluded_by_reason` 但不计 `total`——日桶没有「无日」的落点）。
+  - `coverage`：`{eligible, total, excluded_by_reason, from_ms, to_ms, partial, truncated}`。`total`＝进入该操作扫描统计的行数：requests/trace/models 计全部扫描行（缺端点等坏行也计入并按原因排除）；history/overview 按 started_at 落桶（跨日请求归开始那天）：桶键（started_at）损坏、或终态行缺/坏 `completed_at` 才置 `partial`——history 同时记 `excluded_by_reason` 并计 `total`（日桶没有「无日」的落点），overview 的 coverage 无 `excluded_by_reason` 只置 `partial`；无资格行照常记排除计 `total`；任何非终态且无 `completed_at` 的在途行静默跳过、不计 `total`。
   - `source_key`：由可信进程构造的不透明源身份（宿主、机器、数据实例、可信 profile 或受限范围的散列），不含明文路径、账号、主机名；同 id 来自不同源不互认。
   - `capability`：`data_read`（Foundation 五态）加逐特性五态表。
 - **错误**：`{v:1, ok:false, error:{code, message}}` 到 stdout，退出码 2。码：`INVALID_REQUEST`、`UNSUPPORTED_HOST`、`NOT_INSTALLED`、`SOURCE_UNAVAILABLE`、`UNSUPPORTED`。错误信息不含凭据与路径。远端会话不在 CLI 层报 `REMOTE_SCOPE`：远端身份由主进程域在 spawn 前以 `unavailable/remote_scope` 回执拒绝，Python 侧远端身份过不了 id 白名单（`INVALID_REQUEST`）。

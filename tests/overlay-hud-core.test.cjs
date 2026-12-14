@@ -183,8 +183,8 @@ test('V4.4 最近完成（轮次主图）：主值轮均 t/s、时间行「本�
   assert.equal(m.hero, '160.0'); assert.equal(m.unit, '轮均 t/s');
   assert.ok(/较快/.test(m.cap), '档位文字走十档色同源');
   assert.equal(m.cap2, '会话均速 128.8 t/s');
-  assert.equal(m.time, c.zuHudStamp(NOW - 10000, NOW) + ' · 本轮 2 次请求');
-  assert.deepEqual(plain(m.modelsLine.map(x => x.short)), ['GLM-5.3-FlashX', 'GLM-5.4'], '共享前缀只有 GLM（1 段 <2）：保留全名（既有规则）');
+  assert.equal(m.time, c.zuHudDayStamp(NOW - 10000) + ' · 本轮 2 次请求', '时间行带完整日期（yyyy-MM-dd HH:mm）');
+  assert.deepEqual(plain(m.modelsLine.map(x => x.name)), ['GLM-5.3-FlashX', 'GLM-5.4'], '模型行显示完整模型名（截短简称已退役，chips 不再剥共享前缀）');
   assert.equal(m.sideV, '2 个模型'); assert.equal(m.sideL, '混合模型 · 不比较');
   const ch = m.chart;
   assert.equal(ch.mode, 'turns'); assert.equal(ch.n, 2);
@@ -201,6 +201,70 @@ test('V4.4 最近完成（轮次主图）：主值轮均 t/s、时间行「本�
   assert.equal(m.body.wallText, '20.0s');
   const labels = m.body.segments.map(s => s.label);
   assert.ok(labels.indexOf('生成') >= 0 && labels.indexOf('等待') >= 0 && labels.indexOf('工具') >= 0, '轮块互斥构成直接落耗时区');
+});
+
+test('子代理口径（2026-12-14）：时间行「3+2 次请求」、轮对象带 subReqs；无子时文案不变', () => {
+  const c = makeCtx();
+  const env = turnEnvelope([
+    turnBlock('t1', NOW - 10000, 120, 3, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 3 }],
+      { sub_requests: 2, preview: [prevItem('a', NOW - 30000, 100), Object.assign(prevItem('s', NOW - 20000, 90), { sub: true })] }),
+  ]);
+  const turns = c.zuHudTurnList(env);
+  assert.equal(turns[0].subReqs, 2, '轮对象映射 sub_requests');
+  assert.equal(turns[0].preview.some(p => p.sub), true, '预览子行带标记');
+  const m = c.zuHudModel(doneInput(c, env, { selId: 't1' }));
+  assert.match(m.time, /本轮 3\+2 次请求/, '时间行主+子计数');
+  const envPlain = turnEnvelope([turnBlock('t2', NOW - 10000, 120, 3, [{ provider_id: 'p', model_id: 'M', n: 3 }])]);
+  const m2 = c.zuHudModel(doneInput(c, envPlain, { selId: 't2' }));
+  assert.match(m2.time, /本轮 3 次请求/, '无子轮不加尾注');
+});
+
+test('气泡上横移不换点、只让开（2026-12-14）：气泡 pointermove 不改悬停；绘图区照常换点', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const input = doneInput(c, turnEnvelope(turnsOf(c, [40, 200])));
+  hud.input = input; hud.model = c.zuHudModel(input);
+  const dom = mkHudDom();
+  c.zuHudPlotSync(dom.plot, hud.model.chart, hud);
+  const p1 = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[1]);
+  ptrMove(dom.plot, p1.x / 100 * 200, p1.y / 100 * 100);
+  assert.equal(hud.hoverIdx, 1, '前提：绘图区悬停照常换点');
+  const lens = c.document.body.children.filter(x => x.classList.contains('zu-hud-lens')).pop();
+  assert.ok(lens, '前提：气泡已挂 body');
+  const offX = p1.x / 100 * 200 - 150;   // 分界线（XPAD=3 → 100px）左侧、点 0 列上空：旧「跟手换点」在此会变 hoverIdx=0
+  assert.equal(c.zuHudIndexAt(dom.plot, offX), 0, '前提：落点确在点 0 列（变异杀手的判别前提）');
+  ptrMove(lens, offX, Math.max(4, p1.y / 100 * 100 - 30));   // 气泡上横移
+  assert.equal(hud.hoverIdx, 1, '气泡上的 pointermove 不改悬停（所述点不动，折线不跟着跳）');
+  assert.equal(c.ZU_HUD_LENS.last && c.ZU_HUD_LENS.last.sel, 1, '让开重定位用的仍是原所述点');
+});
+
+test('预览瘦身后旧轮下钻的锁定不被清（2026-12-14 N1）：drillId 仍在池内时，已读下钻全量列表参与查找', () => {
+  const c = mkDomCtx();
+  const hud = c.zuHudState();
+  const turns = turnsOf(c, [100, 110, 120, 130]);
+  for (let i = 0; i < 3; i++) { turns[i].preview = []; turns[i].preview_truncated = true; }   // 旧 3 轮瘦身后的池形态
+  const env = turnEnvelope(turns);
+  hud.selSid = 'sess-slim';   // 钉住会话：首拍不算换代（换代会清下钻与锁定）
+  // 预置 enrich 已就绪（同下钻分页用例的既有写法）：否则淘汰判定整段被跳过，测试空转
+  hud.enrich = 'ready'; hud.enrichData = env.data; hud.enrichAt = NOW - 100;
+  hud.enrichNextAt = NOW + 3600000; hud.enrichSid = 'sess-slim'; hud.enrichPending = false;
+  hud.drillId = 't0';
+  hud.drills = { t0: { state: 'ready', done: true, items: [prevItem('r-old', NOW - 240000, 100)], cursor: null, pending: false, reqAt: 0 } };
+  hud.lockId = 'r-old'; hud.selId = 'r-old';
+  const inp = c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-slim', enrichWant: true, drillId: 't0' }));
+  assert.equal(inp.enrich.state, 'ready', '前提：淘汰判定真的跑了（enrich 就绪）');
+  assert.equal(hud.drillId, 't0', '下钻对象仍在池内');
+  assert.equal(hud.lockId, 'r-old', '预览置空轮的下钻请求：凭已读全量列表保持锁定');
+  assert.equal(hud.selId, 'r-old', '悬停同理不被清');
+  assert.equal(hud.evicted, false, '不弹「超出趋势窗口」');
+  // 反向锁：真滑出（drillId 不在池内）仍清；下钻列表里也找不到的请求仍清
+  hud.drillId = 'gone'; hud.lockId = 'r-old'; hud.selId = 'r-old';
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-slim', enrichWant: true, drillId: 'gone' }));
+  assert.equal(hud.drillId, '', '真滑出池外：下钻照常退出');
+  assert.equal(hud.lockId, '', '滑出后锁定照常释放');
+  hud.drillId = 't0'; hud.lockId = 'r-x'; hud.selId = 'r-x';
+  c.zuHudPrepare(hud, doneInput(c, env, { sid: 'sess-slim', enrichWant: true, drillId: 't0' }));
+  assert.equal(hud.lockId, '', '下钻列表与预览都没有的请求：照常判滑出');
 });
 
 test('V4.4.3 G03：最新轮被读取预算截断时主值单位标注「样本」；完整轮保持「轮均 t/s」', () => {
@@ -232,7 +296,7 @@ test('V4.4 单模型轮基准与"须线退役"纵轴钉：单模型显示较同�
   // V4.4.1 R13：轮均速度不再与请求级历史基准混用——单模型轮右侧只报身份
   assert.equal(ms.sideV, 'GLM-5.3-FlashX', '单模型轮右侧＝模型名（基准粒度混用已移除）');
   assert.equal(ms.sideL, '单模型轮');
-  assert.deepEqual(plain(ms.modelsLine.map(x => x.short)), ['GLM-5.3-FlashX']);
+  assert.deepEqual(plain(ms.modelsLine.map(x => x.name)), ['GLM-5.3-FlashX']);
   // 须线退役（§12.2）：轮块带着 ±500 的轮内极值，主图纵轴仍只按显示点（120、160）取整留白
   const wild = turnEnvelope([
     turnBlock('t1', NOW - 30000, 120, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }], { min_tps: 5, max_tps: 900 }),
@@ -663,7 +727,6 @@ test('V4.4 交互语义：点击多请求轮＝下钻、单请求轮＝锁定、
   const same = c.zuHudLegend([{ provider: 'p1', model: 'M' }, { provider: 'p2', model: 'M' }]);
   console.error('DBG palette-in-ctx:', (() => { try { return c.eval ? 'eval' : typeof c.spd3Color; } catch (e) { return 'err ' + e.message; } })(), JSON.stringify(same.map(l => l.color)));
   assert.notEqual(same[0].color, same[1].color);
-  assert.deepEqual(plain(c.zuHudShortNames(['GLM-5.3-FlashX', 'GLM-5.4', 'GLM-5.3-Flash'])), ['FlashX', 'GLM-5.4', 'Flash']);
 });
 
 test('V4.4 状态机不劫持主图：重试/工具带着选择时仍讲完成态；生成中主值估算 t/s、耗时单段统计中；等待不冒充思考', () => {
@@ -1355,7 +1418,7 @@ test('贴线门接进指针监听（不依赖浏览器）：离线远＝没悬�
   assert.equal(hud.lockId, 't0', '离线远的位置点击：照旧按横坐标选中并锁定那一轮');
 });
 
-test('空速点的去向（不依赖浏览器）：轮在图上不出现、悬停让给最近的有效轮；下钻的「—」请求点与汇总档留了微柱的空速桶照旧可悬停', () => {
+test('空速点的去向（不依赖浏览器）：轮与下钻的「—」请求都不画点、悬停让给最近的有效轮（整列悬停保留）；汇总档留了微柱的空速桶照旧可悬停', () => {
   const c = mkDomCtx();
   const hud = c.zuHudState();
   /* 轮：[没有速度, 40, 200] */
@@ -1370,7 +1433,7 @@ test('空速点的去向（不依赖浏览器）：轮在图上不出现、悬�
   assert.equal(hud.hoverIdx, 1, '停在有速度的轮的圆点上：命中它');
   ptrMove(dom.plot, pxOf(0).x, pxOf(1).y);   // 同一高度、挪到左边那一列（贴着两轮之间的线）
   assert.equal(hud.hoverIdx, 1, '没有速度的那一轮不出气泡：命中的仍是它旁边的有速度的轮');
-  /* 下钻：turn t2 有三次请求 [有速度, —, 有速度]——「—」请求点照画在中线，是悬停对象 */
+  /* 下钻：turn t2 有三次请求 [有速度, —, 有速度]——「—」请求不画点，但整列悬停保留（数据层在） */
   const drillTurns = turnsOf(c, [null, 40, 200]);
   drillTurns[2].requests = 3;
   drillTurns[2].preview = [prevItem('a', NOW - 30000, 100), prevItem('b', NOW - 20000, null), prevItem('c', NOW - 10000, 110)];
@@ -1378,14 +1441,14 @@ test('空速点的去向（不依赖浏览器）：轮在图上不出现、悬�
   hud.drillId = 't2';   // 下钻态挂在 hud 上（就地重算时 hud.drillId 写回输入）：只改输入会被当成「已退出下钻」
   hud.input = dInput; hud.model = c.zuHudModel(dInput);
   assert.equal(hud.model.chart.mode, 'drill', '前提：进了下钻');
-  assert.deepEqual(plain(hud.model.chart.pts.map(p => p.y)), [100, null, 110], '下钻点：中间那次请求没有速度');
+  assert.deepEqual(plain(hud.model.chart.pts.map(p => p.y)), [100, null, 110], '下钻点：中间那次请求没有速度（数据层保留）');
   dom = mkHudDom();
   c.zuHudPlotSync(dom.plot, hud.model.chart, hud);
-  assert.deepEqual(dom.plot.querySelectorAll('.zu-hud-pt').map(d => d.getAttribute('data-zu-hud-i')), ['0', '1', '2'], '下钻：「—」请求点照画');
+  assert.deepEqual(dom.plot.querySelectorAll('.zu-hud-pt').map(d => d.getAttribute('data-zu-hud-i')), ['0', '2'], '下钻：「—」请求点不画（2026-12-14 同主图口径：中线占位点读着像一个速度）');
   const d = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[1]);
   assert.equal(c.zuHudIndexAt(dom.plot, d.x / 100 * 200), 1, '下钻：按横坐标命中，空速请求点不让给邻点');
   ptrMove(dom.plot, d.x / 100 * 200, d.y / 100 * 100);
-  assert.equal(hud.hoverIdx, 1, '压在下钻的「—」请求点上：命中它（贴线门不管它——它没有线可挨）');
+  assert.equal(hud.hoverIdx, 1, '悬停在下钻「—」请求那一列：命中它（数据层保留，只是不画假点）');
   assert.equal(hud.selId, 'b');
   ptrMove(dom.plot, d.x / 100 * 200, 6);   // 同一列、离谁都远
   assert.equal(hud.hoverIdx, 1, '下钻的空速请求点：整列都是它');
@@ -1536,9 +1599,9 @@ test('数值标签的障碍清单（不依赖浏览器）：与点层、微柱�
   assert.equal(obstacles(chart('turns', P)).length, 2, '轮：空速轮不留障碍（点与微柱都没有画）');
   /* 汇总档：中间那桶没有有效速度但照旧留着微柱 → 三根微柱都是障碍 */
   assert.equal(obstacles(chart('buckets', P)).length, 3, '汇总档：空速桶的微柱照留，也是障碍');
-  /* 下钻：「—」请求点照画、没有标签 → 它自己是一条障碍；下钻不画微柱 */
+  /* 下钻：「—」请求点不画（2026-12-14 同主图口径）→ 也不留障碍；下钻不画微柱 */
   const D = [{ x: 0, y: 100, req: { id: 'a' } }, { x: 0.5, y: null, req: { id: 'b' } }, { x: 1, y: 150, req: { id: 'c' } }];
-  assert.equal(obstacles(chart('drill', D, true)).length, 1, '下钻：「—」请求点是障碍');
+  assert.equal(obstacles(chart('drill', D, true)).length, 0, '下钻：「—」请求点不画，也不留障碍');
 });
 
 test('方向键无处可去（不依赖浏览器）：整张图都没有有速度的轮时不动；当前所述点是空速的最新一轮时按右键不把它变成悬停', () => {

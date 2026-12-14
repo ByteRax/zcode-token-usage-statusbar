@@ -390,6 +390,10 @@ class PerfHistoryTests(EnvCase):
 
     def test_scan_cap_sets_truncated(self):
         self.use_db("scale:20050")
+        # 夹具按 20050 行手算：生产默认已是 12 万（覆盖 30 天），机制测试把常数钉回 20000
+        saved = zusage._PERF_HIST_SCAN_MAX
+        zusage._PERF_HIST_SCAN_MAX = 20000
+        self.addCleanup(setattr, zusage, "_PERF_HIST_SCAN_MAX", saved)
         env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["scale"]}})
         self.assertTrue(env["coverage"]["truncated"], "扫描触顶 20000 行")
         self.assertEqual(env["coverage"]["total"], 20000)
@@ -1150,13 +1154,13 @@ class PerfTurnV44Tests(EnvCase):
         self.assertIsNone(tw["preview"][2]["tps"])
         self.assertIsNone(turns["turn_weighted"]["preview"][2]["gen_ms"])
 
-    def test_turn_pool_is_recent_completed_turns_capped_at_ten(self):
-        """轮池=最近完成轮直取：长度 ≤10、completed_at 旧 → 新、每轮带 V4.4 字段；
-        直插 12 个完成轮验证 10 轮窗口取的是最近的（最早的 2 轮不进池）。"""
+    def test_turn_pool_is_recent_completed_turns_capped_at_twenty(self):
+        """轮池=最近完成轮直取：长度 ≤20、completed_at 旧 → 新、每轮带 V4.4 字段；
+        直插 22 个完成轮验证 20 轮窗口取的是最近的（最早的 2 轮不进池）。"""
         db = self.use_db("full")
         con = sqlite3.connect(str(db))
-        base = fx.T0 + 40 * 24 * 3600 * 1000   # 夹具轮之后（最新）：10 轮窗口全给 t44，夹具轮不挤占
-        for i in range(12):
+        base = fx.T0 + 40 * 24 * 3600 * 1000   # 夹具轮之后（最新）：20 轮窗口全给 t44，夹具轮不挤占
+        for i in range(22):
             st = base + i * 3600 * 1000
             con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
                         " completed_at, model_request_count) values (?,?,?,?,?,?)",
@@ -1171,14 +1175,263 @@ class PerfTurnV44Tests(EnvCase):
         data = self._snap(db)["data"]
         tids = [t["turn_id"] for t in data["turns"]]
         t44 = [t for t in tids if t.startswith("t44-")]
-        self.assertEqual(len(t44), 10, "12 个完成轮只进最近的 10 个")
+        self.assertEqual(len(t44), 20, "22 个完成轮只进最近的 20 个")
         self.assertEqual(t44[0], "t44-02")
-        self.assertEqual(t44[-1], "t44-11")
+        self.assertEqual(t44[-1], "t44-21")
         for t in data["turns"]:
             self.assertIn("weighted_tps", t)
             self.assertIn("preview", t)
         cts = [t["completed_at"] for t in data["turns"]]
         self.assertEqual(cts, sorted(cts), "轮池旧 → 新")
+
+    def test_turn_pool_includes_confirmed_subagent_requests(self):
+        """子代理归属（2026-12-14 用户定）：权威链（part.childSessionId→callID→
+        tool_usage.turn_id）确认的子会话请求进最近轮——轮均速度/有效输出/逐次预览含子
+        （preview 行带 sub 标记、主前子后），扫线构成保持主线程（六桶之和=墙钟）；
+        复用冲突（子会话工具回执跨两轮）不归属任何轮。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        now = int(time.time() * 1000)
+        st = now - 3600 * 1000
+        # 父轮 t_sub：主线程 1 请求（1000tok/8s=125t/s）；确认子会话 c1（900tok/6s=150t/s）
+        con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
+                    " completed_at, model_request_count) values (?, 't_sub',"
+                    " 'completed', ?, ?, 1)", (fx.SID["a"], st, st + 60000))
+        con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                    " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                    " completed_at, output_tokens) values ('rm1', 'lrm1', ?, 't_sub',"
+                    " 'main_turn', ?, ?, 'completed', ?, ?, ?, 1000)",
+                    (fx.SID["a"], fx.PROVIDER, fx.FAST, st, st + 2000, st + 10000))
+        con.execute("insert into session (id, project_id, slug, directory, title, version,"
+                    " time_created, time_updated, parent_id) values"
+                    " ('sess_c1','p1','c1','/w','c1','4.2.0',?,?,?)", (st, st, fx.SID["a"]))
+        con.execute("insert into session (id, project_id, slug, directory, title, version,"
+                    " time_created, time_updated, parent_id) values"
+                    " ('sess_c2','p1','c2','/w','c2','4.2.0',?,?,?)", (st, st, fx.SID["a"]))
+        for rid, sid in (("sub-r1", "sess_c1"), ("sub-r2", "sess_c2")):
+            con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                        " query_source, provider_id, model_id, status, started_at,"
+                        " first_token_at, completed_at, output_tokens) values"
+                        " (?,?,?,?, 'subagent', ?, ?, 'completed', ?, ?, ?, 900)",
+                        (rid, "lr" + rid, sid, "turn-" + rid, fx.PROVIDER, fx.FAST,
+                         st + 5000, st + 7000, st + 13000))
+        part_data = json.dumps({"type": "tool", "tool": "Agent", "callID": "call-1",
+                                "metadata": {"childSessionId": "sess_c1"},
+                                "state": {"input": {"description": "d", "prompt": "p"},
+                                          "output": ""}}, separators=(",", ":"))
+        conflict_data = json.dumps({"type": "tool", "tool": "Agent", "callID": "call-2",
+                                    "metadata": {"childSessionId": "sess_c2"},
+                                    "state": {"input": {"description": "d", "prompt": "p"},
+                                              "output": ""}}, separators=(",", ":"))
+        con.execute("insert into part (id, message_id, session_id, time_created,"
+                    " time_updated, data, sequence) values ('p1','m1',?,?,?,?,1)",
+                    (fx.SID["a"], st, st, part_data))
+        con.execute("insert into part (id, message_id, session_id, time_created,"
+                    " time_updated, data, sequence) values ('p2','m2',?,?,?,?,2)",
+                    (fx.SID["a"], st, st, conflict_data))
+        con.execute("insert into part (id, message_id, session_id, time_created,"
+                    " time_updated, data, sequence) values ('p3','m3',?,?,?,?,3)",
+                    (fx.SID["a"], st, st, conflict_data))
+        con.execute("insert into tool_usage (id, session_id, tool_call_id, tool_name,"
+                    " status, started_at, completed_at, turn_id) values"
+                    " ('tl1', ?, 'call-1', 'Agent', 'completed', ?, ?, 't_sub')",
+                    (fx.SID["a"], st + 4000, st + 14000))
+        # 复用冲突：sess_c2 的两个 part.callID 落在不同轮（t_sub 与夹具的更早一轮）
+        con.execute("insert into tool_usage (id, session_id, tool_call_id, tool_name,"
+                    " status, started_at, completed_at, turn_id) values"
+                    " ('tl2', ?, 'call-2', 'Agent', 'completed', ?, ?, 't_sub')",
+                    (fx.SID["a"], st + 4000, st + 14000))
+        con.execute("insert into tool_usage (id, session_id, tool_call_id, tool_name,"
+                    " status, started_at, completed_at, turn_id) values"
+                    " ('tl3', ?, 'call-3', 'Agent', 'completed', ?, ?, 'tw')",
+                    (fx.SID["a"], st - 90000, st - 80000))
+        # 跨轮复用需要第二个 callID→同一子会话：p3 用 call-3 也指 sess_c2（metadata 改写）
+        con.execute("update part set data = ? where id = 'p3'",
+                    (conflict_data.replace("call-2", "call-3"),))
+        # 'tw' 轮行要存在，链路才算「指向另一个父轮」
+        con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
+                    " completed_at, model_request_count) values (?, 'tw',"
+                    " 'completed', ?, ?, 1)", (fx.SID["a"], st - 120000, st - 60000))
+        con.commit()
+        con.close()
+        snap = self._snap(db)["data"]
+        turns = {t["turn_id"]: t for t in snap["turns"]}
+        self.assertIn("t_sub", turns)
+        blk = turns["t_sub"]
+        self.assertEqual(blk["sub_requests"], 1, "确认子 c1 入轮；复用冲突 c2 不归属")
+        self.assertEqual((blk["requests"], blk["sub_requests"]), (1, 1))
+        self.assertEqual(blk["weighted_tps"], 135.7, "轮均=1900tok/14s（主 125×8s＋子 150×6s，首字窗口口径 token 加权）")
+        self.assertEqual([p.get("sub") for p in blk["preview"]], [None, True], "逐次预览主前子后、子带标记")
+        self.assertEqual(blk["req_eligible"], 2, "有效速度样本含子")
+        self.assertIsNotNone(blk["composition"], "扫线构成保持主线程（不为空）")
+        self.assertEqual(blk["sub_truncated"], False)
+        # 复用冲突子 c2 的请求也不进任何轮（t_sub 的 sub 只有 c1 的 1 条）
+        env = self.query("requests", {"scope": {"kind": "turn", "session_id": fx.SID["a"],
+                                                "turn_id": "t_sub"}, "limit": 50})
+        items = env["data"]["items"]
+        self.assertEqual(len(items), 2, "逐次列表=主 1+确认子 1（冲突子不并）")
+        sub_items = [it for it in items if it.get("is_child")]
+        self.assertEqual(len(sub_items), 1)
+        self.assertEqual(sub_items[0]["session_id"], "sess_c1")
+        self.assertEqual(sub_items[0]["source"], "sub")
+        # BLOCKER 回归锁：filter/window 必须同样约束子代理分支（sub_scope 走 _perf_op_filter，
+        # 不得让「OR 子分支」绕过 sources 过滤或翻页时间窗）
+        env_main = self.query("requests", {"scope": {"kind": "turn", "session_id": fx.SID["a"],
+                                                      "turn_id": "t_sub"}, "limit": 50,
+                                           "filter": {"sources": ["main"]}})
+        self.assertEqual([it for it in env_main["data"]["items"] if it.get("is_child")], [],
+                         "sources=[main] 时子代理行必须被滤掉")
+        self.assertEqual(len(env_main["data"]["items"]), 1, "只留主线程行")
+        env_win = self.query("requests", {"scope": {"kind": "turn", "session_id": fx.SID["a"],
+                                                    "turn_id": "t_sub"}, "limit": 50,
+                                          "window": {"since_ms": st - 1000, "until_ms": st + 4000}})
+        self.assertEqual([it for it in env_win["data"]["items"] if it.get("is_child")], [],
+                         "时间窗外（按 started_at）的子行必须被滤掉")
+        self.assertEqual(len(env_win["data"]["items"]), 1, "窗口只罩住主线程行")
+
+    def test_turn_pool_subagent_attribution_windows_branch(self):
+        """窗口函数缺席（模拟 SQLite <3.25）时的回退分支：按轮合计预算，归属结论与
+        主分支一致（同一夹具同一轮 sub_requests=1）。进程内跑，monkeypatch 窗口探测。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        now = int(time.time() * 1000)
+        st = now - 3600 * 1000
+        con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
+                    " completed_at, model_request_count) values (?, 't_fb', 'completed', ?, ?, 1)",
+                    (fx.SID["a"], st, st + 60000))
+        con.execute("insert into session (id, project_id, slug, directory, title, version,"
+                    " time_created, time_updated, parent_id) values"
+                    " ('sess_fb','p1','fb','/w','fb','4.2.0',?,?,?)", (st, st, fx.SID["a"]))
+        con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                    " query_source, provider_id, model_id, status, started_at, first_token_at,"
+                    " completed_at, output_tokens) values"
+                    " ('fb-r1', 'fb-lr1', 'sess_fb', 'fb-t', 'subagent', ?, ?, 'completed', ?, ?, ?, 900)",
+                    (fx.PROVIDER, fx.FAST, st + 5000, st + 7000, st + 13000))
+        con.execute("insert into part (id, message_id, session_id, time_created,"
+                    " time_updated, data, sequence) values ('fbp1','fbm1',?,?,?,?,1)",
+                    (fx.SID["a"], st, st,
+                     json.dumps({"type": "tool", "tool": "Agent", "callID": "fb-call",
+                                 "metadata": {"childSessionId": "sess_fb"},
+                                 "state": {"input": {"description": "d", "prompt": "p"},
+                                           "output": ""}}, separators=(",", ":"))))
+        con.execute("insert into tool_usage (id, session_id, tool_call_id, tool_name,"
+                    " status, started_at, completed_at, turn_id) values"
+                    " ('fbtl', ?, 'fb-call', 'Agent', 'completed', ?, ?, 't_fb')",
+                    (fx.SID["a"], st + 4000, st + 14000))
+        con.commit()
+        con.close()
+        saved = zusage._perf_sqlite_window_ok
+        zusage._perf_sqlite_window_ok = lambda: False   # 模拟旧宿主：回退分支
+        self.addCleanup(setattr, zusage, "_perf_sqlite_window_ok", saved)
+        snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["a"])
+        turns = {t["turn_id"]: t for t in snap["data"]["turns"]}
+        self.assertEqual(turns["t_fb"]["sub_requests"], 1, "回退分支同链同结论：确认子入轮")
+
+    def test_snapshot_envelope_within_budget_at_full_pool(self):
+        """32KiB 信封预算（审查 MAJOR）：20 轮 ×6 请求的满池会话，快照整份 ≤32KiB；
+        只有最新 _PERF_TURN_PREVIEW_KEEP(5) 轮带逐次预览，更旧的轮预览置空且如实标 truncated。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        base = fx.T0 + 60 * 86400000
+        for i in range(20):
+            st = base + i * 300000
+            con.execute("insert into turn_usage (session_id, turn_id, status, started_at,"
+                        " completed_at, model_request_count) values (?, ?, 'completed', ?, ?, 6)",
+                        (fx.SID["a"], "sz%02d" % i, st, st + 240000))
+            for k in range(6):
+                con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                            " query_source, provider_id, model_id, status, started_at,"
+                            " first_token_at, completed_at, output_tokens) values"
+                            " (?, ?, ?, ?, 'main_turn', ?, ?, 'completed', ?, ?, ?, 500)",
+                            ("szr-%02d-%d" % (i, k), "szlr-%02d-%d" % (i, k), fx.SID["a"],
+                             "sz%02d" % i, fx.PROVIDER, fx.FAST,
+                             st + k * 30000, st + k * 30000 + 500, st + k * 30000 + 5000))
+        con.commit()
+        con.close()
+        out = self.run_cli(db, "perf", "snapshot", json.dumps({"session_id": fx.SID["a"]}))
+        self.assertEqual(out.returncode, 0, out.stderr[-300:])
+        env = json.loads(out.stdout)
+        turns = env["data"]["turns"]
+        self.assertEqual(len(turns), 20, "满池 20 轮")
+        with_prev = [t for t in turns if t["preview"]]
+        self.assertEqual(len(with_prev), 5, "只有最新 5 轮带逐次预览（32KiB 预算）")
+        self.assertTrue(all(t["preview_truncated"] for t in turns if not t["preview"]),
+                        "被瘦身轮如实标 preview_truncated（按需读全量）")
+        self.assertLessEqual(len(out.stdout.encode("utf-8")), 32768,
+                             "快照整份 ≤32KiB（实测 %d 字节）" % len(out.stdout.encode("utf-8")))
+
+    def test_history_running_rows_are_not_damage(self):
+        """started_at 轴下在途行（running、无完成端点）合法在窗：不置 partial、不计入
+        total/excluded；终态行缺端点仍照旧记损伤。覆盖范围含在途行（started 轴）。"""
+        db = self.use_db("full")
+        con = sqlite3.connect(str(db))
+        now = int(time.time() * 1000)
+        st = now - 3600000   # 今天内（独立会话：总数断言不受夹具污染）
+        con.execute("insert into session (id, project_id, slug, directory, title, version,"
+                    " time_created, time_updated) values"
+                    " ('sess_run','p1','run','/w','run','4.2.0',?,?)", (st, st))
+        con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                    " query_source, provider_id, model_id, status, started_at,"
+                    " completed_at, output_tokens) values"
+                    " ('run1', 'lrun1', 'sess_run', 't_run', 'main_turn', ?, ?, 'running', ?, NULL, 0)",
+                    (fx.PROVIDER, fx.FAST, st))
+        con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id,"
+                    " query_source, provider_id, model_id, status, started_at,"
+                    " first_token_at, completed_at, output_tokens) values"
+                    " ('done1', 'ldone1', 'sess_run', 't_run', 'main_turn', ?, ?, 'completed', ?, ?, ?, 500)",
+                    (fx.PROVIDER, fx.FAST, st + 1000, st + 1200, st + 5000))
+        con.commit()
+        con.close()
+        env = self.query("history", {"scope": {"kind": "session", "session_id": "sess_run"}})
+        cov = env["coverage"]
+        self.assertFalse(cov["partial"], "在途行不算数据损伤")
+        self.assertEqual(cov["total"], 1, "在途行不计入已完成样本")
+        self.assertNotIn("missing_endpoint", cov["excluded_by_reason"], "在途行不记损伤排除")
+        self.assertEqual(env["data"]["buckets"][-1]["requests"], 1, "桶只数完成行")
+
+    def test_env_scan_max_guard(self):
+        """ZUSAGE_PERF_HIST_SCAN_MAX 解析防呆：失败/非正整数回落默认；只许缩小不许放大。"""
+        cases = [(None, 120000), ("abc", 120000), ("-1", 120000), ("0", 120000),
+                 ("5000", 5000), ("999999", 120000)]
+        name = "ZUSAGE_PERF_HIST_SCAN_MAX"
+        saved = os.environ.get(name)
+        try:
+            for raw, want in cases:
+                if raw is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = raw
+                self.assertEqual(zusage._perf_env_scan_max(), want, "env=%r" % raw)
+        finally:
+            if saved is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = saved
+
+    def test_turn_block_subs_pure_accounting(self):
+        """_perf_turn_block 纯函数：subs 只进速度/输出/模型/预览；越墙子如实记排除；
+        构成与墙钟不受子请求影响。"""
+        turn = {"turn_id": "t", "started_at": 0, "completed_at": 10000, "status": "completed",
+                "model_request_count": 1}
+        main = {"id": "m1", "query_source": "main_turn", "provider_id": "p", "model_id": "M",
+                "status": "completed", "started_at": 0, "first_token_at": 1000,
+                "completed_at": 5000, "output_tokens": 500, "reasoning_tokens": 0}
+        covers = {}
+        blk0 = zusage._perf_turn_block(turn, [dict(main)], [], covers)
+        self.assertEqual(blk0["weighted_tps"], 125.0, "主=500tok/4s（首字窗口口径）")
+        sub_in = {"id": "s1", "query_source": "subagent", "provider_id": "p", "model_id": "S",
+                  "status": "completed", "started_at": 1000, "first_token_at": 2000,
+                  "completed_at": 7000, "output_tokens": 1500, "reasoning_tokens": 0}   # 1500/5s=300t/s
+        sub_out = {"id": "s2", "query_source": "subagent", "provider_id": "p", "model_id": "S",
+                   "status": "completed", "started_at": 20000, "first_token_at": 20100,
+                   "completed_at": 25000, "output_tokens": 999, "reasoning_tokens": 0}   # 越墙 → excluded
+        blk = zusage._perf_turn_block(turn, [dict(main)], [], covers, subs=[sub_in, sub_out])
+        self.assertEqual(blk["weighted_tps"], 222.2, "轮均=2000tok/9s（含子，首字窗口口径）")
+        self.assertEqual(blk["sub_requests"], 1, "越墙子不入统计")
+        self.assertEqual(blk["sub_excluded_by_reason"].get("outside_wall"), 1, "越墙子记子账本（审查 MAJOR-N2：不动主扫线与 partial）")
+        self.assertFalse(blk["coverage"]["partial"], "越墙子不把构成误标不完整")
+        self.assertEqual(blk["composition"], blk0["composition"], "构成不受子请求影响")
+        self.assertEqual([p.get("sub") for p in blk["preview"]], [None, True], "主前子后")
 
     def test_turn_preview_keeps_extremes_and_model_switch(self):
         """_perf_turn_preview 纯函数：少量锚点（首/尾/最低/最高/模型切换）全保留且如实

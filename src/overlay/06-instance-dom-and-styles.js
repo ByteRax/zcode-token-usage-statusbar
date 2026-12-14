@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v784";   // v783 old → v784 new（issue 903 审查收口批：VM 切片守卫（csMode/zuCsBlockSync/zuIcon/getAttribute/读侧归一化函数——裸引用会中止 state 读取 try 块连累全部后续读取）；药丸浮动态根修＝摘皮/绑 surface 时机改到真进/真离 cs 形态（spawn 早拍 cardCache 未发现时旧结构丢皮丢垫高，dock gapAbove −8 实证）；mountInCard/mountBelowCard 只清 contents 残留并同步 curDisplay 哨兵（compact 隐藏态被清显实修）；c-input/c-border-hover token 注册形；kind 翻转摘 csRowMo；折叠试摊/冷却门/token 棘轮随批）
+    var VERSION = "v785";   // v784 old → v785 new（12-14 性能与读数批：模型图例显示完整模型名（截短简称退役）；内核 perf 扫描上限 2 万→12 万＋分块流式（ReadSession.read_iter/_perf_scan_desc 生成器、history/models 一遍化）；五查时间轴统一 started_at（走既有索引、跨日按开始日归桶）；轮次池 10→20；面板时间行完整日期 yyyy-MM-dd HH:mm；气泡轮均速度取档位色、下钻空速点不画；最近轮并入确认归属的子代理请求（UA3.2 权威链复用，速度/输出/模型/逐次含子、构成保持主线程）；气泡上横移只让开不换点（折线不跟着跳）、气泡随主题同步浅色档位色；并行执行态显示实际模型名；最近轮瘦身：只有最新 5 轮带逐次预览（32KiB 预算）；「首字延迟 P50」改叫「出字前等待」）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

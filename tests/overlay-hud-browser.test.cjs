@@ -553,8 +553,8 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   await openHud(b);
   await roundTrip(b, domain);
   /* 真实夹具：turn_weighted 有 3 次请求（最旧点）。点击最左点进下钻。
-   * 坐标取最左点的真实横坐标（悬停/点击只看横坐标）。旧写法「图心左移 70px」实际落在 0/1 两列分界右侧，
-   * 靠「指针压在气泡上悬停冻结」才停在点 0；气泡改为跟手换点后点谁就是谁，不能再依赖冻结。 */
+   * 坐标取最左点的真实横坐标（悬停/点击只看横坐标）。旧写法「图心左移 70px」实际落在 0/1 两列分界右侧；
+   * 气泡上不换点（2026-12-14），取真实点坐标与该口径无关、最稳。 */
   let hud = null;
   {
     const pt = await center(b, CELL);
@@ -951,7 +951,7 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
     const ctl = document.querySelector('[data-zu-hud-f=ctlsTitle]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;
     const x = (lens.left - tip.left >= 36) ? lens.left - 20 : Math.min(lens.right + 20, tip.right - 14);
     return { x: Math.round(x), y: Math.round(y) }; })()`);
-  /* 一步跳出气泡左缘（连续滑移会触发气泡跟手换列、始终垫在指针下，出不去） */
+  /* 一步跳出气泡左缘（2026-12-14 起气泡不跟手换列，出气泡更容易；仍一步直达目标避免滑移路径扫过绘图区） */
   await mouse(b, 'mouseMoved', { x: out2.x, y: lc.y }); await delay(120);
   await mouse(b, 'mouseMoved', { x: out2.x, y: out2.y }); await delay(320);
   g = await geom(out2.x, out2.y);
@@ -980,8 +980,8 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.backHidden, false, '点气泡＝点当前所述点（最旧轮 3 次请求 → 下钻）');
   /* （不在这里按 Esc：点气泡不夺焦点，图表没聚焦时 Esc 走全局关浮层，是既有行为；下钻的 Esc 分层由上面的下钻用例验） */
-  /* 指针压在气泡上横向移动＝在绘图区移动：气泡跟着换点。斜着去够一个点时指针常从下方进气泡，
-   * 这里若不换点，左右移动就再也选不到别的点——正是用户报的那类「选不了」。 */
+  /* 气泡上横移不再换点（2026-12-14 用户定：气泡下面的折线不跟着动）。斜着去够点仍从下方进气泡，
+   * 悬停保持；换点只由绘图区 pointermove 与键盘驱动。 */
   await park(b);
   await openHud(b);
   const g2 = await geom(2, 2);
@@ -1001,13 +1001,20 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
   g = await geom(onLens.x, onLens.y);
   assert.equal(g.shown, true, '键盘换点挪走气泡：静止指针处的合成 pointerleave 不收气泡 ' + JSON.stringify(g));
   assert.equal(g.sel, 1, '方向键已换到请求 1');
-  /* 在气泡上横移越过 0/1 两列的分界：命中必须换到点 1 */
-  const bound = R((g2.dots[0].x + g2.dots[1].x) / 2), cross = { x: R(bound + 12), y: onLens.y };
-  assert.ok(g.lens.l <= cross.x && cross.x <= g.lens.r, '前提：跨界点在气泡横向范围内（' + cross.x + ' ∈ [' + g.lens.l + ',' + g.lens.r + ']）');
-  await glide(b, onLens, cross); await delay(200);
+  /* 在气泡上横移到「点 0 的列」（分界线左侧、仍在气泡内）：命中不变（气泡上不换点）。
+   * 旧实现（气泡上跟手换点）会在这里换到点 0——本断言就是锁这个差异的。
+   * 基准用「当前气泡」的中心——ArrowRight 后气泡已挪到点 1 上方，旧中心可能已在气泡外。 */
+  const lensNow = { x: R((g.lens.l + g.lens.r) / 2), y: R((g.lens.t + g.lens.b) / 2) };
+  const bound = R((g2.dots[0].x + g2.dots[1].x) / 2), cross = { x: R(Math.max(g.lens.l + 8, bound - 12)), y: lensNow.y };
+  assert.ok(cross.x < bound, '前提：落点在 0/1 分界左侧（' + cross.x + ' < ' + bound + '），旧实现会换到点 0');
+  assert.ok(g.lens.l <= cross.x && cross.x <= g.lens.r, '前提：落点在气泡横向范围内（' + cross.x + ' ∈ [' + g.lens.l + ',' + g.lens.r + ']）');
+  await glide(b, lensNow, cross); await delay(200);
   g = await geom(cross.x, cross.y);
-  assert.equal(g.sel, 1, '在气泡上横移越界：命中换到点 1 ' + JSON.stringify({ sel: g.sel, shown: g.shown }));
-  assert.equal(g.shown, true, '换点后气泡仍显示');
+  assert.equal(g.sel, 1, '在气泡上横移到点 0 列：命中不变（不跟随指针换点）' + JSON.stringify({ sel: g.sel, shown: g.shown }));
+  assert.equal(g.shown, true, '气泡仍显示');
+  await glide(b, cross, lensNow); await delay(200);
+  g = await geom(lensNow.x, lensNow.y);
+  assert.equal(g.sel, 1, '在气泡上横移回中心：命中仍不变');
   /* 移出折线范围（从气泡上缘进卡面空白，不在绘图区也不在气泡上）：气泡收起（2026-12-11 用户要求） */
   const out = { x: cross.x, y: R(g.lens.t - 24) };
   await glide(b, cross, out); await delay(320);

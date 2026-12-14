@@ -5,7 +5,7 @@
    *  · 无证据不造状态——「思考中」只在宿主有推理行时成立，没有字符流一律记「等待」；
    *    「重试」只认本轮内真实出现过、随后轮继续运行的报错横幅，不凭 retry_count 造倒计时；
    *  · 数值缺失显示「—」，不补 0，不拿历史轮的均值冒充最近一次请求；
-   *  · 完成态主值 = 所选请求（默认最近一次有效请求，请求级），模型、时间、首字延迟／生成耗时／有效输出、
+   *  · 完成态主值 = 所选请求（默认最近一次有效请求，请求级），模型、时间、出字前等待／生成耗时／有效输出、
    *    同模型基准、耗时构成与它出自同一条请求；会话均速只作辅值；Chip 完成态（该轮真实速度或数据库最近一段）
    *    原样不动。
    *  V4.1（Interactive Request Timeline）：趋势池与基准池解耦——趋势池是当前会话最近 N 次有效请求（跨模型），
@@ -24,7 +24,7 @@
   var ZU_HUD_SUB_FRESH_MS = 3000;     // 子代理槽位速率的新鲜度（与精简 chip 同口径）
   var ZU_HUD_NOTE_HOLD_MS = 8000;   // 「锁定的轮次滑出窗口」提示的停留时长
   /* V4.4 Turn Lens Compact 主图：绘图区左右／上下内留白（百分比），首尾与最高最低的点不贴边；
-   * 主图每点一轮（最近 ≤10 个已完成轮，内核轮块直出），时间尺度四档（最近/今天/7天/30天）；
+   * 主图每点一轮（最近 ≤20 个已完成轮，内核轮块直出），时间尺度四档（最近/今天/7天/30天）；
    * 图例最多列出的模型数，其余折成「+N」（窄屏上限由 CSS 媒体查询切换，这里给两套数字）。 */
   var ZU_HUD_XPAD = 3, ZU_HUD_YPAD = 12;
   var ZU_HUD_LEGEND_MAX = 4, ZU_HUD_LEGEND_NARROW = 3;   // 窄屏配额 2→3（V4.1 用户反馈：身份色要对得上号，三模型全列）
@@ -300,6 +300,12 @@
     var dt = new Date(ms), p2 = function (x) { return (x < 10 ? "0" : "") + x; };
     return dt.getFullYear() + "-" + p2(dt.getMonth() + 1) + "-" + p2(dt.getDate()) + " " + zuHudClock(ms) + ":" + p2(dt.getSeconds());
   }
+  /* 日期钟点（面板时间行用）：yyyy-MM-dd HH:mm（到分；轴标签仍走 zuHudStamp 短格式，避免 20 点挤爆）。 */
+  function zuHudDayStamp(ms) {
+    if (!zuHudPos(ms)) return "";
+    var dt = new Date(ms), p2 = function (x) { return (x < 10 ? "0" : "") + x; };
+    return dt.getFullYear() + "-" + p2(dt.getMonth() + 1) + "-" + p2(dt.getDate()) + " " + zuHudClock(ms);
+  }
   function zuHudTpsText(v) { return zuHudPos(v) ? v.toFixed(1) + L(" t/s", " t/s") : null; }
   /* 最近一轮耗时构成：六桶里只画有值的桶；性能域给的是互斥分桶（之和＝墙钟）。 */
   /* 最近一轮耗时构成：性能域的互斥分桶归成五段（生成／等待／工具／重叠／其他与未知），之和＝墙钟。 */
@@ -356,7 +362,7 @@
     return -1;
   }
   /* ---------- V4.4 轮次投影（主图每点一轮，§7/§8）---------- */
-  /* 信封 turns（内核轮块，最近 ≤10 个已完成轮，旧 → 新）→ 轮对象。数值缺失显式 null；
+  /* 信封 turns（内核轮块，最近 ≤20 个已完成轮，旧 → 新）→ 轮对象。数值缺失显式 null；
    * preview 是轮内逐次有界预览（≤6，内核确定性摘要），下钻小轮直接可画、大轮如实标记截断。 */
   function zuHudTurnList(en) {
     var d = en && en.state === "ready" && en.data ? en.data : null;
@@ -372,6 +378,7 @@
           min: zuHudIsNum(t.min_tps) ? t.min_tps : null,
           max: zuHudIsNum(t.max_tps) ? t.max_tps : null,
           reqs: t.requests | 0, reqEligible: t.req_eligible | 0,
+          subReqs: t.sub_requests | 0, subTruncated: !!t.sub_truncated,
           spdOut: zuHudPos(t.speed_output_tokens), spdGen: zuHudPos(t.speed_gen_ms),
           totalOut: zuHudIsNum(t.total_output_tokens) ? t.total_output_tokens : null,
           ttftP50: zuHudIsNum(t.ttft_p50) ? t.ttft_p50 : null,
@@ -465,27 +472,8 @@
    * 复用 V3 的固定调色板：同身份恒同色，A → B → A 时 A 回到原色。切片的 VM 沙箱里没有 04 分片时颜色为空串（不猜色）。 */
   function zuHudModelKey(it) { return (it.provider || "") + "\x1f" + (it.model || ""); }
   function zuHudModelColor(key) { return typeof spd3Color === "function" ? spd3Color(key) : ""; }
-  /* 模型简称：与另一个可见模型共享的前缀够长（≥2 段，或 ≥6 个字符）才去掉，剩下的太短或与别的简称撞名就保留全名。
-   * GLM-5.3-FlashX／GLM-5.3-Flash → FlashX／Flash；GLM-5.4 只与前两者共享「GLM」，保留全名。 */
-  function zuHudShortNames(names) {
-    var toks = [], out = [], i, j, k, best, cand, prefixLen;
-    for (i = 0; i < names.length; i++) toks.push(String(names[i]).split("-"));
-    for (i = 0; i < names.length; i++) {
-      best = 0;
-      for (j = 0; j < names.length; j++) {
-        if (j === i) continue;
-        for (k = 0; k < toks[i].length && k < toks[j].length && toks[i][k] === toks[j][k]; k++) { }
-        if (k > best && k < toks[i].length) best = k;
-      }
-      cand = best ? toks[i].slice(best).join("-") : "";
-      prefixLen = best ? toks[i].slice(0, best).join("-").length : 0;
-      out.push(best && (best >= 2 || prefixLen >= 6) && cand.length >= 3 ? cand : String(names[i]));
-    }
-    for (i = 0; i < out.length; i++) for (j = 0; j < out.length; j++)   // 撞名的简称退回全名
-      if (i !== j && out[i] === out[j] && out[i] !== String(names[i])) out[i] = String(names[i]);
-    return out;
-  }
   /* 图例：窗口内出现过的模型，按首次出现（旧 → 新）的顺序；不出现的不列。列几个由视图层按宽度裁。
+   * chips 一律显示完整模型名（截短简称已退役：截短名如 Flash 看不出实际模型）。
    * 颜色取 V3 的固定映射；V3 是 10 色哈希，两个模型可能撞色（图例与数据点就分不清了）——撞色时按身份键排序，
    * 后者顺延到同一调色板里下一个没用过的颜色。先按谁的顺序只看身份键，所以同一组可见模型的配色是确定的，
    * 不随它们在窗口里谁先出现而变；调色板全用光就维持原色。 */
@@ -499,7 +487,6 @@
       seen[key] = 1;
       list.push({ key: key, name: model || L("模型未知", "unknown model"), provider: provider });
     }
-    var shorts = zuHudShortNames(list.map(function (l) { return l.name; }));
     var order = list.map(function (l, k) { return k; }).sort(function (x, y) { return list[x].key < list[y].key ? -1 : list[x].key > list[y].key ? 1 : 0; });
     var used = {}, pal = typeof SPD3_PALETTE !== "undefined" && SPD3_PALETTE && SPD3_PALETTE.length ? SPD3_PALETTE : null;
     for (i = 0; i < order.length; i++) {
@@ -513,7 +500,6 @@
       if (col) used[col] = 1;
       l.color = col;
     }
-    for (i = 0; i < list.length; i++) list[i].short = shorts[i];
     return list;
   }
   /* 有效输出：千位分隔的完整数字（3,269）；十万以上交给统一格式器压缩（23.5K／万），免得撑破三列。 */
@@ -564,7 +550,7 @@
     return { segments: segs, wall: time(e2e) || "—", partial: partial,
       note: L("这条请求缺首字或起止时刻，耗时构成不完整", "This request lacks a first-token or start/end timestamp; the time breakdown is incomplete") };
   }
-  /* 请求级时长（首字延迟、生成耗时、请求自身耗时构成的各段与总和）：一分钟以内保留一位小数（6.4s、46.4s），
+  /* 请求级时长（出字前等待、生成耗时、请求自身耗时构成的各段与总和）：一分钟以内保留一位小数（6.4s、46.4s），
    * 一分钟以上交给统一格式器（1:08）。同一条请求的几个数字用同一个格式，不打架。 */
   function zuHudDur(ms, time) { return zuHudPos(ms) ? (ms < 60000 ? (ms / 1000).toFixed(1) + "s" : (time(ms) || "")) : null; }
 
@@ -902,7 +888,7 @@
       var hlA = heroLastTurn();
       setHero(hlA ? hlA.v : "—", hlA ? hlA.unit : "", hlA && hlA.band ? hlA.band.cls : "");
       side(String(activeSubs) + L(" 个活动代理", " active agents"), L("本轮已运行 ", "turn running ") + (time(turnElapsed) || "—"));
-      m.line2 = L("主代理与子代理可能同时运行", "main and sub-agents may run concurrently");
+      m.line2 = frameModelOf() || L("主代理与子代理可能同时运行", "main and sub-agents may run concurrently");   /* 2026-12-14 用户定：并行执行态也显示实际模型名（取不到再落回提示） */
       m.cap = L("活动数不是任务完成百分比", "Activity count is not task progress");
       fillBody();
       return m;
@@ -967,8 +953,8 @@
       setHero(rTps ? rTps.toFixed(1) : "—", rTps ? L(" t/s", " t/s") : "", rBand ? rBand.cls : "");
       if (rBand) { m.cap = tpsBandText(rBand); m.capCls = rBand.cls; }
       m.line2 = (selReq.model_id || L("模型未知", "unknown model")) + L(" · 单次请求", " · single request");
-      m.time = (zuHudStamp(selReq.at, now) ? zuHudStamp(selReq.at, now) + L(" · ", " · ") : "") + L("请求 ", "request ") + (chart.selIdx + 1) + "/" + chart.n;
-      m.timeFull = selReq.at ? new Date(selReq.at).toLocaleString() : "";
+      m.time = (zuHudDayStamp(selReq.at || selReq.completed_at) ? zuHudDayStamp(selReq.at || selReq.completed_at) + L(" · ", " · ") : "") + L("请求 ", "request ") + (chart.selIdx + 1) + "/" + chart.n;
+      m.timeFull = (selReq.at || selReq.completed_at) ? new Date(selReq.at || selReq.completed_at).toLocaleString() : "";
       m.modelsLine = chart.legend;   // 下钻同理：列该轮请求点出现过的全部模型
       side("—", L("单次请求无轮内波动", "no intra-turn spread"));
     } else if (selTurn) {
@@ -989,8 +975,9 @@
       /* 模型行＝图上出现过的全部模型（与圆点同一份配色表；2026-12-11 用户要求：各轮模型不同时，圆点代表谁要看得出）。
        * 此前只列所选那一轮的模型，别的轮换了模型就对不上号。 */
       m.modelsLine = chart.legend;
-      m.time = (zuHudStamp(selTurn.at, now) ? zuHudStamp(selTurn.at, now) + L(" · ", " · ") : "") +
-        L("本轮 ", "turn · ") + (selTurn.reqsTruncated ? "≥ " : "") + (selTurn.reqs | 0) + L(" 次请求", " request(s)");
+      m.time = (zuHudDayStamp(selTurn.at) ? zuHudDayStamp(selTurn.at) + L(" · ", " · ") : "") +
+        L("本轮 ", "turn · ") + ((selTurn.reqsTruncated || selTurn.subTruncated) ? "≥ " : "") + (selTurn.reqs | 0) +
+        (selTurn.subReqs ? "+" + (selTurn.subReqs | 0) : "") + L(" 次请求", " request(s)");
       m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
     } else {

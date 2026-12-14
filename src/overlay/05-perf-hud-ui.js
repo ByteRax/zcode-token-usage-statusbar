@@ -175,13 +175,13 @@
     var r = ZU_HUD_RANGE_LABEL[range] || ZU_HUD_RANGE_LABEL.recent;
     return L.apply(null, r);
   }
-  /* 模型 chips（行内色点+简称）；title 给完整模型名与供应商 */
+  /* 模型 chips（行内色点+完整模型名，截短简称已退役）；title 给供应商与完整模型名 */
   function zuHudChipsHtml(models, cls, withKey) {
     var h = "", i;
     for (i = 0; i < models.length && i < ZU_HUD_LEGEND_MAX; i++) {
       h += '<span class="' + (cls || "zu-hud-lg-i") + '" title="' + zuHudEsc((models[i].provider ? models[i].provider + " / " : "") + models[i].name) + '"' +
         (withKey ? ' data-key="' + zuHudEsc(models[i].key) + '" tabindex="0"' : "") + '><i class="zu-hud-dot"' +
-        (models[i].color ? ' style="background:' + zuHudEsc(models[i].color) + '"' : "") + ' aria-hidden="true"></i>' + zuHudEsc(models[i].short) + "</span>";
+        (models[i].color ? ' style="background:' + zuHudEsc(models[i].color) + '"' : "") + ' aria-hidden="true"></i>' + zuHudEsc(models[i].name) + "</span>";
     }
     return h;
   }
@@ -405,7 +405,7 @@
     if (!(r.width > 0)) return -1;
     var x = (clientX - r.left) / r.width;
     /* 没有速度数值的「轮」不参与悬停（它在图上什么都没画）：落到它那一列时取横向上最近的有数值的点。
-     * 下钻的「—」请求点、汇总档里留了微柱的空速桶都还在图上，照旧按横坐标命中 */
+     * 下钻的「—」请求 2026-12-14 起不画点、但整列悬停保留（数据层在）；汇总档留了微柱的空速桶照旧按横坐标命中 */
     var pts = chart.pts, hit = zuHudNearest(chart, x < 0 ? 0 : x > 1 ? 1 : x), xf = (x < 0 ? 0 : x > 1 ? 1 : x);
     if (chart.mode !== "turns" || hit < 0 || !pts[hit] || (pts[hit].y != null && isFinite(pts[hit].y))) return hit;
     var bestI = -1, bestD = Infinity;
@@ -462,7 +462,7 @@
     if (!chart || idx < 0 || !chart.pts[idx]) return false;
     if (chart.mode === "turns") {
       var turn = chart.pts[idx].turn;
-      if (turn && turn.reqs > 1) {   // 多请求轮：点击=下钻（§20.2）
+      if (turn && turn.reqs + (turn.subReqs || 0) > 1) {   // 多请求轮（主+子）：点击=下钻（§20.2）
         hud.drillId = turn.id; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
         return zuHudResync(hud, plot) !== false;
       }
@@ -554,7 +554,14 @@
             var ok = true, k;
             for (k = 0; k < perf.data.items.length; k++) {
               var it = perf.data.items[k];
-              if (!it || it.turn_id !== tid || it.session_id !== sid) { ok = false; break; }
+              if (!it) { ok = false; break; }
+              /* 主会话的行仍严格校验（防跨轮串页的 fail-closed 护栏）；确认子会话的行
+               * （2026-12-14 入轮）带子会话自己的 session_id/turn_id，凭内核只在该轮作用域
+               * 下发的 is_child+source 标记放行。按会话分区：本会话行必须 turn_id 相符——
+               * HUD 主会话本身是子会话时（parent_id 非空）它的主行也带 is_child，不能凭标记跳过校验 */
+              if (it.session_id === sid) {
+                if (it.turn_id !== tid) { ok = false; break; }
+              } else if (!(it.is_child && it.source === "sub")) { ok = false; break; }
             }
             if (ok) {
               for (k = 0; k < perf.data.items.length; k++) cur.items.push(perf.data.items[k]);
@@ -602,7 +609,7 @@
     function apply() {   // 离线太远（贴线门不过）＝没悬停；点击与键盘换点不走这道门（仍是按横坐标命中）
       frame = 0; if (gen !== (hud.selGen | 0)) return;
       var idx = zuHudIndexAt(plot, pendingX), hit = idx >= 0 ? plot.__zuHudChart.pts[idx] : null;
-      /* 贴线门只管有线可挨的点：下钻里照画的空速请求点（—）、汇总档里留了微柱的空速桶本身就是悬停对象，按横坐标命中即可 */
+      /* 贴线门只管有线可挨的点：下钻的「—」请求列（2026-12-14 起不画点）与汇总档留了微柱的空速桶本身就是悬停对象，按横坐标命中即可 */
       if (hit && hit.y != null && isFinite(hit.y) && !zuHudNearCurve(plot, plot.__zuHudChart, pendingX, pendingY)) idx = -1;
       zuHudHover(hud, plot, idx);
     }
@@ -716,8 +723,8 @@
     var inPts = [], bars = [], i, n = chart.pts.length;
     for (i = 0; i < n; i++) {
       var p = chart.pts[i];
-      /* 与点层同口径：不画点的位置不出标签，也不留「点」的障碍（未读取的桶、桶模式无有效速度的点、没有速度数值的轮） */
-      var noSpeed = p.y == null || !isFinite(p.y), drawn = p.cov !== "uncovered" && (chart.mode === "drill" || !noSpeed);
+      /* 与点层同口径：不画点的位置不出标签，也不留「点」的障碍（未读取的桶、无有效速度的点/轮——下钻的「—」请求 2026-12-14 起同样不画：悬在中线的占位点读着像一个速度） */
+      var noSpeed = p.y == null || !isFinite(p.y), drawn = p.cov !== "uncovered" && !noSpeed;
       var barDrawn = !chart.barsOff && p.bar > 0 && !(chart.mode === "turns" && noSpeed);   // 微柱层画不画这根柱，这里就留不留它的障碍（zuHudSpark 同口径）
       if (!drawn && !barDrawn) continue;
       var q = zuHudPtAt(chart, p), px = q.x / 100 * w, py = q.y / 100 * h;
@@ -726,7 +733,6 @@
          * 并加 2px 背景环时，已落位的标签仍不贴环） */
         var rad = p.segs ? 7 : (i === chart.selIdx ? 5 : 4);
         inPts.push({ id: i, x: px, y: py, value: p.y, radius: rad, selected: i === chart.selIdx });
-        if (!zuHudLabelText(p.y)) bars.push({ left: px - rad, top: py - rad, right: px + rad, bottom: py + rad });   // 画了点但没有可标注速度（下钻里的「—」请求）：仍作障碍，标签不许压住它
       }
       if (barDrawn) {   // 请求量微柱也算障碍（2% 宽、底对齐）：标签不压柱
         var bw = w * 0.02, bh = p.bar * ZU_HUD_BAR_FRAC * h;
@@ -796,9 +802,10 @@
       for (j = 0; j < chart.pts.length; j++) {
         /* 没有速度数值的点一律不画（2026-12-11 用户要求；此前只管未读取的桶与桶空值，轮/下钻的空速点
          * 画成悬在中线的占位点、读着像一个速度）。时间刻度、微柱、悬停同样略过，数据层照旧保留——
-         * 最新一轮没数值时，顶部仍如实讲这一轮，不能换成更早一轮冒充「最近完成」。只管主图（轮/桶）；
-         * 下钻的「—」请求点照画——下钻是逐条列这一轮的请求，请求没有速度也仍是请求（既有设计）。 */
-        if (chart.pts[j].cov === "uncovered" || (chart.mode !== "drill" && (chart.pts[j].y == null || !isFinite(chart.pts[j].y)))) continue;   // 下钻的「—」请求点照画：下钻是逐条列这一轮的请求，请求没有速度也仍是请求
+         * 最新一轮没数值时，顶部仍如实讲这一轮，不能换成更早一轮冒充「最近完成」。
+         * 2026-12-14 用户报「逐次图上点不在折线上」：同款占位问题在下钻复现（线跨空档直连、点悬在中线），
+         * 下钻的「—」请求点同样不画（请求行细目在悬停/数据层仍在，只是没有速度就不占一个假点）。 */
+        if (chart.pts[j].cov === "uncovered" || chart.pts[j].y == null || !isFinite(chart.pts[j].y)) continue;
         var q = zuHudPtAt(chart, chart.pts[j]);
         if (chart.pts[j].segs) {   // 混合模型比例环（§14）：SVG 圆弧分段，先画环再叠点
           var ring = document.createElementNS(ns, "svg");
@@ -941,17 +948,18 @@
     if (r) {
       /* G15：请求签名补模型身份（模型行/点色都取自它） */
       s = ["r", r.id, r.at, r.tps, r.ttft_ms, r.gen_ms, r.output_tokens, r.status,
-        r.provider_id, r.model_id];
+        r.provider_id, r.model_id, r.sub ? 1 : 0, r.is_child ? 1 : 0, r.source || ""];
     } else if (t) {
       /* G15：签名覆盖 Lens 实际渲染的全部字段——reqEligible（有效样本行）、
        * 全部预览条目（迷你图＋橙环计数逐点算，不再只签末条） */
       s = ["t", t.id, t.at, t.tps, t.reqs, t.reqEligible, t.wallMs, t.ttftP50, t.spdGen, t.totalOut, t.reqsTruncated ? 1 : 0,
+        t.subReqs | 0, t.subTruncated ? 1 : 0,
         t.previewTruncated ? 1 : 0, t.preview && t.preview.length, t.partial ? 1 : 0];
       if (t.models) for (var i = 0; i < t.models.length; i++)
         s.push(t.models[i].provider_id, t.models[i].model_id, t.models[i].n);
       if (t.preview) for (var p2 = 0; p2 < t.preview.length; p2++) {
         var pp = t.preview[p2];
-        s.push(pp.id, pp.at, pp.tps, pp.ttft_ms);
+        s.push(pp.id, pp.at, pp.tps, pp.ttft_ms, pp.sub ? 1 : 0);
       }
     } else {
       s = ["b", pt.t, pt.reqs, pt.y, pt.eligible, pt.cov, pt.ongoing ? 1 : 0];
@@ -971,9 +979,9 @@
     return zuHudLensSelKey(chart, pt) + "\x1f" + zuHudLensPointSig(pt) + "\x1f" + lang + "\x1f" + zuHudDayStart(new Date());
   }
   /* Hover Lens（§17）：悬停零点击看轮内细节。悬停不查询、
-   * 不发 IPC、不重建主图；内容按当前所述点现拼（≤10 轮 × 有界字段，纯字符串），命中缓存则整段复用。
-   * 气泡本体可停留可点击（v761）：指针压在气泡上时悬停保持，横向移动同样换点、气泡跟着走并重新让开指针
-   * （回绘图区无缝续看，移到气泡外空档即收），点击气泡＝点击当前所述点（下钻/锁定，foot 文案「点击展开逐次」的字面落实）。 */
+   * 不发 IPC、不重建主图；内容按当前所述点现拼（≤20 轮 × 有界字段，纯字符串），命中缓存则整段复用。
+   * 气泡本体可停留可点击（v761；2026-12-14 起气泡上横移不换点、气泡让开指针）：指针压在气泡上时悬停保持，
+   * 回绘图区无缝续看、移到气泡外空档即收，点击气泡＝点击当前所述点（下钻/锁定，foot 文案「点击展开逐次」的字面落实）。 */
   function zuHudLensSync(plot, chart, sel, colors) {
     if (!ZU_HUD_LENS) {
       var el = document.createElement("div");
@@ -1002,18 +1010,25 @@
         var hudO = own && own.__zuHudHud;
         if (hudO) zuHudHover(hudO, own, -1);
       });
-      el.addEventListener("pointermove", function (e) {   // 指针压在气泡上横向移动＝在绘图区移动（命中只看横坐标）：气泡跟着换点，并重新让开指针
-        var own = ZU_HUD_LENS ? ZU_HUD_LENS.plot : null;
-        var hudO = own && own.__zuHudHud;
-        if (!hudO) return;
+      el.addEventListener("pointermove", function (e) {   /* 气泡上移动（2026-12-14 用户定）：不换点、只让开——
+        v761 的「横移跟手换点」让下面折线跟着跳（用户实报）；纯删又会让 12-11 的「沿线扫选」被气泡挡死（浏览器用例实证）。
+        折中：只更新指针坐标并强制完整重定位，锚点取「点与指针较高者」会把气泡抬到指针上方，指针落回绘图区后照常跟手。 */
+        var L = ZU_HUD_LENS, own = L && L.plot;
+        if (!own || !L.last) return;
         own.__zuHudPtrX = e.clientX; own.__zuHudPtrY = e.clientY;
-        zuHudHover(hudO, own, zuHudIndexAt(own, e.clientX));
+        own.__zuHudLensDodge = Date.now();
+        zuHudLensSync(L.last.plot, L.last.chart, L.last.sel, L.last.colors);
       });
       (document.body || document.documentElement).appendChild(el);
-      ZU_HUD_LENS = { el: el, plot: null, cache: {}, order: [], sel: null };   // sel＝上次完整定位时所述点是谁
+      ZU_HUD_LENS = { el: el, plot: null, cache: {}, order: [], sel: null, last: null };   // sel＝上次完整定位时所述点是谁；last＝最近一次同步入参（气泡 pointermove 让开时原地重定位用）
     }
     if (ZU_HUD_LENS.plot !== plot) { ZU_HUD_LENS.el.hidden = true; ZU_HUD_LENS.plot = plot; ZU_HUD_LENS.sel = null; }   // 换所有者先藏（同文档单所有者）
     var lens = ZU_HUD_LENS.el;
+    ZU_HUD_LENS.last = { plot: plot, chart: chart, sel: sel, colors: colors };
+    /* 气泡挂 body、不在实例样式树的 .zu-light 组里：随面板同步，档位色/浅色深化才跟主题走 */
+    var lightOn = !!(plot.closest && plot.closest(".zu-light"));
+    if (lightOn && !lens.classList.contains("zu-light")) lens.classList.add("zu-light");
+    if (!lightOn && lens.classList.contains("zu-light")) lens.classList.remove("zu-light");
     var pt = sel >= 0 ? chart.pts[sel] : null;
     if (!pt || pt.cov === "uncovered" || (!chart.hovering && !chart.locked)) { zuHudLensHide(); return; }
     var key = zuHudLensKey(plot, chart, pt);
@@ -1053,11 +1068,12 @@
     var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     /* 指针停在气泡里、所述点没变（周期拍重算）：纵向不动。按指针重锚会把气泡底边抬到指针上方 10px——气泡从
      * 静止的指针底下跳走、随即被当成「移出折线范围」收起，「可停留」就只能停一个周期。
-     * 两类例外照旧完整定位：换点了（气泡上横向跟手，要让开指针）；指针只探进气泡底边 10px 以内——那多半是指针
+     * 两类例外照旧完整定位：换点了（绘图区跟手，要让开指针；气泡上横移已不换点）；指针只探进气泡底边 10px 以内——那多半是指针
      * 上移时刚被气泡盖住（气泡是按它先前的位置摆的），抬到指针上方才算让开 */
     var px2 = plot.__zuHudPtrX, py = plot.__zuHudPtrY, on = null, sameSel = ZU_HUD_LENS.sel === zuHudLensSelKey(chart, pt);
     try { if (!lens.hidden && typeof lens.getBoundingClientRect === "function") on = lens.getBoundingClientRect(); } catch (e) { on = null; }
-    if (on && sameSel && typeof py === "number" && typeof px2 === "number" && px2 >= on.left && px2 <= on.right && py >= on.top && on.bottom - py > 10) {
+    if (on && sameSel && Date.now() - (plot.__zuHudLensDodge || 0) > 300 &&
+        typeof py === "number" && typeof px2 === "number" && px2 >= on.left && px2 <= on.right && py >= on.top && on.bottom - py > 10) {
       lens.classList.toggle("zu-hud-lens-tail", on.bottom < rect.top);
       lens.style.left = Math.max(MG, Math.min(vx - lw / 2, vw - lw - MG)).toFixed(1) + "px";
       return;
@@ -1193,10 +1209,11 @@
     if (chart.mode === "drill" && pt.req) {
       var rq = pt.req, reqTps = zuHudIsNum(rq.tps) ? rq.tps.toFixed(1) + L(" t/s", " t/s") : "—";
       /* 三种气泡头部时间统一全格式 yyyy-MM-dd HH:mm:ss（2026-12-11 用户要求；未知时间如实「—」） */
-      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudFullStamp(rq.at)) + '</span><span class="zu-hud-dim">' + zuHudEsc(L("单次请求", "request")) + "</span></div>";
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudFullStamp(rq.at || rq.completed_at)) + '</span><span class="zu-hud-dim">' + zuHudEsc((rq.sub || rq.is_child || rq.source === "sub") ? L("子代理请求", "subagent request") : L("单次请求", "request")) + "</span></div>";
       h += '<div class="zu-hud-lens-models"><span class="zu-hud-lg-i"><i class="zu-hud-dot" style="background:' + zuHudEsc((colors || {})[(rq.provider_id || "") + "\x1f" + (rq.model_id || "")] || "") + '"></i>' + zuHudEsc(rq.model_id || L("模型未知", "unknown model")) + "</span></div>";
-      h += '<div class="zu-hud-lens-rows">' + row(L("生成速度", "Speed"), reqTps) +
-        row(L("首字延迟", "TTFT"), rq.ttft_ms ? zuHudSec(rq.ttft_ms) : null) +
+      h += '<div class="zu-hud-lens-rows">' + row(L("生成速度", "Speed"), reqTps,
+        zuHudIsNum(rq.tps) && typeof tpsBand === "function" ? (tpsBand(rq.tps) || {}).cls || "" : "") +
+        row(L("出字前等待", "First-char wait"), rq.ttft_ms ? zuHudSec(rq.ttft_ms) : null) +
         row(L("生成耗时", "Generation"), rq.gen_ms ? zuHudSec(rq.gen_ms) : null) +
         row(L("有效输出", "Output"), zuHudIsNum(rq.output_tokens) ? String(rq.output_tokens) : null) +
         "</div>";
@@ -1230,7 +1247,7 @@
       if (pt.ongoing) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("当前时段统计中", "period still counting")) + "</span></div>";
     } else if (pt.turn) {
       var t = pt.turn;
-      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudFullStamp(t.at)) + '</span><span class="zu-hud-dim">' + zuHudEsc(L("本轮 ", "turn · ") + (t.reqs | 0) + L(" 次请求", " request(s)")) + "</span></div>";
+      h += '<div class="zu-hud-lens-h"><span>' + zuHudEsc(zuHudFullStamp(t.at)) + '</span><span class="zu-hud-dim">' + zuHudEsc(L("本轮 ", "turn · ") + ((t.reqsTruncated || t.subTruncated) ? "≥ " : "") + (t.reqs | 0) + (t.subReqs ? "+" + (t.subReqs | 0) : "") + L(" 次请求", " request(s)")) + "</span></div>";
       var pairs = [], pi;
       for (pi = 0; pi < t.models.length; pi++) pairs.push({ provider: t.models[pi].provider_id, model: t.models[pi].model_id });
       h += '<div class="zu-hud-lens-models">' + zuHudChipsHtml(zuHudLegend(pairs)) + "</div>";
@@ -1239,30 +1256,32 @@
        * 左列 32px 给 Y 轴数值（左上＝图内峰值、左下＝图内最低值，整数、弱化色）——光一条曲线没标尺看不懂（用户口径）。 */
       var dp = zuHudDrillPoints(t), valid = [];
       for (pi = 0; pi < dp.length; pi++) if (dp[pi].y != null) valid.push(dp[pi]);
-      if (valid.length >= 2 && t.reqs > 1) {
+      if (valid.length >= 2 && (t.reqs | 0) + (t.subReqs | 0) > 1) {
         var avg = t.tps != null && zuHudIsNum(t.tps) ? { tps: t.tps } : null;   // 迷你图均速线＝全轮真值（与「轮均生成速度」行同源）
         var mini = zuHudLensMiniSvg(valid, avg, colors, plot, true);
         var mwrap = document.createElement("div");
         mwrap.appendChild(mini);
         /* F12：迷你图首尾用秒级时刻——同一分钟内的请求能分先后 */
-        var rng = '<div class="zu-hud-lens-range"><span>' + zuHudEsc(zuHudPreciseClock(valid[0].req.at)) + "</span><span>" + zuHudEsc(zuHudPreciseClock(valid[valid.length - 1].req.at)) + "</span></div>";
+        var rng = '<div class="zu-hud-lens-range"><span>' + zuHudEsc(zuHudPreciseClock(valid[0].req.at || valid[0].req.completed_at)) + "</span><span>" + zuHudEsc(zuHudPreciseClock(valid[valid.length - 1].req.at || valid[valid.length - 1].req.completed_at)) + "</span></div>";
         h += '<div class="zu-hud-lens-mini-wrap">' + mwrap.innerHTML + rng + "</div>";
       }
-      h += '<div class="zu-hud-lens-rows">' + row(L("轮均生成速度", "Turn avg"), zuHudIsNum(t.tps) ? t.tps.toFixed(1) + L(" t/s", " t/s") : null) +
-        row(L("首字延迟 P50", "TTFT P50"), t.ttftP50 ? zuHudSec(t.ttftP50) : null) +
+      h += '<div class="zu-hud-lens-rows">' + row(L("轮均生成速度", "Turn avg"), zuHudIsNum(t.tps) ? t.tps.toFixed(1) + L(" t/s", " t/s") : null,
+        zuHudIsNum(t.tps) && typeof tpsBand === "function" ? (tpsBand(t.tps) || {}).cls || "" : "") +   /* 数值取项目通用档位色（2026-12-14 用户要求；.ok/.zu-* 是全局规则，气泡内同样生效） */
+        row(L("出字前等待", "First-char wait"), t.ttftP50 ? zuHudSec(t.ttftP50) : null) +
         row(L("生成耗时合计", "Generation total"), t.spdGen ? zuHudSec(t.spdGen) : null) +
         row(L("有效输出", "Output"), t.totalOut != null ? String(t.totalOut) : null) +
         row(L("本轮总耗时", "Turn wall time"), t.wallMs ? zuHudSec(t.wallMs) : null) +
-        row(L("有效速度样本", "Valid speed samples"), (t.reqEligible | 0) + "/" + (t.reqs | 0)) +
+        (t.subReqs ? row(L("子代理请求", "Subagent requests"), String(t.subReqs | 0)) : "") +
+        row(L("有效速度样本", "Valid speed samples"), (t.reqEligible | 0) + "/" + ((t.reqs | 0) + (t.subReqs | 0))) +
         "</div>";
       /* 轮内偏慢标记（§17.3）：请求速度 < 本轮加权 × 0.8，仅可比样本；有才解释 */
       var slow = 0;
       for (pi = 0; pi < dp.length; pi++) {
         if (dp[pi].y != null && zuHudIsNum(t.tps) && t.tps > 0 && dp[pi].y < t.tps * ZU_HUD_SLOW_FRAC) slow++;
       }
-      if (slow) h += '<div class="zu-hud-lens-foot"><span class="zu-hud-lens-slow">' + zuHudEsc(L("橙环提示：轮内偏慢", "slower-than-turn markers")) + " " + slow + '</span><span>' + zuHudEsc(t.reqs > 1 ? L("点击展开逐次 ›", "click to expand ›") : "") + "</span></div>";
-      if (t.reqsTruncated) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("该轮超出读取预算，仅统计前 1000 次请求", "turn beyond the read budget; first 1000 requests counted")) + "</span></div>";
-      else if (t.reqs > 1 && !slow) h += '<div class="zu-hud-lens-foot"><span></span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";   // 补位：没有橙环提示行才补展开提示（防重复；「预览有界」披露行已按用户口径删除）
+      if (slow) h += '<div class="zu-hud-lens-foot"><span class="zu-hud-lens-slow">' + zuHudEsc(L("橙环提示：轮内偏慢", "slower-than-turn markers")) + " " + slow + '</span><span>' + zuHudEsc((t.reqs | 0) + (t.subReqs | 0) > 1 ? L("点击展开逐次 ›", "click to expand ›") : "") + "</span></div>";
+      if (t.reqsTruncated || t.subTruncated) h += '<div class="zu-hud-lens-foot"><span>' + zuHudEsc(L("该轮超出读取预算，仅统计前 1000 次请求", "turn beyond the read budget; first 1000 requests counted")) + "</span></div>";
+      else if ((t.reqs | 0) + (t.subReqs | 0) > 1 && !slow) h += '<div class="zu-hud-lens-foot"><span></span><span>' + zuHudEsc(L("点击展开逐次 ›", "click to expand ›")) + "</span></div>";   // 补位：没有橙环提示行才补展开提示（防重复；「预览有界」披露行已按用户口径删除）
     }
     return h;
   }
@@ -1312,7 +1331,7 @@
     /* meta 行：模型色点串优先，纯文本回退（无模型信息的态） */
     var ml = m.modelsLine && m.modelsLine.length ? m.modelsLine : null;
     if (ml && f.modelsLine) {
-      var sig = ml.map(function (l) { return l.key + "=" + l.short + "=" + l.color; }).join("|");
+      var sig = ml.map(function (l) { return l.key + "=" + l.name + "=" + l.color; }).join("|");
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
         f.modelsLine.innerHTML = zuHudChipsHtml(ml);
@@ -1335,7 +1354,9 @@
     zuHudHidden(f.back, !drill);
     if (drill) {
       var dt = m.chart.drillTurn;
-      zuHudText(f.ctlsTitle, dt ? (zuHudStamp(dt.at, m._now || Date.now()) + L(" · 本轮 ", " · turn · ") + (dt.reqs | 0) + L(" 次请求", " request(s)")) : "");
+      zuHudText(f.ctlsTitle, dt ? (zuHudDayStamp(dt.at) + L(" · 本轮 ", " · turn · ") +
+        ((dt.reqsTruncated || dt.subTruncated) ? "≥ " : "") + (dt.reqs | 0) +
+        (dt.subReqs ? "+" + (dt.subReqs | 0) : "") + L(" 次请求", " request(s)")) : "");
     } else {
       zuHudText(f.ctlsTitle, L("性能趋势", "Performance trend"));
       for (i = 0; i < ZU_HUD_RANGES.length; i++) {
@@ -1619,7 +1640,7 @@
          * （perf-requests turn 作用域、游标分页、代次＋序号双竞态防护）。
          * G06 契约补全：回包可能被渲染端 32 条回调表挤掉或随窗丢失——在途超过
          * 看门狗时限就放行重试（与 overview 档同一时限），分页不悬挂。 */
-        if (dTurn && (dTurn.previewTruncated || (dTurn.reqs | 0) > dTurn.preview.length)) {
+        if (dTurn && (dTurn.previewTruncated || (dTurn.reqs | 0) + (dTurn.subReqs | 0) > dTurn.preview.length)) {
           var dEntry = hud.drills && hud.drills[String(dTurn.id)];
           if (dEntry && dEntry.pending && now - (dEntry.reqAt || 0) > ZU_HUD_OV_TIMEOUT_MS) dEntry.pending = false;
           input.drillFull = zuHudDrillEnsure(hud, input.sid, dTurn, now);
@@ -1631,6 +1652,12 @@
         for (i = 0; i < turns.length && !found; i++) {
           if (turns[i].id === keep) { found = true; break; }
           for (var j = 0; j < turns[i].preview.length; j++) if (String(turns[i].preview[j].id) === keep) { found = true; break; }
+        }
+        /* 预览瘦身（2026-12-14：只有最新 5 轮带 preview）后，旧轮的请求只在下钻全量列表里——
+         * drillId 仍指向池内轮时，再到已读的全量列表找，否则锁定/悬停下一拍被清（审查 MAJOR-N1） */
+        if (!found && hud.drillId && hud.drills && hud.drills[String(hud.drillId)]) {
+          var dItems = hud.drills[String(hud.drillId)].items || [];
+          for (var d3 = 0; d3 < dItems.length && !found; d3++) if (String(dItems[d3].id) === String(keep)) found = true;
         }
         if (!found) { hud.evicted = !!hud.lockId; if (hud.lockId) hud.evictedAt = now; hud.lockId = ""; hud.selLock = false; hud.selId = ""; }
       }
