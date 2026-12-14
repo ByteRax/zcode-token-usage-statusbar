@@ -156,6 +156,25 @@ class PendingAsarTests(unittest.TestCase):
         self.assertFalse(self.pi.TMP.exists())
         self.assertFalse(self.pi.TMP_META.exists())
 
+    def test_interactive_finalize_shares_one_hash_cache_across_the_precheck_and_lock(self):
+        """交互收尾（_install(finalize=True)）把缓存字典传进 finalize_tmp：取锁前预检与锁内
+        `_replace_pending` 各调一次 pending_tmp，但大包哈希＋自检只算一次（监控路径经
+        issue #72 的 verified 预热本就如此；不带缓存会把秒级纯开销翻倍）。"""
+        self.prepare()
+        seen = []
+        real = self.pi.pending_tmp
+
+        def counting(*args, **kwargs):
+            if "verified" in kwargs:   # 只数带缓存的哈希级核对；stat 级核对不带 verified
+                seen.append(kwargs["verified"])
+            return real(*args, **kwargs)
+
+        with mock.patch.object(self.pi, "pending_tmp", side_effect=counting):
+            self.assertTrue(self.pi.install(finalize=True))
+        self.assertTrue(seen, "finalize 路径应至少进过一次 pending_tmp")
+        self.assertTrue(all(v is not None for v in seen), seen)
+        self.assertEqual(len({id(v) for v in seen}), 1, seen)
+
     def test_finalize_rejects_upgrade_and_keeps_diagnostic_files(self):
         self.prepare()
         self.upgrade_asar()
@@ -165,6 +184,46 @@ class PendingAsarTests(unittest.TestCase):
         self.assertIn(b"official v2", self.pi.entry_bytes_of(self.asar))
         self.assertTrue(self.pi.TMP.exists())
         self.assertTrue(self.pi.TMP_META.exists())
+
+    def test_finalize_after_external_upgrade_leaves_no_lock_in_the_new_bundle(self):
+        """排定后目标被外部升级换掉：收尾在取目标锁之前就只读判出并放弃。目标锁会在客户端
+        目录留下锁文件，而更新器刚换上的新 bundle 在首启前多出任何文件都可能被 Gatekeeper
+        判「已损坏」——原先这道核对在 _replace_pending 里，判出时锁文件已经落进新 bundle 了
+        （issue #928）。"""
+        self.prepare()
+        self.upgrade_asar()
+        lock = self.asar.with_name(self.asar.name + ".zusage.lock")
+        lock.unlink(missing_ok=True)   # 更新器换上的新 bundle：目录里没有本插件留下的任何文件
+        with mock.patch.object(self.pi.os, "replace") as replace:
+            with self.assertRaises(self.pi.PendingTmpError):
+                self.pi.finalize_tmp(operation="install", client_closed=lambda: True)
+        replace.assert_not_called()
+        self.assertFalse(lock.exists())
+        self.assertTrue(self.pi.TMP.exists())
+
+    def test_finalize_precheck_hash_leg_catches_same_stat_tampering(self):
+        """排定后目标被同尺寸覆写、stat 快照又被伪造回排定值：stat 腿整体让路，只有内容
+        哈希腿能拦（变异 6 存活处——verify_hash 去掉后无人拦）。拦下时锁文件同样不能落。
+        快照伪造按路径区分：只伪造 asar，TMP 用真实值。"""
+        self.prepare()
+        stamp = self.pi.file_stamp(self.asar)
+        raw = bytearray(self.asar.read_bytes())
+        raw[-1] ^= 1
+        self.asar.write_bytes(raw)
+        lock = self.asar.with_name(self.asar.name + ".zusage.lock")
+        lock.unlink(missing_ok=True)
+        real_file_stamp = self.pi.file_stamp
+
+        def forged(path):
+            # set_target 会 resolve 路径（/var→/private/var），必须跟模块内的 ASAR 比对
+            return stamp if Path(path) == self.pi.ASAR else real_file_stamp(path)
+
+        with mock.patch.object(self.pi, "file_stamp", side_effect=forged), \
+                mock.patch.object(self.pi.os, "replace") as replace:
+            with self.assertRaises(self.pi.PendingTmpError):
+                self.pi.finalize_tmp(operation="install", client_closed=lambda: True)
+            replace.assert_not_called()
+        self.assertFalse(lock.exists())
 
     def test_finalize_requires_client_exit_even_when_os_allows_rename(self):
         self.prepare()
