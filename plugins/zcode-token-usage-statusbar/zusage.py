@@ -9356,7 +9356,7 @@ _AGENT_PART_LIKE = '"tool":"Agent"'
 _AGENT_PARTS_FORCE_MS = 60000      # 全量对账间隔
 _AGENT_PARTS_TAIL = 32             # 尾部窗口：会话末尾这么多个 rowid 每次重扫
 _AGENT_PARTS_MAX_SESSIONS = 64     # 防长驻膨胀：超了整表清掉（同 _AGENT_LINK_CACHE）
-_AGENT_PARTS_MAX_BYTES = 8 * 1024 * 1024   # 单会话命中行正文上限；超过则不留索引、每次全量
+_AGENT_PARTS_MAX_BYTES = 8 * 1024 * 1024   # 单会话命中行正文上限（按字符数计，TEXT 的 len()）；超过则不留索引、每次全量
 _AGENT_PARTS = {}                  # (dbkey, sid) -> [命中 rowid 列表, 行数, rowid 和, 水位, 上次全量时刻]
 
 

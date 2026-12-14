@@ -1051,6 +1051,45 @@ class Issue905IndexTests(Issue905IndexBase):
         self.fcon.execute("drop table part")
         self.assertEqual(self.zs._agent_turn_links(self.fcon, MAIN), ({}, False))
 
+    def test_scan_body_error_propagates_even_when_the_probe_succeeds(self):
+        # 高水位探针成功、扫描体失败的形态（part 缺 data 列）：扫描体的 sqlite3.Error 必须上抛，
+        # _agent_turn_links 仍是能力降级——吞错返回空集合会把能力位错报成 True（审查 R1）
+        self.fcon.execute("drop table part")
+        self.fcon.execute(
+            "create table part (id text primary key, message_id text, session_id text,"
+            " time_created integer, time_updated integer, sequence integer)")
+        self.assertRaises(sqlite3.Error, self.zs._agent_part_rows, self.fcon, MAIN)
+        self.assertRaises(sqlite3.Error, self.zs._sub_agent_tasks, self.fcon, MAIN)
+        self.assertEqual(self.zs._agent_turn_links(self.fcon, MAIN), ({}, False))
+
+    def test_delta_does_not_refresh_the_reconcile_clock(self):
+        # 增量成功不得刷新对账时钟（register 透传旧的 at）：活跃会话的增量活动若顺延时钟，
+        # 60s 对账就被无限推迟，文档化盲区可以无限期存活（审查 R1）
+        self._part("a1", _agent_json("c1"))
+        self._calls()
+        key = (self.zs._db_cache_key(self.fcon), MAIN)
+        at0 = self.zs._AGENT_PARTS[key][4]
+        self._filler(5)
+        self._part("a2", _agent_json("c2"))
+        self.assertEqual(self._calls(), self._oracle())
+        self.assertEqual(self.scans, 1, "走的必须是增量，不是退回全量")
+        self.assertEqual(self.zs._AGENT_PARTS[key][4], at0, "对账时钟只由全量路径刷新")
+
+    def test_tail_window_boundary_rows_are_pinned(self):
+        # 尾部窗口恰为 32 行的边界钉：水位之下第 32 名（rowid 110）改写成命中立刻可见，
+        # 第 33 名（rowid 109，窗口外）要等对账——窗口缩一行或扩一行都过不了（审查 R1）
+        self._part("a1", _agent_json("c1"))                  # rowid 1
+        self._filler(140)                                    # rowid 2..141；水位=141，窗口=(109,141]
+        self.assertEqual(self._calls(), ["c1"])
+        self.fcon.execute("update part set data=? where rowid=110", (_agent_json("c110"),))
+        self.assertEqual(self._calls(), ["c1", "c110"])
+        self.assertEqual(self.scans, 1, "窗口边界行必须立刻可见，不退全量")
+        self.fcon.execute("update part set data=? where rowid=109", (_agent_json("c109"),))
+        self.assertEqual(self._calls(), ["c1", "c110"])      # 窗口外一行：对账前看不见（文档化盲区）
+        self.assertEqual(self.scans, 1)
+        self._expire_reconcile_clock()
+        self.assertEqual(self._calls(), self._oracle())
+
 
 class Issue905ConsumerTests(Issue905IndexBase):
     """两个消费方的结果随宿主改写更新，且不再靠全文重扫。"""
