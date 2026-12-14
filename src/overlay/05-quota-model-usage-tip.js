@@ -130,10 +130,9 @@ function zuMuRangeText(p, asOfMs) {   // 协议 §5.4.11 范围行：同日/跨�
    * 已结束的固定窗（endAtMs ≤ now）才显「至 MM-DD HH:mm」。now 取调用方传入的 asOf（夹具冻结时钟同值）。 */
   var nowMs = typeof asOfMs === "number" && asOfMs > 0 ? asOfMs : Date.now();
   if (end != null && end > nowMs) end = null;
-  var sTxt = zuMuStamp(start, true);   // 同日也带起点日期（设计稿「12-10 12:55 至 15:13」形态）
+  var sTxt = zuMuStampFull(start);   // v791：全格式 yyyy-MM-dd HH:mm:ss（用户指定：浮层所有时间统一全格式）
   if (end == null) return sTxt + (en ? " — now" : L(" 至今", " — now"));
-  if (zuMuSameDay(start, end)) return sTxt + dash + zuMuStamp(end, false);
-  return sTxt + dash + zuMuStamp(end, true);
+  return sTxt + dash + zuMuStampFull(end);
 }
 function zuMuInstancesHash(periods) {   // 渲染端缓存键的实例指纹：可统计周期 instanceId 排序后 djb2 十六进制（§4.3 同语义）
   var ids = [], i;
@@ -342,7 +341,7 @@ function zuMuView(d, el) {
       : "";
     var resetTxt = "";
     if (e.resetsAt) {
-      var t = typeof e.resetsAt === "number" ? e.resetsAt : Date.parse(qTime(e.resetsAt));
+      var t = typeof e.resetsAt === "number" ? e.resetsAt : Date.parse(qTimeS(e.resetsAt));   // v791：字符串路径也保秒
       if (!isNaN(t)) {
         /* v789：重置时刻全格式 yyyy-MM-dd HH:mm:ss + 显著色（用户指定：一眼看到 5 小时/周额度何时重置） */
         var stamp = zuMuEsc(zuMuStampFull(t));
@@ -370,9 +369,9 @@ function zuMuView(d, el) {
   if (q.subscription && q.subscription.expiresAt) meta.push([L("订阅截止", "Subscription ends"), zuMuEsc(q.subscription.expiresAt)]);
   if (q.tools && (q.tools.total != null || q.tools.used != null)) {
     /* v756.1：重置时刻用窗口行同款紧凑格式（同日 HH:mm/跨日 MM-DD HH:mm），全长 yyyy-MM-dd HH:mm 窄屏折行 */
-    var trT = typeof q.tools.resetsAt === "number" ? q.tools.resetsAt : Date.parse(qTime(q.tools.resetsAt));
+    var trT = typeof q.tools.resetsAt === "number" ? q.tools.resetsAt : Date.parse(qTimeS(q.tools.resetsAt));   // v791：字符串路径也保秒
     var trTxt = "";
-    if (!isNaN(trT)) trTxt = " · " + (en ? "resets " : "") + zuMuEsc(zuMuStamp(trT, !zuMuSameDay(trT, asOf))) + (en ? "" : L(" 重置", " 重置"));
+    if (!isNaN(trT)) trTxt = " · " + (en ? "resets " : "") + zuMuEsc(zuMuStampFull(trT)) + (en ? "" : L(" 重置", " 重置"));   // v791 全格式
     meta.push([L("内置工具", "Built-in tools"), zuMuEsc((q.tools.used == null ? "—" : q.tools.used) + " / " + (q.tools.total == null ? "—" : q.tools.total) +
       L(" 次", " calls") + trTxt)]);
   }
@@ -452,7 +451,7 @@ function zuMuView(d, el) {
   }
 
   /* ---- 脚注/说明 ---- */
-  var foot = q.busy ? L("查询中…", "Querying…") : (q.fetchedAt ? L("更新于 ", "updated ") + qTime(q.fetchedAt) : "");
+  var foot = q.busy ? L("查询中…", "Querying…") : (q.fetchedAt ? L("更新于 ", "updated ") + qTimeS(q.fetchedAt) : "");   // v791 全格式
   if (q.stale) foot += L("（已过期，等待刷新）", " (stale, refreshing)");
   var err = q.status && q.status !== "ok" && q.status !== "idle" ? quotaStatusText(q.status) : "";
   if (err) foot += (foot ? " · " : "") + "⚠ " + err;

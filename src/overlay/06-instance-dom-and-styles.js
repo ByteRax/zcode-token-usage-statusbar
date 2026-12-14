@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v790";   // v789 old → v790 new（官方套餐消耗凭据候选序：secrets bigmodel.webToken 优先，缺 token 或其 401 时自动改用 zcode 自带的 bigmodel 登录态（额度链同把宿主令牌，零手工配置），全候选 401 才 30 分钟冷却回退本机；官方块带 tokenKind 标注来源）
+    var VERSION = "v791";   // v790 old → v791 new（浮层所有时间显示统一 yyyy-MM-dd HH:mm:ss 全格式：范围行（含至今/至形态）、内置工具行重置、页脚「更新于」（复用 01 分片 qTimeS）；有效期至/下次续费为官方纯日期无时分可补维持原样；字符串重置时刻回退路径改走 qTimeS 保秒）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
