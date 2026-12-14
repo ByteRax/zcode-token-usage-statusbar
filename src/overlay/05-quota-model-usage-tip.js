@@ -408,7 +408,7 @@ function zuMuView(d, el, nowArg) {
       key: wk, label: zuMuWinLabel(wk), link: links[wk] || null, pct: pct, shown: shown, amount: amt,
       high: shown != null && shown >= 70,
       resetAtMs: resetAtMs, resetKind: resetKind, countdownStatus: cdStatus,
-      cdLabel: cdLabel, cdText: cdText, cdNextMs: cdStatus === "ok" ? cd.nextMs : 0,
+      cdLabel: cdLabel, cdText: cdText,
       resetFull: tiers ? tiers.full : "", resetShort: tiers ? tiers.short : "", resetToday: tiers ? tiers.today : ""
     });
   }
@@ -1007,6 +1007,14 @@ function zuMuCdStop() {
   if (zuMuCdTimer) { clearTimeout(zuMuCdTimer); zuMuCdTimer = 0; }
 }
 function zuMuCdSoftOf(x) { return !(x && x.countdownStatus === "ok"); }   // 到点/过期/无倒计时 → 次级样式
+function zuMuCdStatusChanged(prev, next) {   // 补丁路径的翻转检测：任一窗口倒计时状态变化（到点/恢复）→ 行高变了要重摆
+  if (!prev || !prev.winByKey || !next || !next.wins) return false;
+  for (var i = 0; i < next.wins.length; i++) {
+    var p = prev.winByKey[next.wins[i].key];
+    if (p && p.countdownStatus !== next.wins[i].countdownStatus) return true;
+  }
+  return false;
+}
 function zuMuCdSyncDom(v) {   // 只改倒计时与绝对时间三档文本（不重建 DOM、不测量布局、不发请求）
   zuMuWalk(quotaTip, function (node) {
     if (!node.getAttribute) return;
@@ -1149,9 +1157,11 @@ function zuMuOnResult(anchor, reqKey, reqView, result) {
   if (curView && curView.cacheKey === reqKey && typeof quotaTip !== "undefined" && quotaTip &&
       quotaTipFor === anchor && quotaTip.style.display === "block") {
     var fresh = zuMuView(curView.d, curView.el);
+    var flipped = zuMuCdStatusChanged(curView, fresh);   // v793-R2：回执补丁路径的翻转不走 cdApply，这里补重摆（否则短暂不按锚点摆位）
     if (quotaTip.__zuMuPending === curView) quotaTip.__zuMuPending = fresh;
     if (zuMuCur === curView) zuMuCur = fresh;
     zuMuPatch(fresh);
+    if (flipped && typeof zuTipPlace === "function" && fresh.el) { try { zuTipPlace(fresh.el); } catch (eFlip) { } }
   }
 }
 
@@ -1173,6 +1183,7 @@ function zuMuEnsureWiring() {
       esc: zuMuEsc, instancesHash: zuMuInstancesHash, priceInfo: zuMuPriceInfo, noteText: zuMuNoteText,
       selMem: function () { return zuMuSelMem; }, cache: function () { return zuMuCache; },
       inflight: function () { return zuMuInflight; }, cur: function () { return zuMuCur; },
+      statusChanged: function (a, b) { return zuMuCdStatusChanged(a, b); },
       select: zuMuSelect, keepsTip: zuMuBlurKeepsTip, interactiveOpen: zuMuInteractiveOpen, cacheStore: zuMuCacheStore,
       onResult: zuMuOnResult, periodLabel: zuMuPeriodLabel, tps: zuMuTpsText, scopeText: zuMuScopeText,
       onHide: zuMuOnHide, leave: zuMuLeave, syncShell: zuMuSyncShell,

@@ -1089,3 +1089,25 @@ test('v793 调度器：打开期间跨过重置时刻 → 文案转中性且「�
   assert.equal(r.T.cdTimer(), 0, '全部到点 → 不再排程');
   assert.match(r.tip.style.top || '', /-?\d+px$/, '翻转后重摆执行无异常（style.top 仍为合法 px，审查 MINOR-1 接线）');
 });
+
+test('v793 调度器：状态变化检测助手＋回执补丁路径的到点翻转（审查 R2-MINOR2）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const q = quotaWithWins(muOf(threePeriods()), { fiveHour: win(73, NOW + 60 * 1000) });
+  const r = openWithQuota(h, ui, q);
+  const T = r.T;
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: q }));
+  assert.ok(T.cdTimer(), '已排程');
+  assert.equal(T.cur().fields['wcdl-fiveHour'], '距重置');
+  const okView = T.cur();
+  /* 助手直断：同键窗口状态变化判真；相同或缺旧视图判假 */
+  assert.equal(T.statusChanged(okView, { wins: [{ key: 'fiveHour', countdownStatus: 'ok' }] }), false, '状态相同判假');
+  assert.equal(T.statusChanged(okView, { wins: [{ key: 'fiveHour', countdownStatus: 'due' }] }), true, 'ok→due 判真');
+  assert.equal(T.statusChanged(null, { wins: [] }), false, '缺旧视图判假');
+  /* 回执补丁路径全链：回执落地 → fresh 视图按当前时钟构建即 due → 补丁翻文本，重摆经 zuTipPlace 同式执行 */
+  T.setNow(NOW + 61 * 1000);
+  respond(h);
+  assert.equal(T.cur().fields['wcd-fiveHour'], '等待额度刷新', '回执构建的视图按当前时钟已到点');
+  assert.equal(T.cur().fields['wcdl-fiveHour'], '', '标签同步撤掉');
+  assert.match(r.tip.style.top || '', /-?\d+px$/, '补丁路径重摆执行无异常');
+});
