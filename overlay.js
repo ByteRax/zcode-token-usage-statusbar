@@ -47093,6 +47093,12 @@ function zuMuStamp(ms, withDate) {   // MM-DD HH:mm / HH:mm（本地时区；设
   var hm = zuMuPad2(d.getHours()) + ":" + zuMuPad2(d.getMinutes());
   return withDate ? zuMuPad2(d.getMonth() + 1) + "-" + zuMuPad2(d.getDate()) + " " + hm : hm;
 }
+function zuMuStampFull(ms) {   // yyyy-MM-dd HH:mm:ss（本地时区；v789 窗口行重置时刻全格式，用户指定）
+  var d = new Date(ms);
+  if (isNaN(d.getTime())) return "";
+  return d.getFullYear() + "-" + zuMuPad2(d.getMonth() + 1) + "-" + zuMuPad2(d.getDate()) + " " +
+    zuMuPad2(d.getHours()) + ":" + zuMuPad2(d.getMinutes()) + ":" + zuMuPad2(d.getSeconds());
+}
 function zuMuSameDay(a, b) {
   var x = new Date(a), y = new Date(b);
   return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
@@ -47323,7 +47329,8 @@ function zuMuView(d, el) {
     if (e.resetsAt) {
       var t = typeof e.resetsAt === "number" ? e.resetsAt : Date.parse(qTime(e.resetsAt));
       if (!isNaN(t)) {
-        var stamp = zuMuEsc(zuMuStamp(t, !zuMuSameDay(t, asOf)));
+        /* v789：重置时刻全格式 yyyy-MM-dd HH:mm:ss + 显著色（用户指定：一眼看到 5 小时/周额度何时重置） */
+        var stamp = zuMuEsc(zuMuStampFull(t));
         resetTxt = e.expires ? (en ? "expires " : "") + stamp : en ? "resets " + stamp : stamp + L(" 重置", " reset");
       }
     }
@@ -47518,6 +47525,7 @@ function zuMuCss() {
     t + " .qt-mu-used{color:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
     t + " .qt-mu-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
     t + " .qt-mu-small{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:400}" +
+    t + " .qt-mu-reset{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
     t + " .qt-mu-track{display:block;height:4px;border-radius:5px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));margin-top:5px;overflow:hidden}" +
     t + " .qt-mu-fill{display:block;height:100%;border-radius:5px;background:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
     t + " .qt-mu-fill.qt-mu-high{background:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
@@ -47581,7 +47589,7 @@ function zuMuWinHtml(x, view) {
   var f = view.fields;
   var right = (x.amount ? '<span class="qt-mu-val" data-qi-f="wamt-' + x.key + '">' + zuMuEsc(x.amount) + "</span>" : "") +
     '<span class="qt-mu-val ' + (x.high ? "qt-mu-warn" : "qt-mu-used") + '" data-qi-f="wpct-' + x.key + '">' + zuMuEsc(f["wpct-" + x.key]) + "</span>" +
-    (x.reset ? '<span class="qt-mu-small" data-qi-f="wrs-' + x.key + '">' + zuMuEsc(x.reset) + "</span>" : "");
+    (x.reset ? '<span class="qt-mu-reset" data-qi-f="wrs-' + x.key + '">' + zuMuEsc(x.reset) + "</span>" : "");
   var track = x.pct != null
     ? '<span class="qt-mu-track"><span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span></span>'
     : "";
@@ -64207,7 +64215,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v788";   // v787 old → v788 new（本套餐页签接官方真实消耗：quota-secrets bigmodel.webToken 拉 activity 与 usage-detail（上限 31 天按块拉、已完块缓存 24h）汇成 modelUsage.officialPlan，订阅 Tab 总/入/出/缓存/命中率换官方值并标「官方统计」，速度/调用/折合价仍为本机估算，缺 token 或 401 静默回退本机）
+    var VERSION = "v789";   // v788 old → v789 new（浮层窗口行重置时刻改 yyyy-MM-dd HH:mm:ss 全格式并换 qt-mu-reset 显著样式（全亮前景＋600 字重，用户指定一眼看到 5 小时/周额度何时重置）；内置工具行保持紧凑格式）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

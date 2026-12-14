@@ -108,6 +108,12 @@ function zuMuStamp(ms, withDate) {   // MM-DD HH:mm / HH:mm（本地时区；设
   var hm = zuMuPad2(d.getHours()) + ":" + zuMuPad2(d.getMinutes());
   return withDate ? zuMuPad2(d.getMonth() + 1) + "-" + zuMuPad2(d.getDate()) + " " + hm : hm;
 }
+function zuMuStampFull(ms) {   // yyyy-MM-dd HH:mm:ss（本地时区；v789 窗口行重置时刻全格式，用户指定）
+  var d = new Date(ms);
+  if (isNaN(d.getTime())) return "";
+  return d.getFullYear() + "-" + zuMuPad2(d.getMonth() + 1) + "-" + zuMuPad2(d.getDate()) + " " +
+    zuMuPad2(d.getHours()) + ":" + zuMuPad2(d.getMinutes()) + ":" + zuMuPad2(d.getSeconds());
+}
 function zuMuSameDay(a, b) {
   var x = new Date(a), y = new Date(b);
   return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
@@ -338,7 +344,8 @@ function zuMuView(d, el) {
     if (e.resetsAt) {
       var t = typeof e.resetsAt === "number" ? e.resetsAt : Date.parse(qTime(e.resetsAt));
       if (!isNaN(t)) {
-        var stamp = zuMuEsc(zuMuStamp(t, !zuMuSameDay(t, asOf)));
+        /* v789：重置时刻全格式 yyyy-MM-dd HH:mm:ss + 显著色（用户指定：一眼看到 5 小时/周额度何时重置） */
+        var stamp = zuMuEsc(zuMuStampFull(t));
         resetTxt = e.expires ? (en ? "expires " : "") + stamp : en ? "resets " + stamp : stamp + L(" 重置", " reset");
       }
     }
@@ -533,6 +540,7 @@ function zuMuCss() {
     t + " .qt-mu-used{color:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
     t + " .qt-mu-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
     t + " .qt-mu-small{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:400}" +
+    t + " .qt-mu-reset{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
     t + " .qt-mu-track{display:block;height:4px;border-radius:5px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));margin-top:5px;overflow:hidden}" +
     t + " .qt-mu-fill{display:block;height:100%;border-radius:5px;background:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
     t + " .qt-mu-fill.qt-mu-high{background:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
@@ -596,7 +604,7 @@ function zuMuWinHtml(x, view) {
   var f = view.fields;
   var right = (x.amount ? '<span class="qt-mu-val" data-qi-f="wamt-' + x.key + '">' + zuMuEsc(x.amount) + "</span>" : "") +
     '<span class="qt-mu-val ' + (x.high ? "qt-mu-warn" : "qt-mu-used") + '" data-qi-f="wpct-' + x.key + '">' + zuMuEsc(f["wpct-" + x.key]) + "</span>" +
-    (x.reset ? '<span class="qt-mu-small" data-qi-f="wrs-' + x.key + '">' + zuMuEsc(x.reset) + "</span>" : "");
+    (x.reset ? '<span class="qt-mu-reset" data-qi-f="wrs-' + x.key + '">' + zuMuEsc(x.reset) + "</span>" : "");
   var track = x.pct != null
     ? '<span class="qt-mu-track"><span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span></span>'
     : "";

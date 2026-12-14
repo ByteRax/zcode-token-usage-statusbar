@@ -677,6 +677,22 @@ test('纯函数：范围行文案、选择记忆键、instancesHash、价格/说
   assert.match(note({ a: { kind: 'ok', r: {} }, b: { kind: 'ok', r: {} } }), /额度为官方账号池/);
 });
 
+test('v789：窗口行重置时刻为 yyyy-MM-dd HH:mm:ss 全格式且 qt-mu-reset 显著样式（内置工具行保持紧凑）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const chip = freshChip(h, ui, muOf(threePeriods()));
+  const tip = openTip(h, chip);
+  const T = h.window.__zuMuTest;
+  respond(h);
+  const v = T.cur();
+  // 全格式：YYYY-MM-DD HH:mm:ss（重置时刻=NOW+3h，冻结时钟 NOW=2025-12-11 08:32 CST → 11:32:00）
+  assert.equal(v.fields['wrs-fiveHour'], '2025-12-11 11:32:10 重置', '5 小时行重置=全格式');
+  assert.match(v.fields['wrs-weekly'], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 重置$/, '周额度行重置=全格式');
+  // 显著样式类在场（HTML 由 struct 构建期产物断言）
+  assert.ok(/class="qt-mu-reset" data-qi-f="wrs-fiveHour"/.test(tip.innerHTML), '重置时间用 qt-mu-reset 显著样式');
+  assert.ok(!/class="qt-mu-small" data-qi-f="wrs-/.test(tip.innerHTML), '窗口行不再用弱化 qt-mu-small');
+  // 内置工具行保持紧凑格式（meta-0 含 HH:mm 级重置）
+  assert.match(v.fields['meta-0'], /\d{2}-\d{2} \d{2}:\d{2} 重置/, '内置工具行仍为紧凑格式');
+});
 test('UI-05：真实 0 显 0、缺失显 —、无样本速度显 —（empty / ok / partial 三态，QUI-D-06）', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   const chip = freshChip(h, ui, muOf(threePeriods()));
