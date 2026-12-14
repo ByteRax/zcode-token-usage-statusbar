@@ -36,6 +36,14 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * mask-image 为 none（4.1.2 同判，v0.4.6 自检同口径，补丁自动停用）。验收脚本两处断言圈定到本场景
    * 14 键（timer=T1 由观测开关驱动，不经补丁开关）为本次活窗实证补的 QA 修复。 */
   "4.2.0": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  /* 2026-12-14 真机验收通过（ZCode 4.2.1 / Electron 44.7.0 / Windows 10.0.26300 x64，用户主窗口活体验收，维护者当场授权）。
+   * 同七项：P-observe PASS（12s 帧 n=1642、P50 16.7ms、P95 40.4ms、长任务 1）；P-patches 旁路逐项装/卸链 PASS
+   * （装得上：单项开 9 applied、依赖项正确 deferred(needs-throttle)、卸得净：基线与收尾全 off、无残留 applied、
+   * 配置逐字节恢复、零控制台错误，accept-live-r1）；A/B 交替 3×20s（无会话流式输出）帧 P95 开侧逐轮不劣于关侧
+   * （off 33.5/16.8/16.8 vs on 33.4/16.8/16.8）、P50 恒 16.7ms、长任务数同量级（ab-421.json，每轮「开」侧七项全
+   * applied）。mask 不登记：
+   * 真实会话消息层 computed mask-image 为 none（4.1.2/4.2.0 同判，v0.4.6 自检同口径，补丁自动停用）。 */
+  "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>

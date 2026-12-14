@@ -322,6 +322,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v793）', () => {
-  assert.ok(overlay.includes('var VERSION = "v793"'), 'v793（额度浮层重置时间视觉层级：倒计时主显＋绝对时间辅显）');
+test('VERSION 台账已升版（v794）', () => {
+  assert.ok(overlay.includes('var VERSION = "v794"'), 'v794（ZCode 4.2.1 性能补丁真机验收登记）');
 });
