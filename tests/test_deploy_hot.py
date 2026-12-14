@@ -1924,6 +1924,9 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self._git(self.repo, "init", "-b", "main")
         self._git(self.repo, "config", "user.email", "test@example.com")
         self._git(self.repo, "config", "user.name", "Test")
+        # 关闭行尾转换：系统级 autocrlf=true（Git for Windows 默认装法）会让 worktree 检出 CRLF，
+        # 与 _write 落盘的 LF 运行目录字节逐行不等——字节断言红、三方合并整文件同行冲突（每日巡检 WDA-246）
+        self._git(self.repo, "config", "core.autocrlf", "false")
         # 铺一份带 src/overlay 两片与 zusage.py、turn-stats.js 的初始基线仓库
         (self.repo / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "build_overlay.py", self.repo / "scripts" / "build_overlay.py")
