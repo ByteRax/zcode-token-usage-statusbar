@@ -291,12 +291,14 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
 });
 
 test('行态 order 补写双核对（v785 ⚙ 甩最左根修）', () => {
-  /* 回退独立行一拍里 morph 抹格子 style.order 而 __zuCsSide 记账存活、side 未变——只比记账永远跳过补写，
-   * 格子退化 order:0、⚙ 独挂 -1 甩到最左且不自愈。三处盖章（格/尾件/✂线）都必须核对实际内联值。 */
+  /* 宽限重试窗（csMode=false）里 morph 抹格子 style.order 而 __zuCsSide 记账存活、side 未变——只比记账
+   * 永远跳过补写，格子退化 order:0、⚙ 独挂 -1 甩到最左且不自愈。三处盖章（格/尾件/✂线）与同族的
+   * 合并速度格 stamp 都必须核对实际内联值。 */
   assert.ok(overlay.includes('cells[i].__zuCsSide !== side || cells[i].style.order !== wantOrd'), '格子：记账＋实际值双核对（抹除路径下一拍自愈）');
   assert.ok(overlay.includes('tailEls[t].style.order !== (tailSide === -1 ? "-1" : "1")'), '⚙/⋯ 尾件同款双核对');
   assert.ok(overlay.includes('el.style.order !== (dSide === -1 ? "-1" : "1")'), '✂ 分界线同款双核对');
   assert.ok(overlay.includes('var wantOrd = side === -1 ? "-1" : "1";'), '补写目标值单一出口');
+  assert.ok(overlay.includes('sentinel === "0"'), '合并速度格 stamp：记账＋贴边直角哨兵双核对（同族残留，审查 MINOR-1）');
 });
 
 test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行并入走 display:contents', () => {

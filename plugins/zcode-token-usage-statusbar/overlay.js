@@ -63115,7 +63115,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v785";   // v784 old → v785 new（行并入 ⚙ 甩最左根修：csApplyRowLayout 三处盖章（格/⚙⋯尾件/✂线）由「只比 __zuCsSide 记账」改「记账＋实际 style.order 双核对」——回退独立行一拍里 morph 抹格子内联 order 而记账存活、side 未变，补写被永久跳过，⚙ 独挂 -1 甩到最左且不自愈（2026-12-14 真机探针实证）；胶囊 ⚙ 图标偏左 2px 根修：⚙ 单独对称内距 9/9——共享胶囊皮 8/10 是给「图标+尾文」的格与 ⋯，纯图标钮被连带不对称（真机 leftGap 8.5/rightGap 10.5 实证））
+    var VERSION = "v785";   // v784 old → v785 new（行并入 ⚙ 甩最左根修：csApplyRowLayout 三处盖章（格/⚙⋯尾件/✂线）由「只比 __zuCsSide 记账」改「记账＋实际 style.order 双核对」——引用失效宽限重试窗（csMode=false）里 morph 抹格子内联 order 而记账存活、side 未变，补写被永久跳过，⚙ 独挂 -1 甩到最左且不自愈（2026-12-14 真机探针实证；真回退路径先跑 csLooseClean 不中招）；同族：合并速度格 stamp 同款双核对（贴边直角哨兵，审查 MINOR-1）；胶囊 ⚙ 图标偏左 2px 根修：⚙ 单独对称内距 9/9——共享胶囊皮 8/10 是给「图标+尾文」的格与 ⋯，纯图标钮被连带不对称（真机 leftGap 8.5/rightGap 10.5 实证））
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -85147,7 +85147,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       function stamp(el, on2, right) {
         if (!el) return;
         var key = right ? "r" : "l";
-        if (on2 ? el.__zuCsMerge === key : !el.__zuCsMerge) return;   // 值不变不写
+        /* v785：与 csApplyRowLayout 同款记账＋实际值双核对（审查 MINOR-1）——宽限重试窗里 morph 抹掉合并
+         * 内联（贴边直角/padding/margin/居中）而 __zuCsMerge 记账存活，只比记账就永不恢复，合并胶囊裂回两枚。
+         * 哨兵取各自半边的贴边直角：合并态恒 "0"，清理态恒空串 */
+        var sentinel = right ? el.style.borderTopRightRadius : el.style.borderTopLeftRadius;
+        if (on2 ? (el.__zuCsMerge === key && sentinel === "0") : (!el.__zuCsMerge && !sentinel)) return;   // 值不变不写
         if (on2) {
           el.__zuCsMerge = key;
           if (right) {
@@ -85204,7 +85208,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var cells = main.querySelectorAll(":scope > .it");
       for (var i = 0; i < cells.length; i++) {
         var side = zuCsSideOf(cells[i].dataset.zuKey || "system", state.csNativeAfter, order);
-        /* v785：记账须与实际内联值双核对——回退独立行的一拍里 render morph 故意抹掉 style.order
+        /* v785：记账须与实际内联值双核对——引用失效宽限重试窗（csTrackReconcile 置 csMode=false、
+         * 最长 1.2s，真回退路径先跑 csLooseClean 清记账不中招）里 render morph 抹掉 style.order
          * （zuBarKeepAttr 非行态不保 style，防行态内联泄漏进独立形态），而 __zuCsSide 记账在元素上
          * 存活、side 又没变，只比记账就永远跳过补写：格子退化成 order:0、⚙ 独挂 -1 甩到最左
          * （2026-12-14 真机两次相隔十分钟探针实证：格 ord 全空、⚙ ord=-1 且持续不自愈）。 */

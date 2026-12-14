@@ -151,7 +151,11 @@
       function stamp(el, on2, right) {
         if (!el) return;
         var key = right ? "r" : "l";
-        if (on2 ? el.__zuCsMerge === key : !el.__zuCsMerge) return;   // 值不变不写
+        /* v785：与 csApplyRowLayout 同款记账＋实际值双核对（审查 MINOR-1）——宽限重试窗里 morph 抹掉合并
+         * 内联（贴边直角/padding/margin/居中）而 __zuCsMerge 记账存活，只比记账就永不恢复，合并胶囊裂回两枚。
+         * 哨兵取各自半边的贴边直角：合并态恒 "0"，清理态恒空串 */
+        var sentinel = right ? el.style.borderTopRightRadius : el.style.borderTopLeftRadius;
+        if (on2 ? (el.__zuCsMerge === key && sentinel === "0") : (!el.__zuCsMerge && !sentinel)) return;   // 值不变不写
         if (on2) {
           el.__zuCsMerge = key;
           if (right) {
@@ -208,7 +212,8 @@
       var cells = main.querySelectorAll(":scope > .it");
       for (var i = 0; i < cells.length; i++) {
         var side = zuCsSideOf(cells[i].dataset.zuKey || "system", state.csNativeAfter, order);
-        /* v785：记账须与实际内联值双核对——回退独立行的一拍里 render morph 故意抹掉 style.order
+        /* v785：记账须与实际内联值双核对——引用失效宽限重试窗（csTrackReconcile 置 csMode=false、
+         * 最长 1.2s，真回退路径先跑 csLooseClean 清记账不中招）里 render morph 抹掉 style.order
          * （zuBarKeepAttr 非行态不保 style，防行态内联泄漏进独立形态），而 __zuCsSide 记账在元素上
          * 存活、side 又没变，只比记账就永远跳过补写：格子退化成 order:0、⚙ 独挂 -1 甩到最左
          * （2026-12-14 真机两次相隔十分钟探针实证：格 ord 全空、⚙ ord=-1 且持续不自愈）。 */
