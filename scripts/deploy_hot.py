@@ -339,14 +339,17 @@ def assemble_bundle_from_tree(work_dir, name, builder_root=None):
     src_dir = work_dir / src_rel
     if not src_dir.is_dir():
         return None, None
+    foreign_builder = builder_root is not None and Path(builder_root) != work_dir
     try:
         mod = _load_builder(builder_root or work_dir, builder_rel)
         if mod is None:
             return None, None
         data, _meta = mod.assemble_bytes(work_dir if mode == "root" else src_dir)
         return data, None
-    except FileNotFoundError:
-        return None, None
+    except FileNotFoundError as exc:
+        if foreign_builder:
+            return None, None   # 对端工作树用本树的构建脚本拼不出来（例如对端还没有本树新增的分片）：退回对端已提交的根产物
+        return None, str(exc) or "缺少分片"   # 本树自己的分片拼不出来：按「分片错误」阻断，不拿过期根产物回退新分片
     except Exception as exc:   # 构建脚本是仓库里的代码：它抛什么都按「分片错误」报，不让 traceback 冒穿规划
         return None, str(exc) or type(exc).__name__
 
@@ -460,6 +463,7 @@ def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=F
       - union：已将活跃并行工作树的未合入改动三方合并进 bytes，附带 peers
       - same_union：合并后的字节与运行目录当前字节完全一致（本树未改或已包含），直接跳过不重写
       - conflict：与某个并行工作树同行冲突，附带 peer / where
+      - bundle-error：读对端拼接产物失败或合并后拼接失败，附带 peer / error，按「分片错误」阻断
       - protected / protected_missing：不在来源账内，或对端工作树已删除 / 非 Git 仓库，保持原样受保护
     """
     abs_here = os.path.abspath(os.fspath(work_dir))
@@ -754,7 +758,7 @@ def describe(step):
     name = step["name"] + ("（同组补齐）" if step.get("auto") else "")
     rebuilt = f"［从 {step['rebuilt']} 实时拼接最新分片］" if step.get("rebuilt") else ""
     if step["action"] == "deploy" and step.get("closure"):
-        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失或未登记，整组不部署{rebuilt}"
+        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失、冲突或未登记，整组不部署{rebuilt}"
     if step["action"] == "deploy" and step.get("origin") == "union":
         peers = "、".join(_peer_label(p) for p in (step.get("union_peers") or []))
         return f"待部署  {name}（与并行工作树 {peers} 自动三方合并叠加）{rebuilt}"

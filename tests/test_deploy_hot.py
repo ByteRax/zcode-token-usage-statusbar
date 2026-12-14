@@ -1227,7 +1227,7 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
                                baselines={DUO_A: [BASE]}, read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})),
                                alive=lambda pid: True)
         self.assertEqual(code, 1, out)
-        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失或未登记，整组不部署", out)
+        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失、冲突或未登记，整组不部署", out)
         self.assertEqual((self.run / DUO_A).read_bytes(), BASE)
         self.assertEqual((self.run / DUO_B).read_bytes(), FOREIGN)
         self.assertFalse((self.run / ".main-gen").exists())
@@ -2316,11 +2316,20 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self.assertIn("另一个部署正占着部署锁", out)
         self.assertEqual(ledger.read_bytes(), before, "拿不到部署锁就不改账本")
 
-        # 与部署同跑时同样：清理没做成就说清楚并停下，不带着没清的账继续往下部署
+        # 与部署同跑时同样：清理没做成就说清楚并停下，不带着没清的账继续往下部署。
+        # 锁只忙这一次（清理拿锁时被占、随后部署取锁时已经空了）：回退成「忽略清理失败继续走」就会真的部署下去
         _write(wt_b, "turn-stats.js", b"var TS = 'from-b';\n")
-        with mock.patch.object(deploy_hot, "file_lock", busy_deploy_lock):
+        tripped = []
+
+        def busy_once_deploy_lock(path, *args, **kwargs):
+            if Path(path) == deploy_hot.deploy_lock_path(self.run) and not tripped:
+                tripped.append(path)
+                raise deploy_hot.FileLockBusy("deploy lock is busy")
+            return real_lock(path, *args, **kwargs)
+
+        with mock.patch.object(deploy_hot, "file_lock", busy_once_deploy_lock):
             code, out = self._deploy_from(wt_b, ["--drop-stale-origins", "--reason", "b", "--files", "turn-stats.js"])
-        self.assertEqual(code, 1, out)
+        self.assertEqual((code, len(tripped)), (1, 1), out)
         self.assertIn("来源账没有清理", out)
         self.assertEqual(ledger.read_bytes(), before, "拿不到部署锁就不改账本")
         self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'from-a';\n", "没有部署任何文件")
@@ -2463,6 +2472,36 @@ class DeployHotParallelUnionTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 with self.assertRaises(deploy_hot.FileLockBusy):
                     deploy_hot.take_sync_lock(stack, self.run, False)
+
+    def test_a_missing_slice_in_the_local_tree_blocks_instead_of_falling_back_to_the_stale_root_product(self):
+        """本树自己的分片拼不出来（构建脚本报缺文件）：按「分片错误」阻断，不静默退回过期的根产物——
+        那正是这个功能要防的「过期根产物回退新分片」。"""
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 99;\nvar SHARED = 'base';\n")
+        _write(self.repo, "scripts/build_overlay.py", b"raise FileNotFoundError('slice missing')\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "boom", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("slice missing", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), self.part01_base + self.part02_base, "运行文件不动")
+
+    def test_a_peer_the_local_builder_cannot_assemble_falls_back_to_its_committed_root_product(self):
+        """对端工作树用本树的构建脚本拼不出来（比如对端还没有本树新增的分片）：退回对端已提交的根产物，
+        合并照常进行，不因为换了一个更新的构建器就把对端判死。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        part01_a = b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n"
+        _write(wt_a, "src/overlay/01-part-a.js", part01_a)
+        _write(wt_a, "overlay.js", part01_a + self.part02_base)   # 对端已提交的根产物与它的分片一致
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        shutil.rmtree(wt_b / "src" / "overlay")
+        _write(wt_b, "scripts/build_overlay.py",
+               b"raise FileNotFoundError('local builder needs a newer slice')\n")
+        _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        final = (self.run / "overlay.js").read_bytes()
+        self.assertIn(b"var A = 101;", final, "对端的改动用它已提交的根产物合进来")
+        self.assertIn(b"var TAIL = 7;", final, "本树对根产物的改动生效")
 
 
 if __name__ == "__main__":
