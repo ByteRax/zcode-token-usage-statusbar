@@ -67,7 +67,7 @@ A community toolkit for ZCode desktop: generation speed, token usage, context tr
 
 ZCode 每次官方升级后，状态条可能会暂时消失。保持插件启用，**新开或恢复一个会话**就会自动修复，按提示完全退出重开即可。
 
-- **Mac 上 ZCode 升不上去**：状态条装进 ZCode 时通常会给 ZCode 重新签名，此后 ZCode 自带的自动更新会失败（点「重启并更新」后还是旧版本）。从 [ZCode 官网](https://zcode.z.ai) 下载最新版手动安装即可，见[Mac 上手动升级 ZCode](docs/user-guide.md#mac-上手动升级-zcode)。
+- **Mac 上 ZCode 升不上去**：多见于被旧版本状态条重签过的 ZCode（现版本已不重签）。从 [ZCode 官网](https://zcode.z.ai) 下载最新版手动安装一次即可恢复，见[Mac 上手动升级 ZCode](docs/user-guide.md#mac-上手动升级-zcode)。
 - **手动修复 / 重装**：新开会话输入 `/install-overlay`。
 - **只读体检**：新开会话输入 `/zusage-doctor`，它会列出问题和修法，不改任何文件。
 - **彻底卸载**：① 在 ⚙ 关闭自动更新 → ② 对话中运行 `/uninstall-overlay` → ③ 在 **设置 → 插件 → 已安装** 卸载本插件 → ④ 完全退出并重开 ZCode（清理残留见[彻底卸载指南](docs/user-guide.md#彻底卸载)）。

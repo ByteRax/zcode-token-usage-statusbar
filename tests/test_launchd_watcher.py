@@ -1281,156 +1281,16 @@ class SecondJumpTests(unittest.TestCase):
         m_pop2.assert_not_called()   # v684 变异审查 M7：门拒绝与 Popen 失败必须可区分
 
 
-class MacosResealTests(unittest.TestCase):
-    """v684 更新后 Gatekeeper「已损坏」修复：改写 asar 后清隔离并 ad-hoc 重签（全 mock）。"""
+class MacosResealRetiredTests(unittest.TestCase):
+    """issue #928 真机定案（2026-12-15）：ad-hoc 重签把签名要求换成 cdhash，ZCode 自带的
+    应用内更新从此失败；不重签的 bundle（封条破、provenance 在场、无隔离标记）照常启动与
+    更新——4.2.0→4.2.1 应用内更新全链实证。重签与清隔离标记整段退役，这里防复活。"""
 
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.asar = self.root / "ZCode.app" / "Contents" / "Resources" / "app.asar"
-        self.asar.parent.mkdir(parents=True)
-        self.asar.write_bytes(b"asar-placeholder")
-        (self.root / "ZCode.app" / "Contents").mkdir(exist_ok=True)
-
-        spec = importlib.util.spec_from_file_location("patch_install_reseal_test", ROOT / "patch_install.py")
-        self.pi = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.pi)
-        self.pi.set_target(self.asar)
-
-    def test_skipped_when_not_macos(self):
-        with mock.patch.object(self.pi, "IS_MAC", False), \
-             mock.patch.object(self.pi.subprocess, "run") as m_run:
-            self.pi._macos_reseal_after_write()
-        m_run.assert_not_called()
-
-    def test_skipped_when_asar_not_in_app_bundle(self):
-        loose = self.root / "loose" / "app.asar"
-        loose.parent.mkdir(parents=True)
-        loose.write_bytes(b"x")
-        self.pi.set_target(loose)
-        with mock.patch.object(self.pi.subprocess, "run") as m_run:
-            self.pi._macos_reseal_after_write()
-        m_run.assert_not_called()
-        # v684 变异审查 M8＋二轮绑定复审 P10：Fake.app 层级要真实（bundle=asar.parent.parent.parent），
-        # 让 suffix 门通过、Contents 半门独立暴露
-        fake = self.root / "Fake.app" / "nested" / "deeper" / "app.asar"
-        fake.parent.mkdir(parents=True)
-        fake.write_bytes(b"x")
-        self.pi.set_target(fake)
-        with mock.patch.object(self.pi.subprocess, "run") as m_run:
-            self.pi._macos_reseal_after_write()
-        m_run.assert_not_called()
-
-    def test_signs_when_seal_broken_and_skips_when_valid(self):
-        ok = mock.Mock(returncode=0)
-        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\ncom.apple.provenance\n")
-        broken = mock.Mock(returncode=1, stderr=b"seal")
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]) as m_run:
-            self.pi._macos_reseal_after_write()
-        cmds = [c.args[0] for c in m_run.call_args_list]
-        self.assertEqual(cmds[0][:2], ["xattr", str(self.pi.ASAR.parent.parent.parent)])
-        self.assertEqual(cmds[1][:2], ["xattr", "-cr"])
-        self.assertEqual(cmds[2][:2], ["codesign", "--verify"])
-        self.assertEqual(cmds[3][:3], ["codesign", "--force", "--deep"])
-        self.assertEqual(cmds[3][3:5], ["-s", "-"])
-        # 封条完好：绝不动厂商签名
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, ok]) as m_run2:
-            self.pi._macos_reseal_after_write()
-        self.assertEqual(m_run2.call_count, 3)
-
-    def test_single_quarantine_mark_still_reseals(self):
-        """v684 变异审查 M9：只带 quarantine 也必须走清属性+重签（and→or 变异的杀手）。"""
-        ok = mock.Mock(returncode=0)
-        single = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
-        broken = mock.Mock(returncode=1, stderr=b"seal")
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[single, ok, broken, ok]) as m_run:
-            self.pi._macos_reseal_after_write()
-        self.assertEqual(m_run.call_count, 4)
-
-    def test_skips_reseal_when_no_download_marks(self):
-        # 无隔离/来源标记的旧 bundle：破封条照常启动，不动厂商签名＝零钥匙串再认证
-        clean = mock.Mock(returncode=0, stdout=b"com.apple.macl\n")
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[clean]) as m_run:
-            self.pi._macos_reseal_after_write()
-        self.assertEqual(m_run.call_count, 1)
-
-    def test_silent_on_tool_failure(self):
-        with mock.patch.object(self.pi.subprocess, "run", side_effect=OSError("no codesign")):
-            self.pi._macos_reseal_after_write()   # 不抛异常即通过
-
-    def test_resign_failure_prints_hint_without_notify_or_deeplink(self):
-        """v684 弹窗引导拆除回归钉（变异审查 M2 杀手）：重签失败只留 stderr 提示，
-        不得复活 App Management 通知/深链——subprocess 恰好 4 次（xattr 探测/清标记/
-        codesign verify/codesign force），无第 5 次 open，_notify_desktop 零调用。"""
-        ok = mock.Mock(returncode=0)
-        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
-        verify_fail = mock.Mock(returncode=1, stderr=b"seal broken")
-        resign_fail = mock.Mock(returncode=1, stderr=b"replace failed")
-        notify = mock.Mock()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, verify_fail, resign_fail]) as m_run, \
-             mock.patch.object(self.pi, "_notify_desktop", notify):
-            self.pi._macos_reseal_after_write()
-        self.assertEqual(m_run.call_count, 4)
-        notify.assert_not_called()
-
-    def test_resign_success_prints_update_notice(self):
-        """issue #928：ad-hoc 重签的代价是 ZCode 自带的自动更新从此失败（更新器校验过不了
-        官方更新包）。重签成功时必须把这个代价和出路一起说出来。"""
-        ok = mock.Mock(returncode=0)
-        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
-        broken = mock.Mock(returncode=1, stderr=b"seal")
-        err = io.StringIO()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]), \
-             mock.patch.object(self.pi, "_notify_desktop") as notify, \
-             contextlib.redirect_stderr(err):
-            self.pi._macos_reseal_after_write()
-        self.assertIn("自动更新", err.getvalue())
-        self.assertIn("从官网下载最新版", err.getvalue())
-        notify.assert_not_called()   # 只留一行提示：不弹通知、不开系统设置
-
-    def test_resign_success_notice_is_bilingual(self):
-        """两种语言一起钉：L() 按配置的 lang 选语言，英文界面也必须看到同一条出路。"""
-        ok = mock.Mock(returncode=0)
-        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
-        broken = mock.Mock(returncode=1, stderr=b"seal")
-        err = io.StringIO()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi, "_LANG", "en"), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]), \
-             contextlib.redirect_stderr(err):
-            self.pi._macos_reseal_after_write()
-        self.assertIn("auto-update will fail", err.getvalue())
-        self.assertIn("download the latest version", err.getvalue())
-        self.assertNotIn("自动更新", err.getvalue())
-
-    def test_no_update_notice_when_nothing_was_resealed(self):
-        """没重签就不提自动更新：封条完好＝厂商签名没动；重签失败＝留的仍是厂商签名
-        （那条路只报重签失败）。两条路径都不该冒出「自动更新」字样。"""
-        ok = mock.Mock(returncode=0)
-        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
-        intact = io.StringIO()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, ok]), \
-             contextlib.redirect_stderr(intact):
-            self.pi._macos_reseal_after_write()
-        self.assertEqual(intact.getvalue(), "")
-
-        broken = mock.Mock(returncode=1, stderr=b"seal broken")
-        resign_fail = mock.Mock(returncode=1, stderr=b"replace failed")
-        failed = io.StringIO()
-        with mock.patch.object(self.pi, "IS_MAC", True), \
-             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, resign_fail]), \
-             contextlib.redirect_stderr(failed):
-            self.pi._macos_reseal_after_write()
-        self.assertIn("重签失败", failed.getvalue())
-        self.assertNotIn("自动更新", failed.getvalue())
+    def test_macos_reseal_after_write_is_retired(self):
+        source = (ROOT / "patch_install.py").read_text(encoding="utf-8")
+        self.assertNotIn("_macos_reseal_after_write", source)
+        self.assertNotIn("codesign", source)
+        self.assertNotIn("xattr", source)
 
 
 class LoaderSwapTests(unittest.TestCase):

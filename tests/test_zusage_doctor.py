@@ -299,6 +299,13 @@ class DoctorTests(unittest.TestCase):
     CODESIGN_ADHOC = (b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nIdentifier=dev.zcode.app\n"
                       b"CodeDirectory v=20400 size=294 flags=0x2(adhoc) hashes=3+3 location=embedded\n"
                       b"Signature=adhoc\nTeamIdentifier=not set\n")
+    # ad-hoc 重签的默认形态：签名要求被换成 cdhash（更新器校验官方更新包必失败）
+    DR_CDHASH = b'designated => cdhash H"0f33593a3136278db3f7f3586a063281d3ed8dd4"\n'
+    # 显式写回官方要求后的形态（2026-12-15 真机验证：这种状态应用内更新可用）
+    DR_OFFICIAL = (b'designated => identifier "dev.zcode.app" and anchor apple generic and '
+                   b'certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and '
+                   b'certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and '
+                   b'certificate leaf[subject.OU] = "8A5X4JJ39T"\n')
     CODESIGN_VENDOR = (b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nIdentifier=dev.zcode.app\n"
                        b"CodeDirectory v=20400 size=294 flags=0x10000(runtime) hashes=3+3 location=embedded\n"
                        b"Authority=Developer ID Application: Example (EXAMPLETEAM)\n"
@@ -314,18 +321,20 @@ class DoctorTests(unittest.TestCase):
         return asar
 
     def run_doctor_with_codesign(self, *, asar, codesign, platform=None):
-        """归档指到 asar 跑体检，只桩 `codesign -dv`（其余 subprocess.run 原样放行）。
-        codesign 是 (returncode, stderr)，也可以给一个异常对象让 codesign 抛出。
-        返回 (报告, 统计, codesign -dv 实际收到的调用列表)；每个调用是 (命令, 关键字参数)。"""
+        """归档指到 asar 跑体检，只桩 codesign（其余 subprocess.run 原样放行）。
+        codesign 是 {命令前两段: (returncode, stderr)}，值也可以是异常对象让它抛出；
+        缺键＝出现了没预料到的探测，直接 KeyError 报红。
+        返回 (报告, 统计, codesign 实际收到的调用列表)；每个调用是 (命令, 关键字参数)。"""
         calls = []
         real_run = subprocess.run
 
         def fake_run(cmd, *args, **kwargs):
-            if cmd[:2] == ["codesign", "-dv"]:
+            if cmd[:1] == ["codesign"]:
                 calls.append((list(cmd), dict(kwargs)))
-                if isinstance(codesign, Exception):
-                    raise codesign
-                return mock.Mock(returncode=codesign[0], stdout=b"", stderr=codesign[1])
+                response = codesign[tuple(cmd[:2])]
+                if isinstance(response, Exception):
+                    raise response
+                return mock.Mock(returncode=response[0], stdout=b"", stderr=response[1])
             return real_run(cmd, *args, **kwargs)
 
         platform_patch = (mock.patch.object(INSTALLER.sys, "platform", platform) if platform
@@ -338,18 +347,22 @@ class DoctorTests(unittest.TestCase):
         return report, counts, calls
 
     @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
-    def test_macos_update_line_warns_when_zcode_was_resealed(self):
-        """issue #928：ZCode.app 被本插件 ad-hoc 重签后，ZCode 自带的自动更新会失败。体检要把它
-        说成已知限制并给出路（手动装新版），而不是当成装坏了让人重装；判断必须只读——
-        codesign -dv 只读签名信息，不校验、不清属性、不重签——也不落盘。"""
+    def test_macos_update_line_warns_when_requirement_is_cdhased(self):
+        """issue #928：被旧版本重签且签名要求已变成 cdhash 的 ZCode，自带的自动更新会失败。
+        体检要把它说成已知限制并给出路（手动装新版），而不是当成装坏了让人重装；判断必须
+        只读——codesign -dv／-d -r- 只读签名信息，不校验、不清属性、不重签——也不落盘。"""
         asar = self.bundle_asar()
         before = snapshot(self.root)
-        report, _, calls = self.run_doctor_with_codesign(asar=asar, codesign=(0, self.CODESIGN_ADHOC))
+        report, _, calls = self.run_doctor_with_codesign(
+            asar=asar, codesign={("codesign", "-dv"): (0, self.CODESIGN_ADHOC),
+                                 ("codesign", "-d"): (0, self.DR_CDHASH)})
         bundle = self.root / "ZCode.app"
-        self.assertEqual([cmd for cmd, _ in calls], [["codesign", "-dv", "--verbose=2", str(bundle)]])
+        self.assertEqual([cmd for cmd, _ in calls], [["codesign", "-dv", "--verbose=2", str(bundle)],
+                                                     ["codesign", "-d", "-r-", str(bundle)]])
         # 调用形状同样钉死（一轮变异审查 M20/M21 存活处）：不捕获输出＝真机上读不到签名信息，
         # 已重签的 WARN 会静默降级成 [INFO]；不设 timeout＝codesign 挂起时体检卡死。
         self.assertEqual(calls[0][1], {"check": False, "capture_output": True, "timeout": 20})
+        self.assertEqual(calls[1][1], {"check": False, "capture_output": True, "timeout": 20})
         self.assertLine(report, "WARN", "ZCode 自动更新", "自动更新会失败")
         # 动作整行相等：出路里的每一步（退出→官网下载→覆盖安装→新建会话）都不能被悄悄删掉
         self.assertEqual([re.sub(r"^\d+\. ", "", action) for action in self.actions(report)],
@@ -359,8 +372,35 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(digests(snapshot(self.root)), digests(before))
 
     @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
+    def test_macos_update_line_is_ok_when_requirement_stays_official(self):
+        """签名是 ad-hoc 但签名要求仍是官方要求：2026-12-15 真机（4.2.0→4.2.1 应用内更新）
+        实证这种状态更新可用。只说可证的事实，不说「不受影响」这类替用户下的断言。"""
+        report, _, calls = self.run_doctor_with_codesign(
+            asar=self.bundle_asar(), codesign={("codesign", "-dv"): (0, self.CODESIGN_ADHOC),
+                                               ("codesign", "-d"): (0, self.DR_OFFICIAL)})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.assertLine(report, "OK", "ZCode 自动更新").strip(),
+                         "[OK] ZCode 自动更新: 签名是 ad-hoc，但签名要求仍是官方的，自动更新可用", report)
+        self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
+
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
+    def test_macos_update_line_falls_back_to_warning_when_requirement_is_unreadable(self):
+        """签名是 ad-hoc 但签名要求读不出来或认不出官方形状：按已知的坏形态（cdhash）提示，
+        不猜成好的。判官方要求的钥匙是完整的 `anchor apple generic`——少了 generic 的
+        「anchor apple」不算（变异 7 存活处）。"""
+        for dr in ((1, b"code object is not signed at all"), OSError("codesign vanished"),
+                   (0, b'designated => identifier "dev.zcode.app" and anchor apple\n')):
+            with self.subTest(dr=dr):
+                report, _, calls = self.run_doctor_with_codesign(
+                    asar=self.bundle_asar(), codesign={("codesign", "-dv"): (0, self.CODESIGN_ADHOC),
+                                                       ("codesign", "-d"): dr})
+                self.assertEqual(len(calls), 2)
+                self.assertLine(report, "WARN", "ZCode 自动更新", "自动更新会失败")
+
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
     def test_macos_update_line_is_ok_with_vendor_signature(self):
-        report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=(0, self.CODESIGN_VENDOR))
+        report, _, calls = self.run_doctor_with_codesign(
+            asar=self.bundle_asar(), codesign={("codesign", "-dv"): (0, self.CODESIGN_VENDOR)})
         self.assertEqual(len(calls), 1)
         # 整行相等（二轮变异审查 M06 存活处）：这行只说可证的事实——codesign -dv 不校验封条，
         # 分辨不出「改了 asar 但没重签」的路径，也不查 Authority；子串断言会让「不受影响」
@@ -369,8 +409,8 @@ class DoctorTests(unittest.TestCase):
                          "[OK] ZCode 自动更新: ZCode 未被状态条重新签名", report)
         self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
         # 「已签名」只认行首的 Identifier= 行，不靠 TeamIdentifier= 行（三轮变异审查 B3-07）
-        report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(),
-                                                         codesign=(0, self.CODESIGN_VENDOR_NO_TEAM))
+        report, _, calls = self.run_doctor_with_codesign(
+            asar=self.bundle_asar(), codesign={("codesign", "-dv"): (0, self.CODESIGN_VENDOR_NO_TEAM)})
         self.assertEqual(len(calls), 1)
         self.assertLine(report, "OK", "ZCode 自动更新", "未被状态条重新签名")
 
@@ -379,17 +419,20 @@ class DoctorTests(unittest.TestCase):
         """判不出 ≠ 坏：codesign 报错或机器上根本没有 codesign，只出中性的 [INFO]，
         不报 WARN/FAIL，也不进建议动作；其余各组照常。codesign 以非 0 退出时输出不算数——
         哪怕里面带着 Signature=adhoc 字样也不能据此判「已重签」；被信号杀死（负数退出码）同理。"""
-        for codesign in ((1, b"x.app: bundle format unrecognized, invalid, or unsuitable"),
-                         (1, b"x.app: code object is not signed at all"),
-                         (1, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
-                         (2, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
-                         (-9, b"Identifier=dev.zcode.app\n"),
-                         (0, b""),
-                         # 只有 TeamIdentifier= 行、没有 Identifier= 行：行首锚不能丢（三轮变异审查 B3-06）
-                         (0, b"CodeDirectory v=20400 flags=0x2(adhoc)\nTeamIdentifier=not set\n"),
-                         FileNotFoundError("No such file or directory: 'codesign'")):
-            with self.subTest(codesign=codesign):
-                report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=codesign)
+        for dv in ((1, b"x.app: bundle format unrecognized, invalid, or unsuitable"),
+                   (1, b"x.app: code object is not signed at all"),
+                   (1, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                   (2, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                   (-9, b"Identifier=dev.zcode.app\n"),
+                   (0, b""),
+                   # 只有 TeamIdentifier= 行、没有 Identifier= 行：行首锚不能丢（三轮变异审查 B3-06）
+                   (0, b"CodeDirectory v=20400 flags=0x2(adhoc)\nTeamIdentifier=not set\n"),
+                   # Signature=adhoc 不在行首且无行首 Identifier=：去行首锚会误判 adhoc（本轮变异 12 存活处）
+                   (0, b"CodeDirectory v=20400\nNotSignature=adhoc\n"),
+                   FileNotFoundError("No such file or directory: 'codesign'")):
+            with self.subTest(dv=dv):
+                report, _, calls = self.run_doctor_with_codesign(
+                    asar=self.bundle_asar(), codesign={("codesign", "-dv"): dv})
                 self.assertEqual(len(calls), 1)
                 self.assertRegex(report, r"\[INFO\] ZCode 自动更新：无法判断")
                 self.assertFalse([line for line in report.splitlines()
@@ -399,14 +442,15 @@ class DoctorTests(unittest.TestCase):
 
     def test_macos_update_line_absent_when_asar_is_not_in_an_app_bundle(self):
         # 夹具默认布局：<root>/app.asar 不在 .app 里——不成 bundle 就不判断，也不去调 codesign
-        report, _, calls = self.run_doctor_with_codesign(asar=self.asar, codesign=(0, self.CODESIGN_ADHOC))
+        report, _, calls = self.run_doctor_with_codesign(
+            asar=self.asar, codesign={("codesign", "-dv"): (0, self.CODESIGN_ADHOC)})
         self.assertNotIn("ZCode 自动更新", report)
         self.assertEqual(calls, [])
 
     def test_macos_update_line_absent_off_macos(self):
         asar = self.bundle_asar()
-        report, _, calls = self.run_doctor_with_codesign(asar=asar, codesign=(0, self.CODESIGN_ADHOC),
-                                                         platform="linux")
+        report, _, calls = self.run_doctor_with_codesign(
+            asar=asar, codesign={("codesign", "-dv"): (0, self.CODESIGN_ADHOC)}, platform="linux")
         self.assertNotIn("ZCode 自动更新", report)
         self.assertEqual(calls, [])
 

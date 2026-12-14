@@ -269,56 +269,6 @@ def _win_asar_in_use(path):
         return False
 
 
-def _macos_reseal_after_write():
-    """macOS：改写 asar 必然破坏 Developer ID 的资源封条；更新器刚换下的 bundle 带着隔
-    离/来源标记（provenance，系统保护属性清不掉），首次启动会被 Gatekeeper 判「已损坏，
-    应移到废纸篓」（2026-12-07 4.2.0 实测：用户被迫进系统设置手动豁免）。改写成功后
-    清隔离标记并 ad-hoc 重签让封条与改写后内容自洽——真实退出重启复验通过（provenance
-    在场也不再弹）。两步都失败只留提示不阻塞安装：asar 改写本身已成功，最坏退回用户
-    手动豁免的旧世界。已知窗口：更新器自动重启若抢在重签完成前发生，那一拍仍可能弹
-    一次（重签随即完成，下次启动干净）；彻底消窗口需把重签塞进替换与首启之间，暂无
-    更快的可靠手段。bundle 结构不对（asar 不在 .app 内，测试目录等）不做任何系统操作。
-
-    代价（issue #928）：ad-hoc 重签会把 bundle 的签名要求换成 cdhash，ZCode 的更新器
-    （Squirrel.Mac）拿它校验官方更新包过不了——ZCode 自带的自动更新从此失败（点「重启
-    并更新」后打开的还是旧版本），只能从官网手动装新版；剥离注入同样走这里重签，所以
-    卸载本插件也换不回厂商签名。重签成功时固定输出一行提示，/zusage-doctor 的「ZCode
-    自动更新」一行与用户指南「Mac 上手动升级 ZCode」同口径。"""
-    if not IS_MAC:
-        return
-    bundle = ASAR.parent.parent.parent   # <bundle>.app/Contents/Resources/app.asar
-    if bundle.suffix != ".app" or not (bundle / "Contents").is_dir():
-        return
-    try:
-        probe = subprocess.run(["xattr", str(bundle)], check=False, capture_output=True, timeout=15)
-        attrs = probe.stdout or b""
-        if b"com.apple.quarantine" not in attrs and b"com.apple.provenance" not in attrs:
-            # 无新下载标记：旧 bundle 破封条照常启动（4.1.2 全周期实证），不动厂商签名
-            # ＝不触发钥匙串再认证。带标记的才走清属性+重签（真实重启复验通过）。
-            return
-        subprocess.run(["xattr", "-cr", str(bundle)], check=False, capture_output=True, timeout=60)
-        verify = subprocess.run(["codesign", "--verify", str(bundle)], check=False,
-                                capture_output=True, timeout=120)
-        if verify.returncode == 0:
-            return   # 封条未破（如更新器原样包）：绝不动厂商签名
-        res = subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(bundle)],
-                             check=False, capture_output=True, timeout=300)
-        if res.returncode != 0:
-            print(L(f"（macOS 重签失败（{res.stderr.decode('utf-8', 'replace').strip()[:160]}）；"
-                    f"若启动提示「已损坏」，在「系统设置 → 隐私与安全性」里点一次「仍要打开」即可。",
-                    f"(macOS re-sign failed ({res.stderr.decode('utf-8', 'replace').strip()[:160]}); "
-                    f"if launch reports damage, use System Settings → Privacy & Security → Open Anyway once.)"),
-                  file=sys.stderr)
-        else:
-            print(L("（已重新签名：此后这台 Mac 上 ZCode 自带的自动更新会失败；升级 ZCode 请从官网"
-                    "下载最新版手动安装，见用户指南「Mac 上手动升级 ZCode」。）",
-                    "(re-signed: ZCode's own auto-update will fail on this Mac from now on; to upgrade "
-                    "ZCode, download the latest version from the official site and install it manually.)"),
-                  file=sys.stderr)
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
 def _spawn_detached(cmd, flags, fallback=True, **kwargs):
     """Windows：优先带 CREATE_BREAKAWAY_FROM_JOB 拉起，让监控脱离父进程的 Job 对象——
     从 agent/工具会话里跑安装时，会话清理会整树杀掉子进程，监控等不到客户端退出就被杀，
@@ -1594,7 +1544,6 @@ def _commit_patch_stage(stage, source, validated, installation):
             _same_stamp(stage, stamp)
             try:
                 os.replace(stage, ASAR)
-                _macos_reseal_after_write()
             except OSError as error:
                 if not isinstance(error, PermissionError) and getattr(error, "winerror", None) not in (5, 32):
                     raise
@@ -1809,11 +1758,10 @@ def _replace_pending(operation, verified=None, client_closed=None, loader=None):
         loader_route = (IS_MAC and _try_loader_swap()) if loader is True else (
             False if loader is False else (IS_MAC and client_running() and _try_loader_swap()))
         if loader_route:
-            pass   # ZCode 自己完成改名：TMP 已被 rename 消费；胜利在先，不再重签（省一次钥匙串再认证）
+            pass   # ZCode 自己完成改名：TMP 已被 rename 消费
         else:
             try:
                 os.replace(TMP, ASAR)
-                _macos_reseal_after_write()
             except FileNotFoundError:
                 # loader 已换名但 ack 丢失的竞态（v684 审查）：注入在位即按成功收尾，否则原样上抛
                 if injected_state() is True:
@@ -1834,6 +1782,10 @@ def finalize_tmp(operation="install", client_closed=None, verified=None):
     closed = client_closed if client_closed is not None else lambda: not client_running()
     if not closed():
         return False
+    # 取锁前先只读核对目标仍是排定时那一份：目标锁会在客户端目录留下锁文件，更新器刚换上的
+    # 新 bundle 在首启前多一个文件就可能被 Gatekeeper 判「已损坏」（issue #928）；原先这道
+    # 核对在 _replace_pending 里，判出时锁文件已经落进新 bundle 了。
+    pending_tmp(operation, verify_hash=True, verified=verified)
     with _target_lock():
         if not closed():
             return False
@@ -2042,7 +1994,8 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
     """返回 True=已安装/已指向当前目录，False=失败或待收尾。"""
     if finalize:
         try:
-            ok = finalize_tmp(operation="install")
+            # 共享缓存字典：取锁前预检与锁内 `_replace_pending` 各核一次身份，大包哈希只算一遍
+            ok = finalize_tmp(operation="install", verified={})
         except (OSError, PendingTmpError) as e:
             print(L(f"收尾未完成，保留 TMP，请确认退出客户端并重新安装：{e}",
                     f"Finalization not completed; TMP kept, quit the client and re-run install: {e}"))
