@@ -304,6 +304,7 @@ class DoctorTests(unittest.TestCase):
                        b"Authority=Developer ID Application: Example (EXAMPLETEAM)\n"
                        b"Authority=Developer ID Certification Authority\nAuthority=Apple Root CA\n"
                        b"TeamIdentifier=EXAMPLETEAM\n")
+    CODESIGN_VENDOR_NO_TEAM = b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nIdentifier=dev.zcode.app\nCodeDirectory v=20400\n"
 
     def bundle_asar(self):
         """把夹具归档摆成真机布局 <root>/ZCode.app/Contents/Resources/app.asar。"""
@@ -367,16 +368,25 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(self.assertLine(report, "OK", "ZCode 自动更新").strip(),
                          "[OK] ZCode 自动更新: ZCode 未被状态条重新签名", report)
         self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
+        # 「已签名」只认行首的 Identifier= 行，不靠 TeamIdentifier= 行（三轮变异审查 B3-07）
+        report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(),
+                                                         codesign=(0, self.CODESIGN_VENDOR_NO_TEAM))
+        self.assertEqual(len(calls), 1)
+        self.assertLine(report, "OK", "ZCode 自动更新", "未被状态条重新签名")
 
     @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
     def test_macos_update_line_is_neutral_when_codesign_cannot_tell(self):
         """判不出 ≠ 坏：codesign 报错或机器上根本没有 codesign，只出中性的 [INFO]，
         不报 WARN/FAIL，也不进建议动作；其余各组照常。codesign 以非 0 退出时输出不算数——
-        哪怕里面带着 Signature=adhoc 字样也不能据此判「已重签」。"""
+        哪怕里面带着 Signature=adhoc 字样也不能据此判「已重签」；被信号杀死（负数退出码）同理。"""
         for codesign in ((1, b"x.app: bundle format unrecognized, invalid, or unsuitable"),
                          (1, b"x.app: code object is not signed at all"),
                          (1, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                         (2, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                         (-9, b"Identifier=dev.zcode.app\n"),
                          (0, b""),
+                         # 只有 TeamIdentifier= 行、没有 Identifier= 行：行首锚不能丢（三轮变异审查 B3-06）
+                         (0, b"CodeDirectory v=20400 flags=0x2(adhoc)\nTeamIdentifier=not set\n"),
                          FileNotFoundError("No such file or directory: 'codesign'")):
             with self.subTest(codesign=codesign):
                 report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=codesign)
