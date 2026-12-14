@@ -1703,12 +1703,22 @@ test("输出上限只管正在收的那一行：同一个常驻进程先后回�
   assert.equal(env.serve().length, 1, "始终是同一个常驻进程（计数没有累计到上限、没被收掉）");
   assert.equal(env.serve()[0].killed, 0);
   assert.equal(vm.runInContext("perfResident.bytes", env.sandbox), 0, "收完之后计数回到 0");
+  /* Windows 内核发的是 CRLF 行：字节账按原始行扣（每行 = 内容 + "\r\n"）。若按剥掉 \r 后的行扣，
+   * 每行少退 1 字节、CRLF 下慢烧累积最终误判失控（WDA-224 审查变异 M-c 的锁）。 */
+  for (let k = 0; k < 6; k++) {
+    const sid = "sess_crlf" + k;
+    void env.call(reqS({ requestId: "c" + k, sessionId: sid }));
+    env.serve()[0].stdout.emit("data", Buffer.from(JSON.stringify({ v: 1, ok: true, op: "snapshot", source_key: "zcode", as_of_ms: 1, data: { session_id: sid, pad: "x".repeat(900 * 1024) } }) + "\r\n"));
+    await env.settle();
+  }
+  assert.deepEqual(env.deliveries.slice(6).map((d) => d.result.ok), [true, true, true, true, true, true], "六条 CRLF 行同样完整送到，没有被误判成 too_large");
+  assert.equal(vm.runInContext("perfResident.bytes", env.sandbox), 0, "CRLF 行收完之后计数同样回到 0");
   /* 上限本身还在：之后一行迟迟不结束照样收 */
   void env.call(reqS({ requestId: "z", sessionId: "sess_z" }));
   for (let k = 0; k < 5; k++) env.serve()[0].stdout.emit("data", Buffer.alloc(1024 * 1024, 0x78));
   assert.equal(env.serve()[0].killed, 1, "失控的一行：收掉进程");
   await env.settle();
-  assert.deepEqual(env.deliveries.slice(6).map((d) => [d.requestId, plain(d.result)]), [["z", { ok: false, status: "error", reason: "too_large" }]]);
+  assert.deepEqual(env.deliveries.slice(12).map((d) => [d.requestId, plain(d.result)]), [["z", { ok: false, status: "error", reason: "too_large" }]]);
 });
 
 test("满 2000 条就换新进程（不看内存）：下一条查询发给新进程、条数从头数；差一条不换", async () => {
