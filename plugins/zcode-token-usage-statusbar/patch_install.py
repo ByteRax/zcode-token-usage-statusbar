@@ -184,6 +184,45 @@ def set_target(asar_path):
     ZCODE_EXE = zcode_exe_for(asar_path)
 
 
+def zcode_main_pids():
+    """macOS/Linux 上 ZCode 主进程的 PID 列表：没有主进程返回 []，探测不可用或自身出错返回 None。
+
+    先 `pgrep -x ZCode`，没命中再问一遍 `ps -axo pid=,comm=`（按可执行文件名精确匹配，ZCode Helper 之类不算）。
+    2026-12-14 在 macOS 27.2 上实测：ZCode 正在运行、ps 与 lsappinfo 都看得到，pgrep 的进程表里却没有它
+    （那个主进程的 argv 只有「ZCode」一个词；原因没有查出来，pgrep 看得到别的 GUI 应用）。只信 pgrep 会把
+    「在跑」判成「没跑」——macOS 自愈被 v684 守卫挡掉，安装与升级把「客户端已退出」当成已成立。
+    这台机器根本没有 ps 时只信 pgrep（它是改动前的唯一依据，不因此翻成「在跑」去等一个并不存在的退出）；
+    ps 在却没跑成或超时算探测故障，返回 None。
+    Windows 走 tasklist，不在这里。"""
+    try:
+        r = subprocess.run(["pgrep", "-x", "ZCode"], capture_output=True)
+    except OSError:
+        return None
+    if r.returncode == 0:
+        try:
+            return [int(pid) for pid in r.stdout.split()]
+        except ValueError:
+            return None
+    if r.returncode != 1:
+        return None    # pgrep 自身出错
+    try:
+        probe = subprocess.run(
+            ["ps", "-axo", "pid=,comm="], capture_output=True, text=True, errors="replace", timeout=10,
+        )
+    except FileNotFoundError:
+        return []      # 没有 ps：只信 pgrep——它是改动前的唯一依据，不因此翻成「在跑」去等一个并不存在的退出
+    except (OSError, subprocess.SubprocessError):
+        return None    # ps 在却没跑成或超时：探测故障
+    if probe.returncode != 0:
+        return None    # ps 非零退出（不认这组参数、被中断只吐了半截）：输出不可信，同样是探测故障
+    pids = []
+    for line in (probe.stdout or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and os.path.basename(parts[1].strip()) == "ZCode":
+            pids.append(int(parts[0]))
+    return pids
+
+
 def client_running():
     try:
         if IS_WIN:
@@ -193,9 +232,10 @@ def client_running():
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),   # issue #221：无控制台宿主里探测会弹终端窗
             ).stdout
             return "ZCode.exe" in out
-        # macOS/Linux：pgrep 精确匹配主进程名；误判"未运行"在 POSIX 上也无害
-        # （运行中替换本就允许：rename 语义，旧进程继续读旧 inode）
-        return subprocess.run(["pgrep", "-x", "ZCode"], capture_output=True).returncode == 0
+        # macOS/Linux：探测口径只有 zcode_main_pids 一处（pgrep 没命中再用 ps 兜底）。
+        # 误判「未运行」在 POSIX 上不再无害：macOS 自愈守卫与「等客户端退出」都读它。
+        pids = zcode_main_pids()
+        return True if pids is None else bool(pids)   # 探测不可用：按在跑处理，走安全路径（与下面 except 同一口径）
     except Exception:
         return True  # 查不到时按在跑处理，走安全路径
 
@@ -2855,8 +2895,9 @@ def _zcode_main_pid_starts():
                 except ValueError:
                     return None
             return starts if starts else None
-        raw = subprocess.run(["pgrep", "-x", "ZCode"], capture_output=True, timeout=10).stdout
-        pids = [int(pid) for pid in raw.split()]
+        pids = zcode_main_pids()   # pgrep 没命中再用 ps 兜底：只信 pgrep 会把「在跑」判成「已退出」
+        if pids is None:
+            return None
         if not pids:
             return {}
         out = subprocess.run(
