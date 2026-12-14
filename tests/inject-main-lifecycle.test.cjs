@@ -35,11 +35,14 @@ after(() => {
 const FIXTURE = process.platform === 'win32' ? 'C:\\fixture' : '/fixture';
 /* primary=false 模拟深链拉起的第二实例：宿主已持有单实例锁，hasSingleInstanceLock() 为 false（issue #638）。
  * 缺省不定义这个方法——「宿主没暴露判据」的形态，账号管家按主实例放行。 */
-function harness(initialCfg, { primary = true } = {}) {
+function harness(initialCfg, { primary = true, kernelFiles = null, kernelMtime = 1, pycWarm = undefined, pycSpawnThrows = false } = {}) {
   const timers = new Map(), intervals = [], procs = [], injected = [], deliveries = [];
   const app = new EventEmitter(); app.getPath = () => FIXTURE;
   if (!primary) app.hasSingleInstanceLock = () => false;
   let id = 0, cfg = initialCfg || {}, overlay = 'window.revision=1;', mtime = 1, reads = 0, diagReply = 'null', remoteLoads = 0;
+  /* issue #926 T2：内核文件在场名单与 mtime。缺省「一个都不在」，与既有用例的 fs 桩形态完全一致
+   * （预热进程只在有文件可编译时才起，既有 spawn 计数断言一条不动）。 */
+  let kernelPresent = kernelFiles, kernelStamp = kernelMtime;
   const queue = [];   // 页面 __zusagePluginRequests 的替代：测试往这里推动作，poll 取走
   const wc = new EventEmitter(); Object.assign(wc, { id: 1, getType: () => 'window', isDestroyed: () => false,
     getURL: () => (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html'), isLoading: () => false,
@@ -57,11 +60,16 @@ function harness(initialCfg, { primary = true } = {}) {
     p.kill = () => { p.kills = (p.kills || 0) + 1; };
     procs.push(p); return p;
   };
-  const spawnRecording = (bin, args) => { const p = spawn(); p.bin = bin; p.args = args; return p; };
+  let pycWarmAttempts = 0;   // issue #926 T2：预热进程的 spawn 尝试次数（含同步抛错的那些）
+  const spawnRecording = (bin, args, opts) => {
+    if (pycSpawnThrows && Array.isArray(args) && args.includes('-c')) { pycWarmAttempts++; throw new Error('spawn EACCES'); }   // 解释器都拉不起来的形态
+    const p = spawn(); p.bin = bin; p.args = args; p.opts = opts; return p;
+  };
   const consoleErrors = [];   // loader 的 console.error（LOG）：诊断行在这里可断言
   const sandbox = vm.createContext({ __dirname: FIXTURE, console: { error: (...a) => { consoleErrors.push(a.map(String).join(" ")); } },
     Buffer,   // 主进程全局（turn-text 子进程输出按 Buffer 收集后统一解码）
     module: { exports: {} },   // 内核测试接缝（__zusageTest）的挂点
+    __zusagePycWarm: pycWarm,   // issue #926 T2：预热接缝要在内核加载前装上（常驻进程在加载那一刻就预热）；缺省 undefined＝走默认的预热进程
     process: { uptime: () => 1, platform: process.platform, resourcesPath: FIXTURE, execPath: process.execPath },
     setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; }, clearTimeout: n => timers.delete(n),
     setInterval: (fn, ms) => { const intervalId = ++id; intervals.push({ fn, ms, id: intervalId }); return intervalId; },
@@ -70,7 +78,8 @@ function harness(initialCfg, { primary = true } = {}) {
       if (name === 'fs') return {
         readFileSync: p => p.endsWith('config.json') ? JSON.stringify(cfg) : p.endsWith('overlay.js') ? (reads++, overlay)
           : mainRuntime.isRuntimeModule(p) ? mainRuntime.readRuntimeModule(p) : '',
-        statSync: p => ({ mtimeMs: p.endsWith('overlay.js') ? mtime : 1 }), existsSync: () => false,
+        statSync: p => ({ mtimeMs: p.endsWith('overlay.js') ? mtime : (kernelPresent && String(p).endsWith('zusage.py') ? kernelStamp : 1) }),
+        existsSync: p => (kernelPresent ? kernelPresent.some(n => String(p).endsWith(n)) : false),
         watch: () => ({ on() {}, close() {} }), writeFileSync() {},
       };
       if (name === 'child_process') return { spawn: spawnRecording, execFile() {} };
@@ -98,6 +107,8 @@ function harness(initialCfg, { primary = true } = {}) {
   return { timers, intervals, procs, windows, wc, app, injected, deliveries, queue, evalCode, runTimer, runLastTimer, timersAt, api, ps,
     setCfg: c => { cfg = c; evalCode('cfgCache = null'); },
     setOverlay: (s, m) => { overlay = s; mtime = m; }, reads: () => reads,
+    setKernel: (files, stamp) => { kernelPresent = files; kernelStamp = stamp; },
+    pycWarmAttempts: () => pycWarmAttempts,
     remoteLoads: () => remoteLoads,
     aclSpawns: () => aclSpawns.length,
     consoleErrors: () => consoleErrors,
@@ -669,4 +680,123 @@ test('dom-ready injects the overlay and warm-pushes last snapshot after injectio
   h.wc.emit('did-finish-load'); await flush();   // 旧兜底事件路径同样补推
   const warm = h.injected.find(s => s.includes('__zusageUpdate('));
   assert.ok(warm && warm.includes('warm_sid'), 'warm-push after re-injection carries last payload');
+});
+
+/* ---------- issue #926 T2：常驻进程启动前补字节码缓存 ----------
+ * 预热进程与查询进程靠 argv 区分（-c + py_compile；查询进程是 -m zusage serve|json），不写 stdin。
+ * 夹具缺省「内核文件一个都不在」，既有 spawn 计数断言不受影响；这里的用例显式让文件在场。
+ * 这里只验调用形状（解释器、参数、目标、工作目录、去重、失败处理）；编译代码本身由
+ * tests/test_pyc_warm_code.py 取出来真跑验证，不拿源码子串冒充行为。 */
+const pycWarmProcs = (h) => h.procs.filter((p) => Array.isArray(p.args) && p.args.includes('-c')
+  && String(p.args[p.args.indexOf('-c') + 1]).includes('py_compile'));
+const residentProcs = (h) => h.procs.filter((p) => Array.isArray(p.args) && p.args.includes('serve'));
+
+test('resident start warms the bytecode cache once, compiling only the kernel files that exist', async () => {
+  const h = harness({}, { kernelFiles: ['zusage.py', 'token_pricing.py', 'usage_stats.py'], kernelMtime: 7 });
+  await flush();
+  const warm = pycWarmProcs(h);
+  assert.equal(warm.length, 1, '首次启动触发一次预热');
+  const args = warm[0].args, i = args.indexOf('-c');
+  assert.equal(args[i - 1], '-B', '-B 照旧带');
+  assert.equal(warm[0].opts && warm[0].opts.cwd, FIXTURE, '工作目录与常驻进程一致：内核所在目录');
+  assert.equal(warm[0].opts && warm[0].opts.windowsHide, true, '不弹控制台窗口');
+  assert.ok(args[i + 1].length > 0, '-c 后面跟着要执行的代码');
+  assert.deepEqual([...args.slice(i + 2)], ['zusage.py', 'token_pricing.py', 'usage_stats.py'].map((n) => path.join(FIXTURE, n)),   // 域代码在沙箱 realm 里建数组：展开成本 realm 再比
+    '传绝对路径，不存在的 wb_usage.py 跳过');
+  assert.equal(warm[0].request, undefined, '预热进程不是查询进程：不写 stdin');
+  assert.equal(residentProcs(h).length, 1, '预热不挡常驻进程启动');
+});
+
+test('an unchanged kernel mtime never warms twice; a new mtime warms again', async () => {
+  const h = harness({}, { kernelFiles: ['zusage.py'], kernelMtime: 7 });
+  await flush();
+  assert.equal(pycWarmProcs(h).length, 1);
+  residentProcs(h).at(-1).emit('close', 1);   // 非有意退出：按退避排重启
+  h.runTimer(1000);
+  assert.equal(pycWarmProcs(h).length, 1, '同一 mtime 不再预热');
+  h.setKernel(['zusage.py'], 9);
+  residentProcs(h).at(-1).emit('close', 1);
+  h.runTimer(2000);
+  assert.equal(pycWarmProcs(h).length, 2, 'mtime 变了再预热一次');
+});
+
+test('a kernel whose mtime went backwards warms again (rolling back to an older build)', async () => {
+  const h = harness({}, { kernelFiles: ['zusage.py'], kernelMtime: 9 });
+  await flush();
+  h.setKernel(['zusage.py'], 5);   // 换回了 mtime 更早的版本：对这一代来说仍是没见过的内核文件
+  residentProcs(h).at(-1).emit('close', 1);
+  h.runTimer(1000);
+  assert.equal(pycWarmProcs(h).length, 2, 'mtime 变小也要重新预热');
+});
+
+test('a warm-up process that cannot even be spawned is attempted once and logged once', async () => {
+  const h = harness({}, { kernelFiles: ['zusage.py'], kernelMtime: 7, pycSpawnThrows: true });
+  await flush();
+  const failed = () => h.consoleErrors().filter((l) => l.includes('pyc warm spawn failed')).length;
+  assert.equal(residentProcs(h).length, 1, '预热起不来不挡常驻进程');
+  assert.deepEqual([h.pycWarmAttempts(), failed()], [1, 1], '试一次、记一行');
+  residentProcs(h).at(-1).emit('close', 1);
+  h.runTimer(1000);
+  assert.deepEqual([h.pycWarmAttempts(), failed()], [1, 1], '同一 mtime 不再重试、不再记日志');
+});
+
+test('a failing bytecode warm-up logs once and leaves resident queries working', async () => {
+  const h = harness({}, { kernelFiles: ['zusage.py'], kernelMtime: 7 });
+  await flush();
+  const warm = pycWarmProcs(h)[0], resident = residentProcs(h).at(-1);
+  warm.stderr.emit('data', 'PermissionError: [Errno 13] Permission denied');
+  warm.emit('error', new Error('EACCES'));
+  warm.emit('close', 1);
+  assert.equal(h.consoleErrors().filter((l) => l.includes('pyc warm')).length, 1, '失败只记一行');
+  resident.stdout.emit('data', '{"recent":[]}\n');   // 先结算启动时的幽灵查询
+  h.evalCode('runQuery({ sids: ["warm_sid"], scopes: [] })');
+  assert.equal(h.ps().busy, true, '查询照常受理');
+  resident.stdout.emit('data', '{"recent":[]}\n');
+  assert.equal(h.ps().busy, false, '查询照常返回');
+});
+
+test('an installed warm-up seam takes over with the same targets and spawns nothing', async () => {
+  const seen = [];
+  const h = harness({}, { kernelFiles: ['zusage.py', 'usage_stats.py'], kernelMtime: 7,
+    pycWarm: (info) => seen.push(JSON.parse(JSON.stringify({ dir: info.dir, targets: info.targets, mtime: info.mtime, exe: info.pa.exe }))) });
+  await flush();
+  assert.equal(pycWarmProcs(h).length, 0, '接缝在场：不起预热进程');
+  assert.deepEqual(seen, [{ dir: FIXTURE, targets: ['zusage.py', 'usage_stats.py'].map((n) => path.join(FIXTURE, n)), mtime: 7,   // 接缝收到的东西在沙箱 realm 里：桩里先 JSON 往返
+    exe: process.platform === 'win32' ? 'python' : 'python3' }]);
+  assert.equal(residentProcs(h).length, 1, '常驻进程照常启动');
+});
+
+/* ---------- issue #926 T3：注入记账的回收与跳过分支的容错 ----------
+ * 记账表经 __zusageTest.perfState() 读。只有装载事件（dom-ready / did-finish-load）触发的注入才记账，
+ * 挂钩时的首注入不记——所以每条用例先清掉挂钩那次留下的注入记录。 */
+const overlayTransfers = (h) => h.injected.filter((s) => s.includes('//# sourceURL=zusage-overlay.js'));
+
+test('window destroy and the dead-window sweep both drop the overlay injection record', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), true, '前置：本文档的注入已记账');
+  h.wc.emit('destroyed');
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), false, '窗口销毁即清记录');
+  // destroyed 事件漏发时的兜底：按存活窗口集合修剪
+  const ghost = new EventEmitter();   // 原生 on/emit：挂钩照常登记 dom-ready
+  Object.assign(ghost, { id: 7, getType: () => 'window', isDestroyed: () => false, getURL: () => h.wc.getURL(), isLoading: () => true,
+    executeJavaScript: async (s) => { h.injected.push(s); return null; } });
+  h.windows.push(ghost);
+  h.app.emit('web-contents-created', {}, ghost);   // 与生产同一条挂钩路径
+  ghost.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySentByWc.has(7), true, '前置：另一个窗口也记了账');
+  h.windows.splice(h.windows.indexOf(ghost), 1);   // 窗口没了、destroyed 却没发
+  h.evalCode(`pruneDeadWindows(new Set([${h.wc.id}]))`);
+  assert.equal(h.api.perfState().overlaySentByWc.has(7), false, '兜底修剪按存活窗口集合清记录');
+  assert.equal(overlayTransfers(h).length, 2, '两个窗口各注入一次');
+});
+
+test('a throwing follow-up push on the skip path is swallowed and keeps the record', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.emit('dom-ready'); await flush();
+  h.evalCode('scheduleRetry = () => { throw new Error("boom"); }');   // 补推链里的一步抛错
+  assert.doesNotThrow(() => h.wc.emit('did-finish-load'), '补推照旧经 Promise：错误不冒到窗口事件处理器');
+  await flush();
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), true, '补推出错不算注入失败：记录保留');
+  assert.equal(overlayTransfers(h).length, 1, '仍然只传了一次');
 });

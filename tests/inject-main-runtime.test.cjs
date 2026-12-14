@@ -2877,3 +2877,65 @@ test("[performance] the real domain refuses to come up when its session gate is 
   assert.equal(h.group("performance").state, "DISABLED", "会话门被改宽的候选在健康检查处拒绝上线");
   assert.equal(h.group("git").state, "ACTIVE", "健康失败只停用本组");
 });
+
+/* ---------- issue #926 T3：同一文档不重复传输 overlay ----------
+ * dom-ready 与 did-finish-load 都会调 injectOverlay；第二次的 6.4MB 脚本执行到开头就返回。
+ * 主进程按 wc.id 记账：本文档的注入在途或已成功 → 非热更时只补推、不再传脚本。
+ * 窗口替身装上事件面并跳过挂钩时的首注入（isLoading），事件由用例手动触发；脚本传输按 sourceURL 尾标计数。 */
+const overlayWindow = (h, { failFirst = false } = {}) => {
+  const wc = h.addWindow();
+  const handlers = new Map();
+  wc.on = (ev, fn) => { if (!handlers.has(ev)) handlers.set(ev, []); handlers.get(ev).push(fn); };
+  wc.isLoading = () => true;
+  const transfers = [], base = wc.executeJavaScript;
+  let failNext = failFirst;
+  wc.executeJavaScript = async (js) => {
+    const text = String(js);
+    if (text.includes("//# sourceURL=zusage-overlay.js")) {
+      transfers.push(text);
+      if (failNext) { failNext = false; throw new Error("injection failed"); }
+    }
+    return base(text);
+  };
+  h.emitApp("web-contents-created", {}, wc);
+  const fire = (ev) => { for (const fn of handlers.get(ev) || []) fn(); };
+  return { wc, fire, transfers };
+};
+
+test("[overlay] dom-ready and did-finish-load back to back transfer the script once, and both still push plugin state", async (t) => {
+  const h = harness(t);
+  const w = overlayWindow(h);
+  w.fire("dom-ready"); w.fire("did-finish-load");   // 连发：第二个事件到达时第一次注入还在途
+  await h.flush();
+  assert.equal(w.transfers.length, 1, "同一文档只传一次脚本");
+  assert.equal(w.wc.stateFrames.length, 2, "跳过的第二次仍补推插件状态（.then() 里的推送保住）");
+});
+
+test("[overlay] a failed injection clears the record so the next load event transfers again", async (t) => {
+  const h = harness(t);
+  const w = overlayWindow(h, { failFirst: true });
+  w.fire("dom-ready"); await h.flush();
+  assert.equal(w.transfers.length, 1);
+  w.fire("did-finish-load"); await h.flush();
+  assert.equal(w.transfers.length, 2, "第一次失败后第二次照常传输");
+});
+
+test("[overlay] a main-frame navigation re-injects into the new document", async (t) => {
+  const h = harness(t);
+  const w = overlayWindow(h);
+  w.fire("dom-ready"); await h.flush();
+  assert.equal(w.transfers.length, 1);
+  w.fire("did-navigate"); w.fire("dom-ready"); await h.flush();
+  assert.equal(w.transfers.length, 2, "新文档重新注入");
+});
+
+test("[overlay] a hot reload (reload=true) always transfers, even for a document already injected", async (t) => {
+  const h = harness(t);
+  const w = overlayWindow(h);
+  w.fire("dom-ready"); await h.flush();
+  assert.equal(w.transfers.length, 1);
+  h.state.mtimes[path.join(RT, "overlay.js")] = 9;   // 资产 mtime 变了：热更节拍重注入
+  h.api.hotTickBody(); await h.flush();
+  assert.equal(w.transfers.length, 2, "热更路径照旧传输");
+  assert.ok(w.transfers[1].includes("__zusageDispose"), "热更带清理前缀");
+});

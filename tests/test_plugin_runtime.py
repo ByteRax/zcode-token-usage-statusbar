@@ -1355,6 +1355,9 @@ const resident = { on() {}, stdout: { on() {} }, stderr: { on() {} }, stdin: { o
 const sandbox = { __dirname: runtime, console: { error() {} }, module: { exports: {} },
   process: { uptime: () => 1, platform: process.platform, resourcesPath: runtime, execPath: process.execPath },
   setInterval: (fn, ms) => intervals.push({ fn, ms }), setTimeout: () => 1, clearTimeout() {}, clearInterval() {},
+  /* issue #926 T2：字节码缓存预热走可替换接缝（泵域按 globalThis.__zusagePycWarm 取）。这里换成空实现——
+     运行目录是真文件系统，不替换会多起一个编译进程，撞下面的 spawned 计数；常驻预热本身的断言不动。 */
+  __zusagePycWarm() {},
   require(id) {
     if (id === "fs") return Object.assign({}, fs, { watch: () => ({ on() {} }) });
     if (["path", "url", "crypto"].includes(id)) return require(id);
