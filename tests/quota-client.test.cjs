@@ -715,9 +715,9 @@ test("client: bigmodel fetch pulls subscription in parallel; plan lands in view(
     now: () => clock.t,
     credsPath: "/virtual/credentials.json",
     readFile: () => CRED_FILE("jwt.test.token"),
-    fetchImpl: (url) => {
+    fetchImpl: (url, init) => {
       const d = deferred();
-      calls.push({ url, d });
+      calls.push({ url, init, d });
       return d.promise;
     },
   });
@@ -736,11 +736,20 @@ test("client: bigmodel fetch pulls subscription in parallel; plan lands in view(
   assert.equal(v.plan.validStart, "2026-02-28");
   assert.equal(v.plan.validEnd, "2027-02-28");
 
+  // v790（#923）：凭据是宿主登录态时，套餐生效日一落地就多拉一条官方套餐消耗（宿主令牌兜底，同一把令牌）。
+  // 它的成败与冷却由 tests/quota-official-plan.test.cjs 验；这里只钉「拉了、用的是宿主令牌」，并让它一直悬着
+  // （在途不清 → 后续 tick 不重发），下面的计数只数额度与订阅两条主链。
+  const isOfficial = (c) => c.url.includes("/api/monitor/token-usage/usage-detail");
+  const main = () => calls.filter((c) => !isOfficial(c));
+  const official = calls.filter(isOfficial);
+  assert.equal(official.length, 1, "官方套餐消耗：套餐落地后拉一条");
+  assert.equal(official[0].init.headers.authorization, "jwt.test.token", "官方套餐消耗用的是宿主登录态那把令牌");
+
   // 时钟越过续费日（同一陈旧行）：日期隐藏而非显示下一年
   clock.t = Date.parse("2027-06-01T04:00:00Z");
   client.tick();
-  assert.equal(calls.length, 4);
-  for (const c of calls.slice(2)) {
+  assert.equal(main().length, 4);
+  for (const c of main().slice(2)) {
     c.d.resolve(fakeRes(200, c.url.includes("subscription") ? SUB_OK : OK_BODY));
   }
   await flush();
@@ -749,8 +758,9 @@ test("client: bigmodel fetch pulls subscription in parallel; plan lands in view(
   // 订阅端点失败：额度照常、plan 丢弃
   clock.t += Q.TTL_MS + 1;
   client.tick();
-  assert.equal(calls.length, 6);
-  for (const c of calls.slice(4)) {
+  assert.equal(main().length, 6);
+  assert.equal(calls.filter(isOfficial).length, 1, "在途未回：官方套餐消耗不重发");
+  for (const c of main().slice(4)) {
     c.d.resolve(c.url.includes("subscription") ? fakeRes(404, "{}") : fakeRes(200, OK_BODY));
   }
   await flush();

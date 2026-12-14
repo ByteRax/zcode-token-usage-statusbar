@@ -8,6 +8,7 @@ COST-01（分组/tier/币种）、SEC-01（白名单校验与注入不变量）�
 可见与 empty→ok）、EXPLAIN QUERY PLAN 索引范围断言、10k/100k 功能+计时、CLI
 子进程契约（stdout 首行 JSON、退出码 0）与生成窗内联与 _ud_row_rate 的漂移守卫。
 """
+import contextlib
 import json
 import os
 import sqlite3
@@ -645,7 +646,7 @@ class QuotaModelUsageTests(unittest.TestCase):
     def test_perf_10k_and_100k_functional(self):
         for n, cap_s in ((10_000, 8.0), (100_000, 20.0)):
             with self.subTest(rows=n):
-                with tempfile.TemporaryDirectory() as tmp:
+                with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:   # 先关连接、后删目录
                     db = Path(tmp) / "perf.db"
                     con = sqlite3.connect(str(db))
                     con.executescript(_SCHEMA)
@@ -655,8 +656,8 @@ class QuotaModelUsageTests(unittest.TestCase):
                         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
                     con.commit()
                     con.close()
-                    ro = sqlite3.connect(zusage._ro_db_uri(db), uri=True)
-                    self.addCleanup(ro.close)
+                    # 连接随 with 块关闭：若等 addCleanup 才关，Windows 上库文件还被占着、临时目录删不掉（WinError 32，每日巡检 WDA-248）
+                    ro = stack.enter_context(contextlib.closing(sqlite3.connect(zusage._ro_db_uri(db), uri=True)))
                     req = make_req([
                         rng("w1", 0, 300000), rng("w2", 300000, 600000),
                         {"id": "all", "startMs": None, "endMs": T0 + 600000}])

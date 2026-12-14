@@ -11,6 +11,8 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { EventEmitter } = require("events");
+// 端到端用例的真实解释器按平台解析（与 tests/domain-performance.test.cjs 同款）：Windows 上没有 python3
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === "win32" ? "python" : "python3");
 
 const DOMAIN_PATH = path.join(__dirname, "..", "domain-quota-detail.cjs");
 const DOMAIN_SRC = fs.readFileSync(DOMAIN_PATH, "utf8");
@@ -544,16 +546,16 @@ test("usage: end-to-end — real `python3 -B zusage.py quota-usage <json>` over 
       "con.commit(); con.close()",
     ].join("\n"));
     fs.writeFileSync(path.join(dir, "probe.py"), "import sys; sys.path.insert(0, " + JSON.stringify(dir) + "); import zusage; print(zusage.zcode_db_path())");
-    const dbBuild = realSpawn("python3", ["-I", path.join(dir, "build_ledger.py"), path.join(dir, "ledger.sqlite")]);
+    const dbBuild = realSpawn(PY, ["-I", path.join(dir, "build_ledger.py"), path.join(dir, "ledger.sqlite")]);
     await new Promise((resolve, reject) => { dbBuild.on("close", (c) => (c === 0 ? resolve() : reject(new Error("ledger build failed " + c)))); setTimeout(() => resolve(), 5000); });
-    const dbProbe = realSpawn("python3", ["-I", path.join(dir, "probe.py")]);
+    const dbProbe = realSpawn(PY, ["-I", path.join(dir, "probe.py")]);
     let dbPathEcho = "";
     dbProbe.stdout.on("data", (d) => { dbPathEcho += d; });
     await new Promise((resolve, reject) => { dbProbe.on("close", (c) => (c === 0 ? resolve() : reject(new Error("db probe failed " + c)))); setTimeout(resolve, 5000); });
     assert.equal(dbPathEcho.trim(), path.join(dir, "ledger.sqlite"), "zusage 读到合成库路径（config.hosts.zcode.db_path 生效）");
     const env = runHandlers({
       zusage: path.join(dir, "zusage.py"),
-      pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
+      pythonArgv: () => ({ exe: PY, pre: [], source: "stub", epoch: 0 }),
       spawnImpl: (py, args, opts) => realSpawn(py, Array.from(args), Object.assign({ windowsHide: true }, opts)),
       quotaClient: fakeClient({ modelUsageView: () => muView({ periods: [muPeriod({ startAtMs: 900000, endAtMs: 1100000 })] }) }),
     });

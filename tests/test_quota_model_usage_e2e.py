@@ -6,6 +6,7 @@ tests/test_quota_model_usage.py 的既有辅助（_SCHEMA/_COLS/_gen_row/_expect
 不另起第二套口径。覆盖：100k 行一次多区间查询的功能全等 + 计时预算、
 CACHE-02（历史修订/删除在重查中如实反映）、半开边界在 10 万行量级上的抽样复核。
 """
+import contextlib
 import sqlite3
 import sys
 import tempfile
@@ -34,15 +35,15 @@ def _build_db(path, n):
 
 class QuotaModelUsageE2E(unittest.TestCase):
     def _ro(self, db):
-        ro = sqlite3.connect(zusage._ro_db_uri(db), uri=True)
-        self.addCleanup(ro.close)
-        return ro
+        """只读连接，随 with 块关闭。临时目录在 with 里删：连接若等 addCleanup 才关，Windows 上
+        库文件还被本进程占着、目录删不掉（WinError 32，每日巡检 WDA-248）。"""
+        return contextlib.closing(sqlite3.connect(zusage._ro_db_uri(db), uri=True))
 
     def test_e2e_100k_functional_and_timing(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:   # 先关连接、后删目录
             db = Path(tmp) / "e2e-100k.sqlite"
             rows = _build_db(db, 100_000)
-            ro = self._ro(db)
+            ro = stack.enter_context(self._ro(db))
             req = make_req([
                 rng("fiveHour", 0, 600000),          # 有界窗
                 rng("weekly", 300000, 600000),       # 半开右沿抽样
@@ -72,10 +73,10 @@ class QuotaModelUsageE2E(unittest.TestCase):
                   % (dt, got_all["requests"], got_all["total"]))
 
     def test_e2e_revision_and_delete_reflected(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:   # 先关连接、后删目录
             db = Path(tmp) / "e2e-rev.sqlite"
             rows = _build_db(db, 500)
-            ro = self._ro(db)
+            ro = stack.enter_context(self._ro(db))
             req = make_req([{"id": "all", "startMs": None, "endMs": T0 + 600000}])
             res1 = zusage.quota_usage_json(req, con=ro)
             self.assertTrue(res1["ok"])
@@ -83,8 +84,7 @@ class QuotaModelUsageE2E(unittest.TestCase):
             self.assertEqual(res1["ranges"]["all"]["requests"], exp1["requests"])
             # CACHE-02：修订一条已聚合行 → 重查如实反映
             hit = next(r for r in rows if r[6] == "completed" and r[4] == PROVIDER)
-            w = sqlite3.connect(str(db))
-            self.addCleanup(w.close)
+            w = stack.enter_context(contextlib.closing(sqlite3.connect(str(db))))
             w.execute("UPDATE model_usage SET computed_total_tokens = computed_total_tokens + 77777 WHERE id = ?", (hit[0],))
             w.commit()
             res2 = zusage.quota_usage_json(make_req([{"id": "all", "startMs": None, "endMs": T0 + 600000}]), con=ro)
