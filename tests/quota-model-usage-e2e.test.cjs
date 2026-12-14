@@ -274,7 +274,7 @@ test("主链 e2e：真实客户端→真实域→真 Python→合成库→渲染
   assert.match(html, /周额度/);
   assert.match(html, /近 5 小时/, "回退 Tab 带「近」");
   assert.match(v.fields.range, / 至今$/, "统计区间 endAtMs 未来边界 → 至今");
-  assert.match(v.fields.range, /^10-\d{2} \d{2}:\d{2} 至今$/, "范围行日期（本地时区）");
+  assert.match(v.fields.range, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} 至今$/, "范围行日期带年份到分（v791 全格式、v793 到分）");
   // 官方额度行照常渲染（unit=3 26%、unit=6 42%）
   assert.match(html, /已用 26%/);
   assert.match(html, /已用 42%/);

@@ -115,7 +115,7 @@ test('新布局结构：3 周期 → tablist/tab/tabpanel/窗口行 aria-pressed
   assert.equal(v.fields.price, '≈ $2.66');
   assert.equal(v.fields.priceDetail, '历史账号未确认 · API 牌价估算');
   assert.equal(v.fields.scope, '供应商本机记录');
-  assert.equal(v.fields.range, '2025-12-11 06:32:10 至今', 'endAtMs 未来边界 → 至今');
+  assert.equal(v.fields.range, '2025-12-11 06:32 至今', 'endAtMs 未来边界 → 至今（12-14 用户令：范围行到分为止）');
   assert.match(v.fields.note, /额度为官方账号池 · 消费来自本机记录/);
   assert.equal(v.tabAttrs.fiveHour.selected, true, 'roving tabindex 选中位');
   assert.equal(v.tabAttrs.weekly.tabindex, '-1');
@@ -140,7 +140,7 @@ test('结构/选中：默认选最短 confirmed；选择切换 fields/attrs 跟�
   const v = mu.cur();
   assert.equal(v.selected, 'weekly');
   assert.equal(v.fields.price, '≈ $30.40', '面板数值跟随选择');
-  assert.equal(v.fields.range, '2025-12-11 06:32:10 至今', 'endAtMs 未来边界 → 至今');
+  assert.equal(v.fields.range, '2025-12-11 06:32 至今', 'endAtMs 未来边界 → 至今（12-14 用户令：范围行到分为止）');
   assert.equal(v.tabAttrs.weekly.selected, true);
   assert.equal(v.tabAttrs.fiveHour.selected, false);
   assert.equal(v.winByPeriod.fiveHour.pressed, 'false');
@@ -153,7 +153,7 @@ test('结构/选中：默认选最短 confirmed；选择切换 fields/attrs 跟�
   assert.match(tip2.innerHTML, /id="zu-mu-panel" role="tabpanel"/);
 });
 
-test('approximate 关联：中性内描边、无完整选中态；说明行给非官方周期文案', () => {
+test('approximate 关联：中性内描边、无完整选中态；范围行不再追加非官方周期字样（12-14 用户令）', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   const mu = muOf([
     period('recent5h', { link: 'approximate', exactness: 'approximate', kind: 'localRange', startAtMs: NOW - 5 * 3600e3, endAtMs: NOW, instanceId: 'recent5h:42' }),
@@ -177,9 +177,9 @@ test('approximate 关联：中性内描边、无完整选中态；说明行给�
   assert.equal(v.winByPeriod.recent5h.selected, false, '不给完整选中态');
   assert.equal(v.winByPeriod.recent5h.pressed, 'true');
   assert.match(v.fields.note, /近 5 小时不等于官方额度窗口；仅供应商范围/);
-  assert.equal(v.fields.scope, '供应商本机记录 · 非官方周期', 'QUI-C-06：approximate 周期范围行追加非官方周期');
+  assert.equal(v.fields.scope, '供应商本机记录', '12-14 用户令：范围行右侧不再追加「非官方周期」；approximate 仍走中性描边与说明行文案');
   assert.match(tip.innerHTML, /近 5 小时/, 'Tab 标签带「近」');
-  assert.equal(v.fields.range, '2025-12-11 03:32:10 至 2025-12-11 08:32:10', 'recent5h 已结束区间照常显「至」');
+  assert.equal(v.fields.range, '2025-12-11 03:32 至 2025-12-11 08:32', 'recent5h 已结束区间照常显「至」');
 });
 
 test('statsAvailable=false：不出 Tab/面板，只给原因行；不发请求；mouseleave 立即关', () => {
@@ -592,6 +592,7 @@ test('QUI-U-02：余额/内置工具数值变化 → 不重建（struct 不变�
   const chip = h.chipOf(ui.wrap);
   const tip = openTip(h, chip);
   const T = h.window.__zuMuTest;
+  T.setNow(NOW);   // v793：冻结倒计时时钟（工具重置时间的同年/跨年形态按夹具时钟判）
   const v1 = T.cur();
   assert.equal(v1.fields['bal-big'], '$42.50');
   // 推一帧：余额/内置工具数值变了（modelUsage 相同 → struct 不变）
@@ -600,8 +601,10 @@ test('QUI-U-02：余额/内置工具数值变化 → 不重建（struct 不变�
   assert.equal(v2.struct, v1.struct, '结构签名不变（不重建交互中的 DOM）');
   assert.equal(v2.fields['bal-big'], '$88.88', '余额大字走补丁面更新');
   assert.equal(v2.fields['bal-s0'], '充值余额', '余额分格标签在场');
-  const metaVals = Object.keys(v2.fields).filter(k => k.indexOf('meta-') === 0).map(k => v2.fields[k]);
-  assert.ok(metaVals.some(t => String(t).indexOf('55 / 4000') >= 0), '内置工具行补丁更新：' + metaVals.join(' | '));
+  /* v793：内置工具行拆成独立字段（调用次数 / 重置时间），不再走 meta-N 的 innerHTML 补丁 */
+  assert.equal(v2.fields.tcalls, '55 / 4000 次', '内置工具调用次数走专用字段');
+  assert.match(v2.fields.treset, /^\d{2}-\d{2} \d{2}:\d{2}:\d{2} 重置$/, '工具重置时间=同年短格式（跨年带年份）');
+  assert.equal(v2.titles.treset, T.timeTiers(NOW + 17 * 86400e3, NOW, false).full, '工具重置完整时间进 title');
   assert.notEqual(quotaTipSig(tip), undefined);
   function quotaTipSig(t) { return t.__zuTipSig !== undefined ? t.__zuTipSig.length : undefined; }
 });
@@ -644,11 +647,11 @@ test('纯函数：范围行文案、选择记忆键、instancesHash、价格/说
   const mu = h.window.__zuMuTest;
   assert.ok(mu, '测试挂钩已装');
   const P = (s, e) => ({ available: true, startAtMs: s, endAtMs: e });
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '2025-12-10 12:55:00 至 2025-12-10 15:13:00', '同日');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 8, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '2025-12-08 12:55:00 至 2025-12-10 15:13:00', '跨日（已结束）');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), null), NOW), '2025-12-10 12:55:00 至今', '开区间');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW + 3 * 3600e3), NOW), '2025-12-10 12:55:00 至今', 'endAtMs 是未来边界（reset/次日 0 点）→ 至今');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW - 3600e3), NOW), '2025-12-10 12:55:00 至 2025-12-11 07:32:10', '已结束固定窗（跨日）照常显「至」');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '2025-12-10 12:55 至 2025-12-10 15:13', '同日');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 8, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '2025-12-08 12:55 至 2025-12-10 15:13', '跨日（已结束）');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), null), NOW), '2025-12-10 12:55 至今', '开区间');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW + 3 * 3600e3), NOW), '2025-12-10 12:55 至今', 'endAtMs 是未来边界（reset/次日 0 点）→ 至今');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW - 3600e3), NOW), '2025-12-10 12:55 至 2025-12-11 07:32', '已结束固定窗（跨日）照常显「至」');
   assert.equal(mu.rangeText(P(null, Date.UTC(2025, 11, 10, 7, 13)), NOW), '本地记录以来', '无起点');
   assert.equal(mu.rangeText({ available: false, reason: 'awaiting_refresh', startAtMs: 1, endAtMs: 2 }, NOW), '额度窗口已重置，等待刷新');
   assert.equal(mu.memKey({ sid: '', sourceId: 'bigmodel' }), '|bigmodel', '空 sid 拼键不炸');
@@ -677,21 +680,45 @@ test('纯函数：范围行文案、选择记忆键、instancesHash、价格/说
   assert.match(note({ a: { kind: 'ok', r: {} }, b: { kind: 'ok', r: {} } }), /额度为官方账号池/);
 });
 
-test('v789：窗口行重置时刻为 yyyy-MM-dd HH:mm:ss 全格式且 qt-mu-reset 显著样式（内置工具行保持紧凑）', () => {
+test('v793：窗口行三段结构——第一行只剩名称与百分比、独立重置区（倒计时主显＋绝对时间辅显）、工具时间降级', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   const chip = freshChip(h, ui, muOf(threePeriods()));
-  const tip = openTip(h, chip);
+  const tip = openTip(h, chip);   // 首次打开装测试挂钩
   const T = h.window.__zuMuTest;
-  respond(h);
+  T.setNow(NOW);   // 冻结倒计时的「现在」＝夹具冻结时钟
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods())) }));   // 重画：按冻结时钟算
   const v = T.cur();
-  // 全格式：YYYY-MM-DD HH:mm:ss（重置时刻=NOW+3h，冻结时钟 NOW=2025-12-11 08:32 CST → 11:32:00）
-  assert.equal(v.fields['wrs-fiveHour'], '2025-12-11 11:32:10 重置', '5 小时行重置=全格式');
-  assert.match(v.fields['wrs-weekly'], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 重置$/, '周额度行重置=全格式');
-  // 显著样式类在场（HTML 由 struct 构建期产物断言）
-  assert.ok(/class="qt-mu-reset" data-qi-f="wrs-fiveHour"/.test(tip.innerHTML), '重置时间用 qt-mu-reset 显著样式');
-  assert.ok(!/class="qt-mu-small" data-qi-f="wrs-/.test(tip.innerHTML), '窗口行不再用弱化 qt-mu-small');
-  // 内置工具行保持紧凑格式（meta-0 含 HH:mm 级重置）
-  assert.match(v.fields['meta-0'], /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 重置/, 'v791：内置工具行重置也统一全格式');
+  /* 第一行：名称 + 百分比（重置时间已移出右侧容器） */
+  assert.equal(v.fields['wlabel-fiveHour'], '5 小时窗口');
+  assert.equal(v.fields['wpct-fiveHour'], '已用 73%');
+  /* 倒计时主显：5 小时窗口 = NOW+3h → 整小时不显「0分」；周额度 = NOW+3d → 整天不显「0小时」 */
+  assert.equal(v.fields['wcdl-fiveHour'], '距重置');
+  assert.equal(v.fields['wcd-fiveHour'], '3小时');
+  assert.equal(v.fields['wcd-weekly'], '3天');
+  /* 绝对时间辅显：三档（full / 同年 short / 同日 today）+ 完整时间进 title */
+  assert.equal(v.fields['wrtf-fiveHour'], '2025-12-11 11:32:10');
+  assert.equal(v.fields['wrts-fiveHour'], '12-11 11:32:10');
+  assert.equal(v.fields['wrtt-fiveHour'], '今日 11:32:10');
+  assert.equal(v.titles['wrt-fiveHour'], '2025-12-11 11:32:10');
+  /* 结构：重置区独立成行，图标走 ZU_ICONS（不写字面 svg） */
+  const html = tip.innerHTML;
+  assert.ok(/class="qt-mu-rst"/.test(html), '独立重置区在场');
+  assert.ok(/class="qt-mu-cd[^"]*"[^>]*data-qi-f="wcd-fiveHour"/.test(html), '倒计时节点在场');
+  assert.equal(v.wins[0].countdownStatus, 'ok', '冻结时钟下 5 小时窗口处于倒计时态');
+  assert.ok(/data-qi-ttl="wrt-fiveHour"/.test(html), '绝对时间容器带 title 补丁键');
+  assert.ok(!/class="qt-mu-reset"/.test(html), 'v789 的 qt-mu-reset 已退役');
+  /* 右侧容器以数值 span 开头（审查 MINOR-3 的回归锁：重置区若被塞回 .qt-mu-right，开头会是 rst span，此断言即红；
+   * 旧的宽松写法 /qt-mu-right/ 会匹配到 <style> 里的 CSS 规则，恒真） */
+  assert.ok(/class="qt-mu-right"><span class="qt-mu-val/.test(html), '第一行右侧容器仍在，且重置区不在其中');
+  /* 结构签名不含实时倒计时值（否则每秒变化会重建整个 Tooltip） */
+  assert.ok(v.struct.indexOf('3小时') < 0 && v.struct.indexOf('距重置') < 0, 'struct 不含倒计时文本');
+  /* 内置工具：调用次数与重置时间拆成独立字段，重置时间降级为同年短格式，完整时间进 title */
+  assert.equal(v.fields.tcalls, '102 / 4000 次');
+  assert.equal(v.fields.treset, '12-28 08:32:10 重置');
+  assert.equal(v.titles.treset, '2025-12-28 08:32:10');
+  assert.ok(/class="qt-mu-tcalls" data-qi-f="tcalls"/.test(html), '工具调用次数独立 span');
+  assert.ok(/class="qt-mu-treset" data-qi-f="treset"/.test(html), '工具重置时间独立 span');
+  assert.ok(v.fields['meta-0'] == null, '工具行不再占用 meta-N 补丁面');
 });
 test('UI-05：真实 0 显 0、缺失显 —、无样本速度显 —（empty / ok / partial 三态，QUI-D-06）', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
@@ -842,4 +869,245 @@ test('v792：mu 壳在不可交互帧（本机消费不可用）下，指针离�
   tip.listeners.get('mouseleave')[0].call(tip);     // 指针离开浮层
   h.pumpTimers(150);
   assert.equal(tip.style.display, 'none', '不可交互的 mu 壳离开也要关（修复前：一直悬挂）');
+});
+
+/* ---------- v793 倒计时：纯函数档位与边界、过期/expires 语义、多窗口独立、调度器不泄漏 ---------- */
+function quotaWithWins(mu, wins, extra) {
+  const q = quotaPayload(mu);
+  q.sources.bigmodel.windows = wins;
+  if (extra) Object.assign(q.sources.bigmodel, extra);
+  return q;
+}
+function win(pct, resetsAt, extra) {
+  return Object.assign({ percent: pct, resetsAt: resetsAt, used: 4.2, total: 12, remaining: 7.8, currency: 'USD', details: [] }, extra || {});
+}
+function openWithQuota(h, ui, quota) {
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload({ quota }));
+  const chip = h.chipOf(ui.wrap);
+  const tip = openTip(h, chip);
+  return { chip, tip, T: h.window.__zuMuTest };
+}
+
+test('v793 倒计时纯函数：档位格式、整除不显 0、59/60 秒与 1 小时边界、到点/过去/无效', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  openTip(h, freshChip(h, ui, muOf(threePeriods())));
+  const cd = h.window.__zuMuTest.countdown;
+  const S = 1000, M = 60e3, H = 3600e3, D = 86400e3;
+  assert.equal(cd(NOW + 12 * D + 8 * H, NOW).text, '12天8小时', '超过 7 天');
+  assert.equal(cd(NOW + 3 * D + 6 * H, NOW).text, '3天6小时', '1～7 天');
+  assert.equal(cd(NOW + 3 * D, NOW).text, '3天', '整天不显 0小时');
+  assert.equal(cd(NOW + H + 46 * M, NOW).text, '1小时46分', '1～24 小时');
+  assert.equal(cd(NOW + H, NOW).text, '1小时', '整小时不显 0分');
+  assert.equal(cd(NOW + 23 * H + 59 * M, NOW).text, '23小时59分');
+  assert.equal(cd(NOW + 26 * M, NOW).text, '26分', '1～59 分钟');
+  assert.equal(cd(NOW + 59 * S, NOW).text, '59秒', '59 秒边界');
+  assert.equal(cd(NOW + 60 * S, NOW).text, '1分', '60 秒进位到分（不显 0分）');
+  assert.equal(cd(NOW + 1, NOW).text, '1秒', '不足 1 秒按 1 秒（不显 0）');
+  assert.equal(cd(NOW + H - 1, NOW).text, '59分', '1 小时边界：差 1ms 仍按分档');
+  assert.equal(cd(NOW, NOW).kind, 'due', '倒计时为零');
+  assert.equal(cd(NOW - 5000, NOW).kind, 'due', '重置时间已过去');
+  assert.equal(cd(null, NOW).kind, 'none', '缺失时间');
+  assert.equal(cd(NaN, NOW).kind, 'none', '无效时间');
+  assert.equal(cd('2026-01-01', NOW).kind, 'none', '非数字不隐式解析');
+  assert.equal(cd(NOW + H + 46 * M, NOW, true).text, '1h 46m', '英文');
+  assert.equal(cd(NOW + 12 * D + 8 * H, NOW, true).text, '12d 8h');
+  assert.equal(cd(NOW + 42 * S, NOW, true).text, '42s');
+  assert.equal(cd(NOW + 26 * M + 30 * S, NOW).nextMs, 30 * S, '分档下一次变化=到下一分钟边界');
+  assert.equal(cd(NOW + 42 * S + 500, NOW).nextMs, 500, '秒档下一次变化=到下一秒边界');
+});
+
+test('v793 时间解析：数字毫秒原样、字符串直解优先（亚秒不丢）、直解失败才走 qTimeS 归一化兜底', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  openTip(h, freshChip(h, ui, muOf(threePeriods())));
+  const P = h.window.__zuMuTest.parseTime;
+  assert.equal(P(1765413130000), 1765413130000, '数字毫秒原样');
+  assert.equal(P('2026-12-14T18:11:18+08:00'), Date.parse('2026-12-14T18:11:18+08:00'), '带时区字符串');
+  assert.equal(P('2026-12-14 18:11:18'), Date.parse('2026-12-14 18:11:18'), '本地字符串');
+  /* 亚秒串锁「直解优先」：直解保住 123ms；若走「qTimeS 格式化再反解」会掉到 .000（审查 MINOR-5 的回归锁） */
+  assert.equal(P('2025-12-11 11:32:05.123'), 1765423925123, '亚秒串直解保毫秒（不走格式化反解兜底）');
+  assert.equal(P('not-a-time'), null);
+  assert.equal(P(''), null);
+  assert.equal(P(null), null);
+  assert.equal(P(NaN), null);
+});
+
+test('v793 绝对时间三档：同日「今日」、同年 MM-DD HH:mm:ss、跨年带年份', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  openTip(h, freshChip(h, ui, muOf(threePeriods())));
+  const tiers = h.window.__zuMuTest.timeTiers;
+  const sameDay = tiers(NOW + 3 * 3600e3, NOW, false);
+  assert.equal(sameDay.full, '2025-12-11 11:32:10');
+  assert.equal(sameDay.short, '12-11 11:32:10');
+  assert.equal(sameDay.today, '今日 11:32:10');
+  const otherDay = tiers(NOW + 3 * 86400e3, NOW, false);
+  assert.equal(otherDay.today, otherDay.short, '跨日不显「今日」');
+  const crossYear = tiers(Date.parse('2027-01-02T08:00:00+08:00'), NOW, false);
+  assert.equal(crossYear.short, crossYear.full, '跨年带年份（short 回退 full）');
+  assert.equal(tiers(NOW + 3 * 3600e3, NOW, true).today, 'Today 11:32:10');
+});
+
+test('v793：过期快照不给精确倒计时（标「上次查询」并保留最后一次官方重置时间）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const q = quotaWithWins(muOf(threePeriods()), { fiveHour: win(73, NOW + 3 * 3600e3) }, { stale: true });
+  const { T } = openWithQuota(h, ui, q);
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: q }));
+  const v = T.cur();
+  assert.equal(v.wins[0].countdownStatus, 'stale');
+  assert.equal(v.fields['wcd-fiveHour'], '', '过期不给精确倒计时');
+  assert.equal(v.fields['wcdl-fiveHour'], '上次查询', '明确标来源');
+  assert.equal(v.fields['wrtf-fiveHour'], '2025-12-11 11:32:10', '保留最后一次官方重置时间');
+});
+
+test('v793：expires 窗口写「距到期」不写「距重置」', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const q = quotaWithWins(muOf(threePeriods()), { fiveHour: win(73, NOW + 3 * 3600e3), weekly: win(42, NOW + 3 * 86400e3, { expires: true }) });
+  const { T } = openWithQuota(h, ui, q);
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: q }));
+  const v = T.cur();
+  assert.equal(v.wins[1].resetKind, 'expires');
+  assert.equal(v.fields['wcdl-weekly'], '距到期');
+  assert.equal(v.fields['wcd-weekly'], '3天');
+  assert.equal(v.fields['wcdl-fiveHour'], '距重置', '普通窗口仍是「距重置」');
+});
+
+test('v793：多窗口各自用自身 resetsAt（互不串用）；无有效重置时间的窗口不渲染倒计时区', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const q = quotaWithWins(muOf(threePeriods()), {
+    fiveHour: win(73, NOW + 90 * 60e3), weekly: win(42, NOW + 5 * 86400e3), monthly: win(28, null)
+  });
+  const { T, tip } = openWithQuota(h, ui, q);
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: q }));
+  const v = T.cur();
+  assert.equal(v.fields['wcd-fiveHour'], '1小时30分');
+  assert.equal(v.fields['wcd-weekly'], '5天');
+  assert.equal(v.wins[2].resetAtMs, null);
+  assert.equal(v.wins[2].countdownStatus, 'none');
+  assert.equal(v.fields['wcd-monthly'], undefined, '无重置时间不进倒计时补丁面');
+  assert.ok(!/data-qi-f="wcd-monthly"/.test(tip.innerHTML), '无重置时间不渲染倒计时节点');
+});
+
+test('v793 调度器：单一定时器（重入不叠加）、关闭即停、全部到点即停、回退 legacy 即停、推进零请求且不改结构签名', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const armed = [];
+  const origSet = h.sandbox.setTimeout, origClear = h.sandbox.clearTimeout;
+  h.sandbox.setTimeout = function (fn, ms) { const id = origSet(fn, ms); armed.push({ id: id, ms: ms, fn: fn, cleared: false }); return id; };
+  h.sandbox.clearTimeout = function (id) { const e = armed.find(x => x.id === id); if (e) e.cleared = true; return origClear(id); };
+  const chip = freshChip(h, ui, muOf(threePeriods()));
+  const tip = openTip(h, chip);
+  const T = h.window.__zuMuTest;
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods())) }));
+  const id1 = T.cdTimer();
+  assert.ok(id1, '打开即排倒计时定时器');
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods())) }));   // 刷新重画＝重入
+  const id2 = T.cdTimer();
+  assert.ok(id2 && id2 !== id1, '重画后重新排程');
+  assert.equal(armed.find(x => x.id === id1).cleared, true, '旧定时器已清（不叠加）');
+  /* 推进（时钟前进/休眠唤醒）：只改文本、不发请求、结构签名不变（不重建 DOM） */
+  const structBefore = T.cur().struct;
+  const reqsBefore = h.window.__zusagePluginRequests.length;
+  T.setNow(NOW + 61 * 1000);
+  T.cdArm();
+  assert.equal(T.cur().fields['wcd-fiveHour'], '2小时58分', '按真实时间重算');
+  assert.equal(T.cur().struct, structBefore, '倒计时变化不改结构签名');
+  assert.equal(h.window.__zusagePluginRequests.length, reqsBefore, '倒计时推进零请求');
+  /* 真回调链（审查 MINOR-4）：驱动真实 tick 回调——续排下一个、文本推进、零请求 */
+  const idT = T.cdTimer();
+  const armedT = armed.find(x => x.id === idT);
+  assert.ok(armedT && typeof armedT.fn === 'function', '在途定时器带真实回调');
+  T.setNow(NOW + 2 * 3600e3 + 5 * 60000);
+  armedT.fn();
+  const idT2 = T.cdTimer();
+  assert.ok(idT2 && idT2 !== idT, 'tick 续排下一个单次定时器（单槽：cdTimer 恒为最新一个）');
+  assert.equal(T.cur().fields['wcd-fiveHour'], '55分', 'tick 按当前时钟推进文本');
+  assert.equal(h.window.__zusagePluginRequests.length, reqsBefore, 'tick 零请求');
+  /* tick 内全部到点 → 停表（weekly NOW+3d、monthly NOW+20d 全部越过） */
+  T.setNow(NOW + 21 * 86400e3);
+  armed.find(x => x.id === idT2).fn();
+  assert.equal(T.cdTimer(), 0, 'tick 内全部到点 → 停表');
+  /* 关闭即停 */
+  chip.listeners.get('blur')[0].call(chip);
+  assert.equal(tip.style.display, 'none');
+  assert.equal(T.cdTimer(), 0, '关闭后倒计时定时器已清');
+  /* 全部到点 → 不排定时器，文案中性 */
+  const h2 = harness(), ui2 = h2.buildComposer('workspace-main', 'sid_main');
+  const q2 = quotaWithWins(muOf(threePeriods()), { fiveHour: win(73, NOW - 1000) });
+  const r2 = openWithQuota(h2, ui2, q2);
+  r2.T.setNow(NOW);
+  h2.window.__zusageUpdate(h2.payload({ quota: q2 }));
+  assert.equal(r2.T.cdTimer(), 0, '全部到点 → 不排定时器');
+  assert.equal(r2.T.cur().fields['wcd-fiveHour'], '等待额度刷新');
+  /* 回退 legacy 布局即停 */
+  const h3 = harness(), ui3 = h3.buildComposer('workspace-main', 'sid_main');
+  const chip3 = freshChip(h3, ui3, muOf(threePeriods()));
+  openTip(h3, chip3);
+  const T3 = h3.window.__zuMuTest;
+  T3.setNow(NOW);   // 夹具重置时刻按冻结时钟才在将来（真实时钟下已到点 → 不排程，属预期）
+  h3.window.__zusageUpdate(h3.payload({ quota: quotaPayload(muOf(threePeriods())) }));
+  assert.ok(T3.cdTimer(), 'mu 壳在场且有未到点窗口时已排程');
+  h3.window.__zusageUpdate(h3.payload({ quota: quotaPayload(null) }));   // 帧无 modelUsage → legacy
+  assert.equal(T3.cdTimer(), 0, '回退 legacy 即停');
+});
+
+test('v793 调度器：锚点销毁或浮层壳被摘除即停表（不留后台任务）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const chip = freshChip(h, ui, muOf(threePeriods()));
+  const tip = openTip(h, chip);
+  const T = h.window.__zuMuTest;
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods())) }));
+  assert.ok(T.cdTimer(), '已排程');
+  const anchor = T.cur().el;
+  assert.ok(anchor, '视图带锚点');
+  anchor.isConnected = false;   // 锚点从文档摘除（不经过 hide）
+  T.cdArm();
+  assert.equal(T.cdTimer(), 0, '锚点销毁 → 停表');
+  anchor.isConnected = true;
+  T.cdArm();
+  assert.ok(T.cdTimer(), '锚点恢复 → 重新排程');
+  tip.isConnected = false;   // 壳被摘除（实例销毁）
+  T.cdArm();
+  assert.equal(T.cdTimer(), 0, '浮层壳摘除 → 停表');
+});
+
+test('v793 调度器：打开期间跨过重置时刻 → 文案转中性且「距重置」标签同步撤掉', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const q = quotaWithWins(muOf(threePeriods()), { fiveHour: win(73, NOW + 2000) });
+  const r = openWithQuota(h, ui, q);
+  r.T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: q }));
+  assert.equal(r.T.cur().fields['wcdl-fiveHour'], '距重置', '到点前带标签');
+  assert.equal(r.T.cur().fields['wcd-fiveHour'], '2秒', '不足 60 秒按秒显示');
+  r.T.setNow(NOW + 3000);   // 打开期间跨过重置时刻
+  r.T.cdArm();
+  assert.equal(r.T.cur().fields['wcd-fiveHour'], '等待额度刷新', '到点给中性文案');
+  assert.equal(r.T.cur().fields['wcdl-fiveHour'], '', '到点撤掉「距重置」标签（不读成「距重置 等待额度刷新」）');
+  assert.equal(r.T.cdTimer(), 0, '全部到点 → 不再排程');
+  assert.match(r.tip.style.top || '', /-?\d+px$/, '翻转后重摆执行无异常（style.top 仍为合法 px，审查 MINOR-1 接线）');
+});
+
+test('v793 调度器：状态变化检测助手＋回执补丁路径的到点翻转（审查 R2-MINOR2）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const q = quotaWithWins(muOf(threePeriods()), { fiveHour: win(73, NOW + 60 * 1000) });
+  const r = openWithQuota(h, ui, q);
+  const T = r.T;
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota: q }));
+  assert.ok(T.cdTimer(), '已排程');
+  assert.equal(T.cur().fields['wcdl-fiveHour'], '距重置');
+  const okView = T.cur();
+  /* 助手直断：同键窗口状态变化判真；相同或缺旧视图判假 */
+  assert.equal(T.statusChanged(okView, { wins: [{ key: 'fiveHour', countdownStatus: 'ok' }] }), false, '状态相同判假');
+  assert.equal(T.statusChanged(okView, { wins: [{ key: 'fiveHour', countdownStatus: 'due' }] }), true, 'ok→due 判真');
+  assert.equal(T.statusChanged(null, { wins: [] }), false, '缺旧视图判假');
+  /* 回执补丁路径全链：回执落地 → fresh 视图按当前时钟构建即 due → 补丁翻文本，重摆经 zuTipPlace 同式执行 */
+  T.setNow(NOW + 61 * 1000);
+  respond(h);
+  assert.equal(T.cur().fields['wcd-fiveHour'], '等待额度刷新', '回执构建的视图按当前时钟已到点');
+  assert.equal(T.cur().fields['wcdl-fiveHour'], '', '标签同步撤掉');
+  assert.match(r.tip.style.top || '', /-?\d+px$/, '补丁路径重摆执行无异常');
 });

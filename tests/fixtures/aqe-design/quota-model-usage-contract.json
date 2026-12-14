@@ -1,9 +1,9 @@
 {
  "schema": "raxbox.aqe.visual-contract/1",
  "fixture_only": true,
- "purpose": "Quota Usage Insights — Period Sync（v757）视觉三向验收：冻结设计目标 vs 真实 overlay 渲染 vs 基线回归对照。由 A09a 从包内合同 raxbox.workpack.quota-visual-contract/1 适配，冻结目标逐字节拷贝为 quota-model-usage-target.html",
+ "purpose": "Quota Usage Insights — 周期联动与重置时间视觉层级（v793）视觉三向验收：冻结设计目标 vs 真实 overlay 渲染 vs 基线（v792）回归对照。v793 按用户设计变更升版重冻结：独立重置区（倒计时主显＋绝对时间辅显）与内置工具时间降级。",
  "target": "tests/fixtures/aqe-design/quota-model-usage-target.html",
- "target_sha256": "3fdf4bf6522944ba122fa6e483728f871b6c8071a073481d2ca3054eb345af3e",
+ "target_sha256": "8b15dd99bbdf7e3b6c7c5ddd972ae62a2648adaf7994a3ac35e764d67f69eb09",
  "reference_authority": "Frozen HTML + geometry + behavior; screenshot crops are illustrative, not real host evidence. Re-render with matching fonts and theme for actual comparison.",
  "scenarios": [
   {
@@ -355,6 +355,139 @@
     450,
     542.77
    ]
+  },
+  {
+   "id": "glm-5h-91-dark",
+   "scenario": "glm91",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "glm91",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
+  },
+  {
+   "id": "multiwin-dark",
+   "scenario": "multiwin",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "multiwin",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
+  },
+  {
+   "id": "under60-dark",
+   "scenario": "under60",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "under60",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
+  },
+  {
+   "id": "dueq-dark",
+   "scenario": "dueq",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "dueq",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
+  },
+  {
+   "id": "noreset-dark",
+   "scenario": "noreset",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "noreset",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
+  },
+  {
+   "id": "expires-dark",
+   "scenario": "expires",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "expires",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
+  },
+  {
+   "id": "staleq-dark",
+   "scenario": "staleq",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "staleq",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   }
   }
  ],
  "geometry": {
@@ -391,7 +524,10 @@
   "scope switch and period reset correct",
   "real pointer from anchor to portal stays open",
   "loading and async updates preserve focus and geometry",
-  "cached period click performs no extra network/DB/spawn"
+  "cached period click performs no extra network/DB/spawn",
+  "click countdown area inherits the window row behavior (no nested button)",
+  "countdown tick updates text only: no DOM rebuild, focus and scroll preserved, zero extra requests",
+  "countdown scheduler stops on close and on legacy fallback"
  ],
  "interaction": [
   {
@@ -405,7 +541,7 @@
  ],
  "approved_masks": [],
  "aqe_integration": "Map to current scripts/aqe_design_accept.cjs contract and supplement pilot-only geometry/interaction with directed CDP checks. Independent QA re-freezes on authorized changes. Never use target as actual.",
- "notes": "url_query autoopen=1（夹具走真实 focus 路径自动开门）、stage=1（舞台模式：原型底色、除浮层外全隐藏、浮层定位对齐原型卡片）；冻结目标忽略未知参数。ready 钩子轮询 window.__muReady（夹具在浮层开且数值落位后置真）。target=preview.html 不认这些参数：其 ready 轮询会拖满 timeout_ms（已知，如实记录）。 card_width_css_px 公式映射：470 视口→450、320 视口→304（=vw−2×8，对应包内合同 min_viewport_edge_css_px:8）；驱动器以 min(viewport.width,N)-M 模式真解析（A09a 第三处 additive，pilot 公式同型等价）。",
+ "notes": "v793 重冻结：设计目标改为「倒计时主显 + 绝对时间辅显 + 内置工具时间降级 + 紧凑布局」——窗口行三段（名称+百分比 / 进度条 / 独立重置区），重置区左=时钟图标+距重置标签+倒计时（基准+2px、600、高对比前景），右=绝对时间（基准-2px、次级色，窄档退到同年 MM-DD HH:mm:ss，完整时间进 title）；内置工具行拆成调用次数（基准-1px/500）与重置时间（基准-3px/400、次级色、完整时间进 title）。新增场景 glm-5h-91-dark / multiwin-dark / under60-dark / dueq-dark / noreset-dark / expires-dark / staleq-dark。url_query autoopen=1（夹具走真实 focus 路径自动开门）、stage=1；ready 钩子轮询 window.__muReady。target 与 actual 的像素差异为预期（原型色板/字号基准与生产 Token 略有出入），硬判据以几何/文字/遮挡断言为准。",
  "ready": {
   "expr": "!!(window.__muReady)",
   "timeout_ms": 5000,
