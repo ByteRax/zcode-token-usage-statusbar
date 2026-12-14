@@ -133,7 +133,7 @@ test('interaction: row click ↔ tab sync; approximate row neutral; no unrelated
       otherSelected: win2 ? win2.getAttribute('data-selected') : null, otherPressed: win2 ? win2.getAttribute('aria-pressed') : null,
       note: tip.querySelector('[data-qi-f="note"]').textContent, label: win.textContent }; })()`);
   rec('ia-row-click', 'click quota row selects matching tab', 'unknown-period-dark', 'recent5h selected', afterRow.rowPressed + '/' + afterRow.rowSelected, afterRow.rowPressed === 'true');
-  rec('ia-approx-neutral', 'approximate window gets neutral link and non-official label', 'unknown-period-dark', "linked='approximate' + 非官方周期文案", afterRow.rowLinked, afterRow.rowLinked === 'approximate');
+  rec('ia-approx-neutral', 'approximate window keeps neutral link (label retired 12-14)', 'unknown-period-dark', "linked='approximate'", afterRow.rowLinked, afterRow.rowLinked === 'approximate');
   rec('ia-approx-nofull', 'approximate row keeps neutral outline (no full selected style)', 'unknown-period-dark', "data-selected='false'", afterRow.rowSelected, afterRow.rowSelected === 'false');
   rec('ia-no-unrelated', 'no unrelated highlighted rows', 'unknown-period-dark', 'other row not selected', afterRow.otherSelected + '/' + afterRow.otherPressed, afterRow.otherSelected !== 'true');
   rec('ia-approx-note', 'non-official note text', 'unknown-period-dark', 'contains 不等于官方额度窗口', afterRow.note.slice(0, 30), afterRow.note.includes('不等于官方额度窗口'));

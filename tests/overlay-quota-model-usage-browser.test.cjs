@@ -350,3 +350,165 @@ test('QUI-U-01 真浏览器：A 实例浮层开着时，另一实例的 chip（B
   const ownerOk = await b.evaluate(`(() => { const v = window.__zuMuTest && window.__zuMuTest.cur(); return !!(v && v.el && v.el === document.querySelector('#pane-b .zu-quota')); })()`);
   assert.equal(ownerOk, true, 'B 的浮层归属 chip B（多窗格不串 owner）');
 });
+
+/* ---------- v793 倒计时：真浏览器行为（真实指针/真实计时，夹具页扩展了 noreset/expires/staleq/under60/dueq 场景） ---------- */
+test('v793 真浏览器：重置区几何——倒计时在左、绝对时间在右同行；窄屏降级到同年 MM-DD；点击倒计时区继承窗口行行为', { skip: skipReason }, async (t) => {
+  const b = await startBrowser(t);
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 470, height: 660, deviceScaleFactor: 1, mobile: false });
+  await open(b, 'scenario=glm&theme=dark&period=fiveHour');
+  await hoverChipToTip(b);
+  await b.waitFor(`document.querySelector('[data-qi-f="total"]').textContent !== '—'`, 'numbers did not land', 100);
+  const measure = `(() => {
+    const tip = document.getElementById('card');
+    const row = tip.querySelector('.qt-mu-rst');
+    const cd = tip.querySelector('[data-qi-f="wcd-fiveHour"]');
+    const rtF = tip.querySelector('[data-qi-f="wrtf-fiveHour"]');
+    const rtS = tip.querySelector('[data-qi-f="wrts-fiveHour"]');
+    const rtT = tip.querySelector('[data-qi-f="wrtt-fiveHour"]');
+    const rr = row.getBoundingClientRect(), cr = cd.getBoundingClientRect(), fr = rtF.getBoundingClientRect(), sr = rtS.getBoundingClientRect(), tr2 = rtT.getBoundingClientRect();
+    const vis = (n, r) => r.width > 0 && getComputedStyle(n).visibility !== 'hidden' && getComputedStyle(n).display !== 'none';
+    return { cdText: cd.textContent, cdLeft: cr.left, cdTop: cr.top, rtText: rtF.textContent, rtLeft: fr.left, rtTop: fr.top,
+      fullVisible: vis(rtF, fr), shortVisible: vis(rtS, sr), shortText: rtS.textContent,
+      todayVisible: vis(rtT, tr2), todayText: rtT.textContent,
+      overflow: tip.scrollWidth > tip.clientWidth + 1, title: tip.querySelector('.qt-mu-rt').getAttribute('title') };
+  })()`;
+  const wide = await b.evaluate(measure);
+  assert.ok(wide.cdText.length > 0, '倒计时文本在场：' + wide.cdText);
+  assert.equal(wide.fullVisible, true, '正常宽度显示完整绝对时间');
+  assert.equal(wide.shortVisible, false, '正常宽度不显示短格式');
+  assert.ok(wide.cdLeft < wide.rtLeft, '倒计时在左、绝对时间在右');
+  assert.ok(Math.abs(wide.cdTop - wide.rtTop) < 8, '同一行（实测纵向差 ' + Math.abs(wide.cdTop - wide.rtTop) + '）');
+  assert.equal(wide.overflow, false, '无横向溢出');
+  assert.match(wide.title, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, '完整绝对时间进 title');
+  /* 窄屏：完整时间退到同年 MM-DD HH:mm:ss，倒计时保持可见 */
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
+  await delay(200);
+  const narrow = await b.evaluate(measure);
+  assert.equal(narrow.fullVisible, false, '窄屏隐藏完整格式');
+  assert.equal(narrow.shortVisible, true, '窄屏显示同年短格式');
+  assert.match(narrow.shortText, /^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, '短格式形态：' + narrow.shortText);
+  assert.ok(narrow.cdText.length > 0, '窄屏倒计时仍完整可见');
+  assert.equal(narrow.overflow, false, '窄屏无横向溢出');
+  /* ≤260 档：同年短格式退场，「今日」档（夹具重置日非今日 → 同形态 MM-DD HH:mm:ss）登场（审查 MINOR-2 覆盖缺口） */
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await delay(200);
+  const n260 = await b.evaluate(measure);
+  assert.equal(n260.shortVisible, false, '≤260 档同年短格式退场');
+  assert.equal(n260.todayVisible, true, '≤260 档「今日」档登场');
+  assert.match(n260.todayText, /^(今日 |Today )\d{2}:\d{2}:\d{2}$/, '≤260 档形态（夹具重置日=冻结今日）：' + n260.todayText);
+  /* ≤230 末档：可见绝对时间全部退场，完整时间只留 title（降级链第 4 档，审查 MINOR-2） */
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 240, height: 800, deviceScaleFactor: 1, mobile: false });
+  await delay(200);
+  const n230 = await b.evaluate(measure);
+  assert.equal(n230.todayVisible, false, '≤230 档可见绝对时间全部退场');
+  assert.match(n230.title, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, 'title 仍带完整时间');
+  assert.equal(n230.overflow, false, '≤230 档无横向溢出');
+  /* 点击倒计时区：继承所属窗口行行为（选中 weekly），不新增统计请求 */
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 470, height: 660, deviceScaleFactor: 1, mobile: false });
+  await delay(200);
+  /* 到点翻转后重摆（审查 MINOR-1）：时钟推过重置时刻 → 文案转中性、行高变化，位置必须按摆放算法重算 */
+  const flip = await b.evaluate(`(() => {
+    const T = window.__zuMuTest; if (!T || !T.setNow) return { cdText: null };
+    const tip = document.getElementById('card');
+    const topBefore = tip.style.top;
+    T.setNow(Date.now() + 24 * 3600e3);
+    T.cdArm();
+    const cd = tip.querySelector('[data-qi-f="wcd-fiveHour"]');
+    const ar = T.cur().el.getBoundingClientRect();
+    const th = tip.offsetHeight, vh = window.innerHeight;
+    const t1 = ar.top - th - 8;   // 与 01 分片 zuTipPlace 同式：优先 chip 上方，放不下钳到视口内
+    const expectTop = Math.round(t1 < 8 ? Math.min(ar.bottom + 8, vh - th - 8) : t1);
+    return { cdText: cd.textContent, soft: cd.classList.contains('qt-mu-cd-soft'),
+      topBefore: topBefore, styleTop: tip.style.top, expectTop: expectTop + 'px' };
+  })()`);
+  assert.equal(flip.cdText, '等待额度刷新', '翻转后文案转中性');
+  assert.equal(flip.soft, true, '翻转后转次级样式');
+  assert.equal(flip.styleTop, flip.expectTop, '翻转行高变化后按摆放算法重摆（' + flip.topBefore + ' → ' + flip.styleTop + '）');
+  const reqsBefore = await b.evaluate(`(window.__zusagePluginRequests || []).filter(r => r.action === 'quota-detail-usage').length`);
+  const cdW = await centerOf(b, '[data-qi-f="wcd-weekly"]');
+  await clickAt(b, cdW[0], cdW[1]);
+  await delay(200);
+  const sel = await b.evaluate(`(() => { const tip = document.getElementById('card');
+    return { tab: tip.querySelector('.qt-mu-tab[data-qi-period="weekly"]').getAttribute('aria-selected'),
+      row: tip.querySelector('.qt-mu-win[data-qi-period="weekly"]').getAttribute('data-selected'),
+      reqs: (window.__zusagePluginRequests || []).filter(r => r.action === 'quota-detail-usage').length }; })()`);
+  assert.equal(sel.tab, 'true', '点击倒计时区 → Tab 联动到 weekly');
+  assert.equal(sel.row, 'true', '窗口行选中态跟随');
+  assert.equal(sel.reqs, reqsBefore, '点击倒计时区不新增统计请求');
+});
+
+test('v793 真浏览器：倒计时推进只改文本——节点不重建、焦点不丢、滚动不动、零新增请求', { skip: skipReason }, async (t) => {
+  const b = await startBrowser(t);
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 470, height: 660, deviceScaleFactor: 1, mobile: false });
+  await open(b, 'scenario=glm&theme=dark&period=fiveHour');
+  await hoverChipToTip(b);
+  await b.waitFor(`document.querySelector('[data-qi-f="total"]').textContent !== '—'`, 'numbers did not land', 100);
+  const before = await b.evaluate(`(() => {
+    const tip = document.getElementById('card');
+    const cd = tip.querySelector('[data-qi-f="wcd-fiveHour"]');
+    cd.__probe = 'keep';
+    const tab = tip.querySelector('.qt-mu-tab[aria-selected="true"]');
+    if (tab) tab.focus();
+    tip.scrollTop = 0;
+    return { text: cd.textContent, reqs: (window.__zusagePluginRequests || []).filter(r => r.action === 'quota-detail-usage').length,
+      focused: document.activeElement ? document.activeElement.className : '', tabs: tip.querySelectorAll('.qt-mu-tab').length };
+  })()`);
+  const after = await b.evaluate(`(() => {
+    const T = window.__zuMuTest;
+    T.setNow(Date.now() + 61000);   // 时钟前进（等价于休眠唤醒/系统时间调整后的下一次调度）
+    T.cdArm();
+    const tip = document.getElementById('card');
+    const cd = tip.querySelector('[data-qi-f="wcd-fiveHour"]');
+    return { text: cd.textContent, probe: cd.__probe, reqs: (window.__zusagePluginRequests || []).filter(r => r.action === 'quota-detail-usage').length,
+      focused: document.activeElement ? document.activeElement.className : '', scrollTop: tip.scrollTop, tabs: tip.querySelectorAll('.qt-mu-tab').length };
+  })()`);
+  assert.equal(after.probe, 'keep', '倒计时节点未重建（同一 DOM 节点）');
+  assert.notEqual(after.text, before.text, '倒计时文本按真实时间推进：' + before.text + ' → ' + after.text);
+  assert.equal(after.reqs, before.reqs, '推进零新增统计请求');
+  assert.equal(after.focused, before.focused, '焦点未丢');
+  assert.equal(after.scrollTop, 0, '滚动位置未动');
+  assert.equal(after.tabs, before.tabs, 'Tab 未重建');
+  /* 关闭后调度器停表 */
+  await escCloses(b);
+  assert.equal(await b.evaluate(`window.__zuMuTest.cdTimer()`), 0, '关闭后倒计时定时器已清');
+});
+
+test('v793 真浏览器：多窗口独立倒计时、无重置时间不渲染、过期不显精确倒计时、expires 文案、不足 60 秒与等待刷新', { skip: skipReason }, async (t) => {
+  const b = await startBrowser(t);
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 470, height: 660, deviceScaleFactor: 1, mobile: false });
+  const read = `(() => {
+    const tip = document.getElementById('card'); if (!tip) return null;
+    const g = (k) => { const n = tip.querySelector('[data-qi-f="' + k + '"]'); return n ? n.textContent : null; };
+    const cdNode = tip.querySelector('[data-qi-f="wcd-fiveHour"]');
+    return { five: g('wcd-fiveHour'), fiveL: g('wcdl-fiveHour'), week: g('wcd-weekly'), weekL: g('wcdl-weekly'),
+      rst: tip.querySelectorAll('.qt-mu-rst').length,
+      soft: !!(cdNode && cdNode.classList.contains('qt-mu-cd-soft')) };
+  })()`;
+  const openAnd = async (q) => {
+    await open(b, q);
+    await hoverChipToTip(b);
+    await b.waitFor(`document.querySelector('[data-qi-f="total"]').textContent !== '—'`, q + ' numbers did not land', 100);
+    return b.evaluate(read);
+  };
+  let s = await openAnd('scenario=glm&theme=dark&period=fiveHour');
+  assert.equal(s.rst, 2, '两个窗口各有一个重置区');
+  assert.equal(s.fiveL, '距重置');
+  assert.equal(s.soft, false, '倒计时态用强调样式（非次级）');
+  s = await openAnd('scenario=multiwin&theme=dark&period=fiveHour');   // 两窗口重置时刻不同
+  assert.equal(s.five, '1小时30分', '5 小时窗口用自身 resetsAt');
+  assert.equal(s.week, '5天', '周额度用自身 resetsAt（互不串用）');
+  s = await openAnd('scenario=noreset&theme=dark&period=fiveHour');
+  assert.equal(s.rst, 0, '无重置时间 → 不渲染重置区');
+  s = await openAnd('scenario=expires&theme=dark&period=fiveHour');
+  assert.equal(s.weekL, '距到期', 'expires 窗口写「距到期」');
+  assert.equal(s.fiveL, '距重置');
+  s = await openAnd('scenario=staleq&theme=dark&period=fiveHour');
+  assert.equal(s.five, '', '过期快照不给精确倒计时');
+  assert.equal(s.fiveL, '上次查询', '过期快照标来源');
+  assert.equal(s.soft, true, '过期快照用次级样式');
+  s = await openAnd('scenario=under60&theme=dark&period=fiveHour');
+  assert.match(s.five, /^\d+秒$/, '不足 60 秒按秒显示：' + s.five);
+  s = await openAnd('scenario=dueq&theme=dark&period=fiveHour');
+  assert.equal(s.five, '等待额度刷新', '到点给中性文案');
+  assert.equal(s.soft, true, '到点转次级样式（不再强调）');
+});

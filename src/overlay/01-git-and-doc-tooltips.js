@@ -508,6 +508,17 @@
       L("悬停即拉新（1 分钟一次）。", " Hovering refreshes once per minute.") + "</div>";
     return out;
   }
+  /* v793-R1：摆放从 showQuotaTip 抽出——mu 倒计时状态翻转（到点）会改行高，05 分片要在翻转后重摆；
+   * 摆放算法只此一份，防止两处漂移。 */
+  function zuTipPlace(el) {
+    var r = el.getBoundingClientRect(), tw = quotaTip.offsetWidth, th = quotaTip.offsetHeight;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var left = Math.max(8, Math.min(r.left, vw - tw - 8));
+    var top = r.top - th - 8;               // 优先弹在 chip 上方
+    if (top < 8) top = Math.min(r.bottom + 8, vh - th - 8);
+    quotaTip.style.left = Math.round(left) + "px";
+    quotaTip.style.top = Math.round(top) + "px";
+  }
   function showQuotaTip(el) {
     if (stale() || !el || !el.isConnected || !el.__zuQ) { hideQuotaTip(); return; }
     pluginRequest("quota-poke", { reason: "hover" });   // v616 查看即拉新（主进程 60s 事件防抖并同刷额度源；旧主进程降级 reset 族 poke，无害）
@@ -525,13 +536,7 @@
       quotaTip.__zuTipSig = html;
     }
     quotaTip.style.display = "block";
-    var r = el.getBoundingClientRect(), tw = quotaTip.offsetWidth, th = quotaTip.offsetHeight;
-    var vw = window.innerWidth, vh = window.innerHeight;
-    var left = Math.max(8, Math.min(r.left, vw - tw - 8));
-    var top = r.top - th - 8;               // 优先弹在 chip 上方
-    if (top < 8) top = Math.min(r.bottom + 8, vh - th - 8);
-    quotaTip.style.left = Math.round(left) + "px";
-    quotaTip.style.top = Math.round(top) + "px";
+    zuTipPlace(el);
     quotaTipFor = el;
     try { if (typeof zuMuAfterShow === "function") zuMuAfterShow(el); } catch (e) { }   // v756：mu 请求调度/保活取消/外点武装
     if (typeof zuTipHealthArm === "function") zuTipHealthArm();

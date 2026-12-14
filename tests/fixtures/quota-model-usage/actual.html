@@ -247,6 +247,23 @@ var SCENARIOS = {
   },
 };
 
+/* v793 倒计时状态场景：从 glm 派生（共用 mu/snap），只改窗口重置时刻/过期标记/快照过期 */
+(function addCountdownScenarios() {
+  function derive(name, patch) {
+    var b = JSON.parse(JSON.stringify(SCENARIOS.glm));
+    b.title = name;
+    patch(b);
+    SCENARIOS[name] = b;
+  }
+  derive('noreset', function (b) { b.quota.windows.fiveHour.resetsAt = null; b.quota.windows.weekly.resetsAt = null; });
+  derive('expires', function (b) { b.quota.windows.weekly.expires = true; });
+  derive('staleq', function (b) { b.quota.stale = true; });
+  derive('under60', function (b) { b.quota.windows.fiveHour.resetsAt = AS_OF + 45000; });
+  derive('dueq', function (b) { b.quota.windows.fiveHour.resetsAt = AS_OF - 60000; });
+  derive('multiwin', function (b) { b.quota.windows.fiveHour.resetsAt = AS_OF + 90 * 60000; b.quota.windows.weekly.resetsAt = AS_OF + 5 * 86400e3; });
+  derive('glm91', function (b) { b.quota.windows.fiveHour.percent = 91; b.quota.windows.fiveHour.resetsAt = AS_OF + 106 * 60000; });
+})();
+
 /* ---- 合成帧 → 生产渲染路径：推 quota + recent[0].last.provider_id，真实 chip 挂出 ---- */
 function framePayload(sc) {
   return {
