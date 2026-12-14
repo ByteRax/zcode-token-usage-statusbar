@@ -1131,10 +1131,14 @@ test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不
   assert.ok(Math.abs(g.tickXs[1] - g.dotXs[1]) <= 3, '尾枚刻度在中间那轮的圆点下方，不在图的右缘（' + g.tickXs[1].toFixed(1) + ' vs 圆点 ' + g.dotXs[1].toFixed(1) + '）');
 });
 
-/* 可停留要能跨周期拍（2026-12-13 第一轮审查）：指针停在气泡上不动，周期帧重算时气泡不能按指针重新锚定——那会把它
- * 抬到指针上方 10px、随即被当成「移出折线范围」收起，「可停留」就只能停一个周期。另一方面，真鼠标从气泡走进卡面
- * 空白必须收——600ms 守卫只挡「换点的键把气泡从静止指针下挪走」引出的合成离开，与换点无关的键不该武装它。 */
-test('气泡可停留跨周期拍：指针停在气泡上过几帧不跳不走；真鼠标从气泡走进卡面空白就收（与换点无关的按键不拦）', { skip: fx.skipReason, timeout: 240000 }, async t => {
+/* 可停留要能跨周期拍（2026-12-13 第一轮审查）：指针不动时周期帧重算，气泡不能跳走——跳走会随即被当成「移出折线
+ * 范围」收起，「可停留」就只能停一个周期。2026-12-14 起气泡上移动的语义是「不换点、只让开」：真鼠标探进气泡的
+ * 路径上，气泡被抬到指针上方 10px、指针落回绘图区，「指针停在气泡上」不再是稳定态（点贴图顶挂了透明尾巴、或键盘
+ * 换点把气泡铺到静止指针下时，指针仍能停在气泡上——那是别的形态，不在这条用例里）。所以这里钉的是让开之后的静止：
+ * 同一列内竖直探进气泡不换点、气泡让开不压指针；此后指针不动，连过三个周期拍气泡不跳不走；
+ * 真鼠标走进卡面空白照旧收。600ms 守卫（只挡换点的键引出的合成离开、与换点无关的键不该武装）用真鼠标探入
+ * 够不着，由 tests/overlay-hud-core.test.cjs 的守卫用例覆盖。 */
+test('气泡可停留跨周期拍：竖直探进气泡不换点、气泡让开不压指针；指针不动连过三个周期拍不跳不走；真鼠标走进卡面空白就收', { skip: fx.skipReason, timeout: 240000 }, async t => {
   const { b, frame, domain } = await setup(t);
   await load(b, { frame, narrow: true, paneStyle: { left: '640px', width: '440px' }, hostTheme: true });
   await openHud(b);
@@ -1142,6 +1146,7 @@ test('气泡可停留跨周期拍：指针停在气泡上过几帧不跳不走�
   const look = (px, py) => b.evaluate(`(() => { const l = document.querySelector('body > .zu-hud-lens'); const on = !!l && !l.hidden; const r = on ? l.getBoundingClientRect() : null;
     const under = document.elementFromPoint(${px}, ${py});
     return { shown: on, lens: r ? { l: r.left, t: r.top, r: r.right, b: r.bottom } : null, onLens: !!(under && under.closest && under.closest('.zu-hud-lens')),
+      onPlot: !!(under && under.closest && under.closest('.zu-hud-plot')),
       hero: document.querySelector('.zu-perf-hud [data-zu-hud-f=hero]').textContent,
       sel: document.querySelector('.zu-hud-chart .zu-hud-plot').__zuHudChart.selIdx }; })()`);
   const latest = (await look(2, 2)).hero;
@@ -1151,34 +1156,43 @@ test('气泡可停留跨周期拍：指针停在气泡上过几帧不跳不走�
   let g = await look(dot.x, dot.y);
   assert.equal(g.sel, 1, '前提：停在中间那个点上');
   assert.equal(g.shown, true, '前提：气泡已出');
-  const onLens = { x: Math.round((g.lens.l + g.lens.r) / 2), y: Math.round((g.lens.t + g.lens.b) / 2) };
-  for (let k = 1; k <= 40; k++) { await mouse(b, 'mouseMoved', { x: at.x + (onLens.x - at.x) * k / 40, y: at.y + (onLens.y - at.y) * k / 40 }); await delay(25); }   // 缓慢上移进气泡
-  at = onLens; await delay(150);
-  g = await look(onLens.x, onLens.y);
-  assert.equal(g.onLens, true, '前提：指针停在气泡上 ' + JSON.stringify(g));
-  assert.equal(g.sel, 1);
+  assert.ok(g.lens.l <= dot.x && g.lens.r >= dot.x, '前提：气泡横向罩着所述点，竖直上移不用跨列 ' + JSON.stringify({ dot, lens: g.lens }));
+  /* 夹具的几何前提：下面的「让开 10px」只在气泡底边落在绘图区内、且上方放得下一个气泡时成立——点贴图顶时
+   * 气泡挂透明尾巴、被钳住不动；上方放不下会改走候选评分。那两种形态下让开量不是 10px，本用例测不了。 */
+  const plotTop = await b.evaluate(`document.querySelector('.zu-hud-chart .zu-hud-plot').getBoundingClientRect().top`);
+  assert.ok(g.lens.b >= plotTop + 0.6, '夹具几何前提：气泡底边在绘图区内，没挂透明尾巴 ' + JSON.stringify({ lens: g.lens, plotTop }));
+  assert.ok(g.lens.t - 14 >= 8, '夹具几何前提：让开 14px 之后气泡顶端还在视口安全边距内 ' + JSON.stringify({ lens: g.lens }));
+  /* 从点竖直上移、探进气泡底边内 4px：横坐标不动，不跨列；气泡上的 pointermove 让气泡抬到指针上方，指针落回绘图区。
+   * 旧写法斜着滑向气泡中心，会先横着跨进下一列。 */
+  const probe = { x: dot.x, y: Math.round(g.lens.b) - 4 };
+  await mouse(b, 'mouseMoved', probe); await delay(260);   // 让开之后的 300ms 内不重锚，等它过去
+  g = await look(probe.x, probe.y);
+  assert.equal(g.shown, true, '探进气泡后气泡还显示 ' + JSON.stringify(g));
+  assert.equal(g.sel, 1, '气泡上移动不换点');
+  assert.equal(g.onPlot, true, '气泡让开：指针落回绘图区，没被气泡压住 ' + JSON.stringify(g));
+  assert.ok(g.lens.b <= probe.y - 10 + 0.6, '气泡底边抬到指针上方 10px ' + JSON.stringify({ lens: g.lens, probe }));
   const resting = g.lens;
   for (let k = 0; k < 3; k++) {   // 三个周期帧
     await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame)})`);
     await delay(300);
-    g = await look(onLens.x, onLens.y);
-    assert.equal(g.shown, true, '第 ' + (k + 1) + ' 帧：气泡还在');
-    assert.equal(g.onLens, true, '第 ' + (k + 1) + ' 帧：气泡仍罩着指针（没有跳走）');
-    assert.ok(Math.abs(g.lens.t - resting.t) < 0.6 && Math.abs(g.lens.b - resting.b) < 0.6, '第 ' + (k + 1) + ' 帧：气泡纵向没动 ' + JSON.stringify({ now: g.lens, was: resting }));
-    assert.equal(g.hero, '100.0', '仍在讲悬停的那一轮');
+    g = await look(probe.x, probe.y);
+    assert.equal(g.shown, true, '第 ' + (k + 1) + ' 帧：气泡还在 ' + JSON.stringify(g));
+    assert.equal(g.sel, 1, '第 ' + (k + 1) + ' 帧：仍在讲悬停的那一轮');
+    assert.ok(Math.abs(g.lens.l - resting.l) < 0.6 && Math.abs(g.lens.t - resting.t) < 0.6 && Math.abs(g.lens.b - resting.b) < 0.6,
+      '第 ' + (k + 1) + ' 帧：气泡没跳走 ' + JSON.stringify({ now: g.lens, was: resting }));
+    assert.equal(g.onPlot, true, '第 ' + (k + 1) + ' 帧：气泡没回来压住指针');
+    assert.equal(g.hero, '100.0', '第 ' + (k + 1) + ' 帧：顶部大数字仍是悬停的那一轮');
   }
-  /* 图表持焦时按一颗与换点无关的键（Shift）：600ms 守卫只该挡「方向键/Home/End/空格/回车把气泡从静止指针下挪走」
-   * 引出的合成离开，不该被别的键武装——所以紧接着真鼠标离开，必须收 */
-  await b.evaluate(`document.querySelector('.zusage-tip-root .zu-hud-chart').focus(); true`);
-  await press(b, 'Shift');
+  /* 真鼠标一步走进卡面空白（卡片内、气泡外、绘图区外）：气泡收起。一步直达，滑移路径会扫过绘图区。 */
   const out = await b.evaluate(`(() => { const tip = document.querySelector('.zusage-tip-root').getBoundingClientRect(); const lens = document.querySelector('body > .zu-hud-lens').getBoundingClientRect();
     const ctl = document.querySelector('[data-zu-hud-f=ctlsTitle]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;
     const x = (lens.left - tip.left >= 36) ? lens.left - 20 : Math.min(lens.right + 20, tip.right - 14);   // 卡片内、气泡外
     return { x: Math.round(x), y: Math.round(y) }; })()`);
-  await mouse(b, 'mouseMoved', out); await delay(300);   // 一步跳出气泡（连续滑移会触发气泡跟手换列、始终垫在指针下，出不去）
+  await mouse(b, 'mouseMoved', out); await delay(300);
   g = await look(out.x, out.y);
   assert.equal(g.onLens, false, '前提：指针已不在气泡上');
-  assert.equal(g.shown, false, '按过与换点无关的键之后从气泡走进卡面空白：气泡收起 ' + JSON.stringify(g));
+  assert.equal(g.onPlot, false, '前提：指针已不在绘图区');
+  assert.equal(g.shown, false, '从气泡旁边走进卡面空白：气泡收起 ' + JSON.stringify(g));
   assert.equal(await b.evaluate(HUD_SHOWN), true, '浮层本身还开着');
   assert.equal(g.hero, latest, '顶部大数字回到最新一轮');
   assert.equal(g.sel, 2, '命中回到最新一轮');
