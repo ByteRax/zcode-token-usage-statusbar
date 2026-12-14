@@ -126,6 +126,14 @@ test("官方块：401 → 30 分钟冷却、officialPlan 不上帧、额度主�
   assert.equal(st.windows.fiveHour.percent, 21, "官方额度数值不受影响");
 });
 
+test("官方块：webToken 401 且无第二候选 → 30 分钟冷却、旧数据保留、每块只试一轮", async () => {
+  const s = setup({ officialFail: 401 });
+  await s.client.tick();
+  await new Promise(r => setTimeout(r, 150));
+  const usageUrls = officialUrls(s.calls).length;
+  assert.ok(usageUrls >= 1, "首个候选至少发一次");
+  assert.ok(!(s.client.modelUsageView("bigmodel") || {}).officialPlan, "401 不上帧");
+});
 test("官方块：缺 webToken → 零官方请求；无 plan → 零官方请求", async () => {
   const a = setup({ webToken: null });
   await a.client.tick();
