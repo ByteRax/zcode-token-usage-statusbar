@@ -720,9 +720,12 @@ class LaunchdWatcherTests(unittest.TestCase):
 
     def test_watch_heal_unwritable_target_is_permanent_until_asar_changes(self):
         clock = {"now": 1000.0}
+        # macOS 守卫：client_running() 探不到客户端时 watch_heal 直接放行（v684）；本用例测的是自愈判定本身，
+        # 钉成「客户端在跑」，不随宿主上有没有 ZCode 进程变红变绿
         with mock.patch.object(self.pi.time, "time", side_effect=lambda: clock["now"]), \
              mock.patch.object(self.pi, "_archive_snapshot",
                                return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "client_running", return_value=True), \
              mock.patch.object(self.pi, "install", return_value=False) as m_install:
             # Windows：os.access 看不见 ACL，install() 失败且没留下 TMP 后用真实写入探针判定
             with mock.patch.object(self.pi, "IS_WIN", True), \
@@ -755,8 +758,10 @@ class LaunchdWatcherTests(unittest.TestCase):
         bridge.plan_deploy = mock.Mock(return_value=plan)
         declined = types.ModuleType("renderer_bridge")
         declined.plan_deploy = mock.Mock(return_value=None)
+        # 同上：钉住「客户端在跑」，否则 macOS 守卫在探不到客户端时让 install() 根本不被调用
         with mock.patch.object(self.pi, "_archive_snapshot",
                                return_value=(self._SNAPSHOT, b"console.log(1);", {})), \
+             mock.patch.object(self.pi, "client_running", return_value=True), \
              mock.patch.object(self.pi, "install", return_value=True) as m_install:
             with mock.patch.dict(sys.modules, {"renderer_bridge": bridge}):
                 self.assertTrue(self.pi.watch_heal(cooldown_sec=0.0, notify=False))

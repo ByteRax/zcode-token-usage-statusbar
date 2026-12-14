@@ -565,7 +565,9 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   }
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.backHidden, false, '进入下钻：返回按钮出现');
-  assert.equal(hud.dots.length, 3, '下钻点＝该轮 3 次请求（真实 preview 摘要）');
+  // 2026-12-14 起下钻里没有速度的「—」请求不画点（悬停整列保留、数据层在）：turn_weighted 的第 3 次请求没有首字窗口，
+  // 3 次请求只画 2 个点
+  assert.equal(hud.dots.length, 2, '下钻点＝该轮有速度的 2 次请求（真实 preview 摘要；无速度的请求不画）');
   assert.equal(hud.bars, 0, '下钻隐藏微柱');
 
   assert.ok(hud.hero === '—' || /^\d/.test(hud.hero), '下钻主值＝所选请求（无窗口的请求如实 —）');
@@ -577,10 +579,12 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   assert.ok(hud, '锁定点击时浮层仍在');
   assert.equal(hud.view, 'history', '锁定后是历史视图');
   assert.match(hud.label, /已锁定/, '标签「已锁定」');
-  /* 方向键在下钻里移动选择 */
-  await press(b, 'ArrowRight');
+  /* 方向键在下钻里移动选择：默认选中的最新请求没有速度、不画点，向右已在末尾；向左移到有速度的请求才算真的动了 */
+  const timeBefore = hud.time;
+  await press(b, 'ArrowLeft');
   hud = await b.evaluate(READ_HUD);
-  assert.equal(hud.dots.filter(d => d.sel).length, 1);
+  assert.notEqual(hud.time, timeBefore, '方向键移动了选择');
+  assert.equal(hud.dots.filter(d => d.sel).length, 1, '移动后有且只有一个点被选中');
   /* Esc：先解锁 */
   await press(b, 'Escape');
   hud = await b.evaluate(READ_HUD);
