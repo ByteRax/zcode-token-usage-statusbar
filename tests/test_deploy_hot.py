@@ -1227,7 +1227,7 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
                                baselines={DUO_A: [BASE]}, read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})),
                                alive=lambda pid: True)
         self.assertEqual(code, 1, out)
-        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失、冲突或未登记，整组不部署", out)
+        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失、冲突、分片错误或未登记，整组不部署", out)
         self.assertEqual((self.run / DUO_A).read_bytes(), BASE)
         self.assertEqual((self.run / DUO_B).read_bytes(), FOREIGN)
         self.assertFalse((self.run / ".main-gen").exists())

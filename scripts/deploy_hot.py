@@ -758,7 +758,7 @@ def describe(step):
     name = step["name"] + ("（同组补齐）" if step.get("auto") else "")
     rebuilt = f"［从 {step['rebuilt']} 实时拼接最新分片］" if step.get("rebuilt") else ""
     if step["action"] == "deploy" and step.get("closure"):
-        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失、冲突或未登记，整组不部署{rebuilt}"
+        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失、冲突、分片错误或未登记，整组不部署{rebuilt}"
     if step["action"] == "deploy" and step.get("origin") == "union":
         peers = "、".join(_peer_label(p) for p in (step.get("union_peers") or []))
         return f"待部署  {name}（与并行工作树 {peers} 自动三方合并叠加）{rebuilt}"
