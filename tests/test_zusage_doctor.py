@@ -2,6 +2,7 @@
 """/zusage-doctor 只读体检的隔离测试：临时归档、临时运行目录、
 临时宿主存储，不读真机安装、不写用户目录。"""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,6 +31,11 @@ def snapshot(root):
     """目录下全部文件的名字与字节（含隐藏文件），用来证明体检前后没有任何落盘改动。"""
     return {str(path.relative_to(root)): path.read_bytes()
             for path in sorted(Path(root).rglob("*")) if path.is_file()}
+
+
+def digests(files):
+    """snapshot() 的摘要形态：失败时断言差分不会把整个归档的字节打出来。"""
+    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
 
 
 class DoctorTests(unittest.TestCase):
@@ -286,6 +293,122 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertNotIn("SECRET-SENTINEL-123", report)
         self.assertNotIn("quota-secrets", report)
+
+    # ---------- macOS：ZCode 自动更新（issue #928）----------
+
+    CODESIGN_ADHOC = (b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nIdentifier=dev.zcode.app\n"
+                      b"CodeDirectory v=20400 size=294 flags=0x2(adhoc) hashes=3+3 location=embedded\n"
+                      b"Signature=adhoc\nTeamIdentifier=not set\n")
+    CODESIGN_VENDOR = (b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nIdentifier=dev.zcode.app\n"
+                       b"CodeDirectory v=20400 size=294 flags=0x10000(runtime) hashes=3+3 location=embedded\n"
+                       b"Authority=Developer ID Application: Example (EXAMPLETEAM)\n"
+                       b"Authority=Developer ID Certification Authority\nAuthority=Apple Root CA\n"
+                       b"TeamIdentifier=EXAMPLETEAM\n")
+    CODESIGN_VENDOR_NO_TEAM = b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nIdentifier=dev.zcode.app\nCodeDirectory v=20400\n"
+
+    def bundle_asar(self):
+        """把夹具归档摆成真机布局 <root>/ZCode.app/Contents/Resources/app.asar。"""
+        asar = self.root / "ZCode.app" / "Contents" / "Resources" / "app.asar"
+        asar.parent.mkdir(parents=True, exist_ok=True)
+        make_asar(asar, files={"out/main/index.js": self.injected_entry, "package.json": self.host_package})
+        return asar
+
+    def run_doctor_with_codesign(self, *, asar, codesign, platform=None):
+        """归档指到 asar 跑体检，只桩 `codesign -dv`（其余 subprocess.run 原样放行）。
+        codesign 是 (returncode, stderr)，也可以给一个异常对象让 codesign 抛出。
+        返回 (报告, 统计, codesign -dv 实际收到的调用列表)；每个调用是 (命令, 关键字参数)。"""
+        calls = []
+        real_run = subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:2] == ["codesign", "-dv"]:
+                calls.append((list(cmd), dict(kwargs)))
+                if isinstance(codesign, Exception):
+                    raise codesign
+                return mock.Mock(returncode=codesign[0], stdout=b"", stderr=codesign[1])
+            return real_run(cmd, *args, **kwargs)
+
+        platform_patch = (mock.patch.object(INSTALLER.sys, "platform", platform) if platform
+                          else contextlib.nullcontext())
+        with platform_patch, mock.patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
+                mock.patch.dict(os.environ, {"ZUSAGE_PLUGIN_ASAR": str(asar)}):
+            runtime, pi = INSTALLER.resolve_paths()
+            self.assertIs(pi, PLUGIN_ASAR)
+            report, counts = INSTALLER.doctor(runtime, pi)
+        return report, counts, calls
+
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
+    def test_macos_update_line_warns_when_zcode_was_resealed(self):
+        """issue #928：ZCode.app 被本插件 ad-hoc 重签后，ZCode 自带的自动更新会失败。体检要把它
+        说成已知限制并给出路（手动装新版），而不是当成装坏了让人重装；判断必须只读——
+        codesign -dv 只读签名信息，不校验、不清属性、不重签——也不落盘。"""
+        asar = self.bundle_asar()
+        before = snapshot(self.root)
+        report, _, calls = self.run_doctor_with_codesign(asar=asar, codesign=(0, self.CODESIGN_ADHOC))
+        bundle = self.root / "ZCode.app"
+        self.assertEqual([cmd for cmd, _ in calls], [["codesign", "-dv", "--verbose=2", str(bundle)]])
+        # 调用形状同样钉死（一轮变异审查 M20/M21 存活处）：不捕获输出＝真机上读不到签名信息，
+        # 已重签的 WARN 会静默降级成 [INFO]；不设 timeout＝codesign 挂起时体检卡死。
+        self.assertEqual(calls[0][1], {"check": False, "capture_output": True, "timeout": 20})
+        self.assertLine(report, "WARN", "ZCode 自动更新", "自动更新会失败")
+        # 动作整行相等：出路里的每一步（退出→官网下载→覆盖安装→新建会话）都不能被悄悄删掉
+        self.assertEqual([re.sub(r"^\d+\. ", "", action) for action in self.actions(report)],
+                         ["升级 ZCode 不用等自动更新：完全退出 ZCode，从官网下载最新版覆盖安装，"
+                          "再打开并新建会话让状态条自动装回（见用户指南「Mac 上手动升级 ZCode」）"], report)
+        self.assertFalse([line for line in report.splitlines() if "ZCode 自动更新" in line and "FAIL" in line], report)
+        self.assertEqual(digests(snapshot(self.root)), digests(before))
+
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
+    def test_macos_update_line_is_ok_with_vendor_signature(self):
+        report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=(0, self.CODESIGN_VENDOR))
+        self.assertEqual(len(calls), 1)
+        # 整行相等（二轮变异审查 M06 存活处）：这行只说可证的事实——codesign -dv 不校验封条，
+        # 分辨不出「改了 asar 但没重签」的路径，也不查 Authority；子串断言会让「不受影响」
+        # 「保留官方签名」这类夸口悄悄回来
+        self.assertEqual(self.assertLine(report, "OK", "ZCode 自动更新").strip(),
+                         "[OK] ZCode 自动更新: ZCode 未被状态条重新签名", report)
+        self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
+        # 「已签名」只认行首的 Identifier= 行，不靠 TeamIdentifier= 行（三轮变异审查 B3-07）
+        report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(),
+                                                         codesign=(0, self.CODESIGN_VENDOR_NO_TEAM))
+        self.assertEqual(len(calls), 1)
+        self.assertLine(report, "OK", "ZCode 自动更新", "未被状态条重新签名")
+
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
+    def test_macos_update_line_is_neutral_when_codesign_cannot_tell(self):
+        """判不出 ≠ 坏：codesign 报错或机器上根本没有 codesign，只出中性的 [INFO]，
+        不报 WARN/FAIL，也不进建议动作；其余各组照常。codesign 以非 0 退出时输出不算数——
+        哪怕里面带着 Signature=adhoc 字样也不能据此判「已重签」；被信号杀死（负数退出码）同理。"""
+        for codesign in ((1, b"x.app: bundle format unrecognized, invalid, or unsuitable"),
+                         (1, b"x.app: code object is not signed at all"),
+                         (1, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                         (2, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                         (-9, b"Identifier=dev.zcode.app\n"),
+                         (0, b""),
+                         # 只有 TeamIdentifier= 行、没有 Identifier= 行：行首锚不能丢（三轮变异审查 B3-06）
+                         (0, b"CodeDirectory v=20400 flags=0x2(adhoc)\nTeamIdentifier=not set\n"),
+                         FileNotFoundError("No such file or directory: 'codesign'")):
+            with self.subTest(codesign=codesign):
+                report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=codesign)
+                self.assertEqual(len(calls), 1)
+                self.assertRegex(report, r"\[INFO\] ZCode 自动更新：无法判断")
+                self.assertFalse([line for line in report.splitlines()
+                                  if "ZCode 自动更新" in line and ("[WARN]" in line or "[FAIL]" in line)], report)
+                self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
+                self.assertLine(report, "OK", "状态条注入", "指向当前运行目录")
+
+    def test_macos_update_line_absent_when_asar_is_not_in_an_app_bundle(self):
+        # 夹具默认布局：<root>/app.asar 不在 .app 里——不成 bundle 就不判断，也不去调 codesign
+        report, _, calls = self.run_doctor_with_codesign(asar=self.asar, codesign=(0, self.CODESIGN_ADHOC))
+        self.assertNotIn("ZCode 自动更新", report)
+        self.assertEqual(calls, [])
+
+    def test_macos_update_line_absent_off_macos(self):
+        asar = self.bundle_asar()
+        report, _, calls = self.run_doctor_with_codesign(asar=asar, codesign=(0, self.CODESIGN_ADHOC),
+                                                         platform="linux")
+        self.assertNotIn("ZCode 自动更新", report)
+        self.assertEqual(calls, [])
 
     def test_missing_injection_asks_for_install(self):
         make_asar(self.asar, files={"out/main/index.js": b"console.log('official');",

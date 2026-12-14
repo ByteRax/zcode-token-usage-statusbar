@@ -15,6 +15,7 @@
 - 确需重装/修复时，先向用户说明修复会修改桌面端 `app.asar` 并同步系统后台自愈监听，获得明确许可后再动手（用户已明确请求修复时直接继续）。
 - 若当前会话可用 `/install-overlay`，可按项目契约执行；否则按 [install.md](install.md) 第 3 步直接运行 `overlay_install.py install`。
 - 尊重已有的 pending 收尾监控、锁文件与卸载豁免（`.plugin-overlay-optout`）；需要覆盖豁免时须先征得用户明确同意。普通修复不会删除历史 token 用量数据库。
+- **Mac 上点「重启并更新」后 ZCode 还是旧版本**：已知限制，不是装坏了（issue #928）——状态条装进 ZCode 时通常会重新签名 `ZCode.app`，被重新签名后 ZCode 自带的自动更新过不了更新器校验（日志 `SQRLCodeSignatureErrorDomain`）。不要为此反复重装插件或运行 `/install-overlay`（无效，还会再触发一次重新签名）。只读确认：体检的「ZCode 自动更新」一行是 `[WARN]`，或 `codesign -dv <ZCode.app>` 的输出含 `Signature=adhoc`。处理：引导用户完全退出 ZCode → 从 [ZCode 官网](https://zcode.z.ai) 下载最新版覆盖安装 → 打开后新建会话让状态条自动装回（再完全退出并重开一次）。
 
 ## 3. 更新插件与更新本技能
 

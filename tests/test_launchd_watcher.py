@@ -1379,6 +1379,59 @@ class MacosResealTests(unittest.TestCase):
         self.assertEqual(m_run.call_count, 4)
         notify.assert_not_called()
 
+    def test_resign_success_prints_update_notice(self):
+        """issue #928：ad-hoc 重签的代价是 ZCode 自带的自动更新从此失败（更新器校验过不了
+        官方更新包）。重签成功时必须把这个代价和出路一起说出来。"""
+        ok = mock.Mock(returncode=0)
+        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
+        broken = mock.Mock(returncode=1, stderr=b"seal")
+        err = io.StringIO()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]), \
+             mock.patch.object(self.pi, "_notify_desktop") as notify, \
+             contextlib.redirect_stderr(err):
+            self.pi._macos_reseal_after_write()
+        self.assertIn("自动更新", err.getvalue())
+        self.assertIn("从官网下载最新版", err.getvalue())
+        notify.assert_not_called()   # 只留一行提示：不弹通知、不开系统设置
+
+    def test_resign_success_notice_is_bilingual(self):
+        """两种语言一起钉：L() 按配置的 lang 选语言，英文界面也必须看到同一条出路。"""
+        ok = mock.Mock(returncode=0)
+        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
+        broken = mock.Mock(returncode=1, stderr=b"seal")
+        err = io.StringIO()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi, "_LANG", "en"), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, ok]), \
+             contextlib.redirect_stderr(err):
+            self.pi._macos_reseal_after_write()
+        self.assertIn("auto-update will fail", err.getvalue())
+        self.assertIn("download the latest version", err.getvalue())
+        self.assertNotIn("自动更新", err.getvalue())
+
+    def test_no_update_notice_when_nothing_was_resealed(self):
+        """没重签就不提自动更新：封条完好＝厂商签名没动；重签失败＝留的仍是厂商签名
+        （那条路只报重签失败）。两条路径都不该冒出「自动更新」字样。"""
+        ok = mock.Mock(returncode=0)
+        marked = mock.Mock(returncode=0, stdout=b"com.apple.quarantine\n")
+        intact = io.StringIO()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, ok]), \
+             contextlib.redirect_stderr(intact):
+            self.pi._macos_reseal_after_write()
+        self.assertEqual(intact.getvalue(), "")
+
+        broken = mock.Mock(returncode=1, stderr=b"seal broken")
+        resign_fail = mock.Mock(returncode=1, stderr=b"replace failed")
+        failed = io.StringIO()
+        with mock.patch.object(self.pi, "IS_MAC", True), \
+             mock.patch.object(self.pi.subprocess, "run", side_effect=[marked, ok, broken, resign_fail]), \
+             contextlib.redirect_stderr(failed):
+            self.pi._macos_reseal_after_write()
+        self.assertIn("重签失败", failed.getvalue())
+        self.assertNotIn("自动更新", failed.getvalue())
+
 
 class LoaderSwapTests(unittest.TestCase):
     """v684 loader 换名：请求/ack 契约与回退语义（全 mock，无真实 ZCode）。"""

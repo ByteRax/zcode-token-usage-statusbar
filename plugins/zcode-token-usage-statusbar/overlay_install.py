@@ -2030,6 +2030,29 @@ def _doctor_channel(source):
     return "无法识别"
 
 
+def _doctor_macos_update(pi):
+    """macOS：只读判断 ZCode.app 当前是不是被本插件 ad-hoc 重签过（issue #928）。重签后 ZCode
+    自带的自动更新会失败（更新器按重签后的签名要求校验，官方更新包过不了）。只跑
+    `codesign -dv` 读签名信息——不校验封条、不清属性、不重签、不落盘。返回 "adhoc" / "vendor"
+    / "unknown"；非 macOS 或 asar 不在 .app 内返回 None（不适用，体检不出这一行）。"""
+    if sys.platform != "darwin":
+        return None
+    bundle = Path(pi.ASAR).parent.parent.parent
+    if bundle.suffix != ".app" or not (bundle / "Contents").is_dir():
+        return None
+    try:
+        probe = subprocess.run(["codesign", "-dv", "--verbose=2", str(bundle)],
+                               check=False, capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if probe.returncode != 0:
+        return "unknown"   # 未签名 / 不是合法 bundle / codesign 自身出错：一律不下结论
+    text = (probe.stderr or b"").decode("utf-8", "replace")
+    if re.search(r"^Signature=adhoc\s*$", text, re.M):
+        return "adhoc"
+    return "vendor" if re.search(r"^Identifier=", text, re.M) else "unknown"
+
+
 def doctor(runtime, pi):
     """只读体检（/zusage-doctor 背后就是它）：逐项给出
     [OK]/[WARN]/[FAIL] 与建议动作。返回 (文本, 统计)；任何一项出错都只记成该组的 FAIL。
@@ -2202,6 +2225,24 @@ def doctor(runtime, pi):
             add("WARN", "客户端版本适配",
                 f"无法判定当前插件能否适配 ZCode {facts['version']}（渲染桥预判没能给出结论）",
                 "稍后重跑 /zusage-doctor；持续出现时检查插件更新（状态条设置面板的「插件更新」）")
+        # macOS：ZCode.app 被本插件 ad-hoc 重签后，ZCode 自带的自动更新会失败（issue #928）。
+        # 已知限制，不是装坏了：给出路（手动装新版），不让人重装；判不出只留中性说明。
+        signature = _doctor_macos_update(pi)
+        if signature == "adhoc":
+            add("WARN", "ZCode 自动更新",
+                "这台 Mac 上的 ZCode 已被状态条重新签名，ZCode 自带的自动更新会失败"
+                "（点「重启并更新」后打开的还是旧版本）",
+                "升级 ZCode 不用等自动更新：完全退出 ZCode，从官网下载最新版覆盖安装，"
+                "再打开并新建会话让状态条自动装回（见用户指南「Mac 上手动升级 ZCode」）")
+        elif signature == "vendor":
+            # 只说可证的事实：codesign -dv 不校验封条，分辨不出「改了 asar 但没重签」的路径
+            # （换名链、无隔离标记的旧 bundle），不替用户断言自动更新一定不受影响；也不查
+            # Authority／TeamIdentifier，所以不说「保留官方签名」，只说本插件没重签过它
+            add("OK", "ZCode 自动更新", "ZCode 未被状态条重新签名")
+        elif signature == "unknown":
+            info("ZCode 自动更新",
+                 "无法判断 ZCode 是否被重新签名（codesign 没有给出可识别的结果）；"
+                 "ZCode 升级失败时见用户指南「Mac 上手动升级 ZCode」")
 
     def pending_work():
         running = pi.client_running()
