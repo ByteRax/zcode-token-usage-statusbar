@@ -9335,6 +9335,135 @@ def _sub_models_cost_rows(con, sids):
     return out, failed
 
 
+# ---------------------------------------------------------------------------
+# Issue #905 第 2 项：Agent 工具 part 行的增量索引。
+# _sub_agent_tasks 与 _agent_turn_links 要的只是会话里 data 含 '"tool":"Agent"' 的那几行
+# （真实库上正文数百 MB 的会话，命中的只有一两百行、约 1 MB），却各自用 LIKE 把整段正文
+# 读一遍——流式期间失效键每 3s 失配一次，单次就是秒级。这里把「哪些行命中」按会话记下来，
+# 之后每次只读三块，都不碰其余正文：
+#   1. 水位之上新增的行（rowid > 上次水位）：整行 LIKE，口径同全量；
+#   2. 已知的命中行：按 rowid 重取 data、再过一次 LIKE。行少而小，取的是当前内容——子代理
+#      跑完回写 state.output / metadata 时立刻可见，不靠 time_updated 或规模指纹；
+#   3. 会话末尾 _AGENT_PARTS_TAIL 行：兜水位之下的变化（删掉表尾那一行后新行拿到同一个
+#      rowid；非命中行被原地改写成命中行）。
+# 水位之内的行数或 rowid 和变了（有行被删、整批换行）就退回全量；另外每 _AGENT_PARTS_FORCE_MS
+# 做一次全量对账，兜住尾部窗口之外的那两种变化——它们不是宿主写 part 的形态，错误最多存活
+# 这么久（与 _AGENT_LINK_FORCE_MS 同纪律）。内存库、桩连接取不到库身份时不留状态、每次
+# 全量，与原先一致。水位用 rowid 而不是时间列：rowid 只在插入时分配，而批量落库的会话里
+# rowid 序与 time_created 序并不一致。
+# ---------------------------------------------------------------------------
+_AGENT_PART_LIKE = '"tool":"Agent"'
+_AGENT_PARTS_FORCE_MS = 60000      # 全量对账间隔
+_AGENT_PARTS_TAIL = 32             # 尾部窗口：会话末尾这么多个 rowid 每次重扫
+_AGENT_PARTS_MAX_SESSIONS = 64     # 防长驻膨胀：超了整表清掉（同 _AGENT_LINK_CACHE）
+_AGENT_PARTS_MAX_BYTES = 8 * 1024 * 1024   # 单会话命中行正文上限；超过则不留索引、每次全量
+_AGENT_PARTS = {}                  # (dbkey, sid) -> [命中 rowid 列表, 行数, rowid 和, 水位, 上次全量时刻]
+
+
+def _agent_part_fetch(con, sid, low, high=None, ids=None):
+    """命中 LIKE 的 part 行 [(rowid, time_created, data)]，rowid 升序，取当前内容。
+    范围是 (low, high]（high 为 None 不设上界），或者给定的 rowid 列表 ids。
+    LIKE 留在 SQL 里：SQLite 的 LIKE 对 ASCII 不分大小写，与消费方原先的写法同口径。
+    sqlite3.Error 原样上抛，调用方的失败语义不变。"""
+    sql = ("select rowid, time_created, data from part where session_id=?"
+           " and data like '%%%s%%'" % _AGENT_PART_LIKE)
+    args = [sid]
+    if ids is not None:
+        sql += " and rowid in (%s)" % ",".join("?" * len(ids))
+        args += list(ids)
+    else:
+        sql += " and rowid>?"
+        args.append(low)
+        if high is not None:
+            sql += " and rowid<=?"
+            args.append(high)
+    return [(r[0], r[1], r[2]) for r in con.execute(sql + " order by rowid", args)]
+
+
+def _agent_part_head(con, sid, low, high):
+    """会话在 low<rowid<=high 内的行数与 rowid 和：只用得到 rowid，走覆盖索引、不读正文。"""
+    row = con.execute("select count(*), coalesce(sum(rowid),0) from part where session_id=?"
+                      " and rowid>? and rowid<=?", (sid, low, high)).fetchone()
+    return row[0], row[1]
+
+
+def _agent_part_register(key, rows, head, watermark, at):
+    """写入索引状态；命中行正文超过 _AGENT_PARTS_MAX_BYTES 时不留（之后每次全量）。"""
+    if len(_AGENT_PARTS) > _AGENT_PARTS_MAX_SESSIONS:
+        _AGENT_PARTS.clear()
+    if sum(len(r[2]) for r in rows) > _AGENT_PARTS_MAX_BYTES:
+        _AGENT_PARTS.pop(key, None)
+    else:
+        _AGENT_PARTS[key] = [[r[0] for r in rows], head[0], head[1], watermark, at]
+
+
+def _agent_part_rescan(con, sid, key, high, now):
+    """全量扫描 rowid<=high 的命中行并登记状态。"""
+    rows = _agent_part_fetch(con, sid, 0, high)
+    _agent_part_register(key, rows, _agent_part_head(con, sid, 0, high), high, now)
+    return rows
+
+
+def _agent_part_delta(con, sid, key, state, high):
+    """增量：已知命中行 + 水位之上新增的行 + 尾部窗口。水位之内的行数或 rowid 和对不上
+    （有行被删、整批换行）返回 None，调用方退回全量。"""
+    ids, count, rowid_sum, watermark, at = state
+    head = _agent_part_head(con, sid, 0, watermark)
+    if head != (count, rowid_sum):
+        return None
+    found = {}
+    for i in range(0, len(ids), _SUB_COST_BATCH):
+        for rid, created, data in _agent_part_fetch(con, sid, 0, ids=ids[i:i + _SUB_COST_BATCH]):
+            found[rid] = (created, data)
+    for rid, created, data in _agent_part_fetch(con, sid, watermark, high):
+        found[rid] = (created, data)
+    edge = con.execute("select rowid from part where session_id=? and rowid<=?"
+                       " order by rowid desc limit 1 offset ?",
+                       (sid, watermark, _AGENT_PARTS_TAIL - 1)).fetchone()
+    tail_low = edge[0] - 1 if edge is not None else 0   # 不足一个窗口：整个水位以下都算尾部
+    if watermark > tail_low:
+        for rid, created, data in _agent_part_fetch(con, sid, tail_low, watermark):
+            found[rid] = (created, data)
+    rows = [(rid, found[rid][0], found[rid][1]) for rid in sorted(found)]
+    if high > watermark:   # 新增的那一段单独聚合，水位之内不重复扫
+        grown = _agent_part_head(con, sid, watermark, high)
+        head = (head[0] + grown[0], head[1] + grown[1])
+    _agent_part_register(key, rows, head, high, at)
+    return rows
+
+
+def _agent_part_rows(con, sid):
+    """会话 sid 里 data 含 Agent 工具调用的 part 行：[(data, time_created)]，rowid 升序。
+    _sub_agent_tasks 与 _agent_turn_links 共用这一份：一次全量两边受益。"""
+    dbkey = _db_cache_key(con)
+    if dbkey is None:
+        return [(data, created) for _rid, created, data in _agent_part_fetch(con, sid, 0)]
+    key = (dbkey, sid)
+    state = _AGENT_PARTS.get(key)
+    now = int(time.time() * 1000)
+    high = con.execute("select coalesce(max(rowid),0) from part where session_id=?",
+                       (sid,)).fetchone()[0]
+    rows = None
+    if state is not None and now - state[4] < _AGENT_PARTS_FORCE_MS:
+        rows = _agent_part_delta(con, sid, key, state, high)
+    if rows is None:
+        rows = _agent_part_rescan(con, sid, key, high, now)
+    return [(data, created) for _rid, created, data in rows]
+
+
+def _agent_part_created_key(row):
+    """order by time_created 的排序键：NULL 在前、数值在文本前（同 SQLite 升序），类型混排
+    也不会在比较时抛错；键相等时保持 rowid 序（sorted 稳定）。"""
+    created = row[1]
+    if created is None:
+        return (0, 0)
+    if isinstance(created, (bytes, bytearray)):
+        return (3, bytes(created))
+    if isinstance(created, str):
+        return (2, created)
+    return (1, created)
+
+
 def _sub_agent_tasks(con, sid):
     stamp = con.execute(
         "select count(*), coalesce(max(time_updated),0) from part where session_id=?", (sid,)
@@ -9356,13 +9485,9 @@ def _sub_agent_tasks(con, sid):
     sub_rows_titles = {r[0]: r[1] for r in con.execute(
         "select id, title from session where parent_id=?", (sid,))}
     agent_parts = []
-    for prow in con.execute(
-        """select data, time_created from part
-           where session_id=? and data like '%"tool":"Agent"%' order by time_created""",
-        (sid,),
-    ):
+    for data, _created in sorted(_agent_part_rows(con, sid), key=_agent_part_created_key):
         try:
-            o = json.loads(prow[0])
+            o = json.loads(data)
             st = o.get("state") or {}
             inp = st.get("input") or {}
             desc = str(inp.get("description") or "").strip()
@@ -9467,12 +9592,9 @@ def _agent_turn_links(con, sid):
         return {}, False
     call_child = {}
     try:
-        for prow in con.execute(
-            """select data from part
-               where session_id=? and data like '%"tool":"Agent"%'""", (sid,)
-        ):
+        for data, _created in _agent_part_rows(con, sid):
             try:
-                o = json.loads(prow[0])
+                o = json.loads(data)
             except Exception:
                 continue
             call_id = o.get("callID")
