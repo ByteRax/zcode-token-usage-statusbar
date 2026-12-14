@@ -290,6 +290,19 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
   assert.ok(overlay.includes('csLooseClean(); csBox.setAttribute("data-zu-kind", kind)'), 'kind 翻转先剥行态格内联');
 });
 
+test('行态 order 补写双核对（v785 ⚙ 甩最左根修）', () => {
+  /* 宽限重试窗（csMode=false）里 morph 抹格子 style.order 而 __zuCsSide 记账存活、side 未变——只比记账
+   * 永远跳过补写，格子退化 order:0、⚙ 独挂 -1 甩到最左且不自愈。三处盖章（格/尾件/✂线）与同族的
+   * 合并速度格 stamp 都必须核对实际内联值。 */
+  assert.ok(overlay.includes('cells[i].__zuCsSide !== side || cells[i].style.order !== wantOrd'), '格子：记账＋实际值双核对（抹除路径下一拍自愈）');
+  assert.ok(overlay.includes('tailEls[t].style.order !== (tailSide === -1 ? "-1" : "1")'), '⚙/⋯ 尾件同款双核对');
+  assert.ok(overlay.includes('el.style.order !== (dSide === -1 ? "-1" : "1")'), '✂ 分界线同款双核对');
+  assert.ok(overlay.includes('var wantOrd = side === -1 ? "-1" : "1";'), '补写目标值单一出口');
+  assert.ok(overlay.includes('right ? el.style.borderTopRightRadius : el.style.borderTopLeftRadius'), '合并速度格 stamp：哨兵取各自半边贴边直角');
+  assert.ok(overlay.includes('el.__zuCsMerge === key && !!sentinel'), '合并速度格 stamp：合并态记账＋有值哨兵双核对（字面零值比较会被引擎序列化架空）');
+  assert.ok(overlay.includes('!el.__zuCsMerge && !sentinel'), '合并速度格 stamp：清理态记账＋无值哨兵双核对');
+});
+
 test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行并入走 display:contents', () => {
   const css = sliceOverlay('".zusage-root.zu-cs{', '".zusage-root.zu-cs .zu-main{');
   assert.ok(css.includes('position:static'), '条在 flex 流内非定位');
@@ -306,8 +319,9 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('[data-raxbox-composer-status]{display:inline-flex;align-items:center;min-width:0;max-width:100%;flex:0 99 auto'), '容器高收缩权重');
   assert.ok(overlay.includes('[data-raxbox-composer-status][data-zu-off=\'1\']{display:none!important}'), '极窄隐藏压过 contents');
   assert.ok(overlay.includes('[data-raxbox-composer-divider][data-zu-on=\'1\']{display:block}'), '分界线由 data-zu-on 驱动');
+  assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v784）', () => {
-  assert.ok(overlay.includes('var VERSION = "v784"'));
+test('VERSION 台账已升版（v785）', () => {
+  assert.ok(overlay.includes('var VERSION = "v785"'));
 });
