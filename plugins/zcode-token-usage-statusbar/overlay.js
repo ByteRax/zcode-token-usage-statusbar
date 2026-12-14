@@ -85149,9 +85149,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         var key = right ? "r" : "l";
         /* v785：与 csApplyRowLayout 同款记账＋实际值双核对（审查 MINOR-1）——宽限重试窗里 morph 抹掉合并
          * 内联（贴边直角/padding/margin/居中）而 __zuCsMerge 记账存活，只比记账就永不恢复，合并胶囊裂回两枚。
-         * 哨兵取各自半边的贴边直角：合并态恒 "0"，清理态恒空串 */
+         * 哨兵取各自半边的贴边直角，按「有值」判合并（终审指认：Chromium 把数字零序列化成 0px，
+         * 字面 === "0" 恒假会让「值不变不写」失守）；清理态哨兵恒空串 */
         var sentinel = right ? el.style.borderTopRightRadius : el.style.borderTopLeftRadius;
-        if (on2 ? (el.__zuCsMerge === key && sentinel === "0") : (!el.__zuCsMerge && !sentinel)) return;   // 值不变不写
+        if (on2 ? (el.__zuCsMerge === key && !!sentinel) : (!el.__zuCsMerge && !sentinel)) return;   // 值不变不写
         if (on2) {
           el.__zuCsMerge = key;
           if (right) {

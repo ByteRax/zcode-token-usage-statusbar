@@ -298,7 +298,9 @@ test('行态 order 补写双核对（v785 ⚙ 甩最左根修）', () => {
   assert.ok(overlay.includes('tailEls[t].style.order !== (tailSide === -1 ? "-1" : "1")'), '⚙/⋯ 尾件同款双核对');
   assert.ok(overlay.includes('el.style.order !== (dSide === -1 ? "-1" : "1")'), '✂ 分界线同款双核对');
   assert.ok(overlay.includes('var wantOrd = side === -1 ? "-1" : "1";'), '补写目标值单一出口');
-  assert.ok(overlay.includes('sentinel === "0"'), '合并速度格 stamp：记账＋贴边直角哨兵双核对（同族残留，审查 MINOR-1）');
+  assert.ok(overlay.includes('right ? el.style.borderTopRightRadius : el.style.borderTopLeftRadius'), '合并速度格 stamp：哨兵取各自半边贴边直角');
+  assert.ok(overlay.includes('el.__zuCsMerge === key && !!sentinel'), '合并速度格 stamp：合并态记账＋有值哨兵双核对（字面零值比较会被引擎序列化架空）');
+  assert.ok(overlay.includes('!el.__zuCsMerge && !sentinel'), '合并速度格 stamp：清理态记账＋无值哨兵双核对');
 });
 
 test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行并入走 display:contents', () => {
