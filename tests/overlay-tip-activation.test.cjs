@@ -459,7 +459,8 @@ test('v440 wiring: six toolbar chips gate mouseenter and disarm on mouseleave (k
   assert.match(source, /el\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(el\); scheduleRstHide\(\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ cancelTpsHide\(\); zuChipHoverArm\(chip, function \(\) \{ showTpsTip\(chip\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); scheduleTpsHide\(\); \}\)/);
-  assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var qT = this; zuChipHoverArm\(qT, function \(\) \{ onQuotaEnter\.call\(qT\); \}\); \}\)/);
+  /* v792：进入锚点先撤待定的离开隐藏（zuMuEnter），再走悬停门槛——刷新重画不得撤，否则指针走远后浮层悬挂 */
+  assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var qT = this; if \(typeof zuMuEnter === "function"\) zuMuEnter\(qT\); zuChipHoverArm\(qT, function \(\) \{ onQuotaEnter\.call\(qT\); \}\); \}\)/);
   /* v757（额度周期消费联动）：可交互浮层在 chip 离开时改走 260ms 保活（指针跨间隙进浮层不关），不可交互仍立即关；
    * 仍是「离开即撤销悬停 + 关闭」语义的逐字锁，只是把直接 hide 换成经 zuMuLeave 判定后 hide。 */
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); if \(typeof zuMuLeave !== "function" \|\| !zuMuLeave\(chip\)\) hideQuotaTip\(\); \}\);/);
@@ -474,8 +475,8 @@ test('v440 wiring: six toolbar chips gate mouseenter and disarm on mouseleave (k
   /* v762（issue #879）：相位 tick 只能刷新内容，不得重开面板——刷新职责与显示职责分离。 */
   assert.match(source, /if \(enhanceTipFor === b\) ehRefresh\(\);/);
   assert.doesNotMatch(source, /if \(enhanceTipFor === b\) showEnhanceTip\(b\);/);
-  /* 键盘路径不进门：focus 仍直呼原处理器（issue #445 语义 = 悬停门槛，不挡键盘） */
-  assert.match(source, /chip\.addEventListener\("focus", onQuotaEnter\)/);
+  /* 键盘路径不进门：focus 仍即时打开（issue #445 语义 = 悬停门槛，不挡键盘）；v792 起先撤待定的离开隐藏 */
+  assert.match(source, /chip\.addEventListener\("focus", function \(\) \{ if \(typeof zuMuEnter === "function"\) zuMuEnter\(chip\); onQuotaEnter\.call\(chip\); \}\)/);
   assert.match(source, /chip\.addEventListener\("focus", onGitEnter\)/);
   assert.match(source, /chip\.addEventListener\("focus", onSysChipEnter\)/);
   assert.match(source, /el\.addEventListener\("focus", function \(\) \{ showRstTip\(this\); \}\)/);

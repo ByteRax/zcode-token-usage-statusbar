@@ -800,3 +800,46 @@ test('chip __zuQ 双链接线：floating 固定源一致时 provider 用 pane �
   assert.equal(muReqs(h3).length, 0, '不一致不发请求');
   assert.match(h3.window.__zuMuTest.cur().noData, /额度源与本会话供应商不一致/);
 });
+
+/* ---------- v792：指针离开后浮层不留悬挂（数据刷新重画不得复活 / 不可交互壳离开也要关） ---------- */
+test('v792：指针离开锚点后，额度帧刷新重画不取消待定的离开隐藏（浮层不留悬挂）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const chip = freshChip(h, ui, muOf(threePeriods()));
+  const tip = openTip(h, chip);
+  respond(h);
+  chip.listeners.get('mouseleave')[0].call(chip);   // 指针离开锚点：武装 260ms 延迟关
+  assert.equal(tip.style.display, 'block', '延迟关未到点');
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods())) }));   // 额度帧刷新 → 「悬停中数据刷新」重画
+  h.pumpTimers(300);
+  assert.equal(tip.style.display, 'none', '刷新重画不得取消离开隐藏（修复前：浮层一直悬挂）');
+});
+
+test('v792：指针/焦点真正回到锚点才取消待定的离开隐藏（保活链不退化）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const chip = freshChip(h, ui, muOf(threePeriods()));
+  const tip = openTip(h, chip);
+  respond(h);
+  chip.listeners.get('mouseleave')[0].call(chip);
+  openTip(h, chip);   // 指针回到芯片（mouseenter）
+  h.pumpTimers(300);
+  assert.equal(tip.style.display, 'block', '真回到锚点：排程取消，浮层保持');
+  chip.listeners.get('mouseleave')[0].call(chip);
+  chip.listeners.get('focus')[0].call(chip);   // 焦点回到芯片
+  h.pumpTimers(300);
+  assert.equal(tip.style.display, 'block', '焦点回锚点同样取消排程');
+});
+
+test('v792：mu 壳在不可交互帧（本机消费不可用）下，指针离开浮层也要关', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const chip = freshChip(h, ui, muOf(threePeriods()));
+  const tip = openTip(h, chip);
+  respond(h);
+  chip.listeners.get('mouseleave')[0].call(chip);   // 指针离开锚点
+  tip.listeners.get('mouseenter')[0].call(tip);     // 走进浮层：取消排程
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods(), { statsAvailable: false })) }));   // 帧变不可交互
+  assert.equal(tip.style.display, 'block');
+  assert.equal(h.window.__zuMuTest.interactiveOpen(), false, '帧已不可交互');
+  tip.listeners.get('mouseleave')[0].call(tip);     // 指针离开浮层
+  h.pumpTimers(150);
+  assert.equal(tip.style.display, 'none', '不可交互的 mu 壳离开也要关（修复前：一直悬挂）');
+});
