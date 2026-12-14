@@ -797,6 +797,40 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertEqual([(w, r) for w, r, _ in gaps], [("hard.py", "overlay_install.py")],
                          "未守卫的台账本地模块缺失要报；try/except 守卫的可选导入不报")
 
+    def test_audit_reads_only_code_files_and_never_the_lock_file(self):
+        """闭包自检只看代码（.cjs/.js/.py）：运行目录里的锁文件、配置等非代码文件一个字节都不读——
+        WDA-245：业务域部署在 plugin-runtime.lock 锁内做闭包预演，Windows 上 msvcrt 锁是强制锁，
+        读自己正持着的锁文件就是 PermissionError，整批部署带栈中止。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run = Path(tmp.name)
+        _write(run, "hub.cjs", b'const m = require("./mount.cjs");\n')
+        _write(run, "mount.cjs", b"module.exports = 1;\n")
+        _write(run, "zusage.py", b'import os\nimport token_rate\n')
+        _write(run, "plugin-runtime.lock", b"\0")
+        _write(run, "config.json", b"{}\n")
+        _write(run, "turn-stats.js", b"var TS = 1;\n")
+        read, real = [], deploy_hot.read_bytes
+
+        def spy(path):
+            read.append(Path(path).name)
+            return real(path)
+
+        with mock.patch.object(deploy_hot, "read_bytes", spy):
+            gaps = deploy_hot.audit_runtime_closure(run)
+        self.assertEqual([(w, r) for w, r, _ in gaps], [("zusage.py", "token_rate.py")], "缺的本地模块照报")
+        self.assertEqual(sorted(read), ["hub.cjs", "mount.cjs", "turn-stats.js", "zusage.py"],
+                         "非代码文件不读；沙箱视图页以外的 .js 照读")
+
+    def test_audit_inside_the_held_sync_lock_does_not_raise(self):
+        """本进程持着 plugin-runtime.lock 时做闭包自检不得抛错（Windows 上是决定性断言：BASE 在这里
+        PermissionError；POSIX 的 flock 是建议锁，读得动，由上一条用例钉住「不读锁文件」）。"""
+        _write(self.run, "inject-main.cjs", b'require("./domain-git.cjs");\n')
+        _write(self.run, "domain-git.cjs", b"module.exports = 1;\n")
+        with deploy_hot.file_lock(self.run / "plugin-runtime.lock"):
+            self.assertEqual(deploy_hot.audit_runtime_closure(self.run), [])
+        self.assertTrue((self.run / "plugin-runtime.lock").is_file(), "锁文件按设计不删")
+
     def test_main_audit_mode_exit_codes(self):
         _write(self.run, "a.cjs", b'require("./nope.cjs");\n')
         code, out = self._main(["--audit"])
@@ -1890,6 +1924,9 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self._git(self.repo, "init", "-b", "main")
         self._git(self.repo, "config", "user.email", "test@example.com")
         self._git(self.repo, "config", "user.name", "Test")
+        # 关闭行尾转换：系统级 autocrlf=true（Git for Windows 默认装法）会让 worktree 检出 CRLF，
+        # 与 _write 落盘的 LF 运行目录字节逐行不等——字节断言红、三方合并整文件同行冲突（每日巡检 WDA-246）
+        self._git(self.repo, "config", "core.autocrlf", "false")
         # 铺一份带 src/overlay 两片与 zusage.py、turn-stats.js 的初始基线仓库
         (self.repo / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "build_overlay.py", self.repo / "scripts" / "build_overlay.py")
