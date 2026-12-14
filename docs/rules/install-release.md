@@ -8,7 +8,7 @@
 - bounded 临时文件契约只约束共享/未知可写性的目标目录；写系统 TMPDIR 的开发侧工具与测试夹具豁免。
 - Windows 默认安装位置用户可写；不要以「非提权会话」为由短路桥部署——会砍掉非提权用户的静态桥功能。
 - Windows 手动安装遇 [WinError 5] 运行中替换失败属预期：客户端占用 app.asar，收尾靠监控等完全退出，勿当 bug 修。
-- patch_install.client_running() 的 pgrep 可能漏检进程名，测试不要靠它判断客户端是否在跑。asar 被占用的收尾必须由宿主以外的监控进程执行，不能依赖 ZCode 自己的定时任务。
+- patch_install.client_running() 的 pgrep／ps 可能漏检，测试不要靠它判断客户端是否在跑。asar 被占用的收尾必须由宿主以外的监控进程执行，不能依赖 ZCode 自己的定时任务。
 - 并行会话活跃时 sync_plugin.py 会把他人未提交的根文件改动扫进副本与运行目录；浮层/更新器异常先排查这条路径。
 - 判断运行目录实际版本用 diff 根文件 + stat mtime + 备份名，不信 diag——diag 约每 15 次拉取才落盘、滞后数分钟；`diag-0.json` 不能当泵健康探针。运行目录分叉早于 main 时不要一步三方合并（会回退已合入改动）：先演进到 main 再叠加修复。
 - 后台节流无短时上限：重注入证据字段（diag 的 FATAL 计数归零/消失、`window.__zusageGen` 递增）短时不变只说明尚未取得证据，不得断言没有重注入；diag 判据以 config 的 diag:true 为前提。不为取证改用户 config.json 的 diag 开关，改用 CDP 读 `window.__zusageGen`。未取得重注入证据前只说「已部署、待重注入验证」，不写「热重载已生效」；用户反馈「改动没生效」先查后台节流这条再查代码。
