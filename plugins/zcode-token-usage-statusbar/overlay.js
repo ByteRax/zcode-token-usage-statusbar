@@ -47403,6 +47403,30 @@ function zuMuView(d, el) {
     fields.priceLabel = priceLabel;
     fields.priceDetail = price.detail;
     fields.price = price.price != null ? price.price : "—";
+    /* v788：官方套餐消耗（bigmodel webToken 在场时随帧带 officialPlan）——订阅周期命中官方块时，
+     * 总/输入/输出/缓存读取/命中率四格换官方真实值（范围行标「官方统计」）；速度/调用/折合价
+     * 官方接口不提供，保持本机口径并已在范围行明示。官方块缺席（无 token/失效/非 bigmodel）逐字节回退本机。 */
+    var off = mu && mu.officialPlan && byId[selected] && byId[selected].kind === "subscription" &&
+      (st.kind === "ok" || st.kind === "partial") ? mu.officialPlan : null;
+    if (off) {
+      var boxO = {};
+      var put = function (field, num, fmt) {
+        var box = {}; var txt = fmt(num, box);
+        fields[field] = txt != null ? txt : "—";
+        if (box.value) titles[field] = box.value;
+      };
+      put("total", off.totalTokens, zuMuTokenText);
+      put("input", off.inputTokens, zuMuTokenText);
+      put("output", off.outputTokens, zuMuTokenText);
+      put("cache", off.cachedInputTokens, function (n, box) {
+        var unc = typeof off.uncachedInputTokens === "number" && isFinite(off.uncachedInputTokens) ? off.uncachedInputTokens : null;
+        if (unc != null) box.value = (n != null ? zuMuSep(Math.round(n)) + " · " : "") + L("未缓存输入 ", "uncached input ") + zuMuSep(Math.round(unc));
+        return zuMuTokenText(n, box.value == null ? box : {});
+      });
+      var offHit = typeof off.cacheHitRate === "number" && isFinite(off.cacheHitRate) ? zuMuPctText(off.cacheHitRate) : null;
+      fields.hit = offHit ? (en ? "Hit rate " : L("命中率 ", "Hit rate ")) + offHit : "\u00a0";
+      fields.scope = L("官方统计（速度/调用/折合价为本机估算）", "Official stats (speed/calls/price estimated locally)");
+    }
   }
 
   /* ---- 脚注/说明 ---- */
@@ -64183,7 +64207,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v787";   // v786 old → v787 new（额度周期消费联动：套餐额度浮层加周期 Tab——顶部额度行↔底部 Tab 双向选周期、六宫格本机消费（Token/缓存/加权 t/s/调用）、折合 API 价格；官方可证窗 confirmed、只能近似的标「非官方周期」、无官方窗口给本地 Tab；v757 期实现重放落库）
+    var VERSION = "v788";   // v787 old → v788 new（本套餐页签接官方真实消耗：quota-secrets bigmodel.webToken 拉 activity 与 usage-detail（上限 31 天按块拉、已完块缓存 24h）汇成 modelUsage.officialPlan，订阅 Tab 总/入/出/缓存/命中率换官方值并标「官方统计」，速度/调用/折合价仍为本机估算，缺 token 或 401 静默回退本机）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

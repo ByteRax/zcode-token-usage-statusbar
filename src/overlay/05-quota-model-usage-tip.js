@@ -418,6 +418,30 @@ function zuMuView(d, el) {
     fields.priceLabel = priceLabel;
     fields.priceDetail = price.detail;
     fields.price = price.price != null ? price.price : "—";
+    /* v788：官方套餐消耗（bigmodel webToken 在场时随帧带 officialPlan）——订阅周期命中官方块时，
+     * 总/输入/输出/缓存读取/命中率四格换官方真实值（范围行标「官方统计」）；速度/调用/折合价
+     * 官方接口不提供，保持本机口径并已在范围行明示。官方块缺席（无 token/失效/非 bigmodel）逐字节回退本机。 */
+    var off = mu && mu.officialPlan && byId[selected] && byId[selected].kind === "subscription" &&
+      (st.kind === "ok" || st.kind === "partial") ? mu.officialPlan : null;
+    if (off) {
+      var boxO = {};
+      var put = function (field, num, fmt) {
+        var box = {}; var txt = fmt(num, box);
+        fields[field] = txt != null ? txt : "—";
+        if (box.value) titles[field] = box.value;
+      };
+      put("total", off.totalTokens, zuMuTokenText);
+      put("input", off.inputTokens, zuMuTokenText);
+      put("output", off.outputTokens, zuMuTokenText);
+      put("cache", off.cachedInputTokens, function (n, box) {
+        var unc = typeof off.uncachedInputTokens === "number" && isFinite(off.uncachedInputTokens) ? off.uncachedInputTokens : null;
+        if (unc != null) box.value = (n != null ? zuMuSep(Math.round(n)) + " · " : "") + L("未缓存输入 ", "uncached input ") + zuMuSep(Math.round(unc));
+        return zuMuTokenText(n, box.value == null ? box : {});
+      });
+      var offHit = typeof off.cacheHitRate === "number" && isFinite(off.cacheHitRate) ? zuMuPctText(off.cacheHitRate) : null;
+      fields.hit = offHit ? (en ? "Hit rate " : L("命中率 ", "Hit rate ")) + offHit : "\u00a0";
+      fields.scope = L("官方统计（速度/调用/折合价为本机估算）", "Official stats (speed/calls/price estimated locally)");
+    }
   }
 
   /* ---- 脚注/说明 ---- */

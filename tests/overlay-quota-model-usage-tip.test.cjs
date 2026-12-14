@@ -716,6 +716,44 @@ test('UI-05：真实 0 显 0、缺失显 —、无样本速度显 —（empty / 
   assert.equal(v.fields.scope, '本机 · 部分记录');
 });
 
+test('v788：订阅周期命中官方块 → 总/入/出/缓存/命中率换官方值并标「官方统计」；缺席逐字节回退本机', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  const official = { v: 1, totalTokens: 71750572369, inputTokens: 70000000000, outputTokens: 1750572369,
+    cachedInputTokens: 68000000000, uncachedInputTokens: 2000000000, cacheHitRate: 0.9714,
+    models: [{ code: 'glm-5.4', name: 'GLM-5.4', totalTokens: 71750572369, inputTokens: 70000000000, outputTokens: 1750572369, cachedInputTokens: 68000000000, uncachedInputTokens: 2000000000 }],
+    startMs: NOW - 200 * 86400e3, endMs: NOW, fetchedAtMs: NOW };
+  const chip = freshChip(h, ui, muOf(threePeriods(), { officialPlan: official }));
+  openTip(h, chip);
+  const T = h.window.__zuMuTest;
+  respond(h, { periods: {
+    fiveHour: { instanceId: 'fiveHour:100-200', status: 'ok', metrics: metrics(), observedFromMs: NOW - 2 * 3600e3, observedToMs: NOW + 3 * 3600e3, warnings: [] },
+    weekly: { instanceId: 'weekly:100-200', status: 'ok', metrics: metrics({ totalTokens: 386000000 }), observedFromMs: NOW - 3 * 86400e3, observedToMs: NOW + 4 * 86400e3, warnings: [] },
+    subscription: { instanceId: 'subscription:100-200', status: 'ok', metrics: metrics({ totalTokens: 31553000000, inputTokens: 31410000000, outputTokens: 143000000, cacheReadTokens: 30677000000, cacheHitRate: 0.977 }), observedFromMs: NOW - 200 * 86400e3, observedToMs: NOW, warnings: [] },
+  } });
+  T.select('subscription');
+  let v = T.cur();
+  assert.equal(v.selected, 'subscription');
+  assert.equal(v.fields.total, '717.51亿', '总 Token=官方（非本机 315.53亿）');
+  assert.equal(v.fields.input, '700亿');
+  assert.equal(v.fields.output, '17.51亿');
+  assert.equal(v.fields.cache, '680亿');
+  assert.equal(v.fields.hit, '命中率 97.1%', '命中率=官方');
+  assert.ok(v.fields.scope.includes('官方统计'), '范围行标官方统计');
+  assert.ok(v.fields.tps.includes('t/s') && v.fields.calls.includes('次'), '速度/调用仍为本机口径');
+  // 对照：同一回复、帧不带官方块 → 全部本机值
+  const h2 = harness(), ui2 = h2.buildComposer('workspace-main', 'sid_main');
+  const chip2 = freshChip(h2, ui2, muOf(threePeriods()));
+  openTip(h2, chip2);
+  const reqs = h2.window.__zusagePluginRequests.filter(r => r.action === 'quota-detail-usage');
+  h2.window.__zusagePluginResult(Object.assign({ id: reqs[reqs.length - 1].requestId }, { ok: true, v: 1, sourceId: 'bigmodel', providerId: 'account:bigmodel-individual-coding-plan', generation: 'g1', scope: 'provider-local', asOfMs: NOW, computedAtMs: NOW, cached: false, periods: {
+    subscription: { instanceId: 'subscription:100-200', status: 'ok', metrics: metrics({ totalTokens: 31553000000, inputTokens: 31410000000, outputTokens: 143000000, cacheReadTokens: 30677000000, cacheHitRate: 0.977 }), observedFromMs: NOW - 200 * 86400e3, observedToMs: NOW, warnings: [] },
+  } }));
+  h2.window.__zuMuTest.select('subscription');
+  const v2 = h2.window.__zuMuTest.cur();
+  assert.equal(v2.fields.total, '315.53亿', '无官方块 → 本机值');
+  assert.equal(v2.fields.scope, '供应商本机记录', '范围行无官方标注');
+});
+
 test('chip __zuQ 双链接线：floating 固定源一致时 provider 用 pane 的，不一致为空', () => {
   const h = harness({ prefs: { 'zusage3.quotaDisplay': 'floating' } }), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
