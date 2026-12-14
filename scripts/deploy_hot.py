@@ -291,6 +291,14 @@ def deploy_lock_path(run_dir):
     return Path(tempfile.gettempdir()) / f"zusage-deploy-hot-{key}.lock"
 
 
+def take_sync_lock(stack, target_dir, already_held):
+    """取整包可信同步共用的 plugin-runtime.lock。同一个进程只取一次：flock 按打开的文件描述计数，
+    已持有再取会自己撞自己。已持有返回 True；取不到抛 FileLockBusy，由调用方决定怎么退出。"""
+    if not already_held:
+        stack.enter_context(file_lock(Path(target_dir) / "plugin-runtime.lock"))
+    return True
+
+
 # 分片拼接产物规格：(构建脚本相对路径, 分片源目录相对路径, assemble_bytes 参数形态 "src_dir" | "root")
 _BUNDLE_SPECS = {
     "overlay.js": ("scripts/build_overlay.py", "src/overlay", "src_dir"),
@@ -331,16 +339,16 @@ def assemble_bundle_from_tree(work_dir, name, builder_root=None):
     src_dir = work_dir / src_rel
     if not src_dir.is_dir():
         return None, None
-    mod = _load_builder(builder_root or work_dir, builder_rel)
-    if mod is None:
-        return None, None
     try:
+        mod = _load_builder(builder_root or work_dir, builder_rel)
+        if mod is None:
+            return None, None
         data, _meta = mod.assemble_bytes(work_dir if mode == "root" else src_dir)
         return data, None
     except FileNotFoundError:
         return None, None
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
-        return None, str(exc)
+    except Exception as exc:   # 构建脚本是仓库里的代码：它抛什么都按「分片错误」报，不让 traceback 冒穿规划
+        return None, str(exc) or type(exc).__name__
 
 
 def read_work_bytes(work_dir, name, builder_root=None):
@@ -562,8 +570,8 @@ def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=F
                             dst.write_bytes(data)
                         merged_bytes, err = assemble_bundle_from_tree(tmp_root, name, builder_root=work_dir)
                         if err is not None or merged_bytes is None:
-                            return {"status": "conflict", "peer": (active_peers or candidate_peers)[-1],
-                                    "where": err or f"{src_rel} 拼接失败"}
+                            return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
+                                    "error": err or f"{src_rel} 拼接失败"}
                 if merged_bytes == run_bytes:
                     return {"status": "same_union", "peers": active_peers}
                 return {"status": "union", "bytes": merged_bytes, "peers": active_peers}
@@ -583,7 +591,7 @@ def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=F
         b_data = git_show_blob(peer_wt, peer_base, rel)
         p_data, _rebuilt, p_err = read_work_bytes(peer_wt, name, builder_root=work_dir)
         if p_err is not None:
-            return {"status": "conflict", "peer": peer_wt, "where": p_err}
+            return {"status": "bundle-error", "peer": peer_wt, "error": p_err}
         if p_data is None or p_data == b_data:
             continue
         if p_data != merged_bytes:
@@ -697,6 +705,9 @@ def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None,
                         step["action"] = "conflict"
                         step["conflict_peer"] = union["peer"]
                         step["conflict_where"] = union["where"]
+                    elif union["status"] == "bundle-error":
+                        step["action"] = "bundle-error"
+                        step["error"] = f"并行工作树 {_peer_label(union['peer'])}：{union['error']}"
                     elif union.get("holder"):
                         step["protected_holder"] = union["holder"]
         return step
@@ -1511,11 +1522,10 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         stack.close()
         print("另一个部署正占着部署锁（等了 30 秒），这次没有写入任何文件；稍后重试")
         return finish(1)
-    runtime_locked = False   # plugin-runtime.lock 整包可信同步也在用：同一个进程只取一次，重复取会自己撞自己
+    runtime_locked = False
     if groups:
         try:
-            stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
-            runtime_locked = True
+            runtime_locked = take_sync_lock(stack, target_dir, runtime_locked)
         except FileLockBusy:
             stack.close()
             print("运行目录正被整包可信同步占用（plugin-runtime.lock），这次没有写入任何文件；稍后重试")
@@ -1533,10 +1543,9 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             plan, report["files"], todo, blocked, groups = _build_plan(origin)
             for step in plan:
                 print(describe(step))
-            if set(groups) - new_groups_before and not runtime_locked:
+            if set(groups) - new_groups_before:
                 try:
-                    stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
-                    runtime_locked = True
+                    runtime_locked = take_sync_lock(stack, target_dir, runtime_locked)
                 except FileLockBusy:
                     print("运行目录正被整包可信同步占用（plugin-runtime.lock），重算后要写主进程业务域，"
                           "这次没有写入任何文件；稍后重试")

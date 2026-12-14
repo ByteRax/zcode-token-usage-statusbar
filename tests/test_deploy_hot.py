@@ -2316,6 +2316,15 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self.assertIn("另一个部署正占着部署锁", out)
         self.assertEqual(ledger.read_bytes(), before, "拿不到部署锁就不改账本")
 
+        # 与部署同跑时同样：清理没做成就说清楚并停下，不带着没清的账继续往下部署
+        _write(wt_b, "turn-stats.js", b"var TS = 'from-b';\n")
+        with mock.patch.object(deploy_hot, "file_lock", busy_deploy_lock):
+            code, out = self._deploy_from(wt_b, ["--drop-stale-origins", "--reason", "b", "--files", "turn-stats.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("来源账没有清理", out)
+        self.assertEqual(ledger.read_bytes(), before, "拿不到部署锁就不改账本")
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'from-a';\n", "没有部署任何文件")
+
         code, out = self._deploy_from(wt_b, ["--drop-stale-origins"])
         self.assertEqual(code, 0, out)
         self.assertIn("来源账清理：已清 1 个", out)
@@ -2383,6 +2392,7 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
         self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
         _write(wt_a, "scripts/build_overlay.py", b"def assemble_bytes(src_dir):\n    return b'poisoned', {}\n")
+        deploy_hot._BUILDER_CACHE.clear()   # wt-a 部署时已缓存过它真正的构建脚本：清掉，毒药才会被加载
         shutil.rmtree(wt_b / "src" / "overlay")
         _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
         code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
@@ -2402,6 +2412,57 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         holder, row = deploy_hot.origin_holder(origin, "turn-stats.js", data)
         self.assertEqual(holder, str(self.base_dir / "w2"))
         self.assertEqual(row, entry)
+
+    def test_a_build_script_that_raises_is_reported_as_a_bundle_error(self):
+        """构建脚本抛任意异常都按「分片错误」阻断部署，不让 traceback 冒出来；运行文件不动。"""
+        _write(self.repo, "scripts/build_overlay.py", b"raise RuntimeError('builder exploded')\n")
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 5;\nvar SHARED = 'base';\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "boom", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("builder exploded", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), self.part01_base + self.part02_base)
+
+    def test_a_peer_product_that_cannot_be_built_is_a_bundle_error_not_a_merge_conflict(self):
+        """本树没有分片目录、构建脚本又坏了：读对端的拼接产物失败时报「分片错误」并点明原因，
+        不冒充「合并冲突」；运行文件不动。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        expected = (self.run / "overlay.js").read_bytes()
+        shutil.rmtree(wt_b / "src" / "overlay")
+        _write(wt_b, "scripts/build_overlay.py", b"raise RuntimeError('local builder too old')\n")
+        _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("local builder too old", out)
+        self.assertNotIn("合并冲突", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected)
+
+    def test_the_sync_lock_is_taken_once_per_process(self):
+        """plugin-runtime.lock 整包可信同步也在用：flock 按打开的文件描述计数，同一个进程重复取会自己撞自己。
+        已持有就不再取；没持有才取；取不到把 FileLockBusy 交给调用方。"""
+        calls = []
+
+        def fake_lock(path, *args, **kwargs):
+            calls.append(Path(path).name)
+            return contextlib.nullcontext()
+
+        with mock.patch.object(deploy_hot, "file_lock", fake_lock):
+            with contextlib.ExitStack() as stack:
+                held = deploy_hot.take_sync_lock(stack, self.run, False)
+                held = deploy_hot.take_sync_lock(stack, self.run, held)
+                self.assertTrue(held)
+            self.assertEqual(calls, ["plugin-runtime.lock"])
+            with contextlib.ExitStack() as stack:
+                self.assertTrue(deploy_hot.take_sync_lock(stack, self.run, True))
+            self.assertEqual(calls, ["plugin-runtime.lock"], "已持有时不再取")
+        with mock.patch.object(deploy_hot, "file_lock", side_effect=deploy_hot.FileLockBusy("busy")):
+            with contextlib.ExitStack() as stack:
+                with self.assertRaises(deploy_hot.FileLockBusy):
+                    deploy_hot.take_sync_lock(stack, self.run, False)
 
 
 if __name__ == "__main__":
