@@ -2235,7 +2235,9 @@ def doctor(runtime, pi):
                 "升级 ZCode 不用等自动更新：完全退出 ZCode，从官网下载最新版覆盖安装，"
                 "再打开并新建会话让状态条自动装回（见用户指南「Mac 上手动升级 ZCode」）")
         elif signature == "vendor":
-            add("OK", "ZCode 自动更新", "ZCode 原有的官方签名未被改动，自动更新不受影响")
+            # 只说可证的事实：codesign -dv 不校验封条，分辨不出「改了 asar 但没重签」的路径
+            # （换名链、无隔离标记的旧 bundle），不替用户断言自动更新一定不受影响
+            add("OK", "ZCode 自动更新", "ZCode 未被重新签名（保留官方签名）")
         elif signature == "unknown":
             info("ZCode 自动更新",
                  "无法判断 ZCode 是否被重新签名（codesign 没有给出可识别的结果）；"

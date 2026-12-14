@@ -315,13 +315,13 @@ class DoctorTests(unittest.TestCase):
     def run_doctor_with_codesign(self, *, asar, codesign, platform=None):
         """归档指到 asar 跑体检，只桩 `codesign -dv`（其余 subprocess.run 原样放行）。
         codesign 是 (returncode, stderr)，也可以给一个异常对象让 codesign 抛出。
-        返回 (报告, 统计, codesign -dv 实际收到的命令列表)。"""
+        返回 (报告, 统计, codesign -dv 实际收到的调用列表)；每个调用是 (命令, 关键字参数)。"""
         calls = []
         real_run = subprocess.run
 
         def fake_run(cmd, *args, **kwargs):
             if cmd[:2] == ["codesign", "-dv"]:
-                calls.append(cmd)
+                calls.append((list(cmd), dict(kwargs)))
                 if isinstance(codesign, Exception):
                     raise codesign
                 return mock.Mock(returncode=codesign[0], stdout=b"", stderr=codesign[1])
@@ -345,9 +345,15 @@ class DoctorTests(unittest.TestCase):
         before = snapshot(self.root)
         report, _, calls = self.run_doctor_with_codesign(asar=asar, codesign=(0, self.CODESIGN_ADHOC))
         bundle = self.root / "ZCode.app"
-        self.assertEqual(calls, [["codesign", "-dv", "--verbose=2", str(bundle)]])
+        self.assertEqual([cmd for cmd, _ in calls], [["codesign", "-dv", "--verbose=2", str(bundle)]])
+        # 调用形状同样钉死（一轮变异审查 M20/M21 存活处）：不捕获输出＝真机上读不到签名信息，
+        # 已重签的 WARN 会静默降级成 [INFO]；不设 timeout＝codesign 挂起时体检卡死。
+        self.assertEqual(calls[0][1], {"check": False, "capture_output": True, "timeout": 20})
         self.assertLine(report, "WARN", "ZCode 自动更新", "自动更新会失败")
-        self.assertTrue(any("从官网下载最新版" in action for action in self.actions(report)), report)
+        # 动作整行相等：出路里的每一步（退出→官网下载→覆盖安装→新建会话）都不能被悄悄删掉
+        self.assertEqual([action.split(". ", 1)[1] for action in self.actions(report)],
+                         ["升级 ZCode 不用等自动更新：完全退出 ZCode，从官网下载最新版覆盖安装，"
+                          "再打开并新建会话让状态条自动装回（见用户指南「Mac 上手动升级 ZCode」）"], report)
         self.assertFalse([line for line in report.splitlines() if "ZCode 自动更新" in line and "FAIL" in line], report)
         self.assertEqual(digests(snapshot(self.root)), digests(before))
 
@@ -355,7 +361,9 @@ class DoctorTests(unittest.TestCase):
     def test_macos_update_line_is_ok_with_vendor_signature(self):
         report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=(0, self.CODESIGN_VENDOR))
         self.assertEqual(len(calls), 1)
-        self.assertLine(report, "OK", "ZCode 自动更新", "不受影响")
+        # 只说可证的事实：codesign -dv 不校验封条，分辨不出「改了 asar 但没重签」，
+        # 不能在这里替用户断言「自动更新不受影响」
+        self.assertLine(report, "OK", "ZCode 自动更新", "未被重新签名")
         self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
 
     @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
