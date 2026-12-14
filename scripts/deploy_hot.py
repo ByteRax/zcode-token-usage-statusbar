@@ -210,7 +210,15 @@ def record_origin(run_dir, work_dir, digests, transaction_id=None, now=None, pee
 
 
 def prune_stale_origins(run_dir, dry_run=False, log=print):
-    """清理来源账里工作树目录已不存在的旧条目（以及存活条目 peers 里的已删工作树）。返回移除的工作树路径列表。"""
+    """清理来源账里工作树目录已不存在的旧条目（以及存活条目 peers 里的已删工作树）。返回移除的工作树路径列表。
+    真清理在部署锁内读改写：与并发部署锁内的 record_origin 互斥，不丢对方刚记的条目；锁被占抛 FileLockBusy。"""
+    with contextlib.ExitStack() as stack:
+        if not dry_run:
+            stack.enter_context(file_lock(deploy_lock_path(run_dir), timeout=30.0))
+        return _prune_stale_origins(run_dir, dry_run, log)
+
+
+def _prune_stale_origins(run_dir, dry_run, log):
     run_dir = Path(run_dir)
     path = run_dir / ".main-gen" / ORIGIN_LEDGER
     raw = read_origin(run_dir)
@@ -277,8 +285,9 @@ def origin_holder(origin, name, run):
 
 
 def deploy_lock_path(run_dir):
-    """跨会话 / 跨 worktree 部署互斥锁（放系统临时目录，不污染运行目录顶层文件集）。"""
-    key = hashlib.sha256(os.path.abspath(os.fspath(run_dir)).encode("utf-8")).hexdigest()[:16]
+    """跨会话 / 跨 worktree 部署互斥锁（放系统临时目录，不污染运行目录顶层文件集）。
+    normcase：Windows 上盘符大小写不同的同一路径必须落到同一把锁。"""
+    key = hashlib.sha256(os.path.normcase(os.path.abspath(os.fspath(run_dir))).encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / f"zusage-deploy-hot-{key}.lock"
 
 
@@ -334,11 +343,12 @@ def assemble_bundle_from_tree(work_dir, name, builder_root=None):
         return None, str(exc)
 
 
-def read_work_bytes(work_dir, name):
+def read_work_bytes(work_dir, name, builder_root=None):
     """读取工作树待部署字节：存在分片源码时优先实时拼接，防止同目录并行改动分片后旧根产物回退新分片。
-    返回 (字节或 None, 实时重拼的源目录或 None, 分片错误或 None)。"""
+    builder_root：构建脚本所在目录，缺省取 work_dir 自己的；读对端工作树时由调用方钉成本树，
+    来源账里记的对端路径不执行其下的代码。返回 (字节或 None, 实时重拼的源目录或 None, 分片错误或 None)。"""
     work_dir = Path(work_dir)
-    assembled, err = assemble_bundle_from_tree(work_dir, name)
+    assembled, err = assemble_bundle_from_tree(work_dir, name, builder_root=builder_root)
     if err is not None:
         return None, None, err
     disk = read_bytes(work_dir / source_rel(name))
@@ -571,7 +581,7 @@ def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=F
     active_peers = []
     for peer_wt, peer_base in peer_bases:
         b_data = git_show_blob(peer_wt, peer_base, rel)
-        p_data, _rebuilt, p_err = read_work_bytes(peer_wt, name)
+        p_data, _rebuilt, p_err = read_work_bytes(peer_wt, name, builder_root=work_dir)
         if p_err is not None:
             return {"status": "conflict", "peer": peer_wt, "where": p_err}
         if p_data is None or p_data == b_data:
@@ -733,7 +743,7 @@ def describe(step):
     name = step["name"] + ("（同组补齐）" if step.get("auto") else "")
     rebuilt = f"［从 {step['rebuilt']} 实时拼接最新分片］" if step.get("rebuilt") else ""
     if step["action"] == "deploy" and step.get("closure"):
-        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失或未登记，整组不部署"
+        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失或未登记，整组不部署{rebuilt}"
     if step["action"] == "deploy" and step.get("origin") == "union":
         peers = "、".join(_peer_label(p) for p in (step.get("union_peers") or []))
         return f"待部署  {name}（与并行工作树 {peers} 自动三方合并叠加）{rebuilt}"
@@ -1348,6 +1358,9 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     if not args.dry_run and not args.reason and not args.prune_backups and not args.drop_stale_origins and not args.audit:
         parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，"
                      "只清陈旧来源用 --drop-stale-origins，只做闭包自检用 --audit")
+    if args.files and not args.reason and not args.dry_run:
+        parser.error("--files 点名部署必须带 --reason <原因>（写进备份名）；--prune-backups / --drop-stale-origins "
+                     "只在不部署时才能单独使用")
     if args.reason and not REASON_RE.fullmatch(args.reason):
         parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
     if args.audit and (args.reason or args.prune_backups or args.drop_stale_origins or args.files or args.dry_run):
@@ -1381,17 +1394,22 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
                 return 1
         return code
 
-    if (args.prune_backups or args.drop_stale_origins) and not args.reason and not args.files and not args.dry_run:
+    def prune_origins(dry_run):
+        """清来源账并返回移除的工作树；真清理要拿部署锁，拿不到就如实报告并返回 None（没有写入任何文件）。"""
+        try:
+            return prune_stale_origins(target_dir, dry_run=dry_run)
+        except FileLockBusy:
+            print("另一个部署正占着部署锁（等了 30 秒），来源账没有清理；稍后重试")
+            return None
+
+    if (args.prune_backups or args.drop_stale_origins) and not args.reason and not args.files:
         # 单独清理模式：不部署任何文件（不走甄别），只按保留规则清备份 / 清已删除的旧 worktree 来源
-        if args.drop_stale_origins:
-            prune_stale_origins(target_dir, dry_run=False)
-        prune_failed = run_backup_prune(target_dir, dry_run=False)[1] if args.prune_backups else []
-        return finish(1 if prune_failed else 0)
-    if (args.prune_backups or args.drop_stale_origins) and not args.reason and not args.files and args.dry_run:
-        if args.drop_stale_origins:
-            prune_stale_origins(target_dir, dry_run=True)
-        prune_failed = run_backup_prune(target_dir, dry_run=True)[1] if args.prune_backups else []
-        return finish(1 if prune_failed else 0)
+        removed = prune_origins(args.dry_run) if args.drop_stale_origins else []
+        if removed:
+            print("注意：这些工作树留在运行目录里的字节从此按未入账处理（受保护）；要接管它们，"
+                  "请与部署同跑：--drop-stale-origins --reason <原因>")
+        prune_failed = run_backup_prune(target_dir, dry_run=args.dry_run)[1] if args.prune_backups else []
+        return finish(1 if prune_failed or removed is None else 0)
 
     # 未登记告警（install-release.md §1 的部署侧对账）：插件目录顶层出现台账之外的代码文件即受阻，
     # 防止「新文件没登记 → 任何部署清单都不知道它 → 选择性部署漏带挂载件」这条事故链
@@ -1409,8 +1427,8 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     # 若与部署同传 --drop-stale-origins：先拿清理前的来源账做甄别（认出已删旧 worktree 留下的字节并放行接管），
     # 随后再把死条目从账本中清掉
     origin = read_origin(target_dir)
-    if args.drop_stale_origins:
-        prune_stale_origins(target_dir, dry_run=args.dry_run)
+    if args.drop_stale_origins and prune_origins(args.dry_run) is None:
+        return finish(1)
     report["bootstrap_domains"] = {group: list(files) for group, files in sorted((registry or {}).items())}
     report["supervisor_live"] = bool(live)
 
@@ -1462,7 +1480,8 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         note = (f"运行中的监督核 PID {live['identity']['pid']}：写完后发布就绪清单并等证据" if live
                 else "没有运行中的主进程监督核：只写文件、不发布清单，ZCode 启动时装配")
         print(f"主进程域 {group}：整组部署 {' '.join(registry[group])}；{note}")
-    if args.dry_run or not todo:
+    def nothing_to_deploy():
+        """没有要写的文件时的收尾（dry-run、计划为空、锁内重算后为空共用）：备份清理与闭包预演照做。"""
         prune_failed = run_backup_prune(target_dir, dry_run=args.dry_run)[1] if args.prune_backups else []
         # 闭包预演（审查修复 M2）：把「计划部署后的字节」代入审计——盘上旧 hub 不含新 require 时
         # 只查盘上字节会假绿灯，正是 2026-12-07 漏带挂载件事故的 dry-run 形态
@@ -1472,6 +1491,9 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             print(f"闭包缺失  {where} → {what}：{why}")
         report["closure_missing"] = [list(gap) for gap in closure_missing]
         return finish(1 if blocked or prune_failed or closure_missing else 0)
+
+    if args.dry_run or not todo:
+        return nothing_to_deploy()
 
     # 语法预检与取证用同一个 Node：--node 只接到默认的 syntax_check 上，注入的替身保持原样
     def check_file(path, name):
@@ -1485,12 +1507,19 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     stack = contextlib.ExitStack()
     try:
         stack.enter_context(file_lock(deploy_lock_path(target_dir), timeout=30.0))
-        if groups:
-            stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
     except FileLockBusy:
         stack.close()
-        print("运行目录正被整包可信同步占用（plugin-runtime.lock），这次没有写入任何文件；稍后重试")
+        print("另一个部署正占着部署锁（等了 30 秒），这次没有写入任何文件；稍后重试")
         return finish(1)
+    runtime_locked = False   # plugin-runtime.lock 整包可信同步也在用：同一个进程只取一次，重复取会自己撞自己
+    if groups:
+        try:
+            stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
+            runtime_locked = True
+        except FileLockBusy:
+            stack.close()
+            print("运行目录正被整包可信同步占用（plugin-runtime.lock），这次没有写入任何文件；稍后重试")
+            return finish(1)
 
     states = {}
     created_backups = []   # 本次运行留下的备份：同轮 --prune-backups 永不删它们
@@ -1504,10 +1533,17 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             plan, report["files"], todo, blocked, groups = _build_plan(origin)
             for step in plan:
                 print(describe(step))
-            if set(groups) - new_groups_before:
-                stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
+            if set(groups) - new_groups_before and not runtime_locked:
+                try:
+                    stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
+                    runtime_locked = True
+                except FileLockBusy:
+                    print("运行目录正被整包可信同步占用（plugin-runtime.lock），重算后要写主进程业务域，"
+                          "这次没有写入任何文件；稍后重试")
+                    return finish(1)
             if not todo:
-                return finish(1 if blocked else 0)
+                stack.close()   # 没有要写的：不占着部署锁做备份清理与闭包审计，走与锁外相同的收尾
+                return nothing_to_deploy()
 
         # 写入前闭包预演（审查修复 M2）：把待部署字节代入审计，缺挂载件在这里拦下——
         # 运行目录未被改动，dry-run 的绿灯承诺在真部署前同样成立
