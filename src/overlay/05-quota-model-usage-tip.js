@@ -817,6 +817,13 @@ function zuMuBlurKeepsTip(anchor) {   // 11 分片 chip / 浮动刷新按钮 blu
 function zuMuCancelHide() {
   if (zuMuHideTimer) { clearTimeout(zuMuHideTimer); zuMuHideTimer = 0; }
 }
+function zuMuEnter(anchor) {   // 11 分片锚点 mouseenter/focus 的接线入口：指针/焦点真正回到本锚点才取消待定的离开隐藏。
+  // v792：数据刷新的重画（showQuotaTip 的「悬停中数据刷新」路径）不得取消——指针已走远时那会让浮层一直悬挂。
+  try {
+    if (typeof quotaTipFor !== "undefined" && quotaTipFor && quotaTipFor !== anchor) return;   // 浮层属于别的锚点：别人的离开排程照走
+    zuMuCancelHide();
+  } catch (e) { }
+}
 function zuMuOnHide() {   // hideQuotaTip 的 mu 侧清理：定时器清零、外点监听即摘、壳复位（含 dispose/stale 路径）
   zuMuCancelHide();
   zuMuDetachDoc();
@@ -872,7 +879,8 @@ function zuMuCacheStore(key, result, failed, noRetry) {   // failed=整包失败
 function zuMuAfterShow(el) {
   if (typeof quotaTip === "undefined" || !quotaTip) return;
   zuMuEnsureWiring();
-  zuMuCancelHide();
+  /* v792：这里不再取消离开隐藏——本函数既被指针/焦点进入触发，也被「悬停中数据刷新」重画触发，
+   * 后者会取消已排程的隐藏，让指针走远后的浮层一直悬挂。取消只走 zuMuEnter（真进入）与浮层 mouseenter。 */
   if (zuMuEscSuppressUntil > zuMuNow() && quotaTipFor === zuMuEscAnchor) { hideQuotaTip(); return; }   // Esc 还焦触发锚点 focus 开浮层：同锚点抑制窗内立即回收
   var view = quotaTip.__zuMuPending || null;
   if (!view) { zuMuCur = null; return; }
@@ -973,7 +981,8 @@ function zuMuPointerDone() {   // QUI-U-03：按下后拖出再松开等 click �
 }
 function zuMuTipLeave() {
   if (!quotaTip.classList.contains("zu-mu")) return;   // legacy 内容不经此（离开关闭归 chip mouseleave 链）
-  if (!zuMuInteractiveOpen()) return;
+  /* v792：不再要求「可交互」——帧变不可交互（无周期/不可用）时外点监听已摘，这里再返回就没人关了，浮层悬挂。 */
+  if (quotaTip.style.display !== "block") return;
   if (!zuMuHideTimer) {
     zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 120);
   }

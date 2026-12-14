@@ -1142,9 +1142,9 @@
           chip.setAttribute("role", "button");
           chip.setAttribute("aria-keyshortcuts", "Enter Space");
           chip.tabIndex = 0;
-          chip.addEventListener("mouseenter", function () { var qT = this; zuChipHoverArm(qT, function () { onQuotaEnter.call(qT); }); });   // v440：悬停门槛（路过不弹；focus 走 onQuotaEnter 原样即时）
+          chip.addEventListener("mouseenter", function () { var qT = this; if (typeof zuMuEnter === "function") zuMuEnter(qT); zuChipHoverArm(qT, function () { onQuotaEnter.call(qT); }); });   // v440：悬停门槛（路过不弹；focus 走 onQuotaEnter 原样即时）；v792：真进入才取消待定的离开隐藏
           chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); if (typeof zuMuLeave !== "function" || !zuMuLeave(chip)) hideQuotaTip(); });   // v756：mu 可交互浮层延迟 260ms 关，其余立即关（锚跨间隙进浮层不关）
-          chip.addEventListener("focus", onQuotaEnter);
+          chip.addEventListener("focus", function () { if (typeof zuMuEnter === "function") zuMuEnter(chip); onQuotaEnter.call(chip); });   // v792：焦点回到锚点同样取消待定的离开隐藏
           chip.addEventListener("blur", function () { if (!(typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(chip))) hideQuotaTip(); });   // v756：焦点进了浮层就不关，否则照旧立即关
           chip.addEventListener("keydown", onRefreshKeydown);
           if (typeof zuMuAnchorKeyDown === "function") chip.addEventListener("keydown", zuMuAnchorKeyDown);   // v756：ArrowUp/Down 把焦点移入选中 Tab（Enter/Space 刷新链不动）
@@ -1294,10 +1294,11 @@
       el.appendChild(contents);
       el.__zuFloat = { title: title, refresh: refresh, contents: contents };
       el.addEventListener("mouseenter", function () {
+        if (typeof zuMuEnter === "function") zuMuEnter(el);   // v792：真进入才取消待定的离开隐藏（刷新重画不取消）
         zuChipHoverArm(el, function () { if (!quotaFloatDrag) showQuotaTip(el); });
       });
       el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (typeof zuMuLeave === "function" && zuMuLeave(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：mu 可交互延迟 260ms 关，其余立即关
-      refresh.addEventListener("focus", function () { showQuotaTip(el); });
+      refresh.addEventListener("focus", function () { if (typeof zuMuEnter === "function") zuMuEnter(el); showQuotaTip(el); });   // v792：焦点回到锚点同样取消待定的离开隐藏
       refresh.addEventListener("blur", function () { if (typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：焦点进浮层不关
       refresh.addEventListener("click", function () {
         var sourceId = el.__zuQ.sourceId;

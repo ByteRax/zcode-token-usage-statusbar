@@ -47802,6 +47802,13 @@ function zuMuBlurKeepsTip(anchor) {   // 11 分片 chip / 浮动刷新按钮 blu
 function zuMuCancelHide() {
   if (zuMuHideTimer) { clearTimeout(zuMuHideTimer); zuMuHideTimer = 0; }
 }
+function zuMuEnter(anchor) {   // 11 分片锚点 mouseenter/focus 的接线入口：指针/焦点真正回到本锚点才取消待定的离开隐藏。
+  // v792：数据刷新的重画（showQuotaTip 的「悬停中数据刷新」路径）不得取消——指针已走远时那会让浮层一直悬挂。
+  try {
+    if (typeof quotaTipFor !== "undefined" && quotaTipFor && quotaTipFor !== anchor) return;   // 浮层属于别的锚点：别人的离开排程照走
+    zuMuCancelHide();
+  } catch (e) { }
+}
 function zuMuOnHide() {   // hideQuotaTip 的 mu 侧清理：定时器清零、外点监听即摘、壳复位（含 dispose/stale 路径）
   zuMuCancelHide();
   zuMuDetachDoc();
@@ -47857,7 +47864,8 @@ function zuMuCacheStore(key, result, failed, noRetry) {   // failed=整包失败
 function zuMuAfterShow(el) {
   if (typeof quotaTip === "undefined" || !quotaTip) return;
   zuMuEnsureWiring();
-  zuMuCancelHide();
+  /* v792：这里不再取消离开隐藏——本函数既被指针/焦点进入触发，也被「悬停中数据刷新」重画触发，
+   * 后者会取消已排程的隐藏，让指针走远后的浮层一直悬挂。取消只走 zuMuEnter（真进入）与浮层 mouseenter。 */
   if (zuMuEscSuppressUntil > zuMuNow() && quotaTipFor === zuMuEscAnchor) { hideQuotaTip(); return; }   // Esc 还焦触发锚点 focus 开浮层：同锚点抑制窗内立即回收
   var view = quotaTip.__zuMuPending || null;
   if (!view) { zuMuCur = null; return; }
@@ -47958,7 +47966,8 @@ function zuMuPointerDone() {   // QUI-U-03：按下后拖出再松开等 click �
 }
 function zuMuTipLeave() {
   if (!quotaTip.classList.contains("zu-mu")) return;   // legacy 内容不经此（离开关闭归 chip mouseleave 链）
-  if (!zuMuInteractiveOpen()) return;
+  /* v792：不再要求「可交互」——帧变不可交互（无周期/不可用）时外点监听已摘，这里再返回就没人关了，浮层悬挂。 */
+  if (quotaTip.style.display !== "block") return;
   if (!zuMuHideTimer) {
     zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 120);
   }
@@ -64214,7 +64223,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v791";   // v790 old → v791 new（浮层所有时间显示统一 yyyy-MM-dd HH:mm:ss 全格式：范围行（含至今/至形态）、内置工具行重置、页脚「更新于」（复用 01 分片 qTimeS）；有效期至/下次续费为官方纯日期无时分可补维持原样；字符串重置时刻回退路径改走 qTimeS 保秒）
+    var VERSION = "v792";   // v791 old → v792 new（指针离开后额度浮层不留悬挂：数据刷新重画不再取消待定的离开隐藏，取消只走锚点真进入与浮层 mouseenter；mu 壳在不可交互帧下离开浮层也关）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -82890,9 +82899,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           chip.setAttribute("role", "button");
           chip.setAttribute("aria-keyshortcuts", "Enter Space");
           chip.tabIndex = 0;
-          chip.addEventListener("mouseenter", function () { var qT = this; zuChipHoverArm(qT, function () { onQuotaEnter.call(qT); }); });   // v440：悬停门槛（路过不弹；focus 走 onQuotaEnter 原样即时）
+          chip.addEventListener("mouseenter", function () { var qT = this; if (typeof zuMuEnter === "function") zuMuEnter(qT); zuChipHoverArm(qT, function () { onQuotaEnter.call(qT); }); });   // v440：悬停门槛（路过不弹；focus 走 onQuotaEnter 原样即时）；v792：真进入才取消待定的离开隐藏
           chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); if (typeof zuMuLeave !== "function" || !zuMuLeave(chip)) hideQuotaTip(); });   // v756：mu 可交互浮层延迟 260ms 关，其余立即关（锚跨间隙进浮层不关）
-          chip.addEventListener("focus", onQuotaEnter);
+          chip.addEventListener("focus", function () { if (typeof zuMuEnter === "function") zuMuEnter(chip); onQuotaEnter.call(chip); });   // v792：焦点回到锚点同样取消待定的离开隐藏
           chip.addEventListener("blur", function () { if (!(typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(chip))) hideQuotaTip(); });   // v756：焦点进了浮层就不关，否则照旧立即关
           chip.addEventListener("keydown", onRefreshKeydown);
           if (typeof zuMuAnchorKeyDown === "function") chip.addEventListener("keydown", zuMuAnchorKeyDown);   // v756：ArrowUp/Down 把焦点移入选中 Tab（Enter/Space 刷新链不动）
@@ -83042,10 +83051,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       el.appendChild(contents);
       el.__zuFloat = { title: title, refresh: refresh, contents: contents };
       el.addEventListener("mouseenter", function () {
+        if (typeof zuMuEnter === "function") zuMuEnter(el);   // v792：真进入才取消待定的离开隐藏（刷新重画不取消）
         zuChipHoverArm(el, function () { if (!quotaFloatDrag) showQuotaTip(el); });
       });
       el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (typeof zuMuLeave === "function" && zuMuLeave(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：mu 可交互延迟 260ms 关，其余立即关
-      refresh.addEventListener("focus", function () { showQuotaTip(el); });
+      refresh.addEventListener("focus", function () { if (typeof zuMuEnter === "function") zuMuEnter(el); showQuotaTip(el); });   // v792：焦点回到锚点同样取消待定的离开隐藏
       refresh.addEventListener("blur", function () { if (typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：焦点进浮层不关
       refresh.addEventListener("click", function () {
         var sourceId = el.__zuQ.sourceId;
