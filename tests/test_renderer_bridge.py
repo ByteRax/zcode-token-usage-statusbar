@@ -27,6 +27,7 @@ try:
 except OSError:
     HOST_ACCESSIBLE = False
 PANE_ANCHORS = {
+    '4.2.1': b'"data-testid":YC(MUe,e),"data-session-id":t??`draft`,',
     '4.2.0': b'"data-testid":XS(fWe,e),"data-session-id":t??`draft`,',
     '3.19.0': b'"data-testid":cw(gWe,e),"data-session-id":t??`draft`,',
     '3.18.2': b'"data-testid":aC(YVe,e),"data-session-id":t??`draft`,',
