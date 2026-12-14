@@ -17633,6 +17633,14 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * mask-image 为 none（4.1.2 同判，v0.4.6 自检同口径，补丁自动停用）。验收脚本两处断言圈定到本场景
    * 14 键（timer=T1 由观测开关驱动，不经补丁开关）为本次活窗实证补的 QA 修复。 */
   "4.2.0": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  /* 2026-12-14 真机验收通过（ZCode 4.2.1 / Electron 44.7.0 / Windows 10.0.26300 x64，用户主窗口活体验收，维护者当场授权）。
+   * 同七项：P-observe PASS（12s 帧 n=1642、P50 16.7ms、P95 40.4ms、长任务 1）；P-patches 旁路逐项装/卸链 PASS
+   * （装得上：单项开 9 applied、依赖项正确 deferred(needs-throttle)、卸得净：基线与收尾全 off、无残留 applied、
+   * 配置逐字节恢复、零控制台错误，accept-live-r1）；A/B 交替 3×20s（无会话流式输出）帧 P95 开侧逐轮不劣于关侧
+   * （off 33.5/16.8/16.8 vs on 33.4/16.8/16.8）、P50 恒 16.7ms、长任务数同量级（ab-421.json，每轮「开」侧七项全
+   * applied）。mask 不登记：
+   * 真实会话消息层 computed mask-image 为 none（4.1.2/4.2.0 同判，v0.4.6 自检同口径，补丁自动停用）。 */
+  "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
@@ -64444,7 +64452,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v793";   // v792 old → v793 new（套餐额度浮层重置时间视觉层级：独立重置区、倒计时主显＋绝对时间辅显、内置工具时间降级；单一定时器局部更新，不重建 DOM、不新增请求）
+    var VERSION = "v794";   // v793 old → v794 new（ZCode 4.2.1 性能补丁真机验收登记：七项常规优化在 4.2.1 上过验收门，「均衡」可选、自定义里已开的即时生效；仅登记表新增一个版本条目，无行为代码改动）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
