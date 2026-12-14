@@ -2,7 +2,7 @@
 // A08 · P5 集成端到端（真实拼接，尽量少用替身）：
 //   真实 createQuotaClient（夹具凭据 + HTTP 桩，写法照 tests/quota-client.test.cjs）
 //   → 真实 domain-quota-detail.cjs 处理器（沙箱切片，写法照 tests/inject-quota-detail.test.cjs，
-//     但 spawn 用真实 `python3 -B zusage.py quota-usage <json>`）
+//     但 spawn 用真实解释器跑 `-B zusage.py quota-usage <json>`）
 //   → 临时合成账本（用完即删，绝不读真实宿主库）
 //   → 回执 → tests/helpers/quota-chip-harness.cjs 喂回渲染端 → 断言浮层 HTML 数值/范围/归属/Tab/行高亮。
 process.env.TZ = "Asia/Shanghai";   // 文案确定性（与 A07 基线口径一致；node --test 每文件独立进程）
@@ -14,6 +14,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 const crypto = require("node:crypto");
 const { spawn: realSpawn } = require("node:child_process");
+// 真实解释器按平台解析（与 tests/domain-performance.test.cjs 同款）：Windows 上 PATH 上只有 python、没有 python3
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === "win32" ? "python" : "python3");
 
 const W = path.join(__dirname, "..");
 const Q = require(path.join(W, "quota-client.cjs"));
@@ -82,7 +84,7 @@ function makeClient({ token = "jwt.a08.token" } = {}) {
 }
 
 /* ---------- 域沙箱（真实 spawn 真实 Python；Date 可控以便新鲜窗/桶位确定性） ---------- */
-function makeDomain({ client, dir, exe = "python3", clock = { t: T0 }, spawnImpl } = {}) {
+function makeDomain({ client, dir, exe = PY, clock = { t: T0 }, spawnImpl } = {}) {
   const spawns = [];
   const replies = new Map();   // requestId → 回执
   const sandbox = {
@@ -121,7 +123,7 @@ async function buildLedger(t, dir, rows) {
     "    con.execute('insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', row)\n" +
     "con.commit(); con.close()\n");
   await new Promise((resolve, reject) => {
-    const p = realSpawn("python3", ["-I", path.join(dir, "build_ledger.py")], { timeout: 20000 });
+    const p = realSpawn(PY, ["-I", path.join(dir, "build_ledger.py")], { timeout: 20000 });
     p.on("close", (c) => (c === 0 ? resolve() : reject(new Error("ledger build failed " + c))));
     p.on("error", reject);
   });
@@ -321,7 +323,7 @@ test("CACHE-02 历史修订与删除：新鲜窗过后重建反映 UPDATE/DELETE
   assert.equal(first.periods.weekly.metrics.totalTokens, EXPECT.total);
   // 修订：改一条已聚合行的 token → tick 越过 FRESH_MS(15s) → 重建反映修订
   await new Promise((resolve, reject) => {
-    const p = realSpawn("python3", ["-I", "-c",
+    const p = realSpawn(PY, ["-I", "-c",
       "import sqlite3; con = sqlite3.connect(" + JSON.stringify(path.join(chain.dir, "ledger.sqlite")) + "); " +
       "con.execute('UPDATE model_usage SET computed_total_tokens = 9999, output_tokens = 8888 WHERE id = ?', ('r1',)); con.commit(); con.close()"], { timeout: 20000 });
     p.on("close", (c) => (c === 0 ? resolve() : reject(new Error("update failed " + c))));
@@ -333,7 +335,7 @@ test("CACHE-02 历史修订与删除：新鲜窗过后重建反映 UPDATE/DELETE
   assert.equal(second.periods.weekly.metrics.outputTokens, 8888 + 200, "修订后的输出进聚合");
   // 删除：删一条行 → 同理反映
   await new Promise((resolve, reject) => {
-    const p = realSpawn("python3", ["-I", "-c",
+    const p = realSpawn(PY, ["-I", "-c",
       "import sqlite3; con = sqlite3.connect(" + JSON.stringify(path.join(chain.dir, "ledger.sqlite")) + "); " +
       "con.execute('DELETE FROM model_usage WHERE id = ?', ('r2',)); con.commit(); con.close()"], { timeout: 20000 });
     p.on("close", (c) => (c === 0 ? resolve() : reject(new Error("delete failed " + c))));
