@@ -72,9 +72,11 @@ class EnvCase(unittest.TestCase):
         return con
 
     # ---- 子进程（真实 CLI）----
-    def run_cli(self, db, *args):
+    def run_cli(self, db, *args, extra_env=None):
         env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
         env.update(ZCODE_SESSION_DB_PATH=str(db), HOME=str(self.home), USERPROFILE=str(self.home))
+        if extra_env:
+            env.update(extra_env)
         out = subprocess.run([sys.executable, "-B", str(REPO / "zusage.py"), *args], capture_output=True,
                              encoding="utf-8", env=env, stdin=subprocess.DEVNULL, timeout=60)
         return out
@@ -94,6 +96,20 @@ class PerfReadSessionReadTests(EnvCase):
                                  " order by completed_at", (fx.SID["a"],))
         self.assertEqual([r["id"] for r in rows], ["w1", "w2", "w3", "p1", "p2", "m1", "live1"])
         self.assertTrue(all(isinstance(r, dict) for r in rows))
+
+    def test_read_iter_streams_same_guard_and_limit(self):
+        """read_iter 与 read 同守卫同口径：dict 行逐块产出、limit 是产出行上限、
+        非法语句与已关闭一样拒绝。"""
+        rows = list(self.session.read_iter("select id from model_usage order by completed_at"
+                                           " limit 5", limit=3))
+        self.assertEqual([r["id"] for r in rows], ["w1", "w2", "w3"])
+        self.assertTrue(all(isinstance(r, dict) for r in rows))
+        # 守卫在本调用帧立即执行（不等首次 next）——直接调用、不包 list()
+        with self.assertRaises(ValueError):
+            self.session.read_iter("delete from model_usage")
+        self.session.close()
+        with self.assertRaises(ValueError):
+            self.session.read_iter("select 1 as a")
 
     def test_read_accepts_with_leading_comments_and_trailing_semicolon(self):
         self.assertEqual(self.session.read("  select 1 as a ;"), [{"a": 1}])
@@ -1190,6 +1206,15 @@ class PerfOverviewCoverageTests(EnvCase):
     TZ = 480
     TZ_MS = 480 * 60000
 
+    def run_cli(self, db, *args, **kw):
+        # 截断机制的夹具按 20000 的旧行数手算；生产默认已提到 12 万（覆盖 30 天），
+        # 这里用 env 把上限钉回 20000——机制测试钉口径，不依赖生产数值。
+        # 拷贝后再改：不得原地变异调用方传入的 extra_env（审查 MINOR）。
+        extra = dict(kw.pop("extra_env", None) or {})
+        extra["ZUSAGE_PERF_HIST_SCAN_MAX"] = "20000"
+        kw["extra_env"] = extra
+        return super().run_cli(db, *args, **kw)
+
     def _mkdb(self, path, stamps):
         con = sqlite3.connect(str(path))
         con.executescript(fx.SCHEMA)
@@ -1253,12 +1278,11 @@ class PerfOverviewCoverageTests(EnvCase):
         边界桶必须 partial（60 行只读到 40 的情形），不得冒充 complete。"""
         now = int(time.time() * 1000)
         day0 = (now + self.TZ_MS) // 86400000 * 86400000 - self.TZ_MS
-        # _mkdb 的 stamps 是 started_at（completed_at = stamps + 5000）：这里全部预扣 5000，
-        # 让 completed_at 精确落在目标位置——并列 10 行的 completed_at 恰＝本地日界 day0
+        # 扫描/分桶轴＝started_at：并列 10 行的 started_at 恰＝本地日界 day0
         day0 -= 86400000   # 去时爆：锚昨天＝永远完整日
-        stamps = [day0 + (k % 8) * 3600000 + k * 7 + 1000 - 5000 for k in range(19995)]   # 锚日 19995 行（completed 全 > 界）
-        stamps += [day0 - 5000] * 10                                                      # 界上并列 10 行（completed_at 恰=日界）
-        stamps += [day0 - 12 * 3600000 + k - 5000 for k in range(3)]                      # 前日白天 3 行
+        stamps = [day0 + (k % 8) * 3600000 + k * 7 + 1000 for k in range(19995)]   # 锚日 19995 行（started 全 > 界）
+        stamps += [day0] * 10                                                      # 界上并列 10 行（started_at 恰=日界）
+        stamps += [day0 - 12 * 3600000 + k for k in range(3)]                      # 前日白天 3 行
         db = self.dir / "tie" / "db.sqlite"
         self.dir.joinpath("tie").mkdir(parents=True, exist_ok=True)
         self._mkdb(db, stamps)

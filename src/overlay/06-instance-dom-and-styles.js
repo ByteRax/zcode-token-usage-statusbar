@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v785";   // v784 old → v785 new（行并入 ⚙ 甩最左根修：csApplyRowLayout 三处盖章（格/⚙⋯尾件/✂线）由「只比 __zuCsSide 记账」改「记账＋实际 style.order 双核对」——引用失效宽限重试窗（csMode=false）里 morph 抹格子内联 order 而记账存活、side 未变，补写被永久跳过，⚙ 独挂 -1 甩到最左且不自愈（2026-12-14 真机探针实证；真回退路径先跑 csLooseClean 不中招）；同族：合并速度格 stamp 同款双核对（贴边直角哨兵，审查 MINOR-1）；胶囊 ⚙ 图标偏左 2px 根修：⚙ 单独对称内距 9/9——共享胶囊皮 8/10 是给「图标+尾文」的格与 ⋯，纯图标钮被连带不对称（真机 leftGap 8.5/rightGap 10.5 实证））
+    var VERSION = "v786";   // v785 old → v786 new（12-14 性能与读数批：模型图例显示完整模型名（截短简称退役）；内核 perf 扫描上限 2 万→12 万＋分块流式（ReadSession.read_iter/_perf_scan_desc 生成器、history/models 一遍化、在途行不算损伤）；查表时间轴统一 started_at（走既有索引、跨日按开始日归桶）；轮次池 10→20（旧轮预览瘦身保 32KiB）；面板时间行完整日期 yyyy-MM-dd HH:mm；气泡速度取档位色并随浅色主题、下钻空速点不画；最近轮并入确认归属的子代理请求（UA3.2 权威链复用，速度/输出/模型/逐次含子、构成保持主线程、requests 经 sub_scope 同受过滤窗）；气泡上横移只让开不换点、随面板同步浅色；并行执行态显示实际模型名；「首字延迟 P50」改叫「出字前等待」）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
