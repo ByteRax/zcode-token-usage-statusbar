@@ -4137,40 +4137,61 @@ function createQuotaClient(opts) {
       models: order.map(function (c) { return models[c]; }), startMs: startMs, endMs: endMs, fetchedAtMs: fetchedAtMs };
   }
   function refreshOfficialPlan(st) {
+    /* v790 凭据候选序：secrets bigmodel.webToken（手工网页 JWT，优先）→ zcode 自带的 bigmodel 登录态
+     * （st.cred 即额度拉取同一把宿主令牌，同账号同源接口；零手工配置）。全候选 401 → 30 分钟冷却回退本机。 */
+    var cands = [];
     var webToken = ((j.secrets.sources || {}).bigmodel || {}).webToken;
-    if (typeof webToken !== "string" || !webToken) { st.official = null; return; }
+    if (typeof webToken === "string" && webToken) cands.push(webToken);
+    if (st.cred && st.cred.source === "host" && typeof st.cred.token === "string" && st.cred.token &&
+        cands.indexOf(st.cred.token) < 0) cands.push(st.cred.token);
+    if (!cands.length) { st.official = null; return; }
     var t = now();
     st.official = st.official || { chunks: new Map(), nextTry: 0, inFlight: false, data: null };
     if (st.official.inFlight || t < st.official.nextTry) return;
     var planStart = typeof st.value.plan.validStartMs === "number" ? st.value.plan.validStartMs : null;
     if (!planStart || planStart > t) return;
     st.official.inFlight = true;
-    var headers = { authorization: webToken, accept: "application/json", "user-agent": OFFICIAL_UA };
     (async () => {
-      var endMs = t, parts = [], refetch = 0;
-      var s = planStart;
-      while (s <= endMs) {
-        var dayEnd = officialDayEnd(s + OFFICIAL_CHUNK_MS);
-        var ce = Math.min(dayEnd, endMs);
-        var key = officialIso(s).slice(0, 10);
-        var cached = st.official.chunks.get(key);
-        if (cached && (ce < t - 48 * 3600 * 1000 ? t - cached.at < OFFICIAL_DONE_TTL_MS : t - cached.at < OFFICIAL_MIN_MS)) {
-          parts.push(cached.body);
-        } else {
-          var body = await j.http.getJson(OFFICIAL_ORIGIN + "/api/monitor/token-usage/usage-detail?startTime=" +
-            encodeURIComponent(officialIso(s)) + "&endTime=" + encodeURIComponent(officialIso(ce)) +
-            "&type=1&usageType=MODEL", headers);
-          if (!body || body.success !== true || !body.data) {
-            if (body && body.code === 401) { st.official.nextTry = t + OFFICIAL_AUTH_FAIL_MS; return; }   // 令牌失效：冷却回退本机
-            throw qErr("network_error", "official usage " + (body && body.msg || "bad body"));
+      var endMs = t, usedKind = "";
+      for (var ci = 0; ci < cands.length; ci++) {
+        try {
+          var headers = { authorization: cands[ci], accept: "application/json", "user-agent": OFFICIAL_UA };
+          var parts = [], refetch = 0;
+          var s = planStart;
+          while (s <= endMs) {
+            var dayEnd = officialDayEnd(s + OFFICIAL_CHUNK_MS);
+            var ce = Math.min(dayEnd, endMs);
+            var key = officialIso(s).slice(0, 10);
+            var cached = st.official.chunks.get(key);
+            if (cached && (ce < t - 48 * 3600 * 1000 ? t - cached.at < OFFICIAL_DONE_TTL_MS : t - cached.at < OFFICIAL_MIN_MS)) {
+              parts.push(cached.body);
+            } else {
+              var body = await j.http.getJson(OFFICIAL_ORIGIN + "/api/monitor/token-usage/usage-detail?startTime=" +
+                encodeURIComponent(officialIso(s)) + "&endTime=" + encodeURIComponent(officialIso(ce)) +
+                "&type=1&usageType=MODEL", headers);
+              if (!body || body.success !== true || !body.data) {
+                /* 令牌失效：换下一候选；已成功块在缓存里，换候选重试当前块不重复计费 */
+                if (body && body.code === 401) throw qErr("auth_failed", "official usage 401");
+                throw qErr("network_error", "official usage " + (body && body.msg || "bad body"));
+              }
+              st.official.chunks.set(key, { at: t, body: body });
+              parts.push(body); refetch += 1;
+            }
+            s = ce + 1;
           }
-          st.official.chunks.set(key, { at: t, body: body });
-          parts.push(body); refetch += 1;
+          usedKind = ci === 0 ? "web" : "host";
+          break;
+        } catch (e) {
+          /* 401 且还有候选：换下一个；非鉴权失败或候选用尽：冷却（保留旧数据）回退本机 */
+          if (!(e && e.code === "auth_failed") || ci >= cands.length - 1) {
+            st.official.nextTry = t + (e && e.code === "auth_failed" ? OFFICIAL_AUTH_FAIL_MS : OFFICIAL_MIN_MS);
+            return;
+          }
         }
-        s = ce + 1;
       }
       var agg = officialAggregate(parts, planStart, endMs, now());
       agg.refetchedChunks = refetch;
+      agg.tokenKind = usedKind;   // "web"=手工 webToken；"host"=zcode 自带登录态
       st.official.data = agg;
       st.official.nextTry = t + OFFICIAL_MIN_MS;
       st.muOfficialStamp = agg.fetchedAtMs;   // 让 muView 缓存失效，下一帧带上官方块
