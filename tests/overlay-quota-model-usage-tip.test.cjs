@@ -115,7 +115,7 @@ test('新布局结构：3 周期 → tablist/tab/tabpanel/窗口行 aria-pressed
   assert.equal(v.fields.price, '≈ $2.66');
   assert.equal(v.fields.priceDetail, '历史账号未确认 · API 牌价估算');
   assert.equal(v.fields.scope, '供应商本机记录');
-  assert.equal(v.fields.range, '12-11 06:32 至今', 'endAtMs 未来边界 → 至今');
+  assert.equal(v.fields.range, '2025-12-11 06:32:10 至今', 'endAtMs 未来边界 → 至今');
   assert.match(v.fields.note, /额度为官方账号池 · 消费来自本机记录/);
   assert.equal(v.tabAttrs.fiveHour.selected, true, 'roving tabindex 选中位');
   assert.equal(v.tabAttrs.weekly.tabindex, '-1');
@@ -140,7 +140,7 @@ test('结构/选中：默认选最短 confirmed；选择切换 fields/attrs 跟�
   const v = mu.cur();
   assert.equal(v.selected, 'weekly');
   assert.equal(v.fields.price, '≈ $30.40', '面板数值跟随选择');
-  assert.equal(v.fields.range, '12-11 06:32 至今', 'endAtMs 未来边界 → 至今');
+  assert.equal(v.fields.range, '2025-12-11 06:32:10 至今', 'endAtMs 未来边界 → 至今');
   assert.equal(v.tabAttrs.weekly.selected, true);
   assert.equal(v.tabAttrs.fiveHour.selected, false);
   assert.equal(v.winByPeriod.fiveHour.pressed, 'false');
@@ -179,7 +179,7 @@ test('approximate 关联：中性内描边、无完整选中态；说明行给�
   assert.match(v.fields.note, /近 5 小时不等于官方额度窗口；仅供应商范围/);
   assert.equal(v.fields.scope, '供应商本机记录 · 非官方周期', 'QUI-C-06：approximate 周期范围行追加非官方周期');
   assert.match(tip.innerHTML, /近 5 小时/, 'Tab 标签带「近」');
-  assert.equal(v.fields.range, '12-11 03:32 至 08:32', 'recent5h 已结束区间照常显「至」');
+  assert.equal(v.fields.range, '2025-12-11 03:32:10 至 2025-12-11 08:32:10', 'recent5h 已结束区间照常显「至」');
 });
 
 test('statsAvailable=false：不出 Tab/面板，只给原因行；不发请求；mouseleave 立即关', () => {
@@ -644,11 +644,11 @@ test('纯函数：范围行文案、选择记忆键、instancesHash、价格/说
   const mu = h.window.__zuMuTest;
   assert.ok(mu, '测试挂钩已装');
   const P = (s, e) => ({ available: true, startAtMs: s, endAtMs: e });
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '12-10 12:55 至 15:13', '同日');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 8, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '12-08 12:55 至 12-10 15:13', '跨日（已结束）');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), null), NOW), '12-10 12:55 至今', '开区间');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW + 3 * 3600e3), NOW), '12-10 12:55 至今', 'endAtMs 是未来边界（reset/次日 0 点）→ 至今');
-  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW - 3600e3), NOW), '12-10 12:55 至 12-11 07:32', '已结束固定窗（跨日）照常显「至」');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '2025-12-10 12:55:00 至 2025-12-10 15:13:00', '同日');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 8, 4, 55), Date.UTC(2025, 11, 10, 7, 13)), NOW), '2025-12-08 12:55:00 至 2025-12-10 15:13:00', '跨日（已结束）');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), null), NOW), '2025-12-10 12:55:00 至今', '开区间');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW + 3 * 3600e3), NOW), '2025-12-10 12:55:00 至今', 'endAtMs 是未来边界（reset/次日 0 点）→ 至今');
+  assert.equal(mu.rangeText(P(Date.UTC(2025, 11, 10, 4, 55), NOW - 3600e3), NOW), '2025-12-10 12:55:00 至 2025-12-11 07:32:10', '已结束固定窗（跨日）照常显「至」');
   assert.equal(mu.rangeText(P(null, Date.UTC(2025, 11, 10, 7, 13)), NOW), '本地记录以来', '无起点');
   assert.equal(mu.rangeText({ available: false, reason: 'awaiting_refresh', startAtMs: 1, endAtMs: 2 }, NOW), '额度窗口已重置，等待刷新');
   assert.equal(mu.memKey({ sid: '', sourceId: 'bigmodel' }), '|bigmodel', '空 sid 拼键不炸');
@@ -691,7 +691,7 @@ test('v789：窗口行重置时刻为 yyyy-MM-dd HH:mm:ss 全格式且 qt-mu-res
   assert.ok(/class="qt-mu-reset" data-qi-f="wrs-fiveHour"/.test(tip.innerHTML), '重置时间用 qt-mu-reset 显著样式');
   assert.ok(!/class="qt-mu-small" data-qi-f="wrs-/.test(tip.innerHTML), '窗口行不再用弱化 qt-mu-small');
   // 内置工具行保持紧凑格式（meta-0 含 HH:mm 级重置）
-  assert.match(v.fields['meta-0'], /\d{2}-\d{2} \d{2}:\d{2} 重置/, '内置工具行仍为紧凑格式');
+  assert.match(v.fields['meta-0'], /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 重置/, 'v791：内置工具行重置也统一全格式');
 });
 test('UI-05：真实 0 显 0、缺失显 —、无样本速度显 —（empty / ok / partial 三态，QUI-D-06）', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
