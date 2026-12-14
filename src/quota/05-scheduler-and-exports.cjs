@@ -232,6 +232,87 @@ function createQuotaClient(opts) {
     log("quota settle:", st.id, code, st.lastError);
     if (onUpdate && notify !== false) onUpdate();
   }
+  /* ---------- 官方套餐消耗（v788 additive）：bigmodel.cn 网页控制台用量接口 ----------
+   * 凭据 = quota-secrets.json sources.bigmodel.webToken（网页 JWT，非 API Key；实测 org/project 头不必、
+   * cookie 不必；HTTP 200 + body.code=401 = 令牌失效）。activity（≤366 天逐日 totalTokens）与
+   * usage-detail（≤31 天，分模型 input/output/cached）两用；套餐期 >31 天按 30 天分块（日界对齐，
+   * 已完块缓存 24h，当前块每轮刷新）。失败/缺 token 一律静默回退本机，绝不拖累额度主链。 */
+  var OFFICIAL_ORIGIN = "https://bigmodel.cn";
+  var OFFICIAL_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+  var OFFICIAL_MIN_MS = 5 * 60 * 1000, OFFICIAL_AUTH_FAIL_MS = 30 * 60 * 1000;
+  var OFFICIAL_CHUNK_MS = 30 * 86400 * 1000, OFFICIAL_DONE_TTL_MS = 24 * 3600 * 1000;
+  function officialIso(ms) {
+    var d = new Date(ms);
+    function p2(n) { return (n < 10 ? "0" : "") + n; }
+    return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+  }
+  function officialDayEnd(ms) {   // ms 所在本地日的最后一毫秒
+    var d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
+  }
+  function officialAggregate(parts, startMs, endMs, fetchedAtMs) {
+    var models = {}, order = [], i, j;
+    var total = 0, input = 0, output = 0, cached = 0, uncached = 0;
+    for (i = 0; i < parts.length; i++) {
+      var mu = parts[i] && parts[i].data && parts[i].data.modelUsage;
+      var list = (mu && mu.modelDataList) || [];
+      for (j = 0; j < list.length; j++) {
+        var m = list[j], row = models[m.modelCode];
+        if (!row) { row = models[m.modelCode] = { code: m.modelCode, name: m.modelName || m.modelCode, totalTokens: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, uncachedInputTokens: 0 }; order.push(m.modelCode); }
+        var add = function (arr, f) { row[f] += arr.reduce(function (x, y) { return x + (y || 0); }, 0); };
+        if (m.totalTokensUsage) add(m.totalTokensUsage, "totalTokens");
+        if (m.inputTokensUsage) add(m.inputTokensUsage, "inputTokens");
+        if (m.outputTokensUsage) add(m.outputTokensUsage, "outputTokens");
+        if (m.cachedInputTokensUsage) add(m.cachedInputTokensUsage, "cachedInputTokens");
+        if (m.uncachedInputTokensUsage) add(m.uncachedInputTokensUsage, "uncachedInputTokens");
+      }
+    }
+    for (i = 0; i < order.length; i++) { var r = models[order[i]]; total += r.totalTokens; input += r.inputTokens; output += r.outputTokens; cached += r.cachedInputTokens; uncached += r.uncachedInputTokens; }
+    return { v: 1, totalTokens: total, inputTokens: input, outputTokens: output, cachedInputTokens: cached,
+      uncachedInputTokens: uncached, cacheHitRate: input > 0 ? Math.round((1 - uncached / input) * 1000) / 1000 : null,
+      models: order.map(function (c) { return models[c]; }), startMs: startMs, endMs: endMs, fetchedAtMs: fetchedAtMs };
+  }
+  function refreshOfficialPlan(st) {
+    var webToken = ((j.secrets.sources || {}).bigmodel || {}).webToken;
+    if (typeof webToken !== "string" || !webToken) { st.official = null; return; }
+    var t = now();
+    st.official = st.official || { chunks: new Map(), nextTry: 0, inFlight: false, data: null };
+    if (st.official.inFlight || t < st.official.nextTry) return;
+    var planStart = typeof st.value.plan.validStartMs === "number" ? st.value.plan.validStartMs : null;
+    if (!planStart || planStart > t) return;
+    st.official.inFlight = true;
+    var headers = { authorization: webToken, accept: "application/json", "user-agent": OFFICIAL_UA };
+    (async () => {
+      var endMs = t, parts = [], refetch = 0;
+      var s = planStart;
+      while (s <= endMs) {
+        var dayEnd = officialDayEnd(s + OFFICIAL_CHUNK_MS);
+        var ce = Math.min(dayEnd, endMs);
+        var key = officialIso(s).slice(0, 10);
+        var cached = st.official.chunks.get(key);
+        if (cached && (ce < t - 48 * 3600 * 1000 ? t - cached.at < OFFICIAL_DONE_TTL_MS : t - cached.at < OFFICIAL_MIN_MS)) {
+          parts.push(cached.body);
+        } else {
+          var body = await j.http.getJson(OFFICIAL_ORIGIN + "/api/monitor/token-usage/usage-detail?startTime=" +
+            encodeURIComponent(officialIso(s)) + "&endTime=" + encodeURIComponent(officialIso(ce)) +
+            "&type=1&usageType=MODEL", headers);
+          if (!body || body.success !== true || !body.data) {
+            if (body && body.code === 401) { st.official.nextTry = t + OFFICIAL_AUTH_FAIL_MS; return; }   // 令牌失效：冷却回退本机
+            throw qErr("network_error", "official usage " + (body && body.msg || "bad body"));
+          }
+          st.official.chunks.set(key, { at: t, body: body });
+          parts.push(body); refetch += 1;
+        }
+        s = ce + 1;
+      }
+      var agg = officialAggregate(parts, planStart, endMs, now());
+      agg.refetchedChunks = refetch;
+      st.official.data = agg;
+      st.official.nextTry = t + OFFICIAL_MIN_MS;
+      st.muOfficialStamp = agg.fetchedAtMs;   // 让 muView 缓存失效，下一帧带上官方块
+      if (onUpdate) onUpdate();
+    })().catch(() => { st.official.nextTry = now() + OFFICIAL_MIN_MS; }).finally(() => { st.official.inFlight = false; });
+  }
   function settleOk(st, ep, value) {
     if (ep !== st.epoch) return;
     st.value = value;
@@ -245,6 +326,7 @@ function createQuotaClient(opts) {
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
     if (st.id === "bigmodel") {   // 自动核销：评估 + 高水位提频
       autoRestoreFill(value);
+      try { refreshOfficialPlan(st); } catch (eOff) { }   // v788：官方套餐消耗（缺 webToken/失败静默，绝不拖累主链）
       const hw = autoHighWaterCall();
       if (hw > 0) st.nextAt = Math.min(st.nextAt, now() + hw);
       maybeAutoReset("quota_settle");
@@ -537,10 +619,13 @@ function createQuotaClient(opts) {
   function muViewOf(st, v) {
     const t = now();
     const bucket = Math.floor(t / 300000);
-    if (st.muCache && st.muStamp === st.value && st.muBucket === bucket) return st.muCache;
+    const offStamp = st.official && st.official.data ? st.official.data.fetchedAtMs : 0;
+    if (st.muCache && st.muStamp === st.value && st.muBucket === bucket && st.muOfficialStamp === offStamp) return st.muCache;
     const mu = buildModelUsagePeriods({ sourceId: st.id, adapterId: String(st.id).split(":")[0],
       entry: v, now: t, generation: modelUsageGeneration(st) });
-    st.muStamp = st.value; st.muBucket = bucket; st.muCache = mu;
+    /* v788 additive：官方套餐消耗（bigmodel webToken 在场且拉取成功才有；旧渲染端判空忽略） */
+    if (st.official && st.official.data) mu.officialPlan = st.official.data;
+    st.muStamp = st.value; st.muBucket = bucket; st.muOfficialStamp = offStamp; st.muCache = mu;
     return mu;
   }
   function entryView(st) {
