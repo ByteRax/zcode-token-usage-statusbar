@@ -237,7 +237,13 @@ def _macos_reseal_after_write():
     在场也不再弹）。两步都失败只留提示不阻塞安装：asar 改写本身已成功，最坏退回用户
     手动豁免的旧世界。已知窗口：更新器自动重启若抢在重签完成前发生，那一拍仍可能弹
     一次（重签随即完成，下次启动干净）；彻底消窗口需把重签塞进替换与首启之间，暂无
-    更快的可靠手段。bundle 结构不对（asar 不在 .app 内，测试目录等）不做任何系统操作。"""
+    更快的可靠手段。bundle 结构不对（asar 不在 .app 内，测试目录等）不做任何系统操作。
+
+    代价（issue #928）：ad-hoc 重签会把 bundle 的签名要求换成 cdhash，ZCode 的更新器
+    （Squirrel.Mac）拿它校验官方更新包过不了——ZCode 自带的自动更新从此失败（点「重启
+    并更新」后打开的还是旧版本），只能从官网手动装新版；剥离注入同样走这里重签，所以
+    卸载本插件也换不回厂商签名。重签成功时固定输出一行提示，/zusage-doctor 的「ZCode
+    自动更新」一行与用户指南「Mac 上手动升级 ZCode」同口径。"""
     if not IS_MAC:
         return
     bundle = ASAR.parent.parent.parent   # <bundle>.app/Contents/Resources/app.asar
@@ -262,6 +268,12 @@ def _macos_reseal_after_write():
                     f"若启动提示「已损坏」，在「系统设置 → 隐私与安全性」里点一次「仍要打开」即可。",
                     f"(macOS re-sign failed ({res.stderr.decode('utf-8', 'replace').strip()[:160]}); "
                     f"if launch reports damage, use System Settings → Privacy & Security → Open Anyway once.)"),
+                  file=sys.stderr)
+        else:
+            print(L("（已重新签名：此后这台 Mac 上 ZCode 自带的自动更新会失败；升级 ZCode 请从官网"
+                    "下载最新版手动安装，见用户指南「Mac 上手动升级 ZCode」。）",
+                    "(re-signed: ZCode's own auto-update will fail on this Mac from now on; to upgrade "
+                    "ZCode, download the latest version from the official site and install it manually.)"),
                   file=sys.stderr)
     except (OSError, subprocess.SubprocessError):
         pass
