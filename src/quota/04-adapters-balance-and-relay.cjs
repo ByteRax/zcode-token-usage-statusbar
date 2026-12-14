@@ -435,11 +435,22 @@ function normalizeOpencodeGoStatus(body) {
       used, total, remaining: total != null && used != null ? Math.max(0, total - used) : null,
       currency: "USD",
     };
+    /* 周期引擎（A03 additive）：控制台 meters 自带窗起点（2026-11-15 实测形状），
+     * resetOf 透传（缺失/非法不给键）；month 档响应无 startsAt，维持现状不造。 */
+    const startsAt = resetOf(m.startsAt);
+    if (startsAt != null) windows[pair[1]].startsAt = startsAt;
   }
   /* 缺某窗（字段漂移/该档无此窗）时不拿兜底整数百分比补洞：避免不同来源/时刻的数据
    * 混在同一张卡上；全部窗都缺失才整源回落，下一拍控制台恢复即自愈。 */
   if (!Object.keys(windows).length) return null;
-  return { label: "OpenCode Go", kind: "plan", windows: windows };
+  const out = { label: "OpenCode Go", kind: "plan", windows: windows };
+  /* 周期引擎（A03 v1.2 additive）：access 订阅周期两端都经 resetOf 可解析且 end>start
+   * 才给 accessPeriod 键；Date.parse 拒绝 date-only，格式未验证的值不给键。 */
+  const apStart = resetOf(access.startsAt), apEnd = resetOf(access.endsAt);
+  const asMs = typeof apStart === "number" ? apStart : apStart != null ? Date.parse(apStart) : NaN;
+  const aeMs = typeof apEnd === "number" ? apEnd : apEnd != null ? Date.parse(apEnd) : NaN;
+  if (isFinite(asMs) && isFinite(aeMs) && aeMs > asMs) out.accessPeriod = { startsAt: apStart, endsAt: apEnd };
+  return out;
 }
 function normalizeOpencodeGo(body) {
   const usage = body && typeof body === "object" && !Array.isArray(body) &&
@@ -567,7 +578,8 @@ function normalizeR4(keyBody, metaBody) {
       /* ceiling=null 是「该窗不限速」语义，不是 0 额度：跳过，绝不造 0% 假窗口。 */
       if (ceiling == null || !(ceiling > 0) || consumed == null || consumed < 0) continue;
       const left = num(lw.remaining_usd);
-      const name = r4WindowName(num(lw.duration_seconds));
+      const durSec = num(lw.duration_seconds);
+      const name = r4WindowName(durSec);
       if (!name) continue;
       const win = {
         percent: Math.round(clampPct((consumed / ceiling) * 100) * 10) / 10,
@@ -575,6 +587,9 @@ function normalizeR4(keyBody, metaBody) {
         remaining: left != null && left >= 0 ? left : Math.max(0, ceiling - consumed),
         currency: "USD", resetsAt: resetOf(lw.resets_at),
       };
+      /* 周期引擎（A03 additive）：协议给出的窗长毫秒（resetAt−durationMs 可证起点）；
+       * duration_seconds 缺失/非法不给键。 */
+      if (durSec != null && durSec > 0 && isFinite(durSec)) win.durationMs = Math.round(durSec * 1000);
       /* 同标签多窗（字段漂移/多档叠加）取已用比例更高者，不让低窗掩盖受限状态。 */
       if (!windows[name] || win.percent > windows[name].percent) windows[name] = win;
       hasQuota = true;

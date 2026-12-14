@@ -86,9 +86,10 @@ test('floating current team plan uses its own balance and never falls back to th
   assert.equal(request.exact, true);
 });
 
-function drag(head, from, to) {
+function drag(head, from, to, spy) {
   const fire = (type, e) => (head.listeners.get(type) || []).forEach(fn => fn({ ...e, type }));
-  const base = { pointerId: 1, button: 0, target: head, preventDefault() {} };
+  const base = { pointerId: 1, button: 0, target: head,
+    preventDefault() { if (spy) spy.prevented++; }, stopPropagation() { if (spy) spy.stopped++; } };
   fire('pointerdown', { ...base, clientX: from.x, clientY: from.y });
   fire('pointermove', { ...base, clientX: to.x, clientY: to.y });
   fire('pointerup', { ...base, clientX: to.x, clientY: to.y });
@@ -116,6 +117,51 @@ test('dragging the floating card clamps to the viewport and persists its offset'
   const before = JSON.stringify(state.quotaFloatOffset);
   drag(head, { x: 400, y: 150 }, { x: 401, y: 151 });
   assert.equal(JSON.stringify(state.quotaFloatOffset), before);
+});
+
+test('UI-03: 周期联动浮层开着时拖拽浮动卡——拖拽照常生效、开始即收浮层、之后无残留延迟关闭', () => {
+  const NOW = 1765413130000;
+  const { h, floating } = setup();
+  const el = floating();
+  el.offsetWidth = 204; el.offsetHeight = 120;
+  h.frame();
+  const period = { id: 'daily', instanceId: 'daily:100-200', kind: 'fixedWindow', quotaWindowKey: 'daily', link: 'confirmed',
+    startAtMs: NOW - 2 * 3600e3, endAtMs: NOW + 3 * 3600e3, resetAtMs: NOW + 3 * 3600e3, exactness: 'confirmed', available: true,
+    evidence: { method: 'fixture', authority: 'fixture', observedAtMs: NOW } };
+  const mu = { v: 1, asOfMs: NOW, generation: 'g1', statsAvailable: true, statsUnavailableReason: null, defaultId: 'daily', periods: [period] };
+  h.window.__zusageUpdate(h.payload({ quota: { active: 'bigmodel', byProvider: { 'account:bigmodel-individual-coding-plan': 'bigmodel' },
+    sources: { bigmodel: { ...sources.bigmodel, modelUsage: mu } } } }));
+  el.listeners.get('mouseenter')[0]();
+  h.pumpTimers(500);
+  assert.ok(h.tipEl().classList.contains('zu-mu'), '周期联动浮层已打开（可交互保活态）');
+  const head = el.children.find(c => c.classList.contains('zu-qfloat-head'));
+  el.getBoundingClientRect = () => ({ left: 316, top: 472, width: 204, height: 120, right: 520, bottom: 592 });
+  const spy = { prevented: 0, stopped: 0 };
+  drag(head, { x: 400, y: 500 }, { x: 500, y: 560 }, spy);
+  assert.equal(el.style.left, '416px');
+  assert.equal(el.style.top, '532px');
+  assert.deepEqual({ ...h.window.quotaTest.state().quotaFloatOffset }, { x: 100, y: 60 }, '拖拽照常生效');
+  assert.equal(spy.prevented, 1, '只有拖拽自己的 pointerdown preventDefault（既有行为）；mu 挂钩零新增');
+  assert.equal(spy.stopped, 0, '卡片上没有 stopPropagation 拦截');
+  assert.equal(h.tipEl().style.display, 'none', '拖拽开始即收浮层（与 legacy 同）');
+  assert.equal(h.window.__zusagePluginRequests.filter(r => r.action === 'quota-detail-usage').length, 1, '拖拽不触发额外统计请求');
+  // 拖后重开：保活定时器已清，不被上一次的残留延迟关闭
+  h.pumpTimers(2000);
+  el.listeners.get('mouseenter')[0]();
+  h.pumpTimers(500);
+  assert.equal(h.tipEl().style.display, 'block', '重开照常');
+  h.pumpTimers(2000);
+  assert.equal(h.tipEl().style.display, 'block', '无残留延迟关闭');
+});
+
+test('QUI-P-04: 浮动卡 mouseleave 清掉悬停门槛定时器——路过不弹（武装后立即离开，定时器到期也不开浮层）', () => {
+  const { h, floating } = setup();
+  h.window.quotaTest.state().tipHoverMs = 500;   // 生产默认档（夹具缺省 0=即时直通，测不到门槛定时器）
+  const el = floating();
+  el.listeners.get('mouseenter')[0]();   // 武装悬停门槛
+  el.listeners.get('mouseleave')[0]();   // 立即离开＝路过
+  h.pumpTimers(2000);
+  assert.notEqual(h.tipEl().style.display, 'block', '路过不弹：离开即解除武装，门槛定时器到期也不开浮层');
 });
 
 test('floating card stays inside the viewport when the window shrinks', () => {

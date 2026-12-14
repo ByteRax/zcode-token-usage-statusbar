@@ -426,6 +426,12 @@
           : L("该数据源的额度/余额形状暂不支持查询。", "This source's quota or balance shape is not supported yet.")) + "</div>";
     }
     var q = d.q || {};
+    /* v756：套餐消费周期联动布局（协议冻结 v1 §5.2/§5.3，渲染器在 05-quota-model-usage-tip 分片）。
+     * team/info/unavailable 分支与旧主进程（无 modelUsage）保持上方 legacy 输出逐字节不变。 */
+    if (q.modelUsage && q.modelUsage.v === 1 && d.mode && (d.mode.kind === "value" || d.mode.kind === "balance" || d.mode.kind === "quota") &&
+        typeof quotaModelUsageHTML === "function") {
+      return quotaModelUsageHTML(d, el);
+    }
     var isBalance = d.mode.kind === "balance";
     var title = isBalance ? L("账户余额", "Account balance") : L("套餐额度", "Plan quota");
     /* 标题：有订阅元数据（productName/version/valid）时拼成一行；缺失回退 family+档位 */
@@ -506,9 +512,15 @@
     if (stale() || !el || !el.isConnected || !el.__zuQ) { hideQuotaTip(); return; }
     pluginRequest("quota-poke", { reason: "hover" });   // v616 查看即拉新（主进程 60s 事件防抖并同刷额度源；旧主进程降级 reset 族 poke，无害）
     /* 内容签名幂等（同 gitTip，overlay-ui.md §4）：泵推送/600ms 对账会反复走到这里，
-     * 无条件重写 innerHTML 会打断 tooltip 内的文本选择与滚动。 */
+     * 无条件重写 innerHTML 会打断 tooltip 内的文本选择与滚动。
+     * v756：模型消费联动布局（.zu-mu）由 05-quota-model-usage-tip 分片接手内容写入与壳切换
+     * （结构签名/数值签名分离），返回 true 时下方 legacy 写入路径不重复执行。 */
+    /* v757：mu 钩子一律包 try——额度浮层的既有打开/关闭链不得被联动布局的任何异常打断（REG-01） */
+    try { if (typeof zuMuClearPending === "function") zuMuClearPending(); } catch (e) { }
     var html = quotaTipHTML(el.__zuQ, el);
-    if (quotaTip.__zuTipSig !== html) {
+    var muHandled = false;
+    try { if (typeof zuMuSyncShell === "function") muHandled = zuMuSyncShell(el, html); } catch (e) { muHandled = false; }
+    if (!muHandled && quotaTip.__zuTipSig !== html) {
       quotaTip.innerHTML = html;
       quotaTip.__zuTipSig = html;
     }
@@ -521,9 +533,11 @@
     quotaTip.style.left = Math.round(left) + "px";
     quotaTip.style.top = Math.round(top) + "px";
     quotaTipFor = el;
+    try { if (typeof zuMuAfterShow === "function") zuMuAfterShow(el); } catch (e) { }   // v756：mu 请求调度/保活取消/外点武装
     if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideQuotaTip() {
+    try { if (typeof zuMuOnHide === "function") zuMuOnHide(); } catch (e) { }   // v756：mu 侧定时器清零、外点监听即摘、壳复位
     quotaTip.style.display = "none";
     quotaTipFor = null;
   }

@@ -585,6 +585,7 @@
         "tests/plugin-restart-boot.test.cjs",
         "tests/plugin-updater-notes.test.cjs",
         "tests/plugin-updater.test.cjs",
+        "tests/quota-model-usage-bridge.test.cjs",
         "tests/quota-paths.test.cjs",
         "tests/quota-source-lifecycle.test.cjs",
         "tests/runtime-lock.test.cjs",
@@ -1213,6 +1214,24 @@
       ],
       "allow_empty_patterns": [],
       "reason": "会话资源中心的合成库夹具与测试底座：全部数据层回归钉都经它们加载"
+    },
+    {
+      "id": "fam_helper_quota_model_usage",
+      "dependency_group": "helper_quota_model_usage",
+      "source_globs": [
+        "tests/helpers/quota-model-usage-fixture.cjs",
+        "tests/fixtures/quota-model-usage/**"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/overlay-quota-model-usage-tip.test.cjs",
+        "tests/overlay-quota-model-usage-browser.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "额度周期消费联动浮层的隔离浏览器夹具与验收夹具页：VM 用例与真实浏览器用例都经它加载真实 overlay.js"
     },
     {
       "id": "fam_session_assets_data",

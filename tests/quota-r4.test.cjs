@@ -305,3 +305,12 @@ test("r4: lookalike host is not claimed; env-only key activates the source", asy
   assert.equal(src.status, "ok");
   assert.equal(src.kind, "plan");
 });
+
+/* A03 additive：limit_windows 的 durationMs（duration_seconds×1000）透传，周期引擎 resetAt−durationMs 用 */
+test("r4: limit_windows durationMs is transmitted", () => {
+  const v = Q.normalizeR4(null, { plan: { package_name: "P", total_usd: "10", remaining_usd: "5",
+    limit_windows: [{ duration_seconds: 18000, ceiling_usd: 10, consumed_usd: 1, resets_at: 1796021651 }] },
+    wallet: { balance_usd: "0" } });
+  assert.equal(v.windows.fiveHour.durationMs, 18000000);
+  assert.equal(v.windows.plan.durationMs, undefined, "plan 到期窗无时长概念");
+});

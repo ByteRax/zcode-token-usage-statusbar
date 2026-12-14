@@ -90,8 +90,11 @@ function normalizeQuotaBody(body) {
       if (!seenModel[key]) { seenModel[key] = 1; models.push(key); }
     }
     const u = typeof limit.unit === "number" ? limit.unit : null;
-    if (u === 3) { if (!windows.fiveHour) windows.fiveHour = entry; }
-    else if (u === 6) { if (!windows.weekly) windows.weekly = entry; }
+    /* 周期引擎（A03 additive）：unit 原样透出；classified=是否按 unit 归类（false=unclassified
+     * 兜底塞入，周期长度未证实）。落位时才打标：未落位的条目不进 windows，无需标记。 */
+    entry.unit = u;
+    if (u === 3) { if (!windows.fiveHour) { entry.classified = true; windows.fiveHour = entry; } }
+    else if (u === 6) { if (!windows.weekly) { entry.classified = true; windows.weekly = entry; } }
     else if (u === null) unclassified.push(entry);
     else unknownUnits.push(u);
   }
@@ -101,8 +104,8 @@ function normalizeQuotaBody(body) {
     return ra - rb;
   });
   for (const entry of unclassified) {
-    if (!windows.fiveHour) windows.fiveHour = entry;
-    else if (!windows.weekly) windows.weekly = entry;
+    if (!windows.fiveHour) { entry.classified = false; windows.fiveHour = entry; }
+    else if (!windows.weekly) { entry.classified = false; windows.weekly = entry; }
   }
   const normalized = { level: typeof data.level === "string" ? data.level : "", windows, tools, models, unknownUnits };
   return toolLimits.length ? Object.assign(normalized, { toolLimits }) : normalized;
@@ -321,7 +324,8 @@ function parseValidPeriod(value, now) {
   if (!start || !end || start.day > end.day) return null;
   const startMs = start.at != null ? start.at : serviceDayMs(start.day, false);
   const endMs = end.at != null ? end.at : serviceDayMs(end.day, false);   // 仅日期末端：日粒度右开
-  return { start: start.day, end: end.day, current: startMs <= now && now < endMs };
+  /* startMs（A03 additive）：周期引擎订阅 Tab 的精确起点（服务端日历 Asia/Shanghai） */
+  return { start: start.day, end: end.day, current: startMs <= now && now < endMs, startMs };
 }
 function normalizeSubscriptionPlan(body, nowMs) {
   const data = body && typeof body === "object" && Array.isArray(body.data) ? body.data : null;
@@ -344,8 +348,16 @@ function normalizeSubscriptionPlan(body, nowMs) {
    * 服务端 10:00 扣费惯例下不到时刻不清除；时刻已过=陈旧行，不采信）。 */
   const renewBoundary = nextRenew && (nextRenew.at != null ? nextRenew.at : serviceDayMs(nextRenew.day, true)) > now
     ? nextRenew : null;
-  if (renewBoundary && currentRenew && currentRenew.day <= renewBoundary.day) out.validStart = currentRenew.day;
-  else if (renewBoundary && valid && valid.current) out.validStart = valid.start;
+  /* 周期引擎（A03 additive）：精确时刻透出。renewBoundaryMs=续费边界毫秒（纯日期按服务端
+   * 日右开）；validStartMs=当前周期起点毫秒（仅 validStart 已给出时才有）。缺失不给键。 */
+  if (renewBoundary) out.renewBoundaryMs = renewBoundary.at != null ? renewBoundary.at : serviceDayMs(renewBoundary.day, true);
+  if (renewBoundary && currentRenew && currentRenew.day <= renewBoundary.day) {
+    out.validStart = currentRenew.day;
+    out.validStartMs = currentRenew.at != null ? currentRenew.at : serviceDayMs(currentRenew.day, false);
+  } else if (renewBoundary && valid && valid.current) {
+    out.validStart = valid.start;
+    if (valid.startMs != null) out.validStartMs = valid.startMs;
+  }
   if (renewBoundary) {
     if (autoRenew) {
       out.renewAt = renewBoundary.day;   // 自动续费：下次扣费日，不声称最终到期
@@ -356,6 +368,7 @@ function normalizeSubscriptionPlan(body, nowMs) {
   }
   if (valid && valid.current) {
     out.validStart = valid.start;
+    if (valid.startMs != null) out.validStartMs = valid.startMs;
     if (!autoRenew) out.validEnd = valid.end;
     else out.periodEnd = valid.end;   // 自动续费且无有效扣费日：仅记录当前周期末端
   }

@@ -385,15 +385,20 @@ function kimiResetOf(d) {
   }
   return null;
 }
+function kimiWindowMinutes(win) {   // window.duration+timeUnit → 分钟（可识别但无时长的返回 0）
+  if (!win || typeof win !== "object") return 0;
+  const unit = String(win.timeUnit || "").toUpperCase();
+  const n = num(win.duration);
+  if (!unit || n == null || n <= 0) return 0;
+  return unit.indexOf("MINUTE") >= 0 ? n : unit.indexOf("HOUR") >= 0 ? n * 60
+    : unit.indexOf("DAY") >= 0 ? n * 1440 : unit.indexOf("WEEK") >= 0 ? n * 10080 : 0;
+}
 function kimiLimitKey(e) {
   const win = e && typeof e === "object" ? e.window : null;
   if (!win || typeof win !== "object") return "fiveHour";   // cc-switch 直挂形：无 window 字段，沿用旧行为
   const unit = String(win.timeUnit || "").toUpperCase();
-  const n = num(win.duration);
   if (unit.indexOf("MONTH") >= 0) return "monthly";
-  if (!unit || n == null || n <= 0) return "";
-  const minutes = unit.indexOf("MINUTE") >= 0 ? n : unit.indexOf("HOUR") >= 0 ? n * 60
-    : unit.indexOf("DAY") >= 0 ? n * 1440 : unit.indexOf("WEEK") >= 0 ? n * 10080 : 0;
+  const minutes = kimiWindowMinutes(win);
   if (minutes === 300) return "fiveHour";
   if (minutes === 10080) return "weekly";
   return "";
@@ -457,6 +462,10 @@ ADAPTERS.push({
         else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
         if (pct == null) continue;
         windows[key] = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(d) };
+        /* 周期引擎（A03 additive）：协议确认的窗长（duration+timeUnit）毫秒透出，
+         * resetAt−durationMs 可证起点；usage/usages 行无 window 字段不给键。 */
+        const minutes = kimiWindowMinutes(e.window);
+        if (minutes > 0) windows[key].durationMs = minutes * 60000;
       }
       const u = body.usage && typeof body.usage === "object" ? body.usage : null;
       if (u && !windows.weekly) {   // usage 是全周 allowance；limits 已给出周窗时以计数行为准
@@ -559,6 +568,10 @@ ADAPTERS.push({
     const remainTotal = parts.reduce((a, [, v]) => a + v, 0);
     if (totalCost != null && (totalCost > 0 || remainTotal > 0)) {
       monthly = { percent: Math.round(clampPct((totalCost / Math.max(totalCost + remainTotal, 1e-9)) * 100) * 10) / 10, resetsAt: resetOf(periodEnd) };
+      /* 周期引擎（A03 v1.2 additive）：账期起点 currentPeriodStart 可解析才给 startsAt（A.1 通用路径）；
+       * 字符串须 Date.parse 通过（date-only 会被引擎拒绝），不放宽解析。 */
+      const ccStart = resetOf(periodStart);
+      if (ccStart != null && (typeof ccStart === "number" || isFinite(Date.parse(ccStart)))) monthly.startsAt = ccStart;
     }
     if (monthly) windows.monthly = monthly;
     const out = {};

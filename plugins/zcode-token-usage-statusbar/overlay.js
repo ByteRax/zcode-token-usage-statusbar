@@ -2796,6 +2796,12 @@ function zuCsSideOf(key, nativeAfter, order) {
           : L("该数据源的额度/余额形状暂不支持查询。", "This source's quota or balance shape is not supported yet.")) + "</div>";
     }
     var q = d.q || {};
+    /* v756：套餐消费周期联动布局（协议冻结 v1 §5.2/§5.3，渲染器在 05-quota-model-usage-tip 分片）。
+     * team/info/unavailable 分支与旧主进程（无 modelUsage）保持上方 legacy 输出逐字节不变。 */
+    if (q.modelUsage && q.modelUsage.v === 1 && d.mode && (d.mode.kind === "value" || d.mode.kind === "balance" || d.mode.kind === "quota") &&
+        typeof quotaModelUsageHTML === "function") {
+      return quotaModelUsageHTML(d, el);
+    }
     var isBalance = d.mode.kind === "balance";
     var title = isBalance ? L("账户余额", "Account balance") : L("套餐额度", "Plan quota");
     /* 标题：有订阅元数据（productName/version/valid）时拼成一行；缺失回退 family+档位 */
@@ -2876,9 +2882,15 @@ function zuCsSideOf(key, nativeAfter, order) {
     if (stale() || !el || !el.isConnected || !el.__zuQ) { hideQuotaTip(); return; }
     pluginRequest("quota-poke", { reason: "hover" });   // v616 查看即拉新（主进程 60s 事件防抖并同刷额度源；旧主进程降级 reset 族 poke，无害）
     /* 内容签名幂等（同 gitTip，overlay-ui.md §4）：泵推送/600ms 对账会反复走到这里，
-     * 无条件重写 innerHTML 会打断 tooltip 内的文本选择与滚动。 */
+     * 无条件重写 innerHTML 会打断 tooltip 内的文本选择与滚动。
+     * v756：模型消费联动布局（.zu-mu）由 05-quota-model-usage-tip 分片接手内容写入与壳切换
+     * （结构签名/数值签名分离），返回 true 时下方 legacy 写入路径不重复执行。 */
+    /* v757：mu 钩子一律包 try——额度浮层的既有打开/关闭链不得被联动布局的任何异常打断（REG-01） */
+    try { if (typeof zuMuClearPending === "function") zuMuClearPending(); } catch (e) { }
     var html = quotaTipHTML(el.__zuQ, el);
-    if (quotaTip.__zuTipSig !== html) {
+    var muHandled = false;
+    try { if (typeof zuMuSyncShell === "function") muHandled = zuMuSyncShell(el, html); } catch (e) { muHandled = false; }
+    if (!muHandled && quotaTip.__zuTipSig !== html) {
       quotaTip.innerHTML = html;
       quotaTip.__zuTipSig = html;
     }
@@ -2891,9 +2903,11 @@ function zuCsSideOf(key, nativeAfter, order) {
     quotaTip.style.left = Math.round(left) + "px";
     quotaTip.style.top = Math.round(top) + "px";
     quotaTipFor = el;
+    try { if (typeof zuMuAfterShow === "function") zuMuAfterShow(el); } catch (e) { }   // v756：mu 请求调度/保活取消/外点武装
     if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideQuotaTip() {
+    try { if (typeof zuMuOnHide === "function") zuMuOnHide(); } catch (e) { }   // v756：mu 侧定时器清零、外点监听即摘、壳复位
     quotaTip.style.display = "none";
     quotaTipFor = null;
   }
@@ -46969,6 +46983,1046 @@ var zuPetCompanion = (function () {
     disposeAll: function () { return zuQdDisposeAll(); }
   };
 
+/* src/overlay/05-quota-model-usage-tip.js —— v756 套餐消费周期联动布局（Quota Usage Insights · 协议冻结 v1 §5）。
+ * 加载位置：文件名字典序落在 05-quota-detail-dialog.js 与 06-instance-dom-and-styles.js 之间、外层 IIFE 内部；
+ * 顶层零副作用（只有 var/function 声明）：对 quotaTip 本体的监听统一在首次可交互打开时惰性挂（zuMuEnsureWiring）。
+ * 两套布局：quotaTipHTML 里 d.q.modelUsage.v===1（且模式非 team/info/unavailable）→ 本分片渲染；否则 legacy 输出逐字节不变。
+ * 新布局：顶部额度行 ↔ 底部周期 Tab 双向联动、六宫格指标、独立价格行；行为合同（选择记忆、请求时机、
+ * 签名幂等、保活、外点、Esc/键盘、清理）见协议 §5.4。请求 quota-detail-usage 的响应/缓存/代际守卫照 §4.1。
+ * 颜色一律 Token 包装（写法复用 tests/overlay-ui-token-wraps.test.cjs 快照里已登记的内层回退，不新增形态）；
+ * 全部选择器以 .zusage-quota-tip.zu-mu 起头，不动全局 .tip 规则。 */
+
+var zuMuSelMem = new Map();   /* 选择记忆："sid|sourceId" → {gen, id}；generation 变化清该源条目（协议 §5.4.1） */
+var zuMuCache = new Map();    /* 渲染端响应缓存：cacheKey → {at, result}；显示可用任意龄快照，重发按新鲜窗判定 */
+var zuMuInflight = null;      /* 在途请求 {key}；同键不重发（600ms 对账与 showQuotaTip 重入共享） */
+var zuMuHideTimer = 0;        /* 保活延迟关（260ms 锚点离开 / 120ms 浮层离开）单槽 */
+var zuMuDocArmed = false;     /* 外点关闭的 document pointerdown(capture) 是否在挂 */
+var zuMuWired = false;        /* quotaTip 本体委托监听只挂一次（innerHTML 重建不丢） */
+var zuMuPointerSel = null;    /* pointerdown 已响应的按钮（键盘原生 click 去重） */
+var zuMuPointerSelAt = 0;     /* QUI-U-03：pointerdown 时刻；click 去重只在 600ms 内同一元素生效 */
+var zuMuCur = null;           /* 当前可交互打开的渲染上下文（= quotaTip.__zuMuPending 的引用） */
+var ZU_MU_FRESH_MS = 15000;   /* 渲染端新鲜窗：与域内 FRESH_MS 同节奏，重开同键零请求 */
+var ZU_MU_ESC_SUPPRESS_MS = 400; /* Esc 还焦后锚点 focus 开浮层的抑制窗（focus→show 是既有 chip 行为） */
+var zuMuNeedFullSent = false;     /* QUI-C-08（v1.3 §4.3）：过期回执 → need-full-snapshot 有界标记（每打开周期一次，关闭时清） */
+var zuMuEscSuppressUntil = 0, zuMuEscAnchor = null;
+var ZU_MU_FAIL_MS = 10000;    /* 整包失败冷却窗（协议 §5.4.11 v1.2）：期间重开不重发起进程 */
+
+/* ---------- 小工具（纯函数，供 VM 直测挂 window.__zuMuTest） ---------- */
+function zuMuEsc(s) {   // 与 quotaTipHTML 的 esc 同实体集：& < > "（远程字符串一律过这里再进 innerHTML）
+  return zuEsc(String(s == null ? "" : s), { gt: true, quote: true });
+}
+function zuMuNow() {   // 抑制窗计时：performance.now 不随夹具的 Date.now 冻结走（VM 沙箱 0 值回退 Date.now）
+  try { if (typeof performance !== "undefined" && performance && typeof performance.now === "function") { var t = performance.now(); if (t > 0) return t; } } catch (e) { }
+  return Date.now();
+}
+function zuMuPad2(n) { return (n < 10 ? "0" : "") + n; }
+function zuMuSep(n) {   // 千分位（VM 沙箱 toLocaleString 结果随环境漂，手拼保持确定性）
+  var s = String(n), out = "", i = 0;
+  if (s.indexOf(".") >= 0) return s;
+  for (i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 === 0) out += ",";
+    out += s[i];
+  }
+  return out;
+}
+function zuMuFxRate() {   // 汇率来源与 07 分片 fmtMoney 同源：state.data.fx.rate（USD 内部值）；无效回 0 走 $ 原值
+  if (typeof state === "undefined" || !state || !state.data) return 0;
+  var fx = state.data.fx;
+  return fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0 ? fx.rate : 0;
+}
+function zuMuMoney(usd) {   // ≈ 前缀的折合价格文本；usd 非 number → null（调用方显 "—"）
+  if (typeof usd !== "number" || !isFinite(usd)) return null;
+  return "≈ " + zuMoney(usd, zuMuFxRate(), { dp: 2, guard: "none" });
+}
+function zuMuLangEn() {
+  return typeof state !== "undefined" && state && state.lang === "en";
+}
+function zuMuReasonText(reason) {   // 协议 §5.4.11（v1.2 整包失败段）reason 文案映射；未知码给通用文案，不露内部码
+  var en = zuMuLangEn();
+  return {
+    stats_disabled: L("本机统计已关闭", "Local usage stats are off"),
+    local_disabled: L("本机调用记录已关闭", "Local call records are off"),
+    remote_ledger: L("远端会话的账本不在本机", "The remote session ledger is not on this machine"),
+    unknown_provider: L("额度源尚未就绪", "Quota source is not ready"),
+    no_source: L("额度源尚未就绪", "Quota source is not ready"),
+    source_not_ready: L("额度源尚未就绪", "Quota source is not ready"),
+    restart_required: L("主进程完全重启后生效", "Takes effect after a full restart"),
+    stale_generation: L("额度账号已切换，请重新打开", "Quota account changed, please reopen"),
+    stale_period: L("额度周期已更新", "Quota period changed"),   // QUI-C-05：滚动周期跨 5 分钟桶，中性文案
+    timeout: L("本机消费查询超时", "Local usage query timed out"),
+    spawn_failed: L("本机用量库不可用", "Local usage ledger is unavailable"),
+    db_unavailable: L("本机用量库不可用", "Local usage ledger is unavailable"),
+    bad_output: L("本机消费查询失败", "Local usage query failed"),
+    too_large: L("本机消费查询失败", "Local usage query failed"),
+    internal: L("本机消费查询失败", "Local usage query failed"),
+    busy: L("本机消费查询失败", "Local usage query failed"),
+    bad_request: L("请求无效", "Invalid request")
+  }[reason] || (en ? "Local usage query failed" : L("本机消费查询失败", "本机消费查询失败"));
+}
+function zuMuPeriodLabel(id) {   // 协议 §2.5 文案键（Tab 与联动行的共享标签表）
+  var en = zuMuLangEn();
+  return {
+    fiveHour: L("5 小时", "5 hours"), daily: L("日额度", "Daily"), weekly: L("周额度", "Weekly"),
+    monthly: L("月额度", "Monthly"), plan: L("套餐池", "Plan pool"), subscription: L("本套餐", "Plan period"),
+    recent5h: L("近 5 小时", "Last 5 hours"), recent24h: L("近 24 小时", "Last 24 hours"),
+    recent7d: L("近 7 天", "Last 7 days"), recent30d: L("近 30 天", "Last 30 days"),
+    localSince: L("本地记录", "Local records"), today: L("今天", "Today"), thisMonth: L("本月", "This month"),
+    all: L("全部记录", "All records"), keyLifetime: L("Key 累计", "Key lifetime")
+  }[id] || id;
+}
+function zuMuWinLabel(key) {   // 窗口行取冻结设计稿用词（quota-chip-responsive「tooltip 保留全称」的本意是不把 chip 缩写（5时/7天/月）带进 tooltip；「周额度/月额度」是全称不是缩写，不违背该条）
+  return {
+    daily: L("日额度", "Daily"), fiveHour: L("5 小时窗口", "5-hour window"),
+    weekly: L("周额度", "Weekly"), monthly: L("月额度", "Monthly"), plan: L("套餐池", "Plan pool")
+  }[key] || key;
+}
+function zuMuTpsText(v) {   // 平均输出速度：1 位小数 + 千分位整数段；无效 → null（显 "—"）
+  if (typeof v !== "number" || !isFinite(v) || v < 0) return null;
+  var r = String(Math.round(v * 10) / 10);
+  var dot = r.indexOf(".");
+  var intPart = dot >= 0 ? r.slice(0, dot) : r, frac = dot >= 0 ? r.slice(dot) : "";
+  return zuMuSep(intPart) + frac;
+}
+function zuMuPctText(rate) {   // cacheHitRate 0..1 → "89.2%"；无效 → null
+  if (typeof rate !== "number" || !isFinite(rate) || rate < 0 || rate > 1) return null;
+  return Math.round(rate * 1000) / 10 + "%";
+}
+function zuMuStamp(ms, withDate) {   // MM-DD HH:mm / HH:mm（本地时区；设计稿窗口行与范围行的粒度）
+  var d = new Date(ms);
+  if (isNaN(d.getTime())) return "";
+  var hm = zuMuPad2(d.getHours()) + ":" + zuMuPad2(d.getMinutes());
+  return withDate ? zuMuPad2(d.getMonth() + 1) + "-" + zuMuPad2(d.getDate()) + " " + hm : hm;
+}
+function zuMuSameDay(a, b) {
+  var x = new Date(a), y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+}
+function zuMuRangeText(p, asOfMs) {   // 协议 §5.4.11 范围行：同日/跨日/开区间/无起点；等待刷新给专文案
+  var en = zuMuLangEn(), dash = en ? " — " : L(" 至 ", " 至 ");
+  if (p && p.available === false && p.reason === "awaiting_refresh") {
+    return L("额度窗口已重置，等待刷新", "Quota window reset; waiting for refresh");
+  }
+  var start = p && typeof p.startAtMs === "number" ? p.startAtMs : null;
+  var end = p && typeof p.endAtMs === "number" ? p.endAtMs : null;
+  if (start == null) return L("本地记录以来", "since local records began");
+  /* endAtMs 是未来边界（次日 0 点/下月 1 日/reset 时刻）时统计区间实为 [start, now) → 显「至今」；
+   * 已结束的固定窗（endAtMs ≤ now）才显「至 MM-DD HH:mm」。now 取调用方传入的 asOf（夹具冻结时钟同值）。 */
+  var nowMs = typeof asOfMs === "number" && asOfMs > 0 ? asOfMs : Date.now();
+  if (end != null && end > nowMs) end = null;
+  var sTxt = zuMuStamp(start, true);   // 同日也带起点日期（设计稿「12-10 12:55 至 15:13」形态）
+  if (end == null) return sTxt + (en ? " — now" : L(" 至今", " — now"));
+  if (zuMuSameDay(start, end)) return sTxt + dash + zuMuStamp(end, false);
+  return sTxt + dash + zuMuStamp(end, true);
+}
+function zuMuInstancesHash(periods) {   // 渲染端缓存键的实例指纹：可统计周期 instanceId 排序后 djb2 十六进制（§4.3 同语义）
+  var ids = [], i;
+  for (i = 0; i < periods.length; i++) ids.push(String(periods[i].instanceId || periods[i].id || ""));
+  ids.sort();
+  var h = 5381, s = ids.join("|");
+  for (i = 0; i < s.length; i++) { h = ((h << 5) + h + s.charCodeAt(i)) & 0xffffffff; }
+  var hex = (h >>> 0).toString(16);
+  while (hex.length < 16) hex = "0" + hex;
+  return hex;
+}
+
+/* ---------- 选择记忆（§5.4.1） ---------- */
+function zuMuMemKey(d) {
+  return (d && typeof d.sid === "string" ? d.sid : "") + "|" + (d && d.sourceId != null ? String(d.sourceId) : "");
+}
+function zuMuMemGet(key, generation) {
+  var e = zuMuSelMem.get(key);
+  if (!e) return "";
+  if (e.gen !== generation) { zuMuSelMem.delete(key); return ""; }   // 代际变化清该源条目
+  return e.id;
+}
+function zuMuMemSet(key, generation, id) {
+  if (zuMuSelMem.size >= 32) zuMuSelMem.delete(zuMuSelMem.keys().next().value);   // 有限 Map：最旧先出
+  zuMuSelMem.set(key, { gen: generation, id: id });
+}
+
+/* ---------- 视图模型：一次计算，供建内联 HTML 与原地补丁共用 ---------- */
+function zuMuStatuses(mu, result) {
+  /* 每周期显示状态：无快照 → loading；整包失败 → 全部 error（协议 §5.4.11 v1.2：不得停在加载中）；
+   * awaiting_refresh 保留 Tab 位；ok/empty/partial/error 照域回执。 */
+  var out = {}, i;
+  var failed = result && result.failed;
+  for (i = 0; i < mu.periods.length; i++) {
+    var p = mu.periods[i];
+    if (p && p.available === false && p.reason === "awaiting_refresh") { out[p.id] = { kind: "awaiting" }; continue; }
+    if (failed) { out[p.id] = { kind: "error", reason: result.reason }; continue; }
+    var r = result && result.periods ? result.periods[p.id] : null;
+    if (!r) { out[p.id] = { kind: "loading" }; continue; }
+    out[p.id] = {
+      kind: r.status === "ok" || r.status === "empty" || r.status === "partial" || r.status === "error" ? r.status : "loading",
+      r: r
+    };
+  }
+  return out;
+}
+function zuMuNumVal(st, pick) {   // 数值：ok/partial 取逐项真值（partial=部分指标缺失，其余仍可用，协议 §3.2）；empty 本机可证零显 0（求和/计数；速度位不走此处，见 QUI-D-06）；error/loading/awaiting → null（显 "—"）
+  if (!st) return null;
+  if (st.kind === "empty") return 0;
+  if (st.kind !== "ok" && st.kind !== "partial") return null;
+  var v = pick(st.r);
+  return (typeof v === "number" && isFinite(v)) ? v : null;
+}
+function zuMuTokenText(n, titleOut) {   // 紧凑缩写（00-ui-c）：中文 cn 档、英文 kmb 档；完整数值进 title
+  if (typeof n !== "number" || !isFinite(n) || n < 0) return null;
+  if (titleOut) titleOut.value = zuMuSep(Math.round(n));
+  return zuNumScale(n, zuMuLangEn() ? "kmb" : "cn");
+}
+function zuMuCallText(n) {   // 模型调用：整数 + 千分位；≥1 万的中文走 cn 缩写
+  if (typeof n !== "number" || !isFinite(n) || n < 0) return null;
+  if (!zuMuLangEn() && n >= 10000) return zuNumScale(n, "cn");
+  return zuMuSep(Math.round(n));
+}
+function zuMuPriceInfo(st) {   // 价格行：金额文本 + 明细文案（协议 §5.4.11 / §5.3）
+  if (!st || st.kind === "loading" || st.kind === "awaiting") {
+    return { price: null, detail: L("正在聚合消费记录", "Aggregating local usage") };
+  }
+  if (st.kind === "error") return { price: null, detail: zuMuReasonText(st.reason) };
+  var r = st.r, cost = r && r.metrics && r.metrics.equivalentApiCost;
+  var cov = cost ? (typeof cost.pricedTokenCoverage === "number" && isFinite(cost.pricedTokenCoverage) ? cost.pricedTokenCoverage
+    : (typeof cost.partial === "number" && isFinite(cost.partial) ? cost.partial : null)) : null;
+  if ((r && r.warnings || []).indexOf("multi_currency") >= 0) return { price: null, detail: L("多币种未合并", "Multiple currencies not merged") };
+  if (!cost) return { price: null, detail: L("价格未确认", "Price unconfirmed") };
+  if (cost.quality === "none") return { price: null, detail: L("价格未确认", "Price unconfirmed") };
+  if (cost.quality === "partial") {   // 部分估算：金额可能缺（null → 显 "—"），明细仍给已定价覆盖
+    return {
+      price: zuMuMoney(cost.amount),
+      detail: cov != null
+        ? L("部分估算 · 已定价 Token ", "Partial estimate · priced tokens ") + Math.round(cov * 100) + "%"
+        : L("部分估算", "Partial estimate")
+    };
+  }
+  if (cost.amount == null) return { price: null, detail: L("多币种未合并", "Multiple currencies not merged") };
+  return { price: zuMuMoney(cost.amount), detail: L("历史账号未确认 · API 牌价估算", "Unverified historical account · API list-price estimate") };
+}
+function zuMuScopeText(st) {   // 范围行右侧（归属文案）
+  if (!st || st.kind === "loading" || st.kind === "awaiting") return L("本机 · 加载中", "Local · loading");
+  if (st.kind === "partial") return L("本机 · 部分记录", "Local · partial records");
+  if (st.kind === "error") return L("本机消费暂不可用", "Local usage unavailable");
+  return L("供应商本机记录", "Provider-local records");
+}
+function zuMuNoteText(mu, sts, selected) {   // 说明行（优先级：partial > error > loading > awaiting > ok 三态；empty 追加）
+  var en = zuMuLangEn(), i, anyPartial = false, anyError = null, anyConfirmed = false, anyApprox = null, anyEmpty = false, anyLoading = false, anyAwait = false;
+  for (i = 0; i < mu.periods.length; i++) {
+    var p = mu.periods[i], s = sts[p.id];
+    if (p.link === "confirmed") anyConfirmed = true;
+    if (p.link === "approximate" && anyApprox == null) anyApprox = p;
+    if (s && s.kind === "partial") anyPartial = true;
+    if (s && s.kind === "error" && anyError == null) anyError = s.reason;
+    if (s && s.kind === "empty") anyEmpty = true;
+    if (s && s.kind === "loading") anyLoading = true;
+    if (s && s.kind === "awaiting") anyAwait = true;
+  }
+  var txt;
+  if (anyPartial) txt = L("缺失数据显示 —，不等于零；本机覆盖不代表账号完整", "Missing data shows —, which is not zero; local coverage does not represent the whole account");
+  else if (anyError != null) txt = L("本机消费查询未完成 · ", "Local usage query did not complete · ") + zuMuReasonText(anyError) +
+    (en ? " · the official quota is unaffected" : L(" · 官方额度不受影响", " · 官方额度不受影响"));
+  else if (anyLoading) txt = L("加载中 · 原官方额度不受影响", "Loading · the official quota is unaffected");
+  else if (anyAwait) txt = L("额度窗口已重置，等待刷新", "Quota window reset; waiting for refresh");
+  else if (anyConfirmed) txt = L("额度为官方账号池 · 消费来自本机记录", "Quota is the official account pool · usage comes from local records");
+  else if (anyApprox != null) txt = (en ? "The local " : L("本地", "本地")) + zuMuPeriodLabel(anyApprox.id) +
+    (en ? " is not the official quota window; provider-local scope only" : L("不等于官方额度窗口；仅供应商范围", "不等于官方额度窗口；仅供应商范围"));
+  else txt = L("余额来自服务商 · 消费来自本机 · 非官方账单", "Balance comes from the provider · usage from local records · not an official bill");
+  if (anyEmpty && !anyPartial && !anyError && !anyLoading) {
+    txt += en ? " · no local requests in this period" : L(" · 本机该时段无请求记录", " · 本机该时段无请求记录");
+  }
+  return txt;
+}
+function zuMuLinkMap(mu) {   // 窗口行 key → 关联周期（confirmed 优先；协议 §2.2 同窗不并存两档）
+  var map = {}, i;
+  for (i = 0; i < mu.periods.length; i++) {
+    var p = mu.periods[i];
+    if (!p || !p.quotaWindowKey) continue;
+    var prev = map[p.quotaWindowKey];
+    if (!prev || (prev.link !== "confirmed" && p.link === "confirmed")) map[p.quotaWindowKey] = p;
+  }
+  return map;
+}
+function zuMuOtherSourcesRow(d, rem) {   // quotaTipHTML 的 otherSourcesRow 同款逻辑（其余启用源的摘要）
+  if (!d.all || !d.all.sources || typeof d.all.sources !== "object") return "";
+  var others = [];
+  for (var sid in d.all.sources) {
+    if (!Object.prototype.hasOwnProperty.call(d.all.sources, sid) || sid === d.all.active) continue;
+    var sv = d.all.sources[sid];
+    if (!sv || sv.status !== "ok") continue;
+    var sum = sv.balance && typeof sv.balance.amount === "number" ? quotaBalanceText(sv.balance)
+      : (sv.windows ? ["plan", "fiveHour", "weekly", "monthly"].map(function (k) {
+          return sv.windows[k] && typeof sv.windows[k].percent === "number"
+            ? Math.round(rem ? quotaRemainPct(sv.windows[k].percent) : sv.windows[k].percent) + "%" : null;
+        }).filter(Boolean).join(" ") : "✓");
+    var lbl = (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
+    others.push(zuMuEsc(lbl) + " " + sum);
+  }
+  return others.length ? others.join(" · ") : "";
+}
+function zuMuView(d, el) {
+  /* 把 chip.__zuQ + 渲染端缓存合成一份渲染视图；struct=结构签名（变才重建），fields/fills/attrs=数值补丁面。 */
+  var q = d.q || {}, mu = q.modelUsage, en = zuMuLangEn();
+  var periods = mu && Array.isArray(mu.periods) ? mu.periods : [];
+  var mismatch = !!(d.floating && d.provider === "" && d.sourceId && q.status === "ok");
+  var noData = null;   // 底部一行替代 Tab/面板时的原因文案
+  if (mismatch) noData = L("本机消费不可用 · 额度源与本会话供应商不一致", "Local usage unavailable · quota source does not match this session's provider");
+  else if (d.remote === true) noData = L("本机消费不可用 · 远端会话账本不在本机", "Local usage unavailable · remote session ledger is not on this machine");
+  else if (!mu || !mu.statsAvailable) noData = L("本机消费不可用 · ", "Local usage unavailable · ") +
+    (mu && mu.statsUnavailableReason ? zuMuReasonText(mu.statsUnavailableReason) : L("本机统计已关闭", "Local usage stats are off"));
+  var interactive = !noData && periods.length > 0;
+
+  /* 选择：记忆 → 默认（§2.3；defaultId null 全不可用 → 第一个周期，面板显示其等待刷新原因） */
+  var key = zuMuMemKey(d);
+  var generation = mu ? String(mu.generation || "") : "";
+  var byId = {}, i;
+  for (i = 0; i < periods.length; i++) byId[periods[i].id] = periods[i];
+  var selected = zuMuMemGet(key, generation);
+  if (!selected || !byId[selected]) {
+    selected = (mu && typeof mu.defaultId === "string" && byId[mu.defaultId]) ? mu.defaultId : (periods.length ? periods[0].id : "");
+  }
+
+  /* 渲染端快照：显示可用任意龄（数值不闪 —），重发与新鲜窗判定在 zuMuAfterShow */
+  var hashSrc = periods.filter(function (p) { return p && p.available !== false; });
+  var cacheKey = (d.sourceId != null && generation && hashSrc.length)
+    ? d.sourceId + "|" + (d.provider || "") + "|" + generation + "|" + zuMuInstancesHash(hashSrc) : "";
+  var hit = cacheKey ? zuMuCache.get(cacheKey) : null;
+  var result = hit ? hit.result : null;
+  var sts = interactive ? zuMuStatuses(mu, result) : {};
+  var links = zuMuLinkMap(mu);
+
+  /* ---- 标题/副标题（沿用既有拼接语义；周期文案移入副标题） ---- */
+  var isBalance = d.mode && d.mode.kind === "balance";
+  var title = isBalance ? L("账户余额", "Account balance") : L("套餐额度", "Plan quota");
+  var pl = q.plan || null;
+  var head = (pl && (pl.productName || pl.version))
+    ? [pl.productName, pl.version].filter(Boolean).map(zuMuEsc).join(" · ")
+    : zuMuEsc(q.label || (String(d.provider || "").indexOf("account:") === 0 || quotaFamilyOf(d.provider) ? quotaFamilyLabel(d.provider) : L("自定义供应商", "Custom provider"))) +
+      (q.level ? " " + zuMuEsc(quotaLevelLabel(q.level)) : "");
+  title += " · " + head;
+  var sub = "";
+  if (pl && pl.renewAt) sub = L("下次续费 ", "Renews ") + zuMuEsc(pl.renewAt);
+  else if (pl && pl.validEnd) sub = L("有效期至 ", "Valid until ") + zuMuEsc(pl.validEnd);
+  else if (q.subscription && q.subscription.expiresAt) sub = L("订阅截止 ", "Subscription ends ") + zuMuEsc(q.subscription.expiresAt);
+  else if (isBalance && q.balance && q.balance.currency) sub = L("按量付费 · ", "Pay-as-you-go · ") + zuMuEsc(q.balance.currency);
+  else if (q.quotaSummary) sub = L("API Key 限额", "API key limit");
+
+  /* ---- 窗口行（顺序沿用 daily→fiveHour→weekly→monthly→plan） ---- */
+  var rem = d.floating || (typeof state !== "undefined" && state && state.quotaRemain === 1);
+  var asOf = mu && typeof mu.asOfMs === "number" ? mu.asOfMs : Date.now();
+  var winKeys = ["daily", "fiveHour", "weekly", "monthly", "plan"];
+  var w = q.windows || {};
+  var wins = [];
+  for (i = 0; i < winKeys.length; i++) {
+    var wk = winKeys[i], e = w[wk];
+    if (!e) continue;
+    var pct = typeof e.percent === "number" && isFinite(e.percent) ? e.percent : null;
+    var shown = pct == null ? null : Math.round((rem ? quotaRemainPct(pct) : pct) * 10) / 10;
+    var amt = (e.used != null && e.total != null && e.remaining != null)
+      ? quotaBalanceText({ amount: rem ? e.remaining : e.used, currency: e.currency }) + " / " + quotaBalanceText({ amount: e.total, currency: e.currency })
+      : "";
+    var resetTxt = "";
+    if (e.resetsAt) {
+      var t = typeof e.resetsAt === "number" ? e.resetsAt : Date.parse(qTime(e.resetsAt));
+      if (!isNaN(t)) {
+        var stamp = zuMuEsc(zuMuStamp(t, !zuMuSameDay(t, asOf)));
+        resetTxt = e.expires ? (en ? "expires " : "") + stamp : en ? "resets " + stamp : stamp + L(" 重置", " reset");
+      }
+    }
+    wins.push({
+      key: wk, label: zuMuWinLabel(wk), link: links[wk] || null, pct: pct, shown: shown, amount: amt, reset: resetTxt,
+      high: shown != null && shown >= 70
+    });
+  }
+
+  /* ---- 余额三列（仅 balance.amount） ---- */
+  var bal = q.balance && typeof q.balance.amount === "number" && isFinite(q.balance.amount) ? q.balance : null;
+
+  /* ---- 元信息行（文案沿用既有行，逐项转义） ---- */
+  var meta = [];
+  if (q.quotaSummary) {
+    var sum = q.quotaSummary;
+    meta.push([L("Key 总额度", "Key quota"), zuMuEsc((rem ? L("剩余 ", "remaining ") : L("已用 ", "used ")) +
+      quotaBalanceText({ amount: rem ? sum.remaining : sum.used, currency: sum.currency }) + " / " +
+      quotaBalanceText({ amount: sum.limit, currency: sum.currency }) + " · " + (rem ? L("已用 ", "used ") : L("剩余 ", "remaining ")) +
+      quotaBalanceText({ amount: rem ? sum.used : sum.remaining, currency: sum.currency }))]);
+  }
+  if (q.subscription && q.subscription.expiresAt) meta.push([L("订阅截止", "Subscription ends"), zuMuEsc(q.subscription.expiresAt)]);
+  if (q.tools && (q.tools.total != null || q.tools.used != null)) {
+    /* v756.1：重置时刻用窗口行同款紧凑格式（同日 HH:mm/跨日 MM-DD HH:mm），全长 yyyy-MM-dd HH:mm 窄屏折行 */
+    var trT = typeof q.tools.resetsAt === "number" ? q.tools.resetsAt : Date.parse(qTime(q.tools.resetsAt));
+    var trTxt = "";
+    if (!isNaN(trT)) trTxt = " · " + (en ? "resets " : "") + zuMuEsc(zuMuStamp(trT, !zuMuSameDay(trT, asOf))) + (en ? "" : L(" 重置", " 重置"));
+    meta.push([L("内置工具", "Built-in tools"), zuMuEsc((q.tools.used == null ? "—" : q.tools.used) + " / " + (q.tools.total == null ? "—" : q.tools.total) +
+      L(" 次", " calls") + trTxt)]);
+  }
+  var models = Array.isArray(q.models) ? q.models : [], curM = String(d.model || "");
+  if (isBalance) meta.push([L("当前模型", "Current model"), zuMuEsc(curM || "—")]);
+  else {
+    var scopeTxt = models.length
+      ? models.map(function (m) { return String(m).toLowerCase() === curM.toLowerCase() ? '<span class="qt-cur">' + zuMuEsc(m) + "</span>" : zuMuEsc(m); }).join(", ")
+      : L("套餐内全部模型", "all models in the plan") + (curM ? L("（当前 ", " (current ") + '<span class="qt-cur">' + zuMuEsc(curM) + "</span>" + L("）", ")") : "");
+    meta.push([L("覆盖范围", "Covers"), scopeTxt]);
+  }
+  var othersTxt = zuMuOtherSourcesRow(d, rem);
+  if (othersTxt) meta.push([L("其他源", "Other sources"), othersTxt]);
+  var qrLine = (el && typeof zuQarTipStatus === "function") ? zuQarTipStatus(el) : "";
+  if (qrLine) meta.push([L("自动续跑", "Auto-resume"), zuMuEsc(qrLine)]);
+
+  /* ---- 面板数值（六宫格 + 价格行）：每个 field 恒有串值，补丁才不会留旧字 ---- */
+  var fields = {}, titles = {};
+  var st = interactive ? (sts[selected] || { kind: "loading" }) : null;
+  var price = zuMuPriceInfo(st);
+  var priceLabel = isBalance ? L("预估费用", "Est. cost")
+    : (bal && q.balance && q.balance.currency && q.balance.currency !== "CNY" && q.balance.currency !== "USD")
+      ? L("预估消耗", "Est. usage")
+      : L("折合 API 价格", "Equivalent API price");
+  if (interactive) {
+    fields.range = zuMuRangeText(byId[selected], asOf);
+    fields.scope = zuMuScopeText(st) +
+      (byId[selected] && byId[selected].link === "approximate" ? " · " + L("非官方周期", "not an official period") : "");   // QUI-C-06
+    var mk = function (field, pick, fmt) {
+      var titleBox = {};
+      var txt = fmt(zuMuNumVal(st, pick), titleBox);
+      fields[field] = txt != null ? txt : "—";
+      if (titleBox.value) titles[field] = titleBox.value;
+    };
+    mk("total", function (r) { return r.metrics && r.metrics.totalTokens; }, zuMuTokenText);
+    mk("input", function (r) { return r.metrics && r.metrics.inputTokens; }, zuMuTokenText);
+    mk("output", function (r) { return r.metrics && r.metrics.outputTokens; }, zuMuTokenText);
+    mk("cache", function (r) { return r.metrics && r.metrics.cacheReadTokens; }, function (n, box) {
+      var cw = zuMuNumVal(st, function (r) { return r.metrics && r.metrics.cacheWriteTokens; });
+      if (cw != null) box.value = (n != null ? zuMuSep(Math.round(n)) + " · " : "") + L("缓存写入 ", "cache write ") + zuMuSep(Math.round(cw));
+      return zuMuTokenText(n, box.value == null ? box : {});
+    });
+    var hitTxt = (st.kind === "ok" || st.kind === "partial") && st.r.metrics && zuMuPctText(st.r.metrics.cacheHitRate);
+    fields.hit = hitTxt ? (en ? "Hit rate " : L("命中率 ", "Hit rate ")) + hitTxt : "\u00a0";
+    /* QUI-D-06：empty（区间无请求）没有速度样本 → "—"（DATA-04 无样本 —）；Token/次数是可证零显 0，速度不是 */
+    var tps = zuMuTpsText(st.kind === "empty" ? null : zuMuNumVal(st, function (r) { return r.metrics && r.metrics.avgOutputTps; }));
+    fields.tps = tps != null ? tps + " t/s" : "—";
+    var calls = zuMuCallText(zuMuNumVal(st, function (r) { return r.metrics && r.metrics.requestCount; }));
+    fields.calls = calls != null ? calls + (en ? " calls" : L(" 次", " calls")) : "—";
+    fields.priceLabel = priceLabel;
+    fields.priceDetail = price.detail;
+    fields.price = price.price != null ? price.price : "—";
+  }
+
+  /* ---- 脚注/说明 ---- */
+  var foot = q.busy ? L("查询中…", "Querying…") : (q.fetchedAt ? L("更新于 ", "updated ") + qTime(q.fetchedAt) : "");
+  if (q.stale) foot += L("（已过期，等待刷新）", " (stale, refreshing)");
+  var err = q.status && q.status !== "ok" && q.status !== "idle" ? quotaStatusText(q.status) : "";
+  if (err) foot += (foot ? " · " : "") + "⚠ " + err;
+  fields.updated = foot;
+  fields.note = interactive ? zuMuNoteText(mu, sts, selected) : "";
+
+  /* ---- 数值补丁面：余额三列（QUI-U-02）/ 进度条宽度 / 行与 Tab 的选中态 ---- */
+  if (bal) {
+    fields["bal-big"] = quotaBalanceText(bal);
+    var parts0 = bal.parts && bal.parts.length ? bal.parts : [];
+    for (var bi = 0; bi < parts0.length && bi < 2; bi++) {
+      fields["bal-s" + bi] = zuMuEsc(parts0[bi].label);
+      fields["bal-a" + bi] = zuMuEsc(parts0[bi].amount);
+    }
+  }
+  for (var mi = 0; mi < meta.length; mi++) fields["meta-" + mi] = meta[mi][1];   // QUI-U-02：元信息值进补丁面（已转义 HTML，patch 走 innerHTML）
+  var fills = {}, winAttrs = {}, winByPeriod = {}, tabAttrs = {};
+  for (i = 0; i < wins.length; i++) {
+    var x = wins[i];
+    fields["wlabel-" + x.key] = x.label;
+    fields["wamt-" + x.key] = x.amount;
+    fields["wpct-" + x.key] = x.shown == null ? "—" : (rem ? L("剩余 ", "remaining ") : L("已用 ", "used ")) + x.shown + "%";
+    fields["wrs-" + x.key] = x.reset;
+    if (x.pct != null) fills[x.key] = Math.max(0, Math.min(100, x.shown)) + "%";
+    if (x.link) {
+      var yes = x.link.id === selected, approx = x.link.link === "approximate";
+      winAttrs[x.key] = { pressed: yes ? "true" : "false", selected: yes && !approx, linked: yes && approx ? "approximate" : "", high: x.high };
+      winByPeriod[x.link.id] = winAttrs[x.key];
+    }
+  }
+  for (i = 0; i < periods.length; i++) {
+    var p2 = periods[i];
+    tabAttrs[p2.id] = { selected: p2.id === selected, tabindex: p2.id === selected ? "0" : "-1" };
+  }
+
+  /* ---- 结构签名（数值之外的全部渲染形态；变更才重建 innerHTML） ---- */
+  var struct = JSON.stringify([
+    en, d.floating ? 1 : 0, title, sub, bal ? 1 : 0,
+    bal && bal.parts ? bal.parts.slice(0, 2).map(function (pp) { return String(pp.label || ""); }) : [],
+    meta.map(function (mrow) { return mrow[0]; }),
+    noData || "",
+    periods.map(function (p) { return [p.id, p.instanceId, p.link || "", p.quotaWindowKey || ""]; }),
+    wins.map(function (x2) { return [x2.key, x2.label, x2.link ? x2.link.id : "", x2.amount ? 1 : 0, x2.pct != null ? 1 : 0]; }),
+    interactive ? 1 : 0, priceLabel, qrLine ? 1 : 0
+  ]);
+
+  return {
+    mu: mu, d: d, el: el, interactive: interactive, noData: noData, periods: periods, byId: byId,
+    selected: selected, key: key, generation: generation, cacheKey: cacheKey,
+    srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
+    sid: typeof d.sid === "string" ? d.sid : "", remote: d.remote === true,
+    title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
+    fields: fields, titles: titles, fills: fills, winAttrs: winAttrs, winByPeriod: winByPeriod, tabAttrs: tabAttrs,
+    single: periods.length === 1, struct: struct
+  };
+}
+
+/* ---------- HTML 构建 ---------- */
+function zuMuCss() {
+  var t = ".zusage-quota-tip.zu-mu";
+  return '<style>' +
+    /* 壳：宽 450 帽、纵滚不裁（.tip 基类 pre-line 改 normal）；.qt-mu 是窄档容器查询的容器 */
+    t + "{white-space:normal;width:min(450px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;scrollbar-width:thin}" +
+    t + " .qt-mu{container-type:inline-size;min-width:0}" +
+    t + " button{font:inherit;color:inherit;cursor:pointer;border:0;background:transparent;text-align:left;padding:0}" +
+    /* 标题/副标题/余额三列 */
+    t + " .qt-mu-h{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));margin:0;overflow-wrap:anywhere}" +
+    t + " .qt-mu-sub{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 2px);margin-top:4px;overflow-wrap:anywhere}" +
+    t + " .qt-mu-bal{display:grid;grid-template-columns:1.35fr 1fr 1fr;gap:7px;padding:4px 0 8px}" +
+    t + " .qt-mu-bal>div{min-width:0}" +
+    t + " .qt-mu-bs{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
+    t + " .qt-mu-big{font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;color:var(--zu-ui-c-success,var(--color-success,#46bf72));font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25}" +
+    t + " .qt-mu-amt{font-size:calc(var(--ui-font-size,14px) + 2px);font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25}" +
+    /* 窗口行：可联动的行是 button；选中=亮度+内描边，approximate=中性内描边；字重恒定防加宽跳动 */
+    t + " .qt-mu-wins{display:flex;flex-direction:column;gap:4px}" +
+    t + " .qt-mu-win{display:block;width:100%;min-width:0;border-radius:6px;padding:5px 7px;box-shadow:inset 0 0 0 1px transparent}" +
+    t + " .qt-mu-win[data-selected=true]{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));box-shadow:inset 0 0 0 1px var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
+    t + " .qt-mu-win[data-linked=approximate]{box-shadow:inset 0 0 0 1px var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)))}" +
+    t + " .qt-mu-win:hover:not([data-selected=true]){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+    t + " .qt-mu-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}" +
+    t + " .qt-mu-label{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:600;min-width:0;overflow-wrap:anywhere}" +
+    t + " .qt-mu-win[data-selected=true] .qt-mu-label{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
+    t + " .qt-mu-right{display:flex;gap:8px;justify-content:flex-end;align-items:baseline;flex-wrap:wrap;text-align:right;min-width:0}" +
+    t + " .qt-mu-val{font-variant-numeric:tabular-nums;font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));overflow-wrap:anywhere}" +
+    t + " .qt-mu-used{color:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
+    t + " .qt-mu-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+    t + " .qt-mu-small{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:400}" +
+    t + " .qt-mu-track{display:block;height:4px;border-radius:5px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));margin-top:5px;overflow:hidden}" +
+    t + " .qt-mu-fill{display:block;height:100%;border-radius:5px;background:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
+    t + " .qt-mu-fill.qt-mu-high{background:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+    /* 元信息行 */
+    t + " .qt-mu-meta{padding:5px 7px;min-height:24px}" +
+    t + " .qt-mu-mrow{display:flex;gap:8px;margin:3px 0;align-items:flex-start}" +
+    t + " .qt-mu-mrow .qt-mu-ml{flex:0 0 auto;min-width:78px;white-space:nowrap;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:500}" +
+    t + " .qt-mu-mrow .qt-mu-mv2{min-width:0;flex:1;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));overflow-wrap:anywhere;text-align:right}" +
+    /* 分隔线（上下 10px） */
+    t + " .qt-mu-div{height:1px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)));margin:10px 0}" +
+    /* Tab 条：单行横滚、全字重 600（选中靠亮度+内描边，不改字重防跳动） */
+    t + " .qt-mu-tabs{display:flex;gap:3px;white-space:nowrap;overflow-x:auto;padding:2px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));border-radius:7px;scrollbar-width:thin}" +
+    t + " .qt-mu-tabs[hidden]{display:none}" +
+    t + " .qt-mu-tab{font-weight:600;flex:1 0 auto;border-radius:5px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));padding:5px 9px;box-shadow:inset 0 0 0 1px transparent;line-height:1.5}" +
+    t + " .qt-mu-tab:hover:not([aria-selected=true]){color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
+    t + " .qt-mu-tab[aria-selected=true]{background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));box-shadow:inset 0 0 0 1px var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
+    /* 面板：范围行/六宫格/价格行 */
+    t + " .qt-mu-range{font-size:calc(var(--ui-font-size,14px) - 2px);min-height:34px;padding:7px 0 5px;display:flex;justify-content:space-between;align-items:flex-start;gap:6px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+    t + " .qt-mu-scope{text-align:right;min-width:0;overflow-wrap:anywhere}" +
+    t + " .qt-mu-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:10px;row-gap:10px;min-width:0}" +
+    t + " .qt-mu-m{min-width:0;min-height:53px;display:flex;flex-direction:column;align-items:flex-start;gap:2px}" +
+    t + " .qt-mu-ml{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
+    t + " .qt-mu-mv{font-size:calc(var(--ui-font-size,14px) + 4px);line-height:1.25;letter-spacing:-.25px;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
+    t + " .qt-mu-md{color:var(--zu-ui-c-success,var(--color-success,#46bf72));font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.35;min-height:14px;overflow-wrap:anywhere}" +
+    t + " .qt-mu-price{min-height:42px;display:flex;align-items:center;justify-content:space-between;gap:10px}" +
+    t + " .qt-mu-pl{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+    t + " .qt-mu-pd{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));overflow-wrap:anywhere}" +
+    t + " .qt-mu-pa{font-size:calc(var(--ui-font-size,14px) + 8px);font-weight:600;color:var(--zu-ui-c-success,var(--color-success,#46bf72));text-align:right;letter-spacing:-.3px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;line-height:1.2}" +
+    /* 脚注/说明/不可用行 */
+    t + " .qt-mu-foot{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 2px);display:flex;align-items:flex-start;justify-content:space-between;gap:7px;min-height:16px}" +
+    t + " .qt-mu-foot span{min-width:0;overflow-wrap:anywhere}" +
+    t + " .qt-mu-note{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));min-height:15px;margin-top:5px;overflow-wrap:anywhere}" +
+    t + " .qt-mu-nodata{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));margin:10px 0;overflow-wrap:anywhere}" +
+    /* 键盘焦点环：与仓内可键盘浮层控件同款（focus Token + 2px outline） */
+    t + " .qt-mu-win:focus-visible,.zusage-quota-tip.zu-mu .qt-mu-tab:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:2px}" +
+    t + " .qt-mu-panel:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:-1px}" +
+    /* 窄档（浮层自身 ≤350px）：六宫格 2 列、尺寸按原型 @media 收紧 */
+    "@container (max-width:350px){" +
+    t + " .qt-mu-bal{gap:6px}" +
+    t + " .qt-mu-big{font-size:calc(var(--ui-font-size,14px) + 4px)}" +
+    t + " .qt-mu-amt{font-size:inherit}" +
+    t + " .qt-mu-right{gap:5px}" +
+    t + " .qt-mu-small{font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+    t + " .qt-mu-range{flex-wrap:wrap}" +
+    t + " .qt-mu-scope{text-align:left}" +
+    t + " .qt-mu-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px}" +
+    t + " .qt-mu-mv{font-size:calc(var(--ui-font-size,14px) + 3px)}" +
+    t + " .qt-mu-pa{font-size:calc(var(--ui-font-size,14px) + 5px)}}" +
+    "</style>";
+}
+function zuMuBalanceHtml(bal, view) {   // 余额三列：首格大字绿，parts 逐项转义；内容进补丁面（QUI-U-02）
+  var f = view ? view.fields : null;
+  var cells = '<div><div class="qt-mu-bs">' + L("可用余额", "Available") + '</div><div class="qt-mu-big" data-qi-f="bal-big">' + (f && f["bal-big"] != null ? f["bal-big"] : quotaBalanceText(bal)) + "</div></div>";   // QUI-P：设计稿首格标签
+  var parts = bal.parts && bal.parts.length ? bal.parts : [];
+  for (var i = 0; i < parts.length && i < 2; i++) {
+    cells += '<div><div class="qt-mu-bs" data-qi-f="bal-s' + i + '">' + (f && f["bal-s" + i] != null ? f["bal-s" + i] : zuMuEsc(parts[i].label)) + '</div><div class="qt-mu-amt" data-qi-f="bal-a' + i + '">' + (f && f["bal-a" + i] != null ? f["bal-a" + i] : zuMuEsc(parts[i].amount)) + "</div></div>";
+  }
+  return '<div class="qt-mu-bal">' + cells + "</div>";
+}
+function zuMuWinHtml(x, view) {
+  var f = view.fields;
+  var right = (x.amount ? '<span class="qt-mu-val" data-qi-f="wamt-' + x.key + '">' + zuMuEsc(x.amount) + "</span>" : "") +
+    '<span class="qt-mu-val ' + (x.high ? "qt-mu-warn" : "qt-mu-used") + '" data-qi-f="wpct-' + x.key + '">' + zuMuEsc(f["wpct-" + x.key]) + "</span>" +
+    (x.reset ? '<span class="qt-mu-small" data-qi-f="wrs-' + x.key + '">' + zuMuEsc(x.reset) + "</span>" : "");
+  var track = x.pct != null
+    ? '<span class="qt-mu-track"><span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span></span>'
+    : "";
+  var inner = '<span class="qt-mu-row"><span class="qt-mu-label" data-qi-f="wlabel-' + x.key + '">' + zuMuEsc(x.label) + "</span>" +
+    '<span class="qt-mu-right">' + right + "</span></span>" + track;
+  if (x.link) {
+    return '<button type="button" class="qt-mu-win" data-qi-period="' + zuMuEsc(x.link.id) + '" aria-pressed="false" data-selected="false" data-linked="">' + inner + "</button>";
+  }
+  return '<div class="qt-mu-win qt-mu-plain">' + inner + "</div>";
+}
+var ZU_MU_METRIC_LABELS = {
+  total: ["总 Token", "Total tokens"], input: ["输入 Token", "Input tokens"], output: ["输出 Token", "Output tokens"],
+  cache: ["缓存读取", "Cache read"], tps: ["平均输出速度", "Avg output speed"], calls: ["模型调用", "Model calls"]
+};
+function zuMuMetricHtml(fieldKey, fd) {
+  var lab = ZU_MU_METRIC_LABELS[fieldKey] || [fieldKey, fieldKey];
+  var hasTtl = fieldKey === "total" || fieldKey === "input" || fieldKey === "output" || fieldKey === "cache";   // 完整数值进 title（§4.5.11）
+  var txt = fd && fd[fieldKey] != null ? fd[fieldKey] : "—";
+  var mdKey = fieldKey === "cache" ? "hit" : "md-" + fieldKey;
+  var md = fd && fd[mdKey] != null ? fd[mdKey] : "\u00a0";
+  return '<span class="qt-mu-m"><span class="qt-mu-ml">' + L(lab[0], lab[1]) + '</span>' +
+    '<strong class="qt-mu-mv" data-qi-f="' + fieldKey + '"' + (hasTtl ? ' data-qi-ttl="' + fieldKey + '"' : "") + ">" + zuMuEsc(txt) + "</strong>" +
+    '<span class="qt-mu-md" data-qi-f="' + mdKey + '">' + (md === "\u00a0" ? md : zuMuEsc(md)) + "</span></span>";
+}
+function quotaModelUsageHTML(d, el) {
+  /* 入口（quotaTipHTML 分支调用）：算视图 → 存 quotaTip.__zuMuPending 供 zuMuSyncShell/zuMuAfterShow 消费 → 返回整串。 */
+  var view = zuMuView(d, el);
+  if (typeof quotaTip !== "undefined" && quotaTip) quotaTip.__zuMuPending = view;
+  var i, out = zuMuCss() + '<div class="qt-mu">';
+  out += '<div class="qt-mu-h">' + view.title + "</div>";
+  if (view.sub) out += '<div class="qt-mu-sub">' + view.sub + "</div>";
+  if (view.bal) out += zuMuBalanceHtml(view.bal, view);
+  if (view.wins.length) {
+    out += '<div class="qt-mu-wins">';
+    for (i = 0; i < view.wins.length; i++) out += zuMuWinHtml(view.wins[i], view);
+    out += "</div>";
+  }
+  if (view.meta.length) {
+    out += '<div class="qt-mu-meta">';
+    for (i = 0; i < view.meta.length; i++) {
+      out += '<div class="qt-mu-mrow"><span class="qt-mu-ml">' + view.meta[i][0] + '</span><span class="qt-mu-mv2" data-qi-f="meta-' + i + '">' + view.meta[i][1] + "</span></div>";
+    }
+    out += "</div>";
+  }
+  out += '<div class="qt-mu-div"></div>';
+  var fd = view.fields;   // 构建期就写入当前值（首屏免二次补丁；补丁只做增量对账）
+  if (view.interactive) {
+    if (!view.single) {
+      out += '<div class="qt-mu-tabs" role="tablist" aria-label="' + L("统计周期", "Usage period") + '">';
+      for (i = 0; i < view.periods.length; i++) {
+        var p = view.periods[i];
+        var ta = view.tabAttrs[p.id] || {};
+        out += '<button type="button" class="qt-mu-tab" role="tab" id="zu-mu-tab-' + zuMuEsc(p.id) + '" data-qi-period="' + zuMuEsc(p.id) +
+          '" aria-selected="' + (ta.selected ? "true" : "false") + '" tabindex="' + (ta.selected ? "0" : "-1") + '" aria-controls="zu-mu-panel">' + zuMuEsc(zuMuPeriodLabel(p.id)) + "</button>";
+      }
+      out += "</div>";
+    }
+    out += '<section class="qt-mu-panel" id="zu-mu-panel" role="tabpanel" tabindex="0"' +
+      (view.single ? "" : ' aria-labelledby="zu-mu-tab-' + zuMuEsc(view.selected) + '"') + ">" +
+      '<div class="qt-mu-range"><span data-qi-f="range">' + zuMuEsc(fd.range) + '</span><span class="qt-mu-scope" data-qi-f="scope">' + zuMuEsc(fd.scope) + "</span></div>" +
+      '<div class="qt-mu-metrics">' + zuMuMetricHtml("total", fd) + zuMuMetricHtml("input", fd) + zuMuMetricHtml("output", fd) +
+      zuMuMetricHtml("cache", fd) + zuMuMetricHtml("tps", fd) + zuMuMetricHtml("calls", fd) + "</div>" +
+      '<div class="qt-mu-div"></div>' +
+      '<div class="qt-mu-price"><div><div class="qt-mu-pl" data-qi-f="priceLabel">' + zuMuEsc(fd.priceLabel) + '</div><div class="qt-mu-pd" data-qi-f="priceDetail">' + zuMuEsc(fd.priceDetail) + "</div></div>" +
+      '<strong class="qt-mu-pa" data-qi-f="price">' + zuMuEsc(fd.price) + "</strong></div></section>";
+  } else if (view.noData) {
+    out += '<div class="qt-mu-nodata" data-qi-f="nodata">' + zuMuEsc(view.noData) + "</div>";
+  }
+  out += '<div class="qt-mu-div"></div>' +
+    '<div class="qt-mu-foot"><span data-qi-f="updated">' + zuMuEsc(fd.updated) + '</span><span>' + (d.floating ? L("点击 ↻ 刷新", "Click ↻ to refresh") : L("点击 chip 刷新", "Click chip to refresh")) + "</span></div>" +
+    '<div class="qt-mu-note" data-qi-f="note">' + zuMuEsc(fd.note) + "</div>";
+  out += "</div>";
+  return out;
+}
+
+/* ---------- 原地补丁（签名幂等：结构没变只动文本/属性，不重建交互中的 DOM） ---------- */
+function zuMuWalk(root, fn) {   // children 索引遍历（HTMLCollection 非数组；真实 DOM 与 VM 桩同形）
+  var c = root.children;
+  if (!c) return;
+  for (var i = 0; i < c.length; i++) {
+    fn(c[i]);
+    zuMuWalk(c[i], fn);
+  }
+}
+function zuMuSetText(el, txt) {
+  var s = txt == null ? "" : String(txt);
+  if (el.textContent !== s) el.textContent = s;
+}
+function zuMuPatch(view) {
+  if (typeof quotaTip === "undefined" || !quotaTip) return;
+  var ae = typeof document !== "undefined" ? document.activeElement : null;
+  var focusId = ae && ae.id && String(ae.id).indexOf("zu-mu-tab-") === 0 ? String(ae.id) : null;
+  zuMuWalk(quotaTip, function (node) {
+    if (!node.getAttribute) return;
+    var tf = node.getAttribute("data-qi-ttl");
+    if (tf) {   // 完整数值进 title（§4.5.11）
+      var tv = view.titles[tf];
+      var curT = node.title || "";
+      if (tv != null && curT !== String(tv)) node.title = String(tv);
+      else if (tv == null && curT) node.title = "";
+    }
+    var f = node.getAttribute("data-qi-f");
+    if (f) {
+      if (f === "nodata") zuMuSetText(node, view.noData || "");
+      else if (view.fields[f] != null) {
+        if (f.indexOf("bal-") === 0 || f.indexOf("meta-") === 0) {
+          if (node.innerHTML !== view.fields[f]) node.innerHTML = view.fields[f];   // QUI-U-02：已转义 HTML（余额符号/qt-cur 高亮），只写自己拼的串
+        } else zuMuSetText(node, view.fields[f]);
+      }
+      if (f.indexOf("wpct-") === 0) {   // ≥70% 走警示色（阈值翻转时补丁跟随）
+        var wa = view.winAttrs[f.slice(5)];
+        node.classList.toggle("qt-mu-warn", !!(wa && wa.high));
+        node.classList.toggle("qt-mu-used", !(wa && wa.high));
+      }
+      return;
+    }
+    var fillKey = node.getAttribute("data-qi-fill");
+    if (fillKey) {
+      var wv = view.fills[fillKey];
+      var target = wv != null ? wv : "0%";
+      if (node.style.width !== target) node.style.width = target;
+      node.classList.toggle("qt-mu-high", !!(view.winAttrs[fillKey] && view.winAttrs[fillKey].high));
+      return;
+    }
+    var per = node.getAttribute("data-qi-period");
+    if (per) {
+      var tab = view.tabAttrs[per];
+      if (tab && node.classList.contains("qt-mu-tab")) {
+        node.setAttribute("aria-selected", tab.selected ? "true" : "false");
+        node.setAttribute("tabindex", tab.tabindex);
+        return;
+      }
+      var row = view.winByPeriod[per];
+      if (row) {
+        node.setAttribute("aria-pressed", row.pressed);
+        node.setAttribute("data-selected", row.selected ? "true" : "false");
+        node.setAttribute("data-linked", row.linked);
+      }
+    }
+  });
+  if (view.interactive && !view.single && view.selected) {
+    var panel = quotaTip.querySelector("#zu-mu-panel");
+    if (panel && panel.setAttribute && panel.getAttribute("aria-labelledby") !== "zu-mu-tab-" + view.selected) {
+      panel.setAttribute("aria-labelledby", "zu-mu-tab-" + view.selected);
+    }
+  }
+  if (focusId) {
+    var tabEl = quotaTip.querySelector("#" + focusId);
+    if (tabEl && typeof tabEl.focus === "function") tabEl.focus({ preventScroll: true });
+  }
+}
+
+/* ---------- 壳同步与 show/hide 生命周期（01 分片 showQuotaTip/hideQuotaTip 调用） ---------- */
+function zuMuClearPending() {
+  if (typeof quotaTip !== "undefined" && quotaTip) quotaTip.__zuMuPending = null;
+}
+function zuMuSyncShell(el, html) {
+  /* 返回 true=内容已写（mu 重建或原地补丁）；false=legacy 走调用方原逻辑。 */
+  if (typeof quotaTip === "undefined" || !quotaTip) return false;
+  var view = quotaTip.__zuMuPending || null;
+  if (!view) {
+    if (zuMuHasCls(quotaTip, "zu-mu")) {
+      quotaTip.classList.remove("zu-mu");
+      quotaTip.style.maxWidth = "";   // 回落 cssText 里既有的 520px 帽（legacy 逐字节还原）
+      quotaTip.__zuMuStruct = "";
+      zuMuDetachDoc();
+    }
+    return false;
+  }
+  if (typeof quotaTip.classList.add === "function") quotaTip.classList.add("zu-mu");
+  quotaTip.style.maxWidth = "min(450px,calc(100vw - 16px))";   // 内联帽压过 cssText 的 520px（协议 §5.2）
+  if (quotaTip.__zuMuStruct !== view.struct) {
+    var ae = typeof document !== "undefined" ? document.activeElement : null;
+    var focusId = ae && ae.id && String(ae.id).indexOf("zu-mu-tab-") === 0 ? String(ae.id) : null;
+    quotaTip.innerHTML = html;   // 结构变了才重写；重建后焦点恢复到同 id 的 Tab（§5.4.7）
+    if (focusId) {
+      var tabEl = quotaTip.querySelector("#" + focusId);
+      if (tabEl && typeof tabEl.focus === "function") tabEl.focus({ preventScroll: true });
+    }
+    quotaTip.__zuMuStruct = view.struct;
+  }
+  zuMuPatch(view);
+  quotaTip.__zuTipSig = html;   // 签名按新串记账：legacy 比对路径不重写
+  return true;
+}
+function zuMuInteractiveOpen() {
+  if (typeof quotaTip === "undefined" || !quotaTip || typeof quotaTipFor === "undefined" || !quotaTipFor) return false;
+  if (quotaTip.style.display !== "block" || !zuMuHasCls(quotaTip, "zu-mu")) return false;
+  return !!(zuMuCur && zuMuCur.interactive);
+}
+function zuMuScheduleHideIfInteractive(anchor) {   // 协议 §5.4.4：可交互时锚点离开延迟 260ms；不可交互走既有立即关
+  if (!zuMuInteractiveOpen() || quotaTipFor !== anchor) return false;
+  if (!zuMuHideTimer) {
+    zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 260);
+  }
+  return true;
+}
+function zuMuLeave(anchor) {   // 11 分片 chip/floating mouseleave 的接线入口：true=调用方不要再关（已按可交互浮层延迟关，
+  // 让指针能跨间隙进浮层；或浮层属于别的锚点——别的锚点的离开不关它，QUI-U-01）；false=交给调用方按既有语义立即关。绝不抛错。
+  try {
+    if (typeof quotaTipFor !== "undefined" && quotaTipFor && quotaTipFor !== anchor) return true;
+    return !!(typeof zuMuScheduleHideIfInteractive === "function" && zuMuScheduleHideIfInteractive(anchor));
+  } catch (e) { return false; }
+}
+function zuMuBlurKeepsTip(anchor) {   // 11 分片 chip / 浮动刷新按钮 blur 的接线入口：true=焦点进了浮层不关，其余 false。绝不抛错。
+  try {
+    var ae = typeof document !== "undefined" ? document.activeElement : null;
+    return !!(zuMuInteractiveOpen() && ae && ae !== anchor && typeof quotaTip.contains === "function" && quotaTip.contains(ae));
+  } catch (e) { return false; }
+}
+function zuMuCancelHide() {
+  if (zuMuHideTimer) { clearTimeout(zuMuHideTimer); zuMuHideTimer = 0; }
+}
+function zuMuOnHide() {   // hideQuotaTip 的 mu 侧清理：定时器清零、外点监听即摘、壳复位（含 dispose/stale 路径）
+  zuMuCancelHide();
+  zuMuDetachDoc();
+  zuMuNeedFullSent = false;   // QUI-C-08：打开周期结束，下个周期可再触发一次补推
+  zuMuCur = null;
+  try {
+    if (typeof quotaTip !== "undefined" && quotaTip) {
+      if (zuMuHasCls(quotaTip, "zu-mu")) {
+        quotaTip.classList.remove("zu-mu");
+        quotaTip.style.maxWidth = "";
+        quotaTip.__zuMuStruct = "";
+      }
+      quotaTip.__zuMuPending = null;
+    }
+  } catch (e) { }
+}
+function zuMuHasCls(el, name) {   // classList 判能：VM 切片沙箱的桩元素可能没有 DOMTokenList
+  var cl = el && el.classList;
+  return !!(cl && typeof cl.contains === "function" && cl.contains(name));
+}
+function zuMuArmDoc() {   // 外点关闭：单实例 document pointerdown(capture)，关闭即摘（含 hideQuotaTip 路径）
+  if (zuMuDocArmed || typeof document === "undefined" || !document.addEventListener) return;
+  zuMuDocArmed = true;
+  document.addEventListener("pointerdown", zuMuDocDown, true);
+}
+function zuMuDetachDoc() {
+  if (!zuMuDocArmed || typeof document === "undefined" || !document.removeEventListener) return;
+  zuMuDocArmed = false;
+  document.removeEventListener("pointerdown", zuMuDocDown, true);
+}
+function zuMuDocDown(e) {
+  if (!zuMuInteractiveOpen()) { zuMuDetachDoc(); return; }
+  var t = e && e.target;
+  if (!t) return;
+  if (quotaTip.contains(t)) return;
+  if (quotaTipFor && (t === quotaTipFor || (quotaTipFor.contains && quotaTipFor.contains(t)))) return;
+  hideQuotaTip();
+}
+
+/* ---------- 请求调度与响应守卫（协议 §4.1/§5.4.5/§5.4.8） ---------- */
+function zuMuCacheStore(key, result, failed, noRetry) {   // failed=整包失败条目（10s 内不重发）；noRetry=bad_request 等本键永久不重试
+  if (!key) return;
+  var srcId = String(result && result.sourceId != null ? result.sourceId : "");
+  var kills = [];
+  zuMuCache.forEach(function (v, k) {
+    /* 同源换代际的旧条目即弃；超量先丢最旧（Map 迭代序=插入序） */
+    if (k === key) return;
+    if ((srcId && String(k).indexOf(srcId + "|") === 0) || zuMuCache.size - kills.length >= 8) kills.push(k);
+  });
+  for (var i = 0; i < kills.length; i++) zuMuCache.delete(kills[i]);
+  zuMuCache.set(key, { at: Date.now(), result: result, failed: !!failed, noRetry: !!noRetry });
+}
+function zuMuAfterShow(el) {
+  if (typeof quotaTip === "undefined" || !quotaTip) return;
+  zuMuEnsureWiring();
+  zuMuCancelHide();
+  if (zuMuEscSuppressUntil > zuMuNow() && quotaTipFor === zuMuEscAnchor) { hideQuotaTip(); return; }   // Esc 还焦触发锚点 focus 开浮层：同锚点抑制窗内立即回收
+  var view = quotaTip.__zuMuPending || null;
+  if (!view) { zuMuCur = null; return; }
+  zuMuCur = view;
+  if (!view.interactive) return;   // 无 Tab/面板（不可用/不一致/远端）：只展示原因，不发请求
+  zuMuArmDoc();
+  if (!view.cacheKey || view.remote || !view.providerId || typeof pluginRequest !== "function") return;
+  var hit = zuMuCache.get(view.cacheKey);
+  if (hit) {
+    if (hit.noRetry) return;   // bad_request 类：等代际或实例变化（键含两者），本键不再发起
+    if (Date.now() - hit.at < (hit.failed ? ZU_MU_FAIL_MS : ZU_MU_FRESH_MS)) return;   // 新鲜快照/失败冷却期内：零请求
+  }
+  if (zuMuInflight && zuMuInflight.key === view.cacheKey) return;   // 在途：600ms 对账与重入不重发
+  if (typeof pluginRequest !== "function") return;
+  var extra = { providerId: view.providerId, generation: view.generation, remote: false };
+  if (view.sid) extra.sid = view.sid;   // 无会话 id（草稿/新会话）不发该键：空串会被域判 bad_request
+  var reqKey = view.cacheKey, reqView = view;
+  zuMuInflight = { key: reqKey };
+  pluginRequest("quota-detail-usage", extra, function (result) {
+    if (zuMuInflight && zuMuInflight.key === reqKey) zuMuInflight = null;
+    zuMuOnResult(el, reqKey, reqView, result);
+  });
+}
+
+function zuMuOnResult(anchor, reqKey, reqView, result) {
+  /* 响应守卫（§5.4.8）；整包失败按 §5.4.11 v1.2 落 error 态并记 10s 冷却（不得停在加载中）。 */
+  if (!result || typeof result !== "object" || !reqView) return;
+  var failedEntry = null;
+  if (result.ok !== true) {   // 整包失败：失败条目进缓存（10s 冷却 / bad_request 不重试），屏上按 error 态显示
+    var reason = typeof result.reason === "string" && result.reason ? result.reason : "internal";
+    /* QUI-C-08（协议 v1.3 §4.3）：过期回执不能用旧视图重发——子进程按域的当前视图算 instanceId，
+     * 旧 reqView 核对必再被丢弃（白发一次进程、屏面停在加载态）。改发一次 need-full-snapshot
+     * 请主进程立即补推全量帧（带最新 modelUsage/generation），新帧走正常 showQuotaTip →
+     * zuMuAfterShow 以新 cacheKey 发新请求。有界：每个打开周期一次（关闭时清）；第二次仍 stale 才写失败缓存显中性提示。 */
+    if (reason === "stale_generation" || reason === "stale_period") {
+      /* QUI-C-09：浮层已关（或已换锚点）时才到的过期回执＝补推前置条件不满足：直接丢弃，不写失败缓存
+       * （否则 10s 内重开同键停在「额度周期已更新」而不重查；数据不失真但白等一轮冷却） */
+      if (quotaTipFor !== anchor || quotaTip.style.display !== "block") return;
+      if (!zuMuNeedFullSent && typeof pluginRequest === "function") {
+        zuMuNeedFullSent = true;
+        pluginRequest("need-full-snapshot");
+        return;
+      }
+    }
+    failedEntry = { failed: true, reason: reason };
+  } else {
+    if (String(result.sourceId) !== reqView.srcId) return;
+    if (String(result.generation) !== reqView.generation) return;
+    if (!result.periods || typeof result.periods !== "object") return;
+    var curIds = {}, id;
+    for (var i = 0; i < reqView.periods.length; i++) curIds[reqView.periods[i].id] = String(reqView.periods[i].instanceId || reqView.periods[i].id);
+    for (id in result.periods) {
+      if (!Object.prototype.hasOwnProperty.call(result.periods, id)) continue;
+      if (!curIds[id]) return;   // 消失的周期：整包丢弃
+      var p = result.periods[id];
+      if (p && p.instanceId != null && String(p.instanceId) !== curIds[id]) return;
+    }
+  }
+  zuMuCacheStore(reqKey, failedEntry || result, !!failedEntry, !!(result && result.reason === "bad_request"));
+  /* 数值落地：当前打开视图与请求同键即可重建（showQuotaTip 重入会换视图对象，键不变）；
+   * 结构签名不变 → 只补丁数值，不重建交互中的 DOM（§5.4.6）。 */
+  var curView = zuMuCur || (typeof quotaTip !== "undefined" && quotaTip ? quotaTip.__zuMuPending : null);
+  if (curView && curView.cacheKey === reqKey && typeof quotaTip !== "undefined" && quotaTip &&
+      quotaTipFor === anchor && quotaTip.style.display === "block") {
+    var fresh = zuMuView(curView.d, curView.el);
+    if (quotaTip.__zuMuPending === curView) quotaTip.__zuMuPending = fresh;
+    if (zuMuCur === curView) zuMuCur = fresh;
+    zuMuPatch(fresh);
+  }
+}
+
+/* ---------- 交互（协议 §5.4.2/3：pointerdown 响应、键盘 roving、Esc、外点） ---------- */
+function zuMuEnsureWiring() {
+  if (zuMuWired || typeof quotaTip === "undefined" || !quotaTip || !quotaTip.addEventListener) return;
+  zuMuWired = true;
+  quotaTip.addEventListener("mouseenter", zuMuCancelHide);
+  quotaTip.addEventListener("mouseleave", zuMuTipLeave);
+  quotaTip.addEventListener("pointerdown", zuMuTipPointerDown);
+  quotaTip.addEventListener("mousedown", zuMuTipMouseDown);
+  quotaTip.addEventListener("click", zuMuTipClick);
+  quotaTip.addEventListener("keydown", zuMuTipKeyDown);
+  quotaTip.addEventListener("pointerup", zuMuPointerDone);
+  quotaTip.addEventListener("pointercancel", zuMuPointerDone);
+  if (typeof window !== "undefined" && !window.__zuMuTest) {
+    window.__zuMuTest = {   // 仅供测试的纯函数挂钩（VM 用例直测选择记忆/签名/守卫/文案）
+      view: zuMuView, memGet: zuMuMemGet, memSet: zuMuMemSet, memKey: zuMuMemKey, rangeText: zuMuRangeText,
+      esc: zuMuEsc, instancesHash: zuMuInstancesHash, priceInfo: zuMuPriceInfo, noteText: zuMuNoteText,
+      selMem: function () { return zuMuSelMem; }, cache: function () { return zuMuCache; },
+      inflight: function () { return zuMuInflight; }, cur: function () { return zuMuCur; },
+      select: zuMuSelect, keepsTip: zuMuBlurKeepsTip, interactiveOpen: zuMuInteractiveOpen, cacheStore: zuMuCacheStore,
+      onResult: zuMuOnResult, periodLabel: zuMuPeriodLabel, tps: zuMuTpsText, scopeText: zuMuScopeText,
+      onHide: zuMuOnHide, leave: zuMuLeave, syncShell: zuMuSyncShell
+    };
+  }
+}
+function zuMuPointerDone() {   // QUI-U-03：按下后拖出再松开等 click 被取消时，延迟清 pointerSel 防吞后续键盘 click
+  if (zuMuPointerSel) setTimeout(function () { zuMuPointerSel = null; }, 0);
+}
+function zuMuTipLeave() {
+  if (!quotaTip.classList.contains("zu-mu")) return;   // legacy 内容不经此（离开关闭归 chip mouseleave 链）
+  if (!zuMuInteractiveOpen()) return;
+  if (!zuMuHideTimer) {
+    zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 120);
+  }
+}
+function zuMuTipMouseDown(e) {
+  if (!quotaTip.classList.contains("zu-mu")) return;
+  e.stopPropagation();   // 浮层内所有 pointer/click 不冒泡到宿主（§5.4.2）
+  e.preventDefault();    // 防宿主失焦/流式重绘吞掉点击（tests.md §6 门禁：焦点在 pointerdown 里显式落位）
+}
+function zuMuTipPointerDown(e) {
+  if (!quotaTip.classList.contains("zu-mu")) return;
+  e.stopPropagation();
+  var per = e.target && e.target.closest ? e.target.closest("[data-qi-period]") : null;
+  if (!per || per.tagName !== "BUTTON") return;
+  zuMuPointerSel = per;
+  zuMuPointerSelAt = Date.now();
+  if (typeof per.focus === "function") per.focus({ preventScroll: true });
+  if (per.classList.contains("qt-mu-win") || per.classList.contains("qt-mu-tab")) {
+    zuMuSelect(per.getAttribute("data-qi-period"));   // 窗口行与 Tab 在 pointerdown 同步生效（tpsTabActivate 同款问题）
+  }
+}
+function zuMuTipClick(e) {
+  if (!quotaTip.classList.contains("zu-mu")) return;
+  e.stopPropagation();
+  var per = e.target && e.target.closest ? e.target.closest("[data-qi-period]") : null;
+  if (!per || per.tagName !== "BUTTON") return;
+  if (zuMuPointerSel === per && Date.now() - zuMuPointerSelAt < 600) { zuMuPointerSel = null; return; }   // QUI-U-03：pointerdown 已处理且 600ms 内：鼠标 click 去重（残留/过期不再吞键盘 click）
+  zuMuSelect(per.getAttribute("data-qi-period"));   // 键盘原生 click（无 pointerdown）路径
+}
+function zuMuSelect(id) {   // 行/Tab 共用选择路径：只改本地选择，不发 quota-poke/refresh（§5.4.2）
+  var v = zuMuCur;
+  if (!v || !v.interactive || !v.byId[id]) return;
+  zuMuMemSet(v.key, v.generation, id);
+  if (id === v.selected) { zuMuPatch(v); return; }
+  var fresh = zuMuView(v.d, v.el);   // memSet 后重算：selected 已指向新 id，fields 跟随
+  if (quotaTip.__zuMuPending === v) quotaTip.__zuMuPending = fresh;
+  if (zuMuCur === v) zuMuCur = fresh;
+  zuMuPatch(fresh);
+  zuMuScrollTabIntoView(fresh.selected);
+}
+function zuMuScrollTabIntoView(id) {   // 选中 Tab 滚到可见（单行横滚；元素级 scrollLeft，无监听）
+  if (typeof quotaTip === "undefined" || !quotaTip) return;
+  var rail = quotaTip.querySelector(".qt-mu-tabs");
+  var tab = id ? quotaTip.querySelector("#zu-mu-tab-" + id) : null;
+  if (!rail || !tab || rail.hidden) return;
+  try {
+    var a = tab.getBoundingClientRect(), b = rail.getBoundingClientRect();
+    if (a.left < b.left) rail.scrollLeft -= b.left - a.left + 2;
+    else if (a.right > b.right) rail.scrollLeft += a.right - b.right + 2;
+  } catch (e) { }
+}
+function zuMuTipKeyDown(e) {
+  if (!quotaTip.classList.contains("zu-mu")) return;
+  var key = e && e.key;
+  if (key === "Escape") {
+    var ae = typeof document !== "undefined" ? document.activeElement : null;
+    if (!ae || !quotaTip.contains(ae)) return;   // 只在焦点确实在浮层内时处理
+    e.stopPropagation();
+    e.preventDefault();
+    var anchor = quotaTipFor;
+    hideQuotaTip();
+    zuMuEscSuppressUntil = zuMuNow() + ZU_MU_ESC_SUPPRESS_MS;
+    zuMuEscAnchor = anchor;
+    if (anchor && typeof anchor.focus === "function") anchor.focus({ preventScroll: true });   // 焦点还给锚点（focus 开浮层由抑制窗回收）
+    return;
+  }
+  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+  var t = e.target;
+  if (!t || !t.classList || !t.classList.contains("qt-mu-tab")) return;
+  var v = zuMuCur;
+  if (!v || !v.interactive) return;
+  var tabs = [], i;
+  for (i = 0; i < v.periods.length; i++) tabs.push(v.periods[i].id);
+  var idx = tabs.indexOf(v.selected);
+  if (key === "Home") idx = 0;
+  else if (key === "End") idx = tabs.length - 1;
+  else idx = (idx + (key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  e.preventDefault();
+  e.stopPropagation();
+  var id = tabs[idx];
+  zuMuSelect(id);
+  var tab = quotaTip.querySelector("#zu-mu-tab-" + id);
+  if (tab && typeof tab.focus === "function") tab.focus({ preventScroll: true });   // 选择跟随焦点
+  zuMuScrollTabIntoView(id);
+}
+function zuMuAnchorKeyDown(e) {   // 锚点 chip：ArrowUp/Down 把焦点移入选中 Tab（既有 Enter/Space 刷新链不动）
+  if (e && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    if (!zuMuInteractiveOpen() || quotaTipFor !== this) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var id = zuMuCur && zuMuCur.selected;
+    var tab = id ? quotaTip.querySelector("#zu-mu-tab-" + id) : null;
+    if (tab && typeof tab.focus === "function") tab.focus({ preventScroll: true });
+  }
+}
 /* src/overlay/05-resmon-fastfetch.js —— 硬件传感器增强（Fastfetch 可选组件）卡片：状态机、IPC 封装
  * （zuRcFfReq）、推送接收入口（window.__zusageFastfetch）、错误短码文案与卡片渲染（zuRcFfCardHtml）。
  * 契约：fastfetch-sensor-enhancement.md（git 历史） §6（StatusSnapshot 形状与 ERROR_CODES）、§9（IPC 动作 /
@@ -63129,7 +64183,7 @@ function zuRcTopMenuKey(e) {
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v786";   // v785 old → v786 new（12-14 性能与读数批：模型图例显示完整模型名（截短简称退役）；内核 perf 扫描上限 2 万→12 万＋分块流式（ReadSession.read_iter/_perf_scan_desc 生成器、history/models 一遍化、在途行不算损伤）；查表时间轴统一 started_at（走既有索引、跨日按开始日归桶）；轮次池 10→20（旧轮预览瘦身保 32KiB）；面板时间行完整日期 yyyy-MM-dd HH:mm；气泡速度取档位色并随浅色主题、下钻空速点不画；最近轮并入确认归属的子代理请求（UA3.2 权威链复用，速度/输出/模型/逐次含子、构成保持主线程、requests 经 sub_scope 同受过滤窗）；气泡上横移只让开不换点、随面板同步浅色；并行执行态显示实际模型名；「首字延迟 P50」改叫「出字前等待」）
+    var VERSION = "v787";   // v786 old → v787 new（额度周期消费联动：套餐额度浮层加周期 Tab——顶部额度行↔底部 Tab 双向选周期、六宫格本机消费（Token/缓存/加权 t/s/调用）、折合 API 价格；官方可证窗 confirmed、只能近似的标「非官方周期」、无官方窗口给本地 Tab；v757 期实现重放落库）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -81806,10 +82860,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           chip.setAttribute("aria-keyshortcuts", "Enter Space");
           chip.tabIndex = 0;
           chip.addEventListener("mouseenter", function () { var qT = this; zuChipHoverArm(qT, function () { onQuotaEnter.call(qT); }); });   // v440：悬停门槛（路过不弹；focus 走 onQuotaEnter 原样即时）
-          chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); hideQuotaTip(); });
+          chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); if (typeof zuMuLeave !== "function" || !zuMuLeave(chip)) hideQuotaTip(); });   // v756：mu 可交互浮层延迟 260ms 关，其余立即关（锚跨间隙进浮层不关）
           chip.addEventListener("focus", onQuotaEnter);
-          chip.addEventListener("blur", hideQuotaTip);
+          chip.addEventListener("blur", function () { if (!(typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(chip))) hideQuotaTip(); });   // v756：焦点进了浮层就不关，否则照旧立即关
           chip.addEventListener("keydown", onRefreshKeydown);
+          if (typeof zuMuAnchorKeyDown === "function") chip.addEventListener("keydown", zuMuAnchorKeyDown);   // v756：ArrowUp/Down 把焦点移入选中 Tab（Enter/Space 刷新链不动）
           chip.addEventListener("keyup", onRefreshKeyup);
           chip.addEventListener("click", onQuotaClick);
         }
@@ -81825,7 +82880,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var srcLabels = {};
       for (var si = 0; si < (state.quotaSources || []).length; si++) srcLabels[state.quotaSources[si].id] = state.quotaSources[si].label;
       var all = lastQuotaAll && lastQuotaAll.sources ? Object.assign({}, lastQuotaAll, { active: quotaSourceId }) : lastQuotaAll;
-      chip.__zuQ = { q: lastQuota, all: all, srcLabels: srcLabels, provider: quotaProvider, model: quotaModel, mode: mode };
+      /* v756：mu 联动接线（协议 §5.1）——sid=当前 pane 会话 id、remote=该会话是否远端、sourceId=本 pane 额度源 */
+      chip.__zuQ = { q: lastQuota, all: all, srcLabels: srcLabels, provider: quotaProvider, model: quotaModel, mode: mode,
+        /* typeof 守卫兼容切片沙箱缺 lastView/instSid/pickedSid（10 分片同款；真机闭包里三者恒在） */
+        sid: ((typeof lastView !== "undefined" && lastView && lastView.session && lastView.session.sid) ||
+              (typeof instSid !== "undefined" ? instSid : "") || (typeof pickedSid !== "undefined" ? pickedSid : "")) || "",
+        remote: !!(typeof lastView !== "undefined" && lastView && lastView.remote), sourceId: quotaSourceId };
       var shown = quotaApplyLevel(chip, mode, btn);   // v382：按真实工具栏可用宽度选显示等级
       if (!shown) {   // 极限降级：连图标都放不下→摘除 chip（保留 __zuQ 数据，恢复宽度即重现），不遮挡原生控件
         if (quotaTipFor === chip) hideQuotaTip();
@@ -81953,9 +83013,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       el.addEventListener("mouseenter", function () {
         zuChipHoverArm(el, function () { if (!quotaFloatDrag) showQuotaTip(el); });
       });
-      el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (quotaTipFor === el) hideQuotaTip(); });
+      el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (typeof zuMuLeave === "function" && zuMuLeave(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：mu 可交互延迟 260ms 关，其余立即关
       refresh.addEventListener("focus", function () { showQuotaTip(el); });
-      refresh.addEventListener("blur", function () { if (quotaTipFor === el) hideQuotaTip(); });
+      refresh.addEventListener("blur", function () { if (typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：焦点进浮层不关
       refresh.addEventListener("click", function () {
         var sourceId = el.__zuQ.sourceId;
         pluginRequest("quota-refresh", sourceId ? { sourceId: sourceId, exact: true } : undefined);
@@ -82051,8 +83111,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var labels = Object.create(null);
       (state.quotaSources || []).forEach(function (src) { labels[src.id] = src.label; });
       var all = sources ? Object.assign({}, lastQuotaAll, { active: sourceId }) : lastQuotaAll;
-      el.__zuQ = { q: q, all: all, srcLabels: labels, provider: fixed ? "" : quotaProvider,
-        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title };
+      /* v756：mu 联动接线（协议 §5.1）——固定源就是本 pane 的源（exactSourceId===quotaSourceId）时
+       * 请求照发且 providerId 用 pane 的 provider；不一致时 provider 保持 ""（mu 渲染端保守降级不发请求）。
+       * sid/remote 同 inline 链取当前 pane 会话。 */
+      el.__zuQ = { q: q, all: all, srcLabels: labels,
+        provider: fixed ? (exactSourceId && exactSourceId === quotaSourceId ? quotaProvider : "") : quotaProvider,
+        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title,
+        sid: (lastView && lastView.session && lastView.session.sid) || instSid || pickedSid || "",
+        remote: !!(lastView && lastView.remote) };
       if (quotaTipFor === el) showQuotaTip(el);
     }
 

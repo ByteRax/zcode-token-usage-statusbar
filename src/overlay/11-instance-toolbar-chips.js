@@ -1143,10 +1143,11 @@
           chip.setAttribute("aria-keyshortcuts", "Enter Space");
           chip.tabIndex = 0;
           chip.addEventListener("mouseenter", function () { var qT = this; zuChipHoverArm(qT, function () { onQuotaEnter.call(qT); }); });   // v440：悬停门槛（路过不弹；focus 走 onQuotaEnter 原样即时）
-          chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); hideQuotaTip(); });
+          chip.addEventListener("mouseleave", function () { zuChipHoverDisarm(chip); if (typeof zuMuLeave !== "function" || !zuMuLeave(chip)) hideQuotaTip(); });   // v756：mu 可交互浮层延迟 260ms 关，其余立即关（锚跨间隙进浮层不关）
           chip.addEventListener("focus", onQuotaEnter);
-          chip.addEventListener("blur", hideQuotaTip);
+          chip.addEventListener("blur", function () { if (!(typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(chip))) hideQuotaTip(); });   // v756：焦点进了浮层就不关，否则照旧立即关
           chip.addEventListener("keydown", onRefreshKeydown);
+          if (typeof zuMuAnchorKeyDown === "function") chip.addEventListener("keydown", zuMuAnchorKeyDown);   // v756：ArrowUp/Down 把焦点移入选中 Tab（Enter/Space 刷新链不动）
           chip.addEventListener("keyup", onRefreshKeyup);
           chip.addEventListener("click", onQuotaClick);
         }
@@ -1162,7 +1163,12 @@
       var srcLabels = {};
       for (var si = 0; si < (state.quotaSources || []).length; si++) srcLabels[state.quotaSources[si].id] = state.quotaSources[si].label;
       var all = lastQuotaAll && lastQuotaAll.sources ? Object.assign({}, lastQuotaAll, { active: quotaSourceId }) : lastQuotaAll;
-      chip.__zuQ = { q: lastQuota, all: all, srcLabels: srcLabels, provider: quotaProvider, model: quotaModel, mode: mode };
+      /* v756：mu 联动接线（协议 §5.1）——sid=当前 pane 会话 id、remote=该会话是否远端、sourceId=本 pane 额度源 */
+      chip.__zuQ = { q: lastQuota, all: all, srcLabels: srcLabels, provider: quotaProvider, model: quotaModel, mode: mode,
+        /* typeof 守卫兼容切片沙箱缺 lastView/instSid/pickedSid（10 分片同款；真机闭包里三者恒在） */
+        sid: ((typeof lastView !== "undefined" && lastView && lastView.session && lastView.session.sid) ||
+              (typeof instSid !== "undefined" ? instSid : "") || (typeof pickedSid !== "undefined" ? pickedSid : "")) || "",
+        remote: !!(typeof lastView !== "undefined" && lastView && lastView.remote), sourceId: quotaSourceId };
       var shown = quotaApplyLevel(chip, mode, btn);   // v382：按真实工具栏可用宽度选显示等级
       if (!shown) {   // 极限降级：连图标都放不下→摘除 chip（保留 __zuQ 数据，恢复宽度即重现），不遮挡原生控件
         if (quotaTipFor === chip) hideQuotaTip();
@@ -1290,9 +1296,9 @@
       el.addEventListener("mouseenter", function () {
         zuChipHoverArm(el, function () { if (!quotaFloatDrag) showQuotaTip(el); });
       });
-      el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (quotaTipFor === el) hideQuotaTip(); });
+      el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (typeof zuMuLeave === "function" && zuMuLeave(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：mu 可交互延迟 260ms 关，其余立即关
       refresh.addEventListener("focus", function () { showQuotaTip(el); });
-      refresh.addEventListener("blur", function () { if (quotaTipFor === el) hideQuotaTip(); });
+      refresh.addEventListener("blur", function () { if (typeof zuMuBlurKeepsTip === "function" && zuMuBlurKeepsTip(el)) return; if (quotaTipFor === el) hideQuotaTip(); });   // v756：焦点进浮层不关
       refresh.addEventListener("click", function () {
         var sourceId = el.__zuQ.sourceId;
         pluginRequest("quota-refresh", sourceId ? { sourceId: sourceId, exact: true } : undefined);
@@ -1388,8 +1394,14 @@
       var labels = Object.create(null);
       (state.quotaSources || []).forEach(function (src) { labels[src.id] = src.label; });
       var all = sources ? Object.assign({}, lastQuotaAll, { active: sourceId }) : lastQuotaAll;
-      el.__zuQ = { q: q, all: all, srcLabels: labels, provider: fixed ? "" : quotaProvider,
-        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title };
+      /* v756：mu 联动接线（协议 §5.1）——固定源就是本 pane 的源（exactSourceId===quotaSourceId）时
+       * 请求照发且 providerId 用 pane 的 provider；不一致时 provider 保持 ""（mu 渲染端保守降级不发请求）。
+       * sid/remote 同 inline 链取当前 pane 会话。 */
+      el.__zuQ = { q: q, all: all, srcLabels: labels,
+        provider: fixed ? (exactSourceId && exactSourceId === quotaSourceId ? quotaProvider : "") : quotaProvider,
+        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title,
+        sid: (lastView && lastView.session && lastView.session.sid) || instSid || pickedSid || "",
+        remote: !!(lastView && lastView.remote) };
       if (quotaTipFor === el) showQuotaTip(el);
     }
 

@@ -695,7 +695,9 @@ const SUB_OK = JSON.stringify({ code: 200, success: true, data: [{
 
 test("normalizeSubscriptionPlan: whitelist fields, valid-range parse, no-plan/ambiguity fail-closed", () => {
   const plan = Q.normalizeSubscriptionPlan(JSON.parse(SUB_OK), Date.parse("2026-10-22T04:00:00Z"));
-  assert.deepEqual(plan, { version: "V1", productName: "GLM Coding Max", validStart: "2026-02-28", validEnd: "2027-02-28" });
+  /* A03 additive：validStartMs/renewBoundaryMs（服务端日历 Asia/Shanghai 精确时刻）随白名单一起透出 */
+  assert.deepEqual(plan, { version: "V1", productName: "GLM Coding Max", validStart: "2026-02-28", validEnd: "2027-02-28",
+    validStartMs: 1772267311000, renewBoundaryMs: 1803830400000 });
   assert.ok(!JSON.stringify(plan).includes("orderNo") && !JSON.stringify(plan).includes("agreementNo"), "敏感字段不保留");
   assert.equal(Q.normalizeSubscriptionPlan({ data: [] }), null);                       // 无生效订阅
   assert.equal(Q.normalizeSubscriptionPlan({ data: [{ status: "EXPIRED", inCurrentPeriod: false }] }), null);
@@ -1693,6 +1695,7 @@ test('automatic renewal exposes the next charge date without claiming a final ex
     assert.deepEqual(Q.normalizeSubscriptionPlan(subscriptionSample({ autoRenew }), SUBSCRIPTION_NOW), {
       version: 'V1', productName: 'GLM Coding Max',
       validStart: '2026-03-14', validEnd: '', renewAt: '2027-03-14',
+      validStartMs: 1773417600000, renewBoundaryMs: 1805040000000,   // A03 additive：服务端日历精确时刻
     });
   }
 });
@@ -3774,4 +3777,23 @@ test("retro: both fetch gateways in the bundled quota client pin redirect \"manu
   for (const mod of requiredModules(src)) {
     assert.ok(["crypto", "fs", "os", "path"].includes(mod), "意外的模块依赖: " + mod);
   }
+});
+
+/* A03 additive：normalizeQuotaBody 窗口条目的 unit/classified（周期引擎区分官方归类与 unclassified 兜底） */
+test("normalizeQuotaBody: window entries carry unit and classified additive fields", () => {
+  const v = Q.normalizeQuotaBody({ code: 200, success: true, data: { level: "max", limits: [
+    { type: "TOKENS_LIMIT", unit: 3, percentage: 10, nextResetTime: 1796021651 },
+    { type: "TOKENS_LIMIT", unit: 6, percentage: 20, nextResetTime: 1796626451 },
+  ] } });
+  assert.deepEqual(v.windows.fiveHour, { percent: 10, resetsAt: 1796021651000, details: [], unit: 3, classified: true });
+  assert.deepEqual(v.windows.weekly, { percent: 20, resetsAt: 1796626451000, details: [], unit: 6, classified: true });
+
+  const fb = Q.normalizeQuotaBody({ code: 200, success: true, data: { level: "max", limits: [
+    { type: "CREDIT_LIMIT", percentage: 30, nextResetTime: 1796021655 },
+    { type: "CREDIT_LIMIT", percentage: 40, nextResetTime: 1796021659 },
+  ] } });
+  assert.equal(fb.windows.fiveHour.classified, false, "unclassified 兜底塞入必须可区分");
+  assert.equal(fb.windows.fiveHour.unit, null);
+  assert.equal(fb.windows.weekly.classified, false);
+  assert.equal(fb.windows.weekly.unit, null);
 });

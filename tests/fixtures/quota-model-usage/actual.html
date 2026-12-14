@@ -1,0 +1,386 @@
+<!doctype html>
+<!-- v756 套餐消费周期联动（P4/A07）P6 视觉验收夹具：真实 turn-stats.js + overlay.js 走生产渲染路径。
+     只用于测试/验收，不进分发清单、不进插件副本。场景数据全部虚构（取自 design/preview.html fixtures，
+     映射成协议 v1 §2.1/§4.1 形状）。URL：?fixture=1&scenario=<id>&theme=<dark|light>&period=<id>&ov=<overlay.js 的 file URL> -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<style>
+/* ---- 宿主主题变量：逐字取自 tests/speed-tooltip-host/host.html（测试断言两边一致，防漂移） ---- */
+:root {
+  --neutral-50:#fafafa; --neutral-100:#f5f5f5; --neutral-200:#e5e5e5; --neutral-300:#d4d4d4;
+  --neutral-700:#404040; --neutral-800:#262626; --neutral-900:#171717; --neutral-950:#0a0a0a;
+  --sky-50:#f0f9ff; --sky-100:#e0f2fe; --sky-200:#bae6fd; --sky-300:#7dd3fc; --sky-400:#38bdf8;
+  --sky-500:#0ea5e9; --sky-600:#0284c7; --sky-700:#0369a1; --sky-950:#082f49;
+}
+html.theme-zai-light {
+  --color-background: #f8f8f8;
+  --color-foreground: var(--neutral-800);
+  --color-foreground-subtle: color-mix(in oklab, var(--neutral-800) 60%, transparent);
+  --color-foreground-subtlest: color-mix(in oklab, var(--neutral-800) 40%, transparent);
+  --color-foreground-inverse: #ffffff;
+  --color-border: rgba(13, 13, 13, 0.1);
+  --color-border-hover: rgba(13, 13, 13, 0.15);
+  --color-hover: rgba(13, 13, 13, 0.05);
+  --color-selected: rgba(13, 13, 13, 0.05);
+  --color-surface: rgba(13, 13, 13, 0.03);
+  --color-surface-hover: rgba(13, 13, 13, 0.05);
+  --color-popover: #ffffff; --color-popover-border: var(--color-border); --color-popover-header: #f8f8f8;
+  --color-tooltip: #f0f0f0; --color-tooltip-foreground: #0d0d0d;
+  --color-tooltip-tag: #e6e6e6; --color-tooltip-tag-foreground: #5c5c5c;
+  --color-input: #ffffff; --color-input-focused: var(--color-input);
+  --color-input-border: var(--color-border); --color-input-border-hover: var(--color-border-hover);
+  --color-input-border-focused: var(--color-border-hover);
+  --color-brand: #000000; --color-accent: #ebf4ff;
+  --color-card: #ffffff; --color-card-border: var(--color-border);
+  --color-secondary: #e6e6e6; --color-primary: #000000; --color-primary-foreground: #ffffff;
+  --color-warning: #e07b00; --color-destructive: #e03131; --color-success: #1e8a3e;
+  --color-icon-blue: #0b7fff;
+  --color-tag: #e6e6e6; --color-header: #ffffff; --color-panel: #ffffff;
+  --color-sidebar: #f0f0f0; --color-menu: #ffffff; --color-menu-hover: #f0f0f0;
+}
+html.dark.theme-zai-dark {
+  --color-background: #161616;
+  --color-foreground: var(--neutral-300);
+  --color-foreground-subtle: color-mix(in oklab, var(--neutral-300) 60%, transparent);
+  --color-foreground-subtlest: color-mix(in oklab, var(--neutral-300) 30%, transparent);
+  --color-foreground-inverse: #000000;
+  --color-border: rgba(255, 255, 255, 0.1);
+  --color-border-hover: rgba(255, 255, 255, 0.15);
+  --color-hover: rgba(255, 255, 255, 0.05);
+  --color-selected: rgba(255, 255, 255, 0.1);
+  --color-surface: rgba(255, 255, 255, 0.05);
+  --color-surface-hover: rgba(255, 255, 255, 0.1);
+  --color-popover: #2b2b2b; --color-popover-border: var(--color-border); --color-popover-header: #202020;
+  --color-tooltip: #2b2b2b; --color-tooltip-foreground: #f8f8f8;
+  --color-tooltip-tag: #363636; --color-tooltip-tag-foreground: #adadad;
+  --color-input: #2b2b2b; --color-input-focused: var(--color-input);
+  --color-input-border: var(--color-border); --color-input-border-hover: var(--color-border-hover);
+  --color-input-border-focused: var(--color-border-hover);
+  --color-brand: #ffffff; --color-accent: #001d3d;
+  --color-card: #2b2b2b; --color-card-border: var(--color-border);
+  --color-secondary: #363636; --color-primary: #ffffff; --color-primary-foreground: #000000;
+  --color-warning: #ff8a30; --color-destructive: #ff5c5c; --color-success: #46bf72;
+  --color-icon-blue: #80beff;
+  --color-tag: #363636; --color-header: #202020; --color-panel: #202020;
+  --color-sidebar: #161616; --color-menu: #2b2b2b; --color-menu-hover: #363636;
+}
+html, body { margin: 0; height: 100%; }
+body { background: var(--color-background); color: var(--color-foreground);
+  font-family: ui-sans-serif, system-ui, sans-serif; font-size: var(--ui-font-size, 14px); }
+button { font: inherit; }
+svg { display: block; }
+textarea { box-sizing: border-box; width: 100%; height: 58px; resize: none; }
+.card { box-sizing: border-box; border: 1px solid var(--color-border); border-radius: 16px;
+  background: var(--color-card); display: flex; flex-direction: column; padding: 8px; width: min(440px, calc(100vw - 16px)); margin: 540px auto 0; }
+div[class="group/toolbar"] { display: flex; height: 30px; align-items: center; justify-content: end; }
+/* 双窗格（配 470×1100 视口）：浮层只认视口 45% 线以下的输入框（防幽灵 composer），两张卡片都要在线下且互不遮挡——
+   第二张固定在 500px，第一张下移到 760px */
+body[data-mu-twopane] #pane-b { position: fixed; left: 0; right: 0; top: 500px; }
+body[data-mu-twopane] #pane-b .card { margin-top: 0; }
+body[data-mu-twopane] #pane .card { margin-top: 760px; }
+</style>
+<script>
+/* ---- 时钟冻结：必须在 overlay.js 之前（「更新于 15:13」等文案确定性） ---- */
+(function () {
+  window.__nativeNow = Date.now;
+  var FIXED = new Date('2025-12-11T15:13:00+08:00').getTime();
+  Date.now = function () { return FIXED; };
+})();
+</script>
+</head>
+<body>
+<div id="pane" data-testid="v4-session-pane-a" data-pane-id="a" data-session-id="sid_a">
+  <div id="card-a" class="card"><textarea aria-label="Composer"></textarea>
+    <span id="mu-model-marker" data-testid="v4-model-config" data-provider="" data-model="GLM-test" style="display:none"></span>
+    <div class="group/toolbar"><span><button data-testid="chat-context-usage-trigger" aria-label="上下文已用 63,400 / 总量 200,000"><svg><circle></circle><circle></circle></svg></button></span></div>
+  </div>
+</div>
+<!-- B12 双窗格（QUI-U-04）：第二实例的 chip，验「别的实例 chip 划过不误关本实例浮层」与多窗格各绑各的会话；?twopane=1 才显示 -->
+<div id="pane-b" data-testid="v4-session-pane-b" data-pane-id="b" data-session-id="sid_b" hidden>
+  <div id="card-b" class="card"><textarea aria-label="Composer"></textarea>
+    <span id="mu-model-marker-b" data-testid="v4-model-config" data-provider="" data-model="GLM-test" style="display:none"></span>
+    <div class="group/toolbar"><span><button data-testid="chat-context-usage-trigger" aria-label="上下文已用 63,400 / 总量 200,000"><svg><circle></circle><circle></circle></svg></button></span></div>
+  </div>
+</div>
+<script>
+'use strict';
+var QP = new URLSearchParams(location.search);
+var MU_SCENARIO = QP.get('scenario') || 'glm';
+var THEME = QP.get('theme') === 'light' ? 'light' : 'dark';
+if (QP.get('fixture') === '1') document.documentElement.setAttribute('data-mu-fixture', '1');
+var MU_STAGE = QP.get('stage') === '1';
+var MU_TWOPANE = QP.get('twopane') === '1';   /* B12 双窗格开关 */
+if (MU_TWOPANE) { document.getElementById('pane-b').removeAttribute('hidden'); document.body.setAttribute('data-mu-twopane', '1'); }
+if (MU_STAGE) document.documentElement.setAttribute('data-mu-stage', '1');
+if (THEME === 'light') document.documentElement.classList.add('theme-zai-light');
+else document.documentElement.classList.add('dark', 'theme-zai-dark');
+if (QP.get('diag') === '1') { window.__zusagePluginState = { diag: true, quotaEnabled: true }; }
+/* B11 主题校准：原型调色板（design/preview.html :root / [data-theme=light] 原文色值）注入成宿主变量 */
+if (QP.get('calib') === '1') {
+  var MU_CALIB = THEME === 'light'
+    ? '--color-tooltip:#ffffff;--color-tooltip-foreground:#202421;--color-tooltip-tag-foreground:#646964;--color-border:#e0e2df;--color-border-hover:#c9d5cb;--color-menu-hover:#f0f3ef;--color-hover:#f4f4f2;--color-success:#26734c;--color-warning:#966416;--color-input-border-focused:#3868b6'
+    : '--color-tooltip:#262626;--color-tooltip-foreground:#f0f0ef;--color-tooltip-tag-foreground:#a6a6a6;--color-border:#414141;--color-border-hover:#565656;--color-menu-hover:#343434;--color-hover:#303030;--color-success:#8ec2a4;--color-warning:#dcbc83;--color-input-border-focused:#9fb9ea';
+  /* 内联注入：夹具主题块（html.dark.theme-zai-dark）特异性更高会盖掉 <style>，校准必须走内联 */
+  var prev = document.documentElement.getAttribute('style') || '';
+  document.documentElement.setAttribute('style', prev + (prev ? ';' : '') + MU_CALIB);
+}
+/* B9 网络桩（overlay 加载前装好）：记录 URL 不真发——file:// 404 与 gitcode fetch 拦截是环境性错误；
+ * quota-detail-usage 走 __zusagePluginRequests 队列，不受影响 */
+window.__muNet = [];
+window.fetch = function (u) { window.__muNet.push('fetch ' + String(u)); return Promise.resolve({ ok: true, status: 0, json: function () { return Promise.resolve({}); }, text: function () { return Promise.resolve(''); }, blob: function () { return Promise.resolve(new Blob()); }, arrayBuffer: function () { return Promise.resolve(new ArrayBuffer(0)); } }); };
+window.XMLHttpRequest = function () { this.open = function (m, u) { window.__muNet.push('xhr ' + String(u)); }; this.send = function () { }; this.setRequestHeader = function () { }; this.abort = function () { }; this.addEventListener = function () { }; };
+if (navigator.sendBeacon) navigator.sendBeacon = function (u) { window.__muNet.push('beacon ' + String(u)); return true; };
+/* console.error 计数（D-A09a-02：驱动器把 console error 计硬失败；环境性错误已在源头消音） */
+window.__muConsoleErr = 0;
+(function () { var oe = console.error.bind(console); console.error = function () { window.__muConsoleErr++; return oe.apply(null, arguments); }; })();
+/* B12 document 级 pointerdown 监听计数（QUI-U-04：真浏览器面锁「浮层关闭即摘外点监听」；只数增减次数） */
+window.__muDocPd = 0;
+(function () {
+  var A = Document.prototype.addEventListener, R = Document.prototype.removeEventListener;
+  Document.prototype.addEventListener = function (type) { if (type === 'pointerdown') window.__muDocPd++; return A.apply(this, arguments); };
+  Document.prototype.removeEventListener = function (type) { if (type === 'pointerdown') window.__muDocPd--; return R.apply(this, arguments); };
+})();
+if (QP.get('lang') === 'en') { try { localStorage.setItem('zusage3.lang', 'en'); } catch (e) { } }
+try { localStorage.removeItem('zusage3.mascotEnabled'); localStorage.setItem('zusage3.mascotMode', 'off'); } catch (e) { }
+var AS_OF = Date.now();
+function ms(min) { return AS_OF + min * 60000; }
+/* 自然日/月边界（0 点、下月 1 日 0 点）——today/thisMonth 的统计区间端点 */
+var MU_DAY0 = (function () { var d = new Date(AS_OF); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+var MU_DAY1 = MU_DAY0 + 86400e3;
+var MU_MON0 = (function () { var d = new Date(AS_OF); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+var MU_MON1 = (function () { var d = new Date(AS_OF); d.setMonth(d.getMonth() + 1); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+
+/* ---- 场景表：数据取自 design/preview.html fixtures，映射成协议形状（全部虚构） ---- */
+var WIN = function (pct, extra) { return Object.assign({ percent: pct, resetsAt: ms(160), details: [] }, extra || {}); };
+var METRICS = function (m) { return Object.assign({
+  requestCount: 128, totalTokens: 28600000, inputTokens: 27800000, outputTokens: 800000,
+  cacheReadTokens: 24800000, cacheWriteTokens: 0, cacheHitRate: 0.892, avgOutputTps: 186.5, ratedRequests: 128, unratedRequests: 0,
+  equivalentApiCost: { amount: 2.66, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null }
+}, m || {}); };
+function per(id, opts) {
+  opts = opts || {};
+  return Object.assign({
+    id: id, instanceId: id + ':100-200', kind: opts.kind || 'rollingWindow', quotaWindowKey: opts.win || (id === 'fiveHour' ? 'fiveHour' : id === 'weekly' ? 'weekly' : null),
+    link: opts.link !== undefined ? opts.link : 'confirmed',
+    startAtMs: opts.start !== undefined ? opts.start : ms(-155), endAtMs: opts.end !== undefined ? opts.end : ms(160),
+    resetAtMs: ms(160), exactness: opts.link === 'approximate' ? 'approximate' : 'confirmed', available: true,
+    evidence: { method: 'fixture', authority: 'fixture', observedAtMs: AS_OF }
+  }, opts.extra || {});
+}
+var OK_METRICS = METRICS();
+var SCENARIOS = {
+  glm: {
+    title: 'glm', provider: 'account:bigmodel-individual-coding-plan', sourceId: 'bigmodel',
+    quota: { windows: { fiveHour: WIN(73), weekly: WIN(42) }, tools: { used: 102, total: 4000, resetsAt: ms(160) }, models: ['GLM-5.3-Flash'], plan: { version: 'V1', productName: 'GLM Coding Max', validStart: '2026-02-28', validEnd: '2027-02-28' } },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour'), per('weekly'), per('subscription', { kind: 'subscription', start: ms(-13 * 24 * 60), end: ms(15 * 24 * 60), win: null, link: null })] },
+    snap: { fiveHour: { status: 'ok', metrics: OK_METRICS }, weekly: { status: 'ok', metrics: METRICS({ totalTokens: 386000000, requestCount: 1568, avgOutputTps: 192.8, equivalentApiCost: { amount: 30.4, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, subscription: { status: 'ok', metrics: METRICS({ totalTokens: 480000000, requestCount: 2856, avgOutputTps: 178.2, equivalentApiCost: { amount: 37.6, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  opencode: {
+    title: 'opencode', provider: 'opencode-go', sourceId: 'custom:opencode-go',
+    quota: { windows: { fiveHour: WIN(35, { used: 4.2, total: 12, remaining: 7.8, currency: 'USD' }), weekly: WIN(62, { used: 18.6, total: 30, remaining: 11.4, currency: 'USD' }), monthly: WIN(62.5, { used: 37.5, total: 60, remaining: 22.5, currency: 'USD' }) }, models: ['claude-opus-4'] },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour', { start: ms(-300) }), per('weekly'), per('monthly', { win: 'monthly', start: ms(-13 * 24 * 60), end: ms(15 * 24 * 60) })] },
+    snap: { fiveHour: { status: 'ok', metrics: METRICS({ totalTokens: 7800000, requestCount: 58, avgOutputTps: 92.4, cacheHitRate: 0.846, equivalentApiCost: { amount: 5.28, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, weekly: { status: 'ok', metrics: METRICS({ totalTokens: 68400000, requestCount: 386, avgOutputTps: 94.8, cacheHitRate: 0.849, equivalentApiCost: { amount: 28.62, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, monthly: { status: 'ok', metrics: METRICS({ totalTokens: 186000000, requestCount: 1268, avgOutputTps: 93.5, cacheHitRate: 0.849, equivalentApiCost: { amount: 48.62, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  sub2api: {
+    title: 'sub2api', provider: 'sub2api', sourceId: 'custom:sub2api',
+    quota: { windows: { daily: WIN(32, { used: 6.4, total: 20, remaining: 13.6, currency: 'USD' }), weekly: WIN(58, { used: 34.8, total: 60, remaining: 25.2, currency: 'USD' }), monthly: WIN(43, { used: 86, total: 200, remaining: 114, currency: 'USD' }) }, subscription: { expiresAt: '2027-01-01' } },
+    mu: { defaultId: 'daily', periods: [per('daily', { win: 'daily', start: ms(-560), end: ms(565) }), per('weekly'), per('monthly', { win: 'monthly', start: ms(-10 * 24 * 60), end: ms(20 * 24 * 60) }), per('subscription', { kind: 'subscription', start: ms(-13 * 24 * 60), end: ms(21 * 24 * 60), win: null, link: null })] },
+    snap: { daily: { status: 'ok', metrics: METRICS({ totalTokens: 18600000, requestCount: 96, avgOutputTps: 201.8, cacheHitRate: 0.878, equivalentApiCost: { amount: 6.42, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, weekly: { status: 'ok', metrics: METRICS({ totalTokens: 132000000, requestCount: 826, avgOutputTps: 210.8, cacheHitRate: 0.873, equivalentApiCost: { amount: 48.26, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, monthly: { status: 'ok', metrics: METRICS({ totalTokens: 232000000, requestCount: 1289, avgOutputTps: 215.8, cacheHitRate: 0.883, equivalentApiCost: { amount: 86.42, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, subscription: { status: 'ok', metrics: METRICS({ totalTokens: 246000000, requestCount: 1384, avgOutputTps: 214.2, cacheHitRate: 0.885, equivalentApiCost: { amount: 92.18, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  key: {
+    title: 'key', provider: 'sub2api-key', sourceId: 'custom:sub2api-key',
+    quota: { balance: { amount: 72.4, currency: 'USD', parts: [{ label: '已用额度', amount: '$27.60' }, { label: '总额度', amount: '$100.00' }] }, windows: { fiveHour: WIN(21, { used: 2.1, total: 10, remaining: 7.9, currency: 'USD' }), weekly: WIN(54, { used: 16.2, total: 30, remaining: 13.8, currency: 'USD' }) } },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour'), per('weekly'), per('keyLifetime', { kind: 'keyLifetime', win: null, link: null, start: ms(-13 * 24 * 60), end: ms(525600 * 12) })] },
+    snap: { fiveHour: { status: 'ok', metrics: METRICS({ totalTokens: 8600000, requestCount: 48, avgOutputTps: 210.5, cacheHitRate: 0.829, equivalentApiCost: { amount: 3.72, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, weekly: { status: 'ok', metrics: METRICS({ totalTokens: 132000000, requestCount: 826, avgOutputTps: 210.8, cacheHitRate: 0.873, equivalentApiCost: { amount: 48.26, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, keyLifetime: { status: 'ok', metrics: METRICS({ totalTokens: 232000000, requestCount: 1289, avgOutputTps: 215.8, cacheHitRate: 0.883, equivalentApiCost: { amount: 86.42, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  deepseek: {
+    title: 'deepseek', provider: 'deepseek', sourceId: 'custom:deepseek',
+    quota: { balance: { amount: 168.42, currency: 'CNY', parts: [{ label: '充值余额', amount: '¥150.00' }, { label: '赠送余额', amount: '¥18.42' }] } },
+    mu: { defaultId: 'thisMonth', periods: [per('today', { win: null, link: null, start: MU_DAY0, end: MU_DAY1 }), per('thisMonth', { win: null, link: null, start: MU_MON0, end: MU_MON1 }), per('all', { win: null, link: null, kind: 'localRange', start: null, end: null })] },
+    snap: { today: { status: 'ok', metrics: METRICS({ totalTokens: 8600000, requestCount: 58, avgOutputTps: 68.5, cacheHitRate: 0.829, equivalentApiCost: { amount: 4.27, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, thisMonth: { status: 'ok', metrics: METRICS({ totalTokens: 86000000, requestCount: 586, avgOutputTps: 68.5, cacheHitRate: 0.829, equivalentApiCost: { amount: 42.68, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, all: { status: 'ok', metrics: METRICS({ totalTokens: 118000000, requestCount: 812, avgOutputTps: 70.4, cacheHitRate: 0.813, equivalentApiCost: { amount: 63.21, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  scnet: {
+    title: 'scnet', provider: 'scnet', sourceId: 'custom:scnet',
+    quota: { balance: { amount: 820, currency: 'CR', parts: [{ label: '估算消耗', amount: '180 CR' }, { label: '账本总额', amount: '1000 CR' }] } },
+    mu: { defaultId: 'thisMonth', periods: [per('thisMonth', { win: null, link: null, start: MU_MON0, end: MU_MON1 })] },
+    snap: { thisMonth: { status: 'ok', metrics: METRICS({ totalTokens: 86000000, requestCount: 586, avgOutputTps: 68.5, cacheHitRate: 0.829, equivalentApiCost: { amount: 180, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  unknown: {
+    title: 'unknown', provider: 'account:bigmodel-individual-coding-plan', sourceId: 'bigmodel',
+    quota: { windows: { fiveHour: WIN(46) }, models: ['GLM-5.3-Flash'] },
+    mu: { defaultId: 'recent5h', periods: [
+      per('recent5h', { link: 'approximate', kind: 'localRange', start: ms(-300), end: ms(0), win: 'fiveHour' }),
+      per('recent7d', { link: null, win: null, kind: 'localRange', start: ms(-7 * 24 * 60), end: ms(0) }),
+    ] },
+    snap: { recent5h: { status: 'ok', metrics: METRICS({ totalTokens: 8600000, requestCount: 58, avgOutputTps: 68.5, cacheHitRate: 0.829, equivalentApiCost: { amount: 4.27, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }, recent7d: { status: 'ok', metrics: METRICS({ totalTokens: 86000000, requestCount: 586, avgOutputTps: 68.5, cacheHitRate: 0.829, equivalentApiCost: { amount: 42.68, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) } }
+  },
+  partial: {
+    title: 'partial', provider: 'account:bigmodel-individual-coding-plan', sourceId: 'bigmodel',
+    quota: { windows: { fiveHour: WIN(73), weekly: WIN(42) }, tools: { used: 102, total: 4000, resetsAt: ms(160) }, plan: { version: 'V1', productName: 'GLM Coding Max', validEnd: '2027-02-28' } },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour'), per('weekly')] },
+    snap: { fiveHour: { status: 'partial', metrics: METRICS({ cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null, avgOutputTps: null, equivalentApiCost: { amount: 12.8, currency: 'USD', quality: 'partial', pricedTokenCoverage: 0.68, partial: 0.68 } }), warnings: [] }, weekly: { status: 'partial', metrics: METRICS({ totalTokens: 386000000, requestCount: 1568, avgOutputTps: null, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null, equivalentApiCost: { amount: null, currency: 'USD', quality: 'none', pricedTokenCoverage: null, partial: null } }), warnings: [] } }
+  },
+  loading: {
+    title: 'loading', provider: 'account:bigmodel-individual-coding-plan', sourceId: 'bigmodel', delayMs: 600000,
+    quota: { windows: { fiveHour: WIN(73), weekly: WIN(42) }, tools: { used: 102, total: 4000, resetsAt: ms(160) }, plan: { version: 'V1', productName: 'GLM Coding Max', validEnd: '2027-02-28' } },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour'), per('weekly'), per('subscription', { kind: 'subscription', start: ms(-13 * 24 * 60), end: ms(15 * 24 * 60), win: null, link: null })] },
+    snap: {}
+  },
+  long: {
+    title: 'long', provider: 'enterprise-org', sourceId: 'custom:enterprise-org', lang: 'en',
+    quota: { windows: { fiveHour: WIN(73), daily: WIN(42), weekly: WIN(35) }, plan: { version: '2026', productName: 'Enterprise Organization / VeryLongProviderIdentifier' } },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour'), per('daily', { win: 'daily', start: ms(-560), end: ms(160) }), per('weekly'), per('subscription', { kind: 'subscription', start: ms(-13 * 24 * 60), end: ms(15 * 24 * 60), win: null, link: null })] },
+    snap: {
+      fiveHour: { status: 'ok', metrics: METRICS({ totalTokens: 1280000000, inputTokens: 1260000000, outputTokens: 20000000, cacheReadTokens: 1140000000, requestCount: 12856, avgOutputTps: 1286.5, cacheHitRate: 0.905, equivalentApiCost: { amount: 1286.42, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) },
+      daily: { status: 'ok', metrics: METRICS({ totalTokens: 3860000000, requestCount: 15680, avgOutputTps: 1192.8, cacheHitRate: 0.888, equivalentApiCost: { amount: 2168.5, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) },
+      weekly: { status: 'ok', metrics: METRICS({ totalTokens: 4800000000, requestCount: 28560, avgOutputTps: 1178.2, cacheHitRate: 0.88, equivalentApiCost: { amount: 2684.2, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) },
+      subscription: { status: 'ok', metrics: METRICS({ totalTokens: 8800000000, requestCount: 42560, avgOutputTps: 1180.2, cacheHitRate: 0.864, equivalentApiCost: { amount: 4684.2, currency: 'USD', quality: 'exact', pricedTokenCoverage: 1, partial: null } }) }
+    }
+  },
+  error: {
+    title: 'error', provider: 'account:bigmodel-individual-coding-plan', sourceId: 'bigmodel',
+    quota: { windows: { fiveHour: WIN(73), weekly: WIN(42) } },
+    mu: { defaultId: 'fiveHour', periods: [per('fiveHour'), per('weekly')] },
+    fail: { ok: false, status: 'unavailable', reason: 'local_disabled' }
+  },
+};
+
+/* ---- 合成帧 → 生产渲染路径：推 quota + recent[0].last.provider_id，真实 chip 挂出 ---- */
+function framePayload(sc) {
+  return {
+    remote_evidence: false, today: {}, not_local: [], provider_fallback: sc.provider,
+    recent: [{ sid: 'sid_a', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: AS_OF, ctx_exc: 0,
+      last: { provider_id: sc.provider, model: 'GLM-test' } }].concat(MU_TWOPANE ? [{ sid: 'sid_b', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: AS_OF, ctx_exc: 0,
+      last: { provider_id: sc.provider, model: 'GLM-test' } }] : []),
+    quota: (function () {
+      var src = Object.assign({ status: 'ok', providerId: sc.provider, fetchedAt: AS_OF, stale: false, error: '', level: 'max' }, sc.quota, {
+        modelUsage: Object.assign({ v: 1, asOfMs: AS_OF, generation: 'g1', statsAvailable: true, statsUnavailableReason: null }, sc.mu)
+      });
+      return { active: sc.sourceId, byProvider: (function () { var m = {}; m[sc.provider] = sc.sourceId; return m; })(), sources: (function () { var o = {}; o[sc.sourceId] = src; return o; })() };
+    })()
+  };
+}
+var MU_DELAY = 0;
+window.__zusagePluginRequests = [];
+(function respondLoop() {
+  var handled = new Set();
+  setInterval(function () {
+    var reqs = window.__zusagePluginRequests || [];
+    for (var i = 0; i < reqs.length; i++) {
+      var r = reqs[i];
+      if (!r || handled.has(r.requestId)) continue;
+      handled.add(r.requestId);
+      if (r.action !== 'quota-detail-usage') continue;
+      var sc = SCENARIOS[MU_SCENARIO] || SCENARIOS.glm;
+      var fire = function () { (window.__muFires = window.__muFires || []).push('fire d=' + MU_DELAY + ' t=' + performance.now().toFixed(0));
+        var snap = sc.fail ? sc.fail : Object.assign({
+          ok: true, v: 1, sourceId: sc.sourceId, providerId: r.providerId, generation: r.generation,
+          scope: 'provider-local', asOfMs: AS_OF, computedAtMs: AS_OF, cached: false, periods: sc.snap
+        });
+        window.__zusagePluginResult(Object.assign({ id: r.requestId }, snap));
+      };
+      MU_DELAY = sc.delayMs || 0;
+      if (MU_DELAY) setTimeout(fire, MU_DELAY); else fire();
+    }
+  }, 40);
+})();
+/* 夹具卫生：摆件会重建且盖住 chip 的悬停命中点，持续移除（页面只用于测试/验收） */
+setInterval(function () {
+  document.querySelectorAll('.zu-mascot-stage').forEach(function (n) { n.style.visibility = 'hidden'; n.style.pointerEvents = 'none'; });
+}, 250);
+/* mu 浮层出现即给 #card id（AQE 设计验收的度量入口）+ B8 就绪标记 + B10 舞台定位（120ms 循环持续校正） */
+setInterval(function () {
+  try {
+  var tip = document.querySelector('.zusage-quota-tip.zu-mu');
+  if (tip && document.getElementById('card') !== tip) tip.id = 'card';
+  /* B8 __muReady：浮层打开（display:block、宽>0）且——非延迟/失败场景——总 Token 不再是「—」；
+   * loading 场景打开即真；fail 场景错误文案出现后为真 */
+  var open = !!(tip && tip.style.display === 'block' && tip.getBoundingClientRect().width > 0);
+  var sc = SCENARIOS[MU_SCENARIO] || SCENARIOS.glm;
+  var dataOk;
+  if (sc.fail) dataOk = !!tip && /本机消费查询未完成|本机消费暂不可用/.test(tip.textContent);
+  else if (sc.delayMs) dataOk = open;
+  else dataOk = !!tip && !!tip.querySelector('[data-qi-f="total"]') && tip.querySelector('[data-qi-f="total"]').textContent !== '—';
+  window.__muReady = !!(open && dataOk);
+  /* B10 舞台：浮层固定在原型卡片位置（left=(innerWidth-浮层宽)/2 钳 8、top=8），重开持续校正 */
+  if (MU_STAGE && tip && open) {
+    var w = tip.getBoundingClientRect().width;
+    tip.style.left = Math.max(8, (window.innerWidth - w) / 2) + 'px';
+    tip.style.top = '8px';
+    /* autoopen 的 focus 落位之后才落隐藏标记（visibility:hidden 的元素不可聚焦，先藏会让 autoopen 失效） */
+    if (document.body.getAttribute('data-mu-stage-parent') !== '1') document.body.setAttribute('data-mu-stage-parent', '1');
+  }
+  } catch (eLoop) { (window.__muErr = window.__muErr || []).push('loop: ' + String(eLoop && eLoop.message || eLoop).slice(0, 160)); }
+}, 120);
+/* B10 舞台：原型底色 + 除浮层外全部隐藏（假宿主/状态条/摆件藏，锚点保持 isConnected——autoopen 先 focus 后隐藏） */
+if (MU_STAGE) {
+  document.body.style.background = THEME === 'light' ? '#efefed' : '#191919';
+  var muStageStyle = document.createElement('style');
+  muStageStyle.textContent = 'body[data-mu-stage-parent="1"] > *:not(.zusage-quota-tip){visibility:hidden;pointer-events:none}body > .zusage-quota-tip{visibility:visible}.zu-quota{visibility:visible!important;pointer-events:none}';   /* 锚点豁免：隐藏已聚焦元素会触发强制 blur 收浮层 */
+  document.head.appendChild(muStageStyle);
+}
+window.__muFixture = {
+  scenario: function () { return MU_SCENARIO; },
+  setScenario: function (id) { location.search = '?fixture=1&scenario=' + id + '&theme=' + THEME + (QP.get('period') ? '&period=' + QP.get('period') : ''); },
+  period: function () { var t = document.querySelector('.qt-mu-tab[aria-selected="true"]'); return t ? t.getAttribute('data-qi-period') : null; },
+  select: function (id) { var t = document.querySelector('.qt-mu-tab[data-qi-period="' + id + '"]'); if (t) t.click(); },
+  tip: function () { return document.getElementById('card') || document.querySelector('.zusage-quota-tip.zu-mu'); },
+  chip: function () { return document.querySelector('.zu-quota'); },
+  snapshot: function () {
+    var tip = document.getElementById('card') || document.querySelector('.zusage-quota-tip.zu-mu');
+    if (!tip) return null;
+    var r = tip.getBoundingClientRect();
+    var cols = getComputedStyle(tip.querySelector('.qt-mu-metrics')).gridTemplateColumns.split(' ').length;
+    return { rect: [r.left, r.top, r.width, r.height], cols: cols,
+      docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      period: this.period(), theme: THEME, scenario: MU_SCENARIO };
+  }
+};
+</script>
+<!-- 生产产物注入（缺省工作树根；?ov= 覆盖）：先统计内核后 overlay，线上同序 -->
+<script id="mu-turn-stats"></script><script id="mu-overlay"></script>
+<script>
+(function () {
+  var ov = new URLSearchParams(location.search).get('ov');
+  var root = ov ? ov.replace(/\/[^\/]*$/, '') : new URL('../../../', location.href).href;
+  if (root.slice(-1) !== '/') root += '/';   /* ov=…/overlay.js 去掉文件名后补回斜杠，turn-stats.js 才落在同目录 */
+  document.getElementById('mu-turn-stats').src = root + 'turn-stats.js';
+  document.getElementById('mu-overlay').src = ov || root + 'overlay.js';
+})();
+</script>
+<script>
+/* 推帧：等 overlay 就绪（zusageUpdate 可用）→ 推合成帧 → 等真实 chip 挂出 → 报告就绪 */
+(function pushWhenReady() {
+  var tries = 0;
+  var timer = setInterval(function () {
+    tries++;
+    if (typeof window.__zusageUpdate !== 'function') { if (tries > 600) clearInterval(timer); return; }
+    clearInterval(timer);
+    try {
+    var sc = SCENARIOS[MU_SCENARIO] || SCENARIOS.glm;
+    var markers = document.querySelectorAll('[data-testid="v4-model-config"]');
+    for (var mi = 0; mi < markers.length; mi++) { markers[mi].setAttribute("data-provider", sc.provider); markers[mi].setAttribute("data-model", "GLM-test"); }
+    window.__zusageUpdate(framePayload(sc));
+    } catch (ePush) { window.__muErr.push('push: ' + String(ePush && ePush.message || ePush).slice(0, 200)); }
+    var needChips = MU_TWOPANE ? 2 : 1;
+    var wait = setInterval(function () {
+      if (document.querySelectorAll('.zu-quota').length >= needChips) {
+        clearInterval(wait); document.title = 'mu-ready';
+        if (QP.get('autoopen') === '1') (function () {
+          /* B7：真实 focus 路径（chip focus 监听 → onQuotaEnter），不走 500ms 悬停门槛；600ms 没开走同一监听链补一个 focus 事件 */
+          var chipEl = document.querySelector('.zu-quota');
+          chipEl.focus();
+          setTimeout(function () {
+            var t = document.querySelector('.zusage-quota-tip.zu-mu');
+            if (!t || t.style.display !== 'block') chipEl.dispatchEvent(new FocusEvent('focus'));
+          }, 600);
+        })();
+      }
+    }, 60);
+  }, 60);
+})();
+</script>
+</body>
+</html>

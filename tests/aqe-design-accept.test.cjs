@@ -499,3 +499,116 @@ test('Q03 对抗修复锁回归：夹具驱动拒 isolated_electron、累计 mas
   assert.equal(multi.ok, false, '多块累计超 30% 必须拒绝');
   assert.ok(multi.violations.some((v) => v.code === 'mask_too_broad'));
 });
+
+/* ---------- A09a P6 additive：renderScenario 把合同场景 url_query 并进页面 URL（纯逻辑，不起浏览器） ---------- */
+
+test('renderScenario url_query：无该字段时 URL 与缺省行为逐字节一致，有该字段时参数原样并入', async () => {
+  const seen = [];
+  const fakeC = {
+    send: async (method, params) => { if (method === 'Page.navigate') seen.push(params.url); return {}; },
+    evalIn: async () => JSON.stringify({ viewport: { width: 470, height: 660 }, card: {}, rows: {}, rowTexts: {}, clipped: [], occlusions: [], rects: {}, horizontalOverflow: false, zeroRectCount: 0 }),
+  };
+  const measure = accept.buildMeasureExpr([], null);
+  const plain = { id: 's1', viewport: [470, 660], dpr: 1, theme: 'dark' };
+  await accept.renderScenario(fakeC, plain, 'file:///t.html', null, measure);
+  assert.equal(seen[0], 'file:///t.html?theme=dark&open=true', '缺省 URL 逐字节不变');
+  const withQ = { id: 's2', viewport: [470, 660], dpr: 1, theme: 'dark',
+                  url_query: { fixture: '1', scenario: 'glm', theme: 'dark', period: 'fiveHour' } };
+  await accept.renderScenario(fakeC, withQ, 'file:///t.html', null, measure);
+  assert.equal(seen[1], 'file:///t.html?theme=dark&open=true&fixture=1&scenario=glm&theme=dark&period=fiveHour',
+    'url_query 参数按序并入（target/actual/before 收同一组输入）');
+  const encoded = { id: 's3', viewport: [470, 660], dpr: 1, theme: 'light', url_query: { ov: 'file:///a b/open-mu.js', calib: '1' } };
+  await accept.renderScenario(fakeC, encoded, 'file:///t.html', null, measure);
+  assert.equal(seen[2], 'file:///t.html?theme=light&open=true&ov=file%3A%2F%2F%2Fa%20b%2Fopen-mu.js&calib=1',
+    '值经 encodeURIComponent，空格/冒号不破坏 URL');
+  const openFalse = { id: 's4', viewport: [470, 660], dpr: 1, theme: 'dark', open: false };
+  await accept.renderScenario(fakeC, openFalse, 'file:///t.html', null, measure);
+  assert.equal(seen[3], 'file:///t.html?theme=dark&open=false', 'open=false 语义保持');
+});
+
+/* ---------- A09a 续做 additive：ready 稳态等待钩子（纯逻辑，evalFn/时钟/睡眠可注入） ---------- */
+
+test('waitReady：首轮即真/第 N 轮才真/超时为假/抛错按假/无 ready 不轮询', async () => {
+  const noopSleep = async () => {};
+  // 首轮即真
+  const r1 = await accept.waitReady('1', 5000, 50, { evalFn: async () => 1, sleepFn: noopSleep });
+  assert.equal(r1.ready, true);
+  assert.equal(r1.waited_ms, 50);
+  // 第 N 轮才真（第 3 轮）
+  const seq = [false, false, 7];
+  let i = 0;
+  const r2 = await accept.waitReady('x', 5000, 50, { evalFn: async () => seq[i++], sleepFn: noopSleep });
+  assert.equal(r2.ready, true);
+  assert.equal(r2.waited_ms, 150);
+  // 超时为假（fail-closed）
+  const r3 = await accept.waitReady('x', 100, 50, { evalFn: async () => false, sleepFn: noopSleep });
+  assert.equal(r3.ready, false);
+  assert.equal(r3.waited_ms, 100);
+  // 表达式抛错按假
+  const r4 = await accept.waitReady('x', 100, 50, { evalFn: async () => { throw new Error('page gone'); }, sleepFn: noopSleep });
+  assert.equal(r4.ready, false);
+  // 可注入时钟：waited_ms 来自 nowFn
+  let t = 0;
+  const r5 = await accept.waitReady('x', 1000, 50, { evalFn: async () => t >= 120, sleepFn: async (ms) => { t += ms; }, nowFn: () => t });
+  assert.equal(r5.ready, true);
+  assert.equal(r5.waited_ms, 150);
+  // 无 ready 字段：renderScenario 不轮询（fake 连接计数 Page.navigate 后的 evalIn 次数恒为 1）
+  const seen = [];
+  const fakeC = {
+    send: async (m, p2) => { if (m === 'Page.navigate') seen.push(p2.url); return {}; },
+    evalIn: async (e) => { seen.push('eval'); return JSON.stringify({ viewport: {}, card: {}, rows: {}, rowTexts: {}, clipped: [], occlusions: [], rects: {}, horizontalOverflow: false, zeroRectCount: 0 }); },
+  };
+  await accept.renderScenario(fakeC, { id: 's5', viewport: [470, 660], dpr: 1, theme: 'dark' }, 'file:///t.html', null, accept.buildMeasureExpr([], null), undefined);
+  assert.equal(seen.filter((x) => x === 'eval').length, 2, '无 ready 字段不轮询（仅 load 等待+度量各 1 次，行为逐字节不变）');
+  // 有 ready：load 后按 interval 轮询表达式
+  let n = 0;
+  const fakeC2 = { send: fakeC.send, evalIn: async (e) => { seen.push('eval'); if (e === 'READY_EXPR') return ++n >= 2 ? 'ok' : ''; return JSON.stringify({}); } };
+  const out = await accept.renderScenario(fakeC2, { id: 's6', viewport: [470, 660], dpr: 1, theme: 'dark' }, 'file:///t.html', null, accept.buildMeasureExpr([], null), { expr: 'READY_EXPR', timeout_ms: 100, interval_ms: 10 });
+  assert.equal(out.ready.ready, true, 'ready 钩子返回真');
+  assert.ok(seen.filter((x) => x === 'eval').length >= 4, 'ready 轮询发生');
+});
+
+/* ---------- A09a 第三处 additive：zeroRect 跳过非渲染标签 + card_width 公式真解析 ---------- */
+
+test('buildMeasureExpr：STYLE 不计零矩形、真正零尺寸 DIV 仍计（vm 桩执行真实表达式）', async () => {
+  const vm = require('node:vm');
+  const expr = accept.buildMeasureExpr([], null);
+  const mkRect = (w, h) => ({ x: 0, y: 0, width: w, height: h, left: 0, top: 0, right: w, bottom: h });
+  const mk = (tag, w, h, cls) => ({
+    tagName: tag, id: cls || '', className: cls || '',
+    getBoundingClientRect: () => mkRect(w, h),
+    scrollWidth: Math.max(w, 1), clientWidth: Math.max(w, 1),
+    textContent: 'x', querySelectorAll: () => [],
+    contains: () => true,
+  });
+  const card = {
+    getBoundingClientRect: () => mkRect(450, 500),
+    id: 'card', className: 'tip',
+    paddingTop: '14', borderTopLeftRadius: '10',
+    querySelector: () => null,   // 无交互目标 → occlusions 记 missing（本用例不判遮挡）
+    querySelectorAll: (sel) => sel === '*' ? [mk('STYLE', 0, 0, ''), mk('DIV', 0, 0, 'qt-zero'), mk('DIV', 10, 10, 'qt-ok')] : [],
+    style: '',
+  };
+  const sandbox = {
+    document: {
+      querySelector: (s) => s === '#card' ? card : null,
+      documentElement: { scrollWidth: 470, clientWidth: 470 },
+      elementFromPoint: () => card,
+    },
+    getComputedStyle: () => ({ paddingTop: '14', borderTopLeftRadius: '10', color: '', backgroundColor: '', fontSize: '', display: 'block' }),
+    innerWidth: 470, innerHeight: 660, JSON,
+  };
+  const measure = JSON.parse(vm.runInNewContext(expr, sandbox));
+  assert.equal(measure.zeroRectCount, 1, 'STYLE 跳过、零尺寸 DIV 计 1');
+  const bad = { viewport: { width: 470, height: 660 }, card: {}, rows: {}, horizontalOverflow: false, zeroRectCount: 2 };
+  const byName = Object.fromEntries(accept.geometryCheck(bad, { geometry: { visible_nonzero_rects: true } }).map((c) => [c.name, c]));
+  assert.equal(byName['visible_nonzero'].ok, false, '零矩形>0 仍红（口径只豁免非渲染标签）');
+});
+
+test('evalCardWidthFormula：min(viewport.width,N)-M 真解析（pilot 同型等价、quota 466-16）', () => {
+  assert.equal(accept.evalCardWidthFormula('min(viewport.width,460)-24', 470), 436, 'pilot 公式与原硬编码等价');
+  assert.equal(accept.evalCardWidthFormula('min(viewport.width,466)-16', 470), 450, '470 视口 → 450');
+  assert.equal(accept.evalCardWidthFormula('min(viewport.width,466)-16', 320), 304, '320 视口 → 304（vw−2×8）');
+  assert.equal(accept.evalCardWidthFormula('min( viewport.width, 466 ) - 16', 320), 304, '容忍空格');
+  assert.equal(accept.evalCardWidthFormula('garbage', 470), null, '不匹配返回 null');
+});

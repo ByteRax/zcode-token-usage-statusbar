@@ -194,8 +194,8 @@ class PluginPackageTests(unittest.TestCase):
         # 97 = 95 + 05-perf-trace-panel-core.js + 05-perf-trace-panel-ui.js（RaxBox Performance 2.0 P3 固定任务
         #      面板＝执行追踪 trace；入口挂 HUD pin 语义，globalThis.ZUsagePerfTracePanel）
         # 断言侧计数再加 1 = 00-ui-d-composer-status.js（issue 903：状态条并入宿主原生状态胶囊行，v779）；
-        # 上面台账里的 94~97 是另一条线的编号，与断言侧的数不是一回事
-        self.assertEqual(len(parts), 94)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）
+        # 95 = 94 + 05-quota-model-usage-tip.js（额度周期消费联动浮层：外层 IIFE 内、06 之前）
+        self.assertEqual(len(parts), 95)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -205,8 +205,8 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "quota")
-        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs）
-        self.assertEqual(len(parts), 8)
+        # v514 消耗明细增至 7；自动核销纯函数层增至 8（05-auto-reset.cjs）；周期引擎增至 9（05-model-usage-periods.cjs）
+        self.assertEqual(len(parts), 9)
         self.assertEqual(assembled, (ROOT / "quota-client.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "quota-client.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
