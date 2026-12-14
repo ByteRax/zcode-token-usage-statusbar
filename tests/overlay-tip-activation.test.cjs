@@ -460,7 +460,9 @@ test('v440 wiring: six toolbar chips gate mouseenter and disarm on mouseleave (k
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ cancelTpsHide\(\); zuChipHoverArm\(chip, function \(\) \{ showTpsTip\(chip\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); scheduleTpsHide\(\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var qT = this; zuChipHoverArm\(qT, function \(\) \{ onQuotaEnter\.call\(qT\); \}\); \}\)/);
-  assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); hideQuotaTip\(\); \}\)/);
+  /* v757（额度周期消费联动）：可交互浮层在 chip 离开时改走 260ms 保活（指针跨间隙进浮层不关），不可交互仍立即关；
+   * 仍是「离开即撤销悬停 + 关闭」语义的逐字锁，只是把直接 hide 换成经 zuMuLeave 判定后 hide。 */
+  assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); if \(typeof zuMuLeave !== "function" \|\| !zuMuLeave\(chip\)\) hideQuotaTip\(\); \}\);/);
   assert.match(source, /b\.addEventListener\("mouseenter", function \(\) \{ var bT = this; zuChipHoverArm\(bT, function \(\) \{ (?:enhanceCtxHoverAuth\(\); )?showEnhanceTip\(bT\); \}\); \}\)/);   // v521：悬停入口可先刷新授权文案（节流 IPC）
   /* v762（issue #879）：增强面板是文档级单例，移出只对自己入口的面板排收起——别的实例的按钮
    * 移出不得关本实例入口的面板（跨实例误关闭）。 */

@@ -584,3 +584,19 @@ test("opencode: template-created provider without personal baseUrl hits adapter 
   assert.equal(v.windows.fiveHour.percent, 37);
   client.dispose();
 });
+
+/* A03 additive：控制台 meters 的 startsAt 透传（周期引擎 confirmed 起点证据） */
+test("opencode: console meters startsAt is transmitted; month keeps no key", async () => {
+  const { client } = adapterClient({
+    cfgEntries: [["oc", "https://opencode.ai/zen/go/v1", "sk-go"]],
+    statusRespond: (url, d) => d.resolve(fakeRes(200, GO_STATUS_BODY)),
+  });
+  client.noteProvider("oc");
+  client.tick();
+  await flush();
+  const w = client.view().windows;
+  assert.equal(w.fiveHour.startsAt, "2026-11-15T12:57:51.000Z");
+  assert.equal(w.weekly.startsAt, "2026-11-09T00:00:00.000Z");
+  assert.equal("startsAt" in w.monthly, false, "month 档响应无 startsAt，不给键");
+  client.dispose();
+});

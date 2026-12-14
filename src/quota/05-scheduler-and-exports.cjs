@@ -518,6 +518,31 @@ function createQuotaClient(opts) {
     return r;
   }
 
+  /* ---------- 周期引擎接线（A03 additive · 协议 §4.2/§4.4） ---------- */
+  const muGenByStamp = new Map();   // 身份戳 → 进程内递增令牌；令牌不下发身份戳、不含凭据派生值
+  let muGenSeq = 0;
+  /* 代际令牌：身份戳 = 源 id + "|" + 账号稳定标识（qdAccountKeyOf 同源：JWT 用户声明派生，
+   * OAuth 续期不变、换账号才变）缺失时回退凭据指纹。同戳恒返回同令牌。 */
+  function modelUsageGeneration(st) {
+    const fam = String(st.id).split(":")[0];
+    let accountKey = "";
+    try { accountKey = st.cred ? qdAccountKeyOf(fam, st.cred) : ""; } catch (e) { accountKey = ""; }
+    const stamp = st.id + "|" + (accountKey || st.fingerprint || "");
+    let g = muGenByStamp.get(stamp);
+    if (!g) { muGenSeq += 1; g = "g" + muGenSeq; muGenByStamp.set(stamp, g); }
+    return g;
+  }
+  /* entryView.modelUsage 组装：按 st.value 身份 + asOf 5 分钟桶缓存；桶未变且值未换直接复用，
+   * 每拍 view 推送的热路径不做重活。 */
+  function muViewOf(st, v) {
+    const t = now();
+    const bucket = Math.floor(t / 300000);
+    if (st.muCache && st.muStamp === st.value && st.muBucket === bucket) return st.muCache;
+    const mu = buildModelUsagePeriods({ sourceId: st.id, adapterId: String(st.id).split(":")[0],
+      entry: v, now: t, generation: modelUsageGeneration(st) });
+    st.muStamp = st.value; st.muBucket = bucket; st.muCache = mu;
+    return mu;
+  }
   function entryView(st) {
     const t = now();
     const a = adapterOf(st.id);
@@ -543,7 +568,10 @@ function createQuotaClient(opts) {
       if (st.value.label) v.label = st.value.label;
       if (st.value.kind) v.kind = st.value.kind;
       if (st.value.subscription) v.subscription = st.value.subscription;
+      if (st.value.accessPeriod) v.accessPeriod = st.value.accessPeriod;   // 周期引擎订阅来源（A03 v1.2 additive）
       if (st.value.quotaSummary) v.quotaSummary = st.value.quotaSummary;
+      /* 周期引擎（A03 additive）：源有值（ok/idle）时给 modelUsage；旧渲染端判空忽略 */
+      if (v.status === "ok" || v.status === "idle") v.modelUsage = muViewOf(st, v);
     }
     return v;
   }
@@ -1136,6 +1164,20 @@ function createQuotaClient(opts) {
     /* 套餐额度消耗明细：只读动作统一入口（主桥 quota-detail-* 前缀转发到这里；io 注入 Python 与路径） */
     detailRequest(req, io) { return qd.detailRequest(req, io); },
     detailEpoch() { return qd.epochValue(); },   // 本机查询（主桥起 Python）回包用的账号代际
+    /* 周期引擎查询面（A03 · 协议 §4.4，供 quota-detail-usage 域与测试消费） */
+    modelUsageView(sourceId) {
+      const st = states.get(String(sourceId || ""));
+      if (!st) return null;
+      return entryView(st).modelUsage || null;
+    },
+    resolveModelUsageSource(providerId) {   // 复用 resolvedProviderSource 语义（byProvider 同源），未知/空回 null
+      const r = resolvedProviderSource(providerId);
+      return r && r.id ? { sourceId: r.id } : null;
+    },
+    modelUsageGenerationOf(sourceId) {
+      const st = states.get(String(sourceId || ""));
+      return st ? modelUsageGeneration(st) : "";
+    },
     pokeReset,
     pokeHover,   // v616 悬停 tooltip 查看即拉新（60s 事件防抖；主桥 quota-poke reason:"hover" 分流到这里）
     /* 千问设备码登录（issue #399）：saveSecrets 由注入侧传入（writeQuotaSecrets），
@@ -1354,6 +1396,8 @@ module.exports = {
   v2KeyRetryNow,
   jwtExpMs,
   normalizeQuotaBody,
+  buildModelUsagePeriods,      // 周期引擎纯函数（A03 P1，测试直接驱动）
+  modelUsageCapabilities,      // 能力证据表（22 个 adapter id；函数声明导出，不直接引用顶层常量）
   normalizeMcpUsageBody,       // 套餐额度消耗明细
   normalizeCreditUsageDetail,
   qdSelectToolLimit,

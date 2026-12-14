@@ -1,0 +1,414 @@
+{
+ "schema": "raxbox.aqe.visual-contract/1",
+ "fixture_only": true,
+ "purpose": "Quota Usage Insights — Period Sync（v757）视觉三向验收：冻结设计目标 vs 真实 overlay 渲染 vs 基线回归对照。由 A09a 从包内合同 raxbox.workpack.quota-visual-contract/1 适配，冻结目标逐字节拷贝为 quota-model-usage-target.html",
+ "target": "tests/fixtures/aqe-design/quota-model-usage-target.html",
+ "target_sha256": "3fdf4bf6522944ba122fa6e483728f871b6c8071a073481d2ca3054eb345af3e",
+ "reference_authority": "Frozen HTML + geometry + behavior; screenshot crops are illustrative, not real host evidence. Re-render with matching fonts and theme for actual comparison.",
+ "scenarios": [
+  {
+   "id": "glm-5h-dark",
+   "scenario": "glm",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "glm",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/glm-5h-dark.png",
+   "sha256": "24f667dc8e20a99ac71becb6da46aad67492e70922058af5853b7b20eb108ce1",
+   "reference_card_css_px": [
+    450,
+    541.67
+   ]
+  },
+  {
+   "id": "glm-week-dark",
+   "scenario": "glm",
+   "theme": "dark",
+   "period": "weekly",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "glm",
+    "theme": "dark",
+    "period": "weekly",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/glm-week-dark.png",
+   "sha256": "267791c030efabae6b71975e97c271dbb1667519c8589966fbd69a842b974b70",
+   "reference_card_css_px": [
+    450,
+    541.67
+   ]
+  },
+  {
+   "id": "glm-plan-light",
+   "scenario": "glm",
+   "theme": "light",
+   "period": "subscription",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "glm",
+    "theme": "light",
+    "period": "subscription",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/glm-plan-light.png",
+   "sha256": "2efe16013e89b4504cf62c6acf8c6dd6410ebcc4fef0f02a7e0a2943cf0c8205",
+   "reference_card_css_px": [
+    450,
+    541.67
+   ]
+  },
+  {
+   "id": "opencode-week-dark",
+   "scenario": "opencode",
+   "theme": "dark",
+   "period": "weekly",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "opencode",
+    "theme": "dark",
+    "period": "weekly",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/opencode-week-dark.png",
+   "sha256": "0b4e02e145d5d80f0a59fd969bef11f959f2584410a120628549cb69fbdf4b0b",
+   "reference_card_css_px": [
+    450,
+    554.67
+   ]
+  },
+  {
+   "id": "sub2api-month-light",
+   "scenario": "sub2api",
+   "theme": "light",
+   "period": "monthly",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "sub2api",
+    "theme": "light",
+    "period": "monthly",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/sub2api-month-light.png",
+   "sha256": "19e4b9b87fd4df01f93238987225425e18001650090dbd8d63c4bf09b79c61e2",
+   "reference_card_css_px": [
+    450,
+    554.67
+   ]
+  },
+  {
+   "id": "sub2api-key-dark",
+   "scenario": "key",
+   "theme": "dark",
+   "period": "keyLifetime",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "key",
+    "theme": "dark",
+    "period": "keyLifetime",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/sub2api-key-dark.png",
+   "sha256": "6484c96a7e7496bcec7cc7147ff9c5f80c4471e011eae1019eb7b29d009d4cc9",
+   "reference_card_css_px": [
+    450,
+    543.83
+   ]
+  },
+  {
+   "id": "deepseek-balance-dark",
+   "scenario": "deepseek",
+   "theme": "dark",
+   "period": "month",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "deepseek",
+    "theme": "dark",
+    "period": "month",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/deepseek-balance-dark.png",
+   "sha256": "27b45b13d912382f68f7808512bd6e2d18bfca3f82bf61a623beacb6ec08fca1",
+   "reference_card_css_px": [
+    450,
+    494.44
+   ]
+  },
+  {
+   "id": "scnet-single-light",
+   "scenario": "scnet",
+   "theme": "light",
+   "period": "month",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "scnet",
+    "theme": "light",
+    "period": "month",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/scnet-single-light.png",
+   "sha256": "f8f5e5d1c7b39e3798b68d4d0fd3cbe45d5a337f4ae75d5fc559d8727940b31b",
+   "reference_card_css_px": [
+    450,
+    435.05
+   ]
+  },
+  {
+   "id": "unknown-period-dark",
+   "scenario": "unknown",
+   "theme": "dark",
+   "period": "recent5h",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "unknown",
+    "theme": "dark",
+    "period": "recent5h",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/unknown-period-dark.png",
+   "sha256": "8e0db50194eedc969ac263ec26a21c41b234d0f16f6d346560a1526edfa6aba0",
+   "reference_card_css_px": [
+    450,
+    473.89
+   ]
+  },
+  {
+   "id": "partial-dark",
+   "scenario": "partial",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "partial",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/partial-dark.png",
+   "sha256": "872ab7f47928b0149730c3da81570ba9458aa881d25fd66a7c3bf6ededff21dc",
+   "reference_card_css_px": [
+    450,
+    514.28
+   ]
+  },
+  {
+   "id": "loading-dark",
+   "scenario": "loading",
+   "theme": "dark",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "loading",
+    "theme": "dark",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/loading-dark.png",
+   "sha256": "310b4bf3abee82d2a2d2338575ed8ac2e70b8720833bb601f3ad5c8399abd4aa",
+   "reference_card_css_px": [
+    450,
+    541.67
+   ]
+  },
+  {
+   "id": "narrow-dark",
+   "scenario": "glm",
+   "theme": "dark",
+   "period": "weekly",
+   "viewport": [
+    320,
+    800
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "glm",
+    "theme": "dark",
+    "period": "weekly",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/narrow-dark.png",
+   "sha256": "8a14777987c8cbfe96a7396f6d4b4fd8c7a9c5e22a8d160781f65532edd6fe1a",
+   "reference_card_css_px": [
+    304,
+    592.36
+   ]
+  },
+  {
+   "id": "long-narrow-light",
+   "scenario": "long",
+   "theme": "light",
+   "period": "subscription",
+   "viewport": [
+    320,
+    820
+   ],
+   "dpr": 1,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "long",
+    "theme": "light",
+    "period": "subscription",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/long-narrow-light.png",
+   "sha256": "c3f1407f89b3c6a808d756e1e36bbe9d24a0f74df2aa287814401f479edc820b",
+   "reference_card_css_px": [
+    304,
+    625.66
+   ]
+  },
+  {
+   "id": "glm-5h-dpr2",
+   "scenario": "glm",
+   "theme": "light",
+   "period": "fiveHour",
+   "viewport": [
+    470,
+    660
+   ],
+   "dpr": 2,
+   "url_query": {
+    "fixture": "1",
+    "scenario": "glm",
+    "theme": "light",
+    "period": "fiveHour",
+    "autoopen": "1",
+    "stage": "1"
+   },
+   "image": "references/glm-5h-dpr2.png",
+   "sha256": "ee923fc6bc6ed7a2ff244580d23ff2aa3048518a755b330cd35ddf2ade290fed",
+   "reference_card_css_px": [
+    450,
+    542.77
+   ]
+  }
+ ],
+ "geometry": {
+  "max_card_width_css_px": 450,
+  "min_viewport_edge_css_px": 8,
+  "normal_columns": 3,
+  "narrow_columns": 2,
+  "regular_width_height_delta_css_px_max": 2,
+  "tabs_single_row": true,
+  "require_actual_host_geometry": true,
+  "card_width_css_px": "min(viewport.width,466)-16",
+  "tolerance_css_px": 1,
+  "no_horizontal_overflow": true,
+  "visible_nonzero_rects": true,
+  "required_row_ids": []
+ },
+ "required_metrics": [
+  "totalTokens",
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "avgOutputTps",
+  "requestCount",
+  "cacheHitRate",
+  "equivalentApiCost"
+ ],
+ "interaction_assertions": [
+  "click quota row selects matching tab",
+  "click tab highlights matching confirmed quota row",
+  "approximate window gets neutral link and non-official label",
+  "no unrelated highlighted rows",
+  "keyboard Home/End/Arrow navigation",
+  "single period hides tab strip",
+  "scope switch and period reset correct",
+  "real pointer from anchor to portal stays open",
+  "loading and async updates preserve focus and geometry",
+  "cached period click performs no extra network/DB/spawn"
+ ],
+ "interaction": [
+  {
+   "id": "occlusion-probe",
+   "selector": "body",
+   "action": "click",
+   "initial": {},
+   "after": {},
+   "second_click": {}
+  }
+ ],
+ "approved_masks": [],
+ "aqe_integration": "Map to current scripts/aqe_design_accept.cjs contract and supplement pilot-only geometry/interaction with directed CDP checks. Independent QA re-freezes on authorized changes. Never use target as actual.",
+ "notes": "url_query autoopen=1（夹具走真实 focus 路径自动开门）、stage=1（舞台模式：原型底色、除浮层外全隐藏、浮层定位对齐原型卡片）；冻结目标忽略未知参数。ready 钩子轮询 window.__muReady（夹具在浮层开且数值落位后置真）。target=preview.html 不认这些参数：其 ready 轮询会拖满 timeout_ms（已知，如实记录）。 card_width_css_px 公式映射：470 视口→450、320 视口→304（=vw−2×8，对应包内合同 min_viewport_edge_css_px:8）；驱动器以 min(viewport.width,N)-M 模式真解析（A09a 第三处 additive，pilot 公式同型等价）。",
+ "ready": {
+  "expr": "!!(window.__muReady)",
+  "timeout_ms": 5000,
+  "interval_ms": 50
+ }
+}

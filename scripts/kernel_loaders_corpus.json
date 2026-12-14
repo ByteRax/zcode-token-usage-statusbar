@@ -76,6 +76,7 @@
   "tests/plugin-restart-boot.test.cjs",
   "tests/plugin-updater-notes.test.cjs",
   "tests/plugin-updater.test.cjs",
+  "tests/quota-model-usage-bridge.test.cjs",
   "tests/quota-paths.test.cjs",
   "tests/quota-source-lifecycle.test.cjs",
   "tests/runtime-lock.test.cjs",

@@ -77,7 +77,9 @@ function buildMeasureExpr(requiredRowIds, interactionSelector) {
   if (t) { var tr = t.getBoundingClientRect(); rects[TS] = { x: tr.x, y: tr.y, width: tr.width, height: tr.height }; occ(t, TS); }
   else { occlusions.push({ target: TS, hit: 'missing' }); }
   var zero = 0;
-  card.querySelectorAll('*').forEach(function (e) { var r = e.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) zero++; });
+  card.querySelectorAll('*').forEach(function (e) {
+    if (/^(STYLE|SCRIPT|TEMPLATE)$/.test(e.tagName)) return;   // A09a additive：非渲染标签（样式内嵌本浮层的既有约定）不计零矩形
+    var r = e.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) zero++; });
   return JSON.stringify({
     viewport: { width: innerWidth, height: innerHeight },
     card: { width: Math.round(b.width * 100) / 100, padding: parseFloat(cs.paddingTop), radius: parseFloat(cs.borderTopLeftRadius) },
@@ -89,6 +91,11 @@ function buildMeasureExpr(requiredRowIds, interactionSelector) {
 })()`;
 }
 
+function evalCardWidthFormula(f, vpWidth) {
+  /* 合同 card_width 公式：min(viewport.width,N)-M → min(vpWidth,N)-M；不匹配返回 null（不计该断言） */
+  const m = /^min\(viewport\.width,(\d+)\)-(\d+)$/.exec(String(f).replace(/\s+/g, ''));
+  return m ? Math.min(vpWidth || 0, Number(m[1])) - Number(m[2]) : null;
+}
 function geometryCheck(measure, contract) {
   /* 合同 geometry 段的硬断言。measure 来自页面侧一次 evaluate（杜绝多往返竞态）。
    * 返回断言清单 [{name, ok, detail}]；不抛异常——缺什么记什么。
@@ -100,8 +107,9 @@ function geometryCheck(measure, contract) {
   const tol = typeof g.tolerance_css_px === 'number' ? g.tolerance_css_px : 1;
   const card = measure.card || {};
   const vp = measure.viewport || {};
+  // A09a additive：公式字符串真解析（原为 pilot 硬编码 min(460)-24）；min(viewport.width,N)-M 模式，pilot 公式同型等价
   const expectW = typeof g.card_width_css_px === 'string'
-    ? Math.min(vp.width || 0, 460) - 24   // 合同公式（fixture 卡片：min(viewport,460)-24）
+    ? evalCardWidthFormula(g.card_width_css_px, vp.width || 0)
     : g.card_width_css_px;
   if (expectW != null) {
     out.push({ name: 'card_width', ok: Math.abs((card.width || 0) - expectW) <= tol,
@@ -389,21 +397,53 @@ function verifyVisualEvidence(report, expected) {
 }
 
 /* ---------- 渲染 / 交互 / Chrome ---------- */
-async function renderScenario(c, scenario, htmlUrl, shotFile, measureExpr) {
+async function waitReady(expr, timeoutMs, intervalMs, opt) {
+  /* ready 钩子的纯轮询逻辑（A09a 续做 additive）：evalFn/时钟/睡眠可注入，单测不起浏览器。
+   * expr 在页面内求值，真值=稳态；求值抛错按 false（fail-closed）。到 timeout_ms 仍假 → ready:false。
+   * 返回 { ready, waited_ms, expr }；无 nowFn 时 waited_ms 按轮数×interval 计（确定性）。 */
+  const o = opt || {};
+  const evalFn = o.evalFn || ((e) => { throw new Error('no evalFn'); });
+  const sleepFn = o.sleepFn || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const nowFn = o.nowFn;
+  const t0 = nowFn ? nowFn() : 0;
+  let waited = 0;
+  for (;;) {
+    let ok = false;
+    try { ok = !!(await evalFn(expr)); } catch (e) { ok = false; }
+    waited = nowFn ? (nowFn() - t0) : waited + intervalMs;
+    if (ok) return { ready: true, waited_ms: waited, expr: String(expr) };
+    if (waited >= timeoutMs) return { ready: false, waited_ms: waited, expr: String(expr) };
+    await sleepFn(intervalMs);
+  }
+}
+async function renderScenario(c, scenario, htmlUrl, shotFile, measureExpr, ready) {
   /* 按合同场景加载页面并采集（几何 + 截图）。同一场景输入（视口/DPR/主题/初始态）对 target/actual/before 完全一致。 */
   const width = scenario.viewport[0], height = scenario.viewport[1];
   await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scenario.dpr || 1, mobile: false });
   await c.send('Page.enable');
-  const url = htmlUrl + '?theme=' + encodeURIComponent(scenario.theme) + '&open=' + (scenario.open === false ? 'false' : 'true');
+  /* additive（A09a P6）：合同场景带 url_query 时把这些参数原样并进页面 URL（target/actual/before 收同一组输入）；
+   * 没有 url_query 的场景（含 pilot 合同）URL 与原行为逐字节一致。 */
+  const uq = scenario.url_query && typeof scenario.url_query === 'object' && !Array.isArray(scenario.url_query)
+    ? Object.entries(scenario.url_query).map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(String(v))).join('&')
+    : '';
+  const url = htmlUrl + '?theme=' + encodeURIComponent(scenario.theme) + '&open=' + (scenario.open === false ? 'false' : 'true') + (uq ? '&' + uq : '');
   await c.send('Page.navigate', { url });
   await c.evalIn(`new Promise((res) => { if (document.readyState === 'complete') res(1); else addEventListener('load', () => res(1)); })`);
+  /* ready 钩子（A09a 续做 additive）：合同带 ready 时轮询稳态表达式，缺省行为逐字节不变。 */
+  let readyRes = null;
+  if (ready && ready.expr) {
+    readyRes = await waitReady(ready.expr,
+      typeof ready.timeout_ms === 'number' ? ready.timeout_ms : 5000,
+      typeof ready.interval_ms === 'number' ? ready.interval_ms : 50,
+      { evalFn: (e) => c.evalIn(e) });
+  }
   const raw = await c.evalIn(measureExpr || buildMeasureExpr([], null));
   const measure = raw ? JSON.parse(raw) : null;
   if (shotFile) {
     const shot = await c.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
     fs.writeFileSync(shotFile, Buffer.from(shot.data, 'base64'));
   }
-  return { measure };
+  return { measure, ready: readyRes };
 }
 
 async function runInteraction(c, htmlUrl, spec, viewport) {
@@ -580,6 +620,7 @@ async function main(argv) {
     if (!ok) throw new Error('chrome devtools endpoint not reachable');
     try { report.browser_version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).Browser || null; } catch (e) { report.browser_version = null; }
     const measureExpr = buildMeasureExpr((contract.geometry || {}).required_row_ids, ((contract.interaction || [])[0] || {}).selector);
+    const readySpec = contract.ready || null;   // A09a 续做 additive：合同声明的稳态等待钩子（缺省 null=不轮询）
     for (const scenario of selected) {
       const c = await ua.connect(port);
       let errCount = 0;
@@ -588,11 +629,11 @@ async function main(argv) {
       try {
         const base = path.join(opt.out, 'shots', scenario.id);
         const targetShot = base + '-target.png';
-        await renderScenario(c, scenario, 'file://' + targetAbs, targetShot, measureExpr);
+        await renderScenario(c, scenario, 'file://' + targetAbs, targetShot, measureExpr, readySpec);
         const actualShot = base + '-actual.png';
-        const a = await renderScenario(c, scenario, 'file://' + actualAbs, actualShot, measureExpr);
+        const a = await renderScenario(c, scenario, 'file://' + actualAbs, actualShot, measureExpr, readySpec);
         let beforeShot = null;
-        if (beforeAbs) { beforeShot = base + '-before.png'; await renderScenario(c, scenario, 'file://' + beforeAbs, beforeShot, measureExpr); }
+        if (beforeAbs) { beforeShot = base + '-before.png'; await renderScenario(c, scenario, 'file://' + beforeAbs, beforeShot, measureExpr, readySpec); }
         // VIS-02：三联比对 + diff PNG 落盘（stats.amp 存在就写，不再丢弃）
         let comparison;
         try {
@@ -606,6 +647,13 @@ async function main(argv) {
         const mv = validateMasks(masks, scenario.viewport,
           Object.entries((a.measure || {}).rects || {}).map(([id, r]) => ({ id, ...r })));
         const geo = geometryCheck(a.measure, contract);
+        /* ready 硬断言（A09a 续做 additive，fail-closed）：actual 渲染未到稳态即 FAIL，detail 记等待毫秒与表达式 */
+        const rr = a.ready || null;
+        if (readySpec && readySpec.expr) {   // 仅声明了 ready 的合同加此硬断言；无 ready 合同行为逐字节不变
+          geo.push({ name: 'ready', ok: !!(rr && rr.ready === true),
+                     detail: (rr && rr.ready === true ? 'ready' : 'NOT READY') + ' waited=' + (rr ? rr.waited_ms : 'n/a')
+                       + 'ms expr=' + (rr ? rr.expr : String(readySpec.expr)) });
+        }
         report.scenarios.push({ id: scenario.id, theme: scenario.theme, viewport: scenario.viewport, dpr: scenario.dpr || 1,
                                 target_vs_actual: comparison.target_vs_actual,
                                 before_vs_actual: comparison.before_vs_actual || undefined,
@@ -673,4 +721,4 @@ if (require.main === module) main(process.argv.slice(2)).then((code) => process.
 module.exports = { sha256, geometryCheck, interactionCheck, main, writeFailure,
                    buildMeasureExpr, diffScenarioFiles, diffImagesWithMasks,
                    parseMaskArg, resolveApprovedMasks, validateMasks, MASK_MAX_AREA_RATIO,
-                   selectVisualScenarios, DEFAULT_MAPPING_RULES, verifyVisualEvidence };
+                   selectVisualScenarios, DEFAULT_MAPPING_RULES, verifyVisualEvidence, renderScenario, waitReady, evalCardWidthFormula };
