@@ -2050,7 +2050,7 @@ def _doctor_macos_update(pi):
     text = (probe.stderr or b"").decode("utf-8", "replace")
     if re.search(r"^Signature=adhoc\s*$", text, re.M):
         return "adhoc"
-    return "vendor" if re.search(r"^(Identifier|CodeDirectory)=", text, re.M) else "unknown"
+    return "vendor" if re.search(r"^Identifier=", text, re.M) else "unknown"
 
 
 def doctor(runtime, pi):
@@ -2236,8 +2236,9 @@ def doctor(runtime, pi):
                 "再打开并新建会话让状态条自动装回（见用户指南「Mac 上手动升级 ZCode」）")
         elif signature == "vendor":
             # 只说可证的事实：codesign -dv 不校验封条，分辨不出「改了 asar 但没重签」的路径
-            # （换名链、无隔离标记的旧 bundle），不替用户断言自动更新一定不受影响
-            add("OK", "ZCode 自动更新", "ZCode 未被重新签名（保留官方签名）")
+            # （换名链、无隔离标记的旧 bundle），不替用户断言自动更新一定不受影响；也不查
+            # Authority／TeamIdentifier，所以不说「保留官方签名」，只说本插件没重签过它
+            add("OK", "ZCode 自动更新", "ZCode 未被状态条重新签名")
         elif signature == "unknown":
             info("ZCode 自动更新",
                  "无法判断 ZCode 是否被重新签名（codesign 没有给出可识别的结果）；"

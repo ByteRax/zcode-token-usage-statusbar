@@ -64,7 +64,7 @@ The script link points to the asset of the latest official Release and is update
 
 ZCode updates can overwrite the patch. Keep the plugin enabled and **start or resume a session** to trigger auto-repair, then fully quit and reopen ZCode.
 
-- **ZCode won't update on macOS**: with the status bar installed, ZCode's own auto-update fails ("Restart to update" just reopens the old version). Download the latest version from the [ZCode website](https://zcode.z.ai) and install it manually — see [Manually upgrading ZCode on macOS](docs/user-guide.md#mac-上手动升级-zcode) (Chinese).
+- **ZCode won't update on macOS**: installing the status bar usually re-signs ZCode.app, after which ZCode's own auto-update fails ("Restart to update" just reopens the old version). Download the latest version from the [ZCode website](https://zcode.z.ai) and install it manually — see [Manually upgrading ZCode on macOS](docs/user-guide.md#mac-上手动升级-zcode) (Chinese).
 - **Manual repair / reinstall**: Run `/install-overlay` in a new session.
 - **Read-only check-up**: Run `/zusage-doctor` in a new session to see what is wrong and how to fix it.
 - **Clean uninstall**: ① Turn off auto-update in ⚙ → ② Run `/uninstall-overlay` in chat → ③ Uninstall the plugin in **Settings → Plugins → Installed** → ④ Quit ZCode completely and reopen it (see the [full uninstall guide](docs/user-guide.md#彻底卸载) (Chinese)).

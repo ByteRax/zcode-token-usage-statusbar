@@ -351,7 +351,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(calls[0][1], {"check": False, "capture_output": True, "timeout": 20})
         self.assertLine(report, "WARN", "ZCode 自动更新", "自动更新会失败")
         # 动作整行相等：出路里的每一步（退出→官网下载→覆盖安装→新建会话）都不能被悄悄删掉
-        self.assertEqual([action.split(". ", 1)[1] for action in self.actions(report)],
+        self.assertEqual([re.sub(r"^\d+\. ", "", action) for action in self.actions(report)],
                          ["升级 ZCode 不用等自动更新：完全退出 ZCode，从官网下载最新版覆盖安装，"
                           "再打开并新建会话让状态条自动装回（见用户指南「Mac 上手动升级 ZCode」）"], report)
         self.assertFalse([line for line in report.splitlines() if "ZCode 自动更新" in line and "FAIL" in line], report)
@@ -361,17 +361,22 @@ class DoctorTests(unittest.TestCase):
     def test_macos_update_line_is_ok_with_vendor_signature(self):
         report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=(0, self.CODESIGN_VENDOR))
         self.assertEqual(len(calls), 1)
-        # 只说可证的事实：codesign -dv 不校验封条，分辨不出「改了 asar 但没重签」，
-        # 不能在这里替用户断言「自动更新不受影响」
-        self.assertLine(report, "OK", "ZCode 自动更新", "未被重新签名")
+        # 整行相等（二轮变异审查 M06 存活处）：这行只说可证的事实——codesign -dv 不校验封条，
+        # 分辨不出「改了 asar 但没重签」的路径，也不查 Authority；子串断言会让「不受影响」
+        # 「保留官方签名」这类夸口悄悄回来
+        self.assertEqual(self.assertLine(report, "OK", "ZCode 自动更新").strip(),
+                         "[OK] ZCode 自动更新: ZCode 未被状态条重新签名", report)
         self.assertFalse(any("自动更新" in action for action in self.actions(report)), report)
 
     @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有这一行")
     def test_macos_update_line_is_neutral_when_codesign_cannot_tell(self):
         """判不出 ≠ 坏：codesign 报错或机器上根本没有 codesign，只出中性的 [INFO]，
-        不报 WARN/FAIL，也不进建议动作；其余各组照常。"""
+        不报 WARN/FAIL，也不进建议动作；其余各组照常。codesign 以非 0 退出时输出不算数——
+        哪怕里面带着 Signature=adhoc 字样也不能据此判「已重签」。"""
         for codesign in ((1, b"x.app: bundle format unrecognized, invalid, or unsuitable"),
                          (1, b"x.app: code object is not signed at all"),
+                         (1, b"Executable=/x/ZCode.app/Contents/MacOS/ZCode\nSignature=adhoc\n"),
+                         (0, b""),
                          FileNotFoundError("No such file or directory: 'codesign'")):
             with self.subTest(codesign=codesign):
                 report, _, calls = self.run_doctor_with_codesign(asar=self.bundle_asar(), codesign=codesign)
