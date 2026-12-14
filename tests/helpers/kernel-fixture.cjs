@@ -98,6 +98,7 @@ function harness(t, opts = {}) {
   let notedAcks = 0, notesBuilt = 0;
   const sandbox = {
     __dirname: RT, console: { error: (...a) => logs.push(a.join(" ")) }, Buffer, URL, AbortController,   // 后两个：enhance 域用到的宿主全局（vm 上下文不自带）
+    __zusagePycWarm: () => { },   // issue #926 T2：字节码预热的可替换接缝——夹具里不起真实编译进程，既有 spawn 计数与子进程账本断言只量查询/常驻进程；要验预热的用例自行替换
     // process.kill 替身（锁协议的持有者存活判定）：state.livePids 里的 pid 存活，其余 ESRCH
     process: { resourcesPath: path.join(FX, "resources"), execPath: process.execPath, pid: 4242, uptime: () => 1, env: {},
       get platform() { return state.platform || process.platform; },   // 按需读：resmon 域的 Windows 探针用例启动后再冒充平台

@@ -898,6 +898,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
     spawn: (cmd, args, opts) => { spawnCalls.push([cmd, args, opts]); return proc; },
     ZUSAGE: "zusage.py", LOG: () => { }, armResidentIdle: () => { },
+    warmPyc: () => { },   // issue #926 T2：字节码预热在切片起点之前定义，沙箱里按接缝给空实现（这里只验 resmon 登记）
     setTimeout, clearTimeout, Date,
   };
   sb.__zusageResmon = relay;
@@ -925,6 +926,7 @@ test("serve track wiring is a zero-overhead passthrough without the relay", () =
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
     spawn: () => proc,
     ZUSAGE: "zusage.py", LOG: () => { }, armResidentIdle: () => { },
+    warmPyc: () => { },   // issue #926 T2：字节码预热在切片起点之前定义，沙箱里按接缝给空实现（这里只验 resmon 登记）
     setTimeout, clearTimeout, Date,
   };
   vm.runInNewContext(SERVE_SLICE, sb);
@@ -1203,6 +1205,7 @@ test("serve track/untrack throwing relay keeps resident lifecycle intact (m-1)",
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
     spawn: () => proc,
     ZUSAGE: "zusage.py", LOG: () => { }, armResidentIdle: () => { },
+    warmPyc: () => { },   // issue #926 T2：字节码预热在切片起点之前定义，沙箱里按接缝给空实现（这里只验 resmon 登记）
     setTimeout, clearTimeout, Date,
     __zusageResmon: { track: () => { throw new Error("track boom"); }, untrack: () => { throw new Error("untrack boom"); } },
   };

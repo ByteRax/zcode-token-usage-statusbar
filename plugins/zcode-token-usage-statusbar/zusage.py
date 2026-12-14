@@ -8070,6 +8070,10 @@ def _speed_session_metadata(con, sids):
 def _canon_model_name(existing, candidate):
     """同一模型大小写归一化时的优先展示名判定。
     优先保留含大写字母或大写字符较多者（如 'GLM-5.3' 优于 'glm-5.3'）。"""
+    # issue #926 T1：聚合时逐行调用，冷帧里两个入参绝大多数完全相同；同名直接返回，
+    # 免掉下面两趟逐字符 isupper 计数（返回值与逐字符判定一致，见 tests/test_canon_model_name.py）
+    if existing == candidate:
+        return existing or ""
     if not existing:
         return candidate or ""
     if not candidate:
