@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -42,6 +43,12 @@ def _ok_check(path, name, node="node"):
 def _write(root, name, data):
     (root / name).write_bytes(data)
     return root / name
+
+
+def _forget_deploy_lock(run_dir):
+    """用例的临时运行目录随夹具销毁，它的部署锁文件一并带走：工具按设计不删锁文件（flock 语义），
+    否则每条经过 main() 的用例都会在系统临时目录留下一个零字节文件。"""
+    Path(deploy_hot.deploy_lock_path(run_dir)).unlink(missing_ok=True)
 
 
 class DeployHotPlanTests(unittest.TestCase):
@@ -262,6 +269,7 @@ class DeployHotHarness:
         self.work_patch = mock.patch.object(deploy_hot, "ROOT", self.work)
         self.work_patch.start()
         self.addCleanup(self.work_patch.stop)
+        self.addCleanup(_forget_deploy_lock, self.run)
 
     def _main(self, argv, evidence=None, pids=None, check=_ok_check, baselines=None, run_dir=None,
               alive=None, read=None):
@@ -518,6 +526,7 @@ class DeployHotBackupPruneTests(unittest.TestCase):
         self.work = self.tmp / "work"
         self.run.mkdir()
         self.work.mkdir()
+        self.addCleanup(_forget_deploy_lock, self.run)
 
     def _mk(self, name):
         (self.run / name).write_bytes(b"backup\n")
@@ -1218,7 +1227,7 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
                                baselines={DUO_A: [BASE]}, read=self.reader(self.evidence_before({"duo": _group_row_files([DUO_A, DUO_B])})),
                                alive=lambda pid: True)
         self.assertEqual(code, 1, out)
-        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失或未登记，整组不部署", out)
+        self.assertIn(f"闭包不全  {DUO_A}：同组的 {DUO_B} 受保护、缺失、冲突、分片错误或未登记，整组不部署", out)
         self.assertEqual((self.run / DUO_A).read_bytes(), BASE)
         self.assertEqual((self.run / DUO_B).read_bytes(), FOREIGN)
         self.assertFalse((self.run / ".main-gen").exists())
@@ -1264,7 +1273,13 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
 
     def test_a_busy_sync_lock_means_nothing_is_written(self):
         baselines = self.seed("domain-git.cjs")
-        busy = mock.patch.object(deploy_hot, "file_lock", side_effect=deploy_hot.FileLockBusy("runtime lock is busy"))
+        real_lock = deploy_hot.file_lock
+
+        def busy_sync_lock(path, *args, **kwargs):   # 只让整包可信同步那把锁忙：部署锁照常取得
+            if Path(path).name == "plugin-runtime.lock":
+                raise deploy_hot.FileLockBusy("runtime lock is busy")
+            return real_lock(path, *args, **kwargs)
+        busy = mock.patch.object(deploy_hot, "file_lock", busy_sync_lock)
         with busy:
             code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
                                    read=lambda run_dir: self.evidence_before(), alive=lambda pid: True)
@@ -1272,6 +1287,19 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
         self.assertEqual(self.runtime_bytes("domain-git.cjs"), BASE)
         self.assertIn("正被整包可信同步占用", out)
         self.assertIn("这次没有写入任何文件", out)
+
+    def test_a_busy_deploy_lock_means_nothing_is_written(self):
+        """另一会话的 deploy_hot 占着部署锁：不冒充整包同步占用，提示里点明是部署锁。"""
+        baselines = self.seed("domain-git.cjs")
+        busy = mock.patch.object(deploy_hot, "file_lock", side_effect=deploy_hot.FileLockBusy("deploy lock is busy"))
+        with busy:
+            code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                                   read=lambda run_dir: self.evidence_before(), alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), BASE)
+        self.assertIn("另一个部署正占着部署锁", out)
+        self.assertIn("这次没有写入任何文件", out)
+        self.assertNotIn("整包可信同步占用", out)
 
     def test_lock_is_released_before_waiting_for_evidence(self):
         baselines = self.seed("domain-git.cjs")
@@ -1472,6 +1500,7 @@ class DeployHotDomainSupervisorE2ETests(unittest.TestCase):
         patcher = mock.patch.object(deploy_hot, "ROOT", self.work)
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(_forget_deploy_lock, self.run)
         _write(self.run, "inject-main.cjs", E2E_BOOTSTRAP)
         _write(self.run, "domain-git.cjs", _e2e_domain(60))
         script = _write(Path(self._tmp.name), "supervisor-harness.cjs", SUPERVISOR_HARNESS.encode("utf-8"))
@@ -1842,6 +1871,637 @@ class DeployHotPycTests(DeployHotHarness, unittest.TestCase):
         self.assertEqual(self._verify(src), pyc)
         src.write_bytes(b"VALUE = 2\n")   # 重新部署了源码、缓存没刷新：长度相同、同一秒内——按「时间＋大小」会误判有效
         self.assertEqual(self._verify(src), "", "源码内容变了：即使同秒同长也必须判无效")
+
+
+@unittest.skipUnless(shutil.which("git"), "需要 git")
+class DeployHotParallelUnionTests(unittest.TestCase):
+    """并行多任务防撞车测试：同目录实时拼接、全热文件来源账二次覆盖、跨 worktree 三方合并叠加、
+    老分叉演进到 main 对称性、真冲突拦截与已删除旧 worktree 的 --drop-stale-origins 接管。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base_dir = Path(self._tmp.name)
+        self.repo = self.base_dir / "main-repo"
+        self.run = self.base_dir / "runtime"
+        self.addCleanup(_forget_deploy_lock, self.run)
+        self.repo.mkdir()
+        self.run.mkdir()
+        self._git(self.repo, "init", "-b", "main")
+        self._git(self.repo, "config", "user.email", "test@example.com")
+        self._git(self.repo, "config", "user.name", "Test")
+        # 铺一份带 src/overlay 两片与 zusage.py、turn-stats.js 的初始基线仓库
+        (self.repo / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts" / "build_overlay.py", self.repo / "scripts" / "build_overlay.py")
+        (self.repo / "src" / "overlay").mkdir(parents=True)
+        self.part01_base = b"// part 01 header\nvar A = 1;\nvar SHARED = 'base';\n"
+        self.part02_base = b"// part 02 top\nvar B = 1;\n\n// separator\nfunction keep() { return true; }\n\nvar TAIL = 0;\n"
+        _write(self.repo, "src/overlay/01-part-a.js", self.part01_base)
+        _write(self.repo, "src/overlay/02-part-b.js", self.part02_base)
+        _write(self.repo, "overlay.js", self.part01_base + self.part02_base)
+        self.py_base = b"ALPHA = 1\n\n\ndef mid():\n    return 'base'\n\n\nOMEGA = 1\n"
+        _write(self.repo, "zusage.py", self.py_base)
+        _write(self.repo, "turn-stats.js", b"var TS = 1;\n")
+        self._git(self.repo, "add", ".")
+        self._git(self.repo, "commit", "-m", "initial baseline")
+        # 运行目录预置基线字节
+        _write(self.run, "overlay.js", self.part01_base + self.part02_base)
+        _write(self.run, "zusage.py", self.py_base)
+        _write(self.run, "turn-stats.js", b"var TS = 1;\n")
+
+    def _git(self, cwd, *args):
+        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=30, creationflags=deploy_hot._NO_WINDOW)
+        self.assertEqual(proc.returncode, 0, f"git {' '.join(args)} failed: {proc.stderr}")
+        return proc.stdout.strip()
+
+    def _add_worktree(self, name, rev="HEAD"):
+        wt = self.base_dir / name
+        self._git(self.repo, "worktree", "add", "-d", str(wt), rev)
+        return wt
+
+    def _deploy_from(self, wt, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(deploy_hot, "ROOT", Path(wt)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = deploy_hot.main(["--wait", "0", *argv], run_dir=self.run, check=_ok_check,
+                                   evidence=lambda node, port: (False, "skip"), pids=lambda: None)
+        return code, out.getvalue()
+
+    def test_hot_files_can_be_redeployed_repeatedly_from_same_worktree(self):
+        """同一目录连续多次修改普通热文件（zusage.py / overlay.js）无需先 commit，来源账放行覆盖。"""
+        _write(self.repo, "turn-stats.js", b"var TS = 2;\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "r1", "--files", "turn-stats.js"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 2;\n")
+        _write(self.repo, "turn-stats.js", b"var TS = 3;\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "r2", "--files", "turn-stats.js"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("本工作目录上次经本工具部署的字节，可覆盖", out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 3;\n")
+
+    def test_same_directory_assembles_latest_overlay_parts_live_and_blocks_broken_parts(self):
+        """同目录并行任务改了 src/overlay/*.js 尚未跑 build_overlay.py 时，部署自动实时拼接最新分片，
+        不拿旧根 overlay.js 回退分片改动；若分片有杂散非法文件则阻断部署。"""
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 99;\nvar SHARED = 'base';\n")
+        # 故意不更新根 overlay.js（模拟同目录另一个任务刚改完分片尚未跑 sync_plugin.py）
+        code, out = self._deploy_from(self.repo, ["--reason", "live-build", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("实时拼接最新分片", out)
+        self.assertIn(b"var A = 99;", (self.run / "overlay.js").read_bytes())
+        # 放入不合命名契约的杂散 .js 分片：构建器报错，deploy_hot 按 bundle-error 阻断
+        _write(self.repo, "src/overlay/stray.js", b"bad\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "bad-part", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn(b"var A = 99;", (self.run / "overlay.js").read_bytes(), "运行文件未被坏分片污染")
+
+    def test_parallel_worktrees_touching_disjoint_files_do_not_clobber_or_block_each_other(self):
+        """wt-A 改 overlay.js、wt-B 改 zusage.py，两边都不传 --files 裸跑全量部署：互不覆盖、互不报错。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 42;\nvar SHARED = 'base';\n")
+        code, out = self._deploy_from(wt_a, ["--reason", "task-a"])
+        self.assertEqual(code, 0, out)
+        self.assertIn(b"var A = 42;", (self.run / "overlay.js").read_bytes())
+
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 77"))
+        code, out = self._deploy_from(wt_b, ["--reason", "task-b"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("已含并行工作树", out)
+        self.assertIn(b"var A = 42;", (self.run / "overlay.js").read_bytes(), "wt-A 的 overlay.js 热重载保持生效")
+        self.assertIn(b"OMEGA = 77", (self.run / "zusage.py").read_bytes(), "wt-B 的 zusage.py 热重载同时生效")
+
+    def test_parallel_worktrees_editing_same_single_file_auto_merge_and_retire_when_reverted(self):
+        """wt-A 与 wt-B 同时改 zusage.py 不同区域：自动三方合并叠加；A 继续迭代第 2 版仍保留 B；B 还原后自动退栈。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 10"))
+        code, out = self._deploy_from(wt_a, ["--reason", "task-a1", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 20"))
+        code, out = self._deploy_from(wt_b, ["--reason", "task-b1", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("自动三方合并叠加", out)
+        merged = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"ALPHA = 10", merged)
+        self.assertIn(b"OMEGA = 20", merged)
+
+        # wt-A 继续迭代第 2 版（ALPHA = 11）：重新合并后仍保留 wt-B 的 OMEGA = 20
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 11"))
+        code, out = self._deploy_from(wt_a, ["--reason", "task-a2", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        merged2 = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"ALPHA = 11", merged2)
+        self.assertIn(b"OMEGA = 20", merged2)
+
+        # wt-B 还原自己的改动：wt-A 再改第 3 版部署时 wt-B 自动从 peers 退栈
+        _write(wt_b, "zusage.py", self.py_base)
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 12"))
+        code, out = self._deploy_from(wt_a, ["--reason", "task-a3", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        merged3 = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"ALPHA = 12", merged3)
+        self.assertIn(b"OMEGA = 1", merged3)
+        entry = deploy_hot.read_origin(self.run)[str(wt_a)]["files"]["zusage.py"]
+        self.assertNotIn("peers", entry, "对端已无差异时自动退栈")
+
+    def test_three_worktrees_editing_overlay_parts_compose_together(self):
+        """三个并行 worktree 各自改 overlay 的不同分片（或同分片不同行），依次热部署后三方改动同时在线。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        wt_c = self._add_worktree("wt-c")
+        _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
+        _write(wt_b, "src/overlay/02-part-b.js", self.part02_base.replace(b"var B = 1;", b"var B = 202;"))
+        _write(wt_c, "src/overlay/02-part-b.js", self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 0;\nvar C_EXTRA = 303;"))
+
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        self.assertEqual(self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])[0], 0)
+        code, out = self._deploy_from(wt_c, ["--reason", "c", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        final_js = (self.run / "overlay.js").read_bytes()
+        self.assertIn(b"var A = 101;", final_js)
+        self.assertIn(b"var B = 202;", final_js)
+        self.assertIn(b"var C_EXTRA = 303;", final_js)
+
+    def test_older_worktree_behind_main_never_regresses_main_commits(self):
+        """老 worktree 分叉早于最新 main 时（install-release.md §2）：
+        1) 老树未改的文件（turn-stats.js）在全量部署时不回退运行目录里已演进的 main 新版；
+        2) 老树改过的文件（zusage.py）与新树合并时先演进到 main 再叠加，不丢 main 已合入的中间提交。"""
+        wt_old = self._add_worktree("wt-old")
+        # 主仓库（main 分支）演进一版：改了 zusage.py 的 mid() 与 turn-stats.js
+        evolved_py = self.py_base.replace(b"return 'base'", b"return 'main-v2'")
+        _write(self.repo, "zusage.py", evolved_py)
+        _write(self.repo, "turn-stats.js", b"var TS = 'main-v2';\n")
+        self._git(self.repo, "add", "zusage.py", "turn-stats.js")
+        self._git(self.repo, "commit", "-m", "main evolution v2")
+        # 运行目录跟进到 main-v2，且新建基于 main-v2 的 wt_new 改了 OMEGA
+        _write(self.run, "zusage.py", evolved_py)
+        _write(self.run, "turn-stats.js", b"var TS = 'main-v2';\n")
+        wt_new = self._add_worktree("wt-new")
+        _write(wt_new, "zusage.py", evolved_py.replace(b"OMEGA = 1", b"OMEGA = 999"))
+        self.assertEqual(self._deploy_from(wt_new, ["--reason", "new-wt"])[0], 0)
+
+        # 老树 wt_old（仍停在旧分叉，turn-stats.js 仍是旧版 TS=1）只改了 ALPHA = 888，裸跑全量部署
+        _write(wt_old, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 888"))
+        code, out = self._deploy_from(wt_old, ["--reason", "old-wt"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'main-v2';\n",
+                         "老树未改的落后文件绝不回退运行目录新版")
+        landed_py = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"ALPHA = 888", landed_py, "老树的净改动生效")
+        self.assertIn(b"return 'main-v2'", landed_py, "main 已合入的中间提交未回退")
+        self.assertIn(b"OMEGA = 999", landed_py, "新树的并行改动继续保留")
+
+    def test_true_same_line_conflict_blocks_cleanly_without_touching_runtime(self):
+        """两个 worktree 改同一文件同一行成不同内容时，报合并冲突、退出码 1、运行文件保持原样。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 'from-a'"))
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "zusage.py"])[0], 0)
+        expected = (self.run / "zusage.py").read_bytes()
+
+        _write(wt_b, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 'from-b'"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "zusage.py"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("合并冲突 zusage.py", out)
+        self.assertEqual((self.run / "zusage.py").read_bytes(), expected, "冲突时不写入任何冲突标记")
+
+    def test_deleted_worktree_stays_protected_until_drop_stale_origins_is_passed(self):
+        """对端 worktree 被删除后默认受保护并提示 --drop-stale-origins；传入该旗标后清理陈旧来源并允许部署。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "turn-stats.js", b"var TS = 'from-a';\n")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "turn-stats.js"])[0], 0)
+        self._git(self.repo, "worktree", "remove", "--force", str(wt_a))
+
+        _write(wt_b, "turn-stats.js", b"var TS = 'from-b';\n")
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "turn-stats.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("受保护  turn-stats.js", out)
+        self.assertIn("--drop-stale-origins", out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'from-a';\n")
+
+        # 带上 --drop-stale-origins 同轮部署：认出是已删除的 wt-a 留下的入账字节，清理陈旧来源并当场接管部署；
+        # 对照：外部手工热修（未入账）即使传 --drop-stale-origins 也照旧受保护。
+        code, out = self._deploy_from(wt_b, ["--drop-stale-origins", "--reason", "b-takeover", "--files", "turn-stats.js"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("来源账清理：已清 1 个", out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'from-b';\n")
+        self.assertNotIn(str(wt_a), deploy_hot.read_origin(self.run))
+
+        _write(self.run, "turn-stats.js", b"var TS = 'hand-edited-outside-ledger';\n")
+        _write(wt_b, "turn-stats.js", b"var TS = 'from-b2';\n")
+        code, out = self._deploy_from(wt_b, ["--drop-stale-origins", "--reason", "b2", "--files", "turn-stats.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("受保护  turn-stats.js", out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'hand-edited-outside-ledger';\n")
+
+    def _backups(self):
+        return sorted(p.name for p in self.run.glob(".pre-*"))
+
+    def _deploy_gated_on_lock(self, wt, argv, while_waiting):
+        """在独立线程里从 wt 部署：线程带着算好的计划走到取部署锁时停住，先让 while_waiting() 跑完再放行。
+        返回 (退出码, 输出)。"""
+        plan_ready, go = threading.Event(), threading.Event()
+        real_lock = deploy_hot.file_lock
+        holder, result = {}, {}
+
+        def gated_lock(path, *args, **kwargs):
+            # 等锁的部署一走到取部署锁这里，计划已经算完：停住，给主线程留出「抢先落地」的窗口
+            if (threading.current_thread() is holder.get("thread")
+                    and Path(path) == deploy_hot.deploy_lock_path(self.run)):
+                plan_ready.set()
+                if not go.wait(10):
+                    raise AssertionError("主线程没有放行")
+            return real_lock(path, *args, **kwargs)
+
+        def run():
+            try:
+                result["code"], result["out"] = self._deploy_from(wt, argv)
+            except BaseException as exc:   # 线程里的异常不会传到主线程：存起来回主线程再抛
+                result["error"] = exc
+
+        with mock.patch.object(deploy_hot, "file_lock", gated_lock):
+            thread = threading.Thread(target=run, daemon=True)
+            holder["thread"] = thread
+            thread.start()
+            try:
+                self.assertTrue(plan_ready.wait(15), "等锁的部署没有走到取部署锁这一步")
+                while_waiting()
+            finally:
+                go.set()
+                thread.join(30)
+        self.assertFalse(thread.is_alive(), "等锁的部署没有结束")
+        if "error" in result:
+            raise result["error"]
+        return result["code"], result["out"]
+
+    def test_replans_inside_the_lock_after_a_concurrent_deploy_rewrote_the_runtime(self):
+        """部署锁＋锁内重算：B 的计划算完后在部署锁上排队，期间 A 抢先落地；B 拿到锁时发现运行目录变了，
+        在锁内重算并三方合并，而不是带着过期计划去写（那会在写前比对处失败，或把 A 的改动盖掉）。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 10"))
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 20"))
+
+        def a_lands_first():
+            code, out = self._deploy_from(wt_a, ["--reason", "a", "--files", "zusage.py"])
+            self.assertEqual(code, 0, out)
+
+        code, out = self._deploy_gated_on_lock(wt_b, ["--reason", "b", "--files", "zusage.py"], a_lands_first)
+        self.assertEqual(code, 0, out)
+        self.assertIn("检测到并发部署刚刚更新了运行目录，锁内自动重算合并计划", out)
+        self.assertIn("自动三方合并叠加", out)
+        landed = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"ALPHA = 10", landed, "A 抢先落地的改动不能被 B 的过期计划盖掉")
+        self.assertIn(b"OMEGA = 20", landed)
+
+    def test_a_replan_that_leaves_nothing_to_deploy_still_runs_the_backup_cleanup(self):
+        """锁内重算后没有要写的文件（等锁期间别的会话落地了一模一样的字节）：释放锁、照常执行同跑的
+        --prune-backups，退出码 0。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        for wt in (wt_a, wt_b):
+            _write(wt, "turn-stats.js", b"var TS = 'same';\n")
+        pruned = []
+        with mock.patch.object(deploy_hot, "run_backup_prune",
+                               side_effect=lambda *args, **kwargs: pruned.append(args) or ([], [])):
+            code, out = self._deploy_gated_on_lock(
+                wt_b, ["--reason", "b", "--files", "turn-stats.js", "--prune-backups"],
+                lambda: self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "turn-stats.js"])[0], 0))
+        self.assertEqual(code, 0, out)
+        self.assertIn("检测到并发部署刚刚更新了运行目录，锁内自动重算合并计划", out)
+        self.assertEqual(len(pruned), 1, "重算后计划为空也要执行同跑的备份清理")
+
+    def test_a_dead_peer_of_a_live_holder_stays_protected_until_drop_stale_origins(self):
+        """合并条目记着两个来源：持有者还活着、它的对端被删。默认仍受保护（不悄悄丢掉已删对端的改动）；
+        --drop-stale-origins 才释放已删对端并接管。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        wt_c = self._add_worktree("wt-c")
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 10"))
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "zusage.py"])[0], 0)
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 20"))
+        self.assertEqual(self._deploy_from(wt_b, ["--reason", "b", "--files", "zusage.py"])[0], 0)
+        self.assertEqual(deploy_hot.read_origin(self.run)[str(wt_b)]["files"]["zusage.py"]["peers"], [str(wt_a)])
+        self._git(self.repo, "worktree", "remove", "--force", str(wt_a))
+
+        _write(wt_c, "zusage.py", self.py_base.replace(b"return 'base'", b"return 'from-c'"))
+        code, out = self._deploy_from(wt_c, ["--reason", "c", "--files", "zusage.py"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("受保护  zusage.py", out)
+        self.assertIn("--drop-stale-origins", out)
+        self.assertIn(b"ALPHA = 10", (self.run / "zusage.py").read_bytes(), "默认不丢已删对端的改动")
+
+        code, out = self._deploy_from(wt_c, ["--drop-stale-origins", "--reason", "c2", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("来源账清理：已清 1 个", out)
+        landed = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"return 'from-c'", landed)
+        self.assertIn(b"OMEGA = 20", landed, "活着的持有者的改动保留")
+        self.assertNotIn(b"ALPHA = 10", landed, "已删对端的改动随旗标释放")
+
+    def test_the_side_that_landed_the_merge_keeps_the_peer_change_when_it_iterates(self):
+        """peers 继承链：落地合并的一方（账上带 peers）再改再部署，仍把对端的改动叠回去，不退回成自己单独的字节。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 10"))
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "zusage.py"])[0], 0)
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 20"))
+        self.assertEqual(self._deploy_from(wt_b, ["--reason", "b", "--files", "zusage.py"])[0], 0)
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 21"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b2", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        landed = (self.run / "zusage.py").read_bytes()
+        self.assertIn(b"ALPHA = 10", landed, "对端的改动不能在本方迭代时丢失")
+        self.assertIn(b"OMEGA = 21", landed)
+        entry = deploy_hot.read_origin(self.run)[str(wt_b)]["files"]["zusage.py"]
+        self.assertEqual(entry.get("peers"), [str(wt_a)], "继承链继续记在账上")
+
+    def test_redeploying_unchanged_bytes_over_a_matching_merge_is_not_rewritten(self):
+        """合并结果与运行目录已有字节相同（单文件路径）：判「相同」、不重写运行文件、不留新备份，
+        省掉一次无谓的热重载。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "zusage.py", self.py_base.replace(b"ALPHA = 1", b"ALPHA = 10"))
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "zusage.py"])[0], 0)
+        _write(wt_b, "zusage.py", self.py_base.replace(b"OMEGA = 1", b"OMEGA = 20"))
+        self.assertEqual(self._deploy_from(wt_b, ["--reason", "b", "--files", "zusage.py"])[0], 0)
+        target = self.run / "zusage.py"
+        before = (target.stat().st_mtime_ns, target.read_bytes(), self._backups())
+        code, out = self._deploy_from(wt_b, ["--reason", "b-again", "--files", "zusage.py"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("相同    zusage.py（已含并行工作树", out)
+        self.assertIn("保留不动", out)
+        self.assertNotIn("待部署  zusage.py", out)
+        self.assertEqual((target.stat().st_mtime_ns, target.read_bytes(), self._backups()), before,
+                         "字节没变就不重写运行文件、不留新备份")
+
+    def test_same_line_edits_in_the_same_overlay_part_report_a_conflict(self):
+        """分片路径的真冲突：两个 worktree 改同一分片的同一行，报「合并冲突」、退出码 1、运行文件原样。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "src/overlay/02-part-b.js", self.part02_base.replace(b"var B = 1;", b"var B = 101;"))
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        expected = (self.run / "overlay.js").read_bytes()
+        _write(wt_b, "src/overlay/02-part-b.js", self.part02_base.replace(b"var B = 1;", b"var B = 202;"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("合并冲突 overlay.js", out)
+        self.assertIn("src/overlay/02-part-b.js", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected, "冲突时运行文件原样，不写冲突标记")
+
+    def test_an_old_worktree_slice_edit_is_evolved_onto_main_before_stacking(self):
+        """分片路径的老分叉演进：main 改了 01 分片，新树在 main 上又叠了 02 的改动；老树（分叉早于 main）只改了 02 的另一处。
+        老树部署时先把自己的分片改动叠到 main 的分片上，再叠新树的，三方改动同时在线。"""
+        wt_old = self._add_worktree("wt-old")
+        part01_v2 = b"// part 01 header\nvar A = 'main-v2';\nvar SHARED = 'base';\n"
+        _write(self.repo, "src/overlay/01-part-a.js", part01_v2)
+        _write(self.repo, "overlay.js", part01_v2 + self.part02_base)
+        self._git(self.repo, "add", ".")
+        self._git(self.repo, "commit", "-m", "main evolves slice 01")
+        _write(self.run, "overlay.js", part01_v2 + self.part02_base)
+        wt_new = self._add_worktree("wt-new")
+        _write(wt_new, "src/overlay/02-part-b.js", self.part02_base + b"var C_EXTRA = 9;\n")
+        self.assertEqual(self._deploy_from(wt_new, ["--reason", "new", "--files", "overlay.js"])[0], 0)
+
+        _write(wt_old, "src/overlay/02-part-b.js", self.part02_base.replace(b"var B = 1;", b"var B = 888;"))
+        code, out = self._deploy_from(wt_old, ["--reason", "old", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        final = (self.run / "overlay.js").read_bytes()
+        self.assertIn(b"var A = 'main-v2';", final, "main 的分片改动不回退")
+        self.assertIn(b"var B = 888;", final, "老树的分片改动生效")
+        self.assertIn(b"var C_EXTRA = 9;", final, "新树的并行改动保留")
+
+    def test_an_explicitly_named_file_is_deployed_even_when_untouched_and_behind_main(self):
+        """规格声明的取舍：「落后 main 且未改就跳过」只作用于全量扫描；显式 --files 点名等于明确要本树版本。"""
+        wt_old = self._add_worktree("wt-old")
+        evolved = b"var TS = 'main-v2';\n"
+        _write(self.repo, "turn-stats.js", evolved)
+        self._git(self.repo, "add", ".")
+        self._git(self.repo, "commit", "-m", "main evolves turn-stats")
+        _write(self.run, "turn-stats.js", evolved)
+        code, out = self._deploy_from(wt_old, ["--reason", "old-explicit", "--files", "turn-stats.js"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 1;\n")
+
+    def test_drop_stale_origins_standalone_dry_run_and_busy_deploy_lock(self):
+        """--drop-stale-origins 单独使用：--dry-run 只预告不写账；真清理不部署任何文件并提示接管办法；
+        部署锁被占时按受阻退出、账本不动。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "turn-stats.js", b"var TS = 'from-a';\n")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "turn-stats.js"])[0], 0)
+        self._git(self.repo, "worktree", "remove", "--force", str(wt_a))
+        ledger = self.run / ".main-gen" / "deploy-origin.json"
+        before = ledger.read_bytes()
+
+        code, out = self._deploy_from(wt_b, ["--drop-stale-origins", "--dry-run"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("来源账清理：将清 1 个", out)
+        self.assertEqual(ledger.read_bytes(), before, "dry-run 不写账")
+
+        real_lock = deploy_hot.file_lock
+
+        def busy_deploy_lock(path, *args, **kwargs):
+            if Path(path) == deploy_hot.deploy_lock_path(self.run):
+                raise deploy_hot.FileLockBusy("deploy lock is busy")
+            return real_lock(path, *args, **kwargs)
+
+        with mock.patch.object(deploy_hot, "file_lock", busy_deploy_lock):
+            code, out = self._deploy_from(wt_b, ["--drop-stale-origins"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("另一个部署正占着部署锁", out)
+        self.assertEqual(ledger.read_bytes(), before, "拿不到部署锁就不改账本")
+
+        # 与部署同跑时同样：清理没做成就说清楚并停下，不带着没清的账继续往下部署。
+        # 锁只忙这一次（清理拿锁时被占、随后部署取锁时已经空了）：回退成「忽略清理失败继续走」就会真的部署下去
+        _write(wt_b, "turn-stats.js", b"var TS = 'from-b';\n")
+        tripped = []
+
+        def busy_once_deploy_lock(path, *args, **kwargs):
+            if Path(path) == deploy_hot.deploy_lock_path(self.run) and not tripped:
+                tripped.append(path)
+                raise deploy_hot.FileLockBusy("deploy lock is busy")
+            return real_lock(path, *args, **kwargs)
+
+        with mock.patch.object(deploy_hot, "file_lock", busy_once_deploy_lock):
+            code, out = self._deploy_from(wt_b, ["--drop-stale-origins", "--reason", "b", "--files", "turn-stats.js"])
+        self.assertEqual((code, len(tripped)), (1, 1), out)
+        self.assertIn("来源账没有清理", out)
+        self.assertEqual(ledger.read_bytes(), before, "拿不到部署锁就不改账本")
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'from-a';\n", "没有部署任何文件")
+
+        code, out = self._deploy_from(wt_b, ["--drop-stale-origins"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("来源账清理：已清 1 个", out)
+        self.assertIn("要接管它们", out)
+        self.assertNotIn(str(wt_a), deploy_hot.read_origin(self.run))
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 'from-a';\n", "单独清理不部署任何文件")
+
+    def test_files_without_reason_is_rejected_even_with_cleanup_flags(self):
+        """--files 点名部署必须带 --reason：清理旗标只在不部署时才能代替它，否则备份名会变成 .pre-None-…。"""
+        _write(self.repo, "turn-stats.js", b"var TS = 2;\n")
+        for argv in (["--files", "turn-stats.js", "--prune-backups"], ["--files", "turn-stats.js", "--drop-stale-origins"]):
+            with self.subTest(argv=argv):
+                with self.assertRaises(SystemExit) as caught:
+                    self._deploy_from(self.repo, argv)
+                self.assertEqual(caught.exception.code, 2)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 1;\n", "参数被拒，什么都没部署")
+        self.assertEqual(self._backups(), [])
+
+    def test_a_conflict_in_a_domain_group_blocks_the_whole_group(self):
+        """整组规则把「合并冲突」算作闭包阻断：组里一个文件冲突，同组本来可部署的兄弟文件也带上 closure、整组不部署。"""
+        duo_a, duo_b = "domain-turn-text.cjs", "domain-release-notes.cjs"
+        duo_base = b"// domain duo\nvar ROW = 1;\n"
+        for name in (duo_a, duo_b):
+            _write(self.repo, name, duo_base)
+            _write(self.run, name, duo_base)
+        self._git(self.repo, "add", ".")
+        self._git(self.repo, "commit", "-m", "add domain duo")
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        landed = duo_base.replace(b"ROW = 1;", b"ROW = 'from-a';")
+        _write(wt_a, duo_b, landed)       # wt-a 改过这个文件，并经本工具部署进了运行目录
+        _write(self.run, duo_b, landed)
+        deploy_hot.record_origin(self.run, wt_a, {duo_b: deploy_hot.origin_sha256(landed)})
+        _write(wt_b, duo_b, duo_base.replace(b"ROW = 1;", b"ROW = 'from-b';"))   # 同一行改成不同内容：真冲突
+        _write(wt_b, duo_a, duo_base.replace(b"ROW = 1;", b"ROW = 2;"))          # 兄弟文件本来可以部署
+        steps = {step["name"]: step for step in deploy_hot.make_plan(
+            [duo_a, duo_b], wt_b, self.run, lambda name: deploy_hot.git_baselines(name, repo=wt_b),
+            {"duo": [duo_a, duo_b]}, deploy_hot.read_origin(self.run), real_git=True)}
+        self.assertEqual(steps[duo_b]["action"], "conflict")
+        self.assertEqual(steps[duo_a]["action"], "deploy")
+        self.assertEqual(steps[duo_a]["closure"], [duo_b], "冲突的兄弟文件让整组不部署")
+        self.assertIn("整组不部署", deploy_hot.describe(steps[duo_a]))
+
+    def test_reading_a_peer_bundle_never_runs_the_peer_build_script(self):
+        """读对端工作树的拼接产物时构建脚本固定用本树的：来源账里的对端路径可被手改，不执行那边的代码。"""
+        wt = self._add_worktree("wt-poison")
+        marker = self.base_dir / "poison-ran"
+        _write(wt, "scripts/build_overlay.py",
+               ("from pathlib import Path\nPath({!r}).write_text('ran')\n\n\ndef assemble_bytes(src_dir):\n"
+                "    return b'poisoned', {{}}\n").format(str(marker)).encode())
+        data, _rebuilt, err = deploy_hot.read_work_bytes(wt, "overlay.js", builder_root=self.repo)
+        self.assertIsNone(err)
+        self.assertIn(b"var A = 1;", data, "用本树的构建脚本拼对端的分片")
+        self.assertFalse(marker.exists(), "对端工作树里的构建脚本没有被执行")
+        data, _rebuilt, _err = deploy_hot.read_work_bytes(wt, "overlay.js")
+        self.assertEqual(data, b"poisoned")
+        self.assertTrue(marker.exists(), "对照组：不钉构建器时执行的是工作树自己的构建脚本")
+        marker.unlink()
+
+    def test_single_file_fallback_reads_a_peer_slice_build_with_the_local_builder(self):
+        """本树没有分片目录、只能走单文件路径时，读对端的拼接产物仍用本树的构建脚本：
+        对端的构建脚本被换成毒药也不该被执行，合并结果照常带上对端的分片改动。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        _write(wt_a, "scripts/build_overlay.py", b"def assemble_bytes(src_dir):\n    return b'poisoned', {}\n")
+        deploy_hot._BUILDER_CACHE.clear()   # wt-a 部署时已缓存过它真正的构建脚本：清掉，毒药才会被加载
+        shutil.rmtree(wt_b / "src" / "overlay")
+        _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        final = (self.run / "overlay.js").read_bytes()
+        self.assertIn(b"var A = 101;", final, "对端的分片改动合进来")
+        self.assertIn(b"var TAIL = 7;", final, "本树对根产物的改动生效")
+        self.assertNotIn(b"poisoned", final)
+
+    def test_origin_holder_breaks_a_timestamp_tie_towards_the_last_ledger_row(self):
+        """origin_holder 平局规则：两个工作树记着同一份字节且时间戳相同，取账里靠后的那一条（字典遍历顺序即插入顺序）。"""
+        data = b"console.log('tie');\n"
+        digest = deploy_hot.origin_sha256(data)
+        entry = {"sha256": digest, "at": 5}
+        origin = {str(self.base_dir / "w1"): {"at": 5, "files": {"turn-stats.js": dict(entry)}},
+                  str(self.base_dir / "w2"): {"at": 5, "files": {"turn-stats.js": dict(entry)}}}
+        holder, row = deploy_hot.origin_holder(origin, "turn-stats.js", data)
+        self.assertEqual(holder, str(self.base_dir / "w2"))
+        self.assertEqual(row, entry)
+
+    def test_a_build_script_that_raises_is_reported_as_a_bundle_error(self):
+        """构建脚本抛任意异常都按「分片错误」阻断部署，不让 traceback 冒出来；运行文件不动。"""
+        _write(self.repo, "scripts/build_overlay.py", b"raise RuntimeError('builder exploded')\n")
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 5;\nvar SHARED = 'base';\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "boom", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("builder exploded", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), self.part01_base + self.part02_base)
+
+    def test_a_peer_product_that_cannot_be_built_is_a_bundle_error_not_a_merge_conflict(self):
+        """本树没有分片目录、构建脚本又坏了：读对端的拼接产物失败时报「分片错误」并点明原因，
+        不冒充「合并冲突」；运行文件不动。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        expected = (self.run / "overlay.js").read_bytes()
+        shutil.rmtree(wt_b / "src" / "overlay")
+        _write(wt_b, "scripts/build_overlay.py", b"raise RuntimeError('local builder too old')\n")
+        _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("local builder too old", out)
+        self.assertNotIn("合并冲突", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected)
+
+    def test_the_sync_lock_is_taken_once_per_process(self):
+        """plugin-runtime.lock 整包可信同步也在用：flock 按打开的文件描述计数，同一个进程重复取会自己撞自己。
+        已持有就不再取；没持有才取；取不到把 FileLockBusy 交给调用方。"""
+        calls = []
+
+        def fake_lock(path, *args, **kwargs):
+            calls.append(Path(path).name)
+            return contextlib.nullcontext()
+
+        with mock.patch.object(deploy_hot, "file_lock", fake_lock):
+            with contextlib.ExitStack() as stack:
+                held = deploy_hot.take_sync_lock(stack, self.run, False)
+                held = deploy_hot.take_sync_lock(stack, self.run, held)
+                self.assertTrue(held)
+            self.assertEqual(calls, ["plugin-runtime.lock"])
+            with contextlib.ExitStack() as stack:
+                self.assertTrue(deploy_hot.take_sync_lock(stack, self.run, True))
+            self.assertEqual(calls, ["plugin-runtime.lock"], "已持有时不再取")
+        with mock.patch.object(deploy_hot, "file_lock", side_effect=deploy_hot.FileLockBusy("busy")):
+            with contextlib.ExitStack() as stack:
+                with self.assertRaises(deploy_hot.FileLockBusy):
+                    deploy_hot.take_sync_lock(stack, self.run, False)
+
+    def test_a_missing_slice_in_the_local_tree_blocks_instead_of_falling_back_to_the_stale_root_product(self):
+        """本树自己的分片拼不出来（构建脚本报缺文件）：按「分片错误」阻断，不静默退回过期的根产物——
+        那正是这个功能要防的「过期根产物回退新分片」。"""
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 99;\nvar SHARED = 'base';\n")
+        _write(self.repo, "scripts/build_overlay.py", b"raise FileNotFoundError('slice missing')\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "boom", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("slice missing", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), self.part01_base + self.part02_base, "运行文件不动")
+
+    def test_a_peer_the_local_builder_cannot_assemble_falls_back_to_its_committed_root_product(self):
+        """对端工作树用本树的构建脚本拼不出来（比如对端还没有本树新增的分片）：退回对端已提交的根产物，
+        合并照常进行，不因为换了一个更新的构建器就把对端判死。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        part01_a = b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n"
+        _write(wt_a, "src/overlay/01-part-a.js", part01_a)
+        _write(wt_a, "overlay.js", part01_a + self.part02_base)   # 对端已提交的根产物与它的分片一致
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        shutil.rmtree(wt_b / "src" / "overlay")
+        _write(wt_b, "scripts/build_overlay.py",
+               b"raise FileNotFoundError('local builder needs a newer slice')\n")
+        _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        final = (self.run / "overlay.js").read_bytes()
+        self.assertIn(b"var A = 101;", final, "对端的改动用它已提交的根产物合进来")
+        self.assertIn(b"var TAIL = 7;", final, "本树对根产物的改动生效")
 
 
 if __name__ == "__main__":

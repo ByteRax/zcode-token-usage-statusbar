@@ -38,6 +38,8 @@ import ast
 import base64
 import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -45,6 +47,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -169,18 +173,25 @@ def read_origin(run_dir):
     return data if isinstance(data, dict) else {}
 
 
-def record_origin(run_dir, work_dir, digests, transaction_id=None, now=None):
-    """把这次由 work_dir 写进运行目录的域文件字节 {文件: sha256} 记进来源账（原子写）。每个工作目录每个文件
-    只留最新一份；最多留 ORIGIN_MAX_WORK_DIRS 个工作目录，最久没部署的先丢。返回写下的账。"""
+def record_origin(run_dir, work_dir, digests, transaction_id=None, now=None, peers_by_file=None):
+    """把这次由 work_dir 写进运行目录的文件字节 {文件: sha256} 记进来源账（原子写）。每个工作目录每个文件
+    只留最新一份；最多留 ORIGIN_MAX_WORK_DIRS 个工作目录，最久没部署的先丢。跨工作树合并落地的条目额外记
+    peers=[对端工作目录, …]，供后续任意一端继续叠加而不丢对端改动。返回写下的账。"""
     run_dir = Path(run_dir)
     path = run_dir / ".main-gen" / ORIGIN_LEDGER
     ledger = {key: value for key, value in read_origin(run_dir).items()
               if isinstance(value, dict) and isinstance(value.get("files"), dict)}
     now = time.time() if now is None else now
-    row = ledger.setdefault(os.path.abspath(os.fspath(work_dir)), {"at": now, "files": {}})
+    abs_work = os.path.abspath(os.fspath(work_dir))
+    row = ledger.setdefault(abs_work, {"at": now, "files": {}})
     row["at"] = now
     for name, digest in digests.items():
-        row["files"][name] = {"sha256": digest, "transaction": transaction_id, "at": now}
+        entry = {"sha256": digest, "transaction": transaction_id, "at": now}
+        peers = [os.path.abspath(os.fspath(p)) for p in ((peers_by_file or {}).get(name) or [])
+                 if isinstance(p, (str, os.PathLike)) and os.path.abspath(os.fspath(p)) != abs_work]
+        if peers:
+            entry["peers"] = list(dict.fromkeys(peers))
+        row["files"][name] = entry
     while len(ledger) > ORIGIN_MAX_WORK_DIRS:
         del ledger[min(ledger, key=lambda key: ledger[key].get("at") or 0)]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -196,6 +207,406 @@ def record_origin(run_dir, work_dir, digests, transaction_id=None, now=None):
             os.close(fd)
         _discard_tmp(name)
     return ledger
+
+
+def prune_stale_origins(run_dir, dry_run=False, log=print):
+    """清理来源账里工作树目录已不存在的旧条目（以及存活条目 peers 里的已删工作树）。返回移除的工作树路径列表。
+    真清理在部署锁内读改写：与并发部署锁内的 record_origin 互斥，不丢对方刚记的条目；锁被占抛 FileLockBusy。"""
+    with contextlib.ExitStack() as stack:
+        if not dry_run:
+            stack.enter_context(file_lock(deploy_lock_path(run_dir), timeout=30.0))
+        return _prune_stale_origins(run_dir, dry_run, log)
+
+
+def _prune_stale_origins(run_dir, dry_run, log):
+    run_dir = Path(run_dir)
+    path = run_dir / ".main-gen" / ORIGIN_LEDGER
+    raw = read_origin(run_dir)
+    if not raw:
+        log("来源账清理：没有登记任何工作树来源")
+        return []
+    removed = []
+    cleaned = {}
+    for wt_dir, value in raw.items():
+        if not isinstance(value, dict) or not isinstance(value.get("files"), dict):
+            continue
+        if not os.path.isdir(wt_dir):
+            removed.append(wt_dir)
+            continue
+        files = {}
+        for fname, fentry in value["files"].items():
+            if not isinstance(fentry, dict):
+                continue
+            item = dict(fentry)
+            if isinstance(item.get("peers"), list):
+                kept_peers = [p for p in item["peers"] if isinstance(p, str) and os.path.isdir(p)]
+                if kept_peers:
+                    item["peers"] = kept_peers
+                else:
+                    item.pop("peers", None)
+            files[fname] = item
+        cleaned[wt_dir] = dict(value, files=files)
+    verb = "将清" if dry_run else "已清"
+    if removed:
+        log(f"来源账清理：{verb} {len(removed)} 个已不存在的工作树来源：")
+        for wt_dir in removed:
+            log(f"  {wt_dir}")
+    else:
+        log("来源账清理：没有已删除的陈旧工作树来源")
+    if not dry_run and (removed or cleaned != raw) and path.is_file():
+        fd, tmp_name = bounded_mkstemp(prefix=ORIGIN_LEDGER + ".", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                fd = None
+                json.dump(cleaned, stream, ensure_ascii=False, indent=1)
+                stream.write("\n")
+            _replace_retrying(tmp_name, path)
+        finally:
+            if fd is not None:
+                os.close(fd)
+            _discard_tmp(tmp_name)
+    return removed
+
+
+def origin_holder(origin, name, run):
+    """查找运行目录当前字节在来源账里的最新持有者工作树，返回 (工作树路径, 条目) 或 (None, None)。"""
+    if run is None or not isinstance(origin, dict):
+        return None, None
+    digest = origin_sha256(run)
+    best_wt, best_row, best_at = None, None, -1
+    for wt_dir, value in origin.items():
+        files = value.get("files") if isinstance(value, dict) else None
+        row = files.get(name) if isinstance(files, dict) else None
+        if isinstance(row, dict) and row.get("sha256") == digest:
+            at = row.get("at") if isinstance(row.get("at"), (int, float)) else 0
+            if at >= best_at:
+                best_wt, best_row, best_at = wt_dir, row, at
+    return best_wt, best_row
+
+
+def deploy_lock_path(run_dir):
+    """跨会话 / 跨 worktree 部署互斥锁（放系统临时目录，不污染运行目录顶层文件集）。
+    normcase：Windows 上盘符大小写不同的同一路径必须落到同一把锁。"""
+    key = hashlib.sha256(os.path.normcase(os.path.abspath(os.fspath(run_dir))).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"zusage-deploy-hot-{key}.lock"
+
+
+def take_sync_lock(stack, target_dir, already_held):
+    """取整包可信同步共用的 plugin-runtime.lock。同一个进程只取一次：flock 按打开的文件描述计数，
+    已持有再取会自己撞自己。已持有返回 True；取不到抛 FileLockBusy，由调用方决定怎么退出。"""
+    if not already_held:
+        stack.enter_context(file_lock(Path(target_dir) / "plugin-runtime.lock"))
+    return True
+
+
+# 分片拼接产物规格：(构建脚本相对路径, 分片源目录相对路径, assemble_bytes 参数形态 "src_dir" | "root")
+_BUNDLE_SPECS = {
+    "overlay.js": ("scripts/build_overlay.py", "src/overlay", "src_dir"),
+    "quota-client.cjs": ("scripts/build_quota.py", "src/quota", "src_dir"),
+    "model-puller.cjs": ("scripts/build_puller.py", "src/puller", "src_dir"),
+    "sysmon-client.cjs": ("scripts/build_sysmon.py", "src/sysmon", "src_dir"),
+    "pet-library.cjs": ("scripts/build_pet.py", "src/pet", "src_dir"),
+    "market-engine.cjs": ("scripts/build_market.py", "src/market", "root"),
+    "extension-view-assets.js": ("scripts/build_assets_view.py", "src/assets-view", "root"),
+}
+_BUILDER_CACHE = {}
+
+
+def _load_builder(work_dir, builder_rel):
+    path = Path(work_dir) / builder_rel
+    if not path.is_file():
+        path = ROOT / builder_rel
+    if not path.is_file():
+        return None
+    key = str(path.resolve())
+    mod = _BUILDER_CACHE.get(key)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("deploy_builder_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12], path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _BUILDER_CACHE[key] = mod
+    return mod
+
+
+def assemble_bundle_from_tree(work_dir, name, builder_root=None):
+    """若 work_dir 含 name 对应的分片目录与构建器，在内存中实时拼出产物字节。
+    返回 (字节或 None, 错误说明或 None)；没有分片目录或构建脚本时返回 (None, None)。"""
+    spec = _BUNDLE_SPECS.get(name)
+    if spec is None:
+        return None, None
+    builder_rel, src_rel, mode = spec
+    work_dir = Path(work_dir)
+    src_dir = work_dir / src_rel
+    if not src_dir.is_dir():
+        return None, None
+    foreign_builder = builder_root is not None and Path(builder_root) != work_dir
+    try:
+        mod = _load_builder(builder_root or work_dir, builder_rel)
+        if mod is None:
+            return None, None
+        data, _meta = mod.assemble_bytes(work_dir if mode == "root" else src_dir)
+        return data, None
+    except FileNotFoundError as exc:
+        if foreign_builder:
+            return None, None   # 对端工作树用本树的构建脚本拼不出来（例如对端还没有本树新增的分片）：退回对端已提交的根产物
+        return None, str(exc) or "缺少分片"   # 本树自己的分片拼不出来：按「分片错误」阻断，不拿过期根产物回退新分片
+    except Exception as exc:   # 构建脚本是仓库里的代码：它抛什么都按「分片错误」报，不让 traceback 冒穿规划
+        return None, str(exc) or type(exc).__name__
+
+
+def read_work_bytes(work_dir, name, builder_root=None):
+    """读取工作树待部署字节：存在分片源码时优先实时拼接，防止同目录并行改动分片后旧根产物回退新分片。
+    builder_root：构建脚本所在目录，缺省取 work_dir 自己的；读对端工作树时由调用方钉成本树，
+    来源账里记的对端路径不执行其下的代码。返回 (字节或 None, 实时重拼的源目录或 None, 分片错误或 None)。"""
+    work_dir = Path(work_dir)
+    assembled, err = assemble_bundle_from_tree(work_dir, name, builder_root=builder_root)
+    if err is not None:
+        return None, None, err
+    disk = read_bytes(work_dir / source_rel(name))
+    if assembled is not None:
+        rebuilt = _BUNDLE_SPECS[name][1] if (disk is not None and assembled != disk) else None
+        return assembled, rebuilt, None
+    return disk, None, None
+
+
+def worktree_bundle_parts(work_dir, src_rel):
+    """读取工作树分片目录下全部常规文件，返回 {相对 src_rel 的 posix 路径: 字节}。"""
+    base = Path(work_dir) / src_rel
+    parts = {}
+    if not base.is_dir():
+        return parts
+    for root, dirs, files in os.walk(os.fspath(base)):
+        dirs.sort()
+        for fname in sorted(files):
+            full = Path(root) / fname
+            if not full.is_symlink() and full.is_file():
+                parts[full.relative_to(base).as_posix()] = full.read_bytes()
+    return parts
+
+
+def _git_stdout(repo, *args):
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=30,
+                              creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def git_remote_main(repo):
+    for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main", "refs/heads/main"):
+        out = _git_stdout(repo, "rev-parse", "--verify", "-q", ref)
+        if out and out.strip():
+            return out.decode(errors="replace").strip()
+    return None
+
+
+def git_fork_base(repo):
+    """工作树相对于主干的分叉基线提交（没有主干引用时退回 HEAD）；不是有效 Git 工作树时返回 None。"""
+    head = _git_stdout(repo, "rev-parse", "--verify", "-q", "HEAD")
+    if not head or not head.strip():
+        return None
+    head_sha = head.decode(errors="replace").strip()
+    main_sha = git_remote_main(repo)
+    if main_sha:
+        mb = _git_stdout(repo, "merge-base", main_sha, head_sha)
+        if mb and mb.strip():
+            return mb.decode(errors="replace").strip()
+    return head_sha
+
+
+def git_show_blob(repo, rev, rel_path):
+    return _git_stdout(repo, "show", f"{rev}:{rel_path}")
+
+
+def git_tree_parts(repo, rev, src_rel):
+    """一次性读取 rev 提交下 src_rel 子树内的全部分片字节，返回 {相对 src_rel 的 posix 路径: 字节}。"""
+    raw = _git_stdout(repo, "archive", "--format=tar", rev, "--", src_rel)
+    if not raw:
+        return {}
+    prefix = src_rel.strip("/") + "/"
+    parts = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+            for member in tf.getmembers():
+                if member.isfile() and member.name.startswith(prefix):
+                    extracted = tf.extractfile(member)
+                    if extracted is not None:
+                        parts[member.name[len(prefix):]] = extracted.read()
+    except (tarfile.TarError, OSError):
+        return {}
+    return parts
+
+
+def git_merge_bytes(ours, base, theirs):
+    """在临时目录调用 git merge-file 做内存级三方合并。返回 (是否无冲突, 合并后字节或 None)。"""
+    with tempfile.TemporaryDirectory(prefix="zusage-merge-") as tmp:
+        p_ours = Path(tmp) / "ours"
+        p_base = Path(tmp) / "base"
+        p_theirs = Path(tmp) / "theirs"
+        p_ours.write_bytes(ours)
+        p_base.write_bytes(base)
+        p_theirs.write_bytes(theirs)
+        try:
+            proc = subprocess.run(["git", "merge-file", "-p", "--quiet", str(p_ours), str(p_base), str(p_theirs)],
+                                  capture_output=True, timeout=30, creationflags=_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            return False, None
+        return (True, proc.stdout) if proc.returncode == 0 else (False, None)
+
+
+def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=False):
+    """当运行目录字节不在当前基线内时，尝试用来源账做同工作树识别或跨工作树三方合并叠加。
+    drop_stale=True 时允许剔除来源账里目录已不存在的旧工作树并接管其部署字节（外部未入账热修照旧受保护）。
+    返回字典，status 取值：
+      - own：本工作树上次单独部署（或经 drop_stale 释放已删对端后接管）的字节，可直接覆盖
+      - union：已将活跃并行工作树的未合入改动三方合并进 bytes，附带 peers
+      - same_union：合并后的字节与运行目录当前字节完全一致（本树未改或已包含），直接跳过不重写
+      - conflict：与某个并行工作树同行冲突，附带 peer / where
+      - bundle-error：读对端拼接产物失败或合并后拼接失败，附带 peer / error，按「分片错误」阻断
+      - protected / protected_missing：不在来源账内，或对端工作树已删除 / 非 Git 仓库，保持原样受保护
+    """
+    abs_here = os.path.abspath(os.fspath(work_dir))
+    own = own_deployments(origin, work_dir)
+    if deployed_from_here(name, run_bytes, own):
+        prev_peers = [os.path.abspath(os.fspath(p)) for p in (own.get(name, {}).get("peers") or [])
+                      if isinstance(p, str) and os.path.abspath(os.fspath(p)) != abs_here]
+        if not prev_peers:
+            return {"status": "own"}
+        candidate_peers = list(dict.fromkeys(prev_peers))
+    else:
+        holder_wt, holder_row = origin_holder(origin, name, run_bytes)
+        if holder_wt is None:
+            return {"status": "protected"}
+        raw_peers = [holder_wt] + list((holder_row or {}).get("peers") or [])
+        candidate_peers = []
+        for peer in raw_peers:
+            if isinstance(peer, str):
+                abs_peer = os.path.abspath(os.fspath(peer))
+                if abs_peer != abs_here and abs_peer not in candidate_peers:
+                    candidate_peers.append(abs_peer)
+        if not candidate_peers:
+            return {"status": "own"}
+
+    if drop_stale:
+        candidate_peers = [p for p in candidate_peers if os.path.isdir(p)]
+        if not candidate_peers:
+            return {"status": "own"}
+    for peer_wt in candidate_peers:
+        if not os.path.isdir(peer_wt):
+            return {"status": "protected_missing", "holder": peer_wt}
+    cur_base = git_fork_base(work_dir)
+    if cur_base is None:
+        return {"status": "protected", "holder": candidate_peers[0]}
+    cur_main = git_remote_main(work_dir)
+    evolve_to_main = bool(cur_main and cur_main != cur_base)
+    peer_bases = []
+    for peer_wt in candidate_peers:
+        p_base = git_fork_base(peer_wt)
+        if p_base is None:
+            return {"status": "protected", "holder": peer_wt}
+        peer_bases.append((peer_wt, p_base))
+
+    def _apply_part_deltas(target_parts, base_parts, src_parts, err_peer, src_rel):
+        for key in [k for k in sorted(set(base_parts) | set(src_parts)) if src_parts.get(k) != base_parts.get(k)]:
+            b_data, p_data, m_data = base_parts.get(key), src_parts.get(key), target_parts.get(key)
+            if p_data is None:
+                if m_data is None or m_data == b_data:
+                    target_parts.pop(key, None)
+                else:
+                    return {"status": "conflict", "peer": err_peer, "where": f"{src_rel}/{key}"}
+            elif b_data is None:
+                if m_data is None or m_data == p_data:
+                    target_parts[key] = p_data
+                else:
+                    ok, out = git_merge_bytes(m_data, b"", p_data)
+                    if not ok:
+                        return {"status": "conflict", "peer": err_peer, "where": f"{src_rel}/{key}"}
+                    target_parts[key] = out
+            else:
+                if m_data is None:
+                    return {"status": "conflict", "peer": err_peer, "where": f"{src_rel}/{key}"}
+                if m_data != p_data:
+                    ok, out = git_merge_bytes(m_data, b_data, p_data)
+                    if not ok:
+                        return {"status": "conflict", "peer": err_peer, "where": f"{src_rel}/{key}"}
+                    target_parts[key] = out
+        return None
+
+    spec = _BUNDLE_SPECS.get(name)
+    if spec is not None:
+        _builder_rel, src_rel, _mode = spec
+        if (Path(work_dir) / src_rel).is_dir() and all((Path(p) / src_rel).is_dir() for p, _ in peer_bases):
+            cur_parts = worktree_bundle_parts(work_dir, src_rel)
+            if evolve_to_main:
+                # 当前工作树分叉早于 main 时（install-release.md §2）：先把本树相对自身分叉基线的改动演进到最新 main，再叠加对端
+                merged_parts = git_tree_parts(work_dir, cur_main, src_rel)
+                cbase_parts = git_tree_parts(work_dir, cur_base, src_rel)
+                err_row = _apply_part_deltas(merged_parts, cbase_parts, cur_parts, str(work_dir), src_rel)
+                if err_row is not None:
+                    return err_row
+            else:
+                merged_parts = dict(cur_parts)
+            active_peers = []
+            fallback_single = False
+            for peer_wt, peer_base in peer_bases:
+                base_parts = git_tree_parts(peer_wt, peer_base, src_rel)
+                peer_parts = worktree_bundle_parts(peer_wt, src_rel)
+                if peer_parts == base_parts:
+                    peer_raw = read_bytes(Path(peer_wt) / source_rel(name))
+                    base_raw = git_show_blob(peer_wt, peer_base, source_rel(name))
+                    if peer_raw is not None and peer_raw != base_raw:
+                        fallback_single = True
+                        break
+                    continue
+                err_row = _apply_part_deltas(merged_parts, base_parts, peer_parts, peer_wt, src_rel)
+                if err_row is not None:
+                    return err_row
+                active_peers.append(peer_wt)
+            if not fallback_single:
+                if merged_parts == cur_parts:
+                    merged_bytes = work_bytes
+                else:
+                    with tempfile.TemporaryDirectory(prefix="zusage-bundle-") as tmp_root:
+                        for key, data in merged_parts.items():
+                            dst = Path(tmp_root) / src_rel / key
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            dst.write_bytes(data)
+                        merged_bytes, err = assemble_bundle_from_tree(tmp_root, name, builder_root=work_dir)
+                        if err is not None or merged_bytes is None:
+                            return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
+                                    "error": err or f"{src_rel} 拼接失败"}
+                if merged_bytes == run_bytes:
+                    return {"status": "same_union", "peers": active_peers}
+                return {"status": "union", "bytes": merged_bytes, "peers": active_peers}
+
+    rel = source_rel(name)
+    merged_bytes = work_bytes
+    if evolve_to_main:
+        main_blob = git_show_blob(work_dir, cur_main, rel)
+        cbase_blob = git_show_blob(work_dir, cur_base, rel)
+        if main_blob is not None and main_blob != cbase_blob and merged_bytes != main_blob:
+            ok, out = git_merge_bytes(main_blob, b"" if cbase_blob is None else cbase_blob, merged_bytes)
+            if not ok:
+                return {"status": "conflict", "peer": "main", "where": rel}
+            merged_bytes = out
+    active_peers = []
+    for peer_wt, peer_base in peer_bases:
+        b_data = git_show_blob(peer_wt, peer_base, rel)
+        p_data, _rebuilt, p_err = read_work_bytes(peer_wt, name, builder_root=work_dir)
+        if p_err is not None:
+            return {"status": "bundle-error", "peer": peer_wt, "error": p_err}
+        if p_data is None or p_data == b_data:
+            continue
+        if p_data != merged_bytes:
+            ok, out = git_merge_bytes(merged_bytes, b"" if b_data is None else b_data, p_data)
+            if not ok:
+                return {"status": "conflict", "peer": peer_wt, "where": rel}
+            merged_bytes = out
+        active_peers.append(peer_wt)
+    if merged_bytes == run_bytes:
+        return {"status": "same_union", "peers": active_peers}
+    return {"status": "union", "bytes": merged_bytes, "peers": active_peers}
 
 
 def own_deployments(origin, work_dir):
@@ -216,20 +627,38 @@ def domain_owner(registry):
     return {name: group for group, files in (registry or {}).items() for name in files}
 
 
-# 整组规则下让整组不部署的步骤状态：受保护、工作树里没有、引导层没登记、冷文件或可信同步文件
-DOMAIN_CLOSURE_BLOCKERS = ("protected", "missing", "unregistered", "not-in-ledger", "cold", "synced")
+# 整组规则下让整组不部署的步骤状态：受保护、合并冲突、分片错误、工作树里没有、引导层没登记、冷文件或可信同步文件
+DOMAIN_CLOSURE_BLOCKERS = ("protected", "conflict", "bundle-error", "missing", "unregistered", "not-in-ledger", "cold", "synced")
 
 
-def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None):
+def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None, explicit_names=None, real_git=False,
+              drop_stale=False):
     """registry：运行目录引导层登记的业务域 {组: [文件, …]}；None 表示引导层没有主进程监督核。
-    origin：部署来源账（read_origin）；域文件按基线判成受保护时，再认一次「本工作目录上次的部署」。
+    origin：部署来源账（read_origin）；按基线判成受保护时，再识别本工作目录上次部署或与并行活跃工作树做三方合并。
+    real_git=True 时对未显式点名且本工作树相对自身分叉基线完全未改、仅落后于更新的远端 main 的文件跳过回退。
     业务域按整组规划：清单必须列出全组文件，所以组内没点名的兄弟文件（steps 里标 auto）与工作树不同时
     一并纳入；组内任一文件的状态落在 DOMAIN_CLOSURE_BLOCKERS 里，整组的待部署步骤带 closure=[肇因文件]，
     调用方据此一个都不写、也不发布清单（不部署半组）。"""
     work_dir, run_dir = Path(work_dir), Path(run_dir)
     owner = domain_owner(registry)
-    own = own_deployments(origin, work_dir)
+    explicit_set = set(explicit_names or ())
+    fork_base_sha = git_fork_base(work_dir) if real_git else None
+    main_sha = git_remote_main(work_dir) if (real_git and fork_base_sha) else None
+    behind_main_check = bool(fork_base_sha and main_sha and fork_base_sha != main_sha)
     steps = []
+
+    def _untouched_behind_main(name, work_bytes):
+        if not behind_main_check or name in explicit_set:
+            return False
+        spec = _BUNDLE_SPECS.get(name)
+        if spec is not None and (work_dir / spec[1]).is_dir():
+            if worktree_bundle_parts(work_dir, spec[1]) != git_tree_parts(work_dir, fork_base_sha, spec[1]):
+                return False
+            main_blob = git_show_blob(work_dir, main_sha, source_rel(name))
+            return main_blob is not None and main_blob != work_bytes
+        fork_blob = git_show_blob(work_dir, fork_base_sha, source_rel(name))
+        main_blob = git_show_blob(work_dir, main_sha, source_rel(name))
+        return fork_blob is not None and work_bytes == fork_blob and main_blob is not None and main_blob != work_bytes
 
     def one(name, group=None, auto=False):
         step = {"name": name, "action": None, "work": None, "run": None}
@@ -242,20 +671,49 @@ def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None)
         elif name in SYNC_ONLY_FILES:
             step["action"] = "synced"
         else:
-            step["work"] = read_bytes(work_dir / source_rel(name))
+            work_bytes, rebuilt, bundle_err = read_work_bytes(work_dir, name)
+            step["work"] = work_bytes
             step["run"] = read_bytes(run_dir / name)
+            if rebuilt:
+                step["rebuilt"] = rebuilt
             if name in DOMAIN_FILES and registry is None:
                 step["action"] = "unsupported"   # 引导层没有监督核：域文件只是惰性文件
             elif name in DOMAIN_FILES and name not in owner:
                 step["action"] = "unregistered"   # 引导层没登记它所在的组
             elif name not in _LEDGER_FILES and name not in _LEDGER_PLUGIN_ONLY:
                 step["action"] = "not-in-ledger"   # 引导层登记了它，但它不在分发台账里
+            elif bundle_err is not None:
+                step["action"], step["error"] = "bundle-error", bundle_err
             elif step["work"] is None:
                 step["action"] = "missing"
             else:
-                step["action"] = classify(step["work"], step["run"], baseline_of(source_rel(name)))
-                if step["action"] == "protected" and deployed_from_here(name, step["run"], own):
-                    step["action"], step["origin"] = "deploy", "own"   # 本工作目录上次经本工具部署的字节
+                rel = source_rel(name)
+                baselines = baseline_of(rel)
+                step["action"] = classify(step["work"], step["run"], baselines)
+                if step["action"] == "deploy" and step["run"] is not None and _untouched_behind_main(name, step["work"]):
+                    step["action"], step["behind_main"] = "same", True
+                elif step["action"] == "protected":
+                    union = plan_union_merge(name, work_dir, step["work"], step["run"], origin, drop_stale=drop_stale)
+                    if union["status"] == "own":
+                        step["action"], step["origin"] = "deploy", "own"
+                    elif union["status"] == "union":
+                        step["action"], step["work"] = "deploy", union["bytes"]
+                        step["origin"] = "union" if union["peers"] else "own"
+                        if union["peers"]:
+                            step["union_peers"] = union["peers"]
+                    elif union["status"] == "same_union":
+                        step["action"], step["origin"] = "same", "union"
+                        if union["peers"]:
+                            step["union_peers"] = union["peers"]
+                    elif union["status"] == "conflict":
+                        step["action"] = "conflict"
+                        step["conflict_peer"] = union["peer"]
+                        step["conflict_where"] = union["where"]
+                    elif union["status"] == "bundle-error":
+                        step["action"] = "bundle-error"
+                        step["error"] = f"并行工作树 {_peer_label(union['peer'])}：{union['error']}"
+                    elif union.get("holder"):
+                        step["protected_holder"] = union["holder"]
         return step
 
     for name in names:
@@ -280,6 +738,8 @@ _DESCRIBE = {
     "same": "相同    {name}",
     "deploy": "待部署  {name}",
     "protected": "受保护  {name}：运行目录里的字节不等于 HEAD、fork/main 或 merge-base 的版本，视为领先或被热修，不动",
+    "conflict": "合并冲突 {name}",
+    "bundle-error": "分片错误 {name}",
     "cold": "冷文件  {name}：完全重启才生效，走可信同步，不在本脚本范围",
     "synced": "可信同步 {name}：整包同步负责的文件，不在选择性部署范围",
     "missing": "工作树里没有 {name}，跳过",
@@ -289,13 +749,36 @@ _DESCRIBE = {
 }
 
 
+def _peer_label(peer_path):
+    p = Path(peer_path)
+    return f"{p.parent.name}/{p.name}" if p.parent.name else p.name
+
+
 def describe(step):
     name = step["name"] + ("（同组补齐）" if step.get("auto") else "")
+    rebuilt = f"［从 {step['rebuilt']} 实时拼接最新分片］" if step.get("rebuilt") else ""
     if step["action"] == "deploy" and step.get("closure"):
-        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失或未登记，整组不部署"
+        return f"闭包不全  {name}：同组的 {' '.join(step['closure'])} 受保护、缺失、冲突、分片错误或未登记，整组不部署{rebuilt}"
+    if step["action"] == "deploy" and step.get("origin") == "union":
+        peers = "、".join(_peer_label(p) for p in (step.get("union_peers") or []))
+        return f"待部署  {name}（与并行工作树 {peers} 自动三方合并叠加）{rebuilt}"
     if step["action"] == "deploy" and step.get("origin") == "own":
-        return f"待部署  {name}（运行目录里是本工作目录上次经本工具部署的字节，可覆盖）"
-    return _DESCRIBE[step["action"]].format(name=name)
+        return f"待部署  {name}（运行目录里是本工作目录上次经本工具部署的字节，可覆盖）{rebuilt}"
+    if step["action"] == "same" and step.get("origin") == "union":
+        peers = "、".join(_peer_label(p) for p in (step.get("union_peers") or []))
+        note = f"（已含并行工作树 {peers} 的改动，保留不动）" if peers else ""
+        return f"相同    {name}{note}"
+    if step["action"] == "same" and step.get("behind_main"):
+        return f"相同    {name}（本工作树分叉后未改此文件且落后于 main，保留运行目录新版不回退）"
+    if step["action"] == "conflict":
+        return (f"合并冲突 {name}：与并行工作树 {_peer_label(step['conflict_peer'])} 在 {step['conflict_where']} "
+                "存在同行冲突，运行文件保持不动")
+    if step["action"] == "bundle-error":
+        return f"分片错误 {name}：{step.get('error')}，停止部署"
+    if step["action"] == "protected" and step.get("protected_holder"):
+        return (f"受保护  {name}：运行目录里的字节由工作树 {step['protected_holder']} 部署但当前无法自动合并"
+                "（若该工作树已删除，加 --drop-stale-origins 释放），不动")
+    return _DESCRIBE[step["action"]].format(name=name) + rebuilt
 
 
 def syntax_check(path, name, node="node"):
@@ -840,13 +1323,14 @@ def audit_domain_closure(run_dir, registry):
     return gaps
 
 
-def git_baselines(name, repo=ROOT):
-    """HEAD、远端 main 与两者 merge-base 里同一文件的字节；取不到的略过。"""
+def git_baselines(name, repo=None):
+    """HEAD、远端/本地 main 与两者 merge-base 里同一文件的字节；取不到的略过。"""
+    repo = ROOT if repo is None else repo
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
                               creationflags=_NO_WINDOW).stdout
     remote = None
-    for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main"):
+    for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main", "refs/heads/main"):
         sha = git("rev-parse", "--verify", "-q", ref).decode(errors="replace").strip()
         if sha:
             remote = sha
@@ -874,6 +1358,9 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     parser.add_argument("--prune-backups", action="store_true",
                         help="按保留规则清理本工具留下的 .pre-<原因>-<时间戳>-<文件名> 备份"
                              "（每目标最新 10 个 + 24 小时地板）；可与部署同跑作收尾步，也可单独使用")
+    parser.add_argument("--drop-stale-origins", action="store_true",
+                        help="清理部署来源账（.main-gen/deploy-origin.json）里目录已删除的旧 worktree 记录；"
+                             "可与部署同跑以接管已删旧 worktree 留下的文件，也可单独使用")
     parser.add_argument("--audit", action="store_true",
                         help="只读运行目录依赖闭包自检（require/entry 同目录引用、台账本地模块、业务域登记文件），不部署")
     parser.add_argument("--wait", type=int, default=90,
@@ -883,12 +1370,16 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     parser.add_argument("--report-json", metavar="PATH",
                         help="把逐文件状态与业务域证据写成 JSON 报告（业务域部分对齐 main-hot-evidence/1）")
     args = parser.parse_args(argv)
-    if not args.dry_run and not args.reason and not args.prune_backups and not args.audit:
-        parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，只做闭包自检用 --audit")
+    if not args.dry_run and not args.reason and not args.prune_backups and not args.drop_stale_origins and not args.audit:
+        parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，"
+                     "只清陈旧来源用 --drop-stale-origins，只做闭包自检用 --audit")
+    if args.files and not args.reason and not args.dry_run:
+        parser.error("--files 点名部署必须带 --reason <原因>（写进备份名）；--prune-backups / --drop-stale-origins "
+                     "只在不部署时才能单独使用")
     if args.reason and not REASON_RE.fullmatch(args.reason):
         parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
-    if args.audit and (args.reason or args.prune_backups or args.files or args.dry_run):
-        parser.error("--audit 是纯只读自检，不能与 --reason/--prune-backups/--files/--dry-run 同传")
+    if args.audit and (args.reason or args.prune_backups or args.drop_stale_origins or args.files or args.dry_run):
+        parser.error("--audit 是纯只读自检，不能与 --reason/--prune-backups/--drop-stale-origins/--files/--dry-run 同传")
     if args.wait < 0:
         parser.error("--wait 不能是负数")
     names = args.files or list(HOT_FILES) + list(DOMAIN_FILES)
@@ -918,16 +1409,29 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
                 return 1
         return code
 
-    if args.prune_backups and not args.reason:
-        # 单独清理模式：不部署任何文件（不走甄别），只按保留规则清备份（--audit 互斥已在参数校验拦截）
-        _deleted, prune_failed, _kept = run_backup_prune(target_dir, dry_run=args.dry_run)
-        return finish(1 if prune_failed else 0)
+    def prune_origins(dry_run):
+        """清来源账并返回移除的工作树；真清理要拿部署锁，拿不到就如实报告并返回 None（没有写入任何文件）。"""
+        try:
+            return prune_stale_origins(target_dir, dry_run=dry_run)
+        except FileLockBusy:
+            print("另一个部署正占着部署锁（等了 30 秒），来源账没有清理；稍后重试")
+            return None
+
+    if (args.prune_backups or args.drop_stale_origins) and not args.reason and not args.files:
+        # 单独清理模式：不部署任何文件（不走甄别），只按保留规则清备份 / 清已删除的旧 worktree 来源
+        removed = prune_origins(args.dry_run) if args.drop_stale_origins else []
+        if removed:
+            print("注意：这些工作树留在运行目录里的字节从此按未入账处理（受保护）；要接管它们，"
+                  "请与部署同跑：--drop-stale-origins --reason <原因>")
+        prune_failed = run_backup_prune(target_dir, dry_run=args.dry_run)[1] if args.prune_backups else []
+        return finish(1 if prune_failed or removed is None else 0)
 
     # 未登记告警（install-release.md §1 的部署侧对账）：插件目录顶层出现台账之外的代码文件即受阻，
     # 防止「新文件没登记 → 任何部署清单都不知道它 → 选择性部署漏带挂载件」这条事故链
     unregistered = scan_unregistered(ROOT / "plugins" / PLUGIN_NAME)
-    blocked.extend(f"未登记  {n}：插件目录新代码文件不在分发台账（sync_plugin.py），先登记分类或移除"
-                   for n in unregistered)
+    unregistered_lines = [f"未登记  {n}：插件目录新代码文件不在分发台账（sync_plugin.py），先登记分类或移除"
+                          for n in unregistered]
+    blocked.extend(unregistered_lines)
     for line in blocked:
         print(line)
 
@@ -935,7 +1439,11 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     # 不拿磁盘上的新引导层冒称当前进程支持
     registry = _domain_groups(target_dir)
     live = live_supervisor(target_dir, alive) if registry else None
-    origin = read_origin(target_dir) if registry else {}
+    # 若与部署同传 --drop-stale-origins：先拿清理前的来源账做甄别（认出已删旧 worktree 留下的字节并放行接管），
+    # 随后再把死条目从账本中清掉
+    origin = read_origin(target_dir)
+    if args.drop_stale_origins and prune_origins(args.dry_run) is None:
+        return finish(1)
     report["bootstrap_domains"] = {group: list(files) for group, files in sorted((registry or {}).items())}
     report["supervisor_live"] = bool(live)
 
@@ -953,29 +1461,42 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         print("闭包自检：通过（require/entry 同目录引用、台账本地模块与业务域登记文件全部就位）")
         return finish(0)
 
-    plan = make_plan(names, ROOT, target_dir, baseline_of or git_baselines, registry, origin)
+    explicit = set(args.files or [])
+
+    def _build_plan(cur_origin):
+        cur_plan = make_plan(names, ROOT, target_dir, baseline_of or git_baselines, registry, cur_origin,
+                             explicit_names=explicit, real_git=(baseline_of is None),
+                             drop_stale=bool(args.drop_stale_origins))
+        cur_files = []
+        for s in cur_plan:
+            row = {"name": s["name"], "action": s["action"], "group": s.get("group"),
+                   "auto": bool(s.get("auto")), "closure": s.get("closure"), "origin": s.get("origin")}
+            if s.get("union_peers"):
+                row["union_peers"] = [Path(p).name for p in s["union_peers"]]
+            if s.get("rebuilt"):
+                row["rebuilt"] = s["rebuilt"]
+            cur_files.append(row)
+        cur_todo = [s for s in cur_plan if s["action"] == "deploy" and not s.get("closure")]
+        cur_blocked = list(unregistered_lines)
+        for s in cur_plan:
+            if s["action"] in ("protected", "conflict", "bundle-error", "cold", "synced"):
+                cur_blocked.append(s["name"])
+            elif s["action"] in ("unsupported", "unregistered") and s["name"] in explicit:
+                cur_blocked.append(s["name"])   # 点名要部署的域文件：引导层不支持就是没完成
+            elif s["action"] == "deploy" and s.get("closure"):
+                cur_blocked.append(s["name"])
+        cur_groups = sorted({s["group"] for s in cur_todo if s.get("group")})
+        return cur_plan, cur_files, cur_todo, cur_blocked, cur_groups
+
+    plan, report["files"], todo, blocked, groups = _build_plan(origin)
     for step in plan:
         print(describe(step))
-        report["files"].append({"name": step["name"], "action": step["action"], "group": step.get("group"),
-                                "auto": bool(step.get("auto")), "closure": step.get("closure"),
-                                "origin": step.get("origin")})
-    todo = [step for step in plan if step["action"] == "deploy" and not step.get("closure")]
-    explicit = set(args.files or [])
-    # 工作树里没有的文件只是跳过（旧检出可能缺某个模块），不算受阻
-    for step in plan:
-        if step["action"] in ("protected", "cold", "synced"):
-            blocked.append(step["name"])
-        elif step["action"] in ("unsupported", "unregistered") and step["name"] in explicit:
-            blocked.append(step["name"])   # 点名要部署的域文件：引导层不支持就是没完成
-        elif step["action"] == "deploy" and step.get("closure"):
-            blocked.append(step["name"])
-    # 业务域按整组部署：这次要写的域文件落在哪些组里
-    groups = sorted({step["group"] for step in todo if step.get("group")})
     for group in groups:
         note = (f"运行中的监督核 PID {live['identity']['pid']}：写完后发布就绪清单并等证据" if live
                 else "没有运行中的主进程监督核：只写文件、不发布清单，ZCode 启动时装配")
         print(f"主进程域 {group}：整组部署 {' '.join(registry[group])}；{note}")
-    if args.dry_run or not todo:
+    def nothing_to_deploy():
+        """没有要写的文件时的收尾（dry-run、计划为空、锁内重算后为空共用）：备份清理与闭包预演照做。"""
         prune_failed = run_backup_prune(target_dir, dry_run=args.dry_run)[1] if args.prune_backups else []
         # 闭包预演（审查修复 M2）：把「计划部署后的字节」代入审计——盘上旧 hub 不含新 require 时
         # 只查盘上字节会假绿灯，正是 2026-12-07 漏带挂载件事故的 dry-run 形态
@@ -986,41 +1507,74 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         report["closure_missing"] = [list(gap) for gap in closure_missing]
         return finish(1 if blocked or prune_failed or closure_missing else 0)
 
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    verify_renderer = any(step["name"] in RENDERER_FILES for step in todo)
-    verify_daemon = any(step["name"] == PYTHON_DAEMON for step in todo)
-    before_ok, before = evidence(args.node, args.port) if verify_renderer else (False, None)
-    pids_before = pids() if verify_daemon else None
+    if args.dry_run or not todo:
+        return nothing_to_deploy()
 
-    states = {}
-    created_backups = []   # 本次运行留下的备份：同轮 --prune-backups 永不删它们
-    # 写入前闭包预演（审查修复 M2）：把待部署字节代入审计，缺挂载件在这里拦下——
-    # 运行目录未被改动，dry-run 的绿灯承诺在真部署前同样成立
-    pre_missing = audit_runtime_closure(target_dir,
-                                        overrides={step["name"]: step["work"] for step in todo if step.get("work") is not None})
-    if pre_missing:
-        for where, what, why in pre_missing:
-            print(f"闭包缺失  {where} → {what}：{why}")
-        print("闭包预演不通过：没有写入任何文件，先补齐依赖再部署")
-        report["closure_missing"] = [list(gap) for gap in pre_missing]
-        return finish(1)
     # 语法预检与取证用同一个 Node：--node 只接到默认的 syntax_check 上，注入的替身保持原样
     def check_file(path, name):
         if name in PLUGIN_VIEW_FILES:
             return True, ""   # 沙箱视图页是宿主按纯文本读取的页面内容，node --check 不适用
         return check(path, name) if check is not syntax_check else syntax_check(path, name, node=args.node)
-    # 业务域与整包可信同步共用 plugin-runtime.lock：同一时刻只有一个写入方在写运行文件、发清单，
-    # 不会出现两边的文件拼成一组被装配。只在没有域文件要写时不取锁（热文件流程照旧）
+
+    # 并发部署互斥锁（系统临时目录）＋业务域同步锁（plugin-runtime.lock）：
+    # 多个任务同时跑 deploy_hot.py 时先串行排队；等锁期间若前一个任务刚改写了运行目录，锁内立即重规划合并，
+    # 避免并发 race 报错或互相覆盖。等证据在锁外进行，不长期占锁。
     stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(file_lock(deploy_lock_path(target_dir), timeout=30.0))
+    except FileLockBusy:
+        stack.close()
+        print("另一个部署正占着部署锁（等了 30 秒），这次没有写入任何文件；稍后重试")
+        return finish(1)
+    runtime_locked = False
     if groups:
         try:
-            stack.enter_context(file_lock(target_dir / "plugin-runtime.lock"))
+            runtime_locked = take_sync_lock(stack, target_dir, runtime_locked)
         except FileLockBusy:
+            stack.close()
             print("运行目录正被整包可信同步占用（plugin-runtime.lock），这次没有写入任何文件；稍后重试")
             return finish(1)
+
+    states = {}
+    created_backups = []   # 本次运行留下的备份：同轮 --prune-backups 永不删它们
     published = []   # (组, [文件, …], 清单)：锁内发布，锁外等证据（不等的时候占着锁会挡住更新链）
     py_info = None   # (解释器路径, 来源说明)：第一次部署 .py 时才解析
     try:
+        if any(read_bytes(target_dir / step["name"]) != step["run"] for step in todo):
+            print("检测到并发部署刚刚更新了运行目录，锁内自动重算合并计划：")
+            origin = read_origin(target_dir)
+            new_groups_before = set(groups)
+            plan, report["files"], todo, blocked, groups = _build_plan(origin)
+            for step in plan:
+                print(describe(step))
+            if set(groups) - new_groups_before:
+                try:
+                    runtime_locked = take_sync_lock(stack, target_dir, runtime_locked)
+                except FileLockBusy:
+                    print("运行目录正被整包可信同步占用（plugin-runtime.lock），重算后要写主进程业务域，"
+                          "这次没有写入任何文件；稍后重试")
+                    return finish(1)
+            if not todo:
+                stack.close()   # 没有要写的：不占着部署锁做备份清理与闭包审计，走与锁外相同的收尾
+                return nothing_to_deploy()
+
+        # 写入前闭包预演（审查修复 M2）：把待部署字节代入审计，缺挂载件在这里拦下——
+        # 运行目录未被改动，dry-run 的绿灯承诺在真部署前同样成立
+        pre_missing = audit_runtime_closure(target_dir,
+                                            overrides={step["name"]: step["work"] for step in todo if step.get("work") is not None})
+        if pre_missing:
+            for where, what, why in pre_missing:
+                print(f"闭包缺失  {where} → {what}：{why}")
+            print("闭包预演不通过：没有写入任何文件，先补齐依赖再部署")
+            report["closure_missing"] = [list(gap) for gap in pre_missing]
+            return finish(1)
+
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        verify_renderer = any(step["name"] in RENDERER_FILES for step in todo)
+        verify_daemon = any(step["name"] == PYTHON_DAEMON for step in todo)
+        before_ok, before = evidence(args.node, args.port) if verify_renderer else (False, None)
+        pids_before = pids() if verify_daemon else None
+
         for step in todo:
             try:
                 state, detail = install_file(step, target_dir, args.reason, stamp, check_file,
@@ -1080,12 +1634,21 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
                 continue
             row["transaction_id"] = manifest["transactionId"]
             published.append((group, files, manifest, row))
+
+        peers_by_file = {step["name"]: step["union_peers"] for step in todo if step.get("union_peers")}
+        non_domain_landed = {step["name"]: origin_sha256(read_bytes(target_dir / step["name"]))
+                             for step in todo if not step.get("group") and states.get(step["name"]) == "ok"}
+        if non_domain_landed:
+            try:
+                record_origin(target_dir, ROOT, non_domain_landed, None, peers_by_file=peers_by_file)
+            except OSError as exc:
+                print(f"部署来源账没有写成（{exc}）：下次部署这些文件仍按基线甄别")
         for group in groups:   # 来源账记这次真正落地的域文件字节（发布与否都记：都是本工作目录写进去的）
             transaction = next((row.get("transaction_id") for row in report["domains"] if row["group"] == group), None)
             landed = {name: origin_sha256(read_bytes(target_dir / name)) for name in registry[group] if states.get(name) == "ok"}
             if landed:
                 try:
-                    record_origin(target_dir, ROOT, landed, transaction)
+                    record_origin(target_dir, ROOT, landed, transaction, peers_by_file=peers_by_file)
                 except OSError as exc:   # 账本是给下次部署用的便利：写不成只提示，下次仍按基线甄别
                     print(f"部署来源账没有写成（{exc}）：下次部署这些域文件仍按基线甄别")
     finally:
