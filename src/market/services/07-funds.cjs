@@ -29,8 +29,11 @@ function mktCreateFunds(env) {
     });
   }
 
-  /* 批量净值：返回与 instrumentIds 等长的信封数组（输入序逐项，绝不整批坍缩成一个错误）。 */
-  async function navLatest(instrumentIds) {
+  /* 批量净值：返回与 instrumentIds 等长的信封数组（输入序逐项，绝不整批坍缩成一个错误）。
+   * opts.bypassCache（M2 装配）：手动刷新绕 L2（不绕预算/熔断）——跳过逐项缓存读、直接合并缺项
+   * 走一次原始批量查询；成功行照常回写缓存。 */
+  async function navLatest(instrumentIds, opts) {
+    const skipCache = opts != null && opts.bypassCache === true;
     const ids = Array.isArray(instrumentIds) ? instrumentIds.filter((x) => typeof x === "string" && x !== "") : [];
     if (!ids.length) {
       return [navEnvelope(null, null, { providerId: null }, { fetchedAt: now(), providerTimestamp: null },
@@ -45,11 +48,13 @@ function mktCreateFunds(env) {
           { status: "unavailable", freshness: "unknown" }, { code: "unsupported", message: "fund nav: not a fund instrument", retryAt: null });
         continue;
       }
-      const hit = cache.get(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id, MKT_TTL.fundNavMs);
-      if (hit) {
-        out[i] = navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
-          { status: hit.value.status, freshness: hit.value.freshness }, null);
-        continue;
+      if (!skipCache) {
+        const hit = cache.get(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id, MKT_TTL.fundNavMs);
+        if (hit) {
+          out[i] = navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
+            { status: hit.value.status, freshness: hit.value.freshness }, null);
+          continue;
+        }
       }
       missingIdx.push(i);
     }

@@ -5268,9 +5268,13 @@ test("[MC-EXT-55] LeekFund 三分节入参白名单（契约 §3 逐字段）：
   assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", offset: -1 }), "offset");
   assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", instrumentId: "bad id" }), "instrumentId");
   // 本波不接的分节：接了就是死分节，一律 section 拒
-  for (const dead of ["sectors", "sectorDetail", "heatmap", "portfolio"]) {
+  // 本波不接的分节：接了就是死分节，一律 section 拒（M2 起 portfolio 已接：无入参白名单）
+  for (const dead of ["sectors", "sectorDetail", "heatmap"]) {
     assert.equal(validateSnapshotInput(dead, {}), "section", dead + " 未接");
   }
+  // portfolio（M2）：无入参——全量组合列表随帧；带任何参数都拒
+  assert.equal(validateSnapshotInput("portfolio", {}), null);
+  assert.equal(validateSnapshotInput("portfolio", { portfolioId: "pf1" }), "portfolioId");
   // 隐私键归一（契约 §6）：非法按 false＋诊断；缺省 false
   assert.equal(normalizeMarketConfig({}).cfg.market_privacy_mode, false);
   assert.equal(normalizeMarketConfig({ market_privacy_mode: true }).cfg.market_privacy_mode, true);
@@ -5468,4 +5472,48 @@ test("[MC-EXT-59] LeekFund 需求族：view.visibility 增 funds/dc 参数 → f
     if (mount) mount.deactivate();
     h.cleanup();
   }
+});
+
+test("[MC-EXT-60] M2 账本动作入参反例（形状全同步拒，不触盘）：portfolio.* 缺必填 / ledger.* token、expectedRevision、format、导入二选一", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, createFakeEngine());
+    const act = actOf(h);
+    // portfolio.create / rename / remove 形状
+    assert.equal((await act({ action: "portfolio.create", name: "" })).error.detail, "name");
+    assert.equal((await act({ action: "portfolio.create", name: "x".repeat(25) })).error.detail, "name");
+    assert.equal((await act({ action: "portfolio.create", name: "ok", baseCurrency: "人民币" })).error.detail, "baseCurrency");
+    assert.equal((await act({ action: "portfolio.rename", portfolioId: "bad id", name: "x" })).error.detail, "portfolioId");
+    assert.equal((await act({ action: "portfolio.rename", portfolioId: "pf-x", name: "" })).error.detail, "name");
+    assert.equal((await act({ action: "portfolio.remove", portfolioId: "pf-x" })).error.detail, "confirm");
+    assert.equal((await act({ action: "portfolio.privacy.set", on: "yes" })).error.detail, "on");
+    // ledger.* 形状
+    assert.equal((await act({ action: "ledger.transaction.preview", portfolioId: "bad id", tx: {} })).error.detail, "portfolioId");
+    assert.equal((await act({ action: "ledger.transaction.preview", portfolioId: "pf-x" })).error.detail, "tx");
+    assert.equal((await act({ action: "ledger.transaction.confirm", token: "" })).error.detail, "token");
+    assert.equal((await act({ action: "ledger.transaction.confirm", token: "led-x", expectedRevision: -1 })).error.detail, "expectedRevision");
+    assert.equal((await act({ action: "ledger.import.confirm", token: "led-x" })).error.detail, "expectedRevision");
+    assert.equal((await act({ action: "ledger.export", portfolioId: "pf-x", format: "xml" })).error.detail, "format");
+    // portfolioId 形状合法但组合不存在：先于 json/csv 二选一被拒（fail-closed 顺序）；二选一反例在 market-ledger-mount LM-11
+    assert.equal((await act({ action: "ledger.import.preview", portfolioId: "pf-x", json: "{}", csv: "a,b" })).error.detail, "portfolioId");
+    assert.equal((await act({ action: "ledger.import.preview", portfolioId: "pf-x" })).error.detail, "portfolioId");
+    // 全程零账本文件（形状拒不触盘）
+    assert.equal(fs.existsSync(path.join(h.dataPath, "market-v4", "portfolio-v1.json")), false, "形状反例零落盘");
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-61] M2 market_portfolio 键归一（契约 §6）：非对象整键按默认＋诊断；enabled 只认布尔；lastPortfolioId 只认字符串", () => {
+  assert.deepEqual(normalizeMarketConfig({}).cfg.market_portfolio, { enabled: false, lastPortfolioId: null });
+  const bad = normalizeMarketConfig({ market_portfolio: "yes" });
+  assert.deepEqual(bad.cfg.market_portfolio, { enabled: false, lastPortfolioId: null });
+  assert.ok(bad.diagnostics.some((d) => d.key === "market_portfolio"), "非法形态记诊断");
+  assert.deepEqual(normalizeMarketConfig({ market_portfolio: { enabled: true, lastPortfolioId: "pf1" } }).cfg.market_portfolio,
+    { enabled: true, lastPortfolioId: "pf1" });
+  // enabled 非布尔按 false；lastPortfolioId 非字符串按 null（派生键由挂载动作维护，外部写不开放）
+  assert.deepEqual(normalizeMarketConfig({ market_portfolio: { enabled: "yes", lastPortfolioId: 42 } }).cfg.market_portfolio,
+    { enabled: false, lastPortfolioId: null });
 });

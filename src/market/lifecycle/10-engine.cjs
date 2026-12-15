@@ -613,7 +613,9 @@ function mktCreateLifecycle(deps) {
     var scope = typeof s.scope === "string" ? s.scope : "chip";
     if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
     if (scope !== "chip" && scope !== "watchlist" && scope !== "quotes" && scope !== "quote" &&
-        scope !== "calendar" && scope !== "news" && scope !== "macro") {
+        scope !== "calendar" && scope !== "news" && scope !== "macro" &&
+        /* LeekFund（契约 §4，M2 装配）：基金页 / 数据中心手动刷新。 */
+        scope !== "funds" && scope !== "dataCenter") {
       return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
     }
     var quoteIds = null;
@@ -625,6 +627,9 @@ function mktCreateLifecycle(deps) {
     if (scope === "macro" && !(typeof s.instrumentId === "string" && s.instrumentId)) {
       return [resultFromError(mktErr("invalid_data", "macro refresh needs instrumentId"))];
     }
+    if (scope === "dataCenter" && !(typeof s.list === "string" && s.list)) {
+      return [resultFromError(mktErr("invalid_data", "dataCenter refresh needs list"))];
+    }
     if (state.role === "owner") {
       if (!verifyOwnershipSync()) {
         ownershipLoss("endpoint_replaced");
@@ -635,6 +640,15 @@ function mktCreateLifecycle(deps) {
       if (typeof s.range === "string" && s.range) fwd.range = s.range;
       if (scope === "watchlist") fwd.instrumentIds = watchItemsOf();
       if (scope === "quotes") fwd.instrumentIds = quoteIds;   // V4：市场页可见行等任意资产集（≤200，服务层按 32 分片）
+      /* LeekFund（契约 §4）：基金行集（挂载已剔非基金形态并去重，这里再 defensively 去重截 200）与
+       * 数据中心当前子列表（list 必填已在上面拦）。 */
+      if (scope === "funds") {
+        fwd.instrumentIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] }).slice(0, 200);
+      }
+      if (scope === "dataCenter") {
+        fwd.list = s.list;
+        if (typeof s.date === "string" && s.date) fwd.date = s.date;
+      }
       if (scope === "chip" && !fwd.instrumentId) fwd.instrumentId = chipInstrumentOf();
       if (typeof s.period === "string" && s.period) fwd.period = s.period;
       if (typeof s.fromMs === "number" && Number.isFinite(s.fromMs)) fwd.fromMs = s.fromMs;
@@ -680,6 +694,20 @@ function mktCreateLifecycle(deps) {
       }
       if (scope === "macro") {
         return [await proxyQuery({ capability: "macro.series", instrumentId: s.instrumentId, params: { limit: 120 } }, { leaseMs: 0 })];
+      }
+      if (scope === "funds") {
+        /* 基金行集 32 项分片逐片代理（R09 同口径）；空集零任务。 */
+        var fundIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] });
+        var fundOut = [];
+        for (var fi = 0; fi < fundIds.length; fi += 32) {
+          fundOut.push(await proxyQuery({ capability: "fund.nav.latest", params: { instrumentIds: fundIds.slice(fi, fi + 32) } }, { leaseMs: 0 }));
+        }
+        return fundOut;
+      }
+      if (scope === "dataCenter") {
+        var dcp = { list: s.list };
+        if (typeof s.date === "string" && s.date) dcp.date = s.date;
+        return [await proxyQuery({ capability: "disclosure.list", params: dcp }, { leaseMs: 0 })];
       }
       var chip = (typeof s.instrumentId === "string" && s.instrumentId) || chipInstrumentOf();
       return [await proxyQuery({ capability: "quote.latest", instrumentId: chip, params: {} }, { leaseMs: 0 })];

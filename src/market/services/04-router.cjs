@@ -40,10 +40,17 @@ function mktCreateRouter(env) {
         ? (byId.get(request.onlyProvider) ? [request.onlyProvider] : [])
         : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
     const chain = [];
+    /* M2 装配（LeekFund）：批量参数能力（fund.nav.latest 等）顶层无 instrumentId，声明按
+     * 「该源声明了请求里至少一个 id」判——单源整批承担是 services/07-funds 的分片前提
+     * （≤32/片逐 id 串行）；quote.batch 不经这里（早分流到 runBatch 逐 id 建链）。 */
+    const batchIds = Array.isArray(request.instrumentIds) && request.instrumentIds.length ? request.instrumentIds : null;
+    const declaresCap = (p) => (batchIds
+      ? batchIds.some((id) => p.declares(capability, id))
+      : p.declares(capability, request.instrumentId || null));
     for (const pid of order) {
       const p = byId.get(pid);
       if (!p || enabled[p.id] !== true) continue;
-      if (!p.declares(capability, request.instrumentId || null)) {
+      if (!declaresCap(p)) {
         continue;                              // 未声明的 (capability, 资产) 不路由（不计全源故障）
       }
       chain.push(p);
@@ -285,7 +292,11 @@ function mktCreateRouter(env) {
         capability: request.capability,
         instrumentId: request.instrumentId || null,
         instrument: request.instrument || null,
-        instrumentIds: null,
+        /* M2 装配（LeekFund）：批量参数能力（fund.nav.latest；后续同形的 fund.estimate / sector.flow /
+         * instrument.flow）的 ids 由 provider 从 request.instrumentIds 读——quote.batch 已先行分流到
+         * runBatch（上面的 early return），不会带着批量 ids 走到这条通用链。单资产能力请求恒无
+         * instrumentIds，行为不变。 */
+        instrumentIds: request.instrumentIds || null,
         params: request.params,
       });
       if (r.state === "ok") return { ok: true, payload: r.payload, providerId: p.id, fallbackFrom, fenceToken: r.token, stale: !!r.stale };

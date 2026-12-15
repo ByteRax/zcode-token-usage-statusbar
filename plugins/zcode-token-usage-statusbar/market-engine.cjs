@@ -10498,10 +10498,17 @@ function mktCreateRouter(env) {
         ? (byId.get(request.onlyProvider) ? [request.onlyProvider] : [])
         : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
     const chain = [];
+    
+
+
+    const batchIds = Array.isArray(request.instrumentIds) && request.instrumentIds.length ? request.instrumentIds : null;
+    const declaresCap = (p) => (batchIds
+      ? batchIds.some((id) => p.declares(capability, id))
+      : p.declares(capability, request.instrumentId || null));
     for (const pid of order) {
       const p = byId.get(pid);
       if (!p || enabled[p.id] !== true) continue;
-      if (!p.declares(capability, request.instrumentId || null)) {
+      if (!declaresCap(p)) {
         continue;                              
       }
       chain.push(p);
@@ -10743,7 +10750,11 @@ function mktCreateRouter(env) {
         capability: request.capability,
         instrumentId: request.instrumentId || null,
         instrument: request.instrument || null,
-        instrumentIds: null,
+        
+
+
+
+        instrumentIds: request.instrumentIds || null,
         params: request.params,
       });
       if (r.state === "ok") return { ok: true, payload: r.payload, providerId: p.id, fallbackFrom, fenceToken: r.token, stale: !!r.stale };
@@ -11100,6 +11111,32 @@ function mktCreateService(deps) {
     upstreamAllowed: typeof d.upstreamAllowed === "function" ? d.upstreamAllowed : null,
   });
 
+  
+
+
+
+
+  const fundsSvc = mktCreateFunds({
+    now,
+    cache,
+    generation: () => generation,
+    query: (capability, request) => {
+      const ids = request && Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+      const rawQ = { capability, instrumentId: null, instrumentIds: ids, params: { instrumentIds: ids },
+        requestId: "fundbatch", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, {
+        bypassTtl: false, scenario: "chip", visibility: "visible", signal: null,
+        deadlineAt: now() + MKT_LIMITS.queryTotalMs, priority: 0,
+      });
+    },
+  });
+  const disclosureSvc = mktCreateDisclosureService({
+    run: (req) => router.run(Object.assign({
+      priority: 0, signal: null, deadlineAt: now() + MKT_LIMITS.queryTotalMs,
+      qualityRequirement: null, cursorBinding: null, probe: null,
+    }, req)),
+  });
+
   function profileFor(providerId) {
     const p = mktIsOwn(MKT_CREDENTIAL_PROFILES, providerId);
     return p || "anon";
@@ -11185,6 +11222,11 @@ function mktCreateService(deps) {
     if (capability !== "instrument.search" && capability !== "calendar.economic" &&
       capability !== "news.feed" && capability !== "news.search" && capability !== "quote.batch" &&
       capability !== "trading.clock" && capability !== "calendar.trading" &&
+      
+
+
+      capability !== "fund.search" && capability !== "fund.nav.latest" &&
+      capability !== "fund.profile" && capability !== "disclosure.list" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
     }
@@ -11242,6 +11284,22 @@ function mktCreateService(deps) {
     if (capability === "fundamental.snapshot") {
       return { bucket: "fundamental", key: q.instrumentId, idKey: q.instrumentId + "|fundamental" };
     }
+    
+
+
+    if (capability === "fund.nav.latest") {
+      const ids = (q.instrumentIds || []).slice().sort();
+      return { bucket: "fundamental", key: "fundnavbatch|" + ids.join(","), idKey: "fundnavbatch|" + ids.join(",") };
+    }
+    if (capability === "fund.search") {
+      return { bucket: "fundamental", key: "fundsearch|" + JSON.stringify(q.params || {}), idKey: "fundsearch|" + JSON.stringify(q.params || {}) };
+    }
+    if (capability === "fund.profile") {
+      return { bucket: "fundamental", key: q.instrumentId + "|profile", idKey: q.instrumentId + "|profile" };
+    }
+    if (capability === "disclosure.list") {
+      return { bucket: "fundamental", key: "dc|" + JSON.stringify(q.params || {}), idKey: "dc|" + JSON.stringify(q.params || {}) };
+    }
     if (capability === "calendar.trading") {
       const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
       return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
@@ -11280,6 +11338,11 @@ function mktCreateService(deps) {
     else if (capability === "macro.series") ttl = 6 * 3600 * 1000;            
     else if (capability === "fundamental.snapshot") ttl = 6 * 3600 * 1000;    
     else if (capability === "calendar.trading") ttl = 6 * 3600 * 1000;
+     
+    else if (capability === "fund.nav.latest") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "fund.profile") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "fund.search") ttl = MKT_TTL.watchlistMs;
+    else if (capability === "disclosure.list") ttl = MKT_TTL.disclosureMs;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
     return ttl;
@@ -11611,6 +11674,39 @@ function mktCreateService(deps) {
     }
     
 
+
+    if (capability === "fund.nav.latest") {
+      const navs = Array.isArray(payload.navs) ? payload.navs : [];
+      const failures = Array.isArray(payload.failures) ? payload.failures : [];
+      return {
+        data: { navs, failures },
+        status: navs.length ? "ok" : "partial",
+        missing: failures.map((f) => (f && f.instrumentId != null ? String(f.instrumentId) : "")),
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: null,
+        freshness: "unknown",
+        tradingDate: null,
+      };
+    }
+     
+    if (capability === "fund.profile" || capability === "fund.search") {
+      const pt = payload.providerTimestamp != null ? payload.providerTimestamp : null;
+      const qualityWarnings = [];
+      for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, qualityWarnings),
+        tradingDate: null,
+      };
+    }
+    
+
     if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
       const qualityWarnings = [];
       for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
@@ -11733,6 +11829,13 @@ function mktCreateService(deps) {
       if (!payload.metrics || typeof payload.metrics !== "object" || Array.isArray(payload.metrics)) throw mktErr("invalid_data", "provider returned no metrics");
     } else if (capability === "calendar.trading") {
       if (!payload.status || typeof payload.status !== "object" || Array.isArray(payload.status)) throw mktErr("invalid_data", "provider returned no market status");
+    } else if (capability === "fund.nav.latest") {
+       
+      if (!Array.isArray(payload.navs) || !Array.isArray(payload.failures)) throw mktErr("invalid_data", "provider returned no navs");
+    } else if (capability === "fund.profile") {
+      if (!payload.profile || typeof payload.profile !== "object" || Array.isArray(payload.profile)) throw mktErr("invalid_data", "provider returned no profile");
+    } else if (capability === "fund.search") {
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
     }
   }
 
@@ -12100,6 +12203,93 @@ function mktCreateService(deps) {
     return res;
   }
 
+   
+
+  
+
+
+  async function fundsNavLatestResult(q, opts) {
+    const ids = Array.isArray(q.instrumentIds) ? q.instrumentIds : [];
+    const envelopes = await fundsSvc.navLatest(ids, { bypassCache: !!(opts && opts.bypassTtl) });
+    const navs = [];
+    const failures = [];
+    let src = null;
+    let timing = null;
+    let lastErr = null;
+    for (let i = 0; i < ids.length; i++) {
+      const e = envelopes[i];
+      const nav = e && e.error == null && e.data != null && e.data.instrumentId === ids[i] ? e.data : null;
+      if (nav) {
+        navs.push(nav);
+        if (src == null) src = e.source || null;
+        if (timing == null) timing = e.timing || null;
+        continue;
+      }
+      const err = e && e.error ? e.error : null;
+      if (err) lastErr = err;
+      failures.push({ instrumentId: ids[i], code: err ? err.code : "unavailable", message: err ? err.message : "fund nav: no row" });
+    }
+    const status = ids.length && navs.length === ids.length ? "ok" : (navs.length ? "partial" : "unavailable");
+    return mktMakeResult({ navs, failures }, {
+      source: src || { providerId: null, fallbackFrom: [] },
+      timing: timing || { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+      quality: {
+        status,
+        freshness: timing ? mktFreshnessOf(timing.providerTimestamp, timing.fetchedAt) : "unknown",
+        missingFields: failures.map((f) => f.instrumentId),
+        warnings: [],
+      },
+      error: navs.length ? null : (lastErr ? { code: lastErr.code, message: lastErr.message, retryAt: lastErr.retryAt }
+        : { code: "unavailable", message: "fund nav: no rows", retryAt: null }),
+      generation,
+    });
+  }
+
+  
+
+
+
+  async function disclosureQuery(q, opts) {
+    const ck = cacheKeyOf("disclosure.list", q);
+    const ttl = ttlMsFor("disclosure.list", opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = await disclosureSvc.list(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "disclosure failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = { list: r.list, date: r.date, rows: r.rows, page: r.page, sources: r.sources, coverage: r.coverage };
+    const providerId = Array.isArray(r.sources) && r.sources.length ? r.sources[0] : null;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: "live" }, fetchedAt);
+    emitUpdate({ capability: "disclosure.list", instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null },
+      quality: { status: "ok", freshness: "live", missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
   async function query(queryArg, optsArg) {
     const opts = optsArg == null ? {} : optsArg;
     metrics.counters.queries++;
@@ -12111,6 +12301,10 @@ function mktCreateService(deps) {
      
     if (q.capability === "instrument.search") return searchInstruments(q, opts);
     if (q.capability === "trading.clock") return localClock(q);
+    
+
+    if (q.capability === "fund.nav.latest") return fundsNavLatestResult(q, opts);
+    if (q.capability === "disclosure.list") return disclosureQuery(q, opts);
     
 
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -12238,6 +12432,26 @@ function mktCreateService(deps) {
         return [errorResult("invalid_data", "macro refresh needs instrumentId")];
       }
       tasks.push({ capability: "macro.series", instrumentId: spec.instrumentId, params: { limit: 120 } });
+    } else if (scope === "funds") {
+      
+
+      const ids = [];
+      const rawIds = Array.isArray(spec.instrumentIds) ? spec.instrumentIds : [];
+      for (const x of rawIds) {
+        if (typeof x === "string" && x && ids.indexOf(x) < 0) ids.push(x);
+      }
+      if (!ids.length) return [];
+      for (let i = 0; i < ids.length; i += MKT_LIMITS.batchMax) {
+        tasks.push({ capability: "fund.nav.latest", params: { instrumentIds: ids.slice(i, i + MKT_LIMITS.batchMax) } });
+      }
+    } else if (scope === "dataCenter") {
+       
+      if (typeof spec.list !== "string" || !spec.list) {
+        return [errorResult("invalid_data", "dataCenter refresh needs list")];
+      }
+      const p = { list: spec.list };
+      if (typeof spec.date === "string" && spec.date) p.date = spec.date;
+      tasks.push({ capability: "disclosure.list", params: p });
     } else {
       return [errorResult("invalid_data", "unknown refresh scope")];   
     }
@@ -12250,7 +12464,9 @@ function mktCreateService(deps) {
 
    
 
-  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search"];
+   
+  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
+    "fund.nav.latest", "disclosure.list"];
 
   const scheduler = mktCreateScheduler({
     now,
@@ -12260,6 +12476,8 @@ function mktCreateService(deps) {
       if (capability === "calendar.economic") return MKT_TTL.calendarMs;
       if (capability === "news.feed") return MKT_TTL.newsMs;
       if (capability === "news.search") return MKT_TTL.newsSearchMs;
+      if (capability === "fund.nav.latest") return MKT_TTL.fundNavMs;
+      if (capability === "disclosure.list") return MKT_TTL.disclosureMs;
        
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;
@@ -12275,9 +12493,11 @@ function mktCreateService(deps) {
       for (const item of due) {
         if (disposed || !enabled) break;
         if (SVC_SCHEDULABLE.indexOf(item.capability) < 0) continue;
-        if (item.capability === "quote.batch") {
+        
+
+        if (item.capability === "quote.batch" || item.capability === "fund.nav.latest") {
           let entry = batchBySubscriber.get(item.demand.subscriberId);
-          if (!entry) { entry = { item, ids: [] }; batchBySubscriber.set(item.demand.subscriberId, entry); }
+          if (!entry) { entry = { item, ids: [], capability: item.capability }; batchBySubscriber.set(item.demand.subscriberId, entry); }
           if (item.instrumentId != null && entry.ids.indexOf(item.instrumentId) < 0) entry.ids.push(item.instrumentId);
           continue;
         }
@@ -12299,11 +12519,12 @@ function mktCreateService(deps) {
       }
       for (const entry of batchBySubscriber.values()) {
         const item = entry.item;
+        const batchCap = entry.capability;
         const ids = entry.ids.length ? entry.ids : (Array.isArray(item.demand.ids) ? item.demand.ids.slice() : []);
         if (!ids.length) continue;
         
 
-        const fastSet = Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
+        const fastSet = batchCap === "quote.batch" && Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
         const normalIds = [];
         const fastIds = [];
         for (const id of ids) (fastSet.indexOf(id) >= 0 ? fastIds : normalIds).push(id);
@@ -12312,22 +12533,34 @@ function mktCreateService(deps) {
         for (let i = 0; i < fastIds.length; i += MKT_LIMITS.batchMax) chunks.push({ ids: fastIds.slice(i, i + MKT_LIMITS.batchMax), fast: true });
         for (const ch of chunks) {
         const chunk = ch.ids;   
-        const q = { capability: "quote.batch", params: { instrumentIds: chunk }, requestId: "sched" };
+        const q = { capability: batchCap, params: { instrumentIds: chunk }, requestId: "sched" };
         query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0, bypassTtl: ch.fast })
           .then((r) => {
             
 
 
+
+
+            if (batchCap === "fund.nav.latest" && r && r.data && Array.isArray(r.data.navs)) {
+              const ts = r.timing && r.timing.fetchedAt != null ? r.timing.fetchedAt : null;
+              for (const nav of r.data.navs) {
+                if (nav && nav.instrumentId != null) scheduler.noteResult(batchCap, nav.instrumentId, ts);
+              }
+              for (const f of r.data.failures || []) {
+                if (f && f.instrumentId != null) scheduler.noteResult(batchCap, f.instrumentId, null);
+              }
+              return;
+            }
             if (r && Array.isArray(r.data)) {
               for (const row of r.data) {
                 if (row && row.instrumentId != null) {
-                  scheduler.noteResult("quote.batch", row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
+                  scheduler.noteResult(batchCap, row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
                 }
               }
               return;
             }
             const ts = r && r.timing ? r.timing.providerTimestamp : null;
-            for (const id of chunk) scheduler.noteResult("quote.batch", id, ts);
+            for (const id of chunk) scheduler.noteResult(batchCap, id, ts);
           })
           .catch(() => {   });
         }
@@ -12803,8 +13036,11 @@ function mktCreateFunds(env) {
     });
   }
 
-   
-  async function navLatest(instrumentIds) {
+  
+
+
+  async function navLatest(instrumentIds, opts) {
+    const skipCache = opts != null && opts.bypassCache === true;
     const ids = Array.isArray(instrumentIds) ? instrumentIds.filter((x) => typeof x === "string" && x !== "") : [];
     if (!ids.length) {
       return [navEnvelope(null, null, { providerId: null }, { fetchedAt: now(), providerTimestamp: null },
@@ -12819,11 +13055,13 @@ function mktCreateFunds(env) {
           { status: "unavailable", freshness: "unknown" }, { code: "unsupported", message: "fund nav: not a fund instrument", retryAt: null });
         continue;
       }
-      const hit = cache.get(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id, MKT_TTL.fundNavMs);
-      if (hit) {
-        out[i] = navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
-          { status: hit.value.status, freshness: hit.value.freshness }, null);
-        continue;
+      if (!skipCache) {
+        const hit = cache.get(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id, MKT_TTL.fundNavMs);
+        if (hit) {
+          out[i] = navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
+            { status: hit.value.status, freshness: hit.value.freshness }, null);
+          continue;
+        }
       }
       missingIdx.push(i);
     }
@@ -15127,7 +15365,9 @@ function mktCreateLifecycle(deps) {
     var scope = typeof s.scope === "string" ? s.scope : "chip";
     if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
     if (scope !== "chip" && scope !== "watchlist" && scope !== "quotes" && scope !== "quote" &&
-        scope !== "calendar" && scope !== "news" && scope !== "macro") {
+        scope !== "calendar" && scope !== "news" && scope !== "macro" &&
+         
+        scope !== "funds" && scope !== "dataCenter") {
       return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
     }
     var quoteIds = null;
@@ -15139,6 +15379,9 @@ function mktCreateLifecycle(deps) {
     if (scope === "macro" && !(typeof s.instrumentId === "string" && s.instrumentId)) {
       return [resultFromError(mktErr("invalid_data", "macro refresh needs instrumentId"))];
     }
+    if (scope === "dataCenter" && !(typeof s.list === "string" && s.list)) {
+      return [resultFromError(mktErr("invalid_data", "dataCenter refresh needs list"))];
+    }
     if (state.role === "owner") {
       if (!verifyOwnershipSync()) {
         ownershipLoss("endpoint_replaced");
@@ -15149,6 +15392,15 @@ function mktCreateLifecycle(deps) {
       if (typeof s.range === "string" && s.range) fwd.range = s.range;
       if (scope === "watchlist") fwd.instrumentIds = watchItemsOf();
       if (scope === "quotes") fwd.instrumentIds = quoteIds;   
+      
+
+      if (scope === "funds") {
+        fwd.instrumentIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] }).slice(0, 200);
+      }
+      if (scope === "dataCenter") {
+        fwd.list = s.list;
+        if (typeof s.date === "string" && s.date) fwd.date = s.date;
+      }
       if (scope === "chip" && !fwd.instrumentId) fwd.instrumentId = chipInstrumentOf();
       if (typeof s.period === "string" && s.period) fwd.period = s.period;
       if (typeof s.fromMs === "number" && Number.isFinite(s.fromMs)) fwd.fromMs = s.fromMs;
@@ -15194,6 +15446,20 @@ function mktCreateLifecycle(deps) {
       }
       if (scope === "macro") {
         return [await proxyQuery({ capability: "macro.series", instrumentId: s.instrumentId, params: { limit: 120 } }, { leaseMs: 0 })];
+      }
+      if (scope === "funds") {
+         
+        var fundIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] });
+        var fundOut = [];
+        for (var fi = 0; fi < fundIds.length; fi += 32) {
+          fundOut.push(await proxyQuery({ capability: "fund.nav.latest", params: { instrumentIds: fundIds.slice(fi, fi + 32) } }, { leaseMs: 0 }));
+        }
+        return fundOut;
+      }
+      if (scope === "dataCenter") {
+        var dcp = { list: s.list };
+        if (typeof s.date === "string" && s.date) dcp.date = s.date;
+        return [await proxyQuery({ capability: "disclosure.list", params: dcp }, { leaseMs: 0 })];
       }
       var chip = (typeof s.instrumentId === "string" && s.instrumentId) || chipInstrumentOf();
       return [await proxyQuery({ capability: "quote.latest", instrumentId: chip, params: {} }, { leaseMs: 0 })];
@@ -15629,6 +15895,46 @@ module.exports = Object.freeze({
         coverage: Object.freeze(Object.assign({}, MKT_HOLIDAY_COVERAGE)),
       }),
       alerts: Object.freeze({ createEngine: mktCreateAlertEngine }),
+      
+
+
+      ledger: mktExportOpt(function () {
+        return Object.freeze({
+          schemaId: LEDGER_SCHEMA_ID,
+          schemaVersion: LEDGER_SCHEMA_VERSION,
+          portfoliosMax: LEDGER_PORTFOLIOS_MAX,
+          positionsMax: LEDGER_POSITIONS_MAX,
+          txMaxPerPortfolio: LEDGER_TX_MAX_PER_PORTFOLIO,
+          docBytesMax: LEDGER_DOC_BYTES_MAX,
+          amountDigits: LEDGER_AMOUNT_DIGITS,
+          navDigits: LEDGER_NAV_DIGITS,
+          txTypes: Object.freeze(LEDGER_TX_TYPES.slice()),
+          instrumentScopes: Object.freeze(LEDGER_INSTRUMENT_SCOPES.slice()),
+          parseDecimal: mktLedgerParseDecimal,
+          formatDecimal: mktLedgerFormatDecimal,
+          add: mktLedgerAdd,
+          sub: mktLedgerSub,
+          cmp: mktLedgerCmp,
+          mul: mktLedgerMul,
+          divRound: mktLedgerDivRound,
+          validateTx: mktLedgerValidateTx,
+          createState: mktLedgerCreateState,
+          applyTx: mktLedgerApplyTx,
+          replay: mktLedgerReplay,
+          positions: mktLedgerPositions,
+          totals: mktLedgerTotals,
+          valuation: mktLedgerValuation,
+          normalizeDoc: mktLedgerNormalizeDoc,
+          realizedByTx: mktLedgerRealizedByTx,
+          previewImport: mktLedgerPreviewImport,
+          importSort: mktLedgerImportSort,
+          confirmPending: mktLedgerConfirmPending,
+          reversalMirror: mktLedgerReversalMirror,
+          effectsOf: mktLedgerEffectsOf,
+          parseCsv: mktLedgerParseCsv,
+          sanitizeCsvRows: mktLedgerSanitizeCsvRows,
+        });
+      }, null),
       instruments: Object.freeze({
         all: mktAllInstruments,
         of: mktInstrumentOf,

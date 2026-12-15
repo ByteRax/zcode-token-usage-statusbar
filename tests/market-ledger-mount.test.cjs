@@ -1,0 +1,484 @@
+"use strict";
+/* M2 portfolio 账本挂载（契约 LK-08/09/§4/§5/§11）：存储（锁/CAS/原子写/损坏隔离）、
+ * portfolio.* 与 ledger.* 动作、隐私门、market_portfolio 派生键、分节投影。
+ * 全程离线：引擎经 deps.marketEngine 注入假引擎（带真引擎纯函数面 core——core.ledger 即
+ * 生产实现）；账本文件落 <dataPath>/market-v4/portfolio-v1.json（夹具临时目录，绝不落个人目录）。
+ * 反例族（契约 §11）：CAS 冲突恰一成功且文件未动、锁 busy、token 进程单槽、损坏只读隔离、
+ * 原子写失败不改盘、privacy 门、PENDING 申购不进持仓、组合上限、负数量/超额卖出、.bak 恢复。 */
+const test = require("node:test");
+const { after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+process.env.ZUSAGE_PLUGIN_RUNTIME = process.env.ZUSAGE_PLUGIN_RUNTIME || require("node:os").tmpdir() + "/zusage-ext-market-test";
+
+const { createRequire } = require("node:module");
+const requirePlugin = createRequire(__filename);
+const { createMarketMount } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+const ENGINE = requirePlugin("../plugins/zcode-token-usage-statusbar/market-engine.cjs");
+const { createCtx, createFakeEngine, flush, wait } = requirePlugin("./helpers/extension-market-harness.cjs");
+
+const liveMounts = new Set();
+async function mountOn(h) {
+  const fake = createFakeEngine();
+  const mount = createMarketMount(h.ctx, { marketEngine: fake.module, runtimeDir: h.runtimeDir });
+  liveMounts.add(mount);
+  await mount.activate();
+  await flush();
+  await wait(20);
+  await flush();
+  return { mount, fake };
+}
+after(() => {
+  for (const m of liveMounts) { try { m.deactivate(); } catch { /* ignore */ } }
+  liveMounts.clear();
+});
+
+const toolsOf = (h) => h.registeredViews.market.tools;
+const actOf = (h) => (input) => toolsOf(h).market_action.run(input, { view: { id: "v1" } });
+const snapOf = (h) => (section) => toolsOf(h).market_snapshot.run({ section, params: {} });
+const ledgerPathOf = (h) => path.join(h.dataPath, "market-v4", "portfolio-v1.json");
+const ledgerDirOf = (h) => path.join(h.dataPath, "market-v4");
+const readLedgerFile = (h) => { try { return fs.readFileSync(ledgerPathOf(h), "utf8"); } catch { return null; } };
+const readConfigFile = (h) => JSON.parse(fs.readFileSync(path.join(h.runtimeDir, "market-v4-config.json"), "utf8"));
+
+/* 造一笔合法 BUY 交易的入参。 */
+const buyTx = (over) => Object.assign({ type: "BUY", instrumentId: "fund:CN:000001", tradeDate: "2026-12-15",
+  quantityDecimal: "100", unitPriceDecimal: "10", currency: "CNY" }, over || {});
+
+async function createPortfolio(act, name, i) {
+  const r = await act({ action: "portfolio.create", name: name + (i == null ? "" : " " + i) });
+  assert.equal(r.ok, true, "create " + name + ": " + JSON.stringify(r.error || ""));
+  return r.data;
+}
+
+/* ================================================================== 基本生命周期与派生键 */
+test("[LM-01] create/rename/remove 往返：revision 单调、market_portfolio 派生维护、remove 落 .bak、孤儿交易出清", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const p1 = await createPortfolio(act, "长期");
+    assert.match(p1.id, /^pf/);
+    assert.equal(p1.revision, 1);
+    // 归一形状直接读文件（契约 LK-09 schema 裁决）
+    const raw1 = JSON.parse(readLedgerFile(h));
+    assert.equal(raw1.schema, "raxbox.market.portfolio/1");
+    assert.equal(raw1.revision, 1);
+    assert.equal(raw1.portfolios[0].costingMethod, "WAC");
+    assert.equal(raw1.portfolios[0].baseCurrency, "CNY");
+    // 配置派生键：存在组合 → enabled true + lastPortfolioId
+    assert.deepEqual(readConfigFile(h).market_portfolio, { enabled: true, lastPortfolioId: p1.id });
+    // rename
+    const rr = await act({ action: "portfolio.rename", portfolioId: p1.id, name: "长线配置" });
+    assert.equal(rr.ok, true);
+    assert.equal(JSON.parse(readLedgerFile(h)).portfolios[0].name, "长线配置");
+    // 重名拒
+    const p2 = await createPortfolio(act, "短线");
+    const dup = await act({ action: "portfolio.rename", portfolioId: p2.id, name: "长线配置" });
+    assert.deepEqual([dup.ok, dup.error.code, dup.error.detail], [false, "invalid-input", "name"]);
+    // remove：confirm 缺省拒；带 confirm 落 .bak；market_portfolio 派生回 false（还有另一个组合时 enabled 保持 true）
+    const noConfirm = await act({ action: "portfolio.remove", portfolioId: p2.id });
+    assert.deepEqual([noConfirm.ok, noConfirm.error.detail], [false, "confirm"]);
+    const rm = await act({ action: "portfolio.remove", portfolioId: p2.id, confirm: true });
+    assert.equal(rm.ok, true);
+    assert.equal(rm.data.backup, "portfolio-v1.json.bak");
+    assert.ok(fs.existsSync(path.join(ledgerDirOf(h), "portfolio-v1.json.bak")), ".bak 落盘");
+    const rawAfter = JSON.parse(readLedgerFile(h));
+    assert.equal(rawAfter.portfolios.length, 1);
+    assert.deepEqual(readConfigFile(h).market_portfolio, { enabled: true, lastPortfolioId: rawAfter.portfolios[0].id });
+    // 删空 → enabled 回 false
+    const rm2 = await act({ action: "portfolio.remove", portfolioId: rawAfter.portfolios[0].id, confirm: true });
+    assert.equal(rm2.ok, true);
+    assert.deepEqual(readConfigFile(h).market_portfolio, { enabled: false, lastPortfolioId: null });
+    // 幂等边界：不存在的组合 remove（confirm）→ invalid-input portfolioId
+    const ghost = await act({ action: "portfolio.remove", portfolioId: "pf-nope", confirm: true });
+    assert.deepEqual([ghost.ok, ghost.error.detail], [false, "portfolioId"]);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 组合上限 */
+test("[LM-02] 组合上限 20：第 21 个拒（invalid-input portfolios-max），前 20 个正常", { timeout: 30000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    for (let i = 0; i < 20; i++) await createPortfolio(act, "组合", String(i).padStart(2, "0"));
+    const over = await act({ action: "portfolio.create", name: "第 21 个" });
+    assert.deepEqual([over.ok, over.error.code, over.error.detail], [false, "invalid-input", "portfolios-max"]);
+    assert.equal(JSON.parse(readLedgerFile(h)).portfolios.length, 20, "文件未动");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== CAS */
+test("[LM-03] CAS：过期 expectedRevision 的 confirm → conflict 且文件未动；新 revision 重试恰一成功", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "CAS");
+    const before = readLedgerFile(h);
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    assert.equal(pv.ok, true, JSON.stringify(pv.error || ""));
+    const revNow = JSON.parse(before).revision;
+    // 先用另一动作推进 revision（改名），旧令牌的 expectedRevision 立刻过期
+    await act({ action: "portfolio.rename", portfolioId: pf.id, name: "CAS2" });
+    const stale = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: revNow });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, "conflict");
+    assert.equal(JSON.parse(readLedgerFile(h)).revision, revNow + 1, "冲突不落盘");
+    assert.ok(readLedgerFile(h) !== before, "文件内容已推进（rename 那次）");
+    // 令牌已放回：携带新 revision 重试成功（失败放回可携新 revision 重试，契约 §4）
+    const cur = JSON.parse(readLedgerFile(h)).revision;
+    const retry = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: cur });
+    assert.equal(retry.ok, true, JSON.stringify(retry.error || ""));
+    const afterRetry = JSON.parse(readLedgerFile(h));
+    assert.equal(afterRetry.revision, cur + 1);
+    assert.equal(afterRetry.transactions.length, 1);
+    // 同令牌重放：一次性作废
+    const replay = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: cur + 1 });
+    assert.deepEqual([replay.ok, replay.error.detail], [false, "token-expired"]);
+    assert.equal(JSON.parse(readLedgerFile(h)).revision, cur + 1, "重放不落盘");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 锁 busy */
+test("[LM-04] 锁被占 → busy 且不等待死锁后照常回收；占位者释放后动作恢复", { timeout: 30000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const lockPath = path.join(ledgerDirOf(h), "portfolio-v1.json.lock");
+    fs.mkdirSync(ledgerDirOf(h), { recursive: true });
+    const fd = fs.openSync(lockPath, "wx");   // 模拟另一窗口持有锁（pid=本进程 → 活持有者，不回收）
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token: "held", createdAt: Date.now() }), "utf8");
+    const t0 = Date.now();
+    const busy = await act({ action: "portfolio.create", name: "挤不进" });
+    const waited = Date.now() - t0;
+    assert.equal(busy.ok, false);
+    assert.equal(busy.error.code, "busy");
+    assert.ok(waited >= 1500, "等待窗口内不抢活持有者的锁（waitMs≈2s）");
+    fs.closeSync(fd);
+    fs.unlinkSync(lockPath);   // 释放
+    const ok = await act({ action: "portfolio.create", name: "挤得进" });
+    assert.equal(ok.ok, true, JSON.stringify(ok.error || ""));
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== token 进程单槽 */
+test("[LM-05] token 单槽（R1-A09 C3）：陌生 token 拒、过期拒、同进程重放拒 token-expired", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "TTL");
+    const stranger = await act({ action: "ledger.transaction.confirm", token: "led-deadbeef", expectedRevision: 1 });
+    assert.deepEqual([stranger.ok, stranger.error.detail], [false, "token-expired"]);
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    const fake = await act({ action: "ledger.transaction.confirm", token: pv.data.token + "x", expectedRevision: pf.revision });
+    assert.equal(fake.error.detail, "token-expired");
+    // 一次成功后槽已清：同一 token 再 confirm → token-expired（同进程重放拒）
+    const ok = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    assert.equal(ok.ok, true);
+    const again = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    assert.deepEqual([again.ok, again.error.detail], [false, "token-expired"]);
+    /* 语义钉（契约 §4 / §11 并发族）：token 存于执行 preview 的那个挂载进程内存——跨窗口 / 跨进程
+     * confirm 必然 token-expired 且不落盘，属预期行为不是缺陷。本套件单进程，跨进程路径无 I/O 可断言
+     * （槽不落盘、不进任何文件），故以注释钉语义、由同进程重放反例覆盖拒收路径。 */
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 损坏只读隔离 */
+test("[LM-06] 损坏文件：corrupt:true 只读隔离＋.corrupt-<ts> 留证＋原件字节不动；写动作拒 corrupt", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    fs.mkdirSync(ledgerDirOf(h), { recursive: true });
+    const corrupt = "{schema:raxbox.market.portfolio/1 不完整 JSON";
+    fs.writeFileSync(ledgerPathOf(h), corrupt, "utf8");
+    const snap = await snapOf(h)("portfolio");
+    assert.equal(snap.ok, true, "损坏不是错误：分节如实降级");
+    assert.equal(snap.data.corrupt, true);
+    assert.deepEqual(snap.data.portfolios, []);
+    const evid = fs.readdirSync(ledgerDirOf(h)).filter((f) => f.startsWith("portfolio-v1.json.corrupt-"));
+    assert.equal(evid.length, 1, "留证一份");
+    assert.equal(fs.readFileSync(path.join(ledgerDirOf(h), evid[0]), "utf8"), corrupt, "留证内容一致");
+    assert.equal(readLedgerFile(h), corrupt, "原件字节不动（只读隔离，不自动重建）");
+    const w = await act({ action: "portfolio.create", name: "写不进" });
+    assert.deepEqual([w.ok, w.error.code], [false, "corrupt"]);
+    const txp = await act({ action: "ledger.transaction.preview", portfolioId: "pf-x", tx: buyTx() });
+    assert.equal(txp.ok, false);
+    assert.equal(txp.error.code, "corrupt");
+    assert.equal(readLedgerFile(h), corrupt, "动作失败后原件仍未动");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 原子写失败 */
+test("[LM-07] 原子写失败（模拟 rename 抛错）：不改盘、无临时文件残留、回执 ledger-write-failed", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const origRename = fs.renameSync;
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "首次成功");
+    const good = readLedgerFile(h);
+    fs.renameSync = () => { throw Object.assign(new Error("simulated rename failure"), { code: "EPERM" }); };
+    const failed = await act({ action: "portfolio.create", name: "rename 会炸" });
+    fs.renameSync = origRename;
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error.code, "ledger-write-failed");
+    assert.equal(readLedgerFile(h), good, "原文件未动");
+    assert.deepEqual(JSON.parse(readLedgerFile(h)).portfolios.map((p) => p.name), ["首次成功"]);
+    const residues = fs.readdirSync(ledgerDirOf(h)).filter((f) => f.startsWith(".portfolio-v1.tmp."));
+    assert.deepEqual(residues, [], "临时文件已清");
+    // 恢复后可继续写
+    const ok = await act({ action: "portfolio.create", name: "恢复后可写" });
+    assert.equal(ok.ok, true, JSON.stringify(ok.error || ""));
+    mount.deactivate();
+  } finally {
+    fs.renameSync = origRename;
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 隐私门 */
+test("[LM-08] privacy 门：privacy:on 时 portfolio 金额 null+masked、export 无 confirm 拒 privacy-locked、带 confirm 放行", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "隐私");
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    // 隐私关：金额可见（合法位）；cost = 100×10 = 1000（core/10-ledger 移动加权）
+    const open = await snapOf(h)("portfolio");
+    assert.equal(open.data.privacy.on, false);
+    const rowOpen = open.data.portfolios[0];
+    assert.equal(rowOpen.totals.masked, false);
+    assert.equal(rowOpen.totals.cost, "1000");
+    assert.equal(rowOpen.totals.marketValue, null, "价格源缺席：市值 null（不见 0）");
+    assert.equal(rowOpen.totals.coverage, "partial");
+    // 开隐私（动作写 market_privacy_mode）
+    const ps = await act({ action: "portfolio.privacy.set", on: true });
+    assert.equal(ps.ok, true);
+    const masked = await snapOf(h)("portfolio");
+    assert.equal(masked.data.privacy.on, true);
+    const rowMasked = masked.data.portfolios[0];
+    assert.equal(rowMasked.totals.masked, true);
+    assert.deepEqual([rowMasked.totals.cost, rowMasked.totals.marketValue, rowMasked.totals.realized], [null, null, null]);
+    // 导出隐私门
+    const locked = await act({ action: "ledger.export", portfolioId: pf.id, format: "json" });
+    assert.deepEqual([locked.ok, locked.error.code], [false, "privacy-locked"]);
+    const allowed = await act({ action: "ledger.export", portfolioId: pf.id, format: "json", confirm: true });
+    assert.equal(allowed.ok, true, JSON.stringify(allowed.error || ""));
+    const exported = JSON.parse(allowed.data.payload);
+    assert.equal(exported.schema, "raxbox.market.portfolio/1");
+    assert.equal(exported.transactions.length, 1);
+    // 关回隐私：无需 confirm 即可导出
+    await act({ action: "portfolio.privacy.set", on: false });
+    const free = await act({ action: "ledger.export", portfolioId: pf.id, format: "json" });
+    assert.equal(free.ok, true);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== PENDING 申购端到端 */
+test("[LM-09] PENDING 申购不进持仓（端到端）：preview→confirm 后投影 openPositions 0、counts.pending 1、coverage full", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "申购");
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id,
+      tx: { type: "SUBSCRIBE", instrumentId: "fund:CN:000001", tradeDate: "2026-12-15", grossDecimal: "1000", currency: "CNY" } });
+    assert.equal(pv.ok, true, JSON.stringify(pv.error || ""));
+    assert.equal(pv.data.summary.type, "SUBSCRIBE");
+    assert.equal(pv.data.ttlMs, 5 * 60 * 1000);
+    // 挂载把申赎归为 PENDING（v1：待确认不计虚构份额）——预览影响为 0（不进持仓）
+    assert.equal(pv.data.summary.impact.quantity, "0");
+    const cf = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    assert.equal(cf.ok, true, JSON.stringify(cf.error || ""));
+    const snap = await snapOf(h)("portfolio");
+    const row = snap.data.portfolios[0];
+    assert.equal(row.counts.pending, 1, "PENDING 计数在");
+    assert.equal(row.counts.openPositions, 0, "不进持仓");
+    assert.equal(row.totals.cost, "0");
+    assert.equal(row.totals.coverage, "full", "无在持 → 无估值债");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 负数量 / 超额卖出 */
+test("[LM-10] 动作路径拒绝：负数量 invalid-input；超额卖出 confirm 时 insufficient-position、令牌放回可重试、文件未动", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "风控");
+    const neg = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx({ quantityDecimal: "-5" }) });
+    assert.deepEqual([neg.ok, neg.error.code, neg.error.detail], [false, "invalid-input", "quantityDecimal"]);
+    assert.deepEqual(JSON.parse(readLedgerFile(h)).transactions, [], "预览失败不落盘");
+    // 建仓 100 股
+    const pvBuy = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    await act({ action: "ledger.transaction.confirm", token: pvBuy.data.token, expectedRevision: pf.revision });
+    // 超额卖出 200：preview 干跑就拒（core/10-ledger insufficient-position）
+    const over = await act({ action: "ledger.transaction.preview", portfolioId: pf.id,
+      tx: { type: "SELL", instrumentId: "fund:CN:000001", tradeDate: "2026-12-16", quantityDecimal: "200", unitPriceDecimal: "11", currency: "CNY" } });
+    assert.deepEqual([over.ok, over.error.code, over.error.detail], [false, "insufficient-position", "quantity"]);
+    // 合法部分卖出走 confirm 失败路径（人为制造 revision 冲突）→ 令牌放回 → 新 revision 重试成功
+    const pvSell = await act({ action: "ledger.transaction.preview", portfolioId: pf.id,
+      tx: { type: "SELL", instrumentId: "fund:CN:000001", tradeDate: "2026-12-16", quantityDecimal: "40", unitPriceDecimal: "11", currency: "CNY" } });
+    assert.equal(pvSell.ok, true);
+    const curRev = JSON.parse(readLedgerFile(h)).revision;
+    await act({ action: "portfolio.rename", portfolioId: pf.id, name: "风控2" });   // 推进 revision
+    const conflict = await act({ action: "ledger.transaction.confirm", token: pvSell.data.token, expectedRevision: curRev });
+    assert.equal(conflict.error.code, "conflict");
+    const newRev = JSON.parse(readLedgerFile(h)).revision;
+    const retry = await act({ action: "ledger.transaction.confirm", token: pvSell.data.token, expectedRevision: newRev });
+    assert.equal(retry.ok, true, "失败放回：携新 revision 重试成功");
+    const after = JSON.parse(readLedgerFile(h));
+    assert.equal(after.revision, newRev + 1);
+    assert.equal(after.transactions.length, 2);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 导入 */
+test("[LM-11] 导入：json 白名单＋批内/对既有重复检测＋整批单事务；csv 表头映射＋公式前缀消毒；跨组合行拒", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "导入");
+    // 既有 1 笔
+    const pv0 = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    await act({ action: "ledger.transaction.confirm", token: pv0.data.token, expectedRevision: pf.revision });
+    const mk = (id, over) => Object.assign({ id, type: "BUY", instrumentId: "fund:CN:000002", tradeDate: "2026-12-01",
+      quantityDecimal: "10", unitPriceDecimal: "2", currency: "CNY", createdAt: "2026-12-01T09:00:00" }, over || {});
+    const json = JSON.stringify([
+      mk("imp-001"),
+      mk("imp-002", { type: "MERGE" }),   // 不支持类型 → rejected
+      mk("imp-001"),                       // 批内重复
+      mk("imp-003", { id: "tx-" + "x".repeat(3), createdAt: "2025-01-01T00:00:00" }),   // 合法（乱序 createdAt）
+    ]);
+    const pv = await act({ action: "ledger.import.preview", portfolioId: pf.id, json });
+    assert.equal(pv.ok, true, JSON.stringify(pv.error || ""));
+    assert.equal(pv.data.summary.counts.accepted, 2);
+    assert.equal(pv.data.summary.counts.rejected, 1, "MERGE → rejected");
+    assert.equal(pv.data.summary.counts.duplicates, 1, "批内重复检出");
+    // 对既有重复：imp-001 已入账后再导入同 id → duplicates 检出（token 单槽：先确认再预览，预览会占槽）
+    const cf = await act({ action: "ledger.import.confirm", token: pv.data.token, expectedRevision: JSON.parse(readLedgerFile(h)).revision });
+    assert.equal(cf.ok, true, JSON.stringify(cf.error || ""));
+    const after = JSON.parse(readLedgerFile(h));
+    assert.equal(after.transactions.length, 3, "整批 2 笔入账＋既有 1 笔");
+    const dupExisting = await act({ action: "ledger.import.preview", portfolioId: pf.id, json: JSON.stringify([mk("imp-001")]) });
+    assert.equal(dupExisting.data.summary.counts.duplicates, 1, "对既有流水重复检出");
+    assert.equal(dupExisting.data.summary.counts.accepted, 0);
+    // csv：表头映射＋公式前缀消毒＋跨组合行拒
+    const csvHeader = "id,type,instrumentId,tradeDate,quantityDecimal,unitPriceDecimal,currency,createdAt,portfolioId";
+    const csv = [
+      csvHeader,
+      `imp-c1,BUY,fund:CN:000003,2026-12-02,5,3,CNY,2026-12-02T09:00:00,${pf.id}`,
+      `imp-c2,BUY,=SUM(A1:A2),2026-12-03,5,3,CNY,2026-12-03T09:00:00,${pf.id}`,   // 公式前缀 → 消毒（进 rejected）
+      `imp-c3,BUY,fund:CN:000003,2026-12-04,5,3,CNY,2026-12-04T09:00:00,pf-other`,   // 跨组合行 → rejected
+    ].join("\r\n");
+    const pvCsv = await act({ action: "ledger.import.preview", portfolioId: pf.id, csv });
+    assert.equal(pvCsv.ok, true, JSON.stringify(pvCsv.error || ""));
+    assert.equal(pvCsv.data.summary.sanitized >= 1, true, "公式前缀被消毒并报告");
+    assert.equal(pvCsv.data.summary.counts.accepted, 1);
+    assert.equal(pvCsv.data.summary.counts.rejected, 2);
+    const cfCsv = await act({ action: "ledger.import.confirm", token: pvCsv.data.token, expectedRevision: JSON.parse(readLedgerFile(h)).revision });
+    assert.equal(cfCsv.ok, true);
+    assert.equal(cfCsv.data.imported, 1);
+    // json/csv 同给拒
+    const both = await act({ action: "ledger.import.preview", portfolioId: pf.id, json: "[]", csv: "x" });
+    assert.equal(both.ok, false);
+    // 尺寸门：>256KB 整体拒（契约 §4 导入上限）
+    const bigRow = mk("big", { note: "x".repeat(180) });
+    const big = await act({ action: "ledger.import.preview", portfolioId: pf.id,
+      json: JSON.stringify(Array.from({ length: 1600 }, (_, i) => Object.assign({}, bigRow, { id: "big-" + i }))) });
+    assert.equal(big.ok, false);
+    assert.equal(big.error.code, "invalid-input");
+    assert.equal(big.error.detail, "too-large");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== .bak 恢复预览 */
+test("[LM-12] .bak 恢复预览：remove 落的备份过 core/10-ledger 归一（恢复路径可行）", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "备份");
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    const rm = await act({ action: "portfolio.remove", portfolioId: pf.id, confirm: true });
+    assert.equal(rm.ok, true);
+    const bakText = fs.readFileSync(path.join(ledgerDirOf(h), "portfolio-v1.json.bak"), "utf8");
+    const bak = JSON.parse(bakText);
+    const norm = ENGINE.core.ledger.normalizeDoc(bak, null);
+    assert.equal(norm.ok, true, "备份过归一器：恢复可行（UI 恢复引导的数据前提）");
+    assert.equal(norm.doc.portfolios.length, 1);
+    assert.equal(norm.doc.transactions.length, 1);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 导出 csv 与空账本投影 */
+test("[LM-13] 空账本投影＝空 portfolios 数组（不是错误）；export csv 含表头与行；未知组合拒", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const empty = await snapOf(h)("portfolio");
+    assert.equal(empty.ok, true);
+    assert.deepEqual(empty.data.portfolios, []);
+    assert.equal(empty.data.corrupt, undefined);
+    assert.equal(empty.data.baseCurrency, "CNY");
+    const pf = await createPortfolio(act, "导出");
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    const exp = await act({ action: "ledger.export", portfolioId: pf.id, format: "csv" });
+    assert.equal(exp.ok, true);
+    const lines = exp.data.payload.split("\r\n");
+    assert.ok(lines[0].startsWith("id,portfolioId,instrumentId,type"), "表头＝冻结列序");
+    assert.equal(lines.length, 2, "一行数据");
+    assert.ok(lines[1].includes("BUY"));
+    const ghost = await act({ action: "ledger.export", portfolioId: "pf-nope", format: "json" });
+    assert.deepEqual([ghost.ok, ghost.error.detail], [false, "portfolioId"]);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
