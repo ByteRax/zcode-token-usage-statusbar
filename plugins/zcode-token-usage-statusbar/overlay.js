@@ -95959,7 +95959,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
         var centerStale = zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient;
         if ((!zuThemeClient || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
-        if (panel.classList.contains("open") && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
+        if (panel.classList.contains("open") && typeof zuThemeNavAtBuild !== "undefined" && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
         else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
