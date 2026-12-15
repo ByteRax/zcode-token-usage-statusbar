@@ -1,7 +1,5 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
@@ -195,7 +193,8 @@ test('胶囊分界侧别：锚上方格 -1（系统胶囊左）、下方格 +1�
 });
 
 /* ---------- 2. 集成契约钉（构建产物关键锚点） ---------- */
-const overlay = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const overlay = readOverlaySource();   // 带注释的分片拼接：本文件的源码契约断言以行尾注释为锚，产物不带注释
 
 test('配置键与读取链落位（00-boot）', () => {
   assert.ok(overlay.includes('csLayout: "zusage3.csLayout"'), 'LS 键');
@@ -322,6 +321,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v794）', () => {
-  assert.ok(overlay.includes('var VERSION = "v794"'), 'v794（ZCode 4.2.1 性能补丁真机验收登记）');
+test('VERSION 台账已升版（v795）', () => {
+  assert.ok(overlay.includes('var VERSION = "v795"'), 'v795（构建产物去注释、二维码图重编码）');
 });

@@ -13,6 +13,7 @@
   python3 scripts/build_puller.py          # 从 src/puller/*.cjs 生成根 model-puller.cjs
   python3 scripts/build_puller.py --check  # 仅校验根 model-puller.cjs 是否与模块源码一致
 """
+import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -28,6 +29,16 @@ def list_parts(src_dir=SRC_DIR):
     if not src_dir.is_dir():
         return []
     return sorted(p for p in src_dir.iterdir() if p.is_file() and PART_RE.match(p.name))
+
+
+def _strip_js_comments(text):
+    """去注释：按路径载入同目录共享模块 scripts/js_strip_comments.py，用到时才载入——不依赖调用方把 scripts/
+    放进 sys.path，局部检出（只拷了构建脚本、分片数不足以触发去注释的树）也不会在导入期缺文件。"""
+    path = Path(__file__).resolve().with_name("js_strip_comments.py")
+    spec = importlib.util.spec_from_file_location("js_strip_comments", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.strip_js_comments(text)
 
 
 def assemble_bytes(src_dir=SRC_DIR):
@@ -50,7 +61,10 @@ def assemble_bytes(src_dir=SRC_DIR):
         except UnicodeDecodeError as exc:
             raise ValueError(f"分片非 UTF-8: {part.name}: {exc}") from None
         chunks.append(data)
-    return b"".join(chunks), parts
+    raw_bytes = b"".join(chunks)
+    if len(parts) >= 3:
+        return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), parts
+    return raw_bytes, parts
 
 
 def main(argv=None, root=ROOT):

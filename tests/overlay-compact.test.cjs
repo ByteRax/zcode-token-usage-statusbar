@@ -1,9 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const source = readOverlaySource();   // 带注释的分片拼接：本文件的源码契约断言以行尾注释为锚，产物不带注释
 
 /* 面板关闭态不在文档：经齿轮公开打开路径拿到面板引用，
  * 再摘回关闭态基线（与既有用例「创建即在文档」时代等价：已挂载、无 .open）。 */

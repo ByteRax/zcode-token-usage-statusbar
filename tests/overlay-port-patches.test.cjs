@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { readOverlaySource, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const { readOverlaySource, readOverlayProduct, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
 const source = readOverlaySource('overlay.js');
 const pluginSource = fs.readFileSync(path.join(__dirname, '..', 'plugins', 'zcode-token-usage-statusbar', 'overlay.js'), 'utf8');
@@ -212,5 +212,5 @@ test('补丁落到三处派发点与两处锚点，插件副本同步', () => {
   assert.match(source, /var c = composerCardOf\(composer\);/);
   assert.match(source, /return anchorCardOf\(el\);/);
   assert.doesNotMatch(source, /var c = cardOf\(composer\);/);       // 旧锚点调用不得残留
-  assert.equal(pluginSource, source);                               // 插件打包副本与根文件一致
+  assert.equal(pluginSource, readOverlayProduct());                  // 插件打包副本与根产物一致（副本是去注释产物的拷贝，不是分片拼接）
 });

@@ -32,7 +32,8 @@ function extractSkillName(source) {
   return vm.runInNewContext(source.slice(start, end) + '\nzuSkillName;', {});
 }
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const source = readOverlaySource();   // 带注释的分片拼接：本文件的源码契约断言以行尾注释为锚，产物不带注释
 
 for (const lang of ['zh', 'en']) {
   const speedView = extractSpeedView(source, lang);

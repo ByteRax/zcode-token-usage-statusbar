@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { getNamedSlice, sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs');
+const { getNamedSlice, sliceOverlay, readOverlayPart, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 const helpers = getNamedSlice('barOrderHelpers');
 const NOW = 1700000000000;
@@ -265,8 +265,7 @@ test('zuRcWantsSamples（真实实现）：总开关关着时顶栏 / Tooltip �
 /* 面板重建后的通用复选框回填（06 分片）：资源中心分区的复选框不按 state.show 回填。
    它们的勾选态由分片按自己的配置渲染；按 data-k 对不上号地写一遍，切语言后会闪出错的勾选态（审查 R3）。 */
 const backfillSlice = sliceOverlay('panel.querySelectorAll("input[type=checkbox][data-k]").forEach(function (cb) {\n        /* 资源中心分区', 'var ovInput = panel.querySelector(".zu-ctxov");');
-const backfillSites = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'overlay.js'), 'utf8')
-  .match(/panel\.querySelectorAll\("input\[type=checkbox\]\[data-k\]"\)\.forEach\(function \(cb\) \{\n\s*\/\* 资源中心分区(?:[^\n]*\n)*?\s*if \(cb\.closest && cb\.closest\("\.zu-rc"\)\) return;/g) || [];
+const backfillSites = readOverlaySource().match(/panel\.querySelectorAll\("input\[type=checkbox\]\[data-k\]"\)\.forEach\(function \(cb\) \{\n\s*\/\* 资源中心分区(?:[^\n]*\n)*?\s*if \(cb\.closest && cb\.closest\("\.zu-rc"\)\) return;/g) || [];
 test('面板重建的通用复选框回填：跳过资源中心分区（.zu-rc），其余复选框照旧按 state.show 回填', () => {
   const rcMaster = { dataset: { k: 'sysmon' }, checked: true, closest: (sel) => (sel === '.zu-rc' ? {} : null) };
   const git = { dataset: { k: 'git' }, checked: false, closest: () => null };
