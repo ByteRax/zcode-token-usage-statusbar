@@ -70,6 +70,12 @@ class ReleaseIntegrationTests(unittest.TestCase):
         for name in source_tool.SYNC_FILES:
             (self.root / name).write_bytes(self.source_bytes[source_tool.PREFIX + name])
         (self.root / "release_tool.py").write_bytes((ROOT / "release_tool.py").read_bytes())
+        # 构建脚本按「自身同目录」路径载入的共享模块也要进夹具仓库：#943 起产物在构建期去注释，
+        # scripts/build_overlay.py 缺了 scripts/js_strip_comments.py 会在 publish 的现建步骤（先于
+        # preflight）抛 FileNotFoundError，三条 publish 用例全红（每日巡检 2026-12-16 WDA-269）。
+        (self.root / "scripts").mkdir(exist_ok=True)
+        (self.root / "scripts/js_strip_comments.py").write_bytes(
+            (ROOT / "scripts/js_strip_comments.py").read_bytes())
         # 油猴脚本不入库、publish 时按发布源码现建：夹具带真实构建输入
         # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
         self.script_bytes = {}
