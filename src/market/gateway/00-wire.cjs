@@ -15,6 +15,7 @@ var MKT_GW_MAX_CONNECTIONS = 8;
 var MKT_GW_IDLE_CLOSE_MS = 5000;
 var MKT_GW_LEASE_MAX_MS = 120000;
 var MKT_GW_CLOSE_GRACE_MS = 500;
+var MKT_GW_DUMMY_AUTH = "0000000000000000000000000000000000000000000000000000000000000000"; // 服务端身份预核用的哑认证材料（64 个 0：形状合法、必不对）
 
 // 角色：V4.0（NO_MCP）起只有 peer。market MCP 服务与其角色一并移除；旧角色名在握手即被拒（bad_frame）。
 var MKT_GW_ROLES = { peer: 1 };
@@ -166,9 +167,23 @@ function mktGwHandshakeOk(generation, instanceId) {
   return { v: MKT_GW_PROTOCOL_V, ok: true, generation: generation, instanceId: mktScrubText(String(instanceId == null ? "" : instanceId)) };
 }
 
-function mktGwHandshakeError(error) {
+// 服务端证知（challenge–response）：认证不过的握手，服务端在 unauthorized 应答里带上
+// proof = HMAC-SHA256(认证材料, "zusage-market-gw-owner-proof/v1|" + 握手里的 instanceId 当 nonce)。
+// 只持有认证材料的进程（同一用户的 owner）算得出；应答不透露认证材料，也不透露任何可复用的身份标签——
+// 客户端每次换随机 nonce，录下来的旧应答对不上新 nonce。win32 的管道名字空间全机共享，客户端据此在交出认证材料
+// 之前先核对服务端身份（gateway/20-client mktGwVerifyOwner、lifecycle/00-owner mktProbeOwner）。
+// 不经 mktScrubText：它是逐字节核对的消息认证码，不是给人看的文本。
+function mktGwOwnerProof(token, nonce) {
+  if (typeof token !== "string" || !token || typeof nonce !== "string" || !nonce) return "";
+  return mktGwCrypto.createHmac("sha256", token).update("zusage-market-gw-owner-proof/v1|" + nonce, "utf8").digest("hex");
+}
+
+// unauthorized 的应答带 proof（见 mktGwOwnerProof；extra.proof 缺省或为空时不带这个字段）；其余失败码的应答形状不变。
+function mktGwHandshakeError(error, extra) {
   var code = mktIsOwn(MKT_GW_HANDSHAKE_ERRORS, error) ? error : "bad_frame";
-  return { v: MKT_GW_PROTOCOL_V, ok: false, error: code };
+  var out = { v: MKT_GW_PROTOCOL_V, ok: false, error: code };
+  if (code === "unauthorized" && extra && typeof extra.proof === "string" && extra.proof) out.proof = extra.proof;
+  return out;
 }
 
 function mktGwRequestOk(id, generation, result) {

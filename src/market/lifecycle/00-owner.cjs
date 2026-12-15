@@ -1,11 +1,17 @@
 // ===== lifecycle/00-owner.cjs · owner 选举、描述符与认证材料 =====
 // 依据：架构分册 specs/market-architecture.md §5（选举算法、§5.2.5 stale 清理六步、§5.3 前置条件、§5.4 自证与失去、
-// §5.8 Windows 本阶段不启用引擎——本片的选举、自证与退场全部以「端点是一个 socket 文件」为前提，只在 POSIX 上运行）。
+// §5.8 Windows：端点是具名管道，没有 socket 文件 / inode / stale 清理，按各函数内的 win32 分支走）。
 // 总纲 §5.3「禁止删除仍存活 owner 的 socket」。
 // macOS 实测（2026-12-04，Node 26 / darwin 27）：connect 到普通文件/目录 → ENOTSOCK；
 // 不存在路径 → ENOENT；SIGKILL 残留 socket → ECONNREFUSED（且干净 close 会自动摘文件）。
 // 因此 POSIX 的「明确的无监听」判定码 = ECONNREFUSED | ENOENT | ENOTSOCK（ENOTSOCK 是规格
 // 之外补充的，普通文件永远不会是监听者；已列入最终回复待主 Agent 确认）。
+// Windows 实测（2026-12-15，Node 24.21 / 26、win32 26300）：端点必须是显式的 \\.\pipe\ 名——带盘符的文件路径 listen 直接
+// EACCES（不是「任意字符串都当管道名」）；首 listen 者胜，后来者 EADDRINUSE；无监听时 connect 报 ENOENT（已在
+// 无监听判定表内）；持有进程被杀后管道名立即消失，server.close() 之后要到在途连接全部销毁才放开（网关关停序排空
+// ≤500ms 后强拆）——没有残留端点文件，不需要 stale 清理与占位目录；管道名没有长度预算；对管道名 stat 时灵时不灵
+// （有连接时直接 EBUSY），inode 不能当身份。管道名字空间全机共享：任何本机用户都能先占一个名字，所以 win32 上
+// 交出认证材料之前先核对服务端身份（mktProbeOwner 的 verifyOwner、gateway/20-client 的 mktGwVerifyOwner）。
 
 var mktFs = require("node:fs");
 var mktPath = require("node:path");
@@ -24,6 +30,9 @@ var MKT_PLACEHOLDER_MARK = "retire"; // 监听退场占位目录里的标记文�
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
 var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
+// Windows 端点前缀：\\.\pipe\ 是本机管道名字空间（扁平、无路径长度限制），名字后缀由 market 目录规范形式的哈希得出
+//（mktCanonicalWinDir）
+var MKT_PIPE_PREFIX = "\\\\.\\pipe\\zusage-market-";
 
 function mktIsWindows() {
   return process.platform === "win32";
@@ -43,14 +52,47 @@ function mktMarketDirOf(dataPath) {
 // POSIX socket 路径按字节计（UTF-8，不含结尾 NUL）的上限：macOS 取 103、Linux sun_path 108 取 107——保守值，
 // 带 NUL 结尾、任何本机工具都连得上（macOS 上 Node 可到 104，那是靠不结尾的写法）。市场 MCP 已删除，这个上限
 // 不再是为它保留的，只是没有放宽的理由；网关 bind/connect 同走此限。
+// Windows 端点是具名管道名，不受 sun_path 预算约束：取 Infinity 让 mktEndpointForDir 的「放得下」判定恒真。
 function mktSocketPathMaxBytes() {
+  if (mktIsWindows()) return Infinity;
   return process.platform === "darwin" ? 103 : 107;
 }
 
 // 单个目录里的端点路径判定（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false。
 // 用哪个目录由 mktResolveMarketDir 决定（数据目录放不下时回退短目录）；两边都放不下才是 endpoint-too-long。
+// Windows = \\.\pipe\zusage-market-<sha256(market 目录规范形式)[0:16]>：同一目录的各实例算出同一个名字（靠它找到彼此），
+// 不同目录互不相干；没有「放不下」，恒 fits:true。
 // → { fits:true, endpoint } | { fits:false, endpoint:"" }
+function mktIsPipeName(s) {
+  return typeof s === "string" && s.indexOf(MKT_PIPE_PREFIX) === 0;
+}
+
+// win32 目录的规范形式：绝对路径 → 已存在的最深一级祖先取真实路径（真实大小写、8.3 短名展开、目录联接解析）
+// → 余下尚未存在的分量接回去 → 整体小写（NTFS 路径不分大小写）。哈希入参必须是它：同一个 market 目录的不同写法
+// （短名 / 长名、大小写、斜杠方向、相对路径）若算出不同的管道名，各实例会各占一个名字、共享同一份描述符与认证材料，
+// 结果是两个 owner（双采集、预算双花）。目录还不存在时也能算（走已存在的祖先）。
+function mktCanonicalWinDir(dir) {
+  var abs = mktPath.resolve(String(dir));
+  var rest = [];
+  var cur = abs;
+  for (;;) {
+    var real = null;
+    try { real = mktFs.realpathSync.native(cur); } catch (e) { real = null; }
+    if (real != null) return mktPath.join.apply(mktPath, [real].concat(rest)).toLowerCase();
+    var parent = mktPath.dirname(cur);
+    if (parent === cur) return abs.toLowerCase();
+    rest.unshift(mktPath.basename(cur));
+    cur = parent;
+  }
+}
+
+// win32 端点名：管道前缀 + market 目录规范形式的 sha256 前 16 位十六进制
+function mktPipeNameForDir(dir) {
+  return MKT_PIPE_PREFIX + mktCrypto.createHash("sha256").update(mktCanonicalWinDir(dir), "utf8").digest("hex").slice(0, 16);
+}
+
 function mktEndpointForDir(dir) {
+  if (mktIsWindows()) return { fits: true, endpoint: mktPipeNameForDir(dir) };
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
   if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
   var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
@@ -62,7 +104,10 @@ function mktEndpointForDir(dir) {
 // auth 与 owner.json 都写在这个目录里，所以整条路径都要可信：从根逐级看到目录本身，每一级必须是目录、属主是 root 或本人、
 // 不被 group/other 改写——唯一例外是 root 所有＋sticky 的公共目录（/tmp、/var/folders 这一类，谁都不能换别人的条目）。
 // 祖先里的符号链接只认 root / 本人的，链接目标再过一遍；目录本身必须是真目录（lstat 不跟随：链接能把 socket 目录指到别处）。
-// 当前进程的 uid；没有 getuid 的平台为 null（那里的引擎不启动；判空 = 不看属主，只看权限位）
+// Windows：Node 的 lstat mode 是合成值（目录恒 0o666、uid 恒 0）、mkdir/chmod 的 mode 位不生效、没有 getuid——POSIX 的
+// 属主与权限位校验在这台机器上没有可读的事实源，不再判（Windows 的访问控制走 ACL，由用户目录自身的 ACL 兜底）；
+// 「每一级必须是真目录」这条仍然校验（junction / 符号链接祖先同样按 lstat 结果判）。
+// 当前进程的 uid；没有 getuid 的平台为 null（判空 = 不看属主，只看权限位；Windows 连权限位也不看）
 function mktSelfUid() {
   return typeof process.getuid === "function" ? process.getuid() : null;
 }
@@ -71,6 +116,8 @@ function mktSelfUid() {
 // → null 可信 | "not_a_directory" | "owner"（属主既不是 root 也不是本人）| "writable"（group/other 可写，且不是 root＋sticky）
 function mktDirTrustOf(statLike, uid) {
   if (!statLike || typeof statLike.isDirectory !== "function" || !statLike.isDirectory()) return "not_a_directory";
+  // Windows：mode 位是合成的 0o666，按 POSIX 规则每级都会落 "writable"；这里只保留「是目录」这一条
+  if (mktIsWindows()) return null;
   if (uid != null && statLike.uid !== 0 && statLike.uid !== uid) return "owner";
   if (((statLike.mode & 0o022) !== 0) && !(statLike.uid === 0 && (statLike.mode & 0o1000) !== 0)) return "writable";
   return null;
@@ -85,15 +132,23 @@ function mktFinalDirTrustOf(statLike, uid) {
 }
 
 // 整条路径的逐级校验。stopAtMissing = true 时走到第一个不存在的分量就停（建目录之前先查：来路不明的目录下面连目录都不建）。
+// 路径按平台切分：POSIX 按 "/"，Windows 按 "\" 与 "/"（path.resolve 在 Windows 上产出反斜杠路径，按 "/" 切会得到
+// 整串一个元素、拼出 "/C:\..." 这种不存在的路径，每级祖先都判 not_a_directory）。
 // → { ok:true } | { ok:false, reason }；reason 取 not_a_directory | dir_ancestor（某级祖先不可信）| dir_owner（目录本身不是本人的）
 function mktDirTrust(dir, uid, stopAtMissing) {
-  var parts = mktPath.resolve(String(dir)).split("/");
+  var onWindows = mktIsWindows();
+  var parts = mktPath.resolve(String(dir)).split(onWindows ? /[\\/]+/ : "/");
   var last = -1;
   for (var i = 0; i < parts.length; i++) if (parts[i]) last = i;
+  var sep = onWindows ? "\\" : "/";
   var cur = "";
   for (var j = 0; j <= last; j++) {
     if (!parts[j]) continue;
-    cur += "/" + parts[j];
+    // Windows 的第一个分量是盘符（"C:"），单独作为前缀（lstat("C:") 是盘相对路径——解析到进程在该盘的当前目录，
+    // 这里只借它核「是个目录」；从第二级起拼出的都是绝对路径）；
+    // 之后每一级都是「前缀 + 分隔符 + 分量」。POSIX 首级时 cur 为空，得到的正是 "/tmp" 这种以分隔符开头的绝对路径
+    if (onWindows && cur === "" && /^[A-Za-z]:$/.test(parts[j])) cur = parts[j];
+    else cur = cur + sep + parts[j];
     var st;
     try {
       st = mktFs.lstatSync(cur);
@@ -131,9 +186,13 @@ function mktPrepareMarketDir(dir, opts) {
     mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
     var trust = mktDirTrust(dir, uid, false);
     if (!trust.ok) return trust;
-    var st = mktFs.lstatSync(dir);
-    if ((st.mode & 0o777) !== MKT_DIR_MODE) {
-      try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+    // 权限位恰好 0700（不符 chmod 一次，失败即禁用）只在 POSIX 核：Windows 的 lstat mode 是合成的 0o666、chmod 不改变它，
+    // 按这条判会把每个目录都判成 dir_mode
+    if (!mktIsWindows()) {
+      var st = mktFs.lstatSync(dir);
+      if ((st.mode & 0o777) !== MKT_DIR_MODE) {
+        try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+      }
     }
     return { ok: true };
   } catch (e2) {
@@ -163,7 +222,8 @@ function mktShortDirName(dataPath) {
 function mktResolveMarketDir(dataPath, shortRoot) {
   var primary = mktMarketDirOf(dataPath);
   var p = mktEndpointForDir(primary);
-  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name" };
+  // Windows 的端点是管道名、恒放得下，不会走到短目录回退；kind 直接取 "pipe"
+  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktIsWindows() ? "pipe" : (mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name") };
   var root = shortRoot === undefined ? mktShortRootDefault() : shortRoot;
   if (root == null || root === "") return { fits: false, dir: "", endpoint: "", kind: "" };
   var alt = mktPath.join(mktPath.resolve(String(root)), mktShortDirName(dataPath));
@@ -317,6 +377,10 @@ function mktPlaceholderRemove(endpoint) {
 //   "skipped"  — 无法安全退场（改名 / 建占位失败）：按 deposed 处理
 //   "retired"  — 自己的名字已挪走并删除、占位目录已就位：调用方 close 后立即 mktPlaceholderRemove
 function mktRetireEndpoint(endpoint, ino) {
+  // Windows：端点是具名管道，随监听实例句柄回收而消失（在途连接排空 / 强拆之后）、没有文件可被误删，也不需要占位目录——
+  // 直接按 "retired" 走正常 close。
+  // 「被取代」在管道上由首 listen 者胜保证（后来者 EADDRINUSE），不存在 POSIX 那种「旧 owner close 删掉继任者 socket」的风险
+  if (mktIsWindows()) return "retired";
   if (ino == null) return "skipped";
   var inoNow = mktEndpointIno(endpoint);
   if (inoNow != null && inoNow !== ino) return "deposed";
@@ -347,9 +411,24 @@ function mktRetireEndpoint(endpoint, ino) {
 
 // 探测一个端点上是否有存活 owner（connect + 完整握手）。结果：
 //   { alive:true, reply } | { alive:false, code }（code 是 errno 或 TIMEOUT / BAD_REPLY / unauthorized 等）
-function mktProbeOwner(endpoint, opts) {
+// opts.verifyOwner（可选；win32 上由选举与 peer 探测循环传入）：先过 mktGwVerifyOwner 核对服务端确实持有认证材料，
+// 核不上就不发认证材料、回 { alive:false, code:"UNVERIFIED" }——它不在「明确无监听」判定表里，调用方只会退避重探、
+// 不去动任何东西。可信并原样透传的只有两类：连接层的系统错误码（ENOENT 等）与 TIMEOUT——崩溃接管的判定不受影响；
+// 对端在应答里自称的失败码里只有 bad_version / busy 照旧透传，其余（含占着名字的进程伪造的 "ENOENT"）一律 UNVERIFIED。
+async function mktProbeOwner(endpoint, opts) {
   var net = require("node:net");
   var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  if (opts && opts.verifyOwner === true) {
+    var verdict = await mktGwVerifyOwner(String(endpoint), opts.token, timeoutMs);
+    if (!verdict || verdict.verdict !== "verified") {
+      var code = !verdict ? "UNVERIFIED"
+        : verdict.verdict === "timeout" ? "TIMEOUT"
+        : verdict.verdict === "connect" ? verdict.code
+        : verdict.verdict === "app" && (verdict.code === "bad_version" || verdict.code === "busy") ? verdict.code
+        : "UNVERIFIED";
+      return { alive: false, code: code };
+    }
+  }
   return new Promise(function (resolve) {
     var s;
     try {
@@ -409,6 +488,10 @@ function mktProbeOwner(endpoint, opts) {
 //   { outcome:"skip" } — 本轮放弃，回到探测循环
 //   { outcome:"blocked", marker:null } — 路径上不是 socket：不动它，本次选举以 endpoint_blocked 结束
 async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
+  // Windows：管道没有 stale 文件（进程退出即消失；close 之后到在途连接销毁才放开），EADDRINUSE 只可能是活 owner
+  //（或正在排空退场的前任）——不动任何东西、回探测循环，
+  // 由它以 peer 身份加入（lstat(管道名) 会 ENOENT，占位目录自愈与 socket 类型判定在这里都没有对象）
+  if (mktIsWindows()) return { outcome: "skip", marker: null };
   // 0) 占位目录残留（§5.4 监听退场在删占位前退出）：空目录或标记进程已不在 → 清掉；活着的退场序列 → 不动
   if (mktPlaceholderHeal(endpoint) === "healed") return { outcome: "cleaned", marker: null };
   // 1) lstat 记 inode（不跟随符号链接）；文件已不存在 → 直接去 listen；不是 socket（含活着的占位目录、
@@ -460,9 +543,12 @@ function mktCleanupStaleMarkers(dir, ownMarker) {
 }
 
 // §5.3 成为 owner 的前置条件。ctx = { dir, endpoint, instanceId, token, generationBase, now }
+// Windows：端点是具名管道、没有 inode——前置条件 3（inode 自守）不适用，ino 记 null；「仍是 owner」由引擎的
+// verifyOwnershipSync 按网关是否仍在监听判定（首 listen 者胜，别人绑不上同名管道）
 async function mktConfirmOwnership(ctx) {
-  var ino = mktEndpointIno(ctx.endpoint); // listen 后立即记录（前置条件 3 的基准）
-  if (ino == null) return { ok: false, reason: "endpoint_vanished" };
+  var onWindows = mktIsWindows();
+  var ino = onWindows ? null : mktEndpointIno(ctx.endpoint); // listen 后立即记录（前置条件 3 的基准）
+  if (!onWindows && ino == null) return { ok: false, reason: "endpoint_vanished" };
   var prev = ctx.generationBase;
   var floor = mktReadGenerationFloor(ctx.dir);
   var generation = Math.max(prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0, floor) + 1;
@@ -473,7 +559,7 @@ async function mktConfirmOwnership(ctx) {
   if (!written) return { ok: false, reason: "descriptor_write_failed" };
   var back = mktReadDescriptor(ctx.dir); // 前置条件 2：回读 instanceId === 自己
   if (!back || back.instanceId !== ctx.instanceId) return { ok: false, reason: "descriptor_readback_failed" };
-  if (mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; // 前置条件 3：inode 自守
+  if (!onWindows && mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; // 前置条件 3：inode 自守
   if (!mktWriteAuthFileSync(ctx.dir, ctx.token)) return { ok: false, reason: "auth_write_failed" }; // 前置条件 5
   mktWriteGenerationFloor(ctx.dir, generation);   // 全部前置条件过了才落地板：失败的确认不抬
   return { ok: true, generation: generation, ino: ino };
@@ -510,12 +596,19 @@ async function mktElectOwner(opts) {
     if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
     // 2. 读描述符并探测现存 owner
     var desc = mktReadDescriptor(dir);
-    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint) {
-      var probe = await mktProbeOwner(desc.endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+    // win32 上探测前必须拿得到可核对的身份（描述符里的 instanceId）：拿不到就不探测、直接参选——名字若被占，bind 会报
+    // EADDRINUSE 走退避重探，认证材料一个字节都不出门。POSIX 的 socket 文件在本人目录里，不需要这道前提。
+    var canVerify = !mktIsWindows() || (desc && typeof desc.instanceId === "string" && desc.instanceId.length > 0);
+    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint && canVerify) {
+      // win32：探测打自己算出的管道名，并先核对服务端身份（mktGwVerifyOwner：核不上不发认证材料）；描述符里的 endpoint
+      // 只用来核对——对不上就不认它当 owner。管道名字空间全机共享，不像 socket 文件待在本人 0700 的目录里。POSIX 两者恒相等。
+      var probeTarget = mktIsWindows() ? endpoint : desc.endpoint;
+      var probe = await mktProbeOwner(probeTarget, Object.assign({ token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs },
+        mktIsWindows() ? { verifyOwner: true } : {}));
       if (cancelled && cancelled()) return { role: "none", reason: "ELECTION_CANCELLED" }; // 探测返回后再核：作废后不去清理端点
       if (probe.alive) {
-        if (probe.reply && probe.reply.instanceId === desc.instanceId) {
-          return { role: "peer", endpoint: desc.endpoint, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
+        if (probe.reply && probe.reply.instanceId === desc.instanceId && desc.endpoint === probeTarget) {
+          return { role: "peer", endpoint: probeTarget, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
         }
         continue; // 端点被未知身份占用：不动任何文件，退避重探
       }

@@ -134,9 +134,14 @@ function mktCreateLifecycle(deps) {
   }
 
   // ---- owner 自证（§5.4）----
+  // POSIX：端点 socket 文件的 inode 仍是 listen 时记下的那个。
+  // Windows：端点是具名管道、没有 inode；「仍是 owner」= 网关句柄仍在监听。首 listen 者胜（后来者 EADDRINUSE），
+  // 管道由内核对象持有、随句柄回收而消失，不存在 POSIX 那种「路径上的文件被别人换掉」的文件系统攻击面，
+  // 所以不需要握手自证，保持同步判定（upstreamAllowed 是路由器每笔上游请求前同步调用的）。
   function verifyOwnershipSync() {
     if (!ownerInfo) return false;
-    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino; // 只在 POSIX 上会成为 owner（Windows 本阶段不启用，§5.8）
+    if (mktIsWindows()) return !!(gateway && gateway.listening);
+    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino;
   }
 
   function ownershipLoss(reason) {
@@ -227,7 +232,9 @@ function mktCreateLifecycle(deps) {
   function startPeerProbe() {
     armTimer("peerProbe", peerProbeMs, function () {
       if (disposed || state.role !== "peer" || !peerInfo) return;
-      mktProbeOwner(peerInfo.endpoint, { token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 }).then(function (probe) {
+      // win32：先核对服务端仍是原来那个 owner（核不上不发认证材料，结果按未知错误退避、不计入「无监听」）
+      mktProbeOwner(peerInfo.endpoint, Object.assign({ token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 },
+        mktIsWindows() ? { verifyOwner: true } : {})).then(function (probe) {
         if (disposed || state.role !== "peer") return;
         if (probe.alive) {
           peerMisses = 0;
@@ -303,14 +310,9 @@ function mktCreateLifecycle(deps) {
   }
 
   async function startEngine() {
-    // Windows 本阶段不启用引擎（架构分册 §5.8）：与端点预算判定同样的零足迹——不建目录、不参选、不监听、不写任何文件
-    if (mktIsWindows()) {
-      setState("none", "failed", "platform-unsupported");
-      log.warn(mktScrubText("market engine: not supported on this platform (platform-unsupported), gateway not started"));
-      return;
-    }
     // 端点路径预算（架构分册 §3.8）：数据目录放不下先回退短目录（V4），两边都放不下才不启用网关——不建目录、不参选、
     // 不写任何文件。判定在 mktPrepareMarketDir 之前，留不下空的目录；日志不带路径。
+    // Windows 的端点是具名管道名（00-owner mktEndpointForDir），没有长度预算，这一步恒放得下。
     var resolved = mktResolveMarketDir(dataPath, shortRoot);
     dirResolved = null;
     dirReason = "";
@@ -530,7 +532,9 @@ function mktCreateLifecycle(deps) {
       if (!auth || !peerInfo) return null;
       var client;
       try {
-        client = connectGateway(peerInfo.endpoint, { auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 });
+        // win32：代理请求前先核对服务端身份（connectGateway 的 verifyOwner：核不上以 no_owner 结算，不发认证材料）
+        client = connectGateway(peerInfo.endpoint, Object.assign({ auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 },
+          mktIsWindows() ? { verifyOwner: true } : {}));
       } catch (e) {
         return { error: resultFromError(e).error };
       }
