@@ -16,10 +16,15 @@ function setup(options = {}) {
   let arcs = 0;
   const ctx = { setTransform() {}, clearRect() {}, save() {}, beginPath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, fillRect() {}, stroke() {}, arc() { arcs++; }, restore() {}, translate() {}, scale() {}, rotate() {}, quadraticCurveTo() {}, roundRect() {}, ellipse() { arcs++; } };
   const doc = Object.assign(target(), { visibilityState: "visible", hasFocus: () => true,
-    createElement() { return { style: {}, setAttribute() {}, getContext: () => ctx, remove() { this.parent.children = this.parent.children.filter(item => item !== this); } }; } });
+    createElement() {
+      const attributes = new Map();
+      /* 元素同时是事件目标、可读属性：交互手柄（WDA-273 用例）要在节点上挂监听、读 data- 属性 */
+      return Object.assign(target(), { style: {}, setAttribute(key, value) { attributes.set(key, value); }, getAttribute(key) { return attributes.get(key); },
+        getContext: () => ctx, remove() { this.parent.children = this.parent.children.filter(item => item !== this); } }); } });
   const frames = new Map(); let frame = 0;
   const win = Object.assign(target(), { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.set(++frame, fn); return frame; }, cancelAnimationFrame(id) { frames.delete(id); } });
-  const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, listenActors: options.listenActors, rng: () => 0.5, now: options.now || (() => 0), isCurrent: gen => gen === 7 });
+  const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, listenActors: options.listenActors, rng: () => 0.5, now: options.now || (() => 0), isCurrent: gen => gen === 7,
+    enableInteraction: options.enableInteraction === true, subscribeInteractionInvalidation: options.subscribeInteractionInvalidation });
   const registry = context.zuThemeRegistry(), broker = context.zuThemeLeaseBroker();
   assert.equal(registry.register(provider).ok, true); registry.freeze();
   const runtime = context.zuThemeRuntime({ registry, broker, generation: 7, AbortController, isCurrent: () => true });
@@ -257,4 +262,41 @@ test("the real zcode host satisfies every SnowTale capability so Apply is never 
   assert.equal(JSON.stringify(declared), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors"]), "host capability list is exactly the shipped set");
   assert.equal(JSON.stringify(provider.manifest.capabilities), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "sound"]), "manifest capabilities are exactly the shipped set");
   assert.equal(JSON.stringify(provider.optionalCapabilities), JSON.stringify(["sound"]));
+});
+
+/* WDA-273（每日巡检 2026-12-16）：真实接线——同一配置下宿主几何变了（滚动），reconcile 走 provider.updateHost 热迁移，
+ * 手柄按新矩形原地重建、场景不重挂；宿主没变的 reconcile 不丢手柄、也不无谓重建；只有宿主根失联（不带原因的
+ * 失效通知）才真正销毁。以前 document 层对滚动也发失效通知、输入层 dispose 后无法重挂：首次滚动后 ❄ 与场景菜单永久消失。 */
+test("WDA-273: a host-only reconcile moves the handles to the new rects without remounting; an unchanged host keeps them", async t => {
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-snow-input.js"), "utf8"), context);
+  const original = context.zuSnowCreateSimulation, scenes = [];
+  context.zuSnowCreateSimulation = options => { const scene = original(options); scenes.push(scene); return scene; };
+  t.after(() => { context.zuSnowCreateSimulation = original; });
+  let invalidate = null;
+  const f = setup({ enableInteraction: true, subscribeInteractionInvalidation(fn) { invalidate = fn; return () => { invalidate = null; }; } });
+  const surface = f.host.surfaces[0];
+  surface.sourceId = "timeline.7"; surface.id = "timeline.7:0,0,200,100";
+  const config = { revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings };
+  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  assert.equal(typeof invalidate, "function", "交互层挂上并订阅了失效通知");
+  const handles = () => f.root.children.filter(node => typeof node.getAttribute("data-zu-theme-snow-handle") === "string");
+  assert.equal(handles().length, 1);
+  assert.ok(f.runtime.status().liveBudget.armedHandles > 0);
+  const first = handles()[0];
+  /* 不改变任何表面矩形的滚动事件：几何没变，手柄原地不动 */
+  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  assert.equal(handles().length, 1, "宿主没变不丢手柄");
+  assert.equal(handles()[0], first, "宿主没变不无谓重建手柄");
+  /* 时间线滚动后表面在视口里移动 */
+  surface.rect = { x: 60, y: 40, width: 200, height: 100 };
+  surface.id = "timeline.7:60,40,200,100";
+  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  assert.equal(scenes.length, 1, "host-only 变更走热迁移，场景不重挂");
+  assert.equal(handles().length, 1, "热迁移后手柄还在");
+  assert.notEqual(handles()[0], first, "手柄按新矩形重建");
+  assert.match(handles()[0].style.cssText, /left:60px/, "手柄落在新矩形上");
+  assert.ok(f.runtime.status().liveBudget.armedHandles > 0);
+  invalidate();
+  assert.equal(handles().length, 0, "宿主根失联才真正销毁");
+  f.runtime.shutdown(); assert.equal(f.frames.size + f.root.children.length, 0); assert.equal(invalidate, null);
 });

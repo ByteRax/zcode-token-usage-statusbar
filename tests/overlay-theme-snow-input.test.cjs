@@ -28,7 +28,7 @@ function fixture(raised) {
     surfaces: [{ kind: surface.kind, raised, rect: { x: 0, y: 0, width: 200, height: 100 } }], isCurrent: () => current,
     subscribeInvalidation(fn) { invalidate = fn; return () => { invalidate = null; }; } });
   function event(pointerId, x, y, timeStamp) { return { pointerId, button: 0, clientX: x, clientY: y, timeStamp, cancelable: true, preventDefault() { this.prevented = true; } }; }
-  return { input, simulation, root, doc, win, event, stale() { current = false; }, invalidate() { if (invalidate) invalidate(); } };
+  return { input, simulation, root, doc, win, event, stale() { current = false; }, invalidate(reason) { if (invalidate) invalidate(reason); } };
 }
 test("scene controls work without snowballs, reset releases queued events and preserves completed counts", () => {
   const sample = fixture(), scene = sample.simulation;
@@ -238,6 +238,65 @@ test("resume preserves the hidden state of scene action buttons", () => {
   input.resume();
   assert.ok(actions.every(node => node.hidden === true), "actions stay hidden after resume");
   input.dispose();
+});
+
+/* WDA-273（每日巡检 2026-12-16）：document 层的 onUnsafe 以前对滚动／结构变更等「几何过期」原因也发失效通知，
+ * 输入层一律 dispose，而 dispose 后无法重挂——首次滚动后 ❄ 与场景菜单永久消失。现在手柄只在宿主根失联时
+ * 销毁；几何变了由热迁移 provider.updateHost → updateSurfaces 原地重建。 */
+test("updateSurfaces rebuilds the handles at the new rects without accumulating listeners; dispose stays final", () => {
+  const f = fixture(); assert.ok(f.input.mount());
+  assert.equal(f.root.children.length, 1);
+  const docListeners = f.doc.events.size, winListeners = f.win.events.size;
+  assert.ok(docListeners + winListeners > 0);
+  /* 连续热迁移：手柄与监听都回到单次挂载后的水平，不累积、不丢失 */
+  for (let i = 1; i <= 5; i++) {
+    assert.equal(f.input.updateSurfaces([{ kind: "floor", rect: { x: 40 * i, y: 300, width: 200, height: 100 } }]), true);
+    assert.equal(f.root.children.length, 1, "第 " + i + " 次迁移后手柄数量不变");
+    assert.equal(f.doc.events.size, docListeners); assert.equal(f.win.events.size, winListeners);
+    assert.ok(f.input.armedHandles() > 0, "手柄在新矩形上");
+  }
+  const snow = f.root.children[0];
+  assert.ok(snow.getAttribute("data-zu-theme-snow-handle") !== null);
+  assert.match(snow.style.cssText, /left:200px/, "left 跟随新矩形 x");
+  assert.match(snow.style.cssText, /top:372px/, "top 跟随新矩形 y + height - 28");
+  assert.equal(f.input.updateSurfaces("not-an-array"), false);
+  assert.equal(f.input.updateSurfaces([]), true);
+  assert.equal(f.root.children.length, 0, "表面清空就没有手柄");
+  assert.equal(f.input.updateSurfaces([{ rect: { x: 0, y: 0, width: 200, height: 100 } }]), true, "表面回来手柄也回来");
+  f.invalidate();                    /* document 层只在宿主根失联时才发：不带原因＝真正销毁 */
+  assert.equal(f.root.children.length, 0);
+  assert.equal(f.input.updateSurfaces([{ rect: { x: 0, y: 0, width: 200, height: 100 } }]), false, "销毁后不可重建");
+  assert.equal(f.doc.events.size + f.win.events.size, 0);
+});
+
+test("updateSurfaces while suspended keeps every handle hidden and resume restores per-handle visibility", () => {
+  const f = fixture(); let invalidate = null;
+  const input = context.zuSnowCreateInput({ document: f.doc, window: f.win, root: f.root, simulation: f.simulation,
+    surfaces: [{ rect: { x: 0, y: 0, width: 200, height: 180 } }], isCurrent: () => true,
+    subscribeInvalidation(fn) { invalidate = fn; return () => { invalidate = null; }; },
+    snowballs: true, sleigh: true, sceneLabels: { toggle: "Menu", plow: "Plow", sleigh: "Sleigh", reset: "Reset" } });
+  assert.ok(input.mount());
+  const count = f.root.children.length;
+  input.suspend();                 /* 被遮挡／隐藏：provider 先挂起 */
+  assert.equal(input.updateSurfaces([{ rect: { x: 10, y: 20, width: 200, height: 180 } }]), true);   /* 挂起期间宿主几何热迁移 */
+  assert.equal(f.root.children.length, count);
+  assert.ok(f.root.children.every(node => node.hidden === true), "挂起中重建的手柄保持隐藏");
+  assert.equal(input.armedHandles(), 0);
+  input.resume();
+  const actions = f.root.children.filter(node => node.getAttribute("data-zu-theme-scene-action"));
+  assert.ok(actions.length > 0 && actions.every(node => node.hidden === true), "场景动作按钮恢复后仍是隐藏");
+  assert.ok(f.root.children.filter(node => node.getAttribute("data-zu-theme-scene-action") === undefined)
+    .every(node => node.hidden === false), "雪球与菜单入口恢复可见");
+  input.dispose(); assert.equal(f.root.children.length, 0); assert.equal(invalidate, null, "销毁才解除失效订阅");
+});
+
+test("wiring: only a detached host revokes the interaction and the hot migration rebuilds surfaces", () => {
+  const read = name => fs.readFileSync(path.join(__dirname, "../src/overlay", name), "utf8");
+  const documentSource = read("05-theme-document.js"), packSource = read("05-theme-snow-pack.js");
+  assert.ok(documentSource.includes('if (invalidation && reason === "detached") invalidation();'), "只有宿主根失联才收回交互手柄");
+  assert.ok(!documentSource.includes("if (invalidation) invalidation();") && !documentSource.includes("if (invalidation) invalidation(reason);"),
+    "不再对滚动／结构变更等几何过期原因一律销毁");
+  assert.ok(/interaction\.updateSurfaces === "function"\) interaction\.updateSurfaces\(nextHost\.surfaces\)/.test(packSource), "热迁移把新表面交给输入层");
 });
 
 /* Bell regression: after the dedicated sound button was removed on request, nothing called

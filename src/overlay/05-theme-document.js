@@ -81,7 +81,12 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
       onUnsafe: function (reason) {
         verifiedHost = null; recovery.park();
-        if (invalidation) invalidation(); callbacks.onUnsafe(reason);
+        /* 交互手柄只在宿主根失联时收回。滚动／缩放／结构变更／外部主题变化只是几何过期：场景照常，
+         * 下一拍 onSnapshot 若宿主几何变了就走 provider.updateHost 热迁移，interaction.updateSurfaces
+         * 按新矩形重建手柄；几何没变则手柄原地不动。以前不问原因一律销毁，而输入层 dispose 后无法
+         * 重挂：首次滚动后 ❄ 与场景菜单永久消失（每日巡检 2026-12-16 WDA-273）。 */
+        if (invalidation && reason === "detached") invalidation();
+        callbacks.onUnsafe(reason);
         if (activeWatch === watch && current(generation) && doc.visibilityState !== "visible") {
           zuThemeEnvSetCovered(generation, true);
         }
