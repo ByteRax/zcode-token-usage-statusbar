@@ -2301,17 +2301,14 @@
         }
         return info;
       },
-      /* v800（GitCode #1）：切会话后、重绑前 liveStatsCur 可能还是上一会话的（v174 同款校验：切会话后
-       * 不得读旧 tracker；这里只比会话号——本函数每 65ms 一拍，不读窗格 scope）；这段时间交出本 pane
-       * 当前会话本轮记下的权威起点（updateLive 写 bridge.turnStarts），轮播「工作中 X 秒」切回不从 0 重计、
-       * 也不串上一会话。逐问速率行关着时没有桥，照旧不带起点。 */
-      rotatorStats: function () {
+      /* v800（GitCode #1）：交出本轮记下的权威起点（updateLive 写 bridge.turnStarts）。切走再切回后、重绑前
+       * 实例交不出 stats，轮播「工作中 X 秒」靠它续计，不从 0 重计。会话取 loading 行所属窗格（切回瞬间
+       * DOM 先于实例换会话），没有行再取实例当前会话。逐问速率行关着时没有桥，照旧不带起点。 */
+      rotatorStats: function (rowSid) {
         if (inactive()) return null;
-        var sid = instSid || pickedSid || "";
-        var h = bridge.handle;
         var turnStarts = state.rateLine && bridge.turnStarts ? bridge.turnStarts : null;
-        return { stats: h && h.sid !== sid ? null : liveStatsCur,
-                 startedAt: turnStarts ? (turnStarts[sid] || null) : null,
+        return { stats: liveStatsCur,
+                 startedAt: turnStarts ? (turnStarts[rowSid || instSid || pickedSid || ""] || null) : null,
                  model: quotaModel, provider: quotaProvider, session: lastView && lastView.session };
       },
       /* 轮播实时速度段：把子代理速率槽位（08 分片

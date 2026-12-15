@@ -1926,7 +1926,7 @@ function longTurnRotatorFixture(rotCfg) {
 test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window keeps "工作中 X 秒" continuous across switching away and back', () => {
   const rotCfg = JSON.stringify({ enabled: true, labelSource: 'phrases', appendWorkDuration: true, appendLiveSpeed: false,
     typeSpeedMs: 0, intervalMs: 60000, whaleTail: false });
-  const run = makeB => {
+  const run = (makeB, bRunning = false) => {
     const f = longTurnRotatorFixture(rotCfg);
     const h = f.h;
     const startedAt = vm.runInContext('Date.now()', h.sandbox) - 300000;   // 本轮 5 分钟前开始
@@ -1953,10 +1953,20 @@ test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window 
     h.diagSessions.length = 0;
     h.diagSessions.push({ key, topic: 'conversation/sid_a', store: a2 });
     h.pane().dataset.sessionId = 'sid_a';
-    h.runTimers(600);          // 实例已切到 sid_a；桥要到下一拍心跳才重绑，这期间不得读上一会话的 stats
-    f.mountRow();
+    f.mountRow();              // 宿主先重绘出 A 的 loading 行；实例要到下一拍协调器（600ms）才换会话
     f.tick();
-    assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '切回瞬间（重绑前）：沿用本会话本轮的锚点，既不从 0 重计也不串 B 的起点');
+    if (bRunning) {
+      // 已知残留（本批不动）：上一会话也在跑时，实例换会话前的这一段仍按上一会话的 stats 走字（至多一个协调器周期）。
+      // 让 stats 按 loading 行所属会话匹配会牵动多分栏语义（首个行可能是主窗格内嵌的子代理行），不在本次范围。
+      assert.match(f.durText(), /^工作中 /, 'B 也在跑：行已回到 A、实例还在 B（残留窗口，见上）');
+    } else {
+      assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '行已回到 A、实例还在 B：按行所属会话取记下的起点，不从 0 重计');
+    }
+    h.runTimers(600);          // 实例切到 sid_a：这一拍的渲染里摘掉旧句柄；桥要到下一拍心跳才重绑
+    assert.ok(f.durText() === null || /^工作中 5 分 (7|8|9) 秒$/.test(f.durText()),
+      `实例换会话那一拍的内嵌轮播不得读到上一会话的 stats：${f.durText()}`);
+    f.tick();
+    assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '重绑前：沿用本会话本轮的锚点，也不串 B 的起点');
     h.runHeartbeat();          // 重绑到 hydrate 尾窗（无 turnHeader）
     f.tick();
     const stats = instanceOf(h).rotatorStats().stats;
@@ -1964,6 +1974,7 @@ test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window 
     assert.equal(stats.startedAt, startedAt, '合成分支从 control.activeWorks 带出本轮起点（header 出窗也有权威锚点）');
     assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '重绑后：时长与切走前连续（5 分 ＋ 在 B 停留的 7 秒）');
     assert.match(instanceOf(h).liveEl().textContent, /^思考5:(0[7-9]|10)$/, '速度格「思考」计时同源：同样连续（过 1 分钟走 m:ss）');
+    if (bRunning) return;      // B 也在跑的形态只验到切回续计为止
     const secs = () => {
       const m = /^工作中 (?:(\d+) 分 )?(?:(\d+) 秒)?$/.exec(f.durText() || '');   // 整分时秒段不入列（宿主同款）
       return m ? Number(m[1] || 0) * 60 + Number(m[2] || 0) : NaN;
@@ -1994,10 +2005,12 @@ test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window 
     h.diagSessions.length = 0;
     h.diagSessions.push({ key, topic: 'conversation/sid_a', store: a3 });
     h.pane().dataset.sessionId = 'sid_a';
-    h.runTimers(600);
     f.mountRow();
     f.tick();
-    assert.match(f.durText(), /^工作中 [1-3] 秒$/, '新一轮切回瞬间：不沿用上一轮的起点（首见起算）');
+    assert.match(f.durText(), /^工作中 [1-3] 秒$/, '新一轮切回瞬间（实例还在 B）：不沿用上一轮的起点（首见起算）');
+    h.runTimers(600);
+    f.tick();
+    assert.match(f.durText(), /^工作中 [1-3] 秒$/, '重绑前：同样不沿用上一轮的起点');
     h.runHeartbeat();
     f.tick();
     assert.match(f.durText(), /^工作中 (9|10|11) 秒$/, '重绑后：取新一轮自己的 control.activeWorks 起点');
@@ -2005,6 +2018,9 @@ test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window 
   run(() => makeStore(Object.assign(snap(1, []), { control: { phase: 'draft', activeWorks: [] } })));
   run(startedAt => makeStore(Object.assign(snap(1, [header('completedSuccess', { startedAt: startedAt - 3600000 })]),
     { control: { phase: 'completedSuccess', activeWorks: [] } })));
+  // B 自己也在跑：实例换会话那一拍，上一会话运行中的 stats 必须已经作废（否则内嵌的那一拍轮播按 B 的起点走字）
+  run(startedAt => makeStore(Object.assign(snap(1, [header('running', { startedAt: startedAt - 60000 }), text('x')]),
+    { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt: startedAt - 60000 }] } })), true);
 });
 
 test('㉓d GitCode #1: synthetic running stats take their start from the primary turn work, else the earliest active work, else carry no start', () => {

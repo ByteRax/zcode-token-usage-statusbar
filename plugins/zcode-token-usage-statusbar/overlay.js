@@ -59209,10 +59209,16 @@ function zuRcTopMenuKey(e) {
     var nowDate = new Date(nowMs);
     var activeStats = null, model = "", provider = "ZCode", sess = null;
     var pendingStart = null;   
+    
+
+    var domChatLoading = null;
+    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
+    var rowSid = "";
+    try { rowSid = domChatLoading ? rowPaneSid(domChatLoading) : ""; } catch (e) { }
     var slotTables = [];
     for (var i = 0; i < instances.length; i++) {
       var inst = instances[i];
-      var st = inst.rotatorStats && inst.rotatorStats();
+      var st = inst.rotatorStats && inst.rotatorStats(rowSid);
       if (inst.subRateSlots) {
         try {
           var slTable = inst.subRateSlots();
@@ -59247,8 +59253,6 @@ function zuRcTopMenuKey(e) {
         for (var sk in tab) if (!(sk in subSlots)) subSlots[sk] = tab[sk];
       }
     }
-    var domChatLoading = null;
-    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
     var isRunning = !!(activeStats && !activeStats.complete) || !!domChatLoading;
     var startedAt = (activeStats && activeStats.startedAt) || pendingStart || (rotatorRuntime.turnStartedAt) || nowMs;
     if (isRunning && !rotatorRuntime.turnStartedAt) {
@@ -96072,14 +96076,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       
 
 
-
-      rotatorStats: function () {
+      rotatorStats: function (rowSid) {
         if (inactive()) return null;
-        var sid = instSid || pickedSid || "";
-        var h = bridge.handle;
         var turnStarts = state.rateLine && bridge.turnStarts ? bridge.turnStarts : null;
-        return { stats: h && h.sid !== sid ? null : liveStatsCur,
-                 startedAt: turnStarts ? (turnStarts[sid] || null) : null,
+        return { stats: liveStatsCur,
+                 startedAt: turnStarts ? (turnStarts[rowSid || instSid || pickedSid || ""] || null) : null,
                  model: quotaModel, provider: quotaProvider, session: lastView && lastView.session };
       },
       

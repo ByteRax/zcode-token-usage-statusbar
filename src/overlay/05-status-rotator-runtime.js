@@ -1358,10 +1358,16 @@
     var nowDate = new Date(nowMs);
     var activeStats = null, model = "", provider = "ZCode", sess = null;
     var pendingStart = null;   // v800（GitCode #1）：切回运行中的会话、桥重绑前实例交出的该会话本轮起点
+    /* v800（GitCode #1）：loading 行查询提到实例循环之前（仍是每拍这一次查询）——切回瞬间 DOM 先于实例
+     * 换会话，实例交出的起点要按行所属窗格的会话取，否则这一段会回落到首见起算。 */
+    var domChatLoading = null;
+    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
+    var rowSid = "";
+    try { rowSid = domChatLoading ? rowPaneSid(domChatLoading) : ""; } catch (e) { }
     var slotTables = [];
     for (var i = 0; i < instances.length; i++) {
       var inst = instances[i];
-      var st = inst.rotatorStats && inst.rotatorStats();
+      var st = inst.rotatorStats && inst.rotatorStats(rowSid);
       if (inst.subRateSlots) {
         try {
           var slTable = inst.subRateSlots();
@@ -1396,8 +1402,6 @@
         for (var sk in tab) if (!(sk in subSlots)) subSlots[sk] = tab[sk];
       }
     }
-    var domChatLoading = null;
-    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
     var isRunning = !!(activeStats && !activeStats.complete) || !!domChatLoading;
     var startedAt = (activeStats && activeStats.startedAt) || pendingStart || (rotatorRuntime.turnStartedAt) || nowMs;
     if (isRunning && !rotatorRuntime.turnStartedAt) {
