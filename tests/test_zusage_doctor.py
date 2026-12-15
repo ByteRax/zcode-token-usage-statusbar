@@ -598,6 +598,63 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("卸载待收尾，属预期", line)
         self.assertNotIn("已豁免自动安装", line)
 
+    def write_register_record(self, **fields):
+        (self.runtime / "asar-watcher-register.json").write_text(
+            json.dumps(dict({"reason": "create_failed", "error": "", "count": 1, "at": 1760000000.0}, **fields)),
+            encoding="utf-8")
+
+    def test_recorded_register_failure_turns_the_watcher_line_into_a_warning(self):
+        # issue #955：安装链静默调注册，被拒只留痕在 asar-watcher-register.json。体检读到它就如实告警并
+        # 给出处理动作，不再一律「OK＋下次会话启动会自动补注册」。
+        make_asar(self.asar, files={"out/main/index.js": self.injected_entry})
+        self.write_register_record(error="schtasks /Create rc=1: 错误: 拒绝访问。", count=3)
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, counts = self.run_doctor()
+        line = self.assertLine(report, "WARN", "自愈监听", "拒绝访问")
+        self.assertIn("已连续失败 3 次", line)
+        self.assertNotIn("[OK] 自愈监听", report)
+        self.assertNotIn("下次会话启动会自动补注册", line)
+        self.assertTrue(any("管理员" in text for text in self.actions(report)), report)
+
+    def test_recorded_register_skip_without_pythonw_is_a_warning(self):
+        self.write_register_record(reason="no_pythonw")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈监听", "pythonw")
+        self.assertNotIn("[OK] 自愈监听", report)
+
+    def test_unreadable_register_record_is_reported_not_hidden(self):
+        (self.runtime / "asar-watcher-register.json").write_text("{not json", encoding="utf-8")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈监听", "asar-watcher-register.json")
+
+    def test_stale_register_record_does_not_override_expected_unregistered_states(self):
+        # 卸载待收尾 / 已豁免时「未注册」是预期；监听已就绪时留痕更不该说话
+        self.write_register_record(error="错误: 拒绝访问。")
+        (self.runtime / ".plugin-overlay-optout").write_text("", encoding="utf-8")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        self.assertLine(report, "OK", "自愈监听", "已豁免自动安装，属预期")
+        self.assertNotIn("[WARN] 自愈监听", report)
+        (self.runtime / ".plugin-overlay-optout").unlink()
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=True)
+            report, _ = self.run_doctor()
+        self.assertLine(report, "OK", "自愈监听", "已就绪")
+        self.assertNotIn("[WARN] 自愈监听", report)
+
+    def test_unknown_register_reason_falls_back_to_the_plain_unregistered_line(self):
+        self.write_register_record(reason="something_new_in_a_future_version")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        self.assertLine(report, "OK", "自愈监听", "未注册")
+
     def test_staged_removal_row_names_who_finishes_it(self):
         # issue #860：卸载待收尾时收尾监控在不在，决定用户下一步是「退出即可」还是「补拉／重跑」——
         # 与安装待收尾那一行同口径，没人收尾时不能还说「让收尾监控完成卸载」。

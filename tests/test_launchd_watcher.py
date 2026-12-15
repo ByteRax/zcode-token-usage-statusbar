@@ -353,6 +353,117 @@ class LaunchdWatcherTests(unittest.TestCase):
                 self.asar, self.runtime, python_exe=py_dir / "python.exe", quiet=True))
             self.assertEqual(m_run.call_count, 2)   # 第二次 ensure 因任务探得不存在而重装
 
+    def _win_pyw(self, tag):
+        py_dir = self.root / tag
+        py_dir.mkdir()
+        console_py = py_dir / "python.exe"
+        console_py.write_bytes(b"MZ-console")
+        (py_dir / "pythonw.exe").write_bytes(b"MZ-windowless")
+        return console_py
+
+    def _win_schtasks(self, run_stub):
+        """win32 替身环境：不读真机计划任务，subprocess.run 整个换成 run_stub（Mock：return_value / side_effect 生效）。"""
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {"RAXBOX_LAUNCHD_HOME": str(self.home)}))
+        stack.enter_context(mock.patch.object(self.pi.sys, "platform", "win32"))
+        stack.enter_context(mock.patch.object(self.pi.subprocess, "run", new=run_stub))
+        return stack
+
+    def test_schtasks_register_denied_is_recorded_even_when_quiet(self):
+        # issue #955：安装链静默调注册（quiet=True），schtasks /Create 被拒时原先零留痕，体检照旧报
+        # 「自愈监听 OK，下次会话启动会自动补注册」。注册没成的原因要落盘（与 quiet 无关），体检据此如实告警。
+        console_py = self._win_pyw("PywDenied")
+        denied = mock.Mock(return_value=mock.Mock(returncode=1, stdout=b"", stderr="错误: 拒绝访问。".encode("gbk")))
+        record = self.pi._watch_register_path(self.runtime)
+        with self._win_schtasks(denied):
+            self.assertFalse(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=console_py, quiet=True))
+            self.assertIn(denied.call_count, (1, 2), "/XML 主路径必发；命令行不超长时再试一次 /SC 兜底，两条都被拒")
+            state = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual(state["reason"], "create_failed")
+            self.assertIn("拒绝访问", state["error"])
+            self.assertEqual(state["count"], 1)
+            self.assertFalse(self.pi._schtasks_sig_path(self.runtime).exists(), "失败不写签名工件")
+            self.assertFalse(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=console_py, quiet=True))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["count"], 2, "同一原因再失败只累加次数")
+
+    def test_schtasks_register_exception_is_recorded_too(self):
+        console_py = self._win_pyw("PywExc")
+        record = self.pi._watch_register_path(self.runtime)
+        with self._win_schtasks(mock.Mock(side_effect=self.pi.subprocess.TimeoutExpired("schtasks", 15))):
+            self.assertFalse(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=console_py, quiet=True))
+        state = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(state["reason"], "create_failed")
+        self.assertIn("TimeoutExpired", state["error"])
+
+    def test_schtasks_register_success_and_removal_clear_the_failure_record(self):
+        console_py = self._win_pyw("PywClear")
+        record = self.pi._watch_register_path(self.runtime)
+        fake_ok = mock.Mock(return_value=mock.Mock(returncode=0, stdout=b"", stderr=b""))
+        self.pi._record_watch_register(self.runtime, "create_failed", "错误: 拒绝访问。")
+        self.assertTrue(record.is_file())
+        with self._win_schtasks(fake_ok):
+            self.assertTrue(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=console_py, quiet=True))
+        self.assertFalse(record.exists(), "注册成功即销账")
+        self.pi._record_watch_register(self.runtime, "create_failed", "错误: 拒绝访问。")
+        with self._win_schtasks(fake_ok):
+            self.assertTrue(self.pi.remove_schtasks_watcher(runtime_path=self.runtime, quiet=True))
+        self.assertFalse(record.exists(), "卸载监听即销账")
+
+    def test_schtasks_remove_failure_keeps_the_record(self):
+        # 卸载被拒（任务仍注册）时留痕要留着：下一次会话启动还会尝试，体检不能提前报没事
+        self._win_pyw("PywKeep")
+        record = self.pi._watch_register_path(self.runtime)
+        self.pi._record_watch_register(self.runtime, "create_failed", "错误: 拒绝访问。")
+        denied = mock.Mock(returncode=1, stdout=b"", stderr=b"access denied")
+        alive = mock.Mock(returncode=0, stdout=b"task\n", stderr=b"")
+        with self._win_schtasks(mock.Mock(side_effect=[denied, alive])):
+            self.assertFalse(self.pi.remove_schtasks_watcher(runtime_path=self.runtime, quiet=True))
+        self.assertTrue(record.is_file())
+
+    def test_schtasks_skip_without_pythonw_is_recorded(self):
+        py_dir = self.root / "PywNone"
+        py_dir.mkdir()
+        console_py = py_dir / "python.exe"
+        console_py.write_bytes(b"MZ-console")   # 同目录没有 pythonw.exe
+        ensure_only = self.root / "runtime-ensure-only"
+        with self._win_schtasks(mock.Mock()), \
+             mock.patch.object(self.pi, "_find_win_pythonw", return_value=None):
+            self.assertFalse(self.pi.install_schtasks_watcher(
+                self.asar, self.runtime, python_exe=console_py, quiet=True))
+            state = json.loads(self.pi._watch_register_path(self.runtime).read_text(encoding="utf-8"))
+            self.assertEqual(state["reason"], "no_pythonw")
+            self.assertFalse(self.pi.ensure_schtasks_watcher(
+                self.asar, ensure_only, python_exe=console_py, quiet=True))
+            state = json.loads(self.pi._watch_register_path(ensure_only).read_text(encoding="utf-8"))
+            self.assertEqual(state["reason"], "no_pythonw", "ensure 造不出任务定义的前置分支同样要留痕")
+
+    @unittest.skipUnless(sys.platform == "win32", "仅 Windows：并发读者持有的目标会拒绝 os.replace（POSIX rename 不受影响）")
+    def test_register_record_write_survives_a_concurrent_reader(self):
+        # 体检进程读着旧留痕时安装链写新留痕：裸 os.replace 在 Windows 上被拒、留痕停在旧值；
+        # 必须经 _replace_retrying（与同目录其余落盘点同口径）。
+        import time
+        record = self.pi._watch_register_path(self.runtime)
+        self.pi._record_watch_register(self.runtime, "create_failed", "old")
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time\nf = open(sys.argv[1], 'rb')\nprint('held', flush=True)\ntime.sleep(0.12)\n",
+             str(record)], stdout=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), b"held")
+            t0 = time.monotonic()
+            self.pi._record_watch_register(self.runtime, "create_failed", "new")
+            elapsed = time.monotonic() - t0
+        finally:
+            holder.stdout.close()
+            holder.wait(timeout=10)
+        state = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((state["error"], state["count"]), ("new", 2), "读者持句柄期间写入仍要落盘")
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual([p.name for p in self.runtime.glob(".asar-watch-*.tmp")], [], "不留临时文件")
+
     def test_schtasks_xml_file_is_byte_exact_utf16(self):
         # /XML 实参文件必须是逐字节的 UTF-16。其余 schtasks 用例把 subprocess.run 整个换掉，
         # 看不到落盘字节：Windows 上文本模式的临时 fd 会把 UTF-16LE 的换行 0A 00 写成 0D 0A 00，
