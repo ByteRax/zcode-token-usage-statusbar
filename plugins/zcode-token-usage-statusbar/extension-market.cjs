@@ -3450,8 +3450,12 @@ function createMarketMount(ctx, deps) {
     // settings / diagnostics 不触数据网络（关闭态也要可读）
     if (section === "settings") return sectionSettings();
     if (section === "diagnostics") return sectionDiagnostics();
-    // portfolio（M2）：本地账本域——不触引擎查询，不设 absentGate（引擎模块装载即可，不要求 owner）
-    if (section === "portfolio") return sectionPortfolio();
+    // portfolio（M2）：本地账本域——不触引擎查询、不要求 owner，但 market_enabled 关＝零足迹
+    // （R2-A09 必改：关闭态不得 require 引擎/建 market-v4/ 目录，契约 §1 硬规则与 settings/diagnostics 例外同口径）
+    if (section === "portfolio") {
+      if (!cfg.market_enabled) return failEnvelope(section, params, { code: "disabled" });
+      return sectionPortfolio();
+    }
     if (section === "alerts") {
       if (!cfg.market_enabled) return failEnvelope(section, params, { code: "disabled" });
       return sectionAlerts();
@@ -4054,6 +4058,7 @@ function createMarketMount(ctx, deps) {
       }
       /* ---------- 组合账本（契约 LK-08/§4/§5，M2；本地域，不触引擎查询） ---------- */
       case "portfolio.create": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (typeof a.name !== "string" || !PORTFOLIO_NAME_RE.test(a.name.trim())) return badInput("name");
         const name = a.name.trim();
         if (a.baseCurrency !== undefined && !(typeof a.baseCurrency === "string" && /^[A-Za-z]{3}$/.test(a.baseCurrency))) return badInput("baseCurrency");
@@ -4074,6 +4079,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: { id, revision: r.doc.revision } };
       }
       case "portfolio.rename": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (!ledgerIdOk(a.portfolioId)) return badInput("portfolioId");
         if (typeof a.name !== "string" || !PORTFOLIO_NAME_RE.test(a.name.trim())) return badInput("name");
         const name = a.name.trim();
@@ -4087,6 +4093,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: { portfolioId: a.portfolioId, name, revision: r.doc.revision } };
       }
       case "portfolio.remove": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (!ledgerIdOk(a.portfolioId)) return badInput("portfolioId");
         if (a.confirm !== true) return badInput("confirm");   // 确认词缺省 → invalid-input, detail:confirm
         const r = await mutateLedger(undefined, (doc) => {
@@ -4106,6 +4113,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: { revision: r.doc.revision, backup: MARKET_PORTFOLIO_BAK } };
       }
       case "portfolio.privacy.set": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (typeof a.on !== "boolean") return badInput("on");
         // 写 market_privacy_mode：config 锁内同事务（契约 §4）；账本文件不动
         const r = await updateConfigFromAction((c) => { c.market_privacy_mode = a.on; });
@@ -4113,6 +4121,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: { on: a.on } };
       }
       case "ledger.transaction.preview": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (!ledgerIdOk(a.portfolioId)) return badInput("portfolioId");
         const txIn = a.tx;
         if (!isPlainObject(txIn)) return badInput("tx");
@@ -4138,6 +4147,7 @@ function createMarketMount(ctx, deps) {
         if (txIn.grossDecimal !== undefined) raw.grossDecimal = txIn.grossDecimal;
         if (txIn.feeDecimal !== undefined) raw.feeDecimal = txIn.feeDecimal;
         if (txIn.fxRateDecimal !== undefined) raw.fxRateDecimal = txIn.fxRateDecimal;
+        if (txIn.supersedesId !== undefined) raw.supersedesId = txIn.supersedesId;   // REVERSAL 必填（镜像冲正）
         if (type === "SUBSCRIBE" || type === "REDEEM") raw.status = "PENDING";
         const v = la.validateTx(raw);
         if (!v.ok) return mapLedgerErr(v);
@@ -4160,6 +4170,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: { token, summary, ttlMs: PORTFOLIO_TOKEN_TTL_MS } };
       }
       case "ledger.transaction.confirm": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (typeof a.token !== "string" || !a.token) return badInput("token");
         if (!isInt(a.expectedRevision, 0, Number.MAX_SAFE_INTEGER)) return badInput("expectedRevision");
         const t = ledgerTokenTake("tx", a.token);
@@ -4177,6 +4188,7 @@ function createMarketMount(ctx, deps) {
         }
       }
       case "ledger.import.preview": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (!ledgerIdOk(a.portfolioId)) return badInput("portfolioId");
         const la = ledgerApiOf();
         if (!la) return ledgerLoadFailed();
@@ -4258,6 +4270,7 @@ function createMarketMount(ctx, deps) {
         } };
       }
       case "ledger.import.confirm": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (typeof a.token !== "string" || !a.token) return badInput("token");
         if (!isInt(a.expectedRevision, 0, Number.MAX_SAFE_INTEGER)) return badInput("expectedRevision");
         const t = ledgerTokenTake("import", a.token);
@@ -4274,6 +4287,7 @@ function createMarketMount(ctx, deps) {
         }
       }
       case "ledger.export": {
+        if (!cfg.market_enabled) return { ok: false, error: { code: "disabled" } };   // R2-A09：关闭态账本面零足迹（不 require 引擎/不建目录）
         if (!ledgerIdOk(a.portfolioId)) return badInput("portfolioId");
         if (a.format !== "json" && a.format !== "csv") return badInput("format");
         /* 隐私门（契约 §4 R1-A09 C2）：privacy:on 且无 confirm → privacy-locked；带 confirm 放行＋审计计数。 */
@@ -4303,7 +4317,18 @@ function createMarketMount(ctx, deps) {
               return v == null ? "" : String(v);
             }));
           }
-          payload = rows.map((r) => r.map((c) => (/[",\r\n]/.test(c) ? "\"" + c.replace(/"/g, "\"\"") + "\"" : c)).join(",")).join("\r\n");
+          /* 公式前缀消毒与导入侧对称（R2-A09 必改）：= + @ tab 一律前置 '；'-' 仅在非合法十进制时转义
+           * （REVERSAL 镜像负金额往返保真）。引号/逗号/换行照旧加引号。 */
+          const csvCell = (raw) => {
+            let c = raw == null ? "" : String(raw);
+            if (c.length > 0) {
+              const ch = c.charAt(0);
+              if (ch === "=" || ch === "+" || ch === "@" || ch === "\t"
+                || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c))) c = "'" + c;
+            }
+            return /[",\r\n]/.test(c) ? "\"" + c.replace(/"/g, "\"\"") + "\"" : c;
+          };
+          payload = rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
         }
         return { ok: true, data: { payload, revision: doc.revision } };
       }

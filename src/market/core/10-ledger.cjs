@@ -974,7 +974,12 @@ function mktLedgerSanitizeCsvRows(rows) {
   const out = list.map(function (row, ri) {
     return (Array.isArray(row) ? row : [row]).map(function (cell, ci) {
       const c = cell == null ? "" : String(cell);
-      if (c.length > 0 && (c.charAt(0) === "=" || c.charAt(0) === "+" || c.charAt(0) === "-" || c.charAt(0) === "@" || c.charAt(0) === "\t")) {
+      if (c.length === 0) return c;
+      const ch = c.charAt(0);
+      /* '-' 仅在非合法十进制时转义：REVERSAL 镜像金额是合法负数十进制，往返不得损坏（R2-A09 必改对称性）。 */
+      const dangerous = ch === "=" || ch === "+" || ch === "@" || ch === "\t"
+        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c));
+      if (dangerous) {
         sanitized.push({ row: ri, col: ci });
         return "'" + c;
       }

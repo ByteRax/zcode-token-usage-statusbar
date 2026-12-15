@@ -569,17 +569,21 @@ test("[ML-IMP-02] CSV：解析（引号/换行/BOM）与公式前缀消毒（= +
   const rows2 = L.mktLedgerParseCsv("type,quantityDecimal\nBUY,\t100\n").rows;
   assert.deepEqual(rows2, [["type", "quantityDecimal"], ["BUY", "\t100"]]);
   const s = L.mktLedgerSanitizeCsvRows(parsed.rows);
-  assert.equal(s.count, 3, "=、-、@ 前缀都被消毒（负数单元格同样触发）");
+  /* R2-A09 必改对称性：=、+、@、tab 全消毒；合法负数十进制不消毒（REVERSAL 镜像金额往返保真）；非十进制 '-' 消毒 */
+  assert.equal(s.count, 2, "=、@ 消毒；合法负数十进制 '-5' 保真不消毒");
   assert.equal(s.rows[0][2], "'=SUM(A1)", "前置 ' 退出公式模式");
-  assert.equal(s.rows[1][1], "'-5");
+  assert.equal(s.rows[1][1], "-5", "合法负数十进制原样（REVERSAL 往返）");
   assert.equal(s.rows[1][2], "'@cmd");
-  assert.deepEqual(s.sanitized, [{ row: 0, col: 2 }, { row: 1, col: 1 }, { row: 1, col: 2 }]);
+  assert.deepEqual(s.sanitized, [{ row: 0, col: 2 }, { row: 1, col: 2 }]);
+  const sDash = L.mktLedgerSanitizeCsvRows([["-1+1|cmd"]]);
+  assert.equal(sDash.rows[0][0], "'-1+1|cmd", "非十进制 '-' 仍消毒");
   const s2 = L.mktLedgerSanitizeCsvRows(rows2);
   assert.equal(s2.rows[1][1], "'\t100", "制表符前缀消毒");
-  const s3 = L.mktLedgerSanitizeCsvRows([["100", "normal", "+1", "-2.5"]]);
-  assert.equal(s3.count, 2);
+  const s3 = L.mktLedgerSanitizeCsvRows([["100", "normal", "+1", "-2.5", "-1+1|cmd"]]);
+  assert.equal(s3.count, 2, "+ 与非十进制 '-' 消毒；合法负数十进制 '-2.5' 保真");
   assert.equal(s3.rows[0][2], "'+1");
-  assert.equal(s3.rows[0][3], "'-2.5");
+  assert.equal(s3.rows[0][3], "-2.5", "合法负数十进制不消毒（REVERSAL 往返保真，R2-A09 对称性）");
+  assert.equal(s3.rows[0][4], "'-1+1|cmd", "非十进制 '-' 消毒");
   assert.equal(s3.rows[0][0], "100", "普通数字不动");
 });
 

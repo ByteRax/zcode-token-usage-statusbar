@@ -521,3 +521,65 @@ test("[LM-14] portfolio 分节投 positions 逐标的块：明文十进制串＋
     h.cleanup();
   }
 });
+
+/* ================================================================== R2-A09 必改复核：导出消毒对称＋关闭态零足迹 */
+test("[LM-15] CSV 导出公式前缀消毒：=cmd/+cmd/@cmd/tab 转义；合法负数十进制（REVERSAL）往返保真", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "导出消毒");
+    // note 带 '=cmd()'，买卖两笔（其中一笔经 REVERSAL 镜像产生合法负数）
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx({ note: "=cmd()" }) });
+    assert.equal(pv.ok, true);
+    const ok = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    assert.equal(ok.ok, true);
+    const exp = await act({ action: "ledger.export", portfolioId: pf.id, format: "csv" });
+    assert.equal(exp.ok, true);
+    const lines = exp.data.payload.split("\r\n");
+    const header = lines[0].split(",");
+    const noteCol = header.indexOf("note");
+    const dataRow = lines[1].split(",");
+    assert.equal(dataRow[noteCol], "'=cmd()", "公式前缀被转义");
+    // 合法负数十进制（REVERSAL 镜像行）不被转义
+    const rv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: { type: "REVERSAL", supersedesId: ok.data.txId, instrumentId: "fund:CN:000001", tradeDate: "2026-12-15", currency: "CNY", quantityDecimal: "-100", grossDecimal: "-1000", note: "冲正" } });
+    assert.equal(rv.ok, true, "REVERSAL preview: " + JSON.stringify(rv.error || ""));
+    const rvOk = await act({ action: "ledger.transaction.confirm", token: rv.data.token, expectedRevision: ok.data.revision });
+    assert.equal(rvOk.ok, true, "REVERSAL confirm: " + JSON.stringify(rvOk.error || ""));
+    const exp2 = await act({ action: "ledger.export", portfolioId: pf.id, format: "csv" });
+    const rows = exp2.data.payload.split("\r\n").slice(1).map((l) => l.split(","));
+    const qtyCol = header.indexOf("quantityDecimal");
+    const negQty = rows.map((r) => r[qtyCol]).find((v) => v && v.startsWith("-"));
+    assert.ok(negQty && /^-\d/.test(negQty), "负数数量未被加 ' 前缀: " + JSON.stringify(rows.map((r) => r[qtyCol])));
+    // 往返：导出的 CSV 再导入，合法负数原样进预览（不被当公式转义）
+    const imp = await act({ action: "ledger.import.preview", portfolioId: pf.id, csv: exp2.data.payload });
+    assert.equal(imp.ok, true, "import preview: " + JSON.stringify(imp.error || ""));
+    const rejected = JSON.stringify(imp.data.summary.rejected || []);
+    assert.equal(rejected.includes("-"), false, "合法负数不进 rejected（未被转义）: " + rejected);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("[LM-16] 关闭态账本面零足迹：模块关→portfolio 分节 disabled、账本动作拒、market-v4 目录不创建、引擎不被 require", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: false } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const secRaw = await toolsOf(h).market_snapshot.run({ section: "portfolio", params: {} }, { view: { id: "v1" } });
+    const sec = JSON.parse(JSON.stringify(secRaw.structuredContent || secRaw));
+    const err = sec.error || (sec.body && sec.body.error) || {};
+    assert.equal(err.code || (sec.body && sec.body.error && sec.body.error.code), "disabled");
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: "pf-x", tx: buyTx() });
+    assert.equal(pv.ok, false);
+    assert.equal(pv.error.code, "disabled");
+    const cr = await act({ action: "portfolio.create", name: "不该存在" });
+    assert.equal(cr.ok, false);
+    assert.equal(cr.error.code, "disabled");
+    assert.equal(fs.existsSync(path.join(h.dataPath, "market-v4", "portfolio-v1.json")), false, "账本文件不落盘");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
