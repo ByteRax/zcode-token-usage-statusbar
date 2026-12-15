@@ -404,7 +404,9 @@ QUICK_SATISFIED = {
                                 "node-check-" + USERSCRIPTS[1], "build_mobile_userscript_check"),
 }
 # 依赖闭包：跑了键这一步就必须一起跑值里的步骤。两份插件副本是同一批分发文件的拷贝：核对其中一份时，另一份同样可能过期
-QUICK_REQUIRES = {"sync_plugin": ("sync_workbuddy_plugin",)}
+# sync_plugin 重拼产物时（含 --dev 选测子集与多会话并行改动），独立转换验证必须同场：
+# 否则「重拼出的产物未经验证就随一致性检查变绿」（2026-12-15 三轮 F01）。
+QUICK_REQUIRES = {"sync_plugin": ("sync_workbuddy_plugin", "verify_js_transform")}
 # 与改了什么无关、每次都跑的步骤：源码约定里有扫 docs/** 的条款，代理面向文本的体量与存量棘轮管着全部指令文档。
 # 根产物的语法检查同样每次都跑（见 select_quick_steps；它们合并成一个 node 进程执行，见 _run_quick_stage）
 QUICK_ALWAYS = ("agent_docs", "check_conventions")

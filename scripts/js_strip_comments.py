@@ -26,6 +26,10 @@ sync_plugin --check 与发版 preflight 都要过 scripts/verify_js_transform.py
 import re
 
 LINE_TERMINATORS = "\n\r\u2028\u2029"
+# 行终止「序列」（CRLF 记 1 个单位）；块注释替换按单位数换成等量 \n——直接拼接原字符会把
+# 被普通字符隔开的 \r 与 \n 合并成 CRLF（2 单位变 1），后续代码行号整体前移（2026-12-15 三轮 F06）。
+_TERM_SEQ_RE = re.compile(r"\r\n|\r|\n|\u2028|\u2029")
+_LEADING_WS_RE = re.compile(r"^[ \t]+")
 _WS_RE = re.compile(r"[\s\ufeff]+")
 _IDENT_RE = re.compile(r"[A-Za-z_$\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*")
 _NUM_RE = re.compile(r"0[xXoObB][0-9a-fA-F]+n?|\d[\d]*(?:\.[\d]*)?(?:[eE][+-]?\d+)?n?|\.\d[\d]*(?:[eE][+-]?\d+)?")
@@ -110,7 +114,14 @@ def strip_js_comments(text):
                 end = _LINE_END_RE.search(text, i + 2)
                 j = end.start() if end else n
                 comment = text[i:j]
-                if comment.startswith("//#") or _LEDGER_LINE_RE.match(line_prefix):
+                raw = comment[2:]
+                body = _LEADING_WS_RE.sub("", raw)   # 只容忍空格/制表（与裁判同一字符类；Unicode 空白分歧会误红）
+                if raw[:1] in ("#", "!") or body.startswith("@license") or \
+                        body.startswith("@preserve") or body.upper().startswith("SPDX-LICENSE-IDENTIFIER:") or \
+                        _LEDGER_LINE_RE.match(line_prefix):
+                    # 功能性行注释：# 与 ! 只认紧跟 // 的指令形态（//# sourceMappingURL/sourceURL、
+                    # //! 法律）——容忍空格会把 `// #236：…` 这类 issue 编号注释误留（2026-12-15 实测）；
+                    # @license/@preserve/SPDX 行按惯例容忍空格（F07）；再加 VERSION 台账行
                     emit(comment)
                 i = j
                 continue
@@ -121,8 +132,8 @@ def strip_js_comments(text):
                 if comment.startswith("/*!") or "@license" in comment or "@preserve" in comment:
                     emit(comment)
                 else:
-                    terminators = "".join(c for c in comment if c in LINE_TERMINATORS)
-                    emit(terminators or " ")
+                    units = len(_TERM_SEQ_RE.findall(comment))
+                    emit("\n" * units if units else " ")
                 i = j
                 continue
             if regex_allowed:

@@ -13,8 +13,8 @@
 | `install_monitor.py` | 提醒重启、确认加载，以及受校验的待替换文件收尾 |
 | `overlay.js` | 桌面状态条、明细面板和 tooltip；由 `src/overlay/` 分片经 `scripts/build_overlay.py` 拼接并去注释的产物（行号与分片逐行对应），注释只在分片里 |
 | `scripts/js_strip_comments.py` | 六个拼接产物（`overlay.js`、`quota-client.cjs`、`model-puller.cjs`、`sysmon-client.cjs`、`pet-library.cjs`、`market-engine.cjs`）共用的去注释器：只删注释、不动任何空白与行号；构建器 `assemble_bytes(..., strip_comments=True)` 显式去注释（不再按分片数隐式决定），词法层不可判定的残余歧义由独立裁判兜底，用例见 `tests/test_js_strip_comments.py` |
-| `scripts/verify_js_transform.py` + `verify_js_transform.cjs` + `scripts/vendor/acorn/` | 去注释转换的独立验证器：vendored acorn（MIT，仅开发/发布工具链，不随插件或 Release 分发）从零解析原文与产物，做语法/AST/Token/注释域重构四重核对；`sync_plugin --check` 之后的 quick 步与发版 `preflight` 都强制运行，验证环境缺失按失败处理（fail-closed）。用例见 `tests/test_verify_js_transform.py` |
-| `scripts/analyze_bundle.py` | Release 包体分析器：按分发清单逐文件归因 raw/压缩体积（`--zip` 读真实条目压缩字节，其余为 DEFLATE-9 独立估算并明确标注）、内容重复分组、`--compare-ref` 增量与软预算检查（预警/强制审查两级，硬上限以 `release_tool.py` 为准） |
+| `scripts/verify_js_transform.py` + `verify_js_transform.cjs` + `scripts/vendor/acorn/` | 去注释转换的独立验证器：vendored acorn（MIT，仅开发/发布工具链，不随插件或 Release 分发）从零解析原文与产物，做语法/AST/Token/注释域重构/Token 行号向量五重核对（行号向量独立于替换实现，钉 CR/LF 合并行号契约）；候选直读实际交付产物文件（不重派生）；裁判报告按严格结构校验。`sync_plugin --check` 之后的 quick 步、`deploy_hot` 写运行目录前的候选字节验证与发版 `preflight` 都强制运行，验证环境缺失按失败处理（fail-closed）。用例见 `tests/test_verify_js_transform.py`、`tests/test_build_registry.py` |
+| `scripts/analyze_bundle.py` | Release 包体分析器：按分发清单逐文件归因 raw/压缩体积（`--zip` 读真实条目压缩字节并单列 zip_file_bytes/中央目录开销，其余为 DEFLATE-9 独立估算并明确标注）、内容重复分组、`--compare-ref` 增量（按两边实际分发集合并集，ADDED/REMOVED/MODIFIED/UNCHANGED；无效 ref 报错退出）、单文件预算按 raw 口径、硬限制独立于软预算报告且软配置不可覆盖（`release_tool.py` 为准） |
 | `inject-main.cjs` | 主进程加载器，跟踪窗口会话，监听数据库变化并推送快照 |
 | `renderer_bridge.py` | 渲染端会话节点身份桥：按版本指纹补丁，表外版本严格推导后自动补丁与回滚 |
 | `zusage.py` / `usage_mcp.py` | 查询库、CLI、快照接口和 stdio MCP 工具 |
@@ -166,7 +166,7 @@ python3 release_tool.py verify --repo OWNER/REPO \
 
 `release_tool.py publish --dry-run` 使用同样的 `--repo`、`--zip` 和 `--manifest` 参数，并必须提供 `--notes-file /绝对路径/release-notes.md`。先核对上一正式 tag 到目标提交的实际变化，生成非空 UTF-8 更新说明（仅「新功能」「修复与改进」两章节，必要提醒并入相关条目）；不要只填版本号。预演会展示完整正文，说明变化后应重新预演。预演仍要求相关源码已提交、目标仓库权限可用、本地与远端 tag 指向该提交且 Release 尚不存在；它不是绕过这些前置条件的离线检查。
 
-油猴脚本由 `publish` 自动构建：预演与正式发布都先按发布源码把 `zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js` 构建到 `--manifest` 所在的发布目录，计划的 `userscripts` 列出这两份产物。正式发布时它们与 ZIP、`release-manifest.json` 一并上传，草稿回读要求资产恰为这四个名字并逐一比对字节，缺任何一份都不转正。脚本的构建输入（`scripts/build_overlay.py`、`scripts/build_mobile_userscript.py`、`scripts/js_strip_comments.py`、`src/mobile/`、`src/overlay/`）与发布包源码一样必须已提交且与 HEAD 逐字节一致；`publish` 在 `preflight` 通过后重建第二遍油猴脚本并逐字节比对，且核对内嵌 overlay 与发布包产物一致。
+油猴脚本由 `publish` 自动构建：预演与正式发布都先按发布源码把 `zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js` 构建到 `--manifest` 所在的发布目录，计划的 `userscripts` 列出这两份产物。正式发布时它们与 ZIP、`release-manifest.json` 一并上传，草稿回读要求资产恰为这四个名字并逐一比对字节，缺任何一份都不转正。脚本的构建输入（`scripts/build_overlay.py`、`scripts/build_mobile_userscript.py`、`scripts/js_strip_comments.py`、`src/mobile/`、`src/overlay/`）与发布包源码一样必须已提交且与 HEAD 逐字节一致；`publish` 在 `preflight` 通过后**从 HEAD 快照物化输入重建油猴脚本**并与工作区构建逐字节比对，上传与内嵌核对只消费快照字节；内嵌 overlay 用 acorn 定位真实 `OVERLAY_CODE` 声明，解码值对冻结 ZIP 里的 overlay.js 条目核对。
 
 发布包取工作区字节，必须与 HEAD 逐字节一致。`.gitattributes` 固定 `eol=lf`，Windows 新检出也是 LF；在此之前检出的 Windows 工作区可能仍是 CRLF，预演会报 `line endings differ from HEAD`。先提交或暂存改动，再执行 `git rm --cached -r -q . && git reset --hard` 重新检出。
 

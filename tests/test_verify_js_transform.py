@@ -6,7 +6,9 @@
 策略漂移或转换越界都会让 verify_jobs 的对应 job ok=False。
 """
 import contextlib
+import hashlib
 import io
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -72,25 +74,40 @@ class VerifyJsTransformTests(unittest.TestCase):
         self.assertIn("reconstruct mismatch at byte", results[0]["error"])
 
     def test_legal_and_ledger_comments_keep_policy(self):
-        # 保留策略以转换器文档化的四类为准（#!、//#、法律块注释、台账行）；行式 //! / // @license
-        # 目前按普通行注释删除（六个产物分片实测零存量，仓库许可走 LICENSE 与 THIRD_PARTY_NOTICES.md，
-        # 油猴头部不经本转换器）——策略若日后扩展，本用例与裁判的重述要同步改。
+        # F07（2026-12-15 三轮）：行式 //! / // @license / // @preserve / SPDX 与块式法律注释都保留；
+        # # 与 ! 只认紧跟 // 的指令形态（//#、//!）——`// #236` 这类 issue 编号注释不保留（puller 实测误留）。
         source = (
-            "//! dropped-line-A\n"
-            "/*! banner keep-B */\n"
-            "// @preserve dropped-C\n"
-            "/* @license Apache-2.0 keep-D */\n"
-            "//# sourceMappingURL=keep-E.map\n"
-            "var VERSION = \"vTEST\"; //v999 keep-F ledger\n"
-            "var q = 1; // drop-G\n"
+            "//! keep-A\n"
+            "// @license MIT keep-B\n"
+            "//  @preserve keep-C\n"
+            "// SPDX-License-Identifier: MIT keep-D\n"
+            "/*! banner keep-E */\n"
+            "/* @license Apache-2.0 keep-F */\n"
+            "//# sourceMappingURL=keep-G.map\n"
+            "var VERSION = \"vTEST\"; //v999 keep-H ledger\n"
+            "var q = 1; // drop-I\n"
+            "// #236 issue-note drop-J\n"
         )
         self.assertTrue(vjt.verify_jobs([{"label": "legal", "original": source,
                                           "stripped": strip(source)}])[0]["ok"])
         kept = strip(source)
-        for token in ("keep-B", "keep-D", "keep-E", "keep-F"):
+        for token in ("keep-A", "keep-B", "keep-C", "keep-D", "keep-E", "keep-F", "keep-G", "keep-H"):
             self.assertIn(token, kept)
-        for token in ("dropped-line-A", "dropped-C", "drop-G"):
+        for token in ("drop-I", "drop-J", "issue-note"):
             self.assertNotIn(token, kept)
+
+    def test_crlf_merge_line_number_contract(self):
+        # F06 最小反例：被普通字符隔开的 \r 与 \n 不得合并成 CRLF——用例若用旧实现（拼接字符），
+        # var b 的行号会整体前移一位。裁判的行号向量来自 acorn Token 偏移，独立于两侧替换实现。
+        source = "var a = 1; /*\rtext\n*/\nvar b = 2;"
+        ok_result = vjt.verify_jobs([{"label": "f06-fixed", "original": source,
+                                      "stripped": strip(source)}])[0]
+        self.assertTrue(ok_result["ok"], ok_result.get("error"))
+        self.assertTrue(ok_result["checks"]["lineNumbersEqual"])
+        merged = "var a = 1; \r\nvar b = 2;"   # 旧实现的合并输出：两单位变一，行号前移
+        bad = vjt.verify_jobs([{"label": "f06-merged", "original": source, "stripped": merged}])[0]
+        self.assertFalse(bad["ok"])
+        self.assertFalse(bad["checks"].get("lineNumbersEqual", True))
 
     def test_hashbang_products_verify(self):
         # acorn 把首行 #! 当行注释上报（text 不含 #! 前缀）：裁判必须保留它，与词法器同 policy。
@@ -137,6 +154,45 @@ class VerifyJsTransformTests(unittest.TestCase):
         with mock.patch.object(vjt, "JUDGE_PATH", Path("/nonexistent/verify_js_transform.cjs")):
             with self.assertRaises(vjt.VerificationError):
                 vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))
+
+    def test_userscript_overlay_declaration_is_pinned(self):
+        # F04/§12.2：acorn 定位真实 OVERLAY_CODE——正确字面量出现在注释/别的变量里不算，
+        # 重复声明、重赋值、解码值不一致全部 fail-closed。
+        overlay = "var x = 1;\n"
+
+        def build(code):
+            return vjt.verify_userscript_overlays(ROOT, [("u", code.encode(), overlay.encode())])
+
+        good = 'var OVERLAY_CODE = ' + json.dumps(overlay, ensure_ascii=False).replace("</", "<\\/") + ';\n'
+        good_used = good + "use(OVERLAY_CODE);\n"
+        self.assertTrue(build(good_used)[0]["ok"])
+        self.assertEqual(build(good_used)[0]["declarationCount"], 1)
+        with self.assertRaises(vjt.VerificationError):
+            build(good)   # 声明后无任何消费引用（红队二轮 F1 的「死存储」形态）
+        wrapper = "(function () {\n" + good + "  script.textContent = OVERLAY_CODE;\n})();\n"
+        self.assertTrue(build(wrapper)[0]["ok"], "单层 IIFE 是真实形态，必须通过")
+        for label, code in (
+                ("comment-only", '// var OVERLAY_CODE = "var x = 1;\\n";\nvar OTHER = 1;\n'),
+                ("other-var", 'var OVERLAY_CODE2 = "var x = 1;\\n";\n'),
+                ("duplicate", good + 'var OVERLAY_CODE = "nope";\n'),
+                ("reassign", good + "OVERLAY_CODE = 'nope';\n"),
+                ("decoded-mismatch", 'var OVERLAY_CODE = "other";\n'),
+                ("not-literal", "var OVERLAY_CODE = compute();\n"),
+                # 红队二轮 F1：参数遮蔽/死存储 eval 绕过「被消费」——都要红
+                ("param-shadow", "(function (OVERLAY_CODE) { use(OVERLAY_CODE); })('EVIL');\n" + good),
+                ("dead-store-eval", good + "(0, eval)('EVIL');\n"),
+                # 红队一轮 F5：深嵌套声明（深度 2）
+                ("deep-nested", "function a(){ function b(){ var OVERLAY_CODE = \"var x = 1;\\n\"; use(OVERLAY_CODE); } b(); }\n")):
+            with self.subTest(label):
+                with self.assertRaises(vjt.VerificationError):
+                    build(code)
+        # 中文 / U+2028 / </script> 的字面量编码往返
+        tricky_overlay = "中文\u2028</script>\n"
+        literal = json.dumps(tricky_overlay, ensure_ascii=False).replace("</", "<\\/")
+        result = vjt.verify_userscript_overlays(
+            ROOT, [("u", ("var OVERLAY_CODE = " + literal + ";\nuse(OVERLAY_CODE);\n").encode(),
+                    tricky_overlay.encode())])
+        self.assertTrue(result[0]["ok"] and result[0]["decodedMatches"])
 
     def test_cli_list(self):
         stderr, stdout = io.StringIO(), io.StringIO()

@@ -23,6 +23,7 @@ Token 流等价、按注释域重构产物逐字节相等。
 退出码：0 全部通过；1 验证失败或环境缺失；2 用法错误。
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -72,9 +73,10 @@ def _load_builder(root, builder_rel):
 
 
 def collect_jobs(root, only=None):
-    """按各构建器自己的拼接入口取「原文（未去注释拼接）→ 词法器候选」的验证对。"""
+    """取「确定源码快照 → 实际交付产物字节」的验证对（2026-12-15 三轮 F03）：
+    原文来自构建器自己的拼接入口（未去注释）；候选**直读仓库里将进 ZIP/部署的产物文件**，
+    不在验证器内部重新生成替代候选——验证的就是将被消费的那份字节。"""
     root = Path(root)
-    strip = load_stripper()
     jobs = []
     for label, builder_rel, mode, src_rel in PRODUCT_SPECS:
         if only and label not in only:
@@ -84,15 +86,75 @@ def collect_jobs(root, only=None):
             original = builder.assemble_bytes(root, strip_comments=False)[0]
         else:
             original = builder.assemble_bytes(root / src_rel, strip_comments=False)[0]
-        stripped = strip(original.decode("utf-8")).encode("utf-8")
-        jobs.append({"label": label, "original": original.decode("utf-8"),
-                     "stripped": stripped.decode("utf-8"),
-                     "rawBytes": len(original), "strippedBytes": len(stripped)})
+        artifact_path = root / label
+        if not artifact_path.is_file():
+            raise VerificationError(f"产物文件缺失，无法验证实际交付字节: {artifact_path}")
+        artifact = artifact_path.read_bytes()
+        jobs.append({"label": label,
+                     "original": original.decode("utf-8"),
+                     "stripped": artifact.decode("utf-8"),
+                     "sourceSha256": hashlib.sha256(original).hexdigest(),
+                     "artifactSha256": hashlib.sha256(artifact).hexdigest(),
+                     "rawBytes": len(original), "strippedBytes": len(artifact)})
     if only:
         missing = only - {job["label"] for job in jobs}
         if missing:
             raise VerificationError("未知产物: " + ", ".join(sorted(missing)))
     return jobs
+
+
+REQUIRED_CHECKS = ("parseOriginal", "parseStripped", "astEqual", "tokensEqual",
+                   "lineNumbersEqual", "reconstruct")
+
+
+def validate_results(jobs, results):
+    """严格校验裁判报告结构（2026-12-15 三轮 §9.3）：数量一致、label 唯一且对位、
+    checks 键完整且逐项严格 true、ok 与 checks 一致、失败必带非空 error。
+    不接受缺失字段、错序、重复或「ok=true 冒充成功」。"""
+    if not isinstance(results, list) or len(results) != len(jobs):
+        raise VerificationError(f"裁判结果数量不符: 期望 {len(jobs)} 实得 {len(results) if isinstance(results, list) else '非列表'}")
+    seen = set()
+    for job, result in zip(jobs, results):
+        if not isinstance(result, dict):
+            raise VerificationError(f"[{job['label']}] 裁判结果不是对象")
+        label = result.get("label")
+        if label != job["label"] or label in seen:
+            raise VerificationError(f"裁判结果 label 错序/重复: {label!r}（期望 {job['label']!r}）")
+        seen.add(label)
+        checks = result.get("checks")
+        if not isinstance(checks, dict) or set(checks) != set(REQUIRED_CHECKS):
+            raise VerificationError(
+                f"[{label}] checks 键不完整或多出: {sorted(checks) if isinstance(checks, dict) else type(checks).__name__}")
+        for key in REQUIRED_CHECKS:
+            if checks[key] is not True and checks[key] is not False:
+                raise VerificationError(f"[{label}] check {key} 不是布尔值: {checks[key]!r}")
+        expected_ok = all(checks[key] is True for key in REQUIRED_CHECKS)
+        if result.get("ok") is not expected_ok:
+            raise VerificationError(f"[{label}] ok={result.get('ok')!r} 与 checks 不一致")
+        if result.get("ok") is True:
+            if result.get("error") is not None:
+                raise VerificationError(f"[{label}] ok=true 却携带 error: {result['error']!r}")
+        elif not isinstance(result.get("error"), str) or not result["error"]:
+            raise VerificationError(f"[{label}] ok=false 缺少非空 error")
+    return results
+
+
+def bundle_source_files(root=ROOT):
+    """六个构建器实际消费的分片文件清单（仓库相对 POSIX 路径，排序）。
+    发布输入完整性按这份枚举逐文件核对——只把目录名丢进 git status 过滤器不算字节级证明
+    （2026-12-15 三轮 F02/§8.2）。"""
+    root = Path(root)
+    files = []
+    for label, builder_rel, mode, src_rel in PRODUCT_SPECS:
+        builder = _load_builder(root, builder_rel)
+        base = root if mode == "root" else root / src_rel
+        if hasattr(builder, "LAYER_ORDER"):
+            layer_base = root / src_rel   # market：层目录在 src_rel 之下（base=root 不带 src_rel）
+            for layer in builder.LAYER_ORDER:
+                files.extend(builder.list_layer_parts(layer_base / layer))
+        else:
+            files.extend(builder.list_parts(base))
+    return sorted(path.relative_to(root).as_posix() for path in files)
 
 
 def verify_jobs(jobs):
@@ -104,7 +166,9 @@ def verify_jobs(jobs):
     for path in (JUDGE_PATH, ACORN_PATH):
         if not path.is_file():
             raise VerificationError(f"缺少验证器组件: {path}")
-    payload = json.dumps({"jobs": jobs}, ensure_ascii=True).encode("utf-8")
+    # ensure_ascii=False：中文原文不膨胀成 \uXXXX（overlay 载荷约减半）；JSON 字符串本身
+    # 合法承载这些字符，Node 端按 UTF-8 解码（F09）
+    payload = json.dumps({"jobs": jobs}, ensure_ascii=False).encode("utf-8")
     try:
         done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
                               capture_output=True, timeout=JUDGE_TIMEOUT)
@@ -118,9 +182,7 @@ def verify_jobs(jobs):
         raise VerificationError(f"独立裁判输出不是 JSON: {exc}") from None
     if report.get("fatal"):
         raise VerificationError("独立裁判: " + str(report["fatal"]))
-    results = report.get("results")
-    if not isinstance(results, list) or len(results) != len(jobs):
-        raise VerificationError("独立裁判结果数量与任务不符")
+    results = validate_results(jobs, report.get("results"))
     return results
 
 
@@ -137,6 +199,91 @@ def assemble_products(root=ROOT):
         else:
             out[label] = builder.assemble_bytes(root / src_rel)[0]
     return out
+
+
+def verify_artifact(label, original_bytes, artifact_bytes):
+    """验证「给定的最终候选字节」（§9.1 verify_artifact）：原文与候选都由调用方提供并绑定，
+    验证器不在内部重新生成候选。返回 (sourceSha256, artifactSha256)；失败抛 VerificationError。"""
+    source_sha = hashlib.sha256(original_bytes).hexdigest()
+    artifact_sha = hashlib.sha256(artifact_bytes).hexdigest()
+    jobs = [{"label": label, "original": original_bytes.decode("utf-8"),
+             "stripped": artifact_bytes.decode("utf-8"),
+             "sourceSha256": source_sha, "artifactSha256": artifact_sha}]
+    results = validate_results(jobs, verify_jobs(jobs))
+    if not results[0]["ok"]:
+        raise VerificationError(f"[{label}] {results[0].get('error', 'unknown')}")
+    return source_sha, artifact_sha
+
+
+def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
+    """油猴内嵌验证（F04/§12.1）：entries = [(label, userscript_bytes, expected_overlay_bytes)]。
+    acorn 定位真实 OVERLAY_CODE 声明：恰好 1 处、初始值为字符串字面量、无重赋值、
+    解码值与冻结 ZIP 的 overlay.js 逐字符一致。任一不满足抛 VerificationError。"""
+    if not entries:
+        return []
+    if shutil.which("node") is None:
+        raise VerificationError("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
+    for path in (JUDGE_PATH, ACORN_PATH):
+        if not path.is_file():
+            raise VerificationError(f"缺少验证器组件: {path}")
+    payload = json.dumps({"userscriptJobs": [
+        {"label": label, "code": code.decode("utf-8"), "expectedOverlay": overlay.decode("utf-8")}
+        for label, code, overlay in entries]}, ensure_ascii=False).encode("utf-8")
+    try:
+        done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
+                              capture_output=True, timeout=timeout or JUDGE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise VerificationError("独立裁判超时") from None
+    if done.returncode != 0:
+        raise VerificationError("独立裁判异常退出: " + done.stderr.decode("utf-8", errors="replace")[:400])
+    try:
+        report = json.loads(done.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise VerificationError(f"独立裁判输出不是 JSON: {exc}") from None
+    if report.get("fatal"):
+        raise VerificationError("独立裁判: " + str(report["fatal"]))
+    results = report.get("userscriptResults")
+    if not isinstance(results, list) or len(results) != len(entries):
+        raise VerificationError("油猴验证结果数量与任务不符")
+    for (label, _code, _overlay), result in zip(entries, results):
+        if not isinstance(result, dict) or result.get("label") != label:
+            raise VerificationError(f"油猴验证结果 label 错序: 期望 {label}")
+        if result.get("ok") is not True:
+            raise VerificationError(f"[{label}] 油猴内嵌验证失败: {result.get('error', 'unknown')}")
+    return results
+
+
+def verify_parses(entries=(), timeout=None):
+    """合并候选的语法门（§7）：entries = [(label, bytes)]，仅要求 acorn 可解析。"""
+    if not entries:
+        return []
+    if shutil.which("node") is None:
+        raise VerificationError("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
+    payload = json.dumps({"parseJobs": [
+        {"label": label, "code": data.decode("utf-8")} for label, data in entries]},
+        ensure_ascii=False).encode("utf-8")
+    try:
+        done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
+                              capture_output=True, timeout=timeout or JUDGE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise VerificationError("独立裁判超时") from None
+    if done.returncode != 0:
+        raise VerificationError("独立裁判异常退出: " + done.stderr.decode("utf-8", errors="replace")[:400])
+    try:
+        report = json.loads(done.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise VerificationError(f"独立裁判输出不是 JSON: {exc}") from None
+    if report.get("fatal"):
+        raise VerificationError("独立裁判: " + str(report["fatal"]))
+    results = report.get("parseResults")
+    if not isinstance(results, list) or len(results) != len(entries):
+        raise VerificationError("语法门结果数量与任务不符")
+    for (label, _data), result in zip(entries, results):
+        if not isinstance(result, dict) or result.get("label") != label:
+            raise VerificationError(f"语法门结果 label 错序: 期望 {label}")
+        if result.get("ok") is not True:
+            raise VerificationError(f"[{label}] 合并产物语法门未通过: {result.get('error', 'unknown')}")
+    return results
 
 
 def verify_products(root=ROOT, only=None):
@@ -169,10 +316,13 @@ def main(argv=None):
     for job, result in zip(jobs, results):
         checks = result.get("checks", {})
         passed = ",".join(key for key, ok in checks.items() if ok)
-        print(f"[通过] {job['label']}  raw={job['rawBytes']} stripped={job['strippedBytes']}  ({passed})")
+        print(f"[通过] {job['label']}  raw={job['rawBytes']} artifact={job['strippedBytes']}  "
+              f"src={job['sourceSha256'][:12]} artifact={job['artifactSha256'][:12]}  ({passed})")
     if args.json:
         report = {"ok": True, "root": str(args.root), "results": [
-            {"label": job["label"], **result} for job, result in zip(jobs, results)]}
+            {"label": job["label"], "sourceSha256": job["sourceSha256"],
+             "artifactSha256": job["artifactSha256"], **result}
+            for job, result in zip(jobs, results)]}
         args.json.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return 0
 

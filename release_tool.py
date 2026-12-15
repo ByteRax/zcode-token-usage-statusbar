@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -17,6 +18,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+
+# 发布链进程内禁写 pyc：spec_from_file_location 加载构建器/验证器会读写 __pycache__，
+# 中毒 pyc（对齐 mtime+size）可让进程内加载执行假构建器而 read_file 读到干净源码
+# （2026-12-15 三轮红队二轮 F2）。
+sys.dont_write_bytecode = True
 
 PLUGIN = "zcode-token-usage-statusbar"
 PREFIX = f"plugins/{PLUGIN}/"
@@ -468,39 +474,51 @@ def _verify_transform(root):
         raise ReleaseError(f"transform verification failed: {error}") from None
 
 
-def _require_userscripts_reproducible(root, out_dir, first):
-    """preflight 通过后按同一状态重建油猴脚本第二遍并逐字节比对，封死「检查的是这份输入、
-    发布的是另一份产物」的窗口。返回第二遍的 (文件名, 字节)——上传快照直接用这批
-    内存字节，不再回读盘上文件（封掉最后一次读盘的同用户 TOCTOU 残窗）。"""
-    before = [(path.name, read_file(path, MAX_ASSET)) for path in first]
-    second = build_userscripts(root, out_dir)
-    require([path.name for path in second] == [name for name, _ in before],
+def _snapshot_build_userscripts(root, head):
+    """从固定提交（preflight 已证明工作区逐字节等于它）物化油猴构建链输入并在隔离目录构建，
+    返回内存字节——上传/内嵌核对都只消费这份快照产物，不再读可变工作树（2026-12-15 三轮 §11）。"""
+    snapshot = Path(tempfile.mkdtemp(prefix="zusage-release-head-snapshot-"))
+    try:
+        inputs = sorted(set(userscript_inputs(root)) |
+                        {name for name in _load_transform_verifier(root).bundle_source_files(root)
+                         if name.startswith("src/overlay/")})
+        for name in inputs:
+            target = snapshot / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(run(root, "git", "cat-file", "blob", f"{head}:{name}"))
+        builder_path = snapshot / USCRIPT_BUILDER
+        spec = importlib.util.spec_from_file_location("release_tool_userscript_snapshot", builder_path)
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        variants = builder.build(snapshot)
+        require([name for name, _ in variants] == list(USCRIPT_NAMES),
+                "userscript snapshot build returned unexpected products")
+        return [(name, data) for name, data in variants]
+    finally:
+        shutil.rmtree(snapshot, ignore_errors=True)
+
+
+def _require_userscripts_reproducible(first, snapshot_variants):
+    """preflight 前的工作区构建与 preflight 后的 HEAD 快照构建逐字节比对：输入在整个窗口内
+    稳定，且上传的就是快照字节。"""
+    require([name for name, _ in snapshot_variants] == [path.name for path in first],
             "userscript rebuild returned unexpected products")
-    pairs = []
-    for (name, data), path in zip(before, second):
-        content = read_file(path, MAX_ASSET)
-        require(data == content,
+    for path, (name, data) in zip(first, snapshot_variants):
+        require(read_file(path, MAX_ASSET) == data,
                 f"userscript build is not reproducible: {name}; inputs changed between build and preflight")
-        pairs.append((name, content))
-    return pairs
 
 
-def _require_userscripts_embed_published_overlay(root, rebuilt):
-    """油猴脚本内嵌的 overlay 必须与发布包 overlay.js 同源的现建拼接逐字节一致
-    （preflight 已证明后者等于 ZIP 里的字节）；字面量编码复用构建器自己的 overlay_literal。
-    rebuilt 是 _require_userscripts_reproducible 返回的内存字节，不再读盘。
-    没有油猴脚本（说明正文界测试用空产物短路）时空操作。"""
+def _require_userscripts_embed_published_overlay(root, rebuilt, overlay_frozen):
+    """油猴脚本内嵌的 OVERLAY_CODE 用 acorn 定位真实声明（恰好 1 处、字符串字面量、无重赋值），
+    解码值与**冻结 ZIP 里的 overlay.js 条目**逐字符一致——`字面量子串存在`只证明出现过，
+    不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，不再读盘。"""
     if not rebuilt:
         return
-    path = root / USCRIPT_BUILDER
-    read_file(path)
-    spec = importlib.util.spec_from_file_location("release_tool_uscript_literal", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    literal = module.overlay_literal(assemble_overlay(root).decode("utf-8")).encode("utf-8")
-    for name, data in rebuilt:
-        require(literal in data,
-                f"userscript embeds an overlay that differs from the published product: {name}")
+    verifier = _load_transform_verifier(root)
+    try:
+        verifier.verify_userscript_overlays(root, [(name, data, overlay_frozen) for name, data in rebuilt])
+    except (ValueError, OSError) as error:   # VerificationError 归一为发布错误
+        raise ReleaseError(f"userscript embed verification failed: {error}") from None
 
 
 def preflight(root, repo, manifest, asset):
@@ -511,9 +529,15 @@ def preflight(root, repo, manifest, asset):
     top = run(root, "git", "rev-parse", "--show-toplevel").decode().strip()
     require(Path(top).resolve() == root.resolve(), "--root must be the git repository root")
     head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-    require(not run(root, "git", "status", "--porcelain", "--untracked-files=all", "--", *RELEVANT),
+    # 六个构建器实际消费的分片文件逐一进发布输入完整性（2026-12-15 三轮 F02）：
+    # 按枚举清单查脏/未跟踪，再进下面的已提交与逐字节循环——目录名不算字节级证明。
+    bundle_files = _load_transform_verifier(root).bundle_source_files(root)
+    # 目录级 pathspec 兜住「分片被删除」（枚举只能看见现存文件，删除要靠产品源码目录本身）
+    bundle_dirs = sorted({spec[3] for spec in _load_transform_verifier(root).PRODUCT_SPECS})
+    require(not run(root, "git", "status", "--porcelain", "--untracked-files=all",
+                   "--", *RELEVANT, *bundle_files, *bundle_dirs),
             "relevant git files are dirty or untracked")
-    for name in (*NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES):
+    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
@@ -752,8 +776,21 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
                 except OSError:
                     pass
             raise
-        rebuilt = _require_userscripts_reproducible(root, Path(manifest_input).parent, userscripts)
-        _require_userscripts_embed_published_overlay(root, rebuilt)
+        # §11：上传与内嵌核对只消费 HEAD 快照构建的字节（preflight 已证明工作区==HEAD）；
+        # 与 preflight 前的工作区构建逐字节比对封死整个窗口，不再读可变工作树。
+        try:
+            rebuilt = _snapshot_build_userscripts(root, head)
+            _require_userscripts_reproducible(userscripts, rebuilt)
+            with zipfile.ZipFile(asset) as archive:
+                overlay_frozen = archive.read(PREFIX + "overlay.js")
+            _require_userscripts_embed_published_overlay(root, rebuilt, overlay_frozen)
+        except BaseException:
+            for path in userscripts:   # 快照构建/可复现/内嵌核对失败：同纪律清理 build1 产物
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            raise
         uploads = [asset, manifest_path]
         for name, data in rebuilt:
             snapshot = directory / name

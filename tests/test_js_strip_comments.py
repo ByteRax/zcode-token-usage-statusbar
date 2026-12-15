@@ -38,9 +38,14 @@ EXACT_CASES = [
      "a();   b();\n"),
     ("块注释隔开的两个记号不能粘在一起",
      "function f(){ return/* 值 */x; }\n", "function f(){ return x; }\n"),
-    ("多行块注释换成等量的换行符（行号不变，含 CRLF 与 U+2028）",
+    # F06（2026-12-15 三轮）：按行终止「序列」单位数换成等量 \n——直接拼接原字符会把被普通字符
+    # 隔开的 \r 与 \n 合并成 CRLF（两单位变一），后续行号整体前移。
+    ("多行块注释换成等「行终止序列」数的换行符（行号不变，含 CRLF 与 U+2028）",
      "a();\n/* l1\n l2\r\n l3\u2028 l4 */\nb();\n",
-     "a();\n\n\r\n\u2028\nb();\n"),
+     "a();\n\n\n\n\nb();\n"),
+    ("CR 与 LF 被普通字符隔开的块注释不得合并成 CRLF（行号映射契约最小反例）",
+     "var a = 1; /*\rtext\n*/\nvar b = 2;",
+     "var a = 1; \n\n\nvar b = 2;"),
     ("CRLF 文件的行注释",
      "a(); // c\r\nb();\r\n", "a(); \r\nb();\r\n"),
     ("字符串里的斜杠不是注释",
@@ -90,6 +95,9 @@ EXACT_CASES = [
     # （tests/test_verify_js_transform.py 钉死「裁判必须红」）。钉住本例是为了防有人把它「修」成会删代码的样子。
     ("右花括号后的除号被当成正则起点时只漏删注释、不删代码（已知限制）",
      "var q = {} / 2; // x\nvar y = 1; // y\n", "var q = {} / 2; // x\nvar y = 1; \n"),
+    ("行式法律注释与指令保留：//!、@license、@preserve、SPDX（F07）；issue 编号注释不保留",
+     "//! file legal\n// @license MIT\n//  @preserve x\n// SPDX-License-Identifier: MIT\n//# sourceMappingURL=a.map\n// #236 issue note\nvar q = 1; // c\n",
+     "//! file legal\n// @license MIT\n//  @preserve x\n// SPDX-License-Identifier: MIT\n//# sourceMappingURL=a.map\n\nvar q = 1; \n"),
     ("没闭合的法律注释：其后全文原样保留（宁可不删，不冒险）",
      "/*! @license MIT\nvar x = 1; // c\nvar y = 2;\n", "/*! @license MIT\nvar x = 1; // c\nvar y = 2;\n"),
     ("关键字后的正则含引号的字符类",
@@ -171,11 +179,12 @@ class StripJsCommentsTests(unittest.TestCase):
                 self.assertEqual(strip(source), expected)
 
     def test_line_count_is_preserved(self):
+        import re
+        term_seq = re.compile(r"\r\n|\r|\n|\u2028|\u2029")
         for name, source, _ in EXACT_CASES:
             with self.subTest(name):
-                # 块注释换成一个空格的情形不增减换行；其余情形换行数逐一相等
-                self.assertEqual(strip(source).count("\n"), source.count("\n"))
-                self.assertEqual(strip(source).count("\r"), source.count("\r"))
+                # F06 契约：行终止「序列」单位数守恒（\r 单位换成 \n，\r/\n 字符数不再各自守恒）
+                self.assertEqual(len(term_seq.findall(strip(source))), len(term_seq.findall(source)))
 
     def test_idempotent(self):
         for name, source, _ in EXACT_CASES:

@@ -141,6 +141,8 @@ class ReleaseToolTests(unittest.TestCase):
         (troot / "marketplace.json").write_text(json.dumps(market))
         for name in tool.SYNC_FILES:
             (troot / name).write_bytes((troot / tool.PREFIX / name).read_bytes())
+        # preflight 的字节环含 .gitattributes（红队二轮 F4）：夹具放一份与真实仓库同形的配置
+        (troot / ".gitattributes").write_bytes(b"* text=auto\n")
         script = (ROOT / "release_tool.py").read_bytes()
         (troot / "release_tool.py").write_bytes(script)
         (troot / "sync_plugin.py").write_text("# fixture\n")
@@ -798,7 +800,8 @@ notes = seed * (tool.MAX_MANIFEST // len(seed))
 cases = (seed * 29100, notes + "x" * (tool.MAX_MANIFEST - len(notes)),
          "[" * tool.MAX_MANIFEST)
 with mock.patch.object(tool, "preflight", return_value="0" * 40), \
-        mock.patch.object(tool, "build_userscripts", return_value=[]):   # 本用例只测说明正文的界
+        mock.patch.object(tool, "build_userscripts", return_value=[]), \
+        mock.patch.object(tool, "_snapshot_build_userscripts", return_value=[]):   # 本用例只测说明正文的界
     for notes in cases:
         assert len(notes.encode("utf-8")) <= tool.MAX_MANIFEST
         notes_file.write_text(notes, encoding="utf-8")
@@ -821,7 +824,11 @@ print("bounded unclosed notes completed")
             with self.subTest(notes=notes):
                 self.notes_file.write_text(notes, encoding="utf-8")
                 with mock.patch.object(tool.re, "fullmatch", wraps=tool.re.fullmatch) as fullmatch, \
-                        mock.patch.object(tool, "preflight", return_value="0" * 40):
+                        mock.patch.object(tool, "preflight", return_value="0" * 40), \
+                        mock.patch.object(tool, "_snapshot_build_userscripts",
+                                          side_effect=lambda root, head: [
+                                              (path.name, path.read_bytes())
+                                              for path in tool.build_userscripts(self.root, self.manifest.parent)]):
                     plan = tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
                 self.assertEqual(fullmatch.call_args.args[1], ("修复 " if prefix else "") + suffix)
                 self.assertEqual(plan["notes"], notes)
@@ -1020,6 +1027,8 @@ print("bounded unclosed notes completed")
         with self.assertRaisesRegex(tool.ReleaseError, "does not match the assembled shards"):
             tool.preflight(self.root, REPO, json.loads(Path(built["manifest"]).read_text(encoding="utf-8")),
                            Path(built["zip"]))
+
+    def test_userscript_builder_loads_are_all_registered(self):
         """构建器按 with_name 载入的同目录模块必须全部登记进 userscript_inputs（→RELEVANT→脏检查）。
         新增公共构建模块漏登记时这里红——不许只硬编码补一个文件了事（2026-12-15 审查 §10）。"""
         inputs = set(tool.userscript_inputs(self.root))
@@ -1035,6 +1044,51 @@ print("bounded unclosed notes completed")
             for name in loads:
                 self.assertIn("scripts/" + name, inputs,
                               f"{builder} 载入的 {name} 未登记进 userscript_inputs")
+
+    def test_bundle_source_drift_blocks_release(self):
+        # §8.3：五个非 overlay 源码目录的分片逐一进发布输入完整性——脏/未跟踪/删除/CRLF 都拦。
+        shard = self.root / "src" / "quota" / "00-quota.cjs"
+        original = shard.read_bytes()
+        shard.write_bytes(original + b"\nvar dirty = 1;\n")
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            shard.write_bytes(original)
+        self.assertEqual(self.calls(), [])
+
+    def test_untracked_new_shard_blocks_release(self):
+        stray = self.root / "src" / "quota" / "99-stray.cjs"
+        stray.write_bytes(b"var stray = 1;\n")
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            stray.unlink()
+        self.assertEqual(self.calls(), [])
+
+    def test_deleted_shard_blocks_release(self):
+        shard = self.root / "src" / "puller" / "00-puller.cjs"
+        original = shard.read_bytes()
+        shard.unlink()
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            shard.write_bytes(original)
+        self.assertEqual(self.calls(), [])
+
+    def test_shard_crlf_drift_blocks_release(self):
+        shard = self.root / "src" / "pet" / "00-pet.cjs"
+        original = shard.read_bytes()
+        shard.write_bytes(original.replace(b"\n", b"\r\n"))
+        try:
+            # CRLF 漂移先被「脏/未跟踪」门拦下（逐字节 cat-file 比对是第二道保险）
+            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            shard.write_bytes(original)
+        self.assertEqual(self.calls(), [])
 
     def _fixture_overlay_builder(self):
         spec = importlib.util.spec_from_file_location("fixture_overlay_builder", self.root / "scripts" / "build_overlay.py")
@@ -1078,32 +1132,26 @@ print("bounded unclosed notes completed")
         self.assertEqual(self.calls(), [])
 
     def test_userscript_embed_consistency_rejects_drifted_embed(self):
+        # F04/§12.1：内嵌核对 = acorn 定位真实 OVERLAY_CODE，解码值对冻结 ZIP 的 overlay.js 条目。
+        overlay_frozen = (self.root / "overlay.js").read_bytes()
         userscripts = tool.build_userscripts(self.root, self.manifest.parent)
         rebuilt = [(path.name, path.read_bytes()) for path in userscripts]
-        tool._require_userscripts_embed_published_overlay(self.root, rebuilt)   # 一致时应通过
-        shard = self.root / "src" / "overlay" / "00-boot.js"
-        original = shard.read_bytes()
-        shard.write_bytes(original + b"\nvar drifted = 1;\n")
-        try:
-            with self.assertRaisesRegex(tool.ReleaseError, "embeds an overlay that differs"):
-                tool._require_userscripts_embed_published_overlay(self.root, rebuilt)
-        finally:
-            shard.write_bytes(original)
+        tool._require_userscripts_embed_published_overlay(self.root, rebuilt, overlay_frozen)  # 应通过
+        drifted_overlay = overlay_frozen + b"\nvar drifted = 1;\n"
+        with self.assertRaisesRegex(tool.ReleaseError, "OVERLAY_CODE"):
+            tool._require_userscripts_embed_published_overlay(self.root, rebuilt, drifted_overlay)
 
     def test_userscript_rebuild_must_match_prechecked_build(self):
-        # preflight 之后重建第二遍必须与第一遍逐字节一致：改分片不改行数、并发写入这类漂移不再能
-        # 「检查的是这份输入、发布的是另一份产物」（2026-12-15 审查 §11）。
+        # §11：上传的字节来自 HEAD 快照构建，必须与 preflight 前的工作区构建逐字节一致——
+        # 改分片不改行数、并发写入这类漂移不再能「检查的是这份输入、发布的是另一份产物」。
         userscripts = tool.build_userscripts(self.root, self.manifest.parent)
-        real_build = tool.build_userscripts
-
-        def tampered(root, out_dir):
-            paths = real_build(root, out_dir)
-            paths[0].write_bytes(paths[0].read_bytes() + b"\n// drifted\n")
-            return paths
-
-        with mock.patch.object(tool, "build_userscripts", side_effect=tampered):
-            with self.assertRaisesRegex(tool.ReleaseError, "not reproducible"):
-                tool._require_userscripts_reproducible(self.root, self.manifest.parent, userscripts)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root,
+                              capture_output=True).stdout.decode().strip()
+        honest = tool._snapshot_build_userscripts(self.root, head)
+        tool._require_userscripts_reproducible(userscripts, honest)   # 一致时应通过
+        drifted = [(name, data + b"\n// drifted\n") for name, data in honest]
+        with self.assertRaisesRegex(tool.ReleaseError, "not reproducible"):
+            tool._require_userscripts_reproducible(userscripts, drifted)
 
     def test_channel_lag_reported_when_manifest_behind_release(self):
         (self.base / "gh-state.json").write_text(json.dumps({"channelVersion": "1.2.2"}))

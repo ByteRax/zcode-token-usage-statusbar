@@ -45,7 +45,9 @@ class ReleaseIntegrationTests(unittest.TestCase):
         real_popen = subprocess.Popen
 
         def guarded_popen(args, *rest, **kwargs):
-            if not (args and node_dir and str(args[0]) == shutil.which("node")):
+            # 只放行裁判的 node 与只读的 git cat-file（HEAD 快照构建用，本地对象库、无网络）
+            git_ro = args and args[0] == "git" and args[1:3] == ["cat-file", "blob"]
+            if not (args and git_ro or (args and node_dir and str(args[0]) == shutil.which("node"))):
                 raise AssertionError("external command forbidden")
             return real_popen(args, *rest, **kwargs)
 
@@ -91,6 +93,7 @@ class ReleaseIntegrationTests(unittest.TestCase):
         # 油猴脚本不入库、publish 时按发布源码现建：夹具带真实构建输入
         # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
         self.script_bytes = {}
+        self.script_bytes[".gitattributes"] = b"* text=auto\n"
         for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
                      "scripts/js_strip_comments.py",
                      # preflight 的独立转换验证（fail-closed）要求六产物构建链与裁判全套在场
@@ -146,15 +149,17 @@ class ReleaseIntegrationTests(unittest.TestCase):
         if args in (("git", "rev-parse", "--verify", "HEAD^{commit}"),
                     ("git", "rev-parse", "--verify", "refs/tags/" + self.tag + "^{commit}")):
             return (HEAD + "\n").encode()
-        if args == ("git", "status", "--porcelain", "--untracked-files=all", "--", *self.tool.RELEVANT):
+        # 发布输入完整性（三轮 F02）会把分片枚举与目录追加进 pathspec：按前缀匹配，不锁路径清单
+        if args[:4] == ("git", "status", "--porcelain", "--untracked-files=all") and args[4] == "--":
             return b""
         if len(args) == 4 and args[:3] == ("git", "hash-object", "--"):
             return (self.blob_oid((self.root / args[3]).read_bytes()) + "\n").encode()
         committed = {**self.script_bytes, **self.source_bytes}
         if len(args) == 3 and args[:2] == ("git", "rev-parse") and args[2].startswith("HEAD:"):
             return (self.blob_oid(committed[args[2][len("HEAD:"):]]) + "\n").encode()
-        if len(args) == 4 and args[:3] == ("git", "cat-file", "blob") and args[3].startswith("HEAD:"):
-            return committed[args[3][len("HEAD:"):]]
+        if len(args) == 4 and args[:3] == ("git", "cat-file", "blob") and ":" in args[3]:
+            # HEAD 快照构建（三轮 §11）传「<sha>:<path>」：按第一个冒号切，不锁 HEAD 字面量
+            return committed[args[3].split(":", 1)[1]]
         if args == ("git", "remote", "-v"):
             return ("origin https://github.com/" + REPOSITORY + ".git (fetch)\n").encode()
         if args == ("gh", "auth", "status", "--hostname", "github.com"):

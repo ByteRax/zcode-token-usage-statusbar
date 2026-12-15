@@ -2415,6 +2415,37 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self.assertEqual(steps[duo_a]["closure"], [duo_b], "冲突的兄弟文件让整组不部署")
         self.assertIn("整组不部署", deploy_hot.describe(steps[duo_a]))
 
+    def test_product_deploy_verifies_candidate_and_fails_closed(self):
+        # §7.3：验证对象是「即将部署的最终字节」——正常部署记录通过；验证器拒绝时
+        # 候选不写运行目录、原产物保留、退出码非 0。
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "a", "--files", "overlay.js"])
+        self.assertEqual(code, 0, out)
+        cached = [err for (name, _sha), err in deploy_hot._verified_candidates.items()
+                  if name == "overlay.js"]
+        self.assertTrue(cached and cached[-1] is None, "正常部署应记录验证通过")
+
+        expected = (self.run / "overlay.js").read_bytes()
+        _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 202;\nvar SHARED = 'base';\n")
+
+        class _BadVerifier:
+            @staticmethod
+            def verify_artifact(*_a, **_k):
+                raise RuntimeError("stub reject")
+
+        with mock.patch.object(deploy_hot, "_transform_verifier", return_value=_BadVerifier):
+            code, out = self._deploy_from(self.repo, ["--reason", "b", "--files", "overlay.js"])
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("转换验证未通过", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected, "验证失败不写运行目录")
+
+    def test_non_bundle_hot_file_skips_candidate_verification(self):
+        before = len(deploy_hot._verified_candidates)
+        _write(self.repo, "turn-stats.js", b"var TS = 9;\n")
+        code, out = self._deploy_from(self.repo, ["--reason", "t", "--files", "turn-stats.js"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(deploy_hot._verified_candidates), before, "非拼接产物不做候选验证")
+
     def test_reading_a_peer_bundle_never_runs_the_peer_build_script(self):
         """读对端工作树的拼接产物时构建脚本固定用本树的：来源账里的对端路径可被手改，不执行那边的代码。"""
         wt = self._add_worktree("wt-poison")

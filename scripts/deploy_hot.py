@@ -354,6 +354,88 @@ def assemble_bundle_from_tree(work_dir, name, builder_root=None):
         return None, str(exc) or type(exc).__name__
 
 
+# 六个去注释拼接产物：写运行目录前必须过独立转换验证（2026-12-15 三轮 §7）
+_VERIFY_PRODUCTS = frozenset({
+    "overlay.js", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs",
+    "pet-library.cjs", "market-engine.cjs"})
+_verified_candidates = {}
+_verifier_module = None
+
+
+def _transform_verifier():
+    """本树的独立验证器（deploy_hot 自身目录，绝不执行对端工作树的验证器材）。"""
+    global _verifier_module
+    if _verifier_module is None:
+        path = Path(__file__).resolve().with_name("verify_js_transform.py")
+        spec = importlib.util.spec_from_file_location("deploy_hot_transform_verifier", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _verifier_module = module
+    return _verifier_module
+
+
+_UNSET = object()
+
+
+def _verify_bundle_candidate(name, data, work_dir, verify_original=_UNSET):
+    """写入运行目录前对「最终候选字节」做独立验证（2.1 §7：验证对象是即将部署的字节）。
+    verify_original 给定（本树分片现建 / 并行树分片合并树现建）→ 完整转换验证；
+    仅产物级合并（无法派生原文，两路输入各自来自已验证部署）→ acorn 语法门；
+    连原文派生都不可能（无分片/构建器缺失损坏）→ 维持既有「已提交产物」语义（§7.2）。
+    构建器在但缺 strip_comments 形参（旧签名）= 按验证失败阻断——静默跳过会整体关掉验证门
+    （2.1 红队一轮 F1）。返回错误说明或 None；按内容哈希缓存，同候选一次部署只验证一次。"""
+    if name not in _VERIFY_PRODUCTS or data is None:
+        return None
+    key = (name, hashlib.sha256(data).hexdigest())
+    if key in _verified_candidates:
+        return _verified_candidates[key]
+    verifier = _transform_verifier()
+    if verify_original is not _UNSET:
+        if verify_original is not None:
+            try:
+                verifier.verify_artifact(name, verify_original, data)
+                _verified_candidates[key] = None
+                return None
+            except Exception as exc:
+                error = f"转换验证未通过: {exc}"
+                _verified_candidates[key] = error
+                return error
+        try:   # 产物级合并（无法派生原文）：acorn 语法门
+            verifier.verify_parses(entries=[(name, data)])
+            _verified_candidates[key] = None
+            return None
+        except Exception as exc:
+            error = f"合并产物语法门未通过: {exc}"
+            _verified_candidates[key] = error
+            return error
+    try:
+        builder_rel, src_rel, mode = _BUNDLE_SPECS[name]
+        src_dir = Path(work_dir) if mode == "root" else Path(work_dir) / src_rel
+        builder = _load_builder(work_dir, builder_rel)
+        if builder is None:
+            raise FileNotFoundError("本树没有该构建器")
+        raw = builder.assemble_bytes(src_dir, strip_comments=False)[0]
+    except FileNotFoundError as exc:
+        # 分片/构建器缺失：无法派生原文，维持既有「已提交产物」语义（§7.2）
+        _verified_candidates[key] = None
+        return None
+    except TypeError:
+        error = "转换验证未通过: 构建器缺少 strip_comments 形参（旧签名），拒绝静默跳过"
+        _verified_candidates[key] = error
+        return error
+    except Exception as exc:
+        # 构建器损坏/分片异常：同上，维持既有「分片错误/已提交产物」语义
+        _verified_candidates[key] = None
+        return None
+    error = None
+    try:
+        verifier.verify_artifact(name, raw, data)
+    except Exception as exc:   # 原文派生成功而验证失败：候选阻断（fail-closed，保留原运行产物）
+        error = f"转换验证未通过: {exc}"
+    _verified_candidates[key] = error
+    return error
+
+
 def read_work_bytes(work_dir, name, builder_root=None):
     """读取工作树待部署字节：存在分片源码时优先实时拼接，防止同目录并行改动分片后旧根产物回退新分片。
     builder_root：构建脚本所在目录，缺省取 work_dir 自己的；读对端工作树时由调用方钉成本树，
@@ -578,7 +660,16 @@ def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=F
                                     "error": err or f"{src_rel} 拼接失败"}
                 if merged_bytes == run_bytes:
                     return {"status": "same_union", "peers": active_peers}
-                return {"status": "union", "bytes": merged_bytes, "peers": active_peers}
+                verify_original = None
+                try:
+                    # 合并分片树就在 tmp_root：现建未去注释原文，给候选验证做完整核对（2.1 红队一轮 F2）
+                    mod = _load_builder(work_dir, _BUNDLE_SPECS[name][0])
+                    if mod is not None:
+                        verify_original = mod.assemble_bytes(Path(tmp_root) / src_rel, strip_comments=False)[0]
+                except Exception:
+                    verify_original = None   # 派生失败退化为语法门（与产物级合并同口径）
+                return {"status": "union", "bytes": merged_bytes, "peers": active_peers,
+                        "verify_original": verify_original}
 
     rel = source_rel(name)
     merged_bytes = work_bytes
@@ -699,6 +790,8 @@ def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None,
                     elif union["status"] == "union":
                         step["action"], step["work"] = "deploy", union["bytes"]
                         step["origin"] = "union" if union["peers"] else "own"
+                        if union.get("verify_original") is not None:
+                            step["verify_original"] = union["verify_original"]
                         if union["peers"]:
                             step["union_peers"] = union["peers"]
                     elif union["status"] == "same_union":
@@ -714,6 +807,16 @@ def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None,
                         step["error"] = f"并行工作树 {_peer_label(union['peer'])}：{union['error']}"
                     elif union.get("holder"):
                         step["protected_holder"] = union["holder"]
+        if step["action"] == "deploy":
+            # 最终候选字节（含并行树合并产物）写盘前必须过独立验证（2.1 §7）：
+            # 分片合并树给了原文 → 完整验证；产物级合并（显式 None）→ 语法门；本树现建 → 本地派生
+            verify_original = _UNSET
+            if step.get("origin") == "union":
+                verify_original = step.get("verify_original")
+            verify_err = _verify_bundle_candidate(name, step["work"], work_dir,
+                                                  verify_original=verify_original)
+            if verify_err is not None:
+                step["action"], step["error"] = "bundle-error", verify_err
         return step
 
     for name in names:
