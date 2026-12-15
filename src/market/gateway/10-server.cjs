@@ -123,7 +123,9 @@ function mktCreateGateway(deps) {
       return failFast(conn, "bad_frame");
     }
     if (!mktGwAuthEqual(hs.auth, token)) {
-      return failFast(conn, "unauthorized", mktGwEncodeLine(mktGwHandshakeError("unauthorized")));
+      // 拒绝时证知自己持有认证材料而不透露它：proof = HMAC(认证材料, 握手里的 instanceId 当 nonce)。
+      // 客户端（哑认证握手）据此先核对服务端身份、再决定要不要交出认证材料（00-wire mktGwOwnerProof）
+      return failFast(conn, "unauthorized", mktGwEncodeLine(mktGwHandshakeError("unauthorized", { proof: mktGwOwnerProof(token, hs.instanceId) })));
     }
     conn.role = hs.role;
     stats.handshakeOk++;

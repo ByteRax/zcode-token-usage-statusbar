@@ -11105,6 +11105,7 @@ var MKT_GW_MAX_CONNECTIONS = 8;
 var MKT_GW_IDLE_CLOSE_MS = 5000;
 var MKT_GW_LEASE_MAX_MS = 120000;
 var MKT_GW_CLOSE_GRACE_MS = 500;
+var MKT_GW_DUMMY_AUTH = "0000000000000000000000000000000000000000000000000000000000000000"; 
 
 
 var MKT_GW_ROLES = { peer: 1 };
@@ -11256,9 +11257,23 @@ function mktGwHandshakeOk(generation, instanceId) {
   return { v: MKT_GW_PROTOCOL_V, ok: true, generation: generation, instanceId: mktScrubText(String(instanceId == null ? "" : instanceId)) };
 }
 
-function mktGwHandshakeError(error) {
+
+
+
+
+
+
+function mktGwOwnerProof(token, nonce) {
+  if (typeof token !== "string" || !token || typeof nonce !== "string" || !nonce) return "";
+  return mktGwCrypto.createHmac("sha256", token).update("zusage-market-gw-owner-proof/v1|" + nonce, "utf8").digest("hex");
+}
+
+
+function mktGwHandshakeError(error, extra) {
   var code = mktIsOwn(MKT_GW_HANDSHAKE_ERRORS, error) ? error : "bad_frame";
-  return { v: MKT_GW_PROTOCOL_V, ok: false, error: code };
+  var out = { v: MKT_GW_PROTOCOL_V, ok: false, error: code };
+  if (code === "unauthorized" && extra && typeof extra.proof === "string" && extra.proof) out.proof = extra.proof;
+  return out;
 }
 
 function mktGwRequestOk(id, generation, result) {
@@ -11399,7 +11414,9 @@ function mktCreateGateway(deps) {
       return failFast(conn, "bad_frame");
     }
     if (!mktGwAuthEqual(hs.auth, token)) {
-      return failFast(conn, "unauthorized", mktGwEncodeLine(mktGwHandshakeError("unauthorized")));
+      
+      
+      return failFast(conn, "unauthorized", mktGwEncodeLine(mktGwHandshakeError("unauthorized", { proof: mktGwOwnerProof(token, hs.instanceId) })));
     }
     conn.role = hs.role;
     stats.handshakeOk++;
@@ -11648,6 +11665,63 @@ function mktCreateGateway(deps) {
 
 
 
+
+
+
+
+
+
+
+
+
+
+function mktGwVerifyOwner(endpointStr, token, timeoutMs) {
+  var net = require("node:net");
+  return new Promise(function (resolve) {
+    var nonce = mktGwCrypto.randomBytes(16).toString("hex");
+    var want = mktGwOwnerProof(token, nonce);
+    var s;
+    try { s = net.connect(String(endpointStr)); } catch (e) { return resolve({ verdict: "connect", code: (e && e.code) || "ERROR" }); }
+    var settled = false;
+    var buf = Buffer.alloc(0);
+    var timer = setTimeout(function () { done({ verdict: "timeout" }); }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+    function done(verdict) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      s.removeAllListeners("data");
+      s.removeAllListeners("error");
+      s.removeAllListeners("close");
+      try { s.destroy(); } catch (e) {   }
+      resolve(verdict);
+    }
+    s.on("error", function (e) { done({ verdict: "connect", code: (e && e.code) || "ERROR" }); });
+    s.on("connect", function () {
+      try { s.write(mktGwEncodeLine({ v: MKT_GW_PROTOCOL_V, auth: MKT_GW_DUMMY_AUTH, role: "peer", instanceId: nonce })); }
+      catch (e) { done({ verdict: "connect", code: "EPIPE" }); }
+    });
+    s.on("data", function (chunk) {
+      if (settled) return;
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+      var idx = buf.indexOf(0x0a);
+      if (idx === -1) {
+        if (buf.length > MKT_GW_HANDSHAKE_MAX_BYTES) done({ verdict: "bad_frame" });
+        return;
+      }
+      var msg = null;
+      try { msg = JSON.parse(mktGwDecodeUtf8(buf.slice(0, idx))); } catch (e) { return done({ verdict: "bad_frame" }); }
+      if (!msg || typeof msg !== "object" || Array.isArray(msg)) return done({ verdict: "bad_frame" });
+      if (msg.ok === false && msg.error === "unauthorized") {
+        return done(typeof msg.proof === "string" && mktGwAuthEqual(msg.proof, want) ? { verdict: "verified" } : { verdict: "bad_frame" });
+      }
+      if (msg.ok === false && typeof msg.error === "string") return done({ verdict: "app", code: msg.error });
+      done({ verdict: "bad_frame" }); 
+    });
+    s.on("close", function () { done({ verdict: "closed" }); });
+  });
+}
+
 function connectGateway(endpoint, opts) {
   var net = require("node:net");
   var endpointStr = String(endpoint || "");
@@ -11655,6 +11729,8 @@ function connectGateway(endpoint, opts) {
   var role = "peer"; 
   var instanceId = String((opts && opts.instanceId) || "mkt-gw-client");
   var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 10000;
+  
+  var verifyOwner = !!(opts && opts.verifyOwner === true);
 
   var socket = null;
   var closed = false; 
@@ -11773,39 +11849,61 @@ function connectGateway(endpoint, opts) {
   var pendingHelloResolve = null;
   var pendingHelloReject = null;
 
+  function connectAndHandshake(resolve, reject) {
+    var s;
+    try { s = net.connect(endpointStr); } catch (e) { return reject(mapConnectError(e)); }
+    socket = s;
+    phase = "handshake";
+    armDeadline();
+    s.on("error", function (err) {
+      if (helloResult) return;
+      reject(mapConnectError(err));
+      terminate(mapConnectError(err));
+    });
+    s.on("connect", function () {
+      try {
+        s.write(mktGwEncodeLine({ v: MKT_GW_PROTOCOL_V, auth: auth, role: role, instanceId: instanceId }));
+      } catch (e) {
+        reject(mapConnectError(e));
+        terminate(mapConnectError(e));
+      }
+    });
+    s.on("data", onData);
+    s.on("close", function () {
+      if (!helloResult && !closed) {
+        var err = gwFail("no_owner", "gateway closed before handshake reply");
+        reject(err);
+        terminate(err);
+      }
+    });
+    pendingHelloResolve = resolve;
+    pendingHelloReject = reject;
+  }
+
   function hello() {
     if (helloResult) return Promise.resolve(helloResult);
     if (helloPromise) return helloPromise;
     helloPromise = new Promise(function (resolve, reject) {
       if (typeof auth !== "string" || auth.length === 0) return reject(gwFail("unauthorized", "no auth material"));
-      var s;
-      try { s = net.connect(endpointStr); } catch (e) { return reject(mapConnectError(e)); }
-      socket = s;
-      phase = "handshake";
-      armDeadline();
-      s.on("error", function (err) {
-        if (helloResult) return;
-        reject(mapConnectError(err));
-        terminate(mapConnectError(err));
-      });
-      s.on("connect", function () {
-        try {
-          s.write(mktGwEncodeLine({ v: MKT_GW_PROTOCOL_V, auth: auth, role: role, instanceId: instanceId }));
-        } catch (e) {
-          reject(mapConnectError(e));
-          terminate(mapConnectError(e));
-        }
-      });
-      s.on("data", onData);
-      s.on("close", function () {
-        if (!helloResult && !closed) {
-          var err = gwFail("no_owner", "gateway closed before handshake reply");
-          reject(err);
-          terminate(err);
-        }
-      });
-      pendingHelloResolve = resolve;
-      pendingHelloReject = reject;
+      if (verifyOwner) {
+        
+        
+        
+        pendingHelloResolve = resolve;
+        pendingHelloReject = reject;
+        mktGwVerifyOwner(endpointStr, auth, timeoutMs).then(function (verdict) {
+          if (closed) return;
+          if (!verdict || verdict.verdict !== "verified") {
+            var why = verdict ? verdict.verdict + (verdict.code ? ":" + verdict.code : "") : "none";
+            var ve = gwFail("no_owner", "gateway owner unverified (" + why + ")");
+            ve.detail = why;
+            return reject(ve);
+          }
+          connectAndHandshake(resolve, reject);
+        });
+        return;
+      }
+      connectAndHandshake(resolve, reject);
     });
     helloPromise.then(function () {}, function () {});
     return helloPromise;
@@ -11863,6 +11961,12 @@ function connectGateway(endpoint, opts) {
 
 
 
+
+
+
+
+
+
 var mktFs = require("node:fs");
 var mktPath = require("node:path");
 var mktCrypto = require("node:crypto");
@@ -11880,6 +11984,9 @@ var MKT_PLACEHOLDER_MARK = "retire";
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
 var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
+
+
+var MKT_PIPE_PREFIX = "\\\\.\\pipe\\zusage-market-";
 
 function mktIsWindows() {
   return process.platform === "win32";
@@ -11899,20 +12006,56 @@ function mktMarketDirOf(dataPath) {
 
 
 
+
 function mktSocketPathMaxBytes() {
+  if (mktIsWindows()) return Infinity;
   return process.platform === "darwin" ? 103 : 107;
 }
 
 
 
 
+
+
+function mktIsPipeName(s) {
+  return typeof s === "string" && s.indexOf(MKT_PIPE_PREFIX) === 0;
+}
+
+
+
+
+
+function mktCanonicalWinDir(dir) {
+  var abs = mktPath.resolve(String(dir));
+  var rest = [];
+  var cur = abs;
+  for (;;) {
+    var real = null;
+    try { real = mktFs.realpathSync.native(cur); } catch (e) { real = null; }
+    if (real != null) return mktPath.join.apply(mktPath, [real].concat(rest)).toLowerCase();
+    var parent = mktPath.dirname(cur);
+    if (parent === cur) return abs.toLowerCase();
+    rest.unshift(mktPath.basename(cur));
+    cur = parent;
+  }
+}
+
+
+function mktPipeNameForDir(dir) {
+  return MKT_PIPE_PREFIX + mktCrypto.createHash("sha256").update(mktCanonicalWinDir(dir), "utf8").digest("hex").slice(0, 16);
+}
+
 function mktEndpointForDir(dir) {
+  if (mktIsWindows()) return { fits: true, endpoint: mktPipeNameForDir(dir) };
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
   if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
   var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
   if (Buffer.byteLength(short) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: short };
   return { fits: false, endpoint: "" };
 }
+
+
+
 
 
 
@@ -11927,6 +12070,8 @@ function mktSelfUid() {
 
 function mktDirTrustOf(statLike, uid) {
   if (!statLike || typeof statLike.isDirectory !== "function" || !statLike.isDirectory()) return "not_a_directory";
+  
+  if (mktIsWindows()) return null;
   if (uid != null && statLike.uid !== 0 && statLike.uid !== uid) return "owner";
   if (((statLike.mode & 0o022) !== 0) && !(statLike.uid === 0 && (statLike.mode & 0o1000) !== 0)) return "writable";
   return null;
@@ -11942,14 +12087,22 @@ function mktFinalDirTrustOf(statLike, uid) {
 
 
 
+
+
 function mktDirTrust(dir, uid, stopAtMissing) {
-  var parts = mktPath.resolve(String(dir)).split("/");
+  var onWindows = mktIsWindows();
+  var parts = mktPath.resolve(String(dir)).split(onWindows ? /[\\/]+/ : "/");
   var last = -1;
   for (var i = 0; i < parts.length; i++) if (parts[i]) last = i;
+  var sep = onWindows ? "\\" : "/";
   var cur = "";
   for (var j = 0; j <= last; j++) {
     if (!parts[j]) continue;
-    cur += "/" + parts[j];
+    
+    
+    
+    if (onWindows && cur === "" && /^[A-Za-z]:$/.test(parts[j])) cur = parts[j];
+    else cur = cur + sep + parts[j];
     var st;
     try {
       st = mktFs.lstatSync(cur);
@@ -11987,9 +12140,13 @@ function mktPrepareMarketDir(dir, opts) {
     mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
     var trust = mktDirTrust(dir, uid, false);
     if (!trust.ok) return trust;
-    var st = mktFs.lstatSync(dir);
-    if ((st.mode & 0o777) !== MKT_DIR_MODE) {
-      try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+    
+    
+    if (!mktIsWindows()) {
+      var st = mktFs.lstatSync(dir);
+      if ((st.mode & 0o777) !== MKT_DIR_MODE) {
+        try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+      }
     }
     return { ok: true };
   } catch (e2) {
@@ -12019,7 +12176,8 @@ function mktShortDirName(dataPath) {
 function mktResolveMarketDir(dataPath, shortRoot) {
   var primary = mktMarketDirOf(dataPath);
   var p = mktEndpointForDir(primary);
-  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name" };
+  
+  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktIsWindows() ? "pipe" : (mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name") };
   var root = shortRoot === undefined ? mktShortRootDefault() : shortRoot;
   if (root == null || root === "") return { fits: false, dir: "", endpoint: "", kind: "" };
   var alt = mktPath.join(mktPath.resolve(String(root)), mktShortDirName(dataPath));
@@ -12173,6 +12331,10 @@ function mktPlaceholderRemove(endpoint) {
 
 
 function mktRetireEndpoint(endpoint, ino) {
+  
+  
+  
+  if (mktIsWindows()) return "retired";
   if (ino == null) return "skipped";
   var inoNow = mktEndpointIno(endpoint);
   if (inoNow != null && inoNow !== ino) return "deposed";
@@ -12203,9 +12365,24 @@ function mktRetireEndpoint(endpoint, ino) {
 
 
 
-function mktProbeOwner(endpoint, opts) {
+
+
+
+
+async function mktProbeOwner(endpoint, opts) {
   var net = require("node:net");
   var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  if (opts && opts.verifyOwner === true) {
+    var verdict = await mktGwVerifyOwner(String(endpoint), opts.token, timeoutMs);
+    if (!verdict || verdict.verdict !== "verified") {
+      var code = !verdict ? "UNVERIFIED"
+        : verdict.verdict === "timeout" ? "TIMEOUT"
+        : verdict.verdict === "connect" ? verdict.code
+        : verdict.verdict === "app" && (verdict.code === "bad_version" || verdict.code === "busy") ? verdict.code
+        : "UNVERIFIED";
+      return { alive: false, code: code };
+    }
+  }
   return new Promise(function (resolve) {
     var s;
     try {
@@ -12266,6 +12443,10 @@ function mktProbeOwner(endpoint, opts) {
 
 async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
   
+  
+  
+  if (mktIsWindows()) return { outcome: "skip", marker: null };
+  
   if (mktPlaceholderHeal(endpoint) === "healed") return { outcome: "cleaned", marker: null };
   
   
@@ -12316,9 +12497,12 @@ function mktCleanupStaleMarkers(dir, ownMarker) {
 }
 
 
+
+
 async function mktConfirmOwnership(ctx) {
-  var ino = mktEndpointIno(ctx.endpoint); 
-  if (ino == null) return { ok: false, reason: "endpoint_vanished" };
+  var onWindows = mktIsWindows();
+  var ino = onWindows ? null : mktEndpointIno(ctx.endpoint); 
+  if (!onWindows && ino == null) return { ok: false, reason: "endpoint_vanished" };
   var prev = ctx.generationBase;
   var floor = mktReadGenerationFloor(ctx.dir);
   var generation = Math.max(prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0, floor) + 1;
@@ -12329,7 +12513,7 @@ async function mktConfirmOwnership(ctx) {
   if (!written) return { ok: false, reason: "descriptor_write_failed" };
   var back = mktReadDescriptor(ctx.dir); 
   if (!back || back.instanceId !== ctx.instanceId) return { ok: false, reason: "descriptor_readback_failed" };
-  if (mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; 
+  if (!onWindows && mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; 
   if (!mktWriteAuthFileSync(ctx.dir, ctx.token)) return { ok: false, reason: "auth_write_failed" }; 
   mktWriteGenerationFloor(ctx.dir, generation);   
   return { ok: true, generation: generation, ino: ino };
@@ -12366,12 +12550,19 @@ async function mktElectOwner(opts) {
     if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
     
     var desc = mktReadDescriptor(dir);
-    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint) {
-      var probe = await mktProbeOwner(desc.endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+    
+    
+    var canVerify = !mktIsWindows() || (desc && typeof desc.instanceId === "string" && desc.instanceId.length > 0);
+    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint && canVerify) {
+      
+      
+      var probeTarget = mktIsWindows() ? endpoint : desc.endpoint;
+      var probe = await mktProbeOwner(probeTarget, Object.assign({ token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs },
+        mktIsWindows() ? { verifyOwner: true } : {}));
       if (cancelled && cancelled()) return { role: "none", reason: "ELECTION_CANCELLED" }; 
       if (probe.alive) {
-        if (probe.reply && probe.reply.instanceId === desc.instanceId) {
-          return { role: "peer", endpoint: desc.endpoint, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
+        if (probe.reply && probe.reply.instanceId === desc.instanceId && desc.endpoint === probeTarget) {
+          return { role: "peer", endpoint: probeTarget, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
         }
         continue; 
       }
@@ -12576,9 +12767,14 @@ function mktCreateLifecycle(deps) {
   }
 
   
+  
+  
+  
+  
   function verifyOwnershipSync() {
     if (!ownerInfo) return false;
-    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino; 
+    if (mktIsWindows()) return !!(gateway && gateway.listening);
+    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino;
   }
 
   function ownershipLoss(reason) {
@@ -12669,7 +12865,9 @@ function mktCreateLifecycle(deps) {
   function startPeerProbe() {
     armTimer("peerProbe", peerProbeMs, function () {
       if (disposed || state.role !== "peer" || !peerInfo) return;
-      mktProbeOwner(peerInfo.endpoint, { token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 }).then(function (probe) {
+      
+      mktProbeOwner(peerInfo.endpoint, Object.assign({ token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 },
+        mktIsWindows() ? { verifyOwner: true } : {})).then(function (probe) {
         if (disposed || state.role !== "peer") return;
         if (probe.alive) {
           peerMisses = 0;
@@ -12746,11 +12944,6 @@ function mktCreateLifecycle(deps) {
 
   async function startEngine() {
     
-    if (mktIsWindows()) {
-      setState("none", "failed", "platform-unsupported");
-      log.warn(mktScrubText("market engine: not supported on this platform (platform-unsupported), gateway not started"));
-      return;
-    }
     
     
     var resolved = mktResolveMarketDir(dataPath, shortRoot);
@@ -12972,7 +13165,9 @@ function mktCreateLifecycle(deps) {
       if (!auth || !peerInfo) return null;
       var client;
       try {
-        client = connectGateway(peerInfo.endpoint, { auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 });
+        
+        client = connectGateway(peerInfo.endpoint, Object.assign({ auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 },
+          mktIsWindows() ? { verifyOwner: true } : {}));
       } catch (e) {
         return { error: resultFromError(e).error };
       }
@@ -13335,10 +13530,11 @@ function mktCliJson(value) {
 
 
 
+
 async function mktCliHealth(args, io) {
   var dir = mktCliFlagValue(args, "--dir");
   var socketOverride = mktCliFlagValue(args, "--socket");
-  if (!dir && socketOverride) dir = mktPath.dirname(socketOverride);
+  if (!dir && socketOverride && !mktIsPipeName(socketOverride)) dir = mktPath.dirname(socketOverride);
   if (!dir) {
     io.err(mktCliJson({ error: { code: "invalid_data", message: "missing --dir <market-dir> (or --socket <endpoint>)" } }));
     return 2;
@@ -13352,7 +13548,9 @@ async function mktCliHealth(args, io) {
   }
   var client;
   try {
-    client = connectGateway(endpoint, { auth: token, role: "peer", instanceId: "market-health-cli", timeoutMs: 5000 });
+    
+    client = connectGateway(endpoint, Object.assign({ auth: token, role: "peer", instanceId: "market-health-cli", timeoutMs: 5000 },
+      mktIsWindows() ? { verifyOwner: true } : {}));
   } catch (e) {
     io.err(mktCliJson({ error: { code: (e && e.code) || "no_owner" } }));
     return 3;
@@ -13368,6 +13566,8 @@ async function mktCliHealth(args, io) {
     return 0;
   } catch (e) {
     var code = (e && e.code) || "no_owner";
+    
+    if (code === "no_owner" && e && e.detail === "bad_frame") code = "unauthorized";
     io.err(mktCliJson({ error: { code: code } }));
     if (code === "unauthorized") return 4;
     if (code === "stale_generation") return 5;

@@ -183,6 +183,7 @@ const MARKET_GW_CAPTURE_NAMES = [
   "mktEndpointForDir", "mktResolveMarketDir", "mktDirTrust", "mktDirTrustOf", "mktFinalDirTrustOf",
   "mktReleaseDescriptorSync", "mktReleaseDescriptorIfOwn", "mktCleanupStaleMarkers",
   "mktRetireEndpoint", "mktPlaceholderHeal", "mktPlaceholderRemove",
+  "mktIsWindows", "mktPipeNameForDir", "mktCanonicalWinDir", "mktIsPipeName", "MKT_GW_DUMMY_AUTH", "mktGwVerifyOwner", "mktGwOwnerProof",
   "mktCreateLifecycle", "mktRunCli", "mktCliSelftest", "VERSION",
 ];
 

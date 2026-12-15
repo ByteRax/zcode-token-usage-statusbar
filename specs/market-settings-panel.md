@@ -105,7 +105,7 @@
 ```
 
 - `module.state`、`engine.state / reason` 沿用扩展现有 `moduleBrief()` 与 health 的口径；`platform` 照引擎
-  平台判定结论（Windows 引擎不启动即 `platform-unsupported`）。
+  只读诊断面给（POSIX 本机套接字 / 短目录回退；win32 具名管道 `pipe`，2026-12-15 起启用）。
 - `generation` 是模块代际（`applyConfig` 等配置应用时递增的那一个）；消费方只用于判断状态新旧，
   不与选举代际比较。
 - **关闭模块时也写一次**（面板才能显示「已关闭」而不是「扩展未运行」）。

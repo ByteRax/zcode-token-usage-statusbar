@@ -93,10 +93,11 @@ function mktCliJson(value) {
 
 // --health --dir <market 目录>（任务冻结形状）：读 owner.json 与 auth，以 peer 角色连网关发 health。
 // 同时接受 --socket <端点路径>（引擎分册 §3 的形状）：端点直接给定，auth 与描述符取其所在目录。
+// win32 的端点是命名管道名、不在任何目录里（推不出 market 目录）：须同时给 --dir。
 async function mktCliHealth(args, io) {
   var dir = mktCliFlagValue(args, "--dir");
   var socketOverride = mktCliFlagValue(args, "--socket");
-  if (!dir && socketOverride) dir = mktPath.dirname(socketOverride);
+  if (!dir && socketOverride && !mktIsPipeName(socketOverride)) dir = mktPath.dirname(socketOverride);
   if (!dir) {
     io.err(mktCliJson({ error: { code: "invalid_data", message: "missing --dir <market-dir> (or --socket <endpoint>)" } }));
     return 2;
@@ -110,7 +111,9 @@ async function mktCliHealth(args, io) {
   }
   var client;
   try {
-    client = connectGateway(endpoint, { auth: token, role: "peer", instanceId: "market-health-cli", timeoutMs: 5000 });
+    // win32：先核对服务端确实持有认证材料（HMAC 质询–应答；核不上不发认证材料，按网关不可达退出）
+    client = connectGateway(endpoint, Object.assign({ auth: token, role: "peer", instanceId: "market-health-cli", timeoutMs: 5000 },
+      mktIsWindows() ? { verifyOwner: true } : {}));
   } catch (e) {
     io.err(mktCliJson({ error: { code: (e && e.code) || "no_owner" } }));
     return 3;
@@ -126,6 +129,8 @@ async function mktCliHealth(args, io) {
     return 0;
   } catch (e) {
     var code = (e && e.code) || "no_owner";
+    // 核身阶段服务端有应答、proof 却对不上（bad_frame）：我们手里的认证材料与 owner 的不一致——语义上就是 unauthorized
+    if (code === "no_owner" && e && e.detail === "bad_frame") code = "unauthorized";
     io.err(mktCliJson({ error: { code: code } }));
     if (code === "unauthorized") return 4;
     if (code === "stale_generation") return 5;

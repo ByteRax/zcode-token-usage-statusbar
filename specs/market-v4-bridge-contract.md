@@ -352,7 +352,10 @@ data = {
                      "latency": { "p50Ms": null, "p95Ms": null }, "updatedAt": 0 },
   "config": { "revision": 7, "exists": true, "corrupt": false, "diagnostics": [ { "key": "…", "issue": "…" } ] },
   "credentialSet": { "finnhub": false },
-  "platform": { "os": "darwin", "endpointKind": "unix" | "short-dir-fallback" | "unsupported" | "none" },
+  "platform": { "os": "darwin", "endpointKind": "unix" | "short-dir-fallback" | "pipe" | "unsupported" | "none" },
+                                         // endpointKind：unix / short-dir-fallback = POSIX socket 文件（架构分册 §3.8）；
+                                         // pipe = Windows 具名管道（§5.8）；unsupported = 保留值（引擎已不再按平台拒启，当前无生产路径给出）；
+                                         // none = 引擎没起来 / 没有端点
   "counts": { "…": 0 },                 // 挂载诊断计数（脱敏）
   "notes": [ "market-mcp-removed", "local-only" ]
 }

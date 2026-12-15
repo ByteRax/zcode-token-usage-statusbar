@@ -4636,10 +4636,9 @@ test("[MC-EXT-V4-08b] 宠物通知通道未接通：归一恒为 false、打开�
   }
 });
 
-test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录回退＝short-dir-fallback、数据目录全名＝unix、短文件名＝short-name-fallback；引擎因目录起不来时形态 none、说明行带原因码（不带路径）；Windows 上平台门先落，形态恒为 unsupported", async () => {
-  // Windows 的平台门先于目录判定：引擎不启动，端点形态恒为 unsupported（桥契约枚举之一），目录形态只在 POSIX 可达；
+test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录回退＝short-dir-fallback、数据目录全名＝unix、短文件名＝short-name-fallback、Windows 具名管道＝pipe；引擎因目录起不来时形态 none、说明行带原因码（不带路径）", async () => {
+  // 形态一律按引擎 __diag 的 dirKind 判（00-owner mktResolveMarketDir 的 kind），两个平台上同一套映射；
   // 说明行、模块状态与「全文不带路径」在两个平台上都要成立
-  const KIND = process.platform === "win32" ? "unsupported" : null;
   const kindOf = async (diag, state) => {
     const fake = createFakeEngine();
     const L = fake.module.createMarketLifecycle();
@@ -4654,18 +4653,22 @@ test("[MC-EXT-V4-21] 诊断的端点形态按引擎实际目录给：短目录�
     } finally { h.cleanup(); }
   };
   let d = await kindOf({ endpoint: "/private/tmp/zm-501-0123456789ab/gw.sock", dirKind: "short-dir", dirReason: "" });
-  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: KIND || "short-dir-fallback" });
+  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: "short-dir-fallback" });
   assert.equal(d.data.notes.some((n) => n.startsWith("engine-dir=")), false, "目录没问题就不出原因行");
   d = await kindOf({ endpoint: "/data/market/gw.sock", dirKind: "data", dirReason: "" });
-  assert.equal(d.data.platform.endpointKind, KIND || "unix");
+  assert.equal(d.data.platform.endpointKind, "unix");
   d = await kindOf({ endpoint: "/data/market/m.s", dirKind: "data-short-name", dirReason: "" });
-  assert.equal(d.data.platform.endpointKind, KIND || "short-name-fallback");
+  assert.equal(d.data.platform.endpointKind, "short-name-fallback");
   d = await kindOf({ endpoint: "/data/market/m.s" });
-  assert.equal(d.data.platform.endpointKind, KIND || "short-name-fallback", "上一版引擎产物没有 dirKind：仍按端点文件名判");
+  assert.equal(d.data.platform.endpointKind, "short-name-fallback", "上一版引擎产物没有 dirKind：仍按端点文件名判");
+  // Windows：端点是具名管道名（没有 basename 可判），形态由 dirKind=pipe 给
+  d = await kindOf({ endpoint: "\\\\.\\pipe\\zusage-market-0123456789abcdef", dirKind: "pipe", dirReason: "" });
+  assert.equal(d.data.platform.endpointKind, "pipe", "具名管道端点如实报 pipe");
+  assert.equal(JSON.stringify(d).includes("zusage-market"), false, "诊断不带端点名");
   // 引擎因目录不可信起不来：形态 none，说明行带原因码，全文不带路径
   const failed = { role: "none", enabled: true, generation: 0, status: "failed", reason: "unconfigured" };
   d = await kindOf({ endpoint: "/data/market/gw.sock", dirKind: "", dirReason: "dir_ancestor" }, failed);
-  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: KIND || "none" });
+  assert.deepEqual(d.data.platform, { os: process.platform, endpointKind: "none" });
   assert.equal(d.data.notes.includes("engine-dir=dir_ancestor"), true, JSON.stringify(d.data.notes));
   assert.deepEqual(d.data.module, { enabled: true, state: "unsupported", reason: "unconfigured" });
   assert.equal(JSON.stringify(d).includes("/data/market"), false, "诊断不带路径");
