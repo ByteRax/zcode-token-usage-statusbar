@@ -1345,11 +1345,11 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   const everything = Object.fromEntries(Object.keys(defaults).map((id) => [id, { enabled: true }]));
   const reg0 = scope.mktBuildRegistry({ config: { providers: everything }, admission: undefined, credentialGet: () => null });
   assert.deepEqual(reg0.providers.map((p) => p.id).sort(),
-    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "frankfurter", "fred", "sina", "tencent", "ustreasury"]);
+    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "fednews", "frankfurter", "fred", "sina", "tencent", "tiantian", "ustreasury"]);   // 2026-12-16 LeekFund 线：+tiantian/eastmoney-data（免 key，全启用夹具下合法入册）
   assert.deepEqual(reg0.routes["macro.series"], ["ustreasury", "fred"], "收益率类资产：财政部（免 key 官方、一个文件覆盖全期限）在前，FRED 在后");
   assert.deepEqual(reg0.routes["quote.batch"], ["sina", "tencent", "ustreasury", "coingecko", "frankfurter"], "批量路由按默认优先级：sina 1 / tencent 2 / ustreasury 2 / coingecko 3 / frankfurter 8");
-  assert.deepEqual(Object.keys(reg0.routes).sort(), ["calendar.economic", "chart.intraday", "chart.ohlc", "instrument.search", "macro.series", "news.feed", "quote.batch", "quote.latest"],
-    "news.search / fundamental.snapshot / calendar.trading 只由需凭据的源提供：无凭据就没有这些路由");
+  assert.deepEqual(Object.keys(reg0.routes).sort(), ["calendar.economic", "chart.intraday", "chart.ohlc", "disclosure.list", "fund.search", "instrument.search", "macro.series", "news.feed", "quote.batch", "quote.latest"],
+    "news.search / fundamental.snapshot / calendar.trading 只由需凭据的源提供；fund.nav.latest/fund.profile 无目录基金不进路由（fail-closed）；fund.search/disclosure.list 免 key 入册即有路由");
   assert.equal(reg0.routes["trading.clock"], undefined, "本地能力零请求：不建路由");
   assert.deepEqual(reg0.routes["calendar.economic"], ["builtin-calendar"], "FRED 的日历只有带 Key 的官方通道：无 Key 时不得进日历合并链");
   assert.deepEqual(reg0.routes["news.feed"], ["fednews", "eastmoney"], "免 key 资讯 = 美联储官方新闻稿 + 东方财富快讯");
@@ -1361,6 +1361,8 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   assert.equal(reg1.providers.some((p) => p.id === "bls" || p.id === "twelvedata" || p.id === "jin10"), false, "BLOCKED × 显式启用：仍不登记（双层 fail-closed）");
   assert.deepEqual(reg1.routes["calendar.economic"], ["builtin-calendar", "fred"]);
   assert.deepEqual(reg1.routes["instrument.search"], ["coingecko", "tickflow", "finnhub"]);
+  assert.deepEqual(reg1.routes["fund.search"], ["tiantian"], "tiantian 的搜索是独立 fund.search 能力（不进 instrument.search）");
+  assert.deepEqual(reg1.routes["disclosure.list"], ["eastmoney-data"], "eastmoney-data 只声明 disclosure.list（lhb/dazong 两子列表）");
   assert.deepEqual(reg1.routes["calendar.trading"], ["finnhub"]);
   assert.equal(reg1.routes["news.feed"][0], "fednews");
   /* 同花顺：两道门——无 Key 不登记（即使配置显式启用）；有 Key 才进各路由链且排在最后（优先级 9） */

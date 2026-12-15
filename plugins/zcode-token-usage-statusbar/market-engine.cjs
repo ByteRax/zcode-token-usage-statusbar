@@ -69,7 +69,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      
   memoryBudgetBytes: 5 * 1024 * 1024, 
-  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 16 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 96 },   
   concurrency: { global: 4, perProvider: 2 },
   queueMax: 64,                       
   candidatesMax: 3,
@@ -4696,6 +4696,9 @@ function mktBuildRegistry(opts) {
     jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,
+     
+    tiantian: mktTiantianFundCreate,
+    "eastmoney-data": mktEastmoneyDataCreate,
   };
   const providers = [];
   for (const rec of table) {

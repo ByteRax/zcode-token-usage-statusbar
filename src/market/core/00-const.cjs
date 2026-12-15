@@ -69,7 +69,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
-  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 16 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 96 },   // fundamental 16→96（LeekFund 线：fund.nav.latest 桶，基金上限 500/页 100 下缓存不再抖动；条目 ~200B，96 项 < 20KB）
   concurrency: { global: 4, perProvider: 2 },
   queueMax: 64,                       // 并发闸排队硬上限（ADR D22）：满即 unavailable+queue-full，不入队无限等
   candidatesMax: 3,

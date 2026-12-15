@@ -290,6 +290,9 @@ function mktBuildRegistry(opts) {
     jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,
+    /* LeekFund 线（2026-12-16）：A04/A05 交付的两工厂接线（默认关；冒烟端点面见各登记行）。 */
+    tiantian: mktTiantianFundCreate,
+    "eastmoney-data": mktEastmoneyDataCreate,
   };
   const providers = [];
   for (const rec of table) {
