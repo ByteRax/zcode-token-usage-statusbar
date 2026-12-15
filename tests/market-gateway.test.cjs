@@ -199,6 +199,12 @@ test("[MC-GW-02] 认证材料错误 → unauthorized 并关闭", { timeout: 1500
     const hs = await readLine(sock);
     assert.strictEqual(hs.ok, false);
     assert.strictEqual(hs.error, "unauthorized");
+    // unauthorized 的应答带 proof = HMAC(认证材料, 握手里的 instanceId 当 nonce)：服务端证知自己持有认证材料而不透露它，
+    // 也不带任何身份标签（客户端据此在交出认证材料之前核对服务端身份；win32 的管道名字可能被别的用户占着，架构分册 §5.8）
+    assert.deepStrictEqual(Object.keys(hs).sort(), ["error", "ok", "proof", "v"], "应答只有这四个字段：不带认证材料，也不带身份标签");
+    assert.strictEqual(hs.proof, I.mktGwOwnerProof(AUTH_OK, "client-1"), "proof = HMAC(认证材料, nonce)——握手里的 instanceId（client-1）当 nonce");
+    assert.strictEqual(hs.instanceId, undefined, "不透露 instanceId：它会被任何连上来的进程问出来，不能当身份依据");
+    assert.equal(JSON.stringify(hs).includes(AUTH_OK), false, "应答里绝无认证材料");
     await waitClosed(sock, 2000);
     assert.ok(sock.destroyed, "socket should be closed after unauthorized");
     assert.ok(g.stats().unauthorized >= 1);
@@ -221,6 +227,7 @@ test("[MC-GW-03] 协议版本不符 → bad_version", { timeout: 15000, skip: PO
     const hs = await readLine(sock);
     assert.strictEqual(hs.ok, false);
     assert.strictEqual(hs.error, "bad_version");
+    assert.strictEqual(hs.proof, undefined, "只有 unauthorized 带 proof：bad_version 应答形状不变");
     await waitClosed(sock, 2000);
     assert.ok(g.stats().bad_version >= 1);
   } finally {

@@ -97,7 +97,22 @@ function readToken(dataPath) {
 
 function sockets() {
   if (typeof process.getActiveResourcesInfo !== "function") return null;
-  return process.getActiveResourcesInfo().filter((k) => k === "ListenSocket" || k === "TCPSocketWrap" || k === "TCPSocket").length;
+  // win32 上命名管道句柄叫 PipeWrap（2026-12-15 实测）——不数它，「停用后句柄归零」在 Windows 上就是空断言。
+  // 只在 win32 上计入：POSIX 的 UDS 句柄也叫 PipeWrap、此前不在计数里，那边的断言口径不变
+  const kinds = ["ListenSocket", "TCPSocketWrap", "TCPSocket"].concat(ON_WINDOWS ? ["PipeWrap"] : []);
+  return process.getActiveResourcesInfo().filter((k) => kinds.indexOf(k) >= 0).length;
+}
+
+/* 句柄回到基线：win32 上 PipeWrap 的回收晚一两拍（刚关的监听实例 / 在途探测要先走完 close），有界等到回到基线再报；
+ * POSIX 维持原同步断言。 */
+async function assertSocketsSettled(before, msg) {
+  if (!ON_WINDOWS) {
+    assert.strictEqual(sockets(), before, msg);
+    return;
+  }
+  const deadline = Date.now() + 1500;
+  while (sockets() > before && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(sockets() <= before, msg + "（句柄 " + sockets() + " / 基线 " + before + "）");
 }
 
 function timers() {
@@ -357,7 +372,7 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
     L.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "释放后不留监听 / 连接句柄");
+  if (sockets0 != null) await assertSocketsSettled(sockets0, "释放后不留监听 / 连接句柄");
 });
 
 test("[MC-PROD-03] 真实网关：错 token 拒绝；只有 peer 一个角色（线上写 mcp 被快拒）；peer 握手 / 健康 / 查询透传；停用后不可达", { timeout: 15000 }, async () => {
@@ -648,7 +663,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner �
     h.cleanup();
   }
   await idle();
-  if (baselineSockets != null) assert.strictEqual(sockets(), baselineSockets, "停用后不留监听 / 连接句柄");
+  if (baselineSockets != null) await assertSocketsSettled(baselineSockets, "停用后不留监听 / 连接句柄");
   if (baselineTimers != null) assert.ok(timers() <= baselineTimers, "停用后不留定时器：" + timers() + " > " + baselineTimers);
 });
 
@@ -846,7 +861,7 @@ test("[MC-PROD-09] 数据目录放不下、短目录回退放得下（挂载层 
     fs.rmSync(work, { recursive: true, force: true });
   }
   await idle();
-  if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "停用后不留监听 / 连接句柄");
+  if (sockets0 != null) await assertSocketsSettled(sockets0, "停用后不留监听 / 连接句柄");
 });
 
 // Windows 专属：端点是具名管道 \\.\pipe\zusage-market-<sha256(目录)[0:16]>（POSIX 上没有这个概念，显式跳过）。
@@ -882,8 +897,9 @@ test("[MC-PROD-W1] Windows：行情引擎在具名管道上照常运行（挂载
     desc = readDescriptor(dataPath);
     assert.strictEqual(desc.state, "owner");
     assert.match(desc.endpoint, /^\\\\\.\\pipe\\zusage-market-[0-9a-f]{16}$/, "端点是具名管道名：" + desc.endpoint);
-    const expectHash = require("node:crypto").createHash("sha256").update(path.resolve(mdir), "utf8").digest("hex").slice(0, 16);
-    assert.strictEqual(desc.endpoint, "\\\\.\\pipe\\zusage-market-" + expectHash, "管道名由 market 目录绝对路径哈希得出、各实例一致");
+    // 管道名由 market 目录的**规范形式**（真实路径小写：8.3 短名展开、大小写归一）哈希得出——同一目录的不同写法算出同一个名字
+    const expectHash = require("node:crypto").createHash("sha256").update(fs.realpathSync.native(mdir).toLowerCase(), "utf8").digest("hex").slice(0, 16);
+    assert.strictEqual(desc.endpoint, "\\\\.\\pipe\\zusage-market-" + expectHash, "管道名由 market 目录规范形式哈希得出、各实例一致");
     assert.strictEqual(fs.existsSync(path.join(mdir, "gw.sock")), false, "端点不再是数据目录里的 socket 文件");
     assert.match(readToken(dataPath), /^[0-9a-f]{64}$/);
 
@@ -902,6 +918,15 @@ test("[MC-PROD-W1] Windows：行情引擎在具名管道上照常运行（挂载
       assert.strictEqual(rep.error, null, JSON.stringify(rep));
       assert.strictEqual(rep.result.role, "owner");
     } finally { peer.close(); }
+    // 先核身再交认证材料（win32 管道名字空间全机共享；HMAC 质询–应答）：认证材料对得上照常握手；对不上以 no_owner 结算
+    const verified = E.connectGateway(desc.endpoint, { auth: readToken(dataPath), role: "peer", instanceId: "prodw1-verified", timeoutMs: 3000, verifyOwner: true });
+    try {
+      assert.strictEqual((await verified.hello()).ok, true, "预期身份相符：照常握手");
+    } finally { verified.close(); }
+    const unverified = E.connectGateway(desc.endpoint, { auth: "f".repeat(64), role: "peer", instanceId: "prodw1-unverified", timeoutMs: 3000, verifyOwner: true });
+    const unverifiedHello = await unverified.hello().catch((e) => ({ ok: false, code: e && e.code }));
+    assert.deepStrictEqual(unverifiedHello, { ok: false, code: "no_owner" }, "质询–应答对不上：不发认证材料，按网关不可达结算");
+    unverified.close();
     // 错 token 被拒（管道上的认证语义与 UDS 一致）
     const bad = E.connectGateway(desc.endpoint, { auth: "f".repeat(64), role: "peer", instanceId: "prodw1-bad", timeoutMs: 3000 });
     const badHello = await bad.hello().catch((e) => ({ ok: false, code: e && e.code }));
@@ -910,15 +935,18 @@ test("[MC-PROD-W1] Windows：行情引擎在具名管道上照常运行（挂载
   } finally {
     mount.deactivate();
     await idle();
-    // 退场（目录清理前读）：描述符 released；管道随 server.close() 消失——再连得 ENOENT
-    assert.strictEqual(readDescriptor(dataPath).state, "released", "停用后描述符 released");
-    const gone = await new Promise((res) => { const c = require("node:net").connect(desc.endpoint); c.once("connect", () => { c.destroy(); res("connected(!)"); }); c.once("error", (e) => res(e.code)); });
-    assert.strictEqual(gone, "ENOENT", "管道随 server.close() 消失，不留 stale 端点");
+    // 退场（目录清理前读）：描述符 released；管道随关停序消失——再连得 ENOENT。
+    // try 在读到描述符之前就失败时 desc 还是 null：退场断言不做了（让原始失败原样冒出来），别用 TypeError 盖掉它
+    if (desc) {
+      assert.strictEqual(readDescriptor(dataPath).state, "released", "停用后描述符 released");
+      const gone = await new Promise((res) => { const c = require("node:net").connect(desc.endpoint); c.once("connect", () => { c.destroy(); res("connected(!)"); }); c.once("error", (e) => res(e.code)); });
+      assert.strictEqual(gone, "ENOENT", "管道随关停序消失（在途连接销毁后），不留 stale 端点");
+    }
     h.cleanup();
     fs.rmSync(work, { recursive: true, force: true });
   }
   await idle();
-  if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "停用后不留监听 / 连接句柄");
+  if (sockets0 != null) await assertSocketsSettled(sockets0, "停用后不留监听 / 连接句柄");
 });
 
 test("[MC-PROD-GEN-FLOOR] 引擎代际地板：owner 描述符丢失（被清／写盘失败回读不到）后重选，同一数据目录的代际从地板续、不从 1 重来——视图的 generation 水位线不被锁死", { timeout: 30000 }, async () => {

@@ -32,8 +32,9 @@ function marketDirOf(dataPath) {
   return path.join(dataPath, "market");
 }
 
+// 平台合适的端点：POSIX＝<dataPath>/market/gw.sock；win32＝按 market 目录算出的命名管道名（用引擎自己的算法，不另抄一份）
 function endpointOf(dataPath) {
-  return path.join(marketDirOf(dataPath), "gw.sock");
+  return process.platform === "win32" ? I.mktPipeNameForDir(marketDirOf(dataPath)) : path.join(marketDirOf(dataPath), "gw.sock");
 }
 
 function wait(ms) {
@@ -1319,6 +1320,283 @@ test("[MC-LC-28] market/ 被预置成符号链接时不启用：不跟随链接�
     assert.strictEqual((await L.query({ capability: "quote.latest" })).error.code, "no_owner", "查询不抛，按无 owner 降级");
   } finally {
     L.dispose();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+/* ---------- win32 专属（命名管道端点；2026-12-15 外部 PR #949 审查补钉） ---------- */
+
+const WIN = process.platform === "win32";
+const WIN_ONLY = !WIN && "命名管道端点的专属行为，只在 Windows 上运行";
+
+// 占住管道名的「陌生人」：记录收到的每一帧；可配置应答（缺省不应答——探测只能超时）
+function pipeOccupier(ep, replyLine) {
+  const frames = [];
+  const socks = new Set();
+  const server = net.createServer((sock) => {
+    socks.add(sock);
+    sock.on("close", () => socks.delete(sock));
+    sock.on("error", () => {});
+    sock.setEncoding("utf8");
+    sock.on("data", (d) => {
+      frames.push(...String(d).split("\n").filter(Boolean));
+      if (replyLine) sock.write(replyLine + "\n");
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(ep, () => resolve({
+      frames,
+      close: () => new Promise((r) => { for (const s of socks) s.destroy(); server.close(() => r()); }),
+    }));
+  });
+}
+
+// 连一下端点只看结果码：连上＝connected
+function connectCode(endpoint) {
+  return new Promise((resolve) => {
+    const s = net.connect(endpoint);
+    const timer = setTimeout(() => { s.destroy(); resolve("TIMEOUT"); }, 3000);
+    s.on("error", (e) => { clearTimeout(timer); resolve(e.code || "ERROR"); });
+    s.on("connect", () => { clearTimeout(timer); s.destroy(); resolve("connected"); });
+  });
+}
+
+const SECRET_TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const onlyDummyAuth = (frames) => frames.length > 0 && frames.every((f) => { let o = null; try { o = JSON.parse(f); } catch (e) { /* ignore */ } return o && o.auth === I.MKT_GW_DUMMY_AUTH; });
+
+test("[MC-LC-W1] win32 名字先到先得：名字被占时参选者不清理、不落账、不动任何文件（election_exhausted），占用者照常在；它下线后重新参选即接管", { timeout: 20000, skip: WIN_ONLY }, async () => {
+  const dir = tmpdir("lcw1");
+  const ep = endpointOf(dir);
+  const squatter = await pipeOccupier(ep);   // 没有描述符：来路不明的监听者先占了名字
+  const L = makeLifecycle(dir);
+  try {
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "election_exhausted" },
+      "名字被占：退避重探 4 轮后以选举耗尽收尾，不落账 owner");
+    assert.deepStrictEqual(fs.readdirSync(marketDirOf(dir)), [], "不动任何文件：没有 owner 描述符、没有认证材料、没有 stale 改名文件、没有占位目录");
+    assert.strictEqual(L.__diag().timers, 0, "不留定时器");
+    assert.strictEqual(await connectCode(ep), "connected", "占用者没被挤掉");
+  } finally {
+    L.dispose();
+    await squatter.close();
+  }
+  const L2 = makeLifecycle(dir);
+  try {
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "owner", "名字空出来后接管");
+    assert.strictEqual(await connectCode(ep), "connected");
+  } finally {
+    L2.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-W2] win32 交出认证材料之前先核对服务端身份：真 owner 报出的 instanceId 对得上才发；抢注名字的进程（应答乱填身份、甚至直接回 ok）只收得到哑认证，一个字节的真认证材料都收不到", { timeout: 20000, skip: WIN_ONLY }, async () => {
+  const dir = tmpdir("lcw2");
+  const pipe = endpointOf(dir);
+  const silent = { info() {}, warn() {}, error() {} };
+  let replay = "";
+  // 向端点发一帧哑认证握手（instanceId 当 nonce），读回第一行应答的 proof：用来录下真 owner 的应答
+  const askProof = (ep, nonce) => new Promise((resolve, reject) => {
+    const sock = net.connect(ep);
+    let buf = Buffer.alloc(0);
+    sock.on("error", reject);
+    sock.on("connect", () => sock.write(I.mktGwEncodeLine({ v: 2, auth: I.MKT_GW_DUMMY_AUTH, role: "peer", instanceId: nonce })));
+    sock.on("data", (d) => { buf = Buffer.concat([buf, d]); const i = buf.indexOf(10); if (i >= 0) { const msg = JSON.parse(buf.slice(0, i).toString("utf8")); sock.destroy(); resolve(msg); } });
+    sock.on("close", () => reject(new Error("closed before reply")));
+  });
+  // a) 真 owner：服务端证知自己持有认证材料（HMAC 质询–应答）→ 对得上才完成握手；对不上 → UNVERIFIED
+  const g = I.mktCreateGateway({ service: { health: async () => ({ role: "owner" }), query: async () => ({ data: 1 }) },
+    auth: SECRET_TOKEN, endpoint: pipe, log: silent, now: Date.now, instanceId: "own-1", getGeneration: () => 1 });
+  try {
+    await g.listen();
+    const okProbe = await I.mktProbeOwner(pipe, { token: SECRET_TOKEN, instanceId: "p", verifyOwner: true, timeoutMs: 2000 });
+    assert.strictEqual(okProbe.alive, true, "质询–应答对得上：照常完成握手：" + JSON.stringify(okProbe));
+    assert.strictEqual(okProbe.reply.instanceId, "own-1");
+    // 应答是按认证材料键控的：拿别的认证材料去核就对不上（错的认证材料也只发了哑认证那一帧，没发全）
+    assert.deepStrictEqual(await I.mktProbeOwner(pipe, { token: "f".repeat(64), instanceId: "p", verifyOwner: true, timeoutMs: 2000 }),
+      { alive: false, code: "UNVERIFIED" }, "认证材料对不上：不发，也不算「明确无监听」");
+    // 一次性客户端同样先核身：核不上以 no_owner 结算
+    const cBad = gw.exports.connectGateway(pipe, { auth: "f".repeat(64), role: "peer", instanceId: "c", verifyOwner: true, timeoutMs: 2000 });
+    await assert.rejects(cBad.hello(), (e) => e.code === "no_owner");
+    cBad.close();
+    const cOk = gw.exports.connectGateway(pipe, { auth: SECRET_TOKEN, role: "peer", instanceId: "c", verifyOwner: true, timeoutMs: 2000 });
+    assert.strictEqual((await cOk.hello()).ok, true, "质询–应答对得上的客户端照常握手");
+    cOk.close();
+    // 预核在途时被 close()：按 cancelled 结算，核身结果回来后不再续连（网关的成功握手计数不增——真认证材料没出门）
+    const handshakeOkBefore = g.stats().handshakeOk;
+    const cRace = gw.exports.connectGateway(pipe, { auth: SECRET_TOKEN, role: "peer", instanceId: "c-race", verifyOwner: true, timeoutMs: 2000 });
+    const raceHello = cRace.hello();
+    cRace.close();
+    await assert.rejects(raceHello, (e) => e.code === "cancelled");
+    await wait(120);
+    assert.strictEqual(g.stats().handshakeOk, handshakeOkBefore, "已关闭的客户端不续连：没有发出真认证材料的握手");
+    // 录下真 owner 对某个 nonce 的应答：服务端证知不透露认证材料；之后拿它冒充，对不上新 nonce
+    const recorded = await askProof(pipe, "nonce-recorded-1");
+    replay = recorded.proof;
+    assert.deepStrictEqual(Object.keys(recorded).sort(), ["error", "ok", "proof", "v"], "拒绝握手的应答只有这四个字段：不带认证材料，也不带 instanceId（身份标签会被任何连上来的进程问出来）");
+    assert.strictEqual(replay, I.mktGwOwnerProof(SECRET_TOKEN, "nonce-recorded-1"), "应答 = HMAC(认证材料, nonce)");
+    assert.equal(String(replay).includes(SECRET_TOKEN), false, "应答里没有认证材料原文");
+  } finally {
+    await g.close({ drainMs: 0 }).catch(() => { /* ignore */ });
+  }
+  // b) 抢注者的四种花招——直接回 ok、重放录下来的旧应答、在应答里自称系统错误码、不带 proof——都核不上，只收得到哑认证
+  for (const [label, reply] of [
+    ["回 ok", JSON.stringify({ v: 2, ok: true, generation: 1, instanceId: "own-1" })],
+    ["重放录下来的应答", JSON.stringify({ v: 2, ok: false, error: "unauthorized", proof: replay })],
+    ["自称无监听", JSON.stringify({ v: 2, ok: false, error: "ENOENT" })],
+    ["不带 proof", JSON.stringify({ v: 2, ok: false, error: "unauthorized" })],
+  ]) {
+    const trickster = await pipeOccupier(pipe, reply);
+    try {
+      assert.deepStrictEqual(await I.mktProbeOwner(pipe, { token: SECRET_TOKEN, instanceId: "p", verifyOwner: true, timeoutMs: 2000 }),
+        { alive: false, code: "UNVERIFIED" }, label);
+      const tc = gw.exports.connectGateway(pipe, { auth: SECRET_TOKEN, role: "peer", instanceId: "c", verifyOwner: true, timeoutMs: 2000 });
+      await assert.rejects(tc.hello(), (e) => e.code === "no_owner", label);
+      tc.close();
+      await wait(60);
+      assert.ok(onlyDummyAuth(trickster.frames), label + "：抢注者收到的每一帧都只有哑认证：" + JSON.stringify(trickster.frames.map((f) => JSON.parse(f).auth)));
+    } finally {
+      await trickster.close();
+    }
+  }
+  // c) 选举：描述符指向已死的上一任 → 探测先核身 → 不认抢注者、不作 peer、不动描述符
+  const squatter = await pipeOccupier(pipe, JSON.stringify({ v: 2, ok: true, generation: 1, instanceId: "own-1" }));
+  const L = makeLifecycle(dir);
+  try {
+    assert.deepStrictEqual(await I.mktProbeOwner(pipe, { token: SECRET_TOKEN, instanceId: "p", verifyOwner: true, timeoutMs: 2000 }),
+      { alive: false, code: "UNVERIFIED" }, "哑认证竟然被「接受」：按身份未核实处理");
+    const c = gw.exports.connectGateway(pipe, { auth: SECRET_TOKEN, role: "peer", instanceId: "c", verifyOwner: true, timeoutMs: 2000 });
+    await assert.rejects(c.hello(), (e) => e.code === "no_owner");
+    c.close();
+    fs.mkdirSync(marketDirOf(dir), { recursive: true });
+    fs.writeFileSync(path.join(marketDirOf(dir), "owner.json"),
+      JSON.stringify({ v: 1, protocolVersion: 1, instanceId: "dead-instance", generation: 3, endpoint: pipe, startedAt: 0, state: "owner" }) + "\n");
+    fs.writeFileSync(path.join(marketDirOf(dir), "auth"), SECRET_TOKEN + "\n");
+    const before = fs.readFileSync(path.join(marketDirOf(dir), "owner.json"), "utf8");
+    L.applyConfig({ enabled: true });
+    await L.activate();
+    assert.deepStrictEqual(L.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "election_exhausted" }, "不认抢注者");
+    await wait(80);
+    assert.ok(onlyDummyAuth(squatter.frames), "抢注者收到的每一帧都只有哑认证：" + JSON.stringify(squatter.frames.map((f) => JSON.parse(f).auth)));
+    assert.strictEqual(fs.readFileSync(path.join(marketDirOf(dir), "owner.json"), "utf8"), before, "描述符原样留着");
+    // c'）描述符里没有可核对的 instanceId：干脆不探测（抢注者连哑认证都收不到），直接参选 → 名字被占 → 选举耗尽
+    const framesBefore = squatter.frames.length;
+    fs.writeFileSync(path.join(marketDirOf(dir), "owner.json"),
+      JSON.stringify({ v: 1, protocolVersion: 1, generation: 3, endpoint: pipe, startedAt: 0, state: "owner" }) + "\n");
+    const L4 = makeLifecycle(dir);
+    try {
+      L4.applyConfig({ enabled: true });
+      await L4.activate();
+      assert.deepStrictEqual(L4.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "election_exhausted" });
+      assert.strictEqual(squatter.frames.length, framesBefore, "没有可核对的身份就不探测：抢注者一帧都收不到");
+    } finally {
+      L4.dispose();
+    }
+  } finally {
+    L.dispose();
+    await squatter.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-W3] win32 端点名按目录的规范形式算：短名 / 长名、大小写、斜杠方向、相对路径都是同一个名字——同一数据目录只有一个 owner；描述符里的端点与自算名字不一致时不认", { timeout: 20000, skip: WIN_ONLY }, async () => {
+  // 本机临时目录常以 8.3 短名出现（C:\Users\ABCD12~1\…），同一个目录另有长名写法；不规范化就会各占一个名字、选出两个 owner
+  const tmpLong = fs.realpathSync.native(os.tmpdir());
+  const base = path.join(os.tmpdir(), "lcw3-canon");
+  const names = new Set([base, base.toUpperCase(), path.join(tmpLong, "lcw3-canon"), base.replace(/\\/g, "/"), path.relative(process.cwd(), base)]
+    .map((v) => I.mktPipeNameForDir(v)));
+  assert.strictEqual(names.size, 1, "所有写法同一个管道名：" + JSON.stringify(Array.from(names)));
+  assert.notStrictEqual(I.mktPipeNameForDir(base), I.mktPipeNameForDir(base + "-other"), "不同目录不同名字");
+  // 端到端：第二个实例用大写写法建出来 → 算出同一个端点、以 peer 加入
+  const work = tmpdir("lcw3");
+  const dataPath = path.join(work, "data");
+  const L1 = makeLifecycle(dataPath);
+  const L2 = makeLifecycle(dataPath.toUpperCase());
+  let foreign = null;
+  try {
+    L1.applyConfig({ enabled: true });
+    await L1.activate();
+    assert.strictEqual(L1.state().role, "owner");
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer", "同一目录的另一种写法：依附同一个 owner");
+    assert.strictEqual(L2.__diag().endpoint, L1.__diag().endpoint);
+    assert.strictEqual(L1.state().role, "owner", "owner 只有一个");
+    L2.dispose();
+    // 描述符里的端点被改写成别的管道名（那里放一个记录连接的「陌生人」），而真 owner 仍在监听：不连那个端点、不认它当 owner
+    const ep = endpointOf(dataPath);
+    const descPath = path.join(marketDirOf(dataPath), "owner.json");
+    const desc = JSON.parse(fs.readFileSync(descPath, "utf8"));
+    const foreignEp = ep.slice(0, -16) + "0000000000000000";
+    let foreignConnections = 0;
+    foreign = await new Promise((resolve, reject) => {
+      const server = net.createServer((sock) => { foreignConnections++; sock.on("error", () => {}); sock.on("data", () => {}); });
+      server.on("error", reject);
+      server.listen(foreignEp, () => resolve(server));
+    });
+    fs.writeFileSync(descPath, JSON.stringify(Object.assign({}, desc, { state: "owner", endpoint: foreignEp })) + "\n");
+    const L3 = makeLifecycle(dataPath);
+    try {
+      L3.applyConfig({ enabled: true });
+      await L3.activate();
+      assert.deepStrictEqual(L3.state(), { role: "none", enabled: true, generation: 0, status: "failed", reason: "election_exhausted" }, "描述符对不上：既不认它当 owner，也不去抢名字");
+      assert.strictEqual(foreignConnections, 0, "没去连描述符里那个来路不明的端点");
+    } finally {
+      L3.dispose();
+    }
+  } finally {
+    L1.dispose();
+    L2.dispose();
+    if (foreign) await new Promise((r) => foreign.close(r));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("[MC-LC-W4] win32 peer 的后续路径同样先核身：owner 下线、名字被抢注后，peer 探测循环与代理请求都只发哑认证，抢注者收不到真认证材料；peer 不误判成「无监听」去抢名字", { timeout: 20000, skip: WIN_ONLY }, async () => {
+  const work = tmpdir("lcw4");
+  const ep = endpointOf(work);
+  const L1 = makeLifecycle(work, { intervals: { peerProbeMs: 80 } });
+  const L2 = makeLifecycle(work, { intervals: { peerProbeMs: 80 } });
+  let squatter = null;
+  try {
+    L1.applyConfig({ enabled: true });
+    await L1.activate();
+    assert.strictEqual(L1.state().role, "owner", "前提：L1 是 owner");
+    L2.applyConfig({ enabled: true });
+    await L2.activate();
+    assert.strictEqual(L2.state().role, "peer", "前提：L2 以 peer 加入");
+    // 桩服务没配数据源，应答是服务层的 unavailable——关键是它不是 no_owner：请求确实经管道到达了 owner
+    assert.notStrictEqual((await L2.query({ capability: "quote.latest" })).error.code, "no_owner", "前提：peer 的查询经 owner 代理到达");
+    // owner 下线，名字随即被抢注：收到什么帧都回 ok、身份乱填（它不知道真 instanceId）
+    L1.dispose();
+    // owner 的关停序是异步的：在途连接（peer 的周期探测）排空之前名字还被占着——抢注者 listen 有界重试到成功为止
+    for (const deadline = Date.now() + 3000; !squatter; await wait(50)) {
+      try {
+        squatter = await pipeOccupier(ep, JSON.stringify({ v: 2, ok: true, generation: 1, instanceId: "whatever" }));
+      } catch (e) {
+        if (Date.now() > deadline) throw e;
+      }
+    }
+    await wait(400);   // 过了几个探测周期（80ms）
+    const viaPeer = await L2.query({ capability: "quote.latest" });
+    assert.strictEqual(viaPeer.error && viaPeer.error.code, "no_owner", "代理请求核不上身份：按网关不可达结算：" + JSON.stringify(viaPeer.error));
+    await wait(100);
+    assert.strictEqual(L2.state().role, "peer", "身份未核实不是「明确无监听」：peer 不去抢名字（名字正被别人占着）");
+    assert.ok(onlyDummyAuth(squatter.frames), "探测循环与代理请求发给抢注者的每一帧都只有哑认证：" + JSON.stringify(squatter.frames.map((f) => String(JSON.parse(f).auth).slice(0, 8))));
+    // 抢注者下线：名字真空出来（ENOENT 才是「明确无监听」）→ 连续两次后 peer 回参选并接管
+    await squatter.close();
+    squatter = null;
+    for (let i = 0; i < 60 && L2.state().role !== "owner"; i++) await wait(100);
+    assert.strictEqual(L2.state().role, "owner", "抢注者下线后 peer 接管成为 owner");
+    assert.strictEqual(await connectCode(ep), "connected");
+  } finally {
+    L2.dispose();
+    L1.dispose();
+    if (squatter) await squatter.close();
     fs.rmSync(work, { recursive: true, force: true });
   }
 });

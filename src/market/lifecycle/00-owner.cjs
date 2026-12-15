@@ -6,9 +6,12 @@
 // 不存在路径 → ENOENT；SIGKILL 残留 socket → ECONNREFUSED（且干净 close 会自动摘文件）。
 // 因此 POSIX 的「明确的无监听」判定码 = ECONNREFUSED | ENOENT | ENOTSOCK（ENOTSOCK 是规格
 // 之外补充的，普通文件永远不会是监听者；已列入最终回复待主 Agent 确认）。
-// Windows 实测（2026-12-15，Node 26 / win32 26300）：端点必须是显式的 \\.\pipe\ 名——带盘符的文件路径 listen 直接
+// Windows 实测（2026-12-15，Node 24.21 / 26、win32 26300）：端点必须是显式的 \\.\pipe\ 名——带盘符的文件路径 listen 直接
 // EACCES（不是「任意字符串都当管道名」）；首 listen 者胜，后来者 EADDRINUSE；无监听时 connect 报 ENOENT（已在
-// 无监听判定表内）；server.close() 或进程被杀后管道即刻消失，不需要 stale 清理与占位目录；管道名没有长度预算。
+// 无监听判定表内）；持有进程被杀后管道名立即消失，server.close() 之后要到在途连接全部销毁才放开（网关关停序排空
+// ≤500ms 后强拆）——没有残留端点文件，不需要 stale 清理与占位目录；管道名没有长度预算；对管道名 stat 时灵时不灵
+// （有连接时直接 EBUSY），inode 不能当身份。管道名字空间全机共享：任何本机用户都能先占一个名字，所以 win32 上
+// 交出认证材料之前先核对服务端身份（mktProbeOwner 的 verifyOwner、gateway/20-client 的 mktGwVerifyOwner）。
 
 var mktFs = require("node:fs");
 var mktPath = require("node:path");
@@ -27,7 +30,8 @@ var MKT_PLACEHOLDER_MARK = "retire"; // 监听退场占位目录里的标记文�
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
 var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
-// Windows 端点前缀：\\.\pipe\ 是本机管道名字空间（扁平、无路径长度限制），名字后缀由 market 目录绝对路径哈希得出
+// Windows 端点前缀：\\.\pipe\ 是本机管道名字空间（扁平、无路径长度限制），名字后缀由 market 目录规范形式的哈希得出
+//（mktCanonicalWinDir）
 var MKT_PIPE_PREFIX = "\\\\.\\pipe\\zusage-market-";
 
 function mktIsWindows() {
@@ -56,14 +60,39 @@ function mktSocketPathMaxBytes() {
 
 // 单个目录里的端点路径判定（架构分册 §3.8）。POSIX = <dir>/gw.sock，放不下改 <dir>/m.s，仍放不下则 fits:false。
 // 用哪个目录由 mktResolveMarketDir 决定（数据目录放不下时回退短目录）；两边都放不下才是 endpoint-too-long。
-// Windows = \\.\pipe\zusage-market-<sha256(目录绝对路径)[0:16]>：同一目录的各实例算出同一个名字（靠它找到彼此），
+// Windows = \\.\pipe\zusage-market-<sha256(market 目录规范形式)[0:16]>：同一目录的各实例算出同一个名字（靠它找到彼此），
 // 不同目录互不相干；没有「放不下」，恒 fits:true。
 // → { fits:true, endpoint } | { fits:false, endpoint:"" }
-function mktEndpointForDir(dir) {
-  if (mktIsWindows()) {
-    var pipeName = MKT_PIPE_PREFIX + mktCrypto.createHash("sha256").update(mktPath.resolve(String(dir)), "utf8").digest("hex").slice(0, 16);
-    return { fits: true, endpoint: pipeName };
+function mktIsPipeName(s) {
+  return typeof s === "string" && s.indexOf(MKT_PIPE_PREFIX) === 0;
+}
+
+// win32 目录的规范形式：绝对路径 → 已存在的最深一级祖先取真实路径（真实大小写、8.3 短名展开、目录联接解析）
+// → 余下尚未存在的分量接回去 → 整体小写（NTFS 路径不分大小写）。哈希入参必须是它：同一个 market 目录的不同写法
+// （短名 / 长名、大小写、斜杠方向、相对路径）若算出不同的管道名，各实例会各占一个名字、共享同一份描述符与认证材料，
+// 结果是两个 owner（双采集、预算双花）。目录还不存在时也能算（走已存在的祖先）。
+function mktCanonicalWinDir(dir) {
+  var abs = mktPath.resolve(String(dir));
+  var rest = [];
+  var cur = abs;
+  for (;;) {
+    var real = null;
+    try { real = mktFs.realpathSync.native(cur); } catch (e) { real = null; }
+    if (real != null) return mktPath.join.apply(mktPath, [real].concat(rest)).toLowerCase();
+    var parent = mktPath.dirname(cur);
+    if (parent === cur) return abs.toLowerCase();
+    rest.unshift(mktPath.basename(cur));
+    cur = parent;
   }
+}
+
+// win32 端点名：管道前缀 + market 目录规范形式的 sha256 前 16 位十六进制
+function mktPipeNameForDir(dir) {
+  return MKT_PIPE_PREFIX + mktCrypto.createHash("sha256").update(mktCanonicalWinDir(dir), "utf8").digest("hex").slice(0, 16);
+}
+
+function mktEndpointForDir(dir) {
+  if (mktIsWindows()) return { fits: true, endpoint: mktPipeNameForDir(dir) };
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
   if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
   var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
@@ -115,7 +144,8 @@ function mktDirTrust(dir, uid, stopAtMissing) {
   var cur = "";
   for (var j = 0; j <= last; j++) {
     if (!parts[j]) continue;
-    // Windows 的第一个分量是盘符（"C:"），单独作为前缀（lstat("C:") 实测在各 cwd 下都是盘根目录）；
+    // Windows 的第一个分量是盘符（"C:"），单独作为前缀（lstat("C:") 是盘相对路径——解析到进程在该盘的当前目录，
+    // 这里只借它核「是个目录」；从第二级起拼出的都是绝对路径）；
     // 之后每一级都是「前缀 + 分隔符 + 分量」。POSIX 首级时 cur 为空，得到的正是 "/tmp" 这种以分隔符开头的绝对路径
     if (onWindows && cur === "" && /^[A-Za-z]:$/.test(parts[j])) cur = parts[j];
     else cur = cur + sep + parts[j];
@@ -347,7 +377,8 @@ function mktPlaceholderRemove(endpoint) {
 //   "skipped"  — 无法安全退场（改名 / 建占位失败）：按 deposed 处理
 //   "retired"  — 自己的名字已挪走并删除、占位目录已就位：调用方 close 后立即 mktPlaceholderRemove
 function mktRetireEndpoint(endpoint, ino) {
-  // Windows：端点是具名管道，server.close() 即消失、没有文件可被误删，也不需要占位目录——直接按 "retired" 走正常 close。
+  // Windows：端点是具名管道，随监听实例句柄回收而消失（在途连接排空 / 强拆之后）、没有文件可被误删，也不需要占位目录——
+  // 直接按 "retired" 走正常 close。
   // 「被取代」在管道上由首 listen 者胜保证（后来者 EADDRINUSE），不存在 POSIX 那种「旧 owner close 删掉继任者 socket」的风险
   if (mktIsWindows()) return "retired";
   if (ino == null) return "skipped";
@@ -380,9 +411,24 @@ function mktRetireEndpoint(endpoint, ino) {
 
 // 探测一个端点上是否有存活 owner（connect + 完整握手）。结果：
 //   { alive:true, reply } | { alive:false, code }（code 是 errno 或 TIMEOUT / BAD_REPLY / unauthorized 等）
-function mktProbeOwner(endpoint, opts) {
+// opts.verifyOwner（可选；win32 上由选举与 peer 探测循环传入）：先过 mktGwVerifyOwner 核对服务端确实持有认证材料，
+// 核不上就不发认证材料、回 { alive:false, code:"UNVERIFIED" }——它不在「明确无监听」判定表里，调用方只会退避重探、
+// 不去动任何东西。可信并原样透传的只有两类：连接层的系统错误码（ENOENT 等）与 TIMEOUT——崩溃接管的判定不受影响；
+// 对端在应答里自称的失败码里只有 bad_version / busy 照旧透传，其余（含占着名字的进程伪造的 "ENOENT"）一律 UNVERIFIED。
+async function mktProbeOwner(endpoint, opts) {
   var net = require("node:net");
   var timeoutMs = opts && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : MKT_PROBE_DEFAULT_TIMEOUT_MS;
+  if (opts && opts.verifyOwner === true) {
+    var verdict = await mktGwVerifyOwner(String(endpoint), opts.token, timeoutMs);
+    if (!verdict || verdict.verdict !== "verified") {
+      var code = !verdict ? "UNVERIFIED"
+        : verdict.verdict === "timeout" ? "TIMEOUT"
+        : verdict.verdict === "connect" ? verdict.code
+        : verdict.verdict === "app" && (verdict.code === "bad_version" || verdict.code === "busy") ? verdict.code
+        : "UNVERIFIED";
+      return { alive: false, code: code };
+    }
+  }
   return new Promise(function (resolve) {
     var s;
     try {
@@ -442,7 +488,8 @@ function mktProbeOwner(endpoint, opts) {
 //   { outcome:"skip" } — 本轮放弃，回到探测循环
 //   { outcome:"blocked", marker:null } — 路径上不是 socket：不动它，本次选举以 endpoint_blocked 结束
 async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
-  // Windows：管道没有 stale 文件（close / 进程退出即消失），EADDRINUSE 只可能是活 owner——不动任何东西、回探测循环，
+  // Windows：管道没有 stale 文件（进程退出即消失；close 之后到在途连接销毁才放开），EADDRINUSE 只可能是活 owner
+  //（或正在排空退场的前任）——不动任何东西、回探测循环，
   // 由它以 peer 身份加入（lstat(管道名) 会 ENOENT，占位目录自愈与 socket 类型判定在这里都没有对象）
   if (mktIsWindows()) return { outcome: "skip", marker: null };
   // 0) 占位目录残留（§5.4 监听退场在删占位前退出）：空目录或标记进程已不在 → 清掉；活着的退场序列 → 不动
@@ -549,12 +596,19 @@ async function mktElectOwner(opts) {
     if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
     // 2. 读描述符并探测现存 owner
     var desc = mktReadDescriptor(dir);
-    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint) {
-      var probe = await mktProbeOwner(desc.endpoint, { token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs });
+    // win32 上探测前必须拿得到可核对的身份（描述符里的 instanceId）：拿不到就不探测、直接参选——名字若被占，bind 会报
+    // EADDRINUSE 走退避重探，认证材料一个字节都不出门。POSIX 的 socket 文件在本人目录里，不需要这道前提。
+    var canVerify = !mktIsWindows() || (desc && typeof desc.instanceId === "string" && desc.instanceId.length > 0);
+    if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint && canVerify) {
+      // win32：探测打自己算出的管道名，并先核对服务端身份（mktGwVerifyOwner：核不上不发认证材料）；描述符里的 endpoint
+      // 只用来核对——对不上就不认它当 owner。管道名字空间全机共享，不像 socket 文件待在本人 0700 的目录里。POSIX 两者恒相等。
+      var probeTarget = mktIsWindows() ? endpoint : desc.endpoint;
+      var probe = await mktProbeOwner(probeTarget, Object.assign({ token: mktReadAuthFile(dir), instanceId: instanceId, timeoutMs: probeTimeoutMs },
+        mktIsWindows() ? { verifyOwner: true } : {}));
       if (cancelled && cancelled()) return { role: "none", reason: "ELECTION_CANCELLED" }; // 探测返回后再核：作废后不去清理端点
       if (probe.alive) {
-        if (probe.reply && probe.reply.instanceId === desc.instanceId) {
-          return { role: "peer", endpoint: desc.endpoint, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
+        if (probe.reply && probe.reply.instanceId === desc.instanceId && desc.endpoint === probeTarget) {
+          return { role: "peer", endpoint: probeTarget, generation: Number(probe.reply.generation) || 0, instanceId: desc.instanceId };
         }
         continue; // 端点被未知身份占用：不动任何文件，退避重探
       }

@@ -398,23 +398,38 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 ### 5.8 Windows：端点是具名管道（2026-12-15 起启用）
 
 - **行为**：引擎在 Windows 上照常启动、参选、成为 owner / peer，数据面与 POSIX 完全一致。端点是具名管道
-  `\\.\pipe\zusage-market-<sha256(market 目录绝对路径)[0:16hex]>`（`lifecycle/00-owner.cjs` 的 `mktEndpointForDir`）：
-  名字由目录路径哈希得出，同一数据目录的各实例算出同一个名字（靠它找到彼此），不同目录互不相干；描述符 `owner.json`、
-  认证材料 `auth`、代际地板仍落在 `<dataPath>/market/`，与 POSIX 同一套文件。
+  `\\.\pipe\zusage-market-<sha256(market 目录规范形式)[0:16hex]>`（`lifecycle/00-owner.cjs` 的 `mktEndpointForDir`）：
+  名字由目录的规范形式哈希得出（`mktCanonicalWinDir`：已存在的最深祖先取 `realpathSync.native`——真实大小写、8.3 短名展开、
+  目录联接解析——余下分量接回去并整体小写），同一数据目录的短名 / 长名、大小写、斜杠方向、相对路径都算出同一个名字（靠它找到彼此；
+  写法不同就算出不同名字的话会出现两个 owner），不同目录互不相干；描述符 `owner.json`、认证材料 `auth`、代际地板仍落在
+  `<dataPath>/market/`，与 POSIX 同一套文件。
 - **与 POSIX 的差异**（全部实测于 Windows 11 26300 / Node 26，2026-12-15）：
   | 项 | POSIX（socket 文件） | Windows（具名管道） |
   |---|---|---|
   | 端点预算（§3.8） | 103 / 107 字节，放不下回退短目录 | 管道名无长度限制，恒放得下，不走短目录回退 |
   | owner 锁 | `listen` 原子裁决，`EADDRINUSE` | 同：首 `listen` 者胜，后来者 `EADDRINUSE` |
   | 「明确的无监听」 | `ECONNREFUSED` / `ENOENT` / `ENOTSOCK` | `ENOENT`（已在判定表内） |
-  | stale 清理（§5.2.5） | socket 文件残留，六步清理 | **不存在**：`server.close()` 或进程被杀后管道即刻消失；`EADDRINUSE` 只可能是活 owner，回探测循环以 peer 加入 |
+  | stale 清理（§5.2.5） | socket 文件残留，六步清理 | **不存在**：持有进程被杀后管道名立即消失；`server.close()` 之后要到在途连接全部销毁才放开（网关关停序排空 ≤500ms 后强拆，2026-12-15 实测）；`EADDRINUSE` 只可能是活 owner 或正在排空退场的前任，不动任何东西、回探测循环（退避 250 / 500 / 1000ms 盖得住排空窗） |
   | 监听退场（§5.4） | 改名挪位 + inode 核对 + 占位目录再 close | 直接 close：管道没有「路径上的文件被别人换掉」的攻击面，不存在旧 owner 误删继任者端点的风险 |
   | 所有权自证（§5.3.3 / §5.4） | `statSync(endpoint).ino === 记下的 ino` | 网关句柄仍在监听（`gateway.listening`）；保持同步判定，不改握手 |
-  | 目录可信（§5.1） | 属主 + mode 位 0700 / 0o022 + symlink | 只核「每一级是真目录」：Node 在 Windows 上 lstat 的 mode 是合成值（目录恒 `0o666`、uid 恒 0）、`chmod` 不改变它、没有 `getuid`，POSIX 属主 / 权限位没有可读的事实源；访问控制由用户目录自身的 ACL 兜底 |
+  | 目录可信（§5.1） | 属主 + mode 位 0700 / 0o022 + symlink | 只核「每一级是真目录」（祖先里的 junction / 符号链接会跟随，只要目标仍是目录；`market/` 本身是链接则按 `not_a_directory` 不启用）：Node 在 Windows 上 lstat 的 mode 是合成值（目录恒 `0o666`、uid 恒 0）、`chmod` 不改变它、没有 `getuid`，POSIX 属主 / 权限位没有可读的事实源；访问控制由数据目录继承下来的 ACL 兜底——**前提是宿主把数据目录放在用户自己的目录下**，引擎在这台机器上不再对 `auth` / `owner.json` 做自身的权限校验 |
   | 路径逐级校验 | `resolve(dir).split("/")` | 按平台分隔符切分（`[\\/]+`），盘符拼成 `C:\` 开头的绝对路径 |
   | `endpointKind` 诊断 | `unix` / `short-name-fallback` / `short-dir-fallback` | `pipe` |
-- **注意**：带盘符的文件路径在 Windows 上 `listen` 直接 `EACCES`（实测），不是「Node 把任意字符串都当管道名」——端点必须显式给 `\\.\pipe\` 名；旧版描述符里若残留 socket 路径，探测得 `ECONNREFUSED`/`ENOENT` 按无监听处理后重新参选即可。
-- **测试**：`market-product` 的 `MC-PROD-01…07` / `W1` / `GEN-FLOOR` 在 Windows 上实跑（`W1` 只在 Windows 跑，锁定管道端点、peer 可连、错 token 拒绝、退场后管道消失）；`MC-PROD-08 / 09`（端点路径预算）是 UDS 专属概念，Windows 上显式跳过。`market-lifecycle` / `market-gateway` 两份用例锁的是 socket 文件 / inode 专属机制（stale 六步、占位目录退场），Windows 上显式跳过并写明原因。
+- **注意**：带盘符的文件路径在 Windows 上 `listen` 直接 `EACCES`（实测），不是「Node 把任意字符串都当管道名」——端点必须显式给 `\\.\pipe\` 名。
+- **安全（管道名字空间全机共享）**：socket 文件待在本人 0700 的目录里，别的用户动不了；管道名却任何本机用户都能先占一个
+  （名字可由目录路径算出）。握手第一帧就带认证材料，一连上就发等于把它送给占着名字的进程（2026-12-15 PR #949 安全审查）。
+  所以 win32 上**交出认证材料之前先核对服务端确实持有认证材料**（challenge–response，§6.1「认证」行）：`gateway/20-client`
+  的 `mktGwVerifyOwner` 先发一帧哑认证握手，把 `instanceId` 字段当随机 nonce；服务端回 `proof = HMAC(认证材料, nonce)`，
+  对得上才在新连接上发真认证材料；对不上按「身份未核实」处理（选举 / peer 探测循环退避重探、代理请求与 `--health` 以
+  `no_owner` 结算）。不用「比对某个身份标签」的办法：标签会被真 owner 告诉任何连上来的进程，录下来就能冒充；HMAC 应答
+  换了 nonce 就作废，应答本身也不透露认证材料。对端在应答里自称的失败码不可信：只有 `bad_version` / `busy` 照旧归类，
+  其余一律「身份未核实」（占着名字的进程伪造 `ENOENT` 骗不成「无监听」）。选举永远探测自己算出的名字，描述符里的
+  `endpoint` 只用来核对；描述符没有 `instanceId` 时不探测、直接参选。
+  **残余风险**：核身与真握手是两条连接——owner 恰在两连之间退场、且抢注者抢在第二连之前占住名字时，真认证材料仍会
+  发给抢注者（毫秒级窗口，对方得常驻重试监听；泄的只是行情通道的认证材料；要彻底堵上得在同一条连接上升级握手，
+  留作后续）；别的用户仍可以抢注名字让本用户的引擎起不来（本地 DoS，退避重探直到对方释放）；管道默认 DACL 与跨
+  elevation 的可达性没有实机证据（§5.9）。同用户的恶意进程不在威胁模型内（它能直接读 `auth` 文件）。
+- **测试**：`market-product` 的 `MC-PROD-01…07` / `W1` / `GEN-FLOOR` 在 Windows 上实跑（`W1` 只在 Windows 跑，锁定管道端点、peer 可连且先核身、错 token 拒绝、退场后管道消失）；`MC-LC-W1…W4` 只在 Windows 跑（名字先到先得、交出认证材料前先核身、目录写法归一与描述符端点核对、peer 的探测循环与代理请求同样先核身）；`MC-PROD-08 / 09`（端点路径预算）是 UDS 专属概念，Windows 上显式跳过。`market-lifecycle` / `market-gateway` 里 socket 文件 / inode 专属的用例（stale 六步、占位目录退场）在 Windows 上显式跳过并写明原因。
 - **历史（2026-12-04 → 2026-12-15，已废止）**：此前 `startEngine()` 在端点预算判定之前先判平台，win32 直接落 `role:"none" / status:"failed" / reason:"platform-unsupported"`、零足迹。原因是 Release A 的选举 / stale 清理 / owner 自证全部建立在「端点是一个 socket 文件」上，当时没有 Windows 实机，按 fail-closed 处理。只删这道门是不够的：目录可信校验按 `/` 切 Windows 路径、mode 位判 `writable`、inode 自证恒假，引擎会落 `unconfigured` 或在第一个自证 tick 就停机——这也是当初把整条链按本节适配、而不是只删门的原因。
 
 ### 5.9 只能实机证明的点
@@ -433,8 +448,8 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 | 编码 | 每行一个 JSON，UTF-8 严格解码（`TextDecoder("utf-8",{fatal:true})`，失败 → 快拒 `bad_frame`） |
 | 长度 | 握手行 ≤4096 字节、请求行 ≤16384 字节、应答 ≤2MB；以 `\n` 结尾，收到第一个 `\n` 即截断判长；超限 → destroy 并计数 `frame_too_large` |
 | 字段 | 白名单键 + 类型校验；未知键 / 类型不符 → `bad_frame`（不解析不转发） |
-| 版本 | `v !== 1` → `{"v":1,"ok":false,"error":"bad_version"}` 后关闭 |
-| 认证 | `auth` 与 `auth` 文件常数时间比对；失败 → `unauthorized` + 计数（连续失败不升级惩罚，快拒本身就是惩罚） |
+| 版本 | `v !== 2` → `{"v":2,"ok":false,"error":"bad_version"}` 后关闭（协议 v=2，V4.0 起） |
+| 认证 | `auth` 与 `auth` 文件常数时间比对；失败 → `unauthorized` + 计数（连续失败不升级惩罚，快拒本身就是惩罚）。`unauthorized` 的应答带 `proof = HMAC-SHA256(认证材料, "zusage-market-gw-owner-proof/v1\|" + 握手里的 instanceId)`：服务端证知自己持有认证材料而不透露它，客户端据此在交出认证材料之前核对服务端身份（哑认证握手把 `instanceId` 当随机 nonce；win32 必需，§5.8；2026-12-15 起）。不带认证材料，也不带 `instanceId` 之类的身份标签；其余失败码的应答形状不变 |
 | 代际 | 请求 `generation !== 当前` → 应答 `stale_generation`（客户端重读 `owner.json` 后重握手）；owner 身份丢失时监听立即关闭（§5.4） |
 
 ### 6.2 角色权限矩阵
@@ -448,7 +463,7 @@ Node 定时器在系统睡眠中暂停，恢复后集中到期 → 排程器把�
 
 ### 6.3 限流与计数
 
-并发连接 ≤8（第 9 个连接立即 `busy` 应答后关闭）；每连接空闲 5s 定时器关（应答结算后 `clearTimeout` + `unref`）；快拒（`bad_frame` / `unauthorized` / `frame_too_large` / `busy`）各自计数，进 `health()` 的 `gateway` 诊断块。
+并发连接 ≤8（第 9 个连接立即 `busy` 应答后关闭）；每连接空闲 5s 定时器关（应答结算后 `clearTimeout` + `unref`）；快拒（`bad_frame` / `unauthorized` / `frame_too_large` / `busy`）各自计数，进 `health()` 的 `gateway` 诊断块。`unauthorized` 的应答带 `proof`（见上表「认证」行）；其余失败码的应答形状不变。
 
 ### 6.4 关闭顺序
 

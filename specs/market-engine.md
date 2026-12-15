@@ -379,9 +379,9 @@ module.exports = {
 | LC-25 | 回归链发起的选举在途时停用（§5.2「在途选举可作废」；第三轮复审 F1）：作废后不再排回归定时器，继任者随后下线也不重新参选、不落账 owner，状态停在停用时留下的样子，继任者的描述符不动。夹具不依赖修复才加的旋钮：把引擎整体退回修复前的实现，这条也必须变红（第四轮复审 C1） | G03 | 是（注入 `peerProbeMs`） |
 | LC-26 | listen 已发起、尚未成功的那一拍关总开关（§5.2「在途选举可作废」；复审 F4）：刚占的端口按退场流程收掉，bind 入口已建好的服务实例停掉，不写描述符，状态停在 disabled | G03 | 否 |
 | LC-27 | listen 失败的那一拍选举已被作废（第四轮复审 C2）：不发起端点清理，死 socket 原样留在路径上、不留改名文件，零遗留监听，状态停在 disabled | G03 | 否 |
-| LC-28 | `market/` 被预置成符号链接时不启用（目录准备用 `lstat`，不跟随）：链接不动、目标目录里不写文件、权限位不变，`none/failed/unconfigured` | G03 G10 | 否（只在 POSIX 上跑，§5.8） |
-| LC-29 | lifecycle → 真实服务的配置接缝：引擎装配真实服务（真实登记表 + 真实路由器），启动时候选链就是配置里的启用集合；运行期启用一个源 / 改路由经 `L.applyConfig` 即刻改变 `fallbackFrom` 记下的候选顺序 | G03 G06 | 否（只在 POSIX 上跑，§5.8） |
-| LC-30 | 服务已建、角色尚未落账的那一拍（MC-LC-26 的窗口）改配置：配置照常交给服务，恰好一次、内容是合并后的全量配置；随后正常成为 owner | G03 G06 | 否（只在 POSIX 上跑，§5.8） |
+| LC-28 | `market/` 被预置成符号链接时不启用（目录准备用 `lstat`，不跟随）：链接不动、目标目录里不写文件、权限位不变，`none/failed/unconfigured` | G03 G10 | 否 |
+| LC-29 | lifecycle → 真实服务的配置接缝：引擎装配真实服务（真实登记表 + 真实路由器），启动时候选链就是配置里的启用集合；运行期启用一个源 / 改路由经 `L.applyConfig` 即刻改变 `fallbackFrom` 记下的候选顺序 | G03 G06 | 否 |
+| LC-30 | 服务已建、角色尚未落账的那一拍（MC-LC-26 的窗口）改配置：配置照常交给服务，恰好一次、内容是合并后的全量配置；随后正常成为 owner | G03 G06 | 否 |
 | LC-19 | 超长回退 `m.s`（§3.8 第 2 步）：`<dir>/gw.sock` 放不下而 `<dir>/m.s` 放得下 → 以 `m.s` 成为 owner，描述符 `endpoint` 与之一致；第二实例按描述符连上转 peer；边界：`gw.sock` 恰好等于上限仍用 `gw.sock` | G03 G06 | 否 |
 | LC-10 | 事件出口（§2.9）：服务层代际 ≠ 选举代际的事件照常送达、`generation` 改写为选举代际；被替换的旧服务实例（fence 之后）的迟到事件丢弃 | G06 | 否 |
 
@@ -416,7 +416,7 @@ gateway → lifecycle 零桩接在一起跑，锁定「层与层的接缝」。�
 | PROD-06 | 真机缺陷回归（零桩）：真实服务发出的事件经 `L.onEvent` 送达且带选举代际；不带关键字的 `instrument.search` 列出目录全表 37 项、零上游请求；挂载层自选快照的 `catalog` 是全表 | G06 G12 |
 | PROD-07 | 自选目录名称是字符串且随快照语言取值（中文「现货黄金」/ 英文「Spot Gold」）——引擎的 `name` 是 `{zh,en}`，原样交给页面会显示成 `[object Object]` | G12 |
 | PROD-08 | 端点路径超长（挂载层 + 真实引擎）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=endpoint-too-long`；数据分节按错误降级、自选不造数据 | G06 G10 |
-| PROD-W1 | Windows 上行情引擎不启动（挂载层 + 真实引擎；只在 Windows 上运行）：不建 `market/` 目录、不新增监听句柄；诊断页 `notes` 给出 `reason=platform-unsupported`；数据分节按错误降级、自选不造数据。其余 `MC-LC` / `MC-GW` / `MC-PROD` 只在 POSIX 上运行，Windows 上显式跳过并写原因（架构分册 §5.8）（2026-12-09 修订：`tests/test_market_mcp.py` 已随 MCP 服务删除） | G06 G10 |
+| PROD-W1 | Windows 上行情引擎在具名管道上照常运行（挂载层 + 真实引擎；只在 Windows 上运行）：成为 owner、描述符 / 认证材料落盘、端点为 `\\.\pipe\` 名且可由 market 目录规范形式复算、peer 可连且先核身、错 token 拒绝、退场后描述符 `released` 且管道消失；零上游请求。`MC-PROD-01…07` / `GEN-FLOOR` 两平台都跑；`MC-PROD-08 / 09`（端点路径预算）与 `market-lifecycle` / `market-gateway` 里 socket 文件 / inode 专属的用例在 Windows 上显式跳过并写原因，`MC-LC-W1…W4` 是 Windows 专属的具名管道行为（架构分册 §5.8） | G06 G10 |
 
 ### MC-SVC（SingleFlight、缓存、熔断、并发、预算、代际；G06 G08 G09）
 

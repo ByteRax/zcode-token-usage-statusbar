@@ -136,7 +136,7 @@ function mktCreateLifecycle(deps) {
   // ---- owner 自证（§5.4）----
   // POSIX：端点 socket 文件的 inode 仍是 listen 时记下的那个。
   // Windows：端点是具名管道、没有 inode；「仍是 owner」= 网关句柄仍在监听。首 listen 者胜（后来者 EADDRINUSE），
-  // 管道由内核对象持有、close 或进程退出即消失，不存在 POSIX 那种「路径上的文件被别人换掉」的文件系统攻击面，
+  // 管道由内核对象持有、随句柄回收而消失，不存在 POSIX 那种「路径上的文件被别人换掉」的文件系统攻击面，
   // 所以不需要握手自证，保持同步判定（upstreamAllowed 是路由器每笔上游请求前同步调用的）。
   function verifyOwnershipSync() {
     if (!ownerInfo) return false;
@@ -232,7 +232,9 @@ function mktCreateLifecycle(deps) {
   function startPeerProbe() {
     armTimer("peerProbe", peerProbeMs, function () {
       if (disposed || state.role !== "peer" || !peerInfo) return;
-      mktProbeOwner(peerInfo.endpoint, { token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 }).then(function (probe) {
+      // win32：先核对服务端仍是原来那个 owner（核不上不发认证材料，结果按未知错误退避、不计入「无监听」）
+      mktProbeOwner(peerInfo.endpoint, Object.assign({ token: mktReadAuthFile(marketDir()), instanceId: instanceId, timeoutMs: 1200 },
+        mktIsWindows() ? { verifyOwner: true } : {})).then(function (probe) {
         if (disposed || state.role !== "peer") return;
         if (probe.alive) {
           peerMisses = 0;
@@ -530,7 +532,9 @@ function mktCreateLifecycle(deps) {
       if (!auth || !peerInfo) return null;
       var client;
       try {
-        client = connectGateway(peerInfo.endpoint, { auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 });
+        // win32：代理请求前先核对服务端身份（connectGateway 的 verifyOwner：核不上以 no_owner 结算，不发认证材料）
+        client = connectGateway(peerInfo.endpoint, Object.assign({ auth: auth, role: "peer", instanceId: instanceId, timeoutMs: 5000 },
+          mktIsWindows() ? { verifyOwner: true } : {}));
       } catch (e) {
         return { error: resultFromError(e).error };
       }

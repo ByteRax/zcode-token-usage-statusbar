@@ -38,7 +38,7 @@ Release B 保持未实现、入口不展示。
 | D01 | 沿用分支 `feat/market-center-data-layer` 与 Draft PR #671，基线 `fork/main` `d092468e` | 另开 `feat/market-center-v3-*`：工作流规定已有 PR 则更新同一 PR |
 | D02 | 引擎放**原生扩展宿主进程**，作为本插件扩展的一个模块 | 主进程热换模块（渲染端无法安全接入，且不是「唯一采集引擎」）；独立常驻子进程（违背 0 新增常驻进程）；MCP 进程内采集（会话级进程，没有常驻的需求方） |
 | D03 | 产物 `market-engine.cjs` **只放插件目录**；源码 `src/market/{core,transport,providers,services,gateway,lifecycle}/NN-*.cjs`，固定拼接顺序 core→transport→providers→services→gateway→lifecycle | 放仓库根并登记 `FILES`：`FILES` 同时是独立安装的运行目录清单，会让不承诺行情的独立安装转发行情模块 |
-| D04 | owner 竞争用 OS 级「监听原子」当锁：POSIX Unix domain socket（Windows 本阶段不启用引擎，放开时用 named pipe，架构分册 §5.8）；描述符与认证材料分文件放 `<dataPath>/market/` | PID 或过期时间判断可接管（PID 会重用）；租约代替锁；仅在有实证证明 socket/pipe 不可用时才评估 loopback + CSPRNG |
+| D04 | owner 竞争用 OS 级「监听原子」当锁：POSIX Unix domain socket；win32 具名管道（2026-12-15 起启用，架构分册 §5.8）；描述符与认证材料分文件放 `<dataPath>/market/` | PID 或过期时间判断可接管（PID 会重用）；租约代替锁；仅在有实证证明 socket/pipe 不可用时才评估 loopback + CSPRNG |
 | D05 | 视图经宿主视图工具与资源连引擎：2 个工具 + 1 个资源 + `notify` 变更信号；非 owner 实例经网关只读代理（一次性请求 + 短需求租约，无推送） | 页面直连 socket（认证材料不得进视图）；扩展自管 McpServer |
 | D06 | 入口：`sidePane.launcher` 一条 + `composer.status` 一条；**不加 `nav.primary`**；`market-side` 推迟到 B | 让 insights 让出 `nav.primary`（改变现有产品）；第二个视图（宿主没有停靠插槽语义） |
 | D07′ | 配置不走宿主 `userConfig`：落运行目录 `market-config.json`（原生 JSON 类型），状态落 `market-status.json`，凭据落扩展数据目录 `market/credential.json`（0600）；状态条设置面板新增「市场行情」分区。完整契约 [specs/market-settings-panel.md](market-settings-panel.md)（2026-12-05 取代 D07） | 原 D07（宿主 `userConfig` + `settings.get/update/clear`）：维护者要求设置放进插件自己的状态条设置面板（「类似资源与性能中心」），而面板在渲染端、与行情扩展不同进程，宿主设置通道无法双向连通，只能落运行目录文件 |
