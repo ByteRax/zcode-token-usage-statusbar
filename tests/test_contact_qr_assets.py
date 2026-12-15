@@ -26,12 +26,12 @@ SHARD = ROOT / "src" / "overlay" / "05-contact-support-assets.js"
 # support 三条＝2026-12-11 维护者换新微信收款码后的原地重生成（v6-Q，同 980px/41 模块几何与
 # 单色艺术码设计，cv2 离线解码 7/7）。SVG 矢量源不随产物分发、本测试不校验；PNG 六条是硬契约。
 MANIFEST_SHA256 = {
-    "contact-art-dark.png": "46ecc7a83e217751e61db6a504a49eebfa4a45ae4ddfe8b14979e790031d313b",
-    "contact-art-light.png": "d4d0a070a22845d8bbe6a80caccdd9fd8a8ab60e3e649c5270491be1b08e1c3c",
-    "contact-standard.png": "cb6eca4b04e9f218d6d58717f82713c6f45fdab1f4b6128aaadc2a12165eca21",
-    "support-art-dark.png": "454a26f39fe9ad0e229ff5c67719afd539ee4c388ebb93d1960d261b747b3502",
-    "support-art-light.png": "b36594e29081c48690ddd87fe646ff29debb8251b9095a8710f3cf198d32c443",
-    "support-standard.png": "0ec630773612fdf7193579272d3d552847aeca2e4e7e569f9333ffbba66db5b7",
+    "contact-art-dark.png": "e7695eca463658136ac80c3d0e9727b5329b16a335c0c4e4f444f3d11673894b",
+    "contact-art-light.png": "f9a022f146dcd7d6a2d8fc41a9e0af1d6bf3fb9e328b19c4a85eea3bf3a69616",
+    "contact-standard.png": "e71898bce756152cded06a701d76295be33cf96e26ffb627a9f4f0c5072cf876",
+    "support-art-dark.png": "040efffac505ebd066fb7f89d1911d438d048f49c1f3df20efb5cb41e133a8e6",
+    "support-art-light.png": "57731355a475e5df5ce4af49ffc9755a60c22d551c7557a28f0b979e87c89714",
+    "support-standard.png": "a6d66fce7b339cd595a8fcdb5a7eb1a3f8e71fc87d33cb6d8f9b8c6c80ab3d30",
 }
 PAYLOAD_PROVENANCE = {
     "contact": "https://u.wechat.com/EIg1VB_D-bOgyUCDrrKuqhE?s=3",
