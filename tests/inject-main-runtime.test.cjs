@@ -2967,3 +2967,25 @@ test("[overlay] a hot reload (reload=true) always transfers, even for a document
   assert.equal(w.transfers.length, 2, "热更路径照旧传输");
   assert.ok(w.transfers[1].includes("__zusageDispose"), "热更带清理前缀");
 });
+
+test("[theme] the transfer carries the theme engine ahead of the overlay, an engine change re-injects, and the capability flag follows the domain", async (t) => {
+  const engine = mainRuntime.readRuntimeModule("theme-engine.js"), overlay = mainRuntime.readRuntimeModule("overlay.js");
+  const h = harness(t);
+  assert.equal(h.group("theme").state, "ACTIVE");
+  const w = overlayWindow(h);
+  w.fire("dom-ready"); await h.flush();
+  const text = w.transfers[0], engineAt = text.indexOf(engine), overlayAt = text.indexOf(overlay);
+  assert.ok(engineAt >= 0, "注入串含 theme-engine.js 全文（缺了它雪景只会静默回落 Canvas2D）");
+  assert.ok(overlayAt >= 0, "注入串含 overlay.js 全文");
+  assert.ok(engineAt < overlayAt, "引擎先于浮层：zuThemeSnowProvider 挂载时读得到 window.RaxThemeEngine");
+  assert.deepEqual(w.wc.stateFrames[w.wc.stateFrames.length - 1].themeEngine, { protocol: 1 }, "主题域在用：状态帧带能力标记");
+  h.state.mtimes[path.join(RT, "theme-engine.js")] = 9;   // 引擎文件 mtime 变了：与 overlay 同一热更节拍
+  h.api.hotTickBody(); await h.flush();
+  assert.equal(w.transfers.length, 2, "引擎变更同样触发重注入");
+  assert.ok(w.transfers[1].includes(engine), "热更注入串照带引擎");
+  const missing = harness(t, { domains: { "domain-theme.cjs": null } });
+  const m = overlayWindow(missing);
+  m.fire("dom-ready"); await missing.flush();
+  assert.equal(m.wc.stateFrames[m.wc.stateFrames.length - 1].themeEngine, undefined, "主题域缺席：不广告能力，浮层保持零动作");
+  assert.ok(m.transfers[0].includes(engine), "域缺席不影响引擎文件随浮层传输");
+});

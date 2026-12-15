@@ -923,6 +923,57 @@ test("production client slice boots only after capability and cleans its generat
   assert.equal(target.__zusageThemeDiag, undefined, "the read-only diagnostic hook is removed with its generation");
 });
 
+test("production client slice retries a failed first theme-get until the doc lands, with a bounded retry budget", () => {
+  /* 回归：主题域可能晚于浮层上线（旧引导层／域未就绪时首发 theme-get 失败）。首败后若不重试，
+   * client 永远是空的，整个主题编辑器永久禁用。重试经 window.setTimeout 排程，这里换成手动队列。 */
+  const generated = readOverlaySource();
+  const clientSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-client.js"), "utf8");
+  const start = generated.indexOf(clientSource);
+  assert.notEqual(start, -1, "built overlay must contain the client source");
+  const timers = []; let seq = 0;
+  const target = { setTimeout(fn, ms) { timers.push({ fn, ms, id: ++seq }); return seq; }, clearTimeout(id) { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); } };
+  const replies = [];
+  const sandbox = vm.createContext({ window: target, state: { pluginUpdate: { themeEngine: { protocol: 1 } } }, mobileMode: false, stale: () => false,
+    pluginRequest(action, payload, callback) { replies.push({ action, payload, callback }); return "request-" + replies.length; },
+    forgetPluginRequest() { } });
+  sandbox.zuThemeCenterStop = () => { };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8"), sandbox);
+  vm.runInContext(generated.slice(start, start + clientSource.length), sandbox);
+  const fail = () => { replies[replies.length - 1].callback({ ok: false, error: "unavailable" }); };
+  sandbox.zuThemeBoot();
+  assert.equal(replies.length, 1);
+  fail();                                                                   // 首发：域不可用
+  assert.equal(sandbox.zuThemeClientRef().snapshot(), null, "失败的首发不留下快照");
+  assert.equal(sandbox.zuThemeClientRef().loadError(), "unavailable");
+  assert.equal(timers.length, 1, "首败排一次重试"); assert.equal(timers[0].ms, 1200);
+  const { runtime, packSettings } = sandbox.zuThemeConfigContract().defaults();
+  const doc = { schemaVersion: 1, revision: 0, activeThemeId: "builtin.native", runtime, packSettings };
+  let attempts = 0;
+  while (timers.length) {                                                   // 域一直不上线：重试有界（首发之外至多 20 次）
+    assert.ok(++attempts <= 20, "重试次数有上限");
+    timers.shift().fn();
+    assert.equal(replies.length, attempts + 1, "每次重试发一次 theme-get");
+    fail();
+  }
+  assert.equal(attempts, 20); assert.equal(replies.length, 21);
+  assert.equal(timers.length, 0, "预算用尽后不再排程");
+  assert.equal(sandbox.zuThemeClientRef().snapshot(), null);
+  /* 域中途上线的常规路径（新的一代 client）：一败一重试即恢复，且不再排程 */
+  const second = vm.createContext({ window: target, state: { pluginUpdate: { themeEngine: { protocol: 1 } } }, mobileMode: false, stale: () => false,
+    pluginRequest(action, payload, callback) { replies.push({ action, payload, callback }); return "request-" + replies.length; },
+    forgetPluginRequest() { } });
+  second.zuThemeCenterStop = () => { };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8"), second);
+  vm.runInContext(generated.slice(start, start + clientSource.length), second);
+  second.zuThemeBoot(); fail();
+  assert.equal(timers.length, 1);
+  timers.shift().fn();
+  replies[replies.length - 1].callback({ ok: true, doc });
+  assert.equal(second.zuThemeClientRef().snapshot().revision, 0, "重试拿到文档后 client 可用");
+  assert.equal(second.zuThemeClientRef().loadError(), null);
+  assert.equal(timers.length, 0, "成功后不再排程");
+});
+
 test("budget recovery requires thirty uninterrupted visible seconds and permits one probe per session", () => {
   const sandbox = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-document.js"), "utf8"), sandbox);

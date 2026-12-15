@@ -252,4 +252,9 @@ test("the real zcode host satisfies every SnowTale capability so Apply is never 
   assert.equal(result.ok, true, `SnowTale must resolve against the real host capabilities; got ${result.reason}`);
   const missing = provider.manifest.capabilities.filter(cap => hostCaps.indexOf(cap) < 0 && provider.optionalCapabilities.indexOf(cap) < 0);
   assert.equal(JSON.stringify(missing), "[]", "every manifest capability is either hosted or explicitly optional");
+  /* Removed capabilities must not creep back in (user request: no garland, no optional-pc4). An extra
+   * host entry resolves fine, so "resolve ok" alone cannot catch it — pin both lists exactly. */
+  assert.equal(JSON.stringify(declared), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors"]), "host capability list is exactly the shipped set");
+  assert.equal(JSON.stringify(provider.manifest.capabilities), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "sound"]), "manifest capabilities are exactly the shipped set");
+  assert.equal(JSON.stringify(provider.optionalCapabilities), JSON.stringify(["sound"]));
 });
