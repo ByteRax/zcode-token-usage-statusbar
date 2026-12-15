@@ -8965,6 +8965,9 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   function ahWindowLabel(l) {
     if (l.unit === 3 && l.number === 5) return "5H";
     if (l.unit === 6) return L("周", "Wk");
+    
+    
+    if (l.unit === 3 && l.number == null) return "5H";
     if (l.unit === 3 && l.number) return l.number + "H";
     return null;
   }
@@ -64457,7 +64460,7 @@ function zuRcTopMenuKey(e) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v796";   // v795 old → v796 new（套餐额度浮层「覆盖范围/当前模型」长模型名换行修复：值降 −2px 次级字号档，面板 450 宽帽不动）
+    var VERSION = "v797";   // v796 old → v797 new（账号管家支持团队套餐：团队选择只读签发链与 monitor ?type=2、快照切换随存并还原团队选择、胶囊团队 5 小时窗标签）
     
 
 
