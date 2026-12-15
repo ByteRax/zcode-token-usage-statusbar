@@ -94,7 +94,7 @@
         if (meta.module && meta.module.enabled === false) {
           // 模块关闭即清空且不再读（R04）；业务分节的陈旧帧一并作废，重开后只能靠新帧渲染
           cacheClear();
-          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter"].forEach(function (k) {
+          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter", "portfolio"].forEach(function (k) {
             delete S.snaps[k];
           });
         } else if (snap.ok && snap.data) cachePut(localKey(section, params), snap);
@@ -119,7 +119,7 @@
       // detail 的入参带指标与对比：换了指标／对比，旧意图的迟到回包同样不落在新意图下面（R01 只看资产与周期，管不到这一维）。
       function intentIsCurrent(section, params) {
         if (section !== "market" && section !== "watch" && section !== "calendar" && section !== "detail" &&
-            section !== "funds" && section !== "fundDetail" && section !== "dataCenter") return true;
+            section !== "funds" && section !== "fundDetail" && section !== "dataCenter" && section !== "portfolio") return true;
         return localKey(section, params) === localKey(section, sectionParams(section));
       }
       // 意图变更时撤下旧意图的帧：回包到达前列表显示加载态，不拿旧类目 / 旧窗口的行充数
@@ -184,6 +184,7 @@
           case "news": return ["news"];
           case "alerts": return ["alerts"];
           case "funds": return S.fund.id ? ["funds", "fundDetail"] : ["funds"];   // 详情视图开着：fundDetail 分节随行（契约增补 §3）
+          case "portfolio": return ["portfolio"];   // 资产页（契约增补 §3）：分节无入参，全量组合列表随帧
           case "dataCenter": return ["dataCenter"];
           case "settings": return ["settings", "alerts"];   // 设置页的预警静默/冷却读 alerts 分节
           case "diagnostics": return ["diagnostics"];

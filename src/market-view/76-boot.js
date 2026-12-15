@@ -47,6 +47,7 @@
         else if (S.page === "alerts") scopes = [];
         else if (S.page === "funds") scopes.push("funds");   // 刷新只刷当前页（契约增补 §4 refresh 扩 scope）
         else if (S.page === "dataCenter") scopes.push("dataCenter");
+        else if (S.page === "portfolio") scopes = [];   // 资产页是本地账本域：无引擎刷新 scope，末尾 refreshVisible 重拉分节即刷新
         else if (S.page === "settings" || S.page === "diagnostics") scopes = [];
         if (S.detail.instrumentId && (S.page === "market" || S.page === "watch") && !S.curveOpen) {
           scopes.push("detail");

@@ -1153,7 +1153,7 @@
         if (meta.module && meta.module.enabled === false) {
           // 模块关闭即清空且不再读（R04）；业务分节的陈旧帧一并作废，重开后只能靠新帧渲染
           cacheClear();
-          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter"].forEach(function (k) {
+          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter", "portfolio"].forEach(function (k) {
             delete S.snaps[k];
           });
         } else if (snap.ok && snap.data) cachePut(localKey(section, params), snap);
@@ -1178,7 +1178,7 @@
       // detail 的入参带指标与对比：换了指标／对比，旧意图的迟到回包同样不落在新意图下面（R01 只看资产与周期，管不到这一维）。
       function intentIsCurrent(section, params) {
         if (section !== "market" && section !== "watch" && section !== "calendar" && section !== "detail" &&
-            section !== "funds" && section !== "fundDetail" && section !== "dataCenter") return true;
+            section !== "funds" && section !== "fundDetail" && section !== "dataCenter" && section !== "portfolio") return true;
         return localKey(section, params) === localKey(section, sectionParams(section));
       }
       // 意图变更时撤下旧意图的帧：回包到达前列表显示加载态，不拿旧类目 / 旧窗口的行充数
@@ -1243,6 +1243,7 @@
           case "news": return ["news"];
           case "alerts": return ["alerts"];
           case "funds": return S.fund.id ? ["funds", "fundDetail"] : ["funds"];   // 详情视图开着：fundDetail 分节随行（契约增补 §3）
+          case "portfolio": return ["portfolio"];   // 资产页（契约增补 §3）：分节无入参，全量组合列表随帧
           case "dataCenter": return ["dataCenter"];
           case "settings": return ["settings", "alerts"];   // 设置页的预警静默/冷却读 alerts 分节
           case "diagnostics": return ["diagnostics"];
@@ -1611,7 +1612,7 @@
         }
         // 模块关闭：业务页整屏关闭态 + 启用入口（settings/diagnostics 照常可用，契约 §1 硬规则 1）
         if (S.module && S.module.enabled === false &&
-            ["market", "watch", "calendar", "news", "alerts", "funds", "dataCenter"].indexOf(S.page) >= 0) {
+            ["market", "watch", "calendar", "news", "alerts", "funds", "portfolio", "dataCenter"].indexOf(S.page) >= 0) {
           var closed = el("div", "empty");
           closed.appendChild(el("div", null, t("enabledOff")));
           var open = el("button", "outline", t("openSettings"));
@@ -1628,6 +1629,7 @@
         if (S.curveOpen && S.page === "market") renderCurve(content);
         else if (S.page === "market" || S.page === "watch") renderWorkspace(content);
         else if (S.page === "funds") renderFunds(content);
+        else if (S.page === "portfolio") renderPortfolio(content);
         else if (S.page === "dataCenter") renderDataCenter(content);
         else if (S.page === "settings") renderSettings(content);
         else if (S.page === "diagnostics") renderDiagnostics(content);
@@ -1792,10 +1794,137 @@
         dcf_DEAL_AMOUNT_RATIO: "Deal share", dcf_ACCUM_AMOUNT: "Accum. amount", dcf_MARKET: "Market",
       });
 
+      /* ---------- 资产域词条（LK-07/08/09/10；中英键集对齐） ----------
+         码先过词典再上屏（底契约 §7.19）：词典没有的码照原样显示，不吞、不猜、不出空位。
+         错误码取值逐一照挂载 extension-market.cjs（portfolio/ledger 动作）与引擎 core/10-ledger
+         （invalid-input 的 detail、insufficient-position、ledger-scope）的实际值收录。
+         本分片只做「向既有词典并入新键」，不改 15-i18n 的任何既有词条（共享文件零改动）。 */
+      mergeDict(L.zh, {
+        nav_portfolio: "资产",
+        pfTitle: "资产",
+        pfNew: "新建组合", pfCreateTitle: "新建组合", pfNamePh: "组合名称（1–24 字）", pfBaseCur: "基准币种",
+        pfCreated: "组合已创建",
+        pfEmpty: "还没有组合。新建一个开始记账。",
+        pfPrivacyToggleOn: "隐私：已开", pfPrivacyToggleOff: "隐私：关",
+        pfPrivacyNote: "隐私模式已开启：金额已遮蔽（仅遮挡显示，不是加密）",
+        pfCorrupt: "账本文件损坏，已只读隔离（原文件已留证）。可从备份 portfolio-v1.json.bak 或导出文件重建。",
+        pfWac: "移动加权平均",
+        pfCounts: "持仓 @1 · 流水 @2 · 待确认 @3",
+        pfCost: "成本", pfMv: "市值", pfUnreal: "未实现", pfRealizedTotal: "已实现合计",
+        pfCov_partial: "部分可估值", pfCov_full: "可估值",
+        pfMiss_price: "缺最新净值或价格", pfMiss_fx: "缺汇率",
+        pfNewTx: "记一笔", pfRename: "重命名组合", pfRemove: "删除组合",
+        pfRemoveAsk: "删除组合「@1」？组合与其全部流水一并删除。",
+        pfRemoveBak: "删除前会把整个账本备份到 portfolio-v1.json.bak（覆盖式单份）。",
+        pfConfirmRemove: "我确认删除",
+        pfTxTitle: "记一笔",
+        pfFType: "类型", pfFInst: "标的 ID", pfFInstPh: "如 fund:CN:000001", pfFQty: "数量", pfFPrice: "单价",
+        pfFGross: "毛额", pfFFee: "费用", pfFCur: "币种", pfFDate: "日期",
+        pfPreview: "预览", pfConfirmTx: "确认入账", pfNeedPreview: "先预览，确认影响后再入账",
+        pfSaving: "正在处理…", pfTxSaved: "已入账",
+        pfSumHead: "@1 · @2", pfImpactQty: "份额", pfImpactCost: "成本", pfImpactRealized: "已实现", pfImpactCash: "现金",
+        pfTx_OPENING: "期初建仓", pfTx_BUY: "买入", pfTx_SELL: "卖出", pfTx_SUBSCRIBE: "申购", pfTx_REDEEM: "赎回",
+        pfTx_DIVIDEND_CASH: "现金分红", pfTx_DIVIDEND_REINVEST: "红利再投", pfTx_SPLIT: "拆合股", pfTx_FEE: "费用",
+        pfTx_ADJUST: "调整", pfTx_REVERSAL: "冲正",
+        pfTx_PENDING: "待确认", pfTx_CONFIRMED: "已确认",
+        pfHoldTitle: "持仓", pfPosLater: "持仓明细随估值块批次提供（当前挂载未投持仓聚合之外的字段）",
+        pfPosEmpty: "没有在持仓位",
+        pfColAsset: "标的", pfColQty: "数量", pfColAvg: "成本单价", pfColMv: "市值", pfColUnreal: "未实现", pfColCov: "覆盖率",
+        pfTxsTitle: "流水", pfTxsEmpty: "还没有流水", pfTxsMasked: "隐私模式已开启：流水明细已遮蔽",
+        pfImpTitle: "导入流水（JSON）", pfImpSummary: "有效 @1 · 拒绝 @2 · 重复 @3", pfImpSanitized: "消毒 @1 处",
+        pfImpDoneN: "已导入 @1 笔", pfImpRejected: "有被拒绝的行，修正后再导入",
+        pfExpTitle: "导出流水", pfPrivacyExportAsk: "隐私模式已开启：导出的是明文金额，确认继续？",
+        pfExpConfirm: "确认导出明文金额",
+        // 错误码 → 人话（码值照挂载/引擎实际回执；没收录的原样显示）
+        "err_privacy-locked": "隐私模式已开启：导出明文金额需确认",
+        "err_insufficient-position": "持仓不足，交易被拒绝",
+        "errd_insufficient-position_quantity": "卖出/赎回数量超过当前持有",
+        "errd_unsupported_ledger-scope": "账本暂不支持这类资产（仅股票/ETF/场外基金与现金事件）",
+        "errd_unsupported_type": "不支持的交易类型",
+        "err_ledger-write-failed": "账本写入失败，内容未保存",
+        err_corrupt: "账本文件损坏，已只读隔离",
+        "errd_corrupt_replay": "流水回放未通过",
+        "errd_invalid-input_portfolios-max": "组合数量已达上限（20）",
+        "errd_invalid-input_name": "名称无效或与现有组合重名",
+        "errd_invalid-input_portfolioId": "组合不存在或已删除",
+        "errd_invalid-input_confirm": "缺少确认参数",
+        "errd_invalid-input_token-expired": "预览令牌已过期，请重新预览",
+        "errd_invalid-input_too-large": "导入内容超过 256KB 上限",
+        "errd_invalid-input_csv-header": "CSV 缺关键列表头（type/tradeDate/currency/createdAt）",
+        "errd_invalid-input_credentials-not-allowed": "内容含凭据类字段，已拒绝",
+        "errd_invalid-input_too-many-transactions": "超出单组合流水上限，整批未导入",
+        "errd_invalid-input_json": "JSON 无法解析", "errd_invalid-input_csv": "CSV 无法解析",
+        "errd_invalid-input_tx": "交易内容未通过校验",
+        "errd_invalid-input_decimal": "数量/金额需为非负十进制数",
+        "errd_invalid-input_instrumentId": "标的 ID 形态不对（如 fund:CN:000001）",
+        "errd_invalid-input_format": "导出格式无效",
+        "errd_invalid-input_on": "开关值无效",
+      });
+      mergeDict(L.en, {
+        nav_portfolio: "Assets",
+        pfTitle: "Assets",
+        pfNew: "New portfolio", pfCreateTitle: "New portfolio", pfNamePh: "Portfolio name (1–24 chars)", pfBaseCur: "Base currency",
+        pfCreated: "Portfolio created",
+        pfEmpty: "No portfolios yet. Create one to start bookkeeping.",
+        pfPrivacyToggleOn: "Privacy: on", pfPrivacyToggleOff: "Privacy: off",
+        pfPrivacyNote: "Privacy mode is on: amounts are masked (display only, not encryption)",
+        pfCorrupt: "Ledger file is corrupt and quarantined read-only (original kept as evidence). Rebuild from portfolio-v1.json.bak or an export.",
+        pfWac: "weighted-average cost",
+        pfCounts: "Positions @1 · txs @2 · pending @3",
+        pfCost: "Cost", pfMv: "Mkt value", pfUnreal: "Unrealized", pfRealizedTotal: "Realized total",
+        pfCov_partial: "Partially valued", pfCov_full: "Fully valued",
+        pfMiss_price: "missing latest NAV or price", pfMiss_fx: "missing FX rate",
+        pfNewTx: "New transaction", pfRename: "Rename portfolio", pfRemove: "Delete portfolio",
+        pfRemoveAsk: "Delete portfolio “@1”? Its transactions go too.",
+        pfRemoveBak: "A full ledger backup is written to portfolio-v1.json.bak first (single copy, overwritten).",
+        pfConfirmRemove: "I confirm deletion",
+        pfTxTitle: "New transaction",
+        pfFType: "Type", pfFInst: "Instrument ID", pfFInstPh: "e.g. fund:CN:000001", pfFQty: "Quantity", pfFPrice: "Unit price",
+        pfFGross: "Gross amount", pfFFee: "Fee", pfFCur: "Currency", pfFDate: "Date",
+        pfPreview: "Preview", pfConfirmTx: "Confirm & book", pfNeedPreview: "Preview first; book after checking the impact",
+        pfSaving: "Working…", pfTxSaved: "Booked",
+        pfSumHead: "@1 · @2", pfImpactQty: "Shares", pfImpactCost: "Cost", pfImpactRealized: "Realized", pfImpactCash: "Cash",
+        pfTx_OPENING: "Opening", pfTx_BUY: "Buy", pfTx_SELL: "Sell", pfTx_SUBSCRIBE: "Subscribe", pfTx_REDEEM: "Redeem",
+        pfTx_DIVIDEND_CASH: "Cash dividend", pfTx_DIVIDEND_REINVEST: "Reinvest dividend", pfTx_SPLIT: "Split", pfTx_FEE: "Fee",
+        pfTx_ADJUST: "Adjust", pfTx_REVERSAL: "Reversal",
+        pfTx_PENDING: "Pending", pfTx_CONFIRMED: "Confirmed",
+        pfHoldTitle: "Positions", pfPosLater: "Per-position detail arrives with the valuation block batch (current mount ships aggregates only)",
+        pfPosEmpty: "No open positions",
+        pfColAsset: "Instrument", pfColQty: "Quantity", pfColAvg: "Avg cost", pfColMv: "Mkt value", pfColUnreal: "Unrealized", pfColCov: "Coverage",
+        pfTxsTitle: "Transactions", pfTxsEmpty: "No transactions yet", pfTxsMasked: "Privacy mode is on: transaction details are masked",
+        pfImpTitle: "Import transactions (JSON)", pfImpSummary: "valid @1 · rejected @2 · duplicates @3", pfImpSanitized: "sanitized @1",
+        pfImpDoneN: "Imported @1 transactions", pfImpRejected: "Some rows were rejected; fix them before importing",
+        pfExpTitle: "Export transactions", pfPrivacyExportAsk: "Privacy mode is on: the export contains amounts in clear text. Continue?",
+        pfExpConfirm: "Export clear-text amounts",
+        // Error codes → words (values mirror the mount/engine receipts; unknown codes stay as-is)
+        "err_privacy-locked": "Privacy mode is on: confirm to export amounts in clear text",
+        "err_insufficient-position": "Not enough position; transaction rejected",
+        "errd_insufficient-position_quantity": "Sell/redeem quantity exceeds the current holding",
+        "errd_unsupported_ledger-scope": "The ledger does not support this asset class yet (equity/ETF/fund and cash events only)",
+        "errd_unsupported_type": "Transaction type not supported",
+        "err_ledger-write-failed": "Failed to write the ledger; nothing was saved",
+        err_corrupt: "Ledger file corrupt; quarantined read-only",
+        "errd_corrupt_replay": "Transaction replay failed",
+        "errd_invalid-input_portfolios-max": "Portfolio limit (20) reached",
+        "errd_invalid-input_name": "Name invalid or already in use",
+        "errd_invalid-input_portfolioId": "Portfolio missing or deleted",
+        "errd_invalid-input_confirm": "Missing confirmation",
+        "errd_invalid-input_token-expired": "Preview token expired; preview again",
+        "errd_invalid-input_too-large": "Import is larger than the 256 KB limit",
+        "errd_invalid-input_csv-header": "CSV header misses required columns (type/tradeDate/currency/createdAt)",
+        "errd_invalid-input_credentials-not-allowed": "Credential-like fields found; refused",
+        "errd_invalid-input_too-many-transactions": "Per-portfolio transaction cap exceeded; nothing imported",
+        "errd_invalid-input_json": "JSON cannot be parsed", "errd_invalid-input_csv": "CSV cannot be parsed",
+        "errd_invalid-input_tx": "Transaction failed validation",
+        "errd_invalid-input_decimal": "Quantity/amount must be a non-negative decimal",
+        "errd_invalid-input_instrumentId": "Instrument ID malformed (e.g. fund:CN:000001)",
+        "errd_invalid-input_format": "Export format invalid",
+        "errd_invalid-input_on": "Toggle value invalid",
+      });
       /* ---------- 头部 / 导航 ---------- */
-      // LK-12：旧 5 页不动 + 新页增 funds/dataCenter；行情族（市场/自选/基金/数据中心）在前、
+      // LK-12：旧 5 页不动 + 新页增 funds/portfolio/dataCenter；行情族（市场/自选/基金/资产/数据中心）在前、
       // 资讯族（日历/资讯/预警）成组在后——预警保持末位（导航键盘 End/左绕的既有语义不变）
-      var PAGES = ["market", "watch", "funds", "dataCenter", "calendar", "news", "alerts"];
+      var PAGES = ["market", "watch", "funds", "portfolio", "dataCenter", "calendar", "news", "alerts"];
       function renderHeader() {
         clear($("mktBrand"));
         $("mktBrand").appendChild(svgIcon("brand"));
@@ -2485,6 +2614,799 @@
         return body;
       }
 
+      /* ---------- 资产页（portfolio 一级页；契约 LK-07/08/09/10） ----------
+         组合列表（名称/币种/持仓数/totals）＋组合详情（持仓表/流水表/已实现合计）＋
+         两段式交易录入（preview → 确认摘要 → confirm，token 单槽 5 分钟，失败保留输入）＋
+         组合管理（新建/重命名/删除＋.bak 提示＋确认词）＋导入导出（预览摘要 → 确认；
+         隐私门：privacy-locked 先人话确认再带 confirm 重发）＋隐私遮蔽（privacy:on 金额全占位）。
+         数据事实全部来自挂载：portfolio 分节（聚合，M2 形状）与 ledger.* 动作回执；视图不重算账本。
+         持仓表按「实到字段渲染」：契约 §3「valuation 逐标的独立块」的行（qty/cost/avgCost/marketValue/
+         unrealized/coverage/missing）到场才出表，partial 行给「部分可估值」人话与缺失原因。 */
+      S.pf = {
+        id: null,                 // 选中组合（详情视图；null＝列表）
+        txs: null, txErr: null,   // 流水表（ledger.export json 的 transactions）与取表错误
+        form: null,               // 交易表单草稿（预览/确认失败都保留）
+        tx: null,                 // 待确认摘要 {token, summary, expectedRevision}
+        imp: null,                // 导入草稿 {text, token, summary}
+        rmConfirm: false, expAsk: false,
+        txBusy: false, impBusy: false, expBusy: false, busyPrivacy: false,
+      };
+      var PF_TX_TYPES = ["OPENING", "BUY", "SELL", "SUBSCRIBE", "REDEEM", "DIVIDEND_CASH", "DIVIDEND_REINVEST", "SPLIT", "FEE", "ADJUST"];
+      function pfList() {
+        var d = S.snaps.portfolio && S.snaps.portfolio.data;
+        return d && Array.isArray(d.portfolios) ? d.portfolios : null;
+      }
+      function pfById(id) {
+        var list = pfList();
+        if (list) for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+        return null;
+      }
+      // 隐私真相：portfolio 分节自带的 privacy.on（本域权威）；分节缺席时退回全局设置（37-funds-page 同源）
+      function pfPrivacy() {
+        var d = S.snaps.portfolio && S.snaps.portfolio.data;
+        if (d && isPlainObj(d.privacy)) return d.privacy.on === true;
+        return privacyOn();
+      }
+      // 十进制串显示：千分位只进整数段、小数段原样——不过 Number，精度不丢（LK-10 定点纪律）
+      function pfAmt(s) {
+        var str = String(s == null ? "" : s);
+        if (!/^-?\d+(\.\d+)?$/.test(str)) return str || "—";
+        var neg = str.charAt(0) === "-";
+        var body = neg ? str.slice(1) : str;
+        var dot = body.indexOf(".");
+        var ip = (dot < 0 ? body : body.slice(0, dot)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        return (neg ? "-" : "") + ip + (dot < 0 ? "" : body.slice(dot));
+      }
+      // 金额串的方向色（正负号与颜色同步，照 --mkt-rise/fall 的 up/down 类）
+      function pfDir(s) {
+        var str = String(s == null ? "" : s);
+        if (!/^-?\d+(\.\d+)?$/.test(str)) return "";
+        if (!/[1-9]/.test(str.replace(/[.0]/g, ""))) return "";   // 全零无色
+        return str.charAt(0) === "-" ? " down" : " up";
+      }
+      function pfAmountNode(v, masked, cls) {
+        if (masked) return el("span", (cls || "tiny") + " num muted", t("fundMasked"));
+        return el("span", (cls || "tiny") + " num" + pfDir(v), v == null ? "—" : pfAmt(v));
+      }
+      function pfTxLabel(type) {
+        var key = "pfTx_" + String(type || "");
+        return t(key) !== key ? t(key) : String(type || "—");
+      }
+      // 对话框内的控件按 pkey 现查（不缓存节点：弹层一关就是悬空引用，说明锚点会清不掉）
+      function pfDlg(key) {
+        var o = $("mktOverlay");
+        return o ? o.querySelector('[data-pkey="' + key + '"]') : null;
+      }
+      function outlineBtn(label, key, run) {
+        var b = el("button", "outline", label);
+        b.setAttribute("type", "button");
+        pkey(b, key);
+        b.addEventListener("click", run);
+        return b;
+      }
+      function pfField(labelText, input) {
+        var row = el("label", "flex");
+        row.appendChild(el("span", "small muted", labelText));
+        row.appendChild(input);
+        return row;
+      }
+      function pfToday() {
+        var d = new Date();
+        return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+      }
+      function pfRefetch() {
+        dropStaleIntent("portfolio");
+        render();
+        void fetchSection("portfolio", sectionParams("portfolio"));
+        sendVisibility();
+      }
+      function openPortfolio(id) {
+        if (!id || S.pf.id === id) { patchOrRender(true); return; }
+        S.pf.id = id;
+        S.pf.txs = null; S.pf.txErr = null; S.pf.rmConfirm = false;
+        render();
+        fetchPfTxs();
+        sendVisibility();
+      }
+      function closePortfolio() {
+        S.pf.id = null;
+        S.pf.txs = null; S.pf.txErr = null;
+        render();
+        sendVisibility();
+      }
+      // 流水数据源＝ledger.export json（挂载把单组合切片过归一器后的 payload；视图只排序显示，不重算）。
+      // privacy:on 不取——导出门不会放行无 confirm 的明文，如实显示遮蔽说明（不绕门）。
+      function fetchPfTxs() {
+        S.pf.txs = null;
+        S.pf.txErr = null;
+        if (!S.pf.id || pfPrivacy()) { render(); return; }
+        var pid = S.pf.id;
+        void callTool("market_action", { action: "ledger.export", portfolioId: pid, format: "json" }).then(function (raw) {
+          if (S.pf.id !== pid) return;   // 快切后的旧回包不落（R01 同口径）
+          var res = parseRes(raw);
+          if (!res || res.ok === false) {
+            S.pf.txErr = res && res.error ? errText(res.error) : errText({ code: "bridge" });
+            render(); return;
+          }
+          try {
+            var doc = JSON.parse(res.data.payload);
+            S.pf.txs = Array.isArray(doc.transactions) ? doc.transactions : [];
+          } catch (e) { S.pf.txErr = errText({ code: "parse" }); }
+          render();
+        }).catch(function () {
+          if (S.pf.id === pid) { S.pf.txErr = errText({ code: "bridge" }); render(); }
+        });
+      }
+
+      /* ---------- 列表 ---------- */
+      function renderPortfolio(content) {
+        var page = el("div", "page");
+        page.setAttribute("data-scrollkey", "page");
+        if (S.pf.id) { page.appendChild(buildPortfolioDetail()); content.appendChild(page); return; }
+        renderPortfolioList(page);
+        content.appendChild(page);
+      }
+      function renderPortfolioList(page) {
+        var head = el("div", "flex wrap");
+        head.appendChild(el("h2", "grow", t("pfTitle")));
+        // 隐私开关（portfolio.privacy.set；写动作单飞；账本文件不动）
+        var on = pfPrivacy();
+        var pv = el("button", "outline" + (on ? " sel" : ""), on ? t("pfPrivacyToggleOn") : t("pfPrivacyToggleOff"));
+        pv.setAttribute("type", "button");
+        pkey(pv, "pf-privacy");
+        if (on) pv.title = t("pfPrivacyNote");
+        pv.addEventListener("click", function () {
+          if (S.pf.busyPrivacy) return;
+          S.pf.busyPrivacy = true;
+          var next = !pfPrivacy();
+          void doAction({ action: "portfolio.privacy.set", on: next }).then(function (res) {
+            S.pf.busyPrivacy = false;
+            if (res && res.ok) {   // 遮蔽态变了：流水缓存作废，详情开着就按新态重取
+              S.pf.txs = null;
+              if (S.pf.id) fetchPfTxs();
+            }
+          });
+        });
+        head.appendChild(pv);
+        head.appendChild(outlineBtn(t("pfNew"), "pf-new", openPortfolioCreate));
+        page.appendChild(head);
+        var snap = S.snaps.portfolio;
+        if (!snap) { page.appendChild(el("div", "empty", t("loading"))); return; }
+        if (snap.ok === false && !snap.data) { page.appendChild(el("div", "empty", fundSectionErr(snap.error))); return; }
+        var d = snap.data || {};
+        if (d.corrupt === true) { page.appendChild(el("div", "empty", t("pfCorrupt"))); return; }   // 只读隔离：如实说明＋恢复引导
+        var list = Array.isArray(d.portfolios) ? d.portfolios : [];
+        if (!list.length) { page.appendChild(el("div", "empty", t("pfEmpty"))); return; }   // 空账本是数据不是错误
+        var rows = el("div", "rows");
+        rows.setAttribute("data-pf-rows", "");
+        rows.setAttribute("aria-label", t("pfTitle"));
+        list.forEach(function (p) { rows.appendChild(buildPortfolioRow(p)); });
+        page.appendChild(rows);
+      }
+      function buildPortfolioRow(p) {
+        var b = el("button", "asset-row");
+        b.setAttribute("type", "button");
+        b.setAttribute("data-portfolio-id", p.id);
+        b.setAttribute("data-pkey", "pf-row:" + p.id);
+        var name = el("span");
+        name.appendChild(el("div", "asset-name", p.name || p.id));
+        name.appendChild(el("div", "symbol", (p.currency || "") + " · " + t("pfWac")));
+        var c = isPlainObj(p.counts) ? p.counts : {};
+        name.appendChild(el("div", "tiny muted", tf("pfCounts",
+          finite(c.openPositions) ? c.openPositions : 0, finite(c.transactions) ? c.transactions : 0, finite(c.pending) ? c.pending : 0)));
+        b.appendChild(name);
+        var tt = isPlainObj(p.totals) ? p.totals : {};
+        var masked = tt.masked === true;
+        var box = el("span", "right");
+        var l1 = el("div", "flex");
+        l1.appendChild(el("span", "tiny muted", t("pfCost")));
+        l1.appendChild(pfAmountNode(tt.cost, masked));
+        box.appendChild(l1);
+        var l2 = el("div", "flex");
+        l2.appendChild(el("span", "tiny muted", t("pfRealizedTotal")));
+        l2.appendChild(pfAmountNode(tt.realized, masked));
+        box.appendChild(l2);
+        if (tt.coverage === "partial") box.appendChild(el("div", "tiny muted", t("pfCov_partial")));   // 覆盖率非金额，遮蔽时也如实保留
+        b.appendChild(box);
+        b.addEventListener("click", function () { openPortfolio(p.id); });
+        return b;
+      }
+
+      /* ---------- 详情（持仓表 / 流水表 / 已实现合计） ---------- */
+      function buildPortfolioDetail() {
+        var wrap = el("section", "detail");
+        wrap.setAttribute("data-pfdetail", "");
+        wrap.setAttribute("data-scrollkey", "detail");
+        var p = pfById(S.pf.id);
+        var top = el("div", "detail-top flex wrap");
+        var back = el("button", "back icon");
+        back.setAttribute("type", "button");
+        back.setAttribute("aria-label", t("backToList"));
+        back.setAttribute("data-tool", "back");
+        pkey(back, "pf-back");
+        back.appendChild(svgIcon("back"));
+        back.addEventListener("click", closePortfolio);
+        top.appendChild(back);
+        top.appendChild(el("span", "asset-title", p ? (p.name || p.id) : S.pf.id));
+        if (p) top.appendChild(el("span", "muted small", (p.currency || "") + " · " + t("pfWac")));
+        top.appendChild(el("div", "grow"));
+        if (p) {
+          top.appendChild(outlineBtn(t("pfNewTx"), "pf-new-tx", openTxDialog));
+          top.appendChild(outlineBtn(t("pfRename"), "pf-rename", function () { openPortfolioRename(p); }));
+          top.appendChild(outlineBtn(t("pfRemove"), "pf-remove", function () { openPortfolioRemove(p); }));
+          top.appendChild(outlineBtn(t("pfImport"), "pf-import", function () { openPfImport(p); }));
+          top.appendChild(outlineBtn(t("pfExport"), "pf-export", function () { openPfExport(p); }));
+        }
+        wrap.appendChild(top);
+        if (!p) {
+          wrap.appendChild(el("div", "empty", S.snaps.portfolio ? t("errd_invalid-input_portfolioId") : t("loading")));
+          return wrap;
+        }
+        var masked = pfPrivacy();
+        var c = isPlainObj(p.counts) ? p.counts : {};
+        wrap.appendChild(el("div", "small muted", tf("pfCounts",
+          finite(c.openPositions) ? c.openPositions : 0, finite(c.transactions) ? c.transactions : 0, finite(c.pending) ? c.pending : 0)));
+        var tt = isPlainObj(p.totals) ? p.totals : {};
+        var m = tt.masked === true || masked;
+        var tot = el("div", "flex wrap");
+        [["pfCost", tt.cost], ["pfMv", tt.marketValue], ["pfUnreal", tt.unrealized], ["pfRealizedTotal", tt.realized]].forEach(function (pair) {
+          var cell = el("span", "flex");
+          cell.appendChild(el("span", "tiny muted", t(pair[0])));
+          cell.appendChild(pfAmountNode(pair[1], m, "small"));
+          tot.appendChild(cell);
+        });
+        wrap.appendChild(tot);
+        if (tt.coverage === "partial") wrap.appendChild(el("div", "tiny muted", t("pfCov_partial")));
+        wrap.appendChild(buildPfPositions(p, m));
+        wrap.appendChild(buildPfTxs(p, m));
+        return wrap;
+      }
+      // 持仓表：行字段按契约 §3「valuation 逐标的独立块」（引擎估值输出命名）。
+      // 挂载本期只投聚合 → positions 整块缺席就不出表（不出假表、不视图侧重算 WAC）；
+      // 出场后 partial 行给「部分可估值」＋缺失原因（missing: price/fx → 人话）。
+      function buildPfPositions(p, masked) {
+        var body = el("div");
+        body.appendChild(el("h3", null, t("pfHoldTitle")));
+        var d = S.snaps.portfolio && S.snaps.portfolio.data;
+        var all = d && Array.isArray(d.positions) ? d.positions : null;
+        if (!all) { body.appendChild(el("div", "empty", t("pfPosLater"))); return body; }
+        var rows = all.filter(function (r) { return r && r.portfolioId === p.id; });
+        if (!rows.length) { body.appendChild(el("div", "empty", t("pfPosEmpty"))); return body; }
+        var tbl = el("table", "curve-points");
+        var tr = el("tr");
+        [t("pfColAsset"), t("pfColQty"), t("pfColAvg"), t("pfColMv"), t("pfColUnreal"), t("pfColCov")].forEach(function (h) { tr.appendChild(el("th", null, h)); });
+        tbl.appendChild(tr);
+        rows.forEach(function (r) {
+          var row = el("tr");
+          row.setAttribute("data-pf-pos", r.instrumentId || "");
+          var m = masked || r.masked === true;
+          row.appendChild(el("td", "mono", String(r.instrumentId || "—")));
+          var q = el("td", "num");
+          q.appendChild(pfAmountNode(r.qty, m, ""));
+          row.appendChild(q);
+          var ac = el("td", "num");
+          ac.appendChild(pfAmountNode(r.avgCost, m, ""));
+          row.appendChild(ac);
+          var mv = el("td", "num");
+          mv.appendChild(pfAmountNode(r.marketValue, m, ""));
+          row.appendChild(mv);
+          var un = el("td", "num");
+          un.appendChild(pfAmountNode(r.unrealized, m, ""));
+          row.appendChild(un);
+          var cov = el("td");
+          if (r.coverage === "partial") {
+            cov.appendChild(el("span", "warn", t("pfCov_partial")));
+            var why = (Array.isArray(r.missing) ? r.missing : []).map(function (k) {
+              var key = "pfMiss_" + String(k);
+              return t(key) !== key ? t(key) : String(k);
+            }).join(isZh(S.locale) ? "、" : ", ");
+            if (why) cov.appendChild(el("div", "tiny muted", why));
+          } else {
+            cov.appendChild(el("span", null, t("pfCov_full")));
+          }
+          row.appendChild(cov);
+          tbl.appendChild(row);
+        });
+        body.appendChild(tbl);
+        return body;
+      }
+      // 流水表：时间倒序（createdAt，同刻按 tradeDate）、类型人话、PENDING 徽标（待确认不计份额）
+      function buildPfTxs(p, masked) {
+        var body = el("div");
+        body.appendChild(el("h3", null, t("pfTxsTitle")));
+        if (masked) { body.appendChild(el("div", "empty", t("pfTxsMasked"))); return body; }
+        if (S.pf.txErr) { body.appendChild(el("div", "empty", S.pf.txErr)); return body; }
+        if (!S.pf.txs) { body.appendChild(el("div", "empty", t("loading"))); return body; }
+        if (!S.pf.txs.length) { body.appendChild(el("div", "empty", t("pfTxsEmpty"))); return body; }
+        var rows = S.pf.txs.slice().sort(function (a, b) {
+          var ka = String(a.createdAt || "") + "|" + String(a.tradeDate || "");
+          var kb = String(b.createdAt || "") + "|" + String(b.tradeDate || "");
+          return ka < kb ? 1 : ka > kb ? -1 : 0;
+        });
+        var tbl = el("table", "curve-points");
+        var tr = el("tr");
+        [t("pfFDate"), t("pfFType"), t("pfColAsset"), t("pfColQty"), t("pfFGross"), t("pfFFee"), t("alertState")].forEach(function (h) { tr.appendChild(el("th", null, h)); });
+        tbl.appendChild(tr);
+        rows.forEach(function (x) {
+          var row = el("tr");
+          row.setAttribute("data-pf-tx", x.id || "");
+          row.appendChild(el("td", "mono", String(x.tradeDate || x.createdAt || "—")));
+          row.appendChild(el("td", null, pfTxLabel(x.type)));
+          row.appendChild(el("td", "mono", String(x.instrumentId || "—")));
+          row.appendChild(el("td", "num", x.quantityDecimal == null ? "—" : pfAmt(x.quantityDecimal)));
+          row.appendChild(el("td", "num", x.grossDecimal == null ? "—" : pfAmt(x.grossDecimal)));
+          row.appendChild(el("td", "num", x.feeDecimal == null ? "—" : pfAmt(x.feeDecimal)));
+          var st = el("td");
+          if (x.status === "PENDING") st.appendChild(el("span", "badge badge-err", t("pfTx_PENDING")));
+          else st.appendChild(el("span", "muted", x.status ? pfTxLabel(x.status) : ""));
+          row.appendChild(st);
+          tbl.appendChild(row);
+        });
+        body.appendChild(tbl);
+        return body;
+      }
+
+      /* ---------- 组合管理（新建 / 重命名 / 删除） ---------- */
+      function openPortfolioCreate() {
+        var body = el("div");
+        var nameIn = el("input");
+        nameIn.setAttribute("type", "text");
+        nameIn.setAttribute("placeholder", t("pfNamePh"));
+        nameIn.setAttribute("aria-label", t("pfNamePh"));
+        pkey(nameIn, "pf-dlg-name");
+        body.appendChild(pfField(t("pfNamePh"), nameIn));
+        var curIn = el("input");
+        curIn.setAttribute("type", "text");
+        curIn.value = "CNY";
+        curIn.setAttribute("aria-label", t("pfBaseCur"));
+        pkey(curIn, "pf-dlg-cur");
+        body.appendChild(pfField(t("pfBaseCur"), curIn));
+        var go = el("button", null, t("groupCreate"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-dlg-create");
+        go.addEventListener("click", function () {
+          if (S.pf.busyCreate) return;   // 写动作单飞：在途不再发
+          S.pf.busyCreate = true;
+          var input = { action: "portfolio.create", name: String(nameIn.value || "").trim() };
+          var cur = String(curIn.value || "").trim().toUpperCase();
+          if (cur) input.baseCurrency = cur;
+          void doAction(input).then(function (res) {
+            S.pf.busyCreate = false;
+            if (res && res.ok) { closeOverlays(); showToast(t("pfCreated")); }
+          });
+        });
+        body.appendChild(go);
+        openDialog(t("pfCreateTitle"), body);
+      }
+      function openPortfolioRename(p) {
+        var body = el("div");
+        var nameIn = el("input");
+        nameIn.setAttribute("type", "text");
+        nameIn.value = p.name || "";
+        nameIn.setAttribute("aria-label", t("pfNamePh"));
+        pkey(nameIn, "pf-rn-name");
+        body.appendChild(pfField(t("pfNamePh"), nameIn));
+        var go = el("button", null, t("groupCreate"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-rn-save");
+        go.addEventListener("click", function () {
+          if (S.pf.busyRename) return;
+          S.pf.busyRename = true;
+          void doAction({ action: "portfolio.rename", portfolioId: p.id, name: String(nameIn.value || "").trim() }).then(function (res) {
+            S.pf.busyRename = false;
+            if (res && res.ok) { closeOverlays(); showToast(t("groupRenamed")); }
+          });
+        });
+        body.appendChild(go);
+        openDialog(t("pfRename"), body);
+      }
+      // 删除：确认词勾选才可执行；.bak 提示在场（挂载删除前落单份覆盖式备份）
+      function openPortfolioRemove(p) {
+        S.pf.rmConfirm = false;
+        var body = el("div");
+        body.appendChild(el("p", "small", tf("pfRemoveAsk", p.name || p.id)));
+        body.appendChild(el("p", "tiny muted", t("pfRemoveBak")));
+        var chk = el("input");
+        chk.setAttribute("type", "checkbox");
+        chk.setAttribute("aria-label", t("pfConfirmRemove"));
+        pkey(chk, "pf-rm-confirm");
+        body.appendChild(chk);
+        body.appendChild(el("label", "small muted", t("pfConfirmRemove")));
+        var go = el("button", "outline", t("confirmDelete"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-rm-go");
+        disableWithReason(go, t("resetNeed"), "pf-rm");
+        chk.addEventListener("change", function () {
+          S.pf.rmConfirm = !!chk.checked;
+          if (S.pf.rmConfirm) enableNoReason(go);
+          else disableWithReason(go, t("resetNeed"), "pf-rm");
+        });
+        go.addEventListener("click", function () {
+          if (!S.pf.rmConfirm || S.pf.busyRemove) return;
+          S.pf.busyRemove = true;
+          void doAction({ action: "portfolio.remove", portfolioId: p.id, confirm: true }).then(function (res) {
+            S.pf.busyRemove = false;
+            if (res && res.ok) {
+              closeOverlays();
+              showToast(t("groupDeleted"));
+              if (S.pf.id === p.id) closePortfolio();   // 详情开着：回列表（组合已不存在）
+            }
+          });
+        });
+        body.appendChild(go);
+        openDialog(tf("pfRemoveAsk", p.name || p.id), body);
+      }
+
+      /* ---------- 两段式交易录入（preview → 确认摘要 → confirm） ---------- */
+      function txForm() {
+        if (!S.pf.form) {
+          S.pf.form = { type: "BUY", instrumentId: "", quantityDecimal: "", unitPriceDecimal: "", grossDecimal: "", feeDecimal: "", currency: "CNY", tradeDate: pfToday() };
+        }
+        return S.pf.form;
+      }
+      function openTxDialog() {
+        var f = txForm();
+        S.pf.tx = null;   // 每次打开重新预览（token 单槽：旧 token 可能已被占用或过期）
+        var body = el("div");
+        var sel = el("select");
+        sel.setAttribute("aria-label", t("pfFType"));
+        pkey(sel, "pf-form-type");
+        PF_TX_TYPES.forEach(function (k) {
+          var o = el("option", null, t("pfTx_" + k));
+          o.value = k;
+          if (f.type === k) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener("change", function () { f.type = sel.value; });
+        body.appendChild(pfField(t("pfFType"), sel));
+        function txt(key, label, ph) {
+          var inA = el("input");
+          inA.setAttribute("type", "text");
+          if (ph) inA.setAttribute("placeholder", ph);
+          inA.setAttribute("aria-label", label);
+          inA.value = f[key] == null ? "" : String(f[key]);
+          pkey(inA, "pf-form-" + key);
+          inA.addEventListener("input", function () { f[key] = inA.value; });
+          body.appendChild(pfField(label, inA));
+          return inA;
+        }
+        txt("instrumentId", t("pfFInst"), t("pfFInstPh"));
+        txt("quantityDecimal", t("pfFQty"));
+        txt("unitPriceDecimal", t("pfFPrice"));
+        txt("grossDecimal", t("pfFGross"));
+        txt("feeDecimal", t("pfFFee"));
+        txt("currency", t("pfFCur"));
+        var dIn = el("input");
+        dIn.setAttribute("type", "date");
+        dIn.setAttribute("aria-label", t("pfFDate"));
+        dIn.value = f.tradeDate || "";
+        pkey(dIn, "pf-form-tradeDate");
+        dIn.addEventListener("input", function () { f.tradeDate = dIn.value; });
+        body.appendChild(pfField(t("pfFDate"), dIn));
+        var sumBox = el("div", "small");
+        sumBox.setAttribute("data-pf-txsum", "");
+        body.appendChild(sumBox);
+        var pv = el("button", "outline", t("pfPreview"));
+        pv.setAttribute("type", "button");
+        pkey(pv, "pf-tx-preview");
+        pv.addEventListener("click", previewTx);
+        var go = el("button", null, t("pfConfirmTx"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-tx-confirm");
+        disableWithReason(go, t("pfNeedPreview"), "pf-tx-confirm");
+        go.addEventListener("click", confirmTx);
+        var acts = el("div", "flex");
+        acts.appendChild(pv);
+        acts.appendChild(go);
+        body.appendChild(acts);
+        openDialog(t("pfTxTitle"), body);
+        renderTxSummary();
+        updateTxButtons();
+      }
+      function updateTxButtons() {
+        var pv = pfDlg("pf-tx-preview");
+        var go = pfDlg("pf-tx-confirm");
+        if (!pv || !go) return;   // 弹层已关：不碰悬空节点
+        if (S.pf.txBusy) {
+          disableWithReason(pv, t("pfSaving"), "pf-tx-preview");
+          disableWithReason(go, t("pfSaving"), "pf-tx-confirm");
+        } else {
+          enableNoReason(pv);
+          if (S.pf.tx) enableNoReason(go);
+          else disableWithReason(go, t("pfNeedPreview"), "pf-tx-confirm");
+        }
+      }
+      // 摘要块：份额/成本/已实现影响（privacy:on 时挂载回 masked → 全占位）＋ warnings 原文
+      function renderTxSummary() {
+        var box = $("mktOverlay").querySelector("[data-pf-txsum]");
+        if (!box) return;
+        clear(box);
+        var tx = S.pf.tx;
+        if (!tx) {
+          box.appendChild(el("div", "tiny muted", t("pfNeedPreview")));
+          return;
+        }
+        var s = isPlainObj(tx.summary) ? tx.summary : {};
+        box.appendChild(el("div", "small", tf("pfSumHead", pfTxLabel(s.type), s.instrumentId || "—")));
+        var imp = isPlainObj(s.impact) ? s.impact : {};
+        var grid = el("div", "fact-grid");
+        [["pfImpactQty", imp.quantity], ["pfImpactCost", imp.cost], ["pfImpactRealized", imp.realized], ["pfImpactCash", imp.cash]].forEach(function (pair) {
+          if (pair[1] === undefined) return;   // 挂载没给的槽不造
+          var cell = el("div");
+          cell.appendChild(el("span", "small muted", t(pair[0])));
+          cell.appendChild(pfAmountNode(pair[1], imp.masked === true, "small"));
+          grid.appendChild(cell);
+        });
+        box.appendChild(grid);
+        (Array.isArray(s.warnings) ? s.warnings : []).forEach(function (w) {
+          box.appendChild(el("div", "tiny warn", String(w)));
+        });
+      }
+      function txPayloadFromForm() {
+        var f = S.pf.form || {};
+        var tx = { type: f.type, currency: String(f.currency || "").trim(), tradeDate: String(f.tradeDate || "").trim() };
+        ["instrumentId", "quantityDecimal", "unitPriceDecimal", "grossDecimal", "feeDecimal"].forEach(function (k) {
+          var v = String(f[k] == null ? "" : f[k]).trim();
+          if (v !== "") tx[k] = v;   // 空槽不带（必填性由挂载校验，回执人话上屏）
+        });
+        return tx;
+      }
+      function previewTx() {
+        if (S.pf.txBusy || !S.pf.id) return;
+        S.pf.txBusy = true;
+        updateTxButtons();
+        var pid = S.pf.id;
+        void callTool("market_action", { action: "ledger.transaction.preview", portfolioId: pid, tx: txPayloadFromForm() }).then(function (raw) {
+          S.pf.txBusy = false;
+          if (S.pf.id !== pid) return;
+          var res = parseRes(raw);
+          if (!res || res.ok === false) {
+            S.pf.tx = null;   // 失败：摘要撤下、表单草稿保留
+            showToast(res && res.error ? errText(res.error) : errText({ code: "bridge" }));
+            renderTxSummary();
+            updateTxButtons();
+            return;
+          }
+          var p = pfById(pid);
+          S.pf.tx = { token: res.data.token, summary: res.data.summary, expectedRevision: p ? p.revision : null };
+          renderTxSummary();
+          updateTxButtons();
+        }).catch(function () {
+          S.pf.txBusy = false;
+          if (S.pf.id === pid) { S.pf.tx = null; showToast(errText({ code: "bridge" })); renderTxSummary(); updateTxButtons(); }
+        });
+      }
+      function confirmTx() {
+        if (S.pf.txBusy || !S.pf.tx || !S.pf.id) return;
+        S.pf.txBusy = true;
+        updateTxButtons();
+        var pid = S.pf.id;
+        var sent = S.pf.tx;
+        void callTool("market_action", { action: "ledger.transaction.confirm", token: sent.token, expectedRevision: sent.expectedRevision }).then(function (raw) {
+          S.pf.txBusy = false;
+          if (S.pf.id !== pid || S.pf.tx !== sent) { updateTxButtons(); return; }
+          var res = parseRes(raw);
+          if (!res || res.ok === false) {
+            var err = res && res.error ? res.error : { code: "bridge" };
+            if (err.code === "invalid-input" && err.detail === "token-expired") {
+              S.pf.tx = null;   // 5 分钟 TTL：重新预览
+              showToast(t("importTokenExpired"));
+            } else if (err.code === "conflict") {
+              // 冲突：token 已放回可重试；重读分节拿新 revision，再点确认即携新 revision 重发
+              showToast(errText(err));
+              void fetchSection("portfolio", sectionParams("portfolio")).then(function () {
+                var p2 = pfById(pid);
+                if (S.pf.tx === sent && p2) sent.expectedRevision = p2.revision;
+              });
+            } else {
+              showToast(errText(err));   // insufficient-position 等照词典人话；表单与摘要保留可改可重预览
+            }
+            renderTxSummary();
+            updateTxButtons();
+            return;
+          }
+          S.pf.tx = null;
+          S.pf.form = null;
+          closeOverlays();
+          showToast(t("pfTxSaved"));
+          void fetchSection("portfolio", sectionParams("portfolio"));
+          fetchPfTxs();
+        }).catch(function () {
+          S.pf.txBusy = false;
+          showToast(errText({ code: "bridge" }));
+          updateTxButtons();
+        });
+      }
+
+      /* ---------- 导入（粘贴 JSON → 预览摘要 → 确认） ---------- */
+      function openPfImport(p) {
+        S.pf.imp = { text: "", token: null, summary: null };
+        var body = el("div");
+        var ta = el("textarea");
+        ta.setAttribute("aria-label", t("pfImpTitle"));
+        ta.setAttribute("placeholder", t("importPh"));
+        pkey(ta, "pf-imp-text");
+        body.appendChild(ta);
+        var sumBox = el("div", "small");
+        sumBox.setAttribute("data-pf-impsum", "");
+        body.appendChild(sumBox);
+        var pv = el("button", "outline", t("importPreview"));
+        pv.setAttribute("type", "button");
+        pkey(pv, "pf-imp-preview");
+        pv.addEventListener("click", function () { importPreview(p, ta); });
+        var go = el("button", null, t("importConfirm"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-imp-confirm");
+        disableWithReason(go, t("importNeedPreview"), "pf-imp-confirm");
+        go.addEventListener("click", function () { importConfirm(p); });
+        var acts = el("div", "flex");
+        acts.appendChild(pv);
+        acts.appendChild(go);
+        body.appendChild(acts);
+        openDialog(t("pfImpTitle"), body);
+      }
+      function updateImpButtons() {
+        var pv = pfDlg("pf-imp-preview");
+        var go = pfDlg("pf-imp-confirm");
+        if (!pv || !go) return;
+        if (S.pf.impBusy) {
+          disableWithReason(pv, t("pfSaving"), "pf-imp-preview");
+          disableWithReason(go, t("pfSaving"), "pf-imp-confirm");
+          return;
+        }
+        enableNoReason(pv);
+        var s = S.pf.imp && S.pf.imp.summary;
+        if (s && s.valid === true) enableNoReason(go);
+        else disableWithReason(go, s && s.valid === false ? t("pfImpRejected") : t("importNeedPreview"), "pf-imp-confirm");
+      }
+      function renderImpSummary() {
+        var box = $("mktOverlay").querySelector("[data-pf-impsum]");
+        if (!box) return;
+        clear(box);
+        var s = S.pf.imp && S.pf.imp.summary;
+        if (!s) return;
+        var c = isPlainObj(s.counts) ? s.counts : {};
+        var line = tf("pfImpSummary", finite(c.accepted) ? c.accepted : 0, finite(c.rejected) ? c.rejected : 0, finite(c.duplicates) ? c.duplicates : 0);
+        if (finite(s.sanitized) && s.sanitized > 0) line += " · " + tf("pfImpSanitized", s.sanitized);
+        box.appendChild(el("div", null, line));
+        (Array.isArray(s.rejected) ? s.rejected : []).slice(0, 5).forEach(function (r) {
+          box.appendChild(el("div", "tiny warn", "#" + (finite(r.index) ? r.index : "?") + " " + (r.id ? String(r.id) : "") + " " + String(r.reason || "")));
+        });
+      }
+      function importPreview(p, ta) {
+        if (S.pf.impBusy) return;
+        var text = String(ta.value || "");
+        if (!text.trim()) { showToast(t("importBad")); return; }
+        S.pf.impBusy = true;
+        updateImpButtons();
+        void callTool("market_action", { action: "ledger.import.preview", portfolioId: p.id, json: text }).then(function (raw) {
+          S.pf.impBusy = false;
+          var res = parseRes(raw);
+          if (!res || res.ok === false) {
+            showToast(res && res.error ? errText(res.error) : errText({ code: "bridge" }));   // 文本保留，改完重预览
+            updateImpButtons();
+            return;
+          }
+          S.pf.imp = { text: text, token: res.data.token, summary: res.data.summary };
+          renderImpSummary();
+          updateImpButtons();
+        }).catch(function () {
+          S.pf.impBusy = false;
+          showToast(errText({ code: "bridge" }));
+          updateImpButtons();
+        });
+      }
+      function importConfirm(p) {
+        if (S.pf.impBusy || !S.pf.imp || !S.pf.imp.token) return;
+        S.pf.impBusy = true;
+        updateImpButtons();
+        var sent = S.pf.imp;
+        void callTool("market_action", { action: "ledger.import.confirm", token: sent.token, expectedRevision: p.revision }).then(function (raw) {
+          S.pf.impBusy = false;
+          var res = parseRes(raw);
+          if (!res || res.ok === false) {
+            var err = res && res.error ? res.error : { code: "bridge" };
+            if (err.code === "invalid-input" && err.detail === "token-expired") {
+              S.pf.imp.token = null;   // 重新预览
+              showToast(t("importTokenExpired"));
+            } else {
+              showToast(errText(err));   // conflict：token 已放回，重预览携新 revision
+            }
+            updateImpButtons();
+            return;
+          }
+          S.pf.imp = { text: "", token: null, summary: null };
+          closeOverlays();
+          showToast(tf("pfImpDoneN", finite(res.data.imported) ? res.data.imported : 0));
+          void fetchSection("portfolio", sectionParams("portfolio"));
+          if (S.pf.id === p.id) fetchPfTxs();
+        }).catch(function () {
+          S.pf.impBusy = false;
+          showToast(errText({ code: "bridge" }));
+          updateImpButtons();
+        });
+      }
+
+      /* ---------- 导出（json/csv → downloadFile；privacy 门：先人话确认再带 confirm） ---------- */
+      function openPfExport(p) {
+        S.pf.expAsk = false;
+        var body = el("div");
+        var fmtSel = el("select");
+        fmtSel.setAttribute("aria-label", t("pfExpTitle"));
+        pkey(fmtSel, "pf-exp-format");
+        [["json", "JSON"], ["csv", "CSV"]].forEach(function (pair) {
+          var o = el("option", null, pair[1]);
+          o.value = pair[0];
+          if (pair[0] === "json") o.selected = true;
+          fmtSel.appendChild(o);
+        });
+        body.appendChild(pfField(t("pfExpTitle"), fmtSel));
+        var askBox = el("div");
+        askBox.setAttribute("data-pf-expask", "");
+        body.appendChild(askBox);
+        var go = el("button", null, t("pfExport"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-exp-go");
+        go.addEventListener("click", function () { doPfExport(p, fmtSel.value, false); });
+        body.appendChild(go);
+        openDialog(t("pfExpTitle"), body);
+      }
+      function renderPfExportAsk(p, format) {
+        var box = $("mktOverlay").querySelector("[data-pf-expask]");
+        if (!box) return;
+        clear(box);
+        if (!S.pf.expAsk) return;
+        box.appendChild(el("p", "small warn", t("pfPrivacyExportAsk")));
+        var go = el("button", "outline", t("pfExpConfirm"));
+        go.setAttribute("type", "button");
+        pkey(go, "pf-exp-confirm");
+        go.addEventListener("click", function () { doPfExport(p, format, true); });   // 带 confirm 二次确认（挂载记审计计数）
+        box.appendChild(go);
+      }
+      function doPfExport(p, format, confirmed) {
+        if (S.pf.expBusy || (format !== "json" && format !== "csv")) return;
+        var go = pfDlg("pf-exp-go");
+        S.pf.expBusy = true;
+        if (go) disableWithReason(go, t("pfSaving"), "pf-exp-go");
+        var input = { action: "ledger.export", portfolioId: p.id, format: format };
+        if (confirmed) input.confirm = true;
+        void callTool("market_action", input).then(function (raw) {
+          S.pf.expBusy = false;
+          var go2 = pfDlg("pf-exp-go");
+          if (go2) enableNoReason(go2);
+          var res = parseRes(raw);
+          if (!res || res.ok === false) {
+            var err = res && res.error ? res.error : { code: "bridge" };
+            if (err && err.code === "privacy-locked") {
+              S.pf.expAsk = true;   // 隐私门：人话确认块替换进对话框，不 toast 轰炸
+              renderPfExportAsk(p, format);
+              return;
+            }
+            showToast(errText(err));
+            return;
+          }
+          S.pf.expAsk = false;
+          renderPfExportAsk(p, format);
+          var box = $("mktOverlay").querySelector("[data-pf-expask]");
+          if (box) {
+            var ta = el("textarea");
+            ta.setAttribute("aria-label", t("pfExpTitle"));
+            ta.value = res.data.payload;
+            pkey(ta, "pf-exp-payload");
+            box.appendChild(ta);
+            if (window.zcode && typeof window.zcode.downloadFile === "function") {
+              window.zcode.downloadFile({ name: "raxbox-market-portfolio-" + p.id + "." + format,
+                content: res.data.payload, mediaType: format === "json" ? "application/json" : "text/csv" });
+            }
+          }
+          showToast(t("exportDone"));
+        }).catch(function () {
+          S.pf.expBusy = false;
+          var go3 = pfDlg("pf-exp-go");
+          if (go3) enableNoReason(go3);
+          showToast(errText({ code: "bridge" }));
+        });
+      }
       /* ---------- 工作区（市场/自选共用外壳） ---------- */
       function currentRows() {
         var snap = S.snaps[S.page];
@@ -6908,6 +7830,7 @@
         else if (S.page === "alerts") scopes = [];
         else if (S.page === "funds") scopes.push("funds");   // 刷新只刷当前页（契约增补 §4 refresh 扩 scope）
         else if (S.page === "dataCenter") scopes.push("dataCenter");
+        else if (S.page === "portfolio") scopes = [];   // 资产页是本地账本域：无引擎刷新 scope，末尾 refreshVisible 重拉分节即刷新
         else if (S.page === "settings" || S.page === "diagnostics") scopes = [];
         if (S.detail.instrumentId && (S.page === "market" || S.page === "watch") && !S.curveOpen) {
           scopes.push("detail");
