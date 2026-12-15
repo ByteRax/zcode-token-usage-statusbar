@@ -1357,10 +1357,17 @@
     var nowMs = Date.now();
     var nowDate = new Date(nowMs);
     var activeStats = null, model = "", provider = "ZCode", sess = null;
+    var pendingStart = null;   // v800（GitCode #1）：切回运行中的会话、桥重绑前实例交出的该会话本轮起点
+    /* v800（GitCode #1）：loading 行查询提到实例循环之前（仍是每拍这一次查询）——切回瞬间 DOM 先于实例
+     * 换会话，实例交出的起点要按行所属窗格的会话取，否则这一段会回落到首见起算。 */
+    var domChatLoading = null;
+    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
+    var rowSid = "";
+    try { rowSid = domChatLoading ? rowPaneSid(domChatLoading) : ""; } catch (e) { }
     var slotTables = [];
     for (var i = 0; i < instances.length; i++) {
       var inst = instances[i];
-      var st = inst.rotatorStats && inst.rotatorStats();
+      var st = inst.rotatorStats && inst.rotatorStats(rowSid);
       if (inst.subRateSlots) {
         try {
           var slTable = inst.subRateSlots();
@@ -1372,7 +1379,11 @@
         model = st.model || model;
         provider = st.provider || provider;
         sess = st.session || sess;
+        pendingStart = st.startedAt || null;   // 只认本实例记下的起点：多分栏下别家窗格的起点不混用
       }
+      /* v800（GitCode #1）：刚切回运行中的会话时桥还没重绑，实例交不出 stats、只带着该会话本轮记下的起点——
+       * 取首个给出起点的实例，时长不在这一拍从 0 重计；重绑后 stats.startedAt 接管。 */
+      if (!activeStats && pendingStart === null && st && st.startedAt) pendingStart = st.startedAt;
       if (!activeStats && st && !model && st.model) {   // 与原 break 版严格等价：首个活跃实例之后不再回看非活跃实例的 model/session
         model = st.model;
         provider = st.provider || provider;
@@ -1391,12 +1402,10 @@
         for (var sk in tab) if (!(sk in subSlots)) subSlots[sk] = tab[sk];
       }
     }
-    var domChatLoading = null;
-    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
     var isRunning = !!(activeStats && !activeStats.complete) || !!domChatLoading;
-    var startedAt = (activeStats && activeStats.startedAt) || (rotatorRuntime.turnStartedAt) || nowMs;
+    var startedAt = (activeStats && activeStats.startedAt) || pendingStart || (rotatorRuntime.turnStartedAt) || nowMs;
     if (isRunning && !rotatorRuntime.turnStartedAt) {
-      rotatorRuntime.turnStartedAt = (activeStats && activeStats.startedAt) || nowMs;
+      rotatorRuntime.turnStartedAt = (activeStats && activeStats.startedAt) || pendingStart || nowMs;
       startedAt = rotatorRuntime.turnStartedAt;
     } else if (!isRunning) {
       rotatorRuntime.turnStartedAt = 0;

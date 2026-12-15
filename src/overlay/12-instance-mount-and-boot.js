@@ -2301,7 +2301,16 @@
         }
         return info;
       },
-      rotatorStats: function () { return inactive() ? null : { stats: liveStatsCur, model: quotaModel, provider: quotaProvider, session: lastView && lastView.session }; },
+      /* v800（GitCode #1）：交出本轮记下的权威起点（updateLive 写 bridge.turnStarts）。切走再切回后、重绑前
+       * 实例交不出 stats，轮播「工作中 X 秒」靠它续计，不从 0 重计。会话取 loading 行所属窗格（切回瞬间
+       * DOM 先于实例换会话），没有行再取实例当前会话。逐问速率行关着时没有桥，照旧不带起点。 */
+      rotatorStats: function (rowSid) {
+        if (inactive()) return null;
+        var turnStarts = state.rateLine && bridge.turnStarts ? bridge.turnStarts : null;
+        return { stats: liveStatsCur,
+                 startedAt: turnStarts ? (turnStarts[rowSid || instSid || pickedSid || ""] || null) : null,
+                 model: quotaModel, provider: quotaProvider, session: lastView && lastView.session };
+      },
       /* 轮播实时速度段：把子代理速率槽位（08 分片
        * subRate.slots，键=子会话 sid）原引用交给轮播按 loading 行所属窗格逐行取数——
        * 只读引用零拷贝，槽位值由既有 store 通知链原地更新。 */

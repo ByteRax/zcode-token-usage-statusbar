@@ -6278,6 +6278,21 @@ function zuCsSideOf(key, nativeAfter, order) {
   }
   
 
+
+
+  function zuRunningTurnStartedAt(control) {
+    var works = control && Array.isArray(control.activeWorks) ? control.activeWorks : [];
+    var earliest = null;
+    for (var i = 0; i < works.length; i++) {
+      var w = works[i], at = w && w.startedAt;
+      if (!(Number.isFinite(at) && at > 0)) continue;
+      if (w.kind === "primaryTurn" || w.kind === "goalContinuation") return at;
+      if (earliest === null || at < earliest) earliest = at;
+    }
+    return earliest;
+  }
+  
+
   function zuTurnMark() { return state.lang === "en" ? "(this turn)" : "(本轮)"; }
   function zuFinalText(stats) {
     var text = TURN_STATS.format(stats, cnUnits(), !!state.forceKmb, state.lang);
@@ -59193,10 +59208,17 @@ function zuRcTopMenuKey(e) {
     var nowMs = Date.now();
     var nowDate = new Date(nowMs);
     var activeStats = null, model = "", provider = "ZCode", sess = null;
+    var pendingStart = null;   
+    
+
+    var domChatLoading = null;
+    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
+    var rowSid = "";
+    try { rowSid = domChatLoading ? rowPaneSid(domChatLoading) : ""; } catch (e) { }
     var slotTables = [];
     for (var i = 0; i < instances.length; i++) {
       var inst = instances[i];
-      var st = inst.rotatorStats && inst.rotatorStats();
+      var st = inst.rotatorStats && inst.rotatorStats(rowSid);
       if (inst.subRateSlots) {
         try {
           var slTable = inst.subRateSlots();
@@ -59208,7 +59230,11 @@ function zuRcTopMenuKey(e) {
         model = st.model || model;
         provider = st.provider || provider;
         sess = st.session || sess;
+        pendingStart = st.startedAt || null;   
       }
+      
+
+      if (!activeStats && pendingStart === null && st && st.startedAt) pendingStart = st.startedAt;
       if (!activeStats && st && !model && st.model) {   
         model = st.model;
         provider = st.provider || provider;
@@ -59227,12 +59253,10 @@ function zuRcTopMenuKey(e) {
         for (var sk in tab) if (!(sk in subSlots)) subSlots[sk] = tab[sk];
       }
     }
-    var domChatLoading = null;
-    try { domChatLoading = document.querySelector('[data-testid="chat-loading"]'); } catch (e) { }
     var isRunning = !!(activeStats && !activeStats.complete) || !!domChatLoading;
-    var startedAt = (activeStats && activeStats.startedAt) || (rotatorRuntime.turnStartedAt) || nowMs;
+    var startedAt = (activeStats && activeStats.startedAt) || pendingStart || (rotatorRuntime.turnStartedAt) || nowMs;
     if (isRunning && !rotatorRuntime.turnStartedAt) {
-      rotatorRuntime.turnStartedAt = (activeStats && activeStats.startedAt) || nowMs;
+      rotatorRuntime.turnStartedAt = (activeStats && activeStats.startedAt) || pendingStart || nowMs;
       startedAt = rotatorRuntime.turnStartedAt;
     } else if (!isRunning) {
       rotatorRuntime.turnStartedAt = 0;
@@ -71619,7 +71643,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v799";   // v798 old → v799 new（主题引擎与 SnowTale 场景合入：PixiJS GPU 雪景＋Canvas2D 回落、主题中心、三层雪面几何与保真度修复）
+    var VERSION = "v800";   // v799 old → v800 new（长轮切走再切回「工作中 X 秒」续计：合成运行态带出 control.activeWorks 起点，切回重绑前沿用本会话记下的起点，不读上一会话的 stats）
     
 
 
@@ -80865,8 +80889,13 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
           if (snap0 && snap0.sessionId === h.sid) {
             var ph0 = snap0.control && snap0.control.phase;
             if (ph0 === "running") {
+              
+
+
+
               stats = { complete: false, characterRate: null, runningTool: null,
                         phase: "thinking", observedMs: Math.max(0, Date.now() - (h.bornAt || Date.now())),
+                        startedAt: typeof zuRunningTurnStartedAt === "function" ? zuRunningTurnStartedAt(snap0.control) : null,
                         observedLive: true, totalCharacters: 0 };
               bridge.turnId = bridge.turnId || "";
             }
@@ -80964,6 +80993,16 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
             else if (prevWaitKey) { var pp = prevWaitKey.split(":"); zuPetNotify.report(pp[0], pp.slice(1).join(":"), "resolved"); }
           }
         } catch (eR) { }
+      }
+      
+
+
+      if (h) {
+        if (stats && !stats.complete) {
+          if (stats.startedAt) (bridge.turnStarts || (bridge.turnStarts = {}))[h.sid] = stats.startedAt;
+        } else if (bridge.turnStarts) {
+          delete bridge.turnStarts[h.sid];
+        }
       }
       liveStatsCur = stats;
       if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {
@@ -96034,7 +96073,16 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         return info;
       },
-      rotatorStats: function () { return inactive() ? null : { stats: liveStatsCur, model: quotaModel, provider: quotaProvider, session: lastView && lastView.session }; },
+      
+
+
+      rotatorStats: function (rowSid) {
+        if (inactive()) return null;
+        var turnStarts = state.rateLine && bridge.turnStarts ? bridge.turnStarts : null;
+        return { stats: liveStatsCur,
+                 startedAt: turnStarts ? (turnStarts[rowSid || instSid || pickedSid || ""] || null) : null,
+                 model: quotaModel, provider: quotaProvider, session: lastView && lastView.session };
+      },
       
 
 
