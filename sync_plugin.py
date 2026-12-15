@@ -221,11 +221,12 @@ _BUNDLE_BUILDERS = (
     ("build_market.py", "sync_build_market"),   # 市场行情引擎：产物在插件目录，六层子目录拼接
     ("build_theme_engine.py", "sync_build_theme_engine"),   # Theme FX Runtime：PixiJS v8 + 运行时，产物在插件目录
     ("build_assets_view.py", "sync_build_assets_view"),   # 会话资源中心视图页：产物在插件目录，页面源码分片拼接
+    ("build_market_view.py", "sync_build_market_view"),   # 市场行情中心视图页：产物在插件目录，页面源码分片拼接
 )
 
 
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度、模型拉取、系统状态采样、宠物素材库、市场行情引擎与会话资源中心视图页产物；
+    """构建桌面、额度、模型拉取、系统状态采样、宠物素材库、市场行情引擎、会话资源中心视图页与市场行情中心视图页产物；
     油猴脚本产物不入库，由独立脚本在发版时构建。缺构建脚本一律跳过（残缺树只构建存在的产物）；
     「--check 必须全部构建器齐全」的严格性在 main() 的 check_only 路径上，不在这里——独立安装器夹具等
     局部检出会直接调本函数。"""
