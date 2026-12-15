@@ -1394,7 +1394,7 @@ test("[MC-LC-W1] win32 名字先到先得：名字被占时参选者不清理、
   }
 });
 
-test("[MC-LC-W2] win32 交出认证材料之前先核对服务端身份：真 owner 报出的 instanceId 对得上才发；抢注名字的进程（应答乱填身份、甚至直接回 ok）只收得到哑认证，一个字节的真认证材料都收不到", { timeout: 20000, skip: WIN_ONLY }, async () => {
+test("[MC-LC-W2] win32 交出认证材料之前先核对服务端身份（HMAC 质询–应答）：服务端证明持有认证材料才发；抢注名字的进程（直接回 ok、重放录下来的应答、自称系统错误码、不带 proof）只收得到哑认证，一个字节的真认证材料都收不到", { timeout: 20000, skip: WIN_ONLY }, async () => {
   const dir = tmpdir("lcw2");
   const pipe = endpointOf(dir);
   const silent = { info() {}, warn() {}, error() {} };

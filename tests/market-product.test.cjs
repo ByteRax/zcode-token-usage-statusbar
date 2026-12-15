@@ -921,7 +921,7 @@ test("[MC-PROD-W1] Windows：行情引擎在具名管道上照常运行（挂载
     // 先核身再交认证材料（win32 管道名字空间全机共享；HMAC 质询–应答）：认证材料对得上照常握手；对不上以 no_owner 结算
     const verified = E.connectGateway(desc.endpoint, { auth: readToken(dataPath), role: "peer", instanceId: "prodw1-verified", timeoutMs: 3000, verifyOwner: true });
     try {
-      assert.strictEqual((await verified.hello()).ok, true, "预期身份相符：照常握手");
+      assert.strictEqual((await verified.hello()).ok, true, "质询–应答对得上：照常握手");
     } finally { verified.close(); }
     const unverified = E.connectGateway(desc.endpoint, { auth: "f".repeat(64), role: "peer", instanceId: "prodw1-unverified", timeoutMs: 3000, verifyOwner: true });
     const unverifiedHello = await unverified.hello().catch((e) => ({ ok: false, code: e && e.code }));

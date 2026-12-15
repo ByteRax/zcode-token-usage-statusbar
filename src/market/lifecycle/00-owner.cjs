@@ -596,8 +596,8 @@ async function mktElectOwner(opts) {
     if (round > 0) await mktDelay(MKT_ELECTION_BACKOFF_MS[Math.min(round - 1, MKT_ELECTION_BACKOFF_MS.length - 1)]);
     // 2. 读描述符并探测现存 owner
     var desc = mktReadDescriptor(dir);
-    // win32 上探测前必须拿得到可核对的身份（描述符里的 instanceId）：拿不到就不探测、直接参选——名字若被占，bind 会报
-    // EADDRINUSE 走退避重探，认证材料一个字节都不出门。POSIX 的 socket 文件在本人目录里，不需要这道前提。
+    // win32：描述符带 instanceId 才探测——探测先经 HMAC 质询–应答核对服务端身份（核不上不发认证材料），认不认它当 owner 还要看应答里的
+    // instanceId 与描述符是否一致；描述符没有 instanceId 就无从对照，不探测、直接参选（名字被占则 bind 报 EADDRINUSE、走退避重探）。POSIX 不需要这道前提。
     var canVerify = !mktIsWindows() || (desc && typeof desc.instanceId === "string" && desc.instanceId.length > 0);
     if (desc && desc.state === "owner" && typeof desc.endpoint === "string" && desc.endpoint && canVerify) {
       // win32：探测打自己算出的管道名，并先核对服务端身份（mktGwVerifyOwner：核不上不发认证材料）；描述符里的 endpoint
