@@ -307,6 +307,7 @@ function rememberToken(accountKey, channel, minted) {
     keyId: minted.keyId,
     organizationId: minted.organizationId,
     projectId: minted.projectId,
+    team: minted.team === true,   // 团队 PAT 标记：切回个人后按个人口径查额度时，据此判旧团队令牌不可复用
     token: minted.accessToken,   // 明文短时令牌（约 3.7h 过期）；文件 0600，取舍见文件头注释
     expiresAt: minted.expiresAt,
     mintedAt: Date.now(),
@@ -672,8 +673,18 @@ function readLastSwitch() {
   return readJsonFile(LAST_SWITCH_FILE);
 }
 
-/** 启动期对账：上次切换停在写盘中途（待决记录没收尾）。登录态已是目标账号而套餐家族没同步时，
- *  按已落盘的登录通道补齐 providerFamilyDomain；其余情况（还没写到凭据、已全部写完）只把记录收尾。
+/** 待决记录指向的切换目标（回滚＝备份；普通切换＝按 id 取快照）。读不到返回 null（按个人处理）。 */
+function targetOfJournal(rec) {
+  try {
+    if (rec.mode === "rollback") return readLastBackup();
+    if (typeof rec.id === "string" && rec.id) return loadSnapshot(rec.id);
+  } catch (e) { }
+  return null;
+}
+
+/** 启动期对账：上次切换停在写盘中途（待决记录没收尾）。登录态已是目标账号时，
+ *  按已落盘的登录通道补齐 providerFamilyDomain，并按切换目标（快照 / 备份）还原团队选择；
+ *  其余情况（还没写到凭据、已全部写完）只把记录收尾。
  *  返回 { interrupted, repaired } 或 null（没有待决记录）。 */
 function reconcileLastSwitch() {
   ensureDataDir();
@@ -692,11 +703,17 @@ function reconcileLastSwitch() {
     const raw = readOptional(SETTING_FILE);
     const settings = raw === null ? {} : parseJsonText(raw);
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("宿主设置格式无效");
-    if (settings.providerFamilyDomain === channel.family) {
+    // 团队选择同样要还原：写盘顺序是 备份 → 凭据 → setting.json，进程可能在「凭据已写、setting.json 未写」时中断，
+    // 那时盘上是目标账号的登录态配上一个账号的团队选择。目标读不到（快照已删 / 旧记录无 id）按个人处理，
+    // 与切换时「旧快照缺字段＝清掉目标家族的两个团队键」同口径——宁可让用户重选一次团队，也不串用别人的团队项目。
+    const target = targetOfJournal(rec);
+    const updateFamily = settings.providerFamilyDomain !== channel.family;
+    const updateTeam = applyTeamSelection(settings, channel.family, target ? target.teamSelection : null);
+    if (!updateFamily && !updateTeam) {
       finish({ ok: true, outcome: "consistent" });
       return { interrupted: true, repaired: false };
     }
-    const [file, original, text] = familyWrite(raw, settings, channel.family);
+    const [file, original, text] = familyTeamWrite(raw, settings, channel.family);
     // 写前读回比对（与 switchSnapshot 同款）：宿主此刻也在写 setting.json 就放弃这次补齐，下次启动再试
     if (readOptional(file) !== original) return { interrupted: true, repaired: false, conflict: true };
     atomicWrite(file, text);

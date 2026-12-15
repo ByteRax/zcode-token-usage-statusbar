@@ -201,34 +201,58 @@ function pickOrgProject(customer) {
 
 /* ---------------- 团队套餐（GLM Coding Plan team，口径与 quota-client 团队适配器同源） ---------------- */
 
+/** legacy 选择串 team-plan:builtin:{fam}-coding-plan:{display}:{org}:{project}（各段 URL 编码）→ {org,project}；
+ *  前缀不符 / 段数不对 / 解码失败 / 缺 org 或 project 一律返回 null（=未切团队）。宿主与 quota-client 同口径。 */
+function legacyTeamSelection(legacy, fam) {
+  const s = String(legacy || "").trim();
+  const prefix = "team-plan:builtin:" + fam + "-coding-plan:";
+  if (s.indexOf(prefix) !== 0) return null;
+  const parts = s.slice(prefix.length).split(":");
+  if (parts.length !== 3) return null;
+  let org, project;
+  try { org = decodeURIComponent(parts[1]); project = decodeURIComponent(parts[2]); } catch (e) { return null; }
+  return org && project ? { org, project } : null;
+}
+
 /** 读宿主「切到团队套餐」的选择（setting.json 恒在 HOME/.zcode/v2，不随 dataBaseDir 迁移）。
  *  新式 providerFamilyConnectionSelections[fam]={kind:"team-coding-plan",organizationId,projectId}；
- *  legacy modelProviderFamilySelectedKeys[fam]="team-plan:builtin:{fam}-coding-plan:{org}:{project}"
+ *  legacy modelProviderFamilySelectedKeys[fam]="team-plan:builtin:{fam}-coding-plan:{display}:{org}:{project}"
  *  （org/project 各段 URL 编码）。无选择 / 形状不符 / 读文件异常一律返回 null（=未切团队，走个人链）。 */
 function teamSelectionOf(fam) {
   try {
     const set = core.readJsonFile(core.SETTING_FILE);
     if (!set || typeof set !== "object") return null;
-    let org = "", project = "";
     const sel = (set.providerFamilyConnectionSelections || {})[fam];
     // 新式选择键：kind 必须是 team-coding-plan 才算团队（个人套餐的选择形状不同）
     if (sel && sel.kind === "team-coding-plan") {
-      org = String(sel.organizationId || "").trim();
-      project = String(sel.projectId || "").trim();
-    } else {
-      // legacy 选择键：team-plan:builtin:{fam}-coding-plan:{org}:{project}，各段 URL 编码
-      const legacy = String((set.modelProviderFamilySelectedKeys || {})[fam] || "").trim();
-      const prefix = "team-plan:builtin:" + fam + "-coding-plan:";
-      if (legacy.indexOf(prefix) === 0) {
-        const parts = legacy.slice(prefix.length).split(":");
-        if (parts.length === 3) {
-          try { org = decodeURIComponent(parts[1]); project = decodeURIComponent(parts[2]); } catch (e) { return null; }
-        }
-      }
+      const org = String(sel.organizationId || "").trim();
+      const project = String(sel.projectId || "").trim();
+      return org && project ? { org, project } : null;
     }
-    if (!org || !project) return null;
-    return { org, project };
+    // 新式键不是团队形状（或没有）：与宿主读取口径一致，继续看 legacy 键
+    return legacyTeamSelection((set.modelProviderFamilySelectedKeys || {})[fam], fam);
   } catch (e) { return null; }   // setting.json 读不到 / JSON 损坏：当未切团队，绝不因配置问题中断个人链
+}
+
+/** 快照记录的团队选择（account-core 存的最小还原形态）→ {org,project}；
+ *  null / 旧快照 / 家族不符 / 形状不符 → null（按未切团队）。legacy 形态在快照里是原样整串，这里同口径解析。 */
+function snapshotTeamSelection(rec, fam) {
+  if (!rec || typeof rec !== "object") return null;
+  if (rec.family && rec.family !== fam) return null;
+  if (typeof rec.legacy === "string" && rec.legacy.trim()) return legacyTeamSelection(rec.legacy, fam);
+  if (rec.kind === "team-coding-plan") {
+    const org = String(rec.organizationId || "").trim();
+    const project = String(rec.projectId || "").trim();
+    return org && project ? { org, project } : null;
+  }
+  return null;
+}
+
+/** 按来源定团队选择：快照账号（source 带 teamSelection 字段，含显式 null＝未切团队）按快照记录算；
+ *  当前登录账号（字段缺省）才读宿主 setting.json——否则宿主切到团队套餐时会把所有已保存账号一起拖进团队链。 */
+function teamSelectionFor(source, fam) {
+  if (source && Object.hasOwn(source, "teamSelection")) return snapshotTeamSelection(source.teamSelection, fam);
+  return teamSelectionOf(fam);
 }
 
 /** 团队链路「环境未就绪」类错误（org/project 不存在、没有团队密钥）：宿主切换团队套餐后自愈，不进 PERMANENT_ERRORS */
@@ -263,7 +287,7 @@ async function discoverTeamProjectToken(channel, sel) {
   // "." 与 ".." 是 URL 路径段保留写法（规范化会吃掉上一级路径段），按没有团队密钥处理（quota-client 同款）
   if (teamKeyId === "." || teamKeyId === "..") throw teamUnavailableError(`该账号还没有团队密钥 ${TEAM_KEY_NAME}（请先在 ZCode 里切换到该团队套餐）`);
   const minted = await mintProjectToken(channel, loc, teamKeyId);
-  return Object.assign(minted, { customer, team: true });   // team 标记：下游 monitor/重置卡走团队口径（仅内存态，不落盘）
+  return Object.assign(minted, { customer, team: true });   // team 标记：下游 monitor/重置卡走团队口径，并随 rememberToken 落进令牌缓存
 }
 
 function keyListUrl(channel, loc) {
@@ -314,12 +338,13 @@ async function mintProjectToken(channel, loc, keyId) {
  * 失败抛错并带 code（login_expired / no_project / key_missing / network / …）。
  */
 // opts.createKey：没有 zcode-api-key 时按官方方式创建一把（POST api_keys；对账号的写操作，只在用户明确要求时开）
-async function discoverProjectToken(channel, { createKey = false } = {}) {
+async function discoverProjectToken(channel, { createKey = false, sel } = {}) {
   if (!channel || !channel.known) throw Object.assign(new Error("无法识别登录通道"), { code: "unknown_channel" });
   if (!channel.familyMaterial) throw Object.assign(new Error("该账号缺少套餐家族凭据（未关联 BigModel 账号）"), { code: "no_family_token" });
-  // 宿主已切到团队套餐：走团队只读链（createKey 被忽略——团队密钥由宿主自建，这里永远不写）
-  const sel = teamSelectionOf(channel.family);
-  if (sel) return discoverTeamProjectToken(channel, sel);
+  // 宿主已切到团队套餐（或调用方按快照给出团队选择）：走团队只读链（createKey 被忽略——团队密钥由宿主自建，这里永远不写）。
+  // sel 缺省（undefined）＝读宿主 setting.json；显式 null ＝ 按个人链（快照账号记录为未切团队）。
+  const teamSel = sel === undefined ? teamSelectionOf(channel.family) : sel;
+  if (teamSel) return discoverTeamProjectToken(channel, teamSel);
   const customer = await fetchCustomerInfo(channel);
   const loc = pickOrgProject(customer);
   let { zcodeKey } = await listKeys(channel, loc);
@@ -346,20 +371,24 @@ async function discoverProjectToken(channel, { createKey = false } = {}) {
  *   3. 官方链路签发新令牌（需要该账号登录 token 仍有效）
  *   4. config.json 的 provider apiKey —— 仅 bigmodel 家族、keyId 与该账号已知 keyId 一致才认
  */
-async function resolveQueryCredential({ channel, manualKey = null, config = null, force = false, retry = false }) {
+async function resolveQueryCredential({ channel, manualKey = null, config = null, force = false, retry = false, sel }) {
   checkActive();
   const key = core.planKeyOf(channel);
   if (!key) return { ok: false, error: "无法确认套餐账号，请重新登录或检查账号关联" };
   // manualKey 只由已按账号校验的本地元数据提供。
   if (manualKey) return { ok: true, authorization: manualKey, via: "manual", expiresAt: null };
 
-  const sel = teamSelectionOf(channel.family);
+  // sel 缺省（undefined）＝读宿主 setting.json；显式 null ＝ 调用方判定该账号未切团队（快照账号按快照记录）。
+  const teamSel = sel === undefined ? teamSelectionOf(channel.family) : sel;
   const state = core.readTokenCache()[key];
   const hit = !force ? core.cachedToken(key) : null;
-  // 团队模式下缓存令牌须是同一 org/project 下签发的团队 PAT（rememberToken 本就存这两个字段，不新增缓存结构）：
-  // 切换团队 / 切回个人后旧令牌不复用，走重签，避免拿团队 PAT 查个人口径（或反之）
-  const cachedUsable = !!hit && (!sel || (state && state.organizationId === sel.org && state.projectId === sel.project));
-  if (cachedUsable) return { ok: true, authorization: hit.token, via: "project-token", expiresAt: hit.expiresAt, cachedToken: true, team: sel || undefined };
+  // 缓存令牌必须与当前口径匹配，否则重签（rememberToken 落 team 标记 + org/project）：
+  // 团队模式要求是同一 org/project 下签发的团队 PAT；个人模式要求不是团队 PAT——切回个人后若继续复用团队 PAT，
+  // 会拿它打个人 monitor 端点，而业务错误不算鉴权失败、不会触发重签，会一直错到令牌过期。
+  const cachedUsable = !!hit && (teamSel
+    ? (!!state && state.team === true && state.organizationId === teamSel.org && state.projectId === teamSel.project)
+    : (!state || state.team !== true));
+  if (cachedUsable) return { ok: true, authorization: hit.token, via: "project-token", expiresAt: hit.expiresAt, cachedToken: true, team: teamSel || undefined };
 
   let error, code;
   /* 退避只对同一份登录凭据生效：重新登录换了令牌（指纹不同）即解冻，不被旧的 login_expired 冻 30 分钟 */
@@ -368,9 +397,9 @@ async function resolveQueryCredential({ channel, manualKey = null, config = null
     code = state.lastError;
   } else {
     try {
-      const minted = await discoverProjectToken(channel);
+      const minted = await discoverProjectToken(channel, { sel: teamSel });
       core.rememberToken(key, channel, minted);
-      return { ok: true, authorization: minted.accessToken, via: "project-token", expiresAt: minted.expiresAt, customer: minted.customer, team: sel || undefined };
+      return { ok: true, authorization: minted.accessToken, via: "project-token", expiresAt: minted.expiresAt, customer: minted.customer, team: teamSel || undefined };
     } catch (e) {
       checkActive();
       error = e;
@@ -468,7 +497,8 @@ function utc8StampMs(stamp) {
  *  归一化复用 quota-client.normalizeResetList；形状与个人 resetCardsOf 对齐（fiveHour/week 为未过期卡的 ms 数组）。
  *  个人 status 端点的 hasUnreadHistory/serverTime 列表端点没有，省略。 */
 async function fetchTeamResetList(sel, auth) {
-  // 没有团队 PAT（手填 key 或凭据尚未签发）时无法按团队口径鉴权：跳过，绝不拿个人 key 去试团队端点
+  // 没有团队 PAT（凭据尚未签发）时无法按团队口径鉴权：跳过。调用方只在凭据是团队 PAT（cred.team）时才走到这里，
+  // 手填 key / config-key 兜底按个人口径处理，绝不拿个人 key 去试团队端点。
   if (!auth) return null;
   const payload = await httpJson("GET", TEAM_LIST_ORIGIN + "/api/biz/customer-package-reset/list?targetType=TEAM",
     Object.assign({ authorization: auth }, teamHeaders(sel)));
@@ -480,21 +510,23 @@ async function fetchTeamResetList(sel, auth) {
 }
 
 /** 重置卡：个人 = GET /api/v1/coding-plan/reset/status（只保留未过期的卡，按过期时间升序）；
- *  团队账号（宿主已切团队套餐）= 上面的 TEAM 列表（auth 传 monitor 同款团队 PAT）。 */
-async function fetchResetStatus(channel, auth) {
-  const sel = teamSelectionOf(channel.family);
+ *  团队账号 = 上面的 TEAM 列表（auth 必须是团队 PAT）。
+ *  sel 缺省（undefined）＝读宿主 setting.json；显式 null ＝ 按个人口径（调用方判定凭据不是团队 PAT：
+ *  手填 apiKey / config-key 兜底、或快照账号记录为未切团队），绝不拿个人凭据去打团队端点。 */
+async function fetchResetStatus(channel, auth, sel) {
+  const teamSel = sel === undefined ? teamSelectionOf(channel.family) : sel;
   // 团队账号：个人 reset/status 不适用（quota-client 团队模式同样不发该端点），走 TEAM 列表
-  if (sel) return fetchTeamResetList(sel, auth);
+  if (teamSel) return fetchTeamResetList(teamSel, auth);
   const headers = zcodeBackendHeaders(channel);
   if (!headers) return null;
   const payload = await httpJson("GET", ZCODE_API_ORIGIN + "/api/v1/coding-plan/reset/status", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
   return resetCardsOf(payload, Date.now());
 }
 
-/** ZCode MCP 每日合计额度：GET /api/v1/mcp/usage */
-async function fetchMcpDaily(channel) {
+/** ZCode MCP 每日合计额度：GET /api/v1/mcp/usage；sel 语义同 fetchResetStatus */
+async function fetchMcpDaily(channel, sel) {
   // 团队账号：MCP 今日额度的团队口径无契约依据（quota-client 团队适配器同样不查该端点），暂不请求个人口径
-  if (teamSelectionOf(channel.family)) return null;
+  if ((sel === undefined ? teamSelectionOf(channel.family) : sel)) return null;
   const headers = zcodeBackendHeaders(channel);
   if (!headers) return null;
   const payload = await httpJson("GET", ZCODE_API_ORIGIN + "/api/v1/mcp/usage", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
@@ -627,10 +659,11 @@ function subscriptionTags(s) {
     billingCycle: (s && s.billingCycle) || null,
   };
 }
-async function fetchSubscription(channel, auth) {
+async function fetchSubscription(channel, auth, sel) {
   if (!channel || !channel.known) return null;
-  // 团队账号：subscription/list 的团队口径（团队 PAT 是否被该端点接受）无契约依据，暂不请求——不拿团队 PAT 乱试
-  if (teamSelectionOf(channel.family)) return null;
+  // 团队账号：subscription/list 的团队口径（团队 PAT 是否被该端点接受）无契约依据，暂不请求——不拿团队 PAT 乱试。
+  // sel 语义同 fetchResetStatus（缺省读宿主 setting.json，显式 null 按个人口径）。
+  if ((sel === undefined ? teamSelectionOf(channel.family) : sel)) return null;
   const host = core.FAMILY_HOST[channel.family];
   const token = auth || channel.familyToken;
   if (!host || !token) return null;
@@ -740,9 +773,10 @@ async function fetchMonitorQuota(host, authorization, team) {
   return normalizeMonitorQuota(payload);
 }
 
-async function tryMcpUsage(channel) {
-  // 团队账号：个人 MCP 口径不适用（团队口径无依据），跳过兜底——quotaForSource 会继续走 Start Plan / 空壳返回
-  if (teamSelectionOf(channel.family)) return null;
+async function tryMcpUsage(channel, sel) {
+  // 团队账号：个人 MCP 口径不适用（团队口径无依据），跳过兜底——quotaForSource 会继续走 Start Plan / 空壳返回。
+  // sel 语义同 fetchResetStatus（缺省读宿主 setting.json，显式 null 按个人口径）。
+  if ((sel === undefined ? teamSelectionOf(channel.family) : sel)) return null;
   const headers = zcodeBackendHeaders(channel);
   if (!headers) throw new Error("缺少 ZCode 后端凭据（zcodejwttoken / 家族 token）");
   const payload = await getWithBackoff("/api/v1/mcp/usage", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
@@ -781,14 +815,16 @@ function decorate(overview, channel, cred, extra) {
   return overview;
 }
 
-/** 顺带拉 ZCode 后端四项（重置卡/MCP 今日/Start Plan/订阅），各自 best-effort 不拖垮额度 */
-async function enrichOverview(overview, channel, cred, knownStart, knownMcp) {
+/** 顺带拉 ZCode 后端四项（重置卡/MCP 今日/Start Plan/订阅），各自 best-effort 不拖垮额度。
+ *  sel = 该来源的团队选择（缺省读宿主 setting.json；显式 null = 按个人口径）。 */
+async function enrichOverview(overview, channel, cred, knownStart, knownMcp, sel) {
   const [resetCards, mcpDaily, startPlan, subscription] = await Promise.all([
-    // auth 传 monitor 同款查询凭据：团队分支用它作为 TEAM 列表的 PAT；个人分支不用该参数
-    fetchResetStatus(channel, cred && cred.authorization).catch(() => null),
-    knownMcp === undefined ? fetchMcpDaily(channel).catch(() => null) : knownMcp,
+    // 重置卡：只有凭据确实是团队 PAT（cred.team）才走 TEAM 列表；手填 apiKey / config-key 兜底按个人口径，
+    // 绝不拿个人凭据去打团队端点（auth 传 monitor 同款查询凭据，个人分支不用该参数）
+    fetchResetStatus(channel, cred && cred.authorization, cred ? (cred.team || null) : null).catch(() => null),
+    knownMcp === undefined ? fetchMcpDaily(channel, sel).catch(() => null) : knownMcp,
     knownStart === undefined ? fetchStartPlan(channel).catch(() => null) : knownStart,
-    fetchSubscription(channel, cred && cred.authorization).catch(() => null),
+    fetchSubscription(channel, cred && cred.authorization, sel).catch(() => null),
   ]);
   overview.resetCards = resetCards;
   overview.mcpDaily = mcpDaily;
@@ -840,24 +876,26 @@ async function monitorWithRenewal(options) {
   return { overview: null, cred, error };
 }
 
-/** 按登录通道查额度（不做跨账号兜底——那会查到别人的额度）。 */
+/** 按登录通道查额度（不做跨账号兜底——那会查到别人的额度）。
+ *  source 带 teamSelection（快照账号）时按快照记录定团队口径；缺省（当前登录账号）读宿主 setting.json。 */
 async function quotaForSource(source, opts = {}) {
   const credentials = source.credentials || {};
   const channel = core.readChannel(credentials);
   if (!core.accountKeyOf(channel)) throw new Error("无法确认账号身份，请重新登录");
 
-  const options = { channel, manualKey: source.apiKey || null, config: source.config || null, retry: !!opts.retry };
+  const sel = teamSelectionFor(source, channel.family);
+  const options = { channel, manualKey: source.apiKey || null, config: source.config || null, retry: !!opts.retry, sel };
   const main = await monitorWithRenewal(options);
-  if (main.overview && !main.overview.isEmpty) return enrichOverview(main.overview, channel, main.cred);
+  if (main.overview && !main.overview.isEmpty) return enrichOverview(main.overview, channel, main.cred, undefined, undefined, sel);
   const emptyOverview = main.overview;   // 监控口径成功但 limits 为空且无 level（只开了 Start Plan 的账号）：先看兜底
 
   // Start Plan 归 ZCode 登录账号，只向 ZCode 网关发送其会话 JWT。
   const [mcp, start] = await Promise.all([
-    tryMcpUsage(channel).catch(() => null),
+    tryMcpUsage(channel, sel).catch(() => null),
     fetchStartPlan(channel).catch(() => null),
   ]);
   checkActive();
-  if (mcp) return enrichOverview(decorate(mcp, channel, {}, { fallback: true }), channel, {}, start, mcpDailyFrom(mcp));
+  if (mcp) return enrichOverview(decorate(mcp, channel, {}, { fallback: true }), channel, {}, start, mcpDailyFrom(mcp), sel);
   if (start?.plan || start?.buckets.length) {
     const summary = summarizeStartPlan(start);
     return decorate({ source: "balance", level: "start", planLabel: summary.planName || "Start Plan",
@@ -865,7 +903,7 @@ async function quotaForSource(source, opts = {}) {
   }
   // 兜底也没有：监控口径的空壳原样返回（订阅等附带数据照常），调用方按 isEmpty 处理；
   // mcp/usage 上面刚试过，不再重复请求（规格 §6）
-  if (emptyOverview) return enrichOverview(emptyOverview, channel, main.cred, start, mcp ? mcpDailyFrom(mcp) : null);
+  if (emptyOverview) return enrichOverview(emptyOverview, channel, main.cred, start, mcp ? mcpDailyFrom(mcp) : null, sel);
 
   if (main.cred.ok) throw new Error("额度查询失败：" + (main.error && main.error.message ? main.error.message : "未知错误"));
   throw new Error(main.cred.error || "无法获取查询凭据");
@@ -908,12 +946,15 @@ function savedQuotaSource(id, snapshot, apiKey) {
   const credentials = core.parseJsonText(snapshot?.credentials);
   const accountKey = core.accountKeyOf(core.readChannel(credentials));
   if (!accountKey) return null;
+  // teamSelection 随快照走：查询时按快照记录的团队选择算，绝不借用宿主当前登录账号的团队选择（旧快照缺字段按个人）。
+  const teamSelection = snapshot && Object.hasOwn(snapshot, "teamSelection") ? (snapshot.teamSelection ?? null) : null;
   return {
     key: "saved:" + accountKey + ":" + id,
-    sourceTag: fingerprint([snapshot.credentials, snapshot.config || null, apiKey || null]),
+    sourceTag: fingerprint([snapshot.credentials, snapshot.config || null, apiKey || null, teamSelection]),
     credentials,
     config: core.parseJsonText(snapshot.config),
     apiKey: apiKey || null,
+    teamSelection,
   };
 }
 
@@ -1266,18 +1307,20 @@ async function fetchDetail(source, opts = {}) {
   const empty = { quota: null, subscription: null, customer: null, modelUsage: null, toolUsage: null, resetCards: null, mcpUsage: null, planEquity: null, startPlan: null, startPlanOffer: null, performance: null, credential: null };
   if (!core.accountKeyOf(channel)) return Object.assign(base, empty, { errors: ["无法确认账号身份，请重新登录"] });
 
-  // ZCode 后端四项（zcodejwttoken；全部 best-effort：后台账号 token 过期时为 null）
+  // ZCode 后端四项（zcodejwttoken；全部 best-effort：后台账号 token 过期时为 null）。
+  // 团队选择按来源定：快照账号按快照记录，当前登录账号读宿主 setting.json。
+  const sel = teamSelectionFor(source, channel.family);
   const backendErrors = [];
   const [resetCards, mcpUsage, planProducts, startPlan] = await Promise.all([
-    fetchResetStatus(channel).catch((e) => { backendErrors.push("重置卡: " + e.message); return null; }),
-    fetchMcpDaily(channel).catch((e) => { backendErrors.push("MCP 今日额度: " + e.message); return null; }),
+    fetchResetStatus(channel, undefined, sel).catch((e) => { backendErrors.push("重置卡: " + e.message); return null; }),
+    fetchMcpDaily(channel, sel).catch((e) => { backendErrors.push("MCP 今日额度: " + e.message); return null; }),
     fetchPlanProducts(channel).catch(() => null),
     // 体验套餐余额 + 可领取预览（preview 有限流，只在详情页查）
     fetchStartPlan(channel).then(async (sp) => Object.assign({}, sp, { claimable: await fetchStartPlanClaimable(channel).catch(() => null) }))
       .catch((e) => { backendErrors.push("体验套餐: " + e.message); return null; }),
   ]);
 
-  const credOptions = { channel, manualKey: source.apiKey || null, config: source.config || null, retry: !!opts.retry };
+  const credOptions = { channel, manualKey: source.apiKey || null, config: source.config || null, retry: !!opts.retry, sel };
   const cred = await resolveQueryCredential(credOptions);
   const errors = [];
   if (!cred.ok) {

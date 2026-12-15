@@ -248,8 +248,8 @@ test("a rejected cached team PAT is invalidated and re-issued exactly once", asy
   writeSetting(teamSel("org-1", "proj-1"));
   const channel = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })));
   const planKey = core.planKeyOf(channel);
-  // 缓存里放一把同 org/project 的团队 PAT（rememberToken 本就存 organizationId/projectId）
-  core.rememberToken(planKey, channel, { keyId: TEAM_KEY_ID, accessToken: "stale-team-pat", expiresAt: Date.now() + 3600000, organizationId: "org-1", projectId: "proj-1" });
+  // 缓存里放一把同 org/project 的团队 PAT（rememberToken 落 organizationId/projectId/team 标记）
+  core.rememberToken(planKey, channel, { keyId: TEAM_KEY_ID, accessToken: "stale-team-pat", expiresAt: Date.now() + 3600000, organizationId: "org-1", projectId: "proj-1", team: true });
   const calls = mockTeamChain(t, { monitor: (auth) => (auth === "stale-team-pat" ? 401 : undefined) });
   const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) });
   assert.equal(overview.level, "max");
@@ -268,7 +268,7 @@ test("a cached PAT minted for a different org/project is not reused after switch
   const channel = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })));
   const planKey = core.planKeyOf(channel);
   // 缓存令牌属于别的 org/project（宿主切换过团队选择）：不得拿去查新选择
-  core.rememberToken(planKey, channel, { keyId: TEAM_KEY_ID, accessToken: "other-team-pat", expiresAt: Date.now() + 3600000, organizationId: "org-old", projectId: "proj-old" });
+  core.rememberToken(planKey, channel, { keyId: TEAM_KEY_ID, accessToken: "other-team-pat", expiresAt: Date.now() + 3600000, organizationId: "org-old", projectId: "proj-old", team: true });
   const calls = mockTeamChain(t);
   const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) });
   assert.equal(overview.level, "max");
@@ -483,4 +483,205 @@ test("the capsule labels the team 5-hour window (unit=3 without number) as 5H an
   // 个人形状不受影响：unit=3+number=5 → 5H；unit=3+number=1 → 1H
   assert.deepEqual(chipWindowLabels({ level: "Pro", limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 41 }] }), ["5H"]);
   assert.deepEqual(chipWindowLabels({ level: "Pro", limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 1, percentage: 41 }] }), ["1H"]);
+});
+
+/* ---------- 9. 团队 → 个人：缓存的团队 PAT 不得复用（个人口径会一直错到令牌过期） ---------- */
+
+test("a cached team PAT is not reused after switching back to personal", async (t) => {
+  const { core, quota, writeSetting, bigmodelChannel } = fixture(t);
+  const channel = bigmodelChannel();
+  const planKey = core.planKeyOf(channel);
+  core.rememberToken(planKey, channel, { keyId: TEAM_KEY_ID, accessToken: "team-pat", expiresAt: Date.now() + 3600000, organizationId: "org-1", projectId: "proj-1", team: true });
+  // 宿主已切回个人套餐：setting.json 里没有团队选择
+  writeSetting({});
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key", keyType: 1 }] },
+    mint: { code: 0, data: { accessToken: "pat.personal", expiresIn: 3600 } } });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) });
+  assert.equal(overview.level, "Pro");
+  const monitor = stepOf(calls, "/usage/quota/limit");
+  assert.equal(monitor.length, 1);
+  assert.equal(monitor[0].url.includes("?type=2"), false);
+  assert.equal(monitor[0].headers.authorization, "pat.personal", "个人口径不得复用团队 PAT");
+  assert.equal(stepOf(calls, "/access_tokens").length, 1, "按个人链重签");
+  assert.equal(core.readTokenCache()[planKey].team, false);
+});
+
+/* ---------- 10. 手填 apiKey + 宿主团队选择：保持个人口径，绝不拿个人 key 打团队端点 ---------- */
+
+test("a manual apiKey with a host team selection stays personal and never hits the TEAM reset endpoint", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  const calls = mockTeamChain(t);
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })), apiKey: "manual-key" });
+  assert.equal(overview.via, "manual");
+  assert.equal(stepOf(calls, "customer-package-reset/list?targetType=TEAM").length, 0, "个人 key 不得打团队端点");
+  assert.equal(stepOf(calls, "/api_keys").length, 0, "手填 key 不走签发链");
+  const monitor = stepOf(calls, "/usage/quota/limit");
+  assert.equal(monitor.length, 1);
+  assert.equal(monitor[0].url.includes("?type=2"), false);
+  assert.equal(monitor[0].headers.authorization, "manual-key");
+});
+
+/* ---------- 11. 快照账号按快照记录的团队选择查询，不借用宿主当前账号的选择 ---------- */
+
+test("a saved account recorded as personal is not dragged into the host's team chain", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  // 宿主当前登录的是团队账号；被查的快照记录为未切团队
+  writeSetting(teamSel("org-1", "proj-1"));
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key", keyType: 1 }] },
+    mint: { code: 0, data: { accessToken: "pat.personal", expiresIn: 3600 } } });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })), teamSelection: null });
+  assert.equal(overview.level, "Pro");
+  assert.equal(stepOf(calls, "/usage/quota/limit?type=2").length, 0);
+  assert.equal(stepOf(calls, "/api_keys").filter((c) => c.headers["Bigmodel-Organization"]).length, 0, "不得带团队头去列 key");
+});
+
+test("a saved account recorded as team uses the team chain even when the host is on a personal plan", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting({});   // 宿主当前是个人套餐
+  const calls = mockTeamChain(t);
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })),
+    teamSelection: { family: "bigmodel", kind: "team-coding-plan", organizationId: "org-1", projectId: "proj-1" } });
+  assert.equal(overview.level, "max");
+  const monitor = stepOf(calls, "/usage/quota/limit?type=2");
+  assert.equal(monitor.length, 1);
+  assert.equal(monitor[0].headers["Bigmodel-Organization"], "org-1");
+  assert.equal(stepOf(calls, "customer-package-reset/list?targetType=TEAM").length, 1);
+});
+
+test("a saved account's legacy team record is decoded the same way as the host key", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting({});
+  const calls = mockTeamChain(t, { info: { code: 0, data: { organizations: [{ organizationId: "团队 机构", projects: [{ projectId: "项目/1" }] }] } } });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })),
+    teamSelection: { family: "bigmodel", legacy: "team-plan:builtin:bigmodel-coding-plan:my-team:" + encodeURIComponent("团队 机构") + ":" + encodeURIComponent("项目/1") } });
+  assert.equal(overview.level, "max");
+  const monitor = stepOf(calls, "/usage/quota/limit?type=2");
+  assert.equal(monitor[0].headers["Bigmodel-Organization"], "团队 机构");
+  assert.equal(monitor[0].headers["Bigmodel-Project"], "项目/1");
+});
+
+test("a snapshot team record for another family is treated as personal", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting({});
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key", keyType: 1 }] },
+    mint: { code: 0, data: { accessToken: "pat.personal", expiresIn: 3600 } } });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })),
+    teamSelection: { family: "zai", kind: "team-coding-plan", organizationId: "org-1", projectId: "proj-1" } });
+  assert.equal(overview.level, "Pro");
+  assert.equal(stepOf(calls, "/usage/quota/limit?type=2").length, 0);
+});
+
+/* ---------- 12. 选择形状的边界：非团队 kind、legacy 段数不对，都不算团队 ---------- */
+
+test("a selection whose kind is not team-coding-plan is not a team selection", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting({ providerFamilyConnectionSelections: { bigmodel: { kind: "personal-coding-plan", organizationId: "org-1", projectId: "proj-1" } } });
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key", keyType: 1 }] },
+    mint: { code: 0, data: { accessToken: "pat.personal", expiresIn: 3600 } } });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) });
+  assert.equal(overview.level, "Pro");
+  assert.equal(stepOf(calls, "/usage/quota/limit?type=2").length, 0);
+});
+
+test("a malformed legacy selection with the wrong segment count is not a team selection", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  // 只有 display + org 两段（缺 project）：宿主与 quota-client 都按形状不符处理
+  writeSetting({ modelProviderFamilySelectedKeys: { bigmodel: "team-plan:builtin:bigmodel-coding-plan:my-team:" + encodeURIComponent("org-1") } });
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key", keyType: 1 }] },
+    mint: { code: 0, data: { accessToken: "pat.personal", expiresIn: 3600 } } });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) });
+  assert.equal(overview.level, "Pro");
+  assert.equal(stepOf(calls, "/usage/quota/limit?type=2").length, 0);
+});
+
+/* ---------- 13. 团队密钥条目的判定：keyType 必须是 2，路径段保留写法按缺密钥处理 ---------- */
+
+test("a key named zcode-team-api-key with another keyType is not a team key", async (t) => {
+  const { core, quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  const channel = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })));
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [Object.assign(teamKeyEntry(), { keyType: 1 })] } });
+  const out = await quota.resolveQueryCredential({ channel });
+  assert.equal(out.ok, false);
+  assert.equal(out.reason, "team_unavailable");
+  assert.equal(stepOf(calls, "/access_tokens").length, 0, "keyType 不符不得换发");
+});
+
+test("a team key id of . or .. is treated as a missing team key", async (t) => {
+  const { core, quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  const channel = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })));
+  for (const id of [".", ".."]) {
+    const calls = mockTeamChain(t, { keys: { code: 0, data: [Object.assign(teamKeyEntry(), { apiKey: id })] } });
+    const out = await quota.resolveQueryCredential({ channel });
+    assert.equal(out.reason, "team_unavailable", "路径段保留写法 " + id + " 按缺密钥处理");
+    assert.equal(stepOf(calls, "/access_tokens").length, 0);
+    t.mock.restoreAll();
+  }
+});
+
+/* ---------- 14. 团队口径的附带数据：无团队 PAT 不打 TEAM 列表；服务端时间戳按 UTC+8 解析 ---------- */
+
+test("the TEAM reset list is never requested without a team PAT", async (t) => {
+  const { quota, writeSetting, bigmodelChannel } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  const calls = mockTeamChain(t);
+  assert.equal(await quota.fetchResetStatus(bigmodelChannel(), undefined), null);
+  assert.equal(stepOf(calls, "customer-package-reset/list?targetType=TEAM").length, 0);
+});
+
+test("the TEAM reset list's last-reset stamps are parsed as server UTC+8", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  mockTeamChain(t, { resetList: JSON.stringify({ code: 0, success: true, data: {
+    fiveHourResets: [{ available: true, expireTime: "2028-01-05 09:00:00" }],
+    weekResets: [],
+    lastFiveHourResetTime: "2028-01-04 09:00:00",
+    lastWeekResetTime: "2028-01-03 09:00:00",
+  } }) });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) });
+  assert.equal(overview.resetCards.lastFiveHour, Date.parse("2028-01-04T09:00:00+08:00"));
+  assert.equal(overview.resetCards.lastWeek, Date.parse("2028-01-03T09:00:00+08:00"));
+});
+
+/* ---------- 15. 团队账号不打个人 MCP / 订阅端点（无团队口径依据，宁可不发） ---------- */
+
+test("a team account never hits the personal MCP or subscription endpoints", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  const calls = mockTeamChain(t);
+  // 带 zcodejwttoken：个人 MCP / 订阅端点此时真的发得出去，守卫一旦失效就会被记录到
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login", zcodejwttoken: "fixture-session" })) });
+  assert.equal(overview.mcpDaily, null);
+  assert.equal(overview.subscription, null);
+  assert.equal(stepOf(calls, "/api/v1/mcp/usage").length, 0);
+  assert.equal(stepOf(calls, "/api/biz/subscription/list").length, 0);
+});
+
+test("the MCP fallback is skipped for a team account whose monitor body is empty", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));
+  const calls = mockTeamChain(t, { monitor: JSON.stringify({ success: true, data: { limits: [] } }) });
+  const overview = await quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login", zcodejwttoken: "fixture-session" })) });
+  assert.equal(stepOf(calls, "/usage/quota/limit?type=2").length, 1);
+  assert.equal(stepOf(calls, "/api/v1/mcp/usage").length, 0, "团队账号不落个人 MCP 兜底");
+  assert.equal(overview.isEmpty, true);
+});
+
+/* ---------- 16. 列表路径：savedQuotaSource 必须把快照的团队选择带进查询 ---------- */
+
+test("savedQuotaSource carries the snapshot's team selection into the query", async (t) => {
+  const { quota, writeSetting } = fixture(t);
+  writeSetting(teamSel("org-1", "proj-1"));   // 宿主当前登录的是团队账号
+  const credentials = identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" });
+  // 快照记为未切团队：列表刷新必须走个人链，不被宿主的团队选择带走
+  const source = quota.savedQuotaSource("snap-1", { credentials, config: null, teamSelection: null }, null);
+  assert.equal(Object.hasOwn(source, "teamSelection"), true, "字段必须带出，否则查询会回落到宿主 setting.json");
+  assert.equal(source.teamSelection, null);
+  const calls = mockTeamChain(t, { keys: { code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key", keyType: 1 }] },
+    mint: { code: 0, data: { accessToken: "pat.personal", expiresIn: 3600 } } });
+  const overview = await quota.quotaForSource(source);
+  assert.equal(overview.level, "Pro");
+  assert.equal(stepOf(calls, "/usage/quota/limit?type=2").length, 0);
 });

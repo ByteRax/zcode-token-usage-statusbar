@@ -2,7 +2,7 @@
 /* 账号管家的快照切换 × 团队套餐选择（setting.json 的 team-coding-plan 新式 / legacy 键）：
  * 快照与切换备份随存当前登录家族团队选择的最小还原形态；切换 / 回滚把它写回目标家族的键
  * （按记录形态逐字还原，另一形态清除以免二义）；旧快照 / 备份缺该字段按个人处理（清掉目标家族
- * 的两个团队键）；启动期对账只补 providerFamilyDomain、不碰团队选择。
+ * 的两个团队键）；启动期对账按切换目标（快照 / 备份）还原团队选择，目标读不到时按个人清键。
  * 夹具照抄 tests/account-hub.test.cjs 的 fixture(t) 与 identity()。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -223,14 +223,14 @@ test("a failed setting write keeps the pre-switch team selection intact", (t) =>
   assert.equal(core.currentAccount().userId, "user-b");
 });
 
-/* ---------- 8. 启动期对账：只补 providerFamilyDomain，团队选择一字不动 ---------- */
+/* ---------- 8. 启动期对账：补 providerFamilyDomain，并按切换目标还原团队选择 ---------- */
 
-test("reconcileLastSwitch repairs only the plan family and leaves the team selection untouched", (t) => {
+test("reconcileLastSwitch clears the target family's team keys when the target cannot be read", (t) => {
   const { core, hostSettings, moved } = fixture(t);
   const second = identity("zai", "user-z");
   fs.writeFileSync(core.CREDENTIALS_FILE, second);
   const targetKey = core.accountKeyOf(core.readChannel(JSON.parse(second)));
-  // 家族不一致（setting=bigmodel、登录=zai）且两个家族的团队键都在盘上
+  // 家族不一致（setting=bigmodel、登录=zai）且两个家族的团队键都在盘上；待决记录没有 mode/id（读不到目标）
   fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "bigmodel", other: 123,
     providerFamilyConnectionSelections: { zai: teamSel("org-z", "proj-z") },
     modelProviderFamilySelectedKeys: { bigmodel: legacySel("bigmodel", "org-b", "proj-b") } }));
@@ -238,8 +238,84 @@ test("reconcileLastSwitch repairs only the plan family and leaves the team selec
   assert.deepEqual(core.reconcileLastSwitch(), { interrupted: true, repaired: true });
   const setting = readSetting(hostSettings);
   assert.equal(setting.providerFamilyDomain, "zai");   // 家族补齐
-  assert.deepEqual(setting.providerFamilyConnectionSelections.zai, { kind: "team-coding-plan", organizationId: "org-z", projectId: "proj-z" });
-  assert.equal(setting.modelProviderFamilySelectedKeys.bigmodel, legacySel("bigmodel", "org-b", "proj-b"));   // 团队选择不动
+  // 目标读不到 → 按个人处理：清掉目标家族（zai）的团队键；另一家族（bigmodel）的键原样保留
+  assert.equal(setting.providerFamilyConnectionSelections, undefined);
+  assert.equal(setting.modelProviderFamilySelectedKeys.bigmodel, legacySel("bigmodel", "org-b", "proj-b"));
   assert.equal(setting.other, 123);
   assert.deepEqual([core.readLastSwitch().state, core.readLastSwitch().outcome], ["done", "repaired"]);
+});
+
+/* ---------- 9. 对账按快照还原团队选择：凭据已写、setting.json 未写就中断的现场 ---------- */
+
+test("reconcileLastSwitch restores the target snapshot's team selection after an interrupted switch", (t) => {
+  const { core, hostSettings, moved } = fixture(t);
+  // A 的团队快照（抓快照时 setting 里是 A 的团队选择）
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "bigmodel", other: 123,
+    providerFamilyConnectionSelections: { bigmodel: teamSel("org-a", "proj-a") } }));
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-a"));
+  const { id } = core.captureSnapshot();
+  // 中断现场：凭据已是 A（写盘过了凭据这一步），setting.json 还是上一个账号的团队选择、家族字段也没同步
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "zai", other: 123,
+    providerFamilyConnectionSelections: { bigmodel: teamSel("org-old", "proj-old") } }));
+  const targetKey = core.accountKeyOf(core.readChannel(JSON.parse(identity("bigmodel", "user-a"))));
+  core.writeLastSwitch({ state: "pending", at: 1, mode: "switch", id, targetKey });
+  assert.deepEqual(core.reconcileLastSwitch(), { interrupted: true, repaired: true });
+  const setting = readSetting(hostSettings);
+  assert.equal(setting.providerFamilyDomain, "bigmodel");
+  assert.deepEqual(setting.providerFamilyConnectionSelections.bigmodel, { kind: "team-coding-plan", organizationId: "org-a", projectId: "proj-a" });
+  assert.equal(setting.other, 123);
+});
+
+/* ---------- 10. 对账（回滚模式）按备份还原团队选择 ---------- */
+
+test("reconcileLastSwitch in rollback mode restores the backup's team selection", (t) => {
+  const { core, hostSettings, moved } = fixture(t);
+  const target = identity("bigmodel", "user-a");
+  fs.writeFileSync(core.CREDENTIALS_FILE, target);
+  fs.mkdirSync(core.BACKUP_DIR, { recursive: true });
+  fs.writeFileSync(core.BACKUP_FILE, JSON.stringify({ credentials: target,
+    teamSelection: { family: "bigmodel", kind: "team-coding-plan", organizationId: "org-a", projectId: "proj-a" } }));
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "bigmodel", other: 123,
+    providerFamilyConnectionSelections: { bigmodel: teamSel("org-other", "proj-other") } }));
+  const targetKey = core.accountKeyOf(core.readChannel(JSON.parse(target)));
+  core.writeLastSwitch({ state: "pending", at: 1, mode: "rollback", id: null, targetKey });
+  assert.deepEqual(core.reconcileLastSwitch(), { interrupted: true, repaired: true });
+  assert.deepEqual(selOf(hostSettings, "bigmodel"), { kind: "team-coding-plan", organizationId: "org-a", projectId: "proj-a" });
+});
+
+/* ---------- 11. 新式还原时清掉同家族的 legacy 键（两键并存会二义） ---------- */
+
+test("restoring a new-style team selection clears the same family's legacy key", (t) => {
+  const { core, hostSettings, moved } = fixture(t);
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "bigmodel", other: 123,
+    providerFamilyConnectionSelections: { bigmodel: teamSel("org-a", "proj-a") } }));
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-a"));
+  const { id } = core.captureSnapshot();
+  // 切换前盘上两键并存（B 的新式 + 上一位留下的 legacy）：还原 A 的新式形态后 legacy 键必须被清
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "bigmodel", other: 123,
+    providerFamilyConnectionSelections: { bigmodel: teamSel("org-b", "proj-b") },
+    modelProviderFamilySelectedKeys: { bigmodel: legacySel("bigmodel", "org-old", "proj-old") } }));
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-b"));
+  core.switchSnapshot(core.loadSnapshot(id));
+  const setting = readSetting(hostSettings);
+  assert.deepEqual(setting.providerFamilyConnectionSelections.bigmodel, { kind: "team-coding-plan", organizationId: "org-a", projectId: "proj-a" });
+  assert.equal(setting.modelProviderFamilySelectedKeys, undefined);
+  assert.equal(setting.other, 123);
+});
+
+/* ---------- 12. 快照里的团队选择属于另一家族：不写入目标家族的键（按个人处理） ---------- */
+
+test("a snapshot team selection recorded for another family is not applied", (t) => {
+  const { core, hostSettings, moved } = fixture(t);
+  fs.mkdirSync(core.STORE_DIR, { recursive: true });
+  fs.writeFileSync(core.snapPath("x-fam"), JSON.stringify({ credentials: identity("bigmodel", "user-x"),
+    teamSelection: { family: "zai", kind: "team-coding-plan", organizationId: "org-z", projectId: "proj-z" } }));
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: moved, providerFamilyDomain: "bigmodel", other: 123,
+    providerFamilyConnectionSelections: { bigmodel: teamSel("org-b", "proj-b"), zai: teamSel("org-z", "proj-z") } }));
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-b"));
+  core.switchSnapshot(core.loadSnapshot("x-fam"));
+  const setting = readSetting(hostSettings);
+  assert.equal(core.currentAccount().userId, "user-x");
+  assert.equal(setting.providerFamilyConnectionSelections.bigmodel, undefined, "家族不符的记录不得写进目标家族的键");
+  assert.deepEqual(setting.providerFamilyConnectionSelections.zai, { kind: "team-coding-plan", organizationId: "org-z", projectId: "proj-z" });
 });
