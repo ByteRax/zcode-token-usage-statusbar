@@ -2592,6 +2592,1061 @@ function mktAlertHmStr(mins) {
 
 
 
+
+"use strict";
+
+
+
+const MKT_FUND_ID_RE = /^fund:CN:([0-9]{6})$/;
+
+function mktFundCodeOf(instrumentId) {
+  const m = MKT_FUND_ID_RE.exec(String(instrumentId == null ? "" : instrumentId));
+  return m ? m[1] : null;
+}
+
+ 
+function mktFundDateOf(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v == null ? "" : v).trim());
+  if (!m) return null;
+  const ts = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(ts).toISOString().slice(0, 10) === m[1] + "-" + m[2] + "-" + m[3] ? m[1] + "-" + m[2] + "-" + m[3] : null;
+}
+
+
+
+function mktNormalizeFundNav(nav) {
+  const o = nav == null ? {} : nav;
+  const pub = mktNum(o.navPublishedAt);
+  return {
+    instrumentId: o.instrumentId == null ? null : String(o.instrumentId),
+    navDate: mktFundDateOf(o.navDate),
+    navPublishedAt: pub == null ? null : Math.floor(pub),
+    unitNav: mktNum(o.unitNav),
+    accumulatedNav: mktNum(o.accumulatedNav),
+    per10kYield: mktNum(o.per10kYield),
+    sevenDayAnnualized: mktNum(o.sevenDayAnnualized),
+    currency: o.currency == null ? null : String(o.currency),
+  };
+}
+
+ 
+function mktFundManagerList(v) {
+  if (!Array.isArray(v)) return null;
+  const out = [];
+  for (const x of v) {
+    const s = String(x == null ? "" : x).trim();
+    if (s !== "") out.push(s);
+  }
+  return out.length ? out : null;
+}
+
+
+
+
+function mktNormalizeFundProfile(p) {
+  const o = p == null ? {} : p;
+  return {
+    instrumentId: o.instrumentId == null ? null : String(o.instrumentId),
+    manager: o.manager == null ? null : String(o.manager).trim() === "" ? null : String(o.manager).trim(),
+    establishedDate: mktFundDateOf(o.establishedDate),
+    fundType: o.fundType == null ? null : String(o.fundType).trim() === "" ? null : String(o.fundType).trim(),
+    scale: mktNum(o.scale),
+    scaleAsOf: mktFundDateOf(o.scaleAsOf),
+    mgmtFeeRate: mktNum(o.mgmtFeeRate),
+    custodyFeeRate: mktNum(o.custodyFeeRate),
+    riskLevel: o.riskLevel == null ? null : String(o.riskLevel).trim() === "" ? null : String(o.riskLevel).trim(),
+    managers: mktFundManagerList(o.managers),
+    currency: o.currency == null ? null : String(o.currency),
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+ 
+
+const LEDGER_SCHEMA_ID = "raxbox.market.portfolio/1";
+const LEDGER_SCHEMA_VERSION = 1;
+const LEDGER_PORTFOLIOS_MAX = 20;            
+const LEDGER_POSITIONS_MAX = 200;            
+const LEDGER_TX_MAX_PER_PORTFOLIO = 10000;   
+const LEDGER_DOC_BYTES_MAX = 1048576;        
+const LEDGER_SCALE = 100000000n;             
+const LEDGER_NAV_DIGITS = 4;                 
+const LEDGER_AMOUNT_DIGITS = 8;              
+
+const LEDGER_TX_TYPES = [
+  "OPENING", "BUY", "SELL", "SUBSCRIBE", "REDEEM", "DIVIDEND_CASH",
+  "DIVIDEND_REINVEST", "SPLIT", "FEE", "ADJUST", "REVERSAL",
+];
+const LEDGER_TX_UNSUPPORTED_TYPES = ["MERGE", "TRANSFER", "DEPOSIT", "WITHDRAW"];
+const LEDGER_INSTRUMENT_SCOPES = ["equity", "etf", "fund"];   
+
+ 
+const LEDGER_NAV_UNIT_PRICE_TYPES = Object.assign(Object.create(null), {
+  SUBSCRIBE: true, REDEEM: true, DIVIDEND_REINVEST: true,
+});
+
+ 
+const LEDGER_TX_FIELDS = Object.assign(Object.create(null), {
+  id: true, portfolioId: true, instrumentId: true, type: true, status: true,
+  tradeDate: true, effectiveDate: true, confirmedAt: true,
+  quantityDecimal: true, unitPriceDecimal: true, grossDecimal: true, feeDecimal: true,
+  currency: true, fxRateDecimal: true, fxDate: true, fxSource: true,
+  note: true, externalId: true, supersedesId: true, createdAt: true,
+});
+const LEDGER_PORTFOLIO_FIELDS = Object.assign(Object.create(null), {
+  id: true, name: true, baseCurrency: true, createdAt: true, costingMethod: true,
+});
+
+ 
+
+const PF_RE = /^(-?)(0|[1-9]\d{0,11})(?:\.(\d+))?$/;   
+
+
+
+
+function pfParse(str, digits, signed) {
+  if (typeof str !== "string" || str.length > 24) return null;
+  const m = PF_RE.exec(str);
+  if (m == null) return null;
+  const neg = m[1] === "-";
+  const frac = m[3];
+  if (frac != null && frac.length > digits) return null;
+  if (neg) {
+    if (!signed) return null;
+    if (!/[1-9]/.test(m[2] + (frac == null ? "" : frac))) return null;   
+  }
+  const fracLen = frac == null ? 0 : frac.length;
+  const pad = (frac == null ? "" : frac) + "0".repeat(digits - fracLen);   
+  const v = BigInt(m[2] + pad);
+  return neg ? -v : v;
+}
+
+ 
+function pfFormat(v) {
+  const a = v < 0n ? -v : v;
+  const i = a / LEDGER_SCALE;
+  const f = a % LEDGER_SCALE;
+  let s;
+  if (f === 0n) {
+    s = i.toString();
+  } else {
+    s = i.toString() + "." + f.toString().padStart(LEDGER_AMOUNT_DIGITS, "0").replace(/0+$/, "");
+  }
+  return (v < 0n && a !== 0n) ? "-" + s : s;
+}
+
+function pfNeg(v) { return -v; }
+function pfAdd(a, b) { return a + b; }
+function pfSub(a, b) { return a - b; }
+function pfCmp(a, b) { return a < b ? -1 : (a > b ? 1 : 0); }
+
+ 
+function pfMul(a, b) {
+  const neg = (a < 0n) !== (b < 0n);
+  const x = a < 0n ? -a : a;
+  const y = b < 0n ? -b : b;
+  const r = (x * y + LEDGER_SCALE / 2n) / LEDGER_SCALE;
+  return neg ? -r : r;
+}
+
+ 
+function pfDivRound(a, b) {
+  if (b === 0n) return null;
+  const neg = (a < 0n) !== (b < 0n);
+  const x = a < 0n ? -a : a;
+  const y = b < 0n ? -b : b;
+  const num = x * LEDGER_SCALE;
+  const r = (2n * num + y) / (2n * y);
+  return neg ? -r : r;
+}
+
+ 
+function pfAmt(str) { return str == null ? null : pfParse(str, LEDGER_AMOUNT_DIGITS, false); }
+function pfNav(str) {
+  if (str == null) return null;
+  const v4 = pfParse(str, LEDGER_NAV_DIGITS, false);
+  return v4 == null ? null : v4 * 10000n;   
+}
+
+
+
+function mktLedgerParseDecimal(str, digits, allowNegative) {
+  return pfParse(str, digits == null ? LEDGER_AMOUNT_DIGITS : digits, allowNegative === true);
+}
+function mktLedgerFormatDecimal(v) { return pfFormat(v); }
+function mktLedgerAdd(a, b) { return pfAdd(a, b); }
+function mktLedgerSub(a, b) { return pfSub(a, b); }
+function mktLedgerCmp(a, b) { return pfCmp(a, b); }
+function mktLedgerMul(a, b) { return pfMul(a, b); }
+function mktLedgerDivRound(a, b) { return pfDivRound(a, b); }
+
+ 
+
+function lfIsId(s) { return typeof s === "string" && /^[0-9A-Za-z._-]{1,64}$/.test(s); }
+function lfIsDate(s) { return typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s); }
+function lfIsShortStr(s, max) { return typeof s === "string" && s.length >= 1 && s.length <= max; }
+function lfIsCurrency(s) { return typeof s === "string" && /^[A-Za-z]{3}$/.test(s); }
+
+
+
+function lfCheckInstrumentId(raw) {
+  if (raw == null) return { ok: false, code: "invalid-input", detail: "instrumentId" };
+  const s = String(raw);
+  if (s.length > 96) return { ok: false, code: "invalid-input", detail: "instrumentId" };
+  for (let i = 0; i < LEDGER_INSTRUMENT_SCOPES.length; i++) {
+    if (s.indexOf(LEDGER_INSTRUMENT_SCOPES[i] + ":") === 0) return { ok: true, id: s };
+  }
+  if (/^[A-Za-z][A-Za-z0-9]*:/.test(s)) return { ok: false, code: "unsupported", detail: "ledger-scope" };
+  return { ok: false, code: "invalid-input", detail: "instrumentId" };
+}
+
+ 
+function lfMustNull(tx, names) {
+  for (let i = 0; i < names.length; i++) {
+    if (tx[names[i]] != null) return names[i];
+  }
+  return null;
+}
+
+ 
+
+
+
+
+function mktLedgerValidateTx(raw) {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, code: "invalid-input", detail: "tx" };
+  }
+  if (!lfIsId(raw.id)) return { ok: false, code: "invalid-input", detail: "id" };
+  if (!lfIsId(raw.portfolioId)) return { ok: false, code: "invalid-input", detail: "portfolioId" };
+  const type = raw.type;
+  if (typeof type !== "string") return { ok: false, code: "invalid-input", detail: "type" };
+  if (LEDGER_TX_TYPES.indexOf(type) < 0) {
+    return { ok: false, code: "unsupported", detail: "type", txId: raw.id };
+  }
+  if (!lfIsCurrency(raw.currency)) return { ok: false, code: "invalid-input", detail: "currency", txId: raw.id };
+  if (!lfIsDate(raw.tradeDate)) return { ok: false, code: "invalid-input", detail: "tradeDate", txId: raw.id };
+  if (raw.effectiveDate != null && !lfIsDate(raw.effectiveDate)) {
+    return { ok: false, code: "invalid-input", detail: "effectiveDate", txId: raw.id };
+  }
+  if (!lfIsShortStr(raw.createdAt, 40)) return { ok: false, code: "invalid-input", detail: "createdAt", txId: raw.id };
+  if (raw.confirmedAt != null && !lfIsShortStr(raw.confirmedAt, 40)) {
+    return { ok: false, code: "invalid-input", detail: "confirmedAt", txId: raw.id };
+  }
+  if (raw.fxDate != null && !lfIsDate(raw.fxDate)) {
+    return { ok: false, code: "invalid-input", detail: "fxDate", txId: raw.id };
+  }
+  if (raw.fxSource != null && !lfIsShortStr(raw.fxSource, 32)) {
+    return { ok: false, code: "invalid-input", detail: "fxSource", txId: raw.id };
+  }
+  if (raw.note != null && !lfIsShortStr(raw.note, 200)) {
+    return { ok: false, code: "invalid-input", detail: "note", txId: raw.id };
+  }
+  if (raw.externalId != null && !lfIsShortStr(raw.externalId, 120)) {
+    return { ok: false, code: "invalid-input", detail: "externalId", txId: raw.id };
+  }
+   
+  let fx = null;
+  if (raw.fxRateDecimal != null) {
+    fx = pfAmt(raw.fxRateDecimal);
+    if (fx == null || fx <= 0n) return { ok: false, code: "invalid-input", detail: "fxRateDecimal", txId: raw.id };
+  }
+
+  const navPrice = LEDGER_NAV_UNIT_PRICE_TYPES[type] === true;   
+  const priceDigits = navPrice ? LEDGER_NAV_DIGITS : LEDGER_AMOUNT_DIGITS;
+
+  let qty = null;
+  if (raw.quantityDecimal != null) {
+    qty = pfParse(raw.quantityDecimal, LEDGER_AMOUNT_DIGITS, type === "REVERSAL");
+    if (qty == null) return { ok: false, code: "invalid-input", detail: "quantityDecimal", txId: raw.id };
+  }
+  let gross = null;
+  if (raw.grossDecimal != null) {
+    gross = pfParse(raw.grossDecimal, LEDGER_AMOUNT_DIGITS, type === "REVERSAL");
+    if (gross == null) return { ok: false, code: "invalid-input", detail: "grossDecimal", txId: raw.id };
+  }
+  let fee = null;
+  if (raw.feeDecimal != null) {
+    fee = pfParse(raw.feeDecimal, LEDGER_AMOUNT_DIGITS, type === "REVERSAL");
+    if (fee == null) return { ok: false, code: "invalid-input", detail: "feeDecimal", txId: raw.id };
+  }
+  let price = null;
+  if (raw.unitPriceDecimal != null) {
+    price = pfParse(raw.unitPriceDecimal, priceDigits, false);
+    if (price == null) return { ok: false, code: "invalid-input", detail: "unitPriceDecimal", txId: raw.id };
+  }
+
+  let instrumentId = null;
+  if ((type !== "FEE" && type !== "REVERSAL") || raw.instrumentId != null) {
+    const ck = lfCheckInstrumentId(raw.instrumentId);
+    if (!ck.ok) return { ok: false, code: ck.code, detail: ck.detail, txId: raw.id };
+    instrumentId = ck.id;
+  }
+
+   
+  let status = null;
+  if (type === "SUBSCRIBE" || type === "REDEEM") {
+    status = raw.status;
+    if (status !== "PENDING" && status !== "CONFIRMED") {
+      return { ok: false, code: "invalid-input", detail: "status", txId: raw.id };
+    }
+  } else if (raw.status != null) {
+    return { ok: false, code: "invalid-input", detail: "status", txId: raw.id };
+  }
+
+  
+
+  let supersedesId = null;
+  if (type === "REVERSAL") {
+    if (!lfIsId(raw.supersedesId)) return { ok: false, code: "invalid-input", detail: "supersedesId", txId: raw.id };
+    supersedesId = raw.supersedesId;
+    if (supersedesId === raw.id) return { ok: false, code: "invalid-input", detail: "supersedes-self", txId: raw.id };
+    if (qty == null && gross == null && fee == null) {
+      return { ok: false, code: "invalid-input", detail: "mirror-empty", txId: raw.id };
+    }
+    if ((qty != null && qty >= 0n) || (gross != null && gross >= 0n) || (fee != null && fee >= 0n)) {
+      return { ok: false, code: "invalid-input", detail: "mirror-sign", txId: raw.id };
+    }
+  } else if (raw.supersedesId != null) {
+    return { ok: false, code: "invalid-input", detail: "supersedesId", txId: raw.id };
+  }
+
+   
+  const needPos = (v, field) => {   
+    if (v == null) return field;
+    if (v <= 0n) return field;
+    return null;
+  };
+  let bad = null;
+  switch (type) {
+    case "OPENING":   
+      bad = needPos(qty, "quantityDecimal") || (gross == null || gross < 0n ? "grossDecimal" : null)
+        || lfMustNull(raw, ["feeDecimal"]);
+      break;
+    case "BUY":
+    case "SELL":      
+      bad = needPos(qty, "quantityDecimal") || needPos(price, "unitPriceDecimal")
+        || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["grossDecimal"]);
+      break;
+    case "SUBSCRIBE": 
+      if (status === "PENDING") {
+        bad = needPos(gross, "grossDecimal") || lfMustNull(raw, ["quantityDecimal", "unitPriceDecimal", "feeDecimal"]);
+      } else {
+        bad = needPos(gross, "grossDecimal") || needPos(price, "unitPriceDecimal")
+          || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["quantityDecimal"]);
+      }
+      break;
+    case "REDEEM":    
+      if (status === "PENDING") {
+        bad = needPos(qty, "quantityDecimal") || lfMustNull(raw, ["grossDecimal", "unitPriceDecimal", "feeDecimal"]);
+      } else {
+        bad = needPos(qty, "quantityDecimal") || needPos(price, "unitPriceDecimal")
+          || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["grossDecimal"]);
+      }
+      break;
+    case "DIVIDEND_CASH":   
+      bad = needPos(gross, "grossDecimal") || (fee != null && fee < 0n ? "feeDecimal" : null)
+        || lfMustNull(raw, ["quantityDecimal", "unitPriceDecimal"]);
+      break;
+    case "DIVIDEND_REINVEST":   
+      bad = needPos(qty, "quantityDecimal") || needPos(price, "unitPriceDecimal")
+        || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["grossDecimal"]);
+      break;
+    case "SPLIT":     
+      bad = needPos(qty, "quantityDecimal") || lfMustNull(raw, ["unitPriceDecimal", "grossDecimal", "feeDecimal"]);
+      break;
+    case "ADJUST":    
+      bad = ((qty == null && gross == null) ? "quantityDecimal" : null)
+        || (qty != null && qty < 0n ? "quantityDecimal" : null)
+        || (gross != null && gross < 0n ? "grossDecimal" : null)
+        || lfMustNull(raw, ["unitPriceDecimal", "feeDecimal"]);
+      break;
+    case "FEE":       
+      bad = (fee == null || fee <= 0n ? "feeDecimal" : null)
+        || lfMustNull(raw, ["quantityDecimal", "unitPriceDecimal", "grossDecimal"]);
+      break;
+    case "REVERSAL":   
+      bad = null;
+      break;
+    default:
+      bad = "type";
+  }
+  if (bad != null) return { ok: false, code: "invalid-input", detail: bad, txId: raw.id };
+
+  const tx = {
+    id: raw.id,
+    portfolioId: raw.portfolioId,
+    instrumentId: instrumentId,
+    type: type,
+    status: status,
+    tradeDate: raw.tradeDate,
+    effectiveDate: raw.effectiveDate == null ? null : raw.effectiveDate,
+    confirmedAt: raw.confirmedAt == null ? null : raw.confirmedAt,
+    quantityDecimal: raw.quantityDecimal == null ? null : raw.quantityDecimal,
+    unitPriceDecimal: raw.unitPriceDecimal == null ? null : raw.unitPriceDecimal,
+    grossDecimal: raw.grossDecimal == null ? null : raw.grossDecimal,
+    feeDecimal: raw.feeDecimal == null ? null : raw.feeDecimal,
+    currency: raw.currency.toUpperCase(),
+    fxRateDecimal: raw.fxRateDecimal == null ? null : raw.fxRateDecimal,
+    fxDate: raw.fxDate == null ? null : raw.fxDate,
+    fxSource: raw.fxSource == null ? null : raw.fxSource,
+    note: raw.note == null ? null : raw.note,
+    externalId: raw.externalId == null ? null : raw.externalId,
+    supersedesId: supersedesId,
+    createdAt: raw.createdAt,
+  };
+  return { ok: true, tx: tx };
+}
+
+ 
+
+function mktLedgerCreateState(opts) {
+  const o = opts == null ? {} : opts;
+  return {
+    bases: o.bases != null && typeof o.bases === "object" ? o.bases : null,   
+    posMap: Object.create(null),            
+    posOrder: [],                           
+    txById: Object.create(null),            
+    effects: Object.create(null),           
+    supersededBy: Object.create(null),      
+    pendingById: Object.create(null),       
+    realizedByPortfolio: Object.create(null), 
+    txCountByPortfolio: Object.create(null),
+    openCountByPortfolio: Object.create(null),
+    pendingCountByPortfolio: Object.create(null),
+    count: 0,
+  };
+}
+
+
+
+
+function lfNeedFx(state, tx) {
+  if (state.bases == null) return false;
+  const base = state.bases[tx.portfolioId];
+  return typeof base === "string" && tx.currency !== base;
+}
+
+function lfPosKey(pid, iid, ccy) { return pid + "\u0000" + iid + "\u0000" + ccy; }
+
+function lfGetPos(state, pid, iid, ccy) {
+  return state.posMap[lfPosKey(pid, iid, ccy)] || null;
+}
+
+ 
+function lfCreatePos(state, pid, iid, ccy) {
+  if ((state.openCountByPortfolio[pid] || 0) >= LEDGER_POSITIONS_MAX) return null;
+  const key = lfPosKey(pid, iid, ccy);
+  const pos = { key: key, portfolioId: pid, instrumentId: iid, currency: ccy, qty: 0n, cost: 0n, costBase: 0n, order: state.posOrder.length };
+  state.posMap[key] = pos;
+  state.posOrder.push(key);
+  return pos;
+}
+
+
+
+
+function lfBook(state, tx, d) {
+  const pid = tx.portfolioId;
+  if (d.touchPos) {
+    let pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+    if (pos == null) {
+      pos = lfCreatePos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null) return { ok: false, code: "invalid_data", detail: "too-many-positions", txId: tx.id };
+    }
+    const newQty = pos.qty + d.qtyD;
+    const newCost = pos.cost + d.costD;
+    if (newQty < 0n) return { ok: false, code: "insufficient-position", detail: "quantity", txId: tx.id };
+    if (newCost < 0n) return { ok: false, code: "invalid_data", detail: "negative-cost", txId: tx.id };
+    const newCostBase = (pos.costBase == null || d.costBaseD == null) ? null : pos.costBase + d.costBaseD;
+    const wasOpen = pos.qty > 0n || pos.cost !== 0n;
+    pos.qty = newQty;
+    pos.cost = newCost;
+    pos.costBase = newCostBase;
+    const nowOpen = pos.qty > 0n || pos.cost !== 0n;
+    if (!wasOpen && nowOpen) state.openCountByPortfolio[pid] = (state.openCountByPortfolio[pid] || 0) + 1;
+    if (wasOpen && !nowOpen) state.openCountByPortfolio[pid] = (state.openCountByPortfolio[pid] || 0) - 1;
+  }
+  let acc = state.realizedByPortfolio[pid];
+  if (acc == null) { acc = { realized: 0n, realizedBase: 0n }; state.realizedByPortfolio[pid] = acc; }
+  acc.realized += d.realizedD;
+  acc.realizedBase = (acc.realizedBase == null || d.realizedBaseD == null) ? null : acc.realizedBase + d.realizedBaseD;
+  state.effects[tx.id] = d;
+  state.txById[tx.id] = tx;
+  return { ok: true };
+}
+
+
+
+
+function mktLedgerApplyTx(state, tx) {
+  if (state == null || tx == null || typeof tx !== "object" || tx.type == null) {
+    return { ok: false, code: "invalid-input", detail: "tx" };
+  }
+  if (state.txById[tx.id] != null) return { ok: false, code: "invalid_data", detail: "duplicate-id", txId: tx.id };
+  const pid = tx.portfolioId;
+  if ((state.txCountByPortfolio[pid] || 0) >= LEDGER_TX_MAX_PER_PORTFOLIO) {
+    return { ok: false, code: "invalid_data", detail: "too-many-transactions", txId: tx.id };
+  }
+
+  const signed = tx.type === "REVERSAL";   
+  const fx = tx.fxRateDecimal == null ? null : pfAmt(tx.fxRateDecimal);   
+  const qty = tx.quantityDecimal == null ? null : pfParse(tx.quantityDecimal, LEDGER_AMOUNT_DIGITS, signed);
+  const price = tx.unitPriceDecimal == null
+    ? null
+    : (LEDGER_NAV_UNIT_PRICE_TYPES[tx.type] === true ? pfNav(tx.unitPriceDecimal) : pfAmt(tx.unitPriceDecimal));
+  const gross = tx.grossDecimal == null ? null : pfParse(tx.grossDecimal, LEDGER_AMOUNT_DIGITS, signed);
+  const fee = tx.feeDecimal == null ? 0n : pfParse(tx.feeDecimal, LEDGER_AMOUNT_DIGITS, signed);
+  if ((tx.quantityDecimal != null && qty == null) || (tx.unitPriceDecimal != null && price == null)
+    || (tx.grossDecimal != null && gross == null) || (tx.feeDecimal != null && fee == null)
+    || (tx.fxRateDecimal != null && fx == null)) {
+    return { ok: false, code: "invalid-input", detail: "decimal", txId: tx.id };
+  }
+
+   
+  if (tx.status === "PENDING") {
+    state.pendingById[tx.id] = true;
+    state.pendingCountByPortfolio[pid] = (state.pendingCountByPortfolio[pid] || 0) + 1;
+    state.txCountByPortfolio[pid] = (state.txCountByPortfolio[pid] || 0) + 1;
+    state.count += 1;
+    return lfBook(state, tx, { touchPos: false, qtyD: 0n, costD: 0n, costBaseD: 0n, realizedD: 0n, realizedBaseD: 0n });
+  }
+
+   
+  if (tx.type === "REVERSAL") {
+    const orig = state.txById[tx.supersedesId];
+    if (orig == null) return { ok: false, code: "invalid_data", detail: "supersedes-missing", txId: tx.id };
+    if (state.supersededBy[orig.id] != null) {
+      return { ok: false, code: "invalid_data", detail: "already-superseded", txId: tx.id };
+    }
+    if (orig.instrumentId !== tx.instrumentId || orig.currency !== tx.currency || orig.portfolioId !== tx.portfolioId) {
+      return { ok: false, code: "invalid_data", detail: "mirror-mismatch", txId: tx.id };
+    }
+    const eff = state.effects[orig.id];
+    const mv = mktLedgerReversalMirror(orig, eff);
+    if (!mv.ok) return { ok: false, code: "invalid_data", detail: mv.detail, txId: tx.id };
+    const badField =
+      (mv.quantityDecimal !== (tx.quantityDecimal == null ? null : tx.quantityDecimal) ? "quantityDecimal" : null) ||
+      (mv.grossDecimal !== (tx.grossDecimal == null ? null : tx.grossDecimal) ? "grossDecimal" : null) ||
+      (mv.feeDecimal !== (tx.feeDecimal == null ? null : tx.feeDecimal) ? "feeDecimal" : null);
+    if (badField != null) return { ok: false, code: "invalid_data", detail: "mirror-" + badField, txId: tx.id };
+    const d = {
+      touchPos: eff.qtyD !== 0n || eff.costD !== 0n,
+      qtyD: -eff.qtyD,
+      costD: -eff.costD,
+      costBaseD: eff.costBaseD == null ? null : -eff.costBaseD,
+      realizedD: -eff.realizedD,
+      realizedBaseD: eff.realizedBaseD == null ? null : -eff.realizedBaseD,
+    };
+    const r = lfBook(state, tx, d);
+    if (!r.ok) return r;
+    state.supersededBy[orig.id] = tx.id;
+    if (state.pendingById[orig.id]) { delete state.pendingById[orig.id]; state.pendingCountByPortfolio[pid] = (state.pendingCountByPortfolio[pid] || 0) - 1; }
+    state.txCountByPortfolio[pid] = (state.txCountByPortfolio[pid] || 0) + 1;
+    state.count += 1;
+    return { ok: true };
+  }
+
+  let d = null;
+  const nfx = lfNeedFx(state, tx);   
+  switch (tx.type) {
+    case "OPENING": {   
+      d = { touchPos: true, qtyD: qty, costD: gross, costBaseD: !nfx ? gross : (fx == null ? null : pfMul(gross, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "BUY": {       
+      const contrib = pfAdd(pfMul(qty, price), fee);
+      d = { touchPos: true, qtyD: qty, costD: contrib, costBaseD: !nfx ? contrib : (fx == null ? null : pfMul(contrib, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "SELL":
+    case "REDEEM": {    
+      const pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null || pos.qty < qty) {
+        return { ok: false, code: "insufficient-position", detail: "quantity", txId: tx.id };
+      }
+      const qtyBefore = pos.qty;
+      const full = qty === qtyBefore;
+      const allocated = full ? pos.cost : pfDivRound(pfMul(pos.cost, qty), qtyBefore);
+      const proceeds = pfMul(qty, price);
+      const realizedD = proceeds - fee - allocated;   
+      let costBaseD = null;                           
+      let realizedBaseD = null;
+      if (!nfx) {                                     
+        const allocatedBase = pos.costBase == null ? null : (full ? pos.costBase : pfDivRound(pfMul(pos.costBase, qty), qtyBefore));
+        costBaseD = allocatedBase == null ? null : -allocatedBase;
+        realizedBaseD = realizedD;
+      } else if (fx != null && pos.costBase != null) {
+        const allocatedBase = full ? pos.costBase : pfDivRound(pfMul(pos.costBase, qty), qtyBefore);
+        costBaseD = -allocatedBase;
+        realizedBaseD = pfAdd(pfMul(proceeds, fx), -pfAdd(pfMul(fee, fx), allocatedBase));
+      }
+      d = { touchPos: true, qtyD: -qty, costD: -allocated, costBaseD: costBaseD, realizedD: realizedD, realizedBaseD: realizedBaseD };
+      break;
+    }
+    case "SUBSCRIBE": { 
+      const net = gross - fee;
+      if (net <= 0n) return { ok: false, code: "invalid-input", detail: "fee-exceeds-gross", txId: tx.id };
+      const q = pfDivRound(net, price);
+      if (q <= 0n) return { ok: false, code: "invalid_data", detail: "quantity-zero", txId: tx.id };
+      const contrib = pfAdd(pfMul(q, price), fee);
+      d = { touchPos: true, qtyD: q, costD: contrib, costBaseD: !nfx ? contrib : (fx == null ? null : pfMul(contrib, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "DIVIDEND_CASH": {   
+      d = { touchPos: false, qtyD: 0n, costD: 0n, costBaseD: 0n, realizedD: gross - fee, realizedBaseD: !nfx ? gross - fee : (fx == null ? null : pfMul(gross, fx) - pfMul(fee, fx)) };
+      break;
+    }
+    case "DIVIDEND_REINVEST": {   
+      const contrib = pfAdd(pfMul(qty, price), fee);
+      d = { touchPos: true, qtyD: qty, costD: contrib, costBaseD: !nfx ? contrib : (fx == null ? null : pfMul(contrib, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "SPLIT": {   
+      const pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null) return { ok: false, code: "invalid_data", detail: "no-position", txId: tx.id };
+      const newQty = pfMul(pos.qty, qty);
+      if (newQty === 0n && pos.cost !== 0n) {
+        return { ok: false, code: "invalid_data", detail: "split-dust", txId: tx.id };   
+      }
+      d = { touchPos: true, qtyD: newQty - pos.qty, costD: 0n, costBaseD: 0n, realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "ADJUST": {  
+      const pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null) return { ok: false, code: "invalid_data", detail: "no-position", txId: tx.id };
+      const newQty = qty == null ? pos.qty : qty;
+      const newCost = gross == null ? pos.cost : gross;
+      if (newQty === 0n && newCost !== 0n) return { ok: false, code: "invalid_data", detail: "adjust-dust", txId: tx.id };
+      const costD = newCost - pos.cost;
+      d = { touchPos: true, qtyD: newQty - pos.qty, costD: costD, costBaseD: !nfx ? costD : (fx == null ? null : pfMul(costD, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "FEE": {     
+      d = { touchPos: false, qtyD: 0n, costD: 0n, costBaseD: 0n, realizedD: -fee, realizedBaseD: !nfx ? -fee : (fx == null ? null : -pfMul(fee, fx)) };
+      break;
+    }
+    default:
+      return { ok: false, code: "unsupported", detail: "type", txId: tx.id };
+  }
+  const r = lfBook(state, tx, d);
+  if (!r.ok) return r;
+  state.txCountByPortfolio[pid] = (state.txCountByPortfolio[pid] || 0) + 1;
+  state.count += 1;
+  return { ok: true };
+}
+
+
+
+function mktLedgerReplay(transactions, opts) {
+  const state = mktLedgerCreateState(opts);
+  const list = Array.isArray(transactions) ? transactions : [];
+  for (let i = 0; i < list.length; i++) {
+    const v = mktLedgerValidateTx(list[i]);
+    if (!v.ok) {
+      return { ok: false, code: v.code, detail: v.detail, index: i, txId: v.txId == null ? null : v.txId };
+    }
+    const a = mktLedgerApplyTx(state, v.tx);
+    if (!a.ok) {
+      return { ok: false, code: a.code, detail: a.detail, index: i, txId: v.tx.id };
+    }
+  }
+  return { ok: true, state: state, positions: mktLedgerPositions(state), realizedByTx: mktLedgerRealizedByTx(state), totals: mktLedgerTotals(state) };
+}
+
+ 
+
+
+
+function mktLedgerPositions(state, portfolioId) {
+  const out = [];
+  const order = state.posOrder;
+  for (let i = 0; i < order.length; i++) {
+    const pos = state.posMap[order[i]];
+    if (pos == null) continue;
+    if (portfolioId != null && pos.portfolioId !== portfolioId) continue;
+    out.push({
+      portfolioId: pos.portfolioId,
+      instrumentId: pos.instrumentId,
+      currency: pos.currency,
+      qty: pos.qty,
+      cost: pos.cost,
+      costBase: pos.costBase,
+      avgCost: pos.qty > 0n ? pfFormat(pfDivRound(pos.cost, pos.qty)) : null,
+    });
+  }
+  return out;
+}
+
+function mktLedgerRealizedByTx(state) {
+  const out = Object.create(null);
+  const ids = Object.keys(state.effects);
+  for (let i = 0; i < ids.length; i++) {
+    const d = state.effects[ids[i]];
+    out[ids[i]] = d.realizedD === 0n ? null : pfFormat(d.realizedD);
+  }
+  return out;
+}
+
+function mktLedgerTotals(state) {
+  const out = Object.create(null);
+  const pids = Object.keys(state.realizedByPortfolio);
+  for (let i = 0; i < pids.length; i++) {
+    const pid = pids[i];
+    const acc = state.realizedByPortfolio[pid];
+    let open = 0;
+    for (let j = 0; j < state.posOrder.length; j++) {
+      const pos = state.posMap[state.posOrder[j]];
+      if (pos != null && pos.portfolioId === pid && (pos.qty > 0n || pos.cost !== 0n)) open += 1;
+    }
+    out[pid] = {
+      realized: pfFormat(acc.realized),
+      realizedBase: acc.realizedBase == null ? null : pfFormat(acc.realizedBase),
+      transactions: state.txCountByPortfolio[pid] || 0,
+      openPositions: open,
+      pending: state.pendingCountByPortfolio[pid] || 0,
+    };
+  }
+  return out;
+}
+
+ 
+
+
+
+
+
+function mktLedgerValuation(pos, priceDecimal, fxDecimal, baseCurrency) {
+  const price = priceDecimal == null ? null : pfAmt(priceDecimal);
+  let fx = null;
+  if (fxDecimal != null) {
+    fx = pfAmt(fxDecimal);
+    if (fx != null && fx <= 0n) fx = null;   
+  }
+  const needFx = typeof baseCurrency === "string" && pos.currency != null && pos.currency !== baseCurrency;
+  const qty = pos.qty;
+  const cost = pos.cost;
+  const costBase = pos.costBase;
+  const marketValue = qty === 0n ? 0n : (price == null ? null : pfMul(qty, price));
+  const unrealized = marketValue == null ? null : marketValue - cost;
+  const baseMarketValue = marketValue == null ? null : (!needFx ? marketValue : (fx == null ? null : pfMul(marketValue, fx)));
+  const baseUnrealized = baseMarketValue == null ? null : (costBase == null ? null : baseMarketValue - costBase);
+  const missing = [];
+  if (qty > 0n && price == null) missing.push("price");
+  if ((qty > 0n || cost !== 0n) && (costBase == null || (needFx && fx == null))) missing.push("fx");   
+  return {
+    qty: pfFormat(qty),
+    cost: pfFormat(cost),
+    avgCost: qty > 0n ? pfFormat(pfDivRound(cost, qty)) : null,
+    marketValue: marketValue == null ? null : pfFormat(marketValue),
+    unrealized: unrealized == null ? null : pfFormat(unrealized),
+    baseMarketValue: baseMarketValue == null ? null : pfFormat(baseMarketValue),
+    baseUnrealized: baseUnrealized == null ? null : pfFormat(baseUnrealized),
+    coverage: missing.length > 0 ? "partial" : "full",
+    missing: missing,
+  };
+}
+
+ 
+
+
+
+
+function mktLedgerReversalMirror(origTx, deltas) {
+  if (origTx == null || origTx.type == null) return { ok: false, detail: "tx" };
+  const qty = origTx.quantityDecimal == null ? null : pfAmt(origTx.quantityDecimal);
+  const gross = origTx.grossDecimal == null ? null : pfAmt(origTx.grossDecimal);
+  const feeRaw = origTx.feeDecimal == null ? null : pfAmt(origTx.feeDecimal);
+  const negStr = (v) => (v == null || v === 0n ? null : pfFormat(-v));
+  switch (origTx.type) {
+    case "OPENING":
+      return { ok: true, quantityDecimal: negStr(qty), grossDecimal: negStr(gross), feeDecimal: null };
+    case "BUY":
+    case "SELL":
+    case "REDEEM":
+    case "DIVIDEND_REINVEST": {
+      const price = origTx.unitPriceDecimal == null
+        ? null
+        : (LEDGER_NAV_UNIT_PRICE_TYPES[origTx.type] === true ? pfNav(origTx.unitPriceDecimal) : pfAmt(origTx.unitPriceDecimal));
+      if (qty == null || price == null) return { ok: false, detail: "mirror-fields" };
+      return { ok: true, quantityDecimal: negStr(qty), grossDecimal: negStr(pfMul(qty, price)), feeDecimal: negStr(feeRaw) };
+    }
+    case "SUBSCRIBE": {
+      if (gross == null) return { ok: false, detail: "mirror-fields" };
+      if (origTx.status === "PENDING") {   
+        return { ok: true, quantityDecimal: null, grossDecimal: negStr(gross), feeDecimal: negStr(feeRaw) };
+      }
+      const price = pfNav(origTx.unitPriceDecimal);
+      if (price == null) return { ok: false, detail: "mirror-fields" };
+      const q = pfDivRound(gross - (feeRaw == null ? 0n : feeRaw), price);   
+      return { ok: true, quantityDecimal: negStr(q), grossDecimal: negStr(gross), feeDecimal: negStr(feeRaw) };
+    }
+    case "DIVIDEND_CASH":
+      return { ok: true, quantityDecimal: null, grossDecimal: negStr(gross), feeDecimal: negStr(feeRaw) };
+    case "SPLIT":
+      return { ok: true, quantityDecimal: negStr(qty), grossDecimal: null, feeDecimal: null };
+    case "FEE":
+      return { ok: true, quantityDecimal: null, grossDecimal: null, feeDecimal: negStr(feeRaw) };
+    case "ADJUST": {
+      if (deltas == null) return { ok: false, detail: "mirror-needs-deltas" };
+      return { ok: true, quantityDecimal: negStr(deltas.qtyD), grossDecimal: negStr(deltas.costD), feeDecimal: null };
+    }
+    case "REVERSAL": {
+      if (deltas == null) return { ok: false, detail: "mirror-needs-deltas" };
+      return {
+        ok: true,
+        quantityDecimal: negStr(deltas.qtyD),
+        grossDecimal: negStr(deltas.costD),
+        feeDecimal: negStr(deltas.realizedD),
+      };
+    }
+    default:
+      return { ok: false, detail: "type" };
+  }
+}
+
+ 
+function mktLedgerEffectsOf(state, txId) {
+  if (state == null || txId == null) return null;
+  return state.effects[txId] == null ? null : state.effects[txId];
+}
+
+
+
+function mktLedgerConfirmPending(pendingTx, confirmed) {
+  if (pendingTx == null || typeof pendingTx !== "object") return { ok: false, code: "invalid-input", detail: "tx" };
+  if (pendingTx.status !== "PENDING" || (pendingTx.type !== "SUBSCRIBE" && pendingTx.type !== "REDEEM")) {
+    return { ok: false, code: "invalid-input", detail: "status" };
+  }
+  const c = confirmed == null ? {} : confirmed;
+  const cand = Object.assign({}, pendingTx, {
+    status: "CONFIRMED",
+    unitPriceDecimal: c.unitPriceDecimal == null ? null : c.unitPriceDecimal,
+    feeDecimal: c.feeDecimal == null ? null : c.feeDecimal,
+    effectiveDate: c.effectiveDate == null ? (pendingTx.effectiveDate == null ? pendingTx.tradeDate : pendingTx.effectiveDate) : c.effectiveDate,
+    confirmedAt: c.confirmedAt == null ? pendingTx.confirmedAt : c.confirmedAt,
+  });
+  if (pendingTx.type === "SUBSCRIBE") cand.quantityDecimal = null;   
+  if (pendingTx.type === "REDEEM") cand.grossDecimal = null;         
+  return mktLedgerValidateTx(cand);
+}
+
+ 
+
+
+
+
+
+
+
+function mktLedgerNormalizeDoc(raw, prevRevision) {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, quarantine: true, reason: "not-object" };
+  }
+  if (raw.schema !== LEDGER_SCHEMA_ID) return { ok: false, quarantine: true, reason: "schema" };
+  if (raw.version !== LEDGER_SCHEMA_VERSION) return { ok: false, quarantine: true, reason: "version" };
+  if (typeof raw.revision !== "number" || !Number.isSafeInteger(raw.revision) || raw.revision < 0) {
+    return { ok: false, quarantine: true, reason: "revision" };
+  }
+  if (prevRevision != null && raw.revision < prevRevision) {
+    return { ok: false, quarantine: true, reason: "revision-monotonic" };
+  }
+  if (!Array.isArray(raw.portfolios)) return { ok: false, quarantine: true, reason: "portfolios" };
+  if (raw.portfolios.length > LEDGER_PORTFOLIOS_MAX) {
+    return { ok: false, quarantine: true, reason: "too-many-portfolios" };
+  }
+  if (!Array.isArray(raw.transactions)) return { ok: false, quarantine: true, reason: "transactions" };
+
+  const portfolios = [];
+  const pidSeen = Object.create(null);
+  for (let i = 0; i < raw.portfolios.length; i++) {
+    const p = raw.portfolios[i];
+    if (p == null || typeof p !== "object" || Array.isArray(p)) {
+      return { ok: false, quarantine: true, reason: "portfolio-shape" };
+    }
+    if (!lfIsId(p.id)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (pidSeen[p.id]) return { ok: false, quarantine: true, reason: "duplicate-portfolio" };
+    pidSeen[p.id] = true;
+    if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsShortStr(p.createdAt, 40)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (p.costingMethod !== "WAC") return { ok: false, quarantine: true, reason: "unsupported-costing" };
+    const np = {
+      id: p.id, name: p.name, baseCurrency: p.baseCurrency.toUpperCase(),
+      createdAt: p.createdAt, costingMethod: p.costingMethod,
+    };
+    lfKeepUnknown(np, p, LEDGER_PORTFOLIO_FIELDS);
+    portfolios.push(np);
+  }
+
+  const transactions = [];
+  const idSeen = Object.create(null);
+  const perPortfolio = Object.create(null);
+  for (let i = 0; i < raw.transactions.length; i++) {
+    const v = mktLedgerValidateTx(raw.transactions[i]);
+    if (!v.ok) return { ok: false, quarantine: true, reason: "transaction@" + i + ":" + v.code + ":" + v.detail };
+    if (idSeen[v.tx.id]) return { ok: false, quarantine: true, reason: "duplicate-transaction" };
+    idSeen[v.tx.id] = true;
+    if (!pidSeen[v.tx.portfolioId]) return { ok: false, quarantine: true, reason: "orphan-transaction" };
+    perPortfolio[v.tx.portfolioId] = (perPortfolio[v.tx.portfolioId] || 0) + 1;
+    if (perPortfolio[v.tx.portfolioId] > LEDGER_TX_MAX_PER_PORTFOLIO) {
+      return { ok: false, quarantine: true, reason: "too-many-transactions" };
+    }
+    const nt = Object.assign({}, v.tx);
+    lfKeepUnknown(nt, raw.transactions[i], LEDGER_TX_FIELDS);
+    transactions.push(nt);
+  }
+
+  const doc = { schema: LEDGER_SCHEMA_ID, version: LEDGER_SCHEMA_VERSION, revision: raw.revision, portfolios: portfolios, transactions: transactions };
+  lfKeepUnknown(doc, raw, Object.assign(Object.create(null), {
+    schema: true, version: true, revision: true, portfolios: true, transactions: true,
+  }));
+  return { ok: true, doc: doc, counts: { portfolios: portfolios.length, transactions: transactions.length, perPortfolio: perPortfolio } };
+}
+
+ 
+function lfKeepUnknown(norm, raw, known) {
+  const keys = Object.keys(raw);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (mktIsOwn(known, k) == null && mktIsOwn(norm, k) == null) norm[k] = raw[k];
+  }
+}
+
+ 
+
+
+
+
+function mktLedgerPreviewImport(existingIds, incoming) {
+  const seen = Object.create(null);
+  if (Array.isArray(existingIds)) {
+    for (let i = 0; i < existingIds.length; i++) seen[existingIds[i]] = true;
+  }
+  const list = Array.isArray(incoming) ? incoming : [];
+  const duplicates = [];
+  const rejected = [];
+  const accepted = [];
+  for (let i = 0; i < list.length; i++) {
+    const raw = list[i];
+    const id = raw != null && typeof raw === "object" && typeof raw.id === "string" ? raw.id : null;
+    if (id != null && seen[id]) {
+      duplicates.push({ index: i, id: id });
+      continue;
+    }
+    const v = mktLedgerValidateTx(raw);
+    if (!v.ok) {
+      rejected.push({ index: i, id: id, reason: v.code + ":" + v.detail });
+      continue;
+    }
+    if (id != null) seen[id] = true;
+    accepted.push(v.tx);
+  }
+  return {
+    valid: duplicates.length === 0 && rejected.length === 0,
+    duplicates: duplicates,
+    rejected: rejected,
+    accepted: accepted,
+    counts: { total: list.length, accepted: accepted.length, rejected: rejected.length, duplicates: duplicates.length },
+  };
+}
+
+ 
+function mktLedgerImportSort(transactions) {
+  const list = Array.isArray(transactions) ? transactions : [];
+  const idx = list.map(function (t, i) { return [t, i]; });
+  idx.sort(function (a, b) {
+    const ca = String(a[0] && a[0].createdAt != null ? a[0].createdAt : "");
+    const cb = String(b[0] && b[0].createdAt != null ? b[0].createdAt : "");
+    if (ca < cb) return -1;
+    if (ca > cb) return 1;
+    return a[1] - b[1];
+  });
+  return idx.map(function (p) { return p[0]; });
+}
+
+
+
+function mktLedgerParseCsv(text) {
+  if (typeof text !== "string") return { rows: [] };
+  const s = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQ = false;
+  let dirty = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (inQ) {
+      if (c === "\"") {
+        if (s.charAt(i + 1) === "\"") { cell += "\""; i += 1; } else { inQ = false; }
+      } else {
+        cell += c;
+      }
+    } else if (c === "\"") {
+      inQ = true;
+      dirty = true;
+    } else if (c === ",") {
+      row.push(cell);
+      cell = "";
+      dirty = true;
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && s.charAt(i + 1) === "\n") i += 1;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      dirty = false;
+    } else {
+      cell += c;
+      dirty = true;
+    }
+  }
+  if (dirty || row.length > 0) { row.push(cell); rows.push(row); }
+  return { rows: rows };
+}
+
+
+
+function mktLedgerSanitizeCsvRows(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const sanitized = [];
+  const out = list.map(function (row, ri) {
+    return (Array.isArray(row) ? row : [row]).map(function (cell, ci) {
+      const c = cell == null ? "" : String(cell);
+      if (c.length > 0 && (c.charAt(0) === "=" || c.charAt(0) === "+" || c.charAt(0) === "-" || c.charAt(0) === "@" || c.charAt(0) === "\t")) {
+        sanitized.push({ row: ri, col: ci });
+        return "'" + c;
+      }
+      return c;
+    });
+  });
+  return { rows: out, sanitized: sanitized, count: sanitized.length };
+}
+
+
+
 "use strict";
 
  
@@ -8188,6 +9243,506 @@ function mktHithinkCreate(instruments) {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_TT_SEARCH_URL = "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx";
+const PROV_TT_NAV_URL = "https://fundf10.eastmoney.com/jjjz_";
+const PROV_TT_PROFILE_URL = "https://fund.eastmoney.com/";
+
+
+
+function provTtNumCell(text) {
+  const s = String(text == null ? "" : text).trim();
+  if (s === "" || s === "--" || s === "—" || s === "-") return null;
+  const n = Number(s.replace(/,/g, "").replace(/%\s*$/, ""));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+ 
+function provTtStr(v) {
+  const s = String(v == null ? "" : v).trim();
+  return s === "" ? null : s;
+}
+
+ 
+function provTtCellText(html) {
+  const s = String(html == null ? "" : html)
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return " "; } })
+    .replace(/&#(\d+);/g, (m, d) => { try { return String.fromCodePoint(Number(d)); } catch (e) { return " "; } })
+    .replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"").replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s;
+}
+
+ 
+function provTtRows(html) {
+  const clean = String(html == null ? "" : html)
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ");
+  const rows = [];
+  const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rm;
+  while ((rm = rowRe.exec(clean)) != null) {
+    const cells = [];
+    const cellRe = /<t([hd])\b[^>]*>([\s\S]*?)<\/t\1>/gi;
+    let cm;
+    while ((cm = cellRe.exec(rm[1])) != null) cells.push({ th: cm[1].toLowerCase() === "h", text: provTtCellText(cm[2]) });
+    if (cells.length) rows.push(cells);
+  }
+  return rows;
+}
+
+ 
+function provTtCnDate(text) {
+  const m = /(\d{4})[年./\-](\d{1,2})[月./\-](\d{1,2})/.exec(String(text == null ? "" : text));
+  if (!m) return null;
+  const iso = m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+  return mktFundDateOf(iso);
+}
+
+function provTtPct(text) {
+  const m = /([\d.]+)\s*%/.exec(String(text == null ? "" : text));
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+ 
+function provTtScaleYi(text) {
+  const m = /([\d,]+(?:\.\d+)?)\s*亿(?!份)/.exec(String(text == null ? "" : text));
+  const n = m ? Number(m[1].replace(/,/g, "")) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+function provTtManagerList(text) {
+  const s = provTtStr(text);
+  if (s == null) return null;
+  const out = [];
+  for (const part of s.split(/[、,，;；\s]+/)) {
+    const t = part.trim();
+    if (t !== "") out.push(t);
+  }
+  return out.length ? out : null;
+}
+
+ 
+function provTtNavColOf(thText) {
+  if (thText === "净值日期") return "date";
+  if (thText === "单位净值") return "unit";
+  if (thText === "累计净值") return "accum";
+  if (thText.indexOf("每万份收益") >= 0) return "per10k";
+  if (thText.indexOf("7日年化") >= 0) return "sevenDay";
+  if (thText.indexOf("日增长率") >= 0) return "changePct";
+  return null;
+}
+
+
+
+
+
+function provTtNavParse(html, instrumentId) {
+  const rows = provTtRows(html);
+  for (let i = 0; i < rows.length; i++) {
+    const head = rows[i];
+    if (!head.some((c) => c.th)) continue;
+    const cols = head.map((c) => (c.th ? provTtNavColOf(c.text) : null));
+    const hasDate = cols.indexOf("date") >= 0;
+    const money = cols.indexOf("per10k") >= 0 || cols.indexOf("sevenDay") >= 0;
+    if (!hasDate || (!money && cols.indexOf("unit") < 0)) continue;
+    for (let j = i + 1; j < rows.length; j++) {
+      const tds = rows[j].filter((c) => !c.th);
+      if (rows[j].some((c) => c.th)) break;                     
+      if (tds.length !== head.length) continue;                 
+      const dateIdx = cols.indexOf("date");
+      const navDate = mktFundDateOf(tds[dateIdx].text);
+      if (!navDate) continue;                                   
+      const vals = {};
+      let bad = false;
+      for (let k = 0; k < cols.length; k++) {
+        const col = cols[k];
+        if (col == null || col === "date") continue;
+        const n = provTtNumCell(tds[k].text);
+        if (n === undefined) { bad = true; break; }             
+        vals[col] = n;
+      }
+      if (bad) continue;
+      return mktNormalizeFundNav({
+        instrumentId,
+        navDate,
+        navPublishedAt: null,                                   
+        unitNav: vals.unit != null ? vals.unit : null,          
+        accumulatedNav: vals.accum != null ? vals.accum : null,
+        per10kYield: vals.per10k != null ? vals.per10k : null,
+        sevenDayAnnualized: vals.sevenDay != null ? vals.sevenDay : null,
+        currency: "CNY",
+      });
+    }
+  }
+  throw mktErr("parse", "tiantian nav: net-value table not found or unusable");
+}
+
+
+
+const PROV_TT_PROFILE_FIELDS = [
+  { key: "manager", labels: ["基金管理人"] },
+  { key: "establishedDate", labels: ["成立日期", "成立日", "成立日期/规模"] },
+  { key: "fundType", labels: ["基金类型"] },
+  { key: "scale", labels: ["资产规模", "最新规模"] },
+  { key: "mgmtFeeRate", labels: ["管理费率"] },
+  { key: "custodyFeeRate", labels: ["托管费率"] },
+  { key: "riskLevel", labels: ["风险等级", "风险收益特征"] },
+  { key: "managers", labels: ["基金经理人", "基金经理"] },
+];
+
+ 
+function provTtProfileParse(html) {
+  const rows = provTtRows(html);
+  const got = {};
+  let matched = 0;
+  for (const cells of rows) {
+    for (let i = 0; i < cells.length; i++) {
+      if (!cells[i].th) continue;
+      const field = PROV_TT_PROFILE_FIELDS.find((f) => f.labels.indexOf(cells[i].text) >= 0);
+      if (!field || got[field.key] !== undefined) continue;
+      const td = cells.slice(i + 1).find((c) => !c.th);
+      if (!td) continue;
+      got[field.key] = td.text;
+      matched++;
+    }
+  }
+  if (!matched) throw mktErr("parse", "tiantian profile: no known labels on page");
+  const scaleAsOf = got.scale != null ? provTtCnDate(got.scale) : null;
+  return {
+    manager: provTtStr(got.manager),
+    establishedDate: got.establishedDate != null ? provTtCnDate(got.establishedDate) : null,
+    fundType: provTtStr(got.fundType),
+    scale: got.scale != null ? provTtScaleYi(got.scale) : null,
+    scaleAsOf,
+    mgmtFeeRate: got.mgmtFeeRate != null ? provTtPct(got.mgmtFeeRate) : null,
+    custodyFeeRate: got.custodyFeeRate != null ? provTtPct(got.custodyFeeRate) : null,
+    riskLevel: provTtStr(got.riskLevel),
+    managers: got.managers != null ? provTtManagerList(got.managers) : null,
+  };
+}
+
+function mktTiantianFundCreate(instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  const ids = [];
+  for (const ins of all) {
+    if (!ins || typeof ins.id !== "string") continue;
+    if (ins.kind !== "fund" || !mktFundCodeOf(ins.id)) continue;   
+    ids.push(ins.id);
+  }
+  function symbolFor(instrumentId) {
+    return mktFundCodeOf(instrumentId);                            
+  }
+
+  const manifest = {
+    id: "tiantian",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.tiantian,
+    attribution: "天天基金（东方财富）",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "fund.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "fund.nav.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      { capability: "fund.profile", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+       
+    ],
+  };
+
+   
+  const deadlineOf = new WeakMap();
+  function deadlineAtOf(call) {
+    let at = deadlineOf.get(call);
+    if (at == null) {
+      const dm = call.deadlineMs;
+      at = Date.now() + (Number.isFinite(dm) ? Math.min(MKT_LIMITS.requestMs, Math.max(1, dm)) : MKT_LIMITS.requestMs);
+      deadlineOf.set(call, at);
+    }
+    return at;
+  }
+
+  async function fetchText(url, limitBytes, capability, call, deadlineLeft) {
+    let res;
+    try {
+      res = await call.transport.fetch(url, { method: "GET", limitBytes },
+        Object.assign({}, call, { deadlineMs: Math.max(1, deadlineLeft) }));
+    } catch (e) { throw provWrapErr(e, "tiantian", capability); }
+    return provDecodeUtf8(res.bytes);
+  }
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    const nowMs = call && call.now != null ? call.now : Date.now();
+    try {
+      if (cap === "fund.search") {
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { items: [], hasMore: false, providerTimestamp: nowMs };   
+        const limit = Math.min(50, Math.max(1, Math.floor(Number(params.limit)) || 20));
+        const offset = Math.min(2000, Math.max(0, Math.floor(Number(params.offset)) || 0));
+        const q = encodeURIComponent(kw);
+         
+        if (/%(?:2f|5c|00|25)/i.test(q) || (PROV_TT_SEARCH_URL + "?m=1&key=" + q).length > MKT_LIMITS.urlMax) {
+          return { items: [], hasMore: false, providerTimestamp: nowMs };
+        }
+        const body = await fetchText(PROV_TT_SEARCH_URL + "?m=1&key=" + q, 256 * 1024, cap, call, deadlineAtOf(call) - Date.now());
+        const env = provParseJson(body, "tiantian search JSON 解析失败");
+        if (!env || typeof env !== "object" || Array.isArray(env)) throw mktErr("parse", "tiantian search: unexpected envelope");
+        const errCode = provNum(env.ErrCode);
+        if (errCode == null) throw mktErr("parse", "tiantian search: envelope without ErrCode");
+        if (errCode !== 0) throw mktErr("unavailable", "tiantian search: upstream error", { detail: "upstream-" + errCode });   
+        if (!Array.isArray(env.Datas)) throw mktErr("parse", "tiantian search: unexpected shape");
+        const usable = [];
+        const seen = Object.create(null);
+        for (const r of env.Datas) {
+          const o = r == null || typeof r !== "object" ? {} : r;
+          const code = String(o.CODE == null ? "" : o.CODE);
+          if (!/^[0-9]{6}$/.test(code) || seen[code]) continue;      
+          seen[code] = true;
+          usable.push({
+            code,
+            name: provTtStr(o.NAME),
+            category: provTtStr(o.CATEGORYDESC) != null ? provTtStr(o.CATEGORYDESC)
+              : (o.CATEGORY == null ? null : String(o.CATEGORY)),
+            jp: provTtStr(o.JP),
+          });
+        }
+        const page = usable.slice(offset, offset + limit);
+        return { items: page, hasMore: usable.length > offset + page.length, providerTimestamp: nowMs };
+      }
+      if (cap === "fund.nav.latest") {
+        const idsIn = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+        if (!idsIn.length || idsIn.length > MKT_LIMITS.batchMax) throw mktErr("invalid_data", "tiantian nav: batch size out of range");
+        const navs = [];
+        const failures = [];
+        let firstErr = null;
+        let dead = false;
+        for (const id of idsIn) {
+          const code = mktFundCodeOf(id);
+          if (!code) {
+            const e = mktErr("unsupported", "tiantian nav: not a fund instrument");
+            failures.push({ instrumentId: id, code: e.code, message: e.message });
+            if (!firstErr) firstErr = e;
+            continue;
+          }
+          if (dead) {                                                
+            failures.push({ instrumentId: id, code: "timeout", message: "tiantian nav: query deadline reached" });
+            continue;
+          }
+          const left = deadlineAtOf(call) - Date.now();
+          if (left <= 0) {
+            dead = true;
+            if (!firstErr) firstErr = mktErr("timeout", "tiantian nav: query deadline reached");
+            failures.push({ instrumentId: id, code: "timeout", message: "tiantian nav: query deadline reached" });
+            continue;
+          }
+          try {
+            const html = await fetchText(PROV_TT_NAV_URL + code + ".html", 512 * 1024, cap, call, left);
+            navs.push(provTtNavParse(html, id));
+          } catch (e) {
+            if (e instanceof MarketError && e.code === "cancelled") throw e;   
+            if (!firstErr) firstErr = e;
+            failures.push({ instrumentId: id, code: e instanceof MarketError ? e.code : "network", message: e instanceof MarketError ? e.message : "request failed" });
+            continue;                                                
+          }
+        }
+        if (!navs.length) throw firstErr || mktErr("unavailable", "tiantian nav: no usable rows", { detail: "empty-series" });
+        return { navs, failures, providerTimestamp: null };
+      }
+      if (cap === "fund.profile") {
+        const code = mktFundCodeOf(request.instrumentId);
+        if (!code) throw mktErr("unsupported", "tiantian profile: not a fund instrument");
+        const html = await fetchText(PROV_TT_PROFILE_URL + code + ".html", 512 * 1024, cap, call, deadlineAtOf(call) - Date.now());
+        const fields = provTtProfileParse(html);
+        return {
+          profile: mktNormalizeFundProfile(Object.assign({ instrumentId: request.instrumentId, currency: "CNY" }, fields)),
+          providerTimestamp: null,                                   
+          warnings: ["profile-disclosure-snapshot"],
+        };
+      }
+      throw mktErr("unsupported", "tiantian: capability not declared");
+    } catch (e) {
+      throw provWrapErr(e, "tiantian", cap);
+    }
+  }
+
+  return {
+    id: "tiantian",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get";
+const PROV_DC_PAGE_MAX = 50;
+const PROV_DC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+ 
+const PROV_DC_LISTS = Object.create(null);
+PROV_DC_LISTS.lhb = {
+  reportName: "RPT_DAILYBILLBOARD_DETAILSNEW",
+  dateField: "TRADE_DATE",
+  fields: ["SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "TRADE_DATE", "MARKET", "CLOSE_PRICE", "CHANGE_RATE",
+    "TURNOVERRATE", "FREE_MARKET_CAP", "BILLBOARD_DEAL_AMT", "BILLBOARD_BUY_AMT", "BILLBOARD_SELL_AMT",
+    "BILLBOARD_NET_AMT", "DEAL_AMOUNT_RATIO", "EXPLANATION", "BUY_SEAT_NEW", "SELL_SEAT_NEW"],
+};
+PROV_DC_LISTS.dazong = {
+  reportName: "RPT_DATA_BLOCKTRADE",
+  dateField: "TRADE_DATE",
+  fields: ["SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "SECURITY_TYPE", "TRADE_DATE", "DEAL_PRICE",
+    "DEAL_VOLUME", "DEAL_AMT", "PREMIUM_RATIO", "BUYER_NAME", "SELLER_NAME", "CLOSE_PRICE", "CHANGE_RATE"],
+};
+
+ 
+function provDcClamp(v, lo, hi, dflt) {
+  const n = Math.floor(Number(v));
+  return v != null && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+}
+
+
+
+function provDcPickRow(row, fields) {
+  const src = row == null || typeof row !== "object" ? {} : row;
+  const out = {};
+  for (const f of fields) {
+    const v = src[f];
+    if (typeof v === "string") out[f] = v === "" ? null : v;
+    else if (typeof v === "number") out[f] = Number.isFinite(v) ? v : null;
+    else out[f] = null;
+  }
+  return out;
+}
+
+
+
+function provDcUnwrap(body, listKey) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw mktErr("parse", "eastmoney-data " + listKey + ": unexpected envelope");
+  }
+  if (body.success !== true) {
+    const code = provNum(body.code);
+    throw mktErr("invalid_data", "eastmoney-data " + listKey + ": " + mktScrubText(body.message != null ? body.message : "upstream refused"),
+      { detail: "upstream-" + (code == null ? "unknown" : String(code)) });
+  }
+  const result = body.result == null ? { pages: 0, data: [], count: 0 } : body.result;
+  if (!result || typeof result !== "object" || Array.isArray(result) || !Array.isArray(result.data)) {
+    throw mktErr("parse", "eastmoney-data " + listKey + ": unexpected result");
+  }
+  return result;
+}
+
+function mktEastmoneyDataCreate(instruments) {   
+  const manifest = {
+    id: "eastmoney-data",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY["eastmoney-data"],
+    attribution: "东方财富数据中心",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "disclosure.list", instrumentIds: null, quality: "live", limits: { pageSizeMax: PROV_DC_PAGE_MAX, maxBodyBytes: 512 * 1024, lists: ["lhb", "dazong"] } },
+       
+    ],
+  };
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    try {
+      if (cap !== "disclosure.list") throw mktErr("unsupported", "eastmoney-data: capability not declared");
+      const params = request.params || {};
+      const entry = mktIsOwn(PROV_DC_LISTS, params.list);
+      if (!entry) throw mktErr("unsupported", "eastmoney-data: list not implemented");
+       
+      const date = typeof params.date === "string" ? params.date : "";
+      if (!PROV_DC_DATE_RE.test(date)) {
+        throw mktErr("invalid_data", "eastmoney-data: date required (YYYY-MM-DD)", { detail: "bad-date" });
+      }
+       
+      const pageSize = provDcClamp(params.limit, 1, PROV_DC_PAGE_MAX, 20);
+      const offset = provDcClamp(params.offset, 0, 10000, 0);
+      const pageNumber = Math.floor(offset / pageSize) + 1;   
+      const drop = offset % pageSize;                          
+      const nowMs = call && call.now != null ? call.now : Date.now();
+      const url = PROV_DC_URL + "?reportName=" + entry.reportName + "&columns=ALL&source=WEB&client=WEB&filter=" +
+        encodeURIComponent("(" + entry.dateField + "='" + date + "')") +
+        "&pageSize=" + String(pageSize) + "&pageNumber=" + String(pageNumber);
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes: 512 * 1024 }, call);
+      const body = provParseJson(provDecodeUtf8(res.bytes), "eastmoney-data " + params.list + " JSON 解析失败");
+      const result = provDcUnwrap(body, params.list);
+      const rows = result.data.slice(drop, drop + pageSize).map((r) => provDcPickRow(r, entry.fields));
+      return {
+        list: params.list,
+        date,
+        rows,
+        total: provNum(result.count),
+        pages: provNum(result.pages),
+        providerTimestamp: nowMs,
+      };
+    } catch (e) {
+       
+      throw provWrapErr(e, "eastmoney-data", cap);
+    }
+  }
+
+  return {
+    id: "eastmoney-data",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    execute,
+  };
+}
+
+
+
+
+
 "use strict";
 
 function mktCreateFlights() {
@@ -11213,6 +12768,203 @@ function mktCreateMetrics(opts) {
     percentiles,
     updatedAt: now,
   };
+}
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const SVC_FUND_NAV_BUCKET = "fundamental";       
+const SVC_FUND_NAV_KEY = "fundnav|";
+
+function mktCreateFunds(env) {
+  const now = env.now;
+  const query = env.query;                       
+  const cache = env.cache;                       
+  const generationOf = typeof env.generation === "function" ? env.generation
+    : (env.generation == null ? () => null : () => env.generation);
+
+  function navEnvelope(id, data, src, timing, quality, error) {
+    return mktMakeResult(data, {
+      source: src,
+      timing,
+      quality,
+      error,
+      generation: generationOf(),
+    });
+  }
+
+   
+  async function navLatest(instrumentIds) {
+    const ids = Array.isArray(instrumentIds) ? instrumentIds.filter((x) => typeof x === "string" && x !== "") : [];
+    if (!ids.length) {
+      return [navEnvelope(null, null, { providerId: null }, { fetchedAt: now(), providerTimestamp: null },
+        { status: "unavailable", freshness: "unknown" }, { code: "invalid_data", message: "fund nav: instrumentIds required", retryAt: null })];
+    }
+    const out = new Array(ids.length);
+    const missingIdx = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!mktFundCodeOf(id)) {
+        out[i] = navEnvelope(id, null, { providerId: null }, { fetchedAt: now(), providerTimestamp: null },
+          { status: "unavailable", freshness: "unknown" }, { code: "unsupported", message: "fund nav: not a fund instrument", retryAt: null });
+        continue;
+      }
+      const hit = cache.get(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id, MKT_TTL.fundNavMs);
+      if (hit) {
+        out[i] = navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
+          { status: hit.value.status, freshness: hit.value.freshness }, null);
+        continue;
+      }
+      missingIdx.push(i);
+    }
+    if (missingIdx.length) {
+      const routed = await query("fund.nav.latest", { instrumentIds: missingIdx.map((i) => ids[i]) });
+      const routedSrc = routed && routed.source ? routed.source : { providerId: null, fallbackFrom: [] };
+      const routedTiming = routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null };
+      const byId = new Map();
+      const navsArr = routed && routed.data && Array.isArray(routed.data.navs) ? routed.data.navs : [];
+      for (const nav of navsArr) {
+        if (nav && typeof nav.instrumentId === "string") byId.set(nav.instrumentId, nav);
+      }
+      const failById = new Map();
+      const failArr = routed && routed.data && Array.isArray(routed.data.failures) ? routed.data.failures : [];
+      for (const f of failArr) {
+        if (f && typeof f.instrumentId === "string") failById.set(f.instrumentId, f);
+      }
+      for (const i of missingIdx) {
+        const id = ids[i];
+        const nav = byId.get(id);
+        if (nav) {
+          const freshness = mktFreshnessOf(routedTiming.providerTimestamp, routedTiming.fetchedAt);
+          cache.set(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id,
+            { data: nav, timing: routedTiming, providerId: routedSrc.providerId, status: "ok", missing: [], freshness },
+            routedTiming.fetchedAt);
+          out[i] = navEnvelope(id, nav, routedSrc, routedTiming, { status: "ok", freshness }, null);
+          continue;
+        }
+        const f = failById.get(id);
+        const err = f ? { code: f.code, message: f.message, retryAt: null }
+          : routed && routed.error ? { code: routed.error.code, message: routed.error.message, retryAt: routed.error.retryAt }
+            : { code: "unavailable", message: "fund nav: no row", retryAt: null };
+        out[i] = navEnvelope(id, null, routedSrc, routedTiming, { status: "unavailable", freshness: "unknown" }, err);
+      }
+    }
+    return out;
+  }
+
+  return { navLatest };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+ 
+const SVC_DC_ENUM = ["lhb", "dazong", "rzrq", "gaoguan", "xingu", "zengfa", "peigu", "report"];
+const SVC_DC_IMPLEMENTED = ["lhb", "dazong"];
+
+
+
+
+const SVC_DC_ROW_MAP = Object.create(null);
+SVC_DC_ROW_MAP.lhb = {
+  code: "SECUCODE", market: "MARKET", name: "SECURITY_NAME_ABBR", date: "TRADE_DATE",
+  close: "CLOSE_PRICE", changeRate: "CHANGE_RATE", turnoverRate: "TURNOVERRATE", freeCap: "FREE_MARKET_CAP",
+  dealAmt: "BILLBOARD_DEAL_AMT", buyAmt: "BILLBOARD_BUY_AMT", sellAmt: "BILLBOARD_SELL_AMT",
+  netAmt: "BILLBOARD_NET_AMT", dealRatio: "DEAL_AMOUNT_RATIO", reason: "EXPLANATION",
+  buySeat: "BUY_SEAT_NEW", sellSeat: "SELL_SEAT_NEW",
+};
+SVC_DC_ROW_MAP.dazong = {
+  code: "SECUCODE", name: "SECURITY_NAME_ABBR", type: "SECURITY_TYPE", date: "TRADE_DATE",
+  price: "DEAL_PRICE", volume: "DEAL_VOLUME", amount: "DEAL_AMT", premiumRatio: "PREMIUM_RATIO",
+  buyer: "BUYER_NAME", seller: "SELLER_NAME", close: "CLOSE_PRICE", changeRate: "CHANGE_RATE",
+};
+
+const SVC_DC_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const SVC_DC_OFFSET_MAX = 10000;
+const SVC_DC_LIMIT_MAX = 50;
+const SVC_DC_LIMIT_DEFAULT = 20;
+
+function mktCreateDisclosureService(deps) {
+  const run = deps && typeof deps.run === "function" ? deps.run : null;
+  if (!run) throw mktErr("unconfigured", "disclosure service: deps.run (router) required");
+
+   
+  function clampInt(v, lo, hi, dflt) {
+    const n = Math.floor(Number(v));
+    return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  }
+
+   
+  function invalid(detail) {
+    return { ok: false, error: mktErr("invalid_data", "disclosure: invalid " + detail, { detail }) };
+  }
+
+  async function list(q) {
+    const query = q == null ? {} : q;
+     
+    const date = typeof query.date === "string" ? query.date : "";
+    const m = SVC_DC_DATE_RE.exec(date);
+    const asDay = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+    if (!asDay || asDay.getUTCMonth() !== Number(m[2]) - 1 || asDay.getUTCDate() !== Number(m[3])) return invalid("date");
+    if (typeof query.list !== "string" || SVC_DC_ENUM.indexOf(query.list) < 0) return invalid("list");
+    const limit = clampInt(query.limit, 1, SVC_DC_LIMIT_MAX, SVC_DC_LIMIT_DEFAULT);
+    const offset = clampInt(query.offset, 0, SVC_DC_OFFSET_MAX, 0);
+    let routed;
+    try {
+      routed = await run({ capability: "disclosure.list", instrumentId: null, params: { list: query.list, date, limit, offset } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "disclosure: router failed") };
+    }
+    if (!routed || routed.ok !== true) {
+       
+      return {
+        ok: false,
+        error: routed && routed.error ? routed.error : mktErr("unavailable", "disclosure: no source"),
+        fallbackFrom: routed && Array.isArray(routed.fallbackFrom) ? routed.fallbackFrom.slice() : [],
+      };
+    }
+    const payload = routed.payload && typeof routed.payload === "object" ? routed.payload : {};
+    const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
+    const map = mktIsOwn(SVC_DC_ROW_MAP, query.list);
+    const rows = [];
+     
+    for (const r of map ? rawRows : []) {
+      const src = r == null || typeof r !== "object" ? {} : r;
+      const out = {};
+      for (const k of Object.keys(map)) out[k] = src[map[k]] === undefined ? null : src[map[k]];
+      rows.push(out);
+    }
+    const total = typeof payload.total === "number" && Number.isFinite(payload.total) ? payload.total : null;
+    return {
+      ok: true,
+      list: query.list,
+      date,
+      rows,
+      page: { offset, limit, total },
+      sources: routed.providerId != null ? [routed.providerId] : [],
+      coverage: { lists: SVC_DC_IMPLEMENTED.slice() },   
+    };
+  }
+
+  return { list, implemented: SVC_DC_IMPLEMENTED.slice(), rowMap: SVC_DC_ROW_MAP };
 }
 
 
