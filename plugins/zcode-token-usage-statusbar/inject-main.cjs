@@ -2850,6 +2850,8 @@ async function handleAccountHubKey(req, wc) {
     const snap = accountCore.loadSnapshot(id);
     const channel = accountCore.readChannel(accountCore.parseJsonText(snap.credentials));
     const planKey = accountCore.planKeyOf(channel);
+    // 已保存账号按快照记录的团队选择算（缺字段＝未切团队），不借用宿主当前登录账号的选择
+    const teamSel = accountQuota.snapshotTeamSelection(snap.teamSelection, channel.family);
     const signal = ahSignal();
     const checkCurrent = () => {
       if (signal.aborted || !ahEnabled() || accountCore.loadSnapshot(id).credentials !== snap.credentials) throw new Error("账号状态已更新，请重试");
@@ -2861,12 +2863,12 @@ async function handleAccountHubKey(req, wc) {
     } else {
       if (!planKey) throw new Error("无法确认套餐账号，请重新登录或检查账号关联");
       if (req.action === "account-hub-keyauto") {
-        const r = await accountQuota.withSignal(signal, () => accountQuota.resolveQueryCredential({ channel, force: true, retry: true }));
+        const r = await accountQuota.withSignal(signal, () => accountQuota.resolveQueryCredential({ channel, force: true, retry: true, sel: teamSel }));
         if (!r.ok) throw new Error(r.error);
         checkCurrent();
         message = "已获取「" + label + "」的查询凭据，有效至 " + ahClock(r.expiresAt);
       } else if (req.action === "account-hub-keycreate") {
-        const minted = await accountQuota.withSignal(signal, () => accountQuota.discoverProjectToken(channel, { createKey: true }));
+        const minted = await accountQuota.withSignal(signal, () => accountQuota.discoverProjectToken(channel, { createKey: true, sel: teamSel }));
         checkCurrent();
         accountCore.rememberToken(planKey, channel, minted);
         message = "已为「" + label + "」签发查询凭据，有效至 " + ahClock(minted.expiresAt);

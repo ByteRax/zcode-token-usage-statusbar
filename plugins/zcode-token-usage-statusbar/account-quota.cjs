@@ -1369,7 +1369,7 @@ async function fetchDetail(source, opts = {}) {
 
 module.exports = {
   httpJson, isBizOk, withSignal,
-  discoverProjectToken, resolveQueryCredential, verifyManualKey,
+  discoverProjectToken, resolveQueryCredential, verifyManualKey, snapshotTeamSelection,
   fetchResetStatus, fetchMcpDaily, fetchStartPlan, fetchSubscription,
   quotaForSource, getQuotaOverview, getCurrentQuotaCached,
   getCachedQuota, getSavedQuota, savedQuotaSource, queryAccountQuotas, fetchMonitorQuota,
