@@ -94,7 +94,7 @@
         if (meta.module && meta.module.enabled === false) {
           // 模块关闭即清空且不再读（R04）；业务分节的陈旧帧一并作废，重开后只能靠新帧渲染
           cacheClear();
-          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts"].forEach(function (k) {
+          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter"].forEach(function (k) {
             delete S.snaps[k];
           });
         } else if (snap.ok && snap.data) cachePut(localKey(section, params), snap);
@@ -118,7 +118,8 @@
       // 换了类目 / 排序 / 分组 / 窗口是另一个 key，旧请求的迟到回包若照收，就会在新选择下面渲染旧行。
       // detail 的入参带指标与对比：换了指标／对比，旧意图的迟到回包同样不落在新意图下面（R01 只看资产与周期，管不到这一维）。
       function intentIsCurrent(section, params) {
-        if (section !== "market" && section !== "watch" && section !== "calendar" && section !== "detail") return true;
+        if (section !== "market" && section !== "watch" && section !== "calendar" && section !== "detail" &&
+            section !== "funds" && section !== "fundDetail" && section !== "dataCenter") return true;
         return localKey(section, params) === localKey(section, sectionParams(section));
       }
       // 意图变更时撤下旧意图的帧：回包到达前列表显示加载态，不拿旧类目 / 旧窗口的行充数
@@ -182,6 +183,8 @@
           case "calendar": return ["calendar"];
           case "news": return ["news"];
           case "alerts": return ["alerts"];
+          case "funds": return S.fund.id ? ["funds", "fundDetail"] : ["funds"];   // 详情视图开着：fundDetail 分节随行（契约增补 §3）
+          case "dataCenter": return ["dataCenter"];
           case "settings": return ["settings", "alerts"];   // 设置页的预警静默/冷却读 alerts 分节
           case "diagnostics": return ["diagnostics"];
           default: return ["market"];
@@ -206,6 +209,22 @@
           if (ind) p.indicators = [ind];
           if (S.detail.compare) p.compare = S.detail.compare;
           return p;
+        }
+        if (section === "funds") {
+          // 入参白名单（契约增补 §3）：group/keyword/sort/offset/limit≤100
+          var fp = { group: S.funds.group, sort: S.funds.sort, offset: S.funds.offset, limit: S.funds.limit };
+          if (S.funds.keyword) fp.keyword = S.funds.keyword;
+          return fp;
+        }
+        if (section === "fundDetail") {
+          // queryKey 含 tab（契约增补 §3：queryKey 新维度 list/tab/…）
+          return { instrumentId: S.fund.id, tab: S.fund.tab };
+        }
+        if (section === "dataCenter") {
+          // 入参白名单（契约增补 §3）：list 必填、date 缺省最近交易日、limit≤50
+          var dp = { list: S.dc.list, offset: S.dc.offset, limit: S.dc.limit };
+          if (S.dc.date) dp.date = S.dc.date;
+          return dp;
         }
         if (section === "calendar") {
           // 视图翻窗后带显式窗口；缺省窗口由挂载按本地今天起 7 天取（契约 §1 入参表）

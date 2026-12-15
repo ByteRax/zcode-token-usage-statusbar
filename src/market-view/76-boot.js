@@ -45,6 +45,8 @@
         else if (S.page === "calendar") scopes.push("calendar");
         else if (S.page === "news") scopes.push("news");
         else if (S.page === "alerts") scopes = [];
+        else if (S.page === "funds") scopes.push("funds");   // 刷新只刷当前页（契约增补 §4 refresh 扩 scope）
+        else if (S.page === "dataCenter") scopes.push("dataCenter");
         else if (S.page === "settings" || S.page === "diagnostics") scopes = [];
         if (S.detail.instrumentId && (S.page === "market" || S.page === "watch") && !S.curveOpen) {
           scopes.push("detail");
@@ -60,6 +62,7 @@
             input.fromMs = S.cal.fromMs;
             input.toMs = S.cal.toMs;
           }
+          if (scope === "dataCenter") input.list = S.dc.list;   // dataCenter 刷新带当前列表（契约增补 §4）
           return callTool("market_action", input).then(function (raw) { return parseRes(raw); }).catch(function () { return null; });
         });
         Promise.all(sends).then(function (rs) {

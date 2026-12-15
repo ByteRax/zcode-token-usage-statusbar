@@ -1,5 +1,7 @@
       /* ---------- 头部 / 导航 ---------- */
-      var PAGES = ["market", "watch", "calendar", "news", "alerts"];
+      // LK-12：旧 5 页不动 + 新页增 funds/dataCenter；行情族（市场/自选/基金/数据中心）在前、
+      // 资讯族（日历/资讯/预警）成组在后——预警保持末位（导航键盘 End/左绕的既有语义不变）
+      var PAGES = ["market", "watch", "funds", "dataCenter", "calendar", "news", "alerts"];
       function renderHeader() {
         clear($("mktBrand"));
         $("mktBrand").appendChild(svgIcon("brand"));

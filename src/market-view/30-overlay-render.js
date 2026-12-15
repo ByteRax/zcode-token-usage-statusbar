@@ -109,7 +109,7 @@
       function patchOrRender(force) {
         // 工作区两页走 keyed patch；其余页（设置/诊断/日历/资讯/预警/关闭态）整页重渲
         // （设置页输入由 restoreUI 按 data-pkey 恢复焦点/值/光标）
-        if (force || (S.page !== "market" && S.page !== "watch") || structSig() !== S.lastSig) {
+        if (force || (S.page !== "market" && S.page !== "watch" && S.page !== "funds") || structSig() !== S.lastSig) {
           render();
           return;
         }
@@ -136,7 +136,7 @@
         }
         // 模块关闭：业务页整屏关闭态 + 启用入口（settings/diagnostics 照常可用，契约 §1 硬规则 1）
         if (S.module && S.module.enabled === false &&
-            ["market", "watch", "calendar", "news", "alerts"].indexOf(S.page) >= 0) {
+            ["market", "watch", "calendar", "news", "alerts", "funds", "dataCenter"].indexOf(S.page) >= 0) {
           var closed = el("div", "empty");
           closed.appendChild(el("div", null, t("enabledOff")));
           var open = el("button", "outline", t("openSettings"));
@@ -152,6 +152,8 @@
         }
         if (S.curveOpen && S.page === "market") renderCurve(content);
         else if (S.page === "market" || S.page === "watch") renderWorkspace(content);
+        else if (S.page === "funds") renderFunds(content);
+        else if (S.page === "dataCenter") renderDataCenter(content);
         else if (S.page === "settings") renderSettings(content);
         else if (S.page === "diagnostics") renderDiagnostics(content);
         else if (S.page === "calendar") renderCalendar(content);
@@ -167,6 +169,8 @@
       function patch() {
         if (S.page === "market" || S.page === "watch") {
           patchWorkspace();
+        } else if (S.page === "funds") {
+          patchFunds();   // 基金页同样走 keyed patch：行按 instrumentId 复用节点（R10）
         }
         pruneNotes();
         updateStatusbar();
