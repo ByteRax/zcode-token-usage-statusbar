@@ -5276,6 +5276,113 @@ test("[V4-DIAG-WORDS] 诊断页全页人话：模块、引擎、路由、计数�
   for (const r of RAWE) assert.equal(txe.includes(r), false, "en 不露内部码 " + r + "：" + txe.slice(0, 900));
 });
 
+/* 环境结论（挂载层 ENGINE_VERDICT_REASONS：平台门 platform-unsupported / 端点放不下 endpoint-too-long）。用户反馈
+ * （2026-12-15，Windows 实机截图）：状态条「引擎未就绪」、诊断页引擎行「无 · 启动失败 · 代际 0 · 当前平台不支持行情引擎」——
+ * 都像「再等等就起得来」或「起过一次没起成」，而实际是本进程内不会变的结论。取值照挂载真实输出（engineBrief / absentGate /
+ * sectionDiagnostics）。现引擎在 win32 上同样运行、不再给出 platform-unsupported（留着是为配旧产物）；这里用合成帧锁视图逻辑，
+ * 真实链路见 V4-ENGINE-LIVE-WIN。 */
+test("[V4-ENGINE-VERDICT] 环境结论如实：平台不支持时状态条与数据页说结论（不说「引擎未就绪」），诊断页引擎行不说「启动失败 · 代际 0」；其他 no_owner 原因照旧", { timeout: 20000 }, async () => {
+  const cases = [
+    ["zh-CN", "当前平台不支持行情引擎", "引擎未就绪", "启动失败", "代际 0"],
+    ["en-US", "not supported on this platform", "Engine not ready", "Failed to start", "Gen 0"],
+  ];
+  for (const [locale, verdict, notReady, failedToStart, gen0] of cases) {
+    const engine = { role: "none", status: "failed", reason: "platform-unsupported", generation: 0 };
+    const fail = (section) => snap(section, null, { ok: false, error: { code: "no_owner", detail: "platform-unsupported" },
+      meta: { engine, module: { enabled: true, state: "unsupported", reason: "platform-unsupported" } } });
+    const dd = diagData();
+    dd.module = { enabled: true, state: "unsupported", reason: "platform-unsupported" };
+    dd.engine = engine;
+    dd.health = null;
+    dd.platform = { os: "win32", endpointKind: "unsupported" };
+    dd.counts = {};
+    dd.notes = ["market-mcp-removed", "local-only", "module=unsupported reason=platform-unsupported", "engine=not-running",
+      "pet-notify-channel-blocked", "triggers=boot,view,config"];
+    const v = await boot({ market: () => fail("market"), diagnostics: () => prodFrame(snap("diagnostics", dd)) }, { locale });
+    assert.equal(v.els.status.text().trim(), verdict, locale + " 状态条说结论，不说「引擎未就绪」：" + v.els.status.text());   // 迷你 DOM 的 text() 在圆点与文字之间留一个空格
+    assert.ok(v.els.status.querySelector(".dot.off"), locale + "仍是警示态（不是运行中）");
+    assert.ok(v.content().querySelector(".rows").text().includes(verdict), locale + "数据页错误说结论：" + v.content().querySelector(".rows").text());
+    await openDiagPage(v);
+    const txt = v.content().text();
+    for (const w of [verdict]) assert.ok(txt.includes(w), locale + "诊断页应显示「" + w + "」：" + txt.slice(0, 900));
+    for (const r of [failedToStart, gen0, notReady, "platform-unsupported"]) assert.equal(txt.includes(r), false, locale + "不显示「" + r + "」：" + txt.slice(0, 900));
+  }
+  // 不是环境结论的 no_owner（如数据目录不可用）：照旧说「引擎未就绪」
+  const other = (reason) => snap("market", null, { ok: false, error: { code: "no_owner", detail: reason },
+    meta: { engine: { role: "none", status: "failed", reason, generation: 0 } } });
+  const v2 = await boot({ market: () => other("unconfigured") });
+  assert.equal(v2.els.status.text().trim(), "引擎未就绪", "其他原因照旧：" + v2.els.status.text());
+  assert.ok(v2.content().querySelector(".rows").text().includes("引擎未就绪"));
+  // endpoint-too-long 同为结论：说「数据目录路径过长」
+  const v3 = await boot({ market: () => other("endpoint-too-long") });
+  assert.equal(v3.els.status.text().trim(), "数据目录路径过长", v3.els.status.text());
+  assert.ok(v3.content().querySelector(".rows").text().includes("数据目录路径过长"), v3.content().querySelector(".rows").text());
+  // statusInfo 的结论分支：本页下不了结论时（诊断页没有报价行），状态条说的是整体状态——结论只随诊断帧的 meta 到达、
+  // 市场页快照一切正常。诊断页上状态条仍说结论：不说「引擎未就绪」，也不退回市场页的「实时」
+  const verdictEngine = { role: "none", status: "failed", reason: "endpoint-too-long", generation: 0 };
+  const dd4 = diagData();
+  dd4.module = { enabled: true, state: "unsupported", reason: "endpoint-too-long" };
+  dd4.engine = verdictEngine;
+  dd4.health = null;
+  dd4.platform = { os: "win32", endpointKind: "unsupported" };
+  dd4.counts = {};
+  dd4.notes = [];
+  const v4 = await boot({ diagnostics: () => prodFrame(snap("diagnostics", dd4, { meta: { engine: verdictEngine, module: dd4.module } })) });
+  assert.equal(v4.els.status.text().includes("数据目录路径过长"), false, "市场页上结论还没到（诊断帧没请求），状态条说的是市场页自己的状态：" + v4.els.status.text());
+  await openDiagPage(v4);
+  assert.equal(v4.els.status.text().includes("数据目录路径过长"), true, "诊断页上：结论随诊断帧到达后，状态条说的是结论（后面照常跟整体样本条）：" + v4.els.status.text());
+  assert.equal(v4.els.status.text().includes("引擎未就绪"), false, "诊断页上不说「引擎未就绪」：" + v4.els.status.text());
+  assert.ok(v4.els.status.querySelector(".dot.off"), "仍是警示态（不是运行中）");
+});
+
+/* 跨层钉（Windows 独有：真实挂载＋真实引擎，数据源显式全关、零上游请求）：2026-12-15 起引擎在 win32 上经具名管道启动
+ * （架构分册 §5.8）。把用户反馈截图那条链路原样重放——全新数据目录、模块启用、boot / view / config 三个触发源——然后拿
+ * 挂载真实产出的 market / diagnostics 帧喂真实视图页。锁的是挂载 → 视图这道接缝在 win32 上的终态：状态条不再说
+ * 「引擎未就绪」/「当前平台不支持」，诊断页模块运行中、引擎是主控窗口、端点形态是具名管道，没有任何故障计数
+ * （含「凭据目录不安全」那条误报：全新安装的凭据目录还没建，不是不安全，见 MC-EXT-42b）。 */
+test("[V4-ENGINE-LIVE-WIN] 真实挂载＋真实引擎（Windows 具名管道）→ 真实帧 → 视图页：模块运行中、主控窗口、端点形态＝具名管道，无故障计数、不说「引擎未就绪」", { timeout: 20000, skip: process.platform !== "win32" && "只在 Windows 上运行（验证具名管道链路）" }, async () => {
+  const { createCtx } = require("./helpers/extension-market-harness.cjs");
+  const ext = require("../plugins/zcode-token-usage-statusbar/extension-market.cjs");
+  const settle = () => new Promise((r) => setImmediate(() => setImmediate(() => setTimeout(r, 60))));
+  const allOff = Object.fromEntries(ext.PROVIDER_MIRROR.map((p) => [p.id, { enabled: false }]));   // 显式全关：全程零上游请求（PROVIDER_MIRROR 是数组）
+  const h = createCtx({ marketConfig: { market_enabled: true, market_providers: allOff } });
+  const mount = ext.createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });
+  try {
+    await mount.activate();   // boot 触发源
+    await settle();
+    h.registeredViews.market.onDidOpen({ id: "lv", notify() {}, onDidClose() { return { dispose() {} }; } });   // view 触发源
+    await settle();
+    const t = h.registeredViews.market.tools;
+    assert.equal((await t.market_action.run({ action: "settings.update", values: { market_chip_mode: "compact" } })).ok, true);   // config 触发源
+    await settle();
+    assert.equal(mount.status().engine.role, "owner", "真实引擎在 win32 上成为 owner：" + JSON.stringify(mount.status()));
+    // 全部分节都走真实挂载：合成帧的 meta.generation 是 2，会抬高页面的代际水位线，真实帧（generation 1）就被拒收了
+    const real = Object.fromEntries(["market", "watch", "detail", "sparks", "rail", "calendar", "news", "alerts", "macro", "settings", "diagnostics"]
+      .map((sec) => [sec, (i) => t.market_snapshot.run(i)]));
+    const v = await boot(real);
+    // 数据源显式全关：引擎在运行，页面上是「无可用数据源」——不是「引擎未就绪」，也不是平台结论
+    assert.ok(await v.until(() => v.els.status.text().includes("无可用数据源"), 6000), "状态条：" + v.els.status.text());
+    assert.ok(v.content().text().includes("无来源"), "资产行按「无来源」如实显示（目录在、数据源没开）");
+    assert.ok(v.els.status.querySelector(".dot.off"), "无数据源仍是警示态（不是运行中）");
+    await openDiagPage(v);
+    assert.ok(await v.until(() => v.content().text().includes("引擎启动触发源：扩展加载、打开行情页、修改设置"), 6000), "诊断帧：" + v.content().text().slice(0, 600));
+    const txt = v.content().text();
+    for (const w of ["运行中", "主控窗口 · 运行中", "Windows · 具名管道", "引擎启动触发源：扩展加载、打开行情页、修改设置"]) {
+      assert.ok(txt.includes(w), "诊断页应显示「" + w + "」：" + txt.slice(0, 900));
+    }
+    for (const r of ["引擎未就绪", "当前平台不支持", "启动失败", "不安全", "不可用", "platform-unsupported", "named-pipe", "engine_start_failed", "credential_unsafe_dir"]) {
+      assert.equal(txt.includes(r), false, "诊断页不显示「" + r + "」：" + txt.slice(0, 900));
+    }
+    const diag = await t.market_snapshot.run({ section: "diagnostics" });
+    assert.deepEqual(diag.data.counts, {}, "没有任何故障计数：" + JSON.stringify(diag.data.counts));
+    assert.equal(diag.data.health.counters.upstreamRequests, 0, "全程零上游请求");
+    assert.deepEqual(h.logLines.filter((l) => l[0] === "error"), [], "不打 error 日志：" + JSON.stringify(h.logLines));
+  } finally {
+    mount.deactivate();
+    h.cleanup();
+  }
+});
+
 /* 乱序防线（契约 §7.1：同 key 只接受更大的 seq）靠一张「查询 → 已接受的最大 seq」的表。查询键带入参（搜索词、续页游标、
    指标与对比…），长会话里只增不减。封顶后淘汰最久没用的查询：只影响早就不再使用的查询的乱序防线，在途的请求不受影响。 */
 const APPLIED_MAX = 256;   // 镜像视图常量 APPLIED_MAX（用例开头与源码对账）
