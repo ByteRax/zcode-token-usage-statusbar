@@ -41,7 +41,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, monitor = null, patTtlSec = 3600, patExpiresAtSec, patExpiresUnit = "s", keyIdRaw, patExpiresRaw, patExpiresInRaw, rttMs = 0, stampFromClock = false } = {}) {
+function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, monitor = null, patTtlSec = 3600, patExpiresAtSec, patExpiresUnit = "s", keyIdRaw, patExpiresRaw, patExpiresInRaw, rttMs = 0, stampFromClock = false, patFailFirst = null } = {}) {
   const credsPath = "/virtual/team/credentials.json";
   const clock = { t: T0 };
   const client = Q.createQuotaClient({
@@ -74,6 +74,10 @@ function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, 
         Object.assign(teamKeyEntry(), keyIdRaw === undefined ? {} : { apiKey: keyIdRaw }),   // keyIdRaw：可带首尾空白与需编码字符的原始值
       ] })));
       if (url.indexOf("/access_tokens") >= 0) {
+        /* patFailFirst：{times, status}——前 times 次换发回指定状态码（WDA-272 的「先失败后成功」重试用例） */
+        if (patFailFirst && calls.filter((c) => /\/access_tokens$/.test(c.url)).length <= patFailFirst.times) {
+          return Promise.resolve(fakeRes(patFailFirst.status, "{}"));
+        }
         const issuedAt = stampFromClock ? clock.t : T0;   // stampFromClock：PAT 的过期时间按签发那一刻的时钟盖章
         const expiresAt = patExpiresUnit === "ms" ? issuedAt + (patExpiresAtSec || patTtlSec) * 1000 : Math.floor(issuedAt / 1000) + (patExpiresAtSec || patTtlSec);   // patExpiresAtSec：让 expiresAt 与 expiresIn 不一致
         const payload = JSON.stringify({ code: 200, data: { enabled: true, accessToken: "pat.team.token", tokenType: "Bearer", expiresIn: patTtlSec, expiresAt } });
@@ -349,6 +353,37 @@ test("team: access_tokens 换发带 body clientType/clientVersion（issue #941�
   assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "3.18.0" }), "换发请求体必须是 TEAM_PAT_CLIENT 的 JSON");
   assert.equal(pat[0].headers["content-type"], "application/json");
   assert.equal(client.view().sources["bigmodel-team"].status, "ok");
+});
+
+test("team: PAT 签发先 429 后成功——重试拿到的结果要被采用（每日巡检 2026-12-16 WDA-272）", async (t) => {
+  /* 「429/5xx 一次重试」此前从未生效：第一次失败把 lastErr 记下，第二次成功 break 出循环后，
+   * 循环外的 if (lastErr) throw lastErr 仍把第一次的错抛出——重试签到的 PAT 被丢弃，整条团队链按失败落错，
+   * 还让服务端多签一枚没被缓存的 PAT。 */
+  /* 换发缓存在模块级、按「家族|组织|项目」归键：用别的用例没出现过的组织，保证这两条真的走到换发 */
+  const tc = TEAM_CREDS(Q, "plan.team.key.wda272.retry");
+  const calls = [];
+  const { client, clock } = makeTeamClient(t, { setting: teamSel("org-wda272-retry", "proj-1"), creds: { "oauth:bigmodel:access_token": tc.entry }, calls, patFailFirst: { times: 1, status: 429 } });
+  Q.setDefaultDecryptCtx({ credsPath: "/virtual/team/credentials.json", credsDir: "/virtual/team", env: { ZCODE_CREDENTIAL_SECRET: tc.env } });
+  await teamFirstRound(client, clock);
+  await sleep(650);                    /* 换发重试前的退避是真实的 500ms */
+  const pat = teamPatCalls(calls);
+  assert.equal(pat.length, 2, "第一次 429 后重试一次");
+  const entry = client.view().sources["bigmodel-team"];
+  assert.equal(entry.status, "ok", "重试成功就要采用重试结果：" + JSON.stringify(entry));
+  assert.equal(entry.error, "", "不残留上一次的错");
+});
+
+test("team: PAT 签发两次都 429——如实落错，不吞成成功", async (t) => {
+  const tc = TEAM_CREDS(Q, "plan.team.key.wda272.fail");
+  const calls = [];
+  const { client, clock } = makeTeamClient(t, { setting: teamSel("org-wda272-fail", "proj-1"), creds: { "oauth:bigmodel:access_token": tc.entry }, calls, patFailFirst: { times: 2, status: 429 } });
+  Q.setDefaultDecryptCtx({ credsPath: "/virtual/team/credentials.json", credsDir: "/virtual/team", env: { ZCODE_CREDENTIAL_SECRET: tc.env } });
+  await teamFirstRound(client, clock);
+  await sleep(650);                    /* 第二次 429 同样要等过 500ms 退避 */
+  assert.equal(teamPatCalls(calls).length, 2, "只重试一次");
+  const entry = client.view().sources["bigmodel-team"];
+  assert.notEqual(entry.status, "ok");
+  assert.match(String(entry.error), /429/);
 });
 
 test("team: 密钥 ID trim 后经 encodeURIComponent 拼进换发 URL", async (t) => {
