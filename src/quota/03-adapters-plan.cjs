@@ -179,14 +179,16 @@ async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
    * 路径段（同源内，仍不该发），按没有团队密钥处理 */
   const teamKeyId = teamKey.apiKey.trim();
   if (teamKeyId === "." || teamKeyId === "..") throw qErr("unsupported", "team api key missing");
-  /* ③ PAT 签发（Bearer 业务 token；429/5xx 一次重试，与宿主 MAX_TOKEN_ISSUE_ATTEMPTS 对齐） */
+  /* ③ PAT 签发（Bearer 业务 token；429/5xx 一次重试，与宿主 MAX_TOKEN_ISSUE_ATTEMPTS 对齐）。
+   * body 必带 clientType/clientVersion：不带时服务端回 400「请求参数格式错误」，整条团队链落到
+   * unsupported（issue #941） */
   let raw = null, lastErr = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       raw = await j.http.post(keysUrl + "/" + encodeURIComponent(teamKeyId) + "/access_tokens", {
         authorization: "Bearer " + loginToken,
         "content-type": "application/json",
-      }, ctl);
+      }, ctl, JSON.stringify(TEAM_PAT_CLIENT));
       break;
     } catch (e) {
       lastErr = e;

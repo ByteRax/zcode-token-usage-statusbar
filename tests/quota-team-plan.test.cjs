@@ -58,7 +58,7 @@ function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, 
       throw new Error("ENOENT: " + p);
     },
     fetchImpl: (url, init) => {
-      calls.push({ url, headers: init.headers, method: init.method });
+      calls.push({ url, headers: init.headers, method: init.method, body: init.body });   // body：换发请求体（issue #941 断言）
       if (rttMs && url.indexOf("/access_tokens") < 0) clock.t += rttMs;   // rttMs：换发之前每一步的往返耗时（推进假时钟）
       if (url.indexOf("/api/biz/customer/getCustomerInfo") >= 0) {
         const famSel = (setting && setting.providerFamilyConnectionSelections) || {};
@@ -196,6 +196,13 @@ test("team: zai 家族走 api.z.ai + Bearer", async (t) => {
   assert.equal(monitor.length, 1);
   assert.equal(monitor[0].headers.authorization, "pat.team.token");         // Z.ai PAT 同样裸头
   assert.equal(monitor[0].headers["Bigmodel-Organization"], "org-z");
+  /* issue #941：zai 家族同走 ensureTeamPat，换发请求体同样必须是 TEAM_PAT_CLIENT 的 JSON
+   * （变异「只让 bigmodel 带 body、zai 不带」在只断言 bigmodel 的用例下存活）。
+   * org-z/proj-z 的缓存键须在本文件内独占：PAT 按 家族|机构|项目 模块级缓存，同键的前序用例会让这里一次都不换发 */
+  const pat = teamPatCalls(calls);
+  assert.equal(pat.length, 1);
+  assert.ok(pat[0].url.indexOf("https://api.z.ai/") === 0, "换发请求必须发往 Z.ai 域");
+  assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "3.18.0" }), "zai 换发请求体必须是 TEAM_PAT_CLIENT 的 JSON");
   assert.equal(client.view().sources["zai-team"].status, "ok");
 });
 
@@ -325,6 +332,22 @@ test("team: access_tokens 换发 URL 带的是条目 apiKey，不是 undefined�
   ]);
   assert.equal(calls.some((c) => c.url.indexOf("/undefined/") >= 0), false, "任何请求 URL 都不得带 undefined 路径段");
   assert.equal(calls.filter((c) => c.url === TEAM_MONITOR.bigmodel)[0].headers.authorization, "pat.team.token");
+  assert.equal(client.view().sources["bigmodel-team"].status, "ok");
+});
+
+test("team: access_tokens 换发带 body clientType/clientVersion（issue #941）", async (t) => {
+  /* 线上实测：不带 body → code 400「请求参数格式错误」，整条团队链落到 unsupported；带 body → 200。
+   * TEAM_PAT_CLIENT 定义了却从未传给 post；上面的桩按 URL 匹配 /access_tokens 直接放行、不看请求体，
+   * 此前没暴露；这里断言真实请求体。 */
+  const tc = TEAM_CREDS(Q, "plan.team.key");
+  const calls = [];
+  const { client, clock } = makeTeamClient(t, { setting: teamSel("org-body", "proj-body"), fam: "bigmodel", creds: { "oauth:bigmodel:access_token": tc.entry }, calls });
+  Q.setDefaultDecryptCtx({ credsPath: "/virtual/team/credentials.json", credsDir: "/virtual/team", env: { ZCODE_CREDENTIAL_SECRET: tc.env } });
+  await teamFirstRound(client, clock);
+  const pat = teamPatCalls(calls);
+  assert.equal(pat.length, 1);
+  assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "3.18.0" }), "换发请求体必须是 TEAM_PAT_CLIENT 的 JSON");
+  assert.equal(pat[0].headers["content-type"], "application/json");
   assert.equal(client.view().sources["bigmodel-team"].status, "ok");
 });
 

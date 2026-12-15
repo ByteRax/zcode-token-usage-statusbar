@@ -1041,14 +1041,16 @@ async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
 
   const teamKeyId = teamKey.apiKey.trim();
   if (teamKeyId === "." || teamKeyId === "..") throw qErr("unsupported", "team api key missing");
-   
+  
+
+
   let raw = null, lastErr = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       raw = await j.http.post(keysUrl + "/" + encodeURIComponent(teamKeyId) + "/access_tokens", {
         authorization: "Bearer " + loginToken,
         "content-type": "application/json",
-      }, ctl);
+      }, ctl, JSON.stringify(TEAM_PAT_CLIENT));
       break;
     } catch (e) {
       lastErr = e;
