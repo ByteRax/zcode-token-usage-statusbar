@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v804";   // v802 old → v804 new（限额恢复自动续跑事件唤醒：额度窗口签名变化即清早发档位 200ms 内复查，免等 2 分钟整档——12-16 真机恢复确认后白等一档被用户当成没续跑；v803 由 LeekFund 线占用，本线按台账规矩顺延）
+    var VERSION = "v805";   // v804 old → v805 new（LeekFund 线 S2 基座：设置面板数据源表增 tiantian／eastmoney-data 两行，免 key 默认关，冒烟后转正；main 侧 qar-eventwake 已占 v804，撞号顺延）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

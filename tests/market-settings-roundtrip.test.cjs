@@ -36,15 +36,18 @@ const j = (x) => JSON.parse(JSON.stringify(x));   // VM 域里的对象先落到
 const XAU = "commodity:spot:XAUUSD";
 
 const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
-  "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink"];
+  "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "eastmoney-data"];   // 2026-12-16 LeekFund 线：两新源（默认关）
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
   bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "APPROVED", hithink: "APPROVED",
+  tiantian: "APPROVED", "eastmoney-data": "APPROVED",   // 2026-12-16：条款已审、冒烟后转正
 };
 // 需凭据的已准入源（2026-12-12 金十解禁进这一组，同花顺接入同组）；缺省启用：免 key 的 10 个源开，需凭据与 BLOCKED 的关
 const NEEDS_CREDENTIAL = new Set(["tickflow", "finnhub", "jin10", "hithink"]);
 const DEFAULT_ENABLED = Object.fromEntries(PRODUCT_IDS.map((id) => [id, ADMISSION[id] === "APPROVED" && !NEEDS_CREDENTIAL.has(id)]));
+const DEFAULT_OFF = new Set(["tiantian", "eastmoney-data"]);   // 冒烟后转正（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
+for (const id of DEFAULT_OFF) DEFAULT_ENABLED[id] = false;
 const providersOf = (overrides) => j(Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: overrides && overrides[id] !== undefined ? overrides[id] : DEFAULT_ENABLED[id] }])));
 const ALL_OFF = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: false }]));
 const PRESET = {
@@ -281,7 +284,7 @@ test("主进程真实推帧 → 浮层 __zusagePluginUpdate 的真实消费段 �
   const line = P.statNode.textContent;
   assert.match(line, /模块开/, "真实消费段 → 真实 zuMktOnPush → 真实回填：状态行显示主进程那一帧里的模块状态");
   assert.match(line, /引擎 运行中/);
-  assert.match(line, /已准入数据源 14\/14/, "14 个已准入源（分母是面板列出的 14 个，BLOCKED 的 2 个不计）");
+  assert.match(line, /已准入数据源 16\/16/, "16 个已准入源（分母=面板列出的 APPROVED 源数，BLOCKED 的 2 个不计；2026-12-16 LeekFund 线 14→16）");
   assert.match(line, /已设凭据 1\/4/, "按源凭据：finnhub 已设、tickflow / jin10 / hithink 未设");
   /* 不带 marketSettings 的普通插件状态帧不会抹掉已有数据 */
   P.feed({ rateLine: true, restartNotice: true });
@@ -367,11 +370,11 @@ test("真实状态 → 真实状态行：引擎在跑显示「运行中」；开
   assert.deepEqual(j(idle.status.module), { enabled: true, state: "loading", reason: "not_started" }, "没有需求：引擎不启动，模块状态是 loading（契约 §1 四态之一）");
   assert.match(idle.line, /模块开 · 引擎 未启动/, "开关开着、引擎还没被用到：如实说「未启动」，不说「启动中」");
   assert.doesNotMatch(idle.line, /已关闭|运行中|启动中/);
-  assert.match(idle.line, /已准入数据源 14\/14/, "引擎没启动，准入数照状态文件（登记镜像）");
+  assert.match(idle.line, /已准入数据源 16\/16/, "引擎没启动，准入数照状态文件（登记镜像）");
   const off = await realFrame({ market_enabled: false }, false);
   assert.match(off.line, /模块关 · 引擎 已关闭/, "状态文件：" + JSON.stringify(off.status.module));
   /* 准入数与凭据照状态文件原样显示 */
-  assert.match(off.line, /已准入数据源 14\/14/, "14 个已准入源（真实状态文件里的 admission，BLOCKED 的 2 个不计）");
+  assert.match(off.line, /已准入数据源 16\/16/, "16 个已准入源（真实状态文件里的 admission，BLOCKED 的 2 个不计；2026-12-16 14→16）");
   assert.match(off.line, /已设凭据 0\/4/, "四个需凭据的源都没设");
   /* 主进程真实推帧带的就是这份状态：喂浮层真实消费段，得到同一行文案 */
   const P = overlayPanel();

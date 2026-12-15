@@ -76,7 +76,12 @@ const HM_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 /* 引擎 13 个能力（src/market/core/00-const.cjs 同表镜像）：market_routes 的能力名白名单、probe 的能力白名单。 */
 const CAPABILITY_NAMES = ["instrument.search", "quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "chart.ohlc", "macro.series", "fundamental.snapshot",
-  "calendar.trading", "trading.clock"];
+  "calendar.trading", "trading.clock",
+  /* LeekFund 线（契约 §2，2026-12-16）：能力名镜像随引擎扩到 26；贯通前无 provider 声明 → fail-closed。 */
+  "fund.search", "fund.nav.latest", "fund.nav.history", "fund.estimate",
+  "fund.ranking", "fund.profile", "fund.holdings",
+  "sector.list", "sector.members", "sector.flow",
+  "market.breadth", "instrument.flow", "disclosure.list"];
 const SNAPSHOT_SECTIONS = ["market", "watch", "detail", "sparks", "rail", "calendar", "news", "alerts", "macro", "settings", "diagnostics"];
 const SECTION_ALIASES = { overview: "market", watchlist: "watch", quotes: "detail" };   // 旧分节名 → 规范名
 const PERIODS = ["intraday", "1d", "1w", "1M"];                 // 周期条
@@ -121,6 +126,8 @@ const PROVIDER_MIRROR = Object.freeze([
   ["twelvedata", "BLOCKED", "none", false, "Twelve Data", "Twelve Data"],
   ["jin10", "APPROVED", "required", false, "金十数据", "Jin10"],   /* 2026-12-12 解禁：需 Token、默认关 */
   ["hithink", "APPROVED", "required", false, "同花顺金融数据", "Hithink Finance Data"],   /* 2026-12-12 接入：需 API Key、默认关 */
+  ["tiantian", "APPROVED", "none", false, "天天基金", "Tiantian Fund"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-1~5 后转正） */
+  ["eastmoney-data", "APPROVED", "none", false, "东财数据中心", "Eastmoney Data"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-6 后转正） */
 ].map((row) => Object.freeze({ id: row[0], admission: row[1], credentialMode: row[2], defaultEnabled: row[3], zh: row[4], en: row[5] })));
 const PROVIDER_IDS = Object.freeze(PROVIDER_MIRROR.map((p) => p.id));
 const MIRROR_BY_ID = Object.create(null);

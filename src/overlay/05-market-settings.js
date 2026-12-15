@@ -34,6 +34,9 @@ var ZU_MKT_SOURCES = [
   ["builtin-calendar", "内置央行日程", "Builtin central-bank calendar", false],
   ["tickflow", "TickFlow", "TickFlow", true],
   ["finnhub", "Finnhub", "Finnhub", true],
+  /* LeekFund 线（2026-12-16）：两新源免 key、默认关（冒烟后转正）。 */
+  ["tiantian", "天天基金", "Tiantian Fund", false],
+  ["eastmoney-data", "东财数据中心", "Eastmoney Data", false],
 ];
 /* 需凭据的源的「如何设置」外链：[官方页, 中文标题, 英文标题]，全写死（不读任何来自状态的地址）。金十＝自助申请页
  * （接入说明；页面无服务条款正文）；同花顺＝API Key 管理页（Financial-API docs/api/README.md「API Key 管理页」）；

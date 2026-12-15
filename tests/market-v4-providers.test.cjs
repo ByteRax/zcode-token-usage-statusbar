@@ -1286,9 +1286,9 @@ test("[V4-PROV-HT-10] 声明面：只声明目录里登记了同花顺代码的�
 });
 
 /* ============================================================ 准入登记表 · 登记门 · 主机白名单 ============================================ */
-test("[V4-PROV-ADM-01] 准入登记表 16 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
+test("[V4-PROV-ADM-01] 准入登记表 18 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
   const table = scope.MARKET_PROVIDER_ADMISSION;
-  assert.equal(table.length, 16);
+  assert.equal(table.length, 18);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data
   const by = Object.fromEntries(table.map((r) => [r.id, r]));
   const keyless = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
   for (const id of keyless) {

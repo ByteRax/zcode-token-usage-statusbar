@@ -25,6 +25,8 @@ const MKT_PROVIDER_DEFAULTS = {
   coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
   tickflow: false, finnhub: false,
   bls: false, twelvedata: false, jin10: false, hithink: false,
+  /* LeekFund 线（LK-06）：两新源默认关闭；冒烟 SP-1~6 通过并转正前不默认开启。 */
+  tiantian: false, "eastmoney-data": false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -223,6 +225,29 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["用户自备 API Key（只走 X-api-key 请求头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "接入面只有 A 股个股 / ETF / 指数（含同花顺板块指数）的检索、报价、日线，与沪深京新股日历、A 股栏目快讯；LOF 只有快照没有日线、场外基金只有净值（不入目录）；分钟 K、港股美股行情在该服务的公开接入范围之外，不接", "路由排在免费源与 tickflow / finnhub 之后（优先级 9）"],
     maintainerNeeds: ["复核本条准入决定（登记时维护者只给了「查缺补漏」的指示，未单独明示准入）", "归档服务条款与数据授权原文并回填 evidence", "用合法 Key 实测 search / snapshot / historical / ipo / flash 并留存样本，校准字段与量单位（ETF 文档没写成交量单位；指数文档字段表经引用链是「股」、示例量额比隐含「手」，实测前不给）；确认新股日历单次是否全量（文档提分页但没有可传的页参数）、快讯 encoded_url 的主机名与限流阈值（未认证请求响应头 x-ratelimit-limit 15；参考实现按约 5 QPS 自设客户端间隔）", "查证真实额度后校准 MKT_DAILY_BUDGET.perProvider.hithink"],
   },
+  /* ================= LeekFund 线（2026-12-16）：条款已审、冒烟待执行 ================= */
+  {
+    id: "tiantian", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence run-001/S1/provider-reviews/tiantian-fund-review.md（2026-12-16）：东财系法律声明有「程序不得干扰/不合理负载＋版权禁转载＋行情再传播需交易所书面同意」三条硬约束但无禁查明文；fund.eastmoney.com / fundf10.eastmoney.com 无 robots 禁抓（F10 族 robots 事实允许）；天天系条款为免责性质（数据仅供参考、无反爬条款）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-1-nav-latest-jjjz.txt（jjjz_000001.html 200：HTML 净值表含净值日期/单位净值/累计净值/日增长率）+ sp-3-fundsearch-api.txt（fundsuggest FundSearchAPI.ashx 200：纯 JSON 信封 ErrCode/Datas，CODE/NAME/CATEGORY/JP 直接可取，无回调包装）+ sp-5-profile.txt（档案页 200：18 张表，内嵌 top10 持仓表与管理人/成立日/类型区块）+ smoke-result.json / smoke-report.md（2026-12-16 受控冒烟：6 请求、间隔 ≥5.2s、诚实 UA、零拦截）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-2-nav-history-p2.txt + sp-4-holdings-jjcc.txt（2026-12-16）：F10DataApi.aspx 301→404、FundArchivesDatas.aspx 404——F10 系 aspx 文本接口已下线，历史净值与 jjcc 持仓端点不接；历史净值候选（jjjz 页分页 / api.fund 域带 Referer）待另审，持仓候选=档案页内嵌表（报告期语义待核）", date: "2026-12-16" },
+      { kind: "spec", ref: "上游 pinned 425bc79 fundHistory.ts（lsjz 分页端点）/fundPosition.ts（FundArchivesDatas jjcc）/fund-info-panel services.ts（档案页）——接口形态证据，不是许可证据", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；冒烟通过前不路由不发请求。fundgz 估值端点无公开条款且逐码形态违反批量前置（契约 LK-11），BLOCKED 不接", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的三族：fund.nav.latest（jjjz 净值页受限结构提取）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取，内嵌持仓表为 fund.holdings 候选待核）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接", "fund.nav.history / fund.ranking 无可用端点不声明；fund.estimate 无批量端点不登记（契约 LK-11 前置）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
+    maintainerNeeds: ["归档东财法律声明原文并回填 evidence", "fund.holdings 档案页内嵌表的报告期语义核验", "历史净值替代形态（jjjz 分页或 api.fund 带 Referer）另审"],
+  },
+  {
+    id: "eastmoney-data", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence run-001/S1/provider-reviews/eastmoney-data-review.md（2026-12-16）：push2.eastmoney.com robots 全站 Disallow（实取）→ sector/flow/breadth/instrument.flow 五能力 BLOCKED 不接；datacenter-web.eastmoney.com 无 robots 禁抓，disclosure 五子列表（lhb/dazong/rzrq/gaoguan/xingu）TERMS-SILENT（法定披露公开属性强、接口无许可）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-6-lhb.txt（RPT_DAILYBILLBOARD_DETAILSNEW 200：85 行、TRADE_DATE+38 字段）+ sp-6-dazong.txt（大宗 PASS；不带 filter 返回 68.7 万行全量——生产必须带日期 filter）+ sp-6-rzrq.txt / sp-6-gaoguan.txt / sp-6-xingu.txt（HTTP 200 + success:false code:9501 报表名无效——三个子列表不接）+ smoke-result.json（2026-12-16 受控冒烟：5 请求、零拦截；健康判断必须看 success 字段）", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；仅 disclosure.list 一个能力可推进（zengfa/peigu/report 三子列表形态 UNKNOWN，冒烟核实后才可声明）；默认关闭；冒烟若遇验证码/签名 → 立即降级 BLOCKED 并留证", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 disclosure.list 且仅 lhb / dazong 两个子列表冒烟通过；rzrq/gaoguan/xingu reportName 无效不接，zengfa/peigu/report 形态未核实不接", "sector.list/members/flow、market.breadth、instrument.flow 一律 BLOCKED（push2 robots 禁抓）", "datacenter API 健康判断必须看 success 字段（HTTP 200 + 业务错是常态形态）；请求必须带日期 filter（不带的端点返回全量）", "缓存从严：按交易日 TTL，不持久化原文"],
+    maintainerNeeds: ["rzrq/gaoguan/xingu 正确 reportName 另证", "zengfa/peigu/report 形态核实", "归档东财法律声明原文"],
+  },
 ];
 
 /* 默认路由优先级（契约分册 §5）：已核对的官方/公开源与轻量免费源在前，延迟数据与凭据源在后。 */
@@ -231,6 +256,7 @@ const PROV_DEFAULT_PRIORITY = {
   tencent: 2, ustreasury: 2, coinbase: 3, coingecko: 3, fred: 3,
   fednews: 8, frankfurter: 8, tickflow: 7, finnhub: 8,
   eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
+  tiantian: 8, "eastmoney-data": 8,
 };
 
 /* 登记门：admission 表 × 配置（× 凭据）→ { instruments, providers, routes }。

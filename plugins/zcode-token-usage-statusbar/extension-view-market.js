@@ -1038,20 +1038,9 @@
         var d = new Date(ts);
         return pad2(d.getUTCMonth() + 1) + "/" + pad2(d.getUTCDate());
       }
-      /* 环境结论（与挂载层 ENGINE_VERDICT_REASONS 同表）：引擎给出这两类原因时不是「未就绪、等等就好」——本平台不提供
-       * 引擎，或数据目录放不下端点，本进程内不会变。状态条、数据分节的错误与诊断页的引擎行按结论说明，
-       * 不说「引擎未就绪」「启动失败」。→ 词条文案；不是结论返回 "" */
-      var ENGINE_VERDICTS = ["platform-unsupported", "endpoint-too-long"];
-      function verdictText(reason) {
-        reason = String(reason || "");
-        if (ENGINE_VERDICTS.indexOf(reason) < 0) return "";
-        var key = "mr_" + reason.replace(/-/g, "_");
-        return t(key) !== key ? t(key) : reason;
-      }
       function errText(err) {
         if (!err) return "";
         var code = String(err.code || "");
-        if (code === "no_owner") { var verdict = verdictText(err.detail); if (verdict) return verdict; }
         var key = "err_" + code;
         var label = t(key);
         var base = label !== key ? label : (code || "unknown"); // 未知码按原文展示，不美化
@@ -1802,10 +1791,7 @@
           if (code === "network" || code === "timeout" || code === "http") return { warn: true, text: t("st_net") };
           if (code === "disabled") return { off: true, text: t("st_off") };
           if (code === "unsupported" || code === "unavailable") return { warn: true, text: t("st_nosrc") };
-          if (code === "no_owner" || code === "load_failed") {
-            var verdict = code === "no_owner" ? verdictText(snap.error.detail) : "";
-            return { warn: true, text: verdict || t("st_noOwner") };
-          }
+          if (code === "no_owner" || code === "load_failed") return { warn: true, text: t("st_noOwner") };
           return { warn: true, text: errText(snap.error) };
         }
         var q = frameQualityOf(snap);
@@ -1826,10 +1812,7 @@
       }
       function statusInfo() {
         if (S.module && S.module.enabled === false) return { off: true, text: t("st_off") };
-        if (S.engine && S.engine.role === "none") {
-          var verdict = verdictText(S.engine.reason);   // 环境结论：说结论，不说「引擎未就绪」（它不会就绪）
-          return { warn: true, text: verdict || t("st_noOwner") };
-        }
+        if (S.engine && S.engine.role === "none") return { warn: true, text: t("st_noOwner") };
         var own = sectionStatus(S.page === "settings" || S.page === "diagnostics" ? null : S.snaps[S.page === "watch" ? "watch" : S.page]);
         if (own) return own;
         // 本页下不了结论（资讯／预警／设置／诊断没有报价行，或本页快照还没回来）：状态条说的是行情数据整体的状态——
@@ -4978,10 +4961,8 @@
         var mod = d.module || {};
         page.appendChild(kv(t("diagModule"), codeText("mst_", mod.state || "—") + (mod.reason ? " · " + codeText("mr_", mod.reason) : "")));
         var eng = d.engine || {};
-        var engVerdict = eng.role === "none" ? verdictText(eng.reason) : "";   // 环境结论：不写「启动失败 · 代际 0」，那像一次没起成
-        page.appendChild(kv(t("diagEngine"), codeText("role_", eng.role || "none") + " · " + (engVerdict ||
-          codeText("es_", eng.status || "—") +
-          (finite(eng.generation) ? " · " + t("gen") + " " + eng.generation : "") + (eng.reason ? " · " + codeText("mr_", eng.reason) : ""))));
+        page.appendChild(kv(t("diagEngine"), codeText("role_", eng.role || "none") + " · " + codeText("es_", eng.status || "—") +
+          (finite(eng.generation) ? " · " + t("gen") + " " + eng.generation : "") + (eng.reason ? " · " + codeText("mr_", eng.reason) : "")));
         if (d.health) {
           var h = d.health;
           var routes = h.routes || {};

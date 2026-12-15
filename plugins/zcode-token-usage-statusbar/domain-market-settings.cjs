@@ -35,13 +35,23 @@ var MARKET_PROVIDER_ADMISSION_MIRROR = {
   fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED",
   tickflow: "APPROVED", finnhub: "APPROVED", jin10: "APPROVED", hithink: "APPROVED",
   bls: "BLOCKED", twelvedata: "BLOCKED",
+  /* LeekFund 线（2026-12-16）：两新源 APPROVED + 默认关闭（免 key、冒烟后转正）。 */
+  tiantian: "APPROVED", "eastmoney-data": "APPROVED",
 };
 /* 「APPROVED 且需凭据」的源：market-credential-write 只认这四个 id，其它 → invalid-input（契约 §4 credential.set）。 */
 var MARKET_PROVIDER_NEEDS_CREDENTIAL = { tickflow: true, finnhub: true, jin10: true, hithink: true };
-/* 引擎 13 个能力（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A）：market_routes 能力名白名单。 */
+/* 「APPROVED 但默认关闭」的源（LeekFund 线 LK-06）：条款已审、受控冒烟未执行前不默认开启——
+ * 与引擎 PROVIDER_DEFAULTS 同口径（转正时从这份集合摘除并同步引擎默认表）。 */
+var MARKET_PROVIDER_DEFAULT_OFF = { tiantian: true, "eastmoney-data": true };
+/* 引擎 26 个能力（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A 同表镜像）：market_routes 能力名白名单。
+ * LeekFund 线（2026-12-16）：13 个新能力名先行入册；贯通前无 provider 声明 → fail-closed。 */
 var MARKET_CAPABILITIES = ["instrument.search", "quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "chart.ohlc", "macro.series", "fundamental.snapshot",
-  "calendar.trading", "trading.clock"];
+  "calendar.trading", "trading.clock",
+  "fund.search", "fund.nav.latest", "fund.nav.history", "fund.estimate",
+  "fund.ranking", "fund.profile", "fund.holdings",
+  "sector.list", "sector.members", "sector.flow",
+  "market.breadth", "instrument.flow", "disclosure.list"];
 /* 自选精选预设（契约 §8「首次启动」；ADR §2 例）：8 项、highFreq [XAUUSD]、内置组 indices/metals/crypto。
  * 只在 market_watchlist 键缺失（首次启动）时用；键存在但结构非法 → 空自选（绝不静默换成预设覆盖用户数据）。
  * 声明为函数返回新副本：归一结果不与共享表别名（外部改了返回值不能污染预设）。 */
@@ -317,7 +327,7 @@ function zuMarketNormalizeConfig(raw) {
    * 与 BLOCKED 源关；文件里的显式值照旧覆盖默认，手动关过的源不受影响。只认登记内 id，未知 id 忽略。 */
   const providers = {};
   for (const id of MARKET_PROVIDER_IDS) {
-    providers[id] = { enabled: MARKET_PROVIDER_ADMISSION_MIRROR[id] === "APPROVED" && MARKET_PROVIDER_NEEDS_CREDENTIAL[id] !== true };
+    providers[id] = { enabled: MARKET_PROVIDER_ADMISSION_MIRROR[id] === "APPROVED" && MARKET_PROVIDER_NEEDS_CREDENTIAL[id] !== true && MARKET_PROVIDER_DEFAULT_OFF[id] !== true };
   }
   const provRaw = src.market_providers;
   if (provRaw && typeof provRaw === "object" && !Array.isArray(provRaw)) {

@@ -194,11 +194,14 @@ const MKT_CUSTOM_INSTRUMENTS = Object.create(null);   // id → ins（无原型�
 function mktNormalizeCustomInstrument(raw) {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const id = typeof raw.id === "string" ? raw.id : "";
-  const m = /^(commodity|futures|fx|crypto|index|equity|etf):([A-Za-z0-9]{1,12}):([A-Za-z0-9._-]{1,24})$/.exec(id);
+  const m = /^(commodity|futures|fx|crypto|index|equity|etf|fund|sector):([A-Za-z0-9]{1,12}):([A-Za-z0-9._-]{1,32})$/.exec(id);
   if (!m || mktIsOwn(MKT_INSTRUMENT_BY_ID, id)) return null;             // 形态不符或与内置目录撞名：拒绝
   const assetType = m[1];
   const market = m[2];
   const symbol = m[3];
+  /* LeekFund 线（LK-04）：fund 只收六位代码；sector 只收数字（含连字符的板内 id）。逐类收紧，其余照旧。 */
+  if (assetType === "fund" && !/^\d{6}$/.test(symbol)) return null;
+  if (assetType === "sector" && !/^\d{1,32}(-\d{1,32})*$/.test(symbol)) return null;
   const nameZh = typeof raw.name === "string" ? raw.name.trim() : (raw.name && typeof raw.name.zh === "string" ? raw.name.zh.trim() : "");
   const nameEn = raw.name && typeof raw.name.en === "string" && raw.name.en.trim() !== "" ? raw.name.en.trim() : nameZh;
   if (!nameZh || nameZh.length > 40 || nameEn.length > 60) return null;
@@ -224,9 +227,11 @@ function mktNormalizeCustomInstrument(raw) {
     exchange,
     timezone: tz,
     currency,
-    quoteUnit: assetType === "fx" ? "rate" : assetType === "index" ? "点" : currency,   // 指数是点位不是货币金额（与内置指数同口径）
+    /* 指数是点位不是货币金额（与内置指数同口径）；场外基金没有盘中价格单位（null）；板块是指数点。
+     * group 特判（LK-04/R1-A09 C7）：sector 不能落进被 11 只美股行业 ETF 占用的旧 sector 组。 */
+    quoteUnit: assetType === "fx" ? "rate" : assetType === "index" || assetType === "sector" ? "点" : assetType === "fund" ? null : currency,
     kind: assetType,
-    group: assetType,
+    group: assetType === "sector" ? "board" : assetType,
     region: market,
     precision: 4,
     providerSymbols: clean,

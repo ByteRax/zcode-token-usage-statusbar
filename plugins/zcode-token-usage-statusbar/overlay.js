@@ -12035,6 +12035,9 @@ var ZU_MKT_SOURCES = [
   ["builtin-calendar", "内置央行日程", "Builtin central-bank calendar", false],
   ["tickflow", "TickFlow", "TickFlow", true],
   ["finnhub", "Finnhub", "Finnhub", true],
+   
+  ["tiantian", "天天基金", "Tiantian Fund", false],
+  ["eastmoney-data", "东财数据中心", "Eastmoney Data", false],
 ];
 
 
@@ -71707,7 +71710,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v804";   // v802 old → v804 new（限额恢复自动续跑事件唤醒：额度窗口签名变化即清早发档位 200ms 内复查，免等 2 分钟整档——12-16 真机恢复确认后白等一档被用户当成没续跑；v803 由 LeekFund 线占用，本线按台账规矩顺延）
+    var VERSION = "v805";   // v804 old → v805 new（LeekFund 线 S2 基座：设置面板数据源表增 tiantian／eastmoney-data 两行，免 key 默认关，冒烟后转正；main 侧 qar-eventwake 已占 v804，撞号顺延）
     
 
 

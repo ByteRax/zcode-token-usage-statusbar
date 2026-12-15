@@ -49,7 +49,7 @@ test("[MC-XPORT-01] 白名单外主机零请求；策略拒绝归 network + 脱�
   // V4 变更：白名单 8 → 18 主机（新增 coingecko / coinbase / frankfurter / home.treasury.gov / fred /
   // stlouisfed / federalreserve / tickflow / twelvedata / finnhub；金十 2026-12-12 解禁后 mcp.jin10.com
   // 回到在册；www.bls.gov 403 BLOCKED 仍移出；同花顺 2026-12-12 接入 fuyao.aicubes.cn）。新主机要有正例与反例，不能只数个数
-  assert.equal(x.MKT_HOSTS.length, 19);
+  assert.equal(x.MKT_HOSTS.length, 23);   // 2026-12-16 LeekFund 线：+fund.eastmoney.com / +fundf10.eastmoney.com / +datacenter-web.eastmoney.com
   x.mktAssertAllowedUrl("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=sh000001&scale=240&ma=no&datalen=10");
   x.mktAssertAllowedUrl("https://api.coingecko.com/api/v3/coins/markets");       // V4 新增正例
   x.mktAssertAllowedUrl("https://fuyao.aicubes.cn/api/a-share/prices/snapshot?thscodes=600519.SH");   // 同花顺（2026-12-12）正例
