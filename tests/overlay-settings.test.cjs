@@ -1242,6 +1242,11 @@ test('quota row freeze also holds while the theme entry is live: plugin-state pu
   push([host(), srcEntry('a', { enabled: true, active: true, status: 'idle' }), srcEntry('b', { enabled: true, active: true })]);
   assert.deepEqual(order(), ['a', 'host', 'b'], '连续第二次冻结推送仍不挪行');
   assert.equal(rowStatus('a'), '待查询', '行内内容照常更新');
+  /* 同一枚钉子的另一半：client 在用时建的面板带「主题」入口；打开期间能力消失必须重建面板把入口撤下 */
+  const themeNavIn = () => /class="zu-navitem" data-sec="theme"/.test(panel.innerHTML);
+  assert.equal(themeNavIn(), true, '前置：client 在用时建的面板带「主题」入口');
+  h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: true, active: true })] });   // 不带能力标记的一帧
+  assert.equal(themeNavIn(), false, '打开期间能力消失：重建面板撤下「主题」入口');
   h.window.__zusageDispose();
 });
 
