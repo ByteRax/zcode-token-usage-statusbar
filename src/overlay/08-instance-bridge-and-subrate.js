@@ -868,6 +868,15 @@
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
+      if (typeof zuThemePaneBusy !== "undefined") {
+        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : ph0 !== "idle" && ph0 !== "draft";
+        if (zuThemePaneBusy !== nextThemeBusy) {
+          zuThemePaneBusy = nextThemeBusy;
+          if (typeof zuThemeSession !== "undefined" && zuThemeSession) {
+            try { zuThemeSession.workChanged(); } catch (themeError) { }
+          }
+        }
+      }
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
       /* RaxBox S05：zusage3.evSpeed 非显式 false 时（v754 起缺省开，opt-out），生成中
        * 字符速率改读事件归约器（同源 store 流→最小事件→reducer→真实 chip 状态）；归约器

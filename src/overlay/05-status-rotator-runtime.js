@@ -2429,8 +2429,10 @@
           selected.push(k);
         });
         keys = selected;
+        var themePanesChanged = instances.length !== keys.length;
         instances = instances.filter(function (inst) {
           if (keys.indexOf(inst.pid) >= 0) return true;
+          themePanesChanged = true;
           inst.dispose();
           return false;
         });
@@ -2440,6 +2442,9 @@
           if (!inst) inst = spawnInstance(k, nextSlot++);
           if (inst) inst.attach(best[k].el, sessIdOf(best[k].el));
         });
+        if (themePanesChanged && typeof zuThemeSession !== "undefined" && zuThemeSession) {
+          try { zuThemeSession.workChanged(); } catch (themeError) { }
+        }
         /* 观察态的子代理窗格发现搭协调器拍（规则 23，03 分片 zuSubDetDiscover）：只读分栏没有输入框，上面的扫描看不
          * 见它；页面可见且空闲时新开的窗格等不到「新轮完成 / 切回可见」这两个发现触发点。一次属性前缀查询
          * （真机实测约 0.04ms，不到本拍输入框查询的十六分之一），不另起定时器；非观察态在入口早退。 */

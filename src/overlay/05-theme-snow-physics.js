@@ -1,0 +1,3010 @@
+/* Bounded pile primitive. Mass is two-dimensional CSS-pixel area. */
+function zuSnowCreatePile(surface, maxDepth, binLimit) {
+  if (!surface || typeof surface.id !== "string" || !surface.id || !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 ||
+      !Number.isFinite(surface.x0) || !Number.isFinite(surface.x1) || !(surface.x1 > surface.x0) ||
+      !Number.isFinite(surface.baseY) || (surface.top !== undefined && (!Number.isFinite(surface.top) || surface.top > surface.baseY || Math.abs(surface.top) > 1000000)) ||
+      Math.abs(surface.x0) > 1000000 || Math.abs(surface.x1) > 1000000 || Math.abs(surface.baseY) > 1000000 ||
+      surface.legal !== true || !Number.isFinite(maxDepth) || maxDepth < 0.000001 || maxDepth > 1000 ||
+      !Number.isSafeInteger(binLimit) || binLimit < 1 || binLimit > 1024) throw new TypeError("invalid snow surface");
+  var x0 = surface.x0, x1 = surface.x1, width = x1 - x0;
+  if (!Number.isFinite(width) || width < 0.000001 || !Number.isFinite(width * maxDepth)) throw new TypeError("invalid snow width");
+  var id = surface.id, epoch = surface.epoch, baseY = surface.baseY, top = surface.top === undefined ? 0 : surface.top;
+  var role = typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground"));
+  var subtype = typeof surface.subtype === "string" ? surface.subtype : null;
+  var layerKey = typeof surface.layerKey === "string" ? surface.layerKey : role;
+  var paneKey = typeof surface.paneKey === "string" ? surface.paneKey : null;
+  var radii = surface.radii ? Object.freeze({ tl: Math.max(0, surface.radii.tl || 0), tr: Math.max(0, surface.radii.tr || 0), br: Math.max(0, surface.radii.br || 0), bl: Math.max(0, surface.radii.bl || 0) }) : Object.freeze({ tl: 0, tr: 0, br: 0, bl: 0 });
+  var occluders = Array.isArray(surface.occluders) ? surface.occluders.slice() : [];
+  var supportSpan = surface.supportSpan && Number.isFinite(surface.supportSpan.left) && Number.isFinite(surface.supportSpan.right)
+    ? Object.freeze({ left: Math.max(x0, surface.supportSpan.left), right: Math.min(x1, surface.supportSpan.right) })
+    : Object.freeze({ left: x0, right: x1 });
+  var allowed = surface.allowed || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 };
+  var degradeReason = typeof surface.degradeReason === "string" ? surface.degradeReason : null;
+  var surfaceMaxDepth = Number.isFinite(surface.maxDepth) && surface.maxDepth > 0 ? Math.min(maxDepth, surface.maxDepth) : maxDepth;
+  var raised = surface.raised ? Object.freeze({ left: surface.raised.left, right: surface.raised.right, y: surface.raised.y }) : null;
+  if (raised && (![raised.left, raised.right, raised.y].every(Number.isFinite) || raised.left >= raised.right || raised.y >= baseY)) throw new TypeError("invalid ledge");
+  var edges = [x0];
+  if (raised && raised.left > x0 && raised.left < x1) edges.push(raised.left);
+  if (raised && raised.right > x0 && raised.right < x1) edges.push(raised.right);
+  edges.push(x1);
+  var spans = [], counts = [], totalBins = 0;
+  for (var si = 0; si + 1 < edges.length; si++) { spans.push(edges[si + 1] - edges[si]); counts.push(1); totalBins++; }
+  if (totalBins > binLimit) throw new TypeError("insufficient ledge bins");
+  var targetBins = Math.min(binLimit, Math.max(totalBins, Math.ceil(width / 3)));
+  while (totalBins < targetBins) {
+    var best = -1, ratio = -1;
+    for (var si = 0; si < spans.length; si++) if (spans[si] / counts[si] > ratio) { best = si; ratio = spans[si] / counts[si]; }
+    if (best < 0) break;
+    counts[best]++; totalBins++;
+  }
+  var bins = [];
+  counts.forEach(function (number, span) {
+    var size = spans[span] / number;
+    for (var part = 0; part < number; part++) bins.push({ left: edges[span] + size * part, right: part === number - 1 ? edges[span + 1] : edges[span] + size * (part + 1) });
+  });
+  var count = bins.length, binWidth = width / count, heights = new Float64Array(count), spawned = 0, capLoss = 0, extracted = 0;
+  var relaxDelta = new Float64Array(count);
+  var baseProfile = new Float64Array(count);
+  var capProfile = new Float64Array(count);
+  function topCurveY(cx) {
+    if (raised && cx >= raised.left && cx < raised.right) return raised.y;
+    if (radii.tl > 0.01 && cx < x0 + radii.tl) {
+      var uL = Math.max(-1, Math.min(0, (cx - (x0 + radii.tl)) / radii.tl));
+      return baseY + radii.tl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    }
+    if (radii.tr > 0.01 && cx > x1 - radii.tr) {
+      var uR = Math.max(0, Math.min(1, (cx - (x1 - radii.tr)) / radii.tr));
+      return baseY + radii.tr * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    }
+    return baseY;
+  }
+  function occBottomY(cx, occ) {
+    var oL = occ.x, oR = occ.x + occ.width, oB = occ.y + occ.height;
+    var bl = occ.radii ? occ.radii.bl || 0 : 0, br = occ.radii ? occ.radii.br || 0 : 0;
+    if (bl > 0.01 && cx < oL + bl) {
+      var uL = Math.max(-1, Math.min(0, (cx - (oL + bl)) / bl));
+      return oB - bl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    }
+    if (br > 0.01 && cx > oR - br) {
+      var uR = Math.max(0, Math.min(1, (cx - (oR - br)) / br));
+      return oB - br * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    }
+    return oB;
+  }
+  var safetyInset = 2.5;
+  for (var bi = 0; bi < count; bi++) {
+    var bcx = (bins[bi].left + bins[bi].right) * 0.5;
+    var by = topCurveY(bcx);
+    baseProfile[bi] = by;
+    var cap = surfaceMaxDepth;
+    /* Capsule rounded ends taper capacity smoothly to zero so snow hugs the curved pill
+     * silhouette and never overhangs as a flat rectangular strip. */
+    if (role === "capsule") {
+      var taper = 1;
+      if (radii.tl > 0.5 && bcx < x0 + radii.tl) {
+        var fracL = Math.max(0, Math.min(1, (bcx - (x0 + radii.tl * 0.18)) / Math.max(1, radii.tl * 0.82)));
+        taper = Math.min(taper, 0.5 - 0.5 * Math.cos(Math.PI * fracL));
+      }
+      if (radii.tr > 0.5 && bcx > x1 - radii.tr) {
+        var fracR = Math.max(0, Math.min(1, ((x1 - radii.tr * 0.18) - bcx) / Math.max(1, radii.tr * 0.82)));
+        taper = Math.min(taper, 0.5 - 0.5 * Math.cos(Math.PI * fracR));
+      }
+      cap = surfaceMaxDepth * taper;
+    } else if (role === "composer") {
+      if (radii.tl > 1 && bcx < x0 + radii.tl * 0.6) {
+        var cL = Math.max(0, Math.min(1, (bcx - x0) / Math.max(1, radii.tl * 0.6)));
+        cap = Math.min(cap, surfaceMaxDepth * (0.2 + 0.8 * cL));
+      }
+      if (radii.tr > 1 && bcx > x1 - radii.tr * 0.6) {
+        var cR = Math.max(0, Math.min(1, (x1 - bcx) / Math.max(1, radii.tr * 0.6)));
+        cap = Math.min(cap, surfaceMaxDepth * (0.2 + 0.8 * cR));
+      }
+    }
+    /* Local available-height cap beneath solid occluders above this surface (e.g. Composer above
+     * Ground bottom gap, or Git Capsule above Composer). Keeps surface continuous without cutting columns. */
+    for (var oi = 0; oi < occluders.length; oi++) {
+      var occ = occluders[oi];
+      if (bcx >= occ.x && bcx <= occ.x + occ.width) {
+        var oBot = occBottomY(bcx, occ);
+        if (oBot <= by + 1) {
+          var gap = Math.max(0, by - oBot);
+          cap = Math.min(cap, Math.max(0, gap - safetyInset));
+        }
+      }
+    }
+    capProfile[bi] = Math.max(0, cap);
+  }
+  /* ADAPTED: SnowTale makeCaps uses cap = maxH*sqrt(edgeDist/(maxH*2.2)) on free edges. B0 keeps
+   * its own edge model instead: capsule rounded ends use a cosine taper, Composer uses a 0.6r
+   * linear taper, and Ground/Composer under a solid occluder use the real gap cap. Applying the
+   * reference sqrt on top collapsed narrow single-bin fixtures and broke the 80%/65% plow
+   * thresholds, so it is recorded as an intentional adaptation rather than silently changing
+   * the frozen geometry contract. */
+  /* Smooth cap transitions at occluder boundaries (e.g. Composer under a Git capsule):
+   * a hard 33->0 step creates a vertical snow wall; a bounded cosine ramp keeps the
+   * surface continuous without inventing a free edge or extra snow. */
+  if (occluders.length && role !== "capsule") {
+    var rawCap = Float64Array.from(capProfile);
+    for (var sj = 0; sj < count; sj++) {
+      var scx = (bins[sj].left + bins[sj].right) * 0.5;
+      var nearest = Infinity;
+      for (var ok = 0; ok < occluders.length; ok++) {
+        var occ2 = occluders[ok];
+        var dEdge = scx < occ2.x ? occ2.x - scx : (scx > occ2.x + occ2.width ? scx - (occ2.x + occ2.width) : 0);
+        if (dEdge < nearest) nearest = dEdge;
+      }
+      if (nearest > 0 && nearest < 14 && rawCap[sj] > capProfile[sj]) {
+        var t = 0.5 - 0.5 * Math.cos(Math.PI * (nearest / 14));
+        capProfile[sj] = capProfile[sj] + (rawCap[sj] - capProfile[sj]) * t;
+      }
+    }
+  }
+  function capTotal() {
+    var sum = 0;
+    for (var ci = 0; ci < count; ci++) sum += capProfile[ci] * widthOf(ci);
+    return sum;
+  }
+  function widthOf(index) { return bins[index].right - bins[index].left; }
+  function indexAt(x) {
+    var low = 0, high = count - 1;
+    while (low < high) {
+      var middle = (low + high) >>> 1;
+      if (x >= bins[middle].right) low = middle + 1; else high = middle;
+    }
+    return low;
+  }
+  function floorAt(x) {
+    if (raised) return x >= raised.left && x < raised.right ? raised.y : baseY;
+    if (!Number.isFinite(x)) return baseY;
+    return baseProfile[indexAt(Math.max(x0, Math.min(x1, x)))];
+  }
+  function sameShelf(a, b) {
+    if (!raised) return true;
+    var left = Math.min(a, b), right = Math.max(a, b);
+    return right < raised.left || left >= raised.right || (left >= raised.left && right < raised.right);
+  }
+  function total() {
+    var sum = 0;
+    for (var i = 0; i < count; i++) sum += heights[i] * widthOf(i);
+    return sum;
+  }
+  function deposit(x, mass, requireTransfer) {
+    if (!Number.isFinite(x) || x < x0 || x > x1 || !Number.isFinite(mass) || mass < 0) return false;
+    if (!Number.isFinite(spawned + mass) || spawned + mass > Number.MAX_SAFE_INTEGER || (mass > 0 && spawned + mass === spawned)) return false;
+    spawned += mass;
+    var center = indexAt(x);
+    /* Bounded sub-bin raised-cosine kernel (radius ~2.8 bins) strictly within sameShelf;
+     * conserves exact 2D snow area A = sum(h_i * dx_i) via dh_i = dA * w_i / dx_i. */
+    var radius = Math.max(widthOf(center) * 2.8, 7);
+    var targets = [], remaining = mass;
+    for (var d = -3; d <= 3; d++) {
+      var index = center + d;
+      if (index < 0 || index >= count) continue;
+      var cx = (bins[index].left + bins[index].right) * 0.5;
+      if (!sameShelf(cx, x)) continue;
+      var u = Math.abs(cx - x) / radius;
+      if (index !== center && u >= 1) continue;
+      var w = u >= 1 ? 0.25 : 0.5 * (1 + Math.cos(Math.PI * u));
+      if (w > 1e-4) targets.push({ index: index, weight: w });
+    }
+    /* SnowTale allowMoundGrowth (SnowPhysics.swift:317-328): a column that is nearly full may
+     * raise its cap to maxH*(1.75+0.55*wave) so the drift forms a mound instead of a flat
+     * plateau. ADAPTED for ZCode: (1) the ceiling is capped at 1.6x maxDepth (the user's
+     * "积雪厚度" slider stays the dominant limit), (2) occluded columns (a Composer/Capsule
+     * above this surface) keep their fixed gap cap so snow never pushes into the host control,
+     * (3) capsule thin snow is excluded, (4) the growth is written to capProfile so the same
+     * ledger/relax/import path stays conservative. */
+    if (role !== "capsule" && !(occluders.length && role === "ground")) {
+      var moundCeiling = surfaceMaxDepth * 1.6;
+      for (var mi = 0; mi < targets.length; mi++) {
+        var mIdx = targets[mi].index;
+        if (capProfile[mIdx] <= 0 || heights[mIdx] < capProfile[mIdx] * 0.94) continue;
+        var edgeDist = Math.min(mIdx + 0.5, count - mIdx - 0.5) * binWidth;
+        var wave = 0.72 + 0.28 * Math.sin(mIdx * 0.045);
+        var edgeT = Math.min(1, edgeDist / Math.max(1, moundCeiling * 1.8));
+        var grown = Math.min(moundCeiling * Math.sqrt(edgeT), surfaceMaxDepth * 1.6);
+        if (grown > capProfile[mIdx]) capProfile[mIdx] = grown;
+      }
+    }
+    for (var pass = 0; pass < 7 && remaining > 0 && targets.length; pass++) {
+      var weightSum = 0, next = [], used = 0;
+      targets.forEach(function (bin) { weightSum += bin.weight; });
+      targets.forEach(function (bin) {
+        var capacity = Math.max(0, (capProfile[bin.index] - heights[bin.index]) * widthOf(bin.index));
+        var amount = Math.min(capacity, remaining * bin.weight / weightSum);
+        heights[bin.index] += amount / widthOf(bin.index); used += amount;
+        if (capacity > amount + 1e-12) next.push(bin);
+      });
+      remaining = Math.max(0, remaining - used);
+      if (!(used > 0)) break;
+      targets = next;
+    }
+    capLoss += remaining;
+    if (requireTransfer && remaining === mass) return null;
+    return true;
+  }
+  function extract(left, right, fraction, limit, wholeBins) {
+    if (!Number.isFinite(left) || !Number.isFinite(right) || right < left || !Number.isFinite(fraction) || fraction < 0 || fraction > 1 ||
+        (limit !== undefined && (!Number.isFinite(limit) || limit < 0))) return null;
+    var first = indexAt(left), last = indexAt(right), available = 0;
+    function coveredWidth(index) {
+      var bin = bins[index], center = (bin.left + bin.right) / 2;
+      if (wholeBins) return center >= left && center < right ? widthOf(index) : 0;
+      return Math.max(0, Math.min(bin.right, right) - Math.max(bin.left, left));
+    }
+    if (limit !== undefined) for (var index = first; index <= last; index++) available += heights[index] * coveredWidth(index) * fraction;
+    var scale = limit === undefined || available <= limit || !available ? 1 : limit / available;
+    var removed = 0;
+    for (var i = first; i <= last; i++) {
+      var overlap = coveredWidth(i);
+      var amount = heights[i] * overlap * fraction * scale;
+      heights[i] = Math.max(0, heights[i] - amount / widthOf(i));
+      removed += amount;
+    }
+    extracted += removed;
+    return removed;
+  }
+  function relax(blade) {
+    var barrier = blade === undefined ? -1 : indexAt(blade);
+    if (barrier >= 0 && (bins[barrier].left + bins[barrier].right) / 2 < blade) barrier++;
+    /* Symmetric buffered pair transfer: calibrated slope threshold, order-independent,
+     * bounded outflow per bin so heights stay >= 0 and <= maxDepth with exact area conservation. */
+    for (var pass = 0; pass < 2; pass++) {
+      for (var z = 0; z < count; z++) relaxDelta[z] = 0;
+      for (var i = 0; i + 1 < count; i++) {
+        if (i + 1 === barrier || (raised && floorAt(bins[i].left) !== floorAt(bins[i + 1].left))) continue;
+        var difference = heights[i] - heights[i + 1];
+        var wi = widthOf(i), wj = widthOf(i + 1);
+        var thresh = Math.min(1.0, Math.max(0.45, (wi + wj) * 0.165));
+        if (Math.abs(difference) <= thresh) continue;
+        var high = difference > 0 ? i : i + 1, low = difference > 0 ? i + 1 : i;
+        var wH = widthOf(high), wL = widthOf(low);
+        var transfer = Math.max(0, Math.min(
+          (Math.abs(difference) - thresh) * 0.22 * Math.min(wH, wL),
+          heights[high] * wH * 0.45,
+          Math.max(0, (capProfile[low] - heights[low]) * wL) * 0.45
+        ));
+        relaxDelta[high] -= transfer;
+        relaxDelta[low] += transfer;
+      }
+      for (var a = 0; a < count; a++) {
+        if (relaxDelta[a] !== 0) heights[a] = Math.max(0, Math.min(capProfile[a], heights[a] + relaxDelta[a] / widthOf(a)));
+      }
+    }
+  }
+  function crossing(x, y, nx, ny, radius) {
+    radius = radius || 0;
+    var dy = ny - y, dx = nx - x;
+    if (Math.max(x, nx) + radius < x0 || Math.min(x, nx) - radius > x1) return null;
+    var start = Math.max(0, indexAt(Math.min(x, nx) - radius) - 1);
+    var end = Math.min(count - 1, indexAt(Math.max(x, nx) + radius));
+    var bestTime = Infinity, bestX = 0, bestTop = 0, bestSide = false;
+    if (raised && radius > 0 && dx !== 0) {
+      var side = dx > 0 ? raised.left - radius : raised.right + radius;
+      var sideTime = (side - x) / dx, sideY = y + dy * Math.max(0, Math.min(1, sideTime));
+      /* The wall is a solid vertical face from raised.y to baseY. A ball
+       * intersects it whenever its vertical span reaches into that range;
+       * requiring sideY >= raised.y + radius let low ledges and large balls
+       * pass straight through. */
+      var wallHit = sideY + radius > raised.y && sideY - radius < baseY;
+      var atWall = dx > 0 ? x <= side && nx >= side : x >= side && nx <= side;
+      /* Already overlapping the wall at the start of the step: resolve it now
+       * instead of letting the ball travel through the whole shelf. */
+      var overlapping = dx > 0 ? x + radius > raised.left && x < raised.left : x - radius < raised.right && x > raised.right;
+      if (wallHit && (atWall || overlapping) && sideTime <= 1) {
+        bestTime = atWall ? Math.max(0, sideTime) : 0; bestX = side; bestTop = raised.y; bestSide = true;
+      }
+    }
+    for (var i = start; i <= end; i++) {
+      var left = bins[i].left, right = bins[i].right;
+      var binFloor = floorAt((left + right) / 2), top = binFloor - heights[i];
+      /* Allow a ball that is already touching or slightly sunk into snow
+       * (SnowTale sinks 1.5pt) to resolve on the very next downward step. */
+      if (dy > 0 && y <= top + 2) {
+        var t = y >= top ? 0 : (top - y) / dy;
+        if (t < 0 || t > 1 || t >= bestTime) continue;
+        var hitX = x + dx * t;
+        if (hitX + radius < left || hitX - radius > right) continue;
+        bestTime = t; bestX = hitX; bestTop = top; bestSide = false;
+      }
+    }
+    return bestTime === Infinity ? null : { t: bestTime, x: bestX, top: bestTop, side: bestSide, raised: raised };
+  }
+  function topAt(x) {
+    if (!Number.isFinite(x) || x < x0 || x > x1) return null;
+    return floorAt(x) - heights[indexAt(x)];
+  }
+  /* Lightweight capacity probe for the landing-gap share: avoids snapshot()'s Array.from
+   * allocations on every flake landing (hot path at high fallSpeed). */
+  function capAt(x) {
+    if (!Number.isFinite(x) || x < x0 || x > x1) return 0;
+    return capProfile[indexAt(x)];
+  }
+  /* Restore a mound cap that was already grown on the previous geometry, so a setGeometry
+   * remount/resize does not clip snow that the reference would have kept. */
+  function growCap(x, value) {
+    if (!Number.isFinite(x) || x < x0 || x > x1 || !Number.isFinite(value) || value <= 0) return false;
+    var idx = indexAt(x);
+    if (value <= capProfile[idx]) return false;
+    capProfile[idx] = Math.min(value, surfaceMaxDepth * 1.6);
+    return true;
+  }
+  function importSegment(left, right, mass) {
+    var span = right - left, transferred = 0, accepted = 0;
+    if (!Number.isFinite(left) || !Number.isFinite(right) || !(span > 0) || !Number.isFinite(mass) || mass < 0) return null;
+    if (right <= x0 || left >= x1) return mass;
+    var first = indexAt(left), last = indexAt(right);
+    for (var i = first; i <= last; i++) {
+      var start = bins[i].left, end = bins[i].right;
+      var overlap = Math.max(0, Math.min(end, right) - Math.max(start, left));
+      if (!overlap) continue;
+      var part = mass * (overlap / span), amount = Math.min(part, Math.max(0, (capProfile[i] - heights[i]) * widthOf(i)));
+      heights[i] += amount / widthOf(i);
+      transferred += part; accepted += amount;
+    }
+    spawned += transferred;
+    capLoss += Math.max(0, transferred - accepted);
+    return Math.max(0, mass - transferred);
+  }
+  function snapshot() {
+    return {
+      id: id, epoch: epoch, paneKey: paneKey, role: role, subtype: subtype, layerKey: layerKey,
+      x0: x0, x1: x1, top: top, baseY: baseY, raised: raised, radii: radii,
+      supportSpan: supportSpan, occluders: occluders, allowed: allowed, degradeReason: degradeReason,
+      maxDepth: surfaceMaxDepth, binWidth: binWidth,
+      binEdges: bins.map(function (bin) { return [bin.left, bin.right]; }),
+      baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile),
+      heights: Array.from(heights)
+    };
+  }
+  function copyHeights(target) { Float64Array.prototype.set.call(target, heights); }
+  /* Mass-conserving pairwise diffusion used only for lateral Ground gap inflow: each step moves an
+   * equal area from the higher column to its lower neighbour (buffered, both directions), so the
+   * bottom ridge flattens into a soft drift with zero injection and zero loss. */
+  function smoothGapRidge() {
+    var delta = new Float64Array(count);
+    for (var i = 0; i + 1 < count; i++) {
+      var wi = widthOf(i), wj = widthOf(i + 1);
+      var diff = heights[i] - heights[i + 1];
+      if (Math.abs(diff) <= 0.6) continue;
+      var high = diff > 0 ? i : i + 1, low = diff > 0 ? i + 1 : i;
+      var wH = widthOf(high), wL = widthOf(low);
+      var transfer = Math.min(Math.abs(diff) * 0.18 * Math.min(wH, wL), heights[high] * wH * 0.25, Math.max(0, (capProfile[low] - heights[low]) * wL) * 0.25);
+      delta[high] -= transfer; delta[low] += transfer;
+    }
+    for (var j = 0; j < count; j++) {
+      if (delta[j] !== 0) heights[j] = Math.max(0, Math.min(capProfile[j], heights[j] + delta[j] / widthOf(j)));
+    }
+  }
+  function ledger() { var pile = total(); return { spawned: spawned, pile: pile, extracted: extracted, capLoss: capLoss, error: spawned - pile - extracted - capLoss }; }
+  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, snapshot: snapshot, copyHeights: copyHeights, ledger: ledger };
+}
+
+/* A scene allocates its entire 1024-bin budget across Ground / Composer / Capsule / multi-pane surfaces. */
+function zuSnowCreatePiles(surfaces, maxDepth) {
+  if (!Array.isArray(surfaces) || surfaces.length > 16 || !Number.isFinite(maxDepth) || maxDepth <= 0) throw new TypeError("invalid snow surfaces");
+  var ids = Object.create(null), items = [];
+  surfaces.forEach(function (surface) {
+    if (!surface || typeof surface.id !== "string" || !surface.id || ids[surface.id] ||
+        !Number.isFinite(surface.x0) || !Number.isFinite(surface.x1) || !(surface.x1 > surface.x0) ||
+        !Number.isFinite(surface.x1 - surface.x0)) throw new TypeError("invalid snow surface");
+    ids[surface.id] = true;
+    items.push({ surface: surface, width: surface.x1 - surface.x0, count: 1 });
+  });
+  items.forEach(function(item){item.count=item.surface.raised?3:1;});
+  var used = items.reduce(function(sum,item){return sum+item.count;},0);
+  if(used>1024) throw new TypeError("ledge bin budget");
+  var remaining = 1024 - used;
+  while (remaining > 0) {
+    var best = null;
+    items.forEach(function (item) {
+      if (item.count >= Math.ceil(item.width / 3)) return;
+      if (!best || item.width / item.count > best.width / best.count) best = item;
+    });
+    if (!best) break;
+    best.count++; remaining--;
+  }
+  return items.map(function (item) { return zuSnowCreatePile(item.surface, maxDepth, item.count); });
+}
+
+/* Fixed-step scene kernel; the caller controls scheduling and supplies randomness. */
+function zuSnowCreateSimulation(opts) {
+  if (!opts || !Number.isFinite(opts.width) || !Number.isFinite(opts.height) || opts.width <= 0 || opts.height <= 0 ||
+      opts.width > 1000000 || opts.height > 1000000) throw new TypeError("invalid snow viewport");
+  var width = opts.width, height = opts.height, maxDepth = opts.maxDepth, preview = opts.preview === true, piles = zuSnowCreatePiles(opts.surfaces, maxDepth);
+  var surfaceRoles = opts.surfaces.map(function (surface) {
+    return typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground"));
+  });
+  var surfaceSubtypes = opts.surfaces.map(function (surface) { return typeof surface.subtype === "string" ? surface.subtype : null; });
+  var surfaceAllowed = opts.surfaces.map(function (surface) { return surface.allowed || null; });
+  var flakes = [], meteors = [], balls = [], snowmen = [], nextBallId = 0, nextSnowmanId = 0, snowmenCreated = 0, cleansCompleted = 0;
+  var snowballsEnabled = true, snowmenEnabled = true, accumulationEnabled = true, accumulator = 0, input = 0, escaped = 0, retired = 0, cleared = 0, historicCapLoss = 0, stepSize = 1 / 60;
+  var buddiesEnabled = opts.buddies === true;
+  var clumps = [], glints = [], sparkles = [], bursts = [], prizes = [], auroras = [], flyingGifts = [];
+  var santaWaveId = 0;
+  var buddies = [], cannons = [], parachutes = [], draggedBuddy = null, buddyWelcomeClock = 0, welcomeSleighDone = false, welcomeSnowmanDone = false;
+  var nextBuddyId = 0, nextCannonId = 0, nextParachuteId = 0;
+  /* SnowTale styles: 0 classic 经典工程黄, 1 christmas 圣诞红快车, 2 gingerbread 姜饼糖果车, 3 ice 冰晶雪橇铲. */
+  var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
+  var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
+  /* Unified plow route class: ground / composer(window) / capsule micro-surface. */
+  function plowSurfacesOf(list, viewWidth) {
+    return list.map(function (surface, idx) {
+      /* Read the role from the passed surface first so this stays correct during setGeometry(),
+       * where it is called before surfaceRoles is rebuilt for the new order. */
+      var role = (surface && typeof surface.role === "string") ? surface.role :
+        (surfaceRoles[idx] || (surface.kind === "ledge" ? "composer" : "ground"));
+      if (role === "capsule") return "capsule";
+      if (role === "composer") return "window";
+      /* Any explicitly-declared ground surface keeps the hero route (passes behind the native
+       * Composer). Requiring x0<=0 && x1>=viewWidth silently degraded every real ZCode pane
+       * (Ground x0 = pane left = 268.5) to a compact window route. */
+      return "ground";
+    });
+  }
+  var plowSurfaces = plowSurfacesOf(opts.surfaces, width);
+  /* SnowTale four-theme plow model: shared local-space anchors (texture 88x44, baseline y=0, nose toward +x).
+   * wheelA/wheelB are the two real tyre contact points; blade is the effective leading shovel edge. */
+  /* Anchors verified against snow-assets.js: classic/christmas/gingerbread share one chassis with
+   * tyre sprites at local -14/+20 and the shovel tip at +39 (faces LEFT after the texture mirror);
+   * ice uses steel runners at -20/+14. No fabricated per-style offsets. */
+  var PLOW_MODELS = {
+    classic:     { wheelA: -14, wheelB: 20, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 },
+    christmas:   { wheelA: -14, wheelB: 20, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 },
+    gingerbread: { wheelA: -14, wheelB: 20, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 },
+    ice:         { wheelA: -20, wheelB: 14, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 }
+  };
+  function plowModel(style) { return PLOW_MODELS[style] || PLOW_MODELS.classic; }
+  var occupancyDirty = true, fullestRegion = -1, fullestRatio = 0;
+  var treeConfig = { enabled: false, placement: "edges", gifts: false }, trees = [], gifts = [], treeDrop = null, eventQueue = [], nextGiftId = 0;
+  var sleighConfig = { enabled: false, autoRelease: true, intervalMin: 10, santa: true }, sleigh = null, sleighClock = 0;
+  var meteorsEnabled = false, meteorClock = 0;
+  var automatic = null, quotas = [], emission = 0, seeded = false, nextLayer = 0;
+  function makeRanges(list) { return list.map(function (pile) { var s = pile.snapshot(); return { x0: Math.max(0, s.x0), x1: Math.min(width, s.x1), top: Math.max(0, s.top), bottom: Math.min(height, s.baseY), seedHeight: Math.max(0, Math.min(height, s.baseY - maxDepth)) }; }); }
+  var ranges = makeRanges(piles);
+  /* SnowTale Cfg.targetFlakes ranges 40..950; the old hard cap of 340 silently disabled the
+   * upper half of the density slider. Budget is now density-driven (busy mode still divides). */
+  var scopeLimit = 950, windowLimit = 340, regionLimit = 950;
+  var ledges = opts.surfaces.map(function (surface) { return surface.kind === "ledge"; });
+  function isCapsuleRegion(i) { return surfaceRoles[i] === "capsule"; }
+  var ledgeSnow = opts.ledgeSnow !== false, dockSnow = opts.dockSnow !== false, cornerSnow = opts.cornerSnow !== false, landedFlakes = 0;
+  var snowViewport = opts.snowViewport && [opts.snowViewport.x, opts.snowViewport.y, opts.snowViewport.width, opts.snowViewport.height].every(Number.isFinite) &&
+    opts.snowViewport.width > 0 && opts.snowViewport.height > 0 ? { x: opts.snowViewport.x, y: opts.snowViewport.y, width: opts.snowViewport.width, height: opts.snowViewport.height } : null;
+  /* Dedicated visual PRNG strictly decoupled from physical `opts.rng`: tuning variants
+   * or tumble phase never shifts physical spawn positions or landing trajectories. */
+  var visSeed = 20261214;
+  function visRand() { visSeed = (Math.imul(visSeed, 1664525) + 1013904223) >>> 0; return visSeed / 4294967296; }
+  function metric(name) {
+    if (!preview && typeof opts.onMetric === "function") { try { opts.onMetric(name); } catch (error) { } }
+  }
+  function acceptsSnow(region) {
+    if (!accumulationEnabled) return false;
+    var allow = surfaceAllowed[region];
+    if (allow && allow.snow === false) return false;
+    return ledges[region] ? ledgeSnow : dockSnow;
+  }
+  function spawn(flake) {
+    if (!flake || flakes.length + meteors.length >= windowLimit || !Number.isInteger(flake.region) || flake.region < 0 || flake.region >= piles.length ||
+        !Number.isInteger(flake.layer) || flake.layer < 0 || flake.layer > 2 ||
+        !Number.isFinite(flake.x) || !Number.isFinite(flake.y) || flake.x < 0 || flake.x > width || flake.y < 0 || flake.y > height ||
+        !Number.isFinite(flake.vx) || !Number.isFinite(flake.vy) || Math.abs(flake.vx) > 9000 || Math.abs(flake.vy) > 9000 ||
+        (flake.radius !== undefined && (!Number.isFinite(flake.radius) || flake.radius <= 0 || flake.radius > 10)) ||
+        !Number.isFinite(flake.mass) || flake.mass <= 0 || (flake.automatic === true && !automatic) || input + flake.mass > Number.MAX_SAFE_INTEGER || input + flake.mass === input ||
+        flakes.filter(function (item) { return item.region === flake.region; }).length + meteors.filter(function (item) { return item.region === flake.region; }).length >= regionLimit) return false;
+    input += flake.mass;
+    flakes.push({ x: flake.x, y: flake.y, vx: flake.vx, vy: flake.vy, mass: flake.mass, layer: flake.layer, region: flake.region,
+      radius: flake.radius || 1, sparkle: flake.sparkle === true,
+      visualRadius: flake.visualRadius || (flake.radius || 1) * 2.2 * (flake.sparkle ? 1.95 : 1.25),
+      rotation: Number.isFinite(flake.rotation) ? flake.rotation : (flake.sparkle ? (random() || 0) * 1.05 : 0),
+      phase: Number.isFinite(flake.phase) ? flake.phase : (random() || 0) * 6.28,
+      swayAmp: Number.isFinite(flake.swayAmp) ? flake.swayAmp : 0,
+      swayFreq: Number.isFinite(flake.swayFreq) ? flake.swayFreq : 1,
+      windFactor: Number.isFinite(flake.windFactor) ? flake.windFactor : 1,
+      targetVy: Number.isFinite(flake.targetVy) ? flake.targetVy : flake.vy,
+      tau: Number.isFinite(flake.tau) ? flake.tau : 0.45,
+      vKind: flake.vKind || (flake.sparkle ? "crys" : flake.layer === 0 ? "soft" : "floc"),
+      variant: Number.isInteger(flake.variant) ? flake.variant : 0,
+      diameter: Number.isFinite(flake.diameter) ? flake.diameter : (flake.radius || 1) * 1.2,
+      tumblePhase: Number.isFinite(flake.tumblePhase) ? flake.tumblePhase : 0,
+      tumbleSpeed: Number.isFinite(flake.tumbleSpeed) ? flake.tumbleSpeed : 0,
+      tumbleQ: Number.isFinite(flake.tumbleQ) ? flake.tumbleQ : 0.6,
+      rotSpeed: Number.isFinite(flake.rotSpeed) ? flake.rotSpeed : 0,
+      alphaBase: Number.isFinite(flake.alphaBase) ? flake.alphaBase : 0.6,
+      automatic: flake.automatic === true, baseVx: flake.automatic === true ? flake.vx : 0 });
+    return true;
+  }
+  function configure(settings) {
+    /* SnowTale Cfg: targetFlakes 40..950 (legacy enum values migrate 40/170/340). */
+    var legacyDensity = { low: 40, medium: 170, high: 340 };
+    var densityValue = typeof settings.density === "number" ? settings.density : legacyDensity[settings.density];
+    if (!settings || !Number.isFinite(densityValue) || densityValue < 40 || densityValue > 950 ||
+        !Number.isFinite(settings.flakeSize) || settings.flakeSize < 0.55 || settings.flakeSize > 1.65 ||
+        !Number.isFinite(settings.wind) || settings.wind < -1 || settings.wind > 1 || typeof settings.busy !== "boolean" ||
+        typeof opts.rng !== "function") return false;
+    var divisor = settings.busy ? 3 : 1;
+    windowLimit = Math.floor(scopeLimit / divisor); regionLimit = Math.floor(scopeLimit / divisor);
+    var target = Math.min(windowLimit, Math.floor(densityValue / divisor));
+    /* SnowTale Cfg.fallSpeed = 1.15 + 1.95 * intensityFraction (1.15 at 40 flakes .. 3.10 at 950).
+     * Every flake's target fall speed is scaled by this factor, and existing flakes are rescaled
+     * when the user changes density (SnowTale rescaleFlakeSpeeds). */
+    var intensity = Math.max(0, Math.min(1, (densityValue - 40) / 910));
+    var nextFallSpeed = 1.15 + intensity * 1.95;
+    if (automatic) {
+      var rescale = nextFallSpeed / (automatic.fallSpeed || 1);
+      if (rescale !== 1) flakes.forEach(function (flake) {
+        if (Number.isFinite(flake.targetVy)) flake.targetVy *= rescale;
+      });
+    }
+    quotas = ranges.map(function () { return 0; });
+    for (var n = 0; n < target; n++) {
+      var best = -1, score = -1;
+      for (var r = 0; r < ranges.length; r++) {
+        var length = Math.max(0, ranges[r].x1 - ranges[r].x0);
+        var area = length * Math.max(0, ranges[r].bottom - ranges[r].top);
+        var value = area / (quotas[r] + 1);
+        if (area > 0 && quotas[r] < regionLimit && value > score) { best = r; score = value; }
+      }
+      if (best < 0) break;
+      quotas[best]++;
+    }
+    automatic = { density: densityValue, flakeSize: settings.flakeSize, wind: settings.wind, busy: settings.busy, fallSpeed: nextFallSpeed };
+    if (settings.busy) {
+      sleighClock = 0;
+      if (sleigh && sleigh.kind === "auto") sleigh = null;
+      eventQueue = eventQueue.filter(function (event) { return event.type !== "sleigh" || event.kind !== "auto"; });
+      meteors = []; meteorClock = 0;
+    }
+    var counts = quotas.map(function () { return 0; });
+    for (var i = flakes.length - 1; i >= 0; i--) {
+      var region = flakes[i].region;
+      counts[region]++;
+      if (counts[region] > quotas[region]) { retired += flakes[i].mass; flakes.splice(i, 1); }
+    }
+    return true;
+  }
+  /* Quality-tier particle ceiling (R04): shrinks only the budget, never the user's density /
+   * flakeSize / wind settings. Restoring the tier lifts the ceiling back. */
+  function setQualityBudget(particles) {
+    if (!Number.isFinite(particles) || particles < 40 || particles > 950) return false;
+    var divisor = automatic && automatic.busy ? 3 : 1;
+    scopeLimit = Math.round(particles);
+    windowLimit = Math.floor(scopeLimit / divisor); regionLimit = windowLimit;
+    if (automatic) configure({ density: automatic.density, flakeSize: automatic.flakeSize, wind: automatic.wind, busy: automatic.busy });
+    return true;
+  }
+  function random() {
+    try { var value = opts.rng(); return Number.isFinite(value) && value >= 0 && value < 1 ? value : null; }
+    catch (e) { return null; }
+  }
+  function createBall(region, x) {
+    if (!snowballsEnabled || !Number.isInteger(region) || region < 0 || region >= piles.length || balls.length >= 20 || !Number.isFinite(x) ||
+        x < ranges[region].x0 || x > ranges[region].x1 || x < 0 || x > width) return null;
+    var baseY = piles[region].topAt(x), initialMass = Math.PI * 9 * 0.7;
+    if (baseY === null || baseY < 3 || baseY > height || input + initialMass > Number.MAX_SAFE_INTEGER || input + initialMass === input) return null;
+    input += initialMass;
+    var ball = { id: ++nextBallId, region: region, x: x, y: baseY - 3 + 1.5, vx: 0, vy: 0, grounded: true, supportId: null, stableSteps: 0, mass: initialMass };
+    balls.push(ball);
+    return ball.id;
+  }
+  function launchSnowball(x, feet, speed) {
+    if (preview || !snowballsEnabled || ![x, feet, speed].every(Number.isFinite)) return false;
+    for (var i = 0; i < ranges.length; i++) {
+      var lane = ranges[i];
+      if (!ledges[i] || x < lane.x0 + 4 || x > lane.x1 - 4 || Math.abs(piles[i].floorAt(x) - feet) > 12 || piles[i].topAt(x) - lane.top < 32) continue;
+      var id = createBall(i, x);
+      return id !== null && throwBall(id, Math.sign(speed || 1) * Math.max(90, Math.min(360, Math.abs(speed))), -Math.min(260, Math.sqrt(1500 * (piles[i].topAt(x) - lane.top - 6))));
+    }
+    return false;
+  }
+  /* SnowTale cannon ballistics: solve the ballistic arc from the muzzle to a
+    * chosen target, then spawn a ball with that velocity. Independent of the
+    * slingshot ledge rule so a cannon can fire from any legal surface. */
+  function cannonFire(x, feet, target) {
+    if (preview || !snowballsEnabled || ![x, feet, target.x, target.y].every(Number.isFinite)) return false;
+    var region = -1;
+    for (var i = 0; i < ranges.length; i++) if (x >= ranges[i].x0 && x <= ranges[i].x1) { region = i; break; }
+    if (region < 0) return false;
+    var dx = target.x - x, dy = target.y - feet;
+    var flight = Math.max(0.55, Math.min(0.95, Math.abs(dx) / 480 + 0.28));
+    var id = createBall(region, x);
+    if (id === null) return false;
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball) return false;
+    var targetMass = Math.PI * 10.5 * 10.5 * 0.7;
+    input += targetMass - ball.mass;
+    ball.y = feet - 3; ball.shot = true; ball.mass = targetMass;
+    var vx = dx / flight, vy = (dy + 0.5 * 900 * flight * flight) / flight;
+    return throwBall(id, Math.max(-900, Math.min(900, vx)), Math.max(-900, Math.min(900, -vy)));
+  }
+  function rollSnow(region, from, x, y, id) {
+    var lane = ranges[region];
+    if (!lane || !snowballsEnabled || !acceptsSnow(region) || ![from, x, y].every(Number.isFinite) ||
+        Math.min(from, x) < lane.x0 || Math.max(from, x) > lane.x1 || y < lane.top || y > lane.bottom) return null;
+    var pile = piles[region], top = pile.topAt(x);
+    if (!pile.sameShelf(from, x) || top === null || y < top - 4 || y >= pile.floorAt(x) || (top >= pile.floorAt(x) && !id)) return null;
+    /* SnowTale updateRolling reuses an existing ball on the same surface when
+     * the pointer is within r+10 of it, instead of always creating a new one. */
+    if (!id) {
+      var reusable = balls.filter(function (ball) {
+        return ball.grounded && ball.region === region && ball.supportId === null &&
+          piles[region].sameShelf(ball.x, x) && Math.abs(ball.x - x) < Math.sqrt(ball.mass / (Math.PI * 0.7)) + 10;
+      })[0];
+      if (reusable) id = reusable.id;
+    }
+    if (!id) {
+      /* SnowTale: new ball only when the column is taller than 1.5 and the
+       * pointer actually moved; start radius is 3 and it sinks 1.5 into snow. */
+      if (balls.length >= 20 || Math.abs(x - from) <= 0.2 || pile.topAt(x) === null || pile.floorAt(x) - pile.topAt(x) <= 1.5) return null;
+      var available = pile.extract(Math.min(from, x), Math.max(from, x), Math.min(0.6, 0.6 * Math.abs(x - from) / 4.8), Math.PI * 0.7 * 28 * 28);
+      if (!(available > 0)) return null;
+      var startRadius = 3, startMass = Math.PI * startRadius * startRadius * 0.7;
+      if (available < startMass) { retired += available; occupancyDirty = true; return null; }
+      balls.push({ id: ++nextBallId, region: region, x: x, y: pile.topAt(x) + startRadius - 1.5, vx: 0, vy: 0,
+        grounded: true, supportId: null, stableSteps: 0, mass: startMass, rotation: 0 });
+      retired += available - startMass;
+      occupancyDirty = true;
+      return nextBallId;
+    }
+    return moveBall(id, x) ? id : null;
+  }
+  function sweepBall(id, left, right) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !ball.grounded || !Number.isFinite(left) || !Number.isFinite(right) || right < left) return null;
+    left = Math.max(left, ranges[ball.region].x0);
+    right = Math.min(right, ranges[ball.region].x1);
+    if (right <= left) return 0;
+    /* SnowTale: area = pi*r^2 + collected*colW*0.8, r capped at 28.
+     * colW = 3; the 0.7 density factor is our mass-to-area conversion and is
+     * kept so the ledger stays balanced. */
+    var maxRadius = 28;
+    var capacity = Math.max(0, Math.PI * maxRadius * maxRadius * 0.7 - ball.mass);
+    if (capacity <= 1e-9) return 0;
+    /* SnowTale frac = min(0.6, 0.6*|moved|/(1.6*r)); we mirror it as a
+     * per-call fraction so a slow hover gathers less than a fast sweep. */
+    var moved = Math.abs(right - left), frac = Math.min(0.6, 0.6 * moved / (1.6 * Math.max(1, Math.sqrt(ball.mass / (Math.PI * 0.7)))));
+    var gained = piles[ball.region].extract(left, right, Math.max(0.05, frac), capacity);
+    if (gained === null) return null;
+    ball.mass += gained;
+    ball.rotation = (ball.rotation || 0) - (right >= left ? 1 : -1) * moved / Math.max(1, Math.sqrt(ball.mass / (Math.PI * 0.7)));
+    if (gained > 0) occupancyDirty = true;
+    if (gained > 0) ball.stableSteps = 0;
+    if (ball.grounded) ball.y = piles[ball.region].topAt(ball.x) - Math.sqrt(ball.mass / (Math.PI * 0.7)) + 1.5;
+    return gained;
+  }
+  function moveBall(id, x, lift) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || (!ball.grounded && !ball.held) || !Number.isFinite(x) || x < ranges[ball.region].x0 || x > ranges[ball.region].x1) return false;
+    if (lift !== undefined && !Number.isFinite(lift)) return false;
+    /* SnowTale push (SnowScene.swift:1046-1067): a grounded rolling ball shoves connected resting
+     * balls along its travel direction. Contact need = x + dir*(r1+r2); the pushed ball rolls
+     * (gathering snow) and is dropped off the ledge if it runs past the edge. */
+    if (ball.grounded && !ball.held && Math.abs(x - ball.x) > 0.01 && piles[ball.region].sameShelf(ball.x, x)) {
+      var dir = x > ball.x ? 1 : -1, moved = Math.abs(x - ball.x);
+      var chain = balls.filter(function (other) {
+        return other !== ball && other.grounded && !other.held && other.supportId === null && other.region === ball.region;
+      }).sort(function (a, b) { return dir > 0 ? a.x - b.x : b.x - a.x; });
+      /* SnowTale push: the pusher advances to x, then every contacted ball ahead is displaced to
+       * pusher.x + dir*(r1+r2) (chain reaction), gathering snow as it rolls. A ball pushed past
+       * the free edge is dropped with throwBall instead of being clamped onto the edge. */
+      var pusherX = x, pusherR = radiusOf(ball);
+      for (var ci = 0; ci < chain.length; ci++) {
+        var other = chain[ci];
+        if (balls.indexOf(other) < 0 || other.region !== ball.region) continue;
+        if ((other.x - pusherX) * dir < 0) continue;
+        var need = pusherX + dir * (pusherR + radiusOf(other));
+        if ((need - other.x) * dir <= 0) { pusherX = other.x; pusherR = radiusOf(other); continue; }
+        var range = ranges[ball.region];
+        if (need < range.x0 || need > range.x1 || piles[ball.region].topAt(need) === null) {
+          if (!throwBall(other.id, dir * 140, -25)) continue;
+        } else {
+          var otherFrom = other.x;
+          other.x = need;
+          other.y = piles[ball.region].topAt(need) - radiusOf(other) + 1.5;
+          other.stableSteps = 0;
+          sweepBall(other.id, Math.min(otherFrom, need), Math.max(otherFrom, need));
+        }
+        pusherX = other.x; pusherR = radiusOf(other);
+      }
+    }
+    var top = piles[ball.region].topAt(x);
+    var radius = Math.sqrt(ball.mass / (Math.PI * 0.7));
+    if (top === null || top < radius || top > height) return false;
+    var offset = Math.max(0, Math.min(lift || 0, top - ranges[ball.region].top - 2 * radius));
+    if (!piles[ball.region].sameShelf(ball.x, x)) {
+      var origin = piles[ball.region].floorAt(ball.x);
+      var destination = piles[ball.region].floorAt(x);
+      if (origin === destination || !(lift >= Math.max(1, origin - destination))) return false;
+      offset = Math.max(0, Math.min(lift + destination - origin, top - ranges[ball.region].top - 2 * radius));
+    } else if (!offset && ball.grounded && top >= 28) sweepBall(id, Math.min(ball.x, x), Math.max(ball.x, x));
+    ball.held = offset > 0; ball.grounded = !ball.held;
+    ball.x = x;
+    ball.y = piles[ball.region].topAt(x) - Math.sqrt(ball.mass / (Math.PI * 0.7)) - offset;
+    ball.stableSteps = 0;
+    return true;
+  }
+  function radiusOf(ball) { return Math.sqrt(ball.mass / (Math.PI * 0.7)); }
+  function releaseBall(id, cancel) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !ball.held) return;
+    if (cancel && moveBall(id, ball.x, 0)) return;
+    ball.held = false;
+  }
+  function throwBall(id, vx, vy) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !Number.isFinite(vx) || !Number.isFinite(vy)) return false;
+    var speed = Math.hypot(vx, vy);
+    if (!Number.isFinite(speed)) return false;
+    var scale = speed > 900 ? 900 / speed : 1;
+    var wasGrounded = ball.grounded;
+    ball.held = false; ball.vx = vx * scale; ball.vy = vy * scale; ball.grounded = false; ball.supportId = null; ball.stableSteps = 0; ball.airborne = true; ball.fallStartY = ball.y;
+    if (wasGrounded && speed > 0 && vy >= 0 && Math.abs(vx) > Math.abs(vy)) ball.y -= 2.5;
+    if (speed === 0) ball.airborne = false;
+    return true;
+  }
+  function stackBall(upperId, lowerId) {
+    var upper = balls.find(function (item) { return item.id === upperId; });
+    var lower = balls.find(function (item) { return item.id === lowerId; });
+    if (!snowballsEnabled || !snowmenEnabled || !upper || !lower || upper === lower || !upper.grounded ||
+        !anchored(lower) || upper.region !== lower.region || !piles[upper.region].sameShelf(upper.x, lower.x) ||
+        balls.some(function (item) { return item.supportId === lower.id || item.supportId === upper.id; })) return false;
+    var upperRadius = Math.sqrt(upper.mass / (Math.PI * 0.7)), lowerRadius = Math.sqrt(lower.mass / (Math.PI * 0.7));
+    /* SnowTale stackTarget: dx < c.r*0.9 + b.r*0.3 and dy in (0, c.r+b.r+30).
+     * There is no "must be smaller" rule; any three stacked balls become a
+     * snowman. The upper ball sinks 18% into the lower one. */
+    /* The upper ball sits above the lower one, so its y is smaller. SnowTale
+     * measures the positive gap between the two centres. */
+    var gap = upper.y < lower.y ? lower.y - upper.y : upper.y - lower.y;
+    if (Math.abs(upper.x - lower.x) > lowerRadius * 0.9 + upperRadius * 0.3 || gap <= 0 ||
+        gap > lowerRadius + upperRadius + 30) return false;
+    upper.x = lower.x; upper.y = lower.y - lowerRadius - upperRadius * 0.82;
+    upper.vx = 0; upper.vy = 0; upper.grounded = false; upper.supportId = lower.id; upper.stableSteps = 0;
+    return true;
+  }
+  var pendingStack = null;
+  function requestSnowman(region, anchorId) {
+    if (!snowballsEnabled || !snowmenEnabled || pendingStack || snowmen.length >= 4 || !ranges[region]) return false;
+    var anchor = anchorId === undefined ? null : balls.find(function (ball) { return ball.id === anchorId && ball.region === region && ball.grounded; });
+    if (anchorId !== undefined && !anchor) return false;
+    var available = balls.filter(function (ball) {
+      return ball.grounded && ball.region === region && (!anchor || piles[region].sameShelf(ball.x, anchor.x)) &&
+        !balls.some(function (other) { return other.supportId === ball.id; });
+    }).sort(function (left, right) { return right.mass - left.mass; });
+    if (available.length < 3) return false;
+    var bottom, middle, top;
+    for (var index = 0; index < available.length && !middle; index++) {
+      bottom = available[index];
+      var group = available.filter(function (ball) { return piles[region].sameShelf(ball.x, bottom.x); });
+      var rest = group.filter(function (ball) { return ball !== bottom; });
+      if (rest.length < 2) continue;
+      middle = rest[0]; top = rest[1];
+    }
+    if (!middle) return false;
+    var heightNeeded = [bottom, middle, top].reduce(function (sum, ball) { return sum + 2 * Math.sqrt(ball.mass / (Math.PI * 0.7)); }, 0);
+    if (piles[region].topAt(bottom.x) - heightNeeded < ranges[region].top) return false;
+    var oldMiddle = middle.x, oldTop = top.x;
+    middle.x = bottom.x; top.x = bottom.x;
+    if (!stackBall(middle.id, bottom.id) || !stackBall(top.id, middle.id)) {
+      middle.x = oldMiddle; top.x = oldTop; middle.supportId = null; middle.grounded = true;
+      middle.y = piles[region].topAt(oldMiddle) - Math.sqrt(middle.mass / (Math.PI * 0.7));
+      return false;
+    }
+    pendingStack = { bottom: bottom, middle: middle, top: top };
+    return true;
+  }
+  function combineSnowman(bottomId, middleId, topId) {
+    if (!snowmenEnabled || snowmen.length >= 4 || new Set([bottomId, middleId, topId]).size !== 3) return null;
+    var bottom = balls.find(function (item) { return item.id === bottomId; });
+    var middle = balls.find(function (item) { return item.id === middleId; });
+    var top = balls.find(function (item) { return item.id === topId; });
+    if (!bottom || !middle || !top || !bottom.grounded || middle.supportId !== bottom.id || top.supportId !== middle.id ||
+        bottom.region !== middle.region || middle.region !== top.region || !anchored(middle) || !anchored(top) ||
+        bottom.stableSteps < 12 || middle.stableSteps < 12 || top.stableSteps < 12 ||
+        !(bottom.mass > middle.mass && middle.mass > top.mass)) return null;
+    var br = Math.sqrt(bottom.mass / (Math.PI * 0.7)), mr = Math.sqrt(middle.mass / (Math.PI * 0.7)), tr = Math.sqrt(top.mass / (Math.PI * 0.7));
+    if (Math.abs(bottom.x - middle.x) > 0.000001 || Math.abs(middle.x - top.x) > 0.000001 ||
+        Math.abs(middle.y - (bottom.y - br - mr)) > 0.000001 || Math.abs(top.y - (middle.y - mr - tr)) > 0.000001 ||
+        Math.hypot(bottom.vx, bottom.vy) > 1 || Math.hypot(middle.vx, middle.vy) > 1 || Math.hypot(top.vx, top.vy) > 1) return null;
+    var snowman = { id: ++nextSnowmanId, region: bottom.region, x: bottom.x, bottomY: bottom.y,
+      masses: [bottom.mass, middle.mass, top.mass], mass: bottom.mass + middle.mass + top.mass,
+      falling: false, vy: 0, fallStartY: bottom.y };
+    balls = balls.filter(function (item) { return item.id !== bottomId && item.id !== middleId && item.id !== topId; });
+    snowmen.push(snowman); if (!preview) { snowmenCreated++; metric("snowmenBuilt"); }
+    return snowman.id;
+  }
+  function clearSnowman(id) {
+    var index = snowmen.findIndex(function (item) { return item.id === id; });
+    if (index < 0) return false;
+    var man = snowmen[index];
+    if (!acceptsSnow(man.region) || !piles[man.region].deposit(man.x, man.mass)) retired += man.mass;
+    occupancyDirty = true;
+    snowmen.splice(index, 1);
+    return true;
+  }
+  function setSnowmenEnabled(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    snowmenEnabled = enabled;
+    if (!enabled) {
+      pendingStack = null;
+      balls.forEach(function (ball) { if (ball.supportId !== null) { ball.supportId = null; ball.stableSteps = 0; } });
+      snowmen.forEach(function (item) { retired += item.mass; }); snowmen = [];
+    }
+    return true;
+  }
+  function configurePlow(config) {
+    if (!config || typeof config.autoClear !== "boolean" || [1, 3, 5, 10].indexOf(config.intervalMin) < 0 ||
+        !Number.isFinite(config.speed) || config.speed < 0.5 || config.speed > 2.2 ||
+        ["classic", "christmas", "gingerbread", "ice"].indexOf(config.style) < 0) return false;
+    var styleChanged = plowConfig.initialized === true && plowConfig.style !== config.style;
+    plowConfig = { autoClear: config.autoClear, intervalMin: config.intervalMin, speed: config.speed, style: config.style };
+    plowConfig.initialized = true;
+    plowClock = 0; occupancyDirty = true;
+    if (!config.autoClear && plow && plow.kind === "auto") plow = null;
+    if (!config.autoClear) eventQueue = eventQueue.filter(function (event) { return event.type !== "plow" || event.kind !== "auto"; });
+    if (plow) { plow.speed = config.speed; plow.style = config.style; }
+    /* SnowTale previewPlowStyle (Festive.swift:926-961): changing the paint job with no plow on
+     * the road immediately sends one out so the user sees the new livery. */
+    else if (styleChanged && !preview) {
+      var previewRegion = -1;
+      for (var pr = 0; pr < ranges.length; pr++) if (ranges[pr].x1 - ranges[pr].x0 > 40) { previewRegion = pr; break; }
+      if (previewRegion >= 0) requestPlow("manual", previewRegion);
+    }
+    return true;
+  }
+  function eventPriority(event) { return event.type === "plow" ? (event.kind === "manual" ? 0 : 1) : event.type === "sleigh" ? 2 : 3; }
+  function enqueueEvent(event) {
+    var pending = eventQueue.find(function (item) { return item.type === event.type; });
+    if (pending) {
+      if (event.type === "plow" && event.kind === "manual" && pending.kind === "auto") { pending.kind = "manual"; pending.region = event.region; return true; }
+      return false;
+    }
+    if (eventQueue.length >= 2) {
+      var worst = eventPriority(event), replace = -1;
+      for (var i = 0; i < eventQueue.length; i++) if (eventPriority(eventQueue[i]) > worst) { worst = eventPriority(eventQueue[i]); replace = i; }
+      if (replace < 0) return false;
+      eventQueue.splice(replace, 1);
+    }
+    eventQueue.push(event); return true;
+  }
+  function requestPlow(kind, region) {
+    if ((kind !== "manual" && kind !== "auto") || (kind === "auto" && !plowConfig.autoClear) || plow ||
+        !Number.isInteger(region) || region < 0 || region >= piles.length || !(ranges[region].x1 > ranges[region].x0)) return false;
+    var allowPlow = surfaceAllowed[region];
+    if (allowPlow && allowPlow.vehicle === false) return false;
+    if (eventQueue.some(function (event) { return event.type === "plow"; }) || treeDrop || sleigh) return enqueueEvent({ type: "plow", kind: kind, region: region });
+    var range = ranges[region], pileWidth = range.x1 - range.x0, plowClass = plowSurfaces[region];
+    var model = plowModel(plowConfig.style);
+    /* Scale from real support span: Ground keeps hero scale, Composer fits capsule gap, Capsule uses mini scale. */
+    var span = piles[region].snapshot().supportSpan;
+    var usableW = Math.max(12, Math.min(range.x1, span.right) - Math.max(range.x0, span.left));
+    var scale = plowClass === "ground" ? 1 : plowClass === "capsule" ? Math.min(0.62, usableW / 150) : Math.min(1, usableW / 260);
+    scale = Math.max(model.minScale, Math.min(model.maxScale, scale));
+    /* The settings preview composes on a miniature surface; keep the plow at the same relative
+     * size it has in the live workspace (matches the renderer's actorScale for trees/sleigh). */
+    if (preview) scale = Math.max(model.minScale * 0.5, scale * 0.5);
+    var capMax = piles[region].capTotal();
+    if (plowClass === "capsule" && capMax <= 0) return false;
+    var bodyHalf = model.bodyHalf * scale, margin = 8 * scale;
+    var startX, endX, dir;
+    if (plowClass === "capsule") {
+      /* Mini capsule plow sweeps the flat central support interval in an alternating direction. */
+      dir = (plowStyleSeq++ % 2 === 0) ? 1 : -1;
+      startX = dir > 0 ? Math.max(range.x0, span.left) - bodyHalf * 0.2 : Math.min(range.x1, span.right) + bodyHalf * 0.2;
+      endX = dir > 0 ? Math.min(range.x1, span.right) + bodyHalf * 0.2 : Math.max(range.x0, span.left) - bodyHalf * 0.2;
+    } else if (plowClass === "ground") {
+      /* ADAPTED: SnowTale's ground sweeper runs right-to-left (Festive.swift:875-876), but the
+       * ZCode hero route is explicitly left-to-right so the plow passes behind the Composer and
+       * exits past the pane's right edge (previous-round contract, V05). Keep that direction. */
+      dir = 1;
+      startX = range.x0 - bodyHalf - margin;
+      endX = range.x0 + pileWidth + bodyHalf + margin;
+    } else {
+      dir = -1;
+      startX = range.x0 + Math.max(20 * scale, pileWidth - 18 * scale);
+      endX = range.x0 + 4 * scale;
+    }
+    var baseDuration = Math.min(7, Math.max(1.8, 7 * pileWidth / Math.max(1, width)));
+    if (plowClass === "capsule") baseDuration = Math.min(6, Math.max(2.2, Math.abs(endX - startX) / (46 * scale + 6)));
+    var frontOffset = model.blade * scale; /* negative: blade leads ahead of sprite centre in local +x */
+    /* Blade always leads in the travel direction; frontOffset is stored as a positive magnitude. */
+    var frontMag = Math.abs(frontOffset);
+    plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX,
+      front: startX + dir * frontMag,
+      frontOffset: frontOffset, scale: scale, model: model,
+      baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0 };
+    plowClock = 0;
+    return true;
+  }
+  function cancelPlow() {
+    var queued = eventQueue.length;
+    eventQueue = eventQueue.filter(function (event) { return event.type !== "plow"; });
+    if (!plow && queued === eventQueue.length) return false;
+    plow = null; plowClock = 0; return true;
+  }
+  function configureTrees(config) {
+    if (!config || typeof config.enabled !== "boolean" || typeof config.gifts !== "boolean" ||
+        ["edges", "floor", "both"].indexOf(config.placement) < 0) return false;
+    var changed = treeConfig.enabled !== config.enabled || treeConfig.placement !== config.placement;
+    treeConfig = { enabled: config.enabled, placement: config.placement, gifts: config.gifts };
+    if (!config.gifts) { gifts = []; treeDrop = null; eventQueue = eventQueue.filter(function (event) { return event.type !== "tree"; }); }
+    if (changed) {
+      trees = []; gifts = []; treeDrop = null; eventQueue = eventQueue.filter(function (event) { return event.type !== "tree"; });
+      if (config.enabled) {
+        for (var i = 0; i < piles.length && trees.length < 4; i++) {
+          var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
+          if (span < 20 || s.baseY < 20 || s.baseY > height) continue;
+          if (buddiesEnabled && span < 44 && piles.some(function (p, pi) { return ranges[pi].x1 - ranges[pi].x0 >= 80; })) continue;
+          var positions;
+          if (buddiesEnabled && ledges[i] && span >= 160) {
+            positions = config.placement === "floor" ? [] : [r.x0 + Math.max(28, span * 0.05), r.x1 - Math.max(28, span * 0.05)];
+          } else if (buddiesEnabled && !ledges[i] && span >= 44) {
+            positions = config.placement === "edges" && piles.some(function (p, pi) { return ledges[pi] && ranges[pi].x1 - ranges[pi].x0 >= 160; })
+              ? [] : [r.x0 + span * 0.5];
+          } else {
+            positions = config.placement === "both" ? [r.x0 + span * 0.2, r.x0 + span * 0.5] :
+              [config.placement === "floor" ? r.x0 + span * 0.5 : r.x0 + span * (i % 2 ? 0.8 : 0.2)];
+          }
+          var baseScale = ledges[i] ? 0.84 : 1.06;
+          for (var j = 0; j < positions.length && trees.length < 4; j++) {
+            var tx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, positions[j]));
+            trees.push({ id: "tree." + s.id + "." + j, epoch: s.epoch,
+              region: i, x: tx, baseY: piles[i].floorAt(tx), growth: 0, clock: 0,
+              baseScale: baseScale, scale: baseScale, targetScale: baseScale,
+              hungGifts: [], lastWaveId: 0, hungInWave: 0, overflowT: 0, shakeT: 0, phase: (trees.length * 1.1) % 6.28, tapCount: 0, lastTapT: -10 });
+          }
+        }
+      }
+    }
+    if (!config.gifts) trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.targetScale = tree.baseScale; });
+    return true;
+  }
+  function requestTreeDrop(id) {
+    var tree = trees.find(function (item) { return item.id === id; });
+    if (!treeConfig.enabled || !treeConfig.gifts || !tree || tree.growth < 3 || treeDrop ||
+        eventQueue.some(function (event) { return event.type === "tree"; })) return false;
+    if (plow || sleigh) return enqueueEvent({ type: "tree", id: id });
+    treeDrop = { id: id, elapsed: 0 }; return true;
+  }
+  function configureSleigh(config) {
+    if (!config || typeof config.enabled !== "boolean" || typeof config.santa !== "boolean" ||
+        [1, 5, 10, 30].indexOf(config.intervalMin) < 0) return false;
+    sleighConfig = { enabled: config.enabled, autoRelease: config.autoRelease !== false, intervalMin: config.intervalMin, santa: config.santa };
+    sleighClock = 0;
+    if (!config.enabled) { sleigh = null; eventQueue = eventQueue.filter(function (event) { return event.type !== "sleigh"; }); }
+    else if (sleigh) sleigh.santa = config.santa;
+    return true;
+  }
+  function requestSleigh(kind, region) {
+    if (!sleighConfig.enabled || (kind !== "manual" && kind !== "auto") || (kind === "auto" && automatic && automatic.busy) || sleigh || !Number.isInteger(region) ||
+        region < 0 || region >= ranges.length || ranges[region].x1 - ranges[region].x0 < 40 || ranges[region].bottom - ranges[region].top < 20) return false;
+    if (eventQueue.some(function (event) { return event.type === "sleigh"; }) || plow || treeDrop) return enqueueEvent({ type: "sleigh", kind: kind, region: region });
+    var lane = ranges[region];
+    var dir = buddiesEnabled && random() !== null && random() < 0.5 ? -1 : 1;
+    var sy = lane.top + 12;
+    var startX = dir > 0 ? lane.x0 : lane.x1, endX = dir > 0 ? lane.x1 : lane.x0;
+    if (buddiesEnabled) {
+      /* 圣诞老人驯鹿雪橇从窗口最上方飞过（标题栏下方 ~44px / 视口顶部约 9%），
+       * 横穿整个工作区顶部并从高空沿途撒礼盒。 */
+      var skyTop = 52, minX = lane.x0, maxX = lane.x1;
+      for (var ri = 0; ri < ranges.length; ri++) {
+        if (Number.isFinite(ranges[ri].top) && ranges[ri].top < lane.top) skyTop = Math.min(skyTop, Math.max(48, ranges[ri].top));
+        if (ranges[ri].x0 < minX) minX = ranges[ri].x0;
+        if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+      }
+      sy = Math.min(Math.max(88, skyTop + 44, height * 0.09), Math.max(88, lane.bottom - 60));
+      startX = dir > 0 ? minX : maxX;
+      endX = dir > 0 ? maxX : minX;
+    } else {
+      var raisedStep = piles[region] && piles[region].snapshot().raised;
+      if (raisedStep && Number.isFinite(raisedStep.y)) sy = Math.max(48, Math.min(sy, raisedStep.y - 48));
+    }
+    /* SnowTale Festive:1486-1492: santaFlightCount increments only for Santa flights and the
+     * drop chance decays with it: 0.50 + 0.48*0.74^(n-1) (n=1 -> 0.98, n=10 -> 0.506). */
+    var dropThisFlight = true;
+    if (buddiesEnabled) {
+      if (sleighConfig.santa) {
+        santaWaveId++;
+        var chanceRoll = random();
+        /* Without a seeded RNG the reference always drops (deterministic fixtures rely on it);
+         * with one, honour the decaying drop chance. */
+        dropThisFlight = chanceRoll === null ? true : chanceRoll < 0.50 + 0.48 * Math.pow(0.74, santaWaveId - 1);
+      }
+      else dropThisFlight = false;
+    }
+    sleigh = { kind: kind, region: region, dir: dir, waveId: santaWaveId,
+      x: startX, end: endX,
+      y: sy, santa: sleighConfig.santa, dropThisFlight: dropThisFlight, giftClock: buddiesEnabled ? 0.22 : 0, sparkleClock: 0 };
+    /* SnowTale Festive.swift:1501-1502: the Santa arrival chime plays unconditionally for a
+     * Santa flight (not gated by the jingle toggle); other sleighs keep the bell gate. */
+    if (sleighConfig.santa && santaRing) { try { santaRing(); } catch (e) { } }
+    else if (bellEnabled && bellRing) { try { bellRing(); } catch (e) { } }
+    sleighClock = 0; return true;
+  }
+  function configureMeteors(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    meteorsEnabled = enabled;
+    if (!enabled) { meteors = []; meteorClock = 0; }
+    return true;
+  }
+  function requestMeteor(region, scheduled) {
+    if (!meteorsEnabled || (automatic && automatic.busy) || !Number.isInteger(region) || region < 0 || region >= ranges.length ||
+        ranges[region].x1 - ranges[region].x0 < 20 || ranges[region].bottom - ranges[region].top < 16 || meteors.length) return false;
+    if (flakes.length >= windowLimit || flakes.filter(function (item) { return item.region === region; }).length >= regionLimit) {
+      if (scheduled !== true) return false;
+      var replace = flakes.findIndex(function (item) { return item.automatic && item.region === region; });
+      if (replace < 0) return false;
+      retired += flakes[replace].mass; flakes.splice(replace, 1);
+    }
+    /* SnowTale stepMeteor: random direction, x in 0.06..0.48 or 0.52..0.94 of
+     * the lane, y in 0.70..0.95 of the lane height, speed +-320..500 and
+     * -115..195, lifetime 1.05s with easeOut. */
+    var lane = ranges[region], laneW = lane.x1 - lane.x0, laneH = lane.bottom - lane.top;
+    var dir = random() < 0.5 ? -1 : 1, r1 = random(), r2 = random(), r3 = random(), r4 = random();
+    var startX = dir > 0 ? 0.06 + r1 * 0.42 : 0.52 + r1 * 0.42;
+    meteors.push({ region: region, x: lane.x0 + laneW * startX, y: lane.top + laneH * (0.70 + r2 * 0.25),
+      age: 0, life: 1.05, vx: dir * (320 + r3 * 180), vy: -(115 + r4 * 80), ease: true });
+    meteorClock = 0;
+    return true;
+  }
+  function collectGift(id) {
+    var index = gifts.findIndex(function (gift) { return gift.id === id; });
+    if (index < 0) return false;
+    gifts.splice(index, 1); return true;
+  }
+  function collectNearbyGifts(points) {
+    if (preview || !Array.isArray(points) || !treeConfig.gifts) return 0;
+    var collected = 0;
+    for (var index = gifts.length - 1; index >= 0; index--) {
+      var gift = gifts[index], bounds = ranges[gift.region];
+      for (var actor = 0; actor < Math.min(32, points.length); actor++) {
+        var point = points[actor];
+        if (!point || !Number.isFinite(point.cx) || !Number.isFinite(point.feet) || point.cx < bounds.x0 ||
+            point.cx > bounds.x1 || point.feet < bounds.top || point.feet > bounds.bottom) continue;
+        if (Math.hypot(point.cx - gift.x, point.feet - gift.y) <= 10) {
+          gifts.splice(index, 1); collected++; break;
+        }
+      }
+    }
+    return collected;
+  }
+  function setSnowballsEnabled(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    snowballsEnabled = enabled;
+    if (!enabled) {
+      pendingStack = null;
+      balls.forEach(function (ball) { retired += ball.mass; });
+      balls = [];
+    }
+    return true;
+  }
+  function setAccumulationEnabled(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    if (accumulationEnabled === enabled) return true;
+    accumulationEnabled = enabled;
+    if (!enabled) {
+      piles.forEach(function (pile) {
+        var bounds = pile.snapshot(), removed = pile.extract(bounds.x0, bounds.x1, 1);
+        if (removed !== null) retired += removed;
+      });
+      occupancyDirty = true;
+    }
+    return true;
+  }
+  function breakFallingSnowman(man, foot, targets, bounds, targetLedges) {
+    var nearest = null, landing = Infinity;
+    for (var i = 0; accumulationEnabled && i < targets.length; i++) {
+      var range = bounds[i];
+      if ((!ledgeSnow && targetLedges[i]) || man.x < range.x0 || man.x > range.x1 || range.x1 <= range.x0) continue;
+      var y = targets[i].topAt(man.x);
+      /* A falling stack keeps its shape onto a lower window/composer (SnowScene.swift:1116-1126:
+       * window never shatters), but the ground always shatters it. Allow any strictly lower surface
+       * whose top is below the stack's current foot. */
+      if (y !== null && y >= foot && y >= range.top && y <= range.bottom && y < landing) {
+        nearest = targets[i]; landing = y;
+      }
+    }
+    if (!nearest) { retired += man.mass; occupancyDirty = true; return null; }
+    return nearest;
+  }
+  function setGeometry(surfaces, viewport, nextSnowViewport) {
+    var next;
+    try { next = zuSnowCreatePiles(surfaces, maxDepth); } catch (e) { return false; }
+    if (viewport) {
+      if (![viewport.width, viewport.height].every(function (size) { return Number.isFinite(size) && size > 0 && size <= 1000000; })) return false;
+      width = viewport.width; height = viewport.height; plowSurfaces = plowSurfacesOf(surfaces, width);
+    }
+    if (nextSnowViewport !== undefined) {
+      snowViewport = nextSnowViewport && [nextSnowViewport.x, nextSnowViewport.y, nextSnowViewport.width, nextSnowViewport.height].every(Number.isFinite) &&
+        nextSnowViewport.width > 0 && nextSnowViewport.height > 0 ? { x: nextSnowViewport.x, y: nextSnowViewport.y, width: nextSnowViewport.width, height: nextSnowViewport.height } : null;
+    }
+    var previous = piles.map(function (pile) { return pile.snapshot(); });
+    var upcoming = next.map(function (pile) { return pile.snapshot(); });
+    var nextRanges = makeRanges(next), mapping = [];
+    var nextLedges = surfaces.map(function (surface) { return surface.kind === "ledge"; });
+    var oldTrees = trees, oldGifts = gifts, oldDrop = treeDrop, oldQueue = eventQueue;
+    /* Semantic key: role+subtype+pane+layer. When React remounts a timeline node the host adapter
+     * assigns a new DOM-identity id (timeline.N.*); snow must still migrate to the same logical
+     * surface instead of being retired (GOAL §3 "stable ID ... not a new surfaceId per DOM update"). */
+    function semanticKey(surface) {
+      if (!surface) return null;
+      return [surface.role || (surface.kind === "capsule" ? "capsule" : surface.kind === "ledge" ? "composer" : "ground"),
+        surface.subtype || "", surface.paneKey || "", surface.layerKey || surface.role || ""].join("|");
+    }
+    var usedTargets = {};
+    for (var i = 0; i < previous.length; i++) {
+      var old = previous[i], target = -1;
+      for (var j = 0; j < upcoming.length; j++) {
+        var candidate = upcoming[j];
+        if (old.id === candidate.id && old.epoch === candidate.epoch && nextRanges[j].x1 > nextRanges[j].x0) { target = j; break; }
+      }
+      if (target < 0) {
+        var oldKey = semanticKey(previous[i]);
+        for (var j2 = 0; j2 < upcoming.length; j2++) {
+          if (usedTargets[j2] || nextRanges[j2].x1 <= nextRanges[j2].x0) continue;
+          if (semanticKey(surfaces[j2]) !== oldKey) continue;
+          /* Only treat as the same logical surface when geometry is close enough to be a remount
+           * of the same node (a real layout move > 24px is handled by the spill rule below). */
+          if (Math.abs(old.x0 - upcoming[j2].x0) > 24 || Math.abs(old.baseY - upcoming[j2].baseY) > 24) continue;
+          target = j2; break;
+        }
+      }
+      if (target >= 0) usedTargets[target] = true;
+      mapping.push(target);
+      historicCapLoss += piles[i].ledger().capLoss;
+      /* Carry grown mound caps onto the new geometry before importing snow, otherwise a
+       * remount/resize would clip the drift that the reference keeps. */
+      if (target >= 0 && old.capProfile) {
+        for (var mc = 0; mc < old.capProfile.length; mc++) {
+          if (!(old.capProfile[mc] > (old.maxDepth || maxDepth) + 1e-9)) continue;
+          var mcx = old.binEdges && old.binEdges[mc] ? (old.binEdges[mc][0] + old.binEdges[mc][1]) * 0.5
+            : old.x0 + (mc + 0.5) * old.binWidth;
+          next[target].growCap(mcx, old.capProfile[mc]);
+        }
+      }
+      for (var k = 0; k < old.heights.length; k++) {
+        var left = old.binEdges ? old.binEdges[k][0] : old.x0 + k * old.binWidth;
+        var right = old.binEdges ? old.binEdges[k][1] : (k === old.heights.length - 1 ? old.x1 : left + old.binWidth);
+        var mass = old.heights[k] * (right - left);
+        if (!mass) continue;
+        if (target < 0 || !accumulationEnabled || (!ledgeSnow && nextLedges[target])) { retired += mass; continue; }
+        if (Math.abs(old.x0 - upcoming[target].x0) > 24 || Math.abs(old.baseY - upcoming[target].baseY) > 24) {
+          var spill = mass * 0.1;
+          /* SnowTale release (SnowScene.swift:414-438): the shaken-off share becomes visible
+           * falling clumps instead of vanishing into the ledger. Bounded by the clump budget. */
+          if (spill > 0.5 && clumps.length < 64) {
+            var clumpX = (left + right) * 0.5, clumpY = old.baseY - old.heights[k];
+            pushClump(clumpX, clumpY, (upcoming[target].x0 - old.x0) * 0.4 + rand(-40, 40), rand(40, 140), rand(1.4, Math.min(3.6, 1.4 + spill * 0.04)));
+          }
+          retired += spill; mass -= spill;
+        }
+        var clippedLeft = Math.max(left, nextRanges[target].x0), clippedRight = Math.min(right, nextRanges[target].x1);
+        if (!(clippedRight > clippedLeft)) { retired += mass; continue; }
+        var retained = mass * ((clippedRight - clippedLeft) / (right - left));
+        retired += Math.max(0, mass - retained);
+        var loss = next[target].importSegment(clippedLeft, clippedRight, retained);
+        if (loss === null) retired += retained;
+        else retired += loss;
+      }
+    }
+    for (var f = flakes.length - 1; f >= 0; f--) {
+      var nextRegion = mapping[flakes[f].region];
+      if (nextRegion < 0) { retired += flakes[f].mass; flakes.splice(f, 1); }
+      else flakes[f].region = nextRegion;
+    }
+    for (var b = balls.length - 1; b >= 0; b--) {
+      var ball = balls[b], ballRegion = mapping[ball.region], radius = Math.sqrt(ball.mass / (Math.PI * 0.7));
+      var attached = ball.grounded || ball.supportId !== null;
+      var bx = ballRegion >= 0 && attached ? ball.x + upcoming[ballRegion].x0 - previous[ball.region].x0 : ball.x;
+      var top = ballRegion >= 0 ? next[ballRegion].topAt(bx) : null;
+      if (ballRegion < 0 || bx < nextRanges[ballRegion].x0 || bx > nextRanges[ballRegion].x1 ||
+          top === null || top < radius || top > height) { retired += ball.mass; balls.splice(b, 1); }
+      else {
+        if (attached && !ball.grounded) ball.y += upcoming[ballRegion].baseY - previous[ball.region].baseY;
+        ball.region = ballRegion; ball.x = bx; if (ball.grounded) ball.y = top - radius;
+        ball.stableSteps = 0;
+      }
+    }
+    var placedSnowmen = [];
+    for (var n = snowmen.length - 1; n >= 0; n--) {
+      var man = snowmen[n], manRegion = mapping[man.region];
+      var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
+      var foot = man.bottomY + radii[0];
+      var manX = manRegion >= 0 ? man.x + upcoming[manRegion].x0 - previous[man.region].x0 : man.x;
+      /* SnowTale: when the supporting surface disappears the whole stack drops intact and lands
+       * on the nearest legal lower surface (SnowScene.swift:1156-1160 keepStack drop). Pick that
+       * surface here instead of retiring the stack outright. */
+      if (manRegion < 0) {
+        var fallback = -1, fallbackTop = Infinity;
+        for (var fr = 0; fr < next.length; fr++) {
+          if (!nextLedges[fr] && !accumulationEnabled) continue;
+          if (manX < nextRanges[fr].x0 || manX > nextRanges[fr].x1) continue;
+          var fTop = next[fr].topAt(manX);
+          if (fTop !== null && fTop >= foot && fTop >= nextRanges[fr].top && fTop <= nextRanges[fr].bottom && fTop < fallbackTop) { fallbackTop = fTop; fallback = fr; }
+        }
+        if (fallback < 0) { retired += man.mass; snowmen.splice(n, 1); continue; }
+        manRegion = fallback;
+        man.falling = true; man.vy = 0; man.fallStartY = man.bottomY;
+      }
+      if (manRegion >= 0 && nextLedges[manRegion]) {
+        var shiftedX = safeSnowmanXIn(next[manRegion], nextRanges[manRegion], manX, radii, placedSnowmen.filter(function (m) { return m.region === manRegion; }));
+        if (shiftedX === null) { breakFallingSnowman(man, foot, next, nextRanges, nextLedges); snowmen.splice(n, 1); continue; }
+        manX = shiftedX;
+      }
+      var manTop = manRegion >= 0 ? next[manRegion].topAt(manX) : null;
+      var liftedOntoStep = manRegion >= 0 && nextLedges[manRegion] && next[manRegion].snapshot().raised &&
+        manX >= next[manRegion].snapshot().raised.left && manX <= next[manRegion].snapshot().raised.right && manTop < foot;
+      if (manRegion < 0 || manX < nextRanges[manRegion].x0 || manX > nextRanges[manRegion].x1 || manTop === null ||
+          manTop > height || (!liftedOntoStep && manTop - foot > radii[0]) || manTop - 2 * (radii[0] + radii[1] + radii[2]) < 0) {
+        if (manRegion < 0 || manTop === null) { retired += man.mass; snowmen.splice(n, 1); }
+        /* Surface moved/sank but a legal lower surface still exists: keep the stack intact and
+         * let the fixed-step falling branch carry it down (SnowTale keepStack drop). */
+        else { man.region = manRegion; man.x = manX; man.falling = true; man.vy = 0; man.fallStartY = man.bottomY; placedSnowmen.push(man); }
+      }
+      else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
+    }
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    /* R2-P1A: roles/allowed/subtypes must follow the NEW surface order, otherwise a capsule that
+     * appears/disappears/reorders at runtime is matched against stale indices (auto trigger, buddy
+     * eligibility and vehicle gates would all read the wrong surface). */
+    surfaceRoles = surfaces.map(function (surface) {
+      return typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground"));
+    });
+    surfaceSubtypes = surfaces.map(function (surface) { return typeof surface.subtype === "string" ? surface.subtype : null; });
+    surfaceAllowed = surfaces.map(function (surface) { return surface.allowed || null; });
+    var treeSettings = treeConfig;
+    treeConfig = { enabled: false, placement: treeSettings.placement, gifts: treeSettings.gifts };
+    treeDrop = null; eventQueue = []; gifts = [];
+    configureTrees(treeSettings);
+    trees.forEach(function (tree) {
+      var oldTree = oldTrees.find(function (item) { return item.id === tree.id && item.epoch === tree.epoch; });
+      if (oldTree) { tree.growth = oldTree.growth; tree.clock = oldTree.clock; tree.hungGifts = oldTree.hungGifts ? oldTree.hungGifts.slice() : [];
+        tree.scale = oldTree.scale || tree.baseScale; tree.targetScale = oldTree.targetScale || tree.baseScale; }
+    });
+    if (treeSettings.enabled && treeSettings.gifts) {
+      oldGifts.forEach(function (gift) {
+        var region = mapping[gift.region];
+        if (region < 0) return;
+        var x = gift.x + upcoming[region].x0 - previous[gift.region].x0;
+        var y = gift.y + upcoming[region].baseY - previous[gift.region].baseY;
+        if (x < ranges[region].x0 + 3 || x > ranges[region].x1 - 3 || y < 3 || y > height - 3) return;
+        gifts.push({ id: gift.id, region: region, x: x, y: y, vx: gift.vx || 0, vy: gift.vy, rot: gift.rot || 0, rotVel: gift.rotVel || 0,
+          style: gift.style || 0, bounced: gift.bounced === true, resting: gift.resting === true, age: gift.age });
+      });
+      if (oldDrop && trees.some(function (tree) { return tree.id === oldDrop.id && tree.growth >= 3; })) treeDrop = oldDrop;
+      eventQueue = oldQueue.filter(function (event) { return event.type === "tree" && trees.some(function (tree) { return tree.id === event.id && tree.growth >= 3; }); }).slice(0, 2);
+    }
+    if (buddiesEnabled) syncBuddiesToGeometry();
+    if (automatic) configure(automatic);
+    return true;
+  }
+  function emit() {
+    if (!automatic) return;
+    /* A scheduled meteor borrows one global particle slot; do not top the lane back up past it. */
+    if (flakes.length + meteors.length >= windowLimit) return false;
+    var counts = quotas.map(function () { return 0; }), total = 0;
+    flakes.forEach(function (flake) { counts[flake.region]++; });
+    var quotaScale = blizzardT > 0 ? 1.6 : 1;
+    var region = -1, fill = Infinity;
+    for (var i = 0; i < quotas.length; i++) {
+      var q = Math.min(regionLimit, Math.ceil(quotas[i] * quotaScale));
+      total += q;
+      if (counts[i] < q && counts[i] / q < fill) { region = i; fill = counts[i] / q; }
+    }
+    if (region < 0) { if (total) seeded = true; return; }
+    var a = random(), b = random(), c = random();
+    if (a === null || b === null || c === null) return;
+    /* SnowTale parity (SnowScene.swift:359-375): layer share 28% / 34% / 38%, crystal roll
+     * 75% near / 35% middle / 0% far. Visual node is size*2.2*(crystal 1.95 / grain 1.25) in the
+     * reference; B1 keeps the documented H24 adaptation (2.0x, crystal 1.3 / grain 1.0) so the
+     * 1.05x default stays readable over text, and records it as ADAPTED rather than MATCH. */
+    var layerSpec = [
+      { size: [2.0, 3.3], speed: [24, 40], alpha: [0.36, 0.56], sway: [5, 10], wind: 0.5, tau: [0.24, 0.42], share: 0.28 },
+      { size: [3.4, 5.2], speed: [44, 70], alpha: [0.65, 0.85], sway: [9, 16], wind: 0.85, tau: [0.42, 0.68], share: 0.62 },
+      { size: [5.2, 8.2], speed: [75, 115], alpha: [0.88, 1.0], sway: [14, 24], wind: 1.15, tau: [0.58, 0.88], share: 1.00 }
+    ];
+    var pick = random(), layer = pick === null ? 0 : pick < layerSpec[0].share ? 0 : pick < layerSpec[1].share ? 1 : 2;
+    nextLayer = layer;
+    var spec = layerSpec[layer];
+    var radius = (spec.size[0] + (spec.size[1] - spec.size[0]) * c) * automatic.flakeSize;
+    var speedRoll = random();
+    /* Decoupled visual traits chosen once at birth via visRand() */
+    var isCrystal = (layer === 2 && visRand() < 0.75) || (layer === 1 && visRand() < 0.35);
+    var vKind = isCrystal ? "crys" : layer === 0 ? "soft" : "floc";
+    var variant = vKind === "soft" ? Math.floor(visRand() * 4) : vKind === "floc" ? Math.floor(visRand() * 6) : Math.floor(visRand() * 4);
+    /* Visual node (ADAPTED, see layerSpec note): 2.0x base with crystal 1.3 / grain 1.0. */
+    var diameter = (spec.size[0] + (spec.size[1] - spec.size[0]) * c) * automatic.flakeSize * 2.0 * (isCrystal ? 1.3 : 1.0);
+    var alphaBase = spec.alpha[0] + (spec.alpha[1] - spec.alpha[0]) * visRand();
+    var tau = spec.tau[0] + (spec.tau[1] - spec.tau[0]) * visRand();
+    var tumbleSpeed = layer === 0 ? 0 : (0.55 + visRand() * 1.15) * (visRand() < 0.5 ? -1 : 1);
+    var tumbleQ = 0.42 + visRand() * 0.30;
+    var rotSpeed = layer === 0 ? 0 : (0.18 + visRand() * 0.48) * (visRand() < 0.5 ? -1 : 1);
+    var lane = ranges[region];
+    var cornerBias = cornerSnow && random() < 0.18;
+    var xFrac = cornerBias ? (a < 0.5 ? a * 0.24 : 1 - (1 - a) * 0.24) : a;
+    var x, y;
+    if (snowViewport) {
+      /* Spawn across the full authorized ZCode content viewport so mid-window gaps
+       * receive continuous snowfall while upwind replenishment feeds wind drift. */
+      x = snowViewport.x + xFrac * snowViewport.width;
+      var svBottom = Math.min(height - 2, snowViewport.y + snowViewport.height);
+      var svTop = snowViewport.y;
+      if (seeded && Math.abs(automatic.wind) > 0.18 && visRand() < 0.22) {
+        x = automatic.wind > 0 ? snowViewport.x + 1 : snowViewport.x + snowViewport.width - 1;
+        y = svTop + b * Math.max(1, svBottom - svTop);
+      } else {
+        y = svTop + (seeded ? 0 : b * Math.max(1, svBottom - svTop));
+      }
+    } else {
+      x = lane.x0 + xFrac * (lane.x1 - lane.x0);
+      var seedBottom = Math.min(lane.seedHeight, piles[region].floorAt(x) - maxDepth);
+      if (piles[region].floorAt(x) <= lane.top) return;
+      y = lane.top + (seeded ? 0 : b * Math.max(0, seedBottom - lane.top));
+    }
+    var targetVy = (spec.speed[0] + (spec.speed[1] - spec.speed[0]) * (speedRoll === null ? 0.5 : speedRoll)) * (automatic.fallSpeed || 1);
+    var massMul = snowViewport ? (ledges[region] ? 2.1 : 0.95) : (ledges[region] ? 1.4 : 0.55);
+    return spawn({ x: x, y: y,
+      vx: automatic.wind * 150 * spec.wind, vy: targetVy, targetVy: targetVy,
+      mass: Math.PI * radius * radius * massMul,
+      radius: radius, sparkle: isCrystal, rotation: visRand() * 6.283,
+      swayAmp: spec.sway[0] + (spec.sway[1] - spec.sway[0]) * visRand(),
+      swayFreq: 0.6 + visRand() * 1.0, phase: visRand() * 6.283, windFactor: spec.wind,
+      tau: tau, vKind: vKind, variant: variant, diameter: diameter,
+      tumblePhase: visRand() * 6.283, tumbleSpeed: tumbleSpeed, tumbleQ: tumbleQ,
+      rotSpeed: rotSpeed, alphaBase: alphaBase,
+      visualRadius: Math.max(diameter, radius * 1.6), automatic: true, layer: layer, region: region });
+  }
+  function seedStatic() {
+    if (!automatic || flakes.length) return false;
+    var target = quotas.reduce(function (sum, quota) { return sum + quota; }, 0);
+    for (var index = 0; index < target; index++) emit();
+    seeded = flakes.length === target;
+    if (buddiesEnabled && !buddies.length) spawnBuddies();
+    return true;
+  }
+  /* Ground bottom-gap legitimate snow source: flakes that already descend inside the Composer's
+   * horizontal shadow never reach the Ground ledge by falling straight down (the Composer captures
+   * them first). SnowTale SnowScene.swift:1804-1808 deposits f.size*0.15 on the ground column
+   * below the Dock *at the moment a flake lands on the Dock*. Mirror that: when a flake lands on
+   * a Composer/Capsule surface, a bounded 15% share of its mass is deposited on the Ground column
+   * directly below (if that column has real capacity). No timer, no invented snow. */
+  var gapDepositClock = 0;
+  function depositGroundGap(dt) {
+    if (!automatic || !accumulationEnabled || !seeded) return;
+    void dt; void gapDepositClock;
+  }
+  /* Called from the landing branch: a flake that settles on a Composer/Capsule shares 15% of its
+   * mass with the Ground column directly underneath (SnowTale f.size*0.15 on Dock landing). */
+  function depositGapShare(landRegion, x, mass) {
+    if (!accumulationEnabled || !(mass > 0) || !Number.isFinite(x)) return 0;
+    if (isCapsuleRegion(landRegion) || !ledges[landRegion]) return 0;
+    var shared = 0;
+    for (var gi = 0; gi < piles.length; gi++) {
+      if (gi === landRegion) continue;
+      if (isCapsuleRegion(gi) || ledges[gi] || !acceptsSnow(gi)) continue;
+      if (x < ranges[gi].x0 || x > ranges[gi].x1) continue;
+      if (!(piles[gi].capAt(x) > 0.4)) continue;
+      var gapMass = mass * 0.15;
+      var deposited = piles[gi].deposit(x, gapMass, false);
+      /* The flake's mass is already counted in `input` when it spawned; this is an internal
+       * split of that same mass (15% to the gap column), not new snow. */
+      if (deposited) { shared += gapMass; occupancyDirty = true; }
+      piles[gi].relax(); piles[gi].smoothGapRidge();
+    }
+    return shared;
+  }
+  function crossing(flake, nx, ny) {
+    var first = null;
+    for (var p = 0; p < piles.length; p++) {
+      if (ledges[p] ? !ledgeSnow : !dockSnow) continue;
+      var hit = piles[p].crossing(flake.x, flake.y, nx, ny);
+      if (hit && (!first || hit.t < first.t)) first = { t: hit.t, x: hit.x, pile: piles[p] };
+    }
+    return first;
+  }
+  function anchored(ball) {
+    var cursor = ball, steps = 0;
+    while (cursor && !cursor.grounded && cursor.supportId !== null && steps++ < 12) {
+      cursor = balls.find(function (item) { return item.id === cursor.supportId; });
+    }
+    return !!cursor && cursor.grounded && steps <= 12;
+  }
+  /* Resolve at most one earliest swept contact per ball per fixed step. */
+  function collideBalls() {
+    if (balls.length < 2) return Object.create(null);
+    var states = balls.map(function (ball) {
+      var moving = !ball.held && !ball.grounded && ball.supportId === null;
+      var vy = moving ? Math.min(900, ball.vy + 900 * stepSize) : 0;
+      var dx = moving ? ball.vx * stepSize : 0, dy = moving ? vy * stepSize : 0;
+      var radius = Math.sqrt(ball.mass / (Math.PI * 0.7)), floorTime = Infinity;
+      if (moving) for (var p = 0; p < piles.length; p++) {
+        var hit = piles[p].crossing(ball.x, ball.y + radius, ball.x + dx, ball.y + dy + radius, radius);
+        if (hit && hit.x >= 0 && hit.x <= width && hit.top >= radius && hit.top <= height &&
+            ball.y + radius + dy * hit.t <= height) floorTime = Math.min(floorTime, hit.t);
+      }
+      return { ball: ball, moving: moving, x: ball.x, y: ball.y, dx: dx, dy: dy, vy: vy, radius: radius, floorTime: floorTime };
+    });
+    var contacts = [];
+    for (var i = 0; i < states.length; i++) for (var j = i + 1; j < states.length; j++) {
+      var a = states[i], b = states[j];
+      if ((!a.moving && !b.moving) || a.ball.region !== b.ball.region || a.ball.supportId === b.ball.id || b.ball.supportId === a.ball.id) continue;
+      var px = a.x - b.x, py = a.y - b.y, dx = a.dx - b.dx, dy = a.dy - b.dy;
+      var sum = a.radius + b.radius, c = px * px + py * py - sum * sum, approach = px * dx + py * dy;
+      var squared = dx * dx + dy * dy;
+      if (squared <= 1e-12 || approach >= 0 || c < -1e-7) continue;
+      var discriminant = approach * approach - squared * c;
+      if (discriminant < 0) continue;
+      var t = Math.max(0, (-approach - Math.sqrt(discriminant)) / squared);
+      if (t > 1 || t >= a.floorTime || t >= b.floorTime) continue;
+      contacts.push({ a: a, b: b, t: t });
+    }
+    contacts.sort(function (a, b) { return a.t - b.t || a.a.ball.id - b.a.ball.id || a.b.ball.id - b.b.ball.id; });
+    var resolved = Object.create(null);
+    /* A shared collision participant makes the precomputed later trajectories
+     * invalid. Freeze this step at the first contact instead of tunnelling. */
+    var counts = Object.create(null);
+    contacts.forEach(function (contact) {
+      counts[contact.a.ball.id] = (counts[contact.a.ball.id] || 0) + 1;
+      counts[contact.b.ball.id] = (counts[contact.b.ball.id] || 0) + 1;
+    });
+    if (contacts.length > 1) {
+      var earliest = contacts[0].t;
+      states.forEach(function (item) {
+        if (!item.moving || !counts[item.ball.id]) return;
+        item.ball.x = item.x + item.dx * earliest; item.ball.y = item.y + item.dy * earliest;
+        item.ball.vx = 0; item.ball.vy = 0; resolved[item.ball.id] = { remaining: 0 };
+      });
+      return resolved;
+    }
+    contacts.forEach(function (contact) {
+      var a = contact.a, b = contact.b;
+      if (resolved[a.ball.id] || resolved[b.ball.id]) return;
+      var ax = a.x + a.dx * contact.t, ay = a.y + a.dy * contact.t;
+      var bx = b.x + b.dx * contact.t, by = b.y + b.dy * contact.t;
+      var nx = ax - bx, ny = ay - by, distance = Math.hypot(nx, ny);
+      if (!(distance > 1e-9)) return;
+      nx /= distance; ny /= distance;
+      var avx = a.moving ? a.ball.vx : 0, avy = a.vy, bvx = b.moving ? b.ball.vx : 0, bvy = b.vy;
+      var relative = (avx - bvx) * nx + (avy - bvy) * ny;
+      if (!(relative < 0)) return;
+      /* SnowTale stackTarget on a ball-to-ball contact (SnowScene.swift:813-826): a falling ball
+       * that meets a grounded ball from above (dy in (0, c.r+b.r+30), dx < c.r*0.9+b.r*0.3)
+       * snaps onto it instead of bouncing off. Without this the same-axis case never reaches
+       * the floor-landing stackTarget branch. */
+      if (snowballsEnabled && snowmenEnabled) {
+        var falling = a.moving && !a.ball.grounded ? a : (b.moving && !b.ball.grounded ? b : null);
+        var resting = !a.moving && a.ball.grounded ? a : (!b.moving && b.ball.grounded ? b : null);
+        if (falling && resting && falling.ball.region === resting.ball.region &&
+            Math.abs(falling.x - resting.x) < resting.radius * 0.9 + falling.radius * 0.3) {
+          var sdx = Math.abs(falling.x - resting.x), sdy = Math.abs(falling.y - resting.y);
+          if (sdy > 0 && sdy < resting.radius + falling.radius + 30) {
+            falling.ball.x = resting.x; falling.ball.y = resting.y - resting.radius - falling.radius * 0.82;
+            falling.ball.vx = 0; falling.ball.vy = 0; falling.ball.grounded = true;
+            if (stackBall(falling.ball.id, resting.ball.id)) return;
+            falling.ball.grounded = false;
+          }
+        }
+      }
+      var invA = a.moving ? 1 / a.ball.mass : 0, invB = b.moving ? 1 / b.ball.mass : 0;
+      var impulse = -1.25 * relative / (invA + invB);
+      if (a.moving) { a.ball.x = ax; a.ball.y = ay; a.ball.vx = avx + impulse * invA * nx; a.ball.vy = avy + impulse * invA * ny; }
+      if (b.moving) { b.ball.x = bx; b.ball.y = by; b.ball.vx = bvx - impulse * invB * nx; b.ball.vy = bvy - impulse * invB * ny; }
+      [a, b].forEach(function (item) {
+        if (!item.moving) return;
+        var speed = Math.hypot(item.ball.vx, item.ball.vy);
+        if (speed > 900) { item.ball.vx *= 900 / speed; item.ball.vy *= 900 / speed; }
+      });
+      var unsafe = [a, b].some(function (item) {
+        if (!item.moving) return false;
+        return states.some(function (other) {
+          if (other === a || other === b || other.ball.region !== item.ball.region || other.floorTime <= contact.t) return false;
+          var ox = other.x + other.dx * contact.t, oy = other.y + other.dy * contact.t;
+          var px = item.ball.x - ox, py = item.ball.y - oy;
+          var dx = (item.ball.vx * stepSize - other.dx) * (1 - contact.t);
+          var dy = (item.ball.vy * stepSize - other.dy) * (1 - contact.t);
+          var radius = item.radius + other.radius, c = px * px + py * py - radius * radius;
+          var approach = px * dx + py * dy, squared = dx * dx + dy * dy;
+          if (c < -1e-7 || approach >= 0 || squared <= 1e-12) return false;
+          var disc = approach * approach - squared * c;
+          return disc >= 0 && (-approach - Math.sqrt(disc)) / squared <= 1;
+        });
+      });
+      if (unsafe) {
+        states.forEach(function (item) {
+          if (!item.moving || item.floorTime <= contact.t) return;
+          item.ball.x = item.x + item.dx * contact.t; item.ball.y = item.y + item.dy * contact.t;
+          item.ball.vx = 0; item.ball.vy = 0; resolved[item.ball.id] = { remaining: 0 };
+        });
+        if (!a.moving) resolved[a.ball.id] = { remaining: 0 };
+        if (!b.moving) resolved[b.ball.id] = { remaining: 0 };
+        return;
+      }
+      /* Anchored balls remain in place but cannot resolve a second contact this step. */
+      resolved[a.ball.id] = { remaining: a.moving ? 1 - contact.t : 0 };
+      resolved[b.ball.id] = { remaining: b.moving ? 1 - contact.t : 0 };
+    });
+    return resolved;
+  }
+  /* Visual-only particle & SnowTale buddy subsystem (isolated from snow mass ledger). */
+  function rand(lo, hi) { var v = random(); return lo + (v === null ? 0.5 : v) * (hi - lo); }
+  function pushClump(x, y, vx, vy, r) {
+    if (clumps.length >= 64) clumps.shift();
+    clumps.push({ x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: rand(0.65, 1.25) });
+  }
+  function pushGlint(x, y) {
+    if (glints.length >= 24) return;
+    glints.push({ x: x, y: y, age: 0, life: 0.68 });
+  }
+  function pushSparkle(x, y, vx, vy, gold) {
+    if (sparkles.length >= 48) sparkles.shift();
+    sparkles.push({ x: x, y: y, vx: vx, vy: vy, r: rand(1.4, 3.0), gold: gold, age: 0, life: 0.55 });
+  }
+  function pushBurst(x, y, hearts, count) {
+    var n = count || (hearts ? 6 : 8);
+    for (var i = 0; i < n; i++) {
+      if (bursts.length >= 48) bursts.shift();
+      var ang = rand(0, Math.PI * 2), spd = rand(45, 130);
+      bursts.push({ x: x, y: y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 45,
+        heart: hearts === true && i % 2 === 0, gold: i % 3 === 0, age: 0, life: rand(0.5, 0.85) });
+    }
+  }
+  function pushPrize(x, y) {
+    if (prizes.length >= 10) prizes.shift();
+    prizes.push({ x: x, y: y, startY: y, kind: Math.floor(rand(0, 4)) % 4, age: 0, life: 1.8 });
+  }
+  function findLedgeRegion() {
+    for (var i = 0; i < ranges.length; i++) if (ledges[i] && (!surfaceAllowed[i] || surfaceAllowed[i].pet !== false) && ranges[i].x1 - ranges[i].x0 >= 80) return i;
+    var best = -1, bestW = 0;
+    for (var j = 0; j < ranges.length; j++) {
+      if (surfaceAllowed[j] && surfaceAllowed[j].pet === false) continue;
+      var w = ranges[j].x1 - ranges[j].x0; if (w > bestW) { bestW = w; best = j; }
+    }
+    return best;
+  }
+  function findCapsuleRegion() {
+    for (var i = 0; i < ranges.length; i++) {
+      if (!isCapsuleRegion(i)) continue;
+      var al = surfaceAllowed[i];
+      if (al && al.pet === false) continue;
+      var sp = piles[i].snapshot().supportSpan;
+      if (sp.right - sp.left >= 40) return i;
+    }
+    return -1;
+  }
+  function floorRegions() {
+    var list = [];
+    for (var i = 0; i < ranges.length; i++) if (!ledges[i] && !isCapsuleRegion(i) && ranges[i].x1 - ranges[i].x0 >= 32) list.push(i);
+    return list;
+  }
+  function buddyFloorY(region, x) {
+    if (region < 0 || region >= piles.length) return height;
+    var cx = Math.max(ranges[region].x0, Math.min(ranges[region].x1, x));
+    return piles[region].floorAt(cx);
+  }
+  /* Capsule mini-buddy eligibility: uniform footprint-based model (no species blacklist). */
+  var BUDDY_FOOT_W = { puppy: 24, penguin: 22, reindeer: 26, gingerbread: 22, polarBear: 26, elf: 22 };
+  function buddyScaleFor(region) {
+    if (!isCapsuleRegion(region)) return 1;
+    var sp = piles[region].snapshot().supportSpan;
+    var usable = Math.max(0, sp.right - sp.left);
+    return Math.max(0.42, Math.min(0.62, usable / 120));
+  }
+  function buddyRegionEligible(kind, region) {
+    var al = surfaceAllowed[region];
+    if (al && al.pet === false) return false;
+    if (!isCapsuleRegion(region)) return true;
+    var sp = piles[region].snapshot().supportSpan;
+    var usable = Math.max(0, sp.right - sp.left);
+    var scale = buddyScaleFor(region);
+    var footW = (BUDDY_FOOT_W[kind] || 24) * scale * 1.24;
+    return usable >= footW + 8 && (ranges[region].bottom - ranges[region].top) >= 10;
+  }
+  var BUDDY_KINDS = ["puppy", "penguin", "reindeer", "gingerbread", "polarBear", "elf"];
+  var BUDDY_SPEEDS = { puppy: 46, penguin: 38, reindeer: 48, gingerbread: 44, polarBear: 40, elf: 52 };
+  var buddyCounts = { puppy: 1, penguin: 1, reindeer: 1, gingerbread: 1, polarBear: 1, elf: 1 };
+  var blizzardEnabled = false, blizzardT = 0, bellEnabled = false, bellRing = null, santaRing = null;
+  function spawnBuddy(kind, nth) {
+    var ledgeIdx = findLedgeRegion();
+    var capsuleIdx = findCapsuleRegion();
+    var floors = floorRegions();
+    if (ledgeIdx < 0) return null;
+    var ledge = ranges[ledgeIdx], ledgeW = ledge.x1 - ledge.x0;
+    var kindIdx = BUDDY_KINDS.indexOf(kind);
+    var prefersLedge = kind === "puppy" || kind === "penguin" || kind === "elf";
+    var region = ledgeIdx, x;
+    /* Each eligible capsule hosts one mini buddy (exclusive occupancy) by uniform footprint model. */
+    if (capsuleIdx >= 0 && !buddies.some(function (b) { return b.region === capsuleIdx; }) && buddyRegionEligible(kind, capsuleIdx)) {
+      region = capsuleIdx;
+      var csp = piles[capsuleIdx].snapshot().supportSpan;
+      /* Perch on a rounded shoulder instead of the centre so native capsule text stays readable. */
+      x = nth ? csp.right - 10 : csp.left + 10;
+    } else if (prefersLedge || !floors.length) {
+      var frac = kind === "puppy" ? 0.18 : kind === "elf" ? 0.48 : kind === "penguin" ? 0.80 :
+        kind === "reindeer" ? 0.32 : kind === "polarBear" ? 0.64 : 0.90;
+      x = ledge.x0 + Math.max(24, Math.min(ledgeW - 24, ledgeW * frac + nth * 26));
+    } else {
+      var fi = kind === "gingerbread" && floors.length > 1 ? floors[floors.length - 1] : floors[0];
+      region = fi;
+      var fr = ranges[fi], fw = fr.x1 - fr.x0;
+      var ffrac = kind === "reindeer" ? 0.35 : kind === "polarBear" ? 0.68 : 0.5;
+      x = fr.x0 + Math.max(18, Math.min(fw - 18, fw * ffrac + nth * 30));
+    }
+    var y = buddyFloorY(region, x);
+    var scale = buddyScaleFor(region);
+    var b = {
+      id: ++nextBuddyId, kind: kind, idx: buddies.length, region: region, x: x, y: y, vx: 0, vy: 0,
+      scale: scale, surfaceRole: surfaceRoles[region] || "ground",
+      dir: kindIdx % 2 ? -1 : 1, speed: BUDDY_SPEEDS[kind] + rand(-4, 5), action: "stroll",
+      timer: rand(2.2, 5.0), falling: false, hasParachute: false, parachuteSway: 0,
+      wallSide: 0, wallTimer: 0, wallCooldown: rand(10, 18),
+      ladderId: null, ladderProgress: -1, ladderStart: null, ladderEnd: null, ladderTargetRegion: region, ladderCooldown: 2.5 + buddies.length * 1.1,
+      cannonCooldown: 7 + buddies.length * 3.5, cannonActiveUntil: 0, lastShotT: -10,
+      snowmanCooldown: 12 + buddies.length * 5, treeCooldown: 4, peerCooldown: 5,
+      rushingToGift: false, jellyWobbleT: 0, spinT: 0, spinDur: 0, tapCount: 0, lastTapT: -10, reactionIndex: 0,
+      hopY: 0, tilt: 0, pawSwing: 0, stepFrame: 0, scaleX: 1, scaleY: 1, carriedGift: null, carriedT: 0, cheerT: 0
+    };
+    buddies.push(b);
+    return b;
+  }
+  function spawnBuddies() {
+    if (!buddiesEnabled || !ranges.length) return;
+    buddies = [];
+    BUDDY_KINDS.forEach(function (kind) {
+      for (var n = 0; n < (buddyCounts[kind] || 0); n++) spawnBuddy(kind, n);
+    });
+  }
+  function setBuddyCounts(counts) {
+    if (!counts) return false;
+    var nextCounts = { puppy: 0, penguin: 0, reindeer: 0, gingerbread: 0, polarBear: 0, elf: 0 };
+    var changed = false;
+    /* SnowTale adjustBuddyCount (Buddies.swift:74-107): each kind 0..3, total capped at 14. */
+    var total = BUDDY_KINDS.reduce(function (sum, kind) {
+      var n = counts["buddy" + kind[0].toUpperCase() + kind.slice(1)];
+      return sum + (Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0);
+    }, 0);
+    var overflow = Math.max(0, total - 14);
+    BUDDY_KINDS.forEach(function (kind) {
+      var n = counts["buddy" + kind[0].toUpperCase() + kind.slice(1)];
+      var accepted = Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
+      if (overflow > 0 && accepted > 0) { var cut = Math.min(overflow, accepted); accepted -= cut; overflow -= cut; }
+      nextCounts[kind] = accepted;
+      if (nextCounts[kind] !== buddyCounts[kind]) changed = true;
+    });
+    buddyCounts = nextCounts;
+    if (buddiesEnabled && (changed || !buddies.length)) spawnBuddies();
+    return true;
+  }
+  var blizzardClock = 0;
+  function triggerBlizzard() {
+    blizzardT = 4.0;
+    return true;
+  }
+  function setBlizzard(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    var turnedOn = enabled && !blizzardEnabled;
+    blizzardEnabled = enabled;
+    if (!enabled) { blizzardT = 0; blizzardClock = 0; }
+    else if (turnedOn && blizzardT <= 0) { blizzardT = 4.0; blizzardClock = 0; }
+    return true;
+  }
+  function setBell(enabled, ring, santaArrival) {
+    if (typeof enabled !== "boolean") return false;
+    bellEnabled = enabled; bellRing = typeof ring === "function" ? ring : null;
+    santaRing = typeof santaArrival === "function" ? santaArrival : null;
+    return true;
+  }
+  /* Pick an X on `pile`/`lane` where a snowman's body and stick arms never
+   * intersect a raised composer status capsule (e.g. "1 个文件变更"). Valid
+   * positions are either cleanly to the left/right of the capsule or squarely
+   * on top of the raised shelf itself (above the capsule). */
+  function safeSnowmanXIn(pile, lane, desiredX, radii, existing) {
+    if (!pile || !lane) return null;
+    var r0 = radii[0] || 15, r1 = radii[1] || r0 * 0.75;
+    var armHalf = Math.ceil(Math.max(r0, r1 * 1.75) + 6);
+    var stepMargin = Math.ceil(r0 + 4);
+    var raised = pile.snapshot().raised;
+    var zones = [];
+    if (!raised) {
+      if (lane.x1 - lane.x0 >= armHalf * 2) zones.push([lane.x0 + armHalf, lane.x1 - armHalf]);
+      else zones.push([(lane.x0 + lane.x1) / 2, (lane.x0 + lane.x1) / 2]);
+    } else {
+      var rLeft = Math.max(lane.x0, Math.min(lane.x1, raised.left));
+      var rRight = Math.max(lane.x0, Math.min(lane.x1, raised.right));
+      if (rLeft - armHalf >= lane.x0 + armHalf) zones.push([lane.x0 + armHalf, rLeft - armHalf]);
+      if (lane.x1 - armHalf >= rRight + armHalf) zones.push([rRight + armHalf, lane.x1 - armHalf]);
+      if (rRight - stepMargin >= rLeft + stepMargin) zones.push([rLeft + stepMargin, rRight - stepMargin]);
+    }
+    if (!zones.length) return null;
+    function clampTo(z, x) { return Math.max(z[0], Math.min(z[1], x)); }
+    var bestX = null, bestScore = Infinity;
+    zones.forEach(function (z) {
+      var candidates = [clampTo(z, desiredX), (z[0] + z[1]) / 2, z[0], z[1]];
+      candidates.forEach(function (cx) {
+        var crowd = 0;
+        if (existing) {
+          for (var i = 0; i < existing.length; i++) {
+            var dx = Math.abs(existing[i].x - cx);
+            if (dx < 52) crowd += (52 - dx) * 12;
+          }
+        }
+        var score = Math.abs(cx - desiredX) + crowd;
+        if (score < bestScore) { bestScore = score; bestX = cx; }
+      });
+    });
+    return bestX;
+  }
+  /* SnowTale panel actions: "堆个雪人" / "加树" / "清除树". */
+  function spawnSnowmanNow(region) {
+    if (!snowmenEnabled || snowmen.length >= 4 || !Number.isInteger(region) || !ranges[region]) return false;
+    var lane = ranges[region];
+    var radii = ledges[region] ? [17, 12.5, 9] : [22, 16, 11.5];
+    var existing = snowmen.filter(function (m) { return m.region === region; });
+    var sx = safeSnowmanXIn(piles[region], lane, (lane.x0 + lane.x1) / 2, radii, existing);
+    if (sx === null) return false;
+    var top = piles[region].topAt(sx);
+    var totalH = 2 * (radii[0] + radii[1] + radii[2]);
+    var minY = ledges[region] ? 8 : lane.top + 4;
+    if (top === null || top - totalH < minY) return false;
+    var masses = radii.map(function (r) { return Math.PI * r * r * 0.7; });
+    var totalMass = masses[0] + masses[1] + masses[2];
+    if (input + totalMass > Number.MAX_SAFE_INTEGER) return false;
+    input += totalMass;
+    snowmen.push({ id: ++nextSnowmanId, region: region, x: sx, bottomY: top - radii[0], masses: masses, mass: totalMass, wobbleT: 0.45 });
+    if (!preview) { snowmenCreated++; metric("snowmenBuilt"); }
+    pushBurst(sx, top - 30, true, 10);
+    if (bellEnabled && bellRing) { try { bellRing(); } catch (e) { } }
+    return true;
+  }
+  function addTree() {
+    /* SnowTale addExtraTree (Festive.swift:376-408) has no hard cap and may place several trees
+     * on the same surface at random positions. Keep a soft host budget (12 global / 3 per
+     * surface) and avoid overlapping trunks so the scene stays readable and bounded. */
+    if (!treeConfig.enabled || trees.length >= 12) return false;
+    for (var i = 0; i < piles.length && trees.length < 12; i++) {
+      var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
+      if (span < 44 || s.baseY < 20 || s.baseY > height) continue;
+      if (trees.filter(function (t) { return t.region === i; }).length >= 3) continue;
+      var tx = null;
+      for (var attempt = 0; attempt < 8; attempt++) {
+        var candidateX = r.x0 + span * (0.2 + random() * 0.6);
+        if (!trees.some(function (t) { return t.region === i && Math.abs(t.x - candidateX) < 44; })) { tx = candidateX; break; }
+      }
+      if (tx === null) continue;
+      trees.push({ id: "tree.manual." + i + "." + trees.length, epoch: s.epoch, region: i, x: tx, baseY: piles[i].floorAt(tx), growth: 0, clock: 0,
+        baseScale: ledges[i] ? 0.84 : 1.06, scale: 0.1, targetScale: ledges[i] ? 0.84 : 1.06,
+        hungGifts: [], lastWaveId: 0, hungInWave: 0, overflowT: 0, shakeT: 0, phase: (trees.length * 1.1) % 6.28, tapCount: 0, lastTapT: -10 });
+      return true;
+    }
+    return false;
+  }
+  function clearTrees() {
+    if (!trees.length) return false;
+    /* SnowTale clearTreesOneByOne (Festive.swift:411-433): each tree fades 0.24s with a 0.18s
+     * stagger instead of disappearing on the same frame. */
+    var delay = 0;
+    trees.forEach(function (tree) {
+      if (tree.removingT === undefined) { tree.removingT = -delay; tree.removeDelay = delay; delay += 0.18; }
+    });
+    treeDrop = null;
+    eventQueue = eventQueue.filter(function (event) { return event.type !== "tree"; });
+    return true;
+  }
+  function syncBuddiesToGeometry() {
+    if (!buddiesEnabled) return;
+    if (!buddies.length) { spawnBuddies(); return; }
+    var ledgeIdx = findLedgeRegion();
+    if (ledgeIdx < 0) { buddies = []; return; }
+    buddies.forEach(function (b) {
+      if (b.region < 0 || b.region >= ranges.length) b.region = ledgeIdx;
+      var r = ranges[b.region];
+      b.x = Math.max(r.x0 + 18, Math.min(r.x1 - 18, b.x));
+      if (!b.falling && b.ladderProgress < 0 && b.wallSide === 0) b.y = buddyFloorY(b.region, b.x);
+    });
+  }
+  function triggerTreeShake(tree, withAurora) {
+    if (!tree) return;
+    tree.shakeT = 0.36;
+    for (var i = 0; i < 8; i++) pushClump(tree.x + rand(-18, 18), tree.baseY - rand(16, 56), rand(-85, 85), rand(-130, -45));
+    pushBurst(tree.x, tree.baseY - 40 * (tree.scale || 1), true, 6);
+    if (withAurora) auroras.push({ x: tree.x, y: tree.baseY - 44 * (tree.scale || 1), age: 0, life: 0.85 });
+  }
+  function canTreeAcceptGift(tree, waveId) {
+    if (!tree || !tree.hungGifts || tree.hungGifts.length >= 9 || tree.overflowT > 0) return false;
+    if (waveId > 0 && tree.lastWaveId === waveId && tree.hungInWave >= 3) return false;
+    return true;
+  }
+  function hangGiftOnTree(tree, style, waveId) {
+    if (!canTreeAcceptGift(tree, waveId || 0)) return false;
+    if (waveId > 0) {
+      if (tree.lastWaveId === waveId) tree.hungInWave++;
+      else { tree.lastWaveId = waveId; tree.hungInWave = 1; }
+    }
+    tree.hungGifts.push({ style: style % 4, slot: tree.hungGifts.length, popT: 0.24 });
+    tree.growth = Math.min(3, Math.floor(tree.hungGifts.length / 3) + 1);
+    tree.targetScale = Math.min(tree.baseScale * 2.26, tree.baseScale * (1 + tree.hungGifts.length * 0.14));
+    triggerTreeShake(tree, false);
+    if (tree.hungGifts.length >= 9) {
+      /* SnowTale overflow: 0.65s celebration pause, then burst 9 falling gifts and shrink back to baseScale. */
+      tree.overflowT = 0.65;
+    }
+    return true;
+  }
+  function tapTree(x, y) {
+    for (var i = 0; i < trees.length; i++) {
+      var tr = trees[i], sc = tr.scale || 0.84;
+      if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
+        tr.tapCount = activeClock - tr.lastTapT < 2.4 ? tr.tapCount + 1 : 1;
+        tr.lastTapT = activeClock;
+        triggerTreeShake(tr, tr.tapCount >= 3);
+        if (tr.tapCount >= 3) { tr.tapCount = 0; pushBurst(tr.x, tr.baseY - 46 * sc, true, 14); }
+        return true;
+      }
+    }
+    return false;
+  }
+  function openGiftAt(x, y) {
+    for (var i = gifts.length - 1; i >= 0; i--) {
+      var g = gifts[i];
+      if (Math.hypot(x - g.x, y - g.y) <= 22) {
+        gifts.splice(i, 1);
+        pushBurst(g.x, g.y, true, 8);
+        pushPrize(g.x, g.y);
+        return true;
+      }
+    }
+    return false;
+  }
+  function spawnBuddySnowman(b) {
+    if (!snowmenEnabled || snowmen.length >= 4 || !ranges[b.region]) return false;
+    var lane = ranges[b.region];
+    /* SnowTale buildSnowman (Buddies.swift:1486-1512): Dock [15,11,8] / ground [19,14,10]. */
+    var radii = ledges[b.region] ? [15, 11, 8] : [19, 14, 10];
+    var desiredX = Math.max(lane.x0 + 22, Math.min(lane.x1 - 22, b.x + b.dir * 26));
+    var existing = snowmen.filter(function (m) { return m.region === b.region; });
+    var sx = safeSnowmanXIn(piles[b.region], lane, desiredX, radii, existing);
+    if (sx === null) return false;
+    var top = piles[b.region].topAt(sx);
+    var totalH = 2 * (radii[0] + radii[1] + radii[2]);
+    var minY = ledges[b.region] ? 8 : lane.top + 4;
+    if (top === null || top - totalH < minY) return false;
+    var masses = radii.map(function (r) { return Math.PI * r * r * 0.7; });
+    var totalMass = masses[0] + masses[1] + masses[2];
+    if (input + totalMass > Number.MAX_SAFE_INTEGER) return false;
+    input += totalMass;
+    snowmen.push({ id: ++nextSnowmanId, region: b.region, x: sx, bottomY: top - radii[0], masses: masses, mass: totalMass, wobbleT: 0.45 });
+    if (!preview) { snowmenCreated++; metric("snowmenBuilt"); }
+    pushBurst(sx, top - 28, true, 8);
+    return true;
+  }
+  function fireBuddyCannon(b) {
+    var candidates = [];
+    for (var ti = 0; ti < trees.length; ti++) {
+      var tr = trees[ti], tdx = Math.abs(tr.x - b.x);
+      if (tdx > 75 && tdx < 560) candidates.push({ kind: "tree", ref: tr, x: tr.x, y: tr.baseY - 34 * (tr.scale || 1) });
+    }
+    for (var si = 0; si < snowmen.length; si++) {
+      var sm = snowmen[si], sdx = Math.abs(sm.x - b.x);
+      if (sdx > 75 && sdx < 560) candidates.push({ kind: "snowman", ref: sm, x: sm.x, y: sm.bottomY - 12 });
+    }
+    for (var bi = 0; bi < buddies.length; bi++) {
+      var ob = buddies[bi], bdx = Math.abs(ob.x - b.x);
+      if (ob !== b && !ob.falling && ob.ladderProgress < 0 && bdx > 75 && bdx < 560) candidates.push({ kind: "buddy", ref: ob, x: ob.x, y: ob.y - 20 });
+    }
+    if (!candidates.length) return false;
+    var target = candidates[Math.floor(rand(0, candidates.length)) % candidates.length];
+    b.dir = target.x >= b.x ? 1 : -1;
+    var cx = Math.max(ranges[b.region].x0 + 18, Math.min(ranges[b.region].x1 - 18, b.x + b.dir * 26));
+    var cy = b.y;
+    var rawDx = Math.max(60, Math.abs(target.x - cx)), rawDy = (cy - 16) - target.y;
+    var aim = Math.max(0.34, Math.min(0.70, Math.atan2(rawDy + rawDx * 0.42, rawDx)));
+    cannons.push({ id: ++nextCannonId, buddyId: b.id, region: b.region, x: cx, y: cy, dir: b.dir, aim: aim,
+      target: target, age: 0, fired: false, life: 2.6, smokeCount: 0, recoil: 0 });
+    b.action = "idle"; b.timer = 2.8; b.cannonActiveUntil = activeClock + 2.8;
+    b.cannonCooldown = rand(14, 24); b.lastShotT = activeClock;
+    return true;
+  }
+  function grabBuddy(x, y) {
+    if (!buddiesEnabled) return null;
+    for (var i = buddies.length - 1; i >= 0; i--) {
+      var b = buddies[i];
+      var hx = b.wallSide !== 0 ? b.x - b.wallSide * 22 : b.x;
+      var hy = b.wallSide !== 0 ? b.y : b.y - 24;
+      if (Math.hypot(x - hx, y - hy) <= 34) {
+        if (b.ladderId !== null) { b.ladderId = null; b.ladderProgress = -1; }
+        b.hasParachute = false; b.wallSide = 0; b.falling = false; b.vx = 0; b.vy = 0; b.jellyWobbleT = 0.5;
+        draggedBuddy = { buddy: b, ox: b.x - x, oy: b.y - y, downX: x, downY: y, vx: 0, vy: 0, lastX: x, lastY: y };
+        return b.id;
+      }
+    }
+    return null;
+  }
+  function dragBuddy(x, y, dt) {
+    if (!draggedBuddy) return false;
+    var b = draggedBuddy.buddy;
+    var ddt = Math.max(0.008, dt || stepSize);
+    var vx = (x - draggedBuddy.lastX) / ddt, vy = (y - draggedBuddy.lastY) / ddt;
+    var blend = 1 - Math.pow(0.72, ddt * 60);
+    draggedBuddy.vx = draggedBuddy.vx * (1 - blend) + vx * blend;
+    draggedBuddy.vy = draggedBuddy.vy * (1 - blend) + vy * blend;
+    draggedBuddy.lastX = x; draggedBuddy.lastY = y;
+    b.x = Math.max(16, Math.min(width - 16, x + draggedBuddy.ox));
+    b.y = Math.max(36, Math.min(height - 4, y + draggedBuddy.oy));
+    return true;
+  }
+  function releaseBuddy(x, y) {
+    if (!draggedBuddy) return false;
+    var drag = draggedBuddy; draggedBuddy = null;
+    var b = drag.buddy;
+    var dist = Math.hypot((x === undefined ? drag.lastX : x) - drag.downX, (y === undefined ? drag.lastY : y) - drag.downY);
+    var spd = Math.hypot(drag.vx, drag.vy);
+    if (dist < 8 && spd < 90) {
+      b.tapCount = activeClock - b.lastTapT < 2.0 ? b.tapCount + 1 : 1;
+      b.lastTapT = activeClock;
+      if (b.tapCount >= 3) {
+        b.tapCount = 0;
+        pushBurst(b.x, b.y - 52, true, 16);
+        buddies.forEach(function (ob) { ob.vy = -240; ob.falling = true; pushBurst(ob.x, ob.y - 26, true, 4); });
+      } else {
+        var mode = b.reactionIndex++ % 3;
+        if (mode === 0) { b.vy = -260; b.falling = true; b.spinT = 0.46; b.spinDur = 0.46; pushBurst(b.x, b.y - 28, true, 6); }
+        else if (mode === 1) { b.jellyWobbleT = 0.6; for (var k = 0; k < 8; k++) pushClump(b.x + rand(-10, 10), b.y - 8, rand(-90, 90), rand(-120, -40)); }
+        else { b.vy = -195; b.falling = true; if (snowballsEnabled) { var bid = createBall(b.region, b.x); if (bid !== null) throwBall(bid, b.dir * rand(130, 240), -rand(190, 260)); } }
+      }
+      return true;
+    }
+    if ((b.x <= 68 || b.x >= width - 68) && b.y < height - 60) {
+      b.wallSide = b.x <= 68 ? -1 : 1; b.x = b.wallSide < 0 ? 4 : width - 4;
+      b.wallTimer = rand(24, 30); b.falling = false;
+      return true;
+    }
+    b.falling = true;
+    b.vx = Math.max(-950, Math.min(950, drag.vx * 0.62));
+    b.vy = Math.max(-880, Math.min(550, drag.vy * 0.62));
+    b.jellyWobbleT = 0.58;
+    return true;
+  }
+  function ballAt(x, y) {
+    var best = null;
+    for (var i = 0; i < balls.length; i++) {
+      var b = balls[i], r = Math.sqrt(b.mass / (Math.PI * 0.7));
+      if (Math.hypot(x - b.x, y - b.y) <= r + 8 && (!best || b.y < best.y)) best = b;
+    }
+    return best ? best.id : null;
+  }
+  function ballX(id) { var ball = balls.find(function (item) { return item.id === id; }); return ball ? ball.x : null; }
+  function stepVisualAndBuddies() {
+    for (var ci = clumps.length - 1; ci >= 0; ci--) {
+      var cl = clumps[ci]; cl.age += stepSize;
+      cl.vy += 900 * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
+      cl.x += cl.vx * stepSize; cl.y += cl.vy * stepSize;
+      if (cl.age >= cl.life || cl.y > height + 20) clumps.splice(ci, 1);
+    }
+    for (var gli = glints.length - 1; gli >= 0; gli--) { glints[gli].age += stepSize; if (glints[gli].age >= glints[gli].life) glints.splice(gli, 1); }
+    for (var spi = sparkles.length - 1; spi >= 0; spi--) {
+      var sp = sparkles[spi]; sp.age += stepSize; sp.x += sp.vx * stepSize; sp.y += sp.vy * stepSize;
+      if (sp.age >= sp.life) sparkles.splice(spi, 1);
+    }
+    for (var bui = bursts.length - 1; bui >= 0; bui--) {
+      var bu = bursts[bui]; bu.age += stepSize; bu.vy += 180 * stepSize; bu.x += bu.vx * stepSize; bu.y += bu.vy * stepSize;
+      if (bu.age >= bu.life) bursts.splice(bui, 1);
+    }
+    for (var pri = prizes.length - 1; pri >= 0; pri--) { prizes[pri].age += stepSize; if (prizes[pri].age >= prizes[pri].life) prizes.splice(pri, 1); }
+    for (var aui = auroras.length - 1; aui >= 0; aui--) { auroras[aui].age += stepSize; if (auroras[aui].age >= auroras[aui].life) auroras.splice(aui, 1); }
+    for (var pi = parachutes.length - 1; pi >= 0; pi--) {
+      var pa = parachutes[pi]; pa.age += stepSize; pa.x += pa.vx * stepSize; pa.y += pa.vy * stepSize;
+      if (pa.age >= pa.life) parachutes.splice(pi, 1);
+    }
+    for (var tri = 0; tri < trees.length; tri++) {
+      var tr = trees[tri];
+      if (tr.removingT !== undefined) {
+        tr.removingT += stepSize;
+        if (tr.removingT >= 0.24 + (tr.removeDelay || 0)) { trees.splice(tri, 1); tri--; continue; }
+      }
+      if (tr.shakeT > 0) tr.shakeT = Math.max(0, tr.shakeT - stepSize);
+      if (tr.overflowT > 0) {
+        tr.overflowT -= stepSize;
+        if (tr.overflowT <= 0) {
+          tr.overflowT = 0;
+          var scO = tr.scale || tr.baseScale || 0.84;
+          pushBurst(tr.x, tr.baseY - 62 * scO, true, 18);
+          for (var ok = 0; ok < 9 && gifts.length < 72; ok++) {
+            gifts.push({ id: ++nextGiftId, region: tr.region, x: tr.x + rand(-18, 18), y: Math.max(ranges[tr.region].top + 10, tr.baseY - 54 * scO),
+              vx: rand(-95, 95), vy: -rand(90, 175), rot: 0, rotVel: rand(-4.5, 4.5), style: ok % 4, waveId: 0, bounced: false, resting: false, age: 0, restAge: 0, fading: 0 });
+          }
+          tr.hungGifts = []; tr.hungInWave = 0; tr.growth = 0; tr.targetScale = tr.baseScale || 0.84;
+        }
+      }
+      var scaleBlend = 1 - Math.pow(0.003, stepSize);
+      tr.scale = (tr.scale || tr.baseScale || 0.84) + ((tr.targetScale || tr.baseScale || 0.84) - (tr.scale || tr.baseScale || 0.84)) * scaleBlend;
+      if (tr.hungGifts) tr.hungGifts.forEach(function (hg) { if (hg.popT > 0) hg.popT = Math.max(0, hg.popT - stepSize); });
+    }
+    for (var fgi = flyingGifts.length - 1; fgi >= 0; fgi--) {
+      var fg = flyingGifts[fgi];
+      fg.age += stepSize;
+      if (fg.age >= fg.dur) {
+        flyingGifts.splice(fgi, 1);
+        if (fg.kind === "tree" && fg.target) hangGiftOnTree(fg.target, fg.style, fg.waveId || 0);
+        else if (fg.kind === "snowman" && fg.target) { fg.target.wobbleT = 0.55; pushBurst(fg.x1, fg.y1, true, 8); }
+      }
+    }
+    for (var smi = 0; smi < snowmen.length; smi++) if (snowmen[smi].wobbleT > 0) snowmen[smi].wobbleT = Math.max(0, snowmen[smi].wobbleT - stepSize);
+    for (var cni = cannons.length - 1; cni >= 0; cni--) {
+      var cn = cannons[cni]; cn.age += stepSize;
+      if (cn.recoil > 0) cn.recoil = Math.max(0, cn.recoil - stepSize * 18);
+      if (!cn.fired && cn.age >= 0.5) {
+        cn.fired = true; cn.recoil = 4.5;
+        var mx = cn.x + cn.dir * Math.cos(cn.aim) * 22, my = cn.y - 11 - Math.sin(cn.aim) * 22;
+        pushBurst(mx, my, false, 6);
+        for (var sc = 0; sc < 8; sc++) pushClump(mx, my, cn.dir * rand(70, 160), -rand(40, 130));
+        if (snowballsEnabled) {
+          var cbid = createBall(cn.region, Math.max(ranges[cn.region].x0 + 4, Math.min(ranges[cn.region].x1 - 4, mx)));
+          if (cbid !== null) {
+            var cb = balls.find(function (item) { return item.id === cbid; });
+            if (cb) {
+              var cmass = Math.PI * 10.5 * 10.5 * 0.7; input += cmass - cb.mass; cb.mass = cmass;
+              cb.x = mx; cb.y = my; cb.shot = true; cb.shooterBuddyId = cn.buddyId;
+              var cdx = cn.target.x - mx, cdy = cn.target.y - my;
+              var ft = Math.max(0.55, Math.min(0.95, Math.abs(cdx) / 480 + 0.28));
+              throwBall(cbid, cdx / ft, (cdy - 0.5 * 900 * ft * ft) / ft);
+            }
+          }
+        }
+      }
+      if (cn.age >= cn.life) cannons.splice(cni, 1);
+    }
+    if (!buddiesEnabled) return;
+    if (!buddies.length && ranges.length) spawnBuddies();
+    buddyWelcomeClock += stepSize;
+    if (!welcomeSnowmanDone && buddyWelcomeClock >= 3.2 && buddies.length && snowmenEnabled && !snowmen.length) {
+      welcomeSnowmanDone = true;
+      spawnBuddySnowman(buddies[0]);
+    }
+    if (!welcomeSleighDone && buddyWelcomeClock >= 5.5 && sleighConfig.enabled && sleighConfig.autoRelease !== false && !(automatic && automatic.busy) && !sleigh && !plow) {
+      welcomeSleighDone = true;
+      var lr = findLedgeRegion();
+      if (lr >= 0) requestSleigh("auto", lr);
+    }
+    var ledgeIdx = findLedgeRegion(), floors = floorRegions();
+    for (var bi = 0; bi < buddies.length; bi++) {
+      var b = buddies[bi];
+      b.stepFrame++;
+      /* Capsule disappeared or became ineligible -> safely release onto a legal surface. */
+      if (b.region >= piles.length || (isCapsuleRegion(b.region) && !buddyRegionEligible(b.kind, b.region))) {
+        var safeRegion = findLedgeRegion();
+        if (safeRegion < 0) { var sf = floorRegions(); safeRegion = sf.length ? sf[0] : -1; }
+        if (safeRegion >= 0) {
+          b.region = safeRegion; b.x = Math.max(ranges[safeRegion].x0 + 18, Math.min(ranges[safeRegion].x1 - 18, b.x));
+          b.falling = true; b.vy = 40; b.scale = buddyScaleFor(safeRegion); b.surfaceRole = surfaceRoles[safeRegion] || "ground";
+        }
+      }
+      if (b.spinT > 0) b.spinT = Math.max(0, b.spinT - stepSize);
+      if (b.jellyWobbleT > 0) b.jellyWobbleT = Math.max(0, b.jellyWobbleT - stepSize);
+      if (b.ladderCooldown > 0) b.ladderCooldown -= stepSize;
+      if (b.wallCooldown > 0) b.wallCooldown -= stepSize;
+      if (b.cannonCooldown > 0) b.cannonCooldown -= stepSize;
+      if (b.snowmanCooldown > 0) b.snowmanCooldown -= stepSize;
+      if (b.treeCooldown > 0) b.treeCooldown -= stepSize;
+      if (b.peerCooldown > 0) b.peerCooldown -= stepSize;
+      if (b.cheerT > 0) {
+        b.cheerT = Math.max(0, b.cheerT - stepSize);
+        var ce = 1.65 - b.cheerT;
+        /* SnowTale unwrapGift cheer: paw waves 0.95 <-> -0.25 x4 + 3 squash-stretch jumps */
+        b.pawSwing = Math.sin(ce * Math.PI / 0.14) > 0 ? 0.95 : -0.25;
+        var jCycle = ce < 0.96 ? (ce % 0.32) / 0.32 : 1;
+        b.hopY = ce < 0.96 ? Math.sin(jCycle * Math.PI) * 18 : 0;
+        b.scaleY = ce < 0.96 ? (jCycle < 0.5 ? 1.12 : 0.90) : 1;
+        b.scaleX = 1 / b.scaleY;
+        continue;
+      }
+      if (b.carriedGift !== null) {
+        b.carriedT += stepSize;
+        b.hopY = Math.abs(Math.sin(b.carriedT * 10)) * 12;
+        b.dir = Math.floor(b.carriedT * 4) % 2 ? 1 : -1;
+        if (b.carriedT >= 0.85) { pushBurst(b.x, b.y - 44, true, 8); b.carriedGift = null; b.carriedT = 0; }
+        continue;
+      }
+      if (draggedBuddy && draggedBuddy.buddy === b) {
+        var dspd = Math.hypot(draggedBuddy.vx, draggedBuddy.vy);
+        var stretch = Math.min(0.30, dspd / 1500);
+        var dwob = Math.sin(activeClock * 26) * 0.11 * Math.min(1, b.jellyWobbleT * 2.2 + stretch * 2.5);
+        b.scaleX = Math.max(0.74, Math.min(1.36, (Math.abs(draggedBuddy.vx) > Math.abs(draggedBuddy.vy) ? 1 + stretch : 1 - stretch * 0.6) + dwob));
+        b.scaleY = 1 / b.scaleX;
+        b.tilt = Math.max(-0.4, Math.min(0.4, draggedBuddy.vx * 0.00055));
+        b.pawSwing = Math.sin(activeClock * 16) * 0.42; b.hopY = 0;
+        continue;
+      }
+      if (b.jellyWobbleT > 0) {
+        var jw = Math.sin(activeClock * 30) * 0.18 * (b.jellyWobbleT / 0.6);
+        b.scaleX = 1 + jw; b.scaleY = 1 - jw * 0.85;
+      } else { b.scaleX = 1; b.scaleY = 1; }
+      if (b.ladderProgress >= 0 && b.ladderStart && b.ladderEnd) {
+        b.ladderProgress += stepSize / 1.35;
+        var lp = Math.min(1, b.ladderProgress);
+        b.x = b.ladderStart.x + (b.ladderEnd.x - b.ladderStart.x) * lp;
+        b.y = b.ladderStart.y + (b.ladderEnd.y - b.ladderStart.y) * lp;
+        b.hopY = Math.abs(Math.sin(lp * Math.PI * 7)) * 3.5;
+        b.tilt = Math.sin(lp * Math.PI * 7) * 0.08;
+        b.pawSwing = Math.sin(lp * Math.PI * 10) * 0.35;
+        if (lp >= 1) {
+          b.region = b.ladderTargetRegion; b.y = buddyFloorY(b.region, b.x);
+          b.ladderProgress = -1; b.ladderCooldown = rand(6, 11); b.hopY = 0; b.tilt = 0;
+          b.ladderId = null; pushBurst(b.x, b.y - 16, false, 6);
+        }
+        continue;
+      }
+      if (b.wallSide !== 0) {
+        /* Climb all the way to the top of the window, then leap off. The old behaviour turned
+         * around at y<95 and ran out of a 5.5-9.5s timer at 20px/s, so buddies only ever reached
+         * mid-window. Now the climb is faster and the apex itself is the trigger to jump. */
+        b.wallTimer -= stepSize;
+        b.y -= 60 * stepSize;
+        b.pawSwing = Math.sin(activeClock * 10) * 0.45;
+        if (b.y <= 52 || b.wallTimer <= 0) {
+          /* Apex: push away from the wall and fall. Falling from the very top gives the
+           * parachute a long enough drop to open (needs >95px above the surface). */
+          var pushDir = -b.wallSide;
+          b.wallSide = 0; b.falling = true;
+          b.y = Math.max(48, b.y);
+          b.vx = pushDir * rand(115, 185); b.vy = -rand(40, 90); b.wallCooldown = rand(14, 24);
+        }
+        continue;
+      }
+      if (b.falling) {
+        var surfY = buddyFloorY(b.region, b.x);
+        /* SnowTale Buddies.swift:1100: vy < -75 (Swift y up) and y > surf.topY + 150. */
+        if (!b.hasParachute && b.vy > 75 && surfY - b.y > 150) {
+          b.hasParachute = true; pushBurst(b.x, b.y - 38, false, 6);
+        }
+        if (b.hasParachute) {
+          b.vy += (72 - b.vy) * Math.min(1, stepSize * 6.5);
+          var windB = automatic ? automatic.wind * 44 : 0;
+          b.vx += (windB - b.vx * 0.85) * stepSize;
+          b.parachuteSway = Math.sin(activeClock * 3.1 + b.idx) * 0.14;
+          b.tilt = b.parachuteSway;
+        } else {
+          b.vy += 900 * stepSize;
+          b.tilt = Math.max(-0.36, Math.min(0.36, b.vx * 0.00085));
+        }
+        var prevY = b.y;
+        b.x += b.vx * stepSize; b.y += b.vy * stepSize;
+        /* Explicit legal transfer target (Composer <-> Capsule): steer only horizontally in flight. */
+        if (b.fallTargetRegion >= 0 && b.fallTargetRegion < ranges.length) {
+          var tgtX = Math.max(ranges[b.fallTargetRegion].x0 + 14, Math.min(ranges[b.fallTargetRegion].x1 - 14, b.fallTargetX));
+          b.vx += Math.max(-220, Math.min(220, (tgtX - b.x) * 3.2 - b.vx)) * stepSize * 3;
+          if (b.region !== b.fallTargetRegion && b.vy > 0 && b.y < surfY - 4) b.region = b.fallTargetRegion;
+        }
+        if (b.y < 52) { b.y = 52; b.vy = Math.abs(b.vy) * 0.45; }
+        if (b.x < 16) { b.x = 16; b.vx = Math.abs(b.vx) * 0.45; }
+        if (b.x > width - 16) { b.x = width - 16; b.vx = -Math.abs(b.vx) * 0.45; }
+        if (b.vy > 0) {
+          var landed = -1, landY = Infinity;
+          for (var ri = 0; ri < ranges.length; ri++) {
+            var rr = ranges[ri];
+            if (b.x < rr.x0 + 10 || b.x > rr.x1 - 10) continue;
+            if (isCapsuleRegion(ri)) {
+              /* Landing on a capsule requires explicit eligibility and an unoccupied slot. */
+              var capSlots = (surfaceAllowed[ri] && Number.isInteger(surfaceAllowed[ri].maxConcurrentActors)) ? surfaceAllowed[ri].maxConcurrentActors : 1;
+              var capOccupants = buddies.filter(function (ob) { return ob !== b && ob.region === ri; }).length;
+              if (!buddyRegionEligible(b.kind, ri) || capOccupants >= capSlots) continue;
+              var rsp = piles[ri].snapshot().supportSpan;
+              if (b.x < rsp.left + 4 || b.x > rsp.right - 4) continue;
+            }
+            var fy = piles[ri].floorAt(b.x);
+            if (prevY <= fy + 6 && b.y >= fy && fy < landY) { landY = fy; landed = ri; }
+          }
+          if (landed >= 0 || b.y >= height - 4) {
+            b.region = landed >= 0 ? landed : ledgeIdx;
+            b.x = Math.max(ranges[b.region].x0 + 14, Math.min(ranges[b.region].x1 - 14, b.x));
+            b.y = buddyFloorY(b.region, b.x);
+            b.scale = buddyScaleFor(b.region); b.surfaceRole = surfaceRoles[b.region] || "ground";
+            b.vx = 0; b.vy = 0; b.falling = false; b.tilt = 0; b.jellyWobbleT = 0.55;
+            b.fallTargetRegion = -1;
+            if (b.hasParachute) {
+              b.hasParachute = false;
+              parachutes.push({ id: ++nextParachuteId, x: b.x, y: b.y - 40, vx: rand(-20, 20), vy: -52, age: 0, life: 0.45 });
+            }
+          }
+        }
+        continue;
+      }
+      if (activeClock < b.cannonActiveUntil) { b.hopY = 0; b.tilt = 0; b.pawSwing = 0; continue; }
+      if (plow && plow.region === b.region && Math.abs(plow.x - b.x) < 62) {
+        /* R2-P1C: dodge threshold scales with the plow and is rate-limited so a buddy never
+        * bounce-loops while the vehicle passes. */
+        var dodgeRange = Math.max(24, 62 * (plow.scale || 1));
+        if (activeClock >= (b.plowDodgeUntil || 0) && Math.abs(plow.x - b.x) < dodgeRange) {
+          b.plowDodgeUntil = activeClock + 1.6;
+          b.vy = -280; b.vx = (b.x < plow.x ? -1 : 1) * 90; b.falling = true; continue;
+        }
+      }
+      if (b.treeCooldown <= 0) {
+        for (var ti2 = 0; ti2 < trees.length; ti2++) {
+          var tr2 = trees[ti2];
+          if (tr2.region === b.region && Math.abs(tr2.x - b.x) < 30 && Math.abs(tr2.baseY - b.y) < 35) {
+            b.treeCooldown = rand(9, 15); b.vy = -150; b.falling = true; triggerTreeShake(tr2, false); break;
+          }
+        }
+      }
+      for (var sm2 = 0; sm2 < snowmen.length; sm2++) {
+        var man2 = snowmen[sm2];
+        if (man2.region === b.region && Math.abs(man2.x - b.x) < 34 && b.peerCooldown <= 0) {
+          b.peerCooldown = rand(10, 16); b.vy = -170; b.falling = true; man2.wobbleT = 0.45; pushBurst(man2.x, man2.bottomY - 24, true, 5); break;
+        }
+      }
+      if (b.peerCooldown <= 0) {
+        for (var pi2 = 0; pi2 < buddies.length; pi2++) {
+          var peer = buddies[pi2];
+          if (peer !== b && peer.region === b.region && !peer.falling && Math.abs(peer.x - b.x) < 30) {
+            b.peerCooldown = rand(10, 16); peer.peerCooldown = rand(10, 16);
+            b.dir = peer.x >= b.x ? 1 : -1; peer.dir = -b.dir;
+            b.vy = -140; b.falling = true; peer.vy = -140; peer.falling = true;
+            pushBurst((b.x + peer.x) * 0.5, b.y - 32, true, 6); break;
+          }
+        }
+      }
+      b.rushingToGift = false;
+      if (treeConfig.gifts && gifts.length) {
+        var nearestGift = null, nearestDist = 360;
+        for (var gi2 = 0; gi2 < gifts.length; gi2++) {
+          var gg = gifts[gi2];
+          if (gg.resting && gg.region === b.region && Math.abs(gg.x - b.x) < nearestDist) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }
+        }
+        if (nearestGift !== null) {
+          var targetGift = gifts[nearestGift];
+          if (nearestDist < 34) {
+            gifts.splice(nearestGift, 1);
+            var waveId = targetGift.waveId || 0;
+            var nearTree = trees.find(function (t) { return t.region === b.region && Math.abs(t.x - b.x) < 420 && canTreeAcceptGift(t, waveId); });
+            if (nearTree && rand(0, 1) < 0.80) {
+              var tx = nearTree.x, ty = nearTree.baseY - 38 * (nearTree.scale || 0.84);
+              flyingGifts.push({ kind: "tree", target: nearTree, style: targetGift.style || 0, waveId: waveId,
+                x0: targetGift.x, y0: targetGift.y, cx: (targetGift.x + tx) * 0.5, cy: Math.min(targetGift.y, ty) - 52, x1: tx, y1: ty,
+                age: 0, dur: 0.38, endScale: 0.5 });
+              pushBurst(b.x, b.y - 24, true, 5);
+              b.vy = -165; b.falling = true;
+            } else {
+              var gRoll = rand(0, 1);
+              var nearMan = snowmen.find(function (m) { return m.region === b.region && Math.abs(m.x - b.x) < 280; });
+              if (gRoll < 0.38 && nearMan) {
+                var mx = nearMan.x, my = nearMan.bottomY - 18;
+                flyingGifts.push({ kind: "snowman", target: nearMan, style: targetGift.style || 0, waveId: 0,
+                  x0: targetGift.x, y0: targetGift.y, cx: (targetGift.x + mx) * 0.5, cy: Math.min(targetGift.y, my) - 48, x1: mx, y1: my,
+                  age: 0, dur: 0.42, endScale: 0.6 });
+                b.vy = -160; b.falling = true;
+              } else if (gRoll < 0.70) {
+                b.carriedGift = targetGift.style || 0; b.carriedT = 0;
+              } else {
+                pushBurst(targetGift.x, targetGift.y, true, 8); pushPrize(targetGift.x, targetGift.y);
+                b.cheerT = 1.65; b.action = "idle"; b.timer = 1.65;
+              }
+            }
+            continue;
+          } else {
+            b.action = "stroll"; b.dir = targetGift.x >= b.x ? 1 : -1; b.rushingToGift = true;
+          }
+        }
+      }
+      if (snowballsEnabled && !b.rushingToGift && b.cannonCooldown <= 0 && b.action === "stroll" && rand(0, 1) < 0.03) {
+        if (fireBuddyCannon(b)) continue;
+      }
+      var surf = ranges[b.region], minX = surf.x0 + 18, maxX = surf.x1 - 18;
+      if (isCapsuleRegion(b.region)) {
+        /* Mini buddies pace only inside the stable flat support span, away from rounded ends. */
+        var csp2 = piles[b.region].snapshot().supportSpan;
+        /* Keep the central label/icon corridor clear: pace only within the two shoulder pockets. */
+        var corridorL = csp2.left + (csp2.right - csp2.left) * 0.30, corridorR = csp2.right - (csp2.right - csp2.left) * 0.30;
+        var homeSide = (b.idx % 2 === 0);
+        minX = homeSide ? csp2.left + 4 : corridorR;
+        maxX = homeSide ? corridorL : csp2.right - 4;
+        if (b.x < minX || b.x > maxX) b.x = homeSide ? minX : maxX;
+        if (b.action === "stroll" && !b.rushingToGift) b.speed = Math.min(b.speed, 26);
+      }
+      b.timer -= stepSize;
+      if (b.action === "stroll") {
+        var moveSpeed = (b.rushingToGift ? Math.max(92, b.speed * 1.9) : b.speed) * (b.scale || 1);
+        b.x += b.dir * moveSpeed * stepSize;
+        b.y = buddyFloorY(b.region, b.x);
+        var hopFreq = b.rushingToGift ? 16.5 : 10.5, dmul = b.rushingToGift ? 1.55 : 1.0;
+        b.hopY = Math.abs(Math.sin(activeClock * hopFreq + b.idx * 1.4)) * 3.0 * dmul;
+        b.tilt = Math.sin(activeClock * hopFreq + b.idx * 1.4) * 0.05 * dmul;
+        b.pawSwing = Math.sin(activeClock * hopFreq + b.idx * 1.4) * 0.3;
+        if (b.stepFrame % 18 === 0) {
+          var pileTop = piles[b.region].topAt(b.x);
+          if (pileTop !== null && b.y - pileTop > 4) pushClump(b.x, b.y - 4, -b.dir * rand(20, 55), -rand(30, 70), rand(2, 3.5));
+        }
+        if (b.x <= minX || b.x >= maxX) {
+          var atLeft = b.x <= minX;
+          b.x = atLeft ? minX : maxX;
+          if (isCapsuleRegion(b.region)) {
+            /* Composer <-> Capsule legal hop: only when the target span really can catch the feet. */
+            if (b.ladderCooldown <= 0 && ledgeIdx >= 0 && ledgeIdx !== b.region) {
+              var lr = ranges[ledgeIdx], lx = Math.max(lr.x0 + 22, Math.min(lr.x1 - 22, b.x));
+              var ly = buddyFloorY(ledgeIdx, lx);
+              if (ly >= b.y + 8 && ly - b.y < 160 && Math.abs(lx - b.x) < 120) {
+                b.vy = -150; b.falling = true; b.ladderCooldown = 9;
+                b.fallTargetRegion = ledgeIdx; b.fallTargetX = lx;
+                continue;
+              }
+            }
+            if (rand(0, 1) < 0.5) { b.dir = atLeft ? 1 : -1; b.action = "idle"; b.timer = rand(1.2, 2.4); }
+            b.dir = atLeft ? 1 : -1;
+            continue;
+          }
+          if (!b.rushingToGift && b.ladderCooldown <= 0 && rand(0, 1) < 0.78) {
+            if (b.region === ledgeIdx && floors.length) {
+              var targetF = atLeft ? floors[0] : floors[floors.length - 1];
+              var fr2 = ranges[targetF], ex = atLeft ? Math.max(fr2.x0 + 16, fr2.x1 - 24) : Math.min(fr2.x1 - 16, fr2.x0 + 24);
+              /* No ladder: the buddy leaps off the edge and falls to the target surface. The
+               * long ladder graphic crossed the whole Composer and covered the input box. */
+              b.vy = -210; b.vx = (ex >= b.x ? 1 : -1) * Math.min(150, Math.abs(ex - b.x) * 1.6 + 40);
+              b.falling = true; b.ladderCooldown = 9;
+              b.fallTargetRegion = targetF; b.fallTargetX = ex;
+              continue;
+            } else if (b.region !== ledgeIdx && ledgeIdx >= 0) {
+              var lr2 = ranges[ledgeIdx], lex = b.x < lr2.x0 ? lr2.x0 + 22 : lr2.x1 - 22;
+              b.vy = -210; b.vx = (lex >= b.x ? 1 : -1) * Math.min(150, Math.abs(lex - b.x) * 1.6 + 40);
+              b.falling = true; b.ladderCooldown = 9;
+              b.fallTargetRegion = ledgeIdx; b.fallTargetX = lex;
+              continue;
+            }
+          }
+          if (b.wallCooldown <= 0 && (b.x <= 40 || b.x >= width - 40) && rand(0, 1) < 0.45) {
+            b.wallSide = b.x <= 40 ? -1 : 1; b.x = b.wallSide < 0 ? 4 : width - 4;
+            b.wallTimer = rand(24, 30); continue;
+          }
+          b.dir = atLeft ? 1 : -1;
+        }
+        if (b.timer <= 0 && !b.rushingToGift) {
+          var roll = rand(0, 1);
+          if (roll < 0.25 && snowballsEnabled) { b.action = "throwBall"; b.timer = 0.8; }
+          else if (roll < 0.40 && b.snowmanCooldown <= 0 && snowmenEnabled && snowmen.length < 4) { b.action = "buildSnowman"; b.timer = 1.0; b.snowmanCooldown = 34; }
+          else { b.action = "idle"; b.timer = rand(1.0, 2.2); }
+        }
+      } else if (b.action === "idle") {
+        b.y = buddyFloorY(b.region, b.x);
+        b.hopY = Math.abs(Math.sin(activeClock * 3.2 + b.idx)) * 1.0; b.tilt = 0; b.pawSwing = 0;
+        if (b.timer <= 0) { if (rand(0, 1) < 0.5) b.dir = -b.dir; b.action = "stroll"; b.speed = rand(36, 58); b.timer = rand(2.5, 5.5); }
+      } else if (b.action === "throwBall") {
+        var prevT = b.timer + stepSize;
+        b.pawSwing = b.timer > 0.45 ? 0.9 : -0.6;
+        if (prevT >= 0.45 && b.timer < 0.45 && snowballsEnabled) {
+          var tbid = createBall(b.region, b.x);
+          if (tbid !== null) {
+            var tb = balls.find(function (item) { return item.id === tbid; });
+            /* SnowTale buddyTossSnowball (Buddies.swift:749-768): r = rnd(7, 10.5), not the
+             * r=3 rolling seed. Scale the created ball's mass up to that radius. */
+            if (tb) {
+              var tossR = rand(7, 10.5), tossMass = Math.PI * tossR * tossR * 0.7;
+              input += tossMass - tb.mass; tb.mass = tossMass;
+              tb.shot = true; tb.shooterBuddyId = b.id;
+            }
+            throwBall(tbid, b.dir * rand(150, 240), -rand(190, 270));
+          }
+        }
+        if (b.timer <= 0) { b.action = "stroll"; b.timer = rand(2.5, 4.5); }
+      } else if (b.action === "buildSnowman") {
+        var prevBT = b.timer + stepSize;
+        b.hopY = Math.abs(Math.sin(activeClock * 12)) * 2.5;
+        if (prevBT >= 0.4 && b.timer < 0.4) spawnBuddySnowman(b);
+        if (b.timer <= 0) { b.action = "stroll"; b.timer = rand(3.0, 5.5); }
+      }
+    }
+  }
+  function fixedStep() {
+    activeClock += stepSize;
+    /* 暴雪爆发：4 秒内阵风与 emission 翻倍，结束后自然回落。 */
+    if (blizzardT > 0) blizzardT = Math.max(0, blizzardT - stepSize);
+    else if (blizzardEnabled && !(automatic && automatic.busy)) {
+      blizzardClock += stepSize;
+      if (blizzardClock >= 45) { blizzardT = 4.0; blizzardClock = 0; }
+    }
+    var blizzardBoost = blizzardT > 0 ? 2.2 : 1;
+    if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length) {
+      meteorClock += stepSize;
+      if (meteorClock >= 20 + (random() || 0) * 16) {
+        for (var mi = 0; mi < ranges.length; mi++) if (requestMeteor(mi, true)) break;
+        meteorClock = 0;
+      }
+    }
+    for (var m = meteors.length - 1; m >= 0; m--) {
+      var meteor = meteors[m];
+      var prevAge = meteor.age;
+      meteor.age += stepSize;
+      /* easeOut: integrate a quadratic ease over the 1.05s flight. */
+      var a0 = prevAge / meteor.life, a1 = meteor.age / meteor.life;
+      var eased = function (t) { return 1 - (1 - t) * (1 - t); };
+      meteor.x += meteor.vx * meteor.life * (eased(a1) - eased(a0));
+      meteor.y += meteor.vy * meteor.life * (eased(a1) - eased(a0));
+      if (meteor.age >= meteor.life + 1.05) meteors.splice(m, 1);
+    }
+    if (!plow && !treeDrop && !sleigh && eventQueue.length) {
+      eventQueue.sort(function (a, b) { return eventPriority(a) - eventPriority(b); });
+      var event = eventQueue.shift();
+      if (event.type === "plow") requestPlow(event.kind, event.region);
+      else if (event.type === "sleigh") requestSleigh(event.kind, event.region);
+      else requestTreeDrop(event.id);
+    }
+    /* SnowTale stepFlakes (SnowScene.swift:1858-1863): top up to min(14, target - normal) flakes
+     * per frame. The old 0.1s-per-flake emitter took 34s to refill 340 and could never keep up
+     * once fallSpeed made flakes land faster. */
+    if (automatic) {
+      var deficit = windowLimit - flakes.length - meteors.length;
+      /* Top up at the reference rate (<=14 flakes per 60Hz frame) without spinning 14 emit()
+       * calls every step once the scene is full: scale the burst by the actual deficit ratio. */
+      var burst = Math.min(14, Math.max(0, deficit));
+      for (var ei = 0; ei < burst; ei++) { if (!emit()) break; }
+    }
+    depositGroundGap(stepSize);
+    /* Shared coherent wind field + gentle spatial eddy + per-flake lag tau.
+     * SnowTale SnowScene.swift:1768-1769: gust = (14 sin(0.11t) + 9 sin(0.37t+1.3) + 6 sin(0.9t+0.4)) * gustScale,
+     * wind = windBias*150 + gust, gustScale = 0.75 + intensityFraction*1.10. */
+    var intensity = automatic ? Math.max(0, Math.min(1, (automatic.density - 40) / 910)) : 0;
+    var gust = (14 * Math.sin(activeClock * 0.11) + 9 * Math.sin(activeClock * 0.37 + 1.3) + 6 * Math.sin(activeClock * 0.9 + 0.4)) * (0.75 + intensity * 1.10) * blizzardBoost;
+    var windBase = automatic ? automatic.wind * 150 + gust : 0;
+    for (var i = flakes.length - 1; i >= 0; i--) {
+      var flake = flakes[i];
+      if (flake.automatic) {
+        var wf = flake.windFactor || 1;
+        var eddy = Math.sin(flake.x * 0.0042 + flake.y * 0.0028 + activeClock * 0.52) * 12 * (0.35 + 0.65 * wf);
+        var drift = Math.sin(activeClock * (flake.swayFreq || 0.7) + (flake.phase || 0)) * (flake.swayAmp || 0);
+        var targetVx = windBase * wf + eddy + drift;
+        var kX = 1 - Math.exp(-stepSize / (flake.tau || 0.45));
+        var kY = 1 - Math.exp(-stepSize / 0.65);
+        var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6);
+        flake.vx += (targetVx - flake.vx) * kX;
+        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) + lift) - flake.vy) * kY;
+        if (flake.rotSpeed) flake.rotation = ((flake.rotation || 0) + stepSize * flake.rotSpeed) % 6.283185;
+        if (flake.tumbleSpeed) flake.tumblePhase = ((flake.tumblePhase || 0) + stepSize * flake.tumbleSpeed) % 6.283185;
+      }
+      var nx = flake.x + flake.vx * stepSize, ny = flake.y + flake.vy * stepSize;
+      /* SnowTale horizontal wrap: x < -40 or x > width+40 wraps by width+80. */
+      if (nx < -40) nx += width + 80; else if (nx > width + 40) nx -= width + 80;
+      var hit = crossing(flake, nx, ny);
+      if (hit && (hit.x < 0 || hit.x > width || flake.y + (ny - flake.y) * hit.t > height)) hit = null;
+      if (hit) {
+        /* SnowTale SnowScene.swift:1790: no deposition while cleanup is active or during the
+         * 1.2s post-cleanup grace; such flakes are discarded (retired) instead of piling up. */
+        /* SnowTale SnowScene.swift:1790 is GLOBAL: deposit = canSettle || (!cleanupActive &&
+         * t >= cleanupGraceUntil). While a plow is active and for 1.2s after it, every landing
+         * flake that is not already a settle-eligible clump is discarded, on every surface. */
+        /* ADAPTED: the reference discards every landing flake while cleanupActive; ZCode keeps
+         * the user-requested "fresh snow behind the blade survives" behaviour, so only columns
+         * the blade has not passed yet are suppressed. The 1.2s post-cleanup grace stays global. */
+        var clearingHere = plow && plow.region === piles.indexOf(hit.pile) &&
+          (plow.dir > 0 ? hit.x >= plow.front : hit.x <= plow.front);
+        if (!accumulationEnabled || clearingHere || activeClock < cleanupGraceUntil) retired += flake.mass;
+        else {
+          /* SnowTale: a Dock/Composer landing splits the flake's mass — 85% stays on the ledge,
+           * 15% feeds the ground gap column below (SnowScene.swift:1804-1808 f.size*0.15). The
+           * ground share is deposited first and only deducted from the ledge if it was accepted. */
+          var gapShare = 0;
+          var gapProbe = piles.indexOf(hit.pile);
+          if (gapProbe >= 0 && ledges[gapProbe]) gapShare = depositGapShare(gapProbe, hit.x, flake.mass);
+          var deposited = hit.pile.deposit(hit.x, flake.mass - gapShare, true);
+          if (deposited === false) escaped += flake.mass - gapShare;
+          else if (deposited) {
+            if (!preview) { landedFlakes++; metric("landedFlakes"); }
+            /* SnowTale spawnSnowGlint: only sparkle (crystal) flakes emit a warm-gold landing glint. */
+            if (flake.sparkle) pushGlint(hit.x, hit.y + 1);
+          }
+        }
+        occupancyDirty = true;
+        flakes.splice(i, 1);
+      } else if (nx < 0 || nx > width || ny < 0 || ny > height) {
+        escaped += flake.mass; flakes.splice(i, 1);
+      } else { flake.x = nx; flake.y = ny; }
+    }
+    var ballContacts = collideBalls();
+    for (var b = balls.length - 1; b >= 0; b--) {
+      var ball = balls[b], radius = Math.sqrt(ball.mass / (Math.PI * 0.7));
+      var contact = ballContacts[ball.id];
+      if (ball.held) continue;
+      if (ball.supportId !== null) {
+        var support = balls.find(function (item) { return item.id === ball.supportId; });
+        if (support && anchored(support) && support.region === ball.region) {
+          var supportRadius = Math.sqrt(support.mass / (Math.PI * 0.7));
+          var supportedY = support.y - supportRadius - radius;
+          if (supportedY >= 0) {
+            ball.x = support.x; ball.y = supportedY;
+            ball.stableSteps = Math.min(support.stableSteps, ball.stableSteps + 1);
+            continue;
+          }
+        }
+        ball.supportId = null; ball.stableSteps = 0;
+      }
+      if (ball.grounded) {
+        var restingTop = piles[ball.region].topAt(ball.x);
+        if (restingTop !== null) ball.y = restingTop - radius + 1.5;
+        ball.stableSteps++;
+        continue;
+      }
+      if (!contact) ball.vy = Math.min(900, ball.vy + 900 * stepSize);
+      ball.airborne = true;
+      var remaining = contact ? contact.remaining : 1;
+      var bx = ball.x + ball.vx * stepSize * remaining, by = ball.y + ball.vy * stepSize * remaining, first = null;
+      ball.rotation = (ball.rotation || 0) - (ball.vx * stepSize * remaining) / Math.max(1, radius);
+      for (var p = 0; p < piles.length; p++) {
+        var landing = piles[p].crossing(ball.x, ball.y + radius, bx, by + radius, radius);
+        if (landing && landing.x >= 0 && landing.x <= width && landing.top >= radius && landing.top <= height &&
+            ranges[p].x1 >= ranges[p].x0 && ball.y + radius + (by - ball.y) * landing.t <= height &&
+            (!first || landing.t < first.hit.t)) first = { hit: landing, region: p };
+      }
+      if (first && first.hit.side) {
+        var remainingStep = 1 - first.hit.t;
+        var impactSpeed = Math.abs(ball.vx);
+        ball.x = first.hit.x; ball.vx *= -0.45;
+        /* Keep the incoming vertical component and add a bounded upward kick,
+         * so a downward diagonal impact still bounces off the wall instead of
+         * being pinned to the lower floor. */
+        ball.vy = Math.min(ball.vy, -Math.max(45, impactSpeed * 0.18));
+        ball.y += ball.vy * stepSize * remainingStep; ball.vy += 900 * stepSize * remainingStep;
+        if (Math.abs(ball.vx) < 25) ball.vx = 0;
+        continue;
+      }
+      if (first) {
+        var landingX = first.hit.x;
+        var landingPile = first.hit;
+        /* A landing hit may be reported where the ball's rim just overlaps a
+         * raised shelf while its center is still outside. Clamp the center
+         * onto that shelf so the next grounded step reads the same top. */
+        if (landingPile.raised && first.hit.top === landingPile.raised.y) {
+          landingX = Math.max(landingPile.raised.left, Math.min(landingPile.raised.right, landingX));
+        }
+        ball.x = Math.max(ranges[first.region].x0, Math.min(ranges[first.region].x1, landingX));
+        ball.y = first.hit.top - radius; ball.region = first.region;
+        if (ball.shot && buddiesEnabled) {
+          var hitTree = trees.find(function (tr) { return Math.abs(tr.x - ball.x) < 28 * (tr.scale || 1) && Math.abs((tr.baseY - 30) - ball.y) < 42; });
+          if (hitTree) triggerTreeShake(hitTree, false);
+          for (var hsi = snowmen.length - 1; hsi >= 0; hsi--) {
+            var hsm = snowmen[hsi];
+            if (Math.hypot(hsm.x - ball.x, (hsm.bottomY - 12) - ball.y) < 34) {
+              clearSnowman(hsm.id);
+              for (var hc = 0; hc < 10; hc++) pushClump(hsm.x, hsm.bottomY - 16, rand(-140, 140), rand(-200, -70));
+              break;
+            }
+          }
+          for (var hbi = 0; hbi < buddies.length; hbi++) {
+            var hb = buddies[hbi];
+            if (hb.id !== ball.shooterBuddyId && !hb.falling && hb.wallSide === 0 && Math.abs(hb.x - ball.x) < 26 && Math.abs((hb.y - 20) - ball.y) < 32) {
+              hb.vy = -210; hb.falling = true; pushBurst(hb.x, hb.y - 30, false, 6); break;
+            }
+          }
+          for (var sc2 = 0; sc2 < 8; sc2++) pushClump(ball.x, ball.y, rand(-140, 140), rand(-180, -60));
+        }
+        /* SnowTale shouldShatter (SnowScene.swift:1116-1126): burstOnLand || shooter always
+         * shatter; Ground always shatters; Dock (capsule) shatters when fallDist>95 or |vy|>250;
+         * window/composer never shatters (the stack survives onto the ledge). */
+        /* Use the live per-region role (it follows setGeometry reordering). Only an explicitly
+         * declared Ground (ZCode bottom ledge) shatters on landing; bare fixtures without a
+         * role/kind keep the historical "plain drop settles" behaviour. */
+        var liveSurface = opts.surfaces[first.region];
+        var explicitRole = liveSurface && (typeof liveSurface.role === "string" || typeof liveSurface.kind === "string");
+        var landRole = explicitRole ? (surfaceRoles[first.region] || (liveSurface.kind === "capsule" ? "capsule" : "ground")) : "fixture";
+        var fallDist = Number.isFinite(ball.fallStartY) ? Math.max(0, ball.y - ball.fallStartY) : 0;
+        var shatter = ball.shot || landRole === "ground" || Math.abs(ball.vy) >= 650 || (landRole === "capsule" && (fallDist > 95 || Math.abs(ball.vy) > 250));
+        if (shatter) {
+          if (!acceptsSnow(ball.region) || !piles[ball.region].deposit(ball.x, ball.mass)) retired += ball.mass;
+          var poofCount = Math.min(40, Math.floor(radius * 1.6));
+          for (var pk = 0; pk < poofCount; pk++) pushClump(ball.x + rand(-radius, radius) * 0.6, ball.y + rand(-radius, radius) * 0.4, rand(-160, 160), -rand(60, 240), rand(1.2, Math.max(1.4, radius * 0.16)));
+          occupancyDirty = true;
+          balls.splice(b, 1);
+          continue;
+        }
+        ball.fallStartY = ball.y;
+        /* SnowTale stackTarget (SnowScene.swift:813-826): a ball landing on top of another
+         * grounded ball snaps into a stack (dx < c.r*0.9 + b.r*0.3, dy in (0, c.r+b.r+30)). */
+        if (snowballsEnabled && snowmenEnabled) {
+          var stackOn = null;
+          for (var sb = 0; sb < balls.length; sb++) {
+            var cand = balls[sb];
+            if (cand === ball || cand.region !== ball.region || !cand.grounded || cand.supportId !== null) continue;
+            var cr = Math.sqrt(cand.mass / (Math.PI * 0.7));
+            var dx = Math.abs(cand.x - ball.x), dy = Math.abs(cand.y - (first.hit.top - radius));
+            if (dx < cr * 0.9 + radius * 0.3 && dy > 0 && dy < cr + radius + 30 && !balls.some(function (o) { return o.supportId === cand.id; })) { stackOn = cand; break; }
+          }
+          if (stackOn) {
+            ball.y = first.hit.top - radius;
+            ball.grounded = true; ball.vx = 0; ball.vy = 0;
+            if (stackBall(ball.id, stackOn.id)) { ball.airborne = false; continue; }
+          }
+        }
+        /* SnowTale: y = topY + r - 1.5 (sinks into snow), residual slide
+         * vx = clamp(vel.dx*0.42, +/-170), no vertical bounce. */
+        ball.y = first.hit.top - radius + 1.5;
+        ball.vx = Math.max(-170, Math.min(170, ball.vx * 0.42));
+        ball.vy = 0; ball.grounded = true;
+      } else if (bx < 0 || bx > width || by - radius > height || by + radius < 0) {
+        escaped += ball.mass; balls.splice(b, 1);
+      } else { ball.x = bx; ball.y = by; }
+      if (ball.grounded) ball.airborne = false;
+    }
+    if (pendingStack) {
+      var stack = pendingStack;
+      if (!stack.bottom.grounded || stack.middle.supportId !== stack.bottom.id || stack.top.supportId !== stack.middle.id ||
+          !balls.includes(stack.bottom) || !balls.includes(stack.middle) || !balls.includes(stack.top) ||
+          combineSnowman(stack.bottom.id, stack.middle.id, stack.top.id) !== null) pendingStack = null;
+    }
+    if (plowConfig.autoClear && !plow) {
+      plowClock++;
+      if (occupancyDirty) {
+        fullestRegion = -1; fullestRatio = 0;
+        var totalPile = 0, totalCapacity = 0, bestRatio = -1, capsulePile = 0, capsuleCap = 0, capsuleRegion = -1, capsuleRatio = 0;
+        for (var q = 0; q < piles.length; q++) {
+          var capacity = acceptsSnow(q) ? piles[q].capTotal() : 0;
+          var pileMass = piles[q].ledger().pile, occupancy = capacity > 0 ? pileMass / capacity : 0;
+          if (capacity > 0) { totalPile += pileMass; totalCapacity += capacity; }
+          if (capacity > 0 && occupancy > bestRatio) { bestRatio = occupancy; fullestRegion = q; }
+          if (isCapsuleRegion(q) && capacity > 0 && occupancy > capsuleRatio) { capsuleRatio = occupancy; capsuleRegion = q; }
+        }
+        /* R3 fairness: every surface class gets its own independent fill threshold so a slow-filling
+         * Ground is never starved by a fast-filling Composer/Capsule (and vice versa). */
+        var groundRegion = -1, groundRatio = 0;
+        for (var qg = 0; qg < piles.length; qg++) {
+          if (!surfaceRoles[qg] || surfaceRoles[qg] !== "ground" || !acceptsSnow(qg)) continue;
+          /* Ground fill is measured on its open (unshadowed) columns only: the Composer shadow
+           * caps those columns thin by design, so a whole-surface ratio would never reach a
+           * meaningful threshold and the hero route would be starved forever. */
+          var gSnap = piles[qg].snapshot(), wingMass = 0, wingCap = 0;
+          for (var gw = 0; gw < gSnap.capProfile.length; gw++) {
+            var gwCx = (gSnap.binEdges[gw][0] + gSnap.binEdges[gw][1]) * 0.5;
+            var shadowedCol = false;
+            for (var go = 0; go < (gSnap.occluders || []).length; go++) {
+              var goc = gSnap.occluders[go];
+              if (gwCx >= goc.x && gwCx <= goc.x + goc.width) { shadowedCol = true; break; }
+            }
+            if (shadowedCol) continue;
+            var gwW = gSnap.binEdges[gw][1] - gSnap.binEdges[gw][0];
+            wingMass += gSnap.heights[gw] * gwW; wingCap += gSnap.capProfile[gw] * gwW;
+          }
+          var wingRatio = wingCap > 0 ? wingMass / wingCap : 0;
+          if (wingRatio > groundRatio) { groundRatio = wingRatio; groundRegion = qg; }
+        }
+        /* Capsule micro surfaces have independent fill thresholds (0.55) so they never wait for Ground to fill. */
+        if (capsuleRegion >= 0 && capsuleRatio >= 0.55) { fullestRegion = capsuleRegion; fullestRatio = capsuleRatio; }
+        /* Composer needs its own gate too: its capacity is dwarfed by Ground's, so the global
+         * ratio never reached 0.8 and a fully snowed-over Composer (presents + flakes) sat
+         * unserviced indefinitely. */
+        var composerRegion = -1, composerRatio = 0;
+        for (var qc = 0; qc < piles.length; qc++) {
+          if (!surfaceRoles[qc] || surfaceRoles[qc] !== "composer" || !acceptsSnow(qc)) continue;
+          var cRatio = piles[qc].ledger().pile / Math.max(1e-9, piles[qc].capTotal());
+          if (cRatio > composerRatio) { composerRatio = cRatio; composerRegion = qc; }
+        }
+        if (fullestRegion < 0 || (capsuleRegion < 0 && composerRegion < 0)) fullestRatio = totalCapacity > 0 ? totalPile / totalCapacity : 0;
+        /* R2-P2E fairness: after a capsule has been serviced, the next scheduled pass must go to
+         * the fullest non-capsule surface so Ground/Composer can never be starved by a capsule
+         * that refills quickly. */
+        if (lastPlowWasCapsule && isCapsuleRegion(fullestRegion)) {
+          var bestNonCap = -1, bestNonCapRatio = -1;
+          for (var qn = 0; qn < piles.length; qn++) {
+            if (isCapsuleRegion(qn) || !acceptsSnow(qn)) continue;
+            var capN = piles[qn].capTotal();
+            if (capN <= 0) continue;
+            var ratioN = piles[qn].ledger().pile / capN;
+            if (ratioN > bestNonCapRatio) { bestNonCapRatio = ratioN; bestNonCap = qn; }
+          }
+          if (bestNonCap >= 0) { fullestRegion = bestNonCap; fullestRatio = bestNonCapRatio; }
+        }
+        /* Ground wing threshold 0.60 + post-run cooldown: at 0.35 the wings refilled almost
+         * immediately and the hero plow ran back-to-back, permanently starving the Composer. */
+        if (groundRegion >= 0 && groundRatio >= 0.60 && !lastPlowWasGround && plowClock >= 240) { fullestRegion = groundRegion; fullestRatio = groundRatio; }
+        /* Composer gate runs last so Ground fairness cannot stomp it: a full Composer (presents
+         * piled over the whole input ledge) must be cleared regardless of Ground's wing ratio. */
+        if (composerRegion >= 0 && composerRatio >= 0.65) { fullestRegion = composerRegion; fullestRatio = composerRatio; }
+        if (fullestRegion < 0) { for (var q2 = 0; q2 < ranges.length; q2++) if (ranges[q2].x1 > ranges[q2].x0) { fullestRegion = q2; break; } }
+        occupancyDirty = false;
+      }
+      if (fullestRegion >= 0 && (fullestRatio >= 0.8 || plowClock >= plowConfig.intervalMin * 60 / stepSize)) requestPlow("auto", fullestRegion);
+      lastPlowWasCapsule = plow && isCapsuleRegion(plow.region);
+      lastPlowWasGround = plow && surfaceRoles[plow.region] === "ground";
+    }
+    if (plow) {
+      var previousX = plow.front;
+      var nextX = plow.x + plow.baseSpeed * Math.max(0.45, plow.speed) * stepSize;
+      plow.x = plow.dir > 0 ? Math.min(plow.end, nextX) : Math.max(plow.end, nextX);
+      plow.front = plow.x + plow.dir * Math.abs(plow.frontOffset);
+      var removed = piles[plow.region].extract(Math.min(previousX, plow.front), Math.max(previousX, plow.front), 1, undefined, true);
+      var gathered = removed !== null && removed > 0 ? removed : 0;
+      plow.waveMass = Math.max(0, Math.min(32, (plow.waveMass || 0) * (1 - stepSize * 1.4) + gathered * 0.08));
+      if (removed !== null) {
+        cleared += removed;
+        if (removed > 0) {
+          occupancyDirty = true;
+          var pFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
+          var sprayCount = Math.min(4, Math.max(1, Math.floor(removed / 18)));
+          for (var spk = 0; spk < sprayCount; spk++) pushClump(plow.front + rand(-4, 4) * plow.scale, pFloor - rand(2, 12) * plow.scale, rand(-320, -140) * plow.scale, -rand(90, 220) * plow.scale);
+        }
+      }
+      for (var pb = balls.length - 1; pb >= 0; pb--) {
+        var sweptBall = balls[pb];
+        var loB = Math.min(previousX, plow.front), hiB = Math.max(previousX, plow.front);
+        if (sweptBall.grounded && sweptBall.region === plow.region && sweptBall.x >= loB && sweptBall.x <= hiB) { cleared += sweptBall.mass; balls.splice(pb, 1); }
+      }
+      for (var pm = snowmen.length - 1; pm >= 0; pm--) {
+        var sweptMan = snowmen[pm];
+        var loM = Math.min(previousX, plow.front), hiM = Math.max(previousX, plow.front);
+        if (sweptMan.region === plow.region && sweptMan.x >= loM && sweptMan.x <= hiM) { cleared += sweptMan.mass; snowmen.splice(pm, 1); }
+      }
+      if ((plow.dir > 0 && plow.x >= plow.end) || (plow.dir < 0 && plow.x <= plow.end)) {
+        /* SnowTale Festive:1113-1141: on a window/dock surface the plow pours its remaining snow
+         * over the leading edge (12 clumps) and dives with a 0.72s arc, rotate 0.96, scale 0.55,
+         * then fades 0.32s later over 0.40s. Ground simply fades out in 0.3s. */
+        var exitY = piles[plow.region].floorAt(plow.front);
+        if (plow.routeClass !== "ground") {
+          for (var wc = 0; wc < 12; wc++) pushClump(plow.x + rand(-10, 10) * plow.scale, exitY - rand(2, 14) * plow.scale, -plow.dir * rand(25, 110) * plow.scale, (rand(0, 1) < 0.35 ? -1 : 1) * rand(20, 65) * plow.scale, rand(1.6, 3.2));
+          plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
+        } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+        plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
+        if (!preview) { cleansCompleted++; metric("cleansCompleted"); }
+      }
+    }
+    if (plowExit) {
+      plowExit.age += stepSize;
+      if (plowExit.age >= plowExit.life) plowExit = null;
+    }
+    if (sleighConfig.enabled && sleighConfig.autoRelease !== false && !sleigh) {
+      if (automatic && automatic.busy) sleighClock = 0;
+      else {
+        sleighClock++;
+        if (sleighClock >= sleighConfig.intervalMin * 60 / stepSize) {
+          var sr = -1;
+          for (var si = 0; si < ranges.length; si++) if (ranges[si].x1 - ranges[si].x0 >= 40 && ranges[si].bottom - ranges[si].top >= 20) { sr = si; break; }
+          if (sr >= 0) requestSleigh("auto", sr);
+          sleighClock = 0;
+        }
+      }
+    }
+    if (sleigh && !plow && !treeDrop) {
+      var sdir = sleigh.dir === -1 ? -1 : 1;
+      var sspan = ranges[sleigh.region].x1 - ranges[sleigh.region].x0;
+      /* SnowTale reindeerFlightDuration = 9.0s (ConfigAndStats.swift:64). */
+      sleigh.x = sdir > 0 ? Math.min(sleigh.end, sleigh.x + sspan * stepSize / 9) : Math.max(sleigh.end, sleigh.x - sspan * stepSize / 9);
+      sleigh.giftClock += stepSize;
+      if (sleigh.santa) {
+        sleigh.sparkleClock = (sleigh.sparkleClock || 0) + stepSize;
+        if (sleigh.sparkleClock >= 0.09) {
+          sleigh.sparkleClock = 0;
+          pushSparkle(sleigh.x - sdir * rand(60, 88), sleigh.y + rand(-14, 18), -sdir * rand(40, 85), rand(-20, 24), rand(0, 1) < 0.5);
+        }
+      }
+      var giftInterval = buddiesEnabled ? 0.28 : 2;
+      var giftCap = buddiesEnabled ? 72 : 8;
+      if (treeConfig.gifts && sleigh.dropThisFlight !== false && sleigh.giftClock >= giftInterval && gifts.length < giftCap) {
+        sleigh.giftClock = 0;
+        var dropCount = buddiesEnabled ? (rand(0, 1) < 0.5 ? 2 : 3) : 1;
+        for (var gd = 0; gd < dropCount && gifts.length < giftCap; gd++) {
+          /* Drop gifts around the sleigh's current position so they trail the whole flight
+           * (start edge -> middle -> far edge) instead of only at the exit. Lateral velocity is
+           * symmetric so gifts fan out to both sides. */
+          var laneR = ranges[sleigh.region];
+          var sx = Math.max(laneR.x0 + 6, Math.min(laneR.x1 - 6, sleigh.x + rand(-46, 46)));
+          gifts.push({ id: ++nextGiftId, region: sleigh.region, x: sx, y: sleigh.y + rand(4, 12),
+            vx: buddiesEnabled ? rand(-70, 70) : 0, vy: buddiesEnabled ? rand(-80, -15) : 0,
+            rot: 0, rotVel: buddiesEnabled ? rand(-3.4, 3.4) : 0, style: nextGiftId % 4, waveId: sleigh.waveId || 0, bounced: false, resting: false, age: 0, restAge: 0, fading: 0 });
+        }
+        if (buddiesEnabled) pushBurst(sleigh.x - sdir * 38, sleigh.y + 4, true, 4);
+      }
+      if ((sdir > 0 && sleigh.x >= sleigh.end) || (sdir < 0 && sleigh.x <= sleigh.end)) { sleigh = null; sleighClock = 0; }
+    }
+    /* In full SnowTale mode (buddiesEnabled), trees grow strictly from hung gifts
+     * (3 per wave -> 9-gift overflow burst) instead of being reset by the legacy 15s timer. */
+    if (!buddiesEnabled && treeConfig.enabled && treeConfig.gifts) {
+      trees.forEach(function (tree) {
+        if (tree.growth < 3) {
+          tree.clock += stepSize;
+          if (tree.clock >= 15) { tree.clock -= 15; tree.growth++; }
+        }
+        if (tree.growth >= 3) requestTreeDrop(tree.id);
+      });
+    }
+    if (treeDrop && !plow && !sleigh) {
+      treeDrop.elapsed += stepSize;
+      if (treeDrop.elapsed >= 2) {
+        var dropping = trees.find(function (tree) { return tree.id === treeDrop.id; });
+        if (dropping && treeConfig.gifts) {
+          for (var g = 0; g < dropping.growth && gifts.length < 8; g++) {
+            var giftX = Math.max(ranges[dropping.region].x0 + 3, Math.min(ranges[dropping.region].x1 - 3, dropping.x + (g - 1) * 6));
+            gifts.push({ id: ++nextGiftId, region: dropping.region, x: giftX, y: Math.max(0, dropping.baseY - 24),
+              vx: rand(-45, 45), vy: -rand(40, 90), rot: 0, rotVel: rand(-2.5, 2.5), style: (nextGiftId + g) % 4, bounced: false, resting: false, age: 0 });
+          }
+          dropping.growth = 0; dropping.clock = 0;
+          if (dropping.hungGifts) dropping.hungGifts = [];
+          dropping.targetScale = dropping.baseScale || 0.84;
+        }
+        treeDrop = null;
+      }
+    }
+    for (var gi = gifts.length - 1; gi >= 0; gi--) {
+      var gift = gifts[gi];
+      gift.age += stepSize;
+      var glane = ranges[gift.region];
+      if (!gift.resting) {
+        var grav = buddiesEnabled ? 306 : 180;
+        gift.vy = Math.min(360, gift.vy + grav * stepSize);
+        gift.vx = (gift.vx || 0) + (automatic && buddiesEnabled ? automatic.wind * 28 * stepSize : 0);
+        /* Gifts can land on the side Ground wings too (user request): while airborne the gift
+         * re-targets whichever surface actually sits below its current X, so presents dropped
+         * beyond the Composer's span fall past it onto the bottom ledge. */
+        var bestRegion = -1, bestFloor = Infinity;
+        for (var gcand = 0; gcand < piles.length; gcand++) {
+          if (!acceptsSnow(gcand)) continue;
+          var cr = ranges[gcand];
+          if (gift.x < cr.x0 + 4 || gift.x > cr.x1 - 4) continue;
+          var cf = piles[gcand].topAt(gift.x);
+          if (cf === null || cf < 3) continue;
+          if (cf < bestFloor) { bestFloor = cf; bestRegion = gcand; }
+        }
+        if (bestRegion >= 0 && bestRegion !== gift.region) {
+          var transferred = piles[gift.region].extract(gift.x, gift.x + 0.5, 0);
+          gift.region = bestRegion;
+        }
+        /* Free lateral drift while airborne: clamping to the source lane made it impossible for
+         * a gift to ever reach the side Ground wings (its X was pulled back every step). */
+        gift.x += gift.vx * stepSize;
+        gift.rot = (gift.rot || 0) + (gift.rotVel || 0) * stepSize;
+      }
+      var floor = piles[gift.region].topAt(gift.x);
+      /* SnowTale Festive:1977-1982: a resting gift fades out 0.8s once restAge exceeds 36s
+       * (total lifetime 36.8s). Flight time is not part of the 36s rest window. */
+      if (gift.fading > 0) {
+        gift.fading -= stepSize;
+        if (gift.fading <= 0) { gifts.splice(gi, 1); continue; }
+      } else if (gift.resting) {
+        gift.restAge += stepSize;
+        if (gift.restAge >= 36) gift.fading = 0.8;
+      }
+      if (floor === null || floor < 3 || floor > height) { gifts.splice(gi, 1); continue; }
+      if (!gift.resting) {
+        gift.y += gift.vy * stepSize;
+        if (gift.y >= floor - 3) {
+          gift.y = floor - 3;
+          if (buddiesEnabled && !gift.bounced && Math.abs(gift.vy) > 95) {
+            gift.bounced = true; gift.vy = -Math.abs(gift.vy) * 0.28; gift.vx *= 0.45; gift.rotVel *= 0.25;
+          } else {
+            gift.vy = 0; gift.vx = 0; gift.rotVel = 0; gift.rot = 0; gift.resting = true;
+            if (buddiesEnabled) for (var gc = 0; gc < 4; gc++) pushClump(gift.x + rand(-6, 6), floor - 2, rand(-50, 50), -rand(30, 80), rand(2, 3.5));
+          }
+        }
+      } else { gift.y = floor - 3; }
+    }
+    piles.forEach(function (pile, region) { pile.relax(plow && plow.region === region ? plow.front : undefined); });
+    stepVisualAndBuddies();
+    for (var n = snowmen.length - 1; n >= 0; n--) {
+      var man = snowmen[n], top = piles[man.region].topAt(man.x);
+      var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
+      var foot = man.bottomY + radii[0];
+      if (man.falling) {
+        man.vy = Math.min(900, (man.vy || 0) + 900 * stepSize);
+        man.bottomY += man.vy * stepSize;
+        var landRegion = -1, landY = Infinity;
+        for (var lr = 0; lr < piles.length; lr++) {
+          if (!acceptsSnow(lr)) continue;
+          var lrRange = ranges[lr];
+          if (man.x < lrRange.x0 || man.x > lrRange.x1) continue;
+          var ly = piles[lr].topAt(man.x);
+          if (ly !== null && ly >= man.fallStartY - 1 && ly >= lrRange.top && ly <= lrRange.bottom && ly < landY) { landY = ly; landRegion = lr; }
+        }
+        if (landRegion >= 0 && man.bottomY + radii[0] >= landY) {
+          man.region = landRegion; man.bottomY = landY - radii[0];
+          man.falling = false; man.vy = 0;
+          /* shouldShatter: Ground always shatters a landed stack; a window/composer keeps it. */
+          var landRole2 = surfaceRoles[landRegion] || "ground";
+          if (landRole2 === "ground") {
+            if (!piles[landRegion].deposit(man.x, man.mass)) retired += man.mass;
+            for (var pk2 = 0; pk2 < 24; pk2++) pushClump(man.x + rand(-18, 18), man.bottomY - rand(0, 36), rand(-160, 160), -rand(80, 240), rand(1.5, 3.5));
+            occupancyDirty = true;
+            snowmen.splice(n, 1);
+            continue;
+          }
+          man.fallStartY = man.bottomY;
+        } else if (man.bottomY > height + 40) { retired += man.mass; snowmen.splice(n, 1); continue; }
+        continue;
+      }
+      if (top === null || top > height || top - foot > radii[0] || top - 2 * (radii[0] + radii[1] + radii[2]) < 0) {
+        /* The supporting surface moved away or sank: keep the stack intact and let it fall to a
+         * lower surface instead of instantly converting it to snow. */
+        man.falling = true; man.vy = 0; man.fallStartY = man.bottomY;
+        if (top !== null && top <= height) man.bottomY = top - radii[0];
+      } else man.bottomY = top - radii[0];
+    }
+  }
+  function advance(dt) {
+    if (!Number.isFinite(dt) || dt < 0) return false;
+    accumulator = Math.min(0.067, accumulator + dt);
+    var steps = 0;
+    while (accumulator >= stepSize && steps < 4) { fixedStep(); accumulator -= stepSize; steps++; }
+    if (steps === 4 && accumulator >= stepSize) accumulator = 0;
+    return steps;
+  }
+  function park() { accumulator = 0; }
+  function resetScene() {
+    flakes.forEach(function (flake) { retired += flake.mass; });
+    balls.forEach(function (ball) { retired += ball.mass; });
+    snowmen.forEach(function (man) { retired += man.mass; });
+    piles.forEach(function (pile) {
+      var bounds = pile.snapshot();
+      retired += pile.extract(bounds.x0, bounds.x1, 1);
+    });
+    flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
+    clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
+    trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
+    pendingStack = null; plow = null; sleigh = null; treeDrop = null;
+    plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
+    nextLayer = 0; seeded = false; occupancyDirty = true;
+    return true;
+  }
+  // The renderer borrows these buffers for one synchronous draw. Public snapshots stay independent.
+  var drawPiles = null, drawGeometry = null, drawFlakes = [];
+  function drawSnapshot() {
+    if (drawGeometry !== piles) {
+      drawPiles = piles.map(function (pile) {
+        var data = pile.snapshot(); data.heights = new Float64Array(data.heights.length); return data;
+      });
+      drawGeometry = piles;
+    }
+    for (var i = 0; i < piles.length; i++) piles[i].copyHeights(drawPiles[i].heights);
+    for (var j = 0; j < flakes.length; j++) {
+      var target = drawFlakes[j] || (drawFlakes[j] = {}), source = flakes[j];
+      target.x = source.x; target.y = source.y; target.radius = source.radius; target.visualRadius = source.visualRadius;
+      target.layer = source.layer; target.sparkle = source.sparkle; target.rotation = source.rotation; target.phase = source.phase;
+      target.vKind = source.vKind; target.variant = source.variant; target.diameter = source.diameter;
+      target.tumblePhase = source.tumblePhase; target.tumbleQ = source.tumbleQ; target.alphaBase = source.alphaBase;
+    }
+    drawFlakes.length = flakes.length;
+    return snapshot(drawFlakes, drawPiles);
+  }
+  function snapshot(renderFlakes, renderPiles) { return { flakes: renderFlakes || flakes.map(function (flake) { return Object.assign({}, flake); }), balls: balls.map(function (ball) {
+    return { id: ball.id, region: ball.region, x: ball.x, y: ball.y, vx: ball.vx, vy: ball.vy, grounded: ball.grounded, supportId: ball.supportId,
+      mass: ball.mass, radius: Math.sqrt(ball.mass / (Math.PI * 0.7)), rotation: ball.rotation || 0 };
+  }), snowmen: snowmen.map(function (man) { return { id: man.id, region: man.region, x: man.x, bottomY: man.bottomY, masses: man.masses.slice(), wobbleT: man.wobbleT || 0 }; }),
+    landedFlakes: landedFlakes, snowmenCreated: snowmenCreated, cleansCompleted: cleansCompleted, plow: plow ? Object.assign({}, plow) : null,
+    plowExit: plowExit ? Object.assign({}, plowExit) : null,
+    meteors: meteors.map(function (meteor) { return { region: meteor.region, x: meteor.x, y: meteor.y, vx: meteor.vx, vy: meteor.vy, age: meteor.age }; }),
+    trees: trees.map(function (tree) { return { id: tree.id, region: tree.region, x: tree.x, baseY: tree.baseY, growth: tree.growth,
+      scale: tree.scale || tree.baseScale || 0.84, hungGifts: tree.hungGifts ? tree.hungGifts.slice() : [], shakeT: tree.shakeT || 0, phase: tree.phase || 0,
+      removingT: tree.removingT !== undefined ? tree.removingT : null }; }),
+    gifts: gifts.map(function (gift) { return { id: gift.id, region: gift.region, x: gift.x, y: gift.y, rot: gift.rot || 0, style: gift.style || 0, resting: gift.resting === true, fading: gift.fading > 0 ? gift.fading / 0.8 : 0 }; }),
+    treeDrop: treeDrop ? Object.assign({}, treeDrop) : null, sleigh: sleigh ? Object.assign({}, sleigh) : null, queuedEvents: eventQueue.length,
+    viewport: { width: width, height: height }, clock: activeClock,
+    clumps: clumps.slice(), glints: glints.slice(), sparkles: sparkles.slice(), bursts: bursts.slice(), prizes: prizes.slice(), auroras: auroras.slice(), flyingGifts: flyingGifts.slice(),
+    cannons: cannons.slice(), parachutes: parachutes.slice(),
+    buddies: buddies.map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
+      scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
+      hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,
+      hasParachute: b.hasParachute, parachuteSway: b.parachuteSway, spinT: b.spinT, spinDur: b.spinDur,
+      climbing: b.ladderProgress >= 0, walking: b.action === "stroll", carriedGift: b.carriedGift }; }),
+    piles: renderPiles || piles.map(function (pile) { return pile.snapshot(); }) }; }
+  function ledger() {
+    var pileMass = 0, capLoss = historicCapLoss, active = 0, ballMass = 0, snowmanMass = 0;
+    flakes.forEach(function (flake) { active += flake.mass; });
+    balls.forEach(function (ball) { ballMass += ball.mass; });
+    snowmen.forEach(function (man) { snowmanMass += man.mass; });
+    piles.forEach(function (pile) { var values = pile.ledger(); pileMass += values.pile; capLoss += values.capLoss; });
+    return { input: input, active: active, pile: pileMass, balls: ballMass, snowmen: snowmanMass, escaped: escaped, capLoss: capLoss, retireLoss: retired, cleared: cleared,
+      error: input - active - pileMass - ballMass - snowmanMass - escaped - capLoss - retired - cleared };
+  }
+  return { spawn: spawn, seedStatic: seedStatic, createBall: createBall, launchSnowball: launchSnowball, cannonFire: cannonFire, rollSnow: rollSnow, sweepBall: sweepBall, moveBall: moveBall, releaseBall: releaseBall, throwBall: throwBall, stackBall: stackBall,
+    activeTime: function () { return activeClock; },
+    cannonRandom: function () { var v = random(); return v === null ? 0.5 : v; },
+    cannonTarget: function (x) {
+      var candidates = [];
+      for (var t = 0; t < trees.length; t++) {
+        var tree = trees[t], dx = Math.abs(tree.x - x);
+        if (!tree.falling && !tree.removing && dx > 75 && dx < 560) candidates.push({ x: tree.x, y: tree.baseY - 34 });
+      }
+      for (var s = 0; s < snowmen.length; s++) {
+        var man = snowmen[s], mdx = Math.abs(man.x - x);
+        if (mdx > 75 && mdx < 560) candidates.push({ x: man.x, y: man.bottomY - 12 });
+      }
+      if (!candidates.length) return null;
+      var pick = random();
+      return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
+    },
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
+    spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
+    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
+    configurePlow: configurePlow, requestPlow: requestPlow, cancelPlow: cancelPlow, configureTrees: configureTrees, requestTreeDrop: requestTreeDrop, collectGift: collectGift,
+    hasGifts: function () { return gifts.length > 0; }, collectNearbyGifts: collectNearbyGifts,
+    configureSleigh: configureSleigh, requestSleigh: requestSleigh, configureMeteors: configureMeteors, requestMeteor: requestMeteor,
+    setAccumulationEnabled: setAccumulationEnabled, configure: configure, setQualityBudget: setQualityBudget, advance: advance, park: park, resetScene: resetScene, drawSnapshot: drawSnapshot,
+    snapshot: function () { return snapshot(); }, ledger: ledger };
+}

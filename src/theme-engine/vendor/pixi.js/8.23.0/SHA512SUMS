@@ -1,0 +1,4 @@
+# Historical file kept for compatibility. The two vendored artifacts are SHA-256 pinned in
+# SHA256SUMS (same directory); the upstream tarball was SHA-512 verified at import time from a
+# temporary path that no longer exists, so it is recorded here as provenance only.
+464592c28fa6011d1decc2a7276d088ca91618f7458750b469d0516182daf9219dc537dbaebe919d0c99651c2305a1bf6c300842a80171305b88db0dea228555  pixi.js-8.23.0.tgz (upstream, import-time verification)

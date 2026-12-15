@@ -3753,6 +3753,9 @@
           }
         }
         if (landedTower) continue;
+        /* SnowTale parachute: a fast fall with enough clearance opens a
+         * parachute and caps descent near 72 px/s. The sink owns the exact
+         * thresholds; we only apply the resulting vertical cap. */
         var speedPx = Math.hypot(a.vx, a.vy) * (1000 / 16.6);
         if (speedPx < 25) a.flightQuietMs = (a.flightQuietMs || 0) + sc * 16.6;
         else a.flightQuietMs = 0;
@@ -4499,6 +4502,7 @@
    * 销毁（重铺/断连，由 PopulateStage/sweep 按「画布随载体销毁」释放）→重挂；无合法场景
    * →停车（不 dispose，update hidden 真 + 无演员不撑区域）。 */
   function zuMascotEnvSceneSync(now, reduced) {
+    if (typeof zuThemeEnvOwnsSlot === "function" && zuThemeEnvOwnsSlot()) return;
     if (typeof pc4CreateEnvFx !== "function") return;   // env-fx 分片缺席：空转守卫（不回退本地自绘）
     var wsz = zuMascotWinSize();
     if (wsz.w !== zuMascotEnvWinW || wsz.h !== zuMascotEnvWinH) {

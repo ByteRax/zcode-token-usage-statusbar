@@ -716,6 +716,53 @@
       "reason": "市场行情引擎六层分片与插件目录内的生成物、原生扩展挂载（行情视图页面归 fam_extension；跨层符号改动必跑 market-product）"
     },
     {
+      "id": "fam_theme",
+      "dependency_group": "theme",
+      "source_globs": [
+        "src/theme-engine/**",
+        "src/theme-json.cjs",
+        "src/theme-store.cjs",
+        "src/theme-store-worker.py",
+        "theme-contract.cjs",
+        "theme-json.cjs",
+        "theme-store.cjs",
+        "theme-store-worker.py",
+        "theme-engine.js",
+        "domain-theme.cjs",
+        "plugins/zcode-token-usage-statusbar/theme-contract.cjs",
+        "plugins/zcode-token-usage-statusbar/theme-json.cjs",
+        "plugins/zcode-token-usage-statusbar/theme-store.cjs",
+        "plugins/zcode-token-usage-statusbar/theme-store-worker.py",
+        "plugins/zcode-token-usage-statusbar/theme-engine.js",
+        "plugins/zcode-token-usage-statusbar/domain-theme.cjs",
+        "src/overlay/05-theme-config.js",
+        "scripts/build_theme.py",
+        "scripts/build_theme_engine.py"
+      ],
+      "required_quick": [
+        "node-check-domain-theme.cjs",
+        "node-check-theme-contract.cjs",
+        "node-check-theme-json.cjs",
+        "node-check-theme-store.cjs",
+        "node-check-plugins__zcode-token-usage-statusbar__theme-engine.js",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/theme-*.test.cjs",
+        "tests/overlay-theme-*.test.cjs",
+        "tests/inject-main-runtime.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_theme_build.py",
+        "tests/test_theme_lock_protocol.py",
+        "tests/test_plugin_package.py",
+        "tests/test_main_gen_protocol.py",
+        "tests/test_plugin_runtime.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "主题引擎与 SnowTale 场景（v799）：PixiJS 运行时源码与生成物、主题域随行模块（契约／JSON／存储／worker）、两份构建器与 05-theme-config（theme-contract.cjs 的唯一源）；05-theme-* 其余浮层分片归 fam_overlay，主进程域通用消费者归 fam_main_domain"
+    },
+    {
       "id": "fam_engine_patch",
       "dependency_group": "engine_patch",
       "source_globs": [

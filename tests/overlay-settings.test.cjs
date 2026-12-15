@@ -1215,6 +1215,41 @@ test('quota source rows keep their positions only while the quota section is dis
   h.window.__zusageDispose();
 });
 
+test('quota row freeze also holds while the theme entry is live: plugin-state pushes must not rebuild the open panel', () => {
+  /* 「主题」分区随 theme client 在用与否显隐（06 zuSectionVisible）。上一条用例的沙箱没有 client、分区恒隐藏，
+     themeCapabilityChanged 的重建分支根本进不去；这里放上 client，钉住 buildPanel 末尾记下的 zuThemeNavAtBuild——
+     少了那次赋值，每次插件状态推送都会整建面板并经 activateSettingsSec 清掉行序冻结。 */
+  const h = quotaHarness({});
+  h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload());
+  /* 整份 overlay.js 在同一闭包里跑，zuThemeClient 是闭包变量：要走真实启动路径让 client 在用——推一帧带能力标记的插件状态 */
+  const capability = { themeEngine: { protocol: 1 } };
+  h.window.__zusagePluginUpdate(capability);
+  assert.equal(typeof h.window.__zusageThemeDiag, 'function', '前置：主题 client 已启动（诊断钩子只随在用的 client 挂上）');
+  const panel = quotaPanelViaGear(h);
+  panel.classList.remove('open');
+  const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
+  const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
+  const rowStatus = id => { const m = html().match(new RegExp('zu-src-row" data-src="' + id + '">[\\s\\S]*?zu-src-status"[^>]*>([^<]*)<')); return m ? m[1] : null; };
+  const push = sources => h.window.__zusagePluginUpdate(Object.assign({ quotaEnabled: true, quotaSources: sources }, capability));   // 状态帧整帧替换：带上能力标记，client 保持在线
+  const host = extra => srcEntry('host', Object.assign({ enabled: false, active: true }, extra));
+  panel.classList.add('open'); h.window.quotaTest.state().settingsSec = 'quota';
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: false, active: false })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '展示时按当下状态排并记下行序');
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '主题入口在场时：展示期间插件状态推送不重建面板、档位翻转不挪行');
+  push([host(), srcEntry('a', { enabled: true, active: true, status: 'idle' }), srcEntry('b', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '连续第二次冻结推送仍不挪行');
+  assert.equal(rowStatus('a'), '待查询', '行内内容照常更新');
+  /* 同一枚钉子的另一半：client 在用时建的面板带「主题」入口；打开期间能力消失必须重建面板把入口撤下 */
+  const themeNavIn = () => /class="zu-navitem" data-sec="theme"/.test(panel.innerHTML);
+  assert.equal(themeNavIn(), true, '前置：client 在用时建的面板带「主题」入口');
+  h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: true, active: true })] });   // 不带能力标记的一帧
+  assert.equal(themeNavIn(), false, '打开期间能力消失：重建面板撤下「主题」入口');
+  h.window.__zusageDispose();
+});
+
 test('the frozen quota row order is dropped by the real handlers: nav section switch, Escape close, gear open and the compact chip open each re-sort the next render', () => {
   /* 上面那条用例直接改 classList 与 settingsSec，绕开了真实处理器；这条经真实注册的监听器走清除点，并且对每个
    * 清除点单独隔离：其余清除点用直接置开/关态绕开，删掉被测的那一处就会沿用旧序。 */

@@ -74,6 +74,7 @@
       return;
     }
     window.__zusagePluginState = state.pluginUpdate = projectedState;
+    if (typeof zuThemeBoot === "function") { try { zuThemeBoot(); } catch (eThemeBoot) { } }
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("turnStatsLine")) state.rateLine = false;
     else if (s && typeof s.rateLine === "boolean") state.rateLine = s.rateLine;
     if (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota")) {
