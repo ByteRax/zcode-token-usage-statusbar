@@ -10,7 +10,12 @@ runtime_dir = Path(__file__).resolve().parent
 if not (runtime_dir / "runtime_lock.py").is_file():
     runtime_dir = runtime_dir.parent
 sys.path.insert(0, str(runtime_dir))
+import runtime_lock
 from runtime_lock import bounded_mkstemp, file_lock
+
+# 运行目录里可能留着旧版 runtime_lock（热修保护会保留旧字节）：没有 _replace_retrying 时回退裸 os.replace，
+# 不能让 worker 起不来——那会让主题存储整体不可用（与 patch_install._replace_retrying 的回退同口径）。
+_replace_retrying = getattr(runtime_lock, "_replace_retrying", os.replace)
 
 
 def read_file(path):
@@ -75,7 +80,9 @@ def main(root, kind="config"):
                 stream.write(data.encode("utf-8"))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(tmp, target)
+            # Windows 上目标被任何句柄打开时 os.replace 都被拒（杀软、索引器、读快照的进程都是微秒级短开）：
+            # 与同目录其余落盘点同口径走短暂重试，否则一次短开就让整笔事务回 io_error（每日巡检 2026-12-16 WDA-271）。
+            _replace_retrying(tmp, target)
             tmp = None
         finally:
             if tmp is not None:
