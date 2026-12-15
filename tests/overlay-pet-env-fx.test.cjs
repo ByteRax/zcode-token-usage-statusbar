@@ -122,6 +122,30 @@ function ctxOf(instance) {
   return instance.cf.made[0]._ctx;
 }
 
+test("theme lease transfers the real PC4 slot and releases its canvas and frame", t => {
+  vm.runInNewContext(readOverlayPart("05-theme-env-lease.js"), sandbox);
+  sandbox.MY_GEN = 1;
+  sandbox.stale = () => false;
+  const pet = makeFx(), host = makeHost(300, 200);
+  t.after(() => { pet.fx.dispose(); sandbox.zuThemeEnvDispose(); sandbox.PC4_ENV_FX_SLOT.holder = null; });
+  assert.equal(pet.fx.mount(host).ok, true);
+  pet.fx.update({ view: RAIN_VIEW, scope: "local" });
+  assert.ok(pet.rafh.st.queue.length > 0);
+  sandbox.zuMascotEnvFx = pet.fx;
+  sandbox.zuMascotEnvFxDispose = () => { pet.fx.dispose(); sandbox.zuMascotEnvFx = null; };
+  const lease = sandbox.zuThemeEnvAcquire("snow", 1, () => {});
+  assert.equal(lease.ok, true);
+  assert.equal(host.children.length, 0);
+  assert.equal(pet.rafh.st.queue.length, 0);
+  assert.equal(pet.ro.instances[0].disconnected, true);
+  const competing = makeFx({ freshSlot: false });
+  assert.equal(competing.fx.mount(makeHost(300, 200)).reason, "layer-busy");
+  assert.equal(sandbox.zuThemeEnvRelease(lease.token), true);
+  assert.equal(competing.fx.mount(makeHost(300, 200)).ok, true);
+  competing.fx.dispose();
+  sandbox.zuThemeEnvDispose();
+});
+
 /* ---------- 用例 ---------- */
 
 test("顶层零副作用：分片拼接（core+fx）在无 document/window 的裸 sandbox 可加载，只取符号", () => {

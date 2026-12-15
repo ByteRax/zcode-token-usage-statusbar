@@ -1,0 +1,151 @@
+/* Thin overlay bridge into the standalone Theme FX Runtime (theme-engine.js).
+ * Zero raw colors, zero Pixi drawing code here; fails closed to Canvas2D. */
+var ZU_THEME_ENGINE = { runtime: null, renderer: null, status: "unavailable", failures: 0 };
+
+function zuThemeCreatePixiRenderer(opts) {
+  var win = opts.window, doc = opts.document;
+  var engine = win && win.RaxThemeEngine;
+  var pixi = win && win.RaxPixi;
+  if (!engine || typeof engine.createThemeFxRuntime !== "function" || typeof engine.createSnowTaleScene !== "function" ||
+      !pixi || !pixi.Application) return null;
+  var runtime = null, scene = null, bindings = [], disposed = false, mounted = false, hostSnap = null;
+  var quality = opts.quality === "eco" ? "low" : "high";
+  var tiers = { off: {}, low: { particles: 80 }, medium: { particles: 250 }, high: { particles: 340 }, ultra: { particles: 800 } };
+  function unbind() {
+    while (bindings.length) { var b = bindings.pop(); try { b[0].removeEventListener(b[1], b[2]); } catch (e) { } }
+  }
+  function fault(reason) {
+    if (disposed) return;
+    try { win.__raxDiag = { stage: "fault", reason: reason, at: Date.now(), previous: win.__raxDiag || null }; } catch (e) { }
+    api.dispose();
+    try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
+  }
+  var api = {
+    kind: "pixi",
+    get ready() { return mounted && !disposed; },
+    get status() { return ZU_THEME_ENGINE.status; },
+    get canvas() { return runtime && runtime.renderer ? runtime.renderer.canvas : null; },
+    mount: async function (host) {
+      if (disposed || mounted) return mounted;
+      try {
+        if (!opts.root || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) return false;
+        hostSnap = host;
+        runtime = engine.createThemeFxRuntime({
+          window: win, document: doc, root: opts.root, Pixi: pixi, quality: quality, tiers: tiers,
+          onQualityChange: function (level) {
+            /* R04: a quality downgrade must actually shrink the particle budget, not just flip a
+             * string. Only the ceiling changes; the user's density/flakeSize/wind are untouched. */
+            var tier = tiers[level] || tiers.high, base = tiers.high.particles || 340;
+            if (opts.simulation && typeof opts.simulation.setQualityBudget === "function" && tier.particles) {
+              try { opts.simulation.setQualityBudget(tier.particles); } catch (err) { }
+            }
+          },
+          onFault: function (reason) { fault(reason); }
+        });
+        scene = engine.createSnowTaleScene({
+          Pixi: pixi, document: doc, simulation: opts.simulation, host: host
+        });
+        runtime.setScene(scene);
+        var ok = await runtime.mount();
+        if (!ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
+          try { win.__raxDiag = { stage: "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+          api.dispose();
+          return false;
+        }
+        var onVis = function () { if (doc.visibilityState !== "visible") fault("host_changed"); };
+        doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
+        if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
+        ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
+        try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
+        mounted = true;
+        /* Expose live scene stats for external verification (read-only). */
+        try {
+          Object.defineProperty(win, "__raxSceneStats", { configurable: true, get: function () {
+            return scene && typeof scene.getStats === "function" ? scene.getStats() : null;
+          } });
+          Object.defineProperty(win, "__raxTree", { configurable: true, get: function () {
+            return scene && typeof scene.getTree === "function" ? scene.getTree() : null;
+          } });
+          Object.defineProperty(win, "__raxGeometrySnapshot", { configurable: true, get: function () {
+            return scene && typeof scene.getGeometry === "function" ? scene.getGeometry() : null;
+          } });
+          Object.defineProperty(win, "__raxGeometryInspector", { configurable: true, get: function () {
+            return !!(scene && typeof scene.getGeometry === "function" && scene._inspectorOn === true);
+          }, set: function (v) { if (scene && typeof scene.setInspector === "function") scene.setInspector(v === true); } });
+        } catch (err) { }
+        return true;
+      } catch (e) {
+        ZU_THEME_ENGINE.failures++;
+        try { win.__raxDiag = { stage: "mount-failed", error: String(e && e.message || e), failures: ZU_THEME_ENGINE.failures }; } catch (err) { }
+        api.dispose();
+        return false;
+      }
+    },
+    setAppearance: function (value) {
+      if (scene && typeof scene.updateHost === "function" && hostSnap) {
+        hostSnap.appearance = value === "light" ? "light" : "dark";
+        scene.updateHost(hostSnap, null);
+      }
+      return true;
+    },
+    /* Hot geometry update without tearing down the Pixi application: the runtime calls this when
+     * only host-derived fields changed (Popover/dialog protected zones, surface rects). Keeps the
+     * same renderer, canvas and scene so snow is never reset by a transient host mutation. */
+    updateHost: function (nextHost) {
+      if (!nextHost || !scene || typeof scene.updateHost !== "function") return false;
+      hostSnap = nextHost;
+      scene.updateHost(nextHost, null);
+      return true;
+    },
+    /* Temporarily hide the scene (modal cover) without destroying the Pixi application: the
+     * canvas stays mounted and keeps its textures, so uncovering resumes with zero blink. */
+    suspend: function () {
+      if (!runtime) return false;
+      try { runtime.pause("covered"); } catch (e) { }
+      var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      if (c) c.style.visibility = "hidden";
+      return true;
+    },
+    resume: function () {
+      if (!runtime) return false;
+      var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      if (c) c.style.visibility = "";
+      try { runtime.resume("covered_cleared"); } catch (e) { }
+      return true;
+    },
+    redraw: function () { if (runtime && runtime.renderer) runtime.renderer.render(); return true; },
+    diagnostics: function () {
+      var st = runtime ? runtime.getStatus() : { frames: 0 };
+      var snap = opts.simulation && opts.simulation.snapshot ? opts.simulation.snapshot() : { flakes: [], balls: [], snowmen: [] };
+      return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
+        objects: snap.balls.length + snap.snowmen.length, backingPixels: 0, regions: 0,
+        status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
+    },
+    dispose: function () {
+      if (disposed) return;
+      disposed = true; mounted = false;
+      unbind();
+      try { if (runtime) runtime.dispose(); } catch (e) { }
+      if (ZU_THEME_ENGINE.runtime === runtime) ZU_THEME_ENGINE.runtime = null;
+      if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
+      /* Release the read-only verification getters too, otherwise the disposed scene stays
+       * reachable through the window closure until the next mount overwrites it. */
+      ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
+        try { delete win[key]; } catch (e) { }
+      });
+      runtime = null; scene = null;
+      ZU_THEME_ENGINE.status = "disposed";
+    }
+  };
+  return api;
+}
+
+function zuThemeCreateEngineRenderer(opts) {
+  if (opts.quality === "eco" || opts.preview === true) return null;
+  try {
+    var r = zuThemeCreatePixiRenderer(opts);
+    if (!r) return null;
+    ZU_THEME_ENGINE.renderer = r;
+    return r;
+  } catch (e) { return null; }
+}

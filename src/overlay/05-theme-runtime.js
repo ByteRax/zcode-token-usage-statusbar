@@ -1,0 +1,233 @@
+/* Per-document theme transition coordinator. No resources are acquired at load. */
+function zuThemeRuntime(opts) {
+  var registry = opts.registry, broker = opts.broker, generation = opts.generation;
+  var Controller = opts.AbortController, pending = null, active = null, serial = 0, latestRevision = -1, latestConfig = null;
+  var state = { requested: null, effective: null, status: "disabled", reason: null };
+  var geometryState = null;
+  function captureGeometry(run) {
+    if (!run || run.closed || typeof run.provider.geometryState !== "function") return;
+    try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
+    catch (e) { geometryState = null; }
+  }
+  function release(run, reason) {
+    if (!run || run.closed) return;
+    run.closed = true;
+    run.controller.abort();
+    try { if (run.provider && typeof run.provider.dispose === "function") run.provider.dispose(reason); } catch (e) { /* isolate provider faults */ }
+    run.scope.close();
+    while (run.leases.length) { try { broker.release(run.leases.pop()); } catch (e) { /* continue releasing */ } }
+  }
+  function shutdown(reason) {
+    captureGeometry(active);
+    /* 失焦／隐藏／被遮挡只是"暂时看不见"，几何没有变：保留高度场、雪球、雪人和伙伴状态，
+     * 回到窗口时继续同一场雪。只有真正的几何变化或显式拆机才丢弃。 */
+    var keepsGeometry = reason === "resize" || reason === "geometry" || reason === "blur" ||
+      reason === "focus" || reason === "hidden" || reason === "visibility" || reason === "covered" ||
+      /* "structure"/"text"/"scroll"/"work" are host DOM mutations; the next read() re-publishes
+       * geometry and setGeometry migrates snow by semantic key. Retiring here would reset snow on
+       * every React re-render (Popover, status text, scrolling). */
+      reason === "structure" || reason === "text" || reason === "scroll" || reason === "work" || reason === "external" ||
+      reason === "budget_probe";
+    if (!keepsGeometry) geometryState = null;
+    serial++;
+    release(pending, reason || "shutdown"); pending = null;
+    release(active, reason || "shutdown"); active = null;
+    state.effective = null; state.status = "disabled"; state.reason = reason || null;
+  }
+  async function reconcile(config, host) {
+    if (!config || !Number.isSafeInteger(config.revision) || config.revision < latestRevision || typeof config.activeThemeId !== "string") return { ok: false, reason: "invalid_config" };
+    var themeId = config.activeThemeId;
+    if (!host || host.visible !== true || host.focused !== true) {
+      /* Covered / hidden / blurred: keep the live scene and only suspend painting. Snow,
+       * buddies and the GPU resources survive so uncovering resumes with no blink. */
+      if (active && !active.closed) {
+        try { if (typeof active.provider.suspend === "function") active.provider.suspend(); } catch (e) { }
+        state.effective = themeId; state.status = "suspended"; state.reason = "host_unavailable";
+        return { ok: false, reason: "host_unavailable", suspended: true };
+      }
+      captureGeometry(active);
+      serial++; release(pending, "host_unavailable"); pending = null;
+      release(active, "host_unavailable"); active = null;
+      state.effective = null; state.status = "suspended"; state.reason = "host_unavailable";
+      return { ok: false, reason: state.reason };
+    }
+    var resolved = registry.resolve(themeId, host);
+    if (!resolved.ok) {
+      serial++; release(pending, resolved.reason); pending = null;
+      release(active, resolved.reason); active = null;
+      state.effective = null; state.status = "failed"; state.reason = resolved.reason;
+      return resolved;
+    }
+    var def = resolved.provider, signature, configSignature, hostCopy, settingsCopy, runtimeCopy;
+    try {
+      hostCopy = JSON.parse(JSON.stringify(host));
+      settingsCopy = JSON.parse(JSON.stringify(config.settings));
+      runtimeCopy = config.runtime === undefined ? { quality: "adaptive" } : JSON.parse(JSON.stringify(config.runtime));
+      if (!runtimeCopy || typeof runtimeCopy !== "object" || Array.isArray(runtimeCopy) || Object.keys(runtimeCopy).length !== 1 ||
+          ["adaptive", "balanced", "eco"].indexOf(runtimeCopy.quality) < 0) throw new Error("invalid runtime");
+      function canonical(value) {
+        if (Array.isArray(value)) return value.map(canonical);
+        if (value && typeof value === "object") {
+          var sorted = Object.create(null);
+          Object.keys(value).sort().forEach(function (key) { sorted[key] = canonical(value[key]); });
+          return sorted;
+        }
+        return value;
+      }
+      configSignature = JSON.stringify([themeId, canonical(settingsCopy), runtimeCopy]);
+      signature = JSON.stringify([themeId, canonical(settingsCopy), runtimeCopy, hostCopy]);
+    } catch (e) { return { ok: false, reason: "invalid_config" }; }
+    function hostOnlyChange() {
+      /* Same theme + same settings: only host-derived fields moved. Tear nothing down; migrate
+       * geometry in place so transient Popover/dialog/protected-zone changes never reset snow. */
+      if (!active || active.closed || active.signature === signature) return false;
+      if (active.config !== configSignature) return false;
+      /* Lease-affecting fields still need a full reconcile (interaction channel may be acquired
+       * or released; the provider must be remounted with the correct leases). */
+      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.appearance !== hostCopy.appearance ||
+          JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
+          JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
+      if (typeof active.provider.updateHost !== "function") return false;
+      try {
+        if (active.provider.updateHost(hostCopy) !== true) return false;
+      } catch (e) { return false; }
+      active.signature = signature;
+      active.host = hostCopy;
+      if (state.status === "suspended" && typeof active.provider.resume === "function") {
+        try { active.provider.resume(); } catch (e) { }
+      }
+      if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
+      return true;
+    }
+    function hostCurrent() {
+      try { return typeof opts.isCurrent === "function" && opts.isCurrent(hostCopy, generation) === true; }
+      catch (e) { return false; }
+    }
+    function hostChanged(run) {
+      serial++;
+      release(run, "host_changed");
+      release(pending, "host_changed"); pending = null;
+      release(active, "host_changed"); active = null;
+      state.effective = null; state.status = "suspended"; state.reason = "host_changed";
+      return { ok: false, reason: "host_changed" };
+    }
+    if (!hostCurrent()) return hostChanged(null);
+    try { if (!def.validateSettings(settingsCopy)) throw new Error("invalid settings"); }
+    catch (e) { return { ok: false, reason: "invalid_config" }; }
+    if (config.revision === latestRevision && configSignature !== latestConfig) return { ok: false, reason: "revision_conflict" };
+    var retained = geometryState; geometryState = null;
+    var ticket = ++serial;
+    release(pending, "superseded"); pending = null;
+    state.requested = themeId;
+    latestRevision = config.revision; latestConfig = configSignature;
+    if (active && active.signature === signature) {
+      if (state.status === "suspended" && typeof active.provider.resume === "function") {
+        try { active.provider.resume(); } catch (e) { }
+        state.status = "ready"; state.reason = null;
+      }
+      if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
+      return { ok: true, degraded: state.status === "degraded" };
+    }
+    if (hostOnlyChange()) return { ok: true, degraded: state.status === "degraded" };
+    /* Same signature after a suspend: just resume painting. */
+    if (active && !active.closed && active.signature === signature && typeof active.provider.resume === "function") {
+      try { active.provider.resume(); } catch (e) { }
+      state.status = "ready"; state.reason = null;
+      return { ok: true };
+    }
+    var run = { scope: zuThemeResourceScope(), controller: new Controller(), provider: null, closed: false, leases: [] };
+    pending = run;
+    function current() { return ticket === serial && !run.closed && !run.controller.signal.aborted; }
+    function revoke(reason) {
+      if (run.closed) return;
+      if (reason === "host_changed" && active === run && typeof run.provider.geometryState === "function") {
+        try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
+        catch (e) { geometryState = null; }
+      }
+      serial++;
+      if (pending === run) pending = null;
+      if (active === run) active = null;
+      release(run, reason || "revoked");
+      state.effective = null; state.status = "suspended"; state.reason = reason || "revoked";
+    }
+    function degrade(reason) {
+      if (run.closed || active !== run) return false;
+      var hasInteraction = run.leases.some(function (token) { return token.channel === "interaction"; });
+      if (hasInteraction) {
+        try {
+          if (typeof run.provider.suspendInteraction !== "function" || run.provider.suspendInteraction() !== true) {
+            revoke("interaction_suspend_failed"); return false;
+          }
+        } catch (e) { revoke("interaction_suspend_failed"); return false; }
+      }
+      for (var d = run.leases.length - 1; d >= 0; d--) {
+        if (run.leases[d].channel === "interaction") {
+          var released = false;
+          try { released = broker.release(run.leases[d]) === true; } catch (e) { }
+          if (!released) { revoke("lease_release_failed"); return false; }
+          run.leases.splice(d, 1);
+        }
+      }
+      state.status = "degraded"; state.reason = reason || "degraded";
+      return true;
+    }
+    try {
+      run.provider = def.create();
+      if (!run.provider || typeof run.provider.prepare !== "function" || typeof run.provider.mount !== "function" || typeof run.provider.dispose !== "function") throw new Error("invalid provider");
+      await run.provider.prepare({ scope: run.scope, generation: generation }, settingsCopy, run.controller.signal);
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      var hostValid = hostCurrent();
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      if (!hostValid) return hostChanged(run);
+      captureGeometry(active);
+      release(active, "replaced"); active = null; state.effective = null;
+      for (var i = 0; i < def.manifest.channels.length; i++) {
+        if (hostCopy.budgetLimited === true && def.manifest.channels[i] === "interaction") continue;
+        var lease = broker.acquire(def.manifest.channels[i], themeId, generation, revoke);
+        if (!lease.ok) throw new Error("lease_busy");
+        run.leases.push(lease.token);
+      }
+      await run.provider.mount({ scope: run.scope, generation: generation, signal: run.controller.signal, host: hostCopy, runtime: runtimeCopy, revoke: revoke, degrade: degrade,
+        geometryState: retained && retained.config === configSignature ? retained.value : null });
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      hostValid = hostCurrent();
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      if (!hostValid) return hostChanged(run);
+      pending = null; run.signature = signature; run.config = configSignature; run.host = hostCopy; active = run;
+      state.effective = themeId; state.status = "ready"; state.reason = null;
+      if (hostCopy.budgetLimited === true) {
+        state.status = "degraded"; state.reason = "budget_long_frame";
+        return { ok: true, degraded: true };
+      }
+      return { ok: true };
+    } catch (e) {
+      release(run, "failed");
+      if (!current() && ticket !== serial) return { ok: false, reason: "superseded" };
+      if (pending === run) pending = null;
+      if (!active) state.effective = "builtin.native";
+      state.status = "failed"; state.reason = e && e.message === "lease_busy" ? "lease_busy" : "mount_failed";
+      return { ok: false, reason: state.reason };
+    }
+  }
+  function status() {
+    var result = { requested: state.requested, effective: state.effective, status: state.status, reason: state.reason };
+    if (active && !active.closed && typeof active.provider.diagnostics === "function") {
+      try { result.liveBudget = active.provider.diagnostics(); } catch (e) { result.liveBudget = null; }
+    }
+    return result;
+  }
+  /* Host mutation (scroll/typing/React re-render): keep the live scene and keep painting.
+   * Nothing to do here; the next reconcile() hot-updates geometry via provider.updateHost().
+   * Covered (modal) is handled by reconcile()'s host-unavailable branch, which suspends
+   * painting without disposing. */
+  function park(reason) {
+    /* covered/blur/hidden: stop painting but keep textures, height fields and buddies alive. */
+    if (reason && ["covered", "blur", "hidden", "visibility"].indexOf(reason) >= 0 &&
+        active && !active.closed && typeof active.provider.suspend === "function") {
+      try { active.provider.suspend(); } catch (e) { }
+      state.status = "suspended"; state.reason = reason;
+    }
+    return true;
+  }
+  return { reconcile: reconcile, shutdown: shutdown, park: park, status: status };
+}

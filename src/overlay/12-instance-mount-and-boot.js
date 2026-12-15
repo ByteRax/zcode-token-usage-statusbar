@@ -2223,6 +2223,18 @@
       render: render,
       applyBarTheme: applyBarTheme,
       syncUpdate: syncUpdate,
+      themeBusy: function () { return zuThemePaneBusy; },
+      themeCapabilityChanged: function () {
+        /* The client may have been replaced (hot reload / theme domain coming online after boot).
+         * A center bound to the old client would stay disabled forever, so rebuild it whenever
+         * the theme section is the active section and the bound client differs from the live one. */
+        var centerStale = zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient;
+        if ((!zuThemeClient || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
+        if (panel.classList.contains("open") && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
+          buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
+        }
+        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
+      },
       rebuild: function () {
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));
         buildPanel();
@@ -2345,6 +2357,7 @@
       },
     };
     instances.push(api);
+    try { if (typeof zuThemeBoot === "function") zuThemeBoot(); } catch (eThemeBoot) { }
     /* v509：设计 Token 样式表每 document 每代一份；00-ui-a 分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
     /* v512：任务侧栏「后台运行中」标识是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */

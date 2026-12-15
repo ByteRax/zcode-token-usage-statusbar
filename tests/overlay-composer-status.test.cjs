@@ -321,6 +321,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v798）', () => {
-  assert.ok(overlay.includes('var VERSION = "v798"'), 'v798（长回合渲染减负 cv 补丁退役）');
+test('VERSION 台账已升版（v799）', () => {
+  assert.ok(overlay.includes('var VERSION = "v799"'), 'v799（主题引擎与 SnowTale 场景合入）');
 });

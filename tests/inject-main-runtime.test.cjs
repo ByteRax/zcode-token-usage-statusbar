@@ -479,6 +479,34 @@ const NOTES2 = NOTES.replace(NOTES_CUT, "req.version.slice(0, 16)");   // 业务
 const noteReplies = (wc, id) => wc.pushes.filter((js) => js.includes('"id":"' + id + '"'));
 const parseReply = (js) => JSON.parse(js.slice(js.indexOf("__zusagePluginResult(") + "__zusagePluginResult(".length, -1));   // 取掉外层的 window.__zusagePluginResult( … )
 
+test("[theme] kernel routes requests and broadcasts only to trusted windows", async t => {
+  const doc = require("../theme-contract.cjs").zuThemeConfigContract().defaults();
+  const h = harness(t, { themeStore: {
+    get: () => ({ ok: true, doc }),
+    apply: async () => ({ ok: true, changed: true, doc: { ...doc, revision: 1 } })
+  } });
+  assert.equal(h.group("theme").state, "ACTIVE");
+  const first = h.addWindow(), second = h.addWindow(), outside = h.addWindow(), embedded = h.addWindow(), gone = h.addWindow();
+  outside.getURL = () => "https://example.invalid/";
+  embedded.getType = () => "webview";
+  gone.isDestroyed = () => true;
+  first.requests.push({ action: "theme-get", protocol: 1, requestId: "theme-get" });
+  first.requests.push({ action: "theme-apply", protocol: 1, requestId: "theme-set", expectedRevision: 0, candidate: {} });
+  await h.api.pollPluginRequests(); await h.flush();
+  assert.equal(parseReply(noteReplies(first, "theme-get")[0]).doc.revision, 0);
+  assert.equal(parseReply(noteReplies(first, "theme-set")[0]).doc.revision, 1);
+  assert.equal(first.themePushes.length, 1);
+  assert.equal(second.themePushes.length, 1);
+  assert.equal(outside.themePushes.length, 0);
+  assert.equal(embedded.themePushes.length, 0);
+  assert.equal(gone.themePushes.length, 0);
+  const missing = harness(t, { domains: { "domain-theme.cjs": null } });
+  const wc = missing.addWindow();
+  wc.requests.push({ action: "theme-get", protocol: 1, requestId: "theme-missing" });
+  await missing.api.pollPluginRequests(); await missing.flush();
+  assert.equal(parseReply(noteReplies(wc, "theme-missing")[0]).error, "unavailable");
+});
+
 test("[release-notes] a request reaches the domain through the kernel route; a deployed swap changes behaviour in the same process", async (t) => {
   const h = harness(t);
   const wc = h.addWindow();

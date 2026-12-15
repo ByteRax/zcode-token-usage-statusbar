@@ -513,6 +513,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_puller.py", ["--check"]),
                 ("build_sysmon.py", ["--check"]),
                 ("build_pet.py", ["--check"]),
+                ("build_theme.py", ["--check"]),
                 ("build_market.py", ["--check"]),
                 ("build_assets_view.py", ["--check"]),
             ],

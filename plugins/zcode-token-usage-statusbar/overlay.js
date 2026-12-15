@@ -2444,6 +2444,7 @@ function zuCsSideOf(key, nativeAfter, order) {
       return;
     }
     window.__zusagePluginState = state.pluginUpdate = projectedState;
+    if (typeof zuThemeBoot === "function") { try { zuThemeBoot(); } catch (eThemeBoot) { } }
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("turnStatsLine")) state.rateLine = false;
     else if (s && typeof s.rateLine === "boolean") state.rateLine = s.rateLine;
     if (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota")) {
@@ -8330,6 +8331,8 @@ function zuCsSideOf(key, nativeAfter, order) {
     if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.dispose === "function") { try { zuPetEnv.dispose(); } catch (eP3c) { } }
     if (typeof zuPetCenter !== "undefined" && zuPetCenter && typeof zuPetCenter.dispose === "function") { try { zuPetCenter.dispose(); } catch (eP3d) { } }
     if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.dispose === "function") zuPetClient.dispose();   
+    if (typeof zuThemeStop === "function") { try { zuThemeStop(); } catch (eThemeStop) { } }
+    if (typeof zuThemeEnvDispose === "function") { try { zuThemeEnvDispose(); } catch (eThemeEnv) { } }
     if (typeof window !== "undefined" && window.__zusagePetLib && window.__zusagePetLib._zuGen === MY_GEN) {
       delete window.__zusagePetLib;   
     }
@@ -29252,7 +29255,8 @@ function pc4CreateEnvFx(opts) {
     setCanvasSize: setCanvasSize,
     update: update,
     dispose: dispose,
-    status: status
+    status: status,
+    ownsSlot: function () { return !own && PC4_ENV_FX_SLOT.holder === self; }
   };
 }
 
@@ -38443,6 +38447,9 @@ var zuPetCompanion = (function () {
           }
         }
         if (landedTower) continue;
+        
+
+
         var speedPx = Math.hypot(a.vx, a.vy) * (1000 / 16.6);
         if (speedPx < 25) a.flightQuietMs = (a.flightQuietMs || 0) + sc * 16.6;
         else a.flightQuietMs = 0;
@@ -39189,6 +39196,7 @@ var zuPetCompanion = (function () {
 
 
   function zuMascotEnvSceneSync(now, reduced) {
+    if (typeof zuThemeEnvOwnsSlot === "function" && zuThemeEnvOwnsSlot()) return;
     if (typeof pc4CreateEnvFx !== "function") return;   
     var wsz = zuMascotWinSize();
     if (wsz.w !== zuMascotEnvWinW || wsz.h !== zuMascotEnvWinH) {
@@ -60257,8 +60265,10 @@ function zuRcTopMenuKey(e) {
           selected.push(k);
         });
         keys = selected;
+        var themePanesChanged = instances.length !== keys.length;
         instances = instances.filter(function (inst) {
           if (keys.indexOf(inst.pid) >= 0) return true;
+          themePanesChanged = true;
           inst.dispose();
           return false;
         });
@@ -60268,6 +60278,9 @@ function zuRcTopMenuKey(e) {
           if (!inst) inst = spawnInstance(k, nextSlot++);
           if (inst) inst.attach(best[k].el, sessIdOf(best[k].el));
         });
+        if (themePanesChanged && typeof zuThemeSession !== "undefined" && zuThemeSession) {
+          try { zuThemeSession.workChanged(); } catch (themeError) { }
+        }
         
 
 
@@ -60480,6 +60493,7170 @@ function zuRcTopMenuKey(e) {
     zuTbrSync();   
     zuTbrArm();
   }
+ 
+function zuThemeCenterHtml(L, scope) {
+  var idBase = "zu-theme-" + String(scope == null ? "standalone" : scope).replace(/[^a-zA-Z0-9_-]/g, "_");
+  var fields = [
+    ["density", "range", "下雪强度", "Snow density", "40|950|115"],
+    ["flakeSize", "range", "雪花大小", "Flake size", "0.55|1.65|0.05"],
+    ["wind", "range", "风向", "Wind", "-1|1|0.05"],
+    ["maxPileDepth", "range", "积雪厚度", "Maximum snow depth", "10|48|1"],
+    ["accumulation", "checkbox", "积雪", "Accumulation"], ["windowSnow", "checkbox", "窗口积雪", "Window snow"],
+    ["dockSnow", "checkbox", "Dock 积雪", "Dock snow"], ["cornerSnow", "checkbox", "角落积雪", "Corner snow"],
+    ["blizzard", "checkbox", "暴雪爆发", "Blizzard burst"],
+    ["snowballs", "checkbox", "雪球", "Snowballs"], ["snowmen", "checkbox", "雪人", "Snowmen"],
+    ["autoClear", "checkbox", "自动清扫", "Automatic clearing"],
+    ["sweepIntervalMin", "select", "清扫间隔（分钟）", "Sweep interval (minutes)", "1|3|5|10"],
+    ["plowStyle", "select", "铲车样式", "Plow style", "classic|christmas|gingerbread|ice"],
+    ["plowSpeed", "range", "铲车速度", "Plow speed", "0.5|2.2|0.1"],
+    ["trees", "checkbox", "圣诞树", "Trees"], ["treePlacement", "select", "树的位置", "Tree placement", "edges|floor|both"],
+    ["sleigh", "checkbox", "雪橇", "Sleigh"], ["santa", "checkbox", "圣诞老人", "Santa"],
+    ["sleighIntervalMin", "select", "雪橇间隔（分钟）", "Sleigh interval (minutes)", "1|5|10|30"],
+    ["sleighRelease", "checkbox", "定时附带圣诞老人", "Release Santa with the sleigh"], ["bell", "checkbox", "铃铛", "Bell"],
+    ["gifts", "checkbox", "礼物", "Gifts"], ["meteors", "checkbox", "流星", "Meteors"],
+    ["buddyPuppy", "range", "小狗数量", "Puppy count", "0|3|1"], ["buddyPenguin", "range", "企鹅数量", "Penguin count", "0|3|1"],
+    ["buddyReindeer", "range", "麋鹿数量", "Reindeer count", "0|3|1"], ["buddyGingerbread", "range", "姜饼人数量", "Gingerbread count", "0|3|1"],
+    ["buddyPolarBear", "range", "北极熊数量", "Polar bear count", "0|3|1"], ["buddyElf", "range", "小精灵数量", "Elf count", "0|3|1"]
+  ];
+  var options = { low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"], classic: ["经典", "Classic"],
+    christmas: ["圣诞", "Christmas"], gingerbread: ["姜饼", "Gingerbread"], ice: ["冰晶", "Ice"], warm: ["暖光", "Warm"],
+    candy: ["糖果", "Candy"], edges: ["边缘", "Edges"], floor: ["底部", "Floor"], both: ["两者", "Both"] };
+  function thumbnail(snow) {
+    return '<span class="zu-theme-thumbnail" aria-hidden="true"><span></span>' +
+      (snow ? '<canvas width="480" height="192" data-theme-snow-thumbnail></canvas>' : '') + '</span>';
+  }
+  function row(field) {
+    var key = field[0], type = field[1], title = L(field[2], field[3]);
+    if (key === "plowStyle") return '<fieldset class="zu-theme-plows"><legend>' + title + '</legend>' + field[4].split("|").map(function (style) {
+      return '<label><input type="radio" name="' + idBase + '-plow" data-theme-field="plowStyle" value="' + style + '">' +
+        '<canvas aria-hidden="true" width="80" height="64" data-theme-plow="' + style + '"></canvas>' + L(options[style][0], options[style][1]) + '</label>';
+    }).join("") + '</fieldset>';
+    var input = '<input data-theme-field="' + key + '" type="checkbox">';
+    if (type === "select") input = '<select data-theme-field="' + key + '">' + field[4].split("|").map(function (value) {
+      var name = options[value]; return '<option value="' + value + '">' + (name ? L(name[0], name[1]) : value) + '</option>';
+    }).join("") + '</select>';
+    if (type === "range") {
+      var range = field[4].split("|");
+      
+
+
+      input = '<input data-theme-field="' + key + '" type="range" min="' + range[0] + '" max="' + range[1] + '" step="' + range[2] + '"><output data-theme-value="' + key + '"></output>';
+    }
+    input = input.replace(/^(<input|<select)/, '$1 aria-describedby="' + idBase + '-reason-' + key + '"');
+    return '<label class="zu-settings-row zu-row-' + type + '"><span>' + title + '</span>' + input + '<span class="pnote" id="' + idBase + '-reason-' + key + '" data-theme-reason="' + key + '"></span></label>';
+  }
+  
+
+
+  var sections = [
+    { title: ["天气", "Weather"], keys: ["density", "flakeSize", "wind", "maxPileDepth"] },
+    { title: ["积雪", "Snow"], keys: ["accumulation", "windowSnow", "dockSnow", "cornerSnow", "blizzard", "snowballs", "snowmen"] },
+    { title: ["清扫", "Clearing"], keys: ["autoClear", "sweepIntervalMin", "plowStyle", "plowSpeed"] },
+    { title: ["圣诞", "Christmas"], keys: ["trees", "treePlacement", "gifts", "meteors"] },
+    { title: ["雪橇", "Sleigh"], keys: ["sleigh", "santa", "sleighIntervalMin", "sleighRelease", "bell"] },
+    { title: ["伙伴数量", "Companion counts"], keys: ["buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"] }
+  ];
+  function groupRows(list) {
+    var byKey = {}; list.forEach(function (field) { byKey[field[0]] = field; });
+    return sections.map(function (section) {
+      var body = section.keys.map(function (key) { return byKey[key]; }).filter(Boolean).map(row).join("");
+      return '<p class="cap zu-theme-section">' + L(section.title[0], section.title[1]) + '</p><div class="zu-theme-grid' +
+        (section.keys[0] === "buddyPuppy" ? ' zu-grid-buddies' : section.keys[0] === "density" ? ' zu-grid-weather' : '') + '">' + body + '</div>';
+    }).join("");
+  }
+  return '<div class="zu-theme-header"><div><div class="cap">' + L("主题", "Theme") + '</div><div class="pnote">' + L("工作空间外观与交互场景", "Workspace appearance and interactive scenes") + '</div></div>' +
+    '<label class="zu-theme-master"><input type="checkbox" data-theme-master> ' + L("启用主题", "Enable theme") + '</label></div>' +
+    '<div class="zu-settings-card zu-theme-editor">' +
+    '<div role="tablist" aria-label="' + L("主题设置", "Theme settings") + '">' +
+    '<button type="button" role="tab" id="' + idBase + '-tab-library" aria-controls="' + idBase + '-pane-library" data-theme-tab="library">' + L("主题库", "Library") + '</button></div>' +
+    '<div role="tabpanel" id="' + idBase + '-pane-library" aria-labelledby="' + idBase + '-tab-library" data-theme-pane="library"><p data-theme-card="builtin.native">' + thumbnail(false) + L("原生外观", "Native") + ' <span data-theme-current="builtin.native"></span> <button type="button" data-theme-action="native">' + L("应用原生", "Apply native") + '</button></p>' +
+    
+
+    '<p data-theme-card="builtin.snowtale">' + thumbnail(true) + 'SnowTale · ' + L("冬日物语", "Winter story") + ' <span data-theme-current="builtin.snowtale"></span> <span data-theme-card-actions><button type="button" data-theme-action="snow">' + L("应用主题", "Apply theme") + '</button>' +
+    '<button type="button" role="tab" id="' + idBase + '-tab-custom" aria-controls="' + idBase + '-pane-custom" data-theme-tab="custom">' + L("自定义设置", "Customize") + '</button></span></p>' +
+    '<p class="pnote" data-theme-availability></p></div>' +
+    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p><p class="cap">' + L("场景预览", "Scene preview") + '</p><div class="zu-theme-preview" data-theme-preview aria-label="' + L("场景静态预览", "Static scene preview") + '" role="img"></div><p class="pnote" data-theme-preview-status>' + L("静态预览；修改仅保存在草稿中。", "Static preview; changes remain in the draft.") + '</p>' +
+    '<div role="group" aria-label="' + L("场景预设", "Scene presets") + '"><button type="button" data-theme-preset="winter">' + L("冬日", "Winter") + '</button> <button type="button" data-theme-preset="christmas">' + L("圣诞", "Christmas") + '</button></div>' +
+    '<div role="group" aria-label="' + L("预览操作", "Preview actions") + '">' +
+    '<button type="button" data-theme-action="ball">' + L("生成雪球", "Create snowball") + '</button>' +
+    '<button type="button" data-theme-action="snowman">' + L("堆个雪人", "Build a snowman") + '</button>' +
+    '<button type="button" data-theme-action="blizzard">' + L("暴雪爆发", "Blizzard burst") + '</button>' +
+    '<button type="button" data-theme-action="plow">' + L("立即铲雪", "Clear snow now") + '</button>' +
+    '<button type="button" data-theme-action="tree-add">' + L("加树", "Add tree") + '</button>' +
+    '<button type="button" data-theme-action="tree-clear">' + L("清除树", "Clear trees") + '</button>' +
+    '<button type="button" data-theme-action="sleigh">' + L("放飞雪橇", "Release sleigh") + '</button>' +
+    '<button type="button" data-theme-action="scene-reset">' + L("重置场景", "Reset scene") + '</button></div>' +
+    groupRows(fields) +
+    
+
+
+    '<p class="cap zu-theme-section">' + L("高级", "Advanced") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("作用范围", "Scope") + '</span><select data-theme-field="scope">' +
+    '<option value="composer">' + L("输入框周围", "Composer") + '</option><option value="workspace">' + L("工作区", "Workspace") + '</option><option value="window">' + L("本窗口安全区域", "Safe window areas") + '</option></select></label>' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("性能模式", "Performance") + '</span><select data-theme-field="quality">' +
+    '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label></div>' +
+    '<div class="zu-theme-cards">' +
+    '<section class="zu-theme-card"><h4>' + L("兼容性诊断", "Compatibility diagnostics") + '</h4><p data-theme-diagnostics></p><p data-theme-budget></p></section>' +
+    '<section class="zu-theme-card"><h4>' + L("今日场景统计", "Scene statistics") + '</h4><p data-theme-stats role="status"></p><button type="button" data-theme-action="stats-clear">' + L("清空统计", "Clear statistics") + '</button></section>' +
+    '<section class="zu-theme-card"><h4>' + L("恢复原生外观", "Restore native appearance") + '</h4><p class="pnote">' + L("停用 SnowTale，回到 ZCode 原生样式。", "Turn SnowTale off and return to the native ZCode look.") + '</p><button type="button" data-theme-action="native">' + L("恢复原生外观", "Restore native appearance") + '</button></section>' +
+    '</div>' +
+    '<button type="button" data-theme-action="stats-confirm" hidden>' + L("确认清空今日和累计统计", "Confirm clearing today and all-time counts") + '</button></div>' +
+    '<div class="zu-theme-actions"><p class="pnote" data-theme-status role="status" aria-live="polite"></p>' +
+    '<button type="button" data-theme-action="rebase" hidden>' + L("将我的修改合入最新草稿", "Merge my edits into the latest draft") + '</button> ' +
+    '<button type="button" data-theme-action="reset">' + L("恢复默认草稿", "Reset draft") + '</button> ' +
+    '<button type="button" data-theme-action="cancel">' + L("取消", "Cancel") + '</button> ' +
+    '<button type="button" data-theme-action="apply">' + L("应用设置", "Apply settings") + '</button></div></div>';
+}
+
+function zuThemeCreateCenter(opts) {
+  var root = opts.root, client = opts.client, contract = opts.contract, L = opts.L, draft = null, waiting = null, opened = false;
+  var statsTicket = 0, showingStats = false;
+  function loadStats(clear) {
+    var note = root.querySelector("[data-theme-stats]"), ticket = ++statsTicket;
+    if (!note) return;
+    note.textContent = L("正在读取统计…", "Loading statistics…");
+    function show(result) {
+      if (!opened || ticket !== statsTicket) return;
+      if (!result || !result.ok || !result.today || !result.total) {
+        note.textContent = result && result.error === "unsaved" ? L("统计未保存", "Statistics not saved") : L("统计不可用", "Statistics unavailable"); return;
+      }
+      function summary(values) { return L("落雪 ", "Landed flakes ") + values.landedFlakes + L("，雪人 ", ", snowmen ") + values.snowmenBuilt + L("，清扫 ", ", cleanups ") + values.cleansCompleted; }
+      note.textContent = L("今日：", "Today: ") + summary(result.today) + L("。累计：", ". All time: ") + summary(result.total);
+    }
+    try { if (opts.statistics) opts.statistics.query(clear, show); else show(null); } catch (error) { show(null); }
+  }
+  var tabs = ["library", "custom"], numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
+    "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
+  var presets = { winter: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: false, sleigh: false, gifts: false },
+    christmas: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: true, sleigh: true, gifts: true } };
+  function ready() { try { return typeof opts.isSnowReady === "function" && opts.isSnowReady() === true; } catch (e) { return false; } }
+  function safeSnapshot() { try { return client.snapshot(); } catch (e) { return null; } }
+  function diagnostics() {
+    var note = root.querySelector("[data-theme-diagnostics]"), budget = root.querySelector("[data-theme-budget]"), info;
+    if (!note || !budget) return;
+    try { info = opts.diagnostics && opts.diagnostics(); } catch (error) { info = null; }
+    var unknown = L("未知", "Unknown");
+    function name(id) { return id === "builtin.native" ? L("原生", "Native") : id === "builtin.snowtale" ? "SnowTale" : unknown; }
+    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", preview: L("预览", "Preview"), pc4: "PC4", other: L("其他应用层", "Other layer") };
+    var external = { none: L("未检测到", "Not detected"), detected: L("检测到配色", "Palette detected"), possible_conflict: L("前景冲突，已让出", "Foreground conflict; yielded") };
+    var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
+      hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
+      budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
+      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"), budget_long_frame: L("性能降级", "Performance degraded") };
+    note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
+      L("已选择：", "Selected: ") + name(info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? name(info.effective) : L("未运行", "Inactive")) +
+      L(" · 前景：", " · Foreground: ") + (Object.hasOwn(owners, info.owner) ? owners[info.owner] : unknown) + L(" · 减少动效：", " · Reduced motion: ") +
+      (info.reduceMotion === true ? L("开（SnowTale 忽略）", "On (SnowTale ignores it)") : info.reduceMotion === false ? L("关", "Off") : unknown) +
+      L(" · 外部主题：", " · External theme: ") + (Object.hasOwn(external, info.external) ? external[info.external] : unknown) +
+      (Object.hasOwn(reasons, info.reason) ? " · " + reasons[info.reason] : "");
+    function count(value) { return Number.isSafeInteger(value) && value >= 0; }
+    if (info && count(info.revision) && count(info.buildGen)) note.textContent += L(" · 配置版本：", " · Revision: ") + info.revision + L(" · 加载代次：", " · Generation: ") + info.buildGen;
+    if (info && info.capabilities) {
+      function support(value) { return value === true ? L("支持", "Supported") : value === false ? L("不可用", "Unavailable") : unknown; }
+      note.textContent += L(" · 音频：", " · Audio: ") + support(info.capabilities.sound);
+    }
+    var last = info && (info.liveBudget || info.lastBudget);
+    budget.textContent = last && [last.regions, last.particles, last.pixels].every(count) ? (info.liveBudget ? L("当前场景：", "Current scene: ") : L("上次绘制：", "Last render: ")) + last.regions + L(" 个区域，", " regions, ") + last.particles +
+      L(" 个粒子，", " particles, ") + last.pixels + L(" 个画布像素", " backing pixels") : L("暂无场景绘制记录", "No scene rendered yet");
+    if (last && count(last.frames) && count(last.objects)) budget.textContent += L(" · 绘制帧数：", " · Frames drawn: ") + last.frames + L(" · 场景对象：", " · Objects: ") + last.objects;
+    if (info && info.liveBudget && count(last.armedHandles)) budget.textContent += L(" · 交互控件：", " · Active controls: ") + last.armedHandles;
+    if (last && Array.isArray(last.failedModules) && last.failedModules.length) {
+      budget.textContent += L(" · 绘制失败的模块数：", " · Failed render modules: ") + last.failedModules.length;
+    }
+  }
+  function sync() {
+    var s = draft && draft.state(), usable = !!(s && s.open), values = usable ? s.draft.packSettings["builtin.snowtale"] : null;
+    if (usable && s.tab === "custom") {
+      diagnostics();
+      if (!showingStats) { showingStats = true; loadStats(false); }
+    } else if (showingStats) {
+      showingStats = false; statsTicket++;
+      var confirmation = root.querySelector('[data-theme-action="stats-confirm"]'); if (confirmation) confirmation.hidden = true;
+    }
+    root.querySelectorAll("[data-theme-tab]").forEach(function (button) {
+      var selected = usable && button.getAttribute("data-theme-tab") === s.tab;
+      button.setAttribute("aria-selected", selected ? "true" : "false"); button.tabIndex = selected ? 0 : -1; button.disabled = !usable;
+    });
+    root.querySelectorAll("[data-theme-pane]").forEach(function (pane) { pane.hidden = !usable || pane.getAttribute("data-theme-pane") !== s.tab; });
+    root.querySelectorAll("[data-theme-preset]").forEach(function (button) {
+      var preset = presets[button.getAttribute("data-theme-preset")];
+      button.disabled = !usable || s.pending || !preset;
+      button.setAttribute("aria-pressed", usable && preset && Object.keys(preset).every(function (key) { return values[key] === preset[key]; }) ? "true" : "false");
+    });
+    root.querySelectorAll("[data-theme-field]").forEach(function (input) {
+      var key = input.getAttribute("data-theme-field"), value = usable ? (key === "quality" ? s.draft.runtime.quality : values[key]) : null;
+      if (usable) {
+        if (input.type === "radio") input.checked = value === input.value;
+        else if (input.type === "checkbox") input.checked = value === true;
+        else input.value = String(key === "density" ? densitySliderValue(value) : value);
+        if (input.type === "range") {
+          var valueText = key === "density" ? (value === "low" ? L("微雪", "Dusting") : value === "medium" ? L("中雪", "Moderate") :
+              value === "high" ? L("暴雪", "Blizzard") : value < 140 ? L("微雪", "Dusting") : value < 280 ? L("小雪", "Light") :
+              value < 460 ? L("中雪", "Moderate") : value < 700 ? L("大雪", "Heavy") : L("暴雪", "Blizzard")) :
+            key === "wind" ? (Math.abs(value) < 0.08 ? L("无风", "Calm") : (value < 0 ? L("左风", "Left") : L("右风", "Right")) + (Math.abs(value) > 0.55 ? L("强", " strong") : "")) :
+            key === "flakeSize" ? (value < 0.75 ? L("细雪", "Fine") : value < 0.95 ? L("轻盈", "Light") :
+              value < 1.18 ? L("适中", "Medium") : value < 1.42 ? L("蓬松", "Fluffy") : L("鹅毛", "Feather")) :
+            key === "maxPileDepth" ? value + L(" 像素", " pixels") : key === "twinkle" ? Math.round(value * 100) + "%" :
+            key === "plowSpeed" ? value + "×" : String(value);
+          input.setAttribute("aria-valuetext", valueText);
+        }
+        var output = root.querySelector('[data-theme-value="' + key + '"]'); if (output) output.textContent = input.type === "range" ? valueText : String(value);
+      }
+      var reason = root.querySelector('[data-theme-reason="' + key + '"]');
+      var dependency = !usable ? "" : key === "snowmen" && !values.snowballs ? L("请先开启雪球。", "Enable snowballs first.") :
+        (key === "maxPileDepth" || key === "windowSnow" || key === "dockSnow" || key === "cornerSnow") && !values.accumulation ? L("请先开启积雪。", "Enable accumulation first.") :
+        key === "gifts" && !values.trees && !values.sleigh ? L("请先开启圣诞树或雪橇。", "Enable trees or the sleigh first.") :
+        key === "sweepIntervalMin" && !values.autoClear ? L("自动清扫关闭。", "Automatic clearing is off.") :
+        key === "treePlacement" && !values.trees ? L("请先开启圣诞树。", "Enable trees first.") :
+        (key === "santa" || key === "sleighIntervalMin" || key === "sleighRelease" || key === "bell") && !values.sleigh ? L("请先开启雪橇。", "Enable sleigh first.") : "";
+      input.disabled = !usable || s.pending || !!dependency;
+      if (reason) reason.textContent = dependency;
+    });
+    ["builtin.native", "builtin.snowtale"].forEach(function (id) {
+      var card = root.querySelector('[data-theme-card="' + id + '"]'), current = root.querySelector('[data-theme-current="' + id + '"]');
+      var selected = usable && s.verified.activeThemeId === id;
+      if (card) { if (selected) card.setAttribute("aria-current", "true"); else card.removeAttribute("aria-current"); }
+      if (current) current.textContent = selected ? L("已选择，效果待确认", "Selected; effect not yet verified") : "";
+    });
+    var master = root.querySelector("[data-theme-master]"), selectable = usable && s.tab === "library" && ready();
+    if (master) { master.checked = usable && s.verified.activeThemeId !== "builtin.native"; master.disabled = !usable || s.pending || s.conflict || s.dirty || (!master.checked && !selectable); }
+    ["native", "snow", "apply", "reset", "cancel", "rebase"].forEach(function (name) {
+      var button = root.querySelector('[data-theme-action="' + name + '"]'); if (!button) return;
+      button.disabled = !usable || s.pending || (name === "snow" && !selectable) ||
+        ((name === "native" || name === "snow") && (s.conflict || s.dirty)) || (name === "apply" && s.conflict);
+      if (name === "rebase") button.hidden = !usable || !s.conflict;
+    });
+    var availability = root.querySelector("[data-theme-availability]");
+    if (availability) availability.textContent = selectable ? L("关闭设置后，将在可用的工作区显示场景。", "Close settings to show the scene in an available workspace.") : L("SnowTale 场景尚未就绪，暂不可应用。", "SnowTale is not ready to apply.");
+    var status = root.querySelector("[data-theme-status]");
+    var loadError = !usable && typeof client.loadError === "function" && client.loadError();
+    if (status) status.textContent = loadError === "unsupported_schema" ? L("不支持此主题配置版本。已停用场景，原文件保留。", "Unsupported theme configuration version. Scene disabled; original file preserved.") :
+      loadError === "invalid_config" ? L("主题配置损坏。已停用场景，原文件保留。", "Invalid theme configuration. Scene disabled; original file preserved.") :
+      !usable ? L("主题配置不可用或仍在加载。", "Theme configuration is unavailable or loading.") :
+      s.pending ? L("正在保存…", "Saving…") : s.conflict ? L("其他窗口已更改配置。合并时同一项以你的修改为准，确认后再应用；取消可读取最新配置。", "Another window changed settings. Your edits win on overlapping fields. Review before applying, or cancel to reload.") :
+      s.error ? L("保存失败，请重试。", "Save failed; try again.") : s.dirty ? L("有未保存的更改。", "Unsaved changes.") :
+      L("配置已同步；实际场景状态需单独确认。", "Configuration is synchronized; scene status must be verified separately.");
+  }
+  function edit(input) {
+    var s = draft && draft.state(); if (!s || !s.open) return;
+    var key = input.getAttribute("data-theme-field"), value = input.type === "checkbox" ? !!input.checked : input.value;
+    if (numeric.indexOf(key) >= 0) value = Number(value);
+    if (key === "quality") s.draft.runtime.quality = value;
+    else if (Object.prototype.hasOwnProperty.call(s.draft.packSettings["builtin.snowtale"], key)) s.draft.packSettings["builtin.snowtale"][key] = value;
+    else return;
+    if (!draft.update(s.draft)) sync();
+  }
+  function activateTheme(id) {
+    var s = draft && draft.state();
+    if (!s || !s.open || s.pending || s.conflict || s.dirty || (id === "builtin.snowtale" && !ready())) { sync(); return; }
+    s.draft.activeThemeId = id;
+    if (draft.update(s.draft)) draft.apply();
+  }
+  function click(event) {
+    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action],[data-theme-preset]") : null;
+    if (!target || !root.contains(target) || target.disabled) return;
+    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action"), preset = presets[target.getAttribute("data-theme-preset")];
+    if (tab) { draft.setTab(tab); return; }
+    if (action === "stats-clear" || action === "stats-confirm") {
+      var confirmButton = root.querySelector('[data-theme-action="stats-confirm"]');
+      if (!showingStats || !confirmButton) return;
+      if (action === "stats-clear") { confirmButton.hidden = !confirmButton.hidden; return; }
+      if (!confirmButton.hidden) { confirmButton.hidden = true; loadStats(true); }
+      return;
+    }
+    if (preset) {
+      var s = draft.state();
+      if (s.open && !s.pending) { Object.keys(preset).forEach(function (key) { s.draft.packSettings["builtin.snowtale"][key] = preset[key]; }); draft.update(s.draft); }
+      return;
+    }
+    if (["ball", "snowman", "blizzard", "plow", "tree-add", "tree-clear", "sleigh", "scene-reset"].indexOf(action) >= 0) {
+      var editor = draft.state();
+      if (!editor.open || editor.conflict || editor.tab !== "custom") return;
+      if (action === "scene-reset") { if (opts.onPreviewDraft) opts.onPreviewDraft(editor.draft); }
+      else if (opts.onPreviewAction) opts.onPreviewAction(action);
+    }
+    else if (action === "native") activateTheme("builtin.native");
+    else if (action === "snow") activateTheme("builtin.snowtale");
+    else if (action === "apply") draft.apply();
+    else if (action === "rebase") draft.rebase();
+    else if (action === "cancel") { draft.close(); draft.begin(); }
+    else if (action === "reset") {
+      var defaults = contract.defaults();
+      draft.update({ activeThemeId: defaults.activeThemeId, runtime: defaults.runtime, packSettings: defaults.packSettings });
+    }
+  }
+  function change(event) {
+    var target = event.target;
+    if (!target || target.disabled || !root.contains(target)) return;
+    if (target.type === "radio" && (!target.checked || event.type === "input")) return;
+    if (target.hasAttribute("data-theme-master")) { activateTheme(target.checked ? "builtin.snowtale" : "builtin.native"); return; }
+    if (target.hasAttribute("data-theme-field")) edit(target);
+  }
+  
+
+
+
+  function densitySliderValue(value) {
+    if (typeof value === "number") return value;
+    return { low: 40, medium: 170, high: 340 }[value] || 340;
+  }
+  function keydown(event) {
+    var target = event.target, tab = target && target.getAttribute && target.getAttribute("data-theme-tab");
+    var index = tabs.indexOf(tab), next = index;
+    if (index < 0 || target.disabled || !draft || !draft.state().open) return;
+    if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") next = (index + tabs.length - 1) % tabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.length - 1;
+    else return;
+    event.preventDefault(); draft.setTab(tabs[next]);
+    var button = root.querySelector('[data-theme-tab="' + tabs[next] + '"]'); if (button && button.focus) button.focus();
+  }
+  function bind() {
+    var thumbnail = root.querySelector("[data-theme-snow-thumbnail]");
+    if (thumbnail) {
+      try { zuThemePaintSnowThumbnail(thumbnail); } catch (error) { thumbnail.hidden = true; }
+    }
+    root.querySelectorAll("[data-theme-plow]").forEach(function (canvas) {
+      try {
+        var ctx = canvas.getContext("2d");
+        ctx.setTransform(2, 0, 0, 2, 44, 60);
+        zuThemePaintPlow(ctx, canvas.getAttribute("data-theme-plow"));
+      } catch (error) {   }
+    });
+    root.addEventListener("click", click); root.addEventListener("change", change); root.addEventListener("input", change); root.addEventListener("keydown", keydown);
+  }
+  function unbind() { root.removeEventListener("click", click); root.removeEventListener("change", change); root.removeEventListener("input", change); root.removeEventListener("keydown", keydown); }
+  function open() {
+    if (opened) return false;
+    opened = true;
+    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync,
+      onPreviewDraft: opts.onPreviewDraft, onPreviewPark: opts.onPreviewPark, onPreviewDispose: opts.onPreviewDispose });
+    bind();
+    if (!draft.begin()) {
+      try { waiting = client.subscribe(function () {
+        if (opened && draft && !draft.state().open && safeSnapshot() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); }
+        sync();
+      }); } catch (e) { }
+      var retried = safeSnapshot() && draft.begin();
+      if (!retried) {
+         
+        setTimeout(function () {
+          if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); }
+        }, 3000);
+      }
+    }
+    sync(); return true;
+  }
+  function close() {
+    if (!opened) return;
+    opened = false;
+    if (waiting) { try { waiting(); } catch (e) { } waiting = null; }
+    if (draft) draft.close(); draft = null;
+    unbind();
+  }
+  function rebind(nextRoot) {
+    if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false;
+    if (typeof opts.onPreviewPark === "function") opts.onPreviewPark();
+    unbind(); root = nextRoot; showingStats = false; statsTicket++; bind(); sync();
+    var current = draft && draft.state();
+    if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
+    return true;
+  }
+  return { open: open, close: close, rebind: rebind, sync: sync };
+}
+ 
+function zuThemeCreateClient(opts) {
+  var contract = opts.contract, target = opts.target, request = opts.request, forget = opts.forget;
+  var setTimer = typeof opts.setTimeout === "function" ? opts.setTimeout : null;
+  var clearTimer = typeof opts.clearTimeout === "function" ? opts.clearTimeout : null;
+  var current = null, fingerprint = null, loadError = null, disposed = false, started = false, pending = [], subscribers = [];
+  var retryTimer = null, retryCount = 0;
+  function available() {
+    try { return typeof opts.isAvailable === "function" && opts.isAvailable() === true; } catch (e) { return false; }
+  }
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      var sorted = Object.create(null);
+      Object.keys(value).sort().forEach(function (key) { sorted[key] = canonical(value[key]); });
+      return sorted;
+    }
+    return value;
+  }
+  function snapshot() { return current ? JSON.parse(JSON.stringify(current)) : null; }
+  function accept(doc) {
+    if (disposed) return "invalid";
+    if (retryTimer !== null) { (clearTimer || function (id) { clearTimeout(id); })(retryTimer); retryTimer = null; }
+    try { if (!contract.validate(doc)) return "invalid"; } catch (e) { return "invalid"; }
+    var copy, key;
+    try { copy = JSON.parse(JSON.stringify(doc)); key = JSON.stringify(canonical(copy)); } catch (e) { return "invalid"; }
+    if (current && copy.revision < current.revision) return "stale";
+    if (current && copy.revision === current.revision && key !== fingerprint) return "invalid";
+    if (current && copy.revision === current.revision) return "accepted";
+    current = copy; fingerprint = key; loadError = null;
+    subscribers.slice().forEach(function (fn) { try { fn(snapshot()); } catch (e) {   } });
+    return "accepted";
+  }
+  function send(action, payload, done) {
+    if (disposed || !started || !available()) { if (done) done({ ok: false, error: "unavailable" }); return; }
+    var entry = { id: "", settled: false };
+    pending.push(entry);
+    try {
+      entry.id = request(action, payload, function (result) {
+        if (entry.settled) return;
+        entry.settled = true;
+        var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
+        if (disposed) return;
+        if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
+        if (result && result.doc && (result.ok || result.error === "revision_conflict")) {
+          var accepted = accept(result.doc);
+          if (accepted === "invalid") { if (done) done({ ok: false, error: "invalid_config" }); return; }
+          if (accepted === "stale") result = Object.assign({}, result, { doc: snapshot() });
+        }
+        if (done) done(result || { ok: false, error: "unavailable" });
+      });
+      if (!entry.id && !entry.settled) {
+        entry.settled = true; pending.splice(pending.indexOf(entry), 1);
+        if (done) done({ ok: false, error: "unavailable" });
+      }
+    } catch (e) {
+      entry.settled = true;
+      var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
+      if (done) done({ ok: false, error: "unavailable" });
+    }
+  }
+  function receive(doc) { if (available()) accept(doc); }
+  function scheduleRetry() {
+    
+
+
+    if (retryTimer === null && setTimer && !disposed && !current && retryCount < 20) {
+      retryCount++;
+      retryTimer = setTimer(function () { retryTimer = null; if (!disposed && !current) start(); }, 1200);
+    }
+  }
+  function start(done) {
+    if (disposed) { if (done) done({ ok: false, error: "unavailable" }); return; }
+    if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
+    if (!started) { started = true; target.__zusageThemeSnapshot = receive; }
+    send("theme-get", { protocol: 1 }, function (result) {
+      if (!disposed && !current && !result.ok) {
+        loadError = result.error || "unavailable";
+        subscribers.slice().forEach(function (fn) { try { fn(null); } catch (e) { } });
+        scheduleRetry();
+      }
+      if (done) done(result);
+    });
+  }
+  function apply(expectedRevision, candidate, done) {
+    var payload = { protocol: 1, expectedRevision: expectedRevision, candidate: candidate };
+    if (!contract.validateApply(payload)) { if (done) done({ ok: false, error: "invalid_config" }); return; }
+    send("theme-apply", payload, done);
+  }
+  function subscribe(fn) {
+    if (disposed || typeof fn !== "function") return function () {};
+    subscribers.push(fn);
+    return function () { var index = subscribers.indexOf(fn); if (index >= 0) subscribers.splice(index, 1); };
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (retryTimer !== null) { (clearTimer || function (id) { clearTimeout(id); })(retryTimer); retryTimer = null; }
+    if (target.__zusageThemeSnapshot === receive) delete target.__zusageThemeSnapshot;
+    pending.forEach(function (entry) { entry.settled = true; try { if (entry.id && typeof forget === "function") forget(entry.id); } catch (e) {   } });
+    pending = []; subscribers = []; current = null; fingerprint = null;
+  }
+  var admissions = new WeakMap();
+  function stats(action, batch, done) {
+    if (action === "add" && batch.seq === 1 && !admissions.has(batch)) {
+      send("theme-stats-get", { protocol: 1 }, function (snapshot) {
+        if (!snapshot.ok) { done(snapshot); return; }
+        
+        
+        admissions.set(batch, snapshot.generation || 0);
+        stats(action, batch, function (result) {
+          if (result.error === "expired_source") admissions.delete(batch);
+          done(result);
+        });
+      });
+    } else if (action === "add") {
+      var payload = admissions.has(batch) ? Object.assign({}, batch, { generation: admissions.get(batch) }) : batch;
+      send("theme-stats-add", { protocol: 1, batch: payload }, done);
+    }
+    else if (action === "get") send("theme-stats-get", { protocol: 1 }, done);
+    else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
+    else done({ ok: false, error: "invalid_request" });
+  }
+  return { start: start, apply: apply, stats: stats, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
+}
+
+var zuThemeClient = null;
+var zuThemeSession = null;
+function zuThemeNotifyCapability() {
+  try { if (typeof instances !== "undefined" && Array.isArray(instances)) instances.forEach(function (instance) {
+    if (instance && typeof instance.themeCapabilityChanged === "function") instance.themeCapabilityChanged();
+  }); } catch (e) { }
+}
+function zuThemeStop() {
+  
+
+  if (typeof zuThemeCenterStop === "function") { try { zuThemeCenterStop(); } catch (e) { } }
+  if (zuThemeSession) { try { zuThemeSession.dispose(); } catch (error) { } zuThemeSession = null; }
+  if (zuThemeClient) zuThemeClient.dispose();
+  zuThemeClient = null;
+  try { if (window.__zusageThemeDiag) delete window.__zusageThemeDiag; } catch (e) { }
+  zuThemeNotifyCapability();
+}
+function zuThemeBoot() {
+  if (typeof stale !== "function" || stale() || typeof mobileMode === "undefined" || mobileMode ||
+      typeof state === "undefined" || !state.pluginUpdate || !state.pluginUpdate.themeEngine ||
+      state.pluginUpdate.themeEngine.protocol !== 1) { zuThemeStop(); return; }
+  if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function" || typeof zuThemeConfigContract !== "function") return;
+  zuThemeClient = zuThemeCreateClient({ target: window, contract: zuThemeConfigContract(), request: pluginRequest,
+    forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null,
+    setTimeout: function (fn, ms) { return window.setTimeout(fn, ms); },
+    clearTimeout: function (id) { window.clearTimeout(id); },
+    isAvailable: function () { return !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 1); } });
+  zuThemeClient.start();
+  if (typeof zuThemeConnectDocument === "function" && typeof document !== "undefined") {
+    try { zuThemeSession = zuThemeConnectDocument(zuThemeClient, document, window, MY_GEN); } catch (error) { zuThemeSession = null; }
+  }
+  zuThemeNotifyCapability();
+   
+  try { window.__zusageThemeDiag = function () {
+    var out = { client: !!zuThemeClient, revision: null, loadError: null };
+    if (zuThemeClient) { var snap = zuThemeClient.snapshot(); out.revision = snap && snap.revision; out.loadError = zuThemeClient.loadError(); }
+    if (zuThemeSession) { out.canSelectSnow = zuThemeSession.canSelectSnow(); out.status = zuThemeSession.status(); }
+    return out;
+  }; } catch (e) { }
+}
+ 
+function zuThemeClientRef() { return zuThemeClient; }
+ 
+function zuThemeConfigContract() {
+  var snow = {
+    scope: ["composer", "workspace", "window"], density: { min: 40, max: 950, legacy: ["low", "medium", "high"] },
+    flakeSize: [0.55, 1.65], wind: [-1, 1], maxPileDepth: [10, 48],
+    accumulation: "boolean", windowSnow: "boolean", dockSnow: "boolean", cornerSnow: "boolean",
+    blizzard: "boolean", snowballs: "boolean", snowmen: "boolean", autoClear: "boolean",
+    sweepIntervalMin: [1, 3, 5, 10], plowStyle: ["classic", "christmas", "gingerbread", "ice"], plowSpeed: [0.5, 2.2],
+    trees: "boolean", treePlacement: ["edges", "floor", "both"], sleigh: "boolean", santa: "boolean",
+    sleighIntervalMin: [1, 5, 10, 30], sleighRelease: "boolean", bell: "boolean",
+    gifts: "boolean", meteors: "boolean",
+    buddyPuppy: [0, 3], buddyPenguin: [0, 3], buddyReindeer: [0, 3], buddyGingerbread: [0, 3], buddyPolarBear: [0, 3], buddyElf: [0, 3]
+  };
+  var ranges = ["flakeSize", "wind", "maxPileDepth", "plowSpeed",
+    "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
+  var integers = ["buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
+  function exact(value, keys) {
+    return value !== null && typeof value === "object" && !Array.isArray(value) &&
+      Object.keys(value).length === keys.length && keys.every(function (key) { return Object.prototype.hasOwnProperty.call(value, key); });
+  }
+  function validateSettings(value) {
+    if (!exact(value, Object.keys(snow))) return false;
+    return Object.keys(snow).every(function (key) {
+      var v = value[key], rule = snow[key];
+      if (key === "density") {
+        if (typeof v === "number") return Number.isFinite(v) && v >= rule.min && v <= rule.max;
+        return rule.legacy.indexOf(v) >= 0;
+      }
+      if (rule === "boolean") return typeof v === "boolean";
+      if (ranges.indexOf(key) >= 0) return typeof v === "number" && Number.isFinite(v) && v >= rule[0] && v <= rule[1] &&
+        (integers.indexOf(key) < 0 || Number.isInteger(v));
+      return rule.indexOf(v) >= 0;
+    });
+  }
+  function validate(doc) {
+    try {
+      return exact(doc, ["schemaVersion", "revision", "activeThemeId", "runtime", "packSettings"]) &&
+        doc.schemaVersion === 1 && Number.isSafeInteger(doc.revision) && doc.revision >= 0 && doc.revision <= 9007199254740990 &&
+        (doc.activeThemeId === "builtin.native" || doc.activeThemeId === "builtin.snowtale") &&
+        exact(doc.runtime, ["quality"]) && ["adaptive", "balanced", "eco"].indexOf(doc.runtime.quality) >= 0 &&
+        exact(doc.packSettings, ["builtin.snowtale"]) && validateSettings(doc.packSettings["builtin.snowtale"]);
+    } catch (e) { return false; }
+  }
+  function defaults() {
+    return { schemaVersion: 1, revision: 0, activeThemeId: "builtin.native", runtime: { quality: "adaptive" },
+      packSettings: { "builtin.snowtale": { scope: "workspace", density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
+        accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
+        blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
+        plowStyle: "classic", plowSpeed: 1,
+        trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
+        gifts: true, meteors: true,
+        buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 } } };
+  }
+  function validateApply(request) {
+    try {
+      if (!exact(request, ["protocol", "expectedRevision", "candidate"]) || request.protocol !== 1 ||
+          !Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0 || request.expectedRevision > 9007199254740990 ||
+          !exact(request.candidate, ["activeThemeId", "runtime", "packSettings"])) return false;
+      return validate({ schemaVersion: 1, revision: request.expectedRevision, activeThemeId: request.candidate.activeThemeId,
+        runtime: request.candidate.runtime, packSettings: request.candidate.packSettings });
+    } catch (e) { return false; }
+  }
+  return { defaults: defaults, validate: validate, validateSettings: validateSettings, validateApply: validateApply };
+}
+ 
+function zuThemeCreateCoordinator(opts) {
+  var client = opts.client, registry = opts.registry, runtime = opts.runtime, contract = opts.contract;
+  var setTimer = typeof opts.setTimeout === "function" ? opts.setTimeout : null;
+  var clearTimer = typeof opts.clearTimeout === "function" ? opts.clearTimeout : null;
+  var current = null, watch = null, unsubscribe = null, disposed = false, epoch = 0, serial = 0;
+  var retryTimer = null, retryAttempts = 0;
+  var MAX_HOST_RETRIES = 12, HOST_RETRY_MS = 250, HOST_RETRY_SLOW_MS = 5000;
+  function stop(reason) {
+    epoch++;
+    serial++;
+    if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) {   } retryTimer = null; }
+    try { runtime.shutdown(reason); } catch (e) {   }
+    if (watch) { var old = watch; watch = null; try { old.dispose(); } catch (e) {   } }
+  }
+  
+
+
+  function retryHost(ticket) {
+    if (disposed || ticket !== epoch || !current || current.activeThemeId === "builtin.native") return;
+    if (!setTimer) { stop("watch_unavailable"); return; }
+    if (retryTimer !== null) return;
+    retryAttempts++;
+    
+
+    var delay = retryAttempts > MAX_HOST_RETRIES ? HOST_RETRY_SLOW_MS : HOST_RETRY_MS;
+    var handle = setTimer(function () {
+      if (retryTimer === handle) retryTimer = null;
+      if (disposed || ticket !== epoch || watch) return;
+      update(current);
+    }, delay);
+    retryTimer = handle;
+  }
+  function scheduleRetry(ticket) {
+    if (disposed || ticket !== epoch) return;
+    try { runtime.shutdown("watch_unavailable"); } catch (e) {   }
+    if (watch) { var old = watch; watch = null; try { old.dispose(); } catch (e) {   } }
+    retryHost(ticket);
+  }
+  function update(doc) {
+    if (disposed) return;
+    var externalUpdate = doc !== current;
+    if (!contract.validate(doc)) { current = null; stop("invalid_config"); return; }
+    current = JSON.parse(JSON.stringify(doc));
+    serial++;
+    if (current.activeThemeId === "builtin.native") { stop("native"); return; }
+    if (watch) {
+      try { watch.invalidate("config", false); } catch (e) { stop("watch_unavailable"); }
+      return;
+    }
+    var ticket = ++epoch;
+    var candidate;
+    if (externalUpdate) retryAttempts = 0;
+    try {
+      candidate = opts.createWatch({
+        onStopped: function () {
+          if (disposed || ticket !== epoch) return;
+          scheduleRetry(ticket);
+        },
+        onUnsafe: function (reason) {
+          if (!disposed && ticket === epoch) {
+            serial++;
+            
+
+
+
+
+
+            try { if (typeof runtime.park === "function") runtime.park(reason); } catch (e) { }
+          }
+        },
+        onSnapshot: function (result) {
+          if (disposed || ticket !== epoch || !current) return;
+          try {
+            if (!result || !result.ok || !result.snapshot) {
+              var why = result && result.reason || "no_surface";
+              
+
+              if (["covered", "blur", "hidden", "visibility"].indexOf(why) >= 0) {
+                if (typeof runtime.park === "function") { try { runtime.park(why); } catch (e) { } }
+                return;
+              }
+              runtime.shutdown(why); return;
+            }
+            var resolved = registry.resolve(current.activeThemeId, result.snapshot);
+            if (!resolved.ok) { runtime.shutdown(resolved.reason); return; }
+            var key = resolved.provider.manifest.settingsKey;
+            var settings = key === null ? {} : current.packSettings[key];
+            var attempt = ++serial;
+            Promise.resolve(runtime.reconcile({ revision: current.revision, activeThemeId: current.activeThemeId, settings: settings, runtime: current.runtime }, result.snapshot))
+              .catch(function () { if (!disposed && ticket === epoch && attempt === serial) stop("mount_failed"); });
+          } catch (e) { if (ticket === epoch) stop("runtime_error"); }
+        }
+      });
+      if (!candidate || typeof candidate.start !== "function" || typeof candidate.invalidate !== "function" || typeof candidate.dispose !== "function") throw new Error("invalid watcher");
+      watch = candidate;
+      if (!watch.start()) { stop("watch_unavailable"); }
+    } catch (e) {
+      if (candidate && candidate !== watch && typeof candidate.dispose === "function") { try { candidate.dispose(); } catch (ignored) { } }
+      scheduleRetry(ticket);
+    }
+  }
+  function start() {
+    if (disposed || unsubscribe) return false;
+    try {
+      unsubscribe = client.subscribe(update);
+      if (typeof unsubscribe !== "function") throw new Error("invalid subscription");
+      var initial = client.snapshot();
+      if (initial) update(initial);
+      return true;
+    } catch (e) {
+      if (typeof unsubscribe === "function") { try { unsubscribe(); } catch (ignored) { } }
+      unsubscribe = null; current = null; stop("client_unavailable");
+      return false;
+    }
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) {   } retryTimer = null; }
+    if (unsubscribe) { try { unsubscribe(); } catch (e) {   } }
+    unsubscribe = null; current = null;
+    stop("dispose");
+  }
+  return { start: start, dispose: dispose };
+}
+ 
+function zuThemeResourceScope() {
+  var closed = false;
+  var disposers = [];
+  function dispose(fn) { try { fn(); } catch (e) {   } }
+  function defer(fn) {
+    if (typeof fn !== "function") throw new TypeError("disposer must be a function");
+    if (closed) dispose(fn);
+    else disposers.push(fn);
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    while (disposers.length) dispose(disposers.pop());
+  }
+  function child() {
+    var scope = zuThemeResourceScope();
+    defer(scope.close);
+    return scope;
+  }
+  return { defer: defer, child: child, close: close };
+}
+
+function zuThemeLeaseBroker() {
+  var owners = Object.create(null);
+  function acquire(channel, owner, generation) {
+    if (typeof channel !== "string" || !channel || typeof owner !== "string" || !owner ||
+        !Number.isSafeInteger(generation) || generation < 0) return { ok: false, reason: "invalid_request" };
+    if (owners[channel]) return { ok: false, reason: "lease_busy" };
+    var token = Object.freeze({ channel: channel, owner: owner, generation: generation });
+    owners[channel] = token;
+    return { ok: true, token: token };
+  }
+  function release(token) {
+    if (!token || owners[token.channel] !== token) return false;
+    delete owners[token.channel];
+    return true;
+  }
+  return { acquire: acquire, release: release };
+}
+
+ 
+function zuThemeRegistry() {
+  var entries = Object.create(null), frozen = false;
+  var keys = ["schemaVersion", "id", "version", "engineApi", "name", "supportedHosts", "channels", "capabilities", "requiresPet", "network", "settingsKey", "assets"];
+  var hosts = ["zcode", "native-any", "fixture"];
+  var channels = ["foreground", "interaction", "palette", "wallpaper", "material", "component", "motion"];
+  function exact(o, names) {
+    return o && typeof o === "object" && !Array.isArray(o) &&
+      Object.keys(o).length === names.length && names.every(function (k) { return Object.prototype.hasOwnProperty.call(o, k); });
+  }
+  function uniqueStrings(a, max, check) {
+    return Array.isArray(a) && a.length <= max && a.every(check) && new Set(a).size === a.length;
+  }
+  function id(s) { return typeof s === "string" && /^[a-z][a-z0-9.-]{1,63}$/.test(s); }
+  function valid(m) {
+    if (!exact(m, keys) || m.schemaVersion !== 1 || m.engineApi !== 1 || !id(m.id) ||
+        typeof m.version !== "string" || !/^\d+\.\d+\.\d+$/.test(m.version) ||
+        m.requiresPet !== false || m.network !== false ||
+        !(m.settingsKey === null || typeof m.settingsKey === "string")) return false;
+    if (!exact(m.name, ["zh", "en"]) || typeof m.name.zh !== "string" || !m.name.zh.length || m.name.zh.length > 40 ||
+        typeof m.name.en !== "string" || !m.name.en.length || m.name.en.length > 64) return false;
+    if (!uniqueStrings(m.supportedHosts, hosts.length, function (v) { return hosts.indexOf(v) >= 0; }) || !m.supportedHosts.length ||
+        !uniqueStrings(m.channels, channels.length, function (v) { return channels.indexOf(v) >= 0; }) ||
+        !uniqueStrings(m.capabilities, 16, function (v) { return typeof v === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v); })) return false;
+    return Array.isArray(m.assets) && m.assets.length <= 32 && m.assets.every(function (a) {
+      return exact(a, ["id", "relativePath", "sha256"]) && typeof a.id === "string" && /^[a-z][a-z0-9.-]{0,63}$/.test(a.id) &&
+        typeof a.relativePath === "string" && a.relativePath.length <= 160 &&
+        /^[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*$/.test(a.relativePath) &&
+        typeof a.sha256 === "string" && /^[0-9a-f]{64}$/.test(a.sha256);
+    });
+  }
+  function deepFreeze(o) {
+    if (o && typeof o === "object") { Object.keys(o).forEach(function (k) { deepFreeze(o[k]); }); Object.freeze(o); }
+    return o;
+  }
+  function register(provider) {
+    if (frozen) return { ok: false, reason: "registry_frozen" };
+    if (!provider || typeof provider.validateSettings !== "function" || typeof provider.create !== "function") return { ok: false, reason: "invalid_provider" };
+    var m, optional;
+    try {
+      if (!valid(provider.manifest)) return { ok: false, reason: "invalid_manifest" };
+      m = JSON.parse(JSON.stringify(provider.manifest));
+      optional = provider.optionalCapabilities === undefined ? [] : provider.optionalCapabilities;
+      if (!uniqueStrings(optional, 16, function (name) { return m.capabilities.indexOf(name) >= 0; })) return { ok: false, reason: "invalid_provider" };
+      optional = optional.slice();
+    } catch (e) { return { ok: false, reason: "invalid_manifest" }; }
+    if (!valid(m)) return { ok: false, reason: "invalid_manifest" };
+    if (entries[m.id]) return { ok: false, reason: "duplicate_id" };
+    entries[m.id] = Object.freeze({ manifest: deepFreeze(m), optionalCapabilities: Object.freeze(optional), validateSettings: provider.validateSettings, create: provider.create });
+    return { ok: true };
+  }
+  function resolve(id, host) {
+    var entry = typeof id === "string" ? entries[id] : null;
+    if (!entry) return { ok: false, reason: "unknown_theme" };
+    if (!host || typeof host.hostId !== "string" || !host.hostId ||
+        (entry.manifest.supportedHosts.indexOf(host.hostId) < 0 && entry.manifest.supportedHosts.indexOf("native-any") < 0)) return { ok: false, reason: "unsupported_host" };
+    if (!Array.isArray(host.capabilities) || !entry.manifest.capabilities.every(function (cap) {
+      return host.capabilities.indexOf(cap) >= 0 || entry.optionalCapabilities.indexOf(cap) >= 0;
+    })) return { ok: false, reason: "unsupported_capability" };
+    if (!Array.isArray(host.channels) || !entry.manifest.channels.every(function (channel) { return host.channels.indexOf(channel) >= 0; })) return { ok: false, reason: "unsupported_channel" };
+    return { ok: true, provider: entry };
+  }
+  return { register: register, resolve: resolve, freeze: function () { frozen = true; } };
+}
+function zuThemeRecovery(win, eligible, retry) {
+  var limited = false, attempted = false, timer = null, epoch = 0, stableSince = null;
+  function park() {
+    epoch++; stableSince = null;
+    if (timer !== null) win.clearTimeout(timer);
+    timer = null;
+  }
+  function resume() {
+    if (!limited || attempted || timer !== null || !eligible()) return;
+    var ticket = ++epoch;
+    stableSince = win.performance.now();
+    function probe() {
+      if (ticket !== epoch) return;
+      timer = null;
+      if (!eligible()) { park(); return; }
+      var remaining = 30000 - (win.performance.now() - stableSince);
+      if (remaining > 0) { timer = win.setTimeout(probe, remaining); return; }
+      attempted = true; limited = false; retry();
+    }
+    timer = win.setTimeout(probe, 30000);
+  }
+  function degrade() { limited = true; park(); resume(); }
+  function reset() { park(); limited = false; attempted = false; }
+  return { park: park, resume: resume, degrade: degrade, reset: reset, limited: function () { return limited; } };
+}
+
+function zuThemeWorkActive(panes) {
+  if (!Array.isArray(panes) || !panes.length) return true;
+  try { return panes.some(function (pane) { return !pane || typeof pane.themeBusy !== "function" || pane.themeBusy() !== false; }); }
+  catch (error) { return true; }
+}
+
+function zuThemeConnectDocument(client, doc, win, generation) {
+  var registry = zuThemeRegistry(), contract = zuThemeConfigContract(), closed = false, layer = null, invalidation = null;
+  var activeWatch = null, verifiedHost = null, lastBudget = null;
+  function current(value) { return !closed && value === generation && !stale() && mobileMode === false; }
+  function gate() {
+    if (!current(generation)) return { verified: false };
+    var observation = zuThemeReadWorkspaceGate(doc, win, mobileMode, zuThemeWorkActive(typeof instances === "undefined" ? null : instances));
+    if (observation.verified) {
+      var config = client.snapshot();
+      if (!config || !contract.validate(config)) return { verified: false };
+      observation.scope = config.packSettings["builtin.snowtale"].scope;
+    }
+    return observation;
+  }
+  var reader = zuThemeCreateHostReader({ document: doc, window: win, readGate: gate });
+  var recovery = zuThemeRecovery(win, function () {
+    return current(generation) && !!activeWatch && !!verifiedHost &&
+      doc.visibilityState === "visible" && reader.isCurrent(verifiedHost);
+  }, function () { activeWatch.invalidate("budget_probe", false); });
+  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto) : null;
+  var snow = zuThemeSnowProvider({ document: doc, window: win, rng: Math.random,
+    statistics: statistics,
+    onBudget: function (budget) { if (budget.frames > 0) lastBudget = budget; },
+    onFault: function (reason) { if (reason === "budget_long_frame") recovery.degrade(); },
+    get root() { return layer; }, now: function () { return win.performance.now(); }, isCurrent: current,
+    enableInteraction: true, snowballLabel: L("生成雪球，按左右方向键滚动", "Create a snowball, then roll with left or right arrow"),
+    stackLabel: L("按 Shift+Enter 将三个大小不同的雪球堆成雪人", "Press Shift+Enter to stack three different-sized snowballs"),
+    sceneLabels: { toggle: L("雪景操作", "Scene actions"), snowman: L("堆个雪人", "Build a snowman"), blizzard: L("暴雪爆发", "Blizzard burst"),
+        "tree-add": L("加树", "Add tree"), "tree-clear": L("清除树", "Clear trees"),
+        plow: L("立即铲雪", "Clear snow now"), sleigh: L("放飞雪橇", "Release sleigh"), reset: L("重置场景", "Reset scene") },
+    subscribeInteractionInvalidation: function (callback) {
+      if (invalidation) throw new Error("duplicate interaction owner");
+      invalidation = callback;
+      return function () { if (invalidation === callback) invalidation = null; };
+    } });
+  if (!registry.register(zuThemeNativeProvider()).ok || !registry.register(snow).ok) return null;
+  registry.freeze();
+  var runtime = zuThemeRuntime({ registry: registry, broker: zuThemeProductionBroker(), generation: generation,
+    AbortController: win.AbortController, isCurrent: function (snapshot, value) {
+      return current(value) && !!layer && layer.isConnected && reader.isCurrent(snapshot);
+    } });
+  function createWatch(callbacks) {
+    var root = doc.querySelector('[data-root-workspace-surface="interactive"]');
+    if (!root || !root.isConnected || !root.parentElement || !current(generation)) return null;
+    var owned = doc.createElement("div");
+    owned.setAttribute("data-zu-theme-layer", String(generation));
+    owned.style.cssText = "position:fixed;inset:0;z-index:30;pointer-events:none";
+    var watch = zuThemeCreateHostWatch({ document: doc, window: win, reader: reader, roots: [root],
+      MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+      onUnsafe: function (reason) {
+        verifiedHost = null; recovery.park();
+        if (invalidation) invalidation(); callbacks.onUnsafe(reason);
+        if (activeWatch === watch && current(generation) && doc.visibilityState !== "visible") {
+          zuThemeEnvSetCovered(generation, true);
+        }
+      },
+      onStopped: callbacks.onStopped, onSnapshot: function (result) {
+        if (activeWatch !== watch || !current(generation)) return;
+        var covered = !!result && !result.ok && ["covered", "blur", "hidden"].indexOf(result.reason) >= 0;
+        var editor = covered && result.editorVisible === true && doc.visibilityState === "visible";
+        zuThemeEnvSetCovered(generation, covered, editor);
+        var previous = verifiedHost;
+        verifiedHost = result && result.ok ? result.snapshot : null;
+        if (!verifiedHost || (previous && previous.rev !== verifiedHost.rev)) recovery.park();
+        if (verifiedHost && recovery.limited()) {
+          recovery.resume();
+          result = { ok: true, snapshot: Object.assign({}, verifiedHost, { budgetLimited: true }) };
+        }
+        if (result && result.ok && !owned.isConnected && current(generation) && root.isConnected) {
+          var config = client.snapshot();
+          if (config && registry.resolve(config.activeThemeId, result.snapshot).ok) root.parentElement.appendChild(owned);
+        }
+        callbacks.onSnapshot(result);
+      } });
+    return {
+      start: function () {
+        if (!current(generation) || !root.isConnected || layer) return false;
+        layer = owned; activeWatch = watch;
+        return watch.start();
+      },
+      invalidate: watch.invalidate,
+      dispose: function () {
+        if (activeWatch === watch) {
+          activeWatch = null; verifiedHost = null; recovery.reset();
+          zuThemeEnvSetCovered(generation, false);
+        }
+        watch.dispose();
+        if (layer === owned) layer = null;
+        owned.remove();
+      }
+    };
+  }
+  var coordinator = zuThemeCreateCoordinator({ client: client, registry: registry, runtime: runtime, contract: contract, createWatch: createWatch,
+    setTimeout: function (fn, ms) { return win.setTimeout(fn, ms); }, clearTimeout: function (id) { win.clearTimeout(id); } });
+  if (!coordinator.start()) { coordinator.dispose(); return null; }
+  function canSelectSnow() {
+    var observation = gate();
+    return observation.verified === true && (observation.external === "none" || observation.external === "detected") && typeof win.AbortController === "function" &&
+      typeof win.ResizeObserver === "function" && typeof win.MutationObserver === "function" &&
+      typeof PC4_ENV_FX_SLOT !== "undefined" && !!PC4_ENV_FX_SLOT &&
+      registry.resolve(snow.manifest.id, { hostId: "zcode", channels: observation.channels, capabilities: observation.capabilities }).ok;
+  }
+  function status() {
+    var result = runtime.status(), config = client.snapshot();
+    result.requested = config ? config.activeThemeId : null;
+    result.revision = config ? config.revision : null;
+    result.buildGen = generation;
+    result.capabilities = { sound: typeof win.AudioContext === "function" };
+    if (result.requested === "builtin.native" && !result.effective) {
+      result.effective = "builtin.native"; result.reason = "native";
+    }
+    result.lastBudget = lastBudget ? Object.assign({}, lastBudget) : null;
+    result.external = zuThemeExternalState(doc, win);
+    result.owner = "none";
+    if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder) {
+      var holder = PC4_ENV_FX_SLOT.holder;
+      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = holder.owner === "theme.preview" ? "preview" : "theme";
+      else result.owner = typeof zuMascotEnvFx !== "undefined" && holder === zuMascotEnvFx ? "pc4" : "other";
+    }
+    result.reduceMotion = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)").matches : null;
+    if (recovery.limited() && result.status === "ready") { result.status = "degraded"; result.reason = "budget_long_frame"; }
+    return result;
+  }
+  function workChanged() {
+    if (closed || !activeWatch || !verifiedHost) return;
+    var busy = zuThemeWorkActive(typeof instances === "undefined" ? null : instances);
+    if (verifiedHost.busy !== busy) activeWatch.invalidate("work", false);
+  }
+  return { status: status, statistics: statistics, workChanged: workChanged, canSelectSnow: canSelectSnow, dispose: function () { closed = true; recovery.reset(); coordinator.dispose(); } };
+}
+ 
+function zuThemeCreateDraft(opts) {
+  var client = opts.client, contract = opts.contract, open = false, epoch = 0, unsubscribe = null;
+  var verified = null, baseRevision = -1, draft = null, conflict = false, pending = false, error = null, tab = "library", editVersion = 0;
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+  function candidate(doc) { return { activeThemeId: doc.activeThemeId, runtime: clone(doc.runtime), packSettings: clone(doc.packSettings) }; }
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      var result = Object.create(null);
+      Object.keys(value).sort().forEach(function (key) { result[key] = canonical(value[key]); });
+      return result;
+    }
+    return value;
+  }
+  function same(a, b) { return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b)); }
+  var base = null;
+  function rememberBase() { base = candidate(verified); baseRevision = verified.revision; }
+  function mergeEdits(original, local, latest) {
+    if (local && typeof local === "object" && !Array.isArray(local)) {
+      Object.keys(local).forEach(function (key) { latest[key] = mergeEdits(original[key], local[key], latest[key]); });
+      return latest;
+    }
+    return same(original, local) ? latest : local;
+  }
+  function preview(name, value) { try { if (typeof opts[name] === "function") opts[name](value); } catch (e) { } }
+  function state() {
+    if (!open) return { open: false };
+    return { open: true, tab: tab, baseRevision: baseRevision, verified: clone(verified), draft: clone(draft),
+      dirty: !same(draft, candidate(verified)), conflict: conflict, pending: pending, error: error };
+  }
+  var previewed = null;
+  function notify() {
+    if (open && tab === "custom" && !conflict) {
+      if (!same(previewed, draft)) {
+        previewed = clone(draft);
+        preview("onPreviewDraft", clone(draft));
+      }
+    } else if (previewed) {
+      previewed = null;
+      if (open) preview("onPreviewPark");
+    }
+    try { if (typeof opts.onChange === "function") opts.onChange(state()); } catch (e) { }
+  }
+  function receive(doc) {
+    if (!open || !contract.validate(doc) || (verified && doc.revision <= verified.revision)) return;
+    var wasClean = !pending && !conflict && same(draft, candidate(verified));
+    verified = clone(doc);
+    if (!pending && wasClean) { rememberBase(); draft = candidate(verified); }
+    else if (!pending) conflict = true;
+    notify();
+  }
+  function begin() {
+    if (open) return false;
+    try {
+      var initial = client.snapshot();
+      if (!initial || !contract.validate(initial)) return false;
+      verified = clone(initial); draft = candidate(verified); rememberBase();
+      conflict = false; pending = false; error = null; tab = "library"; editVersion = 0; open = true; epoch++;
+      unsubscribe = client.subscribe(receive);
+      if (typeof unsubscribe !== "function") throw new Error("invalid subscription");
+      var latest = client.snapshot();
+      if (!latest || !contract.validate(latest)) throw new Error("snapshot unavailable");
+      receive(latest);
+      notify(); return true;
+    } catch (e) { close(); return false; }
+  }
+  function update(value) {
+    if (!open) return false;
+    try {
+      var request = { protocol: 1, expectedRevision: baseRevision, candidate: value };
+      if (!contract.validateApply(request)) return false;
+      draft = clone(value); editVersion++; error = null;
+      notify(); return true;
+    } catch (e) { return false; }
+  }
+  function setTab(value) {
+    if (!open || ["library", "custom", "advanced"].indexOf(value) < 0) return false;
+    tab = value;
+    notify(); return true;
+  }
+  function rebase() {
+    if (!open || pending || !conflict) return false;
+    var merged = mergeEdits(base, draft, candidate(verified));
+    if (!contract.validateApply({ protocol: 1, expectedRevision: verified.revision, candidate: merged })) return false;
+    draft = merged; rememberBase(); conflict = false; error = null; notify(); return true;
+  }
+  function apply(done) {
+    if (!open || pending || conflict) return false;
+    var session = epoch, version = editVersion, submitted = clone(draft), expected = baseRevision;
+    pending = true; error = null; notify();
+    if (!open || session !== epoch) return false;
+    try {
+      client.apply(expected, submitted, function (result) {
+        if (!open || session !== epoch) return;
+        pending = false;
+        try {
+          var latest = client.snapshot();
+          if (!latest || !contract.validate(latest)) throw new Error("snapshot unavailable");
+          if (latest.revision >= verified.revision) verified = clone(latest);
+          if (result && result.ok && (!result.doc || !contract.validate(result.doc))) {
+            result = { ok: false, error: "invalid_config" };
+          }
+          if (result && result.ok && same(submitted, candidate(result.doc)) && same(submitted, candidate(verified))) {
+            rememberBase(); conflict = false; error = null;
+            if (version === editVersion) draft = candidate(verified);
+          } else if (result && (result.error === "revision_conflict" || result.ok)) {
+            conflict = true; error = "revision_conflict";
+          } else {
+            error = result && result.error || "unavailable";
+            if (verified.revision > baseRevision) conflict = true;
+          }
+        } catch (e) {
+          result = { ok: false, error: "unavailable" }; error = "unavailable";
+          if (verified.revision > baseRevision) conflict = true;
+        }
+        notify();
+        try { if (typeof done === "function") done(result); } catch (e) { }
+      });
+      return true;
+    } catch (e) { pending = false; error = "unavailable"; notify(); return false; }
+  }
+  function close() {
+    if (!open) return;
+    open = false; epoch++;
+    if (unsubscribe) { try { unsubscribe(); } catch (e) { } }
+    unsubscribe = null; verified = null; base = null; draft = null; pending = false; conflict = false;
+    preview("onPreviewDispose"); notify();
+  }
+  return { begin: begin, update: update, setTab: setTab, rebase: rebase, apply: apply, close: close, state: state };
+}
+
+
+var ZU_THEME_ENGINE = { runtime: null, renderer: null, status: "unavailable", failures: 0 };
+
+function zuThemeCreatePixiRenderer(opts) {
+  var win = opts.window, doc = opts.document;
+  var engine = win && win.RaxThemeEngine;
+  var pixi = win && win.RaxPixi;
+  if (!engine || typeof engine.createThemeFxRuntime !== "function" || typeof engine.createSnowTaleScene !== "function" ||
+      !pixi || !pixi.Application) return null;
+  var runtime = null, scene = null, bindings = [], disposed = false, mounted = false, hostSnap = null;
+  var quality = opts.quality === "eco" ? "low" : "high";
+  var tiers = { off: {}, low: { particles: 80 }, medium: { particles: 250 }, high: { particles: 340 }, ultra: { particles: 800 } };
+  function unbind() {
+    while (bindings.length) { var b = bindings.pop(); try { b[0].removeEventListener(b[1], b[2]); } catch (e) { } }
+  }
+  function fault(reason) {
+    if (disposed) return;
+    try { win.__raxDiag = { stage: "fault", reason: reason, at: Date.now(), previous: win.__raxDiag || null }; } catch (e) { }
+    api.dispose();
+    try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
+  }
+  var api = {
+    kind: "pixi",
+    get ready() { return mounted && !disposed; },
+    get status() { return ZU_THEME_ENGINE.status; },
+    get canvas() { return runtime && runtime.renderer ? runtime.renderer.canvas : null; },
+    mount: async function (host) {
+      if (disposed || mounted) return mounted;
+      try {
+        if (!opts.root || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) return false;
+        hostSnap = host;
+        runtime = engine.createThemeFxRuntime({
+          window: win, document: doc, root: opts.root, Pixi: pixi, quality: quality, tiers: tiers,
+          onQualityChange: function (level) {
+            
+
+            var tier = tiers[level] || tiers.high, base = tiers.high.particles || 340;
+            if (opts.simulation && typeof opts.simulation.setQualityBudget === "function" && tier.particles) {
+              try { opts.simulation.setQualityBudget(tier.particles); } catch (err) { }
+            }
+          },
+          onFault: function (reason) { fault(reason); }
+        });
+        scene = engine.createSnowTaleScene({
+          Pixi: pixi, document: doc, simulation: opts.simulation, host: host
+        });
+        runtime.setScene(scene);
+        var ok = await runtime.mount();
+        if (!ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
+          try { win.__raxDiag = { stage: "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+          api.dispose();
+          return false;
+        }
+        var onVis = function () { if (doc.visibilityState !== "visible") fault("host_changed"); };
+        doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
+        if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
+        ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
+        try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
+        mounted = true;
+         
+        try {
+          Object.defineProperty(win, "__raxSceneStats", { configurable: true, get: function () {
+            return scene && typeof scene.getStats === "function" ? scene.getStats() : null;
+          } });
+          Object.defineProperty(win, "__raxTree", { configurable: true, get: function () {
+            return scene && typeof scene.getTree === "function" ? scene.getTree() : null;
+          } });
+          Object.defineProperty(win, "__raxGeometrySnapshot", { configurable: true, get: function () {
+            return scene && typeof scene.getGeometry === "function" ? scene.getGeometry() : null;
+          } });
+          Object.defineProperty(win, "__raxGeometryInspector", { configurable: true, get: function () {
+            return !!(scene && typeof scene.getGeometry === "function" && scene._inspectorOn === true);
+          }, set: function (v) { if (scene && typeof scene.setInspector === "function") scene.setInspector(v === true); } });
+        } catch (err) { }
+        return true;
+      } catch (e) {
+        ZU_THEME_ENGINE.failures++;
+        try { win.__raxDiag = { stage: "mount-failed", error: String(e && e.message || e), failures: ZU_THEME_ENGINE.failures }; } catch (err) { }
+        api.dispose();
+        return false;
+      }
+    },
+    setAppearance: function (value) {
+      if (scene && typeof scene.updateHost === "function" && hostSnap) {
+        hostSnap.appearance = value === "light" ? "light" : "dark";
+        scene.updateHost(hostSnap, null);
+      }
+      return true;
+    },
+    
+
+
+    updateHost: function (nextHost) {
+      if (!nextHost || !scene || typeof scene.updateHost !== "function") return false;
+      hostSnap = nextHost;
+      scene.updateHost(nextHost, null);
+      return true;
+    },
+    
+
+    suspend: function () {
+      if (!runtime) return false;
+      try { runtime.pause("covered"); } catch (e) { }
+      var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      if (c) c.style.visibility = "hidden";
+      return true;
+    },
+    resume: function () {
+      if (!runtime) return false;
+      var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      if (c) c.style.visibility = "";
+      try { runtime.resume("covered_cleared"); } catch (e) { }
+      return true;
+    },
+    redraw: function () { if (runtime && runtime.renderer) runtime.renderer.render(); return true; },
+    diagnostics: function () {
+      var st = runtime ? runtime.getStatus() : { frames: 0 };
+      var snap = opts.simulation && opts.simulation.snapshot ? opts.simulation.snapshot() : { flakes: [], balls: [], snowmen: [] };
+      return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
+        objects: snap.balls.length + snap.snowmen.length, backingPixels: 0, regions: 0,
+        status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
+    },
+    dispose: function () {
+      if (disposed) return;
+      disposed = true; mounted = false;
+      unbind();
+      try { if (runtime) runtime.dispose(); } catch (e) { }
+      if (ZU_THEME_ENGINE.runtime === runtime) ZU_THEME_ENGINE.runtime = null;
+      if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
+      
+
+      ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
+        try { delete win[key]; } catch (e) { }
+      });
+      runtime = null; scene = null;
+      ZU_THEME_ENGINE.status = "disposed";
+    }
+  };
+  return api;
+}
+
+function zuThemeCreateEngineRenderer(opts) {
+  if (opts.quality === "eco" || opts.preview === true) return null;
+  try {
+    var r = zuThemeCreatePixiRenderer(opts);
+    if (!r) return null;
+    ZU_THEME_ENGINE.renderer = r;
+    return r;
+  } catch (e) { return null; }
+}
+ 
+var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false, editorVisible: false };
+
+
+
+var zuThemeWinterRows = { glm: "puppy", cat: "penguin", dragon: "reindeer", clawd: "gingerbread", whale: "polarBear", minicrab: "elf" };
+var zuThemeWinterShapes = {
+  puppy: { back: [["e", -13, 17, 9, 12, "S", 0.45]], feet: [["e", -6, 3, 8, 5, "S"], ["e", 6, 3, 8, 5, "F"]],
+    body: [["e", -1, 10, 22, 17, "F"]], front: [["r", 2, 17, 17, 5, 2.5, "R"], ["r", -4, 13, 4.5, 9, 2, "G", 0.22]],
+    paw: { at: [7, 11], parts: [["e", 3, -2, 8, 5.5, "F"]] },
+    head: { at: [3, 24], parts: [["e", -10.5, 0, 7.5, 11, "W", 0.24], ["e", 10.5, 0, 7.5, 11, "W", -0.24], ["e", 0, 0, 22, 19, "F"],
+      ["c", -3.5, -2.2, 2.4, "C"], ["c", 8.5, -2.2, 2.4, "C"], ["c", 0.2, 1.5, 1.5, "K"], ["c", 6.8, 1.5, 1.5, "K"], ["e", 4, -0.6, 3.4, 2.4, "K"],
+      ["p", "R", ["m", -7, 8], ["q", -3, 19, -9, 20], ["q", 3, 16, 7, 8]], ["r", 0, 8, 17, 4.5, 2.2, "F"], ["c", -9.5, 20, 3.2, "F"]] } },
+  penguin: { back: [], feet: [["e", -4, 2, 8, 4, "O"], ["e", 6, 2, 8, 4, "O"]],
+    body: [["e", 0, 15, 24, 26, "N"], ["e", 2, 13, 16, 18, "F"]], front: [["r", 1, 22, 19, 4.5, 2.2, "R"], ["r", -4, 17, 4.5, 8, 1.8, "Y"]],
+    paw: { at: [5, 15], parts: [["e", 5, -2, 7, 13, "N", -0.35]] },
+    head: { at: [1, 29], parts: [["e", 0, 0, 20, 18, "N"], ["e", 2.5, -1.5, 15, 12, "F"], ["c", -1.5, -2.5, 2.1, "C"], ["c", 7.5, -2.5, 2.1, "C"],
+      ["c", 0.5, 1, 1.4, "K"], ["c", 6.5, 1, 1.4, "K"], ["p", "O", ["m", 5, -0.8], ["l", 11.5, -2.2], ["l", 5, -3.8]], ["c", -9, 1, 4.2, "R"]] } },
+  reindeer: { back: [["c", -11, 13, 4.2, "W"]], feet: [["e", -6, 3, 6, 6.5, "K"], ["e", 6, 3, 6, 6.5, "K"]],
+    body: [["e", -1, 11, 23, 17, "B"], ["e", 1, 9, 13, 9, "W"]], front: [["r", 2, 18, 15, 4, 2, "G"], ["c", 7, 15.5, 3, "Y"]],
+    paw: { at: [7, 10], parts: [["e", 3, -2, 6.5, 5.5, "B"]] },
+    head: { at: [3, 25], parts: [["r", -5, 12, 2.8, 12, 1.4, "Y", 0.25], ["r", -7.5, 14, 2.2, 6, 1.1, "Y", 0.8], ["r", 5, 12, 2.8, 12, 1.4, "Y", -0.25], ["r", 7.5, 14, 2.2, 6, 1.1, "Y", -0.8],
+      ["e", 0, 0, 20, 18, "B"], ["e", 5, -3, 12, 9, "W"], ["c", 0.5, 2, 1.5, "K"], ["c", 6.8, 2, 1.5, "K"], ["c", 9.5, -1.2, 3, "R"]] } },
+  gingerbread: { back: [], feet: [["e", -5, 4, 8, 7, "B"], ["e", 5, 4, 8, 7, "B"]],
+    body: [["e", 0, 12, 21, 19, "B"]], front: [["c", 2, 14, 2.2, "R"], ["c", 2, 8.5, 2.2, "G"], ["e", 2, 19, 10, 5, "G"], ["c", 2, 19, 2, "R"]],
+    paw: { at: [8, 13], parts: [["e", 3, 0, 8, 5.5, "B"], ["r", 4.5, 0, 2.2, 5, 1, "F"]] },
+    head: { at: [1, 27], parts: [["e", 0, 0, 20, 18, "B"], ["e", 0, 7.5, 14, 5, "F"], ["c", -2.5, -2, 2.1, "C"], ["c", 7.5, -2, 2.1, "C"],
+      ["c", 0, 1.5, 1.5, "F"], ["c", 6, 1.5, 1.5, "F"], ["c", 0.4, 1.5, 0.8, "K"], ["c", 6.4, 1.5, 0.8, "K"],
+      ["s", "F", 1.6, ["m", 0, -3.2], ["q", 3.2, -6.2, 6.5, -3.2]]] } },
+  polarBear: { back: [["c", -11, 12, 4.5, "S"]], feet: [["e", -6, 3.5, 9, 6.5, "S"], ["e", 6, 3.5, 9, 6.5, "F"]],
+    body: [["e", 0, 11, 24, 19, "F"]], front: [["r", 1, 19, 19, 5, 2.5, "R"], ["r", -4, 14, 4.5, 9, 2, "R", 0.18]],
+    paw: { at: [8, 12], parts: [["e", 3, -1, 8, 6, "F"]] },
+    head: { at: [2, 26], parts: [["c", -8.5, 7.5, 4.2, "F"], ["c", -8.5, 7.5, 2.2, "S"], ["c", 8.5, 7.5, 4.2, "F"], ["c", 8.5, 7.5, 2.2, "S"], ["e", 0, 0, 22, 19, "F"],
+      ["e", 3.5, -2.2, 11, 8, "S"], ["c", -3.2, -2, 2.3, "C"], ["c", 8.5, -2, 2.3, "C"], ["c", 0.2, 1.6, 1.5, "K"], ["c", 6.8, 1.6, 1.5, "K"], ["e", 4.2, -0.8, 3.8, 2.8, "K"],
+      ["p", "G", ["m", -7, 7], ["q", 0, 19, 7, 7]], ["r", 0, 7.2, 15, 3.8, 1.8, "Y"], ["c", 0, 15.5, 3.2, "F"]] } },
+  elf: { back: [], feet: [["e", -4.5, 2.5, 8, 4.5, "B"], ["e", 5.5, 2.5, 8.5, 4.5, "B"]],
+    body: [["p", "G", ["m", -10, 5], ["l", -7, 20], ["l", 7, 20], ["l", 10, 5]], ["r", 0, 11, 17, 3.2, 1, "K"], ["r", 1.5, 11, 4.5, 4.2, 0.8, "Y"]], front: [["e", 0, 19, 18, 6, "R"]],
+    paw: { at: [7, 15], parts: [["e", 2, -1, 7.5, 4.5, "G"], ["c", 5.5, -1, 2.6, "R"]] },
+    head: { at: [0.5, 27], parts: [["p", "W", ["m", -7, -1], ["l", -13.5, 3], ["l", -7, 3.5]], ["p", "W", ["m", 7, -1], ["l", 13.5, 3], ["l", 7, 3.5]], ["e", 0, 0, 18, 16.5, "W"],
+      ["c", -2.8, -2, 2, "C"], ["c", 6.6, -2, 2, "C"], ["c", -0.6, 1.2, 1.4, "K"], ["c", 5, 1.2, 1.4, "K"], ["s", "K", 1.3, ["m", 0, -2.8], ["q", 2.5, -5.2, 5, -2.8]],
+      ["p", "G", ["m", -8, 6], ["q", -2, 18, -10, 19], ["q", 4, 15, 8, 6]], ["r", 0, 6.5, 17, 4, 2, "R"], ["c", -10.5, 19, 2.7, "Y"]] } }
+};
+function zuThemeEnvOwnsSlot() { return !!ZU_THEME_ENV_GUARD.lease || ZU_THEME_ENV_GUARD.covered; }
+function zuThemeEnvAcquire(owner, generation, revoke) {
+  if (typeof owner !== "string" || !owner || typeof MY_GEN !== "number" || generation !== MY_GEN ||
+      (typeof stale === "function" && stale())) return { ok: false, reason: "stale_generation" };
+  if (typeof revoke !== "function") return { ok: false, reason: "invalid_request" };
+  if (ZU_THEME_ENV_GUARD.covered && !(owner === "theme.preview" && ZU_THEME_ENV_GUARD.editorVisible)) return { ok: false, reason: "covered" };
+  if (ZU_THEME_ENV_GUARD.lease) return { ok: false, reason: "lease_busy" };
+  if (typeof PC4_ENV_FX_SLOT === "undefined" || !PC4_ENV_FX_SLOT) return { ok: false, reason: "unavailable" };
+  var holder = PC4_ENV_FX_SLOT.holder;
+  if (holder) {
+    if (owner === "theme.preview") return { ok: false, reason: "lease_busy" };
+    try {
+      if (typeof zuMascotEnvFx === "undefined" || !zuMascotEnvFx || typeof zuMascotEnvFx.ownsSlot !== "function" ||
+          !zuMascotEnvFx.ownsSlot() || typeof zuMascotEnvFxDispose !== "function") return { ok: false, reason: "lease_busy" };
+    } catch (e) { return { ok: false, reason: "lease_busy" }; }
+    try { zuMascotEnvFxDispose(); } catch (e) { return { ok: false, reason: "lease_busy" }; }
+    if (PC4_ENV_FX_SLOT.holder) return { ok: false, reason: "lease_busy" };
+  }
+  var token = Object.freeze({ owner: owner, generation: generation });
+  PC4_ENV_FX_SLOT.holder = token;
+  ZU_THEME_ENV_GUARD.lease = token;
+  ZU_THEME_ENV_GUARD.revoke = revoke;
+  return { ok: true, token: token };
+}
+function zuThemeEnvRelease(token) {
+  if (!token || ZU_THEME_ENV_GUARD.lease !== token) return false;
+  ZU_THEME_ENV_GUARD.lease = null;
+  ZU_THEME_ENV_GUARD.revoke = null;
+  if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder === token) PC4_ENV_FX_SLOT.holder = null;
+  return true;
+}
+function zuThemeEnvSetCovered(generation, covered, editorVisible) {
+  if (typeof MY_GEN !== "number" || generation !== MY_GEN || (typeof stale === "function" && stale()) || typeof covered !== "boolean") return false;
+  ZU_THEME_ENV_GUARD.covered = covered;
+  ZU_THEME_ENV_GUARD.editorVisible = covered && editorVisible === true;
+  
+
+
+  try {
+    if (covered && typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder &&
+        typeof zuMascotEnvFx !== "undefined" && zuMascotEnvFx && typeof zuMascotEnvFx.ownsSlot === "function" && zuMascotEnvFx.ownsSlot()) {
+      zuMascotEnvFxDispose();
+      if (PC4_ENV_FX_SLOT.holder) return false;
+    }
+  } catch (e) { return false; }
+  return true;
+}
+function zuThemeEnvDispose() {
+  if (ZU_THEME_ENV_GUARD.lease) {
+    try { ZU_THEME_ENV_GUARD.revoke("dispose"); } catch (e) { }
+    if (ZU_THEME_ENV_GUARD.lease) return false;
+  }
+  ZU_THEME_ENV_GUARD.covered = false;
+  ZU_THEME_ENV_GUARD.editorVisible = false;
+  return true;
+}
+function zuThemeProductionBroker() {
+  var other = zuThemeLeaseBroker();
+  return {
+    acquire: function (channel, owner, generation, revoke) {
+      return channel === "foreground" ? zuThemeEnvAcquire(owner, generation, revoke) : other.acquire(channel, owner, generation);
+    },
+    release: function (token) {
+      return ZU_THEME_ENV_GUARD.lease === token ? zuThemeEnvRelease(token) : other.release(token);
+    }
+  };
+}
+ 
+function zuThemeCreateHostWatch(opts) {
+  var doc = opts.document, win = opts.window, reader = opts.reader, roots = opts.roots;
+  var started = false, disposed = false, focused = false, frame = null, frameEpoch = 0, mutation = null, resize = null, bindings = [], ancestry = [];
+  var externalObserver = null;
+  
+
+
+  var STRUCTURE_MIN_INTERVAL_MS = 100, lastStructureAt = -Infinity, structureTimer = null, structureTicket = 0;
+  function watchExternal() {
+    if (!externalObserver) return;
+    externalObserver.disconnect();
+    if (doc.head) externalObserver.observe(doc.head, { childList: true });
+    externalObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-zprism-theme"] });
+    ["zprism-theme-style", "zprism-beam", "zprism-rim", "zprism-aura", "zb-prism-caret"].forEach(function (name) {
+      var node = doc.getElementById(name);
+      if (node) externalObserver.observe(node, { childList: true, attributes: true, attributeFilter: ["hidden", "class", "style", "media", "disabled", "id"] });
+    });
+  }
+  function bind(target, type, fn, capture) {
+    bindings.push([target, type, fn, capture]);
+    target.addEventListener(type, fn, capture);
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true; started = false;
+    frameEpoch++;
+    if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
+    if (structureTimer !== null) { try { win.clearTimeout(structureTimer); } catch (e) { } structureTimer = null; }
+    if (mutation) { try { mutation.disconnect(); } catch (e) { } mutation = null; }
+    if (externalObserver) { try { externalObserver.disconnect(); } catch (error) { } externalObserver = null; }
+    if (resize) { try { resize.disconnect(); } catch (e) { } resize = null; }
+    while (bindings.length) {
+      var item = bindings.pop();
+      try { item[0].removeEventListener(item[1], item[2], item[3]); } catch (e) { }
+    }
+    try { reader.invalidate(); } catch (e) { }
+  }
+  function fail() {
+    dispose();
+    try { if (typeof opts.onStopped === "function") opts.onStopped(); } catch (e) { }
+  }
+  function mark(reason, structural) {
+    if (!started || disposed) return;
+    if (structural && reason === "structure") {
+      var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+      var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+      if (now - lastStructureAt < STRUCTURE_MIN_INTERVAL_MS) {
+        if (structureTimer === null) {
+          var sticket = ++structureTicket;
+          structureTimer = win.setTimeout(function () {
+            structureTimer = null;
+            if (sticket !== structureTicket || !started || disposed) return;
+            
+
+            var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+            lastStructureAt = later;
+            try { reader.invalidate(); } catch (e) { fail(); return; }
+            try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+          }, STRUCTURE_MIN_INTERVAL_MS - (now - lastStructureAt));
+        }
+        try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
+        return;
+      }
+      lastStructureAt = now;
+    }
+    if (structural) { try { reader.invalidate(); } catch (e) { fail(); return; } }
+    if (reason !== "text" || structural || doc.visibilityState !== "visible") {
+      try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
+    }
+    if (doc.visibilityState !== "visible") {
+      frameEpoch++;
+      if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
+      return;
+    }
+    if (frame !== null) return;
+    try {
+      var ticket = ++frameEpoch;
+      frame = win.requestAnimationFrame(function () {
+        if (ticket !== frameEpoch) return;
+        frame = null;
+        if (!started || disposed || doc.visibilityState !== "visible") return;
+        if (roots.some(function (root, index) {
+          if (root.isConnected !== true) return true;
+          var parent = root.parentElement, chain = ancestry[index];
+          for (var i = 0; i < chain.length; i++) {
+            if (parent !== chain[i]) return true;
+            parent = parent.parentElement;
+          }
+          return parent !== null;
+        })) {
+          try { reader.invalidate(); } catch (e) { fail(); return; }
+          try { opts.onUnsafe("detached"); } catch (e) { }
+          fail();
+          return;
+        }
+        try { watchExternal(); opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+      });
+    } catch (e) { fail(); }
+  }
+  function start() {
+    if (disposed) return false;
+    if (started) return true;
+    if (!Array.isArray(roots) || !roots.length || roots.length > 4 || typeof opts.onUnsafe !== "function" ||
+        typeof opts.onSnapshot !== "function" || typeof opts.MutationObserver !== "function" || typeof opts.ResizeObserver !== "function") return false;
+    try {
+      ancestry = [];
+      for (var i = 0; i < roots.length; i++) {
+        if (!roots[i] || roots[i] === doc.body || roots[i] === doc.documentElement || roots[i].isConnected !== true || !roots[i].parentElement) return false;
+        var chain = [], parent = roots[i].parentElement;
+        while (parent && chain.length < 128) { chain.push(parent); parent = parent.parentElement; }
+        if (parent || roots.indexOf(roots[i]) !== i || chain.some(function (node) { return roots.indexOf(node) >= 0; })) return false;
+        ancestry.push(chain);
+      }
+      started = true;
+      focused = true;
+      if (doc.documentElement && typeof doc.getElementById === "function") externalObserver = new opts.MutationObserver(function () { mark("external", false); });
+      bind(doc, "visibilitychange", function () { mark("visibility", false); }, false);
+      bind(win, "resize", function () { mark("resize", false); }, false);
+      bind(win, "scroll", function () { mark("scroll", false); }, true);
+      
+      mutation = new opts.MutationObserver(function (records) {
+        
+        if (records && records.length) {
+          records = records.filter(function (record) {
+            var node = record.target;
+            if (!node) return true;
+            if (record.type === "attributes" && record.attributeName === "style" && node.tagName === "I" &&
+              node.style && node.style.length === 1 && node.style[0] === "width" && typeof node.matches === "function" &&
+              node.matches(".zu-rc-mstack > .zu-rc-track > i")) return false;
+            
+
+            if (typeof node.closest === "function" && node.closest(".zu-mascot-stage,[data-zu-theme-layer]")) return false;
+            return true;
+          });
+          if (!records.length) return;
+        }
+        var textOnly = records && records.length && records.every(function (record) {
+          if (record.type === "characterData") return true;
+          if (record.type !== "childList") return false;
+          return Array.prototype.every.call(record.addedNodes, function (node) { return node.nodeType === 3; }) &&
+            Array.prototype.every.call(record.removedNodes, function (node) { return node.nodeType === 3; });
+        });
+        if (textOnly) mark("text", false); else mark("structure", true);
+      });
+      resize = new opts.ResizeObserver(function () { mark("geometry", false); });
+      var resizeObserved = [];
+      function syncResizeTargets() {
+        if (!resize) return;
+        for (var ri = 0; ri < roots.length; ri++) {
+          var rNode = roots[ri];
+          if (!rNode || typeof rNode.querySelectorAll !== "function") continue;
+          var extras = rNode.querySelectorAll('[data-v4-composer-dock-content="true"],[data-composer-layout],[data-status-capsule="git"]');
+          for (var ei = 0; ei < extras.length && ei < 16; ei++) {
+            if (resizeObserved.indexOf(extras[ei]) < 0) {
+              try { resize.observe(extras[ei]); resizeObserved.push(extras[ei]); } catch (err) { }
+            }
+          }
+        }
+      }
+      for (var j = 0; j < roots.length; j++) {
+        mutation.observe(roots[j], { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "hidden", "open", "role", "aria-modal", "aria-hidden", "data-root-workspace-surface"] });
+        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
+        resize.observe(roots[j]);
+      }
+      syncResizeTargets();
+      mark("start", false);
+      return !disposed;
+    } catch (e) { fail(); return false; }
+  }
+  return { start: start, invalidate: mark, dispose: dispose };
+}
+function zuThemeExternalState(doc, win) {
+  try {
+    if (typeof doc.getElementById !== "function") return "unknown";
+    var style = doc.getElementById("zprism-theme-style");
+    var detected = !!(style && style.isConnected && style.sheet && !style.sheet.disabled && style.sheet.cssRules.length &&
+      doc.documentElement.getAttribute("data-zprism-theme") && (!style.media || win.matchMedia(style.media).matches));
+    var names = ["zprism-beam", "zprism-rim", "zprism-aura", "zb-prism-caret"];
+    for (var index = 0; index < names.length; index++) {
+      var node = doc.getElementById(names[index]);
+      if (!node || !node.isConnected || !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      var bounds = node.getBoundingClientRect();
+      if (bounds.width > 0 && bounds.height > 0 && bounds.right > 0 && bounds.bottom > 0 && bounds.left < win.innerWidth && bounds.top < win.innerHeight) return "possible_conflict";
+    }
+    return detected ? "detected" : "none";
+  } catch (error) { return "unknown"; }
+}
+
+
+
+
+
+function zuThemeClipLeavesArea(clip, node) {
+  try {
+    var m = /^inset\((.*)\)$/i.exec(String(clip).trim());
+    if (!m) return true;
+    var body = m[1].trim();
+    if (!body) return true;
+    var parts = body.split(/\s+/).filter(Boolean);
+    if (parts.length > 4) return true;
+    var r = node.getBoundingClientRect(), w = r.width, h = r.height;
+    if (!(w > 0) || !(h > 0)) return false;
+    function px(v, full) {
+      v = String(v).trim();
+      if (/calc\(/i.test(v)) return NaN;                      
+      if (/^-?\d*\.?\d+(px)?$/.test(v)) return parseFloat(v);
+      var pm = /^(-?\d*\.?\d+)%$/.exec(v);
+      if (pm) return parseFloat(pm[1]) / 100 * full;
+      return NaN;
+    }
+    var top = px(parts[0], h), right = parts.length > 1 ? px(parts[1], w) : top,
+        bottom = parts.length > 2 ? px(parts[2], h) : top, left = parts.length > 3 ? px(parts[3], w) : right;
+    if (![top, right, bottom, left].every(Number.isFinite)) return true;
+    return (w - left - right) > 0.5 && (h - top - bottom) > 0.5;
+  } catch (e) { return true; }
+}
+
+function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
+  function visible(node) {
+    if (!node || !node.isConnected || !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    var bounds = node.getBoundingClientRect();
+    return bounds.width > 0 && bounds.height > 0 && bounds.right > 0 && bounds.bottom > 0 && bounds.left < win.innerWidth && bounds.top < win.innerHeight;
+  }
+  try {
+     
+    if (mobile !== false || doc.visibilityState !== "visible") return { verified: false };
+    var roots = doc.querySelectorAll('[data-root-workspace-surface="interactive"]');
+    if (roots.length !== 1 || !visible(roots[0]) || roots[0].closest('[inert],[aria-hidden="true"]')) return { verified: false };
+    var shell = roots[0].querySelector('[data-workspace-shell]');
+    var frame = shell && shell.querySelector('[data-workspace-conversation-frame]');
+    if (!visible(shell) || !visible(frame) || !frame.querySelector('[data-v4-timeline-scroll="true"]')) return { verified: false };
+    var covers = doc.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],[data-testid="settings-page"],[data-settings-content-frame],[data-settings-panel-frame],[data-automations-content],.zu-settings.open,.zu-settings-backdrop,.zu-qd-dlg,webview');
+    if (covers.length > 64) return { verified: false };
+    
+
+
+    function parkedSandbox(node) {
+      return node && node.tagName === "WEBVIEW" && typeof node.closest === "function" &&
+        !!node.closest('[data-sandbox-page-parking="true"]');
+    }
+    var visibleCovers = Array.prototype.filter.call(covers, function (node) { return !parkedSandbox(node) && visible(node); });
+    var covered = visibleCovers.length > 0;
+    var editorVisible = covered && visibleCovers.every(function (node) {
+      return typeof node.matches === "function" && node.matches(".zu-settings.open,.zu-settings-backdrop");
+    }) && visibleCovers.some(function (node) { return node.matches(".zu-settings.open") && !!node.querySelector("[data-theme-preview]"); });
+    return { verified: true, mobile: false, covered: covered, editorVisible: editorVisible, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
+      appearance: doc.documentElement.classList.contains("dark") ? "dark" : "light",
+      reduceMotion: win.matchMedia("(prefers-reduced-motion: reduce)").matches !== false, busy: busy !== false,
+       
+      capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors"].concat(typeof win.AudioContext === "function" ? ["sound"] : []),
+      channels: ["foreground", "interaction"] };
+  } catch (error) { return { verified: false }; }
+}
+
+ 
+function zuThemeNormalizeRadii(raw, width, height) {
+  var w = Math.max(0, Number(width) || 0), h = Math.max(0, Number(height) || 0);
+  var tl = Math.max(0, Number(raw && raw.tl) || 0);
+  var tr = Math.max(0, Number(raw && raw.tr) || 0);
+  var br = Math.max(0, Number(raw && raw.br) || 0);
+  var bl = Math.max(0, Number(raw && raw.bl) || 0);
+  if (w <= 0 || h <= 0) return Object.freeze({ tl: 0, tr: 0, br: 0, bl: 0 });
+   
+  var f = 1;
+  if (tl + tr > w) f = Math.min(f, w / (tl + tr));
+  if (bl + br > w) f = Math.min(f, w / (bl + br));
+  if (tl + bl > h) f = Math.min(f, h / (tl + bl));
+  if (tr + br > h) f = Math.min(f, h / (tr + br));
+  return Object.freeze({ tl: tl * f, tr: tr * f, br: br * f, bl: bl * f });
+}
+
+function zuThemeParseRadii(style, width, height) {
+  if (!style) return zuThemeNormalizeRadii(null, width, height);
+  function parseOne(val, ref) {
+    if (typeof val !== "string" || !val) return 0;
+    var tok = val.trim().split(/\s+/)[0];
+    if (!tok) return 0;
+    if (tok.endsWith("%")) {
+      var pct = parseFloat(tok);
+      return Number.isFinite(pct) ? (pct / 100) * ref : 0;
+    }
+    var px = parseFloat(tok);
+    return Number.isFinite(px) && px > 0 ? px : 0;
+  }
+  var ref = Math.min(width || 0, height || 0);
+  var fallback = parseOne(style.borderRadius, ref);
+  var tl = style.borderTopLeftRadius !== undefined ? parseOne(style.borderTopLeftRadius, ref) : fallback;
+  var tr = style.borderTopRightRadius !== undefined ? parseOne(style.borderTopRightRadius, ref) : fallback;
+  var br = style.borderBottomRightRadius !== undefined ? parseOne(style.borderBottomRightRadius, ref) : fallback;
+  var bl = style.borderBottomLeftRadius !== undefined ? parseOne(style.borderBottomLeftRadius, ref) : fallback;
+  return zuThemeNormalizeRadii({ tl: tl, tr: tr, br: br, bl: bl }, width, height);
+}
+
+function zuThemeTopProfileY(x, rect, radii) {
+  var xL = rect.x, xR = rect.x + rect.width, yT = rect.y;
+  var tl = radii ? radii.tl : 0, tr = radii ? radii.tr : 0;
+  if (tl > 0.01 && x < xL + tl) {
+    var uL = Math.max(-1, Math.min(0, (x - (xL + tl)) / tl));
+    return yT + tl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+  }
+  if (tr > 0.01 && x > xR - tr) {
+    var uR = Math.max(0, Math.min(1, (x - (xR - tr)) / tr));
+    return yT + tr * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+  }
+  return yT;
+}
+
+function zuThemeBottomProfileY(x, rect, radii) {
+  var xL = rect.x, xR = rect.x + rect.width, yB = rect.y + rect.height;
+  var bl = radii ? radii.bl : 0, br = radii ? radii.br : 0;
+  if (bl > 0.01 && x < xL + bl) {
+    var uL = Math.max(-1, Math.min(0, (x - (xL + bl)) / bl));
+    return yB - bl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+  }
+  if (br > 0.01 && x > xR - br) {
+    var uR = Math.max(0, Math.min(1, (x - (xR - br)) / br));
+    return yB - br * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+  }
+  return yB;
+}
+
+function zuThemeFindComposerShell(composer, visibleFn, win) {
+  if (!composer || typeof composer.querySelector !== "function") return null;
+  var surface = composer.querySelector(".chat-composer-input-surface");
+  if (!visibleFn(surface)) return null;
+  
+
+  var isHighspeed = typeof surface.getAttribute === "function" && surface.getAttribute("data-highspeed-composer") === "true";
+  var surfStyle = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(surface) : null;
+  var bgText = surfStyle && typeof surfStyle.backgroundColor === "string" ? surfStyle.backgroundColor.trim() : "";
+  var surfBg = !!bgText && bgText !== "transparent" && !/,\s*0(?:\.0+)?\s*\)$/.test(bgText);
+  if (isHighspeed || surfBg) return surface;
+  var inner = typeof surface.querySelector === "function" ? surface.querySelector("[data-composer-layout]") : null;
+  if (inner && visibleFn(inner)) return inner;
+  return surface;
+}
+
+
+
+function zuThemeHostSnapshot(observation) {
+  function fail(reason) { return { ok: false, reason: reason }; }
+  if (!observation || observation.hostId !== "zcode" || observation.mobile !== false) return fail("unsupported_host");
+  if (observation.visible !== true) return fail("hidden");
+  if (observation.focused !== true) return fail("blur");
+  if (observation.covered !== false || observation.modal !== false || observation.viewKind !== "workspace") return fail("covered");
+  var viewport = observation.viewport;
+  if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) || viewport.width <= 0 || viewport.height <= 0 || !Number.isFinite(viewport.width * viewport.height) ||
+      !Number.isSafeInteger(observation.rev) || observation.rev < 0 || !Array.isArray(observation.surfaces) || observation.surfaces.length > 64 ||
+      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 32 ||
+      !Array.isArray(observation.capabilities) || observation.capabilities.length > 64 ||
+      !observation.capabilities.every(function (value) { return typeof value === "string"; }) ||
+      !Array.isArray(observation.channels) || observation.channels.length > 16 ||
+      !observation.channels.every(function (value) { return typeof value === "string"; }) ||
+      (observation.appearance !== "light" && observation.appearance !== "dark")) return fail("no_surface");
+  var protectedRects = [];
+  for (var j = 0; j < observation.protectedRects.length; j++) {
+    var protectedRect = observation.protectedRects[j];
+    if (!protectedRect || ![protectedRect.x, protectedRect.y, protectedRect.width, protectedRect.height].every(Number.isFinite) ||
+        protectedRect.width < 0 || protectedRect.height < 0 || !Number.isFinite(protectedRect.x + protectedRect.width) ||
+        !Number.isFinite(protectedRect.y + protectedRect.height)) return fail("no_surface");
+    protectedRects.push(Object.freeze({ x: protectedRect.x, y: protectedRect.y, width: protectedRect.width, height: protectedRect.height }));
+  }
+  function subtract(box, p, dock) {
+    var left = Math.max(box.x, p.x), top = Math.max(box.y, p.y);
+    var r = Math.min(box.right, p.x + p.width), b = Math.min(box.bottom, p.y + p.height);
+    if (!(r > left && b > top)) return [box];
+    var next = [];
+    if (dock) {
+      
+      if (left > box.x) next.push({ x: box.x, y: box.y, right: left, bottom: box.bottom });
+      if (r < box.right) next.push({ x: r, y: box.y, right: box.right, bottom: box.bottom });
+      if (top > box.y) next.push({ x: left, y: box.y, right: r, bottom: top });
+      if (b < box.bottom) next.push({ x: left, y: b, right: r, bottom: box.bottom });
+      return next;
+    }
+    if (top > box.y) next.push({ x: box.x, y: box.y, right: box.right, bottom: top });
+    if (b < box.bottom) next.push({ x: box.x, y: b, right: box.right, bottom: box.bottom });
+    if (left > box.x) next.push({ x: box.x, y: top, right: left, bottom: b });
+    if (r < box.right) next.push({ x: r, y: top, right: box.right, bottom: b });
+    return next;
+  }
+  var surfaces = [], ids = Object.create(null);
+  var layeredOut = [], hasLayered = false;
+  function freezeOccluders(list) {
+    var out = [];
+    if (!Array.isArray(list)) return Object.freeze(out);
+    for (var oi = 0; oi < list.length && out.length < 32; oi++) {
+      var o = list[oi];
+      if (!o || ![o.x, o.y, o.width, o.height].every(Number.isFinite) || o.width <= 0 || o.height <= 0) continue;
+      out.push(Object.freeze({
+        role: typeof o.role === "string" ? o.role : "solid",
+        x: o.x, y: o.y, width: o.width, height: o.height,
+        radii: zuThemeNormalizeRadii(o.radii, o.width, o.height)
+      }));
+    }
+    return Object.freeze(out);
+  }
+  for (var i = 0; i < observation.surfaces.length; i++) {
+    var surface = observation.surfaces[i], rect = surface && surface.rect;
+    if (!surface || typeof surface.id !== "string" || !/^[a-zA-Z0-9._-]{1,80}$/.test(surface.id) || ids[surface.id] ||
+        surface.connected !== true || surface.visible !== true || surface.inert !== false || surface.legal !== true ||
+        !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 || !rect ||
+        ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0 ||
+        !Number.isFinite(rect.x + rect.width) || !Number.isFinite(rect.y + rect.height)) continue;
+    var x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+    var right = Math.min(viewport.width, rect.x + rect.width), bottom = Math.min(viewport.height, rect.y + rect.height);
+    if (!(right > x && bottom > y)) continue;
+    ids[surface.id] = true;
+    if (surface.layered === true) {
+      hasLayered = true;
+      var lBounds = Object.freeze({ x: x, y: y, width: right - x, height: bottom - y });
+      var lRadii = zuThemeNormalizeRadii(surface.radii, lBounds.width, surface.shellHeight || lBounds.height);
+      var lSpan = surface.supportSpan && Number.isFinite(surface.supportSpan.left) && Number.isFinite(surface.supportSpan.right)
+        ? Object.freeze({ left: Math.max(x, surface.supportSpan.left), right: Math.min(right, surface.supportSpan.right) })
+        : Object.freeze({ left: x, right: right });
+      var lAllowed = surface.allowed ? Object.freeze({
+        snow: surface.allowed.snow !== false,
+        pet: surface.allowed.pet !== false,
+        vehicle: surface.allowed.vehicle !== false,
+        snowball: surface.allowed.snowball !== false,
+        snowman: surface.allowed.snowman !== false,
+        maxConcurrentActors: Number.isInteger(surface.allowed.maxConcurrentActors) ? surface.allowed.maxConcurrentActors : 6
+      }) : Object.freeze({ snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 });
+      var lItem = {
+        id: surface.id, sourceId: surface.id, epoch: surface.epoch,
+        paneKey: typeof surface.paneKey === "string" ? surface.paneKey : null,
+        kind: surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "ledge" : "floor"),
+        role: typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground")),
+        subtype: typeof surface.subtype === "string" ? surface.subtype : null,
+        layerKey: typeof surface.layerKey === "string" ? surface.layerKey : (surface.role || "ground"),
+        rect: lBounds, radii: lRadii, supportSpan: lSpan,
+        occluders: freezeOccluders(surface.occluders),
+        allowed: lAllowed,
+        maxDepth: Number.isFinite(surface.maxDepth) && surface.maxDepth > 0 ? surface.maxDepth : null,
+        degradeReason: typeof surface.degradeReason === "string" ? surface.degradeReason : null
+      };
+      layeredOut.push(Object.freeze(lItem));
+      continue;
+    }
+    var pieces = [{ x: x, y: y, right: right, bottom: bottom }];
+    for (var k = 0; k < protectedRects.length; k++) {
+      var p = protectedRects[k], next = [];
+      for (var n = 0; n < pieces.length; n++) {
+        next.push.apply(next, subtract(pieces[n], p, surface.dockIndex === k));
+      }
+      if (next.length > 128) return fail("no_surface");
+      pieces = next;
+    }
+    pieces.sort(function (a, b) { return a.y - b.y || a.x - b.x || a.bottom - b.bottom || a.right - b.right; });
+    for (var m = 0; m < pieces.length; m++) {
+      var piece = pieces[m];
+      var dock = Number.isInteger(surface.dockIndex) && protectedRects[surface.dockIndex];
+      var ledge = dock && piece.bottom === dock.y && piece.x >= dock.x && piece.right <= dock.x + dock.width;
+      var anchor = null;
+      if (dock && dock.width > 0 && dock.height > 0) {
+        if (piece.x === dock.x && piece.right === dock.x + dock.width) {
+          if (ledge) anchor = "dock-top";
+          else if (piece.bottom === bottom && piece.y === dock.y + dock.height) anchor = "dock-bottom";
+        } else if (piece.bottom === bottom) {
+          if (piece.x === x && piece.right === dock.x) anchor = "dock-left";
+          else if (piece.x === dock.x + dock.width && piece.right === right) anchor = "dock-right";
+        }
+      }
+      if (surface.contour && piece.bottom !== bottom) continue;
+      surfaces.push({ sourceId: surface.id, epoch: surface.epoch, anchor: anchor, raised: surface.raised, contour: surface.contour, kind: surface.kind === "ledge" || ledge ? "ledge" : "floor",
+        rect: { x: piece.x, y: piece.y, width: piece.right - piece.x, height: piece.bottom - piece.y } });
+      if (surfaces.length > 128) return fail("no_surface");
+    }
+  }
+  if (!surfaces.length && !layeredOut.length) return fail("no_surface");
+  surfaces.sort(function (a, b) { return b.rect.width * b.rect.height - a.rect.width * a.rect.height || (a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : 0); });
+  var unique = [];
+  for (var q = 0; q < surfaces.length; q++) {
+    var candidate = surfaces[q], cr = candidate.rect;
+    var remaining = [{ x: cr.x, y: cr.y, right: cr.x + cr.width, bottom: cr.y + cr.height }];
+    for (var u = 0; u < unique.length; u++) {
+      var rest = [];
+      for (var z = 0; z < remaining.length; z++) rest.push.apply(rest, subtract(remaining[z], unique[u].rect));
+      if (rest.length > 128) return fail("no_surface");
+      remaining = rest;
+    }
+    remaining.sort(function (a, b) { return (b.right - b.x) * (b.bottom - b.y) - (a.right - a.x) * (a.bottom - a.y) || a.y - b.y || a.x - b.x; });
+    for (var v = 0; v < remaining.length; v++) {
+      var region = remaining[v], bounds = Object.freeze({ x: region.x, y: region.y, width: region.right - region.x, height: region.bottom - region.y });
+      var kind = region.bottom === cr.y + cr.height ? candidate.kind : "floor";
+      var stable = candidate.anchor && region.bottom === cr.y + cr.height && region.x === cr.x && region.right === cr.x + cr.width;
+      if (candidate.contour && region.bottom !== cr.y + cr.height) continue;
+      var item = { id: candidate.sourceId + ":" + (stable ? candidate.anchor : [bounds.x, bounds.y, bounds.width, bounds.height].join(",")), sourceId: candidate.sourceId, epoch: candidate.epoch, kind: kind, rect: bounds };
+      if (candidate.raised) item.raised = Object.freeze({ left: candidate.raised.left, right: candidate.raised.right, y: candidate.raised.y });
+      unique.push(Object.freeze(item));
+      if (unique.length > 128) return fail("no_surface");
+    }
+  }
+  var combined = layeredOut.concat(unique);
+  if (!combined.length) return fail("no_surface");
+  var kindOrder = { ledge: 0, capsule: 1, floor: 2 };
+  combined.sort(function (a, b) { return (kindOrder[a.kind] !== undefined ? kindOrder[a.kind] : 2) - (kindOrder[b.kind] !== undefined ? kindOrder[b.kind] : 2); });
+  
+
+  var maxRegions = hasLayered ? 16 : 4;
+  var availableRegions = combined.length;
+  surfaces = combined.slice(0, maxRegions);
+  var sidebar = combined.find(function (region) { return region.sourceId === "sidebar.empty"; });
+  if (sidebar && surfaces.indexOf(sidebar) < 0) {
+    if (surfaces.length < maxRegions) surfaces.push(sidebar);
+    else if (!hasLayered) surfaces[maxRegions - 1] = sidebar;    
+  }
+  function freezeRects(list, limit) {
+    var out = [];
+    if (!Array.isArray(list)) return Object.freeze(out);
+    for (var fi = 0; fi < list.length && out.length < limit; fi++) {
+      var q = list[fi];
+      if (!q || ![q.x, q.y, q.width, q.height].every(Number.isFinite) || q.width <= 0 || q.height <= 0) continue;
+      var lx = Math.max(0, q.x), ly = Math.max(0, q.y);
+      var rx = Math.min(viewport.width, q.x + q.width), by = Math.min(viewport.height, q.y + q.height);
+      if (rx > lx && by > ly) out.push(Object.freeze({ x: lx, y: ly, width: rx - lx, height: by - ly }));
+    }
+    return Object.freeze(out);
+  }
+  var snowViewport = null;
+  if (observation.snowViewport && [observation.snowViewport.x, observation.snowViewport.y, observation.snowViewport.width, observation.snowViewport.height].every(Number.isFinite)) {
+    var sv = observation.snowViewport;
+    var svX = Math.max(0, sv.x), svY = Math.max(0, sv.y);
+    var svR = Math.min(viewport.width, sv.x + sv.width), svB = Math.min(viewport.height, sv.y + sv.height);
+    if (svR > svX && svB > svY) snowViewport = Object.freeze({ x: svX, y: svY, width: svR - svX, height: svB - svY });
+  }
+  var hardZones = freezeRects(observation.hardZones, 64);
+  var readingZones = freezeRects(observation.readingZones, 96);
+  return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
+    appearance: observation.appearance, reduceMotion: observation.reduceMotion !== false,
+    busy: observation.busy !== false, viewport: Object.freeze({ width: viewport.width, height: viewport.height }),
+    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions, protectedRects: Object.freeze(protectedRects),
+    snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
+    capabilities: Object.freeze(observation.capabilities.slice()), channels: Object.freeze(observation.channels.slice()) }) };
+}
+
+
+
+function zuThemeCreateHostReader(opts) {
+  var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "";
+  function invalidate() {
+    tracked.forEach(function (node) { ids.delete(node); });
+    tracked = []; previous = "";
+  }
+  function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
+  
+
+
+  function measure(el, checkInert) {
+    var r = el.getBoundingClientRect(), left = r.left, top = r.top, right = r.left + r.width, bottom = r.top + r.height;
+    var parent = el, depth = 0, visibleOk = true;
+    if (checkInert === true && typeof el.closest === "function" && el.closest('[inert],[aria-hidden="true"]')) return { rect: null, visible: false };
+    while (parent && depth++ < 128) {
+      var style = win.getComputedStyle(parent), clipX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX || style.overflow || ""),
+        clipY = /^(hidden|clip|scroll|auto)$/.test(style.overflowY || style.overflow || "");
+      if (visibleOk && (!style || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0 ||
+          style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
+      if (visibleOk && style && style.clipPath && style.clipPath !== "none" && !zuThemeClipLeavesArea(style.clipPath, parent)) visibleOk = false;
+      if (clipX || clipY) {
+        var box = parent.getBoundingClientRect();
+        if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
+        if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+      }
+      parent = parent.parentElement;
+    }
+    if (parent) throw new Error("ancestor depth");
+    return { rect: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }, visible: visibleOk };
+  }
+  function rect(el) {
+    var measured = measure(el);
+    return measured.rect;
+  }
+  function visible(el) {
+    if (!el || el.isConnected !== true || typeof el.getBoundingClientRect !== "function" || typeof el.closest !== "function" ||
+        el.closest('[inert],[aria-hidden="true"]')) return false;
+    var measured = measure(el, true);
+    return measured.visible && measured.rect && measured.rect.width > 0 && measured.rect.height > 0;
+  }
+  function read() {
+    try {
+      var gate = opts.readGate();
+      if (!gate || gate.verified !== true) return fail("unverified_view");
+      if (gate.covered === true || gate.modal === true) {
+        var blocked = fail("covered"); blocked.editorVisible = gate.editorVisible === true; return blocked;
+      }
+      if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
+      var scope = gate.scope === undefined ? "workspace" : gate.scope;
+      if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
+      var root = doc.querySelector('[data-root-workspace-surface="interactive"]');
+      if (!visible(root)) return fail("no_surface");
+      var timelines = Array.from(root.querySelectorAll('[data-v4-timeline-scroll="true"]'));
+      if (!timelines.length || timelines.length > 4) return fail("no_surface");
+      var surfaces = [], protectedRects = [], seen = [];
+      var snowViewport = null, hardZones = [], readingZones = [];
+      for (var i = 0; i < timelines.length; i++) {
+        var timeline = timelines[i];
+        if (!visible(timeline)) continue;
+        var composer = timeline.querySelector('[data-v4-composer-dock-content="true"]');
+        if (!visible(composer)) {
+          if (timelines.length === 1) return fail("no_surface");
+          continue;
+        }
+        if (!ids.has(timeline)) { ids.set(timeline, ++nextId); tracked.push(timeline); }
+        seen.push(timeline);
+        var paneEl = typeof timeline.closest === "function" ? timeline.closest("[data-pane-id]") : null;
+        var paneKey = (paneEl && typeof paneEl.getAttribute === "function" && paneEl.getAttribute("data-pane-id")) || ("pane-" + ids.get(timeline));
+        var bounds = rect(timeline), dock = rect(composer), area = bounds;
+        if (scope === "composer") {
+          var left = Math.max(bounds.x, dock.x - 64), top = Math.max(bounds.y, dock.y - 64);
+          var right = Math.min(bounds.x + bounds.width, dock.x + dock.width + 64);
+          var bottom = Math.min(bounds.y + bounds.height, dock.y + dock.height + 64);
+          if (right <= left || bottom <= top) continue;
+          area = { x: left, y: top, width: right - left, height: bottom - top };
+        }
+        var svBox = scope === "composer" ? area : { x: bounds.x, y: bounds.y, width: Math.max(0, bounds.width - 16), height: Math.min(bounds.height, win.innerHeight - bounds.y) };
+        if (svBox.width > 0 && svBox.height > 0) {
+          if (!snowViewport) snowViewport = svBox;
+          else {
+            var uL = Math.min(snowViewport.x, svBox.x), uT = Math.min(snowViewport.y, svBox.y);
+            var uR = Math.max(snowViewport.x + snowViewport.width, svBox.x + svBox.width);
+            var uB = Math.max(snowViewport.y + snowViewport.height, svBox.y + svBox.height);
+            snowViewport = { x: uL, y: uT, width: uR - uL, height: uB - uT };
+          }
+        }
+        var card = zuThemeFindComposerShell(composer, visible, win), hasCard = visible(card);
+        if (hasCard) {
+          var box = rect(card), leftEdge = Math.max(area.x, box.x), rightEdge = Math.min(area.x + area.width, box.x + box.width);
+          var cardStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(card) : null;
+          var cardRadii = zuThemeParseRadii(cardStyle, box.width, box.height);
+          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="v4-queue"]');
+          if (capsules.length > 32) return fail("no_surface");
+          var composerOccluders = [], capsuleEntries = [], minCapTop = box.y;
+          for (var c = 0; c < capsules.length; c++) {
+            if (!visible(capsules[c])) continue;
+            var cap = rect(capsules[c]);
+            if (cap.y >= box.y || cap.y + cap.height < box.y - 96 || cap.x >= rightEdge || cap.x + cap.width <= leftEdge) continue;
+            var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
+            var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
+            var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
+            hardZones.push(cap);
+            composerOccluders.push({ role: capId ? ("capsule." + capId) : "queue", x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
+            if (cap.y < minCapTop) minCapTop = cap.y;
+             
+            if (capId === "git") {
+              if (!ids.has(capsules[c])) { ids.set(capsules[c], ++nextId); tracked.push(capsules[c]); }
+              seen.push(capsules[c]);
+              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId });
+            }
+          }
+          var limit = bounds.x + bounds.width - 16, base = Math.min(bounds.y + bounds.height, win.innerHeight);
+          var compRight = Math.min(rightEdge, limit);
+          var ledgeSky = Math.max(area.y, Math.min(box.y - 64, minCapTop - 28));
+          if (compRight - leftEdge >= 12 && box.y - ledgeSky >= 12) {
+            var cInsetL = Math.min(cardRadii.tl * 0.45, 14), cInsetR = Math.min(cardRadii.tr * 0.45, 14);
+            surfaces.push({
+              id: "timeline." + ids.get(timeline) + ".composer", epoch: ids.get(timeline), paneKey: paneKey,
+              connected: true, visible: true, inert: false, legal: true, layered: true,
+              kind: "ledge", role: "composer", layerKey: "composer",
+              rect: { x: leftEdge, y: ledgeSky, width: compRight - leftEdge, height: box.y - ledgeSky },
+              shellHeight: box.height, radii: cardRadii,
+              supportSpan: { left: leftEdge + cInsetL, right: compRight - cInsetR },
+              occluders: composerOccluders,
+              allowed: { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 }
+            });
+          }
+          for (var ce = 0; ce < capsuleEntries.length; ce++) {
+            var entry = capsuleEntries[ce], cr = entry.rect, crd = entry.radii;
+            var capSky = Math.max(bounds.y, cr.y - 48);
+            var flatL = cr.x + crd.tl, flatR = cr.x + cr.width - crd.tr;
+            var flatW = Math.max(0, flatR - flatL);
+            var capPetOk = flatW >= 40, capVehOk = flatW >= 58;
+            var degradeReason = !capPetOk ? "insufficient-support" : (!capVehOk ? "vehicle-insufficient-support" : null);
+            if (cr.width >= 16 && cr.y - capSky >= 8) {
+              surfaces.push({
+                id: "timeline." + ids.get(timeline) + ".capsule." + entry.id + (ce > 0 ? "." + ce : ""),
+                epoch: ids.get(entry.el), paneKey: paneKey,
+                connected: true, visible: true, inert: false, legal: true, layered: true,
+                kind: "capsule", role: "capsule", subtype: entry.id, layerKey: "capsule",
+                rect: { x: cr.x, y: capSky, width: cr.width, height: cr.y - capSky },
+                shellHeight: cr.height, radii: crd,
+                supportSpan: { left: flatL, right: flatR },
+                occluders: [],
+                maxDepth: Math.min(9.5, Math.max(4.5, cr.height * 0.28)),
+                allowed: { snow: true, pet: capPetOk, vehicle: capVehOk, snowball: false, snowman: false, maxConcurrentActors: 1 },
+                degradeReason: degradeReason
+              });
+            }
+          }
+          if (scope !== "composer" && limit - bounds.x >= 12 && base - bounds.y >= 12) {
+            var groundOccluders = [{ role: "composer", x: box.x, y: box.y, width: box.width, height: box.height, radii: cardRadii }];
+            surfaces.push({
+              id: "timeline." + ids.get(timeline) + ".ground", epoch: ids.get(timeline), paneKey: paneKey,
+              connected: true, visible: true, inert: false, legal: true, layered: true,
+              kind: "floor", role: "ground", layerKey: "ground",
+              rect: { x: bounds.x, y: bounds.y, width: limit - bounds.x, height: base - bounds.y },
+              shellHeight: base - bounds.y, radii: { tl: 0, tr: 0, br: 0, bl: 0 },
+              supportSpan: { left: bounds.x + 6, right: limit - 6 },
+              occluders: groundOccluders,
+              allowed: { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 }
+            });
+          }
+        } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
+          visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
+        protectedRects.push(hasCard ? box : dock);
+        hardZones.push(hasCard ? box : dock);
+        var nodes = timeline.querySelectorAll('[data-v4-timeline-message-layer="true"],:is(button,input,textarea,[contenteditable="true"],[role="menu"],[role="toolbar"],a[href]):not([data-v4-timeline-message-layer="true"] *)');
+        var inspected = 0;
+        for (var j = 0; j < nodes.length; j++) {
+          var node = nodes[j];
+          var inMessage = node.closest && node.closest('[data-v4-timeline-message-layer="true"]');
+          if (inMessage && inMessage !== node) continue;
+          if (++inspected > 128) return fail("no_surface");
+          if (composer.contains(node) || !visible(node)) continue;
+          
+          if (inMessage === node && hasCard && node.querySelectorAll) {
+            var columns = node.querySelectorAll('[data-v4-turn-unit="true"],:scope > [data-v4-timeline-content-column="true"]:not([data-v4-timeline-virtual-history]):not([data-v4-turn-unit])');
+            if (columns.length > 128) return fail("no_surface");
+            if (columns.length) {
+              
+
+
+              var ledgeCapY = Math.min(box.y, minCapTop) - 28;
+              for (var col = 0; col < columns.length; col++) {
+                if (!visible(columns[col])) continue;
+                var colRect = rect(columns[col]);
+                if (colRect.y + colRect.height > ledgeCapY) {
+                  colRect = { x: colRect.x, y: colRect.y, width: colRect.width, height: Math.max(0, ledgeCapY - colRect.y) };
+                }
+                if (colRect.height > 0) protectedRects.push(colRect);
+                
+
+                var addedInner = 0;
+                if (typeof columns[col].querySelectorAll === "function") {
+                  var blocks = columns[col].querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,table,button,[data-testid]");
+                  for (var bi = 0; bi < blocks.length && readingZones.length < 96; bi++) {
+                    var blk = blocks[bi];
+                    if (blk.parentElement && blk.parentElement.closest && blk.parentElement.closest("pre,li,table,button")) continue;
+                    if (!visible(blk)) continue;
+                    var br = rect(blk);
+                    if (br.width <= 0 || br.height <= 0 || br.y + br.height <= bounds.y || br.y >= box.y) continue;
+                    if (br.height > bounds.height * 0.65 && blk.children && blk.children.length > 1) continue;
+                    readingZones.push(br);
+                    addedInner++;
+                  }
+                }
+                if (!addedInner && colRect.height > 0 && readingZones.length < 96) readingZones.push(colRect);
+                if (protectedRects.length > 31) return fail("no_surface");
+              }
+              continue;
+            }
+          }
+          var nr = rect(node);
+          protectedRects.push(nr);
+          if (hardZones.length < 64) hardZones.push(nr);
+          if (protectedRects.length > 31) return fail("no_surface");
+        }
+        var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
+        protectedRects.push(sb);
+        if (hardZones.length < 64) hardZones.push(sb);
+      }
+      if (!surfaces.length) return fail("no_surface");
+      if (scope === "window") {
+        var scroll = root.querySelector('[data-workspace-sidebar-panel="true"] [data-testid="sidebar-task-list-region"] .overflow-y-auto.overflow-x-hidden');
+        if (visible(scroll) && scroll.children.length === 1 && visible(scroll.firstElementChild)) {
+          var list = rect(scroll), content = rect(scroll.firstElementChild);
+          var edge = list.y + list.height - 8, start = Math.max(list.y, content.y + content.height + 8);
+          if (edge - start >= 32 && list.width >= 48 && doc.elementFromPoint(list.x + 16, edge - 1) === scroll &&
+              doc.elementFromPoint(list.x + 16, start + 1) === scroll) {
+            if (!ids.has(scroll)) { ids.set(scroll, ++nextId); tracked.push(scroll); }
+            seen.push(scroll);
+            surfaces.push({ id: "sidebar.empty", epoch: ids.get(scroll), connected: true, visible: true, inert: false, legal: true,
+              rect: { x: list.x + 4, y: start, width: 24, height: edge - start } });
+          }
+        }
+      }
+      var observation = { hostId: "zcode", mobile: gate.mobile, visible: doc.visibilityState === "visible", focused: doc.visibilityState === "visible",
+        covered: gate.covered, modal: gate.modal, viewKind: gate.viewKind, appearance: gate.appearance,
+        reduceMotion: gate.reduceMotion, busy: gate.busy, viewport: { width: win.innerWidth, height: win.innerHeight },
+        surfaces: surfaces, protectedRects: protectedRects, snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
+        capabilities: gate.capabilities, channels: gate.channels };
+      
+      var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
+      var key = JSON.stringify(keyObservation);
+      if (key !== previous) { rev++; previous = key; }
+      observation.rev = rev;
+      var result = zuThemeHostSnapshot(observation);
+      if (!result.ok) return fail(result.reason);
+      tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
+      return result;
+    } catch (e) { return fail("no_surface"); }
+  }
+  function isCurrent(snapshot) { var result = read(); return !!(result.ok && snapshot && result.snapshot.rev === snapshot.rev); }
+  return { read: read, isCurrent: isCurrent, invalidate: invalidate };
+}
+ 
+function zuThemeNativeProvider() {
+  return {
+    manifest: {
+      schemaVersion: 1, version: "1.0.0", engineApi: 1, requiresPet: false, network: false,
+      assets: [], id: "builtin.native", name: { zh: "原生外观", en: "Native" },
+      supportedHosts: ["native-any"], channels: [], capabilities: [], settingsKey: null
+    },
+    validateSettings: function (settings) {
+      return !!settings && typeof settings === "object" && !Array.isArray(settings) && Object.keys(settings).length === 0;
+    },
+    create: function () {
+      return { prepare: function () {}, mount: function () {}, dispose: function () {} };
+    }
+  };
+}
+function zuThemePaintSnowThumbnail(canvas) {
+  var seed = 42, ctx = canvas.getContext("2d");
+  var scene = zuSnowCreateSimulation({ width: 240, height: 96, maxDepth: 10, preview: true,
+    rng: function () { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; },
+    surfaces: [{ id: "thumbnail", epoch: 0, x0: 0, x1: 240, top: 0, baseY: 96, legal: true }] });
+  scene.configure({ density: 340, flakeSize: 1.35, wind: 0, busy: false });
+  scene.seedStatic();
+  ctx.setTransform(canvas.width / 240, 0, 0, canvas.height / 96, 0, 0);
+  ctx.clearRect(0, 0, 240, 96);
+  zuThemePaintSnow(ctx, scene.snapshot(), false);
+}
+
+function zuThemeHexRgb(hex) {
+  if (typeof hex !== "string" || hex.length < 7 || hex[0] !== "#") return [255, 255, 255];
+  return [parseInt(hex.slice(1, 3), 16) || 0, parseInt(hex.slice(3, 5), 16) || 0, parseInt(hex.slice(5, 7), 16) || 0];
+}
+function zuThemeRgba(hex, alpha) {
+  var base = typeof hex === "string" && hex.length >= 7 && hex[0] === "#" ? hex.slice(0, 7) : ZU_TOKENS.scene["env-snow-crystal"];
+  var aa = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, "0");
+  return base + aa;
+}
+function zuThemeMix(hexA, hexB, t) {
+  var a = zuThemeHexRgb(hexA), b = zuThemeHexRgb(hexB);
+  var ch = function (i) { return Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, "0"); };
+  return "#" + ch(0) + ch(1) + ch(2);
+}
+function zuThemeBrighten(hex, whiteFraction) {
+  var a = zuThemeHexRgb(hex);
+  var ch = function (i) { return Math.round(a[i] + (255 - a[i]) * whiteFraction).toString(16).padStart(2, "0"); };
+  return "#" + ch(0) + ch(1) + ch(2);
+}
+
+function zuThemePaintSnow(ctx, snapshot, light) {
+  
+
+  var bodyColor = ZU_TOKENS.scene["env-snow-crystal"];
+  var shadeColor = ZU_TOKENS.scene["env-snow-ground"];
+  var rimColor = ZU_TOKENS.scene["env-sun"];
+  var pureWhite = zuThemeBrighten(bodyColor, 0.94);
+  var coolMid = zuThemeMix(bodyColor, pureWhite, light ? 0.62 : 0.48);
+  var coolBot = ZU_TOKENS.scene["env-rain"] ? zuThemeMix(shadeColor, ZU_TOKENS.scene["env-rain"], light ? 0.32 : 0.44) : shadeColor;
+  var hasGrad = typeof ctx.createRadialGradient === "function";
+  var hasLinGrad = typeof ctx.createLinearGradient === "function";
+  snapshot.piles.forEach(function (pile) {
+    function strip(left, right, base) {
+      if (!(right > left)) return;
+      var first = 0, end = pile.heights.length;
+      while (first < end && pile.binEdges && pile.binEdges[first][1] <= left) first++;
+      while (end > first && pile.binEdges && pile.binEdges[end - 1][0] >= right) end--;
+      if (end <= first) return;
+      var idx = first;
+      while (idx < end) {
+        while (idx < end && !(pile.heights[idx] > 0.02)) idx++;
+        if (idx >= end) break;
+        var segS = idx;
+        while (idx < end && pile.heights[idx] > 0.02) idx++;
+        var segE = idx, n = segE - segS, maxH = 0;
+        var xs = [], ys = [];
+        for (var r = 0; r < n; r++) {
+          var raw = pile.heights[segS + r];
+          var wSum = 0, vSum = 0, kern = [1, 4, 6, 4, 1];
+          for (var k = -2; k <= 2; k++) {
+            var jj = r + k;
+            if (jj < 0 || jj >= n) continue;
+            wSum += kern[k + 2]; vSum += pile.heights[segS + jj] * kern[k + 2];
+          }
+          var sm = raw * 0.65 + (wSum > 0 ? vSum / wSum : raw) * 0.35;
+          var bl = pile.binEdges ? pile.binEdges[segS + r][0] : pile.x0 + (segS + r) * pile.binWidth;
+          var br = pile.binEdges ? pile.binEdges[segS + r][1] : Math.min(right, bl + pile.binWidth);
+          xs.push(Math.max(left, Math.min(right, (bl + br) * 0.5)));
+          ys.push(sm);
+          if (sm > maxH) maxH = sm;
+        }
+        if (!(maxH > 0.02)) continue;
+        var xStart = Math.max(left, pile.binEdges ? pile.binEdges[segS][0] : pile.x0 + segS * pile.binWidth);
+        var xEnd = Math.min(right, pile.binEdges ? pile.binEdges[segE - 1][1] : pile.x0 + segE * pile.binWidth);
+        if (hasLinGrad) {
+          var lg = ctx.createLinearGradient(0, base - maxH, 0, base);
+          lg.addColorStop(0, pureWhite);
+          lg.addColorStop(0.55, coolMid);
+          lg.addColorStop(1, coolBot);
+          ctx.fillStyle = lg;
+        } else ctx.fillStyle = coolMid;
+        ctx.globalAlpha = 0.96;
+        ctx.beginPath(); ctx.moveTo(xStart, base);
+        if (segS === first) ctx.lineTo(xStart, base - ys[0]);
+        for (var j = 0; j < n; j++) {
+          var px = xs[j], py = base - ys[j];
+          if (j === 0 && segS > first && typeof ctx.quadraticCurveTo === "function") ctx.quadraticCurveTo(xStart, py, px, py);
+          else if (j > 0 && typeof ctx.quadraticCurveTo === "function") {
+            var mx = (xs[j - 1] + px) * 0.5, my = (base - ys[j - 1] + py) * 0.5;
+            ctx.quadraticCurveTo(xs[j - 1], base - ys[j - 1], mx, my);
+          } else ctx.lineTo(px, py);
+        }
+        ctx.lineTo(xs[n - 1], base - ys[n - 1]);
+        if (segE === end) ctx.lineTo(xEnd, base - ys[n - 1]);
+        ctx.lineTo(xEnd, base); ctx.closePath(); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (pile.baseProfile && !pile.raised) {
+       
+      var idxP = 0, all = pile.heights.length;
+      while (idxP < all) {
+        while (idxP < all && !(pile.heights[idxP] > 0.02)) idxP++;
+        if (idxP >= all) break;
+        var sP = idxP;
+        while (idxP < all && pile.heights[idxP] > 0.02) idxP++;
+        var eP = idxP, maxH = 0;
+        for (var q = sP; q < eP; q++) if (pile.heights[q] > maxH) maxH = pile.heights[q];
+        var hasLin = typeof ctx.createLinearGradient === "function";
+        var lgP = hasLin ? ctx.createLinearGradient(0, pile.baseY - maxH, 0, pile.baseY) : null;
+        if (lgP) { lgP.addColorStop(0, pureWhite); lgP.addColorStop(0.55, coolMid); lgP.addColorStop(1, coolBot); ctx.fillStyle = lgP; }
+        else ctx.fillStyle = coolMid;
+        ctx.globalAlpha = 0.96;
+        ctx.beginPath();
+        ctx.moveTo(pile.binEdges[sP][0], pile.baseProfile[sP]);
+        for (var t = sP; t < eP; t++) {
+          ctx.lineTo(pile.binEdges[t][0], pile.baseProfile[t] - pile.heights[t]);
+          ctx.lineTo(pile.binEdges[t][1], pile.baseProfile[t] - pile.heights[t]);
+        }
+        for (var u = eP - 1; u >= sP; u--) ctx.lineTo(pile.binEdges[u][1], pile.baseProfile[u]);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
+    if (!pile.raised) { strip(pile.x0, pile.x1, pile.baseY); return; }
+    var left = Math.max(pile.x0, Math.min(pile.x1, pile.raised.left));
+    var right = Math.max(pile.x0, Math.min(pile.x1, pile.raised.right));
+    strip(pile.x0, left, pile.baseY); strip(left, right, pile.raised.y); strip(right, pile.x1, pile.baseY);
+  });
+   
+  var layerAlpha = [[0.36, 0.56], [0.65, 0.85], [0.88, 1.0]];
+  var snow = ZU_TOKENS.scene["env-snow-crystal"], gold = ZU_TOKENS.scene["env-sun"];
+  var crystalWhite = zuThemeMix(snow, pureWhite, 0.82);
+  var clock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  snapshot.flakes.forEach(function (flake) {
+    var viewportHeight = snapshot.viewport && Number.isFinite(snapshot.viewport.height) ? snapshot.viewport.height : 745;
+    var hNorm = Math.max(0, Math.min(1, 1 - flake.y / viewportHeight));
+    var fade = 0.45 + 0.55 * Math.min(1, hNorm / 0.75);
+    
+
+    var x = flake.x, y = flake.y, size = (flake.visualRadius || flake.radius) * fade;
+    var arm = size * 0.45;
+    var alphaRange = layerAlpha[flake.layer] || layerAlpha[2];
+    var alpha = ((alphaRange[0] + alphaRange[1]) / 2) * fade;
+    if (flake.sparkle) {
+      
+
+      var tw = Number.isFinite(snapshot.clock) ? (0.62 + 0.38 * Math.sin(clock * 4.2 + (flake.phase || 0) * 3)) : 1;
+      var glowR = size * 0.34;
+      if (hasGrad) {
+        var gg = ctx.createRadialGradient(x, y, 0, x, y, glowR);
+        gg.addColorStop(0, zuThemeRgba(gold, 0.55));
+        gg.addColorStop(1, zuThemeRgba(gold, 0));
+        ctx.globalAlpha = alpha * tw;
+        ctx.fillStyle = gg;
+      } else {
+        ctx.globalAlpha = alpha * 0.65;
+        ctx.fillStyle = gold;
+      }
+      ctx.beginPath(); ctx.arc(x, y, glowR, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = Math.min(1, alpha * tw + 0.18);
+      ctx.strokeStyle = crystalWhite;
+      ctx.lineWidth = Math.max(0.95, size * 0.0354);    
+      var rot = Number.isFinite(flake.rotation) ? flake.rotation : 0;
+      ctx.beginPath();
+      for (var armIndex = 0; armIndex < 6; armIndex++) {
+        var angle = rot + armIndex * Math.PI / 3, cos = Math.cos(angle), sin = Math.sin(angle);
+        ctx.moveTo(x, y); ctx.lineTo(x + cos * arm, y + sin * arm);
+         
+        var chevrons = [[0.20, 0.11], [0.33, 0.095]];
+        for (var chevron = 0; chevron < 2; chevron++) {
+          var frac = chevrons[chevron][0], len = chevrons[chevron][1];
+          var bx = x + cos * size * frac, by = y + sin * size * frac;
+          for (var side = -1; side <= 1; side += 2) {
+            var ba = angle + side * (Math.PI / 3.4);
+            ctx.moveTo(bx, by); ctx.lineTo(bx + Math.cos(ba) * size * len, by + Math.sin(ba) * size * len);
+          }
+        }
+      }
+      ctx.stroke();
+      ctx.globalAlpha = Math.min(1, alpha * tw + 0.22);
+      ctx.fillStyle = pureWhite;
+      ctx.beginPath(); ctx.arc(x, y, size * 0.054, 0, Math.PI * 2); ctx.fill();    
+    } else {
+       
+      if (hasGrad) {
+        var sr = Math.max(1.8, size * 0.34);
+        var sg = ctx.createRadialGradient(x, y, 0, x, y, sr);
+        sg.addColorStop(0, zuThemeRgba(pureWhite, 1));
+        sg.addColorStop(0.32, zuThemeRgba(crystalWhite, 0.72));
+        sg.addColorStop(0.62, zuThemeRgba(gold, 0.18));
+        sg.addColorStop(1, zuThemeRgba(gold, 0));
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.fillStyle = sg;
+        ctx.beginPath(); ctx.arc(x, y, sr, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.fillStyle = snow;
+        ctx.beginPath(); ctx.arc(x, y, Math.max(0.6, size * 0.12), 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+function zuThemePaintPlow(ctx, style, dir, waveMass) {
+  
+
+  var scene = ZU_TOKENS.scene, colors = ZU_TOKENS.color;
+  var storm = scene["env-cloud-storm"], moon = scene["env-moon"] || scene["env-fog"] || storm;
+  var snow = scene["env-snow-crystal"], glass = scene["env-splash"] || scene["env-frost-line"] || snow;
+  var red = colors["c-danger"].fallback, green = colors["c-success"].fallback;
+  var palette = style === "christmas" ? { body: red, trim: scene["env-sun"], accent: green, beacon: scene["env-sun"], blade: scene["env-sun-dawn"], edge: scene["env-sun-dusk"] } :
+    style === "gingerbread" ? { body: scene["env-sun-dusk"], trim: snow, accent: red, beacon: red, blade: snow, edge: red } :
+    style === "ice" ? { body: scene["env-rain"], trim: scene["env-frost"], accent: scene["env-rain"], beacon: snow, blade: scene["env-frost-line"] || scene["env-frost"], edge: scene["env-frost"] } :
+    { body: scene["env-sun"], trim: scene["env-sun-dusk"], accent: storm, beacon: colors["c-warning"].fallback, blade: moon, edge: storm };
+  var tire = storm, hub = moon;
+  var now = Date.now();
+   
+  var bounce = Math.floor(now / 90) % 2 ? 0.8 : -0.8, spin = (now % 450) / 450 * Math.PI * 2;
+  var mirror = dir === -1 ? -1 : 1;
+  function X(v) { return v * mirror; }
+  function Y(v) { return -v + bounce; }
+  function fill(color) { ctx.fillStyle = color; ctx.fill(); }
+  function roundRect(cx, cy, w, h, r, color) {
+    var l = X(cx) - w / 2, t = Y(cy + h / 2), rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) { ctx.roundRect(l, t, w, h, rr); }
+    else {
+      ctx.moveTo(l + rr, t); ctx.lineTo(l + w - rr, t); ctx.arc(l + w - rr, t + rr, rr, -Math.PI / 2, 0);
+      ctx.lineTo(l + w, t + h - rr); ctx.arc(l + w - rr, t + h - rr, rr, 0, Math.PI / 2);
+      ctx.lineTo(l + rr, t + h); ctx.arc(l + rr, t + h - rr, rr, Math.PI / 2, Math.PI);
+      ctx.lineTo(l, t + rr); ctx.arc(l + rr, t + rr, rr, Math.PI, Math.PI * 1.5); ctx.closePath();
+    }
+    fill(color);
+  }
+  function circle(cx, cy, r, color, alpha) {
+    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), r, 0, Math.PI * 2); fill(color); ctx.globalAlpha = 1;
+  }
+  function quad(cx, cy, x, y) { if (ctx.quadraticCurveTo) ctx.quadraticCurveTo(X(cx), Y(cy), X(x), Y(y)); else ctx.lineTo(X(x), Y(y)); }
+  ctx.save();
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  if (style === "ice") ctx.strokeStyle = palette.trim, ctx.lineWidth = 3.2;
+  else { ctx.lineWidth = 0.8; ctx.strokeStyle = palette.edge; }
+
+   
+  if (style === "christmas") {
+    roundRect(-24, 27, 11, 10, 1.5, green);
+    roundRect(-24, 27, 2.5, 10, 0, palette.trim);
+    roundRect(-11, 28, 12, 12, 1.5, palette.trim);
+    roundRect(-11, 28, 2.5, 12, 0, palette.body);
+  } else {
+    ctx.beginPath(); ctx.moveTo(X(-32), Y(24)); quad(-18, 31, -4, 24); ctx.closePath(); fill(snow);
+  }
+
+   
+  roundRect(-18, 16, 32, 16, 3.5, palette.body);
+  if (style === "gingerbread") {
+    [-27, -19, -11].forEach(function (sx) {
+      ctx.save(); ctx.translate(X(sx), Y(13)); if (ctx.rotate) ctx.rotate(0.38);
+      roundRect(0, 0, 3.5, 9, 1, palette.accent); ctx.restore();
+    });
+    roundRect(-18, 23, 32, 3, 1.5, palette.trim);
+    [-26, -18, -10].forEach(function (cx) { circle(cx, 20, 1.8, cx === -18 ? green : palette.accent); });
+  } else if (style === "christmas") {
+    roundRect(-18, 16, 32, 3, 1.2, palette.trim);
+    ctx.strokeStyle = palette.accent; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(X(-18), Y(16), 4.5, 0, Math.PI * 2); ctx.stroke();
+    circle(-18, 20, 1.3, palette.body);
+  } else if (style === "ice") {
+    roundRect(-18, 16, 32, 3.5, 1.5, palette.trim);
+    [-25, -18, -11].forEach(function (sx) { circle(sx, 16, 1.6, snow); });
+  } else {
+    [-27, -19, -11].forEach(function (sx) {
+      ctx.save(); ctx.translate(X(sx), Y(13)); if (ctx.rotate) ctx.rotate(0.38);
+      roundRect(0, 0, 3.5, 9, 1, palette.accent); ctx.restore();
+    });
+  }
+
+   
+  roundRect(11, 19, 24, 22, 4.5, palette.body);
+  roundRect(11, 29.2, 23, 3.5, 1.7, palette.trim);
+  roundRect(15, 22, 12, 10, 2, glass);
+
+   
+  var phase = (now % 520) / 520;
+  circle(12, 33.5, 6.5, palette.beacon, 0.16 + 0.79 * (phase < 0.5 ? phase * 2 : 2 - phase * 2));
+  roundRect(12, 32.5, 5.5, 4.2, 1.5, palette.beacon);
+
+   
+  if (style === "ice") {
+    ctx.strokeStyle = palette.trim; ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.moveTo(X(-35), Y(2)); ctx.lineTo(X(24), Y(2)); quad(30, 2, 31, 8); ctx.stroke();
+    [-20, 14].forEach(function (sx) { roundRect(sx, 5, 3, 6, 1, palette.trim); });
+  } else {
+    roundRect(-4, 7, 60, 5, 2, storm);
+    [-20, 14].forEach(function (wx) {
+      circle(wx, 5.5, 5.5, tire);
+      circle(wx, 5.5, 2.3, hub);
+      ctx.save(); ctx.translate(X(wx), Y(5.5)); if (ctx.rotate) ctx.rotate(-spin);
+      roundRect(0, 0, 3.5, 1, 0, tire); ctx.restore();
+    });
+  }
+
+   
+  roundRect(28, 6, 14, 3.5, 1.5, palette.edge);
+  ctx.beginPath(); ctx.moveTo(X(32), Y(18)); quad(34, 7, 39, 0.5); ctx.lineTo(X(35), Y(0.5));
+  quad(31, 7, 29, 17); ctx.closePath(); fill(palette.blade);
+  ctx.strokeStyle = palette.edge; ctx.lineWidth = 0.8; ctx.stroke();
+   
+  var wm = Number.isFinite(waveMass) ? waveMass : 0;
+  if (wm > 0.6) {
+    var ww = 18 + wm * 1.5, wh = 5 + wm * 0.72;
+    ctx.beginPath(); ctx.moveTo(X(37), Y(0));
+    quad(37 + 0.15 * ww, 0.9 * wh, 37 + 0.45 * ww, wh);
+    quad(37 + 0.78 * ww, 0.65 * wh, 37 + ww, 0);
+    ctx.closePath();
+    ctx.globalAlpha = 0.97; fill(snow);
+    ctx.globalAlpha = 0.7; ctx.strokeStyle = scene["env-snow-ground"]; ctx.lineWidth = 0.6; ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+ 
+function zuThemeCreateRenderer(opts) {
+  var canvas = null, ctx = null, host = null, frame = null, epoch = 0, lastTime = null, lastDraw = null;
+  var disposed = false, active = false, longFrames = 0, bindings = [], animationTime = 0;
+  var drawnFrames = 0, particles = 0, objects = 0, backingPixels = 0, regions = 0;
+  var failedModules = Object.create(null);
+  function paintModule(name, paint, snapshot, light) {
+    if (failedModules[name]) return;
+    ctx.save();
+    try { paint(snapshot, light); }
+    catch (error) { failedModules[name] = true; }
+    finally { ctx.restore(); }
+  }
+  function validHost(value) {
+    if (!value || value.visible !== true || value.focused !== true || !value.viewport ||
+        !Number.isFinite(value.viewport.width) || !Number.isFinite(value.viewport.height) ||
+        value.viewport.width <= 0 || value.viewport.height <= 0 || value.viewport.width > 1000000 || value.viewport.height > 1000000 ||
+        !Array.isArray(value.surfaces) || !value.surfaces.length || value.surfaces.length > 16 ||
+        (value.appearance !== "light" && value.appearance !== "dark")) return false;
+    return value.surfaces.every(function (surface) {
+      var r = surface && surface.rect;
+      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.x >= 0 && r.y >= 0 &&
+        r.width > 0 && r.height > 0 && r.x + r.width <= value.viewport.width && r.y + r.height <= value.viewport.height;
+    });
+  }
+  function visible() {
+    try { return !!opts.document && opts.document.visibilityState === "visible"; }
+    catch (e) { return false; }
+  }
+  function park() {
+    active = false; epoch++; lastTime = null; lastDraw = null;
+    if (frame !== null) { try { opts.window.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
+    try { opts.simulation.park(); } catch (e) { }
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true; park();
+    while (bindings.length) {
+      var binding = bindings.pop();
+      try { binding[0].removeEventListener(binding[1], binding[2]); } catch (e) { }
+    }
+    if (canvas) { try { canvas.remove(); } catch (e) { } }
+    canvas = null; ctx = null; host = null;
+  }
+  function draw() {
+    var snapshot = opts.simulation.drawSnapshot ? opts.simulation.drawSnapshot() : opts.simulation.snapshot(), light = host.appearance === "light";
+    var w = host.viewport.width, h = host.viewport.height;
+    var pureWhite = zuThemeBrighten(ZU_TOKENS.scene["env-snow-crystal"], 0.92);
+    var hasGrad = typeof ctx.createRadialGradient === "function";
+    function paintSnowball(bx, by, br, brot) {
+      if (hasGrad) {
+        var g = ctx.createRadialGradient(bx - br * 0.24, by - br * 0.28, 0, bx, by, br * 1.1);
+        g.addColorStop(0, pureWhite);
+        g.addColorStop(0.55, ZU_TOKENS.scene["env-snow-crystal"]);
+        g.addColorStop(1, zuThemeMix(ZU_TOKENS.scene["env-snow-ground"], ZU_TOKENS.scene["env-rain"], 0.45));
+        ctx.fillStyle = g;
+      } else {
+        ctx.fillStyle = ZU_TOKENS.scene["env-snow-crystal"];
+      }
+      ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+      if (hasGrad && br >= 5) {
+        ctx.save(); ctx.translate(bx, by); ctx.rotate(brot || 0);
+        ctx.fillStyle = zuThemeMix(ZU_TOKENS.scene["env-snow-ground"], ZU_TOKENS.scene["env-rain"], 0.55);
+        for (var sp = 0; sp < 7; sp++) {
+          var sa = sp * 2.399, sr = br * (0.25 + (sp % 3) * 0.22);
+          ctx.globalAlpha = 0.28 + (sp % 2) * 0.14;
+          ctx.beginPath(); ctx.arc(Math.cos(sa) * sr, Math.sin(sa) * sr, Math.max(0.7, br * 0.075), 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore(); ctx.globalAlpha = 1;
+      }
+    }
+    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.save(); ctx.beginPath();
+    host.surfaces.forEach(function (surface) {
+      var r = surface.rect, step = surface.raised;
+      if (!step) { ctx.rect(r.x, r.y, r.width, r.height); return; }
+      var left = Math.max(r.x, Math.min(r.x + r.width, step.left)), right = Math.min(r.x + r.width, Math.max(r.x, step.right));
+      ctx.rect(r.x, r.y, left - r.x, r.height);
+      var raisedTop = Math.min(r.y, step.y - 48);
+      ctx.rect(left, raisedTop, right - left, Math.max(0, step.y - raisedTop));
+      ctx.rect(right, r.y, r.x + r.width - right, r.height);
+    });
+    ctx.clip();
+    zuThemePaintSnow(ctx, snapshot, light);
+    if (snapshot.glints && snapshot.glints.length) paintModule("glints", drawGlints, snapshot, light);
+    ctx.restore();    
+    snapshot.balls.forEach(function (ball) { paintSnowball(ball.x, ball.y, ball.radius, ball.rotation); });
+    if (snapshot.gifts && snapshot.gifts.length) paintModule("gifts", drawGifts, snapshot, light);
+    if (snapshot.buddies && snapshot.buddies.length) paintModule("buddies", drawBuddies, snapshot, light);
+    if (snapshot.cannons && snapshot.cannons.length) paintModule("cannons", drawCannons, snapshot, light);
+    if (snapshot.parachutes && snapshot.parachutes.length) paintModule("parachutes", drawParachutes, snapshot, light);
+    if (snapshot.clumps && snapshot.clumps.length) paintModule("clumps", drawClumps, snapshot, light);
+    if (snapshot.sparkles && snapshot.sparkles.length) paintModule("sparkles", drawSparkles, snapshot, light);
+    if (snapshot.bursts && snapshot.bursts.length) paintModule("bursts", drawBursts, snapshot, light);
+    if (snapshot.prizes && snapshot.prizes.length) paintModule("prizes", drawPrizes, snapshot, light);
+    if (snapshot.auroras && snapshot.auroras.length) paintModule("auroras", drawAuroras, snapshot, light);
+    if (snapshot.meteors && snapshot.meteors.length) paintModule("meteors", drawMeteors, snapshot, light);
+    if (snapshot.trees && snapshot.trees.length) paintModule("trees", drawTrees, snapshot, light);
+    if (snapshot.sleigh) paintModule("sleigh", drawSleigh, snapshot, light);
+    if (snapshot.plow) paintModule("plow", drawPlow, snapshot, light);
+    snapshot.snowmen.forEach(function (man) {
+      ctx.save();
+      var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
+      if (man.wobbleT > 0) {
+        ctx.translate(man.x, man.bottomY + radii[0]);
+        ctx.rotate(Math.sin(man.wobbleT * 24) * 0.1 * (man.wobbleT / 0.45));
+        ctx.translate(-man.x, -(man.bottomY + radii[0]));
+      }
+      var ys = [], y = man.bottomY, previous = 0;
+      radii.forEach(function (radius, index) {
+        if (index) y -= previous + radius * 0.82;
+        ys.push(y); previous = radius;
+      });
+       
+      radii.forEach(function (radius, index) { paintSnowball(man.x, ys[index], radius, index * 1.1); });
+      var dark = ZU_TOKENS.scene["env-cloud-storm"];
+      var wood = zuThemeMix(ZU_TOKENS.scene["env-sun-dusk"], dark, 0.55);
+      var red = ZU_TOKENS.color["c-danger"].fallback;
+      if (radii.length >= 2) {
+        var B = radii[1], by = ys[1];
+         
+        ctx.strokeStyle = wood; ctx.lineWidth = Math.max(1.2, B * 0.09); ctx.lineCap = "round";
+        [-1, 1].forEach(function (sx) {
+          ctx.beginPath(); ctx.moveTo(man.x + sx * B * 0.85, by - B * 0.15); ctx.lineTo(man.x + sx * B * 1.75, by - B * 0.65);
+          ctx.moveTo(man.x + sx * B * 1.4, by - B * 0.45); ctx.lineTo(man.x + sx * B * 1.55, by - B * 0.85); ctx.stroke();
+        });
+         
+        ctx.fillStyle = dark;
+        for (var btn = 0; btn < 3; btn++) {
+          ctx.beginPath(); ctx.arc(man.x, by - B * (0.35 - 0.33 * btn), Math.max(0.8, B * 0.07), 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      var R = radii[radii.length - 1], hy = ys[ys.length - 1];
+       
+      ctx.fillStyle = red;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") ctx.roundRect(man.x - R * 0.85, hy + R * 0.68, R * 1.7, Math.max(1.5, R * 0.3), R * 0.12);
+      else ctx.rect(man.x - R * 0.85, hy + R * 0.68, R * 1.7, Math.max(1.5, R * 0.3));
+      ctx.fill();
+      ctx.save(); ctx.translate(man.x + R * 0.44, hy + R * 0.9); if (ctx.rotate) ctx.rotate(-0.15);
+      ctx.fillStyle = red;
+      ctx.fillRect(-R * 0.14, 0, Math.max(1.2, R * 0.28), Math.max(2, R * 0.72));
+      ctx.restore();
+       
+      ctx.fillStyle = dark;
+      for (var eye = -1; eye <= 1; eye += 2) {
+        ctx.beginPath(); ctx.arc(man.x + eye * R * 0.3, hy - R * 0.22, Math.max(0.9, R * 0.09), 0, Math.PI * 2); ctx.fill();
+      }
+      for (var sm = 0; sm < 5; sm++) {
+        var sa = Math.PI * (0.2 + 0.15 * sm);
+        ctx.beginPath(); ctx.arc(man.x + Math.cos(sa) * R * 0.42, hy + Math.sin(sa) * R * 0.42 + R * 0.05, Math.max(0.65, R * 0.05), 0, Math.PI * 2); ctx.fill();
+      }
+       
+      ctx.fillStyle = ZU_TOKENS.scene["env-heat"] || ZU_TOKENS.scene["env-sun-dusk"];
+      ctx.beginPath(); ctx.moveTo(man.x + R * 0.02, hy - R * 0.06); ctx.lineTo(man.x + R * 0.78, hy + R * 0.04);
+      ctx.lineTo(man.x + R * 0.02, hy + R * 0.12); ctx.closePath(); ctx.fill();
+       
+      ctx.fillStyle = dark;
+      var brimH = Math.max(2.2, R * 0.22), crownH = R * 0.85, bandH = Math.max(1.6, R * 0.18);
+      ctx.fillRect(man.x - R * 0.775, hy - R * 0.88 - brimH / 2, R * 1.55, brimH);
+      ctx.fillRect(man.x - R * 0.5, hy - R * 1.32 - crownH / 2, R * 1.0, crownH);
+      ctx.fillStyle = red;
+      ctx.fillRect(man.x - R * 0.51, hy - R * 1.03 - bandH / 2, R * 1.02, bandH);
+      ctx.restore();
+    });
+    drawnFrames++;
+    particles = snapshot.flakes.length + (snapshot.meteors || []).length;
+    objects = snapshot.balls.length + snapshot.snowmen.length + (snapshot.trees || []).length + (snapshot.gifts || []).length +
+      (snapshot.plow ? 1 : 0) + (snapshot.sleigh ? 1 : 0);
+    backingPixels = canvas.width * canvas.height; regions = host.surfaces.length;
+  }
+   
+
+  function drawTrees(snapshot) {
+    
+
+    var scene = ZU_TOKENS.scene, colors = ZU_TOKENS.color;
+    var leaf = scene["env-leaf"], green = colors["c-success"].fallback, red = colors["c-danger"].fallback;
+    var gold = scene["env-sun"], dawn = scene["env-sun-dawn"], snow = scene["env-snow-crystal"], dark = scene["env-cloud-storm"];
+    var trunkCol = zuThemeMix(scene["env-sun-dusk"], dark, 0.52);
+    var tiers = [
+      [11, 38, 28, zuThemeMix(green, dark, 0.58)],
+      [28, 56, 22, zuThemeMix(green, dark, 0.42)],
+      [46, 72, 15, leaf]
+    ];
+    var ornaments = [
+      [-12, 20, red], [6, 23, gold], [16, 17, scene["env-heat"] || gold],
+      [-8, 37, gold], [9, 41, red], [0, 56, dawn]
+    ];
+    var hangSlots = [[-14, 20], [13, 23], [0, 28], [-11, 36], [11, 40], [-6, 48], [7, 52], [-3, 58], [4, 63]];
+    var animate = !host.reduceMotion && opts.quality !== "eco", hasGrad = typeof ctx.createRadialGradient === "function";
+    var curve = typeof ctx.quadraticCurveTo === "function";
+    snapshot.trees.forEach(function (tree) {
+      var surface = host.surfaces[tree.region];
+      if (!surface || surface.rect.width < 18) return;
+      
+
+      var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
+      var wantScale = (tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14))) * actor;
+      var sc = Math.min(wantScale, Math.max(0.28, (surface.rect.height - 6) / 86), Math.max(0.28, (surface.rect.width - 4) / 58));
+      var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
+        tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
+      var treeX = Math.max(surface.rect.x + 28 * sc, Math.min(surface.rect.x + surface.rect.width - 28 * sc, tree.x));
+      ctx.save();
+      ctx.translate(treeX, tree.baseY);
+      if (sway && ctx.rotate) ctx.rotate(sway);
+      ctx.scale(sc, sc);
+       
+      ctx.fillStyle = trunkCol; ctx.fillRect(-5.5, -14, 11, 14);
+       
+      tiers.forEach(function (tier) {
+        var bY = tier[0], tY = tier[1], hw = tier[2];
+        ctx.fillStyle = tier[3];
+        ctx.beginPath(); ctx.moveTo(0, -tY);
+        if (curve) {
+          ctx.quadraticCurveTo(hw * 0.52, -((bY + tY) * 0.5 - 2), hw, -bY);
+          ctx.quadraticCurveTo(hw * 0.45, -(bY - 2), 0, -(bY + 3.5));
+          ctx.quadraticCurveTo(-hw * 0.45, -(bY - 2), -hw, -bY);
+          ctx.quadraticCurveTo(-hw * 0.52, -((bY + tY) * 0.5 - 2), 0, -tY);
+        } else {
+          ctx.lineTo(hw, -bY); ctx.lineTo(0, -(bY + 3.5)); ctx.lineTo(-hw, -bY);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = dark; ctx.globalAlpha = 0.35; ctx.lineWidth = 1; ctx.stroke();
+         
+        ctx.globalAlpha = 0.82; ctx.strokeStyle = snow; ctx.lineWidth = 2; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(-hw * 0.82, -(bY + 2.2));
+        if (curve) ctx.quadraticCurveTo(-hw * 0.45, -(bY + 1.5), -hw * 0.18, -(bY + 6)); else ctx.lineTo(-hw * 0.18, -(bY + 6));
+        ctx.moveTo(hw * 0.2, -(bY + 5.8));
+        if (curve) ctx.quadraticCurveTo(hw * 0.5, -(bY + 1.2), hw * 0.8, -(bY + 2)); else ctx.lineTo(hw * 0.8, -(bY + 2));
+        ctx.stroke(); ctx.globalAlpha = 1;
+      });
+       
+      ctx.fillStyle = red; ctx.fillRect(-20.5, -9.5, 11, 9.5);
+      ctx.fillStyle = gold; ctx.fillRect(-16.1, -9.5, 2.2, 9.5);
+      ctx.fillStyle = zuThemeMix(green, dark, 0.35); ctx.fillRect(9, -8.6, 10, 8.6);
+      ctx.fillStyle = gold; ctx.fillRect(12.9, -8.6, 2.2, 8.6);
+       
+      ornaments.forEach(function (orn, oi) {
+        var period = 1.1 + (oi % 3) * 0.36;
+        var wave = animate ? 0.5 + 0.5 * Math.sin(animationTime * Math.PI * 2 / period + (tree.phase || 0) + oi * 0.9) : 0.8;
+        var oa = 0.35 + 0.65 * wave;
+        if (hasGrad) {
+          ctx.save(); ctx.globalCompositeOperation = "lighter";
+          var og = ctx.createRadialGradient(orn[0], -orn[1], 0, orn[0], -orn[1], 5.5);
+          og.addColorStop(0, zuThemeRgba(orn[2], 0.9)); og.addColorStop(1, zuThemeRgba(orn[2], 0));
+          ctx.globalAlpha = oa; ctx.fillStyle = og;
+          ctx.beginPath(); ctx.arc(orn[0], -orn[1], 5.5, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
+        ctx.globalAlpha = oa; ctx.fillStyle = orn[2];
+        ctx.beginPath(); ctx.arc(orn[0], -orn[1], 2.3, 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+       
+      if (tree.hungGifts && tree.hungGifts.length) {
+        var gcols = [red, green, gold, snow];
+        tree.hungGifts.forEach(function (hg, hi) {
+          var slot = hangSlots[hi % hangSlots.length], pop = hg.popT > 0 ? 1 + (hg.popT / 0.24) * 0.3 : 1;
+          ctx.save(); ctx.translate(slot[0], -slot[1]); ctx.scale(0.54 * pop, 0.54 * pop);
+          ctx.fillStyle = gcols[hg.style % 4]; ctx.fillRect(-8, -7, 16, 14);
+          ctx.fillStyle = gold; ctx.fillRect(-1.6, -7, 3.2, 14); ctx.fillRect(-8, -1.6, 16, 3.2);
+          ctx.restore();
+        });
+      }
+       
+      var starScale = animate ? 1.04 + 0.1 * Math.sin(animationTime * Math.PI / 0.9 + (tree.phase || 0)) : 1;
+      ctx.save(); ctx.translate(0, -76); ctx.scale(starScale, starScale);
+      ctx.fillStyle = gold; ctx.strokeStyle = dawn; ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (var sv = 0; sv < 10; sv++) {
+        var sa = sv * Math.PI / 5 - Math.PI / 2, sr = sv % 2 === 0 ? 7.2 : 3.2;
+        if (sv === 0) ctx.moveTo(Math.cos(sa) * sr, Math.sin(sa) * sr); else ctx.lineTo(Math.cos(sa) * sr, Math.sin(sa) * sr);
+      }
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+      ctx.restore();
+    });
+  }
+  function drawGifts(snapshot) {
+    
+
+    var scene = ZU_TOKENS.scene, colors = ZU_TOKENS.color;
+    var red = colors["c-danger"].fallback, green = colors["c-success"].fallback, gold = scene["env-sun"];
+    var ink = colors["c-text-inverse"].fallback, cream = scene["env-snow-crystal"], glow = scene["env-heat-glow"];
+    var sizes = [[18, 16], [21, 15], [16, 19], [20, 18]];
+    var themes = [
+      { box: [red, 0.82], lid: [red, 1], ribbon: [gold, 1], dot: [cream, 0.75] },
+      { box: [green, 0.6], lid: [green, 0.85], ribbon: [red, 1], dot: [glow, 0.75] },
+      { box: [gold, 1], lid: [glow, 1], ribbon: [red, 0.88], dot: [cream, 0.75] },
+      { box: [cream, 1], lid: [red, 1], ribbon: [green, 0.85], dot: [red, 0.75] }];
+    function shape(x, y, w, h, r) {
+      var left = x - w / 2, top = -y - h / 2, rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(left, top, w, h, rr);
+      else {
+        ctx.moveTo(left + rr, top); ctx.arc(left + w - rr, top + rr, rr, -Math.PI / 2, 0);
+        ctx.arc(left + w - rr, top + h - rr, rr, 0, Math.PI / 2); ctx.arc(left + rr, top + h - rr, rr, Math.PI / 2, Math.PI);
+        ctx.arc(left + rr, top + rr, rr, Math.PI, Math.PI * 1.5); ctx.closePath();
+      }
+    }
+    function paint(fill, alpha, outline) {
+      ctx.globalAlpha = alpha; ctx.fillStyle = fill; ctx.fill();
+      if (outline !== undefined) { ctx.globalAlpha = outline; ctx.strokeStyle = ink; ctx.lineWidth = 0.6; ctx.stroke(); }
+    }
+    function circle(x, y, r) { ctx.beginPath(); ctx.arc(x, -y, r, 0, Math.PI * 2); }
+    snapshot.gifts.forEach(function (gift) {
+      var style = Number.isInteger(gift.style) ? gift.style : (gift.id || 0), sz = sizes[style % 4], th = themes[style % 4], w = sz[0], h = sz[1];
+      ctx.save(); ctx.translate(gift.x, gift.y + 3 - h / 2); if (gift.rot && ctx.rotate) ctx.rotate(gift.rot);
+      shape(0, 0, w, h, 2.5); paint(th.box[0], th.box[1], 0.16);
+      shape(0, h / 2 - 1.8, w + 2.4, 4.5, 1.5); paint(th.lid[0], th.lid[1], 0.16);
+      [-w * 0.26, w * 0.26].forEach(function (dx) { circle(dx, -h * 0.14, 1.4); paint(th.dot[0], th.dot[1]); });
+      shape(0, 0, 3.6, h + 2.4, 0); paint(th.ribbon[0], th.ribbon[1]);
+      shape(0, -1, w + 1.8, 3.2, 0); paint(th.ribbon[0], th.ribbon[1]);
+      [-1, 1].forEach(function (sx) {
+        ctx.save(); ctx.translate(sx * 3.5, -(h / 2 + 2.6)); ctx.rotate(sx * 0.35);
+        ctx.beginPath(); ctx.ellipse(0, 0, 3.25, 2.1, 0, 0, Math.PI * 2);
+        paint(th.ribbon[0], th.ribbon[1]);
+        ctx.globalAlpha = 0.35; ctx.strokeStyle = cream; ctx.lineWidth = 0.5; ctx.stroke();
+        ctx.restore();
+      });
+      circle(0, h / 2 + 1.8, 2); paint(th.ribbon[0], th.ribbon[1]);
+      ctx.restore();
+    });
+  }
+  function drawMeteors(snapshot) {
+    
+
+
+
+    var scene = ZU_TOKENS.scene, track = drawMeteors.track || (drawMeteors.track = Object.create(null)), seen = Object.create(null);
+    function rnd(seed) { var v = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); }
+    snapshot.meteors.forEach(function (meteor) {
+      var prev = track[meteor.region], vel = { x: 120, y: 3 }, origin = { x: meteor.x, y: meteor.y };
+      if (prev && meteor.age > prev.age) {
+        vel = { x: (meteor.x - prev.x) / (meteor.age - prev.age), y: (meteor.y - prev.y) / (meteor.age - prev.age) }; origin = prev.origin;
+      }
+      track[meteor.region] = { x: meteor.x, y: meteor.y, age: meteor.age, origin: origin }; seen[meteor.region] = true;
+      var fade = meteor.age < 0.45 ? 1 : Math.max(0, 1 - (meteor.age - 0.45) / 0.6), head = scene["env-sun-dawn"];
+      var seed = origin.x * 7.13 + origin.y * 3.71;
+      for (var k = 0; k < 14; k++) {
+        var life = meteor.age - 0.06 * (k + 1);
+        if (!(life >= 0) || life >= 0.5) continue;
+        var s = seed + k * 1.618, golden = rnd(s) < 0.5, gone = life / 0.5;
+        ctx.globalAlpha = (golden ? 0.95 : 1) * (1 - gone);
+        ctx.fillStyle = golden ? scene["env-heat-glow"] : scene["env-snow-crystal"];
+        ctx.beginPath();
+        ctx.arc(meteor.x - vel.x * life + (rnd(s + 0.31) - 0.5) * 8, meteor.y - vel.y * life + (rnd(s + 0.57) - 0.5) * 8,
+          (1.4 + rnd(s + 0.83) * 1.4) * (1 - 0.8 * gone), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.lineCap = "round";
+      ctx.strokeStyle = ctx.shadowColor = scene["env-ripple"]; ctx.shadowBlur = 5;
+      ctx.globalAlpha = 0.72 * fade; ctx.lineWidth = 4.6;
+      ctx.beginPath(); ctx.moveTo(meteor.x - vel.x * 0.36, meteor.y - vel.y * 0.36); ctx.lineTo(meteor.x, meteor.y); ctx.stroke();
+      ctx.strokeStyle = scene["env-snow-crystal"]; ctx.globalAlpha = 0.92 * fade; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(meteor.x - vel.x * 0.36, meteor.y - vel.y * 0.36); ctx.lineTo(meteor.x, meteor.y); ctx.stroke();
+      ctx.globalAlpha = fade; ctx.fillStyle = head; ctx.shadowColor = head; ctx.shadowBlur = 8.5;
+      ctx.beginPath(); ctx.arc(meteor.x, meteor.y, 4.2, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+    });
+    Object.keys(track).forEach(function (key) { if (!seen[key]) delete track[key]; });
+    ctx.globalAlpha = 1;
+  }
+  function drawSleigh(snapshot) {
+    if (!snapshot.sleigh || !host.surfaces[snapshot.sleigh.region]) return;
+    var sleigh = snapshot.sleigh, lane = host.surfaces[sleigh.region].rect, withSanta = sleigh.santa === true;
+    var colors = ZU_TOKENS.color, scene = ZU_TOKENS.scene;
+    function shade(hex, k) {
+      var channel = function (index) { return Math.round(parseInt(hex.slice(index, index + 2), 16) * (1 - k) + parseInt(scene["env-cloud-storm"].slice(index, index + 2), 16) * k).toString(16).padStart(2, "0"); };
+      return "#" + channel(1) + channel(3) + channel(5);
+    }
+    var pal = { brown: shade(scene["env-sun-dusk"], 0.12), darkBrown: shade(scene["env-sun-dusk"], 0.45), midBrown: shade(scene["env-sun-dusk"], 0.3),
+      antler: shade(scene["env-sun-dusk"], 0.6), belly: shade(scene["env-sun-dawn"], 0.15),
+      cream: scene["env-sun-dawn"], red: colors["c-danger"].fallback, deepRed: colors["c-warning"].fallback,
+      gold: scene["env-sun"], green: colors["c-success"].fallback, sack: scene["env-sun-dusk"], white: scene["env-snow-crystal"],
+      face: scene["env-sun-dawn"], ink: scene["env-cloud-storm"] };
+    var animate = !host.reduceMotion && opts.quality !== "eco", time = animate ? animationTime : 0;
+    
+    var rig = withSanta ? [[12, -2, 0.82, "darkBrown", false, 0.10, 0.8], [34, 9, 0.78, "midBrown", false, 0.04, 1.0],
+      [84, 4, 0.76, "darkBrown", false, 0.12, 1.4], [128, 15, 0.74, "brown", true, 0.00, 1.8]] :
+      [[15, 0, 0.82, "darkBrown", false, 0.08, 1.0], [78, 13, 0.72, "brown", true, 0, 2.0]];
+    var skyFlight = sleigh.y < lane.y;
+    var vw = (host.viewport && host.viewport.width) || (lane.x + lane.width);
+    var unit = withSanta ? 0.76 : 0.62;
+    var size = skyFlight ? Math.min(1, vw / (320 * unit)) : Math.min(1, lane.width / (320 * unit), lane.height / (64 * unit));
+    var sdir = sleigh.dir === -1 ? -1 : 1;
+    var sc = unit * size, step = host.surfaces[sleigh.region].raised;
+    var leftPad = (sdir > 0 ? 134 : 178) * sc, rightPad = (sdir > 0 ? 178 : 134) * sc;
+    var boundL = skyFlight ? 0 : lane.x, boundR = skyFlight ? vw : (lane.x + lane.width);
+    var cx = leftPad + rightPad <= (boundR - boundL) ? Math.max(boundL + leftPad, Math.min(boundR - rightPad, sleigh.x)) : (boundL + boundR) * 0.5;
+    var maxCy = step && Number.isFinite(step.y) ? step.y - 44 * sc : lane.y + lane.height - 26 * sc;
+    var minCy = skyFlight ? Math.min(48 * sc, maxCy) : Math.min(lane.y + 30 * sc, maxCy);
+    ctx.translate(cx, Math.max(minCy, Math.min(maxCy, sleigh.y)));
+    var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
+    ctx.scale(sdir * size * unit * actor, -size * unit * actor);
+    function ell(color, x, y, w, h) {
+      ctx.fillStyle = color; ctx.beginPath();
+      if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2);
+      else { ctx.save(); ctx.translate(x, y); ctx.scale(1, h / w); ctx.arc(0, 0, w / 2, 0, Math.PI * 2); ctx.restore(); }
+      ctx.fill();
+    }
+    function circle(color, x, y, r, alpha) {
+      ctx.fillStyle = color; ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+    }
+    function box(color, x, y, w, h, radius) {
+      ctx.fillStyle = color; ctx.beginPath();
+      if (radius && typeof ctx.roundRect === "function") ctx.roundRect(x - w / 2, y - h / 2, w, h, radius); else ctx.rect(x - w / 2, y - h / 2, w, h);
+      ctx.fill();
+    }
+    function turn(x, y, angle, paint) { ctx.save(); ctx.translate(x, y); ctx.rotate(angle); paint(); ctx.restore(); }
+    function poly(color, points) {
+      ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(points[0][0], points[0][1]);
+      for (var p = 1; p < points.length; p++) ctx.lineTo(points[p][0], points[p][1]);
+      ctx.closePath(); ctx.fill();
+    }
+    function part(u, up, down) { return u < up ? u / up : (up + down - u) / down; }
+    var bob = animate ? part(time % 0.9, 0.45, 0.45) : 1;
+    ctx.translate(0, 5 * (bob * 2 - 1)); ctx.rotate(0.04 * (bob * 2 - 1));
+    if (withSanta) { ctx.save(); ctx.globalAlpha = 0.14; ell(pal.gold, -10, 8, 240, 92); ctx.restore(); }
+
+    ctx.strokeStyle = pal.gold; ctx.lineCap = "round"; ctx.lineWidth = 1.6; ctx.beginPath();
+    rig.forEach(function (d) { ctx.moveTo(-46, 12); ctx.quadraticCurveTo((d[0] - 46) * 0.5, d[1] - 6, d[0] + 28 * d[2], d[1] + 8 * d[2]); });
+    ctx.stroke();
+
+    rig.forEach(function (d) {
+      var color = pal[d[3]], legs = [-24, -9, 9, 24], stems = [29, 41], branches = [[9, -0.85, -5], [15, 0.8, 5], [21, -0.75, -5]];
+      ctx.save(); ctx.translate(d[0], d[1]); ctx.scale(d[2], d[2]);
+      poly(pal.cream, [[-31, 5], [-47, 13], [-42, -2]]);
+      stems.forEach(function (x) { turn(x, 23, 0, function () {
+        turn(0, 10, 0.12, function () { box(pal.antler, 0, 0, 3, 24, 1.5); });
+        branches.forEach(function (b) { turn(b[2], b[0], b[1], function () { box(pal.antler, 0, 0, 2.5, 13, 1.2); }); });
+      }); });
+      legs.forEach(function (x, i) {
+        var swing = i % 2 ? -0.72 : 0.72, u = animate ? ((time - d[5] - i * 0.025) % 0.34 + 0.34) % 0.34 : 0.34;
+        turn(x, -10, u < 0.17 ? swing * u / 0.17 : swing * (0.34 - u) / 0.17, function () { box(color, 0, -11, 5, 26, 2); });
+      });
+      ell(color, -2, 0, 67, 34); ell(pal.belly, 1, -6, 43, 14);
+      ell(color, 35, 11, 27, 31); ell(pal.cream, 28, 24, 9, 14);
+      turn(25, 4, -0.35, function () { box(pal.red, 0, 0, 11, 22, 4); });
+      circle(pal.gold, 31, -5, 3.4); ell(pal.cream, 50, 5, 25, 14);
+      if (d[4]) { circle(pal.red, 63, 6, 8, 0.28); circle(pal.red, 63, 6, 4.4); } else circle(pal.darkBrown, 62, 6, 2.8);
+      circle(pal.antler, 42, 15, 2.1);
+      ctx.restore();
+    });
+
+    ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(-132, -31);
+    if (typeof ctx.bezierCurveTo === "function") ctx.bezierCurveTo(-112, -38, -64, -38, -42, -31);
+    else { ctx.quadraticCurveTo(-122, -34.5, -87.75, -36.25); ctx.quadraticCurveTo(-53, -34.5, -42, -31); }
+    ctx.quadraticCurveTo(-22, -32, -24, -14); ctx.stroke();
+    [-108, -52].forEach(function (x) { box(pal.gold, x, -23, 4, 18, 2); });
+    function gift(x, y, w, h, color, ribbon) { box(color, x, y, w, h, 2); box(ribbon, x, y, 4, h); box(ribbon, x, y, w, 4); }
+    if (withSanta) {
+      ell(pal.sack, -102, 18, 34, 34); gift(-108, 31, 15, 14, pal.green, pal.gold); gift(-94, 29, 14, 16, pal.cream, pal.red);
+    } else { gift(-94, 18, 24, 25, pal.green, pal.cream); gift(-68, 16, 27, 21, pal.cream, pal.red); }
+    ctx.fillStyle = pal.red; ctx.beginPath(); ctx.moveTo(-130, 12); ctx.quadraticCurveTo(-88, 4, -44, 10);
+    ctx.quadraticCurveTo(-36, -8, -34, -19); ctx.lineTo(-116, -19); ctx.quadraticCurveTo(-129, -4, -130, 12); ctx.closePath(); ctx.fill();
+    turn(-124, 22, -0.14, function () { box(pal.deepRed, 0, 0, 11, 56, 5.5); });
+    box(pal.gold, -86, 9, 86, 5.5, 2.8);
+    if (withSanta) {
+      ctx.save(); ctx.globalAlpha = 0.28; ell(pal.ink, -86, -12, 78, 18); ctx.restore();
+      ctx.save(); ctx.translate(-66, 20);
+      ell(pal.red, -1, -2, 32, 30); box(pal.white, 4, -2, 5.5, 24, 2.5); ell(pal.white, 0, 10, 24, 8);
+      box(pal.ink, -1, -6, 28, 5.5, 2); box(pal.gold, 4, -6, 7.5, 6.5, 1.2);
+      circle(pal.face, 1, 16, 10.5); circle(pal.red, 2.5, 14, 2.6, 0.45); circle(pal.red, 8.5, 14, 2.6, 0.45);
+      ell(pal.white, 3, 7, 22, 18); ell(pal.white, 5, 2, 14, 11); ell(pal.white, 6, 12, 13, 5);
+      ell(pal.white, 2, 21, 4.5, 2); ell(pal.white, 7.5, 21, 4.5, 2); circle(pal.ink, 2.8, 18.5, 1.4); circle(pal.ink, 7.5, 18.5, 1.4); circle(pal.red, 7.8, 15.2, 2.4);
+      ctx.fillStyle = pal.red; ctx.beginPath(); ctx.moveTo(-9, 21); ctx.lineTo(11, 21); ctx.quadraticCurveTo(-2, 38, -16, 31); ctx.closePath(); ctx.fill();
+      box(pal.white, 1, 21, 22, 6, 3); circle(pal.white, -16, 31, 4);
+      turn(8, 4, 0, function () { box(pal.red, 7, 0, 17, 6.5, 3); circle(pal.white, 16, 0, 3.8); });
+      var wave = time % 0.84;
+      turn(-4, 8, !animate ? 0 : wave < 0.42 ? 0.25 * wave / 0.42 : 0.25 - 0.43 * (wave - 0.42) / 0.42, function () {
+        box(pal.red, -6, 6, 15, 6, 3); circle(pal.white, -13, 11, 3.5); });
+      ctx.restore();
+      ctx.save(); ctx.globalAlpha = 0.85; box(pal.white, -84, 10.5, 68, 2.5, 1.2); ctx.restore();
+    }
+  }
+  function drawPlow(snapshot) {
+    if (snapshot.plow && host.surfaces[snapshot.plow.region]) {
+      var plow = snapshot.plow, rect = host.surfaces[plow.region].rect;
+       
+      var size = Number.isFinite(plow.scale) && plow.scale > 0 ? plow.scale : Math.min(1, rect.width / 80, rect.height / 42);
+      var model = plow.model || { wheelA: -14, wheelB: 20, blade: -39 };
+      var dir = plow.dir === -1 ? -1 : 1;
+      var center = Number.isFinite(plow.scale) && plow.scale > 0
+        ? plow.x
+        : Math.max(rect.x + 40 * size, Math.min(rect.x + rect.width - 36 * size, plow.x));
+      var pileP = snapshot.piles && snapshot.piles[plow.region];
+      function surfY(x) {
+        if (!pileP || !pileP.binEdges) return rect.y + rect.height;
+        if (pileP.supportSpan) x = Math.max(pileP.supportSpan.left, Math.min(pileP.supportSpan.right, x));
+        var lo = 0, hi = pileP.binEdges.length - 1;
+        while (lo < hi) { var mid = (lo + hi) >>> 1; if (x >= pileP.binEdges[mid][1]) lo = mid + 1; else hi = mid; }
+        var b = pileP.baseProfile ? pileP.baseProfile[lo] : pileP.baseY;
+        return b - (pileP.heights ? pileP.heights[lo] : 0);
+      }
+      var axP = center + dir * model.wheelA * size, bxP = center + dir * model.wheelB * size;
+      var ayP = surfY(axP), byP = surfY(bxP), floor = (ayP + byP) * 0.5;
+      if (!Number.isFinite(floor)) floor = rect.y + rect.height;
+      ctx.translate(center, floor);
+      ctx.rotate(Math.max(-0.35, Math.min(0.35, Math.atan2(byP - ayP, bxP - axP))));
+      
+
+      ctx.scale(-dir * size, size);
+      zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass);
+    }
+  }
+  function drawGlints(snapshot) {
+    var gold = ZU_TOKENS.scene["env-sun"], hasGrad = typeof ctx.createRadialGradient === "function";
+    ctx.save(); ctx.globalCompositeOperation = "lighter";
+    snapshot.glints.forEach(function (gl) {
+      var t = gl.age / gl.life;
+      var sc = t < 0.26 ? 0.35 + (t / 0.26) * 0.8 : 1.15 - ((t - 0.26) / 0.74) * 0.55;
+      var a = t < 0.26 ? 0.9 : Math.max(0, 0.75 * (1 - (t - 0.26) / 0.74));
+      var r = 7 * sc;
+      if (hasGrad) {
+        var gg = ctx.createRadialGradient(gl.x, gl.y, 0, gl.x, gl.y, r);
+        gg.addColorStop(0, zuThemeRgba(gold, 1)); gg.addColorStop(0.5, zuThemeRgba(gold, 0.35)); gg.addColorStop(1, zuThemeRgba(gold, 0));
+        ctx.fillStyle = gg;
+      } else ctx.fillStyle = gold;
+      ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(gl.x, gl.y, r, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+  }
+  function drawClumps(snapshot) {
+    var snow = ZU_TOKENS.scene["env-snow-crystal"];
+    snapshot.clumps.forEach(function (cl) {
+      ctx.globalAlpha = Math.max(0, 0.95 * (1 - cl.age / cl.life));
+      ctx.fillStyle = snow;
+      ctx.beginPath(); ctx.arc(cl.x, cl.y, cl.r, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawSparkles(snapshot) {
+    var gold = ZU_TOKENS.scene["env-sun"], ice = ZU_TOKENS.scene["env-splash"] || ZU_TOKENS.scene["env-snow-crystal"];
+    snapshot.sparkles.forEach(function (sp) {
+      var gone = sp.age / sp.life;
+      ctx.globalAlpha = Math.max(0, 0.92 * (1 - gone));
+      ctx.fillStyle = sp.gold ? gold : ice;
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, sp.r * (1 - 0.8 * gone), 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawBursts(snapshot) {
+    var red = ZU_TOKENS.color["c-danger"].fallback, gold = ZU_TOKENS.scene["env-sun"], snow = ZU_TOKENS.scene["env-snow-crystal"];
+    snapshot.bursts.forEach(function (bu) {
+      var a = Math.max(0, 1 - bu.age / bu.life);
+      ctx.globalAlpha = a; ctx.fillStyle = bu.heart ? red : bu.gold ? gold : snow;
+      var r = (bu.heart ? 3.2 : 2.4) * (0.4 + 0.6 * a);
+      ctx.beginPath(); ctx.arc(bu.x, bu.y, r, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawAuroras(snapshot) {
+    var col = ZU_TOKENS.color["c-success"].fallback;
+    snapshot.auroras.forEach(function (au) {
+      var t = au.age / au.life;
+      ctx.globalAlpha = Math.max(0, 0.85 * (1 - t));
+      ctx.strokeStyle = col; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(au.x, au.y, 16 * (1 + 4.5 * t), 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawPrizes(snapshot) {
+    var gold = ZU_TOKENS.scene["env-sun"], red = ZU_TOKENS.color["c-danger"].fallback, brown = ZU_TOKENS.scene["env-sun-dusk"], snow = ZU_TOKENS.scene["env-snow-crystal"];
+    snapshot.prizes.forEach(function (pr) {
+      var t = pr.age / pr.life, rise = Math.min(1, pr.age / 0.55);
+      var y = pr.startY - 40 * (1 - (1 - rise) * (1 - rise));
+      var a = pr.age > 1.35 ? Math.max(0, 1 - (pr.age - 1.35) / 0.45) : 1;
+      var sc = pr.age < 0.25 ? 0.2 + (pr.age / 0.25) * 1.0 : 1.1;
+      ctx.save(); ctx.translate(pr.x, y); ctx.rotate(Math.sin(pr.age * 16) * 0.16); ctx.scale(sc, sc);
+      ctx.globalAlpha = a * 0.34; ctx.fillStyle = gold; ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = a;
+      if (pr.kind === 0) {
+         
+        ctx.fillStyle = brown; ctx.beginPath(); ctx.arc(-4.5, -5.5, 2.5, 0, Math.PI * 2); ctx.arc(4.5, -5.5, 2.5, 0, Math.PI * 2); ctx.arc(0, -1, 5.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = ZU_TOKENS.scene["env-cloud-storm"]; ctx.beginPath(); ctx.arc(-1.8, -2, 0.9, 0, Math.PI * 2); ctx.arc(1.8, -2, 0.9, 0, Math.PI * 2); ctx.fill();
+      } else if (pr.kind === 1) {
+         
+        ctx.strokeStyle = red; ctx.lineWidth = 3; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(0, 6); ctx.lineTo(0, -3); ctx.arc(3, -3, 3, Math.PI, 0); ctx.stroke();
+        ctx.strokeStyle = snow; ctx.lineWidth = 1.2; ctx.stroke();
+      } else if (pr.kind === 2) {
+         
+        ctx.fillStyle = gold; ctx.beginPath();
+        for (var k = 0; k < 10; k++) { var ang = k * Math.PI / 5 - Math.PI / 2, rad = k % 2 ? 3.2 : 7; if (!k) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad); else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad); }
+        ctx.closePath(); ctx.fill();
+      } else {
+         
+        ctx.fillStyle = gold; ctx.beginPath(); ctx.arc(0, -1, 5.5, Math.PI, 0); ctx.lineTo(6.5, 5); ctx.lineTo(-6.5, 5); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.arc(0, 6.2, 2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawParachuteCanopy(cx, cy, sc) {
+     
+    var red = ZU_TOKENS.color["c-danger"].fallback, gold = ZU_TOKENS.scene["env-sun"], cream = ZU_TOKENS.scene["env-snow-crystal"];
+    var curve = typeof ctx.quadraticCurveTo === "function";
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(sc, sc);
+    ctx.strokeStyle = cream; ctx.globalAlpha = 0.72; ctx.lineWidth = 1;
+    [-19, -7.5, 7.5, 19].forEach(function (tx) { ctx.beginPath(); ctx.moveTo(0, 20); ctx.lineTo(tx, 0); ctx.stroke(); });
+    ctx.globalAlpha = 0.96; ctx.fillStyle = red; ctx.strokeStyle = gold; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(-22, 0);
+    if (curve) {
+      ctx.quadraticCurveTo(0, -28, 22, 0);
+      ctx.quadraticCurveTo(16.5, -3, 11, 0); ctx.quadraticCurveTo(5.5, -3, 0, 0);
+      ctx.quadraticCurveTo(-5.5, -3, -11, 0); ctx.quadraticCurveTo(-16.5, -3, -22, 0);
+    } else { ctx.arc(0, 0, 22, Math.PI, 0); }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = cream; ctx.beginPath(); ctx.moveTo(-8.5, -0.5);
+    if (curve) ctx.quadraticCurveTo(0, -27, 8.5, -0.5); else ctx.lineTo(8.5, -0.5);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = gold; ctx.beginPath(); ctx.arc(0, -15, 2.6, 0, Math.PI * 2); ctx.fill();
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+  function drawParachutes(snapshot) {
+    snapshot.parachutes.forEach(function (pa) {
+      var t = pa.age / pa.life;
+      ctx.save(); ctx.globalAlpha = Math.max(0, 1 - t);
+      drawParachuteCanopy(pa.x, pa.y, 1 - 0.35 * t);
+      ctx.restore();
+    });
+  }
+
+  function drawCannons(snapshot) {
+     
+    var scene = ZU_TOKENS.scene, colors = ZU_TOKENS.color;
+    var red = colors["c-danger"].fallback, gold = scene["env-sun"], wood = zuThemeMix(scene["env-sun-dusk"], scene["env-cloud-storm"], 0.45), snow = scene["env-snow-crystal"];
+    snapshot.cannons.forEach(function (cn) {
+      var pop = cn.age < 0.14 ? 0.1 + (cn.age / 0.14) * 1.02 : cn.age < 0.24 ? 1.12 - ((cn.age - 0.14) / 0.1) * 0.12 :
+        cn.age > cn.life - 0.24 ? Math.max(0.1, (cn.life - cn.age) / 0.24) : 1;
+      var alpha = cn.age > cn.life - 0.24 ? Math.max(0, (cn.life - cn.age) / 0.24) : 1;
+      ctx.save(); ctx.globalAlpha = alpha;
+      ctx.translate(cn.x - cn.dir * cn.recoil, cn.y); ctx.scale(cn.dir * pop, pop);
+       
+      ctx.save(); ctx.translate(0, -11); ctx.rotate(-cn.aim);
+      ctx.fillStyle = gold; ctx.beginPath(); ctx.arc(-6.5, 0, 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = red; ctx.strokeStyle = gold; ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") ctx.roundRect(-5, -5.5, 24, 11, 3.2); else ctx.rect(-5, -5.5, 24, 11);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = gold; ctx.fillRect(17, -7, 5, 14);
+      if (!cn.fired) {
+        ctx.fillStyle = gold; ctx.beginPath(); ctx.arc(-3, -7, 2.5 + Math.sin(cn.age * 35) * 0.6, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+       
+      ctx.fillStyle = wood; ctx.strokeStyle = gold; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(-1, -7.5, 7.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = gold; ctx.beginPath(); ctx.arc(-1, -7.5, 2.5, 0, Math.PI * 2); ctx.fill();
+       
+      if (cn.fired) {
+        [0.5, 1.05, 1.7].forEach(function (st) {
+          var sa = cn.age - st;
+          if (sa > 0 && sa < 0.75) {
+            var pt = sa / 0.75;
+            ctx.globalAlpha = alpha * 0.65 * (1 - pt); ctx.fillStyle = snow;
+            ctx.beginPath(); ctx.arc(Math.cos(cn.aim) * 22 + pt * 14, -11 - Math.sin(cn.aim) * 22 - pt * 26, 3.5 + pt * 6, 0, Math.PI * 2); ctx.fill();
+          }
+        });
+      }
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawBuddies(snapshot) {
+    if (typeof zuThemeWinterShapes !== "object" || !zuThemeWinterShapes) return;
+    var scene = ZU_TOKENS.scene, danger = ZU_TOKENS.color["c-danger"].fallback;
+    var ink = { R: danger, G: ZU_TOKENS.color["c-success"].fallback, Y: scene["env-sun"], K: scene["env-cloud-storm"], C: danger,
+      F: scene["env-snow-crystal"], S: scene["env-frost"], W: scene["env-sun-dawn"], N: scene["env-rain"], O: scene["env-heat"], B: scene["env-sun-dusk"] };
+    function paintPart(part, ox, oy, rot, sc) {
+      var type = part[0], cos = Math.cos(rot), sin = Math.sin(rot);
+      var at = function (px, py) { return [ox + (px * cos - py * sin) * sc, oy - (px * sin + py * cos) * sc]; };
+      var fillIt = function (code) { ctx.globalAlpha = code === "C" ? 0.74 : 1; ctx.fillStyle = ink[code]; ctx.fill(); ctx.globalAlpha = 1; };
+      var pr = rot + (type === "e" || type === "r" ? (type === "e" ? part[6] : part[7]) || 0 : 0);
+      if (type === "e" || type === "c") {
+        var p = at(part[1], part[2]); ctx.beginPath();
+        ctx.ellipse(p[0], p[1], (type === "e" ? part[3] : part[3] * 2) * sc / 2, (type === "e" ? part[4] : part[3] * 2) * sc / 2, -pr, 0, Math.PI * 2);
+        fillIt(part[type === "e" ? 5 : 4]); return;
+      }
+      ctx.beginPath();
+      if (type === "r") {
+        var hw = part[3] / 2, hh = part[4] / 2, rad = part[5];
+        var corners = [[hw - rad, hh - rad, 0], [-hw + rad, hh - rad, 90], [-hw + rad, -hh + rad, 180], [hw - rad, -hh + rad, 270]];
+        for (var c = 0; c < 4; c++) for (var a = 0; a <= 3; a++) {
+          var ang = (corners[c][2] + a * 30) * Math.PI / 180;
+          var rp = at(part[1] + corners[c][0] + rad * Math.cos(ang), part[2] + corners[c][1] + rad * Math.sin(ang));
+          if (c === 0 && a === 0) ctx.moveTo(rp[0], rp[1]); else ctx.lineTo(rp[0], rp[1]);
+        }
+        ctx.closePath(); fillIt(part[6]); return;
+      }
+      for (var s = type === "s" ? 3 : 2; s < part.length; s++) {
+        var seg = part[s];
+        if (seg[0] === "m" || seg[0] === "l") { var sp = at(seg[1], seg[2]); if (seg[0] === "m") ctx.moveTo(sp[0], sp[1]); else ctx.lineTo(sp[0], sp[1]); }
+        else { var cp = at(seg[1], seg[2]), ep = at(seg[3], seg[4]); ctx.quadraticCurveTo(cp[0], cp[1], ep[0], ep[1]); }
+      }
+      if (type === "p") { ctx.closePath(); fillIt(part[1]); return; }
+      ctx.strokeStyle = ink[part[1]]; ctx.lineWidth = part[2] * sc; ctx.lineCap = "round"; ctx.stroke();
+    }
+    snapshot.buddies.forEach(function (b) {
+      var fig = zuThemeWinterShapes[b.kind];
+      if (!fig) return;
+      ctx.save();
+      ctx.translate(b.x, b.y - (b.hopY || 0));
+      if (b.hasParachute) {
+        ctx.save(); if (ctx.rotate) ctx.rotate((b.parachuteSway || 0) * 0.55);
+        drawParachuteCanopy(0, -48, 1.2);
+        ctx.restore();
+      }
+      if (b.wallSide !== 0) {
+        ctx.rotate(b.wallSide < 0 ? Math.PI / 2 : -Math.PI / 2);
+      } else {
+        var spinAngle = b.spinT > 0 && b.spinDur > 0 ? (1 - b.spinT / b.spinDur) * Math.PI * 2 : 0;
+        if (ctx.rotate) ctx.rotate((b.tilt || 0) + spinAngle);
+      }
+      var sc = 1.24;
+      ctx.scale((b.dir < 0 ? -1 : 1) * (b.scaleX || 1), b.scaleY || 1);
+      var stride = b.walking ? Math.sin(animationTime * 11 + b.idx) : 0;
+      for (var i = 0; i < fig.back.length; i++) paintPart(fig.back[i], 0, 0, 0, sc);
+      paintPart(fig.feet[0], 0, -Math.max(0, stride * 1.8), 0, sc);
+      for (var j = 0; j < fig.body.length; j++) paintPart(fig.body[j], 0, 0, 0, sc);
+      paintPart(fig.feet[1], 0, -Math.max(0, -stride * 1.8), 0, sc);
+      for (var f = 0; f < fig.front.length; f++) paintPart(fig.front[f], 0, 0, 0, sc);
+      for (var h = 0; h < fig.head.parts.length; h++) paintPart(fig.head.parts[h], fig.head.at[0] * sc, -fig.head.at[1] * sc, 0, sc);
+      for (var p = 0; p < fig.paw.parts.length; p++) paintPart(fig.paw.parts[p], fig.paw.at[0] * sc, -fig.paw.at[1] * sc, b.pawSwing || 0, sc);
+      if (b.carriedGift !== null && b.carriedGift !== undefined) {
+        ctx.fillStyle = ink.R; ctx.fillRect(-7, -58, 14, 12);
+        ctx.fillStyle = ink.Y; ctx.fillRect(-1.5, -58, 3, 12); ctx.fillRect(-7, -53.5, 14, 3);
+      }
+      ctx.restore();
+    });
+  }
+  function fault(reason) {
+    if (disposed) return;
+    if (reason === "budget_long_frame") park(); else dispose();
+    try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
+  }
+  function schedule(ticket) {
+    try { frame = opts.window.requestAnimationFrame(function (time) { tick(ticket, time); }); }
+    catch (e) { fault("frame_unavailable"); }
+  }
+  function tick(ticket, time) {
+    if (disposed || !active || ticket !== epoch) return;
+    frame = null;
+    try {
+      if (!Number.isFinite(time) || !visible() || opts.isCurrent() !== true) { fault("host_changed"); return; }
+      var interval = host.busy ? 1000 / 15 : 1000 / 30;
+      if (lastDraw === null || time - lastDraw >= interval) {
+        var start = opts.now();
+        if (lastTime !== null) {
+          var delta = Math.max(0, (time - lastTime) / 1000);
+          opts.simulation.advance(delta);
+          animationTime += Math.min(delta, 0.067);
+        }
+        lastTime = time; lastDraw = time; draw();
+        var elapsed = opts.now() - start;
+        longFrames = elapsed > 50 ? longFrames + 1 : 0;
+        if (longFrames >= 3) { fault("budget_long_frame"); return; }
+      }
+      if (active && ticket === epoch) schedule(ticket);
+    } catch (e) { fault("render_failed"); }
+  }
+  function mount(snapshot) {
+    if (disposed || canvas || !validHost(snapshot) || !opts.scope || typeof opts.scope.defer !== "function" ||
+        !opts.root || typeof opts.root.appendChild !== "function" || typeof opts.isCurrent !== "function" ||
+        typeof opts.now !== "function" || !opts.window || !visible()) return false;
+    try {
+      host = { viewport: { width: snapshot.viewport.width, height: snapshot.viewport.height }, appearance: snapshot.appearance,
+        reduceMotion: snapshot.reduceMotion !== false, busy: snapshot.busy !== false,
+        surfaces: Array.isArray(snapshot.surfaces) && snapshot.surfaces.length
+          ? snapshot.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+          : (host && host.surfaces) || [] };
+      canvas = opts.document.createElement("canvas");
+      canvas.setAttribute("data-zu-theme-canvas", "");
+      canvas.style.cssText = "position:" + (opts.embedded === true ? "absolute" : "fixed") + ";inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      var w = snapshot.viewport.width, h = snapshot.viewport.height;
+      var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
+      if (canvas.width * canvas.height > 2000000) throw new Error("canvas budget");
+      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
+      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("no context");
+      opts.scope.defer(dispose);
+      var visibility = function () { if (opts.document.visibilityState !== "visible") fault("host_changed"); };
+      var pagehide = function () { fault("host_changed"); };
+      bindings.push([opts.document, "visibilitychange", visibility]);
+      opts.document.addEventListener("visibilitychange", visibility);
+      bindings.push([opts.window, "pagehide", pagehide]);
+      opts.window.addEventListener("pagehide", pagehide);
+      opts.root.appendChild(canvas);
+      if (opts.isCurrent() !== true) throw new Error("stale");
+      if (host.reduceMotion || opts.quality === "eco") { draw(); return true; }
+      active = true; var ticket = ++epoch; schedule(ticket);
+      if (!active) { dispose(); return false; }
+      return active;
+    } catch (e) { dispose(); return false; }
+  }
+  function redraw() {
+    if (disposed || !canvas || !visible() || !opts.isCurrent()) return false;
+    if (!active) { try { draw(); } catch (error) { fault("render_failed"); return false; } }
+    return true;
+  }
+  function diagnostics() { return { frames: drawnFrames, particles: particles, objects: objects, pixels: backingPixels, regions: regions, active: active, failedModules: Object.keys(failedModules) }; }
+  function setAppearance(value) {
+    if (disposed || !host || (value !== "dark" && value !== "light")) return false;
+    host.appearance = value;
+    return redraw();
+  }
+  return { mount: mount, park: park, dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
+}
+ 
+function zuThemeRuntime(opts) {
+  var registry = opts.registry, broker = opts.broker, generation = opts.generation;
+  var Controller = opts.AbortController, pending = null, active = null, serial = 0, latestRevision = -1, latestConfig = null;
+  var state = { requested: null, effective: null, status: "disabled", reason: null };
+  var geometryState = null;
+  function captureGeometry(run) {
+    if (!run || run.closed || typeof run.provider.geometryState !== "function") return;
+    try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
+    catch (e) { geometryState = null; }
+  }
+  function release(run, reason) {
+    if (!run || run.closed) return;
+    run.closed = true;
+    run.controller.abort();
+    try { if (run.provider && typeof run.provider.dispose === "function") run.provider.dispose(reason); } catch (e) {   }
+    run.scope.close();
+    while (run.leases.length) { try { broker.release(run.leases.pop()); } catch (e) {   } }
+  }
+  function shutdown(reason) {
+    captureGeometry(active);
+    
+
+    var keepsGeometry = reason === "resize" || reason === "geometry" || reason === "blur" ||
+      reason === "focus" || reason === "hidden" || reason === "visibility" || reason === "covered" ||
+      
+
+
+      reason === "structure" || reason === "text" || reason === "scroll" || reason === "work" || reason === "external" ||
+      reason === "budget_probe";
+    if (!keepsGeometry) geometryState = null;
+    serial++;
+    release(pending, reason || "shutdown"); pending = null;
+    release(active, reason || "shutdown"); active = null;
+    state.effective = null; state.status = "disabled"; state.reason = reason || null;
+  }
+  async function reconcile(config, host) {
+    if (!config || !Number.isSafeInteger(config.revision) || config.revision < latestRevision || typeof config.activeThemeId !== "string") return { ok: false, reason: "invalid_config" };
+    var themeId = config.activeThemeId;
+    if (!host || host.visible !== true || host.focused !== true) {
+      
+
+      if (active && !active.closed) {
+        try { if (typeof active.provider.suspend === "function") active.provider.suspend(); } catch (e) { }
+        state.effective = themeId; state.status = "suspended"; state.reason = "host_unavailable";
+        return { ok: false, reason: "host_unavailable", suspended: true };
+      }
+      captureGeometry(active);
+      serial++; release(pending, "host_unavailable"); pending = null;
+      release(active, "host_unavailable"); active = null;
+      state.effective = null; state.status = "suspended"; state.reason = "host_unavailable";
+      return { ok: false, reason: state.reason };
+    }
+    var resolved = registry.resolve(themeId, host);
+    if (!resolved.ok) {
+      serial++; release(pending, resolved.reason); pending = null;
+      release(active, resolved.reason); active = null;
+      state.effective = null; state.status = "failed"; state.reason = resolved.reason;
+      return resolved;
+    }
+    var def = resolved.provider, signature, configSignature, hostCopy, settingsCopy, runtimeCopy;
+    try {
+      hostCopy = JSON.parse(JSON.stringify(host));
+      settingsCopy = JSON.parse(JSON.stringify(config.settings));
+      runtimeCopy = config.runtime === undefined ? { quality: "adaptive" } : JSON.parse(JSON.stringify(config.runtime));
+      if (!runtimeCopy || typeof runtimeCopy !== "object" || Array.isArray(runtimeCopy) || Object.keys(runtimeCopy).length !== 1 ||
+          ["adaptive", "balanced", "eco"].indexOf(runtimeCopy.quality) < 0) throw new Error("invalid runtime");
+      function canonical(value) {
+        if (Array.isArray(value)) return value.map(canonical);
+        if (value && typeof value === "object") {
+          var sorted = Object.create(null);
+          Object.keys(value).sort().forEach(function (key) { sorted[key] = canonical(value[key]); });
+          return sorted;
+        }
+        return value;
+      }
+      configSignature = JSON.stringify([themeId, canonical(settingsCopy), runtimeCopy]);
+      signature = JSON.stringify([themeId, canonical(settingsCopy), runtimeCopy, hostCopy]);
+    } catch (e) { return { ok: false, reason: "invalid_config" }; }
+    function hostOnlyChange() {
+      
+
+      if (!active || active.closed || active.signature === signature) return false;
+      if (active.config !== configSignature) return false;
+      
+
+      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.appearance !== hostCopy.appearance ||
+          JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
+          JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
+      if (typeof active.provider.updateHost !== "function") return false;
+      try {
+        if (active.provider.updateHost(hostCopy) !== true) return false;
+      } catch (e) { return false; }
+      active.signature = signature;
+      active.host = hostCopy;
+      if (state.status === "suspended" && typeof active.provider.resume === "function") {
+        try { active.provider.resume(); } catch (e) { }
+      }
+      if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
+      return true;
+    }
+    function hostCurrent() {
+      try { return typeof opts.isCurrent === "function" && opts.isCurrent(hostCopy, generation) === true; }
+      catch (e) { return false; }
+    }
+    function hostChanged(run) {
+      serial++;
+      release(run, "host_changed");
+      release(pending, "host_changed"); pending = null;
+      release(active, "host_changed"); active = null;
+      state.effective = null; state.status = "suspended"; state.reason = "host_changed";
+      return { ok: false, reason: "host_changed" };
+    }
+    if (!hostCurrent()) return hostChanged(null);
+    try { if (!def.validateSettings(settingsCopy)) throw new Error("invalid settings"); }
+    catch (e) { return { ok: false, reason: "invalid_config" }; }
+    if (config.revision === latestRevision && configSignature !== latestConfig) return { ok: false, reason: "revision_conflict" };
+    var retained = geometryState; geometryState = null;
+    var ticket = ++serial;
+    release(pending, "superseded"); pending = null;
+    state.requested = themeId;
+    latestRevision = config.revision; latestConfig = configSignature;
+    if (active && active.signature === signature) {
+      if (state.status === "suspended" && typeof active.provider.resume === "function") {
+        try { active.provider.resume(); } catch (e) { }
+        state.status = "ready"; state.reason = null;
+      }
+      if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
+      return { ok: true, degraded: state.status === "degraded" };
+    }
+    if (hostOnlyChange()) return { ok: true, degraded: state.status === "degraded" };
+     
+    if (active && !active.closed && active.signature === signature && typeof active.provider.resume === "function") {
+      try { active.provider.resume(); } catch (e) { }
+      state.status = "ready"; state.reason = null;
+      return { ok: true };
+    }
+    var run = { scope: zuThemeResourceScope(), controller: new Controller(), provider: null, closed: false, leases: [] };
+    pending = run;
+    function current() { return ticket === serial && !run.closed && !run.controller.signal.aborted; }
+    function revoke(reason) {
+      if (run.closed) return;
+      if (reason === "host_changed" && active === run && typeof run.provider.geometryState === "function") {
+        try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
+        catch (e) { geometryState = null; }
+      }
+      serial++;
+      if (pending === run) pending = null;
+      if (active === run) active = null;
+      release(run, reason || "revoked");
+      state.effective = null; state.status = "suspended"; state.reason = reason || "revoked";
+    }
+    function degrade(reason) {
+      if (run.closed || active !== run) return false;
+      var hasInteraction = run.leases.some(function (token) { return token.channel === "interaction"; });
+      if (hasInteraction) {
+        try {
+          if (typeof run.provider.suspendInteraction !== "function" || run.provider.suspendInteraction() !== true) {
+            revoke("interaction_suspend_failed"); return false;
+          }
+        } catch (e) { revoke("interaction_suspend_failed"); return false; }
+      }
+      for (var d = run.leases.length - 1; d >= 0; d--) {
+        if (run.leases[d].channel === "interaction") {
+          var released = false;
+          try { released = broker.release(run.leases[d]) === true; } catch (e) { }
+          if (!released) { revoke("lease_release_failed"); return false; }
+          run.leases.splice(d, 1);
+        }
+      }
+      state.status = "degraded"; state.reason = reason || "degraded";
+      return true;
+    }
+    try {
+      run.provider = def.create();
+      if (!run.provider || typeof run.provider.prepare !== "function" || typeof run.provider.mount !== "function" || typeof run.provider.dispose !== "function") throw new Error("invalid provider");
+      await run.provider.prepare({ scope: run.scope, generation: generation }, settingsCopy, run.controller.signal);
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      var hostValid = hostCurrent();
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      if (!hostValid) return hostChanged(run);
+      captureGeometry(active);
+      release(active, "replaced"); active = null; state.effective = null;
+      for (var i = 0; i < def.manifest.channels.length; i++) {
+        if (hostCopy.budgetLimited === true && def.manifest.channels[i] === "interaction") continue;
+        var lease = broker.acquire(def.manifest.channels[i], themeId, generation, revoke);
+        if (!lease.ok) throw new Error("lease_busy");
+        run.leases.push(lease.token);
+      }
+      await run.provider.mount({ scope: run.scope, generation: generation, signal: run.controller.signal, host: hostCopy, runtime: runtimeCopy, revoke: revoke, degrade: degrade,
+        geometryState: retained && retained.config === configSignature ? retained.value : null });
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      hostValid = hostCurrent();
+      if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
+      if (!hostValid) return hostChanged(run);
+      pending = null; run.signature = signature; run.config = configSignature; run.host = hostCopy; active = run;
+      state.effective = themeId; state.status = "ready"; state.reason = null;
+      if (hostCopy.budgetLimited === true) {
+        state.status = "degraded"; state.reason = "budget_long_frame";
+        return { ok: true, degraded: true };
+      }
+      return { ok: true };
+    } catch (e) {
+      release(run, "failed");
+      if (!current() && ticket !== serial) return { ok: false, reason: "superseded" };
+      if (pending === run) pending = null;
+      if (!active) state.effective = "builtin.native";
+      state.status = "failed"; state.reason = e && e.message === "lease_busy" ? "lease_busy" : "mount_failed";
+      return { ok: false, reason: state.reason };
+    }
+  }
+  function status() {
+    var result = { requested: state.requested, effective: state.effective, status: state.status, reason: state.reason };
+    if (active && !active.closed && typeof active.provider.diagnostics === "function") {
+      try { result.liveBudget = active.provider.diagnostics(); } catch (e) { result.liveBudget = null; }
+    }
+    return result;
+  }
+  
+
+
+
+  function park(reason) {
+     
+    if (reason && ["covered", "blur", "hidden", "visibility"].indexOf(reason) >= 0 &&
+        active && !active.closed && typeof active.provider.suspend === "function") {
+      try { active.provider.suspend(); } catch (e) { }
+      state.status = "suspended"; state.reason = reason;
+    }
+    return true;
+  }
+  return { reconcile: reconcile, shutdown: shutdown, park: park, status: status };
+}
+function zuSnowCreateBell(win, allowed) {
+  var context = null, tone = null, gain = null, closed = false;
+  function silence() {
+    if (tone) {
+      tone.onended = null;
+      try { tone.stop(); } catch (error) { }
+      try { tone.disconnect(); } catch (error) { }
+    }
+    if (gain) { try { gain.disconnect(); } catch (error) { } }
+    tone = null; gain = null;
+  }
+  function mute() {
+    silence();
+    var old = context; context = null;
+    if (old) { try { Promise.resolve(old.close()).catch(function () {}); } catch (error) { } }
+  }
+  function ring() {
+    if (closed || !context || context.state !== "running" || !allowed()) return false;
+    try {
+      silence();
+      var now = context.currentTime;
+      tone = context.createOscillator(); gain = context.createGain();
+      tone.type = "sine"; tone.frequency.setValueAtTime(880, now);
+      tone.frequency.exponentialRampToValueAtTime(660, now + 0.16);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.025, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      tone.connect(gain); gain.connect(context.destination);
+      var playing = tone;
+      tone.onended = function () { if (playing === tone) silence(); };
+      tone.start(now); tone.stop(now + 0.25); return true;
+    } catch (error) { silence(); return false; }
+  }
+  
+
+
+  function ringSanta() {
+    if (closed || !context || context.state !== "running" || !allowed()) return false;
+    try {
+      var now = context.currentTime;
+      var notes = [[0.00, 0.45, 523.25], [0.14, 0.45, 659.25], [0.28, 0.50, 783.99], [0.42, 0.65, 1046.50],
+        [0.62, 0.85, 1318.51], [0.95, 0.35, 783.99], [1.12, 0.40, 1046.50], [1.30, 0.85, 1567.98]];
+      notes.forEach(function (note) {
+        var start = now + note[0], dur = note[1], freq = note[2];
+        var osc = context.createOscillator(), g = context.createGain();
+        osc.type = "sine"; osc.frequency.setValueAtTime(freq, start);
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.exponentialRampToValueAtTime(0.05, start + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+        osc.connect(g); g.connect(context.destination);
+        osc.start(start); osc.stop(start + dur + 0.02);
+        osc.onended = function () { try { osc.disconnect(); g.disconnect(); } catch (e) { } };
+      });
+      return true;
+    } catch (error) { return false; }
+  }
+  async function enable(event) {
+    if (closed || context || !event || event.isTrusted !== true || !allowed() || typeof win.AudioContext !== "function") return false;
+    var created;
+    try {
+      created = new win.AudioContext(); context = created;
+      if (created.state !== "running") await created.resume();
+      if (closed || context !== created) return false;
+      if (ring()) return true;
+    } catch (error) { }
+    if (context === created) mute();
+    return false;
+  }
+  return { enable: enable, ring: ring, ringSanta: ringSanta, mute: mute, dispose: function () { closed = true; mute(); } };
+}
+ 
+function zuSnowCreateInput(opts) {
+  var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
+  var suspended = false;
+  function endBuddyDrag() {
+    if (!buddyDrag) return;
+    buddyDrag = null;
+    if (typeof opts.simulation.releaseBuddy === "function") {
+      try { opts.simulation.releaseBuddy(); } catch (e) { }
+    }
+  }
+  function allowed() {
+    try { return !disposed && !suspended && opts.isCurrent() === true && opts.document.visibilityState === "visible"; }
+    catch (e) { return false; }
+  }
+  function listen(target, name, fn) { target.addEventListener(name, fn); bindings.push([target, name, fn]); }
+  function end(throwIt) {
+    var drag = active; active = null;
+    if (!drag) return;
+    try { if (drag.node.hasPointerCapture(drag.pointer)) drag.node.releasePointerCapture(drag.pointer); } catch (e) { }
+    var release = throwIt && allowed();
+    opts.simulation.releaseBall(drag.ball, !release);
+    if (!release || drag.samples.length < 2) return;
+    var last = drag.samples[drag.samples.length - 1], first = drag.samples[0], elapsed = (last.t - first.t) / 1000;
+    if (!(elapsed > 0)) return;
+    
+
+    var recent = drag.samples.length > 2 ? drag.samples[drag.samples.length - 2] : first;
+    var vx = (last.x - recent.x) / Math.max(0.001, (last.t - recent.t) / 1000) * 0.5;
+    var vy = (last.y - recent.y) / Math.max(0.001, (last.t - recent.t) / 1000) * 0.5;
+    var speed = Math.hypot(vx, vy);
+    if (Number.isFinite(speed)) {
+      var scale = Math.min(1, 600 / Math.max(1e-6, Math.abs(vx)), 400 / Math.max(1e-6, Math.abs(vy)));
+      opts.simulation.throwBall(drag.ball, vx * scale, vy * scale);
+    }
+  }
+  function sample(event) {
+    if (!active || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || !Number.isFinite(event.timeStamp) || event.timeStamp < 0) return false;
+    var samples = active.samples;
+    if (samples.length && event.timeStamp <= samples[samples.length - 1].t) return false;
+    samples.push({ x: event.clientX, y: event.clientY, t: event.timeStamp });
+    while (samples.length > 6 || (samples.length > 1 && event.timeStamp - samples[0].t > 120)) samples.shift();
+    return true;
+  }
+  function dispose() {
+    if (disposed) return;
+    end(false); endBuddyDrag(); disposed = true;
+    if (opts.bell) opts.bell.dispose();
+    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+    while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
+    while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
+  }
+  function mount() {
+    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(opts.surfaces) || opts.surfaces.length > 16 ||
+        typeof opts.subscribeInvalidation !== "function") return false;
+    try {
+      unwatch = opts.subscribeInvalidation(dispose);
+      if (typeof unwatch !== "function" || !allowed()) {
+        if (typeof unwatch === "function") unwatch();
+        unwatch = null;
+        throw new Error("invalidation unavailable");
+      }
+      mounted = true;
+      var sceneButton = null;
+      var hasLedge = opts.surfaces.some(function (surface) { return surface.kind === "ledge"; });
+       
+      function isHostControl(target) {
+        return !!(target && target.closest && target.closest('button,input,textarea,[contenteditable=true],a[href],[role=menu],.zu-mascot-stage'));
+      }
+      if (typeof opts.simulation.grabBuddy === "function") {
+        listen(opts.document, "pointerdown", function (event) {
+          if (!allowed() || active || buddyDrag || event.button !== 0 || isHostControl(event.target) ||
+              !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+          var x = event.clientX, y = event.clientY;
+          if (typeof opts.simulation.openGiftAt === "function" && opts.simulation.openGiftAt(x, y)) return;
+          var bid = opts.simulation.grabBuddy(x, y);
+          if (bid !== null) {
+            buddyDrag = { id: bid, pointer: event.pointerId, lastT: event.timeStamp || 0 };
+            if (event.cancelable) event.preventDefault();
+            return;
+          }
+          if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
+        });
+        listen(opts.document, "pointermove", function (event) {
+          if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
+              !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+          var t = event.timeStamp || 0, dt = buddyDrag.lastT ? Math.max(0.008, (t - buddyDrag.lastT) / 1000) : 1 / 60;
+          buddyDrag.lastT = t;
+          opts.simulation.dragBuddy(event.clientX, event.clientY, dt);
+        });
+        listen(opts.document, "pointerup", function (event) {
+          if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
+          buddyDrag = null;
+          opts.simulation.releaseBuddy(event.clientX, event.clientY);
+        });
+        listen(opts.document, "pointercancel", function (event) {
+          if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
+          buddyDrag = null;
+          opts.simulation.releaseBuddy();
+        });
+      }
+      opts.surfaces.forEach(function (surface, region) {
+        var rect = surface && surface.rect;
+        if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 56 || rect.height < 56) return;
+        if (surface.kind === "capsule" || (surface.allowed && surface.allowed.snowball === false)) return;
+        if (opts.snowballs !== false && (surface.kind === "ledge" || surface.kind === "floor")) {
+          var hover = null;
+          function finishRoll() {
+            var last = hover; hover = null;
+            if (last && last.id && opts.snowmen && allowed()) opts.simulation.requestSnowman(region, last.id);
+          }
+          listen(opts.document, "pointermove", function (event) {
+            if (active || buddyDrag || event.pointerType !== "mouse" || event.buttons !== 0 || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || !Number.isFinite(event.timeStamp)) { hover = null; return; }
+            var x = event.clientX, y = event.clientY, floor = surface.raised && x >= surface.raised.left && x < surface.raised.right ? surface.raised.y : rect.y + rect.height;
+            if (x < rect.x || x >= rect.x + rect.width || y < floor - 52 || y >= floor ||
+                isHostControl(event.target)) {
+              finishRoll(); return;
+            }
+            if (hover && (event.timeStamp - hover.time > 200 || Math.abs(x - hover.x) > 80)) finishRoll();
+            if (!hover) { hover = { x: x, time: event.timeStamp, id: null }; return; }
+            if (Math.abs(x - hover.x) < 3) return;
+            var id = opts.simulation.rollSnow(region, hover.x, x, y, hover.id);
+            if (!id) finishRoll();
+            hover = { x: x, time: event.timeStamp, id: id };
+          });
+        }
+        if (hasLedge && surface.kind !== "ledge") return;
+        
+
+        if (!sceneButton && opts.sceneLabels && rect.width >= 152 && rect.height >= 64) {
+          var actionNodes = [], right = rect.x + rect.width, bottom = rect.y + rect.height;
+          sceneButton = opts.document.createElement("button");
+          sceneButton.type = "button"; sceneButton.textContent = "⋯";
+          sceneButton.setAttribute("aria-label", opts.sceneLabels.toggle);
+          sceneButton.setAttribute("aria-expanded", "false");
+          sceneButton.style.cssText = "position:fixed;z-index:3;left:" + (right - 28) + "px;top:" + (bottom - 28) + "px;width:28px;height:28px;pointer-events:auto;-webkit-app-region:no-drag";
+          handles.push(sceneButton); opts.root.appendChild(sceneButton);
+          function expand(open) {
+            sceneButton.setAttribute("aria-expanded", String(open));
+            actionNodes.forEach(function (button) { button.hidden = !open; });
+          }
+          listen(sceneButton, "click", function () {
+            if (allowed() && !active) expand(sceneButton.getAttribute("aria-expanded") !== "true");
+          });
+          ["snowman", "blizzard", "tree-add", "tree-clear", "plow", "sleigh", "reset"].forEach(function (action) {
+            if (action === "sleigh" && !opts.sleigh) return;
+            if ((action === "snowman" || action === "blizzard" || action === "tree-add" || action === "tree-clear") &&
+                typeof opts.simulation[({ snowman: "spawnSnowmanNow", blizzard: "triggerBlizzard", "tree-add": "addTree", "tree-clear": "clearTrees" })[action]] !== "function") return;
+            var button = opts.document.createElement("button");
+            button.type = "button"; button.textContent = opts.sceneLabels[action]; button.hidden = true;
+            button.setAttribute("data-zu-theme-scene-action", action);
+            button.style.cssText = "position:fixed;z-index:3;left:" + (right - 132) + "px;top:" + (bottom - 60 - actionNodes.length * 32) + "px;width:132px;height:28px;pointer-events:auto;-webkit-app-region:no-drag;background:var(--zu-ui-c-surface,var(--color-card));color:var(--zu-ui-c-text,var(--color-foreground));border-radius:6px";
+            listen(button, "click", function () {
+              if (!allowed() || active || button.hidden) return;
+              if (action === "plow") opts.simulation.requestPlow("manual", region);
+              else if (action === "sleigh") opts.simulation.requestSleigh("manual", region);
+              else if (action === "snowman") opts.simulation.spawnSnowmanNow(region);
+              else if (action === "blizzard") opts.simulation.triggerBlizzard();
+              else if (action === "tree-add") opts.simulation.addTree();
+              else if (action === "tree-clear") opts.simulation.clearTrees();
+              else opts.simulation.resetScene();
+              expand(false); sceneButton.focus();
+            });
+            actionNodes.push(button); handles.push(button); opts.root.appendChild(button);
+          });
+        }
+        if (opts.snowballs === false) return;
+        var node = opts.document.createElement("button");
+        node.type = "button"; node.className = "zu-theme-snow-handle";
+        node.setAttribute("data-zu-theme-snow-handle", "");
+        node.setAttribute("aria-label", typeof opts.label === "string" ? opts.label : "Create and roll a snowball");
+        node.textContent = "❄";
+        var keyboardBall = null, keyboardX = rect.x + 28;
+        node.setAttribute("aria-keyshortcuts", opts.snowmen ? "ArrowLeft ArrowRight Shift+Enter" : "ArrowLeft ArrowRight");
+        listen(node, "keydown", function (event) {
+          if (event.isComposing || active || !allowed() || event.altKey || event.ctrlKey || event.metaKey) return;
+          if (opts.snowmen && event.key === "Enter" && event.shiftKey) {
+            event.preventDefault();
+            if (!event.repeat && opts.simulation.requestSnowman(region) && opts.bell) opts.bell.ring();
+            return;
+          }
+          if (keyboardBall === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+          var next = Math.max(rect.x + 28, Math.min(rect.x + rect.width - 28, keyboardX + (event.key === "ArrowLeft" ? -12 : 12)));
+          if (opts.simulation.moveBall(keyboardBall, next)) { keyboardX = next; event.preventDefault(); }
+        });
+        if (opts.snowmen) {
+          node.title = opts.stackLabel;
+          node.setAttribute("aria-description", opts.stackLabel);
+        }
+        node.style.cssText = "position:fixed;z-index:2;left:" + rect.x + "px;top:" + (rect.y + rect.height - 28) + "px;width:28px;height:28px;pointer-events:auto;touch-action:none;app-region:no-drag;-webkit-app-region:no-drag";
+        handles.push(node);
+        listen(node, "pointerdown", function (event) {
+          if (!allowed() || active || event.button !== 0 || !Number.isSafeInteger(event.pointerId) || !Number.isFinite(event.clientX) ||
+              !Number.isFinite(event.clientY) || !Number.isFinite(event.timeStamp) || event.timeStamp < 0) return;
+          try { node.setPointerCapture(event.pointerId); } catch (e) { return; }
+          var x = Math.max(rect.x + 28, Math.min(rect.x + rect.width - 28, event.clientX));
+          
+
+
+          var id = typeof opts.simulation.ballAt === "function" ? opts.simulation.ballAt(event.clientX, event.clientY) : null;
+          var grabbed = id !== null && typeof opts.simulation.ballX === "function" ? opts.simulation.ballX(id) : null;
+          if (id === null) id = opts.simulation.createBall(region, x);
+          if (id === null) { try { node.releasePointerCapture(event.pointerId); } catch (e) { } return; }
+          if (opts.bell) opts.bell.ring();
+          active = { node: node, pointer: event.pointerId, ball: id, startX: Number.isFinite(grabbed) ? grabbed : x, pointerX: event.clientX, pointerY: event.clientY, samples: [] };
+          sample(event); if (event.cancelable) event.preventDefault();
+        });
+        listen(node, "pointermove", function (event) {
+          if (!active || active.node !== node || active.pointer !== event.pointerId) return;
+          if (!allowed()) { end(false); return; }
+          if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || !Number.isFinite(event.timeStamp)) return;
+          var x = Math.max(rect.x + 28, Math.min(rect.x + rect.width - 28, active.startX + event.clientX - active.pointerX));
+          if (opts.simulation.moveBall(active.ball, x, active.pointerY - event.clientY)) sample(event);
+        });
+        listen(node, "pointerup", function (event) {
+          if (!active || active.node !== node || active.pointer !== event.pointerId) return;
+          sample(event); end(true);
+        });
+        listen(node, "pointercancel", function (event) { if (active && active.node === node && active.pointer === event.pointerId) end(false); });
+        listen(node, "lostpointercapture", function (event) { if (active && active.node === node && active.pointer === event.pointerId) end(false); });
+        listen(node, "click", function (event) {
+          if (event.detail !== 0 || !allowed() || active) return;
+          var created = opts.simulation.createBall(region, rect.x + 28);
+          if (created === null) return;
+          keyboardBall = created; keyboardX = rect.x + 28;
+          if (opts.bell) opts.bell.ring();
+        });
+        opts.root.appendChild(node);
+      });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
+      return true;
+    } catch (e) { dispose(); return false; }
+  }
+  function suspend() {
+    suspended = true;
+    end(false); endBuddyDrag();
+    
+
+    handles.forEach(function (node) { node.__zuHiddenBeforeSuspend = node.hidden; node.hidden = true; });
+  }
+  function resume() {
+    suspended = false;
+    handles.forEach(function (node) { node.hidden = node.__zuHiddenBeforeSuspend === true; });
+  }
+  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, armedHandles: function () {
+    return handles.filter(function (node) { return !node.hidden && !node.disabled && node.isConnected !== false; }).length;
+  } };
+}
+ 
+function zuThemeSnowProvider(opts) {
+  return {
+    manifest: {
+      schemaVersion: 1, version: "1.0.0", engineApi: 1, requiresPet: false, network: false, assets: [],
+      id: "builtin.snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, supportedHosts: ["zcode"],
+      channels: ["foreground", "interaction"], capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "sound"],
+      settingsKey: "builtin.snowtale"
+    },
+    optionalCapabilities: ["sound"],
+    validateSettings: function (settings) { return zuThemeConfigContract().validateSettings(settings); },
+    create: function () {
+      var simulation = null;
+      var settings = null, renderer = null, interaction = null, bell = null, previewScene = null;
+      function mapSurfaces(host) {
+        return host.surfaces.map(function (surface) {
+          var r = surface.rect;
+          var single = surface.sourceId && host.surfaces.filter(function (other) { return other.sourceId === surface.sourceId; }).length === 1;
+          return {
+            id: single ? surface.sourceId : surface.id, epoch: surface.epoch,
+            paneKey: surface.paneKey || null, kind: surface.kind,
+            role: surface.role || (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground")),
+            subtype: surface.subtype || null, layerKey: surface.layerKey || surface.role || "ground",
+            raised: surface.raised || null, radii: surface.radii || null,
+            occluders: surface.occluders || null, supportSpan: surface.supportSpan || null,
+            allowed: surface.allowed || null, maxDepth: surface.maxDepth || null,
+            degradeReason: surface.degradeReason || null,
+            x0: r.x, x1: r.x + r.width, top: r.y, baseY: r.y + r.height, legal: true
+          };
+        });
+      }
+      function stopInput() {
+        if (bell) bell.dispose(); bell = null;
+        if (interaction) interaction.dispose(); interaction = null;
+        return true;
+      }
+      return {
+        prepare: function (ctx, candidate, signal) {
+          if (signal.aborted || !zuThemeConfigContract().validateSettings(candidate)) throw new Error("invalid settings");
+          settings = JSON.parse(JSON.stringify(candidate));
+        },
+        mount: function (ctx) {
+          if (!settings || ctx.signal.aborted || !ctx.host || typeof ctx.revoke !== "function" ||
+              typeof opts.isCurrent !== "function" || opts.isCurrent(ctx.generation) !== true) throw new Error("stale host");
+          var host = ctx.host;
+          var still = host.budgetLimited === true || ctx.runtime.quality === "eco";
+          var themeHost = Object.assign({}, host, { reduceMotion: still });
+          var surfaces = mapSurfaces(host);
+          simulation = ctx.geometryState;
+          if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
+          if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
+            onMetric: !opts.preview && opts.statistics ? opts.statistics.record : null,
+            maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.windowSnow !== false,
+            dockSnow: settings.dockSnow !== false, cornerSnow: settings.cornerSnow !== false,
+            snowViewport: host.snowViewport || null,
+            surfaces: surfaces, rng: opts.rng, preview: opts.preview === true, buddies: opts.preview !== true });
+          if (!opts.preview && opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
+          if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
+          if (!simulation.setAccumulationEnabled(settings.accumulation)) throw new Error("accumulation unavailable");
+          simulation.setSnowballsEnabled(settings.snowballs);
+          simulation.setSnowmenEnabled(settings.snowmen);
+           
+          if (typeof simulation.setBuddyCounts === "function") simulation.setBuddyCounts(settings);
+          if (typeof simulation.setBlizzard === "function") simulation.setBlizzard(settings.blizzard === true);
+          if (!simulation.configurePlow({ autoClear: settings.autoClear, intervalMin: settings.sweepIntervalMin,
+            speed: settings.plowSpeed, style: settings.plowStyle })) throw new Error("plow unavailable");
+          if (!simulation.configureTrees({ enabled: settings.trees, placement: settings.treePlacement, gifts: settings.gifts })) throw new Error("trees unavailable");
+          if (!simulation.configureSleigh({ enabled: settings.sleigh, autoRelease: settings.sleighRelease !== false, intervalMin: settings.sleighIntervalMin, santa: settings.santa })) throw new Error("sleigh unavailable");
+          if (!simulation.configureMeteors(settings.meteors)) throw new Error("meteors unavailable");
+          if (!ctx.geometryState) simulation.seedStatic();
+          
+
+          var pixi = null;
+          if (typeof zuThemeCreateEngineRenderer === "function") {
+            pixi = zuThemeCreateEngineRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
+              quality: ctx.runtime.quality, preview: opts.preview === true, simulation: simulation,
+              isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
+              onFault: function (reason) {
+                if (reason === "budget_long_frame") ctx.degrade(reason);
+                else ctx.revoke(reason);
+                try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
+              } });
+            if (pixi) {
+              
+
+              var pendingPixi = pixi;
+              pixi = null;
+              Promise.resolve().then(function () { return pendingPixi.mount(themeHost); }).then(function (ok) {
+                if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
+                var old = renderer;
+                renderer = pendingPixi;
+                try { old.dispose(); } catch (e) { }
+                
+
+                try {
+                  var live = pendingPixi.canvas;
+                  Array.prototype.slice.call(opts.root.querySelectorAll("canvas[data-zu-theme-canvas]")).forEach(function (node) {
+                    if (node !== live && node.parentNode) node.parentNode.removeChild(node);
+                  });
+                } catch (e) { }
+              }).catch(function () { pendingPixi.dispose(); });
+            }
+          }
+          if (!renderer) {
+          renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
+            simulation: simulation, quality: ctx.runtime.quality, now: opts.now, embedded: opts.preview === true,
+            
+
+            actorScale: opts.preview === true ? 0.5 : 1,
+            isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
+            onFault: function (reason) {
+              if (reason === "budget_long_frame") ctx.degrade(reason);
+              else ctx.revoke(reason);
+              try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
+            } });
+          }
+          if (!renderer.mount(themeHost) || ctx.signal.aborted) throw new Error("renderer unavailable");
+          if (opts.preview === true) previewScene = { simulation: simulation, width: host.viewport.width, signal: ctx.signal,
+            still: still };
+          var capabilities = Array.isArray(host.capabilities) ? host.capabilities : [];
+          if (opts.enableInteraction === true && opts.preview !== true && !still) {
+            if (typeof zuSnowCreateInput !== "function") throw new Error("interaction unavailable");
+            ctx.scope.defer(stopInput);
+            if (settings.bell && capabilities.indexOf("sound") >= 0 && typeof opts.window.AudioContext === "function") bell = zuSnowCreateBell(opts.window, function () {
+              return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true && opts.document.visibilityState === "visible";
+            });
+            if (typeof simulation.setBell === "function") simulation.setBell(settings.bell === true, bell ? function () { bell.ring(); } : null,
+              bell && typeof bell.ringSanta === "function" ? function () { bell.ringSanta(); } : null);
+            interaction = zuSnowCreateInput({ document: opts.document, window: opts.window, root: opts.root,
+              sceneLabels: opts.sceneLabels, sleigh: settings.sleigh,
+              bell: bell, snowballs: settings.snowballs, snowmen: settings.snowmen, stackLabel: opts.stackLabel,
+              simulation: simulation, surfaces: host.surfaces, label: opts.snowballLabel, subscribeInvalidation: opts.subscribeInteractionInvalidation,
+              isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; } });
+            if (!interaction.mount()) throw new Error("interaction unavailable");
+          }
+        },
+        previewAppearance: function (value) {
+          return !!previewScene && !previewScene.signal.aborted && renderer.setAppearance(value);
+        },
+        previewAction: function (action) {
+          if (!previewScene || previewScene.signal.aborted || !renderer) return false;
+          var scene = previewScene.simulation, accepted = false;
+          if (action === "ball") accepted = scene.createBall(0, previewScene.width * (0.25 + scene.snapshot().balls.length / 24)) !== null;
+          else if (action === "snowman") accepted = scene.spawnSnowmanNow ? scene.spawnSnowmanNow(0) : false;
+          else if (action === "blizzard") accepted = scene.triggerBlizzard ? scene.triggerBlizzard() : false;
+          else if (action === "tree-add") accepted = scene.addTree ? scene.addTree() : false;
+          else if (action === "tree-clear") accepted = scene.clearTrees ? scene.clearTrees() : false;
+          else if (action === "plow" && !previewScene.still) accepted = scene.requestPlow("manual", 0);
+          else if (action === "sleigh" && !previewScene.still) accepted = scene.requestSleigh("manual", 0);
+          return accepted && renderer.redraw();
+        },
+        geometryState: function () { return simulation; },
+        
+
+        updateHost: function (nextHost) {
+          if (!nextHost || !simulation || !renderer) return false;
+          if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
+          var still = nextHost.budgetLimited === true;
+          var themeHost = Object.assign({}, nextHost, { reduceMotion: still });
+          if (typeof renderer.updateHost === "function") renderer.updateHost(themeHost);
+          else if (typeof renderer.setAppearance === "function") renderer.setAppearance(nextHost.appearance);
+          if (interaction && typeof interaction.updateSurfaces === "function") interaction.updateSurfaces(nextHost.surfaces);
+          return true;
+        },
+        diagnostics: function () {
+          if (!renderer) return null;
+          var budget = renderer.diagnostics();
+          budget.armedHandles = interaction ? interaction.armedHandles() : 0;
+          return budget;
+        },
+        suspendInteraction: stopInput,
+        
+
+        suspend: function () {
+          if (interaction && typeof interaction.suspend === "function") interaction.suspend();
+          if (renderer && typeof renderer.suspend === "function") return renderer.suspend() !== false;
+          if (renderer && typeof renderer.park === "function") { renderer.park("covered"); return true; }
+          return false;
+        },
+        resume: function () {
+          if (renderer && typeof renderer.resume === "function") renderer.resume();
+          else if (renderer && typeof renderer.redraw === "function") renderer.redraw();
+          if (interaction && typeof interaction.resume === "function") interaction.resume();
+          return true;
+        },
+        dispose: function () {
+          previewScene = null; stopInput();
+          if (renderer) {
+            var budget = !opts.preview && typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
+            renderer.dispose();
+            if (budget) opts.onBudget(budget);
+          }
+          renderer = null; settings = null; simulation = null;
+        }
+      };
+    }
+  };
+}
+ 
+function zuSnowCreatePile(surface, maxDepth, binLimit) {
+  if (!surface || typeof surface.id !== "string" || !surface.id || !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 ||
+      !Number.isFinite(surface.x0) || !Number.isFinite(surface.x1) || !(surface.x1 > surface.x0) ||
+      !Number.isFinite(surface.baseY) || (surface.top !== undefined && (!Number.isFinite(surface.top) || surface.top > surface.baseY || Math.abs(surface.top) > 1000000)) ||
+      Math.abs(surface.x0) > 1000000 || Math.abs(surface.x1) > 1000000 || Math.abs(surface.baseY) > 1000000 ||
+      surface.legal !== true || !Number.isFinite(maxDepth) || maxDepth < 0.000001 || maxDepth > 1000 ||
+      !Number.isSafeInteger(binLimit) || binLimit < 1 || binLimit > 1024) throw new TypeError("invalid snow surface");
+  var x0 = surface.x0, x1 = surface.x1, width = x1 - x0;
+  if (!Number.isFinite(width) || width < 0.000001 || !Number.isFinite(width * maxDepth)) throw new TypeError("invalid snow width");
+  var id = surface.id, epoch = surface.epoch, baseY = surface.baseY, top = surface.top === undefined ? 0 : surface.top;
+  var role = typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground"));
+  var subtype = typeof surface.subtype === "string" ? surface.subtype : null;
+  var layerKey = typeof surface.layerKey === "string" ? surface.layerKey : role;
+  var paneKey = typeof surface.paneKey === "string" ? surface.paneKey : null;
+  var radii = surface.radii ? Object.freeze({ tl: Math.max(0, surface.radii.tl || 0), tr: Math.max(0, surface.radii.tr || 0), br: Math.max(0, surface.radii.br || 0), bl: Math.max(0, surface.radii.bl || 0) }) : Object.freeze({ tl: 0, tr: 0, br: 0, bl: 0 });
+  var occluders = Array.isArray(surface.occluders) ? surface.occluders.slice() : [];
+  var supportSpan = surface.supportSpan && Number.isFinite(surface.supportSpan.left) && Number.isFinite(surface.supportSpan.right)
+    ? Object.freeze({ left: Math.max(x0, surface.supportSpan.left), right: Math.min(x1, surface.supportSpan.right) })
+    : Object.freeze({ left: x0, right: x1 });
+  var allowed = surface.allowed || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 };
+  var degradeReason = typeof surface.degradeReason === "string" ? surface.degradeReason : null;
+  var surfaceMaxDepth = Number.isFinite(surface.maxDepth) && surface.maxDepth > 0 ? Math.min(maxDepth, surface.maxDepth) : maxDepth;
+  var raised = surface.raised ? Object.freeze({ left: surface.raised.left, right: surface.raised.right, y: surface.raised.y }) : null;
+  if (raised && (![raised.left, raised.right, raised.y].every(Number.isFinite) || raised.left >= raised.right || raised.y >= baseY)) throw new TypeError("invalid ledge");
+  var edges = [x0];
+  if (raised && raised.left > x0 && raised.left < x1) edges.push(raised.left);
+  if (raised && raised.right > x0 && raised.right < x1) edges.push(raised.right);
+  edges.push(x1);
+  var spans = [], counts = [], totalBins = 0;
+  for (var si = 0; si + 1 < edges.length; si++) { spans.push(edges[si + 1] - edges[si]); counts.push(1); totalBins++; }
+  if (totalBins > binLimit) throw new TypeError("insufficient ledge bins");
+  var targetBins = Math.min(binLimit, Math.max(totalBins, Math.ceil(width / 3)));
+  while (totalBins < targetBins) {
+    var best = -1, ratio = -1;
+    for (var si = 0; si < spans.length; si++) if (spans[si] / counts[si] > ratio) { best = si; ratio = spans[si] / counts[si]; }
+    if (best < 0) break;
+    counts[best]++; totalBins++;
+  }
+  var bins = [];
+  counts.forEach(function (number, span) {
+    var size = spans[span] / number;
+    for (var part = 0; part < number; part++) bins.push({ left: edges[span] + size * part, right: part === number - 1 ? edges[span + 1] : edges[span] + size * (part + 1) });
+  });
+  var count = bins.length, binWidth = width / count, heights = new Float64Array(count), spawned = 0, capLoss = 0, extracted = 0;
+  var relaxDelta = new Float64Array(count);
+  var baseProfile = new Float64Array(count);
+  var capProfile = new Float64Array(count);
+  function topCurveY(cx) {
+    if (raised && cx >= raised.left && cx < raised.right) return raised.y;
+    if (radii.tl > 0.01 && cx < x0 + radii.tl) {
+      var uL = Math.max(-1, Math.min(0, (cx - (x0 + radii.tl)) / radii.tl));
+      return baseY + radii.tl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    }
+    if (radii.tr > 0.01 && cx > x1 - radii.tr) {
+      var uR = Math.max(0, Math.min(1, (cx - (x1 - radii.tr)) / radii.tr));
+      return baseY + radii.tr * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    }
+    return baseY;
+  }
+  function occBottomY(cx, occ) {
+    var oL = occ.x, oR = occ.x + occ.width, oB = occ.y + occ.height;
+    var bl = occ.radii ? occ.radii.bl || 0 : 0, br = occ.radii ? occ.radii.br || 0 : 0;
+    if (bl > 0.01 && cx < oL + bl) {
+      var uL = Math.max(-1, Math.min(0, (cx - (oL + bl)) / bl));
+      return oB - bl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    }
+    if (br > 0.01 && cx > oR - br) {
+      var uR = Math.max(0, Math.min(1, (cx - (oR - br)) / br));
+      return oB - br * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    }
+    return oB;
+  }
+  var safetyInset = 2.5;
+  for (var bi = 0; bi < count; bi++) {
+    var bcx = (bins[bi].left + bins[bi].right) * 0.5;
+    var by = topCurveY(bcx);
+    baseProfile[bi] = by;
+    var cap = surfaceMaxDepth;
+    
+
+    if (role === "capsule") {
+      var taper = 1;
+      if (radii.tl > 0.5 && bcx < x0 + radii.tl) {
+        var fracL = Math.max(0, Math.min(1, (bcx - (x0 + radii.tl * 0.18)) / Math.max(1, radii.tl * 0.82)));
+        taper = Math.min(taper, 0.5 - 0.5 * Math.cos(Math.PI * fracL));
+      }
+      if (radii.tr > 0.5 && bcx > x1 - radii.tr) {
+        var fracR = Math.max(0, Math.min(1, ((x1 - radii.tr * 0.18) - bcx) / Math.max(1, radii.tr * 0.82)));
+        taper = Math.min(taper, 0.5 - 0.5 * Math.cos(Math.PI * fracR));
+      }
+      cap = surfaceMaxDepth * taper;
+    } else if (role === "composer") {
+      if (radii.tl > 1 && bcx < x0 + radii.tl * 0.6) {
+        var cL = Math.max(0, Math.min(1, (bcx - x0) / Math.max(1, radii.tl * 0.6)));
+        cap = Math.min(cap, surfaceMaxDepth * (0.2 + 0.8 * cL));
+      }
+      if (radii.tr > 1 && bcx > x1 - radii.tr * 0.6) {
+        var cR = Math.max(0, Math.min(1, (x1 - bcx) / Math.max(1, radii.tr * 0.6)));
+        cap = Math.min(cap, surfaceMaxDepth * (0.2 + 0.8 * cR));
+      }
+    }
+    
+
+    for (var oi = 0; oi < occluders.length; oi++) {
+      var occ = occluders[oi];
+      if (bcx >= occ.x && bcx <= occ.x + occ.width) {
+        var oBot = occBottomY(bcx, occ);
+        if (oBot <= by + 1) {
+          var gap = Math.max(0, by - oBot);
+          cap = Math.min(cap, Math.max(0, gap - safetyInset));
+        }
+      }
+    }
+    capProfile[bi] = Math.max(0, cap);
+  }
+  
+
+
+
+
+
+  
+
+
+  if (occluders.length && role !== "capsule") {
+    var rawCap = Float64Array.from(capProfile);
+    for (var sj = 0; sj < count; sj++) {
+      var scx = (bins[sj].left + bins[sj].right) * 0.5;
+      var nearest = Infinity;
+      for (var ok = 0; ok < occluders.length; ok++) {
+        var occ2 = occluders[ok];
+        var dEdge = scx < occ2.x ? occ2.x - scx : (scx > occ2.x + occ2.width ? scx - (occ2.x + occ2.width) : 0);
+        if (dEdge < nearest) nearest = dEdge;
+      }
+      if (nearest > 0 && nearest < 14 && rawCap[sj] > capProfile[sj]) {
+        var t = 0.5 - 0.5 * Math.cos(Math.PI * (nearest / 14));
+        capProfile[sj] = capProfile[sj] + (rawCap[sj] - capProfile[sj]) * t;
+      }
+    }
+  }
+  function capTotal() {
+    var sum = 0;
+    for (var ci = 0; ci < count; ci++) sum += capProfile[ci] * widthOf(ci);
+    return sum;
+  }
+  function widthOf(index) { return bins[index].right - bins[index].left; }
+  function indexAt(x) {
+    var low = 0, high = count - 1;
+    while (low < high) {
+      var middle = (low + high) >>> 1;
+      if (x >= bins[middle].right) low = middle + 1; else high = middle;
+    }
+    return low;
+  }
+  function floorAt(x) {
+    if (raised) return x >= raised.left && x < raised.right ? raised.y : baseY;
+    if (!Number.isFinite(x)) return baseY;
+    return baseProfile[indexAt(Math.max(x0, Math.min(x1, x)))];
+  }
+  function sameShelf(a, b) {
+    if (!raised) return true;
+    var left = Math.min(a, b), right = Math.max(a, b);
+    return right < raised.left || left >= raised.right || (left >= raised.left && right < raised.right);
+  }
+  function total() {
+    var sum = 0;
+    for (var i = 0; i < count; i++) sum += heights[i] * widthOf(i);
+    return sum;
+  }
+  function deposit(x, mass, requireTransfer) {
+    if (!Number.isFinite(x) || x < x0 || x > x1 || !Number.isFinite(mass) || mass < 0) return false;
+    if (!Number.isFinite(spawned + mass) || spawned + mass > Number.MAX_SAFE_INTEGER || (mass > 0 && spawned + mass === spawned)) return false;
+    spawned += mass;
+    var center = indexAt(x);
+    
+
+    var radius = Math.max(widthOf(center) * 2.8, 7);
+    var targets = [], remaining = mass;
+    for (var d = -3; d <= 3; d++) {
+      var index = center + d;
+      if (index < 0 || index >= count) continue;
+      var cx = (bins[index].left + bins[index].right) * 0.5;
+      if (!sameShelf(cx, x)) continue;
+      var u = Math.abs(cx - x) / radius;
+      if (index !== center && u >= 1) continue;
+      var w = u >= 1 ? 0.25 : 0.5 * (1 + Math.cos(Math.PI * u));
+      if (w > 1e-4) targets.push({ index: index, weight: w });
+    }
+    
+
+
+
+
+
+
+    if (role !== "capsule" && !(occluders.length && role === "ground")) {
+      var moundCeiling = surfaceMaxDepth * 1.6;
+      for (var mi = 0; mi < targets.length; mi++) {
+        var mIdx = targets[mi].index;
+        if (capProfile[mIdx] <= 0 || heights[mIdx] < capProfile[mIdx] * 0.94) continue;
+        var edgeDist = Math.min(mIdx + 0.5, count - mIdx - 0.5) * binWidth;
+        var wave = 0.72 + 0.28 * Math.sin(mIdx * 0.045);
+        var edgeT = Math.min(1, edgeDist / Math.max(1, moundCeiling * 1.8));
+        var grown = Math.min(moundCeiling * Math.sqrt(edgeT), surfaceMaxDepth * 1.6);
+        if (grown > capProfile[mIdx]) capProfile[mIdx] = grown;
+      }
+    }
+    for (var pass = 0; pass < 7 && remaining > 0 && targets.length; pass++) {
+      var weightSum = 0, next = [], used = 0;
+      targets.forEach(function (bin) { weightSum += bin.weight; });
+      targets.forEach(function (bin) {
+        var capacity = Math.max(0, (capProfile[bin.index] - heights[bin.index]) * widthOf(bin.index));
+        var amount = Math.min(capacity, remaining * bin.weight / weightSum);
+        heights[bin.index] += amount / widthOf(bin.index); used += amount;
+        if (capacity > amount + 1e-12) next.push(bin);
+      });
+      remaining = Math.max(0, remaining - used);
+      if (!(used > 0)) break;
+      targets = next;
+    }
+    capLoss += remaining;
+    if (requireTransfer && remaining === mass) return null;
+    return true;
+  }
+  function extract(left, right, fraction, limit, wholeBins) {
+    if (!Number.isFinite(left) || !Number.isFinite(right) || right < left || !Number.isFinite(fraction) || fraction < 0 || fraction > 1 ||
+        (limit !== undefined && (!Number.isFinite(limit) || limit < 0))) return null;
+    var first = indexAt(left), last = indexAt(right), available = 0;
+    function coveredWidth(index) {
+      var bin = bins[index], center = (bin.left + bin.right) / 2;
+      if (wholeBins) return center >= left && center < right ? widthOf(index) : 0;
+      return Math.max(0, Math.min(bin.right, right) - Math.max(bin.left, left));
+    }
+    if (limit !== undefined) for (var index = first; index <= last; index++) available += heights[index] * coveredWidth(index) * fraction;
+    var scale = limit === undefined || available <= limit || !available ? 1 : limit / available;
+    var removed = 0;
+    for (var i = first; i <= last; i++) {
+      var overlap = coveredWidth(i);
+      var amount = heights[i] * overlap * fraction * scale;
+      heights[i] = Math.max(0, heights[i] - amount / widthOf(i));
+      removed += amount;
+    }
+    extracted += removed;
+    return removed;
+  }
+  function relax(blade) {
+    var barrier = blade === undefined ? -1 : indexAt(blade);
+    if (barrier >= 0 && (bins[barrier].left + bins[barrier].right) / 2 < blade) barrier++;
+    
+
+    for (var pass = 0; pass < 2; pass++) {
+      for (var z = 0; z < count; z++) relaxDelta[z] = 0;
+      for (var i = 0; i + 1 < count; i++) {
+        if (i + 1 === barrier || (raised && floorAt(bins[i].left) !== floorAt(bins[i + 1].left))) continue;
+        var difference = heights[i] - heights[i + 1];
+        var wi = widthOf(i), wj = widthOf(i + 1);
+        var thresh = Math.min(1.0, Math.max(0.45, (wi + wj) * 0.165));
+        if (Math.abs(difference) <= thresh) continue;
+        var high = difference > 0 ? i : i + 1, low = difference > 0 ? i + 1 : i;
+        var wH = widthOf(high), wL = widthOf(low);
+        var transfer = Math.max(0, Math.min(
+          (Math.abs(difference) - thresh) * 0.22 * Math.min(wH, wL),
+          heights[high] * wH * 0.45,
+          Math.max(0, (capProfile[low] - heights[low]) * wL) * 0.45
+        ));
+        relaxDelta[high] -= transfer;
+        relaxDelta[low] += transfer;
+      }
+      for (var a = 0; a < count; a++) {
+        if (relaxDelta[a] !== 0) heights[a] = Math.max(0, Math.min(capProfile[a], heights[a] + relaxDelta[a] / widthOf(a)));
+      }
+    }
+  }
+  function crossing(x, y, nx, ny, radius) {
+    radius = radius || 0;
+    var dy = ny - y, dx = nx - x;
+    if (Math.max(x, nx) + radius < x0 || Math.min(x, nx) - radius > x1) return null;
+    var start = Math.max(0, indexAt(Math.min(x, nx) - radius) - 1);
+    var end = Math.min(count - 1, indexAt(Math.max(x, nx) + radius));
+    var bestTime = Infinity, bestX = 0, bestTop = 0, bestSide = false;
+    if (raised && radius > 0 && dx !== 0) {
+      var side = dx > 0 ? raised.left - radius : raised.right + radius;
+      var sideTime = (side - x) / dx, sideY = y + dy * Math.max(0, Math.min(1, sideTime));
+      
+
+
+
+      var wallHit = sideY + radius > raised.y && sideY - radius < baseY;
+      var atWall = dx > 0 ? x <= side && nx >= side : x >= side && nx <= side;
+      
+
+      var overlapping = dx > 0 ? x + radius > raised.left && x < raised.left : x - radius < raised.right && x > raised.right;
+      if (wallHit && (atWall || overlapping) && sideTime <= 1) {
+        bestTime = atWall ? Math.max(0, sideTime) : 0; bestX = side; bestTop = raised.y; bestSide = true;
+      }
+    }
+    for (var i = start; i <= end; i++) {
+      var left = bins[i].left, right = bins[i].right;
+      var binFloor = floorAt((left + right) / 2), top = binFloor - heights[i];
+      
+
+      if (dy > 0 && y <= top + 2) {
+        var t = y >= top ? 0 : (top - y) / dy;
+        if (t < 0 || t > 1 || t >= bestTime) continue;
+        var hitX = x + dx * t;
+        if (hitX + radius < left || hitX - radius > right) continue;
+        bestTime = t; bestX = hitX; bestTop = top; bestSide = false;
+      }
+    }
+    return bestTime === Infinity ? null : { t: bestTime, x: bestX, top: bestTop, side: bestSide, raised: raised };
+  }
+  function topAt(x) {
+    if (!Number.isFinite(x) || x < x0 || x > x1) return null;
+    return floorAt(x) - heights[indexAt(x)];
+  }
+  
+
+  function capAt(x) {
+    if (!Number.isFinite(x) || x < x0 || x > x1) return 0;
+    return capProfile[indexAt(x)];
+  }
+  
+
+  function growCap(x, value) {
+    if (!Number.isFinite(x) || x < x0 || x > x1 || !Number.isFinite(value) || value <= 0) return false;
+    var idx = indexAt(x);
+    if (value <= capProfile[idx]) return false;
+    capProfile[idx] = Math.min(value, surfaceMaxDepth * 1.6);
+    return true;
+  }
+  function importSegment(left, right, mass) {
+    var span = right - left, transferred = 0, accepted = 0;
+    if (!Number.isFinite(left) || !Number.isFinite(right) || !(span > 0) || !Number.isFinite(mass) || mass < 0) return null;
+    if (right <= x0 || left >= x1) return mass;
+    var first = indexAt(left), last = indexAt(right);
+    for (var i = first; i <= last; i++) {
+      var start = bins[i].left, end = bins[i].right;
+      var overlap = Math.max(0, Math.min(end, right) - Math.max(start, left));
+      if (!overlap) continue;
+      var part = mass * (overlap / span), amount = Math.min(part, Math.max(0, (capProfile[i] - heights[i]) * widthOf(i)));
+      heights[i] += amount / widthOf(i);
+      transferred += part; accepted += amount;
+    }
+    spawned += transferred;
+    capLoss += Math.max(0, transferred - accepted);
+    return Math.max(0, mass - transferred);
+  }
+  function snapshot() {
+    return {
+      id: id, epoch: epoch, paneKey: paneKey, role: role, subtype: subtype, layerKey: layerKey,
+      x0: x0, x1: x1, top: top, baseY: baseY, raised: raised, radii: radii,
+      supportSpan: supportSpan, occluders: occluders, allowed: allowed, degradeReason: degradeReason,
+      maxDepth: surfaceMaxDepth, binWidth: binWidth,
+      binEdges: bins.map(function (bin) { return [bin.left, bin.right]; }),
+      baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile),
+      heights: Array.from(heights)
+    };
+  }
+  function copyHeights(target) { Float64Array.prototype.set.call(target, heights); }
+  
+
+
+  function smoothGapRidge() {
+    var delta = new Float64Array(count);
+    for (var i = 0; i + 1 < count; i++) {
+      var wi = widthOf(i), wj = widthOf(i + 1);
+      var diff = heights[i] - heights[i + 1];
+      if (Math.abs(diff) <= 0.6) continue;
+      var high = diff > 0 ? i : i + 1, low = diff > 0 ? i + 1 : i;
+      var wH = widthOf(high), wL = widthOf(low);
+      var transfer = Math.min(Math.abs(diff) * 0.18 * Math.min(wH, wL), heights[high] * wH * 0.25, Math.max(0, (capProfile[low] - heights[low]) * wL) * 0.25);
+      delta[high] -= transfer; delta[low] += transfer;
+    }
+    for (var j = 0; j < count; j++) {
+      if (delta[j] !== 0) heights[j] = Math.max(0, Math.min(capProfile[j], heights[j] + delta[j] / widthOf(j)));
+    }
+  }
+  function ledger() { var pile = total(); return { spawned: spawned, pile: pile, extracted: extracted, capLoss: capLoss, error: spawned - pile - extracted - capLoss }; }
+  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, snapshot: snapshot, copyHeights: copyHeights, ledger: ledger };
+}
+
+ 
+function zuSnowCreatePiles(surfaces, maxDepth) {
+  if (!Array.isArray(surfaces) || surfaces.length > 16 || !Number.isFinite(maxDepth) || maxDepth <= 0) throw new TypeError("invalid snow surfaces");
+  var ids = Object.create(null), items = [];
+  surfaces.forEach(function (surface) {
+    if (!surface || typeof surface.id !== "string" || !surface.id || ids[surface.id] ||
+        !Number.isFinite(surface.x0) || !Number.isFinite(surface.x1) || !(surface.x1 > surface.x0) ||
+        !Number.isFinite(surface.x1 - surface.x0)) throw new TypeError("invalid snow surface");
+    ids[surface.id] = true;
+    items.push({ surface: surface, width: surface.x1 - surface.x0, count: 1 });
+  });
+  items.forEach(function(item){item.count=item.surface.raised?3:1;});
+  var used = items.reduce(function(sum,item){return sum+item.count;},0);
+  if(used>1024) throw new TypeError("ledge bin budget");
+  var remaining = 1024 - used;
+  while (remaining > 0) {
+    var best = null;
+    items.forEach(function (item) {
+      if (item.count >= Math.ceil(item.width / 3)) return;
+      if (!best || item.width / item.count > best.width / best.count) best = item;
+    });
+    if (!best) break;
+    best.count++; remaining--;
+  }
+  return items.map(function (item) { return zuSnowCreatePile(item.surface, maxDepth, item.count); });
+}
+
+ 
+function zuSnowCreateSimulation(opts) {
+  if (!opts || !Number.isFinite(opts.width) || !Number.isFinite(opts.height) || opts.width <= 0 || opts.height <= 0 ||
+      opts.width > 1000000 || opts.height > 1000000) throw new TypeError("invalid snow viewport");
+  var width = opts.width, height = opts.height, maxDepth = opts.maxDepth, preview = opts.preview === true, piles = zuSnowCreatePiles(opts.surfaces, maxDepth);
+  var surfaceRoles = opts.surfaces.map(function (surface) {
+    return typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground"));
+  });
+  var surfaceSubtypes = opts.surfaces.map(function (surface) { return typeof surface.subtype === "string" ? surface.subtype : null; });
+  var surfaceAllowed = opts.surfaces.map(function (surface) { return surface.allowed || null; });
+  var flakes = [], meteors = [], balls = [], snowmen = [], nextBallId = 0, nextSnowmanId = 0, snowmenCreated = 0, cleansCompleted = 0;
+  var snowballsEnabled = true, snowmenEnabled = true, accumulationEnabled = true, accumulator = 0, input = 0, escaped = 0, retired = 0, cleared = 0, historicCapLoss = 0, stepSize = 1 / 60;
+  var buddiesEnabled = opts.buddies === true;
+  var clumps = [], glints = [], sparkles = [], bursts = [], prizes = [], auroras = [], flyingGifts = [];
+  var santaWaveId = 0;
+  var buddies = [], cannons = [], parachutes = [], draggedBuddy = null, buddyWelcomeClock = 0, welcomeSleighDone = false, welcomeSnowmanDone = false;
+  var nextBuddyId = 0, nextCannonId = 0, nextParachuteId = 0;
+   
+  var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
+  var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
+   
+  function plowSurfacesOf(list, viewWidth) {
+    return list.map(function (surface, idx) {
+      
+
+      var role = (surface && typeof surface.role === "string") ? surface.role :
+        (surfaceRoles[idx] || (surface.kind === "ledge" ? "composer" : "ground"));
+      if (role === "capsule") return "capsule";
+      if (role === "composer") return "window";
+      
+
+
+      return "ground";
+    });
+  }
+  var plowSurfaces = plowSurfacesOf(opts.surfaces, width);
+  
+
+  
+
+
+  var PLOW_MODELS = {
+    classic:     { wheelA: -14, wheelB: 20, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 },
+    christmas:   { wheelA: -14, wheelB: 20, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 },
+    gingerbread: { wheelA: -14, wheelB: 20, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 },
+    ice:         { wheelA: -20, wheelB: 14, blade: -39, bodyHalf: 44, minScale: 0.16, maxScale: 1.0 }
+  };
+  function plowModel(style) { return PLOW_MODELS[style] || PLOW_MODELS.classic; }
+  var occupancyDirty = true, fullestRegion = -1, fullestRatio = 0;
+  var treeConfig = { enabled: false, placement: "edges", gifts: false }, trees = [], gifts = [], treeDrop = null, eventQueue = [], nextGiftId = 0;
+  var sleighConfig = { enabled: false, autoRelease: true, intervalMin: 10, santa: true }, sleigh = null, sleighClock = 0;
+  var meteorsEnabled = false, meteorClock = 0;
+  var automatic = null, quotas = [], emission = 0, seeded = false, nextLayer = 0;
+  function makeRanges(list) { return list.map(function (pile) { var s = pile.snapshot(); return { x0: Math.max(0, s.x0), x1: Math.min(width, s.x1), top: Math.max(0, s.top), bottom: Math.min(height, s.baseY), seedHeight: Math.max(0, Math.min(height, s.baseY - maxDepth)) }; }); }
+  var ranges = makeRanges(piles);
+  
+
+  var scopeLimit = 950, windowLimit = 340, regionLimit = 950;
+  var ledges = opts.surfaces.map(function (surface) { return surface.kind === "ledge"; });
+  function isCapsuleRegion(i) { return surfaceRoles[i] === "capsule"; }
+  var ledgeSnow = opts.ledgeSnow !== false, dockSnow = opts.dockSnow !== false, cornerSnow = opts.cornerSnow !== false, landedFlakes = 0;
+  var snowViewport = opts.snowViewport && [opts.snowViewport.x, opts.snowViewport.y, opts.snowViewport.width, opts.snowViewport.height].every(Number.isFinite) &&
+    opts.snowViewport.width > 0 && opts.snowViewport.height > 0 ? { x: opts.snowViewport.x, y: opts.snowViewport.y, width: opts.snowViewport.width, height: opts.snowViewport.height } : null;
+  
+
+  var visSeed = 20261214;
+  function visRand() { visSeed = (Math.imul(visSeed, 1664525) + 1013904223) >>> 0; return visSeed / 4294967296; }
+  function metric(name) {
+    if (!preview && typeof opts.onMetric === "function") { try { opts.onMetric(name); } catch (error) { } }
+  }
+  function acceptsSnow(region) {
+    if (!accumulationEnabled) return false;
+    var allow = surfaceAllowed[region];
+    if (allow && allow.snow === false) return false;
+    return ledges[region] ? ledgeSnow : dockSnow;
+  }
+  function spawn(flake) {
+    if (!flake || flakes.length + meteors.length >= windowLimit || !Number.isInteger(flake.region) || flake.region < 0 || flake.region >= piles.length ||
+        !Number.isInteger(flake.layer) || flake.layer < 0 || flake.layer > 2 ||
+        !Number.isFinite(flake.x) || !Number.isFinite(flake.y) || flake.x < 0 || flake.x > width || flake.y < 0 || flake.y > height ||
+        !Number.isFinite(flake.vx) || !Number.isFinite(flake.vy) || Math.abs(flake.vx) > 9000 || Math.abs(flake.vy) > 9000 ||
+        (flake.radius !== undefined && (!Number.isFinite(flake.radius) || flake.radius <= 0 || flake.radius > 10)) ||
+        !Number.isFinite(flake.mass) || flake.mass <= 0 || (flake.automatic === true && !automatic) || input + flake.mass > Number.MAX_SAFE_INTEGER || input + flake.mass === input ||
+        flakes.filter(function (item) { return item.region === flake.region; }).length + meteors.filter(function (item) { return item.region === flake.region; }).length >= regionLimit) return false;
+    input += flake.mass;
+    flakes.push({ x: flake.x, y: flake.y, vx: flake.vx, vy: flake.vy, mass: flake.mass, layer: flake.layer, region: flake.region,
+      radius: flake.radius || 1, sparkle: flake.sparkle === true,
+      visualRadius: flake.visualRadius || (flake.radius || 1) * 2.2 * (flake.sparkle ? 1.95 : 1.25),
+      rotation: Number.isFinite(flake.rotation) ? flake.rotation : (flake.sparkle ? (random() || 0) * 1.05 : 0),
+      phase: Number.isFinite(flake.phase) ? flake.phase : (random() || 0) * 6.28,
+      swayAmp: Number.isFinite(flake.swayAmp) ? flake.swayAmp : 0,
+      swayFreq: Number.isFinite(flake.swayFreq) ? flake.swayFreq : 1,
+      windFactor: Number.isFinite(flake.windFactor) ? flake.windFactor : 1,
+      targetVy: Number.isFinite(flake.targetVy) ? flake.targetVy : flake.vy,
+      tau: Number.isFinite(flake.tau) ? flake.tau : 0.45,
+      vKind: flake.vKind || (flake.sparkle ? "crys" : flake.layer === 0 ? "soft" : "floc"),
+      variant: Number.isInteger(flake.variant) ? flake.variant : 0,
+      diameter: Number.isFinite(flake.diameter) ? flake.diameter : (flake.radius || 1) * 1.2,
+      tumblePhase: Number.isFinite(flake.tumblePhase) ? flake.tumblePhase : 0,
+      tumbleSpeed: Number.isFinite(flake.tumbleSpeed) ? flake.tumbleSpeed : 0,
+      tumbleQ: Number.isFinite(flake.tumbleQ) ? flake.tumbleQ : 0.6,
+      rotSpeed: Number.isFinite(flake.rotSpeed) ? flake.rotSpeed : 0,
+      alphaBase: Number.isFinite(flake.alphaBase) ? flake.alphaBase : 0.6,
+      automatic: flake.automatic === true, baseVx: flake.automatic === true ? flake.vx : 0 });
+    return true;
+  }
+  function configure(settings) {
+     
+    var legacyDensity = { low: 40, medium: 170, high: 340 };
+    var densityValue = typeof settings.density === "number" ? settings.density : legacyDensity[settings.density];
+    if (!settings || !Number.isFinite(densityValue) || densityValue < 40 || densityValue > 950 ||
+        !Number.isFinite(settings.flakeSize) || settings.flakeSize < 0.55 || settings.flakeSize > 1.65 ||
+        !Number.isFinite(settings.wind) || settings.wind < -1 || settings.wind > 1 || typeof settings.busy !== "boolean" ||
+        typeof opts.rng !== "function") return false;
+    var divisor = settings.busy ? 3 : 1;
+    windowLimit = Math.floor(scopeLimit / divisor); regionLimit = Math.floor(scopeLimit / divisor);
+    var target = Math.min(windowLimit, Math.floor(densityValue / divisor));
+    
+
+
+    var intensity = Math.max(0, Math.min(1, (densityValue - 40) / 910));
+    var nextFallSpeed = 1.15 + intensity * 1.95;
+    if (automatic) {
+      var rescale = nextFallSpeed / (automatic.fallSpeed || 1);
+      if (rescale !== 1) flakes.forEach(function (flake) {
+        if (Number.isFinite(flake.targetVy)) flake.targetVy *= rescale;
+      });
+    }
+    quotas = ranges.map(function () { return 0; });
+    for (var n = 0; n < target; n++) {
+      var best = -1, score = -1;
+      for (var r = 0; r < ranges.length; r++) {
+        var length = Math.max(0, ranges[r].x1 - ranges[r].x0);
+        var area = length * Math.max(0, ranges[r].bottom - ranges[r].top);
+        var value = area / (quotas[r] + 1);
+        if (area > 0 && quotas[r] < regionLimit && value > score) { best = r; score = value; }
+      }
+      if (best < 0) break;
+      quotas[best]++;
+    }
+    automatic = { density: densityValue, flakeSize: settings.flakeSize, wind: settings.wind, busy: settings.busy, fallSpeed: nextFallSpeed };
+    if (settings.busy) {
+      sleighClock = 0;
+      if (sleigh && sleigh.kind === "auto") sleigh = null;
+      eventQueue = eventQueue.filter(function (event) { return event.type !== "sleigh" || event.kind !== "auto"; });
+      meteors = []; meteorClock = 0;
+    }
+    var counts = quotas.map(function () { return 0; });
+    for (var i = flakes.length - 1; i >= 0; i--) {
+      var region = flakes[i].region;
+      counts[region]++;
+      if (counts[region] > quotas[region]) { retired += flakes[i].mass; flakes.splice(i, 1); }
+    }
+    return true;
+  }
+  
+
+  function setQualityBudget(particles) {
+    if (!Number.isFinite(particles) || particles < 40 || particles > 950) return false;
+    var divisor = automatic && automatic.busy ? 3 : 1;
+    scopeLimit = Math.round(particles);
+    windowLimit = Math.floor(scopeLimit / divisor); regionLimit = windowLimit;
+    if (automatic) configure({ density: automatic.density, flakeSize: automatic.flakeSize, wind: automatic.wind, busy: automatic.busy });
+    return true;
+  }
+  function random() {
+    try { var value = opts.rng(); return Number.isFinite(value) && value >= 0 && value < 1 ? value : null; }
+    catch (e) { return null; }
+  }
+  function createBall(region, x) {
+    if (!snowballsEnabled || !Number.isInteger(region) || region < 0 || region >= piles.length || balls.length >= 20 || !Number.isFinite(x) ||
+        x < ranges[region].x0 || x > ranges[region].x1 || x < 0 || x > width) return null;
+    var baseY = piles[region].topAt(x), initialMass = Math.PI * 9 * 0.7;
+    if (baseY === null || baseY < 3 || baseY > height || input + initialMass > Number.MAX_SAFE_INTEGER || input + initialMass === input) return null;
+    input += initialMass;
+    var ball = { id: ++nextBallId, region: region, x: x, y: baseY - 3 + 1.5, vx: 0, vy: 0, grounded: true, supportId: null, stableSteps: 0, mass: initialMass };
+    balls.push(ball);
+    return ball.id;
+  }
+  function launchSnowball(x, feet, speed) {
+    if (preview || !snowballsEnabled || ![x, feet, speed].every(Number.isFinite)) return false;
+    for (var i = 0; i < ranges.length; i++) {
+      var lane = ranges[i];
+      if (!ledges[i] || x < lane.x0 + 4 || x > lane.x1 - 4 || Math.abs(piles[i].floorAt(x) - feet) > 12 || piles[i].topAt(x) - lane.top < 32) continue;
+      var id = createBall(i, x);
+      return id !== null && throwBall(id, Math.sign(speed || 1) * Math.max(90, Math.min(360, Math.abs(speed))), -Math.min(260, Math.sqrt(1500 * (piles[i].topAt(x) - lane.top - 6))));
+    }
+    return false;
+  }
+  
+
+
+  function cannonFire(x, feet, target) {
+    if (preview || !snowballsEnabled || ![x, feet, target.x, target.y].every(Number.isFinite)) return false;
+    var region = -1;
+    for (var i = 0; i < ranges.length; i++) if (x >= ranges[i].x0 && x <= ranges[i].x1) { region = i; break; }
+    if (region < 0) return false;
+    var dx = target.x - x, dy = target.y - feet;
+    var flight = Math.max(0.55, Math.min(0.95, Math.abs(dx) / 480 + 0.28));
+    var id = createBall(region, x);
+    if (id === null) return false;
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball) return false;
+    var targetMass = Math.PI * 10.5 * 10.5 * 0.7;
+    input += targetMass - ball.mass;
+    ball.y = feet - 3; ball.shot = true; ball.mass = targetMass;
+    var vx = dx / flight, vy = (dy + 0.5 * 900 * flight * flight) / flight;
+    return throwBall(id, Math.max(-900, Math.min(900, vx)), Math.max(-900, Math.min(900, -vy)));
+  }
+  function rollSnow(region, from, x, y, id) {
+    var lane = ranges[region];
+    if (!lane || !snowballsEnabled || !acceptsSnow(region) || ![from, x, y].every(Number.isFinite) ||
+        Math.min(from, x) < lane.x0 || Math.max(from, x) > lane.x1 || y < lane.top || y > lane.bottom) return null;
+    var pile = piles[region], top = pile.topAt(x);
+    if (!pile.sameShelf(from, x) || top === null || y < top - 4 || y >= pile.floorAt(x) || (top >= pile.floorAt(x) && !id)) return null;
+    
+
+    if (!id) {
+      var reusable = balls.filter(function (ball) {
+        return ball.grounded && ball.region === region && ball.supportId === null &&
+          piles[region].sameShelf(ball.x, x) && Math.abs(ball.x - x) < Math.sqrt(ball.mass / (Math.PI * 0.7)) + 10;
+      })[0];
+      if (reusable) id = reusable.id;
+    }
+    if (!id) {
+      
+
+      if (balls.length >= 20 || Math.abs(x - from) <= 0.2 || pile.topAt(x) === null || pile.floorAt(x) - pile.topAt(x) <= 1.5) return null;
+      var available = pile.extract(Math.min(from, x), Math.max(from, x), Math.min(0.6, 0.6 * Math.abs(x - from) / 4.8), Math.PI * 0.7 * 28 * 28);
+      if (!(available > 0)) return null;
+      var startRadius = 3, startMass = Math.PI * startRadius * startRadius * 0.7;
+      if (available < startMass) { retired += available; occupancyDirty = true; return null; }
+      balls.push({ id: ++nextBallId, region: region, x: x, y: pile.topAt(x) + startRadius - 1.5, vx: 0, vy: 0,
+        grounded: true, supportId: null, stableSteps: 0, mass: startMass, rotation: 0 });
+      retired += available - startMass;
+      occupancyDirty = true;
+      return nextBallId;
+    }
+    return moveBall(id, x) ? id : null;
+  }
+  function sweepBall(id, left, right) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !ball.grounded || !Number.isFinite(left) || !Number.isFinite(right) || right < left) return null;
+    left = Math.max(left, ranges[ball.region].x0);
+    right = Math.min(right, ranges[ball.region].x1);
+    if (right <= left) return 0;
+    
+
+
+    var maxRadius = 28;
+    var capacity = Math.max(0, Math.PI * maxRadius * maxRadius * 0.7 - ball.mass);
+    if (capacity <= 1e-9) return 0;
+    
+
+    var moved = Math.abs(right - left), frac = Math.min(0.6, 0.6 * moved / (1.6 * Math.max(1, Math.sqrt(ball.mass / (Math.PI * 0.7)))));
+    var gained = piles[ball.region].extract(left, right, Math.max(0.05, frac), capacity);
+    if (gained === null) return null;
+    ball.mass += gained;
+    ball.rotation = (ball.rotation || 0) - (right >= left ? 1 : -1) * moved / Math.max(1, Math.sqrt(ball.mass / (Math.PI * 0.7)));
+    if (gained > 0) occupancyDirty = true;
+    if (gained > 0) ball.stableSteps = 0;
+    if (ball.grounded) ball.y = piles[ball.region].topAt(ball.x) - Math.sqrt(ball.mass / (Math.PI * 0.7)) + 1.5;
+    return gained;
+  }
+  function moveBall(id, x, lift) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || (!ball.grounded && !ball.held) || !Number.isFinite(x) || x < ranges[ball.region].x0 || x > ranges[ball.region].x1) return false;
+    if (lift !== undefined && !Number.isFinite(lift)) return false;
+    
+
+
+    if (ball.grounded && !ball.held && Math.abs(x - ball.x) > 0.01 && piles[ball.region].sameShelf(ball.x, x)) {
+      var dir = x > ball.x ? 1 : -1, moved = Math.abs(x - ball.x);
+      var chain = balls.filter(function (other) {
+        return other !== ball && other.grounded && !other.held && other.supportId === null && other.region === ball.region;
+      }).sort(function (a, b) { return dir > 0 ? a.x - b.x : b.x - a.x; });
+      
+
+
+      var pusherX = x, pusherR = radiusOf(ball);
+      for (var ci = 0; ci < chain.length; ci++) {
+        var other = chain[ci];
+        if (balls.indexOf(other) < 0 || other.region !== ball.region) continue;
+        if ((other.x - pusherX) * dir < 0) continue;
+        var need = pusherX + dir * (pusherR + radiusOf(other));
+        if ((need - other.x) * dir <= 0) { pusherX = other.x; pusherR = radiusOf(other); continue; }
+        var range = ranges[ball.region];
+        if (need < range.x0 || need > range.x1 || piles[ball.region].topAt(need) === null) {
+          if (!throwBall(other.id, dir * 140, -25)) continue;
+        } else {
+          var otherFrom = other.x;
+          other.x = need;
+          other.y = piles[ball.region].topAt(need) - radiusOf(other) + 1.5;
+          other.stableSteps = 0;
+          sweepBall(other.id, Math.min(otherFrom, need), Math.max(otherFrom, need));
+        }
+        pusherX = other.x; pusherR = radiusOf(other);
+      }
+    }
+    var top = piles[ball.region].topAt(x);
+    var radius = Math.sqrt(ball.mass / (Math.PI * 0.7));
+    if (top === null || top < radius || top > height) return false;
+    var offset = Math.max(0, Math.min(lift || 0, top - ranges[ball.region].top - 2 * radius));
+    if (!piles[ball.region].sameShelf(ball.x, x)) {
+      var origin = piles[ball.region].floorAt(ball.x);
+      var destination = piles[ball.region].floorAt(x);
+      if (origin === destination || !(lift >= Math.max(1, origin - destination))) return false;
+      offset = Math.max(0, Math.min(lift + destination - origin, top - ranges[ball.region].top - 2 * radius));
+    } else if (!offset && ball.grounded && top >= 28) sweepBall(id, Math.min(ball.x, x), Math.max(ball.x, x));
+    ball.held = offset > 0; ball.grounded = !ball.held;
+    ball.x = x;
+    ball.y = piles[ball.region].topAt(x) - Math.sqrt(ball.mass / (Math.PI * 0.7)) - offset;
+    ball.stableSteps = 0;
+    return true;
+  }
+  function radiusOf(ball) { return Math.sqrt(ball.mass / (Math.PI * 0.7)); }
+  function releaseBall(id, cancel) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !ball.held) return;
+    if (cancel && moveBall(id, ball.x, 0)) return;
+    ball.held = false;
+  }
+  function throwBall(id, vx, vy) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !Number.isFinite(vx) || !Number.isFinite(vy)) return false;
+    var speed = Math.hypot(vx, vy);
+    if (!Number.isFinite(speed)) return false;
+    var scale = speed > 900 ? 900 / speed : 1;
+    var wasGrounded = ball.grounded;
+    ball.held = false; ball.vx = vx * scale; ball.vy = vy * scale; ball.grounded = false; ball.supportId = null; ball.stableSteps = 0; ball.airborne = true; ball.fallStartY = ball.y;
+    if (wasGrounded && speed > 0 && vy >= 0 && Math.abs(vx) > Math.abs(vy)) ball.y -= 2.5;
+    if (speed === 0) ball.airborne = false;
+    return true;
+  }
+  function stackBall(upperId, lowerId) {
+    var upper = balls.find(function (item) { return item.id === upperId; });
+    var lower = balls.find(function (item) { return item.id === lowerId; });
+    if (!snowballsEnabled || !snowmenEnabled || !upper || !lower || upper === lower || !upper.grounded ||
+        !anchored(lower) || upper.region !== lower.region || !piles[upper.region].sameShelf(upper.x, lower.x) ||
+        balls.some(function (item) { return item.supportId === lower.id || item.supportId === upper.id; })) return false;
+    var upperRadius = Math.sqrt(upper.mass / (Math.PI * 0.7)), lowerRadius = Math.sqrt(lower.mass / (Math.PI * 0.7));
+    
+
+
+    
+
+    var gap = upper.y < lower.y ? lower.y - upper.y : upper.y - lower.y;
+    if (Math.abs(upper.x - lower.x) > lowerRadius * 0.9 + upperRadius * 0.3 || gap <= 0 ||
+        gap > lowerRadius + upperRadius + 30) return false;
+    upper.x = lower.x; upper.y = lower.y - lowerRadius - upperRadius * 0.82;
+    upper.vx = 0; upper.vy = 0; upper.grounded = false; upper.supportId = lower.id; upper.stableSteps = 0;
+    return true;
+  }
+  var pendingStack = null;
+  function requestSnowman(region, anchorId) {
+    if (!snowballsEnabled || !snowmenEnabled || pendingStack || snowmen.length >= 4 || !ranges[region]) return false;
+    var anchor = anchorId === undefined ? null : balls.find(function (ball) { return ball.id === anchorId && ball.region === region && ball.grounded; });
+    if (anchorId !== undefined && !anchor) return false;
+    var available = balls.filter(function (ball) {
+      return ball.grounded && ball.region === region && (!anchor || piles[region].sameShelf(ball.x, anchor.x)) &&
+        !balls.some(function (other) { return other.supportId === ball.id; });
+    }).sort(function (left, right) { return right.mass - left.mass; });
+    if (available.length < 3) return false;
+    var bottom, middle, top;
+    for (var index = 0; index < available.length && !middle; index++) {
+      bottom = available[index];
+      var group = available.filter(function (ball) { return piles[region].sameShelf(ball.x, bottom.x); });
+      var rest = group.filter(function (ball) { return ball !== bottom; });
+      if (rest.length < 2) continue;
+      middle = rest[0]; top = rest[1];
+    }
+    if (!middle) return false;
+    var heightNeeded = [bottom, middle, top].reduce(function (sum, ball) { return sum + 2 * Math.sqrt(ball.mass / (Math.PI * 0.7)); }, 0);
+    if (piles[region].topAt(bottom.x) - heightNeeded < ranges[region].top) return false;
+    var oldMiddle = middle.x, oldTop = top.x;
+    middle.x = bottom.x; top.x = bottom.x;
+    if (!stackBall(middle.id, bottom.id) || !stackBall(top.id, middle.id)) {
+      middle.x = oldMiddle; top.x = oldTop; middle.supportId = null; middle.grounded = true;
+      middle.y = piles[region].topAt(oldMiddle) - Math.sqrt(middle.mass / (Math.PI * 0.7));
+      return false;
+    }
+    pendingStack = { bottom: bottom, middle: middle, top: top };
+    return true;
+  }
+  function combineSnowman(bottomId, middleId, topId) {
+    if (!snowmenEnabled || snowmen.length >= 4 || new Set([bottomId, middleId, topId]).size !== 3) return null;
+    var bottom = balls.find(function (item) { return item.id === bottomId; });
+    var middle = balls.find(function (item) { return item.id === middleId; });
+    var top = balls.find(function (item) { return item.id === topId; });
+    if (!bottom || !middle || !top || !bottom.grounded || middle.supportId !== bottom.id || top.supportId !== middle.id ||
+        bottom.region !== middle.region || middle.region !== top.region || !anchored(middle) || !anchored(top) ||
+        bottom.stableSteps < 12 || middle.stableSteps < 12 || top.stableSteps < 12 ||
+        !(bottom.mass > middle.mass && middle.mass > top.mass)) return null;
+    var br = Math.sqrt(bottom.mass / (Math.PI * 0.7)), mr = Math.sqrt(middle.mass / (Math.PI * 0.7)), tr = Math.sqrt(top.mass / (Math.PI * 0.7));
+    if (Math.abs(bottom.x - middle.x) > 0.000001 || Math.abs(middle.x - top.x) > 0.000001 ||
+        Math.abs(middle.y - (bottom.y - br - mr)) > 0.000001 || Math.abs(top.y - (middle.y - mr - tr)) > 0.000001 ||
+        Math.hypot(bottom.vx, bottom.vy) > 1 || Math.hypot(middle.vx, middle.vy) > 1 || Math.hypot(top.vx, top.vy) > 1) return null;
+    var snowman = { id: ++nextSnowmanId, region: bottom.region, x: bottom.x, bottomY: bottom.y,
+      masses: [bottom.mass, middle.mass, top.mass], mass: bottom.mass + middle.mass + top.mass,
+      falling: false, vy: 0, fallStartY: bottom.y };
+    balls = balls.filter(function (item) { return item.id !== bottomId && item.id !== middleId && item.id !== topId; });
+    snowmen.push(snowman); if (!preview) { snowmenCreated++; metric("snowmenBuilt"); }
+    return snowman.id;
+  }
+  function clearSnowman(id) {
+    var index = snowmen.findIndex(function (item) { return item.id === id; });
+    if (index < 0) return false;
+    var man = snowmen[index];
+    if (!acceptsSnow(man.region) || !piles[man.region].deposit(man.x, man.mass)) retired += man.mass;
+    occupancyDirty = true;
+    snowmen.splice(index, 1);
+    return true;
+  }
+  function setSnowmenEnabled(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    snowmenEnabled = enabled;
+    if (!enabled) {
+      pendingStack = null;
+      balls.forEach(function (ball) { if (ball.supportId !== null) { ball.supportId = null; ball.stableSteps = 0; } });
+      snowmen.forEach(function (item) { retired += item.mass; }); snowmen = [];
+    }
+    return true;
+  }
+  function configurePlow(config) {
+    if (!config || typeof config.autoClear !== "boolean" || [1, 3, 5, 10].indexOf(config.intervalMin) < 0 ||
+        !Number.isFinite(config.speed) || config.speed < 0.5 || config.speed > 2.2 ||
+        ["classic", "christmas", "gingerbread", "ice"].indexOf(config.style) < 0) return false;
+    var styleChanged = plowConfig.initialized === true && plowConfig.style !== config.style;
+    plowConfig = { autoClear: config.autoClear, intervalMin: config.intervalMin, speed: config.speed, style: config.style };
+    plowConfig.initialized = true;
+    plowClock = 0; occupancyDirty = true;
+    if (!config.autoClear && plow && plow.kind === "auto") plow = null;
+    if (!config.autoClear) eventQueue = eventQueue.filter(function (event) { return event.type !== "plow" || event.kind !== "auto"; });
+    if (plow) { plow.speed = config.speed; plow.style = config.style; }
+    
+
+    else if (styleChanged && !preview) {
+      var previewRegion = -1;
+      for (var pr = 0; pr < ranges.length; pr++) if (ranges[pr].x1 - ranges[pr].x0 > 40) { previewRegion = pr; break; }
+      if (previewRegion >= 0) requestPlow("manual", previewRegion);
+    }
+    return true;
+  }
+  function eventPriority(event) { return event.type === "plow" ? (event.kind === "manual" ? 0 : 1) : event.type === "sleigh" ? 2 : 3; }
+  function enqueueEvent(event) {
+    var pending = eventQueue.find(function (item) { return item.type === event.type; });
+    if (pending) {
+      if (event.type === "plow" && event.kind === "manual" && pending.kind === "auto") { pending.kind = "manual"; pending.region = event.region; return true; }
+      return false;
+    }
+    if (eventQueue.length >= 2) {
+      var worst = eventPriority(event), replace = -1;
+      for (var i = 0; i < eventQueue.length; i++) if (eventPriority(eventQueue[i]) > worst) { worst = eventPriority(eventQueue[i]); replace = i; }
+      if (replace < 0) return false;
+      eventQueue.splice(replace, 1);
+    }
+    eventQueue.push(event); return true;
+  }
+  function requestPlow(kind, region) {
+    if ((kind !== "manual" && kind !== "auto") || (kind === "auto" && !plowConfig.autoClear) || plow ||
+        !Number.isInteger(region) || region < 0 || region >= piles.length || !(ranges[region].x1 > ranges[region].x0)) return false;
+    var allowPlow = surfaceAllowed[region];
+    if (allowPlow && allowPlow.vehicle === false) return false;
+    if (eventQueue.some(function (event) { return event.type === "plow"; }) || treeDrop || sleigh) return enqueueEvent({ type: "plow", kind: kind, region: region });
+    var range = ranges[region], pileWidth = range.x1 - range.x0, plowClass = plowSurfaces[region];
+    var model = plowModel(plowConfig.style);
+     
+    var span = piles[region].snapshot().supportSpan;
+    var usableW = Math.max(12, Math.min(range.x1, span.right) - Math.max(range.x0, span.left));
+    var scale = plowClass === "ground" ? 1 : plowClass === "capsule" ? Math.min(0.62, usableW / 150) : Math.min(1, usableW / 260);
+    scale = Math.max(model.minScale, Math.min(model.maxScale, scale));
+    
+
+    if (preview) scale = Math.max(model.minScale * 0.5, scale * 0.5);
+    var capMax = piles[region].capTotal();
+    if (plowClass === "capsule" && capMax <= 0) return false;
+    var bodyHalf = model.bodyHalf * scale, margin = 8 * scale;
+    var startX, endX, dir;
+    if (plowClass === "capsule") {
+       
+      dir = (plowStyleSeq++ % 2 === 0) ? 1 : -1;
+      startX = dir > 0 ? Math.max(range.x0, span.left) - bodyHalf * 0.2 : Math.min(range.x1, span.right) + bodyHalf * 0.2;
+      endX = dir > 0 ? Math.min(range.x1, span.right) + bodyHalf * 0.2 : Math.max(range.x0, span.left) - bodyHalf * 0.2;
+    } else if (plowClass === "ground") {
+      
+
+
+      dir = 1;
+      startX = range.x0 - bodyHalf - margin;
+      endX = range.x0 + pileWidth + bodyHalf + margin;
+    } else {
+      dir = -1;
+      startX = range.x0 + Math.max(20 * scale, pileWidth - 18 * scale);
+      endX = range.x0 + 4 * scale;
+    }
+    var baseDuration = Math.min(7, Math.max(1.8, 7 * pileWidth / Math.max(1, width)));
+    if (plowClass === "capsule") baseDuration = Math.min(6, Math.max(2.2, Math.abs(endX - startX) / (46 * scale + 6)));
+    var frontOffset = model.blade * scale;  
+     
+    var frontMag = Math.abs(frontOffset);
+    plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX,
+      front: startX + dir * frontMag,
+      frontOffset: frontOffset, scale: scale, model: model,
+      baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0 };
+    plowClock = 0;
+    return true;
+  }
+  function cancelPlow() {
+    var queued = eventQueue.length;
+    eventQueue = eventQueue.filter(function (event) { return event.type !== "plow"; });
+    if (!plow && queued === eventQueue.length) return false;
+    plow = null; plowClock = 0; return true;
+  }
+  function configureTrees(config) {
+    if (!config || typeof config.enabled !== "boolean" || typeof config.gifts !== "boolean" ||
+        ["edges", "floor", "both"].indexOf(config.placement) < 0) return false;
+    var changed = treeConfig.enabled !== config.enabled || treeConfig.placement !== config.placement;
+    treeConfig = { enabled: config.enabled, placement: config.placement, gifts: config.gifts };
+    if (!config.gifts) { gifts = []; treeDrop = null; eventQueue = eventQueue.filter(function (event) { return event.type !== "tree"; }); }
+    if (changed) {
+      trees = []; gifts = []; treeDrop = null; eventQueue = eventQueue.filter(function (event) { return event.type !== "tree"; });
+      if (config.enabled) {
+        for (var i = 0; i < piles.length && trees.length < 4; i++) {
+          var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
+          if (span < 20 || s.baseY < 20 || s.baseY > height) continue;
+          if (buddiesEnabled && span < 44 && piles.some(function (p, pi) { return ranges[pi].x1 - ranges[pi].x0 >= 80; })) continue;
+          var positions;
+          if (buddiesEnabled && ledges[i] && span >= 160) {
+            positions = config.placement === "floor" ? [] : [r.x0 + Math.max(28, span * 0.05), r.x1 - Math.max(28, span * 0.05)];
+          } else if (buddiesEnabled && !ledges[i] && span >= 44) {
+            positions = config.placement === "edges" && piles.some(function (p, pi) { return ledges[pi] && ranges[pi].x1 - ranges[pi].x0 >= 160; })
+              ? [] : [r.x0 + span * 0.5];
+          } else {
+            positions = config.placement === "both" ? [r.x0 + span * 0.2, r.x0 + span * 0.5] :
+              [config.placement === "floor" ? r.x0 + span * 0.5 : r.x0 + span * (i % 2 ? 0.8 : 0.2)];
+          }
+          var baseScale = ledges[i] ? 0.84 : 1.06;
+          for (var j = 0; j < positions.length && trees.length < 4; j++) {
+            var tx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, positions[j]));
+            trees.push({ id: "tree." + s.id + "." + j, epoch: s.epoch,
+              region: i, x: tx, baseY: piles[i].floorAt(tx), growth: 0, clock: 0,
+              baseScale: baseScale, scale: baseScale, targetScale: baseScale,
+              hungGifts: [], lastWaveId: 0, hungInWave: 0, overflowT: 0, shakeT: 0, phase: (trees.length * 1.1) % 6.28, tapCount: 0, lastTapT: -10 });
+          }
+        }
+      }
+    }
+    if (!config.gifts) trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.targetScale = tree.baseScale; });
+    return true;
+  }
+  function requestTreeDrop(id) {
+    var tree = trees.find(function (item) { return item.id === id; });
+    if (!treeConfig.enabled || !treeConfig.gifts || !tree || tree.growth < 3 || treeDrop ||
+        eventQueue.some(function (event) { return event.type === "tree"; })) return false;
+    if (plow || sleigh) return enqueueEvent({ type: "tree", id: id });
+    treeDrop = { id: id, elapsed: 0 }; return true;
+  }
+  function configureSleigh(config) {
+    if (!config || typeof config.enabled !== "boolean" || typeof config.santa !== "boolean" ||
+        [1, 5, 10, 30].indexOf(config.intervalMin) < 0) return false;
+    sleighConfig = { enabled: config.enabled, autoRelease: config.autoRelease !== false, intervalMin: config.intervalMin, santa: config.santa };
+    sleighClock = 0;
+    if (!config.enabled) { sleigh = null; eventQueue = eventQueue.filter(function (event) { return event.type !== "sleigh"; }); }
+    else if (sleigh) sleigh.santa = config.santa;
+    return true;
+  }
+  function requestSleigh(kind, region) {
+    if (!sleighConfig.enabled || (kind !== "manual" && kind !== "auto") || (kind === "auto" && automatic && automatic.busy) || sleigh || !Number.isInteger(region) ||
+        region < 0 || region >= ranges.length || ranges[region].x1 - ranges[region].x0 < 40 || ranges[region].bottom - ranges[region].top < 20) return false;
+    if (eventQueue.some(function (event) { return event.type === "sleigh"; }) || plow || treeDrop) return enqueueEvent({ type: "sleigh", kind: kind, region: region });
+    var lane = ranges[region];
+    var dir = buddiesEnabled && random() !== null && random() < 0.5 ? -1 : 1;
+    var sy = lane.top + 12;
+    var startX = dir > 0 ? lane.x0 : lane.x1, endX = dir > 0 ? lane.x1 : lane.x0;
+    if (buddiesEnabled) {
+      
+
+      var skyTop = 52, minX = lane.x0, maxX = lane.x1;
+      for (var ri = 0; ri < ranges.length; ri++) {
+        if (Number.isFinite(ranges[ri].top) && ranges[ri].top < lane.top) skyTop = Math.min(skyTop, Math.max(48, ranges[ri].top));
+        if (ranges[ri].x0 < minX) minX = ranges[ri].x0;
+        if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+      }
+      sy = Math.min(Math.max(88, skyTop + 44, height * 0.09), Math.max(88, lane.bottom - 60));
+      startX = dir > 0 ? minX : maxX;
+      endX = dir > 0 ? maxX : minX;
+    } else {
+      var raisedStep = piles[region] && piles[region].snapshot().raised;
+      if (raisedStep && Number.isFinite(raisedStep.y)) sy = Math.max(48, Math.min(sy, raisedStep.y - 48));
+    }
+    
+
+    var dropThisFlight = true;
+    if (buddiesEnabled) {
+      if (sleighConfig.santa) {
+        santaWaveId++;
+        var chanceRoll = random();
+        
+
+        dropThisFlight = chanceRoll === null ? true : chanceRoll < 0.50 + 0.48 * Math.pow(0.74, santaWaveId - 1);
+      }
+      else dropThisFlight = false;
+    }
+    sleigh = { kind: kind, region: region, dir: dir, waveId: santaWaveId,
+      x: startX, end: endX,
+      y: sy, santa: sleighConfig.santa, dropThisFlight: dropThisFlight, giftClock: buddiesEnabled ? 0.22 : 0, sparkleClock: 0 };
+    
+
+    if (sleighConfig.santa && santaRing) { try { santaRing(); } catch (e) { } }
+    else if (bellEnabled && bellRing) { try { bellRing(); } catch (e) { } }
+    sleighClock = 0; return true;
+  }
+  function configureMeteors(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    meteorsEnabled = enabled;
+    if (!enabled) { meteors = []; meteorClock = 0; }
+    return true;
+  }
+  function requestMeteor(region, scheduled) {
+    if (!meteorsEnabled || (automatic && automatic.busy) || !Number.isInteger(region) || region < 0 || region >= ranges.length ||
+        ranges[region].x1 - ranges[region].x0 < 20 || ranges[region].bottom - ranges[region].top < 16 || meteors.length) return false;
+    if (flakes.length >= windowLimit || flakes.filter(function (item) { return item.region === region; }).length >= regionLimit) {
+      if (scheduled !== true) return false;
+      var replace = flakes.findIndex(function (item) { return item.automatic && item.region === region; });
+      if (replace < 0) return false;
+      retired += flakes[replace].mass; flakes.splice(replace, 1);
+    }
+    
+
+
+    var lane = ranges[region], laneW = lane.x1 - lane.x0, laneH = lane.bottom - lane.top;
+    var dir = random() < 0.5 ? -1 : 1, r1 = random(), r2 = random(), r3 = random(), r4 = random();
+    var startX = dir > 0 ? 0.06 + r1 * 0.42 : 0.52 + r1 * 0.42;
+    meteors.push({ region: region, x: lane.x0 + laneW * startX, y: lane.top + laneH * (0.70 + r2 * 0.25),
+      age: 0, life: 1.05, vx: dir * (320 + r3 * 180), vy: -(115 + r4 * 80), ease: true });
+    meteorClock = 0;
+    return true;
+  }
+  function collectGift(id) {
+    var index = gifts.findIndex(function (gift) { return gift.id === id; });
+    if (index < 0) return false;
+    gifts.splice(index, 1); return true;
+  }
+  function collectNearbyGifts(points) {
+    if (preview || !Array.isArray(points) || !treeConfig.gifts) return 0;
+    var collected = 0;
+    for (var index = gifts.length - 1; index >= 0; index--) {
+      var gift = gifts[index], bounds = ranges[gift.region];
+      for (var actor = 0; actor < Math.min(32, points.length); actor++) {
+        var point = points[actor];
+        if (!point || !Number.isFinite(point.cx) || !Number.isFinite(point.feet) || point.cx < bounds.x0 ||
+            point.cx > bounds.x1 || point.feet < bounds.top || point.feet > bounds.bottom) continue;
+        if (Math.hypot(point.cx - gift.x, point.feet - gift.y) <= 10) {
+          gifts.splice(index, 1); collected++; break;
+        }
+      }
+    }
+    return collected;
+  }
+  function setSnowballsEnabled(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    snowballsEnabled = enabled;
+    if (!enabled) {
+      pendingStack = null;
+      balls.forEach(function (ball) { retired += ball.mass; });
+      balls = [];
+    }
+    return true;
+  }
+  function setAccumulationEnabled(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    if (accumulationEnabled === enabled) return true;
+    accumulationEnabled = enabled;
+    if (!enabled) {
+      piles.forEach(function (pile) {
+        var bounds = pile.snapshot(), removed = pile.extract(bounds.x0, bounds.x1, 1);
+        if (removed !== null) retired += removed;
+      });
+      occupancyDirty = true;
+    }
+    return true;
+  }
+  function breakFallingSnowman(man, foot, targets, bounds, targetLedges) {
+    var nearest = null, landing = Infinity;
+    for (var i = 0; accumulationEnabled && i < targets.length; i++) {
+      var range = bounds[i];
+      if ((!ledgeSnow && targetLedges[i]) || man.x < range.x0 || man.x > range.x1 || range.x1 <= range.x0) continue;
+      var y = targets[i].topAt(man.x);
+      
+
+
+      if (y !== null && y >= foot && y >= range.top && y <= range.bottom && y < landing) {
+        nearest = targets[i]; landing = y;
+      }
+    }
+    if (!nearest) { retired += man.mass; occupancyDirty = true; return null; }
+    return nearest;
+  }
+  function setGeometry(surfaces, viewport, nextSnowViewport) {
+    var next;
+    try { next = zuSnowCreatePiles(surfaces, maxDepth); } catch (e) { return false; }
+    if (viewport) {
+      if (![viewport.width, viewport.height].every(function (size) { return Number.isFinite(size) && size > 0 && size <= 1000000; })) return false;
+      width = viewport.width; height = viewport.height; plowSurfaces = plowSurfacesOf(surfaces, width);
+    }
+    if (nextSnowViewport !== undefined) {
+      snowViewport = nextSnowViewport && [nextSnowViewport.x, nextSnowViewport.y, nextSnowViewport.width, nextSnowViewport.height].every(Number.isFinite) &&
+        nextSnowViewport.width > 0 && nextSnowViewport.height > 0 ? { x: nextSnowViewport.x, y: nextSnowViewport.y, width: nextSnowViewport.width, height: nextSnowViewport.height } : null;
+    }
+    var previous = piles.map(function (pile) { return pile.snapshot(); });
+    var upcoming = next.map(function (pile) { return pile.snapshot(); });
+    var nextRanges = makeRanges(next), mapping = [];
+    var nextLedges = surfaces.map(function (surface) { return surface.kind === "ledge"; });
+    var oldTrees = trees, oldGifts = gifts, oldDrop = treeDrop, oldQueue = eventQueue;
+    
+
+
+    function semanticKey(surface) {
+      if (!surface) return null;
+      return [surface.role || (surface.kind === "capsule" ? "capsule" : surface.kind === "ledge" ? "composer" : "ground"),
+        surface.subtype || "", surface.paneKey || "", surface.layerKey || surface.role || ""].join("|");
+    }
+    var usedTargets = {};
+    for (var i = 0; i < previous.length; i++) {
+      var old = previous[i], target = -1;
+      for (var j = 0; j < upcoming.length; j++) {
+        var candidate = upcoming[j];
+        if (old.id === candidate.id && old.epoch === candidate.epoch && nextRanges[j].x1 > nextRanges[j].x0) { target = j; break; }
+      }
+      if (target < 0) {
+        var oldKey = semanticKey(previous[i]);
+        for (var j2 = 0; j2 < upcoming.length; j2++) {
+          if (usedTargets[j2] || nextRanges[j2].x1 <= nextRanges[j2].x0) continue;
+          if (semanticKey(surfaces[j2]) !== oldKey) continue;
+          
+
+          if (Math.abs(old.x0 - upcoming[j2].x0) > 24 || Math.abs(old.baseY - upcoming[j2].baseY) > 24) continue;
+          target = j2; break;
+        }
+      }
+      if (target >= 0) usedTargets[target] = true;
+      mapping.push(target);
+      historicCapLoss += piles[i].ledger().capLoss;
+      
+
+      if (target >= 0 && old.capProfile) {
+        for (var mc = 0; mc < old.capProfile.length; mc++) {
+          if (!(old.capProfile[mc] > (old.maxDepth || maxDepth) + 1e-9)) continue;
+          var mcx = old.binEdges && old.binEdges[mc] ? (old.binEdges[mc][0] + old.binEdges[mc][1]) * 0.5
+            : old.x0 + (mc + 0.5) * old.binWidth;
+          next[target].growCap(mcx, old.capProfile[mc]);
+        }
+      }
+      for (var k = 0; k < old.heights.length; k++) {
+        var left = old.binEdges ? old.binEdges[k][0] : old.x0 + k * old.binWidth;
+        var right = old.binEdges ? old.binEdges[k][1] : (k === old.heights.length - 1 ? old.x1 : left + old.binWidth);
+        var mass = old.heights[k] * (right - left);
+        if (!mass) continue;
+        if (target < 0 || !accumulationEnabled || (!ledgeSnow && nextLedges[target])) { retired += mass; continue; }
+        if (Math.abs(old.x0 - upcoming[target].x0) > 24 || Math.abs(old.baseY - upcoming[target].baseY) > 24) {
+          var spill = mass * 0.1;
+          
+
+          if (spill > 0.5 && clumps.length < 64) {
+            var clumpX = (left + right) * 0.5, clumpY = old.baseY - old.heights[k];
+            pushClump(clumpX, clumpY, (upcoming[target].x0 - old.x0) * 0.4 + rand(-40, 40), rand(40, 140), rand(1.4, Math.min(3.6, 1.4 + spill * 0.04)));
+          }
+          retired += spill; mass -= spill;
+        }
+        var clippedLeft = Math.max(left, nextRanges[target].x0), clippedRight = Math.min(right, nextRanges[target].x1);
+        if (!(clippedRight > clippedLeft)) { retired += mass; continue; }
+        var retained = mass * ((clippedRight - clippedLeft) / (right - left));
+        retired += Math.max(0, mass - retained);
+        var loss = next[target].importSegment(clippedLeft, clippedRight, retained);
+        if (loss === null) retired += retained;
+        else retired += loss;
+      }
+    }
+    for (var f = flakes.length - 1; f >= 0; f--) {
+      var nextRegion = mapping[flakes[f].region];
+      if (nextRegion < 0) { retired += flakes[f].mass; flakes.splice(f, 1); }
+      else flakes[f].region = nextRegion;
+    }
+    for (var b = balls.length - 1; b >= 0; b--) {
+      var ball = balls[b], ballRegion = mapping[ball.region], radius = Math.sqrt(ball.mass / (Math.PI * 0.7));
+      var attached = ball.grounded || ball.supportId !== null;
+      var bx = ballRegion >= 0 && attached ? ball.x + upcoming[ballRegion].x0 - previous[ball.region].x0 : ball.x;
+      var top = ballRegion >= 0 ? next[ballRegion].topAt(bx) : null;
+      if (ballRegion < 0 || bx < nextRanges[ballRegion].x0 || bx > nextRanges[ballRegion].x1 ||
+          top === null || top < radius || top > height) { retired += ball.mass; balls.splice(b, 1); }
+      else {
+        if (attached && !ball.grounded) ball.y += upcoming[ballRegion].baseY - previous[ball.region].baseY;
+        ball.region = ballRegion; ball.x = bx; if (ball.grounded) ball.y = top - radius;
+        ball.stableSteps = 0;
+      }
+    }
+    var placedSnowmen = [];
+    for (var n = snowmen.length - 1; n >= 0; n--) {
+      var man = snowmen[n], manRegion = mapping[man.region];
+      var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
+      var foot = man.bottomY + radii[0];
+      var manX = manRegion >= 0 ? man.x + upcoming[manRegion].x0 - previous[man.region].x0 : man.x;
+      
+
+
+      if (manRegion < 0) {
+        var fallback = -1, fallbackTop = Infinity;
+        for (var fr = 0; fr < next.length; fr++) {
+          if (!nextLedges[fr] && !accumulationEnabled) continue;
+          if (manX < nextRanges[fr].x0 || manX > nextRanges[fr].x1) continue;
+          var fTop = next[fr].topAt(manX);
+          if (fTop !== null && fTop >= foot && fTop >= nextRanges[fr].top && fTop <= nextRanges[fr].bottom && fTop < fallbackTop) { fallbackTop = fTop; fallback = fr; }
+        }
+        if (fallback < 0) { retired += man.mass; snowmen.splice(n, 1); continue; }
+        manRegion = fallback;
+        man.falling = true; man.vy = 0; man.fallStartY = man.bottomY;
+      }
+      if (manRegion >= 0 && nextLedges[manRegion]) {
+        var shiftedX = safeSnowmanXIn(next[manRegion], nextRanges[manRegion], manX, radii, placedSnowmen.filter(function (m) { return m.region === manRegion; }));
+        if (shiftedX === null) { breakFallingSnowman(man, foot, next, nextRanges, nextLedges); snowmen.splice(n, 1); continue; }
+        manX = shiftedX;
+      }
+      var manTop = manRegion >= 0 ? next[manRegion].topAt(manX) : null;
+      var liftedOntoStep = manRegion >= 0 && nextLedges[manRegion] && next[manRegion].snapshot().raised &&
+        manX >= next[manRegion].snapshot().raised.left && manX <= next[manRegion].snapshot().raised.right && manTop < foot;
+      if (manRegion < 0 || manX < nextRanges[manRegion].x0 || manX > nextRanges[manRegion].x1 || manTop === null ||
+          manTop > height || (!liftedOntoStep && manTop - foot > radii[0]) || manTop - 2 * (radii[0] + radii[1] + radii[2]) < 0) {
+        if (manRegion < 0 || manTop === null) { retired += man.mass; snowmen.splice(n, 1); }
+        
+
+        else { man.region = manRegion; man.x = manX; man.falling = true; man.vy = 0; man.fallStartY = man.bottomY; placedSnowmen.push(man); }
+      }
+      else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
+    }
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    
+
+
+    surfaceRoles = surfaces.map(function (surface) {
+      return typeof surface.role === "string" ? surface.role : (surface.kind === "capsule" ? "capsule" : (surface.kind === "ledge" ? "composer" : "ground"));
+    });
+    surfaceSubtypes = surfaces.map(function (surface) { return typeof surface.subtype === "string" ? surface.subtype : null; });
+    surfaceAllowed = surfaces.map(function (surface) { return surface.allowed || null; });
+    var treeSettings = treeConfig;
+    treeConfig = { enabled: false, placement: treeSettings.placement, gifts: treeSettings.gifts };
+    treeDrop = null; eventQueue = []; gifts = [];
+    configureTrees(treeSettings);
+    trees.forEach(function (tree) {
+      var oldTree = oldTrees.find(function (item) { return item.id === tree.id && item.epoch === tree.epoch; });
+      if (oldTree) { tree.growth = oldTree.growth; tree.clock = oldTree.clock; tree.hungGifts = oldTree.hungGifts ? oldTree.hungGifts.slice() : [];
+        tree.scale = oldTree.scale || tree.baseScale; tree.targetScale = oldTree.targetScale || tree.baseScale; }
+    });
+    if (treeSettings.enabled && treeSettings.gifts) {
+      oldGifts.forEach(function (gift) {
+        var region = mapping[gift.region];
+        if (region < 0) return;
+        var x = gift.x + upcoming[region].x0 - previous[gift.region].x0;
+        var y = gift.y + upcoming[region].baseY - previous[gift.region].baseY;
+        if (x < ranges[region].x0 + 3 || x > ranges[region].x1 - 3 || y < 3 || y > height - 3) return;
+        gifts.push({ id: gift.id, region: region, x: x, y: y, vx: gift.vx || 0, vy: gift.vy, rot: gift.rot || 0, rotVel: gift.rotVel || 0,
+          style: gift.style || 0, bounced: gift.bounced === true, resting: gift.resting === true, age: gift.age });
+      });
+      if (oldDrop && trees.some(function (tree) { return tree.id === oldDrop.id && tree.growth >= 3; })) treeDrop = oldDrop;
+      eventQueue = oldQueue.filter(function (event) { return event.type === "tree" && trees.some(function (tree) { return tree.id === event.id && tree.growth >= 3; }); }).slice(0, 2);
+    }
+    if (buddiesEnabled) syncBuddiesToGeometry();
+    if (automatic) configure(automatic);
+    return true;
+  }
+  function emit() {
+    if (!automatic) return;
+     
+    if (flakes.length + meteors.length >= windowLimit) return false;
+    var counts = quotas.map(function () { return 0; }), total = 0;
+    flakes.forEach(function (flake) { counts[flake.region]++; });
+    var quotaScale = blizzardT > 0 ? 1.6 : 1;
+    var region = -1, fill = Infinity;
+    for (var i = 0; i < quotas.length; i++) {
+      var q = Math.min(regionLimit, Math.ceil(quotas[i] * quotaScale));
+      total += q;
+      if (counts[i] < q && counts[i] / q < fill) { region = i; fill = counts[i] / q; }
+    }
+    if (region < 0) { if (total) seeded = true; return; }
+    var a = random(), b = random(), c = random();
+    if (a === null || b === null || c === null) return;
+    
+
+
+
+    var layerSpec = [
+      { size: [2.0, 3.3], speed: [24, 40], alpha: [0.36, 0.56], sway: [5, 10], wind: 0.5, tau: [0.24, 0.42], share: 0.28 },
+      { size: [3.4, 5.2], speed: [44, 70], alpha: [0.65, 0.85], sway: [9, 16], wind: 0.85, tau: [0.42, 0.68], share: 0.62 },
+      { size: [5.2, 8.2], speed: [75, 115], alpha: [0.88, 1.0], sway: [14, 24], wind: 1.15, tau: [0.58, 0.88], share: 1.00 }
+    ];
+    var pick = random(), layer = pick === null ? 0 : pick < layerSpec[0].share ? 0 : pick < layerSpec[1].share ? 1 : 2;
+    nextLayer = layer;
+    var spec = layerSpec[layer];
+    var radius = (spec.size[0] + (spec.size[1] - spec.size[0]) * c) * automatic.flakeSize;
+    var speedRoll = random();
+     
+    var isCrystal = (layer === 2 && visRand() < 0.75) || (layer === 1 && visRand() < 0.35);
+    var vKind = isCrystal ? "crys" : layer === 0 ? "soft" : "floc";
+    var variant = vKind === "soft" ? Math.floor(visRand() * 4) : vKind === "floc" ? Math.floor(visRand() * 6) : Math.floor(visRand() * 4);
+     
+    var diameter = (spec.size[0] + (spec.size[1] - spec.size[0]) * c) * automatic.flakeSize * 2.0 * (isCrystal ? 1.3 : 1.0);
+    var alphaBase = spec.alpha[0] + (spec.alpha[1] - spec.alpha[0]) * visRand();
+    var tau = spec.tau[0] + (spec.tau[1] - spec.tau[0]) * visRand();
+    var tumbleSpeed = layer === 0 ? 0 : (0.55 + visRand() * 1.15) * (visRand() < 0.5 ? -1 : 1);
+    var tumbleQ = 0.42 + visRand() * 0.30;
+    var rotSpeed = layer === 0 ? 0 : (0.18 + visRand() * 0.48) * (visRand() < 0.5 ? -1 : 1);
+    var lane = ranges[region];
+    var cornerBias = cornerSnow && random() < 0.18;
+    var xFrac = cornerBias ? (a < 0.5 ? a * 0.24 : 1 - (1 - a) * 0.24) : a;
+    var x, y;
+    if (snowViewport) {
+      
+
+      x = snowViewport.x + xFrac * snowViewport.width;
+      var svBottom = Math.min(height - 2, snowViewport.y + snowViewport.height);
+      var svTop = snowViewport.y;
+      if (seeded && Math.abs(automatic.wind) > 0.18 && visRand() < 0.22) {
+        x = automatic.wind > 0 ? snowViewport.x + 1 : snowViewport.x + snowViewport.width - 1;
+        y = svTop + b * Math.max(1, svBottom - svTop);
+      } else {
+        y = svTop + (seeded ? 0 : b * Math.max(1, svBottom - svTop));
+      }
+    } else {
+      x = lane.x0 + xFrac * (lane.x1 - lane.x0);
+      var seedBottom = Math.min(lane.seedHeight, piles[region].floorAt(x) - maxDepth);
+      if (piles[region].floorAt(x) <= lane.top) return;
+      y = lane.top + (seeded ? 0 : b * Math.max(0, seedBottom - lane.top));
+    }
+    var targetVy = (spec.speed[0] + (spec.speed[1] - spec.speed[0]) * (speedRoll === null ? 0.5 : speedRoll)) * (automatic.fallSpeed || 1);
+    var massMul = snowViewport ? (ledges[region] ? 2.1 : 0.95) : (ledges[region] ? 1.4 : 0.55);
+    return spawn({ x: x, y: y,
+      vx: automatic.wind * 150 * spec.wind, vy: targetVy, targetVy: targetVy,
+      mass: Math.PI * radius * radius * massMul,
+      radius: radius, sparkle: isCrystal, rotation: visRand() * 6.283,
+      swayAmp: spec.sway[0] + (spec.sway[1] - spec.sway[0]) * visRand(),
+      swayFreq: 0.6 + visRand() * 1.0, phase: visRand() * 6.283, windFactor: spec.wind,
+      tau: tau, vKind: vKind, variant: variant, diameter: diameter,
+      tumblePhase: visRand() * 6.283, tumbleSpeed: tumbleSpeed, tumbleQ: tumbleQ,
+      rotSpeed: rotSpeed, alphaBase: alphaBase,
+      visualRadius: Math.max(diameter, radius * 1.6), automatic: true, layer: layer, region: region });
+  }
+  function seedStatic() {
+    if (!automatic || flakes.length) return false;
+    var target = quotas.reduce(function (sum, quota) { return sum + quota; }, 0);
+    for (var index = 0; index < target; index++) emit();
+    seeded = flakes.length === target;
+    if (buddiesEnabled && !buddies.length) spawnBuddies();
+    return true;
+  }
+  
+
+
+
+
+
+  var gapDepositClock = 0;
+  function depositGroundGap(dt) {
+    if (!automatic || !accumulationEnabled || !seeded) return;
+    void dt; void gapDepositClock;
+  }
+  
+
+  function depositGapShare(landRegion, x, mass) {
+    if (!accumulationEnabled || !(mass > 0) || !Number.isFinite(x)) return 0;
+    if (isCapsuleRegion(landRegion) || !ledges[landRegion]) return 0;
+    var shared = 0;
+    for (var gi = 0; gi < piles.length; gi++) {
+      if (gi === landRegion) continue;
+      if (isCapsuleRegion(gi) || ledges[gi] || !acceptsSnow(gi)) continue;
+      if (x < ranges[gi].x0 || x > ranges[gi].x1) continue;
+      if (!(piles[gi].capAt(x) > 0.4)) continue;
+      var gapMass = mass * 0.15;
+      var deposited = piles[gi].deposit(x, gapMass, false);
+      
+
+      if (deposited) { shared += gapMass; occupancyDirty = true; }
+      piles[gi].relax(); piles[gi].smoothGapRidge();
+    }
+    return shared;
+  }
+  function crossing(flake, nx, ny) {
+    var first = null;
+    for (var p = 0; p < piles.length; p++) {
+      if (ledges[p] ? !ledgeSnow : !dockSnow) continue;
+      var hit = piles[p].crossing(flake.x, flake.y, nx, ny);
+      if (hit && (!first || hit.t < first.t)) first = { t: hit.t, x: hit.x, pile: piles[p] };
+    }
+    return first;
+  }
+  function anchored(ball) {
+    var cursor = ball, steps = 0;
+    while (cursor && !cursor.grounded && cursor.supportId !== null && steps++ < 12) {
+      cursor = balls.find(function (item) { return item.id === cursor.supportId; });
+    }
+    return !!cursor && cursor.grounded && steps <= 12;
+  }
+   
+  function collideBalls() {
+    if (balls.length < 2) return Object.create(null);
+    var states = balls.map(function (ball) {
+      var moving = !ball.held && !ball.grounded && ball.supportId === null;
+      var vy = moving ? Math.min(900, ball.vy + 900 * stepSize) : 0;
+      var dx = moving ? ball.vx * stepSize : 0, dy = moving ? vy * stepSize : 0;
+      var radius = Math.sqrt(ball.mass / (Math.PI * 0.7)), floorTime = Infinity;
+      if (moving) for (var p = 0; p < piles.length; p++) {
+        var hit = piles[p].crossing(ball.x, ball.y + radius, ball.x + dx, ball.y + dy + radius, radius);
+        if (hit && hit.x >= 0 && hit.x <= width && hit.top >= radius && hit.top <= height &&
+            ball.y + radius + dy * hit.t <= height) floorTime = Math.min(floorTime, hit.t);
+      }
+      return { ball: ball, moving: moving, x: ball.x, y: ball.y, dx: dx, dy: dy, vy: vy, radius: radius, floorTime: floorTime };
+    });
+    var contacts = [];
+    for (var i = 0; i < states.length; i++) for (var j = i + 1; j < states.length; j++) {
+      var a = states[i], b = states[j];
+      if ((!a.moving && !b.moving) || a.ball.region !== b.ball.region || a.ball.supportId === b.ball.id || b.ball.supportId === a.ball.id) continue;
+      var px = a.x - b.x, py = a.y - b.y, dx = a.dx - b.dx, dy = a.dy - b.dy;
+      var sum = a.radius + b.radius, c = px * px + py * py - sum * sum, approach = px * dx + py * dy;
+      var squared = dx * dx + dy * dy;
+      if (squared <= 1e-12 || approach >= 0 || c < -1e-7) continue;
+      var discriminant = approach * approach - squared * c;
+      if (discriminant < 0) continue;
+      var t = Math.max(0, (-approach - Math.sqrt(discriminant)) / squared);
+      if (t > 1 || t >= a.floorTime || t >= b.floorTime) continue;
+      contacts.push({ a: a, b: b, t: t });
+    }
+    contacts.sort(function (a, b) { return a.t - b.t || a.a.ball.id - b.a.ball.id || a.b.ball.id - b.b.ball.id; });
+    var resolved = Object.create(null);
+    
+
+    var counts = Object.create(null);
+    contacts.forEach(function (contact) {
+      counts[contact.a.ball.id] = (counts[contact.a.ball.id] || 0) + 1;
+      counts[contact.b.ball.id] = (counts[contact.b.ball.id] || 0) + 1;
+    });
+    if (contacts.length > 1) {
+      var earliest = contacts[0].t;
+      states.forEach(function (item) {
+        if (!item.moving || !counts[item.ball.id]) return;
+        item.ball.x = item.x + item.dx * earliest; item.ball.y = item.y + item.dy * earliest;
+        item.ball.vx = 0; item.ball.vy = 0; resolved[item.ball.id] = { remaining: 0 };
+      });
+      return resolved;
+    }
+    contacts.forEach(function (contact) {
+      var a = contact.a, b = contact.b;
+      if (resolved[a.ball.id] || resolved[b.ball.id]) return;
+      var ax = a.x + a.dx * contact.t, ay = a.y + a.dy * contact.t;
+      var bx = b.x + b.dx * contact.t, by = b.y + b.dy * contact.t;
+      var nx = ax - bx, ny = ay - by, distance = Math.hypot(nx, ny);
+      if (!(distance > 1e-9)) return;
+      nx /= distance; ny /= distance;
+      var avx = a.moving ? a.ball.vx : 0, avy = a.vy, bvx = b.moving ? b.ball.vx : 0, bvy = b.vy;
+      var relative = (avx - bvx) * nx + (avy - bvy) * ny;
+      if (!(relative < 0)) return;
+      
+
+
+
+      if (snowballsEnabled && snowmenEnabled) {
+        var falling = a.moving && !a.ball.grounded ? a : (b.moving && !b.ball.grounded ? b : null);
+        var resting = !a.moving && a.ball.grounded ? a : (!b.moving && b.ball.grounded ? b : null);
+        if (falling && resting && falling.ball.region === resting.ball.region &&
+            Math.abs(falling.x - resting.x) < resting.radius * 0.9 + falling.radius * 0.3) {
+          var sdx = Math.abs(falling.x - resting.x), sdy = Math.abs(falling.y - resting.y);
+          if (sdy > 0 && sdy < resting.radius + falling.radius + 30) {
+            falling.ball.x = resting.x; falling.ball.y = resting.y - resting.radius - falling.radius * 0.82;
+            falling.ball.vx = 0; falling.ball.vy = 0; falling.ball.grounded = true;
+            if (stackBall(falling.ball.id, resting.ball.id)) return;
+            falling.ball.grounded = false;
+          }
+        }
+      }
+      var invA = a.moving ? 1 / a.ball.mass : 0, invB = b.moving ? 1 / b.ball.mass : 0;
+      var impulse = -1.25 * relative / (invA + invB);
+      if (a.moving) { a.ball.x = ax; a.ball.y = ay; a.ball.vx = avx + impulse * invA * nx; a.ball.vy = avy + impulse * invA * ny; }
+      if (b.moving) { b.ball.x = bx; b.ball.y = by; b.ball.vx = bvx - impulse * invB * nx; b.ball.vy = bvy - impulse * invB * ny; }
+      [a, b].forEach(function (item) {
+        if (!item.moving) return;
+        var speed = Math.hypot(item.ball.vx, item.ball.vy);
+        if (speed > 900) { item.ball.vx *= 900 / speed; item.ball.vy *= 900 / speed; }
+      });
+      var unsafe = [a, b].some(function (item) {
+        if (!item.moving) return false;
+        return states.some(function (other) {
+          if (other === a || other === b || other.ball.region !== item.ball.region || other.floorTime <= contact.t) return false;
+          var ox = other.x + other.dx * contact.t, oy = other.y + other.dy * contact.t;
+          var px = item.ball.x - ox, py = item.ball.y - oy;
+          var dx = (item.ball.vx * stepSize - other.dx) * (1 - contact.t);
+          var dy = (item.ball.vy * stepSize - other.dy) * (1 - contact.t);
+          var radius = item.radius + other.radius, c = px * px + py * py - radius * radius;
+          var approach = px * dx + py * dy, squared = dx * dx + dy * dy;
+          if (c < -1e-7 || approach >= 0 || squared <= 1e-12) return false;
+          var disc = approach * approach - squared * c;
+          return disc >= 0 && (-approach - Math.sqrt(disc)) / squared <= 1;
+        });
+      });
+      if (unsafe) {
+        states.forEach(function (item) {
+          if (!item.moving || item.floorTime <= contact.t) return;
+          item.ball.x = item.x + item.dx * contact.t; item.ball.y = item.y + item.dy * contact.t;
+          item.ball.vx = 0; item.ball.vy = 0; resolved[item.ball.id] = { remaining: 0 };
+        });
+        if (!a.moving) resolved[a.ball.id] = { remaining: 0 };
+        if (!b.moving) resolved[b.ball.id] = { remaining: 0 };
+        return;
+      }
+       
+      resolved[a.ball.id] = { remaining: a.moving ? 1 - contact.t : 0 };
+      resolved[b.ball.id] = { remaining: b.moving ? 1 - contact.t : 0 };
+    });
+    return resolved;
+  }
+   
+  function rand(lo, hi) { var v = random(); return lo + (v === null ? 0.5 : v) * (hi - lo); }
+  function pushClump(x, y, vx, vy, r) {
+    if (clumps.length >= 64) clumps.shift();
+    clumps.push({ x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: rand(0.65, 1.25) });
+  }
+  function pushGlint(x, y) {
+    if (glints.length >= 24) return;
+    glints.push({ x: x, y: y, age: 0, life: 0.68 });
+  }
+  function pushSparkle(x, y, vx, vy, gold) {
+    if (sparkles.length >= 48) sparkles.shift();
+    sparkles.push({ x: x, y: y, vx: vx, vy: vy, r: rand(1.4, 3.0), gold: gold, age: 0, life: 0.55 });
+  }
+  function pushBurst(x, y, hearts, count) {
+    var n = count || (hearts ? 6 : 8);
+    for (var i = 0; i < n; i++) {
+      if (bursts.length >= 48) bursts.shift();
+      var ang = rand(0, Math.PI * 2), spd = rand(45, 130);
+      bursts.push({ x: x, y: y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 45,
+        heart: hearts === true && i % 2 === 0, gold: i % 3 === 0, age: 0, life: rand(0.5, 0.85) });
+    }
+  }
+  function pushPrize(x, y) {
+    if (prizes.length >= 10) prizes.shift();
+    prizes.push({ x: x, y: y, startY: y, kind: Math.floor(rand(0, 4)) % 4, age: 0, life: 1.8 });
+  }
+  function findLedgeRegion() {
+    for (var i = 0; i < ranges.length; i++) if (ledges[i] && (!surfaceAllowed[i] || surfaceAllowed[i].pet !== false) && ranges[i].x1 - ranges[i].x0 >= 80) return i;
+    var best = -1, bestW = 0;
+    for (var j = 0; j < ranges.length; j++) {
+      if (surfaceAllowed[j] && surfaceAllowed[j].pet === false) continue;
+      var w = ranges[j].x1 - ranges[j].x0; if (w > bestW) { bestW = w; best = j; }
+    }
+    return best;
+  }
+  function findCapsuleRegion() {
+    for (var i = 0; i < ranges.length; i++) {
+      if (!isCapsuleRegion(i)) continue;
+      var al = surfaceAllowed[i];
+      if (al && al.pet === false) continue;
+      var sp = piles[i].snapshot().supportSpan;
+      if (sp.right - sp.left >= 40) return i;
+    }
+    return -1;
+  }
+  function floorRegions() {
+    var list = [];
+    for (var i = 0; i < ranges.length; i++) if (!ledges[i] && !isCapsuleRegion(i) && ranges[i].x1 - ranges[i].x0 >= 32) list.push(i);
+    return list;
+  }
+  function buddyFloorY(region, x) {
+    if (region < 0 || region >= piles.length) return height;
+    var cx = Math.max(ranges[region].x0, Math.min(ranges[region].x1, x));
+    return piles[region].floorAt(cx);
+  }
+   
+  var BUDDY_FOOT_W = { puppy: 24, penguin: 22, reindeer: 26, gingerbread: 22, polarBear: 26, elf: 22 };
+  function buddyScaleFor(region) {
+    if (!isCapsuleRegion(region)) return 1;
+    var sp = piles[region].snapshot().supportSpan;
+    var usable = Math.max(0, sp.right - sp.left);
+    return Math.max(0.42, Math.min(0.62, usable / 120));
+  }
+  function buddyRegionEligible(kind, region) {
+    var al = surfaceAllowed[region];
+    if (al && al.pet === false) return false;
+    if (!isCapsuleRegion(region)) return true;
+    var sp = piles[region].snapshot().supportSpan;
+    var usable = Math.max(0, sp.right - sp.left);
+    var scale = buddyScaleFor(region);
+    var footW = (BUDDY_FOOT_W[kind] || 24) * scale * 1.24;
+    return usable >= footW + 8 && (ranges[region].bottom - ranges[region].top) >= 10;
+  }
+  var BUDDY_KINDS = ["puppy", "penguin", "reindeer", "gingerbread", "polarBear", "elf"];
+  var BUDDY_SPEEDS = { puppy: 46, penguin: 38, reindeer: 48, gingerbread: 44, polarBear: 40, elf: 52 };
+  var buddyCounts = { puppy: 1, penguin: 1, reindeer: 1, gingerbread: 1, polarBear: 1, elf: 1 };
+  var blizzardEnabled = false, blizzardT = 0, bellEnabled = false, bellRing = null, santaRing = null;
+  function spawnBuddy(kind, nth) {
+    var ledgeIdx = findLedgeRegion();
+    var capsuleIdx = findCapsuleRegion();
+    var floors = floorRegions();
+    if (ledgeIdx < 0) return null;
+    var ledge = ranges[ledgeIdx], ledgeW = ledge.x1 - ledge.x0;
+    var kindIdx = BUDDY_KINDS.indexOf(kind);
+    var prefersLedge = kind === "puppy" || kind === "penguin" || kind === "elf";
+    var region = ledgeIdx, x;
+     
+    if (capsuleIdx >= 0 && !buddies.some(function (b) { return b.region === capsuleIdx; }) && buddyRegionEligible(kind, capsuleIdx)) {
+      region = capsuleIdx;
+      var csp = piles[capsuleIdx].snapshot().supportSpan;
+       
+      x = nth ? csp.right - 10 : csp.left + 10;
+    } else if (prefersLedge || !floors.length) {
+      var frac = kind === "puppy" ? 0.18 : kind === "elf" ? 0.48 : kind === "penguin" ? 0.80 :
+        kind === "reindeer" ? 0.32 : kind === "polarBear" ? 0.64 : 0.90;
+      x = ledge.x0 + Math.max(24, Math.min(ledgeW - 24, ledgeW * frac + nth * 26));
+    } else {
+      var fi = kind === "gingerbread" && floors.length > 1 ? floors[floors.length - 1] : floors[0];
+      region = fi;
+      var fr = ranges[fi], fw = fr.x1 - fr.x0;
+      var ffrac = kind === "reindeer" ? 0.35 : kind === "polarBear" ? 0.68 : 0.5;
+      x = fr.x0 + Math.max(18, Math.min(fw - 18, fw * ffrac + nth * 30));
+    }
+    var y = buddyFloorY(region, x);
+    var scale = buddyScaleFor(region);
+    var b = {
+      id: ++nextBuddyId, kind: kind, idx: buddies.length, region: region, x: x, y: y, vx: 0, vy: 0,
+      scale: scale, surfaceRole: surfaceRoles[region] || "ground",
+      dir: kindIdx % 2 ? -1 : 1, speed: BUDDY_SPEEDS[kind] + rand(-4, 5), action: "stroll",
+      timer: rand(2.2, 5.0), falling: false, hasParachute: false, parachuteSway: 0,
+      wallSide: 0, wallTimer: 0, wallCooldown: rand(10, 18),
+      ladderId: null, ladderProgress: -1, ladderStart: null, ladderEnd: null, ladderTargetRegion: region, ladderCooldown: 2.5 + buddies.length * 1.1,
+      cannonCooldown: 7 + buddies.length * 3.5, cannonActiveUntil: 0, lastShotT: -10,
+      snowmanCooldown: 12 + buddies.length * 5, treeCooldown: 4, peerCooldown: 5,
+      rushingToGift: false, jellyWobbleT: 0, spinT: 0, spinDur: 0, tapCount: 0, lastTapT: -10, reactionIndex: 0,
+      hopY: 0, tilt: 0, pawSwing: 0, stepFrame: 0, scaleX: 1, scaleY: 1, carriedGift: null, carriedT: 0, cheerT: 0
+    };
+    buddies.push(b);
+    return b;
+  }
+  function spawnBuddies() {
+    if (!buddiesEnabled || !ranges.length) return;
+    buddies = [];
+    BUDDY_KINDS.forEach(function (kind) {
+      for (var n = 0; n < (buddyCounts[kind] || 0); n++) spawnBuddy(kind, n);
+    });
+  }
+  function setBuddyCounts(counts) {
+    if (!counts) return false;
+    var nextCounts = { puppy: 0, penguin: 0, reindeer: 0, gingerbread: 0, polarBear: 0, elf: 0 };
+    var changed = false;
+     
+    var total = BUDDY_KINDS.reduce(function (sum, kind) {
+      var n = counts["buddy" + kind[0].toUpperCase() + kind.slice(1)];
+      return sum + (Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0);
+    }, 0);
+    var overflow = Math.max(0, total - 14);
+    BUDDY_KINDS.forEach(function (kind) {
+      var n = counts["buddy" + kind[0].toUpperCase() + kind.slice(1)];
+      var accepted = Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
+      if (overflow > 0 && accepted > 0) { var cut = Math.min(overflow, accepted); accepted -= cut; overflow -= cut; }
+      nextCounts[kind] = accepted;
+      if (nextCounts[kind] !== buddyCounts[kind]) changed = true;
+    });
+    buddyCounts = nextCounts;
+    if (buddiesEnabled && (changed || !buddies.length)) spawnBuddies();
+    return true;
+  }
+  var blizzardClock = 0;
+  function triggerBlizzard() {
+    blizzardT = 4.0;
+    return true;
+  }
+  function setBlizzard(enabled) {
+    if (typeof enabled !== "boolean") return false;
+    var turnedOn = enabled && !blizzardEnabled;
+    blizzardEnabled = enabled;
+    if (!enabled) { blizzardT = 0; blizzardClock = 0; }
+    else if (turnedOn && blizzardT <= 0) { blizzardT = 4.0; blizzardClock = 0; }
+    return true;
+  }
+  function setBell(enabled, ring, santaArrival) {
+    if (typeof enabled !== "boolean") return false;
+    bellEnabled = enabled; bellRing = typeof ring === "function" ? ring : null;
+    santaRing = typeof santaArrival === "function" ? santaArrival : null;
+    return true;
+  }
+  
+
+
+
+  function safeSnowmanXIn(pile, lane, desiredX, radii, existing) {
+    if (!pile || !lane) return null;
+    var r0 = radii[0] || 15, r1 = radii[1] || r0 * 0.75;
+    var armHalf = Math.ceil(Math.max(r0, r1 * 1.75) + 6);
+    var stepMargin = Math.ceil(r0 + 4);
+    var raised = pile.snapshot().raised;
+    var zones = [];
+    if (!raised) {
+      if (lane.x1 - lane.x0 >= armHalf * 2) zones.push([lane.x0 + armHalf, lane.x1 - armHalf]);
+      else zones.push([(lane.x0 + lane.x1) / 2, (lane.x0 + lane.x1) / 2]);
+    } else {
+      var rLeft = Math.max(lane.x0, Math.min(lane.x1, raised.left));
+      var rRight = Math.max(lane.x0, Math.min(lane.x1, raised.right));
+      if (rLeft - armHalf >= lane.x0 + armHalf) zones.push([lane.x0 + armHalf, rLeft - armHalf]);
+      if (lane.x1 - armHalf >= rRight + armHalf) zones.push([rRight + armHalf, lane.x1 - armHalf]);
+      if (rRight - stepMargin >= rLeft + stepMargin) zones.push([rLeft + stepMargin, rRight - stepMargin]);
+    }
+    if (!zones.length) return null;
+    function clampTo(z, x) { return Math.max(z[0], Math.min(z[1], x)); }
+    var bestX = null, bestScore = Infinity;
+    zones.forEach(function (z) {
+      var candidates = [clampTo(z, desiredX), (z[0] + z[1]) / 2, z[0], z[1]];
+      candidates.forEach(function (cx) {
+        var crowd = 0;
+        if (existing) {
+          for (var i = 0; i < existing.length; i++) {
+            var dx = Math.abs(existing[i].x - cx);
+            if (dx < 52) crowd += (52 - dx) * 12;
+          }
+        }
+        var score = Math.abs(cx - desiredX) + crowd;
+        if (score < bestScore) { bestScore = score; bestX = cx; }
+      });
+    });
+    return bestX;
+  }
+   
+  function spawnSnowmanNow(region) {
+    if (!snowmenEnabled || snowmen.length >= 4 || !Number.isInteger(region) || !ranges[region]) return false;
+    var lane = ranges[region];
+    var radii = ledges[region] ? [17, 12.5, 9] : [22, 16, 11.5];
+    var existing = snowmen.filter(function (m) { return m.region === region; });
+    var sx = safeSnowmanXIn(piles[region], lane, (lane.x0 + lane.x1) / 2, radii, existing);
+    if (sx === null) return false;
+    var top = piles[region].topAt(sx);
+    var totalH = 2 * (radii[0] + radii[1] + radii[2]);
+    var minY = ledges[region] ? 8 : lane.top + 4;
+    if (top === null || top - totalH < minY) return false;
+    var masses = radii.map(function (r) { return Math.PI * r * r * 0.7; });
+    var totalMass = masses[0] + masses[1] + masses[2];
+    if (input + totalMass > Number.MAX_SAFE_INTEGER) return false;
+    input += totalMass;
+    snowmen.push({ id: ++nextSnowmanId, region: region, x: sx, bottomY: top - radii[0], masses: masses, mass: totalMass, wobbleT: 0.45 });
+    if (!preview) { snowmenCreated++; metric("snowmenBuilt"); }
+    pushBurst(sx, top - 30, true, 10);
+    if (bellEnabled && bellRing) { try { bellRing(); } catch (e) { } }
+    return true;
+  }
+  function addTree() {
+    
+
+
+    if (!treeConfig.enabled || trees.length >= 12) return false;
+    for (var i = 0; i < piles.length && trees.length < 12; i++) {
+      var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
+      if (span < 44 || s.baseY < 20 || s.baseY > height) continue;
+      if (trees.filter(function (t) { return t.region === i; }).length >= 3) continue;
+      var tx = null;
+      for (var attempt = 0; attempt < 8; attempt++) {
+        var candidateX = r.x0 + span * (0.2 + random() * 0.6);
+        if (!trees.some(function (t) { return t.region === i && Math.abs(t.x - candidateX) < 44; })) { tx = candidateX; break; }
+      }
+      if (tx === null) continue;
+      trees.push({ id: "tree.manual." + i + "." + trees.length, epoch: s.epoch, region: i, x: tx, baseY: piles[i].floorAt(tx), growth: 0, clock: 0,
+        baseScale: ledges[i] ? 0.84 : 1.06, scale: 0.1, targetScale: ledges[i] ? 0.84 : 1.06,
+        hungGifts: [], lastWaveId: 0, hungInWave: 0, overflowT: 0, shakeT: 0, phase: (trees.length * 1.1) % 6.28, tapCount: 0, lastTapT: -10 });
+      return true;
+    }
+    return false;
+  }
+  function clearTrees() {
+    if (!trees.length) return false;
+    
+
+    var delay = 0;
+    trees.forEach(function (tree) {
+      if (tree.removingT === undefined) { tree.removingT = -delay; tree.removeDelay = delay; delay += 0.18; }
+    });
+    treeDrop = null;
+    eventQueue = eventQueue.filter(function (event) { return event.type !== "tree"; });
+    return true;
+  }
+  function syncBuddiesToGeometry() {
+    if (!buddiesEnabled) return;
+    if (!buddies.length) { spawnBuddies(); return; }
+    var ledgeIdx = findLedgeRegion();
+    if (ledgeIdx < 0) { buddies = []; return; }
+    buddies.forEach(function (b) {
+      if (b.region < 0 || b.region >= ranges.length) b.region = ledgeIdx;
+      var r = ranges[b.region];
+      b.x = Math.max(r.x0 + 18, Math.min(r.x1 - 18, b.x));
+      if (!b.falling && b.ladderProgress < 0 && b.wallSide === 0) b.y = buddyFloorY(b.region, b.x);
+    });
+  }
+  function triggerTreeShake(tree, withAurora) {
+    if (!tree) return;
+    tree.shakeT = 0.36;
+    for (var i = 0; i < 8; i++) pushClump(tree.x + rand(-18, 18), tree.baseY - rand(16, 56), rand(-85, 85), rand(-130, -45));
+    pushBurst(tree.x, tree.baseY - 40 * (tree.scale || 1), true, 6);
+    if (withAurora) auroras.push({ x: tree.x, y: tree.baseY - 44 * (tree.scale || 1), age: 0, life: 0.85 });
+  }
+  function canTreeAcceptGift(tree, waveId) {
+    if (!tree || !tree.hungGifts || tree.hungGifts.length >= 9 || tree.overflowT > 0) return false;
+    if (waveId > 0 && tree.lastWaveId === waveId && tree.hungInWave >= 3) return false;
+    return true;
+  }
+  function hangGiftOnTree(tree, style, waveId) {
+    if (!canTreeAcceptGift(tree, waveId || 0)) return false;
+    if (waveId > 0) {
+      if (tree.lastWaveId === waveId) tree.hungInWave++;
+      else { tree.lastWaveId = waveId; tree.hungInWave = 1; }
+    }
+    tree.hungGifts.push({ style: style % 4, slot: tree.hungGifts.length, popT: 0.24 });
+    tree.growth = Math.min(3, Math.floor(tree.hungGifts.length / 3) + 1);
+    tree.targetScale = Math.min(tree.baseScale * 2.26, tree.baseScale * (1 + tree.hungGifts.length * 0.14));
+    triggerTreeShake(tree, false);
+    if (tree.hungGifts.length >= 9) {
+       
+      tree.overflowT = 0.65;
+    }
+    return true;
+  }
+  function tapTree(x, y) {
+    for (var i = 0; i < trees.length; i++) {
+      var tr = trees[i], sc = tr.scale || 0.84;
+      if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
+        tr.tapCount = activeClock - tr.lastTapT < 2.4 ? tr.tapCount + 1 : 1;
+        tr.lastTapT = activeClock;
+        triggerTreeShake(tr, tr.tapCount >= 3);
+        if (tr.tapCount >= 3) { tr.tapCount = 0; pushBurst(tr.x, tr.baseY - 46 * sc, true, 14); }
+        return true;
+      }
+    }
+    return false;
+  }
+  function openGiftAt(x, y) {
+    for (var i = gifts.length - 1; i >= 0; i--) {
+      var g = gifts[i];
+      if (Math.hypot(x - g.x, y - g.y) <= 22) {
+        gifts.splice(i, 1);
+        pushBurst(g.x, g.y, true, 8);
+        pushPrize(g.x, g.y);
+        return true;
+      }
+    }
+    return false;
+  }
+  function spawnBuddySnowman(b) {
+    if (!snowmenEnabled || snowmen.length >= 4 || !ranges[b.region]) return false;
+    var lane = ranges[b.region];
+     
+    var radii = ledges[b.region] ? [15, 11, 8] : [19, 14, 10];
+    var desiredX = Math.max(lane.x0 + 22, Math.min(lane.x1 - 22, b.x + b.dir * 26));
+    var existing = snowmen.filter(function (m) { return m.region === b.region; });
+    var sx = safeSnowmanXIn(piles[b.region], lane, desiredX, radii, existing);
+    if (sx === null) return false;
+    var top = piles[b.region].topAt(sx);
+    var totalH = 2 * (radii[0] + radii[1] + radii[2]);
+    var minY = ledges[b.region] ? 8 : lane.top + 4;
+    if (top === null || top - totalH < minY) return false;
+    var masses = radii.map(function (r) { return Math.PI * r * r * 0.7; });
+    var totalMass = masses[0] + masses[1] + masses[2];
+    if (input + totalMass > Number.MAX_SAFE_INTEGER) return false;
+    input += totalMass;
+    snowmen.push({ id: ++nextSnowmanId, region: b.region, x: sx, bottomY: top - radii[0], masses: masses, mass: totalMass, wobbleT: 0.45 });
+    if (!preview) { snowmenCreated++; metric("snowmenBuilt"); }
+    pushBurst(sx, top - 28, true, 8);
+    return true;
+  }
+  function fireBuddyCannon(b) {
+    var candidates = [];
+    for (var ti = 0; ti < trees.length; ti++) {
+      var tr = trees[ti], tdx = Math.abs(tr.x - b.x);
+      if (tdx > 75 && tdx < 560) candidates.push({ kind: "tree", ref: tr, x: tr.x, y: tr.baseY - 34 * (tr.scale || 1) });
+    }
+    for (var si = 0; si < snowmen.length; si++) {
+      var sm = snowmen[si], sdx = Math.abs(sm.x - b.x);
+      if (sdx > 75 && sdx < 560) candidates.push({ kind: "snowman", ref: sm, x: sm.x, y: sm.bottomY - 12 });
+    }
+    for (var bi = 0; bi < buddies.length; bi++) {
+      var ob = buddies[bi], bdx = Math.abs(ob.x - b.x);
+      if (ob !== b && !ob.falling && ob.ladderProgress < 0 && bdx > 75 && bdx < 560) candidates.push({ kind: "buddy", ref: ob, x: ob.x, y: ob.y - 20 });
+    }
+    if (!candidates.length) return false;
+    var target = candidates[Math.floor(rand(0, candidates.length)) % candidates.length];
+    b.dir = target.x >= b.x ? 1 : -1;
+    var cx = Math.max(ranges[b.region].x0 + 18, Math.min(ranges[b.region].x1 - 18, b.x + b.dir * 26));
+    var cy = b.y;
+    var rawDx = Math.max(60, Math.abs(target.x - cx)), rawDy = (cy - 16) - target.y;
+    var aim = Math.max(0.34, Math.min(0.70, Math.atan2(rawDy + rawDx * 0.42, rawDx)));
+    cannons.push({ id: ++nextCannonId, buddyId: b.id, region: b.region, x: cx, y: cy, dir: b.dir, aim: aim,
+      target: target, age: 0, fired: false, life: 2.6, smokeCount: 0, recoil: 0 });
+    b.action = "idle"; b.timer = 2.8; b.cannonActiveUntil = activeClock + 2.8;
+    b.cannonCooldown = rand(14, 24); b.lastShotT = activeClock;
+    return true;
+  }
+  function grabBuddy(x, y) {
+    if (!buddiesEnabled) return null;
+    for (var i = buddies.length - 1; i >= 0; i--) {
+      var b = buddies[i];
+      var hx = b.wallSide !== 0 ? b.x - b.wallSide * 22 : b.x;
+      var hy = b.wallSide !== 0 ? b.y : b.y - 24;
+      if (Math.hypot(x - hx, y - hy) <= 34) {
+        if (b.ladderId !== null) { b.ladderId = null; b.ladderProgress = -1; }
+        b.hasParachute = false; b.wallSide = 0; b.falling = false; b.vx = 0; b.vy = 0; b.jellyWobbleT = 0.5;
+        draggedBuddy = { buddy: b, ox: b.x - x, oy: b.y - y, downX: x, downY: y, vx: 0, vy: 0, lastX: x, lastY: y };
+        return b.id;
+      }
+    }
+    return null;
+  }
+  function dragBuddy(x, y, dt) {
+    if (!draggedBuddy) return false;
+    var b = draggedBuddy.buddy;
+    var ddt = Math.max(0.008, dt || stepSize);
+    var vx = (x - draggedBuddy.lastX) / ddt, vy = (y - draggedBuddy.lastY) / ddt;
+    var blend = 1 - Math.pow(0.72, ddt * 60);
+    draggedBuddy.vx = draggedBuddy.vx * (1 - blend) + vx * blend;
+    draggedBuddy.vy = draggedBuddy.vy * (1 - blend) + vy * blend;
+    draggedBuddy.lastX = x; draggedBuddy.lastY = y;
+    b.x = Math.max(16, Math.min(width - 16, x + draggedBuddy.ox));
+    b.y = Math.max(36, Math.min(height - 4, y + draggedBuddy.oy));
+    return true;
+  }
+  function releaseBuddy(x, y) {
+    if (!draggedBuddy) return false;
+    var drag = draggedBuddy; draggedBuddy = null;
+    var b = drag.buddy;
+    var dist = Math.hypot((x === undefined ? drag.lastX : x) - drag.downX, (y === undefined ? drag.lastY : y) - drag.downY);
+    var spd = Math.hypot(drag.vx, drag.vy);
+    if (dist < 8 && spd < 90) {
+      b.tapCount = activeClock - b.lastTapT < 2.0 ? b.tapCount + 1 : 1;
+      b.lastTapT = activeClock;
+      if (b.tapCount >= 3) {
+        b.tapCount = 0;
+        pushBurst(b.x, b.y - 52, true, 16);
+        buddies.forEach(function (ob) { ob.vy = -240; ob.falling = true; pushBurst(ob.x, ob.y - 26, true, 4); });
+      } else {
+        var mode = b.reactionIndex++ % 3;
+        if (mode === 0) { b.vy = -260; b.falling = true; b.spinT = 0.46; b.spinDur = 0.46; pushBurst(b.x, b.y - 28, true, 6); }
+        else if (mode === 1) { b.jellyWobbleT = 0.6; for (var k = 0; k < 8; k++) pushClump(b.x + rand(-10, 10), b.y - 8, rand(-90, 90), rand(-120, -40)); }
+        else { b.vy = -195; b.falling = true; if (snowballsEnabled) { var bid = createBall(b.region, b.x); if (bid !== null) throwBall(bid, b.dir * rand(130, 240), -rand(190, 260)); } }
+      }
+      return true;
+    }
+    if ((b.x <= 68 || b.x >= width - 68) && b.y < height - 60) {
+      b.wallSide = b.x <= 68 ? -1 : 1; b.x = b.wallSide < 0 ? 4 : width - 4;
+      b.wallTimer = rand(24, 30); b.falling = false;
+      return true;
+    }
+    b.falling = true;
+    b.vx = Math.max(-950, Math.min(950, drag.vx * 0.62));
+    b.vy = Math.max(-880, Math.min(550, drag.vy * 0.62));
+    b.jellyWobbleT = 0.58;
+    return true;
+  }
+  function ballAt(x, y) {
+    var best = null;
+    for (var i = 0; i < balls.length; i++) {
+      var b = balls[i], r = Math.sqrt(b.mass / (Math.PI * 0.7));
+      if (Math.hypot(x - b.x, y - b.y) <= r + 8 && (!best || b.y < best.y)) best = b;
+    }
+    return best ? best.id : null;
+  }
+  function ballX(id) { var ball = balls.find(function (item) { return item.id === id; }); return ball ? ball.x : null; }
+  function stepVisualAndBuddies() {
+    for (var ci = clumps.length - 1; ci >= 0; ci--) {
+      var cl = clumps[ci]; cl.age += stepSize;
+      cl.vy += 900 * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
+      cl.x += cl.vx * stepSize; cl.y += cl.vy * stepSize;
+      if (cl.age >= cl.life || cl.y > height + 20) clumps.splice(ci, 1);
+    }
+    for (var gli = glints.length - 1; gli >= 0; gli--) { glints[gli].age += stepSize; if (glints[gli].age >= glints[gli].life) glints.splice(gli, 1); }
+    for (var spi = sparkles.length - 1; spi >= 0; spi--) {
+      var sp = sparkles[spi]; sp.age += stepSize; sp.x += sp.vx * stepSize; sp.y += sp.vy * stepSize;
+      if (sp.age >= sp.life) sparkles.splice(spi, 1);
+    }
+    for (var bui = bursts.length - 1; bui >= 0; bui--) {
+      var bu = bursts[bui]; bu.age += stepSize; bu.vy += 180 * stepSize; bu.x += bu.vx * stepSize; bu.y += bu.vy * stepSize;
+      if (bu.age >= bu.life) bursts.splice(bui, 1);
+    }
+    for (var pri = prizes.length - 1; pri >= 0; pri--) { prizes[pri].age += stepSize; if (prizes[pri].age >= prizes[pri].life) prizes.splice(pri, 1); }
+    for (var aui = auroras.length - 1; aui >= 0; aui--) { auroras[aui].age += stepSize; if (auroras[aui].age >= auroras[aui].life) auroras.splice(aui, 1); }
+    for (var pi = parachutes.length - 1; pi >= 0; pi--) {
+      var pa = parachutes[pi]; pa.age += stepSize; pa.x += pa.vx * stepSize; pa.y += pa.vy * stepSize;
+      if (pa.age >= pa.life) parachutes.splice(pi, 1);
+    }
+    for (var tri = 0; tri < trees.length; tri++) {
+      var tr = trees[tri];
+      if (tr.removingT !== undefined) {
+        tr.removingT += stepSize;
+        if (tr.removingT >= 0.24 + (tr.removeDelay || 0)) { trees.splice(tri, 1); tri--; continue; }
+      }
+      if (tr.shakeT > 0) tr.shakeT = Math.max(0, tr.shakeT - stepSize);
+      if (tr.overflowT > 0) {
+        tr.overflowT -= stepSize;
+        if (tr.overflowT <= 0) {
+          tr.overflowT = 0;
+          var scO = tr.scale || tr.baseScale || 0.84;
+          pushBurst(tr.x, tr.baseY - 62 * scO, true, 18);
+          for (var ok = 0; ok < 9 && gifts.length < 72; ok++) {
+            gifts.push({ id: ++nextGiftId, region: tr.region, x: tr.x + rand(-18, 18), y: Math.max(ranges[tr.region].top + 10, tr.baseY - 54 * scO),
+              vx: rand(-95, 95), vy: -rand(90, 175), rot: 0, rotVel: rand(-4.5, 4.5), style: ok % 4, waveId: 0, bounced: false, resting: false, age: 0, restAge: 0, fading: 0 });
+          }
+          tr.hungGifts = []; tr.hungInWave = 0; tr.growth = 0; tr.targetScale = tr.baseScale || 0.84;
+        }
+      }
+      var scaleBlend = 1 - Math.pow(0.003, stepSize);
+      tr.scale = (tr.scale || tr.baseScale || 0.84) + ((tr.targetScale || tr.baseScale || 0.84) - (tr.scale || tr.baseScale || 0.84)) * scaleBlend;
+      if (tr.hungGifts) tr.hungGifts.forEach(function (hg) { if (hg.popT > 0) hg.popT = Math.max(0, hg.popT - stepSize); });
+    }
+    for (var fgi = flyingGifts.length - 1; fgi >= 0; fgi--) {
+      var fg = flyingGifts[fgi];
+      fg.age += stepSize;
+      if (fg.age >= fg.dur) {
+        flyingGifts.splice(fgi, 1);
+        if (fg.kind === "tree" && fg.target) hangGiftOnTree(fg.target, fg.style, fg.waveId || 0);
+        else if (fg.kind === "snowman" && fg.target) { fg.target.wobbleT = 0.55; pushBurst(fg.x1, fg.y1, true, 8); }
+      }
+    }
+    for (var smi = 0; smi < snowmen.length; smi++) if (snowmen[smi].wobbleT > 0) snowmen[smi].wobbleT = Math.max(0, snowmen[smi].wobbleT - stepSize);
+    for (var cni = cannons.length - 1; cni >= 0; cni--) {
+      var cn = cannons[cni]; cn.age += stepSize;
+      if (cn.recoil > 0) cn.recoil = Math.max(0, cn.recoil - stepSize * 18);
+      if (!cn.fired && cn.age >= 0.5) {
+        cn.fired = true; cn.recoil = 4.5;
+        var mx = cn.x + cn.dir * Math.cos(cn.aim) * 22, my = cn.y - 11 - Math.sin(cn.aim) * 22;
+        pushBurst(mx, my, false, 6);
+        for (var sc = 0; sc < 8; sc++) pushClump(mx, my, cn.dir * rand(70, 160), -rand(40, 130));
+        if (snowballsEnabled) {
+          var cbid = createBall(cn.region, Math.max(ranges[cn.region].x0 + 4, Math.min(ranges[cn.region].x1 - 4, mx)));
+          if (cbid !== null) {
+            var cb = balls.find(function (item) { return item.id === cbid; });
+            if (cb) {
+              var cmass = Math.PI * 10.5 * 10.5 * 0.7; input += cmass - cb.mass; cb.mass = cmass;
+              cb.x = mx; cb.y = my; cb.shot = true; cb.shooterBuddyId = cn.buddyId;
+              var cdx = cn.target.x - mx, cdy = cn.target.y - my;
+              var ft = Math.max(0.55, Math.min(0.95, Math.abs(cdx) / 480 + 0.28));
+              throwBall(cbid, cdx / ft, (cdy - 0.5 * 900 * ft * ft) / ft);
+            }
+          }
+        }
+      }
+      if (cn.age >= cn.life) cannons.splice(cni, 1);
+    }
+    if (!buddiesEnabled) return;
+    if (!buddies.length && ranges.length) spawnBuddies();
+    buddyWelcomeClock += stepSize;
+    if (!welcomeSnowmanDone && buddyWelcomeClock >= 3.2 && buddies.length && snowmenEnabled && !snowmen.length) {
+      welcomeSnowmanDone = true;
+      spawnBuddySnowman(buddies[0]);
+    }
+    if (!welcomeSleighDone && buddyWelcomeClock >= 5.5 && sleighConfig.enabled && sleighConfig.autoRelease !== false && !(automatic && automatic.busy) && !sleigh && !plow) {
+      welcomeSleighDone = true;
+      var lr = findLedgeRegion();
+      if (lr >= 0) requestSleigh("auto", lr);
+    }
+    var ledgeIdx = findLedgeRegion(), floors = floorRegions();
+    for (var bi = 0; bi < buddies.length; bi++) {
+      var b = buddies[bi];
+      b.stepFrame++;
+       
+      if (b.region >= piles.length || (isCapsuleRegion(b.region) && !buddyRegionEligible(b.kind, b.region))) {
+        var safeRegion = findLedgeRegion();
+        if (safeRegion < 0) { var sf = floorRegions(); safeRegion = sf.length ? sf[0] : -1; }
+        if (safeRegion >= 0) {
+          b.region = safeRegion; b.x = Math.max(ranges[safeRegion].x0 + 18, Math.min(ranges[safeRegion].x1 - 18, b.x));
+          b.falling = true; b.vy = 40; b.scale = buddyScaleFor(safeRegion); b.surfaceRole = surfaceRoles[safeRegion] || "ground";
+        }
+      }
+      if (b.spinT > 0) b.spinT = Math.max(0, b.spinT - stepSize);
+      if (b.jellyWobbleT > 0) b.jellyWobbleT = Math.max(0, b.jellyWobbleT - stepSize);
+      if (b.ladderCooldown > 0) b.ladderCooldown -= stepSize;
+      if (b.wallCooldown > 0) b.wallCooldown -= stepSize;
+      if (b.cannonCooldown > 0) b.cannonCooldown -= stepSize;
+      if (b.snowmanCooldown > 0) b.snowmanCooldown -= stepSize;
+      if (b.treeCooldown > 0) b.treeCooldown -= stepSize;
+      if (b.peerCooldown > 0) b.peerCooldown -= stepSize;
+      if (b.cheerT > 0) {
+        b.cheerT = Math.max(0, b.cheerT - stepSize);
+        var ce = 1.65 - b.cheerT;
+         
+        b.pawSwing = Math.sin(ce * Math.PI / 0.14) > 0 ? 0.95 : -0.25;
+        var jCycle = ce < 0.96 ? (ce % 0.32) / 0.32 : 1;
+        b.hopY = ce < 0.96 ? Math.sin(jCycle * Math.PI) * 18 : 0;
+        b.scaleY = ce < 0.96 ? (jCycle < 0.5 ? 1.12 : 0.90) : 1;
+        b.scaleX = 1 / b.scaleY;
+        continue;
+      }
+      if (b.carriedGift !== null) {
+        b.carriedT += stepSize;
+        b.hopY = Math.abs(Math.sin(b.carriedT * 10)) * 12;
+        b.dir = Math.floor(b.carriedT * 4) % 2 ? 1 : -1;
+        if (b.carriedT >= 0.85) { pushBurst(b.x, b.y - 44, true, 8); b.carriedGift = null; b.carriedT = 0; }
+        continue;
+      }
+      if (draggedBuddy && draggedBuddy.buddy === b) {
+        var dspd = Math.hypot(draggedBuddy.vx, draggedBuddy.vy);
+        var stretch = Math.min(0.30, dspd / 1500);
+        var dwob = Math.sin(activeClock * 26) * 0.11 * Math.min(1, b.jellyWobbleT * 2.2 + stretch * 2.5);
+        b.scaleX = Math.max(0.74, Math.min(1.36, (Math.abs(draggedBuddy.vx) > Math.abs(draggedBuddy.vy) ? 1 + stretch : 1 - stretch * 0.6) + dwob));
+        b.scaleY = 1 / b.scaleX;
+        b.tilt = Math.max(-0.4, Math.min(0.4, draggedBuddy.vx * 0.00055));
+        b.pawSwing = Math.sin(activeClock * 16) * 0.42; b.hopY = 0;
+        continue;
+      }
+      if (b.jellyWobbleT > 0) {
+        var jw = Math.sin(activeClock * 30) * 0.18 * (b.jellyWobbleT / 0.6);
+        b.scaleX = 1 + jw; b.scaleY = 1 - jw * 0.85;
+      } else { b.scaleX = 1; b.scaleY = 1; }
+      if (b.ladderProgress >= 0 && b.ladderStart && b.ladderEnd) {
+        b.ladderProgress += stepSize / 1.35;
+        var lp = Math.min(1, b.ladderProgress);
+        b.x = b.ladderStart.x + (b.ladderEnd.x - b.ladderStart.x) * lp;
+        b.y = b.ladderStart.y + (b.ladderEnd.y - b.ladderStart.y) * lp;
+        b.hopY = Math.abs(Math.sin(lp * Math.PI * 7)) * 3.5;
+        b.tilt = Math.sin(lp * Math.PI * 7) * 0.08;
+        b.pawSwing = Math.sin(lp * Math.PI * 10) * 0.35;
+        if (lp >= 1) {
+          b.region = b.ladderTargetRegion; b.y = buddyFloorY(b.region, b.x);
+          b.ladderProgress = -1; b.ladderCooldown = rand(6, 11); b.hopY = 0; b.tilt = 0;
+          b.ladderId = null; pushBurst(b.x, b.y - 16, false, 6);
+        }
+        continue;
+      }
+      if (b.wallSide !== 0) {
+        
+
+
+        b.wallTimer -= stepSize;
+        b.y -= 60 * stepSize;
+        b.pawSwing = Math.sin(activeClock * 10) * 0.45;
+        if (b.y <= 52 || b.wallTimer <= 0) {
+          
+
+          var pushDir = -b.wallSide;
+          b.wallSide = 0; b.falling = true;
+          b.y = Math.max(48, b.y);
+          b.vx = pushDir * rand(115, 185); b.vy = -rand(40, 90); b.wallCooldown = rand(14, 24);
+        }
+        continue;
+      }
+      if (b.falling) {
+        var surfY = buddyFloorY(b.region, b.x);
+         
+        if (!b.hasParachute && b.vy > 75 && surfY - b.y > 150) {
+          b.hasParachute = true; pushBurst(b.x, b.y - 38, false, 6);
+        }
+        if (b.hasParachute) {
+          b.vy += (72 - b.vy) * Math.min(1, stepSize * 6.5);
+          var windB = automatic ? automatic.wind * 44 : 0;
+          b.vx += (windB - b.vx * 0.85) * stepSize;
+          b.parachuteSway = Math.sin(activeClock * 3.1 + b.idx) * 0.14;
+          b.tilt = b.parachuteSway;
+        } else {
+          b.vy += 900 * stepSize;
+          b.tilt = Math.max(-0.36, Math.min(0.36, b.vx * 0.00085));
+        }
+        var prevY = b.y;
+        b.x += b.vx * stepSize; b.y += b.vy * stepSize;
+         
+        if (b.fallTargetRegion >= 0 && b.fallTargetRegion < ranges.length) {
+          var tgtX = Math.max(ranges[b.fallTargetRegion].x0 + 14, Math.min(ranges[b.fallTargetRegion].x1 - 14, b.fallTargetX));
+          b.vx += Math.max(-220, Math.min(220, (tgtX - b.x) * 3.2 - b.vx)) * stepSize * 3;
+          if (b.region !== b.fallTargetRegion && b.vy > 0 && b.y < surfY - 4) b.region = b.fallTargetRegion;
+        }
+        if (b.y < 52) { b.y = 52; b.vy = Math.abs(b.vy) * 0.45; }
+        if (b.x < 16) { b.x = 16; b.vx = Math.abs(b.vx) * 0.45; }
+        if (b.x > width - 16) { b.x = width - 16; b.vx = -Math.abs(b.vx) * 0.45; }
+        if (b.vy > 0) {
+          var landed = -1, landY = Infinity;
+          for (var ri = 0; ri < ranges.length; ri++) {
+            var rr = ranges[ri];
+            if (b.x < rr.x0 + 10 || b.x > rr.x1 - 10) continue;
+            if (isCapsuleRegion(ri)) {
+               
+              var capSlots = (surfaceAllowed[ri] && Number.isInteger(surfaceAllowed[ri].maxConcurrentActors)) ? surfaceAllowed[ri].maxConcurrentActors : 1;
+              var capOccupants = buddies.filter(function (ob) { return ob !== b && ob.region === ri; }).length;
+              if (!buddyRegionEligible(b.kind, ri) || capOccupants >= capSlots) continue;
+              var rsp = piles[ri].snapshot().supportSpan;
+              if (b.x < rsp.left + 4 || b.x > rsp.right - 4) continue;
+            }
+            var fy = piles[ri].floorAt(b.x);
+            if (prevY <= fy + 6 && b.y >= fy && fy < landY) { landY = fy; landed = ri; }
+          }
+          if (landed >= 0 || b.y >= height - 4) {
+            b.region = landed >= 0 ? landed : ledgeIdx;
+            b.x = Math.max(ranges[b.region].x0 + 14, Math.min(ranges[b.region].x1 - 14, b.x));
+            b.y = buddyFloorY(b.region, b.x);
+            b.scale = buddyScaleFor(b.region); b.surfaceRole = surfaceRoles[b.region] || "ground";
+            b.vx = 0; b.vy = 0; b.falling = false; b.tilt = 0; b.jellyWobbleT = 0.55;
+            b.fallTargetRegion = -1;
+            if (b.hasParachute) {
+              b.hasParachute = false;
+              parachutes.push({ id: ++nextParachuteId, x: b.x, y: b.y - 40, vx: rand(-20, 20), vy: -52, age: 0, life: 0.45 });
+            }
+          }
+        }
+        continue;
+      }
+      if (activeClock < b.cannonActiveUntil) { b.hopY = 0; b.tilt = 0; b.pawSwing = 0; continue; }
+      if (plow && plow.region === b.region && Math.abs(plow.x - b.x) < 62) {
+        
+
+        var dodgeRange = Math.max(24, 62 * (plow.scale || 1));
+        if (activeClock >= (b.plowDodgeUntil || 0) && Math.abs(plow.x - b.x) < dodgeRange) {
+          b.plowDodgeUntil = activeClock + 1.6;
+          b.vy = -280; b.vx = (b.x < plow.x ? -1 : 1) * 90; b.falling = true; continue;
+        }
+      }
+      if (b.treeCooldown <= 0) {
+        for (var ti2 = 0; ti2 < trees.length; ti2++) {
+          var tr2 = trees[ti2];
+          if (tr2.region === b.region && Math.abs(tr2.x - b.x) < 30 && Math.abs(tr2.baseY - b.y) < 35) {
+            b.treeCooldown = rand(9, 15); b.vy = -150; b.falling = true; triggerTreeShake(tr2, false); break;
+          }
+        }
+      }
+      for (var sm2 = 0; sm2 < snowmen.length; sm2++) {
+        var man2 = snowmen[sm2];
+        if (man2.region === b.region && Math.abs(man2.x - b.x) < 34 && b.peerCooldown <= 0) {
+          b.peerCooldown = rand(10, 16); b.vy = -170; b.falling = true; man2.wobbleT = 0.45; pushBurst(man2.x, man2.bottomY - 24, true, 5); break;
+        }
+      }
+      if (b.peerCooldown <= 0) {
+        for (var pi2 = 0; pi2 < buddies.length; pi2++) {
+          var peer = buddies[pi2];
+          if (peer !== b && peer.region === b.region && !peer.falling && Math.abs(peer.x - b.x) < 30) {
+            b.peerCooldown = rand(10, 16); peer.peerCooldown = rand(10, 16);
+            b.dir = peer.x >= b.x ? 1 : -1; peer.dir = -b.dir;
+            b.vy = -140; b.falling = true; peer.vy = -140; peer.falling = true;
+            pushBurst((b.x + peer.x) * 0.5, b.y - 32, true, 6); break;
+          }
+        }
+      }
+      b.rushingToGift = false;
+      if (treeConfig.gifts && gifts.length) {
+        var nearestGift = null, nearestDist = 360;
+        for (var gi2 = 0; gi2 < gifts.length; gi2++) {
+          var gg = gifts[gi2];
+          if (gg.resting && gg.region === b.region && Math.abs(gg.x - b.x) < nearestDist) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }
+        }
+        if (nearestGift !== null) {
+          var targetGift = gifts[nearestGift];
+          if (nearestDist < 34) {
+            gifts.splice(nearestGift, 1);
+            var waveId = targetGift.waveId || 0;
+            var nearTree = trees.find(function (t) { return t.region === b.region && Math.abs(t.x - b.x) < 420 && canTreeAcceptGift(t, waveId); });
+            if (nearTree && rand(0, 1) < 0.80) {
+              var tx = nearTree.x, ty = nearTree.baseY - 38 * (nearTree.scale || 0.84);
+              flyingGifts.push({ kind: "tree", target: nearTree, style: targetGift.style || 0, waveId: waveId,
+                x0: targetGift.x, y0: targetGift.y, cx: (targetGift.x + tx) * 0.5, cy: Math.min(targetGift.y, ty) - 52, x1: tx, y1: ty,
+                age: 0, dur: 0.38, endScale: 0.5 });
+              pushBurst(b.x, b.y - 24, true, 5);
+              b.vy = -165; b.falling = true;
+            } else {
+              var gRoll = rand(0, 1);
+              var nearMan = snowmen.find(function (m) { return m.region === b.region && Math.abs(m.x - b.x) < 280; });
+              if (gRoll < 0.38 && nearMan) {
+                var mx = nearMan.x, my = nearMan.bottomY - 18;
+                flyingGifts.push({ kind: "snowman", target: nearMan, style: targetGift.style || 0, waveId: 0,
+                  x0: targetGift.x, y0: targetGift.y, cx: (targetGift.x + mx) * 0.5, cy: Math.min(targetGift.y, my) - 48, x1: mx, y1: my,
+                  age: 0, dur: 0.42, endScale: 0.6 });
+                b.vy = -160; b.falling = true;
+              } else if (gRoll < 0.70) {
+                b.carriedGift = targetGift.style || 0; b.carriedT = 0;
+              } else {
+                pushBurst(targetGift.x, targetGift.y, true, 8); pushPrize(targetGift.x, targetGift.y);
+                b.cheerT = 1.65; b.action = "idle"; b.timer = 1.65;
+              }
+            }
+            continue;
+          } else {
+            b.action = "stroll"; b.dir = targetGift.x >= b.x ? 1 : -1; b.rushingToGift = true;
+          }
+        }
+      }
+      if (snowballsEnabled && !b.rushingToGift && b.cannonCooldown <= 0 && b.action === "stroll" && rand(0, 1) < 0.03) {
+        if (fireBuddyCannon(b)) continue;
+      }
+      var surf = ranges[b.region], minX = surf.x0 + 18, maxX = surf.x1 - 18;
+      if (isCapsuleRegion(b.region)) {
+         
+        var csp2 = piles[b.region].snapshot().supportSpan;
+         
+        var corridorL = csp2.left + (csp2.right - csp2.left) * 0.30, corridorR = csp2.right - (csp2.right - csp2.left) * 0.30;
+        var homeSide = (b.idx % 2 === 0);
+        minX = homeSide ? csp2.left + 4 : corridorR;
+        maxX = homeSide ? corridorL : csp2.right - 4;
+        if (b.x < minX || b.x > maxX) b.x = homeSide ? minX : maxX;
+        if (b.action === "stroll" && !b.rushingToGift) b.speed = Math.min(b.speed, 26);
+      }
+      b.timer -= stepSize;
+      if (b.action === "stroll") {
+        var moveSpeed = (b.rushingToGift ? Math.max(92, b.speed * 1.9) : b.speed) * (b.scale || 1);
+        b.x += b.dir * moveSpeed * stepSize;
+        b.y = buddyFloorY(b.region, b.x);
+        var hopFreq = b.rushingToGift ? 16.5 : 10.5, dmul = b.rushingToGift ? 1.55 : 1.0;
+        b.hopY = Math.abs(Math.sin(activeClock * hopFreq + b.idx * 1.4)) * 3.0 * dmul;
+        b.tilt = Math.sin(activeClock * hopFreq + b.idx * 1.4) * 0.05 * dmul;
+        b.pawSwing = Math.sin(activeClock * hopFreq + b.idx * 1.4) * 0.3;
+        if (b.stepFrame % 18 === 0) {
+          var pileTop = piles[b.region].topAt(b.x);
+          if (pileTop !== null && b.y - pileTop > 4) pushClump(b.x, b.y - 4, -b.dir * rand(20, 55), -rand(30, 70), rand(2, 3.5));
+        }
+        if (b.x <= minX || b.x >= maxX) {
+          var atLeft = b.x <= minX;
+          b.x = atLeft ? minX : maxX;
+          if (isCapsuleRegion(b.region)) {
+             
+            if (b.ladderCooldown <= 0 && ledgeIdx >= 0 && ledgeIdx !== b.region) {
+              var lr = ranges[ledgeIdx], lx = Math.max(lr.x0 + 22, Math.min(lr.x1 - 22, b.x));
+              var ly = buddyFloorY(ledgeIdx, lx);
+              if (ly >= b.y + 8 && ly - b.y < 160 && Math.abs(lx - b.x) < 120) {
+                b.vy = -150; b.falling = true; b.ladderCooldown = 9;
+                b.fallTargetRegion = ledgeIdx; b.fallTargetX = lx;
+                continue;
+              }
+            }
+            if (rand(0, 1) < 0.5) { b.dir = atLeft ? 1 : -1; b.action = "idle"; b.timer = rand(1.2, 2.4); }
+            b.dir = atLeft ? 1 : -1;
+            continue;
+          }
+          if (!b.rushingToGift && b.ladderCooldown <= 0 && rand(0, 1) < 0.78) {
+            if (b.region === ledgeIdx && floors.length) {
+              var targetF = atLeft ? floors[0] : floors[floors.length - 1];
+              var fr2 = ranges[targetF], ex = atLeft ? Math.max(fr2.x0 + 16, fr2.x1 - 24) : Math.min(fr2.x1 - 16, fr2.x0 + 24);
+              
+
+              b.vy = -210; b.vx = (ex >= b.x ? 1 : -1) * Math.min(150, Math.abs(ex - b.x) * 1.6 + 40);
+              b.falling = true; b.ladderCooldown = 9;
+              b.fallTargetRegion = targetF; b.fallTargetX = ex;
+              continue;
+            } else if (b.region !== ledgeIdx && ledgeIdx >= 0) {
+              var lr2 = ranges[ledgeIdx], lex = b.x < lr2.x0 ? lr2.x0 + 22 : lr2.x1 - 22;
+              b.vy = -210; b.vx = (lex >= b.x ? 1 : -1) * Math.min(150, Math.abs(lex - b.x) * 1.6 + 40);
+              b.falling = true; b.ladderCooldown = 9;
+              b.fallTargetRegion = ledgeIdx; b.fallTargetX = lex;
+              continue;
+            }
+          }
+          if (b.wallCooldown <= 0 && (b.x <= 40 || b.x >= width - 40) && rand(0, 1) < 0.45) {
+            b.wallSide = b.x <= 40 ? -1 : 1; b.x = b.wallSide < 0 ? 4 : width - 4;
+            b.wallTimer = rand(24, 30); continue;
+          }
+          b.dir = atLeft ? 1 : -1;
+        }
+        if (b.timer <= 0 && !b.rushingToGift) {
+          var roll = rand(0, 1);
+          if (roll < 0.25 && snowballsEnabled) { b.action = "throwBall"; b.timer = 0.8; }
+          else if (roll < 0.40 && b.snowmanCooldown <= 0 && snowmenEnabled && snowmen.length < 4) { b.action = "buildSnowman"; b.timer = 1.0; b.snowmanCooldown = 34; }
+          else { b.action = "idle"; b.timer = rand(1.0, 2.2); }
+        }
+      } else if (b.action === "idle") {
+        b.y = buddyFloorY(b.region, b.x);
+        b.hopY = Math.abs(Math.sin(activeClock * 3.2 + b.idx)) * 1.0; b.tilt = 0; b.pawSwing = 0;
+        if (b.timer <= 0) { if (rand(0, 1) < 0.5) b.dir = -b.dir; b.action = "stroll"; b.speed = rand(36, 58); b.timer = rand(2.5, 5.5); }
+      } else if (b.action === "throwBall") {
+        var prevT = b.timer + stepSize;
+        b.pawSwing = b.timer > 0.45 ? 0.9 : -0.6;
+        if (prevT >= 0.45 && b.timer < 0.45 && snowballsEnabled) {
+          var tbid = createBall(b.region, b.x);
+          if (tbid !== null) {
+            var tb = balls.find(function (item) { return item.id === tbid; });
+            
+
+            if (tb) {
+              var tossR = rand(7, 10.5), tossMass = Math.PI * tossR * tossR * 0.7;
+              input += tossMass - tb.mass; tb.mass = tossMass;
+              tb.shot = true; tb.shooterBuddyId = b.id;
+            }
+            throwBall(tbid, b.dir * rand(150, 240), -rand(190, 270));
+          }
+        }
+        if (b.timer <= 0) { b.action = "stroll"; b.timer = rand(2.5, 4.5); }
+      } else if (b.action === "buildSnowman") {
+        var prevBT = b.timer + stepSize;
+        b.hopY = Math.abs(Math.sin(activeClock * 12)) * 2.5;
+        if (prevBT >= 0.4 && b.timer < 0.4) spawnBuddySnowman(b);
+        if (b.timer <= 0) { b.action = "stroll"; b.timer = rand(3.0, 5.5); }
+      }
+    }
+  }
+  function fixedStep() {
+    activeClock += stepSize;
+     
+    if (blizzardT > 0) blizzardT = Math.max(0, blizzardT - stepSize);
+    else if (blizzardEnabled && !(automatic && automatic.busy)) {
+      blizzardClock += stepSize;
+      if (blizzardClock >= 45) { blizzardT = 4.0; blizzardClock = 0; }
+    }
+    var blizzardBoost = blizzardT > 0 ? 2.2 : 1;
+    if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length) {
+      meteorClock += stepSize;
+      if (meteorClock >= 20 + (random() || 0) * 16) {
+        for (var mi = 0; mi < ranges.length; mi++) if (requestMeteor(mi, true)) break;
+        meteorClock = 0;
+      }
+    }
+    for (var m = meteors.length - 1; m >= 0; m--) {
+      var meteor = meteors[m];
+      var prevAge = meteor.age;
+      meteor.age += stepSize;
+       
+      var a0 = prevAge / meteor.life, a1 = meteor.age / meteor.life;
+      var eased = function (t) { return 1 - (1 - t) * (1 - t); };
+      meteor.x += meteor.vx * meteor.life * (eased(a1) - eased(a0));
+      meteor.y += meteor.vy * meteor.life * (eased(a1) - eased(a0));
+      if (meteor.age >= meteor.life + 1.05) meteors.splice(m, 1);
+    }
+    if (!plow && !treeDrop && !sleigh && eventQueue.length) {
+      eventQueue.sort(function (a, b) { return eventPriority(a) - eventPriority(b); });
+      var event = eventQueue.shift();
+      if (event.type === "plow") requestPlow(event.kind, event.region);
+      else if (event.type === "sleigh") requestSleigh(event.kind, event.region);
+      else requestTreeDrop(event.id);
+    }
+    
+
+
+    if (automatic) {
+      var deficit = windowLimit - flakes.length - meteors.length;
+      
+
+      var burst = Math.min(14, Math.max(0, deficit));
+      for (var ei = 0; ei < burst; ei++) { if (!emit()) break; }
+    }
+    depositGroundGap(stepSize);
+    
+
+
+    var intensity = automatic ? Math.max(0, Math.min(1, (automatic.density - 40) / 910)) : 0;
+    var gust = (14 * Math.sin(activeClock * 0.11) + 9 * Math.sin(activeClock * 0.37 + 1.3) + 6 * Math.sin(activeClock * 0.9 + 0.4)) * (0.75 + intensity * 1.10) * blizzardBoost;
+    var windBase = automatic ? automatic.wind * 150 + gust : 0;
+    for (var i = flakes.length - 1; i >= 0; i--) {
+      var flake = flakes[i];
+      if (flake.automatic) {
+        var wf = flake.windFactor || 1;
+        var eddy = Math.sin(flake.x * 0.0042 + flake.y * 0.0028 + activeClock * 0.52) * 12 * (0.35 + 0.65 * wf);
+        var drift = Math.sin(activeClock * (flake.swayFreq || 0.7) + (flake.phase || 0)) * (flake.swayAmp || 0);
+        var targetVx = windBase * wf + eddy + drift;
+        var kX = 1 - Math.exp(-stepSize / (flake.tau || 0.45));
+        var kY = 1 - Math.exp(-stepSize / 0.65);
+        var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6);
+        flake.vx += (targetVx - flake.vx) * kX;
+        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) + lift) - flake.vy) * kY;
+        if (flake.rotSpeed) flake.rotation = ((flake.rotation || 0) + stepSize * flake.rotSpeed) % 6.283185;
+        if (flake.tumbleSpeed) flake.tumblePhase = ((flake.tumblePhase || 0) + stepSize * flake.tumbleSpeed) % 6.283185;
+      }
+      var nx = flake.x + flake.vx * stepSize, ny = flake.y + flake.vy * stepSize;
+       
+      if (nx < -40) nx += width + 80; else if (nx > width + 40) nx -= width + 80;
+      var hit = crossing(flake, nx, ny);
+      if (hit && (hit.x < 0 || hit.x > width || flake.y + (ny - flake.y) * hit.t > height)) hit = null;
+      if (hit) {
+        
+
+        
+
+
+        
+
+
+        var clearingHere = plow && plow.region === piles.indexOf(hit.pile) &&
+          (plow.dir > 0 ? hit.x >= plow.front : hit.x <= plow.front);
+        if (!accumulationEnabled || clearingHere || activeClock < cleanupGraceUntil) retired += flake.mass;
+        else {
+          
+
+
+          var gapShare = 0;
+          var gapProbe = piles.indexOf(hit.pile);
+          if (gapProbe >= 0 && ledges[gapProbe]) gapShare = depositGapShare(gapProbe, hit.x, flake.mass);
+          var deposited = hit.pile.deposit(hit.x, flake.mass - gapShare, true);
+          if (deposited === false) escaped += flake.mass - gapShare;
+          else if (deposited) {
+            if (!preview) { landedFlakes++; metric("landedFlakes"); }
+             
+            if (flake.sparkle) pushGlint(hit.x, hit.y + 1);
+          }
+        }
+        occupancyDirty = true;
+        flakes.splice(i, 1);
+      } else if (nx < 0 || nx > width || ny < 0 || ny > height) {
+        escaped += flake.mass; flakes.splice(i, 1);
+      } else { flake.x = nx; flake.y = ny; }
+    }
+    var ballContacts = collideBalls();
+    for (var b = balls.length - 1; b >= 0; b--) {
+      var ball = balls[b], radius = Math.sqrt(ball.mass / (Math.PI * 0.7));
+      var contact = ballContacts[ball.id];
+      if (ball.held) continue;
+      if (ball.supportId !== null) {
+        var support = balls.find(function (item) { return item.id === ball.supportId; });
+        if (support && anchored(support) && support.region === ball.region) {
+          var supportRadius = Math.sqrt(support.mass / (Math.PI * 0.7));
+          var supportedY = support.y - supportRadius - radius;
+          if (supportedY >= 0) {
+            ball.x = support.x; ball.y = supportedY;
+            ball.stableSteps = Math.min(support.stableSteps, ball.stableSteps + 1);
+            continue;
+          }
+        }
+        ball.supportId = null; ball.stableSteps = 0;
+      }
+      if (ball.grounded) {
+        var restingTop = piles[ball.region].topAt(ball.x);
+        if (restingTop !== null) ball.y = restingTop - radius + 1.5;
+        ball.stableSteps++;
+        continue;
+      }
+      if (!contact) ball.vy = Math.min(900, ball.vy + 900 * stepSize);
+      ball.airborne = true;
+      var remaining = contact ? contact.remaining : 1;
+      var bx = ball.x + ball.vx * stepSize * remaining, by = ball.y + ball.vy * stepSize * remaining, first = null;
+      ball.rotation = (ball.rotation || 0) - (ball.vx * stepSize * remaining) / Math.max(1, radius);
+      for (var p = 0; p < piles.length; p++) {
+        var landing = piles[p].crossing(ball.x, ball.y + radius, bx, by + radius, radius);
+        if (landing && landing.x >= 0 && landing.x <= width && landing.top >= radius && landing.top <= height &&
+            ranges[p].x1 >= ranges[p].x0 && ball.y + radius + (by - ball.y) * landing.t <= height &&
+            (!first || landing.t < first.hit.t)) first = { hit: landing, region: p };
+      }
+      if (first && first.hit.side) {
+        var remainingStep = 1 - first.hit.t;
+        var impactSpeed = Math.abs(ball.vx);
+        ball.x = first.hit.x; ball.vx *= -0.45;
+        
+
+
+        ball.vy = Math.min(ball.vy, -Math.max(45, impactSpeed * 0.18));
+        ball.y += ball.vy * stepSize * remainingStep; ball.vy += 900 * stepSize * remainingStep;
+        if (Math.abs(ball.vx) < 25) ball.vx = 0;
+        continue;
+      }
+      if (first) {
+        var landingX = first.hit.x;
+        var landingPile = first.hit;
+        
+
+
+        if (landingPile.raised && first.hit.top === landingPile.raised.y) {
+          landingX = Math.max(landingPile.raised.left, Math.min(landingPile.raised.right, landingX));
+        }
+        ball.x = Math.max(ranges[first.region].x0, Math.min(ranges[first.region].x1, landingX));
+        ball.y = first.hit.top - radius; ball.region = first.region;
+        if (ball.shot && buddiesEnabled) {
+          var hitTree = trees.find(function (tr) { return Math.abs(tr.x - ball.x) < 28 * (tr.scale || 1) && Math.abs((tr.baseY - 30) - ball.y) < 42; });
+          if (hitTree) triggerTreeShake(hitTree, false);
+          for (var hsi = snowmen.length - 1; hsi >= 0; hsi--) {
+            var hsm = snowmen[hsi];
+            if (Math.hypot(hsm.x - ball.x, (hsm.bottomY - 12) - ball.y) < 34) {
+              clearSnowman(hsm.id);
+              for (var hc = 0; hc < 10; hc++) pushClump(hsm.x, hsm.bottomY - 16, rand(-140, 140), rand(-200, -70));
+              break;
+            }
+          }
+          for (var hbi = 0; hbi < buddies.length; hbi++) {
+            var hb = buddies[hbi];
+            if (hb.id !== ball.shooterBuddyId && !hb.falling && hb.wallSide === 0 && Math.abs(hb.x - ball.x) < 26 && Math.abs((hb.y - 20) - ball.y) < 32) {
+              hb.vy = -210; hb.falling = true; pushBurst(hb.x, hb.y - 30, false, 6); break;
+            }
+          }
+          for (var sc2 = 0; sc2 < 8; sc2++) pushClump(ball.x, ball.y, rand(-140, 140), rand(-180, -60));
+        }
+        
+
+
+        
+
+
+        var liveSurface = opts.surfaces[first.region];
+        var explicitRole = liveSurface && (typeof liveSurface.role === "string" || typeof liveSurface.kind === "string");
+        var landRole = explicitRole ? (surfaceRoles[first.region] || (liveSurface.kind === "capsule" ? "capsule" : "ground")) : "fixture";
+        var fallDist = Number.isFinite(ball.fallStartY) ? Math.max(0, ball.y - ball.fallStartY) : 0;
+        var shatter = ball.shot || landRole === "ground" || Math.abs(ball.vy) >= 650 || (landRole === "capsule" && (fallDist > 95 || Math.abs(ball.vy) > 250));
+        if (shatter) {
+          if (!acceptsSnow(ball.region) || !piles[ball.region].deposit(ball.x, ball.mass)) retired += ball.mass;
+          var poofCount = Math.min(40, Math.floor(radius * 1.6));
+          for (var pk = 0; pk < poofCount; pk++) pushClump(ball.x + rand(-radius, radius) * 0.6, ball.y + rand(-radius, radius) * 0.4, rand(-160, 160), -rand(60, 240), rand(1.2, Math.max(1.4, radius * 0.16)));
+          occupancyDirty = true;
+          balls.splice(b, 1);
+          continue;
+        }
+        ball.fallStartY = ball.y;
+        
+
+        if (snowballsEnabled && snowmenEnabled) {
+          var stackOn = null;
+          for (var sb = 0; sb < balls.length; sb++) {
+            var cand = balls[sb];
+            if (cand === ball || cand.region !== ball.region || !cand.grounded || cand.supportId !== null) continue;
+            var cr = Math.sqrt(cand.mass / (Math.PI * 0.7));
+            var dx = Math.abs(cand.x - ball.x), dy = Math.abs(cand.y - (first.hit.top - radius));
+            if (dx < cr * 0.9 + radius * 0.3 && dy > 0 && dy < cr + radius + 30 && !balls.some(function (o) { return o.supportId === cand.id; })) { stackOn = cand; break; }
+          }
+          if (stackOn) {
+            ball.y = first.hit.top - radius;
+            ball.grounded = true; ball.vx = 0; ball.vy = 0;
+            if (stackBall(ball.id, stackOn.id)) { ball.airborne = false; continue; }
+          }
+        }
+        
+
+        ball.y = first.hit.top - radius + 1.5;
+        ball.vx = Math.max(-170, Math.min(170, ball.vx * 0.42));
+        ball.vy = 0; ball.grounded = true;
+      } else if (bx < 0 || bx > width || by - radius > height || by + radius < 0) {
+        escaped += ball.mass; balls.splice(b, 1);
+      } else { ball.x = bx; ball.y = by; }
+      if (ball.grounded) ball.airborne = false;
+    }
+    if (pendingStack) {
+      var stack = pendingStack;
+      if (!stack.bottom.grounded || stack.middle.supportId !== stack.bottom.id || stack.top.supportId !== stack.middle.id ||
+          !balls.includes(stack.bottom) || !balls.includes(stack.middle) || !balls.includes(stack.top) ||
+          combineSnowman(stack.bottom.id, stack.middle.id, stack.top.id) !== null) pendingStack = null;
+    }
+    if (plowConfig.autoClear && !plow) {
+      plowClock++;
+      if (occupancyDirty) {
+        fullestRegion = -1; fullestRatio = 0;
+        var totalPile = 0, totalCapacity = 0, bestRatio = -1, capsulePile = 0, capsuleCap = 0, capsuleRegion = -1, capsuleRatio = 0;
+        for (var q = 0; q < piles.length; q++) {
+          var capacity = acceptsSnow(q) ? piles[q].capTotal() : 0;
+          var pileMass = piles[q].ledger().pile, occupancy = capacity > 0 ? pileMass / capacity : 0;
+          if (capacity > 0) { totalPile += pileMass; totalCapacity += capacity; }
+          if (capacity > 0 && occupancy > bestRatio) { bestRatio = occupancy; fullestRegion = q; }
+          if (isCapsuleRegion(q) && capacity > 0 && occupancy > capsuleRatio) { capsuleRatio = occupancy; capsuleRegion = q; }
+        }
+        
+
+        var groundRegion = -1, groundRatio = 0;
+        for (var qg = 0; qg < piles.length; qg++) {
+          if (!surfaceRoles[qg] || surfaceRoles[qg] !== "ground" || !acceptsSnow(qg)) continue;
+          
+
+
+          var gSnap = piles[qg].snapshot(), wingMass = 0, wingCap = 0;
+          for (var gw = 0; gw < gSnap.capProfile.length; gw++) {
+            var gwCx = (gSnap.binEdges[gw][0] + gSnap.binEdges[gw][1]) * 0.5;
+            var shadowedCol = false;
+            for (var go = 0; go < (gSnap.occluders || []).length; go++) {
+              var goc = gSnap.occluders[go];
+              if (gwCx >= goc.x && gwCx <= goc.x + goc.width) { shadowedCol = true; break; }
+            }
+            if (shadowedCol) continue;
+            var gwW = gSnap.binEdges[gw][1] - gSnap.binEdges[gw][0];
+            wingMass += gSnap.heights[gw] * gwW; wingCap += gSnap.capProfile[gw] * gwW;
+          }
+          var wingRatio = wingCap > 0 ? wingMass / wingCap : 0;
+          if (wingRatio > groundRatio) { groundRatio = wingRatio; groundRegion = qg; }
+        }
+         
+        if (capsuleRegion >= 0 && capsuleRatio >= 0.55) { fullestRegion = capsuleRegion; fullestRatio = capsuleRatio; }
+        
+
+
+        var composerRegion = -1, composerRatio = 0;
+        for (var qc = 0; qc < piles.length; qc++) {
+          if (!surfaceRoles[qc] || surfaceRoles[qc] !== "composer" || !acceptsSnow(qc)) continue;
+          var cRatio = piles[qc].ledger().pile / Math.max(1e-9, piles[qc].capTotal());
+          if (cRatio > composerRatio) { composerRatio = cRatio; composerRegion = qc; }
+        }
+        if (fullestRegion < 0 || (capsuleRegion < 0 && composerRegion < 0)) fullestRatio = totalCapacity > 0 ? totalPile / totalCapacity : 0;
+        
+
+
+        if (lastPlowWasCapsule && isCapsuleRegion(fullestRegion)) {
+          var bestNonCap = -1, bestNonCapRatio = -1;
+          for (var qn = 0; qn < piles.length; qn++) {
+            if (isCapsuleRegion(qn) || !acceptsSnow(qn)) continue;
+            var capN = piles[qn].capTotal();
+            if (capN <= 0) continue;
+            var ratioN = piles[qn].ledger().pile / capN;
+            if (ratioN > bestNonCapRatio) { bestNonCapRatio = ratioN; bestNonCap = qn; }
+          }
+          if (bestNonCap >= 0) { fullestRegion = bestNonCap; fullestRatio = bestNonCapRatio; }
+        }
+        
+
+        if (groundRegion >= 0 && groundRatio >= 0.60 && !lastPlowWasGround && plowClock >= 240) { fullestRegion = groundRegion; fullestRatio = groundRatio; }
+        
+
+        if (composerRegion >= 0 && composerRatio >= 0.65) { fullestRegion = composerRegion; fullestRatio = composerRatio; }
+        if (fullestRegion < 0) { for (var q2 = 0; q2 < ranges.length; q2++) if (ranges[q2].x1 > ranges[q2].x0) { fullestRegion = q2; break; } }
+        occupancyDirty = false;
+      }
+      if (fullestRegion >= 0 && (fullestRatio >= 0.8 || plowClock >= plowConfig.intervalMin * 60 / stepSize)) requestPlow("auto", fullestRegion);
+      lastPlowWasCapsule = plow && isCapsuleRegion(plow.region);
+      lastPlowWasGround = plow && surfaceRoles[plow.region] === "ground";
+    }
+    if (plow) {
+      var previousX = plow.front;
+      var nextX = plow.x + plow.baseSpeed * Math.max(0.45, plow.speed) * stepSize;
+      plow.x = plow.dir > 0 ? Math.min(plow.end, nextX) : Math.max(plow.end, nextX);
+      plow.front = plow.x + plow.dir * Math.abs(plow.frontOffset);
+      var removed = piles[plow.region].extract(Math.min(previousX, plow.front), Math.max(previousX, plow.front), 1, undefined, true);
+      var gathered = removed !== null && removed > 0 ? removed : 0;
+      plow.waveMass = Math.max(0, Math.min(32, (plow.waveMass || 0) * (1 - stepSize * 1.4) + gathered * 0.08));
+      if (removed !== null) {
+        cleared += removed;
+        if (removed > 0) {
+          occupancyDirty = true;
+          var pFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
+          var sprayCount = Math.min(4, Math.max(1, Math.floor(removed / 18)));
+          for (var spk = 0; spk < sprayCount; spk++) pushClump(plow.front + rand(-4, 4) * plow.scale, pFloor - rand(2, 12) * plow.scale, rand(-320, -140) * plow.scale, -rand(90, 220) * plow.scale);
+        }
+      }
+      for (var pb = balls.length - 1; pb >= 0; pb--) {
+        var sweptBall = balls[pb];
+        var loB = Math.min(previousX, plow.front), hiB = Math.max(previousX, plow.front);
+        if (sweptBall.grounded && sweptBall.region === plow.region && sweptBall.x >= loB && sweptBall.x <= hiB) { cleared += sweptBall.mass; balls.splice(pb, 1); }
+      }
+      for (var pm = snowmen.length - 1; pm >= 0; pm--) {
+        var sweptMan = snowmen[pm];
+        var loM = Math.min(previousX, plow.front), hiM = Math.max(previousX, plow.front);
+        if (sweptMan.region === plow.region && sweptMan.x >= loM && sweptMan.x <= hiM) { cleared += sweptMan.mass; snowmen.splice(pm, 1); }
+      }
+      if ((plow.dir > 0 && plow.x >= plow.end) || (plow.dir < 0 && plow.x <= plow.end)) {
+        
+
+
+        var exitY = piles[plow.region].floorAt(plow.front);
+        if (plow.routeClass !== "ground") {
+          for (var wc = 0; wc < 12; wc++) pushClump(plow.x + rand(-10, 10) * plow.scale, exitY - rand(2, 14) * plow.scale, -plow.dir * rand(25, 110) * plow.scale, (rand(0, 1) < 0.35 ? -1 : 1) * rand(20, 65) * plow.scale, rand(1.6, 3.2));
+          plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
+        } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+        plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
+        if (!preview) { cleansCompleted++; metric("cleansCompleted"); }
+      }
+    }
+    if (plowExit) {
+      plowExit.age += stepSize;
+      if (plowExit.age >= plowExit.life) plowExit = null;
+    }
+    if (sleighConfig.enabled && sleighConfig.autoRelease !== false && !sleigh) {
+      if (automatic && automatic.busy) sleighClock = 0;
+      else {
+        sleighClock++;
+        if (sleighClock >= sleighConfig.intervalMin * 60 / stepSize) {
+          var sr = -1;
+          for (var si = 0; si < ranges.length; si++) if (ranges[si].x1 - ranges[si].x0 >= 40 && ranges[si].bottom - ranges[si].top >= 20) { sr = si; break; }
+          if (sr >= 0) requestSleigh("auto", sr);
+          sleighClock = 0;
+        }
+      }
+    }
+    if (sleigh && !plow && !treeDrop) {
+      var sdir = sleigh.dir === -1 ? -1 : 1;
+      var sspan = ranges[sleigh.region].x1 - ranges[sleigh.region].x0;
+       
+      sleigh.x = sdir > 0 ? Math.min(sleigh.end, sleigh.x + sspan * stepSize / 9) : Math.max(sleigh.end, sleigh.x - sspan * stepSize / 9);
+      sleigh.giftClock += stepSize;
+      if (sleigh.santa) {
+        sleigh.sparkleClock = (sleigh.sparkleClock || 0) + stepSize;
+        if (sleigh.sparkleClock >= 0.09) {
+          sleigh.sparkleClock = 0;
+          pushSparkle(sleigh.x - sdir * rand(60, 88), sleigh.y + rand(-14, 18), -sdir * rand(40, 85), rand(-20, 24), rand(0, 1) < 0.5);
+        }
+      }
+      var giftInterval = buddiesEnabled ? 0.28 : 2;
+      var giftCap = buddiesEnabled ? 72 : 8;
+      if (treeConfig.gifts && sleigh.dropThisFlight !== false && sleigh.giftClock >= giftInterval && gifts.length < giftCap) {
+        sleigh.giftClock = 0;
+        var dropCount = buddiesEnabled ? (rand(0, 1) < 0.5 ? 2 : 3) : 1;
+        for (var gd = 0; gd < dropCount && gifts.length < giftCap; gd++) {
+          
+
+
+          var laneR = ranges[sleigh.region];
+          var sx = Math.max(laneR.x0 + 6, Math.min(laneR.x1 - 6, sleigh.x + rand(-46, 46)));
+          gifts.push({ id: ++nextGiftId, region: sleigh.region, x: sx, y: sleigh.y + rand(4, 12),
+            vx: buddiesEnabled ? rand(-70, 70) : 0, vy: buddiesEnabled ? rand(-80, -15) : 0,
+            rot: 0, rotVel: buddiesEnabled ? rand(-3.4, 3.4) : 0, style: nextGiftId % 4, waveId: sleigh.waveId || 0, bounced: false, resting: false, age: 0, restAge: 0, fading: 0 });
+        }
+        if (buddiesEnabled) pushBurst(sleigh.x - sdir * 38, sleigh.y + 4, true, 4);
+      }
+      if ((sdir > 0 && sleigh.x >= sleigh.end) || (sdir < 0 && sleigh.x <= sleigh.end)) { sleigh = null; sleighClock = 0; }
+    }
+    
+
+    if (!buddiesEnabled && treeConfig.enabled && treeConfig.gifts) {
+      trees.forEach(function (tree) {
+        if (tree.growth < 3) {
+          tree.clock += stepSize;
+          if (tree.clock >= 15) { tree.clock -= 15; tree.growth++; }
+        }
+        if (tree.growth >= 3) requestTreeDrop(tree.id);
+      });
+    }
+    if (treeDrop && !plow && !sleigh) {
+      treeDrop.elapsed += stepSize;
+      if (treeDrop.elapsed >= 2) {
+        var dropping = trees.find(function (tree) { return tree.id === treeDrop.id; });
+        if (dropping && treeConfig.gifts) {
+          for (var g = 0; g < dropping.growth && gifts.length < 8; g++) {
+            var giftX = Math.max(ranges[dropping.region].x0 + 3, Math.min(ranges[dropping.region].x1 - 3, dropping.x + (g - 1) * 6));
+            gifts.push({ id: ++nextGiftId, region: dropping.region, x: giftX, y: Math.max(0, dropping.baseY - 24),
+              vx: rand(-45, 45), vy: -rand(40, 90), rot: 0, rotVel: rand(-2.5, 2.5), style: (nextGiftId + g) % 4, bounced: false, resting: false, age: 0 });
+          }
+          dropping.growth = 0; dropping.clock = 0;
+          if (dropping.hungGifts) dropping.hungGifts = [];
+          dropping.targetScale = dropping.baseScale || 0.84;
+        }
+        treeDrop = null;
+      }
+    }
+    for (var gi = gifts.length - 1; gi >= 0; gi--) {
+      var gift = gifts[gi];
+      gift.age += stepSize;
+      var glane = ranges[gift.region];
+      if (!gift.resting) {
+        var grav = buddiesEnabled ? 306 : 180;
+        gift.vy = Math.min(360, gift.vy + grav * stepSize);
+        gift.vx = (gift.vx || 0) + (automatic && buddiesEnabled ? automatic.wind * 28 * stepSize : 0);
+        
+
+
+        var bestRegion = -1, bestFloor = Infinity;
+        for (var gcand = 0; gcand < piles.length; gcand++) {
+          if (!acceptsSnow(gcand)) continue;
+          var cr = ranges[gcand];
+          if (gift.x < cr.x0 + 4 || gift.x > cr.x1 - 4) continue;
+          var cf = piles[gcand].topAt(gift.x);
+          if (cf === null || cf < 3) continue;
+          if (cf < bestFloor) { bestFloor = cf; bestRegion = gcand; }
+        }
+        if (bestRegion >= 0 && bestRegion !== gift.region) {
+          var transferred = piles[gift.region].extract(gift.x, gift.x + 0.5, 0);
+          gift.region = bestRegion;
+        }
+        
+
+        gift.x += gift.vx * stepSize;
+        gift.rot = (gift.rot || 0) + (gift.rotVel || 0) * stepSize;
+      }
+      var floor = piles[gift.region].topAt(gift.x);
+      
+
+      if (gift.fading > 0) {
+        gift.fading -= stepSize;
+        if (gift.fading <= 0) { gifts.splice(gi, 1); continue; }
+      } else if (gift.resting) {
+        gift.restAge += stepSize;
+        if (gift.restAge >= 36) gift.fading = 0.8;
+      }
+      if (floor === null || floor < 3 || floor > height) { gifts.splice(gi, 1); continue; }
+      if (!gift.resting) {
+        gift.y += gift.vy * stepSize;
+        if (gift.y >= floor - 3) {
+          gift.y = floor - 3;
+          if (buddiesEnabled && !gift.bounced && Math.abs(gift.vy) > 95) {
+            gift.bounced = true; gift.vy = -Math.abs(gift.vy) * 0.28; gift.vx *= 0.45; gift.rotVel *= 0.25;
+          } else {
+            gift.vy = 0; gift.vx = 0; gift.rotVel = 0; gift.rot = 0; gift.resting = true;
+            if (buddiesEnabled) for (var gc = 0; gc < 4; gc++) pushClump(gift.x + rand(-6, 6), floor - 2, rand(-50, 50), -rand(30, 80), rand(2, 3.5));
+          }
+        }
+      } else { gift.y = floor - 3; }
+    }
+    piles.forEach(function (pile, region) { pile.relax(plow && plow.region === region ? plow.front : undefined); });
+    stepVisualAndBuddies();
+    for (var n = snowmen.length - 1; n >= 0; n--) {
+      var man = snowmen[n], top = piles[man.region].topAt(man.x);
+      var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
+      var foot = man.bottomY + radii[0];
+      if (man.falling) {
+        man.vy = Math.min(900, (man.vy || 0) + 900 * stepSize);
+        man.bottomY += man.vy * stepSize;
+        var landRegion = -1, landY = Infinity;
+        for (var lr = 0; lr < piles.length; lr++) {
+          if (!acceptsSnow(lr)) continue;
+          var lrRange = ranges[lr];
+          if (man.x < lrRange.x0 || man.x > lrRange.x1) continue;
+          var ly = piles[lr].topAt(man.x);
+          if (ly !== null && ly >= man.fallStartY - 1 && ly >= lrRange.top && ly <= lrRange.bottom && ly < landY) { landY = ly; landRegion = lr; }
+        }
+        if (landRegion >= 0 && man.bottomY + radii[0] >= landY) {
+          man.region = landRegion; man.bottomY = landY - radii[0];
+          man.falling = false; man.vy = 0;
+           
+          var landRole2 = surfaceRoles[landRegion] || "ground";
+          if (landRole2 === "ground") {
+            if (!piles[landRegion].deposit(man.x, man.mass)) retired += man.mass;
+            for (var pk2 = 0; pk2 < 24; pk2++) pushClump(man.x + rand(-18, 18), man.bottomY - rand(0, 36), rand(-160, 160), -rand(80, 240), rand(1.5, 3.5));
+            occupancyDirty = true;
+            snowmen.splice(n, 1);
+            continue;
+          }
+          man.fallStartY = man.bottomY;
+        } else if (man.bottomY > height + 40) { retired += man.mass; snowmen.splice(n, 1); continue; }
+        continue;
+      }
+      if (top === null || top > height || top - foot > radii[0] || top - 2 * (radii[0] + radii[1] + radii[2]) < 0) {
+        
+
+        man.falling = true; man.vy = 0; man.fallStartY = man.bottomY;
+        if (top !== null && top <= height) man.bottomY = top - radii[0];
+      } else man.bottomY = top - radii[0];
+    }
+  }
+  function advance(dt) {
+    if (!Number.isFinite(dt) || dt < 0) return false;
+    accumulator = Math.min(0.067, accumulator + dt);
+    var steps = 0;
+    while (accumulator >= stepSize && steps < 4) { fixedStep(); accumulator -= stepSize; steps++; }
+    if (steps === 4 && accumulator >= stepSize) accumulator = 0;
+    return steps;
+  }
+  function park() { accumulator = 0; }
+  function resetScene() {
+    flakes.forEach(function (flake) { retired += flake.mass; });
+    balls.forEach(function (ball) { retired += ball.mass; });
+    snowmen.forEach(function (man) { retired += man.mass; });
+    piles.forEach(function (pile) {
+      var bounds = pile.snapshot();
+      retired += pile.extract(bounds.x0, bounds.x1, 1);
+    });
+    flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
+    clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
+    trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
+    pendingStack = null; plow = null; sleigh = null; treeDrop = null;
+    plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
+    nextLayer = 0; seeded = false; occupancyDirty = true;
+    return true;
+  }
+  
+  var drawPiles = null, drawGeometry = null, drawFlakes = [];
+  function drawSnapshot() {
+    if (drawGeometry !== piles) {
+      drawPiles = piles.map(function (pile) {
+        var data = pile.snapshot(); data.heights = new Float64Array(data.heights.length); return data;
+      });
+      drawGeometry = piles;
+    }
+    for (var i = 0; i < piles.length; i++) piles[i].copyHeights(drawPiles[i].heights);
+    for (var j = 0; j < flakes.length; j++) {
+      var target = drawFlakes[j] || (drawFlakes[j] = {}), source = flakes[j];
+      target.x = source.x; target.y = source.y; target.radius = source.radius; target.visualRadius = source.visualRadius;
+      target.layer = source.layer; target.sparkle = source.sparkle; target.rotation = source.rotation; target.phase = source.phase;
+      target.vKind = source.vKind; target.variant = source.variant; target.diameter = source.diameter;
+      target.tumblePhase = source.tumblePhase; target.tumbleQ = source.tumbleQ; target.alphaBase = source.alphaBase;
+    }
+    drawFlakes.length = flakes.length;
+    return snapshot(drawFlakes, drawPiles);
+  }
+  function snapshot(renderFlakes, renderPiles) { return { flakes: renderFlakes || flakes.map(function (flake) { return Object.assign({}, flake); }), balls: balls.map(function (ball) {
+    return { id: ball.id, region: ball.region, x: ball.x, y: ball.y, vx: ball.vx, vy: ball.vy, grounded: ball.grounded, supportId: ball.supportId,
+      mass: ball.mass, radius: Math.sqrt(ball.mass / (Math.PI * 0.7)), rotation: ball.rotation || 0 };
+  }), snowmen: snowmen.map(function (man) { return { id: man.id, region: man.region, x: man.x, bottomY: man.bottomY, masses: man.masses.slice(), wobbleT: man.wobbleT || 0 }; }),
+    landedFlakes: landedFlakes, snowmenCreated: snowmenCreated, cleansCompleted: cleansCompleted, plow: plow ? Object.assign({}, plow) : null,
+    plowExit: plowExit ? Object.assign({}, plowExit) : null,
+    meteors: meteors.map(function (meteor) { return { region: meteor.region, x: meteor.x, y: meteor.y, vx: meteor.vx, vy: meteor.vy, age: meteor.age }; }),
+    trees: trees.map(function (tree) { return { id: tree.id, region: tree.region, x: tree.x, baseY: tree.baseY, growth: tree.growth,
+      scale: tree.scale || tree.baseScale || 0.84, hungGifts: tree.hungGifts ? tree.hungGifts.slice() : [], shakeT: tree.shakeT || 0, phase: tree.phase || 0,
+      removingT: tree.removingT !== undefined ? tree.removingT : null }; }),
+    gifts: gifts.map(function (gift) { return { id: gift.id, region: gift.region, x: gift.x, y: gift.y, rot: gift.rot || 0, style: gift.style || 0, resting: gift.resting === true, fading: gift.fading > 0 ? gift.fading / 0.8 : 0 }; }),
+    treeDrop: treeDrop ? Object.assign({}, treeDrop) : null, sleigh: sleigh ? Object.assign({}, sleigh) : null, queuedEvents: eventQueue.length,
+    viewport: { width: width, height: height }, clock: activeClock,
+    clumps: clumps.slice(), glints: glints.slice(), sparkles: sparkles.slice(), bursts: bursts.slice(), prizes: prizes.slice(), auroras: auroras.slice(), flyingGifts: flyingGifts.slice(),
+    cannons: cannons.slice(), parachutes: parachutes.slice(),
+    buddies: buddies.map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
+      scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
+      hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,
+      hasParachute: b.hasParachute, parachuteSway: b.parachuteSway, spinT: b.spinT, spinDur: b.spinDur,
+      climbing: b.ladderProgress >= 0, walking: b.action === "stroll", carriedGift: b.carriedGift }; }),
+    piles: renderPiles || piles.map(function (pile) { return pile.snapshot(); }) }; }
+  function ledger() {
+    var pileMass = 0, capLoss = historicCapLoss, active = 0, ballMass = 0, snowmanMass = 0;
+    flakes.forEach(function (flake) { active += flake.mass; });
+    balls.forEach(function (ball) { ballMass += ball.mass; });
+    snowmen.forEach(function (man) { snowmanMass += man.mass; });
+    piles.forEach(function (pile) { var values = pile.ledger(); pileMass += values.pile; capLoss += values.capLoss; });
+    return { input: input, active: active, pile: pileMass, balls: ballMass, snowmen: snowmanMass, escaped: escaped, capLoss: capLoss, retireLoss: retired, cleared: cleared,
+      error: input - active - pileMass - ballMass - snowmanMass - escaped - capLoss - retired - cleared };
+  }
+  return { spawn: spawn, seedStatic: seedStatic, createBall: createBall, launchSnowball: launchSnowball, cannonFire: cannonFire, rollSnow: rollSnow, sweepBall: sweepBall, moveBall: moveBall, releaseBall: releaseBall, throwBall: throwBall, stackBall: stackBall,
+    activeTime: function () { return activeClock; },
+    cannonRandom: function () { var v = random(); return v === null ? 0.5 : v; },
+    cannonTarget: function (x) {
+      var candidates = [];
+      for (var t = 0; t < trees.length; t++) {
+        var tree = trees[t], dx = Math.abs(tree.x - x);
+        if (!tree.falling && !tree.removing && dx > 75 && dx < 560) candidates.push({ x: tree.x, y: tree.baseY - 34 });
+      }
+      for (var s = 0; s < snowmen.length; s++) {
+        var man = snowmen[s], mdx = Math.abs(man.x - x);
+        if (mdx > 75 && mdx < 560) candidates.push({ x: man.x, y: man.bottomY - 12 });
+      }
+      if (!candidates.length) return null;
+      var pick = random();
+      return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
+    },
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
+    spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
+    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
+    configurePlow: configurePlow, requestPlow: requestPlow, cancelPlow: cancelPlow, configureTrees: configureTrees, requestTreeDrop: requestTreeDrop, collectGift: collectGift,
+    hasGifts: function () { return gifts.length > 0; }, collectNearbyGifts: collectNearbyGifts,
+    configureSleigh: configureSleigh, requestSleigh: requestSleigh, configureMeteors: configureMeteors, requestMeteor: requestMeteor,
+    setAccumulationEnabled: setAccumulationEnabled, configure: configure, setQualityBudget: setQualityBudget, advance: advance, park: park, resetScene: resetScene, drawSnapshot: drawSnapshot,
+    snapshot: function () { return snapshot(); }, ledger: ledger };
+}
+function zuThemeStatsQueue(client, cryptoApi, clock) {
+  var queuedDay = null, backlog = [], draining = false, attempted = false;
+  var source = null, sequence = 0, pending = null, sending = false, failed = false, queued = empty(), waiting = [];
+  function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
+  function count() { return queued.landedFlakes + queued.snowmenBuilt + queued.cleansCompleted; }
+  function finish(ok) {
+    var callbacks = waiting; waiting = [];
+    callbacks.forEach(function (callback) { try { callback(ok); } catch (error) { } });
+  }
+  function flush(done) {
+    if (done) waiting.push(done);
+    draining = true;
+    if (sending) return;
+    if (!pending && !backlog.length && !count()) { draining = false; finish(true); return; }
+    try {
+      if (!source) source = Array.from(cryptoApi.getRandomValues(new Uint8Array(16)), function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
+      if (!pending && backlog.length) {
+        var previous = backlog.shift();
+        pending = { source: source, seq: ++sequence, day: previous.day, delta: previous.delta };
+      }
+      if (!pending) { pending = { source: source, seq: ++sequence, day: queuedDay, delta: queued }; queued = empty(); }
+      draining = count() > 0;
+      var firstAttempt = !attempted;
+      attempted = true; sending = true;
+      client.stats("add", pending, function (result) {
+        sending = false; failed = !result || !result.ok;
+        if (failed) {
+          if (firstAttempt && result && result.error === "expired_source" && pending.seq > 1) {
+            backlog.unshift({ day: pending.day, delta: pending.delta });
+            pending = source = null; sequence = 0; attempted = false;
+          }
+          finish(false); return;
+        }
+        pending = null; attempted = false;
+        if (backlog.length || (count() && (draining || waiting.length || count() >= 64))) flush(); else finish(true);
+      });
+    } catch (error) { sending = false; failed = true; finish(false); }
+  }
+  function record(metric) {
+    if (!Object.prototype.hasOwnProperty.call(queued, metric)) return;
+    var now = clock ? clock() : new Date();
+    var day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+    if ((queuedDay !== day || queued[metric] >= 1000000) && count()) {
+      backlog.push({ day: queuedDay, delta: queued });
+      queued = empty(); flush();
+    }
+    queuedDay = day;
+    queued[metric]++;
+    if (count() % 64 === 0) flush();
+    if (metric !== "landedFlakes") flush();
+  }
+  function query(clear, done) {
+    flush(function (ok) {
+      if (!ok) { done({ ok: false, error: "unsaved" }); return; }
+      client.stats(clear ? "clear" : "get", clear, done);
+    });
+  }
+  return { record: record, flush: flush, query: query, unsaved: function () { return failed || !!pending || backlog.length > 0 || count() > 0; } };
+}
    
   function zuChartColor(split, key) {
     var text = split + ":" + key, hash = 2166136261;
@@ -64435,7 +71612,7 @@ function zuRcTopMenuKey(e) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v798";   // v797 old → v798 new（长回合渲染减负 cv 补丁退役：实测为负向优化，设置项 / 报告行 / CSS / 探测与生效分支 / ID 名单全清，同步开头幂等摘旧代残留根属性）
+    var VERSION = "v799";   // v798 old → v799 new（主题引擎与 SnowTale 场景合入：PixiJS GPU 雪景＋Canvas2D 回落、主题中心、三层雪面几何与保真度修复）
     
 
 
@@ -65815,6 +72992,49 @@ function zuRcTopMenuKey(e) {
       ".zu-settings label{align-items:flex-start;gap:14px;margin:0;padding:12px 14px;border-radius:0}" +
       ".zu-settings label>span{padding-top:1px}" +
       ".zu-settings label>input{flex:0 0 auto;margin-top:4px}" +
+      ".zu-settings .zu-theme-preview{position:relative;width:100%;aspect-ratio:640/126;overflow:hidden;background:var(--zu-ui-c-input,var(--color-input,transparent));border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;box-sizing:border-box}" +
+      ".zu-settings .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}.zu-settings .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}.zu-settings .zu-theme-header .cap{margin:0}.zu-settings .zu-theme-header .pnote{margin:2px 0 0}.zu-settings .zu-settings-card.zu-theme-editor{margin-top:16px;overflow:visible;padding:0 16px;box-sizing:border-box;--theme-line:var(--zu-ui-c-border,var(--color-border));--theme-accent:var(--zu-ui-c-primary,var(--color-brand))}" +
+      ".zu-settings .zu-theme-plows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr));gap:8px;min-width:0;border:0;padding:8px 0;margin:0}.zu-settings .zu-theme-plows label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;overflow-wrap:anywhere;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer}.zu-settings .zu-theme-plows label:has(:checked){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}.zu-settings .zu-theme-plows canvas{width:40px;height:32px;pointer-events:none}" +
+      ".zu-settings .zu-theme-editor [hidden]{display:none!important}.zu-settings .zu-theme-editor [role=tablist],.zu-settings .zu-theme-editor [role=group]{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0}.zu-settings .zu-theme-editor .zu-theme-actions .pnote{flex:1 1 240px;margin:0;min-height:18px}" +
+      ".zu-settings .zu-theme-editor [role=tablist]{border-bottom:1px solid var(--theme-line);margin-bottom:16px}.zu-settings .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
+      ".zu-settings .zu-theme-editor button:disabled{opacity:.55;cursor:default}.zu-settings .zu-theme-editor button:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover))}.zu-settings .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
+      ".zu-settings .zu-theme-editor :is([aria-selected=true],[aria-pressed=true],[data-theme-action=apply]){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 15%,transparent);font-weight:600}" +
+      ".zu-settings .zu-theme-thumbnail{position:relative;width:100%;aspect-ratio:5/2;overflow:hidden;border-radius:6px;background:color-mix(in srgb,currentColor 7%,transparent);pointer-events:none}.zu-settings .zu-theme-thumbnail:before{content:'';position:absolute;inset:0 76% 0 0;background:currentColor;opacity:.1}.zu-settings .zu-theme-thumbnail>span{position:absolute;inset:18% 10% 18% 33%;background:linear-gradient(currentColor,currentColor) left top/72% 8% no-repeat,linear-gradient(currentColor,currentColor) left 25%/95% 6% no-repeat,linear-gradient(currentColor,currentColor) left 44%/54% 6% no-repeat,linear-gradient(currentColor,currentColor) left bottom/100% 22% no-repeat;opacity:.25}" +
+      ".zu-settings .zu-theme-thumbnail canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;background:color-mix(in srgb,var(--theme-accent) 24%,transparent);filter:drop-shadow(0 1px 1px color-mix(in srgb,currentColor 35%,transparent))}" +
+      ".zu-settings .zu-theme-editor [data-theme-pane=library]{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(240px,calc(50% - 8px))),1fr));gap:16px}.zu-settings .zu-theme-editor [data-theme-availability]{grid-column:1/-1}" +
+      ".zu-settings .zu-theme-editor [data-theme-card]{display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin:0;padding:16px;border-radius:10px;border:1px solid var(--theme-line);font-weight:600}.zu-settings .zu-theme-editor [data-theme-card][aria-current=true]{border-color:var(--theme-accent)}.zu-settings .zu-theme-editor [data-theme-card] button{margin-top:auto}" +
+      ".zu-settings .zu-theme-editor [data-theme-current]{font-weight:400}.zu-settings .zu-theme-editor [data-theme-reason]:empty{display:none}.zu-settings .zu-theme-editor label.zu-settings-row{align-items:center;flex-wrap:wrap;padding:12px 0}.zu-settings .zu-theme-editor label.zu-settings-row>span:first-child{flex:1 1 120px}" +
+      
+
+
+      ".zu-settings .zu-theme-section{margin:18px 0 4px;padding-top:12px;border-top:1px solid var(--theme-line)}" +
+      ".zu-settings .zu-theme-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 20px}" +
+      ".zu-settings .zu-theme-grid>label.zu-settings-row{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;margin:0;padding:8px 0;min-width:0}" +
+      ".zu-settings .zu-theme-grid>label>span:first-child{flex:0 0 auto;white-space:nowrap}" +
+      ".zu-settings .zu-theme-grid.zu-grid-weather,.zu-settings .zu-theme-grid.zu-grid-buddies{grid-template-columns:repeat(2,minmax(0,1fr))}" +
+      ".zu-settings .zu-theme-grid>label.zu-row-range{grid-column:span 2}" +
+      ".zu-settings .zu-theme-grid.zu-grid-weather>label.zu-row-range,.zu-settings .zu-theme-grid.zu-grid-buddies>label.zu-row-range{grid-column:span 1}" +
+      ".zu-settings .zu-theme-grid>label.zu-row-range>input[type=range]{flex:1 1 0;min-width:0;max-width:none}" +
+      ".zu-settings .zu-theme-grid>label.zu-row-range>output{flex:0 0 5ch;min-width:5ch;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}" +
+      ".zu-settings .zu-theme-grid>label.zu-row-checkbox>input[type=checkbox]{margin-left:auto}" +
+      ".zu-settings .zu-theme-grid>label.zu-row-select>select{flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}" +
+      ".zu-settings .zu-theme-grid>label>[data-theme-reason]:not(:empty){flex-basis:100%;order:3;white-space:normal;margin:0}" +
+      ".zu-settings .zu-theme-grid>label:has([data-theme-reason]:not(:empty)){flex-wrap:wrap}" +
+      ".zu-settings .zu-theme-grid>.zu-theme-plows{grid-column:1/-1;width:100%}.zu-settings .zu-theme-editor [data-theme-reason]:not(:empty){flex-basis:100%;order:3}" +
+      ".zu-settings .zu-grid-advanced{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:12px}" +
+      ".zu-settings .zu-theme-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:4px 0 8px}" +
+      ".zu-settings .zu-theme-card{display:flex;flex-direction:column;gap:8px;min-width:0;margin:0;padding:12px 14px;border:1px solid var(--theme-line);border-radius:10px}" +
+      ".zu-settings .zu-theme-card h4{margin:0;font-size:font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
+      ".zu-settings .zu-theme-card p{margin:0;font-size:font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.6;overflow-wrap:anywhere}" +
+      ".zu-settings .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
+      
+
+
+      ".zu-settings .zu-theme-actions{position:sticky;bottom:-1px;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:16px -16px 0;padding:12px 16px;border-top:1px solid var(--theme-line);background:inherit}" +
+      ".zu-settings .zu-theme-actions>button{margin-left:auto}" +
+      ".zu-settings .zu-theme-actions>button+button{margin-left:0}" +
+      ".zu-settings .zu-theme-actions [data-theme-status]{flex:1 1 100%;margin:0 0 2px}" +
+      ".zu-settings .zu-theme-editor input[type=range]{flex:1 1 160px;min-width:0;max-width:320px;accent-color:var(--theme-accent)}.zu-settings .zu-theme-editor output{order:3;flex:0 0 6ch;min-width:6ch;text-align:right;font-variant-numeric:tabular-nums}.zu-settings .zu-theme-actions [data-theme-status]{flex:1 1 180px;margin:0}.zu-settings:has(.zu-theme-editor) .zu-settings-body{scroll-padding-bottom:72px}.zu-settings .zu-theme-editor{padding-bottom:8px}" +
        
       ".zu-settings label em{max-width:100%}" +
       
@@ -67015,6 +74235,8 @@ function zuRcTopMenuKey(e) {
         icon: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>' },
       { id: "general", group: "basics", zh: "通用", en: "General",
         icon: '<path d="M4 7h4m5 0h7M4 17h9m5 0h2"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>' },
+      { id: "theme", group: "basics", zh: "主题", en: "Theme",
+        icon: '<circle cx="12" cy="12" r="8"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>' },
       { id: "rotator", group: "basics", zh: "状态轮播", en: "Status rotator",
         icon: '<path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/>' },
       { id: "mascot", group: "basics", zh: "像素伙伴", en: "Pixel mascot",
@@ -67079,6 +74301,7 @@ function zuRcTopMenuKey(e) {
       return "";
     }
     function secOpen(id) { return activeSettingsSec() === id ? "" : " hidden"; }
+    var zuThemeNavAtBuild = false, zuThemePaneBusy = true;
     function navHtml() {
       var active = activeSettingsSec();
       var html = '<nav class="zu-settings-nav" aria-label="' + L("设置分区", "Settings sections") + '">';
@@ -67703,6 +74926,7 @@ function zuRcTopMenuKey(e) {
       
 
       (typeof zuAccountHubSectionHtml === "function" ? zuAccountHubSectionHtml(zuSectionVisible("accountHub") && secOpen("accountHub") === "") : "") +
+      (typeof zuThemeCenterHtml === "function" ? '<section class="zu-settings-section" data-sec="theme"' + secHiddenAttr("theme") + '>' + zuThemeCenterHtml(L, slot) + '</section>' : '') +
       
 
 
@@ -67719,6 +74943,7 @@ function zuRcTopMenuKey(e) {
       L("提示词增强：主动增强或测试时会向相应供应商发送草稿，可能消耗额度或产生费用。", "Prompt enhancement: running an enhancement or a test sends the draft to the relevant provider and may use quota or incur charges.") + '</div><div class="pnote">' +
       L("联网边界：额度源查询对应账号的套餐或余额接口；插件更新可联网下载代码与读取发布日志（源码渠道为注册仓库的同号 Release 参考），「联系与支持」弹窗的二维码为插件内置资源，展示不联网。鸣谢与支持名单为按需读取的公开静态快照（仅打开名单时请求，不上传统计）。额度不是本地 token 统计推算值。SSH 数据查询使用已配置通道。开启移动端统计推送后，数据经宿主官方中继转发；载荷无端到端加密（E2EE），服务器可见当前会话 ID 与数值统计（含今日合计、项目聚合，可能包含其他会话贡献），不含正文、工作区路径或凭据。该开关仅控制插件统计推送，不影响宿主远控。", "Network boundaries: quota sources query account plan/balance endpoints; plugin updates can download code and read release notes (source channels read the registered repo's same-version release as reference); the Contact & Support dialog uses QR codes bundled with the plugin — displaying them never touches the network. The Supporters list is a public static snapshot fetched on demand (only when the list is opened) and no statistics are uploaded. Quota is not inferred from local token usage. SSH statistics use configured connections. When mobile statistics push is enabled, data passes through the host's official relay without end-to-end encryption (E2EE); the server can see the current session ID and numerical statistics (including today's total and project aggregates, which may include contributions from other sessions), but no message content, workspace paths or credentials. This switch controls only the plugin's statistics push and does not affect the host's remote control.") + '</div><div class="pnote">' +
       '</div><div class="zu-credits-title">' + L("上游开源项目与灵感致谢", "Upstream open-source projects & inspiration credits") + '</div><div class="zu-credits-grid">' +
+      '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/zeyu-snowtale/SnowTale" href="https://github.com/zeyu-snowtale/SnowTale" title="zeyu-snowtale/SnowTale — MIT · SnowTale 冬日物语场景来源"><span class="zu-credit-top"><span class="zu-credit-name">zeyu-snowtale/SnowTale</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ' + L("SnowTale 冬日物语场景与动作协议参考", "SnowTale winter scene and motion protocol reference") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/xhwxt/zcode-token-usage-statusbar" href="https://github.com/xhwxt/zcode-token-usage-statusbar" title="xhwxt/zcode-token-usage-statusbar — MIT · 本项目上游"><span class="zu-credit-top"><span class="zu-credit-name">xhwxt/zcode-token-usage-statusbar</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ' + L("本项目上游源码", "Upstream source of this project") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/ck-ys/zcode-lagfix" href="https://github.com/ck-ys/zcode-lagfix" title="ck-ys/zcode-lagfix — MIT · ck-ys"><span class="zu-credit-top"><span class="zu-credit-name">ck-ys/zcode-lagfix</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">MIT · ck-ys</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://lucide.dev" href="https://lucide.dev" title="Lucide — ISC License"><span class="zu-credit-top"><span class="zu-credit-name">Lucide</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">ISC License · 界面图标</span></a>' +
@@ -67802,6 +75027,10 @@ function zuRcTopMenuKey(e) {
       panel.querySelector(".zu-settings-body").scrollTop = scrollTop;
       if (panel.setAttribute) panel.setAttribute("aria-label", L("状态条设置", "Status bar settings"));
       syncSettingsScroll();
+      
+
+
+      if (typeof zuThemeCenterRebind === "function") { try { zuThemeCenterRebind(); } catch (e) { } }
     }
     function syncSettingsScroll() {
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   
@@ -73663,6 +80892,15 @@ function zuRcTopMenuKey(e) {
       finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   
+      if (typeof zuThemePaneBusy !== "undefined") {
+        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : ph0 !== "idle" && ph0 !== "draft";
+        if (zuThemePaneBusy !== nextThemeBusy) {
+          zuThemePaneBusy = nextThemeBusy;
+          if (typeof zuThemeSession !== "undefined" && zuThemeSession) {
+            try { zuThemeSession.workChanged(); } catch (themeError) { }
+          }
+        }
+      }
       renderSubAgentRows();   
       
 
@@ -76011,6 +83249,154 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       try { seen = localStorage.getItem(LS.updSeen) || ""; } catch (eDotSeen) { }
       return !updSeenCovers(seen, fp);
     }
+    var zuThemeCenterInstance = null, zuThemeCenterInstanceClient = null;
+    var zuThemePreviewRun = null;
+    var zuThemePreviewOwner = null;
+    function zuThemePreviewLeave() {
+      var owner = zuThemePreviewOwner; zuThemePreviewOwner = null;
+      if (owner) owner.scope.close();
+      zuThemePreviewStop();
+    }
+    function zuThemePreviewEdit(candidate) {
+      var box = panel.querySelector("[data-theme-preview]"), owner = zuThemePreviewOwner;
+      if (owner && owner.box === box) { owner.candidate = candidate; owner.schedule(); return; }
+      zuThemePreviewLeave();
+      if (!box) return;
+      var scope = zuThemeResourceScope(), frame = null, inView = false;
+      function cancel() {
+        if (frame !== null) window.cancelAnimationFrame(frame);
+        frame = null;
+      }
+      function visible() {
+        return owner === zuThemePreviewOwner && inView && box.isConnected && document.visibilityState === "visible" && document.hasFocus();
+      }
+      function schedule() {
+        if (owner !== zuThemePreviewOwner) return;
+        if (!visible()) { cancel(); zuThemePreviewStop(); return; }
+        if (frame === null) frame = window.requestAnimationFrame(function () {
+          frame = null;
+          if (visible()) zuThemePreviewDraft(owner.candidate);
+        });
+      }
+      owner = zuThemePreviewOwner = { box: box, candidate: candidate, scope: scope, schedule: schedule };
+      try {
+        scope.defer(cancel);
+        var observer = new window.IntersectionObserver(function (entries) {
+          var entry = entries[entries.length - 1];
+          if (!entry || entry.target !== box) return;
+          var next = entry.isIntersecting && entry.intersectionRatio > 0;
+          if (next !== inView) { inView = next; schedule(); }
+        }, { threshold: [0, 0.001] });
+        scope.defer(function () { observer.disconnect(); }); observer.observe(box);
+        function blur() { if (owner === zuThemePreviewOwner) { cancel(); zuThemePreviewStop(); } }
+        [[window, "focus", schedule], [window, "blur", blur], [document, "visibilitychange", schedule]].forEach(function (binding) {
+          scope.defer(function () { binding[0].removeEventListener(binding[1], binding[2]); });
+          binding[0].addEventListener(binding[1], binding[2]);
+        });
+      } catch (error) {
+        zuThemePreviewLeave();
+        var note = panel.querySelector("[data-theme-preview-status]");
+        if (note) note.textContent = L("预览暂不可用。", "Preview unavailable.");
+      }
+    }
+    function zuThemePreviewAction(action) {
+      var run = zuThemePreviewRun, note = panel.querySelector("[data-theme-preview-status]");
+      if (!run || !run.provider.previewAction(action)) {
+        if (note) note.textContent = L("预览暂不能执行此操作，请检查开关、动效偏好或场景上限。", "Check scene limits, settings and motion preferences before retrying.");
+      } else if (note) note.textContent = L("仅演示预览，不计入统计。", "Preview only; excluded from statistics.");
+    }
+    function zuThemePreviewStop() {
+      if (!zuThemePreviewRun) return;
+      var run = zuThemePreviewRun; zuThemePreviewRun = null;
+      run.signal.aborted = true;
+      try { run.provider.dispose(); } catch (e) { }
+      run.scope.close();
+    }
+    function zuThemePreviewDraft(candidate) {
+      zuThemePreviewStop();
+      var box = panel.querySelector("[data-theme-preview]"), status = panel.querySelector("[data-theme-preview-status]");
+      if (!box || typeof zuThemeSnowProvider !== "function" || typeof zuThemeResourceScope !== "function") {
+        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
+        return;
+      }
+      var seed = 123456789, scope = zuThemeResourceScope(), signal = { aborted: false }, provider;
+      try {
+        var source = zuThemeSnowProvider({ document: document, window: window, root: box, preview: true,
+          rng: function () { seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; },
+          now: function () { return performance.now(); }, isCurrent: function () { return !signal.aborted; } });
+        provider = source.create();
+        zuThemePreviewRun = { provider: provider, scope: scope, signal: signal };
+        var dark = !!(document.documentElement && document.documentElement.classList.contains("dark"));
+        var dynamic = false;
+        if (candidate.runtime && candidate.runtime.quality !== "eco" && typeof zuThemeEnvAcquire === "function" &&
+            typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && !PC4_ENV_FX_SLOT.holder && typeof MY_GEN === "number") {
+          var lease = zuThemeEnvAcquire("theme.preview", MY_GEN, unavailable);
+          if (lease.ok) { dynamic = true; scope.defer(function () { zuThemeEnvRelease(lease.token); }); }
+        }
+        var host = { visible: true, focused: true, busy: false, reduceMotion: false, appearance: dark ? "dark" : "light",
+          
+
+          viewport: { width: 320, height: 63 }, surfaces: [{ id: "preview", epoch: 1, rect: { x: 0, y: 0, width: 320, height: 63 }, maxDepth: 12 }] };
+        function unavailable() {
+          if (signal.aborted) return;
+          zuThemePreviewStop();
+          if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
+        }
+        var ctx = { signal: signal, generation: 1, host: host, scope: scope, runtime: { quality: dynamic ? candidate.runtime.quality : "eco" },
+          revoke: unavailable, degrade: unavailable };
+        provider.prepare(ctx, candidate.packSettings["builtin.snowtale"], signal);
+        provider.mount(ctx);
+        if (box.setAttribute) box.setAttribute("aria-label", dynamic ? L("场景实时预览", "Live scene preview") : L("场景静态预览", "Static scene preview"));
+        if (typeof MutationObserver === "function" && document.documentElement) {
+          var appearanceObserver = new MutationObserver(function () {
+            if (signal.aborted) return;
+            var nextDark = document.documentElement.classList.contains("dark");
+            if (nextDark !== dark && provider.previewAppearance(nextDark ? "dark" : "light")) dark = nextDark;
+          });
+          scope.defer(function () { appearanceObserver.disconnect(); });
+          appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        }
+        if (status) status.textContent = dynamic ? L("实时预览；修改仅保存在草稿中。", "Live preview; changes remain in the draft.") :
+          L("静态预览；性能模式为节能，雪橇与自动清扫暂停。", "Static preview; Eco mode pauses the sleigh and automatic plow.");
+        var settings = candidate.packSettings["builtin.snowtale"];
+        if (box.parentElement) ["ball", "plow", "sleigh"].forEach(function (action) {
+          var button = box.parentElement.querySelector('[data-theme-action="' + action + '"]');
+          if (button) button.disabled = action === "ball" ? !settings.snowballs : !dynamic || (action === "sleigh" && !settings.sleigh);
+        });
+      } catch (e) {
+        if (zuThemePreviewRun) zuThemePreviewStop(); else scope.close();
+        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
+      }
+    }
+    function zuThemeCenterStop() {
+      if (zuThemeCenterInstance) { try { zuThemeCenterInstance.close(); } catch (e) { } }
+      zuThemeCenterInstance = null; zuThemeCenterInstanceClient = null;
+      zuThemePreviewLeave();
+    }
+    function zuThemeCenterStart() {
+      
+
+      if (zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient) zuThemeCenterStop();
+      if (zuThemeCenterInstance || typeof zuThemeCreateCenter !== "function" || typeof zuThemeClient === "undefined" || !zuThemeClient ||
+          typeof zuThemeConfigContract !== "function" || !zuSectionVisible("theme")) return;
+      var section = panel.querySelector('.zu-settings-section[data-sec="theme"]');
+      if (!section) return;
+      try {
+        zuThemeCenterInstance = zuThemeCreateCenter({ root: section, client: zuThemeClient, contract: zuThemeConfigContract(), L: L,
+          statistics: typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.statistics : null,
+          diagnostics: function () { return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null; },
+          onPreviewDraft: zuThemePreviewEdit, onPreviewAction: zuThemePreviewAction, onPreviewPark: zuThemePreviewLeave, onPreviewDispose: zuThemePreviewLeave,
+          isSnowReady: function () { return typeof zuThemeSession !== "undefined" && !!zuThemeSession && zuThemeSession.canSelectSnow(); } });
+        zuThemeCenterInstanceClient = zuThemeClient;
+        if (!zuThemeCenterInstance.open()) zuThemeCenterStop();
+      } catch (e) { zuThemeCenterStop(); }
+    }
+    function zuThemeCenterRebind() {
+      if (!zuThemeCenterInstance) return;
+      var section = panel.querySelector('.zu-settings-section[data-sec="theme"]');
+      if (!section || !zuSectionVisible("theme")) { zuThemeCenterStop(); return; }
+      try { if (!zuThemeCenterInstance.rebind(section)) zuThemeCenterStop(); } catch (e) { zuThemeCenterStop(); }
+    }
      
     function activateSettingsSec(sec) {
       if (typeof srcOrderReset === "function") srcOrderReset();    
@@ -76023,6 +83409,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       panel.querySelectorAll(".zu-settings-section[data-sec]").forEach(function (s) {
         s.hidden = s.getAttribute("data-sec") !== cur;
       });
+      if (cur === "theme") zuThemeCenterStart(); else zuThemeCenterStop();
       
 
       if (cur === "rotator") {
@@ -80102,6 +87489,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuSettingsCoord.beginOpen(settingsOwnerId);
       }
       if (typeof srcOrderReset === "function") srcOrderReset();    
+      if (typeof zuThemeNavAtBuild !== "undefined" && zuThemeNavAtBuild !== zuSectionVisible("theme")) buildPanel();
       if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);    
       panel.classList.add("open");    
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   
@@ -80113,6 +87501,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
+      if (activeSettingsSec() === "theme") zuThemeCenterStart();
        
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
@@ -88552,6 +95941,18 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       render: render,
       applyBarTheme: applyBarTheme,
       syncUpdate: syncUpdate,
+      themeBusy: function () { return zuThemePaneBusy; },
+      themeCapabilityChanged: function () {
+        
+
+
+        var centerStale = zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient;
+        if ((!zuThemeClient || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
+        if (panel.classList.contains("open") && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
+          buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
+        }
+        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
+      },
       rebuild: function () {
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));
         buildPanel();
@@ -88674,6 +96075,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       },
     };
     instances.push(api);
+    try { if (typeof zuThemeBoot === "function") zuThemeBoot(); } catch (eThemeBoot) { }
      
     try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
      
