@@ -1501,6 +1501,43 @@ test('v347 mount works on the 3.18.0 loading row structure (label renamed; host-
   assert.equal(label.textContent, '工作中', 'host text restored on the renamed label');
 });
 
+test('GitCode #1: switching back to a running session keeps "工作中 X 秒" on the start the instance remembered while the bridge rebinds; stats.startedAt still wins and other panes never lend theirs', () => {
+  /* 切走再切回后，桥要到下一拍心跳才重绑：这段时间实例交不出 stats（rotatorStats().stats 为 null），只带着
+   * 该会话本轮记下的起点（rotatorStats().startedAt）。轮播此前只认 stats.startedAt 与模块级锚点，锚点又已在
+   * 切走时清零，于是从 0 重计。全链路（真实桥合成分支）见 overlay-bridge.test.cjs ㉓c。 */
+  const env = makeRotatorEnv('zh');
+  const { ctx, window, body, advanceNow, now } = env;
+  const api = window.__zusageStatusRotator;
+  const { chatRow, label } = buildChatRow(body, '工作中');
+
+  ctx.__tStart = now() - 300000;
+  vm.runInContext('instances.length = 0; instances.push({ rotatorStats: function () { return { stats: null, startedAt: __tStart }; } });', ctx);
+  api.setConfig({ enabled: true, typeSpeedMs: 0 });
+  let span = label.nextElementSibling;
+  assert.ok(span && span.classList.contains('zu-rotator-elapsed'), 'duration span mounted');
+  assert.equal(span.textContent, '工作中 5 分', '重绑前：时长锚实例记下的本轮起点，不从 0 重计');
+  advanceNow(7000);
+  api.setConfig({ enabled: true });
+  assert.equal(span.textContent, '工作中 5 分 7 秒', '继续累计');
+
+  // 重绑后 stats 到位：stats.startedAt 接管，实例带的起点不与之抢
+  ctx.__tStats = now() - 100000;
+  ctx.__tOther = now() - 900000;
+  vm.runInContext('instances.length = 0; instances.push({ rotatorStats: function () { return { stats: { complete: false, characterRate: 0, startedAt: __tStats }, startedAt: __tOther }; } });', ctx);
+  api.setConfig({ enabled: true });
+  assert.equal(span.textContent, '工作中 1 分 40 秒', 'stats.startedAt 优先于实例带的起点');
+
+  // 多分栏：已有活跃 stats 时，别家窗格实例带的起点不混入（活跃 stats 自己不带起点 → 回落首见起算）
+  chatRow.remove();
+  api.setConfig({ enabled: false });   // 无 loading 行：模块级锚点复位，下一场景从干净态起算
+  body.appendChild(chatRow);
+  ctx.__tOtherPane = now() - 500000;
+  vm.runInContext('instances.length = 0; instances.push({ rotatorStats: function () { return { stats: null, startedAt: __tOtherPane }; } }, { rotatorStats: function () { return { stats: { complete: false, characterRate: 0 } }; } });', ctx);
+  api.setConfig({ enabled: true });
+  span = label.nextElementSibling;
+  assert.equal(span.textContent, '工作中 1 秒', '不借别家窗格的起点');
+});
+
 test('v347 perf rule 17: same-second ticks write nothing; second rollover writes once; no added document queries', () => {
   const env = makeRotatorEnv('zh');
   const { ctx, window, body, timers, advanceNow } = env;

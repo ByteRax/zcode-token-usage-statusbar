@@ -826,8 +826,13 @@
           if (snap0 && snap0.sessionId === h.sid) {
             var ph0 = snap0.control && snap0.control.phase;
             if (ph0 === "running") {
+              /* v800（GitCode #1）：带上本轮起点。长轮切走再切回后重绑，hydrate 尾窗里没有 turnHeader，
+               * 拿不到 tracker.get() 的 startedAt；此前合成对象不带它，轮播「工作中 X 秒」与速度格「思考」
+               * 只能从重绑时刻起算（用户实报：实际数分钟显示 14 秒）。起点取 control.activeWorks
+               * （zuRunningTurnStartedAt），拿不到时为 null——下游按无起点处理，行为同前。 */
               stats = { complete: false, characterRate: null, runningTool: null,
                         phase: "thinking", observedMs: Math.max(0, Date.now() - (h.bornAt || Date.now())),
+                        startedAt: typeof zuRunningTurnStartedAt === "function" ? zuRunningTurnStartedAt(snap0.control) : null,
                         observedLive: true, totalCharacters: 0 };
               bridge.turnId = bridge.turnId || "";
             }
@@ -925,6 +930,12 @@
             else if (prevWaitKey) { var pp = prevWaitKey.split(":"); zuPetNotify.report(pp[0], pp.slice(1).join(":"), "resolved"); }
           }
         } catch (eR) { }
+      }
+      /* v800（GitCode #1）：按会话记下本轮的权威起点（turnHeader 或 control.activeWorks），轮完成即清。
+       * 切走再切回后、下一拍心跳重绑前 rotatorStats 交出它，轮播「工作中 X 秒」不从 0 重计。 */
+      if (h && stats) {
+        if (stats.complete) { if (bridge.turnStarts) delete bridge.turnStarts[h.sid]; }
+        else if (stats.startedAt) (bridge.turnStarts || (bridge.turnStarts = {}))[h.sid] = stats.startedAt;
       }
       liveStatsCur = stats;
       if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {

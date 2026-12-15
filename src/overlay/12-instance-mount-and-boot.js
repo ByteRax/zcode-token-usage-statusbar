@@ -2301,7 +2301,19 @@
         }
         return info;
       },
-      rotatorStats: function () { return inactive() ? null : { stats: liveStatsCur, model: quotaModel, provider: quotaProvider, session: lastView && lastView.session }; },
+      /* v800（GitCode #1）：切会话后、重绑前 liveStatsCur 可能还是上一会话的（v174 同款校验：切会话后
+       * 不得读旧 tracker；这里只比会话号——本函数每 65ms 一拍，不读窗格 scope）；这段时间交出本 pane
+       * 当前会话本轮记下的权威起点（updateLive 写 bridge.turnStarts），轮播「工作中 X 秒」切回不从 0 重计、
+       * 也不串上一会话。逐问速率行关着时没有桥，照旧不带起点。 */
+      rotatorStats: function () {
+        if (inactive()) return null;
+        var sid = instSid || pickedSid || "";
+        var h = bridge.handle;
+        var turnStarts = state.rateLine && bridge.turnStarts ? bridge.turnStarts : null;
+        return { stats: h && h.sid !== sid ? null : liveStatsCur,
+                 startedAt: turnStarts ? (turnStarts[sid] || null) : null,
+                 model: quotaModel, provider: quotaProvider, session: lastView && lastView.session };
+      },
       /* 轮播实时速度段：把子代理速率槽位（08 分片
        * subRate.slots，键=子会话 sid）原引用交给轮播按 loading 行所属窗格逐行取数——
        * 只读引用零拷贝，槽位值由既有 store 通知链原地更新。 */

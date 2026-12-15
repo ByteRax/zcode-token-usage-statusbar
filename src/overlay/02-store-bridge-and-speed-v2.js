@@ -78,6 +78,21 @@
     }
     return "";
   }
+  /* 运行中轮次的起点（v800，GitCode #1）：长轮重绑后快照尾窗里没有 turnHeader，tracker 给不出 startedAt；
+   * 宿主在 onTurnStarted 同一批次把起点也写进 control.activeWorks（startedAt = this.ms(event)，与
+   * turnHeader.startedAt 同值，轮结束才清空），control 不受尾窗截断。取主轮（primaryTurn／goalContinuation）
+   * 的起点，没有主轮条目就取最早的可用起点；都拿不到返回 null（调用方按无起点处理，不编造）。 */
+  function zuRunningTurnStartedAt(control) {
+    var works = control && Array.isArray(control.activeWorks) ? control.activeWorks : [];
+    var earliest = null;
+    for (var i = 0; i < works.length; i++) {
+      var w = works[i], at = w && w.startedAt;
+      if (!(Number.isFinite(at) && at > 0)) continue;
+      if (w.kind === "primaryTurn" || w.kind === "goalContinuation") return at;
+      if (earliest === null || at < earliest) earliest = at;
+    }
+    return earliest;
+  }
   /* 完成态摘要：与 Python 统计行同款标记「token/s(本轮)」——可被 isRateLine 识别并复用悬停解释。
      issue #607：文案与标记跟随 ⚙ 语言（TURN_STATS.format 第四参；英文标记「(this turn)」，isRateLine 双语认） */
   function zuTurnMark() { return state.lang === "en" ? "(this turn)" : "(本轮)"; }
