@@ -1972,6 +1972,35 @@ test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window 
     h.advanceDate(2000);
     f.tick();
     assert.ok(secs() >= before + 2, `继续累计不回退：${before} → ${secs()}`);
+    // ⑤ 逐问速率行关掉（没有桥）：不交出记下的起点；重开后重绑，再次记下
+    assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '速率行开着：实例带着本会话本轮的起点');
+    h.window.__zusagePluginUpdate({ rateLine: false });
+    h.runHeartbeat();
+    assert.equal(instanceOf(h).rotatorStats().startedAt, null, '速率行关着：没有桥，不交出记下的起点');
+    h.window.__zusagePluginUpdate({ rateLine: true });
+    h.runHeartbeat();
+    assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '重新打开：重绑后再次记下');
+    // ⑥ 本轮结束（长轮 header 出窗：结束时 stats 为 null，不是完成态）→ 记下的起点清掉，下一轮不沿用
+    a2.set(Object.assign(snap(2, tail), { control: { phase: 'completedSuccess', activeWorks: [] } }));
+    assert.equal(instanceOf(h).rotatorStats().startedAt, null, '本轮结束：起点已清');
+    f.dropRow();
+    h.diagSessions.push({ key, topic: 'conversation/sid_b', store: makeB(startedAt) });
+    h.pane().dataset.sessionId = 'sid_b';
+    h.runTimers(600); h.runHeartbeat();
+    f.tick();                   // 在 B：轮播非运行态，模块级锚点复位
+    h.advanceDate(30000);
+    const nextStart = vm.runInContext('Date.now()', h.sandbox) - 10000;   // 不在场的这段时间里 A 起了新一轮，已跑 10 秒
+    const a3 = makeStore(Object.assign(snap(1, tail), { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt: nextStart }] } }));
+    h.diagSessions.length = 0;
+    h.diagSessions.push({ key, topic: 'conversation/sid_a', store: a3 });
+    h.pane().dataset.sessionId = 'sid_a';
+    h.runTimers(600);
+    f.mountRow();
+    f.tick();
+    assert.match(f.durText(), /^工作中 [1-3] 秒$/, '新一轮切回瞬间：不沿用上一轮的起点（首见起算）');
+    h.runHeartbeat();
+    f.tick();
+    assert.match(f.durText(), /^工作中 (9|10|11) 秒$/, '重绑后：取新一轮自己的 control.activeWorks 起点');
   };
   run(() => makeStore(Object.assign(snap(1, []), { control: { phase: 'draft', activeWorks: [] } })));
   run(startedAt => makeStore(Object.assign(snap(1, [header('completedSuccess', { startedAt: startedAt - 3600000 })]),
@@ -1988,13 +2017,15 @@ test('㉓d GitCode #1: synthetic running stats take their start from the primary
   h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
   h.runTimers(100);
   assert.equal(instanceOf(h).rotatorStats().stats.startedAt, 9000, '主轮（primaryTurn）优先：排在前面、更早的 goalVerifier 不抢');
-  store.set(withControl(2, { phase: 'running', activeWorks: [{ kind: 'goalVerifier', startedAt: 5000 }, { kind: 'turnSteer', startedAt: 4000 }] }));
+  store.set(withControl(2, { phase: 'running', activeWorks: [{ kind: 'goalVerifier', startedAt: 3000 }, { kind: 'goalContinuation', startedAt: 7000 }] }));
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, 7000, 'Goal 续跑轮（goalContinuation）同属主轮：同样优先');
+  store.set(withControl(3, { phase: 'running', activeWorks: [{ kind: 'goalVerifier', startedAt: 5000 }, { kind: 'turnSteer', startedAt: 4000 }] }));
   assert.equal(instanceOf(h).rotatorStats().stats.startedAt, 4000, '没有主轮条目：取最早的可用起点');
-  store.set(withControl(3, { phase: 'running', activeWorks: [{ kind: 'primaryTurn' }, { kind: 'compact', startedAt: 'x' }, null] }));
+  store.set(withControl(4, { phase: 'running', activeWorks: [{ kind: 'primaryTurn' }, { kind: 'compact', startedAt: 'x' }, null] }));
   assert.equal(instanceOf(h).rotatorStats().stats.startedAt, null, '条目都在但拿不出有限正数：不编造起点（回退首观测起算）');
-  store.set(withControl(4, { phase: 'running' }));
+  store.set(withControl(5, { phase: 'running' }));
   assert.equal(instanceOf(h).rotatorStats().stats.startedAt, null, '旧宿主形状（control 无 activeWorks）：照旧不带起点');
-  store.set(withControl(5, { phase: 'completedSuccess', activeWorks: [] }));
+  store.set(withControl(6, { phase: 'completedSuccess', activeWorks: [] }));
   assert.equal(instanceOf(h).liveEl(), null, '轮已结束（phase 终态）：不合成');
 });
 

@@ -931,11 +931,15 @@
           }
         } catch (eR) { }
       }
-      /* v800（GitCode #1）：按会话记下本轮的权威起点（turnHeader 或 control.activeWorks），轮完成即清。
+      /* v800（GitCode #1）：按会话记下本轮的权威起点（turnHeader 或 control.activeWorks），本轮结束即清——
+       * 长轮的 header 出窗后，结束时 stats 为 null 而不是完成态，所以「拿不到运行态 stats」同样算结束。
        * 切走再切回后、下一拍心跳重绑前 rotatorStats 交出它，轮播「工作中 X 秒」不从 0 重计。 */
-      if (h && stats) {
-        if (stats.complete) { if (bridge.turnStarts) delete bridge.turnStarts[h.sid]; }
-        else if (stats.startedAt) (bridge.turnStarts || (bridge.turnStarts = {}))[h.sid] = stats.startedAt;
+      if (h) {
+        if (stats && !stats.complete) {
+          if (stats.startedAt) (bridge.turnStarts || (bridge.turnStarts = {}))[h.sid] = stats.startedAt;
+        } else if (bridge.turnStarts) {
+          delete bridge.turnStarts[h.sid];
+        }
       }
       liveStatsCur = stats;
       if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {

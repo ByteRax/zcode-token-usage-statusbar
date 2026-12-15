@@ -80992,9 +80992,13 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
       }
       
 
-      if (h && stats) {
-        if (stats.complete) { if (bridge.turnStarts) delete bridge.turnStarts[h.sid]; }
-        else if (stats.startedAt) (bridge.turnStarts || (bridge.turnStarts = {}))[h.sid] = stats.startedAt;
+
+      if (h) {
+        if (stats && !stats.complete) {
+          if (stats.startedAt) (bridge.turnStarts || (bridge.turnStarts = {}))[h.sid] = stats.startedAt;
+        } else if (bridge.turnStarts) {
+          delete bridge.turnStarts[h.sid];
+        }
       }
       liveStatsCur = stats;
       if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {

@@ -1520,6 +1520,11 @@ test('GitCode #1: switching back to a running session keeps "工作中 X 秒" on
   api.setConfig({ enabled: true });
   assert.equal(span.textContent, '工作中 5 分 7 秒', '继续累计');
 
+  // 旧宿主形状：重绑后 stats 到位但不带 startedAt（activeWorks 无起点）→ 沿用重绑前已播下的锚点，不回退
+  vm.runInContext('instances.length = 0; instances.push({ rotatorStats: function () { return { stats: { complete: false, characterRate: 0 } }; } });', ctx);
+  api.setConfig({ enabled: true });
+  assert.equal(span.textContent, '工作中 5 分 7 秒', 'stats 不带起点：沿用重绑前已播下的锚点');
+
   // 重绑后 stats 到位：stats.startedAt 接管，实例带的起点不与之抢
   ctx.__tStats = now() - 100000;
   ctx.__tOther = now() - 900000;
