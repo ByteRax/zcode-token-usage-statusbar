@@ -1383,11 +1383,11 @@
       ".zu-settings label>span{padding-top:1px}" +
       ".zu-settings label>input{flex:0 0 auto;margin-top:4px}" +
       ".zu-settings .zu-theme-preview{position:relative;width:100%;aspect-ratio:640/126;overflow:hidden;background:var(--zu-ui-c-input,var(--color-input,transparent));border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;box-sizing:border-box}" +
-      ".zu-settings .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}.zu-settings .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}.zu-settings .zu-theme-header .cap{margin:0}.zu-settings .zu-theme-header .pnote{margin:2px 0 0}.zu-settings .zu-settings-card.zu-theme-editor{margin-top:16px;overflow:visible;padding:0 16px;box-sizing:border-box;--theme-line:var(--zu-ui-c-border,var(--color-border));--theme-accent:var(--zu-ui-c-primary,var(--color-brand))}" +
+      ".zu-settings .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}.zu-settings .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}.zu-settings .zu-theme-header .cap{margin:0}.zu-settings .zu-theme-header .pnote{margin:2px 0 0}.zu-settings .zu-settings-card.zu-theme-editor{margin-top:16px;overflow:visible;padding:0 16px;box-sizing:border-box;--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)))}" +
       ".zu-settings .zu-theme-plows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr));gap:8px;min-width:0;border:0;padding:8px 0;margin:0}.zu-settings .zu-theme-plows label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;overflow-wrap:anywhere;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer}.zu-settings .zu-theme-plows label:has(:checked){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}.zu-settings .zu-theme-plows canvas{width:40px;height:32px;pointer-events:none}" +
       ".zu-settings .zu-theme-editor [hidden]{display:none!important}.zu-settings .zu-theme-editor [role=tablist],.zu-settings .zu-theme-editor [role=group]{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0}.zu-settings .zu-theme-editor .zu-theme-actions .pnote{flex:1 1 240px;margin:0;min-height:18px}" +
       ".zu-settings .zu-theme-editor [role=tablist]{border-bottom:1px solid var(--theme-line);margin-bottom:16px}.zu-settings .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
-      ".zu-settings .zu-theme-editor button:disabled{opacity:.55;cursor:default}.zu-settings .zu-theme-editor button:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover))}.zu-settings .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
+      ".zu-settings .zu-theme-editor button:disabled{opacity:.55;cursor:default}.zu-settings .zu-theme-editor button:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}.zu-settings .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
       ".zu-settings .zu-theme-editor :is([aria-selected=true],[aria-pressed=true],[data-theme-action=apply]){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 15%,transparent);font-weight:600}" +
       ".zu-settings .zu-theme-thumbnail{position:relative;width:100%;aspect-ratio:5/2;overflow:hidden;border-radius:6px;background:color-mix(in srgb,currentColor 7%,transparent);pointer-events:none}.zu-settings .zu-theme-thumbnail:before{content:'';position:absolute;inset:0 76% 0 0;background:currentColor;opacity:.1}.zu-settings .zu-theme-thumbnail>span{position:absolute;inset:18% 10% 18% 33%;background:linear-gradient(currentColor,currentColor) left top/72% 8% no-repeat,linear-gradient(currentColor,currentColor) left 25%/95% 6% no-repeat,linear-gradient(currentColor,currentColor) left 44%/54% 6% no-repeat,linear-gradient(currentColor,currentColor) left bottom/100% 22% no-repeat;opacity:.25}" +
       ".zu-settings .zu-theme-thumbnail canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;background:color-mix(in srgb,var(--theme-accent) 24%,transparent);filter:drop-shadow(0 1px 1px color-mix(in srgb,currentColor 35%,transparent))}" +
@@ -1414,8 +1414,8 @@
       ".zu-settings .zu-grid-advanced{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:12px}" +
       ".zu-settings .zu-theme-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:4px 0 8px}" +
       ".zu-settings .zu-theme-card{display:flex;flex-direction:column;gap:8px;min-width:0;margin:0;padding:12px 14px;border:1px solid var(--theme-line);border-radius:10px}" +
-      ".zu-settings .zu-theme-card h4{margin:0;font-size:font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
-      ".zu-settings .zu-theme-card p{margin:0;font-size:font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.6;overflow-wrap:anywhere}" +
+      ".zu-settings .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
+      ".zu-settings .zu-theme-card p{margin:0;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.6;overflow-wrap:anywhere}" +
       ".zu-settings .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
       /* The sticky bar must read as part of the settings card: same surface colour as the panel
        * (not the darker --zu-ui-c-bg), and bleed 16px left/right so its edges line up with the
@@ -3417,6 +3417,10 @@
       panel.querySelector(".zu-settings-body").scrollTop = scrollTop;
       if (panel.setAttribute) panel.setAttribute("aria-label", L("状态条设置", "Status bar settings"));
       syncSettingsScroll();
+      /* 记下本次建面板时主题分区的可见性：themeCapabilityChanged 只在可见性确实变了（如主题域上线后
+       * 导航要补出入口）时才重建面板。它挂在每次插件状态推送上，不能每次都整建——那会经
+       * activateSettingsSec 清掉套餐额度行序冻结并重置滚动与焦点。 */
+      zuThemeNavAtBuild = zuSectionVisible("theme");
       /* The theme center keeps a reference to its section node; innerHTML above replaced it.
        * Rebind so the editor keeps working after language switches, nav visibility changes and
        * rebuilds. Cross-slice reference: guarded like zuRotatorSyncPanel above. */

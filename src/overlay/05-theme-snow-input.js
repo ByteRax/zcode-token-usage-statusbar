@@ -61,6 +61,13 @@ function zuSnowCreateInput(opts) {
         throw new Error("invalidation unavailable");
       }
       mounted = true;
+      /* Autoplay policy: the AudioContext can only be created from a trusted gesture, and the
+       * dedicated sound button is gone. The first trusted pointer press unlocks the bell
+       * (enable() rings once on its own); after that the simulation's ring()/ringSanta() calls
+       * are audible. Without a caller of enable() the "bell" setting would be a silent no-op. */
+      if (opts.bell) listen(opts.window, "pointerdown", function (event) {
+        try { var arming = opts.bell.enable(event); if (arming && typeof arming.catch === "function") arming.catch(function () { }); } catch (e) { }
+      });
       var sceneButton = null;
       var hasLedge = opts.surfaces.some(function (surface) { return surface.kind === "ledge"; });
       /* Direct buddy drag/tap, gift click, and tree tap without blocking host controls. */
@@ -150,7 +157,7 @@ function zuSnowCreateInput(opts) {
             var button = opts.document.createElement("button");
             button.type = "button"; button.textContent = opts.sceneLabels[action]; button.hidden = true;
             button.setAttribute("data-zu-theme-scene-action", action);
-            button.style.cssText = "position:fixed;z-index:3;left:" + (right - 132) + "px;top:" + (bottom - 60 - actionNodes.length * 32) + "px;width:132px;height:28px;pointer-events:auto;-webkit-app-region:no-drag;background:var(--zu-ui-c-surface,var(--color-card));color:var(--zu-ui-c-text,var(--color-foreground));border-radius:6px";
+            button.style.cssText = "position:fixed;z-index:3;left:" + (right - 132) + "px;top:" + (bottom - 60 - actionNodes.length * 32) + "px;width:132px;height:28px;pointer-events:auto;-webkit-app-region:no-drag;background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));border-radius:6px";
             listen(button, "click", function () {
               if (!allowed() || active || button.hidden) return;
               if (action === "plow") opts.simulation.requestPlow("manual", region);

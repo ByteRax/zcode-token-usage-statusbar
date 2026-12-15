@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const context = vm.createContext({});
-for (const file of ["05-theme-snow-physics.js", "05-theme-snow-input.js"]) {
+for (const file of ["05-theme-snow-physics.js", "05-theme-snow-input.js", "05-theme-snow-audio.js"]) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8"), context);
 }
 function fixture(raised) {
@@ -238,4 +238,30 @@ test("resume preserves the hidden state of scene action buttons", () => {
   input.resume();
   assert.ok(actions.every(node => node.hidden === true), "actions stay hidden after resume");
   input.dispose();
+});
+
+/* Bell regression: after the dedicated sound button was removed on request, nothing called
+ * bell.enable() any more, so the remaining "bell" setting could never create an AudioContext
+ * and every ring()/ringSanta() was a silent no-op. The input now unlocks audio on the first
+ * trusted pointer press. */
+test("bell: the first trusted pointer press unlocks audio so the bell setting can actually ring", async () => {
+  const f = fixture(); let created = 0;
+  const param = { setValueAtTime() {}, exponentialRampToValueAtTime() {} };
+  const node = () => ({ connect() {}, disconnect() {}, frequency: param, gain: param, start() {}, stop() {} });
+  f.win.AudioContext = function () { created++; this.currentTime = 1; this.state = "running"; this.destination = {}; this.createOscillator = node; this.createGain = node; };
+  const bell = context.zuSnowCreateBell(f.win, () => true);
+  const input = context.zuSnowCreateInput({ document: f.doc, window: f.win, root: f.root, simulation: f.simulation, bell,
+    surfaces: [{ rect: { x: 0, y: 0, width: 200, height: 100 } }], isCurrent: () => true, subscribeInvalidation: () => () => {}, snowballs: false });
+  assert.ok(input.mount());
+  const press = async isTrusted => { f.win.emit("pointerdown", { isTrusted, button: 0, clientX: 10, clientY: 10 }); await new Promise(resolve => setImmediate(resolve)); };
+  await press(false);
+  assert.equal(created, 0, "an untrusted press must not unlock audio"); assert.equal(bell.ring(), false, "nothing to ring on yet");
+  await press(true);
+  assert.equal(created, 1, "the first trusted press creates the AudioContext"); assert.equal(bell.ring(), true, "later simulation rings are audible");
+  await press(true);
+  assert.equal(created, 1, "one AudioContext is enough"); assert.equal(bell.ring(), true);
+  input.dispose();
+  assert.equal(bell.ring(), false, "disposing the input closes the bell");
+  await press(true);
+  assert.equal(created, 1, "the unlock listener leaves with the input");
 });

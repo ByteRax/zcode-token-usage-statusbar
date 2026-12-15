@@ -195,7 +195,10 @@ class PluginPackageTests(unittest.TestCase):
         #      面板＝执行追踪 trace；入口挂 HUD pin 语义，globalThis.ZUsagePerfTracePanel）
         # 断言侧计数再加 1 = 00-ui-d-composer-status.js（issue 903：状态条并入宿主原生状态胶囊行，v779）；
         # 95 = 94 + 05-quota-model-usage-tip.js（额度周期消费联动浮层：外层 IIFE 内、06 之前）
-        self.assertEqual(len(parts), 95)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）
+        # 114 = 95 + 主题引擎与 SnowTale 场景 19 个分片（05-theme-{config,core,document,runtime,native,engine-bridge,
+        #      host,host-watch,env-lease,coordinator,render,client,center,draft,stats,snow-physics,snow-input,snow-audio,
+        #      snow-pack}；specs/theme-engine-pixi-gpu.md，v799）
+        self.assertEqual(len(parts), 114)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+19（主题引擎 05-theme-* 分片）
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -515,6 +518,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_pet.py", ["--check"]),
                 ("build_theme.py", ["--check"]),
                 ("build_market.py", ["--check"]),
+                ("build_theme_engine.py", ["--check"]),
                 ("build_assets_view.py", ["--check"]),
             ],
         )

@@ -124,7 +124,7 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
     try {
       const resolved = typeof python === "function" ? python() : { exe: python, pre: [] };
       if (!resolved || typeof resolved.exe !== "string" || !Array.isArray(resolved.pre)) return { ok: false, error: "unavailable" };
-      child = spawn(resolved.exe, resolved.pre.concat(["-B", path.join(__dirname, "theme-store-worker.py"), root], kind === "stats" ? [kind] : []), { stdio: ["pipe", "pipe", "ignore"] });
+      child = spawn(resolved.exe, resolved.pre.concat(["-B", path.join(__dirname, "theme-store-worker.py"), root], kind === "stats" ? [kind] : []), { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });   // Windows：不闪控制台黑框（docs/rules/tests.md §6）
       closed = new Promise(resolve => child.once("close", resolve));
       child.on("error", () => {});
       child.stdin.on("error", () => {});

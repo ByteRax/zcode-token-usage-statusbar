@@ -78,7 +78,7 @@ from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "domain-performance.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs",
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "domain-performance.cjs", "domain-theme.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs",
                "plugins/zcode-token-usage-statusbar/market-engine.cjs", "plugins/zcode-token-usage-statusbar/theme-engine.js",
                "plugins/zcode-token-usage-statusbar/extension-market.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
@@ -212,8 +212,8 @@ def syntax_commands(node):
     return steps
 
 
-# 根产物的语法检查合并成一个 node 进程来跑：进程启动是这一阶段的主要开销（每个约 0.15 秒，24 个文件），解析本身省不掉。
-# 对外仍是每个文件一条步骤记录——步骤 id、日志文件名、失败归属都不变，只有进程数从 24 变成 1。
+# 根产物的语法检查合并成一个 node 进程来跑：进程启动是这一阶段的主要开销（每个约 0.15 秒，29 个文件），解析本身省不掉。
+# 对外仍是每个文件一条步骤记录——步骤 id、日志文件名、失败归属都不变，只有进程数从 29 变成 1。
 SYNTAX_BATCH_STEM = "node-check-batch"
 _SYNTAX_MARK = "\x01zusage-syntax\x01"    # 合并进程的输出协议：<标记>\t<文件>\t<ok|fail>\t<毫秒>；坏文件的报错正文到 <结束> 行为止
 _SYNTAX_END = "\x01zusage-syntax-end\x01"

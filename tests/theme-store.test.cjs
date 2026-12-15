@@ -252,3 +252,34 @@ test("configs carrying removed sound and pc4Interaction fields migrate on read, 
   assert.equal(rejected.ok, false, "unrelated unknown fields are still rejected");
   assert.equal(rejected.error, "invalid_config");
 });
+
+/* docs/rules/tests.md §6：运行期拉起的子进程在 Windows 下不得闪控制台黑框。worker 由 child_process.spawn
+ * 拉起，这里换掉 spawn 看真实调用参数（整串断言），并让替身走完一次完整的 worker 往返。 */
+test("store spawns its Python worker with windowsHide (no console flash on Windows)", async t => {
+  const cp = require("node:child_process"), { EventEmitter } = require("node:events"), { PassThrough } = require("node:stream");
+  const original = cp.spawn, calls = [];
+  cp.spawn = function (exe, args, options) {
+    calls.push({ exe, args, options });
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stdin = new PassThrough();
+    child.stdin.on("data", () => child.stdout.write(JSON.stringify({ ok: true }) + "\n"));
+    child.stdin.on("finish", () => child.emit("close", 0));
+    process.nextTick(() => child.stdout.write(JSON.stringify({ data: null }) + "\n"));
+    return child;
+  };
+  const fresh = path.join(__dirname, "..", "src", "theme-store.cjs");
+  delete require.cache[require.resolve(fresh)];
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "theme-store-winhide-"));
+  t.after(() => { cp.spawn = original; delete require.cache[require.resolve(fresh)]; fs.rmSync(parent, { recursive: true, force: true }); });
+  const { createThemeStore: freshCreate } = require(fresh);
+  const contract = ctx.zuThemeConfigContract();
+  const store = freshCreate({ root: path.join(parent, "data"), contract, python: () => ({ exe: "python3", pre: ["-X", "utf8"] }) });
+  const { runtime, packSettings } = contract.defaults();
+  const result = await store.apply({ protocol: 1, expectedRevision: 0, candidate: { activeThemeId: "builtin.snowtale", runtime, packSettings } });
+  assert.equal(result.ok, true, "the worker round trip completes through the stand-in child");
+  assert.equal(result.changed, true); assert.equal(result.doc.revision, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].exe, "python3");
+  assert.deepEqual(calls[0].args.slice(0, 3), ["-X", "utf8", "-B"]);
+  assert.equal(calls[0].options.windowsHide, true, "spawn options carry windowsHide");
+  assert.deepEqual(calls[0].options.stdio, ["pipe", "pipe", "ignore"]);
+});
