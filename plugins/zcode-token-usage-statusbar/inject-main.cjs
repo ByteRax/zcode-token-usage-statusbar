@@ -2038,6 +2038,18 @@ function hotReloadMainModules(opts) {
   );
   return finished;
 }
+/* 热换结果落盘取证：主进程 stdout/stderr 指向 /dev/null，LOG 的成功/失败行读不回来；
+ * 每个有变更的批次把结论追加进运行目录的 hot-reload.json（只留最近 10 批），供只读排查。
+ * 写失败一律吞掉——取证不能影响热换本身。 */
+const HOT_RELOAD_LOG = path.join(HERE, "hot-reload.json");
+function noteHotReload(entry) {
+  try {
+    let log = [];
+    try { const raw = JSON.parse(fs.readFileSync(HOT_RELOAD_LOG, "utf8")); if (Array.isArray(raw)) log = raw; } catch (e) { }
+    log.push(Object.assign({ at: Date.now(), pid: process.pid }, entry));
+    fs.writeFileSync(HOT_RELOAD_LOG, JSON.stringify(log.slice(-10)));
+  } catch (e) { }
+}
 async function hotReloadMainModulesOnce() {
   const changed = [], mtimes = {};
   for (const name of HOT_MAIN_MODULES) {
@@ -2056,16 +2068,19 @@ async function hotReloadMainModulesOnce() {
       sources[name] = src;
     } catch (e) {
       LOG("hot reload skipped (unreadable or invalid):", name, (e && e.message) || e);
+      noteHotReload({ outcome: "skipped", modules: [name], reason: (e && e.message) || String(e) });
       return Promise.resolve(false);   // 不更新 mtime：保留旧实例，下轮重试
     }
   }
   if (changed.some((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs") &&
       pluginUpdater && pluginUpdater.status().busy) {
     LOG("hot reload deferred: updater busy");   // 旧更新链还持有旧实例闭包，等 busy=false 再换
+    noteHotReload({ outcome: "deferred", modules: changed, reason: "updater busy" });
     return Promise.resolve(false);
   }
   if (typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy()) {
     LOG("hot reload deferred: fastfetch busy");   // Fastfetch 安装/卸载/授权事务进行中：整批顺延，防止双管理器并发写盘或破坏解析回调
+    noteHotReload({ outcome: "deferred", modules: changed, reason: "fastfetch busy" });
     return Promise.resolve(false);
   }
   const purge = (name) => { try { delete require.cache[require.resolve("./" + name)]; } catch (e) { } };
@@ -2135,6 +2150,7 @@ async function hotReloadMainModulesOnce() {
   const deferredNote = deferred.length ? "（更新器忙，推迟到下一轮: " + deferred.join(", ") + "）" : "";
   if (!succeeded.length) {
     LOG("hot reload failed, keeping old instances:", failedReal.join(", ") + deferredNote);   // mtime 保留旧值：下轮重试
+    noteHotReload({ outcome: "failed", modules: failedReal, deferred: deferred });
     return Promise.resolve(false);
   }
   const hotAt = Date.now();
@@ -2149,6 +2165,7 @@ async function hotReloadMainModulesOnce() {
   }
   loadedHashes._hotLoadedAt = prevHot;
   LOG("hot reloaded main modules:", succeeded.join(", ") + (failedReal.length ? "（失败保留待重启: " + failedReal.join(", ") + "）" : "") + deferredNote);
+  noteHotReload({ outcome: "swapped", modules: succeeded, failed: failedReal, deferred: deferred });
   if (failed.length) {
     // 部分失败：不销账（marker 原样保留，重启兜底仍在），只广播让 UI 用上已换入的模块
     broadcastPluginState();
