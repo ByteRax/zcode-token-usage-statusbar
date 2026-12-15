@@ -2910,9 +2910,18 @@ function createMarketMount(ctx, deps) {
         }
         const coverage = open.length === 0 ? "full" : "partial";   // 价格源缺席 → 有仓即 partial（如实）
         const realized = st.realizedBase != null ? st.realizedBase : st.realized;
+        /* 逐标的持仓块（契约 §3「valuation 逐标的独立块」）：价格源缺席 → 每行 partial＋missing:["price"]，
+         * 不视图侧重算、不借用别的价格；privacy:on 时金额字段全 null＋masked（遮挡不是加密）。 */
+        const positions = open.slice(0, la.positionsMax).map((pos) => privacyOn
+          ? { instrumentId: pos.instrumentId, currency: pos.currency, masked: true, qtyDecimal: null, costDecimal: null, avgCostDecimal: null,
+              valuation: { marketValue: null, unrealized: null, priceSource: null, coverage: "partial", missing: ["privacy"] } }
+          : { instrumentId: pos.instrumentId, currency: pos.currency, masked: false, qtyDecimal: la.formatDecimal(pos.qty),
+              costDecimal: la.formatDecimal(pos.cost), avgCostDecimal: pos.avgCost,
+              valuation: { marketValue: null, unrealized: null, priceSource: null, coverage: "partial", missing: ["price"] } });
         portfolios.push({
           id: p.id, name: p.name, revision: doc.revision, currency: p.baseCurrency, costBasis: "WAC",
           counts: { transactions: st.transactions, openPositions: open.length, pending: st.pending },
+          positions,
           totals: privacyOn
             ? { masked: true, marketValue: null, cost: null, unrealized: null, realized: null, coverage }
             : { masked: false, marketValue: null, cost: costOk && costBase != null ? la.formatDecimal(costBase) : (open.length ? null : "0"),

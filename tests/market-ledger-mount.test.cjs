@@ -482,3 +482,42 @@ test("[LM-13] 空账本投影＝空 portfolios 数组（不是错误）；export
     h.cleanup();
   }
 });
+
+/* ================================================================== 持仓块投影（V2 视图契约：逐标的独立块） */
+test("[LM-14] portfolio 分节投 positions 逐标的块：明文十进制串＋partial missing:price；privacy:on 全 null+masked", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "持仓块");
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
+    assert.equal(pv.ok, true, "preview: " + JSON.stringify(pv.error || ""));
+    const ok = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: pf.revision });
+    assert.equal(ok.ok, true, "confirm: " + JSON.stringify(ok.error || ""));
+    // 明文态：qty/cost/avgCost 十进制串、valuation partial + missing ["price"]、无金额伪造
+    const snap = JSON.parse(JSON.stringify((await toolsOf(h).market_snapshot.run({ section: "portfolio", params: {} }, { view: { id: "v1" } })).structuredContent || (await toolsOf(h).market_snapshot.run({ section: "portfolio", params: {} }, { view: { id: "v1" } }))));
+    const body = snap && snap.data ? snap.data : snap;
+    const pf1 = body.data ? body.data.portfolios[0] : body.portfolios[0];
+    assert.equal(pf1.positions.length, 1);
+    const pos = pf1.positions[0];
+    assert.deepEqual([pos.instrumentId, pos.currency, pos.masked], ["fund:CN:000001", "CNY", false]);
+    assert.equal(pos.qtyDecimal, "100");
+    assert.equal(pos.costDecimal, "1000");
+    assert.equal(pos.avgCostDecimal, "10");
+    assert.deepEqual(pos.valuation, { marketValue: null, unrealized: null, priceSource: null, coverage: "partial", missing: ["price"] });
+    assert.equal(pf1.totals.coverage, "partial");
+    // privacy:on：金额字段全 null + masked:true，qty 不泄金额口径
+    const r = await act({ action: "portfolio.privacy.set", on: true });
+    assert.equal(r.ok, true);
+    const snap2raw = await toolsOf(h).market_snapshot.run({ section: "portfolio", params: {} }, { view: { id: "v1" } });
+    const snap2 = JSON.parse(JSON.stringify(snap2raw.structuredContent || snap2raw));
+    const pf2 = (snap2.data ? snap2.data : snap2).portfolios ? (snap2.data ? snap2.data.portfolios[0] : snap2.portfolios[0]) : (snap2.data || snap2).portfolios[0];
+    const pos2 = (snap2.data ? snap2.data.portfolios : snap2.portfolios)[0].positions[0];
+    assert.deepEqual([pos2.masked, pos2.qtyDecimal, pos2.costDecimal, pos2.avgCostDecimal], [true, null, null, null]);
+    assert.deepEqual(pos2.valuation.missing, ["privacy"]);
+    assert.equal(((snap2.data ? snap2.data.portfolios : snap2.portfolios)[0].totals).masked, true);
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
