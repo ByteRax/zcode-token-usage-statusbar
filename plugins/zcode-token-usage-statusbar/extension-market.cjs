@@ -204,6 +204,11 @@ function defaultRuntimeDir() {
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+/* 引擎对运行环境的结论（本进程内不会变，重试只会得到同一结果）——不是启动故障：不记 engine_start_failed、
+ * 不打 error 日志，落下之后其余触发源也不再重走启动。endpoint-too-long＝数据目录与短目录回退都放不下端点（§3.8 第 3 步）；
+ * platform-unsupported＝旧引擎产物的平台门（2026-12-15 起引擎在 win32 上同样运行、不再给出这个原因，留着是为配旧产物时
+ * 不把它当故障）。其余失败原因（目录不可用 / 选举耗尽 / listen 失败…）可能随环境变化，照常每次触发都重试并计数。 */
+const ENGINE_VERDICT_REASONS = Object.freeze({ "platform-unsupported": true, "endpoint-too-long": true });
 
 /* 同目录临时文件 + rename 原子替换。写出与 rename 任一失败都清掉自己那份临时文件再原样抛（与主进程域
  * zuMarketWriteAtomic 同款）：写入失败的半片（磁盘满）和 rename 被拒（Windows 只读属性、杀软 / 索引器
@@ -1175,9 +1180,14 @@ function createMarketMount(ctx, deps) {
   function credLstatSafe(p) {
     try { return fs.lstatSync(p); } catch { return null; }
   }
-  function credentialDirUnsafe() {
-    const st = credLstatSafe(path.dirname(credPath));
-    return !st || !st.isDirectory() || st.isSymbolicLink() || !credUidOk(st);
+  /* 凭据目录三态：ok（真目录、非链接、本人所有）| missing（还不存在——从没存过凭据的安装就是常态，里面不可能有凭据文件）|
+   * unsafe（链接 / 非目录 / 非本用户 / 查不动）。此前 lstat 取不到一律按不安全，全新安装首次激活必落一条
+   * 「凭据目录不安全」诊断计数，诊断页上看着像权限事故。只有 ENOENT 算 missing：其余取不到仍是 unsafe（fail-closed）。 */
+  function credentialDirState() {
+    let st;
+    try { st = fs.lstatSync(path.dirname(credPath)); } catch (e) { return e && e.code === "ENOENT" ? "missing" : "unsafe"; }
+    if (!st.isDirectory() || st.isSymbolicLink() || !credUidOk(st)) return "unsafe";
+    return "ok";
   }
   /* 已存在凭据文件的 lstat 校验：null=安全；"hard"=链接/非普通文件/非本用户（拒写不删）；"weak"=权限放宽（先删旧重建） */
   function credentialFileState(st) {
@@ -1188,7 +1198,7 @@ function createMarketMount(ctx, deps) {
   const credStorable = (pid) => PROVIDER_IDS.indexOf(pid) >= 0 && credentialModeOf(pid) !== "none";
   function loadCredentialsFromDisk() {
     if (!credPath) return;
-    if (credentialDirUnsafe()) { diag("credential_unsafe_dir"); return; }
+    if (credentialDirState() === "unsafe") { diag("credential_unsafe_dir"); return; }   // missing：下面按未设置走
     const st = credLstatSafe(credPath);
     if (!st) return;   // 不存在：未设置
     if (credentialFileState(st)) { diag("credential_unsafe_file"); return; }
@@ -1223,7 +1233,7 @@ function createMarketMount(ctx, deps) {
     if (!credPath) throw credentialStoreError(null);
     const dir = path.dirname(credPath);
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { throw credentialStoreError("credential_store_failed"); }
-    if (credentialDirUnsafe()) throw credentialStoreError("credential_unsafe_dir", false, "unsafe-dir");
+    if (credentialDirState() !== "ok") throw credentialStoreError("credential_unsafe_dir", false, "unsafe-dir");   // 建完仍不是 ok（链接 / 被换成非目录 / 又没了）：拒写
     const st = credLstatSafe(credPath);
     if (st) {
       const state = credentialFileState(st);
@@ -2064,6 +2074,10 @@ function createMarketMount(ctx, deps) {
     if (engine.failed) return;
     const L = ensureEngine();
     if (!L) return;
+    // 环境结论（ENGINE_VERDICT_REASONS）已落：其余触发源不再重走启动。此前扩展加载 / 打开行情页 / 改设置 / 存凭据
+    // 每来一个都重走一遍必败的 activate，各记一次 engine_start_failed、各打一条 error 日志，诊断页上「引擎启动失败 ×N」
+    // 看着像 N 次真故障。总开关关再开（stopEngineSoft 清掉原因）之后照常重新问引擎。
+    if (engine.startFailed && hasOwn(ENGINE_VERDICT_REASONS, engine.statusReason)) return;
     writeStatusFile(false);   // 已加载未活跃：面板显示「启动中」
     engine.startFailed = false;
     try {
@@ -2096,14 +2110,19 @@ function createMarketMount(ctx, deps) {
       writeStatusFile(false);   // 引擎转活跃：面板的「未启动 / 启动中」要变成「运行中」（节流 ≥1 秒，尾随写落最终态）
     } catch (e) {
       if (deactivated) { engine.active = false; return; }   // 停用后才结算的启动：不算「起不来」，也不写状态文件
-      diag("engine_start_failed");
-      engine.startFailed = true;
-      engine.active = false;
-      logScrubbed("error", "market engine start failed:", e && e.message ? scrub(e.message) : "unknown");
       try {
         if (typeof L.state === "function") { const st = L.state(); engine.status = st.status || "failed"; engine.statusReason = st.reason || "activate_failed"; }
       } catch { /* ignore */ }
       if (!engine.statusReason) engine.statusReason = "activate_failed";
+      engine.startFailed = true;
+      engine.active = false;
+      if (hasOwn(ENGINE_VERDICT_REASONS, engine.statusReason)) {
+        // 环境结论：引擎自己已打日志说明原因（平台门 / 端点预算），这里不记启动失败计数、不打 error——不是故障
+        writeStatusFile(false);
+        return;
+      }
+      diag("engine_start_failed");
+      logScrubbed("error", "market engine start failed:", e && e.message ? scrub(e.message) : "unknown");
       writeStatusFile(false);
     }
   }

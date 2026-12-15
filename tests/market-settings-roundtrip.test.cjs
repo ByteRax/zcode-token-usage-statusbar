@@ -379,16 +379,29 @@ test("真实状态 → 真实状态行：引擎在跑显示「运行中」；开
   assert.equal(P.statNode.textContent, off.line, "主进程推帧 → 浮层消费段 → 状态行：与直接读状态文件的文案一致");
 });
 
-test("真实状态（引擎起不来）→ 状态行显示「不可用」＋人话原因＋原始代码；主进程推帧透传", { timeout: 20000, skip: process.platform === "win32" && "Windows 端点是具名管道、没有路径长度预算，「两边都放不下」的起不来构造在那边不成立" }, async () => {
+test("真实状态（引擎起不来）→ 状态行显示「不可用」＋人话原因＋原始代码；主进程推帧透传", { timeout: 20000 }, async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "zu-market-rt-lp-"));
-  // <dataPath>/market/m.s 恰好超上限 1 字节 → 数据目录下的 gw.sock 与 m.s 都放不下（与 lifecycle / product 用例同一构造法）。
-  // V4 起数据目录放不下会回退到 <回退根>/zm-<uid>-<哈希>/：把回退根也注入成放不下的长度，才是「两边都放不下」的起不来
-  const k = (process.platform === "darwin" ? 103 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
-  const wantReason = "endpoint-too-long";
-  const wantLine = /模块开 · 引擎 不可用（套接字路径超长 · endpoint-too-long）/;
+  // Windows：2026-12-15 起引擎在 win32 上照常启动（端点是命名管道、没有路径预算，架构分册 §5.8），「放不下」的构造在那边
+  // 走不到；用「market/ 本身被预置成目录联接」造真实的起不来（引擎不跟随链接 → unconfigured）。状态行契约
+  //（不可用＋人话原因＋原始代码）按该平台的真实原因核
+  const onWindows = process.platform === "win32";
+  const wantReason = onWindows ? "unconfigured" : "endpoint-too-long";
+  const wantLine = onWindows ? /模块开 · 引擎 不可用（数据目录不可用或不受信任 · unconfigured）/
+    : /模块开 · 引擎 不可用（套接字路径超长 · endpoint-too-long）/;
   try {
-    const bad = await realFrame({ market_enabled: true, market_providers: ALL_OFF() }, false, {
-      realEngine: true, dataPath: path.join(work, "x".repeat(k)), shortRoot: path.join(work, "r".repeat(128)), until: (s) => s.module.state === "unsupported" });
+    let real;
+    if (onWindows) {
+      const dp = path.join(work, "data");
+      fs.mkdirSync(dp, { recursive: true });
+      fs.symlinkSync(path.join(work, "elsewhere"), path.join(dp, "market"), "junction");   // 目录联接：建它不要特权，lstat 报符号链接
+      real = { realEngine: true, dataPath: dp, until: (s) => s.module.state === "unsupported" };
+    } else {
+      // <dataPath>/market/m.s 恰好超上限 1 字节 → 数据目录下的 gw.sock 与 m.s 都放不下（与 lifecycle / product 用例同一构造法）。
+      // V4 起数据目录放不下会回退到 <回退根>/zm-<uid>-<哈希>/：把回退根也注入成放不下的长度，才是「两边都放不下」的起不来
+      const k = (process.platform === "darwin" ? 103 : 107) + 1 - (Buffer.byteLength(path.join(work, "market", "m.s")) + 1);
+      real = { realEngine: true, dataPath: path.join(work, "x".repeat(k)), shortRoot: path.join(work, "r".repeat(128)), until: (s) => s.module.state === "unsupported" };
+    }
+    const bad = await realFrame({ market_enabled: true, market_providers: ALL_OFF() }, false, real);
     assert.equal(bad.status.module.state, "unsupported", "状态文件：" + JSON.stringify(bad.status.module));
     assert.match(bad.line, wantLine, "人话原因 + 原始代码：" + bad.line);
     assert.equal(bad.frame.marketSettings.status.module.reason, wantReason, "主进程推帧原样透传状态文件");
