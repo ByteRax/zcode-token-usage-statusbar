@@ -13,7 +13,7 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const SRC = readOverlayPart('05-resmon-settings.js');
 
 const METRIC_IDS = ['cpu', 'memory', 'storage', 'network', 'diskIo', 'gpu', 'temperature', 'battery', 'processes', 'uptime', 'performance'];
-const PATCH_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard'];
+const PATCH_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
 const OBS_KEYS = ['frame', 'longtask', 'laf', 'lafCtx', 'dom', 'scroll', 'input', 'session', 'older', 'switch', 'pane', 'browser', 'internal', 'jump', 'timer', 'anchor'];
 
 function defaultCfg() {

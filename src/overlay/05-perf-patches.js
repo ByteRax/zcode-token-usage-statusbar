@@ -12,7 +12,7 @@
  *   ④ loadOlder 三件共用原生 store 发现（桥包装层不转发 loadOlder/loadAllOlder）：
  *      pace + backfill 共享唯一 loadOlder 包装（patchId "pace" 持层，backfill 镜像状态）；
  *      bigSession 独占 loadAllOlder；找不到原生 store 一律 unverified(store-not-found)，绝不猜。
- *   ⑤ CSS 类补丁（mask/paneSwitch/cv）只写 documentElement 的 data-zu-patch-<id> 属性 +
+ *   ⑤ CSS 类补丁（mask/paneSwitch）只写 documentElement 的 data-zu-patch-<id> 属性 +
  *      一份常量 <style>，dispose 全清；选择器失配 → unverified(selector-missing)。 */
 
 /* 模块装载时捕获的原始定时器：此刻 T1 必未安装（安装只发生在 zuPatchSync）。补丁内部
@@ -767,8 +767,7 @@ function zuPatchShareActiveNow() {
 var ZU_PATCH_CSS_TEXT =
   '[data-zu-patch-mask="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
   '[data-zu-patch-paneSwitch="1"] [data-panel]:has([data-workspace-side-frame="true"]){transition-duration:0s !important}' +
-  '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
-  '[data-zu-patch-cv="1"] [data-v4-turn-unit="true"]:not([data-v4-running-live-tail]) [data-row-id]{content-visibility:auto;contain-intrinsic-size:auto 160px}';
+  '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}';
 var ZU_PATCH_STYLE_EL = null;
 
 function zuPatchStyleEnsure() {
@@ -1472,13 +1471,12 @@ function zuPatchTeardownAll(reason) {
   zuPatchStyleRemove();
   zuPatchMaskProbeReset();   /* v0.4.6：撤自检（摘属性、清定时器、取消未执行的判断） */
   zuPatchRootAttr("mask", false);
-  zuPatchRootAttr("cv", false);
   zuPatchStampAll("off", String(reason || ""));
 }
 
 /* 非包装类补丁的宿主验证门（冻结接口 §B.6：未登记的补丁即使配置开启也只到 unverified、不安装）。
-   包装类经 zuPatchInstall 第 ⑤ 步过门；直接改 CSS 属性 / 挂监听 / DOM 契约的五个分支（refocus、paneHold、
-   mask、paneSwitch、cv）原先没有这道门——2026-11-29 真机验收里 mask 在未登记宿主上直接 applied 才暴露。
+   包装类经 zuPatchInstall 第 ⑤ 步过门；直接改 CSS 属性 / 挂监听 / DOM 契约的四个分支（refocus、paneHold、
+   mask、paneSwitch）原先没有这道门——2026-11-29 真机验收里 mask 在未登记宿主上直接 applied 才暴露。
    未放行时各分支按「关闭」分支同款撤干净已生效的部分，再由这里记 unverified。 */
 function zuPatchDirectGate(id) {
   if (zuPatchHostVerified(id)) return true;
@@ -1491,16 +1489,15 @@ function zuPatchDirectGate(id) {
  * 不改配置、不挂 observer/定时器/监听。返回 { patchId, applicable, detail }：
  *   true  = 目标结构在本宿主存在、身份校验会通过（装上即生效）；
  *   false = 装上也是空操作或安装必然拒绝（结构缺失已证实 / 身份不过 / 目标被外部占用 / 能力不支持）；
- *   null  = 无法只读判定（pane、消息层、回合单元等挂载点尚未出现属时机问题，或支持性判不了）。
+ *   null  = 无法只读判定（pane、消息层等挂载点尚未出现属时机问题，或支持性判不了）。
  * detail 是稳定原因码（ok / pane-not-mounted / store-not-found / identity-mismatch /
  * external-wrap*:… / pane-not-found / mo-unsupported / loaf-unsupported / loaf-unknown /
- * mask-image-none / message-layer-missing / mask-style-unreadable / turn-unit-missing /
+ * mask-image-none / message-layer-missing / mask-style-unreadable /
  * timer-frozen / unknown-id / probe-error）。
  * 判定复用安装路径的同一批函数（zuPatchFindRawStore、三份 identity、注册表包装指纹硬门、
  * 遮罩与侧栏判定的只读部分），不维护第二份判定。触发点只有两处：设置页补丁分区打开、
  * 门面按需调用（__zusageRc.patchProbes / __zuPatchRegistry.probes）；不进 zuPatchSync，
  * zuPatchStatus 不做 DOM 查询。 */
-var ZU_PATCH_TURN_UNIT_SEL = '[data-v4-turn-unit="true"]';
 
 function zuPatchLoafSupported() {
   try {
@@ -1579,11 +1576,6 @@ function zuPatchProbe(patchId) {
       out.detail = m.el ? "mask-style-unreadable" : "message-layer-missing";
       return out;
     }
-    if (patchId === "cv") {
-      if (!zuPatchQueryOne(ZU_PATCH_TURN_UNIT_SEL)) { out.detail = "turn-unit-missing"; return out; }
-      out.applicable = true; out.detail = "ok";
-      return out;
-    }
     if (patchId === "timer") {
       var gS = zuPatchInstallWrapGate(window, "setTimeout");
       if (gS) { out.applicable = false; out.detail = gS; return out; }
@@ -1613,6 +1605,9 @@ function zuPatchProbesAll() {
 }
 
 function zuPatchSync() {
+  /* v798：cv 补丁已退役——旧代若没走撤场就被换掉，根属性会留在 documentElement 上；新版样式里
+   * 已无 cv 规则，这里每拍幂等摘一次，堵死残留（任何 early return 路径之前执行）。 */
+  zuPatchRootAttr("cv", false);
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
   zuPatchBoot();
@@ -1621,7 +1616,7 @@ function zuPatchSync() {
   if (!master) { zuPatchTeardownAll("master-off"); return; }
   if (ZU_PATCH_EXTERNAL) {
     // 外部 lagfix 冲突：这里撤干净**全部**已装补丁再统一标 deferred——zuPatchExternal 只还原包装类，
-    // mask / paneSwitch / cv 的样式与根属性、滚动 / 分享 / 可见性 / 焦点监听、sid 与 pane 两个观察器
+    // mask / paneSwitch 的样式与根属性、滚动 / 分享 / 可见性 / 焦点监听、sid 与 pane 两个观察器
     // 会一直挂到 master-off / stale / dispose 才撤（2026-11-30 审查）。teardown 幂等，观测照常独立
     zuPatchTeardownAll("external-conflict");
     zuPatchStampAll("deferred", "external-conflict");
@@ -1656,7 +1651,7 @@ function zuPatchSync() {
   /* adaptive：帧自适应下限（依赖 throttle + 帧观测；观测关闭或样本过期 → deferred）。
    * 状态型补丁（adaptive / switchGuard / hidden / quiet）与直接改 DOM 的五个分支一样要过宿主验证门（冻结接口 §B.6）：
    * 生效点在 throttle 包装的分支里、只认 applied 状态，不过门就不能是 applied——2026-11-29 的补门只覆盖了
-   * refocus / paneHold / mask / paneSwitch / cv，这四个漏了（2026-11-30 审查：部分登记的宿主上会直接生效）。 */
+   * refocus / paneHold / mask / paneSwitch，这四个漏了（2026-11-30 审查：部分登记的宿主上会直接生效）。 */
   if (zuPatchWants("adaptive")) {
     if (!zuPatchDirectGate("adaptive")) { /* unverified：生效点只认 applied，状态即运行态 */ }
     else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
@@ -1785,23 +1780,6 @@ function zuPatchSync() {
   } else {
     zuPatchPaneSwitchProbeRelease();
     zuPatchStatusState("paneSwitch", "off", "");
-  }
-
-  /* cv：turn 行 content-visibility（CSS 属性补丁） */
-  if (zuPatchWants("cv")) {
-    if (!zuPatchDirectGate("cv")) {
-      zuPatchRootAttr("cv", false);
-    } else if (!zuPatchQueryOne(ZU_PATCH_TURN_UNIT_SEL)) {
-      zuPatchStatusState("cv", "unverified", "selector-missing");
-      zuPatchRootAttr("cv", false);
-    } else {
-      zuPatchStyleEnsure();
-      zuPatchRootAttr("cv", true);
-      zuPatchStatusState("cv", "applied", "");
-    }
-  } else {
-    zuPatchRootAttr("cv", false);
-    zuPatchStatusState("cv", "off", "");
   }
 
   /* bigSession：loadAllOlder 守卫（永不进均衡；关闭时只补真被拦的 store） */

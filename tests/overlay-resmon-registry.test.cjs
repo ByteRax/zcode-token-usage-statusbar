@@ -48,6 +48,16 @@ test('注册表：三范围、11 项指标、默认序与适用范围', () => {
   assert.equal(api.zuRcMetricDef('performance').head.plugin[0], '任务');
 });
 
+test('补丁键名单：恰为 9 常规 + 4 实验，cv 已退役（默认配置与归一化都不再带它）', () => {
+  const { api } = load();
+  const EXPECT = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
+  assert.deepEqual(Object.keys(api.zuRcDefaultCfg().patches).sort(), EXPECT.slice().sort(), '默认配置补丁键');
+  const legacy = api.zuRcNormalizeCfg({ patches: { cv: true }, customPatchSnapshot: { cv: true } });
+  assert.deepEqual(Object.keys(legacy.patches).sort(), EXPECT.slice().sort(), '老配置里的 cv 被丢弃、不回流');
+  assert.deepEqual(Object.keys(legacy.customPatchSnapshot).sort(), EXPECT.slice().sort(), '快照同样按名单重建');
+  assert.equal(legacy.patches.cv, undefined, 'cv 键不存在');
+});
+
 test('默认配置：仅观测、补丁与实验默认关、日志默认关、首次启用 CPU/内存/存储/网络', () => {
   const { api } = load();
   const c = api.zuRcDefaultCfg();
@@ -250,10 +260,10 @@ test('zuRcSetCfg：离开自定义时显式带了 customPatchSnapshot 对象就�
   api.zuRcSetCfg({ protectionMode: 'custom' });
   assert.equal(ctx.state.sysmonCfg.patches.pace, true);
   // 不是对象的值不算显式快照
-  api.zuRcSetCfg({ patches: { cv: true } });
+  api.zuRcSetCfg({ patches: { quiet: true } });
   r = api.zuRcSetCfg({ protectionMode: 'observe', customPatchSnapshot: 'junk' });
   assert.equal(r.ok, true);
-  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.cv, true, '非对象值不算显式快照，仍自动存');
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.quiet, true, '非对象值不算显式快照，仍自动存');
   assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.pace, true);
 });
 

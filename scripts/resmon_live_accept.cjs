@@ -466,8 +466,8 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
   };
   const ALL_ON = { cpu: true, memory: true, storage: true, network: true, diskIo: true, gpu: true, temperature: true, battery: true, processes: true, uptime: true, performance: true };
   const METRIC_IDS = Object.keys(ALL_ON);
-  const PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill", "stormGuard"];
-  const EXP_KEYS = ["pace", "cv", "quiet", "backfill", "stormGuard"];   /* v570 起五项实验 */
+  const PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "quiet", "backfill", "stormGuard"];
+  const EXP_KEYS = ["pace", "quiet", "backfill", "stormGuard"];   /* v570 起四项实验（cv 已退役） */
   const tipVisible = "!!(document.querySelector('.zu-rc-tip') && document.querySelector('.zu-rc-tip').getBoundingClientRect().width > 0)";
   async function ensureTop(ms) {
     if (!(await waitFor("!!document.querySelector('.zu-rc-root')", ms || 8000))) throw new Error("顶栏未在限时内挂载");
@@ -952,7 +952,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
        显示「未验证」、不会真的安装（验收门），所以这一步在用户真实窗口上是安全的；已验收宿主上请保持点的是
        未登记项（mask：ZCode 4.0.0 的消息层没有遮罩，未纳入验收表） */
     const pw = await flipPatch("mask");
-    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 14 && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/14 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + pw.note });
+    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 13 && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/13 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + pw.note });
   };
   S["S31-experimental"] = async () => {
     const on = await ev("(function(){var b=document.querySelector('.zusage-panel .zu-settings-body');if(b)b.scrollTop=b.scrollHeight*0.9;return true;})()");
@@ -962,7 +962,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     for (const k of EXP_KEYS) found[k] = await ev("!!document.querySelector('" + SEC + " [data-zu-rc-patch=\"" + k + "\"]')");
     const allFound = EXP_KEYS.every((k) => found[k]);
     const pw = await flipPatch("pace");
-    rec("S31-experimental", "31 设置 · 五项实验性优化及恢复", allFound && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "实验开关 " + JSON.stringify(found) + "（滚动=" + on + "）；" + pw.note });
+    rec("S31-experimental", "31 设置 · 四项实验性优化及恢复", allFound && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "实验开关 " + JSON.stringify(found) + "（滚动=" + on + "）；" + pw.note });
   };
   S["S32-maintenance"] = async () => {
     const sel = await rcTab("maintenance");
@@ -1159,7 +1159,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     await ev("delete window.__zuPatchDevBypass; true");
     await waitFor(NONE_ACTIVE, 6000, 150);
     const restored = await ev("JSON.stringify(window.__zusageRc.patches())");
-    const anyApplied = (function () { try { const arr = JSON.parse(restored); const K = JSON.parse(JSON.stringify(PATCH_KEYS)); return arr.some((p) => K.indexOf(p.patchId) >= 0 && p.appliedState === "applied"); } catch (e) { return true; } })();   // 只看本场景 14 键（timer 由观测开关驱动，见 NONE_ACTIVE 注）
+    const anyApplied = (function () { try { const arr = JSON.parse(restored); const K = JSON.parse(JSON.stringify(PATCH_KEYS)); return arr.some((p) => K.indexOf(p.patchId) >= 0 && p.appliedState === "applied"); } catch (e) { return true; } })();   // 只看本场景 13 键（timer 由观测开关驱动，见 NONE_ACTIVE 注）
     const allSeen = out.every((s) => s.indexOf("=缺条目") < 0);
     /* 每一项开启后都必须读到非 off 的状态：读到 off 说明总开关是关的或没等到同步拍，不能算通过 */
     const anyOff = out.some((s) => /=off\b/.test(s));

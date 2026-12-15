@@ -25,7 +25,7 @@ var ZU_RC_INT_FIELDS = [
   ["batteryIntervalMs", 10, 600, "电池", "Battery", "无电池设备标记不适用。", "Marked not applicable without a battery."],
   ["procNetIntervalMs", 10, 60, "应用网络", "App network", "ZCode 进程树的收发字节；每次采样本身约 5 秒，下限 10 秒。", "Network bytes of the ZCode process tree; one sample itself takes ~5 s, so 10 s is the floor."]
 ];
-/* 14 项补丁（9 常规 + 5 实验，v570 起含 stormGuard）；文案四要素：做什么 / 不做什么 / 代价 / 生效状态（尾缀 + 动态状态） */
+/* 13 项补丁（9 常规 + 4 实验，v570 起含 stormGuard）；文案四要素：做什么 / 不做什么 / 代价 / 生效状态（尾缀 + 动态状态） */
 var ZU_RC_PATCHES = [
   ["throttle", false, "渲染通知合并", "Render-notice coalescing",
     "仅合并经过验证的渲染通知，尾随必达；可能增加文字显示延迟。参考窗口见基础通知窗口，未在本机验证收益。", "Coalesces verified render notifications only, trailing delivery guaranteed; may add text-display latency. Reference window follows the base notice window; benefit not verified locally."],
@@ -47,8 +47,6 @@ var ZU_RC_PATCHES = [
     "回前台 120ms 合并积压补发、700ms 参考 400ms 下限；不重复补发、不遮挡首屏、不丢焦点。", "On refocus, coalesces backlog for 120ms with a 700ms reference window; no duplicate flushes, no first-screen occlusion, focus preserved."],
   ["pace", true, "大会话翻页降频", "Large-session pacing",
     ">3000 行时自动补页最短 600ms，首调与挂载初期豁免；可能需再次滚动，不永久丢分页。", "Above 3000 rows, automatic backfill waits at least 600ms (first call and mount warm-up exempt); may need scrolling again, pagination never lost permanently."],
-  ["cv", true, "长回合渲染减负", "Long-turn render relief",
-    "仅屏外、非生成中的消息块跳过绘制（content-visibility），高度占位不变；需验证搜索、选择、复制与锚点。", "Skips painting only off-screen, non-generating message blocks (content-visibility) with heights reserved; search, selection, copy and anchors need verification."],
   ["quiet", true, "面板进一步合并", "Deeper panel coalescing",
     "面板期通知参考下限 300→400ms；有额外显示延迟，不复制旧角标定位。", "Raises the panel-period notice floor from 300 to 400ms (reference); adds display latency, no legacy badge positioning."],
   ["backfill", true, "切换后大页补页", "Post-switch larger backfill",
