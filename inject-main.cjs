@@ -2043,18 +2043,26 @@ function hotReloadMainModules(opts) {
  * 写失败一律吞掉——取证不能影响热换本身。 */
 const HOT_RELOAD_LOG = path.join(HERE, "hot-reload.json");
 function noteHotReload(entry) {
+  const writeAll = (rows) => {
+    const tmp = HERE + "/.hot-reload.json.tmp";   // 原子写：半截内容留在临时名，rename 后读者只见完整 JSON
+    fs.writeFileSync(tmp, JSON.stringify(rows));
+    fs.renameSync(tmp, HOT_RELOAD_LOG);
+  };
   try {
     let log = [];
     try { const raw = JSON.parse(fs.readFileSync(HOT_RELOAD_LOG, "utf8")); if (Array.isArray(raw)) log = raw; } catch (e) { }
     /* deferred/failed/skipped 都不动 mtime，每个轮询拍会原样重进：与末条同形（同结果、同模块集、同原因）
-     * 就不再追加，防刷满窗口把真正换入的证据挤掉；swapped 每次都是新字节，不参与去重。 */
+     * 就不追加，防刷满窗口把真正换入的证据挤掉；swapped 每次都是新字节，不参与去重。
+     * 同形持续超 10 分钟时把末条的 at 向前推一档——持续数小时的状态否则只留首拍时刻，容易被读成
+     * 「后来恢复了」；扩展宿主整目录监听这里，推档必须限频，卡住状态最多 10 分钟一次原子写。 */
     const shape = (r) => JSON.stringify([r.outcome, r.modules || [], r.reason || "", r.failed || [], r.deferred || []]);
     const last = log[log.length - 1];
-    if (entry.outcome !== "swapped" && last && shape(last) === shape(entry)) return;
+    if (entry.outcome !== "swapped" && last && shape(last) === shape(entry)) {
+      if (Date.now() - last.at >= 600000) { last.at = Date.now(); writeAll(log.slice(-10)); }
+      return;
+    }
     log.push(Object.assign({ at: Date.now(), pid: process.pid }, entry));
-    const tmp = HERE + "/.hot-reload.json.tmp";   // 原子写：半截内容留在临时名，rename 后读者只见完整 JSON
-    fs.writeFileSync(tmp, JSON.stringify(log.slice(-10)));
-    fs.renameSync(tmp, HOT_RELOAD_LOG);
+    writeAll(log.slice(-10));
   } catch (e) { }
 }
 async function hotReloadMainModulesOnce() {
@@ -2158,8 +2166,9 @@ async function hotReloadMainModulesOnce() {
     }
   } catch (e) {
     /* 装配炸（purge/重建同步抛出）：本批作废、mtime 不动，下轮重试；先补取证再原样上抛，
-     * 外层照旧 LOG——否则「语法过、装配炸」这种最该排查的批次不留任何盘面证据。 */
-    noteHotReload({ outcome: "failed", modules: changed, reason: "装配抛错，整批保留旧实例: " + ((e && e.message) || String(e)) });
+     * 外层照旧 LOG——否则「语法过、装配炸」这种最该排查的批次不留任何盘面证据。
+     * 抛错前可能已有模块换入新实例（只是没记账），所以说「不记账」而不是「保留旧实例」。 */
+    noteHotReload({ outcome: "failed", modules: changed, reason: "装配抛错，整批不记账，下轮重试: " + ((e && e.message) || String(e)) });
     throw e;
   }
   const succeeded = changed.filter((name) => ok[name]);
