@@ -1543,6 +1543,22 @@ test('GitCode #1: switching back to a running session keeps "工作中 X 秒" on
   assert.equal(span.textContent, '工作中 1 秒', '不借别家窗格的起点');
 });
 
+test('GitCode #1: with several panes each carrying a remembered start and none running, the rotator takes the first one it is given', () => {
+  const env = makeRotatorEnv('zh');
+  const { ctx, window, body, now } = env;
+  const api = window.__zusageStatusRotator;
+  const { chatRow, label } = buildChatRow(body, '工作中');
+
+  ctx.__tFirst = now() - 300000;   // 首个实例：5 分钟前
+  ctx.__tLast = now() - 120000;    // 其后一个实例：2 分钟前
+  vm.runInContext('instances.length = 0; instances.push(' +
+    '{ rotatorStats: function () { return { stats: null, startedAt: __tFirst }; } },' +
+    '{ rotatorStats: function () { return { stats: null, startedAt: __tLast }; } });', ctx);
+  api.setConfig({ enabled: true, typeSpeedMs: 0 });
+  const span = label.nextElementSibling;
+  assert.equal(span.textContent, '工作中 5 分', '取首个给出起点的实例：不被后面的覆盖');
+});
+
 test('v347 perf rule 17: same-second ticks write nothing; second rollover writes once; no added document queries', () => {
   const env = makeRotatorEnv('zh');
   const { ctx, window, body, timers, advanceNow } = env;

@@ -2045,6 +2045,40 @@ test('㉓d GitCode #1: synthetic running stats take their start from the primary
   assert.equal(instanceOf(h).liveEl(), null, '轮已结束（phase 终态）：不合成');
 });
 
+test('㉓e GitCode #1: a turn that ends while its turnHeader is still in the window (complete stats) clears the remembered start too', () => {
+  /* ㉓c ⑥ 只走了「长轮 header 出窗、结束时 stats 为 null」这一条；短轮结束走的是 stats.complete 这一条，同样要清。 */
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  h.runTimers(600);
+  const startedAt = vm.runInContext('Date.now()', h.sandbox) - 60000;   // 本轮 1 分钟前开始
+  const rows = (state, extra) => [header(state, Object.assign({ startedAt }, extra)), text('x')];
+  const store = makeStore(Object.assign(snap(1, rows('running', {})),
+    { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt }] } }));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
+  h.runTimers(100);
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, startedAt, '前提：header 在窗内的运行轮，stats 自带本轮起点');
+  assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '前提：实例据此记下本轮起点');
+  store.set(snap(2, rows('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 })));
+  assert.equal(instanceOf(h).rotatorStats().stats.complete, true, '前提：header 仍在窗内，结束时 stats 是完成态而不是 null');
+  assert.equal(instanceOf(h).rotatorStats().startedAt, null, '完成态结束：起点已清，下一轮不沿用');
+});
+
+test('㉓f GitCode #1: an inactive instance (older generation, not disposed yet) lends the rotator neither running stats nor a remembered start', () => {
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  h.runTimers(600);
+  const startedAt = vm.runInContext('Date.now()', h.sandbox) - 60000;
+  const store = makeStore(Object.assign(snap(1, [header('running', { startedAt }), text('x')]),
+    { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt }] } }));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
+  h.runTimers(100);
+  assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '前提：活跃实例带着运行中的 stats 与本轮起点');
+  h.window.__zusageGen += 1;   // 重注入后旧代实例在销毁前仍可能被轮播问到
+  assert.equal(instanceOf(h).rotatorStats(), null, '失活实例：不外借陈旧 stats 与起点');
+});
+
 /* ---------- v174：辅助对话实例——桥 scope 精确绑定 / 确定性行归属 / 富文本门控 ---------- */
 function sidePaneFixture(h, { tabId, sid, ws = '/p' }) {
   const rootEl = h.body.appendChild(new Element('div'));
