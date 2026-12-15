@@ -2925,14 +2925,15 @@ function createMarketMount(ctx, deps) {
   }
   // "unix"＝数据目录里的 gw.sock；"short-name-fallback"＝数据目录放不下全名、用了短文件名 m.s；
   // "short-dir-fallback"＝数据目录整个放不下、端点落在系统临时目录下的私有短目录（V4，架构分册 §3.8）；
-  // "unsupported"＝Windows（引擎不启动）；"none"＝引擎没起来 / 没有端点
+  // "pipe"＝Windows 具名管道（引擎照常成为 owner，只是端点不是 socket 文件）；"none"＝引擎没起来 / 没有端点
   function endpointKind() {
-    if (process.platform === "win32") return "unsupported";
     if (!engine.active || !engine.L) return "none";
     const d = engineDiag();
     let ep = "";
     try { ep = d && typeof d.endpoint === "string" ? d.endpoint : ""; } catch { ep = ""; }
     if (!ep) return "none";
+    // 种类由引擎判定（00-owner mktResolveMarketDir 的 kind）：管道名没有 basename 可判，统一从这里取
+    if (d && d.dirKind === "pipe") return "pipe";
     if (d && d.dirKind === "short-dir") return "short-dir-fallback";
     const base = path.basename(ep);
     return base === "gw.sock" ? "unix" : "short-name-fallback";

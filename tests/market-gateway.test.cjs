@@ -16,9 +16,10 @@ const { loadMarketGw, MARKET_GW_ROOT } = require("./helpers/market-gw-load.cjs")
 const gw = loadMarketGw();
 const I = gw.internals;
 
-// 行情引擎本阶段只在 POSIX 上运行：Windows 上整份用例不适用，
-// 显式跳过并写明原因（不留静默通过的空用例）。
-const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行";
+// 这份用例用真实 socket 文件路径起网关——Windows 端点是具名管道，路径形态不同。引擎本身在 Windows 上照常运行，
+// 管道上的网关行为（peer 握手 / 健康 / 错 token 拒绝）由 market-product 的 MC-PROD-03 / W1 在 Windows 上实跑锁定；
+// 这里显式跳过并写明原因。
+const POSIX_ONLY = process.platform === "win32" && "这份用例用 socket 文件路径起网关，Windows 端点是具名管道";
 
 
 const AUTH_OK = "3f2a9c1e5b7d40618c2e4a6b8d0f1234abcd5678ef9012345678abcdef123456";

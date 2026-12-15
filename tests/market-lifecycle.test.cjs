@@ -18,9 +18,10 @@ const { loadMarket } = require("./helpers/market-slices.cjs");
 const gw = loadMarketGw();
 const I = gw.internals;
 
-// 行情引擎本阶段只在 POSIX 上运行：Windows 上整份用例不适用，
-// 显式跳过并写明原因（不留静默通过的空用例）。
-const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行";
+// 这份用例锁的是 POSIX socket 文件上的选举 / inode 自证 / stale 清理六步 / 占位目录退场——Windows 端点是具名管道，
+// 这些机制在那边不存在（管道 close 即消失、没有 inode）。引擎本身在 Windows 上照常运行，端到端行为由
+// market-product 的 MC-PROD-01…07 / W1 / GEN-FLOOR 在 Windows 上实跑锁定；这里显式跳过并写明原因。
+const POSIX_ONLY = process.platform === "win32" && "socket 文件 / inode 专属的选举与退场机制，Windows 具名管道上不存在";
 
 
 function tmpdir(label) {

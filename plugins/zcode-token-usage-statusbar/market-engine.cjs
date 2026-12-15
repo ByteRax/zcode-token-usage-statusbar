@@ -11863,6 +11863,9 @@ function connectGateway(endpoint, opts) {
 
 
 
+
+
+
 var mktFs = require("node:fs");
 var mktPath = require("node:path");
 var mktCrypto = require("node:crypto");
@@ -11880,6 +11883,8 @@ var MKT_PLACEHOLDER_MARK = "retire";
 var MKT_ELECTION_ROUNDS = 4;
 var MKT_ELECTION_BACKOFF_MS = [250, 500, 1000];
 var MKT_PROBE_DEFAULT_TIMEOUT_MS = 1500;
+
+var MKT_PIPE_PREFIX = "\\\\.\\pipe\\zusage-market-";
 
 function mktIsWindows() {
   return process.platform === "win32";
@@ -11899,20 +11904,31 @@ function mktMarketDirOf(dataPath) {
 
 
 
+
 function mktSocketPathMaxBytes() {
+  if (mktIsWindows()) return Infinity;
   return process.platform === "darwin" ? 103 : 107;
 }
 
 
 
 
+
+
 function mktEndpointForDir(dir) {
+  if (mktIsWindows()) {
+    var pipeName = MKT_PIPE_PREFIX + mktCrypto.createHash("sha256").update(mktPath.resolve(String(dir)), "utf8").digest("hex").slice(0, 16);
+    return { fits: true, endpoint: pipeName };
+  }
   var full = mktPath.join(dir, MKT_ENDPOINT_FILE);
   if (Buffer.byteLength(full) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: full };
   var short = mktPath.join(dir, MKT_ENDPOINT_SHORT_FILE);
   if (Buffer.byteLength(short) <= mktSocketPathMaxBytes()) return { fits: true, endpoint: short };
   return { fits: false, endpoint: "" };
 }
+
+
+
 
 
 
@@ -11927,6 +11943,8 @@ function mktSelfUid() {
 
 function mktDirTrustOf(statLike, uid) {
   if (!statLike || typeof statLike.isDirectory !== "function" || !statLike.isDirectory()) return "not_a_directory";
+  
+  if (mktIsWindows()) return null;
   if (uid != null && statLike.uid !== 0 && statLike.uid !== uid) return "owner";
   if (((statLike.mode & 0o022) !== 0) && !(statLike.uid === 0 && (statLike.mode & 0o1000) !== 0)) return "writable";
   return null;
@@ -11942,14 +11960,21 @@ function mktFinalDirTrustOf(statLike, uid) {
 
 
 
+
+
 function mktDirTrust(dir, uid, stopAtMissing) {
-  var parts = mktPath.resolve(String(dir)).split("/");
+  var onWindows = mktIsWindows();
+  var parts = mktPath.resolve(String(dir)).split(onWindows ? /[\\/]+/ : "/");
   var last = -1;
   for (var i = 0; i < parts.length; i++) if (parts[i]) last = i;
+  var sep = onWindows ? "\\" : "/";
   var cur = "";
   for (var j = 0; j <= last; j++) {
     if (!parts[j]) continue;
-    cur += "/" + parts[j];
+    
+    
+    if (onWindows && cur === "" && /^[A-Za-z]:$/.test(parts[j])) cur = parts[j];
+    else cur = cur + sep + parts[j];
     var st;
     try {
       st = mktFs.lstatSync(cur);
@@ -11987,9 +12012,13 @@ function mktPrepareMarketDir(dir, opts) {
     mktFs.mkdirSync(dir, { recursive: true, mode: MKT_DIR_MODE });
     var trust = mktDirTrust(dir, uid, false);
     if (!trust.ok) return trust;
-    var st = mktFs.lstatSync(dir);
-    if ((st.mode & 0o777) !== MKT_DIR_MODE) {
-      try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+    
+    
+    if (!mktIsWindows()) {
+      var st = mktFs.lstatSync(dir);
+      if ((st.mode & 0o777) !== MKT_DIR_MODE) {
+        try { mktFs.chmodSync(dir, MKT_DIR_MODE); } catch (e) { return { ok: false, reason: "dir_mode" }; }
+      }
     }
     return { ok: true };
   } catch (e2) {
@@ -12019,7 +12048,8 @@ function mktShortDirName(dataPath) {
 function mktResolveMarketDir(dataPath, shortRoot) {
   var primary = mktMarketDirOf(dataPath);
   var p = mktEndpointForDir(primary);
-  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name" };
+  
+  if (p.fits) return { fits: true, dir: primary, endpoint: p.endpoint, kind: mktIsWindows() ? "pipe" : (mktPath.basename(p.endpoint) === MKT_ENDPOINT_FILE ? "data" : "data-short-name") };
   var root = shortRoot === undefined ? mktShortRootDefault() : shortRoot;
   if (root == null || root === "") return { fits: false, dir: "", endpoint: "", kind: "" };
   var alt = mktPath.join(mktPath.resolve(String(root)), mktShortDirName(dataPath));
@@ -12173,6 +12203,9 @@ function mktPlaceholderRemove(endpoint) {
 
 
 function mktRetireEndpoint(endpoint, ino) {
+  
+  
+  if (mktIsWindows()) return "retired";
   if (ino == null) return "skipped";
   var inoNow = mktEndpointIno(endpoint);
   if (inoNow != null && inoNow !== ino) return "deposed";
@@ -12266,6 +12299,9 @@ function mktProbeOwner(endpoint, opts) {
 
 async function mktStaleEndpointCleanup(endpoint, instanceId, probeTimeoutMs) {
   
+  
+  if (mktIsWindows()) return { outcome: "skip", marker: null };
+  
   if (mktPlaceholderHeal(endpoint) === "healed") return { outcome: "cleaned", marker: null };
   
   
@@ -12316,9 +12352,12 @@ function mktCleanupStaleMarkers(dir, ownMarker) {
 }
 
 
+
+
 async function mktConfirmOwnership(ctx) {
-  var ino = mktEndpointIno(ctx.endpoint); 
-  if (ino == null) return { ok: false, reason: "endpoint_vanished" };
+  var onWindows = mktIsWindows();
+  var ino = onWindows ? null : mktEndpointIno(ctx.endpoint); 
+  if (!onWindows && ino == null) return { ok: false, reason: "endpoint_vanished" };
   var prev = ctx.generationBase;
   var floor = mktReadGenerationFloor(ctx.dir);
   var generation = Math.max(prev && typeof prev.generation === "number" && prev.generation >= 0 ? Math.floor(prev.generation) : 0, floor) + 1;
@@ -12329,7 +12368,7 @@ async function mktConfirmOwnership(ctx) {
   if (!written) return { ok: false, reason: "descriptor_write_failed" };
   var back = mktReadDescriptor(ctx.dir); 
   if (!back || back.instanceId !== ctx.instanceId) return { ok: false, reason: "descriptor_readback_failed" };
-  if (mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; 
+  if (!onWindows && mktEndpointIno(ctx.endpoint) !== ino) return { ok: false, reason: "endpoint_replaced" }; 
   if (!mktWriteAuthFileSync(ctx.dir, ctx.token)) return { ok: false, reason: "auth_write_failed" }; 
   mktWriteGenerationFloor(ctx.dir, generation);   
   return { ok: true, generation: generation, ino: ino };
@@ -12576,9 +12615,14 @@ function mktCreateLifecycle(deps) {
   }
 
   
+  
+  
+  
+  
   function verifyOwnershipSync() {
     if (!ownerInfo) return false;
-    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino; 
+    if (mktIsWindows()) return !!(gateway && gateway.listening);
+    return mktEndpointIno(ownerInfo.endpoint) === ownerInfo.ino;
   }
 
   function ownershipLoss(reason) {
@@ -12746,11 +12790,6 @@ function mktCreateLifecycle(deps) {
 
   async function startEngine() {
     
-    if (mktIsWindows()) {
-      setState("none", "failed", "platform-unsupported");
-      log.warn(mktScrubText("market engine: not supported on this platform (platform-unsupported), gateway not started"));
-      return;
-    }
     
     
     var resolved = mktResolveMarketDir(dataPath, shortRoot);

@@ -66,11 +66,17 @@ const QUOTABLE_FREE = { commodity: 4, futures: 4, fx: 17, crypto: 15, index: 12,
 const QUOTABLE_ALL = { commodity: 4, futures: 4, fx: 17, crypto: 15, index: 12, equity: 24, etf: 12, sector: 11, macro: 19 };   // 再加 tickflow + finnhub（带凭据）：118
 const XAU = "commodity:spot:XAUUSD";
 
-// 行情引擎本阶段只在 POSIX 上运行：Windows 上整份用例不适用，
-// 显式跳过并写明原因（不留静默通过的空用例）。
-// 标了 WIN_ONLY 的用例反过来只在 Windows 上跑（锁定「引擎不启动、零足迹」）。
-const POSIX_ONLY = process.platform === "win32" && "行情引擎本阶段不在 Windows 上运行";
-const WIN_ONLY = process.platform !== "win32" && "只在 Windows 上运行（验证引擎在 Windows 上不启动）";
+// 行情引擎在 POSIX 与 Windows 上都运行（Windows 端点是具名管道，00-owner mktEndpointForDir）。只有「端点路径放不下」
+// 两条用例（PROD-08 / 09）是 UDS sun_path 预算专属的概念、管道名没有长度预算，Windows 上显式跳过并写明原因。
+// POSIX 专属的断言（目录 / 文件 mode 位、socket 文件类型、端点种类字面量）在用例内按平台分叉。
+const POSIX_ONLY = process.platform === "win32" && "端点路径长度预算是 POSIX socket 专属概念（Windows 具名管道名无长度限制）";
+const ON_WINDOWS = process.platform === "win32";
+// 本机端点种类与形态：POSIX＝数据目录里的 gw.sock socket 文件；Windows＝\\.\pipe\zusage-market-<hash> 具名管道
+const ENDPOINT_KIND = ON_WINDOWS ? "pipe" : "unix";
+function endpointOf(dataPath) {
+  if (!ON_WINDOWS) return path.join(marketDirOf(dataPath), "gw.sock");
+  return readDescriptor(dataPath).endpoint;
+}
 
 
 function tmpdir(label) {
@@ -133,7 +139,7 @@ function runNode(args, timeoutMs) {
   });
 }
 
-test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 16 条如实反映登记表（14 准入 / 2 未准入，证据照实）；静态登记结论；加载零副作用", { timeout: 15000, skip: POSIX_ONLY }, () => {
+test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 16 条如实反映登记表（14 准入 / 2 未准入，证据照实）；静态登记结论；加载零副作用", { timeout: 15000 }, () => {
   const before = handleKinds();
   const mod = require(PRODUCT);
   const after = handleKinds();
@@ -255,7 +261,7 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "describeRegistry 不留监听 / 连接句柄");
 });
 
-test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，不启用任何数据源时全部数据能力 unavailable、探测 unsupported、零上游请求；本地能力照常", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘；启用后选出 owner，不启用任何数据源时全部数据能力 unavailable、探测 unsupported、零上游请求；本地能力照常", { timeout: 15000 }, async () => {
   const dir = tmpdir("lifecycle");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -354,7 +360,7 @@ test("[MC-PROD-02] 真实生命周期 + 真实服务层：模块关闭零落盘�
   if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "释放后不留监听 / 连接句柄");
 });
 
-test("[MC-PROD-03] 真实网关：错 token 拒绝；只有 peer 一个角色（线上写 mcp 被快拒）；peer 握手 / 健康 / 查询透传；停用后不可达", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-03] 真实网关：错 token 拒绝；只有 peer 一个角色（线上写 mcp 被快拒）；peer 握手 / 健康 / 查询透传；停用后不可达", { timeout: 15000 }, async () => {
   const dir = tmpdir("gateway");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -437,7 +443,7 @@ test("[MC-PROD-03] 真实网关：错 token 拒绝；只有 peer 一个角色（
   }
 });
 
-test("[MC-PROD-04] 命令行：--selftest 退出 0；--health 对活 owner 退出 0、无 owner 退出 3、错 token 退出 4、代际不符退出 5", { timeout: 30000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-04] 命令行：--selftest 退出 0；--health 对活 owner 退出 0、无 owner 退出 3、错 token 退出 4、代际不符退出 5", { timeout: 30000 }, async () => {
   const dir = tmpdir("cli");
   const dataPath = path.join(dir, "data");
   const mod = require(PRODUCT);
@@ -477,7 +483,7 @@ test("[MC-PROD-04] 命令行：--selftest 退出 0；--health 对活 owner 退�
   }
 });
 
-test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner 且文件落在隔离数据目录；诊断 / 设置 / 行投影自洽；三处准入一致；凭据只进引擎；总开关关闭同步停机；停用后句柄归零；全程零上游请求", { timeout: 20000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner 且文件落在隔离数据目录；诊断 / 设置 / 行投影自洽；三处准入一致；凭据只进引擎；总开关关闭同步停机；停用后句柄归零；全程零上游请求", { timeout: 20000 }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(MOUNT);
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
@@ -512,7 +518,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner �
     assert.strictEqual(diag.data.health.role, "owner", "诊断页的健康快照来自真实引擎");
     assert.strictEqual(diag.data.health.counters.upstreamRequests, 0);
     assert.deepStrictEqual(diag.data.health.providers, [], "没有启用的源：登记表为空");
-    assert.deepStrictEqual(diag.data.platform, { os: process.platform, endpointKind: "unix" }, "POSIX 上端点是本机套接字");
+    assert.deepStrictEqual(diag.data.platform, { os: process.platform, endpointKind: ENDPOINT_KIND }, "端点种类按平台如实报（POSIX 本机套接字 / Windows 具名管道）");
     for (const n of ["market-mcp-removed", "local-only", "module=active", "engine=owner/active"]) assert.ok(diag.data.notes.includes(n), "诊断说明行含 " + n + "：" + JSON.stringify(diag.data.notes));
 
     // 设置页（引擎已加载：准入以引擎导出为准）：16 个源逐行给出准入 / 缺省 / 凭据模式 / 门结论
@@ -646,7 +652,7 @@ test("[MC-PROD-05] 挂载层 + 真实引擎（数据源显式全关）：owner �
   if (baselineTimers != null) assert.ok(timers() <= baselineTimers, "停用后不留定时器：" + timers() + " > " + baselineTimers);
 });
 
-test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际；health 的代际与描述符一致；目录搜索分页列出全表", { timeout: 15000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际；health 的代际与描述符一致；目录搜索分页列出全表", { timeout: 15000 }, async () => {
   // 真机缺陷回归（零桩）：服务层代际（enable / applyConfig 自增）与选举代际不是同一个数，旧的事件出口
   // 拿两者比较，把真实服务的事件全部丢掉——桩服务总是发选举代际，桩测试盖不住。
   const E = require(PRODUCT);
@@ -673,7 +679,7 @@ test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际�
     assert.strictEqual((await L.health()).generation, electionGen, "health 的 generation 是选举代际，不是服务层自己的计数");
     // 网关 health 应答（peer 视角）与上面是同一个数
     const token = fs.readFileSync(path.join(work, "market", "auth"), "utf8").trim();
-    const c = E.connectGateway(path.join(work, "market", "gw.sock"), { auth: token, role: "peer", instanceId: "prod6", timeoutMs: 3000 });
+    const c = E.connectGateway(endpointOf(work), { auth: token, role: "peer", instanceId: "prod6", timeoutMs: 3000 });
     try {
       const reply = await c.request({ id: "h", generation: electionGen, action: "health" });
       assert.ok(!reply.error, "peer health 成功：" + JSON.stringify(reply).slice(0, 200));
@@ -693,7 +699,7 @@ test("[MC-PROD-06] 真实服务的事件经 L.onEvent 送达且带选举代际�
   }
 });
 
-test("[MC-PROD-07] 英文语言环境下（数据源显式全关）：行名 / 组名 / 源名取英文；name 是 {zh,en}，行投影两语都给", { timeout: 20000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-07] 英文语言环境下（数据源显式全关）：行名 / 组名 / 源名取英文；name 是 {zh,en}，行投影两语都给", { timeout: 20000 }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(MOUNT);
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
@@ -843,30 +849,79 @@ test("[MC-PROD-09] 数据目录放不下、短目录回退放得下（挂载层 
   if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "停用后不留监听 / 连接句柄");
 });
 
-test("[MC-PROD-W1] Windows：行情引擎不启动（挂载层 + 真实引擎）——不建 market/ 目录、不监听，诊断给出 platform-unsupported，数据分节按 no_owner 降级；设置页 / 诊断页照常可用", { timeout: 20000, skip: WIN_ONLY }, async () => {
-  // 与 PROD-08 同一条链路，区别是平台门先于端点预算判定
+// Windows 专属：端点是具名管道 \\.\pipe\zusage-market-<sha256(目录)[0:16]>（POSIX 上没有这个概念，显式跳过）。
+// 锁定修复后的行为：引擎照常成为 owner（不再是 platform-unsupported）、描述符与认证材料落在数据目录、
+// 端点名字稳定可复算、peer 客户端能连上同一个管道、诊断 endpointKind=pipe、退场后描述符 released 且管道消失。
+const WIN_ONLY = process.platform !== "win32" && "具名管道端点只在 Windows 上存在";
+test("[MC-PROD-W1] Windows：行情引擎在具名管道上照常运行（挂载层 + 真实引擎）——成为 owner、描述符 / 认证材料落盘、端点为 \\.\\pipe\\ 名、peer 可连、诊断 endpointKind=pipe；停用后描述符 released、管道消失、句柄归零", { timeout: 20000, skip: WIN_ONLY }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(MOUNT);
+  const E = require(PRODUCT);
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "mkprodw1-"));
   const dataPath = path.join(work, "data");
   const sockets0 = sockets();
   const h = createCtx({ marketConfig: { market_enabled: true, market_providers: ALL_OFF() }, dataPath });
   const mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });
+  let desc = null; // 描述符（try 内读出；finally 的退场断言用它的管道名）
   try {
     await mount.activate();
     await idle();
-    await assertEngineNotStarted(h, dataPath, "platform-unsupported", "unsupported");
-    if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "没有新增监听句柄");
+    const run = (section) => h.registeredViews.market.tools.market_snapshot.run({ section });
+    const diag = await run("diagnostics");
+    assert.strictEqual(diag.error, null);
+    assert.deepStrictEqual(diag.data.module, { enabled: true, state: "active", reason: "" }, JSON.stringify(diag.data.notes));
+    assert.strictEqual(diag.data.engine.role, "owner", "Windows 上照常成为 owner：" + JSON.stringify(diag.data.notes));
+    assert.strictEqual(diag.data.health.role, "owner", "健康快照来自真实引擎");
+    assert.deepStrictEqual(diag.data.platform, { os: "win32", endpointKind: "pipe" }, "诊断如实报具名管道端点");
+    assert.ok(!diag.data.notes.some((n) => /platform-unsupported|engine-dir=/.test(n)), "不再有平台门 / 目录原因行：" + JSON.stringify(diag.data.notes));
+
+    // 描述符与认证材料落在数据目录；端点是管道名且可由目录路径复算（同一目录的各实例算出同一个名字）
+    const mdir = marketDirOf(dataPath);
+    assert.strictEqual(fs.existsSync(mdir), true, "Windows 上建 market/ 目录放描述符与认证材料");
+    desc = readDescriptor(dataPath);
+    assert.strictEqual(desc.state, "owner");
+    assert.match(desc.endpoint, /^\\\\\.\\pipe\\zusage-market-[0-9a-f]{16}$/, "端点是具名管道名：" + desc.endpoint);
+    const expectHash = require("node:crypto").createHash("sha256").update(path.resolve(mdir), "utf8").digest("hex").slice(0, 16);
+    assert.strictEqual(desc.endpoint, "\\\\.\\pipe\\zusage-market-" + expectHash, "管道名由 market 目录绝对路径哈希得出、各实例一致");
+    assert.strictEqual(fs.existsSync(path.join(mdir, "gw.sock")), false, "端点不再是数据目录里的 socket 文件");
+    assert.match(readToken(dataPath), /^[0-9a-f]{64}$/);
+
+    // 数据分节：数据源显式全关 → 目录投影照常可读、不造报价（引擎可达，不再是 no_owner）
+    const overview = await run("overview");
+    assert.strictEqual(overview.ok, true, JSON.stringify(overview.error));
+    assert.strictEqual(diag.data.health.counters.upstreamRequests, 0, "全程零上游请求");
+
+    // peer 客户端：照描述符里的管道名 + 认证材料握手、健康查询透传
+    const peer = E.connectGateway(desc.endpoint, { auth: readToken(dataPath), role: "peer", instanceId: "prodw1-peer", timeoutMs: 3000 });
+    try {
+      const hello = await peer.hello();
+      assert.strictEqual(hello.ok, true, "peer 经具名管道握手成功：" + JSON.stringify(hello));
+      assert.strictEqual(hello.instanceId, desc.instanceId, "应答的 instanceId 与描述符一致");
+      const rep = await peer.request({ id: "h", generation: hello.generation, action: "health" });
+      assert.strictEqual(rep.error, null, JSON.stringify(rep));
+      assert.strictEqual(rep.result.role, "owner");
+    } finally { peer.close(); }
+    // 错 token 被拒（管道上的认证语义与 UDS 一致）
+    const bad = E.connectGateway(desc.endpoint, { auth: "f".repeat(64), role: "peer", instanceId: "prodw1-bad", timeoutMs: 3000 });
+    const badHello = await bad.hello().catch((e) => ({ ok: false, code: e && e.code }));
+    assert.strictEqual(badHello.ok, false, "错 token 必须被拒");
+    bad.close();
   } finally {
     mount.deactivate();
     await idle();
+    // 退场（目录清理前读）：描述符 released；管道随 server.close() 消失——再连得 ENOENT
+    assert.strictEqual(readDescriptor(dataPath).state, "released", "停用后描述符 released");
+    const gone = await new Promise((res) => { const c = require("node:net").connect(desc.endpoint); c.once("connect", () => { c.destroy(); res("connected(!)"); }); c.once("error", (e) => res(e.code)); });
+    assert.strictEqual(gone, "ENOENT", "管道随 server.close() 消失，不留 stale 端点");
     h.cleanup();
     fs.rmSync(work, { recursive: true, force: true });
   }
+  await idle();
+  if (sockets0 != null) assert.strictEqual(sockets(), sockets0, "停用后不留监听 / 连接句柄");
 });
 
-test("[MC-PROD-GEN-FLOOR] 引擎代际地板：owner 描述符丢失（被清／写盘失败回读不到）后重选，同一数据目录的代际从地板续、不从 1 重来——视图的 generation 水位线不被锁死", { timeout: 30000, skip: POSIX_ONLY }, async () => {
+test("[MC-PROD-GEN-FLOOR] 引擎代际地板：owner 描述符丢失（被清／写盘失败回读不到）后重选，同一数据目录的代际从地板续、不从 1 重来——视图的 generation 水位线不被锁死", { timeout: 30000 }, async () => {
   const { createCtx, flush, wait } = require("./helpers/extension-market-harness.cjs");
   const { createMarketMount } = require(MOUNT);
   const idle = async () => { await flush(); await wait(60); await flush(); await wait(60); await flush(); };
