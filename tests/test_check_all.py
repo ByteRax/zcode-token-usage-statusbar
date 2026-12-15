@@ -1520,7 +1520,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(len(calls), 1, "语法检查失败之后不再跑后面的预检")
 
     def test_root_syntax_checks_share_one_node_process(self):
-        # 24 个根产物只起一个 node 进程（进程启动是这一阶段的主要开销）；油猴脚本构建产物那两条仍逐个 --check
+        # 29 个目标文件（SYNTAX_TARGETS：26 个根产物＋插件目录 3 个）只起一个 node 进程（进程启动是这一阶段的主要开销）；油猴脚本构建产物那两条仍逐个 --check
         code, out, calls, started, _ = self._run(["--quick"])
         self.assertEqual((code, started), (0, []))
         batch, = [call for call in calls if call[1:2] == ["-e"]]
@@ -1729,7 +1729,8 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
-        self.assertEqual(len(check_all.SYNTAX_TARGETS), 24)   # 23 + domain-performance.cjs（RaxBox Performance P1 性能域）
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 29)   # 24 + theme-engine.js + 主题域四个根模块（domain-theme / theme-contract / theme-json / theme-store，v799）
+        self.assertIn("domain-theme.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
@@ -3418,6 +3419,24 @@ class CheckAllCiWorkflowContractTests(unittest.TestCase):
         missing = [f"{stem}.log" for stem in sorted(stems)
                    if not any(fnmatch.fnmatch(f"{stem}.log", pat) for pat in globs)]
         self.assertEqual(missing, [], f"ci.yml 上传 glob {globs!r} 漏掉了日志：{missing!r}")
+
+
+class ImpactRulesQuickIdTests(unittest.TestCase):
+    """规则 required_quick 写的是预检「逻辑 id」。写错的名字只有在真跑 --dev 时才以 unknown_quick_id 阻塞项
+    暴露（fail-closed，不会漏跑）；这里静态对账，改规则表时单测就点名，不必等到计划阶段。"""
+
+    def test_every_rule_and_special_quick_id_is_a_registered_quick_step(self):
+        rules = check_all._impact.load_rules()
+        bad = {}
+        for rule in rules["rules"]:
+            unknown = check_all.unknown_quick_ids(rule.get("required_quick", ()))
+            if unknown:
+                bad[rule["id"]] = unknown
+        for name, special in rules["single_test_specials"].items():
+            unknown = check_all.unknown_quick_ids(special.get("required_quick", ()))
+            if unknown:
+                bad["single_test:" + name] = unknown
+        self.assertEqual(bad, {}, "规则 required_quick 里有预检注册表不认识的逻辑 id")
 
 
 if __name__ == "__main__":

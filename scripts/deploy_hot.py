@@ -91,7 +91,7 @@ NONDEPLOY_FILES = tuple(sorted((set(_LEDGER_FILES) | set(_LEDGER_PLUGIN_ONLY))
 # 可用 --files 点名的全集（SYNC_ONLY 与 cold 同款：可点名，但只报告不动）
 DEPLOYABLE_FILES = tuple(sorted(set(HOT_FILES) | set(COLD_FILES) | set(DOMAIN_FILES) | set(SYNC_ONLY_FILES)
                                 | set(PLUGIN_COLD_FILES) | set(PLUGIN_VIEW_FILES)))
-RENDERER_FILES = ("overlay.js", "turn-stats.js")
+RENDERER_FILES = ("overlay.js", "turn-stats.js", "theme-engine.js")   # theme-engine.js：Theme FX Runtime IIFE（PixiJS v8），渲染侧热文件
 PYTHON_DAEMON = "zusage.py"
 # 按命令行认状态条的常驻进程（pgrep -f 的扩展正则）：脚本方式与模块方式两种启动写法，且以 serve 结尾。
 # 行尾空白用 POSIX 字符类 [[:space:]] 而不是 \s：GNU（Linux）与 BSD（macOS）的正则都认前者，后者是各自的扩展。

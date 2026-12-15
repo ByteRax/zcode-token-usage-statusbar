@@ -57,6 +57,7 @@ const HERE = __dirname;   // 本 loader 被 asar 注入行按绝对 file:// URL 
 const CONFIG = path.join(HERE, "config.json");
 const OVERLAY = path.join(HERE, "overlay.js");
 const TURN_STATS = path.join(HERE, "turn-stats.js");
+const THEME_ENGINE = path.join(HERE, "theme-engine.js");   // Theme FX Runtime（PixiJS v8 IIFE）；缺失时 overlay 自动回落 Canvas2D
 const ZUSAGE = path.join(HERE, "zusage.py");
 const TOKEN_RATE = path.join(HERE, "token_rate.py");
 const LOG = (...a) => console.error("[zusage]", ...a);
@@ -77,7 +78,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "theme-engine.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -248,6 +249,8 @@ let overlaySrc = "";
 let overlayMtime = 0;
 let turnStatsSrc = "";
 let turnStatsMtime = 0;
+let themeEngineSrc = "";
+let themeEngineMtime = 0;
 {
   const ov = loadValidatedAsset(OVERLAY);
   if (ov) { overlaySrc = ov.src; overlayMtime = ov.mtime; }
@@ -255,18 +258,22 @@ let turnStatsMtime = 0;
   const ts = loadValidatedAsset(TURN_STATS);
   if (ts) { turnStatsSrc = ts.src; turnStatsMtime = ts.mtime; }
   else LOG("turn-stats.js missing (live/deterministic stats disabled)");
+  const te = loadValidatedAsset(THEME_ENGINE);
+  if (te) { themeEngineSrc = te.src; themeEngineMtime = te.mtime; }
+  else LOG("theme-engine.js missing (Theme FX falls back to Canvas2D)");
 }
 
 function hotReloadIfChanged() {
   let changed = false;
-  for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: OVERLAY, srcKey: "overlay" }]) {
+  for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: THEME_ENGINE, srcKey: "themeEngine" }, { file: OVERLAY, srcKey: "overlay" }]) {
     let m = 0;
     try { m = fs.statSync(asset.file).mtimeMs; } catch (e) { continue; }
-    const known = asset.srcKey === "turnStats" ? turnStatsMtime : overlayMtime;
+    const known = asset.srcKey === "turnStats" ? turnStatsMtime : asset.srcKey === "themeEngine" ? themeEngineMtime : overlayMtime;
     if (m === known) continue;   // mtime 未变：不读文件（心跳零读盘）
     const loaded = loadValidatedAsset(asset.file);
     if (!loaded) continue;       // 语法没写完：保留旧 mtime，下轮重试
     if (asset.srcKey === "turnStats") { turnStatsMtime = loaded.mtime; turnStatsSrc = loaded.src; }
+    else if (asset.srcKey === "themeEngine") { themeEngineMtime = loaded.mtime; themeEngineSrc = loaded.src; }
     else { overlayMtime = loaded.mtime; overlaySrc = loaded.src; }
     changed = true;
   }
@@ -963,6 +970,7 @@ function pushPluginState(wc, state) {
     usageDetail: true,   // 统计详情中心能力标记：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
     usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
     supporters: true,   // 鸣谢与支持能力标记：缺标记=旧主进程没有 supporters- 分支，渲染端不发现名单请求
+    themeEngine: typeof mainRuntime !== "undefined" && mainRuntime && mainRuntime.ready("theme") ? { protocol: 1 } : undefined,
     /* 会话资源中心能力帧（specs/session-assets-invoke.md §2.3）：enabled=主进程读到的开关（严格 true）、
      * bridge 恒 true——字段存在本身说明主桥版本含 assets-open；extension=ext-status.json 的 sessionAssets
      * 且文件新鲜。渲染端三者全真才注入菜单入口；旧 loader 缺整个字段，含义不变（不注入入口）。
@@ -2987,6 +2995,7 @@ function setHealSecondJumpEnabled(enabled, wc, requestId) { return settingsRoute
  * 这张登记表，方法名恒为 handleRequest。 */
 const DOMAIN_ACTION_PREFIXES = [
   ["quota-detail-", "quota-detail", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],
+  ["theme-", "theme", { ok: false, error: "unavailable", reason: "restart_required" }, { ok: false, error: "unavailable", reason: "internal" }],   // 主题域回执形状用 error 键（与 theme 客户端协议一致）；行序无语义，quota-detail 行保持首位（tests/inject-quota-detail.test.cjs S01 锁定）
   ["supporters-", "supporters", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],   // 前缀不与白名单动作重叠：supporters-get 是固定 action，supporters-<其它> 进域后按 invalid_request 拒
   ["perf-", "performance", { ok: false, status: "unavailable", reason: "restart_required" }, { ok: false, status: "unavailable", reason: "internal" }],   // HUD 性能快照：perf-snapshot 之外的前缀动作进域按 unsupported/unknown_action 裁决
 ];
@@ -4043,7 +4052,29 @@ function compileDomainSource(text, name) {
    * 域模块堆栈行号 = 文件行号 + 2。 */
   return new Function("module", "exports", "__dirname", "__filename", "require", "__zusageBind", text + "\n//# sourceURL=" + name);
 }
+/* Theme data is isolated in the host userData directory and never initialized
+ * on disk until an explicit apply. Missing files or userData fail closed. */
+const themeServices = (() => {
+  try {
+    const contract = require("./theme-contract.cjs").zuThemeConfigContract();
+    const data = app.getPath("userData");
+    if (typeof data !== "string" || !path.isAbsolute(data)) return null;
+    const store = require("./theme-store.cjs").createThemeStore({ root: path.join(data, "raxbox-theme"), contract, python: pythonArgv });
+    return { contract, store };
+  } catch (e) { return null; }
+})();
+function broadcastTheme(doc) {
+  const payload = JSON.stringify(doc).replace(/[\u2028\u2029]/g, c => c === "\u2028" ? "\\u2028" : "\\u2029");
+  for (const wc of webContents.getAllWebContents()) {
+    try {
+      if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) continue;
+      Promise.resolve(wc.executeJavaScript("window.__zusageThemeSnapshot && window.__zusageThemeSnapshot(" + payload + ")", true)).catch(() => {});
+    } catch (e) { /* closed windows are ignored */ }
+  }
+}
 const MAIN_DOMAINS = [
+  { id: "theme", files: ["domain-theme.cjs"], services: [], drainMs: 6000, drainTimeout: "defer",
+    deps: { themeStore: themeServices && themeServices.store, themeContract: themeServices && themeServices.contract, deliverPluginRequest, broadcastTheme } },
   { id: "git", files: ["domain-git.cjs"], services: ["LOG", "fs", "path", "execFile"], drainMs: 800, drainTimeout: "fence",   // 只读域：排水超时不等在途 git 子进程
     deps: { isMainWindowState, isLocalHostPage, hasWindows, webContents } },
   { id: "turn-text", files: ["domain-turn-text.cjs"], services: ["LOG", "spawn"], drainMs: 1500, drainTimeout: "fence",   // 只读旁路查询：排水等在途查询回完（悬停富文本是短查询）；超时仍在途的随旧代回收，渲染端限流重试
@@ -4197,7 +4228,10 @@ function injectOverlay(wc, reload = false, track = true) {
    * 它不记账，同文档随后的 dom-ready 照旧注入——既有的「dom-ready 注入」断言与行为都不变。 */
   if (track && !reload && overlaySentByWc.get(wc.id)) { Promise.resolve().then(afterInject).catch(() => { }); return; }
   if (track) overlaySentByWc.set(wc.id, true);   // 同步记账：不能等 executeJavaScript 完成
-  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
+  /* Theme FX Runtime（PixiJS v8 IIFE，~900KB）先于 overlay.js 注入：overlay 的 zuThemeSnowProvider 在挂载时
+   * 读 window.RaxThemeEngine；缺失（旧安装包／文件损坏）时自动回落到 Canvas2D 渲染器，不阻塞雪景。
+   * IIFE 只做一次全局赋值、无状态，随每次整串重注入重复执行是幂等的。 */
+  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + themeEngineSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
     .then(afterInject)
     .catch(() => { overlaySentByWc.delete(wc.id); });   // 注入失败：清记录，之后的装载事件能重试。失败来得比 did-finish-load 还晚时本文档已无装载事件，要等下一次导航
 }

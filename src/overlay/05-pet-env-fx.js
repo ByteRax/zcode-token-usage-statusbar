@@ -1306,6 +1306,7 @@ function pc4CreateEnvFx(opts) {
     setCanvasSize: setCanvasSize,
     update: update,
     dispose: dispose,
-    status: status
+    status: status,
+    ownsSlot: function () { return !own && PC4_ENV_FX_SLOT.holder === self; }
   };
 }

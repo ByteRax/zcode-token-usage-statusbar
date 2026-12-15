@@ -248,7 +248,7 @@ function makeWxClient(clock) {
     // 主进程语义：patch 成功 → 推 config.changed（changedPaths）+ 本地视图吸收（rev 前进）；
     // paths===null 模拟「无推送的静默吸收」（patch 回执吸收路径）
     setWeather(w, paths, rev) {
-      weather = w;
+      weather = Object.assign({ enabled: true }, w);
       if (typeof rev === 'number') this.rev = rev;
       if (paths === null) return;
       const msg = { kind: 'pc4-evt', event: { type: 'config.changed', revision: this.rev, changedPaths: paths || ['environment.weather'] } };
@@ -652,6 +652,42 @@ test('F06-D 多演员/多 Pane 并集有界：钳到视口（不进标题栏、�
   const areaOf = (q) => (Array.isArray(q.regions) ? q.regions : [q]).reduce((s2, q2) => s2 + q2.w * q2.h, 0);
   assert.ok(areaOf(r) <= 1000 * 600, '区域合计 ≤ 视口面积（单粒子预算档 + fx 侧 2M backing 兜底）');
   h.ctx.zuMascotDispose();
+});
+
+test('theme release restores authorized PC4 cache but never revives revoked, disabled or expired weather', () => {
+  for (const scope of ['local', 'window']) for (const mode of ['authorized', 'revoked', 'disabled', 'expired']) {
+    const clock = makeClock(), h = createHarness({ petLib: true, mascotRoster: { g: 1 } });
+    h.ctx.Date = clock.ctor; h.ctx.MY_GEN = 7;
+    const client = makeWxClient(clock), weather = { enabled: true, effectScope: scope, consent: true, city: CITY_A };
+    client.setWeather(weather, null, 1); h.ctx.zuPetClient = client;
+    h.ctx.PC4_ENV_FX_SLOT = { holder: null };
+    vm.runInNewContext(readOverlayPart('05-theme-env-lease.js'), h.ctx);
+    const env = fxCounter(h), make = h.ctx.pc4CreateEnvFx;
+    h.ctx.pc4CreateEnvFx = () => {
+      const fx = make(), slot = h.ctx.PC4_ENV_FX_SLOT;
+      return { ...fx, mount(stage) { assert.equal(slot.holder, null); slot.holder = this; return fx.mount(stage); },
+        ownsSlot() { return slot.holder === this; }, dispose() { if (this.ownsSlot()) slot.holder = null; fx.dispose(); } };
+    };
+    bootPane(h, addPane(h, 'A').composer); h.ctx.zuMascotTick();
+    const snapshot = snapAt(clock, { placeId: 'a', placeEpoch: 1 });
+    client.flushAt(0, snapshot, { placeEpoch: 1 }); h.ctx.zuMascotTick();
+    assert.equal(lastUpdate(env).view, snapshot);
+    const before = env.updates.length, lease = h.ctx.zuThemeEnvAcquire('builtin.snowtale', 7, () => {});
+    assert.ok(lease.ok); assert.equal(env.disposes, 1);
+    if (mode === 'revoked') client.setWeather({ ...weather, consent: false }, ['environment.weather.consent'], 2);
+    if (mode === 'disabled') client.setWeather({ ...weather, enabled: false }, ['environment.weather.enabled'], 2);
+    if (mode === 'expired') clock.advance(snapshot.expiresAt - clock.now + 1);
+    const config = JSON.stringify(client.pc4View()), revision = client.rev;
+    h.ctx.zuMascotTick(); h.ctx.zuMascotTick();
+    assert.equal(env.updates.length, before); assert.equal(client.issued(), 1);
+    assert.ok(h.ctx.zuThemeEnvRelease(lease.token)); h.ctx.zuMascotTick();
+    assert.equal(env.mounts, 2); assert.equal(env.updates.length, before + 1);
+    assert.equal(lastUpdate(env).view, mode === 'authorized' ? snapshot : null, `${scope}/${mode}`);
+    assert.equal(client.issued(), mode === 'expired' ? 2 : 1);
+    assert.equal(client.rev, revision); assert.equal(JSON.stringify(client.pc4View()), config);
+    assert.equal(h.ctx.zuThemeEnvRelease(lease.token), false); assert.ok(h.ctx.zuMascotEnvFx.ownsSlot());
+    h.ctx.zuMascotDispose();
+  }
 });
 
 /* ================= F11 有效配置代际与请求序号分离 ================= */

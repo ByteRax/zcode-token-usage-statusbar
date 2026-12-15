@@ -1016,6 +1016,8 @@
     if (typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.dispose === "function") { try { zuPetEnv.dispose(); } catch (eP3c) { } }
     if (typeof zuPetCenter !== "undefined" && zuPetCenter && typeof zuPetCenter.dispose === "function") { try { zuPetCenter.dispose(); } catch (eP3d) { } }
     if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.dispose === "function") zuPetClient.dispose();   // 宠物库客户端：取消在途请求与分块定时器
+    if (typeof zuThemeStop === "function") { try { zuThemeStop(); } catch (eThemeStop) { } }
+    if (typeof zuThemeEnvDispose === "function") { try { zuThemeEnvDispose(); } catch (eThemeEnv) { } }
     if (typeof window !== "undefined" && window.__zusagePetLib && window.__zusagePetLib._zuGen === MY_GEN) {
       delete window.__zusagePetLib;   // 仅删本代入口：旧代 dispose 晚于新代 boot 时绝不误删新代
     }

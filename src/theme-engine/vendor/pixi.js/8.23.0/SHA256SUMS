@@ -1,0 +1,4 @@
+# SHA-256 (not SHA-512) for the two vendored artifacts; run from this directory:
+#   shasum -a 256 -c SHA256SUMS
+80c1bfa29b207c611b66551f92de5b368b7c0e457b835682907dec274af21bd9  pixi.min.mjs
+9da6f36097b0adb91aae00715674750a6041a40c816bc6017ac7f3d79f335fe3  rax-pixi.iife.js

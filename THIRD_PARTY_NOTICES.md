@@ -273,3 +273,60 @@ SOFTWARE.
 ```
 
 **代码许可不等于数据权利。** 上面两个项目以 MIT 许可的是它们的代码；腾讯、新浪、东方财富、金十各自的行情与资讯数据，其使用权以各数据源的条款为准。本插件对四个候选数据源的准入记录在 `specs/market-data-contract.md` §6，当前全部为 BLOCKED：登记表改成 APPROVED 之前，模块不会向任何数据源发请求。
+
+## PixiJS v8.23.0（vendored 2D GPU 渲染引擎，MIT）
+
+本插件的独立 Theme FX Runtime（`src/theme-engine/` → `theme-engine.js`）内嵌了固定版本 [PixiJS](https://github.com/pixijs/pixijs) `v8.23.0`（来源 `https://registry.npmjs.org/pixi.js/-/pixi.js-8.23.0.tgz`，产物 SHA-256 见 `src/theme-engine/vendor/pixi.js/8.23.0/SHA256SUMS`；上游 tarball 的导入时 SHA-512 溯源见同目录 `SHA512SUMS`），仅使用其 WebGL2 2D 渲染核心，运行期零 CDN、零联网，WebGL 不可用时自动降级为原生 Canvas2D。
+
+```
+The MIT License
+
+Copyright (c) 2013-2023 Mathew Groves, Chad Engler
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## zeyu-snowtale/SnowTale（SnowTale 冬日物语主题算法与视觉参考，MIT）
+
+本插件内置的 SnowTale 主题（`src/overlay/05-theme-snow-physics.js`、`src/overlay/05-theme-render.js`、`src/theme-engine/scenes/snowtale/`）参考并移植了 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)（提交 `55524ebb2b6dee7c82551109753477957b56e139`）的三层景深雪花纹理、高度场积雪松弛、雪球与三球雪人、六种桌面伙伴几何与行为状态机、圣诞彩梯、降落伞、雪球大炮、四种主题铲雪车、呼吸彩灯、挂礼成长圣诞树、盲盒小奖品以及驯鹿雪橇算法。不包含上游音乐或外部媒体文件。
+
+```
+MIT License
+
+Copyright (c) 2026 Shi Yike
+Copyright (c) 2026 SnowTale Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

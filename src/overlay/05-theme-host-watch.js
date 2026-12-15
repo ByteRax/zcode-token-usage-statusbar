@@ -1,0 +1,172 @@
+/* Event-driven invalidation for an active theme; never started for native. */
+function zuThemeCreateHostWatch(opts) {
+  var doc = opts.document, win = opts.window, reader = opts.reader, roots = opts.roots;
+  var started = false, disposed = false, focused = false, frame = null, frameEpoch = 0, mutation = null, resize = null, bindings = [], ancestry = [];
+  var externalObserver = null;
+  /* Structural mutations during AI streaming arrive at frame rate; each one triggers a full host
+   * re-read (timeline-wide querySelectorAll + thousands of getComputedStyle). Coalesce structural
+   * re-reads to at most one per 100ms; text-only and scroll still schedule immediately. */
+  var STRUCTURE_MIN_INTERVAL_MS = 100, lastStructureAt = -Infinity, structureTimer = null, structureTicket = 0;
+  function watchExternal() {
+    if (!externalObserver) return;
+    externalObserver.disconnect();
+    if (doc.head) externalObserver.observe(doc.head, { childList: true });
+    externalObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-zprism-theme"] });
+    ["zprism-theme-style", "zprism-beam", "zprism-rim", "zprism-aura", "zb-prism-caret"].forEach(function (name) {
+      var node = doc.getElementById(name);
+      if (node) externalObserver.observe(node, { childList: true, attributes: true, attributeFilter: ["hidden", "class", "style", "media", "disabled", "id"] });
+    });
+  }
+  function bind(target, type, fn, capture) {
+    bindings.push([target, type, fn, capture]);
+    target.addEventListener(type, fn, capture);
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true; started = false;
+    frameEpoch++;
+    if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
+    if (structureTimer !== null) { try { win.clearTimeout(structureTimer); } catch (e) { } structureTimer = null; }
+    if (mutation) { try { mutation.disconnect(); } catch (e) { } mutation = null; }
+    if (externalObserver) { try { externalObserver.disconnect(); } catch (error) { } externalObserver = null; }
+    if (resize) { try { resize.disconnect(); } catch (e) { } resize = null; }
+    while (bindings.length) {
+      var item = bindings.pop();
+      try { item[0].removeEventListener(item[1], item[2], item[3]); } catch (e) { }
+    }
+    try { reader.invalidate(); } catch (e) { }
+  }
+  function fail() {
+    dispose();
+    try { if (typeof opts.onStopped === "function") opts.onStopped(); } catch (e) { }
+  }
+  function mark(reason, structural) {
+    if (!started || disposed) return;
+    if (structural && reason === "structure") {
+      var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+      var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+      if (now - lastStructureAt < STRUCTURE_MIN_INTERVAL_MS) {
+        if (structureTimer === null) {
+          var sticket = ++structureTicket;
+          structureTimer = win.setTimeout(function () {
+            structureTimer = null;
+            if (sticket !== structureTicket || !started || disposed) return;
+            /* Use the SAME clock as the comparison above, otherwise the mixed epochs make
+             * now - lastStructureAt hugely negative and throttle every later structure change. */
+            var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+            lastStructureAt = later;
+            try { reader.invalidate(); } catch (e) { fail(); return; }
+            try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+          }, STRUCTURE_MIN_INTERVAL_MS - (now - lastStructureAt));
+        }
+        try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
+        return;
+      }
+      lastStructureAt = now;
+    }
+    if (structural) { try { reader.invalidate(); } catch (e) { fail(); return; } }
+    if (reason !== "text" || structural || doc.visibilityState !== "visible") {
+      try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
+    }
+    if (doc.visibilityState !== "visible") {
+      frameEpoch++;
+      if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
+      return;
+    }
+    if (frame !== null) return;
+    try {
+      var ticket = ++frameEpoch;
+      frame = win.requestAnimationFrame(function () {
+        if (ticket !== frameEpoch) return;
+        frame = null;
+        if (!started || disposed || doc.visibilityState !== "visible") return;
+        if (roots.some(function (root, index) {
+          if (root.isConnected !== true) return true;
+          var parent = root.parentElement, chain = ancestry[index];
+          for (var i = 0; i < chain.length; i++) {
+            if (parent !== chain[i]) return true;
+            parent = parent.parentElement;
+          }
+          return parent !== null;
+        })) {
+          try { reader.invalidate(); } catch (e) { fail(); return; }
+          try { opts.onUnsafe("detached"); } catch (e) { }
+          fail();
+          return;
+        }
+        try { watchExternal(); opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+      });
+    } catch (e) { fail(); }
+  }
+  function start() {
+    if (disposed) return false;
+    if (started) return true;
+    if (!Array.isArray(roots) || !roots.length || roots.length > 4 || typeof opts.onUnsafe !== "function" ||
+        typeof opts.onSnapshot !== "function" || typeof opts.MutationObserver !== "function" || typeof opts.ResizeObserver !== "function") return false;
+    try {
+      ancestry = [];
+      for (var i = 0; i < roots.length; i++) {
+        if (!roots[i] || roots[i] === doc.body || roots[i] === doc.documentElement || roots[i].isConnected !== true || !roots[i].parentElement) return false;
+        var chain = [], parent = roots[i].parentElement;
+        while (parent && chain.length < 128) { chain.push(parent); parent = parent.parentElement; }
+        if (parent || roots.indexOf(roots[i]) !== i || chain.some(function (node) { return roots.indexOf(node) >= 0; })) return false;
+        ancestry.push(chain);
+      }
+      started = true;
+      focused = true;
+      if (doc.documentElement && typeof doc.getElementById === "function") externalObserver = new opts.MutationObserver(function () { mark("external", false); });
+      bind(doc, "visibilitychange", function () { mark("visibility", false); }, false);
+      bind(win, "resize", function () { mark("resize", false); }, false);
+      bind(win, "scroll", function () { mark("scroll", false); }, true);
+      // SnowTale intentionally ignores the OS reduced-motion preference.
+      mutation = new opts.MutationObserver(function (records) {
+        // The top bar's absolutely positioned meter fill cannot move a host surface.
+        if (records && records.length) {
+          records = records.filter(function (record) {
+            var node = record.target;
+            if (!node) return true;
+            if (record.type === "attributes" && record.attributeName === "style" && node.tagName === "I" &&
+              node.style && node.style.length === 1 && node.style[0] === "width" && typeof node.matches === "function" &&
+              node.matches(".zu-rc-mstack > .zu-rc-track > i")) return false;
+            /* PC4 像素桌宠舞台与角色为绝对定位浮层，行走 transform / 动画不会改变宿主几何，
+             * 必须过滤以避免桌宠每走一步就拆机重建 Pixi 画布导致雪花速度闪烁。 */
+            if (typeof node.closest === "function" && node.closest(".zu-mascot-stage,[data-zu-theme-layer]")) return false;
+            return true;
+          });
+          if (!records.length) return;
+        }
+        var textOnly = records && records.length && records.every(function (record) {
+          if (record.type === "characterData") return true;
+          if (record.type !== "childList") return false;
+          return Array.prototype.every.call(record.addedNodes, function (node) { return node.nodeType === 3; }) &&
+            Array.prototype.every.call(record.removedNodes, function (node) { return node.nodeType === 3; });
+        });
+        if (textOnly) mark("text", false); else mark("structure", true);
+      });
+      resize = new opts.ResizeObserver(function () { mark("geometry", false); });
+      var resizeObserved = [];
+      function syncResizeTargets() {
+        if (!resize) return;
+        for (var ri = 0; ri < roots.length; ri++) {
+          var rNode = roots[ri];
+          if (!rNode || typeof rNode.querySelectorAll !== "function") continue;
+          var extras = rNode.querySelectorAll('[data-v4-composer-dock-content="true"],[data-composer-layout],[data-status-capsule="git"]');
+          for (var ei = 0; ei < extras.length && ei < 16; ei++) {
+            if (resizeObserved.indexOf(extras[ei]) < 0) {
+              try { resize.observe(extras[ei]); resizeObserved.push(extras[ei]); } catch (err) { }
+            }
+          }
+        }
+      }
+      for (var j = 0; j < roots.length; j++) {
+        mutation.observe(roots[j], { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "hidden", "open", "role", "aria-modal", "aria-hidden", "data-root-workspace-surface"] });
+        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
+        resize.observe(roots[j]);
+      }
+      syncResizeTargets();
+      mark("start", false);
+      return !disposed;
+    } catch (e) { fail(); return false; }
+  }
+  return { start: start, invalidate: mark, dispose: dispose };
+}

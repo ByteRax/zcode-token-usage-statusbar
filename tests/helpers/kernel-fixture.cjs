@@ -110,6 +110,8 @@ function harness(t, opts = {}) {
     clearInterval: (n) => { const it = intervals[n - 1]; if (it) it.cleared = true; },
     require(name) {
       if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
+      if (name === "./theme-contract.cjs") return require(path.join(mainRuntime.ROOT, "theme-contract.cjs"));
+      if (name === "./theme-store.cjs") return { createThemeStore: ({ contract }) => opts.themeStore || { get: () => ({ ok: true, doc: contract.defaults() }), apply: async () => ({ ok: false, error: "unavailable" }) } };
       if (name === "./main-supervisor.cjs" && !opts.noSupervisor) return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）
       if (name === "fs") return mockFs;
       if (["path", "url", "crypto"].includes(name)) return require(name);
@@ -212,7 +214,7 @@ function harness(t, opts = {}) {
     return manifest;
   };
   const addWindow = (gitPaths) => {
-    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], sysmonFrames: [], pathsReads: 0,
+    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], sysmonFrames: [], themePushes: [], pathsReads: 0,
       getType: () => "window", isDestroyed: () => false, getURL: () => HOST_URL,
       executeJavaScript: async (js) => {
         if (js.includes("__zusageGitPaths")) { wc.pathsReads++; return JSON.stringify(wc.gitPaths); }
@@ -224,6 +226,7 @@ function harness(t, opts = {}) {
         if (js.startsWith("window.__zusageProjectIcons")) { wc.iconPushes.push(js); return "null"; }   // project-icons 域的提交广播
         if (js.startsWith("window.__zusagePluginUpdate")) { wc.stateFrames.push(JSON.parse(js.slice(js.indexOf("(") + 1, -1))); return "null"; }   // 插件状态帧（行情设置走这条通道）
         if (js.startsWith("window.__zusageSysmon && window.__zusageSysmon(")) { wc.sysmonFrames.push(JSON.parse(js.slice(js.indexOf("(") + 1, -1))); return "null"; }   // 系统状态帧（sysmon 域按窗分发）
+        if (js.startsWith("window.__zusageThemeSnapshot && window.__zusageThemeSnapshot(")) { wc.themePushes.push(JSON.parse(js.slice(js.indexOf("(") + 1, -1))); return "null"; }
         return "null";
       } };
     windows.push(wc);

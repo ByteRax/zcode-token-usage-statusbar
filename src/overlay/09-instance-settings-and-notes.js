@@ -50,6 +50,154 @@
       try { seen = localStorage.getItem(LS.updSeen) || ""; } catch (eDotSeen) { }
       return !updSeenCovers(seen, fp);
     }
+    var zuThemeCenterInstance = null, zuThemeCenterInstanceClient = null;
+    var zuThemePreviewRun = null;
+    var zuThemePreviewOwner = null;
+    function zuThemePreviewLeave() {
+      var owner = zuThemePreviewOwner; zuThemePreviewOwner = null;
+      if (owner) owner.scope.close();
+      zuThemePreviewStop();
+    }
+    function zuThemePreviewEdit(candidate) {
+      var box = panel.querySelector("[data-theme-preview]"), owner = zuThemePreviewOwner;
+      if (owner && owner.box === box) { owner.candidate = candidate; owner.schedule(); return; }
+      zuThemePreviewLeave();
+      if (!box) return;
+      var scope = zuThemeResourceScope(), frame = null, inView = false;
+      function cancel() {
+        if (frame !== null) window.cancelAnimationFrame(frame);
+        frame = null;
+      }
+      function visible() {
+        return owner === zuThemePreviewOwner && inView && box.isConnected && document.visibilityState === "visible" && document.hasFocus();
+      }
+      function schedule() {
+        if (owner !== zuThemePreviewOwner) return;
+        if (!visible()) { cancel(); zuThemePreviewStop(); return; }
+        if (frame === null) frame = window.requestAnimationFrame(function () {
+          frame = null;
+          if (visible()) zuThemePreviewDraft(owner.candidate);
+        });
+      }
+      owner = zuThemePreviewOwner = { box: box, candidate: candidate, scope: scope, schedule: schedule };
+      try {
+        scope.defer(cancel);
+        var observer = new window.IntersectionObserver(function (entries) {
+          var entry = entries[entries.length - 1];
+          if (!entry || entry.target !== box) return;
+          var next = entry.isIntersecting && entry.intersectionRatio > 0;
+          if (next !== inView) { inView = next; schedule(); }
+        }, { threshold: [0, 0.001] });
+        scope.defer(function () { observer.disconnect(); }); observer.observe(box);
+        function blur() { if (owner === zuThemePreviewOwner) { cancel(); zuThemePreviewStop(); } }
+        [[window, "focus", schedule], [window, "blur", blur], [document, "visibilitychange", schedule]].forEach(function (binding) {
+          scope.defer(function () { binding[0].removeEventListener(binding[1], binding[2]); });
+          binding[0].addEventListener(binding[1], binding[2]);
+        });
+      } catch (error) {
+        zuThemePreviewLeave();
+        var note = panel.querySelector("[data-theme-preview-status]");
+        if (note) note.textContent = L("预览暂不可用。", "Preview unavailable.");
+      }
+    }
+    function zuThemePreviewAction(action) {
+      var run = zuThemePreviewRun, note = panel.querySelector("[data-theme-preview-status]");
+      if (!run || !run.provider.previewAction(action)) {
+        if (note) note.textContent = L("预览暂不能执行此操作，请检查开关、动效偏好或场景上限。", "Check scene limits, settings and motion preferences before retrying.");
+      } else if (note) note.textContent = L("仅演示预览，不计入统计。", "Preview only; excluded from statistics.");
+    }
+    function zuThemePreviewStop() {
+      if (!zuThemePreviewRun) return;
+      var run = zuThemePreviewRun; zuThemePreviewRun = null;
+      run.signal.aborted = true;
+      try { run.provider.dispose(); } catch (e) { }
+      run.scope.close();
+    }
+    function zuThemePreviewDraft(candidate) {
+      zuThemePreviewStop();
+      var box = panel.querySelector("[data-theme-preview]"), status = panel.querySelector("[data-theme-preview-status]");
+      if (!box || typeof zuThemeSnowProvider !== "function" || typeof zuThemeResourceScope !== "function") {
+        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
+        return;
+      }
+      var seed = 123456789, scope = zuThemeResourceScope(), signal = { aborted: false }, provider;
+      try {
+        var source = zuThemeSnowProvider({ document: document, window: window, root: box, preview: true,
+          rng: function () { seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; },
+          now: function () { return performance.now(); }, isCurrent: function () { return !signal.aborted; } });
+        provider = source.create();
+        zuThemePreviewRun = { provider: provider, scope: scope, signal: signal };
+        var dark = !!(document.documentElement && document.documentElement.classList.contains("dark"));
+        var dynamic = false;
+        if (candidate.runtime && candidate.runtime.quality !== "eco" && typeof zuThemeEnvAcquire === "function" &&
+            typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && !PC4_ENV_FX_SLOT.holder && typeof MY_GEN === "number") {
+          var lease = zuThemeEnvAcquire("theme.preview", MY_GEN, unavailable);
+          if (lease.ok) { dynamic = true; scope.defer(function () { zuThemeEnvRelease(lease.token); }); }
+        }
+        var host = { visible: true, focused: true, busy: false, reduceMotion: false, appearance: dark ? "dark" : "light",
+          /* 640:126 matches the preview box (16:9 with the height cut to 35%); the scene must be
+           * composed at the same ratio or the renderer would squash it vertically. */
+          viewport: { width: 320, height: 63 }, surfaces: [{ id: "preview", epoch: 1, rect: { x: 0, y: 0, width: 320, height: 63 }, maxDepth: 12 }] };
+        function unavailable() {
+          if (signal.aborted) return;
+          zuThemePreviewStop();
+          if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
+        }
+        var ctx = { signal: signal, generation: 1, host: host, scope: scope, runtime: { quality: dynamic ? candidate.runtime.quality : "eco" },
+          revoke: unavailable, degrade: unavailable };
+        provider.prepare(ctx, candidate.packSettings["builtin.snowtale"], signal);
+        provider.mount(ctx);
+        if (box.setAttribute) box.setAttribute("aria-label", dynamic ? L("场景实时预览", "Live scene preview") : L("场景静态预览", "Static scene preview"));
+        if (typeof MutationObserver === "function" && document.documentElement) {
+          var appearanceObserver = new MutationObserver(function () {
+            if (signal.aborted) return;
+            var nextDark = document.documentElement.classList.contains("dark");
+            if (nextDark !== dark && provider.previewAppearance(nextDark ? "dark" : "light")) dark = nextDark;
+          });
+          scope.defer(function () { appearanceObserver.disconnect(); });
+          appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        }
+        if (status) status.textContent = dynamic ? L("实时预览；修改仅保存在草稿中。", "Live preview; changes remain in the draft.") :
+          L("静态预览；性能模式为节能，雪橇与自动清扫暂停。", "Static preview; Eco mode pauses the sleigh and automatic plow.");
+        var settings = candidate.packSettings["builtin.snowtale"];
+        if (box.parentElement) ["ball", "plow", "sleigh"].forEach(function (action) {
+          var button = box.parentElement.querySelector('[data-theme-action="' + action + '"]');
+          if (button) button.disabled = action === "ball" ? !settings.snowballs : !dynamic || (action === "sleigh" && !settings.sleigh);
+        });
+      } catch (e) {
+        if (zuThemePreviewRun) zuThemePreviewStop(); else scope.close();
+        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
+      }
+    }
+    function zuThemeCenterStop() {
+      if (zuThemeCenterInstance) { try { zuThemeCenterInstance.close(); } catch (e) { } }
+      zuThemeCenterInstance = null; zuThemeCenterInstanceClient = null;
+      zuThemePreviewLeave();
+    }
+    function zuThemeCenterStart() {
+      /* A center built for an earlier (disposed) client must be rebuilt, otherwise its
+       * snapshot stays null forever and every control renders disabled. */
+      if (zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient) zuThemeCenterStop();
+      if (zuThemeCenterInstance || typeof zuThemeCreateCenter !== "function" || typeof zuThemeClient === "undefined" || !zuThemeClient ||
+          typeof zuThemeConfigContract !== "function" || !zuSectionVisible("theme")) return;
+      var section = panel.querySelector('.zu-settings-section[data-sec="theme"]');
+      if (!section) return;
+      try {
+        zuThemeCenterInstance = zuThemeCreateCenter({ root: section, client: zuThemeClient, contract: zuThemeConfigContract(), L: L,
+          statistics: typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.statistics : null,
+          diagnostics: function () { return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null; },
+          onPreviewDraft: zuThemePreviewEdit, onPreviewAction: zuThemePreviewAction, onPreviewPark: zuThemePreviewLeave, onPreviewDispose: zuThemePreviewLeave,
+          isSnowReady: function () { return typeof zuThemeSession !== "undefined" && !!zuThemeSession && zuThemeSession.canSelectSnow(); } });
+        zuThemeCenterInstanceClient = zuThemeClient;
+        if (!zuThemeCenterInstance.open()) zuThemeCenterStop();
+      } catch (e) { zuThemeCenterStop(); }
+    }
+    function zuThemeCenterRebind() {
+      if (!zuThemeCenterInstance) return;
+      var section = panel.querySelector('.zu-settings-section[data-sec="theme"]');
+      if (!section || !zuSectionVisible("theme")) { zuThemeCenterStop(); return; }
+      try { if (!zuThemeCenterInstance.rebind(section)) zuThemeCenterStop(); } catch (e) { zuThemeCenterStop(); }
+    }
     /* v208 分区切换单一出口：导航点击与齿轮待重启跳转共用；切入「插件更新」即 ack（点进分区红点消失） */
     function activateSettingsSec(sec) {
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：进入分区按当下状态重排（展示期间冻结，见 syncQuotaSources） */
@@ -62,6 +210,7 @@
       panel.querySelectorAll(".zu-settings-section[data-sec]").forEach(function (s) {
         s.hidden = s.getAttribute("data-sec") !== cur;
       });
+      if (cur === "theme") zuThemeCenterStart(); else zuThemeCenterStop();
       /* 底部实时预览随分区启停（切走即清定时器，不留空转）。本函数会被 settings/speed
        * 测试单独切片进隔离 VM——跨切片引用一律 typeof 守卫（zuRotatorSyncPanel 同款）。 */
       if (cur === "rotator") {
@@ -4141,6 +4290,7 @@
         zuSettingsCoord.beginOpen(settingsOwnerId);
       }
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
+      if (typeof zuThemeNavAtBuild !== "undefined" && zuThemeNavAtBuild !== zuSectionVisible("theme")) buildPanel();
       if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body，高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
@@ -4152,6 +4302,7 @@
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
+      if (activeSettingsSec() === "theme") zuThemeCenterStart();
       /* PC4 Beta 四区 hub：直达 mascot 分区保留 UI session 的 Tab，预览不自动启动 */
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
