@@ -94,7 +94,10 @@
     "scripts/check_conventions.py",
     "scripts/check_agent_docs.py",
     "scripts/agent_docs_baseline.json",
-    "scripts/check_overlay_version.py"
+    "scripts/check_overlay_version.py",
+    "scripts/js_strip_comments.py",
+    "scripts/verify_js_transform.py",
+    "scripts/verify_js_transform.cjs"
   ],
   "single_test_specials": {
     "tests/test_statusbar_rate.py": {
@@ -1379,6 +1382,33 @@
       ],
       "allow_empty_patterns": [],
       "reason": "RaxBox Performance 性能域：合成库夹具、手算期望值、打开延迟基准工具与冒烟守护、规格和基线文档（规格钉着夹具事实与旧出口 golden，改规格或基线要跑对账测试）"
+    },
+    {
+      "id": "fam_build_transform",
+      "dependency_group": "build_transform",
+      "source_globs": [
+        "scripts/js_strip_comments.py",
+        "scripts/verify_js_transform.py",
+        "scripts/verify_js_transform.cjs",
+        "scripts/vendor/acorn/**",
+        "scripts/analyze_bundle.py"
+      ],
+      "required_quick": [
+        "sync_plugin",
+        "verify_js_transform"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_js_strip_comments.py",
+        "tests/test_verify_js_transform.py",
+        "tests/test_analyze_bundle.py",
+        "tests/test_release_tool.py",
+        "tests/test_mobile_userscript_build.py",
+        "tests/test_plugin_package.py",
+        "tests/test_release_integration.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "构建转换与验证器（2026-12-15 构建安全审查）：改去注释器/裁判/acorn 会影响全部六个拼接产物与油猴链——除了本族测试与 quick 验证步，转换器本体改动同时进 full_fallback；包体分析器只带自己的契约测试"
     }
   ]
 }

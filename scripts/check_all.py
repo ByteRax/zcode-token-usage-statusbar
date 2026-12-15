@@ -346,6 +346,9 @@ def consistency_commands(base_ref=None):
     py = sys.executable
     return [
         ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
+        # 独立转换验证（2026-12-15 构建安全审查）：六个拼接产物由 vendored acorn 裁判证明「只删了注释」。
+        # 失败或 node/裁判缺失即红（fail-closed）；词法器/构建脚本/分片改动都会经这里核对转换语义。
+        ("一致性", "verify_js_transform.py", [py, "-B", "scripts/verify_js_transform.py"], "verify_js_transform"),
         # WorkBuddy 插件副本一致性（RaxBox S06 R2-B：内容漂移曾逃过全量检查——sync_plugin
         # 只核对 ZCode 插件副本与六清单，WB 副本由独立脚本核对；S07 纳入预检链）
         ("一致性", "sync_workbuddy_plugin.py --check", [py, "-B", "scripts/sync_workbuddy_plugin.py", "--check"], "sync_workbuddy_plugin"),
@@ -408,6 +411,7 @@ QUICK_ALWAYS = ("agent_docs", "check_conventions")
 # 失败归属：这一步红了该找谁（报告 failed_steps[].owner）；sync_plugin 的失败点名到具体构建器，见 step_owner
 STEP_OWNERS = {
     "sync_plugin": "分发清单与插件副本（sync_plugin.py）",
+    "verify_js_transform": "转换安全验证（scripts/verify_js_transform.py + vendored acorn）",
     "sync_workbuddy_plugin": "WorkBuddy 插件副本（scripts/sync_workbuddy_plugin.py）",
     "check_ui_consistency": "UI 设计系统一致性（specs/ui-design-system.md）",
     "ui_lab_build": "UI Lab 产物（docs/ui/ui-lab.html，重新生成）",
