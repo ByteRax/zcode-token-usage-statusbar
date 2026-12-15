@@ -5234,3 +5234,238 @@ test("[MC-EXT-V4-25] 逐品种最后有效报价：列表批（多品种）成�
     h.cleanup();
   }
 });
+
+/* ============================== LeekFund M1（2026-12-16）：funds / fundDetail / dataCenter 三分节挂载桥 ============================== */
+const FUND = "fund:CN:000001";
+const FUND_INS = { id: FUND, name: { zh: "华夏成长混合", en: "HXCZ Mix" }, providerSymbols: { tiantian: "000001" } };
+const fundProviders = () => Object.assign(defaultProviders(), { tiantian: { enabled: true }, "eastmoney-data": { enabled: true } });
+
+test("[MC-EXT-55] LeekFund 三分节入参白名单（契约 §3 逐字段）：越界 / 缺必填 / 未知 list / 假日期全拒；未接分节仍拒", async () => {
+  // funds：group/keyword/sort/offset/limit≤100（R1-A09 C4）
+  assert.equal(validateSnapshotInput("funds", {}), null);
+  assert.equal(validateSnapshotInput("funds", { group: "all", keyword: "成长", sort: "nav_date", offset: 0, limit: 100 }), null);
+  assert.equal(validateSnapshotInput("funds", { limit: 101 }), "limit");
+  assert.equal(validateSnapshotInput("funds", { limit: 0 }), "limit");
+  assert.equal(validateSnapshotInput("funds", { sort: "change_desc" }), "sort");
+  assert.equal(validateSnapshotInput("funds", { group: "x".repeat(33) }), "group");
+  assert.equal(validateSnapshotInput("funds", { keyword: 5 }), "keyword");
+  assert.equal(validateSnapshotInput("funds", { offset: -1 }), "offset");
+  assert.equal(validateSnapshotInput("funds", { bogus: 1 }), "bogus");
+  // fundDetail：instrumentId 必填且必须是 fund:CN:<6位数字>（LK-02）；range / tab 枚举
+  assert.equal(validateSnapshotInput("fundDetail", {}), "instrumentId");
+  assert.equal(validateSnapshotInput("fundDetail", { instrumentId: "equity:SZSE:000001" }), "instrumentId");
+  assert.equal(validateSnapshotInput("fundDetail", { instrumentId: "fund:CN:12" }), "instrumentId");
+  assert.equal(validateSnapshotInput("fundDetail", { instrumentId: "fund:SZSE:000001" }), "instrumentId");
+  assert.equal(validateSnapshotInput("fundDetail", { instrumentId: FUND, tab: "overview", range: "3y" }), null);
+  assert.equal(validateSnapshotInput("fundDetail", { instrumentId: FUND, tab: "x" }), "tab");
+  assert.equal(validateSnapshotInput("fundDetail", { instrumentId: FUND, range: "5y" }), "range");
+  // dataCenter：list 必填（8 值枚举）/ date 真日期 / offset / limit≤50
+  assert.equal(validateSnapshotInput("dataCenter", {}), "list");
+  assert.equal(validateSnapshotInput("dataCenter", { list: "meigu" }), "list");
+  assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", date: "2026-02-30" }), "date");
+  assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", date: "2026-12-15", limit: 50, offset: 10000 }), null);
+  assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", limit: 51 }), "limit");
+  assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", offset: -1 }), "offset");
+  assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", instrumentId: "bad id" }), "instrumentId");
+  // 本波不接的分节：接了就是死分节，一律 section 拒
+  for (const dead of ["sectors", "sectorDetail", "heatmap", "portfolio"]) {
+    assert.equal(validateSnapshotInput(dead, {}), "section", dead + " 未接");
+  }
+  // 隐私键归一（契约 §6）：非法按 false＋诊断；缺省 false
+  assert.equal(normalizeMarketConfig({}).cfg.market_privacy_mode, false);
+  assert.equal(normalizeMarketConfig({ market_privacy_mode: true }).cfg.market_privacy_mode, true);
+  const priv = normalizeMarketConfig({ market_privacy_mode: "yes" });
+  assert.equal(priv.cfg.market_privacy_mode, false);
+  assert.ok(priv.diagnostics.some((d) => d.key === "market_privacy_mode"), "非法值记诊断");
+});
+
+test("[MC-EXT-56] LeekFund 三分节门：模块关 → disabled；模块开但源未启用（默认态）→ unavailable+no-source", async () => {
+  const h = createCtx({});
+  let mount = null;
+  try {
+    mount = createMarketMount(h.ctx, { marketEngine: createFakeEngine().module, runtimeDir: h.runtimeDir });
+    await mount.activate();
+    const run = snapOf(h);
+    for (const section of ["funds", "fundDetail", "dataCenter"]) {
+      const s = await run(section, section === "fundDetail" ? { instrumentId: FUND } : section === "dataCenter" ? { list: "lhb" } : {});
+      assert.equal(s.ok, false, section + " 模块关不可用");
+      assert.equal(s.error.code, "disabled", section + " 模块关 → disabled");
+    }
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+  // 默认态（tiantian / eastmoney-data 关，登记表无基金/披露路由）：unavailable + detail:no-source
+  const h2 = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([FUND]) } });
+  let mount2 = null;
+  try {
+    mount2 = await mountEnabled(h2, createFakeEngine());
+    const run = snapOf(h2);
+    const f = await run("funds", {});
+    assert.equal(f.ok, false);
+    assert.equal(f.error.code, "unavailable");
+    assert.equal(f.error.detail, "no-source", "无已登记净值源 → unavailable+no-source");
+    const d = await run("fundDetail", { instrumentId: FUND });
+    assert.equal(d.error.code, "unavailable");
+    assert.equal(d.error.detail, "no-source");
+    const dc = await run("dataCenter", { list: "lhb" });
+    assert.equal(dc.error.code, "unavailable");
+    assert.equal(dc.error.detail, "no-source");
+  } finally {
+    if (mount2) mount2.deactivate();
+    h2.cleanup();
+  }
+});
+
+test("[MC-EXT-57] LeekFund 源启用：funds 行投影＝watch 行＋fund 块（NAV 正式块、estimate 恒缺席、隐私门占位）；fundDetail 各块独立降级；dataCenter 透传；投影 ≤512KB", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_chip_instrument: XAU,
+    market_providers: fundProviders(),
+    market_instruments_custom: [FUND_INS],
+    market_watchlist: wlConfig([FUND, XAU]),   // 混入非基金行：funds 分节只认 fund:CN:*
+  } });
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, createFakeEngine());
+    const run = snapOf(h);
+    const f = await run("funds", { sort: "nav_date", limit: 100 });
+    assert.equal(f.ok, true, "源已登记：分节可用");
+    assert.equal(f.data.items.length, 1, "只投影自选里的基金行");
+    const row = f.data.items[0];
+    assert.equal(row.instrumentId, FUND);
+    assert.equal(row.quotable, false, "场外基金无行情 facet（与 watch 分节同口径）");
+    assert.equal(row.error.code, "unsupported", "无源基金行的报价错误如实");
+    assert.deepEqual([row.error.detail, row.quote], ["no-source", null]);
+    const fund = row.fund;
+    assert.equal(fund.unitNav, null, "假引擎未答：NAV 如实缺");
+    assert.equal(fund.error.code, "unavailable", "逐块六元信封透传引擎错误");
+    assert.ok(fund.source && fund.timing && fund.quality, "fund 块带 source/timing/quality");
+    assert.equal(fund.estimate, null, "估值块本期整体缺席（与正式 NAV 分列）");
+    assert.equal(fund.estimateAvailable, false);
+    assert.equal(fund.estimateReason, "estimate-no-source", "缺席带人话原因码（估值源未准入）");
+    assert.deepEqual(fund.fundAmounts, { shares: null, cost: null, currency: null }, "隐私关：金额占位内嵌（账本未接恒 null）");
+    assert.deepEqual(fund.pnl, { todayProfit: null, holdingProfit: null, todayRate: null });
+    assert.equal(f.data.revision, 0, "自选 CAS revision 随分节");
+    assert.ok(/^funds\|.*\|r\d+$/.test(f.meta.queryKey), "queryKey＝section|入参|configRevision：" + f.meta.queryKey);
+    assert.ok(Buffer.byteLength(JSON.stringify(f), "utf8") <= 512 * 1024, "投影 ≤512KB");
+    // fundDetail：nav 块冻结形状＋缺席块如实；tab 按需取
+    const d0 = await run("fundDetail", { instrumentId: FUND });
+    assert.equal(d0.ok, true);
+    assert.equal(d0.data.instrument.instrumentId, FUND);
+    for (const k of ["navDate", "navPublishedAt", "unitNav", "accumulatedNav", "per10kYield", "sevenDayAnnualized", "currency", "source", "timing", "quality", "error"]) {
+      assert.ok(Object.keys(d0.data.nav).indexOf(k) >= 0, "nav 冻结形状含 " + k);
+    }
+    assert.equal(d0.data.estimateAvailable, undefined, "estimate 是独立块不在节根");
+    assert.equal(d0.data.estimate.estimateAvailable, false);
+    assert.equal(d0.data.history.error.code, "unsupported", "fund.nav.history 无在册源：块级 unsupported");
+    assert.deepEqual(d0.data.history.error.detail, "no-source");
+    assert.equal(d0.data.clock, null, "场外基金无盘中时钟");
+    assert.equal(d0.data.profile, undefined, "缺省 tab 不取档案");
+    const d1 = await run("fundDetail", { instrumentId: FUND, tab: "profile" });
+    assert.ok(d1.data.profile && d1.data.profile.error.code === "unavailable", "profile 块透传引擎结果");
+    const d2 = await run("fundDetail", { instrumentId: FUND, tab: "holdings" });
+    assert.equal(d2.data.holdings.error.code, "unsupported", "fund.holdings 未登记：缺席块");
+    const d3 = await run("fundDetail", { instrumentId: "fund:CN:999999" });
+    assert.deepEqual([d3.ok, d3.error.code, d3.error.detail], [false, "unsupported", "unknown-instrument"], "目录外基金如实拒");
+    // dataCenter：在册（eastmoney-data）→ 单列表单块透传；假引擎未答 → 整节错误如实
+    const dc = await run("dataCenter", { list: "dazong", limit: 50 });
+    assert.equal(dc.ok, false);
+    assert.equal(dc.error.code, "unavailable", "dataCenter 逐块透传（假引擎未答）");
+    // 隐私门：market_privacy_mode 开 → 金额/盈亏全 null + masked
+    const h2 = createCtx({ marketConfig: {
+      market_enabled: true, market_privacy_mode: true,
+      market_providers: fundProviders(), market_instruments_custom: [FUND_INS], market_watchlist: wlConfig([FUND]),
+    } });
+    let mount2 = null;
+    try {
+      mount2 = await mountEnabled(h2, createFakeEngine());
+      const f2 = await snapOf(h2)("funds", {});
+      assert.equal(f2.ok, true);
+      assert.equal(f2.data.items[0].fund.fundAmounts.masked, true, "隐私开：fundAmounts masked");
+      assert.equal(f2.data.items[0].fund.fundAmounts.shares, null);
+      assert.equal(f2.data.items[0].fund.pnl.masked, true, "隐私开：pnl masked");
+      assert.equal(f2.data.items[0].fund.pnl.todayProfit, null);
+    } finally {
+      if (mount2) mount2.deactivate();
+      h2.cleanup();
+    }
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-58] LeekFund refresh 扩 scope：funds 剔非基金 id、dataCenter 必带合法 list（date 校验）；未接 scope 仍拒", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([XAU]) } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = actOf(h);
+    const r1 = await act({ action: "refresh", scope: "funds", instrumentIds: [FUND, XAU, "fund:CN:12"] });
+    assert.equal(r1.ok, true, "funds scope 接受");
+    assert.deepEqual(last(fake.calls.refresh), { scope: "funds", instrumentIds: [FUND] }, "非 fund 形态剔除后转发");
+    const r2 = await act({ action: "refresh", scope: "dataCenter", list: "lhb", date: "2026-12-15" });
+    assert.equal(r2.ok, true);
+    assert.deepEqual(last(fake.calls.refresh), { scope: "dataCenter", list: "lhb", date: "2026-12-15" });
+    const bad = await act({ action: "refresh", scope: "dataCenter" });
+    assert.deepEqual([bad.ok, bad.error.detail], [false, "list"], "dataCenter 必带 list");
+    assert.equal((await act({ action: "refresh", scope: "dataCenter", list: "meigu" })).error.detail, "list", "未知 list 拒");
+    assert.equal((await act({ action: "refresh", scope: "dataCenter", list: "lhb", date: "2026-02-30" })).error.detail, "date", "假日期拒");
+    assert.equal((await act({ action: "refresh", scope: "sectors" })).error.detail, "scope", "本波未接的 scope 仍拒");
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-59] LeekFund 需求族：view.visibility 增 funds/dc 参数 → fund.nav.latest / disclosure.list 订阅族（带当前 list）；非法形态拒；隐藏即停", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true, market_watchlist: wlConfig([XAU]),
+    market_instruments_custom: [FUND_INS],   // 基金在目录内才可订阅（引擎 ids 门同口径）
+  } });
+  const fake = createFakeEngine();
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const act = actOf(h);
+    h.registeredViews.market.onDidOpen(makeViewStub("v1"));
+    await flush(); await wait(30); await flush();
+    const fundSubs = () => fake.calls.subscribe.filter((d) => Array.isArray(d.capabilities) && d.capabilities.indexOf("fund.nav.latest") >= 0);
+    const dcSubs = () => fake.calls.subscribe.filter((d) => Array.isArray(d.capabilities) && d.capabilities.indexOf("disclosure.list") >= 0);
+    assert.equal(fundSubs().length, 0, "前置：未上报不订阅");
+    // 参数校验反例
+    assert.equal((await act({ action: "view.visibility", visible: true, funds: "yes" }, viewCall)).error.detail, "funds");
+    assert.equal((await act({ action: "view.visibility", visible: true, dc: { list: "meigu" } }, viewCall)).error.detail, "dc");
+    assert.equal((await act({ action: "view.visibility", visible: true, dc: {} }, viewCall)).error.detail, "dc");
+    // rows 保持 ID 形态校验；非六位的 fund:CN:* 不进 fund.nav.latest 族（LK-04 形态自识别，投影与订阅两端收紧）
+    assert.equal((await act({ action: "view.visibility", visible: true, funds: true, rows: ["fund:CN:12"] }, viewCall)).ok, true);
+    assert.equal(fundSubs().length, 0, "非六位 fund id 不进 funds 族");
+    // funds 页可见 → fund.nav.latest 订阅族（rows 承载基金 id）；dataCenter 可见 → disclosure.list 族（带当前 list）
+    assert.equal((await act({ action: "view.visibility", visible: true, funds: true, dc: { list: "lhb" }, rows: [FUND, XAU] }, viewCall)).ok, true);
+    await flush();
+    assert.equal(fundSubs().length, 1, "fund.nav.latest 族已登记");
+    assert.deepEqual(fundSubs()[0].ids, [FUND], "ids＝上报行里的基金 id");
+    assert.deepEqual(fundSubs()[0].params, { "fund.nav.latest": { instrumentIds: [FUND] } });
+    assert.ok(fundSubs()[0].expiresAt > 0, "有界租约");
+    assert.equal(dcSubs().length, 1, "disclosure.list 族已登记");
+    assert.deepEqual(dcSubs()[0].params, { "disclosure.list": { list: "lhb" } }, "带当前 list");
+    // 无基金行时不发 funds 族（避免空参数被引擎整能力丢弃）
+    const before = fundSubs().length;
+    assert.equal((await act({ action: "view.visibility", visible: true, funds: true, rows: [XAU] }, viewCall)).ok, true);
+    await flush();
+    assert.equal(fundSubs().length, before, "无基金行 → 不发 funds 族");
+    // 隐藏即停：不再出现新的两族订阅（沿用 specs 重建摘除机制）
+    const dcBefore = dcSubs().length;
+    assert.equal((await act({ action: "view.visibility", visible: false }, viewCall)).ok, true);
+    await flush(); await wait(30); await flush();
+    assert.equal(fundSubs().length, before, "隐藏后无新 funds 族");
+    assert.equal(dcSubs().length, dcBefore, "隐藏后无新 dc 族");
+    assert.equal(liveDemands(fake).every((d) => d.expiresAt === null || d.visibility === "background"), true,
+      "隐藏即降后台（带租约的可见需求已撤；常热芯片需求无租约常驻）");
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});

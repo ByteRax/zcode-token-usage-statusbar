@@ -82,7 +82,10 @@ const CAPABILITY_NAMES = ["instrument.search", "quote.latest", "quote.batch", "c
   "fund.ranking", "fund.profile", "fund.holdings",
   "sector.list", "sector.members", "sector.flow",
   "market.breadth", "instrument.flow", "disclosure.list"];
-const SNAPSHOT_SECTIONS = ["market", "watch", "detail", "sparks", "rail", "calendar", "news", "alerts", "macro", "settings", "diagnostics"];
+const SNAPSHOT_SECTIONS = ["market", "watch", "detail", "sparks", "rail", "calendar", "news", "alerts", "macro", "settings", "diagnostics",
+  /* LeekFund 线（契约 §3，LK-07，2026-12-16）：M1 只接 funds / fundDetail / dataCenter 三分节；
+   * sectors / sectorDetail / heatmap / portfolio 本波不接（视图/引擎未就绪，接了就是死分节）。 */
+  "funds", "fundDetail", "dataCenter"];
 const SECTION_ALIASES = { overview: "market", watchlist: "watch", quotes: "detail" };   // 旧分节名 → 规范名
 const PERIODS = ["intraday", "1d", "1w", "1M"];                 // 周期条
 const ALL_PERIODS = ["intraday", "1h", "4h", "1d", "1w", "1M", "obs"];
@@ -91,7 +94,18 @@ const KLINE_PERIODS = ["1d", "1w", "1M"];
 const INDICATOR_NAMES = ["ma", "ema", "boll", "macd", "rsi", "kdj"];
 const ALERT_TYPES = ["price_cross_up", "price_cross_down", "pct_change", "short_volatility", "period_high_low",
   "calendar_before", "trading_clock"];
-const REFRESH_SCOPES = ["market", "watch", "detail", "calendar", "news", "rail", "macro"];
+const REFRESH_SCOPES = ["market", "watch", "detail", "calendar", "news", "rail", "macro",
+  "funds", "dataCenter"];   // LeekFund 线（契约 §4 refresh 扩 scope，2026-12-16）；dataCenter 带 list 参数校验
+/* disclosure.list 子列表冻结枚举（契约 §2；引擎 core/00 与 services/09 同表镜像）。 */
+const DC_LISTS = ["lhb", "dazong", "rzrq", "gaoguan", "xingu", "zengfa", "peigu", "report"];
+/* 场外基金身份 = fund:CN:<6位数字>（契约 LK-02/LK-04 冻结形态；与引擎 core/08 MKT_FUND_ID_RE 同表镜像）。 */
+const FUND_ID_RE = /^fund:CN:[0-9]{6}$/;
+/* funds 分节排序枚举（契约 §3 funds 行）；estimate_* / amount_desc / profit_desc 的排序键本期缺席
+ * （估值源 BLOCKED、账本未接线），按「null 排末」退化为自选存储序。 */
+const FUNDS_SORTS = ["manual", "nav_date", "estimate_change_desc", "estimate_change_asc", "amount_desc", "profit_desc", "name"];
+/* fundDetail 的 NAV 历史窗枚举（契约 §3 range?≤3年；桥侧冻结值域，fund.nav.history 准入后映射 from/to）。 */
+const FUND_NAV_RANGES = ["1m", "3m", "6m", "1y", "2y", "3y"];
+const FUND_DETAIL_TABS = ["overview", "holdings", "profile"];
 const PROBE_CAPABILITIES = ["quote.latest", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed",
   "news.search", "macro.series", "fundamental.snapshot"];
 const PROBE_COOLDOWN_MS = 60000;   // probe 用户显式冷却：冷却内 rate_limit
@@ -567,6 +581,7 @@ function normalizeMarketConfig(values) {
       market_chip_instrument: chipInstrument,
       market_chip_mode: chipMode,
       market_color_mode: colorMode,
+      market_privacy_mode: boolKey("market_privacy_mode", false),   // 契约 §6：非法按 false；写路径＝portfolio.privacy.set 动作 / 主进程域（M1 只读）
       market_refresh_base_seconds: refreshBase,
       market_providers: providers,
       market_provider_consents: consents,
@@ -750,7 +765,18 @@ const SNAPSHOT_PARAMS = Object.freeze({
   macro: ["scope"],
   settings: [],
   diagnostics: [],
+  /* LeekFund 线（契约 §3，2026-12-16）：三分节入参白名单，逐字段按契约表。 */
+  funds: ["group", "keyword", "sort", "offset", "limit"],
+  fundDetail: ["instrumentId", "range", "tab"],
+  dataCenter: ["list", "date", "instrumentId", "offset", "limit"],
 });
+/* "YYYY-MM-DD" 严格校验＋日历核验（2026-02-30 这类假日期拒绝；与引擎 core/08 mktFundDateOf 同口径）。 */
+function isoDateStr(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v == null ? "" : v));
+  if (!m) return null;
+  const ts = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(ts).toISOString().slice(0, 10) === `${m[1]}-${m[2]}-${m[3]}` ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
 function validateSnapshotInput(section, params) {
   const canon = SECTION_ALIASES[section] || section;
   if (!SNAPSHOT_SECTIONS.includes(canon)) return "section";
@@ -815,6 +841,25 @@ function validateSnapshotInput(section, params) {
       break;
     case "macro":
       if (p.scope !== "curve") return "scope";
+      break;
+    case "funds":
+      if (p.group !== undefined && !(p.group === "all" || str(p.group, 32))) return "group";
+      if (p.keyword !== undefined && !str(p.keyword, 64)) return "keyword";
+      if (p.sort !== undefined && !oneOf(p.sort, FUNDS_SORTS)) return "sort";
+      if (p.offset !== undefined && !int(p.offset, 0, 1000)) return "offset";
+      if (p.limit !== undefined && !int(p.limit, 1, 100)) return "limit";   // R1-A09 C4：上限冻结 100（512KB 投影安全余量 4×）
+      break;
+    case "fundDetail":
+      if (typeof p.instrumentId !== "string" || !FUND_ID_RE.test(p.instrumentId)) return "instrumentId";   // 场外基金身份 = fund:CN:<6位数字>（LK-02）
+      if (p.range !== undefined && !oneOf(p.range, FUND_NAV_RANGES)) return "range";
+      if (p.tab !== undefined && !oneOf(p.tab, FUND_DETAIL_TABS)) return "tab";
+      break;
+    case "dataCenter":
+      if (typeof p.list !== "string" || DC_LISTS.indexOf(p.list) < 0) return "list";   // 未知 list → invalid-input, detail:list（契约 §11）
+      if (p.date !== undefined && !isoDateStr(p.date)) return "date";
+      if (p.instrumentId !== undefined && (typeof p.instrumentId !== "string" || !ID_RE.test(p.instrumentId))) return "instrumentId";
+      if (p.offset !== undefined && !int(p.offset, 0, 10000)) return "offset";
+      if (p.limit !== undefined && !int(p.limit, 1, 50)) return "limit";
       break;
     default:
       break;
@@ -1941,6 +1986,20 @@ function createMarketMount(ctx, deps) {
     if (vs.page === "news" || vs.news === true) {
       specs.push({ kind: "news", visibility: "visible", capabilities: ["news.feed"], ids: [], params: { "news.feed": { limit: 20 } }, fastIds: [], expiresAt: lease });
     }
+    /* LeekFund 需求族（契约 §7，2026-12-16）：基金页可见 → fund.nav.latest（披露 TTL）；数据中心可见 →
+     * disclosure.list（带当前 list）。引擎可排程表尚未含这两能力时 subscribe 过滤后拒收（diag 计数，
+     * 下次调用再试）——与既有「镜像被拒」同机制；隐藏即停由 specs 重建自然摘除。 */
+    if (vs.funds === true) {
+      const fundIds = uniqueIds((vs.rows || []).filter((id) => FUND_ID_RE.test(id))).slice(0, 32);
+      if (fundIds.length) {
+        specs.push({ kind: "funds", visibility: "visible", capabilities: ["fund.nav.latest"], ids: fundIds,
+          params: { "fund.nav.latest": { instrumentIds: fundIds } }, fastIds: [], expiresAt: lease });
+      }
+    }
+    if (vs.dc && typeof vs.dc.list === "string") {
+      specs.push({ kind: "dc", visibility: "visible", capabilities: ["disclosure.list"], ids: [],
+        params: { "disclosure.list": { list: vs.dc.list } }, fastIds: [], expiresAt: lease });
+    }
     return specs;
   }
   function resubscribeView(vs, force) {
@@ -2451,6 +2510,182 @@ function createMarketMount(ctx, deps) {
       revision: wl.revision, groups, items: rows, breadth: breadthOf(rows),
       limits: { watchlistMax: WATCHLIST_MAX, highFreqMax: HIGH_FREQ_MAX, groupsMax: GROUPS_MAX } } });
   }
+
+  /* ============================================ LeekFund 三分节投影（契约 §3，2026-12-16）============================================
+   * 源门：引擎在册路由（describeRegistry）无对应能力源 → 整节 unavailable+detail:no-source（人话词条在视图词典）。
+   * 数据：逐块经引擎查询、六元信封透传（引擎 query 面对新能力 fail-closed 时块自带原错误，不造数）。
+   * 隐私门：market_privacy_mode 开 → 金额/盈亏字段 null+masked（账本线接入前份额/成本本就恒 null，读数接口留此）。 */
+
+  /* 在册路由里某能力的源数（登记表不可用 → 0，fail-closed）。 */
+  function routeCountOf(cap) {
+    const reg = registryNow();
+    const routes = reg && reg.routes ? reg.routes : null;
+    return routes && Array.isArray(routes[cap]) ? routes[cap].length : 0;
+  }
+
+  /* 估值块（契约 §3：与正式 NAV 分列、永不互相冒充）：fund.estimate 无批量端点整能力 BLOCKED（LK-11 B1）→
+   * 本期恒 estimateAvailable:false + 人话原因码（词典词条挂 V1）。 */
+  function estimateBlockAbsent() {
+    return { estimatedNav: null, changePercent: null, estimateTime: null, source: null, method: null, baseNavDate: null,
+      estimateAvailable: false, estimateReason: "estimate-no-source" };
+  }
+
+  /* 隐私门下的金额/盈亏占位（字段本波缺席语义＝账本未接线恒 null；隐私开 → null+masked）。 */
+  function fundPrivacyBlocks(privacyOn) {
+    return privacyOn
+      ? { fundAmounts: { masked: true, shares: null, cost: null, currency: null },
+          pnl: { masked: true, todayProfit: null, holdingProfit: null, todayRate: null } }
+      : { fundAmounts: { shares: null, cost: null, currency: null },
+          pnl: { todayProfit: null, holdingProfit: null, todayRate: null } };
+  }
+
+  /* funds 分节（基金页）：
+   * 行投影＝watch 行形状（rowOf）＋ fund 块（正式 NAV；estimate 恒缺席）；
+   * nav 批量走引擎 fund.nav.latest（≤32/片，引擎侧缓存），行内不合并别行的值。
+   * 排序：nav_date/name 真排序；estimate_*、amount_desc、profit_desc 的键本期缺席 → null 排末＝存储序。 */
+  async function fundNavBlocks(ids) {
+    const out = new Map();
+    for (let i = 0; i < ids.length; i += 32) {
+      const part = ids.slice(i, i + 32);
+      const res = await queryEngine({ capability: "fund.nav.latest", params: { instrumentIds: part } });
+      const navs = res && res.data && Array.isArray(res.data.navs) ? res.data.navs : [];
+      const fails = res && res.data && Array.isArray(res.data.failures) ? res.data.failures : [];
+      const byId = new Map();
+      for (const n of navs) if (n && typeof n.instrumentId === "string") byId.set(n.instrumentId, n);
+      const failById = new Map();
+      for (const f of fails) if (f && typeof f.instrumentId === "string") failById.set(f.instrumentId, f);
+      for (const id of part) {
+        const nav = byId.get(id);
+        if (nav) { out.set(id, { data: nav, source: srcOf(res.source), timing: timingOf(res.timing), quality: res.quality || null, error: null }); continue; }
+        const f = failById.get(id);
+        const err = f ? errOf(f) : (res && res.error ? errOf(res.error) : { code: "unavailable" });
+        out.set(id, { data: null, source: srcOf(res && res.source), timing: timingOf(res && res.timing), quality: (res && res.quality) || null, error: err });
+      }
+    }
+    return out;
+  }
+  async function sectionFunds(p) {
+    if (!routeCountOf("fund.nav.latest")) return failEnvelope("funds", p, { code: "unavailable", detail: "no-source" });
+    const zh = locale !== "en-US";
+    const wl = cfg.market_watchlist;
+    const kw = String(p.keyword || "").trim().toLowerCase();
+    let items = wl.items.filter((id) => FUND_ID_RE.test(id));
+    if (p.group && p.group !== "all") {
+      const members = wl.memberships[p.group];
+      items = Array.isArray(members) ? items.filter((id) => members.indexOf(id) >= 0) : [];
+    }
+    if (kw) items = items.filter((id) => hayOf(instrumentOf(id), id).includes(kw));
+    const sort = p.sort || "manual";
+    const offset = p.offset || 0, limit = p.limit || 50;
+    let page;
+    let navs;
+    if (sort === "nav_date") {
+      navs = await fundNavBlocks(items);   // 按净值日排序要先有全量 NAV
+      const key = (id) => { const b = navs.get(id); return b && b.data && b.data.navDate ? b.data.navDate : ""; };
+      const ordered = items.slice().sort((a, b) => (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0));   // desc，缺失排末
+      page = ordered.slice(offset, offset + limit);
+    } else if (sort === "name") {
+      const nameKey = (id) => nameOf(instrumentOf(id), id)[zh ? "zh" : "en"];
+      page = items.slice().sort((a, b) => (nameKey(a) < nameKey(b) ? -1 : nameKey(a) > nameKey(b) ? 1 : 0)).slice(offset, offset + limit);
+      navs = await fundNavBlocks(page);
+    } else {
+      page = items.slice(offset, offset + limit);   // manual 与缺席键的排序：自选存储序（null 排末）
+      navs = await fundNavBlocks(page);
+    }
+    const privacyOn = cfg.market_privacy_mode === true;
+    const rows = page.map((id) => {
+      const row = rowOf(id, null, { groups: true });
+      const nav = navs.get(id);
+      const navData = nav && nav.data && typeof nav.data === "object" ? nav.data : null;
+      row.fund = Object.assign({
+        navDate: navData ? navData.navDate : null,
+        navPublishedAt: navData && Number.isFinite(navData.navPublishedAt) ? navData.navPublishedAt : null,
+        unitNav: navData ? navData.unitNav : null,
+        accumulatedNav: navData ? navData.accumulatedNav : null,
+        per10kYield: navData ? navData.per10kYield : null,
+        sevenDayAnnualized: navData ? navData.sevenDayAnnualized : null,
+        currency: navData && navData.currency != null ? navData.currency : null,
+        // 估值块与正式 NAV 分列：本期整体缺席（estimate 恒 null；estimateAvailable:false＋人话原因码）
+        estimate: null, estimateAvailable: false, estimateReason: "estimate-no-source",
+        source: srcOf(nav && nav.source), timing: timingOf(nav && nav.timing),
+        quality: (nav && nav.quality) || null, error: errOf(nav && nav.error),
+      }, fundPrivacyBlocks(privacyOn));
+      return row;
+    });
+    return envelope("funds", p, { data: { group: p.group || "all", keyword: kw, sort, page: { offset, limit, total: items.length },
+      revision: wl.revision, items: rows } });
+  }
+
+  /* fundDetail 分节（基金详情）：instrument＋nav（形状冻结：nav 字段＋六元）＋estimate（缺席块）＋history／
+   * holdings（fund.nav.history / fund.holdings 无在册源 → 块级 unsupported:no-source，不造历史）＋profile（tab=profile 才取）；
+   * clock：场外基金无盘中时钟 → null。 */
+  async function sectionFundDetail(p) {
+    if (!routeCountOf("fund.nav.latest") && !routeCountOf("fund.profile")) {
+      return failEnvelope("fundDetail", p, { code: "unavailable", detail: "no-source" });
+    }
+    const id = p.instrumentId;
+    const ins = instrumentOf(id);
+    if (!ins) return failEnvelope("fundDetail", p, { code: "unsupported", detail: "unknown-instrument" });
+    const tab = p.tab || "overview";
+    const navEnv = (await fundNavBlocks([id])).get(id);
+    const navData = navEnv && navEnv.data && typeof navEnv.data === "object" ? navEnv.data : null;
+    const nav = Object.assign({
+      navDate: navData ? navData.navDate : null,
+      navPublishedAt: navData && Number.isFinite(navData.navPublishedAt) ? navData.navPublishedAt : null,
+      unitNav: navData ? navData.unitNav : null,
+      accumulatedNav: navData ? navData.accumulatedNav : null,
+      per10kYield: navData ? navData.per10kYield : null,
+      sevenDayAnnualized: navData ? navData.sevenDayAnnualized : null,
+      currency: navData && navData.currency != null ? navData.currency : null,
+      source: srcOf(navEnv && navEnv.source), timing: timingOf(navEnv && navEnv.timing),
+      quality: (navEnv && navEnv.quality) || null, error: errOf(navEnv && navEnv.error),
+    });
+    const data = {
+      instrument: { instrumentId: id, symbol: ins.symbol, name: nameOf(ins, id), kind: ins.kind, group: ins.group, exchange: ins.exchange,
+        region: ins.region, currency: ins.currency, quoteUnit: ins.quoteUnit,
+        precision: Number.isInteger(ins.precision) ? ins.precision : 2, custom: ins.custom === true,
+        frequency: ins.frequency != null ? ins.frequency : null },
+      nav,
+      estimate: estimateBlockAbsent(),
+      history: { points: [], source: { providerId: null, fallbackFrom: [] }, timing: timingOf(null), quality: null,
+        error: { code: "unsupported", detail: "no-source" } },   // fund.nav.history 无冒烟端点：无在册源（如实，不插值不造历史）
+      clock: null,
+    };
+    if (tab === "profile") {
+      const profRes = await queryEngine({ capability: "fund.profile", instrumentId: id, params: { instrumentId: id } });
+      const prof = profRes && profRes.data && isPlainObject(profRes.data) ? (isPlainObject(profRes.data.profile) ? profRes.data.profile : profRes.data) : null;
+      data.profile = { data: prof, source: srcOf(profRes && profRes.source), timing: timingOf(profRes && profRes.timing),
+        quality: (profRes && profRes.quality) || null, error: errOf(profRes && profRes.error) };
+    }
+    if (tab === "holdings") {
+      data.holdings = { asOf: null, coverage: null, rows: [], source: { providerId: null, fallbackFrom: [] }, timing: timingOf(null), quality: null,
+        error: { code: "unsupported", detail: "no-source" } };   // fund.holdings 未登记：报告期持仓缺席
+    }
+    return envelope("fundDetail", p, { data });
+  }
+
+  /* dataCenter 分节（数据中心）：list 必填（8 值枚举，挂载校验已拒枚举外）；单列表单块透传。
+   * 在册源只有 lhb / dazong（其余子列表引擎按 unsupported 收场，如实透传，不谎报可用）。 */
+  async function sectionDataCenter(p) {
+    if (!routeCountOf("disclosure.list")) return failEnvelope("dataCenter", p, { code: "unavailable", detail: "no-source" });
+    const params = { list: p.list, offset: p.offset || 0, limit: p.limit || 20 };
+    if (p.date !== undefined) params.date = p.date;
+    if (p.instrumentId !== undefined) params.instrumentId = p.instrumentId;
+    const res = await queryEngine({ capability: "disclosure.list", params });
+    const d = res && isPlainObject(res.data) ? res.data : null;
+    if (!d || !Array.isArray(d.rows)) {
+      return failEnvelope("dataCenter", p, (res && errOf(res.error)) || { code: "unavailable" });
+    }
+    return envelope("dataCenter", p, { data: {
+      list: typeof d.list === "string" ? d.list : p.list,
+      date: typeof d.date === "string" ? d.date : (p.date !== undefined ? p.date : null),
+      rows: d.rows,
+      page: { offset: params.offset, limit: params.limit, total: Number.isFinite(d.total) ? d.total : null },
+      sources: res.source && res.source.providerId != null ? [res.source.providerId] : [],
+      coverage: null,   // 覆盖口径＝披露服务已实现子列表；引擎装配披露服务前如实 null（不冒充全 8 类）
+    } });
+  }
+  /* ============================================ LeekFund 三分节投影结束 ============================================ */
 
   /* 图表区块：分时线 / K 线 / 宏观观测序列；保底（error 与 data 并存）保留序列并带 stale 质量。 */
   function buildChartBlock(o) {
@@ -2984,6 +3219,9 @@ function createMarketMount(ctx, deps) {
       case "calendar": return sectionCalendar(params);
       case "news": return sectionNews(params);
       case "macro": return sectionMacro();
+      case "funds": return sectionFunds(params);
+      case "fundDetail": return sectionFundDetail(params);
+      case "dataCenter": return sectionDataCenter(params);
       default: return failEnvelope(section, params, { code: "invalid-input", detail: "section" });
     }
   }
@@ -3467,6 +3705,10 @@ function createMarketMount(ctx, deps) {
           if (!isPlainObject(w) || !isInt(w.fromMs, 0, 4102444800000) || !isInt(w.toMs, 1, 4102444800000) || w.toMs <= w.fromMs) return badInput("calendar");
         }
         if (a.news !== undefined && typeof a.news !== "boolean") return badInput("news");
+        /* LeekFund 需求族（契约 §7，2026-12-16）：funds?:boolean、dc?:{list}；rows 继续承载 instrumentId
+         * （fund:CN:* 按 LK-04 形态自识别，ID_RE 字符集本就放行）。 */
+        if (a.funds !== undefined && typeof a.funds !== "boolean") return badInput("funds");
+        if (a.dc !== undefined && (!isPlainObject(a.dc) || typeof a.dc.list !== "string" || DC_LISTS.indexOf(a.dc.list) < 0)) return badInput("dc");
         const vs = call && call.view && typeof call.view.id === "string" ? views.get(call.view.id) : null;
         if (vs) {
           vs.visible = a.visible;
@@ -3476,6 +3718,8 @@ function createMarketMount(ctx, deps) {
           vs.rows = Array.isArray(a.rows) ? Array.from(new Set(a.rows)) : [];
           vs.calendar = isPlainObject(a.calendar) ? { fromMs: a.calendar.fromMs, toMs: a.calendar.toMs } : null;
           vs.news = a.news === true;
+          vs.funds = a.funds === true;
+          vs.dc = isPlainObject(a.dc) ? { list: a.dc.list } : null;
           if (engine.active) resubscribeView(vs);
         }
         return { ok: true };
@@ -3596,6 +3840,17 @@ function createMarketMount(ctx, deps) {
           specs.push({ scope: "calendar", fromMs: w.fromMs, toMs: w.toMs }, { scope: "news" });
         } else if (a.scope === "macro") {
           for (const t of CURVE_TENORS) specs.push({ scope: "macro", instrumentId: t[2] });   // 曲线＝全部期限
+        } else if (a.scope === "funds") {
+          // LeekFund（契约 §4）：基金页刷新＝当前可见基金行（入参给 ids 或视图最近上报行，非 fund 形态剔除）
+          const ids = Array.isArray(a.instrumentIds) ? a.instrumentIds : (vs ? vs.rows : []);
+          const fundIds = Array.from(new Set(ids.filter((x) => FUND_ID_RE.test(x)))).slice(0, 64);
+          if (fundIds.length) specs.push({ scope: "funds", instrumentIds: fundIds });
+        } else if (a.scope === "dataCenter") {
+          if (typeof a.list !== "string" || DC_LISTS.indexOf(a.list) < 0) return badInput("list");
+          if (a.date !== undefined && !isoDateStr(a.date)) return badInput("date");
+          const spec = { scope: "dataCenter", list: a.list };
+          if (a.date !== undefined) spec.date = a.date;
+          specs.push(spec);
         }
         try {
           // 绕 TTL 不绕预算 / 熔断；只请求当前页 / 当前周期
@@ -3722,7 +3977,7 @@ function createMarketMount(ctx, deps) {
         entry: "./extension-view-market.js",
         onDidOpen(view) {
           try {
-            views.set(view.id, { view, visible: false, page: "", detail: null, rows: [], calendar: null, news: false, reportedAt: 0, subs: new Map(), key: "", mode: "background" });
+            views.set(view.id, { view, visible: false, page: "", detail: null, rows: [], calendar: null, news: false, funds: false, dc: null, reportedAt: 0, subs: new Map(), key: "", mode: "background" });
             if (typeof view.onDidClose === "function") {
               view.onDidClose(() => {
                 try {
