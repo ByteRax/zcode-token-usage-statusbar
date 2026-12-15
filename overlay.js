@@ -17648,7 +17648,7 @@ var ZU_PATCH_VERIFIED_HOSTS = {
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          
 var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];
-var ZU_PATCH_EXPERIMENT_IDS = ["pace", "cv", "quiet", "backfill", "stormGuard"];
+var ZU_PATCH_EXPERIMENT_IDS = ["pace", "quiet", "backfill", "stormGuard"];
 
 var ZU_PATCH_ORDER = [];            
 var ZU_PATCH_STATUS = {};           
@@ -18941,8 +18941,7 @@ function zuPatchShareActiveNow() {
 var ZU_PATCH_CSS_TEXT =
   '[data-zu-patch-mask="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
   '[data-zu-patch-paneSwitch="1"] [data-panel]:has([data-workspace-side-frame="true"]){transition-duration:0s !important}' +
-  '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
-  '[data-zu-patch-cv="1"] [data-v4-turn-unit="true"]:not([data-v4-running-live-tail]) [data-row-id]{content-visibility:auto;contain-intrinsic-size:auto 160px}';
+  '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}';
 var ZU_PATCH_STYLE_EL = null;
 
 function zuPatchStyleEnsure() {
@@ -19646,7 +19645,6 @@ function zuPatchTeardownAll(reason) {
   zuPatchStyleRemove();
   zuPatchMaskProbeReset();    
   zuPatchRootAttr("mask", false);
-  zuPatchRootAttr("cv", false);
   zuPatchStampAll("off", String(reason || ""));
 }
 
@@ -19674,7 +19672,6 @@ function zuPatchDirectGate(id) {
 
 
 
-var ZU_PATCH_TURN_UNIT_SEL = '[data-v4-turn-unit="true"]';
 
 function zuPatchLoafSupported() {
   try {
@@ -19753,11 +19750,6 @@ function zuPatchProbe(patchId) {
       out.detail = m.el ? "mask-style-unreadable" : "message-layer-missing";
       return out;
     }
-    if (patchId === "cv") {
-      if (!zuPatchQueryOne(ZU_PATCH_TURN_UNIT_SEL)) { out.detail = "turn-unit-missing"; return out; }
-      out.applicable = true; out.detail = "ok";
-      return out;
-    }
     if (patchId === "timer") {
       var gS = zuPatchInstallWrapGate(window, "setTimeout");
       if (gS) { out.applicable = false; out.detail = gS; return out; }
@@ -19787,6 +19779,9 @@ function zuPatchProbesAll() {
 }
 
 function zuPatchSync() {
+  
+
+  zuPatchRootAttr("cv", false);
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
   zuPatchBoot();
@@ -19959,23 +19954,6 @@ function zuPatchSync() {
   } else {
     zuPatchPaneSwitchProbeRelease();
     zuPatchStatusState("paneSwitch", "off", "");
-  }
-
-   
-  if (zuPatchWants("cv")) {
-    if (!zuPatchDirectGate("cv")) {
-      zuPatchRootAttr("cv", false);
-    } else if (!zuPatchQueryOne(ZU_PATCH_TURN_UNIT_SEL)) {
-      zuPatchStatusState("cv", "unverified", "selector-missing");
-      zuPatchRootAttr("cv", false);
-    } else {
-      zuPatchStyleEnsure();
-      zuPatchRootAttr("cv", true);
-      zuPatchStatusState("cv", "applied", "");
-    }
-  } else {
-    zuPatchRootAttr("cv", false);
-    zuPatchStatusState("cv", "off", "");
   }
 
    
@@ -49209,7 +49187,7 @@ function zuMuAnchorKeyDown(e) {
   var ZU_RC_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "jump", "timer", "anchor"];
   var ZU_RC_OBS_OFF = { timer: true, anchor: true };
    
-  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill", "stormGuard"];
+  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "quiet", "backfill", "stormGuard"];
   var ZU_RC_PATCH_REGULAR = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];   
   var ZU_RC_COLLECT_SEC = [1, 3, 5, 10, 30];
   var ZU_RC_LOG_MB = [20, 50, 100, 200];
@@ -49626,7 +49604,6 @@ var ZU_RC_MIG_RULES = [
   { k: "paneHoldOn", st: "off", dst: "patches.paneHold", zh: "面板常开保护（补丁）" },
   { k: "refocusGuardOn", st: "off", dst: "patches.refocus", zh: "回前台保护（补丁）" },
   { k: "loadOlderPaceOn", st: "off", dst: "patches.pace", zh: "大会话翻页降频（实验）" },
-  { k: "turnContentVisOn", st: "off", dst: "patches.cv", zh: "长回合渲染减负（实验）" },
   { k: "panelQuietOn", st: "off", dst: "patches.quiet", zh: "面板进一步合并（实验）" },
   { k: "switchBackfillPageOn", st: "off", dst: "patches.backfill", zh: "切换后大页补页（实验）" },
   { k: "stormGuardOn", st: "off", dst: "patches.stormGuard", zh: "连续卡顿时放慢刷新（实验，上游 v0.4.6 新增键）" },
@@ -50518,8 +50495,8 @@ function zuRcAbTemplateHtml() {
     '<ul>' +
     '<li>' + zuRcEsc(L("每组重复 ≥3 次；记录原始样本、样本数、P50 / P95 / max 及波动。", "≥3 runs per group; record raw samples, counts, P50/P95/max and variance.")) + '</li>' +
     '<li>' + zuRcEsc(L("基线为同一真实宿主，不使用无头浏览器代替；不同时开启原 lagfix 与本插件补丁。", "Baseline is the same real host, never headless Chrome; upstream lagfix and local patches never run at the same time.")) + '</li>' +
-    '<li>' + zuRcEsc(L("实验收益门禁（参考上游，非当前结果）：翻页降频 / 屏外减负 / 面板进一步合并核心指标可重复改善 ≥20%；切换后大页补页按每 1000 实际新增行：调用次数下降 ≥30%，总耗时下降 ≥20% 或滚动 P95 / 长任务下降 ≥10%；切换后 2s 帧退化 ≤10%，顶部空白 ≤300ms，锚点漂移 ≤48px，DOM 峰值增加 ≤20%。",
-      "Gains gate (upstream reference, not current results): pace/cv/quiet core metrics repeatable ≥20%; switch backfill per 1000 real rows: calls −≥30%, total time −≥20% or scroll P95 / long tasks −≥10%; 2s post-switch frame regression ≤10%, blank top ≤300ms, anchor drift ≤48px, DOM peak +≤20%.")) + '</li>' +
+    '<li>' + zuRcEsc(L("实验收益门禁（参考上游，非当前结果）：翻页降频 / 面板进一步合并核心指标可重复改善 ≥20%；切换后大页补页按每 1000 实际新增行：调用次数下降 ≥30%，总耗时下降 ≥20% 或滚动 P95 / 长任务下降 ≥10%；切换后 2s 帧退化 ≤10%，顶部空白 ≤300ms，锚点漂移 ≤48px，DOM 峰值增加 ≤20%。",
+      "Gains gate (upstream reference, not current results): pace/quiet core metrics repeatable ≥20%; switch backfill per 1000 real rows: calls −≥30%, total time −≥20% or scroll P95 / long tasks −≥10%; 2s post-switch frame regression ≤10%, blank top ≤300ms, anchor drift ≤48px, DOM peak +≤20%.")) + '</li>' +
     '<li>' + zuRcEsc(L("监控自身开销门禁：整机 CPU 增量 <0.5 个百分点，普通 UI 更新 P95 <4ms，缓存有界（数 MB 内），≥30 分钟无持续增长。",
       "Overhead gate: <0.5pp total CPU delta, UI update P95 <4ms, bounded caches (a few MB), no growth for ≥30min.")) + '</li>' +
     '<li>' + zuRcEsc(L("收益与正确性门禁须同时通过；未达标保持实验默认关闭，不修改测量口径达标，不作收益宣传。",
@@ -50984,8 +50961,6 @@ var ZU_RC_PATCHES = [
     "回前台 120ms 合并积压补发、700ms 参考 400ms 下限；不重复补发、不遮挡首屏、不丢焦点。", "On refocus, coalesces backlog for 120ms with a 700ms reference window; no duplicate flushes, no first-screen occlusion, focus preserved."],
   ["pace", true, "大会话翻页降频", "Large-session pacing",
     ">3000 行时自动补页最短 600ms，首调与挂载初期豁免；可能需再次滚动，不永久丢分页。", "Above 3000 rows, automatic backfill waits at least 600ms (first call and mount warm-up exempt); may need scrolling again, pagination never lost permanently."],
-  ["cv", true, "长回合渲染减负", "Long-turn render relief",
-    "仅屏外、非生成中的消息块跳过绘制（content-visibility），高度占位不变；需验证搜索、选择、复制与锚点。", "Skips painting only off-screen, non-generating message blocks (content-visibility) with heights reserved; search, selection, copy and anchors need verification."],
   ["quiet", true, "面板进一步合并", "Deeper panel coalescing",
     "面板期通知参考下限 300→400ms；有额外显示延迟，不复制旧角标定位。", "Raises the panel-period notice floor from 300 to 400ms (reference); adds display latency, no legacy badge positioning."],
   ["backfill", true, "切换后大页补页", "Post-switch larger backfill",
@@ -64460,7 +64435,7 @@ function zuRcTopMenuKey(e) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v797";   // v796 old → v797 new（账号管家支持团队套餐：团队选择只读签发链与 monitor ?type=2、快照切换随存并还原团队选择、胶囊团队 5 小时窗标签）
+    var VERSION = "v798";   // v797 old → v798 new（长回合渲染减负 cv 补丁退役：实测为负向优化，设置项 / 报告行 / CSS / 探测与生效分支 / ID 名单全清，同步开头幂等摘旧代残留根属性）
     
 
 

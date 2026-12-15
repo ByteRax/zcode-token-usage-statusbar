@@ -17,7 +17,7 @@ const METRICS = RC_IDS.map((id) => ({
   scopes: (id === 'temperature' || id === 'battery') ? ['system'] : ['system', 'electron', 'plugin'],
   unit: { system: 'percent', electron: 'percent', plugin: 'percent' },
 }));
-const PATCH_KEYS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill'];
+const PATCH_KEYS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill'];
 const OBS_KEYS = ['frame', 'longtask', 'laf', 'lafCtx', 'dom', 'scroll', 'input', 'session', 'older', 'switch', 'pane', 'browser', 'internal', 'timer', 'anchor'];
 const REASON_TEXT = { 'no-sensor': '无传感器', 'no-electron': '无 Electron', 'selector-mismatch': '选择器失配' };
 
@@ -559,7 +559,7 @@ test('迁移 apply：只写白名单且补丁一律关，返回 applied/skipped'
     assert.ok(appliedKeys.indexOf(k) >= 0, 'applied contains ' + k);
   }
   const skippedKeys = res.skipped.map((s) => s.key);
-  for (const k of ['badgeText', 'badgeMode', 'autoUpdateCheckOn', 'badgeVisible', 'loadOlderPageLimitOn', 'someUnknown']) {
+  for (const k of ['badgeText', 'badgeMode', 'autoUpdateCheckOn', 'badgeVisible', 'loadOlderPageLimitOn', 'someUnknown', 'turnContentVisOn']) {
     assert.ok(skippedKeys.indexOf(k) >= 0, 'skipped contains ' + k);
   }
 });

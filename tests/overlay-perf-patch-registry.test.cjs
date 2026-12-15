@@ -282,7 +282,7 @@ test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收�
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.0.0 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.0.0 上均衡可选');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'cv', 'quiet', 'backfill', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
   // 除 4.0.0 与 4.1.2 外没有别的版本被登记（其它 ZCode 版本一律按未验收处理）
   for (const v of ['4.0.1', '3.19.0', '4.0', '4.0.0-beta', '4.1', '4.1.1', '']) {
     sb.window.__zusagePluginState = { hostVersion: v };
@@ -315,7 +315,7 @@ test('文件内登记表：ZCode 4.2.0 登记同 4.0.0 七项（2026-12-08 Windo
   assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
   assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
 });
 
 test('文件内登记表：ZCode 4.2.1 登记同 4.2.0 七项（2026-12-14 Windows 活窗真机验收），均衡集合恰为这七项', () => {
@@ -329,7 +329,7 @@ test('文件内登记表：ZCode 4.2.1 登记同 4.2.0 七项（2026-12-14 Windo
   assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
   assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
   // 只认与宿主上报（app.getVersion()）完全相等的版本串：4.2.x 的其它写法与更新的版本不沾光
   for (const v of ['4.2', '4.2.1.11467', '4.2.2', '4.3.0']) {
     sb.window.__zusagePluginState = { hostVersion: v };
@@ -341,7 +341,7 @@ test('文件内登记表：ZCode 4.2.1 登记同 4.2.0 七项（2026-12-14 Windo
 test('登记表守卫：所有版本条目的 id 都是真实补丁 id（防手改拼错静默失效）', () => {
   /* VERIFIED_HOSTS 是手工维护的数据表：拼错一个 id 会在 balancedAvailable 仍为真时静默少一项
    * 保护（如 throttle→throttl）。这里静态解析分片源码，逐条对照真实补丁 id 全集。 */
-  const KNOWN = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard'];
+  const KNOWN = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
   const src = readOverlayPart('05-perf-patch-registry.js');
   const table = src.slice(src.indexOf('ZU_PATCH_VERIFIED_HOSTS = {'), src.indexOf('};', src.indexOf('ZU_PATCH_VERIFIED_HOSTS = {')));
   const entryRe = /"([0-9][^"]*)":\s*\[([^\]]*)\]/g;

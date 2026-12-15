@@ -160,7 +160,7 @@ function makePane(store, opts = {}) {
 /* ---------- 环境装载：两个分片同闭包 ---------- */
 function baseCfg() {
   const patches = {};
-  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill']) patches[id] = false;
+  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill']) patches[id] = false;
   return { throttleMs: 120, protectionMode: 'custom', enabled: true, patches, observations: { timer: false } };   // enabled = 资源中心总开关
 }
 
@@ -253,9 +253,9 @@ function notify(store) {
   for (const cb of store._listeners.slice()) cb();
 }
 
-const ALL_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard', 'timer'];
+const ALL_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer'];
 
-test('默认全关：sync 后 15 项 off、window 定时器与 store 逐字节未动', () => {
+test('默认全关：sync 后 14 项 off、window 定时器与 store 逐字节未动', () => {
   const env = makeEnv({});
   const origTimeout = env.sb.setTimeout;
   env.f.sync();
@@ -266,6 +266,22 @@ test('默认全关：sync 后 15 项 off、window 定时器与 store 逐字节�
   }
   assert.equal(env.sb.window.setTimeout, origTimeout, 'T1 未安装');
   assert.equal(env.doc.querySelector('div'), null);
+});
+
+test('cv 补丁已退役：旧代遗留的根属性在每次 sync 开头被摘除（stale / 移动模式 / 总开关关也都摘）', () => {
+  const setups = [
+    ['正常', () => { }],
+    ['stale', (env) => { env.sb.stale = () => true; }],
+    ['移动模式', (env) => { env.sb.__zusageMobileMode = true; }],
+    ['总开关关', (env) => { env.cfg.enabled = false; }],
+  ];
+  for (const [name, setup] of setups) {
+    const env = makeEnv({});
+    setup(env);
+    env.doc._attrs['data-zu-patch-cv'] = '1';   /* 旧代没走撤场就被换掉时的残留 */
+    env.f.sync();
+    assert.equal(env.doc._attrs['data-zu-patch-cv'], undefined, name + '：根属性摘除');
+  }
 });
 
 test('主开关关 / 移动模式：请求了补丁也全撤', () => {
@@ -1038,18 +1054,16 @@ test('T1：window 定时器被冻结 → unverified timer-frozen，引用不变'
   Object.defineProperty(env.sb.window, 'setTimeout', { value: origTimeout, writable: true, configurable: true });
 });
 
-test('CSS 补丁：mask 属性 + 常量 style + 180ms 恢复；选择器失配 unverified；cv on/off；paneSwitch 420ms', () => {
+test('CSS 补丁：mask 属性 + 常量 style + 180ms 恢复；选择器失配 unverified；paneSwitch 420ms', () => {
   const env = makeEnv({});
   env.msgLayer = { tag: 'layer', __maskImage: 'linear-gradient(black, transparent)' };   /* v0.4.6：宿主仍有渐隐遮罩 */
   env.turnUnit = { tag: 'turn' };
   env.cfg.patches.mask = true;
-  env.cfg.patches.cv = true;
   env.f.sync();
   assert.equal(statusOf(env, 'mask').appliedState, 'applied');
-  assert.equal(statusOf(env, 'cv').appliedState, 'applied');
   assert.ok(env.doc.styleEl(), 'style 已注入');
-  assert.ok(env.doc.styleEl().textContent.indexOf('content-visibility:auto') >= 0);
-  assert.equal(env.doc._attrs['data-zu-patch-cv'], '1');
+  assert.ok(env.doc.styleEl().textContent.indexOf('content-visibility') < 0, 'cv 规则已退役');
+  assert.ok(env.doc.styleEl().textContent.indexOf('data-zu-patch-cv') < 0, 'cv 根属性选择器已退役');
   const scroll = env.docOn('scroll');
   assert.ok(scroll.length >= 1);
   scroll[0]({ target: { matches: (sel) => sel.indexOf('data-v4-timeline-scroll') >= 0 } });
@@ -1060,11 +1074,9 @@ test('CSS 补丁：mask 属性 + 常量 style + 180ms 恢复；选择器失配 u
   // 选择器失配
   const env2 = makeEnv({});
   env2.cfg.patches.mask = true;
-  env2.cfg.patches.cv = true;
   env2.f.sync();
   assert.equal(statusOf(env2, 'mask').appliedState, 'unverified');
   assert.equal(statusOf(env2, 'mask').reason, 'selector-missing');
-  assert.equal(statusOf(env2, 'cv').reason, 'selector-missing');
   assert.equal(env2.doc.styleEl(), null, '无补丁生效不注 style');
   // paneSwitch：MO 双信号 → 420ms 属性
   const env3 = makeEnv({});
@@ -1081,46 +1093,43 @@ test('CSS 补丁：mask 属性 + 常量 style + 180ms 恢复；选择器失配 u
   assert.equal(env3.doc._attrs['data-zu-patch-paneSwitch'], undefined, '420ms 到期摘除');
 });
 
-test('宿主验证门覆盖非包装类补丁：无 dev bypass 时 mask/cv/paneSwitch/paneHold/refocus 一律 unverified host-unverified 且不生效', () => {
+test('宿主验证门覆盖非包装类补丁：无 dev bypass 时 mask/paneSwitch/paneHold/refocus 一律 unverified host-unverified 且不生效', () => {
   /* 冻结接口 §B.6：未登记的补丁即使配置开启也只到 unverified、不安装。2026-11-29 真机验收里 mask 在
-     未登记宿主上直接 applied——这五个直接改 CSS 属性 / 挂监听 / DOM 契约的分支原先绕过了验证门。 */
+     未登记宿主上直接 applied——这几个直接改 CSS 属性 / 挂监听 / DOM 契约的分支原先绕过了验证门。 */
   const env = makeEnv({});
   env.msgLayer = { tag: 'layer' };      // 选择器都在：排除 selector-missing 这条 unverified 路径
   env.turnUnit = { tag: 'turn' };
   paneOn(env);
   env.sb.__zuPatchDevBypass = false;    // 无旁路 = 用户真实环境
-  for (const id of ['mask', 'cv', 'paneSwitch', 'paneHold', 'refocus', 'hidden']) env.cfg.patches[id] = true;
+  for (const id of ['mask', 'paneSwitch', 'paneHold', 'refocus', 'hidden']) env.cfg.patches[id] = true;
   const winLsBefore = ['visibilitychange', 'blur', 'focus'].map((t) => env.winOn(t).length);
   env.f.sync();
-  for (const id of ['mask', 'cv', 'paneSwitch', 'paneHold', 'refocus']) {
+  for (const id of ['mask', 'paneSwitch', 'paneHold', 'refocus']) {
     assert.equal(statusOf(env, id).appliedState, 'unverified', id);
     assert.equal(statusOf(env, id).reason, 'host-unverified', id);
   }
   assert.equal(env.doc.styleEl(), null, '无补丁生效不注 style');
-  assert.equal(env.doc._attrs['data-zu-patch-cv'], undefined, 'cv 属性不挂');
   assert.equal(env.doc._attrs['data-zu-patch-mask'], undefined, 'mask 属性不挂');
   assert.equal(env.docOn('scroll').length, 0, 'mask 不挂滚动监听');
   assert.equal(env.MO.all.find((m) => m.obs.length && m.obs[0].o.attributeFilter && m.obs[0].o.attributeFilter.indexOf('aria-hidden') >= 0), undefined, 'paneSwitch 不挂 pane 探针');
   ['visibilitychange', 'blur', 'focus'].forEach((t, i) => assert.equal(env.winOn(t).length, winLsBefore[i], 'refocus 不挂 ' + t + ' 监听'));
   assert.equal(env.docOn('visibilitychange').length, 0, 'refocus / hidden 未过门：不挂 visibilitychange 监听（按「关闭」同款）');
-  // 状态型补丁同门（2026-11-30 审查补门）：quiet 与上面五项一样先过宿主验证门——门没放行就是 unverified，
+  // 状态型补丁同门（2026-11-30 审查补门）：quiet 与上面几项一样先过宿主验证门——门没放行就是 unverified，
   // 不再落到 needs-throttle（依赖判定排在门之后）
   env.cfg.patches.quiet = true;
   env.f.sync();
   assert.equal(statusOf(env, 'quiet').appliedState, 'unverified');
   assert.equal(statusOf(env, 'quiet').reason, 'host-unverified');
-  // 同一环境打开 dev bypass → 五项全部真正生效：差别只在验证门
+  // 同一环境打开 dev bypass → 几项全部真正生效：差别只在验证门
   env.sb.__zuPatchDevBypass = true;
   env.f.sync();
-  for (const id of ['mask', 'cv', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(statusOf(env, id).appliedState, 'applied', id);
-  assert.equal(env.doc._attrs['data-zu-patch-cv'], '1');
+  for (const id of ['mask', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(statusOf(env, id).appliedState, 'applied', id);
   assert.ok(env.docOn('scroll').length >= 1);
   assert.equal(env.docOn('visibilitychange').length, 1, '过门后挂上可见性监听');
   // 宿主升级后掉出白名单（旁路撤回）→ 同一拍撤干净已生效部分，不残留
   env.sb.__zuPatchDevBypass = false;
   env.f.sync();
   assert.equal(statusOf(env, 'mask').reason, 'host-unverified');
-  assert.equal(env.doc._attrs['data-zu-patch-cv'], undefined, 'cv 属性已摘');
   assert.equal(env.doc._attrs['data-zu-patch-mask'], undefined, 'mask 属性已摘');
   assert.equal(env.docOn('visibilitychange').length, 0, '掉出白名单后可见性监听一并摘除');
 });
@@ -1128,7 +1137,7 @@ test('宿主验证门覆盖非包装类补丁：无 dev bypass 时 mask/cv/paneS
 test('状态型补丁过宿主验证门：宿主只登记了 throttle 时 adaptive/switchGuard/hidden/quiet 不因包装生效而跟着 applied，后台也不切 1s 窗', () => {
   /* 冻结接口 §B.6 的门按补丁登记：验收只过了包装类的宿主上 throttle 会 applied，而 adaptive / switchGuard /
      hidden / quiet 的生效点在 throttle 包装的分支里、只认 applied 状态。2026-11-29 的补门只覆盖了 refocus /
-     paneHold / mask / paneSwitch / cv，这四个漏了（2026-11-30 审查）——未登记的宿主上也会直接生效。 */
+     paneHold / mask / paneSwitch，这四个漏了（2026-11-30 审查）——未登记的宿主上也会直接生效。 */
   const store = makeStore({ rows: [] });
   const env = makeEnv({ store, pane: makePane(store) });
   const VER = '0.0.0-gate-test';
@@ -2427,7 +2436,7 @@ test('外部冲突态撤干净全部已装补丁：样式 / 根属性 / 监听 /
   env.msgLayer = { tag: 'layer' };
   env.turnUnit = { tag: 'turn' };
   paneOn(env);
-  const ids = ['throttle', 'mask', 'cv', 'paneSwitch', 'paneHold', 'refocus'];
+  const ids = ['throttle', 'mask', 'paneSwitch', 'paneHold', 'refocus'];
   for (const id of ids) env.cfg.patches[id] = true;
   env.f.sync();
   for (const id of ids) assert.equal(statusOf(env, id).appliedState, 'applied', id);
@@ -2438,9 +2447,8 @@ test('外部冲突态撤干净全部已装补丁：样式 / 根属性 / 监听 /
   env.f.sync();
   for (const id of ids) assert.equal(statusOf(env, id).appliedState, 'deferred', id);
   assert.equal(store.subscribe, origSub, '包装类还原');
-  assert.equal(env.doc.styleEl(), null, '样式撤掉（只标 deferred 不撤会让 mask / cv 一直挂到总开关关闭）');
+  assert.equal(env.doc.styleEl(), null, '样式撤掉（只标 deferred 不撤会让 mask 一直挂到总开关关闭）');
   assert.equal(env.doc._attrs['data-zu-patch-mask'], undefined, 'mask 根属性摘除');
-  assert.equal(env.doc._attrs['data-zu-patch-cv'], undefined, 'cv 根属性摘除');
   assert.equal(env.docOn('scroll').length, 0, '滚动监听摘除');
   assert.equal(env.winOn('visibilitychange').length + env.winOn('blur').length + env.winOn('focus').length, 0, '回前台监听摘除');
   assert.ok(paneMO() && paneMO().disconnected, 'pane 探针断开');
@@ -2567,7 +2575,7 @@ test('probe 全量矩阵：结构在场时各项 applicable=true；全量形状 
     assert.ok(r.applicable === true || r.applicable === false || r.applicable === null, r.patchId + ' applicable 三态');
     byId[r.patchId] = r;
   }
-  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'pace', 'backfill', 'quiet', 'refocus', 'paneHold', 'paneSwitch', 'cv', 'timer', 'stormGuard', 'mask']) {
+  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'pace', 'backfill', 'quiet', 'refocus', 'paneHold', 'paneSwitch', 'timer', 'stormGuard', 'mask']) {
     assert.equal(byId[id].applicable, true, id + ' 结构在场 → true（实得 ' + JSON.stringify(byId[id]) + '）');
     assert.equal(byId[id].detail, 'ok', id + ' detail=ok');
   }
@@ -2603,8 +2611,6 @@ test('probe 逐项两态：store 缺失/挂载点缺失 → null；身份不过/
   assert.deepEqual([envMask.f.probe('mask').applicable, envMask.f.probe('mask').detail], [false, 'mask-image-none'], '已知空操作');
   envMask.sb.getComputedStyle = () => ({});
   assert.deepEqual([envMask.f.probe('mask').applicable, envMask.f.probe('mask').detail], [null, 'mask-style-unreadable'], '读不到计算样式 → null');
-  // cv：回合单元缺失 → null
-  assert.deepEqual([envMask.f.probe('cv').applicable, envMask.f.probe('cv').detail], [null, 'turn-unit-missing']);
   // paneHold/paneSwitch：侧栏结构缺失 → null pane-not-found
   for (const id of ['paneHold', 'paneSwitch']) {
     const r = envMask.f.probe(id);

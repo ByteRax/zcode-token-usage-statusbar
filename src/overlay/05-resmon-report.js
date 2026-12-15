@@ -45,7 +45,6 @@ var ZU_RC_MIG_RULES = [
   { k: "paneHoldOn", st: "off", dst: "patches.paneHold", zh: "面板常开保护（补丁）" },
   { k: "refocusGuardOn", st: "off", dst: "patches.refocus", zh: "回前台保护（补丁）" },
   { k: "loadOlderPaceOn", st: "off", dst: "patches.pace", zh: "大会话翻页降频（实验）" },
-  { k: "turnContentVisOn", st: "off", dst: "patches.cv", zh: "长回合渲染减负（实验）" },
   { k: "panelQuietOn", st: "off", dst: "patches.quiet", zh: "面板进一步合并（实验）" },
   { k: "switchBackfillPageOn", st: "off", dst: "patches.backfill", zh: "切换后大页补页（实验）" },
   { k: "stormGuardOn", st: "off", dst: "patches.stormGuard", zh: "连续卡顿时放慢刷新（实验，上游 v0.4.6 新增键）" },
@@ -937,8 +936,8 @@ function zuRcAbTemplateHtml() {
     '<ul>' +
     '<li>' + zuRcEsc(L("每组重复 ≥3 次；记录原始样本、样本数、P50 / P95 / max 及波动。", "≥3 runs per group; record raw samples, counts, P50/P95/max and variance.")) + '</li>' +
     '<li>' + zuRcEsc(L("基线为同一真实宿主，不使用无头浏览器代替；不同时开启原 lagfix 与本插件补丁。", "Baseline is the same real host, never headless Chrome; upstream lagfix and local patches never run at the same time.")) + '</li>' +
-    '<li>' + zuRcEsc(L("实验收益门禁（参考上游，非当前结果）：翻页降频 / 屏外减负 / 面板进一步合并核心指标可重复改善 ≥20%；切换后大页补页按每 1000 实际新增行：调用次数下降 ≥30%，总耗时下降 ≥20% 或滚动 P95 / 长任务下降 ≥10%；切换后 2s 帧退化 ≤10%，顶部空白 ≤300ms，锚点漂移 ≤48px，DOM 峰值增加 ≤20%。",
-      "Gains gate (upstream reference, not current results): pace/cv/quiet core metrics repeatable ≥20%; switch backfill per 1000 real rows: calls −≥30%, total time −≥20% or scroll P95 / long tasks −≥10%; 2s post-switch frame regression ≤10%, blank top ≤300ms, anchor drift ≤48px, DOM peak +≤20%.")) + '</li>' +
+    '<li>' + zuRcEsc(L("实验收益门禁（参考上游，非当前结果）：翻页降频 / 面板进一步合并核心指标可重复改善 ≥20%；切换后大页补页按每 1000 实际新增行：调用次数下降 ≥30%，总耗时下降 ≥20% 或滚动 P95 / 长任务下降 ≥10%；切换后 2s 帧退化 ≤10%，顶部空白 ≤300ms，锚点漂移 ≤48px，DOM 峰值增加 ≤20%。",
+      "Gains gate (upstream reference, not current results): pace/quiet core metrics repeatable ≥20%; switch backfill per 1000 real rows: calls −≥30%, total time −≥20% or scroll P95 / long tasks −≥10%; 2s post-switch frame regression ≤10%, blank top ≤300ms, anchor drift ≤48px, DOM peak +≤20%.")) + '</li>' +
     '<li>' + zuRcEsc(L("监控自身开销门禁：整机 CPU 增量 <0.5 个百分点，普通 UI 更新 P95 <4ms，缓存有界（数 MB 内），≥30 分钟无持续增长。",
       "Overhead gate: <0.5pp total CPU delta, UI update P95 <4ms, bounded caches (a few MB), no growth for ≥30min.")) + '</li>' +
     '<li>' + zuRcEsc(L("收益与正确性门禁须同时通过；未达标保持实验默认关闭，不修改测量口径达标，不作收益宣传。",
