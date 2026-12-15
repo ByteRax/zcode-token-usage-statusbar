@@ -12,8 +12,16 @@
   法律注释；`var VERSION = "..."` 同一行的台账注释（发版前的代际检查按它读台账）。
 
 这是按词法规则工作的扫描器，不是语法分析器：正则字面量与除号的区分只看前一个记号——右括号
-只在其配对的左括号属于 if/while/for/with 的条件头时才允许后接正则。改本文件必须同步补
-tests/test_js_strip_comments.py 的用例；任何情况下不得在这里做「顺手压缩空白」之类的改写。
+只在其配对的左括号属于 if/while/for/with 的条件头时才允许后接正则（属性调用 obj.if() 的
+if 不是控制关键字；「for await (」的控制头穿过 await 继续待配对）。正则/除号在纯词法层面不可
+完全判定，已知误判族（都在 `}`/上下文关键字之后的除号被当正则起点）：`{} / 2`、表达式位置的
+`function(){} / 2`、`class{} / 2`、其后字符串里的注释状内容被当真注释删掉，或行注释漏删；
+星面标识符（U+10000 以上，落在 _IDENT_RE 之外）后接除号同族。误判本身是字节中性的（原样吐出），
+字节差只出现在「注释处理分歧」上——而那正是独立裁判逐字节核对的量：本转换器的一切产物在
+sync_plugin --check 与发版 preflight 都要过 scripts/verify_js_transform.py（vendored acorn，
+语法/AST/Token/注释域重构），验证失败或验证环境缺失即拒绝发布（fail-closed 误杀，不静默放行）。
+改本文件必须同步补 tests/test_js_strip_comments.py 的用例；任何情况下不得在这里做「顺手压缩
+空白」之类的改写。
 """
 import re
 
@@ -47,6 +55,8 @@ def strip_js_comments(text):
     template_resume = []      # 每个打开的模板字面量在 ${ 处记下的花括号深度
     last_word = ""            # 上一个标识符记号（遇到标点清空）
     prev_dot = False          # 上一个有效字符是否为属性访问的 .
+    last_ident_property = False  # 上一个标识符是不是属性访问（obj.if() 的 if 不是控制关键字）
+    control_head = ""           # 刚出现、等待 ( 的控制关键字；「for await (」允许中间隔一个 await
 
     def emit(chunk):
         nonlocal line_prefix
@@ -138,9 +148,11 @@ def strip_js_comments(text):
                         j += 1
                     emit(text[i:j])
                     i, regex_allowed, last_word, prev_dot = j, False, "", False
+                    control_head = ""
                     continue
             emit("/")
             i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+            control_head = ""
             continue
         if ch in "'\"":
             j = i + 1
@@ -156,14 +168,20 @@ def strip_js_comments(text):
             j = min(j, n)
             emit(text[i:j])
             i, regex_allowed, last_word, prev_dot = j, False, "", False
+            control_head = ""
             continue
         if ch == "`":
             emit("`")
             i, ended = scan_template(i + 1)
             regex_allowed, last_word, prev_dot = not ended, "", False
+            control_head = ""
             continue
         if ch == "(":
-            paren_control.append(last_word in _CONTROL_KEYWORDS)
+            # 属性调用的 obj.if() 不是控制关键字（独立审查 2026-12-15 复现的静默改码）；
+            # 「for await (」的 await 只是 for 的修饰词，控制头穿过它继续待配对
+            paren_control.append(bool(control_head) or
+                                 (last_word in _CONTROL_KEYWORDS and not last_ident_property))
+            control_head = ""
             emit(ch)
             i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
             continue
@@ -171,20 +189,24 @@ def strip_js_comments(text):
             control = paren_control.pop() if paren_control else False
             emit(ch)
             i, regex_allowed, last_word, prev_dot = i + 1, control, "", False
+            control_head = ""
             continue
         if ch == "[" or ch == "{":
             if ch == "{":
                 brace_depth += 1
             emit(ch)
             i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+            control_head = ""
             continue
         if ch == "]":
             emit(ch)
             i, regex_allowed, last_word, prev_dot = i + 1, False, "", False
+            control_head = ""
             continue
         if ch == "}":
             emit(ch)
             i += 1
+            control_head = ""
             if template_resume and template_resume[-1] == brace_depth:
                 template_resume.pop()
                 i, ended = scan_template(i)
@@ -199,27 +221,38 @@ def strip_js_comments(text):
             emit(word)
             is_property = prev_dot
             regex_allowed = not is_property and word in _KEYWORD_BEFORE_REGEX
-            last_word, prev_dot = word, False
+            if control_head:
+                # 控制头与 ( 之间只允许「for await」这一个词；其余任何标识符都解除待定
+                if not (control_head == "for" and word == "await" and not is_property):
+                    control_head = ""
+            elif word in _CONTROL_KEYWORDS and not is_property:
+                control_head = word
+            last_word, prev_dot, last_ident_property = word, False, is_property
             i = ident.end()
             continue
         num = _NUM_RE.match(text, i)
         if num:
             emit(num.group(0))
             i, regex_allowed, last_word, prev_dot = num.end(), False, "", False
+            control_head = ""
             continue
         if ch == ".":
             emit(ch)
             i, regex_allowed, last_word, prev_dot = i + 1, False, "", True
+            control_head = ""
             continue
         if (ch == "+" or ch == "-") and text.startswith(ch * 2, i):
             emit(ch * 2)
             i, regex_allowed, last_word, prev_dot = i + 2, False, "", False
+            control_head = ""
             continue
         other = _OTHER_RE.match(text, i)
         if other:
             emit(other.group(0))
             i, regex_allowed, last_word, prev_dot = other.end(), True, "", False
+            control_head = ""
             continue
         emit(ch)
         i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+        control_head = ""
     return "".join(out)
