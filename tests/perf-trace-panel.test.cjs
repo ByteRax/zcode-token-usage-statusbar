@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
-const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
+const { readOverlayPart, readOverlayProduct, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'src', 'overlay');
@@ -315,8 +315,11 @@ test('登记点：.zu-trace-panel 进 Token 根／启动自清／no-drag 自有�
   assert.ok(s10.includes('.zusage-exc,.zu-trace-panel,.zu-mp-ov'), '#6 isOwnOverlay');
   assert.ok(s10.includes('var OWN_LAYER_SEL = ".zu-arc-logdlg,.zusage-panel,#zu-ah-panel,.zu-mp-ov,.zu-trace-panel,'), '#7 OWN_LAYER_SEL');
   assert.ok(rd('05-perf-observe.js').includes('.zu-more-panel,.zu-trace-panel,.zu-rot-pk-dlg'), '#8 性能观测自有 UI 归属');
-  const built = fs.readFileSync(path.join(ROOT, 'overlay.js'), 'utf8');
-  assert.ok(built.includes('P3 固定任务面板（trace）核心投影'), '构建产物含 core 分片头');
+  /* 产物自 #943 起在构建期去注释（scripts/js_strip_comments.py）：注释头只存在于带注释的源码视图；
+   * 「core 分片确实进了产物」改用只在 core 分片出现一次的代码锚点对产物断言（每日巡检 2026-12-16 WDA-268）。 */
+  assert.ok(readOverlaySource().includes('P3 固定任务面板（trace）核心投影'), '源码视图含 core 分片头');
+  const built = readOverlayProduct();
+  assert.ok(built.includes('function zuTraceReplyView(reply) {'), '构建产物含 core 分片代码（zuTraceReplyView）');
   assert.ok(built.includes('body>.zu-trace-panel') || built.includes('.zu-trace-panel{-webkit-app-region:no-drag}'), '构建产物含 no-drag 规则');
 });
 
