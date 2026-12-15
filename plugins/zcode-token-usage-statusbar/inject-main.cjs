@@ -2046,8 +2046,15 @@ function noteHotReload(entry) {
   try {
     let log = [];
     try { const raw = JSON.parse(fs.readFileSync(HOT_RELOAD_LOG, "utf8")); if (Array.isArray(raw)) log = raw; } catch (e) { }
+    /* deferred/failed/skipped 都不动 mtime，每个轮询拍会原样重进：与末条同形（同结果、同模块集、同原因）
+     * 就不再追加，防刷满窗口把真正换入的证据挤掉；swapped 每次都是新字节，不参与去重。 */
+    const shape = (r) => JSON.stringify([r.outcome, r.modules || [], r.reason || "", r.failed || [], r.deferred || []]);
+    const last = log[log.length - 1];
+    if (entry.outcome !== "swapped" && last && shape(last) === shape(entry)) return;
     log.push(Object.assign({ at: Date.now(), pid: process.pid }, entry));
-    fs.writeFileSync(HOT_RELOAD_LOG, JSON.stringify(log.slice(-10)));
+    const tmp = HERE + "/.hot-reload.json.tmp";   // 原子写：半截内容留在临时名，rename 后读者只见完整 JSON
+    fs.writeFileSync(tmp, JSON.stringify(log.slice(-10)));
+    fs.renameSync(tmp, HOT_RELOAD_LOG);
   } catch (e) { }
 }
 async function hotReloadMainModulesOnce() {
@@ -2085,64 +2092,75 @@ async function hotReloadMainModulesOnce() {
   }
   const purge = (name) => { try { delete require.cache[require.resolve("./" + name)]; } catch (e) { } };
   const ok = {};   // 模块名 -> 重建是否成功：销账与 mtime 只认成功换入者（防「语法过、装配炸」被销账成已加载）
-  if (changed.includes("quota-client.cjs")) {
-    if (quotaClient) { try { quotaClient.dispose(); } catch (e) { } }   // watcher 保留（回调现读模块级变量）
-    purge("quota-client.cjs");
-    ok["quota-client.cjs"] = !!createQuotaClientInstance();
-    purge("model-puller.cjs");
-    ok["model-puller.cjs"] = !!initModelPuller();   // 联动重建：decryptValue 注入须跟随新 quota-client
-    if (ok["quota-client.cjs"]) syncQuotaProviders();   // 新实例从零起步：立即重建 provider 绑定并触发首轮查询
-  } else if (changed.includes("model-puller.cjs")) {
-    purge("model-puller.cjs");
-    ok["model-puller.cjs"] = !!initModelPuller();
-  }
-  if (changed.includes("engine-patch.cjs")) {
-    purge("engine-patch.cjs");
-    ok["engine-patch.cjs"] = !!initEnginePatcher();
-  }
-  if (changed.includes("sysmon-client.cjs")) {   // v356：purge → 旧实例停表 → 重建 → 按现存订阅重放（采样器实例归 sysmon 域，随代重建）
-    purge("sysmon-client.cjs");
-    ok["sysmon-client.cjs"] = sysmonRebuildClient();
-  }
-  if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
-    if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
-      /* 等旧实例收尾再重建（async 起 v559）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
-       * 新实例的首拍不会和正在退出的旧进程短暂并发（规格 §8）。上面的忙态门保证此刻没有安装/卸载/授权事务在途。 */
-      try { await fastfetchManager.dispose(); } catch (e) { }
-      // 等待期间应用开始退出：退出链已收走并置空旧实例，这里不再重建（否则退出清理之后又留下一个带定时器的新实例）
-      if (shuttingDown) return false;
+  let deferred = [];   // 忙态推迟的更新器组；更早抛出时停在空数组，整批按失败取证
+  try {
+    if (changed.includes("quota-client.cjs")) {
+      if (quotaClient) { try { quotaClient.dispose(); } catch (e) { } }   // watcher 保留（回调现读模块级变量）
+      purge("quota-client.cjs");
+      ok["quota-client.cjs"] = !!createQuotaClientInstance();
+      purge("model-puller.cjs");
+      ok["model-puller.cjs"] = !!initModelPuller();   // 联动重建：decryptValue 注入须跟随新 quota-client
+      if (ok["quota-client.cjs"]) syncQuotaProviders();   // 新实例从零起步：立即重建 provider 绑定并触发首轮查询
+    } else if (changed.includes("model-puller.cjs")) {
+      purge("model-puller.cjs");
+      ok["model-puller.cjs"] = !!initModelPuller();
     }
-    fastfetchManager = null;
-    purge("fastfetch-manager.cjs");
-    ok["fastfetch-manager.cjs"] = !!initFastfetchManager();
-    if (ok["fastfetch-manager.cjs"]) {
-      try { sysmonSync("invalidateGroup", "temp", { clearSample: false }); } catch (e) { fastfetchLog("hot reload invalidate temp failed:", e); }
+    if (changed.includes("engine-patch.cjs")) {
+      purge("engine-patch.cjs");
+      ok["engine-patch.cjs"] = !!initEnginePatcher();
     }
-  }
-  if (changed.includes("mobile-relay.cjs")) {
-    purge("mobile-relay.cjs");
-    ok["mobile-relay.cjs"] = !!initMobileRelay();
-  }
-  if (changed.includes("python-runtime.cjs")) {   // 解析器换入后立即重探（缓存随旧实例清空）
-    purge("python-runtime.cjs");
-    ok["python-runtime.cjs"] = !!initPythonRuntime();
-  }
-  if (changed.includes("pet-library.cjs")) {   // v554：取消在途任务并释放句柄 → 清缓存 → 重建（initPetLibrary 内已做 disposeAll）
-    purge("pet-library.cjs");
-    ok["pet-library.cjs"] = !!initPetLibrary();
-  }
-  const updaterWanted = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
-  // 顶部的忙态门之后可能跨过 await（Fastfetch 热换等旧实例退出）：更新链若在这期间转入忙态，这一轮不换它，留到空闲
-  const updaterGroup = updaterWanted.length && pluginUpdater && pluginUpdater.status().busy ? [] : updaterWanted;
-  const deferred = updaterWanted.filter((n) => !updaterGroup.includes(n));   // 忙态推迟不是失败：不记 mtime、不销账，下一轮再换
-  if (deferred.length) LOG("hot reload deferred: updater busy (turned busy while the batch was waiting)");
-  if (updaterGroup.length) {
-    // updater 顶层解构捕获 release/storage 导出（CJS 加载期绑定）：单改依赖时也必须
-    // 让 updater 自身重求值，否则新实例仍绑旧导出、ok 传播与销账都会说谎。
-    for (const name of ["plugin-updater.cjs", ...updaterGroup]) purge(name);
-    ok["plugin-release.cjs"] = !!initReleaseNotes();
-    ok["plugin-updater.cjs"] = !!initPluginUpdater();
-    if (updaterGroup.includes("plugin-storage.cjs")) ok["plugin-storage.cjs"] = ok["plugin-updater.cjs"];
+    if (changed.includes("sysmon-client.cjs")) {   // v356：purge → 旧实例停表 → 重建 → 按现存订阅重放（采样器实例归 sysmon 域，随代重建）
+      purge("sysmon-client.cjs");
+      ok["sysmon-client.cjs"] = sysmonRebuildClient();
+    }
+    if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
+      if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
+        /* 等旧实例收尾再重建（async 起 v559）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
+         * 新实例的首拍不会和正在退出的旧进程短暂并发（规格 §8）。上面的忙态门保证此刻没有安装/卸载/授权事务在途。 */
+        try { await fastfetchManager.dispose(); } catch (e) { }
+        // 等待期间应用开始退出：退出链已收走并置空旧实例，这里不再重建（否则退出清理之后又留下一个带定时器的新实例）
+        if (shuttingDown) {
+          noteHotReload({ outcome: "skipped", modules: changed, reason: "shutting down after fastfetch dispose" });
+          return false;
+        }
+      }
+      fastfetchManager = null;
+      purge("fastfetch-manager.cjs");
+      ok["fastfetch-manager.cjs"] = !!initFastfetchManager();
+      if (ok["fastfetch-manager.cjs"]) {
+        try { sysmonSync("invalidateGroup", "temp", { clearSample: false }); } catch (e) { fastfetchLog("hot reload invalidate temp failed:", e); }
+      }
+    }
+    if (changed.includes("mobile-relay.cjs")) {
+      purge("mobile-relay.cjs");
+      ok["mobile-relay.cjs"] = !!initMobileRelay();
+    }
+    if (changed.includes("python-runtime.cjs")) {   // 解析器换入后立即重探（缓存随旧实例清空）
+      purge("python-runtime.cjs");
+      ok["python-runtime.cjs"] = !!initPythonRuntime();
+    }
+    if (changed.includes("pet-library.cjs")) {   // v554：取消在途任务并释放句柄 → 清缓存 → 重建（initPetLibrary 内已做 disposeAll）
+      purge("pet-library.cjs");
+      ok["pet-library.cjs"] = !!initPetLibrary();
+    }
+    const updaterWanted = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
+    // 顶部的忙态门之后可能跨过 await（Fastfetch 热换等旧实例退出）：更新链若在这期间转入忙态，这一轮不换它，留到空闲
+    const updaterGroup = updaterWanted.length && pluginUpdater && pluginUpdater.status().busy ? [] : updaterWanted;
+    deferred = updaterWanted.filter((n) => !updaterGroup.includes(n));   // 忙态推迟不是失败：不记 mtime、不销账，下一轮再换
+    if (deferred.length) LOG("hot reload deferred: updater busy (turned busy while the batch was waiting)");
+    if (updaterGroup.length) {
+      // updater 顶层解构捕获 release/storage 导出（CJS 加载期绑定）：单改依赖时也必须
+      // 让 updater 自身重求值，否则新实例仍绑旧导出、ok 传播与销账都会说谎。
+      for (const name of ["plugin-updater.cjs", ...updaterGroup]) purge(name);
+      ok["plugin-release.cjs"] = !!initReleaseNotes();
+      ok["plugin-updater.cjs"] = !!initPluginUpdater();
+      if (updaterGroup.includes("plugin-storage.cjs")) ok["plugin-storage.cjs"] = ok["plugin-updater.cjs"];
+    }
+  } catch (e) {
+    /* 装配炸（purge/重建同步抛出）：本批作废、mtime 不动，下轮重试；先补取证再原样上抛，
+     * 外层照旧 LOG——否则「语法过、装配炸」这种最该排查的批次不留任何盘面证据。 */
+    noteHotReload({ outcome: "failed", modules: changed, reason: "装配抛错，整批保留旧实例: " + ((e && e.message) || String(e)) });
+    throw e;
   }
   const succeeded = changed.filter((name) => ok[name]);
   const failed = changed.filter((name) => !ok[name]);   // 含忙态推迟的更新器组：它们的 mtime 与 _hotLoadedAt 都不动
