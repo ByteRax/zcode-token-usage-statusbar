@@ -1,14 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const { getNamedSlice, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const { getNamedSlice, sliceOverlay, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 // 速度格稳定占位与展示协调：
 // 外宽只随布局档位变、不随状态文字变；展示模型只读结构化字段；协调器只管展示时机。
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const source = readOverlaySource();   // 带注释的分片拼接：源码契约断言以行尾注释为锚，产物不带注释
 const FACE = (label, value, unit = '', glue = false, unitGlue = false, cnt = false) => {
   const f = { label, value, unit, glue };   // v461：glue=标签与数值贴紧（chip 单子代理面）
   if (cnt) f.cnt = true;   // v713：条面并行数量走标签槽（zu-sp-cnt），其余面对象形状不变

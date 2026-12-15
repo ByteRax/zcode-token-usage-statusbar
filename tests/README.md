@@ -17,6 +17,8 @@ python3 sync_plugin.py --check
 
 手机回归在内存或临时目录用当前源码构建，仓库根不留油猴产物（两份脚本随正式 Release 作为资产分发，发版时由 `release_tool.py publish` 自动构建并上传）。`python3 scripts/check_all.py` 会按当前源码在临时目录构建两份脚本、做语法检查并跑一次只读 `--check`，不需要单独运行构建器的 `--check`。一键检查的各模式（`--dev`、`--gate`、`--full --fresh`、`--quick`、`--changed`、`--plan --phase`、`--profile`、`--report-json`）、跨 worktree 互斥锁与退出码约定见 `scripts/check_all.py` 的模块说明。
 
+浮层测试里以**注释行**为锚的切片和断言必须经 `tests/helpers/overlay-extract.cjs` 的 `readOverlaySource()` 取源码：它返回带注释的 `src/overlay/` 分片拼接。`overlay.js` 是去注释的构建产物，拿它找注释锚点会失配；只用代码行当锚点的测试直接读产物仍然有效（现有 35 个测试文件如此），新写的测试统一走 helper。核对产物字节（体积、去注释结果）用 `readOverlayProduct()`。
+
 覆盖自动更新默认开启、缺失字段/配置的默认行为、显式关闭跨重启保持、损坏/非布尔配置禁止自动执行、开启时按限频规则检测/安装、1 小时限频（独立固定毫秒边界）与跨重启保持、手动检测不安装、手动更新、错误与重试、禁用插件保护、固定动作与本地窗口信任边界、版本比较、原子同步、手改保护和旧会话防回滚。
 另覆盖逐问速率行：`--current` 守卫（本会话提问时刻按会话记录，多窗口交替提问互不误吞；纯问答轮输出为空）、思考口径（分子 = output 已含思考不另加、含思考段窗口 = completed−started，据 raw_usage_json 裁决）、加权速率/首字/段数峰值/会话累计口径、⚙ 面板开关（`answer_rate_line` 关→不注入指令仍写状态、缺省/损坏/显式 true→开启）、hook 输出严格 JSON（`test_token_rate.py`）。
 另覆盖浮层历史统计行：重启恢复的零输出或缺字段历史轮不误报不可用；tracker 记录滑出或换代后保留已有行；在途数据库富文本仍可替换占位，同轮容器重挂时已有缓存可恢复，回推在重挂前后到达均不重复查询（`overlay-bridge.test.cjs`）。无有效统计或缓存的历史轮不补造数据。

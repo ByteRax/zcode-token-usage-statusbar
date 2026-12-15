@@ -1,12 +1,11 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 
 // v255：修复「生成速度 Tooltip 有时新、有时旧」——一次性 json 回退帧缺
 // speed_history 时整卡闪回旧版。验证渲染端粘性轮表与 compact chip 的 V2 接线。
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const source = readOverlaySource();   // 带注释的分片拼接：本文件的源码契约断言以行尾注释为锚，产物不带注释
 
 function stickyCtx() {
   const ctx = vm.createContext({ window: {} });

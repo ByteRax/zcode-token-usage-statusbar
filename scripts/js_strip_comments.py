@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""零依赖的 JS/CJS 注释剥离器：供 scripts/build_*.py 在拼接产物时去掉注释（纯标准库）。
+
+只删注释本身，其余字节原样保留：
+- 不动任何空白：行尾空白、空行、缩进、多行模板字面量的内容逐字节不变，行号与分片保持固定偏移
+  （渲染进程栈帧里的行号仍能对回分片）。
+- 块注释：含换行的换成等量的换行符（自动分号插入把「含换行的块注释」当作行终止符，换行数不变则
+  语义不变）；不含换行的换成一个空格（`a/* */b` 必须仍是两个记号）。
+- 字符串、模板字面量（含嵌套的 ${} 以及其中的正则与注释）、正则字面量原样保留。
+- 四类注释带功能，保留：文件首行的 #!；`//#` 源映射指令；`/*!` 或含 @license / @preserve 的
+  法律注释；`var VERSION = "..."` 同一行的台账注释（发版前的代际检查按它读台账）。
+
+这是按词法规则工作的扫描器，不是语法分析器：正则字面量与除号的区分只看前一个记号——右括号
+只在其配对的左括号属于 if/while/for/with 的条件头时才允许后接正则。改本文件必须同步补
+tests/test_js_strip_comments.py 的用例；任何情况下不得在这里做「顺手压缩空白」之类的改写。
+"""
+import re
+
+LINE_TERMINATORS = "\n\r\u2028\u2029"
+_WS_RE = re.compile(r"[\s\ufeff]+")
+_IDENT_RE = re.compile(r"[A-Za-z_$\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*")
+_NUM_RE = re.compile(r"0[xXoObB][0-9a-fA-F]+n?|\d[\d]*(?:\.[\d]*)?(?:[eE][+-]?\d+)?n?|\.\d[\d]*(?:[eE][+-]?\d+)?")
+_OTHER_RE = re.compile(r"[^\s'\"`/(){}\[\]\w$.\\\ufeff\u0080-\uffff]+")
+_TPL_RUN_RE = re.compile(r"[^`\\$]+")
+_LINE_END_RE = re.compile(r"[\n\r\u2028\u2029]")
+# 右括号后的斜杠只有这些关键字的条件头才可能是正则
+_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "with"})
+# 这些关键字之后的斜杠是正则（运算数位置）
+_KEYWORD_BEFORE_REGEX = frozenset({
+    "case", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void",
+    "yield", "await",
+})
+# 台账行：只有这一行代码后面的行尾注释是功能性的（与 release 检查、check_overlay_version 的读法同源）
+_LEDGER_LINE_RE = re.compile(r'^\s*var\s+VERSION\s*=\s*"[^"]*"\s*;\s*$')
+_LEDGER_LINE_MAX = 160
+
+
+def strip_js_comments(text):
+    """返回去掉注释后的文本；输入里没有注释时输出与输入逐字节相同。"""
+    out = []
+    line_prefix = ""          # 当前行到此为止的输出，只用来认 VERSION 台账行
+    i, n = 0, len(text)
+    regex_allowed = True      # 下一个 / 是正则字面量还是除号
+    paren_control = []        # 每个 ( 是否属于 if/while/for/with 的条件头
+    brace_depth = 0
+    template_resume = []      # 每个打开的模板字面量在 ${ 处记下的花括号深度
+    last_word = ""            # 上一个标识符记号（遇到标点清空）
+    prev_dot = False          # 上一个有效字符是否为属性访问的 .
+
+    def emit(chunk):
+        nonlocal line_prefix
+        out.append(chunk)
+        if "\n" in chunk:
+            line_prefix = chunk[chunk.rfind("\n") + 1:]
+        else:
+            line_prefix += chunk
+        if len(line_prefix) > _LEDGER_LINE_MAX:
+            line_prefix = "\0"      # 超长的行不可能是台账行
+
+    def scan_template(pos):
+        """pos 指向模板文本起点；返回 (新位置, 是否以反引号结束)。未闭合时原样吐到文件尾。"""
+        while pos < n:
+            c = text[pos]
+            if c == "\\":
+                emit(text[pos:pos + 2])
+                pos += 2
+                continue
+            if c == "`":
+                emit("`")
+                return pos + 1, True
+            if c == "$" and text.startswith("${", pos):
+                emit("${")
+                template_resume.append(brace_depth)     # 与配对的 } 相认后回到模板正文
+                return pos + 2, False
+            run = _TPL_RUN_RE.match(text, pos)
+            if run:
+                emit(run.group(0))
+                pos = run.end()
+            else:
+                emit(c)
+                pos += 1
+        return pos, True
+
+    if text.startswith("#!"):
+        end = _LINE_END_RE.search(text, 2)
+        j = end.start() if end else n
+        emit(text[:j])
+        i = j
+
+    while i < n:
+        ch = text[i]
+        ws = _WS_RE.match(text, i)
+        if ws:
+            emit(ws.group(0))
+            i = ws.end()
+            continue
+        if ch == "/":
+            if text.startswith("//", i):
+                end = _LINE_END_RE.search(text, i + 2)
+                j = end.start() if end else n
+                comment = text[i:j]
+                if comment.startswith("//#") or _LEDGER_LINE_RE.match(line_prefix):
+                    emit(comment)
+                i = j
+                continue
+            if text.startswith("/*", i):
+                close = text.find("*/", i + 2)
+                j = n if close == -1 else close + 2
+                comment = text[i:j]
+                if comment.startswith("/*!") or "@license" in comment or "@preserve" in comment:
+                    emit(comment)
+                else:
+                    terminators = "".join(c for c in comment if c in LINE_TERMINATORS)
+                    emit(terminators or " ")
+                i = j
+                continue
+            if regex_allowed:
+                j, in_class, closed = i + 1, False, False
+                while j < n:
+                    c = text[j]
+                    if c == "\\":
+                        j += 2
+                        continue
+                    if c == "[":
+                        in_class = True
+                    elif c == "]":
+                        in_class = False
+                    elif c == "/" and not in_class:
+                        j += 1
+                        closed = True
+                        break
+                    elif c in LINE_TERMINATORS:
+                        break
+                    j += 1
+                if closed:
+                    while j < n and text[j] in "dgimsuvy":
+                        j += 1
+                    emit(text[i:j])
+                    i, regex_allowed, last_word, prev_dot = j, False, "", False
+                    continue
+            emit("/")
+            i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+            continue
+        if ch in "'\"":
+            j = i + 1
+            while j < n:
+                c = text[j]
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == ch:
+                    j += 1
+                    break
+                j += 1
+            j = min(j, n)
+            emit(text[i:j])
+            i, regex_allowed, last_word, prev_dot = j, False, "", False
+            continue
+        if ch == "`":
+            emit("`")
+            i, ended = scan_template(i + 1)
+            regex_allowed, last_word, prev_dot = not ended, "", False
+            continue
+        if ch == "(":
+            paren_control.append(last_word in _CONTROL_KEYWORDS)
+            emit(ch)
+            i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+            continue
+        if ch == ")":
+            control = paren_control.pop() if paren_control else False
+            emit(ch)
+            i, regex_allowed, last_word, prev_dot = i + 1, control, "", False
+            continue
+        if ch == "[" or ch == "{":
+            if ch == "{":
+                brace_depth += 1
+            emit(ch)
+            i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+            continue
+        if ch == "]":
+            emit(ch)
+            i, regex_allowed, last_word, prev_dot = i + 1, False, "", False
+            continue
+        if ch == "}":
+            emit(ch)
+            i += 1
+            if template_resume and template_resume[-1] == brace_depth:
+                template_resume.pop()
+                i, ended = scan_template(i)
+                regex_allowed, last_word, prev_dot = not ended, "", False
+                continue
+            brace_depth = max(brace_depth - 1, 0)
+            regex_allowed, last_word, prev_dot = True, "", False
+            continue
+        ident = _IDENT_RE.match(text, i)
+        if ident:
+            word = ident.group(0)
+            emit(word)
+            is_property = prev_dot
+            regex_allowed = not is_property and word in _KEYWORD_BEFORE_REGEX
+            last_word, prev_dot = word, False
+            i = ident.end()
+            continue
+        num = _NUM_RE.match(text, i)
+        if num:
+            emit(num.group(0))
+            i, regex_allowed, last_word, prev_dot = num.end(), False, "", False
+            continue
+        if ch == ".":
+            emit(ch)
+            i, regex_allowed, last_word, prev_dot = i + 1, False, "", True
+            continue
+        if (ch == "+" or ch == "-") and text.startswith(ch * 2, i):
+            emit(ch * 2)
+            i, regex_allowed, last_word, prev_dot = i + 2, False, "", False
+            continue
+        other = _OTHER_RE.match(text, i)
+        if other:
+            emit(other.group(0))
+            i, regex_allowed, last_word, prev_dot = other.end(), True, "", False
+            continue
+        emit(ch)
+        i, regex_allowed, last_word, prev_dot = i + 1, True, "", False
+    return "".join(out)

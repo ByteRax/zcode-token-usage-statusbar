@@ -92,8 +92,13 @@ def assemble(src_dir=SRC_DIR, overlay_src_dir=OVERLAY_SRC_DIR):
     if residue:
         raise BuildError("构建占位符残留: " + ", ".join(sorted(set(residue))))
     overlay = desktop_bytes(overlay_src_dir)
-    # JSON 字符串解码后恢复精确字节；转义 HTML 结束标签以兼容页面脚本注入。
-    literal = json.dumps(overlay.decode("utf-8"), ensure_ascii=True).replace("</", "<\\/")
+    # JSON 字符串解码后恢复精确字节；保留 UTF-8 中文免去 \uXXXX 膨胀，仅转义 </ 与 JS 行分隔符。
+    literal = (
+        json.dumps(overlay.decode("utf-8"), ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     src = replace_once(src, "var OVERLAY_CODE = __ZM_OVERLAY_SOURCE__;",
                        "var OVERLAY_CODE = " + literal + ";", "__ZM_OVERLAY_SOURCE__")
     return src

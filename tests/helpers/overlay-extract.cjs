@@ -10,12 +10,39 @@ const SRC_DIR = path.join(ROOT, 'src', 'overlay');
 
 const _sourceCache = new Map();
 
+/* overlay.js 是去注释的构建产物（scripts/js_strip_comments.py，行号与分片逐行对应）。测试里的「源码」
+ * 一律指带注释的 src/overlay 分片拼接——切片起止锚点与「源码契约」断言大量以注释行为锚，读产物会全部
+ * 失配。要核对产物字节本身（体积、去注释结果）用 readOverlayProduct()。 */
+const PART_RE = /^[0-9]{2}-[A-Za-z0-9_-]+\.js$/;
+/* VERSION 台账折叠：与 scripts/build_overlay.py 的 _LEDGER_BLOCK_RE / _fold_version_ledger 同一形状
+ * （多行台账注释收敛成 var VERSION 同行的单行注释）。 */
+const LEDGER_BLOCK_RE = /[ \t]*\/\* VERSION 台账[^\n]*\r?\n((?:[ \t]*\* [^\n]*\r?\n)+)[ \t]*\*\/\r?\n([ \t]*var VERSION = "[^"]+";)/;
+
+function readOverlayProduct() {
+  return fs.readFileSync(OVERLAY_PATH, 'utf8');
+}
+
+function buildAnnotatedOverlay() {
+  const parts = fs.readdirSync(SRC_DIR).filter((name) => PART_RE.test(name)).sort();
+  assert.ok(parts.length > 0, `未找到任何 overlay 分片: ${SRC_DIR}`);
+  const annotated = parts.map((name) => fs.readFileSync(path.join(SRC_DIR, name), 'utf8')).join('').replace(
+    LEDGER_BLOCK_RE,
+    (m, body, decl) => `${decl}   //${body.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^[ \t]*\* /, '')).join(' ')}`,
+  );
+  /* 去注释只删注释、不动任何换行：分片与产物行数不等，说明产物过期（改了分片没重建）——单跑一个测试
+   * 文件不经 sync_plugin --check，在这里直接点名。 */
+  const productLines = readOverlayProduct().split('\n').length;
+  assert.equal(annotated.split('\n').length, productLines,
+    'overlay.js 与 src/overlay 分片行数不一致：产物可能过期，先运行 python3 -B sync_plugin.py');
+  return annotated;
+}
+
 function readOverlaySource(relFile = 'overlay.js') {
   if (!_sourceCache.has(relFile)) {
     const fullPath = relFile === 'overlay.js' ? OVERLAY_PATH
       : relFile === 'inject-main.cjs' ? INJECT_PATH
       : path.join(ROOT, relFile);
-    _sourceCache.set(relFile, fs.readFileSync(fullPath, 'utf8'));
+    _sourceCache.set(relFile, relFile === 'overlay.js' ? buildAnnotatedOverlay() : fs.readFileSync(fullPath, 'utf8'));
   }
   return _sourceCache.get(relFile);
 }
@@ -257,6 +284,7 @@ module.exports = {
   NAMED_SLICES,
   INJECT_SLICES,
   readOverlaySource,
+  readOverlayProduct,
   readInjectSource,
   readOverlayPart,
   sliceOverlay,

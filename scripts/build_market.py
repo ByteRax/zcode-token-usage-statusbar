@@ -15,6 +15,7 @@ plugins/zcode-token-usage-statusbar/market-engine.cjs（每目录内按文件名
   python3 scripts/build_market.py          # 从 src/market/ 子目录生成插件目录产物
   python3 scripts/build_market.py --check  # 仅校验产物是否与模块源码逐字节一致
 """
+import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -37,6 +38,16 @@ def list_layer_parts(layer_dir):
             f"（不会参与拼接，为防静默丢片请改名或移除）: {', '.join(strays)}"
         )
     return sorted(p for p in layer_dir.iterdir() if p.is_file() and PART_RE.match(p.name))
+
+
+def _strip_js_comments(text):
+    """去注释：按路径载入同目录共享模块 scripts/js_strip_comments.py，用到时才载入——不依赖调用方把 scripts/
+    放进 sys.path，局部检出（只拷了构建脚本、分片数不足以触发去注释的树）也不会在导入期缺文件。"""
+    path = Path(__file__).resolve().with_name("js_strip_comments.py")
+    spec = importlib.util.spec_from_file_location("js_strip_comments", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.strip_js_comments(text)
 
 
 def assemble_bytes(root=ROOT):
@@ -62,7 +73,10 @@ def assemble_bytes(root=ROOT):
             total += 1
     if total == 0:
         raise FileNotFoundError(f"未找到任何 market 模块源码: {root / 'src' / 'market'}")
-    return b"".join(chunks), total
+    raw_bytes = b"".join(chunks)
+    if total >= 3:
+        return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), total
+    return raw_bytes, total
 
 
 def main(argv=None, root=ROOT):

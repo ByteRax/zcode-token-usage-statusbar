@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const { sliceOverlay, readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
 /* v406 受管 worktree 会话的 Git chip 路径覆写。
  * 切片评估 01 分片的 worktreeFor/gitViewFor/publishGitPaths 与 gitTipHTML（VM 桩），
@@ -225,7 +225,7 @@ test('gitCandidates: L2 摘要档与 gitBranchToken 单源接线（防令牌漂�
 });
 
 test('gitChipView/onGitClick 覆写为锚定源码契约（与行为断言双保险）', () => {
-  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'overlay.js'), 'utf8');
+  const src = readOverlaySource();   // 带注释的分片拼接：下面的契约以行尾注释为锚，产物不带注释
   /* 锚定 gitChipView 现场：`var v = gitViewFor(gp)` 紧随覆写行（publishGitPaths 无此相邻形状，
    * 写反式变异无法再用他处同字面量顶替） */
   assert.match(src, /var gp = wt \? wt\.cwd : scope\.workspacePath;\s*var v = gitViewFor\(gp\);/, 'gitChipView 覆写+取数相邻在场');

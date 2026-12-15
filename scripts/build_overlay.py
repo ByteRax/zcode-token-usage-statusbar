@@ -8,6 +8,8 @@
 - 降低维护粒度：2MB 的 overlay.js 拆分为职责清晰的源码模块（src/overlay/，`04-` 前缀两文件：词包纯数据与 `04-status-rotator-data.js`（速度 V3 五分片已随 V4.4 §23 经典速度卡退役删除，模型身份色调色板迁入 `02-store-bridge-and-speed-v2.js`）；`11-model-peak-factor-badge.js` 峰谷倍率徽标与 v486 项目菜单分片 `05-project-open-folder.js`，按字典序加载）。
 - 防漂移门禁：`--check` 校验 src/overlay/ 拼接结果与根 overlay.js 逐字节一致，
   并由 `sync_plugin.py` 自动串联调用。
+- 产物去注释：拼接后经 scripts/js_strip_comments.py 去掉注释（只删注释、不动任何空白，行号与分片
+  逐行对应），注释只在分片里；测试读源码走 tests/helpers/overlay-extract.cjs 的带注释视图。
 
 分片闭包架构与作用域边界图（Onboarding 速查）：
   ┌─ 外层 IIFE 闭包 `(function () {`（00 开 → 12 闭）────────────────────────────────┐
@@ -41,6 +43,7 @@
   python3 scripts/build_overlay.py          # 从 src/overlay/*.js 生成根 overlay.js
   python3 scripts/build_overlay.py --check  # 仅校验根 overlay.js 是否与模块源码一致
 """
+import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -75,6 +78,16 @@ def list_parts(src_dir=SRC_DIR):
     if not src_dir.is_dir():
         return []
     return sorted(p for p in src_dir.iterdir() if p.is_file() and PART_RE.match(p.name))
+
+
+def _strip_js_comments(text):
+    """去注释：按路径载入同目录共享模块 scripts/js_strip_comments.py，用到时才载入——不依赖调用方把 scripts/
+    放进 sys.path，局部检出（只拷了构建脚本、分片数不足以触发去注释的树）也不会在导入期缺文件。"""
+    path = Path(__file__).resolve().with_name("js_strip_comments.py")
+    spec = importlib.util.spec_from_file_location("js_strip_comments", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.strip_js_comments(text)
 
 
 def assemble_bytes(src_dir=SRC_DIR):
@@ -116,7 +129,10 @@ def assemble_bytes(src_dir=SRC_DIR):
             matched = [txt for name, txt in texts_by_name.items() if name.startswith(prefix)]
             if not matched or not any(anchor in txt for txt in matched):
                 raise ValueError(f"overlay 闭包边界锚点缺失（{prefix}* 应包含 {anchor!r}）")
-    return b"".join(chunks), parts
+    raw_bytes = b"".join(chunks)
+    if len(parts) >= 10:
+        return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), parts
+    return raw_bytes, parts
 
 
 def main(argv=None, root=ROOT):
