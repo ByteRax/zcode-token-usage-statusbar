@@ -47438,12 +47438,12 @@ function zuMuView(d, el, nowArg) {
     meta.push([L("内置工具", "Built-in tools"), "", "tools"]);
   }
   var models = Array.isArray(q.models) ? q.models : [], curM = String(d.model || "");
-  if (isBalance) meta.push([L("当前模型", "Current model"), zuMuEsc(curM || "—")]);
+  if (isBalance) meta.push([L("当前模型", "Current model"), zuMuEsc(curM || "—"), "long"]);   
   else {
     var scopeTxt = models.length
       ? models.map(function (m) { return String(m).toLowerCase() === curM.toLowerCase() ? '<span class="qt-cur">' + zuMuEsc(m) + "</span>" : zuMuEsc(m); }).join(", ")
       : L("套餐内全部模型", "all models in the plan") + (curM ? L("（当前 ", " (current ") + '<span class="qt-cur">' + zuMuEsc(curM) + "</span>" + L("）", ")") : "");
-    meta.push([L("覆盖范围", "Covers"), scopeTxt]);
+    meta.push([L("覆盖范围", "Covers"), scopeTxt, "long"]);   
   }
   var othersTxt = zuMuOtherSourcesRow(d, rem);
   if (othersTxt) meta.push([L("其他源", "Other sources"), othersTxt]);
@@ -47633,6 +47633,10 @@ function zuMuCss() {
     t + " .qt-mu-mrow{display:flex;gap:8px;margin:3px 0;align-items:flex-start}" +
     t + " .qt-mu-mrow .qt-mu-ml{flex:0 0 auto;min-width:78px;white-space:nowrap;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:500}" +
     t + " .qt-mu-mrow .qt-mu-mv2{min-width:0;flex:1;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));overflow-wrap:anywhere;text-align:right}" +
+    
+
+    t + " .qt-mu-mrow .qt-mu-mv2.qt-mu-mv-long{font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+    t + " .qt-mu-mrow .qt-mu-ml.qt-mu-ml-long{min-width:0}" +
      
     t + " .qt-mu-tools{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:2px 6px}" +
     t + " .qt-mu-tcalls{font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-variant-numeric:tabular-nums}" +
@@ -47767,7 +47771,8 @@ function quotaModelUsageHTML(d, el) {
           "</span></div>";
         continue;
       }
-      out += '<div class="qt-mu-mrow"><span class="qt-mu-ml">' + view.meta[i][0] + '</span><span class="qt-mu-mv2" data-qi-f="meta-' + i + '">' + view.meta[i][1] + "</span></div>";
+      var mLong = view.meta[i][2] === "long";   
+      out += '<div class="qt-mu-mrow"><span class="qt-mu-ml' + (mLong ? " qt-mu-ml-long" : "") + '">' + view.meta[i][0] + '</span><span class="qt-mu-mv2' + (mLong ? " qt-mu-mv-long" : "") + '" data-qi-f="meta-' + i + '">' + view.meta[i][1] + "</span></div>";
     }
     out += "</div>";
   }
@@ -64452,7 +64457,7 @@ function zuRcTopMenuKey(e) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v795";   // v794 old → v795 new（构建产物去注释：overlay.js 与五个 CJS 产物不再带注释、行号不变；联系与打赏二维码图重编码为调色板与 1 位色）
+    var VERSION = "v796";   // v795 old → v796 new（套餐额度浮层「覆盖范围/当前模型」长模型名换行修复：值降 −2px 次级字号档，面板 450 宽帽不动）
     
 
 
