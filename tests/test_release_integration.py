@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -38,13 +39,24 @@ class ReleaseIntegrationTests(unittest.TestCase):
         home = self.base / "home"
         home.mkdir()
         # No real HOME, credentials, git configuration, cache or external command is available.
+        # 唯一放行的外部命令是转换验证裁判的 node（发版 preflight 现在强制要求它，fail-closed）：
+        # 裁判只吃 stdin 的 JSON、跑 vendored acorn 解析，网络仍被 socket 桩拦死。
+        node_dir = os.path.dirname(shutil.which("node") or "")
+        real_popen = subprocess.Popen
+
+        def guarded_popen(args, *rest, **kwargs):
+            if not (args and node_dir and str(args[0]) == shutil.which("node")):
+                raise AssertionError("external command forbidden")
+            return real_popen(args, *rest, **kwargs)
+
         for patcher in (
                 mock.patch.object(sys, "dont_write_bytecode", True),
                 mock.patch.object(tempfile, "tempdir", str(self.base)),
                 mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home),
                     "XDG_CONFIG_HOME": str(home), "XDG_CACHE_HOME": str(home),
-                    "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1", "PATH": ""}, clear=True),
-                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("external command forbidden")),
+                    "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1",
+                    "PATH": node_dir}, clear=True),
+                mock.patch.object(subprocess, "Popen", side_effect=guarded_popen),
                 mock.patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
                 mock.patch.object(socket, "create_connection", side_effect=AssertionError("network forbidden"))):
             patcher.start()
@@ -79,8 +91,22 @@ class ReleaseIntegrationTests(unittest.TestCase):
         # 油猴脚本不入库、publish 时按发布源码现建：夹具带真实构建输入
         # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
         self.script_bytes = {}
-        for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py"):
+        for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
+                     "scripts/js_strip_comments.py",
+                     # preflight 的独立转换验证（fail-closed）要求六产物构建链与裁判全套在场
+                     "scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs"):
             self.script_bytes[name] = (ROOT / name).read_bytes()
+        for extra in ("build_quota.py", "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py"):
+            self.script_bytes["scripts/" + extra] = (ROOT / "scripts" / extra).read_bytes()
+        for path in sorted((ROOT / "scripts" / "vendor").rglob("*")):
+            if path.is_file():
+                self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        # 五个非 overlay 产物用真实分片树：preflight 的产物级绑定要求
+        # 产物字节 == 同一转换的现建输出，真实产物配真实分片才一致（2026-12-15 二轮审查 F2）。
+        for folder in ("src/quota", "src/puller", "src/sysmon", "src/pet", "src/market"):
+            for path in sorted((ROOT / folder).rglob("*")):
+                if path.is_file():
+                    self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         for folder in ("src/mobile", "src/overlay"):
             for path in sorted((ROOT / folder).glob("*.js")):
                 self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()

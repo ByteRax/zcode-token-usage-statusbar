@@ -30,7 +30,16 @@ MAX_TOTAL = 64 * 1024 * 1024
 # 构建输入因此与 NAMES 一样必须已提交且与 HEAD 逐字节一致。
 USCRIPT_NAMES = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USCRIPT_BUILDER = "scripts/build_mobile_userscript.py"
-USCRIPT_SOURCES = (USCRIPT_BUILDER, "scripts/build_overlay.py", "src/mobile", "src/overlay")
+# 桌面构建链的全部输入：build_overlay.py 经 with_name 按路径载入同目录的 js_strip_comments.py，它是
+# 间接依赖——漏登记的话，未提交的词法器改动会静默改变发布时现建的油猴脚本（2026-12-15 审查实锤）。
+USCRIPT_SOURCES = (USCRIPT_BUILDER, "scripts/build_overlay.py", "scripts/js_strip_comments.py",
+                   "src/mobile", "src/overlay")
+# 独立验证器材：preflight 会执行它们来裁决六个拼接产物与油猴内嵌，被未提交改动篡改就能翻转判定
+# （2026-12-15 二轮审查 F1），因此与油猴构建输入同纪律——已提交且与 HEAD 逐字节一致。
+VERIFICATION_SOURCES = ("scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs",
+                        "scripts/vendor/acorn/acorn.js", "scripts/vendor/acorn/LICENSE",
+                        "scripts/build_quota.py", "scripts/build_puller.py", "scripts/build_sysmon.py",
+                        "scripts/build_pet.py", "scripts/build_market.py")
 SYNC_FILES = ("usage_mcp.py", "zusage.py", "patch_install.py", "install_monitor.py",
               "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js", "theme-engine.js",
               "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "release_unpack.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -49,7 +58,7 @@ SOURCES = (*SYNC_FILES, "overlay_install.py", "plugin_auto_update.py",
            "skills/zcode-token-usage/SKILL.md")
 NAMES = tuple(sorted(("LICENSE", "marketplace.json", *(PREFIX + p for p in SOURCES))))
 RELEVANT = ("LICENSE", "marketplace.json", "plugins", "release_tool.py", "sync_plugin.py", *SYNC_FILES,
-            *USCRIPT_SOURCES)
+            *USCRIPT_SOURCES, *VERIFICATION_SOURCES)
 
 
 class ReleaseError(ValueError):
@@ -375,12 +384,14 @@ def download_traced(url, hops, timeout=120):
 
 
 def userscript_inputs(root):
-    """油猴脚本的构建输入文件：两个构建脚本与 src/mobile 下的全部分片。src/overlay 整个目录登记在 RELEVANT
-    里做脏/未跟踪检查，其行尾差异由 NAMES 里逐字节比对的 overlay.js 兜住（两者由同一批分片构建）。
-    产物不入库，发布时现建，所以这些输入必须与 NAMES 同样已提交。"""
+    """油猴脚本的构建输入文件：两个构建脚本、桌面构建链共用的去注释器与 src/mobile 下的全部分片。
+    src/overlay 整个目录登记在 RELEVANT 里做脏/未跟踪检查，其行尾差异由 NAMES 里逐字节比对的
+    overlay.js 兜住（两者由同一批分片构建）。产物不入库，发布时现建，所以这些输入必须与 NAMES
+    同样已提交；新增公共构建模块（构建器 with_name 载入的同目录文件）必须同步登记到这里，
+    tests/test_release_tool.py 的静态登记网盯着 build_overlay/build_mobile_userscript 的载入点。"""
     mobile = sorted(path for path in (root / "src" / "mobile").glob("*.js") if path.is_file())
     require(mobile, "missing userscript sources under src/mobile")
-    return (USCRIPT_BUILDER, "scripts/build_overlay.py",
+    return (USCRIPT_BUILDER, "scripts/build_overlay.py", "scripts/js_strip_comments.py",
             *(path.relative_to(root).as_posix() for path in mobile))
 
 
@@ -428,6 +439,70 @@ def assemble_overlay(root):
     return assembled
 
 
+def _load_transform_verifier(root):
+    path = root / "scripts" / "verify_js_transform.py"
+    read_file(path)
+    spec = importlib.util.spec_from_file_location("release_tool_transform_verifier", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _verify_transform(root):
+    """发布期的转换安全证明，两段（2026-12-15 二轮审查 F1/F2）：
+    1. 产物级绑定：六个拼接产物按生产口径现建，逐字节等于仓库里将进 ZIP 的文件——
+       overlay.js 之外的五个产物此前只有「已提交+副本一致」核对，没有「产物==转换输出」；
+    2. 独立裁判：vendored acorn 证明「转换只删了注释」（语法/AST/Token/注释域重构四重）。
+    器材自身的已提交一致性由 preflight 的 committed 循环保证（本函数在其之后执行）；
+    node/裁判/acorn 缺失或任何一项失败都按发布阻断处理（fail-closed）。"""
+    module = _load_transform_verifier(root)
+    try:
+        products = module.assemble_products(root)
+        for label, data in products.items():
+            if label == "overlay.js":
+                continue   # overlay 已在上面与分片拼接逐字节核对（含「跑 sync_plugin.py」指引）
+            require(read_file(root / label) == data,
+                    f"{label} does not match the assembled shards; run sync_plugin.py and commit")
+        module.verify_products(root)
+    except (ValueError, OSError) as error:   # VerificationError/缺文件/进程失败都归一到发布错误
+        raise ReleaseError(f"transform verification failed: {error}") from None
+
+
+def _require_userscripts_reproducible(root, out_dir, first):
+    """preflight 通过后按同一状态重建油猴脚本第二遍并逐字节比对，封死「检查的是这份输入、
+    发布的是另一份产物」的窗口。返回第二遍的 (文件名, 字节)——上传快照直接用这批
+    内存字节，不再回读盘上文件（封掉最后一次读盘的同用户 TOCTOU 残窗）。"""
+    before = [(path.name, read_file(path, MAX_ASSET)) for path in first]
+    second = build_userscripts(root, out_dir)
+    require([path.name for path in second] == [name for name, _ in before],
+            "userscript rebuild returned unexpected products")
+    pairs = []
+    for (name, data), path in zip(before, second):
+        content = read_file(path, MAX_ASSET)
+        require(data == content,
+                f"userscript build is not reproducible: {name}; inputs changed between build and preflight")
+        pairs.append((name, content))
+    return pairs
+
+
+def _require_userscripts_embed_published_overlay(root, rebuilt):
+    """油猴脚本内嵌的 overlay 必须与发布包 overlay.js 同源的现建拼接逐字节一致
+    （preflight 已证明后者等于 ZIP 里的字节）；字面量编码复用构建器自己的 overlay_literal。
+    rebuilt 是 _require_userscripts_reproducible 返回的内存字节，不再读盘。
+    没有油猴脚本（说明正文界测试用空产物短路）时空操作。"""
+    if not rebuilt:
+        return
+    path = root / USCRIPT_BUILDER
+    read_file(path)
+    spec = importlib.util.spec_from_file_location("release_tool_uscript_literal", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    literal = module.overlay_literal(assemble_overlay(root).decode("utf-8")).encode("utf-8")
+    for name, data in rebuilt:
+        require(literal in data,
+                f"userscript embeds an overlay that differs from the published product: {name}")
+
+
 def preflight(root, repo, manifest, asset):
     data = source_data(root, manifest["version"])
     with zipfile.ZipFile(asset) as archive:
@@ -438,7 +513,7 @@ def preflight(root, repo, manifest, asset):
     head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     require(not run(root, "git", "status", "--porcelain", "--untracked-files=all", "--", *RELEVANT),
             "relevant git files are dirty or untracked")
-    for name in (*NAMES, *userscript_inputs(root)):
+    for name in (*NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
@@ -455,6 +530,9 @@ def preflight(root, repo, manifest, asset):
     for name in ("overlay.js", PREFIX + "overlay.js"):
         require(assembled == (data[name] if name in data else read_file(root / name)),
                 "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py and commit")
+    # 独立转换验证（fail-closed，§9.5）：六个产物逐一由 vendored acorn 裁判证明「只删了注释」；
+    # node/裁判缺失按失败处理，不得视为验证通过，也不用一个产物的结果代替其它产物。
+    _verify_transform(root)
     remotes = run(root, "git", "remote", "-v").decode().splitlines()
     urls = [line.split()[1] for line in remotes if len(line.split()) >= 2]
     require(any(re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)" +
@@ -662,13 +740,25 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
             + re.escape(manifest["version"]), label, re.I), "release notes are empty or placeholder-only")
         # 油猴脚本产物不入库：预演与正式发布都按发布源码现建到发布目录
         # （ZIP 与清单所在处），随后与 ZIP、清单同纪律——只上传、回读和比对自有快照，不碰可变的输入文件。
+        # 构建失败在此最早暴露（不碰网络）；preflight 通过后重建第二遍逐字节比对，封死
+        # 「检查的是这份输入、发布的是另一份产物」的窗口；内嵌 overlay 与发布产物一致性单独核对。
         userscripts = build_userscripts(root, Path(manifest_input).parent)
+        try:
+            head = preflight(root, repo, manifest, asset)
+        except BaseException:
+            for path in userscripts:   # 与 build 失败同纪律：不留半份产物在发布目录
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            raise
+        rebuilt = _require_userscripts_reproducible(root, Path(manifest_input).parent, userscripts)
+        _require_userscripts_embed_published_overlay(root, rebuilt)
         uploads = [asset, manifest_path]
-        for path in userscripts:
-            snapshot = directory / path.name
-            snapshot.write_bytes(read_file(path, MAX_ASSET))
+        for name, data in rebuilt:
+            snapshot = directory / name
+            snapshot.write_bytes(data)
             uploads.append(snapshot)
-        head = preflight(root, repo, manifest, asset)
         commands = [
             ["gh", "release", "create", tag, "--repo", "github.com/" + repo, "--draft", "--verify-tag",
              "--target", head, "--title", tag, "--notes-file", str(notes_file)],

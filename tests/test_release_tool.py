@@ -144,14 +144,44 @@ class ReleaseToolTests(unittest.TestCase):
         script = (ROOT / "release_tool.py").read_bytes()
         (troot / "release_tool.py").write_bytes(script)
         (troot / "sync_plugin.py").write_text("# fixture\n")
-        # 油猴脚本不入库、publish 时现建：夹具带真实构建脚本与 mobile
-        # 分片，桌面分片用一份最小夹具，免得每个用例都拼接并转义 1.1MB 的 overlay。
-        for name in ("build_overlay.py", "build_mobile_userscript.py"):
+        # 油猴脚本不入库、publish 时现建：夹具带真实构建脚本与 mobile 分片，桌面分片用一份最小夹具，
+        # 免得每个用例都拼接并转义 1.1MB 的 overlay。preflight 的独立转换验证 fail-closed（2026-12-15
+        # 审查），所以六个拼接产物的构建脚本、去注释器与 vendored acorn 裁判都必须在夹具里。
+        for name in ("build_overlay.py", "build_mobile_userscript.py", "build_quota.py",
+                     "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py",
+                     "js_strip_comments.py", "verify_js_transform.py", "verify_js_transform.cjs"):
             (troot / "scripts").mkdir(exist_ok=True)
             (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        shutil.copytree(ROOT / "scripts" / "vendor", troot / "scripts" / "vendor")
         shutil.copytree(ROOT / "src" / "mobile", troot / "src" / "mobile")
         (troot / "src" / "overlay").mkdir(parents=True)
         (troot / "src" / "overlay" / "00-boot.js").write_bytes(b"(() => { window.exact = 'fixture'; })();\n")
+        # 其余五个拼接产物的最小分片：转换验证逐一拼这些分片并跑裁判（单分片夹具不再受
+        # 「分片数不足就不去注释」的隐式策略影响——该策略已退役，见 build_*.py 的 strip_comments）
+        for name, shard in (("quota", "00-quota.cjs"), ("puller", "00-puller.cjs"),
+                            ("sysmon", "00-sysmon.cjs"), ("pet", "00-pet.cjs")):
+            (troot / "src" / name).mkdir(parents=True)
+            (troot / "src" / name / shard).write_bytes(b"var fixtureValue = 1; // c\n")
+        (troot / "src" / "market" / "core").mkdir(parents=True)
+        (troot / "src" / "market" / "core" / "00-core.cjs").write_bytes(b"var marketFixture = 1; // c\n")
+
+        # 六个拼接产物的夹具正文＝各自分片「生产口径现建」的结果：preflight 的产物级绑定
+        # （2026-12-15 二轮审查 F2）要求仓库产物逐字节等于同一转换的现建输出。
+        def fx_build(builder_name, src_dir):
+            spec = importlib.util.spec_from_file_location("fx_" + builder_name, troot / "scripts" / builder_name)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.assemble_bytes(src_dir)[0]
+
+        for product, builder_name, src_rel in (
+                ("quota-client.cjs", "build_quota.py", "src/quota"),
+                ("model-puller.cjs", "build_puller.py", "src/puller"),
+                ("sysmon-client.cjs", "build_sysmon.py", "src/sysmon"),
+                ("pet-library.cjs", "build_pet.py", "src/pet")):
+            data = fx_build(builder_name, troot / src_rel)
+            (troot / product).write_bytes(data)
+            (troot / tool.PREFIX / product).write_bytes(data)
+        (troot / tool.PREFIX / "market-engine.cjs").write_bytes(fx_build("build_market.py", troot))
         # 预检要求 overlay.js 等于分片拼接结果（分片已提交但漏同步会让油猴脚本内嵌的 overlay 与 ZIP 不一致）：
         # 夹具的两份 overlay.js（根与插件副本）写成同一份最小分片的内容
         for name in ("overlay.js", tool.PREFIX + "overlay.js"):
@@ -935,6 +965,145 @@ print("bounded unclosed notes completed")
         self.assertEqual(self.calls(), [])
         for name in tool.USCRIPT_NAMES:
             self.assertFalse((self.manifest.parent / name).exists(), "构建失败不落半份产物")
+
+    def test_dirty_stripper_blocks_release(self):
+        # js_strip_comments.py 已登记进 userscript_inputs/RELEVANT：未提交的词法器改动必须拦发布，
+        # 否则油猴脚本内嵌的 overlay 与已验证 ZIP 会静默分叉（2026-12-15 审查 §10）。
+        stripper = self.root / "scripts" / "js_strip_comments.py"
+        original = stripper.read_bytes()
+        stripper.write_bytes(original + b"\n# uncommitted tweak\n")
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            stripper.write_bytes(original)
+        self.assertEqual(self.calls(), [])
+
+    def test_missing_stripper_fails_the_userscript_build(self):
+        (self.root / "scripts" / "js_strip_comments.py").unlink()
+        with self.assertRaisesRegex(tool.ReleaseError, "userscript build failed"):
+            tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3", notes_file=self.notes_file)
+        self.assertEqual(self.calls(), [])
+        for name in tool.USCRIPT_NAMES:
+            self.assertFalse((self.manifest.parent / name).exists(), "构建失败不落半份产物")
+
+    def test_dirty_verification_gear_blocks_release(self):
+        # preflight 执行的验证器材（裁判/acorn/五构建器）与油猴输入同纪律：未提交改动拦发布。
+        # 否则「未提交的裁判改动静默放行坏产物」正是本次加固要堵的那类洞（2026-12-15 二轮审查 F1）。
+        judge = self.root / "scripts" / "verify_js_transform.cjs"
+        original = judge.read_bytes()
+        judge.write_bytes(original + b"\n// uncommitted tweak\n")
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            judge.write_bytes(original)
+        self.assertEqual(self.calls(), [])
+
+    def test_products_are_bound_to_their_assembled_shards(self):
+        # F2：五分之五的产物此前只有「已提交+副本一致」，没有「产物==转换输出」——
+        # preflight 的产物级绑定必须对手改产物变红。
+        drifted = b"\nvar drifted = 1;\n"
+        names = ("quota-client.cjs", tool.PREFIX + "quota-client.cjs")
+        paths = [self.root / name for name in names]
+        saved = [(name, self._head_blobs.get(name), self._head_oids.get(name)) for name in names]
+        tampered = paths[0].read_bytes() + drifted
+        for name, path in zip(names, paths):
+            # 根与插件副本一起改并真提交（repo 每用例独立，无污染）；fast_run 快照同步刷新
+            path.write_bytes(tampered)
+            self._head_blobs[name] = tampered
+            self._head_oids[name] = hashlib.sha1(f"blob {len(tampered)}\0".encode() + tampered).hexdigest().encode()
+        self.addCleanup(self._restore_head_snapshot, saved)
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "--quiet", "-m", "drift"], cwd=self.root, check=True, capture_output=True)
+        built = tool.build(self.root, REPO, self.base / "out-drift")   # ZIP 先跟上篡改字节，只让绑定核对红
+        with self.assertRaisesRegex(tool.ReleaseError, "does not match the assembled shards"):
+            tool.preflight(self.root, REPO, json.loads(Path(built["manifest"]).read_text(encoding="utf-8")),
+                           Path(built["zip"]))
+        """构建器按 with_name 载入的同目录模块必须全部登记进 userscript_inputs（→RELEVANT→脏检查）。
+        新增公共构建模块漏登记时这里红——不许只硬编码补一个文件了事（2026-12-15 审查 §10）。"""
+        inputs = set(tool.userscript_inputs(self.root))
+        for builder in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py"):
+            source = (ROOT / builder).read_text(encoding="utf-8")
+            # 两种已知加载形态：Path(__file__).with_name("x.py") 与 ROOT / "scripts" / "x.py"。
+            # 形状断言：spec_from_file_location 出现次数必须等于被网识别的加载点数——
+            # 出现新形态（变量拼路径等）时这里先红，逼着登记网同步升级（2026-12-15 二轮审查 F3）。
+            loads = re.findall(r'(?:with_name\(\s*"|/\s*"scripts"\s*/\s*")([A-Za-z0-9_.\-]+\.py)"', source)
+            hooks = len(re.findall(r"spec_from_file_location\(", source))
+            self.assertEqual(len(loads), hooks,
+                             f"{builder} 有 {hooks - len(loads)} 个动态加载点未被登记网识别")
+            for name in loads:
+                self.assertIn("scripts/" + name, inputs,
+                              f"{builder} 载入的 {name} 未登记进 userscript_inputs")
+
+    def _fixture_overlay_builder(self):
+        spec = importlib.util.spec_from_file_location("fixture_overlay_builder", self.root / "scripts" / "build_overlay.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        return builder
+
+    def _commit_fixture_overlay(self, shard_bytes):
+        """把带触发形态的分片拼进两份 overlay.js 并提交，让其它预检全绿、只让独立裁判红。
+        提交后刷新 fast_run 快照（它按类级共享的 head_blobs/head_oids 短路 rev-parse/hash-object）；
+        快照先记旧值、用例结束经 addCleanup 还原，不污染同类后续用例。"""
+        (self.root / "src" / "overlay" / "10-trip.js").write_bytes(shard_bytes)
+        data = self._fixture_overlay_builder().assemble_bytes(self.root / "src" / "overlay")[0]
+        saved = []
+        for name in ("overlay.js", tool.PREFIX + "overlay.js"):
+            (self.root / name).write_bytes(data)
+            saved.append((name, self._head_blobs.get(name), self._head_oids.get(name)))
+            self._head_blobs[name] = data
+            self._head_oids[name] = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest().encode()
+        self.addCleanup(self._restore_head_snapshot, saved)
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "--quiet", "-m", "trip"], cwd=self.root, check=True, capture_output=True)
+
+    def _restore_head_snapshot(self, saved):
+        for name, blob, oid in saved:
+            if blob is None:
+                self._head_blobs.pop(name, None)
+                self._head_oids.pop(name, None)
+            else:
+                self._head_blobs[name] = blob
+                self._head_oids[name] = oid
+
+    def test_preflight_blocks_when_transform_verification_fails(self):
+        # 分片带词法器已知歧义形态（} 后除号 + 其后字符串里的注释状内容）：现行词法器会误伤字符串，
+        # 语法检查放行、语义已变——独立裁判必须让发布停在这里（fail-closed），这就是验证器存在的意义。
+        self._commit_fixture_overlay(b"var tripped = {} / 2, m = \"x/y/*z*/\"; // c\n")
+        built = tool.build(self.root, REPO, self.base / "out-trip")
+        with self.assertRaisesRegex(tool.ReleaseError, "transform verification failed"):
+            tool.publish(self.root, REPO, Path(built["zip"]), Path(built["manifest"]), True, REPO + "/v1.2.3",
+                         notes_file=self.notes_file)
+        self.assertEqual(self.calls(), [])
+
+    def test_userscript_embed_consistency_rejects_drifted_embed(self):
+        userscripts = tool.build_userscripts(self.root, self.manifest.parent)
+        rebuilt = [(path.name, path.read_bytes()) for path in userscripts]
+        tool._require_userscripts_embed_published_overlay(self.root, rebuilt)   # 一致时应通过
+        shard = self.root / "src" / "overlay" / "00-boot.js"
+        original = shard.read_bytes()
+        shard.write_bytes(original + b"\nvar drifted = 1;\n")
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "embeds an overlay that differs"):
+                tool._require_userscripts_embed_published_overlay(self.root, rebuilt)
+        finally:
+            shard.write_bytes(original)
+
+    def test_userscript_rebuild_must_match_prechecked_build(self):
+        # preflight 之后重建第二遍必须与第一遍逐字节一致：改分片不改行数、并发写入这类漂移不再能
+        # 「检查的是这份输入、发布的是另一份产物」（2026-12-15 审查 §11）。
+        userscripts = tool.build_userscripts(self.root, self.manifest.parent)
+        real_build = tool.build_userscripts
+
+        def tampered(root, out_dir):
+            paths = real_build(root, out_dir)
+            paths[0].write_bytes(paths[0].read_bytes() + b"\n// drifted\n")
+            return paths
+
+        with mock.patch.object(tool, "build_userscripts", side_effect=tampered):
+            with self.assertRaisesRegex(tool.ReleaseError, "not reproducible"):
+                tool._require_userscripts_reproducible(self.root, self.manifest.parent, userscripts)
 
     def test_channel_lag_reported_when_manifest_behind_release(self):
         (self.base / "gh-state.json").write_text(json.dumps({"channelVersion": "1.2.2"}))
