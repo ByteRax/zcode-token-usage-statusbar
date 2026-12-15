@@ -95,7 +95,8 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   function ahWindowLabel(l) {
     if (l.unit === 3 && l.number === 5) return "5H";
     if (l.unit === 6) return L("周", "Wk");
-    // 团队 5 小时窗（CREDIT_LIMIT unit=3 无 number 字段）：与个人 5H 同标签（团队响应里 unit=3 就是 5 小时窗）
+    // 团队 5 小时窗在 tests/quota-team-plan 夹具里是 CREDIT_LIMIT unit=3 无 number（线上实测带 number=5，走上面分支）：
+    // 缺 number 时同样按 5H 标，不留成通用的「额度」
     if (l.unit === 3 && l.number == null) return "5H";
     if (l.unit === 3 && l.number) return l.number + "H";
     return null;

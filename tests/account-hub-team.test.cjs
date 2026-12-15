@@ -291,6 +291,29 @@ test("the team monitor shape (CREDIT_LIMIT unit=3 without number) normalizes wit
   assert.equal(overview.primary.percentage, 40);
 });
 
+/* ---------- 7b. 线上实测形状（2026-12-15 团队账号抓取）：code 200、5 小时窗带 number=5、无 TIME_LIMIT ----------
+ * 与 tests/quota-team-plan.test.cjs 的夹具（unit=3 无 number）不同，线上 ?type=2 的 5 小时窗带 number=5。
+ * 两种形状都要能归一化；带 number 时窗口标签走个人同款的 5H 分支。 */
+
+const LIVE_TEAM_BODY = JSON.stringify({ code: 200, msg: "操作成功", success: true, data: { level: "pro", limits: [
+  { type: "CREDIT_LIMIT", unit: 3, number: 5, usage: 15000, currentValue: 2314, remaining: 12685, percentage: 15, nextResetTime: 1797317457993 },
+  { type: "CREDIT_LIMIT", unit: 6, number: 1, usage: 66000, currentValue: 12638, remaining: 53362, percentage: 19, nextResetTime: 1797403857993 },
+] } });
+
+test("the live team monitor shape (unit=3 with number=5, no TIME_LIMIT) normalizes and keeps the 5H label", async (t) => {
+  const { quota } = fixture(t);
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, text: async () => LIVE_TEAM_BODY }));
+  const overview = await quota.fetchMonitorQuota("https://bigmodel.cn", "pat", { org: "org-1", project: "proj-1" });
+  assert.equal(overview.level, "pro");
+  assert.equal(overview.planLabel, "GLM Coding Pro");
+  assert.deepEqual(overview.limits.map((l) => [l.type, l.unit, l.number, l.percentage]), [["CREDIT_LIMIT", 3, 5, 15], ["CREDIT_LIMIT", 6, 1, 19]]);
+  // 主进度取已用最高的窗口（周窗 19）
+  assert.deepEqual([overview.primary.unit, overview.primary.percentage], [6, 19]);
+  assert.equal(overview.isEmpty, false);
+  // 线上形状带 number：胶囊按个人同款分支出 5H / 周
+  assert.deepEqual(chipWindowLabels(overview), ["5H", "周"]);
+});
+
 /* ---------- 8. UI：胶囊窗口标签对团队 unit=3（无 number）显示 5H ---------- */
 
 const SRC = fs.readFileSync(path.join(__dirname, "..", "src", "overlay", "05-account-hub-capsule.js"), "utf8");
