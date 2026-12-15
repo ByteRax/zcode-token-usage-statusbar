@@ -1220,16 +1220,19 @@ test('quota row freeze also holds while the theme entry is live: plugin-state pu
      themeCapabilityChanged 的重建分支根本进不去；这里放上 client，钉住 buildPanel 末尾记下的 zuThemeNavAtBuild——
      少了那次赋值，每次插件状态推送都会整建面板并经 activateSettingsSec 清掉行序冻结。 */
   const h = quotaHarness({});
-  h.window.zuThemeClient = {};   // 主题 client 在用：「主题」分区可见
   h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(h.payload());
+  /* 整份 overlay.js 在同一闭包里跑，zuThemeClient 是闭包变量：要走真实启动路径让 client 在用——推一帧带能力标记的插件状态 */
+  const capability = { themeEngine: { protocol: 1 } };
+  h.window.__zusagePluginUpdate(capability);
+  assert.equal(typeof h.window.__zusageThemeDiag, 'function', '前置：主题 client 已启动（诊断钩子只随在用的 client 挂上）');
   const panel = quotaPanelViaGear(h);
   panel.classList.remove('open');
   const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
   const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
   const rowStatus = id => { const m = html().match(new RegExp('zu-src-row" data-src="' + id + '">[\\s\\S]*?zu-src-status"[^>]*>([^<]*)<')); return m ? m[1] : null; };
-  const push = sources => h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });
+  const push = sources => h.window.__zusagePluginUpdate(Object.assign({ quotaEnabled: true, quotaSources: sources }, capability));   // 状态帧整帧替换：带上能力标记，client 保持在线
   const host = extra => srcEntry('host', Object.assign({ enabled: false, active: true }, extra));
   panel.classList.add('open'); h.window.quotaTest.state().settingsSec = 'quota';
   push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: false, active: false })]);
