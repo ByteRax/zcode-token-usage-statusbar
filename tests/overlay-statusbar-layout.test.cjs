@@ -1,13 +1,12 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'overlay.js'), 'utf8');
-const { getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { getNamedSlice, readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const source = readOverlaySource();   // 带注释的分片拼接：slice 的锚点含注释行，产物不带注释
 function slice(start, end) {
   const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
   assert.ok(a >= 0 && b > a, 'missing source anchors: ' + start);

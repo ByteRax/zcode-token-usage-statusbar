@@ -110,7 +110,7 @@ def js_payload(rows):
 
 RENDERER_TEMPLATE = """/* PC4 语料数据分片 · 由 scripts/build_corpus.py 从 docs/pc4/corpus.json 生成，勿手改。
  * 紧凑行格式：[id, category, subtype, zh, en, topics[], personas[], tone, weight]；
- * 双端同源（主进程副本见 src/pet/16-corpus-data.cjs），唯一源校验在构建器内。 */
+ * 与主进程副本 src/pet/16-corpus-data.cjs 同一来源（那边只含 chat 类条目），唯一源校验在构建器内。 */
 var ZU_PC4_CORPUS = (function () {
   "use strict";
   var RAW = %(payload)s;
@@ -133,7 +133,8 @@ var ZU_PC4_CORPUS = (function () {
 """
 
 MAIN_TEMPLATE = """/* PC4 语料数据（主进程端）· 由 scripts/build_corpus.py 从 docs/pc4/corpus.json 生成，勿手改。
- * 与渲染端 05-pet-corpus-data.js 同源同格式；本地聊天与语料校验共用，禁止再内嵌第二份词库。 */
+ * 与渲染端 05-pet-corpus-data.js 同源同格式，但只含 category 为 chat 的条目（主进程只有本地聊天选句
+ * 消费它）；禁止再内嵌第二份词库。 */
 var PC4_CORPUS_DATA = (function () {
   var RAW = %(payload)s;
   function decode(row) {
@@ -165,11 +166,14 @@ def build():
         sys.exit(1)
     rows = compact_rows(entries)
     payload = js_payload(rows)
+    main_rows = compact_rows([e for e in entries if e.get("category") == "chat"])
+    main_payload = js_payload(main_rows)
     OUT_RENDERER.write_text(RENDERER_TEMPLATE % {"payload": payload, "version": CORPUS_VERSION},
                             encoding="utf-8")
-    OUT_MAIN.write_text(MAIN_TEMPLATE % {"payload": payload, "version": CORPUS_VERSION},
+    OUT_MAIN.write_text(MAIN_TEMPLATE % {"payload": main_payload, "version": CORPUS_VERSION},
                         encoding="utf-8")
-    print("corpus: %d entries -> %s / %s" % (len(entries), OUT_RENDERER.name, OUT_MAIN.name))
+    print("corpus: %d entries -> %s / %d chat entries -> %s" % (
+        len(entries), OUT_RENDERER.name, len(main_rows), OUT_MAIN.name))
     print("counts:", json.dumps(counts, ensure_ascii=False, sort_keys=True))
 
 
@@ -183,8 +187,13 @@ def check():
         sys.exit(1)
     rows = compact_rows(entries)
     payload = js_payload(rows)
-    for path, template in ((OUT_RENDERER, RENDERER_TEMPLATE), (OUT_MAIN, MAIN_TEMPLATE)):
-        expected = template % {"payload": payload, "version": CORPUS_VERSION}
+    main_rows = compact_rows([e for e in entries if e.get("category") == "chat"])
+    main_payload = js_payload(main_rows)
+    for path, template, pl in (
+        (OUT_RENDERER, RENDERER_TEMPLATE, payload),
+        (OUT_MAIN, MAIN_TEMPLATE, main_payload),
+    ):
+        expected = template % {"payload": pl, "version": CORPUS_VERSION}
         actual = path.read_text(encoding="utf-8")
         if actual != expected:
             print("CORPUS DRIFT %s（先跑 python3 scripts/build_corpus.py）" % path.name,

@@ -881,7 +881,7 @@ test('八处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点�
   const perf = rd(path.join(SRC, '05-perf-observe.js'));
   assert.ok(perf.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries'), '#8 性能观测自有 UI 归属登记');
   const built = rd(path.join(ROOT, 'overlay.js'));
-  assert.ok(built.includes('统计详情中心 · 弹框门面'), '构建产物含新分片头');
+  assert.ok(built.includes('var zuUdStyleEl = null;'), '构建产物含新分片（产物去注释，只认分片首个声明）');
   assert.ok(built.includes('.zu-ud-dlg'), '构建产物含弹框根类');
 });
 

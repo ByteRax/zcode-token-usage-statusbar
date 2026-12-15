@@ -1,7 +1,5 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
@@ -195,7 +193,8 @@ test('胶囊分界侧别：锚上方格 -1（系统胶囊左）、下方格 +1�
 });
 
 /* ---------- 2. 集成契约钉（构建产物关键锚点） ---------- */
-const overlay = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const overlay = readOverlaySource();   // 带注释的分片拼接：本文件的源码契约断言以行尾注释为锚，产物不带注释
 
 test('配置键与读取链落位（00-boot）', () => {
   assert.ok(overlay.includes('csLayout: "zusage3.csLayout"'), 'LS 键');

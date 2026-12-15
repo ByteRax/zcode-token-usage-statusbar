@@ -11,7 +11,8 @@
 | `install.py` | 桌面一键安装与卸载，管理运行目录、独立 MCP 和 `/usage` 注册 |
 | `patch_install.py` | 在客户端入口增删本项目注入行，自检后原子替换；不靠备份回滚客户端。附带三平台零驻留 app.asar 更新自愈监听（macOS launchd / Linux systemd / Windows 计划任务；`watch-install` / `watch-remove` / `watch-status`，`watch-heal` 是监听回调，系统级 systemd 场景执行 `/usr/lib/raxbox` 下 root 属主脚本副本）。自愈落盘时客户端仍在跑（更新后自动重启抢在自愈前启动）且 `heal_second_jump_enabled` 显式 true 时，`second-jump` 等待器会在会话静默后温和重启一次 ZCode 装载注入（⚙ 面板开关，默认关，一次性，30 分钟窗口） |
 | `install_monitor.py` | 提醒重启、确认加载，以及受校验的待替换文件收尾 |
-| `overlay.js` | 桌面状态条、明细面板和 tooltip |
+| `overlay.js` | 桌面状态条、明细面板和 tooltip；由 `src/overlay/` 分片经 `scripts/build_overlay.py` 拼接并去注释的产物（行号与分片逐行对应），注释只在分片里 |
+| `scripts/js_strip_comments.py` | 六个拼接产物（`overlay.js`、`quota-client.cjs`、`model-puller.cjs`、`sysmon-client.cjs`、`pet-library.cjs`、`market-engine.cjs`）共用的去注释器：只删注释、不动任何空白与行号，用例见 `tests/test_js_strip_comments.py` |
 | `inject-main.cjs` | 主进程加载器，跟踪窗口会话，监听数据库变化并推送快照 |
 | `renderer_bridge.py` | 渲染端会话节点身份桥：按版本指纹补丁，表外版本严格推导后自动补丁与回滚 |
 | `zusage.py` / `usage_mcp.py` | 查询库、CLI、快照接口和 stdio MCP 工具 |
@@ -107,6 +108,8 @@ python3 scripts/build_assets_view.py --check
 python3 scripts/build_corpus.py --check
 python3 sync_plugin.py --check
 ```
+
+浮层测试里以注释行为锚的切片和断言经 `tests/helpers/overlay-extract.cjs` 的 `readOverlaySource()` 取源码（带注释的分片拼接）；产物不带注释，拿 `overlay.js` 找注释锚点会失配。只用代码行当锚点的测试可以直接读产物；核对产物字节用 `readOverlayProduct()`。
 
 真实 CLI 沙箱测试、交互演示与覆盖边界见 [tests/README.md](../tests/README.md)。Windows 收尾的隔离测试不等于 Windows 实机验收；手动执行钩子成功也不等于自然 SessionStart 已触发。
 

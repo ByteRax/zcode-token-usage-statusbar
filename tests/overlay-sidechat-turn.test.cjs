@@ -1,10 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const source = readOverlaySource();   // 带注释的分片拼接：下面的切片以注释行为锚，产物不带注释
 const rich = source.slice(source.indexOf('  var richTextCache ='), source.indexOf('  /* ---------- 确定性历史行'));
 const ownerCode = source.slice(source.indexOf('  function detOwnerOf('), source.indexOf('  function scanDeterministicLines()'));
 function setup() {
