@@ -149,7 +149,7 @@ class MobileUserscriptBuildTests(unittest.TestCase):
             root = Path(td)
             self.fixture(root)
             (root / "scripts").mkdir()
-            for name in ("build_overlay.py", "build_mobile_userscript.py"):
+            for name in ("build_overlay.py", "build_mobile_userscript.py", "js_strip_comments.py"):
                 shutil.copyfile(ROOT / "scripts" / name, root / "scripts" / name)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertTrue(sync._maybe_build_bundles(root))
@@ -211,7 +211,7 @@ class MobileUserscriptBuildTests(unittest.TestCase):
             self.assertNotIn("raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage", name)
 
     def test_embedded_literal_roundtrips_quotes_backslashes_unicode_and_html(self):
-        text = '// </script> quotes " ` ${doNotRun()} \\\\ \u2028 \u2029 中文\n(() => {})();\n'
+        text = 'var s = "// </script> quotes \\" ` ${doNotRun()} \\\\ \u2028 \u2029 中文";\n(() => {})();\n'
         with tempfile.TemporaryDirectory() as td:
             mobile_dir, overlay_dir = self.fixture(Path(td), overlay=text)
             common = self.mod.assemble(mobile_dir, overlay_dir)

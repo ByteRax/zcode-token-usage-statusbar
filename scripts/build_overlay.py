@@ -90,7 +90,7 @@ def _strip_js_comments(text):
     return module.strip_js_comments(text)
 
 
-def assemble_bytes(src_dir=SRC_DIR):
+def assemble_bytes(src_dir=SRC_DIR, strip_comments=True):
     strays = sorted(p.name for p in Path(src_dir).glob("*.js") if p.is_file() and not PART_RE.match(p.name))
     if strays:
         raise ValueError(
@@ -130,7 +130,7 @@ def assemble_bytes(src_dir=SRC_DIR):
             if not matched or not any(anchor in txt for txt in matched):
                 raise ValueError(f"overlay 闭包边界锚点缺失（{prefix}* 应包含 {anchor!r}）")
     raw_bytes = b"".join(chunks)
-    if len(parts) >= 10:
+    if strip_comments:
         return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), parts
     return raw_bytes, parts
 

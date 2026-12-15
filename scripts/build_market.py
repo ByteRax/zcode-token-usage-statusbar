@@ -50,7 +50,7 @@ def _strip_js_comments(text):
     return module.strip_js_comments(text)
 
 
-def assemble_bytes(root=ROOT):
+def assemble_bytes(root=ROOT, strip_comments=True):
     root = Path(root)
     chunks = []
     total = 0
@@ -74,7 +74,7 @@ def assemble_bytes(root=ROOT):
     if total == 0:
         raise FileNotFoundError(f"未找到任何 market 模块源码: {root / 'src' / 'market'}")
     raw_bytes = b"".join(chunks)
-    if total >= 3:
+    if strip_comments:
         return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), total
     return raw_bytes, total
 

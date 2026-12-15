@@ -42,7 +42,7 @@ def _strip_js_comments(text):
     return module.strip_js_comments(text)
 
 
-def assemble_bytes(src_dir=SRC_DIR):
+def assemble_bytes(src_dir=SRC_DIR, strip_comments=True):
     src_dir = Path(src_dir)
     strays = sorted(p.name for p in src_dir.glob("*.cjs") if p.is_file() and not PART_RE.match(p.name))
     if strays:
@@ -64,7 +64,7 @@ def assemble_bytes(src_dir=SRC_DIR):
             raise ValueError(f"分片非 UTF-8: {part.name}: {exc}") from None
         chunks.append(data)
     raw_bytes = b"".join(chunks)
-    if len(parts) >= 3:
+    if strip_comments:
         return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), parts
     return raw_bytes, parts
 

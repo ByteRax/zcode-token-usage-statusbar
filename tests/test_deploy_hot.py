@@ -1930,6 +1930,7 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         # 铺一份带 src/overlay 两片与 zusage.py、turn-stats.js 的初始基线仓库
         (self.repo / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "build_overlay.py", self.repo / "scripts" / "build_overlay.py")
+        shutil.copy2(ROOT / "scripts" / "js_strip_comments.py", self.repo / "scripts" / "js_strip_comments.py")
         (self.repo / "src" / "overlay").mkdir(parents=True)
         self.part01_base = b"// part 01 header\nvar A = 1;\nvar SHARED = 'base';\n"
         self.part02_base = b"// part 02 top\nvar B = 1;\n\n// separator\nfunction keep() { return true; }\n\nvar TAIL = 0;\n"
