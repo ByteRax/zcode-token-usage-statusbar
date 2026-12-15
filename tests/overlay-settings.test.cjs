@@ -1215,6 +1215,33 @@ test('quota source rows keep their positions only while the quota section is dis
   h.window.__zusageDispose();
 });
 
+test('quota row freeze also holds while the theme entry is live: plugin-state pushes must not rebuild the open panel', () => {
+  /* 「主题」分区随 theme client 在用与否显隐（06 zuSectionVisible）。上一条用例的沙箱没有 client、分区恒隐藏，
+     themeCapabilityChanged 的重建分支根本进不去；这里放上 client，钉住 buildPanel 末尾记下的 zuThemeNavAtBuild——
+     少了那次赋值，每次插件状态推送都会整建面板并经 activateSettingsSec 清掉行序冻结。 */
+  const h = quotaHarness({});
+  h.window.zuThemeClient = {};   // 主题 client 在用：「主题」分区可见
+  h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload());
+  const panel = quotaPanelViaGear(h);
+  panel.classList.remove('open');
+  const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
+  const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
+  const rowStatus = id => { const m = html().match(new RegExp('zu-src-row" data-src="' + id + '">[\\s\\S]*?zu-src-status"[^>]*>([^<]*)<')); return m ? m[1] : null; };
+  const push = sources => h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });
+  const host = extra => srcEntry('host', Object.assign({ enabled: false, active: true }, extra));
+  panel.classList.add('open'); h.window.quotaTest.state().settingsSec = 'quota';
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: false, active: false })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '展示时按当下状态排并记下行序');
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '主题入口在场时：展示期间插件状态推送不重建面板、档位翻转不挪行');
+  push([host(), srcEntry('a', { enabled: true, active: true, status: 'idle' }), srcEntry('b', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '连续第二次冻结推送仍不挪行');
+  assert.equal(rowStatus('a'), '待查询', '行内内容照常更新');
+  h.window.__zusageDispose();
+});
+
 test('the frozen quota row order is dropped by the real handlers: nav section switch, Escape close, gear open and the compact chip open each re-sort the next render', () => {
   /* 上面那条用例直接改 classList 与 settingsSec，绕开了真实处理器；这条经真实注册的监听器走清除点，并且对每个
    * 清除点单独隔离：其余清除点用直接置开/关态绕开，删掉被测的那一处就会沿用旧序。 */
