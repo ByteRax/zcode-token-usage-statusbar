@@ -720,6 +720,22 @@ test('v793：窗口行三段结构——第一行只剩名称与百分比、独�
   assert.ok(/class="qt-mu-treset" data-qi-f="treset"/.test(html), '工具重置时间独立 span');
   assert.ok(v.fields['meta-0'] == null, '工具行不再占用 meta-N 补丁面');
 });
+test('v796：长模型名行＝值降 −2px 小字档＋标签列放开到内容宽（覆盖范围行两处类都在）', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  const qp = quotaPayload(muOf(threePeriods()));
+  qp.sources.bigmodel = Object.assign({}, qp.sources.bigmodel, { models: ['deepseek-v4.1-flash-ultrafast'] });
+  h.window.__zusageUpdate(h.payload({ quota: qp }));
+  const chip = h.chipOf(ui.wrap);
+  openTip(h, chip);
+  respond(h);
+  const html = tipOf(h).innerHTML;
+  assert.ok(html.includes('.qt-mu-mv2.qt-mu-mv-long{font-size:calc(var(--ui-font-size,14px) - 2px)}'), '值小字档 CSS 规则在场');
+  assert.ok(html.includes('.qt-mu-ml.qt-mu-ml-long{min-width:0}'), '标签列放开 CSS 规则在场');
+  assert.ok(/class="qt-mu-ml qt-mu-ml-long">覆盖范围<\/span><span class="qt-mu-mv2 qt-mu-mv-long" data-qi-f="meta-\d+"/.test(html), '覆盖范围行标签与值都带长名档类');
+  /* 非长名行不受影响：内置工具行的标签仍是裸 qt-mu-ml（不放开列宽） */
+  assert.ok(/class="qt-mu-ml">内置工具<\/span>/.test(html), '内置工具行标签不带长名档类');
+});
 test('UI-05：真实 0 显 0、缺失显 —、无样本速度显 —（empty / ok / partial 三态，QUI-D-06）', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   const chip = freshChip(h, ui, muOf(threePeriods()));
