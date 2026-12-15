@@ -95,6 +95,8 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   function ahWindowLabel(l) {
     if (l.unit === 3 && l.number === 5) return "5H";
     if (l.unit === 6) return L("周", "Wk");
+    // 团队 5 小时窗（CREDIT_LIMIT unit=3 无 number 字段）：与个人 5H 同标签（团队响应里 unit=3 就是 5 小时窗）
+    if (l.unit === 3 && l.number == null) return "5H";
     if (l.unit === 3 && l.number) return l.number + "H";
     return null;
   }
