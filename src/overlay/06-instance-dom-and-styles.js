@@ -2675,6 +2675,10 @@
       if (id === "quota" || id === "quotaDetail") return zuFeatOn("planQuota");
       if (id === "update") return zuFeatOn("pluginUpdates");
       if (id === "enhance-provider") return zuFeatOn("promptEnhance");
+      /* 主题中心只在主进程广告了 theme 能力、client 在用时才有入口：更新后完全重启前（新浮层配旧引导层）
+       * 或主题域没起来时，入口不出现——否则分区里是一排能点却没接线的开关与按钮。能力到来或消失时
+       * themeCapabilityChanged 按 zuThemeNavAtBuild 的变化重建面板补上或撤下入口。 */
+      if (id === "theme") return typeof zuThemeClient !== "undefined" && !!zuThemeClient;
       return true;
     }
     /* 隐藏分区的 opening tag 属性：不可见时恒 hidden（不被 secOpen 的「当前页」判定翻回可见），

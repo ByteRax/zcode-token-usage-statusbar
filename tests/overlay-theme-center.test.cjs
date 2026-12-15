@@ -244,3 +244,25 @@ test("open settings rebuilds its theme navigation when capability disappears or 
   callback();
   assert.equal(stopped, 2); assert.equal(started, 1);
 });
+
+test("the theme section is offered only while the theme client is live (no inert controls before a full restart)", () => {
+  /* Regression (seen in a real browser): with the new overlay on the old bootstrap — the state every user is
+   * in between the update and the restart — no theme client exists, zuThemeCenterStart() returns early and
+   * the section showed its static markup: an enabled master switch and Apply buttons wired to nothing. */
+  const source = fs.readFileSync(path.join(__dirname, "../src/overlay/06-instance-dom-and-styles.js"), "utf8");
+  const start = source.indexOf("    function zuSectionVisible(id) {");
+  assert.notEqual(start, -1, "zuSectionVisible must stay discoverable");
+  const end = source.indexOf("\n    }", start) + "\n    }".length;
+  const fnSource = "(" + source.slice(start, end).trim() + ")";
+  const visible = (client, declared) => {
+    const sandbox = { zuSectionMobileOnly: () => false, zuFeatOn: () => true };
+    if (declared) sandbox.zuThemeClient = client;
+    return vm.runInNewContext(fnSource, sandbox)("theme");
+  };
+  assert.equal(visible(undefined, false), false, "shard sliced without the client (VM sandbox): hidden");
+  assert.equal(visible(null, true), false, "capability absent (old bootstrap before a full restart, or the domain never came up): hidden");
+  assert.equal(visible({}, true), true, "live client: the entry is offered");
+  const other = vm.runInNewContext(fnSource, { zuSectionMobileOnly: () => false, zuFeatOn: () => true });
+  assert.equal(other("display"), true, "sections without a rule stay visible");
+  assert.equal(other("quota"), true, "feature-gated sections keep their own rule");
+});

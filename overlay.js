@@ -74292,6 +74292,10 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
       if (id === "quota" || id === "quotaDetail") return zuFeatOn("planQuota");
       if (id === "update") return zuFeatOn("pluginUpdates");
       if (id === "enhance-provider") return zuFeatOn("promptEnhance");
+      
+
+
+      if (id === "theme") return typeof zuThemeClient !== "undefined" && !!zuThemeClient;
       return true;
     }
     
