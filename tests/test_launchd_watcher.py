@@ -381,6 +381,7 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertIn(denied.call_count, (1, 2), "/XML 主路径必发；命令行不超长时再试一次 /SC 兜底，两条都被拒")
             state = json.loads(record.read_text(encoding="utf-8"))
             self.assertEqual(state["reason"], "create_failed")
+            self.assertIn("schtasks /Create rc=1", state["error"], "带上失败的命令与返回码，体检才有可定位的线索")
             self.assertIn("拒绝访问", state["error"])
             self.assertEqual(state["count"], 1)
             self.assertFalse(self.pi._schtasks_sig_path(self.runtime).exists(), "失败不写签名工件")
@@ -555,7 +556,9 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "asar_not_writable")
             self.assertFalse(self.pi.launchd_plist_path(self.home).exists())
             self.assertFalse(self.pi.ensure_launchd_watcher("", self.runtime, quiet=True))
-            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "no_asar")
+            state = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual((state["reason"], state["count"]), ("no_asar", 1),
+                             "换了原因就从头计数，不能把别的失败的次数算进来")
 
     def test_launchd_remove_clears_the_record_only_once_the_plist_is_gone(self):
         record = self.pi._watch_register_path(self.runtime)
@@ -629,7 +632,27 @@ class LaunchdWatcherTests(unittest.TestCase):
             self.assertFalse(self.pi.ensure_systemd_watcher(self.asar, self.runtime, quiet=True))
             self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "asar_not_writable")
             self.assertFalse(self.pi.ensure_systemd_watcher("", self.runtime, quiet=True))
-            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "no_asar")
+            state = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual((state["reason"], state["count"]), ("no_asar", 1),
+                             "换了原因就从头计数，不能把别的失败的次数算进来")
+
+    def test_systemd_ensure_counts_a_system_level_unit_as_registered(self):
+        # 非 root 时系统级 unit 已在：监听由它承担，ensure 直接算已注册——不能因为 app.asar 对当前用户
+        # 不可写就留下 asar_not_writable 的假留痕（体检会反向告警）
+        record = self.pi._watch_register_path(self.runtime)
+        fake_etc = self.root / "etc_systemd_system"
+        fake_etc.mkdir()
+        sys_path_unit = fake_etc / f"{self.pi.SYSTEMD_UNIT_STEM}.path"
+        sys_path_unit.write_text("[Unit]\n", encoding="utf-8")
+        euid, uid = self._nonroot()
+        with euid, uid, \
+             self._posix_real_home("linux", mock.Mock(side_effect=AssertionError("must not call systemctl"))), \
+             mock.patch.object(self.pi, "_target_user_writable_posix", return_value=False):
+            self.assertTrue(self.pi.ensure_systemd_watcher(self.asar, self.runtime, quiet=True, sys_unit_dir=fake_etc))
+            self.assertFalse(record.exists(), "系统级 unit 在场时不得留下 asar_not_writable 假留痕")
+            sys_path_unit.unlink()
+            self.assertFalse(self.pi.ensure_systemd_watcher(self.asar, self.runtime, quiet=True, sys_unit_dir=fake_etc))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "asar_not_writable")
 
     def test_systemd_remove_clears_the_record_only_once_units_are_gone(self):
         record = self.pi._watch_register_path(self.runtime)
@@ -707,17 +730,72 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertTrue(self.pi.ensure_systemd_watcher(self.asar, self.runtime, home_dir=self.home))
         path_file, svc_file, _ = self.pi.systemd_unit_paths(self.asar, home_dir=self.home)
         self.assertTrue(path_file.is_file() and svc_file.is_file())
-        self.pi._record_watch_register(self.runtime, "create_failed", "x")
         real_unlink = Path.unlink
+        # 两份都删不掉、或只删掉一份：只要还有 unit 留在盘上就不算卸载完成
+        for label, refused in (("两份 unit 都删不掉", (path_file, svc_file)), ("只删得掉 path 单元", (svc_file,))):
+            with self.subTest(note=label):
 
-        def unlink_refusing_units(path, *args, **kwargs):
-            if path in (path_file, svc_file):
-                raise OSError(13, "Permission denied")
-            return real_unlink(path, *args, **kwargs)
+                def unlink_refusing_units(path, *args, **kwargs):
+                    if path in refused:
+                        raise OSError(13, "Permission denied")
+                    return real_unlink(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "unlink", unlink_refusing_units):
-            self.assertTrue(self.pi.remove_systemd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True))
-        self.assertTrue(record.is_file(), "unit 还在盘上就不销账")
+                self.pi._record_watch_register(self.runtime, "create_failed", "x")
+                with mock.patch.object(Path, "unlink", unlink_refusing_units):
+                    self.assertTrue(self.pi.remove_systemd_watcher(
+                        home_dir=self.home, runtime_path=self.runtime, quiet=True))
+                self.assertTrue(record.is_file(), "unit 还在盘上就不销账")
+        self.assertTrue(svc_file.exists() and not path_file.exists())
+
+    def test_launchd_remove_keeps_the_record_while_the_job_is_still_loaded(self):
+        # bootout / unload 的结果被卸载链吞掉：plist 删了但 job 还加载着（孤儿）不算卸载完成，留痕不销
+        record = self.pi._watch_register_path(self.runtime)
+        self.pi._record_watch_register(self.runtime, "create_failed", "x")
+        with mock.patch.object(self.pi, "launchd_watcher_alive", return_value=True):
+            self.assertTrue(self.pi.remove_launchd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True))
+        self.assertFalse(self.pi.launchd_plist_path(self.home).exists())
+        self.assertTrue(record.is_file(), "job 仍加载时不销账")
+        # 探不到（没有 launchctl 时返回 None）或已卸载（False）才算卸载完成
+        self.assertTrue(self.pi.remove_launchd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True))
+        self.assertFalse(record.exists(), "确认 job 已不在才销账")
+
+    def test_register_record_error_is_a_single_line(self):
+        # 留痕里的 error 会被体检整段转述：换行与控制符能在体检输出里伪造出第二条目，落盘前压成单行
+        record = self.pi._watch_register_path(self.runtime)
+        self.pi._record_watch_register(
+            self.runtime, "create_failed", "第一行\r\n第二行\n\x00[OK] 自愈监听: 伪造\t尾行\x1b[0m")
+        state = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(state["error"], "第一行 第二行 [OK] 自愈监听: 伪造 尾行 [0m")
+        self.assertNotRegex(state["error"], r"[\x00-\x1f\x7f]")
+        self.assertGreater(state["at"], 1_000_000_000, "at 是真实的写入时刻（Unix 秒）")
+        # 300 字截断作用在压成单行之后；再次写入时 at 不倒退
+        self.pi._record_watch_register(self.runtime, "no_asar", "x" * 400 + "\n" + "y" * 50)
+        again = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(len(again["error"]), 300)
+        self.assertGreaterEqual(again["at"], state["at"])
+
+    def test_record_failure_never_replaces_the_original_exception(self):
+        # 留痕是尽力而为：连留痕自己炸了（建临时文件抛 RuntimeError），上抛的仍是注册链原本的异常
+        record = self.pi._watch_register_path(self.runtime)
+        plist = self.pi.launchd_plist_path(self.home)
+        real_replace, real_mkstemp = os.replace, self.pi.bounded_mkstemp
+
+        def replace_refusing_plist(src, dst, *args, **kwargs):
+            if Path(dst) == plist:
+                raise PermissionError(13, "Permission denied")
+            return real_replace(src, dst, *args, **kwargs)
+
+        def mkstemp_boom(*args, **kwargs):
+            if kwargs.get("prefix") == ".asar-watch-":
+                raise RuntimeError("boom")
+            return real_mkstemp(*args, **kwargs)
+
+        with self._posix_real_home("darwin", mock.Mock(side_effect=AssertionError("must not call launchctl"))), \
+             mock.patch.object(self.pi.os, "replace", side_effect=replace_refusing_plist), \
+             mock.patch.object(self.pi, "bounded_mkstemp", side_effect=mkstemp_boom):
+            with self.assertRaises(PermissionError):
+                self.pi.ensure_launchd_watcher(self.asar, self.runtime, quiet=True)
+        self.assertFalse(record.exists(), "留痕没写成，也不能顶替原异常")
 
     def test_schtasks_xml_file_is_byte_exact_utf16(self):
         # /XML 实参文件必须是逐字节的 UTF-16。其余 schtasks 用例把 subprocess.run 整个换掉，

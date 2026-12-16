@@ -1735,6 +1735,8 @@ def _sync_launchd_watcher(runtime, pi, *, enabled=True):
             if hasattr(pi, "remove_asar_watcher"):
                 pi.remove_asar_watcher(runtime_path=runtime, quiet=True)
             elif hasattr(pi, "remove_launchd_watcher") and sys.platform == "darwin":
+                # 只在 pi 缺 remove_asar_watcher（早于留痕机制的旧运行目录模块）时可达：旧模块既不写留痕、
+                # 也不认 runtime_path 形参——传了反而 TypeError 让卸载落空，所以保持原样
                 pi.remove_launchd_watcher(quiet=True)
     except Exception:
         pass
@@ -1952,24 +1954,32 @@ def _doctor_json(path):
 WATCH_REGISTER_NAME = "asar-watcher-register.json"
 # 留痕会写的原因全集＝patch_install 各注册链「没注册成」的分支；两边要一起改。
 WATCH_REGISTER_REASONS = ("create_failed", "no_asar", "no_pythonw", "asar_not_writable", "no_systemd", "stage_failed")
+# 留痕里的 error 是外部工具输出 / 异常文本，拼进行内说明前压成单行：换行与控制符能在体检输出里伪造第二条目
+_WATCH_TEXT_NOISE = re.compile(r"[\s\x00-\x1f\x7f]+")
+_WATCH_COUNT_MAX = 10 ** 6   # 留痕可被本地改写：次数只用来显示，钳住量级免得拼出超长说明
+
+
+def _watch_oneline(text):
+    return _WATCH_TEXT_NOISE.sub(" ", str(text or "")).strip()
 
 
 def _watch_register_failure(note, platform=None):
     """注册失败留痕 → (级别, 说明, 建议动作)；没有留痕、或原因不认识（未来版本的新原因按未注册的常规文案走）返回 None。
 
     级别看用户能不能处理：报错、缺文件、没权限是 WARN；环境本身没有 systemd（no_systemd）是 OK——它不是
-    故障，但同样不再承诺「下次会话会自动补注册」。说明只转述留痕里的报错，与平台无关；带平台字样的有三处，
-    都按 platform 取（不传按运行平台）：建议动作里 Windows 的「拒绝访问／安全软件／管理员」一段、
-    asar_not_writable 的建议动作（macOS 授权提示／Linux 以 root 身份运行／其它只说运行）、没写 error 时的兜底说明。"""
+    故障，但同样不再承诺「下次会话会自动补注册」。说明只转述留痕里的报错（压成单行的引用数据），与平台
+    无关；带平台字样的有三处，都按 platform 取（不传按运行平台）：建议动作里 Windows 的
+    「拒绝访问／安全软件／管理员」一段、asar_not_writable 的建议动作（macOS 授权提示／Linux 以 root 身份
+    运行／其它只说运行）、没写 error 时的兜底说明。"""
     if not isinstance(note, dict):
         return None
     reason = note.get("reason")
     if reason not in WATCH_REGISTER_REASONS:
         return None
     platform = sys.platform if platform is None else platform
-    error = str(note.get("error") or "").strip()
+    error = _watch_oneline(note.get("error"))
     try:
-        count = int(note.get("count"))
+        count = min(max(int(note.get("count")), 0), _WATCH_COUNT_MAX)
     except (TypeError, ValueError):
         count = 1
     try:

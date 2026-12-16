@@ -3378,7 +3378,9 @@ def remove_launchd_watcher(home_dir=None, label=LAUNCHD_LABEL, quiet=False, runt
         plist.unlink()
     except FileNotFoundError:
         pass
-    if not plist.exists():   # 确认 plist 已不在才销账；unlink 被拒（异常照旧上抛）时留痕留着
+    # 确认 plist 已不在才销账；unlink 被拒（异常照旧上抛）时留痕留着。bootout / unload 的结果上面被吞掉了：
+    # plist 删了但 job 还加载着（孤儿）不算卸载完成，探得仍加载时同样不销账（与 systemd 的 left_behind 同构）
+    if not plist.exists() and launchd_watcher_alive(label=label) is not True:
         _clear_watch_register(runtime_path)
     if not quiet:
         if existed:
@@ -4008,6 +4010,12 @@ def _watch_register_path(runtime_path=None):
     return (Path(runtime_path) if runtime_path else RUNTIME) / WATCH_REGISTER_NAME
 
 
+def _watch_oneline(text):
+    """外部工具输出 / 异常文本压成单行。留痕里的 error 会被体检整段转述：换行与控制符能在体检输出里
+    伪造出第二条目，或把多行指令夹带进会话上下文。"""
+    return re.sub(r"[\s\x00-\x1f\x7f]+", " ", str(text)).strip()
+
+
 def _record_watch_register(runtime_path, reason, error=""):
     """注册没成的原因留痕，供 /zusage-doctor 如实展示（issue #955：安装链静默调注册 quiet=True，
     失败原先零留痕，体检照旧报「OK，下次会话启动会自动补注册」）。尽力而为：写不进去不影响调用方；
@@ -4018,13 +4026,13 @@ def _record_watch_register(runtime_path, reason, error=""):
         path = _watch_register_path(runtime_path)
         try:
             prev = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):   # 病态嵌套的旧留痕也算「读不出」
             prev = None
         try:
             count = int(prev.get("count", 0)) + 1 if isinstance(prev, dict) and prev.get("reason") == reason else 1
         except (TypeError, ValueError):
             count = 1
-        payload = (json.dumps({"reason": reason, "error": str(error)[:300], "count": count, "at": time.time()},
+        payload = (json.dumps({"reason": reason, "error": _watch_oneline(error)[:300], "count": count, "at": time.time()},
                               ensure_ascii=False) + "\n").encode("utf-8")
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = bounded_mkstemp(prefix=".asar-watch-", suffix=".tmp", dir=path.parent)
@@ -4040,7 +4048,7 @@ def _record_watch_register(runtime_path, reason, error=""):
             except OSError:
                 pass
             raise
-    except (OSError, ValueError, TypeError):
+    except Exception:  # noqa: BLE001 —— 尽力而为的留痕：它自己的任何异常都不能顶替注册链原本的返回值或异常
         pass
 
 
