@@ -1597,7 +1597,8 @@ function createMarketMount(ctx, deps) {
         fs.mkdirSync(portfolioDir(), { recursive: true });
         let ts = Date.now();
         while (fs.existsSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE + ".corrupt-" + ts))) ts += 1;
-        fs.writeFileSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE + ".corrupt-" + ts), text, "utf8");   // 拷贝留证
+        const evidence = text != null ? text : JSON.stringify({ corruptEvidence: true, reason: String(reason), at: Date.now() });
+        fs.writeFileSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE + ".corrupt-" + ts), evidence, "utf8");   // 留证（读不到字节时给证据存根，不写字面量 null）
       } catch { /* 留证失败不阻塞隔离判定 */ }
       diag("ledger_corrupt");
     }
@@ -1613,8 +1614,9 @@ function createMarketMount(ctx, deps) {
     let sig = "absent";
     try { const st = fs.statSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE)); sig = st.mtimeMs + ":" + st.size; } catch { /* 缺席 */ }
     const nowMs = Date.now();
-    if (ledgerReplayCache && ledgerReplayCache.sig === sig && ledgerReplayCache.la === la
-      && nowMs - ledgerReplayCache.at < MARKET_STATUS_THROTTLE_MS) return ledgerReplayCache;
+    /* 加固 A7-P2-2：去掉 1s 时间窗——sig（mtimeMs+size）不变即整份复用（10k 流水 22.6ms→0.002ms）；
+     * 同尺寸同粒度重写的陈旧窗口由写入侧单写者纪律＋revision CAS 兜底（自愈）。 */
+    if (ledgerReplayCache && ledgerReplayCache.sig === sig && ledgerReplayCache.la === la) return ledgerReplayCache;
     const loaded = loadLedgerState();
     let rp = null;
     if (loaded.state === "ok" && loaded.doc && loaded.doc.portfolios.length) {
@@ -1638,9 +1640,30 @@ function createMarketMount(ctx, deps) {
     try {
       fs.writeFileSync(fd, text, "utf8");
       try { fs.fsyncSync(fd); } catch { /* 平台不支持 fsync：rename 前尽力 */ }
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }   // 加固 P2-2：写/fsync 失败同样清临时（ENOSPC 反复时不留 .tmp 碎片）
+      e.marketLedgerWrite = true;
+      throw e;
     } finally {
       try { fs.closeSync(fd); } catch { /* ignore */ }
     }
+    /* 加固 P2-3：rename 前把当前上一代滚动进 .bak（此前只在 remove 时写——最后一次 remove 之后的
+     * 流水损坏时 .bak 过期）。内容来自本次锁内已读到的原文件字节，读回校验失败的那次不会污染 .bak。 */
+    const bak = path.join(dir, MARKET_PORTFOLIO_BAK);
+    try {
+      const prev = fs.readFileSync(dst, "utf8");
+      let btmp = null;
+      for (let attempt = 0; attempt < 3 && btmp === null; attempt++) {
+        const candidate = path.join(dir, ".portfolio-v1.bak.tmp." + process.pid + "." + Date.now() + (attempt ? "-" + attempt : ""));
+        try { fs.closeSync(fs.openSync(candidate, "wx")); btmp = candidate; } catch (e2) { if (e2 && e2.code === "EEXIST") continue; break; }
+      }
+      if (btmp !== null) {
+        try {
+          fs.writeFileSync(btmp, prev, "utf8");
+          fs.renameSync(btmp, bak);
+        } catch { try { fs.unlinkSync(btmp); } catch { /* ignore */ } }   // .bak 滚动失败不拦写主（主写入仍原子）
+      }
+    } catch { /* 原文件此刻读不到（首写）：无上一代可滚，.bak 保持原样 */ }
     try {
       fs.renameSync(tmp, dst);
     } catch (e) {

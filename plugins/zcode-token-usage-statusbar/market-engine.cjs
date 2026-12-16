@@ -13047,6 +13047,9 @@ function mktCreateService(deps) {
       if (capability === "fund.nav.latest") return MKT_TTL.fundNavMs;
       if (capability === "disclosure.list") return MKT_TTL.disclosureMs;
        
+      if (capability === "sector.list") return MKT_TTL.sectorListMs;
+      if (capability === "sector.flow") return MKT_TTL.sectorFlowMs;
+       
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;
       }

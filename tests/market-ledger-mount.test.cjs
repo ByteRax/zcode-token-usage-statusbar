@@ -583,3 +583,31 @@ test("[LM-16] 关闭态账本面零足迹：模块关→portfolio 分节 disable
     h.cleanup();
   }
 });
+
+/* ================================================================== 加固 A1+A2-P2：.bak 滚动（remove 之外的成功写入也滚上一代） */
+test("[LM-17] .bak 滚动：写入成功后 .bak=上一代内容；连续两笔后 .bak 是倒数第二代；恢复路径过归一", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "滚动备份");
+    const pv1 = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx({ quantityDecimal: "10", unitPriceDecimal: "2" }) });
+    await act({ action: "ledger.transaction.confirm", token: pv1.data.token, expectedRevision: pf.revision });
+    const gen1 = fs.readFileSync(ledgerPathOf(h), "utf8");
+    assert.equal(JSON.parse(gen1).transactions.length, 1);
+    let bak = fs.readFileSync(path.join(ledgerDirOf(h), "portfolio-v1.json.bak"), "utf8");
+    assert.equal(JSON.parse(bak).transactions.length, 0, ".bak=上一代（0 笔）");
+    const pv2 = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx({ quantityDecimal: "20", unitPriceDecimal: "3" }) });
+    await act({ action: "ledger.transaction.confirm", token: pv2.data.token, expectedRevision: JSON.parse(gen1).revision });
+    bak = fs.readFileSync(path.join(ledgerDirOf(h), "portfolio-v1.json.bak"), "utf8");
+    assert.equal(JSON.parse(bak).transactions.length, 1, ".bak=倒数第二代（1 笔）");
+    const r = JSON.parse(fs.readFileSync(ledgerPathOf(h), "utf8"));
+    assert.equal(r.transactions.length, 2);
+    // 恢复路径：.bak 过归一器
+    const la = require("../plugins/zcode-token-usage-statusbar/market-engine.cjs").core.ledger;
+    assert.equal(la.normalizeDoc(JSON.parse(bak), null).ok, true, ".bak 过归一（恢复可行）");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});

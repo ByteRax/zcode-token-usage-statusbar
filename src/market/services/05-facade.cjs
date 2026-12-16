@@ -1652,6 +1652,9 @@ function mktCreateService(deps) {
       if (capability === "news.search") return MKT_TTL.newsSearchMs;
       if (capability === "fund.nav.latest") return MKT_TTL.fundNavMs;
       if (capability === "disclosure.list") return MKT_TTL.disclosureMs;
+      /* 加固 A7-P2-1：sector 族消费冻结常量（此前零消费 → 落 30s 兜底，4× 文档口径） */
+      if (capability === "sector.list") return MKT_TTL.sectorListMs;
+      if (capability === "sector.flow") return MKT_TTL.sectorFlowMs;
       /* V4：高频标的（demand.fastIds）走芯片级间隔；其余报价按自选级间隔 */
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;
