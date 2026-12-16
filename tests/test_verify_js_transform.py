@@ -374,6 +374,17 @@ class UserscriptDynamicEscapeTests(unittest.TestCase):
                 with self.assertRaises(vjt.VerificationError):
                     self.build(code)
 
+    def test_merge_gate_escape_shapes_are_fail_closed(self):
+        # 2.3-合并门③ MAJOR：标签模板 eval`…`、赋值别名、成员别名读取三形态（探针实锤 ok=true 族）
+        good = self.good()
+        for label, code in (
+                ("tagged-template", "eval`globalThis.OVERLAY_CODE = \"EVIL\";`\n" + good),
+                ("assignment-alias", "e = eval;\ne('var OVERLAY_CODE = \"EVIL\";');\n" + good),
+                ("member-alias-init", "var e = globalThis.eval;\ne('var OVERLAY_CODE = \"EVIL\";');\n" + good)):
+            with self.subTest(label):
+                with self.assertRaises(vjt.VerificationError):
+                    self.build(code)
+
     def test_real_template_shapes_stay_green(self):
         wrapper = "(function () {\n" + self.good() + "  script.textContent = OVERLAY_CODE;\n})();\n"
         self.assertTrue(self.build(wrapper)[0]["ok"], "真实模板形态不因新契约误杀")

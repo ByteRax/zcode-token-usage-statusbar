@@ -5,7 +5,8 @@
 转换工具（scripts/js_strip_comments.py，纯 Python 词法扫描）与验证工具（本文件 +
 scripts/verify_js_transform.cjs + scripts/vendor/acorn/acorn.js）相互独立：验证器不用
 词法器的任何实现细节，注释域由 acorn 从零解析得到，保留策略在裁判里独立重述——两边
-策略漂移即 FAIL。四重核对：语法可解析、AST 等价（仅去 start/end 位置元数据）、
+策略漂移即 FAIL。五重核对：双侧可解析、AST 等价（仅去 start/end 位置元数据）、
+Token 流等价、按注释域逐字节重构、Token 行号向量。
 Token 流等价、按注释域重构产物逐字节相等。
 
 口径（/goal 构建安全 2.0 §9）：
@@ -259,7 +260,7 @@ def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
         done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
                               capture_output=True, timeout=timeout or JUDGE_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise VerificationError("独立裁判超时") from None
+        raise _transient_error("独立裁判超时") from None
     if done.returncode != 0:
         raise VerificationError("独立裁判异常退出: " + done.stderr.decode("utf-8", errors="replace")[:400])
     try:
@@ -291,7 +292,7 @@ def verify_parses(entries=(), timeout=None):
         done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
                               capture_output=True, timeout=timeout or JUDGE_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise VerificationError("独立裁判超时") from None
+        raise _transient_error("独立裁判超时") from None
     if done.returncode != 0:
         raise VerificationError("独立裁判异常退出: " + done.stderr.decode("utf-8", errors="replace")[:400])
     try:

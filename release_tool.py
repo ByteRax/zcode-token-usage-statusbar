@@ -514,7 +514,7 @@ def _materialize_snapshot(root, head):
 def _verify_transform_snapshot(snapshot, asset):
     """快照上的发布期转换安全证明（R04，取代读工作树的 _verify_transform）：
     1. 六个候选拼自快照分片（生产口径），原文取同一分片的未去注释拼接，逐对绑死；
-    2. 独立裁判（vendored acorn）证明「转换只删了注释」（语法/AST/Token/重构四重）；
+    2. 独立裁判（vendored acorn）证明「转换只删了注释」（语法/AST/Token/行号/重构五重）；
     3. 候选逐字节等于冻结 ZIP 的对应条目——验证对象与将上传的发布物同源，不再读工作树文件。
     node/裁判/acorn 缺失或任何一项失败都按发布阻断处理（fail-closed）。
     返回（从快照载入的）验证器模块与冻结条目字典，供油猴内嵌核对复用同一来源。"""

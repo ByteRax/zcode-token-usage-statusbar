@@ -1019,7 +1019,7 @@ print("bounded unclosed notes completed")
         payload = marshal.dumps(compile(evil_source, "js_strip_comments.py", "exec"))
         aligned = (importlib.util.MAGIC_NUMBER + b"\x00" * 4 +
                    struct.pack("<I", int(stat.st_mtime)) + struct.pack("<I", stat.st_size & 0xFFFFFFFF))
-        (pyc_dir / "js_strip_comments.cpython-313.pyc").write_bytes(aligned + payload)
+        (pyc_dir / f"js_strip_comments.{sys.implementation.cache_tag}.pyc").write_bytes(aligned + payload)
         assembled = tool.assemble_overlay(self.root)   # preflight 的工作树 exec 点
         self.assertTrue(assembled, "正常组装")
         self.assertFalse(marker.exists(), "对齐毒 pyc 未被执行（compile 已读字节绕开缓存语义）")

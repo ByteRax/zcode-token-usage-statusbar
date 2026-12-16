@@ -1210,7 +1210,8 @@ def audit_runtime_closure(run_dir, overrides=None):
 
 def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backups=None):
     """把 step 里的新字节原子放进 run_dir。返回 (状态, 说明)，状态是 ok / syntax / race / readonly /
-    locked / unverified；不是 ok 时运行文件保持原样，不留备份和临时文件。created_backups 是可选列表：
+    locked / unverified / error / verify（detail 带 rollback_conflict）/ rolled_back / rollback_failed；
+    error 与 verify 三态可能发生在替换之后（回读/现场判定），此时备份已留在原处。created_backups 是可选列表：
     本次运行成功留下的备份名记进去，供同一轮的 --prune-backups 永不删刚创建的备份。"""
     name = step["name"]
     target = Path(run_dir) / name

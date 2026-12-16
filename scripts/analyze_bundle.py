@@ -46,6 +46,8 @@ import re
 import stat
 import subprocess
 import sys
+
+sys.dont_write_bytecode = True   # 2.3-②MINOR-1：与 release_tool 同纪律，禁写 pyc
 import zipfile
 import zlib
 from collections import Counter
@@ -58,9 +60,10 @@ def load_release_tool(root=ROOT):
     path = Path(root) / "release_tool.py"
     if not path.is_file():
         raise OSError(f"缺少 {path}（--root 必须是含 release_tool.py 的仓库根）")
-    spec = importlib.util.spec_from_file_location("analyze_bundle_release_tool", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-②MINOR-1：compile 已读字节执行，关闭 __pycache__ 预置读通道
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "analyze_bundle_release_tool", path))
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
@@ -464,9 +467,10 @@ def load_release_unpack(root=ROOT):
     path = Path(root) / "release_unpack.py"
     if not path.is_file():
         raise OSError(f"缺少 {path}（--release-manifest 需要仓库根的 release_unpack.py）")
-    spec = importlib.util.spec_from_file_location("analyze_bundle_release_unpack", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-②MINOR-1：compile 已读字节执行，关闭 __pycache__ 预置读通道
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "analyze_bundle_release_unpack", path))
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
@@ -518,9 +522,10 @@ def load_product_specs(root=ROOT):
     if not path.is_file():
         return {}
     try:
-        spec = importlib.util.spec_from_file_location("analyze_bundle_product_specs", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # 2.3-②MINOR-1：compile 已读字节执行，关闭 __pycache__ 预置读通道
+        module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+            "analyze_bundle_product_specs", path))
+        exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     except (OSError, ValueError):
         return {}
     return {Path(label).name: (label, src_rel)
@@ -782,16 +787,17 @@ def main(argv=None):
         # 不让 traceback 冒出来与 --check-budget 的退出码 1 混淆
         try:
             files, compressed, zip_file_bytes, zip_findings, zip_skipped = zip_entries(args.zip, hard_limits)
+            findings += zip_findings
+            # §20 声明口径：ZIP 元数据声明的总量（含被跳过条目）与实际安全读取分开上报；
+            # 二次 open 收进同一 try——中间被换 ZIP 与坏输入同口径退出 2（2.3-③MINOR6）
+            with zipfile.ZipFile(args.zip) as archive:
+                infos = archive.infolist()
+            declared = {"raw": sum(info.file_size for info in infos),
+                        "compressed": sum(info.compress_size for info in infos),
+                        "skipped": zip_skipped}
         except (zipfile.BadZipFile, zlib.error, ValueError, OSError) as exc:
             print(f"analyze_bundle: ZIP 输入无效: {exc}", file=sys.stderr)
             return 2
-        findings += zip_findings
-        # §20 声明口径：ZIP 元数据声明的总量（含被跳过条目）与实际安全读取分开上报
-        with zipfile.ZipFile(args.zip) as archive:
-            infos = archive.infolist()
-        declared = {"raw": sum(info.file_size for info in infos),
-                    "compressed": sum(info.compress_size for info in infos),
-                    "skipped": zip_skipped}
         uncompressed_total = sum(len(data) for data in files.values())
         zip_level, zip_hard = zip_budget_levels(zip_file_bytes, uncompressed_total, budgets, hard_limits)
         if zip_hard:

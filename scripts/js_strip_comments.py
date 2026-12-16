@@ -97,6 +97,8 @@ def strip_js_comments(text):
         return pos, True
 
     shebang_at = 1 if text.startswith("\ufeff") else 0   # 2.3-A1 g03：BOM 前缀不破坏 shebang 识别
+    # 注意：BOM+#! 组合词法器保留，但 acorn allowHashBang 只认 offset 0——独立裁判对该组合必红
+    # （fail-closed 方向，现网产物无 BOM；2.3-③MINOR2 定案，不改行为）
     if text.startswith("#!", shebang_at):
         end = _LINE_END_RE.search(text, shebang_at + 2)
         j = end.start() if end else n

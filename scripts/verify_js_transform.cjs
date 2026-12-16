@@ -1,6 +1,6 @@
 'use strict';
 /* 去注释转换的独立裁判（/goal 构建安全 2.0 §9）：用 vendored acorn 从零解析原文与转换候选，
- * 做「语法可解析 + AST 等价 + Token 等价 + 注释域重构」四重核对。它不复用、也不信任
+ * 做「双侧可解析＋AST 等价＋Token 等价＋注释域重构＋Token 行号向量」五重核对。它不复用、也不信任
  * scripts/js_strip_comments.py 的任何实现细节——注释域来自 acorn，保留策略在此独立重述，
  * 两边策略漂移会直接 FAIL。stdin 收 {"jobs":[{label, original, stripped}]}，stdout 只出一个
  * JSON：{"results":[{label, ok, checks:{parseOriginal, parseStripped, astEqual, tokensEqual,
@@ -324,9 +324,16 @@ function runUserscriptJob(job) {
         case 'VariableDeclaration': {
           let declaresTarget = false;
           for (const decl of node.declarations) {
-            // 2.3-rt2-P2：别名读取（var e = eval）为动态求值预备通道，出现即 fail-closed
-            if (decl.init && decl.init.type === 'Identifier' &&
-                (decl.init.name === 'eval' || decl.init.name === 'Function')) {
+            // 2.3-rt2-P2/③MAJOR：别名读取（var e = eval / var e = globalThis.eval）为动态求值
+            // 预备通道，出现即 fail-closed
+            const aliasEval = decl.init && ((decl.init.type === 'Identifier' &&
+              (decl.init.name === 'eval' || decl.init.name === 'Function')) ||
+              (decl.init.type === 'MemberExpression' && decl.init.property &&
+               ((!decl.init.computed && decl.init.property.type === 'Identifier' &&
+                 (decl.init.property.name === 'eval' || decl.init.property.name === 'Function')) ||
+                (decl.init.computed && decl.init.property.type === 'Literal' &&
+                 (decl.init.property.value === 'eval' || decl.init.property.value === 'Function')))));
+            if (aliasEval) {
               malformed = malformed || 'OVERLAY_CODE 契约禁止把 eval/Function 存入变量（别名动态求值通道）';
             }
             if (decl.id && decl.id.type === 'Identifier' && decl.id.name === TARGET) {
@@ -405,6 +412,16 @@ function runUserscriptJob(job) {
           } else {
             stack.push([left, fnDepth, 'pattern']);   // 解构赋值改写绑定（缺口一）
           }
+          // 2.3-③MAJOR：赋值别名（e = eval / e = globalThis.eval）与别名读取同判
+          if (node.right && ((node.right.type === 'Identifier' &&
+              (node.right.name === 'eval' || node.right.name === 'Function')) ||
+              (node.right.type === 'MemberExpression' && node.right.property &&
+               ((!node.right.computed && node.right.property.type === 'Identifier' &&
+                 (node.right.property.name === 'eval' || node.right.property.name === 'Function')) ||
+                (node.right.computed && node.right.property.type === 'Literal' &&
+                 (node.right.property.value === 'eval' || node.right.property.value === 'Function')))))) {
+            malformed = malformed || 'OVERLAY_CODE 契约禁止把 eval/Function 存入变量（别名动态求值通道）';
+          }
           stack.push([node.right, fnDepth, role]);
           continue;
         }
@@ -420,6 +437,18 @@ function runUserscriptJob(job) {
             stack.push([arg.property, fnDepth, arg.computed ? role : 'name']);
           } else {
             stack.push([arg, fnDepth, 'pattern']);
+          }
+          continue;
+        }
+        case 'TaggedTemplateExpression': {
+          // 2.3-③MAJOR：标签模板 eval`…` 是真实调用，可改写绑定——tag 为 eval/Function 即 fail-closed
+          if (node.tag && node.tag.type === 'Identifier' &&
+              (node.tag.name === 'eval' || node.tag.name === 'Function')) {
+            malformed = malformed || 'OVERLAY_CODE 契约禁止动态求值（标签模板 eval`…` 可改写绑定）';
+          }
+          for (const key of Object.keys(node)) {
+            if (key === 'start' || key === 'end') continue;
+            stack.push([node[key], fnDepth, role]);
           }
           continue;
         }
