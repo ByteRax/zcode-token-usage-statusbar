@@ -1759,6 +1759,8 @@
       if (!d) return;
     }
     state.data = d;
+    /* v804 限额恢复自动续跑的事件唤醒：额度窗口签名变化即复查早发（05 分片 zuQarFrameWake，缺席安全）。 */
+    try { if (typeof zuQarFrameWake === "function") zuQarFrameWake(); } catch (e) { }
     for (var i = 0; i < instances.length; i++) {
       try { instances[i].render(d); } catch (e) { FATAL.updateErr = String((e && e.stack) || e); }
     }

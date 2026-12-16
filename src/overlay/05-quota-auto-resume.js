@@ -242,6 +242,38 @@
     }, ZU_QR_SETTLE_MS);
     if (zuQarWakeT && typeof zuQarWakeT.unref === "function") zuQarWakeT.unref();
   }
+  /* v804 额度窗口变化事件唤醒（00 分片 __zusageUpdate 每帧调用）：各源 fiveHour 窗口签名（重置时刻/
+   * 占用比/状态/陈旧位）有变化且存在早发未决的挂起条目时，清零其早发档位并挂 200ms 唤醒——恢复确认从
+   * 「等下一个 30 秒拍 / 2 分钟档」提前到「数据一变就查」（12-16 真机：早发档位比恢复确认早了十几秒到期，
+   * 白等一个整档，用户体感「额度恢复了却没动静」）。签名不变不唤醒：确认失败链本就发 quota-refresh，
+   * 数据原样回流若也唤醒会自激成请求回路。早发预算耗尽（earlyDone）或正发（sending）的条目不复活——
+   * 预算是防早发红线，到点路径照常兜底。无挂起条目时不读 localStorage、不建签名（绝大多数帧的快路径）。 */
+  var zuQarFrameSig = null;
+  function zuQarFrameWake() {
+    if (stale() || !zuQarEntries.length || !zuQarEnabled()) return;
+    var sources = null, sig = "";
+    try { sources = state && state.data && state.data.quota ? state.data.quota.sources : null; } catch (e) { return; }
+    if (sources && typeof sources === "object") {
+      var ids = Object.keys(sources).sort(), i, id, sv, win;
+      for (i = 0; i < ids.length; i++) {
+        id = ids[i]; sv = sources[id];
+        win = sv && sv.windows && sv.windows.fiveHour;
+        sig += id + ":" + (sv && sv.status ? sv.status : "") + ":" + (sv && sv.stale ? 1 : 0) + ":" +
+          zuQarWinAt(win) + ":" + (win && typeof win.percent === "number" && isFinite(win.percent) ? win.percent : "") + ";";
+      }
+    }
+    if (sig === zuQarFrameSig) return;
+    zuQarFrameSig = sig;
+    var now = Date.now(), wake = false, entry;
+    for (i = 0; i < zuQarEntries.length; i++) {
+      entry = zuQarEntries[i];
+      if (entry.st !== "armed" || entry.sending || entry.earlyDone) continue;
+      if (now - entry.recordedAt < ZU_QR_EARLY_MS) continue;   // 未满最短挂起时长：本就不查，不动档位
+      entry.earlyNext = 0;
+      wake = true;
+    }
+    if (wake) zuQarSettle();
+  }
   /* 镜像读回（一次性）：读回阶段因会话不在场没被采纳的条目，对账武装时把尝试数与未来的重试时刻接上。 */
   function zuQarAdopt(entry) {
     for (var i = 0; i < zuQarMirror.length; i++) {
