@@ -89,36 +89,69 @@ test("圣诞树不自动落到胶囊微表面（芯片顶不再被树盖住）",
   assert.equal(solo.addTree(), false, "addTree 拒绝把树放上芯片顶");
 });
 
-test("圣诞树拖拽：grab/drag/release 沿雪面移动、边缘钳制、树干让位、松手清态", () => {
-  const width = 300, height = 200;
-  const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: width, top: 80, baseY: 128, legal: true };
-  const sim = ctx.zuSnowCreateSimulation({ width, height, maxDepth: 12, surfaces: [ledge], rng: () => 0.5 });
+test("圣诞树拖拽（雪人式 2D）：抓起自由跟随、松手重力落到最近非胶囊面、跨表面、越界/重叠回原", () => {
+  const width = 620, height = 240;
+  const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: 400, top: 80, baseY: 128, legal: true };
+  const capA = { id: "capA", epoch: 0, kind: "capsule", x0: 420, x1: 540, top: 40, baseY: 80, legal: true };
+  const sim = ctx.zuSnowCreateSimulation({ width, height, maxDepth: 12, surfaces: [ledge, capA], rng: () => 0.5 });
   assert.equal(sim.configureTrees({ enabled: true, placement: "both", gifts: false }), true);
   let snap = sim.drawSnapshot();
-  assert.equal(snap.trees.length, 2, "placement=both 落两棵");
+  assert.equal(snap.trees.length, 2, "placement=both 落两棵（都在 ledge）");
   const t1 = snap.trees[0], t2 = snap.trees[1];
   /* 命中：树底位置可抓，空地抓不到 */
   const id1 = sim.grabTreeAt(t1.x, t1.baseY);
-  assert.ok(id1 && id1 !== null, "树底命中抓取");
+  assert.ok(id1, "树底命中抓取");
   assert.equal(sim.grabTreeAt(t1.x + 200, t1.baseY), null, "空地不命中");
-  /* 拖到新位置：x 跟随、baseY 跟随雪面 */
-  assert.equal(sim.dragTree(id1, 240), true);
-  snap = sim.drawSnapshot();
-  const moved = snap.trees.find(t => t.id === id1);
-  assert.equal(moved.x, 240, "拖到目标 x");
-  assert.equal(moved.baseY, 128, "baseY 跟随 ledge 雪面");
-  /* 边缘钳制：越界拖停在 x1-9 */
-  assert.equal(sim.dragTree(id1, 5000), true);
-  assert.equal(sim.drawSnapshot().trees.find(t => t.id === id1).x, width - 9, "右缘钳在 x1-9");
-  /* 树干让位：拖到另一棵树 24px 内=拒绝，树停在原地 */
+  /* 抓起后 2D 跟随指针（含负向/越界钳制），不再贴地 */
+  assert.equal(sim.dragTree(id1, -50, -50), true);
+  let carried = sim.drawSnapshot().trees.find(t => t.id === id1);
+  assert.equal(carried.x, 6); assert.equal(carried.baseY, 24, "抓起状态钳在画布内");
+  assert.equal(sim.dragTree(id1, 240, 100), true);
+  carried = sim.drawSnapshot().trees.find(t => t.id === id1);
+  assert.equal(carried.x, 240); assert.equal(carried.baseY, 100, "carried 跟随指针 x/y");
+  /* 松手：落到下方最近非胶囊面（ledge floor 128），重力动画吸附 */
+  assert.equal(sim.releaseTree(), true);
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  let planted = sim.drawSnapshot().trees.find(t => t.id === id1);
+  assert.equal(planted.region, 0); assert.equal(planted.x, 240);
+  assert.equal(planted.baseY, 128, "重力落到底吸附 ledge 雪面");
+  assert.equal(sim.dragTree(id1, 300, 100), false, "松手后旧 id 不可再拖");
+  /* 松在胶囊上方：胶囊不是合法落点 → 穿落/回原（此 fixture ledge 只到 400，480 无可用面 → 回原位） */
   const id2 = sim.grabTreeAt(t2.x, t2.baseY);
   assert.ok(id2);
-  assert.equal(sim.dragTree(id2, width - 9 - 10), false, "与邻树重叠被拒");
-  assert.equal(sim.drawSnapshot().trees.find(t => t.id === id2).x, t2.x, "位置保持不变");
-  /* 松手清态：release 后旧 id 不可再拖 */
+  assert.equal(sim.dragTree(id2, 480, 60), true);
+  assert.equal(sim.releaseTree(), false, "胶囊上方无可用落点=回原位");
+  const back = sim.drawSnapshot().trees.find(t => t.id === id2);
+  assert.equal(back.x, t2.x); assert.equal(back.baseY, t2.baseY, "回抓起前原位");
+});
+
+test("圣诞树拖拽跨表面：ledge 松到更低处落到 ground，region 随之切换；重叠落点回原位", () => {
+  const width = 620, height = 240;
+  const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: 400, top: 80, baseY: 128, legal: true };
+  const ground = { id: "ground", epoch: 0, kind: "floor", x0: 0, x1: width, top: 170, baseY: 190, legal: true };
+  const sim = ctx.zuSnowCreateSimulation({ width, height, maxDepth: 12, surfaces: [ledge, ground], rng: () => 0.5 });
+  assert.equal(sim.configureTrees({ enabled: true, placement: "both", gifts: false }), true);
+  const snap = sim.drawSnapshot();
+  const ledgeTree = snap.trees.find(t => t.region === 0);
+  const groundTrees = snap.trees.filter(t => t.region === 1);
+  assert.ok(ledgeTree && groundTrees.length >= 1, "ledge 与 ground 各有落树");
+  /* 松在 ledge 雪面之下 → 落到 ground，region 切换 */
+  const id = sim.grabTreeAt(ledgeTree.x, ledgeTree.baseY);
+  assert.ok(id);
+  assert.equal(sim.dragTree(id, 240, 160), true);
   assert.equal(sim.releaseTree(), true);
-  assert.equal(sim.dragTree(id2, 150), false, "松手后拖拽失效");
-  assert.equal(sim.releaseTree(), false, "无拖拽时 release 幂等");
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  const planted = sim.drawSnapshot().trees.find(t => t.id === id);
+  assert.equal(planted.region, 1, "region 切到 ground");
+  assert.equal(planted.baseY, 190, "吸附 ground 雪面");
+  /* 重叠落点：往另一棵 ground 树 24px 内放 → 回原位 */
+  const other = sim.drawSnapshot().trees.find(t => t.region === 1 && t.id !== id);
+  const id2 = sim.grabTreeAt(planted.x, planted.baseY);
+  assert.ok(id2);
+  assert.equal(sim.dragTree(id2, other.x + 10, 170), true);
+  assert.equal(sim.releaseTree(), false, "重叠落点被拒");
+  const back = sim.drawSnapshot().trees.find(t => t.id === id2);
+  assert.equal(back.x, planted.x); assert.equal(back.baseY, planted.baseY, "回抓起前原位");
 });
 
 test("A05-03 surfY 二分契约：bin 边界与 supportSpan 钳制逐点可复现", () => {

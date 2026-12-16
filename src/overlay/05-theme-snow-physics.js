@@ -1882,9 +1882,10 @@ function zuSnowCreateSimulation(opts) {
     }
     return true;
   }
-  /* 圣诞树拖拽（用户要求 2026-12-16：树有时盖住芯片，要能拖走）。命中盒与 tapTree 同款
-   * （±28·scale，冠高 80·scale）；拖动沿本表面 support 范围水平移动，x 钳在 ±9 内缩，
-   * baseY 跟随新位置的雪面；与同表面其他树干保持 ≥24px，重叠时树停在最后合法位置。 */
+  /* 圣诞树拖拽（用户要求 2026-12-16：树有时盖住芯片，要能拖走；2026-12-17 改雪人式 2D——
+   * 抓起后跟指针自由移动，松手向下落、种到落点下方最近的非胶囊雪面（可跨表面）；
+   * 松在胶囊上方=穿落到下面 ledge/ground，松在无可用面处=回到抓起前原位。命中盒与
+   * tapTree 同款（±28·scale，冠高 80·scale）。 */
   var draggedTree = null;
   function grabTreeAt(x, y) {
     if (!treeConfig.enabled || treeDrop) return null;
@@ -1892,23 +1893,40 @@ function zuSnowCreateSimulation(opts) {
       var tr = trees[i], sc = tr.scale || 0.84;
       if (tr.removingT !== undefined) continue;
       if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
-        draggedTree = { id: tr.id };
+        draggedTree = { id: tr.id, origX: tr.x, origBaseY: tr.baseY, origRegion: tr.region };
         return tr.id;
       }
     }
     return null;
   }
-  function dragTree(id, x) {
+  function dragTree(id, x, y) {
     var tr = trees.find(function (item) { return item.id === id; });
-    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x)) return false;
-    var r = ranges[tr.region];
-    var nx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, x));
-    if (trees.some(function (t) { return t !== tr && t.region === tr.region && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) return false;
-    tr.x = nx;
-    tr.baseY = piles[tr.region].floorAt(nx);
+    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    tr.x = Math.max(6, Math.min(width - 6, x));
+    tr.baseY = Math.max(24, Math.min(height - 2, y));
     return true;
   }
-  function releaseTree() { var had = draggedTree !== null; draggedTree = null; return had; }
+  function releaseTree() {
+    var tr = draggedTree ? trees.find(function (item) { return item.id === draggedTree.id; }) : null;
+    if (!tr) { draggedTree = null; return false; }
+    var d = draggedTree; draggedTree = null;
+    if (tr.removingT !== undefined) return false;
+    /* 落点：x 所在、floor 在指针之下的最近非胶囊面 */
+    var best = -1, bestFloor = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
+      var floor = piles[i].floorAt(Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x)));
+      if (floor >= tr.baseY - 2 && floor < bestFloor) { bestFloor = floor; best = i; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
+    /* 树干让位：目标位与其他树太近 → 回原位 */
+    if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
+    if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
+    tr.region = best; tr.x = nx;
+    tr.fallV = 0; tr.targetBaseY = bestFloor;   /* 重力落下动画（advance 积分，落到底吸附） */
+    return true;
+  }
   function tapTree(x, y) {
     for (var i = 0; i < trees.length; i++) {
       var tr = trees[i], sc = tr.scale || 0.84;
@@ -2874,6 +2892,18 @@ function zuSnowCreateSimulation(opts) {
     }
     /* In full SnowTale mode (buddiesEnabled), trees grow strictly from hung gifts
      * (3 per wave -> 9-gift overflow burst) instead of being reset by the legacy 15s timer. */
+    /* 拖拽松手后的重力落下：积分到 targetBaseY 吸附（雪人式放树的落体感）。 */
+    for (var tfi = 0; tfi < trees.length; tfi++) {
+      var tft = trees[tfi];
+      if (tft.targetBaseY === undefined) continue;
+      tft.fallV += 2600 * stepSize;
+      tft.baseY += tft.fallV * stepSize;
+      if (tft.baseY >= tft.targetBaseY) {
+        tft.baseY = tft.targetBaseY;
+        tft.fallV = undefined; tft.targetBaseY = undefined;
+        triggerTreeShake(tft, false);
+      }
+    }
     if (!buddiesEnabled && treeConfig.enabled && treeConfig.gifts) {
       trees.forEach(function (tree) {
         if (tree.growth < 3) {

@@ -108,7 +108,7 @@ function zuSnowCreateInput(opts) {
           if (typeof opts.simulation.grabTreeAt === "function") {
             var tid = opts.simulation.grabTreeAt(x, y);
             if (tid !== null) {
-              treeDrag = { id: tid, pointer: event.pointerId, x0: x, t0: event.timeStamp || 0, moved: false };
+              treeDrag = { id: tid, pointer: event.pointerId, x0: x, y0: y, t0: event.timeStamp || 0, moved: false };
               if (event.cancelable) event.preventDefault();
               return;
             }
@@ -117,9 +117,10 @@ function zuSnowCreateInput(opts) {
         });
         listen(opts.document, "pointermove", function (event) {
           if (treeDrag) {
-            if (event.pointerId !== treeDrag.pointer || !allowed() || !Number.isFinite(event.clientX)) return;
-            if (Math.abs(event.clientX - treeDrag.x0) > 5) treeDrag.moved = true;
-            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX);
+            if (event.pointerId !== treeDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (Math.abs(event.clientX - treeDrag.x0) > 5 || Math.abs(event.clientY - treeDrag.y0) > 5) treeDrag.moved = true;
+            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX, event.clientY);
             return;
           }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||

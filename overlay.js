@@ -64623,7 +64623,7 @@ function zuSnowCreateInput(opts) {
           if (typeof opts.simulation.grabTreeAt === "function") {
             var tid = opts.simulation.grabTreeAt(x, y);
             if (tid !== null) {
-              treeDrag = { id: tid, pointer: event.pointerId, x0: x, t0: event.timeStamp || 0, moved: false };
+              treeDrag = { id: tid, pointer: event.pointerId, x0: x, y0: y, t0: event.timeStamp || 0, moved: false };
               if (event.cancelable) event.preventDefault();
               return;
             }
@@ -64632,9 +64632,10 @@ function zuSnowCreateInput(opts) {
         });
         listen(opts.document, "pointermove", function (event) {
           if (treeDrag) {
-            if (event.pointerId !== treeDrag.pointer || !allowed() || !Number.isFinite(event.clientX)) return;
-            if (Math.abs(event.clientX - treeDrag.x0) > 5) treeDrag.moved = true;
-            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX);
+            if (event.pointerId !== treeDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (Math.abs(event.clientX - treeDrag.x0) > 5 || Math.abs(event.clientY - treeDrag.y0) > 5) treeDrag.moved = true;
+            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX, event.clientY);
             return;
           }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
@@ -67019,6 +67020,7 @@ function zuSnowCreateSimulation(opts) {
   
 
 
+
   var draggedTree = null;
   function grabTreeAt(x, y) {
     if (!treeConfig.enabled || treeDrop) return null;
@@ -67026,23 +67028,40 @@ function zuSnowCreateSimulation(opts) {
       var tr = trees[i], sc = tr.scale || 0.84;
       if (tr.removingT !== undefined) continue;
       if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
-        draggedTree = { id: tr.id };
+        draggedTree = { id: tr.id, origX: tr.x, origBaseY: tr.baseY, origRegion: tr.region };
         return tr.id;
       }
     }
     return null;
   }
-  function dragTree(id, x) {
+  function dragTree(id, x, y) {
     var tr = trees.find(function (item) { return item.id === id; });
-    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x)) return false;
-    var r = ranges[tr.region];
-    var nx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, x));
-    if (trees.some(function (t) { return t !== tr && t.region === tr.region && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) return false;
-    tr.x = nx;
-    tr.baseY = piles[tr.region].floorAt(nx);
+    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    tr.x = Math.max(6, Math.min(width - 6, x));
+    tr.baseY = Math.max(24, Math.min(height - 2, y));
     return true;
   }
-  function releaseTree() { var had = draggedTree !== null; draggedTree = null; return had; }
+  function releaseTree() {
+    var tr = draggedTree ? trees.find(function (item) { return item.id === draggedTree.id; }) : null;
+    if (!tr) { draggedTree = null; return false; }
+    var d = draggedTree; draggedTree = null;
+    if (tr.removingT !== undefined) return false;
+     
+    var best = -1, bestFloor = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
+      var floor = piles[i].floorAt(Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x)));
+      if (floor >= tr.baseY - 2 && floor < bestFloor) { bestFloor = floor; best = i; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
+     
+    if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
+    if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
+    tr.region = best; tr.x = nx;
+    tr.fallV = 0; tr.targetBaseY = bestFloor;    
+    return true;
+  }
   function tapTree(x, y) {
     for (var i = 0; i < trees.length; i++) {
       var tr = trees[i], sc = tr.scale || 0.84;
@@ -68008,6 +68027,18 @@ function zuSnowCreateSimulation(opts) {
     }
     
 
+     
+    for (var tfi = 0; tfi < trees.length; tfi++) {
+      var tft = trees[tfi];
+      if (tft.targetBaseY === undefined) continue;
+      tft.fallV += 2600 * stepSize;
+      tft.baseY += tft.fallV * stepSize;
+      if (tft.baseY >= tft.targetBaseY) {
+        tft.baseY = tft.targetBaseY;
+        tft.fallV = undefined; tft.targetBaseY = undefined;
+        triggerTreeShake(tft, false);
+      }
+    }
     if (!buddiesEnabled && treeConfig.enabled && treeConfig.gifts) {
       trees.forEach(function (tree) {
         if (tree.growth < 3) {
