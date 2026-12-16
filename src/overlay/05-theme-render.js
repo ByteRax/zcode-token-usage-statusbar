@@ -107,7 +107,24 @@ function zuThemePaintSnow(ctx, snapshot, light) {
         var sP = idxP;
         while (idxP < all && pile.heights[idxP] > 0.02) idxP++;
         var eP = idxP, maxH = 0;
-        for (var q = sP; q < eP; q++) if (pile.heights[q] > maxH) maxH = pile.heights[q];
+        /* 2.1 A05-01：顶线与 strip() 同款 [1,4,6,4,1] 低通＋0.65/0.35 混合＋二次中点曲线——
+         * 旧实现逐 bin 直角阶梯（baseProfile 分支恒走、strip() 平滑成死代码），预览/回退后端
+         * 剪影与 GPU 后端（PCHIP）视觉漂移。物理 heights 只读不写，语义零变化。 */
+        var nP = eP - sP, xsP = [], ysP = [];
+        for (var q = 0; q < nP; q++) {
+          var rawH = pile.heights[sP + q];
+          var wSum = 0, vSum = 0, kern = [1, 4, 6, 4, 1];
+          for (var k = -2; k <= 2; k++) {
+            var jj = q + k;
+            if (jj < 0 || jj >= nP) continue;
+            wSum += kern[k + 2]; vSum += pile.heights[sP + jj] * kern[k + 2];
+          }
+          var sm = rawH * 0.65 + (wSum > 0 ? vSum / wSum : rawH) * 0.35;
+          xsP.push((pile.binEdges[sP + q][0] + pile.binEdges[sP + q][1]) * 0.5);
+          ysP.push(sm);
+          if (sm > maxH) maxH = sm;
+        }
+        if (!(maxH > 0.02)) continue;
         var hasLin = typeof ctx.createLinearGradient === "function";
         var lgP = hasLin ? ctx.createLinearGradient(0, pile.baseY - maxH, 0, pile.baseY) : null;
         if (lgP) { lgP.addColorStop(0, pureWhite); lgP.addColorStop(0.55, coolMid); lgP.addColorStop(1, coolBot); ctx.fillStyle = lgP; }
@@ -115,10 +132,16 @@ function zuThemePaintSnow(ctx, snapshot, light) {
         ctx.globalAlpha = 0.96;
         ctx.beginPath();
         ctx.moveTo(pile.binEdges[sP][0], pile.baseProfile[sP]);
-        for (var t = sP; t < eP; t++) {
-          ctx.lineTo(pile.binEdges[t][0], pile.baseProfile[t] - pile.heights[t]);
-          ctx.lineTo(pile.binEdges[t][1], pile.baseProfile[t] - pile.heights[t]);
+        for (var t = 0; t < nP; t++) {
+          var pxP = xsP[t], pyP = pile.baseProfile[sP + t] - ysP[t];
+          if (t === 0) ctx.lineTo(pxP, pyP);
+          else if (typeof ctx.quadraticCurveTo === "function") {
+            var mxP = (xsP[t - 1] + pxP) * 0.5;
+            var myP = (pile.baseProfile[sP + t - 1] - ysP[t - 1] + pyP) * 0.5;
+            ctx.quadraticCurveTo(xsP[t - 1], pile.baseProfile[sP + t - 1] - ysP[t - 1], mxP, myP);
+          } else ctx.lineTo(pxP, pyP);
         }
+        ctx.lineTo(pile.binEdges[eP - 1][1], pile.baseProfile[eP - 1] - ysP[nP - 1]);
         for (var u = eP - 1; u >= sP; u--) ctx.lineTo(pile.binEdges[u][1], pile.baseProfile[u]);
         ctx.closePath(); ctx.fill();
       }

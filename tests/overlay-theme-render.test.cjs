@@ -321,3 +321,19 @@ test("reduced motion draws once without scheduling and stale generation removes 
   assert.equal(stale.root.children.length, 0);
   assert.equal(stale.draws, 0);
 });
+
+test("A05-01 baseProfile 积雪顶线平滑：低通混合＋二次曲线（不再直角阶梯，物理 heights 只读）", () => {
+  const calls = [];
+  const heights = [4, 6, 8, 10, 8, 6, 4];   // 中心峰轮廓
+  const binEdges = heights.map((_, i) => [i * 10, i * 10 + 10]);
+  const baseProfile = heights.map((_, i) => 100 + (i > 1 && i < 5 ? 6 : 0));   // 圆角台沿基线
+  const snapshot = { piles: [{ x0: 0, x1: 70, baseY: 100, binWidth: 10, binEdges, heights, baseProfile }], flakes: [], viewport: { height: 100 } };
+  const ctx = { beginPath() {}, moveTo(...a) { calls.push(["m", ...a]); }, lineTo(...a) { calls.push(["l", ...a]); },
+    quadraticCurveTo(...a) { calls.push(["q", ...a]); }, closePath() {}, fill() {},
+    createLinearGradient: () => ({ addColorStop() {} }), save() {}, restore() {},
+    set globalAlpha(v) { this._alpha = v; }, get globalAlpha() { return this._alpha; } };
+  context.zuThemePaintSnow(ctx, snapshot, false);
+  const quads = calls.filter((c) => c[0] === "q");
+  assert.ok(quads.length >= 3, `baseProfile 顶线走二次平滑（实测 ${quads.length} 段；旧实现 0 段直角阶梯）`);
+  assert.deepEqual(heights, [4, 6, 8, 10, 8, 6, 4], "物理 heights 只读不写（平滑仅显示层）");
+});
