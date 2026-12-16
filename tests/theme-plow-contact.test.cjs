@@ -154,6 +154,56 @@ test("圣诞树拖拽跨表面：ledge 松到更低处落到 ground，region 随
   assert.equal(back.x, planted.x); assert.equal(back.baseY, planted.baseY, "回抓起前原位");
 });
 
+test("雪人拖拽（雪人式 2D）：抓起跟随、松手落到最近非胶囊面（ground 落地不碎裂）、越界回原", () => {
+  const width = 620, height = 240;
+  const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: 400, top: 80, baseY: 128, legal: true };
+  const ground = { id: "ground", epoch: 0, kind: "floor", x0: 0, x1: width, top: 170, baseY: 190, legal: true };
+  const sim = ctx.zuSnowCreateSimulation({ width, height, maxDepth: 12, surfaces: [ledge, ground], rng: () => 0.5 });
+  assert.equal(sim.spawnSnowmanNow(0), true, "ledge 上生成雪人");
+  let snap = sim.drawSnapshot();
+  assert.equal(snap.snowmen.length, 1);
+  const sm = snap.snowmen[0];
+  /* 命中：身体范围内可抓，远处不命中 */
+  const id = sim.grabSnowmanAt(sm.x, sm.bottomY - 20);
+  assert.ok(id, "雪人身体命中抓取");
+  assert.equal(sim.grabSnowmanAt(sm.x + 200, sm.bottomY), null, "空地不命中");
+  /* carried 2D 跟随（含越界钳制） */
+  assert.equal(sim.dragSnowman(id, -30, -30), true);
+  let carried = sim.drawSnapshot().snowmen.find(m => m.id === id);
+  assert.equal(carried.x, 6); assert.equal(carried.bottomY, 24, "抓起状态钳在画布内");
+  assert.equal(sim.dragSnowman(id, 240, 150), true);
+  carried = sim.drawSnapshot().snowmen.find(m => m.id === id);
+  assert.equal(carried.x, 240); assert.equal(carried.bottomY, 150, "carried 跟随指针 x/y");
+  /* 松手落到 ledge 雪面（128），完整保留 */
+  assert.equal(sim.releaseSnowman(), true);
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  let planted = sim.drawSnapshot().snowmen.find(m => m.id === id);
+  assert.ok(planted, "落定后雪人仍在（未碎裂）");
+  assert.equal(planted.region, 0); assert.equal(planted.x, 240);
+  /* bottomY=底球中心：雪面 − 底球半径（站立语义） */
+  const br1 = Math.sqrt(planted.masses[0] / (Math.PI * 0.7));
+  assert.ok(Math.abs(planted.bottomY - (128 - br1)) < 0.5, `吸附 ledge 雪面（${planted.bottomY.toFixed(2)} ≈ ${(128 - br1).toFixed(2)}）`);
+  /* 跨表面：拖到 ground 上方松手 → 落到 ground 且不碎裂（shouldShatter 不适用于拖放通道） */
+  const id2 = sim.grabSnowmanAt(planted.x, planted.bottomY - 20);
+  assert.ok(id2);
+  assert.equal(sim.dragSnowman(id2, 500, 175), true);
+  assert.equal(sim.releaseSnowman(), true);
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  planted = sim.drawSnapshot().snowmen.find(m => m.id === id2);
+  assert.ok(planted, "落到 ground 角色也完整保留");
+  assert.equal(planted.region, 1);
+  const br2 = Math.sqrt(planted.masses[0] / (Math.PI * 0.7));
+  assert.ok(Math.abs(planted.bottomY - (190 - br2)) < 0.5, `吸附 ground 雪面（${planted.bottomY.toFixed(2)} ≈ ${(190 - br2).toFixed(2)}）`);
+  /* 松手后旧 id 失效、release 幂等 */
+  const id3 = sim.grabSnowmanAt(500, planted.bottomY - 20);
+  assert.ok(id3);
+  assert.equal(sim.dragSnowman(id3, 100, 40), true);
+  assert.equal(sim.releaseSnowman(), true);
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  assert.equal(sim.dragSnowman(id3, 100, 100), false, "松手后旧 id 不可再拖");
+  assert.equal(sim.releaseSnowman(), false, "无拖拽时 release 幂等");
+});
+
 test("树落点用可见雪面顶：松在雪丘内部种在丘顶；遮挡罩（芯片/输入框）内拒收", () => {
   const width = 400, height = 200;
   const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: width, top: 80, baseY: 128, legal: true,

@@ -1,12 +1,19 @@
 /* Own small edge handles only; the caller revokes them before releasing its lease. */
 function zuSnowCreateInput(opts) {
-  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, disposed = false, mounted = false, unwatch = null;
+  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, disposed = false, mounted = false, unwatch = null;
   var suspended = false, surfaces = opts.surfaces;
   function endTreeDrag() {
     if (!treeDrag) return;
     treeDrag = null;
     if (typeof opts.simulation.releaseTree === "function") {
       try { opts.simulation.releaseTree(); } catch (e) { }
+    }
+  }
+  function endSnowDrag() {
+    if (!snowDrag) return;
+    snowDrag = null;
+    if (typeof opts.simulation.releaseSnowman === "function") {
+      try { opts.simulation.releaseSnowman(); } catch (e) { }
     }
   }
   function endBuddyDrag() {
@@ -51,7 +58,7 @@ function zuSnowCreateInput(opts) {
   }
   /* 挂载态、失效订阅与挂起态都不动——updateSurfaces 靠它原地重建。 */
   function teardown() {
-    end(false); endBuddyDrag(); endTreeDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -113,6 +120,15 @@ function zuSnowCreateInput(opts) {
               return;
             }
           }
+          /* 雪人拖拽：树之后、tap 之前抓取；无原位点按语义，松手即落 */
+          if (typeof opts.simulation.grabSnowmanAt === "function") {
+            var sid = opts.simulation.grabSnowmanAt(x, y);
+            if (sid !== null) {
+              snowDrag = { id: sid, pointer: event.pointerId, x0: x, y0: y };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
         });
         listen(opts.document, "pointermove", function (event) {
@@ -123,6 +139,12 @@ function zuSnowCreateInput(opts) {
             if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX, event.clientY);
             return;
           }
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (typeof opts.simulation.dragSnowman === "function") opts.simulation.dragSnowman(snowDrag.id, event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var t = event.timeStamp || 0, dt = buddyDrag.lastT ? Math.max(0.008, (t - buddyDrag.lastT) / 1000) : 1 / 60;
@@ -130,6 +152,12 @@ function zuSnowCreateInput(opts) {
           opts.simulation.dragBuddy(event.clientX, event.clientY, dt);
         });
         listen(opts.document, "pointerup", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
           if (treeDrag) {
             if (event.pointerId !== treeDrag.pointer) return;
             var drag = treeDrag; treeDrag = null;
@@ -144,6 +172,12 @@ function zuSnowCreateInput(opts) {
           opts.simulation.releaseBuddy(event.clientX, event.clientY);
         });
         listen(opts.document, "pointercancel", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
           if (treeDrag) {
             if (event.pointerId !== treeDrag.pointer) return;
             treeDrag = null;
@@ -284,8 +318,8 @@ function zuSnowCreateInput(opts) {
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); } });
     }
   }
   /* 手柄消费的表面字段签名（2.1 A03-01）：kind/rect/raised/allowed.snowball——内容恒等的表面
@@ -315,7 +349,7 @@ function zuSnowCreateInput(opts) {
   }
   function suspend() {
     suspended = true;
-    end(false); endBuddyDrag(); endTreeDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     /* Remember each handle's own hidden state: scene action buttons are created hidden and must
      * stay hidden after resume; only the always-visible snow/sound/menu handles come back. */
     handles.forEach(function (node) { node.__zuHiddenBeforeSuspend = node.hidden; node.hidden = true; });

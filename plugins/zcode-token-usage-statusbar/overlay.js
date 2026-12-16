@@ -64515,13 +64515,20 @@ function zuSnowCreateBell(win, allowed) {
 }
  
 function zuSnowCreateInput(opts) {
-  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, disposed = false, mounted = false, unwatch = null;
+  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, disposed = false, mounted = false, unwatch = null;
   var suspended = false, surfaces = opts.surfaces;
   function endTreeDrag() {
     if (!treeDrag) return;
     treeDrag = null;
     if (typeof opts.simulation.releaseTree === "function") {
       try { opts.simulation.releaseTree(); } catch (e) { }
+    }
+  }
+  function endSnowDrag() {
+    if (!snowDrag) return;
+    snowDrag = null;
+    if (typeof opts.simulation.releaseSnowman === "function") {
+      try { opts.simulation.releaseSnowman(); } catch (e) { }
     }
   }
   function endBuddyDrag() {
@@ -64566,7 +64573,7 @@ function zuSnowCreateInput(opts) {
   }
    
   function teardown() {
-    end(false); endBuddyDrag(); endTreeDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -64628,6 +64635,15 @@ function zuSnowCreateInput(opts) {
               return;
             }
           }
+           
+          if (typeof opts.simulation.grabSnowmanAt === "function") {
+            var sid = opts.simulation.grabSnowmanAt(x, y);
+            if (sid !== null) {
+              snowDrag = { id: sid, pointer: event.pointerId, x0: x, y0: y };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
         });
         listen(opts.document, "pointermove", function (event) {
@@ -64638,6 +64654,12 @@ function zuSnowCreateInput(opts) {
             if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX, event.clientY);
             return;
           }
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (typeof opts.simulation.dragSnowman === "function") opts.simulation.dragSnowman(snowDrag.id, event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var t = event.timeStamp || 0, dt = buddyDrag.lastT ? Math.max(0.008, (t - buddyDrag.lastT) / 1000) : 1 / 60;
@@ -64645,6 +64667,12 @@ function zuSnowCreateInput(opts) {
           opts.simulation.dragBuddy(event.clientX, event.clientY, dt);
         });
         listen(opts.document, "pointerup", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
           if (treeDrag) {
             if (event.pointerId !== treeDrag.pointer) return;
             var drag = treeDrag; treeDrag = null;
@@ -64659,6 +64687,12 @@ function zuSnowCreateInput(opts) {
           opts.simulation.releaseBuddy(event.clientX, event.clientY);
         });
         listen(opts.document, "pointercancel", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
           if (treeDrag) {
             if (event.pointerId !== treeDrag.pointer) return;
             treeDrag = null;
@@ -64799,8 +64833,8 @@ function zuSnowCreateInput(opts) {
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); } });
     }
   }
   
@@ -64830,7 +64864,7 @@ function zuSnowCreateInput(opts) {
   }
   function suspend() {
     suspended = true;
-    end(false); endBuddyDrag(); endTreeDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     
 
     handles.forEach(function (node) { node.__zuHiddenBeforeSuspend = node.hidden; node.hidden = true; });
@@ -67061,7 +67095,7 @@ function zuSnowCreateSimulation(opts) {
     
 
 
-    var belowBest = -1, belowTop = Infinity, buriedBest = -1, buriedTop = -Infinity;
+    var best = -1, plantY = 0, bestDist = Infinity;
     for (var i = 0; i < piles.length; i++) {
       if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
       if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
@@ -67072,18 +67106,72 @@ function zuSnowCreateSimulation(opts) {
       }
       if (blocked) continue;
       var top = pileSurfaceTop(i, cx);
-      if (top >= tr.baseY - 2) { if (top < belowTop) { belowTop = top; belowBest = i; } }
-      else if (tr.baseY - top <= 120 && top > buriedTop) { buriedTop = top; buriedBest = i; }
+      var dist = Math.abs(top - tr.baseY);
+      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
     }
-    var best = -1, plantY = 0;
-    if (belowBest >= 0) { best = belowBest; plantY = belowTop; }
-    else if (buriedBest >= 0) { best = buriedBest; plantY = buriedTop; }
     var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
      
     if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
     if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
     tr.region = best; tr.x = nx;
     tr.fallV = 0; tr.targetBaseY = plantY;    
+    return true;
+  }
+  
+
+
+
+  var draggedSnowman = null;
+  function snowmanBottomRadius(sm) { return Math.sqrt(sm.masses[0] / (Math.PI * 0.7)); }
+  function snowmanTotalHeight(sm) {
+    var r0 = snowmanBottomRadius(sm), r1 = Math.sqrt(sm.masses[1] / (Math.PI * 0.7)), r2 = Math.sqrt(sm.masses[2] / (Math.PI * 0.7));
+    return 2 * (r0 + r1 + r2);
+  }
+  function grabSnowmanAt(x, y) {
+    if (!snowmenEnabled) return null;
+    for (var i = snowmen.length - 1; i >= 0; i--) {
+      var sm = snowmen[i], br = snowmanBottomRadius(sm);
+      if (Math.abs(x - sm.x) <= Math.max(26, br * 1.5) && y <= sm.bottomY + 8 && y >= sm.bottomY - snowmanTotalHeight(sm) - 10) {
+        draggedSnowman = { id: sm.id, origX: sm.x, origBottomY: sm.bottomY, origRegion: sm.region };
+        sm.falling = false; sm.vy = 0; sm.carried = true;
+        return sm.id;
+      }
+    }
+    return null;
+  }
+  function dragSnowman(id, x, y) {
+    var sm = snowmen.find(function (item) { return item.id === id; });
+    if (!sm || !draggedSnowman || draggedSnowman.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    sm.x = Math.max(6, Math.min(maxX - 6, x));
+    sm.bottomY = Math.max(24, Math.min(height - 2, y));
+    return true;
+  }
+  function releaseSnowman() {
+    var sm = draggedSnowman ? snowmen.find(function (item) { return item.id === draggedSnowman.id; }) : null;
+    if (!sm) { draggedSnowman = null; return false; }
+    var d = draggedSnowman; draggedSnowman = null; sm.carried = false;
+    if (sm.masses.length < 3) return false;
+    var best = -1, plantY = 0, bestDist = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (sm.x < ranges[i].x0 + 6 || sm.x > ranges[i].x1 - 6) continue;
+      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, sm.x));
+      var occ = piles[i].snapshot().occluders, blocked = false;
+      if (occ) for (var oi = 0; oi < occ.length; oi++) {
+        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      var top = pileSurfaceTop(i, cx);
+      var dist = Math.abs(top - sm.bottomY);
+      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, sm.x)) : d.origX;
+    if (best >= 0 && snowmen.some(function (t) { return t !== sm && t.region === best && Math.abs(t.x - nx) < 30; })) best = -1;
+    if (best < 0) { sm.x = d.origX; sm.bottomY = d.origBottomY; return false; }
+    sm.region = best; sm.x = nx;
+    sm.dragFall = { vy: 0, target: plantY };
     return true;
   }
   function tapTree(x, y) {
@@ -68145,7 +68233,20 @@ function zuSnowCreateSimulation(opts) {
     piles.forEach(function (pile, region) { pile.relax(plow && plow.region === region ? plow.front : undefined); });
     stepVisualAndBuddies();
     for (var n = snowmen.length - 1; n >= 0; n--) {
-      var man = snowmen[n], top = piles[man.region].topAt(man.x);
+      var man = snowmen[n];
+       
+      if (man.dragFall) {
+        man.dragFall.vy = Math.min(900, man.dragFall.vy + 900 * stepSize);
+        man.bottomY += man.dragFall.vy * stepSize;
+        if (man.bottomY >= man.dragFall.target) {
+          man.bottomY = man.dragFall.target;
+          man.dragFall = null;
+          man.wobbleT = 0.45;
+        }
+        continue;
+      }
+      if (man.carried) continue;
+      var top = piles[man.region].topAt(man.x);
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
       var foot = man.bottomY + radii[0];
       if (man.falling) {
@@ -68278,7 +68379,7 @@ function zuSnowCreateSimulation(opts) {
     grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
-    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
+    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, grabSnowmanAt: grabSnowmanAt, dragSnowman: dragSnowman, releaseSnowman: releaseSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
     configurePlow: configurePlow, requestPlow: requestPlow, cancelPlow: cancelPlow, configureTrees: configureTrees, requestTreeDrop: requestTreeDrop, collectGift: collectGift,
     hasGifts: function () { return gifts.length > 0; }, collectNearbyGifts: collectNearbyGifts,
     configureSleigh: configureSleigh, requestSleigh: requestSleigh, configureMeteors: configureMeteors, requestMeteor: requestMeteor,
