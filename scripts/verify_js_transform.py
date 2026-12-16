@@ -19,6 +19,8 @@ Token 流等价、按注释域重构产物逐字节相等。
   python3 -B scripts/verify_js_transform.py                 # 验证全部六个产物
   python3 -B scripts/verify_js_transform.py --list          # 只列产物清单
   python3 -B scripts/verify_js_transform.py --only overlay.js
+  python3 -B scripts/verify_js_transform.py --node <可执行文件>   # 指定裁判用的 Node（Windows 开发机指向宿主自带的 ZCode.exe；
+                                                           #   PATH 上没有 node 时也可用环境变量 ZUSAGE_TEST_NODE 指过去）
   python3 -B scripts/verify_js_transform.py --json 报告.json
 
 退出码：0 全部通过；1 验证失败或环境缺失；2 用法错误。
@@ -27,6 +29,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,6 +40,46 @@ STRIPPER_PATH = Path(__file__).resolve().with_name("js_strip_comments.py")
 JUDGE_PATH = Path(__file__).resolve().with_name("verify_js_transform.cjs")
 ACORN_PATH = Path(__file__).resolve().with_name("vendor") / "acorn" / "acorn.js"
 JUDGE_TIMEOUT = 180
+
+# 独立裁判用的 Node，解析顺序：调用方显式指定（set_node / --node）→ PATH 上的 node → 环境变量 ZUSAGE_TEST_NODE。
+# Windows 开发机 PATH 上通常没有 node，只有宿主自带的 Electron（带 ELECTRON_RUN_AS_NODE=1 当 Node 用）：
+# check_all.py / deploy_hot.py 把 --node 转交进来；进程内调用方（发版链、测试）没有 --node 可传，靠这个环境
+# 变量指过去——与 tests/helpers/py_test_support.real_node 同一个约定。三处都没有时按验证环境缺失 fail-closed。
+NODE_ENV_VAR = "ZUSAGE_TEST_NODE"
+_NODE_DEFAULT = "node"
+_node_override = None
+
+
+def set_node(executable):
+    """指定独立裁判用的 Node 可执行文件（check_all.py / deploy_hot.py 把 --node 转交到这里）。
+    传 None 或默认名 node 恢复默认解析：PATH 上的 node，其次 ZUSAGE_TEST_NODE。"""
+    global _node_override
+    _node_override = executable or None
+
+
+def node_executable():
+    """裁判用的 Node 可执行文件；找不到返回 None，由调用方按验证环境缺失 fail-closed。
+    显式指定的不回落：指定路径不存在就是环境缺失，不静默换用别的 node——「用哪个 node 做验证」不能取决于
+    机器环境。不带分隔符的名字按 PATH 解析（与 shutil.which 一致）；默认名 node 等同不指定
+    （check_all.py / deploy_hot.py 的 --node 缺省值就是它）。"""
+    executable = _node_override
+    if executable and executable != _NODE_DEFAULT:
+        if os.sep in executable or (os.altsep and os.altsep in executable):
+            return executable if Path(executable).is_file() else None
+        return shutil.which(executable)
+    found = shutil.which(_NODE_DEFAULT)
+    if found:
+        return found
+    candidate = os.environ.get(NODE_ENV_VAR)
+    return candidate if candidate and Path(candidate).is_file() else None
+
+
+def _judge_env():
+    """裁判子进程环境：--node 指向宿主的 Electron 时必须带 ELECTRON_RUN_AS_NODE=1，缺了它 Electron 以
+    客户端身份启动（撞单实例锁后静默退出），裁判输出落空；对正式 Node 无影响。
+    与 check_all.child_env / deploy_hot.node_env 同口径——进程内调用方（deploy_hot）不带这个变量。"""
+    return dict(os.environ, ELECTRON_RUN_AS_NODE="1")
+
 
 # 与 scripts/deploy_hot.py 的 _BUNDLE_SPECS 同源的产品集（assets-view 页面不去注释，不在列）。
 # (产物相对路径, 构建脚本, assemble_bytes 目录参数形态 "src_dir"|"root", 分片源目录)
@@ -172,7 +215,7 @@ def verify_jobs(jobs):
     """送独立裁判核对，返回结果列表；环境缺失或进程异常抛 VerificationError。"""
     if not jobs:
         return []
-    if shutil.which("node") is None:
+    if node_executable() is None:
         # 2.3-rt1 F-RT2：环境类瞬时不入账——否则 node 短暂不可用一次就同键永久 BLOCKED（探针实锤）
         raise _transient_error("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
     for path in (JUDGE_PATH, ACORN_PATH):
@@ -182,8 +225,8 @@ def verify_jobs(jobs):
     # 合法承载这些字符，Node 端按 UTF-8 解码（F09）
     payload = json.dumps({"jobs": jobs}, ensure_ascii=False).encode("utf-8")
     try:
-        done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
-                              capture_output=True, timeout=JUDGE_TIMEOUT)
+        done = subprocess.run([node_executable(), str(JUDGE_PATH)], input=payload,
+                              capture_output=True, timeout=JUDGE_TIMEOUT, env=_judge_env())
     except subprocess.TimeoutExpired as exc:
         raise _transient_error(f"独立裁判超时（{JUDGE_TIMEOUT}s）") from None
     if done.returncode != 0:
@@ -247,7 +290,7 @@ def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
     引用、解码值与冻结 ZIP 的 overlay.js 逐字符一致。任一不满足抛 VerificationError。"""
     if not entries:
         return []
-    if shutil.which("node") is None:
+    if node_executable() is None:
         # 2.3-rt1 F-RT2：环境类瞬时不入账——否则 node 短暂不可用一次就同键永久 BLOCKED（探针实锤）
         raise _transient_error("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
     for path in (JUDGE_PATH, ACORN_PATH):
@@ -257,8 +300,8 @@ def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
         {"label": label, "code": code.decode("utf-8"), "expectedOverlay": overlay.decode("utf-8")}
         for label, code, overlay in entries]}, ensure_ascii=False).encode("utf-8")
     try:
-        done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
-                              capture_output=True, timeout=timeout or JUDGE_TIMEOUT)
+        done = subprocess.run([node_executable(), str(JUDGE_PATH)], input=payload,
+                              capture_output=True, timeout=timeout or JUDGE_TIMEOUT, env=_judge_env())
     except subprocess.TimeoutExpired:
         raise _transient_error("独立裁判超时") from None
     if done.returncode != 0:
@@ -283,14 +326,14 @@ def verify_parses(entries=(), timeout=None):
     """合并候选的语法门（§7）：entries = [(label, bytes)]，仅要求 acorn 可解析。"""
     if not entries:
         return []
-    if shutil.which("node") is None:
+    if node_executable() is None:
         raise VerificationError("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
     payload = json.dumps({"parseJobs": [
         {"label": label, "code": data.decode("utf-8")} for label, data in entries]},
         ensure_ascii=False).encode("utf-8")
     try:
-        done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
-                              capture_output=True, timeout=timeout or JUDGE_TIMEOUT)
+        done = subprocess.run([node_executable(), str(JUDGE_PATH)], input=payload,
+                              capture_output=True, timeout=timeout or JUDGE_TIMEOUT, env=_judge_env())
     except subprocess.TimeoutExpired:
         raise _transient_error("独立裁判超时") from None
     if done.returncode != 0:
@@ -328,7 +371,10 @@ def main(argv=None):
     parser.add_argument("--only", action="append", help="只验证指定产物（可多次）")
     parser.add_argument("--list", action="store_true", help="只列产物清单")
     parser.add_argument("--json", type=Path, help="把报告写到该路径")
+    parser.add_argument("--node", default=None,
+                        help="独立裁判用的 Node 可执行文件，默认取 PATH 上的 node（Windows 开发机指向宿主自带的 ZCode.exe）")
     args = parser.parse_args(argv)
+    set_node(args.node)
     if args.list:
         for label, _, _, _ in PRODUCT_SPECS:
             print(label)

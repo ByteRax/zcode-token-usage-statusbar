@@ -339,16 +339,19 @@ def _run_quick_stage(stage, popen, work_dir, mem_mb, deadline):
     return _split_syntax_batch(batch, stage, work_dir) if batch is not None else [None] * len(stage)
 
 
-def consistency_commands(base_ref=None):
+def consistency_commands(base_ref=None, node="node"):
     """构建与副本一致性。六个 build_*.py 的构建校验由 sync_plugin.py --check 在进程内各跑一次（同一个
     main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是哪个构建器，这里据此
-    给出独立的失败名。standalone 的 build_*.py --check 原始 CLI 不变。base_ref 只透传给 VERSION 顺延检查。"""
+    给出独立的失败名。standalone 的 build_*.py --check 原始 CLI 不变。base_ref 只透传给 VERSION 顺延检查；
+    node 只透传给独立转换验证——裁判只认转交进来的 Node，PATH 上没有 node 的机器（Windows 开发机靠 --node
+    指宿主自带的 ZCode.exe）不转交就在这一步整条红。"""
     py = sys.executable
     return [
         ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
         # 独立转换验证（2026-12-15 构建安全审查）：六个拼接产物由 vendored acorn 裁判证明「只删了注释」。
         # 失败或 node/裁判缺失即红（fail-closed）；词法器/构建脚本/分片改动都会经这里核对转换语义。
-        ("一致性", "verify_js_transform.py", [py, "-B", "scripts/verify_js_transform.py"], "verify_js_transform"),
+        ("一致性", "verify_js_transform.py",
+         [py, "-B", "scripts/verify_js_transform.py", "--node", node], "verify_js_transform"),
         # WorkBuddy 插件副本一致性（RaxBox S06 R2-B：内容漂移曾逃过全量检查——sync_plugin
         # 只核对 ZCode 插件副本与六清单，WB 副本由独立脚本核对；S07 纳入预检链）
         ("一致性", "sync_workbuddy_plugin.py --check", [py, "-B", "scripts/sync_workbuddy_plugin.py", "--check"], "sync_workbuddy_plugin"),
@@ -426,7 +429,7 @@ STEP_OWNERS = {
 def all_quick_steps(node, out_dir, base_ref=None):
     """完整预检的全部步骤，平铺，顺序即执行顺序。"""
     userscripts = userscript_commands(node, out_dir)
-    return syntax_commands(node) + consistency_commands(base_ref) + userscripts
+    return syntax_commands(node) + consistency_commands(base_ref, node) + userscripts
 
 
 def quick_stages(node, out_dir, base_ref=None, quick_ids=None):
@@ -436,7 +439,7 @@ def quick_stages(node, out_dir, base_ref=None, quick_ids=None):
     就只跑它们的依赖闭包与常跑步骤——阶段结构与顺序不变，只是每个阶段里留下被选中的步骤。清单里有注册表不认识的
     逻辑 id 时调用方必须先拦下（见 unknown_quick_ids），不能带着它进来。"""
     userscripts = userscript_commands(node, out_dir)
-    stages = [syntax_commands(node), consistency_commands(base_ref), userscripts[:1], userscripts[1:3], userscripts[3:4]]
+    stages = [syntax_commands(node), consistency_commands(base_ref, node), userscripts[:1], userscripts[1:3], userscripts[3:4]]
     if quick_ids is None:
         return stages
     chosen = select_quick_steps(quick_ids, [step for stage in stages for step in stage])

@@ -26,7 +26,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.helpers.py_test_support import load_module  # noqa: E402
+from tests.helpers.py_test_support import load_module, real_node  # noqa: E402
 
 deploy_hot = load_module("deploy_hot_under_test", ROOT / "scripts" / "deploy_hot.py")
 
@@ -436,6 +436,26 @@ class DeployHotMainTests(DeployHotHarness, unittest.TestCase):   # 夹具在前�
         self.assertEqual([cmd[:2] for cmd, _ in seen], [["D:/ZCode/ZCode.exe", "--check"]])
         self.assertEqual(seen[0][1], "1", "宿主的 Electron 充当 Node 时必须自带 ELECTRON_RUN_AS_NODE=1")
         self.assertEqual((self.run / "quota-client.cjs").read_bytes(), NEW)
+
+    def test_node_flag_reaches_the_transform_verifier(self):
+        # WDA-301（2026-12-17 每日巡检）：--node 同样必须接到 #953 新增的独立转换验证上——裁判在进程内被调用，
+        # 不经语法预检那条路。PATH 上没有 node 的 Windows 开发机上不转交，六个拼接产物全部以「node 不可用」
+        # 被判 BLOCKED，一个都部署不了。这里不跑真裁判：任意存在的文件路径即可钉住「原样转交」，
+        # 并钉住验证器按器材指纹重新加载之后仍然接着（否则部署中途改了器材，--node 就丢了）。
+        node_path = str(Path(sys.executable))
+        self.addCleanup(deploy_hot.set_verifier_node, None)
+        _write(self.work, "quota-client.cjs", NEW)
+        _write(self.run, "quota-client.cjs", BASE)
+        code, out = self._main(["--reason", "issue-1", "--wait", "0", "--node", node_path],
+                               baselines={"quota-client.cjs": [BASE]})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(deploy_hot._transform_verifier().node_executable(), node_path)
+        deploy_hot._verifier_module_fp = None   # 指纹变了：下一次取验证器会重新加载模块
+        self.assertEqual(deploy_hot._transform_verifier().node_executable(), node_path,
+                         "重新加载的验证器模块必须再接一次 --node")
+        deploy_hot.set_verifier_node(None)
+        self.assertEqual(deploy_hot._transform_verifier().node_executable(), real_node(),
+                         "恢复默认后与验证器自己的解析一致（PATH 上的 node，其次 ZUSAGE_TEST_NODE）")
 
     def test_failed_module_is_not_reported_as_deployed(self):
         _write(self.work, "quota-client.cjs", b"console.log(\n")
