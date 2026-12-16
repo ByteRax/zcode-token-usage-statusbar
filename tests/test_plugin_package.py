@@ -520,6 +520,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_market.py", ["--check"]),
                 ("build_theme_engine.py", ["--check"]),
                 ("build_assets_view.py", ["--check"]),
+                ("build_market_view.py", ["--check"]),   # 市场行情中心视图页（#964 接线时漏更新本清单，每日巡检 2026-12-17）
             ],
         )
 

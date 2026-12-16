@@ -345,7 +345,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(set(check_all.select_quick_steps(None, steps)), always, "不给逻辑 id 也还有常跑步骤")
         self.assertEqual(set(check_all.select_quick_steps([], steps)), always)
         chosen = check_all.select_quick_steps(["build_pet", "build_mobile_userscript"], steps)
-        self.assertEqual(set(chosen), {"sync_plugin", "sync_workbuddy_plugin"} | set(USERSCRIPT_STEPS) | always)
+        # sync_plugin 的依赖闭包含独立转换验证（#953 起与同步同场，不得被静默拆开；内容钉在 test_check_all 的 2.2-M20）
+        self.assertEqual(set(chosen), {"sync_plugin", "sync_workbuddy_plugin", "verify_js_transform"} | set(USERSCRIPT_STEPS) | always)
         self.assertTrue(set(chosen) <= every, "按需预检不会凭空多出步骤")
         self.assertEqual(check_all.unknown_quick_ids(["build_pet", "build_nope", "", None]), ["", "None", "build_nope"])
         self.assertEqual(check_all.unknown_quick_ids([]), [])

@@ -564,6 +564,7 @@
         "tests/inject-subagent-turn-text.test.cjs",
         "tests/inject-sync-view-fallback.test.cjs",
         "tests/inject-sysmon.test.cjs",
+        "tests/inject-theme-engine-delivery.test.cjs",
         "tests/inject-usage-detail.test.cjs",
         "tests/main-supervisor.test.cjs",
         "tests/market-settings-roundtrip.test.cjs",

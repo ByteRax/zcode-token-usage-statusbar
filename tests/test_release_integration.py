@@ -699,7 +699,9 @@ def build(root=ROOT):
             (DEBUG_NAME, debug_src.encode("utf-8"))]
 '''
         builder = self.root / "scripts" / "build_mobile_userscript.py"
-        builder.write_text(builder.read_text(encoding="utf-8") + injection, encoding="utf-8")
+        # 按字节写：write_text 在 Windows 上把 \n 写成 \r\n，提交后工作树与 HEAD 的行尾门先于本例要验的
+        # 内嵌一致性门触发（每日巡检 2026-12-17）
+        builder.write_bytes((builder.read_text(encoding="utf-8") + injection).encode("utf-8"))
         self._commit_worktree()
         with self.assertRaisesRegex(self.tool.ReleaseError, "userscript embed verification failed"):
             self.publish_adversarial()
