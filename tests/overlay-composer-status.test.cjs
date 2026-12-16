@@ -389,14 +389,25 @@ test('自建行在位的稳态按 250ms 冷却补探原生行，不逐帧重挂�
   assert.equal(r.ctx.mounts, 3, '跨过下一个 250ms 才再补探');
 });
 
-test('自建行补探失败同样进冷却；引用失效不受冷却影响当拍离开行态（v809）', () => {
+test('自建行补探失败同样进冷却（v809）', () => {
   const r = synthRowReconcile(false);
   r.beat(16);
   for (let i = 0; i < 10; i++) r.beat(16);
   assert.equal(r.ctx.mounts, 1, '补探失败的冷却保持原样（v782 起的行为）');
+});
+
+test('引用失效当拍离开行态、下一拍立即重挂——自建行补探留下的冷却不得拦住重挂（v809）', () => {
+  const r = synthRowReconcile(true);
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 1, '首拍补探一次并进入冷却');
   r.ctx.csBox.parentElement = null;   // React 整子树重挂：引用失效
   r.beat(16);
-  assert.equal(r.ctx.csMode, false, '引用失效当拍就离开行态（不等冷却），交给重挂段');
+  assert.equal(r.ctx.csMode, false, '引用失效当拍就离开行态（不等冷却）');
+  assert.equal(r.ctx.csTryAt, 0, '冷却同时清零：下方的重挂路径看得见');
+  r.ctx.csBox.parentElement = r.ctx.csSynth;   // 新子树就位
+  r.ctx.cardCache = {}; r.ctx.releasePads = () => {};
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 2, '下一拍立即重挂（否则条要多缺席至多 250ms）');
 });
 
 test('VERSION 台账已升版（main v808 之上再升：v809）', () => {

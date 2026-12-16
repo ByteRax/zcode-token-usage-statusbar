@@ -500,6 +500,7 @@
           return;
         }
         csMode = false;   // 引用失效：重走挂载（幂等，不重复创建）
+        csTryAt = 0;   // v809：自建行补探留下的冷却不得拦住重挂（原生行在位时它本就是 0）
       }
       if (!cardCache) return;
       /* v782 锚点缺失冷却罩住 csMount 本体（v781 只罩了回退段——zuCsFindRowAnchor 的 closest+全树

@@ -95014,6 +95014,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           return;
         }
         csMode = false;   
+        csTryAt = 0;   
       }
       if (!cardCache) return;
       
