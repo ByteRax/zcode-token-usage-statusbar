@@ -139,3 +139,21 @@ test("A06-03 有界读：小文件快路径精确、超限/截断文件走事务
     assert.equal(view.total.landedFlakes, 4, "事务路径计数正确（3+1）");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("A09-01 config 有界读：超限配置 fail-closed、小配置快路径照常", async () => {
+  const { createThemeStore } = require(path.join(ROOT, "src/theme-store.cjs"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "s1-config-"));
+  try {
+    const store = createThemeStore({ root, contract });
+    const got = await store.get();   // 无配置文件：默认值（ENOENT 分支）
+    assert.equal(got.ok, true);
+    const cfgFile = path.join(root, "theme-config.json");
+    const doc = Object.assign(contract.defaults(), { revision: 1 });
+    fs.writeFileSync(cfgFile, JSON.stringify(doc), "utf8");
+    const ok = await store.get();
+    assert.equal(ok.ok, true, "合法小配置读取正常（有界读不破坏快路径）");
+    fs.writeFileSync(cfgFile, "x".repeat(200000), "utf8");   // 超限：fstat 门拒绝（不放大读）
+    const over = await store.get();
+    assert.equal(over.ok, false, "超限配置 fail-closed");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

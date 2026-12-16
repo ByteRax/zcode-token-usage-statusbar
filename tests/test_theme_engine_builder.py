@@ -93,3 +93,21 @@ class TestThemeEngineBuilder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_index_entry_crlf_and_root_strays_are_rejected(self):
+        # 2.1 A07-04/A07-05：入口文件与分片同门槛（CRLF 拒绝）；根层杂散 .js 防静默丢片。
+        mod = _load_builder()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "theme-engine.js").write_bytes(b"")
+            engine = root / "src" / "theme-engine"
+            shutil.copytree(ROOT / "src" / "theme-engine", engine)
+            entry = engine / "index.js"
+            original = entry.read_bytes()
+            entry.write_bytes(original.replace(b"\n", b"\r\n"))
+            with self.assertRaisesRegex(ValueError, "CRLF"):
+                mod.assemble_bytes(root)
+            entry.write_bytes(original)
+            (engine / "stray-helper.js").write_bytes("// misplaced module\n".encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "杂散"):
+                mod.assemble_bytes(root)

@@ -193,16 +193,25 @@ def _license_header(pixi_license_text: str) -> str:
 
 
 def _strip_js_comments(text):
-    """按路径载入同目录共享模块 js_strip_comments.py（与 build_overlay.py 同款，用到时才载入）。"""
+    """按路径载入同目录共享模块 js_strip_comments.py（与 build_overlay.py 同款，用到时才载入）。
+    2.1 A07-02：compile 已读字节执行，绕开 SourceFileLoader 的 __pycache__ 预置读通道
+    （与 deploy_hot/_module_from_verified_source、release_tool 同一纪律）。"""
     path = Path(__file__).resolve().with_name("js_strip_comments.py")
-    spec = importlib.util.spec_from_file_location("js_strip_comments_theme", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    code = compile(path.read_bytes(), str(path), "exec")
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("js_strip_comments_theme", path))
+    exec(code, module.__dict__)
     return module.strip_js_comments(text)
 
 
 def assemble_bytes(root: Path = ROOT):
     verify_vendor()
+    # 2.1 A07-05：src/theme-engine 根层杂散 .js 防丢片门（与 build_overlay 的 strays 同款）——
+    # 根层只认 index.js；新模块放错层目录（如直接放根）会静默不进引擎，本地 --check 绿而产物脱节。
+    strays = sorted(p.name for p in SRC.glob("*.js") if p.is_file() and p.name != "index.js")
+    if strays:
+        raise ValueError(
+            f"src/theme-engine/ 根层存在杂散 .js（不会参与拼接，为防静默丢片请移入 LAYER_ORDER 层目录）: {', '.join(strays)}"
+        )
     pixi_license_text = PIXI_LICENSE.read_text(encoding="utf-8")
     header = _license_header(pixi_license_text).encode("utf-8") + (
         "(function () {\n'use strict';\n"
@@ -236,6 +245,13 @@ def assemble_bytes(root: Path = ROOT):
     entry = SRC / "index.js"
     if entry.is_file():
         data = entry.read_bytes()
+        # 2.1 A07-04：入口文件与分片同门槛（UTF-8 可解码＋无 CRLF）——产物字节跨平台确定性纪律。
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"src/theme-engine/index.js 非 UTF-8: {exc}") from None
+        if b"\r\n" in data:
+            raise ValueError("src/theme-engine/index.js 含 CRLF")
         chunks.append(data if data.endswith(b"\n") else data + b"\n")
         count += 1
     # 2.1 R05：构建版本戳（__build）——对戳前行节做 sha256 前 16 hex（同源确定性；引擎源变即变）。
@@ -278,7 +294,18 @@ def main(argv=None, root: Path = ROOT):
         return 0
     if current != expected:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(expected)
+        # 2.1 A07-03：原子写（同目录 mkstemp 暂存＋os.replace）——中断不留半截正本
+        # （与 deploy_hot/install_file 同款；write_bytes 先截断后写，磁盘满/被杀留半截字节）。
+        fd, staging = tempfile.mkstemp(prefix="." + target.name + ".", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(expected)
+            os.replace(staging, target)
+        finally:
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
         print(f"已从 {count} 个模块构建 {target.relative_to(root)}（{len(expected)} 字节）")
     else:
         print(f"{target.relative_to(root)} 已是最新（{count} 个模块）")

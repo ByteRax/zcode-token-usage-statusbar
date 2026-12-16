@@ -458,6 +458,19 @@ def assemble_overlay(root):
     return assembled
 
 
+def assemble_theme_engine(root):
+    """2.1 A07-01：theme-engine.js 与 overlay.js 同款源一致性核对——用被发布仓库自己的引擎
+    构建器现建（build_theme_engine.assemble_bytes，root 形态）。改 src/theme-engine 不重建
+    即发布（陈旧/损坏引擎静默过期）在此被拦下；注入端语法门只兜崩溃不兜过期。"""
+    path = root / "scripts" / "build_theme_engine.py"
+    builder = _module_from_verified_source(path, "release_tool_engine_builder")
+    try:
+        assembled, _ = builder.assemble_bytes(root)
+    except (ValueError, OSError) as error:
+        raise ReleaseError(f"theme engine assembly failed: {error}") from None
+    return assembled
+
+
 def _load_transform_verifier(root):
     path = root / "scripts" / "verify_js_transform.py"
     read_file(path)
@@ -612,7 +625,8 @@ def preflight(root, repo, manifest, asset, head=None):
     # 会 exec build_overlay.py（F03）；预置篡改的未提交器材若先于本核对执行，脏检查与
     # 逐字节循环就被整个空转。静态元组核对不需要执行任何仓内代码。
     _require_equipment_committed(root, head, (*VERIFICATION_SOURCES, USCRIPT_BUILDER,
-                                              "scripts/build_overlay.py", "scripts/js_strip_comments.py"))
+                                              "scripts/build_overlay.py", "scripts/js_strip_comments.py",
+                                              "scripts/build_theme_engine.py"))   # 2.1 A07-01：引擎构建器同为发布器材
     # 六个构建器实际消费的分片文件逐一进发布输入完整性（2026-12-15 三轮 F02）：
     # 按枚举清单查脏/未跟踪，再进下面的已提交与逐字节循环——目录名不算字节级证明。
     bundle_files = _load_transform_verifier(root).bundle_source_files(root)
@@ -639,6 +653,11 @@ def preflight(root, repo, manifest, asset, head=None):
     for name in ("overlay.js", PREFIX + "overlay.js"):
         require(assembled == (data[name] if name in data else read_file(root / name)),
                 "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py and commit")
+    # 2.1 A07-01：theme-engine.js 同款源一致性核对——改 src/theme-engine 不重建就提交/发布在此被拦下。
+    engine_assembled = assemble_theme_engine(root)
+    for name in ("theme-engine.js", PREFIX + "theme-engine.js"):
+        require(engine_assembled == (data[name] if name in data else read_file(root / name)),
+                "theme-engine.js does not match the assembled src/theme-engine sources; run python3 scripts/build_theme_engine.py and commit")
     # R04 快照段：输入枚举、六产物候选、油猴候选全部出自固定提交树——这一步之后工作树
     # 再怎么变都影响不了本链。转换证明升级为「快照候选 == 冻结 ZIP 条目」，油猴在快照上
     # 单次构建并核对内嵌（fail-closed：快照目录在 finally 清理，此时尚无任何产物落盘）。

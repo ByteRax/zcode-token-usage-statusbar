@@ -44,8 +44,10 @@
   python3 scripts/build_overlay.py --check  # 仅校验根 overlay.js 是否与模块源码一致
 """
 import importlib.util
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,7 +163,17 @@ def main(argv=None, root=ROOT):
             return 1
         return 0
     if current != expected:
-        target.write_bytes(expected)
+        # 2.1 A07-03：原子写（同目录 mkstemp 暂存＋os.replace）——中断不留半截正本。
+        fd, staging = tempfile.mkstemp(prefix="." + target.name + ".", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(expected)
+            os.replace(staging, target)
+        finally:
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
         print(f"已从 {len(parts)} 个模块构建 overlay.js（{len(expected)} 字节）")
     return 0
 

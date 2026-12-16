@@ -67,7 +67,7 @@ def desktop_bytes(src_dir=OVERLAY_SRC_DIR):
 
     Theme Engine 2.0（R15）：mobile 宿主对 SnowTale 三重 fail-closed（05-theme-host gate、
     document current()、油猴 loader 置位的 mobileMode），19 个 05-theme-* 分片在移动端是
-    不可达死代码，不随油猴脚本分发（~230KB 源码量）。保留分片对这些符号的引用全部带
+    不可达死代码，不随油猴脚本分发（19 个分片实测 508KB 源码量）。保留分片对这些符号的引用全部带
     typeof 守卫或位于主题设置段（zuThemeCenterHtml 缺席时整段不渲染），排除后无悬空引用。"""
     # 2.3-rt2 P1：compile 已读字节执行，绕开 __pycache__ 预置读通道
     overlay_builder_path = ROOT / "scripts" / "build_overlay.py"

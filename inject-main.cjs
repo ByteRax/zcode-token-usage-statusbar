@@ -353,15 +353,19 @@ function deliverThemeEngine(wc, tag) {
       entry.failCount = 0; entry.nextRetryAt = 0;
     }
   }, () => { });
+  let timeoutHandle = null;   // A07-08：settle 即清，1MB 闭包不驻留 20s
+  const clearExecTimeout = () => { if (timeoutHandle !== null && typeof clearTimeout === "function") { clearTimeout(timeoutHandle); timeoutHandle = null; } };
   const exec = (typeof setTimeout === "function"
-    ? Promise.race([execPromise, new Promise((resolve) => setTimeout(() => resolve("timeout"), 20000))])
+    ? Promise.race([execPromise, new Promise((resolve) => { timeoutHandle = setTimeout(() => resolve("timeout"), 20000); })])
     : execPromise).then((outcome) => {
+    clearExecTimeout();
     if (outcome === "timeout") throw new Error("engine_exec_timeout");
     entry.appliedMtime = snap.mtimeMs;   // R01：记账写入的正是本次执行的快照身份，无第二次 stat
     entry.appliedSize = snap.size;
     entry.failCount = 0; entry.nextRetryAt = 0;
     return { ok: true };
   }).catch((e) => {
+    clearExecTimeout();
     LOG("theme engine", tag, "failed:", e && e.message);   // 失败不回滚核心；渲染端 Canvas2D 继续；退避后经心跳/请求重试
     entry.failCount = (entry.failCount || 0) + 1;
     entry.nextRetryAt = Date.now() + Math.min(1000 * Math.pow(2, entry.failCount - 1), 16000);

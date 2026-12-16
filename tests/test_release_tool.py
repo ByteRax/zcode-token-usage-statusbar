@@ -156,6 +156,10 @@ class ReleaseToolTests(unittest.TestCase):
             (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         shutil.copytree(ROOT / "scripts" / "vendor", troot / "scripts" / "vendor")
         shutil.copytree(ROOT / "src" / "mobile", troot / "src" / "mobile")
+        # 2.1 A07-01：theme-engine.js 源一致性核对——夹具携带真实引擎源树（含 vendor）与构建器，
+        # troot/theme-engine.js（白名单拷贝）即现建结果，preflight 的引擎核对得绿。
+        shutil.copytree(ROOT / "src" / "theme-engine", troot / "src" / "theme-engine")
+        (troot / "scripts" / "build_theme_engine.py").write_bytes((ROOT / "scripts" / "build_theme_engine.py").read_bytes())
         (troot / "src" / "overlay").mkdir(parents=True)
         (troot / "src" / "overlay" / "00-boot.js").write_bytes(b"(() => { window.exact = 'fixture'; })();\n")
         # 其余五个拼接产物的最小分片：转换验证逐一拼这些分片并跑裁判（单分片夹具不再受
@@ -188,6 +192,14 @@ class ReleaseToolTests(unittest.TestCase):
         # 夹具的两份 overlay.js（根与插件副本）写成同一份最小分片的内容
         for name in ("overlay.js", tool.PREFIX + "overlay.js"):
             (troot / name).write_bytes((troot / "src" / "overlay" / "00-boot.js").read_bytes())
+        # 2.1 A07-01：两份 theme-engine.js 写成夹具引擎源树（真实树拷贝）的现建结果——
+        # 白名单拷贝的 70 字节轻量桩过不了新的源一致性核对（与 overlay 同款处理）。
+        engine_spec = importlib.util.spec_from_file_location("fx_theme_engine", troot / "scripts" / "build_theme_engine.py")
+        engine_mod = importlib.util.module_from_spec(engine_spec)
+        engine_spec.loader.exec_module(engine_mod)
+        engine_data = engine_mod.assemble_bytes(troot)[0]
+        for name in ("theme-engine.js", tool.PREFIX + "theme-engine.js"):
+            (troot / name).write_bytes(engine_data)
         def tgit(*args):
             return subprocess.check_output(["git", *args], cwd=troot, stderr=subprocess.PIPE).decode()
         tgit("init", "--quiet")

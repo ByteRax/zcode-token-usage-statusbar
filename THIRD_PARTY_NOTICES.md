@@ -3,7 +3,7 @@
 本文件记录本项目参考或迁移的第三方设计与相应许可声明。本文件**不进任何分发包**（插件包与 Release ZIP 的文件集白名单不含它），随源码仓库分发。
 
 > 自 Theme Engine 2.0（2026-12-16）起，随包**分发**的两份产物在文件头部内嵌了各自实际携带的第三方 MIT 许可文本，满足「许可随实质性副本分发」：
-> - `overlay.js`（scripts/build_overlay.py 产物头）：SnowTale 移植部分（05-theme-snow-* 分片）的 MIT 与提交钉；
+> - `overlay.js`：SnowTale 移植部分（05-theme-snow-physics.js 分片头部 /*! @license 块）的 MIT 与提交钉，以及 Lucide 图标几何数据（05-project-icons-registry.js 分片头部）的 ISC；
 > - `theme-engine.js`（scripts/build_theme_engine.py 产物头）：内嵌 PixiJS v8.23.0 完整 MIT（逐字取自 vendored `LICENSE`，单一事实来源）与 SnowTale MIT。
 > 本文件仍是完整的溯源记录（版本、tarball、哈希、参考范围），两处许可文本与之同源。
 
