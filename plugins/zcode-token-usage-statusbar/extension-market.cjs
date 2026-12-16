@@ -89,8 +89,9 @@ const CAPABILITY_NAMES = ["instrument.search", "quote.latest", "quote.batch", "c
   "market.breadth", "instrument.flow", "disclosure.list"];
 const SNAPSHOT_SECTIONS = ["market", "watch", "detail", "sparks", "rail", "calendar", "news", "alerts", "macro", "settings", "diagnostics",
   /* LeekFund 线（契约 §3，LK-07，2026-12-16）：M1 接 funds / fundDetail / dataCenter；
-   * M2 接 portfolio（本地账本域，不触引擎查询）。sectors / sectorDetail / heatmap 仍不接（视图未就绪）。 */
-  "funds", "fundDetail", "dataCenter", "portfolio"];
+   * M2 接 portfolio（本地账本域，不触引擎查询）；A7 接 sectors / sectorDetail（板块域，源 sina-boards）。
+   * heatmap 仍不接（视图未就绪）。 */
+  "funds", "fundDetail", "dataCenter", "portfolio", "sectors", "sectorDetail"];
 const SECTION_ALIASES = { overview: "market", watchlist: "watch", quotes: "detail" };   // 旧分节名 → 规范名
 const PERIODS = ["intraday", "1d", "1w", "1M"];                 // 周期条
 const ALL_PERIODS = ["intraday", "1h", "4h", "1d", "1w", "1M", "obs"];
@@ -100,16 +101,23 @@ const INDICATOR_NAMES = ["ma", "ema", "boll", "macd", "rsi", "kdj"];
 const ALERT_TYPES = ["price_cross_up", "price_cross_down", "pct_change", "short_volatility", "period_high_low",
   "calendar_before", "trading_clock"];
 const REFRESH_SCOPES = ["market", "watch", "detail", "calendar", "news", "rail", "macro",
-  "funds", "dataCenter"];   // LeekFund 线（契约 §4 refresh 扩 scope，2026-12-16）；dataCenter 带 list 参数校验
+  "funds", "dataCenter", "sectors"];   // LeekFund 线（契约 §4 refresh 扩 scope；A7 +sectors）；dataCenter 带 list 参数校验
 /* disclosure.list 子列表冻结枚举（契约 §2；引擎 core/00 与 services/09 同表镜像）。 */
 const DC_LISTS = ["lhb", "dazong", "rzrq", "gaoguan", "xingu", "zengfa", "peigu", "report"];
 /* 场外基金身份 = fund:CN:<6位数字>（契约 LK-02/LK-04 冻结形态；与引擎 core/08 MKT_FUND_ID_RE 同表镜像）。 */
 const FUND_ID_RE = /^fund:CN:[0-9]{6}$/;
+/* 板块身份 = sector:SINA:<nodeId>（A7；引擎 services/08 SVC_SEC_ID_RE 同表镜像；taxonomy 唯一在册 SINA）。 */
+const SECTOR_ID_RE = /^sector:SINA:[A-Za-z0-9._-]{1,32}$/;
 /* funds 分节排序枚举（契约 §3 funds 行）；estimate_* / amount_desc / profit_desc 的排序键本期缺席
  * （估值源 BLOCKED、账本未接线），按「null 排末」退化为自选存储序。 */
 const FUNDS_SORTS = ["manual", "nav_date", "estimate_change_desc", "estimate_change_asc", "amount_desc", "profit_desc", "name"];
-/* fundDetail 的 NAV 历史窗枚举（契约 §3 range?≤3年；桥侧冻结值域，fund.nav.history 准入后映射 from/to）。 */
+/* fundDetail 的 NAV 历史窗枚举（契约 §3 range?≤3年；A7 起 fund.nav.history 准入，映射 from/to 调引擎）。 */
 const FUND_NAV_RANGES = ["1m", "3m", "6m", "1y", "2y", "3y"];
+/* range → 历史窗天数（A7：fundDetail history 块的 from/to 换算；3y=1095 天 ≤ 服务层 3 年裁决线）。 */
+const FUND_NAV_RANGE_DAYS = { "1m": 30, "3m": 91, "6m": 182, "1y": 365, "2y": 730, "3y": 1095 };
+/* sectors 分节排序枚举（契约 §3；flow_desc 无在册流数据源不接）；引擎 sector.list 参数无 sort——
+ * 排序在投影层做（对全量 ≤100 行排序后再 offset/limit 切片）。 */
+const SECTORS_SORTS = ["default", "change_desc"];
 const FUND_DETAIL_TABS = ["overview", "holdings", "profile"];
 const PROBE_CAPABILITIES = ["quote.latest", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed",
   "news.search", "macro.series", "fundamental.snapshot"];
@@ -928,6 +936,9 @@ const SNAPSHOT_PARAMS = Object.freeze({
   fundDetail: ["instrumentId", "range", "tab"],
   dataCenter: ["list", "date", "instrumentId", "offset", "limit"],
   portfolio: [],   /* M2（契约 §3）：无入参——全量组合列表随帧 */
+  /* A7（契约 §3）：板块两分节。taxonomy 不设（唯一在册 SINA，写死）；sort 引擎参数面没有，投影层排序。 */
+  sectors: ["type", "sort", "offset", "limit"],
+  sectorDetail: ["instrumentId", "offset", "limit"],
 });
 /* "YYYY-MM-DD" 严格校验＋日历核验（2026-02-30 这类假日期拒绝；与引擎 core/08 mktFundDateOf 同口径）。 */
 function isoDateStr(v) {
@@ -1019,6 +1030,19 @@ function validateSnapshotInput(section, params) {
       if (p.instrumentId !== undefined && (typeof p.instrumentId !== "string" || !ID_RE.test(p.instrumentId))) return "instrumentId";
       if (p.offset !== undefined && !int(p.offset, 0, 10000)) return "offset";
       if (p.limit !== undefined && !int(p.limit, 1, 50)) return "limit";
+      break;
+    case "sectors":
+      /* A7：type 缺省 industry；sort 只有 default/change_desc（flow_desc 无流数据源，拒绝不冒充）。 */
+      if (p.type !== undefined && !oneOf(p.type, ["industry", "concept", "region"])) return "type";
+      if (p.sort !== undefined && !oneOf(p.sort, SECTORS_SORTS)) return "sort";
+      if (p.offset !== undefined && !int(p.offset, 0, 1000)) return "offset";
+      if (p.limit !== undefined && !int(p.limit, 1, 100)) return "limit";
+      break;
+    case "sectorDetail":
+      /* A7：instrumentId 必填且为 sector:SINA:<nodeId> 形态（与引擎 services/08 同表镜像）。 */
+      if (typeof p.instrumentId !== "string" || !SECTOR_ID_RE.test(p.instrumentId)) return "instrumentId";
+      if (p.offset !== undefined && !int(p.offset, 0, 10000)) return "offset";
+      if (p.limit !== undefined && !int(p.limit, 1, 100)) return "limit";
       break;
     default:
       break;
@@ -3052,9 +3076,29 @@ function createMarketMount(ctx, deps) {
       nav,
       estimate: estimateBlockAbsent(),
       history: { points: [], source: { providerId: null, fallbackFrom: [] }, timing: timingOf(null), quality: null,
-        error: { code: "unsupported", detail: "no-source" } },   // fund.nav.history 无冒烟端点：无在册源（如实，不插值不造历史）
+        error: { code: "unsupported", detail: "no-source" } },   // fund.nav.history 无在册源时的缺席形状（下方有源即取真数据）
       clock: null,
     };
+    /* A7：history 块（契约 §3「观察日序列，缺口如实」）——有在册源时入参 range 映射 from/to 调引擎
+     * （缺省 3m；3y=1095 天 ≤ 服务层 3 年裁决线）；无源保持上方 unsupported:no-source（不插值不造历史）。 */
+    if (routeCountOf("fund.nav.history")) {
+      const range = FUND_NAV_RANGES.indexOf(p.range) >= 0 ? p.range : "3m";
+      const toDay = new Date().toISOString().slice(0, 10);
+      const fromDay = new Date(Date.now() - FUND_NAV_RANGE_DAYS[range] * DAY_MS).toISOString().slice(0, 10);
+      const hres = await queryEngine({ capability: "fund.nav.history", params: { instrumentId: id, from: fromDay, to: toDay } });
+      const hd = hres && isPlainObject(hres.data) ? hres.data : null;
+      const hrows = hd && Array.isArray(hd.rows) ? hd.rows : [];
+      data.history = {
+        from: hd && typeof hd.from === "string" ? hd.from : fromDay,
+        to: hd && typeof hd.to === "string" ? hd.to : toDay,
+        range,
+        points: hrows.map((r) => ({ date: r && typeof r.date === "string" ? r.date : null,
+          unitNav: r && r.unitNav == null ? null : r.unitNav,
+          accumulatedNav: r && r.accumulatedNav == null ? null : r.accumulatedNav })),
+        source: srcOf(hres && hres.source), timing: timingOf(hres && hres.timing),
+        quality: (hres && hres.quality) || null, error: errOf(hres && hres.error),
+      };
+    }
     if (tab === "profile") {
       const profRes = await queryEngine({ capability: "fund.profile", instrumentId: id, params: { instrumentId: id } });
       const prof = profRes && profRes.data && isPlainObject(profRes.data) ? (isPlainObject(profRes.data.profile) ? profRes.data.profile : profRes.data) : null;
@@ -3089,6 +3133,70 @@ function createMarketMount(ctx, deps) {
       coverage: null,   // 覆盖口径＝披露服务已实现子列表；引擎装配披露服务前如实 null（不冒充全 8 类）
     } });
   }
+  /* ============================================ A7 板块两分节投影（契约 §3，2026-12-16）============================================
+   * 源门同 M1 模式（routeCountOf；登记表不可用 → 0 → 整节 unavailable+detail:no-source）。
+   * taxonomy 写死 SINA（唯一在册源 sina-boards；概念/地区族未冒烟不接）。 */
+
+  /* sectors 分节（板块页）：引擎交全量列表（≤100 行）；排序 default/change_desc 在投影做——
+   * 引擎 sector.list 参数白名单无 sort（契约 §3 的 sort 是分节入参），对全量排序后再切片才是正确分页；
+   * change_desc 按涨跌幅降序、缺失/非有限数排末（与 funds nav_date 同口径）。items 行透传 provider
+   * 白名单形状（sectorId/name/changePercent/candidateId/providerSymbols 候选形状），flow 块恒 null。 */
+  async function sectionSectors(p) {
+    if (!routeCountOf("sector.list")) return failEnvelope("sectors", p, { code: "unavailable", detail: "no-source" });
+    const res = await queryEngine({ capability: "sector.list",
+      params: { taxonomy: "SINA", type: p.type || "industry", limit: 100 } });
+    const d = res && isPlainObject(res.data) ? res.data : null;
+    if (!d || !Array.isArray(d.items)) {
+      return failEnvelope("sectors", p, (res && errOf(res.error)) || { code: "unavailable" });
+    }
+    const sort = p.sort || "default";
+    const items = d.items.slice();
+    if (sort === "change_desc") {
+      items.sort((a, b) => {
+        const va = a && Number.isFinite(a.changePercent) ? a.changePercent : -Infinity;
+        const vb = b && Number.isFinite(b.changePercent) ? b.changePercent : -Infinity;
+        return va < vb ? 1 : va > vb ? -1 : 0;
+      });
+    }
+    const offset = p.offset || 0, limit = p.limit || 50;
+    return envelope("sectors", p, { data: {
+      taxonomy: typeof d.taxonomy === "string" ? d.taxonomy : "SINA",
+      type: typeof d.type === "string" ? d.type : (p.type || "industry"),
+      sort,
+      taxonomies: Array.isArray(d.taxonomies) ? d.taxonomies : [],
+      items: items.slice(offset, offset + limit).map((r) => Object.assign({ flow: null }, r)),   // 行级 flow 块位：无源恒 null（契约「flow 独立块或 null」）
+      page: { offset, limit, total: items.length },
+      source: srcOf(res.source), timing: timingOf(res.timing), quality: res.quality || null,
+    } });
+  }
+
+  /* sectorDetail 分节（板块详情）：instrumentId 必填（sector:SINA:<nodeId>，挂载校验已拒他形）；
+   * 板块不在内置目录——形态校验即准入，不查 instrumentOf。members 分页透传（provider 按 node+page
+   * 拉，权重位恒 null 如实；上游无 total → null）；quote/flow/chart 无在册源 → null（不造板块指数行情）。 */
+  async function sectionSectorDetail(p) {
+    if (!routeCountOf("sector.members")) return failEnvelope("sectorDetail", p, { code: "unavailable", detail: "no-source" });
+    const m = SECTOR_ID_RE.exec(typeof p.instrumentId === "string" ? p.instrumentId : "");
+    if (!m) return failEnvelope("sectorDetail", p, { code: "invalid-input", detail: "instrumentId" });
+    const res = await queryEngine({ capability: "sector.members",
+      params: { instrumentId: p.instrumentId, offset: p.offset || 0, limit: p.limit || 20 } });
+    const d = res && isPlainObject(res.data) ? res.data : null;
+    if (!d || !Array.isArray(d.rows)) {
+      return failEnvelope("sectorDetail", p, (res && errOf(res.error)) || { code: "unavailable" });
+    }
+    const offset = p.offset || 0, limit = p.limit || 20;
+    return envelope("sectorDetail", p, { data: {
+      instrument: { instrumentId: p.instrumentId, taxonomy: typeof d.taxonomy === "string" ? d.taxonomy : "SINA",
+        sectorId: typeof d.sectorId === "string" ? d.sectorId : m[1],
+        providerSymbols: { "sina-boards": m[1] } },
+      quote: null,
+      members: { asOf: Number.isFinite(d.asOf) ? d.asOf : null, page: d.rows,
+        offset, limit, total: null, hasMore: d.hasMore === true,
+        source: srcOf(res.source), timing: timingOf(res.timing), quality: res.quality || null, error: errOf(res.error) },
+      flow: null,
+      chart: null,
+    } });
+  }
+
   /* portfolio 分节（契约 §3，M2）：本地账本域——不触引擎查询（引擎模块装载即可，不要求 owner）。
    * data = { privacy:{on}, baseCurrency:"CNY", portfolios:[{id,name,revision,currency,costBasis:"WAC",
    * counts,totals}] }。totals 用 core/10-ledger replay+valuation：价格源本期缺席（净值口径未冻结）→
@@ -3685,6 +3793,8 @@ function createMarketMount(ctx, deps) {
       case "funds": return sectionFunds(params);
       case "fundDetail": return sectionFundDetail(params);
       case "dataCenter": return sectionDataCenter(params);
+      case "sectors": return sectionSectors(params);
+      case "sectorDetail": return sectionSectorDetail(params);
       default: return failEnvelope(section, params, { code: "invalid-input", detail: "section" });
     }
   }
@@ -4594,6 +4704,9 @@ function createMarketMount(ctx, deps) {
           const spec = { scope: "dataCenter", list: a.list };
           if (a.date !== undefined) spec.date = a.date;
           specs.push(spec);
+        } else if (a.scope === "sectors") {
+          // LeekFund（A7）：板块页刷新＝SINA 行业列表全量一页（类型固定 industry）
+          specs.push({ scope: "sectors" });
         }
         try {
           // 绕 TTL 不绕预算 / 熔断；只请求当前页 / 当前周期

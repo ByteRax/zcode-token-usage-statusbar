@@ -614,8 +614,8 @@ function mktCreateLifecycle(deps) {
     if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
     if (scope !== "chip" && scope !== "watchlist" && scope !== "quotes" && scope !== "quote" &&
         scope !== "calendar" && scope !== "news" && scope !== "macro" &&
-        /* LeekFund（契约 §4，M2 装配）：基金页 / 数据中心手动刷新。 */
-        scope !== "funds" && scope !== "dataCenter") {
+        /* LeekFund（契约 §4，M2 装配）：基金页 / 数据中心手动刷新；A7：板块页手动刷新。 */
+        scope !== "funds" && scope !== "dataCenter" && scope !== "sectors") {
       return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
     }
     var quoteIds = null;

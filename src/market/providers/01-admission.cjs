@@ -306,6 +306,8 @@ function mktBuildRegistry(opts) {
     /* LeekFund 线（2026-12-16）：A04/A05 交付的两工厂接线（默认关；冒烟端点面见各登记行）。 */
     tiantian: mktTiantianFundCreate,
     "eastmoney-data": mktEastmoneyDataCreate,
+    /* A7（2026-12-16）：板块域工厂接线（登记行 P2 已就位、默认关）。 */
+    "sina-boards": mktSinaBoardsCreate,
   };
   const providers = [];
   for (const rec of table) {

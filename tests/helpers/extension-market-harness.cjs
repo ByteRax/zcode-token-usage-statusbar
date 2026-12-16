@@ -19,7 +19,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  * 同表镜像（手工复制漂移面）——一致性由 extension-market.test.cjs 的镜像棘轮用例锁定（改这处必须
  * 两处同步，棘轮会红）。导出供棘轮断言。 */
 const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
-  "fund.nav.latest", "disclosure.list"];   // M2（LeekFund）：两需求族入排程（棘轮 MC-EXT-49 锁两处同步）
+  "fund.nav.latest", "disclosure.list", "sector.list"];   // M2 两需求族＋A7 sector.list（轮换族）入排程（棘轮 MC-EXT-49 锁两处同步）
 
 const QUOTE = (instrumentId, price) => ({
   instrumentId, price, change: 1.2, changePercent: 0.42, open: price - 6, high: price + 3,

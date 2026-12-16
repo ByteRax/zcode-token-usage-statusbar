@@ -98,15 +98,15 @@ const TT_PROFILE_HTML = TT_CHROME +
 const TT_FAKE_404 = "<html><head><title>页面不存在</title></head><body>" + TT_CHROME + "<p>页面不存在或已下线</p></body></html>";
 
 /* ================================================================== manifest 与端点面铁律 */
-test("[TT-01] manifest 只声明冒烟通过的三个能力；准入登记表 tiantian 行在册且默认关闭语义齐备；优先级已登记", () => {
+test("[TT-01] manifest 只声明冒烟通过的四个能力（A7：fund.nav.history 随 SP-9 lsjz 转正）；准入登记表 tiantian 行在册且默认关闭语义齐备；优先级已登记", () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001", "000198"]));
   assert.equal(p.id, "tiantian");
   assert.equal(p.manifest.authType, "none");
-  assert.deepEqual(p.manifest.capabilities.map((c) => c.capability).sort(), ["fund.nav.latest", "fund.profile", "fund.search"]);
+  assert.deepEqual(p.manifest.capabilities.map((c) => c.capability).sort(), ["fund.nav.history", "fund.nav.latest", "fund.profile", "fund.search"]);
   assert.equal(p.declares("fund.search", null), true);
   assert.equal(p.declares("fund.nav.latest", "fund:CN:000001"), true);
   assert.equal(p.declares("fund.nav.latest", "fund:CN:999999"), false, "未登记的基金 ID 不声明");
-  assert.equal(p.declares("fund.nav.history", "fund:CN:000001"), false, "无冒烟通过的端点不声明");
+  assert.equal(p.declares("fund.nav.history", null), true, "A7：lsjz 冒烟通过转正（代码全局，params 带六位代码）");
   assert.equal(p.declares("fund.estimate", null), false, "无批量端点不登记（LK-11）");
   assert.equal(p.declares("fund.ranking", null), false);
   assert.equal(p.declares("fund.holdings", "fund:CN:000001"), false);

@@ -4728,6 +4728,8 @@ function mktBuildRegistry(opts) {
      
     tiantian: mktTiantianFundCreate,
     "eastmoney-data": mktEastmoneyDataCreate,
+     
+    "sina-boards": mktSinaBoardsCreate,
   };
   const providers = [];
   for (const rec of table) {
@@ -9292,11 +9294,22 @@ function mktHithinkCreate(instruments) {
 
 
 
+
+
+
+
+
+
+
 "use strict";
 
 const PROV_TT_SEARCH_URL = "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx";
 const PROV_TT_NAV_URL = "https://fundf10.eastmoney.com/jjjz_";
 const PROV_TT_PROFILE_URL = "https://fund.eastmoney.com/";
+const PROV_TT_LSJZ_URL = "https://api.fund.eastmoney.com/f10/lsjz";
+const PROV_TT_LSJZ_REFERER = "https://fundf10.eastmoney.com/";   
+const PROV_TT_LSJZ_PAGE_SIZE = 49;    
+const PROV_TT_LSJZ_PAGE_MAX = 24;     
 
 
 
@@ -9477,6 +9490,45 @@ function provTtProfileParse(html) {
   };
 }
 
+
+
+function provTtLsjzRow(o) {
+  const date = mktFundDateOf(o.FSRQ);
+  if (!date) return null;
+  const num = (v) => {
+    const s = String(v == null ? "" : v).trim();
+    if (s === "") return null;                                 
+    const n = Number(s);
+    return Number.isFinite(n) ? n : undefined;                 
+  };
+  const unitNav = num(o.DWJZ);
+  const accumulatedNav = num(o.LJJZ);
+  const dailyReturn = num(o.JZZZL);
+  if (unitNav === undefined || accumulatedNav === undefined || dailyReturn === undefined) return null;
+  return { date, unitNav, accumulatedNav, dailyReturn };
+}
+
+
+
+function provTtLsjzParse(env) {
+  if (!env || typeof env !== "object" || Array.isArray(env)) throw mktErr("parse", "tiantian lsjz: unexpected envelope");
+  const errCode = provNum(env.ErrCode);
+  if (errCode == null) throw mktErr("parse", "tiantian lsjz: envelope without ErrCode");
+  if (errCode !== 0) throw mktErr("unavailable", "tiantian lsjz: upstream error", { detail: "upstream-" + errCode });
+  const data = env.Data;
+  const list = data == null || data === "" ? [] : (data && typeof data === "object" && Array.isArray(data.LSJZList) ? data.LSJZList : null);
+  if (list == null) throw mktErr("parse", "tiantian lsjz: Data.LSJZList missing");
+  const rows = [];
+  for (const r of list) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+    const row = provTtLsjzRow(r);
+    if (row) rows.push(row);
+  }
+  const totalCount = provNum(env.TotalCount);
+  if (!rows.length && list.length) throw mktErr("parse", "tiantian lsjz: no usable rows in page");
+  return { rows, totalCount: Number.isFinite(totalCount) ? totalCount : null };
+}
+
 function mktTiantianFundCreate(instruments) {
   const all = instruments == null ? MKT_INSTRUMENTS : instruments;
   const ids = [];
@@ -9502,6 +9554,9 @@ function mktTiantianFundCreate(instruments) {
       { capability: "fund.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "fund.nav.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
       { capability: "fund.profile", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      
+
+      { capability: "fund.nav.history", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
        
     ],
   };
@@ -9518,10 +9573,10 @@ function mktTiantianFundCreate(instruments) {
     return at;
   }
 
-  async function fetchText(url, limitBytes, capability, call, deadlineLeft) {
+  async function fetchText(url, limitBytes, capability, call, deadlineLeft, headers) {
     let res;
     try {
-      res = await call.transport.fetch(url, { method: "GET", limitBytes },
+      res = await call.transport.fetch(url, { method: "GET", limitBytes, headers },
         Object.assign({}, call, { deadlineMs: Math.max(1, deadlineLeft) }));
     } catch (e) { throw provWrapErr(e, "tiantian", capability); }
     return provDecodeUtf8(res.bytes);
@@ -9616,6 +9671,46 @@ function mktTiantianFundCreate(instruments) {
           providerTimestamp: null,                                   
           warnings: ["profile-disclosure-snapshot"],
         };
+      }
+      if (cap === "fund.nav.history") {
+        const params = request.params || {};
+        const code = mktFundCodeOf(params.instrumentId != null ? String(params.instrumentId) : request.instrumentId);
+        if (!code) throw mktErr("unsupported", "tiantian history: not a fund instrument");
+        const limit = Math.min(1000, Math.max(1, Math.floor(Number(params.limit)) || 1000));
+        const from = params.from != null ? mktFundDateOf(String(params.from)) : null;
+        if (params.from != null && !from) throw mktErr("invalid_data", "tiantian history: invalid from", { detail: "from" });
+        const to = params.to != null ? mktFundDateOf(String(params.to)) : null;
+        if (params.to != null && !to) throw mktErr("invalid_data", "tiantian history: invalid to", { detail: "to" });
+        const rows = [];
+        const seen = Object.create(null);                        
+        let pageIndex = 1;
+        let totalCount = null;
+        let stop = false;
+        for (let guard = 0; guard < PROV_TT_LSJZ_PAGE_MAX && !stop; guard++) {
+          const left = deadlineAtOf(call) - Date.now();
+          if (left <= 0) throw mktErr("timeout", "tiantian history: query deadline reached");
+          const url = PROV_TT_LSJZ_URL + "?fundCode=" + encodeURIComponent(code) +
+            "&pageIndex=" + pageIndex + "&pageSize=" + PROV_TT_LSJZ_PAGE_SIZE;
+          const body = await fetchText(url, 512 * 1024, cap, call, left, { Referer: PROV_TT_LSJZ_REFERER });
+          const page = provTtLsjzParse(provParseJson(body, "tiantian lsjz JSON 解析失败"));
+          if (page.totalCount != null) totalCount = page.totalCount;
+          for (const row of page.rows) {
+            if (seen[row.date]) continue;
+            seen[row.date] = true;
+            if (to != null && row.date > to) continue;           
+            if (from != null && row.date < from) { stop = true; break; }   
+            rows.push(row);
+            if (rows.length >= limit) { stop = true; break; }
+          }
+          if (!page.rows.length) break;                          
+          if (totalCount != null && pageIndex * PROV_TT_LSJZ_PAGE_SIZE >= totalCount) break;
+          pageIndex++;
+        }
+        if (!rows.length) {
+          throw mktErr("unavailable", "tiantian history: no rows in range", { detail: from == null ? "empty-series" : "empty-range" });
+        }
+        return { instrumentId: params.instrumentId != null ? String(params.instrumentId) : request.instrumentId,
+          from, to, rows, totalCount, providerTimestamp: null };   
       }
       throw mktErr("unsupported", "tiantian: capability not declared");
     } catch (e) {
@@ -9767,6 +9862,232 @@ function mktEastmoneyDataCreate(instruments) {
     manifest,
     priority: manifest.priority,
     declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    execute,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_SB_LIST_URL = "https://vip.stock.finance.sina.com.cn/q/view/newFLJK.php";
+const PROV_SB_MEMBERS_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
+ 
+const PROV_SB_NODE_RE = /^[A-Za-z0-9._-]{1,32}$/;
+ 
+const PROV_SB_ID_RE = /^sector:SINA:([A-Za-z0-9._-]{1,32})$/;
+const PROV_SB_PAGE_NUM = 100;        
+const PROV_SB_PAGE_MAX = 120;        
+
+ 
+function provSbStr(v) {
+  const s = String(v == null ? "" : v).trim();
+  return s === "" ? null : s;
+}
+
+
+
+
+function provSbListParse(text) {
+  const m = /var\s+S_Finance_bankuai_\s*=\s*(\{[\s\S]*?\})\s*;/.exec(String(text == null ? "" : text));
+  if (!m) throw mktErr("parse", "sina-boards list: S_Finance_bankuai_ wrapper not found");
+  let obj;
+  try { obj = JSON.parse(m[1]); } catch (e) {
+    throw mktErr("parse", "sina-boards list: wrapper body is not JSON");
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw mktErr("parse", "sina-boards list: wrapper is not an object");
+  }
+  const items = [];
+  for (const key of Object.keys(obj)) {
+    if (!PROV_SB_NODE_RE.test(key)) continue;                 
+    const raw = obj[key];
+    if (typeof raw !== "string") continue;                    
+    const parts = raw.split(",");
+    const name = (parts[0] || "").trim();
+    if (name === "") continue;                                
+    const pct = parts.length > 1 ? Number(parts[1]) : NaN;
+    items.push({
+      sectorId: key,
+      name,
+      changePercent: Number.isFinite(pct) ? pct : null,
+      candidateId: "sector:SINA:" + key,
+      providerSymbols: { "sina-boards": key },
+    });
+  }
+  if (!items.length) throw mktErr("parse", "sina-boards list: no usable rows");
+  return items;
+}
+
+ 
+function provSbMembersRows(arr) {
+  const rows = [];
+  for (const r of arr) {
+    const o = r == null || typeof r !== "object" || Array.isArray(r) ? null : r;
+    if (!o) continue;
+    const symbol = typeof o.symbol === "string" && o.symbol !== "" ? o.symbol : null;
+    if (!symbol) continue;                                    
+    rows.push({
+      symbol,
+      code: o.code == null ? null : String(o.code),
+      name: provSbStr(o.name),
+      trade: provNum(o.trade),
+      changePercent: provNum(o.changepercent),
+      turnoverRatio: provNum(o.turnoverratio),
+      mktCap: provNum(o.mktcap),
+      nmc: provNum(o.nmc),
+      weight: null,
+    });
+  }
+  return rows;
+}
+
+function mktSinaBoardsCreate(instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  const ids = [];
+  for (const ins of all) {
+    if (!ins || typeof ins.id !== "string") continue;
+    if (PROV_SB_ID_RE.test(ins.id)) ids.push(ins.id);          
+  }
+  function symbolFor(instrumentId) {
+    const m = PROV_SB_ID_RE.exec(String(instrumentId == null ? "" : instrumentId));
+    return m ? m[1] : null;                                    
+  }
+
+  const manifest = {
+    id: "sina-boards",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY["sina-boards"],
+    attribution: "新浪财经（行业板块）",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+       
+      { capability: "sector.list", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "sector.members", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      
+
+      { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+    ],
+  };
+
+   
+  const deadlineOf = new WeakMap();
+  function deadlineAtOf(call) {
+    let at = deadlineOf.get(call);
+    if (at == null) {
+      const dm = call.deadlineMs;
+      at = Date.now() + (Number.isFinite(dm) ? Math.min(MKT_LIMITS.requestMs, Math.max(1, dm)) : MKT_LIMITS.requestMs);
+      deadlineOf.set(call, at);
+    }
+    return at;
+  }
+
+  async function fetchGbk(url, limitBytes, capability, call, deadlineLeft) {
+    let res;
+    try {
+      res = await call.transport.fetch(url, { method: "GET", limitBytes },
+        Object.assign({}, call, { deadlineMs: Math.max(1, deadlineLeft) }));
+    } catch (e) { throw provWrapErr(e, "sina-boards", capability); }
+    return provDecode(res.bytes, call);
+  }
+
+  async function fetchBoardList(capability, call) {
+    const left = deadlineAtOf(call) - Date.now();
+    if (left <= 0) throw mktErr("timeout", "sina-boards: query deadline reached");
+    const text = await fetchGbk(PROV_SB_LIST_URL + "?num=200", 256 * 1024, capability, call, left);
+    return provSbListParse(text);
+  }
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    const nowMs = call && call.now != null ? call.now : Date.now();
+    try {
+      if (cap === "sector.list") {
+        const items = await fetchBoardList(cap, call);
+        return { items, hasMore: false, providerTimestamp: null };   
+      }
+      if (cap === "sector.members") {
+        const params = request.params || {};
+        const rawId = params.instrumentId != null ? String(params.instrumentId) : request.instrumentId;
+        const m = PROV_SB_ID_RE.exec(String(rawId == null ? "" : rawId));
+        if (!m) throw mktErr("unsupported", "sina-boards members: not a SINA sector instrument");
+        const node = m[1];
+        const limit = Math.min(100, Math.max(1, Math.floor(Number(params.limit)) || 20));
+        const offset = Math.min(10000, Math.max(0, Math.floor(Number(params.offset)) || 0));
+        const need = offset + limit;
+        const collected = [];
+        let page = 1;                                                
+        let more = true;                                             
+        for (let guard = 0; guard < PROV_SB_PAGE_MAX; guard++) {
+          const left = deadlineAtOf(call) - Date.now();
+          if (left <= 0) throw mktErr("timeout", "sina-boards members: query deadline reached");
+          const url = PROV_SB_MEMBERS_URL + "?page=" + page + "&num=" + PROV_SB_PAGE_NUM +
+            "&sort=changepercent&asc=0&node=" + encodeURIComponent(node);
+          const text = await fetchGbk(url, 512 * 1024, cap, call, left);
+          const arr = provParseJson(text, "sina-boards members JSON 解析失败");
+          if (!Array.isArray(arr)) throw mktErr("parse", "sina-boards members: not an array");
+          if (page === 1 && arr.length === 0) {
+            throw mktErr("unavailable", "sina-boards members: node not found or empty", { detail: "unknown-node" });
+          }
+          collected.push.apply(collected, provSbMembersRows(arr));
+          if (arr.length < PROV_SB_PAGE_NUM) { more = false; break; }   
+          if (collected.length >= need) break;
+          page++;
+        }
+        if (collected.length < need) more = false;                   
+        return {
+          rows: collected.slice(offset, need),
+          hasMore: more && collected.length >= need,
+          total: null,                                               
+          providerTimestamp: null,
+        };
+      }
+      if (cap === "instrument.search") {
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { results: [], providerTimestamp: null };   
+        const limit = Math.min(20, Math.max(1, Math.floor(Number(params.limit)) || 20));
+        const items = await fetchBoardList(cap, call);
+        const results = [];
+        for (const it of items) {
+          if (it.name.indexOf(kw) < 0) continue;
+          results.push({ symbol: it.sectorId, name: it.name, kind: "sector", providerSymbol: it.sectorId, currency: null });
+          if (results.length >= limit) break;
+        }
+        return { results, providerTimestamp: null };
+      }
+      throw mktErr("unsupported", "sina-boards: capability not declared");
+    } catch (e) {
+      throw provWrapErr(e, "sina-boards", cap);
+    }
+  }
+
+  return {
+    id: "sina-boards",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
     execute,
   };
 }
@@ -11182,6 +11503,12 @@ function mktCreateService(deps) {
 
 
 
+
+
+  const svcPipelineOpts = () => ({
+    bypassTtl: false, scenario: "chip", visibility: "visible", signal: null,
+    deadlineAt: now() + MKT_LIMITS.queryTotalMs, priority: 0,
+  });
   const fundsSvc = mktCreateFunds({
     now,
     cache,
@@ -11190,10 +11517,13 @@ function mktCreateService(deps) {
       const ids = request && Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
       const rawQ = { capability, instrumentId: null, instrumentIds: ids, params: { instrumentIds: ids },
         requestId: "fundbatch", qualityRequirement: null };
-      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, {
-        bypassTtl: false, scenario: "chip", visibility: "visible", signal: null,
-        deadlineAt: now() + MKT_LIMITS.queryTotalMs, priority: 0,
-      });
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+    queryOne: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "fundhistory", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
     },
   });
   const disclosureSvc = mktCreateDisclosureService({
@@ -11201,6 +11531,17 @@ function mktCreateService(deps) {
       priority: 0, signal: null, deadlineAt: now() + MKT_LIMITS.queryTotalMs,
       qualityRequirement: null, cursorBinding: null, probe: null,
     }, req)),
+  });
+  const sectorsSvc = mktCreateSectorsService({
+    now,
+    cache,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "sectors", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
   });
 
   function profileFor(providerId) {
@@ -11291,8 +11632,12 @@ function mktCreateService(deps) {
       
 
 
+
+
       capability !== "fund.search" && capability !== "fund.nav.latest" &&
       capability !== "fund.profile" && capability !== "disclosure.list" &&
+      capability !== "sector.list" && capability !== "sector.members" &&
+      capability !== "fund.nav.history" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
     }
@@ -11366,6 +11711,24 @@ function mktCreateService(deps) {
     if (capability === "disclosure.list") {
       return { bucket: "fundamental", key: "dc|" + JSON.stringify(q.params || {}), idKey: "dc|" + JSON.stringify(q.params || {}) };
     }
+    
+
+
+    if (capability === "sector.list") {
+      const k = "sectorlist|" + JSON.stringify(q.params || {});
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "sector.members") {
+      const p = q.params || {};
+      const k = (p.instrumentId != null ? String(p.instrumentId) : "") + "|members|" +
+        (p.offset != null ? p.offset : 0) + "|" + (p.limit != null ? p.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "fund.nav.history") {
+      const p = q.params || {};
+      const k = "fundhistory|" + String(p.instrumentId || "") + "|" + String(p.from || "") + "|" + String(p.to || "");
+      return { bucket: "fundamental", key: k, idKey: k };
+    }
     if (capability === "calendar.trading") {
       const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
       return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
@@ -11404,10 +11767,14 @@ function mktCreateService(deps) {
     else if (capability === "macro.series") ttl = 6 * 3600 * 1000;            
     else if (capability === "fundamental.snapshot") ttl = 6 * 3600 * 1000;    
     else if (capability === "calendar.trading") ttl = 6 * 3600 * 1000;
-     
+    
+
+
     else if (capability === "fund.nav.latest") ttl = MKT_TTL.fundNavMs;
     else if (capability === "fund.profile") ttl = MKT_TTL.fundNavMs;
     else if (capability === "fund.search") ttl = MKT_TTL.watchlistMs;
+    else if (capability === "fund.nav.history") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "sector.list" || capability === "sector.members") ttl = MKT_TTL.watchlistMs;
     else if (capability === "disclosure.list") ttl = MKT_TTL.disclosureMs;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
@@ -11773,6 +12140,20 @@ function mktCreateService(deps) {
     }
     
 
+    if (capability === "sector.list" || capability === "sector.members" || capability === "fund.nav.history") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
+    
+
     if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
       const qualityWarnings = [];
       for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
@@ -11902,6 +12283,14 @@ function mktCreateService(deps) {
       if (!payload.profile || typeof payload.profile !== "object" || Array.isArray(payload.profile)) throw mktErr("invalid_data", "provider returned no profile");
     } else if (capability === "fund.search") {
       if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "sector.list") {
+      
+
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "sector.members") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "fund.nav.history") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
     }
   }
 
@@ -12209,6 +12598,11 @@ function mktCreateService(deps) {
       
       
       candidateId = finnhubUsKindOf(o.type) + ":US:" + o.symbol;
+    } else if (providerId === "sina-boards" && itype === "sector" && typeof o.symbol === "string" &&
+               /^[A-Za-z0-9._-]{1,32}$/.test(o.symbol)) {
+      
+      
+      candidateId = "sector:SINA:" + o.symbol;
     } else if (itype && /^(equity|etf|index)$/.test(itype) && typeof o.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(o.exchange) &&
                typeof o.symbol === "string" && /^[A-Za-z0-9._-]{1,24}$/.test(o.symbol)) {
       candidateId = itype + ":" + o.exchange + ":" + o.symbol;
@@ -12356,6 +12750,60 @@ function mktCreateService(deps) {
     });
   }
 
+  
+
+
+  async function sectorsQuery(q, opts, members) {
+    const capability = members ? "sector.members" : "sector.list";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = members ? await sectorsSvc.members(q.params) : await sectorsSvc.list(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "sectors failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = members
+      ? { instrumentId: r.instrumentId, taxonomy: r.taxonomy, sectorId: r.sectorId, asOf: r.asOf, rows: r.rows, page: r.page, hasMore: r.hasMore }
+      : { taxonomy: r.taxonomy, type: r.type, taxonomies: r.taxonomies, items: r.items, flow: r.flow };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null },
+      quality: { status: "ok", freshness: "live", missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
+  
+
+  async function fundsHistoryResult(q, opts) {
+    const p = q.params || {};
+    return fundsSvc.history(String(p.instrumentId || ""), p.from, p.to, { bypassCache: !!(opts && opts.bypassTtl) });
+  }
+
   async function query(queryArg, optsArg) {
     const opts = optsArg == null ? {} : optsArg;
     metrics.counters.queries++;
@@ -12369,8 +12817,12 @@ function mktCreateService(deps) {
     if (q.capability === "trading.clock") return localClock(q);
     
 
+
     if (q.capability === "fund.nav.latest") return fundsNavLatestResult(q, opts);
     if (q.capability === "disclosure.list") return disclosureQuery(q, opts);
+    if (q.capability === "sector.list") return sectorsQuery(q, opts, false);
+    if (q.capability === "sector.members") return sectorsQuery(q, opts, true);
+    if (q.capability === "fund.nav.history") return fundsHistoryResult(q, opts);
     
 
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -12518,6 +12970,9 @@ function mktCreateService(deps) {
       const p = { list: spec.list };
       if (typeof spec.date === "string" && spec.date) p.date = spec.date;
       tasks.push({ capability: "disclosure.list", params: p });
+    } else if (scope === "sectors") {
+       
+      tasks.push({ capability: "sector.list", params: { taxonomy: "SINA", type: "industry", limit: 100 } });
     } else {
       return [errorResult("invalid_data", "unknown refresh scope")];   
     }
@@ -12530,9 +12985,10 @@ function mktCreateService(deps) {
 
    
 
-   
+  
+
   const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
-    "fund.nav.latest", "disclosure.list"];
+    "fund.nav.latest", "disclosure.list", "sector.list"];
 
   const scheduler = mktCreateScheduler({
     now,
@@ -13082,14 +13538,22 @@ function mktCreateMetrics(opts) {
 
 
 
+
+
+
+
+
 "use strict";
 
 const SVC_FUND_NAV_BUCKET = "fundamental";       
 const SVC_FUND_NAV_KEY = "fundnav|";
+const SVC_FUND_HIST_KEY = "fundhistory|";
+const SVC_FUND_HIST_SPAN_MAX_DAYS = 1096;        
 
 function mktCreateFunds(env) {
   const now = env.now;
   const query = env.query;                       
+  const queryOne = env.queryOne;                 
   const cache = env.cache;                       
   const generationOf = typeof env.generation === "function" ? env.generation
     : (env.generation == null ? () => null : () => env.generation);
@@ -13168,7 +13632,175 @@ function mktCreateFunds(env) {
     return out;
   }
 
-  return { navLatest };
+  
+
+  async function history(instrumentId, from, to, opts) {
+    const skipCache = opts != null && opts.bypassCache === true;
+    const id = typeof instrumentId === "string" ? instrumentId : "";
+    const fail = (code, message, detail) => navEnvelope(id, null, { providerId: null },
+      { fetchedAt: now(), providerTimestamp: null }, { status: "unavailable", freshness: "unknown" },
+      Object.assign({ code, message, retryAt: null }, detail != null ? { detail } : {}));
+    if (!mktFundCodeOf(id)) return fail("unsupported", "fund history: not a fund instrument");
+    const f = mktFundDateOf(from);
+    if (!f) return fail("invalid_data", "fund history: invalid from", "from");
+    const t = mktFundDateOf(to);
+    if (!t) return fail("invalid_data", "fund history: invalid to", "to");
+    if (f > t) return fail("invalid_data", "fund history: from after to", "span");
+    if ((Date.UTC(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10))) -
+      Date.UTC(Number(f.slice(0, 4)), Number(f.slice(5, 7)) - 1, Number(f.slice(8, 10)))) / 86400e3 > SVC_FUND_HIST_SPAN_MAX_DAYS) {
+      return fail("invalid_data", "fund history: span over 3y", "span");
+    }
+    const key = SVC_FUND_HIST_KEY + id + "|" + f + "|" + t;
+    if (!skipCache) {
+      const hit = cache.get(SVC_FUND_NAV_BUCKET, key, MKT_TTL.fundNavMs);
+      if (hit) {
+        return navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
+          { status: hit.value.status, freshness: hit.value.freshness }, null);
+      }
+    }
+    const routed = await queryOne("fund.nav.history", { instrumentId: null, params: { instrumentId: id, from: f, to: t } });
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.rows)) {
+      const err = routed && routed.error ? routed.error : null;
+      return navEnvelope(id, null,
+        routed && routed.source ? routed.source : { providerId: null },
+        routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null },
+        { status: "unavailable", freshness: "unknown" },
+        err ? { code: err.code, message: err.message, retryAt: err.retryAt }
+          : { code: "unavailable", message: "fund history: no rows", retryAt: null });
+    }
+    
+
+    const byDate = new Map();
+    for (const row of routed.data.rows) {
+      if (!row || typeof row.date !== "string" || !mktFundDateOf(row.date)) continue;   
+      if (row.date < f || row.date > t) continue;
+      if (byDate.has(row.date)) continue;
+      byDate.set(row.date, { date: row.date, unitNav: row.unitNav == null ? null : row.unitNav,
+        accumulatedNav: row.accumulatedNav == null ? null : row.accumulatedNav,
+        dailyReturn: row.dailyReturn == null ? null : row.dailyReturn });
+    }
+    const rows = Array.from(byDate.keys()).sort().map((d) => byDate.get(d));
+    const data = { instrumentId: id, from: f, to: t, rows };
+    const timing = routed.timing || { fetchedAt: now(), providerTimestamp: null };
+    const freshness = mktFreshnessOf(timing.providerTimestamp, timing.fetchedAt);
+    cache.set(SVC_FUND_NAV_BUCKET, key,
+      { data, timing, providerId: routed.source && routed.source.providerId, status: "ok", missing: [], freshness },
+      timing.fetchedAt);
+    return navEnvelope(id, data, routed.source, timing, { status: "ok", freshness }, null);
+  }
+
+  return { navLatest, history };
+}
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const SVC_SEC_TAXONOMY = "SINA";
+const SVC_SEC_TYPE = "industry";
+const SVC_SEC_TYPES = ["industry", "concept", "region", "all"];
+const SVC_SEC_ID_RE = /^sector:SINA:([A-Za-z0-9._-]{1,32})$/;
+const SVC_SEC_LIMIT_MAX = 100;       
+const SVC_SEC_OFFSET_MAX = 10000;
+const SVC_SEC_LIST_FETCH = 100;      
+
+function mktCreateSectorsService(env) {
+  const now = env.now;
+  const query = env.query;                       
+  const generationOf = typeof env.generation === "function" ? env.generation
+    : (env.generation == null ? () => null : () => env.generation);
+
+   
+  function clampInt(v, lo, hi, dflt) {
+    const n = Math.floor(Number(v));
+    return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  }
+  function invalid(detail) {
+    return { ok: false, error: mktErr("invalid_data", "sectors: invalid " + detail, { detail }) };
+  }
+   
+  function metaOf(routed) {
+    return {
+      source: routed && routed.source ? routed.source : { providerId: null, fallbackFrom: [] },
+      timing: routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null },
+      quality: routed && routed.quality ? routed.quality : null,
+      generation: generationOf(),
+    };
+  }
+  function failOf(routed, fallbackMessage) {
+    return {
+      ok: false,
+      error: routed && routed.error ? routed.error : mktErr("unavailable", fallbackMessage || "sectors: no data"),
+      fallbackFrom: routed && Array.isArray(routed.fallbackFrom) ? routed.fallbackFrom.slice() : [],
+    };
+  }
+
+  
+
+
+
+  async function list(q) {
+    const query_ = q == null ? {} : q;
+    const type = typeof query_.type === "string" && SVC_SEC_TYPES.indexOf(query_.type) >= 0 ? query_.type : SVC_SEC_TYPE;
+    if (type !== SVC_SEC_TYPE) {
+      return { ok: false, fallbackFrom: [],
+        error: mktErr("unsupported", "sectors: only industry in registry", { detail: "type-not-available" }) };
+    }
+    let routed;
+    try {
+      routed = await query("sector.list", { instrumentId: null, params: { taxonomy: SVC_SEC_TAXONOMY, type, offset: 0, limit: SVC_SEC_LIST_FETCH } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "sectors: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.items)) return failOf(routed);
+    return Object.assign({
+      ok: true,
+      taxonomy: SVC_SEC_TAXONOMY,
+      type,
+      taxonomies: [{ taxonomy: SVC_SEC_TAXONOMY, name: "新浪行业", types: [SVC_SEC_TYPE], available: true }],
+      items: routed.data.items,
+      flow: null,                                  
+    }, metaOf(routed));
+  }
+
+  
+
+  async function members(q) {
+    const query_ = q == null ? {} : q;
+    const id = typeof query_.instrumentId === "string" ? query_.instrumentId : "";
+    const m = SVC_SEC_ID_RE.exec(id);
+    if (!m) return invalid("instrumentId");
+    const offset = clampInt(query_.offset, 0, SVC_SEC_OFFSET_MAX, 0);
+    const limit = clampInt(query_.limit, 1, SVC_SEC_LIMIT_MAX, 20);
+    let routed;
+    try {
+      routed = await query("sector.members", { instrumentId: null, params: { instrumentId: id, offset, limit } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "sectors: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.rows)) return failOf(routed);
+    const timing = routed.timing || { fetchedAt: now(), providerTimestamp: null };
+    const asOf = Number.isFinite(timing.providerTimestamp) ? timing.providerTimestamp
+      : (Number.isFinite(timing.fetchedAt) ? timing.fetchedAt : now());
+    return Object.assign({
+      ok: true,
+      instrumentId: id,
+      taxonomy: SVC_SEC_TAXONOMY,
+      sectorId: m[1],
+      asOf,
+      rows: routed.data.rows,
+      page: { offset, limit, total: null },        
+      hasMore: routed.data.hasMore === true,
+    }, metaOf(routed));
+  }
+
+  return { list, members, taxonomy: SVC_SEC_TAXONOMY, idRe: SVC_SEC_ID_RE };
 }
 
 
@@ -15435,7 +16067,7 @@ function mktCreateLifecycle(deps) {
     if (scope !== "chip" && scope !== "watchlist" && scope !== "quotes" && scope !== "quote" &&
         scope !== "calendar" && scope !== "news" && scope !== "macro" &&
          
-        scope !== "funds" && scope !== "dataCenter") {
+        scope !== "funds" && scope !== "dataCenter" && scope !== "sectors") {
       return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
     }
     var quoteIds = null;

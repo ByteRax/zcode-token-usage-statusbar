@@ -5268,9 +5268,23 @@ test("[MC-EXT-55] LeekFund 三分节入参白名单（契约 §3 逐字段）：
   assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", limit: 51 }), "limit");
   assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", offset: -1 }), "offset");
   assert.equal(validateSnapshotInput("dataCenter", { list: "lhb", instrumentId: "bad id" }), "instrumentId");
-  // 本波不接的分节：接了就是死分节，一律 section 拒
-  // 本波不接的分节：接了就是死分节，一律 section 拒（M2 起 portfolio 已接：无入参白名单）
-  for (const dead of ["sectors", "sectorDetail", "heatmap"]) {
+  // sectors（A7）：type 缺省 industry；sort 只有 default/change_desc（flow_desc 无流源拒绝）；limit≤100
+  assert.equal(validateSnapshotInput("sectors", {}), null);
+  assert.equal(validateSnapshotInput("sectors", { type: "industry", sort: "change_desc", offset: 0, limit: 100 }), null);
+  assert.equal(validateSnapshotInput("sectors", { sort: "flow_desc" }), "sort", "flow_desc 无在册流源：拒绝不冒充");
+  assert.equal(validateSnapshotInput("sectors", { type: "bond" }), "type");
+  assert.equal(validateSnapshotInput("sectors", { limit: 101 }), "limit", "sectors 入参越界（limit>100）");
+  assert.equal(validateSnapshotInput("sectors", { offset: -1 }), "offset");
+  assert.equal(validateSnapshotInput("sectors", { taxonomy: "THS" }), "taxonomy", "taxonomy 不设（唯一在册 SINA 写死）");
+  // sectorDetail（A7）：instrumentId 必填且为 sector:SINA:<nodeId> 形态
+  assert.equal(validateSnapshotInput("sectorDetail", {}), "instrumentId");
+  assert.equal(validateSnapshotInput("sectorDetail", { instrumentId: "sector:THS:881101" }), "instrumentId", "非 SINA taxonomy 拒");
+  assert.equal(validateSnapshotInput("sectorDetail", { instrumentId: "fund:CN:000001" }), "instrumentId");
+  assert.equal(validateSnapshotInput("sectorDetail", { instrumentId: "sector:SINA:hangye_ZA01", offset: 10000, limit: 100 }), null);
+  assert.equal(validateSnapshotInput("sectorDetail", { instrumentId: "sector:SINA:hangye_ZA01", limit: 101 }), "limit");
+  assert.equal(validateSnapshotInput("sectorDetail", { instrumentId: "sector:SINA:x", bogus: 1 }), "bogus");
+  // 本波不接的分节：接了就是死分节，一律 section 拒（M2 起 portfolio 已接：无入参白名单；A7 起 sectors/sectorDetail 已接）
+  for (const dead of ["heatmap"]) {
     assert.equal(validateSnapshotInput(dead, {}), "section", dead + " 未接");
   }
   // portfolio（M2）：无入参——全量组合列表随帧；带任何参数都拒
@@ -5316,6 +5330,13 @@ test("[MC-EXT-56] LeekFund 三分节门：模块关 → disabled；模块开但�
     const dc = await run("dataCenter", { list: "lhb" });
     assert.equal(dc.error.code, "unavailable");
     assert.equal(dc.error.detail, "no-source");
+    /* A7：板块两分节同门——sina-boards 默认关 → 源门 routeCountOf=0 → unavailable+no-source（源未启用反例） */
+    const sec = await run("sectors", {});
+    assert.equal(sec.error.code, "unavailable", "sectors 未启用 → unavailable");
+    assert.equal(sec.error.detail, "no-source");
+    const secD = await run("sectorDetail", { instrumentId: "sector:SINA:hangye_ZA01" });
+    assert.equal(secD.error.code, "unavailable", "sectorDetail 未启用 → unavailable");
+    assert.equal(secD.error.detail, "no-source");
   } finally {
     if (mount2) mount2.deactivate();
     h2.cleanup();
@@ -5363,8 +5384,11 @@ test("[MC-EXT-57] LeekFund 源启用：funds 行投影＝watch 行＋fund 块（
     }
     assert.equal(d0.data.estimateAvailable, undefined, "estimate 是独立块不在节根");
     assert.equal(d0.data.estimate.estimateAvailable, false);
-    assert.equal(d0.data.history.error.code, "unsupported", "fund.nav.history 无在册源：块级 unsupported");
-    assert.deepEqual(d0.data.history.error.detail, "no-source");
+    /* A7：tiantian lsjz 转正 → fund.nav.history 在册，history 块经引擎取数（假引擎未答 → 块级 unavailable
+     * 如实透传；无在册源的模块（默认态）仍是块级 unsupported+no-source，见 MC-EXT-56 面板）。 */
+    assert.equal(d0.data.history.error.code, "unavailable", "fund.nav.history 在册：块经引擎查询（假引擎未答）");
+    assert.ok(Array.isArray(d0.data.history.points), "history 块带 points 位（观察日序列）");
+    assert.ok(typeof d0.data.history.from === "string" && typeof d0.data.history.to === "string", "history 块带 from/to（range 映射）");
     assert.equal(d0.data.clock, null, "场外基金无盘中时钟");
     assert.equal(d0.data.profile, undefined, "缺省 tab 不取档案");
     const d1 = await run("fundDetail", { instrumentId: FUND, tab: "profile" });
@@ -5418,7 +5442,81 @@ test("[MC-EXT-58] LeekFund refresh 扩 scope：funds 剔非基金 id、dataCente
     assert.deepEqual([bad.ok, bad.error.detail], [false, "list"], "dataCenter 必带 list");
     assert.equal((await act({ action: "refresh", scope: "dataCenter", list: "meigu" })).error.detail, "list", "未知 list 拒");
     assert.equal((await act({ action: "refresh", scope: "dataCenter", list: "lhb", date: "2026-02-30" })).error.detail, "date", "假日期拒");
-    assert.equal((await act({ action: "refresh", scope: "sectors" })).error.detail, "scope", "本波未接的 scope 仍拒");
+    /* A7：sectors scope 转正——转发引擎（假引擎记录），不再是 scope 拒 */
+    const rs = await act({ action: "refresh", scope: "sectors" });
+    assert.equal(rs.ok, true, "sectors scope 接受（A7）");
+    assert.deepEqual(last(fake.calls.refresh), { scope: "sectors" }, "sectors 刷新转发引擎");
+    assert.equal((await act({ action: "refresh", scope: "heatmap" })).error.detail, "scope", "未接 scope 仍拒");
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
+test("[MC-EXT-62] A7 板块两分节投影：sectors 排序/分页/候选形状；sectorDetail 成分分页＋权重 null；fundDetail history 经引擎（range→from/to）", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: {
+    market_enabled: true,
+    market_providers: Object.assign(defaultProviders(), { tiantian: { enabled: true }, "sina-boards": { enabled: true } }),
+    market_instruments_custom: [FUND_INS], market_watchlist: wlConfig([FUND]),
+  } });
+  const seen = [];
+  const fake = withBase((q) => {
+    seen.push({ capability: q.capability, params: q.params });
+    if (q.capability === "sector.list") {
+      return RESULT({ taxonomy: "SINA", type: q.params.type,
+        taxonomies: [{ taxonomy: "SINA", name: "新浪行业", types: ["industry"], available: true }],
+        items: [
+          { sectorId: "hangye_ZA01", name: "银行", changePercent: -1.2, candidateId: "sector:SINA:hangye_ZA01", providerSymbols: { "sina-boards": "hangye_ZA01" } },
+          { sectorId: "hangye_ZB06", name: "白酒", changePercent: 3.4, candidateId: "sector:SINA:hangye_ZB06", providerSymbols: { "sina-boards": "hangye_ZB06" } },
+          { sectorId: "hangye_ZC13", name: "医药", changePercent: null, candidateId: "sector:SINA:hangye_ZC13", providerSymbols: { "sina-boards": "hangye_ZC13" } },
+        ], flow: null });
+    }
+    if (q.capability === "sector.members") {
+      return RESULT({ instrumentId: q.params.instrumentId, taxonomy: "SINA", sectorId: "hangye_ZA01", asOf: SNAP_T0,
+        rows: [{ symbol: "SZ100001", code: "100001", name: "样本股", trade: 10.5, changePercent: 1.2,
+          turnoverRatio: 2.5, mktCap: 1230000, nmc: 1000000, weight: null }],
+        page: { offset: q.params.offset, limit: q.params.limit, total: null }, hasMore: false });
+    }
+    if (q.capability === "fund.nav.history") {
+      return RESULT({ instrumentId: q.params.instrumentId, from: q.params.from, to: q.params.to, rows: [
+        { date: q.params.to, unitNav: 1.2, accumulatedNav: 2.3, dailyReturn: 0.2 },
+        { date: q.params.from, unitNav: 1.1, accumulatedNav: 2.2, dailyReturn: 0.1 },
+      ] });
+    }
+    return null;
+  });
+  let mount = null;
+  try {
+    mount = await mountEnabled(h, fake);
+    const run = snapOf(h);
+    // sectors：change_desc 降序（null 排末）、切片前排序（total=全量）、候选形状随行
+    const sec = await run("sectors", { sort: "change_desc", limit: 2 });
+    assert.equal(sec.ok, true);
+    assert.deepEqual(sec.data.items.map((r) => r.name), ["白酒", "银行"], "change_desc 降序、null 排末");
+    assert.equal(sec.data.items[0].candidateId, "sector:SINA:hangye_ZB06", "候选 candidateId 随行下发（板块→自选链路）");
+    assert.deepEqual(sec.data.items[0].providerSymbols, { "sina-boards": "hangye_ZB06" });
+    assert.equal(sec.data.items[0].flow, null, "行级 flow 块位恒 null（无在册流源）");
+    assert.deepEqual(sec.data.page, { offset: 0, limit: 2, total: 3 }, "全量排序后切片，total=全量");
+    assert.deepEqual(sec.data.taxonomies, [{ taxonomy: "SINA", name: "新浪行业", types: ["industry"], available: true }]);
+    // sectorDetail：members 分页＋权重 null 如实；quote/flow/chart 无源 null
+    const sd = await run("sectorDetail", { instrumentId: "sector:SINA:hangye_ZA01", offset: 0, limit: 20 });
+    assert.equal(sd.ok, true);
+    assert.deepEqual([sd.data.instrument.taxonomy, sd.data.instrument.sectorId], ["SINA", "hangye_ZA01"]);
+    assert.equal(sd.data.quote, null);
+    assert.equal(sd.data.flow, null);
+    assert.equal(sd.data.chart, null);
+    assert.equal(sd.data.members.page[0].weight, null, "成分权重位 null（上游不给不造数）");
+    assert.deepEqual([sd.data.members.offset, sd.data.members.limit, sd.data.members.total], [0, 20, null]);
+    // fundDetail history：有在册源（tiantian lsjz）→ range 映射 from/to 经引擎；点列 {date,unitNav,accumulatedNav}
+    const d6 = await run("fundDetail", { instrumentId: FUND, range: "6m" });
+    assert.equal(d6.ok, true);
+    assert.equal(d6.data.history.range, "6m");
+    const hq = seen.find((s) => s.capability === "fund.nav.history");
+    assert.ok(hq && hq.params.instrumentId === FUND && typeof hq.params.from === "string" && typeof hq.params.to === "string",
+      "fund.nav.history 以 from/to 出查询（range 映射在投影）");
+    assert.deepEqual(d6.data.history.points.map((pt) => [pt.date, pt.unitNav, pt.accumulatedNav]),
+      [[d6.data.history.to, 1.2, 2.3], [d6.data.history.from, 1.1, 2.2]], "点列＝观察日投影（dailyReturn 不上桥）");
+    assert.ok(d6.data.history.source && d6.data.history.timing && Array.isArray(d6.data.history.points));
   } finally {
     if (mount) mount.deactivate();
     h.cleanup();

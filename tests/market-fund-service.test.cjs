@@ -225,7 +225,11 @@ test("[M2-FS-05] refresh：funds 分片批量（≤32/片）、空集零任务�
     const noList = await svc.refresh({ scope: "dataCenter" });
     assert.equal(noList.length, 1);
     assert.equal(noList[0].error && noList[0].error.code, "invalid_data", "缺 list 纵深防御");
-    const unknown = await svc.refresh({ scope: "sectors" });
+    /* A7：sectors scope 转正（SINA 行业列表一页任务）——假传输无夹具路由 → 任务按 unavailable 收场 */
+    const sectors = await svc.refresh({ scope: "sectors" });
+    assert.equal(sectors.length, 1);
+    assert.equal(sectors[0].error && sectors[0].error.code, "unavailable", "sectors 放行：任务落无源 unavailable");
+    const unknown = await svc.refresh({ scope: "heatmap" });
     assert.equal(unknown[0].error && unknown[0].error.code, "invalid_data", "未接 scope 仍拒");
   } finally {
     svc.dispose();
@@ -233,7 +237,7 @@ test("[M2-FS-05] refresh：funds 分片批量（≤32/片）、空集零任务�
 });
 
 /* ================================================================== refresh（lifecycle 层）：scope 表装配 */
-test("[M2-FS-06] lifecycle refresh scope 表：funds/dataCenter 放行（未启引擎落到 no_owner，不再是 unknown scope）；sectors 仍拒", async () => {
+test("[M2-FS-06] lifecycle refresh scope 表：funds/dataCenter/sectors（A7）放行（未启引擎落到 no_owner，不再是 unknown scope）；heatmap 仍拒", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "m2-fs-lifecycle-"));
   try {
     const L = m.mktCreateLifecycle({ dataPath: dir });
@@ -245,7 +249,9 @@ test("[M2-FS-06] lifecycle refresh scope 表：funds/dataCenter 放行（未启�
     assert.equal(noOwnerDc[0].error && noOwnerDc[0].error.code, "no_owner");
     const noList = await L.refresh({ scope: "dataCenter" });
     assert.equal(noList[0].error && noList[0].error.code, "invalid_data", "dataCenter 必带 list（lifecycle 纵深防御）");
-    const unknown = await L.refresh({ scope: "sectors" });
+    const noOwnerSectors = await L.refresh({ scope: "sectors" });
+    assert.equal(noOwnerSectors[0].error && noOwnerSectors[0].error.code, "no_owner", "A7：sectors 过 scope 表");
+    const unknown = await L.refresh({ scope: "heatmap" });
     assert.equal(unknown[0].error && unknown[0].error.code, "invalid_data");
     assert.equal(unknown[0].error && unknown[0].error.message, "unknown refresh scope");
     L.dispose();
