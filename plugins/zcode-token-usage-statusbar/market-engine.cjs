@@ -842,7 +842,9 @@ function mktNormalizeCustomInstrument(raw) {
   const symbol = m[3];
    
   if (assetType === "fund" && !/^\d{6}$/.test(symbol)) return null;
-  if (assetType === "sector" && !/^\d{1,32}(-\d{1,32})*$/.test(symbol)) return null;
+  
+
+  if (assetType === "sector" && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(symbol)) return null;
   const nameZh = typeof raw.name === "string" ? raw.name.trim() : (raw.name && typeof raw.name.zh === "string" ? raw.name.zh.trim() : "");
   const nameEn = raw.name && typeof raw.name.en === "string" && raw.name.en.trim() !== "" ? raw.name.en.trim() : nameZh;
   if (!nameZh || nameZh.length > 40 || nameEn.length > 60) return null;

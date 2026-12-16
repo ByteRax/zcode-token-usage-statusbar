@@ -201,7 +201,9 @@ function mktNormalizeCustomInstrument(raw) {
   const symbol = m[3];
   /* LeekFund 线（LK-04）：fund 只收六位代码；sector 只收数字（含连字符的板内 id）。逐类收紧，其余照旧。 */
   if (assetType === "fund" && !/^\d{6}$/.test(symbol)) return null;
-  if (assetType === "sector" && !/^\d{1,32}(-\d{1,32})*$/.test(symbol)) return null;
+  /* LK-04 修订（P2 波）：新浪板块 node id 是字母前缀（hangye_ZA01/concept_xx）——放宽为字母数字开头、
+   * 字母数字_- 组合、≤32；仍禁冒号/点/斜杠（ID 按冒号切分），拒绝其余注入面。 */
+  if (assetType === "sector" && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(symbol)) return null;
   const nameZh = typeof raw.name === "string" ? raw.name.trim() : (raw.name && typeof raw.name.zh === "string" ? raw.name.zh.trim() : "");
   const nameEn = raw.name && typeof raw.name.en === "string" && raw.name.en.trim() !== "" ? raw.name.en.trim() : nameZh;
   if (!nameZh || nameZh.length > 40 || nameEn.length > 60) return null;
