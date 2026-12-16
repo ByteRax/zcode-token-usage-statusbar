@@ -1051,6 +1051,7 @@ async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
         authorization: "Bearer " + loginToken,
         "content-type": "application/json",
       }, ctl, JSON.stringify(TEAM_PAT_CLIENT));
+      lastErr = null;    
       break;
     } catch (e) {
       lastErr = e;

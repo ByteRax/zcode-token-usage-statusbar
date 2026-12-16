@@ -189,6 +189,7 @@ async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
         authorization: "Bearer " + loginToken,
         "content-type": "application/json",
       }, ctl, JSON.stringify(TEAM_PAT_CLIENT));
+      lastErr = null;   /* 重试成功就采用重试结果：不清的话循环外仍把上一次的错抛出，重试形同虚设（每日巡检 2026-12-16 WDA-272） */
       break;
     } catch (e) {
       lastErr = e;
