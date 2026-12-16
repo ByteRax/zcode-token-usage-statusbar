@@ -398,6 +398,43 @@ try {
   }
   await gap(); netStopCheck();
 
+  /* ---------- S7d quote.latest 指数（矩阵收口：LF-004 真实数据证据） ---------- */
+  if (!aborted) beginScenario("S7d", "quote.latest(index:SSE:000001) 真指数报价");
+  if (!aborted) try {
+    res = await gwQuery("quote.latest", {}, "index:SSE:000001");
+    const qi = res && !res.error && res.data ? res.data : null;
+    if (!assertChk("reply.ok", !!qi, qi ? "price=" + qi.price + " name=" + qi.name + " src=" + (res.source && res.source.providerId)
+      : (res && res.error ? "error=" + JSON.stringify(res.error) : "data 缺"))) throw Object.assign(new Error("index quote missing"), { code: res && res.error ? res.error.code : "assert" });
+    scenario.request = { instrumentId: qi.instrumentId, name: qi.name, price: qi.price, change: qi.change, changePercent: qi.changePercent,
+      currency: qi.currency, quoteUnit: qi.quoteUnit, status: res.status, missing: res.missing };
+    assertChk("instrument.echo", qi.instrumentId === "index:SSE:000001", "instrumentId 回显一致（不串标的）");
+    assertChk("price.numeric", typeof qi.price === "number" && isFinite(qi.price) && qi.price > 0, `price=${qi.price}`);
+    assertChk("unit.present", qi.currency != null || qi.quoteUnit != null, `currency=${qi.currency} quoteUnit=${qi.quoteUnit}（点位/币种单位如实）`);
+    assertChk("source.free", !!(res.source && res.source.providerId), `providerId=${res.source && res.source.providerId}`);
+  } catch (e) {
+    if (NETWORK_FAIL_CODES.has(e.code)) netFail(e.code, e.message);
+    else assertChk("scenario", false, "异常：" + e.message);
+  }
+  await gap(); netStopCheck();
+
+  /* ---------- S7e quote.latest 海外连续期货（矩阵收口：LF-006 真实数据证据） ---------- */
+  if (!aborted) beginScenario("S7e", "quote.latest(futures:NYMEX:CL:continuous) 真连续合约报价");
+  if (!aborted) try {
+    res = await gwQuery("quote.latest", {}, "futures:NYMEX:CL:continuous");
+    const qf = res && !res.error && res.data ? res.data : null;
+    if (!assertChk("reply.ok", !!qf, qf ? "price=" + qf.price + " name=" + qf.name + " src=" + (res.source && res.source.providerId)
+      : (res && res.error ? "error=" + JSON.stringify(res.error) : "data 缺"))) throw Object.assign(new Error("futures quote missing"), { code: res && res.error ? res.error.code : "assert" });
+    scenario.request = { instrumentId: qf.instrumentId, name: qf.name, price: qf.price, change: qf.change, changePercent: qf.changePercent,
+      currency: qf.currency, quoteUnit: qf.quoteUnit, status: res.status, missing: res.missing };
+    assertChk("instrument.echo", qf.instrumentId === "futures:NYMEX:CL:continuous", "instrumentId 回显一致（连续合约不与现货互代）");
+    assertChk("price.numeric", typeof qf.price === "number" && isFinite(qf.price) && qf.price > 0, `price=${qf.price}`);
+    assertChk("source.free", !!(res.source && res.source.providerId), `providerId=${res.source && res.source.providerId}`);
+  } catch (e) {
+    if (NETWORK_FAIL_CODES.has(e.code)) netFail(e.code, e.message);
+    else assertChk("scenario", false, "异常：" + e.message);
+  }
+  await gap(); netStopCheck();
+
   /* ---------- S8 关停：deactivate → 引擎停、零残留 ---------- */
   if (!aborted) beginScenario("S8", "deactivate 关停：网关失联、owner 摘除、零残留");
   if (!aborted) try {
