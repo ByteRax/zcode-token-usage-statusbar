@@ -1759,6 +1759,8 @@
       if (!d) return;
     }
     state.data = d;
+     
+    try { if (typeof zuQarFrameWake === "function") zuQarFrameWake(); } catch (e) { }
     for (var i = 0; i < instances.length; i++) {
       try { instances[i].render(d); } catch (e) { FATAL.updateErr = String((e && e.stack) || e); }
     }
@@ -43490,6 +43492,38 @@ var zuPetCompanion = (function () {
     }, ZU_QR_SETTLE_MS);
     if (zuQarWakeT && typeof zuQarWakeT.unref === "function") zuQarWakeT.unref();
   }
+  
+
+
+
+
+
+  var zuQarFrameSig = null;
+  function zuQarFrameWake() {
+    if (stale() || !zuQarEntries.length || !zuQarEnabled()) return;
+    var sources = null, sig = "";
+    try { sources = state && state.data && state.data.quota ? state.data.quota.sources : null; } catch (e) { return; }
+    if (sources && typeof sources === "object") {
+      var ids = Object.keys(sources).sort(), i, id, sv, win;
+      for (i = 0; i < ids.length; i++) {
+        id = ids[i]; sv = sources[id];
+        win = sv && sv.windows && sv.windows.fiveHour;
+        sig += id + ":" + (sv && sv.status ? sv.status : "") + ":" + (sv && sv.stale ? 1 : 0) + ":" +
+          zuQarWinAt(win) + ":" + (win && typeof win.percent === "number" && isFinite(win.percent) ? win.percent : "") + ";";
+      }
+    }
+    if (sig === zuQarFrameSig) return;
+    zuQarFrameSig = sig;
+    var now = Date.now(), wake = false, entry;
+    for (i = 0; i < zuQarEntries.length; i++) {
+      entry = zuQarEntries[i];
+      if (entry.st !== "armed" || entry.sending || entry.earlyDone) continue;
+      if (now - entry.recordedAt < ZU_QR_EARLY_MS) continue;   
+      entry.earlyNext = 0;
+      wake = true;
+    }
+    if (wake) zuQarSettle();
+  }
    
   function zuQarAdopt(entry) {
     for (var i = 0; i < zuQarMirror.length; i++) {
@@ -64906,6 +64940,39 @@ function zuThemeSnowProvider(opts) {
     }
   };
 }
+/*!
+@license Third-party notice (SnowTale winter theme):
+the SnowTale shards in this bundle (05-theme-snow-physics / 05-theme-render /
+05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms
+from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.
+Full provenance in THIRD_PARTY_NOTICES.md of the source repository.
+This legal comment is preserved verbatim by scripts/js_strip_comments.py so the
+license ships with every distributed copy of the product.
+
+MIT License
+
+Copyright (c) 2026 Shi Yike
+Copyright (c) 2026 SnowTale Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+
  
 function zuSnowCreatePile(surface, maxDepth, binLimit) {
   if (!surface || typeof surface.id !== "string" || !surface.id || !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 ||
@@ -71953,7 +72020,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v803";   // v802 → v803（Theme Engine 2.0 复审整改：A–F 六组 23 项受控反例修复——身份保留/懒加载单飞/统计跨日/清空代际/逐级恢复；v802=92b6de3b 就绪跃迁）
+    var VERSION = "v805";   // v804 → v805（Theme Engine 2.1 Release Hardening 基线：并入 main 构建安全批＋#969 事件唤醒；SnowTale 许可由产物尾块改为 05-theme 分片内嵌 /*! @license 块注释——过六产物转换验证裁判，零豁免；v803 号让予 LeekFund 线，本线复审整改批随 v805 发运）
     
 
 
@@ -96527,32 +96594,3 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 //# sourceURL=zusage-overlay.js
 })();
-
-/* Third-party license (embedded so it ships with every distributed copy;
- * full provenance in THIRD_PARTY_NOTICES.md of the source repository):
- * The SnowTale winter theme shards (05-theme-snow-physics / 05-theme-render /
- * 05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms
- * from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.
- *
- * MIT License
- * Copyright (c) 2026 Shi Yike
- * Copyright (c) 2026 SnowTale Contributors
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
- */

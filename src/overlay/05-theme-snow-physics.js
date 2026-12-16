@@ -1,3 +1,36 @@
+/*!
+@license Third-party notice (SnowTale winter theme):
+the SnowTale shards in this bundle (05-theme-snow-physics / 05-theme-render /
+05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms
+from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.
+Full provenance in THIRD_PARTY_NOTICES.md of the source repository.
+This legal comment is preserved verbatim by scripts/js_strip_comments.py so the
+license ships with every distributed copy of the product.
+
+MIT License
+
+Copyright (c) 2026 Shi Yike
+Copyright (c) 2026 SnowTale Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+
 /* Bounded pile primitive. Mass is two-dimensional CSS-pixel area. */
 function zuSnowCreatePile(surface, maxDepth, binLimit) {
   if (!surface || typeof surface.id !== "string" || !surface.id || !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 ||

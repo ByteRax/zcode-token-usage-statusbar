@@ -2749,3 +2749,213 @@ test('v700 早发豁免空闲门：用户在场（刚有输入）早发仍切会
   sb2.zuQarProcess(Date.now());
   assert.equal(w2.switched.length, 0, '到点路径用户在场仍不抢视图');
 });
+
+/* ---------- v804 额度窗口变化事件唤醒（2026-12-16 真机事故） ----------
+ * 14:45 撞限（记录重置 14:53:56），重置后约 44 秒额度数据转恢复，但早发档位（确认失败后的 +2min 重试节奏）
+ * 比恢复确认早十几秒到期，白等一个整档到 14:56:43 才发——用户 14:56:44 打字报「额度恢复了但任务没继续」，
+ * 相差 0.3 秒。修法：00 分片 __zusageUpdate 每帧调 zuQarFrameWake，fiveHour 窗口签名有变化即清早发档位、
+ * 挂 200ms 唤醒立即复查；签名不变不唤醒（确认失败链本就发 quota-refresh，原样回流也唤醒会自激请求回路）。 */
+test('v804 事件唤醒：早发档位未到（刚 defer 过）时窗口签名一变即清档位，下个处理拍立即早发，不等 2 分钟档', () => {
+  const { sess, sb, e } = armedEarly();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+  sb.zuQarProcess(Date.now());   // 同窗未恢复：只留见证
+  assert.deepEqual(sess.input.api.setCalls, []);
+  /* 恢复但发送键缺席：走进尝试并 defer——早发档位排到 2 分钟后（事故里「错过一档白等」的形状） */
+  sess.send.remove();
+  sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  sb.zuQarProcess(Date.now());
+  assert.ok(e.earlyNext > Date.now(), '前置：早发档位被 defer 排到未来');
+  assert.deepEqual(sess.input.api.setCalls, []);
+  /* 发送键回来 + 窗口再变（percent 0→1）：帧唤醒清档位，处理拍立即复查即发 */
+  sess.card.appendChild(sess.send);
+  sb.state.data.quota.sources.bigmodel.windows = winOf(1, null);
+  sb.zuQarFrameWake();
+  assert.equal(e.earlyNext, 0, '签名变化：早发档位清零');
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [RESUME_TEXT], '立即复查即早发，不等档位');
+  assert.equal(sb.zuQarEntries.length, 0);
+});
+
+test('v804 事件唤醒：签名不变的帧不清档位也不挂唤醒——强刷原样回流不形成请求回路', () => {
+  const { sess, sb, e } = armedEarly();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+  sb.zuQarProcess(Date.now());   // 未恢复：只留见证
+  sb.zuQarFrameWake();   // 首帧建档（换代后首帧醒一次属预期：新代立即复查）
+  sess.send.remove();
+  sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  sb.zuQarProcess(Date.now());   // 恢复但发不了：defer，档位排到未来
+  sb.zuQarFrameWake();   // 窗口 100→撤：签名变了，清档位立即复查（发送键仍缺席，复查再 defer）
+  assert.equal(e.earlyNext, 0, '签名变化：档位清零');
+  sb.zuQarProcess(Date.now());
+  assert.ok(e.earlyNext > Date.now(), '前置：复查 defer 重新排档');
+  const at2 = e.earlyNext;
+  const nScheduled = sb.__scheduled.length;
+  sb.zuQarFrameWake();   // 同一签名再来一帧：no-op
+  assert.equal(e.earlyNext, at2, '签名不变：档位不动');
+  assert.equal(sb.__scheduled.length, nScheduled, '签名不变：不挂唤醒');
+  assert.deepEqual(sb.__reqs, [], '事件唤醒路径零新增请求');
+});
+
+test('v804 事件唤醒：earlyDone / 在发 / 开关关的条目不复活', () => {
+  const { sess, sb, e } = armedEarly();
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, e.resetAt) } });
+  sb.zuQarProcess(Date.now());
+  sess.send.remove();
+  sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  sb.zuQarProcess(Date.now());   // defer：档位排到未来
+  const at = e.earlyNext;
+  assert.ok(at > Date.now(), '夹具：早发档位已排到未来（否则下面三条「不动」断言空转）');
+  e.earlyDone = true;
+  sb.state.data.quota.sources.bigmodel.windows = winOf(2, null);
+  sb.zuQarFrameWake();
+  assert.equal(e.earlyNext, at, '早发预算耗尽：档位不动，到点路径照常兜底');
+  e.earlyDone = false; e.sending = true;
+  sb.state.data.quota.sources.bigmodel.windows = winOf(2.5, null);   // 签名必须真的变化，否则在签名比较处提前返回、sending 守卫根本执行不到（变异 M05 存活）
+  sb.zuQarFrameWake();
+  assert.equal(e.earlyNext, at, '在发：档位不动');
+  e.sending = false;
+  sb.localStorage.setItem('zusage3.autoResume', '0');
+  sb.state.data.quota.sources.bigmodel.windows = winOf(3, null);
+  sb.zuQarFrameWake();
+  assert.equal(e.earlyNext, at, '开关关：不动作');
+});
+
+test('v804 00 分片接缝（源码锁）：__zusageUpdate 在 state.data 写入后调用 zuQarFrameWake 且带 typeof 守卫', () => {
+  const s00 = readOverlayPart('00-boot-state-i18n.js');
+  const idx = s00.indexOf('state.data = d;');
+  assert.ok(idx > 0, '帧写入点在场');
+  const seg = s00.slice(idx, idx + 400);
+  assert.ok(seg.indexOf('zuQarFrameWake()') > 0, '钩子紧随帧写入');
+  assert.ok(seg.indexOf('typeof zuQarFrameWake === "function"') > 0, '缺席安全守卫');
+});
+
+/* ---------- v804 事件唤醒的边角（变异推演补齐） ----------
+ * 上面三例只覆盖「档位清零 / 不清零」，没钉住「唤醒是否真的挂上」与四个守卫各自挡住的那一拍。
+ * 夹具纪律：凡断言「不动档位」，先走真实 defer 路径把 earlyNext 排到未来（否则 earlyNext 本来就是 0，
+ * 断言空转）；凡断言「挂唤醒」，先让上一次唤醒结算干净（zuQarWakeT 在途时 zuQarSettle 直接返回）。 */
+const settleTimers = (sb) => sb.__scheduled.filter((t) => t.ms === sb.ZU_QR_SETTLE_MS).length;
+/* 把条目推进「早发已 defer」态：恢复但发送键缺席 → 尝试一次后档位排到 2 分钟后，返回该档位值 */
+function deferredEarly(f) {
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());   // 同窗未恢复：只留见证
+  f.sess.send.remove();
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  f.sb.zuQarProcess(Date.now());   // 恢复但发不了：defer
+  assert.ok(f.e.earlyNext > Date.now(), '夹具：早发档位已排到未来');
+  return f.e.earlyNext;
+}
+
+test('v804 事件唤醒：签名变化恰好挂一个到点即办唤醒；换代（stale）后帧唤醒零动作', () => {
+  const f = armedEarly();
+  const at = deferredEarly(f);
+  const before = settleTimers(f.sb);
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(1, null);
+  f.sb.zuQarFrameWake();
+  assert.equal(f.e.earlyNext, 0, '签名变化：档位清零');
+  assert.equal(settleTimers(f.sb), before + 1, '恰好挂一个到点即办唤醒');
+  const g = armedEarly();
+  const at2 = deferredEarly(g);
+  g.sb.stale = () => true;   // 换代：旧代不得动作
+  const n = g.sb.__scheduled.length;
+  g.sb.state.data.quota.sources.bigmodel.windows = winOf(1, null);
+  g.sb.zuQarFrameWake();
+  assert.equal(g.e.earlyNext, at2, '换代后不动档位');
+  assert.equal(g.sb.__scheduled.length, n, '换代后不挂唤醒');
+});
+
+test('v804 事件唤醒：未满最短挂起时长（ZU_QR_EARLY_MS）的条目不挂唤醒——等额度管道至少跑一轮', () => {
+  const f = armedEarly();
+  f.e.recordedAt = Date.now();   // 刚武装：未满早发门槛
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt) } });
+  f.sb.zuQarProcess(Date.now());
+  const before = settleTimers(f.sb);   // 基线取在首帧之前：门槛守卫失效时首帧就会挂唤醒
+  f.sb.zuQarFrameWake();   // 首帧建档（未满门槛：不唤醒）
+  assert.equal(settleTimers(f.sb), before, '首帧建档也不唤醒：未满门槛');
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
+  f.sb.zuQarFrameWake();   // 签名变了，但门槛未满：仍不唤醒
+  assert.equal(settleTimers(f.sb), before, '未满门槛：不挂唤醒（门槛是本拍唯一挡住它的守卫）');
+  /* 已 defer 过、随后回拨到未满门槛：档位不得被清——清档位会绕过门槛，让过门槛后立即早发 */
+  const g = armedEarly();
+  const at = deferredEarly(g);
+  g.e.recordedAt = Date.now();   // 回拨：未满门槛
+  const n = settleTimers(g.sb);
+  g.sb.state.data.quota.sources.bigmodel.windows = winOf(1, null);
+  g.sb.zuQarFrameWake();
+  assert.equal(g.e.earlyNext, at, '未满门槛：档位不得被清');
+  assert.equal(settleTimers(g.sb), n, '未满门槛：不挂唤醒');
+});
+
+/* B 路 M2：唤醒在途时 zuQarSettle 直接返回——同一帧链不得堆叠 200ms 复查 */
+test('v804 事件唤醒：唤醒在途时不再重复挂（zuQarSettle 幂等）——签名连变两次只挂一个唤醒', () => {
+  const f = armedEarly();
+  deferredEarly(f);
+  const before = settleTimers(f.sb);
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(1, null);
+  f.sb.zuQarFrameWake();   // 第一次签名变化：挂一个
+  assert.equal(settleTimers(f.sb), before + 1, '第一次签名变化：挂一个唤醒');
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(2, null);
+  f.sb.zuQarFrameWake();   // 第二次签名变化：唤醒仍在途（200ms 真定时器在本用例内不触发），不得重复挂
+  assert.equal(settleTimers(f.sb), before + 1, '在途时不得重复挂唤醒');
+});
+
+test('v804 事件唤醒：签名覆盖 stale 位与重置时刻——数据转新鲜、窗口前移都算变化', () => {
+  /* stale 1→0：窗口值完全不变，只有陈旧位翻转（数据转新鲜正是恢复确认的关键一拍） */
+  let f = armedEarly();
+  let at = deferredEarly(f);
+  f.e.earlyDone = true;   // 借早发预算耗尽挡住唤醒，先把签名建档
+  f.sb.zuQarFrameWake();
+  assert.equal(f.e.earlyNext, at, 'earlyDone 期间不动档位');
+  f.e.earlyDone = false;
+  const before = settleTimers(f.sb);
+  f.sb.state.data.quota.sources.bigmodel.stale = true;
+  f.sb.zuQarFrameWake();
+  assert.equal(f.e.earlyNext, 0, 'stale 位翻转即签名变化：档位清零');
+  assert.equal(settleTimers(f.sb), before + 1, 'stale 位翻转：挂唤醒');
+  /* 重置时刻前移、占用比不变 */
+  f = armedEarly();
+  at = deferredEarly(f);
+  f.e.earlyDone = true;
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, f.e.resetAt + 3600000);
+  f.sb.zuQarFrameWake();   // 建档
+  assert.equal(f.e.earlyNext, at, 'earlyDone 期间不动档位');
+  f.e.earlyDone = false;
+  const before2 = settleTimers(f.sb);
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, f.e.resetAt + 7200000);
+  f.sb.zuQarFrameWake();
+  assert.equal(f.e.earlyNext, 0, '重置时刻变化即签名变化：档位清零');
+  assert.equal(settleTimers(f.sb), before2 + 1, '重置时刻变化：挂唤醒');
+  /* 仅占用比变化（重置时刻与状态都不变） */
+  f = armedEarly();
+  at = deferredEarly(f);
+  f.e.earlyDone = true;
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(3, f.e.resetAt + 3600000);
+  f.sb.zuQarFrameWake();   // 建档
+  assert.equal(f.e.earlyNext, at, 'earlyDone 期间不动档位');
+  f.e.earlyDone = false;
+  const before3 = settleTimers(f.sb);
+  f.sb.state.data.quota.sources.bigmodel.windows = winOf(4, f.e.resetAt + 3600000);
+  f.sb.zuQarFrameWake();
+  assert.equal(f.e.earlyNext, 0, '占用比变化即签名变化：档位清零');
+  assert.equal(settleTimers(f.sb), before3 + 1, '占用比变化：挂唤醒');
+});
+
+test('v804 事件唤醒：多源键插入顺序颠倒不算签名变化——不因对象遍历顺序抖动而误唤醒', () => {
+  const f = armedEarly();
+  const at = deferredEarly(f);
+  f.e.earlyDone = true;
+  f.sb.state.data = sourcesOf({
+    a: { status: 'ok', windows: winOf(0, null) },
+    b: { status: 'ok', windows: winOf(5, null) },
+  });
+  f.sb.zuQarFrameWake();   // 建档（earlyDone 挡住）
+  assert.equal(f.e.earlyNext, at, 'earlyDone 期间不动档位');
+  f.e.earlyDone = false;
+  const before = settleTimers(f.sb);
+  f.sb.state.data = sourcesOf({   // 同一份数据，键插入顺序颠倒
+    b: { status: 'ok', windows: winOf(5, null) },
+    a: { status: 'ok', windows: winOf(0, null) },
+  });
+  f.sb.zuQarFrameWake();
+  assert.equal(f.e.earlyNext, at, '键序抖动不算签名变化：档位不动');
+  assert.equal(settleTimers(f.sb), before, '键序抖动不挂唤醒');
+});

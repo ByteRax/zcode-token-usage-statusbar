@@ -69,10 +69,13 @@ def desktop_bytes(src_dir=OVERLAY_SRC_DIR):
     document current()、油猴 loader 置位的 mobileMode），19 个 05-theme-* 分片在移动端是
     不可达死代码，不随油猴脚本分发（~230KB 源码量）。保留分片对这些符号的引用全部带
     typeof 守卫或位于主题设置段（zuThemeCenterHtml 缺席时整段不渲染），排除后无悬空引用。"""
-    spec = importlib.util.spec_from_file_location("_mobile_build_overlay", ROOT / "scripts" / "build_overlay.py")
-    module = importlib.util.module_from_spec(spec)
+    # 2.3-rt2 P1：compile 已读字节执行，绕开 __pycache__ 预置读通道
+    overlay_builder_path = ROOT / "scripts" / "build_overlay.py"
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "_mobile_build_overlay", overlay_builder_path))
+    exec(compile(overlay_builder_path.read_bytes(), str(overlay_builder_path), "exec"),
+         module.__dict__)
     try:
-        spec.loader.exec_module(module)
         data, _ = module.assemble_bytes(src_dir, exclude_prefixes=("05-theme",))
         return data
     except (OSError, ValueError, UnicodeDecodeError) as exc:
@@ -86,6 +89,17 @@ def replace_once(src, old, new, label):
     return src.replace(old, new, 1)
 
 
+def overlay_literal(overlay_text):
+    """桌面 overlay 内嵌进油猴脚本时的唯一字面量编码实现；release_tool 的发布一致性核对复用同一份，
+    两边漂移会在 tests/test_release_tool.py 红。保留 UTF-8 中文免去 \\uXXXX 膨胀，仅转义 </ 与行分隔符。"""
+    return (
+        json.dumps(overlay_text, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def assemble(src_dir=SRC_DIR, overlay_src_dir=OVERLAY_SRC_DIR):
     """返回两种油猴脚本共用的源码，可指定输入路径。"""
     src = assemble_mobile(src_dir)
@@ -97,13 +111,7 @@ def assemble(src_dir=SRC_DIR, overlay_src_dir=OVERLAY_SRC_DIR):
     if residue:
         raise BuildError("构建占位符残留: " + ", ".join(sorted(set(residue))))
     overlay = desktop_bytes(overlay_src_dir)
-    # JSON 字符串解码后恢复精确字节；保留 UTF-8 中文免去 \uXXXX 膨胀，仅转义 </ 与 JS 行分隔符。
-    literal = (
-        json.dumps(overlay.decode("utf-8"), ensure_ascii=False)
-        .replace("</", "<\\/")
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
-    )
+    literal = overlay_literal(overlay.decode("utf-8"))
     src = replace_once(src, "var OVERLAY_CODE = __ZM_OVERLAY_SOURCE__;",
                        "var OVERLAY_CODE = " + literal + ";", "__ZM_OVERLAY_SOURCE__")
     return src

@@ -55,6 +55,66 @@ def metadata(source):
     return fields, end, body
 
 
+# §17.2 注入行为夹具：仿 tests/mobile-userscript-behavior.test.cjs 的受控 DOM，在 node:vm
+# 里运行真实构建产物；appendChild 只捕获 script.textContent 不执行（不受信任脚本不运行），
+# 随后以桩声明满足 loadOverlay 的激活检查，脚本得以完整跑完加载路径。
+VM_INJECT_HARNESS = r"""'use strict';
+const fs = require('node:fs');
+const vm = require('node:vm');
+const userscript = fs.readFileSync(process.argv[2], 'utf8');
+const expected = fs.readFileSync(process.argv[3]);
+const injected = [];
+const sandbox = {};
+class Events {
+  constructor() { this.events = {}; }
+  addEventListener(type, fn) { (this.events[type] ||= []).push(fn); }
+  removeEventListener(type, fn) { this.events[type] = (this.events[type] || []).filter((x) => x !== fn); }
+  emit(type) { for (const fn of [...(this.events[type] || [])]) fn.call(this, { currentTarget: this, target: this }); }
+}
+class Node extends Events {
+  constructor(tag) {
+    super(); this.tagName = tag; this.children = []; this.parentNode = null;
+    this.style = {}; this.textContent = ''; this.className = '';
+  }
+  appendChild(child) {
+    this.children.push(child); child.parentNode = this;
+    if (child.tagName === 'script') {
+      injected.push(Buffer.from(child.textContent, 'utf8'));
+      sandbox.window.__zusageOverlay = true;
+      sandbox.window.__zusageUpdate = () => {};
+      sandbox.window.__zusageDispose = () => {};
+    }
+    return child;
+  }
+  removeChild(child) { this.children = this.children.filter((c) => c !== child); child.parentNode = null; }
+}
+class WS { constructor() { this.readyState = 1; this.sent = []; } send(data) { this.sent.push(data); } close() {} }
+class FakeWorker { constructor() {} }
+let timerId = 0;
+const timers = new Map();
+const setTimer = (fn) => { const id = ++timerId; timers.set(id, fn); return { unref() {} }; };
+Object.assign(sandbox, {
+  document: Object.assign(new Events(), { readyState: 'complete',
+    createElement: (tag) => new Node(tag), head: new Node('head'), body: new Node('body'),
+    documentElement: new Node('html') }),
+  WebSocket: WS, Worker: FakeWorker, SharedWorker: FakeWorker, URL, Date,
+  __zusagePluginState: undefined,
+  localStorage: { getItem: () => null, setItem: () => {} },
+  location: { href: 'https://zcode.z.ai/remote/?sid=d_device', search: '?sid=d_device', reload() {} },
+  atob: (text) => Buffer.from(text, 'base64').toString('binary'),
+  console: { info() {} },
+  addEventListener() {}, removeEventListener() {},
+  setInterval: setTimer, setTimeout: setTimer, clearInterval() {}, clearTimeout() {},
+  fetch() { throw new Error('network code download forbidden'); },
+});
+sandbox.window = sandbox;
+vm.runInContext(userscript, vm.createContext(sandbox), { filename: 'userscript-under-test.user.js' });
+const pass = injected.length === 1 && injected[0].equals(expected);
+process.stdout.write(JSON.stringify({ pass, injected: injected.length }) + '\n');
+process.exit(pass ? 0 : 1);
+"""
+
+
 class MobileUserscriptBuildTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_module("build_mobile_userscript", ROOT / "scripts" / "build_mobile_userscript.py")
@@ -151,7 +211,7 @@ class MobileUserscriptBuildTests(unittest.TestCase):
             root = Path(td)
             self.fixture(root)
             (root / "scripts").mkdir()
-            for name in ("build_overlay.py", "build_mobile_userscript.py"):
+            for name in ("build_overlay.py", "build_mobile_userscript.py", "js_strip_comments.py"):
                 shutil.copyfile(ROOT / "scripts" / name, root / "scripts" / name)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertTrue(sync._maybe_build_bundles(root))
@@ -213,12 +273,36 @@ class MobileUserscriptBuildTests(unittest.TestCase):
             self.assertNotIn("raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage", name)
 
     def test_embedded_literal_roundtrips_quotes_backslashes_unicode_and_html(self):
-        text = '// </script> quotes " ` ${doNotRun()} \\\\ \u2028 \u2029 中文\n(() => {})();\n'
+        text = 'var s = "// </script> quotes \\" ` ${doNotRun()} \\\\ \u2028 \u2029 中文";\n(() => {})();\n'
         with tempfile.TemporaryDirectory() as td:
             mobile_dir, overlay_dir = self.fixture(Path(td), overlay=text)
             common = self.mod.assemble(mobile_dir, overlay_dir)
             self.assertEqual(embedded(common), text.encode("utf-8"))
             self.assertNotIn("</script>", common)
+
+    def test_injected_code_at_dom_entry_matches_frozen_overlay_bytes(self):
+        """§17.2：真实构建产物在 VM 受控 DOM 里跑完整加载路径，注入入口（script.textContent
+        随 appendChild 交付）收到的代码与冻结 overlay 字节逐字节一致；两变体分别验证。
+        夹具只捕获不执行，不受信任脚本不运行。"""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node 不可用：无法运行 VM 注入夹具")
+        common = self.mod.assemble(self.mod.SRC_DIR, self.mod.OVERLAY_SRC_DIR)
+        frozen, _ = self.desktop.assemble_bytes()
+        with tempfile.TemporaryDirectory() as td:
+            harness = Path(td) / "vm_inject_harness.cjs"
+            harness.write_text(VM_INJECT_HARNESS, encoding="utf-8")
+            for name, source in ((RELEASE, self.mod.finalize(common, False)),
+                                 (DEBUG, self.mod.finalize(common, True))):
+                script = Path(td) / name
+                script.write_bytes(source.encode("utf-8"))
+                # 期望字节单独落盘：夹具按字节读，不经过 Python 字符串再编码
+                expected_path = Path(td) / (name + ".expected")
+                expected_path.write_bytes(frozen)
+                with self.subTest(name):
+                    proc = subprocess.run([node, str(harness), str(script), str(expected_path)],
+                                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+                    self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
     def test_desktop_css_extraction_anchors_are_no_longer_required(self):
         with tempfile.TemporaryDirectory() as td:

@@ -84,13 +84,14 @@ def _strip_js_comments(text):
     """去注释：按路径载入同目录共享模块 scripts/js_strip_comments.py，用到时才载入——不依赖调用方把 scripts/
     放进 sys.path，局部检出（只拷了构建脚本、分片数不足以触发去注释的树）也不会在导入期缺文件。"""
     path = Path(__file__).resolve().with_name("js_strip_comments.py")
-    spec = importlib.util.spec_from_file_location("js_strip_comments", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-rt2 P1：从刚读到的字节 compile 执行，绕开 __pycache__ 预置 pyc 读通道
+    code = compile(path.read_bytes(), str(path), "exec")
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("js_strip_comments", path))
+    exec(code, module.__dict__)
     return module.strip_js_comments(text)
 
 
-def assemble_bytes(src_dir=SRC_DIR, exclude_prefixes=()):
+def assemble_bytes(src_dir=SRC_DIR, exclude_prefixes=(), strip_comments=True):
     strays = sorted(p.name for p in Path(src_dir).glob("*.js") if p.is_file() and not PART_RE.match(p.name))
     if strays:
         raise ValueError(
@@ -130,46 +131,8 @@ def assemble_bytes(src_dir=SRC_DIR, exclude_prefixes=()):
             if not matched or not any(anchor in txt for txt in matched):
                 raise ValueError(f"overlay 闭包边界锚点缺失（{prefix}* 应包含 {anchor!r}）")
     raw_bytes = b"".join(chunks)
-    has_theme = any(p.name.startswith("05-theme") for p in parts)
-    if len(parts) >= 10:
-        stripped = _strip_js_comments(raw_bytes.decode("utf-8"))
-        # 产物**尾部**内嵌 SnowTale 移植许可：05-theme-snow-* / 05-theme-render 分片实质性移植了
-        # zeyu-snowtale/SnowTale@55524eb 的算法（MIT 要求许可文本随实质性副本分发）。
-        # 放尾部是因为本产物的行号与分片逐行对应（overlay-extract 消费该对齐），头部注释会整体移位；
-        # 追加在最后一行 `})();` 之后不影响任何分片行号。
-        notice = (
-            "\n/* Third-party license (embedded so it ships with every distributed copy;\n"
-            " * full provenance in THIRD_PARTY_NOTICES.md of the source repository):\n"
-            " * The SnowTale winter theme shards (05-theme-snow-physics / 05-theme-render /\n"
-            " * 05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms\n"
-            " * from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.\n"
-            " *\n"
-            " * MIT License\n"
-            " * Copyright (c) 2026 Shi Yike\n"
-            " * Copyright (c) 2026 SnowTale Contributors\n"
-            " *\n"
-            " * Permission is hereby granted, free of charge, to any person obtaining a copy\n"
-            " * of this software and associated documentation files (the \"Software\"), to deal\n"
-            " * in the Software without restriction, including without limitation the rights\n"
-            " * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n"
-            " * copies of the Software, and to permit persons to whom the Software is\n"
-            " * furnished to do so, subject to the following conditions:\n"
-            " *\n"
-            " * The above copyright notice and this permission notice shall be included in\n"
-            " * all copies or substantial portions of the Software.\n"
-            " *\n"
-            " * THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n"
-            " * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n"
-            " * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n"
-            " * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n"
-            " * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n"
-            " * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n"
-            " * THE SOFTWARE.\n"
-            " */\n"
-        )
-        if (has_theme):
-            return (stripped + notice).encode("utf-8"), parts
-        return stripped.encode("utf-8"), parts
+    if strip_comments:
+        return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), parts
     return raw_bytes, parts
 
 

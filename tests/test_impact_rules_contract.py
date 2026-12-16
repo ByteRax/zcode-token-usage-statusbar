@@ -837,5 +837,19 @@ class ImpactPlanOverlayRefineTests(unittest.TestCase):
         self.assertEqual(plan["refined_out_node"], [])
         self.assertIsNone(plan["refine"])
 
+
+
+class DocsOnlyDenylistContentTests(unittest.TestCase):
+    """2.3-M10：denylist 删边后必须有红可落——受保护文档与技能面的 glob 逐项钉死。"""
+
+    def test_protected_doc_globs_stay_in_denylist(self):
+        rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
+        denylist = set(rules.get("docs_only_denylist") or ())
+        for required in ("docs/rules/**", "docs/rules/repo-workflow.md",
+                         ".zcode/skills/zcode-github-release/**", "specs/raxbox-performance.md",
+                         "docs/performance/raxbox-performance-baseline.md"):
+            self.assertIn(required, denylist, f"docs_only_denylist 缺受保护条目 {required}")
+
+
 if __name__ == "__main__":
     unittest.main()

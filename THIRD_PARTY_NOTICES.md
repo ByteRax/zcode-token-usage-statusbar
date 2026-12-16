@@ -287,6 +287,16 @@ SOFTWARE.
 The MIT License
 
 Copyright (c) 2013-2023 Mathew Groves, Chad Engler
+```
+
+## acorn 8.14.1（构建验证器内嵌解析器，MIT）
+
+`scripts/vendor/acorn/acorn.js` 是 [acorn](https://github.com/acornjs/acorn) 8.14.1 的原样分发包（SHA-256 `1a2ecc215e880c7db77add51deca05b9b323d63a650ae0534298352913b202b5`，LICENSE 同目录原样保留）。它只在开发/发布工具链里被 `scripts/verify_js_transform.cjs` 加载，用于对「去注释转换」做独立 AST/Token/注释域验证；不进插件包与 Release ZIP 的文件集白名单，不在任何运行时路径上，运行时零新增依赖。
+
+```
+MIT License
+
+Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
