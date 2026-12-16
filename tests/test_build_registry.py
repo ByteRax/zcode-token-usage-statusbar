@@ -166,3 +166,7 @@ class BuildRegistryTests(unittest.TestCase):
         expected = {label.rsplit("/", 1)[-1] for label, _b, _m, _s in verify.PRODUCT_SPECS}
         assert expected == set(deploy_hot._VERIFY_PRODUCTS), (
             expected ^ set(deploy_hot._VERIFY_PRODUCTS))
+
+
+if __name__ == "__main__":
+    unittest.main()

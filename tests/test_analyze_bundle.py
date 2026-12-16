@@ -279,7 +279,9 @@ class AnalyzeBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = make_history_repo(td)
             quota_sha = git(repo, "rev-parse", "HEAD:plugins/zcode-token-usage-statusbar/quota-client.cjs")
-            (repo / ".git" / "objects" / quota_sha[:2] / quota_sha[2:]).unlink()
+            loose = repo / ".git" / "objects" / quota_sha[:2] / quota_sha[2:]
+            loose.chmod(0o644)   # git 把松散对象写成只读：Windows 上 unlink 只读文件被拒（POSIX 允许，每日巡检 2026-12-17）
+            loose.unlink()
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 rc = bundle.main(["--root", str(repo), "--compare-ref", "HEAD", "--format", "json"])

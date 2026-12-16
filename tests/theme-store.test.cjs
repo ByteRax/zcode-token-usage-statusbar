@@ -294,7 +294,9 @@ test("stats reads and provable no-ops answer without spawning a worker (R14 fast
   fs.mkdirSync(root, { mode: 0o700 });
   const contract = ctx.zuThemeConfigContract();
   // python 替身必然 spawn 失败：任何落到事务路径的调用都会得到 io_error，快路径则正常回答。
-  const store = createThemeStore({ root, contract, python: () => ({ exe: "definitely-not-a-real-python", pre: [] }) });
+  // 时钟钉在夹具文件的 day（2026-12-16）：换日判定走真实时钟时，合并次日整例必红（每日巡检 2026-12-17）。
+  const store = createThemeStore({ root, contract, clock: () => new Date(2026, 11, 16, 12),
+    python: () => ({ exe: "definitely-not-a-real-python", pre: [] }) });
   const SRC_A = "a".repeat(32), SRC_B = "b".repeat(32);
   const miss = await store.stats();
   assert.equal(miss.ok, false, "无/坏 stats 文件回落事务路径");
