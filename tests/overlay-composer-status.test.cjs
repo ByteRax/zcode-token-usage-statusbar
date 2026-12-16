@@ -355,6 +355,8 @@ test('自建同位行契约（v805）：行缺席自建、升格即撤、离场�
   assert.ok(overlay.includes('[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}'), '自建行 CSS（居中＋px-3/pb-4/gap-2 对齐原生行活体基准）');
 });
 
-test('VERSION 台账已升版（v805）', () => {
-  assert.ok(overlay.includes('var VERSION = "v805"'), 'v805（v803/v804 被并行线占用跳号；宿主状态胶囊行缺席时自建同位行：干净会话「并入状态胶囊行」不再回退输入框底部悬浮）');
+test('VERSION 台账已升版（main v805 之上再升：v808）', () => {
+  // 合并 main v805（宿主状态胶囊行缺席时自建同位行）后，本线 overlay 分片仍有代码改动（05-market-settings
+  // 数据源表增 eastmoney-emdatah5 行），VERSION 按台账规矩顺延到 v808（v806/v807 本线占用）；钉当前值。
+  assert.ok(overlay.includes('var VERSION = "v808"'), 'v808（v805 old → v808 new；main 的 v805 自建同位行改动原样并入）');
 });

@@ -36,15 +36,20 @@ const j = (x) => JSON.parse(JSON.stringify(x));   // VM 域里的对象先落到
 const XAU = "commodity:spot:XAUUSD";
 
 const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
-  "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink"];
+  "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 2026-12-16 LeekFund 线：三新源（默认关；顺序=登记表数组序）；加固轮：+eastmoney-emdatah5
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
   bls: "BLOCKED", twelvedata: "BLOCKED", jin10: "APPROVED", hithink: "APPROVED",
+  tiantian: "APPROVED", "eastmoney-data": "APPROVED",   // 2026-12-16：条款已审、冒烟后转正
+  "sina-boards": "APPROVED",   // P2 波
+  "eastmoney-emdatah5": "APPROVED",   // 加固轮 P3 波
 };
 // 需凭据的已准入源（2026-12-12 金十解禁进这一组，同花顺接入同组）；缺省启用：免 key 的 10 个源开，需凭据与 BLOCKED 的关
 const NEEDS_CREDENTIAL = new Set(["tickflow", "finnhub", "jin10", "hithink"]);
 const DEFAULT_ENABLED = Object.fromEntries(PRODUCT_IDS.map((id) => [id, ADMISSION[id] === "APPROVED" && !NEEDS_CREDENTIAL.has(id)]));
+const DEFAULT_OFF = new Set(["tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"]);   // 冒烟后转正（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
+for (const id of DEFAULT_OFF) DEFAULT_ENABLED[id] = false;
 const providersOf = (overrides) => j(Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: overrides && overrides[id] !== undefined ? overrides[id] : DEFAULT_ENABLED[id] }])));
 const ALL_OFF = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: false }]));
 const PRESET = {
@@ -56,7 +61,11 @@ const PRESET = {
 };
 const EMPTY_WATCHLIST = { version: 4, revision: 0, items: [], highFreq: [], groups: [], memberships: {} };
 // 两侧共有的配置键（扩展另管预警 / 书签 / 自定义资产；主进程域不回显它们）
+// M3：market_chip_template 入共有集（两侧同口径：string ≤120，非法回空）。
+// market_chip_portfolio_summary 不入共有集：它与 market_privacy_mode 的联动（true+privacy→按 false 生效）
+// 只有挂载深度归一做（域不镜像 privacy 键），privacy:on 的文件两侧读出不同属预期——专项用例钉这个差异。
 const SHARED_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_instrument", "market_chip_mode", "market_color_mode",
+  "market_chip_template",
   "market_refresh_base_seconds", "market_providers", "market_provider_consents", "market_routes", "market_watchlist"];
 
 /* 行情扩展：运行目录指到临时目录后再加载（隔离，绝不碰 ~/.zcode） */
@@ -142,7 +151,7 @@ test("逐源合并在两侧都成立：主进程关一个源、扩展关另一�
   assert.equal(c.coinbase.enabled, false);
   await main.zuMarketApplyPatch(dir, { market_providers: { eastmoney: { enabled: false }, tickflow: { enabled: true } } });
   c = main.zuMarketReadConfig(dir).config.market_providers;
-  assert.deepEqual(j(c), providersOf({ sina: false, coinbase: false, eastmoney: false, tickflow: true }), "16 个源：两侧的三次写入都在，其余取缺省");
+  assert.deepEqual(j(c), providersOf({ sina: false, coinbase: false, eastmoney: false, tickflow: true }), "20 个源：两侧的三次写入都在，其余取缺省");
   assert.deepEqual(j(ext.readMarketConfigFile(dir).config.market_providers), j(c), "扩展读出同一份逐源结果");
   // 关到 false 不删同意记录（保留历史）；重新开启覆盖刷新
   await main.zuMarketApplyPatch(dir, { market_providers: { tickflow: { enabled: false } } });
@@ -281,7 +290,7 @@ test("主进程真实推帧 → 浮层 __zusagePluginUpdate 的真实消费段 �
   const line = P.statNode.textContent;
   assert.match(line, /模块开/, "真实消费段 → 真实 zuMktOnPush → 真实回填：状态行显示主进程那一帧里的模块状态");
   assert.match(line, /引擎 运行中/);
-  assert.match(line, /已准入数据源 14\/14/, "14 个已准入源（分母是面板列出的 14 个，BLOCKED 的 2 个不计）");
+  assert.match(line, /已准入数据源 18\/18/, "18 个已准入源（分母=面板列出的 APPROVED 源数，BLOCKED 的 2 个不计；P2 波 16→17；加固轮 17→18）");
   assert.match(line, /已设凭据 1\/4/, "按源凭据：finnhub 已设、tickflow / jin10 / hithink 未设");
   /* 不带 marketSettings 的普通插件状态帧不会抹掉已有数据 */
   P.feed({ rateLine: true, restartNotice: true });
@@ -367,11 +376,11 @@ test("真实状态 → 真实状态行：引擎在跑显示「运行中」；开
   assert.deepEqual(j(idle.status.module), { enabled: true, state: "loading", reason: "not_started" }, "没有需求：引擎不启动，模块状态是 loading（契约 §1 四态之一）");
   assert.match(idle.line, /模块开 · 引擎 未启动/, "开关开着、引擎还没被用到：如实说「未启动」，不说「启动中」");
   assert.doesNotMatch(idle.line, /已关闭|运行中|启动中/);
-  assert.match(idle.line, /已准入数据源 14\/14/, "引擎没启动，准入数照状态文件（登记镜像）");
+  assert.match(idle.line, /已准入数据源 18\/18/, "引擎没启动，准入数照状态文件（登记镜像）");
   const off = await realFrame({ market_enabled: false }, false);
   assert.match(off.line, /模块关 · 引擎 已关闭/, "状态文件：" + JSON.stringify(off.status.module));
   /* 准入数与凭据照状态文件原样显示 */
-  assert.match(off.line, /已准入数据源 14\/14/, "14 个已准入源（真实状态文件里的 admission，BLOCKED 的 2 个不计）");
+  assert.match(off.line, /已准入数据源 18\/18/, "18 个已准入源（真实状态文件里的 admission，BLOCKED 的 2 个不计；2026-12-16 14→16、P2 波 17、加固轮 18）");
   assert.match(off.line, /已设凭据 0\/4/, "四个需凭据的源都没设");
   /* 主进程真实推帧带的就是这份状态：喂浮层真实消费段，得到同一行文案 */
   const P = overlayPanel();
@@ -572,6 +581,42 @@ test("revision 两侧一致（写入方维护）：主进程整键替换丢弃�
   const final = main.zuMarketReadConfig(dir).config.market_watchlist;
   assert.equal(final.revision, 2, "两侧对同一文件读出同一 revision");
   assert.deepEqual(j(final), j(ext.readMarketConfigFile(dir).config.market_watchlist), "两侧读出同一份自选");
+});
+
+test("M3 chip 三键 roundtrip：模板/摘要走主进程 patch 白名单落盘、两侧归一一致；multi<2 回退两侧同口径；privacy 联动归挂载（域浅镜像差异钉住）", { timeout: 10000 }, async () => {
+  const dir = tmp();
+  const main = makeMain(dir);
+  // ① patch 白名单收口：新两键可直写，超长模板整键 invalid-input，未知键仍拒
+  const bad = main.zuMarketValidatePatch({ market_chip_template: "x".repeat(121) });
+  assert.equal(bad.status, "invalid-input", "超长模板 patch 被浅校验拒");
+  assert.deepEqual(j(bad.keys), ["market_chip_template"]);
+  assert.equal(main.zuMarketValidatePatch({ market_chip_template: "{name} {price}" }), null, "≤120 合法");
+  const unknown = main.zuMarketValidatePatch({ market_chip_summary: true });
+  assert.equal(unknown.status, "invalid-input", "白名单外键整体拒绝");
+  const r = await main.zuMarketApplyPatch(dir, { market_chip_mode: "multi", market_chip_template: "{name} {price}", market_chip_portfolio_summary: true });
+  assert.equal(r.ok, true);
+  const seen = ext.readMarketConfigFile(dir);
+  assert.equal(seen.config.market_chip_template, "{name} {price}", "扩展读到主进程写的模板");
+  assert.equal(seen.config.market_chip_portfolio_summary, true, "privacy 缺席（off）：摘要开关照常生效");
+  assert.deepEqual(j(seen.diagnostics), [], "合法 patch：扩展归一零诊断");
+  // ② multi<2 回退两侧同口径：预设 8 项 → multi 都生效；写一份自选只有 1 项的文件 → 两侧都按 detail
+  assert.equal(main.zuMarketReadConfig(dir).config.market_chip_mode, "multi");
+  assert.equal(seen.config.market_chip_mode, "multi");
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ schema: SCHEMA, version: 4,
+    market_chip_mode: "multi", market_chip_template: "{code}",
+    market_watchlist: { version: 4, revision: 0, items: [XAU], highFreq: [], groups: [], memberships: {} } }));
+  const m2 = main.zuMarketReadConfig(dir).config;
+  const e2 = ext.readMarketConfigFile(dir);
+  assert.equal(m2.market_chip_mode, "detail", "主进程归一：multi 自选<2 按 detail 生效");
+  assert.equal(e2.config.market_chip_mode, "detail", "扩展同口径");
+  assert.deepEqual(j(e2.diagnostics).map((d) => d.key + ":" + d.issue), ["market_chip_mode:multi-fallback-detail"], "回退诊断归挂载");
+  for (const k of SHARED_KEYS) assert.deepEqual(j(m2[k]), j(e2.config[k]), "multi 回退后共有键仍一致：" + k);
+  // ③ privacy 联动：true+privacy:on → 挂载按 false 生效＋诊断；域浅镜像照读 true（行为权威在挂载）
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ schema: SCHEMA, version: 4, market_chip_portfolio_summary: true, market_privacy_mode: true }));
+  const e3 = ext.readMarketConfigFile(dir);
+  assert.equal(e3.config.market_chip_portfolio_summary, false, "挂载：privacy:on → 按 false 生效");
+  assert.deepEqual(j(e3.diagnostics).map((d) => d.key + ":" + d.issue), ["market_chip_portfolio_summary:privacy-locked"]);
+  assert.equal(main.zuMarketReadConfig(dir).config.market_chip_portfolio_summary, true, "域浅镜像不读 privacy：照回显 true（文档化差异，非缺陷）");
 });
 
 /* revision 只增不清（写入方纪律）的共享契约：两个写入方在各自锁实现下做「整键替换写」（不带 revision，

@@ -125,7 +125,7 @@ function mkPanel(opts = {}) {
   resetNo.closest = actClosest(resetNo);
   openWs.closest = actClosest(openWs);
   const boolBoxes = {};
-  ['market_enabled', 'market_nav_enabled', 'market_chip_enabled'].forEach((k) => {
+  ['market_enabled', 'market_nav_enabled', 'market_chip_enabled', 'market_chip_portfolio_summary'].forEach((k) => {
     boolBoxes[k] = elStub({ cls: 'zu-mkt-b', attrs: { 'data-zu-mkt': k }, closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
   });
   const srcBoxes = {};
@@ -135,16 +135,19 @@ function mkPanel(opts = {}) {
   const mode = elStub({ cls: 'zu-mkt-sel zu-mkt-mode', value: 'detail', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
   const color = elStub({ cls: 'zu-mkt-sel zu-mkt-color', value: 'cn', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
   const num = elStub({ cls: 'zu-mkt-num', value: '', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
-  self.els = Object.assign({ root, status, corrupt, note, badges, mode, color, num, resetArm, resetGo, resetNo, openWs, cred, needBadges, helpBtns, credNotes, tok, credSave, credClear, credState }, boolBoxes, srcBoxes);
+  const tpl = elStub({ cls: 'zu-mkt-tpl', value: '', closestFn: (sel) => (sel === '.zu-mkt' ? root : null) });
+  self.els = Object.assign({ root, status, corrupt, note, badges, mode, color, num, tpl, resetArm, resetGo, resetNo, openWs, cred, needBadges, helpBtns, credNotes, tok, credSave, credClear, credState }, boolBoxes, srcBoxes);
   self.root = root;
   self.panel = elStub({});
   self.panel.querySelector = (sel) => (sel === '.zu-mkt' ? root : null);
   self.panel.querySelectorAll = (sel) => {
-    if (sel === '.zu-mkt-b') return ['market_enabled', 'market_nav_enabled', 'market_chip_enabled'].map((k) => boolBoxes[k]);
+    if (sel === '.zu-mkt-b') return ['market_enabled', 'market_nav_enabled', 'market_chip_enabled', 'market_chip_portfolio_summary'].map((k) => boolBoxes[k]);
     if (sel === '.zu-mkt-src') return SOURCES.map(([id]) => srcBoxes[id]);
     if (sel === '.zu-mkt-mode') return [mode];
     if (sel === '.zu-mkt-color') return [color];
     if (sel === '.zu-mkt-num') return [num];
+    if (sel === '.zu-mkt-tpl') return [tpl];
+    if (sel === '[data-zu-mkt="market_chip_portfolio_summary"]') return [boolBoxes.market_chip_portfolio_summary];
     if (sel === '[data-zu-mkt-cred]') return CRED_SOURCES.map((pid) => cred[pid].state);
     return [];
   };
@@ -239,7 +242,7 @@ test('分区登记与排序：data 组、排在资源与性能中心之后（导
   assert.ok(bodyMarket > bodyResmon && bodyMarket < bodyUpdate, '分区正文在 resmon 与 update 之间');
 });
 
-test('名称镜像一致性：ZU_MKT_SOURCES 覆盖构建产物 PROVIDER_ADMISSION 的全部 APPROVED 源（14 个）、无 BLOCKED 源、需凭据标记与登记一致', () => {
+test('名称镜像一致性：ZU_MKT_SOURCES 覆盖构建产物 PROVIDER_ADMISSION 的全部 APPROVED 源、无 BLOCKED 源、需凭据标记与登记一致', () => {
   const engine = require('../plugins/zcode-token-usage-statusbar/market-engine.cjs');
   const m = /var ZU_MKT_SOURCES = \[([\s\S]*?)\];/.exec(SRC);
   assert.ok(m, 'ZU_MKT_SOURCES 表在分片里');
@@ -248,7 +251,7 @@ test('名称镜像一致性：ZU_MKT_SOURCES 覆盖构建产物 PROVIDER_ADMISSI
   let mm;
   while ((mm = re.exec(m[1])) !== null) rows.push([mm[1], mm[2] === 'true']);
   const approved = engine.PROVIDER_ADMISSION.filter((r) => r.admission === 'APPROVED');
-  assert.equal(rows.length, approved.length, '表行数 = APPROVED 源数（14）');
+  assert.equal(rows.length, approved.length, '表行数 = APPROVED 源数');
   const ids = rows.map((r) => r[0]);
   assert.equal(new Set(ids).size, ids.length, '表 id 无重复');
   assert.deepEqual(ids.slice().sort(), approved.map((r) => r.id).slice().sort(), '表 id 集合 = 登记表 APPROVED 集合（无遗漏、无多余）');
@@ -522,7 +525,7 @@ test('文案全过 L()：英文界面输出英文分区与状态文案（V4 状�
   ctx.state.marketSettings = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
   ctx.zuMktSettingsSync(P.panel);
   assert.ok(P.els.status.textContent.includes('Module on'), '英文模块词');
-  assert.ok(P.els.status.textContent.includes('Approved sources 4/14'), '英文准入计数（状态 providers 里 4 个 APPROVED / 表 14 行）');
+  assert.ok(P.els.status.textContent.includes('Approved sources 4/18'), '英文准入计数（状态 providers 里 4 个 APPROVED / 表 18 行；2026-12-16 17 P2 波；加固轮 18）');
   assert.ok(P.els.status.textContent.includes('Credentials set 1/4'), '英文凭据计数（credentialSet 里 tickflow=true、finnhub/jin10/hithink=false）');
   assert.ok(!P.els.status.textContent.includes('模块'), '中文状态词不出现');
   assert.ok(/class="zu-mkt-cred zu-mkt-cred-own" data-zu-mkt-cred-pid="jin10"/.test(ctx.zuMktSettingsHtml()) && ctx.zuMktSettingsHtml().includes('Paste token'), '金十有自己的 Token 行（英文）');
@@ -1121,4 +1124,67 @@ test('[V4-PANEL-CHIPINS] 推送回填：状态文件 chipChoices 驱动「行情
   ctx2.state.marketSettings = { config: cfg, status: {}, statusAt: 1, at: 1 };
   ctx2.zuMktOnPush();
   assert.ok(String(ci2.innerHTML || '').length >= 0, '旧状态文件不炸');
+});
+
+/* ============================ v801 设置面增项：multi 档／芯片模板／持仓盈亏摘要／中性配色 ============================ */
+test('[V4-PANEL-V801] 渲染含 multi/中性档与模板、盈亏两控件；change→patch 两键入组；模板白名单外片段不写入；chip 关时新控件随行禁用', () => {
+  /* (1) 渲染：multi 选项、neutral 选项、模板输入行、盈亏开关行 */
+  const { ctx } = mkctx({});
+  const h = ctx.zuMktSettingsHtml();
+  assert.ok(h.includes('value="multi"') && h.includes('多芯片'), '芯片样式下拉含 multi 档');
+  assert.ok(h.includes('value="neutral"') && h.includes('中性'), '涨跌配色下拉含 neutral 档');
+  assert.ok(h.includes('class="zu-mkt-tpl"') && h.includes('maxlength="120"'), '芯片模板输入行（≤120）');
+  assert.ok(h.includes('{name} {code} {symbol} {price} {change} {changePercent}'), '占位符白名单写进提示文案');
+  assert.ok(h.includes('data-zu-mkt="market_chip_portfolio_summary"'), '持仓盈亏摘要开关行');
+  /* (2) change→patch：multi/neutral/模板/盈亏四键；模板白名单外的 {…} 不写入并给提示 */
+  const P = mkPanel();
+  const E = P.els;
+  const e = mkctx({ docSections: P.docSections, marketSettings: { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 } });
+  E.mode.value = 'multi';
+  e.ctx.zuMktSettingsChange(E.mode);
+  E.color.value = 'neutral';
+  e.ctx.zuMktSettingsChange(E.color);
+  E.tpl.value = '{name} {price}';
+  e.ctx.zuMktSettingsChange(E.tpl);
+  E.tpl.value = '{name} {evil}';
+  e.ctx.zuMktSettingsChange(E.tpl);
+  E.market_chip_portfolio_summary.checked = true;
+  e.ctx.zuMktSettingsChange(E.market_chip_portfolio_summary);
+  const patches = e.calls.requests.filter((r) => r.action === 'market-config-set').map((r) => r.extra.patch);
+  assert.deepEqual(j(patches[0]), { market_chip_mode: 'multi' }, 'multi 档照写');
+  assert.deepEqual(j(patches[1]), { market_color_mode: 'neutral' }, 'neutral 档照写');
+  assert.deepEqual(j(patches[2]), { market_chip_template: '{name} {price}' }, '合法模板整串写入');
+  assert.equal(patches.filter((p) => p && p.market_chip_template !== undefined).length, 1, '白名单外的 {…} 片段不写入');
+  assert.match(E.note.textContent, /占位符/, '非法模板给行内提示');
+  assert.deepEqual(j(patches[3]), { market_chip_portfolio_summary: true }, '盈亏开关写入 market_chip_portfolio_summary');
+  /* (3) 推送回填：multi/neutral/模板/盈亏按配置落控件；chip 关 → 模板与盈亏行禁用（样式行同断言锚） */
+  const P2 = mkPanel();
+  const E2 = P2.els;
+  const cfg2 = defaultConfig();
+  cfg2.market_chip_mode = 'multi';
+  cfg2.market_color_mode = 'neutral';
+  cfg2.market_chip_template = '{name} {changePercent}';
+  cfg2.market_chip_portfolio_summary = true;
+  const e2 = mkctx({ docSections: P2.docSections, marketSettings: { config: cfg2, status: defaultStatus(), statusAt: 1, at: 1 } });
+  e2.ctx.zuMktSettingsSync(P2.panel);
+  assert.equal(E2.mode.value, 'multi', '回填 multi 档');
+  assert.equal(E2.color.value, 'neutral', '回填 neutral 档');
+  assert.equal(E2.tpl.value, '{name} {changePercent}', '回填模板');
+  assert.equal(E2.market_chip_portfolio_summary.checked, true, '回填盈亏开关勾选态');
+  assert.equal(E2.tpl.disabled, false, 'chip 开：模板可用');
+  cfg2.market_chip_enabled = false;
+  const e3 = mkctx({ docSections: P2.docSections, marketSettings: { config: cfg2, status: defaultStatus(), statusAt: 1, at: 1 } });
+  e3.ctx.zuMktSettingsSync(P2.panel);
+  assert.equal(E2.mode.disabled, true, 'chip 关：样式行禁用（既有口径）');
+  assert.equal(E2.tpl.disabled, true, 'chip 关：模板禁用');
+  assert.equal(E2.market_chip_portfolio_summary.disabled, true, 'chip 关：盈亏开关禁用');
+  /* (4) 多 chipins 置灰：multi 档「行情芯片资产」不起作用，与 rotate 同口径 */
+  const P3 = mkPanel();
+  const ci3 = elStub({ cls: 'zu-mkt-sel zu-mkt-chipins', value: '', closestFn: (sel) => (sel === '.zu-mkt' ? P3.root : null) });
+  P3.panel.querySelectorAll = (sel) => (sel === '.zu-mkt-chipins' ? [ci3] : []);
+  const cfg3 = defaultConfig();
+  cfg3.market_chip_mode = 'multi';
+  const e4 = mkctx({ docSections: P3.docSections, marketSettings: { config: cfg3, status: defaultStatus(), statusAt: 1, at: 1 } });
+  e4.ctx.zuMktSettingsSync(P3.panel);
+  assert.equal(ci3.disabled, true, 'multi 档：行情芯片资产禁用（芯片按自选前 3 个出，单选不起作用）');
 });

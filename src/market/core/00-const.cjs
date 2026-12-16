@@ -36,6 +36,21 @@ const MKT_HOSTS = [
   "finnhub.io",
   "mcp.jin10.com",
   "fuyao.aicubes.cn",
+  /* LeekFund 线（LK-06，2026-12-16）：天天基金 F10 族与东财数据中心披露族。
+   * push2.eastmoney.com robots 全站 Disallow（A03 条款审查）→ 永不入册；
+   * fundgz.1234567.com.cn 无条款且逐码形态违反批量前置 → 不入册。
+   * 登记表对应源默认关闭；冒烟 SP-1~6 通过前不转正（specs/market-leekfund-contracts.md LK-06）。 */
+  "fund.eastmoney.com",
+  "fundf10.eastmoney.com",
+  "datacenter-web.eastmoney.com",
+  "fundsuggest.eastmoney.com",
+  /* P2 探测波（2026-12-16）：新浪板块族（SP-7/8 冒烟 PASS、host 无 robots）与东财 f10 现代接口（SP-9，
+   * lsjz 历史净值、需 Referer fundf10——技术要求如实入册，不是许可）。 */
+  "vip.stock.finance.sina.com.cn",
+  "api.fund.eastmoney.com",
+  /* P3 探测波（2026-12-16）：东财牛熊风向标 emdatah5（涨跌家数 GetUpDownData + 热点主题 GetHotTheme，
+   * 受控冒烟 200；robots.txt 404——无禁抓声明，A03 条款口径如实记「无 robots」）。 */
+  "emdatah5.eastmoney.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -61,7 +76,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      // 最大响应体；manifest 更严者从其值
   memoryBudgetBytes: 5 * 1024 * 1024, // L2 + last-good 合计（序列化字节记账）
-  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 16 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 96 },   // fundamental 16→96（LeekFund 线：fund.nav.latest 桶，基金上限 500/页 100 下缓存不再抖动；条目 ~200B，96 项 < 20KB）
   concurrency: { global: 4, perProvider: 2 },
   queueMax: 64,                       // 并发闸排队硬上限（ADR D22）：满即 unavailable+queue-full，不入队无限等
   candidatesMax: 3,
@@ -71,6 +86,12 @@ const MKT_LIMITS = {
   highFreqMax: 12,
   overviewMax: 12,
   customInstrumentsMax: 100,          // V4：用户经在线搜索添加的自定义资产上限（仅标识符，不含行情）
+  fundsMax: 500,                      // LK-04：自定义场外基金条目上限（与旧三类分桶计账）
+  sectorsMax: 300,                    // LK-04：自定义板块条目上限
+  portfoliosMax: 20,                  // LK-08：组合数量上限（portfolio.create 拒绝第 21 个）
+  ledgerHoldingsMax: 200,             // LK-09：单组合持仓上限
+  ledgerTxMax: 10000,                 // LK-09：单组合流水上限
+  ledgerFileMaxBytes: 1024 * 1024,    // LK-09：账本文件字节上限
   watchGroupsMax: 24,                 // V4：自选分组上限（含系统分组「全部」）
   chartBarsMax: 320,                  // V4：日线请求上限（周/月线由日线聚合）
   searchPageMax: 50,                  // V4：目录本地检索单页上限
@@ -112,6 +133,18 @@ const MKT_TTL = {
   newsSearchMs: 10 * 60 * 1000,
   ohlcMs: 10 * 60 * 1000,
   backgroundMultiplier: 4,
+  /* LeekFund 线（LK-11）：估值/净值/板块/披露族。开市感知由 scheduler 的 trading.clock 钩子落实（闭市冻结轮换类）。 */
+  fundEstimateMs: 120 * 1000,
+  /* LK-11/C7：闭市冻结的复查节拍。轮换类被冻结时不采集，但 nextAt 推到 now+该值——开市后 ≤60s 自动恢复；
+   * 时钟判定若有漂移，损害也被这个有限节拍兜住（不会一次性冻结到永远）。 */
+  marketClosedRecheckMs: 60 * 1000,
+  fundNavMs: 6 * 3600 * 1000,
+  sectorListMs: 120 * 1000,
+  sectorFlowMs: 180 * 1000,
+  breadthMs: 60 * 1000,
+  /* 加固轮（2026-12-16）：热点主题慢变快照——5 分钟一拍足够（涨跌家数 breadthMs 60s 沿用）。 */
+  hotThemeMs: 300 * 1000,
+  disclosureMs: 3600 * 1000,
 };
 
 /* 本地日预算（发起即计；UTC+8 自然日 0 点换日；只是本地让位预算，不代表服务端余额）。
@@ -133,6 +166,12 @@ const MKT_DAILY_BUDGET = {
     finnhub: 480,
     twelvedata: 480,
     hithink: 480,        // 官方未公布额度（「以账号授权为准」）：与同类凭据源同一保守硬顶
+    /* LeekFund 线（LK-11，2026-12-16）：预算语义=每 (源×能力×日) 平铺（与既有 limitOf 同构）。
+     * 估值批量前置（契约 §7）下实际用量 ~120/日，余量大；触顶后 UI 显示「今日额度已让位」。 */
+    tiantian: 480,
+    "eastmoney-data": 480,
+    /* 加固轮 emdatah5 波（2026-12-16）：两能力各 60s/300s TTL，实际用量远低；沿用同类免费源保守硬顶。 */
+    "eastmoney-emdatah5": 480,
   },
 };
 
@@ -140,15 +179,31 @@ const MKT_DAILY_BUDGET = {
  * V3 的 9 个 + V4 新增 4 个——macro.series（宏观序列，美国财政部收益率曲线 / FRED）、fundamental.snapshot（基本面快照，
  * 凭据门控）、calendar.trading（上游交易日历交叉核对，凭据门控）、trading.clock（本地经验证交易时钟，零请求）。
  * 本地能力（零请求）：instrument.search（目录检索；online=true 时才并入在线源）、trading.clock。 */
+/* LeekFund 线（LK-05，2026-12-16）：13 个新能力名先行冻结（参数白名单见下），端到端贯通前
+ * 无任何 provider 声明 → 路由 fail-closed 全部 unavailable，不发请求不注册。
+ * forex.bank.rates（BOC 牌价）条款未审，暂不列名。
+ * 加固轮 LK-05 增补（2026-12-16）：market.hotTheme（牛熊风向标热点主题）随 emdatah5 波入册——
+ * P3 受控冒烟实证：goal-evidence/leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-hottheme.txt
+ * （GetHotTheme 200，CategoryCode/CategoryName/CZDF/SecurityCode/SecurityName/SZDF 六字段经上游渲染代码
+ * run-001/S0/upstream-src/dc-nxfxb-index.tsx 确证）；源 eastmoney-emdatah5 同波登记（默认关）。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
   "macro.series", "fundamental.snapshot", "calendar.trading", "trading.clock",
+  "fund.search", "fund.nav.latest", "fund.nav.history", "fund.estimate",
+  "fund.ranking", "fund.profile", "fund.holdings",
+  "sector.list", "sector.members", "sector.flow",
+  "market.breadth", "instrument.flow", "disclosure.list",
+  "market.hotTheme",
 ];
 const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
 /* 不出网的本地能力：不建路由、不计预算，登记表不为其列源。instrument.search 是「本地优先 + 在线扇出」的
  * 混合能力：目录检索恒本地零请求，只有 params.online=true 才逐个在册在线源各发一次。 */
 const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
+/* LK-11/C7（2026-12-16）：轮换类能力族——目标市场全部闭市时冻结 due 采集（订阅保留、开市自动恢复，
+ * marketClosedRecheckMs 节拍兜底复查）。披露类（fund.nav.latest / disclosure.list / calendar / news / quote 族）
+ * 不在族内，闭市照常按披露 TTL 采集。 */
+const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow", "market.hotTheme"];
 
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
 const MKT_QUERY_PARAMS = {
@@ -203,6 +258,73 @@ const MKT_QUERY_PARAMS = {
   },
   "trading.clock": {
     exchange: { type: "string", max: 12 },                              // V4：指定交易所时附该所时钟与上游交叉核对
+  },
+  /* LeekFund 线（契约 §2，2026-12-16）：参数白名单随能力名一并冻结。 */
+  "fund.search": {
+    keyword: { type: "string", min: 1, max: 32, required: true },
+    limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 2000 },
+    online: { type: "bool" },
+  },
+  "fund.nav.latest": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+  },
+  "fund.nav.history": {
+    instrumentId: { type: "string", max: 128, required: true },
+    from: { type: "string", max: 10 },                                   // YYYY-MM-DD，跨度 ≤3 年由服务层裁决
+    to: { type: "string", max: 10 },
+    limit: { type: "int", min: 1, max: 1000 },
+  },
+  "fund.estimate": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+  },
+  "fund.ranking": {
+    category: { type: "enum", values: ["all", "stock", "bond", "hybrid", "index", "qdii", "money"] },
+    period: { type: "enum", values: ["1w", "1m", "3m", "6m", "1y", "2y", "3y", "ytd"] },
+    sort: { type: "enum", values: ["desc", "asc"] },
+    fundType: { type: "string", max: 16 },
+    limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 2000 },
+  },
+  "fund.profile": {
+    instrumentId: { type: "string", max: 128, required: true },
+  },
+  "fund.holdings": {
+    instrumentId: { type: "string", max: 128, required: true },
+    limit: { type: "int", min: 1, max: 50 },
+  },
+  "sector.list": {
+    taxonomy: { type: "string", max: 12 },
+    type: { type: "enum", values: ["industry", "concept", "region", "all"] },
+    limit: { type: "int", min: 1, max: 100 },
+    offset: { type: "int", min: 0, max: 2000 },
+  },
+  "sector.members": {
+    instrumentId: { type: "string", max: 128, required: true },
+    limit: { type: "int", min: 1, max: 100 },
+    offset: { type: "int", min: 0, max: 10000 },
+  },
+  "sector.flow": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+    window: { type: "enum", values: ["today", "5d"] },
+  },
+  "market.breadth": {
+    market: { type: "enum", values: ["CN"] },
+  },
+  /* 加固轮（2026-12-16）：热点主题——limit 1–50 缺省 20（服务层钳制；上游无分页参数证据，切片本地做）。 */
+  "market.hotTheme": {
+    limit: { type: "int", min: 1, max: 50 },
+  },
+  "instrument.flow": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+    window: { type: "enum", values: ["today", "5d"] },
+  },
+  "disclosure.list": {
+    list: { type: "enum", values: ["lhb", "dazong", "rzrq", "gaoguan", "xingu", "zengfa", "peigu", "report"], required: true },
+    date: { type: "string", max: 10 },
+    instrumentId: { type: "string", max: 128 },
+    limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 10000 },
   },
 };
 

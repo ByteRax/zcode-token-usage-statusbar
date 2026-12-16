@@ -12048,6 +12048,11 @@ var ZU_MKT_SOURCES = [
   ["builtin-calendar", "内置央行日程", "Builtin central-bank calendar", false],
   ["tickflow", "TickFlow", "TickFlow", true],
   ["finnhub", "Finnhub", "Finnhub", true],
+   
+  ["tiantian", "天天基金", "Tiantian Fund", false],
+  ["sina-boards", "新浪板块", "Sina Boards", false],   
+  ["eastmoney-data", "东财数据中心", "Eastmoney Data", false],
+  ["eastmoney-emdatah5", "东财牛熊风向标", "Eastmoney Bull-Bear", false],    
 ];
 
 
@@ -12065,8 +12070,17 @@ var ZU_MKT_CRED_TOKEN_MAX = 4096;
 
 
 var ZU_MKT_CRED_TOKEN_RE = /^[\x21-\x7e]+$/;
-var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];
-var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "rotate", "hidden"];   
+var ZU_MKT_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_portfolio_summary"];
+var ZU_MKT_CHIP_MODES = ["compact", "fixed", "detail", "multi", "rotate", "hidden"];   
+
+
+var ZU_MKT_CHIP_TPL_FIELDS = ["name", "code", "symbol", "price", "change", "changePercent"];
+var ZU_MKT_CHIP_TPL_MAX = 120;
+function zuMktChipTplClean(s) {
+  return String(s == null ? "" : s).replace(/\{[^{}]*\}/g, function (frag) {
+    return ZU_MKT_CHIP_TPL_FIELDS.indexOf(frag.slice(1, -1)) >= 0 ? frag : "";
+  }).slice(0, ZU_MKT_CHIP_TPL_MAX);
+}
 var zuMktGetAt = 0;         
 var zuMktNeedRestart = false;   
 var zuMktAlive = null;      
@@ -12155,13 +12169,21 @@ function zuMktSettingsHtml() {
     L("输入框行情芯片", "Composer market chip"),
     L("在输入框工具行显示行情芯片。", "Shows the market chip on the composer toolbar."));
   h += zuMktSetRow('<select class="zu-mkt-sel zu-mkt-mode" aria-label="' + L("芯片样式", "Market chip style") + '">' +
-    '<option value="compact">' + L("极简（只价格）", "Minimal (price only)") + '</option><option value="fixed">' + L("标准（价格＋涨跌幅）", "Standard (price + change)") + '</option><option value="detail">' + L("详情（加高低）", "Detailed (adds high/low)") + '</option><option value="rotate">' + L("轮播（已关注资产）", "Rotate (watched assets)") + '</option><option value="hidden">' + L("隐藏", "Hidden") + '</option></select>',
+    '<option value="compact">' + L("极简（只价格）", "Minimal (price only)") + '</option><option value="fixed">' + L("标准（价格＋涨跌幅）", "Standard (price + change)") + '</option><option value="detail">' + L("详情（加高低）", "Detailed (adds high/low)") + '</option><option value="multi">' + L("多芯片（容量 3）", "Multi (up to 3)") + '</option><option value="rotate">' + L("轮播（已关注资产）", "Rotate (watched assets)") + '</option><option value="hidden">' + L("隐藏", "Hidden") + '</option></select>',
     L("芯片样式", "Market chip style"),
-    L("极简只显价格；标准＝价格＋涨跌幅；详情再加当日高低，一行放不下自动回落标准；轮播＝按自选顺序每 10 秒换一个已关注资产（自选为空时只显芯片品种）；隐藏即不占位（等同于关掉上方开关）。", "Minimal shows price only; standard adds the change; detailed adds the day's high/low and falls back to standard when it does not fit; rotate cycles through your watchlist every 10 seconds (shows the picked asset when the watchlist is empty); hidden reserves no space (same as the switch above)."));
+    L("极简只显价格；标准＝价格＋涨跌幅；详情再加当日高低，一行放不下自动回落标准；多芯片按模板一次显示最多 3 个已关注资产（放不下收成 +N 进悬停提示）；轮播＝按自选顺序每 10 秒换一个已关注资产（自选为空时只显芯片品种）；隐藏即不占位（等同于关掉上方开关）。", "Minimal shows price only; standard adds the change; detailed adds the day's high/low and falls back to standard when it does not fit; multi shows up to 3 watched assets at once using the template below (overflow collapses into a +N tooltip); rotate cycles through your watchlist every 10 seconds (shows the picked asset when the watchlist is empty); hidden reserves no space (same as the switch above)."));
+  
+
+  h += zuMktSetRow('<input type="text" class="zu-mkt-tpl" maxlength="120" placeholder="{name} {price} {changePercent}" aria-label="' + L("芯片模板", "Chip template") + '" spellcheck="false">',
+    L("芯片模板", "Chip template"),
+    L("多芯片档的显示模板；占位符只支持 {name} {code} {symbol} {price} {change} {changePercent}，其它 {…} 片段保存时删除，最长 120 字。", "Display template for the multi mode; placeholders are limited to {name} {code} {symbol} {price} {change} {changePercent}; other {…} fragments are dropped on save, 120 chars max."));
+  h += zuMktSetRow('<input type="checkbox" class="zu-mkt-b" data-zu-mkt="market_chip_portfolio_summary">',
+    L("芯片持仓盈亏摘要", "Chip portfolio P/L summary"),
+    L("开启后行情芯片附带组合盈亏摘要；隐私模式开启时不显示金额。", "Adds the portfolio P/L summary to the market chip; amounts are hidden while privacy mode is on."));
   h += zuMktSetRow('<select class="zu-mkt-sel zu-mkt-color" aria-label="' + L("涨跌配色", "Up/down colors") + '">' +
-    '<option value="cn">' + L("红涨绿跌（中）", "Red up, green down (CN)") + '</option><option value="intl">' + L("绿涨红跌（国际）", "Green up, red down (intl)") + '</option></select>',
+    '<option value="cn">' + L("红涨绿跌（中）", "Red up, green down (CN)") + '</option><option value="intl">' + L("绿涨红跌（国际）", "Green up, red down (intl)") + '</option><option value="neutral">' + L("中性（不着色）", "Neutral (no coloring)") + '</option></select>',
     L("涨跌配色", "Up/down colors"),
-    L("中国习惯红涨绿跌，国际习惯绿涨红跌。", "Chinese convention colors gains red; international convention colors them green."));
+    L("中国习惯红涨绿跌，国际习惯绿涨红跌；中性档涨跌不着色，只靠符号与文字区分，热力图也用中性梯度。", "Chinese convention colors gains red; international convention colors them green; neutral colors nothing — signs and words carry the direction and the heatmap turns to a neutral gradient."));
   h += zuMktSetRow('<input type="number" class="zu-mkt-num" min="30" max="120" step="1" inputmode="numeric" aria-label="' + L("芯片刷新间隔（秒）", "Market chip refresh interval (seconds)") + '">',
     L("芯片刷新间隔（秒）", "Market chip refresh interval (seconds)"),
     L("行情芯片的刷新间隔，30–120 秒。", "How often the market chip refreshes, 30–120 seconds."));
@@ -12545,7 +12567,7 @@ function zuMktSettingsChange(el) {
     return true;
   }
   if (el.classList.contains("zu-mkt-color")) {
-    if (el.value === "cn" || el.value === "intl") zuMktSet({ market_color_mode: el.value }, el);
+    if (el.value === "cn" || el.value === "intl" || el.value === "neutral") zuMktSet({ market_color_mode: el.value }, el);    
     return true;
   }
   if (el.classList.contains("zu-mkt-num")) {
@@ -12559,6 +12581,20 @@ function zuMktSettingsChange(el) {
     n = Math.min(120, Math.max(30, n));
     el.value = String(n);
     zuMktSet({ market_refresh_base_seconds: n }, el);
+    return true;
+  }
+  if (el.classList.contains("zu-mkt-tpl")) {
+    
+
+    var rawTpl = String(el.value == null ? "" : el.value);
+    var cleanTpl = zuMktChipTplClean(rawTpl);
+    if (rawTpl !== cleanTpl) {
+      if (cfg && typeof cfg.market_chip_template === "string") el.value = cfg.market_chip_template;
+      zuMktNoteShow(L("模板只支持占位符 {name} {code} {symbol} {price} {change} {changePercent}，其它片段已丢弃", "Template placeholders are limited to {name} {code} {symbol} {price} {change} {changePercent}; other fragments were dropped"), true);
+      zuMktSyncOpen();
+      return true;
+    }
+    zuMktSet({ market_chip_template: cleanTpl }, el);
     return true;
   }
   if (el.classList.contains("zu-mkt-chipins")) {
@@ -12669,9 +12705,20 @@ function zuMktSettingsSync(panelEl) {
     setOff(modes[i], !chipOn);
   }
   var rotateMode = !!(cfg && cfg.market_chip_mode === "rotate");
+  var multiMode = !!(cfg && cfg.market_chip_mode === "multi");   
+   
+  var tpls = q(".zu-mkt-tpl");
+  for (i = 0; i < tpls.length; i++) {
+    setOff(tpls[i], !chipOn);
+    if (actEl === tpls[i]) continue;
+    if (cfg && typeof cfg.market_chip_template === "string") { try { tpls[i].value = cfg.market_chip_template; } catch (eV4) { } }
+  }
+   
+  var pnls = q('[data-zu-mkt="market_chip_portfolio_summary"]');
+  for (i = 0; i < pnls.length; i++) setOff(pnls[i], !chipOn);
   var colors = q(".zu-mkt-color");
   for (i = 0; i < colors.length; i++) {
-    if (cfg && (cfg.market_color_mode === "cn" || cfg.market_color_mode === "intl")) { try { colors[i].value = cfg.market_color_mode; } catch (eV2) { } }
+    if (cfg && (cfg.market_color_mode === "cn" || cfg.market_color_mode === "intl" || cfg.market_color_mode === "neutral")) { try { colors[i].value = cfg.market_color_mode; } catch (eV2) { } }
   }
   var nums = q(".zu-mkt-num");
   for (i = 0; i < nums.length; i++) {
@@ -12681,7 +12728,7 @@ function zuMktSettingsSync(panelEl) {
   var chipins = q(".zu-mkt-chipins");
   for (i = 0; i < chipins.length; i++) {
     var ciEl = chipins[i];
-    setOff(ciEl, !chipOn || rotateMode);    
+    setOff(ciEl, !chipOn || rotateMode || multiMode);    
     if (actEl === ciEl) continue;    
     var stCh = (typeof state !== "undefined" && state && state.marketSettings && state.marketSettings.status) || null;
     var choices = (stCh && Array.isArray(stCh.chipChoices)) ? stCh.chipChoices : [];
@@ -71720,7 +71767,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v805";   // v802 old → v805 new（v803/v804 被并行线占用跳号；宿主状态胶囊行缺席时自建同位行——干净会话「并入状态胶囊行」不再回退输入框底部悬浮，观感同原生并入；宿主行出现即升格并撤自建行）
+    var VERSION = "v808";   // v805 old → v808 new（v806/v807 本线占用；合并 main v805 后保持 v808——加固轮 emdatah5 波：数据源表增 eastmoney-emdatah5 行，牛熊风向标冒烟留证、默认关）
     
 
 

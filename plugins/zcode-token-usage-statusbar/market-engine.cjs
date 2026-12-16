@@ -36,6 +36,21 @@ const MKT_HOSTS = [
   "finnhub.io",
   "mcp.jin10.com",
   "fuyao.aicubes.cn",
+  
+
+
+
+  "fund.eastmoney.com",
+  "fundf10.eastmoney.com",
+  "datacenter-web.eastmoney.com",
+  "fundsuggest.eastmoney.com",
+  
+
+  "vip.stock.finance.sina.com.cn",
+  "api.fund.eastmoney.com",
+  
+
+  "emdatah5.eastmoney.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -61,7 +76,7 @@ const MKT_LIMITS = {
   urlMax: 512,
   maxBodyBytes: 2 * 1024 * 1024,      
   memoryBudgetBytes: 5 * 1024 * 1024, 
-  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 16 },
+  l2Max: { quote: 128, intraday: 32, ohlc: 32, calendar: 4, news: 8, newsPageItems: 200, macro: 16, fundamental: 96 },   
   concurrency: { global: 4, perProvider: 2 },
   queueMax: 64,                       
   candidatesMax: 3,
@@ -71,6 +86,12 @@ const MKT_LIMITS = {
   highFreqMax: 12,
   overviewMax: 12,
   customInstrumentsMax: 100,          
+  fundsMax: 500,                      
+  sectorsMax: 300,                    
+  portfoliosMax: 20,                  
+  ledgerHoldingsMax: 200,             
+  ledgerTxMax: 10000,                 
+  ledgerFileMaxBytes: 1024 * 1024,    
   watchGroupsMax: 24,                 
   chartBarsMax: 320,                  
   searchPageMax: 50,                  
@@ -112,6 +133,18 @@ const MKT_TTL = {
   newsSearchMs: 10 * 60 * 1000,
   ohlcMs: 10 * 60 * 1000,
   backgroundMultiplier: 4,
+   
+  fundEstimateMs: 120 * 1000,
+  
+
+  marketClosedRecheckMs: 60 * 1000,
+  fundNavMs: 6 * 3600 * 1000,
+  sectorListMs: 120 * 1000,
+  sectorFlowMs: 180 * 1000,
+  breadthMs: 60 * 1000,
+   
+  hotThemeMs: 300 * 1000,
+  disclosureMs: 3600 * 1000,
 };
 
 
@@ -133,8 +166,21 @@ const MKT_DAILY_BUDGET = {
     finnhub: 480,
     twelvedata: 480,
     hithink: 480,        
+    
+
+    tiantian: 480,
+    "eastmoney-data": 480,
+     
+    "eastmoney-emdatah5": 480,
   },
 };
+
+
+
+
+
+
+
 
 
 
@@ -144,11 +190,20 @@ const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
   "macro.series", "fundamental.snapshot", "calendar.trading", "trading.clock",
+  "fund.search", "fund.nav.latest", "fund.nav.history", "fund.estimate",
+  "fund.ranking", "fund.profile", "fund.holdings",
+  "sector.list", "sector.members", "sector.flow",
+  "market.breadth", "instrument.flow", "disclosure.list",
+  "market.hotTheme",
 ];
 const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
 
 
 const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
+
+
+
+const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow", "market.hotTheme"];
 
  
 const MKT_QUERY_PARAMS = {
@@ -203,6 +258,73 @@ const MKT_QUERY_PARAMS = {
   },
   "trading.clock": {
     exchange: { type: "string", max: 12 },                              
+  },
+   
+  "fund.search": {
+    keyword: { type: "string", min: 1, max: 32, required: true },
+    limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 2000 },
+    online: { type: "bool" },
+  },
+  "fund.nav.latest": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+  },
+  "fund.nav.history": {
+    instrumentId: { type: "string", max: 128, required: true },
+    from: { type: "string", max: 10 },                                   
+    to: { type: "string", max: 10 },
+    limit: { type: "int", min: 1, max: 1000 },
+  },
+  "fund.estimate": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+  },
+  "fund.ranking": {
+    category: { type: "enum", values: ["all", "stock", "bond", "hybrid", "index", "qdii", "money"] },
+    period: { type: "enum", values: ["1w", "1m", "3m", "6m", "1y", "2y", "3y", "ytd"] },
+    sort: { type: "enum", values: ["desc", "asc"] },
+    fundType: { type: "string", max: 16 },
+    limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 2000 },
+  },
+  "fund.profile": {
+    instrumentId: { type: "string", max: 128, required: true },
+  },
+  "fund.holdings": {
+    instrumentId: { type: "string", max: 128, required: true },
+    limit: { type: "int", min: 1, max: 50 },
+  },
+  "sector.list": {
+    taxonomy: { type: "string", max: 12 },
+    type: { type: "enum", values: ["industry", "concept", "region", "all"] },
+    limit: { type: "int", min: 1, max: 100 },
+    offset: { type: "int", min: 0, max: 2000 },
+  },
+  "sector.members": {
+    instrumentId: { type: "string", max: 128, required: true },
+    limit: { type: "int", min: 1, max: 100 },
+    offset: { type: "int", min: 0, max: 10000 },
+  },
+  "sector.flow": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+    window: { type: "enum", values: ["today", "5d"] },
+  },
+  "market.breadth": {
+    market: { type: "enum", values: ["CN"] },
+  },
+   
+  "market.hotTheme": {
+    limit: { type: "int", min: 1, max: 50 },
+  },
+  "instrument.flow": {
+    instrumentIds: { type: "ids", min: 1, max: 32, required: true },
+    window: { type: "enum", values: ["today", "5d"] },
+  },
+  "disclosure.list": {
+    list: { type: "enum", values: ["lhb", "dazong", "rzrq", "gaoguan", "xingu", "zengfa", "peigu", "report"], required: true },
+    date: { type: "string", max: 10 },
+    instrumentId: { type: "string", max: 128 },
+    limit: { type: "int", min: 1, max: 50 },
+    offset: { type: "int", min: 0, max: 10000 },
   },
 };
 
@@ -729,11 +851,16 @@ const MKT_CUSTOM_INSTRUMENTS = Object.create(null);
 function mktNormalizeCustomInstrument(raw) {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const id = typeof raw.id === "string" ? raw.id : "";
-  const m = /^(commodity|futures|fx|crypto|index|equity|etf):([A-Za-z0-9]{1,12}):([A-Za-z0-9._-]{1,24})$/.exec(id);
+  const m = /^(commodity|futures|fx|crypto|index|equity|etf|fund|sector):([A-Za-z0-9]{1,12}):([A-Za-z0-9._-]{1,32})$/.exec(id);
   if (!m || mktIsOwn(MKT_INSTRUMENT_BY_ID, id)) return null;             
   const assetType = m[1];
   const market = m[2];
   const symbol = m[3];
+   
+  if (assetType === "fund" && !/^\d{6}$/.test(symbol)) return null;
+  
+
+  if (assetType === "sector" && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(symbol)) return null;
   const nameZh = typeof raw.name === "string" ? raw.name.trim() : (raw.name && typeof raw.name.zh === "string" ? raw.name.zh.trim() : "");
   const nameEn = raw.name && typeof raw.name.en === "string" && raw.name.en.trim() !== "" ? raw.name.en.trim() : nameZh;
   if (!nameZh || nameZh.length > 40 || nameEn.length > 60) return null;
@@ -759,9 +886,11 @@ function mktNormalizeCustomInstrument(raw) {
     exchange,
     timezone: tz,
     currency,
-    quoteUnit: assetType === "fx" ? "rate" : assetType === "index" ? "点" : currency,   
+    
+
+    quoteUnit: assetType === "fx" ? "rate" : assetType === "index" || assetType === "sector" ? "点" : assetType === "fund" ? null : currency,
     kind: assetType,
-    group: assetType,
+    group: assetType === "sector" ? "board" : assetType,
     region: market,
     precision: 4,
     providerSymbols: clean,
@@ -2492,6 +2621,1142 @@ function mktAlertHmStr(mins) {
 
 
 
+
+"use strict";
+
+
+
+const MKT_FUND_ID_RE = /^fund:CN:([0-9]{6})$/;
+
+function mktFundCodeOf(instrumentId) {
+  const m = MKT_FUND_ID_RE.exec(String(instrumentId == null ? "" : instrumentId));
+  return m ? m[1] : null;
+}
+
+ 
+function mktFundDateOf(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v == null ? "" : v).trim());
+  if (!m) return null;
+  const ts = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(ts).toISOString().slice(0, 10) === m[1] + "-" + m[2] + "-" + m[3] ? m[1] + "-" + m[2] + "-" + m[3] : null;
+}
+
+
+
+function mktNormalizeFundNav(nav) {
+  const o = nav == null ? {} : nav;
+  const pub = mktNum(o.navPublishedAt);
+  return {
+    instrumentId: o.instrumentId == null ? null : String(o.instrumentId),
+    navDate: mktFundDateOf(o.navDate),
+    navPublishedAt: pub == null ? null : Math.floor(pub),
+    unitNav: mktNum(o.unitNav),
+    accumulatedNav: mktNum(o.accumulatedNav),
+    per10kYield: mktNum(o.per10kYield),
+    sevenDayAnnualized: mktNum(o.sevenDayAnnualized),
+    currency: o.currency == null ? null : String(o.currency),
+  };
+}
+
+ 
+function mktFundManagerList(v) {
+  if (!Array.isArray(v)) return null;
+  const out = [];
+  for (const x of v) {
+    const s = String(x == null ? "" : x).trim();
+    if (s !== "") out.push(s);
+  }
+  return out.length ? out : null;
+}
+
+
+
+
+function mktNormalizeFundProfile(p) {
+  const o = p == null ? {} : p;
+  return {
+    instrumentId: o.instrumentId == null ? null : String(o.instrumentId),
+    manager: o.manager == null ? null : String(o.manager).trim() === "" ? null : String(o.manager).trim(),
+    establishedDate: mktFundDateOf(o.establishedDate),
+    fundType: o.fundType == null ? null : String(o.fundType).trim() === "" ? null : String(o.fundType).trim(),
+    scale: mktNum(o.scale),
+    scaleAsOf: mktFundDateOf(o.scaleAsOf),
+    mgmtFeeRate: mktNum(o.mgmtFeeRate),
+    custodyFeeRate: mktNum(o.custodyFeeRate),
+    riskLevel: o.riskLevel == null ? null : String(o.riskLevel).trim() === "" ? null : String(o.riskLevel).trim(),
+    managers: mktFundManagerList(o.managers),
+    currency: o.currency == null ? null : String(o.currency),
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+ 
+
+const LEDGER_SCHEMA_ID = "raxbox.market.portfolio/1";
+const LEDGER_SCHEMA_VERSION = 1;
+const LEDGER_PORTFOLIOS_MAX = 20;            
+const LEDGER_POSITIONS_MAX = 200;            
+const LEDGER_TX_MAX_PER_PORTFOLIO = 10000;   
+const LEDGER_DOC_BYTES_MAX = 1048576;        
+const LEDGER_SCALE = 100000000n;             
+const LEDGER_NAV_DIGITS = 4;                 
+const LEDGER_AMOUNT_DIGITS = 8;              
+
+const LEDGER_TX_TYPES = [
+  "OPENING", "BUY", "SELL", "SUBSCRIBE", "REDEEM", "DIVIDEND_CASH",
+  "DIVIDEND_REINVEST", "SPLIT", "FEE", "ADJUST", "REVERSAL",
+];
+const LEDGER_TX_UNSUPPORTED_TYPES = ["MERGE", "TRANSFER", "DEPOSIT", "WITHDRAW"];
+const LEDGER_INSTRUMENT_SCOPES = ["equity", "etf", "fund"];   
+
+ 
+const LEDGER_NAV_UNIT_PRICE_TYPES = Object.assign(Object.create(null), {
+  SUBSCRIBE: true, REDEEM: true, DIVIDEND_REINVEST: true,
+});
+
+ 
+const LEDGER_TX_FIELDS = Object.assign(Object.create(null), {
+  id: true, portfolioId: true, instrumentId: true, type: true, status: true,
+  tradeDate: true, effectiveDate: true, confirmedAt: true,
+  quantityDecimal: true, unitPriceDecimal: true, grossDecimal: true, feeDecimal: true,
+  currency: true, fxRateDecimal: true, fxDate: true, fxSource: true,
+  note: true, externalId: true, supersedesId: true, createdAt: true,
+});
+const LEDGER_PORTFOLIO_FIELDS = Object.assign(Object.create(null), {
+  id: true, name: true, baseCurrency: true, createdAt: true, costingMethod: true,
+});
+
+ 
+
+const PF_RE = /^(-?)(0|[1-9]\d{0,11})(?:\.(\d+))?$/;   
+
+
+
+
+function pfParse(str, digits, signed) {
+  if (typeof str !== "string" || str.length > 24) return null;
+  const m = PF_RE.exec(str);
+  if (m == null) return null;
+  const neg = m[1] === "-";
+  const frac = m[3];
+  if (frac != null && frac.length > digits) return null;
+  if (neg) {
+    if (!signed) return null;
+    if (!/[1-9]/.test(m[2] + (frac == null ? "" : frac))) return null;   
+  }
+  const fracLen = frac == null ? 0 : frac.length;
+  const pad = (frac == null ? "" : frac) + "0".repeat(digits - fracLen);   
+  const v = BigInt(m[2] + pad);
+  return neg ? -v : v;
+}
+
+ 
+function pfFormat(v) {
+  const a = v < 0n ? -v : v;
+  const i = a / LEDGER_SCALE;
+  const f = a % LEDGER_SCALE;
+  let s;
+  if (f === 0n) {
+    s = i.toString();
+  } else {
+    s = i.toString() + "." + f.toString().padStart(LEDGER_AMOUNT_DIGITS, "0").replace(/0+$/, "");
+  }
+  return (v < 0n && a !== 0n) ? "-" + s : s;
+}
+
+function pfNeg(v) { return -v; }
+function pfAdd(a, b) { return a + b; }
+function pfSub(a, b) { return a - b; }
+function pfCmp(a, b) { return a < b ? -1 : (a > b ? 1 : 0); }
+
+ 
+function pfMul(a, b) {
+  const neg = (a < 0n) !== (b < 0n);
+  const x = a < 0n ? -a : a;
+  const y = b < 0n ? -b : b;
+  const r = (x * y + LEDGER_SCALE / 2n) / LEDGER_SCALE;
+  return neg ? -r : r;
+}
+
+ 
+function pfDivRound(a, b) {
+  if (b === 0n) return null;
+  const neg = (a < 0n) !== (b < 0n);
+  const x = a < 0n ? -a : a;
+  const y = b < 0n ? -b : b;
+  const num = x * LEDGER_SCALE;
+  const r = (2n * num + y) / (2n * y);
+  return neg ? -r : r;
+}
+
+ 
+function pfAmt(str) { return str == null ? null : pfParse(str, LEDGER_AMOUNT_DIGITS, false); }
+function pfNav(str) {
+  if (str == null) return null;
+  const v4 = pfParse(str, LEDGER_NAV_DIGITS, false);
+  return v4 == null ? null : v4 * 10000n;   
+}
+
+
+
+function mktLedgerParseDecimal(str, digits, allowNegative) {
+  return pfParse(str, digits == null ? LEDGER_AMOUNT_DIGITS : digits, allowNegative === true);
+}
+function mktLedgerFormatDecimal(v) { return pfFormat(v); }
+function mktLedgerAdd(a, b) { return pfAdd(a, b); }
+function mktLedgerSub(a, b) { return pfSub(a, b); }
+function mktLedgerCmp(a, b) { return pfCmp(a, b); }
+function mktLedgerMul(a, b) { return pfMul(a, b); }
+function mktLedgerDivRound(a, b) { return pfDivRound(a, b); }
+
+ 
+
+function lfIsId(s) { return typeof s === "string" && /^[0-9A-Za-z._-]{1,64}$/.test(s); }
+ 
+function lfIsDate(s) {
+  if (typeof s !== "string") return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return d <= dim;
+}
+
+
+
+function lfIsTimestamp(s) {
+  if (typeof s !== "string") return false;
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?Z$/.exec(s);
+  if (!m) return false;
+  if (!lfIsDate(m[1])) return false;
+  const hh = Number(m[2]);
+  const mi = Number(m[3]);
+  const ss = Number(m[4]);
+  return hh <= 23 && mi <= 59 && ss <= 59;
+}
+function lfIsShortStr(s, max) { return typeof s === "string" && s.length >= 1 && s.length <= max; }
+function lfIsCurrency(s) { return typeof s === "string" && /^[A-Za-z]{3}$/.test(s); }
+
+
+
+function lfCheckInstrumentId(raw) {
+  if (raw == null) return { ok: false, code: "invalid-input", detail: "instrumentId" };
+  const s = String(raw);
+  if (s.length > 96) return { ok: false, code: "invalid-input", detail: "instrumentId" };
+  for (let i = 0; i < LEDGER_INSTRUMENT_SCOPES.length; i++) {
+    if (s.indexOf(LEDGER_INSTRUMENT_SCOPES[i] + ":") === 0) return { ok: true, id: s };
+  }
+  if (/^[A-Za-z][A-Za-z0-9]*:/.test(s)) return { ok: false, code: "unsupported", detail: "ledger-scope" };
+  return { ok: false, code: "invalid-input", detail: "instrumentId" };
+}
+
+ 
+function lfMustNull(tx, names) {
+  for (let i = 0; i < names.length; i++) {
+    if (tx[names[i]] != null) return names[i];
+  }
+  return null;
+}
+
+ 
+
+
+
+
+function mktLedgerValidateTx(raw) {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, code: "invalid-input", detail: "tx" };
+  }
+  if (!lfIsId(raw.id)) return { ok: false, code: "invalid-input", detail: "id" };
+  if (!lfIsId(raw.portfolioId)) return { ok: false, code: "invalid-input", detail: "portfolioId" };
+  const type = raw.type;
+  if (typeof type !== "string") return { ok: false, code: "invalid-input", detail: "type" };
+  if (LEDGER_TX_TYPES.indexOf(type) < 0) {
+    return { ok: false, code: "unsupported", detail: "type", txId: raw.id };
+  }
+  if (!lfIsCurrency(raw.currency)) return { ok: false, code: "invalid-input", detail: "currency", txId: raw.id };
+  if (!lfIsDate(raw.tradeDate)) return { ok: false, code: "invalid-input", detail: "tradeDate", txId: raw.id };
+  if (raw.effectiveDate != null && !lfIsDate(raw.effectiveDate)) {
+    return { ok: false, code: "invalid-input", detail: "effectiveDate", txId: raw.id };
+  }
+  if (!lfIsTimestamp(raw.createdAt)) return { ok: false, code: "invalid-input", detail: "createdAt", txId: raw.id };
+  if (raw.confirmedAt != null && !lfIsTimestamp(raw.confirmedAt)) {
+    return { ok: false, code: "invalid-input", detail: "confirmedAt", txId: raw.id };
+  }
+  if (raw.fxDate != null && !lfIsDate(raw.fxDate)) {
+    return { ok: false, code: "invalid-input", detail: "fxDate", txId: raw.id };
+  }
+  if (raw.fxSource != null && !lfIsShortStr(raw.fxSource, 32)) {
+    return { ok: false, code: "invalid-input", detail: "fxSource", txId: raw.id };
+  }
+  if (raw.note != null && !lfIsShortStr(raw.note, 200)) {
+    return { ok: false, code: "invalid-input", detail: "note", txId: raw.id };
+  }
+  if (raw.externalId != null && !lfIsShortStr(raw.externalId, 120)) {
+    return { ok: false, code: "invalid-input", detail: "externalId", txId: raw.id };
+  }
+   
+  let fx = null;
+  if (raw.fxRateDecimal != null) {
+    fx = pfAmt(raw.fxRateDecimal);
+    if (fx == null || fx <= 0n) return { ok: false, code: "invalid-input", detail: "fxRateDecimal", txId: raw.id };
+  }
+
+  const navPrice = LEDGER_NAV_UNIT_PRICE_TYPES[type] === true;   
+  const priceDigits = navPrice ? LEDGER_NAV_DIGITS : LEDGER_AMOUNT_DIGITS;
+
+  let qty = null;
+  if (raw.quantityDecimal != null) {
+    qty = pfParse(raw.quantityDecimal, LEDGER_AMOUNT_DIGITS, type === "REVERSAL");
+    if (qty == null) return { ok: false, code: "invalid-input", detail: "quantityDecimal", txId: raw.id };
+  }
+  let gross = null;
+  if (raw.grossDecimal != null) {
+    gross = pfParse(raw.grossDecimal, LEDGER_AMOUNT_DIGITS, type === "REVERSAL");
+    if (gross == null) return { ok: false, code: "invalid-input", detail: "grossDecimal", txId: raw.id };
+  }
+  let fee = null;
+  if (raw.feeDecimal != null) {
+    fee = pfParse(raw.feeDecimal, LEDGER_AMOUNT_DIGITS, type === "REVERSAL");
+    if (fee == null) return { ok: false, code: "invalid-input", detail: "feeDecimal", txId: raw.id };
+  }
+  let price = null;
+  if (raw.unitPriceDecimal != null) {
+    price = pfParse(raw.unitPriceDecimal, priceDigits, false);
+    if (price == null) return { ok: false, code: "invalid-input", detail: "unitPriceDecimal", txId: raw.id };
+  }
+
+  let instrumentId = null;
+  if ((type !== "FEE" && type !== "REVERSAL") || raw.instrumentId != null) {
+    const ck = lfCheckInstrumentId(raw.instrumentId);
+    if (!ck.ok) return { ok: false, code: ck.code, detail: ck.detail, txId: raw.id };
+    instrumentId = ck.id;
+  }
+
+   
+  let status = null;
+  if (type === "SUBSCRIBE" || type === "REDEEM") {
+    status = raw.status;
+    if (status !== "PENDING" && status !== "CONFIRMED") {
+      return { ok: false, code: "invalid-input", detail: "status", txId: raw.id };
+    }
+  } else if (raw.status != null) {
+    return { ok: false, code: "invalid-input", detail: "status", txId: raw.id };
+  }
+
+  
+
+  let supersedesId = null;
+  if (type === "REVERSAL") {
+    if (!lfIsId(raw.supersedesId)) return { ok: false, code: "invalid-input", detail: "supersedesId", txId: raw.id };
+    supersedesId = raw.supersedesId;
+    if (supersedesId === raw.id) return { ok: false, code: "invalid-input", detail: "supersedes-self", txId: raw.id };
+    if (qty == null && gross == null && fee == null) {
+      return { ok: false, code: "invalid-input", detail: "mirror-empty", txId: raw.id };
+    }
+    if ((qty != null && qty >= 0n) || (gross != null && gross >= 0n) || (fee != null && fee >= 0n)) {
+      return { ok: false, code: "invalid-input", detail: "mirror-sign", txId: raw.id };
+    }
+  } else if (raw.supersedesId != null) {
+    return { ok: false, code: "invalid-input", detail: "supersedesId", txId: raw.id };
+  }
+
+   
+  const needPos = (v, field) => {   
+    if (v == null) return field;
+    if (v <= 0n) return field;
+    return null;
+  };
+  let bad = null;
+  switch (type) {
+    case "OPENING":   
+      bad = needPos(qty, "quantityDecimal") || (gross == null || gross < 0n ? "grossDecimal" : null)
+        || lfMustNull(raw, ["feeDecimal"]);
+      break;
+    case "BUY":
+    case "SELL":      
+      bad = needPos(qty, "quantityDecimal") || needPos(price, "unitPriceDecimal")
+        || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["grossDecimal"]);
+      break;
+    case "SUBSCRIBE": 
+      if (status === "PENDING") {
+        bad = needPos(gross, "grossDecimal") || lfMustNull(raw, ["quantityDecimal", "unitPriceDecimal", "feeDecimal"]);
+      } else {
+        bad = needPos(gross, "grossDecimal") || needPos(price, "unitPriceDecimal")
+          || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["quantityDecimal"]);
+      }
+      break;
+    case "REDEEM":    
+      if (status === "PENDING") {
+        bad = needPos(qty, "quantityDecimal") || lfMustNull(raw, ["grossDecimal", "unitPriceDecimal", "feeDecimal"]);
+      } else {
+        bad = needPos(qty, "quantityDecimal") || needPos(price, "unitPriceDecimal")
+          || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["grossDecimal"]);
+      }
+      break;
+    case "DIVIDEND_CASH":   
+      bad = needPos(gross, "grossDecimal") || (fee != null && fee < 0n ? "feeDecimal" : null)
+        || lfMustNull(raw, ["quantityDecimal", "unitPriceDecimal"]);
+      break;
+    case "DIVIDEND_REINVEST":   
+      bad = needPos(qty, "quantityDecimal") || needPos(price, "unitPriceDecimal")
+        || (fee != null && fee < 0n ? "feeDecimal" : null) || lfMustNull(raw, ["grossDecimal"]);
+      break;
+    case "SPLIT":     
+      bad = needPos(qty, "quantityDecimal") || lfMustNull(raw, ["unitPriceDecimal", "grossDecimal", "feeDecimal"]);
+      break;
+    case "ADJUST":    
+      bad = ((qty == null && gross == null) ? "quantityDecimal" : null)
+        || (qty != null && qty < 0n ? "quantityDecimal" : null)
+        || (gross != null && gross < 0n ? "grossDecimal" : null)
+        || lfMustNull(raw, ["unitPriceDecimal", "feeDecimal"]);
+      break;
+    case "FEE":       
+      bad = (fee == null || fee <= 0n ? "feeDecimal" : null)
+        || lfMustNull(raw, ["quantityDecimal", "unitPriceDecimal", "grossDecimal"]);
+      break;
+    case "REVERSAL":   
+      bad = null;
+      break;
+    default:
+      bad = "type";
+  }
+  if (bad != null) return { ok: false, code: "invalid-input", detail: bad, txId: raw.id };
+
+  const tx = {
+    id: raw.id,
+    portfolioId: raw.portfolioId,
+    instrumentId: instrumentId,
+    type: type,
+    status: status,
+    tradeDate: raw.tradeDate,
+    effectiveDate: raw.effectiveDate == null ? null : raw.effectiveDate,
+    confirmedAt: raw.confirmedAt == null ? null : raw.confirmedAt,
+    quantityDecimal: raw.quantityDecimal == null ? null : raw.quantityDecimal,
+    unitPriceDecimal: raw.unitPriceDecimal == null ? null : raw.unitPriceDecimal,
+    grossDecimal: raw.grossDecimal == null ? null : raw.grossDecimal,
+    feeDecimal: raw.feeDecimal == null ? null : raw.feeDecimal,
+    currency: raw.currency.toUpperCase(),
+    fxRateDecimal: raw.fxRateDecimal == null ? null : raw.fxRateDecimal,
+    fxDate: raw.fxDate == null ? null : raw.fxDate,
+    fxSource: raw.fxSource == null ? null : raw.fxSource,
+    note: raw.note == null ? null : raw.note,
+    externalId: raw.externalId == null ? null : raw.externalId,
+    supersedesId: supersedesId,
+    createdAt: raw.createdAt,
+  };
+  return { ok: true, tx: tx };
+}
+
+ 
+
+function mktLedgerCreateState(opts) {
+  const o = opts == null ? {} : opts;
+  return {
+    bases: o.bases != null && typeof o.bases === "object" ? o.bases : null,   
+    posMap: Object.create(null),            
+    posOrder: [],                           
+    txById: Object.create(null),            
+    effects: Object.create(null),           
+    supersededBy: Object.create(null),      
+    pendingById: Object.create(null),       
+    realizedByPortfolio: Object.create(null), 
+    txCountByPortfolio: Object.create(null),
+    openCountByPortfolio: Object.create(null),
+    pendingCountByPortfolio: Object.create(null),
+    count: 0,
+  };
+}
+
+
+
+
+function lfNeedFx(state, tx) {
+  if (state.bases == null) return false;
+  const base = state.bases[tx.portfolioId];
+  return typeof base === "string" && tx.currency !== base;
+}
+
+function lfPosKey(pid, iid, ccy) { return pid + "\u0000" + iid + "\u0000" + ccy; }
+
+function lfGetPos(state, pid, iid, ccy) {
+  return state.posMap[lfPosKey(pid, iid, ccy)] || null;
+}
+
+ 
+function lfCreatePos(state, pid, iid, ccy) {
+  if ((state.openCountByPortfolio[pid] || 0) >= LEDGER_POSITIONS_MAX) return null;
+  const key = lfPosKey(pid, iid, ccy);
+  const pos = { key: key, portfolioId: pid, instrumentId: iid, currency: ccy, qty: 0n, cost: 0n, costBase: 0n, order: state.posOrder.length };
+  state.posMap[key] = pos;
+  state.posOrder.push(key);
+  return pos;
+}
+
+
+
+
+function lfBook(state, tx, d) {
+  const pid = tx.portfolioId;
+  if (d.touchPos) {
+    let pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+    if (pos == null) {
+      pos = lfCreatePos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null) return { ok: false, code: "invalid_data", detail: "too-many-positions", txId: tx.id };
+    }
+    const newQty = pos.qty + d.qtyD;
+    const newCost = pos.cost + d.costD;
+    if (newQty < 0n) return { ok: false, code: "insufficient-position", detail: "quantity", txId: tx.id };
+    if (newCost < 0n) return { ok: false, code: "invalid_data", detail: "negative-cost", txId: tx.id };
+    const newCostBase = (pos.costBase == null || d.costBaseD == null) ? null : pos.costBase + d.costBaseD;
+    const wasOpen = pos.qty > 0n || pos.cost !== 0n;
+    pos.qty = newQty;
+    pos.cost = newCost;
+    pos.costBase = newCostBase;
+    const nowOpen = pos.qty > 0n || pos.cost !== 0n;
+    if (!wasOpen && nowOpen) state.openCountByPortfolio[pid] = (state.openCountByPortfolio[pid] || 0) + 1;
+    if (wasOpen && !nowOpen) state.openCountByPortfolio[pid] = (state.openCountByPortfolio[pid] || 0) - 1;
+  }
+  let acc = state.realizedByPortfolio[pid];
+  if (acc == null) { acc = { realized: 0n, realizedBase: 0n }; state.realizedByPortfolio[pid] = acc; }
+  acc.realized += d.realizedD;
+  acc.realizedBase = (acc.realizedBase == null || d.realizedBaseD == null) ? null : acc.realizedBase + d.realizedBaseD;
+  state.effects[tx.id] = d;
+  state.txById[tx.id] = tx;
+  return { ok: true };
+}
+
+
+
+
+function mktLedgerApplyTx(state, tx) {
+  if (state == null || tx == null || typeof tx !== "object" || tx.type == null) {
+    return { ok: false, code: "invalid-input", detail: "tx" };
+  }
+  if (state.txById[tx.id] != null) return { ok: false, code: "invalid_data", detail: "duplicate-id", txId: tx.id };
+  const pid = tx.portfolioId;
+  if ((state.txCountByPortfolio[pid] || 0) >= LEDGER_TX_MAX_PER_PORTFOLIO) {
+    return { ok: false, code: "invalid_data", detail: "too-many-transactions", txId: tx.id };
+  }
+
+  const signed = tx.type === "REVERSAL";   
+  const fx = tx.fxRateDecimal == null ? null : pfAmt(tx.fxRateDecimal);   
+  const qty = tx.quantityDecimal == null ? null : pfParse(tx.quantityDecimal, LEDGER_AMOUNT_DIGITS, signed);
+  const price = tx.unitPriceDecimal == null
+    ? null
+    : (LEDGER_NAV_UNIT_PRICE_TYPES[tx.type] === true ? pfNav(tx.unitPriceDecimal) : pfAmt(tx.unitPriceDecimal));
+  const gross = tx.grossDecimal == null ? null : pfParse(tx.grossDecimal, LEDGER_AMOUNT_DIGITS, signed);
+  const fee = tx.feeDecimal == null ? 0n : pfParse(tx.feeDecimal, LEDGER_AMOUNT_DIGITS, signed);
+  if ((tx.quantityDecimal != null && qty == null) || (tx.unitPriceDecimal != null && price == null)
+    || (tx.grossDecimal != null && gross == null) || (tx.feeDecimal != null && fee == null)
+    || (tx.fxRateDecimal != null && fx == null)) {
+    return { ok: false, code: "invalid-input", detail: "decimal", txId: tx.id };
+  }
+
+   
+  if (tx.status === "PENDING") {
+    state.pendingById[tx.id] = true;
+    state.pendingCountByPortfolio[pid] = (state.pendingCountByPortfolio[pid] || 0) + 1;
+    state.txCountByPortfolio[pid] = (state.txCountByPortfolio[pid] || 0) + 1;
+    state.count += 1;
+    return lfBook(state, tx, { touchPos: false, qtyD: 0n, costD: 0n, costBaseD: 0n, realizedD: 0n, realizedBaseD: 0n });
+  }
+
+   
+  if (tx.type === "REVERSAL") {
+    const orig = state.txById[tx.supersedesId];
+    if (orig == null) return { ok: false, code: "invalid_data", detail: "supersedes-missing", txId: tx.id };
+    if (state.supersededBy[orig.id] != null) {
+      return { ok: false, code: "invalid_data", detail: "already-superseded", txId: tx.id };
+    }
+    if (orig.instrumentId !== tx.instrumentId || orig.currency !== tx.currency || orig.portfolioId !== tx.portfolioId) {
+      return { ok: false, code: "invalid_data", detail: "mirror-mismatch", txId: tx.id };
+    }
+    const eff = state.effects[orig.id];
+    const mv = mktLedgerReversalMirror(orig, eff);
+    if (!mv.ok) return { ok: false, code: "invalid_data", detail: mv.detail, txId: tx.id };
+    const badField =
+      (mv.quantityDecimal !== (tx.quantityDecimal == null ? null : tx.quantityDecimal) ? "quantityDecimal" : null) ||
+      (mv.grossDecimal !== (tx.grossDecimal == null ? null : tx.grossDecimal) ? "grossDecimal" : null) ||
+      (mv.feeDecimal !== (tx.feeDecimal == null ? null : tx.feeDecimal) ? "feeDecimal" : null);
+    if (badField != null) return { ok: false, code: "invalid_data", detail: "mirror-" + badField, txId: tx.id };
+    const d = {
+      touchPos: eff.qtyD !== 0n || eff.costD !== 0n,
+      qtyD: -eff.qtyD,
+      costD: -eff.costD,
+      costBaseD: eff.costBaseD == null ? null : -eff.costBaseD,
+      realizedD: -eff.realizedD,
+      realizedBaseD: eff.realizedBaseD == null ? null : -eff.realizedBaseD,
+    };
+    const r = lfBook(state, tx, d);
+    if (!r.ok) return r;
+    state.supersededBy[orig.id] = tx.id;
+    if (state.pendingById[orig.id]) { delete state.pendingById[orig.id]; state.pendingCountByPortfolio[pid] = (state.pendingCountByPortfolio[pid] || 0) - 1; }
+    state.txCountByPortfolio[pid] = (state.txCountByPortfolio[pid] || 0) + 1;
+    state.count += 1;
+    return { ok: true };
+  }
+
+  let d = null;
+  const nfx = lfNeedFx(state, tx);   
+  switch (tx.type) {
+    case "OPENING": {   
+      d = { touchPos: true, qtyD: qty, costD: gross, costBaseD: !nfx ? gross : (fx == null ? null : pfMul(gross, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "BUY": {       
+      const contrib = pfAdd(pfMul(qty, price), fee);
+      d = { touchPos: true, qtyD: qty, costD: contrib, costBaseD: !nfx ? contrib : (fx == null ? null : pfMul(contrib, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "SELL":
+    case "REDEEM": {    
+      const pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null || pos.qty < qty) {
+        return { ok: false, code: "insufficient-position", detail: "quantity", txId: tx.id };
+      }
+      const qtyBefore = pos.qty;
+      const full = qty === qtyBefore;
+      const allocated = full ? pos.cost : pfDivRound(pfMul(pos.cost, qty), qtyBefore);
+      const proceeds = pfMul(qty, price);
+      const realizedD = proceeds - fee - allocated;   
+      let costBaseD = null;                           
+      let realizedBaseD = null;
+      if (!nfx) {                                     
+        const allocatedBase = pos.costBase == null ? null : (full ? pos.costBase : pfDivRound(pfMul(pos.costBase, qty), qtyBefore));
+        costBaseD = allocatedBase == null ? null : -allocatedBase;
+        realizedBaseD = realizedD;
+      } else if (fx != null && pos.costBase != null) {
+        const allocatedBase = full ? pos.costBase : pfDivRound(pfMul(pos.costBase, qty), qtyBefore);
+        costBaseD = -allocatedBase;
+        realizedBaseD = pfAdd(pfMul(proceeds, fx), -pfAdd(pfMul(fee, fx), allocatedBase));
+      }
+      d = { touchPos: true, qtyD: -qty, costD: -allocated, costBaseD: costBaseD, realizedD: realizedD, realizedBaseD: realizedBaseD };
+      break;
+    }
+    case "SUBSCRIBE": { 
+      const net = gross - fee;
+      if (net <= 0n) return { ok: false, code: "invalid-input", detail: "fee-exceeds-gross", txId: tx.id };
+      const q = pfDivRound(net, price);
+      if (q <= 0n) return { ok: false, code: "invalid_data", detail: "quantity-zero", txId: tx.id };
+      const contrib = pfAdd(pfMul(q, price), fee);
+      d = { touchPos: true, qtyD: q, costD: contrib, costBaseD: !nfx ? contrib : (fx == null ? null : pfMul(contrib, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "DIVIDEND_CASH": {   
+      d = { touchPos: false, qtyD: 0n, costD: 0n, costBaseD: 0n, realizedD: gross - fee, realizedBaseD: !nfx ? gross - fee : (fx == null ? null : pfMul(gross, fx) - pfMul(fee, fx)) };
+      break;
+    }
+    case "DIVIDEND_REINVEST": {   
+      const contrib = pfAdd(pfMul(qty, price), fee);
+      d = { touchPos: true, qtyD: qty, costD: contrib, costBaseD: !nfx ? contrib : (fx == null ? null : pfMul(contrib, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "SPLIT": {   
+      const pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null) return { ok: false, code: "invalid_data", detail: "no-position", txId: tx.id };
+      const newQty = pfMul(pos.qty, qty);
+      if (newQty === 0n && pos.cost !== 0n) {
+        return { ok: false, code: "invalid_data", detail: "split-dust", txId: tx.id };   
+      }
+      d = { touchPos: true, qtyD: newQty - pos.qty, costD: 0n, costBaseD: 0n, realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "ADJUST": {  
+      const pos = lfGetPos(state, pid, tx.instrumentId, tx.currency);
+      if (pos == null) return { ok: false, code: "invalid_data", detail: "no-position", txId: tx.id };
+      const newQty = qty == null ? pos.qty : qty;
+      const newCost = gross == null ? pos.cost : gross;
+      if (newQty === 0n && newCost !== 0n) return { ok: false, code: "invalid_data", detail: "adjust-dust", txId: tx.id };
+      const costD = newCost - pos.cost;
+      d = { touchPos: true, qtyD: newQty - pos.qty, costD: costD, costBaseD: !nfx ? costD : (fx == null ? null : pfMul(costD, fx)), realizedD: 0n, realizedBaseD: 0n };
+      break;
+    }
+    case "FEE": {     
+      d = { touchPos: false, qtyD: 0n, costD: 0n, costBaseD: 0n, realizedD: -fee, realizedBaseD: !nfx ? -fee : (fx == null ? null : -pfMul(fee, fx)) };
+      break;
+    }
+    default:
+      return { ok: false, code: "unsupported", detail: "type", txId: tx.id };
+  }
+  const r = lfBook(state, tx, d);
+  if (!r.ok) return r;
+  state.txCountByPortfolio[pid] = (state.txCountByPortfolio[pid] || 0) + 1;
+  state.count += 1;
+  return { ok: true };
+}
+
+
+
+function mktLedgerReplay(transactions, opts) {
+  const state = mktLedgerCreateState(opts);
+  const list = Array.isArray(transactions) ? transactions : [];
+  for (let i = 0; i < list.length; i++) {
+    const v = mktLedgerValidateTx(list[i]);
+    if (!v.ok) {
+      return { ok: false, code: v.code, detail: v.detail, index: i, txId: v.txId == null ? null : v.txId };
+    }
+    const a = mktLedgerApplyTx(state, v.tx);
+    if (!a.ok) {
+      return { ok: false, code: a.code, detail: a.detail, index: i, txId: v.tx.id };
+    }
+  }
+  return { ok: true, state: state, positions: mktLedgerPositions(state), realizedByTx: mktLedgerRealizedByTx(state), totals: mktLedgerTotals(state) };
+}
+
+ 
+
+
+
+function mktLedgerPositions(state, portfolioId) {
+  const out = [];
+  const order = state.posOrder;
+  for (let i = 0; i < order.length; i++) {
+    const pos = state.posMap[order[i]];
+    if (pos == null) continue;
+    if (portfolioId != null && pos.portfolioId !== portfolioId) continue;
+    out.push({
+      portfolioId: pos.portfolioId,
+      instrumentId: pos.instrumentId,
+      currency: pos.currency,
+      qty: pos.qty,
+      cost: pos.cost,
+      costBase: pos.costBase,
+      avgCost: pos.qty > 0n ? pfFormat(pfDivRound(pos.cost, pos.qty)) : null,
+    });
+  }
+  return out;
+}
+
+function mktLedgerRealizedByTx(state) {
+  const out = Object.create(null);
+  const ids = Object.keys(state.effects);
+  for (let i = 0; i < ids.length; i++) {
+    const d = state.effects[ids[i]];
+    out[ids[i]] = d.realizedD === 0n ? null : pfFormat(d.realizedD);
+  }
+  return out;
+}
+
+function mktLedgerTotals(state) {
+  const out = Object.create(null);
+  const pids = Object.keys(state.realizedByPortfolio);
+  for (let i = 0; i < pids.length; i++) {
+    const pid = pids[i];
+    const acc = state.realizedByPortfolio[pid];
+    let open = 0;
+    for (let j = 0; j < state.posOrder.length; j++) {
+      const pos = state.posMap[state.posOrder[j]];
+      if (pos != null && pos.portfolioId === pid && (pos.qty > 0n || pos.cost !== 0n)) open += 1;
+    }
+    out[pid] = {
+      realized: pfFormat(acc.realized),
+      realizedBase: acc.realizedBase == null ? null : pfFormat(acc.realizedBase),
+      transactions: state.txCountByPortfolio[pid] || 0,
+      openPositions: open,
+      pending: state.pendingCountByPortfolio[pid] || 0,
+    };
+  }
+  return out;
+}
+
+ 
+
+
+
+
+
+function mktLedgerValuation(pos, priceDecimal, fxDecimal, baseCurrency) {
+  const price = priceDecimal == null ? null : pfAmt(priceDecimal);
+  let fx = null;
+  if (fxDecimal != null) {
+    fx = pfAmt(fxDecimal);
+    if (fx != null && fx <= 0n) fx = null;   
+  }
+  const needFx = typeof baseCurrency === "string" && pos.currency != null && pos.currency !== baseCurrency;
+  const qty = pos.qty;
+  const cost = pos.cost;
+  const costBase = pos.costBase;
+  const marketValue = qty === 0n ? 0n : (price == null ? null : pfMul(qty, price));
+  const unrealized = marketValue == null ? null : marketValue - cost;
+  const baseMarketValue = marketValue == null ? null : (!needFx ? marketValue : (fx == null ? null : pfMul(marketValue, fx)));
+  const baseUnrealized = baseMarketValue == null ? null : (costBase == null ? null : baseMarketValue - costBase);
+  const missing = [];
+  if (qty > 0n && price == null) missing.push("price");
+  if ((qty > 0n || cost !== 0n) && (costBase == null || (needFx && fx == null))) missing.push("fx");   
+  return {
+    qty: pfFormat(qty),
+    cost: pfFormat(cost),
+    avgCost: qty > 0n ? pfFormat(pfDivRound(cost, qty)) : null,
+    marketValue: marketValue == null ? null : pfFormat(marketValue),
+    unrealized: unrealized == null ? null : pfFormat(unrealized),
+    baseMarketValue: baseMarketValue == null ? null : pfFormat(baseMarketValue),
+    baseUnrealized: baseUnrealized == null ? null : pfFormat(baseUnrealized),
+    coverage: missing.length > 0 ? "partial" : "full",
+    missing: missing,
+  };
+}
+
+ 
+
+
+
+
+function mktLedgerReversalMirror(origTx, deltas) {
+  if (origTx == null || origTx.type == null) return { ok: false, detail: "tx" };
+  const qty = origTx.quantityDecimal == null ? null : pfAmt(origTx.quantityDecimal);
+  const gross = origTx.grossDecimal == null ? null : pfAmt(origTx.grossDecimal);
+  const feeRaw = origTx.feeDecimal == null ? null : pfAmt(origTx.feeDecimal);
+  const negStr = (v) => (v == null || v === 0n ? null : pfFormat(-v));
+  switch (origTx.type) {
+    case "OPENING":
+      return { ok: true, quantityDecimal: negStr(qty), grossDecimal: negStr(gross), feeDecimal: null };
+    case "BUY":
+    case "SELL":
+    case "REDEEM":
+    case "DIVIDEND_REINVEST": {
+      const price = origTx.unitPriceDecimal == null
+        ? null
+        : (LEDGER_NAV_UNIT_PRICE_TYPES[origTx.type] === true ? pfNav(origTx.unitPriceDecimal) : pfAmt(origTx.unitPriceDecimal));
+      if (qty == null || price == null) return { ok: false, detail: "mirror-fields" };
+      return { ok: true, quantityDecimal: negStr(qty), grossDecimal: negStr(pfMul(qty, price)), feeDecimal: negStr(feeRaw) };
+    }
+    case "SUBSCRIBE": {
+      if (gross == null) return { ok: false, detail: "mirror-fields" };
+      if (origTx.status === "PENDING") {   
+        return { ok: true, quantityDecimal: null, grossDecimal: negStr(gross), feeDecimal: negStr(feeRaw) };
+      }
+      const price = pfNav(origTx.unitPriceDecimal);
+      if (price == null) return { ok: false, detail: "mirror-fields" };
+      const q = pfDivRound(gross - (feeRaw == null ? 0n : feeRaw), price);   
+      return { ok: true, quantityDecimal: negStr(q), grossDecimal: negStr(gross), feeDecimal: negStr(feeRaw) };
+    }
+    case "DIVIDEND_CASH":
+      return { ok: true, quantityDecimal: null, grossDecimal: negStr(gross), feeDecimal: negStr(feeRaw) };
+    case "SPLIT":
+      return { ok: true, quantityDecimal: negStr(qty), grossDecimal: null, feeDecimal: null };
+    case "FEE":
+      return { ok: true, quantityDecimal: null, grossDecimal: null, feeDecimal: negStr(feeRaw) };
+    case "ADJUST": {
+      if (deltas == null) return { ok: false, detail: "mirror-needs-deltas" };
+      return { ok: true, quantityDecimal: negStr(deltas.qtyD), grossDecimal: negStr(deltas.costD), feeDecimal: null };
+    }
+    case "REVERSAL": {
+      if (deltas == null) return { ok: false, detail: "mirror-needs-deltas" };
+      return {
+        ok: true,
+        quantityDecimal: negStr(deltas.qtyD),
+        grossDecimal: negStr(deltas.costD),
+        feeDecimal: negStr(deltas.realizedD),
+      };
+    }
+    default:
+      return { ok: false, detail: "type" };
+  }
+}
+
+ 
+function mktLedgerEffectsOf(state, txId) {
+  if (state == null || txId == null) return null;
+  return state.effects[txId] == null ? null : state.effects[txId];
+}
+
+
+
+function mktLedgerConfirmPending(pendingTx, confirmed) {
+  if (pendingTx == null || typeof pendingTx !== "object") return { ok: false, code: "invalid-input", detail: "tx" };
+  if (pendingTx.status !== "PENDING" || (pendingTx.type !== "SUBSCRIBE" && pendingTx.type !== "REDEEM")) {
+    return { ok: false, code: "invalid-input", detail: "status" };
+  }
+  const c = confirmed == null ? {} : confirmed;
+  const cand = Object.assign({}, pendingTx, {
+    status: "CONFIRMED",
+    unitPriceDecimal: c.unitPriceDecimal == null ? null : c.unitPriceDecimal,
+    feeDecimal: c.feeDecimal == null ? null : c.feeDecimal,
+    effectiveDate: c.effectiveDate == null ? (pendingTx.effectiveDate == null ? pendingTx.tradeDate : pendingTx.effectiveDate) : c.effectiveDate,
+    confirmedAt: c.confirmedAt == null ? pendingTx.confirmedAt : c.confirmedAt,
+  });
+  if (pendingTx.type === "SUBSCRIBE") cand.quantityDecimal = null;   
+  if (pendingTx.type === "REDEEM") cand.grossDecimal = null;         
+  return mktLedgerValidateTx(cand);
+}
+
+ 
+
+
+
+
+
+
+
+
+
+function mktLedgerNormalizeDoc(raw, prevRevision) {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, quarantine: true, reason: "not-object" };
+  }
+  if (raw.schema !== LEDGER_SCHEMA_ID) return { ok: false, quarantine: true, reason: "schema" };
+  if (raw.version !== LEDGER_SCHEMA_VERSION) return { ok: false, quarantine: true, reason: "version" };
+  if (typeof raw.revision !== "number" || !Number.isSafeInteger(raw.revision) || raw.revision < 0) {
+    return { ok: false, quarantine: true, reason: "revision" };
+  }
+  if (prevRevision != null && raw.revision < prevRevision) {
+    return { ok: false, quarantine: true, reason: "revision-monotonic" };
+  }
+  if (!Array.isArray(raw.portfolios)) return { ok: false, quarantine: true, reason: "portfolios" };
+  if (raw.portfolios.length > LEDGER_PORTFOLIOS_MAX) {
+    return { ok: false, quarantine: true, reason: "too-many-portfolios" };
+  }
+  if (!Array.isArray(raw.transactions)) return { ok: false, quarantine: true, reason: "transactions" };
+
+  const portfolios = [];
+  const pidSeen = Object.create(null);
+  for (let i = 0; i < raw.portfolios.length; i++) {
+    const p = raw.portfolios[i];
+    if (p == null || typeof p !== "object" || Array.isArray(p)) {
+      return { ok: false, quarantine: true, reason: "portfolio-shape" };
+    }
+    if (!lfIsId(p.id)) return { ok: false, quarantine: true, reason: "portfolio-field:id@" + i };
+    if (pidSeen[p.id]) return { ok: false, quarantine: true, reason: "duplicate-portfolio" };
+    pidSeen[p.id] = true;
+    if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field:name@" + i };
+    if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field:baseCurrency@" + i };
+    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field:createdAt@" + i };
+    if (p.costingMethod !== "WAC") return { ok: false, quarantine: true, reason: "unsupported-costing" };
+    const np = {
+      id: p.id, name: p.name, baseCurrency: p.baseCurrency.toUpperCase(),
+      createdAt: p.createdAt, costingMethod: p.costingMethod,
+    };
+    lfKeepUnknown(np, p, LEDGER_PORTFOLIO_FIELDS);
+    portfolios.push(np);
+  }
+
+  const transactions = [];
+  const idSeen = Object.create(null);
+  const perPortfolio = Object.create(null);
+  for (let i = 0; i < raw.transactions.length; i++) {
+    const v = mktLedgerValidateTx(raw.transactions[i]);
+    if (!v.ok) return { ok: false, quarantine: true, reason: "transaction@" + i + ":" + v.code + ":" + v.detail };
+    if (idSeen[v.tx.id]) return { ok: false, quarantine: true, reason: "duplicate-transaction" };
+    idSeen[v.tx.id] = true;
+    if (!pidSeen[v.tx.portfolioId]) return { ok: false, quarantine: true, reason: "orphan-transaction" };
+    perPortfolio[v.tx.portfolioId] = (perPortfolio[v.tx.portfolioId] || 0) + 1;
+    if (perPortfolio[v.tx.portfolioId] > LEDGER_TX_MAX_PER_PORTFOLIO) {
+      return { ok: false, quarantine: true, reason: "too-many-transactions" };
+    }
+    const nt = Object.assign({}, v.tx);
+    lfKeepUnknown(nt, raw.transactions[i], LEDGER_TX_FIELDS);
+    transactions.push(nt);
+  }
+
+  const doc = { schema: LEDGER_SCHEMA_ID, version: LEDGER_SCHEMA_VERSION, revision: raw.revision, portfolios: portfolios, transactions: transactions };
+  lfKeepUnknown(doc, raw, Object.assign(Object.create(null), {
+    schema: true, version: true, revision: true, portfolios: true, transactions: true,
+  }));
+  return { ok: true, doc: doc, counts: { portfolios: portfolios.length, transactions: transactions.length, perPortfolio: perPortfolio } };
+}
+
+
+
+
+
+function lfKeepUnknown(norm, raw, known) {
+  const keys = Object.keys(raw);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (mktIsOwn(known, k) == null && mktIsOwn(norm, k) == null) norm[k] = raw[k];
+  }
+}
+
+ 
+
+
+
+
+function mktLedgerPreviewImport(existingIds, incoming) {
+  const seen = Object.create(null);
+  if (Array.isArray(existingIds)) {
+    for (let i = 0; i < existingIds.length; i++) seen[existingIds[i]] = true;
+  }
+  const list = Array.isArray(incoming) ? incoming : [];
+  const duplicates = [];
+  const rejected = [];
+  const accepted = [];
+  for (let i = 0; i < list.length; i++) {
+    const raw = list[i];
+    const id = raw != null && typeof raw === "object" && typeof raw.id === "string" ? raw.id : null;
+    if (id != null && seen[id]) {
+      duplicates.push({ index: i, id: id });
+      continue;
+    }
+    const v = mktLedgerValidateTx(raw);
+    if (!v.ok) {
+      rejected.push({ index: i, id: id, reason: v.code + ":" + v.detail });
+      continue;
+    }
+    if (id != null) seen[id] = true;
+    accepted.push(v.tx);
+  }
+  return {
+    valid: duplicates.length === 0 && rejected.length === 0,
+    duplicates: duplicates,
+    rejected: rejected,
+    accepted: accepted,
+    counts: { total: list.length, accepted: accepted.length, rejected: rejected.length, duplicates: duplicates.length },
+  };
+}
+
+ 
+function mktLedgerImportSort(transactions) {
+  const list = Array.isArray(transactions) ? transactions : [];
+  const idx = list.map(function (t, i) { return [t, i]; });
+  idx.sort(function (a, b) {
+    const ca = String(a[0] && a[0].createdAt != null ? a[0].createdAt : "");
+    const cb = String(b[0] && b[0].createdAt != null ? b[0].createdAt : "");
+    if (ca < cb) return -1;
+    if (ca > cb) return 1;
+    return a[1] - b[1];
+  });
+  return idx.map(function (p) { return p[0]; });
+}
+
+
+
+
+
+function mktLedgerParseCsv(text) {
+  if (typeof text !== "string") return { rows: [] };
+  const s = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQ = false;
+  let justClosed = false;   
+  let quoteRow = 0;
+  let quoteCol = 0;
+  let dirty = false;
+  const fail = (r1, col, reason) => ({ rows: [], error: { row: r1, col: col, reason: reason } });
+  const closeRow = (r1) => {
+    row.push(cell);
+    cell = "";
+    if (rows.length === 0) { rows.push(row); row = []; return; }
+    if (row.length === 1 && row[0] === "") { row = []; return fail(r1, 0, "empty-row"); }
+    if (row.length !== rows[0].length) { const c = row.length; row = []; return fail(r1, c, "column-count"); }
+    if (row.join("\u0000") === rows[0].join("\u0000")) { row = []; return fail(r1, 0, "duplicate-header"); }
+    rows.push(row);
+    row = [];
+    dirty = false;
+  };
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    const row1 = rows.length + 1;
+    if (inQ) {
+      if (c === "\"") {
+        if (s.charAt(i + 1) === "\"") { cell += "\""; i += 1; } else { inQ = false; justClosed = true; }
+      } else {
+        cell += c;
+      }
+      continue;
+    }
+    if (justClosed) {
+      if (c !== "," && c !== "\n" && c !== "\r") return fail(row1, row.length, "quote-after-close");
+      justClosed = false;   
+    }
+    if (c === "\"") {
+      if (cell !== "") return fail(row1, row.length, "quote-after-text");
+      inQ = true;
+      quoteRow = row1;
+      quoteCol = row.length;
+      dirty = true;
+    } else if (c === ",") {
+      row.push(cell);
+      cell = "";
+      dirty = true;
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && s.charAt(i + 1) === "\n") i += 1;
+      const r = closeRow(row1);
+      if (r && r.error) return r;
+    } else {
+      cell += c;
+      dirty = true;
+    }
+  }
+  if (inQ) return fail(quoteRow, quoteCol, "unclosed-quote");
+  if (dirty || row.length > 0) {
+    row.push(cell);   
+    if (rows.length > 0) {
+      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length, "column-count");   
+      if (row.join("\u0000") === rows[0].join("\u0000")) return fail(rows.length + 1, 0, "duplicate-header");
+    }
+    rows.push(row);
+  }
+  return { rows: rows };
+}
+
+
+
+
+function lfCsvCellDangerous(c) {
+  if (c.length === 0) return false;
+  const ch = c.charAt(0);
+  if (ch === "=" || ch === "+" || ch === "@" || ch === "\t") return true;
+  if (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c)) return true;
+  let k = 0;
+  while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
+  if (k > 0 && k < c.length) {
+    const t = c.charAt(k);
+    if (t === "=" || t === "+" || t === "@") return true;
+  }
+  return false;
+}
+
+
+
+function mktLedgerSanitizeCsvRows(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const sanitized = [];
+  const out = list.map(function (row, ri) {
+    return (Array.isArray(row) ? row : [row]).map(function (cell, ci) {
+      const c = cell == null ? "" : String(cell);
+      if (c.length === 0) return c;
+      if (lfCsvCellDangerous(c)) {
+        sanitized.push({ row: ri, col: ci });
+        return "'" + c;
+      }
+      return c;
+    });
+  });
+  return { rows: out, sanitized: sanitized, count: sanitized.length };
+}
+
+
+
 "use strict";
 
  
@@ -3276,6 +4541,11 @@ const MKT_PROVIDER_DEFAULTS = {
   coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
   tickflow: false, finnhub: false,
   bls: false, twelvedata: false, jin10: false, hithink: false,
+   
+  tiantian: false, "eastmoney-data": false,
+  "sina-boards": false,
+   
+  "eastmoney-emdatah5": false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -3474,6 +4744,53 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["用户自备 API Key（只走 X-api-key 请求头，不进 URL、不进日志、错误两层清洗）", "默认关闭：设 Key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发", "接入面只有 A 股个股 / ETF / 指数（含同花顺板块指数）的检索、报价、日线，与沪深京新股日历、A 股栏目快讯；LOF 只有快照没有日线、场外基金只有净值（不入目录）；分钟 K、港股美股行情在该服务的公开接入范围之外，不接", "路由排在免费源与 tickflow / finnhub 之后（优先级 9）"],
     maintainerNeeds: ["复核本条准入决定（登记时维护者只给了「查缺补漏」的指示，未单独明示准入）", "归档服务条款与数据授权原文并回填 evidence", "用合法 Key 实测 search / snapshot / historical / ipo / flash 并留存样本，校准字段与量单位（ETF 文档没写成交量单位；指数文档字段表经引用链是「股」、示例量额比隐含「手」，实测前不给）；确认新股日历单次是否全量（文档提分页但没有可传的页参数）、快讯 encoded_url 的主机名与限流阈值（未认证请求响应头 x-ratelimit-limit 15；参考实现按约 5 QPS 自设客户端间隔）", "查证真实额度后校准 MKT_DAILY_BUDGET.perProvider.hithink"],
   },
+   
+  {
+    id: "tiantian", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence run-001/S1/provider-reviews/tiantian-fund-review.md（2026-12-16）：东财系法律声明有「程序不得干扰/不合理负载＋版权禁转载＋行情再传播需交易所书面同意」三条硬约束但无禁查明文；fund.eastmoney.com / fundf10.eastmoney.com 无 robots 禁抓（F10 族 robots 事实允许）；天天系条款为免责性质（数据仅供参考、无反爬条款）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-1-nav-latest-jjjz.txt（jjjz_000001.html 200：HTML 净值表含净值日期/单位净值/累计净值/日增长率）+ sp-3-fundsearch-api.txt（fundsuggest FundSearchAPI.ashx 200：纯 JSON 信封 ErrCode/Datas，CODE/NAME/CATEGORY/JP 直接可取，无回调包装）+ sp-5-profile.txt（档案页 200：18 张表，内嵌 top10 持仓表与管理人/成立日/类型区块）+ smoke-result.json / smoke-report.md（2026-12-16 受控冒烟：6 请求、间隔 ≥5.2s、诚实 UA、零拦截）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-2-nav-history-p2.txt + sp-4-holdings-jjcc.txt（2026-12-16）：F10DataApi.aspx 301→404、FundArchivesDatas.aspx 404——F10 系 aspx 文本接口已下线", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S2/wire-samples2/sp-9-*.txt（2026-12-16 P2 探测）：api.fund.eastmoney.com/f10/lsjz 带 Referer fundf10 ErrCode=0——信封 {Data.LSJZList[], TotalCount, PageIndex, PageSize} 经典 offset 分页，14 字段（FSRQ/DWJZ/LJJZ/JZZZL/SGZT/SHZT/FHFC…）；fund.nav.history 替代端点打通（Referer 是技术要求如实记录，非许可）；SP-11 复核：档案页静态 HTML 无内嵌持仓表（与 SP-5 初读矛盾如实记录），jjcc 已死——fund.holdings 维持无端点", date: "2026-12-16" },
+      { kind: "spec", ref: "上游 pinned 425bc79 fundHistory.ts（lsjz 分页端点）/fundPosition.ts（FundArchivesDatas jjcc）/fund-info-panel services.ts（档案页）——接口形态证据，不是许可证据", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；冒烟通过前不路由不发请求。fundgz 估值端点无公开条款且逐码形态违反批量前置（契约 LK-11），BLOCKED 不接", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的四族：fund.nav.latest（D-e2e 实证 jjjz 页静态表已下线——换基 api.fund f10/lsjz 首页取最新观察日行，与 history 同端点同门）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取；D-e2e 实证页面 A/B 变体轮换——parse 失败重试一次，持续命中劣化变体时如实 parse）、fund.nav.history（api.fund f10/lsjz 带 Referer fundf10，JSON 信封分页）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接；FundGuZhi/GetFundGZList 匿名 ErrCode=4（SP-10）——fund.estimate 仍无批量端点不登记（契约 LK-11 前置）", "fund.ranking / fund.holdings 无可用端点不声明（SP-11 复核：档案页持仓表为 JS 注入非静态）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
+    maintainerNeeds: ["归档东财法律声明原文并回填 evidence", "fund.holdings 档案页内嵌表的报告期语义核验", "历史净值替代形态（jjjz 分页或 api.fund 带 Referer）另审"],
+  },
+  {
+    id: "sina-boards", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence run-001/S2/wire-samples2/sp-7-*.txt（2026-12-16 P2 探测）：vip.stock.finance.sina.com.cn robots.txt 404（https/http 双查）——无禁抓规则声明；sina 主源既有「不扩大抓取面」条件以独立源行绕开冲突（板块族端点单独准入）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S2/wire-samples2/sp-7-*.txt（newFLJK.php 行业列表：GBK、S_Finance_bankuai_ 对象、25+ 行业 node id）+ sp-8-*.txt（Market_Center.getHQNodeData 成分：GBK JSON 数组 15 行 × 20 字段 symbol/code/name/trade/changepercent/mktcap/nmc/turnoverratio）；全程零封禁", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权全做）：没有供应方书面许可；独立源行登记（不复用 sina 主源条件面）；默认关闭；端点面只有 sector.list / sector.members（行业族，newFLJK + getHQNodeData）；GBK 解码；概念/地区族未探测不接；sector.flow 不接（push2 域）", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有行业板块列表与成分（newFLJK.php / Market_Center.getHQNodeData）；概念与地区族未冒烟不接；资金流不接（push2 域禁抓）", "GBK 解码有界；成分分页按 node+page", "缓存从严：开市 TTL，不持久化原文"],
+    maintainerNeeds: ["概念/地区族探测后另审", "归档新浪条款原文"],
+  },
+  {
+    id: "eastmoney-data", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence run-001/S1/provider-reviews/eastmoney-data-review.md（2026-12-16）：push2.eastmoney.com robots 全站 Disallow（实取）→ sector/flow/breadth/instrument.flow 五能力 BLOCKED 不接；datacenter-web.eastmoney.com 无 robots 禁抓，disclosure 五子列表（lhb/dazong/rzrq/gaoguan/xingu）TERMS-SILENT（法定披露公开属性强、接口无许可）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-6-lhb.txt（RPT_DAILYBILLBOARD_DETAILSNEW 200：85 行、TRADE_DATE+38 字段）+ sp-6-dazong.txt（大宗 PASS；不带 filter 返回 68.7 万行全量——生产必须带日期 filter）+ sp-6-rzrq.txt / sp-6-gaoguan.txt / sp-6-xingu.txt（HTTP 200 + success:false code:9501 报表名无效——三个子列表不接）+ smoke-result.json（2026-12-16 受控冒烟：5 请求、零拦截；健康判断必须看 success 字段）", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；仅 disclosure.list 一个能力可推进（zengfa/peigu/report 三子列表形态 UNKNOWN，冒烟核实后才可声明）；默认关闭；冒烟若遇验证码/签名 → 立即降级 BLOCKED 并留证", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 disclosure.list 且仅 lhb / dazong 两个子列表冒烟通过；rzrq/gaoguan/xingu reportName 无效不接，zengfa/peigu/report 形态未核实不接", "sector.list/members/flow、market.breadth、instrument.flow 一律 BLOCKED（push2 robots 禁抓）", "datacenter API 健康判断必须看 success 字段（HTTP 200 + 业务错是常态形态）；请求必须带日期 filter（不带的端点返回全量）", "缓存从严：按交易日 TTL，不持久化原文"],
+    maintainerNeeds: ["rzrq/gaoguan/xingu 正确 reportName 另证", "zengfa/peigu/report 形态核实", "归档东财法律声明原文"],
+  },
+   
+  {
+    id: "eastmoney-emdatah5", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-robots.txt（2026-12-16 P3 探测）：emdatah5.eastmoney.com/robots.txt 404——无 robots 文件、无禁抓声明（如实记「无 robots（404）」，不是许可）；东财系法律声明硬约束与 eastmoney-data 行同审查结论（程序不干扰/版权禁转载，本源只读数字快照不转载文本）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-updown.txt（2026-12-16）：GET /dc/NXFXB/GetUpDownData 200（112ms、159B、text/html 包 JSON 数组）——真涨跌家数 time/up/down（1416/3698）+ t/tn/b/rn*/rp* 字段语义未解（上游组件快照缺失，run-001/S0/upstream-src/dc-nxfxb-index.tsx 不渲染它们）→ 不冒充涨跌停家数", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-hottheme.txt（2026-12-16）：GET /dc/NXFXB/GetHotTheme 200（96ms）——Data 行 CategoryCode/CategoryName/CZDF/SecurityCode/SecurityName/SZDF 六字段经上游渲染代码 dc-nxfxb-index.tsx 确证；TableName/TotalPage 等信封字段不透传", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/p3-result.json（2026-12-16 受控冒烟：全程零拦截、诚实 UA）", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；端点面只有冒烟通过的两端点（GetUpDownData / GetHotTheme），不扩抓取面；上游无分页参数证据不猜页参；涨跌停字段语义未解前 LF-066（涨跌停家数）维持 BLOCKED", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 GetUpDownData 与 GetHotTheme 两个冒烟通过的端点", "响应体 text/html 包 JSON：按内容解析、Content-Type 不校验；up/down/CZDF 等数值白名单 fail-closed", "flat/limitUp/limitDown/amountTotal 无语义依据恒 null（t/tn/b/rn*/rp* 字段语义未解）；涨跌停家数语义核实前不得冒充", "缓存从严：内存 TTL（广度 60s/热点主题 300s），不持久化原文"],
+    maintainerNeeds: ["GetUpDownData t/tn/b/rn*/rp* 字段语义另证（LF-066 解锁前提）", "GetHotTheme 分页参数证据（TotalPage>1 时是否可翻页）", "归档东财法律声明原文"],
+  },
 ];
 
  
@@ -3482,6 +4799,9 @@ const PROV_DEFAULT_PRIORITY = {
   tencent: 2, ustreasury: 2, coinbase: 3, coingecko: 3, fred: 3,
   fednews: 8, frankfurter: 8, tickflow: 7, finnhub: 8,
   eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
+  tiantian: 8, "eastmoney-data": 8,
+  "sina-boards": 2,
+  "eastmoney-emdatah5": 5,   
 };
 
 
@@ -3515,6 +4835,13 @@ function mktBuildRegistry(opts) {
     jin10: mktJin10SourceCreate,
     "builtin-calendar": mktBuiltinCalendarCreate,
     fednews: mktFedNewsCreate,
+     
+    tiantian: mktTiantianFundCreate,
+    "eastmoney-data": mktEastmoneyDataCreate,
+     
+    "sina-boards": mktSinaBoardsCreate,
+     
+    "eastmoney-emdatah5": mktEmdatah5Create,
   };
   const providers = [];
   for (const rec of table) {
@@ -8062,6 +9389,968 @@ function mktHithinkCreate(instruments) {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_TT_SEARCH_URL = "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx";
+const PROV_TT_PROFILE_URL = "https://fund.eastmoney.com/";
+const PROV_TT_LSJZ_URL = "https://api.fund.eastmoney.com/f10/lsjz";
+const PROV_TT_LSJZ_REFERER = "https://fundf10.eastmoney.com/";   
+const PROV_TT_LSJZ_PAGE_SIZE = 49;    
+const PROV_TT_LSJZ_PAGE_MAX = 24;     
+
+
+
+function provTtNumCell(text) {
+  const s = String(text == null ? "" : text).trim();
+  if (s === "" || s === "--" || s === "—" || s === "-") return null;
+  const n = Number(s.replace(/,/g, "").replace(/%\s*$/, ""));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+ 
+function provTtStr(v) {
+  const s = String(v == null ? "" : v).trim();
+  return s === "" ? null : s;
+}
+
+ 
+function provTtCellText(html) {
+  const s = String(html == null ? "" : html)
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return " "; } })
+    .replace(/&#(\d+);/g, (m, d) => { try { return String.fromCodePoint(Number(d)); } catch (e) { return " "; } })
+    .replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"").replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s;
+}
+
+ 
+function provTtRows(html) {
+  const clean = String(html == null ? "" : html)
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ");
+  const rows = [];
+  const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rm;
+  while ((rm = rowRe.exec(clean)) != null) {
+    const cells = [];
+    const cellRe = /<t([hd])\b[^>]*>([\s\S]*?)<\/t\1>/gi;
+    let cm;
+    while ((cm = cellRe.exec(rm[1])) != null) cells.push({ th: cm[1].toLowerCase() === "h", text: provTtCellText(cm[2]) });
+    if (cells.length) rows.push(cells);
+  }
+  return rows;
+}
+
+ 
+function provTtCnDate(text) {
+  const m = /(\d{4})[年./\-](\d{1,2})[月./\-](\d{1,2})/.exec(String(text == null ? "" : text));
+  if (!m) return null;
+  const iso = m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+  return mktFundDateOf(iso);
+}
+
+function provTtPct(text) {
+  const m = /([\d.]+)\s*%/.exec(String(text == null ? "" : text));
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+ 
+function provTtScaleYi(text) {
+  const m = /([\d,]+(?:\.\d+)?)\s*亿(?!份)/.exec(String(text == null ? "" : text));
+  const n = m ? Number(m[1].replace(/,/g, "")) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+function provTtManagerList(text) {
+  const s = provTtStr(text);
+  if (s == null) return null;
+  const out = [];
+  for (const part of s.split(/[、,，;；\s]+/)) {
+    const t = part.trim();
+    if (t !== "") out.push(t);
+  }
+  return out.length ? out : null;
+}
+
+ 
+
+
+
+
+const PROV_TT_PROFILE_FIELDS = [
+  { key: "manager", labels: ["基金管理人"] },
+  { key: "establishedDate", labels: ["成立日期", "成立日", "成立日期/规模"] },
+  { key: "fundType", labels: ["基金类型"] },
+  { key: "scale", labels: ["资产规模", "最新规模"] },
+  { key: "mgmtFeeRate", labels: ["管理费率"] },
+  { key: "custodyFeeRate", labels: ["托管费率"] },
+  { key: "riskLevel", labels: ["风险等级", "风险收益特征"] },
+  { key: "managers", labels: ["基金经理人", "基金经理"] },
+];
+
+ 
+function provTtProfileParse(html) {
+  const rows = provTtRows(html);
+  const got = {};
+  let matched = 0;
+  for (const cells of rows) {
+    for (let i = 0; i < cells.length; i++) {
+      if (!cells[i].th) continue;
+      const field = PROV_TT_PROFILE_FIELDS.find((f) => f.labels.indexOf(cells[i].text) >= 0);
+      if (!field || got[field.key] !== undefined) continue;
+      const td = cells.slice(i + 1).find((c) => !c.th);
+      if (!td) continue;
+      got[field.key] = td.text;
+      matched++;
+    }
+  }
+  if (!matched) throw mktErr("parse", "tiantian profile: no known labels on page");
+  const scaleAsOf = got.scale != null ? provTtCnDate(got.scale) : null;
+  return {
+    manager: provTtStr(got.manager),
+    establishedDate: got.establishedDate != null ? provTtCnDate(got.establishedDate) : null,
+    fundType: provTtStr(got.fundType),
+    scale: got.scale != null ? provTtScaleYi(got.scale) : null,
+    scaleAsOf,
+    mgmtFeeRate: got.mgmtFeeRate != null ? provTtPct(got.mgmtFeeRate) : null,
+    custodyFeeRate: got.custodyFeeRate != null ? provTtPct(got.custodyFeeRate) : null,
+    riskLevel: provTtStr(got.riskLevel),
+    managers: got.managers != null ? provTtManagerList(got.managers) : null,
+  };
+}
+
+
+
+function provTtLsjzRow(o) {
+  const date = mktFundDateOf(o.FSRQ);
+  if (!date) return null;
+  const num = (v) => {
+    const s = String(v == null ? "" : v).trim();
+    if (s === "") return null;                                 
+    const n = Number(s);
+    return Number.isFinite(n) ? n : undefined;                 
+  };
+  const unitNav = num(o.DWJZ);
+  const accumulatedNav = num(o.LJJZ);
+  const dailyReturn = num(o.JZZZL);
+  if (unitNav === undefined || accumulatedNav === undefined || dailyReturn === undefined) return null;
+  return { date, unitNav, accumulatedNav, dailyReturn };
+}
+
+
+
+function provTtLsjzParse(env) {
+  if (!env || typeof env !== "object" || Array.isArray(env)) throw mktErr("parse", "tiantian lsjz: unexpected envelope");
+  const errCode = provNum(env.ErrCode);
+  if (errCode == null) throw mktErr("parse", "tiantian lsjz: envelope without ErrCode");
+  if (errCode !== 0) throw mktErr("unavailable", "tiantian lsjz: upstream error", { detail: "upstream-" + errCode });
+  const data = env.Data;
+  const list = data == null || data === "" ? [] : (data && typeof data === "object" && Array.isArray(data.LSJZList) ? data.LSJZList : null);
+  if (list == null) throw mktErr("parse", "tiantian lsjz: Data.LSJZList missing");
+  const rows = [];
+  for (const r of list) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+    const row = provTtLsjzRow(r);
+    if (row) rows.push(row);
+  }
+  const totalCount = provNum(env.TotalCount);
+  if (!rows.length && list.length) throw mktErr("parse", "tiantian lsjz: no usable rows in page");
+  return { rows, totalCount: Number.isFinite(totalCount) ? totalCount : null };
+}
+
+function mktTiantianFundCreate(instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  const ids = [];
+  for (const ins of all) {
+    if (!ins || typeof ins.id !== "string") continue;
+    if (ins.kind !== "fund" || !mktFundCodeOf(ins.id)) continue;   
+    ids.push(ins.id);
+  }
+  function symbolFor(instrumentId) {
+    return mktFundCodeOf(instrumentId);                            
+  }
+
+  const manifest = {
+    id: "tiantian",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY.tiantian,
+    attribution: "天天基金（东方财富）",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "fund.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      
+
+
+      { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "fund.nav.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      { capability: "fund.profile", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      
+
+      { capability: "fund.nav.history", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+       
+    ],
+  };
+
+   
+  const deadlineOf = new WeakMap();
+  function deadlineAtOf(call) {
+    let at = deadlineOf.get(call);
+    if (at == null) {
+      const dm = call.deadlineMs;
+      at = Date.now() + (Number.isFinite(dm) ? Math.min(MKT_LIMITS.requestMs, Math.max(1, dm)) : MKT_LIMITS.requestMs);
+      deadlineOf.set(call, at);
+    }
+    return at;
+  }
+
+  async function fetchText(url, limitBytes, capability, call, deadlineLeft, headers) {
+    let res;
+    try {
+      res = await call.transport.fetch(url, { method: "GET", limitBytes, headers },
+        Object.assign({}, call, { deadlineMs: Math.max(1, deadlineLeft) }));
+    } catch (e) { throw provWrapErr(e, "tiantian", capability); }
+    return provDecodeUtf8(res.bytes);
+  }
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    const nowMs = call && call.now != null ? call.now : Date.now();
+    try {
+      if (cap === "fund.search") {
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { items: [], hasMore: false, providerTimestamp: nowMs };   
+        const limit = Math.min(50, Math.max(1, Math.floor(Number(params.limit)) || 20));
+        const offset = Math.min(2000, Math.max(0, Math.floor(Number(params.offset)) || 0));
+        const q = encodeURIComponent(kw);
+         
+        if (/%(?:2f|5c|00|25)/i.test(q) || (PROV_TT_SEARCH_URL + "?m=1&key=" + q).length > MKT_LIMITS.urlMax) {
+          return { items: [], hasMore: false, providerTimestamp: nowMs };
+        }
+        const body = await fetchText(PROV_TT_SEARCH_URL + "?m=1&key=" + q, 256 * 1024, cap, call, deadlineAtOf(call) - Date.now());
+        const env = provParseJson(body, "tiantian search JSON 解析失败");
+        if (!env || typeof env !== "object" || Array.isArray(env)) throw mktErr("parse", "tiantian search: unexpected envelope");
+        const errCode = provNum(env.ErrCode);
+        if (errCode == null) throw mktErr("parse", "tiantian search: envelope without ErrCode");
+        if (errCode !== 0) throw mktErr("unavailable", "tiantian search: upstream error", { detail: "upstream-" + errCode });   
+        if (!Array.isArray(env.Datas)) throw mktErr("parse", "tiantian search: unexpected shape");
+        const usable = [];
+        const seen = Object.create(null);
+        for (const r of env.Datas) {
+          const o = r == null || typeof r !== "object" ? {} : r;
+          const code = String(o.CODE == null ? "" : o.CODE);
+          if (!/^[0-9]{6}$/.test(code) || seen[code]) continue;      
+          seen[code] = true;
+          usable.push({
+            code,
+            name: provTtStr(o.NAME),
+            category: provTtStr(o.CATEGORYDESC) != null ? provTtStr(o.CATEGORYDESC)
+              : (o.CATEGORY == null ? null : String(o.CATEGORY)),
+            jp: provTtStr(o.JP),
+          });
+        }
+        const page = usable.slice(offset, offset + limit);
+        return { items: page, hasMore: usable.length > offset + page.length, providerTimestamp: nowMs };
+      }
+      if (cap === "instrument.search") {
+        
+
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { results: [], hasMore: false, providerTimestamp: nowMs };
+        const inner = await execute({ capability: "fund.search", params }, call);
+        const list = Array.isArray(inner && inner.items) ? inner.items : [];
+        return {
+          results: list.map((r) => ({ symbol: r.code, name: r.name, kind: "fund", providerSymbol: r.code, currency: null })),
+          hasMore: inner.hasMore === true,
+          providerTimestamp: nowMs,
+        };
+      }
+      if (cap === "fund.nav.latest") {
+        const idsIn = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+        if (!idsIn.length || idsIn.length > MKT_LIMITS.batchMax) throw mktErr("invalid_data", "tiantian nav: batch size out of range");
+        const navs = [];
+        const failures = [];
+        let firstErr = null;
+        let dead = false;
+        for (const id of idsIn) {
+          const code = mktFundCodeOf(id);
+          if (!code) {
+            const e = mktErr("unsupported", "tiantian nav: not a fund instrument");
+            failures.push({ instrumentId: id, code: e.code, message: e.message });
+            if (!firstErr) firstErr = e;
+            continue;
+          }
+          if (dead) {                                                
+            failures.push({ instrumentId: id, code: "timeout", message: "tiantian nav: query deadline reached" });
+            continue;
+          }
+          const left = deadlineAtOf(call) - Date.now();
+          if (left <= 0) {
+            dead = true;
+            if (!firstErr) firstErr = mktErr("timeout", "tiantian nav: query deadline reached");
+            failures.push({ instrumentId: id, code: "timeout", message: "tiantian nav: query deadline reached" });
+            continue;
+          }
+          try {
+            
+
+            const url = PROV_TT_LSJZ_URL + "?fundCode=" + encodeURIComponent(code) + "&pageIndex=1&pageSize=14";
+            const body = await fetchText(url, 512 * 1024, cap, call, left, { Referer: PROV_TT_LSJZ_REFERER });
+            const page = provTtLsjzParse(provParseJson(body, "tiantian lsjz JSON 解析失败"));
+            if (!page.rows.length) throw mktErr("parse", "tiantian nav: lsjz page has no usable rows");
+            let latest = null;
+            for (const r of page.rows) if (!latest || r.date > latest.date) latest = r;
+            navs.push(mktNormalizeFundNav({
+              instrumentId: id, navDate: latest.date, navPublishedAt: null,
+              unitNav: latest.unitNav, accumulatedNav: latest.accumulatedNav,
+              per10kYield: null, sevenDayAnnualized: null, currency: "CNY",
+            }));
+          } catch (e) {
+            if (e instanceof MarketError && e.code === "cancelled") throw e;   
+            if (!firstErr) firstErr = e;
+            failures.push({ instrumentId: id, code: e instanceof MarketError ? e.code : "network", message: e instanceof MarketError ? e.message : "request failed" });
+            continue;                                                
+          }
+        }
+        if (!navs.length) throw firstErr || mktErr("unavailable", "tiantian nav: no usable rows", { detail: "empty-series" });
+        return { navs, failures, providerTimestamp: null };
+      }
+      if (cap === "fund.profile") {
+        const code = mktFundCodeOf(request.instrumentId);
+        if (!code) throw mktErr("unsupported", "tiantian profile: not a fund instrument");
+        
+
+        const profileFetch = () => fetchText(PROV_TT_PROFILE_URL + code + ".html", 512 * 1024, cap, call, deadlineAtOf(call) - Date.now());
+        let fields;
+        try {
+          fields = provTtProfileParse(await profileFetch());
+        } catch (e) {
+          if (!(e instanceof MarketError) || e.code !== "parse") throw e;
+          fields = provTtProfileParse(await profileFetch());
+        }
+        return {
+          profile: mktNormalizeFundProfile(Object.assign({ instrumentId: request.instrumentId, currency: "CNY" }, fields)),
+          providerTimestamp: null,                                   
+          warnings: ["profile-disclosure-snapshot"],
+        };
+      }
+      if (cap === "fund.nav.history") {
+        const params = request.params || {};
+        const code = mktFundCodeOf(params.instrumentId != null ? String(params.instrumentId) : request.instrumentId);
+        if (!code) throw mktErr("unsupported", "tiantian history: not a fund instrument");
+        const limit = Math.min(1000, Math.max(1, Math.floor(Number(params.limit)) || 1000));
+        const from = params.from != null ? mktFundDateOf(String(params.from)) : null;
+        if (params.from != null && !from) throw mktErr("invalid_data", "tiantian history: invalid from", { detail: "from" });
+        const to = params.to != null ? mktFundDateOf(String(params.to)) : null;
+        if (params.to != null && !to) throw mktErr("invalid_data", "tiantian history: invalid to", { detail: "to" });
+        const rows = [];
+        const seen = Object.create(null);                        
+        let pageIndex = 1;
+        let totalCount = null;
+        let stop = false;
+        for (let guard = 0; guard < PROV_TT_LSJZ_PAGE_MAX && !stop; guard++) {
+          const left = deadlineAtOf(call) - Date.now();
+          if (left <= 0) throw mktErr("timeout", "tiantian history: query deadline reached");
+          const url = PROV_TT_LSJZ_URL + "?fundCode=" + encodeURIComponent(code) +
+            "&pageIndex=" + pageIndex + "&pageSize=" + PROV_TT_LSJZ_PAGE_SIZE;
+          const body = await fetchText(url, 512 * 1024, cap, call, left, { Referer: PROV_TT_LSJZ_REFERER });
+          const page = provTtLsjzParse(provParseJson(body, "tiantian lsjz JSON 解析失败"));
+          if (page.totalCount != null) totalCount = page.totalCount;
+          for (const row of page.rows) {
+            if (seen[row.date]) continue;
+            seen[row.date] = true;
+            if (to != null && row.date > to) continue;           
+            if (from != null && row.date < from) { stop = true; break; }   
+            rows.push(row);
+            if (rows.length >= limit) { stop = true; break; }
+          }
+          if (!page.rows.length) break;                          
+          if (totalCount != null && pageIndex * PROV_TT_LSJZ_PAGE_SIZE >= totalCount) break;
+          pageIndex++;
+        }
+        if (!rows.length) {
+          throw mktErr("unavailable", "tiantian history: no rows in range", { detail: from == null ? "empty-series" : "empty-range" });
+        }
+        return { instrumentId: params.instrumentId != null ? String(params.instrumentId) : request.instrumentId,
+          from, to, rows, totalCount, providerTimestamp: null };   
+      }
+      throw mktErr("unsupported", "tiantian: capability not declared");
+    } catch (e) {
+      throw provWrapErr(e, "tiantian", cap);
+    }
+  }
+
+  return {
+    id: "tiantian",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get";
+const PROV_DC_PAGE_MAX = 50;
+const PROV_DC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+ 
+const PROV_DC_LISTS = Object.create(null);
+PROV_DC_LISTS.lhb = {
+  reportName: "RPT_DAILYBILLBOARD_DETAILSNEW",
+  dateField: "TRADE_DATE",
+  fields: ["SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "TRADE_DATE", "MARKET", "CLOSE_PRICE", "CHANGE_RATE",
+    "TURNOVERRATE", "FREE_MARKET_CAP", "BILLBOARD_DEAL_AMT", "BILLBOARD_BUY_AMT", "BILLBOARD_SELL_AMT",
+    "BILLBOARD_NET_AMT", "DEAL_AMOUNT_RATIO", "EXPLANATION", "BUY_SEAT_NEW", "SELL_SEAT_NEW"],
+};
+PROV_DC_LISTS.dazong = {
+  reportName: "RPT_DATA_BLOCKTRADE",
+  dateField: "TRADE_DATE",
+  fields: ["SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "SECURITY_TYPE", "TRADE_DATE", "DEAL_PRICE",
+    "DEAL_VOLUME", "DEAL_AMT", "PREMIUM_RATIO", "BUYER_NAME", "SELLER_NAME", "CLOSE_PRICE", "CHANGE_RATE"],
+};
+
+ 
+function provDcClamp(v, lo, hi, dflt) {
+  const n = Math.floor(Number(v));
+  return v != null && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+}
+
+
+
+function provDcPickRow(row, fields) {
+  const src = row == null || typeof row !== "object" ? {} : row;
+  const out = {};
+  for (const f of fields) {
+    const v = src[f];
+    if (typeof v === "string") out[f] = v === "" ? null : v;
+    else if (typeof v === "number") out[f] = Number.isFinite(v) ? v : null;
+    else out[f] = null;
+  }
+  return out;
+}
+
+
+
+function provDcUnwrap(body, listKey) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw mktErr("parse", "eastmoney-data " + listKey + ": unexpected envelope");
+  }
+  if (body.success !== true) {
+    const code = provNum(body.code);
+    throw mktErr("invalid_data", "eastmoney-data " + listKey + ": " + mktScrubText(body.message != null ? body.message : "upstream refused"),
+      { detail: "upstream-" + (code == null ? "unknown" : String(code)) });
+  }
+  const result = body.result == null ? { pages: 0, data: [], count: 0 } : body.result;
+  if (!result || typeof result !== "object" || Array.isArray(result) || !Array.isArray(result.data)) {
+    throw mktErr("parse", "eastmoney-data " + listKey + ": unexpected result");
+  }
+  return result;
+}
+
+function mktEastmoneyDataCreate(instruments) {   
+  const manifest = {
+    id: "eastmoney-data",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY["eastmoney-data"],
+    attribution: "东方财富数据中心",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "disclosure.list", instrumentIds: null, quality: "live", limits: { pageSizeMax: PROV_DC_PAGE_MAX, maxBodyBytes: 512 * 1024, lists: ["lhb", "dazong"] } },
+       
+    ],
+  };
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    try {
+      if (cap !== "disclosure.list") throw mktErr("unsupported", "eastmoney-data: capability not declared");
+      const params = request.params || {};
+      const entry = mktIsOwn(PROV_DC_LISTS, params.list);
+      if (!entry) throw mktErr("unsupported", "eastmoney-data: list not implemented");
+       
+      const date = typeof params.date === "string" ? params.date : "";
+      if (!PROV_DC_DATE_RE.test(date)) {
+        throw mktErr("invalid_data", "eastmoney-data: date required (YYYY-MM-DD)", { detail: "bad-date" });
+      }
+       
+      const pageSize = provDcClamp(params.limit, 1, PROV_DC_PAGE_MAX, 20);
+      const offset = provDcClamp(params.offset, 0, 10000, 0);
+      const pageNumber = Math.floor(offset / pageSize) + 1;   
+      const drop = offset % pageSize;                          
+      const nowMs = call && call.now != null ? call.now : Date.now();
+      const url = PROV_DC_URL + "?reportName=" + entry.reportName + "&columns=ALL&source=WEB&client=WEB&filter=" +
+        encodeURIComponent("(" + entry.dateField + "='" + date + "')") +
+        "&pageSize=" + String(pageSize) + "&pageNumber=" + String(pageNumber);
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes: 512 * 1024 }, call);
+      const body = provParseJson(provDecodeUtf8(res.bytes), "eastmoney-data " + params.list + " JSON 解析失败");
+      const result = provDcUnwrap(body, params.list);
+      const rows = result.data.slice(drop, drop + pageSize).map((r) => provDcPickRow(r, entry.fields));
+      return {
+        list: params.list,
+        date,
+        rows,
+        total: provNum(result.count),
+        pages: provNum(result.pages),
+        providerTimestamp: nowMs,
+      };
+    } catch (e) {
+       
+      throw provWrapErr(e, "eastmoney-data", cap);
+    }
+  }
+
+  return {
+    id: "eastmoney-data",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    execute,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_SB_LIST_URL = "https://vip.stock.finance.sina.com.cn/q/view/newFLJK.php";
+const PROV_SB_MEMBERS_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
+ 
+const PROV_SB_NODE_RE = /^[A-Za-z0-9._-]{1,32}$/;
+ 
+const PROV_SB_ID_RE = /^sector:SINA:([A-Za-z0-9._-]{1,32})$/;
+const PROV_SB_PAGE_NUM = 100;        
+const PROV_SB_PAGE_MAX = 120;        
+
+ 
+function provSbStr(v) {
+  const s = String(v == null ? "" : v).trim();
+  return s === "" ? null : s;
+}
+
+
+
+
+function provSbListParse(text) {
+  const m = /var\s+S_Finance_bankuai_\s*=\s*(\{[\s\S]*?\})\s*;?/.exec(String(text == null ? "" : text));    
+  if (!m) throw mktErr("parse", "sina-boards list: S_Finance_bankuai_ wrapper not found");
+  let obj;
+  try { obj = JSON.parse(m[1]); } catch (e) {
+    throw mktErr("parse", "sina-boards list: wrapper body is not JSON");
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw mktErr("parse", "sina-boards list: wrapper is not an object");
+  }
+  const items = [];
+  for (const key of Object.keys(obj)) {
+    if (!PROV_SB_NODE_RE.test(key)) continue;                 
+    const raw = obj[key];
+    if (typeof raw !== "string") continue;                    
+    
+
+
+    const parts = raw.split(",");
+    const name = (parts[1] || "").trim();
+    if (name === "") continue;                                
+    const pctRaw = parts.length > 4 ? Number(parts[4]) : NaN;
+    const pct = Number.isFinite(pctRaw) ? Math.round(pctRaw * 100 * 100) / 100 : null;
+    const numAt = (i) => { const v = parts.length > i ? Number(parts[i]) : NaN; return Number.isFinite(v) ? v : null; };
+    const leaderName = (parts[12] || "").trim();
+    items.push({
+      sectorId: key,
+      name,
+      changePercent: pct,
+      memberCount: numAt(2),
+      leaderSymbol: (parts[8] || "").trim() || null,
+      leaderName: leaderName === "" ? null : leaderName,
+      leaderChangePercent: (() => { const v = numAt(9); return v == null ? null : Math.round(v * 100 * 100) / 100; })(),
+      candidateId: "sector:SINA:" + key,
+      providerSymbols: { "sina-boards": key },
+    });
+  }
+  if (!items.length) throw mktErr("parse", "sina-boards list: no usable rows");
+  return items;
+}
+
+ 
+function provSbMembersRows(arr) {
+  const rows = [];
+  for (const r of arr) {
+    const o = r == null || typeof r !== "object" || Array.isArray(r) ? null : r;
+    if (!o) continue;
+    const symbol = typeof o.symbol === "string" && o.symbol !== "" ? o.symbol : null;
+    if (!symbol) continue;                                    
+    rows.push({
+      symbol,
+      code: o.code == null ? null : String(o.code),
+      name: provSbStr(o.name),
+      trade: provNum(o.trade),
+      changePercent: provNum(o.changepercent),
+      turnoverRatio: provNum(o.turnoverratio),
+      mktCap: provNum(o.mktcap),
+      nmc: provNum(o.nmc),
+      weight: null,
+    });
+  }
+  return rows;
+}
+
+function mktSinaBoardsCreate(instruments) {
+  const all = instruments == null ? MKT_INSTRUMENTS : instruments;
+  const ids = [];
+  for (const ins of all) {
+    if (!ins || typeof ins.id !== "string") continue;
+    if (PROV_SB_ID_RE.test(ins.id)) ids.push(ins.id);          
+  }
+  function symbolFor(instrumentId) {
+    const m = PROV_SB_ID_RE.exec(String(instrumentId == null ? "" : instrumentId));
+    return m ? m[1] : null;                                    
+  }
+
+  const manifest = {
+    id: "sina-boards",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY["sina-boards"],
+    attribution: "新浪财经（行业板块）",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+       
+      { capability: "sector.list", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      { capability: "sector.members", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      
+
+      { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+    ],
+  };
+
+   
+  const deadlineOf = new WeakMap();
+  function deadlineAtOf(call) {
+    let at = deadlineOf.get(call);
+    if (at == null) {
+      const dm = call.deadlineMs;
+      at = Date.now() + (Number.isFinite(dm) ? Math.min(MKT_LIMITS.requestMs, Math.max(1, dm)) : MKT_LIMITS.requestMs);
+      deadlineOf.set(call, at);
+    }
+    return at;
+  }
+
+  async function fetchGbk(url, limitBytes, capability, call, deadlineLeft) {
+    let res;
+    try {
+      res = await call.transport.fetch(url, { method: "GET", limitBytes },
+        Object.assign({}, call, { deadlineMs: Math.max(1, deadlineLeft) }));
+    } catch (e) { throw provWrapErr(e, "sina-boards", capability); }
+    return provDecode(res.bytes, call);
+  }
+
+  async function fetchBoardList(capability, call) {
+    const left = deadlineAtOf(call) - Date.now();
+    if (left <= 0) throw mktErr("timeout", "sina-boards: query deadline reached");
+    const text = await fetchGbk(PROV_SB_LIST_URL + "?num=200", 256 * 1024, capability, call, left);
+    return provSbListParse(text);
+  }
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    const nowMs = call && call.now != null ? call.now : Date.now();
+    try {
+      if (cap === "sector.list") {
+        const items = await fetchBoardList(cap, call);
+        return { items, hasMore: false, providerTimestamp: null };   
+      }
+      if (cap === "sector.members") {
+        const params = request.params || {};
+        const rawId = params.instrumentId != null ? String(params.instrumentId) : request.instrumentId;
+        const m = PROV_SB_ID_RE.exec(String(rawId == null ? "" : rawId));
+        if (!m) throw mktErr("unsupported", "sina-boards members: not a SINA sector instrument");
+        const node = m[1];
+        const limit = Math.min(100, Math.max(1, Math.floor(Number(params.limit)) || 20));
+        const offset = Math.min(10000, Math.max(0, Math.floor(Number(params.offset)) || 0));
+        const need = offset + limit;
+        const collected = [];
+        let page = 1;                                                
+        let more = true;                                             
+        for (let guard = 0; guard < PROV_SB_PAGE_MAX; guard++) {
+          const left = deadlineAtOf(call) - Date.now();
+          if (left <= 0) throw mktErr("timeout", "sina-boards members: query deadline reached");
+          const url = PROV_SB_MEMBERS_URL + "?page=" + page + "&num=" + PROV_SB_PAGE_NUM +
+            "&sort=changepercent&asc=0&node=" + encodeURIComponent(node);
+          const text = await fetchGbk(url, 512 * 1024, cap, call, left);
+          const arr = provParseJson(text, "sina-boards members JSON 解析失败");
+          if (!Array.isArray(arr)) throw mktErr("parse", "sina-boards members: not an array");
+          if (page === 1 && arr.length === 0) {
+            throw mktErr("unavailable", "sina-boards members: node not found or empty", { detail: "unknown-node" });
+          }
+          collected.push.apply(collected, provSbMembersRows(arr));
+          if (arr.length < PROV_SB_PAGE_NUM) { more = false; break; }   
+          if (collected.length >= need) break;
+          page++;
+        }
+        if (collected.length < need) more = false;                   
+        return {
+          rows: collected.slice(offset, need),
+          hasMore: more && collected.length >= need,
+          total: null,                                               
+          providerTimestamp: null,
+        };
+      }
+      if (cap === "instrument.search") {
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { results: [], providerTimestamp: null };   
+        const limit = Math.min(20, Math.max(1, Math.floor(Number(params.limit)) || 20));
+        const items = await fetchBoardList(cap, call);
+        const results = [];
+        for (const it of items) {
+          if (it.name.indexOf(kw) < 0) continue;
+          results.push({ symbol: it.sectorId, name: it.name, kind: "sector", providerSymbol: it.sectorId, currency: null });
+          if (results.length >= limit) break;
+        }
+        return { results, providerTimestamp: null };
+      }
+      throw mktErr("unsupported", "sina-boards: capability not declared");
+    } catch (e) {
+      throw provWrapErr(e, "sina-boards", cap);
+    }
+  }
+
+  return {
+    id: "sina-boards",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    symbolFor,
+    execute,
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_EM_BASE = "https://emdatah5.eastmoney.com/dc/NXFXB";
+const PROV_EM_UPDOWN_URL = PROV_EM_BASE + "/GetUpDownData";
+const PROV_EM_HOTTHEME_URL = PROV_EM_BASE + "/GetHotTheme";
+ 
+const PROV_EM_TIME_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
+
+function provEmBjTimeMs(s) {
+  const m = PROV_EM_TIME_RE.exec(String(s == null ? "" : s));
+  if (!m) return null;
+  const y = +m[1], mo = +m[2] - 1, d = +m[3], h = +m[4], mi = +m[5], se = +m[6];
+  const ms = Date.UTC(y, mo, d, h, mi, se) - 8 * 3600 * 1000;   
+  const back = new Date(ms + 8 * 3600 * 1000);                  
+  return (back.getUTCFullYear() === y && back.getUTCMonth() === mo && back.getUTCDate() === d &&
+    back.getUTCHours() === h && back.getUTCMinutes() === mi && back.getUTCSeconds() === se) ? ms : null;
+}
+
+ 
+function provEmBreadthParse(body) {
+  if (!Array.isArray(body) || !body.length) {
+    throw mktErr("parse", "eastmoney-emdatah5 breadth: unexpected envelope");
+  }
+  const row = body[0];
+  if (!row || typeof row !== "object" || Array.isArray(row)) {
+    throw mktErr("parse", "eastmoney-emdatah5 breadth: row is not an object");
+  }
+  const up = provNum(row.up);
+  const down = provNum(row.down);
+  const asOf = provEmBjTimeMs(row.time);
+  if (up == null || down == null) throw mktErr("parse", "eastmoney-emdatah5 breadth: up/down not numeric");
+  if (asOf == null) throw mktErr("parse", "eastmoney-emdatah5 breadth: time unparseable");
+   
+  return {
+    up,
+    down,
+    flat: null,
+    limitUp: null,
+    limitDown: null,
+    amountTotal: null,
+    asOf,
+    coverage: {
+      note: "t/tn/b/rn*/rp* 字段语义未解（上游组件快照缺失），不冒充涨跌停家数；flat 无总数依据恒 null",
+    },
+  };
+}
+
+
+
+function provEmHotThemeRows(arr) {
+  const rows = [];
+  for (const raw of arr) {
+    const o = raw != null && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+    if (!o) continue;
+    const categoryCode = typeof o.CategoryCode === "string" && o.CategoryCode !== "" ? o.CategoryCode : null;
+    const categoryName = typeof o.CategoryName === "string" && o.CategoryName !== "" ? o.CategoryName : null;
+    const changePercent = provNum(o.CZDF);
+    const securityCode = typeof o.SecurityCode === "string" && o.SecurityCode !== "" ? o.SecurityCode : null;
+    const securityName = typeof o.SecurityName === "string" && o.SecurityName !== "" ? o.SecurityName : null;
+    if (categoryCode == null || categoryName == null || changePercent == null ||
+      securityCode == null || securityName == null) continue;    
+    rows.push({
+      categoryCode,
+      categoryName,
+      changePercent,
+      securityCode,
+      securityName,
+      szdf: provNum(o.SZDF),
+    });
+  }
+  return rows;
+}
+
+function provEmHotThemeParse(body) {
+  if (!Array.isArray(body) || !body.length) {
+    throw mktErr("parse", "eastmoney-emdatah5 hotTheme: unexpected envelope");
+  }
+  const head = body[0];
+  if (!head || typeof head !== "object" || Array.isArray(head) || !Array.isArray(head.Data) || !head.Data.length) {
+    throw mktErr("parse", "eastmoney-emdatah5 hotTheme: Data is not a non-empty array");
+  }
+  const rows = provEmHotThemeRows(head.Data);
+  if (!rows.length) throw mktErr("parse", "eastmoney-emdatah5 hotTheme: no usable rows");
+   
+  return { rows, asOf: null };
+}
+
+function mktEmdatah5Create(instruments) {   
+  const manifest = {
+    id: "eastmoney-emdatah5",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY["eastmoney-emdatah5"],
+    attribution: "东方财富（牛熊风向标）",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "market.breadth", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 64 * 1024 } },
+      { capability: "market.hotTheme", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+    ],
+  };
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    try {
+      if (cap !== "market.breadth" && cap !== "market.hotTheme") {
+        throw mktErr("unsupported", "eastmoney-emdatah5: capability not declared");
+      }
+      const url = cap === "market.breadth" ? PROV_EM_UPDOWN_URL : PROV_EM_HOTTHEME_URL;
+      const limitBytes = cap === "market.breadth" ? 64 * 1024 : 256 * 1024;
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes }, call);
+      const body = provParseJson(provDecodeUtf8(res.bytes), "eastmoney-emdatah5 " + cap + " JSON 解析失败");
+       
+      return cap === "market.breadth"
+        ? provEmBreadthParse(body)
+        : provEmHotThemeParse(body);
+    } catch (e) {
+       
+      throw provWrapErr(e, "eastmoney-emdatah5", cap);
+    }
+  }
+
+  return {
+    id: "eastmoney-emdatah5",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    execute,
+  };
+}
+
+
+
+
+
 "use strict";
 
 function mktCreateFlights() {
@@ -8497,6 +10786,9 @@ function mktCreateBudget(opts) {
 
 
 
+
+
+
 "use strict";
 
 
@@ -8626,12 +10918,43 @@ function mktCreateScheduler(opts) {
   const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
   const collectDue = opts && typeof opts.collectDue === "function" ? opts.collectDue : null;
   const intervalFor = opts && typeof opts.intervalFor === "function" ? opts.intervalFor : () => MKT_TTL.chipMs;
+  
+
+
+  const marketClock = opts && typeof opts.marketClock === "function"
+    ? opts.marketClock
+    : (typeof mktGetTradingClock === "function" ? mktGetTradingClock : null);
   let timer = null;
   let disposed = false;
   let lastTickAt = now();
   const demands = new Map();   
   const nextAt = new Map();    
   const stalls = new Map();    
+
+  
+
+
+  function rotationExchangesOf(capability, instrumentId) {
+    if (capability === "market.breadth" || capability === "market.hotTheme" || capability === "sector.list") return ["SSE"];   
+    const ins = typeof mktInstrumentOf === "function" && instrumentId != null && instrumentId !== "" ? mktInstrumentOf(instrumentId) : null;
+    const ex = ins && ins.exchange != null ? String(ins.exchange).trim().toUpperCase() : "";
+    return ex ? [ex] : [];
+  }
+
+  
+
+  function rotationFrozenAt(capability, instrumentId, t) {
+    if (!marketClock) return false;
+    if (MKT_ROTATION_CAPABILITIES.indexOf(capability) < 0) return false;
+    const exchanges = rotationExchangesOf(capability, instrumentId);
+    if (!exchanges.length) return false;
+    for (const ex of exchanges) {
+      let c = null;
+      try { c = marketClock(ex, t); } catch (e) { c = null; }
+      if (!c || c.status !== "closed") return false;   
+    }
+    return true;
+  }
 
   function setDemands(map) {
     demands.clear();
@@ -8687,6 +11010,9 @@ function mktCreateScheduler(opts) {
           let at = nextAt.get(key);
           if (at === undefined) at = 0;                      
           if (at <= t) {
+            
+
+            if (rotationFrozenAt(cap, id, t)) { nextAt.set(key, t + MKT_TTL.marketClosedRecheckMs); continue; }
             const interval = intervalForKey(cap, id == null ? "" : id, d) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
             nextAt.set(key, t + interval);
             due.push({ demand: d, capability: cap, instrumentId: id });
@@ -8814,10 +11140,17 @@ function mktCreateRouter(env) {
         ? (byId.get(request.onlyProvider) ? [request.onlyProvider] : [])
         : (registry.routes && registry.routes[capability] ? registry.routes[capability] : []);
     const chain = [];
+    
+
+
+    const batchIds = Array.isArray(request.instrumentIds) && request.instrumentIds.length ? request.instrumentIds : null;
+    const declaresCap = (p) => (batchIds
+      ? batchIds.some((id) => p.declares(capability, id))
+      : p.declares(capability, request.instrumentId || null));
     for (const pid of order) {
       const p = byId.get(pid);
       if (!p || enabled[p.id] !== true) continue;
-      if (!p.declares(capability, request.instrumentId || null)) {
+      if (!declaresCap(p)) {
         continue;                              
       }
       chain.push(p);
@@ -9059,7 +11392,11 @@ function mktCreateRouter(env) {
         capability: request.capability,
         instrumentId: request.instrumentId || null,
         instrument: request.instrument || null,
-        instrumentIds: null,
+        
+
+
+
+        instrumentIds: request.instrumentIds || null,
         params: request.params,
       });
       if (r.state === "ok") return { ok: true, payload: r.payload, providerId: p.id, fallbackFrom, fenceToken: r.token, stale: !!r.stale };
@@ -9416,6 +11753,64 @@ function mktCreateService(deps) {
     upstreamAllowed: typeof d.upstreamAllowed === "function" ? d.upstreamAllowed : null,
   });
 
+  
+
+
+
+
+
+
+  const svcPipelineOpts = () => ({
+    bypassTtl: false, scenario: "chip", visibility: "visible", signal: null,
+    deadlineAt: now() + MKT_LIMITS.queryTotalMs, priority: 0,
+  });
+  const fundsSvc = mktCreateFunds({
+    now,
+    cache,
+    generation: () => generation,
+    query: (capability, request) => {
+      const ids = request && Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+      const rawQ = { capability, instrumentId: null, instrumentIds: ids, params: { instrumentIds: ids },
+        requestId: "fundbatch", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+    queryOne: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "fundhistory", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
+  const disclosureSvc = mktCreateDisclosureService({
+    run: (req) => router.run(Object.assign({
+      priority: 0, signal: null, deadlineAt: now() + MKT_LIMITS.queryTotalMs,
+      qualityRequirement: null, cursorBinding: null, probe: null,
+    }, req)),
+  });
+  const sectorsSvc = mktCreateSectorsService({
+    now,
+    cache,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "sectors", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
+  
+
+  const breadthSvc = mktCreateBreadth({
+    now,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "breadth", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
+
   function profileFor(providerId) {
     const p = mktIsOwn(MKT_CREDENTIAL_PROFILES, providerId);
     return p || "anon";
@@ -9501,6 +11896,17 @@ function mktCreateService(deps) {
     if (capability !== "instrument.search" && capability !== "calendar.economic" &&
       capability !== "news.feed" && capability !== "news.search" && capability !== "quote.batch" &&
       capability !== "trading.clock" && capability !== "calendar.trading" &&
+      
+
+
+
+
+      capability !== "fund.search" && capability !== "fund.nav.latest" &&
+      capability !== "fund.profile" && capability !== "disclosure.list" &&
+      capability !== "sector.list" && capability !== "sector.members" &&
+      capability !== "fund.nav.history" &&
+       
+      capability !== "market.breadth" && capability !== "market.hotTheme" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
     }
@@ -9558,6 +11964,50 @@ function mktCreateService(deps) {
     if (capability === "fundamental.snapshot") {
       return { bucket: "fundamental", key: q.instrumentId, idKey: q.instrumentId + "|fundamental" };
     }
+    
+
+
+    if (capability === "fund.nav.latest") {
+      const ids = (q.instrumentIds || []).slice().sort();
+      return { bucket: "fundamental", key: "fundnavbatch|" + ids.join(","), idKey: "fundnavbatch|" + ids.join(",") };
+    }
+    if (capability === "fund.search") {
+      return { bucket: "fundamental", key: "fundsearch|" + JSON.stringify(q.params || {}), idKey: "fundsearch|" + JSON.stringify(q.params || {}) };
+    }
+    if (capability === "fund.profile") {
+      return { bucket: "fundamental", key: q.instrumentId + "|profile", idKey: q.instrumentId + "|profile" };
+    }
+    if (capability === "disclosure.list") {
+      return { bucket: "fundamental", key: "dc|" + JSON.stringify(q.params || {}), idKey: "dc|" + JSON.stringify(q.params || {}) };
+    }
+    
+
+
+    if (capability === "sector.list") {
+      const k = "sectorlist|" + JSON.stringify(q.params || {});
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "sector.members") {
+      const p = q.params || {};
+      const k = (p.instrumentId != null ? String(p.instrumentId) : "") + "|members|" +
+        (p.offset != null ? p.offset : 0) + "|" + (p.limit != null ? p.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "fund.nav.history") {
+      const p = q.params || {};
+      const k = "fundhistory|" + String(p.instrumentId || "") + "|" + String(p.from || "") + "|" + String(p.to || "");
+      return { bucket: "fundamental", key: k, idKey: k };
+    }
+    
+
+    if (capability === "market.breadth") {
+      const k = "breadth|" + (q.params && q.params.market ? q.params.market : "CN");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "market.hotTheme") {
+      const k = "hottheme|" + (q.params && q.params.limit != null ? q.params.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
     if (capability === "calendar.trading") {
       const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
       return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
@@ -9596,6 +12046,18 @@ function mktCreateService(deps) {
     else if (capability === "macro.series") ttl = 6 * 3600 * 1000;            
     else if (capability === "fundamental.snapshot") ttl = 6 * 3600 * 1000;    
     else if (capability === "calendar.trading") ttl = 6 * 3600 * 1000;
+    
+
+
+    else if (capability === "fund.nav.latest") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "fund.profile") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "fund.search") ttl = MKT_TTL.watchlistMs;
+    else if (capability === "fund.nav.history") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "sector.list" || capability === "sector.members") ttl = MKT_TTL.watchlistMs;
+     
+    else if (capability === "market.breadth") ttl = MKT_TTL.breadthMs;
+    else if (capability === "market.hotTheme") ttl = MKT_TTL.hotThemeMs;
+    else if (capability === "disclosure.list") ttl = MKT_TTL.disclosureMs;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
     return ttl;
@@ -9927,6 +12389,83 @@ function mktCreateService(deps) {
     }
     
 
+
+    if (capability === "fund.nav.latest") {
+      const navs = Array.isArray(payload.navs) ? payload.navs : [];
+      const failures = Array.isArray(payload.failures) ? payload.failures : [];
+      return {
+        data: { navs, failures },
+        status: navs.length ? "ok" : "partial",
+        missing: failures.map((f) => (f && f.instrumentId != null ? String(f.instrumentId) : "")),
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: null,
+        freshness: "unknown",
+        tradingDate: null,
+      };
+    }
+     
+    if (capability === "fund.profile" || capability === "fund.search") {
+      const pt = payload.providerTimestamp != null ? payload.providerTimestamp : null;
+      const qualityWarnings = [];
+      for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, qualityWarnings),
+        tradingDate: null,
+      };
+    }
+    
+
+    if (capability === "sector.list" || capability === "sector.members" || capability === "fund.nav.history") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
+    
+
+
+    if (capability === "market.breadth") {
+      const warnings = [];
+      for (const w of payload.warnings || []) if (warnings.indexOf(String(w)) < 0) warnings.push(String(w));
+      const pt = Number.isFinite(payload.asOf) ? payload.asOf : null;
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: warnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, warnings),
+        tradingDate: null,
+      };
+    }
+    if (capability === "market.hotTheme") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
+    
+
     if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
       const qualityWarnings = [];
       for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
@@ -10049,6 +12588,28 @@ function mktCreateService(deps) {
       if (!payload.metrics || typeof payload.metrics !== "object" || Array.isArray(payload.metrics)) throw mktErr("invalid_data", "provider returned no metrics");
     } else if (capability === "calendar.trading") {
       if (!payload.status || typeof payload.status !== "object" || Array.isArray(payload.status)) throw mktErr("invalid_data", "provider returned no market status");
+    } else if (capability === "fund.nav.latest") {
+       
+      if (!Array.isArray(payload.navs) || !Array.isArray(payload.failures)) throw mktErr("invalid_data", "provider returned no navs");
+    } else if (capability === "fund.profile") {
+      if (!payload.profile || typeof payload.profile !== "object" || Array.isArray(payload.profile)) throw mktErr("invalid_data", "provider returned no profile");
+    } else if (capability === "fund.search") {
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "sector.list") {
+      
+
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "sector.members") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "fund.nav.history") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "market.breadth") {
+      
+
+      if (!Number.isFinite(payload.up) || !Number.isFinite(payload.down)) throw mktErr("invalid_data", "provider returned no breadth counts");
+      if (!Number.isFinite(payload.asOf)) throw mktErr("invalid_data", "provider returned no breadth time");
+    } else if (capability === "market.hotTheme") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no hot theme rows");
     }
   }
 
@@ -10356,6 +12917,14 @@ function mktCreateService(deps) {
       
       
       candidateId = finnhubUsKindOf(o.type) + ":US:" + o.symbol;
+    } else if (providerId === "sina-boards" && itype === "sector" && typeof o.symbol === "string" &&
+               /^[A-Za-z0-9._-]{1,32}$/.test(o.symbol)) {
+      
+      
+      candidateId = "sector:SINA:" + o.symbol;
+    } else if (providerId === "tiantian" && itype === "fund" && typeof o.symbol === "string" && /^[0-9]{6}$/.test(o.symbol)) {
+      
+      candidateId = "fund:CN:" + o.symbol;
     } else if (itype && /^(equity|etf|index)$/.test(itype) && typeof o.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(o.exchange) &&
                typeof o.symbol === "string" && /^[A-Za-z0-9._-]{1,24}$/.test(o.symbol)) {
       candidateId = itype + ":" + o.exchange + ":" + o.symbol;
@@ -10416,6 +12985,196 @@ function mktCreateService(deps) {
     return res;
   }
 
+   
+
+  
+
+
+  async function fundsNavLatestResult(q, opts) {
+    const ids = Array.isArray(q.instrumentIds) ? q.instrumentIds : [];
+    const envelopes = await fundsSvc.navLatest(ids, { bypassCache: !!(opts && opts.bypassTtl) });
+    const navs = [];
+    const failures = [];
+    let src = null;
+    let timing = null;
+    let lastErr = null;
+    for (let i = 0; i < ids.length; i++) {
+      const e = envelopes[i];
+      const nav = e && e.error == null && e.data != null && e.data.instrumentId === ids[i] ? e.data : null;
+      if (nav) {
+        navs.push(nav);
+        if (src == null) src = e.source || null;
+        if (timing == null) timing = e.timing || null;
+        continue;
+      }
+      const err = e && e.error ? e.error : null;
+      if (err) lastErr = err;
+      failures.push({ instrumentId: ids[i], code: err ? err.code : "unavailable", message: err ? err.message : "fund nav: no row" });
+    }
+    const status = ids.length && navs.length === ids.length ? "ok" : (navs.length ? "partial" : "unavailable");
+    return mktMakeResult({ navs, failures }, {
+      source: src || { providerId: null, fallbackFrom: [] },
+      timing: timing || { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+      quality: {
+        status,
+        freshness: timing ? mktFreshnessOf(timing.providerTimestamp, timing.fetchedAt) : "unknown",
+        missingFields: failures.map((f) => f.instrumentId),
+        warnings: [],
+      },
+      error: navs.length ? null : (lastErr ? { code: lastErr.code, message: lastErr.message, retryAt: lastErr.retryAt }
+        : { code: "unavailable", message: "fund nav: no rows", retryAt: null }),
+      generation,
+    });
+  }
+
+  
+
+
+
+  async function disclosureQuery(q, opts) {
+    const ck = cacheKeyOf("disclosure.list", q);
+    const ttl = ttlMsFor("disclosure.list", opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = await disclosureSvc.list(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "disclosure failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = { list: r.list, date: r.date, rows: r.rows, page: r.page, sources: r.sources, coverage: r.coverage };
+    const providerId = Array.isArray(r.sources) && r.sources.length ? r.sources[0] : null;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: "live" }, fetchedAt);
+    emitUpdate({ capability: "disclosure.list", instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null },
+      quality: { status: "ok", freshness: "live", missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
+  
+
+
+  async function sectorsQuery(q, opts, members) {
+    const capability = members ? "sector.members" : "sector.list";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = members ? await sectorsSvc.members(q.params) : await sectorsSvc.list(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "sectors failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = members
+      ? { instrumentId: r.instrumentId, taxonomy: r.taxonomy, sectorId: r.sectorId, asOf: r.asOf, rows: r.rows, page: r.page, hasMore: r.hasMore }
+      : { taxonomy: r.taxonomy, type: r.type, taxonomies: r.taxonomies, items: r.items, flow: r.flow };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null },
+      quality: { status: "ok", freshness: "live", missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
+  
+
+  async function fundsHistoryResult(q, opts) {
+    const p = q.params || {};
+    return fundsSvc.history(String(p.instrumentId || ""), p.from, p.to, { bypassCache: !!(opts && opts.bypassTtl) });
+  }
+
+  
+
+
+
+  async function breadthQuery(q, opts, hot) {
+    const capability = hot ? "market.hotTheme" : "market.breadth";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = hot ? await breadthSvc.hotTheme(q.params) : await breadthSvc.breadth(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "breadth failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = hot
+      ? { rows: r.rows, asOf: r.asOf }
+      : { up: r.up, down: r.down, flat: r.flat, limitUp: r.limitUp, limitDown: r.limitDown, amountTotal: r.amountTotal, asOf: r.asOf, coverage: r.coverage };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    const pt = r.timing && Number.isFinite(r.timing.providerTimestamp) ? r.timing.providerTimestamp : fetchedAt;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: pt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: (r.quality && r.quality.freshness) || "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: pt, tradingDate: null },
+      quality: { status: "ok", freshness: hot ? "live" : ((r.quality && r.quality.freshness) || "live"), missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
   async function query(queryArg, optsArg) {
     const opts = optsArg == null ? {} : optsArg;
     metrics.counters.queries++;
@@ -10427,6 +13186,17 @@ function mktCreateService(deps) {
      
     if (q.capability === "instrument.search") return searchInstruments(q, opts);
     if (q.capability === "trading.clock") return localClock(q);
+    
+
+
+    if (q.capability === "fund.nav.latest") return fundsNavLatestResult(q, opts);
+    if (q.capability === "disclosure.list") return disclosureQuery(q, opts);
+    if (q.capability === "sector.list") return sectorsQuery(q, opts, false);
+    if (q.capability === "sector.members") return sectorsQuery(q, opts, true);
+    if (q.capability === "fund.nav.history") return fundsHistoryResult(q, opts);
+     
+    if (q.capability === "market.breadth") return breadthQuery(q, opts, false);
+    if (q.capability === "market.hotTheme") return breadthQuery(q, opts, true);
     
 
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -10554,6 +13324,29 @@ function mktCreateService(deps) {
         return [errorResult("invalid_data", "macro refresh needs instrumentId")];
       }
       tasks.push({ capability: "macro.series", instrumentId: spec.instrumentId, params: { limit: 120 } });
+    } else if (scope === "funds") {
+      
+
+      const ids = [];
+      const rawIds = Array.isArray(spec.instrumentIds) ? spec.instrumentIds : [];
+      for (const x of rawIds) {
+        if (typeof x === "string" && x && ids.indexOf(x) < 0) ids.push(x);
+      }
+      if (!ids.length) return [];
+      for (let i = 0; i < ids.length; i += MKT_LIMITS.batchMax) {
+        tasks.push({ capability: "fund.nav.latest", params: { instrumentIds: ids.slice(i, i + MKT_LIMITS.batchMax) } });
+      }
+    } else if (scope === "dataCenter") {
+       
+      if (typeof spec.list !== "string" || !spec.list) {
+        return [errorResult("invalid_data", "dataCenter refresh needs list")];
+      }
+      const p = { list: spec.list };
+      if (typeof spec.date === "string" && spec.date) p.date = spec.date;
+      tasks.push({ capability: "disclosure.list", params: p });
+    } else if (scope === "sectors") {
+       
+      tasks.push({ capability: "sector.list", params: { taxonomy: "SINA", type: "industry", limit: 100 } });
     } else {
       return [errorResult("invalid_data", "unknown refresh scope")];   
     }
@@ -10566,16 +13359,30 @@ function mktCreateService(deps) {
 
    
 
-  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search"];
+  
+
+
+  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
+    "fund.nav.latest", "disclosure.list", "sector.list", "market.breadth", "market.hotTheme"];
 
   const scheduler = mktCreateScheduler({
     now,
+     
+    marketClock: typeof d.marketClock === "function" ? d.marketClock : null,
     intervalFor(capability, id, demand) {
       if (capability === "chart.intraday") return MKT_TTL.intradayMs;
       if (capability === "chart.ohlc") return MKT_TTL.ohlcMs;
       if (capability === "calendar.economic") return MKT_TTL.calendarMs;
       if (capability === "news.feed") return MKT_TTL.newsMs;
       if (capability === "news.search") return MKT_TTL.newsSearchMs;
+      if (capability === "fund.nav.latest") return MKT_TTL.fundNavMs;
+      if (capability === "disclosure.list") return MKT_TTL.disclosureMs;
+       
+      if (capability === "sector.list") return MKT_TTL.sectorListMs;
+      if (capability === "sector.flow") return MKT_TTL.sectorFlowMs;
+       
+      if (capability === "market.breadth") return MKT_TTL.breadthMs;
+      if (capability === "market.hotTheme") return MKT_TTL.hotThemeMs;
        
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;
@@ -10591,9 +13398,11 @@ function mktCreateService(deps) {
       for (const item of due) {
         if (disposed || !enabled) break;
         if (SVC_SCHEDULABLE.indexOf(item.capability) < 0) continue;
-        if (item.capability === "quote.batch") {
+        
+
+        if (item.capability === "quote.batch" || item.capability === "fund.nav.latest") {
           let entry = batchBySubscriber.get(item.demand.subscriberId);
-          if (!entry) { entry = { item, ids: [] }; batchBySubscriber.set(item.demand.subscriberId, entry); }
+          if (!entry) { entry = { item, ids: [], capability: item.capability }; batchBySubscriber.set(item.demand.subscriberId, entry); }
           if (item.instrumentId != null && entry.ids.indexOf(item.instrumentId) < 0) entry.ids.push(item.instrumentId);
           continue;
         }
@@ -10615,11 +13424,12 @@ function mktCreateService(deps) {
       }
       for (const entry of batchBySubscriber.values()) {
         const item = entry.item;
+        const batchCap = entry.capability;
         const ids = entry.ids.length ? entry.ids : (Array.isArray(item.demand.ids) ? item.demand.ids.slice() : []);
         if (!ids.length) continue;
         
 
-        const fastSet = Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
+        const fastSet = batchCap === "quote.batch" && Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
         const normalIds = [];
         const fastIds = [];
         for (const id of ids) (fastSet.indexOf(id) >= 0 ? fastIds : normalIds).push(id);
@@ -10628,22 +13438,34 @@ function mktCreateService(deps) {
         for (let i = 0; i < fastIds.length; i += MKT_LIMITS.batchMax) chunks.push({ ids: fastIds.slice(i, i + MKT_LIMITS.batchMax), fast: true });
         for (const ch of chunks) {
         const chunk = ch.ids;   
-        const q = { capability: "quote.batch", params: { instrumentIds: chunk }, requestId: "sched" };
+        const q = { capability: batchCap, params: { instrumentIds: chunk }, requestId: "sched" };
         query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0, bypassTtl: ch.fast })
           .then((r) => {
             
 
 
+
+
+            if (batchCap === "fund.nav.latest" && r && r.data && Array.isArray(r.data.navs)) {
+              const ts = r.timing && r.timing.fetchedAt != null ? r.timing.fetchedAt : null;
+              for (const nav of r.data.navs) {
+                if (nav && nav.instrumentId != null) scheduler.noteResult(batchCap, nav.instrumentId, ts);
+              }
+              for (const f of r.data.failures || []) {
+                if (f && f.instrumentId != null) scheduler.noteResult(batchCap, f.instrumentId, null);
+              }
+              return;
+            }
             if (r && Array.isArray(r.data)) {
               for (const row of r.data) {
                 if (row && row.instrumentId != null) {
-                  scheduler.noteResult("quote.batch", row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
+                  scheduler.noteResult(batchCap, row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
                 }
               }
               return;
             }
             const ts = r && r.timing ? r.timing.providerTimestamp : null;
-            for (const id of chunk) scheduler.noteResult("quote.batch", id, ts);
+            for (const id of chunk) scheduler.noteResult(batchCap, id, ts);
           })
           .catch(() => {   });
         }
@@ -11087,6 +13909,479 @@ function mktCreateMetrics(opts) {
     percentiles,
     updatedAt: now,
   };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const SVC_FUND_NAV_BUCKET = "fundamental";       
+const SVC_FUND_NAV_KEY = "fundnav|";
+const SVC_FUND_HIST_KEY = "fundhistory|";
+const SVC_FUND_HIST_SPAN_MAX_DAYS = 1096;        
+
+function mktCreateFunds(env) {
+  const now = env.now;
+  const query = env.query;                       
+  const queryOne = env.queryOne;                 
+  const cache = env.cache;                       
+  const generationOf = typeof env.generation === "function" ? env.generation
+    : (env.generation == null ? () => null : () => env.generation);
+
+  function navEnvelope(id, data, src, timing, quality, error) {
+    return mktMakeResult(data, {
+      source: src,
+      timing,
+      quality,
+      error,
+      generation: generationOf(),
+    });
+  }
+
+  
+
+
+  async function navLatest(instrumentIds, opts) {
+    const skipCache = opts != null && opts.bypassCache === true;
+    const ids = Array.isArray(instrumentIds) ? instrumentIds.filter((x) => typeof x === "string" && x !== "") : [];
+    if (!ids.length) {
+      return [navEnvelope(null, null, { providerId: null }, { fetchedAt: now(), providerTimestamp: null },
+        { status: "unavailable", freshness: "unknown" }, { code: "invalid_data", message: "fund nav: instrumentIds required", retryAt: null })];
+    }
+    const out = new Array(ids.length);
+    const missingIdx = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!mktFundCodeOf(id)) {
+        out[i] = navEnvelope(id, null, { providerId: null }, { fetchedAt: now(), providerTimestamp: null },
+          { status: "unavailable", freshness: "unknown" }, { code: "unsupported", message: "fund nav: not a fund instrument", retryAt: null });
+        continue;
+      }
+      if (!skipCache) {
+        const hit = cache.get(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id, MKT_TTL.fundNavMs);
+        if (hit) {
+          out[i] = navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
+            { status: hit.value.status, freshness: hit.value.freshness }, null);
+          continue;
+        }
+      }
+      missingIdx.push(i);
+    }
+    if (missingIdx.length) {
+      const routed = await query("fund.nav.latest", { instrumentIds: missingIdx.map((i) => ids[i]) });
+      const routedSrc = routed && routed.source ? routed.source : { providerId: null, fallbackFrom: [] };
+      const routedTiming = routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null };
+      const byId = new Map();
+      const navsArr = routed && routed.data && Array.isArray(routed.data.navs) ? routed.data.navs : [];
+      for (const nav of navsArr) {
+        if (nav && typeof nav.instrumentId === "string") byId.set(nav.instrumentId, nav);
+      }
+      const failById = new Map();
+      const failArr = routed && routed.data && Array.isArray(routed.data.failures) ? routed.data.failures : [];
+      for (const f of failArr) {
+        if (f && typeof f.instrumentId === "string") failById.set(f.instrumentId, f);
+      }
+      for (const i of missingIdx) {
+        const id = ids[i];
+        const nav = byId.get(id);
+        if (nav) {
+          const freshness = mktFreshnessOf(routedTiming.providerTimestamp, routedTiming.fetchedAt);
+          cache.set(SVC_FUND_NAV_BUCKET, SVC_FUND_NAV_KEY + id,
+            { data: nav, timing: routedTiming, providerId: routedSrc.providerId, status: "ok", missing: [], freshness },
+            routedTiming.fetchedAt);
+          out[i] = navEnvelope(id, nav, routedSrc, routedTiming, { status: "ok", freshness }, null);
+          continue;
+        }
+        const f = failById.get(id);
+        const err = f ? { code: f.code, message: f.message, retryAt: null }
+          : routed && routed.error ? { code: routed.error.code, message: routed.error.message, retryAt: routed.error.retryAt }
+            : { code: "unavailable", message: "fund nav: no row", retryAt: null };
+        out[i] = navEnvelope(id, null, routedSrc, routedTiming, { status: "unavailable", freshness: "unknown" }, err);
+      }
+    }
+    return out;
+  }
+
+  
+
+  async function history(instrumentId, from, to, opts) {
+    const skipCache = opts != null && opts.bypassCache === true;
+    const id = typeof instrumentId === "string" ? instrumentId : "";
+    const fail = (code, message, detail) => navEnvelope(id, null, { providerId: null },
+      { fetchedAt: now(), providerTimestamp: null }, { status: "unavailable", freshness: "unknown" },
+      Object.assign({ code, message, retryAt: null }, detail != null ? { detail } : {}));
+    if (!mktFundCodeOf(id)) return fail("unsupported", "fund history: not a fund instrument");
+    const f = mktFundDateOf(from);
+    if (!f) return fail("invalid_data", "fund history: invalid from", "from");
+    const t = mktFundDateOf(to);
+    if (!t) return fail("invalid_data", "fund history: invalid to", "to");
+    if (f > t) return fail("invalid_data", "fund history: from after to", "span");
+    if ((Date.UTC(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10))) -
+      Date.UTC(Number(f.slice(0, 4)), Number(f.slice(5, 7)) - 1, Number(f.slice(8, 10)))) / 86400e3 > SVC_FUND_HIST_SPAN_MAX_DAYS) {
+      return fail("invalid_data", "fund history: span over 3y", "span");
+    }
+    const key = SVC_FUND_HIST_KEY + id + "|" + f + "|" + t;
+    if (!skipCache) {
+      const hit = cache.get(SVC_FUND_NAV_BUCKET, key, MKT_TTL.fundNavMs);
+      if (hit) {
+        return navEnvelope(id, hit.value.data, { providerId: hit.value.providerId }, hit.value.timing,
+          { status: hit.value.status, freshness: hit.value.freshness }, null);
+      }
+    }
+    const routed = await queryOne("fund.nav.history", { instrumentId: null, params: { instrumentId: id, from: f, to: t } });
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.rows)) {
+      const err = routed && routed.error ? routed.error : null;
+      return navEnvelope(id, null,
+        routed && routed.source ? routed.source : { providerId: null },
+        routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null },
+        { status: "unavailable", freshness: "unknown" },
+        err ? { code: err.code, message: err.message, retryAt: err.retryAt }
+          : { code: "unavailable", message: "fund history: no rows", retryAt: null });
+    }
+    
+
+    const byDate = new Map();
+    for (const row of routed.data.rows) {
+      if (!row || typeof row.date !== "string" || !mktFundDateOf(row.date)) continue;   
+      if (row.date < f || row.date > t) continue;
+      if (byDate.has(row.date)) continue;
+      byDate.set(row.date, { date: row.date, unitNav: row.unitNav == null ? null : row.unitNav,
+        accumulatedNav: row.accumulatedNav == null ? null : row.accumulatedNav,
+        dailyReturn: row.dailyReturn == null ? null : row.dailyReturn });
+    }
+    const rows = Array.from(byDate.keys()).sort().map((d) => byDate.get(d));
+    const data = { instrumentId: id, from: f, to: t, rows };
+    const timing = routed.timing || { fetchedAt: now(), providerTimestamp: null };
+    const freshness = mktFreshnessOf(timing.providerTimestamp, timing.fetchedAt);
+    cache.set(SVC_FUND_NAV_BUCKET, key,
+      { data, timing, providerId: routed.source && routed.source.providerId, status: "ok", missing: [], freshness },
+      timing.fetchedAt);
+    return navEnvelope(id, data, routed.source, timing, { status: "ok", freshness }, null);
+  }
+
+  return { navLatest, history };
+}
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const SVC_SEC_TAXONOMY = "SINA";
+const SVC_SEC_TYPE = "industry";
+const SVC_SEC_TYPES = ["industry", "concept", "region", "all"];
+const SVC_SEC_ID_RE = /^sector:SINA:([A-Za-z0-9._-]{1,32})$/;
+const SVC_SEC_LIMIT_MAX = 100;       
+const SVC_SEC_OFFSET_MAX = 10000;
+const SVC_SEC_LIST_FETCH = 100;      
+
+function mktCreateSectorsService(env) {
+  const now = env.now;
+  const query = env.query;                       
+  const generationOf = typeof env.generation === "function" ? env.generation
+    : (env.generation == null ? () => null : () => env.generation);
+
+   
+  function clampInt(v, lo, hi, dflt) {
+    const n = Math.floor(Number(v));
+    return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  }
+  function invalid(detail) {
+    return { ok: false, error: mktErr("invalid_data", "sectors: invalid " + detail, { detail }) };
+  }
+   
+  function metaOf(routed) {
+    return {
+      source: routed && routed.source ? routed.source : { providerId: null, fallbackFrom: [] },
+      timing: routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null },
+      quality: routed && routed.quality ? routed.quality : null,
+      generation: generationOf(),
+    };
+  }
+  function failOf(routed, fallbackMessage) {
+    return {
+      ok: false,
+      error: routed && routed.error ? routed.error : mktErr("unavailable", fallbackMessage || "sectors: no data"),
+      fallbackFrom: routed && Array.isArray(routed.fallbackFrom) ? routed.fallbackFrom.slice() : [],
+    };
+  }
+
+  
+
+
+
+  async function list(q) {
+    const query_ = q == null ? {} : q;
+    const type = typeof query_.type === "string" && SVC_SEC_TYPES.indexOf(query_.type) >= 0 ? query_.type : SVC_SEC_TYPE;
+    if (type !== SVC_SEC_TYPE) {
+      return { ok: false, fallbackFrom: [],
+        error: mktErr("unsupported", "sectors: only industry in registry", { detail: "type-not-available" }) };
+    }
+    let routed;
+    try {
+      routed = await query("sector.list", { instrumentId: null, params: { taxonomy: SVC_SEC_TAXONOMY, type, offset: 0, limit: SVC_SEC_LIST_FETCH } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "sectors: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.items)) return failOf(routed);
+    return Object.assign({
+      ok: true,
+      taxonomy: SVC_SEC_TAXONOMY,
+      type,
+      taxonomies: [{ taxonomy: SVC_SEC_TAXONOMY, name: "新浪行业", types: [SVC_SEC_TYPE], available: true }],
+      items: routed.data.items,
+      flow: null,                                  
+    }, metaOf(routed));
+  }
+
+  
+
+  async function members(q) {
+    const query_ = q == null ? {} : q;
+    const id = typeof query_.instrumentId === "string" ? query_.instrumentId : "";
+    const m = SVC_SEC_ID_RE.exec(id);
+    if (!m) return invalid("instrumentId");
+    const offset = clampInt(query_.offset, 0, SVC_SEC_OFFSET_MAX, 0);
+    const limit = clampInt(query_.limit, 1, SVC_SEC_LIMIT_MAX, 20);
+    let routed;
+    try {
+      routed = await query("sector.members", { instrumentId: null, params: { instrumentId: id, offset, limit } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "sectors: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.rows)) return failOf(routed);
+    const timing = routed.timing || { fetchedAt: now(), providerTimestamp: null };
+    const asOf = Number.isFinite(timing.providerTimestamp) ? timing.providerTimestamp
+      : (Number.isFinite(timing.fetchedAt) ? timing.fetchedAt : now());
+    return Object.assign({
+      ok: true,
+      instrumentId: id,
+      taxonomy: SVC_SEC_TAXONOMY,
+      sectorId: m[1],
+      asOf,
+      rows: routed.data.rows,
+      page: { offset, limit, total: null },        
+      hasMore: routed.data.hasMore === true,
+    }, metaOf(routed));
+  }
+
+  return { list, members, taxonomy: SVC_SEC_TAXONOMY, idRe: SVC_SEC_ID_RE };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+ 
+const SVC_DC_ENUM = ["lhb", "dazong", "rzrq", "gaoguan", "xingu", "zengfa", "peigu", "report"];
+const SVC_DC_IMPLEMENTED = ["lhb", "dazong"];
+
+
+
+
+const SVC_DC_ROW_MAP = Object.create(null);
+SVC_DC_ROW_MAP.lhb = {
+  code: "SECUCODE", market: "MARKET", name: "SECURITY_NAME_ABBR", date: "TRADE_DATE",
+  close: "CLOSE_PRICE", changeRate: "CHANGE_RATE", turnoverRate: "TURNOVERRATE", freeCap: "FREE_MARKET_CAP",
+  dealAmt: "BILLBOARD_DEAL_AMT", buyAmt: "BILLBOARD_BUY_AMT", sellAmt: "BILLBOARD_SELL_AMT",
+  netAmt: "BILLBOARD_NET_AMT", dealRatio: "DEAL_AMOUNT_RATIO", reason: "EXPLANATION",
+  buySeat: "BUY_SEAT_NEW", sellSeat: "SELL_SEAT_NEW",
+};
+SVC_DC_ROW_MAP.dazong = {
+  code: "SECUCODE", name: "SECURITY_NAME_ABBR", type: "SECURITY_TYPE", date: "TRADE_DATE",
+  price: "DEAL_PRICE", volume: "DEAL_VOLUME", amount: "DEAL_AMT", premiumRatio: "PREMIUM_RATIO",
+  buyer: "BUYER_NAME", seller: "SELLER_NAME", close: "CLOSE_PRICE", changeRate: "CHANGE_RATE",
+};
+
+const SVC_DC_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const SVC_DC_OFFSET_MAX = 10000;
+const SVC_DC_LIMIT_MAX = 50;
+const SVC_DC_LIMIT_DEFAULT = 20;
+
+function mktCreateDisclosureService(deps) {
+  const run = deps && typeof deps.run === "function" ? deps.run : null;
+  if (!run) throw mktErr("unconfigured", "disclosure service: deps.run (router) required");
+
+   
+  function clampInt(v, lo, hi, dflt) {
+    const n = Math.floor(Number(v));
+    return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  }
+
+   
+  function invalid(detail) {
+    return { ok: false, error: mktErr("invalid_data", "disclosure: invalid " + detail, { detail }) };
+  }
+
+  async function list(q) {
+    const query = q == null ? {} : q;
+     
+    const date = typeof query.date === "string" ? query.date : "";
+    const m = SVC_DC_DATE_RE.exec(date);
+    const asDay = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+    if (!asDay || asDay.getUTCMonth() !== Number(m[2]) - 1 || asDay.getUTCDate() !== Number(m[3])) return invalid("date");
+    if (typeof query.list !== "string" || SVC_DC_ENUM.indexOf(query.list) < 0) return invalid("list");
+    const limit = clampInt(query.limit, 1, SVC_DC_LIMIT_MAX, SVC_DC_LIMIT_DEFAULT);
+    const offset = clampInt(query.offset, 0, SVC_DC_OFFSET_MAX, 0);
+    let routed;
+    try {
+      routed = await run({ capability: "disclosure.list", instrumentId: null, params: { list: query.list, date, limit, offset } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "disclosure: router failed") };
+    }
+    if (!routed || routed.ok !== true) {
+       
+      return {
+        ok: false,
+        error: routed && routed.error ? routed.error : mktErr("unavailable", "disclosure: no source"),
+        fallbackFrom: routed && Array.isArray(routed.fallbackFrom) ? routed.fallbackFrom.slice() : [],
+      };
+    }
+    const payload = routed.payload && typeof routed.payload === "object" ? routed.payload : {};
+    const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
+    const map = mktIsOwn(SVC_DC_ROW_MAP, query.list);
+    const rows = [];
+     
+    for (const r of map ? rawRows : []) {
+      const src = r == null || typeof r !== "object" ? {} : r;
+      const out = {};
+      for (const k of Object.keys(map)) out[k] = src[map[k]] === undefined ? null : src[map[k]];
+      rows.push(out);
+    }
+    const total = typeof payload.total === "number" && Number.isFinite(payload.total) ? payload.total : null;
+    return {
+      ok: true,
+      list: query.list,
+      date,
+      rows,
+      page: { offset, limit, total },
+      sources: routed.providerId != null ? [routed.providerId] : [],
+      coverage: { lists: SVC_DC_IMPLEMENTED.slice() },   
+    };
+  }
+
+  return { list, implemented: SVC_DC_IMPLEMENTED.slice(), rowMap: SVC_DC_ROW_MAP };
+}
+
+
+
+
+
+
+
+
+"use strict";
+
+const SVC_BR_MARKET = "CN";
+const SVC_BR_LIMIT_MAX = 50;         
+
+function mktCreateBreadth(env) {
+  if (!env || typeof env.query !== "function") {
+    throw mktErr("unconfigured", "breadth: deps.query required");
+  }
+  const now = env.now;
+  const generationOf = typeof env.generation === "function" ? env.generation
+    : (env.generation == null ? () => null : () => env.generation);
+
+   
+  function clampInt(v, lo, hi, dflt) {
+    const n = Math.floor(Number(v));
+    return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  }
+   
+  function metaOf(routed) {
+    return {
+      source: routed && routed.source ? routed.source : { providerId: null, fallbackFrom: [] },
+      timing: routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null },
+      quality: routed && routed.quality ? routed.quality : null,
+      generation: generationOf(),
+    };
+  }
+  function failOf(routed, fallbackMessage) {
+    return {
+      ok: false,
+      error: routed && routed.error ? routed.error : mktErr("unavailable", fallbackMessage || "breadth: no data"),
+      fallbackFrom: routed && Array.isArray(routed.fallbackFrom) ? routed.fallbackFrom.slice() : [],
+    };
+  }
+
+   
+  async function breadth(q) {
+    const query_ = q == null ? {} : q;
+    const market = typeof query_.market === "string" && query_.market !== "" ? query_.market : SVC_BR_MARKET;
+    if (market !== SVC_BR_MARKET) {
+      return { ok: false, fallbackFrom: [],
+        error: mktErr("unsupported", "breadth: only CN in registry", { detail: "market-not-available" }) };
+    }
+    let routed;
+    try {
+      routed = await env.query("market.breadth", { instrumentId: null, params: { market } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "breadth: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || typeof routed.data !== "object") {
+      return failOf(routed);
+    }
+    return Object.assign({
+      ok: true,
+      up: routed.data.up,
+      down: routed.data.down,
+      flat: routed.data.flat == null ? null : routed.data.flat,
+      limitUp: routed.data.limitUp == null ? null : routed.data.limitUp,
+      limitDown: routed.data.limitDown == null ? null : routed.data.limitDown,
+      amountTotal: routed.data.amountTotal == null ? null : routed.data.amountTotal,
+      asOf: routed.data.asOf == null ? null : routed.data.asOf,
+      coverage: routed.data.coverage == null ? null : routed.data.coverage,
+    }, metaOf(routed));
+  }
+
+   
+  async function hotTheme(q) {
+    const query_ = q == null ? {} : q;
+    const limit = clampInt(query_.limit, 1, SVC_BR_LIMIT_MAX, 20);
+    let routed;
+    try {
+      routed = await env.query("market.hotTheme", { instrumentId: null, params: {} });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "breadth: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.rows)) {
+      return failOf(routed);
+    }
+    return Object.assign({
+      ok: true,
+      rows: routed.data.rows.slice(0, limit),
+      asOf: routed.data.asOf == null ? null : routed.data.asOf,
+    }, metaOf(routed));
+  }
+
+  return { breadth, hotTheme };
 }
 
 
@@ -13246,7 +16541,9 @@ function mktCreateLifecycle(deps) {
     var scope = typeof s.scope === "string" ? s.scope : "chip";
     if (disposed || !cfg.enabled) return [resultFromError(mktErr("disabled", "market disabled"))];
     if (scope !== "chip" && scope !== "watchlist" && scope !== "quotes" && scope !== "quote" &&
-        scope !== "calendar" && scope !== "news" && scope !== "macro") {
+        scope !== "calendar" && scope !== "news" && scope !== "macro" &&
+         
+        scope !== "funds" && scope !== "dataCenter" && scope !== "sectors") {
       return [resultFromError(mktErr("invalid_data", "unknown refresh scope"))];
     }
     var quoteIds = null;
@@ -13258,6 +16555,9 @@ function mktCreateLifecycle(deps) {
     if (scope === "macro" && !(typeof s.instrumentId === "string" && s.instrumentId)) {
       return [resultFromError(mktErr("invalid_data", "macro refresh needs instrumentId"))];
     }
+    if (scope === "dataCenter" && !(typeof s.list === "string" && s.list)) {
+      return [resultFromError(mktErr("invalid_data", "dataCenter refresh needs list"))];
+    }
     if (state.role === "owner") {
       if (!verifyOwnershipSync()) {
         ownershipLoss("endpoint_replaced");
@@ -13268,6 +16568,15 @@ function mktCreateLifecycle(deps) {
       if (typeof s.range === "string" && s.range) fwd.range = s.range;
       if (scope === "watchlist") fwd.instrumentIds = watchItemsOf();
       if (scope === "quotes") fwd.instrumentIds = quoteIds;   
+      
+
+      if (scope === "funds") {
+        fwd.instrumentIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] }).slice(0, 200);
+      }
+      if (scope === "dataCenter") {
+        fwd.list = s.list;
+        if (typeof s.date === "string" && s.date) fwd.date = s.date;
+      }
       if (scope === "chip" && !fwd.instrumentId) fwd.instrumentId = chipInstrumentOf();
       if (typeof s.period === "string" && s.period) fwd.period = s.period;
       if (typeof s.fromMs === "number" && Number.isFinite(s.fromMs)) fwd.fromMs = s.fromMs;
@@ -13313,6 +16622,20 @@ function mktCreateLifecycle(deps) {
       }
       if (scope === "macro") {
         return [await proxyQuery({ capability: "macro.series", instrumentId: s.instrumentId, params: { limit: 120 } }, { leaseMs: 0 })];
+      }
+      if (scope === "funds") {
+         
+        var fundIds = watchItemsOf({ items: Array.isArray(s.instrumentIds) ? s.instrumentIds : [] });
+        var fundOut = [];
+        for (var fi = 0; fi < fundIds.length; fi += 32) {
+          fundOut.push(await proxyQuery({ capability: "fund.nav.latest", params: { instrumentIds: fundIds.slice(fi, fi + 32) } }, { leaseMs: 0 }));
+        }
+        return fundOut;
+      }
+      if (scope === "dataCenter") {
+        var dcp = { list: s.list };
+        if (typeof s.date === "string" && s.date) dcp.date = s.date;
+        return [await proxyQuery({ capability: "disclosure.list", params: dcp }, { leaseMs: 0 })];
       }
       var chip = (typeof s.instrumentId === "string" && s.instrumentId) || chipInstrumentOf();
       return [await proxyQuery({ capability: "quote.latest", instrumentId: chip, params: {} }, { leaseMs: 0 })];
@@ -13748,6 +17071,52 @@ module.exports = Object.freeze({
         coverage: Object.freeze(Object.assign({}, MKT_HOLIDAY_COVERAGE)),
       }),
       alerts: Object.freeze({ createEngine: mktCreateAlertEngine }),
+      
+
+
+      ledger: mktExportOpt(function () {
+        return Object.freeze({
+          schemaId: LEDGER_SCHEMA_ID,
+          schemaVersion: LEDGER_SCHEMA_VERSION,
+          portfoliosMax: LEDGER_PORTFOLIOS_MAX,
+          positionsMax: LEDGER_POSITIONS_MAX,
+          txMaxPerPortfolio: LEDGER_TX_MAX_PER_PORTFOLIO,
+          docBytesMax: LEDGER_DOC_BYTES_MAX,
+          amountDigits: LEDGER_AMOUNT_DIGITS,
+          navDigits: LEDGER_NAV_DIGITS,
+          txTypes: Object.freeze(LEDGER_TX_TYPES.slice()),
+          instrumentScopes: Object.freeze(LEDGER_INSTRUMENT_SCOPES.slice()),
+          parseDecimal: mktLedgerParseDecimal,
+          formatDecimal: mktLedgerFormatDecimal,
+          add: mktLedgerAdd,
+          sub: mktLedgerSub,
+          cmp: mktLedgerCmp,
+          mul: mktLedgerMul,
+          divRound: mktLedgerDivRound,
+          validateTx: mktLedgerValidateTx,
+          createState: mktLedgerCreateState,
+          applyTx: mktLedgerApplyTx,
+          replay: mktLedgerReplay,
+          positions: mktLedgerPositions,
+          totals: mktLedgerTotals,
+          valuation: mktLedgerValuation,
+          normalizeDoc: mktLedgerNormalizeDoc,
+          realizedByTx: mktLedgerRealizedByTx,
+          previewImport: mktLedgerPreviewImport,
+          importSort: mktLedgerImportSort,
+          confirmPending: mktLedgerConfirmPending,
+          reversalMirror: mktLedgerReversalMirror,
+          effectsOf: mktLedgerEffectsOf,
+          parseCsv: mktLedgerParseCsv,
+          sanitizeCell: mktExportOpt(function () {
+            return function (raw) {   
+              const c = String(raw == null ? "" : raw);
+              return lfCsvCellDangerous(c) ? "'" + c : c;
+            };
+          }, null),
+          sanitizeCsvRows: mktLedgerSanitizeCsvRows,
+        });
+      }, null),
       instruments: Object.freeze({
         all: mktAllInstruments,
         of: mktInstrumentOf,

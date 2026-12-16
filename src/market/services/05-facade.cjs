@@ -148,6 +148,64 @@ function mktCreateService(deps) {
     upstreamAllowed: typeof d.upstreamAllowed === "function" ? d.upstreamAllowed : null,
   });
 
+  /* ---------- LeekFund 服务（M2 装配 funds/disclosure；A7 装配 sectors）----------
+   * funds 的 env.query 是「原始批量查询」：直接走主管线 runPipeline（路由器/预算/熔断/并发闸/代际 fence
+   * 一个不绕），**绕过 facade.query 的 fund.nav.latest 委托分支**——否则 navLatest 内部的缺项合并会
+   * 递归回委托分支。交付面仍是挂载冻结的批次形状 {navs,failures}（fundsNavLatestResult 聚合）。
+   * env.queryOne 同管线但 params 原样透传（A7：fund.nav.history 的 instrumentId/from/to 走参数面）。
+   * disclosure 的 deps.run＝router.run：入参裁决（date 必填/枚举/钳制）与行归一在服务里，闸全在路由器。
+   * sectors 的 env.query 同款原始管线（A7：sector.list/sector.members 全局查询，taxonomy 写死 SINA）。 */
+  const svcPipelineOpts = () => ({
+    bypassTtl: false, scenario: "chip", visibility: "visible", signal: null,
+    deadlineAt: now() + MKT_LIMITS.queryTotalMs, priority: 0,
+  });
+  const fundsSvc = mktCreateFunds({
+    now,
+    cache,
+    generation: () => generation,
+    query: (capability, request) => {
+      const ids = request && Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
+      const rawQ = { capability, instrumentId: null, instrumentIds: ids, params: { instrumentIds: ids },
+        requestId: "fundbatch", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+    queryOne: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "fundhistory", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
+  const disclosureSvc = mktCreateDisclosureService({
+    run: (req) => router.run(Object.assign({
+      priority: 0, signal: null, deadlineAt: now() + MKT_LIMITS.queryTotalMs,
+      qualityRequirement: null, cursorBinding: null, probe: null,
+    }, req)),
+  });
+  const sectorsSvc = mktCreateSectorsService({
+    now,
+    cache,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "sectors", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
+  /* 加固轮（LF-065/070，2026-12-16）：市场广度/热点主题（emdatah5 波）——env.query 同 sectors 原始管线
+   * （路由器/预算/熔断一个不绕）；breadth 单次查询、hotTheme 全量行一次取回由服务切片。 */
+  const breadthSvc = mktCreateBreadth({
+    now,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "breadth", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
+
   function profileFor(providerId) {
     const p = mktIsOwn(MKT_CREDENTIAL_PROFILES, providerId);
     return p || "anon";
@@ -233,6 +291,17 @@ function mktCreateService(deps) {
     if (capability !== "instrument.search" && capability !== "calendar.economic" &&
       capability !== "news.feed" && capability !== "news.search" && capability !== "quote.batch" &&
       capability !== "trading.clock" && capability !== "calendar.trading" &&
+      /* LeekFund（M2 装配）：批量/全局查询免顶层 instrumentId——fund.search（关键词全局）、
+       * fund.nav.latest（instrumentIds 批量）、disclosure.list（子列表全局）；fund.profile 的
+       * instrumentId 在 params（单资产形态），顶层带不带都放行（带时 query 的目录门照常裁决）。
+       * A7 装配：sector.list（板块全局列表）、sector.members / fund.nav.history（instrumentId
+       * 在 params 的单资产形态，同 fund.profile 口径——板块/基金不在内置目录，目录门不裁决它们）。 */
+      capability !== "fund.search" && capability !== "fund.nav.latest" &&
+      capability !== "fund.profile" && capability !== "disclosure.list" &&
+      capability !== "sector.list" && capability !== "sector.members" &&
+      capability !== "fund.nav.history" &&
+      /* 加固轮（emdatah5 波）：market.breadth / market.hotTheme 是全局快照查询（无 instrumentId）。 */
+      capability !== "market.breadth" && capability !== "market.hotTheme" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
     }
@@ -290,6 +359,50 @@ function mktCreateService(deps) {
     if (capability === "fundamental.snapshot") {
       return { bucket: "fundamental", key: q.instrumentId, idKey: q.instrumentId + "|fundamental" };
     }
+    /* LeekFund（M2 装配）：参数白名单归一后的 params 键序固定（mktValidateQueryParams 按 spec 键序
+     * 出口），直接序列化做键；批量净值的键带排序副本（与 quote.batch 同口径）。fund.nav.latest 的
+     * 批次缓存只作在途合并的落点——读路径走 services/07-funds 的逐项键（fundnav|<id>）。 */
+    if (capability === "fund.nav.latest") {
+      const ids = (q.instrumentIds || []).slice().sort();
+      return { bucket: "fundamental", key: "fundnavbatch|" + ids.join(","), idKey: "fundnavbatch|" + ids.join(",") };
+    }
+    if (capability === "fund.search") {
+      return { bucket: "fundamental", key: "fundsearch|" + JSON.stringify(q.params || {}), idKey: "fundsearch|" + JSON.stringify(q.params || {}) };
+    }
+    if (capability === "fund.profile") {
+      return { bucket: "fundamental", key: q.instrumentId + "|profile", idKey: q.instrumentId + "|profile" };
+    }
+    if (capability === "disclosure.list") {
+      return { bucket: "fundamental", key: "dc|" + JSON.stringify(q.params || {}), idKey: "dc|" + JSON.stringify(q.params || {}) };
+    }
+    /* LeekFund（A7 装配）：板块列表/成分与基金历史净值。板块走 quote 桶（开市轮换数据，从严 TTL）；
+     * members 键带 offset/limit（不同页不互命中）；history 键＝fundhistory|<id>|<from>|<to>，
+     * 与 services/07-funds 的 L2 键同形（双层缓存：管线 TTL 短、服务层 6h）。 */
+    if (capability === "sector.list") {
+      const k = "sectorlist|" + JSON.stringify(q.params || {});
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "sector.members") {
+      const p = q.params || {};
+      const k = (p.instrumentId != null ? String(p.instrumentId) : "") + "|members|" +
+        (p.offset != null ? p.offset : 0) + "|" + (p.limit != null ? p.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "fund.nav.history") {
+      const p = q.params || {};
+      const k = "fundhistory|" + String(p.instrumentId || "") + "|" + String(p.from || "") + "|" + String(p.to || "");
+      return { bucket: "fundamental", key: k, idKey: k };
+    }
+    /* 加固轮（emdatah5 波）：广度/热点主题是 A 股轮换族快照——走 quote 桶（从严 TTL，同 sector.list）。
+     * 广度键带 market；热点主题键带 limit（服务层对全量行切片，不同 limit 不互命中；管线层共享全量行）。 */
+    if (capability === "market.breadth") {
+      const k = "breadth|" + (q.params && q.params.market ? q.params.market : "CN");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "market.hotTheme") {
+      const k = "hottheme|" + (q.params && q.params.limit != null ? q.params.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
     if (capability === "calendar.trading") {
       const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
       return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
@@ -328,6 +441,18 @@ function mktCreateService(deps) {
     else if (capability === "macro.series") ttl = 6 * 3600 * 1000;            // 宏观序列按日/月/季发布
     else if (capability === "fundamental.snapshot") ttl = 6 * 3600 * 1000;    // 基本面按季度更新
     else if (capability === "calendar.trading") ttl = 6 * 3600 * 1000;
+    /* LeekFund（LK-11）：正式净值按披露日粒度 6h；档案页与检索面。披露列表按子列表 1h。
+     * A7：历史净值同披露日粒度 6h（观察日序列一天一条）；板块列表/成分开市数据从严（watchlist 2min，
+     * 准入条件「开市 TTL，不持久化原文」，轮换族闭市由 scheduler 冻结）。 */
+    else if (capability === "fund.nav.latest") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "fund.profile") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "fund.search") ttl = MKT_TTL.watchlistMs;
+    else if (capability === "fund.nav.history") ttl = MKT_TTL.fundNavMs;
+    else if (capability === "sector.list" || capability === "sector.members") ttl = MKT_TTL.watchlistMs;
+    /* 加固轮（emdatah5 波）：广度 60s（开市数据）、热点主题 300s（慢变快照）。 */
+    else if (capability === "market.breadth") ttl = MKT_TTL.breadthMs;
+    else if (capability === "market.hotTheme") ttl = MKT_TTL.hotThemeMs;
+    else if (capability === "disclosure.list") ttl = MKT_TTL.disclosureMs;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
     return ttl;
@@ -657,6 +782,83 @@ function mktCreateService(deps) {
         cursor: trimmed ? null : (payload.cursor != null ? String(payload.cursor) : null),
       };
     }
+    /* LeekFund（M2 装配）：批量净值的原始批量查询（services/07-funds 的 env.query）走这里——
+     * 载荷 {navs,failures} 原样透传（挂载冻结形状），上游无机器可读披露时刻 → providerTimestamp 恒 null、
+     * freshness unknown（不拿取数时刻冒充披露时间）。 */
+    if (capability === "fund.nav.latest") {
+      const navs = Array.isArray(payload.navs) ? payload.navs : [];
+      const failures = Array.isArray(payload.failures) ? payload.failures : [];
+      return {
+        data: { navs, failures },
+        status: navs.length ? "ok" : "partial",
+        missing: failures.map((f) => (f && f.instrumentId != null ? String(f.instrumentId) : "")),
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: null,
+        freshness: "unknown",
+        tradingDate: null,
+      };
+    }
+    /* fund.profile / fund.search：单资产档案与检索页，载荷透传（形状由适配器与 validatePayload 冻结）。 */
+    if (capability === "fund.profile" || capability === "fund.search") {
+      const pt = payload.providerTimestamp != null ? payload.providerTimestamp : null;
+      const qualityWarnings = [];
+      for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, qualityWarnings),
+        tradingDate: null,
+      };
+    }
+    /* A7：sector.list / sector.members / fund.nav.history——载荷透传（服务层与挂载投影消费）。
+     * 快照/披露类载荷无机器可读上游时刻：沿披露先例「fetch 成功视为 live」，providerTimestamp=取数时刻。 */
+    if (capability === "sector.list" || capability === "sector.members" || capability === "fund.nav.history") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
+    /* 加固轮（emdatah5 波）：market.breadth——观察时刻 = 上游 time（北京墙钟转 epoch），freshness 按它算
+     * （收盘后如实 delayed，不拿取数时刻冒充）；载荷即契约 §3 breadthMarket 块形状（provider 冻结投影）。
+     * market.hotTheme——端点无机器可读时刻（asOf:null）：沿披露先例「fetch 成功视为 live」。 */
+    if (capability === "market.breadth") {
+      const warnings = [];
+      for (const w of payload.warnings || []) if (warnings.indexOf(String(w)) < 0) warnings.push(String(w));
+      const pt = Number.isFinite(payload.asOf) ? payload.asOf : null;
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: warnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, warnings),
+        tradingDate: null,
+      };
+    }
+    if (capability === "market.hotTheme") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
     /* V4 透传能力：宏观序列 / 基本面快照 / 上游交易日历——数据形状由各适配器定义并经 validatePayload 校验，
        这里只统一信封：warnings 逐条转字符串进质量警告，freshness 按上游时间算。 */
     if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
@@ -781,6 +983,28 @@ function mktCreateService(deps) {
       if (!payload.metrics || typeof payload.metrics !== "object" || Array.isArray(payload.metrics)) throw mktErr("invalid_data", "provider returned no metrics");
     } else if (capability === "calendar.trading") {
       if (!payload.status || typeof payload.status !== "object" || Array.isArray(payload.status)) throw mktErr("invalid_data", "provider returned no market status");
+    } else if (capability === "fund.nav.latest") {
+      /* 批量净值载荷 = {navs, failures}：失败清单与成功行并存（单只失败不连坐）；两数组缺一即 invalid_data。 */
+      if (!Array.isArray(payload.navs) || !Array.isArray(payload.failures)) throw mktErr("invalid_data", "provider returned no navs");
+    } else if (capability === "fund.profile") {
+      if (!payload.profile || typeof payload.profile !== "object" || Array.isArray(payload.profile)) throw mktErr("invalid_data", "provider returned no profile");
+    } else if (capability === "fund.search") {
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "sector.list") {
+      /* A7：板块列表/成分/历史净值——列表 items、成分 rows（空成分在 provider 侧按 unknown-node
+       * unavailable，这里只查形状）、历史 rows（窗口内零行在 provider 侧 empty-range unavailable）。 */
+      if (!Array.isArray(payload.items)) throw mktErr("invalid_data", "provider returned no items array");
+    } else if (capability === "sector.members") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "fund.nav.history") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "market.breadth") {
+      /* 加固轮：广度快照的交付底线 = up/down（有限数）与观察时刻 asOf——缺一即 invalid_data
+       * （provider 侧已 parse，这里再守一道）；flat/limitUp/limitDown/amountTotal 冻结 null 不校验。 */
+      if (!Number.isFinite(payload.up) || !Number.isFinite(payload.down)) throw mktErr("invalid_data", "provider returned no breadth counts");
+      if (!Number.isFinite(payload.asOf)) throw mktErr("invalid_data", "provider returned no breadth time");
+    } else if (capability === "market.hotTheme") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no hot theme rows");
     }
   }
 
@@ -1088,6 +1312,14 @@ function mktCreateService(deps) {
       // （或没有 MIC 且代码是纯美股形态）才拼 <kind>:US:<代码>；其余（带 .L/.HK 后缀的境外代码）不拼。
       // MIC 集合按规格示例整理，凭据开通后须按实测校准。
       candidateId = finnhubUsKindOf(o.type) + ":US:" + o.symbol;
+    } else if (providerId === "sina-boards" && itype === "sector" && typeof o.symbol === "string" &&
+               /^[A-Za-z0-9._-]{1,32}$/.test(o.symbol)) {
+      // A7：新浪行业板块候选 → sector:SINA:<nodeId>（provider 行 symbol＝node id）。
+      // 注册门在 core/04（LK-04 sector symbol 位收紧），候选 ID 形态本身按 LK-02/LK-04 冻结。
+      candidateId = "sector:SINA:" + o.symbol;
+    } else if (providerId === "tiantian" && itype === "fund" && typeof o.symbol === "string" && /^[0-9]{6}$/.test(o.symbol)) {
+      // A6b：天天基金检索候选 → fund:CN:<六位代码>（自定义资产身份；watch.add 与 FUND_ID_RE 同门）。
+      candidateId = "fund:CN:" + o.symbol;
     } else if (itype && /^(equity|etf|index)$/.test(itype) && typeof o.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(o.exchange) &&
                typeof o.symbol === "string" && /^[A-Za-z0-9._-]{1,24}$/.test(o.symbol)) {
       candidateId = itype + ":" + o.exchange + ":" + o.symbol;
@@ -1148,6 +1380,196 @@ function mktCreateService(deps) {
     return res;
   }
 
+  /* ---------- LeekFund 两能力的组装面（M2 装配） ---------- */
+
+  /* 基金批量净值：services/07-funds.navLatest 已按输入序给出逐项信封（逐项 L2＋缺项合并成一次原始
+   * 批量查询），这里聚回挂载冻结的批次形状 data = {navs, failures}（fundNavBlocks 的消费形状）。
+   * 单只失败不连坐：批次级 source/timing 取首个成功项，质量按成功数聚合（全失败才带 error）。 */
+  async function fundsNavLatestResult(q, opts) {
+    const ids = Array.isArray(q.instrumentIds) ? q.instrumentIds : [];
+    const envelopes = await fundsSvc.navLatest(ids, { bypassCache: !!(opts && opts.bypassTtl) });
+    const navs = [];
+    const failures = [];
+    let src = null;
+    let timing = null;
+    let lastErr = null;
+    for (let i = 0; i < ids.length; i++) {
+      const e = envelopes[i];
+      const nav = e && e.error == null && e.data != null && e.data.instrumentId === ids[i] ? e.data : null;
+      if (nav) {
+        navs.push(nav);
+        if (src == null) src = e.source || null;
+        if (timing == null) timing = e.timing || null;
+        continue;
+      }
+      const err = e && e.error ? e.error : null;
+      if (err) lastErr = err;
+      failures.push({ instrumentId: ids[i], code: err ? err.code : "unavailable", message: err ? err.message : "fund nav: no row" });
+    }
+    const status = ids.length && navs.length === ids.length ? "ok" : (navs.length ? "partial" : "unavailable");
+    return mktMakeResult({ navs, failures }, {
+      source: src || { providerId: null, fallbackFrom: [] },
+      timing: timing || { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+      quality: {
+        status,
+        freshness: timing ? mktFreshnessOf(timing.providerTimestamp, timing.fetchedAt) : "unknown",
+        missingFields: failures.map((f) => f.instrumentId),
+        warnings: [],
+      },
+      error: navs.length ? null : (lastErr ? { code: lastErr.code, message: lastErr.message, retryAt: lastErr.retryAt }
+        : { code: "unavailable", message: "fund nav: no rows", retryAt: null }),
+      generation,
+    });
+  }
+
+  /* 披露列表：services/09-disclosure 出 {list,date,rows,page,sources,coverage}；这里做 L2 缓存
+   * （TTL=disclosureMs；手动刷新经 opts.bypassTtl 绕过）与信封组装。行是披露快照（无机器可读时刻）——
+   * 沿日历/快讯先例「fetch 成功视为 live」，providerTimestamp=取数时刻。不做 last-good（失败整节如实报错，
+   * 挂载 dataCenter 分节按块透传）。 */
+  async function disclosureQuery(q, opts) {
+    const ck = cacheKeyOf("disclosure.list", q);
+    const ttl = ttlMsFor("disclosure.list", opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = await disclosureSvc.list(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "disclosure failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = { list: r.list, date: r.date, rows: r.rows, page: r.page, sources: r.sources, coverage: r.coverage };
+    const providerId = Array.isArray(r.sources) && r.sources.length ? r.sources[0] : null;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: "live" }, fetchedAt);
+    emitUpdate({ capability: "disclosure.list", instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null },
+      quality: { status: "ok", freshness: "live", missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
+  /* A7：板块列表/成分（services/08-sectors 出契约 §3 形状）；这里做 L2 缓存（TTL=watchlistMs；
+   * 手动刷新经 opts.bypassTtl 绕过）与信封组装。快照语义沿披露先例「fetch 成功视为 live」。
+   * 失败整节如实报错（code 不改写），挂载 sectors/sectorDetail 分节按块透传。 */
+  async function sectorsQuery(q, opts, members) {
+    const capability = members ? "sector.members" : "sector.list";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = members ? await sectorsSvc.members(q.params) : await sectorsSvc.list(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "sectors failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = members
+      ? { instrumentId: r.instrumentId, taxonomy: r.taxonomy, sectorId: r.sectorId, asOf: r.asOf, rows: r.rows, page: r.page, hasMore: r.hasMore }
+      : { taxonomy: r.taxonomy, type: r.type, taxonomies: r.taxonomies, items: r.items, flow: r.flow };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: fetchedAt, tradingDate: null },
+      quality: { status: "ok", freshness: "live", missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
+  /* A7：基金历史净值——services/07-funds.history（from/to 校验裁剪＋L2 fundhistory 键＋升序归一），
+   * 这里透传其信封（信封已是完整 MarketResult 形状）。 */
+  async function fundsHistoryResult(q, opts) {
+    const p = q.params || {};
+    return fundsSvc.history(String(p.instrumentId || ""), p.from, p.to, { bypassCache: !!(opts && opts.bypassTtl) });
+  }
+
+  /* 加固轮（LF-065/070，2026-12-16）：市场广度 / 热点主题——services/10-breadth 出契约 §3 形状；这里做
+   * L2 缓存（TTL=breadthMs 60s / hotThemeMs 300s；手动刷新经 opts.bypassTtl 绕过）与信封组装。
+   * 广度观察时刻 = 上游 time（管线装配的 providerTimestamp）；热点主题无时刻沿披露先例 live。
+   * 失败整块如实报错（code 不改写），挂载 market 分节按块透传、无源时块缺席。 */
+  async function breadthQuery(q, opts, hot) {
+    const capability = hot ? "market.hotTheme" : "market.breadth";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = hot ? await breadthSvc.hotTheme(q.params) : await breadthSvc.breadth(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "breadth failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = hot
+      ? { rows: r.rows, asOf: r.asOf }
+      : { up: r.up, down: r.down, flat: r.flat, limitUp: r.limitUp, limitDown: r.limitDown, amountTotal: r.amountTotal, asOf: r.asOf, coverage: r.coverage };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    const pt = r.timing && Number.isFinite(r.timing.providerTimestamp) ? r.timing.providerTimestamp : fetchedAt;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: pt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: (r.quality && r.quality.freshness) || "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: pt, tradingDate: null },
+      quality: { status: "ok", freshness: hot ? "live" : ((r.quality && r.quality.freshness) || "live"), missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
   async function query(queryArg, optsArg) {
     const opts = optsArg == null ? {} : optsArg;
     metrics.counters.queries++;
@@ -1159,6 +1581,17 @@ function mktCreateService(deps) {
     /* 本地能力（零请求）：目录检索（online=true 才并入在册在线源）与经验证交易时钟。 */
     if (q.capability === "instrument.search") return searchInstruments(q, opts);
     if (q.capability === "trading.clock") return localClock(q);
+    /* LeekFund（M2 装配）：批量净值走 services/07-funds（逐项 L2＋缺项合并一次原始批量），披露列表走
+     * services/09-disclosure（date 必填＋行归一＋分页）。两分支都只在门面组装，路由器/预算/熔断不绕。
+     * A7：板块列表/成分走 services/08-sectors，历史净值走 services/07-funds.history——同口径不绕闸。 */
+    if (q.capability === "fund.nav.latest") return fundsNavLatestResult(q, opts);
+    if (q.capability === "disclosure.list") return disclosureQuery(q, opts);
+    if (q.capability === "sector.list") return sectorsQuery(q, opts, false);
+    if (q.capability === "sector.members") return sectorsQuery(q, opts, true);
+    if (q.capability === "fund.nav.history") return fundsHistoryResult(q, opts);
+    /* 加固轮（emdatah5 波）：广度/热点主题走 services/10-breadth——同口径不绕闸。 */
+    if (q.capability === "market.breadth") return breadthQuery(q, opts, false);
+    if (q.capability === "market.hotTheme") return breadthQuery(q, opts, true);
     /* 未登记资产 → unsupported 零请求（fail-closed）。quote.batch 例外（ADR D20）：未知 id
      * 只该项 unsupported，不影响其它合法 id；整批 schema 非法已在参数校验整批拒绝。 */
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -1286,6 +1719,29 @@ function mktCreateService(deps) {
         return [errorResult("invalid_data", "macro refresh needs instrumentId")];
       }
       tasks.push({ capability: "macro.series", instrumentId: spec.instrumentId, params: { limit: 120 } });
+    } else if (scope === "funds") {
+      /* LeekFund（契约 §4）：基金页刷新＝当前可见基金行（instrumentIds 由 lifecycle 去重后携带），
+       * 32 项分片逐片批量净值；空集零任务（与 quotes 同口径）。 */
+      const ids = [];
+      const rawIds = Array.isArray(spec.instrumentIds) ? spec.instrumentIds : [];
+      for (const x of rawIds) {
+        if (typeof x === "string" && x && ids.indexOf(x) < 0) ids.push(x);
+      }
+      if (!ids.length) return [];
+      for (let i = 0; i < ids.length; i += MKT_LIMITS.batchMax) {
+        tasks.push({ capability: "fund.nav.latest", params: { instrumentIds: ids.slice(i, i + MKT_LIMITS.batchMax) } });
+      }
+    } else if (scope === "dataCenter") {
+      /* LeekFund（契约 §4）：数据中心刷新＝当前子列表一页；list 必填（lifecycle 已校验枚举，这里纵深防御）。 */
+      if (typeof spec.list !== "string" || !spec.list) {
+        return [errorResult("invalid_data", "dataCenter refresh needs list")];
+      }
+      const p = { list: spec.list };
+      if (typeof spec.date === "string" && spec.date) p.date = spec.date;
+      tasks.push({ capability: "disclosure.list", params: p });
+    } else if (scope === "sectors") {
+      /* LeekFund（A7）：板块页刷新＝SINA 行业列表全量一页（≤100 行；类型固定 industry）。 */
+      tasks.push({ capability: "sector.list", params: { taxonomy: "SINA", type: "industry", limit: 100 } });
     } else {
       return [errorResult("invalid_data", "unknown refresh scope")];   // 未知 scope 拒绝（纵深防御：生命周期层也拦，服务层不依赖它）
     }
@@ -1298,16 +1754,30 @@ function mktCreateService(deps) {
 
   /* ---------- 订阅与调度 ---------- */
 
-  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search"];
+  /* LeekFund（LK-11）：两需求族入排程——fund.nav.latest 按披露 TTL 6h、disclosure.list 按子列表 1h。
+   * A7：sector.list 入排程（MKT_ROTATION_CAPABILITIES 轮换族——开市感知闭市冻结在 scheduler 侧）。
+   * 加固轮（emdatah5 波）：market.breadth（60s）/ market.hotTheme（300s）同为 A 股轮换族入排程。 */
+  const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
+    "fund.nav.latest", "disclosure.list", "sector.list", "market.breadth", "market.hotTheme"];
 
   const scheduler = mktCreateScheduler({
     now,
+    /* LK-11/C7：开市感知钩子透传（测试注入假钟；缺省 null → scheduler 用引擎 trading.clock）。 */
+    marketClock: typeof d.marketClock === "function" ? d.marketClock : null,
     intervalFor(capability, id, demand) {
       if (capability === "chart.intraday") return MKT_TTL.intradayMs;
       if (capability === "chart.ohlc") return MKT_TTL.ohlcMs;
       if (capability === "calendar.economic") return MKT_TTL.calendarMs;
       if (capability === "news.feed") return MKT_TTL.newsMs;
       if (capability === "news.search") return MKT_TTL.newsSearchMs;
+      if (capability === "fund.nav.latest") return MKT_TTL.fundNavMs;
+      if (capability === "disclosure.list") return MKT_TTL.disclosureMs;
+      /* 加固 A7-P2-1：sector 族消费冻结常量（此前零消费 → 落 30s 兜底，4× 文档口径） */
+      if (capability === "sector.list") return MKT_TTL.sectorListMs;
+      if (capability === "sector.flow") return MKT_TTL.sectorFlowMs;
+      /* 加固轮（emdatah5 波）：广度/热点主题按各自冻结 TTL 排程 */
+      if (capability === "market.breadth") return MKT_TTL.breadthMs;
+      if (capability === "market.hotTheme") return MKT_TTL.hotThemeMs;
       /* V4：高频标的（demand.fastIds）走芯片级间隔；其余报价按自选级间隔 */
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;
@@ -1323,9 +1793,11 @@ function mktCreateService(deps) {
       for (const item of due) {
         if (disposed || !enabled) break;
         if (SVC_SCHEDULABLE.indexOf(item.capability) < 0) continue;
-        if (item.capability === "quote.batch") {
+        /* 批量能力（quote.batch / fund.nav.latest）按订阅者合并成整批查询：逐 id 单发会把批量
+         * 语义打碎（基金净值一次 32 只一片；ADR D20 同口径）。 */
+        if (item.capability === "quote.batch" || item.capability === "fund.nav.latest") {
           let entry = batchBySubscriber.get(item.demand.subscriberId);
-          if (!entry) { entry = { item, ids: [] }; batchBySubscriber.set(item.demand.subscriberId, entry); }
+          if (!entry) { entry = { item, ids: [], capability: item.capability }; batchBySubscriber.set(item.demand.subscriberId, entry); }
           if (item.instrumentId != null && entry.ids.indexOf(item.instrumentId) < 0) entry.ids.push(item.instrumentId);
           continue;
         }
@@ -1347,11 +1819,12 @@ function mktCreateService(deps) {
       }
       for (const entry of batchBySubscriber.values()) {
         const item = entry.item;
+        const batchCap = entry.capability;
         const ids = entry.ids.length ? entry.ids : (Array.isArray(item.demand.ids) ? item.demand.ids.slice() : []);
         if (!ids.length) continue;
         /* 高频标的（demand.fastIds）单独成片并绕过 TTL：否则短间隔会被批量缓存（自选级 TTL）吃掉，高频名存实亡；
-           普通标的照旧走缓存。片序：先普通后高频。 */
-        const fastSet = Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
+           普通标的照旧走缓存。片序：先普通后高频。fund.nav.latest 是披露类（TTL 6h），fastIds 语义不适用（需求不带）。 */
+        const fastSet = batchCap === "quote.batch" && Array.isArray(item.demand.fastIds) ? item.demand.fastIds : [];
         const normalIds = [];
         const fastIds = [];
         for (const id of ids) (fastSet.indexOf(id) >= 0 ? fastIds : normalIds).push(id);
@@ -1360,22 +1833,34 @@ function mktCreateService(deps) {
         for (let i = 0; i < fastIds.length; i += MKT_LIMITS.batchMax) chunks.push({ ids: fastIds.slice(i, i + MKT_LIMITS.batchMax), fast: true });
         for (const ch of chunks) {
         const chunk = ch.ids;   // V4 R09：一律 ≤32 项一片，超过不再 invalid_data
-        const q = { capability: "quote.batch", params: { instrumentIds: chunk }, requestId: "sched" };
+        const q = { capability: batchCap, params: { instrumentIds: chunk }, requestId: "sched" };
         query(q, { scenario: "chip", visibility: item.demand.visibility, priority: item.demand.priority === 1 ? 1 : 0, bypassTtl: ch.fast })
           .then((r) => {
             /* ADR D23 停滞按项判定：按 r.data 逐项的 timing.providerTimestamp 回填——批次级
              * 「最新值」会让同批停滞项被前进项重置（missed 永不累积，退避失效）；失败项自身
-             * providerTimestamp 为 null 照常记停滞；整批失败（无 data）才逐 id 记 null。 */
+             * providerTimestamp 为 null 照常记停滞；整批失败（无 data）才逐 id 记 null。
+             * fund.nav.latest 是披露数据（无机器可读时刻）：按取数时刻回填（上游真抓了一拍就前进；
+             * 逐项 L2 命中的 fetchedAt 不变 → 记停滞，但只是本地缓存查询，不出网）。 */
+            if (batchCap === "fund.nav.latest" && r && r.data && Array.isArray(r.data.navs)) {
+              const ts = r.timing && r.timing.fetchedAt != null ? r.timing.fetchedAt : null;
+              for (const nav of r.data.navs) {
+                if (nav && nav.instrumentId != null) scheduler.noteResult(batchCap, nav.instrumentId, ts);
+              }
+              for (const f of r.data.failures || []) {
+                if (f && f.instrumentId != null) scheduler.noteResult(batchCap, f.instrumentId, null);
+              }
+              return;
+            }
             if (r && Array.isArray(r.data)) {
               for (const row of r.data) {
                 if (row && row.instrumentId != null) {
-                  scheduler.noteResult("quote.batch", row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
+                  scheduler.noteResult(batchCap, row.instrumentId, row.timing && row.timing.providerTimestamp != null ? row.timing.providerTimestamp : null);
                 }
               }
               return;
             }
             const ts = r && r.timing ? r.timing.providerTimestamp : null;
-            for (const id of chunk) scheduler.noteResult("quote.batch", id, ts);
+            for (const id of chunk) scheduler.noteResult(batchCap, id, ts);
           })
           .catch(() => { /* 查询失败不影响排程 */ });
         }
