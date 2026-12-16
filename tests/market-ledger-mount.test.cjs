@@ -676,7 +676,7 @@ test("[LM-19] 账本文件 >1MB（docBytesMax）：只读隔离 too-large＋证�
 });
 
 /* ================================================================== 加固 R2-P2-4：重启首读清扫 kill -9 残留临时文件 */
-test("[LM-20] 重启首读清扫本族残留 .tmp：只清 .portfolio-v1(.bak).tmp.* 前缀，别人的文件不动", { timeout: 20000 }, async () => {
+test("[LM-20] 重启首读清扫本族残留 .tmp：只清 .portfolio-v1(.bak).tmp.* 前缀且已陈旧（>5min）的件；别人的文件与在写的新鲜件不动", { timeout: 20000 }, async () => {
   const h = createCtx({ marketConfig: { market_enabled: true } });
   try {
     // 残留先于挂载存在（模拟 kill -9 后的重启首读）
@@ -687,12 +687,18 @@ test("[LM-20] 重启首读清扫本族残留 .tmp：只清 .portfolio-v1(.bak).t
     fs.writeFileSync(tmpA, "half-written", "utf8");
     fs.writeFileSync(tmpB, "half-written", "utf8");
     fs.writeFileSync(other, "x", "utf8");
+    const fresh = path.join(ledgerDirOf(h), ".portfolio-v1.tmp.1700000000002");   // 别进程正在写的临时件（mtime=现在）
+    fs.writeFileSync(fresh, "in-flight", "utf8");
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    fs.utimesSync(tmpA, stale, stale);   // kill -9 残留：mtime 十分钟前
+    fs.utimesSync(tmpB, stale, stale);
     const { mount } = await mountOn(h);
     const snap = await snapOf(h)("portfolio");
     assert.equal(snap.ok, true);
-    assert.equal(fs.existsSync(tmpA), false, "本族残留被清扫");
-    assert.equal(fs.existsSync(tmpB), false, "本族 .bak 残留被清扫");
+    assert.equal(fs.existsSync(tmpA), false, "陈旧的本族残留被清扫");
+    assert.equal(fs.existsSync(tmpB), false, "陈旧的本族 .bak 残留被清扫");
     assert.equal(fs.existsSync(other), true, "非本族前缀不动");
+    assert.equal(fs.existsSync(fresh), true, "新鲜临时件不动（可能是别进程正在写的——读路径不持锁）");
     mount.deactivate();
   } finally {
     h.cleanup();

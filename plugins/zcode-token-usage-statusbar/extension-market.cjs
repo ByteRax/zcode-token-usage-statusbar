@@ -1573,14 +1573,24 @@ function createMarketMount(ctx, deps) {
    * 每进程每份损坏内容一次），原件绝不动（只读隔离）。 */
   let ledgerCorruptSeen = "";
   let ledgerTmpSwept = false;
-  function sweepLedgerTmp(dir) {   // 加固 R2-P2-4：kill -9 残留的 .tmp 重启首读清扫（单写者纪律——本进程只清自己的族前缀）
+  /* 加固 R2-P2-4：kill -9 残留的 .tmp 重启首读清扫。
+   * 只清「本族前缀且已陈旧」的件：读路径（ledgerReplayShared）不持锁，别进程可能正在写自己的 .tmp——
+   * 无条件清会把它写了一半的临时件删掉，让那次写入在 rename 时 ENOENT 失败（自审 R3-P2-1）。
+   * 写入是毫秒级，超过 5 分钟的 .tmp 必是残留。 */
+  const LEDGER_TMP_STALE_MS = 5 * 60 * 1000;
+  function sweepLedgerTmp(dir) {
     if (ledgerTmpSwept) return;
     ledgerTmpSwept = true;
     try {
+      const now = Date.now();
       for (const name of fs.readdirSync(dir)) {
-        if (name.indexOf(".portfolio-v1.tmp.") === 0 || name.indexOf(".portfolio-v1.bak.tmp.") === 0) {
-          try { fs.unlinkSync(path.join(dir, name)); } catch { /* ignore */ }
-        }
+        if (name.indexOf(".portfolio-v1.tmp.") !== 0 && name.indexOf(".portfolio-v1.bak.tmp.") !== 0) continue;
+        const target = path.join(dir, name);
+        try {
+          const st = fs.statSync(target);
+          if (now - st.mtimeMs < LEDGER_TMP_STALE_MS) continue;   // 可能是别进程在写的临时件：不动
+          fs.unlinkSync(target);
+        } catch { /* ignore：读不到/删不掉都不拦读盘 */ }
       }
     } catch { /* 目录不存在等：首次写时会建 */ }
   }
