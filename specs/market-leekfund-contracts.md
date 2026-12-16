@@ -63,6 +63,7 @@
 | `dataCenter` | `list`(enum，必填) `date?` `instrumentId?` `offset?` `limit?`(1–50) | `{ list, date|null, rows[], page{offset,limit,total}, sources[], coverage }`；行形状按子列表各自冻结（S6 逐型补 specs 附录）；外链行 `safeUrl` 白名单直开。 |
 
 `market` 分节增可选块 `breadthMarket: block({ up, flat, down, limitUp, limitDown, amountTotal|null, asOf, coverage })`（来源准入后才有；缺席=无该块，不是空数据）。
+  - 冻结口径（加固轮 R2-OBS-6）：`up` / `down` 为**非负整数**家数（上游给负数或小数属明显垃圾，解析端拒该行、不凑数）；`flat` / `limitUp` / `limitDown` 恒 null（字段语义未解，不冒充），`amountTotal` 上游无则 null。
 `market` 分节增可选块 `hotTheme: block({ rows[], asOf|null })`（加固轮 LK-07 增补；同缺席制＝无源键不出现）。
 
 **watch 分节对 fund/sector 行的冻结口径（R1-A09 C1）**：watch 分节保持纯 quote 管线不变——无场内报价 facet 的基金行在自选页如实显示 `unavailable`＋`no-source` 原因（与目录内无源资产同口径），估值/净值只在 `funds` 分节呈现；不自选页不做 fund 块内嵌（载荷与语义双重隔离）。LOF/ETF 场内报价行的 `quote` 块增 `venueExchange` 字段（R1-A09 C6）：`"SZSE"|"SSE"|"HKEX"|…|null`＝该报价的真实交易所；行级 `exchange` 字段保持注册语义（`OTC`）不变——行情语义只进报价信封，不冒充资产注册事实。

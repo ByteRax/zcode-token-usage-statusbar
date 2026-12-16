@@ -3514,6 +3514,8 @@ function mktLedgerConfirmPending(pendingTx, confirmed) {
 
 
 
+
+
 function mktLedgerNormalizeDoc(raw, prevRevision) {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, quarantine: true, reason: "not-object" };
@@ -3539,12 +3541,12 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
     if (p == null || typeof p !== "object" || Array.isArray(p)) {
       return { ok: false, quarantine: true, reason: "portfolio-shape" };
     }
-    if (!lfIsId(p.id)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsId(p.id)) return { ok: false, quarantine: true, reason: "portfolio-field:id@" + i };
     if (pidSeen[p.id]) return { ok: false, quarantine: true, reason: "duplicate-portfolio" };
     pidSeen[p.id] = true;
-    if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field" };
-    if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field" };
-    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field:name@" + i };
+    if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field:baseCurrency@" + i };
+    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field:createdAt@" + i };
     if (p.costingMethod !== "WAC") return { ok: false, quarantine: true, reason: "unsupported-costing" };
     const np = {
       id: p.id, name: p.name, baseCurrency: p.baseCurrency.toUpperCase(),

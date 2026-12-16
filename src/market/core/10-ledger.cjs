@@ -821,6 +821,8 @@ function mktLedgerConfirmPending(pendingTx, confirmed) {
 /* 归一整份账本文档：
  * - schema/version 严格相等，不符 → { ok:false, quarantine:true, reason }（只读隔离标记，调用方不重建不覆盖）。
  * - revision 单调：给 prevRevision 时 revision < prev → quarantine；等号允许（幂等重写）。
+ *   挂载刻意恒传 null（契约 §5 冻结口径：.bak 恢复是合法回退路径，跨进程高水位会把恢复件永久隔离）；
+ *   该参数是给「有可信高水位」的调用方留的钩子，语义由 core 用例钉住（revision-monotonic）。
  * - 严格字段白名单：已知字段校验归一；未知未来字段原样保留（回写不丢）。
  * - 上限：组合 ≤20、每组合流水 ≤10000、每组合在持持仓 ≤200（在回放时把关）；文件 ≤1MB 由调用方裁。
  * 返回 { ok:true, doc, counts } 或 { ok:false, quarantine:true, reason }。 */
@@ -849,12 +851,12 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
     if (p == null || typeof p !== "object" || Array.isArray(p)) {
       return { ok: false, quarantine: true, reason: "portfolio-shape" };
     }
-    if (!lfIsId(p.id)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsId(p.id)) return { ok: false, quarantine: true, reason: "portfolio-field:id@" + i };
     if (pidSeen[p.id]) return { ok: false, quarantine: true, reason: "duplicate-portfolio" };
     pidSeen[p.id] = true;
-    if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field" };
-    if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field" };
-    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field:name@" + i };
+    if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field:baseCurrency@" + i };
+    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field:createdAt@" + i };
     if (p.costingMethod !== "WAC") return { ok: false, quarantine: true, reason: "unsupported-costing" };
     const np = {
       id: p.id, name: p.name, baseCurrency: p.baseCurrency.toUpperCase(),

@@ -730,3 +730,32 @@ test("[LM-21] 读盘失败（EACCES）不伪装成损坏：reason=read-<code>、
     h.cleanup();
   }
 });
+
+
+/* ================================================================== 加固 R1-P3-4：.bak 两条未覆盖路径 */
+test("[LM-22] .bak 两条边界：真首写不产生 .bak 且主写成功；.bak 滚动失败（目标被占）不拦主写、无 .bak.tmp 残留", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const bakPath = path.join(ledgerDirOf(h), "portfolio-v1.json.bak");
+    // ① 真首写：dst 不存在 → 无上一代可滚，.bak 不产生，主写成功
+    const p1 = await createPortfolio(act, "首写");
+    assert.equal(p1.revision, 1);
+    assert.equal(fs.existsSync(bakPath), false, "首写无上一代：不产生 .bak");
+    assert.equal(JSON.parse(readLedgerFile(h)).portfolios.length, 1, "主写成功");
+    // ② .bak 滚动失败：把 .bak 路径占成目录 → rename 失败，但主写照常原子完成
+    fs.mkdirSync(bakPath);
+    const pv = await act({ action: "ledger.transaction.preview", portfolioId: p1.id, tx: buyTx() });
+    assert.equal(pv.ok, true, JSON.stringify(pv.error || ""));
+    const cf = await act({ action: "ledger.transaction.confirm", token: pv.data.token, expectedRevision: p1.revision });
+    assert.equal(cf.ok, true, "bak 滚动失败不拦主写: " + JSON.stringify(cf.error || ""));
+    assert.equal(JSON.parse(readLedgerFile(h)).transactions.length, 1, "主写已落盘");
+    const leftovers = fs.readdirSync(ledgerDirOf(h)).filter((f) => f.indexOf(".portfolio-v1.bak.tmp.") === 0);
+    assert.equal(leftovers.length, 0, "bak 临时文件已清");
+    assert.equal(fs.statSync(bakPath).isDirectory(), true, ".bak 路径未被破坏");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});

@@ -169,6 +169,9 @@ test("[ML-SCHEMA-03] 上限与重复：组合 ≤20、每组合流水 ≤10000�
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: many }), null).reason, "too-many-portfolios");
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [baseDoc({}).portfolios[0], baseDoc({}).portfolios[0]] }), null).reason, "duplicate-portfolio");
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [{ id: "pf1", name: "主力", baseCurrency: "CNY", createdAt: "2026-01-01T00:00:00Z", costingMethod: "FIFO" }] }), null).reason, "unsupported-costing");
+  // R1-P3-1：portfolio 侧 reason 带字段名与下标（与 transaction@i:code:detail 对称，排障不必猜字段）
+  assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [{ id: "pf1", name: "x".repeat(25), baseCurrency: "CNY", createdAt: "2026-01-01T00:00:00Z", costingMethod: "WAC" }] }), null).reason, "portfolio-field:name@0", "name 超长 → 带字段名");
+  assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [{ id: "pf1", name: "主力", baseCurrency: "CNY", createdAt: "2026-01-01 00:00:00Z", costingMethod: "WAC" }] }), null).reason, "portfolio-field:createdAt@0", "createdAt 非严格 ISO → 带字段名");
 
   const cap = L.LEDGER_TX_MAX_PER_PORTFOLIO;
   const txs = [];
