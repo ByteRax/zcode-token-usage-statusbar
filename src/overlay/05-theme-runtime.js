@@ -149,7 +149,9 @@ function zuThemeRuntime(opts) {
     function current() { return ticket === serial && !run.closed && !run.controller.signal.aborted; }
     function revoke(reason) {
       if (run.closed) return;
-      if (reason === "host_changed" && active === run && typeof run.provider.geometryState === "function") {
+      /* 2.1 R1a-02：engine_hot_swap 的重建同样必须捕获几何——revoke 后 geometryState 已被
+       * 下一轮 reconcile 清空的时序下，不捕获＝积雪/铲车/雪橇从零重播（AD-1 契约）。 */
+      if ((reason === "host_changed" || reason === "engine_hot_swap") && active === run && typeof run.provider.geometryState === "function") {
         try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
         catch (e) { geometryState = null; }
       }

@@ -318,14 +318,19 @@ function themeEngineEntry(wc) {
   if (!entry) { entry = { appliedMtime: 0, appliedSize: 0, pending: null, failKey: "", failCount: 0, nextRetryAt: 0 }; themeEngineState.set(wc.id, entry); }
   return entry;
 }
-/* R03/A01-05/A09-02 纵深防御：executeJavaScript 命中的是「执行瞬间」的当前主框架——门检查与
- * 脚本执行之间的导航竞态可能把引擎落进外页。isLocalHostPage 不放宽（goal §7 禁止）；引擎字节前
- * 拼一段脚本内自检：非 file: 或路径与本窗已验证宿主页不一致（file: 同源异路径）都直接抛错。
- * 前缀来自门检查刚验证过的 wc.getURL()（JSON.stringify 内联为惰性字符串字面量，不可注入）。 */
+/* R03/A01-05/A09-02/R1a-01 纵深防御：executeJavaScript 命中的是「执行瞬间」的当前主框架——
+ * 门检查与脚本执行之间的导航竞态可能把引擎落进外页。isLocalHostPage 不放宽（goal §7 禁止）；
+ * 引擎字节前拼一段脚本内自检：location.href（去 hash/query）与本窗门检查刚验证过的 file: URL
+ * 逐字不符即抛错。用 URL 全形比较而非 pathname——R1a-01：win32 的 fileURLToPath（C:\... 反斜杠
+ * 带盘符）与 location.pathname（/C:/... 正斜杠）形态永不相等，pathname 比较在 Windows 上
+ * 会让引擎交付恒失败（GPU 链全灭）。URL 形态跨平台同构且 JSON.stringify 内联不可注入。 */
 function themeEngineGuardFor(wc) {
   let expected = "";
-  try { expected = fileURLToPath(wc.getURL()); } catch (e) { return THEME_ENGINE_GUARD; }
-  return 'if (typeof location === "undefined" || String(location.protocol) !== "file:" || decodeURIComponent(String(location.pathname)) !== ' + JSON.stringify(expected) + ') throw new Error("zusage theme engine: non-local document");\n';
+  try {
+    expected = wc.getURL().split("#")[0].split("?")[0];
+  } catch (e) { return THEME_ENGINE_GUARD; }
+  if (!expected) return THEME_ENGINE_GUARD;
+  return 'if (typeof location === "undefined" || String(location.protocol) !== "file:" || String(location.href).split("#")[0].split("?")[0] !== ' + JSON.stringify(expected) + ') throw new Error("zusage theme engine: non-local document");\n';
 }
 const THEME_ENGINE_GUARD = 'if (typeof location === "undefined" || String(location.protocol) !== "file:") throw new Error("zusage theme engine: non-local document");\n';
 /* R05：交付完成后在页面内广播引擎版本，活跃 Pixi 后端比对 __zuEngineBuild 决定受控重建（见 05-theme-snow-pack.js）。 */
@@ -343,16 +348,22 @@ function deliverThemeEngine(wc, tag) {
   const now = Date.now();
   if ((entry.failCount || 0) >= THEME_ENGINE_RETRY_MAX) return Promise.resolve({ ok: false, error: "engine_retry_exhausted" });
   if (now < (entry.nextRetryAt || 0)) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
+  /* R1a-04：同一版本的原始 exec 仍在途（超时已裁决但慢渲染端未兑现）——重试必须等待，
+   * 否则退避（1s）短于兑现（慢页数秒）时同页双执行 1MB 引擎。原始兑现/拒绝都会清此门；
+   * 版本翻转时门随 failKey 重置失效（不挡新版本交付）。 */
+  if (entry.rawPending === true && entry.failKey === failKey) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
   /* A01-10：exec 无超时会让 entry.pending 永驻（心跳 pending 门＝永不补发）。20s 无果按失败
    * 计账（有限重试接住）。A08-02：超时后迟到的真实兑现补记账（resolve 任意值＝脚本已成功执行，
    * reject＝失败）——补记后重试门（appliedMtime 同身份）跳过，同页不再双执行 1MB 引擎。 */
   const execPromise = wc.executeJavaScript(themeEngineGuardFor(wc) + snap.src + THEME_ENGINE_LOADED_EVENT, true);
+  entry.rawPending = true;   // R1a-04：原始 exec 在途标记——重试门据此等待（同版本永不双执行）
   execPromise.then(() => {   // 迟到兑现（超时已裁决后）：补记账，防退避重试的双执行
+    entry.rawPending = false;
     if (themeEngineState.get(wc.id) === entry && entry.appliedMtime !== snap.mtimeMs && entry.failKey === failKey) {
       entry.appliedMtime = snap.mtimeMs; entry.appliedSize = snap.size;
       entry.failCount = 0; entry.nextRetryAt = 0;
     }
-  }, () => { });
+  }, () => { entry.rawPending = false; });
   let timeoutHandle = null;   // A07-08：settle 即清，1MB 闭包不驻留 20s
   const clearExecTimeout = () => { if (timeoutHandle !== null && typeof clearTimeout === "function") { clearTimeout(timeoutHandle); timeoutHandle = null; } };
   const exec = (typeof setTimeout === "function"

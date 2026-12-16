@@ -144,9 +144,9 @@ function zuThemeSnowProvider(opts) {
            * 自动落 Canvas2D。禁止只重执行 IIFE 就宣称热更新完成（goal §32）——这里补的正是
            * 「活跃场景按明确契约切换」。 */
           if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
-            /* A09-03：合成 CustomEvent 可伪造 build 驱动 revoke→重挂循环——每轮一次节流门断环
-             * （真实热换每版本至多一次交付，10s 窗口不损功能；循环攻击被压到 1 次/10s 的有界滥用）。 */
-            var lastSwapGate = 0;
+            /* A09-03＋R1a-03：合成 CustomEvent 可伪造 build 驱动 revoke→重挂循环——节流门必须
+             * 跨重挂存活（模块级 ZU_THEME_ENGINE.lastSwapGate；mount 闭包局部量随 run 销毁归零，
+             * 循环攻击实测 3-4ms 一拍）。10s 窗口内第二次事件直接忽略：有界滥用 1 次/10s，无永久锁。 */
             var onEngineLoaded = function (event) {
               if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
               var build = event && event.detail && event.detail.build;
@@ -155,8 +155,8 @@ function zuThemeSnowProvider(opts) {
                * 旧真值守卫被短路导致升级当次会话活跃场景不切换；空串 ≠ 新 build 应触发重建。 */
               if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
                 var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
-                if (nowMs - lastSwapGate < 10000) return;
-                lastSwapGate = nowMs;
+                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) return;
+                ZU_THEME_ENGINE.lastSwapGate = nowMs;
                 ctx.revoke("engine_hot_swap");
               }
             };

@@ -64367,7 +64367,9 @@ function zuThemeRuntime(opts) {
     function current() { return ticket === serial && !run.closed && !run.controller.signal.aborted; }
     function revoke(reason) {
       if (run.closed) return;
-      if (reason === "host_changed" && active === run && typeof run.provider.geometryState === "function") {
+      
+
+      if ((reason === "host_changed" || reason === "engine_hot_swap") && active === run && typeof run.provider.geometryState === "function") {
         try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
         catch (e) { geometryState = null; }
       }
@@ -64971,7 +64973,7 @@ function zuThemeSnowProvider(opts) {
           if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
             
 
-            var lastSwapGate = 0;
+
             var onEngineLoaded = function (event) {
               if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
               var build = event && event.detail && event.detail.build;
@@ -64980,8 +64982,8 @@ function zuThemeSnowProvider(opts) {
 
               if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
                 var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
-                if (nowMs - lastSwapGate < 10000) return;
-                lastSwapGate = nowMs;
+                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) return;
+                ZU_THEME_ENGINE.lastSwapGate = nowMs;
                 ctx.revoke("engine_hot_swap");
               }
             };
@@ -68157,12 +68159,12 @@ function zuSnowCreateSimulation(opts) {
     snapshot: function () { return snapshot(); }, ledger: ledger };
 }
 function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
-  var queuedDay = null, backlog = [], draining = false, attempted = false;
+  var queuedDay = null, backlog = [], draining = false;    
   var source = null, sequence = 0, pending = null, sending = false, failed = false, queued = empty(), waiting = [];
   
 
 
-  var STATS_FLUSH_COUNT = 256, STATS_FLUSH_MS = 30000;
+  var STATS_FLUSH_COUNT = 256, STATS_FLUSH_MS = 30000, STATS_RECEIPT_TIMEOUT_MS = 60000;
   var setTimer = timers && typeof timers.setTimeout === "function" ? timers.setTimeout : null;
   var clearTimer = timers && typeof timers.clearTimeout === "function" ? timers.clearTimeout : null;
   var tickTimer = null;
@@ -68200,8 +68202,23 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
       }
       if (!pending) { pending = { source: source, seq: ++sequence, day: queuedDay, delta: queued }; queued = empty(); }
       draining = count() > 0;
-      attempted = true; sending = true;
+      sending = true;
+      
+
+
+
+      var watchdog = null, answered = false;
+      if (setTimer) watchdog = setTimer(function () {
+        watchdog = null;
+        if (answered || !sending) return;
+        answered = true;
+        sending = false; failed = true;
+        finish(false);
+      }, STATS_RECEIPT_TIMEOUT_MS);
       client.stats("add", pending, function (result) {
+        if (answered) return;   
+        answered = true;
+        if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
         sending = false; failed = !result || !result.ok;
         if (failed) {
           
@@ -68210,11 +68227,11 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
           if (result && result.error === "expired_source" && pending.seq > 1) {
             backlog.unshift({ day: pending.day, delta: pending.delta });
-            pending = source = null; sequence = 0; attempted = false;
+            pending = source = null; sequence = 0;
           }
           finish(false); return;
         }
-        pending = null; attempted = false;
+        pending = null;
         if (backlog.length || (count() && (draining || waiting.length || count() >= STATS_FLUSH_COUNT))) flush(); else finish(true);
       });
     } catch (error) { sending = false; failed = true; finish(false); }

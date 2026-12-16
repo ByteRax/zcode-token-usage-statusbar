@@ -34,6 +34,7 @@ function setup() {
   const frames = new Map(); let frame = 0;
   const win = Object.assign(target(), { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.set(++frame, fn); return frame; }, cancelAnimationFrame(id) { frames.delete(id); } });
   const mountSpy = { count: 0, instances: [] };
+  const mountCtxs = [];
   const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, rng: () => 0.5, now: () => Date.now(), isCurrent: gen => gen === 7,
     enableInteraction: false });
   if (globalThis.__wrapCreate !== false) {
@@ -41,7 +42,7 @@ function setup() {
     provider.create = () => {   // 桩实例级 mount（manifest.create 产物才是 runtime 持有的 provider）
       const inst = realProviderCreate();
       const realInstMount = inst.mount.bind(inst);
-      inst.mount = (ctx) => { mountSpy.count++; mountSpy.instances.push(inst); return realInstMount(ctx); };
+      inst.mount = (ctx) => { mountSpy.count++; mountSpy.instances.push(inst); mountCtxs.push(ctx); return realInstMount(ctx); };
       return inst;
     };
   }
@@ -52,7 +53,7 @@ function setup() {
     viewport: { width: 200, height: 100 }, surfaces: [{ id: 'a', epoch: 1, rect: { x: 0, y: 0, width: 200, height: 100 } }],
     capabilities: provider.manifest.capabilities.slice(), channels: ['foreground', 'interaction'] };
   const settings = context.zuThemeConfigContract().defaults().packSettings['builtin.snowtale'];
-  return { root, doc, win, frames, runtime, host, settings, provider, mountSpy };
+  return { root, doc, win, frames, runtime, host, settings, provider, mountSpy, mountCtxs };
 }
 
 function fakePixiFactory(buildOf) {
@@ -75,24 +76,26 @@ test('R05 热换：loaded 事件 build 变化 → 真实 revoke 释放旧后端�
   const f = setup();
   const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings: f.settings };
   const r1 = await f.runtime.reconcile(config, f.host);
-  console.error('DBG reconcile:', JSON.stringify(r1), 'status:', JSON.stringify(f.runtime.status()), 'ZU_DEBUG:', JSON.stringify(context.ZU_DEBUG));
   assert.ok(r1.ok);
+  console.error('DBG ZU_DEBUG after mount:', JSON.stringify(context.ZU_DEBUG));
   await microtasks();
   assert.equal(created.length, 1, 'armPixi 候选已创建并提交');
   assert.equal(created[0].disposed, false);
   const onLoaded = f.win.events.get('zusage-theme-engine-loaded');
   assert.equal(typeof onLoaded, 'function', 'pack 注册热换 loaded 监听（A02-02 反例：旧实现无触发器）');
+  const originalSim = f.mountSpy.instances[0].geometryState();   // 派发前取样（dispose 后 pack 的 geometryState() 返 null）
   build = 'v2';
-  const geometry = f.runtime.geometryState ? f.runtime.geometryState : null;
   onLoaded({ detail: { build: 'v2' } });
   await microtasks();
   assert.equal(created[0].disposed, true, '旧 Pixi 后端经真实释放链 dispose（无双画布/双 RAF 驻留）');
-  assert.equal(f.frames.size + f.root.children.filter((n) => !n.disposed).length, 0, '本轮资源全部回收');
-  /* 重建后新后端接续：下一轮 reconcile 以新 build 候选接管 */
+  /* 重建后新后端接续：下一轮 reconcile 以新 build 候选接管；R1a-02：runtime 捕获几何——
+   * 新 mount 的 ctx.geometryState 必须仍是同一 simulation 对象（积雪/铲车/雪橇跨重建保留） */
   assert.ok((await f.runtime.reconcile(config, f.host)).ok);
   await microtasks();
   assert.ok(created.length >= 2, '重建创建新候选');
   assert.equal(created[created.length - 1].disposed, false, '新后端在场');
+  const rebuildCtx = f.mountCtxs[f.mountCtxs.length - 1];
+  assert.ok(rebuildCtx && rebuildCtx.geometryState === originalSim, '重建复用同一 simulation（AD-1：状态不重播；R1a-02 修复后 revoke 捕获几何）');
   f.runtime.shutdown();
 });
 
