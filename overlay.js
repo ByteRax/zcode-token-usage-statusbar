@@ -60887,7 +60887,8 @@ function zuThemeCreateCenter(opts) {
     if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
     return true;
   }
-  return { open: open, close: close, rebind: rebind, sync: sync };
+   
+  return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync };
 }
  
 function zuThemeCreateClient(opts) {
@@ -60918,8 +60919,12 @@ function zuThemeCreateClient(opts) {
     if (current && copy.revision < current.revision) return "stale";
     if (current && copy.revision === current.revision && key !== fingerprint) return "invalid";
     if (current && copy.revision === current.revision) return "accepted";
+    
+
+    var firstDoc = current === null;
     current = copy; fingerprint = key; loadError = null;
     subscribers.slice().forEach(function (fn) { try { fn(snapshot()); } catch (e) {   } });
+    if (firstDoc && typeof zuThemeNotifyCapability === "function") zuThemeNotifyCapability();
     return "accepted";
   }
   function send(action, payload, done) {
@@ -71668,7 +71673,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v801";   // v800 old → v801 new（SnowTale 交互手柄跟随宿主几何热迁移：几何过期的失效通知只摘手柄不销毁，updateSurfaces 按新矩形重建——修复首次滚动后 ❄ 与场景菜单永久消失）
+    var VERSION = "v802";   // v801 old → v802 new（SnowTale 首份配置落地广播就绪跃迁，themeCapabilityChanged 轻量重同步已打开的面板——修复重启后首次打开设置面板「应用主题」按钮恒灰无法启用）
     
 
 
@@ -96031,6 +96036,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
         else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
+        else if (zuThemeCenterInstance && panel.classList.contains("open") && activeSettingsSec() === "theme" &&
+          typeof zuThemeCenterInstance.refresh === "function") { try { zuThemeCenterInstance.refresh(); } catch (e) { } }    
       },
       rebuild: function () {
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));

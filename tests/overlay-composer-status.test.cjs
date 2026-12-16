@@ -321,6 +321,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v801）', () => {
-  assert.ok(overlay.includes('var VERSION = "v801"'), 'v801（SnowTale 交互手柄跟随宿主几何热迁移：首次滚动后 ❄ 与场景菜单不再永久消失）');
+test('VERSION 台账已升版（v802）', () => {
+  assert.ok(overlay.includes('var VERSION = "v802"'), 'v802（SnowTale 首份配置落地广播就绪跃迁：重启后首次打开设置面板「应用主题」按钮不再恒灰）');
 });

@@ -27,8 +27,12 @@ function zuThemeCreateClient(opts) {
     if (current && copy.revision < current.revision) return "stale";
     if (current && copy.revision === current.revision && key !== fingerprint) return "invalid";
     if (current && copy.revision === current.revision) return "accepted";
+    /* v802: 首份配置落地是就绪跃迁（雪域从不可应用到可应用）。广播一次能力变化，
+     * 让已打开的设置面板重同步 SnowTale 按钮态；后续 revision 只更新数据不广播。 */
+    var firstDoc = current === null;
     current = copy; fingerprint = key; loadError = null;
     subscribers.slice().forEach(function (fn) { try { fn(snapshot()); } catch (e) { /* isolate subscribers */ } });
+    if (firstDoc && typeof zuThemeNotifyCapability === "function") zuThemeNotifyCapability();
     return "accepted";
   }
   function send(action, payload, done) {
