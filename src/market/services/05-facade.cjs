@@ -193,6 +193,18 @@ function mktCreateService(deps) {
       return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
     },
   });
+  /* 加固轮（LF-065/070，2026-12-16）：市场广度/热点主题（emdatah5 波）——env.query 同 sectors 原始管线
+   * （路由器/预算/熔断一个不绕）；breadth 单次查询、hotTheme 全量行一次取回由服务切片。 */
+  const breadthSvc = mktCreateBreadth({
+    now,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "breadth", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
 
   function profileFor(providerId) {
     const p = mktIsOwn(MKT_CREDENTIAL_PROFILES, providerId);
@@ -288,6 +300,8 @@ function mktCreateService(deps) {
       capability !== "fund.profile" && capability !== "disclosure.list" &&
       capability !== "sector.list" && capability !== "sector.members" &&
       capability !== "fund.nav.history" &&
+      /* 加固轮（emdatah5 波）：market.breadth / market.hotTheme 是全局快照查询（无 instrumentId）。 */
+      capability !== "market.breadth" && capability !== "market.hotTheme" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
     }
@@ -379,6 +393,16 @@ function mktCreateService(deps) {
       const k = "fundhistory|" + String(p.instrumentId || "") + "|" + String(p.from || "") + "|" + String(p.to || "");
       return { bucket: "fundamental", key: k, idKey: k };
     }
+    /* 加固轮（emdatah5 波）：广度/热点主题是 A 股轮换族快照——走 quote 桶（从严 TTL，同 sector.list）。
+     * 广度键带 market；热点主题键带 limit（服务层对全量行切片，不同 limit 不互命中；管线层共享全量行）。 */
+    if (capability === "market.breadth") {
+      const k = "breadth|" + (q.params && q.params.market ? q.params.market : "CN");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "market.hotTheme") {
+      const k = "hottheme|" + (q.params && q.params.limit != null ? q.params.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
     if (capability === "calendar.trading") {
       const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
       return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
@@ -425,6 +449,9 @@ function mktCreateService(deps) {
     else if (capability === "fund.search") ttl = MKT_TTL.watchlistMs;
     else if (capability === "fund.nav.history") ttl = MKT_TTL.fundNavMs;
     else if (capability === "sector.list" || capability === "sector.members") ttl = MKT_TTL.watchlistMs;
+    /* 加固轮（emdatah5 波）：广度 60s（开市数据）、热点主题 300s（慢变快照）。 */
+    else if (capability === "market.breadth") ttl = MKT_TTL.breadthMs;
+    else if (capability === "market.hotTheme") ttl = MKT_TTL.hotThemeMs;
     else if (capability === "disclosure.list") ttl = MKT_TTL.disclosureMs;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
@@ -802,6 +829,36 @@ function mktCreateService(deps) {
         tradingDate: null,
       };
     }
+    /* 加固轮（emdatah5 波）：market.breadth——观察时刻 = 上游 time（北京墙钟转 epoch），freshness 按它算
+     * （收盘后如实 delayed，不拿取数时刻冒充）；载荷即契约 §3 breadthMarket 块形状（provider 冻结投影）。
+     * market.hotTheme——端点无机器可读时刻（asOf:null）：沿披露先例「fetch 成功视为 live」。 */
+    if (capability === "market.breadth") {
+      const warnings = [];
+      for (const w of payload.warnings || []) if (warnings.indexOf(String(w)) < 0) warnings.push(String(w));
+      const pt = Number.isFinite(payload.asOf) ? payload.asOf : null;
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: warnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, warnings),
+        tradingDate: null,
+      };
+    }
+    if (capability === "market.hotTheme") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
     /* V4 透传能力：宏观序列 / 基本面快照 / 上游交易日历——数据形状由各适配器定义并经 validatePayload 校验，
        这里只统一信封：warnings 逐条转字符串进质量警告，freshness 按上游时间算。 */
     if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
@@ -941,6 +998,13 @@ function mktCreateService(deps) {
       if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
     } else if (capability === "fund.nav.history") {
       if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "market.breadth") {
+      /* 加固轮：广度快照的交付底线 = up/down（有限数）与观察时刻 asOf——缺一即 invalid_data
+       * （provider 侧已 parse，这里再守一道）；flat/limitUp/limitDown/amountTotal 冻结 null 不校验。 */
+      if (!Number.isFinite(payload.up) || !Number.isFinite(payload.down)) throw mktErr("invalid_data", "provider returned no breadth counts");
+      if (!Number.isFinite(payload.asOf)) throw mktErr("invalid_data", "provider returned no breadth time");
+    } else if (capability === "market.hotTheme") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no hot theme rows");
     }
   }
 
@@ -1454,6 +1518,55 @@ function mktCreateService(deps) {
     return fundsSvc.history(String(p.instrumentId || ""), p.from, p.to, { bypassCache: !!(opts && opts.bypassTtl) });
   }
 
+  /* 加固轮（LF-065/070，2026-12-16）：市场广度 / 热点主题——services/10-breadth 出契约 §3 形状；这里做
+   * L2 缓存（TTL=breadthMs 60s / hotThemeMs 300s；手动刷新经 opts.bypassTtl 绕过）与信封组装。
+   * 广度观察时刻 = 上游 time（管线装配的 providerTimestamp）；热点主题无时刻沿披露先例 live。
+   * 失败整块如实报错（code 不改写），挂载 market 分节按块透传、无源时块缺席。 */
+  async function breadthQuery(q, opts, hot) {
+    const capability = hot ? "market.hotTheme" : "market.breadth";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = hot ? await breadthSvc.hotTheme(q.params) : await breadthSvc.breadth(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "breadth failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = hot
+      ? { rows: r.rows, asOf: r.asOf }
+      : { up: r.up, down: r.down, flat: r.flat, limitUp: r.limitUp, limitDown: r.limitDown, amountTotal: r.amountTotal, asOf: r.asOf, coverage: r.coverage };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    const pt = r.timing && Number.isFinite(r.timing.providerTimestamp) ? r.timing.providerTimestamp : fetchedAt;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: pt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: (r.quality && r.quality.freshness) || "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: pt, tradingDate: null },
+      quality: { status: "ok", freshness: hot ? "live" : ((r.quality && r.quality.freshness) || "live"), missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
   async function query(queryArg, optsArg) {
     const opts = optsArg == null ? {} : optsArg;
     metrics.counters.queries++;
@@ -1473,6 +1586,9 @@ function mktCreateService(deps) {
     if (q.capability === "sector.list") return sectorsQuery(q, opts, false);
     if (q.capability === "sector.members") return sectorsQuery(q, opts, true);
     if (q.capability === "fund.nav.history") return fundsHistoryResult(q, opts);
+    /* 加固轮（emdatah5 波）：广度/热点主题走 services/10-breadth——同口径不绕闸。 */
+    if (q.capability === "market.breadth") return breadthQuery(q, opts, false);
+    if (q.capability === "market.hotTheme") return breadthQuery(q, opts, true);
     /* 未登记资产 → unsupported 零请求（fail-closed）。quote.batch 例外（ADR D20）：未知 id
      * 只该项 unsupported，不影响其它合法 id；整批 schema 非法已在参数校验整批拒绝。 */
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -1636,9 +1752,10 @@ function mktCreateService(deps) {
   /* ---------- 订阅与调度 ---------- */
 
   /* LeekFund（LK-11）：两需求族入排程——fund.nav.latest 按披露 TTL 6h、disclosure.list 按子列表 1h。
-   * A7：sector.list 入排程（MKT_ROTATION_CAPABILITIES 轮换族——开市感知闭市冻结在 scheduler 侧）。 */
+   * A7：sector.list 入排程（MKT_ROTATION_CAPABILITIES 轮换族——开市感知闭市冻结在 scheduler 侧）。
+   * 加固轮（emdatah5 波）：market.breadth（60s）/ market.hotTheme（300s）同为 A 股轮换族入排程。 */
   const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
-    "fund.nav.latest", "disclosure.list", "sector.list"];
+    "fund.nav.latest", "disclosure.list", "sector.list", "market.breadth", "market.hotTheme"];
 
   const scheduler = mktCreateScheduler({
     now,
@@ -1655,6 +1772,9 @@ function mktCreateService(deps) {
       /* 加固 A7-P2-1：sector 族消费冻结常量（此前零消费 → 落 30s 兜底，4× 文档口径） */
       if (capability === "sector.list") return MKT_TTL.sectorListMs;
       if (capability === "sector.flow") return MKT_TTL.sectorFlowMs;
+      /* 加固轮（emdatah5 波）：广度/热点主题按各自冻结 TTL 排程 */
+      if (capability === "market.breadth") return MKT_TTL.breadthMs;
+      if (capability === "market.hotTheme") return MKT_TTL.hotThemeMs;
       /* V4：高频标的（demand.fastIds）走芯片级间隔；其余报价按自选级间隔 */
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;

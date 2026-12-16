@@ -48,6 +48,9 @@ const MKT_HOSTS = [
 
   "vip.stock.finance.sina.com.cn",
   "api.fund.eastmoney.com",
+  
+
+  "emdatah5.eastmoney.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -139,6 +142,8 @@ const MKT_TTL = {
   sectorListMs: 120 * 1000,
   sectorFlowMs: 180 * 1000,
   breadthMs: 60 * 1000,
+   
+  hotThemeMs: 300 * 1000,
   disclosureMs: 3600 * 1000,
 };
 
@@ -165,8 +170,14 @@ const MKT_DAILY_BUDGET = {
 
     tiantian: 480,
     "eastmoney-data": 480,
+     
+    "eastmoney-emdatah5": 480,
   },
 };
+
+
+
+
 
 
 
@@ -183,6 +194,7 @@ const MKT_CAPABILITIES_STAGE_A = [
   "fund.ranking", "fund.profile", "fund.holdings",
   "sector.list", "sector.members", "sector.flow",
   "market.breadth", "instrument.flow", "disclosure.list",
+  "market.hotTheme",
 ];
 const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
 
@@ -191,7 +203,7 @@ const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
 
 
 
-const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow"];
+const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow", "market.hotTheme"];
 
  
 const MKT_QUERY_PARAMS = {
@@ -298,6 +310,10 @@ const MKT_QUERY_PARAMS = {
   },
   "market.breadth": {
     market: { type: "enum", values: ["CN"] },
+  },
+   
+  "market.hotTheme": {
+    limit: { type: "int", min: 1, max: 50 },
   },
   "instrument.flow": {
     instrumentIds: { type: "ids", min: 1, max: 32, required: true },
@@ -4521,6 +4537,8 @@ const MKT_PROVIDER_DEFAULTS = {
    
   tiantian: false, "eastmoney-data": false,
   "sina-boards": false,
+   
+  "eastmoney-emdatah5": false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -4753,6 +4771,19 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 disclosure.list 且仅 lhb / dazong 两个子列表冒烟通过；rzrq/gaoguan/xingu reportName 无效不接，zengfa/peigu/report 形态未核实不接", "sector.list/members/flow、market.breadth、instrument.flow 一律 BLOCKED（push2 robots 禁抓）", "datacenter API 健康判断必须看 success 字段（HTTP 200 + 业务错是常态形态）；请求必须带日期 filter（不带的端点返回全量）", "缓存从严：按交易日 TTL，不持久化原文"],
     maintainerNeeds: ["rzrq/gaoguan/xingu 正确 reportName 另证", "zengfa/peigu/report 形态核实", "归档东财法律声明原文"],
   },
+   
+  {
+    id: "eastmoney-emdatah5", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-robots.txt（2026-12-16 P3 探测）：emdatah5.eastmoney.com/robots.txt 404——无 robots 文件、无禁抓声明（如实记「无 robots（404）」，不是许可）；东财系法律声明硬约束与 eastmoney-data 行同审查结论（程序不干扰/版权禁转载，本源只读数字快照不转载文本）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-updown.txt（2026-12-16）：GET /dc/NXFXB/GetUpDownData 200（112ms、159B、text/html 包 JSON 数组）——真涨跌家数 time/up/down（1416/3698）+ t/tn/b/rn*/rp* 字段语义未解（上游组件快照缺失，run-001/S0/upstream-src/dc-nxfxb-index.tsx 不渲染它们）→ 不冒充涨跌停家数", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-hottheme.txt（2026-12-16）：GET /dc/NXFXB/GetHotTheme 200（96ms）——Data 行 CategoryCode/CategoryName/CZDF/SecurityCode/SecurityName/SZDF 六字段经上游渲染代码 dc-nxfxb-index.tsx 确证；TableName/TotalPage 等信封字段不透传", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/p3-result.json（2026-12-16 受控冒烟：全程零拦截、诚实 UA）", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；端点面只有冒烟通过的两端点（GetUpDownData / GetHotTheme），不扩抓取面；上游无分页参数证据不猜页参；涨跌停字段语义未解前 LF-066（涨跌停家数）维持 BLOCKED", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 GetUpDownData 与 GetHotTheme 两个冒烟通过的端点", "响应体 text/html 包 JSON：按内容解析、Content-Type 不校验；up/down/CZDF 等数值白名单 fail-closed", "flat/limitUp/limitDown/amountTotal 无语义依据恒 null（t/tn/b/rn*/rp* 字段语义未解）；涨跌停家数语义核实前不得冒充", "缓存从严：内存 TTL（广度 60s/热点主题 300s），不持久化原文"],
+    maintainerNeeds: ["GetUpDownData t/tn/b/rn*/rp* 字段语义另证（LF-066 解锁前提）", "GetHotTheme 分页参数证据（TotalPage>1 时是否可翻页）", "归档东财法律声明原文"],
+  },
 ];
 
  
@@ -4763,6 +4794,7 @@ const PROV_DEFAULT_PRIORITY = {
   eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
   tiantian: 8, "eastmoney-data": 8,
   "sina-boards": 2,
+  "eastmoney-emdatah5": 5,   
 };
 
 
@@ -4801,6 +4833,8 @@ function mktBuildRegistry(opts) {
     "eastmoney-data": mktEastmoneyDataCreate,
      
     "sina-boards": mktSinaBoardsCreate,
+     
+    "eastmoney-emdatah5": mktEmdatah5Create,
   };
   const providers = [];
   for (const rec of table) {
@@ -10140,6 +10174,158 @@ function mktSinaBoardsCreate(instruments) {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"use strict";
+
+const PROV_EM_BASE = "https://emdatah5.eastmoney.com/dc/NXFXB";
+const PROV_EM_UPDOWN_URL = PROV_EM_BASE + "/GetUpDownData";
+const PROV_EM_HOTTHEME_URL = PROV_EM_BASE + "/GetHotTheme";
+ 
+const PROV_EM_TIME_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
+
+function provEmBjTimeMs(s) {
+  const m = PROV_EM_TIME_RE.exec(String(s == null ? "" : s));
+  if (!m) return null;
+  const y = +m[1], mo = +m[2] - 1, d = +m[3], h = +m[4], mi = +m[5], se = +m[6];
+  const ms = Date.UTC(y, mo, d, h, mi, se) - 8 * 3600 * 1000;   
+  const back = new Date(ms + 8 * 3600 * 1000);                  
+  return (back.getUTCFullYear() === y && back.getUTCMonth() === mo && back.getUTCDate() === d &&
+    back.getUTCHours() === h && back.getUTCMinutes() === mi && back.getUTCSeconds() === se) ? ms : null;
+}
+
+ 
+function provEmBreadthParse(body) {
+  if (!Array.isArray(body) || !body.length) {
+    throw mktErr("parse", "eastmoney-emdatah5 breadth: unexpected envelope");
+  }
+  const row = body[0];
+  if (!row || typeof row !== "object" || Array.isArray(row)) {
+    throw mktErr("parse", "eastmoney-emdatah5 breadth: row is not an object");
+  }
+  const up = provNum(row.up);
+  const down = provNum(row.down);
+  const asOf = provEmBjTimeMs(row.time);
+  if (up == null || down == null) throw mktErr("parse", "eastmoney-emdatah5 breadth: up/down not numeric");
+  if (asOf == null) throw mktErr("parse", "eastmoney-emdatah5 breadth: time unparseable");
+   
+  return {
+    up,
+    down,
+    flat: null,
+    limitUp: null,
+    limitDown: null,
+    amountTotal: null,
+    asOf,
+    coverage: {
+      note: "t/tn/b/rn*/rp* 字段语义未解（上游组件快照缺失），不冒充涨跌停家数；flat 无总数依据恒 null",
+    },
+  };
+}
+
+
+
+function provEmHotThemeRows(arr) {
+  const rows = [];
+  for (const raw of arr) {
+    const o = raw != null && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+    if (!o) continue;
+    const categoryCode = typeof o.CategoryCode === "string" && o.CategoryCode !== "" ? o.CategoryCode : null;
+    const categoryName = typeof o.CategoryName === "string" && o.CategoryName !== "" ? o.CategoryName : null;
+    const changePercent = provNum(o.CZDF);
+    const securityCode = typeof o.SecurityCode === "string" && o.SecurityCode !== "" ? o.SecurityCode : null;
+    const securityName = typeof o.SecurityName === "string" && o.SecurityName !== "" ? o.SecurityName : null;
+    if (categoryCode == null || categoryName == null || changePercent == null ||
+      securityCode == null || securityName == null) continue;    
+    rows.push({
+      categoryCode,
+      categoryName,
+      changePercent,
+      securityCode,
+      securityName,
+      szdf: provNum(o.SZDF),
+    });
+  }
+  return rows;
+}
+
+function provEmHotThemeParse(body) {
+  if (!Array.isArray(body) || !body.length) {
+    throw mktErr("parse", "eastmoney-emdatah5 hotTheme: unexpected envelope");
+  }
+  const head = body[0];
+  if (!head || typeof head !== "object" || Array.isArray(head) || !Array.isArray(head.Data) || !head.Data.length) {
+    throw mktErr("parse", "eastmoney-emdatah5 hotTheme: Data is not a non-empty array");
+  }
+  const rows = provEmHotThemeRows(head.Data);
+  if (!rows.length) throw mktErr("parse", "eastmoney-emdatah5 hotTheme: no usable rows");
+   
+  return { rows, asOf: null };
+}
+
+function mktEmdatah5Create(instruments) {   
+  const manifest = {
+    id: "eastmoney-emdatah5",
+    version: "2026.12",
+    authType: "none",
+    priority: PROV_DEFAULT_PRIORITY["eastmoney-emdatah5"],
+    attribution: "东方财富（牛熊风向标）",
+    admission: "APPROVED",
+    rateLimit: null,
+    cachePolicy: { persist: false, redistribute: false, strictest: true },
+    capabilities: [
+      { capability: "market.breadth", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 64 * 1024 } },
+      { capability: "market.hotTheme", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+    ],
+  };
+
+  async function execute(request, call) {
+    const cap = request.capability;
+    try {
+      if (cap !== "market.breadth" && cap !== "market.hotTheme") {
+        throw mktErr("unsupported", "eastmoney-emdatah5: capability not declared");
+      }
+      const url = cap === "market.breadth" ? PROV_EM_UPDOWN_URL : PROV_EM_HOTTHEME_URL;
+      const limitBytes = cap === "market.breadth" ? 64 * 1024 : 256 * 1024;
+      const res = await call.transport.fetch(url, { method: "GET", limitBytes }, call);
+      const body = provParseJson(provDecodeUtf8(res.bytes), "eastmoney-emdatah5 " + cap + " JSON 解析失败");
+       
+      return cap === "market.breadth"
+        ? provEmBreadthParse(body)
+        : provEmHotThemeParse(body);
+    } catch (e) {
+       
+      throw provWrapErr(e, "eastmoney-emdatah5", cap);
+    }
+  }
+
+  return {
+    id: "eastmoney-emdatah5",
+    manifest,
+    priority: manifest.priority,
+    declares(capability, instrumentId) { return provDeclares(manifest, capability, instrumentId); },
+    execute,
+  };
+}
+
+
+
+
+
 "use strict";
 
 function mktCreateFlights() {
@@ -11587,6 +11773,18 @@ function mktCreateService(deps) {
       return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
     },
   });
+  
+
+  const breadthSvc = mktCreateBreadth({
+    now,
+    generation: () => generation,
+    query: (capability, request) => {
+      const params = request && request.params ? request.params : {};
+      const rawQ = { capability, instrumentId: null, instrumentIds: null, params,
+        requestId: "breadth", qualityRequirement: null };
+      return runPipeline(rawQ, capability, cacheKeyOf(capability, rawQ), null, svcPipelineOpts());
+    },
+  });
 
   function profileFor(providerId) {
     const p = mktIsOwn(MKT_CREDENTIAL_PROFILES, providerId);
@@ -11682,6 +11880,8 @@ function mktCreateService(deps) {
       capability !== "fund.profile" && capability !== "disclosure.list" &&
       capability !== "sector.list" && capability !== "sector.members" &&
       capability !== "fund.nav.history" &&
+       
+      capability !== "market.breadth" && capability !== "market.hotTheme" &&
       !q.instrumentId) {
       return { ok: false, reason: "missing:instrumentId" };
     }
@@ -11773,6 +11973,16 @@ function mktCreateService(deps) {
       const k = "fundhistory|" + String(p.instrumentId || "") + "|" + String(p.from || "") + "|" + String(p.to || "");
       return { bucket: "fundamental", key: k, idKey: k };
     }
+    
+
+    if (capability === "market.breadth") {
+      const k = "breadth|" + (q.params && q.params.market ? q.params.market : "CN");
+      return { bucket: "quote", key: k, idKey: k };
+    }
+    if (capability === "market.hotTheme") {
+      const k = "hottheme|" + (q.params && q.params.limit != null ? q.params.limit : "");
+      return { bucket: "quote", key: k, idKey: k };
+    }
     if (capability === "calendar.trading") {
       const ex = q.params && q.params.exchange ? String(q.params.exchange) : "";
       return { bucket: "calendar", key: "trading|" + ex, idKey: "cal:trading|" + ex };
@@ -11819,6 +12029,9 @@ function mktCreateService(deps) {
     else if (capability === "fund.search") ttl = MKT_TTL.watchlistMs;
     else if (capability === "fund.nav.history") ttl = MKT_TTL.fundNavMs;
     else if (capability === "sector.list" || capability === "sector.members") ttl = MKT_TTL.watchlistMs;
+     
+    else if (capability === "market.breadth") ttl = MKT_TTL.breadthMs;
+    else if (capability === "market.hotTheme") ttl = MKT_TTL.hotThemeMs;
     else if (capability === "disclosure.list") ttl = MKT_TTL.disclosureMs;
     else ttl = MKT_TTL.watchlistMs;
     if (visibility === "background") ttl *= MKT_TTL.backgroundMultiplier;
@@ -12198,6 +12411,36 @@ function mktCreateService(deps) {
     }
     
 
+
+    if (capability === "market.breadth") {
+      const warnings = [];
+      for (const w of payload.warnings || []) if (warnings.indexOf(String(w)) < 0) warnings.push(String(w));
+      const pt = Number.isFinite(payload.asOf) ? payload.asOf : null;
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: warnings,
+        providerTimestamp: pt,
+        freshness: freshWarningFor(pt, fetchedAt, warnings),
+        tradingDate: null,
+      };
+    }
+    if (capability === "market.hotTheme") {
+      return {
+        data: payload,
+        status: "ok",
+        missing: [],
+        warnings: [],
+        qualityWarnings: [],
+        providerTimestamp: fetchedAt,
+        freshness: "live",
+        tradingDate: null,
+      };
+    }
+    
+
     if (capability === "macro.series" || capability === "fundamental.snapshot" || capability === "calendar.trading") {
       const qualityWarnings = [];
       for (const w of payload.warnings || []) if (qualityWarnings.indexOf(String(w)) < 0) qualityWarnings.push(String(w));
@@ -12335,6 +12578,13 @@ function mktCreateService(deps) {
       if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
     } else if (capability === "fund.nav.history") {
       if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no rows array");
+    } else if (capability === "market.breadth") {
+      
+
+      if (!Number.isFinite(payload.up) || !Number.isFinite(payload.down)) throw mktErr("invalid_data", "provider returned no breadth counts");
+      if (!Number.isFinite(payload.asOf)) throw mktErr("invalid_data", "provider returned no breadth time");
+    } else if (capability === "market.hotTheme") {
+      if (!Array.isArray(payload.rows)) throw mktErr("invalid_data", "provider returned no hot theme rows");
     }
   }
 
@@ -12848,6 +13098,55 @@ function mktCreateService(deps) {
     return fundsSvc.history(String(p.instrumentId || ""), p.from, p.to, { bypassCache: !!(opts && opts.bypassTtl) });
   }
 
+  
+
+
+
+  async function breadthQuery(q, opts, hot) {
+    const capability = hot ? "market.hotTheme" : "market.breadth";
+    const ck = cacheKeyOf(capability, q);
+    const ttl = ttlMsFor(capability, opts.scenario, opts.visibility);
+    if (!opts.bypassTtl) {
+      const hit = cache.get(ck.bucket, ck.key, ttl);
+      if (hit) {
+        metrics.counters.cacheHits++;
+        return mktMakeResult(hit.value.data, {
+          source: { providerId: hit.value.providerId || null, fallbackFrom: [] },
+          timing: hit.value.timing,
+          quality: { status: hit.value.status || "ok", freshness: hit.value.freshness || "unknown", missingFields: [], warnings: [] },
+          error: null,
+          generation,
+        });
+      }
+    }
+    const r = hot ? await breadthSvc.hotTheme(q.params) : await breadthSvc.breadth(q.params);
+    if (!r || r.ok !== true) {
+      const err = r && r.error ? r.error : null;
+      return mktMakeResult(null, {
+        source: { providerId: null, fallbackFrom: Array.isArray(r && r.fallbackFrom) ? r.fallbackFrom : [] },
+        timing: { fetchedAt: now(), providerTimestamp: null, tradingDate: null },
+        quality: { status: "unavailable", freshness: "unknown" },
+        error: err ? { code: err.code, message: err.message, retryAt: err.retryAt } : { code: "unavailable", message: "breadth failed", retryAt: null },
+        generation,
+      });
+    }
+    const fetchedAt = now();
+    const data = hot
+      ? { rows: r.rows, asOf: r.asOf }
+      : { up: r.up, down: r.down, flat: r.flat, limitUp: r.limitUp, limitDown: r.limitDown, amountTotal: r.amountTotal, asOf: r.asOf, coverage: r.coverage };
+    const providerId = r.source && r.source.providerId != null ? r.source.providerId : null;
+    const pt = r.timing && Number.isFinite(r.timing.providerTimestamp) ? r.timing.providerTimestamp : fetchedAt;
+    cache.set(ck.bucket, ck.key, { data, timing: { fetchedAt, providerTimestamp: pt, tradingDate: null }, providerId, status: "ok", missing: [], freshness: (r.quality && r.quality.freshness) || "live" }, fetchedAt);
+    emitUpdate({ capability, instrumentIds: [], providerId });
+    return mktMakeResult(data, {
+      source: { providerId, fallbackFrom: [] },
+      timing: { fetchedAt, providerTimestamp: pt, tradingDate: null },
+      quality: { status: "ok", freshness: hot ? "live" : ((r.quality && r.quality.freshness) || "live"), missingFields: [], warnings: [] },
+      error: null,
+      generation,
+    });
+  }
+
   async function query(queryArg, optsArg) {
     const opts = optsArg == null ? {} : optsArg;
     metrics.counters.queries++;
@@ -12867,6 +13166,9 @@ function mktCreateService(deps) {
     if (q.capability === "sector.list") return sectorsQuery(q, opts, false);
     if (q.capability === "sector.members") return sectorsQuery(q, opts, true);
     if (q.capability === "fund.nav.history") return fundsHistoryResult(q, opts);
+     
+    if (q.capability === "market.breadth") return breadthQuery(q, opts, false);
+    if (q.capability === "market.hotTheme") return breadthQuery(q, opts, true);
     
 
     if (q.instrumentId && !mktInstrumentOf(q.instrumentId) && q.capability !== "quote.batch") {
@@ -13031,8 +13333,9 @@ function mktCreateService(deps) {
 
   
 
+
   const SVC_SCHEDULABLE = ["quote.latest", "quote.batch", "chart.intraday", "chart.ohlc", "calendar.economic", "news.feed", "news.search",
-    "fund.nav.latest", "disclosure.list", "sector.list"];
+    "fund.nav.latest", "disclosure.list", "sector.list", "market.breadth", "market.hotTheme"];
 
   const scheduler = mktCreateScheduler({
     now,
@@ -13049,6 +13352,9 @@ function mktCreateService(deps) {
        
       if (capability === "sector.list") return MKT_TTL.sectorListMs;
       if (capability === "sector.flow") return MKT_TTL.sectorFlowMs;
+       
+      if (capability === "market.breadth") return MKT_TTL.breadthMs;
+      if (capability === "market.hotTheme") return MKT_TTL.hotThemeMs;
        
       if (capability === "quote.batch" && demand && Array.isArray(demand.fastIds) && id != null && demand.fastIds.indexOf(id) >= 0) {
         return refreshBaseSeconds * 1000;
@@ -13953,6 +14259,101 @@ function mktCreateDisclosureService(deps) {
   }
 
   return { list, implemented: SVC_DC_IMPLEMENTED.slice(), rowMap: SVC_DC_ROW_MAP };
+}
+
+
+
+
+
+
+
+
+"use strict";
+
+const SVC_BR_MARKET = "CN";
+const SVC_BR_LIMIT_MAX = 50;         
+
+function mktCreateBreadth(env) {
+  if (!env || typeof env.query !== "function") {
+    throw mktErr("unconfigured", "breadth: deps.query required");
+  }
+  const now = env.now;
+  const generationOf = typeof env.generation === "function" ? env.generation
+    : (env.generation == null ? () => null : () => env.generation);
+
+   
+  function clampInt(v, lo, hi, dflt) {
+    const n = Math.floor(Number(v));
+    return v != null && v !== "" && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  }
+   
+  function metaOf(routed) {
+    return {
+      source: routed && routed.source ? routed.source : { providerId: null, fallbackFrom: [] },
+      timing: routed && routed.timing ? routed.timing : { fetchedAt: now(), providerTimestamp: null },
+      quality: routed && routed.quality ? routed.quality : null,
+      generation: generationOf(),
+    };
+  }
+  function failOf(routed, fallbackMessage) {
+    return {
+      ok: false,
+      error: routed && routed.error ? routed.error : mktErr("unavailable", fallbackMessage || "breadth: no data"),
+      fallbackFrom: routed && Array.isArray(routed.fallbackFrom) ? routed.fallbackFrom.slice() : [],
+    };
+  }
+
+   
+  async function breadth(q) {
+    const query_ = q == null ? {} : q;
+    const market = typeof query_.market === "string" && query_.market !== "" ? query_.market : SVC_BR_MARKET;
+    if (market !== SVC_BR_MARKET) {
+      return { ok: false, fallbackFrom: [],
+        error: mktErr("unsupported", "breadth: only CN in registry", { detail: "market-not-available" }) };
+    }
+    let routed;
+    try {
+      routed = await env.query("market.breadth", { instrumentId: null, params: { market } });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "breadth: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || typeof routed.data !== "object") {
+      return failOf(routed);
+    }
+    return Object.assign({
+      ok: true,
+      up: routed.data.up,
+      down: routed.data.down,
+      flat: routed.data.flat == null ? null : routed.data.flat,
+      limitUp: routed.data.limitUp == null ? null : routed.data.limitUp,
+      limitDown: routed.data.limitDown == null ? null : routed.data.limitDown,
+      amountTotal: routed.data.amountTotal == null ? null : routed.data.amountTotal,
+      asOf: routed.data.asOf == null ? null : routed.data.asOf,
+      coverage: routed.data.coverage == null ? null : routed.data.coverage,
+    }, metaOf(routed));
+  }
+
+   
+  async function hotTheme(q) {
+    const query_ = q == null ? {} : q;
+    const limit = clampInt(query_.limit, 1, SVC_BR_LIMIT_MAX, 20);
+    let routed;
+    try {
+      routed = await env.query("market.hotTheme", { instrumentId: null, params: {} });
+    } catch (e) {
+      return { ok: false, error: e instanceof MarketError ? e : mktErr("network", "breadth: router failed") };
+    }
+    if (!routed || routed.error != null || !routed.data || !Array.isArray(routed.data.rows)) {
+      return failOf(routed);
+    }
+    return Object.assign({
+      ok: true,
+      rows: routed.data.rows.slice(0, limit),
+      asOf: routed.data.asOf == null ? null : routed.data.asOf,
+    }, metaOf(routed));
+  }
+
+  return { breadth, hotTheme };
 }
 
 

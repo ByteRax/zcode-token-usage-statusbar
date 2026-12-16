@@ -49,7 +49,7 @@ const SCHEMA = "raxbox.market.config/4";
 const APPROVED_FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
 const APPROVED_CRED = ["tickflow", "finnhub", "jin10", "hithink"];   // 2026-12-12 金十解禁进需凭据组；同日同花顺接入（需 API Key）
 const BLOCKED = ["bls", "twelvedata"];
-const DEFAULT_OFF = ["tiantian", "eastmoney-data", "sina-boards"];   // 2026-12-16 LeekFund 线（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
+const DEFAULT_OFF = ["tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"];   // 2026-12-16 LeekFund 线＋加固轮（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
 
 /* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；16 源按 PROVIDER_DEFAULTS；
  * 自选缺失 → 精选预设 8 项 + 内置组 indices/metals/crypto） */

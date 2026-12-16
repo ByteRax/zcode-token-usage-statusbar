@@ -7,14 +7,14 @@
  * 本分片无定时器、无监听：数据靠分区激活时的 market-config-get 与主进程文件变化推送 {marketSettings}
  * （00/01 分片消费入 state.marketSettings，zuMktOnPush 跟进回填）两路；热重载后模块状态归零，靠激活/面板
  * 打开重新 get。
- * 数据源表数据驱动：名称表 ZU_MKT_SOURCES 覆盖 14 个 APPROVED 源（[id, zh, en, needsCredential]，与
+ * 数据源表数据驱动：名称表 ZU_MKT_SOURCES 覆盖全部 APPROVED 源（[id, zh, en, needsCredential]，与
  * src/market/providers/01-admission.cjs 同源，一致性由 tests/overlay-market-settings.test.cjs 锁定）；
  * BLOCKED 源（bls/twelvedata）不显示为可切换项。需凭据的源（tickflow/finnhub/jin10/hithink）走「按数据源」凭据行：
  * 选源 → 粘贴 Token → 保存/清除，经主进程 market-credential-write {action, providerId, token} 落请求文件、
  * 挂载执行凭据事务并回执；凭据状态读 status.credentialSet[providerId] 布尔，Token 只写不读、不进日志。
  * 「打开行情工作区」按钮复用 05-market-nav.js 的 zuMktNavOpen（直开优先 + open-ext-view 兜底，跨片 typeof
  * 守卫调用，不新造通道）。顶层只有 var 与 function；远控页（__zusageMobileMode）分区不可见，全部函数早退。 */
-/* 14 个 APPROVED 数据源（id 与 market-v4-config.json 的 market_providers 键一致；第 4 列=需凭据；
+/* 全部 APPROVED 数据源（id 与 market-v4-config.json 的 market_providers 键一致；第 4 列=需凭据；
  * 名称与 src/market/providers/01-admission.cjs 的 16 条登记表同源——BLOCKED 两源不进表；
  * 金十 2026-12-12 解禁：需 Token、默认关；同花顺 2026-12-12 接入：需 API Key、默认关）。
  * 表序＝面板里的呈现顺序：金十第一、同花顺第二，其余按登记表顺序。工作区设置页「数据源中心」的顺序
@@ -38,6 +38,7 @@ var ZU_MKT_SOURCES = [
   ["tiantian", "天天基金", "Tiantian Fund", false],
   ["sina-boards", "新浪板块", "Sina Boards", false],   // 登记表序：sina-boards 在 eastmoney-data 前
   ["eastmoney-data", "东财数据中心", "Eastmoney Data", false],
+  ["eastmoney-emdatah5", "东财牛熊风向标", "Eastmoney Bull-Bear", false],   /* 2026-12-16 加固轮 P3：涨跌家数/热点主题冒烟 PASS、默认关 */
 ];
 /* 需凭据的源的「如何设置」外链：[官方页, 中文标题, 英文标题]，全写死（不读任何来自状态的地址）。金十＝自助申请页
  * （接入说明；页面无服务条款正文）；同花顺＝API Key 管理页（Financial-API docs/api/README.md「API Key 管理页」）；

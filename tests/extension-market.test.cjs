@@ -63,7 +63,7 @@ const JPY = "fx:USD:JPY";
 const PROV = "finnhub";                      // 用例里的凭据源：已准入、需凭据、缺省关
 const TOKEN = "SEKTOKEN-alpha-9988";
 const FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
-const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data"]);   // 登记表序（P2 波 +sina-boards；工厂 A7 波接线前不进注册门，归一默认表含它）
+const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"]);   // 登记表序（P2 波 +sina-boards；加固轮 +eastmoney-emdatah5，默认关）
 const CRED_IDS = ["coingecko", "fred", "tickflow", "finnhub", "jin10", "hithink"];              // 凭据档（登记表顺序；金十 2026-12-12 解禁后有自己的档）
 const PRESET = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "index:SSE:000001", "index:HKEX:HSI",
   "index:US:SPX", "fx:USD:JPY", "crypto:spot:BTCUSD", "macro:US:DGS10"];              // 契约 §8.1 的展示序
@@ -5520,6 +5520,86 @@ test("[MC-EXT-62] A7 板块两分节投影：sectors 排序/分页/候选形状�
   } finally {
     if (mount) mount.deactivate();
     h.cleanup();
+  }
+});
+
+test("[MC-EXT-70] 加固轮 emdatah5 两块门与投影：源关 → 键缺席（无该块，非空数据）；开+引擎未答 → 块级 unavailable；引擎应答 → 冻结形状；隐私无关；模块关 → market 分节 disabled", { timeout: 15000 }, async () => {
+  /* 默认态（eastmoney-emdatah5 默认关）：market 分节可用，两块键彻底缺席；行级 breadth（本页涨跌汇总）不受影响——不冒充全市场。 */
+  const h0 = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([XAU]) } });
+  let mount0 = null;
+  try {
+    mount0 = await mountEnabled(h0, createFakeEngine());
+    const s0 = await snapOf(h0)("market", {});
+    assert.equal(s0.ok, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(s0.data, "breadthMarket"), false, "无在册广度源 → 键缺席（LK-07 缺席=无该块）");
+    assert.equal(Object.prototype.hasOwnProperty.call(s0.data, "hotTheme"), false, "无热点主题源 → 键缺席");
+    assert.ok(s0.data.breadth && Array.isArray(s0.data.items), "行级 breadth 与 items 照常");
+  } finally {
+    if (mount0) mount0.deactivate();
+    h0.cleanup();
+  }
+  /* 启用 emdatah5：引擎应答 → 冻结形状透传；隐私开 → 块数值不受 mask（块内无金额字段，隐私无关）。 */
+  const breadthData = { up: 1416, down: 3698, flat: null, limitUp: null, limitDown: null, amountTotal: null, asOf: 1797502323000, coverage: { note: "t/tn/b/rn*/rp* 字段语义未解（上游组件快照缺失），不冒充涨跌停家数" } };
+  const hotData = { rows: [{ categoryCode: "007003015", categoryName: "锦江系", changePercent: 3.86, securityCode: "600650", securityName: "锦江在线", szdf: 9.98 }], asOf: null };
+  const answer = (q) => {
+    if (q.capability === "market.breadth") return RESULT(breadthData);
+    if (q.capability === "market.hotTheme") return RESULT(hotData);
+    return null;
+  };
+  const h1 = createCtx({ marketConfig: {
+    market_enabled: true, market_privacy_mode: true, market_watchlist: wlConfig([XAU]),
+    market_providers: Object.assign(defaultProviders(), { "eastmoney-emdatah5": { enabled: true } }),
+  } });
+  let mount1 = null;
+  try {
+    mount1 = await mountEnabled(h1, withBase(answer));
+    const s1 = await snapOf(h1)("market", {});
+    assert.equal(s1.ok, true);
+    const bm = s1.data.breadthMarket;
+    assert.ok(bm, "有在册源 → 块在下发");
+    assert.deepEqual(bm.data, breadthData, "契约 §3 形状：up/flat/down/limitUp/limitDown/amountTotal/asOf/coverage");
+    assert.deepEqual(Object.keys(bm.data).sort(), ["amountTotal", "asOf", "coverage", "down", "flat", "limitDown", "limitUp", "up"]);
+    assert.equal(bm.error, null);
+    assert.ok(bm.source && bm.timing && bm.quality, "六元信封：source/timing/quality 随块");
+    assert.equal(bm.data.up, 1416, "隐私开不影响块数值（无金额字段，隐私无关）");
+    assert.equal(bm.data.limitUp, null, "涨跌停家数冻结 null 不冒充");
+    const ht = s1.data.hotTheme;
+    assert.ok(ht, "hotTheme 块在下发");
+    assert.deepEqual(ht.data, hotData, "hotTheme.data = {rows, asOf}");
+    assert.equal(ht.error, null);
+  } finally {
+    if (mount1) mount1.deactivate();
+    h1.cleanup();
+  }
+  /* 启用但引擎未答（上游失败）：块在、data:null＋错误信封如实——不缺席也不造数。 */
+  const h2 = createCtx({ marketConfig: {
+    market_enabled: true, market_watchlist: wlConfig([XAU]),
+    market_providers: Object.assign(defaultProviders(), { "eastmoney-emdatah5": { enabled: true } }),
+  } });
+  let mount2 = null;
+  try {
+    mount2 = await mountEnabled(h2, createFakeEngine());   // 缺省 respond：未接能力 → unavailable
+    const s2 = await snapOf(h2)("market", {});
+    assert.equal(s2.ok, true);
+    assert.equal(s2.data.breadthMarket.data, null, "引擎未答：data null");
+    assert.equal(s2.data.breadthMarket.error.code, "unavailable", "块级错误如实");
+    assert.equal(s2.data.hotTheme.error.code, "unavailable");
+  } finally {
+    if (mount2) mount2.deactivate();
+    h2.cleanup();
+  }
+  /* 模块关：market 分节整节 disabled（既有数据分节门，块不单独出现）。 */
+  const h3 = createCtx({});
+  let mount3 = null;
+  try {
+    mount3 = createMarketMount(h3.ctx, { marketEngine: createFakeEngine().module, runtimeDir: h3.runtimeDir });
+    await mount3.activate();
+    const s3 = await snapOf(h3)("market", {});
+    assert.equal(s3.ok, false);
+    assert.equal(s3.error.code, "disabled", "模块关 → market 分节 disabled");
+  } finally {
+    if (mount3) mount3.deactivate();
+    h3.cleanup();
   }
 });
 

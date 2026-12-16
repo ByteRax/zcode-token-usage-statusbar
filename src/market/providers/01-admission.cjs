@@ -28,6 +28,8 @@ const MKT_PROVIDER_DEFAULTS = {
   /* LeekFund 线（LK-06）：新源默认关闭；受控冒烟留证通过并经用户显式开启才发请求。 */
   tiantian: false, "eastmoney-data": false,
   "sina-boards": false,
+  /* 加固轮 emdatah5 波（2026-12-16）：牛熊风向标（涨跌家数/热点主题），P3 冒烟通过、默认关。 */
+  "eastmoney-emdatah5": false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -260,6 +262,19 @@ const MARKET_PROVIDER_ADMISSION = [
     conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 disclosure.list 且仅 lhb / dazong 两个子列表冒烟通过；rzrq/gaoguan/xingu reportName 无效不接，zengfa/peigu/report 形态未核实不接", "sector.list/members/flow、market.breadth、instrument.flow 一律 BLOCKED（push2 robots 禁抓）", "datacenter API 健康判断必须看 success 字段（HTTP 200 + 业务错是常态形态）；请求必须带日期 filter（不带的端点返回全量）", "缓存从严：按交易日 TTL，不持久化原文"],
     maintainerNeeds: ["rzrq/gaoguan/xingu 正确 reportName 另证", "zengfa/peigu/report 形态核实", "归档东财法律声明原文"],
   },
+  /* ================= 加固轮（2026-12-16）：牛熊风向标 emdatah5 波 ================= */
+  {
+    id: "eastmoney-emdatah5", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-robots.txt（2026-12-16 P3 探测）：emdatah5.eastmoney.com/robots.txt 404——无 robots 文件、无禁抓声明（如实记「无 robots（404）」，不是许可）；东财系法律声明硬约束与 eastmoney-data 行同审查结论（程序不干扰/版权禁转载，本源只读数字快照不转载文本）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-updown.txt（2026-12-16）：GET /dc/NXFXB/GetUpDownData 200（112ms、159B、text/html 包 JSON 数组）——真涨跌家数 time/up/down（1416/3698）+ t/tn/b/rn*/rp* 字段语义未解（上游组件快照缺失，run-001/S0/upstream-src/dc-nxfxb-index.tsx 不渲染它们）→ 不冒充涨跌停家数", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-hottheme.txt（2026-12-16）：GET /dc/NXFXB/GetHotTheme 200（96ms）——Data 行 CategoryCode/CategoryName/CZDF/SecurityCode/SecurityName/SZDF 六字段经上游渲染代码 dc-nxfxb-index.tsx 确证；TableName/TotalPage 等信封字段不透传", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence leekfund-v2-20261216/run-002/S3/wire-samples3/p3-result.json（2026-12-16 受控冒烟：全程零拦截、诚实 UA）", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；端点面只有冒烟通过的两端点（GetUpDownData / GetHotTheme），不扩抓取面；上游无分页参数证据不猜页参；涨跌停字段语义未解前 LF-066（涨跌停家数）维持 BLOCKED", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有 GetUpDownData 与 GetHotTheme 两个冒烟通过的端点", "响应体 text/html 包 JSON：按内容解析、Content-Type 不校验；up/down/CZDF 等数值白名单 fail-closed", "flat/limitUp/limitDown/amountTotal 无语义依据恒 null（t/tn/b/rn*/rp* 字段语义未解）；涨跌停家数语义核实前不得冒充", "缓存从严：内存 TTL（广度 60s/热点主题 300s），不持久化原文"],
+    maintainerNeeds: ["GetUpDownData t/tn/b/rn*/rp* 字段语义另证（LF-066 解锁前提）", "GetHotTheme 分页参数证据（TotalPage>1 时是否可翻页）", "归档东财法律声明原文"],
+  },
 ];
 
 /* 默认路由优先级（契约分册 §5）：已核对的官方/公开源与轻量免费源在前，延迟数据与凭据源在后。 */
@@ -270,6 +285,7 @@ const PROV_DEFAULT_PRIORITY = {
   eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
   tiantian: 8, "eastmoney-data": 8,
   "sina-boards": 2,
+  "eastmoney-emdatah5": 5,   // 加固轮：A 股轮换族快照源，排免费官方源之后、资讯聚合类之前
 };
 
 /* 登记门：admission 表 × 配置（× 凭据）→ { instruments, providers, routes }。
@@ -308,6 +324,8 @@ function mktBuildRegistry(opts) {
     "eastmoney-data": mktEastmoneyDataCreate,
     /* A7（2026-12-16）：板块域工厂接线（登记行 P2 已就位、默认关）。 */
     "sina-boards": mktSinaBoardsCreate,
+    /* 加固轮（2026-12-16）：牛熊风向标工厂接线（P3 冒烟已过、默认关）。 */
+    "eastmoney-emdatah5": mktEmdatah5Create,
   };
   const providers = [];
   for (const rec of table) {

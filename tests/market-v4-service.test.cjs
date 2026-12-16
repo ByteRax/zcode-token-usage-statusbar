@@ -614,8 +614,8 @@ test("[V4-SVC-EXPORT-01] 引擎整包导出：VERSION 4.0.0 / 协议 2 / 默认�
   const eng = require(ENGINE);
   assert.equal(eng.VERSION, "4.0.0");
   assert.equal(eng.PROTOCOL_VERSION, 2);
-  assert.equal(eng.PROVIDER_ADMISSION.length, 19);   // 2026-12-16 P2 波：+sina-boards → 19 条
-  assert.deepEqual(Object.keys(eng.PROVIDER_DEFAULTS).sort(), ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "sina-boards", "tencent", "tiantian", "tickflow", "twelvedata", "ustreasury"]);
+  assert.equal(eng.PROVIDER_ADMISSION.length, 20);   // 2026-12-16 P2 波：+sina-boards → 19 条；加固轮：+eastmoney-emdatah5 → 20 条
+  assert.deepEqual(Object.keys(eng.PROVIDER_DEFAULTS).sort(), ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "sina-boards", "tencent", "tiantian", "tickflow", "twelvedata", "ustreasury"]);
   assert.ok(eng.CAPABILITIES.includes("trading.clock") && eng.CAPABILITIES.includes("macro.series") && eng.CAPABILITIES.includes("calendar.trading"));
   assert.deepEqual(eng.LOCAL_CAPABILITIES, ["trading.clock"]);
   assert.equal(eng.LIMITS.batchMax, 32);

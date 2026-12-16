@@ -48,6 +48,9 @@ const MKT_HOSTS = [
    * lsjz 历史净值、需 Referer fundf10——技术要求如实入册，不是许可）。 */
   "vip.stock.finance.sina.com.cn",
   "api.fund.eastmoney.com",
+  /* P3 探测波（2026-12-16）：东财牛熊风向标 emdatah5（涨跌家数 GetUpDownData + 热点主题 GetHotTheme，
+   * 受控冒烟 200；robots.txt 404——无禁抓声明，A03 条款口径如实记「无 robots」）。 */
+  "emdatah5.eastmoney.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -139,6 +142,8 @@ const MKT_TTL = {
   sectorListMs: 120 * 1000,
   sectorFlowMs: 180 * 1000,
   breadthMs: 60 * 1000,
+  /* 加固轮（2026-12-16）：热点主题慢变快照——5 分钟一拍足够（涨跌家数 breadthMs 60s 沿用）。 */
+  hotThemeMs: 300 * 1000,
   disclosureMs: 3600 * 1000,
 };
 
@@ -165,6 +170,8 @@ const MKT_DAILY_BUDGET = {
      * 估值批量前置（契约 §7）下实际用量 ~120/日，余量大；触顶后 UI 显示「今日额度已让位」。 */
     tiantian: 480,
     "eastmoney-data": 480,
+    /* 加固轮 emdatah5 波（2026-12-16）：两能力各 60s/300s TTL，实际用量远低；沿用同类免费源保守硬顶。 */
+    "eastmoney-emdatah5": 480,
   },
 };
 
@@ -174,7 +181,11 @@ const MKT_DAILY_BUDGET = {
  * 本地能力（零请求）：instrument.search（目录检索；online=true 时才并入在线源）、trading.clock。 */
 /* LeekFund 线（LK-05，2026-12-16）：13 个新能力名先行冻结（参数白名单见下），端到端贯通前
  * 无任何 provider 声明 → 路由 fail-closed 全部 unavailable，不发请求不注册。
- * forex.bank.rates（BOC 牌价）条款未审，暂不列名。 */
+ * forex.bank.rates（BOC 牌价）条款未审，暂不列名。
+ * 加固轮 LK-05 增补（2026-12-16）：market.hotTheme（牛熊风向标热点主题）随 emdatah5 波入册——
+ * P3 受控冒烟实证：goal-evidence/leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-hottheme.txt
+ * （GetHotTheme 200，CategoryCode/CategoryName/CZDF/SecurityCode/SecurityName/SZDF 六字段经上游渲染代码
+ * run-001/S0/upstream-src/dc-nxfxb-index.tsx 确证）；源 eastmoney-emdatah5 同波登记（默认关）。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",
@@ -183,6 +194,7 @@ const MKT_CAPABILITIES_STAGE_A = [
   "fund.ranking", "fund.profile", "fund.holdings",
   "sector.list", "sector.members", "sector.flow",
   "market.breadth", "instrument.flow", "disclosure.list",
+  "market.hotTheme",
 ];
 const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
 /* 不出网的本地能力：不建路由、不计预算，登记表不为其列源。instrument.search 是「本地优先 + 在线扇出」的
@@ -191,7 +203,7 @@ const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
 /* LK-11/C7（2026-12-16）：轮换类能力族——目标市场全部闭市时冻结 due 采集（订阅保留、开市自动恢复，
  * marketClosedRecheckMs 节拍兜底复查）。披露类（fund.nav.latest / disclosure.list / calendar / news / quote 族）
  * 不在族内，闭市照常按披露 TTL 采集。 */
-const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow"];
+const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow", "market.hotTheme"];
 
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
 const MKT_QUERY_PARAMS = {
@@ -298,6 +310,10 @@ const MKT_QUERY_PARAMS = {
   },
   "market.breadth": {
     market: { type: "enum", values: ["CN"] },
+  },
+  /* 加固轮（2026-12-16）：热点主题——limit 1–50 缺省 20（服务层钳制；上游无分页参数证据，切片本地做）。 */
+  "market.hotTheme": {
+    limit: { type: "int", min: 1, max: 50 },
   },
   "instrument.flow": {
     instrumentIds: { type: "ids", min: 1, max: 32, required: true },

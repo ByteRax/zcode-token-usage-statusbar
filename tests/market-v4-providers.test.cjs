@@ -1286,9 +1286,9 @@ test("[V4-PROV-HT-10] 声明面：只声明目录里登记了同花顺代码的�
 });
 
 /* ============================================================ 准入登记表 · 登记门 · 主机白名单 ============================================ */
-test("[V4-PROV-ADM-01] 准入登记表 19 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
+test("[V4-PROV-ADM-01] 准入登记表 20 条如实记录：免 key 且接口实测通过的 11 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
   const table = scope.MARKET_PROVIDER_ADMISSION;
-  assert.equal(table.length, 19);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data / +sina-boards
+  assert.equal(table.length, 20);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data / +sina-boards；加固轮：+eastmoney-emdatah5
   const by = Object.fromEntries(table.map((r) => [r.id, r]));
   const keyless = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
   for (const id of keyless) {
@@ -1345,11 +1345,11 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   const everything = Object.fromEntries(Object.keys(defaults).map((id) => [id, { enabled: true }]));
   const reg0 = scope.mktBuildRegistry({ config: { providers: everything }, admission: undefined, credentialGet: () => null });
   assert.deepEqual(reg0.providers.map((p) => p.id).sort(),
-    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "fednews", "frankfurter", "fred", "sina", "sina-boards", "tencent", "tiantian", "ustreasury"]);   // 2026-12-16 LeekFund 线：+tiantian/eastmoney-data/sina-boards（免 key；A7 工厂接线后全启用夹具下合法入册）
+    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "frankfurter", "fred", "sina", "sina-boards", "tencent", "tiantian", "ustreasury"]);   // 2026-12-16 LeekFund 线：+tiantian/eastmoney-data/sina-boards；加固轮：+eastmoney-emdatah5（免 key；工厂接线后全启用夹具下合法入册）
   assert.deepEqual(reg0.routes["macro.series"], ["ustreasury", "fred"], "收益率类资产：财政部（免 key 官方、一个文件覆盖全期限）在前，FRED 在后");
   assert.deepEqual(reg0.routes["quote.batch"], ["sina", "tencent", "ustreasury", "coingecko", "frankfurter"], "批量路由按默认优先级：sina 1 / tencent 2 / ustreasury 2 / coingecko 3 / frankfurter 8");
-  assert.deepEqual(Object.keys(reg0.routes).sort(), ["calendar.economic", "chart.intraday", "chart.ohlc", "disclosure.list", "fund.nav.history", "fund.search", "instrument.search", "macro.series", "news.feed", "quote.batch", "quote.latest", "sector.list", "sector.members"],
-    "news.search / fundamental.snapshot / calendar.trading 只由需凭据的源提供；fund.nav.latest/fund.profile 无目录基金不进路由（fail-closed）；fund.search/disclosure.list/fund.nav.history（A7 代码全局）/sector.list/sector.members 免 key 入册即有路由");
+  assert.deepEqual(Object.keys(reg0.routes).sort(), ["calendar.economic", "chart.intraday", "chart.ohlc", "disclosure.list", "fund.nav.history", "fund.search", "instrument.search", "macro.series", "market.breadth", "market.hotTheme", "news.feed", "quote.batch", "quote.latest", "sector.list", "sector.members"],
+    "news.search / fundamental.snapshot / calendar.trading 只由需凭据的源提供；fund.nav.latest/fund.profile 无目录基金不进路由（fail-closed）；fund.search/disclosure.list/fund.nav.history（A7 代码全局）/sector.list/sector.members 免 key 入册即有路由；加固轮 +market.breadth/market.hotTheme（emdatah5 波）");
   assert.equal(reg0.routes["trading.clock"], undefined, "本地能力零请求：不建路由");
   assert.deepEqual(reg0.routes["calendar.economic"], ["builtin-calendar"], "FRED 的日历只有带 Key 的官方通道：无 Key 时不得进日历合并链");
   assert.deepEqual(reg0.routes["news.feed"], ["fednews", "eastmoney"], "免 key 资讯 = 美联储官方新闻稿 + 东方财富快讯");
@@ -1357,6 +1357,8 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   assert.deepEqual(reg0.routes["sector.list"], ["sina-boards"], "A7：板块列表唯一在册源");
   assert.deepEqual(reg0.routes["sector.members"], ["sina-boards"], "A7：板块成分唯一在册源");
   assert.deepEqual(reg0.routes["fund.nav.history"], ["tiantian"], "A7：lsjz 历史净值唯一在册源（代码全局）");
+  assert.deepEqual(reg0.routes["market.breadth"], ["eastmoney-emdatah5"], "加固轮：涨跌家数唯一在册源（emdatah5 波，默认关——全启用夹具下在册）");
+  assert.deepEqual(reg0.routes["market.hotTheme"], ["eastmoney-emdatah5"], "加固轮：热点主题唯一在册源");
   assert.deepEqual(reg0.routes["calendar.trading"], undefined);
   const reg1 = scope.mktBuildRegistry({ config: { providers: everything }, credentialGet: (pid) => (pid === "tickflow" || pid === "finnhub" || pid === "fred" ? "k" : null) });
   assert.ok(reg1.providers.some((p) => p.id === "tickflow"));

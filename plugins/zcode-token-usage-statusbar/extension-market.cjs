@@ -172,6 +172,7 @@ const PROVIDER_MIRROR = Object.freeze([
   ["tiantian", "APPROVED", "none", false, "天天基金", "Tiantian Fund"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-1~5 后转正） */
   ["sina-boards", "APPROVED", "none", false, "新浪板块", "Sina Boards"],   /* 2026-12-16 P2 探测波：行业列表/成分冒烟 PASS、host 无 robots；默认关 */
   ["eastmoney-data", "APPROVED", "none", false, "东财数据中心", "Eastmoney Data"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-6 后转正） */
+  ["eastmoney-emdatah5", "APPROVED", "none", false, "东财牛熊风向标", "Eastmoney Bull-Bear"],   /* 2026-12-16 加固轮 P3：涨跌家数/热点主题冒烟 PASS、host 无 robots（404）；默认关 */
 ].map((row) => Object.freeze({ id: row[0], admission: row[1], credentialMode: row[2], defaultEnabled: row[3], zh: row[4], en: row[5] })));
 const PROVIDER_IDS = Object.freeze(PROVIDER_MIRROR.map((p) => p.id));
 const MIRROR_BY_ID = Object.create(null);
@@ -2901,6 +2902,21 @@ function createMarketMount(ctx, deps) {
   try { timeZoneName = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { timeZoneName = null; }
 
   /* ============================================== 分节投影 ============================================== */
+  /* emdatah5 波（加固轮 LF-065/070，2026-12-16）：market 分节两块——源门 routeCountOf 同 M1：
+   * 无在册路由 → 键缺席（LK-07「缺席=无该块，不是空数据」，undefined 不下发）；
+   * 有源但查询失败 → 块在、data:null＋错误信封（blockOf 六元，如实）。
+   * 块形状：breadthMarket.data = {up, flat, down, limitUp, limitDown, amountTotal, asOf, coverage}
+   * （flat/limitUp/limitDown/amountTotal 引擎冻结 null——t/tn/b 与 rn/rp 族字段语义未解不冒充，coverage.note 说明）；
+   * hotTheme.data = {rows, asOf}。隐私无关：两块只含市场级数字/文本，无金额字段，不进隐私门。 */
+  async function breadthMarketBlock() {
+    if (!routeCountOf("market.breadth")) return undefined;   // 缺席：键不下发
+    return blockOf(await queryEngine({ capability: "market.breadth", params: { market: "CN" } }));
+  }
+  async function hotThemeBlock() {
+    if (!routeCountOf("market.hotTheme")) return undefined;
+    return blockOf(await queryEngine({ capability: "market.hotTheme", params: {} }));
+  }
+
   /* market（别名 overview）：目录按类/关键字过滤 → 排序 → 取页 → 只取本页的报价。 */
   async function sectionMarket(p) {
     const catalog = await loadCatalog();
@@ -2927,7 +2943,14 @@ function createMarketMount(ctx, deps) {
       const envs = await fetchQuoteRows(scoped.map((ins) => ins.id));   // 按涨跌排要先有全量报价
       rows = sortByChange(scoped.map((ins) => rowOf(ins.id, envs.get(ins.id), null)), sort).slice(offset, offset + limit);
     }
-    return envelope("market", p, { data: { category, keyword: kw, sort, page: { offset, limit, total: scoped.length }, categories, items: rows, breadth: breadthOf(rows) } });
+    /* 全市场广度/热点主题两块（emdatah5 波）：与行级 breadth（本页涨跌汇总）严格分列——绝不拿自选涨跌家数冒充全市场。
+     * 缺席制：无在册路由时键彻底不落（in-memory 对象也不带 undefined 键），视图按「无该块」降级。 */
+    const data = { category, keyword: kw, sort, page: { offset, limit, total: scoped.length }, categories, items: rows, breadth: breadthOf(rows) };
+    const breadthMarket = await breadthMarketBlock();
+    if (breadthMarket !== undefined) data.breadthMarket = breadthMarket;
+    const hotTheme = await hotThemeBlock();
+    if (hotTheme !== undefined) data.hotTheme = hotTheme;
+    return envelope("market", p, { data });
   }
 
   /* watch（别名 watchlist）：本地投影（自选存储序 / 分组 / 关键字 / 排序 / 取页）＋本页报价。 */

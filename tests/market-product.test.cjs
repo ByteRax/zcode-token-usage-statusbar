@@ -43,7 +43,7 @@ const MOUNT = path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extensi
 // 登记表顺序（与挂载层 PROVIDER_MIRROR 同序）
 const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
   "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink",
-  "tiantian", "sina-boards", "eastmoney-data"];   // 顺序=登记表数组序（sina-boards 行插在 eastmoney-data 前）   // 2026-12-16 LeekFund 线：三新源（默认关；sina-boards 工厂 A7 波接线）
+  "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 顺序=登记表数组序（sina-boards 行插在 eastmoney-data 前）   // 2026-12-16 LeekFund 线：三新源（默认关；sina-boards 工厂 A7 波接线）；加固轮：+eastmoney-emdatah5
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
@@ -51,6 +51,7 @@ const ADMISSION = {
   hithink: "APPROVED",   // 2026-12-12 接入：需凭据、默认关,
   tiantian: "APPROVED", "eastmoney-data": "APPROVED",   // 2026-12-16：条款已审、冒烟后转正
   "sina-boards": "APPROVED",   // 2026-12-16 P2 波：新浪板块族（SP-7/8 冒烟 PASS）
+  "eastmoney-emdatah5": "APPROVED",   // 2026-12-16 加固轮 P3 波：牛熊风向标（涨跌家数/热点主题冒烟 PASS、无 robots）
 };
 // 缺省启用：免 key 且实测通过的源开；需凭据与 BLOCKED 的关（jin10 虽解禁仍默认关）
 const DEFAULT_ENABLED = {
@@ -58,12 +59,14 @@ const DEFAULT_ENABLED = {
   fednews: true, "builtin-calendar": true, tickflow: false, finnhub: false, bls: false, twelvedata: false, jin10: false, hithink: false,
   tiantian: false, "eastmoney-data": false,   // 2026-12-16 LeekFund 线：冒烟后转正（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
   "sina-boards": false,
+  "eastmoney-emdatah5": false,   // 2026-12-16 加固轮：默认关（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
 };
 const CREDENTIAL_MODE = {
   sina: "none", tencent: "none", eastmoney: "none", coingecko: "optional", coinbase: "none", frankfurter: "none", ustreasury: "none",
   fred: "optional", fednews: "none", "builtin-calendar": "none", tickflow: "required", finnhub: "required", bls: "none", twelvedata: "none", jin10: "required", hithink: "required",
   tiantian: "none", "eastmoney-data": "none",   // 2026-12-16 LeekFund 线：免 key
   "sina-boards": "none",
+  "eastmoney-emdatah5": "none",
 };
 const FREE_IDS = PRODUCT_IDS.filter((id) => DEFAULT_ENABLED[id]);           // 10 个免凭据源
 const CRED_IDS = ["tickflow", "finnhub"];   // 按官方规范准入、未做真实冒烟的两个需凭据源（jin10 同为 required，但有真实 Token 冒烟，PROD-01 单列）
@@ -161,7 +164,7 @@ function runNode(args, timeoutMs) {
   });
 }
 
-test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 19 条如实反映登记表（17 准入 / 2 未准入，证据照实；2026-12-16 LeekFund 线 +sina-boards）；静态登记结论；加载零副作用", { timeout: 15000 }, () => {
+test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入快照 20 条如实反映登记表（18 准入 / 2 未准入，证据照实；2026-12-16 LeekFund 线 +sina-boards；加固轮 +eastmoney-emdatah5）；静态登记结论；加载零副作用", { timeout: 15000 }, () => {
   const before = handleKinds();
   const mod = require(PRODUCT);
   const after = handleKinds();
@@ -191,7 +194,7 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   const adm = mod.PROVIDER_ADMISSION;
   assert.ok(Array.isArray(adm), "准入快照是数组形状（挂载层按数组读）");
   assert.ok(Object.isFrozen(adm));
-  assert.deepStrictEqual(adm.map((r) => r.id), PRODUCT_IDS, "准入快照按登记表顺序列出 19 个源");
+  assert.deepStrictEqual(adm.map((r) => r.id), PRODUCT_IDS, "准入快照按登记表顺序列出 20 个源");
   assert.ok(adm.every((r) => Object.isFrozen(r)), "每一项也冻结");
   assert.deepStrictEqual(Object.fromEntries(adm.map((r) => [r.id, r.admission])), ADMISSION, "准入快照如实反映登记表");
   for (const r of adm) {

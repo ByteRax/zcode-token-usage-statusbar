@@ -38,21 +38,24 @@ var MARKET_PROVIDER_ADMISSION_MIRROR = {
   /* LeekFund 线（2026-12-16）：两新源 APPROVED + 默认关闭（免 key、冒烟后转正）。 */
   tiantian: "APPROVED", "eastmoney-data": "APPROVED",
   "sina-boards": "APPROVED",
+  /* 加固轮（2026-12-16）：牛熊风向标 APPROVED + 默认关闭（P3 冒烟通过、无 robots）。 */
+  "eastmoney-emdatah5": "APPROVED",
 };
 /* 「APPROVED 且需凭据」的源：market-credential-write 只认这四个 id，其它 → invalid-input（契约 §4 credential.set）。 */
 var MARKET_PROVIDER_NEEDS_CREDENTIAL = { tickflow: true, finnhub: true, jin10: true, hithink: true };
 /* 「APPROVED 但默认关闭」的源（LeekFund 线 LK-06）：条款已审、受控冒烟未执行前不默认开启——
  * 与引擎 PROVIDER_DEFAULTS 同口径（转正时从这份集合摘除并同步引擎默认表）。 */
-var MARKET_PROVIDER_DEFAULT_OFF = { tiantian: true, "eastmoney-data": true, "sina-boards": true };
-/* 引擎 26 个能力（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A 同表镜像）：market_routes 能力名白名单。
- * LeekFund 线（2026-12-16）：13 个新能力名先行入册；贯通前无 provider 声明 → fail-closed。 */
+var MARKET_PROVIDER_DEFAULT_OFF = { tiantian: true, "eastmoney-data": true, "sina-boards": true, "eastmoney-emdatah5": true };
+/* 引擎能力清单（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A 同表镜像）：market_routes 能力名白名单。
+ * LeekFund 线（2026-12-16）：13 个新能力名先行入册；贯通前无 provider 声明 → fail-closed。
+ * 加固轮（2026-12-16）：+market.hotTheme（emdatah5 波，同波已接 provider 与挂载投影）。 */
 var MARKET_CAPABILITIES = ["instrument.search", "quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
   "calendar.economic", "news.feed", "news.search", "chart.ohlc", "macro.series", "fundamental.snapshot",
   "calendar.trading", "trading.clock",
   "fund.search", "fund.nav.latest", "fund.nav.history", "fund.estimate",
   "fund.ranking", "fund.profile", "fund.holdings",
   "sector.list", "sector.members", "sector.flow",
-  "market.breadth", "instrument.flow", "disclosure.list"];
+  "market.breadth", "instrument.flow", "disclosure.list", "market.hotTheme"];
 /* 自选精选预设（契约 §8「首次启动」；ADR §2 例）：8 项、highFreq [XAUUSD]、内置组 indices/metals/crypto。
  * 只在 market_watchlist 键缺失（首次启动）时用；键存在但结构非法 → 空自选（绝不静默换成预设覆盖用户数据）。
  * 声明为函数返回新副本：归一结果不与共享表别名（外部改了返回值不能污染预设）。 */
