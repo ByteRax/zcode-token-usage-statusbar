@@ -1,7 +1,7 @@
 /* Own small edge handles only; the caller revokes them before releasing its lease. */
 function zuSnowCreateInput(opts) {
   var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
-  var suspended = false;
+  var suspended = false, surfaces = opts.surfaces;
   function endBuddyDrag() {
     if (!buddyDrag) return;
     buddyDrag = null;
@@ -42,16 +42,21 @@ function zuSnowCreateInput(opts) {
     while (samples.length > 6 || (samples.length > 1 && event.timeStamp - samples[0].t > 120)) samples.shift();
     return true;
   }
-  function dispose() {
-    if (disposed) return;
-    end(false); endBuddyDrag(); disposed = true;
-    if (opts.bell) opts.bell.dispose();
-    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+  /* 挂载态、失效订阅与挂起态都不动——updateSurfaces 靠它原地重建。 */
+  function teardown() {
+    end(false); endBuddyDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    teardown();
+    if (opts.bell) opts.bell.dispose();
+    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+  }
   function mount() {
-    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(opts.surfaces) || opts.surfaces.length > 16 ||
+    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(surfaces) || surfaces.length > 16 ||
         typeof opts.subscribeInvalidation !== "function") return false;
     try {
       unwatch = opts.subscribeInvalidation(dispose);
@@ -61,6 +66,12 @@ function zuSnowCreateInput(opts) {
         throw new Error("invalidation unavailable");
       }
       mounted = true;
+      arm();
+      return true;
+    } catch (e) { dispose(); return false; }
+  }
+  function arm() {
+    {
       /* Autoplay policy: the AudioContext can only be created from a trusted gesture, and the
        * dedicated sound button is gone. The first trusted pointer press unlocks the bell
        * (enable() rings once on its own); after that the simulation's ring()/ringSanta() calls
@@ -69,7 +80,7 @@ function zuSnowCreateInput(opts) {
         try { var arming = opts.bell.enable(event); if (arming && typeof arming.catch === "function") arming.catch(function () { }); } catch (e) { }
       });
       var sceneButton = null;
-      var hasLedge = opts.surfaces.some(function (surface) { return surface.kind === "ledge"; });
+      var hasLedge = surfaces.some(function (surface) { return surface.kind === "ledge"; });
       /* Direct buddy drag/tap, gift click, and tree tap without blocking host controls. */
       function isHostControl(target) {
         return !!(target && target.closest && target.closest('button,input,textarea,[contenteditable=true],a[href],[role=menu],.zu-mascot-stage'));
@@ -106,7 +117,7 @@ function zuSnowCreateInput(opts) {
           opts.simulation.releaseBuddy();
         });
       }
-      opts.surfaces.forEach(function (surface, region) {
+      surfaces.forEach(function (surface, region) {
         var rect = surface && surface.rect;
         if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 56 || rect.height < 56) return;
         if (surface.kind === "capsule" || (surface.allowed && surface.allowed.snowball === false)) return;
@@ -237,8 +248,17 @@ function zuSnowCreateInput(opts) {
       });
       listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
       listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
-      return true;
-    } catch (e) { dispose(); return false; }
+    }
+  }
+  /* 宿主几何热迁移（provider.updateHost）：按新表面矩形原地重建手柄与监听——不丢失效订阅、不丢挂起态。
+   * 以前没有这个方法，provider.updateHost 里的调用是空操作（每日巡检 2026-12-16 WDA-273）。 */
+  function updateSurfaces(next) {
+    if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    teardown();
+    surfaces = next;
+    try { arm(); } catch (e) { dispose(); return false; }
+    if (suspended) suspend();   // 新手柄按各自初始隐显记账后再藏，resume 时逐个还原
+    return true;
   }
   function suspend() {
     suspended = true;
@@ -251,7 +271,7 @@ function zuSnowCreateInput(opts) {
     suspended = false;
     handles.forEach(function (node) { node.hidden = node.__zuHiddenBeforeSuspend === true; });
   }
-  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, armedHandles: function () {
+  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, updateSurfaces: updateSurfaces, armedHandles: function () {
     return handles.filter(function (node) { return !node.hidden && !node.disabled && node.isConnected !== false; }).length;
   } };
 }

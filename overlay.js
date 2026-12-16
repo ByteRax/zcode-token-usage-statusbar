@@ -61435,7 +61435,12 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
       onUnsafe: function (reason) {
         verifiedHost = null; recovery.park();
-        if (invalidation) invalidation(); callbacks.onUnsafe(reason);
+        
+
+
+
+        if (invalidation && reason === "detached") invalidation();
+        callbacks.onUnsafe(reason);
         if (activeWatch === watch && current(generation) && doc.visibilityState !== "visible") {
           zuThemeEnvSetCovered(generation, true);
         }
@@ -64167,7 +64172,7 @@ function zuSnowCreateBell(win, allowed) {
  
 function zuSnowCreateInput(opts) {
   var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
-  var suspended = false;
+  var suspended = false, surfaces = opts.surfaces;
   function endBuddyDrag() {
     if (!buddyDrag) return;
     buddyDrag = null;
@@ -64208,16 +64213,21 @@ function zuSnowCreateInput(opts) {
     while (samples.length > 6 || (samples.length > 1 && event.timeStamp - samples[0].t > 120)) samples.shift();
     return true;
   }
-  function dispose() {
-    if (disposed) return;
-    end(false); endBuddyDrag(); disposed = true;
-    if (opts.bell) opts.bell.dispose();
-    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+   
+  function teardown() {
+    end(false); endBuddyDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    teardown();
+    if (opts.bell) opts.bell.dispose();
+    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+  }
   function mount() {
-    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(opts.surfaces) || opts.surfaces.length > 16 ||
+    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(surfaces) || surfaces.length > 16 ||
         typeof opts.subscribeInvalidation !== "function") return false;
     try {
       unwatch = opts.subscribeInvalidation(dispose);
@@ -64227,6 +64237,12 @@ function zuSnowCreateInput(opts) {
         throw new Error("invalidation unavailable");
       }
       mounted = true;
+      arm();
+      return true;
+    } catch (e) { dispose(); return false; }
+  }
+  function arm() {
+    {
       
 
 
@@ -64235,7 +64251,7 @@ function zuSnowCreateInput(opts) {
         try { var arming = opts.bell.enable(event); if (arming && typeof arming.catch === "function") arming.catch(function () { }); } catch (e) { }
       });
       var sceneButton = null;
-      var hasLedge = opts.surfaces.some(function (surface) { return surface.kind === "ledge"; });
+      var hasLedge = surfaces.some(function (surface) { return surface.kind === "ledge"; });
        
       function isHostControl(target) {
         return !!(target && target.closest && target.closest('button,input,textarea,[contenteditable=true],a[href],[role=menu],.zu-mascot-stage'));
@@ -64272,7 +64288,7 @@ function zuSnowCreateInput(opts) {
           opts.simulation.releaseBuddy();
         });
       }
-      opts.surfaces.forEach(function (surface, region) {
+      surfaces.forEach(function (surface, region) {
         var rect = surface && surface.rect;
         if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 56 || rect.height < 56) return;
         if (surface.kind === "capsule" || (surface.allowed && surface.allowed.snowball === false)) return;
@@ -64403,8 +64419,17 @@ function zuSnowCreateInput(opts) {
       });
       listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
       listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
-      return true;
-    } catch (e) { dispose(); return false; }
+    }
+  }
+  
+
+  function updateSurfaces(next) {
+    if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    teardown();
+    surfaces = next;
+    try { arm(); } catch (e) { dispose(); return false; }
+    if (suspended) suspend();   
+    return true;
   }
   function suspend() {
     suspended = true;
@@ -64417,7 +64442,7 @@ function zuSnowCreateInput(opts) {
     suspended = false;
     handles.forEach(function (node) { node.hidden = node.__zuHiddenBeforeSuspend === true; });
   }
-  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, armedHandles: function () {
+  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, updateSurfaces: updateSurfaces, armedHandles: function () {
     return handles.filter(function (node) { return !node.hidden && !node.disabled && node.isConnected !== false; }).length;
   } };
 }
@@ -71643,7 +71668,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v800";   // v799 old → v800 new（长轮切走再切回「工作中 X 秒」续计：合成运行态带出 control.activeWorks 起点，切回重绑前沿用本会话记下的起点，不读上一会话的 stats）
+    var VERSION = "v801";   // v800 old → v801 new（SnowTale 交互手柄跟随宿主几何热迁移：几何过期的失效通知只摘手柄不销毁，updateSurfaces 按新矩形重建——修复首次滚动后 ❄ 与场景菜单永久消失）
     
 
 
