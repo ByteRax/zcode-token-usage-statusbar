@@ -114,8 +114,10 @@
       }
       function dcCell(k, v) {
         if (v === null || v === undefined || v === "") return "—";
-        if (finite(v)) return /(_RATE|_RATIO)$/.test(k) ? fmtPct(v) : fmtNum(v, 2);
-        return String(v);
+        if (finite(v)) return /(Rate|Ratio|_RATE|_RATIO)$/.test(k) ? fmtPct(v) : fmtNum(v, 2);   // A6b：camelCase 契约键与上游 UPPER 键都认
+        var str = String(v);
+        if (k === "date") return str.slice(0, 10);   // A6b：上游给 "YYYY-MM-DD 00:00:00"，只显日期段（整段换行撑高行）
+        return str;
       }
       function dcTable(rows) {
         var box = el("div");

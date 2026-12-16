@@ -39,29 +39,30 @@ const snap = (section, data, over) => {
     meta: m,
   }, o.extra || {});
 };
-// 龙虎榜行：字段名照 sp-6-lhb 冒烟实证（RPT_DAILYBILLBOARD_DETAILSNEW），外加一个词典外的字段验「原样显示」
-const LHB_FIELDS = ["TRADE_DATE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "CLOSE_PRICE", "CHANGE_RATE",
-  "BILLBOARD_NET_AMT", "BUY_SEAT", "WEIRD_FIELD"];
+// 龙虎榜行：字段名照契约 camelCase 键（09-disclosure SVC_DC_ROW_MAP 归一后的形状——A6b 真机轮实证
+// 真实帧是 camelCase；此前的 UPPER_SNAKE 夹具只匹配Provider 原始键，真机上列名全落空），外加一个词典外的字段验「原样显示」
+const LHB_FIELDS = ["date", "code", "name", "close", "changeRate", "netAmt", "buySeat", "WEIRD_FIELD"];
 const lhbRow = (i) => ({
-  TRADE_DATE: "2026-12-15",
-  SECURITY_CODE: "60051" + (i % 10),
-  SECURITY_NAME_ABBR: "样本股份" + i,
-  CLOSE_PRICE: "1798.00",
-  CHANGE_RATE: 1.23,
-  BILLBOARD_NET_AMT: 12345678.9,
-  BUY_SEAT: null,   // 缺席位：照实出「—」
+  date: "2026-12-15 00:00:00",   // 上游原样带 00:00:00：视图只显日期段（A6b）
+  code: "60051" + (i % 10),
+  name: "样本股份" + i,
+  close: "1798.00",
+  changeRate: 1.23,
+  netAmt: 12345678.9,
+  buySeat: null,   // 缺席位：照实出「—」
   WEIRD_FIELD: "x" + i,
 });
 const dazongRow = (i) => ({
-  TRADE_DATE: "2026-12-15",
-  SECURITY_CODE: "00000" + (i % 10),
-  SECURITY_NAME_ABBR: "大宗样本" + i,
-  DEAL_PRICE: "12.34",
-  PREMIUM_RATIO: -2.1,
-  DEAL_VOLUME: 500000,
-  DEAL_AMT: 6170000,
-  BUYER_NAME: "机构专用",
-  SELLER_NAME: "某证券营业部",
+  date: "2026-12-15 00:00:00",
+  code: "00000" + (i % 10),
+  name: "大宗样本" + i,
+  type: "熊",
+  price: "12.34",
+  premiumRatio: -2.1,
+  volume: 500000,
+  amount: 6170000,
+  buyer: "机构专用",
+  seller: "某证券营业部",
 });
 const dcData = (params, rows, over) => {
   const o = over || {};
@@ -174,7 +175,7 @@ test("[DC-03] table columns follow the rows fields; unknown field names stay raw
   await gotoDc(v);
   const ths = headers(v);
   assert.deepEqual(ths, ["交易日", "代码", "名称", "收盘价", "涨跌幅", "龙虎榜净额", "买方席位", "WEIRD_FIELD"],
-    "列头按 rows 字段（认识的走词典，缺词条的原样）");
+    "列头按 rows 契约键走词典（A6b：camelCase 键必须有中文列名），缺词条的原样");
   const tbl = v.content().querySelector("[data-dc-table] table");
   assert.ok(tbl && tbl.children.length === 4, "表头 + 三行都在");
   const cells = tbl.children[1].children.map((c) => c.textContent);

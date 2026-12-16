@@ -1823,13 +1823,15 @@
         dcPrev: "上一页", dcNext: "下一页", dcPageInfo: "第 @1 / @2 页 · @3 条", dcTotalN: "@1 条", dcTotalOne: "1 条",
         dcFirstPage: "已是第一页", dcLastPage: "已是最后一页",
         // 数据中心列头：键取快照 rows 字段名（本期来自冒烟实证的上游投影字段）；缺词条的字段名原样显示
-        dcf_TRADE_DATE: "交易日", dcf_SECURITY_CODE: "代码", dcf_SECUCODE: "证券代码", dcf_SECURITY_NAME_ABBR: "名称",
-        dcf_CLOSE_PRICE: "收盘价", dcf_CHANGE_RATE: "涨跌幅", dcf_BILLBOARD_NET_AMT: "龙虎榜净额",
-        dcf_BILLBOARD_BUY_AMT: "龙虎榜买入", dcf_BILLBOARD_SELL_AMT: "龙虎榜卖出",
-        dcf_BUY_SEAT: "买方席位", dcf_SELL_SEAT: "卖方席位", dcf_EXPLANATION: "说明",
-        dcf_DEAL_PRICE: "成交价", dcf_PREMIUM_RATIO: "溢价率", dcf_DEAL_VOLUME: "成交量", dcf_DEAL_AMT: "成交额",
-        dcf_BUYER_NAME: "买方营业部", dcf_SELLER_NAME: "卖方营业部", dcf_SECURITY_TYPE: "证券类型",
-        dcf_DEAL_AMOUNT_RATIO: "成交额占比", dcf_ACCUM_AMOUNT: "累计成交额", dcf_MARKET: "市场",
+        /* A6b 真机轮：服务层 09-disclosure 已把行键归一成 camelCase 契约键（SVC_DC_ROW_MAP），
+         * 列名按契约键查词典——此前按 UPPER_SNAKE 上游键写词条，真机上全部落空显英文键名。 */
+        dcf_code: "代码", dcf_market: "市场", dcf_name: "名称", dcf_date: "交易日",
+        dcf_close: "收盘价", dcf_changeRate: "涨跌幅", dcf_turnoverRate: "换手率", dcf_freeCap: "自由流通市值",
+        dcf_dealAmt: "龙虎榜成交额", dcf_buyAmt: "龙虎榜买入", dcf_sellAmt: "龙虎榜卖出",
+        dcf_netAmt: "龙虎榜净额", dcf_dealRatio: "成交额占比", dcf_reason: "上榜原因",
+        dcf_buySeat: "买方席位", dcf_sellSeat: "卖方席位",
+        dcf_type: "证券类型", dcf_price: "成交价", dcf_volume: "成交量", dcf_amount: "成交额",
+        dcf_premiumRatio: "溢价率", dcf_buyer: "买方营业部", dcf_seller: "卖方营业部",
       });
       mergeDict(L.en, {
         nav_funds: "Funds", nav_dataCenter: "Data Center",
@@ -1859,13 +1861,13 @@
         dcEmpty: "No disclosures for this date (this is data, not an error)",
         dcPrev: "Previous page", dcNext: "Next page", dcPageInfo: "Page @1 / @2 · @3 items", dcTotalN: "@1 items", dcTotalOne: "1 item",
         dcFirstPage: "Already on the first page", dcLastPage: "Already on the last page",
-        dcf_TRADE_DATE: "Trade date", dcf_SECURITY_CODE: "Code", dcf_SECUCODE: "Secu code", dcf_SECURITY_NAME_ABBR: "Name",
-        dcf_CLOSE_PRICE: "Close", dcf_CHANGE_RATE: "Change", dcf_BILLBOARD_NET_AMT: "Top-list net",
-        dcf_BILLBOARD_BUY_AMT: "Top-list buy", dcf_BILLBOARD_SELL_AMT: "Top-list sell",
-        dcf_BUY_SEAT: "Buy seats", dcf_SELL_SEAT: "Sell seats", dcf_EXPLANATION: "Note",
-        dcf_DEAL_PRICE: "Deal price", dcf_PREMIUM_RATIO: "Premium", dcf_DEAL_VOLUME: "Volume", dcf_DEAL_AMT: "Deal amount",
-        dcf_BUYER_NAME: "Buyer branch", dcf_SELLER_NAME: "Seller branch", dcf_SECURITY_TYPE: "Security type",
-        dcf_DEAL_AMOUNT_RATIO: "Deal share", dcf_ACCUM_AMOUNT: "Accum. amount", dcf_MARKET: "Market",
+        dcf_code: "Code", dcf_market: "Market", dcf_name: "Name", dcf_date: "Trade date",
+        dcf_close: "Close", dcf_changeRate: "Change", dcf_turnoverRate: "Turnover", dcf_freeCap: "Free-float cap",
+        dcf_dealAmt: "Top-list amount", dcf_buyAmt: "Top-list buy", dcf_sellAmt: "Top-list sell",
+        dcf_netAmt: "Top-list net", dcf_dealRatio: "Deal share", dcf_reason: "Reason",
+        dcf_buySeat: "Buy seats", dcf_sellSeat: "Sell seats",
+        dcf_type: "Security type", dcf_price: "Deal price", dcf_volume: "Volume", dcf_amount: "Deal amount",
+        dcf_premiumRatio: "Premium", dcf_buyer: "Buyer branch", dcf_seller: "Seller branch",
       });
 
       /* ---------- 资产域词条（LK-07/08/09/10；中英键集对齐） ----------
@@ -5732,8 +5734,10 @@
       }
       function dcCell(k, v) {
         if (v === null || v === undefined || v === "") return "—";
-        if (finite(v)) return /(_RATE|_RATIO)$/.test(k) ? fmtPct(v) : fmtNum(v, 2);
-        return String(v);
+        if (finite(v)) return /(Rate|Ratio|_RATE|_RATIO)$/.test(k) ? fmtPct(v) : fmtNum(v, 2);   // A6b：camelCase 契约键与上游 UPPER 键都认
+        var str = String(v);
+        if (k === "date") return str.slice(0, 10);   // A6b：上游给 "YYYY-MM-DD 00:00:00"，只显日期段（整段换行撑高行）
+        return str;
       }
       function dcTable(rows) {
         var box = el("div");
