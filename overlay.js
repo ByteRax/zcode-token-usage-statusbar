@@ -73614,6 +73614,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
 
       ".zu-settings .zu-theme-section{margin:18px 0 4px;padding-top:12px;border-top:1px solid var(--theme-line)}" +
+      ".zu-settings .zu-theme-section:first-child{margin-top:0;padding-top:0;border-top:0}" +
       ".zu-settings .zu-theme-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 20px}" +
       ".zu-settings .zu-theme-grid>label.zu-settings-row{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;margin:0;padding:8px 0;min-width:0}" +
       ".zu-settings .zu-theme-grid>label>span:first-child{flex:0 0 auto;white-space:nowrap}" +
