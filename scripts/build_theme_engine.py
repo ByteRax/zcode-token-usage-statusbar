@@ -238,7 +238,11 @@ def assemble_bytes(root: Path = ROOT):
         data = entry.read_bytes()
         chunks.append(data if data.endswith(b"\n") else data + b"\n")
         count += 1
-    chunks.append(b"window.RaxThemeEngine = { createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };\n})();\n")
+    # 2.1 R05：构建版本戳（__build）——对戳前行节做 sha256 前 16 hex（同源确定性；引擎源变即变）。
+    # 引擎热换后主进程在交付尾部派发 loaded 事件，渲染端比对 __zuEngineBuild/__build 决定受控重建
+    # （05-theme-snow-pack.js / 05-theme-engine-bridge.js）。
+    stamp = hashlib.sha256(b"".join(chunks)).hexdigest()[:16]
+    chunks.append(b"window.RaxThemeEngine = { __build: \"" + stamp.encode("ascii") + b"\", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };\n})();\n")
     return b"".join(chunks), count
 
 

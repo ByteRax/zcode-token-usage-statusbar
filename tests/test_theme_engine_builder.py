@@ -8,6 +8,7 @@ T010：vendored 产物被篡改（SHA-256 与 SHA256SUMS 钉值不符）必须�
 """
 import importlib.util
 import io
+import re
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -25,6 +26,16 @@ def _load_builder():
 
 
 class TestThemeEngineBuilder(unittest.TestCase):
+    def test_artifact_embeds_deterministic_build_stamp(self):
+        # 2.1 R05：__build 构建戳——同源确定性（同源同戳），引擎热换的版本比对锚点。
+        artifact = (ROOT / "theme-engine.js").read_text(encoding="utf-8")
+        match = re.search(r'window\.RaxThemeEngine = \{ __build: "([0-9a-f]{16})"', artifact)
+        self.assertIsNotNone(match, "产物导出对象携带 __build 16 hex 戳")
+        mod = _load_builder()
+        expected, _count = mod.assemble_bytes()
+        self.assertIn(match.group(1), expected.decode("utf-8"), "戳与现建一致（产物未过期）")
+        self.assertEqual(mod.assemble_bytes()[0], expected, "同源两次现建逐字节相同（确定性）")
+
     def test_artifact_embeds_third_party_licenses(self):
         # T005/T006：实际分发产物内可读到 PixiJS 与 SnowTale 的版权与 MIT 文本。
         artifact = (ROOT / "theme-engine.js").read_text(encoding="utf-8")

@@ -5689,5 +5689,5 @@ function raxCreateThemeFxRuntime(options) {
 function raxCreateThemeSnowScene(options) {
   return raxCreateSnowTaleScene(options || {});
 }
-window.RaxThemeEngine = { createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
+window.RaxThemeEngine = { __build: "d7602b2eb903a92a", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
 })();

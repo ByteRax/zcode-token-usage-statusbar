@@ -138,6 +138,23 @@ function zuThemeSnowProvider(opts) {
               armPixi(currentHost || themeHost);
             });
           }
+          /* 2.1 R05：引擎热换的受控重建。主进程交付新引擎字节后在页面派发 loaded 事件；活跃 Pixi
+           * 后端的 __zuEngineBuild 与事件 build 不同 → revoke 本轮（simulation 存 ctx.geometryState，
+           * 积雪/铲车/雪橇状态跨重建保留），重挂经既有 Canvas2D→armPixi 原子接管；候选 mount 失败
+           * 自动落 Canvas2D。禁止只重执行 IIFE 就宣称热更新完成（goal §32）——这里补的正是
+           * 「活跃场景按明确契约切换」。 */
+          if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
+            var onEngineLoaded = function (event) {
+              if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+              var build = event && event.detail && event.detail.build;
+              if (typeof build !== "string" || !build) return;
+              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild && renderer.__zuEngineBuild !== build) {
+                ctx.revoke("engine_hot_swap");
+              }
+            };
+            opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+            ctx.scope.defer(function () { opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded); });
+          }
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
             simulation: simulation, quality: ctx.runtime.quality, now: opts.now, embedded: opts.preview === true,

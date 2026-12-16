@@ -269,21 +269,37 @@ let turnStatsMtime = 0;
  * - 计划管理：theme-engine.js 已从 LOADER_TRACKED 摘除——懒加载语义下 loader 不在启动时认领它，
  *   runtime_lock 的 ack-restart 对它的 marker 条目按「同步写入即已生效」剔除（sync_plugin 的
  *   RESTART_HASH_FILES 本就不含它），不会红点永驻。
- * - 当前已读：themeEngineCache 进程级单份「已校验字节」缓存（mtime 变化才重读；读失败清 mtime
- *   让下轮心跳重试）。loadValidatedAsset 是同步读，天然单飞。
- * - 实际已应用：themeEngineState 按 wc.id 记 {appliedMtime, pending}——同文档并发请求共享同一
- *   pending（一次执行、多次回执）；心跳对 appliedMtime≠当前校验 mtime 的窗口补发一次；配置回
- *   native/eco 的窗口从集合摘除（不再执行）；destroyed/did-navigate 清账。 */
-const themeEngineState = new Map();   // wc.id -> { appliedMtime, pending }
-const themeEngineCache = { src: "", mtime: -1 };
-function themeEngineBytes() {
-  let m = 0;
-  try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { return null; }
-  if (themeEngineCache.src && m === themeEngineCache.mtime) return themeEngineCache.src;
-  const loaded = loadValidatedAsset(THEME_ENGINE);
-  if (!loaded) { themeEngineCache.src = ""; themeEngineCache.mtime = 0; return null; }   // 语法没写完/文件坏：清 mtime 让下轮心跳重试（已应用窗口继续用内存里的旧引擎闭包，不受影响）
-  themeEngineCache.src = loaded.src; themeEngineCache.mtime = loaded.mtime;
-  return loaded.src;
+ * - 当前已读：themeEngineCache 进程级单份 AssetSnapshot（2.1 R01）：已校验字节与版本标识绑定为
+ *   不可变快照 {src, mtimeMs, size}——读取、语法校验、交付、记账全部引用同一份；读取前后各 stat
+ *   一次夹出稳定窗口（部署链原子替换语义下 pre==post 即字节未被换），窗口不稳定就丢弃本轮、下轮
+ *   心跳重试（写入过程中只允许完整校验成功的快照，goal §5.6）。身份 = (mtimeMs, size) 廉价对：
+ *   心跳零重读、零全文件 hash（goal §5.5）。
+ * - 实际已应用：themeEngineState 按 wc.id 记 {appliedMtime, appliedSize, pending, failKey, failCount,
+ *   nextRetryAt}——同文档并发请求共享同一 pending（一次执行、多次回执）；记账写入的正是被执行字节
+ *   的快照身份（R01：不允许交付阶段重新 stat 来标记已取得的代码）；心跳对身份落后的 wanted 窗口
+ *   补发一次；失败按指数退避有限重试（R02）；配置回 native/eco 的窗口从集合摘除（不再执行）；
+ *   destroyed/did-navigate 清账。 */
+const themeEngineState = new Map();   // wc.id -> { appliedMtime, appliedSize, pending, failKey, failCount, nextRetryAt }
+const themeEngineCache = { snapshot: null };
+const THEME_ENGINE_RETRY_MAX = 5;   // R02：同一版本连续失败 5 次（退避 1/2/4/8/16s）后停发；换版本或换文档即重置
+function themeEngineSnapshot() {
+  let st = null;
+  try { st = fs.statSync(THEME_ENGINE); } catch (e) { return null; }
+  const snap = themeEngineCache.snapshot;
+  if (snap && snap.mtimeMs === st.mtimeMs && snap.size === st.size) return snap;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const loaded = loadValidatedAsset(THEME_ENGINE);
+    if (!loaded) { themeEngineCache.snapshot = null; return null; }   // 语法没写完/文件坏：不换快照（已应用窗口继续用内存里的旧引擎闭包，goal §5.7）；下轮心跳重试（§5.8 恢复自动重载）
+    let st2 = null;
+    try { st2 = fs.statSync(THEME_ENGINE); } catch (e) { return null; }
+    if (st2.mtimeMs === st.mtimeMs && st2.size === st.size) {   // 读期间无替换：字节与身份稳定配对（R01）
+      const next = { src: loaded.src, mtimeMs: st.mtimeMs, size: st.size };
+      themeEngineCache.snapshot = next;
+      return next;
+    }
+    st = st2;   // 读期间被替换：以新 stat 重试一轮；两轮都不稳定则沿用旧快照
+  }
+  return themeEngineCache.snapshot;
 }
 /* 主进程只信本地配置文件：activeThemeId 非 native 且质量非 eco 才允许读取/注入引擎
  * （native 零负担；eco 走 Canvas2D 静态帧，不需要 GPU 引擎；切质量经渲染端请求路径补载）。 */
@@ -299,23 +315,37 @@ function themeWantedForWc() {
 }
 function themeEngineEntry(wc) {
   let entry = themeEngineState.get(wc.id);
-  if (!entry) { entry = { appliedMtime: 0, pending: null }; themeEngineState.set(wc.id, entry); }
+  if (!entry) { entry = { appliedMtime: 0, appliedSize: 0, pending: null, failKey: "", failCount: 0, nextRetryAt: 0 }; themeEngineState.set(wc.id, entry); }
   return entry;
 }
+/* R03/A01-05 纵深防御：executeJavaScript 命中的是「执行瞬间」的当前主框架——门检查与脚本执行之间
+ * 的导航竞态可能把引擎落进外页。isLocalHostPage 不放宽（goal §7 禁止）；引擎字节前拼一段脚本内
+ * 自检：非 file: 文档直接抛错，1MB 引擎不进非本地页面（file: 同源异路径残余由主窗口语义兜底）。 */
+const THEME_ENGINE_GUARD = 'if (typeof location === "undefined" || String(location.protocol) !== "file:") throw new Error("zusage theme engine: non-local document");\n';
+/* R05：交付完成后在页面内广播引擎版本，活跃 Pixi 后端比对 __zuEngineBuild 决定受控重建（见 05-theme-snow-pack.js）。 */
+const THEME_ENGINE_LOADED_EVENT = ';(function () { try { window.dispatchEvent(new CustomEvent("zusage-theme-engine-loaded", { detail: { build: (window.RaxThemeEngine && window.RaxThemeEngine.__build) || "" } })); } catch (e) { } })();\n';
 /* kick（核心注入后主动补发）、theme-engine-load（渲染端请求）、心跳热换三者共用同一裁决与交付。 */
 function deliverThemeEngine(wc, tag) {
   if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return Promise.resolve({ ok: false, error: "unsupported_target" });
   const entry = themeEngineEntry(wc);
   if (entry.pending) return entry.pending;   // 同文档并发：共享同一次执行（A2）
-  const src = themeEngineBytes();
-  if (!src) return Promise.resolve({ ok: false, error: "engine_unavailable" });
-  let m = 0;
-  try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { }
-  const exec = wc.executeJavaScript(src, true).then(() => {
-    entry.appliedMtime = m;
+  const snap = themeEngineSnapshot();
+  if (!snap) return Promise.resolve({ ok: false, error: "engine_unavailable" });
+  if (entry.appliedMtime === snap.mtimeMs && entry.appliedSize === snap.size) return Promise.resolve({ ok: true, reused: true });   // R02：同文档同版本只交付一次
+  const failKey = snap.mtimeMs + ":" + snap.size;
+  if (entry.failKey !== failKey) { entry.failKey = failKey; entry.failCount = 0; entry.nextRetryAt = 0; }   // 换版本即重置有限重试账（R02）
+  const now = Date.now();
+  if ((entry.failCount || 0) >= THEME_ENGINE_RETRY_MAX) return Promise.resolve({ ok: false, error: "engine_retry_exhausted" });
+  if (now < (entry.nextRetryAt || 0)) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
+  const exec = wc.executeJavaScript(THEME_ENGINE_GUARD + snap.src + THEME_ENGINE_LOADED_EVENT, true).then(() => {
+    entry.appliedMtime = snap.mtimeMs;   // R01：记账写入的正是本次执行的快照身份，无第二次 stat
+    entry.appliedSize = snap.size;
+    entry.failCount = 0; entry.nextRetryAt = 0;
     return { ok: true };
   }).catch((e) => {
-    LOG("theme engine", tag, "failed:", e && e.message);   // 失败不回滚核心；渲染端可经 theme-engine-load 重试
+    LOG("theme engine", tag, "failed:", e && e.message);   // 失败不回滚核心；渲染端 Canvas2D 继续；退避后经心跳/请求重试
+    entry.failCount = (entry.failCount || 0) + 1;
+    entry.nextRetryAt = Date.now() + Math.min(1000 * Math.pow(2, entry.failCount - 1), 16000);
     return { ok: false, error: "engine_exec_failed" };
   });
   entry.pending = exec;
@@ -356,22 +386,21 @@ function hotReloadIfChanged() {
       injectOverlay(wc, true);
     }
   }
-  /* 引擎独立热换：对已应用且仍需要引擎的窗口，appliedMtime 落后于当前校验字节时补发一次
-   * （A5：B 窗先载新版本也会让 A 窗在心跳补齐）；配置回 native/eco 的窗口直接摘除，不再执行
-   * （A3）。B 窗已应用新 mtime 时心跳不会重复执行（appliedMtime 已更新）。 */
-  if (themeEngineState.size) {
-    const applied = themeEngineBytes();
-    let m = 0;
-    try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { m = 0; }
-    if (applied) {
-      for (const wc of webContents.getAllWebContents()) {
-        if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) { themeEngineState.delete(wc.id); continue; }
-        if (!themeWantedForWc()) { themeEngineState.delete(wc.id); continue; }   // A3：native/eco 窗口不再执行引擎
-        const entry = themeEngineState.get(wc.id);
-        if (entry && (entry.pending || entry.appliedMtime === m)) continue;
-        /* 无记账的窗口（注入时 native、后来配置回雪景）也由心跳补交付——资格判断与 kick 同一套（A5） */
-        deliverThemeEngine(wc, "hot-swap");
-      }
+  /* 引擎独立热换（2.1 R04/R02）：资格清理与补发解耦、循环恒走——size==0 时也要给「配置回雪景」
+   * 的窗口留补交付入口（goal §8.9 恢复路径；此前该入口被 size 门整体闩死）。配置意愿全进程算一次
+   * （native 用户每拍只多一次 store.get 快路径读，引擎文件 stat 只对 wanted 窗口发生，§8.3 不破）。
+   * 文件缺失/损坏/写入中：只跳过补发（旧闭包继续跑），下轮心跳重试（goal §5.7/§5.8）。 */
+  {
+    const wanted = themeWantedForWc();
+    for (const wc of webContents.getAllWebContents()) {
+      if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) { themeEngineState.delete(wc.id); continue; }
+      if (!wanted) { themeEngineState.delete(wc.id); continue; }   // A3：native/eco 意愿关闭 → 摘账不再执行
+      const snap = themeEngineSnapshot();
+      if (!snap) continue;
+      const entry = themeEngineState.get(wc.id);
+      if (entry && (entry.pending || (entry.appliedMtime === snap.mtimeMs && entry.appliedSize === snap.size))) continue;
+      /* 无记账的窗口（注入时 native、后来配置回雪景）也由心跳补交付——资格判断与 kick 同一套（A5） */
+      deliverThemeEngine(wc, "hot-swap");
     }
   }
 }
@@ -4389,6 +4418,11 @@ app.on("browser-window-focus", onHostWindowActivity);
 /* 测试接缝：vm 沙箱加载后取内部引用复现真实控制流；生产加载方（asar 动态 import）不用它。 */
 if (typeof module === "object" && module && module.exports) {
   module.exports.__zusageTest = {
+    themeEngineDiag: () => ({   // 2.1 R02/R04 只读观测：引擎记账/快照/资格（验收与回归测试用，生产加载方不消费）
+      snapshot: themeEngineCache.snapshot ? { mtimeMs: themeEngineCache.snapshot.mtimeMs, size: themeEngineCache.snapshot.size } : null,
+      windows: Array.from(themeEngineState, ([id, e]) => ({ id, appliedMtime: e.appliedMtime, appliedSize: e.appliedSize,
+        pending: !!e.pending, failCount: e.failCount || 0 })),
+    }),
     handlePayload, maybeSpawn, isRemoteSid,   // 常驻查询泵：内核留的是同名转发函数
     remoteSids: () => pumpSync("remoteSids"), pendingSids: () => pumpSync("pendingSids"),   // 活的 Map（在 stats-pump 域里）
     targetByIdentity: () => pumpSync("targetByIdentity"),

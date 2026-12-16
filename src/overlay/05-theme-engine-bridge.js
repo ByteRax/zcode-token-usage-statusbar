@@ -22,6 +22,8 @@ function zuThemeCreatePixiRenderer(opts) {
   }
   var api = {
     kind: "pixi",
+    /* 2.1 R05：本后端绑定的引擎构建戳——热换 loaded 事件携带新 __build，与其不同即受控重建。 */
+    __zuEngineBuild: (engine && engine.__build) || "",
     get ready() { return mounted && !disposed; },
     get status() { return ZU_THEME_ENGINE.status; },
     get canvas() { return runtime && runtime.renderer ? runtime.renderer.canvas : null; },

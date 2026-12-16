@@ -61737,6 +61737,8 @@ function zuThemeCreatePixiRenderer(opts) {
   }
   var api = {
     kind: "pixi",
+     
+    __zuEngineBuild: (engine && engine.__build) || "",
     get ready() { return mounted && !disposed; },
     get status() { return ZU_THEME_ENGINE.status; },
     get canvas() { return runtime && runtime.renderer ? runtime.renderer.canvas : null; },
@@ -64814,6 +64816,23 @@ function zuThemeSnowProvider(opts) {
               if (renderer && renderer.kind === "pixi") return;
               armPixi(currentHost || themeHost);
             });
+          }
+          
+
+
+
+
+          if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
+            var onEngineLoaded = function (event) {
+              if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+              var build = event && event.detail && event.detail.build;
+              if (typeof build !== "string" || !build) return;
+              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild && renderer.__zuEngineBuild !== build) {
+                ctx.revoke("engine_hot_swap");
+              }
+            };
+            opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+            ctx.scope.defer(function () { opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded); });
           }
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
