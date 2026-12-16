@@ -337,7 +337,14 @@ function deliverThemeEngine(wc, tag) {
   const now = Date.now();
   if ((entry.failCount || 0) >= THEME_ENGINE_RETRY_MAX) return Promise.resolve({ ok: false, error: "engine_retry_exhausted" });
   if (now < (entry.nextRetryAt || 0)) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
-  const exec = wc.executeJavaScript(THEME_ENGINE_GUARD + snap.src + THEME_ENGINE_LOADED_EVENT, true).then(() => {
+  /* A01-10：exec 无超时会让 entry.pending 永驻（心跳 pending 门＝永不补发）。20s 无果按失败
+   * 计账（有限重试接住）；迟到的真实兑现无害——引擎落页后 loaded 事件照常派发，渲染端按
+   * 版本比对决定受控重建。 */
+  const execPromise = wc.executeJavaScript(THEME_ENGINE_GUARD + snap.src + THEME_ENGINE_LOADED_EVENT, true);
+  const exec = (typeof setTimeout === "function"
+    ? Promise.race([execPromise, new Promise((resolve) => setTimeout(() => resolve("timeout"), 20000))])
+    : execPromise).then((outcome) => {
+    if (outcome === "timeout") throw new Error("engine_exec_timeout");
     entry.appliedMtime = snap.mtimeMs;   // R01：记账写入的正是本次执行的快照身份，无第二次 stat
     entry.appliedSize = snap.size;
     entry.failCount = 0; entry.nextRetryAt = 0;
