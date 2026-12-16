@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v799";   // v798 old → v799 new（主题引擎与 SnowTale 场景合入：PixiJS GPU 雪景＋Canvas2D 回落、主题中心、三层雪面几何与保真度修复）
+    var VERSION = "v802";   // v800 old → v802 new（Theme Engine 2.0：引擎懒加载零 native 负担、物理/阅读 revision 拆分、双后端生命周期补全、许可内嵌与构建防篡改；v801 略过=在途分支 fix/windows-daily-audit-20261216-snow-handles 占用）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

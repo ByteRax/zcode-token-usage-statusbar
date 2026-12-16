@@ -1948,6 +1948,41 @@ def _doctor_json(path):
     return (value, None) if isinstance(value, dict) else (None, "不是 JSON 对象")
 
 
+# 计划任务没注册成的原因留痕（patch_install._record_watch_register 写，仅 Windows 计划任务链会写）。
+WATCH_REGISTER_NAME = "asar-watcher-register.json"
+
+
+def _watch_register_failure(note):
+    """注册失败留痕 → (说明, 建议动作)；没有留痕、或原因不认识（未来版本的新原因按未注册的常规文案走）返回 None。"""
+    if not isinstance(note, dict):
+        return None
+    reason = note.get("reason")
+    if reason not in ("create_failed", "no_pythonw", "no_asar"):
+        return None
+    error = str(note.get("error") or "").strip()
+    try:
+        count = int(note.get("count"))
+    except (TypeError, ValueError):
+        count = 1
+    try:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(note.get("at"))))
+    except (TypeError, ValueError, OSError, OverflowError):
+        when = ""
+    stamp = f"（{when}）" if when else ""
+    if reason == "create_failed":
+        return (
+            f"未注册：{'已连续失败 %d 次' % count if count > 1 else '上次注册失败'}{stamp}——{error or 'schtasks /Create 失败'}",
+            "后台自愈监听不可用：每次会话启动会自动重试；运行 /install-overlay 可看到完整报错。"
+            "若持续「拒绝访问」：检查安全软件是否拦截计划任务创建，或以管理员身份运行一次 /install-overlay；"
+            "期间 ZCode 升级后由会话启动钩子补排定替换包，需完全退出 ZCode 再打开",
+        )
+    what = "找不到无窗口 pythonw.exe" if reason == "no_pythonw" else "未找到 app.asar"
+    return (
+        f"未注册：{what}，已跳过注册{stamp}",
+        "后台自愈监听不可用：确认已安装带 pythonw.exe 的 Python 与 ZCode 安装路径后重跑 /install-overlay",
+    )
+
+
 # 开发部署备份积压提示阈值（zusage-doctor.md（git 历史） 检查项「开发部署备份」）：保留策略的稳态是
 # scripts/deploy_hot.py --prune-backups 的「每目标最新 10 个 + 24 小时地板」，
 # 健康开发节奏下顶层备份远低于此；2026-12-04 真机积压实测 168 个 / 约 137 MiB 属异常。
@@ -2536,6 +2571,7 @@ def doctor(runtime, pi):
         elif sys.platform == "win32" and hasattr(pi, "schtasks_task_exists"):
             alive = pi.schtasks_task_exists()
             registered = bool(alive) if alive is not None else (runtime / "asar-watcher-task.sha256").is_file()
+        register_failure = None
         if registered:
             detail = "已就绪"
         elif pi.pending_operation() == "remove":
@@ -2543,12 +2579,23 @@ def doctor(runtime, pi):
             detail = "未注册（卸载待收尾，属预期）"
         elif optout_marker(runtime).exists():
             detail = "未注册（已豁免自动安装，属预期）"
-        elif facts.get("staged") or facts.get("injected"):
-            # 安装器当场注册（issue #847）；旧版本排定的待收尾包与已注入的安装由 SessionStart 安装链补
-            detail = "未注册（下次会话启动会自动补注册，也可运行 /install-overlay 立即注册）"
         else:
-            detail = "未注册（可运行 /install-overlay 注册；状态条装上后每次会话启动也会自动补注册）"
-        add("OK", "自愈监听", detail)
+            # issue #955：安装链静默调注册，没注册成只留痕在 asar-watcher-register.json。读到留痕就如实告警
+            # 并给出处理动作——在注册总被拒的机器上，「下次会话启动会自动补注册」不成立。
+            note, note_err = _doctor_json(runtime / WATCH_REGISTER_NAME)
+            register_failure = _watch_register_failure(note)
+            if register_failure is None:
+                if note_err:
+                    add("WARN", "自愈监听", f"未注册；注册失败留痕 {WATCH_REGISTER_NAME} {note_err}")
+                if facts.get("staged") or facts.get("injected"):
+                    # 安装器当场注册（issue #847）；旧版本排定的待收尾包与已注入的安装由 SessionStart 安装链补
+                    detail = "未注册（下次会话启动会自动补注册，也可运行 /install-overlay 立即注册）"
+                else:
+                    detail = "未注册（可运行 /install-overlay 注册；状态条装上后每次会话启动也会自动补注册）"
+        if register_failure:
+            add("WARN", "自愈监听", register_failure[0], register_failure[1])
+        else:
+            add("OK", "自愈监听", detail)
         add("OK", "性能体检", "如遇界面卡顿，可打开状态条 ⚙ 设置面板点击「武装 10s 性能体检」并复制脱敏摘要")
 
     lines.append(f"zcode-token-usage-statusbar 体检（只读）  {time.strftime('%Y-%m-%d %H:%M:%S')}")

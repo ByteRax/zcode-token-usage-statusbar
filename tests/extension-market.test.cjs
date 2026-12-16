@@ -1148,6 +1148,87 @@ test("[MC-EXT-V4-14] 引擎起不来（平台不支持 / 端点不可用）：�
   }
 });
 
+/* 环境结论（ENGINE_VERDICT_REASONS：平台门 / 端点放不下）不是启动故障。用户反馈（2026-12-15，Windows 实机）：诊断页
+ * 「挂载计数 · 引擎启动失败 ×3」——扩展加载、打开行情页、改设置三个触发源各重走一遍必败的 activate、各记一次失败、
+ * 各打一条 error 日志，看着像三次真故障。假引擎的状态取真实引擎在 Windows 上的形状（startEngine 的平台门）。 */
+function verdictEngine(fake, reason, counter) {
+  const inner = fake.module.createMarketLifecycle;
+  return Object.assign({}, fake.module, {
+    createMarketLifecycle: () => {
+      const L = inner();
+      L.activate = async () => { counter.n += 1; };
+      L.state = () => ({ role: "none", enabled: true, generation: 0, status: "failed", reason });
+      return L;
+    },
+  });
+}
+const settle = async () => { await flush(); await wait(20); await flush(); };
+
+test("[MC-EXT-V4-14b] 环境结论（平台门 / 端点放不下）：只问引擎一次——其余触发源不重走启动、不记 engine_start_failed、不打 error 日志；模块状态与原因照常如实；总开关关再开后重新问", async () => {
+  for (const reason of ["platform-unsupported", "endpoint-too-long"]) {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const counter = { n: 0 };
+    const failing = verdictEngine(createFakeEngine(), reason, counter);
+    let mount = null;
+    try {
+      mount = createMarketMount(h.ctx, { marketEngine: failing, runtimeDir: h.runtimeDir });
+      liveMounts.add(mount);
+      await mount.activate();   // boot 触发源（模块已启用＋芯片有需求）
+      await settle();
+      assert.equal(counter.n, 1, reason + "：boot 触发问引擎一次");
+      assert.deepEqual(mount.status().module, { module: "unsupported", reason }, reason + "：模块状态与原因如实");
+      h.registeredViews.market.onDidOpen(makeViewStub("v1"));   // view 触发源
+      await settle();
+      assert.equal((await actOf(h)({ action: "settings.update", values: { market_chip_mode: "compact" } })).ok, true);   // config 触发源
+      await settle();
+      assert.equal(counter.n, 1, reason + "：view / config 触发不重走必败的启动");
+      assert.deepEqual(mount.status().engineTriggers, ["boot", "view", "config"], reason + "：触发源照常登记（谁要过引擎）");
+      assert.equal(mount.exportDiagnostics().counts.engine_start_failed, undefined, reason + "：环境结论不是启动失败，不计数：" + JSON.stringify(mount.exportDiagnostics().counts));
+      assert.equal(h.logLines.filter((l) => l[0] === "error").length, 0, reason + "：不打 error 日志：" + JSON.stringify(h.logLines));
+      const s = await snapOf(h)("market", {});
+      assert.deepEqual([s.error.code, s.error.detail], ["no_owner", reason], reason + "：数据分节照常按原因降级（视图据此说结论）");
+      const diag = await snapOf(h)("diagnostics", {});
+      assert.deepEqual(diag.data.counts, {}, reason + "：全新数据目录诊断计数为空（也没有凭据目录误报，见 MC-EXT-42b）");
+      // 总开关关再开：stopEngineSoft 清掉原因 → 重新问引擎（结论不变，仍不计数）
+      assert.equal((await actOf(h)({ action: "settings.update", values: { market_enabled: false } })).ok, true);
+      await flush();
+      assert.equal(mount.status().module.module, "disabled");
+      assert.equal((await actOf(h)({ action: "settings.update", values: { market_enabled: true } })).ok, true);
+      await settle();
+      assert.equal(counter.n, 2, reason + "：关再开重新问引擎一次");
+      assert.equal(mount.status().module.reason, reason);
+      assert.equal(mount.exportDiagnostics().counts.engine_start_failed, undefined, reason + "：重新问过仍不计数");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+});
+
+test("[MC-EXT-V4-14c] 不是环境结论的启动失败（数据目录不可用）照旧：每个触发源都重试、各记一次 engine_start_failed、各打一条 error 日志——给平台结论消音时不能把真故障也消掉", async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const counter = { n: 0 };
+  const failing = verdictEngine(createFakeEngine(), "unconfigured", counter);
+  let mount = null;
+  try {
+    mount = createMarketMount(h.ctx, { marketEngine: failing, runtimeDir: h.runtimeDir });
+    liveMounts.add(mount);
+    await mount.activate();
+    await settle();
+    h.registeredViews.market.onDidOpen(makeViewStub("v1"));
+    await settle();
+    assert.equal((await actOf(h)({ action: "settings.update", values: { market_chip_mode: "compact" } })).ok, true);
+    await settle();
+    assert.equal(counter.n, 3, "每个触发源都重试（目录权限修好后再触发就能起来）");
+    assert.equal(mount.exportDiagnostics().counts.engine_start_failed, 3, "每次失败各记一次");
+    assert.equal(h.logLines.filter((l) => l[0] === "error" && l[1] === "market engine start failed:").length, 3, "每次失败各打一条 error 日志");
+    assert.deepEqual(mount.status().module, { module: "unsupported", reason: "unconfigured" });
+  } finally {
+    if (mount) mount.deactivate();
+    h.cleanup();
+  }
+});
+
 test("[MC-EXT-05c] 投影的极端兜底：单条就超过 512KB 时不截 JSON 文本（那会解析失败），退成显式的「本节不可用」；超限的多条裁到合规且至少留 1 条", async () => {
   const h = createCtx({ marketConfig: { market_enabled: true } });
   try {
@@ -2426,6 +2507,113 @@ test("[MC-EXT-42] 凭据写后校验：0600 临时文件 + rename 原子替换�
       h.cleanup();
       try { fs.rmSync(realDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
+  }
+});
+
+/* 凭据目录「不存在」≠「不安全」（2026-12-15 用户反馈，Windows 实机）：全新安装从没存过凭据时 <dataPath>/market-v4/ 还没建，
+ * 首次激活 loadCredentialsFromDisk 的 lstat 取不到就记了「凭据目录不安全 ×1」——诊断页上像权限事故。目录不存在时里面不可能有
+ * 凭据文件：按未设置走、不记诊断。真不安全（目录是链接 / 非目录）照旧 fail-closed：记计数、不读内容（读路径此前没有钉）。 */
+test("[MC-EXT-42b] 凭据目录三态：不存在（新装常态）不记 credential_unsafe_dir；目录在、没有凭据文件不记；目录是链接 → 记计数且不顺着链接读内容", { timeout: 15000 }, async () => {
+  // 1) 目录还不存在
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      assert.equal(fs.existsSync(credDir(h)), false, "前提：凭据目录还没建");
+      mount = await mountEnabled(h, fake);
+      assert.equal(mount.exportDiagnostics().counts.credential_unsafe_dir, undefined, "目录不存在不是「不安全」：" + JSON.stringify(mount.exportDiagnostics().counts));
+      assert.equal(await credSetOf(h, PROV), false, "按未设置");
+      assert.equal(fs.existsSync(credDir(h)), false, "读路径不为读而建目录");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+  // 2) 目录在、没有凭据文件
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    fs.mkdirSync(credDir(h), { recursive: true });
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      assert.deepEqual(mount.exportDiagnostics().counts, {}, "空目录：零诊断计数");
+      assert.equal(await credSetOf(h, PROV), false);
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+  // 3) 目录是链接：记计数，不顺着链接读
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    const realDir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-cred-real-"));
+    fs.mkdirSync(h.dataPath, { recursive: true });
+    fs.writeFileSync(path.join(realDir, "credentials.json"), JSON.stringify({ version: 4, providers: { [PROV]: TOKEN } }), { mode: 0o600 });
+    // Windows 上建目录符号链接要特权：有特权用真符号链接，没有就退到不要特权的目录联接（lstat 对两者都报符号链接）
+    fs.symlinkSync(realDir, credDir(h), process.platform === "win32" && !symlinkFileAvailable() ? "junction" : "dir");
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      assert.ok(mount.exportDiagnostics().counts.credential_unsafe_dir >= 1, "目录是链接：记诊断计数（fail-closed 不变）");
+      assert.equal(await credSetOf(h, PROV), false, "不顺着链接读内容");
+      assert.equal(fake.calls.setCredential.filter((c) => c.profileId === PROV && c.has).length, 0, "读来的凭据不进引擎");
+    } finally {
+      if (mount) mount.deactivate();
+      // 先拆链接再清场：递归删除对目录联接的处理各 Node 版本不一，不让它有机会顺着链接进 realDir
+      try { fs.unlinkSync(credDir(h)); } catch { /* ignore */ }
+      h.cleanup();
+      try { fs.rmSync(realDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+  // 4) 目录路径被普通文件占住（不是目录）：第 4 态——记计数、按未设置处理。少了「是不是目录」这一判定，这里会被当成 ok 而漏记
+  {
+    const h = createCtx({ marketConfig: { market_enabled: true } });
+    fs.mkdirSync(h.dataPath, { recursive: true });
+    fs.writeFileSync(credDir(h), "not a directory");
+    const fake = createFakeEngine();
+    let mount = null;
+    try {
+      mount = await mountEnabled(h, fake);
+      assert.ok(mount.exportDiagnostics().counts.credential_unsafe_dir >= 1, "目录路径是普通文件：记诊断计数：" + JSON.stringify(mount.exportDiagnostics().counts));
+      assert.equal(await credSetOf(h, PROV), false, "按未设置处理");
+    } finally {
+      if (mount) mount.deactivate();
+      h.cleanup();
+    }
+  }
+});
+
+/* 写路径的 fail-closed（审查补钉）：mkdir 之后目录状态必须仍是 ok。没建成 / 建完又被移走（或被换成链接、非目录）时拒绝落盘——
+ * 「目录不存在」在读路径可以按未设置走（里面不可能有凭据文件），在写路径不能当成没事：刚建的那一级不在了，往里写等于往
+ * 别处写。把 mkdirSync 对凭据目录伪装成空转（目录没建成）来造这个状态；读路径的三态见 MC-EXT-42b，目录是链接见 MC-EXT-42。 */
+test("[MC-EXT-42c] 凭据写路径：mkdir 之后目录状态不是 ok（没建成 / 又没了）→ 拒写，回 credential-store-failed / unsafe-dir、记一次 credential_unsafe_dir，不落凭据文件", { timeout: 15000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const fake = createFakeEngine();
+  const realMkdir = fs.mkdirSync;
+  let mount = null;
+  try {
+    assert.equal(fs.existsSync(credDir(h)), false, "前提：凭据目录还没建（这次写入会先 mkdir）");
+    mount = await mountEnabled(h, fake);
+    // 只对凭据目录这一级伪装「没建成」：其余路径照常
+    const credDirResolved = path.resolve(credDir(h));
+    fs.mkdirSync = (p, ...rest) => (typeof p === "string" && path.resolve(p) === credDirResolved ? undefined : realMkdir.call(fs, p, ...rest));
+    let r;
+    try {
+      r = await actOf(h)({ action: "credential.set", providerId: PROV, token: TOKEN });
+    } finally {
+      fs.mkdirSync = realMkdir;
+    }
+    assert.deepEqual(r.error, { code: "credential-store-failed", detail: "unsafe-dir" }, "建完目录状态不是 ok：拒写：" + JSON.stringify(r));
+    assert.ok(mount.exportDiagnostics().counts.credential_unsafe_dir >= 1, "记一次 credential_unsafe_dir：" + JSON.stringify(mount.exportDiagnostics().counts));
+    assert.equal(fs.existsSync(h.credentialPath), false, "凭据文件没有落盘");
+    assert.equal(await credSetOf(h, PROV), false, "凭据没有进去");
+  } finally {
+    fs.mkdirSync = realMkdir;
+    if (mount) mount.deactivate();
+    h.cleanup();
   }
 });
 

@@ -2290,6 +2290,7 @@ SYSTEMD_UNIT_STEM = "raxbox-asar-watcher"
 SCHTASKS_TASK_NAME = "RaxBoxAsarWatcher"
 SCHTASKS_SIG_NAME = "asar-watcher-task.sha256"
 WATCH_STATE_NAME = "asar-watch-state.json"
+WATCH_REGISTER_NAME = "asar-watcher-register.json"   # 最近一次「计划任务没注册成」的原因（体检据此如实告警，issue #955）
 OPTOUT_MARKER_NAME = ".plugin-overlay-optout"
 WATCH_COOLDOWN_SEC = 30.0
 WATCH_LOG_MAX_BYTES = 512 * 1024
@@ -3958,6 +3959,56 @@ def _schtasks_sig_path(runtime_path=None):
     return (Path(runtime_path) if runtime_path else RUNTIME) / SCHTASKS_SIG_NAME
 
 
+def _watch_register_path(runtime_path=None):
+    return (Path(runtime_path) if runtime_path else RUNTIME) / WATCH_REGISTER_NAME
+
+
+def _record_watch_register(runtime_path, reason, error=""):
+    """注册没成的原因留痕，供 /zusage-doctor 如实展示（issue #955：安装链静默调注册 quiet=True，
+    失败原先零留痕，体检照旧报「OK，下次会话启动会自动补注册」）。尽力而为：写不进去不影响调用方；
+    同一原因再次失败只累加次数。注册成功或卸载监听时由 _clear_watch_register 清掉。"""
+    try:
+        path = _watch_register_path(runtime_path)
+        try:
+            prev = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev = None
+        try:
+            count = int(prev.get("count", 0)) + 1 if isinstance(prev, dict) and prev.get("reason") == reason else 1
+        except (TypeError, ValueError):
+            count = 1
+        payload = (json.dumps({"reason": reason, "error": str(error)[:300], "count": count, "at": time.time()},
+                              ensure_ascii=False) + "\n").encode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = bounded_mkstemp(prefix=".asar-watch-", suffix=".tmp", dir=path.parent)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        try:
+            _replace_retrying(tmp, path)   # 体检进程可能正读着旧留痕：Windows 上并发读者会让替换被拒
+        except OSError:
+            try:
+                Path(tmp).unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _clear_watch_register(runtime_path=None):
+    try:
+        _watch_register_path(runtime_path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _watch_spec_missing_reason(asar_path):
+    """计划任务定义造不出来时的留痕原因：没找到 app.asar，还是找不到无窗口 pythonw.exe。"""
+    return "no_asar" if not (asar_path if asar_path is not None else ASAR) else "no_pythonw"
+
+
 def _prepare_schtasks_spec(asar_path=None, runtime_path=None, python_exe=None):
     raw_asar = asar_path if asar_path is not None else ASAR
     target_runtime = Path(runtime_path) if runtime_path else RUNTIME
@@ -3986,6 +4037,7 @@ def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
     target_runtime, xml_text, sig, tr_cmd = _prepare_schtasks_spec(
         asar_path=asar_path, runtime_path=runtime_path, python_exe=python_exe)
     if not xml_text:
+        _record_watch_register(target_runtime, _watch_spec_missing_reason(asar_path))
         if not quiet:
             print(L("[watch] 未找到无窗口 pythonw.exe，为避免弹窗闪烁已跳过 Windows 计划任务注册。",
                     "[watch] Windowless pythonw.exe not found; skipping Windows scheduled task to avoid console flashes."))
@@ -4018,12 +4070,15 @@ def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
                 if res2.returncode == 0:
                     res = res2
             if res.returncode != 0:
+                # 失败原因不论 quiet 与否都留痕（issue #955）：体检据此告警，而不是照旧承诺「下次会话自动补注册」
+                err = (res.stderr or res.stdout or b"").decode("gbk", "replace").strip()
+                _record_watch_register(target_runtime, "create_failed", f"schtasks /Create rc={res.returncode}: {err}")
                 if not quiet:
-                    err = (res.stderr or res.stdout or b"").decode("gbk", "replace").strip()
                     print(L(f"[watch] Windows 计划任务注册失败：{err}",
                             f"[watch] Windows scheduled task registration failed: {err}"))
                 return False
     except (OSError, subprocess.SubprocessError) as e:
+        _record_watch_register(target_runtime, "create_failed", f"{e.__class__.__name__}: {e}")
         if not quiet:
             print(L(f"[watch] Windows 计划任务注册失败：{e}",
                     f"[watch] Windows scheduled task registration failed: {e}"))
@@ -4034,6 +4089,7 @@ def install_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
         except OSError:
             pass
 
+    _clear_watch_register(target_runtime)
     try:
         _schtasks_sig_path(target_runtime).write_text(sig + "\n", encoding="utf-8")
     except OSError:
@@ -4054,6 +4110,7 @@ def ensure_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
     target_runtime, xml_text, sig, _ = _prepare_schtasks_spec(
         asar_path=asar_path, runtime_path=runtime_path, python_exe=python_exe)
     if not xml_text:
+        _record_watch_register(target_runtime, _watch_spec_missing_reason(asar_path))
         return False
     sig_file = _schtasks_sig_path(target_runtime)
     try:
@@ -4108,6 +4165,7 @@ def remove_schtasks_watcher(runtime_path=None, task_name=SCHTASKS_TASK_NAME, qui
         sig_file.unlink(missing_ok=True)   # 仅在确认任务已不在（或本就没有）后清 sig
     except OSError:
         pass
+    _clear_watch_register(runtime_path)
     if not quiet:
         if removed:
             print(L(f"[watch] 已卸载 Windows 计划任务 app.asar 自愈监听：{task_name}",

@@ -1885,6 +1885,200 @@ test('㉓b thinking elapsed anchors to turnHeader.startedAt (host writes it at h
   assert.equal(instanceOf(h).liveEl().textContent, '思考04s');
 });
 
+/* ---------- GitCode #1：长轮 turnHeader 滑出快照尾窗后，切走再切回「工作中 X 秒」从 0 重计 ----------
+ * 宿主 product-projection.ts onTurnStarted：turnHeader.startedAt 与 control.activeWorks[].startedAt 同批写入、同为
+ * this.ms(event)，轮结束才清空 activeWorks。wire/hydrate 快照 rows.window 只留全序尾 60 行
+ * （PROTOCOL_V4_LIMITS.snapshotTailWindowRows），渲染端 reducer 之后的增量不截——在场的长轮 header 一直在窗内；
+ * 切走再切回（宿主重建 store、hydrate 尾窗）就整窗没有 turnHeader，tracker.get() 恒 null，只能走 v87 合成分支。 */
+function longTurnRotatorFixture(rotCfg) {
+  const h = harness(true, { 'zusage3.rotator2': rotCfg });
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  /* 本夹具的选择器不认 [attr="value"]：轮播只经 document 的两个入口找 loading 行，把当前行接到这两个入口上 */
+  const doc = h.sandbox.document;
+  const origQSA = doc.querySelectorAll, protoQS = Element.prototype.querySelector;
+  let loadingRow = null;
+  const isRowSel = s => String(s).includes('chat-loading');
+  doc.querySelectorAll = s => isRowSel(s) ? (loadingRow ? [loadingRow] : []) : origQSA(s);
+  doc.querySelector = s => isRowSel(s) ? (loadingRow || null) : protoQS.call(doc, s);
+  return {
+    h,
+    mountRow() {
+      const row = new Element('div'); row.setAttribute('data-testid', 'chat-loading');
+      const grid = new Element('span'); grid.classList.add('grid');
+      const label = new Element('span'); label.classList.add('zcode-loading-label'); label.textContent = '工作中';
+      const clock = new Element('span'); clock.classList.add('font-mono'); clock.classList.add('tabular-nums');
+      row.appendChild(grid); row.appendChild(label); row.appendChild(clock);
+      /* 夹具 Element 没有 nextElementSibling／insertAdjacentElement：附加时长 span 靠这两样判位与挂载 */
+      Object.defineProperty(label, 'nextElementSibling', {
+        get() { const p = this.parentElement; return p ? (p.children[p.children.indexOf(this) + 1] || null) : null; },
+      });
+      label.insertAdjacentElement = (_where, el) => row.insertBefore(el, label.nextSibling);
+      h.pane().appendChild(row);
+      loadingRow = row;
+    },
+    dropRow() { if (loadingRow) loadingRow.remove(); loadingRow = null; },
+    tick() { h.advanceDate(70); h.runTimers(65); },   // 过 65ms 帧节流，跑一拍轮播定时器（65ms interval）
+    durText() { return loadingRow ? loadingRow.getAttribute('data-tip') : null; },   // 附加时长全文：span 与 data-tip 同源同文案
+  };
+}
+
+test('㉓c GitCode #1: a long turn whose turnHeader slid out of the tail window keeps "工作中 X 秒" continuous across switching away and back', () => {
+  const rotCfg = JSON.stringify({ enabled: true, labelSource: 'phrases', appendWorkDuration: true, appendLiveSpeed: false,
+    typeSpeedMs: 0, intervalMs: 60000, whaleTail: false });
+  const run = (makeB, bRunning = false) => {
+    const f = longTurnRotatorFixture(rotCfg);
+    const h = f.h;
+    const startedAt = vm.runInContext('Date.now()', h.sandbox) - 300000;   // 本轮 5 分钟前开始
+    const running = () => ({ phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt }] });
+    const key = '__base__ /fixture/ws';
+    // ① 在场：整窗还在（增量不截），turnHeader 在窗内
+    const a1 = makeStore(Object.assign(snap(1, [header('running', { startedAt }), text('x')]), { control: running() }));
+    h.diagSessions.push({ key, topic: 'conversation/sid_a', store: a1 });
+    h.runTimers(600); h.runHeartbeat();
+    f.mountRow();
+    f.tick();
+    assert.match(f.durText(), /^工作中 5 分(?: \d+ 秒)?$/, '在场：时长锚 turnHeader.startedAt');
+    // ② 切到会话 B（没有 loading 行）：轮播进入非运行态
+    h.diagSessions.push({ key, topic: 'conversation/sid_b', store: makeB(startedAt) });
+    f.dropRow();
+    h.pane().dataset.sessionId = 'sid_b';
+    h.runTimers(600); h.runHeartbeat();
+    f.tick();
+    // ③ 停留几秒后切回：宿主重建 store，hydrate 只给全序尾 60 行——长轮的 turnHeader 不在窗内
+    h.advanceDate(7000);
+    const tail = Array.from({ length: 60 }, (_, i) => ({ rowId: i + 1, turnId: 'pt1', productTurnId: 'pt1', kind: 'toolCall',
+      toolName: 'Read', inputText: '', status: 'success' }));
+    const a2 = makeStore(Object.assign(snap(1, tail), { control: running() }));
+    h.diagSessions.length = 0;
+    h.diagSessions.push({ key, topic: 'conversation/sid_a', store: a2 });
+    h.pane().dataset.sessionId = 'sid_a';
+    f.mountRow();              // 宿主先重绘出 A 的 loading 行；实例要到下一拍协调器（600ms）才换会话
+    f.tick();
+    if (bRunning) {
+      // 已知残留（本批不动）：上一会话也在跑时，实例换会话前的这一段仍按上一会话的 stats 走字（至多一个协调器周期）。
+      // 让 stats 按 loading 行所属会话匹配会牵动多分栏语义（首个行可能是主窗格内嵌的子代理行），不在本次范围。
+      assert.match(f.durText(), /^工作中 /, 'B 也在跑：行已回到 A、实例还在 B（残留窗口，见上）');
+    } else {
+      assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '行已回到 A、实例还在 B：按行所属会话取记下的起点，不从 0 重计');
+    }
+    h.runTimers(600);          // 实例切到 sid_a：这一拍的渲染里摘掉旧句柄；桥要到下一拍心跳才重绑
+    assert.ok(f.durText() === null || /^工作中 5 分 (7|8|9) 秒$/.test(f.durText()),
+      `实例换会话那一拍的内嵌轮播不得读到上一会话的 stats：${f.durText()}`);
+    f.tick();
+    assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '重绑前：沿用本会话本轮的锚点，也不串 B 的起点');
+    h.runHeartbeat();          // 重绑到 hydrate 尾窗（无 turnHeader）
+    f.tick();
+    const stats = instanceOf(h).rotatorStats().stats;
+    assert.equal(stats.complete, false, '长轮仍在跑：合成运行态');
+    assert.equal(stats.startedAt, startedAt, '合成分支从 control.activeWorks 带出本轮起点（header 出窗也有权威锚点）');
+    assert.match(f.durText(), /^工作中 5 分 (7|8|9) 秒$/, '重绑后：时长与切走前连续（5 分 ＋ 在 B 停留的 7 秒）');
+    assert.match(instanceOf(h).liveEl().textContent, /^思考5:(0[7-9]|10)$/, '速度格「思考」计时同源：同样连续（过 1 分钟走 m:ss）');
+    if (bRunning) return;      // B 也在跑的形态只验到切回续计为止
+    const secs = () => {
+      const m = /^工作中 (?:(\d+) 分 )?(?:(\d+) 秒)?$/.exec(f.durText() || '');   // 整分时秒段不入列（宿主同款）
+      return m ? Number(m[1] || 0) * 60 + Number(m[2] || 0) : NaN;
+    };
+    const before = secs();
+    h.advanceDate(2000);
+    f.tick();
+    assert.ok(secs() >= before + 2, `继续累计不回退：${before} → ${secs()}`);
+    // ⑤ 逐问速率行关掉（没有桥）：不交出记下的起点；重开后重绑，再次记下
+    assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '速率行开着：实例带着本会话本轮的起点');
+    h.window.__zusagePluginUpdate({ rateLine: false });
+    h.runHeartbeat();
+    assert.equal(instanceOf(h).rotatorStats().startedAt, null, '速率行关着：没有桥，不交出记下的起点');
+    h.window.__zusagePluginUpdate({ rateLine: true });
+    h.runHeartbeat();
+    assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '重新打开：重绑后再次记下');
+    // ⑥ 本轮结束（长轮 header 出窗：结束时 stats 为 null，不是完成态）→ 记下的起点清掉，下一轮不沿用
+    a2.set(Object.assign(snap(2, tail), { control: { phase: 'completedSuccess', activeWorks: [] } }));
+    assert.equal(instanceOf(h).rotatorStats().startedAt, null, '本轮结束：起点已清');
+    f.dropRow();
+    h.diagSessions.push({ key, topic: 'conversation/sid_b', store: makeB(startedAt) });
+    h.pane().dataset.sessionId = 'sid_b';
+    h.runTimers(600); h.runHeartbeat();
+    f.tick();                   // 在 B：轮播非运行态，模块级锚点复位
+    h.advanceDate(30000);
+    const nextStart = vm.runInContext('Date.now()', h.sandbox) - 10000;   // 不在场的这段时间里 A 起了新一轮，已跑 10 秒
+    const a3 = makeStore(Object.assign(snap(1, tail), { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt: nextStart }] } }));
+    h.diagSessions.length = 0;
+    h.diagSessions.push({ key, topic: 'conversation/sid_a', store: a3 });
+    h.pane().dataset.sessionId = 'sid_a';
+    f.mountRow();
+    f.tick();
+    assert.match(f.durText(), /^工作中 [1-3] 秒$/, '新一轮切回瞬间（实例还在 B）：不沿用上一轮的起点（首见起算）');
+    h.runTimers(600);
+    f.tick();
+    assert.match(f.durText(), /^工作中 [1-3] 秒$/, '重绑前：同样不沿用上一轮的起点');
+    h.runHeartbeat();
+    f.tick();
+    assert.match(f.durText(), /^工作中 (9|10|11) 秒$/, '重绑后：取新一轮自己的 control.activeWorks 起点');
+  };
+  run(() => makeStore(Object.assign(snap(1, []), { control: { phase: 'draft', activeWorks: [] } })));
+  run(startedAt => makeStore(Object.assign(snap(1, [header('completedSuccess', { startedAt: startedAt - 3600000 })]),
+    { control: { phase: 'completedSuccess', activeWorks: [] } })));
+  // B 自己也在跑：实例换会话那一拍，上一会话运行中的 stats 必须已经作废（否则内嵌的那一拍轮播按 B 的起点走字）
+  run(startedAt => makeStore(Object.assign(snap(1, [header('running', { startedAt: startedAt - 60000 }), text('x')]),
+    { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt: startedAt - 60000 }] } })), true);
+});
+
+test('㉓d GitCode #1: synthetic running stats take their start from the primary turn work, else the earliest active work, else carry no start', () => {
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  h.runTimers(600);
+  const withControl = (seq, control) => Object.assign(snap(seq, [text('abcdef')]), { control });   // 窗内无 turnHeader
+  const store = makeStore(withControl(1, { phase: 'running', activeWorks: [{ kind: 'goalVerifier', startedAt: 1000 }, { kind: 'primaryTurn', startedAt: 9000 }] }));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
+  h.runTimers(100);
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, 9000, '主轮（primaryTurn）优先：排在前面、更早的 goalVerifier 不抢');
+  store.set(withControl(2, { phase: 'running', activeWorks: [{ kind: 'goalVerifier', startedAt: 3000 }, { kind: 'goalContinuation', startedAt: 7000 }] }));
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, 7000, 'Goal 续跑轮（goalContinuation）同属主轮：同样优先');
+  store.set(withControl(3, { phase: 'running', activeWorks: [{ kind: 'goalVerifier', startedAt: 5000 }, { kind: 'turnSteer', startedAt: 4000 }] }));
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, 4000, '没有主轮条目：取最早的可用起点');
+  store.set(withControl(4, { phase: 'running', activeWorks: [{ kind: 'primaryTurn' }, { kind: 'compact', startedAt: 'x' }, null] }));
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, null, '条目都在但拿不出有限正数：不编造起点（回退首观测起算）');
+  store.set(withControl(5, { phase: 'running' }));
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, null, '旧宿主形状（control 无 activeWorks）：照旧不带起点');
+  store.set(withControl(6, { phase: 'completedSuccess', activeWorks: [] }));
+  assert.equal(instanceOf(h).liveEl(), null, '轮已结束（phase 终态）：不合成');
+});
+
+test('㉓e GitCode #1: a turn that ends while its turnHeader is still in the window (complete stats) clears the remembered start too', () => {
+  /* ㉓c ⑥ 只走了「长轮 header 出窗、结束时 stats 为 null」这一条；短轮结束走的是 stats.complete 这一条，同样要清。 */
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  h.runTimers(600);
+  const startedAt = vm.runInContext('Date.now()', h.sandbox) - 60000;   // 本轮 1 分钟前开始
+  const rows = (state, extra) => [header(state, Object.assign({ startedAt }, extra)), text('x')];
+  const store = makeStore(Object.assign(snap(1, rows('running', {})),
+    { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt }] } }));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
+  h.runTimers(100);
+  assert.equal(instanceOf(h).rotatorStats().stats.startedAt, startedAt, '前提：header 在窗内的运行轮，stats 自带本轮起点');
+  assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '前提：实例据此记下本轮起点');
+  store.set(snap(2, rows('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 })));
+  assert.equal(instanceOf(h).rotatorStats().stats.complete, true, '前提：header 仍在窗内，结束时 stats 是完成态而不是 null');
+  assert.equal(instanceOf(h).rotatorStats().startedAt, null, '完成态结束：起点已清，下一轮不沿用');
+});
+
+test('㉓f GitCode #1: an inactive instance (older generation, not disposed yet) lends the rotator neither running stats nor a remembered start', () => {
+  const h = harness();
+  h.setPanes(['a']);
+  h.inject(); h.boot();
+  h.runTimers(600);
+  const startedAt = vm.runInContext('Date.now()', h.sandbox) - 60000;
+  const store = makeStore(Object.assign(snap(1, [header('running', { startedAt }), text('x')]),
+    { control: { phase: 'running', activeWorks: [{ kind: 'primaryTurn', startedAt }] } }));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
+  h.runTimers(100);
+  assert.equal(instanceOf(h).rotatorStats().startedAt, startedAt, '前提：活跃实例带着运行中的 stats 与本轮起点');
+  h.window.__zusageGen += 1;   // 重注入后旧代实例在销毁前仍可能被轮播问到
+  assert.equal(instanceOf(h).rotatorStats(), null, '失活实例：不外借陈旧 stats 与起点');
+});
+
 /* ---------- v174：辅助对话实例——桥 scope 精确绑定 / 确定性行归属 / 富文本门控 ---------- */
 function sidePaneFixture(h, { tabId, sid, ws = '/p' }) {
   const rootEl = h.body.appendChild(new Element('div'));

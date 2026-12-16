@@ -693,7 +693,9 @@
         "src/market/**",
         "plugins/zcode-token-usage-statusbar/market-engine.cjs",
         "plugins/zcode-token-usage-statusbar/extension-market.cjs",
-        "scripts/build_market.py"
+        "scripts/build_market.py",
+        "tests/helpers/market-*.cjs",
+        "tests/helpers/extension-market-harness.cjs"
       ],
       "required_quick": [
         "sync_plugin"
@@ -710,7 +712,8 @@
       ],
       "python_patterns": [
         "tests/test_plugin_package.py",
-        "tests/test_release_tool.py"
+        "tests/test_release_tool.py",
+        "tests/test_fixture_portability.py"
       ],
       "allow_empty_patterns": [],
       "reason": "市场行情引擎六层分片与插件目录内的生成物、原生扩展挂载（行情视图页面归 fam_extension；跨层符号改动必跑 market-product）"
