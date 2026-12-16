@@ -43,8 +43,9 @@ test('theme-engine.js 产物头部内嵌第三方许可（随实质性副本分�
   assert.ok(src.includes('zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139'), 'SnowTale 提交钉');
 });
 
-test('overlay.js 产物尾部内嵌 SnowTale 移植许可', () => {
+test('overlay.js 产物携带 SnowTale 移植许可（05-theme-snow-physics 分片内嵌 /*! @license 块，剥离器保留）', () => {
   const src = fs.readFileSync(path.join(ROOT, 'overlay.js'), 'utf8');
   assert.ok(src.includes('zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139'), 'SnowTale 提交钉随 overlay 分发');
   assert.ok(src.includes('Copyright (c) 2026 Shi Yike'), 'SnowTale MIT 署名');
+  assert.ok(src.includes('@license'), '法律注释标记在产物中（js_strip_comments 保留依据）');
 });
