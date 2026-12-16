@@ -107,7 +107,24 @@ function zuThemePaintSnow(ctx, snapshot, light) {
         var sP = idxP;
         while (idxP < all && pile.heights[idxP] > 0.02) idxP++;
         var eP = idxP, maxH = 0;
-        for (var q = sP; q < eP; q++) if (pile.heights[q] > maxH) maxH = pile.heights[q];
+        /* 2.1 A05-01：顶线与 strip() 同款 [1,4,6,4,1] 低通＋0.65/0.35 混合＋二次中点曲线——
+         * 旧实现逐 bin 直角阶梯（baseProfile 分支恒走、strip() 平滑成死代码），预览/回退后端
+         * 剪影与 GPU 后端（PCHIP）视觉漂移。物理 heights 只读不写，语义零变化。 */
+        var nP = eP - sP, xsP = [], ysP = [];
+        for (var q = 0; q < nP; q++) {
+          var rawH = pile.heights[sP + q];
+          var wSum = 0, vSum = 0, kern = [1, 4, 6, 4, 1];
+          for (var k = -2; k <= 2; k++) {
+            var jj = q + k;
+            if (jj < 0 || jj >= nP) continue;
+            wSum += kern[k + 2]; vSum += pile.heights[sP + jj] * kern[k + 2];
+          }
+          var sm = rawH * 0.65 + (wSum > 0 ? vSum / wSum : rawH) * 0.35;
+          xsP.push((pile.binEdges[sP + q][0] + pile.binEdges[sP + q][1]) * 0.5);
+          ysP.push(sm);
+          if (sm > maxH) maxH = sm;
+        }
+        if (!(maxH > 0.02)) continue;
         var hasLin = typeof ctx.createLinearGradient === "function";
         var lgP = hasLin ? ctx.createLinearGradient(0, pile.baseY - maxH, 0, pile.baseY) : null;
         if (lgP) { lgP.addColorStop(0, pureWhite); lgP.addColorStop(0.55, coolMid); lgP.addColorStop(1, coolBot); ctx.fillStyle = lgP; }
@@ -115,10 +132,16 @@ function zuThemePaintSnow(ctx, snapshot, light) {
         ctx.globalAlpha = 0.96;
         ctx.beginPath();
         ctx.moveTo(pile.binEdges[sP][0], pile.baseProfile[sP]);
-        for (var t = sP; t < eP; t++) {
-          ctx.lineTo(pile.binEdges[t][0], pile.baseProfile[t] - pile.heights[t]);
-          ctx.lineTo(pile.binEdges[t][1], pile.baseProfile[t] - pile.heights[t]);
+        for (var t = 0; t < nP; t++) {
+          var pxP = xsP[t], pyP = pile.baseProfile[sP + t] - ysP[t];
+          if (t === 0) ctx.lineTo(pxP, pyP);
+          else if (typeof ctx.quadraticCurveTo === "function") {
+            var mxP = (xsP[t - 1] + pxP) * 0.5;
+            var myP = (pile.baseProfile[sP + t - 1] - ysP[t - 1] + pyP) * 0.5;
+            ctx.quadraticCurveTo(xsP[t - 1], pile.baseProfile[sP + t - 1] - ysP[t - 1], mxP, myP);
+          } else ctx.lineTo(pxP, pyP);
         }
+        ctx.lineTo(pile.binEdges[eP - 1][1], pile.baseProfile[eP - 1] - ysP[nP - 1]);
         for (var u = eP - 1; u >= sP; u--) ctx.lineTo(pile.binEdges[u][1], pile.baseProfile[u]);
         ctx.closePath(); ctx.fill();
       }
@@ -346,10 +369,15 @@ function zuThemeCreateRenderer(opts) {
         value.viewport.width <= 0 || value.viewport.height <= 0 || value.viewport.width > 1000000 || value.viewport.height > 1000000 ||
         !Array.isArray(value.surfaces) || !value.surfaces.length || value.surfaces.length > 16 ||
         (value.appearance !== "light" && value.appearance !== "dark")) return false;
+    /* 复审：滚动后的承载面允许部分越出视口（timeline 横滚、输入框滚动），只要与视口相交
+     * 即为合法承载——完全出界的面不产生可见绘制（ctx clip 兜底）。物理坐标仍由快照原样
+     * 传给物理层，渲染端不做裁剪改写。 */
     return value.surfaces.every(function (surface) {
       var r = surface && surface.rect;
-      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.x >= 0 && r.y >= 0 &&
-        r.width > 0 && r.height > 0 && r.x + r.width <= value.viewport.width && r.y + r.height <= value.viewport.height;
+      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) &&
+        r.width > 0 && r.height > 0 &&
+        r.x < value.viewport.width && r.x + r.width > 0 &&
+        r.y < value.viewport.height && r.y + r.height > 0;
     });
   }
   function visible() {
@@ -427,7 +455,7 @@ function zuThemeCreateRenderer(opts) {
     if (snapshot.meteors && snapshot.meteors.length) paintModule("meteors", drawMeteors, snapshot, light);
     if (snapshot.trees && snapshot.trees.length) paintModule("trees", drawTrees, snapshot, light);
     if (snapshot.sleigh) paintModule("sleigh", drawSleigh, snapshot, light);
-    if (snapshot.plow) paintModule("plow", drawPlow, snapshot, light);
+    if (snapshot.plow || snapshot.plowExit) paintModule("plow", drawPlow, snapshot, light);
     snapshot.snowmen.forEach(function (man) {
       ctx.save();
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
@@ -523,10 +551,7 @@ function zuThemeCreateRenderer(opts) {
     snapshot.trees.forEach(function (tree) {
       var surface = host.surfaces[tree.region];
       if (!surface || surface.rect.width < 18) return;
-      /* actorScale < 1 only for the embedded settings preview, where the surface is a miniature
-       * stand-in for the real Composer/Ground; the live scene always renders at 1. */
-      var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-      var wantScale = (tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14))) * actor;
+      var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
       var sc = Math.min(wantScale, Math.max(0.28, (surface.rect.height - 6) / 86), Math.max(0.28, (surface.rect.width - 4) / 58));
       var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
         tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
@@ -722,8 +747,7 @@ function zuThemeCreateRenderer(opts) {
     var maxCy = step && Number.isFinite(step.y) ? step.y - 44 * sc : lane.y + lane.height - 26 * sc;
     var minCy = skyFlight ? Math.min(48 * sc, maxCy) : Math.min(lane.y + 30 * sc, maxCy);
     ctx.translate(cx, Math.max(minCy, Math.min(maxCy, sleigh.y)));
-    var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-    ctx.scale(sdir * size * unit * actor, -size * unit * actor);
+    ctx.scale(sdir * size * unit, -size * unit);
     function ell(color, x, y, w, h) {
       ctx.fillStyle = color; ctx.beginPath();
       if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2);
@@ -834,6 +858,28 @@ function zuThemeCreateRenderer(opts) {
       /* shovel always leads in the travel direction, matching the GPU path. */
       ctx.scale(-dir * size, size);
       zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass);
+    }
+    /* 2.1 A05-02：退出动画——与 GPU 路径（snow-scene syncPlowExit / SnowTale Festive:1113-1141）
+     * 同轨迹：window/dock 面 0.72s 二次弧（rotate 0.96·dir、scale −45%·t、0.44s 后线性淡出），
+     * ground 面原地 0.3s 线性淡出。plowExit 在场时活跃 plow 必为 null（物理侧同帧交接）。 */
+    var exit = snapshot.plowExit;
+    if (exit) {
+      var tExit = Math.max(0, Math.min(1, exit.age / exit.life));
+      var isGround = exit.routeClass === "ground";
+      var dirE = exit.dir === -1 ? -1 : 1;
+      var sizeE = Number.isFinite(exit.scale) && exit.scale > 0 ? exit.scale : 1;
+      var arcT = isGround ? 0 : tExit;
+      var exX = exit.x + dirE * 26 * sizeE * arcT;
+      var exY = exit.y + (isGround ? 0 : 78 * sizeE * arcT * arcT);
+      var alphaE = isGround ? Math.max(0, 1 - tExit) : (tExit < 0.44 ? 1 : Math.max(0, 1 - (tExit - 0.44) / 0.56));
+      var scaleE = isGround ? 1 : 1 - 0.45 * tExit;
+      ctx.save();
+      ctx.globalAlpha = alphaE;
+      ctx.translate(exX, exY);
+      ctx.rotate(isGround ? 0 : dirE * 0.96 * tExit);
+      ctx.scale(-dirE * sizeE * scaleE, sizeE * scaleE);
+      zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass);
+      ctx.restore();
     }
   }
   function drawGlints(snapshot) {
@@ -1076,7 +1122,10 @@ function zuThemeCreateRenderer(opts) {
     if (disposed || !active || ticket !== epoch) return;
     frame = null;
     try {
-      if (!Number.isFinite(time) || !visible() || opts.isCurrent() !== true) { fault("host_changed"); return; }
+      /* 2.1 A02-06：hidden（可见性瞬态）→ suspend 保状态；真失效（代际失效/坏帧）才 fault */
+      if (!Number.isFinite(time)) { fault("host_changed"); return; }
+      if (!visible()) { suspend(); return; }
+      if (opts.isCurrent() !== true) { fault("host_changed"); return; }
       var interval = host.busy ? 1000 / 15 : 1000 / 30;
       if (lastDraw === null || time - lastDraw >= interval) {
         var start = opts.now();
@@ -1105,18 +1154,20 @@ function zuThemeCreateRenderer(opts) {
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
-      canvas.style.cssText = "position:" + (opts.embedded === true ? "absolute" : "fixed") + ";inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
-      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
-      if (canvas.width * canvas.height > 2000000) throw new Error("canvas budget");
-      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
-      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      if (canvas.width * canvas.height > 8000000) throw new Error("canvas budget");
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
       ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no context");
       opts.scope.defer(dispose);
-      var visibility = function () { if (opts.document.visibilityState !== "visible") fault("host_changed"); };
+      /* 2.1 A02-06：hidden 与 Pixi 后端对齐为 suspend（pause 保状态，恢复走既有 reconcile→
+       * provider.resume 链），不再 fault("host_changed") 整组 revoke＋重挂。pagehide（真离开）维持 fault。 */
+      var visibility = function () { if (opts.document.visibilityState !== "visible") suspend(); };
       var pagehide = function () { fault("host_changed"); };
       bindings.push([opts.document, "visibilitychange", visibility]);
       opts.document.addEventListener("visibilitychange", visibility);
@@ -1130,6 +1181,55 @@ function zuThemeCreateRenderer(opts) {
       return active;
     } catch (e) { dispose(); return false; }
   }
+  /* Lifecycle parity with the Pixi backend (contract 03 §3): suspend hides nothing here (the
+   * canvas keeps its last painted frame), resume restarts the single RAF loop with a fresh
+   * time baseline — never catching up history — and static previews stay static (one draw,
+   * no loop). updateHost re-reads viewport/surfaces/appearance/busy and resizes the backing
+   * store under the same 2M pixel budget as mount; physical coordinates stay CSS px. */
+  function suspend() {
+    if (disposed) return false;
+    park();
+    /* Visual parity with the Pixi backend: a covered (modal/dialog) scene hides its canvas
+     * instead of freezing the last frame in place, so the area around dialogs looks the same
+     * on both render paths. resume() restores it. */
+    if (canvas) { try { canvas.style.visibility = "hidden"; } catch (e) { } }
+    return true;
+  }
+  function resume() {
+    if (disposed || !canvas || !host) return false;
+    if (!visible() || opts.isCurrent() !== true) return false;
+    try { canvas.style.visibility = ""; } catch (e) { }
+    lastTime = null;
+    if (host.reduceMotion || opts.quality === "eco") {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+      return true;
+    }
+    if (!active) { active = true; var ticket = ++epoch; schedule(ticket); }
+    return active;
+  }
+  function updateHost(next) {
+    if (disposed || !canvas || !validHost(next)) return false;
+    var prevW = host ? host.viewport.width : 0, prevH = host ? host.viewport.height : 0;
+    host = { viewport: { width: next.viewport.width, height: next.viewport.height }, appearance: next.appearance,
+      reduceMotion: next.reduceMotion !== false, busy: next.busy !== false,
+      surfaces: Array.isArray(next.surfaces) && next.surfaces.length
+        ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+        : (host && host.surfaces) || [] };
+    var w = host.viewport.width, h = host.viewport.height;
+    var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+    if (w !== prevW || h !== prevH || dpr !== updateHost.__lastDpr) {
+      updateHost.__lastDpr = dpr;   /* 复审 D4：纯 DPR 变化（跨屏/缩放）同样重算背板，CSS 视口不变也生效 */
+      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
+      canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
+      if (canvas.width * canvas.height > 8000000) { fault("canvas budget"); return false; }
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+    }
+    if (!active) {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+    }
+    return true;
+  }
   function redraw() {
     if (disposed || !canvas || !visible() || !opts.isCurrent()) return false;
     if (!active) { try { draw(); } catch (error) { fault("render_failed"); return false; } }
@@ -1141,5 +1241,6 @@ function zuThemeCreateRenderer(opts) {
     host.appearance = value;
     return redraw();
   }
-  return { mount: mount, park: park, dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
+  return { mount: mount, park: park, suspend: suspend, resume: resume, updateHost: updateHost,
+    dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
 }

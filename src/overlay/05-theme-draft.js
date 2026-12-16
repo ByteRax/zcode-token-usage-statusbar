@@ -23,23 +23,12 @@ function zuThemeCreateDraft(opts) {
     }
     return same(original, local) ? latest : local;
   }
-  function preview(name, value) { try { if (typeof opts[name] === "function") opts[name](value); } catch (e) { } }
   function state() {
     if (!open) return { open: false };
     return { open: true, tab: tab, baseRevision: baseRevision, verified: clone(verified), draft: clone(draft),
       dirty: !same(draft, candidate(verified)), conflict: conflict, pending: pending, error: error };
   }
-  var previewed = null;
   function notify() {
-    if (open && tab === "custom" && !conflict) {
-      if (!same(previewed, draft)) {
-        previewed = clone(draft);
-        preview("onPreviewDraft", clone(draft));
-      }
-    } else if (previewed) {
-      previewed = null;
-      if (open) preview("onPreviewPark");
-    }
     try { if (typeof opts.onChange === "function") opts.onChange(state()); } catch (e) { }
   }
   function receive(doc) {
@@ -125,7 +114,7 @@ function zuThemeCreateDraft(opts) {
     open = false; epoch++;
     if (unsubscribe) { try { unsubscribe(); } catch (e) { } }
     unsubscribe = null; verified = null; base = null; draft = null; pending = false; conflict = false;
-    preview("onPreviewDispose"); notify();
+    notify();
   }
   return { begin: begin, update: update, setTab: setTab, rebase: rebase, apply: apply, close: close, state: state };
 }

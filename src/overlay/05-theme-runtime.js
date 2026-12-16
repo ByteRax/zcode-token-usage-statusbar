@@ -84,17 +84,22 @@ function zuThemeRuntime(opts) {
       if (active.config !== configSignature) return false;
       /* Lease-affecting fields still need a full reconcile (interaction channel may be acquired
        * or released; the provider must be remounted with the correct leases). */
-      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.appearance !== hostCopy.appearance ||
+      /* B6：appearance 不在此列——两个后端都有 setAppearance/updateHost 热换路径，把纯外观变化
+       * 打进重挂会重建 simulation（积雪/车辆/伙伴全部重来）。真正的租约字段（交互通道/能力/预算
+       * 限制）变化仍然整组重配。 */
+      if (active.host.budgetLimited !== hostCopy.budgetLimited ||
           JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;
       try {
-        if (active.provider.updateHost(hostCopy) !== true) return false;
+        if (active.provider.updateHost(hostCopy) !== true) return false;   /* A02-04：拒绝→hostOnlyChange 为假→落穿整组重挂（C4 既有回落语义） */
       } catch (e) { return false; }
       active.signature = signature;
       active.host = hostCopy;
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return false; }   /* A02-04：resume 被后端拒绝＝后端无法继续服务 */
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
       return true;
@@ -122,7 +127,9 @@ function zuThemeRuntime(opts) {
     latestRevision = config.revision; latestConfig = configSignature;
     if (active && active.signature === signature) {
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }   /* A02-04：拒绝即走失败路径（重挂回落） */
         state.status = "ready"; state.reason = null;
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
@@ -131,7 +138,9 @@ function zuThemeRuntime(opts) {
     if (hostOnlyChange()) return { ok: true, degraded: state.status === "degraded" };
     /* Same signature after a suspend: just resume painting. */
     if (active && !active.closed && active.signature === signature && typeof active.provider.resume === "function") {
-      try { active.provider.resume(); } catch (e) { }
+      var resumedOk2 = true;
+      try { resumedOk2 = active.provider.resume() !== false; } catch (e) { resumedOk2 = false; }
+      if (!resumedOk2) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }   /* A02-04 */
       state.status = "ready"; state.reason = null;
       return { ok: true };
     }
@@ -140,7 +149,9 @@ function zuThemeRuntime(opts) {
     function current() { return ticket === serial && !run.closed && !run.controller.signal.aborted; }
     function revoke(reason) {
       if (run.closed) return;
-      if (reason === "host_changed" && active === run && typeof run.provider.geometryState === "function") {
+      /* 2.1 R1a-02：engine_hot_swap 的重建同样必须捕获几何——revoke 后 geometryState 已被
+       * 下一轮 reconcile 清空的时序下，不捕获＝积雪/铲车/雪橇从零重播（AD-1 契约）。 */
+      if ((reason === "host_changed" || reason === "engine_hot_swap") && active === run && typeof run.provider.geometryState === "function") {
         try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
         catch (e) { geometryState = null; }
       }
@@ -224,7 +235,10 @@ function zuThemeRuntime(opts) {
     /* covered/blur/hidden: stop painting but keep textures, height fields and buddies alive. */
     if (reason && ["covered", "blur", "hidden", "visibility"].indexOf(reason) >= 0 &&
         active && !active.closed && typeof active.provider.suspend === "function") {
-      try { active.provider.suspend(); } catch (e) { }
+      var parkedOk = true;
+      try { parkedOk = active.provider.suspend() !== false; } catch (e) { parkedOk = false; }
+      /* 2.1 A02-04（C4 口径）：后端拒绝暂停＝仍在 paints——状态如实保持非 suspended 并回 false */
+      if (!parkedOk) { state.reason = reason + "_refused"; return false; }
       state.status = "suspended"; state.reason = reason;
     }
     return true;

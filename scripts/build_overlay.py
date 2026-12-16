@@ -44,8 +44,10 @@
   python3 scripts/build_overlay.py --check  # 仅校验根 overlay.js 是否与模块源码一致
 """
 import importlib.util
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,14 +93,14 @@ def _strip_js_comments(text):
     return module.strip_js_comments(text)
 
 
-def assemble_bytes(src_dir=SRC_DIR, strip_comments=True):
+def assemble_bytes(src_dir=SRC_DIR, exclude_prefixes=(), strip_comments=True):
     strays = sorted(p.name for p in Path(src_dir).glob("*.js") if p.is_file() and not PART_RE.match(p.name))
     if strays:
         raise ValueError(
             f"{src_dir} 下存在不匹配分片命名 [0-9][0-9]-*.js 的 .js 文件"
             f"（不会参与拼接，为防静默丢片请改名或移除）: {', '.join(strays)}"
         )
-    parts = list_parts(src_dir)
+    parts = [p for p in list_parts(src_dir) if not any(p.name.startswith(prefix) for prefix in exclude_prefixes)]
     if not parts:
         raise FileNotFoundError(f"未找到任何 overlay 模块源码: {src_dir}")
     chunks = []
@@ -161,7 +163,17 @@ def main(argv=None, root=ROOT):
             return 1
         return 0
     if current != expected:
-        target.write_bytes(expected)
+        # 2.1 A07-03：原子写（同目录 mkstemp 暂存＋os.replace）——中断不留半截正本。
+        fd, staging = tempfile.mkstemp(prefix="." + target.name + ".", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(expected)
+            os.replace(staging, target)
+        finally:
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
         print(f"已从 {len(parts)} 个模块构建 overlay.js（{len(expected)} 字节）")
     return 0
 

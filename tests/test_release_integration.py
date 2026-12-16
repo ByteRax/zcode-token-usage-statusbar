@@ -99,7 +99,9 @@ class ReleaseIntegrationTests(unittest.TestCase):
         for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
                      "scripts/js_strip_comments.py",
                      # preflight 的独立转换验证（fail-closed）要求六产物构建链与裁判全套在场
-                     "scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs"):
+                     "scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs",
+                     # 2.1 A07-01：theme-engine.js 源一致性核对要求引擎构建器在场
+                     "scripts/build_theme_engine.py"):
             self.script_bytes[name] = (ROOT / name).read_bytes()
         for extra in ("build_quota.py", "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py"):
             self.script_bytes["scripts/" + extra] = (ROOT / "scripts" / extra).read_bytes()
@@ -114,6 +116,10 @@ class ReleaseIntegrationTests(unittest.TestCase):
                     self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         for folder in ("src/mobile", "src/overlay"):
             for path in sorted((ROOT / folder).glob("*.js")):
+                self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        # 2.1 A07-01：theme-engine 源一致性核对要求引擎分片树（含 vendor 的 iife/LICENSE/SHA256SUMS）在场
+        for path in sorted((ROOT / "src/theme-engine").rglob("*")):
+            if path.is_file():
                 self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         for name, content in self.script_bytes.items():
             destination = self.root / name
@@ -356,6 +362,12 @@ class ReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual(upload[8:], ["--repo", "github.com/" + REPOSITORY])
         base = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/"
         texts = []
+        # 内嵌的桌面代码与同一发布源码现建的 desktop_bytes() 口径逐字节一致（Theme Engine 2.0 R15：
+        # 油猴内嵌/注入排除 05-theme-* 的 mobile 口径）；全量 overlay.js 条目与分片的逐字节绑定
+        # 由 preflight 的 products 循环负责，两条核对合起来仍钉死「内嵌字节可由已提交分片确定重建」。
+        uscript_builder = self.tool._module_from_verified_source(
+            self.root / "scripts" / "build_mobile_userscript.py", "integration_userscript_builder")
+        mobile_overlay = uscript_builder.desktop_bytes(self.root / "src" / "overlay")
         for path, url in zip(userscripts, (base + "zusage-mobile.user.js", base + "zusage-mobile.debug.user.js")):
             text = path.read_text(encoding="utf-8")
             texts.append(text)
@@ -364,8 +376,7 @@ class ReleaseIntegrationTests(unittest.TestCase):
             self.assertEqual((header["@downloadURL"], header["@updateURL"]), (url, url))
             marker = "var OVERLAY_CODE = "
             desktop, _ = json.JSONDecoder().raw_decode(text[text.index(marker) + len(marker):])
-            # 内嵌的桌面代码与同一次发布里 ZIP 的 overlay.js 逐字节一致
-            self.assertEqual(desktop.encode("utf-8"), self.source_bytes[self.tool.PREFIX + "overlay.js"])
+            self.assertEqual(desktop.encode("utf-8"), mobile_overlay)
         self.assertNotEqual(texts[0], texts[1])
         after = {path.relative_to(self.base).as_posix(): path.read_bytes()
                  for path in self.base.rglob("*") if path.is_file()}
@@ -481,9 +492,13 @@ class ReleaseSnapshotAdversarialTests(unittest.TestCase):
                      "scripts/js_strip_comments.py", "scripts/verify_js_transform.py",
                      "scripts/verify_js_transform.cjs", "scripts/build_quota.py",
                      "scripts/build_puller.py", "scripts/build_sysmon.py",
-                     "scripts/build_pet.py", "scripts/build_market.py"):
+                     "scripts/build_pet.py", "scripts/build_market.py",
+                     "scripts/build_theme_engine.py"):   # 2.1 A07-01：引擎源一致性核对的构建器
             copy(name, (ROOT / name).read_bytes())
         for path in sorted((ROOT / "scripts" / "vendor").rglob("*")):
+            if path.is_file():
+                copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        for path in sorted((ROOT / "src/theme-engine").rglob("*")):   # 2.1 A07-01：引擎分片树（含 vendor）
             if path.is_file():
                 copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
         for folder in ("src/quota", "src/puller", "src/sysmon", "src/pet", "src/market"):

@@ -57,7 +57,12 @@ test("theme domain delegates persisted CAS and only broadcasts changed successfu
   assert.equal((await stats("clear")).ok, false);
   assert.equal((await stats("get")).total.snowmenBuilt, 2);
   assert.equal((await stats("clear", { confirmed: true })).total.landedFlakes, 0);
-  assert.equal((await stats("add", { batch })).total.landedFlakes, 0);
+  /* E4（清空代际，复审采纳的新契约）：clear 清 sources＋generation++——同一写方携带旧身份
+   * （无 generation）的重加批次按 expired_source 拒绝，不会复活清零后的总数；持当前
+   * generation 的重新准入正常入账（从 0 起算）。 */
+  assert.equal((await stats("add", { batch })).error, "expired_source");
+  const readmitted = { ...batch, generation: (await stats("get")).generation };
+  assert.equal((await stats("add", { batch: readmitted })).total.landedFlakes, 8);
   assert.equal(store.get().doc.revision, 1);
   assert.deepEqual(broadcasts, [1]);
 });

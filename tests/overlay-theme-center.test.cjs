@@ -14,7 +14,7 @@ function fixture(diagnostics, authority) {
     const item = { attrs, type: type || "", value: "", checked: false, hidden: false, disabled: false, textContent: "",
       getAttribute(name) { return Object.hasOwn(attrs, name) ? attrs[name] : null; }, setAttribute(name, v) { attrs[name] = String(v); },
       removeAttribute(name) { delete attrs[name]; }, hasAttribute(name) { return Object.hasOwn(attrs, name); },
-      closest() { return this.hasAttribute("data-theme-tab") || this.hasAttribute("data-theme-action") || this.hasAttribute("data-theme-preset") ? this : null; }, focus() { this.focused = true; } };
+      closest() { return this.hasAttribute("data-theme-tab") || this.hasAttribute("data-theme-action") ? this : null; }, focus() { this.focused = true; } };
     nodes.push(item); return item;
   }
   const tabs = ["library", "custom", "advanced"].map(v => node("data-theme-tab", v));
@@ -31,7 +31,6 @@ function fixture(diagnostics, authority) {
   }
   const master = node("data-theme-master", "", "checkbox");
   for (const value of ["classic", "christmas", "gingerbread", "ice"]) node("data-theme-field", "plowStyle", "radio").value = value;
-  const presets = ["winter", "christmas"].map(v => node("data-theme-preset", v));
   const actions = Object.fromEntries(["native", "snow", "apply", "reset", "cancel", "rebase"].map(name => [name, node("data-theme-action", name)]));
   for (const id of ["builtin.native", "builtin.snowtale"]) { node("data-theme-card", id); node("data-theme-current", id); }
   node("data-theme-availability", ""); node("data-theme-status", "");
@@ -43,7 +42,7 @@ function fixture(diagnostics, authority) {
     apply(expected, candidate, done) { request = { expected, candidate, done }; } };
   const center = ctx.zuThemeCreateCenter({ root, client: authority || client, contract, diagnostics, L: (zh, en) => zh, isSnowReady: () => false });
   function dispatch(name, target, extra = {}) { events.get(name)({ target, preventDefault() {}, ...extra }); }
-  return { center, root, events, listeners, tabs, wind, density, snowballs, snowmen, reason, master, presets, actions, dispatch,
+  return { center, root, events, listeners, tabs, wind, density, snowballs, snowmen, reason, master, actions, dispatch,
     setDoc(next) { doc = next; }, get request() { return request; } };
 }
 
@@ -126,22 +125,6 @@ test("merged customize tab shows diagnostics for selected, suspended and last-re
   info = { requested: "builtin.native", effective: "builtin.native", owner: "constructor", reason: "private-example", lastBudget: { pixels: "private-example" } };
   editor.center.sync(); assert.doesNotMatch(note.textContent + budget.textContent, /private-example|function Object/);
   info = null; editor.center.sync(); assert.match(note.textContent, /不可用/); editor.center.close();
-});
-
-test("presets only edit their declared draft fields and match exactly", () => {
-  const f = fixture(); f.center.open(); f.dispatch("click", f.tabs[1]);
-  f.wind.value = "0.6"; f.dispatch("input", f.wind);
-  f.dispatch("click", f.presets[0]);
-  assert.equal(f.presets[0].attrs["aria-pressed"], "true");
-  assert.equal(f.request, null);
-  f.dispatch("click", f.presets[1]);
-  assert.equal(f.presets[0].attrs["aria-pressed"], "false");
-  assert.equal(f.presets[1].attrs["aria-pressed"], "true");
-  f.dispatch("click", f.actions.apply);
-  const settings = f.request.candidate.packSettings["builtin.snowtale"];
-  assert.equal(settings.wind, 0.6); assert.equal(settings.windowSnow, true); assert.equal(settings.gifts, true);
-  assert.equal(f.request.candidate.activeThemeId, "builtin.native");
-  f.center.close();
 });
 
 test("dependent controls explain disabled states, keep their draft values and respect both gift sources", () => {

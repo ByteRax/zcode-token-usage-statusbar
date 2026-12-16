@@ -156,6 +156,10 @@ class ReleaseToolTests(unittest.TestCase):
             (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         shutil.copytree(ROOT / "scripts" / "vendor", troot / "scripts" / "vendor")
         shutil.copytree(ROOT / "src" / "mobile", troot / "src" / "mobile")
+        # 2.1 A07-01：theme-engine.js 源一致性核对——夹具携带真实引擎源树（含 vendor）与构建器，
+        # troot/theme-engine.js（白名单拷贝）即现建结果，preflight 的引擎核对得绿。
+        shutil.copytree(ROOT / "src" / "theme-engine", troot / "src" / "theme-engine")
+        (troot / "scripts" / "build_theme_engine.py").write_bytes((ROOT / "scripts" / "build_theme_engine.py").read_bytes())
         (troot / "src" / "overlay").mkdir(parents=True)
         (troot / "src" / "overlay" / "00-boot.js").write_bytes(b"(() => { window.exact = 'fixture'; })();\n")
         # 其余五个拼接产物的最小分片：转换验证逐一拼这些分片并跑裁判（单分片夹具不再受
@@ -188,6 +192,14 @@ class ReleaseToolTests(unittest.TestCase):
         # 夹具的两份 overlay.js（根与插件副本）写成同一份最小分片的内容
         for name in ("overlay.js", tool.PREFIX + "overlay.js"):
             (troot / name).write_bytes((troot / "src" / "overlay" / "00-boot.js").read_bytes())
+        # 2.1 A07-01：两份 theme-engine.js 写成夹具引擎源树（真实树拷贝）的现建结果——
+        # 白名单拷贝的 70 字节轻量桩过不了新的源一致性核对（与 overlay 同款处理）。
+        engine_spec = importlib.util.spec_from_file_location("fx_theme_engine", troot / "scripts" / "build_theme_engine.py")
+        engine_mod = importlib.util.module_from_spec(engine_spec)
+        engine_spec.loader.exec_module(engine_mod)
+        engine_data = engine_mod.assemble_bytes(troot)[0]
+        for name in ("theme-engine.js", tool.PREFIX + "theme-engine.js"):
+            (troot / name).write_bytes(engine_data)
         def tgit(*args):
             return subprocess.check_output(["git", *args], cwd=troot, stderr=subprocess.PIPE).decode()
         tgit("init", "--quiet")
@@ -1205,15 +1217,18 @@ print("bounded unclosed notes completed")
         self.assertEqual(self.calls(), [])
 
     def test_userscript_embed_consistency_rejects_drifted_embed(self):
-        # F04/§12.1：内嵌核对 = acorn 定位真实 OVERLAY_CODE，解码值对冻结 ZIP 的 overlay.js 条目。
-        overlay_frozen = (self.root / "overlay.js").read_bytes()
+        # F04/§12.1：内嵌核对 = acorn 定位真实 OVERLAY_CODE，解码值对同一根现建的 desktop_bytes()
+        # 口径 overlay（R15：油猴内嵌/注入排除 05-theme-* 的 mobile 口径，不是全量 overlay.js）。
         userscripts = tool.build_userscripts(self.root, self.manifest.parent)
         rebuilt = [(path.name, path.read_bytes()) for path in userscripts]
         verifier = tool._load_transform_verifier(self.root)
-        tool._require_userscripts_embed_published_overlay(verifier, rebuilt, overlay_frozen)  # 应通过
-        drifted_overlay = overlay_frozen + b"\nvar drifted = 1;\n"
+        tool._require_userscripts_embed_published_overlay(verifier, rebuilt, self.root)  # 应通过
+        shard = self.root / "src" / "overlay" / "00-boot.js"
+        original = shard.read_bytes()
+        shard.write_bytes(original + b"var drifted = 1;\n")
+        self.addCleanup(shard.write_bytes, original)
         with self.assertRaisesRegex(tool.ReleaseError, "OVERLAY_CODE"):
-            tool._require_userscripts_embed_published_overlay(verifier, rebuilt, drifted_overlay)
+            tool._require_userscripts_embed_published_overlay(verifier, rebuilt, self.root)
 
     def test_snapshot_userscripts_match_worktree_build_and_are_immutable_inputs(self):
         # §14.5 证据链（R04 单构建）：固定提交快照上的构建与工作区构建逐字节一致

@@ -1,7 +1,9 @@
 "use strict";
 /* Theme configuration domain. The loader supplies the store, contract and
- * broadcast bridge; absent dependencies make this domain fail closed. */
-const { scope, deps: { themeStore, themeContract, deliverPluginRequest, broadcastTheme } } = __zusageBind(module);
+ * broadcast bridge; absent dependencies make this domain fail closed.
+ * loadThemeEngine (Theme Engine 2.0) is an optional dep: an older boot layer
+ * without it simply answers engine_load with unavailable. */
+const { scope, deps: { themeStore, themeContract, deliverPluginRequest, broadcastTheme, loadThemeEngine } } = __zusageBind(module);
 
 module.exports = { id: "theme", abi: 1, dependencies: [], stateVersion: 1,
   create() {
@@ -10,6 +12,12 @@ module.exports = { id: "theme", abi: 1, dependencies: [], stateVersion: 1,
       try {
         if (!req || req.protocol !== 1) result = { ok: false, error: "protocol_mismatch" };
         else if (req.action === "theme-get") result = themeStore.get();
+        else if (req.action === "theme-engine-load") {
+          /* Renderer asks once when SnowTale activates without the lazy GPU runtime asset.
+           * The loader owns every decision (fixed local path, verified host page, config
+           * willingness); the renderer supplies no path, URL or script text. */
+          result = typeof loadThemeEngine === "function" ? await loadThemeEngine(wc) : { ok: false, error: "unavailable" };
+        }
         else if (req.action === "theme-stats-get") result = await themeStore.stats();
         else if (req.action === "theme-stats-add" && req.batch) result = await themeStore.stats(req.batch);
         else if (req.action === "theme-stats-clear" && req.confirmed === true) result = await themeStore.stats(null, true);

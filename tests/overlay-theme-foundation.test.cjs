@@ -18,7 +18,12 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-ru
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-native.js"), "utf8"), core);
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-coordinator.js"), "utf8"), core);
 
-test("statistics refresh refused admissions but pin the original generation after a lost receipt", () => {
+test("statistics re-pin to the current generation after expired_source on ANY branch (A06-01 楔死修复)", () => {
+  /* 2.1 A06-01 契约变更：expired_source 在「已钉 admission」分支同样删除 admission → 下一拍重 get
+   * 重 Pin 到当前 generation。旧契约（lost receipt 后永钉原 generation）正是 exp1 场景 B 的楔死根因：
+   * clear 后 seq=1 批永带旧 generation 重发、永被拒、管线永停 unsaved。重 Pin 语义与 v803 get 分支
+   * 既有自愈一致（在途未落盘批次以当前 generation 落账），非放宽——unavailable（丢失回执）仍不删
+   * admission（observed[1..2]=5,5 钉住不动），只有服务端明确的 expired 才换钉。 */
   const observed = [];
   let generation = 4, reply;
   const client = core.zuThemeCreateClient({ target: {}, contract: core.zuThemeConfigContract(), isAvailable: () => true,
@@ -32,7 +37,7 @@ test("statistics refresh refused admissions but pin the original generation afte
   for (const error of ["expired_source", "unavailable", "expired_source", "expired_source"]) {
     reply = { ok: false, error }; client.stats("add", batch, () => {}); generation++;
   }
-  assert.deepEqual(observed, [4, 5, 5, 5]);
+  assert.deepEqual(observed, [4, 5, 5, 7]);   // expired(4)→重 Pin 5；unavailable 不动钉；expired(5)→重 Pin 7；expired(7)→删钉（下次重 Pin 8）
 });
 
 test("external palette needs active rules, yields to a visible owner and never mutates foreign markers", () => {
@@ -153,19 +158,18 @@ test("covered state parks PC4 and does not dispose a foreign slot owner", () => 
   assert.equal(disposed, 1);
 });
 
-test("covered foreground only suspends: the settings preview keeps its lease and no scene is revoked", () => {
+test("covered foreground only suspends: a covered state blocks fresh leases and keeps the holder", () => {
   const slot = { holder: null }, ctx = vm.createContext({ MY_GEN: 7, stale: () => false, PC4_ENV_FX_SLOT: slot });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-env-lease.js"), "utf8"), ctx);
-  ctx.zuThemeEnvSetCovered(7, true, true);
-  assert.equal(ctx.zuThemeEnvAcquire("snow", 7, () => {}).reason, "covered");
-  const preview = ctx.zuThemeEnvAcquire("theme.preview", 7, () => ctx.zuThemeEnvRelease(preview.token));
-  assert.ok(preview.ok); ctx.zuThemeEnvSetCovered(7, true, true); assert.equal(slot.holder, preview.token);
+  const lease = ctx.zuThemeEnvAcquire("theme", 7, () => ctx.zuThemeEnvRelease(lease.token));
+  assert.ok(lease.ok);
+  ctx.zuThemeEnvSetCovered(7, true);
   /* Another modal must not revoke the live scene: the lease survives so uncovering resumes
    * without rebuilding Pixi (the old revoke caused a visible blink on every dialog). */
-  ctx.zuThemeEnvSetCovered(7, true, false); assert.equal(slot.holder, preview.token);
-  assert.equal(ctx.zuThemeEnvAcquire("theme.preview", 7, () => {}).reason, "covered");
+  assert.equal(slot.holder, lease.token);
+  assert.equal(ctx.zuThemeEnvAcquire("snow", 7, () => {}).reason, "covered");
   assert.ok(ctx.zuThemeEnvOwnsSlot()); ctx.zuThemeEnvSetCovered(7, false); assert.equal(ctx.zuThemeEnvOwnsSlot(), true);
-  ctx.zuThemeEnvRelease(preview.token); assert.equal(ctx.zuThemeEnvOwnsSlot(), false);
+  ctx.zuThemeEnvRelease(lease.token); assert.equal(ctx.zuThemeEnvOwnsSlot(), false);
 });
 
 test("covered state keeps the theme lease so the scene survives a modal", () => {
@@ -1157,7 +1161,9 @@ test("host reader samples anchored DOM only when the view gate is verified", () 
   gate.verified = true;
   const reattached = reader.read();
   assert.equal(reattached.ok, true);
-  assert.notEqual(reattached.snapshot.surfaces[0].sourceId, first.snapshot.surfaces[0].sourceId);
+  /* 复审 B1 修正后的身份契约：unverified/covered→恢复窗口不得重编号节点（React 真换节点
+   * 由 WeakMap 对象身份自然区分），sourceId 跨失效窗口保持稳定。 */
+  assert.equal(reattached.snapshot.surfaces[0].sourceId, first.snapshot.surfaces[0].sourceId);
   reader.invalidate();
   const afterInvalidate = reader.read();
   assert.ok(afterInvalidate.snapshot.rev > reattached.snapshot.rev);
@@ -1186,7 +1192,7 @@ test("host reader samples anchored DOM only when the view gate is verified", () 
   assert.equal(reader.read().reason, "no_surface");
 });
 
-test("workspace exposes continuous Ground, continuous Composer and independent Git Capsule surfaces", () => {
+test("workspace exposes continuous Ground, continuous Composer and independent chip Capsule surfaces", () => {
   function element(left, top, width, height, attrs = {}) {
     return { isConnected: true, closest: () => null, getAttribute: k => attrs[k] || null, getBoundingClientRect: () => ({ left, top, width, height }) };
   }
@@ -1204,15 +1210,19 @@ test("workspace exposes continuous Ground, continuous Composer and independent G
   const reader = core.zuThemeCreateHostReader({ document, window, readGate: () => gate });
   const surfaces = reader.read().snapshot.surfaces;
   const composer = surfaces.find(s => s.role === "composer");
-  const capsule = surfaces.find(s => s.role === "capsule");
+  const capsules = surfaces.filter(s => s.role === "capsule");
   const ground = surfaces.find(s => s.role === "ground");
-  assert.ok(composer && capsule && ground, "all three independent surfaces registered");
+  assert.ok(composer && capsules.length === 2 && ground, "all three independent surfaces registered");
   assert.equal(composer.kind, "ledge"); assert.equal(composer.rect.y + composer.rect.height, 600);
   assert.equal(composer.raised, undefined);
   assert.equal(composer.occluders.length, 2);
-  assert.equal(capsule.kind, "capsule"); assert.equal(capsule.subtype, "git");
-  assert.equal(capsule.rect.x, 515); assert.equal(capsule.rect.width, 230);
-  assert.equal(capsule.radii.tl, 18); assert.equal(capsule.allowed.pet, true); assert.equal(capsule.allowed.vehicle, true);
+  /* Registration order is preserved within the kind sort: todo first, then git — every
+   * chip-sized capsule gets its own micro-surface now, not just git. */
+  assert.equal(capsules[0].kind, "capsule"); assert.equal(capsules[0].subtype, "todo");
+  assert.equal(capsules[0].rect.x, 400); assert.equal(capsules[0].rect.width, 105);
+  assert.equal(capsules[1].kind, "capsule"); assert.equal(capsules[1].subtype, "git");
+  assert.equal(capsules[1].rect.x, 515); assert.equal(capsules[1].rect.width, 230);
+  assert.equal(capsules[1].radii.tl, 18); assert.equal(capsules[1].allowed.pet, true); assert.equal(capsules[1].allowed.vehicle, true);
   assert.equal(ground.kind, "floor"); assert.equal(ground.rect.x, 0); assert.equal(ground.rect.width, 1184);
   assert.equal(ground.rect.y + ground.rect.height, 800);
   assert.equal(ground.occluders.length, 1);
@@ -1223,6 +1233,43 @@ test("workspace exposes continuous Ground, continuous Composer and independent G
   assert.equal(compScope.some(s => s.role === "capsule"), true);
   caps.length = 0;
   assert.equal(reader.read().snapshot.surfaces.some(s => s.role === "capsule"), false);
+});
+
+test("plugin stat chips (.zu-caps [data-zu-key]) get the Git-capsule treatment; oversized cards stay out", () => {
+  function element(left, top, width, height, attrs = {}) {
+    return { isConnected: true, closest: () => null, getAttribute: k => attrs[k] || null, getBoundingClientRect: () => ({ left, top, width, height }) };
+  }
+  const root = element(0, 0, 1200, 800), timeline = element(0, 40, 1200, 760), dock = element(160, 540, 880, 260);
+  const card = element(160, 600, 880, 180);
+  const caps = [
+    element(300, 550, 90, 32, { "data-zu-key": "speed" }),          /* plugin chip -> zu.speed */
+    element(650, 510, 200, 90),                                     /* card-sized container -> occluder only */
+    element(515, 550, 230, 36, { "data-status-capsule": "git" })    /* host capsule -> git */
+  ];
+  /* Real plugin shape: .zu-caps/.zu-main wrappers are display:contents (no box) yet declare
+   * overflow — the clip walk must not intersect the chip with their empty 0x0 rect. */
+  const contents = { isConnected: true, closest: () => null, getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }), __zuContents: true };
+  caps[0].parentElement = contents;
+  root.querySelectorAll = () => [timeline]; timeline.querySelector = () => dock; timeline.querySelectorAll = () => [];
+  dock.querySelector = () => card; dock.querySelectorAll = () => caps;
+  const document = { visibilityState: "visible", hasFocus: () => true, querySelector: () => root };
+  const window = { innerWidth: 1200, innerHeight: 800, getComputedStyle: el => el && el.__zuContents
+    ? { display: "contents", overflowX: "hidden", overflowY: "hidden", visibility: "visible", opacity: "1" }
+    : { display: "block", visibility: "visible", opacity: "1", borderRadius: "16px" } };
+  const gate = { verified: true, mobile: false, covered: false, modal: false, viewKind: "workspace", appearance: "dark", capabilities: [], channels: [], scope: "workspace" };
+  const reader = core.zuThemeCreateHostReader({ document, window, readGate: () => gate });
+  const surfaces = reader.read().snapshot.surfaces;
+  const caps2 = surfaces.filter(s => s.role === "capsule");
+  assert.equal(caps2.length, 2, "chip and git register, the 90px card does not");
+  assert.equal(caps2[0].subtype, "zu.speed");
+  assert.equal(caps2[0].rect.x, 300); assert.equal(caps2[0].rect.width, 90);
+  assert.equal(caps2[0].maxDepth !== null && Number.isFinite(caps2[0].maxDepth), true, "snow cap depth derived from pill height");
+  const composer = surfaces.find(s => s.role === "composer");
+  const zuOcc = composer.occluders.find(o => o.role === "capsule.zu.speed");
+  assert.ok(zuOcc, "plugin chip is a Composer occluder so the drift caps beneath it");
+  assert.equal(zuOcc.x, 300); assert.equal(zuOcc.width, 90);
+  assert.ok(composer.occluders.some(o => o.role === "queue"), "card stays a plain occluder");
 });
 
 test("composer restricts snow to the dock perimeter and window adds only an empty sidebar edge", () => {
@@ -1362,7 +1409,7 @@ test("Z11 pill-mode inset(0 0 47px) keeps Ground/Composer/Capsule geometry intac
   const surfaces = result.snapshot.surfaces;
   assert.equal(surfaces.filter(s => s.role === "ground").length, 1);
   assert.equal(surfaces.filter(s => s.role === "composer").length, 1);
-  assert.equal(surfaces.filter(s => s.role === "capsule").length, 1);
+  assert.equal(surfaces.filter(s => s.role === "capsule").length, 2, "todo and git both register chip capsules");
   const composer = surfaces.find(s => s.role === "composer");
   assert.ok(composer.rect.y + composer.rect.height <= 800, "composer stays inside the viewport");
   assert.ok(composer.rect.height > 0, "composer keeps a real height");

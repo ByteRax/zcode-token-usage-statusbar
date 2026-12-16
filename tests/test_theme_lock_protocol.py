@@ -79,7 +79,7 @@ class ThemeLockProtocolTest(unittest.TestCase):
         spec.loader.exec_module(worker)
         with tempfile.TemporaryDirectory(prefix="theme-replace-") as tmp:
             root = Path(tmp) / "raxbox-theme"
-            root.mkdir()
+            root.mkdir(mode=0o700)   # worker 要求私有目录；默认 umask 022 下会建出 0755 被拒（F2 仅修夹具，不放松生产检查）
             target = root / "theme-config.json"
             target.write_bytes(b'{"revision":1}')
             holder_code = (
@@ -127,7 +127,7 @@ class ThemeLockProtocolTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="theme-replace-") as tmp:
             root = Path(tmp) / "raxbox-theme"
-            root.mkdir()
+            root.mkdir(mode=0o700)   # worker 要求私有目录；默认 umask 022 下会建出 0755 被拒（F2 仅修夹具，不放松生产检查）
             (root / "theme-config.json").write_bytes(b'{"revision":1}')
             command = json.dumps({"action": "write", "text": '{"revision":2}'}).encode("utf-8") + b"\n"
             stdin = type("Stdin", (), {"buffer": io.BytesIO(command)})()
@@ -148,7 +148,7 @@ class ThemeLockProtocolTest(unittest.TestCase):
         from unittest import mock
         with tempfile.TemporaryDirectory(prefix="theme-replace-old-") as tmp:
             root = Path(tmp) / "raxbox-theme"
-            root.mkdir()
+            root.mkdir(mode=0o700)   # worker 要求私有目录；默认 umask 022 下会建出 0755 被拒（F2 仅修夹具，不放松生产检查）
             source = (ROOT / "src" / "theme-store-worker.py").read_text(encoding="utf-8")
             code = compile(source, "theme-store-worker.py", "exec")
             real = __import__("runtime_lock")

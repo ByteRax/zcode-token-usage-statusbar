@@ -22,7 +22,11 @@ const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
 /* 内核重启契约（inject-main.cjs 的 LOADER_TRACKED 字面量）里的文件名；读不到返回空表 */
 function trackedModules(kernelSource) {
   const m = /const LOADER_TRACKED = \[([^\]]*)\]/.exec(String(kernelSource || ""));
-  return m ? m[1].match(/"[^"]+"/g).map((q) => q.slice(1, -1)) : [];
+  const names = m ? m[1].match(/"[^"]+"/g).map((q) => q.slice(1, -1)) : [];
+  /* Theme Engine 2.0：theme-engine.js 已退出启动指纹（懒加载），但它仍是真实存在的运行文件，
+   * 懒加载链（kick/theme-engine-load/热换）要按需读它——夹具的 mock FS 仍须预置其字节。 */
+  if (names.length && !names.includes("theme-engine.js")) names.push("theme-engine.js");
+  return names;
 }
 
 module.exports = { ROOT, SUPERVISOR, isRuntimeModule, readRuntimeModule, supervisor, sha256, trackedModules };

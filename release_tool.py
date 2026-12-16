@@ -458,6 +458,19 @@ def assemble_overlay(root):
     return assembled
 
 
+def assemble_theme_engine(root):
+    """2.1 A07-01：theme-engine.js 与 overlay.js 同款源一致性核对——用被发布仓库自己的引擎
+    构建器现建（build_theme_engine.assemble_bytes，root 形态）。改 src/theme-engine 不重建
+    即发布（陈旧/损坏引擎静默过期）在此被拦下；注入端语法门只兜崩溃不兜过期。"""
+    path = root / "scripts" / "build_theme_engine.py"
+    builder = _module_from_verified_source(path, "release_tool_engine_builder")
+    try:
+        assembled, _ = builder.assemble_bytes(root)
+    except (ValueError, OSError) as error:
+        raise ReleaseError(f"theme engine assembly failed: {error}") from None
+    return assembled
+
+
 def _load_transform_verifier(root):
     path = root / "scripts" / "verify_js_transform.py"
     read_file(path)
@@ -560,15 +573,23 @@ def _snapshot_userscripts(snapshot):
     return [(name, data) for name, data in variants]
 
 
-def _require_userscripts_embed_published_overlay(verifier, rebuilt, overlay_frozen):
+def _require_userscripts_embed_published_overlay(verifier, rebuilt, snapshot):
     """油猴脚本内嵌的 OVERLAY_CODE 用 acorn 定位真实声明（恰好 1 处、字符串字面量、无重赋值），
-    解码值与**冻结 ZIP 里的 overlay.js 条目**逐字符一致——`字面量子串存在`只证明出现过，
-    不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，验证器来自与候选同源的
-    快照，不再读工作树与工作树验证器。"""
+    解码值与**同一快照现建的 desktop_bytes() 口径 overlay** 逐字符一致——Theme Engine 2.0 R15 起
+    油猴内嵌/注入的是排除 05-theme-* 的 mobile 口径（移动端三重 fail-closed，主题分片不可达死码），
+    不是冻结 ZIP 里的全量 overlay.js 条目；全量条目与分片的逐字节绑定由 _verify_transform_snapshot
+    的 products 循环负责，两条核对合起来仍然钉死「内嵌字节可由已提交分片确定重建」。
+    `字面量子串存在`只证明出现过，不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，
+    验证器与构建器来自与候选同源的快照，不再读工作树与工作树验证器。"""
     if not rebuilt:
         return
+    builder = _module_from_verified_source(snapshot / USCRIPT_BUILDER, "release_tool_userscript_snapshot")
     try:
-        verifier.verify_userscript_overlays(entries=[(name, data, overlay_frozen) for name, data in rebuilt])
+        mobile_overlay = builder.desktop_bytes(snapshot / "src" / "overlay")
+    except (getattr(builder, "BuildError", ()), ValueError, OSError) as error:
+        raise ReleaseError(f"userscript overlay rebuild failed: {error}") from None
+    try:
+        verifier.verify_userscript_overlays(entries=[(name, data, mobile_overlay) for name, data in rebuilt])
     except (ValueError, OSError) as error:   # VerificationError 归一为发布错误
         raise ReleaseError(f"userscript embed verification failed: {error}") from None
 
@@ -604,16 +625,21 @@ def preflight(root, repo, manifest, asset, head=None):
     # 会 exec build_overlay.py（F03）；预置篡改的未提交器材若先于本核对执行，脏检查与
     # 逐字节循环就被整个空转。静态元组核对不需要执行任何仓内代码。
     _require_equipment_committed(root, head, (*VERIFICATION_SOURCES, USCRIPT_BUILDER,
-                                              "scripts/build_overlay.py", "scripts/js_strip_comments.py"))
+                                              "scripts/build_overlay.py", "scripts/js_strip_comments.py",
+                                              "scripts/build_theme_engine.py"))   # 2.1 A07-01：引擎构建器同为发布器材
     # 六个构建器实际消费的分片文件逐一进发布输入完整性（2026-12-15 三轮 F02）：
     # 按枚举清单查脏/未跟踪，再进下面的已提交与逐字节循环——目录名不算字节级证明。
     bundle_files = _load_transform_verifier(root).bundle_source_files(root)
     # 目录级 pathspec 兜住「分片被删除」（枚举只能看见现存文件，删除要靠产品源码目录本身）
     bundle_dirs = sorted({spec[3] for spec in _load_transform_verifier(root).PRODUCT_SPECS})
+    # 2.1 A07-01：theme-engine 源树同口径入环——分片改了不重建，preflight 的引擎源一致性
+    # 核对（下方 assemble_theme_engine）拿到的就是过期原文， committed/byte 环必须同样覆盖。
+    engine_src_dir = Path(root) / "src" / "theme-engine"
+    engine_files = sorted(str(p.relative_to(root).as_posix()) for p in engine_src_dir.rglob("*.js") if p.is_file()) if engine_src_dir.is_dir() else []
     require(not run(root, "git", "status", "--porcelain", "--untracked-files=all",
-                   "--", *RELEVANT, *bundle_files, *bundle_dirs),
+                   "--", *RELEVANT, *bundle_files, *bundle_dirs, *engine_files),
             "relevant git files are dirty or untracked")
-    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files):
+    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files, *engine_files):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
@@ -631,6 +657,11 @@ def preflight(root, repo, manifest, asset, head=None):
     for name in ("overlay.js", PREFIX + "overlay.js"):
         require(assembled == (data[name] if name in data else read_file(root / name)),
                 "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py and commit")
+    # 2.1 A07-01：theme-engine.js 同款源一致性核对——改 src/theme-engine 不重建就提交/发布在此被拦下。
+    engine_assembled = assemble_theme_engine(root)
+    for name in ("theme-engine.js", PREFIX + "theme-engine.js"):
+        require(engine_assembled == (data[name] if name in data else read_file(root / name)),
+                "theme-engine.js does not match the assembled src/theme-engine sources; run python3 scripts/build_theme_engine.py and commit")
     # R04 快照段：输入枚举、六产物候选、油猴候选全部出自固定提交树——这一步之后工作树
     # 再怎么变都影响不了本链。转换证明升级为「快照候选 == 冻结 ZIP 条目」，油猴在快照上
     # 单次构建并核对内嵌（fail-closed：快照目录在 finally 清理，此时尚无任何产物落盘）。
@@ -639,7 +670,7 @@ def preflight(root, repo, manifest, asset, head=None):
         snapshot = _materialize_snapshot(root, head)
         verifier, frozen = _verify_transform_snapshot(snapshot, asset)
         rebuilt = _snapshot_userscripts(snapshot)
-        _require_userscripts_embed_published_overlay(verifier, rebuilt, frozen[PREFIX + "overlay.js"])
+        _require_userscripts_embed_published_overlay(verifier, rebuilt, snapshot)
     finally:
         if snapshot is not None:
             shutil.rmtree(snapshot, ignore_errors=True)

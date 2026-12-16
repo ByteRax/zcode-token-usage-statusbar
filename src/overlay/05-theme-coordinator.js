@@ -35,6 +35,9 @@ function zuThemeCreateCoordinator(opts) {
     if (disposed || ticket !== epoch) return;
     try { runtime.shutdown("watch_unavailable"); } catch (e) { /* continue */ }
     if (watch) { var old = watch; watch = null; try { old.dispose(); } catch (e) { /* continue */ } }
+    /* B5：旧 epoch 遗留的 timer 不能占住新失败的重试槽位——清掉再排，保证当前代总有且只有一个有效 timer。 */
+    if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) { } retryTimer = null; }
+    retryAttempts = Math.max(0, retryAttempts - 0);   // 计数沿用：快速/慢速档按累计次数推进
     retryHost(ticket);
   }
   function update(doc) {
@@ -94,7 +97,13 @@ function zuThemeCreateCoordinator(opts) {
       });
       if (!candidate || typeof candidate.start !== "function" || typeof candidate.invalidate !== "function" || typeof candidate.dispose !== "function") throw new Error("invalid watcher");
       watch = candidate;
-      if (!watch.start()) { stop("watch_unavailable"); }
+      /* 新 watch 建立即作废旧代遗留的重试 timer：其闭包 ticket 已过期，留着只会占住
+       * scheduleRetry 的单 timer 槽位（B5）。 */
+      if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) { } retryTimer = null; }
+      /* A synchronous start() failure (bad roots argument) must enter the same bounded retry
+       * path as a thrown construction failure; a bare stop() left the theme dead until the
+       * next unrelated config write. */
+      if (!watch.start()) { scheduleRetry(ticket); }
     } catch (e) {
       if (candidate && candidate !== watch && typeof candidate.dispose === "function") { try { candidate.dispose(); } catch (ignored) { } }
       scheduleRetry(ticket);

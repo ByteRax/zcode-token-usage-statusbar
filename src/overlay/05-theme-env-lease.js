@@ -1,5 +1,5 @@
-/* Production and live editor previews share the same PC4 foreground slot. */
-var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false, editorVisible: false };
+/* The live theme scene and the PC4 pet share the same PC4 foreground slot. */
+var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false };
 // SnowTale buddy recipes (SnowScene+Buddies.swift) in source units: origin at the feet, y up.
 // Part forms: e ellipse(x,y,w,h,ink,rot), c circle(x,y,r,ink), r rounded rect(x,y,w,h,radius,ink,rot),
 // p filled path(ink,segments), s stroked path(ink,lineWidth,segments); segments: m move, l line, q quadratic(cx,cy,x,y).
@@ -45,12 +45,11 @@ function zuThemeEnvAcquire(owner, generation, revoke) {
   if (typeof owner !== "string" || !owner || typeof MY_GEN !== "number" || generation !== MY_GEN ||
       (typeof stale === "function" && stale())) return { ok: false, reason: "stale_generation" };
   if (typeof revoke !== "function") return { ok: false, reason: "invalid_request" };
-  if (ZU_THEME_ENV_GUARD.covered && !(owner === "theme.preview" && ZU_THEME_ENV_GUARD.editorVisible)) return { ok: false, reason: "covered" };
+  if (ZU_THEME_ENV_GUARD.covered) return { ok: false, reason: "covered" };
   if (ZU_THEME_ENV_GUARD.lease) return { ok: false, reason: "lease_busy" };
   if (typeof PC4_ENV_FX_SLOT === "undefined" || !PC4_ENV_FX_SLOT) return { ok: false, reason: "unavailable" };
   var holder = PC4_ENV_FX_SLOT.holder;
   if (holder) {
-    if (owner === "theme.preview") return { ok: false, reason: "lease_busy" };
     try {
       if (typeof zuMascotEnvFx === "undefined" || !zuMascotEnvFx || typeof zuMascotEnvFx.ownsSlot !== "function" ||
           !zuMascotEnvFx.ownsSlot() || typeof zuMascotEnvFxDispose !== "function") return { ok: false, reason: "lease_busy" };
@@ -71,10 +70,9 @@ function zuThemeEnvRelease(token) {
   if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder === token) PC4_ENV_FX_SLOT.holder = null;
   return true;
 }
-function zuThemeEnvSetCovered(generation, covered, editorVisible) {
+function zuThemeEnvSetCovered(generation, covered) {
   if (typeof MY_GEN !== "number" || generation !== MY_GEN || (typeof stale === "function" && stale()) || typeof covered !== "boolean") return false;
   ZU_THEME_ENV_GUARD.covered = covered;
-  ZU_THEME_ENV_GUARD.editorVisible = covered && editorVisible === true;
   /* Covered (Popover/dialog/tooltip) only hides the scene: the theme keeps its lease and GPU
    * resources so uncovering resumes with no blink. Revoking here tore the Pixi app down on
    * every dialog open/close. The scene itself is suspended by the runtime's provider.suspend(). */
@@ -93,7 +91,6 @@ function zuThemeEnvDispose() {
     if (ZU_THEME_ENV_GUARD.lease) return false;
   }
   ZU_THEME_ENV_GUARD.covered = false;
-  ZU_THEME_ENV_GUARD.editorVisible = false;
   return true;
 }
 function zuThemeProductionBroker() {

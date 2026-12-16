@@ -1,3 +1,13 @@
+/*!
+@license Third-party notice (Lucide icon geometry data):
+the lucide path/circle data in ZU_PICO_LUCIDE below is extracted verbatim from
+lucide-static 1.84.0 <https://github.com/lucide-icons/lucide> (193 icons).
+ISC License — Copyright (c) for portions of Lucide are held by Lucide Contributors
+and the original Lucide authors (see THIRD_PARTY_NOTICES.md of the source
+repository for the full ISC text and provenance). This legal comment survives
+scripts/js_strip_comments.py so the license ships with every distributed copy.
+*/
+
   /* ---------- issue #549 项目自定义图标 · 登记库 ----------
    * 静态白名单：emoji 精选原串 + lucide 精选子集（构建期从官方 lucide-static 提取 path 数据，
    * ISC 许可，THIRD_PARTY_NOTICES.md 登记）。选择、渲染、非法值判定共用本登记库；主进程持

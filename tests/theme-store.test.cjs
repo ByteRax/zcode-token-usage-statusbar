@@ -134,9 +134,12 @@ test("statistics admit a 129th writer without allowing evicted first batches to 
   assert.equal((await store.stats(batch(0))).error, "expired_source");
   await store.stats(null, true);
   assert.equal((await store.stats(batch(0))).error, "expired_source");
+  /* E4（清空代际，Theme Engine 2.0 复审采纳的新契约）：clear 清 sources＋generation++——
+   * 清空后旧身份作废（上方 expired_source 断言），下一个合法准入从空表重新开始；
+   * 旧契约「clear 保留 sources、迟到已知批次复活计数」随本策略废止。 */
   const next = { ...batch(129), generation: (await store.stats()).generation };
   assert.equal((await store.stats(next)).total.landedFlakes, 1);
-  assert.equal(Object.keys(JSON.parse(fs.readFileSync(file)).sources).length, 128);
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(file)).sources).length, 1);
 });
 
 test("strict parser rejects duplicate and dangerous keys, including escaped spellings", () => {
@@ -282,4 +285,32 @@ test("store spawns its Python worker with windowsHide (no console flash on Windo
   assert.deepEqual(calls[0].args.slice(0, 3), ["-X", "utf8", "-B"]);
   assert.equal(calls[0].options.windowsHide, true, "spawn options carry windowsHide");
   assert.deepEqual(calls[0].options.stdio, ["pipe", "pipe", "ignore"]);
+});
+
+test("stats reads and provable no-ops answer without spawning a worker (R14 fast path)", async t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "theme-stats-fast-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const root = path.join(parent, "data");
+  fs.mkdirSync(root, { mode: 0o700 });
+  const contract = ctx.zuThemeConfigContract();
+  // python 替身必然 spawn 失败：任何落到事务路径的调用都会得到 io_error，快路径则正常回答。
+  const store = createThemeStore({ root, contract, python: () => ({ exe: "definitely-not-a-real-python", pre: [] }) });
+  const SRC_A = "a".repeat(32), SRC_B = "b".repeat(32);
+  const miss = await store.stats();
+  assert.equal(miss.ok, false, "无/坏 stats 文件回落事务路径");
+  const doc = { schemaVersion: 1, day: "2026-12-16",
+    today: { landedFlakes: 3, snowmenBuilt: 0, cleansCompleted: 0 },
+    total: { landedFlakes: 30, snowmenBuilt: 2, cleansCompleted: 1 },
+    sources: { [SRC_A]: 1 } };
+  fs.writeFileSync(path.join(root, "theme-stats.json"), JSON.stringify(doc), { mode: 0o600 });
+  const got = await store.stats();
+  assert.deepEqual([got.ok, got.total.landedFlakes, got.generation], [true, 30, 0]);
+  const noop = await store.stats({ source: SRC_A, seq: 1, delta: { landedFlakes: 5, snowmenBuilt: 0, cleansCompleted: 0 } });
+  assert.deepEqual([noop.ok, noop.changed], [true, false], "seq<=last 的 add 是可证 no-op");
+  const expired = await store.stats({ source: SRC_B, seq: 1, delta: { landedFlakes: 1, snowmenBuilt: 0, cleansCompleted: 0 }, generation: 7 });
+  assert.equal(expired.error, "expired_source", "未知 source 带过期 generation 在快路径拒绝");
+  const stale = JSON.parse(JSON.stringify(doc)); stale.day = "2000-01-01"; stale.sources = {};
+  fs.writeFileSync(path.join(root, "theme-stats.json"), JSON.stringify(stale), { mode: 0o600 });
+  const rollover = await store.stats();
+  assert.equal(rollover.ok, false, "换日必须持久化：不假成功，落回事务路径");
 });

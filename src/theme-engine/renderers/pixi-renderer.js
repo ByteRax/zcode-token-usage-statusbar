@@ -5,6 +5,33 @@ function raxCreatePixiRenderer(opts) {
   var app = null, stage = null, layers = null, disposed = false, contextLost = false, failed = false;
   var textureCache = Object.create(null), graphicsCache = Object.create(null), stats = { frames: 0, drawCalls: 0 };
   var onContextLost = opts.onContextLost, onContextRestored = opts.onContextRestored;
+  /* Shared pixel budget with the Canvas2D renderer (see 05-theme-render.js): DPR cap 2,
+   * 8M total backing pixels, 32767 per dimension. Resolution scales down on huge windows so
+   * a 5K/8K workspace can never allocate an unbounded framebuffer; 0.25 is the floor where
+   * the scene still renders coherently (snow field reads fine, actors stay recognizable).
+   * 8M (was 2M; user report 2026-12-16 "sprites look coarse"): at 2M a 2170×1306 window
+   * rendered at 0.83× and upscaled — every sprite went soft. 8M keeps this class of window
+   * at ~1.7× (≈4× the pixels) and 4K/dpr2 at 1.0; adaptive particle quality still guards fps. */
+  var PIXEL_BUDGET = 8000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
+  /* 复审 D2/D3：按实际后端取整核算——Pixi 的 CanvasSource 对背板用 **ceil**（w*r 向上取整），
+   * 浮点面积解在 4K/8K 上会取整出 2,001,046/2,073,600 这类超标背板。求解校验与后端同口径：
+   * ceil(w*r)*ceil(h*r) ≤ 预算，从浮点候选向下细步收敛（步长 ~1%，最多 96 步，兜底 RES_FLOOR）。 */
+  function pickResolution(width, height, dpr) {
+    var w = Math.max(1, width), h = Math.max(1, height);
+    var area = w * h;
+    var candidate = Math.max(RES_FLOOR, Math.min(2, dpr || 1,
+      Math.sqrt(PIXEL_BUDGET / area), DIMENSION_LIMIT / w, DIMENSION_LIMIT / h));
+    var r = candidate;
+    /* D3：0.25 的质量下限只是指引——8K 级 CSS 视口在 0.25 仍会取整出 2,073,600 超预算。
+     * 预算是硬门：越过下限继续收敛（硬下限 0.1，画面已足够连续），直到第一个合法整数解。 */
+    var hardFloor = 0.1;
+    for (var step = 0; step < 160; step++) {
+      if (Math.ceil(w * r) * Math.ceil(h * r) <= PIXEL_BUDGET && Math.ceil(w * r) <= DIMENSION_LIMIT && Math.ceil(h * r) <= DIMENSION_LIMIT) return r;
+      r -= Math.max(candidate * 0.0104, 0.001);
+      if (r <= hardFloor) return hardFloor;
+    }
+    return hardFloor;
+  }
   function texture(key, width, height, draw) {
     if (textureCache[key]) return textureCache[key];
     var canvas = doc.createElement("canvas");
@@ -21,7 +48,7 @@ function raxCreatePixiRenderer(opts) {
     app = localApp;
     await localApp.init({
       canvas: opts.canvas || undefined, resizeTo: undefined, antialias: true, autoDensity: true,
-      resolution: Math.min(2, opts.dpr || 1), width: opts.width, height: opts.height,
+      resolution: pickResolution(opts.width, opts.height, opts.dpr), width: opts.width, height: opts.height,
       preference: "webgl", powerPreference: "low-power", backgroundAlpha: 0, clearColor: 0x000000,
       hello: false, sharedTicker: false, autoStart: false, preferenceFallback: true
     });
@@ -39,8 +66,25 @@ function raxCreatePixiRenderer(opts) {
     layers = { snowFar: new Pixi.Container(), piles: new Pixi.Container(), snowNear: new Pixi.Container(),
       actors: new Pixi.Container(), festive: new Pixi.Container(), fx: new Pixi.Container() };
     Object.keys(layers).forEach(function (k) { layers[k].label = k; stage.addChild(layers[k]); });
-    app.renderer.on("contextlost", function (e) { contextLost = true; try { e.preventDefault(); } catch (err) { } if (onContextLost) onContextLost(); });
-    app.renderer.on("contextrestored", function () { contextLost = false; textureCache = Object.create(null); graphicsCache = Object.create(null); if (onContextRestored) onContextRestored(); });
+    /* 2.1 A04-01：vendored Pixi（8.23.0，正则核验 rax-pixi.iife.js 与 pixi.min.mjs）从不 emit
+     * renderer 级 contextlost/contextrestored——挂在 renderer.on 上是死代码，真实丢上下文时诊断
+     * 恒零值。改挂 canvas DOM 的 WebGL 标准事件（webglcontextlost/restored，与上层封装无关），
+     * 接进同一条 onContextLost/onContextRestored 回调链（fx-runtime 计数/诊断语义不变）。 */
+    var canvasEl = app.canvas || opts.canvas || null;
+    if (canvasEl && typeof canvasEl.addEventListener === "function") {
+      canvasEl.addEventListener("webglcontextlost", function (e) {
+        contextLost = true;
+        try { if (e && e.preventDefault) e.preventDefault(); } catch (err) { }   // 阻止浏览器立即重建：由 restored 事件显式接管
+        try { canvasEl.style.visibility = "hidden"; } catch (err) { }   // 丢失期间画布内容不可信：隐藏（不画黑遮罩，核心状态条不受影响）
+        if (onContextLost) onContextLost();
+      });
+      canvasEl.addEventListener("webglcontextrestored", function () {
+        contextLost = false;
+        textureCache = Object.create(null); graphicsCache = Object.create(null);   // 旧 GL 句柄全失效：纹理/网格缓存必须整体重建
+        try { canvasEl.style.visibility = ""; } catch (err) { }
+        if (onContextRestored) onContextRestored();
+      });
+    }
     if (opts.canvas && opts.canvas.parentNode !== root) root.appendChild(opts.canvas);
     else if (app.canvas && app.canvas.parentNode !== root) root.appendChild(app.canvas);
     var c = app.canvas;
@@ -65,11 +109,15 @@ function raxCreatePixiRenderer(opts) {
     render: function () { if (app && !contextLost) { app.render(); stats.frames++; } },
     resize: function (w, h, dpr) {
       if (app) {
-        app.renderer.resize(w, h, Math.min(2, dpr || 1));
+        app.renderer.resize(w, h, pickResolution(w, h, dpr));
         if (app.canvas) { app.canvas.style.width = w + "px"; app.canvas.style.height = h + "px"; }
       }
     },
-    stats: function () { return Object.assign({}, stats, { textures: Object.keys(textureCache).length }); },
+    stats: function () {
+      var px = 0;
+      if (app && app.canvas) px = app.canvas.width * app.canvas.height;
+      return Object.assign({}, stats, { textures: Object.keys(textureCache).length, backingPixels: px, resolution: app && app.renderer ? app.renderer.resolution : null });
+    },
     destroy: function () {
       if (disposed) return;
       disposed = true;

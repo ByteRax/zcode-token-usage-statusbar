@@ -69,10 +69,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     }
     var visibleCovers = Array.prototype.filter.call(covers, function (node) { return !parkedSandbox(node) && visible(node); });
     var covered = visibleCovers.length > 0;
-    var editorVisible = covered && visibleCovers.every(function (node) {
-      return typeof node.matches === "function" && node.matches(".zu-settings.open,.zu-settings-backdrop");
-    }) && visibleCovers.some(function (node) { return node.matches(".zu-settings.open") && !!node.querySelector("[data-theme-preview]"); });
-    return { verified: true, mobile: false, covered: covered, editorVisible: editorVisible, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
+    return { verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
       appearance: doc.documentElement.classList.contains("dark") ? "dark" : "light",
       reduceMotion: win.matchMedia("(prefers-reduced-motion: reduce)").matches !== false, busy: busy !== false,
       /* "garland" was removed on explicit user request (2026-12-14) and must not be advertised. */
@@ -175,7 +172,7 @@ function zuThemeHostSnapshot(observation) {
   var viewport = observation.viewport;
   if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) || viewport.width <= 0 || viewport.height <= 0 || !Number.isFinite(viewport.width * viewport.height) ||
       !Number.isSafeInteger(observation.rev) || observation.rev < 0 || !Array.isArray(observation.surfaces) || observation.surfaces.length > 64 ||
-      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 32 ||
+      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 64 ||
       !Array.isArray(observation.capabilities) || observation.capabilities.length > 64 ||
       !observation.capabilities.every(function (value) { return typeof value === "string"; }) ||
       !Array.isArray(observation.channels) || observation.channels.length > 16 ||
@@ -324,6 +321,16 @@ function zuThemeHostSnapshot(observation) {
   if (!combined.length) return fail("no_surface");
   var kindOrder = { ledge: 0, capsule: 1, floor: 2 };
   combined.sort(function (a, b) { return (kindOrder[a.kind] !== undefined ? kindOrder[a.kind] : 2) - (kindOrder[b.kind] !== undefined ? kindOrder[b.kind] : 2); });
+  /* Capsule micro-surfaces are decorative snow caps: under region-budget pressure they yield
+   * first (keep the first 6) so every pane's structural ledge and ground stay inside the slice. */
+  if (combined.length > 16) {
+    var capsuleKept = 0, keptRegions = [];
+    for (var ki = 0; ki < combined.length; ki++) {
+      if (combined[ki].kind === "capsule" && ++capsuleKept > 6) continue;
+      keptRegions.push(combined[ki]);
+    }
+    combined = keptRegions;
+  }
   /* 4 panes x (ground + composer + capsule) + sidebar + slack; never silently overwrite a real
    * pane surface with the optional sidebar region. */
   var maxRegions = hasLayered ? 16 : 4;
@@ -353,12 +360,15 @@ function zuThemeHostSnapshot(observation) {
     var svR = Math.min(viewport.width, sv.x + sv.width), svB = Math.min(viewport.height, sv.y + sv.height);
     if (svR > svX && svB > svY) snowViewport = Object.freeze({ x: svX, y: svY, width: svR - svX, height: svB - svY });
   }
+  if (Array.isArray(observation.hardZones) && observation.hardZones.length > 64) return fail("no_surface");   /* B3：硬区超限不得静默截断 */
   var hardZones = freezeRects(observation.hardZones, 64);
   var readingZones = freezeRects(observation.readingZones, 96);
   return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
     appearance: observation.appearance, reduceMotion: observation.reduceMotion !== false,
     busy: observation.busy !== false, viewport: Object.freeze({ width: viewport.width, height: viewport.height }),
-    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions, protectedRects: Object.freeze(protectedRects),
+    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions,
+    protectedTruncated: observation.protectedTruncated === true,
+    protectedRects: Object.freeze(protectedRects),
     snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
     capabilities: Object.freeze(observation.capabilities.slice()), channels: Object.freeze(observation.channels.slice()) }) };
 }
@@ -367,9 +377,22 @@ function zuThemeHostSnapshot(observation) {
  * verified view gate; this function never starts an observer or a frame loop. */
 function zuThemeCreateHostReader(opts) {
   var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "";
+  /* Freshness tracking for isCurrent(): any mark that could move geometry invalidates the
+   * reader, so "not invalidated since the last successful read + workspace root still
+   * connected + document still visible" is a sound cheap proxy for "this snapshot is still
+   * the truth". The old implementation ran a full re-read (timeline-wide scan) on every
+   * reconcile just to compare revision numbers. */
+  var dirty = true, lastGood = null;
+  /* 复审 B0/B1：失效只作废「快照新鲜度」，绝不重编号节点身份。WeakMap 里的 id 是
+   * timeline/胶囊的稳定 surface 身份（physicalSignature 与物理迁移键都消费它）——
+   * 以前这里连 WeakMap 一起清空，流式纯文本尾沿也会让 Ground 从 timeline.1.ground
+   * 重编号成 timeline.3.ground，物理层判定为承载面更换：活动铲雪车被清、积雪重建。
+   * 身份退休本来就有专门机制：read() 尾部的 seen-filter 把本轮未再见到的节点从
+   * tracked/WeakMap 中注销（React 真换节点时走的就是那条路）。previous 置空保持
+   * 「失效后下一个快照必为新 rev」的旧语义；dirty/lastGood 供 isCurrent 廉价校验。 */
   function invalidate() {
-    tracked.forEach(function (node) { ids.delete(node); });
-    tracked = []; previous = "";
+    previous = "";
+    dirty = true; lastGood = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
   /* Single ancestor walk for both clipping and visibility: the old rect()/visible() pair climbed
@@ -386,9 +409,14 @@ function zuThemeCreateHostReader(opts) {
           style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
       if (visibleOk && style && style.clipPath && style.clipPath !== "none" && !zuThemeClipLeavesArea(style.clipPath, parent)) visibleOk = false;
       if (clipX || clipY) {
-        var box = parent.getBoundingClientRect();
-        if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
-        if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+        /* display:contents generates no box (getBoundingClientRect 0x0) and clips nothing even
+         * when overflow is specified — the plugin's .zu-caps/.zu-main wrappers are exactly that
+         * shape; intersecting with their empty box zeroed real chips out of every surface. */
+        if (style.display !== "contents") {
+          var box = parent.getBoundingClientRect();
+          if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
+          if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+        }
       }
       parent = parent.parentElement;
     }
@@ -409,9 +437,7 @@ function zuThemeCreateHostReader(opts) {
     try {
       var gate = opts.readGate();
       if (!gate || gate.verified !== true) return fail("unverified_view");
-      if (gate.covered === true || gate.modal === true) {
-        var blocked = fail("covered"); blocked.editorVisible = gate.editorVisible === true; return blocked;
-      }
+      if (gate.covered === true || gate.modal === true) return fail("covered");
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
@@ -421,6 +447,11 @@ function zuThemeCreateHostReader(opts) {
       if (!timelines.length || timelines.length > 4) return fail("no_surface");
       var surfaces = [], protectedRects = [], seen = [];
       var snowViewport = null, hardZones = [], readingZones = [];
+      /* Long sessions can exceed the old 31-rect budget (dense streaming transcript). Soft
+       * reading protection degrades locally beyond PROTECTED_SOFT_CAP (scene keeps running,
+       * protectedTruncated surfaces in diagnostics); hard zones — the interactive controls a
+       * snowdrift must never cover — still fail closed when one cannot be protected. */
+      var PROTECTED_SOFT_CAP = 40, HARD_ZONE_CAP = 64, protectedTruncated = false;   // 硬区满＝关键控件将失去遮挡保护：fail closed（复审 B3）
       for (var i = 0; i < timelines.length; i++) {
         var timeline = timelines[i];
         if (!visible(timeline)) continue;
@@ -456,7 +487,7 @@ function zuThemeCreateHostReader(opts) {
           var box = rect(card), leftEdge = Math.max(area.x, box.x), rightEdge = Math.min(area.x + area.width, box.x + box.width);
           var cardStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(card) : null;
           var cardRadii = zuThemeParseRadii(cardStyle, box.width, box.height);
-          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="v4-queue"]');
+          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="composer-status-row"] .zu-caps [data-zu-key],[data-testid="v4-queue"]');
           if (capsules.length > 32) return fail("no_surface");
           var composerOccluders = [], capsuleEntries = [], minCapTop = box.y;
           for (var c = 0; c < capsules.length; c++) {
@@ -466,14 +497,19 @@ function zuThemeCreateHostReader(opts) {
             var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
+            var zuKey = !capId && typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-zu-key") : null;
+            if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 胶囊将失去硬保护：fail closed */
             hardZones.push(cap);
-            composerOccluders.push({ role: capId ? ("capsule." + capId) : "queue", x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
+            composerOccluders.push({ role: capId ? ("capsule." + capId) : (zuKey ? "capsule.zu." + zuKey : "queue"), x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
             if (cap.y < minCapTop) minCapTop = cap.y;
-            /* Register independent micro-surface for genuine Git status capsule (not status row or message card). */
-            if (capId === "git") {
+            /* Register an independent micro-surface for every chip-sized status capsule — host
+             * pills and the plugin's own stat chips alike get the Git-capsule treatment: a snow
+             * cap on the pill top plus the Composer drift capped to the gap beneath, so no chip
+             * is buried. Cards and oversized containers stay out via the chip bounds. */
+            if (cap.height <= 64 && cap.width >= 24 && cap.width <= 480) {
               if (!ids.has(capsules[c])) { ids.set(capsules[c], ++nextId); tracked.push(capsules[c]); }
               seen.push(capsules[c]);
-              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId });
+              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId || (zuKey ? "zu." + zuKey : "queue") });
             }
           }
           var limit = bounds.x + bounds.width - 16, base = Math.min(bounds.y + bounds.height, win.innerHeight);
@@ -531,6 +567,7 @@ function zuThemeCreateHostReader(opts) {
         } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
           visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
         protectedRects.push(hasCard ? box : dock);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 输入框承载盒将失去硬保护：fail closed */
         hardZones.push(hasCard ? box : dock);
         var nodes = timeline.querySelectorAll('[data-v4-timeline-message-layer="true"],:is(button,input,textarea,[contenteditable="true"],[role="menu"],[role="toolbar"],a[href]):not([data-v4-timeline-message-layer="true"] *)');
         var inspected = 0;
@@ -555,7 +592,10 @@ function zuThemeCreateHostReader(opts) {
                 if (colRect.y + colRect.height > ledgeCapY) {
                   colRect = { x: colRect.x, y: colRect.y, width: colRect.width, height: Math.max(0, ledgeCapY - colRect.y) };
                 }
-                if (colRect.height > 0) protectedRects.push(colRect);
+                if (colRect.height > 0) {
+                  if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(colRect);
+                  else protectedTruncated = true;
+                }
                 /* Collect fine-grained visible text/code/card blocks for soft reading protection
                  * while keeping blank inter-turn / inter-paragraph gaps open for mid-window snow. */
                 var addedInner = 0;
@@ -573,19 +613,20 @@ function zuThemeCreateHostReader(opts) {
                   }
                 }
                 if (!addedInner && colRect.height > 0 && readingZones.length < 96) readingZones.push(colRect);
-                if (protectedRects.length > 31) return fail("no_surface");
               }
               continue;
             }
           }
           var nr = rect(node);
-          protectedRects.push(nr);
-          if (hardZones.length < 64) hardZones.push(nr);
-          if (protectedRects.length > 31) return fail("no_surface");
+          if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(nr);
+          else protectedTruncated = true;
+          if (hardZones.length < HARD_ZONE_CAP) hardZones.push(nr);
+          else return fail("no_surface");   /* an interactive control lost its hard protection: fail closed */
         }
         var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
         protectedRects.push(sb);
-        if (hardZones.length < 64) hardZones.push(sb);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 滚动条将失去硬保护：fail closed */
+        hardZones.push(sb);
       }
       if (!surfaces.length) return fail("no_surface");
       if (scope === "window") {
@@ -605,7 +646,8 @@ function zuThemeCreateHostReader(opts) {
       var observation = { hostId: "zcode", mobile: gate.mobile, visible: doc.visibilityState === "visible", focused: doc.visibilityState === "visible",
         covered: gate.covered, modal: gate.modal, viewKind: gate.viewKind, appearance: gate.appearance,
         reduceMotion: gate.reduceMotion, busy: gate.busy, viewport: { width: win.innerWidth, height: win.innerHeight },
-        surfaces: surfaces, protectedRects: protectedRects, snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
+        surfaces: surfaces, protectedRects: protectedRects, protectedTruncated: protectedTruncated,
+        snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
         capabilities: gate.capabilities, channels: gate.channels };
       // SnowTale V1 deliberately ignores the OS reduced-motion preference.
       var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
@@ -615,9 +657,14 @@ function zuThemeCreateHostReader(opts) {
       var result = zuThemeHostSnapshot(observation);
       if (!result.ok) return fail(result.reason);
       tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
+      dirty = false; lastGood = { rev: result.snapshot.rev, root: root };
       return result;
     } catch (e) { return fail("no_surface"); }
   }
-  function isCurrent(snapshot) { var result = read(); return !!(result.ok && snapshot && result.snapshot.rev === snapshot.rev); }
+  function isCurrent(snapshot) {
+    if (!snapshot || dirty || !lastGood || lastGood.rev !== snapshot.rev) return false;
+    if (doc.visibilityState !== "visible") return false;
+    return !!(lastGood.root && lastGood.root.isConnected === true);
+  }
   return { read: read, isCurrent: isCurrent, invalidate: invalidate };
 }

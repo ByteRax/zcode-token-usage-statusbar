@@ -39,10 +39,23 @@ function zuThemeCreateClient(opts) {
     if (disposed || !started || !available()) { if (done) done({ ok: false, error: "unavailable" }); return; }
     var entry = { id: "", settled: false };
     pending.push(entry);
+    /* 2.1 R2-01/R1b-01 统一回执看门狗：传输层回调表（32 FIFO，主进程 1Hz 每拍拉 8 条）满时
+     * 回调被逐出——done 永不到达，调用方（统计队列 sending 门/面板 query）永挂。60s 无回执
+     * 按不可用裁决并置 settled：迟到真回执被既有 settled 守卫短路（双达安全），计时器一并清除。 */
+    var watchdog = setTimer ? setTimer(function () {
+      if (entry.settled) return;
+      entry.settled = true;
+      var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
+      if (done) done({ ok: false, error: "receipt_timeout" });
+    }, 60000) : null;
+    var disarmWatchdog = function () {
+      if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
+    };
     try {
       entry.id = request(action, payload, function (result) {
         if (entry.settled) return;
         entry.settled = true;
+        disarmWatchdog();
         var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
         if (disposed) return;
         if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
@@ -119,13 +132,22 @@ function zuThemeCreateClient(opts) {
       });
     } else if (action === "add") {
       var payload = admissions.has(batch) ? Object.assign({}, batch, { generation: admissions.get(batch) }) : batch;
-      send("theme-stats-add", { protocol: 1, batch: payload }, done);
+      send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
+        /* 2.1 A06-01：已钉 admission 的重试也走本分支——expired_source 必须删除 admission，
+         * 否则 seq=1 批永远携带钉死的旧 generation 重发、clear 后永不重 Pin（管线楔死）。
+         * 与 get 分支（:116）同一语义。 */
+        if (result && result.error === "expired_source") admissions.delete(batch);
+        done(result);
+      });
     }
     else if (action === "get") send("theme-stats-get", { protocol: 1 }, done);
     else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
     else done({ ok: false, error: "invalid_request" });
   }
-  return { start: start, apply: apply, stats: stats, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
+  /* Lazy GPU-runtime asset transport: one bounded request; the main process executes the
+   * fixed local theme-engine.js on this verified document or replies {ok:false}. */
+  function requestEngine(done) { send("theme-engine-load", { protocol: 1 }, done); }
+  return { start: start, apply: apply, stats: stats, requestEngine: requestEngine, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
 }
 
 var zuThemeClient = null;
@@ -152,8 +174,8 @@ function zuThemeBoot() {
   if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function" || typeof zuThemeConfigContract !== "function") return;
   zuThemeClient = zuThemeCreateClient({ target: window, contract: zuThemeConfigContract(), request: pluginRequest,
     forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null,
-    setTimeout: function (fn, ms) { return window.setTimeout(fn, ms); },
-    clearTimeout: function (id) { window.clearTimeout(id); },
+    setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; },
+    clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); },
     isAvailable: function () { return !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 1); } });
   zuThemeClient.start();
   if (typeof zuThemeConnectDocument === "function" && typeof document !== "undefined") {

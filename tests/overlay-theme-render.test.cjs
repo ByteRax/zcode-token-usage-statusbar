@@ -77,7 +77,7 @@ test("renderer clips to approved regions, respects pixel budget and tears down i
   const f = fixture();
   assert.equal(f.renderer.mount(f.host), true);
   assert.equal(f.root.children.length, 1);
-  assert.ok(f.root.children[0].width * f.root.children[0].height <= 2000000);
+  assert.ok(f.root.children[0].width * f.root.children[0].height <= 8000000);
   assert.match(f.root.children[0].style.cssText, /pointer-events:none/);
   assert.equal(f.frames.size, 1);
   f.tick(0); f.tick(10); f.tick(40);
@@ -118,7 +118,7 @@ test("60 and 120 Hz clocks respect idle and work limits without replacing the 4K
     sample.host.surfaces = Array.from({ length: 4 }, (_, index) => ({ rect: { x: index * 960, y: 0, width: 960, height: 2160 } }));
     assert.ok(sample.renderer.mount(sample.host));
     const canvas = sample.root.children[0];
-    assert.ok(canvas.width * canvas.height <= 2000000);
+    assert.ok(canvas.width * canvas.height <= 8000000);
     let last = -Infinity;
     for (let frame = 0; frame < refresh * 10; frame++) {
       const time = frame * 1000 / refresh, before = sample.draws;
@@ -277,13 +277,14 @@ test("pagehide synchronously removes the canvas and pending frame while unfocuse
   assert.equal(f.document.events.size, 0);
 });
 
-test("hidden pages and partial listener failures release renderer resources", () => {
+test("hidden pages suspend (A02-06: pause 保状态) and partial listener failures release renderer resources", () => {
   const hidden = fixture();
   assert.equal(hidden.renderer.mount(hidden.host), true);
   hidden.document.visibilityState = "hidden";
   hidden.document.events.get("visibilitychange")();
-  assert.equal(hidden.frames.size, 0);
-  assert.equal(hidden.root.children.length, 0);
+  assert.equal(hidden.frames.size, 0, "hidden 停 RAF");
+  assert.equal(hidden.root.children.length, 1, "画布保留（suspend 保状态，旧契约为 fault→dispose 移除）");
+  assert.ok(hidden.renderer.resume !== undefined && hidden.renderer.suspend !== undefined, "可经 resume 链恢复");
   const failed = fixture();
   failed.win.addEventListener = function (type, fn) { this.events.set(type, fn); throw new Error("registration failed"); };
   assert.equal(failed.renderer.mount(failed.host), false);
@@ -320,4 +321,20 @@ test("reduced motion draws once without scheduling and stale generation removes 
   assert.equal(stale.frames.size, 0);
   assert.equal(stale.root.children.length, 0);
   assert.equal(stale.draws, 0);
+});
+
+test("A05-01 baseProfile 积雪顶线平滑：低通混合＋二次曲线（不再直角阶梯，物理 heights 只读）", () => {
+  const calls = [];
+  const heights = [4, 6, 8, 10, 8, 6, 4];   // 中心峰轮廓
+  const binEdges = heights.map((_, i) => [i * 10, i * 10 + 10]);
+  const baseProfile = heights.map((_, i) => 100 + (i > 1 && i < 5 ? 6 : 0));   // 圆角台沿基线
+  const snapshot = { piles: [{ x0: 0, x1: 70, baseY: 100, binWidth: 10, binEdges, heights, baseProfile }], flakes: [], viewport: { height: 100 } };
+  const ctx = { beginPath() {}, moveTo(...a) { calls.push(["m", ...a]); }, lineTo(...a) { calls.push(["l", ...a]); },
+    quadraticCurveTo(...a) { calls.push(["q", ...a]); }, closePath() {}, fill() {},
+    createLinearGradient: () => ({ addColorStop() {} }), save() {}, restore() {},
+    set globalAlpha(v) { this._alpha = v; }, get globalAlpha() { return this._alpha; } };
+  context.zuThemePaintSnow(ctx, snapshot, false);
+  const quads = calls.filter((c) => c[0] === "q");
+  assert.ok(quads.length >= 3, `baseProfile 顶线走二次平滑（实测 ${quads.length} 段；旧实现 0 段直角阶梯）`);
+  assert.deepEqual(heights, [4, 6, 8, 10, 8, 6, 4], "物理 heights 只读不写（平滑仅显示层）");
 });

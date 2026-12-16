@@ -2267,13 +2267,15 @@
       themeCapabilityChanged: function () {
         /* The client may have been replaced (hot reload / theme domain coming online after boot).
          * A center bound to the old client would stay disabled forever, so rebuild it whenever
-         * the theme section is the active section and the bound client differs from the live one. */
+         * the theme section is the active section and the bound client differs from the live one.
+         * typeof guards keep this safe in builds without the theme shards (mobile userscript). */
         var centerStale = zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient;
-        if ((!zuThemeClient || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
+        var clientGone = typeof zuThemeClient === "undefined" || !zuThemeClient;
+        if ((clientGone || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
         if (panel.classList.contains("open") && typeof zuThemeNavAtBuild !== "undefined" && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
-        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
+        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && !clientGone) zuThemeCenterStart();
         else if (zuThemeCenterInstance && panel.classList.contains("open") && activeSettingsSec() === "theme" &&
           typeof zuThemeCenterInstance.refresh === "function") { try { zuThemeCenterInstance.refresh(); } catch (e) { } }   /* v802: 就绪跃迁轻量重同步,按钮态不再停留在 boot 早期 */
       },

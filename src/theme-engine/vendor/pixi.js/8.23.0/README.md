@@ -6,6 +6,9 @@
 - 文件：
   - `pixi.min.mjs`：npm 包内 `dist/pixi.min.mjs` 原文（未改动）
   - `rax-pixi.iife.js`：由 `scripts/build_theme_engine.py` 用 esbuild 0.28.2 把
-    `export * from "./pixi.min.mjs"` 打成 `--format=iife --global-name=RaxPixi --minify --legal-comments=none`，
-    与上游 MIT 许可注释一并保留在 `THIRD_PARTY_NOTICES.md`。
-- 运行期不联网、不使用 CDN。重建：`python3 scripts/build_theme_engine.py`。
+    `export * from "./pixi.min.mjs"` 打成 `--format=iife --global-name=RaxPixi --minify --legal-comments=none`；
+    上游 MIT 许可文本以 vendored `LICENSE` 为单一事实来源，由构建器逐字内嵌进分发产物 `theme-engine.js` 头部
+    （并在 `THIRD_PARTY_NOTICES.md` 留完整溯源）。
+- 运行期不联网、不使用 CDN。默认构建与 `--check` 只消费已 vendored 的 IIFE，缺失/被篡改即显式失败
+  （SHA256SUMS 强校验）；重建 IIFE 是显式授权流程：
+  `python3 scripts/build_theme_engine.py --rebuild-pixi-iife`（构建到临时文件、与 SHA256SUMS 钉值一致才原子落位）。

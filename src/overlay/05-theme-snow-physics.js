@@ -1,3 +1,36 @@
+/*!
+@license Third-party notice (SnowTale winter theme):
+the SnowTale shards in this bundle (05-theme-snow-physics / 05-theme-render /
+05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms
+from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.
+Full provenance in THIRD_PARTY_NOTICES.md of the source repository.
+This legal comment is preserved verbatim by scripts/js_strip_comments.py so the
+license ships with every distributed copy of the product.
+
+MIT License
+
+Copyright (c) 2026 Shi Yike
+Copyright (c) 2026 SnowTale Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+
 /* Bounded pile primitive. Mass is two-dimensional CSS-pixel area. */
 function zuSnowCreatePile(surface, maxDepth, binLimit) {
   if (!surface || typeof surface.id !== "string" || !surface.id || !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 ||
@@ -427,6 +460,8 @@ function zuSnowCreateSimulation(opts) {
   /* SnowTale styles: 0 classic 经典工程黄, 1 christmas 圣诞红快车, 2 gingerbread 姜饼糖果车, 3 ice 冰晶雪橇铲. */
   var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
   var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
+  /* 铲车链：主路线跑完后逐个接力的胶囊微表面（左→右）；用户要求铲雪=所有胶囊都铲。 */
+  var plowChain = [], plowChainKind = "manual";
   /* Unified plow route class: ground / composer(window) / capsule micro-surface. */
   function plowSurfacesOf(list, viewWidth) {
     return list.map(function (surface, idx) {
@@ -839,6 +874,7 @@ function zuSnowCreateSimulation(opts) {
     plowConfig.initialized = true;
     plowClock = 0; occupancyDirty = true;
     if (!config.autoClear && plow && plow.kind === "auto") plow = null;
+    if (!config.autoClear) plowChain = [];
     if (!config.autoClear) eventQueue = eventQueue.filter(function (event) { return event.type !== "plow" || event.kind !== "auto"; });
     if (plow) { plow.speed = config.speed; plow.style = config.style; }
     /* SnowTale previewPlowStyle (Festive.swift:926-961): changing the paint job with no plow on
@@ -871,6 +907,21 @@ function zuSnowCreateSimulation(opts) {
     var allowPlow = surfaceAllowed[region];
     if (allowPlow && allowPlow.vehicle === false) return false;
     if (eventQueue.some(function (event) { return event.type === "plow"; }) || treeDrop || sleigh) return enqueueEvent({ type: "plow", kind: kind, region: region });
+    if (!startPlowRoute(kind, region, false)) return false;
+    /* 铲车链：主路线受理后把其余还有积雪的胶囊微表面按左→右排队接力
+     * （用户要求：铲雪=所有胶囊都铲，不再只扫一个）。排队时每腿再验一次
+     * 车辆许可与积雪量，起步失败的空腿在接力点被跳过。 */
+    plowChain = []; plowChainKind = kind;
+    for (var cr = 0; cr < piles.length; cr++) {
+      if (cr === region || plowSurfaces[cr] !== "capsule" || !(ranges[cr].x1 > ranges[cr].x0)) continue;
+      var allowChain = surfaceAllowed[cr];
+      if (allowChain && allowChain.vehicle === false) continue;
+      if (piles[cr].capTotal() > 0) plowChain.push(cr);
+    }
+    plowChain.sort(function (a, b) { return ranges[a].x0 - ranges[b].x0; });
+    return true;
+  }
+  function startPlowRoute(kind, region, chained) {
     var range = ranges[region], pileWidth = range.x1 - range.x0, plowClass = plowSurfaces[region];
     var model = plowModel(plowConfig.style);
     /* Scale from real support span: Ground keeps hero scale, Composer fits capsule gap, Capsule uses mini scale. */
@@ -878,17 +929,18 @@ function zuSnowCreateSimulation(opts) {
     var usableW = Math.max(12, Math.min(range.x1, span.right) - Math.max(range.x0, span.left));
     var scale = plowClass === "ground" ? 1 : plowClass === "capsule" ? Math.min(0.62, usableW / 150) : Math.min(1, usableW / 260);
     scale = Math.max(model.minScale, Math.min(model.maxScale, scale));
-    /* The settings preview composes on a miniature surface; keep the plow at the same relative
-     * size it has in the live workspace (matches the renderer's actorScale for trees/sleigh). */
-    if (preview) scale = Math.max(model.minScale * 0.5, scale * 0.5);
     var capMax = piles[region].capTotal();
     if (plowClass === "capsule" && capMax <= 0) return false;
     var bodyHalf = model.bodyHalf * scale, margin = 8 * scale;
     var startX, endX, dir;
     if (plowClass === "capsule") {
-      /* Mini capsule plow sweeps the flat central support interval in an alternating direction. */
+      /* Mini capsule plow sweeps the flat central support interval in an alternating direction.
+       * The blade front leads the body by frontMag, so the start offset must include it —
+       * otherwise the leading-edge strip of the cap is never crossed and keeps its snow
+       * (chip caps must end visually clean; user report 2026-12-16). */
       dir = (plowStyleSeq++ % 2 === 0) ? 1 : -1;
-      startX = dir > 0 ? Math.max(range.x0, span.left) - bodyHalf * 0.2 : Math.min(range.x1, span.right) + bodyHalf * 0.2;
+      var entryGap = Math.abs(model.blade) * scale + 2;
+      startX = dir > 0 ? Math.max(range.x0, span.left) - entryGap : Math.min(range.x1, span.right) + entryGap;
       endX = dir > 0 ? Math.min(range.x1, span.right) + bodyHalf * 0.2 : Math.max(range.x0, span.left) - bodyHalf * 0.2;
     } else if (plowClass === "ground") {
       /* ADAPTED: SnowTale's ground sweeper runs right-to-left (Festive.swift:875-876), but the
@@ -909,7 +961,7 @@ function zuSnowCreateSimulation(opts) {
     var frontMag = Math.abs(frontOffset);
     plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX,
       front: startX + dir * frontMag,
-      frontOffset: frontOffset, scale: scale, model: model,
+      frontOffset: frontOffset, scale: scale, model: model, chained: chained === true,
       baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0 };
     plowClock = 0;
     return true;
@@ -917,6 +969,7 @@ function zuSnowCreateSimulation(opts) {
   function cancelPlow() {
     var queued = eventQueue.length;
     eventQueue = eventQueue.filter(function (event) { return event.type !== "plow"; });
+    plowChain = [];
     if (!plow && queued === eventQueue.length) return false;
     plow = null; plowClock = 0; return true;
   }
@@ -932,6 +985,7 @@ function zuSnowCreateSimulation(opts) {
         for (var i = 0; i < piles.length && trees.length < 4; i++) {
           var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
           if (span < 20 || s.baseY < 20 || s.baseY > height) continue;
+          if (surfaceRoles[i] === "capsule") continue;   /* 胶囊微表面=芯片顶，自动落树会盖住芯片（用户报告 2026-12-16） */
           if (buddiesEnabled && span < 44 && piles.some(function (p, pi) { return ranges[pi].x1 - ranges[pi].x0 >= 80; })) continue;
           var positions;
           if (buddiesEnabled && ledges[i] && span >= 160) {
@@ -1241,7 +1295,7 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
-    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
     /* R2-P1A: roles/allowed/subtypes must follow the NEW surface order, otherwise a capsule that
      * appears/disappears/reorders at runtime is matched against stale indices (auto trigger, buddy
      * eligibility and vehicle gates would all read the wrong surface). */
@@ -1761,6 +1815,7 @@ function zuSnowCreateSimulation(opts) {
     for (var i = 0; i < piles.length && trees.length < 12; i++) {
       var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
       if (span < 44 || s.baseY < 20 || s.baseY > height) continue;
+      if (surfaceRoles[i] === "capsule") continue;   /* 同 configureTrees：芯片顶不自动落树 */
       if (trees.filter(function (t) { return t.region === i; }).length >= 3) continue;
       var tx = null;
       for (var attempt = 0; attempt < 8; attempt++) {
@@ -1825,6 +1880,129 @@ function zuSnowCreateSimulation(opts) {
       /* SnowTale overflow: 0.65s celebration pause, then burst 9 falling gifts and shrink back to baseScale. */
       tree.overflowT = 0.65;
     }
+    return true;
+  }
+  /* 圣诞树拖拽（用户要求 2026-12-16：树有时盖住芯片，要能拖走；2026-12-17 改雪人式 2D——
+   * 抓起后跟指针自由移动，松手向下落、种到落点下方最近的非胶囊雪面（可跨表面）；
+   * 松在胶囊上方=穿落到下面 ledge/ground，松在无可用面处=回到抓起前原位。命中盒与
+   * tapTree 同款（±28·scale，冠高 80·scale）。 */
+  var draggedTree = null;
+  function grabTreeAt(x, y) {
+    if (!treeConfig.enabled || treeDrop) return null;
+    for (var i = 0; i < trees.length; i++) {
+      var tr = trees[i], sc = tr.scale || 0.84;
+      if (tr.removingT !== undefined) continue;
+      if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
+        draggedTree = { id: tr.id, origX: tr.x, origBaseY: tr.baseY, origRegion: tr.region };
+        return tr.id;
+      }
+    }
+    return null;
+  }
+  function dragTree(id, x, y) {
+    var tr = trees.find(function (item) { return item.id === id; });
+    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    /* carried x 用表面坐标全域钳制（ranges 是视口绝对坐标，可能超出 sim width=snowViewport 宽——
+     * 右侧输入框两翼因此在 sim width 之外，按 sim width 钳会永远到不了） */
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    tr.x = Math.max(6, Math.min(maxX - 6, x));
+    tr.baseY = Math.max(24, Math.min(height - 2, y));
+    return true;
+  }
+  /* 可见雪面顶（baseProfile − heights）：侧翼雪丘的顶远高于堆基线，落点判定必须用雪面而非基线 */
+  function pileSurfaceTop(i, x) {
+    var s = piles[i].snapshot(), edges = s.binEdges, prof = s.baseProfile, hs = s.heights;
+    if (!edges || !prof || !edges.length) return piles[i].floorAt(x);
+    var lo = 0, hi = edges.length - 1;
+    while (lo < hi) { var mid = (lo + hi) >>> 1; if (x >= edges[mid][1]) lo = mid + 1; else hi = mid; }
+    return prof[lo] - (hs ? hs[lo] : 0);
+  }
+  function releaseTree() {
+    var tr = draggedTree ? trees.find(function (item) { return item.id === draggedTree.id; }) : null;
+    if (!tr) { draggedTree = null; return false; }
+    var d = draggedTree; draggedTree = null;
+    if (tr.removingT !== undefined) return false;
+    /* 落点：可见雪面顶离松手位置最近的非胶囊面（上/下都收，≤120px 容差——
+     * 指针略埋进雪丘也种在丘顶；从上方下落时最近的=第一个碰到的面）。
+     * 遮挡面（芯片/输入框的 occluder ±16px 罩内）不收树——树不许种到会盖住控件的位置。 */
+    var best = -1, plantY = 0, bestDist = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
+      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x));
+      var occ = piles[i].snapshot().occluders, blocked = false;
+      if (occ) for (var oi = 0; oi < occ.length; oi++) {
+        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      var top = pileSurfaceTop(i, cx);
+      var dist = Math.abs(top - tr.baseY);
+      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
+    /* 树干让位：目标位与其他树太近 → 回原位 */
+    if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
+    if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
+    tr.region = best; tr.x = nx;
+    tr.fallV = 0; tr.targetBaseY = plantY;   /* 重力落下动画（advance 积分，落到底吸附） */
+    return true;
+  }
+  /* 雪人拖拽（用户要求 2026-12-17：堆出来的雪人也要能拖走）。与树同款 2D 规则：
+   * carried 跟指针；松手落到「可见雪面顶在指针下的最近非胶囊面」，遮挡罩 ±16px 拒收，
+   * 无落点/与其他雪人 <30px → 回原位。落地走独立 dragFall 通道——不可复用 falling
+   * 分支（那条路落到 Ground 角色会按 shouldShatter 碎裂归雪，拖放必须完整保留）。 */
+  var draggedSnowman = null;
+  function snowmanBottomRadius(sm) { return Math.sqrt(sm.masses[0] / (Math.PI * 0.7)); }
+  function snowmanTotalHeight(sm) {
+    var r0 = snowmanBottomRadius(sm), r1 = Math.sqrt(sm.masses[1] / (Math.PI * 0.7)), r2 = Math.sqrt(sm.masses[2] / (Math.PI * 0.7));
+    return 2 * (r0 + r1 + r2);
+  }
+  function grabSnowmanAt(x, y) {
+    if (!snowmenEnabled) return null;
+    for (var i = snowmen.length - 1; i >= 0; i--) {
+      var sm = snowmen[i], br = snowmanBottomRadius(sm);
+      if (Math.abs(x - sm.x) <= Math.max(26, br * 1.5) && y <= sm.bottomY + 8 && y >= sm.bottomY - snowmanTotalHeight(sm) - 10) {
+        draggedSnowman = { id: sm.id, origX: sm.x, origBottomY: sm.bottomY, origRegion: sm.region };
+        sm.falling = false; sm.vy = 0; sm.carried = true;
+        return sm.id;
+      }
+    }
+    return null;
+  }
+  function dragSnowman(id, x, y) {
+    var sm = snowmen.find(function (item) { return item.id === id; });
+    if (!sm || !draggedSnowman || draggedSnowman.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    sm.x = Math.max(6, Math.min(maxX - 6, x));
+    sm.bottomY = Math.max(24, Math.min(height - 2, y));
+    return true;
+  }
+  function releaseSnowman() {
+    var sm = draggedSnowman ? snowmen.find(function (item) { return item.id === draggedSnowman.id; }) : null;
+    if (!sm) { draggedSnowman = null; return false; }
+    var d = draggedSnowman; draggedSnowman = null; sm.carried = false;
+    if (sm.masses.length < 3) return false;
+    var best = -1, plantY = 0, bestDist = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (sm.x < ranges[i].x0 + 6 || sm.x > ranges[i].x1 - 6) continue;
+      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, sm.x));
+      var occ = piles[i].snapshot().occluders, blocked = false;
+      if (occ) for (var oi = 0; oi < occ.length; oi++) {
+        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      var top = pileSurfaceTop(i, cx);
+      var dist = Math.abs(top - sm.bottomY);
+      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, sm.x)) : d.origX;
+    if (best >= 0 && snowmen.some(function (t) { return t !== sm && t.region === best && Math.abs(t.x - nx) < 30; })) best = -1;
+    if (best < 0) { sm.x = d.origX; sm.bottomY = d.origBottomY; return false; }
+    sm.region = best; sm.x = nx;
+    sm.dragFall = { vy: 0, target: plantY };
     return true;
   }
   function tapTree(x, y) {
@@ -2732,8 +2910,14 @@ function zuSnowCreateSimulation(opts) {
           for (var wc = 0; wc < 12; wc++) pushClump(plow.x + rand(-10, 10) * plow.scale, exitY - rand(2, 14) * plow.scale, -plow.dir * rand(25, 110) * plow.scale, (rand(0, 1) < 0.35 ? -1 : 1) * rand(20, 65) * plow.scale, rand(1.6, 3.2));
           plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
         } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+        var chainedLeg = plow.chained === true;
         plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
-        if (!preview) { cleansCompleted++; metric("cleansCompleted"); }
+        if (!preview && !chainedLeg) { cleansCompleted++; metric("cleansCompleted"); }
+        /* 铲车链：还有排队的胶囊腿就接着开（起步失败=该腿雪已被清，继续跳下一条）。 */
+        while (!plow && plowChain.length) {
+          var nextLeg = plowChain.shift();
+          if (ranges[nextLeg].x1 > ranges[nextLeg].x0) startPlowRoute(plowChainKind, nextLeg, true);
+        }
       }
     }
     if (plowExit) {
@@ -2786,6 +2970,18 @@ function zuSnowCreateSimulation(opts) {
     }
     /* In full SnowTale mode (buddiesEnabled), trees grow strictly from hung gifts
      * (3 per wave -> 9-gift overflow burst) instead of being reset by the legacy 15s timer. */
+    /* 拖拽松手后的重力落下：积分到 targetBaseY 吸附（雪人式放树的落体感）。 */
+    for (var tfi = 0; tfi < trees.length; tfi++) {
+      var tft = trees[tfi];
+      if (tft.targetBaseY === undefined) continue;
+      tft.fallV += 2600 * stepSize;
+      tft.baseY += tft.fallV * stepSize;
+      if (tft.baseY >= tft.targetBaseY) {
+        tft.baseY = tft.targetBaseY;
+        tft.fallV = undefined; tft.targetBaseY = undefined;
+        triggerTreeShake(tft, false);
+      }
+    }
     if (!buddiesEnabled && treeConfig.enabled && treeConfig.gifts) {
       trees.forEach(function (tree) {
         if (tree.growth < 3) {
@@ -2868,7 +3064,20 @@ function zuSnowCreateSimulation(opts) {
     piles.forEach(function (pile, region) { pile.relax(plow && plow.region === region ? plow.front : undefined); });
     stepVisualAndBuddies();
     for (var n = snowmen.length - 1; n >= 0; n--) {
-      var man = snowmen[n], top = piles[man.region].topAt(man.x);
+      var man = snowmen[n];
+      /* 拖放落下通道：重力积分到 target 吸附（完整保留，不走 shouldShatter 碎裂）； carried 跟指针 */
+      if (man.dragFall) {
+        man.dragFall.vy = Math.min(900, man.dragFall.vy + 900 * stepSize);
+        man.bottomY += man.dragFall.vy * stepSize;
+        if (man.bottomY >= man.dragFall.target) {
+          man.bottomY = man.dragFall.target;
+          man.dragFall = null;
+          man.wobbleT = 0.45;
+        }
+        continue;
+      }
+      if (man.carried) continue;
+      var top = piles[man.region].topAt(man.x);
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
       var foot = man.bottomY + radii[0];
       if (man.falling) {
@@ -2926,7 +3135,7 @@ function zuSnowCreateSimulation(opts) {
     flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
     clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
-    pendingStack = null; plow = null; sleigh = null; treeDrop = null;
+    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null; draggedTree = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
     nextLayer = 0; seeded = false; occupancyDirty = true;
     return true;
@@ -2998,10 +3207,10 @@ function zuSnowCreateSimulation(opts) {
       var pick = random();
       return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
     },
-    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
-    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
+    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, grabSnowmanAt: grabSnowmanAt, dragSnowman: dragSnowman, releaseSnowman: releaseSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
     configurePlow: configurePlow, requestPlow: requestPlow, cancelPlow: cancelPlow, configureTrees: configureTrees, requestTreeDrop: requestTreeDrop, collectGift: collectGift,
     hasGifts: function () { return gifts.length > 0; }, collectNearbyGifts: collectNearbyGifts,
     configureSleigh: configureSleigh, requestSleigh: requestSleigh, configureMeteors: configureMeteors, requestMeteor: requestMeteor,

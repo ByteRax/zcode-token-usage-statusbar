@@ -1,7 +1,21 @@
 /* Own small edge handles only; the caller revokes them before releasing its lease. */
 function zuSnowCreateInput(opts) {
-  var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
+  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, disposed = false, mounted = false, unwatch = null;
   var suspended = false, surfaces = opts.surfaces;
+  function endTreeDrag() {
+    if (!treeDrag) return;
+    treeDrag = null;
+    if (typeof opts.simulation.releaseTree === "function") {
+      try { opts.simulation.releaseTree(); } catch (e) { }
+    }
+  }
+  function endSnowDrag() {
+    if (!snowDrag) return;
+    snowDrag = null;
+    if (typeof opts.simulation.releaseSnowman === "function") {
+      try { opts.simulation.releaseSnowman(); } catch (e) { }
+    }
+  }
   function endBuddyDrag() {
     if (!buddyDrag) return;
     buddyDrag = null;
@@ -44,7 +58,7 @@ function zuSnowCreateInput(opts) {
   }
   /* 挂载态、失效订阅与挂起态都不动——updateSurfaces 靠它原地重建。 */
   function teardown() {
-    end(false); endBuddyDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -97,9 +111,40 @@ function zuSnowCreateInput(opts) {
             if (event.cancelable) event.preventDefault();
             return;
           }
+          /* 树拖拽（用户要求）：按住树即拖动；几乎没动的按下-抬起回放为 tap（摇树/掉礼物）。 */
+          if (typeof opts.simulation.grabTreeAt === "function") {
+            var tid = opts.simulation.grabTreeAt(x, y);
+            if (tid !== null) {
+              treeDrag = { id: tid, pointer: event.pointerId, x0: x, y0: y, t0: event.timeStamp || 0, moved: false };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
+          /* 雪人拖拽：树之后、tap 之前抓取；无原位点按语义，松手即落 */
+          if (typeof opts.simulation.grabSnowmanAt === "function") {
+            var sid = opts.simulation.grabSnowmanAt(x, y);
+            if (sid !== null) {
+              snowDrag = { id: sid, pointer: event.pointerId, x0: x, y0: y };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
         });
         listen(opts.document, "pointermove", function (event) {
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (Math.abs(event.clientX - treeDrag.x0) > 5 || Math.abs(event.clientY - treeDrag.y0) > 5) treeDrag.moved = true;
+            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX, event.clientY);
+            return;
+          }
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (typeof opts.simulation.dragSnowman === "function") opts.simulation.dragSnowman(snowDrag.id, event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var t = event.timeStamp || 0, dt = buddyDrag.lastT ? Math.max(0.008, (t - buddyDrag.lastT) / 1000) : 1 / 60;
@@ -107,11 +152,38 @@ function zuSnowCreateInput(opts) {
           opts.simulation.dragBuddy(event.clientX, event.clientY, dt);
         });
         listen(opts.document, "pointerup", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer) return;
+            var drag = treeDrag; treeDrag = null;
+            if (typeof opts.simulation.releaseTree === "function") opts.simulation.releaseTree();
+            /* 原位按下-抬起=点击：回放 tapTree（摇树；连三次掉礼物）。 */
+            if (!drag.moved && (!event.timeStamp || event.timeStamp - drag.t0 < 600) &&
+                typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy(event.clientX, event.clientY);
         });
         listen(opts.document, "pointercancel", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer) return;
+            treeDrag = null;
+            if (typeof opts.simulation.releaseTree === "function") opts.simulation.releaseTree();
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy();
@@ -246,14 +318,29 @@ function zuSnowCreateInput(opts) {
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); } });
     }
   }
+  /* 手柄消费的表面字段签名（2.1 A03-01）：kind/rect/raised/allowed.snowball——内容恒等的表面
+   * （纯文本/外观热迁移每次给新数组）不再全拆全建，拖拽中的雪球、展开的菜单、焦点不被打断。 */
+  function surfaceSignature(list) {
+    return (list || []).map(function (surface) {
+      var rect = surface && surface.rect, raised = surface && surface.raised;
+      return [surface && surface.kind, rect && rect.x, rect && rect.y, rect && rect.width, rect && rect.height,
+        raised && raised.left, raised && raised.right, raised && raised.y,
+        surface && surface.allowed && surface.allowed.snowball].join(",");
+    }).join("|");
+  }
+  var surfacesSignature = surfaceSignature(surfaces);
   /* 宿主几何热迁移（provider.updateHost）：按新表面矩形原地重建手柄与监听——不丢失效订阅、不丢挂起态。
-   * 以前没有这个方法，provider.updateHost 里的调用是空操作（每日巡检 2026-12-16 WDA-273）。 */
+   * 以前没有这个方法，provider.updateHost 里的调用是空操作（每日巡检 2026-12-16 WDA-273）。
+   * 2.1 A03-01：内容恒等的表面直接跳过重建。 */
   function updateSurfaces(next) {
     if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    var signature = surfaceSignature(next);
+    if (signature === surfacesSignature) { surfaces = next; return true; }
+    surfacesSignature = signature;
     teardown();
     surfaces = next;
     try { arm(); } catch (e) { dispose(); return false; }
@@ -262,7 +349,7 @@ function zuSnowCreateInput(opts) {
   }
   function suspend() {
     suspended = true;
-    end(false); endBuddyDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     /* Remember each handle's own hidden state: scene action buttons are created hidden and must
      * stay hidden after resume; only the always-visible snow/sound/menu handles come back. */
     handles.forEach(function (node) { node.__zuHiddenBeforeSuspend = node.hidden; node.hidden = true; });

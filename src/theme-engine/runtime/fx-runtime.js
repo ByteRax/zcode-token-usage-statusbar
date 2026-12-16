@@ -6,7 +6,7 @@ function raxCreateFxRuntime(opts) {
     motion = raxCreateMotion(), events = raxCreateEventBus();
   var renderer = null, canvasFallback = null, resize = null, visibility = null, clock = null;
   var state = "created", paused = false, hidden = false, disposed = false, scene = null, theme = null;
-  var status = { renderer: "none", frames: 0, degraded: false, contextLost: 0 };
+  var status = { renderer: "none", frames: 0, degraded: false, contextLost: 0, contextLostNow: false, contextRestored: 0, lastContextReason: null };
   function makeClock() {
     return raxCreateClock({ window: win, fixedStep: opts.fixedStep || 1 / 60, maxSteps: 4,
       onSim: function (dt, t) {
@@ -33,8 +33,9 @@ function raxCreateFxRuntime(opts) {
     if (Pixi) {
       renderer = raxCreatePixiRenderer({ Pixi: Pixi, window: win, document: doc, root: root,
         dpr: win.devicePixelRatio || 1, width: root.clientWidth || win.innerWidth, height: root.clientHeight || win.innerHeight,
-        onContextLost: function () { status.contextLost++; events.emit("contextlost"); },
+        onContextLost: function () { status.contextLost++; status.contextLostNow = true; status.lastContextReason = "webglcontextlost"; events.emit("contextlost"); },
         onContextRestored: function () {
+          status.contextLostNow = false; status.contextRestored = (status.contextRestored || 0) + 1; status.lastContextReason = "webglcontextrestored";
           if (scene && typeof scene.onContextRestored === "function") scene.onContextRestored();
           events.emit("contextrestored");
         } });
@@ -81,7 +82,9 @@ function raxCreateFxRuntime(opts) {
     pause: function (reason) { paused = true; if (clock) clock.stop(); events.emit("pause", reason || "user"); },
     resume: function (reason) { paused = false; if (clock && !hidden && state === "ready") { clock.park(); clock.start(); } events.emit("resume", reason || "user"); },
     getStatus: function () { return { state: state, renderer: status.renderer, quality: quality.level, paused: paused, hidden: hidden, frames: status.frames, lastError: status.lastError || null,
-      degraded: status.degraded, contextLost: status.contextLost, activeTracks: motion.active, budget: quality.budget("particles", 0) }; },
+      degraded: status.degraded, contextLost: status.contextLost, contextLostNow: status.contextLostNow === true,
+        contextRestored: status.contextRestored || 0, lastContextReason: status.lastContextReason || null,
+        activeTracks: motion.active, budget: quality.budget("particles", 0) }; },
     get events() { return events; },
     get motion() { return motion; },
     get quality() { return quality; },

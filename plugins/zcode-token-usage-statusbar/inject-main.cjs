@@ -78,7 +78,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "theme-engine.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -249,8 +249,6 @@ let overlaySrc = "";
 let overlayMtime = 0;
 let turnStatsSrc = "";
 let turnStatsMtime = 0;
-let themeEngineSrc = "";
-let themeEngineMtime = 0;
 {
   const ov = loadValidatedAsset(OVERLAY);
   if (ov) { overlaySrc = ov.src; overlayMtime = ov.mtime; }
@@ -258,30 +256,186 @@ let themeEngineMtime = 0;
   const ts = loadValidatedAsset(TURN_STATS);
   if (ts) { turnStatsSrc = ts.src; turnStatsMtime = ts.mtime; }
   else LOG("turn-stats.js missing (live/deterministic stats disabled)");
-  const te = loadValidatedAsset(THEME_ENGINE);
-  if (te) { themeEngineSrc = te.src; themeEngineMtime = te.mtime; }
-  else LOG("theme-engine.js missing (Theme FX falls back to Canvas2D)");
+}
+
+/* ---------- Theme FX Runtime 懒加载（Theme Engine 2.0 / G1 故障隔离 + 复审 A 组修复）----------
+ * theme-engine.js（~1MB PixiJS IIFE）不再是启动常驻：native（含默认状态）冷启动零读取、零传输、
+ * 零执行；只有本地配置文件 activeThemeId 非 native 且质量非 eco 时，才在核心注入完成后的独立事务里
+ * 执行它（语法坏/文件缺/执行抛错都不碰核心串）。渲染端在 SnowTale 激活而引擎缺席时经 theme-engine-load
+ * 主动请求，主进程按固定白名单（固定路径 + 本地宿主页 + 配置意愿）裁决后注入——渲染端不提供任何
+ * 路径、URL 或脚本文本。
+ *
+ * 复审 A 组契约（三个事实分离）：
+ * - 计划管理：theme-engine.js 已从 LOADER_TRACKED 摘除——懒加载语义下 loader 不在启动时认领它，
+ *   runtime_lock 的 ack-restart 对它的 marker 条目按「同步写入即已生效」剔除（sync_plugin 的
+ *   RESTART_HASH_FILES 本就不含它），不会红点永驻。
+ * - 当前已读：themeEngineCache 进程级单份 AssetSnapshot（2.1 R01）：已校验字节与版本标识绑定为
+ *   不可变快照 {src, mtimeMs, size}——读取、语法校验、交付、记账全部引用同一份；读取前后各 stat
+ *   一次夹出稳定窗口（部署链原子替换语义下 pre==post 即字节未被换），窗口不稳定就丢弃本轮、下轮
+ *   心跳重试（写入过程中只允许完整校验成功的快照，goal §5.6）。身份 = (mtimeMs, size) 廉价对：
+ *   心跳零重读、零全文件 hash（goal §5.5）。
+ * - 实际已应用：themeEngineState 按 wc.id 记 {appliedMtime, appliedSize, pending, failKey, failCount,
+ *   nextRetryAt}——同文档并发请求共享同一 pending（一次执行、多次回执）；记账写入的正是被执行字节
+ *   的快照身份（R01：不允许交付阶段重新 stat 来标记已取得的代码）；心跳对身份落后的 wanted 窗口
+ *   补发一次；失败按指数退避有限重试（R02）；配置回 native/eco 的窗口从集合摘除（不再执行）；
+ *   destroyed/did-navigate 清账。 */
+const themeEngineState = new Map();   // wc.id -> { appliedMtime, appliedSize, pending, failKey, failCount, nextRetryAt }
+const themeEngineCache = { snapshot: null };
+const THEME_ENGINE_RETRY_MAX = 5;   // R02：同一版本连续失败 5 次（退避 1/2/4/8/16s）后停发；换版本或换文档即重置
+function themeEngineSnapshot() {
+  let st = null;
+  try { st = fs.statSync(THEME_ENGINE); } catch (e) { return null; }
+  const snap = themeEngineCache.snapshot;
+  if (snap && snap.mtimeMs === st.mtimeMs && snap.size === st.size) return snap;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const loaded = loadValidatedAsset(THEME_ENGINE);
+    if (!loaded) { themeEngineCache.snapshot = null; return null; }   // 语法没写完/文件坏：不换快照（已应用窗口继续用内存里的旧引擎闭包，goal §5.7）；下轮心跳重试（§5.8 恢复自动重载）
+    let st2 = null;
+    try { st2 = fs.statSync(THEME_ENGINE); } catch (e) { return null; }
+    if (st2.mtimeMs === st.mtimeMs && st2.size === st.size) {   // 读期间无替换：字节与身份稳定配对（R01）
+      const next = { src: loaded.src, mtimeMs: st.mtimeMs, size: st.size };
+      themeEngineCache.snapshot = next;
+      return next;
+    }
+    st = st2;   // 读期间被替换：以新 stat 重试一轮；两轮都不稳定则沿用旧快照
+  }
+  return themeEngineCache.snapshot;
+}
+/* 主进程只信本地配置文件：activeThemeId 非 native 且质量非 eco 才允许读取/注入引擎
+ * （native 零负担；eco 走 Canvas2D 静态帧，不需要 GPU 引擎；切质量经渲染端请求路径补载）。 */
+function themeWantedForWc() {
+  try {
+    if (!themeServices || !themeServices.store) return false;
+    const got = themeServices.store.get();
+    if (!(got && got.ok && got.doc && typeof got.doc.activeThemeId === "string")) return false;
+    if (got.doc.activeThemeId === "builtin.native") return false;
+    if (got.doc.runtime && got.doc.runtime.quality === "eco") return false;
+    return true;
+  } catch (e) { return false; }
+}
+function themeEngineEntry(wc) {
+  let entry = themeEngineState.get(wc.id);
+  if (!entry) { entry = { appliedMtime: 0, appliedSize: 0, pending: null, failKey: "", failCount: 0, nextRetryAt: 0 }; themeEngineState.set(wc.id, entry); }
+  return entry;
+}
+/* R03/A01-05/A09-02/R1a-01 纵深防御：executeJavaScript 命中的是「执行瞬间」的当前主框架——
+ * 门检查与脚本执行之间的导航竞态可能把引擎落进外页。isLocalHostPage 不放宽（goal §7 禁止）；
+ * 引擎字节前拼一段脚本内自检：location.href（去 hash/query）与本窗门检查刚验证过的 file: URL
+ * 逐字不符即抛错。用 URL 全形比较而非 pathname——R1a-01：win32 的 fileURLToPath（C:\... 反斜杠
+ * 带盘符）与 location.pathname（/C:/... 正斜杠）形态永不相等，pathname 比较在 Windows 上
+ * 会让引擎交付恒失败（GPU 链全灭）。URL 形态跨平台同构且 JSON.stringify 内联不可注入。 */
+function themeEngineGuardFor(wc) {
+  let expected = "";
+  try {
+    expected = wc.getURL().split("#")[0].split("?")[0];
+  } catch (e) { return THEME_ENGINE_GUARD; }
+  if (!expected) return THEME_ENGINE_GUARD;
+  return 'if (typeof location === "undefined" || String(location.protocol) !== "file:" || String(location.href).split("#")[0].split("?")[0] !== ' + JSON.stringify(expected) + ') throw new Error("zusage theme engine: non-local document");\n';
+}
+const THEME_ENGINE_GUARD = 'if (typeof location === "undefined" || String(location.protocol) !== "file:") throw new Error("zusage theme engine: non-local document");\n';
+/* R05：交付完成后在页面内广播引擎版本，活跃 Pixi 后端比对 __zuEngineBuild 决定受控重建（见 05-theme-snow-pack.js）。 */
+const THEME_ENGINE_LOADED_EVENT = ';(function () { try { window.dispatchEvent(new CustomEvent("zusage-theme-engine-loaded", { detail: { build: (window.RaxThemeEngine && window.RaxThemeEngine.__build) || "" } })); } catch (e) { } })();\n';
+/* kick（核心注入后主动补发）、theme-engine-load（渲染端请求）、心跳热换三者共用同一裁决与交付。 */
+function deliverThemeEngine(wc, tag) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return Promise.resolve({ ok: false, error: "unsupported_target" });
+  const entry = themeEngineEntry(wc);
+  if (entry.pending) return entry.pending;   // 同文档并发：共享同一次执行（A2）
+  const snap = themeEngineSnapshot();
+  if (!snap) return Promise.resolve({ ok: false, error: "engine_unavailable" });
+  if (entry.appliedMtime === snap.mtimeMs && entry.appliedSize === snap.size) return Promise.resolve({ ok: true, reused: true });   // R02：同文档同版本只交付一次
+  const failKey = snap.mtimeMs + ":" + snap.size;
+  if (entry.failKey !== failKey) { entry.failKey = failKey; entry.failCount = 0; entry.nextRetryAt = 0; }   // 换版本即重置有限重试账（R02）
+  const now = Date.now();
+  if ((entry.failCount || 0) >= THEME_ENGINE_RETRY_MAX) return Promise.resolve({ ok: false, error: "engine_retry_exhausted" });
+  if (now < (entry.nextRetryAt || 0)) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
+  /* R1a-04：同一版本的原始 exec 仍在途（超时已裁决但慢渲染端未兑现）——重试必须等待，
+   * 否则退避（1s）短于兑现（慢页数秒）时同页双执行 1MB 引擎。原始兑现/拒绝都会清此门；
+   * 版本翻转时门随 failKey 重置失效（不挡新版本交付）。 */
+  if (entry.rawPending === true && entry.failKey === failKey) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
+  /* A01-10：exec 无超时会让 entry.pending 永驻（心跳 pending 门＝永不补发）。20s 无果按失败
+   * 计账（有限重试接住）。A08-02：超时后迟到的真实兑现补记账（resolve 任意值＝脚本已成功执行，
+   * reject＝失败）——补记后重试门（appliedMtime 同身份）跳过，同页不再双执行 1MB 引擎。 */
+  const execPromise = wc.executeJavaScript(themeEngineGuardFor(wc) + snap.src + THEME_ENGINE_LOADED_EVENT, true);
+  entry.rawPending = true;   // R1a-04：原始 exec 在途标记——重试门据此等待（同版本永不双执行）
+  execPromise.then(() => {   // 迟到兑现（超时已裁决后）：补记账，防退避重试的双执行
+    entry.rawPending = false;
+    if (themeEngineState.get(wc.id) === entry && entry.appliedMtime !== snap.mtimeMs && entry.failKey === failKey) {
+      entry.appliedMtime = snap.mtimeMs; entry.appliedSize = snap.size;
+      entry.failCount = 0; entry.nextRetryAt = 0;
+    }
+  }, () => { entry.rawPending = false; });
+  let timeoutHandle = null;   // A07-08：settle 即清，1MB 闭包不驻留 20s
+  const clearExecTimeout = () => { if (timeoutHandle !== null && typeof clearTimeout === "function") { clearTimeout(timeoutHandle); timeoutHandle = null; } };
+  const exec = (typeof setTimeout === "function"
+    ? Promise.race([execPromise, new Promise((resolve) => { timeoutHandle = setTimeout(() => resolve("timeout"), 20000); })])
+    : execPromise).then((outcome) => {
+    clearExecTimeout();
+    if (outcome === "timeout") throw new Error("engine_exec_timeout");
+    entry.appliedMtime = snap.mtimeMs;   // R01：记账写入的正是本次执行的快照身份，无第二次 stat
+    entry.appliedSize = snap.size;
+    entry.failCount = 0; entry.nextRetryAt = 0;
+    return { ok: true };
+  }).catch((e) => {
+    clearExecTimeout();
+    LOG("theme engine", tag, "failed:", e && e.message);   // 失败不回滚核心；渲染端 Canvas2D 继续；退避后经心跳/请求重试
+    entry.failCount = (entry.failCount || 0) + 1;
+    entry.nextRetryAt = Date.now() + Math.min(1000 * Math.pow(2, entry.failCount - 1), 16000);
+    return { ok: false, error: "engine_exec_failed" };
+  });
+  entry.pending = exec;
+  const settle = () => { if (themeEngineState.get(wc.id) === entry && entry.pending === exec) entry.pending = null; };
+  exec.then(settle, settle);
+  return exec;
+}
+function kickThemeEngine(wc) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;   // 与 loadThemeEngine 同口径：核心注入 await 间隙导航到外部页时不再注入
+  const entry = themeEngineState.get(wc.id);
+  if (entry && (entry.pending || entry.appliedMtime)) return;   // 已在途/已应用：同一文档只交付一次
+  if (!themeWantedForWc()) return;
+  deliverThemeEngine(wc, "inject");
+}
+function loadThemeEngine(wc) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return Promise.resolve({ ok: false, error: "unsupported_target" });
+  if (!themeWantedForWc()) return Promise.resolve({ ok: false, error: "engine_not_wanted" });
+  return deliverThemeEngine(wc, "request");
 }
 
 function hotReloadIfChanged() {
   let changed = false;
-  for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: THEME_ENGINE, srcKey: "themeEngine" }, { file: OVERLAY, srcKey: "overlay" }]) {
+  for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: OVERLAY, srcKey: "overlay" }]) {
     let m = 0;
     try { m = fs.statSync(asset.file).mtimeMs; } catch (e) { continue; }
-    const known = asset.srcKey === "turnStats" ? turnStatsMtime : asset.srcKey === "themeEngine" ? themeEngineMtime : overlayMtime;
+    const known = asset.srcKey === "turnStats" ? turnStatsMtime : overlayMtime;
     if (m === known) continue;   // mtime 未变：不读文件（心跳零读盘）
     const loaded = loadValidatedAsset(asset.file);
     if (!loaded) continue;       // 语法没写完：保留旧 mtime，下轮重试
     if (asset.srcKey === "turnStats") { turnStatsMtime = loaded.mtime; turnStatsSrc = loaded.src; }
-    else if (asset.srcKey === "themeEngine") { themeEngineMtime = loaded.mtime; themeEngineSrc = loaded.src; }
     else { overlayMtime = loaded.mtime; overlaySrc = loaded.src; }
     changed = true;
   }
-  if (!changed) return;
-  LOG("overlay assets changed, hot-reloading");
-  for (const wc of webContents.getAllWebContents()) {
-    if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
-    injectOverlay(wc, true);
+  if (changed) {
+    LOG("overlay assets changed, hot-reloading");
+    for (const wc of webContents.getAllWebContents()) {
+      if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
+      injectOverlay(wc, true);
+    }
+  }
+  /* 引擎独立热换（2.1 R04/R02）：资格清理与补发解耦、循环恒走——size==0 时也要给「配置回雪景」
+   * 的窗口留补交付入口（goal §8.9 恢复路径；此前该入口被 size 门整体闩死）。配置意愿全进程算一次
+   * （native 用户每拍只多一次 store.get 快路径读，引擎文件 stat 只对 wanted 窗口发生，§8.3 不破）。
+   * 文件缺失/损坏/写入中：只跳过补发（旧闭包继续跑），下轮心跳重试（goal §5.7/§5.8）。 */
+  {
+    const wanted = themeWantedForWc();
+    for (const wc of webContents.getAllWebContents()) {
+      if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) { themeEngineState.delete(wc.id); continue; }
+      if (!wanted) { themeEngineState.delete(wc.id); continue; }   // A3：native/eco 意愿关闭 → 摘账不再执行
+      const snap = themeEngineSnapshot();
+      if (!snap) continue;
+      const entry = themeEngineState.get(wc.id);
+      if (entry && (entry.pending || (entry.appliedMtime === snap.mtimeMs && entry.appliedSize === snap.size))) continue;
+      /* 无记账的窗口（注入时 native、后来配置回雪景）也由心跳补交付——资格判断与 kick 同一套（A5） */
+      deliverThemeEngine(wc, "hot-swap");
+    }
   }
 }
 
@@ -4074,7 +4228,7 @@ function broadcastTheme(doc) {
 }
 const MAIN_DOMAINS = [
   { id: "theme", files: ["domain-theme.cjs"], services: [], drainMs: 6000, drainTimeout: "defer",
-    deps: { themeStore: themeServices && themeServices.store, themeContract: themeServices && themeServices.contract, deliverPluginRequest, broadcastTheme } },
+    deps: { themeStore: themeServices && themeServices.store, themeContract: themeServices && themeServices.contract, deliverPluginRequest, broadcastTheme, loadThemeEngine } },
   { id: "git", files: ["domain-git.cjs"], services: ["LOG", "fs", "path", "execFile"], drainMs: 800, drainTimeout: "fence",   // 只读域：排水超时不等在途 git 子进程
     deps: { isMainWindowState, isLocalHostPage, hasWindows, webContents } },
   { id: "turn-text", files: ["domain-turn-text.cjs"], services: ["LOG", "spawn"], drainMs: 1500, drainTimeout: "fence",   // 只读旁路查询：排水等在途查询回完（悬停富文本是短查询）；超时仍在途的随旧代回收，渲染端限流重试
@@ -4228,11 +4382,11 @@ function injectOverlay(wc, reload = false, track = true) {
    * 它不记账，同文档随后的 dom-ready 照旧注入——既有的「dom-ready 注入」断言与行为都不变。 */
   if (track && !reload && overlaySentByWc.get(wc.id)) { Promise.resolve().then(afterInject).catch(() => { }); return; }
   if (track) overlaySentByWc.set(wc.id, true);   // 同步记账：不能等 executeJavaScript 完成
-  /* Theme FX Runtime（PixiJS v8 IIFE，~900KB）先于 overlay.js 注入：overlay 的 zuThemeSnowProvider 在挂载时
-   * 读 window.RaxThemeEngine；缺失（旧安装包／文件损坏）时自动回落到 Canvas2D 渲染器，不阻塞雪景。
-   * IIFE 只做一次全局赋值、无状态，随每次整串重注入重复执行是幂等的。 */
-  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + themeEngineSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
-    .then(afterInject)
+  /* 核心串只含 turn-stats + overlay（Theme Engine 2.0 拆分）：theme-engine.js 不再拼进同一事务——
+   * 引擎语法坏/文件缺/执行抛错都不碰核心状态条。SnowTale 用户在核心事务完成后由 kickThemeEngine
+   * 在独立事务里补执行（核心先 ready、主题独立加载）；native 用户全程零读取零执行。 */
+  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
+    .then(() => { afterInject(); try { kickThemeEngine(wc); } catch (e) { LOG("theme engine kick failed:", e && e.message); } })
     .catch(() => { overlaySentByWc.delete(wc.id); });   // 注入失败：清记录，之后的装载事件能重试。失败来得比 did-finish-load 还晚时本文档已无装载事件，要等下一次导航
 }
 
@@ -4245,6 +4399,7 @@ const hook = (wc) => {
     /* 规则 27/28：随窗口销毁释放本窗的 rev 记录、wants 缓存与窗口事件挂载标记 */
     sentRevByWc.delete(wc.id);
     overlaySentByWc.delete(wc.id);   // issue #926 T3：本窗的注入记账随窗释放
+    themeEngineState.delete(wc.id);   // Theme Engine 2.0：本窗的引擎应用记账随窗释放
     invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     activityHooked.delete(wc.id);
@@ -4276,7 +4431,7 @@ const hook = (wc) => {
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
    * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
-  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); });
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); themeEngineState.delete(wc.id); });   // Theme Engine 2.0：新文档重新走 kick/请求链（旧文档的引擎注入随导航失效）
   hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，
@@ -4297,6 +4452,11 @@ app.on("browser-window-focus", onHostWindowActivity);
 /* 测试接缝：vm 沙箱加载后取内部引用复现真实控制流；生产加载方（asar 动态 import）不用它。 */
 if (typeof module === "object" && module && module.exports) {
   module.exports.__zusageTest = {
+    themeEngineDiag: () => ({   // 2.1 R02/R04 只读观测：引擎记账/快照/资格（验收与回归测试用，生产加载方不消费）
+      snapshot: themeEngineCache.snapshot ? { mtimeMs: themeEngineCache.snapshot.mtimeMs, size: themeEngineCache.snapshot.size } : null,
+      windows: Array.from(themeEngineState, ([id, e]) => ({ id, appliedMtime: e.appliedMtime, appliedSize: e.appliedSize,
+        pending: !!e.pending, failCount: e.failCount || 0 })),
+    }),
     handlePayload, maybeSpawn, isRemoteSid,   // 常驻查询泵：内核留的是同名转发函数
     remoteSids: () => pumpSync("remoteSids"), pendingSids: () => pumpSync("pendingSids"),   // 活的 Map（在 stats-pump 域里）
     targetByIdentity: () => pumpSync("targetByIdentity"),

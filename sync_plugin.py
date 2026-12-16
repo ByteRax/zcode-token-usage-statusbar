@@ -126,9 +126,11 @@ RELEASE_ZIP_FILES = tuple(sorted((
 
 
 def _load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    """2.1 A07-02：compile 已读字节执行，绕开 SourceFileLoader 的 __pycache__ 预置读通道
+    （与 deploy_hot/_module_from_verified_source 同一纪律；构建器输出经 pyc 中毒无转换验证入库）。"""
+    code = compile(Path(path).read_bytes(), str(path), "exec")
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+    exec(code, mod.__dict__)
     return mod
 
 

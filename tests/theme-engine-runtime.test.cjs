@@ -252,3 +252,62 @@ test("dockSnow, sleighRelease, bell, blizzard burst and hung-gift growth without
   // After 65s of running, trees in buddies mode are NOT wiped by legacy 15s treeDrop
   assert.equal(sim.snapshot().treeDrop, null);
 });
+
+test("A04-01 contextlost 经 canvas DOM 事件接线：计数与事件真实（旧实现 renderer.on 死代码）", async () => {
+  const engine = loadEngine();
+  const canvasListeners = new Map();
+  const fakePixi = {
+    RendererType: { WEBGL: 1 },
+    Container: class { constructor() { this.children = []; } addChild(c) { this.children.push(c); } },
+    Application: class {
+      constructor() {
+        this.ticker = { stop() {} };
+        this.stage = new fakePixi.Container();
+        this.canvas = { style: {}, setAttribute() {}, parentNode: null,
+          addEventListener(n, fn) { if (!canvasListeners.has(n)) canvasListeners.set(n, []); canvasListeners.get(n).push(fn); } };
+        this.renderer = { type: 1, on() {}, resize() {} };
+      }
+      async init() {}
+      render() {}
+      destroy() {}
+    }
+  };
+  const root = { clientWidth: 800, clientHeight: 600, appendChild() {} };
+  const win = { innerWidth: 800, innerHeight: 600, devicePixelRatio: 2, addEventListener() {}, removeEventListener() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {} };
+  const doc = { visibilityState: "visible", addEventListener() {}, removeEventListener() {}, createElement() { return { getContext: () => ({}) }; } };
+  const rt = engine.raxCreateFxRuntime({ window: win, document: doc, root, Pixi: fakePixi, quality: "high" });
+  assert.equal(await rt.mount(), true);
+  assert.equal(rt.getStatus().contextLost, 0);
+  const lost = canvasListeners.get("webglcontextlost") || [], restored = canvasListeners.get("webglcontextrestored") || [];
+  assert.ok(lost.length >= 1 && restored.length >= 1, "canvas DOM webglcontextlost/restored 已接线");
+  let lostEvents = 0, restoredEvents = 0;
+  rt.events.on("contextlost", () => lostEvents++);
+  rt.events.on("contextrestored", () => restoredEvents++);
+  lost[0]({ preventDefault() {} });
+  assert.equal(rt.getStatus().contextLost, 1, "丢失计数真实（诊断不再恒零）");
+  assert.equal(rt.getStatus().contextLostNow, true);
+  assert.equal(lostEvents, 1);
+  restored[0]();
+  assert.equal(rt.getStatus().contextLostNow, false);
+  assert.equal(rt.getStatus().contextRestored, 1, "恢复计数真实");
+  assert.equal(restoredEvents, 1);
+  rt.dispose();
+});
+
+test("A04-03 地板档长帧积压清零：恢复爬档后不再被积压计数立即打回", () => {
+  const engine = loadEngine();
+  const q = engine.raxCreateQuality({ level: "high" });
+  /* 压力压到地板 low：每 3 长帧降一档，high→medium→low 后长帧继续来 */
+  for (let i = 0; i < 9; i++) q.observe(80);   // 9 长帧：降到 low（消耗 3+3）
+  assert.equal(q.level, "low");
+  for (let i = 0; i < 200; i++) q.observe(80);  // 地板档持续压力：旧实现长帧无界累积（~206）
+  assert.equal(q.level, "low", "地板档不再下降");
+  /* 压力结束：180 好帧爬回 medium；旧实现此时 longFrames 仍 ≈33，medium 的首个长帧立即打回 low */
+  for (let i = 0; i < 180; i++) q.observe(16);
+  assert.equal(q.level, "medium", "恢复爬档到 medium");
+  q.observe(60);   // 恢复期单个长帧（爬档瞬时抖动）
+  assert.notEqual(q.level, "low", "积压已清零：单长帧不弹回低档");
+  /* 真实持续压力仍会正常降档（迟滞语义不变） */
+  for (let i = 0; i < 3; i++) q.observe(80);
+  assert.equal(q.level, "low", "3 连长帧照常降档");
+});

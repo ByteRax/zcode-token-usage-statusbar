@@ -2919,7 +2919,9 @@ const overlayWindow = (h, { failFirst = false } = {}) => {
   let failNext = failFirst;
   wc.executeJavaScript = async (js) => {
     const text = String(js);
-    if (text.includes("//# sourceURL=zusage-overlay.js")) {
+    /* 记录两类注入事务：核心串（sourceURL 标记）与懒加载的 theme-engine.js 本体
+     * （Theme Engine 2.0 起引擎不再拼进核心串，而是独立事务；尾部 window.RaxThemeEngine 导出是它的指纹）。 */
+    if (text.includes("//# sourceURL=zusage-overlay.js") || text.includes("window.RaxThemeEngine = {")) {
       transfers.push(text);
       if (failNext) { failNext = false; throw new Error("injection failed"); }
     }
@@ -2968,24 +2970,39 @@ test("[overlay] a hot reload (reload=true) always transfers, even for a document
   assert.ok(w.transfers[1].includes("__zusageDispose"), "热更带清理前缀");
 });
 
-test("[theme] the transfer carries the theme engine ahead of the overlay, an engine change re-injects, and the capability flag follows the domain", async (t) => {
+test("[theme] native cold runs zero engine code; a saved snowtale gets a separate engine transaction after core; an engine change hot-swaps the engine only", async (t) => {
   const engine = mainRuntime.readRuntimeModule("theme-engine.js"), overlay = mainRuntime.readRuntimeModule("overlay.js");
   const h = harness(t);
   assert.equal(h.group("theme").state, "ACTIVE");
   const w = overlayWindow(h);
   w.fire("dom-ready"); await h.flush();
-  const text = w.transfers[0], engineAt = text.indexOf(engine), overlayAt = text.indexOf(overlay);
-  assert.ok(engineAt >= 0, "注入串含 theme-engine.js 全文（缺了它雪景只会静默回落 Canvas2D）");
-  assert.ok(overlayAt >= 0, "注入串含 overlay.js 全文");
-  assert.ok(engineAt < overlayAt, "引擎先于浮层：zuThemeSnowProvider 挂载时读得到 window.RaxThemeEngine");
+  /* native（缺省配置）：核心串不含引擎全文，引擎零读取零传输（G1/T012：native 冷启动零主题执行）。 */
+  assert.equal(w.transfers.length, 1, "native 冷启动只有核心一串");
+  assert.ok(!w.transfers[0].includes(engine), "native 不传输 theme-engine.js");
+  assert.ok(w.transfers[0].includes(overlay), "核心串含 overlay.js 全文");
   assert.deepEqual(w.wc.stateFrames[w.wc.stateFrames.length - 1].themeEngine, { protocol: 1 }, "主题域在用：状态帧带能力标记");
-  h.state.mtimes[path.join(RT, "theme-engine.js")] = 9;   // 引擎文件 mtime 变了：与 overlay 同一热更节拍
+  /* 保存 SnowTale 的第二个窗口：核心事务先行（先 ready），引擎作为独立事务随后单独传输。 */
+  const snowDoc = Object.assign(require(path.join(mainRuntime.ROOT, "theme-contract.cjs")).zuThemeConfigContract().defaults(), { activeThemeId: "builtin.snowtale" });
+  const snow = harness(t, { themeStore: { get: () => ({ ok: true, doc: snowDoc }), apply: async () => ({ ok: false, error: "unavailable" }), stats: async () => ({ ok: false, error: "unavailable" }) } });
+  const s = overlayWindow(snow);
+  s.fire("dom-ready"); await snow.flush();
+  assert.equal(s.transfers.length, 2, "SnowTale：核心串之后引擎单独一串");
+  assert.ok(!s.transfers[0].includes(engine), "核心串（先 ready）不含引擎");
+  assert.ok(s.transfers[1].includes(engine), "第二串是 theme-engine.js 全文");
+  assert.ok(!s.transfers[1].includes(overlay), "引擎串不带 overlay（不重复大脚本注入）");
+  /* 引擎 mtime 变化：只对已注入引擎的窗口重执行引擎本体（IIFE 幂等），native 窗口与核心串零动作。 */
+  h.state.mtimes[path.join(RT, "theme-engine.js")] = 9;   // native 窗口：sent 记录为空，整串不重注
   h.api.hotTickBody(); await h.flush();
-  assert.equal(w.transfers.length, 2, "引擎变更同样触发重注入");
-  assert.ok(w.transfers[1].includes(engine), "热更注入串照带引擎");
+  assert.equal(w.transfers.length, 1, "引擎变更不触发 native 窗口重注入");
+  snow.state.mtimes[path.join(RT, "theme-engine.js")] = 11;
+  snow.api.hotTickBody(); await snow.flush();
+  assert.equal(s.transfers.length, 3, "引擎变更触发引擎单独热换");
+  assert.ok(s.transfers[2].includes(engine), "热换串是引擎本体");
+  assert.ok(!s.transfers[2].includes(overlay), "引擎热换不重注 overlay");
+  /* 主题域缺席：不广告能力；native 配置下引擎依旧零传输。 */
   const missing = harness(t, { domains: { "domain-theme.cjs": null } });
   const m = overlayWindow(missing);
   m.fire("dom-ready"); await missing.flush();
   assert.equal(m.wc.stateFrames[m.wc.stateFrames.length - 1].themeEngine, undefined, "主题域缺席：不广告能力，浮层保持零动作");
-  assert.ok(m.transfers[0].includes(engine), "域缺席不影响引擎文件随浮层传输");
+  assert.ok(!m.transfers[0].includes(engine), "域缺席且 native：引擎零传输");
 });

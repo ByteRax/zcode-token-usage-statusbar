@@ -40288,6 +40288,16 @@ var zuPetCompanion = (function () {
     zuPicoRestoreAll();
     try { var s = document.getElementById("zu-pico-style"); if (s && s.parentElement) s.parentElement.removeChild(s); } catch (e) { }
   }
+/*!
+@license Third-party notice (Lucide icon geometry data):
+the lucide path/circle data in ZU_PICO_LUCIDE below is extracted verbatim from
+lucide-static 1.84.0 <https://github.com/lucide-icons/lucide> (193 icons).
+ISC License — Copyright (c) for portions of Lucide are held by Lucide Contributors
+and the original Lucide authors (see THIRD_PARTY_NOTICES.md of the source
+repository for the full ISC text and provenance). This legal comment survives
+scripts/js_strip_comments.py so the license ships with every distributed copy.
+*/
+
   
 
 
@@ -60693,17 +60703,7 @@ function zuThemeCenterHtml(L, scope) {
     '<p data-theme-card="builtin.snowtale">' + thumbnail(true) + 'SnowTale · ' + L("冬日物语", "Winter story") + ' <span data-theme-current="builtin.snowtale"></span> <span data-theme-card-actions><button type="button" data-theme-action="snow">' + L("应用主题", "Apply theme") + '</button>' +
     '<button type="button" role="tab" id="' + idBase + '-tab-custom" aria-controls="' + idBase + '-pane-custom" data-theme-tab="custom">' + L("自定义设置", "Customize") + '</button></span></p>' +
     '<p class="pnote" data-theme-availability></p></div>' +
-    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p><p class="cap">' + L("场景预览", "Scene preview") + '</p><div class="zu-theme-preview" data-theme-preview aria-label="' + L("场景静态预览", "Static scene preview") + '" role="img"></div><p class="pnote" data-theme-preview-status>' + L("静态预览；修改仅保存在草稿中。", "Static preview; changes remain in the draft.") + '</p>' +
-    '<div role="group" aria-label="' + L("场景预设", "Scene presets") + '"><button type="button" data-theme-preset="winter">' + L("冬日", "Winter") + '</button> <button type="button" data-theme-preset="christmas">' + L("圣诞", "Christmas") + '</button></div>' +
-    '<div role="group" aria-label="' + L("预览操作", "Preview actions") + '">' +
-    '<button type="button" data-theme-action="ball">' + L("生成雪球", "Create snowball") + '</button>' +
-    '<button type="button" data-theme-action="snowman">' + L("堆个雪人", "Build a snowman") + '</button>' +
-    '<button type="button" data-theme-action="blizzard">' + L("暴雪爆发", "Blizzard burst") + '</button>' +
-    '<button type="button" data-theme-action="plow">' + L("立即铲雪", "Clear snow now") + '</button>' +
-    '<button type="button" data-theme-action="tree-add">' + L("加树", "Add tree") + '</button>' +
-    '<button type="button" data-theme-action="tree-clear">' + L("清除树", "Clear trees") + '</button>' +
-    '<button type="button" data-theme-action="sleigh">' + L("放飞雪橇", "Release sleigh") + '</button>' +
-    '<button type="button" data-theme-action="scene-reset">' + L("重置场景", "Reset scene") + '</button></div>' +
+    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden>' +
     groupRows(fields) +
     
 
@@ -60745,8 +60745,6 @@ function zuThemeCreateCenter(opts) {
   }
   var tabs = ["library", "custom"], numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
     "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
-  var presets = { winter: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: false, sleigh: false, gifts: false },
-    christmas: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: true, sleigh: true, gifts: true } };
   function ready() { try { return typeof opts.isSnowReady === "function" && opts.isSnowReady() === true; } catch (e) { return false; } }
   function safeSnapshot() { try { return client.snapshot(); } catch (e) { return null; } }
   function diagnostics() {
@@ -60755,12 +60753,20 @@ function zuThemeCreateCenter(opts) {
     try { info = opts.diagnostics && opts.diagnostics(); } catch (error) { info = null; }
     var unknown = L("未知", "Unknown");
     function name(id) { return id === "builtin.native" ? L("原生", "Native") : id === "builtin.snowtale" ? "SnowTale" : unknown; }
-    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", preview: L("预览", "Preview"), pc4: "PC4", other: L("其他应用层", "Other layer") };
+    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", pc4: "PC4", other: L("其他应用层", "Other layer") };
     var external = { none: L("未检测到", "Not detected"), detected: L("检测到配色", "Palette detected"), possible_conflict: L("前景冲突，已让出", "Foreground conflict; yielded") };
     var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
       hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
       budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
-      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"), budget_long_frame: L("性能降级", "Performance degraded") };
+      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"),
+       
+      engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
+      context_lost_timeout: L("GPU 上下文丢失，已回退兼容模式", "GPU context lost; fell back"), resume_refused: L("后端拒绝恢复，已重挂", "Backend refused resume; remounted"),
+      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted"),
+      host_changed: L("宿主视图已切换", "Host view changed"), host_unavailable: L("宿主视图暂不可用", "Host view unavailable"),
+      invalid_config: L("配置无效，已回退默认", "Invalid config; defaults restored"), lease_release_failed: L("前景释放失败，已重挂", "Foreground release failed; remounted"),
+      revision_conflict: L("配置版本冲突，已重载", "Config revision conflict; reloaded"), superseded: L("被新配置取代", "Superseded by newer config"),
+      revoked: L("场景被重置", "Scene reset") };
     note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
       L("已选择：", "Selected: ") + name(info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? name(info.effective) : L("未运行", "Inactive")) +
       L(" · 前景：", " · Foreground: ") + (Object.hasOwn(owners, info.owner) ? owners[info.owner] : unknown) + L(" · 减少动效：", " · Reduced motion: ") +
@@ -60796,11 +60802,6 @@ function zuThemeCreateCenter(opts) {
       button.setAttribute("aria-selected", selected ? "true" : "false"); button.tabIndex = selected ? 0 : -1; button.disabled = !usable;
     });
     root.querySelectorAll("[data-theme-pane]").forEach(function (pane) { pane.hidden = !usable || pane.getAttribute("data-theme-pane") !== s.tab; });
-    root.querySelectorAll("[data-theme-preset]").forEach(function (button) {
-      var preset = presets[button.getAttribute("data-theme-preset")];
-      button.disabled = !usable || s.pending || !preset;
-      button.setAttribute("aria-pressed", usable && preset && Object.keys(preset).every(function (key) { return values[key] === preset[key]; }) ? "true" : "false");
-    });
     root.querySelectorAll("[data-theme-field]").forEach(function (input) {
       var key = input.getAttribute("data-theme-field"), value = usable ? (key === "quality" ? s.draft.runtime.quality : values[key]) : null;
       if (usable) {
@@ -60871,9 +60872,9 @@ function zuThemeCreateCenter(opts) {
     if (draft.update(s.draft)) draft.apply();
   }
   function click(event) {
-    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action],[data-theme-preset]") : null;
+    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action]") : null;
     if (!target || !root.contains(target) || target.disabled) return;
-    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action"), preset = presets[target.getAttribute("data-theme-preset")];
+    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action");
     if (tab) { draft.setTab(tab); return; }
     if (action === "stats-clear" || action === "stats-confirm") {
       var confirmButton = root.querySelector('[data-theme-action="stats-confirm"]');
@@ -60882,18 +60883,7 @@ function zuThemeCreateCenter(opts) {
       if (!confirmButton.hidden) { confirmButton.hidden = true; loadStats(true); }
       return;
     }
-    if (preset) {
-      var s = draft.state();
-      if (s.open && !s.pending) { Object.keys(preset).forEach(function (key) { s.draft.packSettings["builtin.snowtale"][key] = preset[key]; }); draft.update(s.draft); }
-      return;
-    }
-    if (["ball", "snowman", "blizzard", "plow", "tree-add", "tree-clear", "sleigh", "scene-reset"].indexOf(action) >= 0) {
-      var editor = draft.state();
-      if (!editor.open || editor.conflict || editor.tab !== "custom") return;
-      if (action === "scene-reset") { if (opts.onPreviewDraft) opts.onPreviewDraft(editor.draft); }
-      else if (opts.onPreviewAction) opts.onPreviewAction(action);
-    }
-    else if (action === "native") activateTheme("builtin.native");
+    if (action === "native") activateTheme("builtin.native");
     else if (action === "snow") activateTheme("builtin.snowtale");
     else if (action === "apply") draft.apply();
     else if (action === "rebase") draft.rebase();
@@ -60948,8 +60938,7 @@ function zuThemeCreateCenter(opts) {
   function open() {
     if (opened) return false;
     opened = true;
-    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync,
-      onPreviewDraft: opts.onPreviewDraft, onPreviewPark: opts.onPreviewPark, onPreviewDispose: opts.onPreviewDispose });
+    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync });
     bind();
     if (!draft.begin()) {
       try { waiting = client.subscribe(function () {
@@ -60975,10 +60964,7 @@ function zuThemeCreateCenter(opts) {
   }
   function rebind(nextRoot) {
     if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false;
-    if (typeof opts.onPreviewPark === "function") opts.onPreviewPark();
     unbind(); root = nextRoot; showingStats = false; statsTicket++; bind(); sync();
-    var current = draft && draft.state();
-    if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
     return true;
   }
    
@@ -61025,10 +61011,23 @@ function zuThemeCreateClient(opts) {
     if (disposed || !started || !available()) { if (done) done({ ok: false, error: "unavailable" }); return; }
     var entry = { id: "", settled: false };
     pending.push(entry);
+    
+
+
+    var watchdog = setTimer ? setTimer(function () {
+      if (entry.settled) return;
+      entry.settled = true;
+      var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
+      if (done) done({ ok: false, error: "receipt_timeout" });
+    }, 60000) : null;
+    var disarmWatchdog = function () {
+      if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
+    };
     try {
       entry.id = request(action, payload, function (result) {
         if (entry.settled) return;
         entry.settled = true;
+        disarmWatchdog();
         var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
         if (disposed) return;
         if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
@@ -61105,13 +61104,22 @@ function zuThemeCreateClient(opts) {
       });
     } else if (action === "add") {
       var payload = admissions.has(batch) ? Object.assign({}, batch, { generation: admissions.get(batch) }) : batch;
-      send("theme-stats-add", { protocol: 1, batch: payload }, done);
+      send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
+        
+
+
+        if (result && result.error === "expired_source") admissions.delete(batch);
+        done(result);
+      });
     }
     else if (action === "get") send("theme-stats-get", { protocol: 1 }, done);
     else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
     else done({ ok: false, error: "invalid_request" });
   }
-  return { start: start, apply: apply, stats: stats, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
+  
+
+  function requestEngine(done) { send("theme-engine-load", { protocol: 1 }, done); }
+  return { start: start, apply: apply, stats: stats, requestEngine: requestEngine, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
 }
 
 var zuThemeClient = null;
@@ -61138,8 +61146,8 @@ function zuThemeBoot() {
   if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function" || typeof zuThemeConfigContract !== "function") return;
   zuThemeClient = zuThemeCreateClient({ target: window, contract: zuThemeConfigContract(), request: pluginRequest,
     forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null,
-    setTimeout: function (fn, ms) { return window.setTimeout(fn, ms); },
-    clearTimeout: function (id) { window.clearTimeout(id); },
+    setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; },
+    clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); },
     isAvailable: function () { return !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 1); } });
   zuThemeClient.start();
   if (typeof zuThemeConnectDocument === "function" && typeof document !== "undefined") {
@@ -61257,6 +61265,9 @@ function zuThemeCreateCoordinator(opts) {
     if (disposed || ticket !== epoch) return;
     try { runtime.shutdown("watch_unavailable"); } catch (e) {   }
     if (watch) { var old = watch; watch = null; try { old.dispose(); } catch (e) {   } }
+     
+    if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) { } retryTimer = null; }
+    retryAttempts = Math.max(0, retryAttempts - 0);   
     retryHost(ticket);
   }
   function update(doc) {
@@ -61316,7 +61327,13 @@ function zuThemeCreateCoordinator(opts) {
       });
       if (!candidate || typeof candidate.start !== "function" || typeof candidate.invalidate !== "function" || typeof candidate.dispose !== "function") throw new Error("invalid watcher");
       watch = candidate;
-      if (!watch.start()) { stop("watch_unavailable"); }
+      
+
+      if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) { } retryTimer = null; }
+      
+
+
+      if (!watch.start()) { scheduleRetry(ticket); }
     } catch (e) {
       if (candidate && candidate !== watch && typeof candidate.dispose === "function") { try { candidate.dispose(); } catch (ignored) { } }
       scheduleRetry(ticket);
@@ -61502,7 +61519,8 @@ function zuThemeConnectDocument(client, doc, win, generation) {
     return current(generation) && !!activeWatch && !!verifiedHost &&
       doc.visibilityState === "visible" && reader.isCurrent(verifiedHost);
   }, function () { activeWatch.invalidate("budget_probe", false); });
-  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto) : null;
+  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto, null,
+    { setTimeout: function (fn, ms) { return win.setTimeout(fn, ms); }, clearTimeout: function (id) { win.clearTimeout(id); } }) : null;
   var snow = zuThemeSnowProvider({ document: doc, window: win, rng: Math.random,
     statistics: statistics,
     onBudget: function (budget) { if (budget.frames > 0) lastBudget = budget; },
@@ -61517,6 +61535,12 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       if (invalidation) throw new Error("duplicate interaction owner");
       invalidation = callback;
       return function () { if (invalidation === callback) invalidation = null; };
+    },
+    
+
+    requestThemeEngine: function (done) {
+      if (!client || typeof client.requestEngine !== "function") { done({ ok: false, error: "unavailable" }); return; }
+      client.requestEngine(done);
     } });
   if (!registry.register(zuThemeNativeProvider()).ok || !registry.register(snow).ok) return null;
   registry.freeze();
@@ -61538,6 +61562,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
 
 
 
+
         if (invalidation && reason === "detached") invalidation();
         callbacks.onUnsafe(reason);
         if (activeWatch === watch && current(generation) && doc.visibilityState !== "visible") {
@@ -61547,8 +61572,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       onStopped: callbacks.onStopped, onSnapshot: function (result) {
         if (activeWatch !== watch || !current(generation)) return;
         var covered = !!result && !result.ok && ["covered", "blur", "hidden"].indexOf(result.reason) >= 0;
-        var editor = covered && result.editorVisible === true && doc.visibilityState === "visible";
-        zuThemeEnvSetCovered(generation, covered, editor);
+        zuThemeEnvSetCovered(generation, covered);
         var previous = verifiedHost;
         verifiedHost = result && result.ok ? result.snapshot : null;
         if (!verifiedHost || (previous && previous.rev !== verifiedHost.rev)) recovery.park();
@@ -61600,11 +61624,15 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       result.effective = "builtin.native"; result.reason = "native";
     }
     result.lastBudget = lastBudget ? Object.assign({}, lastBudget) : null;
+    
+
+
+    result.protectedTruncated = verifiedHost ? verifiedHost.protectedTruncated === true : null;
     result.external = zuThemeExternalState(doc, win);
     result.owner = "none";
     if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder) {
       var holder = PC4_ENV_FX_SLOT.holder;
-      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = holder.owner === "theme.preview" ? "preview" : "theme";
+      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = "theme";
       else result.owner = typeof zuMascotEnvFx !== "undefined" && holder === zuMascotEnvFx ? "pc4" : "other";
     }
     result.reduceMotion = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)").matches : null;
@@ -61643,23 +61671,12 @@ function zuThemeCreateDraft(opts) {
     }
     return same(original, local) ? latest : local;
   }
-  function preview(name, value) { try { if (typeof opts[name] === "function") opts[name](value); } catch (e) { } }
   function state() {
     if (!open) return { open: false };
     return { open: true, tab: tab, baseRevision: baseRevision, verified: clone(verified), draft: clone(draft),
       dirty: !same(draft, candidate(verified)), conflict: conflict, pending: pending, error: error };
   }
-  var previewed = null;
   function notify() {
-    if (open && tab === "custom" && !conflict) {
-      if (!same(previewed, draft)) {
-        previewed = clone(draft);
-        preview("onPreviewDraft", clone(draft));
-      }
-    } else if (previewed) {
-      previewed = null;
-      if (open) preview("onPreviewPark");
-    }
     try { if (typeof opts.onChange === "function") opts.onChange(state()); } catch (e) { }
   }
   function receive(doc) {
@@ -61745,7 +61762,7 @@ function zuThemeCreateDraft(opts) {
     open = false; epoch++;
     if (unsubscribe) { try { unsubscribe(); } catch (e) { } }
     unsubscribe = null; verified = null; base = null; draft = null; pending = false; conflict = false;
-    preview("onPreviewDispose"); notify();
+    notify();
   }
   return { begin: begin, update: update, setTab: setTab, rebase: rebase, apply: apply, close: close, state: state };
 }
@@ -61760,6 +61777,7 @@ function zuThemeCreatePixiRenderer(opts) {
   if (!engine || typeof engine.createThemeFxRuntime !== "function" || typeof engine.createSnowTaleScene !== "function" ||
       !pixi || !pixi.Application) return null;
   var runtime = null, scene = null, bindings = [], disposed = false, mounted = false, hostSnap = null;
+  var lostTimer = null;    
   var quality = opts.quality === "eco" ? "low" : "high";
   var tiers = { off: {}, low: { particles: 80 }, medium: { particles: 250 }, high: { particles: 340 }, ultra: { particles: 800 } };
   function unbind() {
@@ -61773,6 +61791,8 @@ function zuThemeCreatePixiRenderer(opts) {
   }
   var api = {
     kind: "pixi",
+     
+    __zuEngineBuild: (engine && engine.__build) || "",
     get ready() { return mounted && !disposed; },
     get status() { return ZU_THEME_ENGINE.status; },
     get canvas() { return runtime && runtime.renderer ? runtime.renderer.canvas : null; },
@@ -61797,14 +61817,55 @@ function zuThemeCreatePixiRenderer(opts) {
           Pixi: pixi, document: doc, simulation: opts.simulation, host: host
         });
         runtime.setScene(scene);
-        var ok = await runtime.mount();
-        if (!ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
-          try { win.__raxDiag = { stage: "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+        
+
+
+        var ok = await Promise.race([
+          runtime.mount(),
+          new Promise(function (resolve) {
+            if (typeof opts.window.setTimeout === "function") opts.window.setTimeout(function () { resolve("timeout"); }, 15000);
+            else resolve(false);
+          }),
+        ]);
+        if (ok === "timeout" || !ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
+           
+          ZU_THEME_ENGINE.failures++;
+          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null, failures: ZU_THEME_ENGINE.failures }; } catch (err) { }
           api.dispose();
           return false;
         }
-        var onVis = function () { if (doc.visibilityState !== "visible") fault("host_changed"); };
+        
+
+        var onVis = function () {
+          if (disposed) return;
+          if (doc.visibilityState === "visible") { try { runtime.resume("visible"); } catch (e) { } }
+          else { try { runtime.pause("hidden"); } catch (e) { } }
+        };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
+        
+
+
+
+        var bus = runtime.events && typeof runtime.events.on === "function" ? runtime.events : null;   
+        var offContextLost = bus ? bus.on("contextlost", function () {
+          if (disposed) return;
+          try { runtime.pause("context_lost"); } catch (e) { }
+          if (lostTimer === null && typeof opts.window.setTimeout === "function") {
+            lostTimer = opts.window.setTimeout(function () {
+              lostTimer = null;
+              if (disposed) return;
+              try { ZU_THEME_ENGINE.contextLostCooldownUntil = Date.now() + 60000; } catch (err) { }
+              fault("context_lost_timeout");
+            }, 20000);
+          }
+        }) : null;
+        var offContextRestored = bus ? bus.on("contextrestored", function () {
+          if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
+          if (disposed) return;
+          try { runtime.resume("context_restored"); } catch (e) { }
+        }) : null;
+        if (typeof offContextLost === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextLost);
+        if (typeof offContextRestored === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextRestored);
         if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
         ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
         try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
@@ -61868,24 +61929,44 @@ function zuThemeCreatePixiRenderer(opts) {
     diagnostics: function () {
       var st = runtime ? runtime.getStatus() : { frames: 0 };
       var snap = opts.simulation && opts.simulation.snapshot ? opts.simulation.snapshot() : { flakes: [], balls: [], snowmen: [] };
+      
+
+      var canvas = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      var regions = 0;
+      if (hostSnap && Array.isArray(hostSnap.surfaces)) regions = hostSnap.surfaces.length;
+      
+
+      var lostNow = st.contextLostNow === true || st.contextLost === true;
+      var lostCount = typeof st.contextLost === "number" ? st.contextLost : (st.contextLost === true ? 1 : 0);
       return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
-        objects: snap.balls.length + snap.snowmen.length, backingPixels: 0, regions: 0,
+        objects: snap.balls.length + snap.snowmen.length,
+        backingPixels: canvas ? (canvas.width * canvas.height) : 0, regions: regions,
+        contextLost: lostNow || lostCount > 0, contextLostNow: lostNow,
+        contextLostCount: lostCount, contextRestoredCount: st.contextRestored || 0,
+        lastContextReason: st.lastContextReason || null,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {
       if (disposed) return;
       disposed = true; mounted = false;
+      if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
       unbind();
       try { if (runtime) runtime.dispose(); } catch (e) { }
-      if (ZU_THEME_ENGINE.runtime === runtime) ZU_THEME_ENGINE.runtime = null;
-      if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
       
 
-      ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
-        try { delete win[key]; } catch (e) { }
-      });
+
+      var owns = runtime !== null ? ZU_THEME_ENGINE.runtime === runtime : ZU_THEME_ENGINE.runtime === null;
+      if (owns) ZU_THEME_ENGINE.runtime = null;
+      if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
+      if (owns) {
+        
+
+        ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
+          try { delete win[key]; } catch (e) { }
+        });
+        ZU_THEME_ENGINE.status = "disposed";
+      }
       runtime = null; scene = null;
-      ZU_THEME_ENGINE.status = "disposed";
     }
   };
   return api;
@@ -61893,6 +61974,11 @@ function zuThemeCreatePixiRenderer(opts) {
 
 function zuThemeCreateEngineRenderer(opts) {
   if (opts.quality === "eco" || opts.preview === true) return null;
+  
+
+  try {
+    if (ZU_THEME_ENGINE.contextLostCooldownUntil && Date.now() < ZU_THEME_ENGINE.contextLostCooldownUntil) return null;
+  } catch (e) { }
   try {
     var r = zuThemeCreatePixiRenderer(opts);
     if (!r) return null;
@@ -61901,7 +61987,7 @@ function zuThemeCreateEngineRenderer(opts) {
   } catch (e) { return null; }
 }
  
-var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false, editorVisible: false };
+var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false };
 
 
 
@@ -61947,12 +62033,11 @@ function zuThemeEnvAcquire(owner, generation, revoke) {
   if (typeof owner !== "string" || !owner || typeof MY_GEN !== "number" || generation !== MY_GEN ||
       (typeof stale === "function" && stale())) return { ok: false, reason: "stale_generation" };
   if (typeof revoke !== "function") return { ok: false, reason: "invalid_request" };
-  if (ZU_THEME_ENV_GUARD.covered && !(owner === "theme.preview" && ZU_THEME_ENV_GUARD.editorVisible)) return { ok: false, reason: "covered" };
+  if (ZU_THEME_ENV_GUARD.covered) return { ok: false, reason: "covered" };
   if (ZU_THEME_ENV_GUARD.lease) return { ok: false, reason: "lease_busy" };
   if (typeof PC4_ENV_FX_SLOT === "undefined" || !PC4_ENV_FX_SLOT) return { ok: false, reason: "unavailable" };
   var holder = PC4_ENV_FX_SLOT.holder;
   if (holder) {
-    if (owner === "theme.preview") return { ok: false, reason: "lease_busy" };
     try {
       if (typeof zuMascotEnvFx === "undefined" || !zuMascotEnvFx || typeof zuMascotEnvFx.ownsSlot !== "function" ||
           !zuMascotEnvFx.ownsSlot() || typeof zuMascotEnvFxDispose !== "function") return { ok: false, reason: "lease_busy" };
@@ -61973,10 +62058,9 @@ function zuThemeEnvRelease(token) {
   if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder === token) PC4_ENV_FX_SLOT.holder = null;
   return true;
 }
-function zuThemeEnvSetCovered(generation, covered, editorVisible) {
+function zuThemeEnvSetCovered(generation, covered) {
   if (typeof MY_GEN !== "number" || generation !== MY_GEN || (typeof stale === "function" && stale()) || typeof covered !== "boolean") return false;
   ZU_THEME_ENV_GUARD.covered = covered;
-  ZU_THEME_ENV_GUARD.editorVisible = covered && editorVisible === true;
   
 
 
@@ -61995,7 +62079,6 @@ function zuThemeEnvDispose() {
     if (ZU_THEME_ENV_GUARD.lease) return false;
   }
   ZU_THEME_ENV_GUARD.covered = false;
-  ZU_THEME_ENV_GUARD.editorVisible = false;
   return true;
 }
 function zuThemeProductionBroker() {
@@ -62014,10 +62097,79 @@ function zuThemeCreateHostWatch(opts) {
   var doc = opts.document, win = opts.window, reader = opts.reader, roots = opts.roots;
   var started = false, disposed = false, focused = false, frame = null, frameEpoch = 0, mutation = null, resize = null, bindings = [], ancestry = [];
   var externalObserver = null;
+  var resizeObserved = [];
   
 
 
-  var STRUCTURE_MIN_INTERVAL_MS = 100, lastStructureAt = -Infinity, structureTimer = null, structureTicket = 0;
+
+  var structureResyncPending = false;
+  function syncResizeTargets() {
+    structureResyncPending = false;
+    if (!resize) return;
+    for (var ri = 0; ri < roots.length; ri++) {
+      var rNode = roots[ri];
+      if (!rNode || typeof rNode.querySelectorAll !== "function") continue;
+      var extras = rNode.querySelectorAll('[data-v4-composer-dock-content="true"],[data-composer-layout],[data-status-capsule="git"]');
+      for (var ei = 0; ei < extras.length && ei < 16; ei++) {
+        if (resizeObserved.indexOf(extras[ei]) < 0) {
+          try { resize.observe(extras[ei]); resizeObserved.push(extras[ei]); } catch (err) { }
+        }
+      }
+    }
+  }
+  function pruneResizeTargets() {
+    for (var i = resizeObserved.length - 1; i >= 0; i--) {
+      if (resizeObserved[i].isConnected !== false) continue;
+      try { resize.unobserve(resizeObserved[i]); } catch (err) { }
+      resizeObserved.splice(i, 1);
+    }
+  }
+  
+
+
+
+
+  var STRUCTURE_MIN_INTERVAL_MS = 100, TEXT_MIN_INTERVAL_MS = 150;
+  var throttle = {
+    structure: { min: STRUCTURE_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 },
+    text: { min: TEXT_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 }
+  };
+  function throttleFire(kind) {
+    var slot = throttle[kind], perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+    var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+    slot.last = later;
+    
+
+
+
+
+    if (doc.visibilityState !== "visible") return;
+    if (kind === "structure") syncResizeTargets();
+    try { reader.invalidate(); } catch (e) { fail(); return; }
+    try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+  }
+   
+  function throttleAbsorb(reason, kind) {
+    var slot = throttle[kind];
+    var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+    var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+    if (typeof win.setTimeout !== "function" || typeof win.clearTimeout !== "function") { slot.last = now; return false; }   
+    if (now - slot.last < slot.min) {
+      if (slot.timer === null) {
+        var ticket = ++slot.ticket;
+        slot.timer = win.setTimeout(function () {
+          slot.timer = null;
+          if (ticket !== slot.ticket || !started || disposed) return;
+          
+
+          throttleFire(kind);
+        }, slot.min - (now - slot.last));
+      }
+      return true;
+    }
+    slot.last = now;
+    return false;
+  }
   function watchExternal() {
     if (!externalObserver) return;
     externalObserver.disconnect();
@@ -62037,7 +62189,11 @@ function zuThemeCreateHostWatch(opts) {
     disposed = true; started = false;
     frameEpoch++;
     if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
-    if (structureTimer !== null) { try { win.clearTimeout(structureTimer); } catch (e) { } structureTimer = null; }
+    Object.keys(throttle).forEach(function (kind) {
+      var slot = throttle[kind];
+      if (slot.timer !== null) { try { win.clearTimeout(slot.timer); } catch (e) { } slot.timer = null; }
+      slot.ticket++;
+    });
     if (mutation) { try { mutation.disconnect(); } catch (e) { } mutation = null; }
     if (externalObserver) { try { externalObserver.disconnect(); } catch (error) { } externalObserver = null; }
     if (resize) { try { resize.disconnect(); } catch (e) { } resize = null; }
@@ -62054,26 +62210,16 @@ function zuThemeCreateHostWatch(opts) {
   function mark(reason, structural) {
     if (!started || disposed) return;
     if (structural && reason === "structure") {
-      var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
-      var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
-      if (now - lastStructureAt < STRUCTURE_MIN_INTERVAL_MS) {
-        if (structureTimer === null) {
-          var sticket = ++structureTicket;
-          structureTimer = win.setTimeout(function () {
-            structureTimer = null;
-            if (sticket !== structureTicket || !started || disposed) return;
-            
-
-            var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
-            lastStructureAt = later;
-            try { reader.invalidate(); } catch (e) { fail(); return; }
-            try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
-          }, STRUCTURE_MIN_INTERVAL_MS - (now - lastStructureAt));
-        }
+      structureResyncPending = true;   
+      if (throttleAbsorb(reason, "structure")) {
         try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
         return;
       }
-      lastStructureAt = now;
+    } else if (reason === "text" && !structural) {
+      
+
+
+      if (throttleAbsorb(reason, "text")) return;
     }
     if (structural) { try { reader.invalidate(); } catch (e) { fail(); return; } }
     if (reason !== "text" || structural || doc.visibilityState !== "visible") {
@@ -62091,6 +62237,7 @@ function zuThemeCreateHostWatch(opts) {
         if (ticket !== frameEpoch) return;
         frame = null;
         if (!started || disposed || doc.visibilityState !== "visible") return;
+        try { pruneResizeTargets(); if (structureResyncPending) syncResizeTargets(); } catch (e) { }
         if (roots.some(function (root, index) {
           if (root.isConnected !== true) return true;
           var parent = root.parentElement, chain = ancestry[index];
@@ -62130,6 +62277,13 @@ function zuThemeCreateHostWatch(opts) {
       bind(win, "resize", function () { mark("resize", false); }, false);
       bind(win, "scroll", function () { mark("scroll", false); }, true);
       
+
+
+      bind(doc, "load", function (event) {
+        var node = event && event.target;
+        if (node && node.tagName === "IMG") mark("structure", true);
+      }, true);
+      
       mutation = new opts.MutationObserver(function (records) {
         
         if (records && records.length) {
@@ -62155,23 +62309,12 @@ function zuThemeCreateHostWatch(opts) {
         if (textOnly) mark("text", false); else mark("structure", true);
       });
       resize = new opts.ResizeObserver(function () { mark("geometry", false); });
-      var resizeObserved = [];
-      function syncResizeTargets() {
-        if (!resize) return;
-        for (var ri = 0; ri < roots.length; ri++) {
-          var rNode = roots[ri];
-          if (!rNode || typeof rNode.querySelectorAll !== "function") continue;
-          var extras = rNode.querySelectorAll('[data-v4-composer-dock-content="true"],[data-composer-layout],[data-status-capsule="git"]');
-          for (var ei = 0; ei < extras.length && ei < 16; ei++) {
-            if (resizeObserved.indexOf(extras[ei]) < 0) {
-              try { resize.observe(extras[ei]); resizeObserved.push(extras[ei]); } catch (err) { }
-            }
-          }
-        }
-      }
       for (var j = 0; j < roots.length; j++) {
         mutation.observe(roots[j], { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "hidden", "open", "role", "aria-modal", "aria-hidden", "data-root-workspace-surface"] });
-        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
+        
+
+
+        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
         resize.observe(roots[j]);
       }
       syncResizeTargets();
@@ -62252,10 +62395,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     }
     var visibleCovers = Array.prototype.filter.call(covers, function (node) { return !parkedSandbox(node) && visible(node); });
     var covered = visibleCovers.length > 0;
-    var editorVisible = covered && visibleCovers.every(function (node) {
-      return typeof node.matches === "function" && node.matches(".zu-settings.open,.zu-settings-backdrop");
-    }) && visibleCovers.some(function (node) { return node.matches(".zu-settings.open") && !!node.querySelector("[data-theme-preview]"); });
-    return { verified: true, mobile: false, covered: covered, editorVisible: editorVisible, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
+    return { verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
       appearance: doc.documentElement.classList.contains("dark") ? "dark" : "light",
       reduceMotion: win.matchMedia("(prefers-reduced-motion: reduce)").matches !== false, busy: busy !== false,
        
@@ -62358,7 +62498,7 @@ function zuThemeHostSnapshot(observation) {
   var viewport = observation.viewport;
   if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) || viewport.width <= 0 || viewport.height <= 0 || !Number.isFinite(viewport.width * viewport.height) ||
       !Number.isSafeInteger(observation.rev) || observation.rev < 0 || !Array.isArray(observation.surfaces) || observation.surfaces.length > 64 ||
-      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 32 ||
+      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 64 ||
       !Array.isArray(observation.capabilities) || observation.capabilities.length > 64 ||
       !observation.capabilities.every(function (value) { return typeof value === "string"; }) ||
       !Array.isArray(observation.channels) || observation.channels.length > 16 ||
@@ -62509,6 +62649,16 @@ function zuThemeHostSnapshot(observation) {
   combined.sort(function (a, b) { return (kindOrder[a.kind] !== undefined ? kindOrder[a.kind] : 2) - (kindOrder[b.kind] !== undefined ? kindOrder[b.kind] : 2); });
   
 
+  if (combined.length > 16) {
+    var capsuleKept = 0, keptRegions = [];
+    for (var ki = 0; ki < combined.length; ki++) {
+      if (combined[ki].kind === "capsule" && ++capsuleKept > 6) continue;
+      keptRegions.push(combined[ki]);
+    }
+    combined = keptRegions;
+  }
+  
+
   var maxRegions = hasLayered ? 16 : 4;
   var availableRegions = combined.length;
   surfaces = combined.slice(0, maxRegions);
@@ -62536,12 +62686,15 @@ function zuThemeHostSnapshot(observation) {
     var svR = Math.min(viewport.width, sv.x + sv.width), svB = Math.min(viewport.height, sv.y + sv.height);
     if (svR > svX && svB > svY) snowViewport = Object.freeze({ x: svX, y: svY, width: svR - svX, height: svB - svY });
   }
+  if (Array.isArray(observation.hardZones) && observation.hardZones.length > 64) return fail("no_surface");    
   var hardZones = freezeRects(observation.hardZones, 64);
   var readingZones = freezeRects(observation.readingZones, 96);
   return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
     appearance: observation.appearance, reduceMotion: observation.reduceMotion !== false,
     busy: observation.busy !== false, viewport: Object.freeze({ width: viewport.width, height: viewport.height }),
-    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions, protectedRects: Object.freeze(protectedRects),
+    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions,
+    protectedTruncated: observation.protectedTruncated === true,
+    protectedRects: Object.freeze(protectedRects),
     snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
     capabilities: Object.freeze(observation.capabilities.slice()), channels: Object.freeze(observation.channels.slice()) }) };
 }
@@ -62550,9 +62703,22 @@ function zuThemeHostSnapshot(observation) {
 
 function zuThemeCreateHostReader(opts) {
   var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "";
+  
+
+
+
+
+  var dirty = true, lastGood = null;
+  
+
+
+
+
+
+
   function invalidate() {
-    tracked.forEach(function (node) { ids.delete(node); });
-    tracked = []; previous = "";
+    previous = "";
+    dirty = true; lastGood = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
   
@@ -62569,9 +62735,14 @@ function zuThemeCreateHostReader(opts) {
           style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
       if (visibleOk && style && style.clipPath && style.clipPath !== "none" && !zuThemeClipLeavesArea(style.clipPath, parent)) visibleOk = false;
       if (clipX || clipY) {
-        var box = parent.getBoundingClientRect();
-        if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
-        if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+        
+
+
+        if (style.display !== "contents") {
+          var box = parent.getBoundingClientRect();
+          if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
+          if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+        }
       }
       parent = parent.parentElement;
     }
@@ -62592,9 +62763,7 @@ function zuThemeCreateHostReader(opts) {
     try {
       var gate = opts.readGate();
       if (!gate || gate.verified !== true) return fail("unverified_view");
-      if (gate.covered === true || gate.modal === true) {
-        var blocked = fail("covered"); blocked.editorVisible = gate.editorVisible === true; return blocked;
-      }
+      if (gate.covered === true || gate.modal === true) return fail("covered");
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
@@ -62604,6 +62773,11 @@ function zuThemeCreateHostReader(opts) {
       if (!timelines.length || timelines.length > 4) return fail("no_surface");
       var surfaces = [], protectedRects = [], seen = [];
       var snowViewport = null, hardZones = [], readingZones = [];
+      
+
+
+
+      var PROTECTED_SOFT_CAP = 40, HARD_ZONE_CAP = 64, protectedTruncated = false;   
       for (var i = 0; i < timelines.length; i++) {
         var timeline = timelines[i];
         if (!visible(timeline)) continue;
@@ -62639,7 +62813,7 @@ function zuThemeCreateHostReader(opts) {
           var box = rect(card), leftEdge = Math.max(area.x, box.x), rightEdge = Math.min(area.x + area.width, box.x + box.width);
           var cardStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(card) : null;
           var cardRadii = zuThemeParseRadii(cardStyle, box.width, box.height);
-          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="v4-queue"]');
+          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="composer-status-row"] .zu-caps [data-zu-key],[data-testid="v4-queue"]');
           if (capsules.length > 32) return fail("no_surface");
           var composerOccluders = [], capsuleEntries = [], minCapTop = box.y;
           for (var c = 0; c < capsules.length; c++) {
@@ -62649,14 +62823,19 @@ function zuThemeCreateHostReader(opts) {
             var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
+            var zuKey = !capId && typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-zu-key") : null;
+            if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");    
             hardZones.push(cap);
-            composerOccluders.push({ role: capId ? ("capsule." + capId) : "queue", x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
+            composerOccluders.push({ role: capId ? ("capsule." + capId) : (zuKey ? "capsule.zu." + zuKey : "queue"), x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
             if (cap.y < minCapTop) minCapTop = cap.y;
-             
-            if (capId === "git") {
+            
+
+
+
+            if (cap.height <= 64 && cap.width >= 24 && cap.width <= 480) {
               if (!ids.has(capsules[c])) { ids.set(capsules[c], ++nextId); tracked.push(capsules[c]); }
               seen.push(capsules[c]);
-              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId });
+              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId || (zuKey ? "zu." + zuKey : "queue") });
             }
           }
           var limit = bounds.x + bounds.width - 16, base = Math.min(bounds.y + bounds.height, win.innerHeight);
@@ -62714,6 +62893,7 @@ function zuThemeCreateHostReader(opts) {
         } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
           visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
         protectedRects.push(hasCard ? box : dock);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");    
         hardZones.push(hasCard ? box : dock);
         var nodes = timeline.querySelectorAll('[data-v4-timeline-message-layer="true"],:is(button,input,textarea,[contenteditable="true"],[role="menu"],[role="toolbar"],a[href]):not([data-v4-timeline-message-layer="true"] *)');
         var inspected = 0;
@@ -62738,7 +62918,10 @@ function zuThemeCreateHostReader(opts) {
                 if (colRect.y + colRect.height > ledgeCapY) {
                   colRect = { x: colRect.x, y: colRect.y, width: colRect.width, height: Math.max(0, ledgeCapY - colRect.y) };
                 }
-                if (colRect.height > 0) protectedRects.push(colRect);
+                if (colRect.height > 0) {
+                  if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(colRect);
+                  else protectedTruncated = true;
+                }
                 
 
                 var addedInner = 0;
@@ -62756,19 +62939,20 @@ function zuThemeCreateHostReader(opts) {
                   }
                 }
                 if (!addedInner && colRect.height > 0 && readingZones.length < 96) readingZones.push(colRect);
-                if (protectedRects.length > 31) return fail("no_surface");
               }
               continue;
             }
           }
           var nr = rect(node);
-          protectedRects.push(nr);
-          if (hardZones.length < 64) hardZones.push(nr);
-          if (protectedRects.length > 31) return fail("no_surface");
+          if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(nr);
+          else protectedTruncated = true;
+          if (hardZones.length < HARD_ZONE_CAP) hardZones.push(nr);
+          else return fail("no_surface");    
         }
         var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
         protectedRects.push(sb);
-        if (hardZones.length < 64) hardZones.push(sb);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");    
+        hardZones.push(sb);
       }
       if (!surfaces.length) return fail("no_surface");
       if (scope === "window") {
@@ -62788,7 +62972,8 @@ function zuThemeCreateHostReader(opts) {
       var observation = { hostId: "zcode", mobile: gate.mobile, visible: doc.visibilityState === "visible", focused: doc.visibilityState === "visible",
         covered: gate.covered, modal: gate.modal, viewKind: gate.viewKind, appearance: gate.appearance,
         reduceMotion: gate.reduceMotion, busy: gate.busy, viewport: { width: win.innerWidth, height: win.innerHeight },
-        surfaces: surfaces, protectedRects: protectedRects, snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
+        surfaces: surfaces, protectedRects: protectedRects, protectedTruncated: protectedTruncated,
+        snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
         capabilities: gate.capabilities, channels: gate.channels };
       
       var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
@@ -62798,10 +62983,15 @@ function zuThemeCreateHostReader(opts) {
       var result = zuThemeHostSnapshot(observation);
       if (!result.ok) return fail(result.reason);
       tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
+      dirty = false; lastGood = { rev: result.snapshot.rev, root: root };
       return result;
     } catch (e) { return fail("no_surface"); }
   }
-  function isCurrent(snapshot) { var result = read(); return !!(result.ok && snapshot && result.snapshot.rev === snapshot.rev); }
+  function isCurrent(snapshot) {
+    if (!snapshot || dirty || !lastGood || lastGood.rev !== snapshot.rev) return false;
+    if (doc.visibilityState !== "visible") return false;
+    return !!(lastGood.root && lastGood.root.isConnected === true);
+  }
   return { read: read, isCurrent: isCurrent, invalidate: invalidate };
 }
  
@@ -62929,7 +63119,24 @@ function zuThemePaintSnow(ctx, snapshot, light) {
         var sP = idxP;
         while (idxP < all && pile.heights[idxP] > 0.02) idxP++;
         var eP = idxP, maxH = 0;
-        for (var q = sP; q < eP; q++) if (pile.heights[q] > maxH) maxH = pile.heights[q];
+        
+
+
+        var nP = eP - sP, xsP = [], ysP = [];
+        for (var q = 0; q < nP; q++) {
+          var rawH = pile.heights[sP + q];
+          var wSum = 0, vSum = 0, kern = [1, 4, 6, 4, 1];
+          for (var k = -2; k <= 2; k++) {
+            var jj = q + k;
+            if (jj < 0 || jj >= nP) continue;
+            wSum += kern[k + 2]; vSum += pile.heights[sP + jj] * kern[k + 2];
+          }
+          var sm = rawH * 0.65 + (wSum > 0 ? vSum / wSum : rawH) * 0.35;
+          xsP.push((pile.binEdges[sP + q][0] + pile.binEdges[sP + q][1]) * 0.5);
+          ysP.push(sm);
+          if (sm > maxH) maxH = sm;
+        }
+        if (!(maxH > 0.02)) continue;
         var hasLin = typeof ctx.createLinearGradient === "function";
         var lgP = hasLin ? ctx.createLinearGradient(0, pile.baseY - maxH, 0, pile.baseY) : null;
         if (lgP) { lgP.addColorStop(0, pureWhite); lgP.addColorStop(0.55, coolMid); lgP.addColorStop(1, coolBot); ctx.fillStyle = lgP; }
@@ -62937,10 +63144,16 @@ function zuThemePaintSnow(ctx, snapshot, light) {
         ctx.globalAlpha = 0.96;
         ctx.beginPath();
         ctx.moveTo(pile.binEdges[sP][0], pile.baseProfile[sP]);
-        for (var t = sP; t < eP; t++) {
-          ctx.lineTo(pile.binEdges[t][0], pile.baseProfile[t] - pile.heights[t]);
-          ctx.lineTo(pile.binEdges[t][1], pile.baseProfile[t] - pile.heights[t]);
+        for (var t = 0; t < nP; t++) {
+          var pxP = xsP[t], pyP = pile.baseProfile[sP + t] - ysP[t];
+          if (t === 0) ctx.lineTo(pxP, pyP);
+          else if (typeof ctx.quadraticCurveTo === "function") {
+            var mxP = (xsP[t - 1] + pxP) * 0.5;
+            var myP = (pile.baseProfile[sP + t - 1] - ysP[t - 1] + pyP) * 0.5;
+            ctx.quadraticCurveTo(xsP[t - 1], pile.baseProfile[sP + t - 1] - ysP[t - 1], mxP, myP);
+          } else ctx.lineTo(pxP, pyP);
         }
+        ctx.lineTo(pile.binEdges[eP - 1][1], pile.baseProfile[eP - 1] - ysP[nP - 1]);
         for (var u = eP - 1; u >= sP; u--) ctx.lineTo(pile.binEdges[u][1], pile.baseProfile[u]);
         ctx.closePath(); ctx.fill();
       }
@@ -63168,10 +63381,15 @@ function zuThemeCreateRenderer(opts) {
         value.viewport.width <= 0 || value.viewport.height <= 0 || value.viewport.width > 1000000 || value.viewport.height > 1000000 ||
         !Array.isArray(value.surfaces) || !value.surfaces.length || value.surfaces.length > 16 ||
         (value.appearance !== "light" && value.appearance !== "dark")) return false;
+    
+
+
     return value.surfaces.every(function (surface) {
       var r = surface && surface.rect;
-      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.x >= 0 && r.y >= 0 &&
-        r.width > 0 && r.height > 0 && r.x + r.width <= value.viewport.width && r.y + r.height <= value.viewport.height;
+      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) &&
+        r.width > 0 && r.height > 0 &&
+        r.x < value.viewport.width && r.x + r.width > 0 &&
+        r.y < value.viewport.height && r.y + r.height > 0;
     });
   }
   function visible() {
@@ -63249,7 +63467,7 @@ function zuThemeCreateRenderer(opts) {
     if (snapshot.meteors && snapshot.meteors.length) paintModule("meteors", drawMeteors, snapshot, light);
     if (snapshot.trees && snapshot.trees.length) paintModule("trees", drawTrees, snapshot, light);
     if (snapshot.sleigh) paintModule("sleigh", drawSleigh, snapshot, light);
-    if (snapshot.plow) paintModule("plow", drawPlow, snapshot, light);
+    if (snapshot.plow || snapshot.plowExit) paintModule("plow", drawPlow, snapshot, light);
     snapshot.snowmen.forEach(function (man) {
       ctx.save();
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
@@ -63345,10 +63563,7 @@ function zuThemeCreateRenderer(opts) {
     snapshot.trees.forEach(function (tree) {
       var surface = host.surfaces[tree.region];
       if (!surface || surface.rect.width < 18) return;
-      
-
-      var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-      var wantScale = (tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14))) * actor;
+      var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
       var sc = Math.min(wantScale, Math.max(0.28, (surface.rect.height - 6) / 86), Math.max(0.28, (surface.rect.width - 4) / 58));
       var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
         tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
@@ -63544,8 +63759,7 @@ function zuThemeCreateRenderer(opts) {
     var maxCy = step && Number.isFinite(step.y) ? step.y - 44 * sc : lane.y + lane.height - 26 * sc;
     var minCy = skyFlight ? Math.min(48 * sc, maxCy) : Math.min(lane.y + 30 * sc, maxCy);
     ctx.translate(cx, Math.max(minCy, Math.min(maxCy, sleigh.y)));
-    var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-    ctx.scale(sdir * size * unit * actor, -size * unit * actor);
+    ctx.scale(sdir * size * unit, -size * unit);
     function ell(color, x, y, w, h) {
       ctx.fillStyle = color; ctx.beginPath();
       if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2);
@@ -63656,6 +63870,28 @@ function zuThemeCreateRenderer(opts) {
 
       ctx.scale(-dir * size, size);
       zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass);
+    }
+    
+
+
+    var exit = snapshot.plowExit;
+    if (exit) {
+      var tExit = Math.max(0, Math.min(1, exit.age / exit.life));
+      var isGround = exit.routeClass === "ground";
+      var dirE = exit.dir === -1 ? -1 : 1;
+      var sizeE = Number.isFinite(exit.scale) && exit.scale > 0 ? exit.scale : 1;
+      var arcT = isGround ? 0 : tExit;
+      var exX = exit.x + dirE * 26 * sizeE * arcT;
+      var exY = exit.y + (isGround ? 0 : 78 * sizeE * arcT * arcT);
+      var alphaE = isGround ? Math.max(0, 1 - tExit) : (tExit < 0.44 ? 1 : Math.max(0, 1 - (tExit - 0.44) / 0.56));
+      var scaleE = isGround ? 1 : 1 - 0.45 * tExit;
+      ctx.save();
+      ctx.globalAlpha = alphaE;
+      ctx.translate(exX, exY);
+      ctx.rotate(isGround ? 0 : dirE * 0.96 * tExit);
+      ctx.scale(-dirE * sizeE * scaleE, sizeE * scaleE);
+      zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass);
+      ctx.restore();
     }
   }
   function drawGlints(snapshot) {
@@ -63898,7 +64134,10 @@ function zuThemeCreateRenderer(opts) {
     if (disposed || !active || ticket !== epoch) return;
     frame = null;
     try {
-      if (!Number.isFinite(time) || !visible() || opts.isCurrent() !== true) { fault("host_changed"); return; }
+       
+      if (!Number.isFinite(time)) { fault("host_changed"); return; }
+      if (!visible()) { suspend(); return; }
+      if (opts.isCurrent() !== true) { fault("host_changed"); return; }
       var interval = host.busy ? 1000 / 15 : 1000 / 30;
       if (lastDraw === null || time - lastDraw >= interval) {
         var start = opts.now();
@@ -63927,18 +64166,20 @@ function zuThemeCreateRenderer(opts) {
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
-      canvas.style.cssText = "position:" + (opts.embedded === true ? "absolute" : "fixed") + ";inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
-      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
-      if (canvas.width * canvas.height > 2000000) throw new Error("canvas budget");
-      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
-      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      if (canvas.width * canvas.height > 8000000) throw new Error("canvas budget");
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
       ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no context");
       opts.scope.defer(dispose);
-      var visibility = function () { if (opts.document.visibilityState !== "visible") fault("host_changed"); };
+      
+
+      var visibility = function () { if (opts.document.visibilityState !== "visible") suspend(); };
       var pagehide = function () { fault("host_changed"); };
       bindings.push([opts.document, "visibilitychange", visibility]);
       opts.document.addEventListener("visibilitychange", visibility);
@@ -63952,6 +64193,55 @@ function zuThemeCreateRenderer(opts) {
       return active;
     } catch (e) { dispose(); return false; }
   }
+  
+
+
+
+
+  function suspend() {
+    if (disposed) return false;
+    park();
+    
+
+
+    if (canvas) { try { canvas.style.visibility = "hidden"; } catch (e) { } }
+    return true;
+  }
+  function resume() {
+    if (disposed || !canvas || !host) return false;
+    if (!visible() || opts.isCurrent() !== true) return false;
+    try { canvas.style.visibility = ""; } catch (e) { }
+    lastTime = null;
+    if (host.reduceMotion || opts.quality === "eco") {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+      return true;
+    }
+    if (!active) { active = true; var ticket = ++epoch; schedule(ticket); }
+    return active;
+  }
+  function updateHost(next) {
+    if (disposed || !canvas || !validHost(next)) return false;
+    var prevW = host ? host.viewport.width : 0, prevH = host ? host.viewport.height : 0;
+    host = { viewport: { width: next.viewport.width, height: next.viewport.height }, appearance: next.appearance,
+      reduceMotion: next.reduceMotion !== false, busy: next.busy !== false,
+      surfaces: Array.isArray(next.surfaces) && next.surfaces.length
+        ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+        : (host && host.surfaces) || [] };
+    var w = host.viewport.width, h = host.viewport.height;
+    var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+    if (w !== prevW || h !== prevH || dpr !== updateHost.__lastDpr) {
+      updateHost.__lastDpr = dpr;    
+      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
+      canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
+      if (canvas.width * canvas.height > 8000000) { fault("canvas budget"); return false; }
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+    }
+    if (!active) {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+    }
+    return true;
+  }
   function redraw() {
     if (disposed || !canvas || !visible() || !opts.isCurrent()) return false;
     if (!active) { try { draw(); } catch (error) { fault("render_failed"); return false; } }
@@ -63963,7 +64253,8 @@ function zuThemeCreateRenderer(opts) {
     host.appearance = value;
     return redraw();
   }
-  return { mount: mount, park: park, dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
+  return { mount: mount, park: park, suspend: suspend, resume: resume, updateHost: updateHost,
+    dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
 }
  
 function zuThemeRuntime(opts) {
@@ -64051,17 +64342,22 @@ function zuThemeRuntime(opts) {
       if (active.config !== configSignature) return false;
       
 
-      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.appearance !== hostCopy.appearance ||
+      
+
+
+      if (active.host.budgetLimited !== hostCopy.budgetLimited ||
           JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;
       try {
-        if (active.provider.updateHost(hostCopy) !== true) return false;
+        if (active.provider.updateHost(hostCopy) !== true) return false;    
       } catch (e) { return false; }
       active.signature = signature;
       active.host = hostCopy;
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return false; }    
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
       return true;
@@ -64089,7 +64385,9 @@ function zuThemeRuntime(opts) {
     latestRevision = config.revision; latestConfig = configSignature;
     if (active && active.signature === signature) {
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }    
         state.status = "ready"; state.reason = null;
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
@@ -64098,7 +64396,9 @@ function zuThemeRuntime(opts) {
     if (hostOnlyChange()) return { ok: true, degraded: state.status === "degraded" };
      
     if (active && !active.closed && active.signature === signature && typeof active.provider.resume === "function") {
-      try { active.provider.resume(); } catch (e) { }
+      var resumedOk2 = true;
+      try { resumedOk2 = active.provider.resume() !== false; } catch (e) { resumedOk2 = false; }
+      if (!resumedOk2) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }    
       state.status = "ready"; state.reason = null;
       return { ok: true };
     }
@@ -64107,7 +64407,9 @@ function zuThemeRuntime(opts) {
     function current() { return ticket === serial && !run.closed && !run.controller.signal.aborted; }
     function revoke(reason) {
       if (run.closed) return;
-      if (reason === "host_changed" && active === run && typeof run.provider.geometryState === "function") {
+      
+
+      if ((reason === "host_changed" || reason === "engine_hot_swap") && active === run && typeof run.provider.geometryState === "function") {
         try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
         catch (e) { geometryState = null; }
       }
@@ -64191,7 +64493,10 @@ function zuThemeRuntime(opts) {
      
     if (reason && ["covered", "blur", "hidden", "visibility"].indexOf(reason) >= 0 &&
         active && !active.closed && typeof active.provider.suspend === "function") {
-      try { active.provider.suspend(); } catch (e) { }
+      var parkedOk = true;
+      try { parkedOk = active.provider.suspend() !== false; } catch (e) { parkedOk = false; }
+       
+      if (!parkedOk) { state.reason = reason + "_refused"; return false; }
       state.status = "suspended"; state.reason = reason;
     }
     return true;
@@ -64270,8 +64575,22 @@ function zuSnowCreateBell(win, allowed) {
 }
  
 function zuSnowCreateInput(opts) {
-  var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
+  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, disposed = false, mounted = false, unwatch = null;
   var suspended = false, surfaces = opts.surfaces;
+  function endTreeDrag() {
+    if (!treeDrag) return;
+    treeDrag = null;
+    if (typeof opts.simulation.releaseTree === "function") {
+      try { opts.simulation.releaseTree(); } catch (e) { }
+    }
+  }
+  function endSnowDrag() {
+    if (!snowDrag) return;
+    snowDrag = null;
+    if (typeof opts.simulation.releaseSnowman === "function") {
+      try { opts.simulation.releaseSnowman(); } catch (e) { }
+    }
+  }
   function endBuddyDrag() {
     if (!buddyDrag) return;
     buddyDrag = null;
@@ -64314,7 +64633,7 @@ function zuSnowCreateInput(opts) {
   }
    
   function teardown() {
-    end(false); endBuddyDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -64367,9 +64686,40 @@ function zuSnowCreateInput(opts) {
             if (event.cancelable) event.preventDefault();
             return;
           }
+           
+          if (typeof opts.simulation.grabTreeAt === "function") {
+            var tid = opts.simulation.grabTreeAt(x, y);
+            if (tid !== null) {
+              treeDrag = { id: tid, pointer: event.pointerId, x0: x, y0: y, t0: event.timeStamp || 0, moved: false };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
+           
+          if (typeof opts.simulation.grabSnowmanAt === "function") {
+            var sid = opts.simulation.grabSnowmanAt(x, y);
+            if (sid !== null) {
+              snowDrag = { id: sid, pointer: event.pointerId, x0: x, y0: y };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
         });
         listen(opts.document, "pointermove", function (event) {
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (Math.abs(event.clientX - treeDrag.x0) > 5 || Math.abs(event.clientY - treeDrag.y0) > 5) treeDrag.moved = true;
+            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX, event.clientY);
+            return;
+          }
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer || !allowed() ||
+                !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            if (typeof opts.simulation.dragSnowman === "function") opts.simulation.dragSnowman(snowDrag.id, event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var t = event.timeStamp || 0, dt = buddyDrag.lastT ? Math.max(0.008, (t - buddyDrag.lastT) / 1000) : 1 / 60;
@@ -64377,11 +64727,38 @@ function zuSnowCreateInput(opts) {
           opts.simulation.dragBuddy(event.clientX, event.clientY, dt);
         });
         listen(opts.document, "pointerup", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer) return;
+            var drag = treeDrag; treeDrag = null;
+            if (typeof opts.simulation.releaseTree === "function") opts.simulation.releaseTree();
+             
+            if (!drag.moved && (!event.timeStamp || event.timeStamp - drag.t0 < 600) &&
+                typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy(event.clientX, event.clientY);
         });
         listen(opts.document, "pointercancel", function (event) {
+          if (snowDrag) {
+            if (event.pointerId !== snowDrag.pointer) return;
+            snowDrag = null;
+            if (typeof opts.simulation.releaseSnowman === "function") opts.simulation.releaseSnowman();
+            return;
+          }
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer) return;
+            treeDrag = null;
+            if (typeof opts.simulation.releaseTree === "function") opts.simulation.releaseTree();
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy();
@@ -64516,14 +64893,29 @@ function zuSnowCreateInput(opts) {
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); } });
     }
   }
   
 
+  function surfaceSignature(list) {
+    return (list || []).map(function (surface) {
+      var rect = surface && surface.rect, raised = surface && surface.raised;
+      return [surface && surface.kind, rect && rect.x, rect && rect.y, rect && rect.width, rect && rect.height,
+        raised && raised.left, raised && raised.right, raised && raised.y,
+        surface && surface.allowed && surface.allowed.snowball].join(",");
+    }).join("|");
+  }
+  var surfacesSignature = surfaceSignature(surfaces);
+  
+
+
   function updateSurfaces(next) {
     if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    var signature = surfaceSignature(next);
+    if (signature === surfacesSignature) { surfaces = next; return true; }
+    surfacesSignature = signature;
     teardown();
     surfaces = next;
     try { arm(); } catch (e) { dispose(); return false; }
@@ -64532,7 +64924,7 @@ function zuSnowCreateInput(opts) {
   }
   function suspend() {
     suspended = true;
-    end(false); endBuddyDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag();
     
 
     handles.forEach(function (node) { node.__zuHiddenBeforeSuspend = node.hidden; node.hidden = true; });
@@ -64558,7 +64950,18 @@ function zuThemeSnowProvider(opts) {
     validateSettings: function (settings) { return zuThemeConfigContract().validateSettings(settings); },
     create: function () {
       var simulation = null;
-      var settings = null, renderer = null, interaction = null, bell = null, previewScene = null;
+      var settings = null, renderer = null, interaction = null, bell = null;
+      
+
+
+
+      var lastPhysicalSig = null, lastBusy = null, currentHost = null, suspended = false, engineRequested = false, busyTimer = null;
+      function physicalSignature(host) {
+        return JSON.stringify([host.viewport, host.snowViewport || null, (host.surfaces || []).map(function (surface) {
+          return [surface.id, surface.epoch, surface.rect, surface.role || null, surface.paneKey || null, surface.raised || null,
+            surface.radii || null, surface.occluders || null, surface.supportSpan || null, surface.maxDepth || null];
+        })]);
+      }
       function mapSurfaces(host) {
         return host.surfaces.map(function (surface) {
           var r = surface.rect;
@@ -64596,13 +64999,16 @@ function zuThemeSnowProvider(opts) {
           simulation = ctx.geometryState;
           if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
-            onMetric: !opts.preview && opts.statistics ? opts.statistics.record : null,
+            onMetric: opts.statistics ? opts.statistics.record : null,
             maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.windowSnow !== false,
             dockSnow: settings.dockSnow !== false, cornerSnow: settings.cornerSnow !== false,
             snowViewport: host.snowViewport || null,
-            surfaces: surfaces, rng: opts.rng, preview: opts.preview === true, buddies: opts.preview !== true });
-          if (!opts.preview && opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
+            surfaces: surfaces, rng: opts.rng, buddies: true });
+          if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
+          lastPhysicalSig = physicalSignature(host);
+          lastBusy = host.busy !== false;
+          currentHost = themeHost;
           if (!simulation.setAccumulationEnabled(settings.accumulation)) throw new Error("accumulation unavailable");
           simulation.setSnowballsEnabled(settings.snowballs);
           simulation.setSnowmenEnabled(settings.snowmen);
@@ -64617,43 +65023,108 @@ function zuThemeSnowProvider(opts) {
           if (!ctx.geometryState) simulation.seedStatic();
           
 
-          var pixi = null;
-          if (typeof zuThemeCreateEngineRenderer === "function") {
-            pixi = zuThemeCreateEngineRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
-              quality: ctx.runtime.quality, preview: opts.preview === true, simulation: simulation,
+          var engineRendererArgs = function () {
+            return { document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
+              quality: ctx.runtime.quality, simulation: simulation,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               onFault: function (reason) {
                 if (reason === "budget_long_frame") ctx.degrade(reason);
                 else ctx.revoke(reason);
                 try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
-              } });
-            if (pixi) {
+              } };
+          };
+          
+
+
+
+
+
+          function armPixi(candidateHost) {
+            if (typeof zuThemeCreateEngineRenderer !== "function") return null;
+            var pendingPixi = zuThemeCreateEngineRenderer(engineRendererArgs());
+            if (!pendingPixi) return null;
+            pendingPixi.__zuMountedHost = candidateHost;    
+            Promise.resolve().then(function () { return pendingPixi.mount(candidateHost); }).then(function (ok) {
+              if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
+              var old = renderer;
+              renderer = pendingPixi;
+              try { old.dispose(); } catch (e) { }
+              if (suspended) { try { pendingPixi.suspend(); } catch (e) { } }
               
 
-              var pendingPixi = pixi;
-              pixi = null;
-              Promise.resolve().then(function () { return pendingPixi.mount(themeHost); }).then(function (ok) {
-                if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
-                var old = renderer;
-                renderer = pendingPixi;
-                try { old.dispose(); } catch (e) { }
-                
+              if (currentHost && currentHost !== pendingPixi.__zuMountedHost && typeof pendingPixi.updateHost === "function") {
+                try { pendingPixi.updateHost(currentHost); } catch (e) { }
+              }
+              
 
-                try {
-                  var live = pendingPixi.canvas;
-                  Array.prototype.slice.call(opts.root.querySelectorAll("canvas[data-zu-theme-canvas]")).forEach(function (node) {
-                    if (node !== live && node.parentNode) node.parentNode.removeChild(node);
-                  });
-                } catch (e) { }
-              }).catch(function () { pendingPixi.dispose(); });
-            }
+              try {
+                var live = pendingPixi.canvas;
+                Array.prototype.slice.call(opts.root.querySelectorAll("canvas[data-zu-theme-canvas]")).forEach(function (node) {
+                  if (node !== live && node.parentNode) node.parentNode.removeChild(node);
+                });
+              } catch (e) { }
+            }).catch(function () { pendingPixi.dispose(); });
+            return pendingPixi;
+          }
+          var pixi = armPixi(themeHost);
+          if (!pixi && ctx.runtime.quality !== "eco" && !engineRequested && typeof opts.requestThemeEngine === "function") {
+            
+
+            engineRequested = true;
+            opts.requestThemeEngine(function (result) {
+              if (!result || result.ok !== true || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+              if (renderer && renderer.kind === "pixi") return;
+              armPixi(currentHost || themeHost);
+            });
+          }
+          
+
+
+
+
+          if (opts.window && typeof opts.window.addEventListener === "function") {
+            
+
+
+            var onEngineLoaded = function (event) {
+              if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+              var build = event && event.detail && event.detail.build;
+              if (typeof build !== "string" || !build) return;
+              
+
+              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
+                var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
+                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) {
+                  
+
+                  if (!swapRetryTimer && typeof opts.window.setTimeout === "function") {
+                    swapRetryTimer = opts.window.setTimeout(function () {
+                      swapRetryTimer = null;
+                      if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+                      if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
+                        ZU_THEME_ENGINE.lastSwapGate = opts.now ? opts.now() : Date.now();
+                        ctx.revoke("engine_hot_swap");
+                      }
+                    }, 10000 - (nowMs - ZU_THEME_ENGINE.lastSwapGate) + 50);
+                  }
+                  return;
+                }
+                ZU_THEME_ENGINE.lastSwapGate = nowMs;
+                ctx.revoke("engine_hot_swap");
+              }
+            };
+            var swapRetryTimer = null;
+            opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+            ctx.scope.defer(function () {
+              opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+              if (swapRetryTimer !== null && typeof opts.window.clearTimeout === "function") { try { opts.window.clearTimeout(swapRetryTimer); } catch (e) { } swapRetryTimer = null; }
+            });
+            opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+            ctx.scope.defer(function () { opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded); });
           }
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
-            simulation: simulation, quality: ctx.runtime.quality, now: opts.now, embedded: opts.preview === true,
-            
-
-            actorScale: opts.preview === true ? 0.5 : 1,
+            simulation: simulation, quality: ctx.runtime.quality, now: opts.now,
             isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
             onFault: function (reason) {
               if (reason === "budget_long_frame") ctx.degrade(reason);
@@ -64662,10 +65133,8 @@ function zuThemeSnowProvider(opts) {
             } });
           }
           if (!renderer.mount(themeHost) || ctx.signal.aborted) throw new Error("renderer unavailable");
-          if (opts.preview === true) previewScene = { simulation: simulation, width: host.viewport.width, signal: ctx.signal,
-            still: still };
           var capabilities = Array.isArray(host.capabilities) ? host.capabilities : [];
-          if (opts.enableInteraction === true && opts.preview !== true && !still) {
+          if (opts.enableInteraction === true && !still) {
             if (typeof zuSnowCreateInput !== "function") throw new Error("interaction unavailable");
             ctx.scope.defer(stopInput);
             if (settings.bell && capabilities.indexOf("sound") >= 0 && typeof opts.window.AudioContext === "function") bell = zuSnowCreateBell(opts.window, function () {
@@ -64681,59 +65150,74 @@ function zuThemeSnowProvider(opts) {
             if (!interaction.mount()) throw new Error("interaction unavailable");
           }
         },
-        previewAppearance: function (value) {
-          return !!previewScene && !previewScene.signal.aborted && renderer.setAppearance(value);
-        },
-        previewAction: function (action) {
-          if (!previewScene || previewScene.signal.aborted || !renderer) return false;
-          var scene = previewScene.simulation, accepted = false;
-          if (action === "ball") accepted = scene.createBall(0, previewScene.width * (0.25 + scene.snapshot().balls.length / 24)) !== null;
-          else if (action === "snowman") accepted = scene.spawnSnowmanNow ? scene.spawnSnowmanNow(0) : false;
-          else if (action === "blizzard") accepted = scene.triggerBlizzard ? scene.triggerBlizzard() : false;
-          else if (action === "tree-add") accepted = scene.addTree ? scene.addTree() : false;
-          else if (action === "tree-clear") accepted = scene.clearTrees ? scene.clearTrees() : false;
-          else if (action === "plow" && !previewScene.still) accepted = scene.requestPlow("manual", 0);
-          else if (action === "sleigh" && !previewScene.still) accepted = scene.requestSleigh("manual", 0);
-          return accepted && renderer.redraw();
-        },
         geometryState: function () { return simulation; },
         
 
+
+
+
         updateHost: function (nextHost) {
           if (!nextHost || !simulation || !renderer) return false;
-          if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
-          var still = nextHost.budgetLimited === true;
-          var themeHost = Object.assign({}, nextHost, { reduceMotion: still });
-          if (typeof renderer.updateHost === "function") renderer.updateHost(themeHost);
-          else if (typeof renderer.setAppearance === "function") renderer.setAppearance(nextHost.appearance);
+          var sig = physicalSignature(nextHost);
+          if (sig !== lastPhysicalSig) {
+            if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
+            lastPhysicalSig = sig;
+          }
+          var busy = nextHost.busy !== false;
+          if (busy !== lastBusy) {
+            lastBusy = busy;
+            
+
+
+
+            if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } }
+            busyTimer = opts.window.setTimeout(function () {
+              busyTimer = null;
+              if (simulation && settings) {
+                try { simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: busy }); }
+                catch (e) {   }
+              }
+            }, 250);
+          }
+          currentHost = Object.assign({}, nextHost, { reduceMotion: nextHost.budgetLimited === true });
+           
+          var visualOk = true;
+          if (typeof renderer.updateHost === "function") visualOk = renderer.updateHost(currentHost) !== false;
+          else if (typeof renderer.setAppearance === "function") visualOk = renderer.setAppearance(nextHost.appearance) !== false;
           if (interaction && typeof interaction.updateSurfaces === "function") interaction.updateSurfaces(nextHost.surfaces);
-          return true;
+          return visualOk;
         },
         diagnostics: function () {
           if (!renderer) return null;
           var budget = renderer.diagnostics();
           budget.armedHandles = interaction ? interaction.armedHandles() : 0;
+          budget.protectedTruncated = currentHost ? currentHost.protectedTruncated === true : null;
           return budget;
         },
         suspendInteraction: stopInput,
         
 
         suspend: function () {
+          suspended = true;
           if (interaction && typeof interaction.suspend === "function") interaction.suspend();
           if (renderer && typeof renderer.suspend === "function") return renderer.suspend() !== false;
           if (renderer && typeof renderer.park === "function") { renderer.park("covered"); return true; }
           return false;
         },
         resume: function () {
-          if (renderer && typeof renderer.resume === "function") renderer.resume();
-          else if (renderer && typeof renderer.redraw === "function") renderer.redraw();
+          suspended = false;
+           
+          var resumed = true;
+          if (renderer && typeof renderer.resume === "function") resumed = renderer.resume() !== false;
+          else if (renderer && typeof renderer.redraw === "function") resumed = renderer.redraw() !== false;
           if (interaction && typeof interaction.resume === "function") interaction.resume();
-          return true;
+          return resumed;
         },
         dispose: function () {
-          previewScene = null; stopInput();
+          stopInput();
+          if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } busyTimer = null; }
           if (renderer) {
-            var budget = !opts.preview && typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
+            var budget = typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
             renderer.dispose();
             if (budget) opts.onBudget(budget);
           }
@@ -64743,6 +65227,39 @@ function zuThemeSnowProvider(opts) {
     }
   };
 }
+/*!
+@license Third-party notice (SnowTale winter theme):
+the SnowTale shards in this bundle (05-theme-snow-physics / 05-theme-render /
+05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms
+from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.
+Full provenance in THIRD_PARTY_NOTICES.md of the source repository.
+This legal comment is preserved verbatim by scripts/js_strip_comments.py so the
+license ships with every distributed copy of the product.
+
+MIT License
+
+Copyright (c) 2026 Shi Yike
+Copyright (c) 2026 SnowTale Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+
  
 function zuSnowCreatePile(surface, maxDepth, binLimit) {
   if (!surface || typeof surface.id !== "string" || !surface.id || !Number.isSafeInteger(surface.epoch) || surface.epoch < 0 ||
@@ -65173,6 +65690,8 @@ function zuSnowCreateSimulation(opts) {
   var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
   var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
    
+  var plowChain = [], plowChainKind = "manual";
+   
   function plowSurfacesOf(list, viewWidth) {
     return list.map(function (surface, idx) {
       
@@ -65584,6 +66103,7 @@ function zuSnowCreateSimulation(opts) {
     plowConfig.initialized = true;
     plowClock = 0; occupancyDirty = true;
     if (!config.autoClear && plow && plow.kind === "auto") plow = null;
+    if (!config.autoClear) plowChain = [];
     if (!config.autoClear) eventQueue = eventQueue.filter(function (event) { return event.type !== "plow" || event.kind !== "auto"; });
     if (plow) { plow.speed = config.speed; plow.style = config.style; }
     
@@ -65616,6 +66136,21 @@ function zuSnowCreateSimulation(opts) {
     var allowPlow = surfaceAllowed[region];
     if (allowPlow && allowPlow.vehicle === false) return false;
     if (eventQueue.some(function (event) { return event.type === "plow"; }) || treeDrop || sleigh) return enqueueEvent({ type: "plow", kind: kind, region: region });
+    if (!startPlowRoute(kind, region, false)) return false;
+    
+
+
+    plowChain = []; plowChainKind = kind;
+    for (var cr = 0; cr < piles.length; cr++) {
+      if (cr === region || plowSurfaces[cr] !== "capsule" || !(ranges[cr].x1 > ranges[cr].x0)) continue;
+      var allowChain = surfaceAllowed[cr];
+      if (allowChain && allowChain.vehicle === false) continue;
+      if (piles[cr].capTotal() > 0) plowChain.push(cr);
+    }
+    plowChain.sort(function (a, b) { return ranges[a].x0 - ranges[b].x0; });
+    return true;
+  }
+  function startPlowRoute(kind, region, chained) {
     var range = ranges[region], pileWidth = range.x1 - range.x0, plowClass = plowSurfaces[region];
     var model = plowModel(plowConfig.style);
      
@@ -65623,17 +66158,18 @@ function zuSnowCreateSimulation(opts) {
     var usableW = Math.max(12, Math.min(range.x1, span.right) - Math.max(range.x0, span.left));
     var scale = plowClass === "ground" ? 1 : plowClass === "capsule" ? Math.min(0.62, usableW / 150) : Math.min(1, usableW / 260);
     scale = Math.max(model.minScale, Math.min(model.maxScale, scale));
-    
-
-    if (preview) scale = Math.max(model.minScale * 0.5, scale * 0.5);
     var capMax = piles[region].capTotal();
     if (plowClass === "capsule" && capMax <= 0) return false;
     var bodyHalf = model.bodyHalf * scale, margin = 8 * scale;
     var startX, endX, dir;
     if (plowClass === "capsule") {
-       
+      
+
+
+
       dir = (plowStyleSeq++ % 2 === 0) ? 1 : -1;
-      startX = dir > 0 ? Math.max(range.x0, span.left) - bodyHalf * 0.2 : Math.min(range.x1, span.right) + bodyHalf * 0.2;
+      var entryGap = Math.abs(model.blade) * scale + 2;
+      startX = dir > 0 ? Math.max(range.x0, span.left) - entryGap : Math.min(range.x1, span.right) + entryGap;
       endX = dir > 0 ? Math.min(range.x1, span.right) + bodyHalf * 0.2 : Math.max(range.x0, span.left) - bodyHalf * 0.2;
     } else if (plowClass === "ground") {
       
@@ -65654,7 +66190,7 @@ function zuSnowCreateSimulation(opts) {
     var frontMag = Math.abs(frontOffset);
     plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX,
       front: startX + dir * frontMag,
-      frontOffset: frontOffset, scale: scale, model: model,
+      frontOffset: frontOffset, scale: scale, model: model, chained: chained === true,
       baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0 };
     plowClock = 0;
     return true;
@@ -65662,6 +66198,7 @@ function zuSnowCreateSimulation(opts) {
   function cancelPlow() {
     var queued = eventQueue.length;
     eventQueue = eventQueue.filter(function (event) { return event.type !== "plow"; });
+    plowChain = [];
     if (!plow && queued === eventQueue.length) return false;
     plow = null; plowClock = 0; return true;
   }
@@ -65677,6 +66214,7 @@ function zuSnowCreateSimulation(opts) {
         for (var i = 0; i < piles.length && trees.length < 4; i++) {
           var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
           if (span < 20 || s.baseY < 20 || s.baseY > height) continue;
+          if (surfaceRoles[i] === "capsule") continue;    
           if (buddiesEnabled && span < 44 && piles.some(function (p, pi) { return ranges[pi].x1 - ranges[pi].x0 >= 80; })) continue;
           var positions;
           if (buddiesEnabled && ledges[i] && span >= 160) {
@@ -65986,7 +66524,7 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
-    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
     
 
 
@@ -66506,6 +67044,7 @@ function zuSnowCreateSimulation(opts) {
     for (var i = 0; i < piles.length && trees.length < 12; i++) {
       var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
       if (span < 44 || s.baseY < 20 || s.baseY > height) continue;
+      if (surfaceRoles[i] === "capsule") continue;    
       if (trees.filter(function (t) { return t.region === i; }).length >= 3) continue;
       var tx = null;
       for (var attempt = 0; attempt < 8; attempt++) {
@@ -66570,6 +67109,129 @@ function zuSnowCreateSimulation(opts) {
        
       tree.overflowT = 0.65;
     }
+    return true;
+  }
+  
+
+
+
+  var draggedTree = null;
+  function grabTreeAt(x, y) {
+    if (!treeConfig.enabled || treeDrop) return null;
+    for (var i = 0; i < trees.length; i++) {
+      var tr = trees[i], sc = tr.scale || 0.84;
+      if (tr.removingT !== undefined) continue;
+      if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
+        draggedTree = { id: tr.id, origX: tr.x, origBaseY: tr.baseY, origRegion: tr.region };
+        return tr.id;
+      }
+    }
+    return null;
+  }
+  function dragTree(id, x, y) {
+    var tr = trees.find(function (item) { return item.id === id; });
+    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    
+
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    tr.x = Math.max(6, Math.min(maxX - 6, x));
+    tr.baseY = Math.max(24, Math.min(height - 2, y));
+    return true;
+  }
+   
+  function pileSurfaceTop(i, x) {
+    var s = piles[i].snapshot(), edges = s.binEdges, prof = s.baseProfile, hs = s.heights;
+    if (!edges || !prof || !edges.length) return piles[i].floorAt(x);
+    var lo = 0, hi = edges.length - 1;
+    while (lo < hi) { var mid = (lo + hi) >>> 1; if (x >= edges[mid][1]) lo = mid + 1; else hi = mid; }
+    return prof[lo] - (hs ? hs[lo] : 0);
+  }
+  function releaseTree() {
+    var tr = draggedTree ? trees.find(function (item) { return item.id === draggedTree.id; }) : null;
+    if (!tr) { draggedTree = null; return false; }
+    var d = draggedTree; draggedTree = null;
+    if (tr.removingT !== undefined) return false;
+    
+
+
+    var best = -1, plantY = 0, bestDist = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
+      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x));
+      var occ = piles[i].snapshot().occluders, blocked = false;
+      if (occ) for (var oi = 0; oi < occ.length; oi++) {
+        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      var top = pileSurfaceTop(i, cx);
+      var dist = Math.abs(top - tr.baseY);
+      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
+     
+    if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
+    if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
+    tr.region = best; tr.x = nx;
+    tr.fallV = 0; tr.targetBaseY = plantY;    
+    return true;
+  }
+  
+
+
+
+  var draggedSnowman = null;
+  function snowmanBottomRadius(sm) { return Math.sqrt(sm.masses[0] / (Math.PI * 0.7)); }
+  function snowmanTotalHeight(sm) {
+    var r0 = snowmanBottomRadius(sm), r1 = Math.sqrt(sm.masses[1] / (Math.PI * 0.7)), r2 = Math.sqrt(sm.masses[2] / (Math.PI * 0.7));
+    return 2 * (r0 + r1 + r2);
+  }
+  function grabSnowmanAt(x, y) {
+    if (!snowmenEnabled) return null;
+    for (var i = snowmen.length - 1; i >= 0; i--) {
+      var sm = snowmen[i], br = snowmanBottomRadius(sm);
+      if (Math.abs(x - sm.x) <= Math.max(26, br * 1.5) && y <= sm.bottomY + 8 && y >= sm.bottomY - snowmanTotalHeight(sm) - 10) {
+        draggedSnowman = { id: sm.id, origX: sm.x, origBottomY: sm.bottomY, origRegion: sm.region };
+        sm.falling = false; sm.vy = 0; sm.carried = true;
+        return sm.id;
+      }
+    }
+    return null;
+  }
+  function dragSnowman(id, x, y) {
+    var sm = snowmen.find(function (item) { return item.id === id; });
+    if (!sm || !draggedSnowman || draggedSnowman.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    sm.x = Math.max(6, Math.min(maxX - 6, x));
+    sm.bottomY = Math.max(24, Math.min(height - 2, y));
+    return true;
+  }
+  function releaseSnowman() {
+    var sm = draggedSnowman ? snowmen.find(function (item) { return item.id === draggedSnowman.id; }) : null;
+    if (!sm) { draggedSnowman = null; return false; }
+    var d = draggedSnowman; draggedSnowman = null; sm.carried = false;
+    if (sm.masses.length < 3) return false;
+    var best = -1, plantY = 0, bestDist = Infinity;
+    for (var i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (sm.x < ranges[i].x0 + 6 || sm.x > ranges[i].x1 - 6) continue;
+      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, sm.x));
+      var occ = piles[i].snapshot().occluders, blocked = false;
+      if (occ) for (var oi = 0; oi < occ.length; oi++) {
+        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      var top = pileSurfaceTop(i, cx);
+      var dist = Math.abs(top - sm.bottomY);
+      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
+    }
+    var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, sm.x)) : d.origX;
+    if (best >= 0 && snowmen.some(function (t) { return t !== sm && t.region === best && Math.abs(t.x - nx) < 30; })) best = -1;
+    if (best < 0) { sm.x = d.origX; sm.bottomY = d.origBottomY; return false; }
+    sm.region = best; sm.x = nx;
+    sm.dragFall = { vy: 0, target: plantY };
     return true;
   }
   function tapTree(x, y) {
@@ -67477,8 +68139,14 @@ function zuSnowCreateSimulation(opts) {
           for (var wc = 0; wc < 12; wc++) pushClump(plow.x + rand(-10, 10) * plow.scale, exitY - rand(2, 14) * plow.scale, -plow.dir * rand(25, 110) * plow.scale, (rand(0, 1) < 0.35 ? -1 : 1) * rand(20, 65) * plow.scale, rand(1.6, 3.2));
           plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
         } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+        var chainedLeg = plow.chained === true;
         plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
-        if (!preview) { cleansCompleted++; metric("cleansCompleted"); }
+        if (!preview && !chainedLeg) { cleansCompleted++; metric("cleansCompleted"); }
+         
+        while (!plow && plowChain.length) {
+          var nextLeg = plowChain.shift();
+          if (ranges[nextLeg].x1 > ranges[nextLeg].x0) startPlowRoute(plowChainKind, nextLeg, true);
+        }
       }
     }
     if (plowExit) {
@@ -67531,6 +68199,18 @@ function zuSnowCreateSimulation(opts) {
     }
     
 
+     
+    for (var tfi = 0; tfi < trees.length; tfi++) {
+      var tft = trees[tfi];
+      if (tft.targetBaseY === undefined) continue;
+      tft.fallV += 2600 * stepSize;
+      tft.baseY += tft.fallV * stepSize;
+      if (tft.baseY >= tft.targetBaseY) {
+        tft.baseY = tft.targetBaseY;
+        tft.fallV = undefined; tft.targetBaseY = undefined;
+        triggerTreeShake(tft, false);
+      }
+    }
     if (!buddiesEnabled && treeConfig.enabled && treeConfig.gifts) {
       trees.forEach(function (tree) {
         if (tree.growth < 3) {
@@ -67613,7 +68293,20 @@ function zuSnowCreateSimulation(opts) {
     piles.forEach(function (pile, region) { pile.relax(plow && plow.region === region ? plow.front : undefined); });
     stepVisualAndBuddies();
     for (var n = snowmen.length - 1; n >= 0; n--) {
-      var man = snowmen[n], top = piles[man.region].topAt(man.x);
+      var man = snowmen[n];
+       
+      if (man.dragFall) {
+        man.dragFall.vy = Math.min(900, man.dragFall.vy + 900 * stepSize);
+        man.bottomY += man.dragFall.vy * stepSize;
+        if (man.bottomY >= man.dragFall.target) {
+          man.bottomY = man.dragFall.target;
+          man.dragFall = null;
+          man.wobbleT = 0.45;
+        }
+        continue;
+      }
+      if (man.carried) continue;
+      var top = piles[man.region].topAt(man.x);
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
       var foot = man.bottomY + radii[0];
       if (man.falling) {
@@ -67671,7 +68364,7 @@ function zuSnowCreateSimulation(opts) {
     flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
     clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
-    pendingStack = null; plow = null; sleigh = null; treeDrop = null;
+    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null; draggedTree = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
     nextLayer = 0; seeded = false; occupancyDirty = true;
     return true;
@@ -67743,30 +68436,52 @@ function zuSnowCreateSimulation(opts) {
       var pick = random();
       return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
     },
-    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
-    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
+    requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, grabSnowmanAt: grabSnowmanAt, dragSnowman: dragSnowman, releaseSnowman: releaseSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
     configurePlow: configurePlow, requestPlow: requestPlow, cancelPlow: cancelPlow, configureTrees: configureTrees, requestTreeDrop: requestTreeDrop, collectGift: collectGift,
     hasGifts: function () { return gifts.length > 0; }, collectNearbyGifts: collectNearbyGifts,
     configureSleigh: configureSleigh, requestSleigh: requestSleigh, configureMeteors: configureMeteors, requestMeteor: requestMeteor,
     setAccumulationEnabled: setAccumulationEnabled, configure: configure, setQualityBudget: setQualityBudget, advance: advance, park: park, resetScene: resetScene, drawSnapshot: drawSnapshot,
     snapshot: function () { return snapshot(); }, ledger: ledger };
 }
-function zuThemeStatsQueue(client, cryptoApi, clock) {
-  var queuedDay = null, backlog = [], draining = false, attempted = false;
+function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
+  var queuedDay = null, backlog = [], draining = false;    
   var source = null, sequence = 0, pending = null, sending = false, failed = false, queued = empty(), waiting = [];
+  
+
+
+  var STATS_FLUSH_COUNT = 256, STATS_FLUSH_MS = 30000, STATS_RECEIPT_TIMEOUT_MS = 60000;
+  var setTimer = timers && typeof timers.setTimeout === "function" ? timers.setTimeout : null;
+  var clearTimer = timers && typeof timers.clearTimeout === "function" ? timers.clearTimeout : null;
+  var tickTimer = null;
   function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
   function count() { return queued.landedFlakes + queued.snowmenBuilt + queued.cleansCompleted; }
+  function armTick() {
+    if (!setTimer || tickTimer !== null) return;
+    
+
+    if (!count() && !pending && !backlog.length) return;
+    tickTimer = setTimer(function () {
+      tickTimer = null;
+      if (count() > 0 || pending || backlog.length) flush();
+    }, STATS_FLUSH_MS);
+  }
+  function disarmTick() {
+    if (tickTimer !== null && clearTimer) { try { clearTimer(tickTimer); } catch (error) { } tickTimer = null; }
+  }
   function finish(ok) {
     var callbacks = waiting; waiting = [];
+    if (!count() && !pending && !backlog.length) disarmTick();
+    else armTick();    
     callbacks.forEach(function (callback) { try { callback(ok); } catch (error) { } });
   }
   function flush(done) {
     if (done) waiting.push(done);
     draining = true;
     if (sending) return;
-    if (!pending && !backlog.length && !count()) { draining = false; finish(true); return; }
+    if (!pending && !backlog.length && !count()) { draining = false; disarmTick(); finish(true); return; }
     try {
       if (!source) source = Array.from(cryptoApi.getRandomValues(new Uint8Array(16)), function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
       if (!pending && backlog.length) {
@@ -67775,19 +68490,37 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
       }
       if (!pending) { pending = { source: source, seq: ++sequence, day: queuedDay, delta: queued }; queued = empty(); }
       draining = count() > 0;
-      var firstAttempt = !attempted;
-      attempted = true; sending = true;
+      sending = true;
+      
+
+
+
+      var watchdog = null, answered = false;
+      if (setTimer) watchdog = setTimer(function () {
+        watchdog = null;
+        if (answered || !sending) return;
+        answered = true;
+        sending = false; failed = true;
+        finish(false);
+      }, STATS_RECEIPT_TIMEOUT_MS);
       client.stats("add", pending, function (result) {
+        if (answered) return;   
+        answered = true;
+        if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
         sending = false; failed = !result || !result.ok;
         if (failed) {
-          if (firstAttempt && result && result.error === "expired_source" && pending.seq > 1) {
+          
+
+
+
+          if (result && result.error === "expired_source" && pending.seq > 1) {
             backlog.unshift({ day: pending.day, delta: pending.delta });
-            pending = source = null; sequence = 0; attempted = false;
+            pending = source = null; sequence = 0;
           }
           finish(false); return;
         }
-        pending = null; attempted = false;
-        if (backlog.length || (count() && (draining || waiting.length || count() >= 64))) flush(); else finish(true);
+        pending = null;
+        if (backlog.length || (count() && (draining || waiting.length || count() >= STATS_FLUSH_COUNT))) flush(); else finish(true);
       });
     } catch (error) { sending = false; failed = true; finish(false); }
   }
@@ -67801,8 +68534,9 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
     }
     queuedDay = day;
     queued[metric]++;
-    if (count() % 64 === 0) flush();
-    if (metric !== "landedFlakes") flush();
+    if (count() >= STATS_FLUSH_COUNT) flush();
+    else if (metric !== "landedFlakes") flush();
+    else armTick();
   }
   function query(clear, done) {
     flush(function (ok) {
@@ -83432,128 +84166,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       return !updSeenCovers(seen, fp);
     }
     var zuThemeCenterInstance = null, zuThemeCenterInstanceClient = null;
-    var zuThemePreviewRun = null;
-    var zuThemePreviewOwner = null;
-    function zuThemePreviewLeave() {
-      var owner = zuThemePreviewOwner; zuThemePreviewOwner = null;
-      if (owner) owner.scope.close();
-      zuThemePreviewStop();
-    }
-    function zuThemePreviewEdit(candidate) {
-      var box = panel.querySelector("[data-theme-preview]"), owner = zuThemePreviewOwner;
-      if (owner && owner.box === box) { owner.candidate = candidate; owner.schedule(); return; }
-      zuThemePreviewLeave();
-      if (!box) return;
-      var scope = zuThemeResourceScope(), frame = null, inView = false;
-      function cancel() {
-        if (frame !== null) window.cancelAnimationFrame(frame);
-        frame = null;
-      }
-      function visible() {
-        return owner === zuThemePreviewOwner && inView && box.isConnected && document.visibilityState === "visible" && document.hasFocus();
-      }
-      function schedule() {
-        if (owner !== zuThemePreviewOwner) return;
-        if (!visible()) { cancel(); zuThemePreviewStop(); return; }
-        if (frame === null) frame = window.requestAnimationFrame(function () {
-          frame = null;
-          if (visible()) zuThemePreviewDraft(owner.candidate);
-        });
-      }
-      owner = zuThemePreviewOwner = { box: box, candidate: candidate, scope: scope, schedule: schedule };
-      try {
-        scope.defer(cancel);
-        var observer = new window.IntersectionObserver(function (entries) {
-          var entry = entries[entries.length - 1];
-          if (!entry || entry.target !== box) return;
-          var next = entry.isIntersecting && entry.intersectionRatio > 0;
-          if (next !== inView) { inView = next; schedule(); }
-        }, { threshold: [0, 0.001] });
-        scope.defer(function () { observer.disconnect(); }); observer.observe(box);
-        function blur() { if (owner === zuThemePreviewOwner) { cancel(); zuThemePreviewStop(); } }
-        [[window, "focus", schedule], [window, "blur", blur], [document, "visibilitychange", schedule]].forEach(function (binding) {
-          scope.defer(function () { binding[0].removeEventListener(binding[1], binding[2]); });
-          binding[0].addEventListener(binding[1], binding[2]);
-        });
-      } catch (error) {
-        zuThemePreviewLeave();
-        var note = panel.querySelector("[data-theme-preview-status]");
-        if (note) note.textContent = L("预览暂不可用。", "Preview unavailable.");
-      }
-    }
-    function zuThemePreviewAction(action) {
-      var run = zuThemePreviewRun, note = panel.querySelector("[data-theme-preview-status]");
-      if (!run || !run.provider.previewAction(action)) {
-        if (note) note.textContent = L("预览暂不能执行此操作，请检查开关、动效偏好或场景上限。", "Check scene limits, settings and motion preferences before retrying.");
-      } else if (note) note.textContent = L("仅演示预览，不计入统计。", "Preview only; excluded from statistics.");
-    }
-    function zuThemePreviewStop() {
-      if (!zuThemePreviewRun) return;
-      var run = zuThemePreviewRun; zuThemePreviewRun = null;
-      run.signal.aborted = true;
-      try { run.provider.dispose(); } catch (e) { }
-      run.scope.close();
-    }
-    function zuThemePreviewDraft(candidate) {
-      zuThemePreviewStop();
-      var box = panel.querySelector("[data-theme-preview]"), status = panel.querySelector("[data-theme-preview-status]");
-      if (!box || typeof zuThemeSnowProvider !== "function" || typeof zuThemeResourceScope !== "function") {
-        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
-        return;
-      }
-      var seed = 123456789, scope = zuThemeResourceScope(), signal = { aborted: false }, provider;
-      try {
-        var source = zuThemeSnowProvider({ document: document, window: window, root: box, preview: true,
-          rng: function () { seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; },
-          now: function () { return performance.now(); }, isCurrent: function () { return !signal.aborted; } });
-        provider = source.create();
-        zuThemePreviewRun = { provider: provider, scope: scope, signal: signal };
-        var dark = !!(document.documentElement && document.documentElement.classList.contains("dark"));
-        var dynamic = false;
-        if (candidate.runtime && candidate.runtime.quality !== "eco" && typeof zuThemeEnvAcquire === "function" &&
-            typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && !PC4_ENV_FX_SLOT.holder && typeof MY_GEN === "number") {
-          var lease = zuThemeEnvAcquire("theme.preview", MY_GEN, unavailable);
-          if (lease.ok) { dynamic = true; scope.defer(function () { zuThemeEnvRelease(lease.token); }); }
-        }
-        var host = { visible: true, focused: true, busy: false, reduceMotion: false, appearance: dark ? "dark" : "light",
-          
-
-          viewport: { width: 320, height: 63 }, surfaces: [{ id: "preview", epoch: 1, rect: { x: 0, y: 0, width: 320, height: 63 }, maxDepth: 12 }] };
-        function unavailable() {
-          if (signal.aborted) return;
-          zuThemePreviewStop();
-          if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
-        }
-        var ctx = { signal: signal, generation: 1, host: host, scope: scope, runtime: { quality: dynamic ? candidate.runtime.quality : "eco" },
-          revoke: unavailable, degrade: unavailable };
-        provider.prepare(ctx, candidate.packSettings["builtin.snowtale"], signal);
-        provider.mount(ctx);
-        if (box.setAttribute) box.setAttribute("aria-label", dynamic ? L("场景实时预览", "Live scene preview") : L("场景静态预览", "Static scene preview"));
-        if (typeof MutationObserver === "function" && document.documentElement) {
-          var appearanceObserver = new MutationObserver(function () {
-            if (signal.aborted) return;
-            var nextDark = document.documentElement.classList.contains("dark");
-            if (nextDark !== dark && provider.previewAppearance(nextDark ? "dark" : "light")) dark = nextDark;
-          });
-          scope.defer(function () { appearanceObserver.disconnect(); });
-          appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-        }
-        if (status) status.textContent = dynamic ? L("实时预览；修改仅保存在草稿中。", "Live preview; changes remain in the draft.") :
-          L("静态预览；性能模式为节能，雪橇与自动清扫暂停。", "Static preview; Eco mode pauses the sleigh and automatic plow.");
-        var settings = candidate.packSettings["builtin.snowtale"];
-        if (box.parentElement) ["ball", "plow", "sleigh"].forEach(function (action) {
-          var button = box.parentElement.querySelector('[data-theme-action="' + action + '"]');
-          if (button) button.disabled = action === "ball" ? !settings.snowballs : !dynamic || (action === "sleigh" && !settings.sleigh);
-        });
-      } catch (e) {
-        if (zuThemePreviewRun) zuThemePreviewStop(); else scope.close();
-        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
-      }
-    }
     function zuThemeCenterStop() {
       if (zuThemeCenterInstance) { try { zuThemeCenterInstance.close(); } catch (e) { } }
       zuThemeCenterInstance = null; zuThemeCenterInstanceClient = null;
-      zuThemePreviewLeave();
     }
     function zuThemeCenterStart() {
       
@@ -83567,7 +84182,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuThemeCenterInstance = zuThemeCreateCenter({ root: section, client: zuThemeClient, contract: zuThemeConfigContract(), L: L,
           statistics: typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.statistics : null,
           diagnostics: function () { return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null; },
-          onPreviewDraft: zuThemePreviewEdit, onPreviewAction: zuThemePreviewAction, onPreviewPark: zuThemePreviewLeave, onPreviewDispose: zuThemePreviewLeave,
           isSnowReady: function () { return typeof zuThemeSession !== "undefined" && !!zuThemeSession && zuThemeSession.canSelectSnow(); } });
         zuThemeCenterInstanceClient = zuThemeClient;
         if (!zuThemeCenterInstance.open()) zuThemeCenterStop();
@@ -96168,12 +96782,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         
 
 
+
         var centerStale = zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient;
-        if ((!zuThemeClient || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
+        var clientGone = typeof zuThemeClient === "undefined" || !zuThemeClient;
+        if ((clientGone || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
         if (panel.classList.contains("open") && typeof zuThemeNavAtBuild !== "undefined" && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
-        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
+        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && !clientGone) zuThemeCenterStart();
         else if (zuThemeCenterInstance && panel.classList.contains("open") && activeSettingsSec() === "theme" &&
           typeof zuThemeCenterInstance.refresh === "function") { try { zuThemeCenterInstance.refresh(); } catch (e) { } }    
       },
