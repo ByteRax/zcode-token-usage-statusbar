@@ -107,7 +107,10 @@
           if (code === "network" || code === "timeout" || code === "http") return { warn: true, text: t("st_net") };
           if (code === "disabled") return { off: true, text: t("st_off") };
           if (code === "unsupported" || code === "unavailable") return { warn: true, text: t("st_nosrc") };
-          if (code === "no_owner" || code === "load_failed") return { warn: true, text: t("st_noOwner") };
+          if (code === "no_owner" || code === "load_failed") {
+            var verdict = code === "no_owner" ? verdictText(snap.error.detail) : "";   // 环境结论优先（main 957 移植；load_failed 不下结论）
+            return { warn: true, text: verdict || t("st_noOwner") };
+          }
           return { warn: true, text: errText(snap.error) };
         }
         var q = frameQualityOf(snap);
@@ -128,7 +131,10 @@
       }
       function statusInfo() {
         if (S.module && S.module.enabled === false) return { off: true, text: t("st_off") };
-        if (S.engine && S.engine.role === "none") return { warn: true, text: t("st_noOwner") };
+        if (S.engine && S.engine.role === "none") {
+          var verdict = verdictText(S.engine.reason);   // 环境结论：说结论，不说「引擎未就绪」（它不会就绪）（main 957 移植）
+          return { warn: true, text: verdict || t("st_noOwner") };
+        }
         var own = sectionStatus(S.page === "settings" || S.page === "diagnostics" ? null : S.snaps[S.page === "watch" ? "watch" : S.page]);
         if (own) return own;
         // 本页下不了结论（资讯／预警／设置／诊断没有报价行，或本页快照还没回来）：状态条说的是行情数据整体的状态——

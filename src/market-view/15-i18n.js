@@ -539,9 +539,20 @@
         var d = new Date(ts);
         return pad2(d.getUTCMonth() + 1) + "/" + pad2(d.getUTCDate());
       }
+      /* 环境结论（与挂载层 ENGINE_VERDICT_REASONS 同表；main 957 移植）：引擎给出这两类原因时不是「未就绪、等等就好」
+       * ——本平台不提供引擎，或数据目录放不下端点，本进程内不会变。状态条、数据分节的错误与诊断页的引擎行按结论说明，
+       * 不说「引擎未就绪」「启动失败」。→ 词条文案；不是结论返回 ""。 */
+      var ENGINE_VERDICTS = ["platform-unsupported", "endpoint-too-long"];
+      function verdictText(reason) {
+        reason = String(reason || "");
+        if (ENGINE_VERDICTS.indexOf(reason) < 0) return "";
+        var key = "mr_" + reason.replace(/-/g, "_");
+        return t(key) !== key ? t(key) : reason;
+      }
       function errText(err) {
         if (!err) return "";
         var code = String(err.code || "");
+        if (code === "no_owner") { var verdict = verdictText(err.detail); if (verdict) return verdict; }
         var key = "err_" + code;
         var label = t(key);
         var base = label !== key ? label : (code || "unknown"); // 未知码按原文展示，不美化

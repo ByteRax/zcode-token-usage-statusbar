@@ -483,8 +483,10 @@
         var mod = d.module || {};
         page.appendChild(kv(t("diagModule"), codeText("mst_", mod.state || "—") + (mod.reason ? " · " + codeText("mr_", mod.reason) : "")));
         var eng = d.engine || {};
-        page.appendChild(kv(t("diagEngine"), codeText("role_", eng.role || "none") + " · " + codeText("es_", eng.status || "—") +
-          (finite(eng.generation) ? " · " + t("gen") + " " + eng.generation : "") + (eng.reason ? " · " + codeText("mr_", eng.reason) : "")));
+        var engVerdict = eng.role === "none" ? verdictText(eng.reason) : "";   // 环境结论：不写「启动失败 · 代际 0」，那像一次没起成（main 957 移植）
+        page.appendChild(kv(t("diagEngine"), codeText("role_", eng.role || "none") + " · " + (engVerdict ||
+          codeText("es_", eng.status || "—") +
+          (finite(eng.generation) ? " · " + t("gen") + " " + eng.generation : "")) + (eng.reason ? " · " + codeText("mr_", eng.reason) : "")));
         if (d.health) {
           var h = d.health;
           var routes = h.routes || {};
