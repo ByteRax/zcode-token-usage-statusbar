@@ -5,11 +5,9 @@
  *  - GET https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx?m=1&key=<kw>
  *    纯 JSON 信封 { ErrCode, ErrMsg, Datas[] }（text/plain 但内容是 JSON，无回调包装）；
  *    条目取 CODE/NAME/CATEGORY(CATEGORYDESC)/JP，ErrCode!==0 是业务错 → unavailable；
- *  - GET https://fundf10.eastmoney.com/jjjz_<6位代码>.html
- *    HTML 净值表：按表头集合定位（净值日期＋单位净值 或 净值日期＋每万份收益/7日年化），
- *    只取首行数据。受限结构提取：定位不到表 / 表头漂移 / 单元格数不齐 / 日期非法 → parse 错误
- *    （fail-closed 不出垃圾）；缺失值 null；货基（无单位净值列）→ unitNav/accumulatedNav null ＋
- *    per10kYield/sevenDayAnnualized 有则给、无则 null；
+ *  - GET https://api.fund.eastmoney.com/f10/lsjz?fundCode=<6位>&pageIndex=1&pageSize=14（nav.latest，
+ *    D-e2e 实证 jjjz 页静态净值表已下线——数据转 lsjz API 动态加载，故换基 lsjz 第一页取最新观察日行；
+ *    货基经此载体的 DWJZ/LJJZ 语义歧义未核——per10k/sevenDayAnnualized 恒 null，专用载体待核）
  *  - GET https://fund.eastmoney.com/<6位代码>.html
  *    档案页一页多块（冒烟样本 18 张表）：按冻结标签白名单（基金管理人/成立日期/基金类型/资产规模/
  *    管理费率/托管费率/基金经理人…）逐字段提取，拿不到 null 不编造；页面一个冻结标签都没有
@@ -30,7 +28,6 @@
 "use strict";
 
 const PROV_TT_SEARCH_URL = "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx";
-const PROV_TT_NAV_URL = "https://fundf10.eastmoney.com/jjjz_";
 const PROV_TT_PROFILE_URL = "https://fund.eastmoney.com/";
 const PROV_TT_LSJZ_URL = "https://api.fund.eastmoney.com/f10/lsjz";
 const PROV_TT_LSJZ_REFERER = "https://fundf10.eastmoney.com/";   // SP-9 冒烟实锚：不带 Referer 上游拒答
@@ -116,61 +113,8 @@ function provTtManagerList(text) {
   return out.length ? out : null;
 }
 
-/* 净值表表头 → 列语义（受限白名单：只认这六个表头，其余列忽略）。 */
-function provTtNavColOf(thText) {
-  if (thText === "净值日期") return "date";
-  if (thText === "单位净值") return "unit";
-  if (thText === "累计净值") return "accum";
-  if (thText.indexOf("每万份收益") >= 0) return "per10k";
-  if (thText.indexOf("7日年化") >= 0) return "sevenDay";
-  if (thText.indexOf("日增长率") >= 0) return "changePct";
-  return null;
-}
+/* （nav.latest 已换基 lsjz——jjjz HTML 提取器随载体退役删除；provTtRows 仍服务档案页受限提取。） */
 
-/* jjjz 页 → 最新一行净值（受限结构提取）：
- * 逐行找「表头行」（同时含 净值日期 与 单位净值/每万份收益/7日年化 列），表头行之后取第一个
- * 「td 数＝表头数」的数据行；日期非法或数值列出垃圾 → 该候选作废，继续找下一个表头行。
- * 全部候选作废（页面没有净值表 / 伪装 404 / 结构漂移）→ parse 错误。 */
-function provTtNavParse(html, instrumentId) {
-  const rows = provTtRows(html);
-  for (let i = 0; i < rows.length; i++) {
-    const head = rows[i];
-    if (!head.some((c) => c.th)) continue;
-    const cols = head.map((c) => (c.th ? provTtNavColOf(c.text) : null));
-    const hasDate = cols.indexOf("date") >= 0;
-    const money = cols.indexOf("per10k") >= 0 || cols.indexOf("sevenDay") >= 0;
-    if (!hasDate || (!money && cols.indexOf("unit") < 0)) continue;
-    for (let j = i + 1; j < rows.length; j++) {
-      const tds = rows[j].filter((c) => !c.th);
-      if (rows[j].some((c) => c.th)) break;                     // 进了下一张表：本表头没有数据行
-      if (tds.length !== head.length) continue;                 // 单元格数不齐：结构漂移，不用
-      const dateIdx = cols.indexOf("date");
-      const navDate = mktFundDateOf(tds[dateIdx].text);
-      if (!navDate) continue;                                   // 首列不是合法净值日期：本候选作废
-      const vals = {};
-      let bad = false;
-      for (let k = 0; k < cols.length; k++) {
-        const col = cols[k];
-        if (col == null || col === "date") continue;
-        const n = provTtNumCell(tds[k].text);
-        if (n === undefined) { bad = true; break; }             // 数值列出垃圾：本候选作废
-        vals[col] = n;
-      }
-      if (bad) continue;
-      return mktNormalizeFundNav({
-        instrumentId,
-        navDate,
-        navPublishedAt: null,                                   // jjjz 页无机器可读披露时刻：如实 null（freshness unknown）
-        unitNav: vals.unit != null ? vals.unit : null,          // 货基无单位净值列 → null
-        accumulatedNav: vals.accum != null ? vals.accum : null,
-        per10kYield: vals.per10k != null ? vals.per10k : null,
-        sevenDayAnnualized: vals.sevenDay != null ? vals.sevenDay : null,
-        currency: "CNY",
-      });
-    }
-  }
-  throw mktErr("parse", "tiantian nav: net-value table not found or unusable");
-}
 
 /* 档案页冻结标签（契约 §2 fund.profile 字段面；exact 匹配清洗后的 th 文本）。
  * 成立日期/规模 单元格只取成立日期；资产规模单元格同时给 scale 与 scaleAsOf（披露日）。 */
@@ -375,8 +319,19 @@ function mktTiantianFundCreate(instruments) {
             continue;
           }
           try {
-            const html = await fetchText(PROV_TT_NAV_URL + code + ".html", 512 * 1024, cap, call, left);
-            navs.push(provTtNavParse(html, id));
+            /* D-e2e：jjjz 页静态表已下线 → nav.latest 换基 lsjz 第一页（与 fund.nav.history 同端点同门）。
+             * 行序不假设（上游 desc 但按日期取 max），货基语义歧义见头注。 */
+            const url = PROV_TT_LSJZ_URL + "?fundCode=" + encodeURIComponent(code) + "&pageIndex=1&pageSize=14";
+            const body = await fetchText(url, 512 * 1024, cap, call, left, { Referer: PROV_TT_LSJZ_REFERER });
+            const page = provTtLsjzParse(provParseJson(body, "tiantian lsjz JSON 解析失败"));
+            if (!page.rows.length) throw mktErr("parse", "tiantian nav: lsjz page has no usable rows");
+            let latest = null;
+            for (const r of page.rows) if (!latest || r.date > latest.date) latest = r;
+            navs.push(mktNormalizeFundNav({
+              instrumentId: id, navDate: latest.date, navPublishedAt: null,
+              unitNav: latest.unitNav, accumulatedNav: latest.accumulatedNav,
+              per10kYield: null, sevenDayAnnualized: null, currency: "CNY",
+            }));
           } catch (e) {
             if (e instanceof MarketError && e.code === "cancelled") throw e;   // 用户取消：整批上抛
             if (!firstErr) firstErr = e;
@@ -390,8 +345,16 @@ function mktTiantianFundCreate(instruments) {
       if (cap === "fund.profile") {
         const code = mktFundCodeOf(request.instrumentId);
         if (!code) throw mktErr("unsupported", "tiantian profile: not a fund instrument");
-        const html = await fetchText(PROV_TT_PROFILE_URL + code + ".html", 512 * 1024, cap, call, deadlineAtOf(call) - Date.now());
-        const fields = provTtProfileParse(html);
+        /* D-e2e：档案页有变体轮换（同 URL 分钟级在可解析/不可解析变体间翻转）——parse 失败取数重试一次；
+         * 仍失败如实 parse（fail-closed），重试消耗同一预算与超时。 */
+        const profileFetch = () => fetchText(PROV_TT_PROFILE_URL + code + ".html", 512 * 1024, cap, call, deadlineAtOf(call) - Date.now());
+        let fields;
+        try {
+          fields = provTtProfileParse(await profileFetch());
+        } catch (e) {
+          if (!(e instanceof MarketError) || e.code !== "parse") throw e;
+          fields = provTtProfileParse(await profileFetch());
+        }
         return {
           profile: mktNormalizeFundProfile(Object.assign({ instrumentId: request.instrumentId, currency: "CNY" }, fields)),
           providerTimestamp: null,                                   // 档案页无机器可读披露时刻：按披露快照交付

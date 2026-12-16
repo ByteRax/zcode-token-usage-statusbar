@@ -39,7 +39,7 @@ function provSbStr(v) {
  * 包装变量缺失 / 花括号体不是 JSON 对象 / 零可用行 → parse（结构漂移不出垃圾）；
  * 单行值不是字符串或无名段 → 跳行（一行漂移不连坐整表）。 */
 function provSbListParse(text) {
-  const m = /var\s+S_Finance_bankuai_\s*=\s*(\{[\s\S]*?\})\s*;/.exec(String(text == null ? "" : text));
+  const m = /var\s+S_Finance_bankuai_\s*=\s*(\{[\s\S]*?\})\s*;?/.exec(String(text == null ? "" : text));   /* 分号可省（D-e2e：上游已去掉尾分号，尾字节实证 ...综艺股份"}） */
   if (!m) throw mktErr("parse", "sina-boards list: S_Finance_bankuai_ wrapper not found");
   let obj;
   try { obj = JSON.parse(m[1]); } catch (e) {
@@ -53,14 +53,24 @@ function provSbListParse(text) {
     if (!PROV_SB_NODE_RE.test(key)) continue;                 // 非 node id 键（注释/杂项）：忽略
     const raw = obj[key];
     if (typeof raw !== "string") continue;                    // 值漂移行：跳过
+    /* 真实值段布局（D-e2e 真实取数钉死）：[0]=nodeId、[1]=中文板块名、[2]=成分股数、
+     * [4]=板块涨跌幅（小数 → ×100 出百分比）、[8]=领涨股代码、[9]=领涨股涨跌幅（小数）、
+     * [12]=领涨股名。A7 初版按 [0]=名 的假设布局是错的——真实轮正是为抓这类漂移。 */
     const parts = raw.split(",");
-    const name = (parts[0] || "").trim();
+    const name = (parts[1] || "").trim();
     if (name === "") continue;                                // 无名段行：跳过
-    const pct = parts.length > 1 ? Number(parts[1]) : NaN;
+    const pctRaw = parts.length > 4 ? Number(parts[4]) : NaN;
+    const pct = Number.isFinite(pctRaw) ? Math.round(pctRaw * 100 * 100) / 100 : null;
+    const numAt = (i) => { const v = parts.length > i ? Number(parts[i]) : NaN; return Number.isFinite(v) ? v : null; };
+    const leaderName = (parts[12] || "").trim();
     items.push({
       sectorId: key,
       name,
-      changePercent: Number.isFinite(pct) ? pct : null,
+      changePercent: pct,
+      memberCount: numAt(2),
+      leaderSymbol: (parts[8] || "").trim() || null,
+      leaderName: leaderName === "" ? null : leaderName,
+      leaderChangePercent: (() => { const v = numAt(9); return v == null ? null : Math.round(v * 100 * 100) / 100; })(),
       candidateId: "sector:SINA:" + key,
       providerSymbols: { "sina-boards": key },
     });

@@ -4661,7 +4661,7 @@ const MARKET_PROVIDER_ADMISSION = [
       { kind: "spec", ref: "上游 pinned 425bc79 fundHistory.ts（lsjz 分页端点）/fundPosition.ts（FundArchivesDatas jjcc）/fund-info-panel services.ts（档案页）——接口形态证据，不是许可证据", date: "2026-12-16" },
       { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；冒烟通过前不路由不发请求。fundgz 估值端点无公开条款且逐码形态违反批量前置（契约 LK-11），BLOCKED 不接", date: "2026-12-16" },
     ],
-    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的四族：fund.nav.latest（jjjz 净值页受限结构提取）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取）、fund.nav.history（api.fund f10/lsjz 带 Referer fundf10，JSON 信封分页）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接；FundGuZhi/GetFundGZList 匿名 ErrCode=4（SP-10）——fund.estimate 仍无批量端点不登记（契约 LK-11 前置）", "fund.ranking / fund.holdings 无可用端点不声明（SP-11 复核：档案页持仓表为 JS 注入非静态）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的四族：fund.nav.latest（D-e2e 实证 jjjz 页静态表已下线——换基 api.fund f10/lsjz 首页取最新观察日行，与 history 同端点同门）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取；D-e2e 实证页面 A/B 变体轮换——parse 失败重试一次，持续命中劣化变体时如实 parse）、fund.nav.history（api.fund f10/lsjz 带 Referer fundf10，JSON 信封分页）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接；FundGuZhi/GetFundGZList 匿名 ErrCode=4（SP-10）——fund.estimate 仍无批量端点不登记（契约 LK-11 前置）", "fund.ranking / fund.holdings 无可用端点不声明（SP-11 复核：档案页持仓表为 JS 注入非静态）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
     maintainerNeeds: ["归档东财法律声明原文并回填 evidence", "fund.holdings 档案页内嵌表的报告期语义核验", "历史净值替代形态（jjjz 分页或 api.fund 带 Referer）另审"],
   },
   {
@@ -9301,12 +9301,9 @@ function mktHithinkCreate(instruments) {
 
 
 
-
-
 "use strict";
 
 const PROV_TT_SEARCH_URL = "https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx";
-const PROV_TT_NAV_URL = "https://fundf10.eastmoney.com/jjjz_";
 const PROV_TT_PROFILE_URL = "https://fund.eastmoney.com/";
 const PROV_TT_LSJZ_URL = "https://api.fund.eastmoney.com/f10/lsjz";
 const PROV_TT_LSJZ_REFERER = "https://fundf10.eastmoney.com/";   
@@ -9393,60 +9390,7 @@ function provTtManagerList(text) {
 }
 
  
-function provTtNavColOf(thText) {
-  if (thText === "净值日期") return "date";
-  if (thText === "单位净值") return "unit";
-  if (thText === "累计净值") return "accum";
-  if (thText.indexOf("每万份收益") >= 0) return "per10k";
-  if (thText.indexOf("7日年化") >= 0) return "sevenDay";
-  if (thText.indexOf("日增长率") >= 0) return "changePct";
-  return null;
-}
 
-
-
-
-
-function provTtNavParse(html, instrumentId) {
-  const rows = provTtRows(html);
-  for (let i = 0; i < rows.length; i++) {
-    const head = rows[i];
-    if (!head.some((c) => c.th)) continue;
-    const cols = head.map((c) => (c.th ? provTtNavColOf(c.text) : null));
-    const hasDate = cols.indexOf("date") >= 0;
-    const money = cols.indexOf("per10k") >= 0 || cols.indexOf("sevenDay") >= 0;
-    if (!hasDate || (!money && cols.indexOf("unit") < 0)) continue;
-    for (let j = i + 1; j < rows.length; j++) {
-      const tds = rows[j].filter((c) => !c.th);
-      if (rows[j].some((c) => c.th)) break;                     
-      if (tds.length !== head.length) continue;                 
-      const dateIdx = cols.indexOf("date");
-      const navDate = mktFundDateOf(tds[dateIdx].text);
-      if (!navDate) continue;                                   
-      const vals = {};
-      let bad = false;
-      for (let k = 0; k < cols.length; k++) {
-        const col = cols[k];
-        if (col == null || col === "date") continue;
-        const n = provTtNumCell(tds[k].text);
-        if (n === undefined) { bad = true; break; }             
-        vals[col] = n;
-      }
-      if (bad) continue;
-      return mktNormalizeFundNav({
-        instrumentId,
-        navDate,
-        navPublishedAt: null,                                   
-        unitNav: vals.unit != null ? vals.unit : null,          
-        accumulatedNav: vals.accum != null ? vals.accum : null,
-        per10kYield: vals.per10k != null ? vals.per10k : null,
-        sevenDayAnnualized: vals.sevenDay != null ? vals.sevenDay : null,
-        currency: "CNY",
-      });
-    }
-  }
-  throw mktErr("parse", "tiantian nav: net-value table not found or unusable");
-}
 
 
 
@@ -9651,8 +9595,19 @@ function mktTiantianFundCreate(instruments) {
             continue;
           }
           try {
-            const html = await fetchText(PROV_TT_NAV_URL + code + ".html", 512 * 1024, cap, call, left);
-            navs.push(provTtNavParse(html, id));
+            
+
+            const url = PROV_TT_LSJZ_URL + "?fundCode=" + encodeURIComponent(code) + "&pageIndex=1&pageSize=14";
+            const body = await fetchText(url, 512 * 1024, cap, call, left, { Referer: PROV_TT_LSJZ_REFERER });
+            const page = provTtLsjzParse(provParseJson(body, "tiantian lsjz JSON 解析失败"));
+            if (!page.rows.length) throw mktErr("parse", "tiantian nav: lsjz page has no usable rows");
+            let latest = null;
+            for (const r of page.rows) if (!latest || r.date > latest.date) latest = r;
+            navs.push(mktNormalizeFundNav({
+              instrumentId: id, navDate: latest.date, navPublishedAt: null,
+              unitNav: latest.unitNav, accumulatedNav: latest.accumulatedNav,
+              per10kYield: null, sevenDayAnnualized: null, currency: "CNY",
+            }));
           } catch (e) {
             if (e instanceof MarketError && e.code === "cancelled") throw e;   
             if (!firstErr) firstErr = e;
@@ -9666,8 +9621,16 @@ function mktTiantianFundCreate(instruments) {
       if (cap === "fund.profile") {
         const code = mktFundCodeOf(request.instrumentId);
         if (!code) throw mktErr("unsupported", "tiantian profile: not a fund instrument");
-        const html = await fetchText(PROV_TT_PROFILE_URL + code + ".html", 512 * 1024, cap, call, deadlineAtOf(call) - Date.now());
-        const fields = provTtProfileParse(html);
+        
+
+        const profileFetch = () => fetchText(PROV_TT_PROFILE_URL + code + ".html", 512 * 1024, cap, call, deadlineAtOf(call) - Date.now());
+        let fields;
+        try {
+          fields = provTtProfileParse(await profileFetch());
+        } catch (e) {
+          if (!(e instanceof MarketError) || e.code !== "parse") throw e;
+          fields = provTtProfileParse(await profileFetch());
+        }
         return {
           profile: mktNormalizeFundProfile(Object.assign({ instrumentId: request.instrumentId, currency: "CNY" }, fields)),
           providerTimestamp: null,                                   
@@ -9908,7 +9871,7 @@ function provSbStr(v) {
 
 
 function provSbListParse(text) {
-  const m = /var\s+S_Finance_bankuai_\s*=\s*(\{[\s\S]*?\})\s*;/.exec(String(text == null ? "" : text));
+  const m = /var\s+S_Finance_bankuai_\s*=\s*(\{[\s\S]*?\})\s*;?/.exec(String(text == null ? "" : text));    
   if (!m) throw mktErr("parse", "sina-boards list: S_Finance_bankuai_ wrapper not found");
   let obj;
   try { obj = JSON.parse(m[1]); } catch (e) {
@@ -9922,14 +9885,24 @@ function provSbListParse(text) {
     if (!PROV_SB_NODE_RE.test(key)) continue;                 
     const raw = obj[key];
     if (typeof raw !== "string") continue;                    
+    
+
+
     const parts = raw.split(",");
-    const name = (parts[0] || "").trim();
+    const name = (parts[1] || "").trim();
     if (name === "") continue;                                
-    const pct = parts.length > 1 ? Number(parts[1]) : NaN;
+    const pctRaw = parts.length > 4 ? Number(parts[4]) : NaN;
+    const pct = Number.isFinite(pctRaw) ? Math.round(pctRaw * 100 * 100) / 100 : null;
+    const numAt = (i) => { const v = parts.length > i ? Number(parts[i]) : NaN; return Number.isFinite(v) ? v : null; };
+    const leaderName = (parts[12] || "").trim();
     items.push({
       sectorId: key,
       name,
-      changePercent: Number.isFinite(pct) ? pct : null,
+      changePercent: pct,
+      memberCount: numAt(2),
+      leaderSymbol: (parts[8] || "").trim() || null,
+      leaderName: leaderName === "" ? null : leaderName,
+      leaderChangePercent: (() => { const v = numAt(9); return v == null ? null : Math.round(v * 100 * 100) / 100; })(),
       candidateId: "sector:SINA:" + key,
       providerSymbols: { "sina-boards": key },
     });

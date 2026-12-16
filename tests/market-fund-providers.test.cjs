@@ -193,89 +193,89 @@ test("[TT-05] search 错误码归一：ErrCode≠0 是业务错 → unavailable�
   assert.equal(e4 && e4.code, "parse", "响应体不是 JSON → parse");
 });
 
-/* ================================================================== fund.nav.latest */
-test("[TT-06] nav 正向（股票型）：chrome 表不参与，按表头集合定位净值表取首行；数值字符串进数字出；披露时刻缺披露 null", async () => {
+/* ================================================================== fund.nav.latest（lsjz 载体，D-e2e 换基） */
+const TT_LSJZ_ENV = (rows) => JSON.stringify({ TotalCount: String(rows.length + 500), PageSize: "14", PageIndex: "1", ErrCode: 0, ErrMsg: null, Expansion: null, Data: { LSJZList: rows } });
+
+test("[TT-06] nav 正向（lsjz 载体）：第一页取最新观察日行（行序不假设）；Referer 必带；数值字符串进数字出", async () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001"]));
-  const html = TT_CHROME + ttNavTable(TT_EQUITY_HEADERS, [
-    ["2026-12-15", "1.2345", "2.8760", "0.55%", "0.12%"],
-    ["2026-12-14", "1.2330", "2.8745", "-0.20%", "-0.09%"],
+  const env = TT_LSJZ_ENV([
+    { FSRQ: "2026-12-14", DWJZ: "1.2330", LJJZ: "2.8745", JZZZL: "-0.20", SGZT: "开放申购", SHZT: "开放赎回", FHFC: "" },
+    { FSRQ: "2026-12-15", DWJZ: "1.2345", LJJZ: "2.8760", JZZZL: "0.55", SGZT: "开放申购", SHZT: "开放赎回", FHFC: "" },
   ]);
-  const t = fakeTransport([{ test: (u) => u === "https://fundf10.eastmoney.com/jjjz_000001.html", respond: () => ok(html) }]);
+  const t = fakeTransport([{ test: (u) => u.indexOf("f10/lsjz?fundCode=000001") >= 0, respond: () => ok(env) }]);
   const out = await p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(t));
   assert.equal(t.calls.length, 1);
+  assert.equal(t.calls[0].opts.headers.Referer, "https://fundf10.eastmoney.com/", "lsjz 必带 fundf10 Referer（上游技术要求）");
   assert.deepEqual(out.navs, [scope.mktNormalizeFundNav({
     instrumentId: "fund:CN:000001", navDate: "2026-12-15", navPublishedAt: null,
     unitNav: 1.2345, accumulatedNav: 2.876, per10kYield: null, sevenDayAnnualized: null, currency: "CNY",
-  })], "只取最新一行；周增长率/日增长率列不在冻结形状里，不进 nav");
+  })], "取最新观察日行（行序倒置也不出错）；日增长率不在冻结形状里");
   assert.equal(out.providerTimestamp, null);
   assert.deepEqual(out.failures, []);
 });
 
-test("[TT-07] nav 货基语义：无单位净值列 → unitNav/accumulatedNav null＋per10kYield/sevenDayAnnualized 有则给；缺失占位 → null", async () => {
+test("[TT-07] nav 缺失占位：DWJZ/LJJZ 空串 → null（货基语义歧义载体待核——per10k/sevenDay 恒 null 不伪造）", async () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000198"]));
-  const html = TT_CHROME + ttNavTable(TT_MONEY_HEADERS, [["2026-12-15", "0.6173", "1.2036", "--"]]);
-  const t = fakeTransport([{ test: () => true, respond: () => ok(html) }]);
+  const env = TT_LSJZ_ENV([{ FSRQ: "2026-12-15", DWJZ: "0.6173", LJJZ: "", JZZZL: "" }]);
+  const t = fakeTransport([{ test: () => true, respond: () => ok(env) }]);
   const out = await p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000198"] }, mkCall(t));
   assert.deepEqual(out.navs, [scope.mktNormalizeFundNav({
     instrumentId: "fund:CN:000198", navDate: "2026-12-15", navPublishedAt: null,
-    unitNav: null, accumulatedNav: null, per10kYield: 0.6173, sevenDayAnnualized: 1.2036, currency: "CNY",
-  })], "货基不伪造价格与涨跌（契约 fundDetail.nav 货基口径）");
+    unitNav: 0.6173, accumulatedNav: null, per10kYield: null, sevenDayAnnualized: null, currency: "CNY",
+  })], "空串占位 → null；货基专用字段经此载体不给（准入 maintainerNeeds 在案）");
 });
 
-test("[TT-08] nav 结构漂移守卫：改一行标签/列数不齐/日期垃圾/数值垃圾 → parse 错误而非垃圾", async () => {
+test("[TT-08] nav 结构漂移守卫（lsjz）：ErrCode≠0 → unavailable；无 ErrCode → parse；LSJZList 缺 → parse；整页垃圾 → parse；伪装 404（HTML）→ parse", async () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001"]));
-  const mk = (html) => fakeTransport([{ test: () => true, respond: () => ok(html) }]);
-  /* 标签漂移：净值日期 → 净值曰期（一字之差） */
-  const e1 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] },
-    mkCall(mk(TT_CHROME + ttNavTable(["净值曰期", "单位净值", "累计净值", "周增长率", "日增长率"], [["2026-12-15", "1.2345", "2.8760", "0.55%", "0.12%"]])))));
-  assert.equal(e1 && e1.code, "parse");
-  /* HTTP 200 伪装 404 页（chrome 只剩导航） */
-  const e2 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(mk(TT_FAKE_404))));
-  assert.equal(e2 && e2.code, "parse", "业务错不冒充数据");
-  /* 数据行列数与表头不齐 */
-  const e3 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] },
-    mkCall(mk(TT_CHROME + ttNavTable(TT_EQUITY_HEADERS, [["2026-12-15", "1.2345"]])))));
-  assert.equal(e3 && e3.code, "parse");
-  /* 净值日期列不是合法日期 */
-  const e4 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] },
-    mkCall(mk(TT_CHROME + ttNavTable(TT_EQUITY_HEADERS, [["2026年12月15日", "1.2345", "2.8760", "0.55%", "0.12%"]])))));
-  assert.equal(e4 && e4.code, "parse", "日期列必须是 ISO 净值日期");
-  /* 数值列出现非数垃圾 */
-  const e5 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] },
-    mkCall(mk(TT_CHROME + ttNavTable(TT_EQUITY_HEADERS, [["2026-12-15", "1.2345", "暂无数据", "0.55%", "0.12%"]])))));
-  assert.equal(e5 && e5.code, "parse");
-  /* 表头在、但表后没有数据行 */
-  const e6 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] },
-    mkCall(mk(TT_CHROME + "<table><tr><th>净值日期</th><th>单位净值</th><th>累计净值</th></tr></table>"))));
-  assert.equal(e6 && e6.code, "parse");
-  assert.ok(/^tiantian nav:/.test(e1.message), "错误消息带源前缀，不带响应体原文");
+  const mk = (body) => fakeTransport([{ test: () => true, respond: () => ok(body) }]);
+  const e1 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(mk(JSON.stringify({ ErrCode: 4, ErrMsg: "err", Data: null })))));
+  assert.equal(e1 && e1.code, "unavailable", "ErrCode≠0 是业务错");
+  const e2 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(mk(JSON.stringify({ Data: { LSJZList: [] } })))));
+  assert.equal(e2 && e2.code, "parse", "无 ErrCode＝结构漂移");
+  const e3 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(mk(JSON.stringify({ ErrCode: 0, Data: {} })))));
+  assert.equal(e3 && e3.code, "parse", "Data.LSJZList 缺失");
+  const e4 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(mk(JSON.stringify({ ErrCode: 0, Data: { LSJZList: [{ FSRQ: "2026-12-15", DWJZ: "暂无", LJJZ: "2.87", JZZZL: "0.5" }] } })))));
+  assert.equal(e4 && e4.code, "parse", "整页无可用行 → parse（垃圾行跳过、不冒充）");
+  const e5 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001"] }, mkCall(mk(TT_FAKE_404))));
+  assert.equal(e5 && e5.code, "parse", "伪装 404 页不是 JSON → parse");
+  assert.ok(/^tiantian lsjz:|^tiantian nav:/.test((e1.message || "") + (e3.message || "")), "错误消息带源前缀，不带响应体原文");
 });
 
-test("[TT-09] nav 批量：单只失败不连坐（逐项 failures 带归一错误码）；非基金 ID 不出网；串行逐码；全败按失败收场；批超上限拒", async () => {
+test("[TT-09] nav 批量：单只失败不连坐（逐项 failures）；非基金 ID 不出网；全败按失败收场；批超上限拒", async () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001", "000002", "000003"]));
-  const html1 = TT_CHROME + ttNavTable(TT_EQUITY_HEADERS, [["2026-12-15", "1.2345", "2.8760", "0.55%", "0.12%"]]);
-  const html3 = TT_CHROME + ttNavTable(TT_MONEY_HEADERS, [["2026-12-15", "0.6173", "1.2036", "--"]]);
+  const envOk = (nav) => TT_LSJZ_ENV([{ FSRQ: "2026-12-15", DWJZ: nav, LJJZ: "2.876", JZZZL: "0.55" }]);
   const t = fakeTransport([
-    { test: (u) => u.indexOf("jjjz_000001") >= 0, respond: () => ok(html1) },
-    { test: (u) => u.indexOf("jjjz_000002") >= 0, respond: () => { throw scope.mktErr("network", "down"); } },
-    { test: (u) => u.indexOf("jjjz_000003") >= 0, respond: () => ok(html3) },
+    { test: (u) => u.indexOf("fundCode=000001") >= 0, respond: () => ok(envOk("1.2345")) },
+    { test: (u) => u.indexOf("fundCode=000002") >= 0, respond: () => { throw scope.mktErr("network", "down"); } },
+    { test: (u) => u.indexOf("fundCode=000003") >= 0, respond: () => ok(envOk("3.4567")) },
   ]);
   const out = await p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001", "fund:CN:000002", "fund:CN:12ab", "fund:CN:000003"] }, mkCall(t));
-  assert.deepEqual(t.calls.map((c) => c.url.match(/jjjz_(\d+)\.html/)[1]), ["000001", "000002", "000003"], "串行逐码；非基金 ID 不出网");
+  assert.deepEqual(t.calls.map((c) => c.url.match(/fundCode=(\d+)/)[1]).sort(), ["000001", "000002", "000003"], "串行逐码；非基金 ID 不出网");
   assert.deepEqual(out.navs.map((n) => n.instrumentId), ["fund:CN:000001", "fund:CN:000003"], "成功的两只照常交付");
   assert.deepEqual(out.failures.map((f) => [f.instrumentId, f.code]), [["fund:CN:000002", "network"], ["fund:CN:12ab", "unsupported"]], "逐项失败原因独立");
-  /* 全败：抛首个错误（路由器据此走回退），不拿空结果收场 */
   const allDown = fakeTransport([{ test: () => true, respond: () => { throw scope.mktErr("network", "down"); } }]);
   const e = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: ["fund:CN:000001", "fund:CN:000002"] }, mkCall(allDown)));
   assert.equal(e && e.code, "network");
-  /* 批超上限：白名单拒绝，零出网 */
   const big = fakeTransport([]);
   const e2 = await errOf(p.execute({ capability: "fund.nav.latest", instrumentIds: new Array(33).fill("fund:CN:000001") }, mkCall(big)));
   assert.equal(e2 && e2.code, "invalid_data");
   assert.equal(big.calls.length, 0);
+  if (typeof appendTTHistory !== "undefined") { /* 无 */ }
 });
 
 /* ================================================================== fund.profile */
+test("[TT-09b] profile 变体轮换重试：首次 parse 失败（伪装 404 变体）→ 二次取数解析成功；两次都不可解析 → parse 且只发 2 发", async () => {
+  const p = scope.mktTiantianFundCreate(FUND_INS(["000001"]));
+  let n = 0;
+  const t = fakeTransport([{ test: () => true, respond: () => { n += 1; return ok(n === 1 ? TT_FAKE_404 : TT_PROFILE_HTML); } }]);
+  const out = await p.execute({ capability: "fund.profile", instrumentId: "fund:CN:000001" }, mkCall(t));
+  assert.ok(out.profile && typeof out.profile === "object" && out.profile.manager != null, "二次取数命中可解析变体（profile 归一形状，与 TT-10 同口径）");
+  assert.equal(n, 2, "恰好两次取数");
+  const t2 = fakeTransport([{ test: () => true, respond: () => ok(TT_FAKE_404) }]);
+  const e = await errOf(p.execute({ capability: "fund.profile", instrumentId: "fund:CN:000001" }, mkCall(t2)));
+  assert.equal(e && e.code, "parse", "两次都不可解析如实 parse");
+  assert.equal(t2.calls.length, 2, "重试一次封顶");
+});
 test("[TT-10] profile 正向：冻结标签白名单逐字段提取；中式日期/亿口径/百分比/经理列表各自归一；份额规模不冒充资产规模；档案页内嵌持仓/净值块不污染", async () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001"]));
   const t = fakeTransport([{ test: (u) => u === "https://fund.eastmoney.com/000001.html", respond: () => ok(TT_PROFILE_HTML) }]);

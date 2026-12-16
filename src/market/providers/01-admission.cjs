@@ -237,7 +237,7 @@ const MARKET_PROVIDER_ADMISSION = [
       { kind: "spec", ref: "上游 pinned 425bc79 fundHistory.ts（lsjz 分页端点）/fundPosition.ts（FundArchivesDatas jjcc）/fund-info-panel services.ts（档案页）——接口形态证据，不是许可证据", date: "2026-12-16" },
       { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；冒烟通过前不路由不发请求。fundgz 估值端点无公开条款且逐码形态违反批量前置（契约 LK-11），BLOCKED 不接", date: "2026-12-16" },
     ],
-    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的四族：fund.nav.latest（jjjz 净值页受限结构提取）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取）、fund.nav.history（api.fund f10/lsjz 带 Referer fundf10，JSON 信封分页）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接；FundGuZhi/GetFundGZList 匿名 ErrCode=4（SP-10）——fund.estimate 仍无批量端点不登记（契约 LK-11 前置）", "fund.ranking / fund.holdings 无可用端点不声明（SP-11 复核：档案页持仓表为 JS 注入非静态）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的四族：fund.nav.latest（D-e2e 实证 jjjz 页静态表已下线——换基 api.fund f10/lsjz 首页取最新观察日行，与 history 同端点同门）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取；D-e2e 实证页面 A/B 变体轮换——parse 失败重试一次，持续命中劣化变体时如实 parse）、fund.nav.history（api.fund f10/lsjz 带 Referer fundf10，JSON 信封分页）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接；FundGuZhi/GetFundGZList 匿名 ErrCode=4（SP-10）——fund.estimate 仍无批量端点不登记（契约 LK-11 前置）", "fund.ranking / fund.holdings 无可用端点不声明（SP-11 复核：档案页持仓表为 JS 注入非静态）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
     maintainerNeeds: ["归档东财法律声明原文并回填 evidence", "fund.holdings 档案页内嵌表的报告期语义核验", "历史净值替代形态（jjjz 分页或 api.fund 带 Referer）另审"],
   },
   {

@@ -57,18 +57,20 @@ async function errOf(promise) {
 
 /* ---------- 夹具（结构锚自 sp-7：var S_Finance_bankuai_ = {...}，键=node id，值=「名,涨跌幅,…」逗号串） ---------- */
 function sbListBody(rows) {
-  // rows: [nodeId, nameBytes(GBK), changePercent]；名称段按字节交错（GBK 无编码器，手工字节序列）
+  // rows: [nodeId, nameBytes(GBK), pctDecimal]；真实值段布局（D-e2e 钉死）：nodeId,中文名,memberCount,avg,pctDecimal,x,vol,amt,leaderCode,leaderPct,leaderPrice,x,leaderName
   const pieces = ["var S_Finance_bankuai_ = {"];
   rows.forEach(([id, nameBytes, pct], i) => {
     if (i) pieces.push(",");
     pieces.push("\"" + id + "\":\"");
-    pieces.push(nameBytes);
-    pieces.push("," + pct + ",0,0\"");
+    pieces.push(id);                                  // [0]=nodeId（真实布局）
+    pieces.push(",");
+    pieces.push(nameBytes);                           // [1]=中文名（GBK 字节数组保持独立元素）
+    pieces.push(",15,7.524," + pct + ",0.035,242040879,1627574310,sh600354,0.028,7.360,0.200,LeaderName\"");
   });
   pieces.push("};");
   return gbkBuf(pieces);
 }
-const SB_LIST_OK = sbListBody([["hangye_ZA01", GBK.yinhang, "-1.23"], ["hangye_ZB06", GBK.baijiu, "2.50"], ["hangye_ZC13", GBK.yiyao, "0"]]);
+const SB_LIST_OK = sbListBody([["hangye_ZA01", GBK.yinhang, "-0.0123"], ["hangye_ZB06", GBK.baijiu, "0.025"], ["hangye_ZC13", GBK.yiyao, "0"]]);
 
 /* ---------- 夹具（结构锚自 sp-8：GBK JSON 数组，20 字段白名单取子集） ---------- */
 function sbMembersRow(i, nameBytes) {
@@ -143,8 +145,8 @@ test("[SB-03] sector.list 漂移守卫（fail-closed）：包装变量缺失 / �
   e = await errOf(p.execute({ capability: "sector.list", params: {} },
     mkCall(fakeTransport([{ test: () => true, respond: () => ok(gbkBuf(["var S_Finance_bankuai_ = {\"a\":\"\",\"b\":123};"])) }]))));
   assert.equal(e instanceof scope.MarketError && e.code, "parse", "零可用行 → parse");
-  // 单行漂移跳过：无名段行（hangye_ZZ99 值首段空）/非字符串值行（num）不入候选，好行照常交付
-  const mixed = gbkBuf(["var S_Finance_bankuai_ = {\"hangye_ZA01\":\"", GBK.yinhang, ",1.5,0\",\"hangye_ZZ99\":\",-2\",\"num\":999,\"hangye_ZB06\":\"", GBK.baijiu, ",-0.5,0\"};"]);
+  // 单行漂移跳过：无名段行（hangye_ZZ99 值 [1] 中文名空）/非字符串值行（num）不入候选，好行照常交付
+  const mixed = gbkBuf(["var S_Finance_bankuai_ = {\"hangye_ZA01\":\"hangye_ZA01,", GBK.yinhang, ",15,7.524,-0.0123,0.035,1,2,sh600354,0.028,7.36,0.2,LeaderName\",\"hangye_ZZ99\":\"hangye_ZZ99,,15,1,1,1,1,1,l,1,1,1,L\",\"num\":999,\"hangye_ZB06\":\"hangye_ZB06,", GBK.baijiu, ",15,7.5,0.025,0.03,1,2,sz000592,0.01,6.85,0.01,L\"};"]);
   const res = await p.execute({ capability: "sector.list", params: {} },
     mkCall(fakeTransport([{ test: () => true, respond: () => ok(mixed) }])));
   assert.deepEqual(res.items.map((r) => r.sectorId), ["hangye_ZA01", "hangye_ZB06"], "垃圾行跳过、好行不连坐");

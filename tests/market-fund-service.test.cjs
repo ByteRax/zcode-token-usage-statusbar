@@ -93,9 +93,13 @@ function buildService(transport, extraConfig) {
   svc.enable();
   return svc;
 }
+/* nav.latest 换基 lsjz（D-e2e）：夹具同步——f10/lsjz 首页含 DWJZ/LJJZ（行序 desc，提供层取最新观察日） */
+const ttLsjzEnv = (navDate, unitNav, accNav) => JSON.stringify({ ErrCode: 0, ErrMsg: null, TotalCount: "600", PageSize: "14", PageIndex: "1", Expansion: null, Data: { LSJZList: [
+  { FSRQ: navDate, DWJZ: String(unitNav), LJJZ: String(accNav), JZZZL: "0.55", SGZT: "开放申购", SHZT: "开放赎回", FHFC: "" },
+] } });
 const fundRoutes = (extra) => [
-  { test: (u) => u.indexOf("fundf10.eastmoney.com/jjjz_000001") >= 0, respond: () => ok(ttNavHtml("2026-12-15", "1.2345", "2.8760")) },
-  { test: (u) => u.indexOf("fundf10.eastmoney.com/jjjz_161725") >= 0, respond: () => ok(ttNavHtml("2026-12-14", "2.1000", "2.1000")) },
+  { test: (u) => u.indexOf("f10/lsjz?fundCode=000001") >= 0, respond: () => ok(ttLsjzEnv("2026-12-15", 1.2345, 2.876)) },
+  { test: (u) => u.indexOf("f10/lsjz?fundCode=161725") >= 0, respond: () => ok(ttLsjzEnv("2026-12-14", 2.1, 2.1)) },
 ].concat(extra || []);
 
 /* ================================================================== fund.nav.latest 批量路径 */
