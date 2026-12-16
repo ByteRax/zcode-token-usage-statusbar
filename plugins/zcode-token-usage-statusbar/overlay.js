@@ -72020,7 +72020,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v805";   // v804 → v805（Theme Engine 2.1 Release Hardening 基线：并入 main 构建安全批＋#969 事件唤醒；SnowTale 许可由产物尾块改为 05-theme 分片内嵌 /*! @license 块注释——过六产物转换验证裁判，零豁免；v803 号让予 LeekFund 线，本线复审整改批随 v805 发运）
+    var VERSION = "v805";   // v804 → v805（Theme Engine 2.1 Release Hardening 基线：并入 main 构建安全批与 969 号事件唤醒修复；SnowTale 许可由产物尾块改为 05-theme 分片内嵌 /*! @license 块注释——过六产物转换验证裁判，零豁免；v803 号让予 LeekFund 线，本线复审整改批随 v805 发运）
     
 
 
