@@ -32,7 +32,8 @@
         });
       }
       function toggleColorMode() {
-        var next = S.colorMode === "cn" ? "intl" : "cn";
+        // cn → intl → neutral（LF-103）→ cn 三态循环；生效仍以 settings 快照回读为准（回执驱动）
+        var next = S.colorMode === "cn" ? "intl" : S.colorMode === "intl" ? "neutral" : "cn";
         void doAction({ action: "settings.update", values: { market_color_mode: next } });
       }
       function onRefresh() {

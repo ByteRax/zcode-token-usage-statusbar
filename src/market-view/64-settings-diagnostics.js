@@ -73,6 +73,12 @@
           }, "set-enabled")));
         // Chip 模式
         var chipModes = (S.snaps.settings && S.snaps.settings.data && S.snaps.settings.data.chipModes) || ["fixed", "compact", "detail", "hidden"];
+        // multi（LF-101/LK-12，容量 3、溢出 +N）：挂载清单未带时视图补上，紧随 detail 之后；
+        // 旧挂载收到 multi 会按非法枚举归一回 detail（LK-01 过渡行为），不整份重置
+        if (chipModes.indexOf("multi") < 0) {
+          var mi = chipModes.indexOf("detail");
+          chipModes.splice(mi >= 0 ? mi + 1 : chipModes.length, 0, "multi");
+        }
         var sel1 = el("select");
         sel1.setAttribute("aria-label", t("setChipMode"));
         pkey(sel1, "set-chip-mode");
@@ -127,9 +133,40 @@
           void doAction({ action: "settings.update", values: { market_chip_instrument: chipSel.value } });
         });
         page.appendChild(setRow(t("setChipAsset"), null, chipSel));
-        // 涨跌配色（回执驱动：等快照回读才切 UI）
+        // 芯片模板（LF-101）：≤120；白名单外的 {…} 片段保存时删除——输入时即预览将删除的片段（与挂载归一同口径）
+        var tplIn = el("input");
+        tplIn.setAttribute("type", "text");
+        tplIn.setAttribute("maxlength", "120");
+        tplIn.setAttribute("placeholder", "{name} {price} {changePercent}");
+        tplIn.setAttribute("aria-label", t("setChipTemplate"));
+        tplIn.setAttribute("spellcheck", "false");
+        pkey(tplIn, "set-chip-template");
+        tplIn.style.width = "260px";
+        tplIn.value = String(vals.market_chip_template == null ? "" : vals.market_chip_template);
+        var tplNote = el("div", "small muted");
+        tplNote.hidden = true;
+        tplNote.style.flexBasis = "100%";
+        tplIn.addEventListener("input", function () {
+          var dropped = chipTplDropped(tplIn.value);
+          tplNote.hidden = !dropped.length;
+          tplNote.textContent = dropped.length ? tf("chipTplDrop", dropped.join(" ")) : "";
+        });
+        tplIn.addEventListener("change", function () {
+          void doAction({ action: "settings.update", values: { market_chip_template: chipTplSanitize(tplIn.value) } });
+        });
+        var tplRow = setRow(t("setChipTemplate"), t("setChipTemplateD"), tplIn);
+        tplRow.appendChild(tplNote);
+        page.appendChild(tplRow);
+        // 芯片持仓盈亏摘要开关（LF-104）：隐私开时金额本就遮蔽——开关禁用并带原因，不留点了没反应的档
+        var pnlOn = vals.market_chip_portfolio_summary === true;
+        var pnlSw = makeSwitch(pnlOn, t("setPnlSummary"), function () {
+          void doAction({ action: "settings.update", values: { market_chip_portfolio_summary: !pnlOn } });
+        }, "set-pnl-summary");
+        if (privacyOn()) disableWithReason(pnlSw, t("pnlPrivacyLock"), "set-pnl-summary");
+        page.appendChild(setRow(t("setPnlSummary"), null, pnlSw));
+        // 涨跌配色（回执驱动：等快照回读才切 UI）；neutral（LF-103）＝涨跌不着色、热力图中性梯度
         var colorCtl = el("span", "flex");
-        [["cn", t("colorCn")], ["intl", t("colorIntl")]].forEach(function (pair) {
+        [["cn", t("colorCn")], ["intl", t("colorIntl")], ["neutral", t("colorNeutral")]].forEach(function (pair) {
           var b = el("button", pair[0] === S.colorMode ? "sel" : "", pair[1]);
           b.setAttribute("type", "button");
           b.setAttribute("aria-pressed", S.colorMode === pair[0] ? "true" : "false");

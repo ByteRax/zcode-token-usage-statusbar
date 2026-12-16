@@ -68,6 +68,15 @@
       --mkt-rise: var(--color-market-fall, #64bc99);
       --mkt-fall: var(--color-market-rise, #e67c7e);
     }
+    /* 中性色（LF-103）：涨跌不着色——rise/fall 落到前景，涨跌只靠 +/- 符号与文字状态区分；
+       热力图换中性梯度（heat-up/down 同落弱化前景，深浅仍由 .t1/.t2 透明度分档，不再分方向）。
+       data-colormode 只是属性切换，语义变量原位换值：主题即时生效、无重排闪白。 */
+    html[data-colormode="neutral"] {
+      --mkt-rise: var(--mkt-fg, #f5f5f5);
+      --mkt-fall: var(--mkt-fg, #f5f5f5);
+      --mkt-heat-up: var(--mkt-muted, #d4d4d499);
+      --mkt-heat-down: var(--mkt-muted, #d4d4d499);
+    }
     * { box-sizing: border-box; }
     html, body { height: 100%; }
     body {
@@ -389,6 +398,7 @@
       // 图标只用注册的 path 片段（createElementNS 建 SVG 元素，不写内联标签，UI 棘轮）
       var ICON_PATHS = {
         search: ["M16.2 16.2 20 20", "M13.5 8a5.5 5.5 0 1 1-7.8 7.8A5.5 5.5 0 0 1 13.5 8"],
+        locate: ["M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0", "M12 3v3", "M12 18v3", "M3 12h3", "M18 12h3"],
         refresh: ["M20 11a8 8 0 1 0-2 6", "M20 4v7h-7"],
         theme: ["M12 3a9 9 0 1 0 9 9", "M12 3a9 9 0 0 1 0 18"],
         settings: ["M4 7h16", "M4 12h16", "M4 17h16", "M9 5v4", "M15 10v4", "M10 15v4"],
@@ -1145,7 +1155,7 @@
         if (meta.sourceNames) S.sourceNames = meta.sourceNames;
         if (section === "settings" && snap.data && snap.data.config) {
           var cm = snap.data.config.market_color_mode;
-          if (cm === "cn" || cm === "intl") {
+          if (cm === "cn" || cm === "intl" || cm === "neutral") {   // neutral（LF-103）：中性色档同走回执驱动
             S.colorMode = cm;
             document.documentElement.dataset.colormode = cm;
           }
@@ -1730,6 +1740,7 @@
         fColAsset: "基金 / 代码", fColNav: "净值 / 万份收益", fColEst: "估值 / 今日",
         fundNavUnit: "单位净值", fundNavAcc: "累计净值", fundPer10k: "万份收益", fund7d: "七日年化",
         fundNavAt: "净值 @1", fundPubAt: "披露 @1", fundEstClosed: "估值未开放",
+        fundEstAt: "估值 @1", fundEstBase: "基准净值日 @1",
         fundMMFNote: "货币基金按万份收益与七日年化披露，无单位净值",
         fundMasked: "已遮蔽", fundToday: "今日 @1",
         sortFund_manual: "手动排序", sortFund_nav_date: "按净值日期", sortFund_estimate_change_desc: "估值涨幅在前",
@@ -1766,6 +1777,7 @@
         fColAsset: "Fund / Code", fColNav: "NAV / 10k yield", fColEst: "Estimate / Today",
         fundNavUnit: "Unit NAV", fundNavAcc: "Accumulated NAV", fundPer10k: "10k yield", fund7d: "7-day annualized",
         fundNavAt: "NAV @1", fundPubAt: "published @1", fundEstClosed: "Estimate unavailable",
+        fundEstAt: "est. @1", fundEstBase: "NAV base @1",
         fundMMFNote: "Money-market funds publish per-10k yield and 7-day annualized; no unit NAV",
         fundMasked: "masked", fundToday: "Today @1",
         sortFund_manual: "Manual order", sortFund_nav_date: "By NAV date", sortFund_estimate_change_desc: "Estimate gain first",
@@ -1934,6 +1946,11 @@
         var tb = $("mktToolbar");
         clear(tb);
         tb.appendChild(iconBtn("search", t("search"), "search"));
+        // 快速定位（LF-094/095，38-locate 分片）：独立入口；工具栏委托（76 分片）没有 locate 分支，
+        // 走按钮自带监听——按钮每次 render 重建，监听随之重建，不叠加
+        var locBtn = iconBtn("locate", t("locateTitle"), "locate", "locate");
+        locBtn.addEventListener("click", openLocate);
+        tb.appendChild(locBtn);
         tb.appendChild(iconBtn("refresh", t("refresh"), "refresh"));
         tb.appendChild(iconBtn("theme", t("theme"), "colormode"));
         tb.appendChild(iconBtn("settings", t("settings"), "settings"));
@@ -2331,12 +2348,17 @@
           navBox.appendChild(el("div", "tiny muted", tf("fundNavAt", f.navDate || "—")));
         }
         node.appendChild(navBox);
-        // 估值列：estimateAvailable:false → 「估值未开放」（本期估值源缺席是常态；有在册批量估值源才出数值）
+        // 估值列：estimateAvailable:false → 「估值未开放」（本期估值源缺席是常态；有在册批量估值源才出数值）。
+        // 正向块（契约增补 §3，estimate != null）：估值涨跌＋估计净值＋估值时刻/来源小字——与 NAV 列并列独立，永不同框替代
         var estBox = el("span", "right");
         var est = f.estimate;
         if (isPlainObj(est) && f.estimateAvailable !== false) {
           estBox.appendChild(el("div", "move num" + dirOf(est.changePercent), fmtPct(est.changePercent)));
           if (finite(est.estimatedNav)) estBox.appendChild(el("div", "tiny num muted", fmtNum(est.estimatedNav, 4)));
+          var estMeta = [];
+          if (est.estimateTime) estMeta.push(tf("fundEstAt", fundPublishedAt(est.estimateTime)));
+          if (est.source && est.source.providerId) estMeta.push(sourceName(est.source.providerId));
+          if (estMeta.length) estBox.appendChild(el("div", "tiny muted", estMeta.join(" · ")));
         } else {
           estBox.appendChild(el("div", "move muted", t("fundEstClosed")));
         }
@@ -2495,14 +2517,17 @@
           navLine.appendChild(el("span", nq === "stale" ? "warn" : "", t(frKey) !== frKey ? t(frKey) : String(nq)));
         }
         wrap.appendChild(navLine);
-        // estimate 独立块：estimateAvailable:false 或缺席 → 人话；估值与正式净值永不同框替代（LK-06）
+        // estimate 独立块：estimateAvailable:false 或缺席 → 人话；估值与正式净值永不同框替代（LK-06）。
+        // 正向块（estimate != null）：估计净值/涨跌＋估值时刻＋基准净值日（双时间）＋来源小字，与上方 NAV 块并列
         var est = isPlainObj(data.estimate) ? data.estimate : null;
         var estRow = el("div", "flex wrap");
         if (est && est.estimateAvailable !== false && (finite(est.estimatedNav) || finite(est.changePercent))) {
           estRow.appendChild(el("span", "small muted", t("fColEst")));
           if (finite(est.estimatedNav)) estRow.appendChild(el("span", "num", fmtNum(est.estimatedNav, 4)));
           estRow.appendChild(el("span", "num" + dirOf(est.changePercent), fmtPct(est.changePercent)));
-          if (est.estimateTime) estRow.appendChild(el("span", "small muted", fundPublishedAt(est.estimateTime)));
+          if (est.estimateTime) estRow.appendChild(el("span", "small muted", tf("fundEstAt", fundPublishedAt(est.estimateTime))));
+          if (est.baseNavDate) estRow.appendChild(el("span", "small muted", tf("fundEstBase", est.baseNavDate)));
+          if (est.source && est.source.providerId) estRow.appendChild(el("span", "small muted", t("srcTime") + " " + sourceName(est.source.providerId)));
         } else {
           estRow.appendChild(el("span", "small muted", t("fColEst") + " · " + t("fundEstClosed")));
         }
@@ -2612,6 +2637,223 @@
         }
         body.appendChild(grid);
         return body;
+      }
+
+      /* ---------- 全局快速定位（LF-094/095）＋ 本波新增词条（LF-101/103/104） ----------
+         零网络：候选只来自「已加载」的快照（自选全组 → 基金 → 内置目录），不发任何
+         market_snapshot / market_action，不写 storage。候选行＝组名＋名称/代码＋现价涨跌
+         （行上没有报价/净值就只显示名称与组）；主键跳详情（watch/market 行）或基金详情
+         （fund 行），行内按钮＝预警（可报价的行才有）与「设为芯片」（watch.setChip 快捷动作）。
+         键盘：↑↓ 选候选、Enter 跳转、Esc 关闭（全局 Esc→closeOverlays 已有）、关闭后焦点经
+         data-pkey 回到工具栏入口；弹层宽度 min(480px,100%)，窄档天然全宽。
+         芯片模板清洗（LF-101）：≤120 字，占位符白名单 {name} {code} {symbol} {price} {change}
+         {changePercent}，白名单外的 {…} 片段保存时删除——视图设置页据此显示「将删除」预览。
+         本段 mergeDict 只并入新键，不改 15-i18n 的任何既有词条（同 34-* 分片口径）。 */
+      mergeDict(L.zh, {
+        locateTitle: "快速定位", locatePh: "定位名称、代码或分组",
+        locateHint: "本地检索已加载的自选、基金与目录 · 不联网",
+        locateEmpty: "暂无已加载的候选：进入自选、基金或市场页后再试",
+        locateMore: "还有 @1 项未列出",
+        locateChipBtn: "芯片",
+        colorNeutral: "中性（不着色）",
+        chip_multi: "多芯片（容量 3）",
+        setChipTemplate: "芯片模板",
+        setChipTemplateD: "占位符白名单：{name} {code} {symbol} {price} {change} {changePercent}；最长 120 字",
+        chipTplDrop: "将删除：@1",
+        setPnlSummary: "芯片持仓盈亏摘要",
+        pnlPrivacyLock: "隐私模式开启时不显示金额",
+      });
+      mergeDict(L.en, {
+        locateTitle: "Quick locate", locatePh: "Locate by name, symbol or group",
+        locateHint: "Search loaded watchlist, funds and catalog locally · no network",
+        locateEmpty: "No loaded candidates yet: open Watchlist, Funds or Markets first",
+        locateMore: "@1 more not listed",
+        locateChipBtn: "Chip",
+        colorNeutral: "Neutral (no coloring)",
+        chip_multi: "Multi (up to 3)",
+        setChipTemplate: "Chip template",
+        setChipTemplateD: "Placeholder whitelist: {name} {code} {symbol} {price} {change} {changePercent}; 120 chars max",
+        chipTplDrop: "Will drop: @1",
+        setPnlSummary: "Chip portfolio P/L summary",
+        pnlPrivacyLock: "Amounts are hidden while privacy mode is on",
+      });
+      var LOCATE_MAX = 30;   // 候选上限：定位是导航辅助不是全量列表，超限如实说还有多少没列出
+      var CHIP_TPL_FIELDS = ["name", "code", "symbol", "price", "change", "changePercent"];
+      var CHIP_TPL_MAX = 120;
+      // 模板清洗：白名单外的 {…} 片段整段删除（与挂载归一同口径），再钳到 120 字
+      function chipTplSanitize(s) {
+        return String(s == null ? "" : s).replace(/\{[^{}]*\}/g, function (frag) {
+          return CHIP_TPL_FIELDS.indexOf(frag.slice(1, -1)) >= 0 ? frag : "";
+        }).slice(0, CHIP_TPL_MAX);
+      }
+      // 模板里会被删除的片段列表（设置页输入预览用）
+      function chipTplDropped(s) {
+        var clean = chipTplSanitize(s), out = [];
+        String(s == null ? "" : s).replace(/\{[^{}]*\}/g, function (frag) {
+          if (clean.indexOf(frag) < 0) out.push(frag);
+          return frag;
+        });
+        return out;
+      }
+      // 候选池：自选（全组，带组名）→ 基金（自定义目录）→ 内置目录（市场页已加载行）；按 instrumentId 去重，
+      // 先到先得（同 id 既在自选又在目录时保留自选行——它带组信息）
+      function locateCandidates() {
+        var out = [], seen = {};
+        function push(row, src) {
+          if (!row || typeof row.instrumentId !== "string" || !row.instrumentId || seen[row.instrumentId]) return;
+          seen[row.instrumentId] = true;
+          out.push({ row: row, src: src });
+        }
+        var wSnap = S.snaps.watch;
+        if (wSnap && wSnap.data && Array.isArray(wSnap.data.items)) {
+          var gDefs = watchGroups();
+          wSnap.data.items.forEach(function (r) {
+            var labels = [];
+            (Array.isArray(r.groups) ? r.groups : []).forEach(function (gid) {
+              for (var i = 0; i < gDefs.length; i++) {
+                if (gDefs[i].id === gid) { labels.push(gDefs[i].name != null ? nameOf(gDefs[i].name, S.locale) : gid); return; }
+              }
+            });
+            push(r, labels.length ? labels.join("·") : t("groupAll"));
+          });
+        }
+        var fSnap = S.snaps.funds;
+        if (fSnap && fSnap.data && Array.isArray(fSnap.data.items)) {
+          fSnap.data.items.forEach(function (r) { push(r, t("nav_funds")); });
+        }
+        var mSnap = S.snaps.market;
+        if (mSnap && mSnap.data && Array.isArray(mSnap.data.items)) {
+          mSnap.data.items.forEach(function (r) { push(r, t("searchLocal")); });
+        }
+        return out;
+      }
+      function locateFilter(cands, kw) {
+        var k = String(kw || "").trim().toLowerCase();
+        if (!k) return cands;
+        return cands.filter(function (c) {
+          var r = c.row;
+          var hay = [nameOf(r.name, S.locale), r.name && r.name.zh, r.name && r.name.en,
+            r.symbol || "", r.instrumentId || "", c.src || ""].join(" ").toLowerCase();
+          return hay.indexOf(k) >= 0;
+        });
+      }
+      // 候选的定位种类：fund 行（含已自选的场外基金）跳基金详情，其余跳工作区详情
+      function locateKind(row) { return row && (row.kind === "fund" || row.group === "fund") ? "fund" : "asset"; }
+      function locateJump(c) {
+        closeOverlays();
+        if (locateKind(c.row) === "fund") {
+          if (S.page !== "funds") gotoPage("funds");
+          openFundDetail(c.row.instrumentId);
+        } else {
+          if (S.page !== "market" && S.page !== "watch") gotoPage("watch");
+          selectInstrument(c.row.instrumentId);
+        }
+      }
+      function openLocate() {
+        var body = el("div");
+        var input = el("input");
+        input.setAttribute("type", "text");
+        input.setAttribute("placeholder", t("locatePh"));
+        input.setAttribute("aria-label", t("locateTitle"));
+        input.setAttribute("data-pkey", "locate-input");
+        input.style.width = "100%";
+        input.style.margin = "12px 0 4px";
+        body.appendChild(input);
+        body.appendChild(el("div", "tiny muted", t("locateHint")));
+        var results = el("div", "results");
+        results.setAttribute("data-scrollkey", "__results");
+        body.appendChild(results);
+        openDialog(t("locateTitle"), body);
+        var all = locateCandidates();
+        var view = { items: [], sel: 0 };
+        function applySel() {
+          var mains = results.querySelectorAll("[data-locate-main]");
+          for (var i = 0; i < mains.length; i++) {
+            mains[i].classList.toggle("sel", i === view.sel);
+            if (i === view.sel && mains[i].scrollIntoView) mains[i].scrollIntoView({ block: "nearest" });
+          }
+        }
+        function draw() {
+          clear(results);
+          if (!all.length) {
+            results.appendChild(el("div", "empty", t("locateEmpty")));
+            return;
+          }
+          var filtered = locateFilter(all, input.value);
+          view.items = filtered.slice(0, LOCATE_MAX);
+          if (!view.items.length) {
+            results.appendChild(el("div", "empty", t("searchEmpty")));
+            return;
+          }
+          view.sel = 0;
+          view.items.forEach(function (c, i) { results.appendChild(locateRowNode(c, i)); });
+          if (filtered.length > view.items.length) {
+            results.appendChild(el("div", "tiny muted", tf("locateMore", filtered.length - view.items.length)));
+          }
+          applySel();
+        }
+        // 候选行：主键（组名＋名称/代码＋现价涨跌）＋ 预警按钮（可报价才有，纯场外基金不放假入口）＋ 设为芯片
+        function locateRowNode(c, i) {
+          var r = c.row;
+          var line = el("div", "form-row");
+          var main = el("button", "grow");
+          main.setAttribute("type", "button");
+          main.setAttribute("data-locate-main", String(i));
+          main.setAttribute("data-asset-select", r.instrumentId);   // R01：定位结果行与列表行同一命名基线
+          pkey(main, "locate-row:" + r.instrumentId);
+          main.style.textAlign = "left";
+          var nameBox = el("span");
+          nameBox.appendChild(el("div", null, rowLabel(r)));
+          nameBox.appendChild(el("div", "tiny muted", (c.src ? c.src + " · " : "") + (r.symbol || r.instrumentId)));
+          main.appendChild(nameBox);
+          var q = r.quote;
+          if (q && finite(q.price)) {
+            var qb = el("span", "right");
+            qb.appendChild(el("div", "quote num", fmtNum(q.price, r.precision)));
+            qb.appendChild(el("div", "move num" + dirOf(q.changePercent), fmtPct(q.changePercent)));
+            main.appendChild(qb);
+          } else if (isPlainObj(r.fund) && finite(r.fund.unitNav)) {
+            var fb = el("span", "right");
+            fb.appendChild(el("div", "quote num", fmtNum(r.fund.unitNav, 4)));
+            fb.appendChild(el("div", "tiny muted", tf("fundNavAt", r.fund.navDate || "—")));
+            main.appendChild(fb);
+          }   // 无报价/净值：只显示名称与组（不冒充数据）
+          main.addEventListener("click", function () { locateJump(c); });
+          line.appendChild(main);
+          if (r.quotable !== false) {
+            var bell = iconBtn("bell", t("createAlert"), "alert", "locate-bell:" + r.instrumentId);
+            bell.addEventListener("click", function () { closeOverlays(); openAlertDialog(r.instrumentId); });
+            line.appendChild(bell);
+          }
+          var chip = el("button", "outline", t("locateChipBtn"));
+          chip.setAttribute("type", "button");
+          chip.title = t("setChip");
+          pkey(chip, "locate-chip:" + r.instrumentId);
+          chip.addEventListener("click", function () {
+            closeOverlays();
+            void doAction({ action: "watch.setChip", instrumentId: r.instrumentId }).then(function (res) {
+              if (res && res.ok) showToast(t("chipSet"));
+            });
+          });
+          line.appendChild(chip);
+          return line;
+        }
+        input.addEventListener("input", draw);
+        input.addEventListener("keydown", function (ev) {
+          if (ev && (ev.isComposing || ev.keyCode === 229)) return;   // 组合中的按键归输入法
+          var k = ev && ev.key;
+          if (k === "ArrowDown" || k === "ArrowUp") {
+            if (!view.items.length) return;
+            view.sel = Math.max(0, Math.min(view.items.length - 1, view.sel + (k === "ArrowDown" ? 1 : -1)));
+            if (ev.preventDefault) ev.preventDefault();
+            applySel();
+          } else if (k === "Enter") {
+            if (ev.preventDefault) ev.preventDefault();
+            if (view.items[view.sel]) locateJump(view.items[view.sel]);
+          }
+        });
+        draw();
+        input.focus();
       }
 
       /* ---------- 资产页（portfolio 一级页；契约 LK-07/08/09/10） ----------
@@ -6280,6 +6522,12 @@
           }, "set-enabled")));
         // Chip 模式
         var chipModes = (S.snaps.settings && S.snaps.settings.data && S.snaps.settings.data.chipModes) || ["fixed", "compact", "detail", "hidden"];
+        // multi（LF-101/LK-12，容量 3、溢出 +N）：挂载清单未带时视图补上，紧随 detail 之后；
+        // 旧挂载收到 multi 会按非法枚举归一回 detail（LK-01 过渡行为），不整份重置
+        if (chipModes.indexOf("multi") < 0) {
+          var mi = chipModes.indexOf("detail");
+          chipModes.splice(mi >= 0 ? mi + 1 : chipModes.length, 0, "multi");
+        }
         var sel1 = el("select");
         sel1.setAttribute("aria-label", t("setChipMode"));
         pkey(sel1, "set-chip-mode");
@@ -6334,9 +6582,40 @@
           void doAction({ action: "settings.update", values: { market_chip_instrument: chipSel.value } });
         });
         page.appendChild(setRow(t("setChipAsset"), null, chipSel));
-        // 涨跌配色（回执驱动：等快照回读才切 UI）
+        // 芯片模板（LF-101）：≤120；白名单外的 {…} 片段保存时删除——输入时即预览将删除的片段（与挂载归一同口径）
+        var tplIn = el("input");
+        tplIn.setAttribute("type", "text");
+        tplIn.setAttribute("maxlength", "120");
+        tplIn.setAttribute("placeholder", "{name} {price} {changePercent}");
+        tplIn.setAttribute("aria-label", t("setChipTemplate"));
+        tplIn.setAttribute("spellcheck", "false");
+        pkey(tplIn, "set-chip-template");
+        tplIn.style.width = "260px";
+        tplIn.value = String(vals.market_chip_template == null ? "" : vals.market_chip_template);
+        var tplNote = el("div", "small muted");
+        tplNote.hidden = true;
+        tplNote.style.flexBasis = "100%";
+        tplIn.addEventListener("input", function () {
+          var dropped = chipTplDropped(tplIn.value);
+          tplNote.hidden = !dropped.length;
+          tplNote.textContent = dropped.length ? tf("chipTplDrop", dropped.join(" ")) : "";
+        });
+        tplIn.addEventListener("change", function () {
+          void doAction({ action: "settings.update", values: { market_chip_template: chipTplSanitize(tplIn.value) } });
+        });
+        var tplRow = setRow(t("setChipTemplate"), t("setChipTemplateD"), tplIn);
+        tplRow.appendChild(tplNote);
+        page.appendChild(tplRow);
+        // 芯片持仓盈亏摘要开关（LF-104）：隐私开时金额本就遮蔽——开关禁用并带原因，不留点了没反应的档
+        var pnlOn = vals.market_chip_portfolio_summary === true;
+        var pnlSw = makeSwitch(pnlOn, t("setPnlSummary"), function () {
+          void doAction({ action: "settings.update", values: { market_chip_portfolio_summary: !pnlOn } });
+        }, "set-pnl-summary");
+        if (privacyOn()) disableWithReason(pnlSw, t("pnlPrivacyLock"), "set-pnl-summary");
+        page.appendChild(setRow(t("setPnlSummary"), null, pnlSw));
+        // 涨跌配色（回执驱动：等快照回读才切 UI）；neutral（LF-103）＝涨跌不着色、热力图中性梯度
         var colorCtl = el("span", "flex");
-        [["cn", t("colorCn")], ["intl", t("colorIntl")]].forEach(function (pair) {
+        [["cn", t("colorCn")], ["intl", t("colorIntl")], ["neutral", t("colorNeutral")]].forEach(function (pair) {
           var b = el("button", pair[0] === S.colorMode ? "sel" : "", pair[1]);
           b.setAttribute("type", "button");
           b.setAttribute("aria-pressed", S.colorMode === pair[0] ? "true" : "false");
@@ -7815,7 +8094,8 @@
         });
       }
       function toggleColorMode() {
-        var next = S.colorMode === "cn" ? "intl" : "cn";
+        // cn → intl → neutral（LF-103）→ cn 三态循环；生效仍以 settings 快照回读为准（回执驱动）
+        var next = S.colorMode === "cn" ? "intl" : S.colorMode === "intl" ? "neutral" : "cn";
         void doAction({ action: "settings.update", values: { market_color_mode: next } });
       }
       function onRefresh() {

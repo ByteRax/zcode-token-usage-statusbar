@@ -205,12 +205,17 @@
           navBox.appendChild(el("div", "tiny muted", tf("fundNavAt", f.navDate || "—")));
         }
         node.appendChild(navBox);
-        // 估值列：estimateAvailable:false → 「估值未开放」（本期估值源缺席是常态；有在册批量估值源才出数值）
+        // 估值列：estimateAvailable:false → 「估值未开放」（本期估值源缺席是常态；有在册批量估值源才出数值）。
+        // 正向块（契约增补 §3，estimate != null）：估值涨跌＋估计净值＋估值时刻/来源小字——与 NAV 列并列独立，永不同框替代
         var estBox = el("span", "right");
         var est = f.estimate;
         if (isPlainObj(est) && f.estimateAvailable !== false) {
           estBox.appendChild(el("div", "move num" + dirOf(est.changePercent), fmtPct(est.changePercent)));
           if (finite(est.estimatedNav)) estBox.appendChild(el("div", "tiny num muted", fmtNum(est.estimatedNav, 4)));
+          var estMeta = [];
+          if (est.estimateTime) estMeta.push(tf("fundEstAt", fundPublishedAt(est.estimateTime)));
+          if (est.source && est.source.providerId) estMeta.push(sourceName(est.source.providerId));
+          if (estMeta.length) estBox.appendChild(el("div", "tiny muted", estMeta.join(" · ")));
         } else {
           estBox.appendChild(el("div", "move muted", t("fundEstClosed")));
         }
@@ -369,14 +374,17 @@
           navLine.appendChild(el("span", nq === "stale" ? "warn" : "", t(frKey) !== frKey ? t(frKey) : String(nq)));
         }
         wrap.appendChild(navLine);
-        // estimate 独立块：estimateAvailable:false 或缺席 → 人话；估值与正式净值永不同框替代（LK-06）
+        // estimate 独立块：estimateAvailable:false 或缺席 → 人话；估值与正式净值永不同框替代（LK-06）。
+        // 正向块（estimate != null）：估计净值/涨跌＋估值时刻＋基准净值日（双时间）＋来源小字，与上方 NAV 块并列
         var est = isPlainObj(data.estimate) ? data.estimate : null;
         var estRow = el("div", "flex wrap");
         if (est && est.estimateAvailable !== false && (finite(est.estimatedNav) || finite(est.changePercent))) {
           estRow.appendChild(el("span", "small muted", t("fColEst")));
           if (finite(est.estimatedNav)) estRow.appendChild(el("span", "num", fmtNum(est.estimatedNav, 4)));
           estRow.appendChild(el("span", "num" + dirOf(est.changePercent), fmtPct(est.changePercent)));
-          if (est.estimateTime) estRow.appendChild(el("span", "small muted", fundPublishedAt(est.estimateTime)));
+          if (est.estimateTime) estRow.appendChild(el("span", "small muted", tf("fundEstAt", fundPublishedAt(est.estimateTime))));
+          if (est.baseNavDate) estRow.appendChild(el("span", "small muted", tf("fundEstBase", est.baseNavDate)));
+          if (est.source && est.source.providerId) estRow.appendChild(el("span", "small muted", t("srcTime") + " " + sourceName(est.source.providerId)));
         } else {
           estRow.appendChild(el("span", "small muted", t("fColEst") + " · " + t("fundEstClosed")));
         }

@@ -86,7 +86,7 @@
         if (meta.sourceNames) S.sourceNames = meta.sourceNames;
         if (section === "settings" && snap.data && snap.data.config) {
           var cm = snap.data.config.market_color_mode;
-          if (cm === "cn" || cm === "intl") {
+          if (cm === "cn" || cm === "intl" || cm === "neutral") {   // neutral（LF-103）：中性色档同走回执驱动
             S.colorMode = cm;
             document.documentElement.dataset.colormode = cm;
           }

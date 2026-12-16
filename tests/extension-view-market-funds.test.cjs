@@ -355,3 +355,128 @@ test("[FUNDS-08] group chips arrive from the watch section without clobbering th
   await gotoFunds(v2);
   assert.ok(rowNode(v2, F1).text().includes("已遮蔽"), "行级 masked → 占位");
 });
+
+/* ============================ 估值正向分支（estimate != null，契约增补 §3；M3 估值源未准入前为「就绪待源」） ============================ */
+test("[FUNDS-09] positive estimate renders beside NAV (never replaces it): estimatedNav, change, estimate time and source note", async () => {
+  const v = await boot({
+    funds: () => snap("funds", { revision: 7, items: [
+      fundRow(F1, "000001", "华夏成长混合", fundBlock({
+        unitNav: 1.421, accumulatedNav: 3.456,
+        estimate: { estimatedNav: 1.4288, changePercent: 0.55, estimateTime: T0 + 3600 * 1000, source: { providerId: "tiantian" }, method: "weighted", baseNavDate: "2026-12-15" },
+        estimateAvailable: true,
+      })),
+    ] }, { queryKey: "funds|k" }),
+  });
+  await gotoFunds(v);
+  const row = rowNode(v, F1);
+  assert.ok(row.text().includes("1.4210"), "NAV 列照常显示（与估值并列，永不同框替代）");
+  assert.ok(row.text().includes("1.4288"), "估计净值 4 位小数");
+  assert.ok(row.text().includes("+0.55%"), "估值涨跌幅带符号");
+  assert.ok(row.text().includes("估值 "), "估值时刻小字（fundEstAt）");
+  assert.ok(row.text().includes("天天基金"), "来源小字（meta.sourceNames 同源）");
+  // estimate 缺席 / estimateAvailable:false → 「估值未开放」不变
+  const v2 = await boot({
+    funds: () => snap("funds", { revision: 7, items: [
+      fundRow(F1, "000001", "华夏成长混合", fundBlock({ unitNav: 1.421, accumulatedNav: 3.456, estimate: null, estimateAvailable: false })),
+    ] }, { queryKey: "funds|k" }),
+  });
+  await gotoFunds(v2);
+  assert.ok(rowNode(v2, F1).text().includes("估值未开放"), "estimate null → 人话缺席态");
+});
+
+test("[FUNDS-10] fundDetail positive estimate: estimate time + base NAV date (dual time) and source note; NAV block stays side by side", async () => {
+  const v = await boot({
+    fundDetail: (input) => {
+      const d = fundDetailData(input.params.instrumentId, input.params.tab);
+      d.estimate = { estimateAvailable: true, estimatedNav: 1.4302, changePercent: 0.65, estimateTime: T0 + 2 * 3600 * 1000, source: { providerId: "tiantian" }, method: "weighted", baseNavDate: "2026-12-15" };
+      return snap("fundDetail", d, { queryKey: "fundDetail|" + input.params.instrumentId + "|" + input.params.tab });
+    },
+  });
+  await gotoFunds(v);
+  rowNode(v, F1).click();
+  await v.flush();
+  const txt = v.content().text();
+  assert.ok(txt.includes("1.4210"), "NAV 块照常（单位净值大字）");
+  assert.ok(txt.includes("1.4302") && txt.includes("+0.65%"), "估值独立块：估计净值与涨跌");
+  assert.ok(txt.includes("估值 ") && txt.includes("基准净值日 2026-12-15"), "估值时刻＋基准净值日＝双时间");
+  const afterBase = txt.split("基准净值日 2026-12-15")[1] || "";
+  assert.ok(afterBase.includes("来源 天天基金"), "估值来源小字在估值行上（与 NAV 行各自的来源并列）");
+});
+
+/* ============================ 设置面增项（LF-101/103/104）：multi 档/模板预览/盈亏锁/三配色 ============================ */
+test("[FUNDS-11] settings page: multi chip option, template preview of dropped fragments, pnl switch privacy lock, three color modes with neutral apply + toggle cycle", async () => {
+  // (1) chip 模式下拉含 multi；colorMode 三选在场
+  const v = await boot();
+  v.toolButton("settings").click();
+  await v.flush();
+  const sel = v.content().querySelector('[data-pkey="set-chip-mode"]');
+  const modes = sel.all("option").map((o) => o.value);
+  assert.ok(modes.indexOf("multi") >= 0, "chip 模式下拉含 multi（挂载清单未带时视图补上）");
+  ["cn", "intl", "neutral"].forEach((m) => {
+    const b = v.content().querySelector('[data-pkey="set-color:' + m + '"]');
+    assert.ok(b, "colorMode 三选之一：" + m);
+  });
+  // (2) 模板：非法占位符输入即预览「将删除」；change 提交清洗后的值
+  const tpl = v.content().querySelector('[data-pkey="set-chip-template"]');
+  assert.ok(tpl && tpl.getAttribute("maxlength") === "120", "模板输入框在场且 ≤120");
+  const tplRowKids = tpl.parentNode.children;
+  const tplNote = tplRowKids[tplRowKids.length - 1];
+  assert.equal(tplNote.hidden, true, "合法草稿不显示预览");
+  tpl.value = "{name} {foo} {price}";
+  tpl.fire("input", { target: tpl });
+  assert.equal(tplNote.hidden, false, "非法占位符 → 预览出现");
+  assert.ok(tplNote.text().includes("将删除") && tplNote.text().includes("{foo}"), "预览点名将删除的片段");
+  tpl.value = "{name} {price} {changePercent}";
+  tpl.fire("input", { target: tpl });
+  assert.equal(tplNote.hidden, true, "白名单内 → 预览撤下");
+  tpl.fire("change", { target: tpl });
+  await v.flush();
+  assert.ok(v.actions().some((a) => a.action === "settings.update" && a.values.market_chip_template === "{name} {price} {changePercent}"), "合法模板整串写入");
+  tpl.value = "{name} {x}";
+  tpl.fire("change", { target: tpl });
+  await v.flush();
+  assert.ok(v.actions().some((a) => a.action === "settings.update" && a.values.market_chip_template === "{name} "), "非法片段提交前删除（与挂载归一同口径）");
+  // (3) 盈亏开关：隐私关可用且切换写入；隐私开禁用带原因
+  const pnl = v.content().querySelector('[data-pkey="set-pnl-summary"]');
+  assert.ok(pnl && !pnl.disabled, "隐私关：盈亏开关可用");
+  pnl.click();
+  await v.flush();
+  assert.ok(v.actions().some((a) => a.action === "settings.update" && a.values.market_chip_portfolio_summary === true), "开关 → market_chip_portfolio_summary 写入");
+  const v2 = await boot({ privacy: true });
+  v2.toolButton("settings").click();
+  await v2.flush();
+  const pnl2 = v2.content().querySelector('[data-pkey="set-pnl-summary"]');
+  assert.ok(pnl2 && pnl2.disabled, "隐私开：盈亏开关禁用");
+  assert.match(pnl2.title, /隐私模式开启时不显示金额/, "禁用原因可读");
+  // (4) neutral：配置回读即写 data-colormode（回执驱动，属性切换即时生效）；主题按钮三态循环
+  const sd = settingsData();
+  sd.config.market_color_mode = "neutral";
+  const v3 = await boot({ settings: () => snap("settings", sd) });
+  assert.equal(v3.doc.documentElement.dataset.colormode, "neutral", "配置回读 neutral → data-colormode=neutral");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const src = fs.readFileSync(path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar", "extension-view-market.js"), "utf8");
+  const mN = src.match(/html\[data-colormode="neutral"\] \{([\s\S]*?)\}/);
+  assert.ok(mN, "neutral 覆盖块存在");
+  assert.ok(mN[1].includes("--mkt-rise") && mN[1].includes("--mkt-fall") && mN[1].includes("--mkt-heat-up") && mN[1].includes("--mkt-heat-down"), "neutral 块盖涨跌色与热力图梯度");
+  assert.ok(!mN[1].includes("--mkt-warn") && !mN[1].includes("--mkt-blue"), "健康色/焦点色不随中性档变化");
+  // 回执驱动夹具：动作改配置、settings 分节回读最新值（S.colorMode 以快照确认为准，与生产同构）
+  const cfgStore = { mode: "cn" };
+  const v4 = await boot({
+    settings: () => {
+      const sd = settingsData();
+      sd.config.market_color_mode = cfgStore.mode;
+      return snap("settings", sd);
+    },
+    action: (input) => {
+      if (input.action === "settings.update" && input.values && input.values.market_color_mode) cfgStore.mode = input.values.market_color_mode;
+      return { ok: true, data: {} };
+    },
+  });
+  const seq = ["intl", "neutral", "cn"];
+  for (let i = 0; i < seq.length; i++) {
+    v4.toolButton("colormode").click();
+    await v4.flush();
+    assert.equal(v4.doc.documentElement.dataset.colormode, seq[i], "主题按钮三态循环第 " + (i + 1) + " 步 → " + seq[i] + "（快照确认后生效）");
+  }
+});

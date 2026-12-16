@@ -48,6 +48,15 @@
       --mkt-rise: var(--color-market-fall, #64bc99);
       --mkt-fall: var(--color-market-rise, #e67c7e);
     }
+    /* 中性色（LF-103）：涨跌不着色——rise/fall 落到前景，涨跌只靠 +/- 符号与文字状态区分；
+       热力图换中性梯度（heat-up/down 同落弱化前景，深浅仍由 .t1/.t2 透明度分档，不再分方向）。
+       data-colormode 只是属性切换，语义变量原位换值：主题即时生效、无重排闪白。 */
+    html[data-colormode="neutral"] {
+      --mkt-rise: var(--mkt-fg, #f5f5f5);
+      --mkt-fall: var(--mkt-fg, #f5f5f5);
+      --mkt-heat-up: var(--mkt-muted, #d4d4d499);
+      --mkt-heat-down: var(--mkt-muted, #d4d4d499);
+    }
     * { box-sizing: border-box; }
     html, body { height: 100%; }
     body {

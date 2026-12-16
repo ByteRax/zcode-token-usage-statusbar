@@ -11,6 +11,11 @@
         var tb = $("mktToolbar");
         clear(tb);
         tb.appendChild(iconBtn("search", t("search"), "search"));
+        // 快速定位（LF-094/095，38-locate 分片）：独立入口；工具栏委托（76 分片）没有 locate 分支，
+        // 走按钮自带监听——按钮每次 render 重建，监听随之重建，不叠加
+        var locBtn = iconBtn("locate", t("locateTitle"), "locate", "locate");
+        locBtn.addEventListener("click", openLocate);
+        tb.appendChild(locBtn);
         tb.appendChild(iconBtn("refresh", t("refresh"), "refresh"));
         tb.appendChild(iconBtn("theme", t("theme"), "colormode"));
         tb.appendChild(iconBtn("settings", t("settings"), "settings"));
