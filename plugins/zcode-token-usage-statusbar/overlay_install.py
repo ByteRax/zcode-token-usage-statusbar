@@ -1735,9 +1735,9 @@ def _sync_launchd_watcher(runtime, pi, *, enabled=True):
             if hasattr(pi, "remove_asar_watcher"):
                 pi.remove_asar_watcher(runtime_path=runtime, quiet=True)
             elif hasattr(pi, "remove_launchd_watcher") and sys.platform == "darwin":
-                # 只在 pi 缺 remove_asar_watcher 时可达——本仓任何版本都不会走到（根提交起两者就同时存在），
-                # 只可能是来历不明的旧模块；这类模块同样不认 runtime_path 形参，传了反而 TypeError 让卸载落空，
-                # 所以保持原样
+                # 只在 pi 缺 remove_asar_watcher 时可达——本仓任何版本都不会走到（两者由同一个提交 e7ad8a7b
+                # 引入，缺 remove_asar_watcher 的版本连 remove_launchd_watcher 也没有），只可能是来历不明的
+                # 旧模块；这类模块同样不认 runtime_path 形参，传了反而 TypeError 让卸载落空，所以保持原样
                 pi.remove_launchd_watcher(quiet=True)
     except Exception:
         pass
@@ -1959,7 +1959,9 @@ WATCH_REGISTER_REASONS = ("create_failed", "no_asar", "no_pythonw", "asar_not_wr
 # bidi / 零宽字符能在单行内做视觉伪装（与 patch_install._watch_oneline 同一份字符类，两边要一起改）
 _WATCH_TEXT_NOISE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+")
 _WATCH_COUNT_MAX = 10 ** 6   # 留痕可被本地改写：次数只用来显示，钳住量级免得拼出超长说明
-_WATCH_ERROR_MAX = 300       # 同上：error 只保留写盘侧同样的上限
+# 同上：error 只保留写盘侧同样的上限（patch_install._record_watch_register 里 `_watch_oneline(error)[:300]` 的那个数）
+# 两处分属不同模块、没有可共享的导入点，由 tests/test_zusage_doctor.py 的一致性守卫钉住相等
+_WATCH_ERROR_MAX = 300
 
 
 def _watch_oneline(text):
