@@ -3067,11 +3067,17 @@ function createMarketMount(ctx, deps) {
     return out;
   }
   async function sectionFunds(p) {
-    if (!routeCountOf("fund.nav.latest")) return failEnvelope("funds", p, { code: "unavailable", detail: "no-source" });
     const zh = locale !== "en-US";
     const wl = cfg.market_watchlist;
     const kw = String(p.keyword || "").trim().toLowerCase();
     let items = wl.items.filter((id) => FUND_ID_RE.test(id));
+    /* A6b 真机轮：空自选不报 no-source——「还没有基金自选」是诚实空态，不是数据源故障；
+     * 有自选而基金 NAV 无路由（源被关）时才如实报 unavailable/no-source。 */
+    if (!items.length) {
+      return envelope("funds", p, { data: { group: p.group || "all", keyword: kw, sort: p.sort || "manual",
+        page: { offset: p.offset || 0, limit: p.limit || 50, total: 0 }, revision: wl.revision, items: [] } });
+    }
+    if (!routeCountOf("fund.nav.latest")) return failEnvelope("funds", p, { code: "unavailable", detail: "no-source" });
     if (p.group && p.group !== "all") {
       const members = wl.memberships[p.group];
       items = Array.isArray(members) ? items.filter((id) => members.indexOf(id) >= 0) : [];

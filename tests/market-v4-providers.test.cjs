@@ -1353,7 +1353,7 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   assert.equal(reg0.routes["trading.clock"], undefined, "本地能力零请求：不建路由");
   assert.deepEqual(reg0.routes["calendar.economic"], ["builtin-calendar"], "FRED 的日历只有带 Key 的官方通道：无 Key 时不得进日历合并链");
   assert.deepEqual(reg0.routes["news.feed"], ["fednews", "eastmoney"], "免 key 资讯 = 美联储官方新闻稿 + 东方财富快讯");
-  assert.deepEqual(reg0.routes["instrument.search"], ["sina-boards", "coingecko"], "A7：sina-boards 优先级 2 进扇出源列表（板块候选），coingecko 3 在后");
+  assert.deepEqual(reg0.routes["instrument.search"], ["sina-boards", "coingecko", "tiantian"], "A7：sina-boards 优先级 2 进扇出源列表（板块候选），coingecko 3 在后；A6b：tiantian 8 在后（基金候选，复用 fundsuggest 端点）");
   assert.deepEqual(reg0.routes["sector.list"], ["sina-boards"], "A7：板块列表唯一在册源");
   assert.deepEqual(reg0.routes["sector.members"], ["sina-boards"], "A7：板块成分唯一在册源");
   assert.deepEqual(reg0.routes["fund.nav.history"], ["tiantian"], "A7：lsjz 历史净值唯一在册源（代码全局）");
@@ -1365,7 +1365,7 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   assert.ok(reg1.providers.some((p) => p.id === "finnhub"));
   assert.equal(reg1.providers.some((p) => p.id === "bls" || p.id === "twelvedata" || p.id === "jin10"), false, "BLOCKED × 显式启用：仍不登记（双层 fail-closed）");
   assert.deepEqual(reg1.routes["calendar.economic"], ["builtin-calendar", "fred"]);
-  assert.deepEqual(reg1.routes["instrument.search"], ["sina-boards", "coingecko", "tickflow", "finnhub"]);
+  assert.deepEqual(reg1.routes["instrument.search"], ["sina-boards", "coingecko", "tickflow", "finnhub", "tiantian"]);
   assert.deepEqual(reg1.routes["fund.search"], ["tiantian"], "tiantian 的搜索是独立 fund.search 能力（不进 instrument.search）");
   assert.deepEqual(reg1.routes["disclosure.list"], ["eastmoney-data"], "eastmoney-data 只声明 disclosure.list（lhb/dazong 两子列表）");
   assert.deepEqual(reg1.routes["calendar.trading"], ["finnhub"]);

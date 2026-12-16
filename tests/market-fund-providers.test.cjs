@@ -102,7 +102,7 @@ test("[TT-01] manifest 只声明冒烟通过的四个能力（A7：fund.nav.hist
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001", "000198"]));
   assert.equal(p.id, "tiantian");
   assert.equal(p.manifest.authType, "none");
-  assert.deepEqual(p.manifest.capabilities.map((c) => c.capability).sort(), ["fund.nav.history", "fund.nav.latest", "fund.profile", "fund.search"]);
+  assert.deepEqual(p.manifest.capabilities.map((c) => c.capability).sort(), ["fund.nav.history", "fund.nav.latest", "fund.profile", "fund.search", "instrument.search"]);
   assert.equal(p.declares("fund.search", null), true);
   assert.equal(p.declares("fund.nav.latest", "fund:CN:000001"), true);
   assert.equal(p.declares("fund.nav.latest", "fund:CN:999999"), false, "未登记的基金 ID 不声明");
@@ -110,6 +110,7 @@ test("[TT-01] manifest 只声明冒烟通过的四个能力（A7：fund.nav.hist
   assert.equal(p.declares("fund.estimate", null), false, "无批量端点不登记（LK-11）");
   assert.equal(p.declares("fund.ranking", null), false);
   assert.equal(p.declares("fund.holdings", "fund:CN:000001"), false);
+  assert.equal(p.declares("instrument.search", null), true, "A6b：在线检索扇出源（复用 fundsuggest 端点，让搜索资产能出基金候选）");
   assert.equal(p.declares("quote.latest", null), false);
   assert.equal(p.symbolFor("fund:CN:000001"), "000001", "代码前缀映射：ID 后缀＝六位代码");
   const rec = scope.MARKET_PROVIDER_ADMISSION.find((r) => r && r.id === "tiantian");
@@ -191,6 +192,29 @@ test("[TT-05] search 错误码归一：ErrCode≠0 是业务错 → unavailable�
   const badJson = fakeTransport([{ test: () => true, respond: () => ok("<html>502</html>") }]);
   const e4 = await errOf(p.execute({ capability: "fund.search", params: { keyword: "基金" } }, mkCall(badJson)));
   assert.equal(e4 && e4.code, "parse", "响应体不是 JSON → parse");
+});
+
+/* ================================================================== instrument.search（A6b 真机轮补） */
+test("[TT-10] instrument.search：复用 fundsuggest 端点出基金候选行（kind=fund，providerSymbol=六位代码）；空关键词零出网", async () => {
+  const p = scope.mktTiantianFundCreate(FUND_INS(["000001"]));
+  const body = JSON.stringify({ ErrCode: 0, ErrMsg: "ok", Datas: [
+    { CODE: "000001", NAME: "华夏成长混合", CATEGORYDESC: "混合型", JP: "hxcz" },
+    { CODE: "000011", NAME: "华夏大盘精选混合", CATEGORYDESC: "混合型", JP: "hxpd" },
+  ] });
+  const t = fakeTransport([{ test: (u) => u.indexOf("fundsuggest") >= 0, respond: () => ok(body) }]);
+  const res = await p.execute({ capability: "instrument.search", params: { keyword: "华夏", limit: 20 } }, mkCall(t));
+  assert.equal(t.calls.length, 1, "一次出网（复用 search 端点）");
+  assert.ok(t.calls[0].url.indexOf("fundsuggest") >= 0);
+  assert.deepEqual(res.results, [
+    { symbol: "000001", name: "华夏成长混合", kind: "fund", providerSymbol: "000001", currency: null },
+    { symbol: "000011", name: "华夏大盘精选混合", kind: "fund", providerSymbol: "000011", currency: null },
+  ]);
+  assert.equal(res.hasMore, false);
+  // 空关键词零出网
+  const t2 = fakeTransport([]);
+  const res2 = await p.execute({ capability: "instrument.search", params: { keyword: "" } }, mkCall(t2));
+  assert.deepEqual(res2.results, []);
+  assert.equal(t2.calls.length, 0, "空关键词零出网");
 });
 
 /* ================================================================== fund.nav.latest（lsjz 载体，D-e2e 换基） */

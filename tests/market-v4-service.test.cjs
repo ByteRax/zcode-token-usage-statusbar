@@ -392,6 +392,23 @@ test("[V4-SVC-SEARCH-01] instrument.search：本地目录分页（零请求）�
   assert.equal(noKw.online.status, "skipped", "没有关键词不做在线检索");
 });
 
+test("[V4-SVC-SEARCH-02] tiantian 基金候选进在线扇出（A6b 真机轮补）：kind=fund 行拼 fund:CN:<六位代码>；非六位代码不给候选 ID", async () => {
+  const tiantian = fakeProvider("tiantian", [{ capability: "instrument.search", instrumentIds: null }], async () => ({
+    results: [
+      { symbol: "000001", name: "华夏成长混合", kind: "fund", providerSymbol: "000001", currency: null },
+      { symbol: "12ab", name: "坏行", kind: "fund", providerSymbol: "12ab", currency: null },
+    ],
+  }), { priority: 1 });
+  const { svc } = buildService([tiantian]);
+  svc.enable();
+  const online = await svc.query({ capability: "instrument.search", params: { keyword: "华夏", online: true } });
+  assert.equal(online.online.status, "ok");
+  const tt = online.online.sources.find((x) => x.providerId === "tiantian");
+  assert.equal(tt.ok, true);
+  assert.deepEqual(tt.items.map((it) => it.candidateId), ["fund:CN:000001", null], "六位代码才拼 fund:CN 候选 ID");
+  assert.equal(tt.items[0].instrumentType, "fund");
+});
+
 /* ============================================== 多源资讯按源取数 ============================================== */
 test("[V4-SVC-NEWS-01] news.feed 的 params.source 指定在册源：只跑该源、不回退；未知源 → unavailable 零请求", async () => {
   const item = (i, ts) => ({ id: "x" + i, title: "T" + i, publishedAt: ts });

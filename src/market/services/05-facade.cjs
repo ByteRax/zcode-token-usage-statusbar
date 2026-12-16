@@ -1317,6 +1317,9 @@ function mktCreateService(deps) {
       // A7：新浪行业板块候选 → sector:SINA:<nodeId>（provider 行 symbol＝node id）。
       // 注册门在 core/04（LK-04 sector symbol 位收紧），候选 ID 形态本身按 LK-02/LK-04 冻结。
       candidateId = "sector:SINA:" + o.symbol;
+    } else if (providerId === "tiantian" && itype === "fund" && typeof o.symbol === "string" && /^[0-9]{6}$/.test(o.symbol)) {
+      // A6b：天天基金检索候选 → fund:CN:<六位代码>（自定义资产身份；watch.add 与 FUND_ID_RE 同门）。
+      candidateId = "fund:CN:" + o.symbol;
     } else if (itype && /^(equity|etf|index)$/.test(itype) && typeof o.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(o.exchange) &&
                typeof o.symbol === "string" && /^[A-Za-z0-9._-]{1,24}$/.test(o.symbol)) {
       candidateId = itype + ":" + o.exchange + ":" + o.symbol;

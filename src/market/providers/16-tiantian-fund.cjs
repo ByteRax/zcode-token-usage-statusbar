@@ -222,6 +222,10 @@ function mktTiantianFundCreate(instruments) {
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [
       { capability: "fund.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      /* A6b 真机轮补：在线检索扇出源（instrument.search）——复用 fund.search 的 fundsuggest 端点
+       * （同端点同面，无新端点），让「搜索资产」能出基金候选；此前基金候选只进 fund.search，
+       * 扇出引擎层永远查不到 → 新装用户无法经 UI 添加基金（真机实证）。 */
+      { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "fund.nav.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
       { capability: "fund.profile", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
       /* 历史净值（A7，SP-9 冒烟通过转正）：api.fund f10/lsjz 带 Referer 分页；代码全局（params.instrumentId
@@ -291,6 +295,20 @@ function mktTiantianFundCreate(instruments) {
         }
         const page = usable.slice(offset, offset + limit);
         return { items: page, hasMore: usable.length > offset + page.length, providerTimestamp: nowMs };
+      }
+      if (cap === "instrument.search") {
+        /* 在线扇出（同 SB-06 形状）：kind=fund，providerSymbol=六位代码；candidateId 由 facade
+         * svcOnlineItem 按 fund:CN:<code> 拼（注册门 FUND_ID_RE 认 fund:CN）。空关键词零出网。 */
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { results: [], hasMore: false, providerTimestamp: nowMs };
+        const inner = await execute({ capability: "fund.search", params }, call);
+        const list = Array.isArray(inner && inner.items) ? inner.items : [];
+        return {
+          results: list.map((r) => ({ symbol: r.code, name: r.name, kind: "fund", providerSymbol: r.code, currency: null })),
+          hasMore: inner.hasMore === true,
+          providerTimestamp: nowMs,
+        };
       }
       if (cap === "fund.nav.latest") {
         const idsIn = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];

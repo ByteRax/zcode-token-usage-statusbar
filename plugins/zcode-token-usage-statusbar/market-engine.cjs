@@ -9608,6 +9608,10 @@ function mktTiantianFundCreate(instruments) {
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [
       { capability: "fund.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
+      
+
+
+      { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "fund.nav.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
       { capability: "fund.profile", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
       
@@ -9677,6 +9681,20 @@ function mktTiantianFundCreate(instruments) {
         }
         const page = usable.slice(offset, offset + limit);
         return { items: page, hasMore: usable.length > offset + page.length, providerTimestamp: nowMs };
+      }
+      if (cap === "instrument.search") {
+        
+
+        const params = request.params || {};
+        const kw = params.keyword != null ? String(params.keyword).trim() : "";
+        if (kw === "") return { results: [], hasMore: false, providerTimestamp: nowMs };
+        const inner = await execute({ capability: "fund.search", params }, call);
+        const list = Array.isArray(inner && inner.items) ? inner.items : [];
+        return {
+          results: list.map((r) => ({ symbol: r.code, name: r.name, kind: "fund", providerSymbol: r.code, currency: null })),
+          hasMore: inner.hasMore === true,
+          providerTimestamp: nowMs,
+        };
       }
       if (cap === "fund.nav.latest") {
         const idsIn = Array.isArray(request.instrumentIds) ? request.instrumentIds : [];
@@ -12904,6 +12922,9 @@ function mktCreateService(deps) {
       
       
       candidateId = "sector:SINA:" + o.symbol;
+    } else if (providerId === "tiantian" && itype === "fund" && typeof o.symbol === "string" && /^[0-9]{6}$/.test(o.symbol)) {
+      
+      candidateId = "fund:CN:" + o.symbol;
     } else if (itype && /^(equity|etf|index)$/.test(itype) && typeof o.exchange === "string" && /^[A-Za-z0-9]{1,12}$/.test(o.exchange) &&
                typeof o.symbol === "string" && /^[A-Za-z0-9._-]{1,24}$/.test(o.symbol)) {
       candidateId = itype + ":" + o.exchange + ":" + o.symbol;
