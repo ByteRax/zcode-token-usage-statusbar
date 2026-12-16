@@ -34,7 +34,7 @@ function setup() {
   const frames = new Map(); let frame = 0;
   const win = Object.assign(target(), { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.set(++frame, fn); return frame; }, cancelAnimationFrame(id) { frames.delete(id); } });
   const mountSpy = { count: 0, instances: [] };
-  const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, rng: () => 0.5, now: () => 0, isCurrent: gen => gen === 7,
+  const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, rng: () => 0.5, now: () => Date.now(), isCurrent: gen => gen === 7,
     enableInteraction: false });
   if (globalThis.__wrapCreate !== false) {
     const realProviderCreate = provider.create.bind(provider);

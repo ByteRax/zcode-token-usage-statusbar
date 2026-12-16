@@ -318,9 +318,15 @@ function themeEngineEntry(wc) {
   if (!entry) { entry = { appliedMtime: 0, appliedSize: 0, pending: null, failKey: "", failCount: 0, nextRetryAt: 0 }; themeEngineState.set(wc.id, entry); }
   return entry;
 }
-/* R03/A01-05 纵深防御：executeJavaScript 命中的是「执行瞬间」的当前主框架——门检查与脚本执行之间
- * 的导航竞态可能把引擎落进外页。isLocalHostPage 不放宽（goal §7 禁止）；引擎字节前拼一段脚本内
- * 自检：非 file: 文档直接抛错，1MB 引擎不进非本地页面（file: 同源异路径残余由主窗口语义兜底）。 */
+/* R03/A01-05/A09-02 纵深防御：executeJavaScript 命中的是「执行瞬间」的当前主框架——门检查与
+ * 脚本执行之间的导航竞态可能把引擎落进外页。isLocalHostPage 不放宽（goal §7 禁止）；引擎字节前
+ * 拼一段脚本内自检：非 file: 或路径与本窗已验证宿主页不一致（file: 同源异路径）都直接抛错。
+ * 前缀来自门检查刚验证过的 wc.getURL()（JSON.stringify 内联为惰性字符串字面量，不可注入）。 */
+function themeEngineGuardFor(wc) {
+  let expected = "";
+  try { expected = fileURLToPath(wc.getURL()); } catch (e) { return THEME_ENGINE_GUARD; }
+  return 'if (typeof location === "undefined" || String(location.protocol) !== "file:" || decodeURIComponent(String(location.pathname)) !== ' + JSON.stringify(expected) + ') throw new Error("zusage theme engine: non-local document");\n';
+}
 const THEME_ENGINE_GUARD = 'if (typeof location === "undefined" || String(location.protocol) !== "file:") throw new Error("zusage theme engine: non-local document");\n';
 /* R05：交付完成后在页面内广播引擎版本，活跃 Pixi 后端比对 __zuEngineBuild 决定受控重建（见 05-theme-snow-pack.js）。 */
 const THEME_ENGINE_LOADED_EVENT = ';(function () { try { window.dispatchEvent(new CustomEvent("zusage-theme-engine-loaded", { detail: { build: (window.RaxThemeEngine && window.RaxThemeEngine.__build) || "" } })); } catch (e) { } })();\n';
@@ -338,9 +344,15 @@ function deliverThemeEngine(wc, tag) {
   if ((entry.failCount || 0) >= THEME_ENGINE_RETRY_MAX) return Promise.resolve({ ok: false, error: "engine_retry_exhausted" });
   if (now < (entry.nextRetryAt || 0)) return Promise.resolve({ ok: false, error: "engine_retry_wait" });
   /* A01-10：exec 无超时会让 entry.pending 永驻（心跳 pending 门＝永不补发）。20s 无果按失败
-   * 计账（有限重试接住）；迟到的真实兑现无害——引擎落页后 loaded 事件照常派发，渲染端按
-   * 版本比对决定受控重建。 */
-  const execPromise = wc.executeJavaScript(THEME_ENGINE_GUARD + snap.src + THEME_ENGINE_LOADED_EVENT, true);
+   * 计账（有限重试接住）。A08-02：超时后迟到的真实兑现补记账（resolve 任意值＝脚本已成功执行，
+   * reject＝失败）——补记后重试门（appliedMtime 同身份）跳过，同页不再双执行 1MB 引擎。 */
+  const execPromise = wc.executeJavaScript(themeEngineGuardFor(wc) + snap.src + THEME_ENGINE_LOADED_EVENT, true);
+  execPromise.then(() => {   // 迟到兑现（超时已裁决后）：补记账，防退避重试的双执行
+    if (themeEngineState.get(wc.id) === entry && entry.appliedMtime !== snap.mtimeMs && entry.failKey === failKey) {
+      entry.appliedMtime = snap.mtimeMs; entry.appliedSize = snap.size;
+      entry.failCount = 0; entry.nextRetryAt = 0;
+    }
+  }, () => { });
   const exec = (typeof setTimeout === "function"
     ? Promise.race([execPromise, new Promise((resolve) => setTimeout(() => resolve("timeout"), 20000))])
     : execPromise).then((outcome) => {

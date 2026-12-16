@@ -144,11 +144,19 @@ function zuThemeSnowProvider(opts) {
            * 自动落 Canvas2D。禁止只重执行 IIFE 就宣称热更新完成（goal §32）——这里补的正是
            * 「活跃场景按明确契约切换」。 */
           if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
+            /* A09-03：合成 CustomEvent 可伪造 build 驱动 revoke→重挂循环——每轮一次节流门断环
+             * （真实热换每版本至多一次交付，10s 窗口不损功能；循环攻击被压到 1 次/10s 的有界滥用）。 */
+            var lastSwapGate = 0;
             var onEngineLoaded = function (event) {
               if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
               var build = event && event.detail && event.detail.build;
               if (typeof build !== "string" || !build) return;
-              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild && renderer.__zuEngineBuild !== build) {
+              /* A08-01：直接 ≠ 比较——升级窗（v802→v805 首会话）旧引擎无 __build（空串），
+               * 旧真值守卫被短路导致升级当次会话活跃场景不切换；空串 ≠ 新 build 应触发重建。 */
+              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
+                var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
+                if (nowMs - lastSwapGate < 10000) return;
+                lastSwapGate = nowMs;
                 ctx.revoke("engine_hot_swap");
               }
             };

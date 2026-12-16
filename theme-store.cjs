@@ -85,7 +85,11 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
       fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
       const st = fs.fstatSync(fd);
       if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.size > 65536) return { ok: false, error: "invalid_config" };
-      return parseDocument(fs.readFileSync(fd));
+      /* 2.1 A09-01：与 readStatsDoc 的 A06-03 修复同口径——fstat 后追加不再经 readFileSync 读到 EOF
+       * 放大为主进程同步阻塞（CP1 实测 48MB→46.5ms）。有界 65537B，截断解析必败走原错误路径。 */
+      const bounded = Buffer.allocUnsafe(65537);
+      const read = fs.readSync(fd, bounded, 0, 65537, null);
+      return parseDocument(bounded.subarray(0, read));
     } catch (e) {
       if (e && e.code === "ENOENT") return { ok: true, doc: contract.defaults() };
       return { ok: false, error: "io_error" };

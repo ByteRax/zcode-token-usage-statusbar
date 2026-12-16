@@ -193,9 +193,10 @@ test("R03/R05 交付载荷：脚本内 file: 卫兵先行、尾部带热换 load
   assert.equal(w.transfers.length, 2);
   const enginePayload = w.transfers[1];
   assert.ok(
-    enginePayload.startsWith('if (typeof location === "undefined" || String(location.protocol) !== "file:") throw'),
-    "卫兵必须在引擎字节之前（导航竞态纵深防御）",
+    enginePayload.startsWith('if (typeof location === "undefined" || String(location.protocol) !== "file:" || decodeURIComponent(String(location.pathname)) !== '),
+    "卫兵必须在引擎字节之前（协议＋已验证宿主页路径双重自检，A09-02）",
   );
+  assert.ok(enginePayload.includes("decodeURIComponent"), "路径前缀自检在场（file: 同源异路径页不再放行）");
   assert.ok(enginePayload.includes('zusage-theme-engine-loaded'), "交付尾带 loaded 事件（活跃场景受控重建的触发器）");
   assert.ok(enginePayload.includes("__build"), "载荷携带引擎构建版本戳");
 });

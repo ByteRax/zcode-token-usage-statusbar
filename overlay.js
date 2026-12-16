@@ -64959,11 +64959,19 @@ function zuThemeSnowProvider(opts) {
 
 
           if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
+            
+
+            var lastSwapGate = 0;
             var onEngineLoaded = function (event) {
               if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
               var build = event && event.detail && event.detail.build;
               if (typeof build !== "string" || !build) return;
-              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild && renderer.__zuEngineBuild !== build) {
+              
+
+              if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
+                var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
+                if (nowMs - lastSwapGate < 10000) return;
+                lastSwapGate = nowMs;
                 ctx.revoke("engine_hot_swap");
               }
             };

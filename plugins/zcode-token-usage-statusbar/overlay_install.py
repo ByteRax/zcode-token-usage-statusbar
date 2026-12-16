@@ -557,7 +557,17 @@ def _atomic_write(dst, data, src=None):
                 shutil.copymode(src, temporary)
                 stamp = max(time.time_ns(), previous_stat.st_mtime_ns + 1000000)
                 os.utime(temporary, ns=(temporary.stat().st_atime_ns, stamp))
-        os.replace(temporary, dst)
+        # 2.1 A08-03：Windows 上目标被并发读者（杀软/主进程 fs 句柄）短暂打开时 os.replace
+        # 抛 PermissionError——同 runtime_lock._replace_retrying 口径重试（20×10ms≈190ms 后
+        # 上抛同一异常，journal 兜底自愈不变），降低更新中断概率。
+        for attempt in range(20):
+            try:
+                os.replace(temporary, dst)
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.01)
     finally:
         try:
             temporary.unlink()
