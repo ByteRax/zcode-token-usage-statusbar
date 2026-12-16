@@ -60700,7 +60700,11 @@ function zuThemeCreateCenter(opts) {
     var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
       hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
       budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
-      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"), budget_long_frame: L("性能降级", "Performance degraded") };
+      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"),
+       
+      recovered: L("已从慢帧恢复", "Recovered from slow frames"), engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
+      context_lost_timeout: L("GPU 上下文丢失，已回退兼容模式", "GPU context lost; fell back"), resume_refused: L("后端拒绝恢复，已重挂", "Backend refused resume; remounted"),
+      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted") };
     note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
       L("已选择：", "Selected: ") + name(info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? name(info.effective) : L("未运行", "Inactive")) +
       L(" · 前景：", " · Foreground: ") + (Object.hasOwn(owners, info.owner) ? owners[info.owner] : unknown) + L(" · 减少动效：", " · Reduced motion: ") +
