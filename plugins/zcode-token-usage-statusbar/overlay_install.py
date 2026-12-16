@@ -1948,17 +1948,24 @@ def _doctor_json(path):
     return (value, None) if isinstance(value, dict) else (None, "不是 JSON 对象")
 
 
-# 计划任务没注册成的原因留痕（patch_install._record_watch_register 写，仅 Windows 计划任务链会写）。
+# 监听没注册成的原因留痕（patch_install._record_watch_register 写，三平台注册链都会写）。
 WATCH_REGISTER_NAME = "asar-watcher-register.json"
+# 留痕会写的原因全集＝patch_install 各注册链「没注册成」的分支；两边要一起改。
+WATCH_REGISTER_REASONS = ("create_failed", "no_asar", "no_pythonw", "asar_not_writable", "no_systemd", "stage_failed")
 
 
-def _watch_register_failure(note):
-    """注册失败留痕 → (说明, 建议动作)；没有留痕、或原因不认识（未来版本的新原因按未注册的常规文案走）返回 None。"""
+def _watch_register_failure(note, platform=None):
+    """注册失败留痕 → (级别, 说明, 建议动作)；没有留痕、或原因不认识（未来版本的新原因按未注册的常规文案走）返回 None。
+
+    级别看用户能不能处理：报错、缺文件、没权限是 WARN；环境本身没有 systemd（no_systemd）是 OK——它不是
+    故障，但同样不再承诺「下次会话会自动补注册」。说明只转述留痕里的报错，与平台无关；带平台字样的只有
+    建议动作里的 Windows 一段（拒绝访问／安全软件／管理员）和没写 error 时的兜底说明，按 platform 取。"""
     if not isinstance(note, dict):
         return None
     reason = note.get("reason")
-    if reason not in ("create_failed", "no_pythonw", "no_asar"):
+    if reason not in WATCH_REGISTER_REASONS:
         return None
+    platform = sys.platform if platform is None else platform
     error = str(note.get("error") or "").strip()
     try:
         count = int(note.get("count"))
@@ -1970,17 +1977,30 @@ def _watch_register_failure(note):
         when = ""
     stamp = f"（{when}）" if when else ""
     if reason == "create_failed":
+        windows = ""
+        if platform == "win32":
+            windows = "若持续「拒绝访问」：检查安全软件是否拦截计划任务创建，或以管理员身份运行一次 /install-overlay；"
+        fallback = "schtasks /Create 失败" if platform == "win32" else "注册命令失败"
         return (
-            f"未注册：{'已连续失败 %d 次' % count if count > 1 else '上次注册失败'}{stamp}——{error or 'schtasks /Create 失败'}",
+            "WARN",
+            f"未注册：{'已连续失败 %d 次' % count if count > 1 else '上次注册失败'}{stamp}——{error or fallback}",
             "后台自愈监听不可用：每次会话启动会自动重试；运行 /install-overlay 可看到完整报错。"
-            "若持续「拒绝访问」：检查安全软件是否拦截计划任务创建，或以管理员身份运行一次 /install-overlay；"
-            "期间 ZCode 升级后由会话启动钩子补排定替换包，需完全退出 ZCode 再打开",
+            + windows
+            + "期间 ZCode 升级后由会话启动钩子补排定替换包，需完全退出 ZCode 再打开",
         )
-    what = "找不到无窗口 pythonw.exe" if reason == "no_pythonw" else "未找到 app.asar"
-    return (
-        f"未注册：{what}，已跳过注册{stamp}",
-        "后台自愈监听不可用：确认已安装带 pythonw.exe 的 Python 与 ZCode 安装路径后重跑 /install-overlay",
-    )
+    if reason == "no_systemd":
+        return ("OK", "未注册（当前 Linux 环境没有可用的 systemd，属预期，不影响主功能）", None)
+    what, tail, fix = {
+        "no_pythonw": ("找不到无窗口 pythonw.exe", "已跳过注册",
+                       "确认已安装带 pythonw.exe 的 Python 后重跑 /install-overlay"),
+        "no_asar": ("未找到 app.asar", "已跳过注册", "确认 ZCode 安装路径后重跑 /install-overlay"),
+        "asar_not_writable": ("app.asar 对当前用户不可写", "已跳过注册",
+                              "非 root 运行且 app.asar 不可写时自动注册会一直跳过；需要后台自愈时运行 /install-overlay，"
+                              "提示需要权限时按提示授权"),
+        "stage_failed": ("系统级自愈脚本副本（root 属主）写入失败", "已放弃注册",
+                         "确认 /usr/lib/raxbox 可写且属主为 root 后，以 root 重跑 /install-overlay"),
+    }[reason]
+    return ("WARN", f"未注册：{what}，{tail}{stamp}", f"后台自愈监听不可用：{fix}")
 
 
 # 开发部署备份积压提示阈值（zusage-doctor.md（git 历史） 检查项「开发部署备份」）：保留策略的稳态是
@@ -2580,20 +2600,23 @@ def doctor(runtime, pi):
         elif optout_marker(runtime).exists():
             detail = "未注册（已豁免自动安装，属预期）"
         else:
-            # issue #955：安装链静默调注册，没注册成只留痕在 asar-watcher-register.json。读到留痕就如实告警
-            # 并给出处理动作——在注册总被拒的机器上，「下次会话启动会自动补注册」不成立。
+            # issue #955：安装链静默调注册，没注册成只留痕在 asar-watcher-register.json。读到留痕就如实给出
+            # 结论与处理动作——在注册总被拒的机器上，「下次会话启动会自动补注册」不成立。
             note, note_err = _doctor_json(runtime / WATCH_REGISTER_NAME)
             register_failure = _watch_register_failure(note)
+            if register_failure is None and note_err:
+                # 留痕读不懂同样说明没注册成：一行 WARN 说清，不再另落一行同名的「OK＋自动补注册」
+                register_failure = ("WARN", f"未注册；注册失败留痕 {WATCH_REGISTER_NAME} {note_err}",
+                                    "下次会话启动会重试注册并覆盖该留痕；也可运行 /install-overlay 立即重试")
             if register_failure is None:
-                if note_err:
-                    add("WARN", "自愈监听", f"未注册；注册失败留痕 {WATCH_REGISTER_NAME} {note_err}")
                 if facts.get("staged") or facts.get("injected"):
                     # 安装器当场注册（issue #847）；旧版本排定的待收尾包与已注入的安装由 SessionStart 安装链补
                     detail = "未注册（下次会话启动会自动补注册，也可运行 /install-overlay 立即注册）"
                 else:
                     detail = "未注册（可运行 /install-overlay 注册；状态条装上后每次会话启动也会自动补注册）"
         if register_failure:
-            add("WARN", "自愈监听", register_failure[0], register_failure[1])
+            level, what, action = register_failure
+            add(level, "自愈监听", what, action)
         else:
             add("OK", "自愈监听", detail)
         add("OK", "性能体检", "如遇界面卡顿，可打开状态条 ⚙ 设置面板点击「武装 10s 性能体检」并复制脱敏摘要")

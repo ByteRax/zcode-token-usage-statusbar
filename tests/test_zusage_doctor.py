@@ -603,6 +603,11 @@ class DoctorTests(unittest.TestCase):
             json.dumps(dict({"reason": "create_failed", "error": "", "count": 1, "at": 1760000000.0}, **fields)),
             encoding="utf-8")
 
+    @staticmethod
+    def watcher_lines(report):
+        """「自愈监听」一项出现的级别序列（正常恰好一个：不能同名既 WARN 又 OK）。"""
+        return [m.group(1) for m in re.finditer(r"^\s*\[(OK|WARN|FAIL|INFO)\] 自愈监听[：:]", report, re.M)]
+
     def test_recorded_register_failure_turns_the_watcher_line_into_a_warning(self):
         # issue #955：安装链静默调注册，被拒只留痕在 asar-watcher-register.json。体检读到它就如实告警并
         # 给出处理动作，不再一律「OK＋下次会话启动会自动补注册」。
@@ -610,12 +615,30 @@ class DoctorTests(unittest.TestCase):
         self.write_register_record(error="schtasks /Create rc=1: 错误: 拒绝访问。", count=3)
         with contextlib.ExitStack() as stack:
             self.watcher_probes(stack, registered=False)
+            stack.enter_context(mock.patch.object(INSTALLER.sys, "platform", "win32"))   # 安全软件／管理员只属于 Windows 的建议
             report, counts = self.run_doctor()
         line = self.assertLine(report, "WARN", "自愈监听", "拒绝访问")
         self.assertIn("已连续失败 3 次", line)
-        self.assertNotIn("[OK] 自愈监听", report)
+        self.assertEqual(self.watcher_lines(report), ["WARN"])
         self.assertNotIn("下次会话启动会自动补注册", line)
         self.assertTrue(any("管理员" in text for text in self.actions(report)), report)
+
+    def test_recorded_register_failure_on_mac_does_not_get_windows_advice(self):
+        # issue #955 跟进：launchd / systemd 的注册失败同样告警；说明照转述报错，建议动作不带
+        # 「拒绝访问／安全软件／管理员／计划任务」这些 Windows 专属字样。
+        make_asar(self.asar, files={"out/main/index.js": self.injected_entry})
+        self.write_register_record(reason="create_failed", error="launchctl load rc=1: Load failed: 5: Input/output error")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            stack.enter_context(mock.patch.object(INSTALLER.sys, "platform", "darwin"))
+            report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "自愈监听", "launchctl load rc=1: Load failed: 5: Input/output error")
+        self.assertEqual(self.watcher_lines(report), ["WARN"])
+        self.assertNotIn("自动补注册", "\n".join(l for l in report.splitlines() if "自愈监听" in l))
+        advice = "\n".join(self.actions(report))
+        for word in ("拒绝访问", "安全软件", "管理员", "计划任务"):
+            self.assertNotIn(word, advice)
+        self.assertIn("/install-overlay", advice)
 
     def test_recorded_register_skip_without_pythonw_is_a_warning(self):
         self.write_register_record(reason="no_pythonw")
@@ -623,14 +646,19 @@ class DoctorTests(unittest.TestCase):
             self.watcher_probes(stack, registered=False)
             report, _ = self.run_doctor()
         self.assertLine(report, "WARN", "自愈监听", "pythonw")
-        self.assertNotIn("[OK] 自愈监听", report)
+        self.assertEqual(self.watcher_lines(report), ["WARN"])
 
-    def test_unreadable_register_record_is_reported_not_hidden(self):
+    def test_unreadable_register_record_is_a_single_warning_line(self):
+        # PR #959 终审 O1：留痕读不懂时原先 WARN 之后又落一行同名「[OK] … 下次会话启动会自动补注册」。
+        # 读不懂同样说明没注册成：只出一行 WARN，不回落到自动补注册的承诺。
         (self.runtime / "asar-watcher-register.json").write_text("{not json", encoding="utf-8")
         with contextlib.ExitStack() as stack:
             self.watcher_probes(stack, registered=False)
             report, _ = self.run_doctor()
         self.assertLine(report, "WARN", "自愈监听", "asar-watcher-register.json")
+        self.assertEqual(self.watcher_lines(report), ["WARN"])
+        self.assertNotIn("自动补注册", "\n".join(l for l in report.splitlines() if "自愈监听" in l))
+        self.assertTrue(any("/install-overlay" in text for text in self.actions(report)), report)
 
     def test_stale_register_record_does_not_override_expected_unregistered_states(self):
         # 卸载待收尾 / 已豁免时「未注册」是预期；监听已就绪时留痕更不该说话
@@ -654,6 +682,76 @@ class DoctorTests(unittest.TestCase):
             self.watcher_probes(stack, registered=False)
             report, _ = self.run_doctor()
         self.assertLine(report, "OK", "自愈监听", "未注册")
+        self.assertEqual(self.watcher_lines(report), ["OK"])
+
+    def watcher_facing(self, report):
+        """「自愈监听」那一行加上全部建议动作：留痕文案只许出现在这里。"""
+        return "\n".join([l for l in report.splitlines() if "自愈监听" in l] + self.actions(report))
+
+    def test_register_record_reasons_from_mac_and_linux_are_worded_truthfully(self):
+        # issue #955 跟进：launchd / systemd 链新记的原因。用户能处理的报 WARN 并给动作，文案不夹带
+        # Windows 专属的 pythonw / 安全软件 / 管理员（那些只属于 Windows 的原因）。
+        cases = {
+            "asar_not_writable": "app.asar 对当前用户不可写",
+            "stage_failed": "脚本副本（root 属主）写入失败",
+            "no_asar": "未找到 app.asar",
+        }
+        record = self.runtime / "asar-watcher-register.json"
+        for reason, needle in cases.items():
+            with self.subTest(note=reason):
+                record.unlink(missing_ok=True)
+                self.write_register_record(reason=reason)
+                with contextlib.ExitStack() as stack:
+                    self.watcher_probes(stack, registered=False)
+                    report, _ = self.run_doctor()
+                facing = self.watcher_facing(report)
+                self.assertEqual(self.watcher_lines(report), ["WARN"])
+                self.assertLine(report, "WARN", "自愈监听", needle)
+                self.assertNotIn("自动补注册", facing)
+                self.assertNotIn("pythonw", facing)
+                self.assertNotIn("管理员", facing)
+                self.assertNotIn("安全软件", facing)
+                self.assertTrue(any("/install-overlay" in text for text in self.actions(report)), report)
+
+    def test_register_record_without_systemd_is_an_expected_ok_line(self):
+        # 没有可用的 systemd 是环境限制、用户无从处理：不算故障（OK＋属预期），但不再承诺会自动补注册
+        self.write_register_record(reason="no_systemd")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            report, _ = self.run_doctor()
+        self.assertEqual(self.watcher_lines(report), ["OK"])
+        self.assertLine(report, "OK", "自愈监听", "没有可用的 systemd，属预期")
+        self.assertNotIn("自动补注册", "\n".join(l for l in report.splitlines() if "自愈监听" in l))
+
+    def test_watch_register_failure_action_follows_the_platform(self):
+        note = {"reason": "create_failed", "error": "launchctl load rc=1: x", "count": 1, "at": 1760000000.0}
+        win_level, windows_detail, windows_action = INSTALLER._watch_register_failure(note, platform="win32")
+        level, posix_detail, posix_action = INSTALLER._watch_register_failure(note, platform="darwin")
+        self.assertEqual((win_level, level), ("WARN", "WARN"))
+        self.assertEqual(posix_detail, windows_detail, "说明只转述报错，与平台无关")
+        self.assertIn("launchctl load rc=1: x", posix_detail)
+        self.assertNotIn("schtasks", posix_detail, "写了 error 就不再兜底")
+        for word in ("拒绝访问", "安全软件", "管理员", "计划任务"):
+            self.assertIn(word, windows_action)
+            self.assertNotIn(word, posix_action)
+        self.assertIn("/install-overlay", posix_action)
+        self.assertIn("每次会话启动会自动重试", posix_action)
+        # 没带 error：兜底说明按平台
+        bare = {"reason": "create_failed", "count": 1, "at": 1760000000.0}
+        self.assertIn("schtasks /Create 失败", INSTALLER._watch_register_failure(bare, platform="win32")[1])
+        self.assertNotIn("schtasks", INSTALLER._watch_register_failure(bare, platform="linux")[1])
+        # 不传 platform 按运行平台取值
+        self.assertEqual(INSTALLER._watch_register_failure(note)[0], "WARN")
+
+    def test_every_reason_the_install_chain_records_is_known_to_doctor(self):
+        # patch_install 各注册链写进留痕的 reason 字面量必须都认得：体检不认识的原因会回落到
+        # 「OK，下次会话启动会自动补注册」——正是 issue #955 的那种误导。两边要一起改。
+        written = set()
+        for source in (ROOT / "patch_install.py", PLUGIN / "patch_install.py"):
+            written |= set(re.findall(r'_record_watch_register\([^()\n]*?"([a-z_]+)"',
+                                      source.read_text(encoding="utf-8")))
+        written.update({PLUGIN_ASAR._watch_spec_missing_reason(""), PLUGIN_ASAR._watch_spec_missing_reason(self.asar)})
+        self.assertEqual(written, set(INSTALLER.WATCH_REGISTER_REASONS))
 
     def test_staged_removal_row_names_who_finishes_it(self):
         # issue #860：卸载待收尾时收尾监控在不在，决定用户下一步是「退出即可」还是「补拉／重跑」——
