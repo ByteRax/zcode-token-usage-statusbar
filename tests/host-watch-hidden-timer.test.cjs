@@ -1,0 +1,89 @@
+'use strict';
+/* P1 回归（G7 审查 2）：hidden 窗口里节流 timer fire 后不得再触发 reader.read() / onSnapshot。
+ * 修复前路径：150ms 文本节流 timer 在窗口已隐藏时 fire → reader.read() 被 gate 拒为
+ * unverified_view → coordinator 视为 fatal（transient 名单不含）→ runtime.shutdown →
+ * geometryState 抹掉，还原窗口后雪景从零重建。修复后：timer fire 时 visibility 短路，
+ * 不产生任何读与 snapshot；可见性恢复由 visibility mark / 下一 mutation 的 rAF 读承担。 */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const core = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/overlay/05-theme-host-watch.js'), 'utf8'), core);
+
+function makeWatch() {
+  let visibility = 'visible';
+  function targeted() {
+    const events = new Map();
+    return { events, addEventListener(n, fn) { events.set(n, fn); }, removeEventListener(n) { events.delete(n); } };
+  }
+  const doc = Object.assign(targeted(), { defaultView: null });
+  Object.defineProperty(doc, 'visibilityState', { get: () => visibility });
+  const timers = new Map();
+  let timerId = 0;
+  const win = Object.assign(targeted(), {
+    setTimeout(fn, ms) { timers.set(++timerId, fn); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    performance: { now: () => Date.now() },
+  });
+  doc.defaultView = win;
+  const frames = new Map(); let nextFrame = 0;
+  win.requestAnimationFrame = fn => { frames.set(++nextFrame, fn); return nextFrame; };
+  win.cancelAnimationFrame = id => frames.delete(id);
+  const root = { isConnected: true, parentElement: { parentElement: null } };
+  let reads = 0, invalidations = 0;
+  const reader = { read: () => { reads++; return { ok: true }; }, invalidate: () => { invalidations++; } };
+  class MO { constructor(fn) { this.fn = fn; } observe() {} disconnect() {} }
+  class RO { constructor(fn) { this.fn = fn; } observe() {} disconnect() {} }
+  const unsafe = [], snapshots = [];
+  const watch = core.zuThemeCreateHostWatch({ document: doc, window: win, reader, roots: [root],
+    MutationObserver: MO, ResizeObserver: RO,
+    onUnsafe: reason => unsafe.push(reason), onSnapshot: r => snapshots.push(r) });
+  const flushFrames = () => { const f = [...frames.values()]; frames.clear(); f.forEach(fn => fn()); };
+  const flushTimers = () => { const pending = [...timers.entries()]; timers.clear(); for (const [, fn] of pending) fn(); };
+  return { watch, doc, win, readerState: { get reads() { return reads; }, get invalidations() { return invalidations; } },
+    unsafe, snapshots, timers, flushFrames, flushTimers,
+    setVisibility(v) { visibility = v; } };
+}
+
+test('hidden 期间节流 timer fire 不触发读与 snapshot（P1 回归）', () => {
+  const t = makeWatch();
+  assert.equal(t.watch.start(), true);
+  t.flushFrames();                                  // 初始 mark("start") 读
+  assert.equal(t.readerState.reads, 1);
+  t.snapshots.length = 0;                           // 清初始快照，只考察 hidden 行为
+
+  t.setVisibility('hidden');
+  t.watch.invalidate('visibility', false);          // 真实可见性事件：hidden 直接早退
+  t.watch.invalidate('text', false);                // 第一个 text mark：hidden 即时路径早退
+  t.watch.invalidate('text', false);                // 第二个 text mark：被 150ms 窗口吸收并 arm timer
+  assert.ok(t.timers.size > 0, '节流窗口 arm 了 timer');
+  assert.equal(t.readerState.reads, 1, 'hidden 期间即时路径不读');
+  t.flushTimers();                                  // timer 在仍 hidden 时 fire
+  assert.equal(t.readerState.reads, 0 + 1, '修复后：hidden 时 timer fire 不读（修复前这里会多一次 read → unverified_view → shutdown）');
+  assert.equal(t.snapshots.length, 0, 'hidden 时 timer fire 不送 snapshot');
+  t.watch.dispose();
+});
+
+test('恢复可见后节流照常工作', () => {
+  const t = makeWatch();
+  assert.equal(t.watch.start(), true);
+  t.flushFrames();
+  t.snapshots.length = 0;                           // 清初始快照
+  t.setVisibility('hidden');
+  t.watch.invalidate('text', false);
+  t.setVisibility('visible');
+  t.flushTimers();                                  // 上一节流窗口（若有）在可见恢复后 fire：正常读
+  t.watch.invalidate('text', false);                // 立即路径
+  t.flushFrames();
+  t.watch.invalidate('text', false);
+  t.watch.invalidate('text', false);                // 第二个被吸收 → timer
+  assert.ok(t.timers.size > 0, '可见时吸收路径 arm timer');
+  t.flushTimers();
+  assert.ok(t.readerState.reads >= 2, '可见恢复后读恢复正常');
+  assert.equal(t.snapshots.length, 1, '可见时 timer fire 送一次 snapshot');
+  t.watch.dispose();
+});

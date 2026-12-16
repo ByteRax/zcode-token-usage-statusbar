@@ -13,6 +13,7 @@ const { parseThemeJson } = require("./theme-json.cjs");
 function createThemeStore({ root, contract, python = (process.platform === "win32" ? "python" : "python3"), clock = () => new Date() }) {
   if (typeof root !== "string" || !path.isAbsolute(root) || !contract) throw new TypeError("invalid store dependencies");
   const file = path.join(root, "theme-config.json");
+  const statsFile = path.join(root, "theme-stats.json");
   function stable(value) {
     if (Array.isArray(value)) return value.map(stable);
     if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(k => [k, stable(value[k])]));
@@ -155,6 +156,32 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
     return value && typeof value === "object" && Object.keys(value).length === metrics.length &&
       metrics.every(key => Number.isSafeInteger(value[key]) && value[key] >= 0);
   }
+  /* Same safe-read discipline as the config read() (O_NOFOLLOW, lstat/fstat identity, size
+   * cap). Returns null on missing/corrupt/invalid so the caller falls back to the locked
+   * worker transaction, which owns creation, corruption backups and repairs. */
+  function readStatsDoc() {
+    let fd;
+    try {
+      const rootInfo = fs.lstatSync(root);
+      if (!rootInfo.isDirectory() || (process.platform !== "win32" &&
+          (rootInfo.uid !== process.getuid() || (rootInfo.mode & 0o077) !== 0))) return null;
+      const before = fs.lstatSync(statsFile);
+      if (!before.isFile()) return null;
+      fd = fs.openSync(statsFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.size > 65536) return null;
+      const doc = parseThemeJson(new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(fd)));
+      if (!doc || doc.schemaVersion !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(doc.day) || !counts(doc.today) || !counts(doc.total) ||
+          (doc.generation !== undefined && (!Number.isSafeInteger(doc.generation) || doc.generation < 0)) ||
+          !doc.sources || typeof doc.sources !== "object" || Array.isArray(doc.sources) || Object.keys(doc.sources).length > 128 ||
+          !Object.entries(doc.sources).every(([key, seq]) => /^[a-f0-9]{32}$/.test(key) && Number.isSafeInteger(seq) && seq > 0)) return null;
+      return doc;
+    } catch (e) { return null; }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  function statsView(doc) {
+    return { ok: true, changed: false, day: doc.day, today: doc.today, total: doc.total, generation: doc.generation || 0 };
+  }
   async function stats(batch = null, clear = false) {
     if (batch !== null) {
       if (!batch || typeof batch.source !== "string" || !/^[a-f0-9]{32}$/.test(batch.source) || !Number.isSafeInteger(batch.seq) || batch.seq < 1 ||
@@ -163,6 +190,23 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
       const generation = batch.generation === undefined ? 0 : batch.generation;
       if (!Number.isSafeInteger(generation) || generation < 0) return { ok: false, error: "invalid_batch" };
       batch = { source: batch.source, seq: batch.seq, day: batch.day, generation, delta: { ...batch.delta } };
+    }
+    /* Node-side fast paths (Theme Engine 2.0 R14): pure reads and provably-idempotent adds
+     * answer from the snapshot without spawning a Python worker. Outcomes are exactly what
+     * the locked transaction would produce (seq <= last is a no-op; unknown source with a
+     * stale generation is expired). Anything else — writes, clears, day rollover, missing or
+     * corrupt files — still goes through the locked transaction. */
+    const snapshot = readStatsDoc();
+    if (snapshot) {
+      if (batch === null && clear === false) {
+        const now = clock();
+        const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+        if (day <= snapshot.day) return statsView(snapshot);
+        /* rollover must persist -> fall through to the locked transaction */
+      } else if (batch !== null && clear === false) {
+        if (batch.seq <= (snapshot.sources[batch.source] || 0)) return statsView(snapshot);
+        if (!snapshot.sources[batch.source] && batch.generation !== (snapshot.generation || 0)) return { ok: false, error: "expired_source" };
+      }
     }
     const result = await transaction("stats", bytes => {
       const now = clock();

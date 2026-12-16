@@ -249,8 +249,6 @@ let overlaySrc = "";
 let overlayMtime = 0;
 let turnStatsSrc = "";
 let turnStatsMtime = 0;
-let themeEngineSrc = "";
-let themeEngineMtime = 0;
 {
   const ov = loadValidatedAsset(OVERLAY);
   if (ov) { overlaySrc = ov.src; overlayMtime = ov.mtime; }
@@ -258,30 +256,87 @@ let themeEngineMtime = 0;
   const ts = loadValidatedAsset(TURN_STATS);
   if (ts) { turnStatsSrc = ts.src; turnStatsMtime = ts.mtime; }
   else LOG("turn-stats.js missing (live/deterministic stats disabled)");
-  const te = loadValidatedAsset(THEME_ENGINE);
-  if (te) { themeEngineSrc = te.src; themeEngineMtime = te.mtime; }
-  else LOG("theme-engine.js missing (Theme FX falls back to Canvas2D)");
+}
+
+/* ---------- Theme FX Runtime 懒加载（Theme Engine 2.0 / G1 故障隔离）----------
+ * theme-engine.js（~1MB PixiJS IIFE）不再是启动常驻：native（含默认状态）冷启动零读取、零传输、
+ * 零执行；只有本地配置文件里 activeThemeId 非 native 时，才在核心注入完成后的独立事务里执行它
+ * （语法坏/文件缺/执行抛错都不碰核心串）。渲染端在 SnowTale 激活而引擎缺席时经 theme-engine-load
+ * 主动请求一次，主进程按固定白名单（固定路径 + 本地宿主页 + 配置意愿）裁决后注入——渲染端不提供
+ * 任何路径、URL 或脚本文本。引擎自身 mtime 变化只对已注入引擎的窗口重执行引擎本体（IIFE 幂等），
+ * 不再整串重注入 overlay。 */
+let themeEngineSrc = "";
+let themeEngineMtime = 0;
+const themeEngineSentByWc = new Set();
+function loadThemeEngineAsset(force) {
+  let m = 0;
+  try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { return null; }
+  if (!force && themeEngineSrc && m === themeEngineMtime) return themeEngineSrc;
+  const loaded = loadValidatedAsset(THEME_ENGINE);
+  if (!loaded) { themeEngineSrc = ""; themeEngineMtime = 0; return null; }   // 语法没写完/文件坏：清 mtime 让下轮心跳重试（旧缓存已随 src 清空，已注入窗口不受影响）
+  themeEngineSrc = loaded.src; themeEngineMtime = loaded.mtime;
+  return loaded.src;
+}
+/* 主进程只信本地配置文件：activeThemeId 非 native 才允许读取/注入引擎（native 冷启动零主题负担）。 */
+function themeWantedForWc() {
+  try {
+    if (!themeServices || !themeServices.store) return false;
+    const got = themeServices.store.get();
+    return !!(got && got.ok && got.doc && typeof got.doc.activeThemeId === "string" && got.doc.activeThemeId !== "builtin.native");
+  } catch (e) { return false; }
+}
+function kickThemeEngine(wc) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;   // 与 loadThemeEngine 同口径：核心注入 await 间隙导航到外部页时不再注入
+  if (themeEngineSentByWc.has(wc.id) || !themeWantedForWc()) return;
+  const src = loadThemeEngineAsset(false);
+  if (!src) { LOG("theme-engine.js unavailable (Theme FX falls back to Canvas2D)"); return; }
+  wc.executeJavaScript(src, true).then(() => { themeEngineSentByWc.add(wc.id); })
+    .catch((e) => { LOG("theme engine inject failed:", e && e.message); });   // 失败不回滚核心；渲染端可经 theme-engine-load 重试
+}
+async function loadThemeEngine(wc) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return { ok: false, error: "unsupported_target" };
+  if (!themeWantedForWc()) return { ok: false, error: "engine_not_wanted" };
+  const src = loadThemeEngineAsset(true);
+  if (!src) return { ok: false, error: "engine_unavailable" };
+  try { await wc.executeJavaScript(src, true); } catch (e) { return { ok: false, error: "engine_exec_failed" }; }
+  themeEngineSentByWc.add(wc.id);
+  return { ok: true };
 }
 
 function hotReloadIfChanged() {
   let changed = false;
-  for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: THEME_ENGINE, srcKey: "themeEngine" }, { file: OVERLAY, srcKey: "overlay" }]) {
+  for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: OVERLAY, srcKey: "overlay" }]) {
     let m = 0;
     try { m = fs.statSync(asset.file).mtimeMs; } catch (e) { continue; }
-    const known = asset.srcKey === "turnStats" ? turnStatsMtime : asset.srcKey === "themeEngine" ? themeEngineMtime : overlayMtime;
+    const known = asset.srcKey === "turnStats" ? turnStatsMtime : overlayMtime;
     if (m === known) continue;   // mtime 未变：不读文件（心跳零读盘）
     const loaded = loadValidatedAsset(asset.file);
     if (!loaded) continue;       // 语法没写完：保留旧 mtime，下轮重试
     if (asset.srcKey === "turnStats") { turnStatsMtime = loaded.mtime; turnStatsSrc = loaded.src; }
-    else if (asset.srcKey === "themeEngine") { themeEngineMtime = loaded.mtime; themeEngineSrc = loaded.src; }
     else { overlayMtime = loaded.mtime; overlaySrc = loaded.src; }
     changed = true;
   }
-  if (!changed) return;
-  LOG("overlay assets changed, hot-reloading");
-  for (const wc of webContents.getAllWebContents()) {
-    if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
-    injectOverlay(wc, true);
+  if (changed) {
+    LOG("overlay assets changed, hot-reloading");
+    for (const wc of webContents.getAllWebContents()) {
+      if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
+      injectOverlay(wc, true);
+    }
+  }
+  /* 引擎独立热换：只重执行引擎本体，不动 overlay（主题更新不再强制全部窗口整串重注入）。 */
+  if (themeEngineSentByWc.size) {
+    let m = 0;
+    try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { m = 0; }
+    if (m !== themeEngineMtime) {
+      const src = loadThemeEngineAsset(true);
+      if (src) {
+        for (const wc of webContents.getAllWebContents()) {
+          if (!themeEngineSentByWc.has(wc.id)) continue;
+          if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) { themeEngineSentByWc.delete(wc.id); continue; }
+          wc.executeJavaScript(src, true).catch((e) => { LOG("theme engine hot-swap failed:", e && e.message); });
+        }
+      }
+    }
   }
 }
 
@@ -4074,7 +4129,7 @@ function broadcastTheme(doc) {
 }
 const MAIN_DOMAINS = [
   { id: "theme", files: ["domain-theme.cjs"], services: [], drainMs: 6000, drainTimeout: "defer",
-    deps: { themeStore: themeServices && themeServices.store, themeContract: themeServices && themeServices.contract, deliverPluginRequest, broadcastTheme } },
+    deps: { themeStore: themeServices && themeServices.store, themeContract: themeServices && themeServices.contract, deliverPluginRequest, broadcastTheme, loadThemeEngine } },
   { id: "git", files: ["domain-git.cjs"], services: ["LOG", "fs", "path", "execFile"], drainMs: 800, drainTimeout: "fence",   // 只读域：排水超时不等在途 git 子进程
     deps: { isMainWindowState, isLocalHostPage, hasWindows, webContents } },
   { id: "turn-text", files: ["domain-turn-text.cjs"], services: ["LOG", "spawn"], drainMs: 1500, drainTimeout: "fence",   // 只读旁路查询：排水等在途查询回完（悬停富文本是短查询）；超时仍在途的随旧代回收，渲染端限流重试
@@ -4228,11 +4283,11 @@ function injectOverlay(wc, reload = false, track = true) {
    * 它不记账，同文档随后的 dom-ready 照旧注入——既有的「dom-ready 注入」断言与行为都不变。 */
   if (track && !reload && overlaySentByWc.get(wc.id)) { Promise.resolve().then(afterInject).catch(() => { }); return; }
   if (track) overlaySentByWc.set(wc.id, true);   // 同步记账：不能等 executeJavaScript 完成
-  /* Theme FX Runtime（PixiJS v8 IIFE，~900KB）先于 overlay.js 注入：overlay 的 zuThemeSnowProvider 在挂载时
-   * 读 window.RaxThemeEngine；缺失（旧安装包／文件损坏）时自动回落到 Canvas2D 渲染器，不阻塞雪景。
-   * IIFE 只做一次全局赋值、无状态，随每次整串重注入重复执行是幂等的。 */
-  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + themeEngineSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
-    .then(afterInject)
+  /* 核心串只含 turn-stats + overlay（Theme Engine 2.0 拆分）：theme-engine.js 不再拼进同一事务——
+   * 引擎语法坏/文件缺/执行抛错都不碰核心状态条。SnowTale 用户在核心事务完成后由 kickThemeEngine
+   * 在独立事务里补执行（核心先 ready、主题独立加载）；native 用户全程零读取零执行。 */
+  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
+    .then(() => { afterInject(); try { kickThemeEngine(wc); } catch (e) { LOG("theme engine kick failed:", e && e.message); } })
     .catch(() => { overlaySentByWc.delete(wc.id); });   // 注入失败：清记录，之后的装载事件能重试。失败来得比 did-finish-load 还晚时本文档已无装载事件，要等下一次导航
 }
 
@@ -4276,7 +4331,7 @@ const hook = (wc) => {
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
    * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
-  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); });
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); themeEngineSentByWc.delete(wc.id); });   // Theme Engine 2.0：新文档重新走 kick/请求链（旧文档的引擎注入随导航失效）
   hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，

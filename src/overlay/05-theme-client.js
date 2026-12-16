@@ -121,7 +121,10 @@ function zuThemeCreateClient(opts) {
     else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
     else done({ ok: false, error: "invalid_request" });
   }
-  return { start: start, apply: apply, stats: stats, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
+  /* Lazy GPU-runtime asset transport: one bounded request; the main process executes the
+   * fixed local theme-engine.js on this verified document or replies {ok:false}. */
+  function requestEngine(done) { send("theme-engine-load", { protocol: 1 }, done); }
+  return { start: start, apply: apply, stats: stats, requestEngine: requestEngine, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
 }
 
 var zuThemeClient = null;

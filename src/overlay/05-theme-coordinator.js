@@ -94,7 +94,10 @@ function zuThemeCreateCoordinator(opts) {
       });
       if (!candidate || typeof candidate.start !== "function" || typeof candidate.invalidate !== "function" || typeof candidate.dispose !== "function") throw new Error("invalid watcher");
       watch = candidate;
-      if (!watch.start()) { stop("watch_unavailable"); }
+      /* A synchronous start() failure (bad roots argument) must enter the same bounded retry
+       * path as a thrown construction failure; a bare stop() left the theme dead until the
+       * next unrelated config write. */
+      if (!watch.start()) { scheduleRetry(ticket); }
     } catch (e) {
       if (candidate && candidate !== watch && typeof candidate.dispose === "function") { try { candidate.dispose(); } catch (ignored) { } }
       scheduleRetry(ticket);

@@ -1130,6 +1130,54 @@ function zuThemeCreateRenderer(opts) {
       return active;
     } catch (e) { dispose(); return false; }
   }
+  /* Lifecycle parity with the Pixi backend (contract 03 §3): suspend hides nothing here (the
+   * canvas keeps its last painted frame), resume restarts the single RAF loop with a fresh
+   * time baseline — never catching up history — and static previews stay static (one draw,
+   * no loop). updateHost re-reads viewport/surfaces/appearance/busy and resizes the backing
+   * store under the same 2M pixel budget as mount; physical coordinates stay CSS px. */
+  function suspend() {
+    if (disposed) return false;
+    park();
+    /* Visual parity with the Pixi backend: a covered (modal/dialog) scene hides its canvas
+     * instead of freezing the last frame in place, so the area around dialogs looks the same
+     * on both render paths. resume() restores it. */
+    if (canvas) { try { canvas.style.visibility = "hidden"; } catch (e) { } }
+    return true;
+  }
+  function resume() {
+    if (disposed || !canvas || !host) return false;
+    if (!visible() || opts.isCurrent() !== true) return false;
+    try { canvas.style.visibility = ""; } catch (e) { }
+    lastTime = null;
+    if (host.reduceMotion || opts.quality === "eco") {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+      return true;
+    }
+    if (!active) { active = true; var ticket = ++epoch; schedule(ticket); }
+    return active;
+  }
+  function updateHost(next) {
+    if (disposed || !canvas || !validHost(next)) return false;
+    var prevW = host ? host.viewport.width : 0, prevH = host ? host.viewport.height : 0;
+    host = { viewport: { width: next.viewport.width, height: next.viewport.height }, appearance: next.appearance,
+      reduceMotion: next.reduceMotion !== false, busy: next.busy !== false,
+      surfaces: Array.isArray(next.surfaces) && next.surfaces.length
+        ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+        : (host && host.surfaces) || [] };
+    var w = host.viewport.width, h = host.viewport.height;
+    if (w !== prevW || h !== prevH) {
+      var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
+      if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }
+      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
+      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+    }
+    if (!active) {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+    }
+    return true;
+  }
   function redraw() {
     if (disposed || !canvas || !visible() || !opts.isCurrent()) return false;
     if (!active) { try { draw(); } catch (error) { fault("render_failed"); return false; } }
@@ -1141,5 +1189,6 @@ function zuThemeCreateRenderer(opts) {
     host.appearance = value;
     return redraw();
   }
-  return { mount: mount, park: park, dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
+  return { mount: mount, park: park, suspend: suspend, resume: resume, updateHost: updateHost,
+    dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
 }

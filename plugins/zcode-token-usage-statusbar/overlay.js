@@ -60988,7 +60988,10 @@ function zuThemeCreateClient(opts) {
     else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
     else done({ ok: false, error: "invalid_request" });
   }
-  return { start: start, apply: apply, stats: stats, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
+  
+
+  function requestEngine(done) { send("theme-engine-load", { protocol: 1 }, done); }
+  return { start: start, apply: apply, stats: stats, requestEngine: requestEngine, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
 }
 
 var zuThemeClient = null;
@@ -61193,7 +61196,10 @@ function zuThemeCreateCoordinator(opts) {
       });
       if (!candidate || typeof candidate.start !== "function" || typeof candidate.invalidate !== "function" || typeof candidate.dispose !== "function") throw new Error("invalid watcher");
       watch = candidate;
-      if (!watch.start()) { stop("watch_unavailable"); }
+      
+
+
+      if (!watch.start()) { scheduleRetry(ticket); }
     } catch (e) {
       if (candidate && candidate !== watch && typeof candidate.dispose === "function") { try { candidate.dispose(); } catch (ignored) { } }
       scheduleRetry(ticket);
@@ -61379,7 +61385,8 @@ function zuThemeConnectDocument(client, doc, win, generation) {
     return current(generation) && !!activeWatch && !!verifiedHost &&
       doc.visibilityState === "visible" && reader.isCurrent(verifiedHost);
   }, function () { activeWatch.invalidate("budget_probe", false); });
-  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto) : null;
+  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto, null,
+    { setTimeout: function (fn, ms) { return win.setTimeout(fn, ms); }, clearTimeout: function (id) { win.clearTimeout(id); } }) : null;
   var snow = zuThemeSnowProvider({ document: doc, window: win, rng: Math.random,
     statistics: statistics,
     onBudget: function (budget) { if (budget.frames > 0) lastBudget = budget; },
@@ -61394,6 +61401,12 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       if (invalidation) throw new Error("duplicate interaction owner");
       invalidation = callback;
       return function () { if (invalidation === callback) invalidation = null; };
+    },
+    
+
+    requestThemeEngine: function (done) {
+      if (!client || typeof client.requestEngine !== "function") { done({ ok: false, error: "unavailable" }); return; }
+      client.requestEngine(done);
     } });
   if (!registry.register(zuThemeNativeProvider()).ok || !registry.register(snow).ok) return null;
   registry.freeze();
@@ -61472,6 +61485,10 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       result.effective = "builtin.native"; result.reason = "native";
     }
     result.lastBudget = lastBudget ? Object.assign({}, lastBudget) : null;
+    
+
+
+    result.protectedTruncated = verifiedHost ? verifiedHost.protectedTruncated === true : null;
     result.external = zuThemeExternalState(doc, win);
     result.owner = "none";
     if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder) {
@@ -61740,8 +61757,15 @@ function zuThemeCreatePixiRenderer(opts) {
     diagnostics: function () {
       var st = runtime ? runtime.getStatus() : { frames: 0 };
       var snap = opts.simulation && opts.simulation.snapshot ? opts.simulation.snapshot() : { flakes: [], balls: [], snowmen: [] };
+      
+
+      var canvas = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      var regions = 0;
+      if (hostSnap && Array.isArray(hostSnap.surfaces)) regions = hostSnap.surfaces.length;
       return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
-        objects: snap.balls.length + snap.snowmen.length, backingPixels: 0, regions: 0,
+        objects: snap.balls.length + snap.snowmen.length,
+        backingPixels: canvas ? (canvas.width * canvas.height) : 0, regions: regions,
+        contextLost: st.contextLost === true,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {
@@ -61749,15 +61773,21 @@ function zuThemeCreatePixiRenderer(opts) {
       disposed = true; mounted = false;
       unbind();
       try { if (runtime) runtime.dispose(); } catch (e) { }
-      if (ZU_THEME_ENGINE.runtime === runtime) ZU_THEME_ENGINE.runtime = null;
-      if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
       
 
-      ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
-        try { delete win[key]; } catch (e) { }
-      });
+
+      var owns = runtime !== null ? ZU_THEME_ENGINE.runtime === runtime : ZU_THEME_ENGINE.runtime === null;
+      if (owns) ZU_THEME_ENGINE.runtime = null;
+      if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
+      if (owns) {
+        
+
+        ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
+          try { delete win[key]; } catch (e) { }
+        });
+        ZU_THEME_ENGINE.status = "disposed";
+      }
       runtime = null; scene = null;
-      ZU_THEME_ENGINE.status = "disposed";
     }
   };
   return api;
@@ -61886,10 +61916,77 @@ function zuThemeCreateHostWatch(opts) {
   var doc = opts.document, win = opts.window, reader = opts.reader, roots = opts.roots;
   var started = false, disposed = false, focused = false, frame = null, frameEpoch = 0, mutation = null, resize = null, bindings = [], ancestry = [];
   var externalObserver = null;
+  var resizeObserved = [];
   
 
 
-  var STRUCTURE_MIN_INTERVAL_MS = 100, lastStructureAt = -Infinity, structureTimer = null, structureTicket = 0;
+
+  function syncResizeTargets() {
+    if (!resize) return;
+    for (var ri = 0; ri < roots.length; ri++) {
+      var rNode = roots[ri];
+      if (!rNode || typeof rNode.querySelectorAll !== "function") continue;
+      var extras = rNode.querySelectorAll('[data-v4-composer-dock-content="true"],[data-composer-layout],[data-status-capsule="git"]');
+      for (var ei = 0; ei < extras.length && ei < 16; ei++) {
+        if (resizeObserved.indexOf(extras[ei]) < 0) {
+          try { resize.observe(extras[ei]); resizeObserved.push(extras[ei]); } catch (err) { }
+        }
+      }
+    }
+  }
+  function pruneResizeTargets() {
+    for (var i = resizeObserved.length - 1; i >= 0; i--) {
+      if (resizeObserved[i].isConnected !== false) continue;
+      try { resize.unobserve(resizeObserved[i]); } catch (err) { }
+      resizeObserved.splice(i, 1);
+    }
+  }
+  
+
+
+
+
+  var STRUCTURE_MIN_INTERVAL_MS = 100, TEXT_MIN_INTERVAL_MS = 150;
+  var throttle = {
+    structure: { min: STRUCTURE_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 },
+    text: { min: TEXT_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 }
+  };
+  function throttleFire(kind) {
+    var slot = throttle[kind], perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+    var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+    slot.last = later;
+    
+
+
+
+
+    if (doc.visibilityState !== "visible") return;
+    if (kind === "structure") syncResizeTargets();
+    try { reader.invalidate(); } catch (e) { fail(); return; }
+    try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+  }
+   
+  function throttleAbsorb(reason, kind) {
+    var slot = throttle[kind];
+    var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+    var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+    if (typeof win.setTimeout !== "function" || typeof win.clearTimeout !== "function") { slot.last = now; return false; }   
+    if (now - slot.last < slot.min) {
+      if (slot.timer === null) {
+        var ticket = ++slot.ticket;
+        slot.timer = win.setTimeout(function () {
+          slot.timer = null;
+          if (ticket !== slot.ticket || !started || disposed) return;
+          
+
+          throttleFire(kind);
+        }, slot.min - (now - slot.last));
+      }
+      return true;
+    }
+    slot.last = now;
+    return false;
+  }
   function watchExternal() {
     if (!externalObserver) return;
     externalObserver.disconnect();
@@ -61909,7 +62006,11 @@ function zuThemeCreateHostWatch(opts) {
     disposed = true; started = false;
     frameEpoch++;
     if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
-    if (structureTimer !== null) { try { win.clearTimeout(structureTimer); } catch (e) { } structureTimer = null; }
+    Object.keys(throttle).forEach(function (kind) {
+      var slot = throttle[kind];
+      if (slot.timer !== null) { try { win.clearTimeout(slot.timer); } catch (e) { } slot.timer = null; }
+      slot.ticket++;
+    });
     if (mutation) { try { mutation.disconnect(); } catch (e) { } mutation = null; }
     if (externalObserver) { try { externalObserver.disconnect(); } catch (error) { } externalObserver = null; }
     if (resize) { try { resize.disconnect(); } catch (e) { } resize = null; }
@@ -61926,26 +62027,15 @@ function zuThemeCreateHostWatch(opts) {
   function mark(reason, structural) {
     if (!started || disposed) return;
     if (structural && reason === "structure") {
-      var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
-      var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
-      if (now - lastStructureAt < STRUCTURE_MIN_INTERVAL_MS) {
-        if (structureTimer === null) {
-          var sticket = ++structureTicket;
-          structureTimer = win.setTimeout(function () {
-            structureTimer = null;
-            if (sticket !== structureTicket || !started || disposed) return;
-            
-
-            var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
-            lastStructureAt = later;
-            try { reader.invalidate(); } catch (e) { fail(); return; }
-            try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
-          }, STRUCTURE_MIN_INTERVAL_MS - (now - lastStructureAt));
-        }
+      if (throttleAbsorb(reason, "structure")) {
         try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
         return;
       }
-      lastStructureAt = now;
+    } else if (reason === "text" && !structural) {
+      
+
+
+      if (throttleAbsorb(reason, "text")) return;
     }
     if (structural) { try { reader.invalidate(); } catch (e) { fail(); return; } }
     if (reason !== "text" || structural || doc.visibilityState !== "visible") {
@@ -61963,6 +62053,7 @@ function zuThemeCreateHostWatch(opts) {
         if (ticket !== frameEpoch) return;
         frame = null;
         if (!started || disposed || doc.visibilityState !== "visible") return;
+        try { pruneResizeTargets(); } catch (e) { }
         if (roots.some(function (root, index) {
           if (root.isConnected !== true) return true;
           var parent = root.parentElement, chain = ancestry[index];
@@ -62027,20 +62118,6 @@ function zuThemeCreateHostWatch(opts) {
         if (textOnly) mark("text", false); else mark("structure", true);
       });
       resize = new opts.ResizeObserver(function () { mark("geometry", false); });
-      var resizeObserved = [];
-      function syncResizeTargets() {
-        if (!resize) return;
-        for (var ri = 0; ri < roots.length; ri++) {
-          var rNode = roots[ri];
-          if (!rNode || typeof rNode.querySelectorAll !== "function") continue;
-          var extras = rNode.querySelectorAll('[data-v4-composer-dock-content="true"],[data-composer-layout],[data-status-capsule="git"]');
-          for (var ei = 0; ei < extras.length && ei < 16; ei++) {
-            if (resizeObserved.indexOf(extras[ei]) < 0) {
-              try { resize.observe(extras[ei]); resizeObserved.push(extras[ei]); } catch (err) { }
-            }
-          }
-        }
-      }
       for (var j = 0; j < roots.length; j++) {
         mutation.observe(roots[j], { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "hidden", "open", "role", "aria-modal", "aria-hidden", "data-root-workspace-surface"] });
         for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
@@ -62230,7 +62307,7 @@ function zuThemeHostSnapshot(observation) {
   var viewport = observation.viewport;
   if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) || viewport.width <= 0 || viewport.height <= 0 || !Number.isFinite(viewport.width * viewport.height) ||
       !Number.isSafeInteger(observation.rev) || observation.rev < 0 || !Array.isArray(observation.surfaces) || observation.surfaces.length > 64 ||
-      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 32 ||
+      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 64 ||
       !Array.isArray(observation.capabilities) || observation.capabilities.length > 64 ||
       !observation.capabilities.every(function (value) { return typeof value === "string"; }) ||
       !Array.isArray(observation.channels) || observation.channels.length > 16 ||
@@ -62413,7 +62490,9 @@ function zuThemeHostSnapshot(observation) {
   return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
     appearance: observation.appearance, reduceMotion: observation.reduceMotion !== false,
     busy: observation.busy !== false, viewport: Object.freeze({ width: viewport.width, height: viewport.height }),
-    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions, protectedRects: Object.freeze(protectedRects),
+    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions,
+    protectedTruncated: observation.protectedTruncated === true,
+    protectedRects: Object.freeze(protectedRects),
     snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
     capabilities: Object.freeze(observation.capabilities.slice()), channels: Object.freeze(observation.channels.slice()) }) };
 }
@@ -62422,9 +62501,16 @@ function zuThemeHostSnapshot(observation) {
 
 function zuThemeCreateHostReader(opts) {
   var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "";
+  
+
+
+
+
+  var dirty = true, lastGood = null;
   function invalidate() {
     tracked.forEach(function (node) { ids.delete(node); });
     tracked = []; previous = "";
+    dirty = true; lastGood = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
   
@@ -62476,6 +62562,11 @@ function zuThemeCreateHostReader(opts) {
       if (!timelines.length || timelines.length > 4) return fail("no_surface");
       var surfaces = [], protectedRects = [], seen = [];
       var snowViewport = null, hardZones = [], readingZones = [];
+      
+
+
+
+      var PROTECTED_SOFT_CAP = 40, protectedTruncated = false;
       for (var i = 0; i < timelines.length; i++) {
         var timeline = timelines[i];
         if (!visible(timeline)) continue;
@@ -62610,7 +62701,10 @@ function zuThemeCreateHostReader(opts) {
                 if (colRect.y + colRect.height > ledgeCapY) {
                   colRect = { x: colRect.x, y: colRect.y, width: colRect.width, height: Math.max(0, ledgeCapY - colRect.y) };
                 }
-                if (colRect.height > 0) protectedRects.push(colRect);
+                if (colRect.height > 0) {
+                  if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(colRect);
+                  else protectedTruncated = true;
+                }
                 
 
                 var addedInner = 0;
@@ -62628,15 +62722,15 @@ function zuThemeCreateHostReader(opts) {
                   }
                 }
                 if (!addedInner && colRect.height > 0 && readingZones.length < 96) readingZones.push(colRect);
-                if (protectedRects.length > 31) return fail("no_surface");
               }
               continue;
             }
           }
           var nr = rect(node);
-          protectedRects.push(nr);
+          if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(nr);
+          else protectedTruncated = true;
           if (hardZones.length < 64) hardZones.push(nr);
-          if (protectedRects.length > 31) return fail("no_surface");
+          else return fail("no_surface");    
         }
         var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
         protectedRects.push(sb);
@@ -62660,7 +62754,8 @@ function zuThemeCreateHostReader(opts) {
       var observation = { hostId: "zcode", mobile: gate.mobile, visible: doc.visibilityState === "visible", focused: doc.visibilityState === "visible",
         covered: gate.covered, modal: gate.modal, viewKind: gate.viewKind, appearance: gate.appearance,
         reduceMotion: gate.reduceMotion, busy: gate.busy, viewport: { width: win.innerWidth, height: win.innerHeight },
-        surfaces: surfaces, protectedRects: protectedRects, snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
+        surfaces: surfaces, protectedRects: protectedRects, protectedTruncated: protectedTruncated,
+        snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
         capabilities: gate.capabilities, channels: gate.channels };
       
       var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
@@ -62670,10 +62765,15 @@ function zuThemeCreateHostReader(opts) {
       var result = zuThemeHostSnapshot(observation);
       if (!result.ok) return fail(result.reason);
       tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
+      dirty = false; lastGood = { rev: result.snapshot.rev, root: root };
       return result;
     } catch (e) { return fail("no_surface"); }
   }
-  function isCurrent(snapshot) { var result = read(); return !!(result.ok && snapshot && result.snapshot.rev === snapshot.rev); }
+  function isCurrent(snapshot) {
+    if (!snapshot || dirty || !lastGood || lastGood.rev !== snapshot.rev) return false;
+    if (doc.visibilityState !== "visible") return false;
+    return !!(lastGood.root && lastGood.root.isConnected === true);
+  }
   return { read: read, isCurrent: isCurrent, invalidate: invalidate };
 }
  
@@ -63824,6 +63924,54 @@ function zuThemeCreateRenderer(opts) {
       return active;
     } catch (e) { dispose(); return false; }
   }
+  
+
+
+
+
+  function suspend() {
+    if (disposed) return false;
+    park();
+    
+
+
+    if (canvas) { try { canvas.style.visibility = "hidden"; } catch (e) { } }
+    return true;
+  }
+  function resume() {
+    if (disposed || !canvas || !host) return false;
+    if (!visible() || opts.isCurrent() !== true) return false;
+    try { canvas.style.visibility = ""; } catch (e) { }
+    lastTime = null;
+    if (host.reduceMotion || opts.quality === "eco") {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+      return true;
+    }
+    if (!active) { active = true; var ticket = ++epoch; schedule(ticket); }
+    return active;
+  }
+  function updateHost(next) {
+    if (disposed || !canvas || !validHost(next)) return false;
+    var prevW = host ? host.viewport.width : 0, prevH = host ? host.viewport.height : 0;
+    host = { viewport: { width: next.viewport.width, height: next.viewport.height }, appearance: next.appearance,
+      reduceMotion: next.reduceMotion !== false, busy: next.busy !== false,
+      surfaces: Array.isArray(next.surfaces) && next.surfaces.length
+        ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+        : (host && host.surfaces) || [] };
+    var w = host.viewport.width, h = host.viewport.height;
+    if (w !== prevW || h !== prevH) {
+      var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
+      if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }
+      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
+      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+    }
+    if (!active) {
+      try { draw(); } catch (error) { fault("render_failed"); return false; }
+    }
+    return true;
+  }
   function redraw() {
     if (disposed || !canvas || !visible() || !opts.isCurrent()) return false;
     if (!active) { try { draw(); } catch (error) { fault("render_failed"); return false; } }
@@ -63835,7 +63983,8 @@ function zuThemeCreateRenderer(opts) {
     host.appearance = value;
     return redraw();
   }
-  return { mount: mount, park: park, dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
+  return { mount: mount, park: park, suspend: suspend, resume: resume, updateHost: updateHost,
+    dispose: dispose, redraw: redraw, setAppearance: setAppearance, diagnostics: diagnostics };
 }
  
 function zuThemeRuntime(opts) {
@@ -64411,6 +64560,17 @@ function zuThemeSnowProvider(opts) {
     create: function () {
       var simulation = null;
       var settings = null, renderer = null, interaction = null, bell = null, previewScene = null;
+      
+
+
+
+      var lastPhysicalSig = null, lastBusy = null, currentHost = null, suspended = false, engineRequested = false, busyTimer = null;
+      function physicalSignature(host) {
+        return JSON.stringify([host.viewport, host.snowViewport || null, (host.surfaces || []).map(function (surface) {
+          return [surface.id, surface.epoch, surface.rect, surface.role || null, surface.paneKey || null, surface.raised || null,
+            surface.radii || null, surface.occluders || null, surface.supportSpan || null, surface.maxDepth || null];
+        })]);
+      }
       function mapSurfaces(host) {
         return host.surfaces.map(function (surface) {
           var r = surface.rect;
@@ -64455,6 +64615,9 @@ function zuThemeSnowProvider(opts) {
             surfaces: surfaces, rng: opts.rng, preview: opts.preview === true, buddies: opts.preview !== true });
           if (!opts.preview && opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
+          lastPhysicalSig = physicalSignature(host);
+          lastBusy = host.busy !== false;
+          currentHost = themeHost;
           if (!simulation.setAccumulationEnabled(settings.accumulation)) throw new Error("accumulation unavailable");
           simulation.setSnowballsEnabled(settings.snowballs);
           simulation.setSnowmenEnabled(settings.snowmen);
@@ -64469,36 +64632,53 @@ function zuThemeSnowProvider(opts) {
           if (!ctx.geometryState) simulation.seedStatic();
           
 
-          var pixi = null;
-          if (typeof zuThemeCreateEngineRenderer === "function") {
-            pixi = zuThemeCreateEngineRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
+          var engineRendererArgs = function () {
+            return { document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
               quality: ctx.runtime.quality, preview: opts.preview === true, simulation: simulation,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               onFault: function (reason) {
                 if (reason === "budget_long_frame") ctx.degrade(reason);
                 else ctx.revoke(reason);
                 try { if (typeof opts.onFault === "function") opts.onFault(reason); } catch (e) { }
-              } });
-            if (pixi) {
+              } };
+          };
+          
+
+
+
+
+
+          function armPixi(candidateHost) {
+            if (typeof zuThemeCreateEngineRenderer !== "function") return null;
+            var pendingPixi = zuThemeCreateEngineRenderer(engineRendererArgs());
+            if (!pendingPixi) return null;
+            Promise.resolve().then(function () { return pendingPixi.mount(candidateHost); }).then(function (ok) {
+              if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
+              var old = renderer;
+              renderer = pendingPixi;
+              try { old.dispose(); } catch (e) { }
+              if (suspended) { try { pendingPixi.suspend(); } catch (e) { } }
               
 
-              var pendingPixi = pixi;
-              pixi = null;
-              Promise.resolve().then(function () { return pendingPixi.mount(themeHost); }).then(function (ok) {
-                if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
-                var old = renderer;
-                renderer = pendingPixi;
-                try { old.dispose(); } catch (e) { }
-                
+              try {
+                var live = pendingPixi.canvas;
+                Array.prototype.slice.call(opts.root.querySelectorAll("canvas[data-zu-theme-canvas]")).forEach(function (node) {
+                  if (node !== live && node.parentNode) node.parentNode.removeChild(node);
+                });
+              } catch (e) { }
+            }).catch(function () { pendingPixi.dispose(); });
+            return pendingPixi;
+          }
+          var pixi = armPixi(themeHost);
+          if (!pixi && !opts.preview && ctx.runtime.quality !== "eco" && !engineRequested && typeof opts.requestThemeEngine === "function") {
+            
 
-                try {
-                  var live = pendingPixi.canvas;
-                  Array.prototype.slice.call(opts.root.querySelectorAll("canvas[data-zu-theme-canvas]")).forEach(function (node) {
-                    if (node !== live && node.parentNode) node.parentNode.removeChild(node);
-                  });
-                } catch (e) { }
-              }).catch(function () { pendingPixi.dispose(); });
-            }
+            engineRequested = true;
+            opts.requestThemeEngine(function (result) {
+              if (!result || result.ok !== true || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+              if (renderer && renderer.kind === "pixi") return;
+              armPixi(currentHost || themeHost);
+            });
           }
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
@@ -64551,12 +64731,34 @@ function zuThemeSnowProvider(opts) {
         geometryState: function () { return simulation; },
         
 
+
+
+
         updateHost: function (nextHost) {
           if (!nextHost || !simulation || !renderer) return false;
-          if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
-          var still = nextHost.budgetLimited === true;
-          var themeHost = Object.assign({}, nextHost, { reduceMotion: still });
-          if (typeof renderer.updateHost === "function") renderer.updateHost(themeHost);
+          var sig = physicalSignature(nextHost);
+          if (sig !== lastPhysicalSig) {
+            if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
+            lastPhysicalSig = sig;
+          }
+          var busy = nextHost.busy !== false;
+          if (busy !== lastBusy) {
+            lastBusy = busy;
+            
+
+
+
+            if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } }
+            busyTimer = opts.window.setTimeout(function () {
+              busyTimer = null;
+              if (simulation && settings) {
+                try { simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: busy }); }
+                catch (e) {   }
+              }
+            }, 250);
+          }
+          currentHost = Object.assign({}, nextHost, { reduceMotion: nextHost.budgetLimited === true });
+          if (typeof renderer.updateHost === "function") renderer.updateHost(currentHost);
           else if (typeof renderer.setAppearance === "function") renderer.setAppearance(nextHost.appearance);
           if (interaction && typeof interaction.updateSurfaces === "function") interaction.updateSurfaces(nextHost.surfaces);
           return true;
@@ -64565,18 +64767,21 @@ function zuThemeSnowProvider(opts) {
           if (!renderer) return null;
           var budget = renderer.diagnostics();
           budget.armedHandles = interaction ? interaction.armedHandles() : 0;
+          budget.protectedTruncated = currentHost ? currentHost.protectedTruncated === true : null;
           return budget;
         },
         suspendInteraction: stopInput,
         
 
         suspend: function () {
+          suspended = true;
           if (interaction && typeof interaction.suspend === "function") interaction.suspend();
           if (renderer && typeof renderer.suspend === "function") return renderer.suspend() !== false;
           if (renderer && typeof renderer.park === "function") { renderer.park("covered"); return true; }
           return false;
         },
         resume: function () {
+          suspended = false;
           if (renderer && typeof renderer.resume === "function") renderer.resume();
           else if (renderer && typeof renderer.redraw === "function") renderer.redraw();
           if (interaction && typeof interaction.resume === "function") interaction.resume();
@@ -64584,6 +64789,7 @@ function zuThemeSnowProvider(opts) {
         },
         dispose: function () {
           previewScene = null; stopInput();
+          if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } busyTimer = null; }
           if (renderer) {
             var budget = !opts.preview && typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
             renderer.dispose();
@@ -67605,20 +67811,39 @@ function zuSnowCreateSimulation(opts) {
     setAccumulationEnabled: setAccumulationEnabled, configure: configure, setQualityBudget: setQualityBudget, advance: advance, park: park, resetScene: resetScene, drawSnapshot: drawSnapshot,
     snapshot: function () { return snapshot(); }, ledger: ledger };
 }
-function zuThemeStatsQueue(client, cryptoApi, clock) {
+function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
   var queuedDay = null, backlog = [], draining = false, attempted = false;
   var source = null, sequence = 0, pending = null, sending = false, failed = false, queued = empty(), waiting = [];
+  
+
+
+  var STATS_FLUSH_COUNT = 256, STATS_FLUSH_MS = 30000;
+  var setTimer = timers && typeof timers.setTimeout === "function" ? timers.setTimeout : null;
+  var clearTimer = timers && typeof timers.clearTimeout === "function" ? timers.clearTimeout : null;
+  var tickTimer = null;
   function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
   function count() { return queued.landedFlakes + queued.snowmenBuilt + queued.cleansCompleted; }
+  function armTick() {
+    if (!setTimer || tickTimer !== null || !count()) return;
+    tickTimer = setTimer(function () {
+      tickTimer = null;
+      if (count() > 0) flush();
+    }, STATS_FLUSH_MS);
+  }
+  function disarmTick() {
+    if (tickTimer !== null && clearTimer) { try { clearTimer(tickTimer); } catch (error) { } tickTimer = null; }
+  }
   function finish(ok) {
     var callbacks = waiting; waiting = [];
+    if (!count() && !pending && !backlog.length) disarmTick();
+    else armTick();
     callbacks.forEach(function (callback) { try { callback(ok); } catch (error) { } });
   }
   function flush(done) {
     if (done) waiting.push(done);
     draining = true;
     if (sending) return;
-    if (!pending && !backlog.length && !count()) { draining = false; finish(true); return; }
+    if (!pending && !backlog.length && !count()) { draining = false; disarmTick(); finish(true); return; }
     try {
       if (!source) source = Array.from(cryptoApi.getRandomValues(new Uint8Array(16)), function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
       if (!pending && backlog.length) {
@@ -67639,7 +67864,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
           finish(false); return;
         }
         pending = null; attempted = false;
-        if (backlog.length || (count() && (draining || waiting.length || count() >= 64))) flush(); else finish(true);
+        if (backlog.length || (count() && (draining || waiting.length || count() >= STATS_FLUSH_COUNT))) flush(); else finish(true);
       });
     } catch (error) { sending = false; failed = true; finish(false); }
   }
@@ -67653,8 +67878,9 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
     }
     queuedDay = day;
     queued[metric]++;
-    if (count() % 64 === 0) flush();
-    if (metric !== "landedFlakes") flush();
+    if (count() >= STATS_FLUSH_COUNT) flush();
+    else if (metric !== "landedFlakes") flush();
+    else armTick();
   }
   function query(clear, done) {
     flush(function (ok) {
@@ -95961,12 +96187,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         
 
 
+
         var centerStale = zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient;
-        if ((!zuThemeClient || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
+        var clientGone = typeof zuThemeClient === "undefined" || !zuThemeClient;
+        if ((clientGone || centerStale) && typeof zuThemeCenterStop === "function") zuThemeCenterStop();
         if (panel.classList.contains("open") && typeof zuThemeNavAtBuild !== "undefined" && zuThemeNavAtBuild !== zuSectionVisible("theme")) {
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
-        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && zuThemeClient) zuThemeCenterStart();
+        else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && !clientGone) zuThemeCenterStart();
       },
       rebuild: function () {
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));
@@ -96165,3 +96393,32 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 //# sourceURL=zusage-overlay.js
 })();
+
+/* Third-party license (embedded so it ships with every distributed copy;
+ * full provenance in THIRD_PARTY_NOTICES.md of the source repository):
+ * The SnowTale winter theme shards (05-theme-snow-physics / 05-theme-render /
+ * 05-theme-snow-pack / 05-theme-snow-input / 05-theme-snow-audio) port algorithms
+ * from zeyu-snowtale/SnowTale @ 55524ebb2b6dee7c82551109753477957b56e139.
+ *
+ * MIT License
+ * Copyright (c) 2026 Shi Yike
+ * Copyright (c) 2026 SnowTale Contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */

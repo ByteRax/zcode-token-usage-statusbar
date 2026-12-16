@@ -22,8 +22,10 @@ function raxCreateQuality(opts) {
     observe: function (frameMs) {
       if (!Number.isFinite(frameMs) || current === "off") return;
       if (frameMs > 50) { longFrames++; goodFrames = 0; } else { goodFrames++; longFrames = Math.max(0, longFrames - 1); }
-      /* Never auto-degrade down to "off" so hysteresis recovery stays reachable. */
-      if (!degraded && longFrames >= 3 && tierIndex > 1) { degraded = true; longFrames = 0; set(levels[clamp(tierIndex - 1)], "budget_long_frame"); }
+      /* Degrade stepwise: every saturated 3-long-frame window drops one tier (floor "low"; never
+       * auto to "off" so hysteresis recovery stays reachable). The latch no longer blocks further
+       * drops — sustained overload must keep stepping down instead of parking one tier too high. */
+      if (longFrames >= 3 && tierIndex > 1) { degraded = true; longFrames = 0; set(levels[clamp(tierIndex - 1)], "budget_long_frame"); }
       else if (degraded && goodFrames >= 180 && tierIndex < levels.length - 1) { degraded = false; set(levels[clamp(tierIndex + 1)], "recovered"); }
     },
     set: set,

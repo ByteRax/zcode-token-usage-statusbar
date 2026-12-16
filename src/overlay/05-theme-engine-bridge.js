@@ -117,8 +117,15 @@ function zuThemeCreatePixiRenderer(opts) {
     diagnostics: function () {
       var st = runtime ? runtime.getStatus() : { frames: 0 };
       var snap = opts.simulation && opts.simulation.snapshot ? opts.simulation.snapshot() : { flakes: [], balls: [], snowmen: [] };
+      /* Real resource numbers, never placeholders: backingPixels from the live drawing buffer,
+       * regions from the verified host snapshot this scene was last fed. */
+      var canvas = runtime && runtime.renderer ? runtime.renderer.canvas : null;
+      var regions = 0;
+      if (hostSnap && Array.isArray(hostSnap.surfaces)) regions = hostSnap.surfaces.length;
       return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
-        objects: snap.balls.length + snap.snowmen.length, backingPixels: 0, regions: 0,
+        objects: snap.balls.length + snap.snowmen.length,
+        backingPixels: canvas ? (canvas.width * canvas.height) : 0, regions: regions,
+        contextLost: st.contextLost === true,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {
@@ -126,15 +133,21 @@ function zuThemeCreatePixiRenderer(opts) {
       disposed = true; mounted = false;
       unbind();
       try { if (runtime) runtime.dispose(); } catch (e) { }
-      if (ZU_THEME_ENGINE.runtime === runtime) ZU_THEME_ENGINE.runtime = null;
+      /* Only the instance that still owns the shared slot may release it. A stale async mount
+       * losing the takeover race must not delete a newer instance's diagnostic getters or
+       * clobber the shared status (both are keyed to the module-level ZU_THEME_ENGINE). */
+      var owns = runtime !== null ? ZU_THEME_ENGINE.runtime === runtime : ZU_THEME_ENGINE.runtime === null;
+      if (owns) ZU_THEME_ENGINE.runtime = null;
       if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
-      /* Release the read-only verification getters too, otherwise the disposed scene stays
-       * reachable through the window closure until the next mount overwrites it. */
-      ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
-        try { delete win[key]; } catch (e) { }
-      });
+      if (owns) {
+        /* Release the read-only verification getters too, otherwise the disposed scene stays
+         * reachable through the window closure until the next mount overwrites it. */
+        ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
+          try { delete win[key]; } catch (e) { }
+        });
+        ZU_THEME_ENGINE.status = "disposed";
+      }
       runtime = null; scene = null;
-      ZU_THEME_ENGINE.status = "disposed";
     }
   };
   return api;

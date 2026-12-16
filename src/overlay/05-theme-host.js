@@ -175,7 +175,7 @@ function zuThemeHostSnapshot(observation) {
   var viewport = observation.viewport;
   if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) || viewport.width <= 0 || viewport.height <= 0 || !Number.isFinite(viewport.width * viewport.height) ||
       !Number.isSafeInteger(observation.rev) || observation.rev < 0 || !Array.isArray(observation.surfaces) || observation.surfaces.length > 64 ||
-      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 32 ||
+      !Array.isArray(observation.protectedRects) || observation.protectedRects.length > 64 ||
       !Array.isArray(observation.capabilities) || observation.capabilities.length > 64 ||
       !observation.capabilities.every(function (value) { return typeof value === "string"; }) ||
       !Array.isArray(observation.channels) || observation.channels.length > 16 ||
@@ -358,7 +358,9 @@ function zuThemeHostSnapshot(observation) {
   return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
     appearance: observation.appearance, reduceMotion: observation.reduceMotion !== false,
     busy: observation.busy !== false, viewport: Object.freeze({ width: viewport.width, height: viewport.height }),
-    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions, protectedRects: Object.freeze(protectedRects),
+    surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions,
+    protectedTruncated: observation.protectedTruncated === true,
+    protectedRects: Object.freeze(protectedRects),
     snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
     capabilities: Object.freeze(observation.capabilities.slice()), channels: Object.freeze(observation.channels.slice()) }) };
 }
@@ -367,9 +369,16 @@ function zuThemeHostSnapshot(observation) {
  * verified view gate; this function never starts an observer or a frame loop. */
 function zuThemeCreateHostReader(opts) {
   var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "";
+  /* Freshness tracking for isCurrent(): any mark that could move geometry invalidates the
+   * reader, so "not invalidated since the last successful read + workspace root still
+   * connected + document still visible" is a sound cheap proxy for "this snapshot is still
+   * the truth". The old implementation ran a full re-read (timeline-wide scan) on every
+   * reconcile just to compare revision numbers. */
+  var dirty = true, lastGood = null;
   function invalidate() {
     tracked.forEach(function (node) { ids.delete(node); });
     tracked = []; previous = "";
+    dirty = true; lastGood = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
   /* Single ancestor walk for both clipping and visibility: the old rect()/visible() pair climbed
@@ -421,6 +430,11 @@ function zuThemeCreateHostReader(opts) {
       if (!timelines.length || timelines.length > 4) return fail("no_surface");
       var surfaces = [], protectedRects = [], seen = [];
       var snowViewport = null, hardZones = [], readingZones = [];
+      /* Long sessions can exceed the old 31-rect budget (dense streaming transcript). Soft
+       * reading protection degrades locally beyond PROTECTED_SOFT_CAP (scene keeps running,
+       * protectedTruncated surfaces in diagnostics); hard zones — the interactive controls a
+       * snowdrift must never cover — still fail closed when one cannot be protected. */
+      var PROTECTED_SOFT_CAP = 40, protectedTruncated = false;
       for (var i = 0; i < timelines.length; i++) {
         var timeline = timelines[i];
         if (!visible(timeline)) continue;
@@ -555,7 +569,10 @@ function zuThemeCreateHostReader(opts) {
                 if (colRect.y + colRect.height > ledgeCapY) {
                   colRect = { x: colRect.x, y: colRect.y, width: colRect.width, height: Math.max(0, ledgeCapY - colRect.y) };
                 }
-                if (colRect.height > 0) protectedRects.push(colRect);
+                if (colRect.height > 0) {
+                  if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(colRect);
+                  else protectedTruncated = true;
+                }
                 /* Collect fine-grained visible text/code/card blocks for soft reading protection
                  * while keeping blank inter-turn / inter-paragraph gaps open for mid-window snow. */
                 var addedInner = 0;
@@ -573,15 +590,15 @@ function zuThemeCreateHostReader(opts) {
                   }
                 }
                 if (!addedInner && colRect.height > 0 && readingZones.length < 96) readingZones.push(colRect);
-                if (protectedRects.length > 31) return fail("no_surface");
               }
               continue;
             }
           }
           var nr = rect(node);
-          protectedRects.push(nr);
+          if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(nr);
+          else protectedTruncated = true;
           if (hardZones.length < 64) hardZones.push(nr);
-          if (protectedRects.length > 31) return fail("no_surface");
+          else return fail("no_surface");   /* an interactive control lost its hard protection: fail closed */
         }
         var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
         protectedRects.push(sb);
@@ -605,7 +622,8 @@ function zuThemeCreateHostReader(opts) {
       var observation = { hostId: "zcode", mobile: gate.mobile, visible: doc.visibilityState === "visible", focused: doc.visibilityState === "visible",
         covered: gate.covered, modal: gate.modal, viewKind: gate.viewKind, appearance: gate.appearance,
         reduceMotion: gate.reduceMotion, busy: gate.busy, viewport: { width: win.innerWidth, height: win.innerHeight },
-        surfaces: surfaces, protectedRects: protectedRects, snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
+        surfaces: surfaces, protectedRects: protectedRects, protectedTruncated: protectedTruncated,
+        snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
         capabilities: gate.capabilities, channels: gate.channels };
       // SnowTale V1 deliberately ignores the OS reduced-motion preference.
       var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
@@ -615,9 +633,14 @@ function zuThemeCreateHostReader(opts) {
       var result = zuThemeHostSnapshot(observation);
       if (!result.ok) return fail(result.reason);
       tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
+      dirty = false; lastGood = { rev: result.snapshot.rev, root: root };
       return result;
     } catch (e) { return fail("no_surface"); }
   }
-  function isCurrent(snapshot) { var result = read(); return !!(result.ok && snapshot && result.snapshot.rev === snapshot.rev); }
+  function isCurrent(snapshot) {
+    if (!snapshot || dirty || !lastGood || lastGood.rev !== snapshot.rev) return false;
+    if (doc.visibilityState !== "visible") return false;
+    return !!(lastGood.root && lastGood.root.isConnected === true);
+  }
   return { read: read, isCurrent: isCurrent, invalidate: invalidate };
 }

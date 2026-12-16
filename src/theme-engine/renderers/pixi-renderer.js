@@ -5,6 +5,16 @@ function raxCreatePixiRenderer(opts) {
   var app = null, stage = null, layers = null, disposed = false, contextLost = false, failed = false;
   var textureCache = Object.create(null), graphicsCache = Object.create(null), stats = { frames: 0, drawCalls: 0 };
   var onContextLost = opts.onContextLost, onContextRestored = opts.onContextRestored;
+  /* Shared pixel budget with the Canvas2D renderer (see 05-theme-render.js): DPR cap 2,
+   * 2M total backing pixels, 32767 per dimension. Resolution scales down on huge windows so
+   * a 4K/5K workspace can never allocate an unbounded framebuffer; 0.25 is the floor where
+   * the scene still renders coherently (snow field reads fine, actors stay recognizable). */
+  var PIXEL_BUDGET = 2000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
+  function pickResolution(width, height, dpr) {
+    var area = Math.max(1, width * height);
+    return Math.max(RES_FLOOR, Math.min(2, dpr || 1,
+      Math.sqrt(PIXEL_BUDGET / area), DIMENSION_LIMIT / Math.max(1, width), DIMENSION_LIMIT / Math.max(1, height)));
+  }
   function texture(key, width, height, draw) {
     if (textureCache[key]) return textureCache[key];
     var canvas = doc.createElement("canvas");
@@ -21,7 +31,7 @@ function raxCreatePixiRenderer(opts) {
     app = localApp;
     await localApp.init({
       canvas: opts.canvas || undefined, resizeTo: undefined, antialias: true, autoDensity: true,
-      resolution: Math.min(2, opts.dpr || 1), width: opts.width, height: opts.height,
+      resolution: pickResolution(opts.width, opts.height, opts.dpr), width: opts.width, height: opts.height,
       preference: "webgl", powerPreference: "low-power", backgroundAlpha: 0, clearColor: 0x000000,
       hello: false, sharedTicker: false, autoStart: false, preferenceFallback: true
     });
@@ -65,11 +75,15 @@ function raxCreatePixiRenderer(opts) {
     render: function () { if (app && !contextLost) { app.render(); stats.frames++; } },
     resize: function (w, h, dpr) {
       if (app) {
-        app.renderer.resize(w, h, Math.min(2, dpr || 1));
+        app.renderer.resize(w, h, pickResolution(w, h, dpr));
         if (app.canvas) { app.canvas.style.width = w + "px"; app.canvas.style.height = h + "px"; }
       }
     },
-    stats: function () { return Object.assign({}, stats, { textures: Object.keys(textureCache).length }); },
+    stats: function () {
+      var px = 0;
+      if (app && app.canvas) px = app.canvas.width * app.canvas.height;
+      return Object.assign({}, stats, { textures: Object.keys(textureCache).length, backingPixels: px, resolution: app && app.renderer ? app.renderer.resolution : null });
+    },
     destroy: function () {
       if (disposed) return;
       disposed = true;

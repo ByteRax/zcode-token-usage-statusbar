@@ -59,6 +59,8 @@ class MobileUserscriptBuildTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_module("build_mobile_userscript", ROOT / "scripts" / "build_mobile_userscript.py")
         self.desktop = load_module("mobile_test_build_overlay", ROOT / "scripts" / "build_overlay.py")
+        # mobile 口径与 build_mobile_userscript.desktop_bytes 同源：排除 05-theme-*（R15，移动端不可达）
+        self.desktop_mobile = lambda src_dir=None: self.desktop.assemble_bytes(src_dir or (ROOT / "src" / "overlay"), exclude_prefixes=("05-theme",))[0]
 
     def fixture(self, root, mobile=MOBILE, overlay="(() => { window.exact = '桌面'; })();\n"):
         write(root, "src/mobile/00-meta.js", mobile)
@@ -89,7 +91,7 @@ class MobileUserscriptBuildTests(unittest.TestCase):
             built = {name: self.product(root, name).read_bytes().decode("utf-8") for name in (RELEASE, DEBUG)}
             self.assertEqual(sorted(path.name for path in (root / "dist").iterdir()), sorted((RELEASE, DEBUG)))
 
-        expected_overlay, _ = self.desktop.assemble_bytes()
+        expected_overlay = self.desktop_mobile()
         source_version = metadata((ROOT / "src/mobile/00-meta.js").read_text(encoding="utf-8"))[0]["version"]
         variants = []
         for name, flag in ((RELEASE, "false"), (DEBUG, "true")):
@@ -192,7 +194,7 @@ class MobileUserscriptBuildTests(unittest.TestCase):
             write(root, "src/overlay/12-end.js", "instances.push(api);\n})();\n")
             write(root, "overlay.js", "stale generated product")
             common = self.mod.assemble(mobile_dir, overlay_dir)
-            expected, _ = self.desktop.assemble_bytes(overlay_dir)
+            expected = self.desktop_mobile(overlay_dir)
             self.assertEqual(embedded(common), expected)
             self.assertIn(b'var VERSION = "v2";   //v1 baseline', expected)
             self.assertNotIn(b"stale generated product", embedded(common))
@@ -222,7 +224,7 @@ class MobileUserscriptBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             mobile_dir, overlay_dir = self.fixture(Path(td), overlay="/* no mobile anchors or MC_BANDS */\n(() => {})();\n")
             common = self.mod.assemble(mobile_dir, overlay_dir)
-            self.assertEqual(embedded(common), self.desktop.assemble_bytes(overlay_dir)[0])
+            self.assertEqual(embedded(common), self.desktop_mobile(overlay_dir))
 
     def test_mobile_or_desktop_invalid_sources_fail_before_writing_products(self):
         cases = [

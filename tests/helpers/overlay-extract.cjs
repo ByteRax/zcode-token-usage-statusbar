@@ -30,9 +30,15 @@ function buildAnnotatedOverlay() {
     (m, body, decl) => `${decl}   //${body.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^[ \t]*\* /, '')).join(' ')}`,
   );
   /* 去注释只删注释、不动任何换行：分片与产物行数不等，说明产物过期（改了分片没重建）——单跑一个测试
-   * 文件不经 sync_plugin --check，在这里直接点名。 */
-  const productLines = readOverlayProduct().split('\n').length;
-  assert.equal(annotated.split('\n').length, productLines,
+   * 文件不经 sync_plugin --check，在这里直接点名。
+   * 例外：build_overlay.py 在产物**尾部**追加的第三方许可注释块（MIT 要求随实质性副本分发）。
+   * 尾块位于最后一个分片行之后，不影响任何「分片行号 ↔ 产物行号」对齐；尾块行数按标记实测计入对账。 */
+  const product = readOverlayProduct();
+  const licenseMarker = '\n/* Third-party license';
+  const licenseIdx = product.indexOf(licenseMarker);
+  let expectedLines = annotated.split('\n').length;
+  if (licenseIdx >= 0) expectedLines += product.slice(licenseIdx).split('\n').length - 1;
+  assert.equal(expectedLines, product.split('\n').length,
     'overlay.js 与 src/overlay 分片行数不一致：产物可能过期，先运行 python3 -B sync_plugin.py');
   return annotated;
 }

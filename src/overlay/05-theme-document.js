@@ -49,7 +49,8 @@ function zuThemeConnectDocument(client, doc, win, generation) {
     return current(generation) && !!activeWatch && !!verifiedHost &&
       doc.visibilityState === "visible" && reader.isCurrent(verifiedHost);
   }, function () { activeWatch.invalidate("budget_probe", false); });
-  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto) : null;
+  var statistics = typeof zuThemeStatsQueue === "function" ? zuThemeStatsQueue(client, win.crypto, null,
+    { setTimeout: function (fn, ms) { return win.setTimeout(fn, ms); }, clearTimeout: function (id) { win.clearTimeout(id); } }) : null;
   var snow = zuThemeSnowProvider({ document: doc, window: win, rng: Math.random,
     statistics: statistics,
     onBudget: function (budget) { if (budget.frames > 0) lastBudget = budget; },
@@ -64,6 +65,12 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       if (invalidation) throw new Error("duplicate interaction owner");
       invalidation = callback;
       return function () { if (invalidation === callback) invalidation = null; };
+    },
+    /* Lazy GPU runtime fetch (single attempt per provider instance; Canvas2D keeps serving
+     * if the main process cannot deliver). */
+    requestThemeEngine: function (done) {
+      if (!client || typeof client.requestEngine !== "function") { done({ ok: false, error: "unavailable" }); return; }
+      client.requestEngine(done);
     } });
   if (!registry.register(zuThemeNativeProvider()).ok || !registry.register(snow).ok) return null;
   registry.freeze();
@@ -142,6 +149,10 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       result.effective = "builtin.native"; result.reason = "native";
     }
     result.lastBudget = lastBudget ? Object.assign({}, lastBudget) : null;
+    /* Soft reading-protection degradation (Theme Engine 2.0 R10): true when the verified
+     * snapshot had to stop collecting low-priority protected rects at the soft cap — the
+     * scene keeps running, but the degradation must be visible in diagnostics, not silent. */
+    result.protectedTruncated = verifiedHost ? verifiedHost.protectedTruncated === true : null;
     result.external = zuThemeExternalState(doc, win);
     result.owner = "none";
     if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder) {

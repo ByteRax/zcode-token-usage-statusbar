@@ -748,8 +748,15 @@ function raxCreateSnowTaleScene(opts) {
         actorAlpha: actorRoot.alpha, layers: Object.keys(layers).map(function (k) { return k + ":" + layers[k].children.length; }) };
     },
     updateHost: function (nextHost) {
+      /* Only a viewport/appearance change invalidates the pile mesh: syncPiles' own content
+       * signature already skips uploads when the physical surface data is unchanged, and the
+       * runtime now routes reading-zone-only updates through here ~every 150ms during
+       * streaming — rebuilding the GPU mesh for those was pure waste (review R2). */
+      var prevAppearance = appearance, prevViewport = host ? host.viewport : null;
       if (nextHost) { host = nextHost; appearance = nextHost.appearance || appearance; }
-      lastPileSig = "";
+      var nextViewport = host ? host.viewport : null;
+      var viewportChanged = JSON.stringify(prevViewport) !== JSON.stringify(nextViewport);
+      if (viewportChanged || prevAppearance !== appearance) lastPileSig = "";
     },
     resize: function (size) {
       if (size && Number.isFinite(size.dpr) && size.dpr > 0) renderDpr = Math.min(2, size.dpr);
