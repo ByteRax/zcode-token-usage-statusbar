@@ -288,7 +288,8 @@ class MobileUserscriptBuildTests(unittest.TestCase):
         if not node:
             self.skipTest("node 不可用：无法运行 VM 注入夹具")
         common = self.mod.assemble(self.mod.SRC_DIR, self.mod.OVERLAY_SRC_DIR)
-        frozen, _ = self.desktop.assemble_bytes()
+        # 油猴注入的是 desktop_bytes() 的 R15 口径（排除 05-theme-*），不是全量桌面 overlay
+        frozen = self.desktop_mobile()
         with tempfile.TemporaryDirectory() as td:
             harness = Path(td) / "vm_inject_harness.cjs"
             harness.write_text(VM_INJECT_HARNESS, encoding="utf-8")

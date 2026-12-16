@@ -356,6 +356,12 @@ class ReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual(upload[8:], ["--repo", "github.com/" + REPOSITORY])
         base = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/"
         texts = []
+        # 内嵌的桌面代码与同一发布源码现建的 desktop_bytes() 口径逐字节一致（Theme Engine 2.0 R15：
+        # 油猴内嵌/注入排除 05-theme-* 的 mobile 口径）；全量 overlay.js 条目与分片的逐字节绑定
+        # 由 preflight 的 products 循环负责，两条核对合起来仍钉死「内嵌字节可由已提交分片确定重建」。
+        uscript_builder = self.tool._module_from_verified_source(
+            self.root / "scripts" / "build_mobile_userscript.py", "integration_userscript_builder")
+        mobile_overlay = uscript_builder.desktop_bytes(self.root / "src" / "overlay")
         for path, url in zip(userscripts, (base + "zusage-mobile.user.js", base + "zusage-mobile.debug.user.js")):
             text = path.read_text(encoding="utf-8")
             texts.append(text)
@@ -364,8 +370,7 @@ class ReleaseIntegrationTests(unittest.TestCase):
             self.assertEqual((header["@downloadURL"], header["@updateURL"]), (url, url))
             marker = "var OVERLAY_CODE = "
             desktop, _ = json.JSONDecoder().raw_decode(text[text.index(marker) + len(marker):])
-            # 内嵌的桌面代码与同一次发布里 ZIP 的 overlay.js 逐字节一致
-            self.assertEqual(desktop.encode("utf-8"), self.source_bytes[self.tool.PREFIX + "overlay.js"])
+            self.assertEqual(desktop.encode("utf-8"), mobile_overlay)
         self.assertNotEqual(texts[0], texts[1])
         after = {path.relative_to(self.base).as_posix(): path.read_bytes()
                  for path in self.base.rglob("*") if path.is_file()}

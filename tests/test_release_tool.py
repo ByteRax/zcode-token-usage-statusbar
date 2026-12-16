@@ -1205,15 +1205,18 @@ print("bounded unclosed notes completed")
         self.assertEqual(self.calls(), [])
 
     def test_userscript_embed_consistency_rejects_drifted_embed(self):
-        # F04/§12.1：内嵌核对 = acorn 定位真实 OVERLAY_CODE，解码值对冻结 ZIP 的 overlay.js 条目。
-        overlay_frozen = (self.root / "overlay.js").read_bytes()
+        # F04/§12.1：内嵌核对 = acorn 定位真实 OVERLAY_CODE，解码值对同一根现建的 desktop_bytes()
+        # 口径 overlay（R15：油猴内嵌/注入排除 05-theme-* 的 mobile 口径，不是全量 overlay.js）。
         userscripts = tool.build_userscripts(self.root, self.manifest.parent)
         rebuilt = [(path.name, path.read_bytes()) for path in userscripts]
         verifier = tool._load_transform_verifier(self.root)
-        tool._require_userscripts_embed_published_overlay(verifier, rebuilt, overlay_frozen)  # 应通过
-        drifted_overlay = overlay_frozen + b"\nvar drifted = 1;\n"
+        tool._require_userscripts_embed_published_overlay(verifier, rebuilt, self.root)  # 应通过
+        shard = self.root / "src" / "overlay" / "00-boot.js"
+        original = shard.read_bytes()
+        shard.write_bytes(original + b"var drifted = 1;\n")
+        self.addCleanup(shard.write_bytes, original)
         with self.assertRaisesRegex(tool.ReleaseError, "OVERLAY_CODE"):
-            tool._require_userscripts_embed_published_overlay(verifier, rebuilt, drifted_overlay)
+            tool._require_userscripts_embed_published_overlay(verifier, rebuilt, self.root)
 
     def test_snapshot_userscripts_match_worktree_build_and_are_immutable_inputs(self):
         # §14.5 证据链（R04 单构建）：固定提交快照上的构建与工作区构建逐字节一致

@@ -560,15 +560,23 @@ def _snapshot_userscripts(snapshot):
     return [(name, data) for name, data in variants]
 
 
-def _require_userscripts_embed_published_overlay(verifier, rebuilt, overlay_frozen):
+def _require_userscripts_embed_published_overlay(verifier, rebuilt, snapshot):
     """油猴脚本内嵌的 OVERLAY_CODE 用 acorn 定位真实声明（恰好 1 处、字符串字面量、无重赋值），
-    解码值与**冻结 ZIP 里的 overlay.js 条目**逐字符一致——`字面量子串存在`只证明出现过，
-    不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，验证器来自与候选同源的
-    快照，不再读工作树与工作树验证器。"""
+    解码值与**同一快照现建的 desktop_bytes() 口径 overlay** 逐字符一致——Theme Engine 2.0 R15 起
+    油猴内嵌/注入的是排除 05-theme-* 的 mobile 口径（移动端三重 fail-closed，主题分片不可达死码），
+    不是冻结 ZIP 里的全量 overlay.js 条目；全量条目与分片的逐字节绑定由 _verify_transform_snapshot
+    的 products 循环负责，两条核对合起来仍然钉死「内嵌字节可由已提交分片确定重建」。
+    `字面量子串存在`只证明出现过，不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，
+    验证器与构建器来自与候选同源的快照，不再读工作树与工作树验证器。"""
     if not rebuilt:
         return
+    builder = _module_from_verified_source(snapshot / USCRIPT_BUILDER, "release_tool_userscript_snapshot")
     try:
-        verifier.verify_userscript_overlays(entries=[(name, data, overlay_frozen) for name, data in rebuilt])
+        mobile_overlay = builder.desktop_bytes(snapshot / "src" / "overlay")
+    except (getattr(builder, "BuildError", ()), ValueError, OSError) as error:
+        raise ReleaseError(f"userscript overlay rebuild failed: {error}") from None
+    try:
+        verifier.verify_userscript_overlays(entries=[(name, data, mobile_overlay) for name, data in rebuilt])
     except (ValueError, OSError) as error:   # VerificationError 归一为发布错误
         raise ReleaseError(f"userscript embed verification failed: {error}") from None
 
@@ -639,7 +647,7 @@ def preflight(root, repo, manifest, asset, head=None):
         snapshot = _materialize_snapshot(root, head)
         verifier, frozen = _verify_transform_snapshot(snapshot, asset)
         rebuilt = _snapshot_userscripts(snapshot)
-        _require_userscripts_embed_published_overlay(verifier, rebuilt, frozen[PREFIX + "overlay.js"])
+        _require_userscripts_embed_published_overlay(verifier, rebuilt, snapshot)
     finally:
         if snapshot is not None:
             shutil.rmtree(snapshot, ignore_errors=True)
