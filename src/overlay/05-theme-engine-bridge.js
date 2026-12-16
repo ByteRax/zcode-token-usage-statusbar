@@ -60,7 +60,9 @@ function zuThemeCreatePixiRenderer(opts) {
           }),
         ]);
         if (ok === "timeout" || !ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
-          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+          /* 2.1 A02-05：超时/失败/代际失效的接管失败与 throw 同口径计入 failures（诊断可见） */
+          ZU_THEME_ENGINE.failures++;
+          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null, failures: ZU_THEME_ENGINE.failures }; } catch (err) { }
           api.dispose();
           return false;
         }

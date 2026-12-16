@@ -61781,7 +61781,9 @@ function zuThemeCreatePixiRenderer(opts) {
           }),
         ]);
         if (ok === "timeout" || !ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
-          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+           
+          ZU_THEME_ENGINE.failures++;
+          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null, failures: ZU_THEME_ENGINE.failures }; } catch (err) { }
           api.dispose();
           return false;
         }
@@ -64286,12 +64288,14 @@ function zuThemeRuntime(opts) {
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;
       try {
-        if (active.provider.updateHost(hostCopy) !== true) return false;
+        if (active.provider.updateHost(hostCopy) !== true) return false;    
       } catch (e) { return false; }
       active.signature = signature;
       active.host = hostCopy;
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return false; }    
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
       return true;
@@ -64319,7 +64323,9 @@ function zuThemeRuntime(opts) {
     latestRevision = config.revision; latestConfig = configSignature;
     if (active && active.signature === signature) {
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }    
         state.status = "ready"; state.reason = null;
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
@@ -64328,7 +64334,9 @@ function zuThemeRuntime(opts) {
     if (hostOnlyChange()) return { ok: true, degraded: state.status === "degraded" };
      
     if (active && !active.closed && active.signature === signature && typeof active.provider.resume === "function") {
-      try { active.provider.resume(); } catch (e) { }
+      var resumedOk2 = true;
+      try { resumedOk2 = active.provider.resume() !== false; } catch (e) { resumedOk2 = false; }
+      if (!resumedOk2) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }    
       state.status = "ready"; state.reason = null;
       return { ok: true };
     }
@@ -64421,7 +64429,10 @@ function zuThemeRuntime(opts) {
      
     if (reason && ["covered", "blur", "hidden", "visibility"].indexOf(reason) >= 0 &&
         active && !active.closed && typeof active.provider.suspend === "function") {
-      try { active.provider.suspend(); } catch (e) { }
+      var parkedOk = true;
+      try { parkedOk = active.provider.suspend() !== false; } catch (e) { parkedOk = false; }
+       
+      if (!parkedOk) { state.reason = reason + "_refused"; return false; }
       state.status = "suspended"; state.reason = reason;
     }
     return true;

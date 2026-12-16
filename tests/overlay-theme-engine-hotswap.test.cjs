@@ -33,8 +33,18 @@ function setup() {
     } });
   const frames = new Map(); let frame = 0;
   const win = Object.assign(target(), { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.set(++frame, fn); return frame; }, cancelAnimationFrame(id) { frames.delete(id); } });
+  const mountSpy = { count: 0, instances: [] };
   const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, rng: () => 0.5, now: () => 0, isCurrent: gen => gen === 7,
     enableInteraction: false });
+  if (globalThis.__wrapCreate !== false) {
+    const realProviderCreate = provider.create.bind(provider);
+    provider.create = () => {   // 桩实例级 mount（manifest.create 产物才是 runtime 持有的 provider）
+      const inst = realProviderCreate();
+      const realInstMount = inst.mount.bind(inst);
+      inst.mount = (ctx) => { mountSpy.count++; mountSpy.instances.push(inst); return realInstMount(ctx); };
+      return inst;
+    };
+  }
   const registry = context.zuThemeRegistry(), broker = context.zuThemeLeaseBroker();
   assert.equal(registry.register(provider).ok, true); registry.freeze();
   const runtime = context.zuThemeRuntime({ registry, broker, generation: 7, AbortController, isCurrent: () => true });
@@ -42,7 +52,7 @@ function setup() {
     viewport: { width: 200, height: 100 }, surfaces: [{ id: 'a', epoch: 1, rect: { x: 0, y: 0, width: 200, height: 100 } }],
     capabilities: provider.manifest.capabilities.slice(), channels: ['foreground', 'interaction'] };
   const settings = context.zuThemeConfigContract().defaults().packSettings['builtin.snowtale'];
-  return { root, doc, win, frames, runtime, host, settings };
+  return { root, doc, win, frames, runtime, host, settings, provider, mountSpy };
 }
 
 function fakePixiFactory(buildOf) {
@@ -64,7 +74,9 @@ test('R05 热换：loaded 事件 build 变化 → 真实 revoke 释放旧后端�
   const created = fakePixiFactory(() => build);
   const f = setup();
   const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings: f.settings };
-  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  const r1 = await f.runtime.reconcile(config, f.host);
+  console.error('DBG reconcile:', JSON.stringify(r1), 'status:', JSON.stringify(f.runtime.status()), 'ZU_DEBUG:', JSON.stringify(context.ZU_DEBUG));
+  assert.ok(r1.ok);
   await microtasks();
   assert.equal(created.length, 1, 'armPixi 候选已创建并提交');
   assert.equal(created[0].disposed, false);
@@ -195,4 +207,36 @@ test("A02-03 init 超时：挂起的 runtime.mount 15s 后被裁决失败并 dis
   assert.equal(await mountPromise, false, "挂起的 mount 被超时裁决为失败");
   assert.ok(disposedCount >= 1, "runtime 已被 dispose（GPU 资源不悬挂）");
   assert.equal(bridge.ready, false);
+});
+
+
+test('A02-04 C4 裁决消费：updateHost/resume/suspend 拒绝如实上浮', async () => {
+  context.zuThemeCreateEngineRenderer = () => null;   // Canvas2D 在场
+  const f = setup();
+  const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings: f.settings };
+  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  /* A02-04：updateHost/resume/suspend 的后端拒绝必须如实上浮（runtime 持有的是 create() 产物实例，patch 实例） */
+  const inst = f.mountSpy.instances[f.mountSpy.instances.length - 1];
+  assert.ok(inst, '活跃 provider 实例在场');
+  const realUpdate = inst.updateHost;
+  inst.updateHost = () => false;
+  const movedHost = { ...f.host, viewport: { width: 260, height: 130 },
+    surfaces: [{ id: 'a', epoch: 2, rect: { x: 0, y: 0, width: 260, height: 130 } }] };
+  const mountsBefore = f.mountSpy.count;
+  const refused = await f.runtime.reconcile(config, movedHost);
+  /* C4 回落语义：拒绝 → hostOnlyChange 为假 → 落穿整组重挂（新实例接管，geometryState 保积雪） */
+  assert.ok(refused === true || (refused && refused.ok === true), '拒绝后落穿重挂恢复');
+  assert.ok(f.mountSpy.count > mountsBefore, '拒绝触发重挂（fresh provider instance）');
+  inst.updateHost = realUpdate;
+  /* resume 拒绝：resume_refused 走失败路径（patch 重挂后的最新实例） */
+  const latest = f.mountSpy.instances[f.mountSpy.instances.length - 1];
+  latest.resume = () => false;
+  f.runtime.park('covered');
+  const resumeRefused = await f.runtime.reconcile(config, f.host);
+  assert.ok(resumeRefused === false || resumeRefused.ok === false, 'resume 拒绝走失败路径');
+  latest.resume = () => true;
+  /* suspend 拒绝：park false 且状态不虚报 suspended */
+  latest.suspend = () => false;
+  assert.equal(f.runtime.park('covered'), false, 'suspend 拒绝 park 返回 false');
+  f.runtime.shutdown();
 });

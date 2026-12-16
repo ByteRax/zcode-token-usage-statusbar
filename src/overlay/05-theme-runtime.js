@@ -92,12 +92,14 @@ function zuThemeRuntime(opts) {
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;
       try {
-        if (active.provider.updateHost(hostCopy) !== true) return false;
+        if (active.provider.updateHost(hostCopy) !== true) return false;   /* A02-04：拒绝→hostOnlyChange 为假→落穿整组重挂（C4 既有回落语义） */
       } catch (e) { return false; }
       active.signature = signature;
       active.host = hostCopy;
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return false; }   /* A02-04：resume 被后端拒绝＝后端无法继续服务 */
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
       return true;
@@ -125,7 +127,9 @@ function zuThemeRuntime(opts) {
     latestRevision = config.revision; latestConfig = configSignature;
     if (active && active.signature === signature) {
       if (state.status === "suspended" && typeof active.provider.resume === "function") {
-        try { active.provider.resume(); } catch (e) { }
+        var resumedOk = true;
+        try { resumedOk = active.provider.resume() !== false; } catch (e) { resumedOk = false; }
+        if (!resumedOk) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }   /* A02-04：拒绝即走失败路径（重挂回落） */
         state.status = "ready"; state.reason = null;
       }
       if (state.status !== "degraded") { state.status = "ready"; state.reason = null; }
@@ -134,7 +138,9 @@ function zuThemeRuntime(opts) {
     if (hostOnlyChange()) return { ok: true, degraded: state.status === "degraded" };
     /* Same signature after a suspend: just resume painting. */
     if (active && !active.closed && active.signature === signature && typeof active.provider.resume === "function") {
-      try { active.provider.resume(); } catch (e) { }
+      var resumedOk2 = true;
+      try { resumedOk2 = active.provider.resume() !== false; } catch (e) { resumedOk2 = false; }
+      if (!resumedOk2) { state.status = "degraded"; state.reason = "resume_refused"; return { ok: false, reason: "resume_refused" }; }   /* A02-04 */
       state.status = "ready"; state.reason = null;
       return { ok: true };
     }
@@ -227,7 +233,10 @@ function zuThemeRuntime(opts) {
     /* covered/blur/hidden: stop painting but keep textures, height fields and buddies alive. */
     if (reason && ["covered", "blur", "hidden", "visibility"].indexOf(reason) >= 0 &&
         active && !active.closed && typeof active.provider.suspend === "function") {
-      try { active.provider.suspend(); } catch (e) { }
+      var parkedOk = true;
+      try { parkedOk = active.provider.suspend() !== false; } catch (e) { parkedOk = false; }
+      /* 2.1 A02-04（C4 口径）：后端拒绝暂停＝仍在 paints——状态如实保持非 suspended 并回 false */
+      if (!parkedOk) { state.reason = reason + "_refused"; return false; }
       state.status = "suspended"; state.reason = reason;
     }
     return true;
