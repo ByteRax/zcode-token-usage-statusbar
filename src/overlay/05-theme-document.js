@@ -102,8 +102,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       onStopped: callbacks.onStopped, onSnapshot: function (result) {
         if (activeWatch !== watch || !current(generation)) return;
         var covered = !!result && !result.ok && ["covered", "blur", "hidden"].indexOf(result.reason) >= 0;
-        var editor = covered && result.editorVisible === true && doc.visibilityState === "visible";
-        zuThemeEnvSetCovered(generation, covered, editor);
+        zuThemeEnvSetCovered(generation, covered);
         var previous = verifiedHost;
         verifiedHost = result && result.ok ? result.snapshot : null;
         if (!verifiedHost || (previous && previous.rev !== verifiedHost.rev)) recovery.park();
@@ -163,7 +162,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
     result.owner = "none";
     if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder) {
       var holder = PC4_ENV_FX_SLOT.holder;
-      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = holder.owner === "theme.preview" ? "preview" : "theme";
+      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = "theme";
       else result.owner = typeof zuMascotEnvFx !== "undefined" && holder === zuMascotEnvFx ? "pc4" : "other";
     }
     result.reduceMotion = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)").matches : null;

@@ -80,17 +80,7 @@ function zuThemeCenterHtml(L, scope) {
     '<p data-theme-card="builtin.snowtale">' + thumbnail(true) + 'SnowTale · ' + L("冬日物语", "Winter story") + ' <span data-theme-current="builtin.snowtale"></span> <span data-theme-card-actions><button type="button" data-theme-action="snow">' + L("应用主题", "Apply theme") + '</button>' +
     '<button type="button" role="tab" id="' + idBase + '-tab-custom" aria-controls="' + idBase + '-pane-custom" data-theme-tab="custom">' + L("自定义设置", "Customize") + '</button></span></p>' +
     '<p class="pnote" data-theme-availability></p></div>' +
-    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p><p class="cap">' + L("场景预览", "Scene preview") + '</p><div class="zu-theme-preview" data-theme-preview aria-label="' + L("场景静态预览", "Static scene preview") + '" role="img"></div><p class="pnote" data-theme-preview-status>' + L("静态预览；修改仅保存在草稿中。", "Static preview; changes remain in the draft.") + '</p>' +
-    '<div role="group" aria-label="' + L("场景预设", "Scene presets") + '"><button type="button" data-theme-preset="winter">' + L("冬日", "Winter") + '</button> <button type="button" data-theme-preset="christmas">' + L("圣诞", "Christmas") + '</button></div>' +
-    '<div role="group" aria-label="' + L("预览操作", "Preview actions") + '">' +
-    '<button type="button" data-theme-action="ball">' + L("生成雪球", "Create snowball") + '</button>' +
-    '<button type="button" data-theme-action="snowman">' + L("堆个雪人", "Build a snowman") + '</button>' +
-    '<button type="button" data-theme-action="blizzard">' + L("暴雪爆发", "Blizzard burst") + '</button>' +
-    '<button type="button" data-theme-action="plow">' + L("立即铲雪", "Clear snow now") + '</button>' +
-    '<button type="button" data-theme-action="tree-add">' + L("加树", "Add tree") + '</button>' +
-    '<button type="button" data-theme-action="tree-clear">' + L("清除树", "Clear trees") + '</button>' +
-    '<button type="button" data-theme-action="sleigh">' + L("放飞雪橇", "Release sleigh") + '</button>' +
-    '<button type="button" data-theme-action="scene-reset">' + L("重置场景", "Reset scene") + '</button></div>' +
+    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p>' +
     groupRows(fields) +
     /* Merged: the former "Advanced" pane now lives inside the single "自定义设置" tab.
      * Same section rhythm as the controls above: one section title, a two-column grid for the
@@ -132,8 +122,6 @@ function zuThemeCreateCenter(opts) {
   }
   var tabs = ["library", "custom"], numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
     "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
-  var presets = { winter: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: false, sleigh: false, gifts: false },
-    christmas: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: true, sleigh: true, gifts: true } };
   function ready() { try { return typeof opts.isSnowReady === "function" && opts.isSnowReady() === true; } catch (e) { return false; } }
   function safeSnapshot() { try { return client.snapshot(); } catch (e) { return null; } }
   function diagnostics() {
@@ -142,7 +130,7 @@ function zuThemeCreateCenter(opts) {
     try { info = opts.diagnostics && opts.diagnostics(); } catch (error) { info = null; }
     var unknown = L("未知", "Unknown");
     function name(id) { return id === "builtin.native" ? L("原生", "Native") : id === "builtin.snowtale" ? "SnowTale" : unknown; }
-    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", preview: L("预览", "Preview"), pc4: "PC4", other: L("其他应用层", "Other layer") };
+    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", pc4: "PC4", other: L("其他应用层", "Other layer") };
     var external = { none: L("未检测到", "Not detected"), detected: L("检测到配色", "Palette detected"), possible_conflict: L("前景冲突，已让出", "Foreground conflict; yielded") };
     var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
       hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
@@ -191,11 +179,6 @@ function zuThemeCreateCenter(opts) {
       button.setAttribute("aria-selected", selected ? "true" : "false"); button.tabIndex = selected ? 0 : -1; button.disabled = !usable;
     });
     root.querySelectorAll("[data-theme-pane]").forEach(function (pane) { pane.hidden = !usable || pane.getAttribute("data-theme-pane") !== s.tab; });
-    root.querySelectorAll("[data-theme-preset]").forEach(function (button) {
-      var preset = presets[button.getAttribute("data-theme-preset")];
-      button.disabled = !usable || s.pending || !preset;
-      button.setAttribute("aria-pressed", usable && preset && Object.keys(preset).every(function (key) { return values[key] === preset[key]; }) ? "true" : "false");
-    });
     root.querySelectorAll("[data-theme-field]").forEach(function (input) {
       var key = input.getAttribute("data-theme-field"), value = usable ? (key === "quality" ? s.draft.runtime.quality : values[key]) : null;
       if (usable) {
@@ -266,9 +249,9 @@ function zuThemeCreateCenter(opts) {
     if (draft.update(s.draft)) draft.apply();
   }
   function click(event) {
-    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action],[data-theme-preset]") : null;
+    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action]") : null;
     if (!target || !root.contains(target) || target.disabled) return;
-    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action"), preset = presets[target.getAttribute("data-theme-preset")];
+    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action");
     if (tab) { draft.setTab(tab); return; }
     if (action === "stats-clear" || action === "stats-confirm") {
       var confirmButton = root.querySelector('[data-theme-action="stats-confirm"]');
@@ -277,18 +260,7 @@ function zuThemeCreateCenter(opts) {
       if (!confirmButton.hidden) { confirmButton.hidden = true; loadStats(true); }
       return;
     }
-    if (preset) {
-      var s = draft.state();
-      if (s.open && !s.pending) { Object.keys(preset).forEach(function (key) { s.draft.packSettings["builtin.snowtale"][key] = preset[key]; }); draft.update(s.draft); }
-      return;
-    }
-    if (["ball", "snowman", "blizzard", "plow", "tree-add", "tree-clear", "sleigh", "scene-reset"].indexOf(action) >= 0) {
-      var editor = draft.state();
-      if (!editor.open || editor.conflict || editor.tab !== "custom") return;
-      if (action === "scene-reset") { if (opts.onPreviewDraft) opts.onPreviewDraft(editor.draft); }
-      else if (opts.onPreviewAction) opts.onPreviewAction(action);
-    }
-    else if (action === "native") activateTheme("builtin.native");
+    if (action === "native") activateTheme("builtin.native");
     else if (action === "snow") activateTheme("builtin.snowtale");
     else if (action === "apply") draft.apply();
     else if (action === "rebase") draft.rebase();
@@ -343,8 +315,7 @@ function zuThemeCreateCenter(opts) {
   function open() {
     if (opened) return false;
     opened = true;
-    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync,
-      onPreviewDraft: opts.onPreviewDraft, onPreviewPark: opts.onPreviewPark, onPreviewDispose: opts.onPreviewDispose });
+    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync });
     bind();
     if (!draft.begin()) {
       try { waiting = client.subscribe(function () {
@@ -370,10 +341,7 @@ function zuThemeCreateCenter(opts) {
   }
   function rebind(nextRoot) {
     if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false;
-    if (typeof opts.onPreviewPark === "function") opts.onPreviewPark();
     unbind(); root = nextRoot; showingStats = false; statsTicket++; bind(); sync();
-    var current = draft && draft.state();
-    if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
     return true;
   }
   /* v802: refresh 与 sync 同体——就绪跃迁(首份配置落地)时由 capabilityChanged 调用的轻量重同步,不动草稿。 */

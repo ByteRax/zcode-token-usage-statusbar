@@ -20,9 +20,8 @@ function harness(extra = {}) {
     reply(result, doc) { if (doc) current = copy(doc); request.done(result); }, get listeners() { return listeners.length; } };
 }
 
-test("native draft edits and preview are isolated until an explicit apply", () => {
-  const events = [], h = harness({ onPreviewDraft: value => events.push(["draft", value.packSettings["builtin.snowtale"].wind]),
-    onPreviewPark: () => events.push(["park"]), onPreviewDispose: () => events.push(["dispose"]) });
+test("native draft edits stay isolated until an explicit apply", () => {
+  const h = harness();
   assert.equal(h.draft.begin(), true);
   assert.equal(h.draft.setTab("custom"), true);
   const candidate = h.draft.state().draft;
@@ -33,20 +32,25 @@ test("native draft edits and preview are isolated until an explicit apply", () =
   assert.equal(h.draft.state().dirty, true);
   assert.equal(h.request, null);
   h.draft.setTab("advanced"); h.draft.close(); h.draft.close();
-  assert.deepEqual(events.map(event => event[0]), ["draft", "draft", "park", "dispose"]);
   assert.equal(h.listeners, 0);
 });
 
-test("conflict parks preview through edits and tab changes until explicit rebase", () => {
-  const events = [], h = harness({ onPreviewDraft: value => events.push(value.runtime.quality), onPreviewPark: () => events.push("park") });
+test("conflict survives edits and tab changes until an explicit rebase", () => {
+  const h = harness();
   h.draft.begin(); h.draft.setTab("custom");
   const draft = h.draft.state().draft; draft.runtime.quality = "eco";
   h.draft.update(draft); h.draft.update(draft);
   const other = contract.defaults(); other.revision = 1; h.publish(other);
+  assert.equal(h.draft.state().conflict, true);
   draft.runtime.quality = "balanced"; h.draft.update(draft);
   h.draft.setTab("library"); h.draft.setTab("custom");
-  assert.deepEqual(events, ["adaptive", "eco", "park"]);
-  h.draft.rebase(); assert.deepEqual(events, ["adaptive", "eco", "park", "balanced"]);
+  /* The local edit made while conflicted must survive tab switches untouched. */
+  assert.equal(h.draft.state().draft.runtime.quality, "balanced");
+  assert.equal(h.draft.apply(), false);
+  h.draft.rebase();
+  assert.equal(h.draft.state().conflict, false);
+  /* Rebase keeps the local edit (balanced) over the incoming verified value (adaptive). */
+  assert.equal(h.draft.state().draft.runtime.quality, "balanced");
   h.draft.close();
 });
 

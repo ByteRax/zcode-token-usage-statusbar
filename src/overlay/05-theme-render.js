@@ -551,10 +551,7 @@ function zuThemeCreateRenderer(opts) {
     snapshot.trees.forEach(function (tree) {
       var surface = host.surfaces[tree.region];
       if (!surface || surface.rect.width < 18) return;
-      /* actorScale < 1 only for the embedded settings preview, where the surface is a miniature
-       * stand-in for the real Composer/Ground; the live scene always renders at 1. */
-      var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-      var wantScale = (tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14))) * actor;
+      var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
       var sc = Math.min(wantScale, Math.max(0.28, (surface.rect.height - 6) / 86), Math.max(0.28, (surface.rect.width - 4) / 58));
       var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
         tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
@@ -750,8 +747,7 @@ function zuThemeCreateRenderer(opts) {
     var maxCy = step && Number.isFinite(step.y) ? step.y - 44 * sc : lane.y + lane.height - 26 * sc;
     var minCy = skyFlight ? Math.min(48 * sc, maxCy) : Math.min(lane.y + 30 * sc, maxCy);
     ctx.translate(cx, Math.max(minCy, Math.min(maxCy, sleigh.y)));
-    var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-    ctx.scale(sdir * size * unit * actor, -size * unit * actor);
+    ctx.scale(sdir * size * unit, -size * unit);
     function ell(color, x, y, w, h) {
       ctx.fillStyle = color; ctx.beginPath();
       if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2);
@@ -1158,14 +1154,14 @@ function zuThemeCreateRenderer(opts) {
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
-      canvas.style.cssText = "position:" + (opts.embedded === true ? "absolute" : "fixed") + ";inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
       var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
       if (canvas.width * canvas.height > 2000000) throw new Error("canvas budget");
-      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
-      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
       ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no context");
       opts.scope.defer(dispose);
@@ -1226,8 +1222,8 @@ function zuThemeCreateRenderer(opts) {
       var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
       if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }
-      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
-      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
     }
     if (!active) {
       try { draw(); } catch (error) { fault("render_failed"); return false; }

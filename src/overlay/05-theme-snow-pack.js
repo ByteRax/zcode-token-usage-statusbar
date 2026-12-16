@@ -11,7 +11,7 @@ function zuThemeSnowProvider(opts) {
     validateSettings: function (settings) { return zuThemeConfigContract().validateSettings(settings); },
     create: function () {
       var simulation = null;
-      var settings = null, renderer = null, interaction = null, bell = null, previewScene = null;
+      var settings = null, renderer = null, interaction = null, bell = null;
       /* Physical vs non-physical host revisions (contract 03 §4): a signature over the load-bearing
        * geometry only. Reading zones / hard zones / busy / appearance move through updateHost()
        * without rebuilding piles or resetting plow/sleigh/meteor state; only a real physical
@@ -60,12 +60,12 @@ function zuThemeSnowProvider(opts) {
           simulation = ctx.geometryState;
           if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
-            onMetric: !opts.preview && opts.statistics ? opts.statistics.record : null,
+            onMetric: opts.statistics ? opts.statistics.record : null,
             maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.windowSnow !== false,
             dockSnow: settings.dockSnow !== false, cornerSnow: settings.cornerSnow !== false,
             snowViewport: host.snowViewport || null,
-            surfaces: surfaces, rng: opts.rng, preview: opts.preview === true, buddies: opts.preview !== true });
-          if (!opts.preview && opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
+            surfaces: surfaces, rng: opts.rng, buddies: true });
+          if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);
           lastBusy = host.busy !== false;
@@ -83,10 +83,10 @@ function zuThemeSnowProvider(opts) {
           if (!simulation.configureMeteors(settings.meteors)) throw new Error("meteors unavailable");
           if (!ctx.geometryState) simulation.seedStatic();
           /* Preferred path: Theme FX Runtime (PixiJS v8 / WebGL2). The Canvas2D renderer below stays the
-           * fallback for eco/preview and for hosts without WebGL2, so the scene never goes dark. */
+           * fallback for eco and for hosts without WebGL2, so the scene never goes dark. */
           var engineRendererArgs = function () {
             return { document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
-              quality: ctx.runtime.quality, preview: opts.preview === true, simulation: simulation,
+              quality: ctx.runtime.quality, simulation: simulation,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               onFault: function (reason) {
                 if (reason === "budget_long_frame") ctx.degrade(reason);
@@ -128,7 +128,7 @@ function zuThemeSnowProvider(opts) {
             return pendingPixi;
           }
           var pixi = armPixi(themeHost);
-          if (!pixi && !opts.preview && ctx.runtime.quality !== "eco" && !engineRequested && typeof opts.requestThemeEngine === "function") {
+          if (!pixi && ctx.runtime.quality !== "eco" && !engineRequested && typeof opts.requestThemeEngine === "function") {
             /* GPU runtime asset is injected lazily (native-cold runs never read or execute it).
              * Ask the main process once, bounded; Canvas2D keeps serving until it lands. */
             engineRequested = true;
@@ -143,7 +143,7 @@ function zuThemeSnowProvider(opts) {
            * 积雪/铲车/雪橇状态跨重建保留），重挂经既有 Canvas2D→armPixi 原子接管；候选 mount 失败
            * 自动落 Canvas2D。禁止只重执行 IIFE 就宣称热更新完成（goal §32）——这里补的正是
            * 「活跃场景按明确契约切换」。 */
-          if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
+          if (opts.window && typeof opts.window.addEventListener === "function") {
             /* A09-03＋R1a-03：合成 CustomEvent 可伪造 build 驱动 revoke→重挂循环——节流门必须
              * 跨重挂存活（模块级 ZU_THEME_ENGINE.lastSwapGate；mount 闭包局部量随 run 销毁归零，
              * 循环攻击实测 3-4ms 一拍）。10s 窗口内第二次事件直接忽略：有界滥用 1 次/10s，无永久锁。 */
@@ -185,10 +185,7 @@ function zuThemeSnowProvider(opts) {
           }
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
-            simulation: simulation, quality: ctx.runtime.quality, now: opts.now, embedded: opts.preview === true,
-            /* The preview surface is a miniature: trees and the sleigh must read at the same
-             * relative size they have in the live workspace, not fill the thumbnail. */
-            actorScale: opts.preview === true ? 0.5 : 1,
+            simulation: simulation, quality: ctx.runtime.quality, now: opts.now,
             isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
             onFault: function (reason) {
               if (reason === "budget_long_frame") ctx.degrade(reason);
@@ -197,10 +194,8 @@ function zuThemeSnowProvider(opts) {
             } });
           }
           if (!renderer.mount(themeHost) || ctx.signal.aborted) throw new Error("renderer unavailable");
-          if (opts.preview === true) previewScene = { simulation: simulation, width: host.viewport.width, signal: ctx.signal,
-            still: still };
           var capabilities = Array.isArray(host.capabilities) ? host.capabilities : [];
-          if (opts.enableInteraction === true && opts.preview !== true && !still) {
+          if (opts.enableInteraction === true && !still) {
             if (typeof zuSnowCreateInput !== "function") throw new Error("interaction unavailable");
             ctx.scope.defer(stopInput);
             if (settings.bell && capabilities.indexOf("sound") >= 0 && typeof opts.window.AudioContext === "function") bell = zuSnowCreateBell(opts.window, function () {
@@ -215,21 +210,6 @@ function zuThemeSnowProvider(opts) {
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; } });
             if (!interaction.mount()) throw new Error("interaction unavailable");
           }
-        },
-        previewAppearance: function (value) {
-          return !!previewScene && !previewScene.signal.aborted && renderer.setAppearance(value);
-        },
-        previewAction: function (action) {
-          if (!previewScene || previewScene.signal.aborted || !renderer) return false;
-          var scene = previewScene.simulation, accepted = false;
-          if (action === "ball") accepted = scene.createBall(0, previewScene.width * (0.25 + scene.snapshot().balls.length / 24)) !== null;
-          else if (action === "snowman") accepted = scene.spawnSnowmanNow ? scene.spawnSnowmanNow(0) : false;
-          else if (action === "blizzard") accepted = scene.triggerBlizzard ? scene.triggerBlizzard() : false;
-          else if (action === "tree-add") accepted = scene.addTree ? scene.addTree() : false;
-          else if (action === "tree-clear") accepted = scene.clearTrees ? scene.clearTrees() : false;
-          else if (action === "plow" && !previewScene.still) accepted = scene.requestPlow("manual", 0);
-          else if (action === "sleigh" && !previewScene.still) accepted = scene.requestSleigh("manual", 0);
-          return accepted && renderer.redraw();
         },
         geometryState: function () { return simulation; },
         /* Host-only mutation: split by revision. Reading/hard zones and appearance updates are
@@ -295,10 +275,10 @@ function zuThemeSnowProvider(opts) {
           return resumed;
         },
         dispose: function () {
-          previewScene = null; stopInput();
+          stopInput();
           if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } busyTimer = null; }
           if (renderer) {
-            var budget = !opts.preview && typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
+            var budget = typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
             renderer.dispose();
             if (budget) opts.onBudget(budget);
           }

@@ -60643,17 +60643,7 @@ function zuThemeCenterHtml(L, scope) {
     '<p data-theme-card="builtin.snowtale">' + thumbnail(true) + 'SnowTale · ' + L("冬日物语", "Winter story") + ' <span data-theme-current="builtin.snowtale"></span> <span data-theme-card-actions><button type="button" data-theme-action="snow">' + L("应用主题", "Apply theme") + '</button>' +
     '<button type="button" role="tab" id="' + idBase + '-tab-custom" aria-controls="' + idBase + '-pane-custom" data-theme-tab="custom">' + L("自定义设置", "Customize") + '</button></span></p>' +
     '<p class="pnote" data-theme-availability></p></div>' +
-    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p><p class="cap">' + L("场景预览", "Scene preview") + '</p><div class="zu-theme-preview" data-theme-preview aria-label="' + L("场景静态预览", "Static scene preview") + '" role="img"></div><p class="pnote" data-theme-preview-status>' + L("静态预览；修改仅保存在草稿中。", "Static preview; changes remain in the draft.") + '</p>' +
-    '<div role="group" aria-label="' + L("场景预设", "Scene presets") + '"><button type="button" data-theme-preset="winter">' + L("冬日", "Winter") + '</button> <button type="button" data-theme-preset="christmas">' + L("圣诞", "Christmas") + '</button></div>' +
-    '<div role="group" aria-label="' + L("预览操作", "Preview actions") + '">' +
-    '<button type="button" data-theme-action="ball">' + L("生成雪球", "Create snowball") + '</button>' +
-    '<button type="button" data-theme-action="snowman">' + L("堆个雪人", "Build a snowman") + '</button>' +
-    '<button type="button" data-theme-action="blizzard">' + L("暴雪爆发", "Blizzard burst") + '</button>' +
-    '<button type="button" data-theme-action="plow">' + L("立即铲雪", "Clear snow now") + '</button>' +
-    '<button type="button" data-theme-action="tree-add">' + L("加树", "Add tree") + '</button>' +
-    '<button type="button" data-theme-action="tree-clear">' + L("清除树", "Clear trees") + '</button>' +
-    '<button type="button" data-theme-action="sleigh">' + L("放飞雪橇", "Release sleigh") + '</button>' +
-    '<button type="button" data-theme-action="scene-reset">' + L("重置场景", "Reset scene") + '</button></div>' +
+    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p>' +
     groupRows(fields) +
     
 
@@ -60695,8 +60685,6 @@ function zuThemeCreateCenter(opts) {
   }
   var tabs = ["library", "custom"], numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
     "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
-  var presets = { winter: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: false, sleigh: false, gifts: false },
-    christmas: { accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, trees: true, sleigh: true, gifts: true } };
   function ready() { try { return typeof opts.isSnowReady === "function" && opts.isSnowReady() === true; } catch (e) { return false; } }
   function safeSnapshot() { try { return client.snapshot(); } catch (e) { return null; } }
   function diagnostics() {
@@ -60705,7 +60693,7 @@ function zuThemeCreateCenter(opts) {
     try { info = opts.diagnostics && opts.diagnostics(); } catch (error) { info = null; }
     var unknown = L("未知", "Unknown");
     function name(id) { return id === "builtin.native" ? L("原生", "Native") : id === "builtin.snowtale" ? "SnowTale" : unknown; }
-    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", preview: L("预览", "Preview"), pc4: "PC4", other: L("其他应用层", "Other layer") };
+    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", pc4: "PC4", other: L("其他应用层", "Other layer") };
     var external = { none: L("未检测到", "Not detected"), detected: L("检测到配色", "Palette detected"), possible_conflict: L("前景冲突，已让出", "Foreground conflict; yielded") };
     var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
       hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
@@ -60754,11 +60742,6 @@ function zuThemeCreateCenter(opts) {
       button.setAttribute("aria-selected", selected ? "true" : "false"); button.tabIndex = selected ? 0 : -1; button.disabled = !usable;
     });
     root.querySelectorAll("[data-theme-pane]").forEach(function (pane) { pane.hidden = !usable || pane.getAttribute("data-theme-pane") !== s.tab; });
-    root.querySelectorAll("[data-theme-preset]").forEach(function (button) {
-      var preset = presets[button.getAttribute("data-theme-preset")];
-      button.disabled = !usable || s.pending || !preset;
-      button.setAttribute("aria-pressed", usable && preset && Object.keys(preset).every(function (key) { return values[key] === preset[key]; }) ? "true" : "false");
-    });
     root.querySelectorAll("[data-theme-field]").forEach(function (input) {
       var key = input.getAttribute("data-theme-field"), value = usable ? (key === "quality" ? s.draft.runtime.quality : values[key]) : null;
       if (usable) {
@@ -60829,9 +60812,9 @@ function zuThemeCreateCenter(opts) {
     if (draft.update(s.draft)) draft.apply();
   }
   function click(event) {
-    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action],[data-theme-preset]") : null;
+    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action]") : null;
     if (!target || !root.contains(target) || target.disabled) return;
-    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action"), preset = presets[target.getAttribute("data-theme-preset")];
+    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action");
     if (tab) { draft.setTab(tab); return; }
     if (action === "stats-clear" || action === "stats-confirm") {
       var confirmButton = root.querySelector('[data-theme-action="stats-confirm"]');
@@ -60840,18 +60823,7 @@ function zuThemeCreateCenter(opts) {
       if (!confirmButton.hidden) { confirmButton.hidden = true; loadStats(true); }
       return;
     }
-    if (preset) {
-      var s = draft.state();
-      if (s.open && !s.pending) { Object.keys(preset).forEach(function (key) { s.draft.packSettings["builtin.snowtale"][key] = preset[key]; }); draft.update(s.draft); }
-      return;
-    }
-    if (["ball", "snowman", "blizzard", "plow", "tree-add", "tree-clear", "sleigh", "scene-reset"].indexOf(action) >= 0) {
-      var editor = draft.state();
-      if (!editor.open || editor.conflict || editor.tab !== "custom") return;
-      if (action === "scene-reset") { if (opts.onPreviewDraft) opts.onPreviewDraft(editor.draft); }
-      else if (opts.onPreviewAction) opts.onPreviewAction(action);
-    }
-    else if (action === "native") activateTheme("builtin.native");
+    if (action === "native") activateTheme("builtin.native");
     else if (action === "snow") activateTheme("builtin.snowtale");
     else if (action === "apply") draft.apply();
     else if (action === "rebase") draft.rebase();
@@ -60906,8 +60878,7 @@ function zuThemeCreateCenter(opts) {
   function open() {
     if (opened) return false;
     opened = true;
-    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync,
-      onPreviewDraft: opts.onPreviewDraft, onPreviewPark: opts.onPreviewPark, onPreviewDispose: opts.onPreviewDispose });
+    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync });
     bind();
     if (!draft.begin()) {
       try { waiting = client.subscribe(function () {
@@ -60933,10 +60904,7 @@ function zuThemeCreateCenter(opts) {
   }
   function rebind(nextRoot) {
     if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false;
-    if (typeof opts.onPreviewPark === "function") opts.onPreviewPark();
     unbind(); root = nextRoot; showingStats = false; statsTicket++; bind(); sync();
-    var current = draft && draft.state();
-    if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
     return true;
   }
    
@@ -61544,8 +61512,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       onStopped: callbacks.onStopped, onSnapshot: function (result) {
         if (activeWatch !== watch || !current(generation)) return;
         var covered = !!result && !result.ok && ["covered", "blur", "hidden"].indexOf(result.reason) >= 0;
-        var editor = covered && result.editorVisible === true && doc.visibilityState === "visible";
-        zuThemeEnvSetCovered(generation, covered, editor);
+        zuThemeEnvSetCovered(generation, covered);
         var previous = verifiedHost;
         verifiedHost = result && result.ok ? result.snapshot : null;
         if (!verifiedHost || (previous && previous.rev !== verifiedHost.rev)) recovery.park();
@@ -61605,7 +61572,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
     result.owner = "none";
     if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder) {
       var holder = PC4_ENV_FX_SLOT.holder;
-      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = holder.owner === "theme.preview" ? "preview" : "theme";
+      if (typeof ZU_THEME_ENV_GUARD !== "undefined" && holder === ZU_THEME_ENV_GUARD.lease) result.owner = "theme";
       else result.owner = typeof zuMascotEnvFx !== "undefined" && holder === zuMascotEnvFx ? "pc4" : "other";
     }
     result.reduceMotion = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)").matches : null;
@@ -61644,23 +61611,12 @@ function zuThemeCreateDraft(opts) {
     }
     return same(original, local) ? latest : local;
   }
-  function preview(name, value) { try { if (typeof opts[name] === "function") opts[name](value); } catch (e) { } }
   function state() {
     if (!open) return { open: false };
     return { open: true, tab: tab, baseRevision: baseRevision, verified: clone(verified), draft: clone(draft),
       dirty: !same(draft, candidate(verified)), conflict: conflict, pending: pending, error: error };
   }
-  var previewed = null;
   function notify() {
-    if (open && tab === "custom" && !conflict) {
-      if (!same(previewed, draft)) {
-        previewed = clone(draft);
-        preview("onPreviewDraft", clone(draft));
-      }
-    } else if (previewed) {
-      previewed = null;
-      if (open) preview("onPreviewPark");
-    }
     try { if (typeof opts.onChange === "function") opts.onChange(state()); } catch (e) { }
   }
   function receive(doc) {
@@ -61746,7 +61702,7 @@ function zuThemeCreateDraft(opts) {
     open = false; epoch++;
     if (unsubscribe) { try { unsubscribe(); } catch (e) { } }
     unsubscribe = null; verified = null; base = null; draft = null; pending = false; conflict = false;
-    preview("onPreviewDispose"); notify();
+    notify();
   }
   return { begin: begin, update: update, setTab: setTab, rebase: rebase, apply: apply, close: close, state: state };
 }
@@ -61971,7 +61927,7 @@ function zuThemeCreateEngineRenderer(opts) {
   } catch (e) { return null; }
 }
  
-var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false, editorVisible: false };
+var ZU_THEME_ENV_GUARD = { lease: null, revoke: null, covered: false };
 
 
 
@@ -62017,12 +61973,11 @@ function zuThemeEnvAcquire(owner, generation, revoke) {
   if (typeof owner !== "string" || !owner || typeof MY_GEN !== "number" || generation !== MY_GEN ||
       (typeof stale === "function" && stale())) return { ok: false, reason: "stale_generation" };
   if (typeof revoke !== "function") return { ok: false, reason: "invalid_request" };
-  if (ZU_THEME_ENV_GUARD.covered && !(owner === "theme.preview" && ZU_THEME_ENV_GUARD.editorVisible)) return { ok: false, reason: "covered" };
+  if (ZU_THEME_ENV_GUARD.covered) return { ok: false, reason: "covered" };
   if (ZU_THEME_ENV_GUARD.lease) return { ok: false, reason: "lease_busy" };
   if (typeof PC4_ENV_FX_SLOT === "undefined" || !PC4_ENV_FX_SLOT) return { ok: false, reason: "unavailable" };
   var holder = PC4_ENV_FX_SLOT.holder;
   if (holder) {
-    if (owner === "theme.preview") return { ok: false, reason: "lease_busy" };
     try {
       if (typeof zuMascotEnvFx === "undefined" || !zuMascotEnvFx || typeof zuMascotEnvFx.ownsSlot !== "function" ||
           !zuMascotEnvFx.ownsSlot() || typeof zuMascotEnvFxDispose !== "function") return { ok: false, reason: "lease_busy" };
@@ -62043,10 +61998,9 @@ function zuThemeEnvRelease(token) {
   if (typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && PC4_ENV_FX_SLOT.holder === token) PC4_ENV_FX_SLOT.holder = null;
   return true;
 }
-function zuThemeEnvSetCovered(generation, covered, editorVisible) {
+function zuThemeEnvSetCovered(generation, covered) {
   if (typeof MY_GEN !== "number" || generation !== MY_GEN || (typeof stale === "function" && stale()) || typeof covered !== "boolean") return false;
   ZU_THEME_ENV_GUARD.covered = covered;
-  ZU_THEME_ENV_GUARD.editorVisible = covered && editorVisible === true;
   
 
 
@@ -62065,7 +62019,6 @@ function zuThemeEnvDispose() {
     if (ZU_THEME_ENV_GUARD.lease) return false;
   }
   ZU_THEME_ENV_GUARD.covered = false;
-  ZU_THEME_ENV_GUARD.editorVisible = false;
   return true;
 }
 function zuThemeProductionBroker() {
@@ -62382,10 +62335,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     }
     var visibleCovers = Array.prototype.filter.call(covers, function (node) { return !parkedSandbox(node) && visible(node); });
     var covered = visibleCovers.length > 0;
-    var editorVisible = covered && visibleCovers.every(function (node) {
-      return typeof node.matches === "function" && node.matches(".zu-settings.open,.zu-settings-backdrop");
-    }) && visibleCovers.some(function (node) { return node.matches(".zu-settings.open") && !!node.querySelector("[data-theme-preview]"); });
-    return { verified: true, mobile: false, covered: covered, editorVisible: editorVisible, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
+    return { verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
       appearance: doc.documentElement.classList.contains("dark") ? "dark" : "light",
       reduceMotion: win.matchMedia("(prefers-reduced-motion: reduce)").matches !== false, busy: busy !== false,
        
@@ -62753,9 +62703,7 @@ function zuThemeCreateHostReader(opts) {
     try {
       var gate = opts.readGate();
       if (!gate || gate.verified !== true) return fail("unverified_view");
-      if (gate.covered === true || gate.modal === true) {
-        var blocked = fail("covered"); blocked.editorVisible = gate.editorVisible === true; return blocked;
-      }
+      if (gate.covered === true || gate.modal === true) return fail("covered");
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
@@ -63555,10 +63503,7 @@ function zuThemeCreateRenderer(opts) {
     snapshot.trees.forEach(function (tree) {
       var surface = host.surfaces[tree.region];
       if (!surface || surface.rect.width < 18) return;
-      
-
-      var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-      var wantScale = (tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14))) * actor;
+      var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
       var sc = Math.min(wantScale, Math.max(0.28, (surface.rect.height - 6) / 86), Math.max(0.28, (surface.rect.width - 4) / 58));
       var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
         tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
@@ -63754,8 +63699,7 @@ function zuThemeCreateRenderer(opts) {
     var maxCy = step && Number.isFinite(step.y) ? step.y - 44 * sc : lane.y + lane.height - 26 * sc;
     var minCy = skyFlight ? Math.min(48 * sc, maxCy) : Math.min(lane.y + 30 * sc, maxCy);
     ctx.translate(cx, Math.max(minCy, Math.min(maxCy, sleigh.y)));
-    var actor = typeof opts.actorScale === "number" && opts.actorScale > 0 ? opts.actorScale : 1;
-    ctx.scale(sdir * size * unit * actor, -size * unit * actor);
+    ctx.scale(sdir * size * unit, -size * unit);
     function ell(color, x, y, w, h) {
       ctx.fillStyle = color; ctx.beginPath();
       if (typeof ctx.ellipse === "function") ctx.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2);
@@ -64162,14 +64106,14 @@ function zuThemeCreateRenderer(opts) {
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
-      canvas.style.cssText = "position:" + (opts.embedded === true ? "absolute" : "fixed") + ";inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
       var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
       if (canvas.width * canvas.height > 2000000) throw new Error("canvas budget");
-      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
-      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
       ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no context");
       opts.scope.defer(dispose);
@@ -64230,8 +64174,8 @@ function zuThemeCreateRenderer(opts) {
       var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
       if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }
-      canvas.style.width = opts.embedded === true ? "100%" : w + "px";
-      canvas.style.height = opts.embedded === true ? "100%" : h + "px";
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
     }
     if (!active) {
       try { draw(); } catch (error) { fault("render_failed"); return false; }
@@ -64874,7 +64818,7 @@ function zuThemeSnowProvider(opts) {
     validateSettings: function (settings) { return zuThemeConfigContract().validateSettings(settings); },
     create: function () {
       var simulation = null;
-      var settings = null, renderer = null, interaction = null, bell = null, previewScene = null;
+      var settings = null, renderer = null, interaction = null, bell = null;
       
 
 
@@ -64923,12 +64867,12 @@ function zuThemeSnowProvider(opts) {
           simulation = ctx.geometryState;
           if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
-            onMetric: !opts.preview && opts.statistics ? opts.statistics.record : null,
+            onMetric: opts.statistics ? opts.statistics.record : null,
             maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.windowSnow !== false,
             dockSnow: settings.dockSnow !== false, cornerSnow: settings.cornerSnow !== false,
             snowViewport: host.snowViewport || null,
-            surfaces: surfaces, rng: opts.rng, preview: opts.preview === true, buddies: opts.preview !== true });
-          if (!opts.preview && opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
+            surfaces: surfaces, rng: opts.rng, buddies: true });
+          if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);
           lastBusy = host.busy !== false;
@@ -64949,7 +64893,7 @@ function zuThemeSnowProvider(opts) {
 
           var engineRendererArgs = function () {
             return { document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
-              quality: ctx.runtime.quality, preview: opts.preview === true, simulation: simulation,
+              quality: ctx.runtime.quality, simulation: simulation,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               onFault: function (reason) {
                 if (reason === "budget_long_frame") ctx.degrade(reason);
@@ -64991,7 +64935,7 @@ function zuThemeSnowProvider(opts) {
             return pendingPixi;
           }
           var pixi = armPixi(themeHost);
-          if (!pixi && !opts.preview && ctx.runtime.quality !== "eco" && !engineRequested && typeof opts.requestThemeEngine === "function") {
+          if (!pixi && ctx.runtime.quality !== "eco" && !engineRequested && typeof opts.requestThemeEngine === "function") {
             
 
             engineRequested = true;
@@ -65006,7 +64950,7 @@ function zuThemeSnowProvider(opts) {
 
 
 
-          if (opts.preview !== true && opts.window && typeof opts.window.addEventListener === "function") {
+          if (opts.window && typeof opts.window.addEventListener === "function") {
             
 
 
@@ -65048,10 +64992,7 @@ function zuThemeSnowProvider(opts) {
           }
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
-            simulation: simulation, quality: ctx.runtime.quality, now: opts.now, embedded: opts.preview === true,
-            
-
-            actorScale: opts.preview === true ? 0.5 : 1,
+            simulation: simulation, quality: ctx.runtime.quality, now: opts.now,
             isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
             onFault: function (reason) {
               if (reason === "budget_long_frame") ctx.degrade(reason);
@@ -65060,10 +65001,8 @@ function zuThemeSnowProvider(opts) {
             } });
           }
           if (!renderer.mount(themeHost) || ctx.signal.aborted) throw new Error("renderer unavailable");
-          if (opts.preview === true) previewScene = { simulation: simulation, width: host.viewport.width, signal: ctx.signal,
-            still: still };
           var capabilities = Array.isArray(host.capabilities) ? host.capabilities : [];
-          if (opts.enableInteraction === true && opts.preview !== true && !still) {
+          if (opts.enableInteraction === true && !still) {
             if (typeof zuSnowCreateInput !== "function") throw new Error("interaction unavailable");
             ctx.scope.defer(stopInput);
             if (settings.bell && capabilities.indexOf("sound") >= 0 && typeof opts.window.AudioContext === "function") bell = zuSnowCreateBell(opts.window, function () {
@@ -65078,21 +65017,6 @@ function zuThemeSnowProvider(opts) {
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; } });
             if (!interaction.mount()) throw new Error("interaction unavailable");
           }
-        },
-        previewAppearance: function (value) {
-          return !!previewScene && !previewScene.signal.aborted && renderer.setAppearance(value);
-        },
-        previewAction: function (action) {
-          if (!previewScene || previewScene.signal.aborted || !renderer) return false;
-          var scene = previewScene.simulation, accepted = false;
-          if (action === "ball") accepted = scene.createBall(0, previewScene.width * (0.25 + scene.snapshot().balls.length / 24)) !== null;
-          else if (action === "snowman") accepted = scene.spawnSnowmanNow ? scene.spawnSnowmanNow(0) : false;
-          else if (action === "blizzard") accepted = scene.triggerBlizzard ? scene.triggerBlizzard() : false;
-          else if (action === "tree-add") accepted = scene.addTree ? scene.addTree() : false;
-          else if (action === "tree-clear") accepted = scene.clearTrees ? scene.clearTrees() : false;
-          else if (action === "plow" && !previewScene.still) accepted = scene.requestPlow("manual", 0);
-          else if (action === "sleigh" && !previewScene.still) accepted = scene.requestSleigh("manual", 0);
-          return accepted && renderer.redraw();
         },
         geometryState: function () { return simulation; },
         
@@ -65158,10 +65082,10 @@ function zuThemeSnowProvider(opts) {
           return resumed;
         },
         dispose: function () {
-          previewScene = null; stopInput();
+          stopInput();
           if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } busyTimer = null; }
           if (renderer) {
-            var budget = !opts.preview && typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
+            var budget = typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
             renderer.dispose();
             if (budget) opts.onBudget(budget);
           }
@@ -73649,7 +73573,6 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
       ".zu-settings label{align-items:flex-start;gap:14px;margin:0;padding:12px 14px;border-radius:0}" +
       ".zu-settings label>span{padding-top:1px}" +
       ".zu-settings label>input{flex:0 0 auto;margin-top:4px}" +
-      ".zu-settings .zu-theme-preview{position:relative;width:100%;aspect-ratio:640/126;overflow:hidden;background:var(--zu-ui-c-input,var(--color-input,transparent));border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;box-sizing:border-box}" +
       ".zu-settings .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}.zu-settings .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}.zu-settings .zu-theme-header .cap{margin:0}.zu-settings .zu-theme-header .pnote{margin:2px 0 0}.zu-settings .zu-settings-card.zu-theme-editor{margin-top:16px;overflow:visible;padding:0 16px;box-sizing:border-box;--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)))}" +
       ".zu-settings .zu-theme-plows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr));gap:8px;min-width:0;border:0;padding:8px 0;margin:0}.zu-settings .zu-theme-plows label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;overflow-wrap:anywhere;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer}.zu-settings .zu-theme-plows label:has(:checked){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}.zu-settings .zu-theme-plows canvas{width:40px;height:32px;pointer-events:none}" +
       ".zu-settings .zu-theme-editor [hidden]{display:none!important}.zu-settings .zu-theme-editor [role=tablist],.zu-settings .zu-theme-editor [role=group]{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0}.zu-settings .zu-theme-editor .zu-theme-actions .pnote{flex:1 1 240px;margin:0;min-height:18px}" +
@@ -83930,128 +83853,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       return !updSeenCovers(seen, fp);
     }
     var zuThemeCenterInstance = null, zuThemeCenterInstanceClient = null;
-    var zuThemePreviewRun = null;
-    var zuThemePreviewOwner = null;
-    function zuThemePreviewLeave() {
-      var owner = zuThemePreviewOwner; zuThemePreviewOwner = null;
-      if (owner) owner.scope.close();
-      zuThemePreviewStop();
-    }
-    function zuThemePreviewEdit(candidate) {
-      var box = panel.querySelector("[data-theme-preview]"), owner = zuThemePreviewOwner;
-      if (owner && owner.box === box) { owner.candidate = candidate; owner.schedule(); return; }
-      zuThemePreviewLeave();
-      if (!box) return;
-      var scope = zuThemeResourceScope(), frame = null, inView = false;
-      function cancel() {
-        if (frame !== null) window.cancelAnimationFrame(frame);
-        frame = null;
-      }
-      function visible() {
-        return owner === zuThemePreviewOwner && inView && box.isConnected && document.visibilityState === "visible" && document.hasFocus();
-      }
-      function schedule() {
-        if (owner !== zuThemePreviewOwner) return;
-        if (!visible()) { cancel(); zuThemePreviewStop(); return; }
-        if (frame === null) frame = window.requestAnimationFrame(function () {
-          frame = null;
-          if (visible()) zuThemePreviewDraft(owner.candidate);
-        });
-      }
-      owner = zuThemePreviewOwner = { box: box, candidate: candidate, scope: scope, schedule: schedule };
-      try {
-        scope.defer(cancel);
-        var observer = new window.IntersectionObserver(function (entries) {
-          var entry = entries[entries.length - 1];
-          if (!entry || entry.target !== box) return;
-          var next = entry.isIntersecting && entry.intersectionRatio > 0;
-          if (next !== inView) { inView = next; schedule(); }
-        }, { threshold: [0, 0.001] });
-        scope.defer(function () { observer.disconnect(); }); observer.observe(box);
-        function blur() { if (owner === zuThemePreviewOwner) { cancel(); zuThemePreviewStop(); } }
-        [[window, "focus", schedule], [window, "blur", blur], [document, "visibilitychange", schedule]].forEach(function (binding) {
-          scope.defer(function () { binding[0].removeEventListener(binding[1], binding[2]); });
-          binding[0].addEventListener(binding[1], binding[2]);
-        });
-      } catch (error) {
-        zuThemePreviewLeave();
-        var note = panel.querySelector("[data-theme-preview-status]");
-        if (note) note.textContent = L("预览暂不可用。", "Preview unavailable.");
-      }
-    }
-    function zuThemePreviewAction(action) {
-      var run = zuThemePreviewRun, note = panel.querySelector("[data-theme-preview-status]");
-      if (!run || !run.provider.previewAction(action)) {
-        if (note) note.textContent = L("预览暂不能执行此操作，请检查开关、动效偏好或场景上限。", "Check scene limits, settings and motion preferences before retrying.");
-      } else if (note) note.textContent = L("仅演示预览，不计入统计。", "Preview only; excluded from statistics.");
-    }
-    function zuThemePreviewStop() {
-      if (!zuThemePreviewRun) return;
-      var run = zuThemePreviewRun; zuThemePreviewRun = null;
-      run.signal.aborted = true;
-      try { run.provider.dispose(); } catch (e) { }
-      run.scope.close();
-    }
-    function zuThemePreviewDraft(candidate) {
-      zuThemePreviewStop();
-      var box = panel.querySelector("[data-theme-preview]"), status = panel.querySelector("[data-theme-preview-status]");
-      if (!box || typeof zuThemeSnowProvider !== "function" || typeof zuThemeResourceScope !== "function") {
-        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
-        return;
-      }
-      var seed = 123456789, scope = zuThemeResourceScope(), signal = { aborted: false }, provider;
-      try {
-        var source = zuThemeSnowProvider({ document: document, window: window, root: box, preview: true,
-          rng: function () { seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; },
-          now: function () { return performance.now(); }, isCurrent: function () { return !signal.aborted; } });
-        provider = source.create();
-        zuThemePreviewRun = { provider: provider, scope: scope, signal: signal };
-        var dark = !!(document.documentElement && document.documentElement.classList.contains("dark"));
-        var dynamic = false;
-        if (candidate.runtime && candidate.runtime.quality !== "eco" && typeof zuThemeEnvAcquire === "function" &&
-            typeof PC4_ENV_FX_SLOT !== "undefined" && PC4_ENV_FX_SLOT && !PC4_ENV_FX_SLOT.holder && typeof MY_GEN === "number") {
-          var lease = zuThemeEnvAcquire("theme.preview", MY_GEN, unavailable);
-          if (lease.ok) { dynamic = true; scope.defer(function () { zuThemeEnvRelease(lease.token); }); }
-        }
-        var host = { visible: true, focused: true, busy: false, reduceMotion: false, appearance: dark ? "dark" : "light",
-          
-
-          viewport: { width: 320, height: 63 }, surfaces: [{ id: "preview", epoch: 1, rect: { x: 0, y: 0, width: 320, height: 63 }, maxDepth: 12 }] };
-        function unavailable() {
-          if (signal.aborted) return;
-          zuThemePreviewStop();
-          if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
-        }
-        var ctx = { signal: signal, generation: 1, host: host, scope: scope, runtime: { quality: dynamic ? candidate.runtime.quality : "eco" },
-          revoke: unavailable, degrade: unavailable };
-        provider.prepare(ctx, candidate.packSettings["builtin.snowtale"], signal);
-        provider.mount(ctx);
-        if (box.setAttribute) box.setAttribute("aria-label", dynamic ? L("场景实时预览", "Live scene preview") : L("场景静态预览", "Static scene preview"));
-        if (typeof MutationObserver === "function" && document.documentElement) {
-          var appearanceObserver = new MutationObserver(function () {
-            if (signal.aborted) return;
-            var nextDark = document.documentElement.classList.contains("dark");
-            if (nextDark !== dark && provider.previewAppearance(nextDark ? "dark" : "light")) dark = nextDark;
-          });
-          scope.defer(function () { appearanceObserver.disconnect(); });
-          appearanceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-        }
-        if (status) status.textContent = dynamic ? L("实时预览；修改仅保存在草稿中。", "Live preview; changes remain in the draft.") :
-          L("静态预览；性能模式为节能，雪橇与自动清扫暂停。", "Static preview; Eco mode pauses the sleigh and automatic plow.");
-        var settings = candidate.packSettings["builtin.snowtale"];
-        if (box.parentElement) ["ball", "plow", "sleigh"].forEach(function (action) {
-          var button = box.parentElement.querySelector('[data-theme-action="' + action + '"]');
-          if (button) button.disabled = action === "ball" ? !settings.snowballs : !dynamic || (action === "sleigh" && !settings.sleigh);
-        });
-      } catch (e) {
-        if (zuThemePreviewRun) zuThemePreviewStop(); else scope.close();
-        if (status) status.textContent = L("预览暂不可用；修改仅保存在草稿中。", "Preview unavailable; changes remain in the draft.");
-      }
-    }
     function zuThemeCenterStop() {
       if (zuThemeCenterInstance) { try { zuThemeCenterInstance.close(); } catch (e) { } }
       zuThemeCenterInstance = null; zuThemeCenterInstanceClient = null;
-      zuThemePreviewLeave();
     }
     function zuThemeCenterStart() {
       
@@ -84065,7 +83869,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuThemeCenterInstance = zuThemeCreateCenter({ root: section, client: zuThemeClient, contract: zuThemeConfigContract(), L: L,
           statistics: typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.statistics : null,
           diagnostics: function () { return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null; },
-          onPreviewDraft: zuThemePreviewEdit, onPreviewAction: zuThemePreviewAction, onPreviewPark: zuThemePreviewLeave, onPreviewDispose: zuThemePreviewLeave,
           isSnowReady: function () { return typeof zuThemeSession !== "undefined" && !!zuThemeSession && zuThemeSession.canSelectSnow(); } });
         zuThemeCenterInstanceClient = zuThemeClient;
         if (!zuThemeCenterInstance.open()) zuThemeCenterStop();

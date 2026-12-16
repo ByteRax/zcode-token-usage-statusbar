@@ -69,10 +69,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     }
     var visibleCovers = Array.prototype.filter.call(covers, function (node) { return !parkedSandbox(node) && visible(node); });
     var covered = visibleCovers.length > 0;
-    var editorVisible = covered && visibleCovers.every(function (node) {
-      return typeof node.matches === "function" && node.matches(".zu-settings.open,.zu-settings-backdrop");
-    }) && visibleCovers.some(function (node) { return node.matches(".zu-settings.open") && !!node.querySelector("[data-theme-preview]"); });
-    return { verified: true, mobile: false, covered: covered, editorVisible: editorVisible, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
+    return { verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
       appearance: doc.documentElement.classList.contains("dark") ? "dark" : "light",
       reduceMotion: win.matchMedia("(prefers-reduced-motion: reduce)").matches !== false, busy: busy !== false,
       /* "garland" was removed on explicit user request (2026-12-14) and must not be advertised. */
@@ -440,9 +437,7 @@ function zuThemeCreateHostReader(opts) {
     try {
       var gate = opts.readGate();
       if (!gate || gate.verified !== true) return fail("unverified_view");
-      if (gate.covered === true || gate.modal === true) {
-        var blocked = fail("covered"); blocked.editorVisible = gate.editorVisible === true; return blocked;
-      }
+      if (gate.covered === true || gate.modal === true) return fail("covered");
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");

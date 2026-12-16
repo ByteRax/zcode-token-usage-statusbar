@@ -158,19 +158,18 @@ test("covered state parks PC4 and does not dispose a foreign slot owner", () => 
   assert.equal(disposed, 1);
 });
 
-test("covered foreground only suspends: the settings preview keeps its lease and no scene is revoked", () => {
+test("covered foreground only suspends: a covered state blocks fresh leases and keeps the holder", () => {
   const slot = { holder: null }, ctx = vm.createContext({ MY_GEN: 7, stale: () => false, PC4_ENV_FX_SLOT: slot });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-env-lease.js"), "utf8"), ctx);
-  ctx.zuThemeEnvSetCovered(7, true, true);
-  assert.equal(ctx.zuThemeEnvAcquire("snow", 7, () => {}).reason, "covered");
-  const preview = ctx.zuThemeEnvAcquire("theme.preview", 7, () => ctx.zuThemeEnvRelease(preview.token));
-  assert.ok(preview.ok); ctx.zuThemeEnvSetCovered(7, true, true); assert.equal(slot.holder, preview.token);
+  const lease = ctx.zuThemeEnvAcquire("theme", 7, () => ctx.zuThemeEnvRelease(lease.token));
+  assert.ok(lease.ok);
+  ctx.zuThemeEnvSetCovered(7, true);
   /* Another modal must not revoke the live scene: the lease survives so uncovering resumes
    * without rebuilding Pixi (the old revoke caused a visible blink on every dialog). */
-  ctx.zuThemeEnvSetCovered(7, true, false); assert.equal(slot.holder, preview.token);
-  assert.equal(ctx.zuThemeEnvAcquire("theme.preview", 7, () => {}).reason, "covered");
+  assert.equal(slot.holder, lease.token);
+  assert.equal(ctx.zuThemeEnvAcquire("snow", 7, () => {}).reason, "covered");
   assert.ok(ctx.zuThemeEnvOwnsSlot()); ctx.zuThemeEnvSetCovered(7, false); assert.equal(ctx.zuThemeEnvOwnsSlot(), true);
-  ctx.zuThemeEnvRelease(preview.token); assert.equal(ctx.zuThemeEnvOwnsSlot(), false);
+  ctx.zuThemeEnvRelease(lease.token); assert.equal(ctx.zuThemeEnvOwnsSlot(), false);
 });
 
 test("covered state keeps the theme lease so the scene survives a modal", () => {
