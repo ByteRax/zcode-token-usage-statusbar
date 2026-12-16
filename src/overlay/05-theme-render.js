@@ -1126,7 +1126,10 @@ function zuThemeCreateRenderer(opts) {
     if (disposed || !active || ticket !== epoch) return;
     frame = null;
     try {
-      if (!Number.isFinite(time) || !visible() || opts.isCurrent() !== true) { fault("host_changed"); return; }
+      /* 2.1 A02-06：hidden（可见性瞬态）→ suspend 保状态；真失效（代际失效/坏帧）才 fault */
+      if (!Number.isFinite(time)) { fault("host_changed"); return; }
+      if (!visible()) { suspend(); return; }
+      if (opts.isCurrent() !== true) { fault("host_changed"); return; }
       var interval = host.busy ? 1000 / 15 : 1000 / 30;
       if (lastDraw === null || time - lastDraw >= interval) {
         var start = opts.now();
@@ -1166,7 +1169,9 @@ function zuThemeCreateRenderer(opts) {
       ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no context");
       opts.scope.defer(dispose);
-      var visibility = function () { if (opts.document.visibilityState !== "visible") fault("host_changed"); };
+      /* 2.1 A02-06：hidden 与 Pixi 后端对齐为 suspend（pause 保状态，恢复走既有 reconcile→
+       * provider.resume 链），不再 fault("host_changed") 整组 revoke＋重挂。pagehide（真离开）维持 fault。 */
+      var visibility = function () { if (opts.document.visibilityState !== "visible") suspend(); };
       var pagehide = function () { fault("host_changed"); };
       bindings.push([opts.document, "visibilitychange", visibility]);
       opts.document.addEventListener("visibilitychange", visibility);

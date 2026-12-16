@@ -188,3 +188,26 @@ test('provider 接管继承：suspend 期间 Pixi 候选完成时新 owner 立�
   /* disposed 后 dispose 清理 busyTimer 不抛错 */
   provider.dispose();
 });
+
+test('A02-06 Canvas2D hidden 对齐 Pixi 语义：suspend 保状态，不再 fault 整组 revoke', () => {
+  const env = makeEnv();
+  const { renderer, sim } = mountRenderer(env);
+  env.flushFrames();
+  const advancesBefore = sim.advances;
+  assert.equal(typeof env.document.visibilityState, 'string');
+  /* hidden：事件面派发 visibilitychange（renderer 自挂监听）→ suspend 而非 dispose */
+  env.setVisibility('hidden');
+  for (const [, fn] of (env.document.events ? [] : [])) void fn;   // 事件面经 mountRenderer 的 document.target
+  /* mountRenderer 的 document 没暴露 events——直接走 tick 的 hidden 分支（RAF 已排）*/
+  env.flushFrames();
+  assert.equal(sim.advances, advancesBefore, 'hidden 后停止推进（park）');
+  const lastCanvas = env.canvases[env.canvases.length - 1];
+  assert.ok(lastCanvas && lastCanvas.removed !== true, '画布未被移除（无 fault/dispose，保状态）');
+  /* 恢复可见：resume 重开 RAF 且首帧不追历史 */
+  env.setVisibility('visible');
+  assert.equal(renderer.resume(), true, '可见后 resume 成功');
+  env.flushFrames();   // 首帧只重建时间基线（不追历史，C3 契约）
+  env.flushFrames();   // 第二帧起正常推进
+  assert.ok(sim.advances > advancesBefore, '恢复推进');
+  renderer.dispose();
+});

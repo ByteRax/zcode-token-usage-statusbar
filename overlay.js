@@ -64077,7 +64077,10 @@ function zuThemeCreateRenderer(opts) {
     if (disposed || !active || ticket !== epoch) return;
     frame = null;
     try {
-      if (!Number.isFinite(time) || !visible() || opts.isCurrent() !== true) { fault("host_changed"); return; }
+       
+      if (!Number.isFinite(time)) { fault("host_changed"); return; }
+      if (!visible()) { suspend(); return; }
+      if (opts.isCurrent() !== true) { fault("host_changed"); return; }
       var interval = host.busy ? 1000 / 15 : 1000 / 30;
       if (lastDraw === null || time - lastDraw >= interval) {
         var start = opts.now();
@@ -64117,7 +64120,9 @@ function zuThemeCreateRenderer(opts) {
       ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no context");
       opts.scope.defer(dispose);
-      var visibility = function () { if (opts.document.visibilityState !== "visible") fault("host_changed"); };
+      
+
+      var visibility = function () { if (opts.document.visibilityState !== "visible") suspend(); };
       var pagehide = function () { fault("host_changed"); };
       bindings.push([opts.document, "visibilitychange", visibility]);
       opts.document.addEventListener("visibilitychange", visibility);
