@@ -368,5 +368,6 @@ function zuThemeCreateCenter(opts) {
     if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
     return true;
   }
-  return { open: open, close: close, rebind: rebind, sync: sync };
+  /* v802: refresh 与 sync 同体——就绪跃迁(首份配置落地)时由 capabilityChanged 调用的轻量重同步,不动草稿。 */
+  return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync };
 }

@@ -849,6 +849,30 @@ test("theme client accepts monotonic snapshots, preserves conflicts and cleans u
   assert.equal(client.snapshot(), null);
 });
 
+test("theme client broadcasts the ready transition once on the first accepted doc only", () => {
+  const contract = core.zuThemeConfigContract(), callbacks = {}, sent = [], target = {};
+  let seq = 0;
+  const client = core.zuThemeCreateClient({ contract, target, isAvailable: () => true, request(action, body, callback) {
+    const id = String(++seq); callbacks[id] = callback; sent.push({ action, id }); return id;
+  } });
+  const capabilityNotices = [];
+  const live = core.zuThemeNotifyCapability;
+  core.zuThemeNotifyCapability = function () { capabilityNotices.push(capabilityNotices.length); };
+  try {
+    client.start();
+    assert.equal(sent[0].action, "theme-get");
+    const doc = contract.defaults();
+    callbacks[sent[0].id]({ ok: true, doc });
+    assert.deepEqual(capabilityNotices, [0]);   // 首份落地广播一次(v802 就绪跃迁)
+    target.__zusageThemeSnapshot(JSON.parse(JSON.stringify(doc)));   // 同 revision 重复不广播
+    const newer = JSON.parse(JSON.stringify(doc)); newer.revision = 1;
+    target.__zusageThemeSnapshot(newer);                             // 后续 revision 只更新数据
+    assert.equal(client.snapshot().revision, 1);
+    assert.deepEqual(capabilityNotices, [0]);
+  } finally { core.zuThemeNotifyCapability = live; }
+  client.dispose();
+});
+
 test("theme client does not issue requests to an old loader", () => {
   const target = {}, calls = [], results = [];
   const client = core.zuThemeCreateClient({ contract: core.zuThemeConfigContract(), target,
