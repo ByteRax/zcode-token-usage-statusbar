@@ -299,6 +299,10 @@
     .curve-points { width: 100%; border-collapse: collapse; }
     .curve-points th, .curve-points td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--mkt-border); font-weight: 500; }
     .curve-points th:first-child, .curve-points td:first-child { text-align: left; }
+    /* A6b-R3-P2-1：数据中心宽表（龙虎榜 16 列）在容器内横向滚动——列不被挤压成一字一行，
+     * 右端列可达；小表仍占满容器宽。 */
+    [data-dc-table] { overflow-x: auto; }
+    [data-dc-table] .curve-points { width: max-content; min-width: 100%; }
     html[data-layout="narrow"] .heatmap { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     html[data-layout="narrow"] .event { grid-template-columns: 44px minmax(0, 1fr) 28px; }
     html[data-layout="narrow"] .event-data { grid-column: 2; grid-row: 2; }

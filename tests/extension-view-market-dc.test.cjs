@@ -7,6 +7,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { loadMarketView } = require("./helpers/market-view-harness.cjs");
 
 const T0 = 1764800000000;
@@ -170,6 +172,13 @@ test("[DC-02] date defaults from the snapshot, is changeable, and clearing it on
 });
 
 /* ============================ 表格：列按 rows 字段，缺词条原样显示 ============================ */
+test("[DC-R3] 宽表横向滚动在位（R3-P2-1）：[data-dc-table] 包裹 overflow-x + 表 max-content，右端列可达", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar", "extension-view-market.js"), "utf8");
+  assert.ok(src.includes("[data-dc-table] { overflow-x: auto; }"), "包裹层横向滚动规则在位");
+  assert.ok(src.includes("[data-dc-table] .curve-points { width: max-content; min-width: 100%; }"), "表按内容取宽（列不挤压）且小表占满");
+  assert.ok(src.includes('box.setAttribute("data-dc-table", "")'), "dc 表包裹属性在位");
+});
+
 test("[DC-03] table columns follow the rows fields; unknown field names stay raw; nulls show as em dash", async () => {
   const v = await boot();
   await gotoDc(v);
