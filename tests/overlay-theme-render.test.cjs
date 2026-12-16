@@ -277,13 +277,14 @@ test("pagehide synchronously removes the canvas and pending frame while unfocuse
   assert.equal(f.document.events.size, 0);
 });
 
-test("hidden pages and partial listener failures release renderer resources", () => {
+test("hidden pages suspend (A02-06: pause 保状态) and partial listener failures release renderer resources", () => {
   const hidden = fixture();
   assert.equal(hidden.renderer.mount(hidden.host), true);
   hidden.document.visibilityState = "hidden";
   hidden.document.events.get("visibilitychange")();
-  assert.equal(hidden.frames.size, 0);
-  assert.equal(hidden.root.children.length, 0);
+  assert.equal(hidden.frames.size, 0, "hidden 停 RAF");
+  assert.equal(hidden.root.children.length, 1, "画布保留（suspend 保状态，旧契约为 fault→dispose 移除）");
+  assert.ok(hidden.renderer.resume !== undefined && hidden.renderer.suspend !== undefined, "可经 resume 链恢复");
   const failed = fixture();
   failed.win.addEventListener = function (type, fn) { this.events.set(type, fn); throw new Error("registration failed"); };
   assert.equal(failed.renderer.mount(failed.host), false);
