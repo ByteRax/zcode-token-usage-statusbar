@@ -985,6 +985,7 @@ function zuSnowCreateSimulation(opts) {
         for (var i = 0; i < piles.length && trees.length < 4; i++) {
           var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
           if (span < 20 || s.baseY < 20 || s.baseY > height) continue;
+          if (surfaceRoles[i] === "capsule") continue;   /* 胶囊微表面=芯片顶，自动落树会盖住芯片（用户报告 2026-12-16） */
           if (buddiesEnabled && span < 44 && piles.some(function (p, pi) { return ranges[pi].x1 - ranges[pi].x0 >= 80; })) continue;
           var positions;
           if (buddiesEnabled && ledges[i] && span >= 160) {
@@ -1814,6 +1815,7 @@ function zuSnowCreateSimulation(opts) {
     for (var i = 0; i < piles.length && trees.length < 12; i++) {
       var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
       if (span < 44 || s.baseY < 20 || s.baseY > height) continue;
+      if (surfaceRoles[i] === "capsule") continue;   /* 同 configureTrees：芯片顶不自动落树 */
       if (trees.filter(function (t) { return t.region === i; }).length >= 3) continue;
       var tx = null;
       for (var attempt = 0; attempt < 8; attempt++) {
@@ -1880,6 +1882,33 @@ function zuSnowCreateSimulation(opts) {
     }
     return true;
   }
+  /* 圣诞树拖拽（用户要求 2026-12-16：树有时盖住芯片，要能拖走）。命中盒与 tapTree 同款
+   * （±28·scale，冠高 80·scale）；拖动沿本表面 support 范围水平移动，x 钳在 ±9 内缩，
+   * baseY 跟随新位置的雪面；与同表面其他树干保持 ≥24px，重叠时树停在最后合法位置。 */
+  var draggedTree = null;
+  function grabTreeAt(x, y) {
+    if (!treeConfig.enabled || treeDrop) return null;
+    for (var i = 0; i < trees.length; i++) {
+      var tr = trees[i], sc = tr.scale || 0.84;
+      if (tr.removingT !== undefined) continue;
+      if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
+        draggedTree = { id: tr.id };
+        return tr.id;
+      }
+    }
+    return null;
+  }
+  function dragTree(id, x) {
+    var tr = trees.find(function (item) { return item.id === id; });
+    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x)) return false;
+    var r = ranges[tr.region];
+    var nx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, x));
+    if (trees.some(function (t) { return t !== tr && t.region === tr.region && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) return false;
+    tr.x = nx;
+    tr.baseY = piles[tr.region].floorAt(nx);
+    return true;
+  }
+  function releaseTree() { var had = draggedTree !== null; draggedTree = null; return had; }
   function tapTree(x, y) {
     for (var i = 0; i < trees.length; i++) {
       var tr = trees[i], sc = tr.scale || 0.84;
@@ -2985,7 +3014,7 @@ function zuSnowCreateSimulation(opts) {
     flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
     clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
-    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null;
+    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null; draggedTree = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
     nextLayer = 0; seeded = false; occupancyDirty = true;
     return true;
@@ -3057,7 +3086,7 @@ function zuSnowCreateSimulation(opts) {
       var pick = random();
       return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
     },
-    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
     requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,

@@ -64515,8 +64515,15 @@ function zuSnowCreateBell(win, allowed) {
 }
  
 function zuSnowCreateInput(opts) {
-  var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
+  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, disposed = false, mounted = false, unwatch = null;
   var suspended = false, surfaces = opts.surfaces;
+  function endTreeDrag() {
+    if (!treeDrag) return;
+    treeDrag = null;
+    if (typeof opts.simulation.releaseTree === "function") {
+      try { opts.simulation.releaseTree(); } catch (e) { }
+    }
+  }
   function endBuddyDrag() {
     if (!buddyDrag) return;
     buddyDrag = null;
@@ -64559,7 +64566,7 @@ function zuSnowCreateInput(opts) {
   }
    
   function teardown() {
-    end(false); endBuddyDrag();
+    end(false); endBuddyDrag(); endTreeDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -64612,9 +64619,24 @@ function zuSnowCreateInput(opts) {
             if (event.cancelable) event.preventDefault();
             return;
           }
+           
+          if (typeof opts.simulation.grabTreeAt === "function") {
+            var tid = opts.simulation.grabTreeAt(x, y);
+            if (tid !== null) {
+              treeDrag = { id: tid, pointer: event.pointerId, x0: x, t0: event.timeStamp || 0, moved: false };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
         });
         listen(opts.document, "pointermove", function (event) {
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer || !allowed() || !Number.isFinite(event.clientX)) return;
+            if (Math.abs(event.clientX - treeDrag.x0) > 5) treeDrag.moved = true;
+            if (typeof opts.simulation.dragTree === "function") opts.simulation.dragTree(treeDrag.id, event.clientX);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var t = event.timeStamp || 0, dt = buddyDrag.lastT ? Math.max(0.008, (t - buddyDrag.lastT) / 1000) : 1 / 60;
@@ -64622,11 +64644,26 @@ function zuSnowCreateInput(opts) {
           opts.simulation.dragBuddy(event.clientX, event.clientY, dt);
         });
         listen(opts.document, "pointerup", function (event) {
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer) return;
+            var drag = treeDrag; treeDrag = null;
+            if (typeof opts.simulation.releaseTree === "function") opts.simulation.releaseTree();
+             
+            if (!drag.moved && (!event.timeStamp || event.timeStamp - drag.t0 < 600) &&
+                typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(event.clientX, event.clientY);
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy(event.clientX, event.clientY);
         });
         listen(opts.document, "pointercancel", function (event) {
+          if (treeDrag) {
+            if (event.pointerId !== treeDrag.pointer) return;
+            treeDrag = null;
+            if (typeof opts.simulation.releaseTree === "function") opts.simulation.releaseTree();
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy();
@@ -64761,8 +64798,8 @@ function zuSnowCreateInput(opts) {
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); } });
     }
   }
   
@@ -64792,7 +64829,7 @@ function zuSnowCreateInput(opts) {
   }
   function suspend() {
     suspended = true;
-    end(false); endBuddyDrag();
+    end(false); endBuddyDrag(); endTreeDrag();
     
 
     handles.forEach(function (node) { node.__zuHiddenBeforeSuspend = node.hidden; node.hidden = true; });
@@ -66082,6 +66119,7 @@ function zuSnowCreateSimulation(opts) {
         for (var i = 0; i < piles.length && trees.length < 4; i++) {
           var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
           if (span < 20 || s.baseY < 20 || s.baseY > height) continue;
+          if (surfaceRoles[i] === "capsule") continue;    
           if (buddiesEnabled && span < 44 && piles.some(function (p, pi) { return ranges[pi].x1 - ranges[pi].x0 >= 80; })) continue;
           var positions;
           if (buddiesEnabled && ledges[i] && span >= 160) {
@@ -66911,6 +66949,7 @@ function zuSnowCreateSimulation(opts) {
     for (var i = 0; i < piles.length && trees.length < 12; i++) {
       var s = piles[i].snapshot(), r = ranges[i], span = r.x1 - r.x0;
       if (span < 44 || s.baseY < 20 || s.baseY > height) continue;
+      if (surfaceRoles[i] === "capsule") continue;    
       if (trees.filter(function (t) { return t.region === i; }).length >= 3) continue;
       var tx = null;
       for (var attempt = 0; attempt < 8; attempt++) {
@@ -66977,6 +67016,33 @@ function zuSnowCreateSimulation(opts) {
     }
     return true;
   }
+  
+
+
+  var draggedTree = null;
+  function grabTreeAt(x, y) {
+    if (!treeConfig.enabled || treeDrop) return null;
+    for (var i = 0; i < trees.length; i++) {
+      var tr = trees[i], sc = tr.scale || 0.84;
+      if (tr.removingT !== undefined) continue;
+      if (Math.abs(x - tr.x) <= 28 * sc && y <= tr.baseY + 8 && y >= tr.baseY - 80 * sc) {
+        draggedTree = { id: tr.id };
+        return tr.id;
+      }
+    }
+    return null;
+  }
+  function dragTree(id, x) {
+    var tr = trees.find(function (item) { return item.id === id; });
+    if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x)) return false;
+    var r = ranges[tr.region];
+    var nx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, x));
+    if (trees.some(function (t) { return t !== tr && t.region === tr.region && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) return false;
+    tr.x = nx;
+    tr.baseY = piles[tr.region].floorAt(nx);
+    return true;
+  }
+  function releaseTree() { var had = draggedTree !== null; draggedTree = null; return had; }
   function tapTree(x, y) {
     for (var i = 0; i < trees.length; i++) {
       var tr = trees[i], sc = tr.scale || 0.84;
@@ -68082,7 +68148,7 @@ function zuSnowCreateSimulation(opts) {
     flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
     clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
-    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null;
+    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null; draggedTree = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
     nextLayer = 0; seeded = false; occupancyDirty = true;
     return true;
@@ -68154,7 +68220,7 @@ function zuSnowCreateSimulation(opts) {
       var pick = random();
       return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
     },
-    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
     requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,
