@@ -25,6 +25,7 @@ src/theme-engine/vendor/pixi.js/8.23.0/，预打好的 rax-pixi.iife.js（esbuil
 """
 import hashlib
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -128,39 +129,45 @@ def verify_vendor():
 def _rebuild_pixi_iife():
     """显式 vendor 重建（授权环境）：npx esbuild 打包到临时文件，SHA-256 与钉值一致才原子落位。
 
-    输出字节与钉值不一致时不覆盖现有 IIFE、不更新 SHA256SUMS——重钉属于人工决策。"""
-    if not PIXI_MJS.is_file():
-        raise FileNotFoundError(f"vendored PixiJS 缺失: {PIXI_MJS}")
-    if not PIXI_SUMS.is_file():
-        raise FileNotFoundError(f"vendor 校验清单缺失: {PIXI_SUMS}")
+    复审 F1：入口与输出都用唯一临时名（mkstemp，fd 立即关闭），绝不触碰预存在的
+    `_entry.mjs` 等同名文件；写入前先验输入摘要（verify_vendor）；失败只清理自己
+    创建的文件，保留旧 IIFE；输出与钉值不一致时不覆盖、不更新 SHA256SUMS——重钉
+    属于人工决策。并发两次重建互不清理对方的临时文件（名字唯一）。"""
+    sums0 = _pinned_sums()   # 输入摘要先验（pixi.min.mjs 与钉值一致；当前 IIFE 本来就是待替换的旧字节，不在校验范围）
+    in_want = sums0.get("pixi.min.mjs")
+    if not in_want:
+        raise ValueError("SHA256SUMS 缺少 pixi.min.mjs 的钉值")
+    if not PIXI_MJS.is_file() or hashlib.sha256(PIXI_MJS.read_bytes()).hexdigest() != in_want:
+        raise ValueError("输入 pixi.min.mjs 缺失或摘要与钉值不符；拒绝在未验证的输入上重建")
     npx = shutil.which("npx")
     if not npx:
         raise FileNotFoundError("本机无 npx，无法重建 rax-pixi.iife.js；请从带该文件的检出同步")
-    sums = _pinned_sums()
-    want = sums.get("rax-pixi.iife.js")
+    want = sums0.get("rax-pixi.iife.js")
     if not want:
         raise ValueError("SHA256SUMS 缺少 rax-pixi.iife.js 的钉值")
-    entry = VENDOR / "_entry.mjs"
-    entry.write_text('export * from "./pixi.min.mjs";\n', encoding="utf-8")
+    fd_in, entry_name = tempfile.mkstemp(dir=VENDOR, prefix=".entry.", suffix=".mjs")
+    os.close(fd_in)   # 入口内容由 write_text 写入；mkstemp 的描述符必须立即关闭（F1 零泄漏）
+    entry = Path(entry_name)
+    fd_out, out_name = tempfile.mkstemp(dir=VENDOR, prefix=".rax-pixi.iife.", suffix=".tmp")
+    os.close(fd_out)
+    tmp_path = Path(out_name)
+    mine = (entry, tmp_path)
     try:
-        fd, tmp_name = tempfile.mkstemp(dir=VENDOR, prefix=".rax-pixi.iife.", suffix=".tmp")
-        tmp_path = Path(tmp_name)
-        try:
-            subprocess.run([npx, "-y", "esbuild@0.28.2", str(entry), "--bundle", "--format=iife", "--global-name=RaxPixi",
-                            "--minify", "--legal-comments=none", f"--outfile={tmp_path}"], check=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            got = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
-            if got != want:
-                raise ValueError(
-                    f"重建产物 SHA-256 与钉值不一致（want {want}, got {got}）；"
-                    "未覆盖现有 rax-pixi.iife.js。esbuild 版本/输入变化时须人工复核后重钉 SHA256SUMS"
-                )
-            tmp_path.replace(PIXI_IIFE)
-            print(f"rax-pixi.iife.js 重建完成并校验通过（{got[:16]}…）")
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        entry.write_text('export * from "./pixi.min.mjs";\n', encoding="utf-8")
+        subprocess.run([npx, "-y", "esbuild@0.28.2", str(entry), "--bundle", "--format=iife", "--global-name=RaxPixi",
+                        "--minify", "--legal-comments=none", f"--outfile={tmp_path}"], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        got = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
+        if got != want:
+            raise ValueError(
+                f"重建产物 SHA-256 与钉值不一致（want {want}, got {got}）；"
+                "未覆盖现有 rax-pixi.iife.js。esbuild 版本/输入变化时须人工复核后重钉 SHA256SUMS"
+            )
+        tmp_path.replace(PIXI_IIFE)
+        print(f"rax-pixi.iife.js 重建完成并校验通过（{got[:16]}…）")
     finally:
-        entry.unlink(missing_ok=True)
+        for item in mine:
+            item.unlink(missing_ok=True)
 
 
 def _license_header(pixi_license_text: str) -> str:

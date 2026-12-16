@@ -8,7 +8,9 @@ function zuThemeCreateHostWatch(opts) {
    * increases were synced before, and only once at start(): a React remount that swaps
    * these elements left the old detached nodes observed (strong refs, no callbacks) and
    * the new nodes blind. Structure marks now re-sync; detached entries are pruned. */
+  var structureResyncPending = false;
   function syncResizeTargets() {
+    structureResyncPending = false;
     if (!resize) return;
     for (var ri = 0; ri < roots.length; ri++) {
       var rNode = roots[ri];
@@ -114,6 +116,7 @@ function zuThemeCreateHostWatch(opts) {
   function mark(reason, structural) {
     if (!started || disposed) return;
     if (structural && reason === "structure") {
+      structureResyncPending = true;   // B2：React 单次替换未必进节流窗口——rAF 读路径按标志补 resync
       if (throttleAbsorb(reason, "structure")) {
         try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
         return;
@@ -140,7 +143,7 @@ function zuThemeCreateHostWatch(opts) {
         if (ticket !== frameEpoch) return;
         frame = null;
         if (!started || disposed || doc.visibilityState !== "visible") return;
-        try { pruneResizeTargets(); } catch (e) { }
+        try { pruneResizeTargets(); if (structureResyncPending) syncResizeTargets(); } catch (e) { }
         if (roots.some(function (root, index) {
           if (root.isConnected !== true) return true;
           var parent = root.parentElement, chain = ancestry[index];

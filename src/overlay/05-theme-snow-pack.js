@@ -104,12 +104,18 @@ function zuThemeSnowProvider(opts) {
             if (typeof zuThemeCreateEngineRenderer !== "function") return null;
             var pendingPixi = zuThemeCreateEngineRenderer(engineRendererArgs());
             if (!pendingPixi) return null;
+            pendingPixi.__zuMountedHost = candidateHost;   /* 记录候选实际挂载的快照（C1） */
             Promise.resolve().then(function () { return pendingPixi.mount(candidateHost); }).then(function (ok) {
               if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
               var old = renderer;
               renderer = pendingPixi;
               try { old.dispose(); } catch (e) { }
               if (suspended) { try { pendingPixi.suspend(); } catch (e) { } }
+              /* C1：挂载期间宿主可能已热迁移（硬区/视口/外观）——提交时把最新 verified 快照同步进场景，
+               * 不让接管携带发起时的旧 revision。 */
+              if (currentHost && currentHost !== pendingPixi.__zuMountedHost && typeof pendingPixi.updateHost === "function") {
+                try { pendingPixi.updateHost(currentHost); } catch (e) { }
+              }
               /* The interim Canvas2D canvas can outlive a remount race; never leave two
                * stacked theme canvases. Keep exactly one live canvas per owned layer. */
               try {
@@ -210,10 +216,12 @@ function zuThemeSnowProvider(opts) {
             }, 250);
           }
           currentHost = Object.assign({}, nextHost, { reduceMotion: nextHost.budgetLimited === true });
-          if (typeof renderer.updateHost === "function") renderer.updateHost(currentHost);
-          else if (typeof renderer.setAppearance === "function") renderer.setAppearance(nextHost.appearance);
+          /* C4：后端拒绝（返回 false）时不得谎报成功——受控降级路径由调用方接手。 */
+          var visualOk = true;
+          if (typeof renderer.updateHost === "function") visualOk = renderer.updateHost(currentHost) !== false;
+          else if (typeof renderer.setAppearance === "function") visualOk = renderer.setAppearance(nextHost.appearance) !== false;
           if (interaction && typeof interaction.updateSurfaces === "function") interaction.updateSurfaces(nextHost.surfaces);
-          return true;
+          return visualOk;
         },
         diagnostics: function () {
           if (!renderer) return null;
@@ -234,10 +242,12 @@ function zuThemeSnowProvider(opts) {
         },
         resume: function () {
           suspended = false;
-          if (renderer && typeof renderer.resume === "function") renderer.resume();
-          else if (renderer && typeof renderer.redraw === "function") renderer.redraw();
+          /* C4：后端拒绝恢复时如实返回 false（调用方进入受控降级），不谎报已恢复。 */
+          var resumed = true;
+          if (renderer && typeof renderer.resume === "function") resumed = renderer.resume() !== false;
+          else if (renderer && typeof renderer.redraw === "function") resumed = renderer.redraw() !== false;
           if (interaction && typeof interaction.resume === "function") interaction.resume();
-          return true;
+          return resumed;
         },
         dispose: function () {
           previewScene = null; stopInput();

@@ -3386,6 +3386,7 @@ function raxCreateEventBus() {
 function raxCreateQuality(opts) {
   var levels = ["off", "low", "medium", "high", "ultra"], current = opts.level || "medium";
   var longFrames = 0, goodFrames = 0, degraded = false, tierIndex = levels.indexOf(current);
+  var recoverTargetIndex = tierIndex;    
   var config = opts.tiers || {};
   function clamp(i) { return Math.max(0, Math.min(levels.length - 1, i)); }
   function set(level, reason) {
@@ -3405,14 +3406,21 @@ function raxCreateQuality(opts) {
     observe: function (frameMs) {
       if (!Number.isFinite(frameMs) || current === "off") return;
       if (frameMs > 50) { longFrames++; goodFrames = 0; } else { goodFrames++; longFrames = Math.max(0, longFrames - 1); }
-      
+       
+      if (longFrames >= 3 && tierIndex > 1) {
+        if (!degraded) recoverTargetIndex = tierIndex;    
+        degraded = true; longFrames = 0;
+        set(levels[clamp(tierIndex - 1)], "budget_long_frame");
+      } else if (degraded && goodFrames >= 180) {
+        
 
-
-      if (longFrames >= 3 && tierIndex > 1) { degraded = true; longFrames = 0; set(levels[clamp(tierIndex - 1)], "budget_long_frame"); }
-      else if (degraded && goodFrames >= 180 && tierIndex < levels.length - 1) { degraded = false; set(levels[clamp(tierIndex + 1)], "recovered"); }
+        goodFrames = 0;
+        if (tierIndex < recoverTargetIndex) set(levels[clamp(tierIndex + 1)], "recovered");
+        if (tierIndex >= recoverTargetIndex) { degraded = false; recoverTargetIndex = tierIndex; }
+      }
     },
     set: set,
-    reset: function (level) { longFrames = 0; goodFrames = 0; degraded = false; tierIndex = clamp(levels.indexOf(level || current)); current = levels[tierIndex]; }
+    reset: function (level) { longFrames = 0; goodFrames = 0; degraded = false; tierIndex = clamp(levels.indexOf(level || current)); current = levels[tierIndex]; recoverTargetIndex = tierIndex; }
   };
 }
  
@@ -3456,7 +3464,7 @@ function raxCreateFxRuntime(opts) {
     motion = raxCreateMotion(), events = raxCreateEventBus();
   var renderer = null, canvasFallback = null, resize = null, visibility = null, clock = null;
   var state = "created", paused = false, hidden = false, disposed = false, scene = null, theme = null;
-  var status = { renderer: "none", frames: 0, degraded: false, contextLost: 0 };
+  var status = { renderer: "none", frames: 0, degraded: false, contextLost: 0, contextLostNow: false, contextRestored: 0, lastContextReason: null };
   function makeClock() {
     return raxCreateClock({ window: win, fixedStep: opts.fixedStep || 1 / 60, maxSteps: 4,
       onSim: function (dt, t) {
@@ -3483,8 +3491,9 @@ function raxCreateFxRuntime(opts) {
     if (Pixi) {
       renderer = raxCreatePixiRenderer({ Pixi: Pixi, window: win, document: doc, root: root,
         dpr: win.devicePixelRatio || 1, width: root.clientWidth || win.innerWidth, height: root.clientHeight || win.innerHeight,
-        onContextLost: function () { status.contextLost++; events.emit("contextlost"); },
+        onContextLost: function () { status.contextLost++; status.contextLostNow = true; status.lastContextReason = "webglcontextlost"; events.emit("contextlost"); },
         onContextRestored: function () {
+          status.contextLostNow = false; status.contextRestored = (status.contextRestored || 0) + 1; status.lastContextReason = "webglcontextrestored";
           if (scene && typeof scene.onContextRestored === "function") scene.onContextRestored();
           events.emit("contextrestored");
         } });
@@ -3531,7 +3540,9 @@ function raxCreateFxRuntime(opts) {
     pause: function (reason) { paused = true; if (clock) clock.stop(); events.emit("pause", reason || "user"); },
     resume: function (reason) { paused = false; if (clock && !hidden && state === "ready") { clock.park(); clock.start(); } events.emit("resume", reason || "user"); },
     getStatus: function () { return { state: state, renderer: status.renderer, quality: quality.level, paused: paused, hidden: hidden, frames: status.frames, lastError: status.lastError || null,
-      degraded: status.degraded, contextLost: status.contextLost, activeTracks: motion.active, budget: quality.budget("particles", 0) }; },
+      degraded: status.degraded, contextLost: status.contextLost, contextLostNow: status.contextLostNow === true,
+        contextRestored: status.contextRestored || 0, lastContextReason: status.lastContextReason || null,
+        activeTracks: motion.active, budget: quality.budget("particles", 0) }; },
     get events() { return events; },
     get motion() { return motion; },
     get quality() { return quality; },
@@ -3696,10 +3707,24 @@ function raxCreatePixiRenderer(opts) {
 
 
   var PIXEL_BUDGET = 2000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
+  
+
+
   function pickResolution(width, height, dpr) {
-    var area = Math.max(1, width * height);
-    return Math.max(RES_FLOOR, Math.min(2, dpr || 1,
-      Math.sqrt(PIXEL_BUDGET / area), DIMENSION_LIMIT / Math.max(1, width), DIMENSION_LIMIT / Math.max(1, height)));
+    var w = Math.max(1, width), h = Math.max(1, height);
+    var area = w * h;
+    var candidate = Math.max(RES_FLOOR, Math.min(2, dpr || 1,
+      Math.sqrt(PIXEL_BUDGET / area), DIMENSION_LIMIT / w, DIMENSION_LIMIT / h));
+    var r = candidate;
+    
+
+    var hardFloor = 0.1;
+    for (var step = 0; step < 160; step++) {
+      if (Math.ceil(w * r) * Math.ceil(h * r) <= PIXEL_BUDGET && Math.ceil(w * r) <= DIMENSION_LIMIT && Math.ceil(h * r) <= DIMENSION_LIMIT) return r;
+      r -= Math.max(candidate * 0.0104, 0.001);
+      if (r <= hardFloor) return hardFloor;
+    }
+    return hardFloor;
   }
   function texture(key, width, height, draw) {
     if (textureCache[key]) return textureCache[key];

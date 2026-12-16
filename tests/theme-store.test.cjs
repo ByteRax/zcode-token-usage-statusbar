@@ -134,9 +134,12 @@ test("statistics admit a 129th writer without allowing evicted first batches to 
   assert.equal((await store.stats(batch(0))).error, "expired_source");
   await store.stats(null, true);
   assert.equal((await store.stats(batch(0))).error, "expired_source");
+  /* E4（清空代际，Theme Engine 2.0 复审采纳的新契约）：clear 清 sources＋generation++——
+   * 清空后旧身份作废（上方 expired_source 断言），下一个合法准入从空表重新开始；
+   * 旧契约「clear 保留 sources、迟到已知批次复活计数」随本策略废止。 */
   const next = { ...batch(129), generation: (await store.stats()).generation };
   assert.equal((await store.stats(next)).total.landedFlakes, 1);
-  assert.equal(Object.keys(JSON.parse(fs.readFileSync(file)).sources).length, 128);
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(file)).sources).length, 1);
 });
 
 test("strict parser rejects duplicate and dangerous keys, including escaped spellings", () => {

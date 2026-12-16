@@ -10,10 +10,24 @@ function raxCreatePixiRenderer(opts) {
    * a 4K/5K workspace can never allocate an unbounded framebuffer; 0.25 is the floor where
    * the scene still renders coherently (snow field reads fine, actors stay recognizable). */
   var PIXEL_BUDGET = 2000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
+  /* 复审 D2/D3：按实际后端取整核算——Pixi 的 CanvasSource 对背板用 **ceil**（w*r 向上取整），
+   * 浮点面积解在 4K/8K 上会取整出 2,001,046/2,073,600 这类超标背板。求解校验与后端同口径：
+   * ceil(w*r)*ceil(h*r) ≤ 预算，从浮点候选向下细步收敛（步长 ~1%，最多 96 步，兜底 RES_FLOOR）。 */
   function pickResolution(width, height, dpr) {
-    var area = Math.max(1, width * height);
-    return Math.max(RES_FLOOR, Math.min(2, dpr || 1,
-      Math.sqrt(PIXEL_BUDGET / area), DIMENSION_LIMIT / Math.max(1, width), DIMENSION_LIMIT / Math.max(1, height)));
+    var w = Math.max(1, width), h = Math.max(1, height);
+    var area = w * h;
+    var candidate = Math.max(RES_FLOOR, Math.min(2, dpr || 1,
+      Math.sqrt(PIXEL_BUDGET / area), DIMENSION_LIMIT / w, DIMENSION_LIMIT / h));
+    var r = candidate;
+    /* D3：0.25 的质量下限只是指引——8K 级 CSS 视口在 0.25 仍会取整出 2,073,600 超预算。
+     * 预算是硬门：越过下限继续收敛（硬下限 0.1，画面已足够连续），直到第一个合法整数解。 */
+    var hardFloor = 0.1;
+    for (var step = 0; step < 160; step++) {
+      if (Math.ceil(w * r) * Math.ceil(h * r) <= PIXEL_BUDGET && Math.ceil(w * r) <= DIMENSION_LIMIT && Math.ceil(h * r) <= DIMENSION_LIMIT) return r;
+      r -= Math.max(candidate * 0.0104, 0.001);
+      if (r <= hardFloor) return hardFloor;
+    }
+    return hardFloor;
   }
   function texture(key, width, height, draw) {
     if (textureCache[key]) return textureCache[key];

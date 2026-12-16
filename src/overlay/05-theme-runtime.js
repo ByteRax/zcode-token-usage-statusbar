@@ -84,7 +84,10 @@ function zuThemeRuntime(opts) {
       if (active.config !== configSignature) return false;
       /* Lease-affecting fields still need a full reconcile (interaction channel may be acquired
        * or released; the provider must be remounted with the correct leases). */
-      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.appearance !== hostCopy.appearance ||
+      /* B6：appearance 不在此列——两个后端都有 setAppearance/updateHost 热换路径，把纯外观变化
+       * 打进重挂会重建 simulation（积雪/车辆/伙伴全部重来）。真正的租约字段（交互通道/能力/预算
+       * 限制）变化仍然整组重配。 */
+      if (active.host.budgetLimited !== hostCopy.budgetLimited ||
           JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;

@@ -353,6 +353,7 @@ function zuThemeHostSnapshot(observation) {
     var svR = Math.min(viewport.width, sv.x + sv.width), svB = Math.min(viewport.height, sv.y + sv.height);
     if (svR > svX && svB > svY) snowViewport = Object.freeze({ x: svX, y: svY, width: svR - svX, height: svB - svY });
   }
+  if (Array.isArray(observation.hardZones) && observation.hardZones.length > 64) return fail("no_surface");   /* B3：硬区超限不得静默截断 */
   var hardZones = freezeRects(observation.hardZones, 64);
   var readingZones = freezeRects(observation.readingZones, 96);
   return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
@@ -375,9 +376,15 @@ function zuThemeCreateHostReader(opts) {
    * the truth". The old implementation ran a full re-read (timeline-wide scan) on every
    * reconcile just to compare revision numbers. */
   var dirty = true, lastGood = null;
+  /* 复审 B0/B1：失效只作废「快照新鲜度」，绝不重编号节点身份。WeakMap 里的 id 是
+   * timeline/胶囊的稳定 surface 身份（physicalSignature 与物理迁移键都消费它）——
+   * 以前这里连 WeakMap 一起清空，流式纯文本尾沿也会让 Ground 从 timeline.1.ground
+   * 重编号成 timeline.3.ground，物理层判定为承载面更换：活动铲雪车被清、积雪重建。
+   * 身份退休本来就有专门机制：read() 尾部的 seen-filter 把本轮未再见到的节点从
+   * tracked/WeakMap 中注销（React 真换节点时走的就是那条路）。previous 置空保持
+   * 「失效后下一个快照必为新 rev」的旧语义；dirty/lastGood 供 isCurrent 廉价校验。 */
   function invalidate() {
-    tracked.forEach(function (node) { ids.delete(node); });
-    tracked = []; previous = "";
+    previous = "";
     dirty = true; lastGood = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
@@ -434,7 +441,7 @@ function zuThemeCreateHostReader(opts) {
        * reading protection degrades locally beyond PROTECTED_SOFT_CAP (scene keeps running,
        * protectedTruncated surfaces in diagnostics); hard zones — the interactive controls a
        * snowdrift must never cover — still fail closed when one cannot be protected. */
-      var PROTECTED_SOFT_CAP = 40, protectedTruncated = false;
+      var PROTECTED_SOFT_CAP = 40, HARD_ZONE_CAP = 64, protectedTruncated = false;   // 硬区满＝关键控件将失去遮挡保护：fail closed（复审 B3）
       for (var i = 0; i < timelines.length; i++) {
         var timeline = timelines[i];
         if (!visible(timeline)) continue;
@@ -480,6 +487,7 @@ function zuThemeCreateHostReader(opts) {
             var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
+            if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 胶囊将失去硬保护：fail closed */
             hardZones.push(cap);
             composerOccluders.push({ role: capId ? ("capsule." + capId) : "queue", x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
             if (cap.y < minCapTop) minCapTop = cap.y;
@@ -545,6 +553,7 @@ function zuThemeCreateHostReader(opts) {
         } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
           visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
         protectedRects.push(hasCard ? box : dock);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 输入框承载盒将失去硬保护：fail closed */
         hardZones.push(hasCard ? box : dock);
         var nodes = timeline.querySelectorAll('[data-v4-timeline-message-layer="true"],:is(button,input,textarea,[contenteditable="true"],[role="menu"],[role="toolbar"],a[href]):not([data-v4-timeline-message-layer="true"] *)');
         var inspected = 0;
@@ -597,12 +606,13 @@ function zuThemeCreateHostReader(opts) {
           var nr = rect(node);
           if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(nr);
           else protectedTruncated = true;
-          if (hardZones.length < 64) hardZones.push(nr);
+          if (hardZones.length < HARD_ZONE_CAP) hardZones.push(nr);
           else return fail("no_surface");   /* an interactive control lost its hard protection: fail closed */
         }
         var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
         protectedRects.push(sb);
-        if (hardZones.length < 64) hardZones.push(sb);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 滚动条将失去硬保护：fail closed */
+        hardZones.push(sb);
       }
       if (!surfaces.length) return fail("no_surface");
       if (scope === "window") {

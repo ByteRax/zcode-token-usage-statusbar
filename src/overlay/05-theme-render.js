@@ -346,10 +346,15 @@ function zuThemeCreateRenderer(opts) {
         value.viewport.width <= 0 || value.viewport.height <= 0 || value.viewport.width > 1000000 || value.viewport.height > 1000000 ||
         !Array.isArray(value.surfaces) || !value.surfaces.length || value.surfaces.length > 16 ||
         (value.appearance !== "light" && value.appearance !== "dark")) return false;
+    /* 复审：滚动后的承载面允许部分越出视口（timeline 横滚、输入框滚动），只要与视口相交
+     * 即为合法承载——完全出界的面不产生可见绘制（ctx clip 兜底）。物理坐标仍由快照原样
+     * 传给物理层，渲染端不做裁剪改写。 */
     return value.surfaces.every(function (surface) {
       var r = surface && surface.rect;
-      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.x >= 0 && r.y >= 0 &&
-        r.width > 0 && r.height > 0 && r.x + r.width <= value.viewport.width && r.y + r.height <= value.viewport.height;
+      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) &&
+        r.width > 0 && r.height > 0 &&
+        r.x < value.viewport.width && r.x + r.width > 0 &&
+        r.y < value.viewport.height && r.y + r.height > 0;
     });
   }
   function visible() {
@@ -1165,8 +1170,9 @@ function zuThemeCreateRenderer(opts) {
         ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
         : (host && host.surfaces) || [] };
     var w = host.viewport.width, h = host.viewport.height;
-    if (w !== prevW || h !== prevH) {
-      var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+    var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+    if (w !== prevW || h !== prevH || dpr !== updateHost.__lastDpr) {
+      updateHost.__lastDpr = dpr;   /* 复审 D4：纯 DPR 变化（跨屏/缩放）同样重算背板，CSS 视口不变也生效 */
       var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
       if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }

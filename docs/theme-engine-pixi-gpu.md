@@ -28,7 +28,7 @@ src/overlay/05-theme-engine-bridge.js   overlay 侧薄桥接，Pixi 不可用时
 
 ## 二、渲染链路与降级
 
-`inject-main.cjs` 注入顺序：`turn-stats.js` → `theme-engine.js` → `overlay.js`。
+注入顺序（v802 懒加载后）：核心串 `turn-stats.js` → `overlay.js`（一个事务）；`theme-engine.js` 为独立事务、按需注入（SnowTale 激活或已启用窗口；引擎自身更新走独立热换，不再整串重注入）。
 `zuThemeSnowProvider.mount` 优先创建 Pixi 运行时；WebGL2 不可用、CSP 阻塞或初始化失败时自动回落到既有 Canvas2D 渲染器（`zuThemeCreateRenderer`），场景不会黑屏。切换时保证同一 layer 只保留一个活跃画布。
 
 `theme-engine.js` 已登记进 `sync_plugin.FILES`（根正本 → 插件副本 → 运行目录）、`release_tool.SYNC_FILES`、`release_unpack.PLUGIN_FILES`、两份 `plugin.json` 的 `packageLayout.files`、`check_all.SYNTAX_TARGETS` 与 `deploy_hot.RENDERER_FILES`。
@@ -161,7 +161,7 @@ src/overlay/05-theme-engine-bridge.js   overlay 侧薄桥接，Pixi 不可用时
 
 ### 8.1 按需加载：默认（原生外观）零主题负担
 
-- 状态条默认是「原生外观」（builtin.native）。**默认状态下插件不读取、不传输、不执行任何主题引擎代码**：`theme-engine.js`（约 1MB 的 GPU 运行时）只在真正启用 SnowTale 主题后才会由主进程按需注入，且与状态条核心注入相互独立——主题文件缺失、损坏或执行失败时，状态条本体不受任何影响，雪景自动回落到 Canvas2D 渲染器。
+- 状态条默认是「原生外观」（builtin.native）。**默认状态下启动指纹/注入链对主题引擎零 stat、零读取、零传输、零执行**（theme-engine.js 已退出 LOADER_TRACKED 启动指纹）：`theme-engine.js`（约 1MB 的 GPU 运行时）只在真正启用 SnowTale 主题后才会由主进程按需注入，且与状态条核心注入相互独立——主题文件缺失、损坏或执行失败时，状态条本体不受任何影响，雪景自动回落到 Canvas2D 渲染器。
 - 在设置面板「主题 → 应用主题」启用 SnowTale 时，引擎立即按需加载（无需重启）；切回「应用原生」后主题资源全部释放。
 - 主进程按本地配置文件判定是否注入引擎，渲染端不能指定任何路径或代码；注入只发生在本地宿主页面上。
 
@@ -169,7 +169,7 @@ src/overlay/05-theme-engine-bridge.js   overlay 侧薄桥接，Pixi 不可用时
 
 - 「运行时质量」三档：adaptive（默认）/ balanced / eco。eco 为静态雪景（单帧绘制，不跑动画）；adaptive 与 balanced 在 GPU 路径以 high 档起步。
 - GPU 路径运行期自动观测帧耗时：持续长帧会逐级降档（high→medium→low，最低不自动关到 off），连续 180 帧流畅才逐级回升；画质档位只收窄粒子预算，不改动用户设置的密度、雪花大小与风力。
-- GPU 不可用（WebGL 建立失败 / 上下文丢失后无法恢复）时自动回落 Canvas2D；回落也失败则回到原生外观并给出真实原因。
+- GPU 不可用（WebGL 初始化失败）时自动回落 Canvas2D；回落也失败则回到原生外观并给出真实原因。**上下文丢失（context lost）后的行为是暂停渲染并等待驱动恢复**——恢复后纹理/积雪网格自动重建；「丢失后自动切换到 Canvas2D」尚无实机证据，未在文案中承诺。
 - GPU 背板像素有 2M 像素总预算（与 Canvas2D 同口径）：高分辨率 / 大窗口下渲染分辨率自动收窄，避免极端窗口的显存峰值。
 
 ### 8.3 作用范围与状态

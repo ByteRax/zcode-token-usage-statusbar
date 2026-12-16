@@ -61161,6 +61161,9 @@ function zuThemeCreateCoordinator(opts) {
     if (disposed || ticket !== epoch) return;
     try { runtime.shutdown("watch_unavailable"); } catch (e) {   }
     if (watch) { var old = watch; watch = null; try { old.dispose(); } catch (e) {   } }
+     
+    if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) { } retryTimer = null; }
+    retryAttempts = Math.max(0, retryAttempts - 0);   
     retryHost(ticket);
   }
   function update(doc) {
@@ -61220,6 +61223,9 @@ function zuThemeCreateCoordinator(opts) {
       });
       if (!candidate || typeof candidate.start !== "function" || typeof candidate.invalidate !== "function" || typeof candidate.dispose !== "function") throw new Error("invalid watcher");
       watch = candidate;
+      
+
+      if (retryTimer !== null) { try { clearTimer(retryTimer); } catch (e) { } retryTimer = null; }
       
 
 
@@ -61448,7 +61454,12 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
       onUnsafe: function (reason) {
         verifiedHost = null; recovery.park();
-        if (invalidation) invalidation(); callbacks.onUnsafe(reason);
+        
+
+
+
+        if (invalidation && reason === "detached") invalidation();
+        callbacks.onUnsafe(reason);
         if (activeWatch === watch && current(generation) && doc.visibilityState !== "visible") {
           zuThemeEnvSetCovered(generation, true);
         }
@@ -61716,7 +61727,13 @@ function zuThemeCreatePixiRenderer(opts) {
           api.dispose();
           return false;
         }
-        var onVis = function () { if (doc.visibilityState !== "visible") fault("host_changed"); };
+        
+
+        var onVis = function () {
+          if (disposed) return;
+          if (doc.visibilityState === "visible") { try { runtime.resume("visible"); } catch (e) { } }
+          else { try { runtime.pause("hidden"); } catch (e) { } }
+        };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
         if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
         ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
@@ -61786,10 +61803,16 @@ function zuThemeCreatePixiRenderer(opts) {
       var canvas = runtime && runtime.renderer ? runtime.renderer.canvas : null;
       var regions = 0;
       if (hostSnap && Array.isArray(hostSnap.surfaces)) regions = hostSnap.surfaces.length;
+      
+
+      var lostNow = st.contextLostNow === true || st.contextLost === true;
+      var lostCount = typeof st.contextLost === "number" ? st.contextLost : (st.contextLost === true ? 1 : 0);
       return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
         objects: snap.balls.length + snap.snowmen.length,
         backingPixels: canvas ? (canvas.width * canvas.height) : 0, regions: regions,
-        contextLost: st.contextLost === true,
+        contextLost: lostNow || lostCount > 0, contextLostNow: lostNow,
+        contextLostCount: lostCount, contextRestoredCount: st.contextRestored || 0,
+        lastContextReason: st.lastContextReason || null,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {
@@ -61945,7 +61968,9 @@ function zuThemeCreateHostWatch(opts) {
 
 
 
+  var structureResyncPending = false;
   function syncResizeTargets() {
+    structureResyncPending = false;
     if (!resize) return;
     for (var ri = 0; ri < roots.length; ri++) {
       var rNode = roots[ri];
@@ -62051,6 +62076,7 @@ function zuThemeCreateHostWatch(opts) {
   function mark(reason, structural) {
     if (!started || disposed) return;
     if (structural && reason === "structure") {
+      structureResyncPending = true;   
       if (throttleAbsorb(reason, "structure")) {
         try { opts.onUnsafe(reason); } catch (e) { fail(); return; }
         return;
@@ -62077,7 +62103,7 @@ function zuThemeCreateHostWatch(opts) {
         if (ticket !== frameEpoch) return;
         frame = null;
         if (!started || disposed || doc.visibilityState !== "visible") return;
-        try { pruneResizeTargets(); } catch (e) { }
+        try { pruneResizeTargets(); if (structureResyncPending) syncResizeTargets(); } catch (e) { }
         if (roots.some(function (root, index) {
           if (root.isConnected !== true) return true;
           var parent = root.parentElement, chain = ancestry[index];
@@ -62509,6 +62535,7 @@ function zuThemeHostSnapshot(observation) {
     var svR = Math.min(viewport.width, sv.x + sv.width), svB = Math.min(viewport.height, sv.y + sv.height);
     if (svR > svX && svB > svY) snowViewport = Object.freeze({ x: svX, y: svY, width: svR - svX, height: svB - svY });
   }
+  if (Array.isArray(observation.hardZones) && observation.hardZones.length > 64) return fail("no_surface");    
   var hardZones = freezeRects(observation.hardZones, 64);
   var readingZones = freezeRects(observation.readingZones, 96);
   return { ok: true, snapshot: Object.freeze({ hostId: "zcode", visible: true, focused: true, rev: observation.rev,
@@ -62531,9 +62558,15 @@ function zuThemeCreateHostReader(opts) {
 
 
   var dirty = true, lastGood = null;
+  
+
+
+
+
+
+
   function invalidate() {
-    tracked.forEach(function (node) { ids.delete(node); });
-    tracked = []; previous = "";
+    previous = "";
     dirty = true; lastGood = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
@@ -62590,7 +62623,7 @@ function zuThemeCreateHostReader(opts) {
 
 
 
-      var PROTECTED_SOFT_CAP = 40, protectedTruncated = false;
+      var PROTECTED_SOFT_CAP = 40, HARD_ZONE_CAP = 64, protectedTruncated = false;   
       for (var i = 0; i < timelines.length; i++) {
         var timeline = timelines[i];
         if (!visible(timeline)) continue;
@@ -62636,6 +62669,7 @@ function zuThemeCreateHostReader(opts) {
             var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
+            if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");    
             hardZones.push(cap);
             composerOccluders.push({ role: capId ? ("capsule." + capId) : "queue", x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
             if (cap.y < minCapTop) minCapTop = cap.y;
@@ -62701,6 +62735,7 @@ function zuThemeCreateHostReader(opts) {
         } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
           visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
         protectedRects.push(hasCard ? box : dock);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");    
         hardZones.push(hasCard ? box : dock);
         var nodes = timeline.querySelectorAll('[data-v4-timeline-message-layer="true"],:is(button,input,textarea,[contenteditable="true"],[role="menu"],[role="toolbar"],a[href]):not([data-v4-timeline-message-layer="true"] *)');
         var inspected = 0;
@@ -62753,12 +62788,13 @@ function zuThemeCreateHostReader(opts) {
           var nr = rect(node);
           if (protectedRects.length < PROTECTED_SOFT_CAP) protectedRects.push(nr);
           else protectedTruncated = true;
-          if (hardZones.length < 64) hardZones.push(nr);
+          if (hardZones.length < HARD_ZONE_CAP) hardZones.push(nr);
           else return fail("no_surface");    
         }
         var sb = { x: bounds.x + Math.max(0, bounds.width - 16), y: bounds.y, width: Math.min(bounds.width, 16), height: bounds.height };
         protectedRects.push(sb);
-        if (hardZones.length < 64) hardZones.push(sb);
+        if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");    
+        hardZones.push(sb);
       }
       if (!surfaces.length) return fail("no_surface");
       if (scope === "window") {
@@ -63164,10 +63200,15 @@ function zuThemeCreateRenderer(opts) {
         value.viewport.width <= 0 || value.viewport.height <= 0 || value.viewport.width > 1000000 || value.viewport.height > 1000000 ||
         !Array.isArray(value.surfaces) || !value.surfaces.length || value.surfaces.length > 16 ||
         (value.appearance !== "light" && value.appearance !== "dark")) return false;
+    
+
+
     return value.surfaces.every(function (surface) {
       var r = surface && surface.rect;
-      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.x >= 0 && r.y >= 0 &&
-        r.width > 0 && r.height > 0 && r.x + r.width <= value.viewport.width && r.y + r.height <= value.viewport.height;
+      return !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) &&
+        r.width > 0 && r.height > 0 &&
+        r.x < value.viewport.width && r.x + r.width > 0 &&
+        r.y < value.viewport.height && r.y + r.height > 0;
     });
   }
   function visible() {
@@ -63983,8 +64024,9 @@ function zuThemeCreateRenderer(opts) {
         ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
         : (host && host.surfaces) || [] };
     var w = host.viewport.width, h = host.viewport.height;
-    if (w !== prevW || h !== prevH) {
-      var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+    var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
+    if (w !== prevW || h !== prevH || dpr !== updateHost.__lastDpr) {
+      updateHost.__lastDpr = dpr;    
       var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
       if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }
@@ -64096,7 +64138,10 @@ function zuThemeRuntime(opts) {
       if (active.config !== configSignature) return false;
       
 
-      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.appearance !== hostCopy.appearance ||
+      
+
+
+      if (active.host.budgetLimited !== hostCopy.budgetLimited ||
           JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;
@@ -64316,7 +64361,7 @@ function zuSnowCreateBell(win, allowed) {
  
 function zuSnowCreateInput(opts) {
   var handles = [], bindings = [], active = null, buddyDrag = null, disposed = false, mounted = false, unwatch = null;
-  var suspended = false;
+  var suspended = false, surfaces = opts.surfaces;
   function endBuddyDrag() {
     if (!buddyDrag) return;
     buddyDrag = null;
@@ -64357,16 +64402,21 @@ function zuSnowCreateInput(opts) {
     while (samples.length > 6 || (samples.length > 1 && event.timeStamp - samples[0].t > 120)) samples.shift();
     return true;
   }
-  function dispose() {
-    if (disposed) return;
-    end(false); endBuddyDrag(); disposed = true;
-    if (opts.bell) opts.bell.dispose();
-    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+   
+  function teardown() {
+    end(false); endBuddyDrag();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    teardown();
+    if (opts.bell) opts.bell.dispose();
+    if (unwatch) { try { unwatch(); } catch (e) { } unwatch = null; }
+  }
   function mount() {
-    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(opts.surfaces) || opts.surfaces.length > 16 ||
+    if (mounted || !allowed() || !opts.root || typeof opts.root.appendChild !== "function" || !Array.isArray(surfaces) || surfaces.length > 16 ||
         typeof opts.subscribeInvalidation !== "function") return false;
     try {
       unwatch = opts.subscribeInvalidation(dispose);
@@ -64376,6 +64426,12 @@ function zuSnowCreateInput(opts) {
         throw new Error("invalidation unavailable");
       }
       mounted = true;
+      arm();
+      return true;
+    } catch (e) { dispose(); return false; }
+  }
+  function arm() {
+    {
       
 
 
@@ -64384,7 +64440,7 @@ function zuSnowCreateInput(opts) {
         try { var arming = opts.bell.enable(event); if (arming && typeof arming.catch === "function") arming.catch(function () { }); } catch (e) { }
       });
       var sceneButton = null;
-      var hasLedge = opts.surfaces.some(function (surface) { return surface.kind === "ledge"; });
+      var hasLedge = surfaces.some(function (surface) { return surface.kind === "ledge"; });
        
       function isHostControl(target) {
         return !!(target && target.closest && target.closest('button,input,textarea,[contenteditable=true],a[href],[role=menu],.zu-mascot-stage'));
@@ -64421,7 +64477,7 @@ function zuSnowCreateInput(opts) {
           opts.simulation.releaseBuddy();
         });
       }
-      opts.surfaces.forEach(function (surface, region) {
+      surfaces.forEach(function (surface, region) {
         var rect = surface && surface.rect;
         if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 56 || rect.height < 56) return;
         if (surface.kind === "capsule" || (surface.allowed && surface.allowed.snowball === false)) return;
@@ -64552,8 +64608,17 @@ function zuSnowCreateInput(opts) {
       });
       listen(opts.window, "blur", function () { end(false); endBuddyDrag(); });
       listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
-      return true;
-    } catch (e) { dispose(); return false; }
+    }
+  }
+  
+
+  function updateSurfaces(next) {
+    if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    teardown();
+    surfaces = next;
+    try { arm(); } catch (e) { dispose(); return false; }
+    if (suspended) suspend();   
+    return true;
   }
   function suspend() {
     suspended = true;
@@ -64566,7 +64631,7 @@ function zuSnowCreateInput(opts) {
     suspended = false;
     handles.forEach(function (node) { node.hidden = node.__zuHiddenBeforeSuspend === true; });
   }
-  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, armedHandles: function () {
+  return { mount: mount, dispose: dispose, suspend: suspend, resume: resume, updateSurfaces: updateSurfaces, armedHandles: function () {
     return handles.filter(function (node) { return !node.hidden && !node.disabled && node.isConnected !== false; }).length;
   } };
 }
@@ -64676,12 +64741,18 @@ function zuThemeSnowProvider(opts) {
             if (typeof zuThemeCreateEngineRenderer !== "function") return null;
             var pendingPixi = zuThemeCreateEngineRenderer(engineRendererArgs());
             if (!pendingPixi) return null;
+            pendingPixi.__zuMountedHost = candidateHost;    
             Promise.resolve().then(function () { return pendingPixi.mount(candidateHost); }).then(function (ok) {
               if (!ok || ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true || !renderer || renderer.kind === "pixi") { pendingPixi.dispose(); return; }
               var old = renderer;
               renderer = pendingPixi;
               try { old.dispose(); } catch (e) { }
               if (suspended) { try { pendingPixi.suspend(); } catch (e) { } }
+              
+
+              if (currentHost && currentHost !== pendingPixi.__zuMountedHost && typeof pendingPixi.updateHost === "function") {
+                try { pendingPixi.updateHost(currentHost); } catch (e) { }
+              }
               
 
               try {
@@ -64782,10 +64853,12 @@ function zuThemeSnowProvider(opts) {
             }, 250);
           }
           currentHost = Object.assign({}, nextHost, { reduceMotion: nextHost.budgetLimited === true });
-          if (typeof renderer.updateHost === "function") renderer.updateHost(currentHost);
-          else if (typeof renderer.setAppearance === "function") renderer.setAppearance(nextHost.appearance);
+           
+          var visualOk = true;
+          if (typeof renderer.updateHost === "function") visualOk = renderer.updateHost(currentHost) !== false;
+          else if (typeof renderer.setAppearance === "function") visualOk = renderer.setAppearance(nextHost.appearance) !== false;
           if (interaction && typeof interaction.updateSurfaces === "function") interaction.updateSurfaces(nextHost.surfaces);
-          return true;
+          return visualOk;
         },
         diagnostics: function () {
           if (!renderer) return null;
@@ -64806,10 +64879,12 @@ function zuThemeSnowProvider(opts) {
         },
         resume: function () {
           suspended = false;
-          if (renderer && typeof renderer.resume === "function") renderer.resume();
-          else if (renderer && typeof renderer.redraw === "function") renderer.redraw();
+           
+          var resumed = true;
+          if (renderer && typeof renderer.resume === "function") resumed = renderer.resume() !== false;
+          else if (renderer && typeof renderer.redraw === "function") resumed = renderer.redraw() !== false;
           if (interaction && typeof interaction.resume === "function") interaction.resume();
-          return true;
+          return resumed;
         },
         dispose: function () {
           previewScene = null; stopInput();
@@ -67848,10 +67923,13 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
   function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
   function count() { return queued.landedFlakes + queued.snowmenBuilt + queued.cleansCompleted; }
   function armTick() {
-    if (!setTimer || tickTimer !== null || !count()) return;
+    if (!setTimer || tickTimer !== null) return;
+    
+
+    if (!count() && !pending && !backlog.length) return;
     tickTimer = setTimer(function () {
       tickTimer = null;
-      if (count() > 0) flush();
+      if (count() > 0 || pending || backlog.length) flush();
     }, STATS_FLUSH_MS);
   }
   function disarmTick() {
@@ -67860,7 +67938,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
   function finish(ok) {
     var callbacks = waiting; waiting = [];
     if (!count() && !pending && !backlog.length) disarmTick();
-    else armTick();
+    else armTick();    
     callbacks.forEach(function (callback) { try { callback(ok); } catch (error) { } });
   }
   function flush(done) {

@@ -78,7 +78,7 @@ catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
  * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
  * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
  * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
-const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "theme-engine.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py"];
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-stats-pump.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py"];
 const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
 for (const name of LOADER_TRACKED) {
@@ -258,49 +258,82 @@ let turnStatsMtime = 0;
   else LOG("turn-stats.js missing (live/deterministic stats disabled)");
 }
 
-/* ---------- Theme FX Runtime 懒加载（Theme Engine 2.0 / G1 故障隔离）----------
+/* ---------- Theme FX Runtime 懒加载（Theme Engine 2.0 / G1 故障隔离 + 复审 A 组修复）----------
  * theme-engine.js（~1MB PixiJS IIFE）不再是启动常驻：native（含默认状态）冷启动零读取、零传输、
- * 零执行；只有本地配置文件里 activeThemeId 非 native 时，才在核心注入完成后的独立事务里执行它
- * （语法坏/文件缺/执行抛错都不碰核心串）。渲染端在 SnowTale 激活而引擎缺席时经 theme-engine-load
- * 主动请求一次，主进程按固定白名单（固定路径 + 本地宿主页 + 配置意愿）裁决后注入——渲染端不提供
- * 任何路径、URL 或脚本文本。引擎自身 mtime 变化只对已注入引擎的窗口重执行引擎本体（IIFE 幂等），
- * 不再整串重注入 overlay。 */
-let themeEngineSrc = "";
-let themeEngineMtime = 0;
-const themeEngineSentByWc = new Set();
-function loadThemeEngineAsset(force) {
+ * 零执行；只有本地配置文件 activeThemeId 非 native 且质量非 eco 时，才在核心注入完成后的独立事务里
+ * 执行它（语法坏/文件缺/执行抛错都不碰核心串）。渲染端在 SnowTale 激活而引擎缺席时经 theme-engine-load
+ * 主动请求，主进程按固定白名单（固定路径 + 本地宿主页 + 配置意愿）裁决后注入——渲染端不提供任何
+ * 路径、URL 或脚本文本。
+ *
+ * 复审 A 组契约（三个事实分离）：
+ * - 计划管理：theme-engine.js 已从 LOADER_TRACKED 摘除——懒加载语义下 loader 不在启动时认领它，
+ *   runtime_lock 的 ack-restart 对它的 marker 条目按「同步写入即已生效」剔除（sync_plugin 的
+ *   RESTART_HASH_FILES 本就不含它），不会红点永驻。
+ * - 当前已读：themeEngineCache 进程级单份「已校验字节」缓存（mtime 变化才重读；读失败清 mtime
+ *   让下轮心跳重试）。loadValidatedAsset 是同步读，天然单飞。
+ * - 实际已应用：themeEngineState 按 wc.id 记 {appliedMtime, pending}——同文档并发请求共享同一
+ *   pending（一次执行、多次回执）；心跳对 appliedMtime≠当前校验 mtime 的窗口补发一次；配置回
+ *   native/eco 的窗口从集合摘除（不再执行）；destroyed/did-navigate 清账。 */
+const themeEngineState = new Map();   // wc.id -> { appliedMtime, pending }
+const themeEngineCache = { src: "", mtime: -1 };
+function themeEngineBytes() {
   let m = 0;
   try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { return null; }
-  if (!force && themeEngineSrc && m === themeEngineMtime) return themeEngineSrc;
+  if (themeEngineCache.src && m === themeEngineCache.mtime) return themeEngineCache.src;
   const loaded = loadValidatedAsset(THEME_ENGINE);
-  if (!loaded) { themeEngineSrc = ""; themeEngineMtime = 0; return null; }   // 语法没写完/文件坏：清 mtime 让下轮心跳重试（旧缓存已随 src 清空，已注入窗口不受影响）
-  themeEngineSrc = loaded.src; themeEngineMtime = loaded.mtime;
+  if (!loaded) { themeEngineCache.src = ""; themeEngineCache.mtime = 0; return null; }   // 语法没写完/文件坏：清 mtime 让下轮心跳重试（已应用窗口继续用内存里的旧引擎闭包，不受影响）
+  themeEngineCache.src = loaded.src; themeEngineCache.mtime = loaded.mtime;
   return loaded.src;
 }
-/* 主进程只信本地配置文件：activeThemeId 非 native 才允许读取/注入引擎（native 冷启动零主题负担）。 */
+/* 主进程只信本地配置文件：activeThemeId 非 native 且质量非 eco 才允许读取/注入引擎
+ * （native 零负担；eco 走 Canvas2D 静态帧，不需要 GPU 引擎；切质量经渲染端请求路径补载）。 */
 function themeWantedForWc() {
   try {
     if (!themeServices || !themeServices.store) return false;
     const got = themeServices.store.get();
-    return !!(got && got.ok && got.doc && typeof got.doc.activeThemeId === "string" && got.doc.activeThemeId !== "builtin.native");
+    if (!(got && got.ok && got.doc && typeof got.doc.activeThemeId === "string")) return false;
+    if (got.doc.activeThemeId === "builtin.native") return false;
+    if (got.doc.runtime && got.doc.runtime.quality === "eco") return false;
+    return true;
   } catch (e) { return false; }
+}
+function themeEngineEntry(wc) {
+  let entry = themeEngineState.get(wc.id);
+  if (!entry) { entry = { appliedMtime: 0, pending: null }; themeEngineState.set(wc.id, entry); }
+  return entry;
+}
+/* kick（核心注入后主动补发）、theme-engine-load（渲染端请求）、心跳热换三者共用同一裁决与交付。 */
+function deliverThemeEngine(wc, tag) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return Promise.resolve({ ok: false, error: "unsupported_target" });
+  const entry = themeEngineEntry(wc);
+  if (entry.pending) return entry.pending;   // 同文档并发：共享同一次执行（A2）
+  const src = themeEngineBytes();
+  if (!src) return Promise.resolve({ ok: false, error: "engine_unavailable" });
+  let m = 0;
+  try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { }
+  const exec = wc.executeJavaScript(src, true).then(() => {
+    entry.appliedMtime = m;
+    return { ok: true };
+  }).catch((e) => {
+    LOG("theme engine", tag, "failed:", e && e.message);   // 失败不回滚核心；渲染端可经 theme-engine-load 重试
+    return { ok: false, error: "engine_exec_failed" };
+  });
+  entry.pending = exec;
+  const settle = () => { if (themeEngineState.get(wc.id) === entry && entry.pending === exec) entry.pending = null; };
+  exec.then(settle, settle);
+  return exec;
 }
 function kickThemeEngine(wc) {
   if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;   // 与 loadThemeEngine 同口径：核心注入 await 间隙导航到外部页时不再注入
-  if (themeEngineSentByWc.has(wc.id) || !themeWantedForWc()) return;
-  const src = loadThemeEngineAsset(false);
-  if (!src) { LOG("theme-engine.js unavailable (Theme FX falls back to Canvas2D)"); return; }
-  wc.executeJavaScript(src, true).then(() => { themeEngineSentByWc.add(wc.id); })
-    .catch((e) => { LOG("theme engine inject failed:", e && e.message); });   // 失败不回滚核心；渲染端可经 theme-engine-load 重试
+  const entry = themeEngineState.get(wc.id);
+  if (entry && (entry.pending || entry.appliedMtime)) return;   // 已在途/已应用：同一文档只交付一次
+  if (!themeWantedForWc()) return;
+  deliverThemeEngine(wc, "inject");
 }
-async function loadThemeEngine(wc) {
-  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return { ok: false, error: "unsupported_target" };
-  if (!themeWantedForWc()) return { ok: false, error: "engine_not_wanted" };
-  const src = loadThemeEngineAsset(true);
-  if (!src) return { ok: false, error: "engine_unavailable" };
-  try { await wc.executeJavaScript(src, true); } catch (e) { return { ok: false, error: "engine_exec_failed" }; }
-  themeEngineSentByWc.add(wc.id);
-  return { ok: true };
+function loadThemeEngine(wc) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return Promise.resolve({ ok: false, error: "unsupported_target" });
+  if (!themeWantedForWc()) return Promise.resolve({ ok: false, error: "engine_not_wanted" });
+  return deliverThemeEngine(wc, "request");
 }
 
 function hotReloadIfChanged() {
@@ -323,18 +356,21 @@ function hotReloadIfChanged() {
       injectOverlay(wc, true);
     }
   }
-  /* 引擎独立热换：只重执行引擎本体，不动 overlay（主题更新不再强制全部窗口整串重注入）。 */
-  if (themeEngineSentByWc.size) {
+  /* 引擎独立热换：对已应用且仍需要引擎的窗口，appliedMtime 落后于当前校验字节时补发一次
+   * （A5：B 窗先载新版本也会让 A 窗在心跳补齐）；配置回 native/eco 的窗口直接摘除，不再执行
+   * （A3）。B 窗已应用新 mtime 时心跳不会重复执行（appliedMtime 已更新）。 */
+  if (themeEngineState.size) {
+    const applied = themeEngineBytes();
     let m = 0;
     try { m = fs.statSync(THEME_ENGINE).mtimeMs; } catch (e) { m = 0; }
-    if (m !== themeEngineMtime) {
-      const src = loadThemeEngineAsset(true);
-      if (src) {
-        for (const wc of webContents.getAllWebContents()) {
-          if (!themeEngineSentByWc.has(wc.id)) continue;
-          if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) { themeEngineSentByWc.delete(wc.id); continue; }
-          wc.executeJavaScript(src, true).catch((e) => { LOG("theme engine hot-swap failed:", e && e.message); });
-        }
+    if (applied) {
+      for (const wc of webContents.getAllWebContents()) {
+        if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) { themeEngineState.delete(wc.id); continue; }
+        if (!themeWantedForWc()) { themeEngineState.delete(wc.id); continue; }   // A3：native/eco 窗口不再执行引擎
+        const entry = themeEngineState.get(wc.id);
+        if (entry && (entry.pending || entry.appliedMtime === m)) continue;
+        /* 无记账的窗口（注入时 native、后来配置回雪景）也由心跳补交付——资格判断与 kick 同一套（A5） */
+        deliverThemeEngine(wc, "hot-swap");
       }
     }
   }
@@ -4300,6 +4336,7 @@ const hook = (wc) => {
     /* 规则 27/28：随窗口销毁释放本窗的 rev 记录、wants 缓存与窗口事件挂载标记 */
     sentRevByWc.delete(wc.id);
     overlaySentByWc.delete(wc.id);   // issue #926 T3：本窗的注入记账随窗释放
+    themeEngineState.delete(wc.id);   // Theme Engine 2.0：本窗的引擎应用记账随窗释放
     invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     activityHooked.delete(wc.id);
@@ -4331,7 +4368,7 @@ const hook = (wc) => {
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
    * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
-  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); themeEngineSentByWc.delete(wc.id); });   // Theme Engine 2.0：新文档重新走 kick/请求链（旧文档的引擎注入随导航失效）
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); themeEngineState.delete(wc.id); });   // Theme Engine 2.0：新文档重新走 kick/请求链（旧文档的引擎注入随导航失效）
   hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，

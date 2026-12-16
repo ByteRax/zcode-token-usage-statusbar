@@ -52,7 +52,13 @@ function zuThemeCreatePixiRenderer(opts) {
           api.dispose();
           return false;
         }
-        var onVis = function () { if (doc.visibilityState !== "visible") fault("host_changed"); };
+        /* 复审 C3：单纯 hidden 是「暂停」（保留场景/高度场/纹理），不是 host_changed（销毁）。
+         * 真正离开（pagehide/导航/关闭）由 document 代际与 provider dispose 链处置。 */
+        var onVis = function () {
+          if (disposed) return;
+          if (doc.visibilityState === "visible") { try { runtime.resume("visible"); } catch (e) { } }
+          else { try { runtime.pause("hidden"); } catch (e) { } }
+        };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
         if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
         ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
@@ -122,10 +128,16 @@ function zuThemeCreatePixiRenderer(opts) {
       var canvas = runtime && runtime.renderer ? runtime.renderer.canvas : null;
       var regions = 0;
       if (hostSnap && Array.isArray(hostSnap.surfaces)) regions = hostSnap.surfaces.length;
+      /* 复审 C2：runtime 的 contextLost 是「累计次数」（数字），不再误读成布尔。
+       * contextLost=正在丢失或曾有丢失；contextLostCount/Restored 给精确计数。 */
+      var lostNow = st.contextLostNow === true || st.contextLost === true;
+      var lostCount = typeof st.contextLost === "number" ? st.contextLost : (st.contextLost === true ? 1 : 0);
       return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
         objects: snap.balls.length + snap.snowmen.length,
         backingPixels: canvas ? (canvas.width * canvas.height) : 0, regions: regions,
-        contextLost: st.contextLost === true,
+        contextLost: lostNow || lostCount > 0, contextLostNow: lostNow,
+        contextLostCount: lostCount, contextRestoredCount: st.contextRestored || 0,
+        lastContextReason: st.lastContextReason || null,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {

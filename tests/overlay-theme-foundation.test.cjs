@@ -1133,7 +1133,9 @@ test("host reader samples anchored DOM only when the view gate is verified", () 
   gate.verified = true;
   const reattached = reader.read();
   assert.equal(reattached.ok, true);
-  assert.notEqual(reattached.snapshot.surfaces[0].sourceId, first.snapshot.surfaces[0].sourceId);
+  /* 复审 B1 修正后的身份契约：unverified/covered→恢复窗口不得重编号节点（React 真换节点
+   * 由 WeakMap 对象身份自然区分），sourceId 跨失效窗口保持稳定。 */
+  assert.equal(reattached.snapshot.surfaces[0].sourceId, first.snapshot.surfaces[0].sourceId);
   reader.invalidate();
   const afterInvalidate = reader.read();
   assert.ok(afterInvalidate.snapshot.rev > reattached.snapshot.rev);

@@ -198,14 +198,18 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
      * corrupt files — still goes through the locked transaction. */
     const snapshot = readStatsDoc();
     if (snapshot) {
+      const now = clock();
+      const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
       if (batch === null && clear === false) {
-        const now = clock();
-        const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
         if (day <= snapshot.day) return statsView(snapshot);
         /* rollover must persist -> fall through to the locked transaction */
       } else if (batch !== null && clear === false) {
-        if (batch.seq <= (snapshot.sources[batch.source] || 0)) return statsView(snapshot);
-        if (!snapshot.sources[batch.source] && batch.generation !== (snapshot.generation || 0)) return { ok: false, error: "expired_source" };
+        /* E2：跨日后的可证 no-op 也不走快路径——先经事务统一换日视图，重复包与 get 同帧同答案。 */
+        if (day > snapshot.day) { /* fall through */ }
+        else {
+          if (batch.seq <= (snapshot.sources[batch.source] || 0)) return statsView(snapshot);
+          if (!snapshot.sources[batch.source] && batch.generation !== (snapshot.generation || 0)) return { ok: false, error: "expired_source" };
+        }
       }
     }
     const result = await transaction("stats", bytes => {
@@ -216,12 +220,19 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
           (doc.generation !== undefined && (!Number.isSafeInteger(doc.generation) || doc.generation < 0)) ||
           !doc.sources || typeof doc.sources !== "object" || Array.isArray(doc.sources) || Object.keys(doc.sources).length > 128 ||
           !Object.entries(doc.sources).every(([key, seq]) => /^[a-f0-9]{32}$/.test(key) && Number.isSafeInteger(seq) && seq > 0)) return { ok: false, error: "invalid_stats" };
-      if (day > doc.day) { doc.day = day; doc.today = empty(); }
+      var rolled = false;
+      if (day > doc.day) { doc.day = day; doc.today = empty(); rolled = true; }
       if (clear === true && batch === null) {
+        /* E4（清空代际）：清 sources＋generation++——清空窗口外未提交的旧批次按过期拒绝，
+         * 不会复活清零后的总数；清空后产生的合法新数据由客户端重新准入正常入账。 */
         doc.today = empty(); doc.total = empty(); doc.day = day;
+        doc.sources = {};
+        doc.generation = (doc.generation || 0) + 1;
+        if (!Number.isSafeInteger(doc.generation)) return { ok: false, error: "stats_overflow" };
         return { ok: true, changed: true, doc };
       }
-      if (!batch || batch.seq <= (doc.sources[batch.source] || 0)) return { ok: true, changed: false, doc };
+      /* E3：换日本身也要持久化——即使没有任何新计数（否则磁盘日期永停昨天，快/慢路径视图分裂）。 */
+      if (!batch || batch.seq <= (doc.sources[batch.source] || 0)) return { ok: true, changed: rolled, doc };
       // Unknown writers must have read the current admission generation. An
       // evicted writer's first packet can never become a fresh write again.
       if (!doc.sources[batch.source] && batch.generation !== (doc.generation || 0)) return { ok: false, error: "expired_source" };

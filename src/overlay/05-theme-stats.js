@@ -11,10 +11,13 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
   function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
   function count() { return queued.landedFlakes + queued.snowmenBuilt + queued.cleansCompleted; }
   function armTick() {
-    if (!setTimer || tickTimer !== null || !count()) return;
+    if (!setTimer || tickTimer !== null) return;
+    /* 复审 E1：到期失败后数据停在 pending/backlog——tick 必须对「任何未保存状态」保持武装，
+     * 否则首次 io_error 之后队列再无事件，120 秒内没有同批次恢复机会。 */
+    if (!count() && !pending && !backlog.length) return;
     tickTimer = setTimer(function () {
       tickTimer = null;
-      if (count() > 0) flush();
+      if (count() > 0 || pending || backlog.length) flush();
     }, STATS_FLUSH_MS);
   }
   function disarmTick() {
@@ -23,7 +26,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
   function finish(ok) {
     var callbacks = waiting; waiting = [];
     if (!count() && !pending && !backlog.length) disarmTick();
-    else armTick();
+    else armTick();   /* 失败收尾（pending/backlog 残留）同样 re-arm：有界恢复窗口 */
     callbacks.forEach(function (callback) { try { callback(ok); } catch (error) { } });
   }
   function flush(done) {
