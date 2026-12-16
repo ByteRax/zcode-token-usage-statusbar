@@ -63381,7 +63381,7 @@ function zuThemeCreateRenderer(opts) {
     if (snapshot.meteors && snapshot.meteors.length) paintModule("meteors", drawMeteors, snapshot, light);
     if (snapshot.trees && snapshot.trees.length) paintModule("trees", drawTrees, snapshot, light);
     if (snapshot.sleigh) paintModule("sleigh", drawSleigh, snapshot, light);
-    if (snapshot.plow) paintModule("plow", drawPlow, snapshot, light);
+    if (snapshot.plow || snapshot.plowExit) paintModule("plow", drawPlow, snapshot, light);
     snapshot.snowmen.forEach(function (man) {
       ctx.save();
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
@@ -63788,6 +63788,28 @@ function zuThemeCreateRenderer(opts) {
 
       ctx.scale(-dir * size, size);
       zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass);
+    }
+    
+
+
+    var exit = snapshot.plowExit;
+    if (exit) {
+      var tExit = Math.max(0, Math.min(1, exit.age / exit.life));
+      var isGround = exit.routeClass === "ground";
+      var dirE = exit.dir === -1 ? -1 : 1;
+      var sizeE = Number.isFinite(exit.scale) && exit.scale > 0 ? exit.scale : 1;
+      var arcT = isGround ? 0 : tExit;
+      var exX = exit.x + dirE * 26 * sizeE * arcT;
+      var exY = exit.y + (isGround ? 0 : 78 * sizeE * arcT * arcT);
+      var alphaE = isGround ? Math.max(0, 1 - tExit) : (tExit < 0.44 ? 1 : Math.max(0, 1 - (tExit - 0.44) / 0.56));
+      var scaleE = isGround ? 1 : 1 - 0.45 * tExit;
+      ctx.save();
+      ctx.globalAlpha = alphaE;
+      ctx.translate(exX, exY);
+      ctx.rotate(isGround ? 0 : dirE * 0.96 * tExit);
+      ctx.scale(-dirE * sizeE * scaleE, sizeE * scaleE);
+      zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass);
+      ctx.restore();
     }
   }
   function drawGlints(snapshot) {
