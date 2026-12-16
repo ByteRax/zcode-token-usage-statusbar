@@ -37,12 +37,13 @@ var MARKET_PROVIDER_ADMISSION_MIRROR = {
   bls: "BLOCKED", twelvedata: "BLOCKED",
   /* LeekFund 线（2026-12-16）：两新源 APPROVED + 默认关闭（免 key、冒烟后转正）。 */
   tiantian: "APPROVED", "eastmoney-data": "APPROVED",
+  "sina-boards": "APPROVED",
 };
 /* 「APPROVED 且需凭据」的源：market-credential-write 只认这四个 id，其它 → invalid-input（契约 §4 credential.set）。 */
 var MARKET_PROVIDER_NEEDS_CREDENTIAL = { tickflow: true, finnhub: true, jin10: true, hithink: true };
 /* 「APPROVED 但默认关闭」的源（LeekFund 线 LK-06）：条款已审、受控冒烟未执行前不默认开启——
  * 与引擎 PROVIDER_DEFAULTS 同口径（转正时从这份集合摘除并同步引擎默认表）。 */
-var MARKET_PROVIDER_DEFAULT_OFF = { tiantian: true, "eastmoney-data": true };
+var MARKET_PROVIDER_DEFAULT_OFF = { tiantian: true, "eastmoney-data": true, "sina-boards": true };
 /* 引擎 26 个能力（src/market/core/00-const.cjs MKT_CAPABILITIES_STAGE_A 同表镜像）：market_routes 能力名白名单。
  * LeekFund 线（2026-12-16）：13 个新能力名先行入册；贯通前无 provider 声明 → fail-closed。 */
 var MARKET_CAPABILITIES = ["instrument.search", "quote.latest", "quote.batch", "chart.intraday", "chart.sparkline",
@@ -78,7 +79,7 @@ var MARKET_INSTRUMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // 契约
 var MARKET_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;                 // 契约 §8.1 groupId 形状
 var MARKET_GROUP_RESERVED = { all: true };                             // 保留字（__proto__/constructor/prototype 是原型链键，另行排除）
 const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_portfolio_summary"];
-const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "rotate", "multi", "hidden"], market_color_mode: ["cn", "intl"] };   // rotate＝轮播已关注资产；multi＝自选前 3 只静态拼接（LK-12，与挂载同口径）
+const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "rotate", "multi", "hidden"], market_color_mode: ["cn", "intl", "neutral"] };   // neutral＝中性低干扰（LF-103）   // rotate＝轮播已关注资产；multi＝自选前 3 只静态拼接（LK-12，与挂载同口径）
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
 const MARKET_CRED_REQ_NAME = "market-v4-credential-request.json";

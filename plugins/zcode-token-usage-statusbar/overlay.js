@@ -12037,6 +12037,7 @@ var ZU_MKT_SOURCES = [
   ["finnhub", "Finnhub", "Finnhub", true],
    
   ["tiantian", "天天基金", "Tiantian Fund", false],
+  ["sina-boards", "新浪板块", "Sina Boards", false],   
   ["eastmoney-data", "东财数据中心", "Eastmoney Data", false],
 ];
 
@@ -71752,7 +71753,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v806";   // v805 old → v806 new（LeekFund 线 V3：快速定位/中性色/chip multi·模板·盈亏设置面/估值正向分支；撞号顺延）
+    var VERSION = "v807";   // v806 old → v807 new（LeekFund 线 P2 波：数据源表增 sina-boards 行——新浪板块族 SP-7/8 冒烟留证、默认关；撞号顺延）
     
 
 

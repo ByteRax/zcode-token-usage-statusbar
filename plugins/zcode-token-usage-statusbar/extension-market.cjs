@@ -71,7 +71,7 @@ const CHIP_MODES = ["fixed", "compact", "detail", "rotate", "multi", "hidden"];
 const CHIP_ROTATE_MS = 10000;         // 轮播：每个已关注资产停留 10 秒（与预警接管同一量级；只有轮播档才有这个定时器）
 const CHIP_ROTATE_WINDOW = 32;        // 轮播保温窗口：同时保持热的资产数上限（＝引擎单批分片上限；大自选不整表常热）
 const CHIP_ROTATE_STRIDE = 16;        // 每前进 16 步才把窗口往后挪一次（需求按签名去重，换台不重订）
-const COLOR_MODES = ["cn", "intl"];
+const COLOR_MODES = ["cn", "intl", "neutral"];   // neutral＝中性低干扰（LF-103；视图 data-colormode="neutral" 只符号不着色）
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // instrumentId 形状（≤128）
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
 const GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -162,6 +162,7 @@ const PROVIDER_MIRROR = Object.freeze([
   ["jin10", "APPROVED", "required", false, "金十数据", "Jin10"],   /* 2026-12-12 解禁：需 Token、默认关 */
   ["hithink", "APPROVED", "required", false, "同花顺金融数据", "Hithink Finance Data"],   /* 2026-12-12 接入：需 API Key、默认关 */
   ["tiantian", "APPROVED", "none", false, "天天基金", "Tiantian Fund"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-1~5 后转正） */
+  ["sina-boards", "APPROVED", "none", false, "新浪板块", "Sina Boards"],   /* 2026-12-16 P2 探测波：行业列表/成分冒烟 PASS、host 无 robots；默认关 */
   ["eastmoney-data", "APPROVED", "none", false, "东财数据中心", "Eastmoney Data"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-6 后转正） */
 ].map((row) => Object.freeze({ id: row[0], admission: row[1], credentialMode: row[2], defaultEnabled: row[3], zh: row[4], en: row[5] })));
 const PROVIDER_IDS = Object.freeze(PROVIDER_MIRROR.map((p) => p.id));

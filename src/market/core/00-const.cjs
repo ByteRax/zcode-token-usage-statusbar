@@ -44,6 +44,10 @@ const MKT_HOSTS = [
   "fundf10.eastmoney.com",
   "datacenter-web.eastmoney.com",
   "fundsuggest.eastmoney.com",
+  /* P2 探测波（2026-12-16）：新浪板块族（SP-7/8 冒烟 PASS、host 无 robots）与东财 f10 现代接口（SP-9，
+   * lsjz 历史净值、需 Referer fundf10——技术要求如实入册，不是许可）。 */
+  "vip.stock.finance.sina.com.cn",
+  "api.fund.eastmoney.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;

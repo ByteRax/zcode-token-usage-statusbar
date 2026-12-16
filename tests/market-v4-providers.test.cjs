@@ -1286,9 +1286,9 @@ test("[V4-PROV-HT-10] 声明面：只声明目录里登记了同花顺代码的�
 });
 
 /* ============================================================ 准入登记表 · 登记门 · 主机白名单 ============================================ */
-test("[V4-PROV-ADM-01] 准入登记表 18 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
+test("[V4-PROV-ADM-01] 准入登记表 19 条如实记录：免 key 且接口实测通过的 10 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
   const table = scope.MARKET_PROVIDER_ADMISSION;
-  assert.equal(table.length, 18);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data
+  assert.equal(table.length, 19);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data / +sina-boards
   const by = Object.fromEntries(table.map((r) => [r.id, r]));
   const keyless = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
   for (const id of keyless) {
@@ -1345,7 +1345,7 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   const everything = Object.fromEntries(Object.keys(defaults).map((id) => [id, { enabled: true }]));
   const reg0 = scope.mktBuildRegistry({ config: { providers: everything }, admission: undefined, credentialGet: () => null });
   assert.deepEqual(reg0.providers.map((p) => p.id).sort(),
-    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "fednews", "frankfurter", "fred", "sina", "tencent", "tiantian", "ustreasury"]);   // 2026-12-16 LeekFund 线：+tiantian/eastmoney-data（免 key，全启用夹具下合法入册）
+    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "fednews", "frankfurter", "fred", "sina", "tencent", "tiantian", "ustreasury"]);   // 2026-12-16 LeekFund 线：+tiantian/eastmoney-data（免 key；sina-boards 待工厂接线后入册，，全启用夹具下合法入册）
   assert.deepEqual(reg0.routes["macro.series"], ["ustreasury", "fred"], "收益率类资产：财政部（免 key 官方、一个文件覆盖全期限）在前，FRED 在后");
   assert.deepEqual(reg0.routes["quote.batch"], ["sina", "tencent", "ustreasury", "coingecko", "frankfurter"], "批量路由按默认优先级：sina 1 / tencent 2 / ustreasury 2 / coingecko 3 / frankfurter 8");
   assert.deepEqual(Object.keys(reg0.routes).sort(), ["calendar.economic", "chart.intraday", "chart.ohlc", "disclosure.list", "fund.search", "instrument.search", "macro.series", "news.feed", "quote.batch", "quote.latest"],

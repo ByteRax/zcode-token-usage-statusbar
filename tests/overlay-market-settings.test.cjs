@@ -525,7 +525,7 @@ test('文案全过 L()：英文界面输出英文分区与状态文案（V4 状�
   ctx.state.marketSettings = { config: defaultConfig(), status: defaultStatus(), statusAt: 1, at: 1 };
   ctx.zuMktSettingsSync(P.panel);
   assert.ok(P.els.status.textContent.includes('Module on'), '英文模块词');
-  assert.ok(P.els.status.textContent.includes('Approved sources 4/16'), '英文准入计数（状态 providers 里 4 个 APPROVED / 表 16 行；2026-12-16 14→16）');
+  assert.ok(P.els.status.textContent.includes('Approved sources 4/17'), '英文准入计数（状态 providers 里 4 个 APPROVED / 表 17 行；2026-12-16 14→17 P2 波）');
   assert.ok(P.els.status.textContent.includes('Credentials set 1/4'), '英文凭据计数（credentialSet 里 tickflow=true、finnhub/jin10/hithink=false）');
   assert.ok(!P.els.status.textContent.includes('模块'), '中文状态词不出现');
   assert.ok(/class="zu-mkt-cred zu-mkt-cred-own" data-zu-mkt-cred-pid="jin10"/.test(ctx.zuMktSettingsHtml()) && ctx.zuMktSettingsHtml().includes('Paste token'), '金十有自己的 Token 行（英文）');

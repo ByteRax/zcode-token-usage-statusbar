@@ -63,7 +63,7 @@ const JPY = "fx:USD:JPY";
 const PROV = "finnhub";                      // 用例里的凭据源：已准入、需凭据、缺省关
 const TOKEN = "SEKTOKEN-alpha-9988";
 const FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
-const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "eastmoney-data"]);   // 登记表顺序（tiantian/eastmoney-data 2026-12-16 LeekFund 线，默认关）
+const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data"]);   // 登记表序（P2 波 +sina-boards；工厂 A7 波接线前不进注册门，归一默认表含它）
 const CRED_IDS = ["coingecko", "fred", "tickflow", "finnhub", "jin10", "hithink"];              // 凭据档（登记表顺序；金十 2026-12-12 解禁后有自己的档）
 const PRESET = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "index:SSE:000001", "index:HKEX:HSI",
   "index:US:SPX", "fx:USD:JPY", "crypto:spot:BTCUSD", "macro:US:DGS10"];              // 契约 §8.1 的展示序
@@ -3010,7 +3010,7 @@ test("[MC-EXT-V4-13] 需求细节：32 秒无续报降后台（图表 / 资讯 /
 /* ---------- 镜像棘轮与周期可达性 ---------- */
 
 test("[MC-EXT-46] 镜像棘轮：挂载层 PROVIDER_MIRROR ＝ 引擎准入表 + 缺省启用表（手抄面的唯一漂移点）；登记表门控的正确性由引擎 describeRegistry 提供", () => {
-  assert.deepEqual(PROVIDER_MIRROR.map((p) => p.id), ENGINE.PROVIDER_ADMISSION.map((r) => r.id), "16 条登记，顺序一致");
+  assert.deepEqual(PROVIDER_MIRROR.map((p) => p.id), ENGINE.PROVIDER_ADMISSION.map((r) => r.id), "19 条登记，顺序一致");
   for (const m of PROVIDER_MIRROR) {
     const rec = ENGINE.PROVIDER_ADMISSION.find((r) => r.id === m.id);
     assert.equal(m.admission, rec.admission, m.id + " 准入状态与引擎同源");
@@ -4366,7 +4366,7 @@ test("[MC-EXT-V4-18] 设置页与诊断页：字段齐全、legacy 存在性、�
     assert.equal(s.data.exists, true);
     assert.equal(s.data.corrupt, false);
     assert.deepEqual(s.data.chipModes, ["fixed", "compact", "detail", "rotate", "multi", "hidden"], "2026-12-10：加轮播档 rotate");
-    assert.deepEqual(s.data.colorModes, ["cn", "intl"]);
+    assert.deepEqual(s.data.colorModes, ["cn", "intl", "neutral"], "P2 波：+neutral 中性低干扰档");
     assert.deepEqual(s.data.watchlist, { count: 8, max: 200, highFreq: 1, highFreqMax: 12, groups: 3, groupsMax: 24, revision: 0 });
     assert.deepEqual(s.data.alerts, { enabled: false, rules: 0, max: 50 });
     assert.deepEqual(s.data.limits, { watchlistMax: 200, highFreqMax: 12, groupsMax: 24, customInstrumentsMax: 100 });

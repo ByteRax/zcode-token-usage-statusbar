@@ -44,6 +44,10 @@ const MKT_HOSTS = [
   "fundf10.eastmoney.com",
   "datacenter-web.eastmoney.com",
   "fundsuggest.eastmoney.com",
+  
+
+  "vip.stock.finance.sina.com.cn",
+  "api.fund.eastmoney.com",
 ];
 const MKT_HOST_SET = Object.create(null);
 for (const h of MKT_HOSTS) MKT_HOST_SET[h] = true;
@@ -4445,6 +4449,7 @@ const MKT_PROVIDER_DEFAULTS = {
   bls: false, twelvedata: false, jin10: false, hithink: false,
    
   tiantian: false, "eastmoney-data": false,
+  "sina-boards": false,
 };
 
 const MARKET_PROVIDER_ADMISSION = [
@@ -4649,12 +4654,23 @@ const MARKET_PROVIDER_ADMISSION = [
     evidence: [
       { kind: "terms-review", ref: "goal-evidence run-001/S1/provider-reviews/tiantian-fund-review.md（2026-12-16）：东财系法律声明有「程序不得干扰/不合理负载＋版权禁转载＋行情再传播需交易所书面同意」三条硬约束但无禁查明文；fund.eastmoney.com / fundf10.eastmoney.com 无 robots 禁抓（F10 族 robots 事实允许）；天天系条款为免责性质（数据仅供参考、无反爬条款）", date: "2026-12-16" },
       { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-1-nav-latest-jjjz.txt（jjjz_000001.html 200：HTML 净值表含净值日期/单位净值/累计净值/日增长率）+ sp-3-fundsearch-api.txt（fundsuggest FundSearchAPI.ashx 200：纯 JSON 信封 ErrCode/Datas，CODE/NAME/CATEGORY/JP 直接可取，无回调包装）+ sp-5-profile.txt（档案页 200：18 张表，内嵌 top10 持仓表与管理人/成立日/类型区块）+ smoke-result.json / smoke-report.md（2026-12-16 受控冒烟：6 请求、间隔 ≥5.2s、诚实 UA、零拦截）", date: "2026-12-16" },
-      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-2-nav-history-p2.txt + sp-4-holdings-jjcc.txt（2026-12-16）：F10DataApi.aspx 301→404、FundArchivesDatas.aspx 404——F10 系 aspx 文本接口已下线，历史净值与 jjcc 持仓端点不接；历史净值候选（jjjz 页分页 / api.fund 域带 Referer）待另审，持仓候选=档案页内嵌表（报告期语义待核）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S1/wire-samples/sp-2-nav-history-p2.txt + sp-4-holdings-jjcc.txt（2026-12-16）：F10DataApi.aspx 301→404、FundArchivesDatas.aspx 404——F10 系 aspx 文本接口已下线", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S2/wire-samples2/sp-9-*.txt（2026-12-16 P2 探测）：api.fund.eastmoney.com/f10/lsjz 带 Referer fundf10 ErrCode=0——信封 {Data.LSJZList[], TotalCount, PageIndex, PageSize} 经典 offset 分页，14 字段（FSRQ/DWJZ/LJJZ/JZZZL/SGZT/SHZT/FHFC…）；fund.nav.history 替代端点打通（Referer 是技术要求如实记录，非许可）；SP-11 复核：档案页静态 HTML 无内嵌持仓表（与 SP-5 初读矛盾如实记录），jjcc 已死——fund.holdings 维持无端点", date: "2026-12-16" },
       { kind: "spec", ref: "上游 pinned 425bc79 fundHistory.ts（lsjz 分页端点）/fundPosition.ts（FundArchivesDatas jjcc）/fund-info-panel services.ts（档案页）——接口形态证据，不是许可证据", date: "2026-12-16" },
       { kind: "decision", note: "维护者决定（goal 授权执行）：没有供应方书面许可；登记为 APPROVED + 默认关闭；冒烟通过前不路由不发请求。fundgz 估值端点无公开条款且逐码形态违反批量前置（契约 LK-11），BLOCKED 不接", date: "2026-12-16" },
     ],
-    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的三族：fund.nav.latest（jjjz 净值页受限结构提取）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取，内嵌持仓表为 fund.holdings 候选待核）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接", "fund.nav.history / fund.ranking 无可用端点不声明；fund.estimate 无批量端点不登记（契约 LK-11 前置）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有冒烟通过的四族：fund.nav.latest（jjjz 净值页受限结构提取）、fund.search（fundsuggest 纯 JSON）、fund.profile（档案页受限结构提取）、fund.nav.history（api.fund f10/lsjz 带 Referer fundf10，JSON 信封分页）", "F10DataApi/FundArchivesDatas aspx 端点已下线不接；fundgz.1234567.com.cn 不接；push2 域不接；fundmobapi（App 身份参数）不接；FundGuZhi/GetFundGZList 匿名 ErrCode=4（SP-10）——fund.estimate 仍无批量端点不登记（契约 LK-11 前置）", "fund.ranking / fund.holdings 无可用端点不声明（SP-11 复核：档案页持仓表为 JS 注入非静态）", "缓存从严：不持久化行情原文；HTML 提取只经审查的受限结构"],
     maintainerNeeds: ["归档东财法律声明原文并回填 evidence", "fund.holdings 档案页内嵌表的报告期语义核验", "历史净值替代形态（jjjz 分页或 api.fund 带 Referer）另审"],
+  },
+  {
+    id: "sina-boards", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
+    evidence: [
+      { kind: "terms-review", ref: "goal-evidence run-001/S2/wire-samples2/sp-7-*.txt（2026-12-16 P2 探测）：vip.stock.finance.sina.com.cn robots.txt 404（https/http 双查）——无禁抓规则声明；sina 主源既有「不扩大抓取面」条件以独立源行绕开冲突（板块族端点单独准入）", date: "2026-12-16" },
+      { kind: "smoke", ref: "goal-evidence run-001/S2/wire-samples2/sp-7-*.txt（newFLJK.php 行业列表：GBK、S_Finance_bankuai_ 对象、25+ 行业 node id）+ sp-8-*.txt（Market_Center.getHQNodeData 成分：GBK JSON 数组 15 行 × 20 字段 symbol/code/name/trade/changepercent/mktcap/nmc/turnoverratio）；全程零封禁", date: "2026-12-16" },
+      { kind: "decision", note: "维护者决定（goal 授权全做）：没有供应方书面许可；独立源行登记（不复用 sina 主源条件面）；默认关闭；端点面只有 sector.list / sector.members（行业族，newFLJK + getHQNodeData）；GBK 解码；概念/地区族未探测不接；sector.flow 不接（push2 域）", date: "2026-12-16" },
+    ],
+    conditions: ["默认关闭：经用户显式开启才发请求", "端点面只有行业板块列表与成分（newFLJK.php / Market_Center.getHQNodeData）；概念与地区族未冒烟不接；资金流不接（push2 域禁抓）", "GBK 解码有界；成分分页按 node+page", "缓存从严：开市 TTL，不持久化原文"],
+    maintainerNeeds: ["概念/地区族探测后另审", "归档新浪条款原文"],
   },
   {
     id: "eastmoney-data", admission: "APPROVED", approvedAt: "2026-12-16", updatedAt: "2026-12-16",
@@ -4675,6 +4691,7 @@ const PROV_DEFAULT_PRIORITY = {
   fednews: 8, frankfurter: 8, tickflow: 7, finnhub: 8,
   eastmoney: 10, jin10: 9, bls: 11, twelvedata: 9, hithink: 9,
   tiantian: 8, "eastmoney-data": 8,
+  "sina-boards": 2,
 };
 
 

@@ -36,6 +36,7 @@ var ZU_MKT_SOURCES = [
   ["finnhub", "Finnhub", "Finnhub", true],
   /* LeekFund 线（2026-12-16）：两新源免 key、默认关（冒烟后转正）。 */
   ["tiantian", "天天基金", "Tiantian Fund", false],
+  ["sina-boards", "新浪板块", "Sina Boards", false],   // 登记表序：sina-boards 在 eastmoney-data 前
   ["eastmoney-data", "东财数据中心", "Eastmoney Data", false],
 ];
 /* 需凭据的源的「如何设置」外链：[官方页, 中文标题, 英文标题]，全写死（不读任何来自状态的地址）。金十＝自助申请页
