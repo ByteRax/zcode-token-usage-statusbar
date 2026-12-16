@@ -148,10 +148,14 @@ function zuThemeCreateCenter(opts) {
       hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
       budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
       unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"),
-      /* 2.1 R16：CP2 新增原因的用户可读文案（此前落 unknown）；budget_long_frame 重复键去重 */
-      recovered: L("已从慢帧恢复", "Recovered from slow frames"), engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
+      /* 2.1 R16/R3-04：reason 全集对齐 runtime 实际产生者（此前新增原因落 unknown、既有原因无文案） */
+      engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
       context_lost_timeout: L("GPU 上下文丢失，已回退兼容模式", "GPU context lost; fell back"), resume_refused: L("后端拒绝恢复，已重挂", "Backend refused resume; remounted"),
-      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted") };
+      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted"),
+      host_changed: L("宿主视图已切换", "Host view changed"), host_unavailable: L("宿主视图暂不可用", "Host view unavailable"),
+      invalid_config: L("配置无效，已回退默认", "Invalid config; defaults restored"), lease_release_failed: L("前景释放失败，已重挂", "Foreground release failed; remounted"),
+      revision_conflict: L("配置版本冲突，已重载", "Config revision conflict; reloaded"), superseded: L("被新配置取代", "Superseded by newer config"),
+      revoked: L("场景被重置", "Scene reset") };
     note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
       L("已选择：", "Selected: ") + name(info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? name(info.effective) : L("未运行", "Inactive")) +
       L(" · 前景：", " · Foreground: ") + (Object.hasOwn(owners, info.owner) ? owners[info.owner] : unknown) + L(" · 减少动效：", " · Reduced motion: ") +

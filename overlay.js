@@ -60712,9 +60712,13 @@ function zuThemeCreateCenter(opts) {
       budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
       unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"),
        
-      recovered: L("已从慢帧恢复", "Recovered from slow frames"), engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
+      engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
       context_lost_timeout: L("GPU 上下文丢失，已回退兼容模式", "GPU context lost; fell back"), resume_refused: L("后端拒绝恢复，已重挂", "Backend refused resume; remounted"),
-      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted") };
+      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted"),
+      host_changed: L("宿主视图已切换", "Host view changed"), host_unavailable: L("宿主视图暂不可用", "Host view unavailable"),
+      invalid_config: L("配置无效，已回退默认", "Invalid config; defaults restored"), lease_release_failed: L("前景释放失败，已重挂", "Foreground release failed; remounted"),
+      revision_conflict: L("配置版本冲突，已重载", "Config revision conflict; reloaded"), superseded: L("被新配置取代", "Superseded by newer config"),
+      revoked: L("场景被重置", "Scene reset") };
     note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
       L("已选择：", "Selected: ") + name(info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? name(info.effective) : L("未运行", "Inactive")) +
       L(" · 前景：", " · Foreground: ") + (Object.hasOwn(owners, info.owner) ? owners[info.owner] : unknown) + L(" · 减少动效：", " · Reduced motion: ") +
@@ -60979,10 +60983,23 @@ function zuThemeCreateClient(opts) {
     if (disposed || !started || !available()) { if (done) done({ ok: false, error: "unavailable" }); return; }
     var entry = { id: "", settled: false };
     pending.push(entry);
+    
+
+
+    var watchdog = setTimer ? setTimer(function () {
+      if (entry.settled) return;
+      entry.settled = true;
+      var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
+      if (done) done({ ok: false, error: "receipt_timeout" });
+    }, 60000) : null;
+    var disarmWatchdog = function () {
+      if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
+    };
     try {
       entry.id = request(action, payload, function (result) {
         if (entry.settled) return;
         entry.settled = true;
+        disarmWatchdog();
         var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
         if (disposed) return;
         if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
@@ -61101,8 +61118,8 @@ function zuThemeBoot() {
   if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function" || typeof zuThemeConfigContract !== "function") return;
   zuThemeClient = zuThemeCreateClient({ target: window, contract: zuThemeConfigContract(), request: pluginRequest,
     forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null,
-    setTimeout: function (fn, ms) { return window.setTimeout(fn, ms); },
-    clearTimeout: function (id) { window.clearTimeout(id); },
+    setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; },
+    clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); },
     isAvailable: function () { return !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 1); } });
   zuThemeClient.start();
   if (typeof zuThemeConnectDocument === "function" && typeof document !== "undefined") {
@@ -64982,11 +64999,31 @@ function zuThemeSnowProvider(opts) {
 
               if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
                 var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
-                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) return;
+                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) {
+                  
+
+                  if (!swapRetryTimer && typeof opts.window.setTimeout === "function") {
+                    swapRetryTimer = opts.window.setTimeout(function () {
+                      swapRetryTimer = null;
+                      if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+                      if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
+                        ZU_THEME_ENGINE.lastSwapGate = opts.now ? opts.now() : Date.now();
+                        ctx.revoke("engine_hot_swap");
+                      }
+                    }, 10000 - (nowMs - ZU_THEME_ENGINE.lastSwapGate) + 50);
+                  }
+                  return;
+                }
                 ZU_THEME_ENGINE.lastSwapGate = nowMs;
                 ctx.revoke("engine_hot_swap");
               }
             };
+            var swapRetryTimer = null;
+            opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+            ctx.scope.defer(function () {
+              opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+              if (swapRetryTimer !== null && typeof opts.window.clearTimeout === "function") { try { opts.window.clearTimeout(swapRetryTimer); } catch (e) { } swapRetryTimer = null; }
+            });
             opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
             ctx.scope.defer(function () { opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded); });
           }

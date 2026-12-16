@@ -155,11 +155,31 @@ function zuThemeSnowProvider(opts) {
                * 旧真值守卫被短路导致升级当次会话活跃场景不切换；空串 ≠ 新 build 应触发重建。 */
               if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
                 var nowMs = opts.now ? opts.now() : (typeof Date !== "undefined" ? Date.now() : 0);
-                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) return;
+                if (ZU_THEME_ENGINE.lastSwapGate && nowMs - ZU_THEME_ENGINE.lastSwapGate < 10000) {
+                  /* R2-02：门吞掉的合法交付安排到期补比对（单 pending 定时器，防合成事件风暴
+                   * 把补比对也刷成循环；真实双版本连续热换不受 10s 窗口误伤）。 */
+                  if (!swapRetryTimer && typeof opts.window.setTimeout === "function") {
+                    swapRetryTimer = opts.window.setTimeout(function () {
+                      swapRetryTimer = null;
+                      if (ctx.signal.aborted || opts.isCurrent(ctx.generation) !== true) return;
+                      if (renderer && renderer.kind === "pixi" && renderer.__zuEngineBuild !== build) {
+                        ZU_THEME_ENGINE.lastSwapGate = opts.now ? opts.now() : Date.now();
+                        ctx.revoke("engine_hot_swap");
+                      }
+                    }, 10000 - (nowMs - ZU_THEME_ENGINE.lastSwapGate) + 50);
+                  }
+                  return;
+                }
                 ZU_THEME_ENGINE.lastSwapGate = nowMs;
                 ctx.revoke("engine_hot_swap");
               }
             };
+            var swapRetryTimer = null;
+            opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+            ctx.scope.defer(function () {
+              opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded);
+              if (swapRetryTimer !== null && typeof opts.window.clearTimeout === "function") { try { opts.window.clearTimeout(swapRetryTimer); } catch (e) { } swapRetryTimer = null; }
+            });
             opts.window.addEventListener("zusage-theme-engine-loaded", onEngineLoaded);
             ctx.scope.defer(function () { opts.window.removeEventListener("zusage-theme-engine-loaded", onEngineLoaded); });
           }

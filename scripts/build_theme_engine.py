@@ -204,10 +204,13 @@ def _strip_js_comments(text):
 
 
 def assemble_bytes(root: Path = ROOT):
+    # 2.1 R3-05：src 树从 root 参数派生（此前无视参数、恒用模块自身 ROOT——release_tool 传
+    # 被发布仓库的根也只会现建模块所在地树；现在传不存在根如实 FileNotFoundError）。
+    src = Path(root).resolve() / "src" / "theme-engine"
     verify_vendor()
     # 2.1 A07-05：src/theme-engine 根层杂散 .js 防丢片门（与 build_overlay 的 strays 同款）——
     # 根层只认 index.js；新模块放错层目录（如直接放根）会静默不进引擎，本地 --check 绿而产物脱节。
-    strays = sorted(p.name for p in SRC.glob("*.js") if p.is_file() and p.name != "index.js")
+    strays = sorted(p.name for p in src.glob("*.js") if p.is_file() and p.name != "index.js")
     if strays:
         raise ValueError(
             f"src/theme-engine/ 根层存在杂散 .js（不会参与拼接，为防静默丢片请移入 LAYER_ORDER 层目录）: {', '.join(strays)}"
@@ -226,7 +229,7 @@ def assemble_bytes(root: Path = ROOT):
         b"window.RaxPixi = RaxPixi;   /* consumed by src/overlay/05-theme-engine-bridge.js */\n"]
     count = 0
     for layer in LAYER_ORDER:
-        for part in _iter_layer_parts(SRC / layer):
+        for part in _iter_layer_parts(src / layer):
             data = part.read_bytes()
             if not data:
                 raise ValueError(f"theme-engine 模块源码为空: {part}")
@@ -242,7 +245,7 @@ def assemble_bytes(root: Path = ROOT):
             data = text.encode("utf-8")
             chunks.append(data if data.endswith(b"\n") else data + b"\n")
             count += 1
-    entry = SRC / "index.js"
+    entry = src / "index.js"
     if entry.is_file():
         data = entry.read_bytes()
         # 2.1 A07-04：入口文件与分片同门槛（UTF-8 可解码＋无 CRLF）——产物字节跨平台确定性纪律。
@@ -257,6 +260,8 @@ def assemble_bytes(root: Path = ROOT):
     # 2.1 R05：构建版本戳（__build）——对戳前行节做 sha256 前 16 hex（同源确定性；引擎源变即变）。
     # 引擎热换后主进程在交付尾部派发 loaded 事件，渲染端比对 __zuEngineBuild/__build 决定受控重建
     # （05-theme-snow-pack.js / 05-theme-engine-bridge.js）。
+    if count < 1:
+        raise ValueError(f"src/theme-engine 下没有任何模块（LAYER_ORDER 层目录缺失或为空）: {src}")
     stamp = hashlib.sha256(b"".join(chunks)).hexdigest()[:16]
     chunks.append(b"window.RaxThemeEngine = { __build: \"" + stamp.encode("ascii") + b"\", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };\n})();\n")
     return b"".join(chunks), count

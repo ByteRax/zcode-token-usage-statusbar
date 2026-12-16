@@ -632,10 +632,14 @@ def preflight(root, repo, manifest, asset, head=None):
     bundle_files = _load_transform_verifier(root).bundle_source_files(root)
     # 目录级 pathspec 兜住「分片被删除」（枚举只能看见现存文件，删除要靠产品源码目录本身）
     bundle_dirs = sorted({spec[3] for spec in _load_transform_verifier(root).PRODUCT_SPECS})
+    # 2.1 A07-01：theme-engine 源树同口径入环——分片改了不重建，preflight 的引擎源一致性
+    # 核对（下方 assemble_theme_engine）拿到的就是过期原文， committed/byte 环必须同样覆盖。
+    engine_src_dir = Path(root) / "src" / "theme-engine"
+    engine_files = sorted(str(p.relative_to(root).as_posix()) for p in engine_src_dir.rglob("*.js") if p.is_file()) if engine_src_dir.is_dir() else []
     require(not run(root, "git", "status", "--porcelain", "--untracked-files=all",
-                   "--", *RELEVANT, *bundle_files, *bundle_dirs),
+                   "--", *RELEVANT, *bundle_files, *bundle_dirs, *engine_files),
             "relevant git files are dirty or untracked")
-    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files):
+    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files, *engine_files):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
