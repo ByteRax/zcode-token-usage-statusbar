@@ -67037,29 +67037,53 @@ function zuSnowCreateSimulation(opts) {
   function dragTree(id, x, y) {
     var tr = trees.find(function (item) { return item.id === id; });
     if (!tr || !draggedTree || draggedTree.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
-    tr.x = Math.max(6, Math.min(width - 6, x));
+    
+
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    tr.x = Math.max(6, Math.min(maxX - 6, x));
     tr.baseY = Math.max(24, Math.min(height - 2, y));
     return true;
+  }
+   
+  function pileSurfaceTop(i, x) {
+    var s = piles[i].snapshot(), edges = s.binEdges, prof = s.baseProfile, hs = s.heights;
+    if (!edges || !prof || !edges.length) return piles[i].floorAt(x);
+    var lo = 0, hi = edges.length - 1;
+    while (lo < hi) { var mid = (lo + hi) >>> 1; if (x >= edges[mid][1]) lo = mid + 1; else hi = mid; }
+    return prof[lo] - (hs ? hs[lo] : 0);
   }
   function releaseTree() {
     var tr = draggedTree ? trees.find(function (item) { return item.id === draggedTree.id; }) : null;
     if (!tr) { draggedTree = null; return false; }
     var d = draggedTree; draggedTree = null;
     if (tr.removingT !== undefined) return false;
-     
-    var best = -1, bestFloor = Infinity;
+    
+
+
+    var belowBest = -1, belowTop = Infinity, buriedBest = -1, buriedTop = -Infinity;
     for (var i = 0; i < piles.length; i++) {
       if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
       if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
-      var floor = piles[i].floorAt(Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x)));
-      if (floor >= tr.baseY - 2 && floor < bestFloor) { bestFloor = floor; best = i; }
+      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x));
+      var occ = piles[i].snapshot().occluders, blocked = false;
+      if (occ) for (var oi = 0; oi < occ.length; oi++) {
+        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      var top = pileSurfaceTop(i, cx);
+      if (top >= tr.baseY - 2) { if (top < belowTop) { belowTop = top; belowBest = i; } }
+      else if (tr.baseY - top <= 120 && top > buriedTop) { buriedTop = top; buriedBest = i; }
     }
+    var best = -1, plantY = 0;
+    if (belowBest >= 0) { best = belowBest; plantY = belowTop; }
+    else if (buriedBest >= 0) { best = buriedBest; plantY = buriedTop; }
     var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
      
     if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
     if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
     tr.region = best; tr.x = nx;
-    tr.fallV = 0; tr.targetBaseY = bestFloor;    
+    tr.fallV = 0; tr.targetBaseY = plantY;    
     return true;
   }
   function tapTree(x, y) {

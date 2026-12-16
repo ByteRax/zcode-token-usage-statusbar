@@ -154,6 +154,49 @@ test("圣诞树拖拽跨表面：ledge 松到更低处落到 ground，region 随
   assert.equal(back.x, planted.x); assert.equal(back.baseY, planted.baseY, "回抓起前原位");
 });
 
+test("树落点用可见雪面顶：松在雪丘内部种在丘顶；遮挡罩（芯片/输入框）内拒收", () => {
+  const width = 400, height = 200;
+  const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: width, top: 80, baseY: 128, legal: true,
+    occluders: [{ role: "capsule.git", x: 150, y: 96, width: 80, height: 32, radii: { tl: 16, tr: 16, br: 16, bl: 16 } }] };
+  const sim = ctx.zuSnowCreateSimulation({ width, height, maxDepth: 24, surfaces: [ledge], rng: () => 0.5 });
+  sim.configure({ density: "high", flakeSize: 1, wind: 0, busy: false });
+  for (let i = 0; i < 200; i++) {
+    sim.spawn({ region: 0, x: (i * 71) % width, y: 70, vx: 0, vy: 800, mass: 12, layer: 0 });
+    sim.advance(1 / 60);
+  }
+  for (let i = 0; i < 150; i++) sim.advance(1 / 60);
+  assert.equal(sim.configureTrees({ enabled: true, placement: "both", gifts: false }), true);
+  const snap = sim.drawSnapshot();
+  /* 动态选积雪最厚、且不在遮挡罩（134..246±16）与两棵树（80/200）旁的 bin 中心作为落点 */
+  const pile0 = snap.piles[0];
+  let moundX = -1, crest = 128;
+  for (let b = 0; b < pile0.binEdges.length; b++) {
+    const cx = (pile0.binEdges[b][0] + pile0.binEdges[b][1]) / 2;
+    if (cx < 20 || cx > width - 20 || (cx > 118 && cx < 262) || Math.abs(cx - 80) < 40 || Math.abs(cx - 200) < 40) continue;
+    const top = pile0.baseProfile[b] - pile0.heights[b];
+    if (top < crest) { crest = top; moundX = Math.round(cx); }
+  }
+  assert.ok(moundX > 0 && crest < 127, `找到真实雪堆（x=${moundX}，顶 ${crest.toFixed(1)} < 127）`);
+  const t1 = snap.trees[0];
+  /* 松在雪丘内部（丘顶之下 40px）→ 埋雪规则：种在丘顶而不是基线/原位 */
+  const id1 = sim.grabTreeAt(t1.x, t1.baseY);
+  assert.ok(id1);
+  assert.equal(sim.dragTree(id1, moundX, crest + 40), true);
+  assert.equal(sim.releaseTree(), true);
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  const planted = sim.drawSnapshot().trees.find(t => t.id === id1);
+  assert.equal(planted.x, moundX);
+  assert.ok(Math.abs(planted.baseY - crest) < 0.5, `种在丘顶（${planted.baseY.toFixed(2)} ≈ ${crest.toFixed(2)}）`);
+  /* 遮挡罩内（芯片/输入框投影 ±16px）不收树 → 回原位 */
+  const t2 = snap.trees[1];
+  const id2 = sim.grabTreeAt(t2.x, t2.baseY);
+  assert.ok(id2);
+  assert.equal(sim.dragTree(id2, 190, crest + 20), true);
+  assert.equal(sim.releaseTree(), false, "遮挡罩内拒收");
+  const back = sim.drawSnapshot().trees.find(t => t.id === id2);
+  assert.equal(back.x, t2.x); assert.equal(back.baseY, t2.baseY, "回抓起前原位");
+});
+
 test("A05-03 surfY 二分契约：bin 边界与 supportSpan 钳制逐点可复现", () => {
   const width = 300, height = 120;
   const surface = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: width, top: height - 40, baseY: height - 8, legal: true };
