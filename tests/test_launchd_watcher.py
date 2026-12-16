@@ -674,26 +674,32 @@ class LaunchdWatcherTests(unittest.TestCase):
             if str(plugin_dir) in sys.path:
                 sys.path.remove(str(plugin_dir))
 
-    def test_ensure_fast_path_leaves_no_record_when_the_asar_is_writable(self):
-        # 反向守卫：非 root 且 app.asar 可写、监听已就绪时 ensure 走快路径直接返回 True——不经过安装链、
-        # 也不销账。这时绝不能留下 asar_not_writable 的假留痕，否则体检反向说假话（issue #955 的镜像）。
+    def test_ensure_fast_path_neither_writes_nor_clears_a_record(self):
+        # 反向守卫：非 root 且 app.asar 可写、监听已就绪时 ensure 走快路径直接返回 True——不经过安装链。
+        # 这时既不能留下 asar_not_writable 的假留痕（体检反向说假话，issue #955 的镜像），也不能顺手销账：
+        # 预置一条哨兵留痕，断言它原样保留。
         for platform, install, ensure, alive in (
                 ("darwin", self.pi.install_launchd_watcher, self.pi.ensure_launchd_watcher, "launchd_watcher_alive"),
                 ("linux", self.pi.install_systemd_watcher, self.pi.ensure_systemd_watcher, "systemd_watcher_alive")):
             with self.subTest(note=platform):
                 record = self.pi._watch_register_path(self.runtime)
-                record.unlink(missing_ok=True)
                 euid, uid = self._nonroot()
                 with euid, uid, self._posix_real_home(platform, mock.Mock(return_value=self._proc())) as stack:
                     if platform.startswith("linux"):
                         stack.enter_context(mock.patch.object(self.pi, "_systemctl_available", return_value=True))
                     self.assertTrue(install(self.asar, self.runtime, quiet=True))
-                    self.assertFalse(record.exists())
+                    self.assertFalse(record.exists(), "注册成功即销账")
+                    sentinel = b'{"reason": "create_failed", "error": "sentinel", "count": 7, "at": 1}\n'
+                    record.write_bytes(sentinel)
+                    # 存活探针钉「在」：装有 launchctl / systemctl 的真机上它才会真的发子进程，必须替掉
                     stack.enter_context(mock.patch.object(self.pi, alive, return_value=True))
                     stack.enter_context(mock.patch.object(self.pi.subprocess, "run",
                                                           mock.Mock(side_effect=AssertionError("fast path must not spawn"))))
-                    self.assertTrue(ensure(self.asar, self.runtime, quiet=True))
-                self.assertFalse(record.exists(), "可写且已就绪时不得留下 asar_not_writable 假留痕")
+                    # 系统级 unit 的探测目录换成临时 home（里面没有 unit）：装了系统级监听的 Linux 真机会在
+                    # 探测处提前返回 True，走不到快路径
+                    extra = {"sys_unit_dir": self.home} if platform.startswith("linux") else {}
+                    self.assertTrue(ensure(self.asar, self.runtime, quiet=True, **extra))
+                self.assertEqual(record.read_bytes(), sentinel, "快路径既不留假留痕也不销账：哨兵留痕应原样保留")
 
     def test_systemd_remove_keeps_the_record_when_a_unit_cannot_be_unlinked(self):
         # left_behind 守卫：unit 的 unlink 失败被循环吞掉时 unit 还在盘上——留痕不销（卸载并未完成）

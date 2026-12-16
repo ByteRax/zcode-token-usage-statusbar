@@ -750,6 +750,11 @@ class DoctorTests(unittest.TestCase):
         self.assertNotIn("以 root 身份运行", mac_action)
         self.assertIn("以 root 身份运行 /install-overlay", linux_action)
         self.assertNotIn("授权", linux_action)
+        # stage_failed 的指引要写全：目录可写且属主为 root，否则 root 属主脚本副本的 fail-closed 还会拒绝注册
+        stage_action = INSTALLER._watch_register_failure(
+            {"reason": "stage_failed", "count": 1, "at": 1760000000.0}, platform="linux")[2]
+        self.assertIn("可写且属主为 root", stage_action)
+        self.assertIn("以 root 重跑 /install-overlay", stage_action)
 
     def test_every_reason_the_install_chain_records_is_known_to_doctor(self):
         # patch_install 各注册链写进留痕的 reason 字面量必须都认得：体检不认识的原因会回落到

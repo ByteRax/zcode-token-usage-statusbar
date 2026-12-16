@@ -1958,8 +1958,9 @@ def _watch_register_failure(note, platform=None):
     """注册失败留痕 → (级别, 说明, 建议动作)；没有留痕、或原因不认识（未来版本的新原因按未注册的常规文案走）返回 None。
 
     级别看用户能不能处理：报错、缺文件、没权限是 WARN；环境本身没有 systemd（no_systemd）是 OK——它不是
-    故障，但同样不再承诺「下次会话会自动补注册」。说明只转述留痕里的报错，与平台无关；带平台字样的只有
-    建议动作里的 Windows 一段（拒绝访问／安全软件／管理员）和没写 error 时的兜底说明，按 platform 取。"""
+    故障，但同样不再承诺「下次会话会自动补注册」。说明只转述留痕里的报错，与平台无关；带平台字样的有三处，
+    都按 platform 取（不传按运行平台）：建议动作里 Windows 的「拒绝访问／安全软件／管理员」一段、
+    asar_not_writable 的建议动作（macOS 授权提示／Linux 以 root 身份运行／其它只说运行）、没写 error 时的兜底说明。"""
     if not isinstance(note, dict):
         return None
     reason = note.get("reason")
