@@ -217,7 +217,10 @@ function zuThemeCreateHostWatch(opts) {
       resize = new opts.ResizeObserver(function () { mark("geometry", false); });
       for (var j = 0; j < roots.length; j++) {
         mutation.observe(roots[j], { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "hidden", "open", "role", "aria-modal", "aria-hidden", "data-root-workspace-surface"] });
-        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
+        /* 2.1 A03-03：链上观察补 subtree——portal 弹窗（body > div#portal-root > dialog）挂在
+         * 链上节点的孙代时，childList-only 看不见其开合 → covered 永不置位（雪盖弹窗）或
+         * covered 挂起不自愈。记录量翻倍但下游 100/150ms 节流吸收；真机性能由 R15 复测。 */
+        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
         resize.observe(roots[j]);
       }
       syncResizeTargets();

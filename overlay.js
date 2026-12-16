@@ -62267,7 +62267,10 @@ function zuThemeCreateHostWatch(opts) {
       resize = new opts.ResizeObserver(function () { mark("geometry", false); });
       for (var j = 0; j < roots.length; j++) {
         mutation.observe(roots[j], { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "hidden", "open", "role", "aria-modal", "aria-hidden", "data-root-workspace-surface"] });
-        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
+        
+
+
+        for (var k = 0; k < ancestry[j].length; k++) mutation.observe(ancestry[j][k], { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "inert", "aria-hidden"] });
         resize.observe(roots[j]);
       }
       syncResizeTargets();

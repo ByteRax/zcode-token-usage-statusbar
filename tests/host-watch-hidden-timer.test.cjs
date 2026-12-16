@@ -106,3 +106,36 @@ test('A03-02 兜底：img load（捕获相）按 structure 标记触达几何（
   assert.equal(t.unsafe.length, unsafeSnapshot, 'SCRIPT load 不触发 unsafe');
   t.watch.dispose();
 });
+
+test('A03-03 ancestry 链观察带 subtree：portal 深层弹窗开合触达几何', () => {
+  // MO 记录 observe 目标与选项；root.parentElement（链上节点）的观察必须带 subtree:true
+  const t = makeWatch();
+  const observed = [];
+  const OrigMO = t.watch.MutationObserver || null;
+  t.watch.dispose();
+  // 重建夹具：MO 记录 observe 选项
+  const seen = [];
+  const doc2Events = new Map();
+  const doc2 = Object.assign({ defaultView: null }, {
+    addEventListener(n, fn) { doc2Events.set(n, fn); }, removeEventListener(n) { doc2Events.delete(n); },
+    documentElement: { classList: { contains: () => false } }, head: {}, getElementById: () => null,
+  });
+  Object.defineProperty(doc2, 'visibilityState', { get: () => 'visible' });
+  const win2 = { setTimeout(fn) { return 1; }, clearTimeout() {}, performance: { now: () => Date.now() },
+    requestAnimationFrame(fn) { return 1; }, cancelAnimationFrame() {}, addEventListener() {}, removeEventListener() {} };
+  doc2.defaultView = win2;
+  const root2 = { isConnected: true, parentElement: { parentElement: null } };
+  class RecMO { constructor(fn) {} observe(target, options) { seen.push({ target, options }); } disconnect() {} }
+  class RecRO { constructor(fn) {} observe() {} disconnect() {} }
+  const reads = { n: 0 };
+  const watch2 = core.zuThemeCreateHostWatch({ document: doc2, window: win2,
+    reader: { read: () => { reads.n++; return { ok: true }; }, invalidate() {} }, roots: [root2],
+    MutationObserver: RecMO, ResizeObserver: RecRO,
+    onUnsafe() {}, onSnapshot() {} });
+  assert.equal(watch2.start(), true);
+  const ancestryObservations = seen.filter((s) => s.target === root2.parentElement);
+  assert.ok(ancestryObservations.length >= 1, '链上节点被观察');
+  assert.ok(ancestryObservations.every((s) => s.options.subtree === true),
+    '链上观察带 subtree（portal 深层弹窗开合可触达；A03-03 反例：旧实现无 subtree，弹窗挂在链上节点的孙代时零 mark）');
+  watch2.dispose();
+});
