@@ -73,6 +73,7 @@
      * 幂等：容器随实例只建一次；React 整子树重挂/换卡后由 track 的 csTrackReconcile 按引用补挂。 */
     var csBox = null, csGroup = null, csDivider = null;
     var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0;   // csLastRoot=行锚根续命；csRowOkAt=行挂载成功时刻（回退宽限）；csTryAt=锚缺失冷却起点（v781）
+    var csSynth = null;   // v805 自建同位胶囊行（宿主行缺席时在输入 surface 之前建的插件自有行，升格原生行即撤）
     var csDivEls = {}, csFoldAt = 0, csMergePrevL = null;   // ✂ 分界线元素表（锚键→span）、行级折叠节流、合并左半边旧搭档
     var ZU_CS_MIN_W = 96;   // ···＋⚙＋内距＋间隙的最小可用足迹：低于此并入无意义，整组隐藏（极窄档）
     function csWanted() {   // 布局开关：仅药丸样式档（2026-12-14 用户定案：输入框药丸布局属于药丸形态；手机端无桌面工具栏）
@@ -119,7 +120,7 @@
           if (!rootNow) return;
           var rowNow = rootNow.querySelector('[data-testid="composer-status-row"]');
           if (rowNow && zuCsHidden(rowNow)) rowNow = null;   // v781：失活壳里的先序行副本不过挂载口径（zuCsPick 同款过滤）
-          if (rowNow && rowNow !== csRow) { csRow = rowNow; csRowMoArm(); }   // 行节点换代：重指并重挂观察器
+          if (rowNow && rowNow !== csRow) { csRow = rowNow; csSynthRemove(); csRowMoArm(); }   // 行节点换代：重指并重挂观察器；v805 自建行升格原生行即撤
           if (!csRow || !csRow.isConnected) return;
           if (csBox.parentElement !== csRow) {
             if (bar.parentElement !== csGroup) csGroup.appendChild(bar);
@@ -394,11 +395,35 @@
         }
       } catch (eStg) { }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
+      csSynthRemove();   // v805：离场撤自建同位行（standalone/off/切形态不留空行占位）
       csLooseClean();   // v781：✂ 线/格内联/形态皮清理收拢一处（宽限回退同款）
       bar.style.display = "";   // v779：行态 contents 内联值清掉
       bar.style.position = ""; bar.style.zIndex = ""; bar.style.left = ""; bar.style.top = "";
       bar.style.minWidth = ""; bar.style.maxWidth = ""; bar.style.visibility = "";
       lastPos = [-1, -1];
+    }
+    /* v805 自建同位胶囊行：宿主行缺席（干净会话无系统胶囊/连接错误横幅/初始化失败，asar 渲染条件
+     * `e && !$r && init!=="failed"`）时在输入 surface 之前自建同槽位行，观感同原生并入；宿主行一出现
+     * 即升格回原生行（csRowMoArm 观察器重指 + 此处每拍先试原生锚）并撤自建行。只认真 v4-composer 根
+     * （csLastRoot 续命的是同一根可认；cardCache 是 surface 不是行槽位，不建——保持悬浮兜底）。 */
+    function csSynthRemove() {
+      if (!csSynth) return;
+      try { csSynth.remove(); } catch (eSx) { }
+      csSynth = null;
+    }
+    function csSynthAnchor(csRoot) {
+      try {
+        if (!csRoot || !csRoot.getAttribute || csRoot.getAttribute("data-testid") !== "v4-composer") return null;
+        var surface = zuCsFindRowSlot(csRoot);
+        if (!surface) return null;
+        if (!csSynth || !csSynth.isConnected) {   // 断线残骸：清引用重建（分离节点等 GC）
+          csSynthRemove();
+          csSynth = document.createElement("div");
+          csSynth.setAttribute("data-raxbox-composer-row-synth", "1");
+        }
+        if (csSynth.nextElementSibling !== surface) surface.parentElement.insertBefore(csSynth, surface);   // v805：插 surface 实际父层——csRoot 直子假设被宿主包装层打破时 insertBefore 会 NotFoundError、自建行静默建不出
+        return { trailing: null, parent: csSynth, before: null, synth: true };
+      } catch (eSynth) { return null; }
     }
     function csMount() {   // 找锚点并挂入；成功 true；失败限频记 FATAL 后 false（不抛错不阻塞主流程）
       if (!csWanted() || !cardCache || !csEnsureBox()) return false;
@@ -414,6 +439,7 @@
         if (!csRoot || !csRoot.isConnected) csRoot = (csLastRoot && csLastRoot.isConnected) ? csLastRoot : cardCache;
         if (csRoot && csRoot.isConnected) csLastRoot = csRoot;
         a = zuCsFindRowAnchor(csRoot);
+        if (!a) a = csSynthAnchor(csRoot);   // v805：原生行缺席→自建同位行（同槽位观感，升格由观察器/每拍重试接管）
       } else {
         a = zuCsFindAnchor(cardCache);
       }
@@ -425,12 +451,14 @@
             composer: !!(composer && composer.isConnected),
             root: !!(csLastRoot && csLastRoot.isConnected),
             rowInRoot: !!(csLastRoot && csLastRoot.isConnected && csLastRoot.querySelector('[data-testid="composer-status-row"]')),
+            synth: !!(csSynth && csSynth.isConnected),   // v805：自建同位行在场与否
             box: !!(csBox && csBox.isConnected),
             barConn: !!bar.isConnected };   // 限频诊断：锚点缺失现场（宿主改版/换绑窗口/胶囊行被 React 重建）
         }
         return false;
       }
       try {
+        if (!a.synth) csSynthRemove();   // v805：升格原生行/换工具行形态即撤自建行；失败路径不撤——条还挂在自建行里，摘了宽限期就空白
         if (csBox.getAttribute("data-zu-kind") !== kind) { csLooseClean(); csBox.setAttribute("data-zu-kind", kind); }   // v782：kind 翻转（row↔toolbar）先剥行态格内联（order/合并对/✂线），防骑进工具行
         if (csBox.parentElement !== a.parent || csBox.nextElementSibling !== a.before) a.parent.insertBefore(csBox, a.before);   // 含就位校正（React 重排邻居后）
         if (bar.parentElement !== csGroup) csGroup.appendChild(bar);
@@ -458,7 +486,16 @@
       if (!csWanted()) { if (csMode) csDetach(); return; }
       if (csMode) {
         if (csBox && csBox.isConnected && bar.isConnected && bar.parentElement === csGroup &&
-            csRow && csRow.isConnected && csBox.parentElement === csRow) return;   // 就位
+            csRow && csRow.isConnected && csBox.parentElement === csRow) {
+          if (csRow !== csSynth) return;   // 就位（原生行）
+          /* v805：自建行挂载期不就位早退——按同款 250ms 冷却节奏重走 csMount 补探原生行升格
+           * （csRowMoArm 观察器只盯 v4-composer 根直子插入，宿主把行插进常驻包装层时收不到事件）；
+           * 无原生锚时 csSynthAnchor 复用已连线的自建行，就位校正守卫零 DOM 写 */
+          if (csTryAt && Date.now() - csTryAt < 250) return;
+          if (csMount()) { csTryAt = 0; return; }
+          csTryAt = Date.now();
+          return;
+        }
         csMode = false;   // 引用失效：重走挂载（幂等，不重复创建）
       }
       if (!cardCache) return;
@@ -474,6 +511,7 @@
           /* v781：回退按主题分流（与 applyBarTheme 同款）＋先行态遗留物清理——
            * 药丸用户退悬浮胶囊而非默认皮进卡；✂ 线/合并内联/胶囊皮不摘会骑进回退形态 */
           csLooseClean();
+          csSynthRemove();   // v805：对账宽限回退同款撤自建行（此路条必已断连＝行整链脱离文档，清引用即可；残骸由 csSynthAnchor 重建路径或 dispose 兜底）
           if (state.theme === "pill") {
             bar.classList.toggle("zu-pill", true);   // v784：csNow 时 :714 已摘药丸皮，回退须还皮（旧版宿主无行时否则永久降级默认皮）
             bar.style.minWidth = "";
@@ -791,6 +829,7 @@
             if (csMount()) releasePads();
             else if (Date.now() - csRowOkAt > 1200 || !bar.isConnected) {
               csLooseClean();   // v781：回退前摘行态遗留（✂ 线/合并内联/胶囊皮），防骑进悬浮/独立形态
+              csSynthRemove();   // v805：回退悬浮前撤自建行——surface 换代态下搬走条会留 16px 空白占位带
               if (pill) {
                 bar.classList.toggle("zu-pill", true);   // v784：同 csTrackReconcile 回退——还药丸皮＋重绑表面（:714 在 csNow 时摘过）
                 bar.style.minWidth = "";
@@ -2163,6 +2202,7 @@
       /* v779（issue 903）：并入容器随实例摘除（bar 已在下方 bar.remove() 一并带走或独立摘除） */
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
+      csSynthRemove();   // v805：dispose 同步撤自建同位行（dispose 不走 csDetach；pane 回收循环里漏摘会每轮叠一条 16px 空白占位带）
       csBox = csGroup = csDivider = null; csMode = false; csRow = null;
       try { if (typeof window !== "undefined" && window && window.__zuCsMascotTick === csMascotLift) window.__zuCsMascotTick = null; } catch (eHook) { }   // 摘物理环钩子（仅本人注册时——多实例后注册者覆盖前者，前者 dispose 不得误摘）
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356 review：dispose 后 chip 早退分支不触发重算，须无条件补发（末实例销毁即停采样）

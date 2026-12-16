@@ -2325,6 +2325,19 @@ function zuCsFindRowAnchor(root) {
 
 
 
+function zuCsFindRowSlot(root) {
+  try {
+    if (!root || !root.querySelector || zuCsHidden(root)) return null;
+    return zuCsPick(root, ".chat-composer-input-surface");
+  } catch (e) { return null; }
+}
+
+
+
+
+
+
+
 function zuCsFindAnchor(card) {
   try {
     if (!card || !card.querySelector || zuCsHidden(card)) return null;
@@ -71754,7 +71767,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v808";   // v807 old → v808 new（加固轮 emdatah5 波：数据源表增 eastmoney-emdatah5 行——牛熊风向标冒烟留证、默认关）
+    var VERSION = "v808";   // v805 old → v808 new（v806/v807 本线占用；合并 main v805 后保持 v808——加固轮 emdatah5 波：数据源表增 eastmoney-emdatah5 行，牛熊风向标冒烟留证、默认关）
     
 
 
@@ -71862,6 +71875,10 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
       "[data-raxbox-pill-group]{display:inline-flex;align-items:center;min-width:0;max-width:100%;overflow:hidden;gap:4px}" +
       "[data-raxbox-composer-divider]{display:none;width:1px;height:16px;margin:0 2px;flex:0 0 auto;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));opacity:.7}" +
       "[data-raxbox-composer-divider][data-zu-on='1']{display:block}" +
+      
+
+
+      "[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}" +
       
 
 
@@ -74719,7 +74736,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
       zuCsRadioHtml("layout", "auto", "并入状态胶囊行", "Status capsules") +
       zuCsRadioHtml("layout", "standalone", "保持独立状态行", "Standalone row") + '</div>' +
       settingRow('<input type="checkbox" class="zu-cs-merge">', L("合并速度状态", "Merge speed capsule"), L("并入状态胶囊行时，把「生成速度」与它后面的一格合在同一枚胶囊里，中间以细线分隔；后面那格被折叠时不合并。仅并入状态胶囊行生效。", "When merged into the status capsule row, \"Generation speed\" shares one capsule with the cell right after it, separated by a hairline; no merge while that cell is folded. Applies to the status-capsule-row form only.")) +
-      '<div class="pnote">' + L("仅药丸样式生效（上方「状态条样式」选「药丸」时可选）。默认「并入状态胶囊行」：整条胶囊以独立胶囊形态并入输入卡顶部的原生状态胶囊行（与目标/待办/git 等系统胶囊肩并肩，插件簇在左、弱分界线隔开），空间不足自动让位、按优先级折叠；宿主没有胶囊行时自动回退悬浮胶囊。胶囊群分界与显隐在下方「状态栏项目排序与优先级」卡里调。", "Pill style only (selectable when \"Status bar style\" above is set to \"Pill\"). \"Status capsules\" (default): the pill merges as individual capsules into the host's native composer status row (shoulder to shoulder with goal/todos/git system capsules; plugin capsules on the left, weak divider in between), yielding and folding by priority as space runs out; falls back to the floating pill when the host has no status row. Capsule-group dividers and per-capsule visibility live in the item order card below.") + '</div></div>';
+      '<div class="pnote">' + L("仅药丸样式生效（上方「状态条样式」选「药丸」时可选）。默认「并入状态胶囊行」：整条胶囊以独立胶囊形态并入输入卡顶部的原生状态胶囊行（与目标/待办/git 等系统胶囊肩并肩，插件簇在左、弱分界线隔开），空间不足自动让位、按优先级折叠；宿主没有胶囊行时在输入框上方自建一条同款式胶囊行（观感同并入，宿主行出现即自动并回），找不到输入卡结构时才回退悬浮胶囊。胶囊群分界与显隐在下方「状态栏项目排序与优先级」卡里调。", "Pill style only (selectable when \"Status bar style\" above is set to \"Pill\"). \"Status capsules\" (default): the pill merges as individual capsules into the host's native composer status row (shoulder to shoulder with goal/todos/git system capsules; plugin capsules on the left, weak divider in between), yielding and folding by priority as space runs out; when the host has no status row the plugin renders its own identical row above the input box (same look as merging; it merges back automatically once the host row appears), falling back to the floating pill only when no input card structure can be found. Capsule-group dividers and per-capsule visibility live in the item order card below.") + '</div></div>';
     }
      
     function zuCsBlockSync() {
@@ -93956,6 +93973,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
     var csBox = null, csGroup = null, csDivider = null;
     var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0;   
+    var csSynth = null;   
     var csDivEls = {}, csFoldAt = 0, csMergePrevL = null;   
     var ZU_CS_MIN_W = 96;   
     function csWanted() {   
@@ -94002,7 +94020,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           if (!rootNow) return;
           var rowNow = rootNow.querySelector('[data-testid="composer-status-row"]');
           if (rowNow && zuCsHidden(rowNow)) rowNow = null;   
-          if (rowNow && rowNow !== csRow) { csRow = rowNow; csRowMoArm(); }   
+          if (rowNow && rowNow !== csRow) { csRow = rowNow; csSynthRemove(); csRowMoArm(); }   
           if (!csRow || !csRow.isConnected) return;
           if (csBox.parentElement !== csRow) {
             if (bar.parentElement !== csGroup) csGroup.appendChild(bar);
@@ -94277,11 +94295,35 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
       } catch (eStg) { }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
+      csSynthRemove();   
       csLooseClean();   
       bar.style.display = "";   
       bar.style.position = ""; bar.style.zIndex = ""; bar.style.left = ""; bar.style.top = "";
       bar.style.minWidth = ""; bar.style.maxWidth = ""; bar.style.visibility = "";
       lastPos = [-1, -1];
+    }
+    
+
+
+
+    function csSynthRemove() {
+      if (!csSynth) return;
+      try { csSynth.remove(); } catch (eSx) { }
+      csSynth = null;
+    }
+    function csSynthAnchor(csRoot) {
+      try {
+        if (!csRoot || !csRoot.getAttribute || csRoot.getAttribute("data-testid") !== "v4-composer") return null;
+        var surface = zuCsFindRowSlot(csRoot);
+        if (!surface) return null;
+        if (!csSynth || !csSynth.isConnected) {   
+          csSynthRemove();
+          csSynth = document.createElement("div");
+          csSynth.setAttribute("data-raxbox-composer-row-synth", "1");
+        }
+        if (csSynth.nextElementSibling !== surface) surface.parentElement.insertBefore(csSynth, surface);   
+        return { trailing: null, parent: csSynth, before: null, synth: true };
+      } catch (eSynth) { return null; }
     }
     function csMount() {   
       if (!csWanted() || !cardCache || !csEnsureBox()) return false;
@@ -94297,6 +94339,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (!csRoot || !csRoot.isConnected) csRoot = (csLastRoot && csLastRoot.isConnected) ? csLastRoot : cardCache;
         if (csRoot && csRoot.isConnected) csLastRoot = csRoot;
         a = zuCsFindRowAnchor(csRoot);
+        if (!a) a = csSynthAnchor(csRoot);   
       } else {
         a = zuCsFindAnchor(cardCache);
       }
@@ -94308,12 +94351,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             composer: !!(composer && composer.isConnected),
             root: !!(csLastRoot && csLastRoot.isConnected),
             rowInRoot: !!(csLastRoot && csLastRoot.isConnected && csLastRoot.querySelector('[data-testid="composer-status-row"]')),
+            synth: !!(csSynth && csSynth.isConnected),   
             box: !!(csBox && csBox.isConnected),
             barConn: !!bar.isConnected };   
         }
         return false;
       }
       try {
+        if (!a.synth) csSynthRemove();   
         if (csBox.getAttribute("data-zu-kind") !== kind) { csLooseClean(); csBox.setAttribute("data-zu-kind", kind); }   
         if (csBox.parentElement !== a.parent || csBox.nextElementSibling !== a.before) a.parent.insertBefore(csBox, a.before);   
         if (bar.parentElement !== csGroup) csGroup.appendChild(bar);
@@ -94341,7 +94386,16 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (!csWanted()) { if (csMode) csDetach(); return; }
       if (csMode) {
         if (csBox && csBox.isConnected && bar.isConnected && bar.parentElement === csGroup &&
-            csRow && csRow.isConnected && csBox.parentElement === csRow) return;   
+            csRow && csRow.isConnected && csBox.parentElement === csRow) {
+          if (csRow !== csSynth) return;   
+          
+
+
+          if (csTryAt && Date.now() - csTryAt < 250) return;
+          if (csMount()) { csTryAt = 0; return; }
+          csTryAt = Date.now();
+          return;
+        }
         csMode = false;   
       }
       if (!cardCache) return;
@@ -94357,6 +94411,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           
 
           csLooseClean();
+          csSynthRemove();   
           if (state.theme === "pill") {
             bar.classList.toggle("zu-pill", true);   
             bar.style.minWidth = "";
@@ -94674,6 +94729,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             if (csMount()) releasePads();
             else if (Date.now() - csRowOkAt > 1200 || !bar.isConnected) {
               csLooseClean();   
+              csSynthRemove();   
               if (pill) {
                 bar.classList.toggle("zu-pill", true);   
                 bar.style.minWidth = "";
@@ -96046,6 +96102,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
        
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
+      csSynthRemove();   
       csBox = csGroup = csDivider = null; csMode = false; csRow = null;
       try { if (typeof window !== "undefined" && window && window.__zuCsMascotTick === csMascotLift) window.__zuCsMascotTick = null; } catch (eHook) { }   
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   
