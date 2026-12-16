@@ -216,9 +216,11 @@ def verify_artifact(label, original_bytes, artifact_bytes):
 
 
 def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
-    """油猴内嵌验证（F04/§12.1）：entries = [(label, userscript_bytes, expected_overlay_bytes)]。
-    acorn 定位真实 OVERLAY_CODE 声明：恰好 1 处、初始值为字符串字面量、无重赋值、
-    解码值与冻结 ZIP 的 overlay.js 逐字符一致。任一不满足抛 VerificationError。"""
+    """油猴内嵌验证（F04/§12.1；2.2 R05 收紧为模板形态契约）：
+    entries = [(label, userscript_bytes, expected_overlay_bytes)]。acorn 定位真实
+    OVERLAY_CODE 声明：恰好 1 处 var 字面量声明且可达、无任何形态的同名遮蔽绑定或
+    绑定改写（解构/参数/catch/表达式名/for-in/of）、至少一处可达且不先于声明的消费
+    引用、解码值与冻结 ZIP 的 overlay.js 逐字符一致。任一不满足抛 VerificationError。"""
     if not entries:
         return []
     if shutil.which("node") is None:

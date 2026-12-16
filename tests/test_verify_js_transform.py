@@ -49,6 +49,34 @@ def jobs_from(cases):
             for label, source in cases.items()]
 
 
+# ── 油猴内嵌验证（runUserscriptJob）共用夹具 ──────────────────────────────
+US_OVERLAY = "var x = 1;\n"
+userscript_builder = load_module("build_mobile_userscript_for_vjt",
+                                 ROOT / "scripts" / "build_mobile_userscript.py")
+
+
+def userscript_literal(text=US_OVERLAY):
+    """与 build_mobile_userscript.overlay_literal 同源的测试编码（仅测试夹具用）。"""
+    return json.dumps(text, ensure_ascii=False).replace("</", "<\\/")
+
+
+def userscript_declaration(text=US_OVERLAY):
+    return "var OVERLAY_CODE = " + userscript_literal(text) + ";\n"
+
+
+def userscript_result(code, expected=US_OVERLAY):
+    """走发布链同一入口返回裁判结果；失败时抛 VerificationError（发布契约即如此）。"""
+    return vjt.verify_userscript_overlays(
+        ROOT, [("u", code.encode(), expected.encode())])[0]
+
+
+def userscript_rejects(testcase, code, expected=US_OVERLAY):
+    """红例断言：验证入口必须以 VerificationError 失败（与现有 pinned 用例同风格）。"""
+    with testcase.assertRaises(vjt.VerificationError) as ctx:
+        userscript_result(code, expected)
+    return str(ctx.exception)
+
+
 class VerifyJsTransformTests(unittest.TestCase):
     def test_fixed_cases_pass(self):
         results = vjt.verify_jobs(jobs_from(FIXED_CASES))
@@ -193,6 +221,103 @@ class VerifyJsTransformTests(unittest.TestCase):
             ROOT, [("u", ("var OVERLAY_CODE = " + literal + ";\nuse(OVERLAY_CODE);\n").encode(),
                     tricky_overlay.encode())])
         self.assertTrue(result[0]["ok"] and result[0]["decodedMatches"])
+
+    def test_userscript_binding_rewrites_and_shadows_are_fail_closed(self):
+        # R05 反例一/六＋缺口三/四/五：解构赋值改写绑定、解构声明、参数/catch 解构遮蔽、
+        # 函数与类表达式名、for-in/of 左侧目标、let/const 形态、死代码声明——全部必须红。
+        decl = userscript_declaration()
+        red_cases = {
+            "destructure-assign": decl + '({OVERLAY_CODE} = {OVERLAY_CODE: "unexpected"}); use(OVERLAY_CODE);\n',
+            "array-destructure-assign": decl + '[OVERLAY_CODE] = ["unexpected"]; use(OVERLAY_CODE);\n',
+            "destructure-declaration": decl + "var {OVERLAY_CODE} = {};\n",
+            "param-object-pattern": decl + "function f({OVERLAY_CODE}) { use(OVERLAY_CODE); } f({});\n",
+            "param-array-pattern": decl + "function f([OVERLAY_CODE]) { use(OVERLAY_CODE); } f([]);\n",
+            "param-default-pattern": decl + "function f(OVERLAY_CODE = 1) { use(OVERLAY_CODE); } f();\n",
+            "catch-destructure": decl + "try {} catch ({OVERLAY_CODE}) { use(OVERLAY_CODE); }\n",
+            "function-expression-name": decl + "var f = function OVERLAY_CODE() { use(OVERLAY_CODE); }; use(OVERLAY_CODE);\n",
+            "class-expression-name": decl + "var f = class OVERLAY_CODE {}; use(OVERLAY_CODE);\n",
+            "for-in-target": decl + "for (OVERLAY_CODE in {}) { break; } use(OVERLAY_CODE);\n",
+            "for-of-target": decl + "for (OVERLAY_CODE of []) { break; } use(OVERLAY_CODE);\n",
+            "for-of-destructure": decl + "for ({OVERLAY_CODE} of []) { break; } use(OVERLAY_CODE);\n",
+            "for-of-const-head": decl + "for (const OVERLAY_CODE of []) { break; } use(OVERLAY_CODE);\n",
+            "update-expression": decl + "OVERLAY_CODE++;\n",
+            "let-kind": decl.replace("var OVERLAY_CODE", "let OVERLAY_CODE") + "use(OVERLAY_CODE);\n",
+            "const-kind": decl.replace("var OVERLAY_CODE", "const OVERLAY_CODE") + "use(OVERLAY_CODE);\n",
+            "dead-declaration": "(function () { return;\n" + decl + "use(OVERLAY_CODE);\n})();\n",
+        }
+        for label, code in red_cases.items():
+            with self.subTest(label):
+                self.assertTrue(userscript_rejects(self, code))
+
+    def test_userscript_property_keys_do_not_count_as_consumption(self):
+        # R05 反例二：{OVERLAY_CODE: …} 的 Key 与 obj.OVERLAY_CODE 的非计算属性既不是
+        # 声明也不是消费——只有声明＋属性键时必须红（旧实现会把 Key 抵扣成消费），
+        # 补上真实消费才绿；无声明时该形态也不得被误报为声明。简写 {OVERLAY_CODE} 的
+        # 值位置是真实读取，计为消费。
+        decl = userscript_declaration()
+        self.assertTrue(userscript_rejects(self, decl + "var obj = {OVERLAY_CODE: 1};\n"))
+        self.assertTrue(userscript_rejects(self, decl + "window.OVERLAY_CODE;\n"))
+        self.assertTrue(userscript_rejects(
+            self, 'var obj = {OVERLAY_CODE: "unrelated"}; consume(obj.OVERLAY_CODE);\n'))
+        result = userscript_result(decl + "var obj = {OVERLAY_CODE: 1}; use(OVERLAY_CODE);\n")
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertTrue(userscript_result(decl + "var shallow = {OVERLAY_CODE};\n")["ok"])
+        # 对照：类方法体内的真实消费必须被计到（类体不是遍历盲区）；方法名同名的 Key 不计
+        self.assertTrue(userscript_result(
+            decl + "class A { OVERLAY_CODE() {} m() { use(OVERLAY_CODE); } } new A().m();\n")["ok"],
+            "类方法体内的消费必须计入")
+
+    def test_userscript_literal_in_comments_or_decoys_without_consumption_is_red(self):
+        # R05 反例三：正确字面量出现在注释/无关函数的返回值/别的字符串里、全树没有
+        # 真实声明与消费 → 红。字面量「出现过」不构成任何一环。
+        decoy = ('// var OVERLAY_CODE = ' + userscript_literal() + '\n'
+                 'function decoy() { return ' + json.dumps(US_OVERLAY) + '; }\n')
+        self.assertTrue(userscript_rejects(self, decoy))
+        self.assertTrue(userscript_rejects(self, 'var OTHER = ' + userscript_literal() + ';\n'))
+
+    def test_userscript_injection_reading_other_variable_is_red(self):
+        # R05 反例四：注入位置读的是别的变量，OVERLAY_CODE 只是死存储 → 红。
+        decl = userscript_declaration()
+        self.assertTrue(userscript_rejects(self, decl + "script.textContent = OTHER_CODE;\n"))
+        self.assertTrue(userscript_rejects(self, decl + "script.textContent = window.__payload;\n"))
+
+    def test_userscript_unreachable_consumption_is_not_counted(self):
+        # R05 缺口六：return（含裸块内 return）之后的同层语句、恒假字面量分支
+        # （if/while/for）里的引用不构成消费；引用先于声明同样不构成消费
+        # （var 只提升绑定，赋值不提升）。启发式局限：非常量条件不折叠、函数体视为
+        # 独立可达域——死消费只可能被多计，不会错杀真实形态。
+        decl = userscript_declaration()
+        red_cases = {
+            "after-return": "(function () {\n" + decl + "return;\nuse(OVERLAY_CODE);\n})();\n",
+            "after-bare-block-return": "(function () { { return; } " + decl + "use(OVERLAY_CODE); })();\n",
+            "if-false": decl + "if (false) { use(OVERLAY_CODE); }\n",
+            "if-zero": decl + "if (0) { use(OVERLAY_CODE); }\n",
+            "while-false": decl + "while (false) { use(OVERLAY_CODE); }\n",
+            "for-false": decl + "for (;false;) { use(OVERLAY_CODE); }\n",
+            "reference-before-declaration": "use(OVERLAY_CODE);\n" + decl,
+        }
+        for label, code in red_cases.items():
+            with self.subTest(label):
+                self.assertTrue(userscript_rejects(self, code))
+        # 对照：恒真分支里的消费是真实可达消费
+        self.assertTrue(userscript_result(decl + "if (true) { use(OVERLAY_CODE); }\n")["ok"])
+
+    def test_real_built_variants_bind_their_own_frozen_overlay_separately(self):
+        # R05 反例五：正式版与调试版对各自冻结的 overlay 分别验证——两个都对必须绿，
+        # 一个对一个错必须红（调试版拿到正式版的错误期望值时必须失败）。
+        common = userscript_builder.assemble(userscript_builder.SRC_DIR, userscript_builder.OVERLAY_SRC_DIR)
+        variants = [("release", userscript_builder.finalize(common, False)),
+                    ("debug", userscript_builder.finalize(common, True))]
+        frozen = userscript_builder.desktop_bytes().decode("utf-8")
+        results = vjt.verify_userscript_overlays(
+            ROOT, [(name, code.encode(), frozen.encode()) for name, code in variants])
+        for result in results:
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertTrue(result["decodedMatches"])
+        with self.assertRaises(vjt.VerificationError):
+            vjt.verify_userscript_overlays(
+                ROOT, [("release", variants[0][1].encode(), frozen.encode()),
+                       ("debug", variants[1][1].encode(), (frozen + "// tampered\n").encode())])
 
     def test_cli_list(self):
         stderr, stdout = io.StringIO(), io.StringIO()

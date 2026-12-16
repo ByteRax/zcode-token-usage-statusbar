@@ -358,7 +358,21 @@ def assemble_bundle_from_tree(work_dir, name, builder_root=None):
 _VERIFY_PRODUCTS = frozenset({
     "overlay.js", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs",
     "pet-library.cjs", "market-engine.cjs"})
-_verified_candidates = {}
+
+# 验证状态模型（2026-12-16 2.2 §9）：验证要求、实际执行的验证、结论、能否部署分开表达。
+# 六产物的部署要求是 VERIFIED_TRANSFORM；两个「概念态」是契约词汇，永不产出（红队三轮 #1）：
+# SYNTAX_ONLY 钉住「语法合法≠转换验证」（§10/R02-C），TRUSTED_RELEASE 钉住「可信历史发布需证据源」（§9.2）。
+VERIFIED_TRANSFORM = "verified-transform"   # 原文×候选完成完整转换验证（唯一满足部署要求）
+TRUSTED_RELEASE = "trusted-release"         # 概念态：部署链没有发布身份证据源，永不发放
+SYNTAX_ONLY = "syntax-only"                 # 概念态：永不产出，永不满足部署要求
+NO_CHANGE = "no-change"                     # 未发生新的产物写入（计划层 same_union，不进验证账）
+BLOCKED = "blocked"                         # 无法满足验证契约：fail-closed，保留原运行文件
+NOT_APPLICABLE = "not-applicable"           # 非转换产物，不适用本验证
+_verified_candidates = {}   # (name, 原文sha, 候选sha, 等级, 器材指纹) -> (state, detail)
+_verified_ready = {}        # (name, 候选sha, 器材指纹) -> True：完整验证通过，install_file 放行（§12）
+_derived_originals = {}     # (name, 候选sha) -> bytes | 错误串：_UNSET 路径原文派生去重（R09；
+                            #  候选字节相同则分片至多变过注释，任一快照原文都能通过转换等价核对）
+_verifier_fp_cache = None
 _verifier_module = None
 
 
@@ -377,63 +391,137 @@ def _transform_verifier():
 _UNSET = object()
 
 
-def _verify_bundle_candidate(name, data, work_dir, verify_original=_UNSET):
-    """写入运行目录前对「最终候选字节」做独立验证（2.1 §7：验证对象是即将部署的字节）。
-    verify_original 给定（本树分片现建 / 并行树分片合并树现建）→ 完整转换验证；
-    仅产物级合并（无法派生原文，两路输入各自来自已验证部署）→ acorn 语法门；
-    连原文派生都不可能（无分片/构建器缺失损坏）→ 维持既有「已提交产物」语义（§7.2）。
-    构建器在但缺 strip_comments 形参（旧签名）= 按验证失败阻断——静默跳过会整体关掉验证门
-    （2.1 红队一轮 F1）。返回错误说明或 None；按内容哈希缓存，同候选一次部署只验证一次。"""
-    if name not in _VERIFY_PRODUCTS or data is None:
-        return None
-    key = (name, hashlib.sha256(data).hexdigest())
-    if key in _verified_candidates:
-        return _verified_candidates[key]
-    verifier = _transform_verifier()
-    if verify_original is not _UNSET:
-        if verify_original is not None:
+def _verifier_fingerprint():
+    """验证器材指纹（2.2 §11.1）：验证器＋词法器＋裁判 cjs＋vendored acorn 的字节摘要。
+    只认本树 deploy_hot 自身目录里的器材（与 _transform_verifier 同一套），进程内缓存；
+    器材任何一字节变化都会换缓存命名空间，旧证明不再复用（§11.3 测试 D）。"""
+    global _verifier_fp_cache
+    if _verifier_fp_cache is None:
+        here = Path(__file__).resolve().parent
+        digest = hashlib.sha256()
+        for rel in ("js_strip_comments.py", "verify_js_transform.py",
+                    "verify_js_transform.cjs", Path("vendor") / "acorn" / "acorn.js"):
             try:
-                verifier.verify_artifact(name, verify_original, data)
-                _verified_candidates[key] = None
-                return None
-            except Exception as exc:
-                error = f"转换验证未通过: {exc}"
-                _verified_candidates[key] = error
-                return error
-        try:   # 产物级合并（无法派生原文）：acorn 语法门
-            verifier.verify_parses(entries=[(name, data)])
-            _verified_candidates[key] = None
-            return None
-        except Exception as exc:
-            error = f"合并产物语法门未通过: {exc}"
-            _verified_candidates[key] = error
-            return error
+                digest.update(hashlib.sha256((here / rel).read_bytes()).digest())
+            except OSError:
+                digest.update(b"missing:" + str(rel).encode("utf-8"))   # 器材缺失记进指纹；随后真验证会 fail-closed
+        _verifier_fp_cache = digest.hexdigest()
+    return _verifier_fp_cache
+
+
+def _verify_cache_key(name, source, artifact):
+    """§11.1 缓存键：产物名＋原文摘要＋候选摘要＋验证等级＋验证器材指纹。
+    不同原文、不同等级、验证器材变化后互不共用；没有原文的检查（source 非字节）与完整
+    转换验证不同键，杜绝低等级证明被高等级请求复用（§11.2）。"""
+    source_sha = hashlib.sha256(source).hexdigest() if isinstance(source, bytes) else ""
+    return (name, source_sha, hashlib.sha256(artifact).hexdigest(), "transform", _verifier_fingerprint())
+
+
+def _mark_install_ready(name, data):
+    """§12 写盘绑定：完整转换验证通过时登记「该候选 sha 已验证」，install_file 写盘前核对。"""
+    _verified_ready[(name, hashlib.sha256(data).hexdigest(), _verifier_fingerprint())] = True
+
+
+def _install_gate(name, data):
+    """§12：六产物写盘前必须仍持有本进程内「同一 sha 候选」的完整转换验证记录。
+    候选在计划后被人换掉、或验证被跳过时在这里拦下（返回错误说明；放行返回空串）。"""
+    if name not in _VERIFY_PRODUCTS:
+        return ""
+    if not _verified_ready.get((name, hashlib.sha256(data).hexdigest(), _verifier_fingerprint())):
+        return ("候选字节没有本进程的完整转换验证记录（验证被跳过或计划后候选被替换），"
+                "写盘阻断（2.2 §12）")
+    return ""
+
+
+def _derive_original(name, tree_root, builder_root):
+    """在给定分片快照树里现建未去注释原文（2.2 §7.2：原文与候选必须同源）。
+    成功返回 bytes；失败返回错误说明字符串——调用方一律转 bundle-error，
+    禁止退化成语法门（§7.4）。root 型构建参数（market-engine 等）在这里按规格分流，
+    不得统一传 src_dir。"""
+    builder_rel, src_rel, mode = _BUNDLE_SPECS[name]
+    src_input = Path(tree_root) if mode == "root" else Path(tree_root) / src_rel
     try:
-        builder_rel, src_rel, mode = _BUNDLE_SPECS[name]
-        src_dir = Path(work_dir) if mode == "root" else Path(work_dir) / src_rel
-        builder = _load_builder(work_dir, builder_rel)
+        builder = _load_builder(builder_root, builder_rel)
         if builder is None:
             raise FileNotFoundError("本树没有该构建器")
-        raw = builder.assemble_bytes(src_dir, strip_comments=False)[0]
-    except FileNotFoundError as exc:
-        # 分片/构建器缺失：无法派生原文，维持既有「已提交产物」语义（§7.2）
-        _verified_candidates[key] = None
-        return None
+        original, _meta = builder.assemble_bytes(src_input, strip_comments=False)
+        if original is None:
+            raise ValueError("构建器没有产出原文")
+        return original
     except TypeError:
-        error = "转换验证未通过: 构建器缺少 strip_comments 形参（旧签名），拒绝静默跳过"
-        _verified_candidates[key] = error
-        return error
+        return "构建器缺少 strip_comments 形参（旧签名），无法派生合并原文，拒绝静默跳过"
     except Exception as exc:
-        # 构建器损坏/分片异常：同上，维持既有「分片错误/已提交产物」语义
-        _verified_candidates[key] = None
-        return None
-    error = None
-    try:
-        verifier.verify_artifact(name, raw, data)
-    except Exception as exc:   # 原文派生成功而验证失败：候选阻断（fail-closed，保留原运行产物）
-        error = f"转换验证未通过: {exc}"
-    _verified_candidates[key] = error
-    return error
+        return (f"合并原文派生失败（{exc or type(exc).__name__}）：拿不到同一快照的原文就阻断，"
+                "不退化语法门（2.2 §7.4）")
+
+
+def _verify_bundle_candidate(name, data, work_dir, verify_original=_UNSET):
+    """写入运行目录前对「最终候选字节」做独立验证，返回 (state, detail)（2026-12-16 2.2 §9-§11）。
+    verify_original 语义：
+    - 给定 bytes（本树分片现建 / 并行树合并快照现建）→ 完整转换验证 → VERIFIED_TRANSFORM / BLOCKED；
+    - None（产物级合并，拿不出未转换原文）→ BLOCKED：parse-only 不满足转换验证要求，不得宣称通过
+      （§10；2.1 的「语法门放行」口径废除）；
+    - _UNSET（本树常规部署）→ 本地分片现建原文再完整验证；派生失败 → BLOCKED——2.2 收紧：
+      不再静默放行「已提交产物」，无法证明历史产物身份就报阻断（§9.2）。
+    构建器在但缺 strip_comments 形参（旧签名）= BLOCKED——静默跳过会整体关掉验证门（2.1 红队一轮 F1）。
+    验证结果按 (name, 原文sha, 候选sha, 等级, 器材指纹) 缓存（§11.1）：同输入去重（§11.3 测试 F），
+    原文/器材任一不同即重新验证；完整验证通过时同步登记写盘放行（§12）。"""
+    if name not in _VERIFY_PRODUCTS or data is None:
+        return NOT_APPLICABLE, ""
+    if verify_original is None:
+        # 防御分支（红队三轮 #4）：现行 union 接线对六个验证产物必带派生原文，此路不可达；
+        # 保留以防未来调用方退回「产物级合并」却拿不出原文——届时按 §10 阻断而非语法门放行
+        return BLOCKED, "产物级合并拿不出未转换原文，parse-only 不满足转换验证要求（2.2 §10），合并产物阻断"
+    if verify_original is not _UNSET:
+        key = _verify_cache_key(name, verify_original, data)
+        hit = _verified_candidates.get(key)
+        if hit is not None:
+            return hit
+        try:
+            _transform_verifier().verify_artifact(name, verify_original, data)
+        except Exception as exc:
+            result = (BLOCKED, f"转换验证未通过: {exc}")
+        else:
+            result = (VERIFIED_TRANSFORM, "")
+            _mark_install_ready(name, data)
+        _verified_candidates[key] = result
+        return result
+    # _UNSET：本树分片现建原文（显式 §7.2 路径；派生失败=阻断，不静默放行）。
+    # 派生按 (name, 候选sha) 去重：锁内重规划等重复验证不再重复现建同一份原文（R09，A3 热点）
+    derived_key = (name, hashlib.sha256(data).hexdigest())
+    derived = _derived_originals.get(derived_key)
+    if derived is None:
+        try:
+            builder_rel, src_rel, mode = _BUNDLE_SPECS[name]
+            src_dir = Path(work_dir) if mode == "root" else Path(work_dir) / src_rel
+            builder = _load_builder(work_dir, builder_rel)
+            if builder is None:
+                raise FileNotFoundError("本树没有该构建器")
+            raw = builder.assemble_bytes(src_dir, strip_comments=False)[0]
+            if raw is None:
+                raise ValueError("构建器没有产出原文")
+            derived = raw
+        except TypeError:
+            derived = "转换验证未通过: 构建器缺少 strip_comments 形参（旧签名），拒绝静默跳过"
+            _derived_originals[derived_key] = derived
+        except FileNotFoundError as exc:
+            # 分片/构建器缺失是确定性失败：入缓存（红队三轮 #3 只豁免瞬时 I/O）
+            derived = (f"原文派生失败（{exc or type(exc).__name__}）：无法做完整转换验证，"
+                       "按 2.2 §9.2 报告阻断，不静默信任已提交产物")
+            _derived_originals[derived_key] = derived
+        except OSError as exc:
+            # 瞬时 I/O 失败（盘忙、权限抖动）不入缓存：同进程内重试不被旧错钉死
+            return BLOCKED, (f"原文派生失败（{exc or type(exc).__name__}）：瞬时 I/O 失败，"
+                             "未入缓存可直接重试；按 2.2 §9.2 阻断")
+        except Exception as exc:
+            derived = (f"原文派生失败（{exc or type(exc).__name__}）：无法做完整转换验证，"
+                       "按 2.2 §9.2 报告阻断，不静默信任已提交产物")
+            _derived_originals[derived_key] = derived
+        else:
+            _derived_originals[derived_key] = derived   # 成功派生入缓存（R09 去重主路径）
+    if isinstance(derived, str):
+        return BLOCKED, derived
+    return _verify_bundle_candidate(name, data, work_dir, verify_original=derived)
 
 
 def read_work_bytes(work_dir, name, builder_root=None):
@@ -646,28 +734,40 @@ def plan_union_merge(name, work_dir, work_bytes, run_bytes, origin, drop_stale=F
                     return err_row
                 active_peers.append(peer_wt)
             if not fallback_single:
+                verify_original = None
                 if merged_parts == cur_parts:
                     merged_bytes = work_bytes
                 else:
-                    with tempfile.TemporaryDirectory(prefix="zusage-bundle-") as tmp_root:
-                        for key, data in merged_parts.items():
-                            dst = Path(tmp_root) / src_rel / key
-                            dst.parent.mkdir(parents=True, exist_ok=True)
-                            dst.write_bytes(data)
-                        merged_bytes, err = assemble_bundle_from_tree(tmp_root, name, builder_root=work_dir)
-                        if err is not None or merged_bytes is None:
-                            return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
-                                    "error": err or f"{src_rel} 拼接失败"}
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="zusage-bundle-") as tmp_root:
+                            for key, data in merged_parts.items():
+                                dst = Path(tmp_root) / src_rel / key
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                dst.write_bytes(data)
+                            merged_bytes, err = assemble_bundle_from_tree(tmp_root, name, builder_root=work_dir)
+                            if err is not None or merged_bytes is None:
+                                return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
+                                        "error": err or f"{src_rel} 拼接失败"}
+                            # R01（2026-12-16 2.2 §7.2）：合并原文必须与合并候选出自同一份快照，
+                            # 且在临时目录存续期内现建——2.1 在 with 块外读已销毁的 tmp_root，
+                            # 异常被吞掉后所有分片合并都静默退化成了语法门。派生失败现在按 bundle-error 阻断。
+                            if name in _VERIFY_PRODUCTS:
+                                verify_original = _derive_original(name, tmp_root, work_dir)
+                                if isinstance(verify_original, str):
+                                    return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
+                                            "error": verify_original}
+                    except OSError as exc:
+                        # §7.3：临时目录创建/物化失败（盘满等）按 bundle-error 阻断，不让 traceback 冒穿规划
+                        return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
+                                "error": f"合并快照临时目录不可用（{exc}），阻断（2.2 §7.3）"}
                 if merged_bytes == run_bytes:
                     return {"status": "same_union", "peers": active_peers}
-                verify_original = None
-                try:
-                    # 合并分片树就在 tmp_root：现建未去注释原文，给候选验证做完整核对（2.1 红队一轮 F2）
-                    mod = _load_builder(work_dir, _BUNDLE_SPECS[name][0])
-                    if mod is not None:
-                        verify_original = mod.assemble_bytes(Path(tmp_root) / src_rel, strip_comments=False)[0]
-                except Exception:
-                    verify_original = None   # 派生失败退化为语法门（与产物级合并同口径）
+                if name in _VERIFY_PRODUCTS and verify_original is None:
+                    # merged_parts == cur_parts：分片集合没变，合并快照即本树分片，原文直接现建
+                    verify_original = _derive_original(name, work_dir, work_dir)
+                    if isinstance(verify_original, str):
+                        return {"status": "bundle-error", "peer": (active_peers or candidate_peers)[-1],
+                                "error": verify_original}
                 return {"status": "union", "bytes": merged_bytes, "peers": active_peers,
                         "verify_original": verify_original}
 
@@ -808,15 +908,18 @@ def make_plan(names, work_dir, run_dir, baseline_of, registry=None, origin=None,
                     elif union.get("holder"):
                         step["protected_holder"] = union["holder"]
         if step["action"] == "deploy":
-            # 最终候选字节（含并行树合并产物）写盘前必须过独立验证（2.1 §7）：
-            # 分片合并树给了原文 → 完整验证；产物级合并（显式 None）→ 语法门；本树现建 → 本地派生
-            verify_original = _UNSET
-            if step.get("origin") == "union":
-                verify_original = step.get("verify_original")
-            verify_err = _verify_bundle_candidate(name, step["work"], work_dir,
-                                                  verify_original=verify_original)
-            if verify_err is not None:
-                step["action"], step["error"] = "bundle-error", verify_err
+            # 最终候选字节（含并行树合并产物）写盘前必须过独立验证（2.1 §7；2026-12-16 2.2 §9 状态模型）：
+            # 合并步携带了合并快照原文（含 evolve_to_main 且无 peers 时 origin 记 own 的情形，红队一轮 F2）
+            # 就用之；产物级合并没有原文（显式 None）→ BLOCKED；本树常规部署走本地派生（_UNSET）。
+            # 只有 VERIFIED_TRANSFORM 保持 deploy，BLOCKED 转 bundle-error 保留原运行文件。
+            if step.get("origin") == "union" or "verify_original" in step:
+                verify_state, verify_detail = _verify_bundle_candidate(
+                    name, step["work"], work_dir, verify_original=step.get("verify_original"))
+            else:
+                verify_state, verify_detail = _verify_bundle_candidate(name, step["work"], work_dir)
+            step["verify_state"] = verify_state
+            if verify_state == BLOCKED:
+                step["action"], step["error"] = "bundle-error", verify_detail
         return step
 
     for name in names:
@@ -1075,7 +1178,7 @@ def audit_runtime_closure(run_dir, overrides=None):
 
 def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backups=None):
     """把 step 里的新字节原子放进 run_dir。返回 (状态, 说明)，状态是 ok / syntax / race / readonly /
-    locked；不是 ok 时运行文件保持原样，不留备份和临时文件。created_backups 是可选列表：
+    locked / unverified；不是 ok 时运行文件保持原样，不留备份和临时文件。created_backups 是可选列表：
     本次运行成功留下的备份名记进去，供同一轮的 --prune-backups 永不删刚创建的备份。"""
     name = step["name"]
     target = Path(run_dir) / name
@@ -1095,6 +1198,11 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
         # 写前比对：宿主更新或别的会话可能在甄别之后改写了运行目录，不一致就停下
         if read_bytes(target) != expected:
             return "race", "运行文件在甄别之后被别处改写，已停下，没有覆盖"
+        # 写盘终检（2026-12-16 2.2 §12）：验证账里必须仍持有「这批字节」的完整转换验证记录——
+        # 计划、锁等待、锁内重规划之后候选若被换过，这里核对不上就停下（运行文件保持原样）
+        gate_detail = _install_gate(name, step["work"])
+        if gate_detail:
+            return "unverified", gate_detail
         backup = None
         if old_stat is not None:
             # 语法检查过了才备份：失败的部署不在运行目录里留 .pre-* 文件
@@ -1124,7 +1232,16 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
         if tmp.exists():
             _discard_tmp(str(tmp))
     if read_bytes(target) != step["work"]:
-        return "verify", "写后回读与要部署的字节不一致"
+        # §12（2.2）：部署失败要保留原运行文件——回读不一致（盘异常/瞬时干扰）就从甄别过的备份回滚；
+        # 没有备份的新建场景不替别处删除文件，如实报失败留人核对
+        rolled = ""
+        if backup is not None:
+            try:
+                shutil.copy2(backup, target)
+                rolled = "；已从备份回滚原运行文件"
+            except OSError as exc:
+                rolled = f"；回滚失败（{exc}），请手动核对运行文件"
+        return "verify", "写后回读与要部署的字节不一致" + rolled
     # 热重载按 mtime 轮询；时钟粒度粗时新 mtime 可能等于旧的，确保它前进
     if old_stat is not None and target.stat().st_mtime <= old_stat.st_mtime:
         bump = max(time.time(), old_stat.st_mtime + 1)
@@ -1431,23 +1548,33 @@ def audit_domain_closure(run_dir, registry):
     return gaps
 
 
+_git_repo_consts = {}   # (repo, HEAD) -> (remote_sha|None, merge_base|None)：仓库级常量按 HEAD 记忆化，
+                        # 逐文件循环不再重复 rev-parse/merge-base（R09，A8 基线热点 3；HEAD 变化即换键）
+
+
 def git_baselines(name, repo=None):
     """HEAD、远端/本地 main 与两者 merge-base 里同一文件的字节；取不到的略过。"""
     repo = ROOT if repo is None else repo
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
                               creationflags=_NO_WINDOW).stdout
-    remote = None
-    for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main", "refs/heads/main"):
-        sha = git("rev-parse", "--verify", "-q", ref).decode(errors="replace").strip()
-        if sha:
-            remote = sha
-            break
-    revs = ["HEAD"] + ([remote] if remote else [])
-    if remote:
-        base = git("merge-base", remote, "HEAD").decode(errors="replace").strip()
-        if base:
-            revs.append(base)
+    head = git("rev-parse", "--verify", "-q", "HEAD").decode(errors="replace").strip()
+    consts_key = (str(repo), head)
+    consts = _git_repo_consts.get(consts_key)
+    if consts is None:
+        remote = None
+        for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main", "refs/heads/main"):
+            sha = git("rev-parse", "--verify", "-q", ref).decode(errors="replace").strip()
+            if sha:
+                remote = sha
+                break
+        base = None
+        if remote:
+            base = git("merge-base", remote, "HEAD").decode(errors="replace").strip() or None
+        consts = (remote, base)
+        _git_repo_consts[consts_key] = consts
+    remote, base = consts
+    revs = ["HEAD"] + ([remote] if remote else []) + ([base] if base else [])
     versions = []
     for rev in revs:
         proc = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{name}"], capture_output=True,
@@ -1578,7 +1705,8 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
         cur_files = []
         for s in cur_plan:
             row = {"name": s["name"], "action": s["action"], "group": s.get("group"),
-                   "auto": bool(s.get("auto")), "closure": s.get("closure"), "origin": s.get("origin")}
+                   "auto": bool(s.get("auto")), "closure": s.get("closure"), "origin": s.get("origin"),
+                   "verify": s.get("verify_state")}
             if s.get("union_peers"):
                 row["union_peers"] = [Path(p).name for p in s["union_peers"]]
             if s.get("rebuilt"):
@@ -1692,7 +1820,7 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             states[step["name"]] = state
             label = {"ok": "已部署", "readonly": "受阻  "}.get(state, "失败  ")
             # 只有运行文件确实没动的状态才标「未动」：error / verify 可能发生在替换之后（回读、改 mtime 时出错）
-            untouched = state in ("syntax", "race", "readonly", "locked")
+            untouched = state in ("syntax", "race", "readonly", "locked", "unverified")
             print(f"{label}  {step['name']}：{detail}" + ("（运行文件未动）" if untouched else ""))
             if state == "ok" and step["name"].endswith(".py"):
                 # 源码换了，字节码缓存就对不上了：当场刷新（见 refresh_pyc）。只在真有 .py 要部署时才找解释器

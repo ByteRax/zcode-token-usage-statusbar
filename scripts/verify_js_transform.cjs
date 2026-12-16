@@ -214,78 +214,236 @@ process.stdin.on('readable', () => {
     chunks.push(chunk);
   }
 });
-/* 油猴内嵌验证（F04/§12.1）：用 acorn 定位真实的 OVERLAY_CODE 声明——`字面量子串存在`
- * 只证明出现过，不证明被消费。要求：声明恰好 1 处、初始值是字符串字面量、无重赋值、
- * 解码值与冻结 ZIP 里的 overlay.js 逐字符一致。 */
+/* 油猴内嵌验证（F04/§12.1；2.2 R05 收紧为模板形态契约）：构建器只生成
+ * `var OVERLAY_CODE = "字面量";`（单层 IIFE 内）＋ `script.textContent = OVERLAY_CODE`
+ * 一处注入消费，验证器按该形态断言，形态外的同名绑定一律 fail-closed：
+ * - 声明：恰好 1 处、必须 var、初始值为字符串字面量、函数嵌套深度 ≤1、声明必须可达
+ *   （死代码里的声明不执行；var 提升后注入读到的是 undefined）；
+ * - 绑定：全树不得再出现同名绑定形态——函数参数（含解构/默认值）、catch 参数（含解构）、
+ *   函数/类表达式名、解构声明、解构赋值目标、for-in/of 左侧目标、重赋值与自增自减，
+ *   命中即 FAIL；
+ * - 消费：非属性 Key/非成员属性/非标签位置、可达且不先于声明的 Identifier 引用 ≥1；
+ *   return/throw/break/continue 之后的同层语句、恒假字面量分支（if/while/for）里的语句
+ *   按死代码处理，不计消费。启发式局限：不折叠非常量条件、不判 try/finally 与无限循环
+ *   之后的代码、函数体视为独立可达域（提升的函数声明在死代码里仍可被先于 return 的代码
+ *   调用）——死消费只可能被多计、不会被漏报成红，宁松勿错杀真实形态；
+ * - 解码值与冻结 ZIP 的 overlay.js 逐字符一致。 */
+function alwaysTerminates(stmt) {
+  /* 语句级「必然终止」结构判定：仅供同层语句序列的死代码标记，不追求完备。 */
+  if (!stmt || typeof stmt !== 'object' || Array.isArray(stmt) || !stmt.type) return false;
+  switch (stmt.type) {
+    case 'ReturnStatement': case 'ThrowStatement':
+    case 'BreakStatement': case 'ContinueStatement':
+      return true;
+    case 'BlockStatement':
+      return (stmt.body || []).some(alwaysTerminates);
+    case 'LabeledStatement':
+      return alwaysTerminates(stmt.body);
+    case 'IfStatement':
+      return !!stmt.alternate && alwaysTerminates(stmt.consequent) && alwaysTerminates(stmt.alternate);
+    default:
+      return false;
+  }
+}
+
 function runUserscriptJob(job) {
-  /* 消费绑定（2.1 红队三轮 F1/二轮 F1）：声明全树唯一（含嵌套 let/const/var/函数/类），
-   * 函数嵌套深度 ≤1（真实形态：顶层直接语句或单层 IIFE 体）；参数/函数/类/catch 同名遮蔽
-   * 都算 otherBindings；声明后至少一处消费引用；重赋值为 0；解码值与冻结 ZIP 的 overlay.js
-   * 逐字符一致。`字面量出现过`不构成任何一环；纯静态分析不判定死代码内的运行时消费。 */
+  const TARGET = 'OVERLAY_CODE';
+  const DEAD_DECL = 'OVERLAY_CODE 声明位于不可达代码（死代码不构成真实初始化）';
+  /* role：'code'=可执行路径（引用计数）；'dead'=死代码（不计引用，绑定与重赋值仍查）；
+   * 'pattern'=绑定模式位置（目标名即遮蔽绑定，缺口一/三）；'name'=非引用名字（属性 Key、
+   * 非计算成员属性、标签、声明 id，缺口二）。函数体是独立可达域。 */
   try {
     const ast = acorn.parse(job.code, PARSE_OPTS);
-    let declarations = 0, declarationDepth = -1, otherBindings = 0, reassignments = 0, references = 0;
-    let decoded = null, malformed = null;
-    const stack = [[ast, 0]];
+    let declarations = 0, declarationDepth = -1, declarationStart = -1;
+    let otherBindings = 0, reassignments = 0, malformed = null, decoded = null;
+    const referenceStarts = [];
+    const stack = [[ast, 0, 'code']];
     while (stack.length) {
-      const [node, fnDepth] = stack.pop();
+      const [node, fnDepth, role] = stack.pop();
       if (!node || typeof node !== 'object') continue;
-      if (Array.isArray(node)) {
-        for (const item of node) stack.push([item, fnDepth]);
+      if (node.type === 'Identifier') {
+        if (node.name === TARGET) {
+          if (role === 'code') referenceStarts.push(node.start);
+          else if (role === 'pattern') otherBindings += 1;
+        }
         continue;
       }
-      const childDepth = (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' ||
-        node.type === 'ArrowFunctionExpression') ? fnDepth + 1 : fnDepth;
-      if ((node.type === 'VariableDeclarator' || node.type === 'FunctionDeclaration' ||
-           node.type === 'ClassDeclaration') && node.id && node.id.type === 'Identifier' &&
-          node.id.name === 'OVERLAY_CODE') {
-        declarations += 1;
-        declarationDepth = childDepth;
-        if (node.type === 'VariableDeclarator') {
-          if (node.init && node.init.type === 'Literal' && typeof node.init.value === 'string') {
-            decoded = node.init.value;
-          } else {
-            malformed = 'OVERLAY_CODE 初始值不是字符串字面量';
+      if (node.type === 'Literal') continue;
+      if (Array.isArray(node)) {
+        let dead = role === 'dead';
+        for (const item of node) {
+          stack.push([item, fnDepth, dead ? 'dead' : role]);
+          if (!dead && alwaysTerminates(item)) dead = true;
+        }
+        continue;
+      }
+      switch (node.type) {
+        case 'VariableDeclaration': {
+          for (const decl of node.declarations) {
+            if (decl.id && decl.id.type === 'Identifier' && decl.id.name === TARGET) {
+              declarations += 1;
+              declarationDepth = fnDepth;
+              declarationStart = decl.start;
+              if (role === 'dead') malformed = DEAD_DECL;
+              else if (node.kind !== 'var') malformed = `OVERLAY_CODE 须以 var 声明（模板形态），实为 ${node.kind}`;
+              else if (decl.init && decl.init.type === 'Literal' && typeof decl.init.value === 'string') decoded = decl.init.value;
+              else malformed = 'OVERLAY_CODE 初始值不是字符串字面量';
+            }
+            stack.push([decl.id, fnDepth, decl.id && decl.id.type === 'Identifier' ? 'name' : 'pattern']);
+            stack.push([decl.init, fnDepth, role]);
           }
+          continue;
         }
-      }
-      if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' ||
-          node.type === 'ArrowFunctionExpression') {
-        for (const param of node.params || []) {
-          if (param.type === 'Identifier' && param.name === 'OVERLAY_CODE') otherBindings += 1;
+        case 'FunctionDeclaration': case 'FunctionExpression':
+        case 'ClassDeclaration': case 'ClassExpression': {
+          const namedTarget = node.id && node.id.type === 'Identifier' && node.id.name === TARGET;
+          if (namedTarget) {
+            if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
+              declarations += 1;
+              declarationDepth = fnDepth;
+              malformed = role === 'dead' ? DEAD_DECL :
+                `OVERLAY_CODE 以${node.type === 'ClassDeclaration' ? '类' : '函数'}声明而非 var 字面量形态出现`;
+            } else {
+              otherBindings += 1;   // 表达式名是其体内的遮蔽绑定（缺口五）
+            }
+          }
+          if (node.type !== 'ClassDeclaration' && node.type !== 'ClassExpression') {
+            for (const param of node.params || []) stack.push([param, fnDepth + 1, 'pattern']);
+            stack.push([node.body, fnDepth + 1, 'code']);   // 函数体内深度 +1（模板深度契约）
+            continue;
+          }
+          for (const key of Object.keys(node)) {   // 类体走通用下推（方法 Key/值、静态块）
+            if (key === 'start' || key === 'end' || key === 'id') continue;
+            stack.push([node[key], fnDepth, role]);
+          }
+          continue;
         }
-      }
-      if (node.type === 'CatchClause' && node.param && node.param.type === 'Identifier' &&
-          node.param.name === 'OVERLAY_CODE') {
-        otherBindings += 1;
-      }
-      if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
-        const target = node.type === 'AssignmentExpression' ? node.left : node.argument;
-        if (target && target.type === 'Identifier' && target.name === 'OVERLAY_CODE') {
-          reassignments += 1;
+        case 'MethodDefinition': case 'PropertyDefinition':
+          stack.push([node.value, fnDepth, role]);
+          stack.push([node.key, fnDepth, node.computed ? role : 'name']);
+          continue;
+        case 'Property':
+          stack.push([node.value, fnDepth, role]);
+          stack.push([node.key, fnDepth, node.computed ? (role === 'pattern' ? 'code' : role) : 'name']);
+          continue;
+        case 'CatchClause':
+          if (node.param) {
+            if (node.param.type === 'Identifier') {
+              if (node.param.name === TARGET) otherBindings += 1;
+            } else {
+              stack.push([node.param, fnDepth, 'pattern']);   // catch 解构绑定（缺口三）
+            }
+          }
+          stack.push([node.body, fnDepth, 'code']);
+          continue;
+        case 'AssignmentExpression': {
+          const left = node.left;
+          if (left.type === 'Identifier') {
+            if (left.name === TARGET) reassignments += 1;
+          } else if (left.type === 'MemberExpression') {
+            stack.push([left.object, fnDepth, role]);
+            stack.push([left.property, fnDepth, left.computed ? role : 'name']);
+          } else {
+            stack.push([left, fnDepth, 'pattern']);   // 解构赋值改写绑定（缺口一）
+          }
+          stack.push([node.right, fnDepth, role]);
+          continue;
         }
-      }
-      if (node.type === 'Identifier' && node.name === 'OVERLAY_CODE') {
-        references += 1;
-      }
-      for (const key of Object.keys(node)) {
-        if (key === 'start' || key === 'end') continue;
-        stack.push([node[key], childDepth]);
+        case 'UpdateExpression': {
+          const arg = node.argument;
+          if (arg.type === 'Identifier') {
+            if (arg.name === TARGET) reassignments += 1;
+          } else if (arg.type === 'MemberExpression') {
+            stack.push([arg.object, fnDepth, role]);
+            stack.push([arg.property, fnDepth, arg.computed ? role : 'name']);
+          } else {
+            stack.push([arg, fnDepth, 'pattern']);
+          }
+          continue;
+        }
+        case 'ForInStatement': case 'ForOfStatement': {
+          const left = node.left;
+          if (left.type === 'VariableDeclaration' || left.type === 'MemberExpression') {
+            stack.push([left, fnDepth, role]);
+          } else if (left.type === 'Identifier') {
+            if (left.name === TARGET) reassignments += 1;   // for-in/of 左侧改写（缺口四）
+          } else {
+            stack.push([left, fnDepth, 'pattern']);
+          }
+          stack.push([node.right, fnDepth, role]);
+          stack.push([node.body, fnDepth, role]);
+          continue;
+        }
+        case 'MemberExpression':
+          stack.push([node.object, fnDepth, role]);
+          stack.push([node.property, fnDepth, node.computed ? role : 'name']);
+          continue;
+        case 'LabeledStatement':
+          stack.push([node.body, fnDepth, role]);
+          continue;
+        case 'BreakStatement': case 'ContinueStatement':
+          continue;   // 标签不是变量引用
+        case 'AssignmentPattern':   // 模式里的默认值是可执行读取，不是绑定
+          stack.push([node.right, fnDepth, role === 'pattern' ? 'code' : role]);
+          stack.push([node.left, fnDepth, 'pattern']);
+          continue;
+        case 'RestElement':
+          stack.push([node.argument, fnDepth, 'pattern']);
+          continue;
+        case 'ArrayPattern':
+          for (const item of node.elements) stack.push([item, fnDepth, 'pattern']);
+          continue;
+        case 'IfStatement': {
+          const test = node.test;
+          let consequentRole = role, alternateRole = role;
+          if (test && test.type === 'Literal') {
+            if (test.value) alternateRole = 'dead';
+            else consequentRole = 'dead';
+          }
+          stack.push([node.consequent, fnDepth, consequentRole]);
+          stack.push([node.alternate, fnDepth, alternateRole]);
+          stack.push([node.test, fnDepth, role]);
+          continue;
+        }
+        case 'WhileStatement': case 'ForStatement': {
+          const test = node.test;
+          const bodyRole = test && test.type === 'Literal' && !test.value ? 'dead' : role;
+          stack.push([node.body, fnDepth, bodyRole]);
+          if (node.type === 'ForStatement') {
+            if (test) stack.push([test, fnDepth, role]);
+            stack.push([node.update, fnDepth, role]);
+            stack.push([node.init, fnDepth, role]);
+          } else {
+            stack.push([test, fnDepth, role]);
+          }
+          continue;
+        }
+        default:
+          for (const key of Object.keys(node)) {
+            if (key === 'start' || key === 'end') continue;
+            stack.push([node[key], fnDepth, role]);
+          }
+          continue;
       }
     }
-    const consumption = references - (declarations === 1 ? 1 : 0);   // 去掉声明 id 本身
+    /* 缺口六/七：死代码与先于声明的引用不构成真实消费（var 只提升绑定，赋值不提升）。 */
+    const liveReferences = declarationStart < 0
+      ? 0
+      : referenceStarts.filter((start) => start > declarationStart).length;
     const decodedMatches = declarations === 1 && decoded !== null && decoded === job.expectedOverlay;
     const ok = declarations === 1 && declarationDepth >= 0 && declarationDepth <= 1 &&
       otherBindings === 0 && reassignments === 0 && malformed === null &&
-      decodedMatches && consumption >= 1;
+      decodedMatches && liveReferences >= 1;
     return { label: job.label, ok, declarationCount: declarations,
       reassignmentCount: reassignments, decodedMatches,
       error: ok ? null : (malformed ||
         (declarations !== 1 ? `OVERLAY_CODE 声明数=${declarations}（期望恰好 1）` :
-         declarations === 1 && declarationDepth > 1 ? `OVERLAY_CODE 函数嵌套深度=${declarationDepth}（期望 ≤1）` :
+         declarationDepth > 1 ? `OVERLAY_CODE 函数嵌套深度=${declarationDepth}（期望 ≤1）` :
          otherBindings !== 0 ? `OVERLAY_CODE 存在 ${otherBindings} 处遮蔽绑定` :
-         reassignments !== 0 ? `OVERLAY_CODE 存在 ${reassignments} 处重赋值` :
-         consumption < 1 ? 'OVERLAY_CODE 无任何消费引用（声明后未被使用）' :
+         reassignments !== 0 ? `OVERLAY_CODE 存在 ${reassignments} 处重赋值/绑定改写` :
+         liveReferences < 1 ? (referenceStarts.length
+           ? 'OVERLAY_CODE 的引用全部先于声明或位于死代码（读取到的是 undefined）'
+           : 'OVERLAY_CODE 无任何可达消费引用（声明后未被真实使用）') :
          'OVERLAY_CODE 解码值与冻结 ZIP 的 overlay.js 不一致')) };
   } catch (error) {
     return { label: job.label, ok: false, declarationCount: 0, reassignmentCount: 0,

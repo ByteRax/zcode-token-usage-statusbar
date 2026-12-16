@@ -51,6 +51,24 @@ def _forget_deploy_lock(run_dir):
     Path(deploy_hot.deploy_lock_path(run_dir)).unlink(missing_ok=True)
 
 
+def _stub_verified_candidate(name, data, work_dir, verify_original=None):
+    """合成夹具桩（2.2 §9 状态模型）：无分片的临时工作树里六产物按「已完整验证」放行并登记写盘门。
+    2.2 收紧后无分片的六产物部署会被真验证器按 §9.2 阻断（派生失败=BLOCKED），机械语义用例
+    （备份/竞态/只读/闭包）不关心转换验证，用这条桩绕开；六产物验证本身由
+    DeployHotParallelUnionTests 的真分片＋真 acorn 夹具与 DeployHotVerifyStateTests 全链覆盖。"""
+    if name not in deploy_hot._VERIFY_PRODUCTS or data is None:
+        return deploy_hot.NOT_APPLICABLE, ""
+    deploy_hot._mark_install_ready(name, data)
+    return deploy_hot.VERIFIED_TRANSFORM, ""
+
+
+def _patch_stub_verified(case):
+    """把候选验证换成夹具桩（随用例自动还原）。"""
+    patch = mock.patch.object(deploy_hot, "_verify_bundle_candidate", _stub_verified_candidate)
+    patch.start()
+    case.addCleanup(patch.stop)
+
+
 class DeployHotPlanTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -58,6 +76,7 @@ class DeployHotPlanTests(unittest.TestCase):
         self.work, self.run = Path(self._tmp.name) / "work", Path(self._tmp.name) / "run"
         self.work.mkdir()
         self.run.mkdir()
+        _patch_stub_verified(self)   # 夹具无分片：六产物验证由真分片夹具覆盖，这里只测规划语义
 
     def _plan(self, names, baselines):
         return {step["name"]: step["action"]
@@ -92,6 +111,27 @@ class DeployHotPlanTests(unittest.TestCase):
         self.assertIn("冷文件", deploy_hot.describe({"name": "inject-main.cjs", "action": "cold"}))
 
 
+    def test_union_original_is_used_even_when_peers_empty(self):
+        # 红队一轮 F2：peers 为空的 union（如 evolve_to_main 演进合并）origin 记 own，
+        # step 携带的合并快照原文必须被用于验证，不能因 origin 标签被丢掉、错拿本树派生原文造成假阻断。
+        captured = {}
+
+        def spy(name, data, work_dir, verify_original=deploy_hot._UNSET):
+            captured["verify_original"] = verify_original
+            return _stub_verified_candidate(name, data, work_dir, verify_original)
+
+        _write(self.work, "overlay.js", FOREIGN)
+        _write(self.run, "overlay.js", NEW)
+        with mock.patch.object(deploy_hot, "plan_union_merge",
+                               return_value={"status": "union", "bytes": NEW, "peers": [],
+                                             "verify_original": b"merged-snapshot-original"}), \
+                mock.patch.object(deploy_hot, "_verify_bundle_candidate", spy):
+            actions = self._plan(["overlay.js"], {"overlay.js": [b"unrelated-baseline"]})
+        self.assertEqual(actions["overlay.js"], "deploy")
+        self.assertEqual(captured["verify_original"], b"merged-snapshot-original",
+                         "peers 为空的 union 原文不得被 origin=own 标签吞掉（红队一轮 F2）")
+
+
 class DeployHotInstallTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -105,6 +145,7 @@ class DeployHotInstallTests(unittest.TestCase):
         os.utime(self.target, (self.old_mtime, self.old_mtime))
 
     def _step(self, work=NEW, run=BASE, name="overlay.js"):
+        deploy_hot._mark_install_ready(name, work)   # §12 写盘门预登记：这组用例测备份/竞态语义
         return {"name": name, "action": "deploy", "work": work, "run": run}
 
     def _leftovers(self):
@@ -178,6 +219,21 @@ class DeployHotInstallTests(unittest.TestCase):
         self.assertEqual(state, "race")
         self.assertEqual(self.target.read_bytes(), FOREIGN)
         self.assertEqual(self._leftovers(), ["overlay.js"], "备份与临时文件都不留")
+
+    def test_readback_mismatch_rolls_back_to_the_vetted_backup(self):
+        # §12（2.2）：替换后写后回读不一致（盘异常/瞬时干扰）→ 从甄别过的备份回滚，运行文件保持原字节
+        real_replace = deploy_hot._replace_retrying
+
+        def corrupting_replace(tmp, target):
+            real_replace(tmp, target)
+            target.write_bytes(FOREIGN)   # 模拟替换成功后盘上字节被改坏
+
+        with mock.patch.object(deploy_hot, "_replace_retrying", corrupting_replace):
+            state, detail = deploy_hot.install_file(self._step(), self.run, "issue-1", "20261126-120000",
+                                                    _ok_check)
+        self.assertEqual(state, "verify")
+        self.assertIn("回滚", detail)
+        self.assertEqual(self.target.read_bytes(), BASE, "运行文件已回滚到甄别过的原字节")
 
     def test_a_new_file_that_appears_after_planning_is_not_overwritten(self):
         # 甄别时运行目录里没有这个热文件（run=None）；替换之前别处把它放了进来。这一支没有备份可复验，
@@ -270,6 +326,7 @@ class DeployHotHarness:
         self.work_patch.start()
         self.addCleanup(self.work_patch.stop)
         self.addCleanup(_forget_deploy_lock, self.run)
+        _patch_stub_verified(self)   # 夹具无分片：六产物验证由真分片夹具覆盖，这里只测部署机械语义
 
     def _main(self, argv, evidence=None, pids=None, check=_ok_check, baselines=None, run_dir=None,
               alive=None, read=None):
@@ -1182,7 +1239,8 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
         self.assertIsInstance(row["ready_to_active_ms"], int)
         self.assertTrue(row["limitations"])
         self.assertEqual(report["files"], [{"name": "domain-git.cjs", "action": "deploy", "group": "git", "auto": False,
-                                            "closure": None, "origin": None, "state": "ok"}])
+                                            "closure": None, "origin": None, "verify": "not-applicable",
+                                            "state": "ok"}])
         self.assertEqual((report["failed"], report["blocked"], report["exit_code"]), ([], [], 0))
         self.assertGreaterEqual(len(seen[0]), 2, "部署前读一次证据判活，发布后再读证据等结论")
 
@@ -1643,9 +1701,10 @@ class DeployHotDomainHelpersTests(unittest.TestCase):
             seen.append(kwargs.get("creationflags"))
             return mock.Mock(stdout=b"abc" if "show" in cmd else b"0" * 40 + b"\n", returncode=0)
 
+        deploy_hot._git_repo_consts.clear()   # 仓库级记忆化不参与本用例计数（单独有钉子）
         with mock.patch.object(deploy_hot.subprocess, "run", side_effect=fake_run):
             versions = deploy_hot.git_baselines("overlay.js", repo="D:/nowhere")
-        self.assertEqual(len(seen), 5, "rev-parse、merge-base 与三次 show")
+        self.assertEqual(len(seen), 6, "HEAD 与远端各一次 rev-parse、merge-base 与三次 show")
         self.assertEqual(set(seen), {deploy_hot._NO_WINDOW})
         self.assertEqual(versions, [b"abc"] * 3, "HEAD、远端 main 与 merge-base 三份字节")
 
@@ -2421,9 +2480,9 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
         code, out = self._deploy_from(self.repo, ["--reason", "a", "--files", "overlay.js"])
         self.assertEqual(code, 0, out)
-        cached = [err for (name, _sha), err in deploy_hot._verified_candidates.items()
-                  if name == "overlay.js"]
-        self.assertTrue(cached and cached[-1] is None, "正常部署应记录验证通过")
+        states = [value[0] for key, value in deploy_hot._verified_candidates.items() if key[0] == "overlay.js"]
+        self.assertTrue(states and states[-1] == deploy_hot.VERIFIED_TRANSFORM,
+                        "正常部署应记录完整转换验证通过（2.2 状态模型）")
 
         expected = (self.run / "overlay.js").read_bytes()
         _write(self.repo, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 202;\nvar SHARED = 'base';\n")
@@ -2462,23 +2521,25 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self.assertTrue(marker.exists(), "对照组：不钉构建器时执行的是工作树自己的构建脚本")
         marker.unlink()
 
-    def test_single_file_fallback_reads_a_peer_slice_build_with_the_local_builder(self):
-        """本树没有分片目录、只能走单文件路径时，读对端的拼接产物仍用本树的构建脚本：
-        对端的构建脚本被换成毒药也不该被执行，合并结果照常带上对端的分片改动。"""
+    def test_product_level_merge_without_original_blocks_instead_of_syntax_gate(self):
+        """§10（2.2 收紧，翻转 2.1 口径）：本树没有分片目录、只剩根产物改动时，与对端分片改动
+        只能做产物级合并——拿不出未转换原文就阻断部署（parse-only 不再冒充转换验证），
+        运行文件保持原样；对端构建脚本被换成毒药也不该被执行。"""
         wt_a = self._add_worktree("wt-a")
         wt_b = self._add_worktree("wt-b")
         _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n")
         self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        expected = (self.run / "overlay.js").read_bytes()
         _write(wt_a, "scripts/build_overlay.py", b"def assemble_bytes(src_dir):\n    return b'poisoned', {}\n")
         deploy_hot._BUILDER_CACHE.clear()   # wt-a 部署时已缓存过它真正的构建脚本：清掉，毒药才会被加载
         shutil.rmtree(wt_b / "src" / "overlay")
         _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
         code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
-        self.assertEqual(code, 0, out)
-        final = (self.run / "overlay.js").read_bytes()
-        self.assertIn(b"var A = 101;", final, "对端的分片改动合进来")
-        self.assertIn(b"var TAIL = 7;", final, "本树对根产物的改动生效")
-        self.assertNotIn(b"poisoned", final)
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("parse-only", out, "阻断原因要点明「parse-only 不作为转换验证通过」")
+        self.assertNotIn("poisoned", out, "对端构建脚本没有被执行")
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected, "运行文件保持原样")
 
     def test_origin_holder_breaks_a_timestamp_tie_towards_the_last_ledger_row(self):
         """origin_holder 平局规则：两个工作树记着同一份字节且时间戳相同，取账里靠后的那一条（字典遍历顺序即插入顺序）。"""
@@ -2553,24 +2614,255 @@ class DeployHotParallelUnionTests(unittest.TestCase):
         self.assertIn("slice missing", out)
         self.assertEqual((self.run / "overlay.js").read_bytes(), self.part01_base + self.part02_base, "运行文件不动")
 
-    def test_a_peer_the_local_builder_cannot_assemble_falls_back_to_its_committed_root_product(self):
-        """对端工作树用本树的构建脚本拼不出来（比如对端还没有本树新增的分片）：退回对端已提交的根产物，
-        合并照常进行，不因为换了一个更新的构建器就把对端判死。"""
+    def test_peer_committed_root_product_merge_without_original_blocks(self):
+        """§9.1/§10（2.2 收紧，翻转 2.1 口径）：对端只提交了根产物（本树构建器拼不出它的分片）时，
+        产物级合并拿不到未转换原文——「已提交」不构成可信来源证明（§9.1），按 2.2 阻断部署
+        而不是用语法门放行；运行文件保持原样。"""
         wt_a = self._add_worktree("wt-a")
         wt_b = self._add_worktree("wt-b")
         part01_a = b"// part 01 header\nvar A = 101;\nvar SHARED = 'base';\n"
         _write(wt_a, "src/overlay/01-part-a.js", part01_a)
         _write(wt_a, "overlay.js", part01_a + self.part02_base)   # 对端已提交的根产物与它的分片一致
         self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        expected = (self.run / "overlay.js").read_bytes()
         shutil.rmtree(wt_b / "src" / "overlay")
         _write(wt_b, "scripts/build_overlay.py",
                b"raise FileNotFoundError('local builder needs a newer slice')\n")
         _write(wt_b, "overlay.js", self.part01_base + self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 7;"))
         code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("分片错误 overlay.js", out)
+        self.assertIn("parse-only", out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected, "运行文件保持原样")
+
+    def test_union_merge_derives_original_from_the_live_merge_snapshot(self):
+        """R01（2.2 §7.2）：分片三方合并的原文与候选必须出自同一份合并快照，且在临时目录
+        存续期内派生——2.1 在目录销毁后读取、异常吞掉后永远退化成语法门。这里直接驱动
+        plan_union_merge 钉住：union 必须携带 bytes 原文、含双方分片改动、并能过真 acorn 验证。"""
+        wt_a = self._add_worktree("wt-a")
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_a, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 41;\nvar SHARED = 'base';\n")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        _write(wt_b, "src/overlay/02-part-b.js", self.part02_base.replace(b"var TAIL = 0;", b"var TAIL = 42;"))
+        work_bytes, _rebuilt, err = deploy_hot.read_work_bytes(wt_b, "overlay.js")
+        self.assertIsNone(err)
+        row = deploy_hot.plan_union_merge("overlay.js", wt_b, work_bytes,
+                                          (self.run / "overlay.js").read_bytes(),
+                                          deploy_hot.read_origin(self.run))
+        self.assertEqual(row["status"], "union")
+        original = row["verify_original"]
+        self.assertIsInstance(original, bytes, "R01：合并原文必须在临时目录存续期内派生成功，而不是 None")
+        self.assertIn(b"var A = 41;", original, "原文含对端工作树的分片改动（来自合并快照）")
+        self.assertIn(b"var TAIL = 42;", original, "原文含本树的分片改动")
+        deploy_hot._transform_verifier().verify_artifact("overlay.js", original, row["bytes"])
+        code, out = self._deploy_from(wt_b, ["--reason", "b", "--files", "overlay.js"])
         self.assertEqual(code, 0, out)
         final = (self.run / "overlay.js").read_bytes()
-        self.assertIn(b"var A = 101;", final, "对端的改动用它已提交的根产物合进来")
-        self.assertIn(b"var TAIL = 7;", final, "本树对根产物的改动生效")
+        self.assertIn(b"var A = 41;", final)
+        self.assertIn(b"var TAIL = 42;", final)
+
+    def test_union_merge_derive_failure_is_a_bundle_error_not_a_syntax_gate(self):
+        """§7.4（2.2 收紧）：合并快照里派生不出原文时按 bundle-error 阻断，不再退化成语法门；
+        运行文件保持原样。"""
+        wt_a = self._add_worktree("wt-a")
+        self.assertEqual(self._deploy_from(wt_a, ["--reason", "a", "--files", "overlay.js"])[0], 0)
+        expected = (self.run / "overlay.js").read_bytes()
+        wt_b = self._add_worktree("wt-b")
+        _write(wt_b, "src/overlay/01-part-a.js", b"// part 01 header\nvar A = 51;\nvar SHARED = 'base';\n")
+        work_bytes, _rebuilt, err = deploy_hot.read_work_bytes(wt_b, "overlay.js")
+        self.assertIsNone(err)
+        with mock.patch.object(deploy_hot, "_derive_original", return_value="boom：派生失败"):
+            row = deploy_hot.plan_union_merge("overlay.js", wt_b, work_bytes,
+                                              (self.run / "overlay.js").read_bytes(),
+                                              deploy_hot.read_origin(self.run))
+        self.assertEqual(row["status"], "bundle-error")
+        self.assertIn("派生失败", row["error"])
+        self.assertEqual((self.run / "overlay.js").read_bytes(), expected, "运行文件未动")
+
+
+class DeployHotVerifyStateTests(unittest.TestCase):
+    """2026-12-16 2.2 §9-§12：验证状态模型、缓存键绑定与写盘门（单元级；部署全链在
+    DeployHotParallelUnionTests 的真分片夹具里覆盖）。§11.3 测试 E（锁等待/重规划后证明仍有效）
+    由完整部署链覆盖：锁内重算走同一 _verify_bundle_candidate——同输入命中缓存、异输入重新验证，
+    写盘门再按 sha 核对候选身份，计划后换候选必然拦下。"""
+
+    ORIGINAL = b"var q = 1; // note\n"
+    CANDIDATE = b"var q = 1; \n"   # 行注释删除后前导空格保留（重构契约的字节口径）
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.work = Path(self._tmp.name) / "work"
+        self.work.mkdir()
+        deploy_hot._verified_candidates.clear()
+        deploy_hot._verified_ready.clear()
+        deploy_hot._derived_originals.clear()
+        self.addCleanup(deploy_hot._verified_candidates.clear)
+        self.addCleanup(deploy_hot._verified_ready.clear)
+        self.addCleanup(deploy_hot._derived_originals.clear)
+
+    def _verify(self, data=None, original=deploy_hot._UNSET, name="overlay.js"):
+        return deploy_hot._verify_bundle_candidate(name, self.CANDIDATE if data is None else data,
+                                                   self.work, verify_original=original)
+
+    def test_regular_deploy_without_derivable_source_blocks(self):
+        # §9.2（2.2 收紧）：_UNSET 路径派生失败（无分片/无构建器）= BLOCKED，不再静默放行已提交产物
+        with mock.patch.object(deploy_hot, "ROOT", self.work):
+            state, detail = self._verify()
+        self.assertEqual(state, deploy_hot.BLOCKED)
+        self.assertIn("原文派生失败", detail)
+
+    def test_broken_verifier_module_fails_closed(self):
+        # A2 缺口：验证器材模块本身加载失败 → BLOCKED（fail-closed），异常不冒穿规划
+        with mock.patch.object(deploy_hot, "_transform_verifier",
+                               side_effect=ImportError("verify_js_transform.py 损坏")):
+            state, detail = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state, deploy_hot.BLOCKED)
+        self.assertIn("转换验证未通过", detail)
+
+    def test_derive_original_respects_root_mode_builders(self):
+        # §7.3：root 型构建参数（market-engine 等）派生原文时必须传快照树根本身，不得统一传 src_dir
+        builder_src = (
+            "def assemble_bytes(root, strip_comments=True):\n"
+            "    assert (root / 'src' / 'fake').is_dir(), f'not a tree root: {root}'\n"
+            "    return b'var root_mode = 1;\\n', {}\n"
+        )
+        (self.work / "scripts").mkdir()
+        (self.work / "scripts" / "fake_builder.py").write_text(builder_src)
+        (self.work / "src" / "fake").mkdir(parents=True)
+        with mock.patch.dict(deploy_hot._BUNDLE_SPECS,
+                             {"fake-root.cjs": ("scripts/fake_builder.py", "src/fake", "root")}):
+            original = deploy_hot._derive_original("fake-root.cjs", self.work, self.work)
+        self.assertEqual(original, b"var root_mode = 1;\n")
+
+    def test_product_level_merge_without_original_blocks(self):
+        # §10（2.2 收紧）：产物级合并拿不出原文 → BLOCKED，parse-only 不再作为转换验证通过
+        state, detail = self._verify(original=None)
+        self.assertEqual(state, deploy_hot.BLOCKED)
+        self.assertIn("parse-only", detail)
+
+    def test_given_original_verifies_and_marks_install_ready(self):
+        state, detail = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state, deploy_hot.VERIFIED_TRANSFORM, detail)
+        self.assertEqual(deploy_hot._install_gate("overlay.js", self.CANDIDATE), "")
+
+    def test_hand_corrupted_candidate_is_blocked(self):
+        # 语法合法、语义被改的反例（字符串内容被吃）：完整转换验证必须咬死
+        original = b'var q = "keep/*x*/"; // c\n'
+        data = b'var q = "keep";\n'
+        state, detail = self._verify(data=data, original=original)
+        self.assertEqual(state, deploy_hot.BLOCKED)
+        self.assertIn("转换验证未通过", detail)
+
+    def test_blocked_product_level_record_never_shadows_transform_level(self):
+        # §11.2/§11.3 A：None（产物级）结果不得与完整转换验证共用命名空间——
+        # 同候选随后给出原文时必须真正验证并通过，而不是复用 BLOCKED
+        state1, _ = self._verify(original=None)
+        self.assertEqual(state1, deploy_hot.BLOCKED)
+        state2, detail2 = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state2, deploy_hot.VERIFIED_TRANSFORM, detail2)
+
+    def test_same_candidate_with_two_originals_is_verified_separately(self):
+        # §11.3 B：同候选字节、两份不同原文 → 分别验证，各自结论
+        state_ok, _ = self._verify(original=b"var q = 1; // a\n")
+        self.assertEqual(state_ok, deploy_hot.VERIFIED_TRANSFORM)
+        state_bad, detail_bad = self._verify(original=b"var q = 2; // b\n")
+        self.assertEqual(state_bad, deploy_hot.BLOCKED)
+        self.assertIn("转换验证未通过", detail_bad)
+        state_ok2, _ = self._verify(original=b"var q = 1; // c\n")
+        self.assertEqual(state_ok2, deploy_hot.VERIFIED_TRANSFORM)
+
+    def test_cache_repeats_are_deduped_and_fingerprint_change_reverifies(self):
+        # §11.3 F＋D：同原文×同候选×同器材第二次命中缓存；器材指纹变化后旧证明不复用，
+        # 且写盘门在新指纹下同样要求新记录
+        verifier = deploy_hot._transform_verifier()
+        calls = []
+        real = verifier.verify_artifact
+
+        def counting(*a, **k):
+            calls.append(a[1:3])
+            return real(*a, **k)
+
+        verifier.verify_artifact = counting
+        self.addCleanup(setattr, verifier, "verify_artifact", real)
+        state1, _ = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state1, deploy_hot.VERIFIED_TRANSFORM)
+        state2, _ = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state2, deploy_hot.VERIFIED_TRANSFORM)
+        self.assertEqual(len(calls), 1, "重复验证去重（§11.3 F）")
+        old_fp = deploy_hot._verifier_fp_cache
+        self.addCleanup(setattr, deploy_hot, "_verifier_fp_cache", old_fp)
+        deploy_hot._verifier_fp_cache = "fp-changed-2.2-testD"
+        self.assertTrue(deploy_hot._install_gate("overlay.js", self.CANDIDATE),
+                        "指纹变化后旧记录不放行写盘（§11.2）")
+        state3, _ = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state3, deploy_hot.VERIFIED_TRANSFORM)
+        self.assertEqual(len(calls), 2, "器材指纹变化后重新执行完整验证（§11.3 D）")
+        self.assertEqual(deploy_hot._install_gate("overlay.js", self.CANDIDATE), "")
+
+    def test_install_gate_refuses_bytes_that_were_never_verified(self):
+        # §11.3 C＋§12：验证通过后换掉候选字节 → 旧证明对新 sha 无效；非六产物不设门
+        state, _ = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state, deploy_hot.VERIFIED_TRANSFORM)
+        tampered = self.CANDIDATE + b"var extra = 0;\n"
+        self.assertIn("写盘阻断", deploy_hot._install_gate("overlay.js", tampered))
+        self.assertEqual(deploy_hot._install_gate("turn-stats.js", tampered), "")
+
+    def test_derivation_is_cached_per_candidate(self):
+        # R09（A3 热点）：_UNSET 路径原文派生按候选 sha 去重——重复验证不再重复现建原文
+        builder_src = (
+            "CALLS = {'n': 0}\n"
+            "def assemble_bytes(src_dir, strip_comments=True):\n"
+            "    CALLS['n'] += 1\n"
+            "    if strip_comments:\n"
+            "        return b'var q = 1; \\n', {}\n"
+            "    return b'var q = 1; // note\\n', {}\n"
+        )
+        (self.work / "scripts").mkdir()
+        (self.work / "scripts" / "counting_builder.py").write_text(builder_src)
+        (self.work / "src" / "counting").mkdir(parents=True)
+        with mock.patch.dict(deploy_hot._BUNDLE_SPECS,
+                             {"counting.cjs": ("scripts/counting_builder.py", "src/counting", "src_dir")}), \
+                mock.patch.object(deploy_hot, "_VERIFY_PRODUCTS",
+                                  deploy_hot._VERIFY_PRODUCTS | {"counting.cjs"}):
+            state1, d1 = self._verify(name="counting.cjs", data=b"var q = 1; \n")
+            state2, d2 = self._verify(name="counting.cjs", data=b"var q = 1; \n")
+        self.assertEqual((state1, state2), (deploy_hot.VERIFIED_TRANSFORM,) * 2, (d1, d2))
+        module = deploy_hot._BUILDER_CACHE[str((self.work / "scripts" / "counting_builder.py").resolve())]
+        self.assertEqual(module.CALLS["n"], 1, "第二次命中派生缓存，不再现建原文")
+
+    def test_git_baselines_memoizes_repo_level_constants(self):
+        # R09（A8 热点3）：仓库级 rev-parse/merge-base 按 (repo, HEAD) 记忆化——逐文件循环里
+        # 第二次起不再重复；HEAD 变化换键，不会拿到陈旧基线
+        real_run = deploy_hot.subprocess.run
+        calls = []
+
+        def counting(cmd, *a, **k):
+            calls.append(tuple(cmd[:3]))
+            return real_run(cmd, *a, **k)
+
+        self.addCleanup(deploy_hot._git_repo_consts.clear)
+        with mock.patch.object(deploy_hot.subprocess, "run", counting):
+            first = deploy_hot.git_baselines("overlay.js")
+            first_calls = len(calls)
+            calls.clear()
+            second = deploy_hot.git_baselines("overlay.js")
+            second_calls = len(calls)
+        self.assertEqual(first, second, "记忆化不改变基线字节")
+        self.assertLess(second_calls, first_calls, "第二次调用不再重复仓库级 rev-parse/merge-base")
+
+    def test_install_file_refuses_unverified_candidate_and_keeps_runtime_untouched(self):
+        data = b"var never_verified = 1;\n"
+        step = {"name": "overlay.js", "action": "deploy", "work": data, "run": None}
+        state, detail = deploy_hot.install_file(step, self.work, "issue-22", "20261216-000000", _ok_check)
+        self.assertEqual(state, "unverified")
+        self.assertIn("写盘阻断", detail)
+        self.assertEqual(list(self.work.iterdir()), [], "运行文件保持原样，不留备份与临时文件")
+        deploy_hot._mark_install_ready("overlay.js", data)
+        step_run = {"name": "overlay.js", "action": "deploy", "work": data, "run": None}
+        state2, detail2 = deploy_hot.install_file(step_run, self.work, "issue-22", "20261216-000001", _ok_check)
+        self.assertEqual(state2, "ok", detail2)
+        self.assertEqual((self.work / "overlay.js").read_bytes(), data)
 
 
 if __name__ == "__main__":

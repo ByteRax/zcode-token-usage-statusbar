@@ -335,8 +335,9 @@ class ReleaseToolTests(unittest.TestCase):
             if args and args[0] == "gh":
                 return fast_gh(tuple(args[1:]))
             if len(args) == 4 and args[0] == "git" and Path(root) == self.root:
-                if args[1:3] == ("cat-file", "blob") and args[3].startswith("HEAD:"):
-                    name = args[3][5:]
+                if args[1:3] == ("cat-file", "blob") and ":" in args[3]:
+                    # R04 后既传 HEAD:path 也传 <固定sha>:path：按第一个冒号切，不锁字面量
+                    name = args[3].split(":", 1)[1]
                     if name in head_blobs:
                         return head_blobs[name]
                 elif args[1:3] == ("hash-object", "--"):
@@ -344,8 +345,8 @@ class ReleaseToolTests(unittest.TestCase):
                     target = self.root / name
                     if name in head_blobs and not target.is_symlink() and target.is_file() and target.read_bytes() == head_blobs[name]:
                         return head_oids[name]
-            elif len(args) == 3 and args[:2] == ("git", "rev-parse") and args[2].startswith("HEAD:") and Path(root) == self.root:
-                name = args[2][5:]
+            elif len(args) == 3 and args[:2] == ("git", "rev-parse") and ":" in args[2] and Path(root) == self.root:
+                name = args[2].split(":", 1)[1]
                 if name in head_oids:
                     return head_oids[name]
             return real_run(root, *args, **kwargs)
@@ -763,7 +764,7 @@ class ReleaseToolTests(unittest.TestCase):
                         "<https://example.invalid/a(b(c>",
                         '<https://example.invalid/a(b(c))> "Release (notes"',
                         r"https://example.invalid/a\(b(c(d))\)")
-        with mock.patch.object(tool, "preflight") as preflight:
+        with mock.patch.object(tool, "preflight", return_value=("0" * 40, [])) as preflight:
             for label in ("v1.2.3", tool.PLUGIN, tool.PLUGIN + " v1.2.3"):
                 for destination in destinations:
                     notes = f"[{label}]({destination})\n"
@@ -799,9 +800,11 @@ seed = "[v1.2.3]("
 notes = seed * (tool.MAX_MANIFEST // len(seed))
 cases = (seed * 29100, notes + "x" * (tool.MAX_MANIFEST - len(notes)),
          "[" * tool.MAX_MANIFEST)
-with mock.patch.object(tool, "preflight", return_value="0" * 40), \
-        mock.patch.object(tool, "build_userscripts", return_value=[]), \
-        mock.patch.object(tool, "_snapshot_build_userscripts", return_value=[]):   # 本用例只测说明正文的界
+real_run = tool.run
+with mock.patch.object(tool, "preflight", return_value=("0" * 40, [])), \
+        mock.patch.object(tool, "run", side_effect=lambda root, *a, **k:
+                          ("0" * 40 + "\n").encode()
+                          if a[:3] == ("git", "rev-parse", "--verify") else real_run(root, *a, **k)):   # 本用例只测说明正文的界；R04 后 publish 在 preflight 前解析固定 SHA，本夹具不是 git 仓库
     for notes in cases:
         assert len(notes.encode("utf-8")) <= tool.MAX_MANIFEST
         notes_file.write_text(notes, encoding="utf-8")
@@ -823,12 +826,10 @@ print("bounded unclosed notes completed")
             notes = prefix + suffix
             with self.subTest(notes=notes):
                 self.notes_file.write_text(notes, encoding="utf-8")
+                rebuilt = [(path.name, path.read_bytes())
+                           for path in tool.build_userscripts(self.root, self.base / "suffix-uscripts")]
                 with mock.patch.object(tool.re, "fullmatch", wraps=tool.re.fullmatch) as fullmatch, \
-                        mock.patch.object(tool, "preflight", return_value="0" * 40), \
-                        mock.patch.object(tool, "_snapshot_build_userscripts",
-                                          side_effect=lambda root, head: [
-                                              (path.name, path.read_bytes())
-                                              for path in tool.build_userscripts(self.root, self.manifest.parent)]):
+                        mock.patch.object(tool, "preflight", return_value=("0" * 40, rebuilt)):
                     plan = tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
                 self.assertEqual(fullmatch.call_args.args[1], ("修复 " if prefix else "") + suffix)
                 self.assertEqual(plan["notes"], notes)
@@ -966,7 +967,11 @@ print("bounded unclosed notes completed")
         self.assertEqual(self.calls(), [])
 
     def test_userscript_build_failure_stops_before_preflight_and_github(self):
-        (self.root / "src" / "overlay" / "10-empty.js").write_bytes(b"")
+        # R04：油猴构建移到输入完整性检查之后的快照上做——已提交但不可构建的输入
+        # （空 mobile 分片）仍须在任何 GitHub 调用之前 fail-closed，且不留半份产物。
+        (self.root / "src" / "mobile" / "30-empty.js").write_bytes(b"")
+        self.git("add", "src/mobile/30-empty.js")
+        self.git("commit", "--quiet", "-m", "unbuildable mobile shard")
         with self.assertRaisesRegex(tool.ReleaseError, "userscript build failed"):
             tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3", notes_file=self.notes_file)
         self.assertEqual(self.calls(), [])
@@ -976,19 +981,22 @@ print("bounded unclosed notes completed")
     def test_dirty_stripper_blocks_release(self):
         # js_strip_comments.py 已登记进 userscript_inputs/RELEVANT：未提交的词法器改动必须拦发布，
         # 否则油猴脚本内嵌的 overlay 与已验证 ZIP 会静默分叉（2026-12-15 审查 §10）。
+        # 红队二轮 F01 后它还在器材预检元组里：身份核对发生在任何 exec 之前，报「器材身份」错。
         stripper = self.root / "scripts" / "js_strip_comments.py"
         original = stripper.read_bytes()
         stripper.write_bytes(original + b"\n# uncommitted tweak\n")
         try:
-            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+            with self.assertRaisesRegex(tool.ReleaseError, "verification equipment not committed in HEAD"):
                 tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
         finally:
             stripper.write_bytes(original)
         self.assertEqual(self.calls(), [])
 
-    def test_missing_stripper_fails_the_userscript_build(self):
+    def test_missing_stripper_blocks_release_at_the_integrity_gate(self):
+        # 器材预检（红队二轮 F01）最先核对身份：工作树缺词法器直接按「器材缺失」拦下，
+        # 不依赖脏门、更不依赖构建器自身报错。
         (self.root / "scripts" / "js_strip_comments.py").unlink()
-        with self.assertRaisesRegex(tool.ReleaseError, "userscript build failed"):
+        with self.assertRaisesRegex(tool.ReleaseError, "verification equipment missing"):
             tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3", notes_file=self.notes_file)
         self.assertEqual(self.calls(), [])
         for name in tool.USCRIPT_NAMES:
@@ -996,12 +1004,12 @@ print("bounded unclosed notes completed")
 
     def test_dirty_verification_gear_blocks_release(self):
         # preflight 执行的验证器材（裁判/acorn/五构建器）与油猴输入同纪律：未提交改动拦发布。
-        # 否则「未提交的裁判改动静默放行坏产物」正是本次加固要堵的那类洞（2026-12-15 二轮审查 F1）。
+        # 红队二轮 F01 后报「器材身份」错——核对先于任何 exec，篡改的器材没机会执行。
         judge = self.root / "scripts" / "verify_js_transform.cjs"
         original = judge.read_bytes()
         judge.write_bytes(original + b"\n// uncommitted tweak\n")
         try:
-            with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+            with self.assertRaisesRegex(tool.ReleaseError, "verification equipment not committed in HEAD"):
                 tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
         finally:
             judge.write_bytes(original)
@@ -1044,6 +1052,49 @@ print("bounded unclosed notes completed")
             for name in loads:
                 self.assertIn("scripts/" + name, inputs,
                               f"{builder} 载入的 {name} 未登记进 userscript_inputs")
+
+    def test_tampered_verification_equipment_never_executes(self):
+        # 红队二轮 F01（P0）：器材身份核对必须发生在任何 exec 之前——预置「import 即写标记」的
+        # 未提交验证器，发布只报器材身份错，标记文件绝不出现；否则脏检查/逐字节循环会被
+        # 先执行的篡改器材整个空转。
+        verifier = self.root / "scripts" / "verify_js_transform.py"
+        original = verifier.read_bytes()
+        marker = self.root / "equipment-exec-marker.txt"
+        verifier.write_bytes(
+            f"import pathlib\npathlib.Path({str(marker)!r}).write_text('executed')\n".encode("utf-8")
+            + original)
+        try:
+            with self.assertRaisesRegex(tool.ReleaseError, "verification equipment"):
+                tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        finally:
+            verifier.write_bytes(original)
+        self.assertFalse(marker.exists(), "器材身份核对先行：篡改的验证器没有被 exec")
+        self.assertEqual(self.calls(), [])
+
+    def test_publish_failure_restores_prior_userscripts(self):
+        # 红队二轮 F04：落盘失败时本轮新建的删除、覆盖过的还原本有字节——发布目录里用户
+        # 已有的油猴脚本绝不因本轮失败而丢；暂存名清干净。
+        old_a, old_b = b"// old official\n", b"// old debug\n"
+        targets = [self.manifest.parent / name for name in tool.USCRIPT_NAMES]
+        targets[0].write_bytes(old_a)
+        targets[1].write_bytes(old_b)
+        real_replace = os.replace
+
+        def failing_replace(src, dst):
+            if str(dst).endswith(tool.USCRIPT_NAMES[1]):
+                raise OSError("simulated disk failure")
+            return real_replace(src, dst)
+
+        with mock.patch.object(tool.os, "replace", failing_replace):
+            with self.assertRaises(OSError):
+                tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3",
+                             notes_file=self.notes_file)
+        self.assertEqual(targets[0].read_bytes(), old_a, "已覆盖的第一份被还原本有字节")
+        self.assertEqual(targets[1].read_bytes(), old_b, "未轮到的第二份保持原样")
+        self.assertEqual(list(self.manifest.parent.glob("*.staging-*")), [], "暂存名清干净")
+        # 失败发生在 gh 任何写动作之前：preflight 的只读 gh 调用可以有，draft create/upload 不行
+        self.assertFalse(any(call[:2] == ["release", "create"] for call in self.calls()),
+                         "落盘失败不创建草稿")
 
     def test_bundle_source_drift_blocks_release(self):
         # §8.3：五个非 overlay 源码目录的分片逐一进发布输入完整性——脏/未跟踪/删除/CRLF 都拦。
@@ -1136,22 +1187,28 @@ print("bounded unclosed notes completed")
         overlay_frozen = (self.root / "overlay.js").read_bytes()
         userscripts = tool.build_userscripts(self.root, self.manifest.parent)
         rebuilt = [(path.name, path.read_bytes()) for path in userscripts]
-        tool._require_userscripts_embed_published_overlay(self.root, rebuilt, overlay_frozen)  # 应通过
+        verifier = tool._load_transform_verifier(self.root)
+        tool._require_userscripts_embed_published_overlay(verifier, rebuilt, overlay_frozen)  # 应通过
         drifted_overlay = overlay_frozen + b"\nvar drifted = 1;\n"
         with self.assertRaisesRegex(tool.ReleaseError, "OVERLAY_CODE"):
-            tool._require_userscripts_embed_published_overlay(self.root, rebuilt, drifted_overlay)
+            tool._require_userscripts_embed_published_overlay(verifier, rebuilt, drifted_overlay)
 
-    def test_userscript_rebuild_must_match_prechecked_build(self):
-        # §11：上传的字节来自 HEAD 快照构建，必须与 preflight 前的工作区构建逐字节一致——
-        # 改分片不改行数、并发写入这类漂移不再能「检查的是这份输入、发布的是另一份产物」。
-        userscripts = tool.build_userscripts(self.root, self.manifest.parent)
+    def test_snapshot_userscripts_match_worktree_build_and_are_immutable_inputs(self):
+        # §14.5 证据链（R04 单构建）：固定提交快照上的构建与工作区构建逐字节一致
+        # （工作区==HEAD 已由 preflight 证明），且同一提交物化两次构建结果确定不变——
+        # 候选只由提交内容决定，与工作树后续状态无关。
+        userscripts = tool.build_userscripts(self.root, self.base / "wt-uscripts")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root,
                               capture_output=True).stdout.decode().strip()
-        honest = tool._snapshot_build_userscripts(self.root, head)
-        tool._require_userscripts_reproducible(userscripts, honest)   # 一致时应通过
-        drifted = [(name, data + b"\n// drifted\n") for name, data in honest]
-        with self.assertRaisesRegex(tool.ReleaseError, "not reproducible"):
-            tool._require_userscripts_reproducible(userscripts, drifted)
+        snapshot = tool._materialize_snapshot(self.root, head)
+        try:
+            honest = tool._snapshot_userscripts(snapshot)
+            again = tool._snapshot_userscripts(snapshot)
+        finally:
+            shutil.rmtree(snapshot, ignore_errors=True)
+        self.assertEqual([name for name, _ in honest], [path.name for path in userscripts])
+        self.assertEqual([data for _, data in honest], [path.read_bytes() for path in userscripts])
+        self.assertEqual(honest, again)
 
     def test_channel_lag_reported_when_manifest_behind_release(self):
         (self.base / "gh-state.json").write_text(json.dumps({"channelVersion": "1.2.2"}))
@@ -1212,12 +1269,12 @@ print("bounded unclosed notes completed")
             if path in (self.asset, self.manifest):
                 reads.append(path)
             return original_read(path, *args)
-        def replacing_preflight(root, repo, manifest, asset):
-            head = original_preflight(root, repo, manifest, asset)
+        def replacing_preflight(root, repo, manifest, asset, head=None):
+            result = original_preflight(root, repo, manifest, asset)
             checked.append(asset)
             self.rewrite_zip(lambda i, info, data: (info, b"unreviewed release content\n")
                              if info.filename == tool.PREFIX + "token_rate.py" else (info, data))
-            return head
+            return result
         with mock.patch.object(tool, "verify", wraps=tool.verify) as verify, \
                 mock.patch.object(tool, "preflight", side_effect=replacing_preflight), \
                 mock.patch.object(tool, "read_file", side_effect=tracked_read):

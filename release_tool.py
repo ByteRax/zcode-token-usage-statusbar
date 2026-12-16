@@ -454,81 +454,150 @@ def _load_transform_verifier(root):
     return module
 
 
-def _verify_transform(root):
-    """发布期的转换安全证明，两段（2026-12-15 二轮审查 F1/F2）：
-    1. 产物级绑定：六个拼接产物按生产口径现建，逐字节等于仓库里将进 ZIP 的文件——
-       overlay.js 之外的五个产物此前只有「已提交+副本一致」核对，没有「产物==转换输出」；
-    2. 独立裁判：vendored acorn 证明「转换只删了注释」（语法/AST/Token/注释域重构四重）。
-    器材自身的已提交一致性由 preflight 的 committed 循环保证（本函数在其之后执行）；
-    node/裁判/acorn 缺失或任何一项失败都按发布阻断处理（fail-closed）。"""
-    module = _load_transform_verifier(root)
-    try:
-        products = module.assemble_products(root)
-        for label, data in products.items():
-            if label == "overlay.js":
-                continue   # overlay 已在上面与分片拼接逐字节核对（含「跑 sync_plugin.py」指引）
-            require(read_file(root / label) == data,
-                    f"{label} does not match the assembled shards; run sync_plugin.py and commit")
-        module.verify_products(root)
-    except (ValueError, OSError) as error:   # VerificationError/缺文件/进程失败都归一到发布错误
-        raise ReleaseError(f"transform verification failed: {error}") from None
+def _artifact_entry(label):
+    """六个拼接产物名 → 冻结 ZIP 里的条目名（market 本就是插件内路径，其余在根、随包进插件副本）。"""
+    return label if label.startswith(PREFIX) else PREFIX + label
 
 
-def _snapshot_build_userscripts(root, head):
-    """从固定提交（preflight 已证明工作区逐字节等于它）物化油猴构建链输入并在隔离目录构建，
-    返回内存字节——上传/内嵌核对都只消费这份快照产物，不再读可变工作树（2026-12-15 三轮 §11）。"""
+def _materialize_snapshot(root, head):
+    """从固定提交物化发布输入快照（R04）：先 git ls-tree 枚举该提交树，再逐个 cat-file 读取——
+    从头到尾不列工作树目录、不信任任何工作树代码来报清单。覆盖：六产物全部分片
+    （PRODUCT_SPECS 口径，由快照里的验证器给出）＋油猴构建链＋mobile 分片＋验证器材。
+    枚举只认 ls-tree 清单里的名字，随后用快照验证器的 bundle_source_files 复核口径一致；
+    器材/构建器缺失、清单被剥离都按发布阻断处理（fail-closed）。"""
+    listing = run(root, "git", "ls-tree", "-r", "--name-only", head, "--", "src", "scripts")
+    names = sorted(listing.decode("utf-8").splitlines())
+    require(names, "fixed-commit tree has no publish inputs under src/ or scripts/")
+    require(all(name and not name.startswith("/") and "\\" not in name and
+                ".." not in name.split("/") and not name.endswith("/") for name in names),
+            "unexpected path in fixed-commit tree")
+    core = tuple(dict.fromkeys((*VERIFICATION_SOURCES, USCRIPT_BUILDER,
+                                "scripts/build_overlay.py", "scripts/js_strip_comments.py")))
+    require(all(name in set(names) for name in core),
+            "fixed-commit tree is missing registered build or verification inputs")
     snapshot = Path(tempfile.mkdtemp(prefix="zusage-release-head-snapshot-"))
     try:
-        inputs = sorted(set(userscript_inputs(root)) |
-                        {name for name in _load_transform_verifier(root).bundle_source_files(root)
-                         if name.startswith("src/overlay/")})
-        for name in inputs:
-            target = snapshot / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(run(root, "git", "cat-file", "blob", f"{head}:{name}"))
-        builder_path = snapshot / USCRIPT_BUILDER
-        spec = importlib.util.spec_from_file_location("release_tool_userscript_snapshot", builder_path)
-        builder = importlib.util.module_from_spec(spec)
+        def materialize(items):
+            for name in items:
+                target = snapshot / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(run(root, "git", "cat-file", "blob", f"{head}:{name}"))
+
+        materialize(core)
+        verifier = _load_transform_verifier(snapshot)
+        shard_prefixes = tuple(sorted({spec[3] + "/" for spec in verifier.PRODUCT_SPECS} | {"src/mobile/"}))
+        shards = tuple(name for name in names if name.startswith(shard_prefixes))
+        require(any(name.startswith("src/mobile/") and name.endswith(".js") for name in shards),
+                "fixed-commit tree has no userscript sources under src/mobile")
+        materialize(shards)
+        # 口径复核：快照构建器自己枚举出的分片必须就是从提交树列出的那批——
+        # 构建器消费面变化而枚举未跟时这里先红（与 tests 的静态登记网互为备份）。
+        enumerated = verifier.bundle_source_files(snapshot)
+        require(enumerated and set(enumerated) <= set(shards),
+                "builder shard enumeration disagrees with the fixed-commit tree")
+        return snapshot
+    except BaseException:
+        shutil.rmtree(snapshot, ignore_errors=True)
+        raise
+
+
+def _verify_transform_snapshot(snapshot, asset):
+    """快照上的发布期转换安全证明（R04，取代读工作树的 _verify_transform）：
+    1. 六个候选拼自快照分片（生产口径），原文取同一分片的未去注释拼接，逐对绑死；
+    2. 独立裁判（vendored acorn）证明「转换只删了注释」（语法/AST/Token/重构四重）；
+    3. 候选逐字节等于冻结 ZIP 的对应条目——验证对象与将上传的发布物同源，不再读工作树文件。
+    node/裁判/acorn 缺失或任何一项失败都按发布阻断处理（fail-closed）。
+    返回（从快照载入的）验证器模块与冻结条目字典，供油猴内嵌核对复用同一来源。"""
+    module = _load_transform_verifier(snapshot)
+    entries = sorted({_artifact_entry(label) for label, *_ in module.PRODUCT_SPECS} | {PREFIX + "overlay.js"})
+    with zipfile.ZipFile(asset) as archive:
+        frozen = {name: archive.read(name) for name in entries}
+    try:
+        products = module.assemble_products(snapshot)
+        jobs = []
+        for label, builder_rel, mode, src_rel in module.PRODUCT_SPECS:
+            builder = module._load_builder(snapshot, builder_rel)
+            base = snapshot if mode == "root" else snapshot / src_rel
+            original = builder.assemble_bytes(base, strip_comments=False)[0]
+            jobs.append({"label": label, "original": original.decode("utf-8"),
+                         "stripped": products[label].decode("utf-8"),
+                         "sourceSha256": hashlib.sha256(original).hexdigest(),
+                         "artifactSha256": hashlib.sha256(products[label]).hexdigest(),
+                         "rawBytes": len(original), "strippedBytes": len(products[label])})
+        results = module.validate_results(jobs, module.verify_jobs(jobs))
+        for job, result in zip(jobs, results):
+            require(result["ok"], f"[{job['label']}] 转换验证失败: {result.get('error', 'unknown')}")
+    except (ValueError, OSError) as error:   # VerificationError/缺文件/进程失败都归一到发布错误
+        raise ReleaseError(f"transform verification failed: {error}") from None
+    for label, data in products.items():
+        require(frozen[_artifact_entry(label)] == data,
+                f"{label} does not match the assembled shards; run sync_plugin.py and commit")
+    return module, frozen
+
+
+def _snapshot_userscripts(snapshot):
+    """在快照目录上单次构建正式/调试油猴脚本，返回内存字节（§14.5：输入来自固定提交且
+    完整性已过、候选只进自有快照目录、验证与上传消费同一份字节——双构建减为一次）。"""
+    builder_path = snapshot / USCRIPT_BUILDER
+    read_file(builder_path)
+    spec = importlib.util.spec_from_file_location("release_tool_userscript_snapshot", builder_path)
+    builder = importlib.util.module_from_spec(spec)
+    try:
         spec.loader.exec_module(builder)
         variants = builder.build(snapshot)
-        require([name for name, _ in variants] == list(USCRIPT_NAMES),
-                "userscript snapshot build returned unexpected products")
-        return [(name, data) for name, data in variants]
-    finally:
-        shutil.rmtree(snapshot, ignore_errors=True)
+    except (getattr(builder, "BuildError", ()), ValueError, OSError) as error:
+        # 构建器自身的 BuildError，或桌面构建器的 ValueError / 分片读写失败：都是发布前可读的失败
+        raise ReleaseError(f"userscript build failed: {error}") from None
+    require([name for name, _ in variants] == list(USCRIPT_NAMES),
+            "userscript snapshot build returned unexpected products")
+    return [(name, data) for name, data in variants]
 
 
-def _require_userscripts_reproducible(first, snapshot_variants):
-    """preflight 前的工作区构建与 preflight 后的 HEAD 快照构建逐字节比对：输入在整个窗口内
-    稳定，且上传的就是快照字节。"""
-    require([name for name, _ in snapshot_variants] == [path.name for path in first],
-            "userscript rebuild returned unexpected products")
-    for path, (name, data) in zip(first, snapshot_variants):
-        require(read_file(path, MAX_ASSET) == data,
-                f"userscript build is not reproducible: {name}; inputs changed between build and preflight")
-
-
-def _require_userscripts_embed_published_overlay(root, rebuilt, overlay_frozen):
+def _require_userscripts_embed_published_overlay(verifier, rebuilt, overlay_frozen):
     """油猴脚本内嵌的 OVERLAY_CODE 用 acorn 定位真实声明（恰好 1 处、字符串字面量、无重赋值），
     解码值与**冻结 ZIP 里的 overlay.js 条目**逐字符一致——`字面量子串存在`只证明出现过，
-    不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，不再读盘。"""
+    不证明被消费（2026-12-15 三轮 F04/§12.1）。rebuilt 是内存字节，验证器来自与候选同源的
+    快照，不再读工作树与工作树验证器。"""
     if not rebuilt:
         return
-    verifier = _load_transform_verifier(root)
     try:
-        verifier.verify_userscript_overlays(root, [(name, data, overlay_frozen) for name, data in rebuilt])
+        verifier.verify_userscript_overlays(entries=[(name, data, overlay_frozen) for name, data in rebuilt])
     except (ValueError, OSError) as error:   # VerificationError 归一为发布错误
         raise ReleaseError(f"userscript embed verification failed: {error}") from None
 
 
-def preflight(root, repo, manifest, asset):
+def _require_equipment_committed(root, head, names):
+    """（2026-12-16 红队二轮 F01）在任何工作树验证器材/构建器被 exec 之前，先核对其
+    「已提交＋与发布级 head 逐字节一致」——纯静态文件名元组＋git 对象读取，不执行仓内代码。
+    之后的 _load_transform_verifier / bundle_source_files / assemble_overlay 执行的才是已核对
+    身份的提交版器材；否则预置篡改的未提交器材先执行，脏检查与逐字节循环会被整个空转绕过。"""
+    for name in names:
+        require((root / name).is_file(), f"verification equipment missing: {name}")
+        oid = run(root, "git", "hash-object", "--", name).decode().strip()
+        require(oid == run(root, "git", "rev-parse", f"{head}:{name}").decode().strip(),
+                f"verification equipment not committed in HEAD: {name}")
+        require(run(root, "git", "cat-file", "blob", f"{head}:{name}") == read_file(root / name),
+                f"line endings differ from HEAD: {name}; re-checkout with LF (see docs/maintaining.md)")
+
+
+def preflight(root, repo, manifest, asset, head=None):
+    """输入完整性与发布资格裁决。head 是发布级固定提交（R04）：调用方在 publish 开始时解析
+    一次传入，之后所有 git 对象读取都用它，HEAD 并发移动不再影响本链；传 None 时就地解析
+    （兼容直接调用）。返回 (head, rebuilt)：rebuilt 是快照单次构建的油猴候选字节。"""
     data = source_data(root, manifest["version"])
     with zipfile.ZipFile(asset) as archive:
         require(all(archive.read(name) == content for name, content in data.items()),
                 "ZIP is not the current repository source")
     top = run(root, "git", "rev-parse", "--show-toplevel").decode().strip()
     require(Path(top).resolve() == root.resolve(), "--root must be the git repository root")
-    head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    if head is None:
+        head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    # F01（2026-12-16 红队二轮，P0）：先核对器材身份，再执行任何工作树器材——下面的
+    # _load_transform_verifier/bundle_source_files 会 exec 验证器与六个构建器，assemble_overlay
+    # 会 exec build_overlay.py（F03）；预置篡改的未提交器材若先于本核对执行，脏检查与
+    # 逐字节循环就被整个空转。静态元组核对不需要执行任何仓内代码。
+    _require_equipment_committed(root, head, (*VERIFICATION_SOURCES, USCRIPT_BUILDER,
+                                              "scripts/build_overlay.py", "scripts/js_strip_comments.py"))
     # 六个构建器实际消费的分片文件逐一进发布输入完整性（2026-12-15 三轮 F02）：
     # 按枚举清单查脏/未跟踪，再进下面的已提交与逐字节循环——目录名不算字节级证明。
     bundle_files = _load_transform_verifier(root).bundle_source_files(root)
@@ -541,11 +610,12 @@ def preflight(root, repo, manifest, asset):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
+        # 两处都按发布级固定 SHA 取对象（R04），不用可被并发移动的 HEAD 字面量。
         oid = run(root, "git", "hash-object", "--", name).decode().strip()
-        require(oid == run(root, "git", "rev-parse", f"HEAD:{name}").decode().strip(),
+        require(oid == run(root, "git", "rev-parse", f"{head}:{name}").decode().strip(),
                 "source not committed in HEAD")
         working = data[name] if name in data else read_file(root / name)
-        require(run(root, "git", "cat-file", "blob", "HEAD:" + name) == working,
+        require(run(root, "git", "cat-file", "blob", f"{head}:{name}") == working,
                 f"line endings differ from HEAD: {name}; re-checkout with LF (see docs/maintaining.md)")
     # 分片已提交但漏同步（改了 src/overlay 却没跑 sync_plugin.py 就提交）：油猴脚本内嵌的是发布时现建的分片拼接，
     # ZIP 里的是 overlay.js，两边会不一致。发布包取的是工作区字节，上面的循环已保证它与 HEAD 逐字节一致，
@@ -554,9 +624,18 @@ def preflight(root, repo, manifest, asset):
     for name in ("overlay.js", PREFIX + "overlay.js"):
         require(assembled == (data[name] if name in data else read_file(root / name)),
                 "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py and commit")
-    # 独立转换验证（fail-closed，§9.5）：六个产物逐一由 vendored acorn 裁判证明「只删了注释」；
-    # node/裁判缺失按失败处理，不得视为验证通过，也不用一个产物的结果代替其它产物。
-    _verify_transform(root)
+    # R04 快照段：输入枚举、六产物候选、油猴候选全部出自固定提交树——这一步之后工作树
+    # 再怎么变都影响不了本链。转换证明升级为「快照候选 == 冻结 ZIP 条目」，油猴在快照上
+    # 单次构建并核对内嵌（fail-closed：快照目录在 finally 清理，此时尚无任何产物落盘）。
+    snapshot = None
+    try:
+        snapshot = _materialize_snapshot(root, head)
+        verifier, frozen = _verify_transform_snapshot(snapshot, asset)
+        rebuilt = _snapshot_userscripts(snapshot)
+        _require_userscripts_embed_published_overlay(verifier, rebuilt, frozen[PREFIX + "overlay.js"])
+    finally:
+        if snapshot is not None:
+            shutil.rmtree(snapshot, ignore_errors=True)
     remotes = run(root, "git", "remote", "-v").decode().splitlines()
     urls = [line.split()[1] for line in remotes if len(line.split()) >= 2]
     require(any(re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)" +
@@ -581,8 +660,9 @@ def preflight(root, repo, manifest, asset):
     require(isinstance(pages, list) and all(isinstance(page, list) for page in pages),
             "unexpected GitHub release listing")
     require(not any(release.get("tag_name") == tag for page in pages for release in page),
-            "release already exists (including drafts); refusing overwrite")
-    return head
+            "release already exists (including drafts); refusing overwrite — 若上次发布中断留下草稿，"
+            f"可用 `gh release delete {tag} --repo {repo} -y` 清理后重试")
+    return head, rebuilt
 
 
 def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out_dir, userscripts=()):
@@ -723,6 +803,12 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         asset_snapshot.write_bytes(read_file(asset, MAX_ASSET))
         manifest_snapshot.write_bytes(read_file(manifest_path, MAX_MANIFEST))
         asset, manifest_path = asset_snapshot, manifest_snapshot
+        # F02（2026-12-16 红队二轮，P2）：verify() 会执行 release_tool 自目录的 release_unpack.py
+        # 做协议校验，它的身份核对必须发生在执行之前。自目录==仓库根（真实发布形态）才核对——
+        # 工具被外带运行（测试沙箱）时其自目录不属于本仓库，无从对本 head 核对。
+        head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        if Path(__file__).resolve().parent == Path(root).resolve():
+            _require_equipment_committed(root, head, ("release_unpack.py",))
         manifest = verify(asset, manifest_path, repo)
         tag = manifest["tag"]
         require(not approved or confirm == f"{repo}/{tag}", "--publish requires --confirm owner/repo/vVERSION")
@@ -762,40 +848,50 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         require(label and label.lower() not in (PLUGIN, "zusage-marketplace") and not re.fullmatch(
             rf"(?:(?:{re.escape(PLUGIN)}|zusage-marketplace|release)\s*[-:–—]?\s*)?v?"
             + re.escape(manifest["version"]), label, re.I), "release notes are empty or placeholder-only")
-        # 油猴脚本产物不入库：预演与正式发布都按发布源码现建到发布目录
-        # （ZIP 与清单所在处），随后与 ZIP、清单同纪律——只上传、回读和比对自有快照，不碰可变的输入文件。
-        # 构建失败在此最早暴露（不碰网络）；preflight 通过后重建第二遍逐字节比对，封死
-        # 「检查的是这份输入、发布的是另一份产物」的窗口；内嵌 overlay 与发布产物一致性单独核对。
-        userscripts = build_userscripts(root, Path(manifest_input).parent)
-        try:
-            head = preflight(root, repo, manifest, asset)
-        except BaseException:
-            for path in userscripts:   # 与 build 失败同纪律：不留半份产物在发布目录
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-            raise
-        # §11：上传与内嵌核对只消费 HEAD 快照构建的字节（preflight 已证明工作区==HEAD）；
-        # 与 preflight 前的工作区构建逐字节比对封死整个窗口，不再读可变工作树。
-        try:
-            rebuilt = _snapshot_build_userscripts(root, head)
-            _require_userscripts_reproducible(userscripts, rebuilt)
-            with zipfile.ZipFile(asset) as archive:
-                overlay_frozen = archive.read(PREFIX + "overlay.js")
-            _require_userscripts_embed_published_overlay(root, rebuilt, overlay_frozen)
-        except BaseException:
-            for path in userscripts:   # 快照构建/可复现/内嵌核对失败：同纪律清理 build1 产物
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-            raise
+        # R04：发布级固定提交已在 verify 之前解析（F02），preflight 的完整性核对、快照物化、
+        # 六产物转换证明与油猴单构建全部钉在它上（HEAD 并发移动、校验后工作树变化都不再
+        # 影响本链；构建失败在 preflight 内、任何 gh 调用之前暴露）。
+        head, rebuilt = preflight(root, repo, manifest, asset, head)
+        # 油猴脚本产物不入库：完整性检查与全部验证通过后才落盘——发布目录一份（预演计划
+        # 指向它），自有快照目录一份（只上传、回读和比对自有快照，不碰可变的输入文件）。
+        # F04（红队二轮）：先写暂存名再原子换装；失败时新建的删除、本有的还原本地字节，
+        # 绝不把发布目录里用户已有的油猴脚本删掉。
         uploads = [asset, manifest_path]
-        for name, data in rebuilt:
-            snapshot = directory / name
-            snapshot.write_bytes(data)
-            uploads.append(snapshot)
+        userscripts = []
+        prior = []
+        staged = []
+        try:
+            for name, data in rebuilt:
+                target = Path(manifest_input).parent / name
+                staging = target.with_name(f".{name}.staging-{os.getpid()}")
+                staging.write_bytes(data)
+                staged.append(staging)
+                saved = None
+                if target.exists():
+                    saved = directory / f"prior-{name}"
+                    saved.write_bytes(read_file(target, MAX_ASSET))
+                prior.append((target, saved))
+                os.replace(staging, target)
+                staged.remove(staging)
+                userscripts.append(target)
+                snapshot = directory / name
+                snapshot.write_bytes(data)
+                uploads.append(snapshot)
+        except BaseException:   # 落盘失败：本轮新建的删掉，覆盖过的还原本有字节，暂存名清干净
+            for path in staged:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            for target, saved in prior:
+                try:
+                    if saved is None:
+                        target.unlink()
+                    else:
+                        target.write_bytes(read_file(saved, MAX_ASSET))
+                except OSError:
+                    pass
+            raise
         commands = [
             ["gh", "release", "create", tag, "--repo", "github.com/" + repo, "--draft", "--verify-tag",
              "--target", head, "--title", tag, "--notes-file", str(notes_file)],

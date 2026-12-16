@@ -3439,5 +3439,15 @@ class ImpactRulesQuickIdTests(unittest.TestCase):
         self.assertEqual(bad, {}, "规则 required_quick 里有预检注册表不认识的逻辑 id")
 
 
+class QuickRequiresContractTests(unittest.TestCase):
+    def test_quick_requires_pins_verification_into_sync_closure(self):
+        # 变异批 2.2-M20：QUICK_REQUIRES 的内容必须钉死——分片族在 quick 里降档为精准步时，
+        # 若闭包漏掉 verify_js_transform，「同步＋转换验证」就被静默拆开（语法检查≠转换验证）
+        self.assertEqual(check_all.QUICK_REQUIRES["sync_plugin"],
+                         ("sync_workbuddy_plugin", "verify_js_transform"))
+        self.assertEqual(set(check_all.QUICK_REQUIRES), {"sync_plugin"},
+                         "已知需闭包的步骤只有 sync_plugin；新增条目须连同测试一起登记")
+
+
 if __name__ == "__main__":
     unittest.main()
