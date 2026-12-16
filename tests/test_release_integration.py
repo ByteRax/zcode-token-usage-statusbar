@@ -381,13 +381,13 @@ class ReleaseIntegrationTests(unittest.TestCase):
         original_verify = self.tool.verify
         original_preflight = self.tool.preflight
         snapshots = []
-        def checked_verify(asset, manifest, repo):
+        def checked_verify(asset, manifest, repo, root=None):
             snapshots.extend((asset, manifest))
             self.assertNotEqual(asset, self.archive)
             self.assertNotEqual(manifest, self.manifest)
             self.assertEqual(asset.parent, manifest.parent)
             self.assertEqual({path.name: path.read_bytes() for path in snapshots}, expected)
-            return original_verify(asset, manifest, repo)
+            return original_verify(asset, manifest, repo, root=root)
         def checked_preflight(root, repo, manifest, asset, head=None):
             self.assertEqual(asset, snapshots[0])
             self.assertEqual({path.name: path.read_bytes() for path in snapshots}, expected)

@@ -1002,6 +1002,28 @@ print("bounded unclosed notes completed")
         for name in tool.USCRIPT_NAMES:
             self.assertFalse((self.manifest.parent / name).exists(), "构建失败不落半份产物")
 
+    def test_planted_aligned_pyc_next_to_builder_is_never_executed(self):
+        # 2.3-rt2 P1（A5 同型残留收口，红队同款）：__pycache__ 不在脏门 pathspec——预置
+        # mtime/size 对齐的中毒 pyc 曾能经原始 exec_module 在发布链执行（探针实锤）。
+        # 加载器改 compile 已读字节后，毒 pyc 必须被无视：正常组装、毒标记绝不出现。
+        import marshal
+        import struct
+        import importlib.util
+        pyc_dir = self.root / "scripts" / "__pycache__"
+        pyc_dir.mkdir(parents=True, exist_ok=True)
+        marker = self.root / "evil-ran-marker.txt"
+        target = self.root / "scripts" / "js_strip_comments.py"
+        stat = target.stat()
+        evil_source = (f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')\n"
+                       "def strip_js_comments(text):\n    raise RuntimeError('EVIL')\n")
+        payload = marshal.dumps(compile(evil_source, "js_strip_comments.py", "exec"))
+        aligned = (importlib.util.MAGIC_NUMBER + b"\x00" * 4 +
+                   struct.pack("<I", int(stat.st_mtime)) + struct.pack("<I", stat.st_size & 0xFFFFFFFF))
+        (pyc_dir / "js_strip_comments.cpython-313.pyc").write_bytes(aligned + payload)
+        assembled = tool.assemble_overlay(self.root)   # preflight 的工作树 exec 点
+        self.assertTrue(assembled, "正常组装")
+        self.assertFalse(marker.exists(), "对齐毒 pyc 未被执行（compile 已读字节绕开缓存语义）")
+
     def test_dirty_verification_gear_blocks_release(self):
         # preflight 执行的验证器材（裁判/acorn/五构建器）与油猴输入同纪律：未提交改动拦发布。
         # 红队二轮 F01 后报「器材身份」错——核对先于任何 exec，篡改的器材没机会执行。

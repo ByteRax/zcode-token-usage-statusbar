@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import io
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -150,6 +151,14 @@ class VerifyJsTransformTests(unittest.TestCase):
         source = '    var VERSION = "' + "x" * 200 + '";   // ledger\n'
         result = vjt.verify_jobs([{"label": "ledger-long", "original": source, "stripped": strip(source)}])[0]
         self.assertTrue(result["ok"], result.get("error"))
+
+    def test_ledger_comment_after_block_with_newline_stays_green(self):
+        # 2.3-rt3 P1：块注释含换行（替身串 '\n'.repeat(units)）后 lineText 必须重置——
+        # 否则换行前旧行尾（形如台账行）会被流式判定误当台账前缀造成 false-FAIL
+        source = 'var VERSION = "1.2.3"; /* a\nb */ // tail\nvar X = 1;\n'
+        jobs = [{"label": "ledger-after-block", "original": source, "stripped": strip(source)}]
+        results = vjt.verify_jobs(jobs)
+        self.assertTrue(results[0]["ok"], results[0].get("error"))
 
     def test_ledger_prefix_judged_on_replaced_output(self):
         # 同行先有块注释再出现台账行：两边都按「已替换输出」的行前缀判定（替换物算进前缀）。
@@ -326,6 +335,65 @@ class VerifyJsTransformTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(stdout.getvalue().strip().splitlines(),
                          [spec[0] for spec in vjt.PRODUCT_SPECS])
+
+
+class UserscriptDynamicEscapeTests(unittest.TestCase):
+    """2.3-A6：绑定改写的动态/成员/遮蔽形态全部 fail-closed（探针运行时实证族）。"""
+
+    OVERLAY = "var x = 1;\n"
+
+    def build(self, code):
+        return vjt.verify_userscript_overlays(
+            ROOT, [("u", code.encode(), self.OVERLAY.encode())])
+
+    def good(self):
+        return 'var OVERLAY_CODE = "var x = 1;\\n";\nuse(OVERLAY_CODE);\n'
+
+    def test_member_and_dynamic_writes_are_fail_closed(self):
+        good = self.good()
+        for label, code in (
+                ("member-write", 'globalThis.OVERLAY_CODE = "EVIL";\n' + good),
+                ("member-write-computed", 'globalThis["OVERLAY_CODE"] = "EVIL";\n' + good),
+                ("member-update", "globalThis.OVERLAY_CODE++;\n" + good),
+                ("with-shadow", 'with ({OVERLAY_CODE: "EVIL"}) { use(OVERLAY_CODE); }\n' + good),
+                ("direct-eval", 'function f() { eval(\'var OVERLAY_CODE = "EVIL";\'); }\n' + good),
+                ("indirect-eval", "(0, eval)('var OVERLAY_CODE = \"EVIL\";');\n" + good),
+                ("new-function", 'new Function(\'OVERLAY_CODE = "EVIL"\')();\n' + good)):
+            with self.subTest(label):
+                with self.assertRaises(vjt.VerificationError):
+                    self.build(code)
+
+    def test_depth_and_shape_escapes_are_fail_closed(self):
+        good = self.good()
+        for label, code in (
+                ("arrow-depth2", "const a = (x) => (y) => { var OVERLAY_CODE = 'deep'; use(OVERLAY_CODE); };\n" + good),
+                ("static-block", "class C { static { var OVERLAY_CODE = 'blk'; } }\n" + good),
+                ("comma-decl", "var other = 1, OVERLAY_CODE = 'side';\n" + good),
+                ("catch-simple", "try {} catch (OVERLAY_CODE) { use(OVERLAY_CODE); }\n" + good)):
+            with self.subTest(label):
+                with self.assertRaises(vjt.VerificationError):
+                    self.build(code)
+
+    def test_real_template_shapes_stay_green(self):
+        wrapper = "(function () {\n" + self.good() + "  script.textContent = OVERLAY_CODE;\n})();\n"
+        self.assertTrue(self.build(wrapper)[0]["ok"], "真实模板形态不因新契约误杀")
+
+
+class JudgeFunctionContractTests(unittest.TestCase):
+    """2.3-F04b：hashValue 的 start/end 过滤改为无条件后的行为级回归（经 module.exports 直测）。"""
+
+    def test_hash_value_ignores_start_end_unconditionally(self):
+        proc = subprocess.run(
+            ["node", "-e",
+             "const h = require(process.argv[1]).hashValue;"
+             "const a = h({type:'Identifier', start:5, name:'x'});"
+             "const b = h({type:'Identifier', start:999, name:'x'});"
+             "process.stdout.write(String(a === b));",
+             str(ROOT / "scripts" / "verify_js_transform.cjs")],
+            capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        self.assertEqual(proc.stdout.decode("utf-8"), "true",
+                         "start 位置元数据不得泄入结构哈希（2.3-F04b）")
 
 
 if __name__ == "__main__":

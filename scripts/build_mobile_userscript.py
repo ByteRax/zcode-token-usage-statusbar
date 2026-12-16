@@ -64,10 +64,13 @@ def assemble_mobile(src_dir=SRC_DIR):
 
 def desktop_bytes(src_dir=OVERLAY_SRC_DIR):
     """加载构建器本身，复用其唯一的组装与 VERSION 台账折叠实现。"""
-    spec = importlib.util.spec_from_file_location("_mobile_build_overlay", ROOT / "scripts" / "build_overlay.py")
-    module = importlib.util.module_from_spec(spec)
+    # 2.3-rt2 P1：compile 已读字节执行，绕开 __pycache__ 预置读通道
+    overlay_builder_path = ROOT / "scripts" / "build_overlay.py"
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "_mobile_build_overlay", overlay_builder_path))
+    exec(compile(overlay_builder_path.read_bytes(), str(overlay_builder_path), "exec"),
+         module.__dict__)
     try:
-        spec.loader.exec_module(module)
         data, _ = module.assemble_bytes(src_dir)
         return data
     except (OSError, ValueError, UnicodeDecodeError) as exc:

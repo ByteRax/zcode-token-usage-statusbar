@@ -189,9 +189,20 @@ def build(root, repo, out, version=None):
             "catalog": str(catalog_path.resolve()), **manifest}
 
 
-def verify(asset, manifest_path, repo=None):
+def verify(asset, manifest_path, repo=None, root=None):
     require(asset.name != manifest_path.name and manifest_path.name == "release-manifest.json",
             "expected separate release-manifest.json")
+    # 2.3-A10②：本函数会 exec 工具自目录的 release_unpack.py——身份核对收编进 verify() 本体，
+    # publish 与独立 verify/reconcile 子命令共用同一道门；仅当「被发布仓库就是工具自目录」
+    # （真实发布形态）才核对，外带运行（测试沙箱）时其自目录不属于本仓库，无从对本 head 核对。
+    tool_dir = Path(__file__).resolve().parent
+    if root is not None:
+        check_root = Path(root) if tool_dir == Path(root).resolve() else None
+    else:
+        check_root = Path.cwd() if tool_dir == Path.cwd().resolve() else None
+    if check_root is not None:
+        head = run(check_root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        _require_equipment_committed(check_root, head, ("release_unpack.py",))
     manifest = json.loads(read_file(manifest_path, MAX_MANIFEST))
     require(isinstance(manifest, dict), "release manifest must be a JSON object")
     repository(manifest.get("repository"))
@@ -209,10 +220,7 @@ def verify(asset, manifest_path, repo=None):
             record.get("sha256") == hashlib.sha256(payload).hexdigest(), "asset name/size/hash disagrees")
     # Check bounded compression/resources before our ZIP reads; never import ZIP code.
     helper_path = Path(__file__).resolve().with_name("release_unpack.py")
-    read_file(helper_path)
-    spec = importlib.util.spec_from_file_location("release_tool_unpack", helper_path)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
+    helper = _module_from_verified_source(helper_path, "release_tool_unpack")
     with tempfile.TemporaryDirectory(prefix="zusage-release-verify-") as temporary:
         try:
             helper.unpack(asset.absolute(), manifest_path.absolute(), manifest["repository"], version,
@@ -405,11 +413,8 @@ def build_userscripts(root, out_dir):
     """按被发布仓库自己的源码构建正式/调试两份油猴脚本到发布目录。
     构建器取自该仓库：连同它的输入一起受 preflight 的「已提交且与 HEAD 一致」约束。"""
     path = root / USCRIPT_BUILDER
-    read_file(path)
-    spec = importlib.util.spec_from_file_location("release_tool_userscript_builder", path)
-    builder = importlib.util.module_from_spec(spec)
+    builder = _module_from_verified_source(path, "release_tool_userscript_builder")
     try:
-        spec.loader.exec_module(builder)
         variants = builder.build(root)
     except (getattr(builder, "BuildError", ()), ValueError, OSError) as error:
         # 构建器自身的 BuildError，或桌面构建器的 ValueError / 分片读写失败：都是发布前可读的失败
@@ -432,13 +437,21 @@ def upload_command(tag, paths, repo):
     return ["gh", "release", "upload", tag, *(str(path) for path in paths), "--repo", "github.com/" + repo]
 
 
+def _module_from_verified_source(path, name):
+    """2.3-A5：从刚读到的字节 compile 执行——spec_from_file_location 的 SourceFileLoader 会照读
+    __pycache__ 里 mtime/size 对齐的预置 pyc（实测），sys.dont_write_bytecode 只禁写不禁读；
+    这里统一绕开缓存语义，执行的永远是刚从磁盘读到的字节。"""
+    code = compile(read_file(path), str(path), "exec")
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+    exec(code, module.__dict__)
+    return module
+
+
 def assemble_overlay(root):
     """用被发布仓库自己的拼接脚本组装 src/overlay 分片——与油猴构建器同一入口（build_overlay.assemble_bytes）。"""
     path = root / "scripts" / "build_overlay.py"
-    spec = importlib.util.spec_from_file_location("release_tool_overlay_builder", path)
-    builder = importlib.util.module_from_spec(spec)
+    builder = _module_from_verified_source(path, "release_tool_overlay_builder")
     try:
-        spec.loader.exec_module(builder)
         assembled, _ = builder.assemble_bytes(root / "src" / "overlay")
     except (ValueError, OSError) as error:   # 分片缺失、命名不符、非 UTF-8、闭包锚点缺失：构建器以这两类报错
         raise ReleaseError(f"overlay assembly failed: {error}") from None
@@ -448,10 +461,7 @@ def assemble_overlay(root):
 def _load_transform_verifier(root):
     path = root / "scripts" / "verify_js_transform.py"
     read_file(path)
-    spec = importlib.util.spec_from_file_location("release_tool_transform_verifier", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _module_from_verified_source(path, "release_tool_transform_verifier")
 
 
 def _artifact_entry(label):
@@ -539,11 +549,8 @@ def _snapshot_userscripts(snapshot):
     """在快照目录上单次构建正式/调试油猴脚本，返回内存字节（§14.5：输入来自固定提交且
     完整性已过、候选只进自有快照目录、验证与上传消费同一份字节——双构建减为一次）。"""
     builder_path = snapshot / USCRIPT_BUILDER
-    read_file(builder_path)
-    spec = importlib.util.spec_from_file_location("release_tool_userscript_snapshot", builder_path)
-    builder = importlib.util.module_from_spec(spec)
+    builder = _module_from_verified_source(builder_path, "release_tool_userscript_snapshot")
     try:
-        spec.loader.exec_module(builder)
         variants = builder.build(snapshot)
     except (getattr(builder, "BuildError", ()), ValueError, OSError) as error:
         # 构建器自身的 BuildError，或桌面构建器的 ValueError / 分片读写失败：都是发布前可读的失败
@@ -803,13 +810,10 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         asset_snapshot.write_bytes(read_file(asset, MAX_ASSET))
         manifest_snapshot.write_bytes(read_file(manifest_path, MAX_MANIFEST))
         asset, manifest_path = asset_snapshot, manifest_snapshot
-        # F02（2026-12-16 红队二轮，P2）：verify() 会执行 release_tool 自目录的 release_unpack.py
-        # 做协议校验，它的身份核对必须发生在执行之前。自目录==仓库根（真实发布形态）才核对——
-        # 工具被外带运行（测试沙箱）时其自目录不属于本仓库，无从对本 head 核对。
+        # F02（红队二轮 P2；2.3-A10② 收编进 verify() 本体）：release_unpack 的身份核对在
+        # verify() 内部、任何 exec 之前执行，publish 与独立 verify 子命令共用同一道门。
         head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        if Path(__file__).resolve().parent == Path(root).resolve():
-            _require_equipment_committed(root, head, ("release_unpack.py",))
-        manifest = verify(asset, manifest_path, repo)
+        manifest = verify(asset, manifest_path, repo, root=root)
         tag = manifest["tag"]
         require(not approved or confirm == f"{repo}/{tag}", "--publish requires --confirm owner/repo/vVERSION")
         require(notes_file is not None, "publish requires --notes-file")

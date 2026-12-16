@@ -1732,6 +1732,10 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(len(check_all.SYNTAX_TARGETS), 29)   # 24 + theme-engine.js + 主题域四个根模块（domain-theme / theme-contract / theme-json / theme-store，v799）
         self.assertIn("domain-theme.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
+        # 2.3-A9 M11：计数断言对「删一增一」漂移失明——六个转换产物 label 必须逐个在场
+        verify_probe = load_module("check_all_verify_probe", ROOT / "scripts" / "verify_js_transform.py")
+        for label, _builder, _mode, _src in verify_probe.PRODUCT_SPECS:
+            self.assertIn(label, check_all.SYNTAX_TARGETS, f"SYNTAX_TARGETS 缺转换产物 {label}")
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
         self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 5 条（sync_plugin + 转换验证 + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条

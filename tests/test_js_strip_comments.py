@@ -141,6 +141,34 @@ EXACT_CASES = [
     ("for await 的控制头穿过 await：其后括号内是正则语境",
      "(async () => {\n    for await (const x of [1])\n        /[/*x*/]/.test(\"x\");\n})();\n",
      "(async () => {\n    for await (const x of [1])\n        /[/*x*/]/.test(\"x\");\n})();\n"),
+    # 2.3-A1 f02/f03：私有名前缀是属性位，#if/#of 不得当控制/上下文关键字
+    ("私有方法 #if() 后是除号（属性位，不是控制关键字）",
+     'class B { #if(){return 1;} c(){ return this.#if() / 2, m = "x/y"; } } // c\n',
+     'class B { #if(){return 1;} c(){ return this.#if() / 2, m = "x/y"; } } \n'),
+    ("私有字段 #of 后是除号",
+     'class A { #of = 1; m(){ return this.#of / 2, m = "x/y", n = "a/*b*/c"; } }\n',
+     'class A { #of = 1; m(){ return this.#of / 2, m = "x/y", n = "a/*b*/c"; } }\n'),
+    # 2.3-A1 g03：BOM 前缀不破坏 shebang 识别（行内注释照旧保留；BOM 字面量在下行行首）
+    ("BOM 不破坏首行 shebang 识别",
+     "﻿#!/usr/bin/env node // keep\nvar q = 1;\n",
+     "﻿#!/usr/bin/env node // keep\nvar q = 1;\n"),
+    # 2.3-A1 边界语料（BOM 家族 / 小写 SPDX / BigInt 分隔符；LS/PS 用 chr() 运行时构造，见文尾）
+    ("文件头 BOM 逐字节保留",
+     "﻿var a = 1;\n",
+     "﻿var a = 1;\n"),
+    ("行中 BOM（ZWNBSP）逐字节保留",
+     "var a = 1; ﻿var b = 2;\n",
+     "var a = 1; ﻿var b = 2;\n"),
+    ("BOM 后 /*! 块法律注释保留",
+     "﻿/*! keep */\nvar a = 1;\n",
+     "﻿/*! keep */\nvar a = 1;\n"),
+    ("小写 spdx- 前缀的行注释按 SPDX 口径保留",
+     "var a = 1; // spdx-license-identifier: MIT\n",
+     "var a = 1; // spdx-license-identifier: MIT\n"),
+    ("数字分隔 BigInt 后的除号",
+     "var q = 1_000n / 2n; // c\n",
+     "var q = 1_000n / 2n; \n"),
+
 ]
 
 # 求值对照：原文与去注释产物在 vm 里的最后一个表达式必须相同（可 JSON 化的值）。
@@ -208,6 +236,30 @@ class StripJsCommentsTests(unittest.TestCase):
                 stripped = strip(source)
                 self.assertNotEqual(stripped, source, "用例本身必须含会被删掉的注释")
                 self.assertEqual(node_eval(stripped), node_eval(source))
+
+
+
+class LexerUnicodeBoundaryTests(unittest.TestCase):
+    """2.3-A1：LS/PS/BOM/shebang 边界（字符运行时用 chr() 构造，避免源码字面量歧义）。"""
+    LS, PS, BOM = chr(0x2028), chr(0x2029), chr(0xFEFF)
+
+    def test_line_comment_terminated_by_ls_ps(self):
+        for name, terminator in (("LS", self.LS), ("PS", self.PS)):
+            with self.subTest(name):
+                source = "var a = 1; // c" + terminator + "var b = 2;\n"
+                self.assertEqual(strip(source),
+                                 "var a = 1; " + terminator + "var b = 2;\n")
+
+    def test_block_comment_units_and_mixed(self):
+        source = "var a = 1; /*\rtext" + self.LS + "x\r\nyz" + self.PS + "*/\nvar b = 2;\n"
+        self.assertEqual(strip(source), "var a = 1; " + "\n" * 5 + "var b = 2;\n")
+        source = "var a = 1; /*" + self.LS + self.PS + "*/var b = 2;\n"
+        self.assertEqual(strip(source), "var a = 1; " + "\n" * 2 + "var b = 2;\n")
+
+    def test_template_keeps_bare_ls_ps(self):
+        source = "var t = `a" + self.LS + "b" + self.PS + "c`;\n"
+        self.assertEqual(strip(source), source)
+
 
 
 if __name__ == "__main__":

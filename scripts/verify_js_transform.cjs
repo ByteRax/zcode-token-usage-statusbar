@@ -11,6 +11,10 @@ const path = require('path');
 const acorn = require(path.join(__dirname, 'vendor', 'acorn', 'acorn.js'));
 
 const ACORN_VERSION = '8.14.1';   // 与 scripts/vendor/acorn/README、THIRD_PARTY_NOTICES.md 同源；漂移即 FAIL
+/* 2.3-rt1 F-RT3：版本门提升到模块顶层——require 直调导出函数（绕过 stdin 路径）同样受门约束。 */
+if (acorn.version !== ACORN_VERSION) {
+  throw new Error(`vendored acorn version drifted: expect ${ACORN_VERSION} got ${acorn.version}`);
+}
 const PARSE_OPTS = { ecmaVersion: 'latest', allowHashBang: true, locations: false };
 const REQUIRED_CHECK_KEYS = ["parseOriginal", "parseStripped", "astEqual", "tokensEqual",
   "lineNumbersEqual", "reconstruct"];
@@ -55,11 +59,11 @@ function hashValue(root) {
       continue;
     }
     /* 位置元数据（start/end）不参与比较；raw/regex/template 值等语义字段全参与。
-     * 不用 delete：对数百万 AST 节点 delete 会把对象全部打成字典模式，实测把峰值撑到 ~2.9GiB。 */
-    let keys = Object.keys(value).sort();
-    if (keys.length && keys[keys.length - 1] === 'start' || keys.indexOf('end') >= 0) {
-      keys = keys.filter((k) => k !== 'start' && k !== 'end');
-    }
+     * 不用 delete：对数百万 AST 节点 delete 会把对象全部打成字典模式，实测把峰值撑到 ~2.9GiB。
+     * 2.3-F04b：无条件过滤——旧写法 `keys.length && last==='start' || indexOf('end')>=0`
+     * 因 && 优先于 ||，只含 start 的对象（理论上）会把 start 泄入哈希；真实 acorn AST
+     * 恒带 start+end 故当日等价，此处按意图显式化。 */
+    let keys = Object.keys(value).sort().filter((k) => k !== 'start' && k !== 'end');
     hash.update('o' + keys.length + '{');
     for (let i = keys.length - 1; i >= 0; i--) {
       stack.push(value[keys[i]]);
@@ -78,20 +82,52 @@ function hashList(items) {
 
 /* 与 js_strip_comments 的保留策略逐条对齐的独立重述：块注释 /*! / @license / @preserve 保留；
  * 行注释 //# 保留；VERSION 台账行（该行到注释为止形如 var VERSION = "...";）的行注释保留；
- * 其余块注释换成注释内等量的行终止符（无则一个空格），行注释整体删除。 */
-function expectedFromOriginal(original, comments) {
-  /* 与 js_strip_comments 逐条对齐的保留策略（独立重述，两边漂移即 FAIL）：
-   * - 行注释：#! 首行（acorn 把它当行注释上报且 text 不含 #! 前缀）；#/!/@license/@preserve/
-   *   SPDX 行（F07 扩充）；「该行到注释为止」形如 var VERSION = "..."; 的台账行注释——行前缀按
-   *   「已替换输出」计算（词法器的 line_prefix 看到的是替换后的文本），超 160 字符按哨兵不保留；
-   * - 块注释：/*! 与含 @license/@preserve 的保留；其余按行终止「序列」单位数换成等量 \n
-   *   （F06：直接拼接原字符会把被隔开的 \r 与 \n 合并成 CRLF，行号前移）；
-   * - 不保留的行注释整体删除。 */
-  let expected = '';
-  let pos = 0;
+ * 其余块注释换成注释内等量的行终止符（无则一个空格），行注释整体删除。
+ * 2.3-A8 流式版：不再物化整份 expected 大字符串（曾是裁判 CPU 首位 37.3%），逐段与 stripped
+ * 直接比对（charCodeAt 循环零拷贝），错配时返回首处字节位与两侧 60 字节窗口供报错。 */
+function reconstructMatches(original, comments, stripped) {
+  let pos = 0;       // original 游标
+  let out = 0;       // stripped（== 期望输出）游标
+  let lineText = ''; // 当前输出行的已产出内容（截尾保留末 200 字符，供台账行前缀判定）
+  const mismatch = (at, expectedWindow) => ({
+    matches: false, at,
+    expectedWindow, gotWindow: stripped.slice(at, at + 60),
+  });
+
+  function expectFromOriginal(a, b) {
+    /* stripped[out..] 必须逐字符等于 original[a..b) */
+    const length = b - a;
+    if (out + length > stripped.length) {
+      return mismatch(out, original.slice(a, Math.min(a + 60, b)));
+    }
+    for (let i = 0; i < length; i++) {
+      if (stripped.charCodeAt(out + i) !== original.charCodeAt(a + i)) {
+        return mismatch(out + i, original.slice(a + i, a + i + 60));
+      }
+    }
+    const piece = original.slice(Math.max(a, b - 200), b);
+    lineText = (lineText + piece).slice(-200);
+    if (piece.includes('\n')) lineText = piece.slice(piece.lastIndexOf('\n') + 1);
+    out += length;
+    return null;
+  }
+
+  function expectLiteral(text) {
+    if (stripped.startsWith(text, out)) {
+      /* 2.3-rt3 P1：替身串含换行（块注释的单位换行）时与 expectFromOriginal 同规则重置
+       * 当前行前缀——否则换行前的旧行尾会留在 lineText 里被误判成台账行前缀（false-FAIL）。 */
+      if (text.includes('\n')) lineText = text.slice(text.lastIndexOf('\n') + 1);
+      else lineText = (lineText + text).slice(-200);
+      out += text.length;
+      return null;
+    }
+    return mismatch(out, text.slice(0, 60));
+  }
+
   for (const comment of comments) {
     if (comment.start < pos) throw new Error('overlapping comment spans from acorn');
-    expected += original.slice(pos, comment.start);
+    let bad = expectFromOriginal(pos, comment.start);
+    if (bad) return bad;
     const source = original.slice(comment.start, comment.end);
     let keep = false;
     if (!comment.block) {
@@ -101,26 +137,29 @@ function expectedFromOriginal(original, comments) {
         // # 与 ! 只认紧跟 // 的指令形态（原文前缀）；@license/@preserve/SPDX 容忍空格（F07）
         const raw = comment.text;
         const body = raw.replace(/^[ \t]+/, '');
-        const lineStart = expected.lastIndexOf('\n') + 1;
-        const prefix = expected.slice(lineStart);
         keep = raw.startsWith('#') || raw.startsWith('!') || body.startsWith('@license') ||
           body.startsWith('@preserve') || body.toUpperCase().startsWith('SPDX-LICENSE-IDENTIFIER:') ||
-          (prefix.length <= 160 && LEDGER_LINE_RE.test(prefix));
+          (lineText.length <= 160 && LEDGER_LINE_RE.test(lineText));
       }
     } else {
       keep = comment.text.startsWith('!') || comment.text.includes('@license') ||
         comment.text.includes('@preserve');
     }
     if (keep) {
-      expected += source;
+      bad = expectFromOriginal(comment.start, comment.end);
     } else if (comment.block) {
       const units = (source.match(TERM_SEQ_RE) || []).length;
-      expected += units > 0 ? '\n'.repeat(units) : ' ';
+      bad = expectLiteral(units > 0 ? '\n'.repeat(units) : ' ');
     }
+    if (bad) return bad;
     pos = comment.end;
   }
-  expected += original.slice(pos);
-  return expected;
+  const bad = expectFromOriginal(pos, original.length);
+  if (bad) return bad;
+  if (out !== stripped.length) {
+    return mismatch(out, '<end of expected output>');
+  }
+  return { matches: true, at: -1, expectedWindow: '', gotWindow: '' };
 }
 
 function tokenKey(token) {
@@ -172,7 +211,7 @@ function lineVectorOf(input, starts) {
 
 function runJob(job) {
   const checks = { parseOriginal: false, parseStripped: false, astEqual: false,
-    tokensEqual: false, reconstruct: false };
+    tokensEqual: false, lineNumbersEqual: false, reconstruct: false };   // 2.3-F04a：六键齐初始化
   try {
     const original = parseWithComments(job.original);
     checks.parseOriginal = true;
@@ -185,16 +224,17 @@ function runJob(job) {
     checks.parseStripped = true;
     checks.astEqual = originalAstHash === hashValue(stripped.ast);
     checks.tokensEqual = originalTokensHash === hashList(stripped.tokens);
-    checks.lineNumbersEqual = originalLines.join(',') === stripped.lineVector.join(',');
-    const expected = expectedFromOriginal(job.original, original.comments);
-    checks.reconstruct = expected === job.stripped;
-    if (!checks.reconstruct) {
-      const a = expected, b = job.stripped;
-      let at = 0;
-      while (at < a.length && at < b.length && a[at] === b[at]) at++;
+    const originalVector = originalLines, strippedVector = stripped.lineVector;
+    checks.lineNumbersEqual = originalVector.length === strippedVector.length &&
+      originalVector.every((line, index) => line === strippedVector[index]);   // 2.3-A8：逐项比较，免 2×6MB join
+    stripped.ast = null;
+    stripped.tokens = null;   // 2.3-A8：重构比对前释放第二棵 AST，峰值只留一棵
+    const mismatch = reconstructMatches(job.original, original.comments, job.stripped);
+    checks.reconstruct = mismatch.matches;
+    if (!mismatch.matches) {
       return { label: job.label, ok: false, checks,
-        error: `reconstruct mismatch at byte ${at}: expected ${JSON.stringify(a.slice(at, at + 60))} ` +
-          `got ${JSON.stringify(b.slice(at, at + 60))}` };
+        error: `reconstruct mismatch at byte ${mismatch.at}: expected ${JSON.stringify(mismatch.expectedWindow)} ` +
+          `got ${JSON.stringify(mismatch.gotWindow)}` };
     }
     const failed = Object.keys(checks).filter((key) => !checks[key]);
     return failed.length === 0
@@ -207,13 +247,16 @@ function runJob(job) {
 }
 
 const chunks = [];
-process.stdin.on('readable', () => {
-  for (;;) {
-    const chunk = process.stdin.read();
-    if (chunk === null) break;
-    chunks.push(chunk);
-  }
-});
+if (require.main === module) {   // 2.3-F04b：逻辑可被测试 require（hashValue/reconstructMatches 导出），接线仅主入口
+  process.stdin.on('readable', () => {
+    for (;;) {
+      const chunk = process.stdin.read();
+      if (chunk === null) break;
+      chunks.push(chunk);
+    }
+  });   // 'end' → runStdinBody 的注册在文件尾的 require.main 守卫里，只挂一次
+}
+
 /* 油猴内嵌验证（F04/§12.1；2.2 R05 收紧为模板形态契约）：构建器只生成
  * `var OVERLAY_CODE = "字面量";`（单层 IIFE 内）＋ `script.textContent = OVERLAY_CODE`
  * 一处注入消费，验证器按该形态断言，形态外的同名绑定一律 fail-closed：
@@ -279,8 +322,15 @@ function runUserscriptJob(job) {
       }
       switch (node.type) {
         case 'VariableDeclaration': {
+          let declaresTarget = false;
           for (const decl of node.declarations) {
+            // 2.3-rt2-P2：别名读取（var e = eval）为动态求值预备通道，出现即 fail-closed
+            if (decl.init && decl.init.type === 'Identifier' &&
+                (decl.init.name === 'eval' || decl.init.name === 'Function')) {
+              malformed = malformed || 'OVERLAY_CODE 契约禁止把 eval/Function 存入变量（别名动态求值通道）';
+            }
             if (decl.id && decl.id.type === 'Identifier' && decl.id.name === TARGET) {
+              declaresTarget = true;
               declarations += 1;
               declarationDepth = fnDepth;
               declarationStart = decl.start;
@@ -291,6 +341,9 @@ function runUserscriptJob(job) {
             }
             stack.push([decl.id, fnDepth, decl.id && decl.id.type === 'Identifier' ? 'name' : 'pattern']);
             stack.push([decl.init, fnDepth, role]);
+          }
+          if (declaresTarget && node.declarations.length > 1) {
+            malformed = malformed || 'OVERLAY_CODE 必须独占一条 var 声明（模板形态），不接受逗号声明（2.3-A6 P3）';
           }
           continue;
         }
@@ -341,6 +394,12 @@ function runUserscriptJob(job) {
           if (left.type === 'Identifier') {
             if (left.name === TARGET) reassignments += 1;
           } else if (left.type === 'MemberExpression') {
+            // 2.3-A6 P1：成员写入（globalThis.OVERLAY_CODE=… / globalThis["OVERLAY_CODE"]=…）同样改写绑定
+            if (!left.computed && left.property && left.property.type === 'Identifier' && left.property.name === TARGET) {
+              reassignments += 1;
+            } else if (left.computed && left.property && left.property.type === 'Literal' && left.property.value === TARGET) {
+              reassignments += 1;
+            }
             stack.push([left.object, fnDepth, role]);
             stack.push([left.property, fnDepth, left.computed ? role : 'name']);
           } else {
@@ -354,6 +413,9 @@ function runUserscriptJob(job) {
           if (arg.type === 'Identifier') {
             if (arg.name === TARGET) reassignments += 1;
           } else if (arg.type === 'MemberExpression') {
+            if (!arg.computed && arg.property && arg.property.type === 'Identifier' && arg.property.name === TARGET) {
+              reassignments += 1;   // 2.3-A6 P1：globalThis.OVERLAY_CODE++ 也改写绑定
+            }
             stack.push([arg.object, fnDepth, role]);
             stack.push([arg.property, fnDepth, arg.computed ? role : 'name']);
           } else {
@@ -361,6 +423,42 @@ function runUserscriptJob(job) {
           }
           continue;
         }
+        case 'CallExpression': case 'NewExpression': {
+          // 2.3-A6 P0/rt2-P2：eval / new Function 可动态改写绑定，模板不用它们——出现即 fail-closed。
+          // 覆盖形态：直接调用、(0,eval) 序列 callee、new Function、成员 callee（globalThis.eval /
+          // window["Function"]），别名读取（var e=eval）在 VariableDeclaration 分支拦。
+          const callee = node.callee;
+          const lastOfSequence = callee && callee.type === 'SequenceExpression' &&
+            Array.isArray(callee.expressions) && callee.expressions.length > 0
+            ? callee.expressions[callee.expressions.length - 1] : null;
+          const dynamicName = (candidate) => candidate && candidate.type === 'Identifier' &&
+            (candidate.name === 'eval' || candidate.name === 'Function');
+          const dynamicMember = callee && callee.type === 'MemberExpression' && callee.property &&
+            ((!callee.computed && callee.property.type === 'Identifier' &&
+              (callee.property.name === 'eval' || callee.property.name === 'Function')) ||
+             (callee.computed && callee.property.type === 'Literal' &&
+              (callee.property.value === 'eval' || callee.property.value === 'Function')));
+          if (dynamicName(callee) || dynamicName(lastOfSequence) || dynamicMember) {
+            malformed = malformed || 'OVERLAY_CODE 契约禁止动态求值（eval/Function 可改写绑定，无法静态核对）';
+          }
+          for (const key of Object.keys(node)) {
+            if (key === 'start' || key === 'end') continue;
+            stack.push([node[key], fnDepth, role]);
+          }
+          continue;
+        }
+        case 'WithStatement':
+          malformed = malformed || 'OVERLAY_CODE 契约禁止 with（对象遮蔽无法静态核对）（2.3-A6 P1）';
+          stack.push([node.object, fnDepth, role]);
+          stack.push([node.body, fnDepth, role]);
+          continue;
+        case 'ArrowFunctionExpression':
+          for (const param of node.params || []) stack.push([param, fnDepth + 1, 'pattern']);
+          stack.push([node.body, fnDepth + 1, role]);   // 2.3-A6 P2：箭头函数体计层，与普通函数同契约
+          continue;
+        case 'StaticBlock':
+          for (const stmt of node.body || []) stack.push([stmt, fnDepth + 1, role]);   // 2.3-A6 P2：静态块计层
+          continue;
         case 'ForInStatement': case 'ForOfStatement': {
           const left = node.left;
           if (left.type === 'VariableDeclaration' || left.type === 'MemberExpression') {
@@ -461,7 +559,7 @@ function runParseJob(job) {
   }
 }
 
-process.stdin.on('end', () => {
+function runStdinBody() {
   let payload;
   try {
     payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -478,4 +576,11 @@ process.stdin.on('end', () => {
   const userscriptResults = (payload.userscriptJobs || []).map(runUserscriptJob);
   const parseResults = (payload.parseJobs || []).map(runParseJob);
   process.stdout.write(JSON.stringify({ results, userscriptResults, parseResults }));
-});
+}
+
+/* 2.3-F04b：导出纯函数供行为级回归（hashValue 优先级反例、流式重构比对）；主入口才接 stdin。 */
+module.exports = { hashValue, reconstructMatches, runJob, runUserscriptJob, runParseJob };
+
+if (require.main === module) {
+  process.stdin.on('end', runStdinBody);
+}

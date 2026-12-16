@@ -75,10 +75,59 @@ def _test_impl_f01_all_shard_families_closure_includes_verifier():
     rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
     node = mock.Mock()
     steps = [step for stage in check_all.quick_stages(node, "<临时目录>") for step in stage]
-    for family in ("fam_overlay", "fam_quota", "fam_puller", "fam_sysmon", "fam_pet", "fam_market"):
+    for family in ("fam_overlay", "fam_quota", "fam_puller", "fam_sysmon", "fam_pet", "fam_market",
+                   "fam_build_transform"):
         rule = next(r for r in rules["rules"] if r["id"] == family)
         chosen = check_all.select_quick_steps(list(rule["required_quick"]), steps)
-        assert "verify_js_transform" in chosen, f"{family} 的 dev 闭包缺转换验证"
+        # 2.3-M2：required_quick 必须整体被闭包满足（QUICK_SATISFIED 的别名展开——
+        # build_overlay 等由 sync_plugin 整步满足）；删任一条——如 sync_plugin——都要红
+        satisfied = getattr(check_all, "QUICK_SATISFIED", {})
+        for required in rule["required_quick"]:
+            options = satisfied.get(required, (required,))
+            assert set(options) & set(chosen), f"{family} 的 dev 闭包缺 {required}"
+    # 2.3-M2：关键族的最小点名集独立于规则文件钉死（删任一条都要红，不随文件内容漂移）
+    pinned_required = {"fam_build_transform": ("sync_plugin", "verify_js_transform")}
+    for family, minimum in pinned_required.items():
+        rule = next(r for r in rules["rules"] if r["id"] == family)
+        missing = set(minimum) - set(rule["required_quick"])
+        assert not missing, f"{family} 的 required_quick 缺 {missing}"
+
+
+
+def _test_impl_bundle_specs_plus_extension_view_whitelist():
+    # 2.3-A9 M8：_BUNDLE_SPECS − 转换验证集 的差集必须恰为 assets-view 页面（新增产物必须显式登记）
+    product_names = {label.rsplit("/", 1)[-1] for label, _b, _m, _s in verify.PRODUCT_SPECS}
+    extra = set(deploy_hot._BUNDLE_SPECS) - product_names
+    assert extra == {"extension-view-assets.js"}, extra
+
+
+def _test_impl_full_fallback_globs_cover_transform_gear():
+    # 2.3-A9 M4/M5：转换器/裁判必须在 full_fallback_globs 里——改动即 FULL_FALLBACK 全量预检
+    rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
+    globs = set(rules.get("full_fallback_globs") or ())
+    for required in ("scripts/js_strip_comments.py", "scripts/verify_js_transform.py",
+                     "scripts/verify_js_transform.cjs"):
+        assert required in globs, f"full_fallback_globs 缺 {required}"
+
+
+def _test_impl_build_transform_family_pins_gear_and_tests():
+    # 2.3-A9 M3/M6：族内 source_globs/python_patterns 的内容必须钉死——删边后变异测试才有红可落
+    rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
+    rule = next(r for r in rules["rules"] if r["id"] == "fam_build_transform")
+    for required in ("scripts/js_strip_comments.py", "scripts/verify_js_transform.py",
+                     "scripts/verify_js_transform.cjs", "scripts/vendor/acorn/**"):
+        assert required in rule.get("source_globs", []), f"source_globs 缺 {required}"
+    for required in ("tests/test_verify_js_transform.py", "tests/test_js_strip_comments.py"):
+        assert required in rule.get("python_patterns", []), f"python_patterns 缺 {required}"
+
+
+def _test_impl_userscript_names_match_release_tool():
+    # 2.3-A9：油猴产物名单两处声明必须逐项相等（新增变体须两处同登记）
+    release_tool = load_release_tool()
+    # 油猴产物名单的真实单一源在 build_mobile_userscript.USCRIPT_NAMES；release_tool 引用它
+    builder = load_module("registry_mobile_builder", ROOT / "scripts" / "build_mobile_userscript.py")
+    assert {builder.RELEASE_NAME, builder.DEBUG_NAME} == set(release_tool.USCRIPT_NAMES), (
+        {builder.RELEASE_NAME, builder.DEBUG_NAME} ^ set(release_tool.USCRIPT_NAMES))
 
 
 class BuildRegistryTests(unittest.TestCase):
@@ -99,6 +148,18 @@ class BuildRegistryTests(unittest.TestCase):
 
     def test_f01_all_shard_families_closure_includes_verifier(self):
         _test_impl_f01_all_shard_families_closure_includes_verifier()
+
+    def test_bundle_specs_plus_extension_view_whitelist(self):
+        _test_impl_bundle_specs_plus_extension_view_whitelist()
+
+    def test_full_fallback_globs_cover_transform_gear(self):
+        _test_impl_full_fallback_globs_cover_transform_gear()
+
+    def test_build_transform_family_pins_gear_and_tests(self):
+        _test_impl_build_transform_family_pins_gear_and_tests()
+
+    def test_userscript_names_match_release_tool(self):
+        _test_impl_userscript_names_match_release_tool()
 
     def test_verify_products_set_matches_deploy_hot_gate(self):
         # 红队三轮 3：deploy_hot._VERIFY_PRODUCTS 是第四份清单——漏钉会让新产物静默跳过部署前验证

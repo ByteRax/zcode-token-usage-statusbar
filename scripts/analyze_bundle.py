@@ -763,9 +763,12 @@ def main(argv=None):
     # 本工具可核对的三项硬限制；MAX_MANIFEST 属 release-manifest 检查，不在本分析器口径内
     hard_limits = {"max_file": tool.MAX_FILE, "max_asset": tool.MAX_ASSET, "max_total": tool.MAX_TOTAL}
     try:
-        budgets = validate_budgets(dict(DEFAULT_BUDGETS, **(
-            json.loads(args.budget_json.read_text(encoding="utf-8")) if args.budget_json else {})))
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raw_budgets = (json.loads(args.budget_json.read_text(encoding="utf-8"))
+                       if args.budget_json else {})
+        if not isinstance(raw_budgets, dict):
+            raise ValueError("--budget-json 的 JSON 顶层必须是对象（键值表）")
+        budgets = validate_budgets(dict(DEFAULT_BUDGETS, **raw_budgets))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         print(f"analyze_bundle: 预算配置无效: {exc}", file=sys.stderr)
         return 2
     zip_mode = args.zip is not None
@@ -775,7 +778,13 @@ def main(argv=None):
     findings, zip_file_bytes, compressed, zip_skipped = [], None, None, None
     declared = None
     if zip_mode:
-        files, compressed, zip_file_bytes, zip_findings, zip_skipped = zip_entries(args.zip, hard_limits)
+        # 2.3-A7：坏 ZIP（加密/BZIP2/截断/坏 CRC/总量超限）按「输入错误」收口为退出码 2，
+        # 不让 traceback 冒出来与 --check-budget 的退出码 1 混淆
+        try:
+            files, compressed, zip_file_bytes, zip_findings, zip_skipped = zip_entries(args.zip, hard_limits)
+        except (zipfile.BadZipFile, zlib.error, ValueError, OSError) as exc:
+            print(f"analyze_bundle: ZIP 输入无效: {exc}", file=sys.stderr)
+            return 2
         findings += zip_findings
         # §20 声明口径：ZIP 元数据声明的总量（含被跳过条目）与实际安全读取分开上报
         with zipfile.ZipFile(args.zip) as archive:

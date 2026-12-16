@@ -36,9 +36,10 @@ def _strip_js_comments(text):
     """去注释：按路径载入同目录共享模块 scripts/js_strip_comments.py，用到时才载入——不依赖调用方把 scripts/
     放进 sys.path，局部检出（只拷了构建脚本、分片数不足以触发去注释的树）也不会在导入期缺文件。"""
     path = Path(__file__).resolve().with_name("js_strip_comments.py")
-    spec = importlib.util.spec_from_file_location("js_strip_comments", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-rt2 P1：从刚读到的字节 compile 执行，绕开 __pycache__ 预置 pyc 读通道
+    code = compile(path.read_bytes(), str(path), "exec")
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("js_strip_comments", path))
+    exec(code, module.__dict__)
     return module.strip_js_comments(text)
 
 

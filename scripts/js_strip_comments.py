@@ -96,8 +96,9 @@ def strip_js_comments(text):
                 pos += 1
         return pos, True
 
-    if text.startswith("#!"):
-        end = _LINE_END_RE.search(text, 2)
+    shebang_at = 1 if text.startswith("\ufeff") else 0   # 2.3-A1 g03：BOM 前缀不破坏 shebang 识别
+    if text.startswith("#!", shebang_at):
+        end = _LINE_END_RE.search(text, shebang_at + 2)
         j = end.start() if end else n
         emit(text[:j])
         i = j
@@ -255,6 +256,12 @@ def strip_js_comments(text):
         if (ch == "+" or ch == "-") and text.startswith(ch * 2, i):
             emit(ch * 2)
             i, regex_allowed, last_word, prev_dot = i + 2, False, "", False
+            control_head = ""
+            continue
+        if ch == "#":
+            # 2.3-A1 f02/f03：私有名前缀是属性位——#if/#of 不得落入控制关键字/上下文关键字表
+            emit(ch)
+            i, regex_allowed, last_word, prev_dot = i + 1, False, "", True
             control_head = ""
             continue
         other = _OTHER_RE.match(text, i)

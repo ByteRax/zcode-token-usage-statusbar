@@ -321,9 +321,10 @@ def _load_builder(work_dir, builder_rel):
     key = str(path.resolve())
     mod = _BUILDER_CACHE.get(key)
     if mod is None:
-        spec = importlib.util.spec_from_file_location("deploy_builder_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12], path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        code = path.read_bytes()   # 2.3-A5：compile 已读字节执行，绕开 __pycache__ 预置读通道
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+            "deploy_builder_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12], path))
+        exec(compile(code, str(path), "exec"), mod.__dict__)
         _BUILDER_CACHE[key] = mod
     return mod
 
@@ -370,21 +371,26 @@ BLOCKED = "blocked"                         # 无法满足验证契约：fail-cl
 NOT_APPLICABLE = "not-applicable"           # 非转换产物，不适用本验证
 _verified_candidates = {}   # (name, 原文sha, 候选sha, 等级, 器材指纹) -> (state, detail)
 _verified_ready = {}        # (name, 候选sha, 器材指纹) -> True：完整验证通过，install_file 放行（§12）
-_derived_originals = {}     # (name, 候选sha) -> bytes | 错误串：_UNSET 路径原文派生去重（R09；
-                            #  候选字节相同则分片至多变过注释，任一快照原文都能通过转换等价核对）
-_verifier_fp_cache = None
+_derived_originals = {}     # (name, 候选sha, 分片快照摘要) -> bytes | 错误串：_UNSET 路径原文派生
+                            #  去重（2.3-F02：键带分片快照摘要，缓存原文可追溯到当前快照）
 _verifier_module = None
+_verifier_module_fp = None
 
 
 def _transform_verifier():
-    """本树的独立验证器（deploy_hot 自身目录，绝不执行对端工作树的验证器材）。"""
-    global _verifier_module
-    if _verifier_module is None:
+    """本树的独立验证器（deploy_hot 自身目录，绝不执行对端工作树的验证器材）。
+    2.3-F01d：模块单例绑定出生指纹，器材字节变化即重新加载，不得与磁盘脱钩；
+    2.3-A5：从已读字节 compile 执行，绕开 __pycache__ 预置读通道（dont_write_bytecode 只禁写）。"""
+    global _verifier_module, _verifier_module_fp
+    fingerprint = _verifier_fingerprint()
+    if _verifier_module is None or _verifier_module_fp != fingerprint:
         path = Path(__file__).resolve().with_name("verify_js_transform.py")
-        spec = importlib.util.spec_from_file_location("deploy_hot_transform_verifier", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        code = path.read_bytes()
+        module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+            "deploy_hot_transform_verifier", path))
+        exec(compile(code, str(path), "exec"), module.__dict__)
         _verifier_module = module
+        _verifier_module_fp = fingerprint
     return _verifier_module
 
 
@@ -392,21 +398,18 @@ _UNSET = object()
 
 
 def _verifier_fingerprint():
-    """验证器材指纹（2.2 §11.1）：验证器＋词法器＋裁判 cjs＋vendored acorn 的字节摘要。
-    只认本树 deploy_hot 自身目录里的器材（与 _transform_verifier 同一套），进程内缓存；
-    器材任何一字节变化都会换缓存命名空间，旧证明不再复用（§11.3 测试 D）。"""
-    global _verifier_fp_cache
-    if _verifier_fp_cache is None:
-        here = Path(__file__).resolve().parent
-        digest = hashlib.sha256()
-        for rel in ("js_strip_comments.py", "verify_js_transform.py",
-                    "verify_js_transform.cjs", Path("vendor") / "acorn" / "acorn.js"):
-            try:
-                digest.update(hashlib.sha256((here / rel).read_bytes()).digest())
-            except OSError:
-                digest.update(b"missing:" + str(rel).encode("utf-8"))   # 器材缺失记进指纹；随后真验证会 fail-closed
-        _verifier_fp_cache = digest.hexdigest()
-    return _verifier_fp_cache
+    """验证器材指纹（2.2 §11.1 / 2.3-F01）：验证器＋词法器＋裁判 cjs＋vendored acorn 的字节摘要。
+    每次调用现算（4 文件约 0.3MB，毫秒级），进程内不缓存——同进程内器材被改，下一次验证立即
+    落入新命名空间，旧证明（含 BLOCKED）自然失效；stat/mtime 不作为安全证据（2.3-F01 要求）。"""
+    here = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for rel in ("js_strip_comments.py", "verify_js_transform.py",
+                "verify_js_transform.cjs", Path("vendor") / "acorn" / "acorn.js"):
+        try:
+            digest.update(hashlib.sha256((here / rel).read_bytes()).digest())
+        except OSError:
+            digest.update(b"missing:" + str(rel).encode("utf-8"))   # 器材缺失记进指纹；随后真验证会 fail-closed
+    return digest.hexdigest()
 
 
 def _verify_cache_key(name, source, artifact):
@@ -417,20 +420,30 @@ def _verify_cache_key(name, source, artifact):
     return (name, source_sha, hashlib.sha256(artifact).hexdigest(), "transform", _verifier_fingerprint())
 
 
-def _mark_install_ready(name, data):
-    """§12 写盘绑定：完整转换验证通过时登记「该候选 sha 已验证」，install_file 写盘前核对。"""
-    _verified_ready[(name, hashlib.sha256(data).hexdigest(), _verifier_fingerprint())] = True
+def _mark_install_ready(name, data, fingerprint):
+    """§12 写盘绑定：完整转换验证通过时登记「该候选 sha 已验证」，install_file 写盘前核对。
+    fingerprint 由调用方传入验证时夹逼确认过的器材指纹，保证账目与证明同命名空间（2.3-F01）。"""
+    _verified_ready[(name, hashlib.sha256(data).hexdigest(), fingerprint)] = True
 
 
 def _install_gate(name, data):
     """§12：六产物写盘前必须仍持有本进程内「同一 sha 候选」的完整转换验证记录。
-    候选在计划后被人换掉、或验证被跳过时在这里拦下（返回错误说明；放行返回空串）。"""
+    指纹现算比对：验证之后器材被改，旧证明在此拦下（2.3-F01）。"""
     if name not in _VERIFY_PRODUCTS:
         return ""
     if not _verified_ready.get((name, hashlib.sha256(data).hexdigest(), _verifier_fingerprint())):
-        return ("候选字节没有本进程的完整转换验证记录（验证被跳过或计划后候选被替换），"
-                "写盘阻断（2.2 §12）")
+        return ("候选字节没有本进程的完整转换验证记录（验证被跳过、计划后候选被替换或验证器材"
+                "已变化），写盘阻断（2.2 §12 / 2.3-F01）")
     return ""
+
+
+def _parts_digest(parts):
+    """分片快照摘要（2.3-F02）：排序后的 (相对路径, 字节摘要) 级联 sha256，作为派生原文的来源身份。"""
+    digest = hashlib.sha256()
+    for key in sorted(parts):
+        digest.update(key.encode("utf-8") + b"\x00")
+        digest.update(hashlib.sha256(parts[key]).digest())
+    return digest.hexdigest()
 
 
 def _derive_original(name, tree_root, builder_root):
@@ -477,37 +490,56 @@ def _verify_bundle_candidate(name, data, work_dir, verify_original=_UNSET):
         hit = _verified_candidates.get(key)
         if hit is not None:
             return hit
+        fingerprint = _verifier_fingerprint()
         try:
             _transform_verifier().verify_artifact(name, verify_original, data)
         except Exception as exc:
+            if getattr(exc, "transient", False) or isinstance(exc, (OSError, subprocess.TimeoutExpired)):
+                # 瞬时失败（裁判 crash/超时/启动失败）不入账：同进程内重试不被旧错钉死（2.3-F01e）
+                return BLOCKED, f"转换验证未通过（瞬时，不入账可直接重试）: {exc}"
             result = (BLOCKED, f"转换验证未通过: {exc}")
-        else:
-            result = (VERIFIED_TRANSFORM, "")
-            _mark_install_ready(name, data)
+            _verified_candidates[key] = result
+            return result
+        if _verifier_fingerprint() != fingerprint:
+            # 2.3-F01 TOCTOU 夹逼：验证前后器材字节不一致 → 结论作废，不入账、不登记写盘放行
+            return BLOCKED, "验证器材在验证期间被改动：本结论作废，不入账可直接重试（2.3-F01）"
+        result = (VERIFIED_TRANSFORM, "")
+        _mark_install_ready(name, data, fingerprint)
         _verified_candidates[key] = result
         return result
     # _UNSET：本树分片现建原文（显式 §7.2 路径；派生失败=阻断，不静默放行）。
-    # 派生按 (name, 候选sha) 去重：锁内重规划等重复验证不再重复现建同一份原文（R09，A3 热点）
-    derived_key = (name, hashlib.sha256(data).hexdigest())
+    # 2.3-F02：先捕获分片快照并摘要，原文从同一快照物化派生，派生后复核摘要——
+    # 缓存键 (name, 候选sha, 快照摘要) 保证缓存原文可追溯到当前快照，不再依赖
+    # 「候选相同则原文必同」的未证假设。派生复用 _derive_original（与 union 路径同一实现）。
+    spec = _BUNDLE_SPECS.get(name)
+    if spec is None:
+        return BLOCKED, (f"原文派生失败（产物没有分片规格 {name}）：无法做完整转换验证，"
+                         "按 2.2 §9.2 报告阻断")
+    try:
+        parts = worktree_bundle_parts(work_dir, spec[1])
+        parts_digest = _parts_digest(parts)
+    except OSError as exc:
+        return BLOCKED, (f"原文派生失败（分片快照读取 {exc or type(exc).__name__}）：瞬时 I/O 失败，"
+                         "未入缓存可直接重试；按 2.2 §9.2 阻断")
+    derived_key = (name, hashlib.sha256(data).hexdigest(), parts_digest)
     derived = _derived_originals.get(derived_key)
     if derived is None:
         try:
-            builder_rel, src_rel, mode = _BUNDLE_SPECS[name]
-            src_dir = Path(work_dir) if mode == "root" else Path(work_dir) / src_rel
-            builder = _load_builder(work_dir, builder_rel)
-            if builder is None:
-                raise FileNotFoundError("本树没有该构建器")
-            raw = builder.assemble_bytes(src_dir, strip_comments=False)[0]
-            if raw is None:
-                raise ValueError("构建器没有产出原文")
-            derived = raw
+            with tempfile.TemporaryDirectory(prefix="zusage-derive-") as tmp_root:
+                for part_key, part_data in parts.items():
+                    dst = Path(tmp_root) / spec[1] / part_key
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(part_data)
+                derived = _derive_original(name, tmp_root, work_dir)
+                if isinstance(derived, str):
+                    _derived_originals[derived_key] = derived
+                    return BLOCKED, derived
+                if _parts_digest(worktree_bundle_parts(work_dir, spec[1])) != parts_digest:
+                    # 快照在派生期间漂移：原文与「当前分片」不同源，作废不入账（2.3-F02）
+                    return BLOCKED, ("分片快照在原文派生期间发生变化（2.3-F02）：本次派生作废不入账，"
+                                     "可直接重试")
         except TypeError:
             derived = "转换验证未通过: 构建器缺少 strip_comments 形参（旧签名），拒绝静默跳过"
-            _derived_originals[derived_key] = derived
-        except FileNotFoundError as exc:
-            # 分片/构建器缺失是确定性失败：入缓存（红队三轮 #3 只豁免瞬时 I/O）
-            derived = (f"原文派生失败（{exc or type(exc).__name__}）：无法做完整转换验证，"
-                       "按 2.2 §9.2 报告阻断，不静默信任已提交产物")
             _derived_originals[derived_key] = derived
         except OSError as exc:
             # 瞬时 I/O 失败（盘忙、权限抖动）不入缓存：同进程内重试不被旧错钉死
@@ -1183,7 +1215,11 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
     name = step["name"]
     target = Path(run_dir) / name
     expected = step["run"]
-    old_stat = target.stat() if expected is not None else None
+    try:
+        old_stat = target.stat() if expected is not None else None
+    except OSError as exc:
+        # 2.3-A5：悬空符号链接等 stat 失败按受阻收口，不让 OSError 冒穿批次
+        return "error", f"运行文件无法 stat（{exc}），没有覆盖"
     if old_stat is not None and not os.access(target, os.W_OK):
         # 只读的运行文件：Windows 上 os.replace 对它抛 WinError 5。当成用户留的保护，不动
         return "readonly", "运行文件是只读的，视为受保护，没有覆盖"
@@ -1204,10 +1240,20 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
         if gate_detail:
             return "unverified", gate_detail
         backup = None
+        backup_sha256 = None
         if old_stat is not None:
             # 语法检查过了才备份：失败的部署不在运行目录里留 .pre-* 文件
             backup = target.with_name(f".pre-{reason}-{stamp}-{name}")
-            shutil.copy2(target, backup)
+            try:
+                shutil.copy2(target, backup)
+            except OSError as exc:
+                _discard_tmp(str(backup))
+                return "error", f"备份创建失败（{exc}），没有覆盖"
+            backup_data = read_bytes(backup)
+            if backup_data is None:
+                _discard_tmp(str(backup))
+                return "error", "备份创建后不可读，没有覆盖"
+            backup_sha256 = hashlib.sha256(backup_data).hexdigest()   # 2.3-F03 恢复源身份（2.3-rt1 F-RT4 防 None）
             # 备份与替换之间再比对一次：写前比对之后、备份期间被别处改写的运行文件不能被换掉，
             # 留下的备份也得是甄别过的基线
             if read_bytes(backup) != expected or read_bytes(target) != expected:
@@ -1232,16 +1278,40 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
         if tmp.exists():
             _discard_tmp(str(tmp))
     if read_bytes(target) != step["work"]:
-        # §12（2.2）：部署失败要保留原运行文件——回读不一致（盘异常/瞬时干扰）就从甄别过的备份回滚；
-        # 没有备份的新建场景不替别处删除文件，如实报失败留人核对
-        rolled = ""
+        # 写后回读不一致（2.3-F03）：替换成功后目标已无法证明仍属于本事务——盲恢复可能覆盖
+        # 第三方刚写入的合法内容（2.3 红队 F03 竞态实锤），因此绝不自动覆盖，按现场判定三态：
+        # rolled_back＝目标已是先前的原字节；rollback_conflict＝第三方/未知内容，保留现场；
+        # rollback_failed＝现场不可读或恢复源不可信。备份保留在原处，供人工恢复与取证。
+        try:
+            current = read_bytes(target)
+        except OSError as exc:
+            return "verify", (f"写后回读与要部署的字节不一致；rollback_failed：回读现场失败（{exc}），"
+                              "保留现场，备份可人工恢复")
+        if current == step["work"]:
+            # 2.3-rt1 F-RT5：与正常 ok 同样保障 mtime 前推，否则热重载可能漏看本次部署
+            if old_stat is not None and target.stat().st_mtime <= old_stat.st_mtime:
+                bump = max(time.time(), old_stat.st_mtime + 1)
+                os.utime(target, (bump, bump))
+            return "ok", "写后回读瞬时异常，二读与部署字节一致"
+        if current == expected:
+            return "rolled_back", ("写后回读与要部署的字节不一致；rolled_back：运行文件已是先前的原字节"
+                                   "（替换未生效或被并发还原），未做覆盖写，备份保留")
+        state, marker = "verify", "rollback_conflict：回读不一致且内容来自本事务之外，保留现场未覆盖"
         if backup is not None:
             try:
-                shutil.copy2(backup, target)
-                rolled = "；已从备份回滚原运行文件"
+                backup_data = read_bytes(backup)
+                if backup_data is None:
+                    raise OSError("备份文件已消失")
+                if hashlib.sha256(backup_data).hexdigest() != backup_sha256:
+                    state, marker = "rollback_failed", ("rollback_failed：备份在保留期间被改动，"
+                                                        "恢复源不可信；现场保留")
+                else:
+                    marker += f"；备份 {backup.name} 可人工恢复"
             except OSError as exc:
-                rolled = f"；回滚失败（{exc}），请手动核对运行文件"
-        return "verify", "写后回读与要部署的字节不一致" + rolled
+                state, marker = "rollback_failed", f"rollback_failed：备份不可读（{exc}）；现场保留"
+        else:
+            marker += "；无备份可用（新建场景），现场内容保留"
+        return state, "写后回读与要部署的字节不一致；" + marker
     # 热重载按 mtime 轮询；时钟粒度粗时新 mtime 可能等于旧的，确保它前进
     if old_stat is not None and target.stat().st_mtime <= old_stat.st_mtime:
         bump = max(time.time(), old_stat.st_mtime + 1)

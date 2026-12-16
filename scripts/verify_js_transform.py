@@ -56,9 +56,10 @@ class VerificationError(ValueError):
 def load_stripper():
     if not STRIPPER_PATH.is_file():
         raise VerificationError(f"缺少转换器: {STRIPPER_PATH}")
-    spec = importlib.util.spec_from_file_location("verify_js_transform_stripper", STRIPPER_PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-rt2 P1：compile 已读字节执行（与全仓加载器同纪律）
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "verify_js_transform_stripper", STRIPPER_PATH))
+    exec(compile(STRIPPER_PATH.read_bytes(), str(STRIPPER_PATH), "exec"), module.__dict__)
     return module.strip_js_comments
 
 
@@ -66,9 +67,10 @@ def _load_builder(root, builder_rel):
     path = Path(root) / builder_rel
     if not path.is_file():
         raise VerificationError(f"缺少构建脚本: {path}")
-    spec = importlib.util.spec_from_file_location("verify_builder_" + path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-rt2 P1：compile 已读字节执行，绕开 __pycache__ 预置读通道
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "verify_builder_" + path.stem, path))
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
@@ -157,15 +159,24 @@ def bundle_source_files(root=ROOT):
     return sorted(path.relative_to(root).as_posix() for path in files)
 
 
+def _transient_error(message):
+    """2.3-F01e：瞬时失败的 VerificationError 带 transient 标记——deploy_hot 的验证账
+    据此不入缓存（裁判 crash/超时可重试），确定性语义失败（候选损坏等）照旧入账去重。"""
+    error = VerificationError(message)
+    error.transient = True
+    return error
+
+
 def verify_jobs(jobs):
     """送独立裁判核对，返回结果列表；环境缺失或进程异常抛 VerificationError。"""
     if not jobs:
         return []
     if shutil.which("node") is None:
-        raise VerificationError("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
+        # 2.3-rt1 F-RT2：环境类瞬时不入账——否则 node 短暂不可用一次就同键永久 BLOCKED（探针实锤）
+        raise _transient_error("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
     for path in (JUDGE_PATH, ACORN_PATH):
         if not path.is_file():
-            raise VerificationError(f"缺少验证器组件: {path}")
+            raise _transient_error(f"缺少验证器组件: {path}（瞬时不入账，器材恢复后可直接重试）")
     # ensure_ascii=False：中文原文不膨胀成 \uXXXX（overlay 载荷约减半）；JSON 字符串本身
     # 合法承载这些字符，Node 端按 UTF-8 解码（F09）
     payload = json.dumps({"jobs": jobs}, ensure_ascii=False).encode("utf-8")
@@ -173,9 +184,9 @@ def verify_jobs(jobs):
         done = subprocess.run([shutil.which("node"), str(JUDGE_PATH)], input=payload,
                               capture_output=True, timeout=JUDGE_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
-        raise VerificationError(f"独立裁判超时（{JUDGE_TIMEOUT}s）") from None
+        raise _transient_error(f"独立裁判超时（{JUDGE_TIMEOUT}s）") from None
     if done.returncode != 0:
-        raise VerificationError("独立裁判异常退出: " + done.stderr.decode("utf-8", errors="replace")[:400])
+        raise _transient_error("独立裁判异常退出: " + done.stderr.decode("utf-8", errors="replace")[:400])
     try:
         report = json.loads(done.stdout.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
@@ -215,6 +226,18 @@ def verify_artifact(label, original_bytes, artifact_bytes):
     return source_sha, artifact_sha
 
 
+def _require_judge_result_pair(label, result, kind):
+    """2.3-F05：userscript/parse 旁路结果与主路径同一套 ok/error 一致性校验——
+    ok=true 不得携带 error，ok=false 必须带非空 error；说谎/被替换的裁判在此 fail-closed。"""
+    if not isinstance(result, dict) or result.get("label") != label:
+        raise VerificationError(f"{kind}结果 label 错序: 期望 {label}")
+    if result.get("ok") is True:
+        if result.get("error") is not None:
+            raise VerificationError(f"[{label}] {kind} ok=true 却携带 error: {result['error']!r}")
+    elif not isinstance(result.get("error"), str) or not result["error"]:
+        raise VerificationError(f"[{label}] {kind} ok=false 缺少非空 error")
+
+
 def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
     """油猴内嵌验证（F04/§12.1；2.2 R05 收紧为模板形态契约）：
     entries = [(label, userscript_bytes, expected_overlay_bytes)]。acorn 定位真实
@@ -224,10 +247,11 @@ def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
     if not entries:
         return []
     if shutil.which("node") is None:
-        raise VerificationError("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
+        # 2.3-rt1 F-RT2：环境类瞬时不入账——否则 node 短暂不可用一次就同键永久 BLOCKED（探针实锤）
+        raise _transient_error("node 不可用：无法运行独立裁判（fail-closed，不视为验证通过）")
     for path in (JUDGE_PATH, ACORN_PATH):
         if not path.is_file():
-            raise VerificationError(f"缺少验证器组件: {path}")
+            raise _transient_error(f"缺少验证器组件: {path}（瞬时不入账，器材恢复后可直接重试）")
     payload = json.dumps({"userscriptJobs": [
         {"label": label, "code": code.decode("utf-8"), "expectedOverlay": overlay.decode("utf-8")}
         for label, code, overlay in entries]}, ensure_ascii=False).encode("utf-8")
@@ -248,8 +272,7 @@ def verify_userscript_overlays(root=ROOT, entries=(), timeout=None):
     if not isinstance(results, list) or len(results) != len(entries):
         raise VerificationError("油猴验证结果数量与任务不符")
     for (label, _code, _overlay), result in zip(entries, results):
-        if not isinstance(result, dict) or result.get("label") != label:
-            raise VerificationError(f"油猴验证结果 label 错序: 期望 {label}")
+        _require_judge_result_pair(label, result, "油猴内嵌验证")
         if result.get("ok") is not True:
             raise VerificationError(f"[{label}] 油猴内嵌验证失败: {result.get('error', 'unknown')}")
     return results
@@ -281,8 +304,7 @@ def verify_parses(entries=(), timeout=None):
     if not isinstance(results, list) or len(results) != len(entries):
         raise VerificationError("语法门结果数量与任务不符")
     for (label, _data), result in zip(entries, results):
-        if not isinstance(result, dict) or result.get("label") != label:
-            raise VerificationError(f"语法门结果 label 错序: 期望 {label}")
+        _require_judge_result_pair(label, result, "合并产物语法门")
         if result.get("ok") is not True:
             raise VerificationError(f"[{label}] 合并产物语法门未通过: {result.get('error', 'unknown')}")
     return results

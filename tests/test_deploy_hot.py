@@ -58,7 +58,7 @@ def _stub_verified_candidate(name, data, work_dir, verify_original=None):
     DeployHotParallelUnionTests 的真分片＋真 acorn 夹具与 DeployHotVerifyStateTests 全链覆盖。"""
     if name not in deploy_hot._VERIFY_PRODUCTS or data is None:
         return deploy_hot.NOT_APPLICABLE, ""
-    deploy_hot._mark_install_ready(name, data)
+    deploy_hot._mark_install_ready(name, data, deploy_hot._verifier_fingerprint())
     return deploy_hot.VERIFIED_TRANSFORM, ""
 
 
@@ -145,7 +145,7 @@ class DeployHotInstallTests(unittest.TestCase):
         os.utime(self.target, (self.old_mtime, self.old_mtime))
 
     def _step(self, work=NEW, run=BASE, name="overlay.js"):
-        deploy_hot._mark_install_ready(name, work)   # §12 写盘门预登记：这组用例测备份/竞态语义
+        deploy_hot._mark_install_ready(name, work, deploy_hot._verifier_fingerprint())   # §12 写盘门预登记：这组用例测备份/竞态语义
         return {"name": name, "action": "deploy", "work": work, "run": run}
 
     def _leftovers(self):
@@ -220,20 +220,88 @@ class DeployHotInstallTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), FOREIGN)
         self.assertEqual(self._leftovers(), ["overlay.js"], "备份与临时文件都不留")
 
-    def test_readback_mismatch_rolls_back_to_the_vetted_backup(self):
-        # §12（2.2）：替换后写后回读不一致（盘异常/瞬时干扰）→ 从甄别过的备份回滚，运行文件保持原字节
+    def test_third_party_write_after_replace_wins_over_rollback(self):
+        # 2.3-F03：替换成功后、回读前第三方写入 X → 绝不用备份覆盖 X（无法证明目标归属），
+        # 报 rollback_conflict 保留现场，备份保留作人工恢复源
         real_replace = deploy_hot._replace_retrying
 
-        def corrupting_replace(tmp, target):
+        def replace_then_foreign(tmp, target):
             real_replace(tmp, target)
-            target.write_bytes(FOREIGN)   # 模拟替换成功后盘上字节被改坏
+            target.write_bytes(FOREIGN)   # 第三方刚写入的新内容
 
-        with mock.patch.object(deploy_hot, "_replace_retrying", corrupting_replace):
+        with mock.patch.object(deploy_hot, "_replace_retrying", replace_then_foreign):
             state, detail = deploy_hot.install_file(self._step(), self.run, "issue-1", "20261126-120000",
                                                     _ok_check)
         self.assertEqual(state, "verify")
-        self.assertIn("回滚", detail)
-        self.assertEqual(self.target.read_bytes(), BASE, "运行文件已回滚到甄别过的原字节")
+        self.assertIn("rollback_conflict", detail)
+        self.assertEqual(self.target.read_bytes(), FOREIGN, "第三方写入保留，不被备份覆盖")
+        self.assertEqual(len(list(self.run.glob(".pre-issue-1-*-overlay.js"))), 1,
+                         "备份保留在场，供人工恢复")
+
+    def test_readback_transient_anomaly_second_read_ok(self):
+        # 2.3-F03：回读不一致但二读与部署字节一致（读回瞬时异常）→ 按 ok 收口，不回滚不覆盖
+        real_replace = deploy_hot._replace_retrying
+        real_read = deploy_hot.read_bytes
+        counter = {"n": 0}
+
+        def replace_then_glitch(tmp, target):
+            real_replace(tmp, target)   # 替换正常，盘上是我方字节
+
+        def flaky_read(path):
+            data = real_read(path)
+            if Path(path) == self.target:
+                counter["n"] += 1
+                if counter["n"] == 3:   # race 检查、备份期复核之后的最终回读：注入一次坏读
+                    return data + b"\x00garbage"
+            return data
+
+        with mock.patch.object(deploy_hot, "_replace_retrying", replace_then_glitch), \
+                mock.patch.object(deploy_hot, "read_bytes", flaky_read):
+            state, detail = deploy_hot.install_file(self._step(), self.run, "issue-1", "20261126-120000",
+                                                    _ok_check)
+        self.assertEqual(state, "ok", detail)
+        self.assertEqual(self.target.read_bytes(), NEW, "部署字节完好在盘")
+
+    def test_readback_sees_expected_reports_rolled_back(self):
+        # 2.3-F03：替换未生效（运行文件已是先前的原字节）→ 显式 rolled_back，不做无意义恢复写
+        with mock.patch.object(deploy_hot, "_replace_retrying", lambda tmp, target: None):
+            state, detail = deploy_hot.install_file(self._step(), self.run, "issue-1", "20261126-120000",
+                                                    _ok_check)
+        self.assertEqual(state, "rolled_back")
+        self.assertIn("rolled_back", detail)
+        self.assertEqual(self.target.read_bytes(), BASE, "运行文件保持先前的原字节")
+
+    def test_untrusted_backup_source_reports_rollback_failed(self):
+        # 2.3-F03：现场冲突且备份在保留期间被改写（恢复源不可信）→ rollback_failed，现场保留
+        real_replace = deploy_hot._replace_retrying
+
+        def replace_foreign_and_poison_backup(tmp, target):
+            real_replace(tmp, target)
+            target.write_bytes(FOREIGN)
+            for backup in self.run.glob(".pre-*"):   # 备份期复核之后、回读之前被改写
+                backup.write_bytes(b"poisoned-backup")
+
+        with mock.patch.object(deploy_hot, "_replace_retrying", replace_foreign_and_poison_backup):
+            state, detail = deploy_hot.install_file(self._step(), self.run, "issue-1", "20261126-120000",
+                                                    _ok_check)
+        self.assertEqual(state, "rollback_failed")
+        self.assertIn("rollback_failed", detail)
+        self.assertEqual(self.target.read_bytes(), FOREIGN, "第三方写入保留")
+
+    def test_new_file_readback_mismatch_preserves_scene(self):
+        # 新建文件无备份：回读不一致同样保留现场并报 rollback_conflict，绝不删他人/异常内容
+        real_replace = deploy_hot._replace_retrying
+
+        def replace_then_foreign(tmp, target):
+            real_replace(tmp, target)
+            target.write_bytes(FOREIGN)
+
+        with mock.patch.object(deploy_hot, "_replace_retrying", replace_then_foreign):
+            state, detail = deploy_hot.install_file(self._step(work=b"z = 3\n", run=None, name="zusage.py"),
+                                                    self.run, "issue-1", "20261126-120000", _ok_check)
+        self.assertEqual(state, "verify")
+        self.assertIn("rollback_conflict", detail)
+        self.assertEqual((self.run / "zusage.py").read_bytes(), FOREIGN, "现场内容保留")
 
     def test_a_new_file_that_appears_after_planning_is_not_overwritten(self):
         # 甄别时运行目录里没有这个热文件（run=None）；替换之前别处把它放了进来。这一支没有备份可复验，
@@ -2720,6 +2788,93 @@ class DeployHotVerifyStateTests(unittest.TestCase):
         self.assertEqual(state, deploy_hot.BLOCKED)
         self.assertIn("转换验证未通过", detail)
 
+    def test_equipment_byte_change_forces_reverification(self):
+        # 2.3-F01：fp 每次验证现算——同候选在器材字节变化后必须重验，旧 VERIFIED 不得复用
+        verifier = deploy_hot._transform_verifier()
+        calls = []
+        real = verifier.verify_artifact
+
+        def counting(*a, **k):
+            calls.append(a[1:3])
+            return real(*a, **k)
+
+        state1, d1 = self._verify(original=self.ORIGINAL)   # 旧 fp 下先取得一份证明
+        self.assertEqual(state1, deploy_hot.VERIFIED_TRANSFORM, d1)
+        stripper = Path(deploy_hot.__file__).parent / "js_strip_comments.py"
+        original = stripper.read_bytes()
+        stripper.write_bytes(original + b"\n# fp probe (restored by addCleanup)\n")
+        self.addCleanup(stripper.write_bytes, original)
+        verifier = deploy_hot._transform_verifier()   # fp 已变：此处触发模块重载（2.3-F01d）
+        real = verifier.verify_artifact
+
+        def counting2(*a, **k):
+            calls.append(a[1:3])
+            return real(*a, **k)
+
+        verifier.verify_artifact = counting2
+        self.addCleanup(setattr, verifier, "verify_artifact", real)
+        state2, d2 = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state2, deploy_hot.VERIFIED_TRANSFORM, d2)
+        self.assertEqual(len(calls), 1, "器材字节变化后同候选必须重新执行完整验证（2.3-F01），不得复用旧证明")
+
+    def test_transient_judge_failure_is_not_cached(self):
+        # 2.3-F01e：裁判瞬时故障（crash/超时）→ BLOCKED 但不入账；故障排除后同候选转绿。
+        # 确定性语义失败（如候选损坏）仍入账去重（对照 test_hand_corrupted_candidate_is_blocked）。
+        verifier = deploy_hot._transform_verifier()
+        real = verifier.verify_artifact
+
+        def flaky(*a, **k):
+            if not flaky.done:
+                flaky.done = True
+                error = verifier.VerificationError("独立裁判异常退出: crash（瞬时）")
+                error.transient = True
+                raise error
+            return real(*a, **k)
+
+        flaky.done = False
+        verifier.verify_artifact = flaky
+        self.addCleanup(setattr, verifier, "verify_artifact", real)
+        state1, _ = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state1, deploy_hot.BLOCKED)
+        state2, d2 = self._verify(original=self.ORIGINAL)
+        self.assertEqual(state2, deploy_hot.VERIFIED_TRANSFORM,
+                         "瞬时失败不入账，重试必须真正重验（2.3-F01e）")
+
+    def test_derivation_cache_keys_snapshot_digest(self):
+        # 2.3-F02：派生缓存键含分片快照摘要——同候选、分片文件注释变化后必须按新快照重派生，
+        # 缓存里的原文必须可追溯到当前快照（不得拿旧分片快照的原文续用）
+        builder_src = (
+            "CALLS = {'n': 0}\n"
+            "def assemble_bytes(src_dir, strip_comments=True):\n"
+            "    CALLS['n'] += 1\n"
+            "    raw = sorted(p.read_bytes() for p in src_dir.rglob('*.js'))[0]\n"
+            "    marker = raw.split(b'\\n')[0]\n"
+            "    if strip_comments:\n"
+            "        return b'var q = 1; \\n', {}\n"
+            "    return b'var q = 1; ' + marker + b'\\n', {}\n"
+        )
+        (self.work / "scripts").mkdir()
+        (self.work / "scripts" / "counting_builder.py").write_text(builder_src)
+        shard = self.work / "src" / "counting" / "01-a.js"
+        shard.parent.mkdir(parents=True)
+        shard.write_bytes(b"// v1\nvar keep = 1;\n")
+        with mock.patch.dict(deploy_hot._BUNDLE_SPECS,
+                             {"counting.cjs": ("scripts/counting_builder.py", "src/counting", "src_dir")}), \
+                mock.patch.object(deploy_hot, "_VERIFY_PRODUCTS",
+                                  deploy_hot._VERIFY_PRODUCTS | {"counting.cjs"}):
+            state1, d1 = self._verify(name="counting.cjs", data=b"var q = 1; \n")
+            module = deploy_hot._BUILDER_CACHE[str((self.work / "scripts" / "counting_builder.py").resolve())]
+            calls_after_first = module.CALLS["n"]
+            shard.write_bytes(b"// v2 changed comment\nvar keep = 1;\n")   # 候选不变、快照变
+            state2, d2 = self._verify(name="counting.cjs", data=b"var q = 1; \n")
+            cached = [value for key, value in deploy_hot._derived_originals.items()
+                      if key[0] == "counting.cjs" and not isinstance(value, str)]
+        self.assertEqual((state1, state2), (deploy_hot.VERIFIED_TRANSFORM,) * 2, (d1, d2))
+        self.assertGreater(module.CALLS["n"], calls_after_first,
+                           "分片快照变化后必须重派生（2.3-F02），不得命中旧快照原文")
+        self.assertTrue(any(b"// v2" in item for item in cached),
+                        "缓存原文必须来自当前分片快照")
+
     def test_derive_original_respects_root_mode_builders(self):
         # §7.3：root 型构建参数（market-engine 等）派生原文时必须传快照树根本身，不得统一传 src_dir
         builder_src = (
@@ -2772,9 +2927,9 @@ class DeployHotVerifyStateTests(unittest.TestCase):
         state_ok2, _ = self._verify(original=b"var q = 1; // c\n")
         self.assertEqual(state_ok2, deploy_hot.VERIFIED_TRANSFORM)
 
-    def test_cache_repeats_are_deduped_and_fingerprint_change_reverifies(self):
-        # §11.3 F＋D：同原文×同候选×同器材第二次命中缓存；器材指纹变化后旧证明不复用，
-        # 且写盘门在新指纹下同样要求新记录
+    def test_cache_repeats_are_deduped_within_same_equipment(self):
+        # §11.3 F：同原文×同候选×同器材第二次命中缓存（2.3-F01 后指纹每次现算，
+        # 「器材变化→重验」由 test_equipment_byte_change_forces_reverification 用真磁盘变异钉住）
         verifier = deploy_hot._transform_verifier()
         calls = []
         real = verifier.verify_artifact
@@ -2790,14 +2945,6 @@ class DeployHotVerifyStateTests(unittest.TestCase):
         state2, _ = self._verify(original=self.ORIGINAL)
         self.assertEqual(state2, deploy_hot.VERIFIED_TRANSFORM)
         self.assertEqual(len(calls), 1, "重复验证去重（§11.3 F）")
-        old_fp = deploy_hot._verifier_fp_cache
-        self.addCleanup(setattr, deploy_hot, "_verifier_fp_cache", old_fp)
-        deploy_hot._verifier_fp_cache = "fp-changed-2.2-testD"
-        self.assertTrue(deploy_hot._install_gate("overlay.js", self.CANDIDATE),
-                        "指纹变化后旧记录不放行写盘（§11.2）")
-        state3, _ = self._verify(original=self.ORIGINAL)
-        self.assertEqual(state3, deploy_hot.VERIFIED_TRANSFORM)
-        self.assertEqual(len(calls), 2, "器材指纹变化后重新执行完整验证（§11.3 D）")
         self.assertEqual(deploy_hot._install_gate("overlay.js", self.CANDIDATE), "")
 
     def test_install_gate_refuses_bytes_that_were_never_verified(self):
@@ -2858,7 +3005,7 @@ class DeployHotVerifyStateTests(unittest.TestCase):
         self.assertEqual(state, "unverified")
         self.assertIn("写盘阻断", detail)
         self.assertEqual(list(self.work.iterdir()), [], "运行文件保持原样，不留备份与临时文件")
-        deploy_hot._mark_install_ready("overlay.js", data)
+        deploy_hot._mark_install_ready("overlay.js", data, deploy_hot._verifier_fingerprint())
         step_run = {"name": "overlay.js", "action": "deploy", "work": data, "run": None}
         state2, detail2 = deploy_hot.install_file(step_run, self.work, "issue-22", "20261216-000001", _ok_check)
         self.assertEqual(state2, "ok", detail2)
