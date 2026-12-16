@@ -392,6 +392,23 @@ test("[V4-SVC-SEARCH-01] instrument.search：本地目录分页（零请求）�
   assert.equal(noKw.online.status, "skipped", "没有关键词不做在线检索");
 });
 
+test("[V4-SVC-SEARCH-02] tiantian 基金候选进在线扇出（A6b 真机轮补）：kind=fund 行拼 fund:CN:<六位代码>；非六位代码不给候选 ID", async () => {
+  const tiantian = fakeProvider("tiantian", [{ capability: "instrument.search", instrumentIds: null }], async () => ({
+    results: [
+      { symbol: "000001", name: "华夏成长混合", kind: "fund", providerSymbol: "000001", currency: null },
+      { symbol: "12ab", name: "坏行", kind: "fund", providerSymbol: "12ab", currency: null },
+    ],
+  }), { priority: 1 });
+  const { svc } = buildService([tiantian]);
+  svc.enable();
+  const online = await svc.query({ capability: "instrument.search", params: { keyword: "华夏", online: true } });
+  assert.equal(online.online.status, "ok");
+  const tt = online.online.sources.find((x) => x.providerId === "tiantian");
+  assert.equal(tt.ok, true);
+  assert.deepEqual(tt.items.map((it) => it.candidateId), ["fund:CN:000001", null], "六位代码才拼 fund:CN 候选 ID");
+  assert.equal(tt.items[0].instrumentType, "fund");
+});
+
 /* ============================================== 多源资讯按源取数 ============================================== */
 test("[V4-SVC-NEWS-01] news.feed 的 params.source 指定在册源：只跑该源、不回退；未知源 → unavailable 零请求", async () => {
   const item = (i, ts) => ({ id: "x" + i, title: "T" + i, publishedAt: ts });
@@ -614,8 +631,8 @@ test("[V4-SVC-EXPORT-01] 引擎整包导出：VERSION 4.0.0 / 协议 2 / 默认�
   const eng = require(ENGINE);
   assert.equal(eng.VERSION, "4.0.0");
   assert.equal(eng.PROTOCOL_VERSION, 2);
-  assert.equal(eng.PROVIDER_ADMISSION.length, 16);   // 2026-12-12：同花顺接入 → 16 条
-  assert.deepEqual(Object.keys(eng.PROVIDER_DEFAULTS).sort(), ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "tencent", "tickflow", "twelvedata", "ustreasury"]);
+  assert.equal(eng.PROVIDER_ADMISSION.length, 20);   // 2026-12-16 P2 波：+sina-boards → 19 条；加固轮：+eastmoney-emdatah5 → 20 条
+  assert.deepEqual(Object.keys(eng.PROVIDER_DEFAULTS).sort(), ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "sina-boards", "tencent", "tiantian", "tickflow", "twelvedata", "ustreasury"]);
   assert.ok(eng.CAPABILITIES.includes("trading.clock") && eng.CAPABILITIES.includes("macro.series") && eng.CAPABILITIES.includes("calendar.trading"));
   assert.deepEqual(eng.LOCAL_CAPABILITIES, ["trading.clock"]);
   assert.equal(eng.LIMITS.batchMax, 32);
@@ -640,15 +657,15 @@ test("[V4-SVC-EXPORT-01] 引擎整包导出：VERSION 4.0.0 / 协议 2 / 默认�
 
 // V4：挂载层要回答「这个资产现在报价可用吗、哪些周期可达、谁供的数据」——目录可用 ≠ 报价可用。
 // describeRegistry 按三道门（配置启用 → 准入登记 → 凭据/同意）装配后，逐资产逐能力列出在册的源。
-test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 10 家在册；关源即从覆盖消失；需凭据源有凭据才出现；准入表过滤生效；只列目录资产且无原型", () => {
+test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 14 家在册（2026-12-16 四新源默认开）；关源即从覆盖消失；需凭据源有凭据才出现；准入表过滤生效；只列目录资产且无原型", () => {
   const eng = require(ENGINE);
   const defaults = Object.fromEntries(Object.keys(eng.PROVIDER_DEFAULTS).map((id) => [id, { enabled: eng.PROVIDER_DEFAULTS[id] }]));
   const everything = Object.fromEntries(Object.keys(eng.PROVIDER_DEFAULTS).map((id) => [id, { enabled: true }]));
   const flat = (row) => Object.assign({}, row);   // coverage 行是无原型宿主：与字面量比较前摊成普通对象
   const r0 = eng.describeRegistry({ providers: defaults });
   assert.deepEqual(r0.providers.map((p) => p.id).sort(),
-    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "frankfurter", "fred", "sina", "tencent", "ustreasury"],
-    "默认门：10 个免 key 源在册（与 ADM-02 的登记门口径一致）");
+    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "frankfurter", "fred", "sina", "sina-boards", "tencent", "tiantian", "ustreasury"],
+    "默认门：14 个免 key 源在册（2026-12-16 维护者决定四新源默认开；与 ADM-02 登记门口径一致）");
   assert.deepEqual(r0.routes["quote.batch"], ["sina", "tencent", "ustreasury", "coingecko", "frankfurter"]);
   assert.deepEqual(r0.routes["calendar.economic"], ["builtin-calendar"]);
   assert.equal(r0.routes["calendar.trading"], undefined, "默认门下没有交易日历源（路由表里根本没有这项能力）");

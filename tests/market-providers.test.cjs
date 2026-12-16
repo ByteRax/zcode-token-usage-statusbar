@@ -1061,11 +1061,11 @@ test("[MC-PROV-35] 适配器工厂传入自定义目录时，清单声明的品�
   assert.deepEqual(ids(m.mktTencentCreate(only), "quote.latest"), ["commodity:spot:XAUUSD", "index:SSE:000001"]);
 });
 
-test("[MC-PROV-36] 生产登记表如实记录（V4 16 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十 2026-12-12 解禁为 APPROVED（需凭据、真实 Token 冒烟）；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
+test("[MC-PROV-36] 生产登记表如实记录（V4 20 条）：3 个 V3 抓取源 APPROVED 带「维护者决定、没有供应方书面许可」证据；V4 新增源按「免 key 实测 / 凭据门控 / BLOCKED」分级；金十 2026-12-12 解禁为 APPROVED（需凭据、真实 Token 冒烟）；LeekFund 线 2026-12-16 增 tiantian / eastmoney-data / sina-boards（条款已审、冒烟后转正、默认关）；加固轮 +eastmoney-emdatah5；在册适配器自述与登记表同步", { timeout: 10000 }, () => {
   const byId = Object.fromEntries(m.MARKET_PROVIDER_ADMISSION.map((r) => [r.id, r]));
-  // 2026-12-12 变更：金十解禁回 APPROVED + needsCredential（用户自备 Token 的客户端模式，真实冒烟已做）
+  // 2026-12-12 变更：金十解禁回 APPROVED + needsCredential；2026-12-16 LeekFund 线增 tiantian / eastmoney-data
   assert.deepEqual(Object.keys(byId).sort(),
-    ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "tencent", "tickflow", "twelvedata", "ustreasury"]);
+    ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "sina-boards", "tencent", "tiantian", "tickflow", "twelvedata", "ustreasury"]);
   // 全表公共形状：准入状态只允许 APPROVED | BLOCKED，且都带登记日期与证据
   for (const r of m.MARKET_PROVIDER_ADMISSION) {
     assert.ok(r.admission === "APPROVED" || r.admission === "BLOCKED", r.id + "：状态二值");
@@ -1125,9 +1125,18 @@ test("[MC-PROV-36] 生产登记表如实记录（V4 16 条）：3 个 V3 抓取�
   assert.ok(hDecision.length === 1 && String(hDecision[0].note).includes("没有供应方书面许可") && String(hDecision[0].note).includes("默认关闭"),
     "hithink：准入依据写明维护者决定、无供应方书面许可、默认关闭");
   assert.ok(byId.hithink.maintainerNeeds.some((x) => String(x).startsWith("复核本条准入决定")), "hithink：准入决定待维护者复核");
-  // 快照口径：14 准入 / 2 未准入
-  assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "APPROVED").length, 14, "14 条 APPROVED");
+  // 快照口径：18 准入 / 2 未准入（LeekFund 线 2026-12-16：tiantian / eastmoney-data 条款已审、冒烟后转正；加固轮 +eastmoney-emdatah5）
+  assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "APPROVED").length, 18, "18 条 APPROVED");
   assert.equal(m.MARKET_PROVIDER_ADMISSION.filter((r) => r.admission === "BLOCKED").length, 2, "2 条 BLOCKED");
+  assert.ok(byId["sina-boards"] && byId["sina-boards"].admission === "APPROVED", "sina-boards：P2 探测波准入");
+  assert.ok(byId["sina-boards"].evidence.some((x) => String(x.note || x.ref || "").includes("robots")), "sina-boards：host 无 robots 证据位");
+  for (const id of ["tiantian", "eastmoney-data"]) {
+    assert.equal(byId[id].admission, "APPROVED", id + "：条款已审登记 APPROVED");
+    assert.ok(byId[id].evidence.some((x) => x.kind === "smoke"), id + "：受控冒烟已执行且样本归档（2026-12-16 SP-1~6）");
+    assert.ok(byId[id].evidence.some((x) => x.kind === "decision" && String(x.note).includes("没有供应方书面许可")), id + "：维护者决定措辞");
+  }
+  assert.ok(byId.tiantian.evidence.some((x) => String(x.note || x.ref || "").includes("fundgz")), "tiantian：fundgz 不接的边界写进证据");
+  assert.ok(byId["eastmoney-data"].evidence.some((x) => String(x.note || x.ref || "").includes("push2")), "eastmoney-data：push2 robots 禁抓边界写进证据");
   for (const id of ["bls", "twelvedata"]) {
     assert.equal(byId[id].admission, "BLOCKED", id + "：V4 判 BLOCKED");
     assert.equal(byId[id].approvedAt, null, id + "：BLOCKED 无批准日期");

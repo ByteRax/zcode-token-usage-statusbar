@@ -45,17 +45,20 @@ const cfgPath = (dir) => path.join(dir, "market-v4-config.json");
 const statusPath = (dir) => path.join(dir, "market-v4-status.json");
 const SCHEMA = "raxbox.market.config/4";
 
-/* 准入镜像（与 src/market/providers/01-admission.cjs 的 16 条登记同源；一致性另有专项用例对构建产物锁定） */
-const APPROVED_FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
+/* 准入镜像（与 src/market/providers/01-admission.cjs 的 20 条登记同源；一致性另有专项用例对构建产物锁定） */
+const APPROVED_FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
+  "tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"];   // 2026-12-16 维护者决定：四新源默认开（免 key、冒烟留证通过）
 const APPROVED_CRED = ["tickflow", "finnhub", "jin10", "hithink"];   // 2026-12-12 金十解禁进需凭据组；同日同花顺接入（需 API Key）
 const BLOCKED = ["bls", "twelvedata"];
+const DEFAULT_OFF = [];   // 机制保留给未来「APPROVED 但默认关」源（当前为空）
 
-/* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；16 源按 PROVIDER_DEFAULTS；
+/* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；20 源按 PROVIDER_DEFAULTS；
  * 自选缺失 → 精选预设 8 项 + 内置组 indices/metals/crypto） */
 function defaultProviders() {
   const out = {};
   for (const id of APPROVED_FREE) out[id] = { enabled: true };
   for (const id of APPROVED_CRED.concat(BLOCKED)) out[id] = { enabled: false };
+  for (const id of DEFAULT_OFF) out[id] = { enabled: false };
   return out;
 }
 function defaultWatchlist() {
@@ -83,6 +86,8 @@ function defaultConfig() {
     market_chip_enabled: true,
     market_chip_instrument: "commodity:spot:XAUUSD",
     market_chip_mode: "detail",
+    market_chip_template: "",          // M3（LF-101）：模板缺省空=内置文案
+    market_chip_portfolio_summary: false,   // M3（LF-104）：盈亏摘要 opt-in 缺省关
     market_color_mode: "cn",
     market_refresh_base_seconds: 30,
     market_providers: defaultProviders(),
