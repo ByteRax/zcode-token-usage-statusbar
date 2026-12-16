@@ -1995,8 +1995,10 @@ def _watch_register_failure(note, platform=None):
                        "确认已安装带 pythonw.exe 的 Python 后重跑 /install-overlay"),
         "no_asar": ("未找到 app.asar", "已跳过注册", "确认 ZCode 安装路径后重跑 /install-overlay"),
         "asar_not_writable": ("app.asar 对当前用户不可写", "已跳过注册",
-                              "非 root 运行且 app.asar 不可写时自动注册会一直跳过；需要后台自愈时运行 /install-overlay，"
-                              "提示需要权限时按提示授权"),
+                              "非 root 运行且 app.asar 不可写时自动注册会一直跳过；需要后台自愈时"
+                              + ("运行 /install-overlay，提示需要权限时按提示授权" if platform == "darwin"
+                                 else "以 root 身份运行 /install-overlay" if platform.startswith("linux")
+                                 else "运行 /install-overlay")),
         "stage_failed": ("系统级自愈脚本副本（root 属主）写入失败", "已放弃注册",
                          "确认 /usr/lib/raxbox 可写且属主为 root 后，以 root 重跑 /install-overlay"),
     }[reason]

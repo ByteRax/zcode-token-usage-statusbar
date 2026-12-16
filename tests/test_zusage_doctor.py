@@ -742,6 +742,14 @@ class DoctorTests(unittest.TestCase):
         self.assertNotIn("schtasks", INSTALLER._watch_register_failure(bare, platform="linux")[1])
         # 不传 platform 按运行平台取值
         self.assertEqual(INSTALLER._watch_register_failure(note)[0], "WARN")
+        # app.asar 不可写时怎么办只有平台自己知道：macOS 走授权提示，Linux 没有提权提示、只能以 root 重跑
+        unwritable = {"reason": "asar_not_writable", "count": 1, "at": 1760000000.0}
+        mac_action = INSTALLER._watch_register_failure(unwritable, platform="darwin")[2]
+        linux_action = INSTALLER._watch_register_failure(unwritable, platform="linux")[2]
+        self.assertIn("按提示授权", mac_action)
+        self.assertNotIn("以 root 身份运行", mac_action)
+        self.assertIn("以 root 身份运行 /install-overlay", linux_action)
+        self.assertNotIn("授权", linux_action)
 
     def test_every_reason_the_install_chain_records_is_known_to_doctor(self):
         # patch_install 各注册链写进留痕的 reason 字面量必须都认得：体检不认识的原因会回落到

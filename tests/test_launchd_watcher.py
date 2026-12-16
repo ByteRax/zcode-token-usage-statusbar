@@ -651,7 +651,8 @@ class LaunchdWatcherTests(unittest.TestCase):
 
     def test_unregister_from_install_chain_clears_the_record_on_mac_and_linux(self):
         # 真实调用链：overlay_install._sync_launchd_watcher(enabled=False) → remove_asar_watcher → 平台删除函数。
-        # 分发器原先不把 runtime_path 传给 macOS / Linux 的删除函数，留痕无从销账。
+        # 分发器原先不把 runtime_path 传给 macOS / Linux 的删除函数，留痕无从销账。留痕写在另一个运行目录上：
+        # 模块默认 RUNTIME 在 setUp 里恰好也是 self.runtime，用同一个目录的话清错了也看不出。
         plugin_dir = ROOT / "plugins" / "zcode-token-usage-statusbar"
         sys.path.insert(0, str(plugin_dir))
         try:
@@ -660,13 +661,57 @@ class LaunchdWatcherTests(unittest.TestCase):
             spec.loader.exec_module(oi)
             for platform in ("darwin", "linux"):
                 with self.subTest(note=platform):
+                    other = self.root / ("runtime-other-" + platform)
+                    other.mkdir()
+                    self.pi._record_watch_register(other, "create_failed", "x")
                     self.pi._record_watch_register(self.runtime, "create_failed", "x")
                     with self._posix_real_home(platform, mock.Mock(return_value=self._proc())):
-                        oi._sync_launchd_watcher(self.runtime, self.pi, enabled=False)
-                    self.assertFalse(self.pi._watch_register_path(self.runtime).exists())
+                        oi._sync_launchd_watcher(other, self.pi, enabled=False)
+                    self.assertFalse(self.pi._watch_register_path(other).exists(),
+                                     "分发器必须把 runtime_path 传到平台删除函数，才清得到这次卸载的留痕")
+                    self.assertTrue(self.pi._watch_register_path(self.runtime).exists(), "模块默认 RUNTIME 的留痕不归这次卸载管")
         finally:
             if str(plugin_dir) in sys.path:
                 sys.path.remove(str(plugin_dir))
+
+    def test_ensure_fast_path_leaves_no_record_when_the_asar_is_writable(self):
+        # 反向守卫：非 root 且 app.asar 可写、监听已就绪时 ensure 走快路径直接返回 True——不经过安装链、
+        # 也不销账。这时绝不能留下 asar_not_writable 的假留痕，否则体检反向说假话（issue #955 的镜像）。
+        for platform, install, ensure, alive in (
+                ("darwin", self.pi.install_launchd_watcher, self.pi.ensure_launchd_watcher, "launchd_watcher_alive"),
+                ("linux", self.pi.install_systemd_watcher, self.pi.ensure_systemd_watcher, "systemd_watcher_alive")):
+            with self.subTest(note=platform):
+                record = self.pi._watch_register_path(self.runtime)
+                record.unlink(missing_ok=True)
+                euid, uid = self._nonroot()
+                with euid, uid, self._posix_real_home(platform, mock.Mock(return_value=self._proc())) as stack:
+                    if platform.startswith("linux"):
+                        stack.enter_context(mock.patch.object(self.pi, "_systemctl_available", return_value=True))
+                    self.assertTrue(install(self.asar, self.runtime, quiet=True))
+                    self.assertFalse(record.exists())
+                    stack.enter_context(mock.patch.object(self.pi, alive, return_value=True))
+                    stack.enter_context(mock.patch.object(self.pi.subprocess, "run",
+                                                          mock.Mock(side_effect=AssertionError("fast path must not spawn"))))
+                    self.assertTrue(ensure(self.asar, self.runtime, quiet=True))
+                self.assertFalse(record.exists(), "可写且已就绪时不得留下 asar_not_writable 假留痕")
+
+    def test_systemd_remove_keeps_the_record_when_a_unit_cannot_be_unlinked(self):
+        # left_behind 守卫：unit 的 unlink 失败被循环吞掉时 unit 还在盘上——留痕不销（卸载并未完成）
+        record = self.pi._watch_register_path(self.runtime)
+        self.assertTrue(self.pi.ensure_systemd_watcher(self.asar, self.runtime, home_dir=self.home))
+        path_file, svc_file, _ = self.pi.systemd_unit_paths(self.asar, home_dir=self.home)
+        self.assertTrue(path_file.is_file() and svc_file.is_file())
+        self.pi._record_watch_register(self.runtime, "create_failed", "x")
+        real_unlink = Path.unlink
+
+        def unlink_refusing_units(path, *args, **kwargs):
+            if path in (path_file, svc_file):
+                raise OSError(13, "Permission denied")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", unlink_refusing_units):
+            self.assertTrue(self.pi.remove_systemd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True))
+        self.assertTrue(record.is_file(), "unit 还在盘上就不销账")
 
     def test_schtasks_xml_file_is_byte_exact_utf16(self):
         # /XML 实参文件必须是逐字节的 UTF-16。其余 schtasks 用例把 subprocess.run 整个换掉，
