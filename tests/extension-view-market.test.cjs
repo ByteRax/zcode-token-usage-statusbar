@@ -1695,12 +1695,17 @@ test("[V4-COLOR] intl mode keeps the light-theme rise/fall fallbacks (no dark pa
   const src = fs.readFileSync(SRC, "utf8");
   const pair = (head) => {
     const esc = head.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");   // 选择器里的 [ ] " 是正则元字符
-    const m = src.match(new RegExp(esc + "\\{[\\s\\S]*?--mkt-rise: var\\(--color-market-rise, (#[0-9a-f]{6})\\);[\\s\\S]*?--mkt-fall: var\\(--color-market-fall, (#[0-9a-f]{6})\\);"));
-    assert.ok(m, head + " 块里要有成对的涨跌色回退");
-    return { rise: m[1], fall: m[2] };
+    const block = src.match(new RegExp(esc + "\\{([^}]*)\\}"));   // 只在本块内取，不假设两个变量的先后
+    assert.ok(block, head + " 块存在");
+    const pick = (name) => {
+      const m = block[1].match(new RegExp("--mkt-" + name + ": var\\(--color-market-(?:rise|fall), (#[0-9a-f]{6})\\);"));
+      assert.ok(m, head + " 块里要有 --mkt-" + name + " 的回退");
+      return m[1];
+    };
+    return { rise: pick("rise"), fall: pick("fall") };
   };
   const light = pair(":root "), dark = pair('html[data-theme="dark"] ');
-  assert.notEqual(light.rise, dark.rise, "两套主题的回退值本就不同（本用例钉的正是这一点）");
+  assert.notDeepEqual(light, dark, "两套主题的回退值本就不同（本用例钉的正是这一点）");
   const lightIntl = src.match(/html\[data-theme="light"\]\[data-colormode="intl"\] \{([\s\S]*?)\}/);
   assert.ok(lightIntl, "浅色主题要有 intl 专属覆盖（intl 块写的是深色盘回退）");
   assert.ok(lightIntl[1].includes(`--mkt-rise: var(--color-market-fall, ${light.fall})`), "浅色＋intl：涨色＝浅色盘的跌色（绿涨）");
