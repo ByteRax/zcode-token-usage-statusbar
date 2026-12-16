@@ -28,6 +28,10 @@ function raxCreateQuality(opts) {
         if (!degraded) recoverTargetIndex = tierIndex;   /* 首次降档记录恢复起点 */
         degraded = true; longFrames = 0;
         set(levels[clamp(tierIndex - 1)], "budget_long_frame");
+      } else if (longFrames >= 3 && tierIndex === 1) {
+        /* 2.1 A04-03：地板档无法再降——长帧计数清零。旧实现积压无界增长（好帧每帧只 −1），
+         * 恢复爬档后第一个长帧立即被打回低档（跳档抖动；CP1 实测恢复多耗整段 180 帧窗口）。 */
+        longFrames = 0;
       } else if (degraded && goodFrames >= 180) {
         /* 复审 D0/D1：每个稳定窗口（180 好帧）只回升一档，回升后清零本级计数、继续等下一段
          * 稳定窗口，爬到恢复起点即退出恢复态——既不闩死在中间档，也不自动冲 ultra/off。 */

@@ -293,3 +293,21 @@ test("A04-01 contextlost 经 canvas DOM 事件接线：计数与事件真实（�
   assert.equal(restoredEvents, 1);
   rt.dispose();
 });
+
+test("A04-03 地板档长帧积压清零：恢复爬档后不再被积压计数立即打回", () => {
+  const engine = loadEngine();
+  const q = engine.raxCreateQuality({ level: "high" });
+  /* 压力压到地板 low：每 3 长帧降一档，high→medium→low 后长帧继续来 */
+  for (let i = 0; i < 9; i++) q.observe(80);   // 9 长帧：降到 low（消耗 3+3）
+  assert.equal(q.level, "low");
+  for (let i = 0; i < 200; i++) q.observe(80);  // 地板档持续压力：旧实现长帧无界累积（~206）
+  assert.equal(q.level, "low", "地板档不再下降");
+  /* 压力结束：180 好帧爬回 medium；旧实现此时 longFrames 仍 ≈33，medium 的首个长帧立即打回 low */
+  for (let i = 0; i < 180; i++) q.observe(16);
+  assert.equal(q.level, "medium", "恢复爬档到 medium");
+  q.observe(60);   // 恢复期单个长帧（爬档瞬时抖动）
+  assert.notEqual(q.level, "low", "积压已清零：单长帧不弹回低档");
+  /* 真实持续压力仍会正常降档（迟滞语义不变） */
+  for (let i = 0; i < 3; i++) q.observe(80);
+  assert.equal(q.level, "low", "3 连长帧照常降档");
+});

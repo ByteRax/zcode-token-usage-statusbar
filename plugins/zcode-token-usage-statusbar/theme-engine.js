@@ -3411,6 +3411,10 @@ function raxCreateQuality(opts) {
         if (!degraded) recoverTargetIndex = tierIndex;    
         degraded = true; longFrames = 0;
         set(levels[clamp(tierIndex - 1)], "budget_long_frame");
+      } else if (longFrames >= 3 && tierIndex === 1) {
+        
+
+        longFrames = 0;
       } else if (degraded && goodFrames >= 180) {
         
 
@@ -5706,5 +5710,5 @@ function raxCreateThemeFxRuntime(options) {
 function raxCreateThemeSnowScene(options) {
   return raxCreateSnowTaleScene(options || {});
 }
-window.RaxThemeEngine = { __build: "47eed55583a4aa7e", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
+window.RaxThemeEngine = { __build: "5ed890004b862e21", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
 })();
