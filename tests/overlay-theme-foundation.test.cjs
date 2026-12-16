@@ -18,7 +18,12 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-ru
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-native.js"), "utf8"), core);
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-coordinator.js"), "utf8"), core);
 
-test("statistics refresh refused admissions but pin the original generation after a lost receipt", () => {
+test("statistics re-pin to the current generation after expired_source on ANY branch (A06-01 楔死修复)", () => {
+  /* 2.1 A06-01 契约变更：expired_source 在「已钉 admission」分支同样删除 admission → 下一拍重 get
+   * 重 Pin 到当前 generation。旧契约（lost receipt 后永钉原 generation）正是 exp1 场景 B 的楔死根因：
+   * clear 后 seq=1 批永带旧 generation 重发、永被拒、管线永停 unsaved。重 Pin 语义与 v803 get 分支
+   * 既有自愈一致（在途未落盘批次以当前 generation 落账），非放宽——unavailable（丢失回执）仍不删
+   * admission（observed[1..2]=5,5 钉住不动），只有服务端明确的 expired 才换钉。 */
   const observed = [];
   let generation = 4, reply;
   const client = core.zuThemeCreateClient({ target: {}, contract: core.zuThemeConfigContract(), isAvailable: () => true,
@@ -32,7 +37,7 @@ test("statistics refresh refused admissions but pin the original generation afte
   for (const error of ["expired_source", "unavailable", "expired_source", "expired_source"]) {
     reply = { ok: false, error }; client.stats("add", batch, () => {}); generation++;
   }
-  assert.deepEqual(observed, [4, 5, 5, 5]);
+  assert.deepEqual(observed, [4, 5, 5, 7]);   // expired(4)→重 Pin 5；unavailable 不动钉；expired(5)→重 Pin 7；expired(7)→删钉（下次重 Pin 8）
 });
 
 test("external palette needs active rules, yields to a visible owner and never mutates foreign markers", () => {

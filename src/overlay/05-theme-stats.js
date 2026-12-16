@@ -42,12 +42,15 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
       }
       if (!pending) { pending = { source: source, seq: ++sequence, day: queuedDay, delta: queued }; queued = empty(); }
       draining = count() > 0;
-      var firstAttempt = !attempted;
       attempted = true; sending = true;
       client.stats("add", pending, function (result) {
         sending = false; failed = !result || !result.ok;
         if (failed) {
-          if (firstAttempt && result && result.error === "expired_source" && pending.seq > 1) {
+          /* 2.1 A06-02：expired_source 是服务端「身份过期」的明确语义，与是否首投无关——
+           * 首投瞬时失败（io_error）后 attempted 不复位，旧 firstAttempt 门会把这个唯一
+           * 的自愈出口永久闩死（clear 后管线楔死，exp1 场景 A）。保留 seq>1 门：seq=1 批
+           * 的重 Pin 走 client 层 admission 删除（A06-01）。 */
+          if (result && result.error === "expired_source" && pending.seq > 1) {
             backlog.unshift({ day: pending.day, delta: pending.delta });
             pending = source = null; sequence = 0; attempted = false;
           }

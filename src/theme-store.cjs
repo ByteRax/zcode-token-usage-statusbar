@@ -170,7 +170,12 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
       fd = fs.openSync(statsFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
       const st = fs.fstatSync(fd);
       if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.size > 65536) return null;
-      const doc = parseThemeJson(new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(fd)));
+      /* 2.1 A06-03：fstat 与读之间文件可被追加——readFileSync 读到 EOF，追加量直接变成主进程
+       * 同步阻塞（CP1 实测 64MB→8ms 且线性放大）。改有界 readSync（首 65537B，与 Python worker
+       * stream.read(65537) 同口径）：截断的 JSON 解析必败 → 走锁事务路径，语义不回退。 */
+      const bounded = Buffer.allocUnsafe(65537);
+      const read = fs.readSync(fd, bounded, 0, 65537, null);
+      const doc = parseThemeJson(new TextDecoder("utf-8", { fatal: true }).decode(bounded.subarray(0, read)));
       if (!doc || doc.schemaVersion !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(doc.day) || !counts(doc.today) || !counts(doc.total) ||
           (doc.generation !== undefined && (!Number.isSafeInteger(doc.generation) || doc.generation < 0)) ||
           !doc.sources || typeof doc.sources !== "object" || Array.isArray(doc.sources) || Object.keys(doc.sources).length > 128 ||

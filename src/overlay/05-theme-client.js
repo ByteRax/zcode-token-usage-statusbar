@@ -119,7 +119,13 @@ function zuThemeCreateClient(opts) {
       });
     } else if (action === "add") {
       var payload = admissions.has(batch) ? Object.assign({}, batch, { generation: admissions.get(batch) }) : batch;
-      send("theme-stats-add", { protocol: 1, batch: payload }, done);
+      send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
+        /* 2.1 A06-01：已钉 admission 的重试也走本分支——expired_source 必须删除 admission，
+         * 否则 seq=1 批永远携带钉死的旧 generation 重发、clear 后永不重 Pin（管线楔死）。
+         * 与 get 分支（:116）同一语义。 */
+        if (result && result.error === "expired_source") admissions.delete(batch);
+        done(result);
+      });
     }
     else if (action === "get") send("theme-stats-get", { protocol: 1 }, done);
     else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);

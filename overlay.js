@@ -61045,7 +61045,13 @@ function zuThemeCreateClient(opts) {
       });
     } else if (action === "add") {
       var payload = admissions.has(batch) ? Object.assign({}, batch, { generation: admissions.get(batch) }) : batch;
-      send("theme-stats-add", { protocol: 1, batch: payload }, done);
+      send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
+        
+
+
+        if (result && result.error === "expired_source") admissions.delete(batch);
+        done(result);
+      });
     }
     else if (action === "get") send("theme-stats-get", { protocol: 1 }, done);
     else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
@@ -68108,12 +68114,15 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
       }
       if (!pending) { pending = { source: source, seq: ++sequence, day: queuedDay, delta: queued }; queued = empty(); }
       draining = count() > 0;
-      var firstAttempt = !attempted;
       attempted = true; sending = true;
       client.stats("add", pending, function (result) {
         sending = false; failed = !result || !result.ok;
         if (failed) {
-          if (firstAttempt && result && result.error === "expired_source" && pending.seq > 1) {
+          
+
+
+
+          if (result && result.error === "expired_source" && pending.seq > 1) {
             backlog.unshift({ day: pending.day, delta: pending.delta });
             pending = source = null; sequence = 0; attempted = false;
           }
