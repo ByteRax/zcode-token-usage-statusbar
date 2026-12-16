@@ -156,7 +156,7 @@ function mktCreateScheduler(opts) {
    * taxonomy THS|EM 皆沪深日历管辖）→ 固定 SSE；逐资产能力按目录 exchange 查时钟（SZSE→SSE、NYSE/NASDAQ→US
    * 别名随 core/06 别名表）。目录外资产 / 时钟不支持的交易所（THS/EM、fund 的 OTC 语义另议）→ 空数组 fail-open。 */
   function rotationExchangesOf(capability, instrumentId) {
-    if (capability === "market.breadth" || capability === "sector.list") return ["SSE"];
+    if (capability === "market.breadth" || capability === "market.hotTheme" || capability === "sector.list") return ["SSE"];   // hotTheme 也是 A 股能力（emdatah5 NXFXB 族，加固波补齐闭市冻结映射）
     const ins = typeof mktInstrumentOf === "function" && instrumentId != null && instrumentId !== "" ? mktInstrumentOf(instrumentId) : null;
     const ex = ins && ins.exchange != null ? String(ins.exchange).trim().toUpperCase() : "";
     return ex ? [ex] : [];

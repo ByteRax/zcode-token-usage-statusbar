@@ -10910,7 +10910,7 @@ function mktCreateScheduler(opts) {
 
 
   function rotationExchangesOf(capability, instrumentId) {
-    if (capability === "market.breadth" || capability === "sector.list") return ["SSE"];
+    if (capability === "market.breadth" || capability === "market.hotTheme" || capability === "sector.list") return ["SSE"];   
     const ins = typeof mktInstrumentOf === "function" && instrumentId != null && instrumentId !== "" ? mktInstrumentOf(instrumentId) : null;
     const ex = ins && ins.exchange != null ? String(ins.exchange).trim().toUpperCase() : "";
     return ex ? [ex] : [];
