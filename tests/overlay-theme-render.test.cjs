@@ -77,7 +77,7 @@ test("renderer clips to approved regions, respects pixel budget and tears down i
   const f = fixture();
   assert.equal(f.renderer.mount(f.host), true);
   assert.equal(f.root.children.length, 1);
-  assert.ok(f.root.children[0].width * f.root.children[0].height <= 2000000);
+  assert.ok(f.root.children[0].width * f.root.children[0].height <= 8000000);
   assert.match(f.root.children[0].style.cssText, /pointer-events:none/);
   assert.equal(f.frames.size, 1);
   f.tick(0); f.tick(10); f.tick(40);
@@ -118,7 +118,7 @@ test("60 and 120 Hz clocks respect idle and work limits without replacing the 4K
     sample.host.surfaces = Array.from({ length: 4 }, (_, index) => ({ rect: { x: index * 960, y: 0, width: 960, height: 2160 } }));
     assert.ok(sample.renderer.mount(sample.host));
     const canvas = sample.root.children[0];
-    assert.ok(canvas.width * canvas.height <= 2000000);
+    assert.ok(canvas.width * canvas.height <= 8000000);
     let last = -Infinity;
     for (let frame = 0; frame < refresh * 10; frame++) {
       const time = frame * 1000 / refresh, before = sample.draws;

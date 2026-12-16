@@ -6,10 +6,13 @@ function raxCreatePixiRenderer(opts) {
   var textureCache = Object.create(null), graphicsCache = Object.create(null), stats = { frames: 0, drawCalls: 0 };
   var onContextLost = opts.onContextLost, onContextRestored = opts.onContextRestored;
   /* Shared pixel budget with the Canvas2D renderer (see 05-theme-render.js): DPR cap 2,
-   * 2M total backing pixels, 32767 per dimension. Resolution scales down on huge windows so
-   * a 4K/5K workspace can never allocate an unbounded framebuffer; 0.25 is the floor where
-   * the scene still renders coherently (snow field reads fine, actors stay recognizable). */
-  var PIXEL_BUDGET = 2000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
+   * 8M total backing pixels, 32767 per dimension. Resolution scales down on huge windows so
+   * a 5K/8K workspace can never allocate an unbounded framebuffer; 0.25 is the floor where
+   * the scene still renders coherently (snow field reads fine, actors stay recognizable).
+   * 8M (was 2M; user report 2026-12-16 "sprites look coarse"): at 2M a 2170×1306 window
+   * rendered at 0.83× and upscaled — every sprite went soft. 8M keeps this class of window
+   * at ~1.7× (≈4× the pixels) and 4K/dpr2 at 1.0; adaptive particle quality still guards fps. */
+  var PIXEL_BUDGET = 8000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
   /* 复审 D2/D3：按实际后端取整核算——Pixi 的 CanvasSource 对背板用 **ceil**（w*r 向上取整），
    * 浮点面积解在 4K/8K 上会取整出 2,001,046/2,073,600 这类超标背板。求解校验与后端同口径：
    * ceil(w*r)*ceil(h*r) ≤ 预算，从浮点候选向下细步收敛（步长 ~1%，最多 96 步，兜底 RES_FLOOR）。 */

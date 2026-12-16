@@ -3710,7 +3710,10 @@ function raxCreatePixiRenderer(opts) {
 
 
 
-  var PIXEL_BUDGET = 2000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
+
+
+
+  var PIXEL_BUDGET = 8000000, DIMENSION_LIMIT = 32767, RES_FLOOR = 0.25;
   
 
 
@@ -5710,5 +5713,5 @@ function raxCreateThemeFxRuntime(options) {
 function raxCreateThemeSnowScene(options) {
   return raxCreateSnowTaleScene(options || {});
 }
-window.RaxThemeEngine = { __build: "5ed890004b862e21", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
+window.RaxThemeEngine = { __build: "d4f163133fa11ad9", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
 })();

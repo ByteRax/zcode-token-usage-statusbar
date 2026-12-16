@@ -1157,9 +1157,9 @@ function zuThemeCreateRenderer(opts) {
       canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
-      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
-      if (canvas.width * canvas.height > 2000000) throw new Error("canvas budget");
+      if (canvas.width * canvas.height > 8000000) throw new Error("canvas budget");
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
       ctx = canvas.getContext("2d");
@@ -1219,9 +1219,9 @@ function zuThemeCreateRenderer(opts) {
     var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
     if (w !== prevW || h !== prevH || dpr !== updateHost.__lastDpr) {
       updateHost.__lastDpr = dpr;   /* 复审 D4：纯 DPR 变化（跨屏/缩放）同样重算背板，CSS 视口不变也生效 */
-      var scale = Math.min(dpr, 2, Math.sqrt(2000000 / (w * h)), 32767 / w, 32767 / h);
+      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
-      if (canvas.width * canvas.height > 2000000) { fault("canvas budget"); return false; }
+      if (canvas.width * canvas.height > 8000000) { fault("canvas budget"); return false; }
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
     }
