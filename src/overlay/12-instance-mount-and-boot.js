@@ -490,9 +490,12 @@
           if (csRow !== csSynth) return;   // 就位（原生行）
           /* v805：自建行挂载期不就位早退——按同款 250ms 冷却节奏重走 csMount 补探原生行升格
            * （csRowMoArm 观察器只盯 v4-composer 根直子插入，宿主把行插进常驻包装层时收不到事件）；
-           * 无原生锚时 csSynthAnchor 复用已连线的自建行，就位校正守卫零 DOM 写 */
+           * 无原生锚时 csSynthAnchor 复用已连线的自建行，就位校正守卫零 DOM 写。
+           * v809（每日巡检 2026-12-17 WDA-303）：补探成功同样进冷却——v805 在成功后把 csTryAt 清零，下一帧
+           * 立即再进 csMount：每帧两次全根 querySelectorAll＋新建行观察器＋十来次样式写，干净会话（正是自建行
+           * 覆盖的场景）常驻 60Hz。引用失效仍由上面的就位检查逐帧兜底；升格靠观察器，冷却只是它的兜底轮询 */
           if (csTryAt && Date.now() - csTryAt < 250) return;
-          if (csMount()) { csTryAt = 0; return; }
+          csMount();   // v809：成功与否都按 250ms 冷却（原先成功即清零＝逐帧重挂）
           csTryAt = Date.now();
           return;
         }

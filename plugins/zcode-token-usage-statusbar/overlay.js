@@ -72501,7 +72501,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v808";   // v805 old → v808 new（v806/v807 本线占用；合并 main v805 后保持 v808——加固轮 emdatah5 波：数据源表增 eastmoney-emdatah5 行，牛熊风向标冒烟留证、默认关）
+    var VERSION = "v809";   // v808 old → v809 new（每日巡检 2026-12-17 WDA-303：自建同位胶囊行在位时补探原生行改按 250ms 冷却，不再逐帧重挂）
     
 
 
@@ -95005,8 +95005,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           
 
 
+
+
+
           if (csTryAt && Date.now() - csTryAt < 250) return;
-          if (csMount()) { csTryAt = 0; return; }
+          csMount();   
           csTryAt = Date.now();
           return;
         }
