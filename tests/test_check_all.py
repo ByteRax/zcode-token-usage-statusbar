@@ -1558,8 +1558,10 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             node_verdict = {path: subprocess.run([node, "--check", str(path)], capture_output=True, env=node_env).returncode
                             for path in (ok, ret, bad, shebang, bomshebang)}
             self.assertEqual((node_verdict[ok], node_verdict[ret], node_verdict[bad], node_verdict[shebang]), (0, 0, 1, 0))
+            # 子进程按 UTF-8 解码：text=True 用区域代码页，中文 Windows 不带 PYTHONUTF8 时合并脚本的输出
+            # （坏文件的报错上下文）解不开 GBK，读线程抛 UnicodeDecodeError、stdout 变 None（每日巡检 2026-12-17）
             proc = subprocess.run([node, "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none), str(shebang), str(bomshebang)],
-                                  capture_output=True, text=True, timeout=60, env=node_env)
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=60, env=node_env)
             self.assertEqual(proc.returncode, 1, proc.stderr)
             mark = check_all._SYNTAX_MARK
             self.assertIn(mark + "\t" + str(ok) + "\tok\t", proc.stdout)
