@@ -3298,11 +3298,13 @@ def schtasks_task_exists(task_name=SCHTASKS_TASK_NAME):
 
 
 def launchd_watcher_alive(label=LAUNCHD_LABEL):
-    """launchctl print 探测 label 是否仍加载（v670 审查修复）；launchctl 不可用返回 None。"""
+    """launchctl print 探测 label 是否仍加载（v670 审查修复）；launchctl 不可用返回 None。
+    域按真实用户取（与 bootout / unload 同一个 _launchctl_domain）：sudo 安装后由 root 卸载时，按 os.getuid()
+    会去探 root 的 gui 域，把真实用户域里仍加载的 job 当成已卸载。"""
     if not shutil.which("launchctl") or not hasattr(os, "getuid"):
         return None
     try:
-        res = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], check=False,
+        res = subprocess.run(["launchctl", "print", f"{_launchctl_domain()}/{label}"], check=False,
                              capture_output=True, timeout=10)
         return res.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -4012,8 +4014,8 @@ def _watch_register_path(runtime_path=None):
 
 def _watch_oneline(text):
     """外部工具输出 / 异常文本压成单行。留痕里的 error 会被体检整段转述：换行与控制符能在体检输出里
-    伪造出第二条目，或把多行指令夹带进会话上下文。"""
-    return re.sub(r"[\s\x00-\x1f\x7f]+", " ", str(text)).strip()
+    伪造出第二条目，bidi / 零宽字符能在单行内做视觉伪装，一并压成空格。"""
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+", " ", str(text)).strip()
 
 
 def _record_watch_register(runtime_path, reason, error=""):

@@ -1735,8 +1735,9 @@ def _sync_launchd_watcher(runtime, pi, *, enabled=True):
             if hasattr(pi, "remove_asar_watcher"):
                 pi.remove_asar_watcher(runtime_path=runtime, quiet=True)
             elif hasattr(pi, "remove_launchd_watcher") and sys.platform == "darwin":
-                # 只在 pi 缺 remove_asar_watcher（早于留痕机制的旧运行目录模块）时可达：旧模块既不写留痕、
-                # 也不认 runtime_path 形参——传了反而 TypeError 让卸载落空，所以保持原样
+                # 只在 pi 缺 remove_asar_watcher 时可达——本仓任何版本都不会走到（根提交起两者就同时存在），
+                # 只可能是来历不明的旧模块；这类模块同样不认 runtime_path 形参，传了反而 TypeError 让卸载落空，
+                # 所以保持原样
                 pi.remove_launchd_watcher(quiet=True)
     except Exception:
         pass
@@ -1954,9 +1955,11 @@ def _doctor_json(path):
 WATCH_REGISTER_NAME = "asar-watcher-register.json"
 # 留痕会写的原因全集＝patch_install 各注册链「没注册成」的分支；两边要一起改。
 WATCH_REGISTER_REASONS = ("create_failed", "no_asar", "no_pythonw", "asar_not_writable", "no_systemd", "stage_failed")
-# 留痕里的 error 是外部工具输出 / 异常文本，拼进行内说明前压成单行：换行与控制符能在体检输出里伪造第二条目
-_WATCH_TEXT_NOISE = re.compile(r"[\s\x00-\x1f\x7f]+")
+# 留痕里的 error 是外部工具输出 / 异常文本，拼进行内说明前压成单行：换行与控制符能在体检输出里伪造第二条目，
+# bidi / 零宽字符能在单行内做视觉伪装（与 patch_install._watch_oneline 同一份字符类，两边要一起改）
+_WATCH_TEXT_NOISE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+")
 _WATCH_COUNT_MAX = 10 ** 6   # 留痕可被本地改写：次数只用来显示，钳住量级免得拼出超长说明
+_WATCH_ERROR_MAX = 300       # 同上：error 只保留写盘侧同样的上限
 
 
 def _watch_oneline(text):
@@ -1977,7 +1980,7 @@ def _watch_register_failure(note, platform=None):
     if reason not in WATCH_REGISTER_REASONS:
         return None
     platform = sys.platform if platform is None else platform
-    error = _watch_oneline(note.get("error"))
+    error = _watch_oneline(note.get("error"))[:_WATCH_ERROR_MAX]
     try:
         count = min(max(int(note.get("count")), 0), _WATCH_COUNT_MAX)
     except (TypeError, ValueError):

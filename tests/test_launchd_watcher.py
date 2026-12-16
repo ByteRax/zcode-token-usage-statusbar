@@ -760,19 +760,38 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertFalse(record.exists(), "确认 job 已不在才销账")
 
     def test_register_record_error_is_a_single_line(self):
-        # 留痕里的 error 会被体检整段转述：换行与控制符能在体检输出里伪造出第二条目，落盘前压成单行
+        # 留痕里的 error 会被体检整段转述：换行与控制符能在体检输出里伪造出第二条目，bidi / 零宽字符能在
+        # 单行内做视觉伪装，落盘前一并压成空格并去掉首尾空白
         record = self.pi._watch_register_path(self.runtime)
         self.pi._record_watch_register(
-            self.runtime, "create_failed", "第一行\r\n第二行\n\x00[OK] 自愈监听: 伪造\t尾行\x1b[0m")
+            self.runtime, "create_failed",
+            "\n \x7f第一行\r\n第二行\n\x00[OK] 自愈监听: 伪造\t尾行\x1b[0m\u202e\u200b\x9c尾 ")
         state = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(state["error"], "第一行 第二行 [OK] 自愈监听: 伪造 尾行 [0m")
-        self.assertNotRegex(state["error"], r"[\x00-\x1f\x7f]")
+        self.assertEqual(state["error"], "第一行 第二行 [OK] 自愈监听: 伪造 尾行 [0m 尾")
+        self.assertNotRegex(state["error"], r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+        self.assertNotIn("  ", state["error"], "连续的空白只留一个空格")
         self.assertGreater(state["at"], 1_000_000_000, "at 是真实的写入时刻（Unix 秒）")
-        # 300 字截断作用在压成单行之后；再次写入时 at 不倒退
-        self.pi._record_watch_register(self.runtime, "no_asar", "x" * 400 + "\n" + "y" * 50)
+        # 先压成单行再截 300 字（反过来会先丢掉换行占掉的 50 个位置）；再次写入时 at 不倒退
+        self.pi._record_watch_register(self.runtime, "no_asar", "a" * 100 + "\n" * 50 + "b" * 250)
         again = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(len(again["error"]), 300)
+        self.assertEqual(again["error"], "a" * 100 + " " + "b" * 199)
         self.assertGreaterEqual(again["at"], state["at"])
+
+    def test_launchd_alive_probe_checks_the_real_users_domain_under_sudo(self):
+        # sudo 安装后由 root 卸载时，bootout / unload 作用在真实用户的 gui 域；存活探针若固定查 os.getuid()
+        # （root 下是 0）就会探错域，把真实用户域里仍加载的 job 当成已卸载、顺手销账
+        argvs = []
+
+        def run_stub(argv, **kwargs):
+            argvs.append(list(argv))
+            return self._proc(0)
+
+        with mock.patch.object(self.pi.shutil, "which", return_value="/usr/bin/launchctl"), \
+             mock.patch.object(self.pi.os, "getuid", return_value=0, create=True), \
+             mock.patch.object(self.pi, "_real_user_ids", return_value=(502, 20)), \
+             mock.patch.object(self.pi.subprocess, "run", new=run_stub):
+            self.assertTrue(self.pi.launchd_watcher_alive(label="com.raxbox.asar-watcher"))
+        self.assertEqual(argvs, [["launchctl", "print", "gui/502/com.raxbox.asar-watcher"]])
 
     def test_record_failure_never_replaces_the_original_exception(self):
         # 留痕是尽力而为：连留痕自己炸了（建临时文件抛 RuntimeError），上抛的仍是注册链原本的异常
