@@ -448,9 +448,13 @@ class LaunchdWatcherTests(unittest.TestCase):
         import time
         record = self.pi._watch_register_path(self.runtime)
         self.pi._record_watch_register(self.runtime, "create_failed", "old")
+        # 读者持句柄 80ms（PR #959 终审 O3：原 120ms 对约 190ms 的重试预算余量只有 70ms，满载时读者被
+        # 调度饥饿即假红）。首拍在读到 held 后立即发出，照样撞共享冲突；下面的 elapsed 下界钉住
+        # 「确实等到了读者放手」——首拍若迟到到手之后，这里先红，裸 os.replace 的变异也逃不掉。
+        hold_sec = 0.08
         holder = subprocess.Popen(
-            [sys.executable, "-c", "import sys, time\nf = open(sys.argv[1], 'rb')\nprint('held', flush=True)\ntime.sleep(0.12)\n",
-             str(record)], stdout=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            [sys.executable, "-c", "import sys, time\nf = open(sys.argv[1], 'rb')\nprint('held', flush=True)\ntime.sleep(float(sys.argv[2]))\n",
+             str(record), str(hold_sec)], stdout=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             self.assertEqual(holder.stdout.readline().strip(), b"held")
             t0 = time.monotonic()
@@ -461,8 +465,259 @@ class LaunchdWatcherTests(unittest.TestCase):
             holder.wait(timeout=10)
         state = json.loads(record.read_text(encoding="utf-8"))
         self.assertEqual((state["error"], state["count"]), ("new", 2), "读者持句柄期间写入仍要落盘")
+        self.assertGreaterEqual(elapsed, hold_sec / 2, "首拍必须撞上读者持有的窗口，否则这条用例是空跑")
         self.assertLess(elapsed, 1.0)
         self.assertEqual([p.name for p in self.runtime.glob(".asar-watch-*.tmp")], [], "不留临时文件")
+
+    # ---------- issue #955 跟进：launchd / systemd 的「没注册成」与 Windows 同口径留痕 ----------
+
+    @staticmethod
+    def _proc(rc=0, out="", err=""):
+        return mock.Mock(returncode=rc, stdout=out, stderr=err)
+
+    def _posix_real_home(self, platform, run_stub):
+        """macOS / Linux「真实 Home」语义的替身，三平台都能跑、不碰真实家目录。
+
+        注册链只在 home_dir=None 且不带 RAXBOX_LAUNCHD_HOME（is_test_home=False）时才真调
+        launchctl / systemctl，所以这里不传 home_dir，改为把落点钉回临时目录：_launchd_home 钉临时
+        home、_is_redirected_posix_home 钉 False（POSIX 上否则直接跳过注册段）、systemd 不落系统级
+        目录（非系统级、不读真实 XDG_CONFIG_HOME、/usr/lib/raxbox 换成临时目录）、subprocess.run
+        整个换成 run_stub。"""
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(self.pi.sys, "platform", platform))
+        stack.enter_context(mock.patch.dict(os.environ))
+        for name in ("RAXBOX_LAUNCHD_HOME", "XDG_CONFIG_HOME", "ZUSAGE_NO_MONITOR"):
+            os.environ.pop(name, None)
+        stack.enter_context(mock.patch.object(self.pi, "_launchd_home", return_value=self.home))
+        stack.enter_context(mock.patch.object(self.pi, "_is_redirected_posix_home", return_value=False))
+        if platform.startswith("linux"):
+            fake_lib = self.root / "usr_lib_raxbox"
+            fake_lib.mkdir()
+            stack.enter_context(mock.patch.object(self.pi, "SYSTEM_WATCH_SCRIPT_DIR", fake_lib))
+        stack.enter_context(mock.patch.object(self.pi, "_is_linux_system_scope", return_value=False))
+        stack.enter_context(mock.patch.object(self.pi.subprocess, "run", new=run_stub))
+        return stack
+
+    def _nonroot(self):
+        """os.geteuid / os.getuid 钉成普通用户（Windows 上没有这两个属性，create=True 临时补上）。"""
+        return (mock.patch.object(self.pi.os, "geteuid", return_value=1000, create=True),
+                mock.patch.object(self.pi.os, "getuid", return_value=1000, create=True))
+
+    def test_launchd_register_failure_is_recorded_even_when_quiet(self):
+        # PR #959 终审 O4：launchctl 注册全败原先只在非 quiet 下打印；安装链静默调注册，体检照旧
+        # 「OK，下次会话启动会自动补注册」。失败原因要落盘，与 quiet 无关。
+        record = self.pi._watch_register_path(self.runtime)
+        denied = mock.Mock(return_value=self._proc(1, "", "Load failed: 5: Input/output error"))
+        with self._posix_real_home("darwin", denied) as stack:
+            self.assertFalse(self.pi.install_launchd_watcher(self.asar, self.runtime, quiet=True))
+            self.assertFalse(self.pi.launchd_plist_path(self.home).exists(), "注册全败不留 plist（v671）")
+            state = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual(state["reason"], "create_failed")
+            self.assertIn("launchctl", state["error"])
+            self.assertIn("Input/output error", state["error"])
+            self.assertEqual(state["count"], 1)
+            self.assertFalse(self.pi.ensure_launchd_watcher(self.asar, self.runtime, quiet=True))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["count"], 2,
+                             "经 ensure 走同一条路：同一原因再失败只累加次数")
+            stack.enter_context(mock.patch.object(self.pi.subprocess, "run", return_value=self._proc()))
+            self.assertTrue(self.pi.install_launchd_watcher(self.asar, self.runtime, quiet=True))
+        self.assertFalse(record.exists(), "注册成功即销账")
+        self.assertTrue(self.pi.launchd_plist_path(self.home).is_file())
+
+    def test_launchd_write_failure_is_recorded_and_still_raises(self):
+        # 落盘异常（~/Library 不可写、磁盘满…）原先被安装链的 except Exception: pass 整个吞掉。
+        # 照旧上抛（直接调用方仍看得到 traceback），但先留痕。
+        record = self.pi._watch_register_path(self.runtime)
+        plist = self.pi.launchd_plist_path(self.home)
+        real_replace = os.replace
+
+        def replace_refusing_plist(src, dst, *args, **kwargs):
+            if Path(dst) == plist:
+                raise PermissionError(13, "Permission denied")
+            return real_replace(src, dst, *args, **kwargs)
+
+        with self._posix_real_home("darwin", mock.Mock(side_effect=AssertionError("must not call launchctl"))), \
+             mock.patch.object(self.pi.os, "replace", side_effect=replace_refusing_plist):
+            with self.assertRaises(PermissionError):
+                self.pi.ensure_launchd_watcher(self.asar, self.runtime, quiet=True)
+        state = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(state["reason"], "create_failed")
+        self.assertEqual(state["error"], "PermissionError: [Errno 13] Permission denied")
+
+    def test_launchd_ensure_records_why_it_skipped(self):
+        record = self.pi._watch_register_path(self.runtime)
+        euid, uid = self._nonroot()
+        with euid, uid, \
+             self._posix_real_home("darwin", mock.Mock(side_effect=AssertionError("must not call launchctl"))), \
+             mock.patch.object(self.pi, "_target_user_writable_posix", return_value=False):
+            # 非 root 且 app.asar 不可写：自动注册每次都跳过，「下次会话启动会自动补注册」同样是空头承诺
+            self.assertFalse(self.pi.ensure_launchd_watcher(self.asar, self.runtime, quiet=True))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "asar_not_writable")
+            self.assertFalse(self.pi.launchd_plist_path(self.home).exists())
+            self.assertFalse(self.pi.ensure_launchd_watcher("", self.runtime, quiet=True))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "no_asar")
+
+    def test_launchd_remove_clears_the_record_only_once_the_plist_is_gone(self):
+        record = self.pi._watch_register_path(self.runtime)
+        self.pi._record_watch_register(self.runtime, "create_failed", "x")
+        plist = self.pi.launchd_plist_path(self.home)
+        plist.parent.mkdir(parents=True)
+        plist.write_text("<plist/>", encoding="utf-8")
+        real_unlink = Path.unlink
+
+        def unlink_refusing_plist(path, *args, **kwargs):
+            if path == plist:
+                raise PermissionError(13, "Permission denied")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", unlink_refusing_plist):
+            with self.assertRaises(PermissionError):
+                self.pi.remove_launchd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True)
+        self.assertTrue(record.is_file(), "plist 还在就不销账")
+        self.assertTrue(self.pi.remove_launchd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True))
+        self.assertFalse(plist.exists())
+        self.assertFalse(record.exists(), "卸载监听即销账")
+
+    def test_systemd_register_failure_is_recorded_even_when_quiet(self):
+        record = self.pi._watch_register_path(self.runtime)
+        deny = {"enable": True}
+
+        def systemctl(argv, **kwargs):
+            if deny["enable"] and argv[:4] == ["systemctl", "--user", "enable", "--now"]:
+                return self._proc(1, "", "Failed to enable unit: Access denied")
+            return self._proc()
+
+        with self._posix_real_home("linux", systemctl) as stack:
+            stack.enter_context(mock.patch.object(self.pi, "_systemctl_available", return_value=True))
+            self.assertFalse(self.pi.install_systemd_watcher(self.asar, self.runtime, quiet=True))
+            state = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual(state["reason"], "create_failed")
+            self.assertEqual(state["error"], "systemctl enable rc=1: Failed to enable unit: Access denied")
+            deny["enable"] = False
+            # unit 文件已在盘：探得未启用才重装（v670），重装成功即销账
+            stack.enter_context(mock.patch.object(self.pi, "systemd_watcher_alive", return_value=False))
+            self.assertTrue(self.pi.ensure_systemd_watcher(self.asar, self.runtime, quiet=True))
+        self.assertFalse(record.exists(), "注册成功即销账")
+
+    def test_systemd_skip_without_systemd_is_recorded(self):
+        record = self.pi._watch_register_path(self.runtime)
+        with self._posix_real_home("linux", mock.Mock(side_effect=AssertionError("no systemd: no subprocess"))) as stack:
+            stack.enter_context(mock.patch.object(self.pi, "_systemctl_available", return_value=False))
+            self.assertFalse(self.pi.ensure_systemd_watcher(self.asar, self.runtime, quiet=True))
+        self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "no_systemd")
+        self.assertFalse((self.home / ".config").exists(), "跳过时不落任何 unit 文件")
+
+    def test_systemd_failed_root_script_staging_is_recorded(self):
+        # 系统级 unit 的 root 属主脚本副本写不进去时 fail-closed 放弃注册（v671）——同样要留痕
+        record = self.pi._watch_register_path(self.runtime)
+        fake_etc = self.root / "etc_systemd_system"
+        fake_etc.mkdir()
+        stem = self.pi.SYSTEMD_UNIT_STEM
+        with mock.patch.object(self.pi, "systemd_unit_paths",
+                               return_value=(fake_etc / f"{stem}.path", fake_etc / f"{stem}.service", True)), \
+             mock.patch.object(self.pi, "_stage_system_watch_script", return_value=None):
+            self.assertFalse(self.pi.install_systemd_watcher(self.asar, self.runtime, home_dir=self.home, quiet=True))
+        self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "stage_failed")
+        self.assertEqual(list(fake_etc.iterdir()), [])
+
+    def test_systemd_ensure_records_why_it_skipped(self):
+        record = self.pi._watch_register_path(self.runtime)
+        euid, uid = self._nonroot()
+        with euid, uid, \
+             self._posix_real_home("linux", mock.Mock(side_effect=AssertionError("must not call systemctl"))), \
+             mock.patch.object(self.pi, "_target_user_writable_posix", return_value=False):
+            self.assertFalse(self.pi.ensure_systemd_watcher(self.asar, self.runtime, quiet=True))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "asar_not_writable")
+            self.assertFalse(self.pi.ensure_systemd_watcher("", self.runtime, quiet=True))
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["reason"], "no_asar")
+
+    def test_systemd_remove_clears_the_record_only_once_units_are_gone(self):
+        record = self.pi._watch_register_path(self.runtime)
+        self.pi._record_watch_register(self.runtime, "create_failed", "x")
+        fake_etc = self.root / "etc_systemd_system"
+        fake_etc.mkdir()
+        sys_path_unit = fake_etc / f"{self.pi.SYSTEMD_UNIT_STEM}.path"
+        sys_path_unit.write_text("[Unit]\n", encoding="utf-8")
+        euid, uid = self._nonroot()
+        with euid, uid:
+            # 非 root 删不掉系统级监听：如实报失败，留痕也不销
+            self.assertFalse(self.pi.remove_systemd_watcher(
+                home_dir=self.home, runtime_path=self.runtime, quiet=True, sys_unit_dir=fake_etc))
+            self.assertTrue(record.is_file())
+            sys_path_unit.unlink()
+            self.assertTrue(self.pi.remove_systemd_watcher(
+                home_dir=self.home, runtime_path=self.runtime, quiet=True, sys_unit_dir=fake_etc))
+        self.assertFalse(record.exists(), "卸载监听即销账")
+
+    def test_unregister_from_install_chain_clears_the_record_on_mac_and_linux(self):
+        # 真实调用链：overlay_install._sync_launchd_watcher(enabled=False) → remove_asar_watcher → 平台删除函数。
+        # 分发器原先不把 runtime_path 传给 macOS / Linux 的删除函数，留痕无从销账。留痕写在另一个运行目录上：
+        # 模块默认 RUNTIME 在 setUp 里恰好也是 self.runtime，用同一个目录的话清错了也看不出。
+        plugin_dir = ROOT / "plugins" / "zcode-token-usage-statusbar"
+        sys.path.insert(0, str(plugin_dir))
+        try:
+            spec = importlib.util.spec_from_file_location("overlay_install_watch_unregister", plugin_dir / "overlay_install.py")
+            oi = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(oi)
+            for platform in ("darwin", "linux"):
+                with self.subTest(note=platform):
+                    other = self.root / ("runtime-other-" + platform)
+                    other.mkdir()
+                    self.pi._record_watch_register(other, "create_failed", "x")
+                    self.pi._record_watch_register(self.runtime, "create_failed", "x")
+                    with self._posix_real_home(platform, mock.Mock(return_value=self._proc())):
+                        oi._sync_launchd_watcher(other, self.pi, enabled=False)
+                    self.assertFalse(self.pi._watch_register_path(other).exists(),
+                                     "分发器必须把 runtime_path 传到平台删除函数，才清得到这次卸载的留痕")
+                    self.assertTrue(self.pi._watch_register_path(self.runtime).exists(), "模块默认 RUNTIME 的留痕不归这次卸载管")
+        finally:
+            if str(plugin_dir) in sys.path:
+                sys.path.remove(str(plugin_dir))
+
+    def test_ensure_fast_path_neither_writes_nor_clears_a_record(self):
+        # 反向守卫：非 root 且 app.asar 可写、监听已就绪时 ensure 走快路径直接返回 True——不经过安装链。
+        # 这时既不能留下 asar_not_writable 的假留痕（体检反向说假话，issue #955 的镜像），也不能顺手销账：
+        # 预置一条哨兵留痕，断言它原样保留。
+        for platform, install, ensure, alive in (
+                ("darwin", self.pi.install_launchd_watcher, self.pi.ensure_launchd_watcher, "launchd_watcher_alive"),
+                ("linux", self.pi.install_systemd_watcher, self.pi.ensure_systemd_watcher, "systemd_watcher_alive")):
+            with self.subTest(note=platform):
+                record = self.pi._watch_register_path(self.runtime)
+                euid, uid = self._nonroot()
+                with euid, uid, self._posix_real_home(platform, mock.Mock(return_value=self._proc())) as stack:
+                    if platform.startswith("linux"):
+                        stack.enter_context(mock.patch.object(self.pi, "_systemctl_available", return_value=True))
+                    self.assertTrue(install(self.asar, self.runtime, quiet=True))
+                    self.assertFalse(record.exists(), "注册成功即销账")
+                    sentinel = b'{"reason": "create_failed", "error": "sentinel", "count": 7, "at": 1}\n'
+                    record.write_bytes(sentinel)
+                    # 存活探针钉「在」：装有 launchctl / systemctl 的真机上它才会真的发子进程，必须替掉
+                    stack.enter_context(mock.patch.object(self.pi, alive, return_value=True))
+                    stack.enter_context(mock.patch.object(self.pi.subprocess, "run",
+                                                          mock.Mock(side_effect=AssertionError("fast path must not spawn"))))
+                    # 系统级 unit 的探测目录换成临时 home（里面没有 unit）：装了系统级监听的 Linux 真机会在
+                    # 探测处提前返回 True，走不到快路径
+                    extra = {"sys_unit_dir": self.home} if platform.startswith("linux") else {}
+                    self.assertTrue(ensure(self.asar, self.runtime, quiet=True, **extra))
+                self.assertEqual(record.read_bytes(), sentinel, "快路径既不留假留痕也不销账：哨兵留痕应原样保留")
+
+    def test_systemd_remove_keeps_the_record_when_a_unit_cannot_be_unlinked(self):
+        # left_behind 守卫：unit 的 unlink 失败被循环吞掉时 unit 还在盘上——留痕不销（卸载并未完成）
+        record = self.pi._watch_register_path(self.runtime)
+        self.assertTrue(self.pi.ensure_systemd_watcher(self.asar, self.runtime, home_dir=self.home))
+        path_file, svc_file, _ = self.pi.systemd_unit_paths(self.asar, home_dir=self.home)
+        self.assertTrue(path_file.is_file() and svc_file.is_file())
+        self.pi._record_watch_register(self.runtime, "create_failed", "x")
+        real_unlink = Path.unlink
+
+        def unlink_refusing_units(path, *args, **kwargs):
+            if path in (path_file, svc_file):
+                raise OSError(13, "Permission denied")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", unlink_refusing_units):
+            self.assertTrue(self.pi.remove_systemd_watcher(home_dir=self.home, runtime_path=self.runtime, quiet=True))
+        self.assertTrue(record.is_file(), "unit 还在盘上就不销账")
 
     def test_schtasks_xml_file_is_byte_exact_utf16(self):
         # /XML 实参文件必须是逐字节的 UTF-16。其余 schtasks 用例把 subprocess.run 整个换掉，
