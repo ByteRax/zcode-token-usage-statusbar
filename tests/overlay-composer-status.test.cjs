@@ -12,7 +12,7 @@ const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs
 const part = readOverlayPart('00-ui-d-composer-status.js');
 const sandbox = { console };
 vm.createContext(sandbox);
-vm.runInContext(part + '\nthis.__api = { zuCsLayoutNormalize, zuCsDividerNormalize, zuCsPillModeNormalize, zuCsHidden, zuCsPick, zuCsFindAnchor, zuCsFindRowAnchor, zuCsRoom, zuCsDividerVisible, zuCsSideOf };', sandbox);
+vm.runInContext(part + '\nthis.__api = { zuCsLayoutNormalize, zuCsDividerNormalize, zuCsPillModeNormalize, zuCsHidden, zuCsPick, zuCsFindAnchor, zuCsFindRowAnchor, zuCsFindRowSlot, zuCsRoom, zuCsDividerVisible, zuCsSideOf };', sandbox);
 const api = sandbox.__api;
 
 /* 迷你节点：只实现 zuCs* 用到的面（closest 链、querySelectorAll、类名）。 */
@@ -44,7 +44,9 @@ function miniEl(tag, attrs, parent) {
       (function walk(e) { (e.children || []).forEach(c => { out.push(c); walk(c); }); })(el);
       const parts = String(sel).split(',');
       return out.filter(n => parts.some(s => {
-        const m = s.trim().match(/^\[([^=\]]+)(?:="([^"]+)")?\]$/);
+        s = s.trim();
+        if (s[0] === '.') return n.classList.contains(s.slice(1));   // v805：类选择器（宿主 surface 语义类）
+        const m = s.match(/^\[([^=\]]+)(?:="([^"]+)")?\]$/);
         if (!m) return false;
         return m[2] === undefined ? (n.attributes && m[1] in n.attributes) : n.attributes && n.attributes[m[1]] === m[2];
       }));
@@ -159,6 +161,19 @@ test('行并入锚点：原生 composer-status-row 在卡内即命中、插行�
   const ghost = miniEl('div', { 'aria-hidden': 'true' });
   const grow = miniEl('div', { 'data-testid': 'composer-status-row' }, ghost);
   assert.equal(api.zuCsFindRowAnchor(ghost), null, '隐藏壳内的行不挂');
+});
+
+test('自建行槽位锚（v805）：行缺席时返回输入 surface 供自建同位行；隐藏根/缺 surface 回 null', () => {
+  const root = miniEl('div', { 'data-testid': 'v4-composer' });
+  const surface = miniEl('div', { class: 'chat-composer-input-surface relative w-full' }, root);
+  assert.equal(api.zuCsFindRowSlot(root), surface, '命中宿主 surface 语义类');
+  const bare = miniEl('div', { 'data-testid': 'v4-composer' });
+  assert.equal(api.zuCsFindRowSlot(bare), null, '无 surface 不建行（维持悬浮兜底）');
+  const ghostRoot = miniEl('div', { 'data-testid': 'v4-composer' });
+  ghostify(ghostRoot);
+  miniEl('div', { class: 'chat-composer-input-surface' }, ghostRoot);
+  assert.equal(api.zuCsFindRowSlot(ghostRoot), null, '隐藏根（设置页幽灵壳/失活 Tab）不建行');
+  assert.equal(api.zuCsFindRowSlot(null), null);
 });
 
 test('自测宽帽数学：负值夹 0、默认 gap/safe、boxW 自身不计入、小数向下取整', () => {
@@ -321,6 +336,25 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v802）', () => {
-  assert.ok(overlay.includes('var VERSION = "v802"'), 'v802（SnowTale 首份配置落地广播就绪跃迁：重启后首次打开设置面板「应用主题」按钮不再恒灰）');
+test('自建同位行契约（v805）：行缺席自建、升格即撤、离场清理、CSS 在位', () => {
+  assert.ok(overlay.includes('function zuCsFindRowSlot('), '00 槽位锚纯函数');
+  assert.ok(overlay.includes('".chat-composer-input-surface"'), 'surface 用宿主语义类（非 Tailwind 工具类）');
+  assert.ok(overlay.includes('function csSynthAnchor(') && overlay.includes('function csSynthRemove('), '自建行管理函数');
+  assert.ok(overlay.includes('if (!a) a = csSynthAnchor(csRoot);'), '行缺席自建（先原生锚后自建）');
+  assert.ok(overlay.includes('csRoot.getAttribute("data-testid") !== "v4-composer"'), '只认真 v4-composer 根（cardCache 续命根不建行）');
+  assert.ok(overlay.includes('if (!a.synth) csSynthRemove();'), '升格原生行/换工具行形态即撤自建行');
+  assert.ok(overlay.includes('{ csRow = rowNow; csSynthRemove(); csRowMoArm(); }'), '观察器行换代升格撤自建行');
+  assert.ok(overlay.includes('csSynthRemove();   // v805：离场撤自建同位行'), 'csDetach 离场清理');
+  assert.ok(overlay.includes('csSynthRemove();   // v805：dispose 同步撤自建同位行'), 'dispose 同步撤自建行（不走 csDetach 的回收路径不留占位带）');
+  assert.ok(overlay.includes('csSynthRemove();   // v805：回退悬浮前撤自建行'), '宽限回退悬浮前撤自建行（surface 换代态不留 16px 空白占位带）');
+  assert.ok(overlay.includes('csSynthRemove();   // v805：对账宽限回退同款撤自建行'), '对账宽限回退同款撤自建行（与 applyBarTheme 链对称）');
+  assert.ok(overlay.includes('surface.parentElement.insertBefore(csSynth, surface)'), '自建行插 surface 实际父层（容忍宿主包装层，NotFoundError 会静默废掉自建）');
+  assert.ok(overlay.includes('if (csRow !== csSynth) return;'), '自建行挂载期不就位早退（250ms 补探原生行升格，防观察器漏触发双行并存）');
+  assert.ok(overlay.includes('data-raxbox-composer-row-synth'), '自建行标记');
+  assert.ok(overlay.includes('synth: !!(csSynth && csSynth.isConnected)'), '限频诊断带自建行现场');
+  assert.ok(overlay.includes('[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}'), '自建行 CSS（居中＋px-3/pb-4/gap-2 对齐原生行活体基准）');
+});
+
+test('VERSION 台账已升版（v805）', () => {
+  assert.ok(overlay.includes('var VERSION = "v805"'), 'v805（v803/v804 被并行线占用跳号；宿主状态胶囊行缺席时自建同位行：干净会话「并入状态胶囊行」不再回退输入框底部悬浮）');
 });
