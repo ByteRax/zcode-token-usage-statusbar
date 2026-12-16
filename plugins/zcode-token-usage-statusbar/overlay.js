@@ -61724,6 +61724,7 @@ function zuThemeCreatePixiRenderer(opts) {
   if (!engine || typeof engine.createThemeFxRuntime !== "function" || typeof engine.createSnowTaleScene !== "function" ||
       !pixi || !pixi.Application) return null;
   var runtime = null, scene = null, bindings = [], disposed = false, mounted = false, hostSnap = null;
+  var lostTimer = null;    
   var quality = opts.quality === "eco" ? "low" : "high";
   var tiers = { off: {}, low: { particles: 80 }, medium: { particles: 250 }, high: { particles: 340 }, ultra: { particles: 800 } };
   function unbind() {
@@ -61763,9 +61764,18 @@ function zuThemeCreatePixiRenderer(opts) {
           Pixi: pixi, document: doc, simulation: opts.simulation, host: host
         });
         runtime.setScene(scene);
-        var ok = await runtime.mount();
-        if (!ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
-          try { win.__raxDiag = { stage: "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+        
+
+
+        var ok = await Promise.race([
+          runtime.mount(),
+          new Promise(function (resolve) {
+            if (typeof opts.window.setTimeout === "function") opts.window.setTimeout(function () { resolve("timeout"); }, 15000);
+            else resolve(false);
+          }),
+        ]);
+        if (ok === "timeout" || !ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
+          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
           api.dispose();
           return false;
         }
@@ -61777,6 +61787,30 @@ function zuThemeCreatePixiRenderer(opts) {
           else { try { runtime.pause("hidden"); } catch (e) { } }
         };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
+        
+
+
+
+        var bus = runtime.events && typeof runtime.events.on === "function" ? runtime.events : null;   
+        var offContextLost = bus ? bus.on("contextlost", function () {
+          if (disposed) return;
+          try { runtime.pause("context_lost"); } catch (e) { }
+          if (lostTimer === null && typeof opts.window.setTimeout === "function") {
+            lostTimer = opts.window.setTimeout(function () {
+              lostTimer = null;
+              if (disposed) return;
+              try { ZU_THEME_ENGINE.contextLostCooldownUntil = Date.now() + 60000; } catch (err) { }
+              fault("context_lost_timeout");
+            }, 20000);
+          }
+        }) : null;
+        var offContextRestored = bus ? bus.on("contextrestored", function () {
+          if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
+          if (disposed) return;
+          try { runtime.resume("context_restored"); } catch (e) { }
+        }) : null;
+        if (typeof offContextLost === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextLost);
+        if (typeof offContextRestored === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextRestored);
         if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
         ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
         try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
@@ -61860,6 +61894,7 @@ function zuThemeCreatePixiRenderer(opts) {
     dispose: function () {
       if (disposed) return;
       disposed = true; mounted = false;
+      if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
       unbind();
       try { if (runtime) runtime.dispose(); } catch (e) { }
       
@@ -61884,6 +61919,11 @@ function zuThemeCreatePixiRenderer(opts) {
 
 function zuThemeCreateEngineRenderer(opts) {
   if (opts.quality === "eco" || opts.preview === true) return null;
+  
+
+  try {
+    if (ZU_THEME_ENGINE.contextLostCooldownUntil && Date.now() < ZU_THEME_ENGINE.contextLostCooldownUntil) return null;
+  } catch (e) { }
   try {
     var r = zuThemeCreatePixiRenderer(opts);
     if (!r) return null;
@@ -62184,6 +62224,13 @@ function zuThemeCreateHostWatch(opts) {
       bind(doc, "visibilitychange", function () { mark("visibility", false); }, false);
       bind(win, "resize", function () { mark("resize", false); }, false);
       bind(win, "scroll", function () { mark("scroll", false); }, true);
+      
+
+
+      bind(doc, "load", function (event) {
+        var node = event && event.target;
+        if (node && node.tagName === "IMG") mark("structure", true);
+      }, true);
       
       mutation = new opts.MutationObserver(function (records) {
         
@@ -64654,8 +64701,23 @@ function zuSnowCreateInput(opts) {
   }
   
 
+  function surfaceSignature(list) {
+    return (list || []).map(function (surface) {
+      var rect = surface && surface.rect, raised = surface && surface.raised;
+      return [surface && surface.kind, rect && rect.x, rect && rect.y, rect && rect.width, rect && rect.height,
+        raised && raised.left, raised && raised.right, raised && raised.y,
+        surface && surface.allowed && surface.allowed.snowball].join(",");
+    }).join("|");
+  }
+  var surfacesSignature = surfaceSignature(surfaces);
+  
+
+
   function updateSurfaces(next) {
     if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    var signature = surfaceSignature(next);
+    if (signature === surfacesSignature) { surfaces = next; return true; }
+    surfacesSignature = signature;
     teardown();
     surfaces = next;
     try { arm(); } catch (e) { dispose(); return false; }

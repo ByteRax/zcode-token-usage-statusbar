@@ -3760,8 +3760,25 @@ function raxCreatePixiRenderer(opts) {
     layers = { snowFar: new Pixi.Container(), piles: new Pixi.Container(), snowNear: new Pixi.Container(),
       actors: new Pixi.Container(), festive: new Pixi.Container(), fx: new Pixi.Container() };
     Object.keys(layers).forEach(function (k) { layers[k].label = k; stage.addChild(layers[k]); });
-    app.renderer.on("contextlost", function (e) { contextLost = true; try { e.preventDefault(); } catch (err) { } if (onContextLost) onContextLost(); });
-    app.renderer.on("contextrestored", function () { contextLost = false; textureCache = Object.create(null); graphicsCache = Object.create(null); if (onContextRestored) onContextRestored(); });
+    
+
+
+
+    var canvasEl = app.canvas || opts.canvas || null;
+    if (canvasEl && typeof canvasEl.addEventListener === "function") {
+      canvasEl.addEventListener("webglcontextlost", function (e) {
+        contextLost = true;
+        try { if (e && e.preventDefault) e.preventDefault(); } catch (err) { }   
+        try { canvasEl.style.visibility = "hidden"; } catch (err) { }   
+        if (onContextLost) onContextLost();
+      });
+      canvasEl.addEventListener("webglcontextrestored", function () {
+        contextLost = false;
+        textureCache = Object.create(null); graphicsCache = Object.create(null);   
+        try { canvasEl.style.visibility = ""; } catch (err) { }
+        if (onContextRestored) onContextRestored();
+      });
+    }
     if (opts.canvas && opts.canvas.parentNode !== root) root.appendChild(opts.canvas);
     else if (app.canvas && app.canvas.parentNode !== root) root.appendChild(app.canvas);
     var c = app.canvas;
@@ -5689,5 +5706,5 @@ function raxCreateThemeFxRuntime(options) {
 function raxCreateThemeSnowScene(options) {
   return raxCreateSnowTaleScene(options || {});
 }
-window.RaxThemeEngine = { __build: "d7602b2eb903a92a", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
+window.RaxThemeEngine = { __build: "47eed55583a4aa7e", createThemeFxRuntime: typeof raxCreateThemeFxRuntime === 'function' ? raxCreateThemeFxRuntime : null, createSnowTaleScene: typeof raxCreateThemeSnowScene === 'function' ? raxCreateThemeSnowScene : null, createShaderLayer: typeof raxCreateShaderLayer === 'function' ? raxCreateShaderLayer : null, createSurfaceRegistry: typeof raxCreateSurfaceRegistry === 'function' ? raxCreateSurfaceRegistry : null };
 })();

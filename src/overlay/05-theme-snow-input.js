@@ -250,10 +250,25 @@ function zuSnowCreateInput(opts) {
       listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); } });
     }
   }
+  /* 手柄消费的表面字段签名（2.1 A03-01）：kind/rect/raised/allowed.snowball——内容恒等的表面
+   * （纯文本/外观热迁移每次给新数组）不再全拆全建，拖拽中的雪球、展开的菜单、焦点不被打断。 */
+  function surfaceSignature(list) {
+    return (list || []).map(function (surface) {
+      var rect = surface && surface.rect, raised = surface && surface.raised;
+      return [surface && surface.kind, rect && rect.x, rect && rect.y, rect && rect.width, rect && rect.height,
+        raised && raised.left, raised && raised.right, raised && raised.y,
+        surface && surface.allowed && surface.allowed.snowball].join(",");
+    }).join("|");
+  }
+  var surfacesSignature = surfaceSignature(surfaces);
   /* 宿主几何热迁移（provider.updateHost）：按新表面矩形原地重建手柄与监听——不丢失效订阅、不丢挂起态。
-   * 以前没有这个方法，provider.updateHost 里的调用是空操作（每日巡检 2026-12-16 WDA-273）。 */
+   * 以前没有这个方法，provider.updateHost 里的调用是空操作（每日巡检 2026-12-16 WDA-273）。
+   * 2.1 A03-01：内容恒等的表面直接跳过重建。 */
   function updateSurfaces(next) {
     if (disposed || !mounted || !Array.isArray(next) || next.length > 16) return false;
+    var signature = surfaceSignature(next);
+    if (signature === surfacesSignature) { surfaces = next; return true; }
+    surfacesSignature = signature;
     teardown();
     surfaces = next;
     try { arm(); } catch (e) { dispose(); return false; }

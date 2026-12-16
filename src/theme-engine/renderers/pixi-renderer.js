@@ -63,8 +63,25 @@ function raxCreatePixiRenderer(opts) {
     layers = { snowFar: new Pixi.Container(), piles: new Pixi.Container(), snowNear: new Pixi.Container(),
       actors: new Pixi.Container(), festive: new Pixi.Container(), fx: new Pixi.Container() };
     Object.keys(layers).forEach(function (k) { layers[k].label = k; stage.addChild(layers[k]); });
-    app.renderer.on("contextlost", function (e) { contextLost = true; try { e.preventDefault(); } catch (err) { } if (onContextLost) onContextLost(); });
-    app.renderer.on("contextrestored", function () { contextLost = false; textureCache = Object.create(null); graphicsCache = Object.create(null); if (onContextRestored) onContextRestored(); });
+    /* 2.1 A04-01：vendored Pixi（8.23.0，正则核验 rax-pixi.iife.js 与 pixi.min.mjs）从不 emit
+     * renderer 级 contextlost/contextrestored——挂在 renderer.on 上是死代码，真实丢上下文时诊断
+     * 恒零值。改挂 canvas DOM 的 WebGL 标准事件（webglcontextlost/restored，与上层封装无关），
+     * 接进同一条 onContextLost/onContextRestored 回调链（fx-runtime 计数/诊断语义不变）。 */
+    var canvasEl = app.canvas || opts.canvas || null;
+    if (canvasEl && typeof canvasEl.addEventListener === "function") {
+      canvasEl.addEventListener("webglcontextlost", function (e) {
+        contextLost = true;
+        try { if (e && e.preventDefault) e.preventDefault(); } catch (err) { }   // 阻止浏览器立即重建：由 restored 事件显式接管
+        try { canvasEl.style.visibility = "hidden"; } catch (err) { }   // 丢失期间画布内容不可信：隐藏（不画黑遮罩，核心状态条不受影响）
+        if (onContextLost) onContextLost();
+      });
+      canvasEl.addEventListener("webglcontextrestored", function () {
+        contextLost = false;
+        textureCache = Object.create(null); graphicsCache = Object.create(null);   // 旧 GL 句柄全失效：纹理/网格缓存必须整体重建
+        try { canvasEl.style.visibility = ""; } catch (err) { }
+        if (onContextRestored) onContextRestored();
+      });
+    }
     if (opts.canvas && opts.canvas.parentNode !== root) root.appendChild(opts.canvas);
     else if (app.canvas && app.canvas.parentNode !== root) root.appendChild(app.canvas);
     var c = app.canvas;

@@ -87,3 +87,22 @@ test('恢复可见后节流照常工作', () => {
   assert.equal(t.snapshots.length, 1, '可见时 timer fire 送一次 snapshot');
   t.watch.dispose();
 });
+
+test('A03-02 兜底：img load（捕获相）按 structure 标记触达几何（无 mutation 布局变化）', () => {
+  const t = makeWatch();
+  assert.equal(t.watch.start(), true);
+  t.flushFrames();
+  const onImgLoad = t.doc.events.get('load');
+  assert.equal(typeof onImgLoad, 'function', 'doc load 捕获监听已注册');
+  const unsafeBefore = t.unsafe.length, invBefore = t.readerState.invalidations, readsBefore = t.readerState.reads;
+  onImgLoad({ target: { tagName: 'IMG' } });   // 图片解码完成换尺寸：与 DOM 结构变更同通道
+  t.flushFrames();
+  const touched = t.unsafe.length > unsafeBefore || t.readerState.invalidations > invBefore;
+  assert.ok(touched, 'IMG load 触发 structure 标记（onUnsafe 或 reader 失效）');
+  assert.ok(t.readerState.reads > readsBefore || t.unsafe.length > unsafeBefore, '几何重读或 unsafe 通道触达');
+  const invSnapshot = t.readerState.invalidations, unsafeSnapshot = t.unsafe.length;
+  onImgLoad({ target: { tagName: 'SCRIPT' } });   // 非 IMG 的 load 不标记
+  assert.equal(t.readerState.invalidations, invSnapshot, 'SCRIPT load 不触发失效');
+  assert.equal(t.unsafe.length, unsafeSnapshot, 'SCRIPT load 不触发 unsafe');
+  t.watch.dispose();
+});

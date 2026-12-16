@@ -252,3 +252,44 @@ test("dockSnow, sleighRelease, bell, blizzard burst and hung-gift growth without
   // After 65s of running, trees in buddies mode are NOT wiped by legacy 15s treeDrop
   assert.equal(sim.snapshot().treeDrop, null);
 });
+
+test("A04-01 contextlost 经 canvas DOM 事件接线：计数与事件真实（旧实现 renderer.on 死代码）", async () => {
+  const engine = loadEngine();
+  const canvasListeners = new Map();
+  const fakePixi = {
+    RendererType: { WEBGL: 1 },
+    Container: class { constructor() { this.children = []; } addChild(c) { this.children.push(c); } },
+    Application: class {
+      constructor() {
+        this.ticker = { stop() {} };
+        this.stage = new fakePixi.Container();
+        this.canvas = { style: {}, setAttribute() {}, parentNode: null,
+          addEventListener(n, fn) { if (!canvasListeners.has(n)) canvasListeners.set(n, []); canvasListeners.get(n).push(fn); } };
+        this.renderer = { type: 1, on() {}, resize() {} };
+      }
+      async init() {}
+      render() {}
+      destroy() {}
+    }
+  };
+  const root = { clientWidth: 800, clientHeight: 600, appendChild() {} };
+  const win = { innerWidth: 800, innerHeight: 600, devicePixelRatio: 2, addEventListener() {}, removeEventListener() {}, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {} };
+  const doc = { visibilityState: "visible", addEventListener() {}, removeEventListener() {}, createElement() { return { getContext: () => ({}) }; } };
+  const rt = engine.raxCreateFxRuntime({ window: win, document: doc, root, Pixi: fakePixi, quality: "high" });
+  assert.equal(await rt.mount(), true);
+  assert.equal(rt.getStatus().contextLost, 0);
+  const lost = canvasListeners.get("webglcontextlost") || [], restored = canvasListeners.get("webglcontextrestored") || [];
+  assert.ok(lost.length >= 1 && restored.length >= 1, "canvas DOM webglcontextlost/restored 已接线");
+  let lostEvents = 0, restoredEvents = 0;
+  rt.events.on("contextlost", () => lostEvents++);
+  rt.events.on("contextrestored", () => restoredEvents++);
+  lost[0]({ preventDefault() {} });
+  assert.equal(rt.getStatus().contextLost, 1, "丢失计数真实（诊断不再恒零）");
+  assert.equal(rt.getStatus().contextLostNow, true);
+  assert.equal(lostEvents, 1);
+  restored[0]();
+  assert.equal(rt.getStatus().contextLostNow, false);
+  assert.equal(rt.getStatus().contextRestored, 1, "恢复计数真实");
+  assert.equal(restoredEvents, 1);
+  rt.dispose();
+});

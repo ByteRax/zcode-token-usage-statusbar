@@ -324,3 +324,21 @@ test("bell: the first trusted pointer press unlocks audio so the bell setting ca
   await press(true);
   assert.equal(created, 1, "the unlock listener leaves with the input");
 });
+
+test("updateSurfaces 内容恒等是 no-op——手柄与订阅原地保留（A03-01：流式输出不打断拖拽/菜单）", () => {
+  const f = fixture();
+  f.input.mount();
+  const childrenBefore = [...f.root.children];
+  const winBefore = new Map(f.win.events), docBefore = new Map(f.doc.events);
+  /* 与挂载时内容完全相同的表面（新对象身份——热迁移每次给新数组）：不得全拆全建 */
+  assert.equal(f.input.updateSurfaces([{ kind: undefined, raised: undefined, rect: { x: 0, y: 0, width: 200, height: 100 } }]), true);
+  assert.deepEqual(f.root.children, childrenBefore, "手柄节点身份不变（拖拽中的雪球不被强制回收）");
+  assert.equal(f.win.events.size, winBefore.size, "window 订阅不重挂");
+  assert.equal(f.doc.events.size, docBefore.size, "document 订阅不重挂");
+  for (const [name, fn] of winBefore) assert.equal(f.win.events.get(name), fn, "window 监听身份保持");
+  for (const [name, fn] of docBefore) assert.equal(f.doc.events.get(name), fn, "document 监听身份保持");
+  /* 内容真变 → 原地重建照旧（几何语义不回退） */
+  assert.equal(f.input.updateSurfaces([{ kind: "ledge", raised: { left: 0, right: 200, y: 10 }, rect: { x: 0, y: 0, width: 200, height: 100 } }]), true);
+  assert.notDeepEqual(f.root.children, childrenBefore, "几何真变时重建");
+  f.input.dispose();
+});

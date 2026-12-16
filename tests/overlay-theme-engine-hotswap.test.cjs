@@ -17,6 +17,7 @@ for (const name of ['05-theme-core.js', '05-theme-config.js', '05-theme-runtime.
   '05-theme-render.js', '05-theme-engine-bridge.js', '05-theme-snow-pack.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/overlay', name), 'utf8'), context);
 }
+const realCreateEngineRenderer = context.zuThemeCreateEngineRenderer;   // 真工厂（含 A04-02 冷却门）；各用例桩化后用它还原
 
 function setup() {
   function target() { const events = new Map(); return { events, addEventListener(name, fn) { events.set(name, fn); }, removeEventListener(name) { events.delete(name); } }; }
@@ -109,4 +110,89 @@ test('R05 热换：eco/Canvas2D 在场时事件不触发重建', async () => {
   await microtasks();
   assert.equal(f.frames.size + f.root.children.length > 0, true, 'Canvas2D 场不受影响');
   f.runtime.shutdown();
+  context.zuThemeCreateEngineRenderer = realCreateEngineRenderer;   // 还原真工厂（后续用例要过冷却门）
+});
+
+
+/* 2.1 A04-02：bridge 的 context 丢失受控行为——丢失即 runtime.pause、恢复即 resume；
+ * 持续丢失 20s → onFault(context_lost_timeout) ＋ ZU_THEME_ENGINE 冷却戳（工厂 60s 内拒绝 Pixi）。 */
+test("A04-02 context 丢失：pause→恢复 resume；持续丢失触发受控回退与冷却门", async () => {
+  function target() { const events = new Map(); return { events, addEventListener(n, fn) { events.set(n, fn); }, removeEventListener(n) { events.delete(n); } }; }
+  const timers = new Map(); let timerId = 0;
+  const doc = Object.assign(target(), { visibilityState: "visible" });
+  const win = Object.assign(target(), {
+    setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    devicePixelRatio: 1,
+  });
+  const bus = { handlers: new Map(), on(n, fn) { (this.handlers.get(n) || this.handlers.set(n, []).get(n)).push(fn); return () => {}; }, emit(n) { for (const fn of this.handlers.get(n) || []) fn(); } };
+  const paused = [], resumed = [], faults = [];
+  const fakeRuntime = { events: bus,
+    setScene() { }, mount: async () => true, getStatus: () => ({ renderer: "pixi" }),
+    pause(reason) { paused.push(reason); }, resume(reason) { resumed.push(reason); },
+    update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { }, dispose() { } };
+  const fakeScene = {};
+  win.RaxPixi = { Application: function () { this.stage = { addChild() {} }; this.canvas = { style: {}, setAttribute() {}, parentNode: null, addEventListener() {} }; this.renderer = { type: 1 }; } };
+  win.RaxThemeEngine = { __build: "v1",
+    createThemeFxRuntime: () => fakeRuntime, createSnowTaleScene: () => fakeScene };
+  const root = { appendChild() { }, querySelectorAll: () => [] };
+  const bridge = context.zuThemeCreatePixiRenderer({ document: doc, window: win, root,
+    quality: "adaptive", isCurrent: () => true,
+    onFault: (reason) => faults.push(reason), scope: { defer() { } } });
+  assert.notEqual(bridge, null);
+  assert.equal(await bridge.mount({ viewport: { width: 200, height: 100 } }), true);
+  const onLost = bus.handlers.get("contextlost") || [], onRestored = bus.handlers.get("contextrestored") || [];
+  assert.ok(onLost.length >= 1 && onRestored.length >= 1, "bridge 订阅 runtime 的 context 事件");
+  /* 快速恢复：pause → resume，无故障回退 */
+  onLost[0]();
+  assert.deepEqual(paused, ["context_lost"]);
+  onRestored[0]();
+  assert.deepEqual(resumed, ["context_restored"]);
+  assert.deepEqual(faults, []);
+  /* 持续丢失：20s 计时器到期 → onFault＋冷却戳 */
+  onLost[0]();
+  assert.equal(timers.size >= 1, true, "丢失计时器在场");
+  for (const [, fn] of [...timers.entries()]) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(faults, ["context_lost_timeout"], "20s 不可恢复 → 受控回退");
+  assert.ok(context.ZU_THEME_ENGINE.contextLostCooldownUntil > 0, "冷却戳已置位");
+  /* 冷却门：工厂在冷却期内拒绝创建 Pixi */
+  assert.equal(context.zuThemeCreateEngineRenderer({ quality: "adaptive" }), null, "冷却期内工厂拒绝 Pixi");
+  context.ZU_THEME_ENGINE.contextLostCooldownUntil = 0;
+  const win2 = Object.assign(target(), { devicePixelRatio: 1 });
+  win2.RaxPixi = { Application: function () { this.stage = { addChild() {} }; this.canvas = { style: {}, setAttribute() {}, parentNode: null, addEventListener() {} }; this.renderer = { type: 1 }; } };
+  win2.RaxThemeEngine = { __build: "v2", createThemeFxRuntime: () => fakeRuntime, createSnowTaleScene: () => fakeScene };
+  const again = context.zuThemeCreateEngineRenderer({ quality: "adaptive", window: win2, document: doc, root });
+  assert.notEqual(again, null, "冷却到期恢复创建（无永久锁）");
+  again.dispose();
+  bridge.dispose();
+});
+
+/* 2.1 A02-03：Pixi 初始化超时——mount 挂起 15s 后按失败处置（dispose→Canvas2D 回落），不叠加泄漏。 */
+test("A02-03 init 超时：挂起的 runtime.mount 15s 后被裁决失败并 dispose", async () => {
+  function target() { const events = new Map(); return { events, addEventListener(n, fn) { events.set(n, fn); }, removeEventListener(n) { events.delete(n); } }; }
+  const timers = new Map(); let timerId = 0;
+  const doc = Object.assign(target(), { visibilityState: "visible" });
+  const win = Object.assign(target(), {
+    setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    devicePixelRatio: 1,
+  });
+  let disposedCount = 0;
+  const hangingRuntime = { events: { on: () => () => { } },
+    setScene() { }, mount: () => new Promise(() => { }), getStatus: () => ({ renderer: "pixi" }),
+    pause() { }, resume() { }, update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { },
+    dispose() { disposedCount++; } };
+  win.RaxPixi = { Application: function () { this.stage = { addChild() {} }; this.canvas = { style: {}, setAttribute() {}, parentNode: null, addEventListener() {} }; this.renderer = { type: 1 }; } };
+  win.RaxThemeEngine = { __build: "v1", createThemeFxRuntime: () => hangingRuntime, createSnowTaleScene: () => ({}) };
+  const root = { appendChild() { }, querySelectorAll: () => [] };
+  const bridge = context.zuThemeCreatePixiRenderer({ document: doc, window: win, root,
+    quality: "adaptive", isCurrent: () => true, onFault() { }, scope: { defer() { } } });
+  const mountPromise = bridge.mount({ viewport: { width: 200, height: 100 } });
+  const pending = [...timers.entries()];
+  assert.ok(pending.length >= 1, "初始化超时计时器在场");
+  for (const [, fn] of pending) fn();   // 15s 超时到期
+  assert.equal(await mountPromise, false, "挂起的 mount 被超时裁决为失败");
+  assert.ok(disposedCount >= 1, "runtime 已被 dispose（GPU 资源不悬挂）");
+  assert.equal(bridge.ready, false);
 });

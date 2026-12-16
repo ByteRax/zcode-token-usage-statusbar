@@ -182,6 +182,13 @@ function zuThemeCreateHostWatch(opts) {
       bind(doc, "visibilitychange", function () { mark("visibility", false); }, false);
       bind(win, "resize", function () { mark("resize", false); }, false);
       bind(win, "scroll", function () { mark("scroll", false); }, true);
+      /* 2.1 A03-02 兜底：无 mutation 的布局变化（图片解码完成换尺寸/懒加载占位塌缩）也必须触达
+       * 几何——捕获相 load 事件按 structure 标记走节流（CP1 A03：dirty 标记对这类变化失明，
+       * reading/protected 区会停在旧值直到下一次滚动）。字体交换仍由 visibility/scroll/下一 mutation 兜底。 */
+      bind(doc, "load", function (event) {
+        var node = event && event.target;
+        if (node && node.tagName === "IMG") mark("structure", true);
+      }, true);
       // SnowTale intentionally ignores the OS reduced-motion preference.
       mutation = new opts.MutationObserver(function (records) {
         // The top bar's absolutely positioned meter fill cannot move a host surface.

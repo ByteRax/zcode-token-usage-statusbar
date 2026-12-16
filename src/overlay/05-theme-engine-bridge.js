@@ -9,6 +9,7 @@ function zuThemeCreatePixiRenderer(opts) {
   if (!engine || typeof engine.createThemeFxRuntime !== "function" || typeof engine.createSnowTaleScene !== "function" ||
       !pixi || !pixi.Application) return null;
   var runtime = null, scene = null, bindings = [], disposed = false, mounted = false, hostSnap = null;
+  var lostTimer = null;   /* 2.1 A04-02：context 持续丢失的受控回退计时器（dispose 清理） */
   var quality = opts.quality === "eco" ? "low" : "high";
   var tiers = { off: {}, low: { particles: 80 }, medium: { particles: 250 }, high: { particles: 340 }, ultra: { particles: 800 } };
   function unbind() {
@@ -48,9 +49,18 @@ function zuThemeCreatePixiRenderer(opts) {
           Pixi: pixi, document: doc, simulation: opts.simulation, host: host
         });
         runtime.setScene(scene);
-        var ok = await runtime.mount();
-        if (!ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
-          try { win.__raxDiag = { stage: "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
+        /* 2.1 A02-03：初始化链超时——GPU init 挂起（驱动差异/上下文饥饿）不能让 Application/GPU
+         * 永不释放、重复重挂叠加泄漏。15s 无果按失败处置（dispose→Canvas2D 回落）；迟到的 mount
+         * 兑现被 disposed 守卫吸收。 */
+        var ok = await Promise.race([
+          runtime.mount(),
+          new Promise(function (resolve) {
+            if (typeof opts.window.setTimeout === "function") opts.window.setTimeout(function () { resolve("timeout"); }, 15000);
+            else resolve(false);
+          }),
+        ]);
+        if (ok === "timeout" || !ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
+          try { win.__raxDiag = { stage: ok === "timeout" ? "runtime-mount-timeout" : "runtime-mount-failed", ok: ok, status: runtime ? runtime.getStatus() : null }; } catch (err) { }
           api.dispose();
           return false;
         }
@@ -62,6 +72,30 @@ function zuThemeCreatePixiRenderer(opts) {
           else { try { runtime.pause("hidden"); } catch (e) { } }
         };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
+        /* 2.1 A04-02：GPU 上下文丢失的受控行为——丢失即暂停（语义同 hidden：保场景/高度场/纹理，
+         * 不推进模拟不提交渲染，RAF 空转消除）；恢复即 resume（纹理/网格缓存已由渲染端整体重建）。
+         * 持续 20s 无法恢复：按 onFault 受控回退 Canvas2D（pack revoke→重挂），回退后 60s 冷却内
+         * 不再尝试 Pixi（防震荡；冷却到期自然恢复——有界，无永久锁，goal §32）。 */
+        var bus = runtime.events && typeof runtime.events.on === "function" ? runtime.events : null;   // 守卫：测试替身的 runtime 可能没有事件总线
+        var offContextLost = bus ? bus.on("contextlost", function () {
+          if (disposed) return;
+          try { runtime.pause("context_lost"); } catch (e) { }
+          if (lostTimer === null && typeof opts.window.setTimeout === "function") {
+            lostTimer = opts.window.setTimeout(function () {
+              lostTimer = null;
+              if (disposed) return;
+              try { ZU_THEME_ENGINE.contextLostCooldownUntil = Date.now() + 60000; } catch (err) { }
+              fault("context_lost_timeout");
+            }, 20000);
+          }
+        }) : null;
+        var offContextRestored = bus ? bus.on("contextrestored", function () {
+          if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
+          if (disposed) return;
+          try { runtime.resume("context_restored"); } catch (e) { }
+        }) : null;
+        if (typeof offContextLost === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextLost);
+        if (typeof offContextRestored === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextRestored);
         if (opts.scope && typeof opts.scope.defer === "function") opts.scope.defer(api.dispose);
         ZU_THEME_ENGINE.runtime = runtime; ZU_THEME_ENGINE.status = "pixi";
         try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
@@ -145,6 +179,7 @@ function zuThemeCreatePixiRenderer(opts) {
     dispose: function () {
       if (disposed) return;
       disposed = true; mounted = false;
+      if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
       unbind();
       try { if (runtime) runtime.dispose(); } catch (e) { }
       /* Only the instance that still owns the shared slot may release it. A stale async mount
@@ -169,6 +204,11 @@ function zuThemeCreatePixiRenderer(opts) {
 
 function zuThemeCreateEngineRenderer(opts) {
   if (opts.quality === "eco" || opts.preview === true) return null;
+  /* 2.1 A04-02 防震荡：context_lost_timeout 受控回退后 60s 冷却内不再创建 Pixi 实例
+   * （Canvas2D 服务；冷却到期自然恢复，无永久锁）。 */
+  try {
+    if (ZU_THEME_ENGINE.contextLostCooldownUntil && Date.now() < ZU_THEME_ENGINE.contextLostCooldownUntil) return null;
+  } catch (e) { }
   try {
     var r = zuThemeCreatePixiRenderer(opts);
     if (!r) return null;
