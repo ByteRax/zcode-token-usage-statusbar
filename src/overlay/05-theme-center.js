@@ -80,7 +80,7 @@ function zuThemeCenterHtml(L, scope) {
     '<p data-theme-card="builtin.snowtale">' + thumbnail(true) + 'SnowTale · ' + L("冬日物语", "Winter story") + ' <span data-theme-current="builtin.snowtale"></span> <span data-theme-card-actions><button type="button" data-theme-action="snow">' + L("应用主题", "Apply theme") + '</button>' +
     '<button type="button" role="tab" id="' + idBase + '-tab-custom" aria-controls="' + idBase + '-pane-custom" data-theme-tab="custom">' + L("自定义设置", "Customize") + '</button></span></p>' +
     '<p class="pnote" data-theme-availability></p></div>' +
-    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden><p><button type="button" role="tab" data-theme-tab="library">' + L("← 返回主题库", "← Back to library") + '</button></p>' +
+    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden>' +
     groupRows(fields) +
     /* Merged: the former "Advanced" pane now lives inside the single "自定义设置" tab.
      * Same section rhythm as the controls above: one section title, a two-column grid for the
