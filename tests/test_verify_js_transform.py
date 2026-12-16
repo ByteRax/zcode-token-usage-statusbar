@@ -9,16 +9,24 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers.py_test_support import load_module
+from tests.helpers.py_test_support import load_module, node_env, real_node
 
 ROOT = Path(__file__).resolve().parents[1]
 vjt = load_module("verify_js_transform_under_test", ROOT / "scripts" / "verify_js_transform.py")
 strip = vjt.load_stripper()
+
+# 裁判用的 Node（2026-12-17 每日巡检 WDA-301）：验证器只认 PATH 上的 node 时，靠 --node 把宿主 Electron 当 Node 的
+# Windows 开发机上，本文件依赖裁判的用例整类以「node 不可用」报 ERROR。现在验证器自己按「PATH → ZUSAGE_TEST_NODE」
+# 解析；两个来源都没有的机器验不了真裁判，显式跳过并写明原因。
+NEED_NODE = unittest.skipUnless(real_node(), "需要 node（PATH 上没有时用 ZUSAGE_TEST_NODE 指向宿主自带的 node）")
 
 # 词法器可判定的反例：修复后转换应当「只删注释、字节级可重构」，裁判必须放行。
 FIXED_CASES = {
@@ -78,6 +86,7 @@ def userscript_rejects(testcase, code, expected=US_OVERLAY):
     return str(ctx.exception)
 
 
+@NEED_NODE
 class VerifyJsTransformTests(unittest.TestCase):
     def test_fixed_cases_pass(self):
         results = vjt.verify_jobs(jobs_from(FIXED_CASES))
@@ -182,9 +191,13 @@ class VerifyJsTransformTests(unittest.TestCase):
                 self.assertTrue(result["ok"], result.get("error"))
 
     def test_missing_node_fails_closed(self):
-        with mock.patch.object(vjt.shutil, "which", return_value=None):
-            with self.assertRaises(vjt.VerificationError) as ctx:
-                vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))
+        vjt.set_node(None)   # 回到默认解析（PATH → 环境变量），再让两处都找不到；用完恢复默认解析
+        self.addCleanup(vjt.set_node, None)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(vjt.NODE_ENV_VAR, None)
+            with mock.patch.object(vjt.shutil, "which", return_value=None):
+                with self.assertRaises(vjt.VerificationError) as ctx:
+                    vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))
         self.assertIn("fail-closed", str(ctx.exception))
 
     def test_missing_judge_component_fails_closed(self):
@@ -337,6 +350,7 @@ class VerifyJsTransformTests(unittest.TestCase):
                          [spec[0] for spec in vjt.PRODUCT_SPECS])
 
 
+@NEED_NODE
 class UserscriptDynamicEscapeTests(unittest.TestCase):
     """2.3-A6：绑定改写的动态/成员/遮蔽形态全部 fail-closed（探针运行时实证族）。"""
 
@@ -390,21 +404,124 @@ class UserscriptDynamicEscapeTests(unittest.TestCase):
         self.assertTrue(self.build(wrapper)[0]["ok"], "真实模板形态不因新契约误杀")
 
 
+@NEED_NODE
 class JudgeFunctionContractTests(unittest.TestCase):
     """2.3-F04b：hashValue 的 start/end 过滤改为无条件后的行为级回归（经 module.exports 直测）。"""
 
     def test_hash_value_ignores_start_end_unconditionally(self):
         proc = subprocess.run(
-            ["node", "-e",
+            [vjt.node_executable(), "-e",
              "const h = require(process.argv[1]).hashValue;"
              "const a = h({type:'Identifier', start:5, name:'x'});"
              "const b = h({type:'Identifier', start:999, name:'x'});"
              "process.stdout.write(String(a === b));",
              str(ROOT / "scripts" / "verify_js_transform.cjs")],
-            capture_output=True, timeout=30)
+            capture_output=True, timeout=30, env=node_env())
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
         self.assertEqual(proc.stdout.decode("utf-8"), "true",
                          "start 位置元数据不得泄入结构哈希（2.3-F04b）")
+
+
+class NodeResolutionTests(unittest.TestCase):
+    """裁判用哪个 Node（2026-12-17 每日巡检 WDA-301）：验证器只认 PATH 上的 node 时，靠 --node 把宿主 Electron
+    当 Node 的 Windows 开发机上，check_all 预检整条红（一个测试都不跑）、deploy_hot 的每个拼接产物都被判 BLOCKED。
+    解析顺序：显式指定（不回落）→ PATH 上的 node → ZUSAGE_TEST_NODE；三个入口（产物 / 油猴 / 语法门）走同一个解析；
+    裁判子进程自带 ELECTRON_RUN_AS_NODE=1。"""
+
+    def setUp(self):
+        vjt.set_node(None)
+        self.addCleanup(vjt.set_node, None)
+
+    def test_default_resolution_is_path_then_environment(self):
+        existing = str(Path(sys.executable))   # 任意存在的文件即可：这里只钉解析顺序，不起裁判
+        with mock.patch.object(vjt.shutil, "which", return_value="/path/to/node"), \
+                mock.patch.dict(os.environ, {vjt.NODE_ENV_VAR: existing}):
+            self.assertEqual(vjt.node_executable(), "/path/to/node", "PATH 上有 node 就不看环境变量")
+        with mock.patch.object(vjt.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {vjt.NODE_ENV_VAR: existing}):
+            self.assertEqual(vjt.node_executable(), existing, "PATH 上没有 node 时取 ZUSAGE_TEST_NODE")
+        with mock.patch.object(vjt.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {vjt.NODE_ENV_VAR: str(ROOT / "no-such-node.exe")}):
+            self.assertIsNone(vjt.node_executable(), "环境变量指向的文件不存在同样是验证环境缺失")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(vjt.NODE_ENV_VAR, None)
+            self.assertEqual(vjt.node_executable(), shutil.which("node"), "没设环境变量时与 PATH 解析一致")
+
+    def test_explicit_missing_path_does_not_fall_back(self):
+        # 指定路径不存在＝验证环境缺失：PATH 上有 node、环境变量也指着一个也不换用——
+        # 用哪个 node 做验证不能取决于机器环境
+        existing = str(Path(sys.executable))
+        with mock.patch.object(vjt.shutil, "which", return_value="/path/to/node") as which, \
+                mock.patch.dict(os.environ, {vjt.NODE_ENV_VAR: existing}):
+            vjt.set_node(str(ROOT / "no-such-node.exe"))
+            self.assertIsNone(vjt.node_executable())
+            which.assert_not_called()
+            with self.assertRaises(vjt.VerificationError) as ctx:
+                vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))
+            self.assertIn("node 不可用", str(ctx.exception))
+            self.assertTrue(getattr(ctx.exception, "transient", False), "环境缺失是瞬时类：deploy_hot 不把它记成永久 BLOCKED")
+
+    def test_bare_name_is_resolved_on_path(self):
+        with mock.patch.object(vjt.shutil, "which", return_value="/path/to/node") as which:
+            vjt.set_node("node26")
+            self.assertEqual(vjt.node_executable(), "/path/to/node")
+            which.assert_called_once_with("node26")
+
+    def test_default_name_means_default_resolution(self):
+        # check_all / deploy_hot 的 --node 缺省值就是 "node"：不得因此绕开默认解析的后半段（环境变量）
+        existing = str(Path(sys.executable))
+        with mock.patch.object(vjt.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {vjt.NODE_ENV_VAR: existing}):
+            vjt.set_node("node")
+            self.assertEqual(vjt.node_executable(), existing)
+
+    def test_every_entry_point_fails_closed_when_node_is_missing(self):
+        # 三个入口都不得残留「自己去找 PATH 上的 node」：这里让 PATH 上有一个假 node，残留的 PATH 查找会带着
+        # 假路径去起裁判子进程（FileNotFoundError），而不是 VerificationError。
+        vjt.set_node(str(ROOT / "no-such-node.exe"))
+        with mock.patch.object(vjt.shutil, "which", return_value="/path/to/node"), \
+                mock.patch.object(vjt.subprocess, "run", side_effect=AssertionError("不得起裁判子进程")):
+            for label, call in (
+                    ("jobs", lambda: vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))),
+                    ("userscript", lambda: vjt.verify_userscript_overlays(
+                        ROOT, [("u", b"var OVERLAY_CODE = 'x';", b"x")])),
+                    ("parse", lambda: vjt.verify_parses([("p", b"var x = 1;")]))):
+                with self.subTest(label):
+                    with self.assertRaises(vjt.VerificationError) as ctx:
+                        call()
+                    self.assertIn("node 不可用", str(ctx.exception))
+
+    @NEED_NODE
+    def test_override_reaches_the_judge_with_the_electron_flag(self):
+        seen = []
+        real_run = subprocess.run
+
+        def spy(cmd, **kwargs):
+            seen.append((cmd[0], kwargs.get("env", {}).get("ELECTRON_RUN_AS_NODE")))
+            return real_run(cmd, **kwargs)
+
+        vjt.set_node(real_node())
+        with mock.patch.object(vjt.subprocess, "run", spy):
+            result = vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))[0]
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(seen, [(real_node(), "1")],
+                         "裁判必须用指定的 node 起进程，且自带 ELECTRON_RUN_AS_NODE=1（宿主 Electron 充当 Node 的前提）")
+
+    @NEED_NODE
+    def test_cli_node_flag(self):
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = vjt.main(["--node", real_node(), "--only", "model-puller.cjs"])
+        self.assertEqual(rc, 0, stderr.getvalue())
+        self.assertIn("[通过] model-puller.cjs", stdout.getvalue())
+
+    def test_cli_node_flag_to_a_missing_path_fails_closed(self):
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = vjt.main(["--node", str(ROOT / "no-such-node.exe"), "--only", "model-puller.cjs"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout.getvalue(), "", "环境缺失时不得打印任何「通过」")
+        self.assertIn("node 不可用", stderr.getvalue())
 
 
 if __name__ == "__main__":

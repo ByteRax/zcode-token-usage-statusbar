@@ -1755,6 +1755,22 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
                          ["sync_plugin", "verify_js_transform", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
 
+    def test_node_flag_reaches_the_transform_verifier(self):
+        # WDA-301（2026-12-17 每日巡检）：独立转换验证的裁判只认转交进来的 Node。PATH 上没有 node 的机器
+        # （Windows 开发机靠 --node 指宿主自带的 ZCode.exe）不转交，这一步就以「node 不可用」红掉整条预检，
+        # 后面的检查一个都不跑。语法检查、油猴构建与它必须拿到同一个 Node。
+        def verifier(steps):
+            return [step for step in steps if step[3] == "verify_js_transform"]
+
+        given, = verifier(check_all.consistency_commands("base-sha", "D:/ZCode/ZCode.exe"))
+        self.assertEqual(given[2][-2:], ["--node", "D:/ZCode/ZCode.exe"])
+        self.assertEqual(given[1], "verify_js_transform.py", "显示名不带机器相关的路径")
+        default, = verifier(check_all.consistency_commands())
+        self.assertEqual(default[2][-2:], ["--node", "node"], "没给 --node 时维持 PATH 上的 node")
+        for step in verifier(check_all.all_quick_steps("D:/ZCode/ZCode.exe", "out-dir")) + \
+                verifier(sum(check_all.quick_stages("D:/ZCode/ZCode.exe", "out-dir"), [])):
+            self.assertEqual(step[2][-2:], ["--node", "D:/ZCode/ZCode.exe"], "预检 DAG 的两条装配路径都要透传")
+
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与

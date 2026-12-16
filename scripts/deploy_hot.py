@@ -375,6 +375,18 @@ _derived_originals = {}     # (name, 候选sha, 分片快照摘要) -> bytes | �
                             #  去重（2.3-F02：键带分片快照摘要，缓存原文可追溯到当前快照）
 _verifier_module = None
 _verifier_module_fp = None
+_verifier_node = None      # --node 转交给独立验证器；None＝验证器自己的默认解析（PATH 上的 node，其次 ZUSAGE_TEST_NODE）
+
+
+def set_verifier_node(executable):
+    """--node 转交给独立转换验证器：裁判与语法预检、取证用同一个 Node（2026-11-28 的「--node 必须接到
+    默认语法预检」延伸到 #953 新增的转换验证）。不转交时，PATH 上没有 node 的 Windows 开发机每个拼接产物
+    都以「node 不可用」被判 BLOCKED、一个都部署不了。None 恢复验证器默认；已加载的模块立即改写，
+    之后按指纹重新加载的模块在 _transform_verifier 里再接一次。"""
+    global _verifier_node
+    _verifier_node = executable or None
+    if _verifier_module is not None:
+        _verifier_module.set_node(_verifier_node)
 
 
 def _transform_verifier():
@@ -389,6 +401,7 @@ def _transform_verifier():
         module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
             "deploy_hot_transform_verifier", path))
         exec(compile(code, str(path), "exec"), module.__dict__)
+        module.set_node(_verifier_node)
         _verifier_module = module
         _verifier_module_fp = fingerprint
     return _verifier_module
@@ -1676,6 +1689,7 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     parser.add_argument("--report-json", metavar="PATH",
                         help="把逐文件状态与业务域证据写成 JSON 报告（业务域部分对齐 main-hot-evidence/1）")
     args = parser.parse_args(argv)
+    set_verifier_node(args.node)   # 语法预检、取证、转换验证的裁判用同一个 Node
     if not args.dry_run and not args.reason and not args.prune_backups and not args.drop_stale_origins and not args.audit:
         parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，"
                      "只清陈旧来源用 --drop-stale-origins，只做闭包自检用 --audit")
