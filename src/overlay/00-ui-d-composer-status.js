@@ -52,6 +52,19 @@ function zuCsFindRowAnchor(root) {
   } catch (e) { return null; }
 }
 
+/* v805 自建同位胶囊行的槽位锚：宿主只在「有系统胶囊（目标/git diff/活动）且无连接错误横幅、
+ * 会话初始化未失败」时才渲染 composer-status-row（2026-12-16 asar 实证渲染条件
+ * `e && !$r && init!=="failed"`——干净会话整行缺席，12-13「行常驻 DOM」结论只覆盖有胶囊会话）。
+ * 行缺席时插件在输入 surface 之前自建同槽位胶囊行（观感同原生并入），surface 用宿主语义类名
+ * .chat-composer-input-surface（非 Tailwind 工具类，asar 稳定标记）。root 隐藏/缺 surface 返回
+ * null（调用方维持悬浮兜底，不建行）。 */
+function zuCsFindRowSlot(root) {
+  try {
+    if (!root || !root.querySelector || zuCsHidden(root)) return null;
+    return zuCsPick(root, ".chat-composer-input-surface");
+  } catch (e) { return null; }
+}
+
 /* 工具行并入（csLayout=native 可选档）的锚点：返回 {trailing, parent, before}，找不到返回 null
  * （调用方退回独立形态，不抛错）。容器固定插成 [data-composer-trailing-actions] 的直接子节点、
  * 位于原生簇（上下文环/模型选择器升层后的顶层包裹）之前。真实 DOM 在环外有多层包裹 span

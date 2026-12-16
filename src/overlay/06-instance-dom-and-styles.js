@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v804";   // v802 old → v804 new（限额恢复自动续跑事件唤醒：额度窗口签名变化即清早发档位 200ms 内复查，免等 2 分钟整档——12-16 真机恢复确认后白等一档被用户当成没续跑；v803 由 LeekFund 线占用，本线按台账规矩顺延）
+    var VERSION = "v805";   // v802 old → v805 new（v803/v804 被并行线占用跳号；宿主状态胶囊行缺席时自建同位行——干净会话「并入状态胶囊行」不再回退输入框底部悬浮，观感同原生并入；宿主行出现即升格并撤自建行）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -110,6 +110,10 @@
       "[data-raxbox-pill-group]{display:inline-flex;align-items:center;min-width:0;max-width:100%;overflow:hidden;gap:4px}" +
       "[data-raxbox-composer-divider]{display:none;width:1px;height:16px;margin:0 2px;flex:0 0 auto;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));opacity:.7}" +
       "[data-raxbox-composer-divider][data-zu-on='1']{display:block}" +
+      /* v805 自建同位行：宿主行缺席（干净会话/错误横幅/初始化失败）时插件自有行，插在输入 surface
+       * 之前同槽位；居中＋px-3/pb-4/gap-2 对齐原生行活体基准（行高=胶囊32+留白16）。contents 化的
+       * 格直接成为它的 flex 子项，与并入原生行同观感 */
+      "[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}" +
       /* 行并入（kind=row，2026-12-13 用户提供宿主真实 DOM 定案）：容器与组均 display:contents——
        * bar 与分界线直接成为原生胶囊行 [data-testid=composer-status-row] 的 flex 子项，与系统
        * 胶囊（todo/git 等）肩并肩、共享行 gap。源序注意：同特异性下后源的 contents（下方）
@@ -2967,7 +2971,7 @@
       zuCsRadioHtml("layout", "auto", "并入状态胶囊行", "Status capsules") +
       zuCsRadioHtml("layout", "standalone", "保持独立状态行", "Standalone row") + '</div>' +
       settingRow('<input type="checkbox" class="zu-cs-merge">', L("合并速度状态", "Merge speed capsule"), L("并入状态胶囊行时，把「生成速度」与它后面的一格合在同一枚胶囊里，中间以细线分隔；后面那格被折叠时不合并。仅并入状态胶囊行生效。", "When merged into the status capsule row, \"Generation speed\" shares one capsule with the cell right after it, separated by a hairline; no merge while that cell is folded. Applies to the status-capsule-row form only.")) +
-      '<div class="pnote">' + L("仅药丸样式生效（上方「状态条样式」选「药丸」时可选）。默认「并入状态胶囊行」：整条胶囊以独立胶囊形态并入输入卡顶部的原生状态胶囊行（与目标/待办/git 等系统胶囊肩并肩，插件簇在左、弱分界线隔开），空间不足自动让位、按优先级折叠；宿主没有胶囊行时自动回退悬浮胶囊。胶囊群分界与显隐在下方「状态栏项目排序与优先级」卡里调。", "Pill style only (selectable when \"Status bar style\" above is set to \"Pill\"). \"Status capsules\" (default): the pill merges as individual capsules into the host's native composer status row (shoulder to shoulder with goal/todos/git system capsules; plugin capsules on the left, weak divider in between), yielding and folding by priority as space runs out; falls back to the floating pill when the host has no status row. Capsule-group dividers and per-capsule visibility live in the item order card below.") + '</div></div>';
+      '<div class="pnote">' + L("仅药丸样式生效（上方「状态条样式」选「药丸」时可选）。默认「并入状态胶囊行」：整条胶囊以独立胶囊形态并入输入卡顶部的原生状态胶囊行（与目标/待办/git 等系统胶囊肩并肩，插件簇在左、弱分界线隔开），空间不足自动让位、按优先级折叠；宿主没有胶囊行时在输入框上方自建一条同款式胶囊行（观感同并入，宿主行出现即自动并回），找不到输入卡结构时才回退悬浮胶囊。胶囊群分界与显隐在下方「状态栏项目排序与优先级」卡里调。", "Pill style only (selectable when \"Status bar style\" above is set to \"Pill\"). \"Status capsules\" (default): the pill merges as individual capsules into the host's native composer status row (shoulder to shoulder with goal/todos/git system capsules; plugin capsules on the left, weak divider in between), yielding and folding by priority as space runs out; when the host has no status row the plugin renders its own identical row above the input box (same look as merging; it merges back automatically once the host row appears), falling back to the floating pill only when no input card structure can be found. Capsule-group dividers and per-capsule visibility live in the item order card below.") + '</div></div>';
     }
     /* v779 胶囊分界/显隐块门控：仅药丸样式可选（非药丸置灰禁点，切样式即时同步） */
     function zuCsBlockSync() {
