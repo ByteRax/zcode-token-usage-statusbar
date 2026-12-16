@@ -581,3 +581,33 @@ test("[FUNDS-13] range switch sends the range key and a late 3m reply never land
   assert.ok(txt.includes("2025-12-15"), "迟到 3m 帧不覆盖 1y（queryKey 隔离，R05）");
   assert.ok(byPkey(v, "navrange:1y").getAttribute("aria-pressed") === "true", "1y 档按下态如实");
 });
+
+/* ============================ A6b-O2：空态摘除（真机缺陷回归） ============================ */
+test("[FUNDS-O2] 空帧渲染空态说明后，来行帧经 patch 必须摘掉空态（data-funds-empty 空串属性曾使摘除分支恒假）", async () => {
+  const row = fundRow(F1, "000001", "华夏成长混合", fundBlock({ unitNav: 1.042, accumulatedNav: 1.042 }));
+  let mode = "empty";
+  const tools = {
+    market_snapshot: (input) => {
+      const sec = input.section;
+      if (sec === "funds") return mode === "empty"
+        ? fundsSnap([], input.params)
+        : fundsSnap([row], input.params);
+      if (sec === "market") return snap("market", { category: "all", keyword: "", sort: "default", page: { offset: 0, limit: 50, total: 0 }, categories: [], items: [], breadth: null });
+      if (sec === "watch") return watchData() && snap("watch", watchData());
+      if (sec === "settings") return snap("settings", settingsData());
+      return snap(sec, null, { ok: false, error: { code: "invalid_input" } });
+    },
+    market_action: () => ({ ok: true, data: {} }),
+  };
+  const v = loadMarketView("extension-view-market.js", tools);
+  await v.flush();
+  await gotoFunds(v);
+  assert.ok(v.content().querySelector("[data-funds-empty]"), "空自选先渲染空态说明");
+  assert.ok(!v.content().querySelector("[data-funds-rows] [data-instrument-id]"), "空态阶段无行");
+  mode = "row";
+  v.navButton("funds").click();   // 再进一次：新帧走 patch 路径（行按 instrumentId 复用节点）
+  await v.flush();
+  const list = v.content().querySelector("[data-funds-rows]");
+  assert.ok(list && list.querySelector("[data-instrument-id=\"fund:CN:000001\"]"), "行帧后行在列");
+  assert.ok(!list.querySelector("[data-funds-empty]"), "空态说明必须被摘掉（真机残留回归）");
+});

@@ -2355,7 +2355,9 @@
       }
       function fundsKeyedList(list, rows) {
         Array.prototype.slice.call(list.children).forEach(function (k) {
-          if (k.getAttribute && k.getAttribute("data-funds-empty")) list.removeChild(k);   // 有行就摘掉空态说明
+          /* A6b-O2 真机缺陷修复：setAttribute(x,"") 取回是空串（falsy），原条件恒假＝摘空态的分支
+           * 从未生效——真机上「还没有基金」残留在新行下方。改按 null 判定。 */
+          if (k.getAttribute && k.getAttribute("data-funds-empty") != null) list.removeChild(k);   // 有行就摘掉空态说明
         });
         var kids = Array.prototype.slice.call(list.children);
         var existing = {};
