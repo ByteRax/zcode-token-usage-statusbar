@@ -2236,6 +2236,8 @@
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
         else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && !clientGone) zuThemeCenterStart();
+        else if (zuThemeCenterInstance && panel.classList.contains("open") && activeSettingsSec() === "theme" &&
+          typeof zuThemeCenterInstance.refresh === "function") { try { zuThemeCenterInstance.refresh(); } catch (e) { } }   /* v802: 就绪跃迁轻量重同步,按钮态不再停留在 boot 早期 */
       },
       rebuild: function () {
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));

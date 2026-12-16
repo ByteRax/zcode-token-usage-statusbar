@@ -47,6 +47,12 @@ function fixture(diagnostics, authority) {
     setDoc(next) { doc = next; }, get request() { return request; } };
 }
 
+test("center exposes refresh as a callable lightweight resync entry", () => {
+  const h = fixture();
+  assert.equal(typeof h.center.refresh, "function");
+  h.center.refresh();   // v802: 就绪跃迁轻量重同步入口,空态调用不抛
+});
+
 test("schema 99 stays byte-identical, stops the scene and reports the unsupported version to an open editor", t => {
   const os = require("node:os"), root = fs.mkdtempSync(path.join(os.tmpdir(), "theme-version-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

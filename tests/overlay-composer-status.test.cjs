@@ -321,6 +321,6 @@ test('CSS 契约（06）：无 fixed/absolute，容器在正常 flex 流；行�
   assert.ok(overlay.includes('.zusage-root.zu-caps .zu-gear{padding:0 9px}'), '⚙ 对称内距 9/9（共享胶囊皮 8/10 是给带尾文的格与⋯；纯图标钮不吃，否则墨迹偏左 2px）');
 });
 
-test('VERSION 台账已升版（v802）', () => {
-  assert.ok(overlay.includes('var VERSION = "v802"'), 'v802（Theme Engine 2.0：引擎懒加载与 Lean Runtime 批）');
+test('VERSION 台账已升版（v803）', () => {
+  assert.ok(overlay.includes('var VERSION = "v803"'), 'v803（Theme Engine 2.0：复审整改 A–F 六组＋懒加载 Lean Runtime 批）');
 });

@@ -60887,7 +60887,8 @@ function zuThemeCreateCenter(opts) {
     if (current && current.open && !current.conflict && current.tab === "custom" && typeof opts.onPreviewDraft === "function") opts.onPreviewDraft(current.draft);
     return true;
   }
-  return { open: open, close: close, rebind: rebind, sync: sync };
+   
+  return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync };
 }
  
 function zuThemeCreateClient(opts) {
@@ -60918,8 +60919,12 @@ function zuThemeCreateClient(opts) {
     if (current && copy.revision < current.revision) return "stale";
     if (current && copy.revision === current.revision && key !== fingerprint) return "invalid";
     if (current && copy.revision === current.revision) return "accepted";
+    
+
+    var firstDoc = current === null;
     current = copy; fingerprint = key; loadError = null;
     subscribers.slice().forEach(function (fn) { try { fn(snapshot()); } catch (e) {   } });
+    if (firstDoc && typeof zuThemeNotifyCapability === "function") zuThemeNotifyCapability();
     return "accepted";
   }
   function send(action, payload, done) {
@@ -61455,6 +61460,7 @@ function zuThemeConnectDocument(client, doc, win, generation) {
       onUnsafe: function (reason) {
         verifiedHost = null; recovery.park();
         
+
 
 
 
@@ -71947,7 +71953,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v802";   // v800 old → v802 new（Theme Engine 2.0：引擎懒加载零 native 负担、物理/阅读 revision 拆分、双后端生命周期补全、许可内嵌与构建防篡改；v801 略过=在途分支 fix/windows-daily-audit-20261216-snow-handles 占用）
+    var VERSION = "v803";   // v802 → v803（Theme Engine 2.0 复审整改：A–F 六组 23 项受控反例修复——身份保留/懒加载单飞/统计跨日/清空代际/逐级恢复；v802=92b6de3b 就绪跃迁）
     
 
 
@@ -96312,6 +96318,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           buildPanel(); syncPanel(); activateSettingsSec(activeSettingsSec());
         }
         else if (centerStale && panel.classList.contains("open") && activeSettingsSec() === "theme" && !clientGone) zuThemeCenterStart();
+        else if (zuThemeCenterInstance && panel.classList.contains("open") && activeSettingsSec() === "theme" &&
+          typeof zuThemeCenterInstance.refresh === "function") { try { zuThemeCenterInstance.refresh(); } catch (e) { } }    
       },
       rebuild: function () {
         gear.setAttribute("aria-label", L("打开状态条设置", "Open status bar settings"));
