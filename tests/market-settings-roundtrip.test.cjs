@@ -48,7 +48,7 @@ const ADMISSION = {
 // 需凭据的已准入源（2026-12-12 金十解禁进这一组，同花顺接入同组）；缺省启用：免 key 的 10 个源开，需凭据与 BLOCKED 的关
 const NEEDS_CREDENTIAL = new Set(["tickflow", "finnhub", "jin10", "hithink"]);
 const DEFAULT_ENABLED = Object.fromEntries(PRODUCT_IDS.map((id) => [id, ADMISSION[id] === "APPROVED" && !NEEDS_CREDENTIAL.has(id)]));
-const DEFAULT_OFF = new Set(["tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"]);   // 冒烟后转正（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
+const DEFAULT_OFF = new Set();   // 2026-12-16 维护者决定：四新源默认开（域 MARKET_PROVIDER_DEFAULT_OFF 清空同口径）
 for (const id of DEFAULT_OFF) DEFAULT_ENABLED[id] = false;
 const providersOf = (overrides) => j(Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: overrides && overrides[id] !== undefined ? overrides[id] : DEFAULT_ENABLED[id] }])));
 const ALL_OFF = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: false }]));

@@ -169,10 +169,10 @@ const PROVIDER_MIRROR = Object.freeze([
   ["twelvedata", "BLOCKED", "none", false, "Twelve Data", "Twelve Data"],
   ["jin10", "APPROVED", "required", false, "金十数据", "Jin10"],   /* 2026-12-12 解禁：需 Token、默认关 */
   ["hithink", "APPROVED", "required", false, "同花顺金融数据", "Hithink Finance Data"],   /* 2026-12-12 接入：需 API Key、默认关 */
-  ["tiantian", "APPROVED", "none", false, "天天基金", "Tiantian Fund"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-1~5 后转正） */
-  ["sina-boards", "APPROVED", "none", false, "新浪板块", "Sina Boards"],   /* 2026-12-16 P2 探测波：行业列表/成分冒烟 PASS、host 无 robots；默认关 */
-  ["eastmoney-data", "APPROVED", "none", false, "东财数据中心", "Eastmoney Data"],   /* 2026-12-16 LeekFund 线：免 key、默认关（冒烟 SP-6 后转正） */
-  ["eastmoney-emdatah5", "APPROVED", "none", false, "东财牛熊风向标", "Eastmoney Bull-Bear"],   /* 2026-12-16 加固轮 P3：涨跌家数/热点主题冒烟 PASS、host 无 robots（404）；默认关 */
+  ["tiantian", "APPROVED", "none", true, "天天基金", "Tiantian Fund"],   /* 2026-12-16 LeekFund 线：免 key；同日维护者决定默认开 */
+  ["sina-boards", "APPROVED", "none", true, "新浪板块", "Sina Boards"],   /* 2026-12-16 P2 探测波：冒烟 PASS、host 无 robots；同日维护者决定默认开 */
+  ["eastmoney-data", "APPROVED", "none", true, "东财数据中心", "Eastmoney Data"],   /* 2026-12-16 LeekFund 线：免 key；同日维护者决定默认开 */
+  ["eastmoney-emdatah5", "APPROVED", "none", true, "东财牛熊风向标", "Eastmoney Bull-Bear"],   /* 2026-12-16 加固轮 P3：冒烟 PASS、host 无 robots（404）；同日维护者决定默认开 */
 ].map((row) => Object.freeze({ id: row[0], admission: row[1], credentialMode: row[2], defaultEnabled: row[3], zh: row[4], en: row[5] })));
 const PROVIDER_IDS = Object.freeze(PROVIDER_MIRROR.map((p) => p.id));
 const MIRROR_BY_ID = Object.create(null);

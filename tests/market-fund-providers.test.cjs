@@ -98,7 +98,7 @@ const TT_PROFILE_HTML = TT_CHROME +
 const TT_FAKE_404 = "<html><head><title>页面不存在</title></head><body>" + TT_CHROME + "<p>页面不存在或已下线</p></body></html>";
 
 /* ================================================================== manifest 与端点面铁律 */
-test("[TT-01] manifest 只声明冒烟通过的四个能力（A7：fund.nav.history 随 SP-9 lsjz 转正）；准入登记表 tiantian 行在册且默认关闭语义齐备；优先级已登记", () => {
+test("[TT-01] manifest 只声明冒烟通过的四个能力（A7：fund.nav.history 随 SP-9 lsjz 转正）；准入登记表 tiantian 行在册且默认开启语义齐备（2026-12-16 维护者决定，行内保留原「默认关闭」决策记录）；优先级已登记", () => {
   const p = scope.mktTiantianFundCreate(FUND_INS(["000001", "000198"]));
   assert.equal(p.id, "tiantian");
   assert.equal(p.manifest.authType, "none");

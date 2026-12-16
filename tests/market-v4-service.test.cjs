@@ -657,15 +657,15 @@ test("[V4-SVC-EXPORT-01] 引擎整包导出：VERSION 4.0.0 / 协议 2 / 默认�
 
 // V4：挂载层要回答「这个资产现在报价可用吗、哪些周期可达、谁供的数据」——目录可用 ≠ 报价可用。
 // describeRegistry 按三道门（配置启用 → 准入登记 → 凭据/同意）装配后，逐资产逐能力列出在册的源。
-test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 10 家在册；关源即从覆盖消失；需凭据源有凭据才出现；准入表过滤生效；只列目录资产且无原型", () => {
+test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 14 家在册（2026-12-16 四新源默认开）；关源即从覆盖消失；需凭据源有凭据才出现；准入表过滤生效；只列目录资产且无原型", () => {
   const eng = require(ENGINE);
   const defaults = Object.fromEntries(Object.keys(eng.PROVIDER_DEFAULTS).map((id) => [id, { enabled: eng.PROVIDER_DEFAULTS[id] }]));
   const everything = Object.fromEntries(Object.keys(eng.PROVIDER_DEFAULTS).map((id) => [id, { enabled: true }]));
   const flat = (row) => Object.assign({}, row);   // coverage 行是无原型宿主：与字面量比较前摊成普通对象
   const r0 = eng.describeRegistry({ providers: defaults });
   assert.deepEqual(r0.providers.map((p) => p.id).sort(),
-    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "fednews", "frankfurter", "fred", "sina", "tencent", "ustreasury"],
-    "默认门：10 个免 key 源在册（与 ADM-02 的登记门口径一致）");
+    ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "frankfurter", "fred", "sina", "sina-boards", "tencent", "tiantian", "ustreasury"],
+    "默认门：14 个免 key 源在册（2026-12-16 维护者决定四新源默认开；与 ADM-02 登记门口径一致）");
   assert.deepEqual(r0.routes["quote.batch"], ["sina", "tencent", "ustreasury", "coingecko", "frankfurter"]);
   assert.deepEqual(r0.routes["calendar.economic"], ["builtin-calendar"]);
   assert.equal(r0.routes["calendar.trading"], undefined, "默认门下没有交易日历源（路由表里根本没有这项能力）");

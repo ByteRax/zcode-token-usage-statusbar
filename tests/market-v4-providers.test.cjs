@@ -1340,7 +1340,7 @@ test("[V4-PROV-ADM-01] 准入登记表 20 条如实记录：免 key 且接口实
   assert.ok(by.hithink.maintainerNeeds.some((n) => /^复核本条准入决定/.test(n)), "维护者待办里挂「复核准入决定」");
 });
 
-test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册；需凭据源有凭据才在册；BLOCKED 源即使配置里显式启用也不登记；凭据模式三档", () => {
+test("[V4-PROV-ADM-02] 登记门：默认配置下 14 家免 key 源在册（2026-12-16 维护者决定四新源默认开）；需凭据源有凭据才在册；BLOCKED 源即使配置里显式启用也不登记；凭据模式三档", () => {
   const defaults = Object.fromEntries(Object.keys(scope.MKT_PROVIDER_DEFAULTS).map((id) => [id, { enabled: scope.MKT_PROVIDER_DEFAULTS[id] }]));
   const everything = Object.fromEntries(Object.keys(defaults).map((id) => [id, { enabled: true }]));
   const reg0 = scope.mktBuildRegistry({ config: { providers: everything }, admission: undefined, credentialGet: () => null });
@@ -1378,7 +1378,7 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下只有 10 家免 key 源在册
   assert.equal(regHt.routes["quote.batch"].slice(-1)[0], "hithink");
   assert.equal(Object.prototype.hasOwnProperty.call(regHt.routes, "chart.intraday") && regHt.routes["chart.intraday"].includes("hithink"), false, "端外没有分钟级数据：不进分时路由链");
   const dflt = scope.mktBuildRegistry({ config: { providers: defaults }, credentialGet: () => null });
-  assert.equal(dflt.providers.length, 10, "默认配置 = 默认启用表");
+  assert.equal(dflt.providers.length, 14, "默认配置 = 默认启用表（2026-12-16 四新源默认开）");
   const none = scope.mktBuildRegistry({ config: { providers: everything }, admission: [], credentialGet: () => null });
   assert.equal(none.providers.length, 0, "传空准入表：一个都不登记");
   const mode = (id, authType) => scope.mktCredentialMode(id, { authType });

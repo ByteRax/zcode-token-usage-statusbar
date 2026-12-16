@@ -39,7 +39,7 @@ const MKT_HOSTS = [
   /* LeekFund 线（LK-06，2026-12-16）：天天基金 F10 族与东财数据中心披露族。
    * push2.eastmoney.com robots 全站 Disallow（A03 条款审查）→ 永不入册；
    * fundgz.1234567.com.cn 无条款且逐码形态违反批量前置 → 不入册。
-   * 登记表对应源默认关闭；冒烟 SP-1~6 通过前不转正（specs/market-leekfund-contracts.md LK-06）。 */
+   * 2026-12-16 维护者决定：四源默认改为开启（新安装即可用）；登记表各自行保留原「默认关闭」决策记录。 */
   "fund.eastmoney.com",
   "fundf10.eastmoney.com",
   "datacenter-web.eastmoney.com",
@@ -185,7 +185,7 @@ const MKT_DAILY_BUDGET = {
  * 加固轮 LK-05 增补（2026-12-16）：market.hotTheme（牛熊风向标热点主题）随 emdatah5 波入册——
  * P3 受控冒烟实证：goal-evidence/leekfund-v2-20261216/run-002/S3/wire-samples3/emdatah5-hottheme.txt
  * （GetHotTheme 200，CategoryCode/CategoryName/CZDF/SecurityCode/SecurityName/SZDF 六字段经上游渲染代码
- * run-001/S0/upstream-src/dc-nxfxb-index.tsx 确证）；源 eastmoney-emdatah5 同波登记（默认关）。 */
+ * run-001/S0/upstream-src/dc-nxfxb-index.tsx 确证）；源 eastmoney-emdatah5 同波登记（2026-12-16 维护者决定默认开启）。 */
 const MKT_CAPABILITIES_STAGE_A = [
   "instrument.search", "quote.latest", "quote.batch", "chart.intraday",
   "chart.sparkline", "calendar.economic", "news.feed", "news.search", "chart.ohlc",

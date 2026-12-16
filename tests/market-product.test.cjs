@@ -43,7 +43,7 @@ const MOUNT = path.join(ROOT, "plugins", "zcode-token-usage-statusbar", "extensi
 // 登记表顺序（与挂载层 PROVIDER_MIRROR 同序）
 const PRODUCT_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
   "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink",
-  "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 顺序=登记表数组序（sina-boards 行插在 eastmoney-data 前）   // 2026-12-16 LeekFund 线：三新源（默认关；sina-boards 工厂 A7 波接线）；加固轮：+eastmoney-emdatah5
+  "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 顺序=登记表数组序（sina-boards 行插在 eastmoney-data 前）   // 2026-12-16 LeekFund 线＋加固轮：+四源（2026-12-16 维护者决定默认开）
 const ADMISSION = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED", coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED",
   ustreasury: "APPROVED", fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED", tickflow: "APPROVED", finnhub: "APPROVED",
@@ -53,13 +53,13 @@ const ADMISSION = {
   "sina-boards": "APPROVED",   // 2026-12-16 P2 波：新浪板块族（SP-7/8 冒烟 PASS）
   "eastmoney-emdatah5": "APPROVED",   // 2026-12-16 加固轮 P3 波：牛熊风向标（涨跌家数/热点主题冒烟 PASS、无 robots）
 };
-// 缺省启用：免 key 且实测通过的源开；需凭据与 BLOCKED 的关（jin10 虽解禁仍默认关）
+// 缺省启用：免 key 且实测通过的源开（2026-12-16 维护者决定：四新源也默认开）；需凭据与 BLOCKED 的关（jin10 虽解禁仍默认关）
 const DEFAULT_ENABLED = {
   sina: true, tencent: true, eastmoney: true, coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true,
   fednews: true, "builtin-calendar": true, tickflow: false, finnhub: false, bls: false, twelvedata: false, jin10: false, hithink: false,
-  tiantian: false, "eastmoney-data": false,   // 2026-12-16 LeekFund 线：冒烟后转正（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
-  "sina-boards": false,
-  "eastmoney-emdatah5": false,   // 2026-12-16 加固轮：默认关（域 MARKET_PROVIDER_DEFAULT_OFF 同口径）
+  tiantian: true, "eastmoney-data": true,   // 2026-12-16 LeekFund 线：冒烟后转正；同日维护者决定默认开（域同口径）
+  "sina-boards": true,
+  "eastmoney-emdatah5": true,   // 2026-12-16 加固轮：默认开（域同口径）
 };
 const CREDENTIAL_MODE = {
   sina: "none", tencent: "none", eastmoney: "none", coingecko: "optional", coinbase: "none", frankfurter: "none", ustreasury: "none",
@@ -68,11 +68,11 @@ const CREDENTIAL_MODE = {
   "sina-boards": "none",
   "eastmoney-emdatah5": "none",
 };
-const FREE_IDS = PRODUCT_IDS.filter((id) => DEFAULT_ENABLED[id]);           // 10 个免凭据源
+const FREE_IDS = PRODUCT_IDS.filter((id) => DEFAULT_ENABLED[id]);           // 14 个免凭据源（2026-12-16 四新源默认开）
 const CRED_IDS = ["tickflow", "finnhub"];   // 按官方规范准入、未做真实冒烟的两个需凭据源（jin10 同为 required，但有真实 Token 冒烟，PROD-01 单列）
 const ALL_OFF = () => Object.fromEntries(PRODUCT_IDS.map((id) => [id, { enabled: false }]));   // 显式全关：接真实引擎的用例一律用它
 const CATALOG_TOTAL = 126;                                                  // 目录全表（契约 §3.1）
-const QUOTABLE_FREE = { commodity: 4, futures: 4, fx: 17, crypto: 15, index: 12, equity: 0, etf: 0, sector: 0, macro: 19 };   // 免凭据源全开：71
+const QUOTABLE_FREE = { commodity: 4, futures: 4, fx: 17, crypto: 15, index: 12, equity: 0, etf: 0, sector: 0, macro: 19 };   // 免凭据源全开：71（四新源不新增可报价目录：基金不在目录、板块/广度为聚合面）
 const QUOTABLE_ALL = { commodity: 4, futures: 4, fx: 17, crypto: 15, index: 12, equity: 24, etf: 12, sector: 11, macro: 19 };   // 再加 tickflow + finnhub（带凭据）：118
 const XAU = "commodity:spot:XAUUSD";
 
@@ -264,10 +264,10 @@ test("[MC-PROD-01] 产物导出：14 个键、整体冻结、协议 2；准入�
   assert.strictEqual(Object.keys(none.coverage).length, CATALOG_TOTAL, "覆盖表逐资产列出（全空）");
   assert.strictEqual(Object.values(quotableByGroup(mod.core.instruments.all(), none.coverage)).reduce((a, b) => a + b, 0), 0, "没有已登记的源：没有任何资产可报价");
   const free = mod.describeRegistry({ providers: Object.fromEntries(FREE_IDS.map((id) => [id, { enabled: true }])), credentials: {}, consents: {} });
-  assert.deepStrictEqual(free.providers.map((p) => p.id).sort(), FREE_IDS.slice().sort(), "缺省 10 源全在册");
+  assert.deepStrictEqual(free.providers.map((p) => p.id).sort(), FREE_IDS.slice().sort(), "缺省 14 源全在册");
   assert.ok(free.providers.every((p) => Array.isArray(p.capabilities) && p.capabilities.length > 0 && typeof p.attribution === "string" && p.attribution.length > 0),
     "在册的源带能力清单与署名（设置页逐源展示）");
-  assert.deepStrictEqual(quotableByGroup(mod.core.instruments.all(), free.coverage), QUOTABLE_FREE, "免凭据源：71 项可报价；股票 / ETF / 板块没有免凭据源");
+  assert.deepStrictEqual(quotableByGroup(mod.core.instruments.all(), free.coverage), QUOTABLE_FREE, "免凭据源：71 项可报价（四新源不新增可报价目录）；股票 / ETF / 板块没有免凭据源");
   const withCred = (credentials) => mod.describeRegistry({
     providers: Object.fromEntries(FREE_IDS.concat(CRED_IDS).map((id) => [id, { enabled: true }])), credentials, consents: {} });
   assert.deepStrictEqual(quotableByGroup(mod.core.instruments.all(), withCred({ finnhub: true, tickflow: true }).coverage), QUOTABLE_ALL,

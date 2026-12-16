@@ -62,12 +62,15 @@ const HSI = "index:HKEX:HSI";
 const JPY = "fx:USD:JPY";
 const PROV = "finnhub";                      // 用例里的凭据源：已准入、需凭据、缺省关
 const TOKEN = "SEKTOKEN-alpha-9988";
-const FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
-const ALL_IDS = FREE.concat(["tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"]);   // 登记表序（P2 波 +sina-boards；加固轮 +eastmoney-emdatah5，默认关）
+/* 默认启用集（2026-12-16 维护者决定：四新源默认开，14 个）与登记表序（20 个）分开定义——
+ * 默认启用集不再是登记表序的前缀（四新源排在表尾），两份清单不能互相推导。 */
+const DEFAULT_ON = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"];
+const FREE = DEFAULT_ON;   // 兼容旧引用（「默认门」相关断言＝默认启用集）
+const ALL_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 登记表序
 const CRED_IDS = ["coingecko", "fred", "tickflow", "finnhub", "jin10", "hithink"];              // 凭据档（登记表顺序；金十 2026-12-12 解禁后有自己的档）
 const PRESET = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "index:SSE:000001", "index:HKEX:HSI",
   "index:US:SPX", "fx:USD:JPY", "crypto:spot:BTCUSD", "macro:US:DGS10"];              // 契约 §8.1 的展示序
-const defaultProviders = () => Object.fromEntries(ALL_IDS.map((id) => [id, { enabled: FREE.indexOf(id) >= 0 }]));
+const defaultProviders = () => Object.fromEntries(ALL_IDS.map((id) => [id, { enabled: DEFAULT_ON.indexOf(id) >= 0 }]));
 const DAY = 24 * 3600 * 1000;
 const SNAP_T0 = 1700000000000;
 
@@ -200,7 +203,7 @@ test("[MC-EXT-02] 经设置启用：引擎 activate + applyConfig 收归一配�
     assert.equal(fake.calls.activate, 1, "启用后引擎 activate 恰好一次");
     const cfg = last(fake.calls.applyConfig);
     assert.equal(cfg.enabled, true);
-    assert.deepEqual(cfg.providers, defaultProviders(), "归一默认：10 个免 key 且实测通过的源默认开；需凭据与 BLOCKED 的默认关");
+    assert.deepEqual(cfg.providers, defaultProviders(), "归一默认：14 个免 key 且实测通过的源默认开（2026-12-16 四新源默认开）；需凭据与 BLOCKED 的默认关");
     assert.deepEqual(cfg.routes, {});
     assert.equal(cfg.refreshBaseSeconds, 30);
     assert.deepEqual(cfg.market_watchlist.items, PRESET, "自选随配置下发（首次启动＝精选预设，契约 §8.1 的展示序）");
@@ -3209,7 +3212,9 @@ test("[MC-EXT-24] v678→V4：市场分节只发本页报价查询（不发日�
     const s = await snapOf(h)("market", { category: "commodity", limit: 10 });
     const caps = Array.from(new Set(fake.calls.query.slice(q0).map((q) => q.capability)));
     assert.ok(Date.now() < Infinity);
-    assert.deepEqual(caps, ["quote.batch"], "市场分节只发本页报价查询：日历 / 资讯 / 时钟是独立分节，慢腿在这里结构上不存在");
+    /* 2026-12-16 四新源默认开：emdatah5 在册 → 市场分节自带 breadthMarket/hotTheme 两块的慢腿（同分节内，
+     * 仍是「不发日历 / 资讯 / 时钟——那些是独立分节」的原口径）。 */
+    assert.deepEqual(caps, ["quote.batch", "market.breadth", "market.hotTheme"], "市场分节＝本页报价＋自带广度/热点两块；日历 / 资讯 / 时钟是独立分节，慢腿在这里结构上不存在");
     assert.ok(s.data.items.length > 0 && s.data.items[0].quote, "报价照常回");
     assert.equal(s.ok, true);
     releaseCal();
@@ -3262,7 +3267,7 @@ test("[MC-EXT-V4-01] 11 个分节：信封形状（schema / 规范分节名 / ok
     const mount = await mountEnabled(h, fake);
     const run = snapOf(h);
     const cases = [
-      ["market", {}, ["category", "keyword", "sort", "page", "categories", "items", "breadth"]],
+      ["market", {}, ["category", "keyword", "sort", "page", "categories", "items", "breadth", "breadthMarket", "hotTheme"]],   // 2026-12-16 四新源默认开：emdatah5 在册 → 广度/热点两块随 market 分节下发
       ["watch", {}, ["group", "keyword", "sort", "page", "revision", "groups", "items", "breadth", "limits"]],
       ["detail", { instrumentId: XAU }, ["instrument", "quote", "error", "source", "timing", "quality", "watched", "chip", "period", "periods", "chart", "compare", "clock", "related", "alerts", "macro"]],
       ["sparks", { instrumentIds: [XAU, HSI] }, ["items"]],
@@ -5314,8 +5319,10 @@ test("[MC-EXT-56] LeekFund 三分节门：模块关 → disabled；模块开但�
     if (mount) mount.deactivate();
     h.cleanup();
   }
-  // 默认态（tiantian / eastmoney-data 关，登记表无基金/披露路由）：unavailable + detail:no-source
-  const h2 = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([FUND]) } });
+  // 源未启用反例（2026-12-16 四新源默认开，改为显式关——保持「源门 routeCountOf=0」的测试意图）：
+  // tiantian / eastmoney-data / sina-boards 关 → 基金/披露/板块无路由：unavailable + detail:no-source
+  const h2 = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([FUND]),
+    market_providers: { tiantian: { enabled: false }, "eastmoney-data": { enabled: false }, "sina-boards": { enabled: false } } } });
   let mount2 = null;
   try {
     mount2 = await mountEnabled(h2, createFakeEngine());
@@ -5524,8 +5531,10 @@ test("[MC-EXT-62] A7 板块两分节投影：sectors 排序/分页/候选形状�
 });
 
 test("[MC-EXT-70] 加固轮 emdatah5 两块门与投影：源关 → 键缺席（无该块，非空数据）；开+引擎未答 → 块级 unavailable；引擎应答 → 冻结形状；隐私无关；模块关 → market 分节 disabled", { timeout: 15000 }, async () => {
-  /* 默认态（eastmoney-emdatah5 默认关）：market 分节可用，两块键彻底缺席；行级 breadth（本页涨跌汇总）不受影响——不冒充全市场。 */
-  const h0 = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([XAU]) } });
+  /* 源关反例（2026-12-16 四新源默认开，改为显式关 emdatah5——保持「源关 → 键缺席」的测试意图）：
+   * market 分节可用，两块键彻底缺席；行级 breadth（本页涨跌汇总）不受影响——不冒充全市场。 */
+  const h0 = createCtx({ marketConfig: { market_enabled: true, market_watchlist: wlConfig([XAU]),
+    market_providers: { "eastmoney-emdatah5": { enabled: false } } } });
   let mount0 = null;
   try {
     mount0 = await mountEnabled(h0, createFakeEngine());
